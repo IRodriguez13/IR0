@@ -150,6 +150,7 @@
 #define ENOTRECOVERABLE	131	/* State not recoverable */
 #define ERFKILL		132	/* Operation not possible due to RF-kill */
 #define EHWPOISON	133	/* Memory page has hardware error */
+#define EIRO 13 /* Custom error number */
 
 /*
  * Kernel-internal results of an interrupted syscall (Linux
