@@ -266,3 +266,20 @@ int ltp_clock_getres_coarse(void)
 	EXPECT_ERR(S2(SYS_clock_getres, 64, &ts), EINVAL);
 	return CONF_PASS;
 }
+
+/* get/setpriority(2) select a process group and a user too (kernel/sys.c). */
+int ltp_priority_pgrp_and_user(void)
+{
+	long sid;
+
+	OK(sid, S0(SYS_setsid));
+	EXPECT(S3(SYS_setpriority, PRIO_PGRP, 0, 5), 0);
+	/* The raw syscall returns 20 - nice. */
+	EXPECT(S2(SYS_getpriority, PRIO_PROCESS, 0), 15);
+	EXPECT(S2(SYS_getpriority, PRIO_PGRP, 0), 15);
+	EXPECT(S2(SYS_getpriority, PRIO_PGRP, sid), 15);
+	CHECK(S2(SYS_getpriority, PRIO_USER, 0) >= 15);
+	EXPECT_ERR(S3(SYS_setpriority, PRIO_PGRP, 0x7fff0000, 5), ESRCH);
+	EXPECT_ERR(S2(SYS_getpriority, 3, 0), EINVAL);
+	return CONF_PASS;
+}

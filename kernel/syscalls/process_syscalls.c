@@ -343,33 +343,33 @@ static int prio_band_from_nice(int nice_val)
 }
 
 /*
- * setpriority(2). Only PRIO_PROCESS is implemented; PRIO_PGRP/PRIO_USER
- * report -EOPNOTSUPP rather than pretending to have applied the change.
+ * Linux kernel/sys.c: @who selects one process (PRIO_PROCESS), a process
+ * group (PRIO_PGRP) or a user's processes (PRIO_USER); 0 is the caller's.
  */
-int64_t sys_setpriority(int which, int who, int prio)
+static int prio_who_matches(const process_t *p, int which, int who)
 {
-	process_t *target;
+	if (process_is_zombie(p))
+		return 0;
+	switch (which)
+	{
+	case PRIO_PROCESS:
+		return p->task.pid == (pid_t)(who ? who : current_process->task.pid);
+	case PRIO_PGRP:
+		return p->pgid == (pid_t)(who ? who : current_process->pgid);
+	default:
+		return p->uid == (uid_t)(who ? who : (int)current_process->uid);
+	}
+}
+
+/* Linux set_one_prio(): EPERM for a foreign task, EACCES to lower nice. */
+static int set_one_prio(process_t *target, int prio)
+{
 	int band;
 
-	if (!current_process)
-		return -ESRCH;
-	if (which != PRIO_PROCESS)
-	{
-		if (which == PRIO_PGRP || which == PRIO_USER)
-			return -EOPNOTSUPP;
-		return -EINVAL;
-	}
-
-	target = (who == 0) ? current_process
-			    : process_find_by_pid((pid_t)who);
-	if (!target)
-		return -ESRCH;
-
-	if (prio < -20)
-		prio = -20;
-	if (prio > 19)
-		prio = 19;
-
+	if (current_process->euid != ROOT_UID &&
+	    current_process->euid != target->uid &&
+	    current_process->euid != target->euid)
+		return -EPERM;
 	/* Raising priority (lowering nice) is privileged, as in Linux. */
 	if (prio < target->sched_nice && current_process->euid != ROOT_UID)
 		return -EACCES;
@@ -384,6 +384,34 @@ int64_t sys_setpriority(int which, int who, int prio)
 		sched_add(target);
 	}
 	return 0;
+}
+
+/* setpriority(2): every process @which/@who selects; ESRCH if none. */
+int64_t sys_setpriority(int which, int who, int prio)
+{
+	process_t *p;
+	int error = -ESRCH;
+	int rc;
+
+	if (!current_process)
+		return -ESRCH;
+	if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
+		return -EINVAL;
+
+	if (prio < -20)
+		prio = -20;
+	if (prio > 19)
+		prio = 19;
+
+	for (p = process_list; p; p = p->next)
+	{
+		if (!prio_who_matches(p, which, who))
+			continue;
+		rc = set_one_prio(p, prio);
+		if (error == -ESRCH || rc != 0)
+			error = rc;
+	}
+	return error;
 }
 
 /*
@@ -402,23 +430,23 @@ int64_t sys_sched_yield(void)
 
 int64_t sys_getpriority(int which, int who)
 {
-	process_t *target;
+	process_t *p;
+	int64_t best = -ESRCH;
 
 	if (!current_process)
 		return -ESRCH;
-	if (which != PRIO_PROCESS)
-	{
-		if (which == PRIO_PGRP || which == PRIO_USER)
-			return -EOPNOTSUPP;
+	if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
 		return -EINVAL;
+
+	/* The highest priority (lowest nice) among the matches. */
+	for (p = process_list; p; p = p->next)
+	{
+		if (!prio_who_matches(p, which, who))
+			continue;
+		if (20 - (int)p->sched_nice > best)
+			best = 20 - (int)p->sched_nice;
 	}
-
-	target = (who == 0) ? current_process
-			    : process_find_by_pid((pid_t)who);
-	if (!target)
-		return -ESRCH;
-
-	return (int64_t)(20 - (int)target->sched_nice);
+	return best;
 }
 
 int64_t sys_getpgid(pid_t pid)
