@@ -12,3 +12,4 @@ fs_fifo_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
 fs_mknod_chr_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
 fs_symlink_ext2_remount TCONF  # the arm64 guest has no second (ext2 scratch) disk
 fs_fat_mknod_eperm TCONF  # the arm64 guest has no FAT16 scratch disk
+fs_rename_dir_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk

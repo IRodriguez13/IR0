@@ -1379,6 +1379,23 @@ int fs_rename_dir_tmpfs(void)
 	return CONF_PASS;
 }
 
+/* rename(2) of a directory on ext2: ".." and both parents follow it. */
+int fs_rename_dir_ext2(void)
+{
+	int r;
+
+	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	if (r != 0)
+		return r;
+	/* The scratch disk is shared by the ext2 cases: names of its own. */
+	r = rename_dir_in("t/ra", "t/rb", "t/rc", "t/rc/rb", "t/rc/rb/f",
+			  "t/re", "t/rc/rb/x");
+	if (r != CONF_PASS)
+		return r;
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
 /* FAT16 stores no FIFO, device or symlink: mknod and symlink are EPERM. */
 int fs_fat_mknod_eperm(void)
 {

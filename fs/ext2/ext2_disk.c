@@ -1413,6 +1413,109 @@ static int ext2_link_path(const char *oldpath, const char *newpath)
 	return 0;
 }
 
+/* Point the ".." entry of directory @dir (second in its first block) at @parent. */
+static int ext2_set_dotdot(struct ext2_vol *v, uint32_t dir, uint32_t parent)
+{
+	struct ext2_inode inode;
+	struct ext2_dirent *dot;
+	struct ext2_dirent *dotdot;
+	uint8_t *buf;
+	int ret;
+
+	ret = ext2_read_inode(v, dir, &inode);
+	if (ret != 0)
+		return ret;
+	if (inode.i_block[0] == 0)
+		return -EIO;
+	buf = kmalloc(v->block_size);
+	if (!buf)
+		return -ENOMEM;
+	ret = ext2_read_block(v, inode.i_block[0], buf);
+	dot = (struct ext2_dirent *)buf;
+	if (ret == 0 && (dot->rec_len < 12 || dot->rec_len + 12u > v->block_size))
+		ret = -EIO;
+	if (ret == 0)
+	{
+		dotdot = (struct ext2_dirent *)(buf + dot->rec_len);
+		if (dotdot->name_len != 2 || memcmp((char *)dotdot + 8, "..", 2) != 0)
+			ret = -EIO;
+		else
+		{
+			dotdot->inode = parent;
+			ret = ext2_write_block(v, inode.i_block[0], buf);
+		}
+	}
+	kfree(buf);
+	return ret;
+}
+
+/*
+ * rename(2) within one volume; the VFS has removed a target already and
+ * refused a directory moved below itself. A directory keeps its inode:
+ * its ".." and the link counts of both parents follow it (Linux
+ * ext2_rename()).
+ */
+static int ext2_rename_path(const char *oldpath, const char *newpath)
+{
+	char old_rel[EXT2_MAX_PATH];
+	char new_rel[EXT2_MAX_PATH];
+	char old_name[EXT2_NAME_MAX + 1];
+	char new_name[EXT2_NAME_MAX + 1];
+	int old_root = 0;
+	int new_root = 0;
+	struct ext2_vol *v = ext2_find(oldpath, old_rel, sizeof(old_rel), &old_root);
+	struct ext2_inode inode;
+	uint32_t old_parent;
+	uint32_t new_parent;
+	uint32_t ino;
+	uint32_t existing;
+	int isdir;
+	int ret;
+
+	if (!v || old_root)
+		return -ENOENT;
+	if (ext2_find(newpath, new_rel, sizeof(new_rel), &new_root) != v)
+		return -EXDEV;
+	if (new_root)
+		return -EBUSY;
+	ret = ext2_resolve_parent(v, old_rel, &old_parent, old_name,
+				  sizeof(old_name));
+	if (ret == 0)
+		ret = ext2_resolve_parent(v, new_rel, &new_parent, new_name,
+					  sizeof(new_name));
+	if (ret == 0)
+		ret = ext2_lookup(v, old_parent, old_name, &ino);
+	if (ret == 0)
+		ret = ext2_read_inode(v, ino, &inode);
+	if (ret != 0)
+		return ret;
+	if (ext2_lookup(v, new_parent, new_name, &existing) == 0)
+		return -EEXIST;
+	isdir = (inode.i_mode & EXT2_S_IFMT) == EXT2_S_IFDIR;
+	if (isdir && old_parent != new_parent)
+	{
+		ret = ext2_change_links(v, new_parent, 1);
+		if (ret != 0)
+			return ret;
+	}
+	ret = ext2_dir_add(v, new_parent, new_name, ino, ext2_ft_of(inode.i_mode));
+	if (ret == 0)
+		ret = ext2_dir_remove(v, old_parent, old_name, &existing);
+	if (ret != 0)
+	{
+		if (isdir && old_parent != new_parent)
+			(void)ext2_change_links(v, new_parent, -1);
+		return ret;
+	}
+	if (isdir && old_parent != new_parent)
+	{
+		ret = ext2_set_dotdot(v, ino, new_parent);
+		if (ret == 0)
+			ret = ext2_change_links(v, old_parent, -1);
+	}
+	return ret;
+}
+
 static int ext2_chown_path(const char *path, uid_t owner, gid_t group)
 {
 	char rel[EXT2_MAX_PATH];
@@ -1653,6 +1756,7 @@ static struct vfs_ops ext2_ops = {
 	.unlink = ext2_unlink_path,
 	.rmdir = ext2_rmdir_path,
 	.link = ext2_link_path,
+	.rename = ext2_rename_path,
 	.mknod = ext2_mknod_path,
 	.symlink = ext2_symlink_path,
 	.readlink = ext2_readlink_path,
