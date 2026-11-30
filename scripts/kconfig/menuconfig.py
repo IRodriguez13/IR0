@@ -23,6 +23,15 @@ AUTOCONF_H   = os.path.join(AUTOCONF_DIR, "autoconf.h")
 VALID_UI_LANGS = ("en", "es")
 ARCH_SYMBOLS = ("ARCH_X86_64", "ARCH_ARM64")
 
+USAGE = """usage: menuconfig.py [--sync | --preset NAME | --set SYMBOL=value ...]
+                         [--sync-capabilities [--defconfig-only] [--dry-run]]
+                         [--mandocs en|es|all] [--lang en|es]
+
+With no action it starts the interactive configuration TUI. The TUI requires
+stdin and stdout to be terminals; scripted callers should use --sync, --preset
+or --set instead.
+"""
+
 I18N = {
     "en": {
         "title": " IR0 Kernel Configuration ",
@@ -1262,11 +1271,15 @@ def confirm(stdscr, msg, h, w):
 # ---------------------------------------------------------------------------
 
 def main():
+    args = sys.argv[1:]
+
+    if args and args[0] in ("-h", "--help"):
+        print(USAGE, end="")
+        return
+
     if not os.path.isfile(KCONFIG_PATH):
         print(f"Error: {KCONFIG_PATH} not found", file=sys.stderr)
         sys.exit(1)
-
-    args = sys.argv[1:]
 
     # --sync-capabilities [--defconfig-only] [--dry-run]
     if len(args) > 0 and args[0] == "--sync-capabilities":
@@ -1328,6 +1341,19 @@ def main():
         enforce_dependencies(symbols)
         save_config(symbols)
         args = args[2:]
+
+    if args:
+        print(f"unknown menuconfig option: {args[0]}", file=sys.stderr)
+        print(USAGE, file=sys.stderr, end="")
+        sys.exit(2)
+
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print(
+            "menuconfig requires an interactive terminal; use --sync, "
+            "--preset or --set for non-interactive configuration",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     # Interactive: symbols already merged with Kconfig defaults via load_dotconfig
     curses.wrapper(run_menu, symbols)

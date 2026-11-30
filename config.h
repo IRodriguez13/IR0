@@ -178,11 +178,10 @@
  * KERNEL_ENABLE_EXAMPLE_DRIVERS
  * Enable multi-language example drivers registration in kernel
  * 
- * This flag is automatically set by the Makefile when drivers are enabled.
+ * This flag is derived from CONFIG_ENABLE_EXAMPLE_DRIVERS in Kconfig.
  * Default: 0 (disabled)
  * 
- * To enable: make en-ext-drv && make ir0
- * The Makefile will automatically pass -DKERNEL_ENABLE_EXAMPLE_DRIVERS=1
+ * To enable: make menuconfig, enable the option, then make ir0.
  * 
  * Note: This flag controls both compilation and runtime registration
  */

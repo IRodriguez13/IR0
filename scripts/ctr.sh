@@ -14,6 +14,9 @@ make -s ARCH=x86_64 kernel-x64.bin
 echo "== CTR: arch-guard =="
 make -s arch-guard
 
+echo "== CTR: documented Make interface =="
+make -s make-interface-check
+
 echo "== CTR: build-matrix-min =="
 make -s build-matrix-min
 

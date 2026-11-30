@@ -833,19 +833,10 @@ RUST_DRIVER_OBJS =
 CPP_DRIVER_OBJS = 
 MULTILANG_DRIVER_SUPPORT_OBJ = 
 
-# Include example drivers only if KERNEL_ENABLE_EXAMPLE_DRIVERS is enabled
-# These are test/example drivers and should not be compiled by default
--include .example_drivers_enabled
-ifneq ($(CONFIG_ENABLE_EXAMPLE_DRIVERS),)
+# Example drivers are a normal Kconfig choice.  The old workspace-local
+# .example_drivers_enabled override made identical source trees build
+# differently and kept a second, undocumented Make interface alive.
 ifeq ($(CONFIG_ENABLE_EXAMPLE_DRIVERS),y)
-RUST_DRIVER_OBJS += rust/drivers/rust_simple_driver.o
-CPP_DRIVER_OBJS += cpp/examples/cpp_example.o
-MULTILANG_DRIVER_SUPPORT_OBJ += drivers/multilang_drivers.o
-CFLAGS += -DKERNEL_ENABLE_EXAMPLE_DRIVERS=1
-else
-CFLAGS += -DKERNEL_ENABLE_EXAMPLE_DRIVERS=0
-endif
-else ifeq ($(ENABLE_EXAMPLE_DRIVERS),1)
 RUST_DRIVER_OBJS += rust/drivers/rust_simple_driver.o
 CPP_DRIVER_OBJS += cpp/examples/cpp_example.o
 MULTILANG_DRIVER_SUPPORT_OBJ += drivers/multilang_drivers.o
@@ -1342,11 +1333,12 @@ help:
 	@echo "  make test                    Test TUI"
 	@echo "  make test SUITE=host,ktest   Run catalog suites"
 	@echo "  make test SUITE=list         List catalog suites"
+	@echo "  make make-interface-check    Verify the documented Make interface"
 	@echo ""
 	@echo "Documentation:"
 	@echo "  make sync-mandocs            Rebuild + install man pages (no sudo)"
 	@echo "  make man TOPIC=boot          Open IR0-boot without MANPATH setup"
-	@echo "  make mandocs | mandocs-en|es Build manuals"
+	@echo "  make mandocs | mandocs-en | mandocs-es  Build manuals"
 	@echo "  make mandocs-view            Open installed IR0-krnl"
 	@echo "  make ai-dev-rules-install    Install tracked rules into .cursor/"
 	@echo ""
@@ -1407,79 +1399,6 @@ unibuild-clean:
 	fi
 	@$(KERNEL_ROOT)/scripts/unibuild-clean.sh "$(FILE)"
 
-# TEST DRIVERS - MULTI-LANGUAGE EXAMPLES (OPTIONAL)
-
-# Rust test driver
-RUST_TEST_DRIVER = rust/drivers/rust_simple_driver.rs
-RUST_TEST_OBJ = rust/drivers/rust_simple_driver.o
-
-# C++ test driver
-CPP_TEST_DRIVER = cpp/examples/cpp_example.cpp
-CPP_TEST_OBJ = cpp/examples/cpp_example.o
-
-# Enable example drivers for next build
-en-ext-drv:
-	@echo "ENABLE_EXAMPLE_DRIVERS=1" > .example_drivers_enabled
-	@echo "✓ Example drivers enabled - will be compiled on next build"
-
-# Disable example drivers
-dis-ext-drv:
-	@rm -f .example_drivers_enabled
-	@echo "✓ Example drivers disabled - will not be compiled"
-
-# Compile Rust test driver using unibuild
-test-driver-rust: $(RUST_TEST_DRIVER)
-	@echo "🦀 Compiling Rust test driver with unibuild..."
-	@$(KERNEL_ROOT)/scripts/unibuild.sh -rust $(RUST_TEST_DRIVER)
-	@if [ -f $(RUST_TEST_OBJ) ]; then \
-		echo "✓ Rust driver compiled: $(RUST_TEST_OBJ)"; \
-	else \
-		echo "✗ Rust driver compilation failed"; \
-		exit 1; \
-	fi
-
-# Compile C++ test driver using unibuild
-test-driver-cpp: $(CPP_TEST_DRIVER)
-	@echo "➕ Compiling C++ test driver with unibuild..."
-	@$(KERNEL_ROOT)/scripts/unibuild.sh -cpp $(CPP_TEST_DRIVER)
-	@if [ -f $(CPP_TEST_OBJ) ]; then \
-		echo "✓ C++ driver compiled: $(CPP_TEST_OBJ)"; \
-	else \
-		echo "✗ C++ driver compilation failed"; \
-		exit 1; \
-	fi
-
-# Compile all test drivers (standalone compilation, not included in kernel)
-test-drivers: test-driver-rust test-driver-cpp
-	@echo ""
-	@echo "╔════════════════════════════════════════════════════════════╗"
-	@echo "║          TEST DRIVERS COMPILATION COMPLETE                 ║"
-	@echo "╚════════════════════════════════════════════════════════════╝"
-	@echo ""
-	@echo "✓ Rust driver:  $(RUST_TEST_OBJ)"
-	@echo "✓ C++ driver:   $(CPP_TEST_OBJ)"
-	@echo ""
-	@echo "Note: These are standalone objects. To include in kernel build:"
-	@echo "      make en-ext-drv && make ir0"
-	@echo "      make dis-ext-drv && make ir0"
-	@echo ""
-
-# Clean test driver objects
-test-drivers-clean:
-	@echo "Cleaning test driver objects..."
-	@if [ -n "$(RUST_ONLY)" ]; then \
-		rm -f $(RUST_TEST_OBJ); \
-		echo "✓ Rust driver objects cleaned"; \
-	elif [ -n "$(CPP_ONLY)" ]; then \
-		rm -f $(CPP_TEST_OBJ); \
-		echo "✓ C++ driver objects cleaned"; \
-	else \
-		rm -f $(RUST_TEST_OBJ); \
-		rm -f $(CPP_TEST_OBJ); \
-		echo "✓ All test driver objects cleaned"; \
-	fi
-
-
 # PHONY TARGETS
 
 .PHONY: all clean ir0 run help gui console debug fullscreen gdb \
@@ -1489,9 +1408,11 @@ test-drivers-clean:
 	sync-menuconfig-defconfig-check \
 	headers_install uapi-check ir0-minix-inject-path ir0-verify-minix-path verify-ext2-rootfs verify-rootfs check-env \
 	unibuild unibuild-cpp unibuild-rust unibuild-clean \
-	en-ext-drv dis-ext-drv test-driver-rust test-driver-cpp test-drivers test-drivers-clean \
 	format analyze compile-commands disasm stack-usage print-build-objects build-graph-audit \
-	arch-guard
+	arch-guard make-interface-check
+
+make-interface-check:
+	@bash $(KERNEL_ROOT)/scripts/check-make-interface.sh
 
 # Positional modifiers are accepted as goals and intentionally do nothing on
 # their own: `make ir0 arm64` and `make run arm64 console` carry the action.

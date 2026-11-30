@@ -90,6 +90,24 @@ def main() -> int:
         (tree / "scripts/kconfig").mkdir(parents=True)
         shutil.copy2(ROOT / "scripts/kconfig/menuconfig.py", tree / "scripts/kconfig")
 
+        help_proc = subprocess.run(
+            [sys.executable, str(tree / "scripts/kconfig/menuconfig.py"), "--help"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if help_proc.returncode != 0 or "usage: menuconfig.py" not in help_proc.stdout:
+            errors.append("--help must succeed without a terminal")
+
+        tty_proc = subprocess.run(
+            [sys.executable, str(tree / "scripts/kconfig/menuconfig.py")],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if tty_proc.returncode != 2 or "requires an interactive terminal" not in tty_proc.stderr:
+            errors.append("non-interactive TUI must fail with an actionable error")
+
         # 1. defconfig names one profile: --sync must not switch the others on.
         shutil.copy2(tree / "setup/defconfig", tree / ".config")
         run_tool(tree, "--sync")
