@@ -309,6 +309,25 @@ int64_t sys_clock_gettime(int clock_id, struct timespec *tp)
 }
 
 /*
+ * clock_getres(2): every clock sys_clock_gettime() reads advances with the
+ * 1 ms clock tick. An unknown clock is EINVAL; a NULL @res is allowed.
+ */
+int64_t sys_clock_getres(int clock_id, struct timespec *res)
+{
+	struct timespec kres;
+
+	if (clock_id < CLOCK_REALTIME || clock_id > CLOCK_BOOTTIME)
+		return -EINVAL;
+	if (!res)
+		return 0;
+	kres.tv_sec = 0;
+	kres.tv_nsec = 1000000L;
+	if (copy_to_user(res, &kres, sizeof(kres)) != 0)
+		return -EFAULT;
+	return 0;
+}
+
+/*
  * Linux clock_nanosleep(): REALTIME, MONOTONIC and BOOTTIME (which is
  * MONOTONIC here) can be slept on; the other known clocks have no nsleep
  * (EOPNOTSUPP) and any other id is EINVAL. Sets *@realtime for REALTIME.

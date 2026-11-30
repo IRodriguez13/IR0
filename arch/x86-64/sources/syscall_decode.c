@@ -26,6 +26,7 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_chmod: return IR0_SYSCALL_CHMOD;
 	case __NR_chown: return IR0_SYSCALL_CHOWN;
 	case __NR_chroot: return IR0_SYSCALL_CHROOT;
+	case __NR_clock_getres: return IR0_SYSCALL_CLOCK_GETRES;
 	case __NR_clock_gettime: return IR0_SYSCALL_CLOCK_GETTIME;
 	case __NR_clock_gettime64: return IR0_SYSCALL_CLOCK_GETTIME64;
 	case __NR_clock_nanosleep: return IR0_SYSCALL_CLOCK_NANOSLEEP;

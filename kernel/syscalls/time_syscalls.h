@@ -19,6 +19,7 @@
 
 int64_t sys_gettimeofday(struct timeval *tv, void *tz);
 int64_t sys_clock_gettime(int clock_id, struct timespec *tp);
+int64_t sys_clock_getres(int clock_id, struct timespec *res);
 int64_t sys_clock_nanosleep(int clock_id, int flags,
 			    const struct timespec *req, struct timespec *rem);
 int64_t sys_getitimer(int which, struct itimerval *curr_value);

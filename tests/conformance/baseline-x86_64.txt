@@ -4,4 +4,3 @@
 # See Documentation/conformance.md.
 
 mm_madvise_dontneed TCONF  # madvise is ENOSYS
-time_clock_getres TCONF  # clock_getres is ENOSYS

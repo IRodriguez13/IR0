@@ -249,3 +249,20 @@ int ltp_utimensat_tmpfs(void)
 	CHECK(rc == 0);
 	return CONF_PASS;
 }
+
+/* clock_getres(2) answers for every clock clock_gettime(2) reads. */
+int ltp_clock_getres_coarse(void)
+{
+	struct timespec ts;
+	int id;
+
+	for (id = CLOCK_REALTIME; id <= CLOCK_BOOTTIME; id++)
+	{
+		rt_fill(&ts, 0, sizeof(ts));
+		CHECK(S2(SYS_clock_getres, id, &ts) == 0);
+		CHECK(ts.tv_sec == 0 && ts.tv_nsec > 0);
+	}
+	EXPECT(S2(SYS_clock_getres, CLOCK_MONOTONIC_COARSE, 0), 0);
+	EXPECT_ERR(S2(SYS_clock_getres, 64, &ts), EINVAL);
+	return CONF_PASS;
+}
