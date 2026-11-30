@@ -317,7 +317,8 @@ static int minix_fs_ensure_root_inode(void)
 
   perms = (mode_t)(root.i_mode & 0777);
   if (perms == 0)
-    perms = (mode_t)(MINIX_IRWXU | MINIX_IRGRP | MINIX_IROTH);
+    perms = (mode_t)(MINIX_IRWXU | MINIX_IRGRP | MINIX_IXGRP |
+                     MINIX_IROTH | MINIX_IXOTH);
 
   root.i_mode = (uint16_t)(MINIX_IFDIR | perms);
 
@@ -534,7 +535,8 @@ int minix_fs_format(void)
   // Create root inode
   minix_inode_t root_inode;
   memset(&root_inode, 0, sizeof(minix_inode_t));
-  root_inode.i_mode = MINIX_IFDIR | MINIX_IRWXU | MINIX_IRGRP | MINIX_IROTH;
+  root_inode.i_mode = MINIX_IFDIR | MINIX_IRWXU | MINIX_IRGRP | MINIX_IXGRP |
+                     MINIX_IROTH | MINIX_IXOTH; /* 0755, as mkfs.minix */
   root_inode.i_uid = 0;
   root_inode.i_size = 2 * sizeof(minix_dir_entry_t); // . and .. entries
   root_inode.i_time = 0;

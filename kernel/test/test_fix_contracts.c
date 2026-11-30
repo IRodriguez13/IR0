@@ -834,3 +834,19 @@ void ktest_shmget_metadata_oom_returns_enomem(void)
 	KASSERT_EQ(ret, (int64_t)-ENOMEM);
 	KTEST_END();
 }
+
+/*
+ * mkfs.minix makes the root directory 0755: everyone may search it. The
+ * in-kernel format of a blank disk must not leave it 0744, or no
+ * unprivileged path walk gets past "/".
+ */
+void ktest_minix_root_searchable(void)
+{
+	stat_t st;
+
+	KTEST_BEGIN("minix_root_searchable");
+	KASSERT_EQ(vfs_stat("/", &st), 0);
+	KASSERT(S_ISDIR(st.st_mode));
+	KASSERT_EQ((unsigned)(st.st_mode & 0111), 0111U);
+	KTEST_END();
+}

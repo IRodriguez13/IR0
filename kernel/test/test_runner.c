@@ -143,6 +143,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_oom_reclaim_before_kill, "oom_reclaim_before_kill", 1 },
 	{ ktest_readlink_returns_copied_bytes,
 	  "readlink_returns_copied_bytes", 1 },
+	{ ktest_minix_root_searchable, "minix_root_searchable", 1 },
 	{ ktest_fstat_redirected_stdio_is_file,
 	  "fstat_redirected_stdio_is_file", 1 },
 	{ ktest_lseek_redirected_stdio_uses_file,

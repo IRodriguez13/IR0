@@ -99,6 +99,7 @@ void ktest_sock_stream_accept_fifo_backlog(void);
 void ktest_sock_stream_segmented_queue(void);
 void ktest_oom_reclaim_before_kill(void);
 void ktest_readlink_returns_copied_bytes(void);
+void ktest_minix_root_searchable(void);
 void ktest_fstat_redirected_stdio_is_file(void);
 void ktest_lseek_redirected_stdio_uses_file(void);
 void ktest_read_efault_keeps_offset(void);
