@@ -44,7 +44,8 @@ int64_t sys_symlink(const char *target, const char *linkpath);
 int64_t sys_symlinkat(const char *target, int dirfd, const char *linkpath);
 int64_t sys_fchmod(int fd, mode_t mode);
 int64_t sys_fchown(int fd, uid_t owner, gid_t group);
-int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags);
+int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode);
+int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags);
 int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
 		     int flags);
 int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev);

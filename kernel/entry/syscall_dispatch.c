@@ -129,7 +129,8 @@ WRAP1(sys_sysinfo, void *)
 WRAP2(sys_swapon, const char *, int)
 WRAP1(sys_swapoff, const char *)
 WRAP2(sys_access, const char *, int)
-WRAP4(sys_faccessat, int, const char *, int, int)
+WRAP3(sys_faccessat, int, const char *, int)
+WRAP4(sys_faccessat2, int, const char *, int, int)
 WRAP1(sys_dup, int)
 WRAP3(sys_dup3, int, int, int)
 WRAP3(sys_exec, const char *, char *const *, char *const *)
@@ -156,7 +157,8 @@ WRAP2(sys_dup2, int, int)
 WRAP2(sys_flock, int, int)
 WRAP2(sys_fchmod, int, mode_t)
 WRAP3(sys_fchown, int, uid_t, gid_t)
-WRAP4(sys_fchmodat, int, const char *, mode_t, int)
+WRAP3(sys_fchmodat, int, const char *, mode_t)
+WRAP4(sys_fchmodat2, int, const char *, mode_t, int)
 WRAP5(sys_fchownat, int, const char *, uid_t, gid_t, int)
 WRAP4(sys_mknodat, int, const char *, unsigned int, unsigned int)
 WRAP3(sys_mknod, const char *, unsigned int, unsigned int)
@@ -317,9 +319,11 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_EXIT] = wrap_sys_exit;
   syscall_semantic_table[IR0_SYSCALL_EXIT_GROUP] = wrap_sys_exit_group;
   syscall_semantic_table[IR0_SYSCALL_FACCESSAT] = wrap_sys_faccessat;
+  syscall_semantic_table[IR0_SYSCALL_FACCESSAT2] = wrap_sys_faccessat2;
   syscall_semantic_table[IR0_SYSCALL_FCHDIR] = wrap_sys_fchdir;
   syscall_semantic_table[IR0_SYSCALL_FCHMOD] = wrap_sys_fchmod;
   syscall_semantic_table[IR0_SYSCALL_FCHMODAT] = wrap_sys_fchmodat;
+  syscall_semantic_table[IR0_SYSCALL_FCHMODAT2] = wrap_sys_fchmodat2;
   syscall_semantic_table[IR0_SYSCALL_FCHOWN] = wrap_sys_fchown;
   syscall_semantic_table[IR0_SYSCALL_FCHOWNAT] = wrap_sys_fchownat;
   syscall_semantic_table[IR0_SYSCALL_FCNTL] = wrap_sys_fcntl;

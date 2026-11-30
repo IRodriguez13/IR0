@@ -183,5 +183,7 @@
 #define __NR_memfd_create    319
 #define __NR_execveat        322
 #define __NR_statx           332
+#define __NR_faccessat2      439
+#define __NR_fchmodat2       452
 
 #endif /* _ASM_X86_UNISTD_H */

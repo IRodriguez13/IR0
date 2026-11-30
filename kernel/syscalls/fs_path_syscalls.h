@@ -34,7 +34,8 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
 int64_t sys_rename(const char *oldpath, const char *newpath);
 int64_t sys_uname(struct utsname *buf);
 int64_t sys_access(const char *pathname, int mode);
-int64_t sys_faccessat(int dirfd, const char *pathname, int mode, int flags);
+int64_t sys_faccessat(int dirfd, const char *pathname, int mode);
+int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags);
 int64_t sys_chdir(const char *pathname);
 /*
  * Kernel-path chdir (no userspace pointer check). Used by sys_fchdir and

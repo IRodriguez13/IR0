@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Case list for linux_abi_ltp.c (green: make ir0-selftest-ltp-abi). */
+CONF_CASE(ltp_fchmodat_ignores_fourth_arg)
+CONF_CASE(ltp_faccessat_ignores_fourth_arg)

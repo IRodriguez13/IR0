@@ -552,7 +552,7 @@ int64_t sys_access(const char *pathname, int mode)
   return access_check(resolved, mode, &cred);
 }
 
-int64_t sys_faccessat(int dirfd, const char *pathname, int mode, int flags)
+int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
 {
   struct ir0_task_cred cred;
   char resolved[256];
@@ -581,6 +581,12 @@ int64_t sys_faccessat(int dirfd, const char *pathname, int mode, int flags)
     cred.egid = cred.gid;
   }
   return access_check(resolved, mode, &cred);
+}
+
+/* faccessat(2) has no flags argument (fs/open.c); faccessat2(2) adds it. */
+int64_t sys_faccessat(int dirfd, const char *pathname, int mode)
+{
+  return sys_faccessat2(dirfd, pathname, mode, 0);
 }
 
 /**

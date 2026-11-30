@@ -484,7 +484,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
   return vfs_chown(resolved, owner, group);
 }
 
-int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags)
+int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags)
 {
   char resolved[256];
   stat_t st;
@@ -505,6 +505,12 @@ int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags)
     return -EPERM;
 
   return vfs_chmod(resolved, mode);
+}
+
+/* fchmodat(2) has no flags argument (fs/open.c); fchmodat2(2) adds it. */
+int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode)
+{
+  return sys_fchmodat2(dirfd, pathname, mode, 0);
 }
 
 int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,

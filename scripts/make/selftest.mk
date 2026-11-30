@@ -770,10 +770,11 @@ ir0-selftest-fpsimd: ir0-selftest-fpsimd-x86 ir0-selftest-fpsimd-arm64
 # checks that ran ahead of the copy), kexec (kexec_load architecture
 # check), tty (console line discipline, TIOCSTI-driven), sigframe
 # (handler frame placement and the mask after longjmp), sleep
-# (clock_nanosleep and sched_yield) and input (evdev and uinput).
+# (clock_nanosleep and sched_yield), input (evdev and uinput) and ltp
+# (divergences found by the LTP syscalls set).
 # Built with the conformance runner, which fails the target unless every
 # case listed in linux_abi_<group>.h passes.
-IR0_ABI_SELFTESTS := sock mm fs signals uaccess kexec tty sigframe sleep input
+IR0_ABI_SELFTESTS := sock mm fs signals uaccess kexec tty sigframe sleep input ltp
 IR0_ABI_SELFTEST_RUN := python3 $(KERNEL_ROOT)/scripts/ir0_conformance.py run \
 	--mode conformance --timeout 300
 
