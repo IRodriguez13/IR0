@@ -484,116 +484,13 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   return fd;
 }
 
-static int64_t pseudo_bind_dir_fd(const char *path, int ir0_flags)
-{
-  fd_entry_t *fd_table;
-  stat_t st;
-  int access_rc;
-  int fd;
-
-  if (!path || !current_process)
-    return -EINVAL;
-  if (!(ir0_flags & O_DIRECTORY))
-    return -EISDIR;
-
-  if (ir0_stat_path_routed(path, &st) != 0)
-    return -ENOENT;
-  if (!S_ISDIR(st.st_mode))
-    return -ENOTDIR;
-  access_rc = ir0_open_access_path_routed(path, ir0_flags,
-                                          ir0_current_cred());
-  if (access_rc != 0)
-    return access_rc;
-
-  fd = fd_alloc_lowest(0);
-  if (fd < 0)
-    return fd;
-  fd_table = get_process_fd_table();
-  if (!fd_table)
-    return -ESRCH;
-
-  fd_table[fd].in_use = true;
-  strncpy(fd_table[fd].path, path, sizeof(fd_table[fd].path) - 1);
-  fd_table[fd].path[sizeof(fd_table[fd].path) - 1] = '\0';
-  fd_table[fd].flags = ir0_flags;
-  fd_table[fd].fd_flags = (ir0_flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-  fd_table[fd].vfs_file = NULL;
-  fd_table[fd].offset = 0;
-  fd_table[fd].is_pipe = false;
-  fd_table[fd].is_socket = false;
-  fd_entry_devfs_unbind(&fd_table[fd]);
-  fd_table[fd].is_pseudo = false;
-  fd_table[fd].pipe_end = -1;
-  fd_slot_note_created(&fd_table[fd]);
-  return fd;
-}
-
-static int64_t devfs_open_resolved_node(const char *path, int ir0_flags)
-{
-  devfs_node_t *node;
-  int64_t drc;
-  int64_t open_ret;
-
-  ensure_devfs_init();
-  node = devfs_find_node(path);
-  if (!node)
-  {
-    return -ENOENT;
-  }
-  drc = ir0_open_access_path_routed(path, ir0_flags,
-                                    ir0_current_cred());
-  if (drc != 0)
-  {
-    return drc;
-  }
-  drc = devfs_open_node(node, ir0_flags);
-  if (drc < 0)
-  {
-    return drc;
-  }
-  open_ret = devfs_bind_fd_slot(path, node, ir0_flags);
-  if (open_ret < 0)
-  {
-    devfs_pty_abort_pending_master();
-    devfs_close_node(node);
-    return open_ret;
-  }
-  return open_ret;
-}
-
-/*
- * Route open(2) after path resolution so cwd-relative paths like ./stdin
- * from /dev reach devfs (same order as openat/stat).
- */
+/* open(2) of the resolved path; /dev/shm names are POSIX shm objects. */
 static int64_t sys_open_routed_resolved(char *resolved, int ir0_flags,
                                         int linux_open_flags, mode_t mode,
                                         int dirfd_dbg)
 {
-  int64_t open_ret;
-
-  if (ir0_is_dev_path(resolved))
-  {
-    if (posix_shm_path_is(resolved))
-    {
-      open_ret = posix_shm_try_open(resolved, ir0_flags, mode);
-      return open_ret;
-    }
-    if (strcmp(resolved, "/dev") == 0 || strcmp(resolved, "/dev/") == 0 ||
-        devfs_is_virtual_subdir(resolved))
-    {
-      if (!(ir0_flags & O_DIRECTORY))
-        return -EISDIR;
-      ensure_devfs_init();
-      return pseudo_bind_dir_fd(resolved, ir0_flags);
-    }
-    if (strncmp(resolved, "/dev/", 5) == 0)
-    {
-      ensure_devfs_init();
-      return devfs_open_resolved_node(resolved, ir0_flags);
-    }
-    return -ENOENT;
-  }
-
+  if (posix_shm_path_is(resolved))
+    return posix_shm_try_open(resolved, ir0_flags, mode);
   return sys_open_vfs_resolved(resolved, ir0_flags, linux_open_flags, mode,
                                dirfd_dbg);
 }

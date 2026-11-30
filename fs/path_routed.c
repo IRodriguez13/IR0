@@ -41,12 +41,6 @@ int ir0_stat_path_routed(const char *path, stat_t *st)
     if (!path || !st)
         return -EINVAL;
 
-    if (ir0_is_dev_path(path))
-    {
-        ensure_devfs_init();
-        return devfs_stat_path(path, st);
-    }
-
     return vfs_stat(path, st);
 }
 
@@ -70,11 +64,6 @@ int ir0_chown_path_routed(const char *path, uid_t owner, gid_t group)
 {
     if (!path)
         return -EINVAL;
-    if (ir0_is_dev_path(path))
-    {
-        ensure_devfs_init();
-        return devfs_chown_path(path, owner, group);
-    }
     return vfs_chown(path, owner, group);
 }
 
@@ -139,18 +128,6 @@ int ir0_getdents_path_routed(const char *path, struct vfs_dirent *entries,
     if (!path || !entries || max_entries <= 0)
         return -EINVAL;
 
-    if (strcmp(path, "/dev") == 0 || strcmp(path, "/dev/") == 0)
-    {
-        ensure_devfs_init();
-        return devfs_readdir_root(entries, max_entries);
-    }
-
-    if (ir0_is_dev_path(path) && devfs_is_virtual_subdir(path))
-    {
-        ensure_devfs_init();
-        return devfs_readdir_subdir(path, entries, max_entries);
-    }
-
     return vfs_readdir(path, entries, max_entries);
 }
 
@@ -173,12 +150,9 @@ int ir0_path_walk_search(const char *path)
 
     if (!path || path[0] != '/' || !cred || ir0_cred_is_root())
         return 0;
-    if (!ir0_is_dev_path(path))
-    {
-        rc = vfs_check_dir_traverse(path);
-        if (rc != -ENOENT)
-            return rc;
-    }
+    rc = vfs_check_dir_traverse(path);
+    if (rc != -ENOENT)
+        return rc;
     for (p = strchr(path + 1, '/'); p; p = strchr(p + 1, '/'))
     {
         size_t len = (size_t)(p - path);

@@ -744,40 +744,6 @@ int vfs_statfs(const char *path, struct ir0_statfs *buf)
 	if (ret != 0)
 		return ret;
 
-	/*
-	 * /dev is not a VFS mount yet, so vfs_find_mount() below would
-	 * attribute it to the root mount and make df report it with the
-	 * size of the disk. They hold no blocks; report the Linux magic and
-	 * zeros, which is also what df needs to skip them without -a.
-	 */
-	{
-		static const struct
-		{
-			const char *prefix;
-			uint32_t magic;
-		} pseudo[] = {
-			{ "/dev", IR0_TMPFS_MAGIC },
-		};
-		size_t i;
-
-		for (i = 0; i < sizeof(pseudo) / sizeof(pseudo[0]); i++)
-		{
-			size_t plen = strlen(pseudo[i].prefix);
-
-			if (strncmp(path, pseudo[i].prefix, plen) != 0)
-				continue;
-			if (path[plen] != '\0' && path[plen] != '/')
-				continue;
-
-			memset(buf, 0, sizeof(*buf));
-			buf->f_type = pseudo[i].magic;
-			buf->f_bsize = 4096;
-			buf->f_frsize = 4096;
-			buf->f_namelen = 255;
-			return 0;
-		}
-	}
-
 	m = vfs_find_mount(path);
 	if (!m || !m->fs || !m->fs->name)
 		return -ENODEV;

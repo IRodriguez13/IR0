@@ -707,6 +707,50 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
     return vfs_ops_mknod(ops, path, mode, rdev);
 }
 
+int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
+                   gid_t gid)
+{
+    struct vfs_ops *ops;
+    stat_t st;
+    int ret;
+
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_fs_op_acquire();
+    ops = vfs_ops_for_path(path);
+    if (!ops || !ops->stat)
+        ret = -ENOENT;
+    else if (vfs_ops_stat(ops, path, &st) == 0)
+        ret = ((st.st_mode & S_IFMT) == (mode & S_IFMT) &&
+               (S_ISDIR(mode) || st.st_rdev == rdev)) ? 0 : -EEXIST;
+    else if (S_ISDIR(mode))
+        ret = ops->mkdir ? vfs_ops_mkdir(ops, path, mode & 07777) : -EPERM;
+    else
+        ret = ops->mknod ? vfs_ops_mknod(ops, path, mode, rdev) : -EPERM;
+    if (ret == 0 && ops->chmod)
+        ret = vfs_ops_chmod(ops, path, mode & 07777);
+    if (ret == 0 && ops->chown)
+        ret = vfs_ops_chown(ops, path, uid, gid);
+    vfs_fs_op_release();
+    return ret;
+}
+
+int vfs_kern_unlink(const char *path)
+{
+    struct vfs_ops *ops;
+    int ret;
+
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_fs_op_acquire();
+    ops = vfs_ops_for_path(path);
+    ret = ops && ops->unlink ? vfs_ops_unlink(ops, path) : -ENOENT;
+    vfs_fs_op_release();
+    return ret;
+}
+
 int vfs_readlink(const char *path, char *buf, size_t buflen)
 {
     char rpath[VFS_PATH_MAX];

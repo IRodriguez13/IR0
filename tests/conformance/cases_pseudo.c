@@ -142,3 +142,119 @@ int fs_proc_self_walk(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* stat and getdents of /dev, /proc/self and /sys through the walk. */
+int fs_pseudo_namei(void)
+{
+	struct stat st;
+
+	conf_mounts();
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev", &st, 0), 0);
+	CHECK(S_ISDIR(st.st_mode));
+	CHECK(same_file("/dev/./null", "/dev/null"));
+	CHECK(same_file("/dev/../dev/null", "/dev/null"));
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/null", &st, 0), 0);
+	CHECK(S_ISCHR(st.st_mode));
+	EXPECT(st.st_rdev, 0x103);
+	EXPECT(dir_type("/dev", "null"), DT_CHR);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "/dev/null/x", &st, 0), ENOTDIR);
+	EXPECT(dir_type("/proc/self", "status"), DT_REG);
+	EXPECT(dir_type("/proc", "self"), DT_LNK);
+	CHECK(same_file("/proc/self/.", "/proc/self"));
+	EXPECT(dir_type("/sys", "kernel"), DT_DIR);
+	CHECK(same_file("/sys/kernel/../kernel", "/sys/kernel"));
+	return CONF_PASS;
+}
+
+/* A syslogd binds /dev/log and its clients connect to it (Linux devtmpfs). */
+int fs_dev_log_socket(void)
+{
+	struct sockaddr_un addr;
+	struct stat st;
+	unsigned int len;
+	char buf[8];
+	long s;
+	long c;
+
+	conf_mounts();
+	rt_fill(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	rt_copy(addr.sun_path, "/dev/log", 9);
+	len = (unsigned int)(sizeof(addr.sun_family) + 9);
+	(void)S3(SYS_unlinkat, AT_FDCWD, "/dev/log", 0);
+	OK(s, S3(SYS_socket, AF_UNIX, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, s, &addr, len), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/log", &st, 0), 0);
+	CHECK(S_ISSOCK(st.st_mode));
+	EXPECT(dir_type("/dev", "log"), DT_SOCK);
+	OK(c, S3(SYS_socket, AF_UNIX, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_connect, c, &addr, len), 0);
+	EXPECT(S3(SYS_write, c, "<13>hi", 6), 6);
+	EXPECT(S3(SYS_read, s, buf, sizeof(buf)), 6);
+	CHECK(rt_memeq(buf, "<13>hi", 6));
+	EXPECT(S1(SYS_close, c), 0);
+	EXPECT(S1(SYS_close, s), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/dev/log", 0), 0);
+	return CONF_PASS;
+}
+
+/* /dev keeps FIFOs and symlinks like any tmpfs. */
+int fs_dev_fifo_symlink(void)
+{
+	char buf[8];
+	int status = 0;
+	struct stat st;
+	long pid;
+	long fd;
+
+	conf_mounts();
+	(void)S3(SYS_unlinkat, AT_FDCWD, "/dev/conf_p", 0);
+	(void)S3(SYS_unlinkat, AT_FDCWD, "/dev/conf_l", 0);
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "/dev/conf_p", S_IFIFO | 0600, 0), 0);
+	EXPECT(S3(SYS_symlinkat, "null", AT_FDCWD, "/dev/conf_l"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/conf_l", &st, AT_SYMLINK_NOFOLLOW), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(dir_type("/dev", "conf_p"), DT_FIFO);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/dev/conf_l", O_WRONLY, 0));
+	EXPECT(S3(SYS_write, fd, "x", 1), 1);
+	EXPECT(S1(SYS_close, fd), 0);
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		long w = S4(SYS_openat, AT_FDCWD, "/dev/conf_p", O_WRONLY, 0);
+
+		rt_exit(w >= 0 && S3(SYS_write, w, "fifo", 4) == 4 ? 0 : 1);
+	}
+	CHECK(pid > 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/dev/conf_p", O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 4);
+	CHECK(rt_memeq(buf, "fifo", 4));
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT((status >> 8) & 0xff, 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/dev/conf_p", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/dev/conf_l", 0), 0);
+	return CONF_PASS;
+}
+
+/* A node made with mknod in /dev opens the driver its numbers name. */
+int fs_dev_mknod_driver(void)
+{
+	unsigned char buf[4] = { 1, 1, 1, 1 };
+	struct stat st;
+	long fd;
+
+	conf_mounts();
+	(void)S3(SYS_unlinkat, AT_FDCWD, "/dev/conf_zero", 0);
+	/* (1, 5) is /dev/zero. */
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "/dev/conf_zero", S_IFCHR | 0600, 0x105), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/conf_zero", &st, 0), 0);
+	CHECK(S_ISCHR(st.st_mode));
+	EXPECT(st.st_rdev, 0x105);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/dev/conf_zero", O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 4);
+	CHECK(buf[0] == 0 && buf[3] == 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/dev/conf_zero", 0), 0);
+	return CONF_PASS;
+}

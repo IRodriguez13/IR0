@@ -55,6 +55,77 @@ pid_t devfs_current_pid(void)
 static devfs_node_t *dev_nodes[MAX_DEV_NODES];
 static int num_dev_nodes = 0;
 
+/*
+ * devtmpfs (Linux drivers/base/devtmpfs.c): /dev is a tmpfs the kernel
+ * fills with one node per registered device, owned by root, with the
+ * node's Linux number. Opening it reaches the driver through st_rdev;
+ * everything else in /dev (FIFOs, sockets, symlinks) is plain tmpfs.
+ */
+#define DEVTMPFS_ROOT "/dev"
+
+static int devtmpfs_mounted;
+
+static int devtmpfs_node_path(const devfs_node_t *node, char *out, size_t size)
+{
+    int n = snprintf(out, size, DEVTMPFS_ROOT "/%s", node->entry.name);
+
+    return n > 0 && (size_t)n < size ? 0 : -ENAMETOOLONG;
+}
+
+void devtmpfs_create_node(devfs_node_t *node)
+{
+    char path[VFS_PATH_MAX];
+    char *slash;
+
+    if (!devtmpfs_mounted || !node || !node->entry.name ||
+        devtmpfs_node_path(node, path, sizeof(path)) != 0)
+        return;
+    /* Linux create_path(): the directories of a nested name. */
+    for (slash = strchr(path + sizeof(DEVTMPFS_ROOT), '/'); slash;
+         slash = strchr(slash + 1, '/'))
+    {
+        *slash = '\0';
+        (void)vfs_kern_mknod(path, S_IFDIR | 0755, 0, 0, 0);
+        *slash = '/';
+    }
+    if (vfs_kern_mknod(path, S_IFCHR | (node->entry.mode & 07777),
+                       node->entry.rdev, node->entry.uid,
+                       node->entry.gid) != 0)
+        klog_print("DEVTMPFS_NODE_FAIL\n");
+}
+
+void devtmpfs_delete_node(devfs_node_t *node)
+{
+    char path[VFS_PATH_MAX];
+    stat_t st;
+
+    if (!devtmpfs_mounted || !node || !node->entry.name ||
+        devtmpfs_node_path(node, path, sizeof(path)) != 0)
+        return;
+    /* Linux dev_mynode(): only the node this device made goes. */
+    if (vfs_stat(path, &st) == 0 && S_ISCHR(st.st_mode) &&
+        st.st_rdev == node->entry.rdev)
+        (void)vfs_kern_unlink(path);
+}
+
+int devtmpfs_mount(void)
+{
+    int ret;
+    int i;
+
+    ensure_devfs_init();
+    ret = vfs_mkdir(DEVTMPFS_ROOT, 0755);
+    if (ret != 0 && ret != -EEXIST)
+        klog_warn("DEVTMPFS", "no /dev directory on the root filesystem");
+    ret = vfs_mount("devtmpfs", DEVTMPFS_ROOT, "devtmpfs");
+    if (ret != 0)
+        return ret;
+    devtmpfs_mounted = 1;
+    for (i = 0; i < num_dev_nodes; i++)
+        devtmpfs_create_node(dev_nodes[i]);
+    return 0;
+}
+
 #if CONFIG_ENABLE_NETWORKING
 static int devfs_net_can_read(devfs_entry_t *entry, pid_t pid)
 {
@@ -122,7 +193,13 @@ int devfs_register_node(devfs_node_t *node)
         klog_print("DEVFS_DUP_DEVICE_ID\n");
         return -EEXIST;
     }
+    /* A node with no Linux number gets one from the local-use majors. */
+    if (node->entry.rdev == 0)
+        node->entry.rdev = IR0_MKDEV(DEVFS_DYN_MAJOR +
+                                     (node->entry.device_id >> 8),
+                                     node->entry.device_id & 0xFFu);
     dev_nodes[num_dev_nodes++] = node;
+    devtmpfs_create_node(node);
     return 0;
 }
 
@@ -137,6 +214,7 @@ void devfs_unregister_node(devfs_node_t *node)
 
     if (!node)
         return;
+    devtmpfs_delete_node(node);
     irq_flags = irq_save();
     for (i = 0; i < num_dev_nodes; i++)
     {

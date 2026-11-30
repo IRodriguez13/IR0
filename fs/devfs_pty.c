@@ -524,6 +524,7 @@ static int64_t dev_ptmx_open(devfs_entry_t *entry, int flags)
 	dev_pts_nodes[slot].entry.uid = 0;
 	dev_pts_nodes[slot].entry.gid = 0;
 	dev_pts_nodes[slot].entry.mode = 0620;
+	devtmpfs_create_node(&dev_pts_nodes[slot]);
 	pty_termios_ensure(p);
 	g_ptmx_pending_slot = slot;
 	g_ptmx_pending_pid = devfs_current_pid();

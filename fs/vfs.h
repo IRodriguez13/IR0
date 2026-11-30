@@ -222,6 +222,16 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev);
  */
 struct inode;
 int vfs_lookup_inode(const char *path, struct inode **out);
+/*
+ * The kernel's own nodes (Linux fs/init.c init_mknod()/init_unlink(),
+ * used by devtmpfs): no permission check and no umask. vfs_kern_mknod()
+ * makes the directory (S_IFDIR in @mode) or special file @path, or keeps
+ * the one there when it has the same type and device number, and gives
+ * it @mode's permissions and @uid/@gid; EEXIST for another file there.
+ */
+int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
+                   gid_t gid);
+int vfs_kern_unlink(const char *path);
 int vfs_readlink(const char *path, char *buf, size_t buflen);
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max);
 int vfs_chown(const char *path, uid_t owner, gid_t group);

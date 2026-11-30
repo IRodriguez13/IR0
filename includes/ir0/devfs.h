@@ -111,6 +111,17 @@ int64_t devfs_text_snap_read(const devfs_text_snap_t *snap, void *buf,
 
 /* Device filesystem management */
 int devfs_init(void);
+/* Local-use majors (Linux Documentation/admin-guide/devices.txt 240-254). */
+#define DEVFS_DYN_MAJOR 240u
+/*
+ * Mount devtmpfs on /dev and make a node for every registered device;
+ * from then on registering or unregistering a node adds or removes it.
+ * devtmpfs_create_node() also brings an existing node back to the
+ * registry's mode and owner (a reused pty).
+ */
+int devtmpfs_mount(void);
+void devtmpfs_create_node(devfs_node_t *node);
+void devtmpfs_delete_node(devfs_node_t *node);
 devfs_node_t *devfs_find_node(const char *path);
 devfs_node_t *devfs_find_node_by_id(uint32_t device_id);
 /* Node carrying a given Linux (major,minor); NULL when none claims it. */

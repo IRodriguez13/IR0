@@ -55,6 +55,7 @@
 #include <ir0/boot_params.h>
 #include <ir0/boot_port.h>
 #include <ir0/direct_map.h>
+#include <ir0/devfs.h>
 #include "boot_init.h"
 
 void boot_firmware_init(uintptr_t firmware_handle)
@@ -193,6 +194,8 @@ void boot_rootfs_init(void)
 		klog_warn("BOOT", "heartfs mount at /heart failed");
 	if (vfs_mount("sysfs", "/sys", "sysfs") != 0)
 		klog_warn("BOOT", "sysfs mount at /sys failed");
+	if (devtmpfs_mount() != 0)
+		klog_warn("BOOT", "devtmpfs mount at /dev failed");
 }
 
 void boot_process_init(void)

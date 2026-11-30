@@ -571,28 +571,6 @@ int proc_mounts_read(char *buf, size_t count)
             break;
         off += (size_t)n;
     }
-    /*
-     * proc and devfs are not VFS mounts, so they never appeared here.
-     * Linux lists them; sysfs is a real mount and shows up in the loop above.
-     * vfs_statfs() reports them with zero blocks, so df skips them without -a.
-     */
-    {
-        static const char *const pseudo[] = {
-            "proc /proc proc rw 0 0\n",
-            "devtmpfs /dev devtmpfs rw 0 0\n",
-        };
-        size_t i;
-
-        for (i = 0; i < sizeof(pseudo) / sizeof(pseudo[0]) && off < count; i++) {
-            size_t len = strlen(pseudo[i]);
-
-            if (len >= count - off)
-                break;
-            memcpy(buf + off, pseudo[i], len);
-            off += len;
-        }
-    }
-
     if (off < count)
         buf[off] = '\0';
     return (int)off;

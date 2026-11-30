@@ -477,6 +477,7 @@ void ktest_proc_filesystems_contract(void)
 		"nodev\tproc\n"
 		"nodev\ttmpfs\n"
 		"nodev\tramfs\n"
+		"nodev\tdevtmpfs\n"
 		"\tminix\n"
 		"nodev\tsimplefs\n"
 		"\tfat16\n"

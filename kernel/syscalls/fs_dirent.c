@@ -72,19 +72,6 @@ static int getdents_skip_name(const char *name)
   return 0;
 }
 
-static int getdents_trust_readdir_type(const char *dir_path)
-{
-  if (!dir_path)
-    return 0;
-
-  if (strcmp(dir_path, "/dev") == 0 || strcmp(dir_path, "/dev/") == 0)
-    return 1;
-  if (ir0_is_dev_path(dir_path) && devfs_is_virtual_subdir(dir_path))
-    return 1;
-
-  return 0;
-}
-
 static void getdents_entry_meta(const char *dir_path, const struct vfs_dirent *ent,
                                 int seq, uint64_t *ino, uint8_t *dtype)
 {
@@ -94,7 +81,7 @@ static void getdents_entry_meta(const char *dir_path, const struct vfs_dirent *e
   *ino = (uint64_t)(seq + 1);
   *dtype = ent->type ? ent->type : DT_REG;
 
-  if (ent->type != 0 || getdents_trust_readdir_type(dir_path))
+  if (ent->type != 0)
     return;
 
   path_len = strlen(dir_path);

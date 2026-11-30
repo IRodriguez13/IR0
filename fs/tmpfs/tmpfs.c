@@ -580,6 +580,22 @@ struct vfs_fstype tmpfs_fs_type = {
     .next  = NULL,
 };
 
+/*
+ * devtmpfs (Linux drivers/base/devtmpfs.c over shmem): the tmpfs the
+ * kernel mounts on /dev and fills with the registered device nodes. One
+ * tree: mounting it again where it is changes nothing.
+ */
+struct vfs_fstype devtmpfs_fs_type = {
+    .name  = "devtmpfs",
+    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE,
+    .ops   = &tmpfs_fs_ops,
+    .mount = tmpfs_mount,
+    .umount = tmpfs_umount,
+    .fill_super = tmpfs_fill_super,
+    .statfs = tmpfs_statfs,
+    .next  = NULL,
+};
+
 /* TMPFS API functions for VFS integration */
 
 tmpfs_inode_t *tmpfs_find_inode(const char *path)
