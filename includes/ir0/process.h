@@ -302,6 +302,14 @@ typedef struct process
 	int wait_options;
 
 	/*
+	 * Job control (Linux JOBCTL_STOP_*): jobctl_stopped while a stop
+	 * signal holds the task until SIGCONT; jobctl_stop_sig is that stop,
+	 * kept until a wait(WUNTRACED) of the parent reports it once.
+	 */
+	uint8_t jobctl_stopped;
+	int jobctl_stop_sig;
+
+	/*
 	 * Child blocked off runqueue until parent completes fork syscall return
 	 * (process_fork_wake_pending at syscall exit; IRQs remain disabled until
 	 * the ISA completes its userspace return).

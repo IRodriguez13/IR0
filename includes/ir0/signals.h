@@ -91,6 +91,7 @@ typedef struct
 #define SIG_IGN ((void (*)(int))1)  /* Ignore signal */
 #define SIG_ERR ((void (*)(int))-1) /* Error return */
 
+#define SA_NOCLDSTOP  0x00000001U
 #define SA_SIGINFO    4
 #define SA_ONSTACK    0x08000000U
 #define SA_NODEFER    0x40000000U

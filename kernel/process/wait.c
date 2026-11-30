@@ -108,7 +108,9 @@ static int process_wait_prepare_child_wake(const process_t *parent,
 		return -EINVAL;
 	if (!process_wait_child_matches_blocked_target(parent, child->task.pid))
 		return -ECHILD;
-	if (!process_is_zombie(child))
+	if (!process_is_zombie(child) &&
+	    !(child->jobctl_stop_sig &&
+	      (process_wait_options(parent) & WUNTRACED)))
 		return -EAGAIN;
 	*status_word = process_child_wait_status_word(child);
 	return 0;
@@ -125,6 +127,53 @@ void process_wait_wake_blocked_parent(process_t *parent, process_t *child)
 	process_set_sched_state(parent, PROCESS_READY);
 	sched_add(parent);
 	sched_promote(parent);
+}
+
+/* A stopped child that a wait with @options reports (Linux wait_task_stopped()). */
+static int wait_reports_stop(const process_t *child, int options)
+{
+	return (options & WUNTRACED) && child->jobctl_stop_sig &&
+	       !process_is_zombie(child);
+}
+
+/* First child of @parent matching @pid whose stop @options report, or NULL. */
+static process_t *wait_find_matching_stop(process_t *parent, pid_t pid,
+					  int options)
+{
+	process_t *p;
+
+	for (p = process_list; p; p = p->next)
+	{
+		if (p->ppid != parent->task.pid)
+			continue;
+		if (!process_wait_pid_matches_child(pid, parent, p))
+			continue;
+		if (wait_reports_stop(p, options))
+			return p;
+	}
+	return NULL;
+}
+
+/*
+ * Report @child's stop to the waiting parent once: status (sig << 8) |
+ * 0x7f, the child stays. Called with the registry lock held, drops it.
+ */
+static int wait_report_stop(process_t *child, int *status, uint64_t irq_flags)
+{
+	int status_val = (child->jobctl_stop_sig << 8) | 0x7f;
+	pid_t pid = child->task.pid;
+
+	child->jobctl_stop_sig = 0;
+	process_registry_unlock(irq_flags);
+	process_wait_state_clear(current_process);
+	if (status)
+	{
+		if (current_process->mode == KERNEL_MODE)
+			*status = status_val;
+		else if (copy_to_user(status, &status_val, sizeof(int)) != 0)
+			return -EFAULT;
+	}
+	return pid;
 }
 
 /* First zombie child of @parent matching the wait4 @pid selector, or NULL. */
@@ -232,6 +281,15 @@ int process_wait(pid_t pid, int *status, int options)
 			return ret ? ret : reaped_pid;
 		}
 
+		if (!zombie)
+		{
+			process_t *stopped = wait_find_matching_stop(
+				current_process, pid, active_opts);
+
+			if (stopped)
+				return wait_report_stop(stopped, status, irq_flags);
+		}
+
 		if (!found_child)
 		{
 			process_registry_unlock(irq_flags);
@@ -290,6 +348,9 @@ int process_wait(pid_t pid, int *status, int options)
 		 * already reaped (pipeline completes, shell never returns).
 		 */
 		if (!zombie)
+			zombie = wait_find_matching_stop(current_process, pid,
+							 active_opts);
+		if (!zombie)
 			process_set_sched_state(current_process, PROCESS_BLOCKED);
 		process_registry_unlock(irq_flags);
 		if (zombie)
@@ -315,6 +376,8 @@ int process_wait(pid_t pid, int *status, int options)
 			 * for the zombie and the signal.
 			 */
 			if (wait_find_matching_zombie(current_process, pid) ||
+			    wait_find_matching_stop(current_process, pid,
+						    active_opts) ||
 			    signal_pending(current_process))
 			{
 				/*

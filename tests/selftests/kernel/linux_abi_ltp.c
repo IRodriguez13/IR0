@@ -169,3 +169,46 @@ int ltp_irq_signal_keeps_registers(void)
 	return CONF_PASS;
 }
 
+/*
+ * A child that stops itself reports the stop to a parent already asleep
+ * in wait4(WUNTRACED); SIGCONT resumes it and its exit is reported next.
+ */
+static int self_stop_protocol(void)
+{
+	long kid = rt_fork();
+	int st = 0;
+
+	if (kid < 0)
+		return 10;
+	if (kid == 0)
+	{
+		rt_sleep_ms(100);
+		S2(SYS_kill, S0(SYS_getpid), SIGSTOP);
+		rt_exit(3);
+	}
+	if (S4(SYS_wait4, kid, &st, WUNTRACED, 0) != kid)
+		return 11;
+	if (!WIFSTOPPED(st) || WSTOPSIG(st) != SIGSTOP)
+		return 12;
+	if (S2(SYS_kill, kid, SIGCONT) != 0)
+		return 13;
+	if (S4(SYS_wait4, kid, &st, WUNTRACED, 0) != kid)
+		return 14;
+	if (!WIFEXITED(st) || WEXITSTATUS(st) != 3)
+		return 15;
+	return 0;
+}
+
+int ltp_wait_untraced_self_stop(void)
+{
+	long pid;
+	int status = 0;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(self_stop_protocol());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}

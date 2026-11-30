@@ -614,7 +614,12 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 	}
 
 	if (sig == SIGCONT)
+	{
+		/* Linux prepare_signal(): SIGCONT resumes a stopped task. */
+		t->jobctl_stopped = 0;
+		t->jobctl_stop_sig = 0;
 		signal_wake(t, sig);
+	}
 	if (sig_ignored(t, sig))
 		return 0;
 
@@ -883,6 +888,41 @@ static int signal_is_fault(int sig)
  * uncaught ones whose default is Ign, are dropped; blocked ones stay
  * pending until unblocked, so a blocked SIGTERM never kills the task.
  */
+/*
+ * do_signal_stop - Stop @p on @sig until SIGCONT or SIGKILL (Linux
+ * do_signal_stop()). The parent learns it twice: SIGCHLD unless its
+ * handler has SA_NOCLDSTOP, and a wait(WUNTRACED) asleep on @p wakes.
+ */
+static void do_signal_stop(process_t *p, int sig)
+{
+	process_t *parent;
+	unsigned long flags;
+
+	p->jobctl_stopped = 1;
+	p->jobctl_stop_sig = sig;
+	parent = p->ppid > 0 ? process_find_by_pid(p->ppid) : NULL;
+	if (parent && parent->sighand &&
+	    !(parent->sighand->sa_flags[SIGCHLD] & SA_NOCLDSTOP))
+		(void)send_signal((int)parent->task.pid, SIGCHLD);
+	if (parent)
+		process_wait_wake_blocked_parent(parent, p);
+
+	for (;;)
+	{
+		flags = irq_save();
+		if (!p->jobctl_stopped ||
+		    (signal_pending_set(p) & SIGNAL_MASK(SIGKILL)))
+		{
+			irq_restore(flags);
+			break;
+		}
+		process_set_sched_state(p, PROCESS_BLOCKED);
+		irq_restore(flags);
+		schedule();
+	}
+	p->jobctl_stopped = 0;
+}
+
 static int get_signal(process_t *p, siginfo_t *info)
 {
 	size_t i;
@@ -894,8 +934,7 @@ static int get_signal(process_t *p, siginfo_t *info)
 	if (signal_pending_set(p) & SIGNAL_MASK(SIGSTOP))
 	{
 		signal_flush(p, SIGNAL_MASK(SIGSTOP));
-		process_set_sched_state(p, PROCESS_BLOCKED);
-		schedule();
+		do_signal_stop(p, SIGSTOP);
 	}
 
 	for (i = 0; i < sizeof(signal_default_terminate) /
@@ -945,8 +984,7 @@ static int get_signal(process_t *p, siginfo_t *info)
 		if (handler == SIG_DFL && signal_default_stops(sig))
 		{
 			signal_flush(p, bit);
-			process_set_sched_state(p, PROCESS_BLOCKED);
-			schedule();
+			do_signal_stop(p, sig);
 			continue;
 		}
 		/* Every other default action terminates (signal(7) Term/Core). */
