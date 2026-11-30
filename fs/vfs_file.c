@@ -19,6 +19,7 @@
 #include <ir0/flock.h>
 #include <ir0/exec_read_trace.h>
 #include <ir0/cred.h>
+#include <ir0/dcache.h>
 #include <ir0/klog.h>
 #include <ir0/overflow.h>
 #include <ir0/inode.h>
@@ -82,38 +83,34 @@ static void vfs_exec_audit_log(const char *stage, const char *path, int ret,
 
 /*
  * Pin the inode of the regular file @path opens (Linux do_dentry_open()
- * takes the inode from the dentry). Stat and iget share one fs-op critical
- * section, so no unlink frees the file in between.
+ * takes the inode from the dentry). The walk and the reference share one
+ * fs-op critical section, so no unlink frees the file in between.
  */
-static int vfs_file_bind_inode(struct vfs_ops *ops, const char *path,
-                               struct vfs_file *f)
+static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
 {
-    char backend[VFS_PATH_MAX];
-    stat_t st;
+    struct nameidata nd;
     int ret;
 
-    /* Only a filesystem with inode operations has inodes. */
-    if (!ops->iops || !ops->stat)
-        return 0;
-    ret = vfs_backend_path(ops, path, backend, sizeof(backend));
-    if (ret != 0)
-        return ret;
     vfs_fs_op_acquire();
-    ret = ops->stat(backend, &st);
-    if (ret == 0 && S_ISREG(st.st_mode))
+    ret = vfs_path_walk(path, 0, &nd);
+    /* Only a filesystem with inode operations has inodes. */
+    if (ret == 0 && !nd.routed && S_ISREG(nd.dentry->d_inode->i_mode))
     {
-        f->inode = iget(vfs_sb_for_path(path), backend, &st);
-        if (!f->inode)
-            ret = -ENOMEM;
+        f->inode = nd.dentry->d_inode;
+        ihold(f->inode);
     }
+    vfs_path_release(&nd);
     vfs_fs_op_release();
-    return ret;
+    return nd.routed ? 0 : ret;
 }
 
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
 {
+    char rpath[VFS_PATH_MAX];
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (!out)     return -EFAULT;
     if (!ir0_current_cred())
         return -ESRCH;
@@ -224,7 +221,7 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
     struct vfs_file *f = vfs_file_alloc(path, flags);
     if (!f)
         return -ENOMEM;
-    ret = vfs_file_bind_inode(ops, path, f);
+    ret = vfs_file_bind_inode(path, f);
     if (ret != 0)
     {
         vfs_file_put(f);

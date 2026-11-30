@@ -45,6 +45,27 @@ static struct inode *icache_find(struct super_block *sb, ino_t ino)
 	return NULL;
 }
 
+static void icache_unhash(struct inode *inode);
+
+/*
+ * icache_lock held. The cached inode for a file of type @mode numbered
+ * @ino, or NULL. A cached inode of another type is a number the backend
+ * freed and reused (a removed directory, a FAT slot): it leaves the hash
+ * and lives on only for the references it still has.
+ */
+static struct inode *icache_find_type(struct super_block *sb, ino_t ino,
+				      mode_t mode)
+{
+	struct inode *inode = icache_find(sb, ino);
+
+	if (inode && inode->i_mode != (mode & S_IFMT))
+	{
+		icache_unhash(inode);
+		inode = NULL;
+	}
+	return inode;
+}
+
 /* icache_lock held. */
 static void icache_unhash(struct inode *inode)
 {
@@ -77,7 +98,7 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 	fresh->i_mode = st->st_mode & S_IFMT;
 	fresh->i_count = 1;
 	flags = ir0_spin_lock_irqsave(&icache_lock);
-	inode = icache_find(sb, st->st_ino);
+	inode = icache_find_type(sb, st->st_ino, st->st_mode);
 	if (inode)
 		inode->i_count++;
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
@@ -95,7 +116,7 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 	}
 
 	flags = ir0_spin_lock_irqsave(&icache_lock);
-	inode = icache_find(sb, st->st_ino);
+	inode = icache_find_type(sb, st->st_ino, st->st_mode);
 	if (inode)
 	{
 		inode->i_count++;

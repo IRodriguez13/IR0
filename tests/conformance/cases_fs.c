@@ -935,3 +935,63 @@ int fs_search_permission_first(void)
 	EXPECT((status >> 8) & 0xff, 0);
 	return CONF_PASS;
 }
+
+/* A name looked up before a rename reflects the rename afterwards. */
+int fs_rename_cached_names(void)
+{
+	struct stat st, sb;
+	long fd;
+
+	OK(fd, conf_creat("a", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, conf_creat("c", "x"));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "a", &st, 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "b", &sb, 0), ENOENT);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "a", AT_FDCWD, "b"), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "a", &sb, 0), ENOENT);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "b", &sb, 0), 0);
+	EXPECT(sb.st_size, HELLO_LEN);
+	/* Over an existing, already looked-up name. */
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "c", &sb, 0), 0);
+	EXPECT(sb.st_size, 1);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "b", AT_FDCWD, "c"), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "b", &sb, 0), ENOENT);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "c", &sb, 0), 0);
+	EXPECT(sb.st_size, HELLO_LEN);
+	return CONF_PASS;
+}
+
+/* A name found missing exists once it is created, and not after removal. */
+int fs_negative_name_created(void)
+{
+	struct stat st;
+	long fd;
+
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "n", &st, 0), ENOENT);
+	OK(fd, conf_creat("n", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "n", &st, 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "d/x", &st, 0), ENOENT);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "d/x", &st, 0), ENOENT);
+	OK(fd, conf_creat("d/x", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "d/x", &st, 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "h", &st, 0), ENOENT);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "n", AT_FDCWD, "h", 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "h", &st, 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "y", &st,
+		      AT_SYMLINK_NOFOLLOW), ENOENT);
+	EXPECT(S3(SYS_symlinkat, "n", AT_FDCWD, "y"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "y", &st, AT_SYMLINK_NOFOLLOW), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "y", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "d/x", 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "d/x", &st, 0), ENOENT);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "d", AT_REMOVEDIR), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "d", &st, 0), ENOENT);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "d/x", &st, 0), ENOENT);
+	return CONF_PASS;
+}

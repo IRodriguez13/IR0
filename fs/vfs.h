@@ -52,6 +52,7 @@ struct vfs_dirent;
  *          mount at @dir to @sb (s_fs_info); NULL when there is none.
  */
 struct super_block;
+struct dentry;
 struct vfs_fstype {
     const char *name;
     const char *alias;
@@ -71,6 +72,8 @@ struct vfs_mount {
     char dev[64];
     struct vfs_fstype *fs;
     struct super_block *sb; /* shared by the bind mounts of it */
+    /* The directory the mount shows, with a reference; NULL: by name. */
+    struct dentry *mnt_root;
     unsigned long flags; /* MS_RDONLY and friends */
     struct vfs_mount *next;
 };

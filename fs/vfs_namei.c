@@ -7,9 +7,10 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: vfs_namei.c
- * Description: VFS path operations — stat, mkdir, unlink, link,
- *              symlink, readlink, rename, rmdir, readdir, chown,
- *              chmod, truncate and utimens.
+ * Description: VFS path walk over the dentry cache and the path
+ *              operations — stat, mkdir, unlink, link, symlink,
+ *              readlink, rename, rmdir, readdir, chown, chmod, truncate
+ *              and utimens.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -19,9 +20,469 @@
 #include <ir0/kmem.h>
 #include <ir0/chmod.h>
 #include <ir0/cred.h>
+#include <ir0/dcache.h>
+#include <ir0/inode.h>
+#include <ir0/named_symlink.h>
 #include <ir0/process.h>
 #include <string.h>
 #include "vfs_internal.h"
+
+/* ------------------------------------------------------------------ */
+/*  Path walk                                                          */
+/* ------------------------------------------------------------------ */
+
+/* The current directory of the walk. */
+static struct dentry *nd_top(const struct nameidata *nd)
+{
+    return nd->stack[nd->depth - 1];
+}
+
+/* Enter @d (its reference is taken over) as the new current directory. */
+static int nd_push(struct nameidata *nd, struct dentry *d)
+{
+    if (nd->depth >= NAMEI_DEPTH)
+    {
+        dput(d);
+        return -ENAMETOOLONG;
+    }
+    nd->plen[nd->depth] = (unsigned short)strlen(nd->path);
+    nd->stack[nd->depth++] = d;
+    return 0;
+}
+
+/* "..": back to the directory the current one was entered from. */
+static void nd_pop(struct nameidata *nd)
+{
+    if (nd->depth <= 1)
+        return;
+    dput(nd->stack[--nd->depth]);
+    nd->path[nd->plen[nd->depth - 1]] = '\0';
+}
+
+static int nd_append(struct nameidata *nd, const char *name, size_t len)
+{
+    size_t plen = strlen(nd->path);
+
+    if (plen + 1 + len >= sizeof(nd->path))
+        return -ENAMETOOLONG;
+    nd->path[plen] = '/';
+    memcpy(nd->path + plen + 1, name, len);
+    nd->path[plen + 1 + len] = '\0';
+    return 0;
+}
+
+/* Linux may_lookup(): search permission on the current directory. */
+static int nd_may_lookup(struct nameidata *nd)
+{
+    const struct ir0_task_cred *cred = ir0_current_cred();
+    struct inode *dir = nd_top(nd)->d_inode;
+    stat_t st;
+    int ret;
+
+    if (!(nd->flags & LOOKUP_PERM) || !cred || ir0_cred_is_root())
+        return 0;
+    ret = inode_stat(dir, &st);
+    if (ret != 0)
+        return ret;
+    return generic_permission(cred, &st, ACCESS_EXEC) != 0 ? -EACCES : 0;
+}
+
+/*
+ * The child @name of the current directory, whose path is nd->path: from
+ * the dentry cache, else from the filesystem's lookup, then cached.
+ */
+static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
+                     struct dentry **out)
+{
+    struct dentry *dir = nd_top(nd);
+    struct super_block *sb = dir->d_sb;
+    char cname[VFS_NAME_MAX + 1];
+    char backend[VFS_PATH_MAX];
+    struct inode *inode = NULL;
+    struct dentry *d;
+    stat_t st;
+    int ret;
+
+    d = d_lookup(dir, name, len);
+    if (d)
+    {
+        *out = d;
+        return 0;
+    }
+    if (nd->flags & LOOKUP_CACHED)
+        return -EAGAIN;
+    if (len > VFS_NAME_MAX)
+        return -ENAMETOOLONG;
+    memcpy(cname, name, len);
+    cname[len] = '\0';
+    memset(&st, 0, sizeof(st));
+    ret = sb->s_op->iops->lookup(dir->d_inode, cname, &st);
+    if (ret == 0)
+    {
+        ret = vfs_backend_path(sb->s_op, nd->path, backend, sizeof(backend));
+        if (ret != 0)
+            return ret;
+        inode = iget(sb, backend, &st);
+        if (!inode)
+            return -ENOMEM;
+    }
+    else if (ret != -ENOENT)
+    {
+        return ret;
+    }
+    d = d_add(dir, name, len, inode);
+    if (!d)
+        return -ENOMEM;
+    *out = d;
+    return 0;
+}
+
+/*
+ * A filesystem without lookup holds the rest of the path: append it by
+ * name (its own symlinks, /proc/self, are resolved by it) and check
+ * search permission on its directories by name, as before the dentry
+ * cache.
+ */
+static int nd_route(struct nameidata *nd, const char *rest)
+{
+    const struct ir0_task_cred *cred = ir0_current_cred();
+    int perm = (nd->flags & LOOKUP_PERM) && cred && !ir0_cred_is_root();
+    int ret;
+
+    nd->routed = 1;
+    while (*rest)
+    {
+        const char *end = rest;
+        size_t len;
+        stat_t st;
+        struct vfs_ops *ops;
+
+        while (*end && *end != '/')
+            end++;
+        len = (size_t)(end - rest);
+        while (*end == '/')
+            end++;
+        if (len == 0 || (len == 1 && rest[0] == '.'))
+        {
+            rest = end;
+            continue;
+        }
+        if (len == 2 && rest[0] == '.' && rest[1] == '.')
+        {
+            char *slash = strrchr(nd->path, '/');
+
+            if (slash)
+                *slash = '\0';
+            rest = end;
+            continue;
+        }
+        if (*end == '\0' && (nd->flags & LOOKUP_PARENT))
+        {
+            if (len > VFS_NAME_MAX)
+                return -ENAMETOOLONG;
+            memcpy(nd->last, rest, len);
+            nd->last[len] = '\0';
+            break;
+        }
+        ret = nd_append(nd, rest, len);
+        if (ret != 0)
+            return ret;
+        rest = end;
+        if (!perm || *rest == '\0')
+            continue;
+        ops = vfs_ops_for_path(nd->path);
+        if (!ops || !ops->stat)
+            return -ENOENT;
+        ret = vfs_ops_stat(ops, nd->path, &st);
+        if (ret != 0)
+            return ret;
+        if (S_ISLNK(st.st_mode))
+            continue;
+        if ((st.st_mode & S_IFMT) != 0 && !S_ISDIR(st.st_mode))
+            return -ENOTDIR;
+        if (generic_permission(cred, &st, ACCESS_EXEC) != 0)
+            return -EACCES;
+    }
+    if (nd->path[0] == '\0')
+        strcpy(nd->path, "/");
+    return 0;
+}
+
+/*
+ * Replace the walk's remaining components with symlink @target followed by
+ * @rest; an absolute target starts again from the root.
+ */
+static int nd_splice(struct nameidata *nd, char *todo, size_t todo_sz,
+                     const char *target, const char *rest)
+{
+    char merged[VFS_PATH_MAX];
+    size_t tlen = strlen(target);
+    size_t rlen = strlen(rest);
+
+    if (tlen == 0)
+        return -ENOENT;
+    if (tlen + 1 + rlen >= sizeof(merged) || tlen + 1 + rlen >= todo_sz)
+        return -ENAMETOOLONG;
+    memcpy(merged, target, tlen);
+    merged[tlen] = '/';
+    memcpy(merged + tlen + 1, rest, rlen + 1);
+    memcpy(todo, merged, tlen + 1 + rlen + 1);
+    if (target[0] == '/')
+    {
+        while (nd->depth > 1)
+            nd_pop(nd);
+    }
+    return 0;
+}
+
+int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
+{
+    char todo[VFS_PATH_MAX];
+    char target[VFS_PATH_MAX];
+    struct vfs_mount *m;
+    const char *p;
+    int ret = 0;
+
+    nd->path[0] = '\0';
+    nd->last[0] = '\0';
+    nd->dentry = NULL;
+    nd->routed = 0;
+    nd->flags = flags;
+    nd->links = 0;
+    nd->depth = 0;
+    /* Like the mount table: a relative name is on no filesystem. */
+    if (!path || path[0] != '/')
+        return -ENODEV;
+    if (strlen(path) >= sizeof(todo))
+        return -ENAMETOOLONG;
+    memcpy(todo, path, strlen(path) + 1);
+
+    vfs_fs_op_acquire();
+    m = vfs_mount_at("/", 1);
+    if (!m)
+    {
+        ret = -ENODEV;
+        goto out;
+    }
+    if (!m->mnt_root)
+    {
+        ret = nd_route(nd, todo);
+        goto out;
+    }
+    ret = nd_push(nd, dget(m->mnt_root));
+    if (ret != 0)
+        goto out;
+
+    p = todo;
+    for (;;)
+    {
+        const char *name;
+        const char *end;
+        size_t len;
+        int is_last;
+        struct dentry *child;
+        struct inode *inode;
+        const char *named = NULL;
+
+        while (*p == '/')
+            p++;
+        if (*p == '\0')
+        {
+            /* The walk ended on a directory ("/" or a trailing ".."). */
+            if (!(flags & LOOKUP_PARENT))
+            {
+                nd->dentry = nd_top(nd);
+                nd->depth--;
+            }
+            break;
+        }
+        name = p;
+        end = p;
+        while (*end && *end != '/')
+            end++;
+        len = (size_t)(end - name);
+        p = end;
+        while (*p == '/')
+            p++;
+        is_last = *p == '\0';
+
+        /* An existing directory can be the last one before a name. */
+        ret = nd_may_lookup(nd);
+        if (ret != 0)
+            goto out;
+        if (len == 1 && name[0] == '.')
+            continue;
+        if (len == 2 && name[0] == '.' && name[1] == '.')
+        {
+            nd_pop(nd);
+            continue;
+        }
+        if (is_last && (flags & LOOKUP_PARENT))
+        {
+            if (len > VFS_NAME_MAX)
+            {
+                ret = -ENAMETOOLONG;
+                goto out;
+            }
+            memcpy(nd->last, name, len);
+            nd->last[len] = '\0';
+            break;
+        }
+
+        ret = nd_append(nd, name, len);
+        if (ret != 0)
+            goto out;
+        m = vfs_mount_at(nd->path, strlen(nd->path));
+        if (m)
+        {
+            /* A mount point: the walk goes on in the mounted filesystem. */
+            if (!m->mnt_root)
+            {
+                ret = nd_route(nd, p);
+                goto out;
+            }
+            child = dget(m->mnt_root);
+        }
+        else
+        {
+            ret = nd_lookup(nd, name, len, &child);
+            if (ret != 0)
+                goto out;
+        }
+
+        inode = child->d_inode;
+        /* A symlink kept outside the filesystem (named_symlink.c). */
+        if (!inode)
+            named = named_symlink_target(nd->path);
+        if ((named || (inode && S_ISLNK(inode->i_mode))) &&
+            (!is_last || (flags & LOOKUP_FOLLOW)))
+        {
+            if (++nd->links > IR0_SYMLINK_FOLLOW_MAX)
+            {
+                dput(child);
+                ret = -ELOOP;
+                goto out;
+            }
+            if (named)
+            {
+                strncpy(target, named, sizeof(target) - 1);
+                target[sizeof(target) - 1] = '\0';
+                ret = 0;
+            }
+            else
+            {
+                struct vfs_ops *ops = child->d_sb->s_op;
+
+                ret = ops->readlink
+                          ? vfs_ops_readlink(ops, nd->path, target,
+                                             sizeof(target))
+                          : -EINVAL;
+                if (ret >= (int)sizeof(target))
+                    ret = -ENAMETOOLONG;
+                else if (ret > 0)
+                    ret = 0;
+            }
+            dput(child);
+            nd->path[nd->plen[nd->depth - 1]] = '\0';
+            if (ret == 0)
+                ret = nd_splice(nd, todo, sizeof(todo), target, p);
+            if (ret != 0)
+                goto out;
+            p = todo;
+            continue;
+        }
+        if (is_last)
+        {
+            nd->dentry = child;
+            if (!inode)
+                ret = -ENOENT;
+            break;
+        }
+        if (!inode)
+        {
+            dput(child);
+            ret = -ENOENT;
+            goto out;
+        }
+        if (!S_ISDIR(inode->i_mode))
+        {
+            dput(child);
+            ret = -ENOTDIR;
+            goto out;
+        }
+        ret = nd_push(nd, child);
+        if (ret != 0)
+            goto out;
+    }
+
+out:
+    while (nd->depth > 0)
+    {
+        struct dentry *d = nd->stack[--nd->depth];
+
+        /* LOOKUP_PARENT keeps the last directory as the result. */
+        if ((flags & LOOKUP_PARENT) && !nd->dentry && ret == 0 && !nd->routed)
+            nd->dentry = d;
+        else
+            dput(d);
+    }
+    if (nd->path[0] == '\0')
+        strcpy(nd->path, "/");
+    vfs_fs_op_release();
+    return ret;
+}
+
+void vfs_path_release(struct nameidata *nd)
+{
+    dput(nd->dentry);
+    nd->dentry = NULL;
+}
+
+int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz)
+{
+    size_t plen = strlen(nd->path);
+    size_t llen = strlen(nd->last);
+    size_t sep = (llen && strcmp(nd->path, "/") != 0) ? 1 : 0;
+
+    if (plen + sep + llen + 1 > out_sz)
+        return -ENAMETOOLONG;
+    memcpy(out, nd->path, plen);
+    if (sep)
+        out[plen] = '/';
+    memcpy(out + plen + sep, nd->last, llen + 1);
+    return 0;
+}
+
+void vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
+{
+    struct nameidata nd;
+    int ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
+
+    if (ret == 0)
+        ret = vfs_path_join_last(&nd, out, out_sz);
+    vfs_path_release(&nd);
+    if (ret != 0 && path)
+    {
+        strncpy(out, path, out_sz - 1);
+        out[out_sz - 1] = '\0';
+    }
+}
+
+void vfs_dcache_invalidate(const char *path)
+{
+    struct nameidata nd;
+    struct dentry *d;
+
+    if (vfs_path_walk(path, LOOKUP_PARENT | LOOKUP_CACHED, &nd) == 0 &&
+        nd.dentry && nd.last[0])
+    {
+        d = d_lookup(nd.dentry, nd.last, strlen(nd.last));
+        d_drop_tree(d);
+        dput(d);
+    }
+    vfs_path_release(&nd);
+}
+
 
 /* ------------------------------------------------------------------ */
 /*  Path operations                                                    */
@@ -29,18 +490,32 @@
 
 int vfs_stat(const char *path, stat_t *buf)
 {
+    struct nameidata nd;
+    struct vfs_ops *ops;
+    int ret;
+
     if (!path || !buf)
         return -EINVAL;
-    int ret = vfs_validate_path(path);
-    if (ret != 0) return ret;
-
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops || !ops->stat)
-        return -ENODEV;
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
     memset(buf, 0, sizeof(*buf));
-    ret = vfs_ops_stat(ops, path, buf);
-    if (ret == -ENOENT)
-        ret = vfs_lookup_error(path);
+    ret = vfs_path_walk(path, 0, &nd);
+    if (ret == 0 && nd.routed)
+    {
+        ops = vfs_ops_for_path(nd.path);
+        if (!ops || !ops->stat)
+            ret = -ENODEV;
+        else
+            ret = vfs_ops_stat(ops, nd.path, buf);
+        if (ret == -ENOENT)
+            ret = vfs_lookup_error(nd.path);
+    }
+    else if (ret == 0)
+    {
+        ret = inode_stat(nd.dentry->d_inode, buf);
+    }
+    vfs_path_release(&nd);
     return ret;
 }
 
@@ -78,8 +553,11 @@ int may_create(const char *path)
 
 int vfs_mkdir(const char *path, int mode)
 {
+    char rpath[VFS_PATH_MAX];
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
     if (vfs_mount_is_readonly(path))
@@ -148,8 +626,11 @@ int may_delete(const char *path, const stat_t *victim, bool isdir)
 
 int vfs_unlink(const char *path)
 {
+    char rpath[VFS_PATH_MAX];
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
     if (vfs_mount_is_readonly(path))
@@ -173,10 +654,16 @@ int vfs_unlink(const char *path)
 
 int vfs_link(const char *oldpath, const char *newpath)
 {
+    char rold[VFS_PATH_MAX];
+    char rnew[VFS_PATH_MAX];
     int ret = vfs_validate_path(oldpath);
     if (ret != 0) return ret;
     ret = vfs_validate_path(newpath);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(oldpath, rold, sizeof(rold));
+    vfs_resolve_dirs(newpath, rnew, sizeof(rnew));
+    oldpath = rold;
+    newpath = rnew;
     if (!ir0_current_cred())
         return -ESRCH;
 
@@ -200,6 +687,7 @@ int vfs_link(const char *oldpath, const char *newpath)
 
 int vfs_symlink(const char *target, const char *linkpath)
 {
+    char rpath[VFS_PATH_MAX];
     int ret;
     struct vfs_ops *ops;
 
@@ -208,6 +696,8 @@ int vfs_symlink(const char *target, const char *linkpath)
     ret = vfs_validate_path(linkpath);
     if (ret != 0)
         return ret;
+    vfs_resolve_dirs(linkpath, rpath, sizeof(rpath));
+    linkpath = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
     ret = may_create(linkpath);
@@ -221,6 +711,7 @@ int vfs_symlink(const char *target, const char *linkpath)
 
 int vfs_readlink(const char *path, char *buf, size_t buflen)
 {
+    char rpath[VFS_PATH_MAX];
     int ret;
     struct vfs_ops *ops;
 
@@ -229,6 +720,8 @@ int vfs_readlink(const char *path, char *buf, size_t buflen)
     ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     ops = vfs_ops_for_path(path);
     if (!ops || !ops->readlink)
         return -ENOSYS;
@@ -275,10 +768,16 @@ static int vfs_dir_has_entries(const char *path)
  */
 int vfs_rename(const char *oldpath, const char *newpath)
 {
+    char rold[VFS_PATH_MAX];
+    char rnew[VFS_PATH_MAX];
     int ret = vfs_validate_path(oldpath);
     if (ret != 0) return ret;
     ret = vfs_validate_path(newpath);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(oldpath, rold, sizeof(rold));
+    vfs_resolve_dirs(newpath, rnew, sizeof(rnew));
+    oldpath = rold;
+    newpath = rnew;
     if (!ir0_current_cred())
         return -ESRCH;
 
@@ -358,8 +857,11 @@ int vfs_rename(const char *oldpath, const char *newpath)
 
 int vfs_rmdir(const char *path)
 {
+    char rpath[VFS_PATH_MAX];
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
 
@@ -385,10 +887,14 @@ int vfs_rmdir(const char *path)
 
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
+    char rpath[VFS_PATH_MAX];
+
     if (!path || !entries || max <= 0)
         return -EINVAL;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
 
@@ -409,9 +915,13 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 
 int vfs_chown(const char *path, uid_t owner, gid_t group)
 {
+    char rpath[VFS_PATH_MAX];
+
     if (!path) return -EINVAL;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
     if (!ir0_cred_is_root())
@@ -425,11 +935,15 @@ int vfs_chown(const char *path, uid_t owner, gid_t group)
 
 int vfs_chmod(const char *path, mode_t mode)
 {
+    char rpath[VFS_PATH_MAX];
+
     if (!path)
         return -EINVAL;
     int ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
 
@@ -449,6 +963,8 @@ int vfs_chmod(const char *path, mode_t mode)
 
 int vfs_truncate(const char *path, size_t length)
 {
+    char rpath[VFS_PATH_MAX];
+
     if (!path)
         return -EINVAL;
     if (!ir0_current_cred())
@@ -456,6 +972,8 @@ int vfs_truncate(const char *path, size_t length)
     int ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     stat_t st;
     if (vfs_stat(path, &st) != 0 ||
         generic_permission(ir0_current_cred(), &st, ACCESS_WRITE) != 0)
@@ -469,6 +987,7 @@ int vfs_truncate(const char *path, size_t length)
 
 int vfs_utimens(const char *path, const struct timespec times[2])
 {
+    char rpath[VFS_PATH_MAX];
     struct vfs_ops *ops;
     stat_t st;
 
@@ -478,6 +997,8 @@ int vfs_utimens(const char *path, const struct timespec times[2])
         return -ESRCH;
     if (vfs_validate_path(path) != 0)
         return -EINVAL;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
     if (vfs_stat(path, &st) != 0)
         return -ENOENT;
 

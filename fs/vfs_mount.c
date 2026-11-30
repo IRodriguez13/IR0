@@ -18,6 +18,7 @@
 #include <ir0/cred.h>
 #include <ir0/blockdev.h>
 #include <ir0/cmdline.h>
+#include <ir0/dcache.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
 #include <ir0/partition.h>
@@ -57,6 +58,43 @@ struct vfs_mount *vfs_find_mount(const char *path)
         }
     }
     return best;
+}
+
+struct vfs_mount *vfs_mount_at(const char *path, size_t len)
+{
+    struct vfs_mount *m;
+
+    for (m = mounts; m; m = m->next)
+    {
+        if (strlen(m->path) == len && memcmp(m->path, path, len) == 0)
+            return m;
+    }
+    return NULL;
+}
+
+/*
+ * The directory a new mount @m shows: a root dentry for the inode of its
+ * backend root, or NULL when the filesystem has no lookup and is reached
+ * by name (proc, sysfs, heart).
+ */
+static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
+{
+    struct vfs_ops *ops = m->fs->ops;
+    struct inode *inode = NULL;
+    struct dentry *root;
+    stat_t st;
+
+    if (!ops || !ops->iops || !ops->iops->lookup || !ops->stat)
+        return NULL;
+    memset(&st, 0, sizeof(st));
+    vfs_fs_op_acquire();
+    if (ops->stat(m->backend_path, &st) == 0 && S_ISDIR(st.st_mode))
+        inode = iget(m->sb, m->backend_path, &st);
+    vfs_fs_op_release();
+    root = d_alloc_root(inode);
+    if (!root)
+        iput(inode);
+    return root;
 }
 
 struct super_block *vfs_sb_for_path(const char *path)
@@ -251,7 +289,21 @@ static struct vfs_fstype *vfs_find_fstype(const char *name)
     return NULL;
 }
 
+static int vfs_mount_locked(const char *dev, const char *path,
+                            const char *fstype);
+
 int vfs_mount(const char *dev, const char *path, const char *fstype)
+{
+    int ret;
+
+    vfs_fs_op_acquire();
+    ret = vfs_mount_locked(dev, path, fstype);
+    vfs_fs_op_release();
+    return ret;
+}
+
+static int vfs_mount_locked(const char *dev, const char *path,
+                            const char *fstype)
 {
     char mount_path[MAX_PATH];
 
@@ -290,7 +342,9 @@ int vfs_mount(const char *dev, const char *path, const char *fstype)
         return -ENOMEM;
     }
     m->sb->s_op = ft->ops;
+    m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
+    m->mnt_root = NULL;
 
     strncpy(m->path, mount_path, sizeof(m->path) - 1);
     m->path[sizeof(m->path) - 1] = '\0';
@@ -320,12 +374,26 @@ int vfs_mount(const char *dev, const char *path, const char *fstype)
         return ret;
     }
 
+    m->mnt_root = vfs_mount_root_dentry(m);
     mounts = m;
     return 0;
 }
 
+static int vfs_bind_mount_locked(const char *source, const char *target);
+
 int vfs_bind_mount(const char *source, const char *target)
 {
+    int ret;
+
+    vfs_fs_op_acquire();
+    ret = vfs_bind_mount_locked(source, target);
+    vfs_fs_op_release();
+    return ret;
+}
+
+static int vfs_bind_mount_locked(const char *source, const char *target)
+{
+    struct nameidata nd;
     char target_path[MAX_PATH];
     struct vfs_mount *src;
     struct vfs_mount *b;
@@ -368,6 +436,12 @@ int vfs_bind_mount(const char *source, const char *target)
     if (b->sb)
         b->sb->s_count++;
     b->flags = src->flags | IR0_MS_BIND;
+    /* The bind shows the source directory's dentry: one tree per sb. */
+    b->mnt_root = NULL;
+    if (vfs_path_walk(source, LOOKUP_FOLLOW, &nd) == 0 && !nd.routed &&
+        S_ISDIR(nd.dentry->d_inode->i_mode))
+        b->mnt_root = dget(nd.dentry);
+    vfs_path_release(&nd);
     b->next = mounts;
     mounts = b;
     return 0;
@@ -401,7 +475,19 @@ int vfs_remount(const char *path, unsigned long flags)
     return 0;
 }
 
+static int vfs_umount_locked(const char *path);
+
 int vfs_umount(const char *path)
+{
+    int ret;
+
+    vfs_fs_op_acquire();
+    ret = vfs_umount_locked(path);
+    vfs_fs_op_release();
+    return ret;
+}
+
+static int vfs_umount_locked(const char *path)
 {
     char mount_path[MAX_PATH];
     struct vfs_mount *prev = NULL;
@@ -444,11 +530,16 @@ int vfs_umount(const char *path)
             return -EBUSY;
     }
 
-    /* Linux do_umount(): a filesystem with files in use is busy. */
+    /*
+     * Linux do_umount(): a filesystem with files in use is busy. Its
+     * cached names go first (shrink_dcache_for_umount()); the root of
+     * the mount holds one inode.
+     */
     if (victim->sb && victim->sb->s_count == 1)
     {
+        d_prune_sb(victim->sb);
         filemap_reclaim();
-        if (victim->sb->s_inodes > 0)
+        if (victim->sb->s_inodes > (victim->mnt_root ? 1 : 0))
             return -EBUSY;
     }
 
@@ -458,6 +549,8 @@ int vfs_umount(const char *path)
         if (ret != 0)
             return ret;
     }
+    dput(victim->mnt_root);
+    victim->mnt_root = NULL;
     if (victim->sb && --victim->sb->s_count == 0)
         kfree(victim->sb);
 
@@ -472,14 +565,7 @@ int vfs_umount(const char *path)
 
 static struct vfs_mount *vfs_mount_exact(const char *path)
 {
-    struct vfs_mount *m;
-
-    for (m = mounts; m; m = m->next)
-    {
-        if (strcmp(m->path, path) == 0)
-            return m;
-    }
-    return NULL;
+    return vfs_mount_at(path, strlen(path));
 }
 
 static int vfs_path_below(const char *path, const char *parent)

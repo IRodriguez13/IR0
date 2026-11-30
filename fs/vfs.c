@@ -16,6 +16,7 @@
 
 #include <ir0/cred.h>
 #include <ir0/cpu.h>
+#include <ir0/dcache.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
 #include <ir0/ipc.h>
@@ -175,6 +176,10 @@ int vfs_ops_create(struct vfs_ops *ops, const char *path, mode_t mode)
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->create(backend, mode);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(path);
+	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -189,6 +194,10 @@ int vfs_ops_mkdir(struct vfs_ops *ops, const char *path, mode_t mode)
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->mkdir(backend, mode);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(path);
+	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -203,6 +212,10 @@ int vfs_ops_unlink(struct vfs_ops *ops, const char *path)
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->unlink(backend);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(path);
+	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -217,6 +230,10 @@ int vfs_ops_rmdir(struct vfs_ops *ops, const char *path)
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->rmdir(backend);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(path);
+	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -265,6 +282,10 @@ int vfs_ops_link(struct vfs_ops *ops, const char *oldpath,
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->link(old_backend, new_backend);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(newpath);
+	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -280,6 +301,10 @@ int vfs_ops_symlink(struct vfs_ops *ops, const char *target,
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->symlink(target, backend);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(linkpath);
+	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -314,6 +339,11 @@ int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->rename(old_backend, new_backend);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(oldpath);
+		vfs_dcache_invalidate(newpath);
+	}
 	vfs_fs_op_release();
 	return ret;
 }
@@ -475,55 +505,24 @@ struct vfs_ops *vfs_ops_for_path(const char *path)
 }
 
 /**
- * Check that the current process has execute on every directory component
- * before the last one, as the Linux path walk (may_lookup()) does: a
- * missing component is ENOENT, one that is not a directory ENOTDIR, and a
- * directory without search permission EACCES.
+ * Check that the current process has execute on every directory on the
+ * way to the last component of @path, as the Linux path walk
+ * (may_lookup()) does: a missing component is ENOENT, one that is not a
+ * directory ENOTDIR, and a directory without search permission EACCES.
+ * Symlinks on the way are followed and their targets checked too.
  */
 int vfs_check_dir_traverse(const char *path)
 {
+    struct nameidata nd;
+    int ret;
+
     if (!ir0_current_cred())
         return -EINVAL;
     if (ir0_cred_is_root())
         return 0;
-    if (strcmp(path, "/") == 0)
-        return 0;
-
-    char dir[MAX_PATH];
-    strncpy(dir, "/", sizeof(dir));
-    const char *p = path + 1;
-
-    while (*p) {
-        const char *slash = strchr(p, '/');
-        if (!slash)
-            break;
-        size_t clen = (size_t)(slash - p);
-        size_t dlen = strlen(dir);
-        if (dlen + 1 + clen >= sizeof(dir))
-            return -ENAMETOOLONG;
-        if (dlen > 1)
-            strncat(dir, "/", sizeof(dir) - strlen(dir) - 1);
-        strncat(dir, p, clen);
-        dir[sizeof(dir) - 1] = '\0';
-
-        stat_t st;
-        int ret = vfs_stat(dir, &st);
-
-        if (ret != 0)
-            return ret;
-        /* A symlink component (/proc/self) is resolved by its filesystem. */
-        if (S_ISLNK(st.st_mode))
-        {
-            p = slash + 1;
-            continue;
-        }
-        if ((st.st_mode & S_IFMT) != 0 && !S_ISDIR(st.st_mode))
-            return -ENOTDIR;
-        if (generic_permission(ir0_current_cred(), &st, ACCESS_EXEC) != 0)
-            return -EACCES;
-        p = slash + 1;
-    }
-    return 0;
+    ret = vfs_path_walk(path, LOOKUP_PARENT | LOOKUP_PERM, &nd);
+    vfs_path_release(&nd);
+    return ret;
 }
 
 /**
@@ -547,7 +546,9 @@ int vfs_parent_dir(const char *path, char *out, size_t out_sz)
 }
 
 /**
- * Classify a failed lookup of @path the way the Linux path walk does: the
+ * Classify a failed lookup of name-routed @path (a filesystem without
+ * lookup, which the dentry walk does not enter) the way the Linux path
+ * walk does: the
  * first component that is missing makes it ENOENT, but a component that
  * exists and is not a directory, with more of the path after it, makes it
  * ENOTDIR. Only called once a lookup has failed, so the walk is off the
@@ -582,19 +583,29 @@ int vfs_lookup_error(const char *path)
 /**
  * Look up the directory that will hold the new name @path, as Linux does
  * before it checks permissions: a missing parent is ENOENT and a parent
- * that is not a directory is ENOTDIR. The parent path is left in @out.
+ * that is not a directory is ENOTDIR. The resolved parent path is left in
+ * @out.
  */
 int vfs_lookup_parent(const char *path, char *out, size_t out_sz)
 {
+    struct nameidata nd;
     stat_t st;
-    int ret = vfs_parent_dir(path, out, out_sz);
+    int ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
 
-    if (ret != 0)
-        return ret;
-    ret = vfs_stat(out, &st);
-    if (ret != 0)
-        return ret;
-    if (!S_ISDIR(st.st_mode))
-        return -ENOTDIR;
-    return 0;
+    if (ret == 0 && strlen(nd.path) >= out_sz)
+        ret = -ENAMETOOLONG;
+    if (ret == 0)
+        memcpy(out, nd.path, strlen(nd.path) + 1);
+    if (ret == 0 && nd.routed)
+    {
+        ret = vfs_stat(out, &st);
+        if (ret == 0 && !S_ISDIR(st.st_mode))
+            ret = -ENOTDIR;
+    }
+    else if (ret == 0 && !S_ISDIR(nd.dentry->d_inode->i_mode))
+    {
+        ret = -ENOTDIR;
+    }
+    vfs_path_release(&nd);
+    return ret;
 }
