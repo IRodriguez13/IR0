@@ -311,8 +311,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   }
   else if (!(ir0_flags & O_DIRECTORY))
   {
-    path_rc = ir0_follow_named_symlinks(path_to_use, 256,
-                                        IR0_SYMLINK_FOLLOW_MAX);
+    path_rc = vfs_follow_symlinks(path_to_use, 256);
     if (path_rc != 0)
       return path_rc;
   }

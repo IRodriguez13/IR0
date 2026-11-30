@@ -69,7 +69,7 @@ int vfs_lookup_error(const char *path);
  * Path walk (Linux fs/namei.c), vfs_namei.c. vfs_path_walk() resolves the
  * absolute @path one component at a time through the dentry cache, under
  * the fs-op lock: ".", "..", mount points and symlinks (at most
- * IR0_SYMLINK_FOLLOW_MAX per walk, then ELOOP). A filesystem without
+ * VFS_MAXSYMLINKS per walk, then ELOOP). A filesystem without
  * vfs_inode_ops.lookup (proc, sysfs, heart) is reached by name: the walk
  * stops at its mount and leaves the rest of the path in @path, routed.
  */

@@ -94,8 +94,7 @@ int ir0_stat_path_routed_follow(const char *path, stat_t *st)
 
     strncpy(resolved, path, sizeof(resolved) - 1);
     resolved[sizeof(resolved) - 1] = '\0';
-    rc = ir0_follow_named_symlinks(resolved, sizeof(resolved),
-                                   IR0_SYMLINK_FOLLOW_MAX);
+    rc = vfs_follow_symlinks(resolved, sizeof(resolved));
     if (rc < 0)
         return rc;
     return ir0_stat_path_routed(resolved, st);

@@ -18,10 +18,7 @@
 #include <ir0/types.h>
 #include <stddef.h>
 
-#define IR0_SYMLINK_FOLLOW_MAX 8
-
 int named_symlink_create(const char *linkpath, const char *target);
 int named_symlink_stat(const char *path, stat_t *buf);
 const char *named_symlink_target(const char *path);
 int named_symlink_unlink(const char *path);
-int ir0_follow_named_symlinks(char *path, size_t path_sz, unsigned max_depth);

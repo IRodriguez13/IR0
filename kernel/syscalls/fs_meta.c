@@ -249,8 +249,7 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
     return rc;
   if (!(flags & IR0_AT_SYMLINK_NOFOLLOW))
   {
-    rc = ir0_follow_named_symlinks(resolved, sizeof(resolved),
-                                   IR0_SYMLINK_FOLLOW_MAX);
+    rc = vfs_follow_symlinks(resolved, sizeof(resolved));
     if (rc != 0)
       return rc;
   }

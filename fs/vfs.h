@@ -28,6 +28,8 @@ struct vfs_dirent;
 
 #define VFS_PATH_MAX IR0_VFS_PATH_MAX
 #define VFS_NAME_MAX 255
+/* Symlinks one path walk follows before it fails with ELOOP. */
+#define VFS_MAXSYMLINKS 8
 
 /* struct vfs_ops — see includes/ir0/vfs_backend.h */
 
@@ -178,6 +180,14 @@ off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence);
 
 /* Path operations */
 int vfs_stat(const char *path, stat_t *buf);
+/*
+ * Resolve every symlink in the absolute @path (@size bytes), the last
+ * component's included, the way the path walk does: their targets are
+ * walked from the directory holding each link, ".." physically. A
+ * missing last component keeps its name. ELOOP after VFS_MAXSYMLINKS;
+ * other lookup errors leave @path as is for the operation to report.
+ */
+int vfs_follow_symlinks(char *path, size_t size);
 
 /*
  * Linux may_lookup(): search permission on every directory before the

@@ -936,6 +936,30 @@ int fs_search_permission_first(void)
 	return CONF_PASS;
 }
 
+/* ".." in the root of a mount is the parent of its mount point. */
+int fs_dotdot_mount_point(void)
+{
+	struct stat here, dir, up, mnt;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "m", 0755), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, ".", &here, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "m", &dir, 0), 0);
+	EXPECT(S5(SYS_mount, "none", "m", "tmpfs", 0, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "m", &mnt, 0), 0);
+	CHECK(mnt.st_dev != dir.st_dev || mnt.st_ino != dir.st_ino);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "m/..", &up, 0), 0);
+	CHECK(up.st_dev == here.st_dev && up.st_ino == here.st_ino);
+	/* Through a symlink in the mounted root, resolved at its directory. */
+	EXPECT(S3(SYS_symlinkat, "..", AT_FDCWD, "m/up"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "m/up/m", &up, 0), 0);
+	CHECK(up.st_dev == mnt.st_dev && up.st_ino == mnt.st_ino);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "m/up", 0), 0);
+	EXPECT(S2(SYS_umount2, "m", 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "m", &up, 0), 0);
+	CHECK(up.st_dev == dir.st_dev && up.st_ino == dir.st_ino);
+	return CONF_PASS;
+}
+
 /* A name looked up before a rename reflects the rename afterwards. */
 int fs_rename_cached_names(void)
 {

@@ -427,8 +427,7 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
     return rc;
   if (flags & LINKAT_AT_SYMLINK_FOLLOW)
   {
-    rc = ir0_follow_named_symlinks(old_resolved, sizeof(old_resolved),
-                                   IR0_SYMLINK_FOLLOW_MAX);
+    rc = vfs_follow_symlinks(old_resolved, sizeof(old_resolved));
     if (rc != 0)
       return rc;
   }

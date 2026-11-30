@@ -357,7 +357,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         if ((named || (inode && S_ISLNK(inode->i_mode))) &&
             (!is_last || (flags & LOOKUP_FOLLOW)))
         {
-            if (++nd->links > IR0_SYMLINK_FOLLOW_MAX)
+            if (++nd->links > VFS_MAXSYMLINKS)
             {
                 dput(child);
                 ret = -ELOOP;
@@ -466,6 +466,27 @@ void vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
         strncpy(out, path, out_sz - 1);
         out[out_sz - 1] = '\0';
     }
+}
+
+int vfs_follow_symlinks(char *path, size_t size)
+{
+    struct nameidata nd;
+    int ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
+
+    if (ret == 0 || (ret == -ENOENT && nd.dentry))
+    {
+        ret = 0;
+        if (strlen(nd.path) >= size)
+            ret = -ENAMETOOLONG;
+        else
+            memcpy(path, nd.path, strlen(nd.path) + 1);
+    }
+    else if (ret != -ELOOP && ret != -ENAMETOOLONG)
+    {
+        ret = 0;
+    }
+    vfs_path_release(&nd);
+    return ret;
 }
 
 void vfs_dcache_invalidate(const char *path)
