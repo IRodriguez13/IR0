@@ -67,3 +67,27 @@ int ltp_faccessat_ignores_fourth_arg(void)
 	return CONF_PASS;
 }
 
+/*
+ * open(O_DIRECTORY) of a FIFO is ENOTDIR from the lookup (fs/namei.c
+ * do_open()), before the FIFO open waits for a writer. LTP's tst_rmdir()
+ * probes every entry that way.
+ */
+int ltp_open_directory_fifo_enotdir(void)
+{
+	long pid;
+	int status = 0;
+
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "p", S_IFIFO | 0600, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		long r = S4(SYS_openat, AT_FDCWD, "p",
+			    O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+
+		rt_exit(r == -ENOTDIR ? 0 : 1);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	return CONF_PASS;
+}
+

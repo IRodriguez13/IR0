@@ -469,6 +469,12 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
     {
       int64_t drc = inode_stat(node, &sst);
 
+      /*
+       * Linux do_open(): O_DIRECTORY on a non-directory is ENOTDIR from
+       * the lookup, before a FIFO open waits for its other end.
+       */
+      if (drc == 0 && (ir0_flags & IR0_O_DIRECTORY))
+        drc = -ENOTDIR;
       if (drc == 0 && S_ISSOCK(sst.st_mode))
         drc = -ENXIO;
       if (drc == 0)
