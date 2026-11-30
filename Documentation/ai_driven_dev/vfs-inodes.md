@@ -2,7 +2,8 @@
 
 > **Status:** stages A and B done (inodes, super_block, every
 > file-storing filesystem by inode, dentry cache, namei over dentries);
-> stages C-D open
+> stage C done for special files (backend operations by (dentry, name)
+> left); stage D open
 > **Linux model:** `fs/inode.c` (`iget_locked`, `iput`, `evict`),
 > `fs/dcache.c`, `fs/namei.c`, `mm/filemap.c` (`address_space`)
 
@@ -71,8 +72,9 @@ the fs-op lock (Linux `link_path_walk()`):
   source's dentry: one tree per super_block);
 - a symlink in the middle, or last with `LOOKUP_FOLLOW`, is followed
   from the directory holding it, `VFS_MAXSYMLINKS` (40) per walk, then
-  `ELOOP`; symlinks kept outside the filesystem (`named_symlink.c`) are
-  found at negative names;
+  `ELOOP`; an absolute target starts at the process root (chroot), and
+  `..` of the process root is the root (Linux `nd_jump_root()`,
+  `follow_dotdot()`);
 - `LOOKUP_PERM` checks search permission on every directory entered,
   symlink targets included (Q3, `may_lookup()`).
 
@@ -98,6 +100,7 @@ reached by name, as before (`nd->routed`); their own symlinks
 | dentry hash, LRU, `d_count`, `d_flags` | `dcache_lock` (spinlock, IRQ-safe, never held across backend calls, `iput()` or `kmalloc()`) |
 | walk, mount table read, backend lookup | the fs-op lock (mount, bind and umount take it too) |
 | page cache list and frames | `filemap_lock`, plus the fs-op lock across backend I/O |
+| `inode->i_pipe`, pipe end counts | `pipe_lock` (spinlock; `ihold`/`iput` outside it) |
 
 Order: fs-op lock, then `icache_lock`, `dcache_lock` or `filemap_lock`;
 the spinlocks are never nested. `evict` runs with only the fs-op lock held. The new
@@ -126,10 +129,30 @@ globals are rows of `scripts/smp_entry_gate/global_state.tsv` (SMP-0).
   path operations take (dentry, name) instead of strings, and 9p/FAT16
   per-file state comes from the parent in `lookup` instead of
   `open_inode(path)`.
-- **C (special files):** FIFOs, sockets and device nodes are inodes made by
-  `mknod`/`mkfifo`/`bind` on filesystems that store them (ext2, tmpfs);
-  others return the Linux errno. The `named_*` tables go.
-- **D (pseudo filesystems):** devfs becomes a `vfs_fstype` with inodes;
+- **C (special files, done):** symlinks, FIFOs, sockets and device nodes
+  are inodes made by `symlink`/`mknod`/`mkfifo`/`bind` through
+  `vfs_ops.symlink` and `vfs_ops.mknod` on the filesystems that store
+  them: ext2 (fast and slow symlinks; device numbers in `i_block`),
+  MINIX v1 (device number in `i_zone[0]`, 16 bits) and tmpfs. Without
+  the operation the call is `EPERM` (FAT16, simplefs, 9p, heartfs, the
+  pseudo filesystems), as in Linux `vfs_mknod()`/`vfs_symlink()`.
+  `open` of a FIFO inode gets an end of `inode->i_pipe` (made at the
+  first open, freed with the last close, Linux `fifo_open()` with
+  `r/w_counter`); of a device node the devfs node owning its `st_rdev`
+  (`ENXIO` when none); of a socket `ENXIO`. A bound AF_UNIX socket holds
+  its inode, and `connect` finds the socket by the inode the path names
+  (`unix_find_bsd()`). MINIX and tmpfs rename directories. The `named_*`
+  tables are gone. Proof: conformance `fs_fifo_ext2`, `fs_fifo_tmpfs`,
+  `fs_socket_rename_connect`, `fs_mknod_chr_ext2`,
+  `fs_symlink_ext2_remount`, `fs_symlink_chroot_absolute`,
+  `fs_rename_dir`, `fs_rename_dir_tmpfs`, `fs_fat_mknod_eperm` (red/green,
+  checked on Linux; `e2fsck -fn` of the ext2 scratch clean). Left: backend
+  path operations take (dir, name) instead of strings; FAT16 and 9p take
+  their per-file state from the parent in `lookup` instead of
+  `open_inode(path)`; ext2 directory rename; 9p `mknod` (Tmknod).
+- **D (pseudo filesystems):** devfs becomes a `vfs_fstype` with inodes,
+  so `/dev` takes FIFOs, sockets (`/dev/log`) and symlinks again (`EPERM`
+  until then, where devtmpfs would store them);
   `fs/path_routed.c`, the POSIX shm prefix route (to tmpfs on `/dev/shm`)
   and `pseudo_bind_dir_fd` go, with the dead `sysfs_alias_*` and
   `is_pseudo` branches.

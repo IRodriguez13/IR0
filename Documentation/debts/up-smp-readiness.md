@@ -29,9 +29,6 @@ independent CPUs, not to claim that IRQ masking is an SMP lock.
   process ownership and lifecycle lists with local IRQ masking.  SMP
   replacement: process-list and per-object lifetime locks with a documented
   lock order; descriptor/resource references need atomic or locked ownership.
-- `kernel/lib/{named_fifo,named_devnode}.c` use the same local IRQ convention
-  for their global registries.  SMP replacement: registry locks; device
-  callbacks must execute outside them unless explicitly documented otherwise.
 
 ## Rules for new code before SMP
 

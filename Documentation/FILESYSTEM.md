@@ -61,6 +61,13 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   readable and writable. Every name of a hard link reaches one inode.
 - The pseudo filesystems have no `iops` yet: their files have no inode,
   do I/O by name, and `mmap` of them fails with `ENODEV`.
+- Symlinks, FIFOs, sockets and device nodes are inodes of the filesystem
+  that holds them (`vfs_ops.symlink`, `vfs_ops.mknod`): ext2, MINIX and
+  tmpfs store them; the others answer `EPERM`, as Linux does without the
+  operation. A FIFO opens an end of its inode's pipe, a device node the
+  devfs driver of its device number (`ENXIO` when none), a socket is
+  `ENXIO`; AF_UNIX `connect` finds the socket by inode. MINIX and tmpfs
+  rename directories.
 - Paths are walked component by component over the dentry cache
   (`fs/dcache.c`, `vfs_path_walk()` in `fs/vfs_namei.c`): `iops->lookup`
   fills a missed name, `..` and mount points are physical, symlinks are

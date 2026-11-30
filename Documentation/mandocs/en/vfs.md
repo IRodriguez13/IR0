@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | memory, syscalls, filesystems |
 | Man page | IR0-vfs (section 7) |
-| Primary sources | `fs/vfs.c`, `fs/vfs_mount.c`, `fs/vfs_file.c`, `fs/vfs_namei.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `includes/ir0/named_symlink.h`, `kernel/syscalls/fs_syscalls.c`, `fs/pseudo_fs_registry.c` |
+| Primary sources | `fs/vfs.c`, `fs/vfs_mount.c`, `fs/vfs_file.c`, `fs/vfs_namei.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `kernel/syscalls/fs_syscalls.c`, `fs/pseudo_fs_registry.c` |
 
 ## 1. Overview
 
@@ -50,10 +50,10 @@ Backends implement path operations only: `stat`, `mkdir`, `create`, `read`, `wri
 **negative errno** on failure. They must not call syscalls or depend on a specific
 userspace workload.
 
-Optional ops may be `NULL`. `vfs_symlink` / `vfs_readlink` call
-`vfs_ops.symlink` / `vfs_ops.readlink` when present; otherwise syscalls may fall
-back to `named_symlink_*` (in-kernel path→target table) for mounts without native
-symlink support.
+Optional ops may be `NULL`. `vfs_symlink` / `vfs_mknod` call
+`vfs_ops.symlink` / `vfs_ops.mknod`; a filesystem without them answers `EPERM`
+(Linux `vfs_symlink()`, `vfs_mknod()`). Symlinks, FIFOs, sockets and device
+nodes are inodes of the filesystem that holds them.
 
 ### Registered block/in-memory drivers (`vfs_init`)
 
@@ -226,7 +226,7 @@ See section 3 ASCII map and `Documentation/mandocs/diagrams/vfs-routing.mmd`.
 5. **ramfs is tmpfs** — `vfs_mount(..., "ramfs")` resolves to tmpfs driver.
 6. **Proc fd isolation** — per-process pseudo-fd context avoids cross-process collisions (see procfs chapter when available).
 7. **Negative errno throughout** — VFS and backends do not return positive error codes.
-8. **Symlink dispatch** — prefer backend `symlink`/`readlink`; else `named_symlink_*` fallback from `fs_syscalls.c`.
+8. **Special files** — symlinks, FIFOs, sockets and device nodes only through backend `symlink`/`mknod`; `EPERM` without them.
 9. **statfs matches pseudo prefixes first** — `vfs_statfs()` checks `/proc`, `/sys` and `/dev` before `find_mount()`. They are not mounts, so the longest-prefix rule would otherwise hand them the root mount and report `/proc` with the size of the disk.
 
 ### statfs (`vfs_statfs`)

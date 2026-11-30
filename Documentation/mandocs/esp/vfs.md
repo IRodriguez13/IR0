@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | memory, syscalls, filesystems |
 | Página man | IR0-vfs (sección 7) |
-| Fuentes principales | `fs/vfs.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `includes/ir0/named_symlink.h`, `kernel/syscalls/fs_syscalls.c`, `fs/pseudo_fs_registry.c` |
+| Fuentes principales | `fs/vfs.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `kernel/syscalls/fs_syscalls.c`, `fs/pseudo_fs_registry.c` |
 
 ## 1. Visión general
 
@@ -49,10 +49,10 @@ Los backends implementan solo operaciones por ruta: `stat`, `mkdir`, `create`,
 Devuelven **0 en éxito**, **errno negativo** en fallo. No deben invocar syscalls
 ni depender de un workload concreto de userspace.
 
-Ops opcionales pueden ser `NULL`. `vfs_symlink` / `vfs_readlink` llaman a
-`vfs_ops.symlink` / `vfs_ops.readlink` si existen; si no, las syscalls pueden
-caer a `named_symlink_*` (tabla in-kernel path→target) en montajes sin symlink
-nativo.
+Ops opcionales pueden ser `NULL`. `vfs_symlink` / `vfs_mknod` llaman a
+`vfs_ops.symlink` / `vfs_ops.mknod`; un filesystem sin ellas responde `EPERM`
+(Linux `vfs_symlink()`, `vfs_mknod()`). Symlinks, FIFOs, sockets y nodos de
+dispositivo son inodos del filesystem que los guarda.
 
 ### Drivers registrados (`vfs_init`)
 
@@ -227,7 +227,7 @@ Ver mapa ASCII de la sección 3 y `Documentation/mandocs/diagrams/vfs-routing.mm
 5. **ramfs es tmpfs** — alias en `vfs_mount`.
 6. **Aislamiento fd proc** — contexto pseudo-fd por proceso.
 7. **errno negativo** — VFS y backends no devuelven códigos de error positivos.
-8. **Dispatch symlink** — preferir backend `symlink`/`readlink`; si no, fallback `named_symlink_*` desde `fs_syscalls.c`.8. **Dispatch symlink** — preferir backend `symlink`/`readlink`; si no, fallback `named_symlink_*` desde `fs_syscalls.c`.
+8. **Archivos especiales** — symlinks, FIFOs, sockets y nodos de dispositivo sólo vía `symlink`/`mknod` del backend; `EPERM` sin ellos.
 9. **statfs reconoce primero los prefijos pseudo** — `vfs_statfs()` chequea `/proc`, `/sys` y `/dev` antes de `find_mount()`. No son montajes, así que el prefijo más largo les asignaría el montaje raíz y `df` mostraría `/proc` con el tamaño del disco.
 
 ### statfs (`vfs_statfs`)
