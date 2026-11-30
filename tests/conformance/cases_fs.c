@@ -937,6 +937,48 @@ int fs_search_permission_first(void)
 }
 
 /*
+ * "s/s/.../s/f" with @n components "s", each a symlink to ".": the walk
+ * follows @n links (Linux MAXSYMLINKS is 40 per lookup, then ELOOP).
+ */
+static long stat_through_links(int n, struct stat *st)
+{
+	char path[128];
+	int i;
+
+	for (i = 0; i < n; i++)
+	{
+		path[2 * i] = 's';
+		path[2 * i + 1] = '/';
+	}
+	path[2 * n] = 'f';
+	path[2 * n + 1] = '\0';
+	return S4(SYS_newfstatat, AT_FDCWD, path, st, 0);
+}
+
+int fs_symlink_loop_limit(void)
+{
+	struct stat st;
+	long fd;
+
+	OK(fd, conf_creat("f", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, ".", AT_FDCWD, "s"), 0);
+	EXPECT(S3(SYS_symlinkat, "b", AT_FDCWD, "a"), 0);
+	EXPECT(S3(SYS_symlinkat, "a", AT_FDCWD, "b"), 0);
+	EXPECT(stat_through_links(12, &st), 0);
+	EXPECT(stat_through_links(40, &st), 0);
+	CHECK(S_ISREG(st.st_mode));
+	EXPECT_ERR(stat_through_links(41, &st), ELOOP);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "a", &st, 0), ELOOP);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "a/f", &st, 0), ELOOP);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "a", O_RDONLY, 0), ELOOP);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "a", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "b", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "s", 0), 0);
+	return CONF_PASS;
+}
+
+/*
  * A symlink is resolved by walking its target: every directory on the
  * way needs search permission, the target's included (may_lookup()).
  */

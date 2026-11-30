@@ -28,8 +28,8 @@ struct vfs_dirent;
 
 #define VFS_PATH_MAX IR0_VFS_PATH_MAX
 #define VFS_NAME_MAX 255
-/* Symlinks one path walk follows before it fails with ELOOP. */
-#define VFS_MAXSYMLINKS 8
+/* Symlinks one path walk follows, then ELOOP (Linux MAXSYMLINKS). */
+#define VFS_MAXSYMLINKS 40
 
 /* struct vfs_ops — see includes/ir0/vfs_backend.h */
 
