@@ -12,8 +12,9 @@ provide concrete operations.
 ## Active Layers
 
 1. `fs/vfs*.c`: VFS core and backend dispatch (`vfs.c`), mount table
-   (`vfs_mount.c`), open files (`vfs_file.c`) and path operations
-   (`vfs_namei.c`).
+   (`vfs_mount.c`), open files (`vfs_file.c`), path walk and path
+   operations (`vfs_namei.c`); inode and dentry caches (`inode.c`,
+   `dcache.c`).
 2. Backend filesystems, one directory each (`fs/<name>/`):
    - on a block device: `minix`, **FAT16** (`fs/fat16/`), **EXT2**
    - in-memory: `tmpfs` (also `ramfs`), `simplefs`
@@ -60,6 +61,12 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   readable and writable. Every name of a hard link reaches one inode.
 - The pseudo filesystems have no `iops` yet: their files have no inode,
   do I/O by name, and `mmap` of them fails with `ENODEV`.
+- Paths are walked component by component over the dentry cache
+  (`fs/dcache.c`, `vfs_path_walk()` in `fs/vfs_namei.c`): `iops->lookup`
+  fills a missed name, `..` and mount points are physical, symlinks are
+  followed up to 40 per lookup (then `ELOOP`), and search permission is
+  checked on every directory, symlink targets included. A pseudo
+  filesystem's mount ends the walk; the rest of its path goes by name.
 - Every mount has a `struct super_block` (bind mounts share it); the
   inode cache is keyed by (super_block, inode number). umount of a
   filesystem with an open, mapped or orphaned file fails with `EBUSY`.

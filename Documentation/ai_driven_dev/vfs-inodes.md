@@ -1,7 +1,8 @@
 # VFS inodes and dentries
 
-> **Status:** stage A done; stage B part 1 done (super_block, every
-> file-storing filesystem by inode); dentries and stages C-D open
+> **Status:** stages A and B done (inodes, super_block, every
+> file-storing filesystem by inode, dentry cache, namei over dentries);
+> stages C-D open
 > **Linux model:** `fs/inode.c` (`iget_locked`, `iput`, `evict`),
 > `fs/dcache.c`, `fs/namei.c`, `mm/filemap.c` (`address_space`)
 
@@ -30,9 +31,13 @@ VFS moves to it.
   (`i_ino`, the file type). Caching the rest is a later optimization, not a
   correctness need.
 - A backend that can address its files by number fills
-  `vfs_ops.iops` (`struct vfs_inode_ops`: `stat`, `read`, `write`,
-  `truncate`, `evict`). Its path operations become lookup plus the inode
-  operation, one implementation each.
+  `vfs_ops.iops` (`struct vfs_inode_ops`: `lookup`, `stat`, `read`,
+  `write`, `truncate`, `evict`). `lookup(dir, name)` resolves one name
+  in a directory inode (Linux `inode_operations.lookup`); `stat` works on
+  directories and mount roots too.
+- `struct dentry` (`<ir0/dcache.h>`, `fs/dcache.c`) is one name: parent,
+  name, inode or NULL (negative), `d_count`. A child holds its parent, a
+  positive dentry its inode, and the hash holds every hashed dentry.
 
 ## Reference and lifetime rules
 
@@ -52,17 +57,50 @@ VFS moves to it.
 5. The page cache of an inode holds a reference, so a mapped file outlives
    its last name and its last close; reclaim of an unmapped cache drops it.
 
+## Path walk (`fs/vfs_namei.c`)
+
+`vfs_path_walk()` resolves an absolute path component by component under
+the fs-op lock (Linux `link_path_walk()`):
+
+- a name comes from the dentry cache, else from `iops->lookup` and is
+  cached, positive or negative; at most `DCACHE_MAX` hashed dentries
+  stay, the least recently used unused one goes first;
+- `..` returns to the directory the walk came from, so in a mount root
+  it is the parent of the mount point; a mount point continues in the
+  mount's root dentry (`vfs_mount.mnt_root`; a bind mount shows the
+  source's dentry: one tree per super_block);
+- a symlink in the middle, or last with `LOOKUP_FOLLOW`, is followed
+  from the directory holding it, `VFS_MAXSYMLINKS` (40) per walk, then
+  `ELOOP`; symlinks kept outside the filesystem (`named_symlink.c`) are
+  found at negative names;
+- `LOOKUP_PERM` checks search permission on every directory entered,
+  symlink targets included (Q3, `may_lookup()`).
+
+Coherence: every create, mkdir, link, symlink, unlink, rmdir and rename
+drops the cached name and the names below it (`vfs_dcache_invalidate()`
+in the `vfs_ops_*` wrappers); umount prunes the super_block's names
+before its busy check (the mount root holds one inode). A filesystem
+that can change behind the VFS (9p, `FS_NO_DCACHE`) keeps no dentry
+beyond the walk. The path operations resolve their directories with the
+walk and still hand the backend a path string.
+
+**Boundary:** proc, sysfs, heart and devfs have no `lookup` and no mount
+root dentry. The walk stops at their mount and the rest of the path is
+reached by name, as before (`nd->routed`); their own symlinks
+(`/proc/self`) are theirs to resolve.
+
 ## Locking (SMP-ready, one owner per structure)
 
 | Structure | Guard |
 |-----------|-------|
 | inode hash, `i_count`, `i_state` | `icache_lock` (spinlock, IRQ-safe, never held across I/O) |
 | backend data reached through an inode | the fs-op lock (`vfs_fs_op_acquire`) |
-| dentry hash and `d_count` (stage B) | `dcache_lock` |
+| dentry hash, LRU, `d_count`, `d_flags` | `dcache_lock` (spinlock, IRQ-safe, never held across backend calls, `iput()` or `kmalloc()`) |
+| walk, mount table read, backend lookup | the fs-op lock (mount, bind and umount take it too) |
 | page cache list and frames | `filemap_lock`, plus the fs-op lock across backend I/O |
 
-Order: fs-op lock, then `icache_lock` or `filemap_lock`; the two spinlocks
-are never nested. `evict` runs with only the fs-op lock held. The new
+Order: fs-op lock, then `icache_lock`, `dcache_lock` or `filemap_lock`;
+the spinlocks are never nested. `evict` runs with only the fs-op lock held. The new
 globals are rows of `scripts/smp_entry_gate/global_state.tsv` (SMP-0).
 
 ## Migration
@@ -80,9 +118,14 @@ globals are rows of `scripts/smp_entry_gate/global_state.tsv` (SMP-0).
   (`iops->open_inode`/`release`): FAT16 its directory slot (st_ino is
   the slot, Linux i_pos), 9p a fid (st_ino is the folded qid.path). The
   path-named inode is gone (done): a pseudo-filesystem file has no inode
-  until stage D. Then the dentry cache, namei
-  walks dentries (the Q3 search-permission walk stays per component), path
-  operations take (dentry, name) instead of strings.
+  until stage D. Every inode filesystem has `lookup`, the dentry cache
+  exists and namei walks dentries (done). Proof: conformance
+  `fs_rename_cached_names`, `fs_negative_name_created` (green/green),
+  `fs_dotdot_mount_point`, `fs_symlink_search_permission`,
+  `fs_symlink_loop_limit` (red/green, checked on Linux). Left: backend
+  path operations take (dentry, name) instead of strings, and 9p/FAT16
+  per-file state comes from the parent in `lookup` instead of
+  `open_inode(path)`.
 - **C (special files):** FIFOs, sockets and device nodes are inodes made by
   `mknod`/`mkfifo`/`bind` on filesystems that store them (ext2, tmpfs);
   others return the Linux errno. The `named_*` tables go.
