@@ -489,7 +489,6 @@ KERNEL_OBJS = \
     mm/shmem/memfd.o \
     fs/eventfd.o \
     fs/timerfd.o \
-    ipc/posix_shm.o \
     drivers/input/evdev.o \
     drivers/input/uinput.o \
     drivers/input/mousedev.o \

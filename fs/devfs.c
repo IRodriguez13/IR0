@@ -123,6 +123,10 @@ int devtmpfs_mount(void)
     devtmpfs_mounted = 1;
     for (i = 0; i < num_dev_nodes; i++)
         devtmpfs_create_node(dev_nodes[i]);
+    /* POSIX shm (shm_open(3)) is a tmpfs on /dev/shm, as Linux mounts it. */
+    if (vfs_kern_mknod(DEVTMPFS_ROOT "/shm", S_IFDIR | 01777, 0, 0, 0) != 0 ||
+        vfs_mount("tmpfs", DEVTMPFS_ROOT "/shm", "tmpfs") != 0)
+        klog_warn("DEVTMPFS", "tmpfs mount at /dev/shm failed");
     return 0;
 }
 

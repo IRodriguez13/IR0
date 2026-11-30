@@ -114,7 +114,8 @@ int devfs_init(void);
 /* Local-use majors (Linux Documentation/admin-guide/devices.txt 240-254). */
 #define DEVFS_DYN_MAJOR 240u
 /*
- * Mount devtmpfs on /dev and make a node for every registered device;
+ * Mount devtmpfs on /dev, make a node for every registered device and
+ * mount the tmpfs of POSIX shm on /dev/shm;
  * from then on registering or unregistering a node adds or removes it.
  * devtmpfs_create_node() also brings an existing node back to the
  * registry's mode and owner (a reused pty).

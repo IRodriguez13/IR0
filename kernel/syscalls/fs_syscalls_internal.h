@@ -26,7 +26,6 @@
 #include <ir0/stat_user.h>
 #include <ir0/eventfd.h>
 #include <ir0/timerfd.h>
-#include <ir0/posix_shm.h>
 #include <ir0/fd_dispatch.h>
 #include <ir0/fd_get.h>
 #include <ir0/path_user.h>

@@ -289,12 +289,6 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
       return path_rc;
   }
 
-  if (posix_shm_path_is(path_to_use))
-  {
-    open_ret = posix_shm_try_open(path_to_use, ir0_flags, 0600);
-    return open_ret;
-  }
-
   /*
    * A special file is an inode of its filesystem (Linux init_special_inode):
    * a FIFO opens an end of its pipe, a device node the devfs node owning
@@ -484,17 +478,6 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   return fd;
 }
 
-/* open(2) of the resolved path; /dev/shm names are POSIX shm objects. */
-static int64_t sys_open_routed_resolved(char *resolved, int ir0_flags,
-                                        int linux_open_flags, mode_t mode,
-                                        int dirfd_dbg)
-{
-  if (posix_shm_path_is(resolved))
-    return posix_shm_try_open(resolved, ir0_flags, mode);
-  return sys_open_vfs_resolved(resolved, ir0_flags, linux_open_flags, mode,
-                               dirfd_dbg);
-}
-
 /* Open file and return file descriptor */
 int64_t sys_open(const char *pathname, int flags, mode_t mode)
 {
@@ -530,7 +513,7 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
   if (path_rc != 0)
     return path_rc;
 
-  return sys_open_routed_resolved(resolved_path, ir0_flags, linux_open_flags,
+  return sys_open_vfs_resolved(resolved_path, ir0_flags, linux_open_flags,
                                   mode, IR0_AT_FDCWD);
 }
 
@@ -563,7 +546,7 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
     return -EINVAL;
   }
 
-  return sys_open_routed_resolved(resolved, ir0_flags, flags, mode, dirfd);
+  return sys_open_vfs_resolved(resolved, ir0_flags, flags, mode, dirfd);
 }
 
 /*

@@ -366,9 +366,6 @@ int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
   if (flags & AT_REMOVEDIR)
     return vfs_rmdir(resolved);
 
-  if (posix_shm_path_is(resolved))
-    return posix_shm_try_unlink(resolved);
-
   /* unlink(2) of a directory is EISDIR; only rmdir removes one. */
   return vfs_unlink(resolved);
 }

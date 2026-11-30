@@ -258,3 +258,42 @@ int fs_dev_mknod_driver(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/dev/conf_zero", 0), 0);
 	return CONF_PASS;
 }
+
+/* shm_open(3) is open(2) on the tmpfs at /dev/shm: a shared mapping. */
+int fs_shm_tmpfs(void)
+{
+	struct statfs sf;
+	struct stat st;
+	char *a;
+	char *b;
+	long fd;
+	long fd2;
+
+	conf_mounts();
+	EXPECT(S2(SYS_statfs, "/dev/shm", &sf), 0);
+	EXPECT(sf.f_type, TMPFS_MAGIC);
+	(void)S3(SYS_unlinkat, AT_FDCWD, "/dev/shm/conf", 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/dev/shm/conf",
+		  O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+	EXPECT(S2(SYS_ftruncate, fd, 4096), 0);
+	EXPECT(S2(SYS_fstatfs, fd, &sf), 0);
+	EXPECT(sf.f_type, TMPFS_MAGIC);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/shm/conf", &st, 0), 0);
+	CHECK(S_ISREG(st.st_mode));
+	EXPECT(st.st_size, 4096);
+	OK(fd2, S4(SYS_openat, AT_FDCWD, "/dev/shm/conf", O_RDWR | O_NOFOLLOW, 0));
+	a = (char *)S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	b = (char *)S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd2, 0);
+	CHECK((long)a > 0 && (long)b > 0);
+	a[100] = 'z';
+	CHECK(b[100] == 'z');
+	EXPECT(S2(SYS_munmap, (long)a, 4096), 0);
+	EXPECT(S2(SYS_munmap, (long)b, 4096), 0);
+	EXPECT(S1(SYS_close, fd2), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	/* shm_unlink(3) is unlink(2). */
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/dev/shm/conf", 0), 0);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "/dev/shm/conf", O_RDWR, 0), ENOENT);
+	(void)hello;
+	return CONF_PASS;
+}

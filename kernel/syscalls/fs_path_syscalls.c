@@ -36,7 +36,6 @@
 #include <ir0/statfs.h>
 #include <ir0/syscall.h>
 #include <ir0/memfd.h>
-#include <ir0/posix_shm.h>
 #include <ir0/kmem.h>
 #include <stddef.h>
 #include <string.h>
