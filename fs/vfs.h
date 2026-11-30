@@ -40,6 +40,8 @@ struct vfs_dirent;
  * without a second record.
  */
 #define FS_SINGLE_INSTANCE 4
+/* Names can change behind the VFS: no dentry is kept (super_block SB_NOCACHE). */
+#define FS_NO_DCACHE 8
 
 /*
  * Filesystem type descriptor — one per FS driver (Linux file_system_type).

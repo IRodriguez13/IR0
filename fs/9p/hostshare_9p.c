@@ -488,6 +488,7 @@ static int hs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype v9fs_fs_type = {
 	.name = "9p",
+	.fs_flags = FS_NO_DCACHE,
 	.ops = &hs_ops,
 	.mount = hs_mount,
 	.umount = hs_umount,

@@ -273,6 +273,11 @@ fs/devfs_pty.c	dev_ptmx	696
 fs/devfs_tty.c	dev_serial	52
 fs/devfs_tty.c	dev_tty	162
 fs/eventfd.c	g_efd	34
+fs/dcache.c	dcache	34
+fs/dcache.c	dcache_lru_head	35
+fs/dcache.c	dcache_lru_tail	36
+fs/dcache.c	dcache_nr	37
+fs/dcache.c	dcache_lock	38
 fs/ext2/ext2_disk.c	g_vols	141
 fs/ext2/ext2_disk.c	ext2_ops	1508
 fs/ext2/ext2_disk.c	ext2_fs_type	1723

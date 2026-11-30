@@ -27,9 +27,16 @@ struct super_block
 {
 	struct vfs_ops *s_op;
 	void *s_fs_info;
+	unsigned int s_flags;
 	int s_count;  /* mount entries using it */
 	int s_inodes; /* cached inodes: umount is EBUSY while any is held */
 };
+
+/*
+ * s_flags: the filesystem can change behind the VFS (a host share), so a
+ * name is looked up again every time (Linux v9fs without a cache).
+ */
+#define SB_NOCACHE 1u
 
 /* i_state: the last name is gone; the last iput() evicts the file. */
 #define I_ORPHAN 1u

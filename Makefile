@@ -732,6 +732,7 @@ FS_OBJS = \
     fs/vfs_mount.o \
     fs/vfs_file.o \
     fs/inode.o \
+    fs/dcache.o \
     fs/vfs_namei.o \
     fs/vfs_dispatch.o \
     fs/path.o \
