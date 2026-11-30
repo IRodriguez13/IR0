@@ -72,21 +72,6 @@ int64_t sys_write(int fd, const void *buf, size_t count)
   const char *str = NULL;
   size_t copy_size = (count < sizeof(kernel_buf)) ? count : sizeof(kernel_buf);
 
-  if (fd >= 0 && fd < ir0_fd_span())
-  {
-    fd_entry_t *fdt = get_process_fd_table();
-
-    if (fd_entry_pseudo(fdt ? &fdt[fd] : NULL))
-    {
-      pseudo_fd_bind_t *bind = (pseudo_fd_bind_t *)fdt[fd].vfs_file;
-
-      if (copy_from_user(kernel_buf, buf, copy_size) != 0)
-	return -EFAULT;
-      return pseudo_fs_ops_write((const pseudo_fs_ops_t *)bind->ops, bind->ctx,
-				kernel_buf, copy_size);
-    }
-  }
-
   {
     devfs_node_t *node = devfs_node_from_fd(fd);
     fd_entry_t *fdt = get_process_fd_table();
@@ -295,7 +280,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
   {
     stat_t st;
 
-    if (ir0_stat_path_routed(fd_table[fd].path, &st) != 0 ||
+    if (vfs_stat(fd_table[fd].path, &st) != 0 ||
         generic_permission(ir0_current_cred(), &st, ACCESS_WRITE) != 0)
       return -EACCES;
   }
@@ -391,24 +376,6 @@ int64_t sys_read(int fd, void *buf, size_t count)
       return -EISDIR;
     }
 
-    if (fdt && fdt[fd].in_use && fdt[fd].is_pseudo && fdt[fd].vfs_file)
-    {
-      pseudo_fd_bind_t *bind = (pseudo_fd_bind_t *)fdt[fd].vfs_file;
-      char kernel_read_buf[PAGE_SIZE_4KB];
-      size_t read_size = (count < sizeof(kernel_read_buf)) ? count : sizeof(kernel_read_buf);
-      off_t off = (off_t)fdt[fd].offset;
-      int64_t ret;
-
-      ret = pseudo_fs_ops_read((const pseudo_fs_ops_t *)bind->ops, bind->ctx,
-			       kernel_read_buf, read_size, &off);
-      if (ret > 0)
-      {
-	if (copy_to_user(buf, kernel_read_buf, (size_t)ret) != 0)
-	  return -EFAULT;
-	fdt[fd].offset = (uint64_t)off;
-      }
-      return ret;
-    }
   }
 
   /* /dev: bound fd_table slot (is_devfs) */
@@ -650,7 +617,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
   {
     stat_t st;
 
-    if (ir0_stat_path_routed(fd_table[fd].path, &st) != 0 ||
+    if (vfs_stat(fd_table[fd].path, &st) != 0 ||
         generic_permission(ir0_current_cred(), &st, ACCESS_READ) != 0)
       return -EACCES;
   }
@@ -753,7 +720,7 @@ int64_t sys_readv(int fd, const struct iovec *iov, int iovcnt)
  */
 static struct vfs_file *fs_rw_positional_file(const fd_entry_t *e)
 {
-  if (e->is_pipe || e->is_socket || e->is_pseudo || e->is_epoll ||
+  if (e->is_pipe || e->is_socket || e->is_epoll ||
       e->is_memfd || e->is_eventfd || e->is_timerfd || e->is_devfs)
     return NULL;
   return (struct vfs_file *)e->vfs_file;

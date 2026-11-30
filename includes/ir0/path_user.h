@@ -38,6 +38,9 @@ int ir0_resolve_user_path_at(int dirfd, const char *user_path, char *resolved,
                              size_t resolved_sz, const char *cwd,
                              const char *root);
 
+/* Search permission on the directories of the resolved @path (may_lookup). */
+int ir0_path_walk_search(const char *path);
+
 /*
  * ir0_resolve_user_path - Copy NUL-terminated user path and resolve against
  * cwd + chroot root.

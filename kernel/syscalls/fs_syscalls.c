@@ -34,7 +34,7 @@ static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
     return -EBADF;
   if (fdt[dirfd].path[0] != '/')
     return -EBADF;
-  if (ir0_stat_path_routed(fdt[dirfd].path, &st) != 0)
+  if (vfs_stat(fdt[dirfd].path, &st) != 0)
     return -ENOTDIR;
   if (!S_ISDIR(st.st_mode))
     return -ENOTDIR;
@@ -254,6 +254,19 @@ static int devfs_bind_fd_slot(const char *path, devfs_node_t *node, int ir0_flag
   return fd;
 }
 
+/* The permissions open(2) with @flags needs (Linux ACC_MODE()). */
+static int open_access_mask(int flags)
+{
+  int accmode = flags & O_ACCMODE;
+  int access = 0;
+
+  if (accmode == O_RDONLY || accmode == O_RDWR)
+    access |= ACCESS_READ;
+  if (accmode == O_WRONLY || accmode == O_RDWR)
+    access |= ACCESS_WRITE;
+  return access;
+}
+
 static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
                                      int linux_open_flags, mode_t mode,
                                      int dirfd_dbg)
@@ -279,7 +292,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   {
     stat_t lst;
 
-    if (ir0_stat_path_routed(path_to_use, &lst) == 0 && S_ISLNK(lst.st_mode))
+    if (vfs_stat(path_to_use, &lst) == 0 && S_ISLNK(lst.st_mode))
       return -ELOOP;
   }
   else
@@ -307,8 +320,8 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
       if (drc == 0 && S_ISSOCK(sst.st_mode))
         drc = -ENXIO;
       if (drc == 0)
-        drc = ir0_open_access_path_routed(path_to_use, ir0_flags,
-                                          ir0_current_cred());
+        drc = generic_permission(ir0_current_cred(), &sst,
+                                 open_access_mask(ir0_flags));
       if (drc == 0 && S_ISFIFO(sst.st_mode))
       {
         drc = open_fifo_fd(path_to_use, node, ir0_flags);
@@ -347,7 +360,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   {
     stat_t st;
 
-    path_rc = ir0_stat_path_routed(path_to_use, &st);
+    path_rc = vfs_stat(path_to_use, &st);
     if (path_rc != 0)
       return path_rc;
     /* The lookup fails on a non-directory before any permission check. */
@@ -379,7 +392,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
       {
         return -ENOENT;
       }
-      if (ir0_stat_path_routed(parent, &pst) != 0 ||
+      if (vfs_stat(parent, &pst) != 0 ||
           generic_permission(ir0_current_cred(), &pst,
                              ACCESS_EXEC | ACCESS_WRITE) != 0)
       {
@@ -396,7 +409,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
       if (accmode == O_WRONLY || accmode == O_RDWR)
         access_mode |= ACCESS_WRITE;
       if (access_mode &&
-          (ir0_stat_path_routed(path_to_use, &st) != 0 ||
+          (vfs_stat(path_to_use, &st) != 0 ||
            generic_permission(ir0_current_cred(), &st, access_mode) != 0))
       {
         return -EACCES;
@@ -418,7 +431,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
      * permission probe on a non-existent inode.
      */
     if (access_mode && vfs_stat(path_to_use, &st) == 0 &&
-        (ir0_stat_path_routed(path_to_use, &st) != 0 ||
+        (vfs_stat(path_to_use, &st) != 0 ||
          generic_permission(ir0_current_cred(), &st, access_mode) != 0))
     {
       return -EACCES;
@@ -443,7 +456,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   {
     stat_t st;
 
-    if (ir0_stat_path_routed(path_to_use, &st) < 0)
+    if (vfs_stat(path_to_use, &st) < 0)
     {
       if (vfs_file)
         vfs_close(vfs_file);
@@ -470,7 +483,6 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   fd_table[fd].is_pipe = false;
   fd_table[fd].is_socket = false;
   fd_entry_devfs_unbind(&fd_table[fd]);
-  fd_table[fd].is_pseudo = false;
   fd_table[fd].is_epoll = false;
   fd_table[fd].pipe_end = -1;
   fd_slot_note_created(&fd_table[fd]);

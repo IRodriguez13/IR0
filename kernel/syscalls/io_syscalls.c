@@ -166,11 +166,6 @@ int fd_can_read_for(process_t *proc, int fd)
   if ((fd == STDOUT_FILENO || fd == STDERR_FILENO) && !fd_entry_is_redirected(e))
     goto out;
 
-  if (e->is_pseudo)
-  {
-    ready = 1;
-    goto out;
-  }
   if (e->is_devfs)
   {
     if (devfs_is_ptmx_device(e->dev_device_id) && e->vfs_file)
@@ -230,8 +225,6 @@ static int fd_can_write_entry(const fd_entry_t *e, int fd)
     return 0;
   if ((fd == STDOUT_FILENO || fd == STDERR_FILENO) && !fd_entry_is_redirected(e))
     return 1;
-  if (e->is_pseudo)
-    return (e->flags & (O_WRONLY | O_RDWR)) ? 1 : 0;
   if (e->is_devfs)
   {
     if (devfs_is_ptmx_device(e->dev_device_id) && e->vfs_file)
@@ -1373,28 +1366,6 @@ int64_t sys_lseek(int fd, off_t offset, int whence)
   if (ret != 0)
     return ret;
   e = h.entry;
-
-  /* Pseudo-fs binds use fd offset via sys_read; allow SEEK_SET/CUR. */
-  if (e->is_pseudo)
-  {
-    if (whence == SEEK_SET)
-      new_offset = offset;
-    else if (whence == SEEK_CUR)
-      new_offset = (off_t)e->offset + offset;
-    else
-    {
-      ret = -ESPIPE;
-      goto out;
-    }
-    if (new_offset < 0)
-    {
-      ret = -EINVAL;
-      goto out;
-    }
-    e->offset = (uint64_t)new_offset;
-    ret = new_offset;
-    goto out;
-  }
 
   /* Linux no_llseek: pipes, FIFOs, sockets and the ptmx have no offset. */
   if (e->is_pipe || e->is_socket ||

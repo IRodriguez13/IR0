@@ -7,8 +7,9 @@
 #include <ir0/copy_user.h>
 #include <ir0/path.h>
 #include <ir0/errno.h>
-#include <ir0/path_routed.h>
+#include <ir0/cred.h>
 #include <ir0/utimens.h>
+#include <fs/vfs.h>
 
 long copy_path_from_user(char *dst, const char *user_path, size_t size)
 {
@@ -54,6 +55,18 @@ int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
         return -ENAMETOOLONG;
 
     return 0;
+}
+
+/*
+ * Linux link_path_walk()/may_lookup(): search permission on every
+ * directory before the last component, checked before anything about the
+ * last name, so a denied walk is EACCES and never leaks EEXIST or ENOENT.
+ */
+int ir0_path_walk_search(const char *path)
+{
+    if (!path || path[0] != '/' || !ir0_current_cred() || ir0_cred_is_root())
+        return 0;
+    return vfs_check_dir_traverse(path);
 }
 
 int ir0_resolve_user_path_at(int dirfd, const char *user_path, char *resolved,

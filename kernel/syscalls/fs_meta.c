@@ -83,19 +83,6 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
   if (fd < 0)
     return -EBADF;
 
-  if (fd < ir0_fd_span())
-  {
-    fd_entry_t *fdt = get_process_fd_table();
-
-    if (fdt && fdt[fd].in_use && fdt[fd].is_pseudo && fdt[fd].vfs_file)
-    {
-      pseudo_fd_bind_t *bind = (pseudo_fd_bind_t *)fdt[fd].vfs_file;
-
-      return pseudo_fs_ops_stat((const pseudo_fs_ops_t *)bind->ops,
-                                bind->ctx, kst_out);
-    }
-  }
-
   if (fd >= ir0_fd_span())
     return -EBADF;
 
@@ -150,7 +137,7 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
   }
   else
   {
-    rc = ir0_stat_path_routed(fd_table[fd].path, &kst);
+    rc = vfs_stat(fd_table[fd].path, &kst);
     if (rc != 0)
       return rc;
   }
@@ -188,7 +175,9 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
     return rc;
 
 
-  rc = ir0_stat_path_routed_follow(resolved, &kst);
+  rc = vfs_follow_symlinks(resolved, sizeof(resolved));
+  if (rc == 0)
+    rc = vfs_stat(resolved, &kst);
 
   if (rc != 0)
     return rc;
@@ -232,7 +221,7 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
       return rc;
   }
 
-  return ir0_stat_path_routed(resolved, kst);
+  return vfs_stat(resolved, kst);
 }
 
 /*
@@ -492,7 +481,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
   if (current_process->euid != ROOT_UID)
     return -EPERM;
 
-  return ir0_chown_path_routed(resolved, owner, group);
+  return vfs_chown(resolved, owner, group);
 }
 
 int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode, int flags)
@@ -534,7 +523,7 @@ int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
   if (current_process->euid != ROOT_UID)
     return -EPERM;
 
-  return ir0_chown_path_routed(resolved, owner, group);
+  return vfs_chown(resolved, owner, group);
 }
 
 int64_t sys_flock(int fd, int operation)

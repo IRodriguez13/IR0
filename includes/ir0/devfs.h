@@ -129,16 +129,10 @@ devfs_node_t *devfs_find_node_by_id(uint32_t device_id);
 devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev);
 int devfs_register_node(devfs_node_t *node);
 void devfs_unregister_node(devfs_node_t *node);
-int devfs_chown_path(const char *path, uid_t owner, gid_t group);
 int devfs_fd_can_read(uint32_t device_id, pid_t pid);
 
 int64_t devfs_open_node(devfs_node_t *node, int flags);
 int64_t devfs_close_node(devfs_node_t *node);
-int devfs_stat_path(const char *path, stat_t *buf);
-int devfs_is_virtual_subdir(const char *path);
-int devfs_readdir_root(struct vfs_dirent *entries, int max_entries);
-int devfs_readdir_subdir(const char *path, struct vfs_dirent *entries,
-                         int max_entries);
 /* Per-syscall: O_NONBLOCK for shared console/tty read ops. */
 void devfs_set_read_nonblock(int nonblock);
 

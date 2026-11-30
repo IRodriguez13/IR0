@@ -23,7 +23,6 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/path.h>
-#include <ir0/path_routed.h>
 #include <ir0/path_user.h>
 #include <ir0/cred.h>
 #include <ir0/ktm/klog.h>
@@ -301,8 +300,7 @@ int64_t sys_fsync(int fd)
   if (fd_table[fd].is_pipe || fd_table[fd].is_socket)
     return -EINVAL;
 
-  if (fd_table[fd].is_pseudo || fd_table[fd].is_devfs ||
-      fd_table[fd].is_memfd)
+  if (fd_table[fd].is_devfs || fd_table[fd].is_memfd)
     return 0;
 
   return vfs_sync();
@@ -392,7 +390,7 @@ int64_t sys_chown(const char *path, uid_t owner, gid_t group)
   if (current_process->euid != ROOT_UID)
     return -EPERM;
 
-  return ir0_chown_path_routed(resolved, owner, group);
+  return vfs_chown(resolved, owner, group);
 }
 
 /* linkat(2) flag bits (linux/fcntl.h). */
@@ -512,6 +510,23 @@ int64_t sys_uname(struct utsname *buf)
  *
  * Returns: 0 if accessible, negative error code on failure
  */
+/* access(2) of the resolved @path with Linux @mode (R_OK, W_OK, X_OK). */
+static int64_t access_check(const char *path, int mode,
+                            const struct ir0_task_cred *cred)
+{
+  int access = 0;
+
+  if (mode & ~7)
+    return -EINVAL;
+  if (mode & 4)
+    access |= ACCESS_READ;
+  if (mode & 2)
+    access |= ACCESS_WRITE;
+  if (mode & 1)
+    access |= ACCESS_EXEC;
+  return vfs_permission(path, access, cred);
+}
+
 int64_t sys_access(const char *pathname, int mode)
 {
   struct ir0_task_cred cred;
@@ -534,7 +549,7 @@ int64_t sys_access(const char *pathname, int mode)
   cred = *ir0_current_cred();
   cred.euid = cred.uid;
   cred.egid = cred.gid;
-  return ir0_access_path_routed(resolved, mode, &cred);
+  return access_check(resolved, mode, &cred);
 }
 
 int64_t sys_faccessat(int dirfd, const char *pathname, int mode, int flags)
@@ -565,7 +580,7 @@ int64_t sys_faccessat(int dirfd, const char *pathname, int mode, int flags)
     cred.euid = cred.uid;
     cred.egid = cred.gid;
   }
-  return ir0_access_path_routed(resolved, mode, &cred);
+  return access_check(resolved, mode, &cred);
 }
 
 /**
@@ -621,14 +636,14 @@ int64_t ir0_chdir_resolved(const char *pathname)
       return -ENAMETOOLONG;
   }
 
-  ret = ir0_stat_path_routed(new_path, &st);
+  ret = vfs_stat(new_path, &st);
   if (ret < 0)
     return ret;
   if (!S_ISDIR(st.st_mode))
     return -ENOTDIR;
 
   /* In Unix, entering a directory requires execute permission on that path. */
-  ret = ir0_access_path_routed(new_path, 1, ir0_current_cred());
+  ret = vfs_permission(new_path, ACCESS_EXEC, ir0_current_cred());
   if (ret != 0)
     return ret;
 
@@ -704,7 +719,7 @@ int64_t sys_chroot(const char *path)
   if (rc != 0)
     return rc;
 
-  ret = ir0_stat_path_routed(resolved, &st);
+  ret = vfs_stat(resolved, &st);
   if (ret < 0)
     return ret;
   if (!S_ISDIR(st.st_mode))
@@ -819,8 +834,7 @@ int64_t sys_ftruncate(int fd, off_t length)
     return ir0_memfd_ftruncate((struct ir0_memfd *)fd_table[fd].vfs_file,
 			       (size_t)length);
 
-  if (fd_table[fd].is_pseudo || fd_table[fd].is_pipe ||
-      fd_table[fd].is_socket)
+  if (fd_table[fd].is_pipe || fd_table[fd].is_socket)
     return -EINVAL;
 
   if (fd <= 2 && !fd_table[fd].vfs_file && !fd_table[fd].is_devfs)

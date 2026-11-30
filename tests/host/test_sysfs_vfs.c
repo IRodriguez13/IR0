@@ -20,34 +20,6 @@
 
 extern struct vfs_fstype sysfs_fs_type;
 
-/* Same wrappers as fs/sysfs.c. The host suite does not link that file. */
-int sysfs_alias_stat(const char *path, stat_t *st)
-{
-	return sysfs_exact_stat(path, st);
-}
-
-int sysfs_alias_read(const char *path, void *buf, size_t count,
-		     size_t *bytes_read, off_t offset)
-{
-	return sysfs_exact_read(path, buf, count, bytes_read, offset);
-}
-
-int sysfs_alias_write(const char *path, const void *buf, size_t count,
-		      size_t *bytes_written, off_t offset)
-{
-	return sysfs_exact_write(path, buf, count, bytes_written, offset);
-}
-
-int sysfs_alias_open(const char *path, int flags)
-{
-	return sysfs_exact_open(path, flags);
-}
-
-int sysfs_alias_readdir(const char *path, struct vfs_dirent *entries, int max)
-{
-	return sysfs_fs_type.ops->readdir(path, entries, max);
-}
-
 static int read_at(const char *path, char *buf, size_t count, off_t off,
 		   size_t *done)
 {
@@ -192,13 +164,6 @@ void test_sysfs_vfs(void)
 	ASSERT_EQ(ops->truncate("/sys/kernel/hostname", 0), 0);
 	ASSERT_EQ(ops->truncate("/sys/kernel", 0), -EISDIR);
 	ASSERT_EQ(ops->create("/sys/new", 0644), -ENOENT);
-
-	/* /heart/sys sees exact nodes only, not synthesized directories. */
-	ASSERT_EQ(sysfs_alias_stat("/sys/kernel", &st), -ENOENT);
-	ASSERT_EQ(sysfs_alias_stat("/sys/kernel/hostname", &st), 0);
-	ASSERT(S_ISREG(st.st_mode));
-	ASSERT_EQ(sysfs_alias_open("/sys/kernel", 0), -ENOENT);
-	ASSERT_EQ(sysfs_alias_open("/sys/kernel/version", 0), 0);
 
 	TEST_END();
 }

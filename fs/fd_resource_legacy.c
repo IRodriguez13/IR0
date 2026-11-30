@@ -89,24 +89,6 @@ static void devfs_resource_release(fd_entry_t *entry)
 		devfs_close_node(node);
 }
 
-static int pseudo_resource_acquire(fd_entry_t *entry)
-{
-	pseudo_fd_bind_acquire((pseudo_fd_bind_t *)entry->vfs_file);
-	return 0;
-}
-
-static void pseudo_resource_release(fd_entry_t *entry)
-{
-	pseudo_fd_bind_t *bind = (pseudo_fd_bind_t *)entry->vfs_file;
-
-	if (pseudo_fd_bind_release(bind))
-	{
-		(void)pseudo_fs_release_ops((const pseudo_fs_ops_t *)bind->ops,
-					    bind->ctx, bind->dynamic);
-		kfree(bind);
-	}
-}
-
 #define SIMPLE_RESOURCE_OPS(tag, acquire_fn, release_fn, cast_type) \
 	static int tag##_resource_acquire(fd_entry_t *entry) \
 	{ acquire_fn((cast_type)entry->vfs_file); return 0; } \
@@ -130,7 +112,6 @@ SIMPLE_RESOURCE_OPS(vfs, vfs_file_acquire, vfs_close, struct vfs_file *)
 RESOURCE_OPS(pipe);
 RESOURCE_OPS(socket);
 RESOURCE_OPS(devfs);
-RESOURCE_OPS(pseudo);
 RESOURCE_OPS(epoll);
 RESOURCE_OPS(memfd);
 RESOURCE_OPS(eventfd);
@@ -147,8 +128,6 @@ int fd_resource_bind_legacy(fd_entry_t *entry)
 		entry->resource_ops = &socket_ops;
 	else if (entry->is_devfs)
 		entry->resource_ops = &devfs_ops;
-	else if (entry->is_pseudo)
-		entry->resource_ops = &pseudo_ops;
 	else if (entry->is_epoll)
 		entry->resource_ops = &epoll_ops;
 	else if (entry->is_memfd)

@@ -453,7 +453,6 @@ KERNEL_OBJS = \
     kernel/exec/saved_environ.o \
     fs/fdtable_init.o \
     fs/fdtable.o \
-    fs/pseudo_fd_bind.o \
     mm/process_mm.o \
     kernel/signals/default_action.o \
     kernel/exec/vdso.o \
@@ -655,7 +654,6 @@ LIB_OBJS = \
     kernel/entry/syscall_table.o \
     fs/stat_user.o \
     fs/path_user.o \
-    fs/path_routed.o \
     kernel/sys/utsname.o \
     kernel/boot/version_stamp.o \
     drivers/tty/console.o \

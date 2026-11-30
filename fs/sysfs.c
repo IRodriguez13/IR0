@@ -939,36 +939,3 @@ int sys_class_net_path_has_children(const char *path)
 	return 0;
 }
 #endif
-
-/*
- * Public /heart/sys entry points. They live with the attribute readers, in
- * the filesystem core, so heartfs does not call another filesystem member.
- */
-int sysfs_alias_stat(const char *path, stat_t *st)
-{
-	return sysfs_exact_stat(path, st);
-}
-
-int sysfs_alias_read(const char *path, void *buf, size_t count,
-		     size_t *bytes_read, off_t offset)
-{
-	return sysfs_exact_read(path, buf, count, bytes_read, offset);
-}
-
-int sysfs_alias_write(const char *path, const void *buf, size_t count,
-		      size_t *bytes_written, off_t offset)
-{
-	return sysfs_exact_write(path, buf, count, bytes_written, offset);
-}
-
-int sysfs_alias_open(const char *path, int flags)
-{
-	return sysfs_exact_open(path, flags);
-}
-
-int sysfs_alias_readdir(const char *path, struct vfs_dirent *entries, int max)
-{
-	if (!sysfs_fs_type.ops || !sysfs_fs_type.ops->readdir)
-		return -ENOSYS;
-	return sysfs_fs_type.ops->readdir(path, entries, max);
-}

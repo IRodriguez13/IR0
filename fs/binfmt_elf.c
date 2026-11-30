@@ -40,7 +40,6 @@
 #include <ir0/chmod.h>
 #include <ir0/cred.h>
 #include <ir0/sysv_shm.h>
-#include <ir0/path_routed.h>
 #include <config.h>
 #include <ir0/ktm/fault.h>
 #include <ir0/vdso.h>
@@ -1749,7 +1748,7 @@ static void exec_setid_collect(const process_t *proc, const char *path,
 
 	if (!proc || !path)
 		return;
-	if (ir0_stat_path_routed(path, &st) != 0)
+	if (vfs_stat(path, &st) != 0)
 		return;
 	if (!S_ISREG(st.st_mode))
 		return;

@@ -71,17 +71,6 @@ struct signal_struct
 	int nr_queued;
 };
 
-/* Process-local binding for /proc /sys opens (not global virtual fds). */
-typedef struct pseudo_fd_bind
-{
-	const void *ops; /* const pseudo_fs_ops_t * */
-	void *ctx;
-	int refs;
-	int dynamic;
-} pseudo_fd_bind_t;
-
-void pseudo_fd_bind_acquire(pseudo_fd_bind_t *bind);
-int pseudo_fd_bind_release(pseudo_fd_bind_t *bind);
 
 /* Process execution mode */
 typedef enum

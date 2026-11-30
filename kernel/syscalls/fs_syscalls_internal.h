@@ -22,7 +22,6 @@
 #include <ir0/flock.h>
 #include <ir0/open_flags.h>
 #include <ir0/path.h>
-#include <ir0/path_routed.h>
 #include <ir0/stat_user.h>
 #include <ir0/eventfd.h>
 #include <ir0/timerfd.h>

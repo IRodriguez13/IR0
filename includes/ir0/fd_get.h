@@ -40,7 +40,7 @@ static inline int fd_entry_is_redirected(const fd_entry_t *e)
 {
 	if (!e || !e->in_use)
 		return 0;
-	if (e->is_devfs || e->is_pipe || e->is_socket || e->is_pseudo ||
+	if (e->is_devfs || e->is_pipe || e->is_socket ||
 	    e->is_epoll || e->is_memfd || e->is_eventfd || e->is_timerfd)
 		return 1;
 	if (e->vfs_file)

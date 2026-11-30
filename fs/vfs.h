@@ -246,6 +246,14 @@ int vfs_utimens(const char *path, const struct timespec times[2]);
  * mkdir, link, symlink, mknod and open(O_CREAT) of a new file.
  */
 int may_create(const char *path);
+/*
+ * Linux inode_permission() after the lookup: may @cred access the file
+ * @path names (its last symlink not followed) for @access (ACCESS_*
+ * bits; 0 only checks that it exists)? 0, -EACCES or the lookup error.
+ */
+struct ir0_task_cred;
+int vfs_permission(const char *path, int access,
+                   const struct ir0_task_cred *cred);
 
 /*
  * Linux may_delete(): may the current task remove the name @path that

@@ -26,7 +26,6 @@
 #include <ir0/mman.h>
 #include <ir0/vfs.h>
 #include <ir0/oom.h>
-#include <ir0/path_routed.h>
 #include <ir0/cred.h>
 #include <ir0/procfs.h>
 #include <ir0/stat.h>
@@ -349,7 +348,7 @@ static int ktest_fifo_dir(void)
 	return rc == -EBUSY ? 0 : (int)rc;
 }
 
-void ktest_routed_open_access(void)
+void ktest_path_permission(void)
 {
 	const char *fifo_path = "/ktfifo/access";
 	struct ir0_task_cred cred;
@@ -360,7 +359,7 @@ void ktest_routed_open_access(void)
 	stat_t st;
 	int64_t fd;
 
-	KTEST_BEGIN("routed_open_access");
+	KTEST_BEGIN("path_permission");
 	if (!current_process)
 	{
 		KTEST_END();
@@ -386,11 +385,9 @@ void ktest_routed_open_access(void)
 	cred = *ir0_current_cred();
 	cred.euid = target_uid;
 	cred.egid = target_gid;
-	KASSERT_EQ(ir0_open_access_path_routed("/proc/self/environ", O_RDONLY,
-					      &cred), 0);
+	KASSERT_EQ(vfs_permission("/proc/self/environ", ACCESS_READ, &cred), 0);
 	cred.euid = (uid_t)(target_uid + 1U);
-	KASSERT_EQ(ir0_open_access_path_routed("/proc/self/environ", O_RDONLY,
-					      &cred), -EACCES);
+	KASSERT_EQ(vfs_permission("/proc/self/environ", ACCESS_READ, &cred), -EACCES);
 
 	memset(&st, 0, sizeof(st));
 	KASSERT_EQ(proc_stat("/proc/self/environ", &st), 0);
@@ -402,7 +399,7 @@ void ktest_routed_open_access(void)
 	KASSERT_EQ(vfs_mknod(fifo_path, S_IFIFO | 0600, 0), 0);
 	KASSERT_EQ(vfs_chown(fifo_path, ROOT_UID, ROOT_GID), 0);
 	memset(&st, 0, sizeof(st));
-	KASSERT_EQ(ir0_stat_path_routed(fifo_path, &st), 0);
+	KASSERT_EQ(vfs_stat(fifo_path, &st), 0);
 	KASSERT_EQ(st.st_uid, (uid_t)ROOT_UID);
 	KASSERT_EQ((unsigned)(st.st_mode & 0777), 0600U);
 	current_process->euid = 1000;
@@ -426,7 +423,7 @@ void ktest_routed_open_access(void)
  * groups like any other file: Linux acl_permission_check() selects the
  * group bits when in_group_p() matches the file group.
  */
-void ktest_routed_open_supplementary_group(void)
+void ktest_path_permission_supplementary_group(void)
 {
 	const char *fifo_path = "/ktfifo/group";
 	uint32_t saved_euid;
@@ -435,7 +432,7 @@ void ktest_routed_open_supplementary_group(void)
 	gid_t saved_group;
 	int64_t fd;
 
-	KTEST_BEGIN("routed_open_supplementary_group");
+	KTEST_BEGIN("path_permission_supplementary_group");
 	if (!current_process)
 	{
 		KTEST_END();

@@ -37,7 +37,6 @@
 #include <ir0/memfd.h>
 #include <ir0/inode.h>
 #include <ir0/cred.h>
-#include <ir0/path_routed.h>
 #include <ir0/path_user.h>
 #include <ir0/devfs.h>
 #include <ir0/uio.h>
@@ -212,12 +211,12 @@ static int unix_bind_path_check(struct sock_stream *ss, const char *path)
 	if (slash == parent)
 		slash++;
 	*slash = '\0';
-	rc = ir0_stat_path_routed(parent, &st);
+	rc = vfs_stat(parent, &st);
 	if (rc != 0)
 		return rc;
 	if (!S_ISDIR(st.st_mode))
 		return -ENOTDIR;
-	if (ir0_stat_path_routed(path, &st) == 0)
+	if (vfs_stat(path, &st) == 0)
 		return -EADDRINUSE;
 	return 0;
 }
@@ -1248,12 +1247,6 @@ static int scm_clone_fd_entry(fd_entry_t *dst, int srcfd)
 		else if (dst->vfs_file &&
 		    devfs_node_wants_text_snap(dst->dev_device_id))
 			devfs_text_snap_acquire((devfs_text_snap_t *)dst->vfs_file);
-	}
-	else if (dst->is_pseudo && dst->vfs_file)
-	{
-		pseudo_fd_bind_t *bind = (pseudo_fd_bind_t *)dst->vfs_file;
-
-		pseudo_fd_bind_acquire(bind);
 	}
 	else if (dst->is_memfd && dst->vfs_file)
 		ir0_memfd_acquire((struct ir0_memfd *)dst->vfs_file);

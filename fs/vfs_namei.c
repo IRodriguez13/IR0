@@ -491,6 +491,20 @@ int vfs_lookup_inode(const char *path, struct inode **out)
  * must exist (ENOENT) and be a directory (ENOTDIR). The caller has
  * checked that the name is free: in Linux EEXIST comes first.
  */
+int vfs_permission(const char *path, int access,
+                   const struct ir0_task_cred *cred)
+{
+    stat_t st;
+    int ret;
+
+    if (!path || !cred)
+        return -EFAULT;
+    ret = vfs_stat(path, &st);
+    if (ret != 0 || access == 0)
+        return ret;
+    return generic_permission(cred, &st, access) != 0 ? -EACCES : 0;
+}
+
 int may_create(const char *path)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();

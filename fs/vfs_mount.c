@@ -22,7 +22,6 @@
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
 #include <ir0/partition.h>
-#include <ir0/path_routed.h>
 #include <ir0/klog.h>
 #include <ir0/statfs.h>
 #include <ir0/process.h>
@@ -273,7 +272,15 @@ int lookup_bdev(const char *source, struct vfs_bdev *bdev)
     }
 
     /* Not a block device: tell a missing path from a file of another type. */
-    ret = ir0_stat_path_routed_follow(source, &st);
+    {
+        char path[VFS_PATH_MAX];
+
+        strncpy(path, source, sizeof(path) - 1);
+        path[sizeof(path) - 1] = '\0';
+        ret = vfs_follow_symlinks(path, sizeof(path));
+        if (ret == 0)
+            ret = vfs_stat(path, &st);
+    }
     if (ret != 0)
         return ret;
     return S_ISBLK(st.st_mode) ? -ENXIO : -ENOTBLK;

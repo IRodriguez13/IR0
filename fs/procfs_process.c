@@ -1207,8 +1207,6 @@ static int proc_fd_entry_target(const fd_entry_t *ent, char *buf, size_t count)
 		return snprintf(buf, count, "[memfd]");
 	if (ent->is_devfs)
 		return snprintf(buf, count, "[dev]");
-	if (ent->is_pseudo)
-		return snprintf(buf, count, "[pseudo]");
 	return snprintf(buf, count, "[anon]");
 }
 

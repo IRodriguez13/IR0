@@ -93,7 +93,7 @@ static void getdents_entry_meta(const char *dir_path, const struct vfs_dirent *e
   {
     stat_t entry_st;
 
-    if (ir0_stat_path_routed(full_path, &entry_st) >= 0)
+    if (vfs_stat(full_path, &entry_st) >= 0)
     {
       if (entry_st.st_ino)
         *ino = (uint64_t)entry_st.st_ino;
@@ -143,7 +143,7 @@ static void getdents_dot_meta(const char *dir_path, const stat_t *dir_st,
     memcpy(parent, dir_path, (size_t)(slash - dir_path));
     parent[slash - dir_path] = '\0';
   }
-  if (ir0_stat_path_routed(parent, &parent_st) >= 0 && parent_st.st_ino)
+  if (vfs_stat(parent, &parent_st) >= 0 && parent_st.st_ino)
     *ino = (uint64_t)parent_st.st_ino;
 }
 
@@ -276,7 +276,7 @@ static int getdents_list(const char *dir_path, struct vfs_dirent **out)
 
     if (!ents)
       return -ENOMEM;
-    n = ir0_getdents_path_routed(dir_path, ents, cap);
+    n = vfs_readdir(dir_path, ents, cap);
     if (n < 0)
     {
       kfree(ents);
@@ -341,7 +341,7 @@ static int64_t sys_getdents_scratch(int fd, void *dirent, size_t count,
   if (!dir_path)
     return -EBADF;
 
-  if (ir0_stat_path_routed(dir_path, &st) < 0)
+  if (vfs_stat(dir_path, &st) < 0)
     return -ENOTDIR;
 
   if (!S_ISDIR(st.st_mode))

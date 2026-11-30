@@ -23,11 +23,6 @@ static inline int fd_entry_live(const fd_entry_t *e)
 	return e && e->in_use;
 }
 
-static inline int fd_entry_pseudo(const fd_entry_t *e)
-{
-	return fd_entry_live(e) && e->is_pseudo && e->vfs_file != NULL;
-}
-
 static inline int fd_entry_pipe(const fd_entry_t *e)
 {
 	return fd_entry_live(e) && e->is_pipe;
@@ -42,7 +37,7 @@ static inline int fd_entry_socket(const fd_entry_t *e)
 static inline int fd_entry_file(const fd_entry_t *e)
 {
 	return fd_entry_live(e) && e->vfs_file != NULL && !e->is_pipe &&
-	       !e->is_socket && !e->is_pseudo && !e->is_devfs && !e->is_epoll &&
+	       !e->is_socket && !e->is_devfs && !e->is_epoll &&
 	       !e->is_memfd && !e->is_eventfd && !e->is_timerfd;
 }
 

@@ -41,7 +41,6 @@ typedef struct fd_entry
 	uint32_t dev_device_id;
 	struct devfs_node *dev_node; /* canonical node at open; not find_by_id */
 	bool is_socket; /* bound to sock_udp when true */
-	bool is_pseudo; /* bound to pseudo_fs ops via vfs_file (pseudo_fd_bind_t) */
 	bool is_epoll;  /* vfs_file points at epoll_state */
 	bool is_memfd;  /* vfs_file points at ir0_memfd */
 	bool is_eventfd;

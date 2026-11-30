@@ -70,7 +70,7 @@ int ir0_cred_is_root(void);
  * supplementary), else the other bits; root may read and write anything
  * and search any directory, but execute a file only when it has an exec
  * bit. Returns 0 or -EACCES (also for a NULL argument). Implemented in fs/permissions.c; the caller looks
- * the object up (vfs_stat(), ir0_stat_path_routed()) and passes
+ * the object up (vfs_stat(), vfs_permission()) and passes
  * ir0_current_cred(), or a copy with the real IDs for access(2).
  */
 int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,

@@ -286,7 +286,7 @@ static void *mm_mmap_file(void *addr, size_t length, int prot, int flags,
 	if (offset < 0)
 		return SYSCALL_PTR_ERR(EINVAL);
 	if (tab[fd].is_pipe || tab[fd].is_devfs || tab[fd].is_socket ||
-	    tab[fd].is_pseudo || tab[fd].is_epoll || tab[fd].is_eventfd ||
+	    tab[fd].is_epoll || tab[fd].is_eventfd ||
 	    tab[fd].is_timerfd || !tab[fd].vfs_file)
 		return SYSCALL_PTR_ERR(ENODEV);
 	vf = (struct vfs_file *)tab[fd].vfs_file;
