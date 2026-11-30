@@ -1283,6 +1283,42 @@ int fs_symlink_ext2_remount(void)
 	return CONF_PASS;
 }
 
+/* An absolute symlink target starts at the process root (chroot). */
+int fs_symlink_chroot_absolute(void)
+{
+	int status = 0;
+	long pid;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "r", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "r/d", 0755), 0);
+	OK(fd, conf_creat("r/d/f", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "/d/f", AT_FDCWD, "r/l"), 0);
+	EXPECT(S3(SYS_symlinkat, "/d", AT_FDCWD, "r/d2"), 0);
+	EXPECT(S3(SYS_symlinkat, "/../../d/f", AT_FDCWD, "r/up"), 0);
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		char buf[16];
+
+		if (S1(SYS_chroot, "r") != 0 || S1(SYS_chdir, "/") != 0)
+			rt_exit(100);
+		fd = S4(SYS_openat, AT_FDCWD, "/l", O_RDONLY, 0);
+		if (fd < 0 || S3(SYS_read, fd, buf, sizeof(buf)) != HELLO_LEN)
+			rt_exit(1);
+		if (S4(SYS_openat, AT_FDCWD, "d2/f", O_RDONLY, 0) < 0)
+			rt_exit(2);
+		if (S4(SYS_openat, AT_FDCWD, "up", O_RDONLY, 0) < 0)
+			rt_exit(3);
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT((status >> 8) & 0xff, 0);
+	return CONF_PASS;
+}
+
 /* FAT16 stores no FIFO, device or symlink: mknod and symlink are EPERM. */
 int fs_fat_mknod_eperm(void)
 {

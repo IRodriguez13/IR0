@@ -49,13 +49,35 @@ static int nd_push(struct nameidata *nd, struct dentry *d)
     return 0;
 }
 
-/* "..": back to the directory the current one was entered from. */
+/*
+ * The calling process's root (chroot) as a global path, or NULL when it
+ * is "/": absolute symlink targets start there and ".." stops there.
+ */
+static const char *nd_proc_root(void)
+{
+    if (!current_process || current_process->root[0] != '/' ||
+        current_process->root[1] == '\0')
+        return NULL;
+    return current_process->root;
+}
+
+/* Back to the directory the current one was entered from. */
 static void nd_pop(struct nameidata *nd)
 {
     if (nd->depth <= 1)
         return;
     dput(nd->stack[--nd->depth]);
     nd->path[nd->plen[nd->depth - 1]] = '\0';
+}
+
+/* "..": nd_pop(), except that ".." of the process root is the root. */
+static void nd_dotdot(struct nameidata *nd)
+{
+    const char *root = nd_proc_root();
+
+    if (root && strcmp(nd->path, root) == 0)
+        return;
+    nd_pop(nd);
 }
 
 static int nd_append(struct nameidata *nd, const char *name, size_t len)
@@ -209,23 +231,28 @@ static int nd_route(struct nameidata *nd, const char *rest)
 
 /*
  * Replace the walk's remaining components with symlink @target followed by
- * @rest; an absolute target starts again from the root.
+ * @rest; an absolute target starts again from the process root (Linux
+ * nd_jump_root(): the chroot, not the global "/").
  */
 static int nd_splice(struct nameidata *nd, char *todo, size_t todo_sz,
                      const char *target, const char *rest)
 {
     char merged[VFS_PATH_MAX];
+    const char *root = target[0] == '/' ? nd_proc_root() : NULL;
+    size_t olen = root ? strlen(root) : 0;
     size_t tlen = strlen(target);
     size_t rlen = strlen(rest);
+    size_t len = olen + tlen + 1 + rlen;
 
     if (tlen == 0)
         return -ENOENT;
-    if (tlen + 1 + rlen >= sizeof(merged) || tlen + 1 + rlen >= todo_sz)
+    if (len >= sizeof(merged) || len >= todo_sz)
         return -ENAMETOOLONG;
-    memcpy(merged, target, tlen);
-    merged[tlen] = '/';
-    memcpy(merged + tlen + 1, rest, rlen + 1);
-    memcpy(todo, merged, tlen + 1 + rlen + 1);
+    memcpy(merged, root ? root : "", olen);
+    memcpy(merged + olen, target, tlen);
+    merged[olen + tlen] = '/';
+    memcpy(merged + olen + tlen + 1, rest, rlen + 1);
+    memcpy(todo, merged, len + 1);
     if (target[0] == '/')
     {
         while (nd->depth > 1)
@@ -312,7 +339,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             continue;
         if (len == 2 && name[0] == '.' && name[1] == '.')
         {
-            nd_pop(nd);
+            nd_dotdot(nd);
             continue;
         }
         if (is_last && (flags & LOOKUP_PARENT))
