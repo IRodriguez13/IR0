@@ -1367,6 +1367,45 @@ int virtio_9p_open(const char *relpath, uint32_t *fid_out)
 	return 0;
 }
 
+int virtio_9p_walk(const char *relpath, uint32_t *fid_out)
+{
+	uint32_t slot;
+	uint32_t fid;
+	int rc;
+
+	if (!g_ready || !relpath || !fid_out)
+		return -EINVAL;
+	for (slot = 0; slot < V9P_OPEN_FIDS && g_open_fid_used[slot]; slot++)
+		;
+	if (slot == V9P_OPEN_FIDS)
+		return -ENFILE;
+	fid = V9P_OPEN_FID_BASE + slot;
+	rc = v9p_walk_path(fid, relpath);
+	if (rc < 0)
+		return rc;
+	g_open_fid_used[slot] = 1;
+	*fid_out = fid;
+	return 0;
+}
+
+int virtio_9p_fid_lookup(uint32_t dirfid, const char *name, uint64_t *size_out,
+			 uint32_t *mode_out, uint64_t *qid_out,
+			 uint64_t *nlink_out)
+{
+	uint32_t fid = 4; /* scratch, as virtio_9p_stat_file() */
+	int rc;
+
+	if (!g_ready || !name || !name[0] || strchr(name, '/'))
+		return -EINVAL;
+	rc = v9p_walk(dirfid, fid, name);
+	if (rc < 0)
+		return rc;
+	rc = v9p_getattr(fid, P9_STATS_BASIC, mode_out, size_out, qid_out,
+			 nlink_out);
+	(void)v9p_clunk(fid);
+	return rc;
+}
+
 int virtio_9p_close(uint32_t fid)
 {
 	if (fid < V9P_OPEN_FID_BASE || fid >= V9P_OPEN_FID_BASE + V9P_OPEN_FIDS)

@@ -26,12 +26,18 @@ struct inode;
  * working after it lost its names. The inode names the mount (i_sb, whose
  * s_fs_info is the backend's state), the file (i_ino) and the backend's
  * per-file state (i_private). Same conventions as the path operations
- * below. @open_inode (optional) fills i_private for the file at backend
- * @path when the inode is created; @release (optional) frees it when the
- * inode goes. @evict frees a file whose link count is 0 when the VFS drops
- * its last reference (see inode_orphan() in <ir0/inode.h>).
+ * below. @lookup (Linux inode_operations.lookup) fills @st for the entry
+ * @name of directory @dir, a single component, never "." or "..":
+ * -ENOENT when there is none, -ENOTDIR when @dir is not a directory;
+ * st_ino names the inode. @stat works on every inode @lookup returns,
+ * directories included. @open_inode (optional) fills i_private for the
+ * file at backend @path when the inode is created; @release (optional)
+ * frees it when the inode goes. @evict frees a file whose link count is 0
+ * when the VFS drops its last reference (see inode_orphan() in
+ * <ir0/inode.h>).
  */
 struct vfs_inode_ops {
+	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
 	int (*open_inode)(struct inode *inode, const char *path);
 	int (*stat)(struct inode *inode, stat_t *buf);
 	int (*read)(struct inode *inode, void *buf, size_t count,

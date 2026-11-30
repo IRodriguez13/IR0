@@ -89,6 +89,7 @@ struct fat16_ent_ref
 struct fat16_inode
 {
 	struct fat16_vol *v;
+	int root; /* the root directory, which has no entry (ino 0) */
 	struct fat16_ent_ref ref;
 };
 
@@ -1608,6 +1609,8 @@ static int fat16_inode_ref(struct fat16_inode *fi)
 	uint32_t bytes = 0;
 	int ret;
 
+	if (fi->root)
+		return -EISDIR;
 	if (fi->ref.detached)
 		return 0;
 	ret = fat16_load_dir_buf(fi->v, fi->ref.at_root, fi->ref.dir_cluster, &buf,
@@ -1633,12 +1636,18 @@ static int fat16_iopen(struct inode *inode, const char *path)
 	int ret;
 
 	v = fat16_find_mount(path, rel, sizeof(rel), &at_root);
-	if (!v || at_root)
+	if (!v)
 		return -ENOENT;
 	fi = kcalloc(1, sizeof(*fi));
 	if (!fi)
 		return -ENOMEM;
 	fi->v = v;
+	if (at_root)
+	{
+		fi->root = 1;
+		inode->i_private = fi;
+		return 0;
+	}
 	ret = fat16_resolve_path(v, rel, 0, NULL, 0, &fi->ref, NULL, NULL);
 	if (ret != 0)
 	{
@@ -1652,7 +1661,16 @@ static int fat16_iopen(struct inode *inode, const char *path)
 static int fat16_istat(struct inode *inode, stat_t *buf)
 {
 	struct fat16_inode *fi = inode->i_private;
-	int ret = fat16_inode_ref(fi);
+	int ret;
+
+	if (fi->root)
+	{
+		memset(buf, 0, sizeof(*buf));
+		buf->st_mode = S_IFDIR | 0777;
+		buf->st_nlink = 1;
+		return 0;
+	}
+	ret = fat16_inode_ref(fi);
 
 	if (ret == 0)
 		fat16_fill_stat(&fi->ref, buf);
@@ -1697,6 +1715,34 @@ static int fat16_itruncate(struct inode *inode, size_t length)
 	return fat16_ensure_size(fi->v, &fi->ref, length);
 }
 
+/* vfs_inode_ops.lookup: the entry @name of directory @dir. */
+static int fat16_ilookup(struct inode *dir, const char *name, stat_t *st)
+{
+	struct fat16_inode *fi = dir->i_private;
+	struct fat16_ent_ref ref;
+	int ret;
+
+	if (!fi)
+		return -ENOENT;
+	if (fi->root)
+	{
+		ret = fat16_find_in_dir(fi->v, 1, 0, name, &ref);
+	}
+	else
+	{
+		ret = fat16_inode_ref(fi);
+		if (ret != 0)
+			return ret;
+		if (!(fi->ref.de.attr & FAT_ATTR_DIR))
+			return -ENOTDIR;
+		ret = fat16_find_in_dir(fi->v, 0, fi->ref.de.cluster_lo, name, &ref);
+	}
+	if (ret != 0)
+		return -ENOENT;
+	fat16_fill_stat(&ref, st);
+	return 0;
+}
+
 static void fat16_ievict(struct inode *inode)
 {
 	struct fat16_inode *fi = inode->i_private;
@@ -1712,6 +1758,7 @@ static void fat16_irelease(struct inode *inode)
 }
 
 const struct vfs_inode_ops fat16_inode_ops = {
+	.lookup = fat16_ilookup,
 	.open_inode = fat16_iopen,
 	.stat = fat16_istat,
 	.read = fat16_iread,

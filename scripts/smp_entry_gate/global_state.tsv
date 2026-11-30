@@ -337,6 +337,7 @@ fs/tmpfs/tmpfs.c	tmpfs_instances	104
 fs/tmpfs/tmpfs.c	num_tmpfs_instances	105
 fs/tmpfs/tmpfs.c	tmpfs_last_ino	114
 fs/tmpfs/tmpfs.c	tmpfs_files	115
+fs/tmpfs/tmpfs.c	tmpfs_dirs	118
 fs/tmpfs/tmpfs.c	tmpfs_fs_ops	496
 fs/tmpfs/tmpfs.c	tmpfs_fs_type	513
 fs/vfs.c	vfs_fs_op_busy	40

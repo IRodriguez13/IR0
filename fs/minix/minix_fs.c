@@ -665,7 +665,26 @@ static void minix_ievict(struct inode *inode)
 	minix_evict_ino(inode->i_ino);
 }
 
+/* vfs_inode_ops.lookup: the entry @name of directory @dir. */
+static int minix_ilookup(struct inode *dir, const char *name, stat_t *st)
+{
+	minix_inode_t dinode;
+	uint16_t ino;
+
+	if (dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
+		return -EINVAL;
+	if (minix_read_inode((uint32_t)dir->i_ino, &dinode) != 0)
+		return -EIO;
+	if (!(dinode.i_mode & MINIX_IFDIR))
+		return -ENOTDIR;
+	ino = minix_fs_find_dir_entry(&dinode, name);
+	if (ino == 0)
+		return -ENOENT;
+	return minix_stat_ino(ino, st);
+}
+
 static const struct vfs_inode_ops minix_inode_ops = {
+	.lookup   = minix_ilookup,
 	.stat     = minix_istat,
 	.read     = minix_iread,
 	.write    = minix_iwrite,

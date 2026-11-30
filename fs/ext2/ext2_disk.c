@@ -1703,7 +1703,23 @@ static void ext2_ievict(struct inode *inode)
 	ext2_release_inode(v, ino, &disk);
 }
 
+/* vfs_inode_ops.lookup: the entry @name of directory @dir. */
+static int ext2_ilookup(struct inode *dir, const char *name, stat_t *st)
+{
+	struct ext2_vol *v = ext2_vol_of(dir);
+	uint32_t ino;
+	int ret;
+
+	if (!v)
+		return -ENOENT;
+	ret = ext2_lookup(v, (uint32_t)dir->i_ino, name, &ino);
+	if (ret != 0)
+		return ret;
+	return ext2_stat_ino(v, ino, st);
+}
+
 static const struct vfs_inode_ops ext2_inode_ops = {
+	.lookup = ext2_ilookup,
 	.stat = ext2_istat,
 	.read = ext2_iread,
 	.write = ext2_iwrite,

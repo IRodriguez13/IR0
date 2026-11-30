@@ -65,6 +65,15 @@ int virtio_9p_readdir(const char *relpath, virtio_9p_dirent_t *entries, int max)
  * (read-write, else read-only); virtio_9p_close() clunks the fid.
  */
 int virtio_9p_open(const char *relpath, uint32_t *fid_out);
+/*
+ * virtio_9p_walk() walks @relpath into a fid that is not opened: a
+ * directory to walk from, or a file to getattr. virtio_9p_fid_lookup()
+ * gets the attributes of the entry @name of directory fid @dirfid.
+ */
+int virtio_9p_walk(const char *relpath, uint32_t *fid_out);
+int virtio_9p_fid_lookup(uint32_t dirfid, const char *name, uint64_t *size_out,
+			 uint32_t *mode_out, uint64_t *qid_out,
+			 uint64_t *nlink_out);
 int virtio_9p_close(uint32_t fid);
 int virtio_9p_fid_getattr(uint32_t fid, uint64_t *size_out, uint32_t *mode_out,
 			  uint64_t *qid_out, uint64_t *nlink_out);

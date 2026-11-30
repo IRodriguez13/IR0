@@ -69,6 +69,13 @@ static void hs_fill_stat(stat_t *buf, uint64_t size, uint32_t mode,
 	buf->st_size = (off_t)size;
 }
 
+/* The share root, as its path stat reports it (number 0). */
+static void hs_root_stat(stat_t *buf)
+{
+	memset(buf, 0, sizeof(*buf));
+	buf->st_mode = S_IFDIR | 0777;
+}
+
 static int hs_stat(const char *path, stat_t *buf)
 {
 	uint64_t size = 0;
@@ -83,8 +90,7 @@ static int hs_stat(const char *path, stat_t *buf)
 		return -ENOENT;
 	if (rel[0] == '\0')
 	{
-		memset(buf, 0, sizeof(*buf));
-		buf->st_mode = S_IFDIR | 0777;
+		hs_root_stat(buf);
 		return 0;
 	}
 	rc = virtio_9p_stat_file(rel, &size, &mode, &qid);
@@ -305,9 +311,13 @@ static int hs_iopen(struct inode *inode, const char *path)
 	uint32_t fid;
 	int rc;
 
-	if (!rel || !rel[0])
-		return -EISDIR;
-	rc = virtio_9p_open(rel, &fid);
+	if (!rel)
+		return -ENOENT;
+	/* Only a regular file is opened for I/O; 9P walks from unopened fids. */
+	if (S_ISREG(inode->i_mode))
+		rc = virtio_9p_open(rel, &fid);
+	else
+		rc = virtio_9p_walk(rel, &fid);
 	if (rc < 0)
 		return rc;
 	inode->i_private = (void *)(uintptr_t)fid;
@@ -325,11 +335,35 @@ static int hs_istat(struct inode *inode, stat_t *buf)
 	uint64_t qid = 0;
 	uint64_t nlink = 0;
 	uint32_t mode = 0;
-	int rc = virtio_9p_fid_getattr(hs_fid(inode), &size, &mode, &qid, &nlink);
+	int rc;
 
+	if (inode->i_ino == 0)
+	{
+		hs_root_stat(buf);
+		return 0;
+	}
+	rc = virtio_9p_fid_getattr(hs_fid(inode), &size, &mode, &qid, &nlink);
 	if (rc < 0)
 		return rc;
 	hs_fill_stat(buf, size, mode, qid, nlink);
+	return 0;
+}
+
+/* vfs_inode_ops.lookup: walk one name from the directory's fid. */
+static int hs_ilookup(struct inode *dir, const char *name, stat_t *buf)
+{
+	uint64_t size = 0;
+	uint64_t qid = 0;
+	uint64_t nlink = 0;
+	uint32_t mode = 0;
+	int rc;
+
+	if (!S_ISDIR(dir->i_mode))
+		return -ENOTDIR;
+	rc = virtio_9p_fid_lookup(hs_fid(dir), name, &size, &mode, &qid, &nlink);
+	if (rc < 0)
+		return rc;
+	hs_fill_stat(buf, size, mode, qid, 1);
 	return 0;
 }
 
@@ -375,6 +409,7 @@ static void hs_irelease(struct inode *inode)
 }
 
 static const struct vfs_inode_ops hs_inode_ops = {
+	.lookup = hs_ilookup,
 	.open_inode = hs_iopen,
 	.stat = hs_istat,
 	.read = hs_iread,

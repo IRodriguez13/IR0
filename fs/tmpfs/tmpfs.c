@@ -82,6 +82,7 @@ typedef struct tmpfs_inode
     struct tmpfs_inode *parent;
     struct tmpfs_inode *children;
     struct tmpfs_inode *sibling;
+    struct tmpfs_inode *hnext; /* tmpfs_dirs chain (directories) */
     time_t mtime;
 } tmpfs_inode_t;
 
@@ -113,6 +114,8 @@ static int num_tmpfs_instances = 0;
 #define TMPFS_FILE_BUCKETS 64
 static uint32_t tmpfs_last_ino = 1; /* 1 is every mount's root */
 static tmpfs_file_t *tmpfs_files[TMPFS_FILE_BUCKETS];
+/* Every directory but the mount roots (ino 1), by number, for lookup. */
+static tmpfs_inode_t *tmpfs_dirs[TMPFS_FILE_BUCKETS];
 
 
 static int tmpfs_copy_path(char *dest, size_t dest_size, const char *src)
@@ -210,9 +213,48 @@ static tmpfs_inode_t *tmpfs_alloc_inode(tmpfs_data_t *tmpfs)
     return inode;
 }
 
+static void tmpfs_dir_hash(tmpfs_inode_t *dir)
+{
+    tmpfs_inode_t **slot = &tmpfs_dirs[dir->ino % TMPFS_FILE_BUCKETS];
+
+    dir->hnext = *slot;
+    *slot = dir;
+}
+
+static void tmpfs_dir_unhash(tmpfs_inode_t *dir)
+{
+    tmpfs_inode_t **link = &tmpfs_dirs[dir->ino % TMPFS_FILE_BUCKETS];
+
+    for (; *link; link = &(*link)->hnext)
+    {
+        if (*link == dir)
+        {
+            *link = dir->hnext;
+            return;
+        }
+    }
+}
+
+/* The directory of mount @tmpfs numbered @ino, or NULL. */
+static tmpfs_inode_t *tmpfs_dir_by_ino(tmpfs_data_t *tmpfs, ino_t ino)
+{
+    tmpfs_inode_t *dir;
+
+    if (ino == 1)
+        return tmpfs ? tmpfs->root : NULL;
+    for (dir = tmpfs_dirs[ino % TMPFS_FILE_BUCKETS]; dir; dir = dir->hnext)
+    {
+        if (dir->ino == ino)
+            return dir;
+    }
+    return NULL;
+}
+
 /* Give back an inode that was never linked into a directory. */
 static void tmpfs_drop_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode)
 {
+    if (inode->is_dir)
+        tmpfs_dir_unhash(inode);
     kfree(inode);
     if (tmpfs->nr_inodes > 0)
         tmpfs->nr_inodes--;
@@ -546,6 +588,24 @@ static void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf)
     buf->st_blocks = file->nr_frames * (TMPFS_PAGE / 512);
 }
 
+/* stat of the name @inode: its file, or the directory itself. */
+static void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf)
+{
+    memset(buf, 0, sizeof(stat_t));
+    if (inode->file)
+    {
+        tmpfs_file_stat(inode->file, buf);
+        return;
+    }
+    buf->st_ino = inode->ino;
+    buf->st_mode = inode->mode;
+    buf->st_size = 0;
+    buf->st_nlink = 1;
+    buf->st_uid = inode->uid;
+    buf->st_gid = inode->gid;
+    buf->st_mtime = inode->mtime;
+}
+
 static int tmpfs_stat(const char *path, stat_t *buf)
 {
     if (!path || !buf)
@@ -554,23 +614,7 @@ static int tmpfs_stat(const char *path, stat_t *buf)
     tmpfs_inode_t *inode = tmpfs_find_inode(path);
     if (!inode)
         return -ENOENT;
-    
-    memset(buf, 0, sizeof(stat_t));
-    if (inode->file)
-    {
-        tmpfs_file_stat(inode->file, buf);
-    }
-    else
-    {
-        buf->st_ino = inode->ino;
-        buf->st_mode = inode->mode;
-        buf->st_size = 0;
-        buf->st_nlink = 1;
-        buf->st_uid = inode->uid;
-        buf->st_gid = inode->gid;
-        buf->st_mtime = inode->mtime;
-    }
-    
+    tmpfs_node_stat(inode, buf);
     return 0;
 }
 
@@ -639,6 +683,7 @@ static int tmpfs_mkdir(const char *path, mode_t mode)
     strncpy(new_inode->name, dirname, TMPFS_MAX_NAME_LEN);
     new_inode->name[TMPFS_MAX_NAME_LEN] = '\0';
     tmpfs_add_child(parent, new_inode);
+    tmpfs_dir_hash(new_inode);
     
     return 0;
 }
@@ -1130,15 +1175,43 @@ static int tmpfs_truncate(const char *path, size_t length)
     return 0;
 }
 
-/* vfs_inode_ops: a regular file by number, named or orphaned. */
+/* vfs_inode_ops: a file by number, named or orphaned, or a directory. */
 static int tmpfs_istat(struct inode *inode, stat_t *buf)
 {
     tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_inode_t *dir;
 
-    if (!file || !buf)
+    if (!buf)
         return -ENOENT;
-    tmpfs_file_stat(file, buf);
+    if (file)
+    {
+        tmpfs_file_stat(file, buf);
+        return 0;
+    }
+    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
+    if (!dir)
+        return -ENOENT;
+    tmpfs_node_stat(dir, buf);
     return 0;
+}
+
+/* vfs_inode_ops.lookup: the name @name in directory @dir. */
+static int tmpfs_ilookup(struct inode *dir, const char *name, stat_t *buf)
+{
+    tmpfs_inode_t *node = tmpfs_dir_by_ino(dir->i_sb->s_fs_info, dir->i_ino);
+    tmpfs_inode_t *child;
+
+    if (!node || !node->is_dir)
+        return -ENOTDIR;
+    for (child = node->children; child; child = child->sibling)
+    {
+        if (strcmp(child->name, name) == 0)
+        {
+            tmpfs_node_stat(child, buf);
+            return 0;
+        }
+    }
+    return -ENOENT;
 }
 
 static int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,
@@ -1191,6 +1264,7 @@ static int tmpfs_fill_super(struct super_block *vsb, const char *dir)
 }
 
 static const struct vfs_inode_ops tmpfs_inode_ops = {
+    .lookup   = tmpfs_ilookup,
     .stat     = tmpfs_istat,
     .read     = tmpfs_iread,
     .write    = tmpfs_iwrite,

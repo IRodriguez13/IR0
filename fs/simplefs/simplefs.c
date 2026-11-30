@@ -329,6 +329,14 @@ static int simplefs_stat_entry(simplefs_entry_t *e, stat_t *buf)
     return 0;
 }
 
+/* The mount root is number 0, as its path stat reports. */
+static void simplefs_root_stat(stat_t *buf)
+{
+    memset(buf, 0, sizeof(*buf));
+    buf->st_mode = S_IFDIR | 0755;
+    buf->st_nlink = 1;
+}
+
 static int simplefs_stat(const char *path, stat_t *buf)
 {
     char name[SIMPLEFS_MAX_NAME_LEN + 1];
@@ -346,8 +354,7 @@ static int simplefs_stat(const char *path, stat_t *buf)
     memset(buf, 0, sizeof(*buf));
     if (at_root)
     {
-        buf->st_mode = S_IFDIR | 0755;
-        buf->st_nlink = 1;
+        simplefs_root_stat(buf);
         return 0;
     }
 
@@ -797,7 +804,32 @@ static int simplefs_istat(struct inode *inode, stat_t *buf)
 {
     simplefs_entry_t *e = simplefs_entry_by_ino(inode);
 
+    if (!e && inode->i_ino == 0)
+    {
+        simplefs_root_stat(buf);
+        return 0;
+    }
     return e ? simplefs_stat_entry(e, buf) : -ENOENT;
+}
+
+/*
+ * vfs_inode_ops.lookup: the store is flat, so only the root holds names;
+ * a name below an entry is ENOTSUPP, as its path is.
+ */
+static int simplefs_ilookup(struct inode *dir, const char *name, stat_t *buf)
+{
+    simplefs_mount_t *mnt = dir->i_sb->s_fs_info;
+    simplefs_entry_t *e;
+
+    if (!mnt || !mnt->store)
+        return -ENOENT;
+    if (dir->i_ino != 0)
+        return -ENOTSUPP;
+    e = simplefs_find_entry(mnt->store, name);
+    if (!e)
+        return -ENOENT;
+    memset(buf, 0, sizeof(*buf));
+    return simplefs_stat_entry(e, buf);
 }
 
 static int simplefs_iread(struct inode *inode, void *buf,
@@ -833,6 +865,7 @@ static void simplefs_ievict(struct inode *inode)
 }
 
 static const struct vfs_inode_ops simplefs_inode_ops = {
+    .lookup = simplefs_ilookup,
     .stat = simplefs_istat,
     .read = simplefs_iread,
     .write = simplefs_iwrite,
