@@ -194,6 +194,13 @@ int vfs_stat(const char *path, stat_t *buf);
  * other lookup errors leave @path as is for the operation to report.
  */
 int vfs_follow_symlinks(char *path, size_t size);
+/*
+ * @path with every directory resolved (symlinks, "..", mounts) and the
+ * last component kept as is; @path itself when the walk fails, so the
+ * caller reports the error the way it always has.
+ */
+void vfs_resolve_dirs(const char *path, char *out, size_t out_sz);
+
 
 /*
  * Linux may_lookup(): search permission on every directory before the

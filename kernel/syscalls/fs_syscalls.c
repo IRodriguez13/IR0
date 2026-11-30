@@ -49,7 +49,6 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
 {
   char path_copy[256];
   char dirpath[256];
-  char joined[256];
   long len;
   int rc;
 
@@ -75,15 +74,13 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
     rc = fs_dirfd_base_path(dirfd, dirpath, sizeof(dirpath));
     if (rc != 0)
       return rc;
-    if (join_paths(dirpath, path_copy, joined, sizeof(joined)) != 0)
-      return -ENAMETOOLONG;
     /*
      * dirfd path is already host-absolute (may be outside the jail).
      * Do not re-apply process root (Linux openat via outside fd).
      */
-    if (normalize_path(joined, resolved, resolved_sz) != 0)
-      return -ENAMETOOLONG;
-    return ir0_path_walk_search(resolved);
+    rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, path_copy, resolved, resolved_sz,
+                              dirpath, NULL);
+    return rc ? rc : ir0_path_walk_search(resolved);
   }
 
   return ir0_resolve_user_path_at(dirfd, user_path, resolved, resolved_sz,

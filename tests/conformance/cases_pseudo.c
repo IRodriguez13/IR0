@@ -297,3 +297,25 @@ int fs_shm_tmpfs(void)
 	(void)hello;
 	return CONF_PASS;
 }
+
+/* ".." is the parent of the directory the walk reached, symlinks included. */
+int fs_proc_dotdot(void)
+{
+	char path[64];
+	long d;
+
+	conf_mounts();
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d/e", 0755), 0);
+	EXPECT(S3(SYS_symlinkat, "d/e", AT_FDCWD, "l"), 0);
+	CHECK(same_file("l/..", "d"));
+	OK(d, S4(SYS_openat, AT_FDCWD, "d/e", O_RDONLY | O_DIRECTORY, 0));
+	fd_link(path, sizeof(path), d, "/..");
+	CHECK(same_file(path, "d"));
+	fd_link(path, sizeof(path), d, "/../..");
+	CHECK(same_file(path, "."));
+	EXPECT(S1(SYS_close, d), 0);
+	CHECK(same_file("/proc/self/..", "/proc"));
+	CHECK(same_file("/proc/self/fd/..", "/proc/self"));
+	return CONF_PASS;
+}

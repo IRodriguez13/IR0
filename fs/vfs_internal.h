@@ -104,12 +104,6 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd);
 void vfs_path_release(struct nameidata *nd);
 /* nd->path joined with nd->last (the full resolved name) into @out. */
 int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz);
-/*
- * @path with every directory resolved (symlinks, "..", mounts) and the
- * last component kept as is; @path itself when the walk fails, so the
- * caller reports the error the way it always has.
- */
-void vfs_resolve_dirs(const char *path, char *out, size_t out_sz);
 /* Forget the cached name @path: it was created, removed or renamed. */
 void vfs_dcache_invalidate(const char *path);
 

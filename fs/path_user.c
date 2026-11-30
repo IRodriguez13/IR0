@@ -10,6 +10,7 @@
 #include <ir0/cred.h>
 #include <ir0/utimens.h>
 #include <fs/vfs.h>
+#include <string.h>
 
 long copy_path_from_user(char *dst, const char *user_path, size_t size)
 {
@@ -27,10 +28,31 @@ long copy_path_from_user(char *dst, const char *user_path, size_t size)
     return len;
 }
 
+/* @base, a slash and @rel, nothing removed: ".." is the walk's business. */
+static int path_concat(const char *base, const char *rel, char *out,
+                       size_t size)
+{
+    size_t blen = strlen(base);
+    size_t rlen = strlen(rel);
+    size_t sep = (blen && base[blen - 1] == '/') || rel[0] == '/' ? 0 : 1;
+
+    if (blen && base[blen - 1] == '/' && rel[0] == '/')
+        blen--;
+    if (blen + sep + rlen >= size)
+        return -ENAMETOOLONG;
+    memcpy(out, base, blen);
+    if (sep)
+        out[blen] = '/';
+    memcpy(out + blen + sep, rel, rlen + 1);
+    return 0;
+}
+
 int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
                          size_t resolved_sz, const char *cwd,
                          const char *root)
 {
+    char joined[VFS_PATH_MAX];
+
     if (!path || !resolved || resolved_sz == 0)
         return -EINVAL;
 
@@ -40,20 +62,24 @@ int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
 
     if (path[0] == '/')
     {
-        if (ir0_path_apply_root(root, path, resolved, resolved_sz) != 0)
+        /* Linux nd_jump_root(): an absolute name starts at the root. */
+        if (!root || root[0] != '/')
+            root = "/";
+        if (path_concat(root, path, joined, sizeof(joined)) != 0)
             return -ENAMETOOLONG;
-        return 0;
+    }
+    else
+    {
+        if (dirfd != IR0_AT_FDCWD)
+            return -EBADF;
+        if (!cwd || cwd[0] != '/')
+            cwd = "/";
+        if (path_concat(cwd, path, joined, sizeof(joined)) != 0)
+            return -ENAMETOOLONG;
     }
 
-    if (dirfd != IR0_AT_FDCWD)
-        return -EBADF;
-
-    if (!cwd || cwd[0] != '/')
-        cwd = "/";
-
-    if (join_paths(cwd, path, resolved, resolved_sz) != 0)
-        return -ENAMETOOLONG;
-
+    /* ".." and symlinks are resolved by the path walk (Linux follow_dotdot()). */
+    vfs_resolve_dirs(joined, resolved, resolved_sz);
     return 0;
 }
 
