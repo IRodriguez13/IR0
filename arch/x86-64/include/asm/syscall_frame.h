@@ -39,6 +39,12 @@ typedef struct arch_syscall_frame
 	uint64_t r9;
 	uint64_t rax;      /* return value; the syscall number at entry */
 	uint64_t orig_rax; /* syscall number, kept for a restart */
+	/*
+	 * syscall clobbers rcx/r11 with the user rip/rflags; an interrupted
+	 * task or an rt_sigreturn context brings its own (Linux pt_regs).
+	 */
+	uint64_t rcx;
+	uint64_t r11;
 } arch_syscall_frame_t;
 
 static inline uint64_t syscall_frame_ip(const arch_syscall_frame_t *sf)

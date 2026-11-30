@@ -161,8 +161,8 @@ void task_apply_syscall_frame(task_t *t,
 	t->arch.r10 = sf->r10;
 	t->arch.r8 = sf->r8;
 	t->arch.r9 = sf->r9;
-	t->arch.rcx = sf->rip;
-	t->arch.r11 = rflags;
+	t->arch.rcx = sf->rcx;
+	t->arch.r11 = sf->r11;
 	task_apply_user_segments(t);
 }
 

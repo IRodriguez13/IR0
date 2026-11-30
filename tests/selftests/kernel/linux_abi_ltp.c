@@ -91,3 +91,81 @@ int ltp_open_directory_fifo_enotdir(void)
 	return CONF_PASS;
 }
 
+static volatile int g_alarm;
+
+static void on_alarm(int sig)
+{
+	(void)sig;
+	g_alarm = 1;
+}
+
+#if defined(__x86_64__)
+#define SPIN_REGS 12
+/* Every GPR the compiler lets an asm statement own, rsp/rbp and the two
+ * operand registers aside. */
+static void spin_with_regs(const volatile int *flag, unsigned long *out)
+{
+	__asm__ volatile(
+		"mov $0x1001, %%rax\n\tmov $0x1002, %%rbx\n\t"
+		"mov $0x1003, %%rcx\n\tmov $0x1004, %%rdx\n\t"
+		"mov $0x1005, %%rsi\n\tmov $0x1006, %%rdi\n\t"
+		"mov $0x1007, %%r8\n\tmov $0x1008, %%r9\n\t"
+		"mov $0x1009, %%r10\n\tmov $0x100a, %%r11\n\t"
+		"mov $0x100b, %%r12\n\tmov $0x100c, %%r13\n"
+		"1:\tcmpl $0, (%[f])\n\tje 1b\n\t"
+		"mov %%rax, 0(%[o])\n\tmov %%rbx, 8(%[o])\n\t"
+		"mov %%rcx, 16(%[o])\n\tmov %%rdx, 24(%[o])\n\t"
+		"mov %%rsi, 32(%[o])\n\tmov %%rdi, 40(%[o])\n\t"
+		"mov %%r8, 48(%[o])\n\tmov %%r9, 56(%[o])\n\t"
+		"mov %%r10, 64(%[o])\n\tmov %%r11, 72(%[o])\n\t"
+		"mov %%r12, 80(%[o])\n\tmov %%r13, 88(%[o])\n"
+		:
+		: [f] "r"(flag), [o] "r"(out)
+		: "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10",
+		  "r11", "r12", "r13", "memory", "cc");
+}
+#else
+#define SPIN_REGS 16
+static void spin_with_regs(const volatile int *flag, unsigned long *out)
+{
+	__asm__ volatile(
+		"mov x0, #0x1001\n\tmov x1, #0x1002\n\tmov x2, #0x1003\n\t"
+		"mov x3, #0x1004\n\tmov x4, #0x1005\n\tmov x5, #0x1006\n\t"
+		"mov x6, #0x1007\n\tmov x7, #0x1008\n\tmov x8, #0x1009\n\t"
+		"mov x9, #0x100a\n\tmov x10, #0x100b\n\tmov x11, #0x100c\n\t"
+		"mov x12, #0x100d\n\tmov x13, #0x100e\n\tmov x14, #0x100f\n\t"
+		"mov x15, #0x1010\n"
+		"1:\tldr w16, [%[f]]\n\tcbz w16, 1b\n\t"
+		"stp x0, x1, [%[o], #0]\n\tstp x2, x3, [%[o], #16]\n\t"
+		"stp x4, x5, [%[o], #32]\n\tstp x6, x7, [%[o], #48]\n\t"
+		"stp x8, x9, [%[o], #64]\n\tstp x10, x11, [%[o], #80]\n\t"
+		"stp x12, x13, [%[o], #96]\n\tstp x14, x15, [%[o], #112]\n"
+		:
+		: [f] "r"(flag), [o] "r"(out)
+		: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+		  "x10", "x11", "x12", "x13", "x14", "x15", "x16", "memory",
+		  "cc");
+}
+#endif
+
+/*
+ * A handler that runs on the tick and returns leaves every register of
+ * the interrupted code as it was (LTP times03 spins in rcx on x86_64).
+ */
+int ltp_irq_signal_keeps_registers(void)
+{
+	static unsigned long regs[SPIN_REGS];
+	struct itimerval it;
+	int i;
+
+	rt_fill(&it, 0, sizeof(it));
+	it.it_value.tv_usec = 100000;
+	g_alarm = 0;
+	EXPECT(rt_sigaction(SIGALRM, on_alarm, 0, 0), 0);
+	EXPECT(S3(SYS_setitimer, ITIMER_REAL, &it, 0), 0);
+	spin_with_regs(&g_alarm, regs);
+	for (i = 0; i < SPIN_REGS; i++)
+		EXPECT(regs[i], 0x1001UL + (unsigned long)i);
+	return CONF_PASS;
+}
+

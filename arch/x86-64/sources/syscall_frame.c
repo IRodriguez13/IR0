@@ -49,6 +49,8 @@ void syscall_capture_frame_at_entry(struct process *p,
 	sf->r9 = frame_base[-6];
 	sf->rax = frame_base[-7];
 	sf->orig_rax = sf->rax;
+	sf->rcx = sf->rip;
+	sf->r11 = sf->rflags;
 	process_sync_task_user_ip_from_syscall_frame(p);
 }
 

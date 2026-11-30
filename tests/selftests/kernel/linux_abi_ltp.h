@@ -3,3 +3,4 @@
 CONF_CASE(ltp_fchmodat_ignores_fourth_arg)
 CONF_CASE(ltp_faccessat_ignores_fourth_arg)
 CONF_CASE(ltp_open_directory_fifo_enotdir)
+CONF_CASE(ltp_irq_signal_keeps_registers)
