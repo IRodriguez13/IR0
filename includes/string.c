@@ -512,12 +512,13 @@ static void parse_ulong(const char *str, int base, struct parsed_ulong *out)
 int atoi(const char *str)
 {
     long value = strtol(str, NULL, 10);
-    uint32_t bits = (uint32_t)value;
-    int out;
 
-    /* Same bits as (int)strtol. A signed cast of an out-of-range long is not used. */
-    memcpy(&out, &bits, sizeof(out));
-    return out;
+    /* Saturate to the int range instead of truncating the long. */
+    if (value > INT32_MAX)
+        return INT32_MAX;
+    if (value < INT32_MIN)
+        return INT32_MIN;
+    return (int)value;
 }
 
 unsigned long strtoul(const char *str, char **endptr, int base)
