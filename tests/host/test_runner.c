@@ -32,7 +32,6 @@ extern void test_usb_host_disabled_controller_count(void);
 extern void test_bt_scan_sync_stub(void);
 extern void test_vfs_backend_contract(void);
 extern void test_stat_user_abi(void);
-extern void test_named_fifo_supervise(void);
 extern void test_path_resolve_at(void);
 extern void test_path_chroot(void);
 extern void test_ktm_poll_arch_resume_matrix(void);
@@ -131,7 +130,6 @@ static void (*test_functions[])(void) = {
 	test_bt_scan_sync_stub,
 	test_vfs_backend_contract,
 	test_stat_user_abi,
-	test_named_fifo_supervise,
 	test_path_resolve_at,
 	test_path_chroot,
 	test_ktm_poll_arch_resume_matrix,

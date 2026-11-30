@@ -13,6 +13,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+struct inode;
+
 #define PIPE_SIZE 4096
 /* POSIX atomic write guarantee; Linux pipe(7) — same as capacity today. */
 #define PIPE_BUF  PIPE_SIZE
@@ -32,11 +34,15 @@ typedef struct pipe
 	int closed_read;
 	int closed_write;
 	/*
-	 * Named FIFO (mkfifo(3)): pipe_t outlives FD closes and is
-	 * freed only from named_fifo_unlink / slot recycle. Anonymous pipes keep
-	 * named==0 and free on last pipe_close_end.
+	 * The FIFO inode this pipe belongs to (Linux inode->i_pipe), with a
+	 * reference, or NULL for pipe(2). A FIFO pipe lives while any end is
+	 * open; the last close detaches it from the inode and frees it.
 	 */
-	int named;
+	struct inode *inode;
+	/* Ends ever opened (Linux r_counter/w_counter): a FIFO opener waits
+	 * for a partner that may have come and gone already. */
+	unsigned int r_counter;
+	unsigned int w_counter;
 } pipe_t;
 
 pipe_t *pipe_create(void);
@@ -49,6 +55,13 @@ void pipe_wait_enter(pipe_t *pipe);
 void pipe_wait_leave(pipe_t *pipe);
 void pipe_acquire_end(pipe_t *pipe, int end);
 int pipe_named_peer_is_open(pipe_t *pipe, int end);
+/* Opens so far of the end that partners @end (Linux wait_for_partner()). */
+unsigned int pipe_partner_count(pipe_t *pipe, int end);
+/*
+ * The pipe of FIFO @inode (Linux fifo_open()), made at the first open,
+ * pinned for the caller until pipe_wait_leave() once it holds its end.
+ */
+pipe_t *pipe_fifo_get(struct inode *inode);
 
 void pipe_stats_get(uint64_t *created, uint64_t *destroyed);
 void pipe_ktm_note_read_sleep(pipe_t *pipe);

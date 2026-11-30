@@ -22,7 +22,6 @@
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
 #include <ir0/inode.h>
-#include <ir0/named_symlink.h>
 #include <ir0/process.h>
 #include <string.h>
 #include "vfs_internal.h"
@@ -282,7 +281,6 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         int is_last;
         struct dentry *child;
         struct inode *inode;
-        const char *named = NULL;
 
         while (*p == '/')
             p++;
@@ -351,37 +349,25 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         }
 
         inode = child->d_inode;
-        /* A symlink kept outside the filesystem (named_symlink.c). */
-        if (!inode)
-            named = named_symlink_target(nd->path);
-        if ((named || (inode && S_ISLNK(inode->i_mode))) &&
+        if (inode && S_ISLNK(inode->i_mode) &&
             (!is_last || (flags & LOOKUP_FOLLOW)))
         {
+            struct vfs_ops *ops = child->d_sb->s_op;
+
             if (++nd->links > VFS_MAXSYMLINKS)
             {
                 dput(child);
                 ret = -ELOOP;
                 goto out;
             }
-            if (named)
-            {
-                strncpy(target, named, sizeof(target) - 1);
-                target[sizeof(target) - 1] = '\0';
+            ret = ops->readlink
+                      ? vfs_ops_readlink(ops, nd->path, target,
+                                         sizeof(target))
+                      : -EINVAL;
+            if (ret >= (int)sizeof(target))
+                ret = -ENAMETOOLONG;
+            else if (ret > 0)
                 ret = 0;
-            }
-            else
-            {
-                struct vfs_ops *ops = child->d_sb->s_op;
-
-                ret = ops->readlink
-                          ? vfs_ops_readlink(ops, nd->path, target,
-                                             sizeof(target))
-                          : -EINVAL;
-                if (ret >= (int)sizeof(target))
-                    ret = -ENAMETOOLONG;
-                else if (ret > 0)
-                    ret = 0;
-            }
             dput(child);
             nd->path[nd->plen[nd->depth - 1]] = '\0';
             if (ret == 0)
@@ -537,6 +523,27 @@ int vfs_stat(const char *path, stat_t *buf)
         ret = inode_stat(nd.dentry->d_inode, buf);
     }
     vfs_path_release(&nd);
+    return ret;
+}
+
+int vfs_lookup_inode(const char *path, struct inode **out)
+{
+    struct nameidata nd;
+    int ret;
+
+    *out = NULL;
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_fs_op_acquire();
+    ret = vfs_path_walk(path, 0, &nd);
+    if (ret == 0 && !nd.routed)
+    {
+        *out = nd.dentry->d_inode;
+        ihold(*out);
+    }
+    vfs_path_release(&nd);
+    vfs_fs_op_release();
     return ret;
 }
 
@@ -725,9 +732,42 @@ int vfs_symlink(const char *target, const char *linkpath)
     if (ret != 0)
         return ret;
     ops = vfs_ops_for_path(linkpath);
-    if (!ops || !ops->symlink)
-        return -ENOSYS;
+    if (!ops)
+        return -ENOENT;
+    /* Linux vfs_symlink(): a filesystem without symlinks is EPERM. */
+    if (!ops->symlink)
+        return -EPERM;
     return vfs_ops_symlink(ops, target, linkpath);
+}
+
+int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
+{
+    char rpath[VFS_PATH_MAX];
+    struct vfs_ops *ops;
+    stat_t st;
+    int ret;
+
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    path = rpath;
+    if (!ir0_current_cred())
+        return -ESRCH;
+    if (vfs_stat(path, &st) == 0)
+        return -EEXIST;
+    ret = may_create(path);
+    if (ret != 0)
+        return ret;
+    if (vfs_mount_is_readonly(path))
+        return -EROFS;
+    ops = vfs_ops_for_path(path);
+    if (!ops)
+        return -ENOENT;
+    /* Linux vfs_mknod(): a filesystem without mknod is EPERM. */
+    if (!ops->mknod)
+        return -EPERM;
+    return vfs_ops_mknod(ops, path, mode, rdev);
 }
 
 int vfs_readlink(const char *path, char *buf, size_t buflen)

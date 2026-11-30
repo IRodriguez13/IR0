@@ -15,8 +15,10 @@
 
 #include <dirent.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 
 static const char hello[] = "hello world";
 #define HELLO_LEN 11L
@@ -1100,6 +1102,146 @@ int fs_negative_name_created(void)
 	return CONF_PASS;
 }
 
+/*
+ * A writer child and the caller meet at the FIFO: @wpath opened for
+ * writing, @rpath for reading, both names of one FIFO inode.
+ */
+static int fifo_roundtrip(const char *wpath, const char *rpath)
+{
+	char buf[8];
+	int status = 0;
+	long pid;
+	long fd;
+
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		long w = S4(SYS_openat, AT_FDCWD, wpath, O_WRONLY, 0);
+
+		if (w < 0 || S3(SYS_write, w, "fifo", 4) != 4)
+			rt_exit(1);
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, rpath, O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 4);
+	CHECK(rt_memeq(buf, "fifo", 4));
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT((status >> 8) & 0xff, 0);
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* A FIFO made on ext2 is an inode on disk: it is there after a remount. */
+int fs_fifo_ext2(void)
+{
+	struct stat st;
+	int r;
+
+	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	if (r != 0)
+		return r;
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "t/p", S_IFIFO | 0644, 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	EXPECT(r, 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t/p", &st, 0), 0);
+	CHECK(S_ISFIFO(st.st_mode));
+	EXPECT(st.st_size, 0);
+	r = fifo_roundtrip("t/p", "t/p");
+	if (r != CONF_PASS)
+		return r;
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/p", 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/* A tmpfs FIFO is one inode under every name: link and rename keep it. */
+int fs_fifo_tmpfs(void)
+{
+	struct stat st;
+	int r;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "t/p", S_IFIFO | 0644, 0), 0);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "t/p", AT_FDCWD, "t/q", 0), 0);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/p", AT_FDCWD, "t/r"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t/r", &st, 0), 0);
+	CHECK(S_ISFIFO(st.st_mode));
+	EXPECT(st.st_nlink, 2);
+	r = fifo_roundtrip("t/r", "t/q");
+	if (r != CONF_PASS)
+		return r;
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/* connect(2) finds the socket by its inode, under the name it has now. */
+int fs_socket_rename_connect(void)
+{
+	struct sockaddr_un addr;
+	struct stat st;
+	unsigned int len;
+	long s;
+	long c;
+	long a;
+
+	rt_fill(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	rt_copy(addr.sun_path, "s", 2);
+	len = (unsigned int)(sizeof(addr.sun_family) + 2);
+	OK(s, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, s, &addr, len), 0);
+	EXPECT(S2(SYS_listen, s, 1), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "s", &st, 0), 0);
+	CHECK(S_ISSOCK(st.st_mode));
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "s", AT_FDCWD, "s2"), 0);
+	OK(c, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT_ERR(S3(SYS_connect, c, &addr, len), ENOENT);
+	rt_copy(addr.sun_path, "s2", 3);
+	len = (unsigned int)(sizeof(addr.sun_family) + 3);
+	EXPECT(S3(SYS_connect, c, &addr, len), 0);
+	OK(a, S3(SYS_accept, s, 0, 0));
+	EXPECT(S3(SYS_write, c, "x", 1), 1);
+	EXPECT(S3(SYS_read, a, &st, 1), 1);
+	/* Opening a socket inode is ENXIO (Linux no_open()). */
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "s2", O_RDONLY, 0), ENXIO);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "s2", 0), 0);
+	return CONF_PASS;
+}
+
+/* A character device node on ext2 survives a remount and opens the driver. */
+int fs_mknod_chr_ext2(void)
+{
+	struct stat st;
+	char buf[4];
+	long fd;
+	int r;
+
+	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	if (r != 0)
+		return r;
+	/* (1, 3) is /dev/null. */
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "t/null", S_IFCHR | 0666, 0x103), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	EXPECT(r, 0);
+	/* The node is the inode, not its name. */
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/null", AT_FDCWD, "t/nul2"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t/nul2", &st, 0), 0);
+	CHECK(S_ISCHR(st.st_mode));
+	EXPECT(st.st_rdev, 0x103);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/nul2", O_RDWR, 0));
+	EXPECT(S3(SYS_write, fd, "abcde", 5), 5);
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/nul2", 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
 /* Fast (in the inode) and slow (in a block) ext2 symlinks persist. */
 int fs_symlink_ext2_remount(void)
 {
@@ -1137,6 +1279,22 @@ int fs_symlink_ext2_remount(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/fast", 0), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/slow2", 0), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/target", 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/* FAT16 stores no FIFO, device or symlink: mknod and symlink are EPERM. */
+int fs_fat_mknod_eperm(void)
+{
+	int r;
+
+	r = conf_mount_scratch("/dev/hdd", "fat16", "/dev/sdb", "vfat");
+	if (r == CONF_TCONF)
+		r = conf_mount_scratch("/dev/hdc", "fat16", "/dev/sdb", "vfat");
+	if (r != 0)
+		return r;
+	EXPECT_ERR(S4(SYS_mknodat, AT_FDCWD, "t/p", S_IFIFO | 0644, 0), EPERM);
+	EXPECT_ERR(S3(SYS_symlinkat, "x", AT_FDCWD, "t/l"), EPERM);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
 	return CONF_PASS;
 }

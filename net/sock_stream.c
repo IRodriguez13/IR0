@@ -21,6 +21,7 @@
 #include <config.h>
 #include <string.h>
 #include <ir0/poll.h>
+#include <ir0/inode.h>
 
 #if CONFIG_ENABLE_NETWORKING
 #include "tcp.h"
@@ -75,6 +76,7 @@ struct sock_stream
 	int type; /* IR0_SOCK_STREAM or IR0_SOCK_DGRAM */
 	enum ss_state state;
 	struct sock_unix_addr addr; /* key_len 0: unbound */
+	struct inode *bound_inode;  /* the socket inode bind() made, held */
 	uint16_t port;
 	struct sock_stream *peer;
 	struct sock_stream *listener;
@@ -574,6 +576,8 @@ void sock_stream_release(struct sock_stream *s)
 	s->rx_tail = NULL;
 	s->queued_bytes = 0;
 	sock_stream_queue_free(rx_queue);
+	/* The name stays on disk; the inode goes with its last user. */
+	iput(s->bound_inode);
 	memset(s, 0, sizeof(*s));
 	poll_wake_check();
 }
@@ -585,6 +589,8 @@ static int unix_name_equal(const struct sock_stream *a,
 		return 0;
 	if (a->addr.is_abstract != addr->is_abstract)
 		return 0;
+	if (!addr->is_abstract)
+		return a->addr.inode && a->addr.inode == addr->inode;
 	if (a->addr.key_len != addr->key_len)
 		return 0;
 	return memcmp(a->addr.key, addr->key, addr->key_len) == 0;
@@ -624,6 +630,7 @@ int sock_stream_bind_unix(struct sock_stream *s, const struct sock_unix_addr *ad
 	}
 	s->addr = *addr;
 	s->addr.key[addr->key_len] = '\0';
+	s->bound_inode = addr->inode;
 	s->state = SS_BOUND;
 	return 0;
 }

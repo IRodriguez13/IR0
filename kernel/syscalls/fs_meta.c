@@ -14,7 +14,7 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
 {
   char resolved[256];
   char kbuf[256];
-  const char *target;
+  stat_t st;
   size_t len;
   size_t copy_len;
   int rc;
@@ -40,26 +40,10 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
       return -EFAULT;
     return (int64_t)copy_len;
   }
-  if (rc != -ENOSYS && rc != -ENOENT && rc != -EINVAL)
+  if (rc != -ENOSYS)
     return rc;
-
-  target = named_symlink_target(resolved);
-  if (!target)
-  {
-    stat_t st;
-
-    if (vfs_stat(resolved, &st) == 0)
-      return -EINVAL;
-    return -ENOENT;
-  }
-
-  len = strlen(target);
-  copy_len = len;
-  if (copy_len > bufsiz)
-    copy_len = bufsiz;
-  if (copy_to_user(buf, target, copy_len) != 0)
-    return -EFAULT;
-  return (int64_t)copy_len;
+  /* A filesystem without readlink has no symlinks. */
+  return vfs_stat(resolved, &st) == 0 ? -EINVAL : -ENOENT;
 }
 
 static int64_t do_symlinkat(const char *target, int linkdirfd,
@@ -82,18 +66,9 @@ static int64_t do_symlinkat(const char *target, int linkdirfd,
   if (rc != 0)
     return rc;
 
-  if (named_symlink_stat(link_resolved, &st) == 0 ||
-      named_fifo_stat(link_resolved, &st) == 0 ||
-      vfs_stat(link_resolved, &st) == 0)
+  if (vfs_stat(link_resolved, &st) == 0)
     return -EEXIST;
-
-  rc = vfs_symlink(target_copy, link_resolved);
-  if (rc == 0)
-    return 0;
-  if (rc != -ENOSYS)
-    return rc;
-
-  return named_symlink_create(link_resolved, target_copy);
+  return vfs_symlink(target_copy, link_resolved);
 }
 
 /* fstat(2) into a kernel stat_t. */
@@ -135,7 +110,10 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
      * fd<=2 stdio fallback — PID1 may open /run/initctl as fd 0 when stdio
      * is not installed yet (sysvinit check_init_fifo).
      */
-    rc = ir0_stat_path_routed(fd_table[fd].path, &kst);
+    pipe_t *pipe = (pipe_t *)fd_table[fd].vfs_file;
+
+    /* A FIFO answers for its inode (Linux pipefs only for pipe(2)). */
+    rc = pipe && pipe->inode ? inode_stat(pipe->inode, &kst) : -ENOENT;
     if (rc != 0 || !S_ISFIFO(kst.st_mode))
     {
       mode_t perm = 0600;
@@ -370,36 +348,6 @@ int64_t sys_statx(int dirfd, const char *pathname, int flags,
   return 0;
 }
 
-/*
- * In-memory nodes (named FIFOs, sockets, device nodes, and symlinks on a
- * file system without them) live in a VFS directory, so dropping one needs
- * the same may_delete() as a file; vfs_unlink() checks its own victims.
- * -ENOENT when @resolved is not such a node.
- */
-static int unlink_named_node(const char *resolved)
-{
-  stat_t st;
-  int rc;
-
-  if (named_symlink_stat(resolved, &st) != 0 &&
-      named_fifo_stat(resolved, &st) != 0 &&
-      named_socket_stat(resolved, &st) != 0 &&
-      named_devnode_stat(resolved, &st) != 0)
-    return -ENOENT;
-  rc = may_delete(resolved, &st, false);
-  if (rc != 0)
-    return rc;
-
-  rc = named_symlink_unlink(resolved);
-  if (rc == -ENOENT)
-    rc = named_fifo_unlink(resolved);
-  if (rc == -ENOENT)
-    rc = named_socket_unlink(resolved);
-  if (rc == -ENOENT)
-    rc = named_devnode_unlink(resolved);
-  return rc;
-}
-
 int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
 {
   char resolved[256];
@@ -417,10 +365,6 @@ int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
   /* rmdir(2): only an empty directory goes; never the tree under it. */
   if (flags & AT_REMOVEDIR)
     return vfs_rmdir(resolved);
-
-  rc = unlink_named_node(resolved);
-  if (rc != -ENOENT)
-    return rc;
 
   if (posix_shm_path_is(resolved))
     return posix_shm_try_unlink(resolved);
@@ -446,14 +390,7 @@ int64_t sys_renameat(int olddirfd, const char *oldpath,
   if (rc != 0)
     return rc;
 
-  rc = vfs_rename(old_resolved, new_resolved);
-  if (rc != 0)
-    return rc;
-
-  /* The target name now belongs to the renamed file. */
-  (void)named_fifo_unlink(new_resolved);
-  (void)named_symlink_unlink(new_resolved);
-  return 0;
+  return vfs_rename(old_resolved, new_resolved);
 }
 
 int64_t sys_readlink(const char *pathname, char *buf, size_t bufsiz)

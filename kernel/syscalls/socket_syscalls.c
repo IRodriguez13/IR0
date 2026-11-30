@@ -35,7 +35,8 @@
 #include <ir0/pipe_fd.h>
 #include <ir0/vfs.h>
 #include <ir0/memfd.h>
-#include <ir0/named_socket.h>
+#include <ir0/inode.h>
+#include <ir0/cred.h>
 #include <ir0/path_routed.h>
 #include <ir0/path_user.h>
 #include <ir0/devfs.h>
@@ -150,20 +151,45 @@ static int64_t unix_fill_sockaddr(const struct sock_unix_addr *ua,
 }
 
 /*
- * unix_find_bsd(): a pathname must exist (ENOENT) and be a socket
- * (ECONNREFUSED) before the socket bound to it is looked up.
+ * unix_find_bsd(): a pathname must exist (ENOENT), be a socket inode
+ * (ECONNREFUSED) and be writable (EACCES); the socket bound to that inode
+ * is the peer. ua->inode keeps a reference until unix_addr_put().
  */
-static int unix_find_check(const struct sock_unix_addr *ua)
+static int unix_find_check(struct sock_unix_addr *ua)
 {
+	char path[SOCK_UNIX_PATH_MAX];
+	struct inode *inode = NULL;
 	stat_t st;
 	int rc;
 
 	if (ua->is_abstract)
 		return 0;
-	rc = ir0_stat_path_routed(ua->key, &st);
+	memcpy(path, ua->key, ua->key_len + 1);
+	rc = vfs_follow_symlinks(path, sizeof(path));
+	if (rc == 0)
+		rc = vfs_lookup_inode(path, &inode);
 	if (rc != 0)
 		return rc;
-	return S_ISSOCK(st.st_mode) ? 0 : -ECONNREFUSED;
+	if (!inode)
+		return -ECONNREFUSED;
+	rc = inode_stat(inode, &st);
+	if (rc == 0 && !S_ISSOCK(st.st_mode))
+		rc = -ECONNREFUSED;
+	if (rc == 0 && generic_permission(ir0_current_cred(), &st, ACCESS_WRITE))
+		rc = -EACCES;
+	if (rc != 0)
+	{
+		iput(inode);
+		return rc;
+	}
+	ua->inode = inode;
+	return 0;
+}
+
+static void unix_addr_put(struct sock_unix_addr *ua)
+{
+	iput(ua->inode);
+	ua->inode = NULL;
 }
 
 /*
@@ -512,12 +538,28 @@ int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
 		err = unix_bind_path_check(ss, ua.key);
 		if (err < 0)
 			return err;
-		err = named_socket_create(ua.key, 0777);
+		/* unix_bind_bsd(): a socket inode, 0777 less the umask. */
+		{
+			const struct ir0_task_cred *cred = ir0_current_cred();
+			mode_t mode = S_IFSOCK |
+				      (0777 & ~(cred ? cred->umask : 0));
+
+			err = vfs_mknod(ua.key, mode, 0);
+		}
+		if (err == -EEXIST)
+			return -EADDRINUSE;
 		if (err < 0)
 			return err;
-		err = sock_stream_bind_unix(ss, &ua);
+		err = vfs_lookup_inode(ua.key, &ua.inode);
+		if (err == 0 && !ua.inode)
+			err = -ENOENT;
+		if (err == 0)
+			err = sock_stream_bind_unix(ss, &ua);
 		if (err < 0)
-			(void)named_socket_unlink(ua.key);
+		{
+			unix_addr_put(&ua);
+			(void)vfs_unlink(ua.key);
+		}
 		return err;
 	}
 
@@ -581,10 +623,16 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 			return err;
 		kbuf = sock_bounce_alloc(len);
 		if (!kbuf)
+		{
+			if (dest)
+				unix_addr_put(&ua);
 			return -ENOMEM;
+		}
 		n = copy_from_user(kbuf, buf, len) != 0 ? -EFAULT :
 			unix_dgram_send(fd, ss, dest, kbuf, len, flags);
 		kfree(kbuf);
+		if (dest)
+			unix_addr_put(&ua);
 		return n;
 	}
 	if (ss)
@@ -910,7 +958,9 @@ int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 		err = unix_find_check(&ua);
 		if (err < 0)
 			return err;
-		return sock_stream_connect_unix(ss, &ua);
+		err = sock_stream_connect_unix(ss, &ua);
+		unix_addr_put(&ua);
+		return err;
 	}
 	if (ss)
 	{

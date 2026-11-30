@@ -24,7 +24,7 @@ TEST_SRCS  = test_runner.c test_example.c \
 	test_pseudo_fs_children.c test_heartfs_vfs.c test_sysfs_vfs.c \
 	test_usb_pci_scan.c test_bt_scan_sync.c \
 	test_vfs_backend_contract.c 	test_stat_user_abi.c \
-	test_named_fifo_supervise.c 	test_path_resolve_at.c \
+	test_path_resolve_at.c \
 	test_path_chroot.c \
 	test_ktm_sched_contract.c test_musl_cred_abi.c \
 	test_credential_saved_ids.c test_musl_mmap_contract.c \
@@ -77,7 +77,7 @@ KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_heartfs.o host_sysfs.o \
 	host_kmem_stub.o host_serial_stub.o host_klog_stub.o host_pipe_fd_stub.o \
 	host_open_flags.o \
 	host_sysfs_net_stub.o host_sysfs_attr_stub.o \
-	host_named_fifo.o host_path.o host_pipe.o host_blockdev.o \
+	host_path.o host_pipe.o host_blockdev.o \
 	host_arch_irq_stub.o host_arch_mm_stub.o \
 	host_ps2_set1.o host_kbd_translate.o host_keymap.o host_ps2_mouse_pkt.o \
 	host_matrix_capture.o host_mount_prefix.o
@@ -180,9 +180,6 @@ host_reclaim.o: $(KERNEL_ROOT)/mm/reclaim/reclaim.c
 
 host_pipe_fd_stub.o: host_pipe_fd_stub.c
 	$(CC) $(BASE_CFLAGS) -c -o $@ $<
-
-host_named_fifo.o: $(KERNEL_ROOT)/fs/named_fifo.c
-	$(CC) $(KERNEL_CFLAGS) -DTEST_HOST -DIR0_DEBUG_PROC=0 -c -o $@ $<
 
 host_path.o: $(KERNEL_ROOT)/fs/path.c
 	$(KERNEL_CC)

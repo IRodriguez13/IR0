@@ -44,6 +44,8 @@ int vfs_ops_readdir(struct vfs_ops *ops, const char *path,
 int vfs_ops_open(struct vfs_ops *ops, const char *path, int flags);
 int vfs_ops_link(struct vfs_ops *ops, const char *oldpath,
 		 const char *newpath);
+int vfs_ops_mknod(struct vfs_ops *ops, const char *path, mode_t mode,
+		  dev_t rdev);
 int vfs_ops_symlink(struct vfs_ops *ops, const char *target,
 		    const char *linkpath);
 int vfs_ops_readlink(struct vfs_ops *ops, const char *path, char *buf,

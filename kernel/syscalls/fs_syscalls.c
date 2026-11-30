@@ -10,29 +10,6 @@
 #include "fs_syscalls_internal.h"
 
 
-/*
- * mknod(2) never replaces anything: an existing path is EEXIST, whatever
- * is there. ir0_stat_path_routed() sees the named FIFOs, sockets, device
- * nodes and symlinks as well as the VFS.
- */
-static int mknod_check_free(const char *resolved)
-{
-  stat_t st;
-
-  if (ir0_stat_path_routed(resolved, &st) == 0)
-    return -EEXIST;
-  return 0;
-}
-
-static int64_t mknod_create_named_fifo(const char *resolved, mode_t mode)
-{
-  if (!current_process)
-    return -ESRCH;
-  return named_fifo_create_owned(resolved, mode,
-                                 (uid_t)current_process->euid,
-                                 (gid_t)current_process->egid);
-}
-
 static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
 {
   fd_entry_t *fdt;
@@ -113,16 +90,20 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
                                   current_process->cwd, current_process->root);
 }
 
-static int named_fifo_open_wait_peer(pipe_t *pipe, int end, int ir0_flags)
+/*
+ * Linux fifo_open(): a blocking reader waits for a writer and a writer for
+ * a reader, one that may have opened and closed already (@seen is the
+ * partner count before this open took its end).
+ */
+static int fifo_open_wait_peer(pipe_t *pipe, int end, int ir0_flags,
+                               unsigned int seen)
 {
   int nonblock = (ir0_flags & IR0_O_NONBLOCK) != 0;
 
-  if (!pipe || !pipe->named)
-    return 0;
-
   for (;;)
   {
-    if (pipe_named_peer_is_open(pipe, end))
+    if (pipe_named_peer_is_open(pipe, end) ||
+        pipe_partner_count(pipe, end) != seen)
       return 0;
 
     if (nonblock)
@@ -148,61 +129,53 @@ static int named_fifo_open_wait_peer(pipe_t *pipe, int end, int ir0_flags)
   }
 }
 
-static int open_named_fifo_fd(const char *path, int ir0_flags)
+/*
+ * open(2) of FIFO inode @inode: an end of its pipe (Linux fifo_open()).
+ * The descriptor appears only once the open is complete, so a task that
+ * dies waiting for its partner has no half-made descriptor.
+ */
+static int open_fifo_fd(const char *path, struct inode *inode, int ir0_flags)
 {
-  pipe_t *pipe;
+  fd_entry_t entry;
   fd_entry_t *fd_table;
+  pipe_t *pipe;
+  unsigned int seen;
   int accmode;
-  int end;
-  int fd = -1;
-  int wait_rc;
-
-  pipe = named_fifo_lookup(path);
-  if (!pipe)
-    return -ENOENT;
+  int fd;
+  int rc;
 
   accmode = ir0_flags & O_ACCMODE;
-  if (accmode == O_WRONLY)
-    end = 1;
-  else if (accmode == O_RDONLY || accmode == O_RDWR)
-    end = 0;
-  else
+  if (accmode != O_WRONLY && accmode != O_RDONLY && accmode != O_RDWR)
     return -EINVAL;
+  pipe = pipe_fifo_get(inode);
+  if (!pipe)
+    return -ENOMEM;
 
-  fd_table = get_process_fd_table();
-  if (!fd_table)
-    return -ESRCH;
+  memset(&entry, 0, sizeof(entry));
+  entry.in_use = true;
+  strncpy(entry.path, path, sizeof(entry.path) - 1);
+  entry.flags = ir0_flags;
+  entry.fd_flags = (ir0_flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
+  entry.vfs_file = (void *)pipe;
+  entry.is_pipe = true;
+  entry.pipe_end = accmode == O_WRONLY ? 1 : 0;
 
-  fd = fd_alloc_lowest(0);
-  if (fd < 0)
-    return fd;
-  fd_table = get_process_fd_table();
-  if (!fd_table)
-    return -ESRCH;
-
-  fd_table[fd].in_use = true;
-  strncpy(fd_table[fd].path, path, sizeof(fd_table[fd].path) - 1);
-  fd_table[fd].path[sizeof(fd_table[fd].path) - 1] = '\0';
-  fd_table[fd].offset = 0;
-  fd_table[fd].flags = ir0_flags;
-  fd_table[fd].fd_flags = (ir0_flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-  fd_table[fd].vfs_file = (void *)pipe;
-  fd_table[fd].is_pipe = true;
-  fd_table[fd].pipe_end = end;
-  fd_table[fd].is_devfs = false;
-  fd_table[fd].is_socket = false;
-
-  pipe_fd_entry_acquire_refs(&fd_table[fd]);
-  wait_rc = named_fifo_open_wait_peer(pipe, end, ir0_flags);
-  if (wait_rc != 0)
+  seen = pipe_partner_count(pipe, entry.pipe_end);
+  pipe_fd_entry_acquire_refs(&entry);
+  pipe_wait_leave(pipe);
+  rc = fifo_open_wait_peer(pipe, entry.pipe_end, ir0_flags, seen);
+  if (rc == 0)
   {
-    pipe_fd_entry_release_refs(pipe, &fd_table[fd]);
-    fd_table[fd].in_use = false;
-    fd_table[fd].vfs_file = NULL;
-    fd_table[fd].is_pipe = false;
-    return wait_rc;
+    fd = fd_alloc_lowest(0);
+    fd_table = get_process_fd_table();
+    rc = fd < 0 ? fd : (fd_table ? 0 : -ESRCH);
   }
-
+  if (rc != 0)
+  {
+    pipe_fd_entry_release_refs(pipe, &entry);
+    return rc;
+  }
+  fd_table[fd] = entry;
   fd_slot_note_created(&fd_table[fd]);
   return fd;
 }
@@ -316,16 +289,6 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
       return path_rc;
   }
 
-  if (named_fifo_lookup(path_to_use))
-  {
-    path_rc = ir0_open_access_path_routed(path_to_use, ir0_flags,
-                                          ir0_current_cred());
-    if (path_rc != 0)
-      return path_rc;
-    open_ret = open_named_fifo_fd(path_to_use, ir0_flags);
-    return open_ret;
-  }
-
   if (posix_shm_path_is(path_to_use))
   {
     open_ret = posix_shm_try_open(path_to_use, ir0_flags, 0600);
@@ -333,37 +296,56 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   }
 
   /*
-   * A device node created by mknod outside /dev: hand the open to the devfs
-   * node owning that (major,minor), so the fd behaves exactly like the one
-   * from /dev — same ops, same refcount, no second I/O path to maintain.
+   * A special file is an inode of its filesystem (Linux init_special_inode):
+   * a FIFO opens an end of its pipe, a device node the devfs node owning
+   * its (major,minor), so the fd behaves exactly like the one from /dev,
+   * and a socket cannot be opened.
    */
   {
-    mode_t dn_mode = 0;
-    dev_t dn_rdev = 0;
+    struct inode *node = NULL;
+    stat_t sst;
 
-    if (named_devnode_lookup(path_to_use, &dn_mode, &dn_rdev) == 0)
+    if (vfs_lookup_inode(path_to_use, &node) == 0 && node &&
+        !S_ISREG(node->i_mode) && !S_ISDIR(node->i_mode))
     {
-      devfs_node_t *dn = devfs_find_node_by_rdev((uint32_t)dn_rdev);
+      int64_t drc = inode_stat(node, &sst);
 
-      int64_t drc;
-
-      if (!dn)
-        return -ENXIO;
-      drc = ir0_open_access_path_routed(path_to_use, ir0_flags,
-                                        ir0_current_cred());
+      if (drc == 0 && S_ISSOCK(sst.st_mode))
+        drc = -ENXIO;
+      if (drc == 0)
+        drc = ir0_open_access_path_routed(path_to_use, ir0_flags,
+                                          ir0_current_cred());
+      if (drc == 0 && S_ISFIFO(sst.st_mode))
+      {
+        drc = open_fifo_fd(path_to_use, node, ir0_flags);
+        iput(node);
+        return drc;
+      }
+      iput(node);
       if (drc != 0)
         return drc;
-      ensure_devfs_init();
-      drc = devfs_open_node(dn, ir0_flags);
-      if (drc < 0)
-        return drc;
-      open_ret = devfs_bind_fd_slot(path_to_use, dn, ir0_flags);
-      if (open_ret < 0)
+      if (S_ISCHR(sst.st_mode) || S_ISBLK(sst.st_mode))
       {
-        devfs_pty_abort_pending_master();
-        devfs_close_node(dn);
+        devfs_node_t *dn = devfs_find_node_by_rdev((uint32_t)sst.st_rdev);
+
+        if (!dn)
+          return -ENXIO;
+        ensure_devfs_init();
+        drc = devfs_open_node(dn, ir0_flags);
+        if (drc < 0)
+          return drc;
+        open_ret = devfs_bind_fd_slot(path_to_use, dn, ir0_flags);
+        if (open_ret < 0)
+        {
+          devfs_pty_abort_pending_master();
+          devfs_close_node(dn);
+        }
+        return open_ret;
       }
-      return open_ret;
+    }
+    else
+    {
+      iput(node);
     }
   }
 
@@ -719,43 +701,22 @@ int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
 }
 
 /*
- * mknod for character/block nodes. Linux gates these behind CAP_MKNOD; IR0
- * has no capabilities yet, so root is the equivalent gate. The node records
- * only the (major,minor): the behaviour comes from the devfs node claiming
- * that number, so an unclaimed one is -ENXIO rather than a file that opens
- * into nothing.
- */
-static int64_t mknod_create_device(const char *resolved, unsigned int mode,
-                                   unsigned int dev)
-{
-  if (current_process->euid != ROOT_UID)
-    return -EPERM;
-
-  if (!devfs_find_node_by_rdev((uint32_t)dev))
-    return -ENXIO;
-
-  return named_devnode_create(resolved,
-                              (mode_t)((mode & S_IFMT) | (mode & 07777)),
-                              (dev_t)dev);
-}
-
-/*
- * mknodat(2) on a resolved path: an existing name is EEXIST, then the
- * parent must take a new name (may_create()), then the node is made.
+ * mknodat(2) on a resolved path (Linux do_mknodat()): the umask applies,
+ * and a device node needs CAP_MKNOD, which is root in IR0. The node keeps
+ * only its (major,minor): open() finds the driver, ENXIO when none.
  */
 static int64_t mknod_resolved(const char *resolved, unsigned int mode,
                               unsigned int dev)
 {
-  int rc = mknod_check_free(resolved);
+  const struct ir0_task_cred *cred = ir0_current_cred();
+  mode_t perm = (mode_t)(mode & 07777) & ~(cred ? cred->umask : 0);
 
-  if (rc != 0)
-    return rc;
-  rc = may_create(resolved);
-  if (rc != 0)
-    return rc;
-  if ((mode & S_IFMT) != S_IFIFO)
-    return mknod_create_device(resolved, mode, dev);
-  return mknod_create_named_fifo(resolved, (mode_t)(mode & 07777));
+  if (((mode & S_IFMT) == S_IFCHR || (mode & S_IFMT) == S_IFBLK) &&
+      !ir0_cred_is_root())
+    return -EPERM;
+  if ((mode & S_IFMT) == S_IFIFO || (mode & S_IFMT) == S_IFSOCK)
+    dev = 0;
+  return vfs_mknod(resolved, (mode_t)(mode & S_IFMT) | perm, (dev_t)dev);
 }
 
 int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
@@ -767,6 +728,7 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
     return -EFAULT;
 
   if ((mode & S_IFMT) != S_IFIFO &&
+      (mode & S_IFMT) != S_IFSOCK &&
       (mode & S_IFMT) != S_IFCHR &&
       (mode & S_IFMT) != S_IFBLK)
     return -ENOSYS;
@@ -792,6 +754,7 @@ int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
     return -EFAULT;
 
   if ((mode & S_IFMT) != S_IFIFO &&
+      (mode & S_IFMT) != S_IFSOCK &&
       (mode & S_IFMT) != S_IFCHR &&
       (mode & S_IFMT) != S_IFBLK)
     return -ENOSYS;

@@ -1638,7 +1638,6 @@ KERNEL_LIB_I1_SOURCES = (
     "copy_user.c",
     "oops.c",
     "signals.c",
-    "named_fifo.c",
 )
 
 

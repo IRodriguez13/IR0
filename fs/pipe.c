@@ -16,6 +16,7 @@
 #include <string.h>
 #include <config.h>
 #include <ir0/files_struct.h>
+#include <ir0/inode.h>
 
 /* Guards pipe ids, end counts and ring state. */
 static ir0_spinlock_t pipe_lock;
@@ -74,14 +75,16 @@ void pipe_acquire_end(pipe_t *pipe, int end)
 	pipe->fd_refs++;
 	if (end == 0)
 	{
+		pipe->r_counter++;
 		pipe->readers++;
-		if (pipe->named)
+		if (pipe->inode)
 			pipe->closed_read = 0;
 	}
 	else
 	{
+		pipe->w_counter++;
 		pipe->writers++;
-		if (pipe->named)
+		if (pipe->inode)
 			pipe->closed_write = 0;
 	}
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
@@ -91,7 +94,7 @@ void pipe_acquire_end(pipe_t *pipe, int end)
 			(uint64_t)(uint32_t)pipe->readers,
 			(uint64_t)(uint32_t)pipe->writers);
 
-	if (pipe->named)
+	if (pipe->inode)
 	{
 		extern void pipe_wake_all(pipe_t *p);
 
@@ -104,7 +107,7 @@ int pipe_named_peer_is_open(pipe_t *pipe, int end)
 	unsigned long irq_flags;
 	int peer;
 
-	if (!pipe || !pipe->named)
+	if (!pipe || !pipe->inode)
 		return 1;
 	if (end != 0 && end != 1)
 		return 0;
@@ -116,6 +119,17 @@ int pipe_named_peer_is_open(pipe_t *pipe, int end)
 		peer = (pipe->readers > 0);
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 	return peer;
+}
+
+unsigned int pipe_partner_count(pipe_t *pipe, int end)
+{
+	unsigned long irq_flags;
+	unsigned int n;
+
+	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
+	n = end == 0 ? pipe->w_counter : pipe->r_counter;
+	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+	return n;
 }
 
 int pipe_read(pipe_t *pipe, void *buf, size_t count)
@@ -298,15 +312,57 @@ static void pipe_try_destroy(pipe_t *pipe)
 		return;
 
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
-	if (pipe->fd_refs == 0 && pipe->wait_refs == 0 && !pipe->named)
+	if (pipe->fd_refs == 0 && pipe->wait_refs == 0)
+	{
 		destroy = 1;
+		/* The last end of a FIFO closed: the next open starts afresh. */
+		if (pipe->inode && pipe->inode->i_pipe == pipe)
+			pipe->inode->i_pipe = NULL;
+	}
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 
 	if (!destroy)
 		return;
 
+	iput(pipe->inode);
 	pipe_stats_destroyed++;
 	kfree(pipe);
+}
+
+pipe_t *pipe_fifo_get(struct inode *inode)
+{
+	unsigned long irq_flags;
+	pipe_t *fresh = NULL;
+	pipe_t *pipe;
+
+	for (;;)
+	{
+		irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
+		pipe = inode->i_pipe;
+		if (!pipe && fresh)
+		{
+			inode->i_pipe = fresh;
+			pipe = fresh;
+			fresh = NULL;
+		}
+		if (pipe)
+			pipe->wait_refs++;
+		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+		if (pipe)
+			break;
+		fresh = pipe_create();
+		if (!fresh)
+			return NULL;
+		ihold(inode);
+		fresh->inode = inode;
+	}
+	if (fresh)
+	{
+		iput(fresh->inode);
+		pipe_stats_destroyed++;
+		kfree(fresh);
+	}
+	return pipe;
 }
 
 void pipe_wait_enter(pipe_t *pipe)
@@ -385,7 +441,7 @@ void pipe_close_end(pipe_t *pipe, int end)
 		pipe_wake_all(pipe);
 	}
 
-	if (last_fd && !pipe->named)
+	if (last_fd)
 		pipe_try_destroy(pipe);
 }
 

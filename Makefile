@@ -655,10 +655,6 @@ LIB_OBJS = \
     fs/open_flags.o \
     kernel/entry/syscall_table.o \
     fs/stat_user.o \
-    fs/named_fifo.o \
-    fs/named_socket.o \
-    fs/named_devnode.o \
-    fs/named_symlink.o \
     fs/path_user.o \
     fs/path_routed.o \
     kernel/sys/utsname.o \

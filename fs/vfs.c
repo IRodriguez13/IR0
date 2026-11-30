@@ -290,6 +290,25 @@ int vfs_ops_link(struct vfs_ops *ops, const char *oldpath,
 	return ret;
 }
 
+int vfs_ops_mknod(struct vfs_ops *ops, const char *path, mode_t mode,
+		  dev_t rdev)
+{
+	char backend[VFS_PATH_MAX];
+	int ret;
+
+	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	if (ret != 0)
+		return ret;
+	vfs_fs_op_acquire();
+	ret = ops->mknod(backend, mode, rdev);
+	if (ret == 0)
+	{
+		vfs_dcache_invalidate(path);
+	}
+	vfs_fs_op_release();
+	return ret;
+}
+
 int vfs_ops_symlink(struct vfs_ops *ops, const char *target,
 		    const char *linkpath)
 {

@@ -43,3 +43,16 @@ void pipe_wake_all(struct pipe *pipe)
 {
 	(void)pipe;
 }
+
+/* FIFO pipes hold their inode (fs/inode.c is not host-linked). */
+struct inode;
+
+void ihold(struct inode *inode)
+{
+	(void)inode;
+}
+
+void iput(struct inode *inode)
+{
+	(void)inode;
+}

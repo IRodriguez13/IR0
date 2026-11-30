@@ -17,7 +17,6 @@
 #include <ir0/copy_user.h>
 #include <ir0/console_backend.h>
 #include <ir0/devfs.h>
-#include <ir0/named_devnode.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/flock.h>
@@ -25,9 +24,6 @@
 #include <ir0/path.h>
 #include <ir0/path_routed.h>
 #include <ir0/stat_user.h>
-#include <ir0/named_fifo.h>
-#include <ir0/named_socket.h>
-#include <ir0/named_symlink.h>
 #include <ir0/eventfd.h>
 #include <ir0/timerfd.h>
 #include <ir0/posix_shm.h>
@@ -35,6 +31,7 @@
 #include <ir0/fd_get.h>
 #include <ir0/path_user.h>
 #include <ir0/cred.h>
+#include <ir0/inode.h>
 #include <ir0/pipe.h>
 #include <ir0/pipe_fd.h>
 #include <ir0/sock_stream.h>

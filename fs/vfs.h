@@ -209,6 +209,19 @@ int vfs_rmdir(const char *path);
 int vfs_link(const char *oldpath, const char *newpath);
 int vfs_rename(const char *oldpath, const char *newpath);
 int vfs_symlink(const char *target, const char *linkpath);
+/*
+ * mknod(2) of a FIFO, socket or device node @path: @mode holds the type
+ * and the permissions, the umask already applied. EEXIST, may_create()
+ * errors, EROFS, or EPERM when the filesystem stores no special files.
+ */
+int vfs_mknod(const char *path, mode_t mode, dev_t rdev);
+/*
+ * The inode @path names, its last symlink not followed, with a reference
+ * (iput() it): 0 and *@out NULL when the path is on a filesystem without
+ * inodes (proc, sys, dev), or the walk's error.
+ */
+struct inode;
+int vfs_lookup_inode(const char *path, struct inode **out);
 int vfs_readlink(const char *path, char *buf, size_t buflen);
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max);
 int vfs_chown(const char *path, uid_t owner, gid_t group);

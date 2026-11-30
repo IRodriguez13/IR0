@@ -17,6 +17,7 @@
 #include <stddef.h>
 
 struct filemap;
+struct pipe;
 
 /*
  * One mounted filesystem (Linux super_block). Bind mounts of it share it.
@@ -58,6 +59,7 @@ struct inode
 	unsigned int i_state;
 	struct filemap *i_mapping;
 	void *i_private; /* backend per-file state (iops->open_inode) */
+	struct pipe *i_pipe; /* FIFO: the pipe while it is open (pipe_lock) */
 	struct inode *i_next;
 };
 

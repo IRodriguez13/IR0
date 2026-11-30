@@ -24,7 +24,7 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/mman.h>
-#include <ir0/named_fifo.h>
+#include <ir0/vfs.h>
 #include <ir0/oom.h>
 #include <ir0/path_routed.h>
 #include <ir0/cred.h>
@@ -336,9 +336,20 @@ restore:
 	KTEST_END();
 }
 
+/* A tmpfs for the FIFO inodes of these tests (the root may not take them). */
+static int ktest_fifo_dir(void)
+{
+	int64_t rc = sys_mkdir("/ktfifo", 0755);
+
+	if (rc != 0 && rc != -EEXIST)
+		return (int)rc;
+	rc = sys_mount("none", "/ktfifo", "tmpfs", 0, NULL);
+	return rc == -EBUSY ? 0 : (int)rc;
+}
+
 void ktest_routed_open_access(void)
 {
-	const char *fifo_path = "/run/ktest-access-fifo";
+	const char *fifo_path = "/ktfifo/access";
 	struct ir0_task_cred cred;
 	uint32_t saved_euid;
 	uint32_t saved_egid;
@@ -384,8 +395,10 @@ void ktest_routed_open_access(void)
 	KASSERT_EQ(st.st_uid, target_uid);
 	KASSERT_EQ((unsigned)(st.st_mode & 0777), 0400U);
 
-	(void)named_fifo_unlink(fifo_path);
-	KASSERT_EQ(named_fifo_create_owned(fifo_path, 0600, ROOT_UID, ROOT_GID), 0);
+	KASSERT_EQ(ktest_fifo_dir(), 0);
+	(void)vfs_unlink(fifo_path);
+	KASSERT_EQ(vfs_mknod(fifo_path, S_IFIFO | 0600, 0), 0);
+	KASSERT_EQ(vfs_chown(fifo_path, ROOT_UID, ROOT_GID), 0);
 	memset(&st, 0, sizeof(st));
 	KASSERT_EQ(ir0_stat_path_routed(fifo_path, &st), 0);
 	KASSERT_EQ(st.st_uid, (uid_t)ROOT_UID);
@@ -402,18 +415,18 @@ void ktest_routed_open_access(void)
 
 	current_process->euid = saved_euid;
 	current_process->egid = saved_egid;
-	KASSERT_EQ(named_fifo_unlink(fifo_path), 0);
+	KASSERT_EQ(vfs_unlink(fifo_path), 0);
 	KTEST_END();
 }
 
 /*
- * open(2) of a routed node (here a named FIFO) honours supplementary
+ * open(2) of a FIFO inode honours supplementary
  * groups like any other file: Linux acl_permission_check() selects the
  * group bits when in_group_p() matches the file group.
  */
 void ktest_routed_open_supplementary_group(void)
 {
-	const char *fifo_path = "/run/ktest-group-fifo";
+	const char *fifo_path = "/ktfifo/group";
 	uint32_t saved_euid;
 	uint32_t saved_egid;
 	uint8_t saved_ngroups;
@@ -432,8 +445,10 @@ void ktest_routed_open_supplementary_group(void)
 	saved_ngroups = current_process->ngroups;
 	saved_group = current_process->groups[0];
 
-	(void)named_fifo_unlink(fifo_path);
-	KASSERT_EQ(named_fifo_create_owned(fifo_path, 0660, ROOT_UID, 2000), 0);
+	KASSERT_EQ(ktest_fifo_dir(), 0);
+	(void)vfs_unlink(fifo_path);
+	KASSERT_EQ(vfs_mknod(fifo_path, S_IFIFO | 0660, 0), 0);
+	KASSERT_EQ(vfs_chown(fifo_path, ROOT_UID, 2000), 0);
 	current_process->euid = USER_UID;
 	current_process->egid = USER_GID;
 	current_process->groups[0] = 2000;
@@ -448,7 +463,7 @@ void ktest_routed_open_supplementary_group(void)
 	current_process->egid = saved_egid;
 	current_process->groups[0] = saved_group;
 	current_process->ngroups = saved_ngroups;
-	KASSERT_EQ(named_fifo_unlink(fifo_path), 0);
+	KASSERT_EQ(vfs_unlink(fifo_path), 0);
 	KTEST_END();
 }
 

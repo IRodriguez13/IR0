@@ -33,9 +33,11 @@ void ktest_sock_stream_accept_fifo_backlog(void)
 
 	KTEST_BEGIN("sock_stream_accept_fifo_backlog");
 
+	/* An abstract name: a pathname one is a socket inode of a filesystem. */
 	memset(&addr, 0, sizeof(addr));
-	memcpy(addr.key, KTEST_SOCK_PATH, sizeof(KTEST_SOCK_PATH));
-	addr.key_len = sizeof(KTEST_SOCK_PATH) - 1;
+	memcpy(addr.key + 1, KTEST_SOCK_PATH, sizeof(KTEST_SOCK_PATH));
+	addr.key_len = sizeof(KTEST_SOCK_PATH);
+	addr.is_abstract = 1;
 
 	listener = sock_stream_create(IR0_AF_UNIX, IR0_SOCK_STREAM);
 	client_a = sock_stream_create(IR0_AF_UNIX, IR0_SOCK_STREAM);

@@ -8,10 +8,6 @@
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
-#include <ir0/named_fifo.h>
-#include <ir0/named_socket.h>
-#include <ir0/named_devnode.h>
-#include <ir0/named_symlink.h>
 #include <ir0/cred.h>
 #include <fs/vfs.h>
 
@@ -42,8 +38,6 @@ int ir0_is_dev_path(const char *path)
 
 int ir0_stat_path_routed(const char *path, stat_t *st)
 {
-    int rc;
-
     if (!path || !st)
         return -EINVAL;
 
@@ -52,34 +46,6 @@ int ir0_stat_path_routed(const char *path, stat_t *st)
         ensure_devfs_init();
         return devfs_stat_path(path, st);
     }
-
-    /* Bound pathname sockets are visible filesystem nodes. */
-    rc = named_socket_stat(path, st);
-    if (rc == 0)
-        return 0;
-    if (rc != -ENOENT)
-        return rc;
-
-    /* In-memory FIFOs (mknod S_IFIFO) are not VFS nodes. */
-    rc = named_fifo_stat(path, st);
-    if (rc == 0)
-        return 0;
-    if (rc != -ENOENT)
-        return rc;
-
-    /* Likewise for mknod device nodes created outside /dev. */
-    rc = named_devnode_stat(path, st);
-    if (rc == 0)
-        return 0;
-    if (rc != -ENOENT)
-        return rc;
-
-    /* Symlinks on filesystems without a symlink op (lstat semantics). */
-    rc = named_symlink_stat(path, st);
-    if (rc == 0)
-        return 0;
-    if (rc != -ENOENT)
-        return rc;
 
     return vfs_stat(path, st);
 }

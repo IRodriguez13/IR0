@@ -22,9 +22,6 @@
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
-#include <ir0/named_fifo.h>
-#include <ir0/named_socket.h>
-#include <ir0/named_symlink.h>
 #include <ir0/path.h>
 #include <ir0/path_routed.h>
 #include <ir0/path_user.h>
@@ -470,10 +467,6 @@ int64_t sys_rename(const char *oldpath, const char *newpath)
                              current_process->cwd, current_process->root);
   if (rc != 0)
     return rc;
-
-  (void)named_fifo_unlink(new_resolved);
-  (void)named_socket_unlink(new_resolved);
-  (void)named_symlink_unlink(new_resolved);
 
   return vfs_rename(old_resolved, new_resolved);
 }

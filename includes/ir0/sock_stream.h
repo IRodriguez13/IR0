@@ -37,6 +37,8 @@ struct sock_stream;
  * it, which getsockname() reports: @sun_len counts the family and, for a
  * pathname, the terminating NUL (Linux unix_mkname_bsd()).
  */
+struct inode;
+
 struct sock_unix_addr
 {
 	char key[SOCK_UNIX_PATH_MAX];
@@ -44,11 +46,18 @@ struct sock_unix_addr
 	int is_abstract;
 	char sun_path[SOCK_UNIX_PATH_MAX];
 	size_t sun_len;
+	/*
+	 * A pathname address names the socket inode (Linux unix_find_bsd()
+	 * looks the socket up by inode): the bound socket holds a reference
+	 * to it, a lookup key a temporary one.
+	 */
+	struct inode *inode;
 };
 
 /* @type: IR0_SOCK_STREAM, or IR0_SOCK_DGRAM (AF_UNIX only). */
 struct sock_stream *sock_stream_create(int family, int type);
 void sock_stream_release(struct sock_stream *s);
+/* Takes over the reference to addr->inode on success. */
 int sock_stream_bind_unix(struct sock_stream *s, const struct sock_unix_addr *addr);
 int sock_stream_listen(struct sock_stream *s, int backlog);
 int sock_stream_connect_unix(struct sock_stream *s,
