@@ -72,6 +72,14 @@ struct vfs_ops {
 	 * (e.g. 9P TRENAMEAT). If NULL, vfs_rename falls back to link+unlink.
 	 */
 	int (*rename)(const char *oldpath, const char *newpath);
+	/*
+	 * Make the FIFO, socket or character or block device @path (Linux
+	 * inode_operations.mknod): @mode holds the type and the permission
+	 * bits, the umask already applied; @rdev is the device number. NULL
+	 * when the filesystem cannot store special files: mknod(2) is EPERM.
+	 */
+	int (*mknod)(const char *path, mode_t mode, dev_t rdev);
+	/* NULL when the filesystem stores no symlinks: symlink(2) is EPERM. */
 	int (*symlink)(const char *target, const char *linkpath);
 	/*
 	 * Copy symlink target into @buf (NUL-terminated). Return bytes that

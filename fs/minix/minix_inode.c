@@ -132,7 +132,7 @@ int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
   {
     uint16_t found_inode;
 
-    if (!(current_inode.i_mode & MINIX_IFDIR))
+    if ((current_inode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
       return -ENOTDIR;
 
     found_inode = minix_fs_find_dir_entry(&current_inode, token);
@@ -187,7 +187,7 @@ uint16_t minix_fs_get_inode_number(const char *pathname)
 uint16_t minix_fs_find_dir_entry(const minix_inode_t *dir_inode,
                                  const char *name)
 {
-  if (!dir_inode || !name || !(dir_inode->i_mode & MINIX_IFDIR))
+  if (!dir_inode || !name || (dir_inode->i_mode & MINIX_IFMT) != MINIX_IFDIR)
   {
     return 0;
   }

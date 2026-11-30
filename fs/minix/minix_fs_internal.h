@@ -65,6 +65,11 @@ void minix_inode_truncate_zones(minix_inode_t *inode, uint16_t inode_num,
 
 /* VFS backend entry points defined outside fs/minix/minix_fs.c. */
 int minix_create(const char *path, mode_t mode);
+int minix_new_inode(const char *path, mode_t mode, dev_t rdev,
+                    uint16_t *ino_out);
+int minix_fs_mknod(const char *path, mode_t mode, dev_t rdev);
+int minix_fs_symlink(const char *target, const char *linkpath);
+int minix_fs_readlink(const char *path, char *buf, size_t buflen);
 int minix_truncate(const char *path, size_t length);
 int minix_fs_readdir(const char *path, struct vfs_dirent *entries, int max_entries);
 int minix_fs_read_file_wrapper(const char *path, void *buf, size_t count,

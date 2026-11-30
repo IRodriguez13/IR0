@@ -1099,3 +1099,44 @@ int fs_negative_name_created(void)
 	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "d/x", &st, 0), ENOENT);
 	return CONF_PASS;
 }
+
+/* Fast (in the inode) and slow (in a block) ext2 symlinks persist. */
+int fs_symlink_ext2_remount(void)
+{
+	static const char slow[] =
+		"./././././././././././././././././././././././././././target";
+	struct stat st;
+	char buf[96];
+	long fd;
+	int r;
+
+	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	if (r != 0)
+		return r;
+	OK(fd, conf_creat("t/target", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "target", AT_FDCWD, "t/fast"), 0);
+	EXPECT(S3(SYS_symlinkat, slow, AT_FDCWD, "t/slow"), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	EXPECT(r, 0);
+	EXPECT(S4(SYS_readlinkat, AT_FDCWD, "t/fast", buf, sizeof(buf)), 6);
+	CHECK(rt_memeq(buf, "target", 6));
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/slow", AT_FDCWD, "t/slow2"), 0);
+	EXPECT(S4(SYS_readlinkat, AT_FDCWD, "t/slow2", buf, sizeof(buf)),
+	       (long)sizeof(slow) - 1);
+	CHECK(rt_memeq(buf, slow, sizeof(slow) - 1));
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t/slow2", &st, AT_SYMLINK_NOFOLLOW),
+	       0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(st.st_size, (long)sizeof(slow) - 1);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/slow2", O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), HELLO_LEN);
+	CHECK(rt_memeq(buf, hello, HELLO_LEN));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/fast", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/slow2", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/target", 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}

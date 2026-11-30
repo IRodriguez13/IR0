@@ -37,8 +37,11 @@
 #define EXT2_S_IFMT 0xF000
 #define EXT2_S_IFREG 0x8000
 #define EXT2_S_IFDIR 0x4000
+#define EXT2_S_IFLNK 0xA000
 #define EXT2_FT_REG_FILE 1
 #define EXT2_FT_DIR 2
+/* Bytes of i_block: a shorter symlink target lives there (fast symlink). */
+#define EXT2_FAST_SYMLINK_MAX 60
 
 struct ext2_super
 {
@@ -510,6 +513,41 @@ static int ext2_resolve_parent(struct ext2_vol *v, const char *rel,
 	return 0;
 }
 
+/* The directory entry file_type of a file of mode @mode (ext2_set_de_type). */
+static uint8_t ext2_ft_of(mode_t mode)
+{
+	static const uint8_t ft[16] = {
+		[S_IFREG >> 12] = 1, [S_IFDIR >> 12] = 2, [S_IFCHR >> 12] = 3,
+		[S_IFBLK >> 12] = 4, [S_IFIFO >> 12] = 5, [S_IFSOCK >> 12] = 6,
+		[S_IFLNK >> 12] = 7,
+	};
+
+	return ft[(mode & S_IFMT) >> 12];
+}
+
+/* The d_type of directory entry file_type @ft. */
+static uint8_t ext2_dt_of(uint8_t ft)
+{
+	static const uint8_t dt[8] = {
+		DT_UNKNOWN, DT_REG, DT_DIR, DT_CHR, DT_BLK, DT_FIFO, DT_SOCK, DT_LNK,
+	};
+
+	return ft < 8 ? dt[ft] : DT_UNKNOWN;
+}
+
+/*
+ * Only regular files, directories and slow symlinks own blocks: a device
+ * number or a fast symlink target sits in i_block (ext2_inode_is_fast_symlink).
+ */
+static int ext2_has_blocks(const struct ext2_inode *inode)
+{
+	uint16_t type = inode->i_mode & EXT2_S_IFMT;
+
+	if (type == EXT2_S_IFLNK)
+		return inode->i_blocks != 0;
+	return type == EXT2_S_IFREG || type == EXT2_S_IFDIR;
+}
+
 static int ext2_stat_ino(struct ext2_vol *v, uint32_t inum, stat_t *st)
 {
 	struct ext2_inode ino;
@@ -530,6 +568,9 @@ static int ext2_stat_ino(struct ext2_vol *v, uint32_t inum, stat_t *st)
 	st->st_atime = ino.i_atime;
 	st->st_mtime = ino.i_mtime;
 	st->st_ctime = ino.i_ctime;
+	/* Linux ext2: old_encode_dev in i_block[0], else new_encode_dev in [1]. */
+	if (S_ISCHR(ino.i_mode) || S_ISBLK(ino.i_mode))
+		st->st_rdev = ino.i_block[0] ? ino.i_block[0] : ino.i_block[1];
 	return 0;
 
 }
@@ -690,8 +731,7 @@ static int ext2_readdir_path(const char *path, struct vfs_dirent *entries, int m
 					n = VFS_PATH_MAX - 1;
 				memcpy(entries[count].name, (char *)de + 8, n);
 				entries[count].name[n] = '\0';
-				entries[count].type =
-					(de->file_type == 2) ? DT_DIR : DT_REG;
+				entries[count].type = ext2_dt_of(de->file_type);
 				count++;
 			}
 			off += de->rec_len;
@@ -815,6 +855,8 @@ static void ext2_free_all_inode_blocks(struct ext2_vol *v,
 {
 	uint32_t i;
 
+	if (!ext2_has_blocks(inode))
+		return;
 	for (i = 0; i < EXT2_NDIR_BLOCKS; i++)
 		if (inode->i_block[i])
 			(void)ext2_free_block(v, inode->i_block[i]);
@@ -965,8 +1007,18 @@ static int ext2_dir_remove(struct ext2_vol *v, uint32_t dir_ino,
 	return ret == 0 ? -ENOENT : ret;
 }
 
-static int ext2_create_common(const char *path, mode_t mode, int directory)
+static int ext2_write_ino(struct ext2_vol *v, uint32_t ino, const void *buf,
+			  size_t count, size_t *bytes_written, off_t offset);
+
+/*
+ * Make the file @path of type and permissions @mode (umask applied): a
+ * directory, regular file, FIFO, socket, device node @rdev or symlink to
+ * @target (Linux ext2_mknod(), ext2_symlink()).
+ */
+static int ext2_new_inode(const char *path, mode_t mode, dev_t rdev,
+			  const char *target)
 {
+	int directory = S_ISDIR(mode);
 	char rel[EXT2_MAX_PATH];
 	char name[EXT2_NAME_MAX + 1];
 	int at_root = 0;
@@ -990,14 +1042,25 @@ static int ext2_create_common(const char *path, mode_t mode, int directory)
 		return ret;
 	memset(&inode, 0, sizeof(inode));
 	cred = ir0_current_cred();
-	inode.i_mode = (uint16_t)((directory ? EXT2_S_IFDIR : EXT2_S_IFREG) |
-				 (mode & ~(cred ? cred->umask : 0) & 07777));
+	inode.i_mode = (uint16_t)((mode & S_IFMT) | (mode & 07777));
 	inode.i_uid = cred ? (uint16_t)cred->euid : 0;
 	inode.i_gid = cred ? (uint16_t)cred->egid : 0;
 	inode.i_atime = (uint32_t)clock_get_current_time();
 	inode.i_ctime = inode.i_atime;
 	inode.i_mtime = inode.i_atime;
 	inode.i_links_count = directory ? 2 : 1;
+	if (S_ISCHR(mode) || S_ISBLK(mode))
+	{
+		if (rdev <= 0xFFFF)
+			inode.i_block[0] = (uint32_t)rdev;
+		else
+			inode.i_block[1] = (uint32_t)rdev;
+	}
+	if (target && strlen(target) < EXT2_FAST_SYMLINK_MAX)
+	{
+		inode.i_size = (uint32_t)strlen(target);
+		memcpy(inode.i_block, target, inode.i_size);
+	}
 	if (directory)
 	{
 		uint8_t *block;
@@ -1038,10 +1101,30 @@ static int ext2_create_common(const char *path, mode_t mode, int directory)
 	ret = ext2_write_inode(v, ino, &inode);
 	if (ret != 0)
 		goto fail_block;
-	ret = ext2_dir_add(v, parent, name, ino,
-			   directory ? EXT2_FT_DIR : EXT2_FT_REG_FILE);
+	ret = ext2_dir_add(v, parent, name, ino, ext2_ft_of(mode));
 	if (ret != 0)
 		goto fail_block;
+	/* A slow symlink: the target goes to a data block, as file data. */
+	if (target && strlen(target) >= EXT2_FAST_SYMLINK_MAX)
+	{
+		size_t len = strlen(target);
+		size_t done = 0;
+
+		ret = ext2_write_ino(v, ino, target, len, &done, 0);
+		if (ret == 0 && done != len)
+			ret = -ENOSPC;
+		if (ret != 0)
+		{
+			uint32_t gone;
+
+			(void)ext2_dir_remove(v, parent, name, &gone);
+			if (ext2_read_inode(v, ino, &inode) == 0)
+				ext2_free_all_inode_blocks(v, &inode);
+			memset(&inode, 0, sizeof(inode));
+			(void)ext2_write_inode(v, ino, &inode);
+			goto fail_inode;
+		}
+	}
 	if (directory)
 	{
 		struct ext2_inode parent_inode;
@@ -1057,7 +1140,7 @@ static int ext2_create_common(const char *path, mode_t mode, int directory)
 	return 0;
 
 fail_block:
-	if (inode.i_block[0])
+	if (directory && inode.i_block[0])
 		(void)ext2_free_block(v, inode.i_block[0]);
 fail_inode:
 	(void)ext2_bitmap_free(v, v->inode_bitmap_block, ino);
@@ -1067,14 +1150,72 @@ fail_inode:
 	return ret;
 }
 
+static mode_t ext2_umask(void)
+{
+	const struct ir0_task_cred *cred = ir0_current_cred();
+
+	return cred ? cred->umask : 0;
+}
+
 static int ext2_mkdir_path(const char *path, mode_t mode)
 {
-	return ext2_create_common(path, mode, 1);
+	return ext2_new_inode(path, S_IFDIR | (mode & ~ext2_umask() & 07777), 0,
+			      NULL);
 }
 
 static int ext2_create_path(const char *path, mode_t mode)
 {
-	return ext2_create_common(path, mode, 0);
+	return ext2_new_inode(path, S_IFREG | (mode & ~ext2_umask() & 07777), 0,
+			      NULL);
+}
+
+static int ext2_mknod_path(const char *path, mode_t mode, dev_t rdev)
+{
+	return ext2_new_inode(path, mode, rdev, NULL);
+}
+
+static int ext2_symlink_path(const char *target, const char *linkpath)
+{
+	if (strlen(target) >= EXT2_MAX_PATH)
+		return -ENAMETOOLONG;
+	return ext2_new_inode(linkpath, S_IFLNK | 0777, 0, target);
+}
+
+static int ext2_readlink_path(const char *path, char *buf, size_t buflen)
+{
+	char rel[EXT2_MAX_PATH];
+	int at_root = 0;
+	struct ext2_vol *v = ext2_find(path, rel, sizeof(rel), &at_root);
+	struct ext2_inode inode;
+	size_t len;
+	uint32_t ino;
+	int ret;
+
+	if (!v)
+		return -ENOENT;
+	ret = ext2_resolve(v, at_root ? "" : rel, &ino);
+	if (ret == 0)
+		ret = ext2_read_inode(v, ino, &inode);
+	if (ret != 0)
+		return ret;
+	if ((inode.i_mode & EXT2_S_IFMT) != EXT2_S_IFLNK)
+		return -EINVAL;
+	len = inode.i_size < buflen - 1 ? inode.i_size : buflen - 1;
+	if (inode.i_blocks == 0)
+	{
+		memcpy(buf, inode.i_block, len);
+	}
+	else
+	{
+		size_t done = 0;
+
+		ret = ext2_read_ino(v, ino, buf, len, &done, 0);
+		if (ret != 0)
+			return ret;
+		len = done;
+	}
+	buf[len] = '\0';
+	return (int)inode.i_size;
 }
 
 static int ext2_change_links(struct ext2_vol *v, uint32_t ino, int delta)
@@ -1260,7 +1401,7 @@ static int ext2_link_path(const char *oldpath, const char *newpath)
 		return ret;
 	if (ext2_lookup(v, parent, name, &existing) == 0)
 		return -EEXIST;
-	ret = ext2_dir_add(v, parent, name, ino, EXT2_FT_REG_FILE);
+	ret = ext2_dir_add(v, parent, name, ino, ext2_ft_of(inode.i_mode));
 	if (ret != 0)
 		return ret;
 	ret = ext2_change_links(v, ino, 1);
@@ -1512,6 +1653,9 @@ static struct vfs_ops ext2_ops = {
 	.unlink = ext2_unlink_path,
 	.rmdir = ext2_rmdir_path,
 	.link = ext2_link_path,
+	.mknod = ext2_mknod_path,
+	.symlink = ext2_symlink_path,
+	.readlink = ext2_readlink_path,
 	.chown = ext2_chown_path,
 	.chmod = ext2_chmod_path,
 	.readdir = ext2_readdir_path,

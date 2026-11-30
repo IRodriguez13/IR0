@@ -62,7 +62,7 @@ int minix_fs_mkdir(const char *path, mode_t mode)
 
   memcpy(&parent_inode, parent_inode_ptr, sizeof(minix_inode_t));
 
-  if (!(parent_inode.i_mode & MINIX_IFDIR))
+  if ((parent_inode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
   {
     return -ENOTDIR;
   }
@@ -245,7 +245,7 @@ int minix_fs_rm(const char *path)
   if (minix_read_inode(file_inode_num, &file_inode) != 0)
     return -EIO;
 
-  if (file_inode.i_mode & MINIX_IFDIR)
+  if ((file_inode.i_mode & MINIX_IFMT) == MINIX_IFDIR)
     return -EISDIR;
 
   char parent_path[VFS_PATH_MAX];
@@ -339,7 +339,7 @@ int minix_fs_link(const char *oldpath, const char *newpath)
   memcpy(&old_inode, old_inode_ptr, sizeof(minix_inode_t));
 
   // Cannot create hard link to a directory
-  if (old_inode.i_mode & MINIX_IFDIR)
+  if ((old_inode.i_mode & MINIX_IFMT) == MINIX_IFDIR)
   {
     klog_error("MINIX", "ln: cannot create hard link to directory");
     return -EPERM;
@@ -382,7 +382,7 @@ int minix_fs_link(const char *oldpath, const char *newpath)
   memcpy(&parent_inode, parent_inode_ptr, sizeof(minix_inode_t));
 
   // Verify parent is a directory
-  if (!(parent_inode.i_mode & MINIX_IFDIR))
+  if ((parent_inode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
   {
     klog_error("MINIX", "ln: parent is not a directory");
     return -ENOTDIR;
@@ -451,7 +451,7 @@ int minix_fs_rmdir(const char *path)
   if (minix_read_inode(dir_inode_num, &dir_inode) != 0)
     return -EIO;
 
-  if (!(dir_inode.i_mode & MINIX_IFDIR))
+  if ((dir_inode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
     return -ENOTDIR;
 
   // Check if directory is empty (only . and .. allowed)
@@ -600,12 +600,8 @@ int minix_fs_readdir(const char *path, struct vfs_dirent *entries, int max_entri
 			minix_inode_t target_inode;
 			if (minix_read_inode(minix_entries[j].inode, &target_inode) != 0) {
 				entries[entry_count].type = DT_UNKNOWN;
-			} else if (minix_is_dir(&target_inode)) {
-				entries[entry_count].type = DT_DIR;
-			} else if (minix_is_reg(&target_inode)) {
-				entries[entry_count].type = DT_REG;
 			} else {
-				entries[entry_count].type = DT_UNKNOWN;
+				entries[entry_count].type = S_DT(target_inode.i_mode);
 			}
 			entry_count++;
 		}

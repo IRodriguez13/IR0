@@ -511,7 +511,7 @@ int minix_read_ino(ino_t ino, void *buf, size_t count, size_t *read_count,
   if (minix_read_inode(inode_num, &file_inode) != 0)
     return -EIO;
 
-  if (file_inode.i_mode & MINIX_IFDIR)
+  if ((file_inode.i_mode & MINIX_IFMT) == MINIX_IFDIR)
     return -EISDIR;
 
   file_size = (size_t)file_inode.i_size;
@@ -615,7 +615,7 @@ int minix_write_ino(ino_t ino, const void *buf, size_t count,
   if (minix_read_inode(inode_num, &file_inode) != 0)
     return -EIO;
 
-  if (file_inode.i_mode & MINIX_IFDIR)
+  if ((file_inode.i_mode & MINIX_IFMT) == MINIX_IFDIR)
     return -EISDIR;
 
   if ((size_t)offset > minix_fs.superblock.s_max_size ||
@@ -695,14 +695,6 @@ int minix_write_ino(ino_t ino, const void *buf, size_t count,
  */
 int minix_fs_touch(const char *path, mode_t mode)
 {
-  char parent_path[VFS_PATH_MAX];
-  char filename[64];
-  uint16_t existing;
-  uint16_t new_inode_num;
-  minix_inode_t parent_inode;
-  minix_inode_t *parent_inode_ptr;
-  minix_inode_t new_inode;
-
   if (!minix_fs.initialized)
     return -ENODEV;
 
@@ -719,7 +711,7 @@ int minix_fs_touch(const char *path, mode_t mode)
   minix_inode_t *existing_inode = minix_fs_find_inode(path);
   if (existing_inode)
   {
-    if (existing_inode->i_mode & MINIX_IFDIR)
+    if ((existing_inode->i_mode & MINIX_IFMT) == MINIX_IFDIR)
       return -EISDIR;
 
     existing_inode->i_time = minix_now_seconds();
@@ -734,6 +726,39 @@ int minix_fs_touch(const char *path, mode_t mode)
     return 0;
   }
 
+  {
+    const struct ir0_task_cred *cr = ir0_current_cred();
+    mode_t effective_mode = mode & ~(cr ? cr->umask : (mode_t)0);
+
+    return minix_new_inode(path, MINIX_IFREG | (effective_mode & 0777), 0,
+                           NULL);
+  }
+}
+
+/*
+ * Make the file @path of type and permissions @mode (umask applied),
+ * device @rdev for a device node; *@ino_out, when given, is its number.
+ */
+int minix_new_inode(const char *path, mode_t mode, dev_t rdev,
+                    uint16_t *ino_out)
+{
+  char parent_path[VFS_PATH_MAX];
+  char filename[64];
+  uint16_t existing;
+  uint16_t new_inode_num;
+  minix_inode_t parent_inode;
+  minix_inode_t *parent_inode_ptr;
+  minix_inode_t new_inode;
+
+  if (!minix_fs.initialized)
+    return -ENODEV;
+  if (!path || *path == '\0' || strcmp(path, "/") == 0)
+    return -EINVAL;
+  if (!minix_root_block_present())
+    return -EIO;
+  if (minix_fs_find_inode(path))
+    return -EEXIST;
+
   int rc_split = minix_fs_split_path(path, parent_path, filename);
   if (rc_split != 0)
     return rc_split;
@@ -743,7 +768,7 @@ int minix_fs_touch(const char *path, mode_t mode)
     return -ENOENT;
   memcpy(&parent_inode, parent_inode_ptr, sizeof(minix_inode_t));
 
-  if (!(parent_inode.i_mode & MINIX_IFDIR))
+  if ((parent_inode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
     return -ENOTDIR;
 
   if (strlen(filename) > MINIX_NAME_LEN)
@@ -765,13 +790,11 @@ int minix_fs_touch(const char *path, mode_t mode)
 
   memset(&new_inode, 0, sizeof(new_inode));
 
-  /* Apply umask to mode */
   {
     const struct ir0_task_cred *cr = ir0_current_cred();
-    mode_t effective_mode = mode & ~(cr ? cr->umask : (mode_t)0);
 
     /* POSIX: a new file is owned by the creator's effective IDs. */
-    new_inode.i_mode = MINIX_IFREG | (effective_mode & 0777);
+    new_inode.i_mode = (uint16_t)((mode & MINIX_IFMT) | (mode & 07777));
     new_inode.i_uid = cr ? (uint16_t)cr->euid : (uint16_t)0;
     new_inode.i_gid = cr ? (uint8_t)cr->egid : (uint8_t)0;
   }
@@ -779,6 +802,9 @@ int minix_fs_touch(const char *path, mode_t mode)
   new_inode.i_time = minix_now_seconds();
   new_inode.i_nlinks = 1;
   memset(new_inode.i_zone, 0, sizeof(new_inode.i_zone));
+  /* MINIX v1 keeps a device number in the first zone (old_encode_dev). */
+  if (S_ISCHR(mode) || S_ISBLK(mode))
+    new_inode.i_zone[0] = (uint16_t)rdev;
 
   if (minix_fs_write_inode(new_inode_num, &new_inode) != 0)
   {
@@ -802,7 +828,59 @@ int minix_fs_touch(const char *path, mode_t mode)
       minix_fs_write_inode(parent_inode_num, &parent_inode);
   }
 
+  if (ino_out)
+    *ino_out = new_inode_num;
   return 0;
+}
+
+/* vfs_ops.mknod: a FIFO, socket or device node (Linux minix_mknod()). */
+int minix_fs_mknod(const char *path, mode_t mode, dev_t rdev)
+{
+  /* The v1 inode holds only a 16-bit (8:8) device number. */
+  if ((S_ISCHR(mode) || S_ISBLK(mode)) && rdev > 0xFFFF)
+    return -EINVAL;
+  return minix_new_inode(path, mode, rdev, NULL);
+}
+
+/* vfs_ops.symlink: the target is the file's data (Linux page_symlink()). */
+int minix_fs_symlink(const char *target, const char *linkpath)
+{
+  size_t len = strlen(target);
+  size_t done = 0;
+  uint16_t ino = 0;
+  int ret;
+
+  if (len >= MINIX_BLOCK_SIZE)
+    return -ENAMETOOLONG;
+  ret = minix_new_inode(linkpath, MINIX_IFLNK | 0777, 0, &ino);
+  if (ret != 0 || len == 0)
+    return ret;
+  ret = minix_write_ino(ino, target, len, &done, 0);
+  if (ret == 0 && done != len)
+    ret = -ENOSPC;
+  if (ret != 0)
+    (void)minix_fs_rm(linkpath);
+  return ret;
+}
+
+int minix_fs_readlink(const char *path, char *buf, size_t buflen)
+{
+  minix_inode_t inode;
+  uint16_t ino = minix_fs_get_inode_number(path);
+  size_t done = 0;
+  int ret;
+
+  if (ino == 0)
+    return -ENOENT;
+  if (minix_read_inode(ino, &inode) != 0)
+    return -EIO;
+  if ((inode.i_mode & MINIX_IFMT) != MINIX_IFLNK)
+    return -EINVAL;
+  ret = minix_read_ino(ino, buf, buflen - 1, &done, 0);
+  if (ret != 0)
+    return ret;
+  buf[done] = '\0';
+  return (int)inode.i_size;
 }
 
 int minix_fs_read_file_wrapper(const char *path, void *buf, size_t count, size_t *read_count, off_t offset)
@@ -872,7 +950,7 @@ int minix_truncate_ino(ino_t ino, size_t length)
   if (minix_read_inode(inode_num, &inode) != 0)
     return -EIO;
 
-  if (inode.i_mode & MINIX_IFDIR)
+  if ((inode.i_mode & MINIX_IFMT) == MINIX_IFDIR)
     return -EISDIR;
 
   old_size = (size_t)inode.i_size;

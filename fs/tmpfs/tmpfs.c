@@ -36,6 +36,9 @@ static int tmpfs_stat(const char *path, stat_t *buf);
 static int tmpfs_mkdir(const char *path, mode_t mode);
 static int tmpfs_link(const char *oldpath, const char *newpath);
 static int tmpfs_unlink(const char *path);
+static int tmpfs_mknod(const char *path, mode_t mode, dev_t rdev);
+static int tmpfs_symlink(const char *target, const char *linkpath);
+static int tmpfs_readlink(const char *path, char *buf, size_t buflen);
 static int tmpfs_rmdir(const char *path);
 static int tmpfs_chown(const char *path, uid_t owner, gid_t group);
 static int tmpfs_truncate(const char *path, size_t length);
@@ -64,6 +67,7 @@ typedef struct tmpfs_file
     size_t npages;     /* slots in pages[] */
     uintptr_t *pages;
     size_t nr_frames;  /* allocated frames, for st_blocks */
+    dev_t rdev;        /* device nodes */
     time_t mtime;
     uint32_t nlink;
     struct tmpfs_data *sb; /* the mount it is charged to */
@@ -100,6 +104,11 @@ typedef struct tmpfs_data
     size_t max_pages;
     char mount_point[256];  /* Mount point path (e.g., "/tmp") */
 } tmpfs_data_t;
+
+static int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
+                           size_t *read_count, off_t offset);
+static int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
+                            size_t *written_count, off_t offset);
 
 /* Multiple TMPFS instances supported (one per mount point) */
 static tmpfs_data_t *tmpfs_instances[TMPFS_MAX_DIRS] = {NULL};
@@ -541,6 +550,9 @@ static struct vfs_ops tmpfs_fs_ops = {
     .create  = tmpfs_create_file,
     .unlink  = tmpfs_unlink,
     .link    = tmpfs_link,
+    .mknod   = tmpfs_mknod,
+    .symlink = tmpfs_symlink,
+    .readlink = tmpfs_readlink,
     .rmdir   = tmpfs_rmdir,
     .readdir = tmpfs_readdir,
     .read    = tmpfs_read_file,
@@ -586,6 +598,7 @@ static void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf)
     buf->st_gid = file->gid;
     buf->st_mtime = file->mtime;
     buf->st_blocks = file->nr_frames * (TMPFS_PAGE / 512);
+    buf->st_rdev = file->rdev;
 }
 
 /* stat of the name @inode: its file, or the directory itself. */
@@ -688,7 +701,13 @@ static int tmpfs_mkdir(const char *path, mode_t mode)
     return 0;
 }
 
-int tmpfs_create_file(const char *path, mode_t mode)
+/*
+ * Make the file @path of type and permissions @mode (the umask applied),
+ * device number @rdev: a regular file, symlink, FIFO, socket or device
+ * node (Linux shmem_mknod()). *@out, when given, is the new file.
+ */
+static int tmpfs_new_file(const char *path, mode_t mode, dev_t rdev,
+                          tmpfs_file_t **out)
 {
     if (!path)
         return -EINVAL;
@@ -742,8 +761,6 @@ int tmpfs_create_file(const char *path, mode_t mode)
 
     {
         const struct ir0_task_cred *cr = ir0_current_cred();
-        mode_t umask_value = (mode_t)(cr ? cr->umask : DEFAULT_UMASK);
-        mode_t effective_mode = mode & ~umask_value;
         tmpfs_file_t *file = (tmpfs_file_t *)kmalloc(sizeof(*file));
 
         if (!file)
@@ -753,7 +770,8 @@ int tmpfs_create_file(const char *path, mode_t mode)
         }
         memset(file, 0, sizeof(*file));
         file->ino = new_inode->ino;
-        file->mode = S_IFREG | (effective_mode & 0777);
+        file->mode = (uint16_t)((mode & S_IFMT) | (mode & 07777));
+        file->rdev = rdev;
         file->uid = cr ? cr->euid : ROOT_UID;
         file->gid = cr ? cr->egid : ROOT_GID;
         file->mtime = clock_get_current_time();
@@ -762,6 +780,8 @@ int tmpfs_create_file(const char *path, mode_t mode)
         file->hnext = *tmpfs_file_slot(file->ino);
         *tmpfs_file_slot(file->ino) = file;
         new_inode->file = file;
+        if (out)
+            *out = file;
     }
     new_inode->is_dir = false;
     strncpy(new_inode->name, filename, TMPFS_MAX_NAME_LEN);
@@ -769,6 +789,57 @@ int tmpfs_create_file(const char *path, mode_t mode)
     tmpfs_add_child(parent, new_inode);
     
     return 0;
+}
+
+int tmpfs_create_file(const char *path, mode_t mode)
+{
+    const struct ir0_task_cred *cr = ir0_current_cred();
+    mode_t umask_value = (mode_t)(cr ? cr->umask : DEFAULT_UMASK);
+
+    return tmpfs_new_file(path, S_IFREG | (mode & ~umask_value & 0777), 0,
+                          NULL);
+}
+
+/* vfs_ops.mknod: a FIFO, socket or device node. */
+static int tmpfs_mknod(const char *path, mode_t mode, dev_t rdev)
+{
+    return tmpfs_new_file(path, mode, rdev, NULL);
+}
+
+/* vfs_ops.symlink: the target is the file's contents (Linux shmem). */
+static int tmpfs_symlink(const char *target, const char *linkpath)
+{
+    tmpfs_file_t *file = NULL;
+    size_t len = strlen(target);
+    size_t done = 0;
+    int ret;
+
+    ret = tmpfs_new_file(linkpath, S_IFLNK | 0777, 0, &file);
+    if (ret != 0 || len == 0)
+        return ret;
+    ret = tmpfs_file_write(file, target, len, &done, 0);
+    if (ret == 0 && done != len)
+        ret = -ENOSPC;
+    if (ret != 0)
+        (void)tmpfs_unlink(linkpath);
+    return ret;
+}
+
+static int tmpfs_readlink(const char *path, char *buf, size_t buflen)
+{
+    tmpfs_inode_t *node = tmpfs_find_inode(path);
+    size_t done = 0;
+    int ret;
+
+    if (!node)
+        return -ENOENT;
+    if (!node->file || !S_ISLNK(node->file->mode))
+        return -EINVAL;
+    ret = tmpfs_file_read(node->file, buf, buflen - 1, &done, 0);
+    if (ret != 0)
+        return ret;
+    buf[done] = '\0';
+    return (int)node->file->size;
 }
 
 /* The regular file @path names, or NULL with *err set. */
@@ -1329,7 +1400,7 @@ static int tmpfs_readdir(const char *path, struct vfs_dirent *entries, int max_e
     while (child && count < max_entries) {
         strncpy(entries[count].name, child->name, sizeof(entries[count].name) - 1);
         entries[count].name[sizeof(entries[count].name) - 1] = '\0';
-        entries[count].type = child->is_dir ? DT_DIR : DT_REG;
+        entries[count].type = child->file ? S_DT(child->file->mode) : DT_DIR;
         entries[count].off = child->ino;
         count++;
         child = child->sibling;

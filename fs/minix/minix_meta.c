@@ -83,6 +83,8 @@ static int minix_fill_stat(uint16_t inode_num, const minix_inode_t *inode,
   buf->st_mtime = inode->i_time;
   buf->st_ctime = inode->i_time;
   buf->st_mode = inode->i_mode;
+  if (S_ISCHR(inode->i_mode) || S_ISBLK(inode->i_mode))
+    buf->st_rdev = inode->i_zone[0];
   return 0;
 }
 

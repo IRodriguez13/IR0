@@ -457,7 +457,7 @@ static int minix_fs_init(void)
   }
 
   klog_info_fmt("MINIX", "root inode OK mode=0x%x (dir=%d)", root_inode_check.i_mode,
-                (root_inode_check.i_mode & MINIX_IFDIR) ? 1 : 0);
+                ((root_inode_check.i_mode & MINIX_IFMT) == MINIX_IFDIR) ? 1 : 0);
 
   /* Valid filesystem found */
   minix_fs.initialized = true;
@@ -677,7 +677,7 @@ static int minix_ilookup(struct inode *dir, const char *name, stat_t *st)
 		return -EINVAL;
 	if (minix_read_inode((uint32_t)dir->i_ino, &dinode) != 0)
 		return -EIO;
-	if (!(dinode.i_mode & MINIX_IFDIR))
+	if ((dinode.i_mode & MINIX_IFMT) != MINIX_IFDIR)
 		return -ENOTDIR;
 	ino = minix_fs_find_dir_entry(&dinode, name);
 	if (ino == 0)
@@ -705,6 +705,9 @@ static struct vfs_ops minix_fs_ops = {
 	.write   = minix_fs_write_file_wrapper,
 	.truncate = minix_truncate,
 	.link    = minix_fs_link,
+	.mknod   = minix_fs_mknod,
+	.symlink = minix_fs_symlink,
+	.readlink = minix_fs_readlink,
 	.chown   = minix_fs_chown,
 	.chmod   = minix_fs_chmod,
 	.utimens = minix_fs_utimens,
