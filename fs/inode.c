@@ -97,6 +97,20 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 	fresh->i_ino = st->st_ino;
 	fresh->i_mode = st->st_mode & S_IFMT;
 	fresh->i_count = 1;
+	if (st->st_ino == 0)
+	{
+		/* No number, no identity: the inode lives for its references. */
+		if (sb->s_op->iops->open_inode &&
+		    sb->s_op->iops->open_inode(fresh, path) != 0)
+		{
+			kfree(fresh);
+			return NULL;
+		}
+		flags = ir0_spin_lock_irqsave(&icache_lock);
+		sb->s_inodes++;
+		ir0_spin_unlock_irqrestore(&icache_lock, flags);
+		return fresh;
+	}
 	flags = ir0_spin_lock_irqsave(&icache_lock);
 	inode = icache_find_type(sb, st->st_ino, st->st_mode);
 	if (inode)
@@ -344,3 +358,54 @@ int vfs_pagecache_size(struct inode *inode, size_t *size)
 	*size = (size_t)st.st_size;
 	return 0;
 }
+
+/*
+ * A filesystem whose files are named, not numbered (proc, sysfs, heart):
+ * the inode keeps its backend path and asks vfs_ops.stat, which reports
+ * st_ino 0, so each lookup makes a fresh inode (Linux proc_pid_lookup()
+ * with new_inode()). Called under the fs-op lock.
+ */
+static int name_open_inode(struct inode *inode, const char *path)
+{
+	size_t len = strlen(path);
+	char *copy = kmalloc(len + 1);
+
+	if (!copy)
+		return -ENOMEM;
+	memcpy(copy, path, len + 1);
+	inode->i_private = copy;
+	return 0;
+}
+
+static void name_release(struct inode *inode)
+{
+	kfree(inode->i_private);
+	inode->i_private = NULL;
+}
+
+static int name_stat(struct inode *inode, stat_t *st)
+{
+	return inode->i_sb->s_op->stat(inode->i_private, st);
+}
+
+static int name_lookup(struct inode *dir, const char *name, stat_t *st)
+{
+	const char *base = dir->i_private;
+	size_t blen = strlen(base);
+	size_t nlen = strlen(name);
+	char path[VFS_PATH_MAX];
+
+	if (blen + 1 + nlen >= sizeof(path))
+		return -ENAMETOOLONG;
+	memcpy(path, base, blen);
+	path[blen] = '/';
+	memcpy(path + blen + 1, name, nlen + 1);
+	return dir->i_sb->s_op->stat(path, st);
+}
+
+const struct vfs_inode_ops simple_name_iops = {
+	.lookup = name_lookup,
+	.open_inode = name_open_inode,
+	.stat = name_stat,
+	.release = name_release,
+};

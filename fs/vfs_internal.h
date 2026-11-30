@@ -64,16 +64,13 @@ int vfs_validate_path(const char *path);
 struct vfs_ops *vfs_ops_for_path(const char *path);
 int vfs_parent_dir(const char *path, char *out, size_t out_sz);
 int vfs_lookup_parent(const char *path, char *out, size_t out_sz);
-/* ENOENT or ENOTDIR for a failed lookup of name-routed @path (vfs.c). */
-int vfs_lookup_error(const char *path);
 
 /*
  * Path walk (Linux fs/namei.c), vfs_namei.c. vfs_path_walk() resolves the
  * absolute @path one component at a time through the dentry cache, under
  * the fs-op lock: ".", "..", mount points and symlinks (at most
- * VFS_MAXSYMLINKS per walk, then ELOOP). A filesystem without
- * vfs_inode_ops.lookup (proc, sysfs, heart) is reached by name: the walk
- * stops at its mount and leaves the rest of the path in @path, routed.
+ * VFS_MAXSYMLINKS per walk, then ELOOP). Every mounted filesystem has
+ * vfs_inode_ops.lookup and a root dentry.
  */
 #define LOOKUP_FOLLOW 1u /* follow a symlink in the last component */
 #define LOOKUP_PARENT 2u /* stop at the directory of the last component */
@@ -92,10 +89,9 @@ struct nameidata
 	char last[VFS_NAME_MAX + 1];
 	/*
 	 * The result with a reference: the file (NULL when it does not
-	 * exist), or with LOOKUP_PARENT its directory. NULL when routed.
+	 * exist), or with LOOKUP_PARENT its directory.
 	 */
 	struct dentry *dentry;
-	int routed;
 	/* Walk state. */
 	unsigned int flags;
 	unsigned int links;

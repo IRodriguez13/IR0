@@ -229,14 +229,18 @@ void ktest_procfs_pid_maps(void)
 	KTEST_END();
 }
 
+/*
+ * /proc/self/fd/N is a symlink to the open file's path; the walk follows
+ * it to that file (Linux proc_fd_link()).
+ */
 void ktest_procfs_pid_fd(void)
 {
 	const char *path = "/proc/self/fd/0";
-	char buf[256];
+	char followed[256];
 	char linkbuf[256];
-	int64_t fd;
-	int64_t n;
 	int64_t link_len;
+	stat_t a;
+	stat_t b;
 
 	KTEST_BEGIN("procfs_pid_fd");
 	if (!current_process)
@@ -245,18 +249,16 @@ void ktest_procfs_pid_fd(void)
 		return;
 	}
 
-	fd = sys_open(path, 0, 0);
-	KASSERT_GT(fd, 0);
-	KASSERT(fd < 1000);
-	memset(buf, 0, sizeof(buf));
-	n = sys_read((int)fd, buf, sizeof(buf) - 1);
-	sys_close((int)fd);
-	KASSERT_GT(n, 0);
-
 	memset(linkbuf, 0, sizeof(linkbuf));
 	link_len = sys_readlink(path, linkbuf, sizeof(linkbuf) - 1);
 	KASSERT_GT(link_len, 0);
-	KASSERT(strcmp(buf, linkbuf) == 0);
+	KASSERT_EQ(linkbuf[0], '/');
+	strcpy(followed, path);
+	KASSERT_EQ(vfs_follow_symlinks(followed, sizeof(followed)), 0);
+	KASSERT(strcmp(followed, linkbuf) == 0);
+	KASSERT_EQ(vfs_stat(followed, &a), 0);
+	KASSERT_EQ(vfs_stat(linkbuf, &b), 0);
+	KASSERT_EQ(a.st_ino, b.st_ino);
 
 	KTEST_END();
 }

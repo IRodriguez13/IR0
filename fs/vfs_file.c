@@ -93,15 +93,16 @@ static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
 
     vfs_fs_op_acquire();
     ret = vfs_path_walk(path, 0, &nd);
-    /* Only a filesystem with inode operations has inodes. */
-    if (ret == 0 && !nd.routed && S_ISREG(nd.dentry->d_inode->i_mode))
+    /* A named file (proc, sysfs) does its I/O by name. */
+    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode) &&
+        nd.dentry->d_sb->s_op->iops->read)
     {
         f->inode = nd.dentry->d_inode;
         ihold(f->inode);
     }
     vfs_path_release(&nd);
     vfs_fs_op_release();
-    return nd.routed ? 0 : ret;
+    return ret;
 }
 
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)

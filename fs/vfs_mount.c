@@ -74,8 +74,8 @@ struct vfs_mount *vfs_mount_at(const char *path, size_t len)
 
 /*
  * The directory a new mount @m shows: a root dentry for the inode of its
- * backend root, or NULL when the filesystem has no lookup and is reached
- * by name (proc, sysfs, heart).
+ * backend root, or NULL when the filesystem has no lookup (the walk then
+ * fails on it with ENODEV).
  */
 static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
 {
@@ -438,7 +438,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
     b->flags = src->flags | IR0_MS_BIND;
     /* The bind shows the source directory's dentry: one tree per sb. */
     b->mnt_root = NULL;
-    if (vfs_path_walk(source, LOOKUP_FOLLOW, &nd) == 0 && !nd.routed &&
+    if (vfs_path_walk(source, LOOKUP_FOLLOW, &nd) == 0 &&
         S_ISDIR(nd.dentry->d_inode->i_mode))
         b->mnt_root = dget(nd.dentry);
     vfs_path_release(&nd);

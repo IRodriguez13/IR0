@@ -190,6 +190,7 @@ static struct vfs_ops procfs_ops = {
 	.read = procfs_read,
 	.write = procfs_write,
 	.truncate = procfs_truncate,
+	.iops = &simple_name_iops,
 };
 
 static int procfs_mount(const char *dev, const char *dir)
@@ -218,7 +219,7 @@ static int procfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype proc_fs_type = {
 	.name = "proc",
-	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE,
+	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
 	.ops = &procfs_ops,
 	.mount = procfs_mount,
 	.umount = procfs_umount,

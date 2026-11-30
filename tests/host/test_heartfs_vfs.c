@@ -24,6 +24,9 @@
 
 extern struct vfs_fstype heartfs_fs_type;
 
+/* fs/inode.c is not in the host suite; the named filesystems point at it. */
+const struct vfs_inode_ops simple_name_iops;
+
 static char g_bound_source[64];
 static char g_bound_target[64];
 

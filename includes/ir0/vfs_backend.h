@@ -50,6 +50,14 @@ struct vfs_inode_ops {
 };
 
 /*
+ * Inode operations for a filesystem whose files are named, not numbered
+ * (proc, sysfs, heart): lookup and stat go through vfs_ops.stat on the
+ * backend path, which reports st_ino 0, so every lookup makes a fresh,
+ * uncached inode (fs/inode.c).
+ */
+extern const struct vfs_inode_ops simple_name_iops;
+
+/*
  * Every block/filesystem driver registers a struct vfs_ops table.
  * VFS dispatches path-based operations; backends must not depend on
  * syscalls, process state, or workload-specific harness code.

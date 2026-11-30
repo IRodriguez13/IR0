@@ -67,7 +67,8 @@ struct inode
  * The inode of the file @st describes on @sb, which has inode operations,
  * with one more reference, or NULL. A new inode gets its backend state
  * from iops->open_inode for backend @path. Called under the fs-op lock
- * that resolved @st.
+ * that resolved @st. st_ino 0 is a file with no number (Linux new_inode()
+ * for proc's pid entries): every call makes a new inode, never cached.
  */
 struct inode *iget(struct super_block *sb, const char *path, const stat_t *st);
 /* The cached inode of @path with one more reference, or NULL. */

@@ -480,6 +480,7 @@ static struct vfs_ops heartfs_ops = {
     .read = heart_read,
     .write = heart_write,
     .truncate = heart_truncate,
+    .iops = &simple_name_iops,
 };
 
 /*
@@ -518,7 +519,7 @@ static int heartfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype heartfs_fs_type = {
     .name = "heartfs",
-    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE,
+    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
     .ops = &heartfs_ops,
     .mount = heartfs_mount,
     .umount = heartfs_umount,

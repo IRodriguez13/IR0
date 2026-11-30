@@ -159,77 +159,6 @@ static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
 }
 
 /*
- * A filesystem without lookup holds the rest of the path: append it by
- * name (its own symlinks, /proc/self, are resolved by it) and check
- * search permission on its directories by name, as before the dentry
- * cache.
- */
-static int nd_route(struct nameidata *nd, const char *rest)
-{
-    const struct ir0_task_cred *cred = ir0_current_cred();
-    int perm = (nd->flags & LOOKUP_PERM) && cred && !ir0_cred_is_root();
-    int ret;
-
-    nd->routed = 1;
-    while (*rest)
-    {
-        const char *end = rest;
-        size_t len;
-        stat_t st;
-        struct vfs_ops *ops;
-
-        while (*end && *end != '/')
-            end++;
-        len = (size_t)(end - rest);
-        while (*end == '/')
-            end++;
-        if (len == 0 || (len == 1 && rest[0] == '.'))
-        {
-            rest = end;
-            continue;
-        }
-        if (len == 2 && rest[0] == '.' && rest[1] == '.')
-        {
-            char *slash = strrchr(nd->path, '/');
-
-            if (slash)
-                *slash = '\0';
-            rest = end;
-            continue;
-        }
-        if (*end == '\0' && (nd->flags & LOOKUP_PARENT))
-        {
-            if (len > VFS_NAME_MAX)
-                return -ENAMETOOLONG;
-            memcpy(nd->last, rest, len);
-            nd->last[len] = '\0';
-            break;
-        }
-        ret = nd_append(nd, rest, len);
-        if (ret != 0)
-            return ret;
-        rest = end;
-        if (!perm || *rest == '\0')
-            continue;
-        ops = vfs_ops_for_path(nd->path);
-        if (!ops || !ops->stat)
-            return -ENOENT;
-        ret = vfs_ops_stat(ops, nd->path, &st);
-        if (ret != 0)
-            return ret;
-        if (S_ISLNK(st.st_mode))
-            continue;
-        if ((st.st_mode & S_IFMT) != 0 && !S_ISDIR(st.st_mode))
-            return -ENOTDIR;
-        if (generic_permission(cred, &st, ACCESS_EXEC) != 0)
-            return -EACCES;
-    }
-    if (nd->path[0] == '\0')
-        strcpy(nd->path, "/");
-    return 0;
-}
-
-/*
  * Replace the walk's remaining components with symlink @target followed by
  * @rest; an absolute target starts again from the process root (Linux
  * nd_jump_root(): the chroot, not the global "/").
@@ -272,7 +201,6 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     nd->path[0] = '\0';
     nd->last[0] = '\0';
     nd->dentry = NULL;
-    nd->routed = 0;
     nd->flags = flags;
     nd->links = 0;
     nd->depth = 0;
@@ -285,14 +213,9 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
 
     vfs_fs_op_acquire();
     m = vfs_mount_at("/", 1);
-    if (!m)
+    if (!m || !m->mnt_root)
     {
         ret = -ENODEV;
-        goto out;
-    }
-    if (!m->mnt_root)
-    {
-        ret = nd_route(nd, todo);
         goto out;
     }
     ret = nd_push(nd, dget(m->mnt_root));
@@ -363,7 +286,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             /* A mount point: the walk goes on in the mounted filesystem. */
             if (!m->mnt_root)
             {
-                ret = nd_route(nd, p);
+                ret = -ENODEV;
                 goto out;
             }
             child = dget(m->mnt_root);
@@ -434,7 +357,7 @@ out:
         struct dentry *d = nd->stack[--nd->depth];
 
         /* LOOKUP_PARENT keeps the last directory as the result. */
-        if ((flags & LOOKUP_PARENT) && !nd->dentry && ret == 0 && !nd->routed)
+        if ((flags & LOOKUP_PARENT) && !nd->dentry && ret == 0)
             nd->dentry = d;
         else
             dput(d);
@@ -525,7 +448,6 @@ void vfs_dcache_invalidate(const char *path)
 int vfs_stat(const char *path, stat_t *buf)
 {
     struct nameidata nd;
-    struct vfs_ops *ops;
     int ret;
 
     if (!path || !buf)
@@ -535,20 +457,8 @@ int vfs_stat(const char *path, stat_t *buf)
         return ret;
     memset(buf, 0, sizeof(*buf));
     ret = vfs_path_walk(path, 0, &nd);
-    if (ret == 0 && nd.routed)
-    {
-        ops = vfs_ops_for_path(nd.path);
-        if (!ops || !ops->stat)
-            ret = -ENODEV;
-        else
-            ret = vfs_ops_stat(ops, nd.path, buf);
-        if (ret == -ENOENT)
-            ret = vfs_lookup_error(nd.path);
-    }
-    else if (ret == 0)
-    {
+    if (ret == 0)
         ret = inode_stat(nd.dentry->d_inode, buf);
-    }
     vfs_path_release(&nd);
     return ret;
 }
@@ -564,7 +474,7 @@ int vfs_lookup_inode(const char *path, struct inode **out)
         return ret;
     vfs_fs_op_acquire();
     ret = vfs_path_walk(path, 0, &nd);
-    if (ret == 0 && !nd.routed)
+    if (ret == 0)
     {
         *out = nd.dentry->d_inode;
         ihold(*out);

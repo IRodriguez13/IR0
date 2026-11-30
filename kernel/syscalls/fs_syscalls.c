@@ -282,7 +282,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
     if (ir0_stat_path_routed(path_to_use, &lst) == 0 && S_ISLNK(lst.st_mode))
       return -ELOOP;
   }
-  else if (!(ir0_flags & O_DIRECTORY))
+  else
   {
     path_rc = vfs_follow_symlinks(path_to_use, 256);
     if (path_rc != 0)

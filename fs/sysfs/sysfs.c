@@ -835,6 +835,7 @@ static struct vfs_ops sysfs_ops = {
     .read = sysfs_file_read,
     .write = sysfs_file_write,
     .truncate = sysfs_truncate,
+    .iops = &simple_name_iops,
 };
 
 static int sysfs_mount(const char *dev, const char *dir)
@@ -863,7 +864,7 @@ static int sysfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype sysfs_fs_type = {
     .name = "sysfs",
-    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE,
+    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
     .ops = &sysfs_ops,
     .mount = sysfs_mount,
     .umount = sysfs_umount,
