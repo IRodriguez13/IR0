@@ -193,21 +193,30 @@ int ir0_getdents_path_routed(const char *path, struct vfs_dirent *entries,
  * on every directory before the last component, checked before anything
  * about the last name, so a denied walk is EACCES and never leaks EEXIST
  * or ENOENT. A missing component is ENOENT and a non-directory ENOTDIR.
- * Uses the routed stat so /dev and the in-memory nodes are walked too.
+ * The VFS path walk checks it, following every symlink on the way and
+ * checking the directories of its target too. /dev and the in-memory
+ * nodes are not VFS names: their paths, and a walk that found a name
+ * missing, are walked again with the routed stat.
  */
 int ir0_path_walk_search(const char *path)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     char dir[256];
     const char *p;
+    int rc;
 
     if (!path || path[0] != '/' || !cred || ir0_cred_is_root())
         return 0;
+    if (!ir0_is_dev_path(path))
+    {
+        rc = vfs_check_dir_traverse(path);
+        if (rc != -ENOENT)
+            return rc;
+    }
     for (p = strchr(path + 1, '/'); p; p = strchr(p + 1, '/'))
     {
         size_t len = (size_t)(p - path);
         stat_t st;
-        int rc;
 
         if (len >= sizeof(dir))
             return -ENAMETOOLONG;

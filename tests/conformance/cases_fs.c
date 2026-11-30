@@ -936,6 +936,44 @@ int fs_search_permission_first(void)
 	return CONF_PASS;
 }
 
+/*
+ * A symlink is resolved by walking its target: every directory on the
+ * way needs search permission, the target's included (may_lookup()).
+ */
+int fs_symlink_search_permission(void)
+{
+	struct stat st;
+	long fd, pid;
+	int status;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	OK(fd, conf_creat("d/f", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "d", AT_FDCWD, "l"), 0);
+	EXPECT(S4(SYS_fchmodat, AT_FDCWD, "d", 0644, 0), 0);
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		if (S1(SYS_setgid, 1000) != 0 || S1(SYS_setuid, 1000) != 0)
+			rt_exit(100);
+		/* The link itself is reachable. */
+		if (S4(SYS_newfstatat, AT_FDCWD, "l", &st,
+		       AT_SYMLINK_NOFOLLOW) != 0)
+			rt_exit(1);
+		if (S4(SYS_newfstatat, AT_FDCWD, "l/f", &st, 0) != -EACCES)
+			rt_exit(2);
+		if (S4(SYS_openat, AT_FDCWD, "l/f", O_RDONLY, 0) != -EACCES)
+			rt_exit(3);
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	(void)S4(SYS_fchmodat, AT_FDCWD, "d", 0755, 0);
+	(void)S3(SYS_unlinkat, AT_FDCWD, "l", 0);
+	EXPECT((status >> 8) & 0xff, 0);
+	return CONF_PASS;
+}
+
 /* ".." in the root of a mount is the parent of its mount point. */
 int fs_dotdot_mount_point(void)
 {
