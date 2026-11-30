@@ -123,6 +123,14 @@ int devtmpfs_mount(void)
     devtmpfs_mounted = 1;
     for (i = 0; i < num_dev_nodes; i++)
         devtmpfs_create_node(dev_nodes[i]);
+    /*
+     * The links every Linux /dev has (udev, systemd static nodes):
+     * /dev/fd and the standard streams name the caller's descriptors.
+     */
+    (void)vfs_kern_symlink("/proc/self/fd", DEVTMPFS_ROOT "/fd");
+    (void)vfs_kern_symlink("/proc/self/fd/0", DEVTMPFS_ROOT "/stdin");
+    (void)vfs_kern_symlink("/proc/self/fd/1", DEVTMPFS_ROOT "/stdout");
+    (void)vfs_kern_symlink("/proc/self/fd/2", DEVTMPFS_ROOT "/stderr");
     /* POSIX shm (shm_open(3)) is a tmpfs on /dev/shm, as Linux mounts it. */
     if (vfs_kern_mknod(DEVTMPFS_ROOT "/shm", S_IFDIR | 01777, 0, 0, 0) != 0 ||
         vfs_mount("tmpfs", DEVTMPFS_ROOT "/shm", "tmpfs") != 0)
@@ -255,12 +263,6 @@ int devfs_init(void)
     if (devfs_register_node_checked(&dev_tty0) != 0)
         return -1;
     if (devfs_register_node_checked(&dev_tty1) != 0)
-        return -1;
-    if (devfs_register_node_checked(&dev_stdin) != 0)
-        return -1;
-    if (devfs_register_node_checked(&dev_stdout) != 0)
-        return -1;
-    if (devfs_register_node_checked(&dev_stderr) != 0)
         return -1;
     if (devfs_register_node_checked(&dev_kmsg) != 0)
         return -1;

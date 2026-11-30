@@ -237,8 +237,8 @@ fs/dcache.c	dcache_lock	38
 fs/devfs.c	dev_nodes	55
 fs/devfs.c	num_dev_nodes	56
 fs/devfs.c	devtmpfs_mounted	66
-fs/devfs.c	dev_net	172
-fs/devfs.c	dev_disk	178
+fs/devfs.c	dev_net	180
+fs/devfs.c	dev_disk	186
 fs/devfs_audio.c	audio_pcm_format	17
 fs/devfs_audio.c	dev_audio	145
 fs/devfs_block.c	disk_ctx_whole_slots	565
@@ -258,10 +258,7 @@ fs/devfs_console.c	console_display_mode	32
 fs/devfs_console.c	dev_console	356
 fs/devfs_console.c	dev_tty0	363
 fs/devfs_console.c	dev_tty1	369
-fs/devfs_console.c	dev_stdin	379
-fs/devfs_console.c	dev_stdout	385
-fs/devfs_console.c	dev_stderr	391
-fs/devfs_console.c	dev_kmsg	397
+fs/devfs_console.c	dev_kmsg	375
 fs/devfs_fb.c	dev_fb0	150
 fs/devfs_ipc.c	dev_ipc	167
 fs/devfs_ipc.c	dev_bluetooth_hci0	174

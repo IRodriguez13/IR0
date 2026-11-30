@@ -167,7 +167,10 @@ globals are rows of `scripts/smp_entry_gate/global_state.tsv` (SMP-0).
   device adds and removes its node (`vfs_kern_mknod()`,
   `vfs_kern_unlink()`, Linux `init_mknod()`); opening one is the stage C
   special-inode path. FIFOs, sockets (`/dev/log`) and symlinks in `/dev`
-  are plain tmpfs. A tmpfs on `/dev/shm` holds POSIX shm, which is
+  are plain tmpfs; `/dev/fd` and `/dev/std{in,out,err}` are links to
+  `/proc/self/fd`, whose `<n>` is a magic link: `open()` reaches the
+  open file (a new end of the same pipe, the same device, `ENXIO` for a
+  socket). A tmpfs on `/dev/shm` holds POSIX shm, which is
   open/unlink there. proc, sysfs and heart have named inodes (see the
   walk). `fs/path_routed.c`, the shm prefix route, `pseudo_bind_dir_fd`,
   `sysfs_alias_*`, `is_pseudo` and the lexical `..` are gone; ext2
@@ -178,8 +181,7 @@ globals are rows of `scripts/smp_entry_gate/global_state.tsv` (SMP-0).
   trees identical but for `/proc/mounts` (the real devtmpfs and
   `/dev/shm` mounts, proc listed once) and `/proc/filesystems`
   (`devtmpfs`). Left: backend path operations take (dir, name); FAT16 and
-  9p per-file state from lookup; 9p `mknod`; reopening a
-  `/proc/<pid>/fd/<n>` of a pipe or socket (Linux magic links); a second
+  9p per-file state from lookup; 9p `mknod`; a second
   devtmpfs mount elsewhere is an empty tmpfs; disks stay character
   nodes.
 

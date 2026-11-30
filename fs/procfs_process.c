@@ -1161,7 +1161,7 @@ void proc_fd_snap_release(proc_fd_snap_t *snap)
 	snap->valid = 0;
 }
 
-static int proc_parse_pid_fd_link(const char *path, pid_t *pid_out, int *fd_out)
+int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
 {
 	const char *name;
 	const char *fd_slash;
@@ -1415,7 +1415,7 @@ int proc_readlink(const char *path, char *buf, size_t buflen)
 	if (!path || !buf || buflen == 0)
 		return -EINVAL;
 
-	if (proc_parse_pid_fd_link(path, &pid, &fd_num) == 0)
+	if (proc_fd_link_parse(path, &pid, &fd_num) == 0)
 	{
 		len = proc_pid_fd_link_target_read(buf, buflen, pid, fd_num);
 		return proc_readlink_finish(buf, buflen, len);

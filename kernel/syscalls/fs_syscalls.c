@@ -8,6 +8,7 @@
  */
 
 #include "fs_syscalls_internal.h"
+#include <ir0/cpu.h>
 
 
 static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
@@ -264,6 +265,157 @@ static int open_access_mask(int flags)
   return access;
 }
 
+/* A new descriptor on the open device @node (devfs_open_node() and a slot). */
+static int64_t open_devfs_node_fd(const char *path, devfs_node_t *node,
+                                  int ir0_flags)
+{
+  int64_t ret;
+
+  ensure_devfs_init();
+  ret = devfs_open_node(node, ir0_flags);
+  if (ret < 0)
+    return ret;
+  ret = devfs_bind_fd_slot(path, node, ir0_flags);
+  if (ret < 0)
+  {
+    devfs_pty_abort_pending_master();
+    devfs_close_node(node);
+  }
+  return ret;
+}
+
+/*
+ * open(2) of /proc/<pid>/fd/<n> (Linux proc_fd_link(), a magic link): the
+ * open file itself, not the name its link shows. A pipe or FIFO gets a new
+ * end of the same pipe (fifo_open() on the pipe inode), a device a new open
+ * of the same driver, the console stdio slots the console; a socket or
+ * another anonymous file is ENXIO. A file with a name returns 1: the
+ * caller follows the name, which reaches the same inode. Who may use
+ * another task's links is proc_access_path()'s (owner or root), as for
+ * readlink.
+ */
+static int64_t open_proc_fd_link(const char *path, int ir0_flags)
+{
+  const struct ir0_task_cred *cred = ir0_current_cred();
+  fd_entry_t entry;
+  fd_entry_t opened;
+  devfs_node_t *node = NULL;
+  process_t *proc;
+  unsigned long irqf;
+  pid_t pid;
+  int n;
+  int fd;
+  int64_t ret;
+
+  if (proc_fd_link_parse(path, &pid, &n) != 0)
+    return 1;
+  if (cred && proc_access_path(path, cred->euid) != 0)
+    return -EACCES;
+  memset(&opened, 0, sizeof(opened));
+  irqf = irq_save();
+  proc = pid > 0 ? process_find_by_pid(pid) : current_process;
+  if (!proc || !files_struct_live(proc->files) || n >= proc->files->max_fds ||
+      !proc->files->fd_table[n].in_use)
+  {
+    irq_restore(irqf);
+    return -ENOENT;
+  }
+  entry = proc->files->fd_table[n];
+  if (entry.is_pipe && entry.vfs_file)
+  {
+    int accmode = ir0_flags & O_ACCMODE;
+
+    opened.in_use = true;
+    strncpy(opened.path, entry.path, sizeof(opened.path) - 1);
+    opened.flags = ir0_flags;
+    opened.fd_flags = (ir0_flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
+    opened.vfs_file = entry.vfs_file;
+    opened.is_pipe = true;
+    opened.pipe_end = accmode == O_WRONLY ? 1 : 0;
+    /* The pipe lives while the target's end does: take ours first. */
+    pipe_fd_entry_acquire_refs(&opened);
+  }
+  irq_restore(irqf);
+
+  if (opened.is_pipe)
+  {
+    fd = fd_alloc_lowest(0);
+    if (fd >= 0 && !get_process_fd_table())
+      fd = -ESRCH;
+    if (fd < 0)
+    {
+      pipe_fd_entry_release_refs((pipe_t *)opened.vfs_file, &opened);
+      return fd;
+    }
+    get_process_fd_table()[fd] = opened;
+    fd_slot_note_created(&get_process_fd_table()[fd]);
+    return fd;
+  }
+  if (entry.is_socket || entry.is_epoll || entry.is_eventfd ||
+      entry.is_timerfd || entry.is_memfd)
+    return -ENXIO;
+  if (entry.is_devfs)
+    node = fd_entry_devfs_node(&entry);
+  else if (!entry.vfs_file && n <= 2)
+    node = devfs_find_node_by_rdev(IR0_MKDEV(5, 1));
+  if (!node)
+    return 1;
+  {
+    stat_t st;
+    char dpath[VFS_PATH_MAX];
+
+    /* The permissions of the device node, as open(2) of /dev checks. */
+    snprintf(dpath, sizeof(dpath), "/dev/%s", node->entry.name);
+    if (vfs_stat(dpath, &st) == 0 &&
+        generic_permission(cred, &st, open_access_mask(ir0_flags)) != 0)
+      return -EACCES;
+    ret = open_devfs_node_fd(dpath, node, ir0_flags);
+  }
+  return ret;
+}
+
+/*
+ * Follow the symlinks of @path one at a time, the last one included, so a
+ * magic link on the way (/dev/stdin -> /proc/self/fd/0) opens its file.
+ * Returns 1 with @path resolved when none is magic, a descriptor, or an
+ * error.
+ */
+static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
+{
+  char target[VFS_PATH_MAX];
+  char dir[VFS_PATH_MAX];
+  int hops;
+
+  for (hops = 0; hops <= VFS_MAXSYMLINKS; hops++)
+  {
+    stat_t st;
+    int64_t ret;
+    int len;
+
+    vfs_resolve_dirs(path, dir, sizeof(dir));
+    strncpy(path, dir, size - 1);
+    path[size - 1] = '\0';
+    ret = open_proc_fd_link(path, ir0_flags);
+    if (ret != 1)
+      return ret;
+    if (vfs_stat(path, &st) != 0 || !S_ISLNK(st.st_mode))
+      return 1;
+    len = vfs_readlink(path, target, sizeof(target));
+    if (len < 0)
+      return len;
+    if ((size_t)len >= sizeof(target))
+      return -ENAMETOOLONG;
+    target[len] = '\0';
+    if (get_parent_path(path, dir, sizeof(dir)) != 0)
+      return -ENAMETOOLONG;
+    ret = ir0_resolve_kpath_at(IR0_AT_FDCWD, target, path, size, dir,
+                               current_process ? current_process->root : NULL);
+    if (ret != 0)
+      return ret;
+  }
+  return -ELOOP;
+}
+
 static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
                                      int linux_open_flags, mode_t mode,
                                      int dirfd_dbg)
@@ -294,6 +446,9 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   }
   else
   {
+    open_ret = open_follow_links(path_to_use, 256, ir0_flags);
+    if (open_ret != 1)
+      return open_ret;
     path_rc = vfs_follow_symlinks(path_to_use, 256);
     if (path_rc != 0)
       return path_rc;

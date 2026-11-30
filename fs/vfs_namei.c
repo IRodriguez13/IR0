@@ -750,6 +750,27 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
     return ret;
 }
 
+int vfs_kern_symlink(const char *target, const char *path)
+{
+    struct vfs_ops *ops;
+    stat_t st;
+    int ret;
+
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_fs_op_acquire();
+    ops = vfs_ops_for_path(path);
+    if (!ops || !ops->stat)
+        ret = -ENOENT;
+    else if (vfs_ops_stat(ops, path, &st) == 0)
+        ret = -EEXIST;
+    else
+        ret = ops->symlink ? vfs_ops_symlink(ops, target, path) : -EPERM;
+    vfs_fs_op_release();
+    return ret;
+}
+
 int vfs_kern_unlink(const char *path)
 {
     struct vfs_ops *ops;

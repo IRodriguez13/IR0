@@ -28,9 +28,9 @@ void process_init_fd_table(process_t *process)
 	for (i = 0; i < process_fd_span(process); i++)
 		memset(&table[i], 0, sizeof(table[i]));
 	table[0].in_use = true;
-	strncpy(table[0].path, "/dev/stdin", sizeof(table[0].path) - 1);
+	strncpy(table[0].path, "/dev/console", sizeof(table[0].path) - 1);
 	table[1].in_use = true;
-	strncpy(table[1].path, "/dev/stdout", sizeof(table[1].path) - 1);
+	strncpy(table[1].path, "/dev/console", sizeof(table[1].path) - 1);
 	table[2].in_use = true;
-	strncpy(table[2].path, "/dev/stderr", sizeof(table[2].path) - 1);
+	strncpy(table[2].path, "/dev/console", sizeof(table[2].path) - 1);
 }

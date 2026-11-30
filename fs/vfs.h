@@ -239,6 +239,8 @@ int vfs_lookup_inode(const char *path, struct inode **out);
 int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
                    gid_t gid);
 int vfs_kern_unlink(const char *path);
+/* The kernel's own symlink @path -> @target (Linux init_symlink()); EEXIST. */
+int vfs_kern_symlink(const char *target, const char *path);
 int vfs_readlink(const char *path, char *buf, size_t buflen);
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max);
 int vfs_chown(const char *path, uid_t owner, gid_t group);

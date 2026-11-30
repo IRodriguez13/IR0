@@ -60,6 +60,9 @@ static void conf_mounts(void)
 		(void)S3(SYS_mkdirat, AT_FDCWD, "/dev", 0755);
 		(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
 	}
+	/* udev's links; IR0 makes them with devtmpfs. */
+	(void)S3(SYS_symlinkat, "/proc/self/fd/0", AT_FDCWD, "/dev/stdin");
+	(void)S3(SYS_symlinkat, "/proc/self/fd", AT_FDCWD, "/dev/fd");
 	if (S2(SYS_statfs, "/dev/shm", &sf) != 0 || sf.f_type != TMPFS_MAGIC)
 	{
 		(void)S3(SYS_mkdirat, AT_FDCWD, "/dev/shm", 01777);
@@ -317,5 +320,79 @@ int fs_proc_dotdot(void)
 	EXPECT(S1(SYS_close, d), 0);
 	CHECK(same_file("/proc/self/..", "/proc"));
 	CHECK(same_file("/proc/self/fd/..", "/proc/self"));
+	return CONF_PASS;
+}
+
+/*
+ * /proc/self/fd/N of a pipe is the pipe (Linux proc_fd_link()): opening it,
+ * directly or through /dev/stdin and /dev/fd, gives a new end of it.
+ */
+int fs_proc_fd_pipe_reopen(void)
+{
+	char path[64];
+	char buf[8];
+	int status = 0;
+	long p[2];
+	int pi[2];
+	long pid;
+	long fd;
+
+	conf_mounts();
+	EXPECT(S2(SYS_pipe2, pi, 0), 0);
+	p[0] = pi[0];
+	p[1] = pi[1];
+	/* Like `echo abc | cat /dev/stdin`. */
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		long in;
+		long n;
+
+		if (S3(SYS_dup3, p[0], 0, 0) != 0)
+			rt_exit(2);
+		(void)S1(SYS_close, p[1]);
+		in = S4(SYS_openat, AT_FDCWD, "/dev/stdin", O_RDONLY, 0);
+		if (in < 0)
+			rt_exit(3);
+		n = S3(SYS_read, in, buf, 3);
+		rt_exit(n == 3 && rt_memeq(buf, "abc", 3) ? 0 : 4);
+	}
+	CHECK(pid > 0);
+	EXPECT(S3(SYS_write, p[1], "abc", 3), 3);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT((status >> 8) & 0xff, 0);
+	/* A new write end of the same pipe. */
+	fd_link(path, sizeof(path), p[1], "");
+	OK(fd, S4(SYS_openat, AT_FDCWD, path, O_WRONLY, 0));
+	EXPECT(S3(SYS_write, fd, "xy", 2), 2);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_read, p[0], buf, sizeof(buf)), 2);
+	CHECK(rt_memeq(buf, "xy", 2));
+	/* And a read end, through /dev/fd. */
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/dev/fd/");
+	rt_catn(path, sizeof(path), p[0]);
+	OK(fd, S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0));
+	EXPECT(S3(SYS_write, p[1], "z", 1), 1);
+	EXPECT(S3(SYS_read, fd, buf, 1), 1);
+	CHECK(buf[0] == 'z');
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, p[0]), 0);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	return CONF_PASS;
+}
+
+/* A socket cannot be opened, through its /proc/self/fd link either. */
+int fs_proc_fd_socket_enxio(void)
+{
+	char path[64];
+	int sv[2];
+
+	conf_mounts();
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	fd_link(path, sizeof(path), sv[0], "");
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, path, O_RDWR, 0), ENXIO);
+	EXPECT(S1(SYS_close, sv[0]), 0);
+	EXPECT(S1(SYS_close, sv[1]), 0);
 	return CONF_PASS;
 }

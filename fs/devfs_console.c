@@ -372,28 +372,6 @@ devfs_node_t dev_tty1 = {
     .ref_count = 0
 };
 
-/*
- * POSIX stream aliases: stdin was 16 and collided with events0 (evdev).
- * stdin uses 17; stdout/stderr/serial use 40–42 to stay clear of disk IDs 20–39.
- */
-devfs_node_t dev_stdin = {
-    .entry = { .name = "stdin", .mode = 0620, .device_id = 17 },
-    .ops = &console_ops,
-    .ref_count = 0
-};
-
-devfs_node_t dev_stdout = {
-    .entry = { .name = "stdout", .mode = 0620, .device_id = 40 },
-    .ops = &console_ops,
-    .ref_count = 0
-};
-
-devfs_node_t dev_stderr = {
-    .entry = { .name = "stderr", .mode = 0620, .device_id = 41 },
-    .ops = &console_ops,
-    .ref_count = 0
-};
-
 devfs_node_t dev_kmsg = {
     .entry = { .name = "kmsg", .mode = 0600, .device_id = 5 },
     .ops = &kmsg_ops,
