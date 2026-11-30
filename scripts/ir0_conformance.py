@@ -157,6 +157,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             return run_cmd(argv, args.timeout + 30)
         finally:
             disk.unlink(missing_ok=True)
+            # IR0_CONF_EXT2_KEEP=<file>: keep the ext2 scratch for e2fsck.
+            keep = os.environ.get("IR0_CONF_EXT2_KEEP")
+            if keep and scratch.exists():
+                shutil.copyfile(scratch, keep)
             scratch.unlink(missing_ok=True)
             fat.unlink(missing_ok=True)
             shutil.rmtree(share, ignore_errors=True)
