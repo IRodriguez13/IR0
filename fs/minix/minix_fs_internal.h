@@ -70,6 +70,7 @@ int minix_new_inode(const char *path, mode_t mode, dev_t rdev,
 int minix_fs_mknod(const char *path, mode_t mode, dev_t rdev);
 int minix_fs_symlink(const char *target, const char *linkpath);
 int minix_fs_readlink(const char *path, char *buf, size_t buflen);
+int minix_fs_rename(const char *oldpath, const char *newpath);
 int minix_truncate(const char *path, size_t length);
 int minix_fs_readdir(const char *path, struct vfs_dirent *entries, int max_entries);
 int minix_fs_read_file_wrapper(const char *path, void *buf, size_t count,

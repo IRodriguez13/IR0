@@ -39,6 +39,7 @@ static int tmpfs_unlink(const char *path);
 static int tmpfs_mknod(const char *path, mode_t mode, dev_t rdev);
 static int tmpfs_symlink(const char *target, const char *linkpath);
 static int tmpfs_readlink(const char *path, char *buf, size_t buflen);
+static int tmpfs_rename(const char *oldpath, const char *newpath);
 static int tmpfs_rmdir(const char *path);
 static int tmpfs_chown(const char *path, uid_t owner, gid_t group);
 static int tmpfs_truncate(const char *path, size_t length);
@@ -105,6 +106,7 @@ typedef struct tmpfs_data
     char mount_point[256];  /* Mount point path (e.g., "/tmp") */
 } tmpfs_data_t;
 
+static void tmpfs_del_child(tmpfs_inode_t *inode);
 static int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
                            size_t *read_count, off_t offset);
 static int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
@@ -341,26 +343,7 @@ static void tmpfs_free_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode)
     if (inode->file)
         tmpfs_file_unlink(inode->file);
     
-    /* Remove from parent's children list */
-    if (inode->parent)
-    {
-        tmpfs_inode_t *prev = NULL;
-        tmpfs_inode_t *child = inode->parent->children;
-        
-        while (child && child != inode)
-        {
-            prev = child;
-            child = child->sibling;
-        }
-        
-        if (child == inode)
-        {
-            if (prev)
-                prev->sibling = inode->sibling;
-            else
-                inode->parent->children = inode->sibling;
-        }
-    }
+    tmpfs_del_child(inode);
     
     /* Free children recursively */
     tmpfs_inode_t *child = inode->children;
@@ -383,11 +366,31 @@ static void tmpfs_add_child(tmpfs_inode_t *parent, tmpfs_inode_t *inode)
 {
     tmpfs_inode_t **link = &parent->children;
 
-    while (*link)
+    /* A renamed name keeps its number: it goes to its place by it. */
+    while (*link && (*link)->ino < inode->ino)
         link = &(*link)->sibling;
     inode->parent = parent;
-    inode->sibling = NULL;
+    inode->sibling = *link;
     *link = inode;
+}
+
+/* Take @inode out of its parent's list. */
+static void tmpfs_del_child(tmpfs_inode_t *inode)
+{
+    tmpfs_inode_t **link;
+
+    if (!inode->parent)
+        return;
+    for (link = &inode->parent->children; *link; link = &(*link)->sibling)
+    {
+        if (*link == inode)
+        {
+            *link = inode->sibling;
+            break;
+        }
+    }
+    inode->parent = NULL;
+    inode->sibling = NULL;
 }
 
 static tmpfs_inode_t *tmpfs_lookup_inode(tmpfs_data_t *tmpfs, const char *rel_path)
@@ -554,6 +557,7 @@ static struct vfs_ops tmpfs_fs_ops = {
     .symlink = tmpfs_symlink,
     .readlink = tmpfs_readlink,
     .rmdir   = tmpfs_rmdir,
+    .rename  = tmpfs_rename,
     .readdir = tmpfs_readdir,
     .read    = tmpfs_read_file,
     .write   = tmpfs_write_file,
@@ -613,7 +617,11 @@ static void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf)
     buf->st_ino = inode->ino;
     buf->st_mode = inode->mode;
     buf->st_size = 0;
-    buf->st_nlink = 1;
+    /* "." and the name in the parent, plus the ".." of each subdirectory. */
+    buf->st_nlink = 2;
+    for (const tmpfs_inode_t *c = inode->children; c; c = c->sibling)
+        if (c->is_dir)
+            buf->st_nlink++;
     buf->st_uid = inode->uid;
     buf->st_gid = inode->gid;
     buf->st_mtime = inode->mtime;
@@ -1126,6 +1134,69 @@ static int tmpfs_unlink(const char *path)
         return -EINVAL;
     
     tmpfs_free_inode(tmpfs, inode);
+    return 0;
+}
+
+/*
+ * vfs_ops.rename: move the name @oldpath, a file or a directory with
+ * everything below it, to @newpath, which the VFS has made free (Linux
+ * shmem_rename2()). The inode keeps its number.
+ */
+static int tmpfs_rename(const char *oldpath, const char *newpath)
+{
+    tmpfs_data_t *tmpfs = tmpfs_get_instance_for_path(oldpath);
+    const char *old_rel;
+    const char *new_rel;
+    char path_copy[VFS_PATH_MAX];
+    tmpfs_inode_t *node;
+    tmpfs_inode_t *parent;
+    tmpfs_inode_t *up;
+    char *slash;
+    const char *name;
+
+    if (!tmpfs || tmpfs_get_instance_for_path(newpath) != tmpfs)
+        return -EXDEV;
+    old_rel = tmpfs_get_relative_path(oldpath, tmpfs->mount_point);
+    new_rel = tmpfs_get_relative_path(newpath, tmpfs->mount_point);
+    if (!old_rel || !new_rel)
+        return -EINVAL;
+    node = tmpfs_lookup_inode(tmpfs, old_rel);
+    if (!node)
+        return -ENOENT;
+    if (node == tmpfs->root)
+        return -EBUSY;
+    if (tmpfs_lookup_inode(tmpfs, new_rel))
+        return -EEXIST;
+    if (tmpfs_copy_path(path_copy, sizeof(path_copy), new_rel) != 0)
+        return -ENAMETOOLONG;
+    slash = strrchr(path_copy, '/');
+    if (slash)
+    {
+        *slash = '\0';
+        name = slash + 1;
+        parent = tmpfs_lookup_inode(tmpfs, path_copy[0] ? path_copy : "/");
+    }
+    else
+    {
+        name = path_copy;
+        parent = tmpfs->root;
+    }
+    if (name[0] == '\0')
+        return -EINVAL;
+    if (strlen(name) > TMPFS_MAX_NAME_LEN)
+        return -ENAMETOOLONG;
+    if (!parent || !parent->is_dir)
+        return -ENOENT;
+    /* A directory never moves below itself. */
+    for (up = parent; up; up = up->parent)
+    {
+        if (up == node)
+            return -EINVAL;
+    }
+    tmpfs_del_child(node);
+    strncpy(node->name, name, TMPFS_MAX_NAME_LEN);
+    node->name[TMPFS_MAX_NAME_LEN] = '\0';
+    tmpfs_add_child(parent, node);
     return 0;
 }
 

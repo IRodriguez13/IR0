@@ -1319,6 +1319,66 @@ int fs_symlink_chroot_absolute(void)
 	return CONF_PASS;
 }
 
+/*
+ * Directory rename under @base: in place, to another parent (its ".."
+ * follows), over an empty directory, never into itself.
+ */
+static int rename_dir_in(const char *a, const char *b, const char *c,
+			 const char *cb, const char *cbsub, const char *e,
+			 const char *cbx)
+{
+	struct stat st, dir, up;
+	long fd;
+	char f[48];
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, a, 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, c, 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, e, 0755), 0);
+	f[0] = '\0';
+	rt_cat(f, sizeof(f), a);
+	rt_cat(f, sizeof(f), "/f");
+	OK(fd, conf_creat(f, hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, a, AT_FDCWD, b), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, a, &st, 0), ENOENT);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, b, AT_FDCWD, cb), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, cbsub, &st, 0), 0);
+	EXPECT(st.st_size, HELLO_LEN);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, c, &dir, 0), 0);
+	f[0] = '\0';
+	rt_cat(f, sizeof(f), cb);
+	rt_cat(f, sizeof(f), "/..");
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, f, &up, 0), 0);
+	CHECK(up.st_ino == dir.st_ino && up.st_dev == dir.st_dev);
+	EXPECT_ERR(S4(SYS_renameat, AT_FDCWD, c, AT_FDCWD, cbx), EINVAL);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, cb, AT_FDCWD, e), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, cb, &st, 0), ENOENT);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, c, &dir, 0), 0);
+	EXPECT(dir.st_nlink, 2);
+	return CONF_PASS;
+}
+
+/* rename(2) of a directory on the runner's filesystem (MINIX on IR0). */
+int fs_rename_dir(void)
+{
+	return rename_dir_in("a", "b", "c", "c/b", "c/b/f", "e", "c/b/x");
+}
+
+/* rename(2) of a directory on tmpfs. */
+int fs_rename_dir_tmpfs(void)
+{
+	int r;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	r = rename_dir_in("t/a", "t/b", "t/c", "t/c/b", "t/c/b/f", "t/e",
+			  "t/c/b/x");
+	if (r != CONF_PASS)
+		return r;
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
 /* FAT16 stores no FIFO, device or symlink: mknod and symlink are EPERM. */
 int fs_fat_mknod_eperm(void)
 {

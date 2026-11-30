@@ -893,6 +893,10 @@ int vfs_rename(const char *oldpath, const char *newpath)
         return 0;
 
     isdir = S_ISDIR(st_old.st_mode);
+    /* A directory cannot become its own descendant. */
+    if (isdir && strncmp(newpath, oldpath, strlen(oldpath)) == 0 &&
+        newpath[strlen(oldpath)] == '/')
+        return -EINVAL;
     ret = may_delete(oldpath, &st_old, isdir);
     if (ret != 0)
         return ret;

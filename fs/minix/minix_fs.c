@@ -705,6 +705,7 @@ static struct vfs_ops minix_fs_ops = {
 	.write   = minix_fs_write_file_wrapper,
 	.truncate = minix_truncate,
 	.link    = minix_fs_link,
+	.rename  = minix_fs_rename,
 	.mknod   = minix_fs_mknod,
 	.symlink = minix_fs_symlink,
 	.readlink = minix_fs_readlink,

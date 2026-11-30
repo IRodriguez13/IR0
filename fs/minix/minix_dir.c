@@ -608,3 +608,106 @@ int minix_fs_readdir(const char *path, struct vfs_dirent *entries, int max_entri
 	}
 	return entry_count;
 }
+
+/* Point the entry @name of directory @dir at inode @ino. */
+static int minix_dir_set_entry(const minix_inode_t *dir, const char *name,
+                               uint16_t ino)
+{
+  uint8_t block[MINIX_BLOCK_SIZE];
+  int z;
+
+  for (z = 0; z < MINIX_DIRECT_ZONES; z++)
+  {
+    minix_dir_entry_t *e = (minix_dir_entry_t *)block;
+    int n = MINIX_BLOCK_SIZE / (int)sizeof(minix_dir_entry_t);
+    int i;
+
+    if (dir->i_zone[z] == 0 || minix_read_block(dir->i_zone[z], block) != 0)
+      continue;
+    for (i = 0; i < n; i++)
+    {
+      if (e[i].inode != 0 && strncmp(e[i].name, name, MINIX_NAME_LEN) == 0)
+      {
+        e[i].inode = ino;
+        return minix_write_block(dir->i_zone[z], block) == 0 ? 0 : -EIO;
+      }
+    }
+  }
+  return -ENOENT;
+}
+
+/*
+ * vfs_ops.rename: move the name @oldpath to @newpath, which the VFS has
+ * made free (Linux minix_rename()). A directory that changes parent
+ * takes its ".." along: the old parent loses a link, the new one gains it.
+ */
+int minix_fs_rename(const char *oldpath, const char *newpath)
+{
+  char old_parent[VFS_PATH_MAX];
+  char new_parent[VFS_PATH_MAX];
+  char old_name[64];
+  char new_name[64];
+  minix_inode_t node;
+  minix_inode_t opar;
+  minix_inode_t npar;
+  minix_inode_t *found;
+  uint16_t ino;
+  uint16_t oino;
+  uint16_t nino;
+  int isdir;
+  int ret;
+
+  if (!minix_fs.initialized)
+    return -ENODEV;
+  ret = minix_fs_split_path(oldpath, old_parent, old_name);
+  if (ret == 0)
+    ret = minix_fs_split_path(newpath, new_parent, new_name);
+  if (ret != 0)
+    return ret;
+  if (strlen(new_name) > MINIX_NAME_LEN)
+    return -ENAMETOOLONG;
+  ino = minix_fs_get_inode_number(oldpath);
+  oino = minix_fs_get_inode_number(old_parent);
+  nino = minix_fs_get_inode_number(new_parent);
+  if (ino == 0 || oino == 0 || nino == 0)
+    return -ENOENT;
+  if (minix_read_inode(ino, &node) != 0)
+    return -EIO;
+  found = minix_fs_find_inode(new_parent);
+  if (!found)
+    return -ENOENT;
+  memcpy(&npar, found, sizeof(npar));
+  if ((npar.i_mode & MINIX_IFMT) != MINIX_IFDIR)
+    return -ENOTDIR;
+  isdir = (node.i_mode & MINIX_IFMT) == MINIX_IFDIR;
+  if (isdir && oino != nino && npar.i_nlinks == UINT8_MAX)
+    return -EMLINK;
+
+  ret = minix_fs_add_dir_entry(&npar, new_name, ino);
+  if (ret != 0)
+    return ret;
+  if (isdir && oino != nino)
+    npar.i_nlinks++;
+  npar.i_time = minix_now_seconds();
+  if (minix_fs_write_inode(nino, &npar) != 0)
+    return -EIO;
+
+  /* Read the old parent after the add: it may be the same directory. */
+  if (minix_read_inode(oino, &opar) != 0)
+    return -EIO;
+  ret = minix_fs_remove_dir_entry(&opar, old_name);
+  if (ret != 0)
+    return ret;
+  if (isdir && oino != nino)
+  {
+    if (opar.i_nlinks > 2)
+      opar.i_nlinks--;
+    ret = minix_dir_set_entry(&node, "..", nino);
+    if (ret != 0)
+      return ret;
+  }
+  opar.i_time = minix_now_seconds();
+  if (minix_fs_write_inode(oino, &opar) != 0)
+    return -EIO;
+  return 0;
+}
