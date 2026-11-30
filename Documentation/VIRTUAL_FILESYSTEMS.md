@@ -145,7 +145,7 @@ Static files remain openable by path even when truncated from a directory listin
 
 - Data is generated at read time.
 - Numeric formatting was hardened for 64-bit values.
-- Opens install real `fd_table` slots (`is_pseudo`); no global virtual fds for new opens.
+- Opens are ordinary VFS opens (named inodes, I/O by name); no global virtual fds.
 - Path-based readdir for `/proc`, `/proc/pid`, `/proc/pid/N` via `proc_readdir()`.
 - `/proc/kmsg` mirrors the same event ring as serial (not the legacy textual-only path).
 

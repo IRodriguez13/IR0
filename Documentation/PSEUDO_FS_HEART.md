@@ -9,15 +9,16 @@
 
 ```text
 open/stat/getdents
-  → ir0_*_path_routed / sys_open_routed_resolved
-      → /proc|/sys|/heart  → pseudo_fs_registry (+ heart facade)
-      → /dev               → devfs
-      → else               → VFS backends (MINIX/tmpfs/FAT16/…)
+  → VFS path walk (fs/vfs_namei.c): every mount has a root dentry
+      → /proc|/sys|/heart  → named inodes (simple_name_iops) → pseudo_fs_registry
+      → /dev               → devtmpfs (tmpfs); device nodes open devfs by st_rdev
+      → else               → VFS backends (MINIX/tmpfs/ext2/FAT16/…)
 ```
 
-Registry opens install **real** `current_process->fd_table` slots (`is_pseudo` +
-`pseudo_fd_bind_t`). Userspace never receives global virtual fds
-(`1001`/`1150`/`PSEUDO_FS_*_FD_BASE`) for new `/proc`/`/sys`/`/heart` opens.
+A `/proc`/`/sys`/`/heart` open is an ordinary VFS open (`vfs_file`, I/O by
+name). Userspace never receives global virtual fds (`1001`/`1150`/
+`PSEUDO_FS_*_FD_BASE`). The `is_pseudo` binds of ARCH-3 below are gone (stage D,
+`Documentation/ai_driven_dev/vfs-inodes.md`).
 
 ## `/heart` (IR0-only facade)
 

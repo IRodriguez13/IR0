@@ -59,21 +59,23 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   `inode_orphan()`; a file still held keeps its blocks until `iops->evict`
   at the last `iput()`, so an unlinked or renamed-over open file stays
   readable and writable. Every name of a hard link reaches one inode.
-- The pseudo filesystems have no `iops` yet: their files have no inode,
-  do I/O by name, and `mmap` of them fails with `ENODEV`.
+- proc, sysfs and heart have named inodes (`simple_name_iops`): a fresh,
+  uncached inode per lookup that keeps its path; their files do I/O by
+  name, and `mmap` of them fails with `ENODEV`.
 - Symlinks, FIFOs, sockets and device nodes are inodes of the filesystem
   that holds them (`vfs_ops.symlink`, `vfs_ops.mknod`): ext2, MINIX and
   tmpfs store them; the others answer `EPERM`, as Linux does without the
   operation. A FIFO opens an end of its inode's pipe, a device node the
   devfs driver of its device number (`ENXIO` when none), a socket is
-  `ENXIO`; AF_UNIX `connect` finds the socket by inode. MINIX and tmpfs
-  rename directories.
+  `ENXIO`; AF_UNIX `connect` finds the socket by inode. MINIX, tmpfs and
+  ext2 rename directories.
 - Paths are walked component by component over the dentry cache
   (`fs/dcache.c`, `vfs_path_walk()` in `fs/vfs_namei.c`): `iops->lookup`
   fills a missed name, `..` and mount points are physical, symlinks are
   followed up to 40 per lookup (then `ELOOP`), and search permission is
-  checked on every directory, symlink targets included. A pseudo
-  filesystem's mount ends the walk; the rest of its path goes by name.
+  checked on every directory, symlink targets included. The walk enters
+  every filesystem, `/proc` and `/sys` included, and `..` in a name the
+  syscall layer resolves is the walk's, never a lexical cut.
 - Every mount has a `struct super_block` (bind mounts share it); the
   inode cache is keyed by (super_block, inode number). umount of a
   filesystem with an open, mapped or orphaned file fails with `EBUSY`.
@@ -84,7 +86,11 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
 ## Current Filesystem Set
 
 - Root filesystem: selected by config through `vfs_init_root()` (typically MINIX).
-- `procfs` / `sysfs` / `devfs`: pseudo mounts (registry + fd_table binds).
+- `procfs` / `sysfs`: pseudo mounts with named inodes, served from the
+  pseudo-fs registry.
+- `devtmpfs` on `/dev`: a tmpfs the kernel fills with one node per
+  registered device (its Linux `dev_t`); `/dev/shm` is a tmpfs for POSIX
+  shm.
 - `/heart`: IR0 facade reexporting proc/sys + kernel meta + embedded sources.
 - `tmpfs`: volatile files and directories with uid/gid and umask behavior.
 - `minix`: disk-backed baseline filesystem (rw path audited via vfs-write bundle).

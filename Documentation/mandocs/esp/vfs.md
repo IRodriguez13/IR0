@@ -79,21 +79,16 @@ Tablas longest-prefix para nodos `/proc` y `/sys`, registrados al init desde
 
 ### Modelo de fd en syscalls (`kernel/syscalls/fs_syscalls.c`)
 
-Las aperturas pseudo se asocian en la tabla de fd del proceso:
-
-- `/proc`, `/sys` → `pseudo_bind_file_fd()` → `pseudo_fs_acquire_path()`;
-  la entrada del fd queda marcada `is_pseudo`
-- `/dev/...` → `devfs_find_node()` + `devfs_open_node()`
-
-Resto de rutas: resolución contra `cwd` con `ir0_resolve_kpath_at()`, luego
-`vfs_open()`.
+Toda ruta se resuelve contra `cwd` (o la raíz del proceso) con
+`ir0_resolve_kpath_at()`, cuyo `..` resuelve el recorrido de rutas, y luego
+`vfs_open()`. Un nodo de dispositivo (`/dev/*` es devtmpfs) abre el nodo
+devfs dueño de su `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
 
 ## 3. Flujo de datos
 
 ### Ruta A — fichero en un montaje (p. ej. `/sbin/init`, `/tmp/x`)
 
 1. `open(2)` → `sys_open` en `fs_syscalls.c`.
-2. La ruta no es `/proc`, `/sys` ni `/dev/*`.
 3. `ir0_resolve_kpath_at(IR0_AT_FDCWD, …)` produce ruta absoluta.
 4. Flags Linux `O_*` traducidos por `linux_open_flags_to_ir0()`.
 5. `vfs_open(path, ir0_flags, mode, &vfs_file)`:
@@ -106,16 +101,17 @@ Resto de rutas: resolución contra `cwd` con `ir0_resolve_kpath_at()`, luego
 
 ### Ruta B — `/proc/meminfo`
 
-1. `is_proc_path()` verdadero en `sys_open`.
-2. `pseudo_bind_file_fd()` — `pseudo_fs_acquire_path()` encuentra el nodo del
-   registry (estático o dinámico) que `pseudo_fs_nodes.c` asoció al lector procfs.
-3. La entrada del fd queda marcada `is_pseudo`; `read`/`write` van a las ops del
-   nodo (`pseudo_fs_ops_read/write`) sin pasar por ops de montaje VFS.
+1. El recorrido entra en `/proc` como en cualquier montaje: proc tiene
+   inodos por nombre (`simple_name_iops`), uno nuevo por búsqueda.
+2. `vfs_open()` da un `vfs_file` sin inodo; `read`/`write` van por nombre a
+   procfs, cuyo `pseudo_fs_acquire_path()` encuentra el nodo del registry
+   (estático o dinámico) asociado al lector procfs.
 
 ### Ruta C — `/dev/console`
 
-1. Prefijo `/dev/` en `sys_open`.
-2. `ensure_devfs_init()`, `devfs_find_node()`, `devfs_open_node()`.
+1. El recorrido encuentra el nodo de caracteres en devtmpfs (lo creó
+   `devtmpfs_mount()` para el dispositivo registrado).
+2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_open_node()`.
 3. `devfs_bind_fd_slot()` — ops TTY/consola vía facades `console_backend`.
 
 ### Ruta D — montaje root en boot
@@ -135,11 +131,9 @@ Resto de rutas: resolución contra `cwd` con `ir0_resolve_kpath_at()`, luego
   | fs_syscalls.c         |
   +---+-------------------+
       |
-      +-- /proc/* ------> procfs + pseudo_fs_registry
-      +-- /sys/*  ------> sysfs  + pseudo_fs_registry
-      +-- /dev/*  ------> devfs nodes (ops char/block)
-      |
-      +-- else: resolve cwd -> vfs_open()
+      +-- resolver cwd/raíz, ".." en el recorrido -> vfs_open()
+      |      /proc, /sys: inodos por nombre -> pseudo_fs_registry
+      |      /dev: nodo devtmpfs -> devfs por st_rdev
                 |
                 v
             find_mount(prefijo mas largo)

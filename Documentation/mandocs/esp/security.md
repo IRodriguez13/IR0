@@ -45,7 +45,7 @@ no hay contraseñas en el código del kernel.
 
 ```text
   open/stat/access path
-       → ir0_stat_path_routed (proc/sys/dev/vfs)
+       → vfs_stat / vfs_permission (path walk)
        → generic_permission(ir0_current_cred(), st, mode)
        → bits rwx de owner, si no de group (egid o suplementario), si no other
        → euid==0 salta lectura/escritura/búsqueda; exec necesita un bit x

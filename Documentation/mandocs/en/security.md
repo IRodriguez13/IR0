@@ -45,7 +45,7 @@ there are no passwords in kernel source.
 
 ```text
   open/stat/access path
-       → ir0_stat_path_routed (proc/sys/dev/vfs)
+       → vfs_stat / vfs_permission (path walk)
        → generic_permission(ir0_current_cred(), st, mode)
        → owner, else group (egid or supplementary), else other rwx bits
        → euid==0 overrides read/write/search; exec needs an x bit

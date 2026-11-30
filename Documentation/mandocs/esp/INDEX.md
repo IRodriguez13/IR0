@@ -22,7 +22,7 @@ targets `make kmang` / `poweron` se eliminaron (2026-10-29).
 |------|----------|------|--------|-------------------------------------|
 | onboarding | IR0-onboarding | T0 | stable | (entrada — `boot_log_hostshare.h`) |
 | boot | IR0-boot | T0 | stable | `boot_log.h`, `arch_port.h` |
-| vfs | IR0-vfs | T0 | stable | `path_routed`, facades VFS |
+| vfs | IR0-vfs | T0 | stable | recorrido de rutas, facades VFS |
 | scheduler | IR0-scheduler | T0 | stable | `sched.h` |
 | memory / mm | IR0-memory | T0–T1 | stable | `mm_port.h` (ver también `mm.md`) |
 | syscalls | IR0-syscalls | T0–T1 | stable | `copy_user`, open_flags |

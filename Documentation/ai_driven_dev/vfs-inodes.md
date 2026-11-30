@@ -1,9 +1,9 @@
 # VFS inodes and dentries
 
-> **Status:** stages A and B done (inodes, super_block, every
-> file-storing filesystem by inode, dentry cache, namei over dentries);
-> stage C done for special files (backend operations by (dentry, name)
-> left); stage D open
+> **Status:** stages A to D done (inodes, super_block, dentry cache,
+> namei over dentries, special files, devtmpfs and named inodes for the
+> pseudo filesystems); backend operations by (dir, name) and FAT16/9p
+> state from lookup left
 > **Linux model:** `fs/inode.c` (`iget_locked`, `iput`, `evict`),
 > `fs/dcache.c`, `fs/namei.c`, `mm/filemap.c` (`address_space`)
 
@@ -86,10 +86,19 @@ that can change behind the VFS (9p, `FS_NO_DCACHE`) keeps no dentry
 beyond the walk. The path operations resolve their directories with the
 walk and still hand the backend a path string.
 
-**Boundary:** proc, sysfs, heart and devfs have no `lookup` and no mount
-root dentry. The walk stops at their mount and the rest of the path is
-reached by name, as before (`nd->routed`); their own symlinks
-(`/proc/self`) are theirs to resolve.
+Every mount has a root dentry: the walk enters every filesystem.
+proc, sysfs and heart number no files: they set `simple_name_iops`
+(`fs/inode.c`), an inode that keeps its backend path and asks
+`vfs_ops.stat`, which reports `st_ino` 0, so `iget()` makes a fresh,
+uncached inode per lookup (Linux `new_inode()` for proc's pid entries).
+They are `FS_NO_DCACHE`, and a named regular file does its I/O by name
+(no `iops->read`). `/proc/self` and `/proc/<pid>/fd/<n>` are ordinary
+symlinks to the walk.
+
+The syscall layer joins a relative name to the current directory (or
+an absolute one to the process root) as given and resolves it with
+`vfs_resolve_dirs()`: `..` is the parent of the directory the walk
+reached, never a lexical cut of the name.
 
 ## Locking (SMP-ready, one owner per structure)
 
@@ -150,12 +159,29 @@ globals are rows of `scripts/smp_entry_gate/global_state.tsv` (SMP-0).
   path operations take (dir, name) instead of strings; FAT16 and 9p take
   their per-file state from the parent in `lookup` instead of
   `open_inode(path)`; ext2 directory rename; 9p `mknod` (Tmknod).
-- **D (pseudo filesystems):** devfs becomes a `vfs_fstype` with inodes,
-  so `/dev` takes FIFOs, sockets (`/dev/log`) and symlinks again (`EPERM`
-  until then, where devtmpfs would store them);
-  `fs/path_routed.c`, the POSIX shm prefix route (to tmpfs on `/dev/shm`)
-  and `pseudo_bind_dir_fd` go, with the dead `sysfs_alias_*` and
-  `is_pseudo` branches.
+- **D (pseudo filesystems, done):** `/dev` is devtmpfs, a tmpfs type
+  (`devtmpfs_fs_type`) mounted at boot by `devtmpfs_mount()`
+  (`fs/devfs.c`) and filled with one root-owned character node per
+  registered devfs device, numbered with its Linux `dev_t` (local-use
+  majors 240-254 when it has none). Registering and unregistering a
+  device adds and removes its node (`vfs_kern_mknod()`,
+  `vfs_kern_unlink()`, Linux `init_mknod()`); opening one is the stage C
+  special-inode path. FIFOs, sockets (`/dev/log`) and symlinks in `/dev`
+  are plain tmpfs. A tmpfs on `/dev/shm` holds POSIX shm, which is
+  open/unlink there. proc, sysfs and heart have named inodes (see the
+  walk). `fs/path_routed.c`, the shm prefix route, `pseudo_bind_dir_fd`,
+  `sysfs_alias_*`, `is_pseudo` and the lexical `..` are gone; ext2
+  renames directories. Proof: conformance `fs_proc_self_walk`,
+  `fs_pseudo_namei`, `fs_dev_log_socket`, `fs_dev_fifo_symlink`,
+  `fs_dev_mknod_driver`, `fs_shm_tmpfs`, `fs_proc_dotdot`,
+  `fs_rename_dir_ext2` (red/green, checked on Linux); `/proc` and `/sys`
+  trees identical but for `/proc/mounts` (the real devtmpfs and
+  `/dev/shm` mounts, proc listed once) and `/proc/filesystems`
+  (`devtmpfs`). Left: backend path operations take (dir, name); FAT16 and
+  9p per-file state from lookup; 9p `mknod`; reopening a
+  `/proc/<pid>/fd/<n>` of a pipe or socket (Linux magic links); a second
+  devtmpfs mount elsewhere is an empty tmpfs; disks stay character
+  nodes.
 
 Each step builds on both ISAs and keeps fs-abi, mm-abi and conformance
 green; a behaviour change carries a red/green conformance case checked on

@@ -80,20 +80,16 @@ Longest-prefix tables for `/proc` and `/sys` nodes registered at init from
 
 ### Syscall-side fd model (`kernel/syscalls/fs_syscalls.c`)
 
-Pseudo opens are bound in the process fd table:
-
-- `/proc`, `/sys` → `pseudo_bind_file_fd()` → `pseudo_fs_acquire_path()`;
-  the fd entry is marked `is_pseudo`
-- `/dev/...` → `devfs_find_node()` + `devfs_open_node()`
-
-All other paths: resolve against `cwd` via `ir0_resolve_kpath_at()`, then `vfs_open()`.
+Every path resolves against `cwd` (or the process root) via
+`ir0_resolve_kpath_at()`, whose `..` the path walk resolves, then
+`vfs_open()`. A device node (`/dev/*` is devtmpfs) opens the devfs node
+owning its `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
 
 ## 3. Data flow
 
 ### Path A — regular file on a mount (e.g. `/sbin/init`, `/tmp/x`)
 
 1. User calls `open(2)` → `sys_open` in `fs_syscalls.c`.
-2. Path is not `/proc`, `/sys`, or `/dev/*`.
 3. `ir0_resolve_kpath_at(IR0_AT_FDCWD, …)` produces absolute path.
 4. Linux `O_*` flags translated by `linux_open_flags_to_ir0()`.
 5. `vfs_open(path, ir0_flags, mode, &vfs_file)`:
@@ -106,16 +102,17 @@ All other paths: resolve against `cwd` via `ir0_resolve_kpath_at()`, then `vfs_o
 
 ### Path B — `/proc/meminfo`
 
-1. `is_proc_path()` true in `sys_open`.
-2. `pseudo_bind_file_fd()` — `pseudo_fs_acquire_path()` finds the registry
-   node (static or dynamic) that `pseudo_fs_nodes.c` bound to the procfs reader.
-3. The fd entry is marked `is_pseudo`; `read`/`write` go to the node's ops
-   (`pseudo_fs_ops_read/write`) and bypass VFS mount ops.
+1. The walk enters `/proc` like any mount: proc has named inodes
+   (`simple_name_iops`), one fresh inode per lookup.
+2. `vfs_open()` gives a `vfs_file` with no inode; `read`/`write` go by
+   name to procfs, whose `pseudo_fs_acquire_path()` finds the registry
+   node (static or dynamic) bound to the procfs reader.
 
 ### Path C — `/dev/console`
 
-1. Prefix match on `/dev/` in `sys_open`.
-2. `ensure_devfs_init()`, `devfs_find_node()`, `devfs_open_node()`.
+1. The walk finds the character node in devtmpfs (`devtmpfs_mount()`
+   made it for the registered device).
+2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_open_node()`.
 3. `devfs_bind_fd_slot()` — TTY/console ops may reach `console_backend` facades.
 
 ### Path D — root mount at boot
@@ -135,11 +132,9 @@ All other paths: resolve against `cwd` via `ir0_resolve_kpath_at()`, then `vfs_o
   | fs_syscalls.c         |
   +---+-------------------+
       |
-      +-- /proc/* ------> procfs + pseudo_fs_registry
-      +-- /sys/*  ------> sysfs  + pseudo_fs_registry
-      +-- /dev/*  ------> devfs nodes (char/block ops)
-      |
-      +-- else: resolve cwd -> vfs_open()
+      +-- resolve cwd/root, walk ".." -> vfs_open()
+      |      /proc, /sys: named inodes -> pseudo_fs_registry
+      |      /dev: devtmpfs node -> devfs by st_rdev
                 |
                 v
             find_mount(longest prefix)
