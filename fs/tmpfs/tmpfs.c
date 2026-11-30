@@ -547,6 +547,8 @@ static int tmpfs_umount(const char *dir_name)
     return 0;
 }
 
+static int tmpfs_utimens(const char *path, const struct timespec times[2]);
+
 static struct vfs_ops tmpfs_fs_ops = {
     .stat    = tmpfs_stat,
     .mkdir   = tmpfs_mkdir,
@@ -563,6 +565,7 @@ static struct vfs_ops tmpfs_fs_ops = {
     .write   = tmpfs_write_file,
     .chown   = tmpfs_chown,
     .chmod   = tmpfs_chmod,
+    .utimens = tmpfs_utimens,
     .truncate = tmpfs_truncate,
     .iops    = &tmpfs_inode_ops,
 };
@@ -1266,6 +1269,38 @@ int tmpfs_chmod(const char *path, mode_t mode)
     else
         inode->mode = (uint16_t)(((uint32_t)inode->mode & ~07777U) |
                      ((uint32_t)mode & 07777U));
+    return 0;
+}
+
+/*
+ * tmpfs_utimens - Set the modification time, the only one tmpfs keeps
+ * (Linux utimes_common()): the owner or root may set any time, and
+ * "now" (@times NULL) also needs only write permission.
+ */
+static int tmpfs_utimens(const char *path, const struct timespec times[2])
+{
+    const struct ir0_task_cred *cr = ir0_current_cred();
+    tmpfs_inode_t *inode;
+    stat_t st;
+    time_t when;
+
+    if (!path)
+        return -EINVAL;
+    if (!cr)
+        return -ESRCH;
+    inode = tmpfs_find_inode(path);
+    if (!inode)
+        return -ENOENT;
+    tmpfs_node_stat(inode, &st);
+    if (!ir0_cred_is_root() && cr->euid != st.st_uid &&
+        (times || generic_permission(cr, &st, ACCESS_WRITE) != 0))
+        return times ? -EPERM : -EACCES;
+
+    when = times ? times[1].tv_sec : clock_get_current_time();
+    if (inode->file)
+        inode->file->mtime = when;
+    else
+        inode->mtime = when;
     return 0;
 }
 

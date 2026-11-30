@@ -13,9 +13,11 @@
 
 #include "conf.h"
 
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 
 #ifndef SYS_fchmodat2
 #define SYS_fchmodat2 452
@@ -210,5 +212,40 @@ int ltp_wait_untraced_self_stop(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(RT_EXITED(status));
 	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
+/*
+ * utimensat(2) on tmpfs sets the modification time; NULL times means now
+ * (LTP's SAFE_TOUCH() on its tmpfs temporary directory).
+ */
+int ltp_utimensat_tmpfs(void)
+{
+	struct timespec ts[2];
+	struct stat st;
+	long fd;
+	long rc;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "m", 0755), 0);
+	EXPECT(S5(SYS_mount, "tmpfs", "m", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "m/f", O_CREAT | O_WRONLY, 0644));
+	S1(SYS_close, fd);
+	rt_fill(ts, 0, sizeof(ts));
+	ts[0].tv_sec = 1000;
+	ts[1].tv_sec = 2000;
+	rc = S4(SYS_utimensat, AT_FDCWD, "m/f", ts, 0);
+	if (rc == 0)
+		rc = S4(SYS_newfstatat, AT_FDCWD, "m/f", &st, 0);
+	if (rc == 0 && st.st_mtime != 2000)
+		rc = 1;
+	if (rc == 0)
+		rc = S4(SYS_utimensat, AT_FDCWD, "m/f", 0, 0);
+	if (rc == 0)
+		rc = S4(SYS_newfstatat, AT_FDCWD, "m/f", &st, 0);
+	if (rc == 0 && st.st_mtime <= 2000)
+		rc = 2;
+	(void)S2(SYS_umount2, "m", 0);
+	/* Not EXPECT: ENOSYS is the bug here, not a missing feature. */
+	CHECK(rc == 0);
 	return CONF_PASS;
 }
