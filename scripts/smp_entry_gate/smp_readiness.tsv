@@ -1,0 +1,10 @@
+# id<TAB>design debt SMP needs resolved<TAB>status(open|partial|done)<TAB>note
+# Informational: reported by `make smp-entry-gate`, never a pass/fail criterion.
+irq-off-syscalls	syscalls run with interrupts off (stime is always 0)	open	needs preemptible syscall context and real stime accounting
+global-rq-lock	a single global rq_lock serializes the scheduler	open	per-CPU run queues
+zombie-until-init	exiting threads stay zombies until init reaps them	open	thread exit must release without init
+fs-ops-path-strings	fs backend ops take path strings	open	ops by (dir inode, name)
+no-wx	no W^X: the arm64 kernel image is mapped RWX	open	split text/rodata/data permissions
+arm64-ips-40bit	arm64 IPS is hard-coded to 40 bits	open	read ID_AA64MMFR0_EL1.PARange
+device-registration-unlocked	device registration is unlocked	open	lock the registry before secondary CPUs probe
+global-state-hygiene	global_state inventory hygiene	open	keep global_state.tsv complete and each guard named

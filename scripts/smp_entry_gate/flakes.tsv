@@ -1,0 +1,7 @@
+# id<TAB>symptom<TAB>status(open|explained|fixed)<TAB>evidence
+# Criterion 5 of the SMP entry gate: PASS only when no row is open.
+# explained = root cause known and recorded; fixed = red/green proof landed.
+ata-drq-timeout	ATA DRQ timeouts (procfs_sys_kernel_vmstat BROK, fs tests)	open	ATA driver not investigated; seen again in a red LTP run (private backlog 2026-11-30)
+fd-dup-shares-offset	fd_dup_shares_offset failed 1 of ~12 runs	open	no reproducer; seen on feat/vfs-special-inodes gates (private backlog 2026-11-30)
+isd-serial-login-input	serial input does not reach the ISD login prompt (QEMU sendkey works)	open	ISD harness uses sendkey as workaround (private backlog)
+fuzz-arm64-stale-no-progress	fuzz-arm64 SEED=3 stale_no_progress after ARM64_EL0_INSN_ABORT (batch 28, 1 of 11 runs)	open	log ~/.cache/ir0-gates/kloose/fuzz-arm64-run1-serial.log (private backlog)

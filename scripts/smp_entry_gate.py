@@ -6,7 +6,7 @@ SMP entry gate: report whether SMP work may start.
 Documentation/ai_driven_dev/smp-entry-gate.md records the maintainer's
 decision (2026-11-17): SMP work starts only when every criterion below
 holds. Each one is reported as PASS, FAIL or UNKNOWN; the exit status is 0
-only when all four pass.
+only when all five pass.
 
 1. ledgers   Every debt ledger of scripts/architecture_guard.py is empty
              (DEBT_LEDGER_FILES: non-comment lines; DEBT_LEDGER_SETS:
@@ -21,6 +21,12 @@ only when all four pass.
              and every non-PASS is triaged
              (scripts/smp_entry_gate/ltp_results.tsv). UNKNOWN until that
              file exists.
+5. flakes    No unexplained intermittent failure: no row of
+             scripts/smp_entry_gate/flakes.tsv has status open.
+
+The SMP-readiness debts (scripts/smp_entry_gate/smp_readiness.tsv) are
+listed after the criteria; they are informative and never change the exit
+status.
 
 Usage:
     python3 scripts/smp_entry_gate.py [--verbose] [--ltp-results FILE]
@@ -37,6 +43,10 @@ DATA = ROOT / "scripts" / "smp_entry_gate"
 DOC = ROOT / "Documentation" / "ai_driven_dev" / "smp-entry-gate.md"
 DECISIONS = DATA / "decisions.tsv"
 LTP_RESULTS = DATA / "ltp_results.tsv"
+FLAKES = DATA / "flakes.tsv"
+READINESS = DATA / "smp_readiness.tsv"
+FLAKE_STATUSES = ("open", "explained", "fixed")
+READINESS_STATUSES = ("open", "partial", "done")
 
 
 DECISION_IDS = tuple(f"Q{i}" for i in range(1, 16))
@@ -248,6 +258,46 @@ def check_ltp(path: Path):
     return (PASS if not details else FAIL), summary, details
 
 
+# --- 5. No unexplained intermittent failures -------------------------------
+
+def read_rows(path: Path, statuses, ncols):
+    """Return ([(lineno, fields)], errors) for a tab-separated registry."""
+    rows, errors = [], []
+    for lineno, line in data_lines(path):
+        fields = [f.strip() for f in line.split("\t")]
+        if len(fields) < ncols or fields[2] not in statuses:
+            errors.append(f"{rel(path)}:{lineno}: expected {ncols} tab fields "
+                          f"with status in {'|'.join(statuses)}")
+            continue
+        rows.append((lineno, fields))
+    return rows, errors
+
+
+def check_flakes(path: Path):
+    if not path.exists():
+        return UNKNOWN, f"no flake registry ({rel(path)})", []
+    rows, details = read_rows(path, FLAKE_STATUSES, 4)
+    for _, (fid, symptom, status, evidence) in rows:
+        if status == "open":
+            details.append(f"{fid}: {symptom} ({evidence})")
+    counts = {s: sum(1 for _, f in rows if f[2] == s) for s in FLAKE_STATUSES}
+    summary = ", ".join(f"{n} {s}" for s, n in counts.items())
+    return (PASS if not details else FAIL), summary, details
+
+
+def report_readiness(path: Path):
+    """Informational section; returns the lines to print."""
+    if not path.exists():
+        return [f"(no registry: {rel(path)})"]
+    rows, errors = read_rows(path, READINESS_STATUSES, 4)
+    lines = list(errors)
+    for _, (rid, debt, status, note) in rows:
+        lines.append(f"{status:<7} {rid}: {debt} ({note})")
+    done = sum(1 for _, f in rows if f[2] == "done")
+    lines.insert(0, f"{done}/{len(rows)} done")
+    return lines
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--verbose", action="store_true",
@@ -265,6 +315,7 @@ def main() -> int:
         ("2 uprog-1", check_uprog1()),
         ("3 decisions", check_decisions()),
         ("4 ltp", check_ltp(args.ltp_results.resolve())),
+        ("5 flakes", check_flakes(FLAKES)),
     )
     limit = None if args.verbose else 10
     for name, (status, summary, details) in criteria:
@@ -274,6 +325,11 @@ def main() -> int:
             print(f"    {line}")
         if len(shown) < len(details):
             print(f"    ... {len(details) - len(shown)} more (--verbose)")
+    readiness = report_readiness(READINESS)
+    print(f"[smp-entry-gate] SMP readiness (informative, not a criterion): "
+          f"{readiness[0]}")
+    for line in readiness[1:]:
+        print(f"    {line}")
     ok = all(status == PASS for _, (status, _, _) in criteria)
     print("[smp-entry-gate] " + ("OPEN: SMP work may start" if ok else
                                  "CLOSED: SMP work waits (SMP-0 and the "

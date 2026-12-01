@@ -11,7 +11,7 @@ program runs, the interface-review decisions are applied, and a Linux
 syscall test suite runs clean on both ISAs. Until then SMP bugs would land
 on top of known debt and be hard to tell apart from it.
 
-The gate opens when **all four** criteria hold. `make smp-entry-gate`
+The gate opens when **all five** criteria hold. `make smp-entry-gate`
 reports each one as PASS, FAIL or UNKNOWN and exits non-zero while any of
 them is not PASS. It is a planning gate, not a regression gate: it is not
 part of `test-fast`, `ctr` or the pre-push order.
@@ -116,6 +116,35 @@ TCONF, PANIC or HANG. PANIC and HANG always fail the criterion. FAIL, BROK
 and TWARN need `red:<path of the filed case>` or `approved:<who, date,
 why>`; TCONF needs `approved:`. The criterion is UNKNOWN until the file
 exists, and FAIL while either ISA has no results.
+
+### 5. No unexplained intermittent failures
+
+An intermittent failure on a single CPU becomes undiagnosable once SMP adds
+its own races, so every known flake is explained or fixed first.
+`scripts/smp_entry_gate/flakes.tsv` is the registry, tab-separated:
+
+```text
+<id>	<symptom>	<status: open|explained|fixed>	<evidence>
+```
+
+`open` means seen and not understood; `explained` means the root cause is
+recorded in the evidence; `fixed` means a red/green proof landed. The
+criterion passes only when no row is `open`. A new intermittent failure is
+added as `open` in the commit that notices it.
+
+## SMP readiness (informative)
+
+Design debts that SMP needs resolved are tracked in
+`scripts/smp_entry_gate/smp_readiness.tsv` (`<id>`, debt, status
+`open|partial|done`, note). `make smp-entry-gate` lists them after the
+criteria. This section is informative: it is **not** a pass/fail criterion
+and never changes the exit status; it is the work list for the SMP phase.
+
+Current debts: syscalls run with interrupts off (`stime` is always 0); a
+single global `rq_lock`; exiting threads stay zombies until init reaps
+them; fs backend ops take path strings; no W^X (the arm64 kernel image is
+RWX); arm64 IPS is hard-coded to 40 bits; device registration is unlocked;
+`global_state` inventory hygiene.
 
 ## Running it
 
