@@ -3669,6 +3669,24 @@ def check_domain_isolation():
 KERNEL_LOOSE_ALLOWED = frozenset({"main.c"})
 KERNEL_LOOSE_SUFFIXES = (".c", ".h", ".S", ".asm")
 
+# The kernel/ subdirectories (decision Q11, Linux kernel/ model) and why each
+# stays. A new one needs a reason here; syscalls, exec code and tests go to
+# their owners instead (Q2, Q6).
+KERNEL_SUBDIRS = {
+    "boot": "boot steps kmain() calls; no init/, kernel/main.c stays",
+    "entry": "syscall table, dispatch and handler prototypes (Q2)",
+    "futex": "Linux kernel/futex/: futex queues and their syscalls",
+    "irq": "Linux kernel/irq/: portable IRQ table",
+    "kexec": "kexec_load and the jump to the loaded image (maintainer)",
+    "panic": "Linux kernel/panic.c: BUG/OOPS, panic, fault description",
+    "power": "Linux kernel/power/ and reboot.c: shutdown and reboot",
+    "printk": "Linux kernel/printk/: console and kernel log",
+    "process": "process lifecycle and its syscalls (fork/exit/wait)",
+    "signals": "Linux kernel/signal.c: delivery and signal syscalls",
+    "sys": "Linux kernel/sys.c: system information (uname fields)",
+    "time": "Linux kernel/time/: clocks, timers and time syscalls",
+}
+
 
 def kernel_loose_files(kernel_dir: Path) -> list[str]:
     """Return the names of source files directly in @kernel_dir that are not
@@ -3678,6 +3696,15 @@ def kernel_loose_files(kernel_dir: Path) -> list[str]:
     return sorted(p.name for p in kernel_dir.iterdir()
                   if p.is_file() and p.suffix in KERNEL_LOOSE_SUFFIXES
                   and p.name not in KERNEL_LOOSE_ALLOWED)
+
+
+def kernel_unlisted_subdirs(kernel_dir: Path) -> list[str]:
+    """Return the subdirectories of @kernel_dir missing from KERNEL_SUBDIRS."""
+    if not kernel_dir.is_dir():
+        return []
+    return sorted(p.name for p in kernel_dir.iterdir()
+                  if p.is_dir() and p.name not in KERNEL_SUBDIRS
+                  and p.name not in SKIP_DIR_NAMES)
 
 
 def _kernel_loose_self_test() -> list[str]:
@@ -3691,11 +3718,13 @@ def _kernel_loose_self_test() -> list[str]:
             path = kdir / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("\n", encoding="utf-8")
+        (kdir / "syscalls").mkdir()
         got = kernel_loose_files(kdir)
+        got_dirs = kernel_unlisted_subdirs(kdir)
     expected = ["entry.S", "errno.c", "errno.h"]
-    if got != expected:
-        return [f"[kernel-loose-files] self-test: expected {expected}, "
-                f"got {got}"]
+    if got != expected or got_dirs != ["syscalls"]:
+        return [f"[kernel-loose-files] self-test: expected {expected} and "
+                f"['syscalls'], got {got} and {got_dirs}"]
     return []
 
 
@@ -3708,6 +3737,11 @@ def check_kernel_loose_files():
             "file, kernel/main.c; move it to its kernel/<responsibility>/ "
             "subdirectory, lib/ or its owner subsystem "
             "(rules/ir0-source-layout.md)")
+    for name in kernel_unlisted_subdirs(ROOT / "kernel"):
+        errors.append(
+            f"[kernel-loose-files] kernel/{name}/: not a Linux kernel/ "
+            "responsibility; move it to its owner subsystem or add it to "
+            "KERNEL_SUBDIRS with its reason (decision Q11)")
     return errors
 
 
