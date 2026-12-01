@@ -59,20 +59,21 @@ Feature and internal branches stay local; they are not pushed.
 - If the two remotes disagree on `dev`, stop and report; do not pick one by
   force.
 
-## `make integrate`
+## `make gate-check`
 
-`make integrate BRANCH=<branch> [GATES=full|quick|docs] [DRY_RUN=1]` runs the
-whole flow with the same gates for everyone (`scripts/integrate.sh`, gate
-registry `scripts/integrate/gates.tsv`). It refuses a branch that is not a
-fast-forward of dev, uncommitted changes in the branch or the main checkout,
-and `master`. Gates run in a temporary worktree under `nice`/`ionice`, one
-at a time (QEMU under `$TMPDIR/ir0-qemu.lock`), fail fast, one
-`name rc=N secs=S` line each in
+`make gate-check BRANCH=<branch> [GATES=full|quick|docs]` runs the same gate
+battery for everyone (`scripts/gate_check.sh`, registry
+`scripts/integrate/gates.tsv`) and reports; it only tests and serves data for
+the integration decision. It never merges, pushes or deletes branches: the
+person or agent integrating does the fast-forward, pushes `origin` then
+`mirror`, verifies both with `git ls-remote`, and removes the worktree and
+branch. It refuses a branch that is not a fast-forward of dev, uncommitted
+changes in the branch or the main checkout, and `master`. Gates run in a
+temporary worktree under `nice`/`ionice`, one at a time (QEMU under
+`$TMPDIR/ir0-qemu.lock`), fail fast, one `name rc=N secs=S` line each in
 `~/.cache/ir0-gates/integrate/<branch>/summary.txt`. `GATES=docs` is only
-accepted when the diff has no `.c/.h/.S/.asm/Makefile/.mk` file. On green it
-fast-forwards dev, pushes `origin` then `mirror` as separate commands,
-verifies both with `git ls-remote`, then removes the worktree and the branch.
-A push failure stops the script; nothing is retried.
+accepted when the diff has no `.c/.h/.S/.asm/Makefile/.mk` file. Exit 0 =
+green, 1 = a gate failed, 3 = stale (dev or the branch moved) or incomplete.
 
 ## Anti-patterns
 

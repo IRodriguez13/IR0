@@ -198,7 +198,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 **When it applies:** landing finished work.
 - `git worktree add ../IR0-wt/<topic> -b feat/<topic> dev`; do not edit a tree while its gates run.
 - Rebase on dev, `merge --ff-only`, `arch-guard` and `ctr` on dev, push `origin dev` and `mirror dev`.
-- `make integrate BRANCH=<b> [GATES=full|quick|docs] [DRY_RUN=1]` does all of this (gates, ff dev, push origin then mirror, verify); human and agent integrations use it.
+- `make gate-check BRANCH=<b> [GATES=full|quick|docs]` runs the gates and reports; it never merges, pushes or deletes branches. Humans and agents run it before integrating, then do the ff/push/verify/cleanup themselves.
 - Never push or merge `master`/`stable` unless asked that turn; never force-push dev; stop if remotes disagree.
 → rules/ir0-integration-flow.md
 

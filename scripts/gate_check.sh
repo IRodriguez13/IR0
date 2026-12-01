@@ -1,26 +1,26 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Integrate a branch into dev: gate battery on the branch tip, fast-forward
-# dev, push origin then mirror, verify both, drop the branch.
+# Run the gate battery on a branch tip and report whether it may be integrated
+# into dev. It only tests and reports: it never merges, pushes or deletes
+# branches; the person or agent integrating does that.
 #
-#   make integrate BRANCH=<branch> [GATES=full|quick|docs] [DRY_RUN=1]
+#   make gate-check BRANCH=<branch> [GATES=full|quick|docs]
 #
 # Gates are the registry scripts/integrate/gates.tsv. Summary, one line per
-# gate: $HOME/.cache/ir0-gates/integrate/<branch>/summary.txt. Never touches
-# master, never runs gates in the main checkout, never retries a push.
+# gate: $HOME/.cache/ir0-gates/integrate/<branch>/summary.txt. Never runs gates
+# in the main checkout.
 
 set -u
 
 BRANCH=${BRANCH:-${1:-}}
 GATES=${GATES:-full}
-DRY_RUN=${DRY_RUN:-0}
 BIGMEM_MIN_MB=${IR0_BIGMEM_MIN_MB:-4096}
 BIGMEM_WAIT_S=${IR0_BIGMEM_WAIT_S:-600}
 
-die() { echo "integrate: $*" >&2; exit 2; }
+die() { echo "gate-check: $*" >&2; exit 2; }
 
-[ -n "$BRANCH" ] || die "usage: make integrate BRANCH=<branch> [GATES=full|quick|docs] [DRY_RUN=1]"
+[ -n "$BRANCH" ] || die "usage: make gate-check BRANCH=<branch> [GATES=full|quick|docs]"
 
 # Low priority for everything below (host stays usable while gates run).
 if [ -z "${IR0_INTEGRATE_NICED:-}" ]; then
@@ -131,7 +131,7 @@ while IFS=$'\t' read -r name isa tiers flags args; do
 		echo "$name rc=SKIP secs=0 (free RAM $(freeram_mb) MB < $BIGMEM_MIN_MB MB after ${BIGMEM_WAIT_S}s)" >> "$SUMMARY"
 		fail_line=$(tail -1 "$SUMMARY")
 		echo "INCOMPLETE: $fail_line"
-		echo "integrate: not enough free RAM for $name; retry when the host is idle (IR0_BIGMEM_MIN_MB, IR0_BIGMEM_WAIT_S)" >&2
+		echo "gate-check: not enough free RAM for $name; retry when the host is idle (IR0_BIGMEM_MIN_MB, IR0_BIGMEM_WAIT_S)" >&2
 		exit 3
 	fi
 	run=(make -s -C "$WT" $cmd HOST_TMP="$HT")
@@ -151,35 +151,16 @@ while IFS=$'\t' read -r name isa tiers flags args; do
 	echo "$key" >> "$PASSED"
 done < "$TSV"
 
-# Another integration may have moved dev while the gates ran.
-git merge-base --is-ancestor dev "$BRANCH" || die "dev moved during the gates; rebase '$BRANCH' and rerun"
-[ "$(git rev-parse "$BRANCH")" = "$TIP" ] || die "'$BRANCH' moved during the gates; rerun"
-echo "GREEN: $(wc -l < "$SUMMARY") gates on $TIP (GATES=$GATES), summary $SUMMARY"
-
-step() {
-	if [ "$DRY_RUN" = 1 ]; then echo "DRY_RUN: $*"; return 0; fi
-	"$@"
-}
-stop() { echo "integrate: '$*' failed; stopping, nothing retried. Inspect before continuing." >&2; exit 4; }
-
-if [ "$MAIN_BRANCH" = dev ]; then
-	step git -C "$MAIN" merge --ff-only "$BRANCH" || stop merge
-else
-	step git -C "$MAIN" push . "$BRANCH:dev" || stop push-local
-fi
-step git -C "$MAIN" push origin dev || stop "push origin dev"
-step git -C "$MAIN" push mirror dev || stop "push mirror dev"
-
-if [ "$DRY_RUN" = 1 ]; then
-	echo "DRY_RUN: git ls-remote origin refs/heads/dev; git ls-remote mirror refs/heads/dev (expect $TIP)"
-else
-	for r in origin mirror; do
-		got=$(git -C "$MAIN" ls-remote "$r" refs/heads/dev | cut -f1)
-		[ "$got" = "$TIP" ] || { echo "integrate: $r dev is $got, expected $TIP" >&2; exit 4; }
-	done
-fi
+# Report only: the merge, the pushes and any branch cleanup stay with whoever
+# integrates. The script never changes dev, the remotes or the branch.
+STALE=""
+git merge-base --is-ancestor dev "$BRANCH" || STALE="dev moved during the gates; rebase '$BRANCH' and rerun before merging"
+[ "$(git rev-parse "$BRANCH")" = "$TIP" ] || STALE="'$BRANCH' moved during the gates; rerun"
 cleanup
-[ -z "$BRWT" ] || step git -C "$MAIN" worktree remove "$BRWT" || stop "worktree remove"
-step git -C "$MAIN" branch -d "$BRANCH" || stop "branch -d"
-echo "INTEGRATED: $BRANCH at $TIP on dev, origin and mirror$([ "$DRY_RUN" = 1 ] && echo " (DRY_RUN)")"
+echo "GREEN: $(wc -l < "$SUMMARY") gates on $TIP (GATES=$GATES), summary $SUMMARY"
+if [ -n "$STALE" ]; then
+	echo "STALE: $STALE"
+	exit 3
+fi
+echo "To integrate (run it yourself): ff dev to $TIP, then git push origin dev && git push mirror dev, then check both with git ls-remote."
 exit 0
