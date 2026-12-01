@@ -21,12 +21,15 @@
 #include <stdint.h>
 #include <fs/vfs.h>
 #include <asm/io.h>
+#include <ir0/delay.h>
 
 static void ata_reset_drive(uint8_t drive);
 static bool ata_identify_drive(uint8_t drive);
 static bool ata_wait_ready(uint8_t drive);
 
-#define ATA_WAIT_LOOPS 50000
+#define ATA_POLL_US           10UL
+#define ATA_CMD_TIMEOUT_US    30000000UL
+#define ATA_PROBE_TIMEOUT_US  100000UL
 #define ATA_MAX_RETRY  3
 
 static bool ata_wait_ready_probe(uint8_t drive);
@@ -121,129 +124,99 @@ static void ata_trace_status(const char *when, uint8_t drive, uint8_t status)
 }
 
 static void ata_trace_wait_fail(const char *fn, ata_poll_result_t res,
-				uint8_t drive, int loops, uint8_t status)
+				uint8_t drive, unsigned long waited_us,
+				uint8_t status)
 {
 	const char *tag = ata_poll_classify(res);
 
 	if (status & ATA_STATUS_ERR)
 	{
 		klog_info_fmt("ATA",
-			      "wait_fail fn=%s drive=0x%x loops=0x%x status=0x%x err_reg=0x%x",
-			      fn ? fn : "?", (unsigned)drive, (unsigned)loops,
+			      "wait_fail fn=%s drive=0x%x waited_us=%lu status=0x%x err_reg=0x%x",
+			      fn ? fn : "?", (unsigned)drive, waited_us,
 			      (unsigned)status,
 			      (unsigned)inb(ata_get_error_port(drive)));
 	}
 	else
 	{
 		klog_info_fmt("ATA",
-			      "wait_fail fn=%s drive=0x%x loops=0x%x status=0x%x",
-			      fn ? fn : "?", (unsigned)drive, (unsigned)loops,
+			      "wait_fail fn=%s drive=0x%x waited_us=%lu status=0x%x",
+			      fn ? fn : "?", (unsigned)drive, waited_us,
 			      (unsigned)status);
 	}
 	if (tag)
 		ata_emit_classify(tag);
 }
 
-static ata_poll_result_t ata_poll_not_busy(uint8_t drive, int *loops_out,
-					   uint8_t *status_out)
+/*
+ * Wait for BSY to clear (want == 0) or for DRQ (want == ATA_STATUS_DRQ).
+ *
+ * The wait is bounded by time, not by status reads: an emulated drive (QEMU)
+ * completes a sector on its I/O thread whenever the host schedules it, so a
+ * busy host stretched a command past a fixed number of reads and the request
+ * failed with BSY still set. Commands get the Linux block request timeout
+ * (30 s); probing an empty slot gets ATA_PROBE_TIMEOUT_US.
+ */
+static ata_poll_result_t ata_poll(uint8_t drive, uint8_t want,
+				  unsigned long timeout_us,
+				  unsigned long *waited_out, uint8_t *status_out)
 {
 	uint16_t status_port = ata_get_status_port(drive);
-	int i;
+	unsigned long waited = 0;
+	ata_poll_result_t res;
+	uint8_t status;
 
-	for (i = 0; i < ATA_WAIT_LOOPS; i++)
+	for (;;)
 	{
-		uint8_t status = inb(status_port);
-
+		status = inb(status_port);
 		if (status == 0xFF)
 		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_FLOATING;
+			res = ATA_POLL_FLOATING;
+			break;
 		}
 		if (status & ATA_STATUS_ERR)
 		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_ERR;
+			res = ATA_POLL_ERR;
+			break;
 		}
 		if (status & ATA_STATUS_DF)
 		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_DF;
+			res = ATA_POLL_DF;
+			break;
 		}
-		if (!(status & ATA_STATUS_BSY))
+		if (!(status & ATA_STATUS_BSY) &&
+		    (!want || (status & want)))
 		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_OK;
+			res = ATA_POLL_OK;
+			break;
 		}
+		if (waited >= timeout_us)
+		{
+			res = want ? ATA_POLL_DRQ_TIMEOUT : ATA_POLL_BSY_TIMEOUT;
+			break;
+		}
+		udelay(ATA_POLL_US);
+		waited += ATA_POLL_US;
 	}
-
-	if (loops_out)
-		*loops_out = ATA_WAIT_LOOPS;
+	if (waited_out)
+		*waited_out = waited;
 	if (status_out)
-		*status_out = inb(status_port);
-	return ATA_POLL_BSY_TIMEOUT;
+		*status_out = status;
+	return res;
 }
 
-static ata_poll_result_t ata_poll_drq(uint8_t drive, int *loops_out,
+static ata_poll_result_t ata_poll_not_busy(uint8_t drive,
+					   unsigned long *waited_out,
+					   uint8_t *status_out)
+{
+	return ata_poll(drive, 0, ATA_CMD_TIMEOUT_US, waited_out, status_out);
+}
+
+static ata_poll_result_t ata_poll_drq(uint8_t drive, unsigned long *waited_out,
 				      uint8_t *status_out)
 {
-	uint16_t status_port = ata_get_status_port(drive);
-	int i;
-
-	for (i = 0; i < ATA_WAIT_LOOPS; i++)
-	{
-		uint8_t status = inb(status_port);
-
-		if (status == 0xFF)
-		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_FLOATING;
-		}
-		if (status & ATA_STATUS_ERR)
-		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_ERR;
-		}
-		if (status & ATA_STATUS_DF)
-		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_DF;
-		}
-		if (status & ATA_STATUS_DRQ)
-		{
-			if (loops_out)
-				*loops_out = i;
-			if (status_out)
-				*status_out = status;
-			return ATA_POLL_OK;
-		}
-	}
-
-	if (loops_out)
-		*loops_out = ATA_WAIT_LOOPS;
-	if (status_out)
-		*status_out = inb(status_port);
-	return ATA_POLL_DRQ_TIMEOUT;
+	return ata_poll(drive, ATA_STATUS_DRQ, ATA_CMD_TIMEOUT_US, waited_out,
+			status_out);
 }
 
 static void ata_recover_after_error(uint8_t drive)
@@ -424,6 +397,14 @@ static bool ata_identify_drive(uint8_t drive)
     
     // Send IDENTIFY command
     outb(command_port, ATA_CMD_IDENTIFY);
+    ata_io_delay(drive);
+    /* Status 0 after IDENTIFY: no device behind this select. */
+    if (inb(ata_get_status_port(drive)) == 0)
+    {
+        klog_info_fmt("ATA", "CLASSIFY ATA_PROBE_ABSENT drive=0x%x",
+                      (unsigned)drive);
+        return false;
+    }
     
     // Wait for response
     if (!ata_wait_drq_probe(drive)) 
@@ -512,14 +493,14 @@ static bool ata_identify_drive(uint8_t drive)
 
 static bool ata_wait_ready(uint8_t drive)
 {
-	int loops = 0;
+	unsigned long waited_us = 0;
 	uint8_t status = 0;
 	ata_poll_result_t res;
 
-	res = ata_poll_not_busy(drive, &loops, &status);
+	res = ata_poll_not_busy(drive, &waited_us, &status);
 	if (res != ATA_POLL_OK)
 	{
-		ata_trace_wait_fail("wait_ready", res, drive, loops, status);
+		ata_trace_wait_fail("wait_ready", res, drive, waited_us, status);
 		return false;
 	}
 	return true;
@@ -527,22 +508,23 @@ static bool ata_wait_ready(uint8_t drive)
 
 static bool ata_wait_ready_probe(uint8_t drive)
 {
-	int loops = 0;
+	unsigned long waited_us = 0;
 	uint8_t status = 0;
 
-	return ata_poll_not_busy(drive, &loops, &status) == ATA_POLL_OK;
+	return ata_poll(drive, 0, ATA_PROBE_TIMEOUT_US, &waited_us, &status) ==
+	       ATA_POLL_OK;
 }
 
 static bool ata_wait_drq(uint8_t drive)
 {
-	int loops = 0;
+	unsigned long waited_us = 0;
 	uint8_t status = 0;
 	ata_poll_result_t res;
 
-	res = ata_poll_drq(drive, &loops, &status);
+	res = ata_poll_drq(drive, &waited_us, &status);
 	if (res != ATA_POLL_OK)
 	{
-		ata_trace_wait_fail("wait_drq", res, drive, loops, status);
+		ata_trace_wait_fail("wait_drq", res, drive, waited_us, status);
 		return false;
 	}
 	return true;
@@ -550,10 +532,11 @@ static bool ata_wait_drq(uint8_t drive)
 
 static bool ata_wait_drq_probe(uint8_t drive)
 {
-	int loops = 0;
+	unsigned long waited_us = 0;
 	uint8_t status = 0;
 
-	return ata_poll_drq(drive, &loops, &status) == ATA_POLL_OK;
+	return ata_poll(drive, ATA_STATUS_DRQ, ATA_PROBE_TIMEOUT_US, &waited_us,
+			&status) == ATA_POLL_OK;
 }
 
 static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
@@ -573,7 +556,7 @@ static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
 
 	for (attempt = 0; attempt < ATA_MAX_RETRY; attempt++)
 	{
-		int loops = 0;
+		unsigned long waited_us = 0;
 		ata_poll_result_t poll_res;
 
 		if (attempt > 0)
@@ -584,10 +567,10 @@ static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
 		status = inb(ata_get_status_port(drive));
 		ata_trace_status("after_select", drive, status);
 
-		poll_res = ata_poll_not_busy(drive, &loops, &status);
+		poll_res = ata_poll_not_busy(drive, &waited_us, &status);
 		if (poll_res != ATA_POLL_OK)
 		{
-			ata_trace_wait_fail("pre_cmd_ready", poll_res, drive, loops,
+			ata_trace_wait_fail("pre_cmd_ready", poll_res, drive, waited_us,
 					    status);
 			continue;
 		}
@@ -617,10 +600,10 @@ static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
 				      (unsigned)((uintptr_t)buffer & 0xFU));
 		}
 
-		poll_res = ata_poll_drq(drive, &loops, &status);
+		poll_res = ata_poll_drq(drive, &waited_us, &status);
 		if (poll_res != ATA_POLL_OK)
 		{
-			ata_trace_wait_fail("sector_drq", poll_res, drive, loops,
+			ata_trace_wait_fail("sector_drq", poll_res, drive, waited_us,
 					    status);
 			continue;
 		}
@@ -628,11 +611,11 @@ static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
 		for (int i = 0; i < 256; i++)
 			buffer16[i] = inw(data_port);
 
-		poll_res = ata_poll_not_busy(drive, &loops, &status);
+		poll_res = ata_poll_not_busy(drive, &waited_us, &status);
 		if (poll_res != ATA_POLL_OK)
 		{
 			ata_trace_wait_fail("post_sector_ready", poll_res, drive,
-					    loops, status);
+					    waited_us, status);
 			continue;
 		}
 
@@ -660,6 +643,7 @@ static bool ata_read_multi_pio(uint8_t drive, uint32_t lba, uint8_t num_sectors,
 	int sector;
 
 	outb(drive_head_port, drive_select | 0x40);
+	ata_io_delay(drive);
 	if (!ata_wait_ready(drive))
 		return false;
 
@@ -669,6 +653,7 @@ static bool ata_read_multi_pio(uint8_t drive, uint32_t lba, uint8_t num_sectors,
 	outb(lba_high_port, (lba >> 16) & 0xFF);
 	outb(drive_head_port, drive_select | 0x40 | ((lba >> 24) & 0x0F));
 	outb(command_port, ATA_CMD_READ_SECTORS);
+	ata_io_delay(drive);
 
 	for (sector = 0; sector < num_sectors; sector++)
 	{
@@ -764,6 +749,7 @@ static bool ata_write_one_sector_pio(uint8_t drive, uint32_t lba, const void *bu
 	int i;
 
 	outb(drive_head_port, drive_select | 0x40);
+	ata_io_delay(drive);
 	if (!ata_wait_ready(drive))
 		return false;
 
@@ -773,12 +759,14 @@ static bool ata_write_one_sector_pio(uint8_t drive, uint32_t lba, const void *bu
 	outb(lba_high_port, (lba >> 16) & 0xFF);
 	outb(drive_head_port, drive_select | 0x40 | ((lba >> 24) & 0x0F));
 	outb(command_port, ATA_CMD_WRITE_SECTORS);
+	ata_io_delay(drive);
 
 	if (!ata_wait_drq(drive))
 		return false;
 
 	for (i = 0; i < 256; i++)
 		outw(data_port, buffer16[i]);
+	ata_io_delay(drive);
 
 	return ata_wait_ready(drive);
 }
