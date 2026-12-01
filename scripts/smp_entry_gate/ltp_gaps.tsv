@@ -8,7 +8,7 @@ pipe-ioctl	pipe2 flags (O_DIRECT/O_NOTIFICATION), F_SETPIPE_SZ, FIONREAD	pipe12 
 fcntl-locks	F_GETLK/F_SETLK return EINVAL	fcntl05 fcntl09	fs/vfs	large: POSIX record lock table
 select-semantics	FIFO select readiness count, invalid fd set not rejected	select01 select03	fs/poll	small: EBADF on bad fd, count both ready sets
 creat-einval	creat() with these flags/path returns EINVAL	dup06 dup203 dup205	fs/vfs	small: find the flag combination rejected; needs repro
-path-enotdir	path through a regular file returns ENOENT instead of ENOTDIR	getcwd03 unlink07	fs/vfs	small: ENOTDIR in path walk
+path-enotdir	path through a regular file returns ENOENT instead of ENOTDIR; empty exec file ENOENT instead of ENOEXEC	getcwd03 unlink07 execve03 link04	fs/vfs	small: ENOTDIR in path walk; ENOEXEC for an empty image
 getcwd-erange	getcwd with short buffer gives EFAULT, not ERANGE	getcwd01	fs/vfs	small: size check before copy
 times-stime	tms_stime stays 0: no tick lands in kernel mode	times03	kernel/sched	large: system-time accounting (needs interruptible syscalls)
 thread-ids	clone threads report parent's tid / ppid, CLONE_CHILD_SETTID	clone08 gettid02	kernel/clone	small: per-thread tid and ctid write
@@ -29,3 +29,10 @@ slow-fork	pipe13: 100 forks exceed 30 s (0.4 s per child)	pipe13	kernel/fork	lar
 sig-exit-segv	x86_64 SIGSEGV or kill at exit after PASS (signal frames)	rt_sigaction01 rt_sigprocmask01 signal06	arch/x86_64 signal	large: x86_64 signal return/exit path; needs repro
 lstat-symlink	lstat reports wrong symlink size/mode on x86_64	lstat01	fs/vfs	small: symlink st_size
 o-tmpfile	O_TMPFILE not supported	openat03	fs/vfs	large: tmpfile inodes and linkat
+kconfig-symbols	/boot/config lacks the Linux CONFIG_* names IR0 implements (EVENTFD, TIME_NS, UBSAN_SIGNED_OVERFLOW); TIME_NS unimplemented	eventfd01 eventfd02 eventfd03 eventfd04 eventfd05 clock_gettime03 clock_nanosleep03 sysinfo03 kill13	build/kernel	small: export a Linux-named config fragment for implemented features; TIME_NS large
+chown-group-perm	owner chown(-1, gid) to a group it belongs to returns EPERM	chown03 fchown03	fs/attr	small: Linux chown_ok/inode_change_ok group rule
+setgid-dir	new entries in a setgid directory do not inherit the group or S_ISGID	mkdir02 open10	fs/vfs	small: inode_init_owner semantics
+symlink-eloop	symlink loop gives ENAMETOOLONG instead of ELOOP	lstat02 readlink03 stat03	fs/namei	small: ELOOP before length overflow
+perm-nonroot	O_NOATIME owner check, sticky-dir rmdir and truncate permission checks missing	open02 rmdir03 truncate03	fs/vfs	small: Linux may_delete/O_NOATIME/truncate checks
+setpgid-exec	setpgid on a child that already exec'd succeeds instead of EACCES	setpgid03	kernel/process	small: track did_exec
+nice-eperm	nice() raise by non-root returns EACCES instead of EPERM (arm64)	nice04	sched	small: EPERM per setpriority rules
