@@ -1207,6 +1207,12 @@ arch-guard:
 smp-entry-gate:
 	@python3 $(KERNEL_ROOT)/scripts/smp_entry_gate.py
 
+# Integrate a branch into dev through the gate battery (scripts/integrate.sh)
+.PHONY: integrate
+integrate:
+	@test -n "$(BRANCH)" || { echo "usage: make integrate BRANCH=<branch> [GATES=full|quick|docs] [DRY_RUN=1]"; exit 2; }
+	@BRANCH="$(BRANCH)" GATES="$(or $(GATES),full)" DRY_RUN="$(or $(DRY_RUN),0)" $(KERNEL_ROOT)/scripts/integrate.sh
+
 # Host↔guest clipboard via 9p dennis (.ir0/clipboard → guest ir0-paste)
 # HELP
 
@@ -1325,6 +1331,7 @@ help:
 	@echo "  make ctr                     Merge gate (includes the daily matrix)"
 	@echo "  make arch-guard              Architecture boundary"
 	@echo "  make smp-entry-gate          SMP entry gate (non-zero until SMP may start)"
+	@echo "  make integrate BRANCH=<b>    gate battery (GATES=full|quick|docs) then ff dev, push origin+mirror"
 	@echo "  make build-matrix-min        Daily .config matrix"
 	@echo "  make build-matrix-full       Daily matrix plus CI cases"
 	@echo "  make test                    Test TUI"

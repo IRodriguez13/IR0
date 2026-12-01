@@ -165,6 +165,7 @@ that image is missing. `DISK=none` boots the kernel with no root disk.
 | `make build-matrix-full` | `build-matrix-min` plus scheduler, split storage, USB and Bluetooth; for CI |
 | `make arch-guard` | Architecture boundary checks (`scripts/architecture_guard.py`) |
 | `make smp-entry-gate` | SMP entry gate: PASS/FAIL/UNKNOWN per criterion, non-zero until SMP work may start ([`smp-entry-gate.md`](ai_driven_dev/smp-entry-gate.md)); not part of `test-fast` |
+| `make integrate BRANCH=<b> [GATES=full\|quick\|docs] [DRY_RUN=1]` | `scripts/integrate.sh`: refuses non-ff, dirty trees and master; runs the gate registry `scripts/integrate/gates.tsv` (158 gates for `full`) in a temporary worktree at low priority, fail-fast, summary in `~/.cache/ir0-gates/integrate/<branch>/summary.txt`; on green ff-merges dev, pushes origin then mirror, verifies with `ls-remote`, drops the branch and its worktree. `docs` only for diffs without `.c/.h/.S/.asm/Makefile/.mk` |
 | `make repo-hygiene-guard` | Repository hygiene (`scripts/repo_hygiene_guard.py`) |
 | `make health` | `kernel-analyze` + text budget + memsafe + kernel tests |
 | `make tests` | Build the in-kernel test kernel, kernel-memsafe harness and host tests |

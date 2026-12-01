@@ -59,6 +59,21 @@ Feature and internal branches stay local; they are not pushed.
 - If the two remotes disagree on `dev`, stop and report; do not pick one by
   force.
 
+## `make integrate`
+
+`make integrate BRANCH=<branch> [GATES=full|quick|docs] [DRY_RUN=1]` runs the
+whole flow with the same gates for everyone (`scripts/integrate.sh`, gate
+registry `scripts/integrate/gates.tsv`). It refuses a branch that is not a
+fast-forward of dev, uncommitted changes in the branch or the main checkout,
+and `master`. Gates run in a temporary worktree under `nice`/`ionice`, one
+at a time (QEMU under `$TMPDIR/ir0-qemu.lock`), fail fast, one
+`name rc=N secs=S` line each in
+`~/.cache/ir0-gates/integrate/<branch>/summary.txt`. `GATES=docs` is only
+accepted when the diff has no `.c/.h/.S/.asm/Makefile/.mk` file. On green it
+fast-forwards dev, pushes `origin` then `mirror` as separate commands,
+verifies both with `git ls-remote`, then removes the worktree and the branch.
+A push failure stops the script; nothing is retried.
+
 ## Anti-patterns
 
 - Implementing a second feature in the tree whose gates are still running.
