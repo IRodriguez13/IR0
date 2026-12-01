@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: vdso.c
+ * File: exec_vdso.c
  * Description: Map built-in vDSO (AT_SYSINFO_EHDR) for the clock_gettime fast path (vdso(7)).
  */
 

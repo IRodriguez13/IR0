@@ -450,12 +450,12 @@ KERNEL_OBJS = \
     kernel/process/wait.o \
     kernel/process/wait_audit.o \
     kernel/process/wait_state.o \
-    kernel/exec/saved_environ.o \
+    fs/exec_environ.o \
     fs/fdtable_init.o \
     fs/fdtable.o \
     mm/process_mm.o \
     kernel/signals/default_action.o \
-    kernel/exec/vdso.o \
+    fs/exec_vdso.o \
     kernel/signals/sigtramp.o \
 	kernel/time/clock_wait.o \
 	kernel/time/clock_accounting.o \

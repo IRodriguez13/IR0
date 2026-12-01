@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: saved_environ.c
+ * File: exec_environ.c
  * Description: Exec-time environ/cmdline cache for /proc/<pid>/environ and cmdline.
  */
 
