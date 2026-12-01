@@ -203,6 +203,10 @@ int process_signals_clone(process_t *dst, const process_t *src,
 	/* Linux: interval timers are not inherited by the child. */
 	dst->it_real_expire_ms = 0;
 	dst->it_real_interval_ms = 0;
+	dst->it_virt_value_ms = 0;
+	dst->it_virt_interval_ms = 0;
+	dst->it_prof_value_ms = 0;
+	dst->it_prof_interval_ms = 0;
 	dst->sighand = NULL;
 	/* Nothing pending; a thread joins its creator's group (CLONE_THREAD). */
 	if (signals_task_init(dst, src, flags) < 0)

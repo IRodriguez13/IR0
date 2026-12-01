@@ -251,6 +251,14 @@ typedef struct process
 	 */
 	uint64_t it_real_expire_ms;
 	uint64_t it_real_interval_ms;
+	/*
+	 * ITIMER_VIRTUAL and ITIMER_PROF: CPU time left before the signal
+	 * and the reload, in ticks (1 ms) charged to this task.
+	 */
+	uint64_t it_virt_value_ms;
+	uint64_t it_virt_interval_ms;
+	uint64_t it_prof_value_ms;
+	uint64_t it_prof_interval_ms;
 
 	/* Signal management. Pending and masks stay on the task. */
 	/* Sent to this thread (tkill, faults); signal N is bit N-1. */
@@ -790,6 +798,7 @@ void process_save_user_exception_frame(void *frame);
 process_t *get_process_list(void);
 /* Called from clock_tick — fire ITIMER_REAL → SIGALRM. */
 void process_itimer_tick(uint64_t now_ms);
+void process_itimer_cpu_tick(process_t *p);
 pid_t process_get_next_pid(void);
 pid_t process_last_assigned_pid(void);
 /* Tasks created since boot, threads included (/proc/stat processes). */

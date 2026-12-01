@@ -51,6 +51,22 @@ static void ms_to_timeval(uint64_t ms, struct timeval *tv)
 	tv->tv_usec = (suseconds_t)((ms % 1000UL) * 1000UL);
 }
 
+/* The CPU-time timer @which selects (ITIMER_VIRTUAL or ITIMER_PROF). */
+static void itimer_cpu_slots(process_t *p, int which, uint64_t **value,
+			     uint64_t **interval)
+{
+	if (which == ITIMER_VIRTUAL)
+	{
+		*value = &p->it_virt_value_ms;
+		*interval = &p->it_virt_interval_ms;
+	}
+	else
+	{
+		*value = &p->it_prof_value_ms;
+		*interval = &p->it_prof_interval_ms;
+	}
+}
+
 static void itimer_fill_old(process_t *p, uint64_t now, struct itimerval *old)
 {
 	uint64_t rem = 0;
@@ -104,6 +120,33 @@ void process_itimer_tick(uint64_t now_ms)
 		if (!(signal_pending_set(p) & SIGNAL_MASK(SIGALRM)))
 			(void)send_signal((int)p->task.pid, SIGALRM);
 	}
+}
+
+static void itimer_cpu_charge(process_t *p, uint64_t *value,
+			      uint64_t interval, int sig)
+{
+	if (*value == 0)
+		return;
+	if (--*value != 0)
+		return;
+	*value = interval;
+	if (!(signal_pending_set(p) & SIGNAL_MASK(sig)))
+		(void)send_signal((int)p->task.pid, sig);
+}
+
+/*
+ * process_itimer_cpu_tick - Charge one tick of @p's CPU time to its
+ * ITIMER_VIRTUAL and ITIMER_PROF (Linux account_process_tick()). A tick
+ * that clock_tick() charges to user time counts for both.
+ */
+void process_itimer_cpu_tick(process_t *p)
+{
+	if (!p)
+		return;
+	itimer_cpu_charge(p, &p->it_virt_value_ms, p->it_virt_interval_ms,
+			  SIGVTALRM);
+	itimer_cpu_charge(p, &p->it_prof_value_ms, p->it_prof_interval_ms,
+			  SIGPROF);
 }
 
 int64_t sys_gettimeofday(struct timeval *tv, void *tz)
@@ -408,13 +451,22 @@ int64_t sys_getitimer(int which, struct itimerval *curr_value)
 
 	if (!current_process)
 		return -ESRCH;
-	if (which != ITIMER_REAL)
+	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
 	if (!curr_value)
 		return -EFAULT;
 
 	now = clock_get_uptime_milliseconds();
 	itimer_fill_old(current_process, now, &old);
+	if (which != ITIMER_REAL)
+	{
+		uint64_t *value;
+		uint64_t *interval;
+
+		itimer_cpu_slots(current_process, which, &value, &interval);
+		ms_to_timeval(*value, &old.it_value);
+		ms_to_timeval(*interval, &old.it_interval);
+	}
 	if (copy_to_user(curr_value, &old, sizeof(old)) != 0)
 		return -EFAULT;
 	return 0;
@@ -431,11 +483,20 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 
 	if (!current_process)
 		return -ESRCH;
-	if (which != ITIMER_REAL)
+	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
 
 	now = clock_get_uptime_milliseconds();
 	itimer_fill_old(current_process, now, &old);
+	if (which != ITIMER_REAL)
+	{
+		uint64_t *value;
+		uint64_t *interval;
+
+		itimer_cpu_slots(current_process, which, &value, &interval);
+		ms_to_timeval(*value, &old.it_value);
+		ms_to_timeval(*interval, &old.it_interval);
+	}
 
 	if (old_value)
 	{
@@ -456,6 +517,17 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 
 	value_ms = timeval_to_ms(&kval.it_value);
 	interval_ms = timeval_to_ms(&kval.it_interval);
+
+	if (which != ITIMER_REAL)
+	{
+		uint64_t *value;
+		uint64_t *interval;
+
+		itimer_cpu_slots(current_process, which, &value, &interval);
+		*value = value_ms;
+		*interval = value_ms ? interval_ms : 0;
+		return 0;
+	}
 
 	if (value_ms == 0)
 	{

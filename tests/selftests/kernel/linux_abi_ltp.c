@@ -283,3 +283,51 @@ int ltp_priority_pgrp_and_user(void)
 	EXPECT_ERR(S2(SYS_getpriority, 3, 0), EINVAL);
 	return CONF_PASS;
 }
+
+static volatile int g_vtalrm;
+
+static void on_vtalrm(int sig)
+{
+	(void)sig;
+	g_vtalrm++;
+}
+
+/*
+ * ITIMER_VIRTUAL and ITIMER_PROF count the task's CPU time and signal it
+ * (LTP setitimer01/getitimer02 expect them; a bad pointer is EFAULT).
+ */
+int ltp_itimer_virtual_prof(void)
+{
+	struct itimerval it;
+	struct itimerval old;
+	long pid;
+	int status = 0;
+
+	rt_fill(&it, 0, sizeof(it));
+	it.it_value.tv_sec = 10;
+	EXPECT(S3(SYS_setitimer, ITIMER_PROF, &it, 0), 0);
+	EXPECT(S2(SYS_getitimer, ITIMER_PROF, &old), 0);
+	CHECK(old.it_value.tv_sec > 8 && old.it_value.tv_sec <= 10);
+	rt_fill(&it, 0, sizeof(it));
+	EXPECT(S3(SYS_setitimer, ITIMER_PROF, &it, 0), 0);
+	EXPECT_ERR(S2(SYS_getitimer, ITIMER_VIRTUAL, (void *)-1L), EFAULT);
+	EXPECT_ERR(S3(SYS_setitimer, ITIMER_VIRTUAL, &it, (void *)-1L), EFAULT);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		rt_fill(&it, 0, sizeof(it));
+		it.it_value.tv_usec = 20000;
+		it.it_interval.tv_usec = 20000;
+		if (rt_sigaction(SIGVTALRM, on_vtalrm, 0, 0) != 0 ||
+		    S3(SYS_setitimer, ITIMER_VIRTUAL, &it, 0) != 0)
+			rt_exit(2);
+		while (g_vtalrm < 3)
+			;
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	return CONF_PASS;
+}
+

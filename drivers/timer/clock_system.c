@@ -258,6 +258,7 @@ void clock_tick(void)
 		{
 			cur->utime++;
 			clock_cpu_user++;
+			process_itimer_cpu_tick(cur);
 		}
 		else
 		{
