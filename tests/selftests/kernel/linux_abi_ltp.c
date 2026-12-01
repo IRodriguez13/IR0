@@ -13,6 +13,7 @@
 
 #include "conf.h"
 
+#include <dirent.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -434,5 +435,53 @@ int ltp_uname_release_linux_compatible(void)
 	CHECK(rt_memeq(buf, "Linux version ", 14));
 	len = rt_strlen(u.release);
 	CHECK(rt_memeq(buf + 14, u.release, len) && buf[14 + len] == ' ');
+	return CONF_PASS;
+}
+
+/*
+ * Every task's /proc/<pid>/stat, status and statm can be read, kernel
+ * threads included (an RSS walk over the kernel root they borrow killed
+ * arm64; LTP's runner probes every task between tests).
+ */
+int ltp_proc_stat_every_task(void)
+{
+	static const char *const files[] = { "/stat", "/status", "/statm" };
+	static char dents[4096];
+	static char path[64];
+	static char buf[1024];
+	long dfd;
+	long n;
+	long pos;
+	long fd;
+	long tasks = 0;
+	unsigned int i;
+
+	OK(dfd, S4(SYS_openat, AT_FDCWD, "/proc", O_RDONLY | O_DIRECTORY, 0));
+	while ((n = S3(SYS_getdents64, dfd, dents, sizeof(dents))) > 0)
+	{
+		for (pos = 0; pos < n;)
+		{
+			struct dirent *d = (struct dirent *)(dents + pos);
+
+			pos += d->d_reclen;
+			if (d->d_name[0] < '1' || d->d_name[0] > '9')
+				continue;
+			tasks++;
+			for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+			{
+				path[0] = '\0';
+				rt_cat(path, sizeof(path), "/proc/");
+				rt_cat(path, sizeof(path), d->d_name);
+				rt_cat(path, sizeof(path), files[i]);
+				fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+				if (fd < 0)
+					continue; /* exited meanwhile */
+				(void)S3(SYS_read, fd, buf, sizeof(buf));
+				S1(SYS_close, fd);
+			}
+		}
+	}
+	S1(SYS_close, dfd);
+	CHECK(tasks > 1);
 	return CONF_PASS;
 }

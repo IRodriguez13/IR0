@@ -113,7 +113,12 @@ void mm_count_user_pages(const mm_struct_t *mm, uint64_t *resident_pages,
 		*resident_pages = 0;
 	if (page_table_pages)
 		*page_table_pages = 0;
-	if (!mm || !mm->page_directory)
+	/*
+	 * A kernel thread borrows the kernel root (owns_tables 0): it has no
+	 * user pages, as a Linux kthread has no mm. On arm64 that root is not
+	 * reachable through the direct map at all.
+	 */
+	if (!mm || !mm->page_directory || !mm->owns_tables)
 		return;
 
 	root = mm->page_directory;
@@ -189,7 +194,7 @@ uint64_t mm_count_resident_range(const mm_struct_t *mm, uint64_t start,
 	uint64_t count = 0;
 	uint64_t va;
 
-	if (!mm || !mm->page_directory || end < start)
+	if (!mm || !mm->page_directory || !mm->owns_tables || end < start)
 		return 0;
 	for (va = start & ~(page - 1); va < end; va += page)
 	{
