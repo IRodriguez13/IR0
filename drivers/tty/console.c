@@ -17,6 +17,7 @@
 #include <ir0/console.h>
 #include <ir0/paging.h>
 #include <ir0/console_backend.h>
+#include <ir0/tty.h>
 #include <ir0/cred.h>
 #include <ir0/tty_smoke.h>
 #include <d1_12_read_diag.h>
@@ -203,6 +204,26 @@ static char tty_normalize_input(char c)
 	return c;
 }
 
+static int tty_emit_screen(void *ctx, const char *buf, size_t len)
+{
+	console_backend_write(buf, len, *(const uint8_t *)ctx);
+	return 0;
+}
+
+static int tty_emit_mirror(void *ctx, const char *buf, size_t len)
+{
+	(void)ctx;
+	console_backend_write_serial(buf, len);
+	return 0;
+}
+
+/* Every console byte (write, echo) leaves through the n_tty policy. */
+static void tty_output(const char *buf, size_t len, uint8_t color)
+{
+	tty_termios_ensure();
+	(void)n_tty_output(&tty_termios, buf, len, tty_emit_screen, &color);
+}
+
 static void tty_echo_char(char c)
 {
 	char echo_buf[4];
@@ -230,7 +251,7 @@ static void tty_echo_char(char c)
 	}
 
 	if (echo_len > 0)
-		console_backend_write(echo_buf, echo_len, IR0_TTY_ECHO_COLOR);
+		tty_output(echo_buf, echo_len, IR0_TTY_ECHO_COLOR);
 }
 
 static void tty_canon_erase(void)
@@ -306,7 +327,7 @@ static int tty_canon_feed(char c)
 		{
 			char nl = '\n';
 
-			console_backend_write(&nl, 1, IR0_TTY_ECHO_COLOR);
+			tty_output(&nl, 1, IR0_TTY_ECHO_COLOR);
 		}
 		canon_readq_len = 0;
 		canon_readq_pos = 0;
@@ -700,28 +721,9 @@ static int64_t tty_read_kernel(char *kbuf, size_t count, int nonblock)
 
 static int64_t tty_write_kernel(const char *kbuf, size_t count, uint8_t color)
 {
-	size_t i;
-
 	if (!kbuf)
 		return -EFAULT;
-
-	tty_termios_ensure();
-
-	for (i = 0; i < count; i++)
-	{
-		char c = kbuf[i];
-
-		if (c == '\n' &&
-		    (tty_termios.c_oflag & (IR0_OFLAG_OPOST | IR0_OFLAG_ONLCR)) ==
-		    (IR0_OFLAG_OPOST | IR0_OFLAG_ONLCR))
-		{
-			char cr = '\r';
-
-			console_backend_write(&cr, 1, color);
-		}
-		console_backend_write(&c, 1, color);
-	}
-
+	tty_output(kbuf, count, color);
 	return (int64_t)count;
 }
 
@@ -912,6 +914,19 @@ int64_t ir0_console_read(void *kbuf, size_t count, int nonblock)
 	d1_16_tty_read_pre(current_process, 0, nonblock,
 			   (uintptr_t)(void *)&canon_readq);
 	return tty_read_kernel((char *)kbuf, count, nonblock);
+}
+
+/*
+ * The console's serial side only (the framebuffer belongs to a KD_GRAPHICS
+ * client): same output processing as ir0_console_write().
+ */
+int64_t ir0_console_write_serial(const void *kbuf, size_t count)
+{
+	if (!kbuf)
+		return -EFAULT;
+	tty_termios_ensure();
+	(void)n_tty_output(&tty_termios, kbuf, count, tty_emit_mirror, NULL);
+	return (int64_t)count;
 }
 
 int64_t ir0_console_write(const void *kbuf, size_t count, uint8_t color)

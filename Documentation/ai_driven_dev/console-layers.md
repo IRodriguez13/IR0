@@ -17,16 +17,16 @@ Decision Q8: split the text console into three layers, as Linux does:
 
 ## Current call graph
 
-Who calls whom after steps 1–5 and 7 (step 6 left undone), file by file.
+Who calls whom after steps 1–7, file by file.
 
 | Caller | Calls | Notes |
 |--------|-------|-------|
 | `fs/devfs_console.c` (`/dev/console`, `/dev/tty`) | `ir0_console_read/write` | tty entry points |
-| `kernel/syscalls/fs_rw.c` (fd 1/2 not redirected) | `console_backend_write`, `console_backend_write_serial` | Still bypasses the tty (no OPOST/ONLCR). Graphical console: serial only |
+| `kernel/syscalls/fs_rw.c` (fd 1/2 not redirected) | `ir0_console_write`, `ir0_console_write_serial` | Same n_tty output processing as tty writes. Graphical console: serial only |
 | `arch/x86-64/.../keyboard.c` | `ir0_console_keypress` | Input into the line discipline |
 | `drivers/tty/console.c` (tty: termios, canon, ISIG, fg pgrp, waiters) | `console_backend_write` (echo, output), `console_get_width/height/geometry` (TIOCGWINSZ), `console_backend_userspace_handoff` | tty reaches into the video console for window size |
 | `drivers/tty/console_backend.c` (facade) | `vt_*`, `tty_serial_mirror_*` | Public entry points only. Does not own the screen gate or the mirror |
-| `drivers/tty/tty_mirror.c` | `serial_putchar` | TTY serial mirror. LF becomes CR LF. Off after handoff when `CONFIG_CONSOLE_SERIAL_MIRROR` is off |
+| `drivers/tty/tty_mirror.c` | `serial_putchar` | TTY serial mirror, raw bytes (CR NL comes from `n_tty_output`). Off after handoff when `CONFIG_CONSOLE_SERIAL_MIRROR` is off |
 | `kernel/printk/klog.c` | `console_write(CON_RECORDS / CON_MIRROR / CON_DUMP)` | Knows no driver |
 | `kernel/printk/console.c` | `serial_print`; registered `write` hooks | Registry; serial console registered statically |
 | `fs/minix/minix_dir.c` | `klog_error`, `klog_warn` | |
@@ -122,15 +122,16 @@ hold). `CON_MIRROR`: records `klog_should_mirror_screen()` accepts.
    live in `drivers/tty/vt/vt.c`. The TTY serial mirror lives in
    `drivers/tty/tty_mirror.c`. `console_backend.c` keeps the public entry
    points and the same call order. Serial bytes unchanged.
-6. **Not done.** fd 1/2 and the tty write path do not emit the same serial
-   bytes, so one ONLCR policy cannot keep both. Unredirected fd 1/2
-   (`fs_rw.c`) always expands LF to CR LF and ignores termios; on a
-   graphical console it writes serial only and does not draw. A tty write
-   with the default ONLCR|OPOST inserts CR, then `console_backend_write`
-   inserts another, so LF leaves the serial port as CR CR LF (shell and
-   `/dev/console`). Applying ONLCR once would change one of those streams.
-   Left as it is. Smoke tags are unchanged and still come from the handoff
-   ready line.
+6. **Done.** One ONLCR policy: `n_tty_output()` (`drivers/tty/n_tty.c`,
+   `<ir0/tty.h>`, Linux `do_output_char()`) processes every tty byte:
+   `/dev/console` and `/dev/tty` writes, unredirected fd 1/2 (`fs_rw.c` calls
+   `ir0_console_write()`, or `ir0_console_write_serial()` while a
+   KD_GRAPHICS client owns the screen), echo and ECHONL, and pty slave
+   writes. The serial mirror writes raw bytes. Serial change: a console NL
+   leaves as CR NL once (was CR CR NL on tty writes) and as a bare NL with
+   ONLCR clear (fd 1/2 used to ignore termios). Proof:
+   `tty_console_onlcr_once` + `scripts/tty_serial_onlcr.py` in
+   `ir0-selftest-tty-abi-*`.
 7. **Done.** `cursor` hook on `console_video_ops`; PC VGA CRTC cursor in
    `arch/x86-64/sources/boot_arch.c`. VT sources live in `drivers/tty/vt/`.
    VGA text mode shows the hardware cursor instead of an inverted cell.

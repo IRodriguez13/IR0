@@ -47,10 +47,7 @@ void tty_serial_mirror_bytes(const char *str, size_t len)
 
 	if (!str || !tty_serial_mirror)
 		return;
+	/* Raw bytes: CR NL comes from the line discipline (n_tty_output). */
 	for (i = 0; i < len; i++)
-	{
-		if (str[i] == '\n')
-			serial_putchar('\r');
 		serial_putchar(str[i]);
-	}
 }

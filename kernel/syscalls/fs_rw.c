@@ -112,8 +112,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
       {
         if (copy_from_user(kernel_buf, buf, copy_size) != 0)
           return -EFAULT;
-        console_backend_write_serial(kernel_buf, copy_size);
-        return (int64_t)copy_size;
+        return ir0_console_write_serial(kernel_buf, copy_size);
       }
       /* Unredirected stdio still goes to console backend. */
       if (copy_from_user(kernel_buf, buf, copy_size) != 0)
@@ -141,7 +140,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 	      return (int64_t)done;
 	    return -ERESTARTSYS;
 	  }
-	  console_backend_write(str + done, n, color);
+	  (void)ir0_console_write(str + done, n, color);
 	  done += n;
 	}
       }

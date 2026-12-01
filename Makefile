@@ -658,6 +658,7 @@ LIB_OBJS = \
     kernel/boot/version_stamp.o \
     drivers/tty/console.o \
     drivers/tty/tty_mirror.o \
+    drivers/tty/n_tty.o \
     drivers/tty/tty_smoke.o \
     drivers/video/fbmem.o \
     drivers/video/fb_chrdev.o \

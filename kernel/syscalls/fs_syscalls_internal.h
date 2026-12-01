@@ -15,7 +15,7 @@
 #include "syscalls_glue.h"
 #include <config.h>
 #include <ir0/copy_user.h>
-#include <ir0/console_backend.h>
+#include <ir0/console.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>

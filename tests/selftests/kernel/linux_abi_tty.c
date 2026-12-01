@@ -25,6 +25,8 @@
 #define T_FIONREAD 0x541B
 #define T_TCIFLUSH 0
 
+#define T_OPOST  0000001u
+#define T_ONLCR  0000004u
 #define T_INLCR  0000100u
 #define T_IGNCR  0000200u
 #define T_ICRNL  0000400u
@@ -283,4 +285,43 @@ static int exec_keeps_termios(void)
 int tty_exec_keeps_termios(void)
 {
 	return tty_case_end(exec_keeps_termios());
+}
+
+static long tty_puts(long fd, const char *s)
+{
+	long n = (long)rt_strlen(s);
+
+	return S3(SYS_write, fd, s, n) == n ? 0 : -1;
+}
+
+/*
+ * drivers/tty/n_tty.c do_output_char(): with OPOST|ONLCR a NL leaves the
+ * tty as CR NL, once; without ONLCR it leaves as NL. The bytes are checked
+ * on the serial log by scripts/tty_serial_onlcr.py (the guest cannot see
+ * them): the *_SET lines must end in CR NL, the *_CLEAR lines in a bare NL,
+ * both on stdout and on an fd that opened /dev/console.
+ */
+static int console_onlcr_once(void)
+{
+	struct kterm t;
+	long fd;
+
+	EXPECT(tty_case_begin(0, T_ICANON | T_ISIG), 0);
+	EXPECT(tty_get(&t), 0);
+	CHECK((t.c_oflag & (T_OPOST | T_ONLCR)) == (T_OPOST | T_ONLCR));
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/console", O_WRONLY, 0);
+	CHECK(fd >= 0);
+	EXPECT(tty_puts(1, "IR0_ONLCR_SET\n"), 0);
+	EXPECT(tty_puts(fd, "IR0_ONLCR_TTY_SET\n"), 0);
+	t.c_oflag &= ~T_ONLCR;
+	EXPECT(tty_set(&t), 0);
+	EXPECT(tty_puts(1, "IR0_ONLCR_CLEAR\n"), 0);
+	EXPECT(tty_puts(fd, "IR0_ONLCR_TTY_CLEAR\n"), 0);
+	(void)S1(SYS_close, fd);
+	return CONF_PASS;
+}
+
+int tty_console_onlcr_once(void)
+{
+	return tty_case_end(console_onlcr_once());
 }

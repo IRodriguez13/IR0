@@ -262,7 +262,7 @@ int64_t dev_net_write(devfs_entry_t *entry, const void *buf, size_t count, off_t
                         (int)((gateway_h >> 8) & 0xFF), (int)(gateway_h & 0xFF));
 
                 /* Write to stdout */
-                console_backend_write(buf, strlen(buf), 0x0F);
+                (void)ir0_console_write(buf, strlen(buf), 0x0F);
             }
         }
         else

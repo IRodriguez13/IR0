@@ -7,6 +7,7 @@
  * Description: PTY multiplex (/dev/ptmx, /dev/pts/N) for devfs.
  */
 #include "devfs_internal.h"
+#include <ir0/tty.h>
 
 struct pty_pair g_ptys[DEVFS_PTY_MAX];
 devfs_node_t dev_pts_nodes[DEVFS_PTY_MAX];
@@ -598,6 +599,14 @@ static int64_t dev_pts_read(devfs_entry_t *entry, void *buf, size_t count,
 	return pty_ring_pop(&p->m2s, (char *)buf, count);
 }
 
+/* n_tty_output() sink of a slave write: the slave-to-master ring. */
+static int pty_emit_s2m(void *ctx, const char *buf, size_t len)
+{
+	struct pty_pair *p = ctx;
+
+	return pty_ring_push_all(&p->s2m, buf, len) ? 0 : -1;
+}
+
 int64_t dev_pts_write(devfs_entry_t *entry, const void *buf,
 			     size_t count, off_t offset)
 {
@@ -609,24 +618,8 @@ int64_t dev_pts_write(devfs_entry_t *entry, const void *buf,
 	if (!p || !buf)
 		return -EFAULT;
 	pty_termios_ensure(p);
-	while (consumed < count)
-	{
-		char c = (char)src[consumed];
-
-		if (c == '\n' &&
-		    (p->termios.c_oflag &
-		     (IR0_OFLAG_OPOST | IR0_OFLAG_ONLCR)) ==
-		    (IR0_OFLAG_OPOST | IR0_OFLAG_ONLCR))
-		{
-			static const char crlf[2] = { '\r', '\n' };
-
-			if (!pty_ring_push_all(&p->s2m, crlf, sizeof(crlf)))
-				break;
-		}
-		else if (pty_ring_push(&p->s2m, &c, 1) != 1)
-			break;
-		consumed++;
-	}
+	consumed = n_tty_output(&p->termios, (const char *)src, count,
+				pty_emit_s2m, p);
 	return (int64_t)consumed;
 }
 

@@ -777,6 +777,8 @@ ir0-selftest-fpsimd: ir0-selftest-fpsimd-x86 ir0-selftest-fpsimd-arm64
 IR0_ABI_SELFTESTS := sock mm fs signals uaccess kexec tty sigframe sleep input ltp
 IR0_ABI_SELFTEST_RUN := python3 $(KERNEL_ROOT)/scripts/ir0_conformance.py run \
 	--mode conformance --timeout 300
+# Optional host check of a group's serial log (bytes the guest cannot see).
+IR0_ABI_SELFTEST_CHECK_tty := python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py
 
 define ir0_abi_selftest
 .PHONY: ir0-selftest-$(1)-abi-x86 ir0-selftest-$(1)-abi-arm64 ir0-selftest-$(1)-abi
@@ -787,6 +789,8 @@ ir0-selftest-$(1)-abi-x86: kernel-x64-userspace.iso
 		--cases $$(KERNEL_ROOT)/tests/selftests/kernel/linux_abi_$(1).h \
 		--binary $$(KERNEL_ROOT)/build/selftests/x86_64/linux_abi_$(1) \
 		--log $$(HOST_TMP)/ir0-selftest-x86-$(1)-abi.log
+	$$(if $$(IR0_ABI_SELFTEST_CHECK_$(1)),@$$(IR0_ABI_SELFTEST_CHECK_$(1)) \
+		$$(HOST_TMP)/ir0-selftest-x86-$(1)-abi.log)
 	@echo "✓ ir0-selftest-$(1)-abi-x86"
 
 ir0-selftest-$(1)-abi-arm64: kernel-arm64-product.bin
@@ -795,6 +799,8 @@ ir0-selftest-$(1)-abi-arm64: kernel-arm64-product.bin
 		--cases $$(KERNEL_ROOT)/tests/selftests/kernel/linux_abi_$(1).h \
 		--binary $$(KERNEL_ROOT)/build/selftests/arm64/linux_abi_$(1) \
 		--log $$(HOST_TMP)/ir0-selftest-arm64-$(1)-abi.log
+	$$(if $$(IR0_ABI_SELFTEST_CHECK_$(1)),@$$(IR0_ABI_SELFTEST_CHECK_$(1)) \
+		$$(HOST_TMP)/ir0-selftest-arm64-$(1)-abi.log)
 	@echo "✓ ir0-selftest-$(1)-abi-arm64"
 
 ir0-selftest-$(1)-abi: ir0-selftest-$(1)-abi-x86 ir0-selftest-$(1)-abi-arm64

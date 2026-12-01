@@ -107,6 +107,7 @@ int ir0_console_in_userspace(void);
 
 int64_t ir0_console_read(void *kbuf, size_t count, int nonblock);
 int64_t ir0_console_write(const void *kbuf, size_t count, uint8_t color);
+int64_t ir0_console_write_serial(const void *kbuf, size_t count);
 int ir0_console_ioctl_winsize(void *user_arg);
 int ir0_console_ioctl_winsize_set(void *user_arg);
 void ir0_console_reset_cooked_echo(void);
