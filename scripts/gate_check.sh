@@ -126,7 +126,7 @@ while IFS=$'\t' read -r name isa tiers flags args; do
 		esac
 		case ",$flags," in *,disk,*) rm -f "$WT/disk.img" "$HT/disk.img" ;; esac
 		exit 0
-	)
+	) < /dev/null
 	if [[ ",$flags," == *,bigmem,* ]] && ! wait_ram; then
 		echo "$name rc=SKIP secs=0 (free RAM $(freeram_mb) MB < $BIGMEM_MIN_MB MB after ${BIGMEM_WAIT_S}s)" >> "$SUMMARY"
 		fail_line=$(tail -1 "$SUMMARY")
@@ -135,10 +135,12 @@ while IFS=$'\t' read -r name isa tiers flags args; do
 		exit 3
 	fi
 	run=(make -s -C "$WT" $cmd HOST_TMP="$HT")
+	# stdin is /dev/null: the registry feeds this loop on stdin, and a
+	# QEMU with -serial stdio would read the rest of it as guest input.
 	if [[ ",$flags," == *,qemu,* ]] && [ "$OUTER_LOCK" = 1 ]; then
-		flock "$QLOCK" "${run[@]}" > "$OUT/g-$name.log" 2>&1 || rc=$?
+		flock "$QLOCK" "${run[@]}" < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
 	else
-		"${run[@]}" > "$OUT/g-$name.log" 2>&1 || rc=$?
+		"${run[@]}" < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
 	fi
 	CUR_ISA=$isa
 	secs=$(( $(date +%s) - start ))
