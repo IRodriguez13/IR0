@@ -78,7 +78,7 @@ J=$((NPROC - 1)); [ "$J" -ge 1 ] || J=1
 
 QLOCK=${TMPDIR:-/tmp}/ir0-qemu.lock
 # Recipes that take the lock themselves are not wrapped a second time.
-if grep -rqs 'ir0-qemu.lock' "$REPO/Makefile" "$REPO/scripts"/*.sh "$REPO/scripts"/*.mk; then
+if git -C "$REPO" grep -q 'ir0-qemu\.lock' "$TIP" -- Makefile ':!scripts/integrate.sh' '*.mk' '*.sh'; then
 	OUTER_LOCK=0
 else
 	OUTER_LOCK=1
