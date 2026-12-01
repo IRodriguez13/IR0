@@ -35,7 +35,6 @@
 #if CONFIG_ENABLE_BLUETOOTH
 #include <ir0/bluetooth.h>
 #endif
-#include <ir0/video_backend.h>
 #include <ir0/copy_user.h>
 #include <ir0/input.h>
 #include <ir0/cred.h>

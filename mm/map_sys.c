@@ -516,15 +516,15 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 #if CONFIG_ENABLE_VBE
       if (device_id == 15U)
       {
-        struct ir0_fb_info fb_info;
+        struct fb_info *fb_info = fb_open(0);
         uint64_t fb_phys;
         uint64_t fb_size;
 
-        if (!ir0_fb_get_info(&fb_info))
+        if (!fb_info)
           return SYSCALL_PTR_ERR(ENODEV);
 
-        fb_phys = fb_info.fb_phys;
-        fb_size = fb_info.fb_size;
+        fb_phys = fb_info->screen_phys;
+        fb_size = fb_info->screen_size;
         if (fb_phys == 0 || fb_size == 0)
           return SYSCALL_PTR_ERR(ENODEV);
 

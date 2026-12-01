@@ -33,7 +33,7 @@
 #include <ir0/init_drv.h>
 #include <ir0/blockdev.h>
 #include <ir0/audio.h>
-#include <ir0/video_backend.h>
+#include <ir0/fb.h>
 #include <ir0/console_backend.h>
 #include <ir0/console.h>
 #include <ir0/ktm/ktm.h>
@@ -82,8 +82,7 @@ void boot_console_init(void)
 	heap_init();
 
 #if CONFIG_ENABLE_VBE
-	if (video_backend_init_from_boot() != 0)
-		video_backend_init_fallback();
+	fb_probe_drivers();
 #endif
 	console_backend_init();
 	if (console_backend_uses_framebuffer())
@@ -133,24 +132,23 @@ void boot_serial_init(void)
 
 #if CONFIG_ENABLE_VBE
 	{
-		uint32_t w = 0, h = 0, bpp = 0;
+		struct fb_info *fb = registered_fb(0);
 
-		if (console_backend_uses_framebuffer() &&
-		    video_backend_get_info(&w, &h, &bpp))
+		if (console_backend_uses_framebuffer() && fb)
 		{
 			klog_info_fmt("BOOT", "Console: framebuffer %ux%ux%u",
-				      (unsigned)w, (unsigned)h, (unsigned)bpp);
+				      (unsigned)fb->var.xres,
+				      (unsigned)fb->var.yres,
+				      (unsigned)fb->var.bits_per_pixel);
 		}
 		else
 		{
 #if DEBUG_BOOT
 			klog_info_fmt(
 				"BOOT",
-				"Console: VGA text (80x25)%s vbe_fail_reason=%u",
-				video_backend_is_available()
-					? " [vbe fallback - may not be visible in graphics mode]"
-					: "",
-				(unsigned)video_backend_fail_reason());
+				"Console: VGA text (80x25)%s",
+				fb ? " [vbe fallback - may not be visible in graphics mode]"
+				   : "");
 
 			if (!boot_memory_snapshot())
 				klog_info("BOOT", "Firmware snapshot unavailable");

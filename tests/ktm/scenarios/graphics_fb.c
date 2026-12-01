@@ -16,7 +16,7 @@ static int scenario_graphics_fb_run(ktm_context_t *ctx)
 {
 	ktm_system_snapshot_t before;
 	ktm_system_snapshot_t after;
-	struct ir0_fb_info info;
+	struct fb_info *info = fb_open(0);
 
 	(void)ctx;
 	KTM_REQUIRE(ktm_snapshot_take(&before) == 0);
@@ -25,7 +25,7 @@ static int scenario_graphics_fb_run(ktm_context_t *ctx)
 	 * VGA-text fallback is not fbdev; skip asserts but keep scenario green
 	 * so boot suite stays portable when Multiboot VBE is absent.
 	 */
-	if (!ir0_fb_is_available())
+	if (!info)
 	{
 		KTM_REQUIRE(ktm_snapshot_take(&after) == 0);
 		KTM_ASSERT_NO_PROCESS_LEAK(&before, &after);
@@ -33,12 +33,12 @@ static int scenario_graphics_fb_run(ktm_context_t *ctx)
 		return KTM_OK;
 	}
 
-	KTM_V1_ASSERT_TRUE(ir0_fb_get_info(&info));
-	KTM_V1_ASSERT_TRUE(info.width >= 320);
-	KTM_V1_ASSERT_TRUE(info.height >= 200);
-	KTM_V1_ASSERT_TRUE(info.bpp >= 8);
-	KTM_V1_ASSERT_TRUE(info.pitch > 0);
-	KTM_V1_ASSERT_TRUE(info.fb_size > 0);
+	KTM_V1_ASSERT_TRUE(info->fix.type == FB_TYPE_PACKED_PIXELS);
+	KTM_V1_ASSERT_TRUE(info->var.xres >= 320);
+	KTM_V1_ASSERT_TRUE(info->var.yres >= 200);
+	KTM_V1_ASSERT_TRUE(info->var.bits_per_pixel >= 8);
+	KTM_V1_ASSERT_TRUE(info->fix.line_length > 0);
+	KTM_V1_ASSERT_TRUE(info->screen_size > 0);
 
 	KTM_REQUIRE(ktm_snapshot_take(&after) == 0);
 	KTM_ASSERT_NO_PROCESS_LEAK(&before, &after);

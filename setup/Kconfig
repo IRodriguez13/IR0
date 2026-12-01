@@ -589,13 +589,14 @@ menu "Debugging"
           Never enable in product images.
 
     config KTM_VIDEO_MOCK
-        bool "KTM video facade mock (test-only)"
+        bool "KTM framebuffer driver mock (test-only)"
         depends on KTM
         default n
         help
-          Links ktm/mocks/video/ktm_video_mock.c instead of
-          drivers/video/video_backend.c. Provides synthetic mode info and a
-          private framebuffer without VBE. Never enable in products.
+          Links ktm/mocks/video/ktm_video_mock.c instead of the framebuffer
+          driver table drivers/video/fb_drivers.c: one RAM screen with a
+          synthetic mode registers with the fb class. Never enable in
+          products.
 
     config KTM_AUDIO_MOCK
         bool "KTM audio class mock (test-only)"

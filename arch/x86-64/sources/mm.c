@@ -18,7 +18,7 @@
 #include <ir0/page_table_pool.h>
 #include <ir0/page.h>
 #include <ir0/pmm.h>
-#include <ir0/video_backend.h>
+#include <ir0/fb.h>
 #include <ir0/ahci_api.h>
 #include <ir0/paging.h>
 #include <ir0/tlb.h>
@@ -198,7 +198,7 @@ void mm_prepare_root_activation(address_space_root_t root)
 
 static int mm_map_platform_supervisor(address_space_root_t root)
 {
-	if (video_backend_map_supervisor(root) != 0)
+	if (fb_map_supervisor(root) != 0)
 		return -ENOMEM;
 	ahci_map_mmio_in_directory(root);
 	return 0;

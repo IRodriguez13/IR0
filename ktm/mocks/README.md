@@ -13,8 +13,8 @@ kernel APIs.
 | Family | Production object replaced | CONFIG option |
 | --- | --- | --- |
 | console | `drivers/tty/console_backend.c` | `KTM_CONSOLE_MOCK` |
-| video | `drivers/video/video_backend.c` | `KTM_VIDEO_MOCK` |
-| audio | `sound/audio_backend.c` | `KTM_AUDIO_MOCK` |
+| video | `drivers/video/fb_drivers.c` (fb driver table) | `KTM_VIDEO_MOCK` |
+| audio | `sound/audio.c` | `KTM_AUDIO_MOCK` |
 | mm stats | `mm/alloc/mm_port.c` | `KTM_MM_PORT_MOCK` |
 | platform ops | none (selected at runtime) | `KTM_PLATFORM_MOCK` |
 

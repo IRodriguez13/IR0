@@ -396,3 +396,29 @@ audio_backend_speaker_off audio_set_speaker(false)
 audio_backend_post_irq_selftest audio_post_irq_selftest()
 sb16_init the sb16_driver entry in the audio driver table
 adlib_init the adlib_driver entry in the audio driver table
+
+# Framebuffer class (includes/ir0/fb.h)
+video_backend_init_from_boot fb_probe_drivers()
+video_backend_init_fallback fb_probe_drivers() (textfb is the last driver)
+video_backend_is_available registered_fb(0)
+video_backend_fail_reason (nothing; the vbe driver logs it under DEBUG_BOOT)
+video_backend_get_info registered_fb(0)->var
+video_backend_get_fb registered_fb(0)->screen_base
+video_backend_get_pitch registered_fb(0)->fix.line_length
+video_backend_get_fb_phys registered_fb(0)->screen_phys
+video_backend_get_fb_size registered_fb(0)->screen_size
+video_backend_map_supervisor fb_map_supervisor()
+vbe_init_from_boot the vbe_fb_driver entry in fb_drivers[]
+vbe_init the textfb_driver entry in fb_drivers[]
+vbe_get_info registered_fb(0)->var
+vbe_get_pitch registered_fb(0)->fix.line_length
+vbe_get_fb registered_fb(0)->screen_base
+vbe_get_fb_phys registered_fb(0)->screen_phys
+vbe_get_fb_size registered_fb(0)->screen_size
+vbe_is_available registered_fb(0)
+vbe_map_supervisor fb_map_supervisor()
+vbe_fail_reason (nothing; the vbe driver logs it under DEBUG_BOOT)
+ir0_fb_info struct fb_info
+ir0_fb_is_available fb_open(0)
+ir0_fb_get_info fb_open(0)
+ir0_fb_write_bytes fb_write()

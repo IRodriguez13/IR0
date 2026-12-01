@@ -13,7 +13,8 @@
 #include <ir0/audio.h>
 #include <ir0/console_backend.h>
 #include <ir0/mm_port.h>
-#include <ir0/video_backend.h>
+#include <ir0/errno.h>
+#include <ir0/fb.h>
 #include <ktm_mock_audio.h>
 #include <ktm_mock_console.h>
 #include <ktm_mock_mm_port.h>
@@ -87,56 +88,94 @@ void test_console_backend_mock_contract(void)
 	TEST_END();
 }
 
-void test_video_backend_mock_contract(void)
+/* The fb class core (drivers/video/fbmem.c) driven by the mock driver. */
+void test_video_class_contract(void)
 {
-	uint32_t width = 0;
-	uint32_t height = 0;
-	uint32_t bpp = 0;
+	static const uint8_t pal[16][3] = {{0x12, 0x34, 0x56}};
+	static uint64_t root_storage[512];
+	const uint8_t px[4] = {1, 2, 3, 4};
+	struct fb_info *info;
+	struct fb_info other = {0};
+	struct fb_info third = {0};
+	int i;
 
-	TEST_BEGIN("video_backend_mock_contract");
+	TEST_BEGIN("video_class_contract");
+
+	for (i = 0; i < FB_MAX; i++)
+		unregister_framebuffer(registered_fb(i));
+	ktm_video_mock_reset();
+	ASSERT(registered_fb(0) == NULL);
+	ASSERT(registered_fb(-1) == NULL);
+	ASSERT(registered_fb(FB_MAX) == NULL);
+	ASSERT(fb_open(0) == NULL);
+	ASSERT_EQ(fb_write(NULL, px, sizeof(px), 0), -ENODEV);
+	ASSERT_EQ(register_framebuffer(NULL), -EINVAL);
+
+	/* A probe that finds nothing registers nothing. */
+	ASSERT_EQ(fb_probe_drivers(), -ENODEV);
+	ASSERT(registered_fb(0) == NULL);
+
+	ktm_video_mock_set_probe_result(0);
+	ktm_video_mock_set_info(800, 600, 32);
+	ktm_video_mock_set_pitch(3200);
+	ktm_video_mock_set_fb_size(4096);
+	ASSERT_EQ(fb_probe_drivers(), 0);
+	ASSERT_EQ(ktm_video_mock_probe_calls(), 2);
+	info = registered_fb(0);
+	ASSERT(info != NULL);
+	ASSERT_EQ(info->node, 0);
+	ASSERT(fb_open(0) == info);
+	ASSERT_EQ(info->var.xres, 800u);
+	ASSERT_EQ(info->var.yres, 600u);
+	ASSERT_EQ(info->var.bits_per_pixel, 32u);
+	ASSERT_EQ(info->fix.line_length, 3200u);
+	ASSERT(info->screen_base == ktm_video_mock_framebuffer());
+
+	/* Registering the same screen again keeps its node. */
+	ASSERT_EQ(fb_probe_drivers(), 0);
+	ASSERT(registered_fb(0) == info);
+	ASSERT(registered_fb(1) == NULL);
+
+	/* Writes copy, clip at the end of the screen and stop past it. */
+	ASSERT_EQ(fb_write(info, NULL, 4, 0), -EFAULT);
+	ASSERT_EQ(fb_write(info, px, sizeof(px), 8), 4);
+	ASSERT_EQ(ktm_video_mock_framebuffer()[8], 1);
+	ASSERT_EQ(ktm_video_mock_framebuffer()[11], 4);
+	ASSERT_EQ(fb_write(info, px, sizeof(px), 4094), 2);
+	ASSERT_EQ(fb_write(info, px, sizeof(px), 4096), 0);
+
+	/* The console palette comes from the driver's fb_setcolreg. */
+	ASSERT_EQ(fb_set_console_palette(info, pal), 0);
+	ASSERT_EQ(ktm_video_mock_setcolreg_calls(), 16);
+	ASSERT_EQ(info->pseudo_palette[0], 0x123456u);
+	ASSERT_EQ(fb_set_console_palette(&other, pal), -EINVAL);
+
+	/* System-RAM screens are never mapped into process roots. */
+	ASSERT_EQ(fb_map_supervisor(root_storage), 0);
+
+	/* The registry is bounded. */
+	ASSERT_EQ(register_framebuffer(&other), 0);
+	ASSERT_EQ(other.node, 1);
+	ASSERT_EQ(register_framebuffer(&third), -ENXIO);
+	unregister_framebuffer(&other);
+	ASSERT(registered_fb(1) == NULL);
+
+	/* /dev/fb0 refuses a text screen and a mode under 320x200. */
+	ktm_video_mock_set_type(FB_TYPE_TEXT);
+	ASSERT_EQ(fb_probe_drivers(), 0);
+	ASSERT(registered_fb(0) != NULL);
+	ASSERT(fb_open(0) == NULL);
+	ktm_video_mock_set_type(FB_TYPE_PACKED_PIXELS);
+	ktm_video_mock_set_info(300, 200, 32);
+	ASSERT_EQ(fb_probe_drivers(), 0);
+	ASSERT(fb_open(0) == NULL);
+	ktm_video_mock_set_info(800, 600, 32);
+	ktm_video_mock_set_pitch(0);
+	ASSERT_EQ(fb_probe_drivers(), 0);
+	ASSERT(fb_open(0) == NULL);
 
 	ktm_video_mock_reset();
-	ASSERT(!video_backend_is_available());
-	ASSERT(!video_backend_get_info(&width, &height, &bpp));
-	ASSERT(video_backend_get_fb() == NULL);
-
-	ktm_video_mock_set_init_results(-1, 0);
-	ASSERT_EQ(video_backend_init_from_boot(), -1);
-	ASSERT(!video_backend_is_available());
-	ASSERT_EQ(video_backend_init_fallback(), 0);
-	ASSERT(video_backend_is_available());
-	ASSERT_EQ(ktm_video_mock_boot_calls(), 1);
-	ASSERT_EQ(ktm_video_mock_fallback_calls(), 1);
-
-	ktm_video_mock_set_info(800, 600, 24);
-	ktm_video_mock_set_pitch(2400);
-	ktm_video_mock_set_fb_phys(0xE0000000u);
-	ktm_video_mock_set_fb_size(8192);
-	ktm_video_mock_set_fail_reason(7);
-
-	ASSERT(video_backend_get_info(&width, &height, &bpp));
-	ASSERT_EQ((int)width, 800);
-	ASSERT_EQ((int)height, 600);
-	ASSERT_EQ((int)bpp, 24);
-	ASSERT_EQ(video_backend_get_pitch(), 2400u);
-	ASSERT_EQ(video_backend_get_fb_phys(), 0xE0000000u);
-	ASSERT_EQ(video_backend_get_fb_size(), 8192u);
-	ASSERT_EQ(video_backend_fail_reason(), 7);
-	ASSERT(video_backend_get_fb() == ktm_video_mock_framebuffer());
-
-	ASSERT(!video_backend_get_info(NULL, &height, &bpp));
-	ASSERT(!video_backend_get_info(&width, NULL, &bpp));
-	ASSERT(!video_backend_get_info(&width, &height, NULL));
-
-	/* A failed re-init does not silently drop a working mode. */
-	ktm_video_mock_set_init_results(-1, -1);
-	ASSERT_EQ(video_backend_init_from_boot(), -1);
-	ASSERT(video_backend_is_available());
-
-	ktm_video_mock_set_available(0);
-	ASSERT(!video_backend_is_available());
-	ASSERT(video_backend_get_fb() == NULL);
-	ASSERT(!video_backend_get_info(&width, &height, &bpp));
+	ASSERT(registered_fb(0) == NULL);
 
 	TEST_END();
 }

@@ -146,7 +146,7 @@ REQUIRED_FACADES = [
     ROOT / "includes" / "ir0" / "serial_io.h",
     ROOT / "includes" / "ir0" / "audio.h",
     ROOT / "includes" / "ir0" / "console_backend.h",
-    ROOT / "includes" / "ir0" / "video_backend.h",
+    ROOT / "includes" / "ir0" / "fb.h",
     ROOT / "includes" / "ir0" / "input.h",
     ROOT / "includes" / "ir0" / "kbd.h",
     ROOT / "includes" / "ir0" / "net.h",

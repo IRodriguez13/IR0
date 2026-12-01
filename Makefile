@@ -181,7 +181,7 @@ endif
 # enabled without CONFIG_KTM.
 CONSOLE_BACKEND_OBJ := drivers/tty/console_backend.o
 MM_PORT_OBJ := mm/alloc/mm_port.o
-VIDEO_BACKEND_OBJ := drivers/video/video_backend.o
+FB_DRIVERS_OBJ := drivers/video/fb_drivers.o
 AUDIO_BACKEND_OBJ := sound/audio.o
 
 ifeq ($(CONFIG_KTM),y)
@@ -192,7 +192,7 @@ ifeq ($(CONFIG_KTM_MM_PORT_MOCK),y)
 MM_PORT_OBJ := ktm/mocks/mm/ktm_mm_port_mock.o
 endif
 ifeq ($(CONFIG_KTM_VIDEO_MOCK),y)
-VIDEO_BACKEND_OBJ := ktm/mocks/video/ktm_video_mock.o
+FB_DRIVERS_OBJ := ktm/mocks/video/ktm_video_mock.o
 endif
 ifeq ($(CONFIG_KTM_AUDIO_MOCK),y)
 AUDIO_BACKEND_OBJ := ktm/mocks/audio/ktm_audio_mock.o
@@ -659,7 +659,8 @@ LIB_OBJS = \
     drivers/tty/console.o \
     drivers/tty/tty_mirror.o \
     drivers/tty/tty_smoke.o \
-    drivers/video/fb.o \
+    drivers/video/fbmem.o \
+    drivers/video/fb_chrdev.o \
     drivers/input/input.o \
     drivers/input/keymap.o \
     fs/utimens.o \
@@ -670,7 +671,6 @@ LIB_OBJS = \
     $(MM_PORT_OBJ) \
     ktm/process_introspect.o \
     drivers/rtc/rtc_calendar.o \
-    $(VIDEO_BACKEND_OBJ) \
     $(AUDIO_BACKEND_OBJ) \
     includes/string.o
 
@@ -789,7 +789,8 @@ endif
 
 # VBE framebuffer (VGA text console is always compiled)
 ifneq ($(CONFIG_ENABLE_VBE),n)
-VBE_OBJS = drivers/video/vbe.o drivers/video/fbcon.o
+VBE_OBJS = $(FB_DRIVERS_OBJ) drivers/video/vbe.o drivers/video/textfb.o \
+	drivers/video/fbcon.o
 else
 VBE_OBJS =
 endif

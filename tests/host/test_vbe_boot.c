@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * vbe_init_from_boot() must keep the firmware framebuffer address and size
+ * vbe_setup() must keep the firmware framebuffer address and size
  * exact: a truncated base or a wrapped end maps (and lets /dev/fb0 expose)
  * the wrong physical memory.
  */
@@ -10,8 +10,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ir0/boot_memory.h>
-#include <ir0/vbe.h>
+#include <ir0/fb.h>
 #include <ir0/video_console.h>
+
+/* tests/host/host_vbe_seam.c */
+int host_vbe_setup(const struct ir0_boot_framebuffer *bfb);
+struct fb_info *host_vbe_info(void);
 
 static uint64_t g_map_first;
 static uint64_t g_map_last;
@@ -94,8 +98,8 @@ void test_vbe_boot_framebuffer_bounds(void)
 	/* A 64-bit BAR / GOP framebuffer above 4 GiB keeps its address. */
 	map_reset();
 	fb = fb32(0x100000000ULL, 1024, 768, 4096);
-	ASSERT_EQ(vbe_init_from_boot(&fb), 0);
-	ASSERT_EQ((uint64_t)vbe_get_fb_phys(), 0x100000000ULL);
+	ASSERT_EQ(host_vbe_setup(&fb), 0);
+	ASSERT_EQ(host_vbe_info()->screen_phys, 0x100000000ULL);
 	ASSERT_EQ(g_map_first, 0x100000000ULL);
 	ASSERT_EQ(g_map_last, 0x100000000ULL + 3U * 1024U * 1024U - 4096U);
 	ASSERT_EQ(g_mmio_start, 0x100000000ULL);
@@ -107,15 +111,15 @@ void test_vbe_boot_framebuffer_bounds(void)
 	 */
 	map_reset();
 	fb = fb32(0xFD000000ULL, 4096, 12288, 16384);
-	ASSERT_EQ(vbe_init_from_boot(&fb), 0);
-	ASSERT_EQ(vbe_get_fb_size(), 16384U * 12288U);
+	ASSERT_EQ(host_vbe_setup(&fb), 0);
+	ASSERT_EQ(host_vbe_info()->screen_size, 16384U * 12288U);
 	ASSERT_EQ(g_map_first, 0xFD000000ULL);
 	ASSERT_EQ(g_map_last, 0xFD000000ULL + 16384ULL * 12288ULL - 4096ULL);
 
 	/* A pitch shorter than one row of pixels is a broken descriptor. */
 	map_reset();
 	fb = fb32(0xE0000000ULL, 1024, 768, 1024);
-	ASSERT_EQ(vbe_init_from_boot(&fb), -1);
+	ASSERT_EQ(host_vbe_setup(&fb), -1);
 	ASSERT_EQ(g_map_calls, 0UL);
 
 	TEST_END();
@@ -136,12 +140,14 @@ void test_vbe_supervisor_map_covers_framebuffer(void)
 	TEST_BEGIN("vbe_supervisor_map_covers_framebuffer");
 
 	fb = fb32(base, 2560, 1600, 2560 * 4);
-	ASSERT_EQ(vbe_init_from_boot(&fb), 0);
-	ASSERT_EQ((uint64_t)vbe_get_fb_size(), size);
+	ASSERT_EQ(host_vbe_setup(&fb), 0);
+	ASSERT_EQ(host_vbe_info()->screen_size, size);
 
 	g_root_map_last = 0;
 	g_root_map_calls = 0;
-	ASSERT_EQ(vbe_map_supervisor(root_storage), 0);
+	ASSERT_EQ(register_framebuffer(host_vbe_info()), 0);
+	ASSERT_EQ(fb_map_supervisor(root_storage), 0);
+	unregister_framebuffer(host_vbe_info());
 	ASSERT_EQ(g_root_map_calls, (unsigned long)(size / 4096ULL));
 	ASSERT_EQ(g_root_map_last, base + size - 4096ULL);
 
@@ -163,20 +169,20 @@ void test_vbe_boot_premapped_window_is_4mib(void)
 
 	map_reset();
 	fb = fb32(base, 2560, 1600, 2560 * 4);
-	ASSERT_EQ(vbe_init_from_boot(&fb), 0);
+	ASSERT_EQ(host_vbe_setup(&fb), 0);
 	ASSERT(g_map_calls != 0UL);
 	ASSERT_EQ(g_map_last, base + size - 4096ULL);
 
 	/* A mode that fits the boot window needs no extra mappings. */
 	map_reset();
 	fb = fb32(base, 1280, 800, 1280 * 4);
-	ASSERT_EQ(vbe_init_from_boot(&fb), 0);
+	ASSERT_EQ(host_vbe_setup(&fb), 0);
 	ASSERT_EQ(g_map_calls, 0UL);
 
 	/* Nor does one inside the low 32 MiB the boot tables identity-map. */
 	map_reset();
 	fb = fb32(0x01000000ULL, 640, 480, 640 * 4);
-	ASSERT_EQ(vbe_init_from_boot(&fb), 0);
+	ASSERT_EQ(host_vbe_setup(&fb), 0);
 	ASSERT_EQ(g_map_calls, 0UL);
 
 	TEST_END();

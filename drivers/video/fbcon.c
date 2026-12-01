@@ -14,7 +14,7 @@
 
 #include "console.h"
 #include "console_font.h"
-#include <ir0/vbe.h>
+#include <ir0/fb.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -39,11 +39,23 @@ static const uint8_t vga_palette_rgb[16][3] = {
 	{230, 70, 70}, {255, 85, 255}, {255, 200, 80}, {220, 220, 220}
 };
 
+/* The console's screen: framebuffer node 0, filled by fbcon_init(). */
+static struct fb_info *fbcon_info;
+
+/* Colours come from the driver's pseudo palette (fb_set_console_palette). */
 static uint32_t fb_rgb_from_vga(uint8_t idx)
 {
-	return vbe_rgb_to_pixel(vga_palette_rgb[idx][0],
-				vga_palette_rgb[idx][1],
-				vga_palette_rgb[idx][2]);
+	return fbcon_info->pseudo_palette[idx];
+}
+
+static uint8_t *fbcon_screen(uint32_t *w, uint32_t *h, uint32_t *pitch)
+{
+	if (!fbcon_info)
+		return NULL;
+	*w = fbcon_info->var.xres;
+	*h = fbcon_info->var.yres;
+	*pitch = fbcon_info->fix.line_length;
+	return fbcon_info->screen_base;
 }
 
 static void fb_fill_rect(int x, int y, int w, int h, uint32_t rgb, uint32_t pitch,
@@ -134,7 +146,6 @@ static void put_cell_fb(int row, int col, char c, uint8_t color)
 {
 	uint32_t w;
 	uint32_t h;
-	uint32_t bpp;
 	uint32_t pitch;
 	uint8_t *fb;
 	uint32_t fg_rgb;
@@ -149,11 +160,7 @@ static void put_cell_fb(int row, int col, char c, uint8_t color)
 	if (row < 0 || row >= fb_console_rows || col < 0 || col >= fb_console_cols)
 		return;
 
-	if (!vbe_get_info(&w, &h, &bpp) || bpp != 32)
-		return;
-
-	pitch = vbe_get_pitch();
-	fb = vbe_get_fb();
+	fb = fbcon_screen(&w, &h, &pitch);
 	if (!fb)
 		return;
 
@@ -188,7 +195,6 @@ static void scroll_up_fb(uint8_t clear_color)
 {
 	uint32_t w;
 	uint32_t h;
-	uint32_t bpp;
 	uint32_t pitch;
 	uint8_t *fb;
 	int pw;
@@ -196,11 +202,7 @@ static void scroll_up_fb(uint8_t clear_color)
 	int dy;
 	uint32_t bg_rgb;
 
-	if (!vbe_get_info(&w, &h, &bpp) || bpp != 32)
-		return;
-
-	pitch = vbe_get_pitch();
-	fb = vbe_get_fb();
+	fb = fbcon_screen(&w, &h, &pitch);
 	if (!fb)
 		return;
 
@@ -231,15 +233,10 @@ static void clear_fb(uint8_t color)
 {
 	uint32_t w;
 	uint32_t h;
-	uint32_t bpp;
 	uint32_t pitch;
 	uint8_t *fb;
 
-	if (!vbe_get_info(&w, &h, &bpp) || bpp != 32)
-		return;
-
-	pitch = vbe_get_pitch();
-	fb = vbe_get_fb();
+	fb = fbcon_screen(&w, &h, &pitch);
 	if (!fb)
 		return;
 
@@ -249,17 +246,24 @@ static void clear_fb(uint8_t color)
 
 static int fbcon_init(struct console_geometry *geo)
 {
+	struct fb_info *info = registered_fb(0);
 	uint32_t w;
 	uint32_t h;
-	uint32_t bpp;
 
 	/*
-	 * vbe_init() may register a 16bpp VGA-text fallback on x86. That must
-	 * not enable the framebuffer console path (ARM has no VGA text mode).
+	 * A VGA-text screen (FB_TYPE_TEXT) is drawn by textcon, never here;
+	 * ARM has no VGA text mode.
 	 */
-	if (!vbe_is_available() || !vbe_get_info(&w, &h, &bpp) || bpp != 32 ||
-	    w < 640 || h < 400)
+	if (!info || info->fix.type != FB_TYPE_PACKED_PIXELS ||
+	    info->var.bits_per_pixel != 32 || !info->screen_base)
 		return -1;
+	w = info->var.xres;
+	h = info->var.yres;
+	if (w < 640 || h < 400)
+		return -1;
+	if (fb_set_console_palette(info, vga_palette_rgb) != 0)
+		return -1;
+	fbcon_info = info;
 
 	fb_compute_layout(w, h);
 	geo->pixel_width = w;

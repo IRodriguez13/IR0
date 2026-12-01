@@ -45,7 +45,7 @@
 #include <config.h>
 #include <ir0/partition.h>
 #include <ir0/blockdev.h>
-#include <ir0/video_backend.h>
+#include <ir0/fb.h>
 #include <ir0/oops.h>
 #include <ir0/cpu_info.h>
 #include <ir0/cpu.h>
@@ -315,9 +315,11 @@ int sys_console_mode_read_reg(char *buf, size_t count)
     if (console_backend_uses_framebuffer())
     {
 #if CONFIG_ENABLE_VBE
-        uint32_t w, h, bpp;
-        if (video_backend_get_info(&w, &h, &bpp))
-            len = snprintf(buf, count, "framebuffer %ux%ux%u\n", (unsigned)w, (unsigned)h, (unsigned)bpp);
+        struct fb_info *fb = registered_fb(0);
+        if (fb)
+            len = snprintf(buf, count, "framebuffer %ux%ux%u\n",
+                           (unsigned)fb->var.xres, (unsigned)fb->var.yres,
+                           (unsigned)fb->var.bits_per_pixel);
         else
             len = snprintf(buf, count, "framebuffer\n");
 #else
