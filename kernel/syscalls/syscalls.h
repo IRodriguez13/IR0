@@ -28,7 +28,7 @@
 #include "io_syscalls.h"
 #include "fs_path_syscalls.h"
 #include "fs_syscalls.h"
-#include "time_syscalls.h"
+#include <kernel/time/time_syscalls.h>
 #include <kernel/entry/syscall_dispatch.h>
 
 /* Forward declarations */

@@ -13,7 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "io_syscalls.h"
-#include "time_syscalls.h"
+#include <kernel/time/time_syscalls.h>
 #include <ir0/fd_resource.h>
 #include "syscalls_glue.h"
 #include <ir0/kmem.h>
