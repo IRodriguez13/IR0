@@ -12,7 +12,7 @@
 #
 # The in-kernel ktest suite is not listed here: it runs through the
 # kernel.ktest KTM scenario (tests/ktm/scenarios/ktest_bridge.c), so every
-# kernel/test/test_*.c case reports through the KTM plane already.
+# tests/ktest/test_*.c case reports through the KTM plane already.
 #
 # Deliberately outside KTM (Documentation/KTM.md §8): product HOST smokes
 # (runit boot/ash), storage/hardware/ARM machine smokes, tests/host ABI units,

@@ -16,7 +16,7 @@
  * IR0 Kernel - Tests de syscalls
  */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 #include <kernel/syscalls/syscalls.h>
 #include <ir0/fcntl.h>
 #include <string.h>

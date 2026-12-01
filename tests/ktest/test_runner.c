@@ -12,8 +12,8 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include "test/ktest_harness.h"
-#include "test/ktest_decl.h"
+#include <tests/ktest/ktest_harness.h>
+#include <tests/ktest/ktest_decl.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/serial_io.h>
 #include <ir0/process.h>

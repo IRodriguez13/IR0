@@ -16,7 +16,7 @@
  * IR0 Kernel - Tests de procfs
  */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 #include <kernel/syscalls/syscalls.h>
 #include <ir0/process.h>
 #include <kernel/syscalls/fs_syscalls.h>

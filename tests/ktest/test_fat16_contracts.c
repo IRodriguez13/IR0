@@ -13,8 +13,8 @@
  *              under a name that is not a legacy ATA slot.
  */
 
-#include "test/ktest_harness.h"
-#include "test/ktest_decl.h"
+#include <tests/ktest/ktest_harness.h>
+#include <tests/ktest/ktest_decl.h>
 #include <kernel/syscalls/syscalls.h>
 #include <ir0/blockdev.h>
 #include <ir0/errno.h>

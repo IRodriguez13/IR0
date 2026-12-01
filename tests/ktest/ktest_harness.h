@@ -27,7 +27,7 @@
 #include <ir0/open_flags.h>
 #include <ir0/ktm/klog.h>
 #include <stdint.h>
-#include <kernel/test/test_runner.h>
+#include <tests/ktest/test_runner.h>
 
 /*
  * In-kernel ktest open flags — sys_open() translates Linux/musl ABI via

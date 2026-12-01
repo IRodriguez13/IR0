@@ -15,10 +15,10 @@
 #include <ir0/ktm/scenario.h>
 #include "scenarios.h"
 #include <stddef.h>
-#include <kernel/test/test_runner.h>
+#include <tests/ktest/test_runner.h>
 
 /*
- * kernel/test is only linked into kernel-x64-test.bin, which links the
+ * tests/ktest is only linked into kernel-x64-test.bin, which links the
  * IR0_KERNEL_TESTS build of this object. Production registers nothing; the
  * test kernel registers the scenario and boot_init runs it from a holder
  * process (ktest needs current_process).

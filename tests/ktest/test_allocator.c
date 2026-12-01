@@ -12,7 +12,7 @@
  *              after heap_init() without a process context.
  */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 #include <ir0/boot_memory.h>
 #include <ir0/clock.h>
 #include <ir0/kmem.h>

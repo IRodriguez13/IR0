@@ -13,7 +13,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 #include <config.h>
 #include <ir0/signals.h>
 #include <ir0/signal_irq.h>

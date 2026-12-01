@@ -17,7 +17,7 @@
  * Sin proceso; solo lógica de rutas.
  */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 #include <ir0/path.h>
 #include <string.h>
 

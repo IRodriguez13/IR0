@@ -564,7 +564,7 @@ def check_drivers_ir0_block_dev_only():
 
 SINGLE_DECL_TREES = (
     "arch", "block", "drivers", "fs", "includes", "ipc", "kernel", "ktm",
-    "lib", "mm", "net", "sched", "smp", "sound", "tests/ktm",
+    "lib", "mm", "net", "sched", "smp", "sound", "tests/ktm", "tests/ktest",
 )
 _DECL_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _DECL_PP_RE = re.compile(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", re.M)
@@ -2752,7 +2752,7 @@ def check_kmem_single_api():
     """One kernel heap API (<ir0/kmem.h>); the heap backend stays in mm/."""
     errors = []
     backend_users = {
-        Path("kernel/test/test_allocator.c"),
+        Path("tests/ktest/test_allocator.c"),
     }
     for base in (
         ROOT / "arch",
@@ -4278,7 +4278,7 @@ USERSPACE_LEDGER_FILE = USERSPACE_DATA / "userspace_programs_ledger.txt"
 USERSPACE_TREES = ("arch", "block", "cpp", "drivers", "fs", "includes", "ipc",
                    "kernel", "ktm", "lib", "mm", "net", "rust", "sched", "smp",
                    "sound")
-USERSPACE_SKIP_PREFIXES = ("kernel/test/", "ktm/mocks/", "includes/uapi/")
+USERSPACE_SKIP_PREFIXES = ("ktm/mocks/", "includes/uapi/")
 USERSPACE_SUFFIXES = (".c", ".h", ".S", ".asm", ".cpp", ".hpp", ".rs")
 _USERSPACE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
 

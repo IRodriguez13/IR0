@@ -18,7 +18,7 @@
 #include <ir0/ktm/klog.h>
 #include <stdint.h>
 #include <ir0/ktm/event.h>
-#include <kernel/test/test_runner.h>
+#include <tests/ktest/test_runner.h>
 
 struct process;
 
@@ -183,7 +183,7 @@ void ktm_invariant_process(const struct process *p, const char *tag);
 #endif /* IR0_KERNEL_TESTS */
 
 /* ------------------------------------------------------------------------- */
-/* In-kernel test harness (kernel/test)                                      */
+/* In-kernel test harness (tests/ktest)                                      */
 /* ------------------------------------------------------------------------- */
 
 #define KTM_BEGIN(name) do { \

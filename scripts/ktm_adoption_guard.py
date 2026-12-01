@@ -14,7 +14,7 @@ A harness counts as KTM when it reports through the KTM plane: it includes
 libktm_user.h / the KTM uapi or calls the /dev/ktm ioctl helpers. Everything
 else is legacy and must appear in scripts/ktm_legacy_baseline.txt.
 
-The in-kernel ktest suite (kernel/test/test_*.c) is not tracked file by file:
+The in-kernel ktest suite (tests/ktest/test_*.c) is not tracked file by file:
 it runs through the kernel.ktest KTM scenario (tests/ktm/scenarios/
 ktest_bridge.c), so every case in the suite reports through the KTM plane. The
 guard verifies that bridge, its int return contract, and the kernel-tests gate
@@ -39,7 +39,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "scripts" / "ktm_legacy_baseline.txt"
 KTEST_BRIDGE = ROOT / "tests" / "ktm" / "scenarios" / "ktest_bridge.c"
-KTEST_RUNNER = ROOT / "kernel" / "test" / "test_runner.c"
+KTEST_RUNNER = ROOT / "tests" / "ktest" / "test_runner.c"
 KERNEL_TESTS_MK = ROOT / "scripts" / "make" / "ktm.mk"
 
 PID1_TEST_SUFFIXES = ("_smoke.c", "_probe.c", "_stress.c")
@@ -114,7 +114,7 @@ def check_kernel_ktest_bridge(errors: list[str]) -> None:
     """The in-kernel ktest suite must run through the kernel.ktest scenario."""
     if not KTEST_BRIDGE.exists():
         errors.append(
-            f"{rel(KTEST_BRIDGE)}: missing — kernel/test must run through KTM"
+            f"{rel(KTEST_BRIDGE)}: missing — tests/ktest must run through KTM"
         )
         return
     bridge = KTEST_BRIDGE.read_text(encoding="utf-8", errors="replace")

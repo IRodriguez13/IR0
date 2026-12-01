@@ -16,7 +16,7 @@
  * IR0 Kernel - Tests de string (strlen, strcmp) sin proceso.
  */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 #include <string.h>
 
 void ktest_string(void)

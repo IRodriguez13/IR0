@@ -558,27 +558,27 @@ endif
 # In-kernel test suite: linked only in kernel-x64-test.bin (make tests)
 KERNEL_TEST_OBJS = \
 	lib/strerror.o \
-	kernel/test/test_runner.o \
-	kernel/test/test_syscall.o \
-	kernel/test/test_procfs.o \
-	kernel/test/test_debug_contracts.o \
-	kernel/test/test_fat16_contracts.o \
-	kernel/test/test_process.o \
-	kernel/test/test_cred_access.o \
-	kernel/test/test_resource_registry.o \
-	kernel/test/test_allocator.o \
-	kernel/test/test_path.o \
-	kernel/test/test_string.o \
-	kernel/test/test_logging.o \
-	kernel/test/test_sock_stream.o \
-	kernel/test/test_mmap_null_placement.o \
-	kernel/test/test_mm_contracts.o \
-	kernel/test/test_signal_segv_deliver.o \
-	kernel/test/test_brk_post_exec.o \
-	kernel/test/test_tty_canon_read.o \
-	kernel/test/test_oom_hook.o \
-	kernel/test/test_fix_contracts.o \
-	kernel/test/test_swap.o \
+	tests/ktest/test_runner.o \
+	tests/ktest/test_syscall.o \
+	tests/ktest/test_procfs.o \
+	tests/ktest/test_debug_contracts.o \
+	tests/ktest/test_fat16_contracts.o \
+	tests/ktest/test_process.o \
+	tests/ktest/test_cred_access.o \
+	tests/ktest/test_resource_registry.o \
+	tests/ktest/test_allocator.o \
+	tests/ktest/test_path.o \
+	tests/ktest/test_string.o \
+	tests/ktest/test_logging.o \
+	tests/ktest/test_sock_stream.o \
+	tests/ktest/test_mmap_null_placement.o \
+	tests/ktest/test_mm_contracts.o \
+	tests/ktest/test_signal_segv_deliver.o \
+	tests/ktest/test_brk_post_exec.o \
+	tests/ktest/test_tty_canon_read.o \
+	tests/ktest/test_oom_hook.o \
+	tests/ktest/test_fix_contracts.o \
+	tests/ktest/test_swap.o \
 	ktm/ktm_invariant.o \
 	ktm/ktm_sched_gate.o
 

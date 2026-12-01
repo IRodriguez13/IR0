@@ -18,7 +18,7 @@
  * exact range and name, and stop when the callback asks it to.
  */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 #include <ir0/resource_registry.h>
 #include <kernel/syscalls/syscalls.h>
 #include <stddef.h>

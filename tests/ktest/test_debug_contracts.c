@@ -12,8 +12,8 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include "test/ktest_harness.h"
-#include "test/ktest_decl.h"
+#include <tests/ktest/ktest_harness.h>
+#include <tests/ktest/ktest_decl.h>
 #include <kernel/syscalls/syscalls.h>
 #include "../../drivers/storage/partition.h"
 #include "../../fs/devfs_internal.h"

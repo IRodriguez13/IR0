@@ -7,7 +7,7 @@
  * Description: ktest — SWAPSPACE2 header, area install/remove, slot refs.
  */
 
-#include "test/ktest_harness.h"
+#include <tests/ktest/ktest_harness.h>
 
 #include <asm/pgtable.h>
 #include <ir0/errno.h>
