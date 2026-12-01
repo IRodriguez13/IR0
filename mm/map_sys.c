@@ -14,7 +14,7 @@
 
 #include <mm/map_sys.h>
 #include <mm/va_search.h>
-#include <syscalls/mm_syscalls_internal.h>
+#include <mm/mm_syscalls_internal.h>
 #include <config.h>
 #include <ir0/copy_user.h>
 #include <ir0/filemap.h>

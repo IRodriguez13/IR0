@@ -12,7 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include "mm_syscalls.h"
+#include <mm/mm_syscalls.h>
 #include <ir0/vfs.h>
 #include <ir0/process.h>
 #include <ir0/path_user.h>

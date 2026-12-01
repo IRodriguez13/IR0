@@ -16,7 +16,7 @@
 #include <ir0/ktm/user_canary.h>
 #include <kernel/syscalls/fs_syscalls.h>
 #include <kernel/syscalls/fs_path_syscalls.h>
-#include <kernel/syscalls/mm_syscalls.h>
+#include <mm/mm_syscalls.h>
 #include <kernel/syscalls/socket_syscalls.h>
 #include <kernel/syscalls/io_syscalls.h>
 #include <kernel/syscalls/time_syscalls.h>

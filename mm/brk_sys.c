@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: mm_brk.c
+ * File: brk_sys.c
  * Description: brk(2) wrapper. The program break is implemented by mm_brk().
  */
 
