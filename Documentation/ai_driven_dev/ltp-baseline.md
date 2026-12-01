@@ -67,3 +67,19 @@ Environment causes (not kernel bugs, or bound to the LTP disk):
 - `--only-chunk N` keeps the chunk's own number in its log name.
 - A boot-time death is charged to the first unreached test.
 - `LTP_PROBE` lines are ignored by `ltp_harness.py results`.
+
+## Triage classes (criterion 4)
+
+Each non-PASS row carries one class in the triage column:
+
+- `env:<reason>`: the test environment, not the kernel. Counts as triaged
+  when `<reason>` is listed in `scripts/smp_entry_gate/ltp_env.tsv` (one
+  line per reason with its fix plan, all harness changes).
+- `gap:<id>`: a kernel gap or bug, grouped by root cause in
+  `scripts/smp_entry_gate/ltp_gaps.tsv` (cause, tests, owner area, plan
+  starting `small` or `large`). A gap row stays untriaged for the gate until
+  it is replaced by `red:<path>` (a failing case exists) or `approved:`.
+- `red:` / `approved:` as before; no existing test in `tests/` reproduces
+  any current row (`linux_abi_ltp.c` covers only the fixed causes).
+
+Rows per class (x86_64 / arm64): env 74 / 74, gap 58 / 57.

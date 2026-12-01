@@ -43,6 +43,7 @@ DATA = ROOT / "scripts" / "smp_entry_gate"
 DOC = ROOT / "Documentation" / "ai_driven_dev" / "smp-entry-gate.md"
 DECISIONS = DATA / "decisions.tsv"
 LTP_RESULTS = DATA / "ltp_results.tsv"
+LTP_ENV = DATA / "ltp_env.tsv"
 FLAKES = DATA / "flakes.tsv"
 READINESS = DATA / "smp_readiness.tsv"
 FLAKE_STATUSES = ("open", "explained", "fixed")
@@ -220,6 +221,9 @@ def check_ltp(path: Path):
     details = []
     arches = set()
     counts: dict[str, int] = {}
+    env_ids = set()
+    if LTP_ENV.exists():
+        env_ids = {ln.split("\t")[0].strip() for _, ln in data_lines(LTP_ENV)}
     for lineno, line in data_lines(path):
         fields = line.split("\t")
         if len(fields) < 3:
@@ -242,6 +246,15 @@ def check_ltp(path: Path):
             details.append(f"{where}: unknown result")
         elif triage.startswith("approved:") and len(triage) > 9:
             continue
+        elif triage.startswith("env:"):
+            # environment, not the kernel: the reason must be recorded
+            # once in ltp_env.tsv with its fix plan.
+            if triage[4:] not in env_ids:
+                details.append(f"{where}: env reason '{triage[4:]}' is "
+                               f"not in {rel(LTP_ENV)}")
+        elif triage.startswith("gap:"):
+            details.append(f"{where}: {triage} open, needs a filed red "
+                           "case ('red:<path>') or 'approved:<...>'")
         elif result == "TCONF":
             details.append(f"{where}: needs a maintainer approval "
                            "('approved:<who, date, why>')")

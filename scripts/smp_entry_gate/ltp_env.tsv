@@ -1,0 +1,13 @@
+# LTP results that are the test environment, not the kernel (ltp_results.tsv env:<reason>).
+# <reason>\t<tests>\t<fix plan>
+no-loop-device	access04 chdir01 chown04 fchown04 fsync01 fsync04 getdents01 getdents02 mkdir03 mkdirat02 open12 open14 openat02 openat04 prctl06 rename01 rename03 rename04 rename05 rename06 rename07 rename08 rename10 rename11 rename12 rename13 renameat01 rmdir02	LTP tst_device needs a loop device and a fallocate-able test_dev.img: add /dev/loop* (or a tst_device fallback) to the LTP disk; harness change
+no-nobody-user	access01 access02 access03 chown03 execve03 fchdir03 fchown03 getgid01 getegid02 getgid03 link04 lstat02 mkdir02 mkdir05 nice04 open02 open10 readlink01 readlink03 rmdir03 setpriority02 stat01 stat03 truncate03 unlink08	add nobody (and the root/daemon ids LTP looks up) to the LTP disk /etc/passwd and /etc/group: harness change
+no-kernel-config	clock_gettime02 clock_gettime03 clock_nanosleep03 eventfd01 eventfd02 eventfd03 eventfd04 eventfd05 kill13 sysinfo03	LTP tst_kconfig needs /proc/config.gz or /boot/config-*: ship a config file on the LTP disk (build .config) ; harness change
+no-child-binary	execve02 execve04 execve05 setpgid03	helper binaries (execve_child, setpgid03_child) are not on the test PATH/cwd: install them into the LTP disk testcases dir; harness change
+no-libaio	eventfd06	build LTP with libaio in the static musl toolchain, or keep as environment TCONF; harness change
+intel-only	fork05	test is x86-32 only: permanent TCONF on both ISAs; exclude from the subset list; harness change
+x86-only	signal06 (arm64)	test is x86_64 only: exclude signal06 from the arm64 list; harness change
+no-hugetlbfs	futex_wake04	hugetlbfs is a configuration the guest does not provide: exclude from the subset; harness change
+single-cpu	getcwd04 writev03	guest boots one CPU until SMP lands: re-run with -smp 2 after SMP bring-up; harness change
+guest-ram	getrusage03	test wants 512MB MemAvailable: boot the guest with more RAM for this test; harness change
+vm-unsupported	getrusage04	test refuses to run on a virtual machine: permanent TCONF; exclude from the subset; harness change
