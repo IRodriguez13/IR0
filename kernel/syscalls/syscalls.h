@@ -23,7 +23,7 @@
 #include <ir0/utsname.h>
 #include <ir0/signals.h>
 #include <ir0/clock_wait.h>
-#include "process_syscalls.h"
+#include <kernel/process/process_syscalls.h>
 #include <mm/mm_syscalls.h>
 #include "io_syscalls.h"
 #include "fs_path_syscalls.h"

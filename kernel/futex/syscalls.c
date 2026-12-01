@@ -14,7 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <kernel/syscalls/process_syscalls.h>
+#include <kernel/process/process_syscalls.h>
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>

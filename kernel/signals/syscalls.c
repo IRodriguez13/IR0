@@ -14,7 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <kernel/syscalls/process_syscalls.h>
+#include <kernel/process/process_syscalls.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>

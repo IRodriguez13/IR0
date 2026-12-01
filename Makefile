@@ -475,7 +475,7 @@ KERNEL_OBJS = \
     mm/brk_sys.o \
     mm/swap/swap_sys.o \
     kernel/syscalls/socket_syscalls.o \
-    kernel/syscalls/process_syscalls.o \
+    kernel/process/syscalls.o \
     kernel/syscalls/io_syscalls.o \
     kernel/syscalls/epoll_syscalls.o \
     kernel/entry/syscall_dispatch.o \

@@ -46,7 +46,7 @@
 #include <ir0/sock_udp.h>
 #include <ir0/sock_stream.h>
 #include <ir0/sock_icmp.h>
-#include <kernel/syscalls/process_syscalls.h>
+#include <kernel/process/process_syscalls.h>
 #include <kernel/syscalls/epoll_syscalls.h>
 #include <kernel/syscalls/io_syscalls.h>
 #include <ir0/ipc.h>
