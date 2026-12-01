@@ -141,7 +141,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                 return 1
             argv = [*smoke, "--done", done, "--",
                     "qemu-system-x86_64", "-cdrom", str(iso),
-                    "-drive", f"file={disk},format=raw,if=ide,index=0",
+                    "-drive", f"file={disk},format=raw,if=ide,index=0{args.drive_opts}",
                     "-serial", "stdio", "-display", "none", "-no-reboot",
                     "-net", "none"]
             # Second IDE disk (hdb): ext2 scratch for the ext2 cases.
@@ -183,7 +183,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                 "-cpu", "cortex-a57", "-global", "virtio-mmio.force-legacy=false",
                 "-kernel", str(product), "-append", "root=/dev/vda",
                 "-nographic", "-serial", "mon:stdio",
-                "-drive", f"file={disk},format=raw,if=none,id=conf",
+                "-drive", f"file={disk},format=raw,if=none,id=conf{args.drive_opts}",
                 "-device", "virtio-blk-device,drive=conf",
                 "-display", "none", "-no-reboot"]
         return run_cmd(argv, args.timeout + 30)
@@ -464,6 +464,13 @@ def main() -> int:
             p.add_argument("--timeout", type=int, default=900)
             p.add_argument("--stale-sec", type=int, default=40)
             p.add_argument("--ltp-dir", default="")
+            # Extra QEMU -drive options for the root disk, e.g.
+            # ",throttling.iops-total=10" to emulate a slow host disk.
+            p.add_argument("--drive-opts", default="")
+            # Smoke mode: pass once REGEX is logged, fail on the first
+            # 'not ok' case or kernel panic before it; no baseline judging.
+            p.add_argument("--done", default="",
+                           help="stop at this regex instead of the full run")
     p = sub.add_parser("ltp-build")
     p.add_argument("--ltp-src", required=True)
     p.add_argument("--cases", required=True)
@@ -477,6 +484,10 @@ def main() -> int:
         return ltp_build(args)
     log = Path(args.log)
     summary = Path(args.summary) if args.summary else None
+    if args.cmd == "run" and args.done:
+        rc = boot(args, args.done, [r"not ok [0-9]", r"KERNEL PANIC"])
+        print(f"ir0-conformance: smoke until {args.done!r} rc={rc} log={log}")
+        return rc
     if args.cmd == "run":
         if args.mode == "conformance":
             rc = boot(args, CONF_DONE, [])

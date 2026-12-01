@@ -24,7 +24,8 @@ LTP_SRC ?=
 LTP_CC_X86 ?= x86_64-linux-musl-gcc
 
 .PHONY: ir0-conformance-x86 ir0-conformance-arm64 ir0-conformance \
-	ir0-fuzz-x86 ir0-fuzz-arm64 ir0-conformance-host-check
+	ir0-fuzz-x86 ir0-fuzz-arm64 ir0-conformance-host-check \
+	smoke-x86-ata-slow-device
 
 ir0-conformance-host-check:
 	@python3 $(KERNEL_ROOT)/tests/host/test_conformance_judge.py
@@ -63,6 +64,19 @@ ir0-conformance-arm64: kernel-arm64-product.bin \
 	@echo "✓ ir0-conformance-arm64 (no regressions against the baseline)"
 
 ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64
+
+# A slow disk must not fail a PIO command: the ATA wait is bounded by time,
+# so a host under load (or this throttled drive, about 50 ms per request)
+# still execs init and runs the first file-system cases.
+.PHONY: smoke-x86-ata-slow-device
+smoke-x86-ata-slow-device: kernel-x64-userspace.iso \
+		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
+	@$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--log $(HOST_TMP)/smoke-x86-ata-slow-device.log \
+		--drive-opts ,throttling.iops-total=20 \
+		--done "ok 5 fs_pread_pwrite" --timeout 600 --stale-sec 120
+	@echo "✓ smoke-x86-ata-slow-device (init and file I/O on a throttled IDE root)"
 
 # The fuzz binary bakes SEED/COUNT/BATCH/TRACE in, so a rerun with the same
 # values replays the same syscall sequence.
