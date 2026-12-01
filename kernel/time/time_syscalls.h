@@ -22,6 +22,7 @@ int64_t sys_clock_gettime(int clock_id, struct timespec *tp);
 int64_t sys_clock_getres(int clock_id, struct timespec *res);
 int64_t sys_clock_nanosleep(int clock_id, int flags,
 			    const struct timespec *req, struct timespec *rem);
+int64_t sys_nanosleep(const struct timespec *req, struct timespec *rem);
 int64_t sys_getitimer(int which, struct itimerval *curr_value);
 int64_t sys_setitimer(int which, const struct itimerval *new_value,
 		      struct itimerval *old_value);

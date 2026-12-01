@@ -13,7 +13,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "io_syscalls.h"
-#include <kernel/time/time_syscalls.h>
 #include <ir0/fd_resource.h>
 #include "syscalls_glue.h"
 #include <ir0/kmem.h>
@@ -804,15 +803,6 @@ int64_t sys_pause(void)
   }
   process_set_sched_state(current_process, PROCESS_READY);
   return -ERESTARTNOHAND;
-}
-
-/**
- * sys_nanosleep - Sleep for an interval: Linux nanosleep(2) is a relative
- * clock_nanosleep(2) on CLOCK_MONOTONIC.
- */
-int64_t sys_nanosleep(const struct timespec *req, struct timespec *rem)
-{
-  return sys_clock_nanosleep(CLOCK_MONOTONIC, 0, req, rem);
 }
 
 #define MAX_PIPE_WAITERS 32

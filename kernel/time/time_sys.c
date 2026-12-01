@@ -444,6 +444,15 @@ int64_t sys_clock_nanosleep(int clock_id, int flags,
 	return -EINTR;
 }
 
+/**
+ * sys_nanosleep - Sleep for an interval: Linux nanosleep(2) is a relative
+ * clock_nanosleep(2) on CLOCK_MONOTONIC.
+ */
+int64_t sys_nanosleep(const struct timespec *req, struct timespec *rem)
+{
+	return sys_clock_nanosleep(CLOCK_MONOTONIC, 0, req, rem);
+}
+
 int64_t sys_getitimer(int which, struct itimerval *curr_value)
 {
 	struct itimerval old;
