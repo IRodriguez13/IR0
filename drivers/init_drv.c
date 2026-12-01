@@ -32,6 +32,7 @@
 #include <drivers/multilang_drivers.h>
 #include <ir0/boot_arch.h>
 #include <ir0/input.h>
+#include <ir0/tty.h>
 #include <ir0/kbd.h>
 
 #if CONFIG_ENABLE_NETWORKING
@@ -65,6 +66,7 @@ static int boot_init_input(void)
 }
 
 static const struct driver_boot_entry generic_boot_drivers[] = {
+    { "tty_drivers", tty_register_drivers, DRIVER_BOOT_STAGE_INPUT, 1 },
     { "input_handlers", boot_init_input, DRIVER_BOOT_STAGE_INPUT, 1 },
     { "network_stack", boot_init_network, DRIVER_BOOT_STAGE_NETWORK,
       CONFIG_ENABLE_NETWORKING && CONFIG_INIT_NETWORK_STACK },

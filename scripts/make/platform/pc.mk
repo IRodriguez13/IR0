@@ -17,6 +17,7 @@ PLATFORM_OBJS = \
 	drivers/timer/acpi/acpi_pm.o \
 	drivers/timer/lapic/lapic.o \
 	drivers/serial/serial.o \
+	drivers/tty/tty_drivers_pc.o \
 	drivers/timer/rtc/rtc.o \
 	drivers/storage/ahci.o \
 	drivers/storage/nvme.o \

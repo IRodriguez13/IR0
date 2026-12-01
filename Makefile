@@ -659,6 +659,8 @@ LIB_OBJS = \
     drivers/tty/console.o \
     drivers/tty/tty_mirror.o \
     drivers/tty/n_tty.o \
+    drivers/tty/tty_io.o \
+    drivers/tty/console_tty.o \
     drivers/tty/tty_smoke.o \
     drivers/video/fbmem.o \
     drivers/video/fb_chrdev.o \

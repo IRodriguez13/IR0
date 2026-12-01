@@ -206,7 +206,8 @@ static char tty_normalize_input(char c)
 
 static int tty_emit_screen(void *ctx, const char *buf, size_t len)
 {
-	console_backend_write(buf, len, *(const uint8_t *)ctx);
+	(void)tty_driver_write(tty_find_driver(TTY_DRIVER_TYPE_CONSOLE), 0,
+			       buf, len, *(const uint8_t *)ctx);
 	return 0;
 }
 

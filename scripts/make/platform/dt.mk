@@ -5,7 +5,8 @@
 # scripts/make/arch-sources.mk; this list holds the optional device drivers.
 
 # No Bluetooth transport on these boards yet: the interface reports -ENOSYS.
-PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o
+PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \
+	drivers/tty/tty_drivers_dt.o
 
 ifneq ($(CONFIG_ENABLE_NETWORKING),n)
 PLATFORM_OBJS += drivers/net/net_drivers_dt.o

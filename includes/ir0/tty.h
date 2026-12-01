@@ -4,12 +4,14 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: tty.h
- * Description: tty layer: the line discipline's output processing.
+ * Description: tty class (struct tty_driver + struct tty_operations, as
+ * in Linux) and the line discipline's output processing.
  */
 
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 #include <ir0/console.h>
 
 /*
@@ -28,3 +30,55 @@ typedef int (*tty_emit_fn)(void *ctx, const char *buf, size_t len);
  */
 size_t n_tty_output(const struct ir0_termios *termios, const char *buf,
 		    size_t len, tty_emit_fn emit, void *ctx);
+
+/* tty_driver.type */
+#define TTY_DRIVER_TYPE_CONSOLE 1	/* the VT the console line discipline drives */
+#define TTY_DRIVER_TYPE_SERIAL  2	/* 8250, PL011 */
+#define TTY_DRIVER_TYPE_PTY     3
+
+/* tty_driver.flags: feature flags. */
+#define TTY_DRIVER_COLOR 0x1u	/* write() honours the display attribute */
+
+struct tty_driver;
+
+/*
+ * Driver operations. Bytes reach write() already processed by the line
+ * discipline: a driver sends them as given and never adds a CR. @index is
+ * the device within the driver (pty pair, port); @attr is a display
+ * attribute only TTY_DRIVER_COLOR drivers use. Every op but write is
+ * optional.
+ */
+struct tty_operations
+{
+	int (*open)(struct tty_driver *drv, int index);
+	void (*close)(struct tty_driver *drv, int index);
+	/* Returns the bytes taken (all, or a prefix when room ran out). */
+	int (*write)(struct tty_driver *drv, int index, const char *buf,
+		     size_t len, uint8_t attr);
+	unsigned int (*write_room)(struct tty_driver *drv, int index);
+	void (*set_termios)(struct tty_driver *drv, int index,
+			    const struct ir0_termios *old);
+	int (*ioctl)(struct tty_driver *drv, int index, unsigned int cmd,
+		     void *arg);
+};
+
+struct tty_driver
+{
+	const char *name;	/* "tty", "ttyS", "ttyAMA", "pts" */
+	short type;		/* TTY_DRIVER_TYPE_* */
+	unsigned int flags;	/* TTY_DRIVER_* */
+	int num;		/* devices behind this driver */
+	const struct tty_operations *ops;
+	struct tty_driver *next;
+};
+
+/* Registration (one path for every driver). -EINVAL without name or write. */
+int tty_register_driver(struct tty_driver *drv);
+/* First registered driver of @type, or NULL. */
+struct tty_driver *tty_find_driver(short type);
+/* Boot: register the platform's tty driver table. */
+int tty_register_drivers(void);
+
+/* Send processed bytes to a driver; 0 when @drv is NULL. */
+int tty_driver_write(struct tty_driver *drv, int index, const char *buf,
+		     size_t len, uint8_t attr);

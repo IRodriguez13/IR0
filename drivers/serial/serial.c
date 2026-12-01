@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "serial.h"
+#include <drivers/tty/tty_drivers.h>
 #include <ir0/driver.h>
 #include <ir0/ktm/klog.h>
 #include <string.h>
@@ -197,3 +198,28 @@ char serial_read_char(void)
 
     return (char)ch;
 }
+
+/* The 8250 tty driver: raw bytes, the line discipline already did ONLCR. */
+static int serial8250_tty_write(struct tty_driver *drv, int index,
+                                const char *buf, size_t len, uint8_t attr)
+{
+    size_t i;
+
+    (void)drv;
+    (void)index;
+    (void)attr;
+    for (i = 0; i < len; i++)
+        serial_putchar(buf[i]);
+    return (int)len;
+}
+
+static const struct tty_operations serial8250_tty_ops = {
+    .write = serial8250_tty_write,
+};
+
+struct tty_driver serial8250_tty_driver = {
+    .name = "ttyS",
+    .type = TTY_DRIVER_TYPE_SERIAL,
+    .num = 1,
+    .ops = &serial8250_tty_ops,
+};

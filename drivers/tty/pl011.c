@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "pl011.h"
+#include "tty_drivers.h"
 
 #include <arm64_board.h>
 #include <ir0/io.h>
@@ -88,3 +89,28 @@ void pl011_puts(const char *s)
 		pl011_putc(*s++);
 	}
 }
+
+/* The PL011 tty driver: raw bytes, the line discipline already did ONLCR. */
+static int pl011_tty_write(struct tty_driver *drv, int index, const char *buf,
+			   size_t len, uint8_t attr)
+{
+	size_t i;
+
+	(void)drv;
+	(void)index;
+	(void)attr;
+	for (i = 0; i < len; i++)
+		pl011_putc(buf[i]);
+	return (int)len;
+}
+
+static const struct tty_operations pl011_tty_ops = {
+	.write = pl011_tty_write,
+};
+
+struct tty_driver pl011_tty_driver = {
+	.name = "ttyAMA",
+	.type = TTY_DRIVER_TYPE_SERIAL,
+	.num = 1,
+	.ops = &pl011_tty_ops,
+};

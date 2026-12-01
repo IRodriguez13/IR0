@@ -599,12 +599,37 @@ static int64_t dev_pts_read(devfs_entry_t *entry, void *buf, size_t count,
 	return pty_ring_pop(&p->m2s, (char *)buf, count);
 }
 
-/* n_tty_output() sink of a slave write: the slave-to-master ring. */
+/* The pty tty driver: a write of pair @index fills its slave-to-master ring. */
+static int pty_tty_write(struct tty_driver *drv, int index, const char *buf,
+			 size_t len, uint8_t attr)
+{
+	struct pty_pair *p = pty_slot(index);
+
+	(void)drv;
+	(void)attr;
+	if (!p)
+		return 0;
+	return pty_ring_push_all(&p->s2m, buf, len) ? (int)len : 0;
+}
+
+static const struct tty_operations pty_tty_ops = {
+	.write = pty_tty_write,
+};
+
+struct tty_driver pty_tty_driver = {
+	.name = "pts",
+	.type = TTY_DRIVER_TYPE_PTY,
+	.num = DEVFS_PTY_MAX,
+	.ops = &pty_tty_ops,
+};
+
+/* n_tty_output() sink of a slave write: the pty tty driver. */
 static int pty_emit_s2m(void *ctx, const char *buf, size_t len)
 {
-	struct pty_pair *p = ctx;
+	const int *slot = ctx;
 
-	return pty_ring_push_all(&p->s2m, buf, len) ? 0 : -1;
+	return tty_driver_write(&pty_tty_driver, *slot, buf, len, 0) ==
+		       (int)len ? 0 : -1;
 }
 
 int64_t dev_pts_write(devfs_entry_t *entry, const void *buf,
@@ -613,13 +638,15 @@ int64_t dev_pts_write(devfs_entry_t *entry, const void *buf,
 	struct pty_pair *p = pty_from_pts_entry(entry);
 	const unsigned char *src = (const unsigned char *)buf;
 	size_t consumed = 0;
+	int slot;
 
 	(void)offset;
 	if (!p || !buf)
 		return -EFAULT;
+	slot = (int)(p - g_ptys);
 	pty_termios_ensure(p);
 	consumed = n_tty_output(&p->termios, (const char *)src, count,
-				pty_emit_s2m, p);
+				pty_emit_s2m, &slot);
 	return (int64_t)consumed;
 }
 

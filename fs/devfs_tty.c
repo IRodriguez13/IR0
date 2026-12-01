@@ -8,6 +8,7 @@
  */
 
 #include "devfs_internal.h"
+#include <ir0/tty.h>
 
 static int devfs_serial_can_read(devfs_entry_t *entry, pid_t pid)
 {
@@ -36,9 +37,8 @@ static int64_t dev_serial_write(devfs_entry_t *entry, const void *buf, size_t co
     (void)entry; (void)offset;
     if (!buf)
         return -EFAULT;
-    const char *p = (const char *)buf;
-    for (size_t i = 0; i < count; i++)
-        serial_putchar(p[i]);
+    (void)tty_driver_write(tty_find_driver(TTY_DRIVER_TYPE_SERIAL), 0,
+                           (const char *)buf, count, 0);
     return (int64_t)count;
 }
 
