@@ -8,6 +8,7 @@ build-x86	x86	full	link	-j{J} kernel-x64-userspace.iso
 kernel-tests	x86	quick,full	qemu,link,disk	kernel-tests IR0_INCLUDE_QA=1
 ctr	x86	quick,full	qemu,link	ctr
 conformance-x86	x86	quick,full	qemu	ir0-conformance-x86
+smoke-x86-ata-slow-device	x86	full	qemu	smoke-x86-ata-slow-device
 ir0-selftest-x86	x86	full	qemu	ir0-selftest-x86
 ir0-selftest-accept4-x86	x86	full	qemu	ir0-selftest-accept4-x86
 ir0-selftest-bigmem-x86	x86	full	qemu,bigmem	ir0-selftest-bigmem-x86
