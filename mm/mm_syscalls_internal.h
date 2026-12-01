@@ -7,8 +7,8 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: mm_syscalls_internal.h
- * Description: Internal facade of the memory syscall units (mm_syscalls.c,
- *              swap_syscalls.c). VMA operations are declared in mm/mmap.h.
+ * Description: Internal facade of the memory syscall units (mm_sys.c,
+ *              swap/swap_sys.c). VMA operations are declared in mm/mmap.h.
  *              Not a public API.
  */
 

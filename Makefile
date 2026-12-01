@@ -473,7 +473,7 @@ KERNEL_OBJS = \
     kernel/syscalls/fs_path_syscalls.o \
     mm/mm_sys.o \
     mm/brk_sys.o \
-    kernel/syscalls/swap_syscalls.o \
+    mm/swap/swap_sys.o \
     kernel/syscalls/socket_syscalls.o \
     kernel/syscalls/process_syscalls.o \
     kernel/syscalls/io_syscalls.o \

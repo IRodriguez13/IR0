@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: swap_syscalls.c
+ * File: swap_sys.c
  * Description: swapon(2) / swapoff(2) syscall entry points.
  */
 
