@@ -18,6 +18,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -176,6 +177,84 @@ static void run_one(const char *tag, const char *path, char **argv,
 	     WIFSIGNALED(status) ? WTERMSIG(status) : 0, now_ms() - start);
 }
 
+/*
+ * Leak probe after each test: live tasks by state and free memory, from
+ * /proc. A task still running after its test ended is named, so a leaked
+ * spinner or a growing table shows up in the log next to its test.
+ */
+static void probe(const char *tag)
+{
+	char path[300];
+	char buf[256];
+	char named[256];
+	int counts[5] = { 0, 0, 0, 0, 0 }; /* R S Z T other */
+	long memfree = -1;
+	struct dirent *de;
+	DIR *d;
+	FILE *f;
+
+	named[0] = '\0';
+	d = opendir("/proc");
+	if (!d)
+		return;
+	while ((de = readdir(d)) != NULL)
+	{
+		char *rp;
+		char state;
+		int fd;
+		ssize_t n;
+
+		if (de->d_name[0] < '1' || de->d_name[0] > '9')
+			continue;
+		snprintf(path, sizeof(path), "/proc/%s/stat", de->d_name);
+		fd = open(path, O_RDONLY);
+		if (fd < 0)
+			continue;
+		n = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (n <= 0)
+			continue;
+		buf[n] = '\0';
+		rp = strrchr(buf, ')');
+		state = (rp && rp[1] == ' ') ? rp[2] : '?';
+		switch (state)
+		{
+		case 'R': counts[0]++; break;
+		case 'S': case 'D': counts[1]++; break;
+		case 'Z': counts[2]++; break;
+		case 'T': case 't': counts[3]++; break;
+		default: counts[4]++; break;
+		}
+		if (state != 'S' && strcmp(de->d_name, "1") != 0 &&
+		    strlen(named) + strlen(buf) / 4 + 2 < sizeof(named))
+		{
+			char *lp = strchr(buf, '(');
+
+			if (rp)
+				rp[1] = '\0';
+			strncat(named, " ", sizeof(named) - strlen(named) - 1);
+			strncat(named, de->d_name, sizeof(named) - strlen(named) - 1);
+			strncat(named, lp ? lp : "", sizeof(named) - strlen(named) - 1);
+			named[sizeof(named) - 1] = '\0';
+			buf[0] = state;
+			buf[1] = '\0';
+			strncat(named, buf, sizeof(named) - strlen(named) - 1);
+		}
+	}
+	closedir(d);
+	f = fopen("/proc/meminfo", "r");
+	if (f)
+	{
+		while (fgets(buf, sizeof(buf), f))
+			if (sscanf(buf, "MemFree: %ld", &memfree) == 1)
+				break;
+		fclose(f);
+	}
+	emit("LTP_PROBE %s R=%d S=%d Z=%d T=%d X=%d memfree=%ld%s", tag,
+	     counts[0], counts[1], counts[2], counts[3], counts[4], memfree,
+	     named);
+}
+
 static int split(char *line, char **argv)
 {
 	int argc = 0;
@@ -245,6 +324,7 @@ int main(void)
 			continue;
 		path = argv[1];
 		run_one(argv[0], path, &argv[2], timeout_ms);
+		probe(argv[0]);
 		total++;
 	}
 	fclose(list);
