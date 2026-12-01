@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
@@ -69,7 +70,17 @@ int process_signal_default_kill(process_t *dying, int sig)
 	 * away. A dead task must never reach an ISA userspace-return path.
 	 */
 	if (dying == current_process)
+	{
+		/*
+		 * Sent from a device interrupt (a timer of the tick): leave it
+		 * pending. Exiting here would switch away inside the handler,
+		 * before its end of interrupt; the interrupt exit delivers it
+		 * instead (Linux irqentry_exit_to_user_mode()).
+		 */
+		if (cpu_local_irq_frame())
+			return 0;
 		signal_exit_current(sig);
+	}
 
 	process_pre_zombie_teardown(dying);
 

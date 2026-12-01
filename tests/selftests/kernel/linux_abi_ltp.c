@@ -331,3 +331,36 @@ int ltp_itimer_virtual_prof(void)
 	return CONF_PASS;
 }
 
+/*
+ * A timer signal whose default action kills the running task, sent from
+ * the tick, ends that task and leaves the clock running: the next child
+ * dies the same way and a sleep still returns (LTP setitimer01 wedged
+ * the guest when its ITIMER_REAL child died).
+ */
+int ltp_itimer_default_kill_from_tick(void)
+{
+	struct itimerval it;
+	long pid;
+	int status;
+	int round;
+
+	for (round = 0; round < 2; round++)
+	{
+		status = 0;
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			rt_fill(&it, 0, sizeof(it));
+			it.it_value.tv_usec = 3000;
+			it.it_interval.tv_usec = 3000;
+			if (S3(SYS_setitimer, ITIMER_REAL, &it, 0) != 0)
+				rt_exit(2);
+			for (;;)
+				;
+		}
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		CHECK(RT_SIGNALED(status) && RT_TERMSIG(status) == SIGALRM);
+	}
+	rt_sleep_ms(20);
+	return CONF_PASS;
+}
