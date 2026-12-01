@@ -12,8 +12,8 @@ void test_utsname_linux_abi(void)
 	ASSERT(sizeof(value) == 390);
 	ASSERT(offsetof(struct utsname, machine) == 260);
 	ASSERT(offsetof(struct utsname, domainname) == 325);
-	ir0_utsname_init(&value, "IR0", "node", "release", "version", "aarch64");
-	ASSERT(value.sysname[0] == 'I' && value.sysname[2] == '0');
+	ir0_utsname_init(&value, "Linux", "node", "release", "version", "aarch64");
+	ASSERT(value.sysname[0] == 'L' && value.sysname[4] == 'x' && value.sysname[5] == '\0');
 	ASSERT(value.machine[0] == 'a');
 	ASSERT(value.domainname[0] == '\0');
 	ASSERT(value.sysname[64] == '\0' && value.machine[64] == '\0');

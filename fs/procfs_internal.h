@@ -95,6 +95,7 @@ int proc_drivers_read(char *buf, size_t count);
 int proc_loadavg_read(char *buf, size_t count);
 int proc_sys_kernel_osrelease_read(char *buf, size_t count);
 int proc_sys_kernel_version_read(char *buf, size_t count);
+int proc_sys_kernel_ostype_read(char *buf, size_t count);
 int proc_sys_kernel_pid_max_read(char *buf, size_t count);
 int proc_vmstat_read(char *buf, size_t count);
 int proc_filesystems_read(char *buf, size_t count);

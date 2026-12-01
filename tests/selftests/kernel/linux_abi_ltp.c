@@ -393,7 +393,8 @@ static int has_text(const char *hay, const char *needle)
 /*
  * uname(2) release parses like LTP's tst_parse_kver() and is at least the
  * 4.4 LTP requires; /proc/sys/kernel/osrelease and version repeat uname's
- * fields; /proc/version starts like Linux's. On IR0 the version names IR0.
+ * fields; /proc/version starts like Linux's; sysname and ostype are
+ * "Linux". On IR0 (release *-ir0) the version names IR0.
  */
 int ltp_uname_release_linux_compatible(void)
 {
@@ -416,8 +417,12 @@ int ltp_uname_release_linux_compatible(void)
 	rt_diag("major", major);
 	rt_diag("minor", minor);
 	CHECK(major > 4 || (major == 4 && minor >= 4));
-	if (rt_streq(u.sysname, "IR0"))
+	/* LTP uname01: the Linux ABI answers as Linux; IR0 names itself in -v. */
+	CHECK(rt_streq(u.sysname, "Linux"));
+	if (has_text(u.release, "ir0"))
 		CHECK(has_text(u.version, "IR0"));
+	CHECK(read_text("/proc/sys/kernel/ostype", buf, sizeof(buf)) > 0);
+	CHECK(rt_streq(buf, "Linux\n"));
 
 	CHECK(read_text("/proc/sys/kernel/osrelease", buf, sizeof(buf)) > 0);
 	len = rt_strlen(u.release);

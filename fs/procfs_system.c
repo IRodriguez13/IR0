@@ -732,6 +732,16 @@ int proc_sys_kernel_osrelease_read(char *buf, size_t count)
 	return len >= (int)count ? (int)count - 1 : len;
 }
 
+/* /proc/sys/kernel/ostype: the sysname uname(2) reports. */
+int proc_sys_kernel_ostype_read(char *buf, size_t count)
+{
+	int len = snprintf(buf, count, "%s\n", IR0_UTS_SYSNAME);
+
+	if (len < 0)
+		return -EIO;
+	return len >= (int)count ? (int)count - 1 : len;
+}
+
 /* /proc/sys/kernel/version: the version uname(2) reports. */
 int proc_sys_kernel_version_read(char *buf, size_t count)
 {

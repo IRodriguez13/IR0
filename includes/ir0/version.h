@@ -56,6 +56,12 @@
  */
 #define IR0_UTS_RELEASE "6.6.0-ir0"
 
+/*
+ * utsname.sysname (uname -s) and /proc/sys/kernel/ostype: IR0 adopts the
+ * Linux ABI and keeps its userspace working, so it answers as Linux does.
+ */
+#define IR0_UTS_SYSNAME "Linux"
+
 /* Build information macros */
 /* If passed from Makefile, use those (real data), otherwise use compiler defaults */
 #ifndef IR0_BUILD_DATE_STRING

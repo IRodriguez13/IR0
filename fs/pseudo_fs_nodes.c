@@ -410,6 +410,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_osrelease_read);
     pseudo_fs_register("/proc", "sys/kernel/version", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_version_read);
+    pseudo_fs_register("/proc", "sys/kernel/ostype", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_ostype_read);
     pseudo_fs_register("/proc", "sys/kernel/pid_max", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_pid_max_read);
     pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
