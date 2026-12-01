@@ -12,7 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <ir0/audio_backend.h>
+#include <ir0/audio.h>
 #include <ktm_mock_audio.h>
 
 static int g_available;
@@ -52,23 +52,24 @@ void ktm_audio_mock_set_play_result(int result)
 	g_play_result = result;
 }
 
-/* The mock replaces the whole facade: a registered device is not used. */
-void audio_register_device(const struct audio_ops *ops)
+/* The mock replaces the whole class core: a registered device is not used. */
+int register_audio_device(struct audio_device *dev)
 {
-	(void)ops;
+	(void)dev;
+	return 0;
 }
 
-void audio_backend_post_irq_selftest(void)
+void audio_post_irq_selftest(void)
 {
 }
 
-bool audio_backend_is_available(void)
+bool audio_is_available(void)
 {
 	return g_available != 0;
 }
 
-int audio_backend_play_pcm(const void *buf, size_t count, uint32_t sample_rate,
-			   uint8_t channels, uint8_t bits_per_sample)
+int audio_play_pcm(const void *buf, size_t count, uint32_t sample_rate,
+		   uint8_t channels, uint8_t bits_per_sample)
 {
 	if (!buf || count == 0)
 		return 0;
@@ -86,26 +87,23 @@ int audio_backend_play_pcm(const void *buf, size_t count, uint32_t sample_rate,
 	return (int)count;
 }
 
-void audio_backend_set_master_volume(uint8_t volume)
+void audio_set_master_volume(uint8_t volume)
 {
 	g_volume = volume;
 }
 
-uint8_t audio_backend_get_master_volume(void)
+uint8_t audio_get_master_volume(void)
 {
 	return g_volume;
 }
 
-void audio_backend_speaker_on(void)
+void audio_set_speaker(bool on)
 {
-	g_speaker_on_calls++;
-	g_speaker_state = 1;
-}
-
-void audio_backend_speaker_off(void)
-{
-	g_speaker_off_calls++;
-	g_speaker_state = 0;
+	if (on)
+		g_speaker_on_calls++;
+	else
+		g_speaker_off_calls++;
+	g_speaker_state = on ? 1 : 0;
 }
 
 int ktm_audio_mock_play_calls(void)

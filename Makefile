@@ -182,7 +182,7 @@ endif
 CONSOLE_BACKEND_OBJ := drivers/tty/console_backend.o
 MM_PORT_OBJ := mm/alloc/mm_port.o
 VIDEO_BACKEND_OBJ := drivers/video/video_backend.o
-AUDIO_BACKEND_OBJ := sound/audio_backend.o
+AUDIO_BACKEND_OBJ := sound/audio.o
 
 ifeq ($(CONFIG_KTM),y)
 ifeq ($(CONFIG_KTM_CONSOLE_MOCK),y)

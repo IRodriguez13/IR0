@@ -47,7 +47,7 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
 ## Audio (SB16 / Adlib)
 
 - Sources: `sound/sound_blaster.c`, `sound/adlib.c`.
-- Facade: `includes/ir0/sound_blaster.h`; glue: `kernel/lib/audio_backend.c` → `/dev/audio` in `fs/devfs.c`.
+- Class: `includes/ir0/audio.h` (`struct audio_device` + `struct audio_device_ops`, `AUDIO_F_*` feature flags); core `sound/audio.c`. Drivers export one `struct audio_driver` listed in `sound/audio_drivers_pc.c`; `audio_probe_drivers()` runs them. `/dev/audio` (`fs/devfs_audio.c`) calls only the class API.
 - Successful SB16 DSP probe emits `klog_smoke("SB16_DSP_OK")` and logs DSP version.
 - **Playback (2026-09-01):** `sb16_play_pcm()` copies PCM into static ping-pong buffers (8192 B max, identity-mapped). DMA is programmed **before** `SB16_DSP_PLAY_8BIT` (0x14). Buffers are never `kfree`'d while DMA may still reference them (fixes Doom-class UAF on `/dev/audio` writes).
 - **IRQ:** PIC IRQ **5** → `sb16_irq_handler()` in `arch/x86-64/sources/interrupt/isr_handlers.c` (ack DSP data port, clears `sb16_hw_playing`). Registered with `resource_register_irq(5, "sb16")` on successful probe.

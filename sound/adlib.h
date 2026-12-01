@@ -33,6 +33,3 @@
 #define ADLIB_TIMER1_RST      0x80
 #define ADLIB_TIMER2_RST      0x40
 #define ADLIB_IRQ_RESET       0x80
-
-/* Function prototypes */
-bool adlib_init(void);

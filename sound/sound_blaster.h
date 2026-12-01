@@ -16,7 +16,27 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include <ir0/sound_blaster.h>
+
+#define SB16_MIXER_MASTER_VOL 0x22
+
+typedef enum
+{
+	SB16_FORMAT_8BIT_MONO = 0,
+	SB16_FORMAT_8BIT_STEREO = 1,
+	SB16_FORMAT_16BIT_MONO = 2,
+	SB16_FORMAT_16BIT_STEREO = 3
+} sb16_format_t;
+
+typedef struct
+{
+	uint8_t *data;
+	uint32_t size;
+	uint32_t sample_rate;
+	uint8_t channels;
+	uint8_t bits_per_sample;
+	sb16_format_t format;
+	bool is_playing;
+} sb16_sample_t;
 
 // Sound Blaster 16 I/O Ports
 #define SB16_BASE_PORT          0x220
@@ -79,8 +99,5 @@ typedef struct {
     sb16_format_t current_format;
     sb16_sample_t *current_sample;
 } sb16_state_t;
-
-// Function prototypes
-bool sb16_init(void);
 
 #endif // SOUND_BLASTER_H

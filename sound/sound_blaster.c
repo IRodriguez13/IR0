@@ -12,6 +12,7 @@
  */
 
 #include "sound_blaster.h"
+#include "audio_drivers.h"
 #include <ir0/vga.h>
 #include <stddef.h>
 #include <string.h>
@@ -24,10 +25,18 @@
 #include <ir0/resource_registry.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/irq.h>
-#include <ir0/audio_backend.h>
+#include <ir0/audio.h>
 #include <asm/io.h>
 
 static void sb16_shutdown(void);
+static bool sb16_is_available(void);
+static void sb16_set_master_volume(uint8_t volume);
+static uint8_t sb16_mixer_read(uint8_t reg);
+static void sb16_speaker_on(void);
+static void sb16_speaker_off(void);
+static int sb16_play_pcm(const void *data, uint32_t size, uint32_t sample_rate);
+static void sb16_post_irq_selftest(void);
+static void sb16_irq_handler(void);
 static bool sb16_reset_dsp(void);
 static bool sb16_dsp_ready_read(void);
 static bool sb16_dsp_ready_write(void);
@@ -78,31 +87,78 @@ static ir0_driver_info_t sb16_info = {
     .language = IR0_DRIVER_LANG_C
 };
 
-/**
- * sb16_init - register Sound Blaster 16 driver
- */
-static uint8_t sb16_get_master_volume(void)
+static bool sb16_ready(struct audio_device *dev)
 {
+    (void)dev;
+    return sb16_is_available();
+}
+
+static int sb16_dev_play_pcm(struct audio_device *dev, const void *buf,
+                             uint32_t size, uint32_t sample_rate)
+{
+    (void)dev;
+    return sb16_play_pcm(buf, size, sample_rate);
+}
+
+static void sb16_set_volume(struct audio_device *dev, uint8_t volume)
+{
+    (void)dev;
+    sb16_set_master_volume(volume);
+}
+
+static uint8_t sb16_get_volume(struct audio_device *dev)
+{
+    (void)dev;
     return sb16_mixer_read(SB16_MIXER_MASTER_VOL);
 }
 
-static const struct audio_ops sb16_audio_ops = {
-    .is_available = sb16_is_available,
-    .play_pcm = sb16_play_pcm,
-    .set_master_volume = sb16_set_master_volume,
-    .get_master_volume = sb16_get_master_volume,
-    .speaker_on = sb16_speaker_on,
-    .speaker_off = sb16_speaker_off,
-    .post_irq_selftest = sb16_post_irq_selftest,
+static void sb16_speaker(struct audio_device *dev, bool on)
+{
+    (void)dev;
+    if (on)
+        sb16_speaker_on();
+    else
+        sb16_speaker_off();
+}
+
+static void sb16_selftest(struct audio_device *dev)
+{
+    (void)dev;
+    sb16_post_irq_selftest();
+}
+
+static const struct audio_device_ops sb16_audio_ops = {
+    .ready = sb16_ready,
+    .play_pcm = sb16_dev_play_pcm,
+    .set_volume = sb16_set_volume,
+    .get_volume = sb16_get_volume,
+    .speaker = sb16_speaker,
+    .selftest = sb16_selftest,
 };
 
-bool sb16_init(void)
+static struct audio_device sb16_audio = {
+    .name = "sb16",
+    .features = AUDIO_F_PCM | AUDIO_F_MIXER | AUDIO_F_SPEAKER |
+                AUDIO_F_SELFTEST,
+    .ops = &sb16_audio_ops,
+};
+
+/*
+ * sb16_probe - register the Sound Blaster 16 with the audio class and the
+ * driver registry (which runs sb16_hw_init).
+ */
+static int sb16_probe(void)
 {
     klog_info("SB16", "Registering Sound Blaster 16 driver...");
-    audio_register_device(&sb16_audio_ops);
+    register_audio_device(&sb16_audio);
     ir0_register_driver(&sb16_info, &sb16_ops);
-    return true;
+    return 0;
 }
+
+const struct audio_driver sb16_driver = {
+    .name = "sb16",
+    .probe = sb16_probe,
+};
 
 static void sb16_irq(uint32_t irq, void *data)
 {
@@ -167,7 +223,7 @@ static void sb16_shutdown(void)
     sb16_hw_playing = false;
 }
 
-bool sb16_is_available(void)
+static bool sb16_is_available(void)
 {
     return sb16_state.initialized;
 }
@@ -290,7 +346,7 @@ static uint16_t sb16_get_dsp_version(void)
     return (uint16_t)((major << 8) | minor);
 }
 
-void sb16_set_master_volume(uint8_t volume)
+static void sb16_set_master_volume(uint8_t volume)
 {
     sb16_mixer_write(SB16_MIXER_MASTER_VOL, volume);
 }
@@ -301,18 +357,18 @@ static void sb16_mixer_write(uint8_t reg, uint8_t data)
     outb(SB16_MIXER_DATA, data);
 }
 
-uint8_t sb16_mixer_read(uint8_t reg)
+static uint8_t sb16_mixer_read(uint8_t reg)
 {
     outb(SB16_MIXER_PORT, reg);
     return inb(SB16_MIXER_DATA);
 }
 
-void sb16_speaker_on(void)
+static void sb16_speaker_on(void)
 {
     sb16_dsp_write(SB16_DSP_SPEAKER_ON);
 }
 
-void sb16_speaker_off(void)
+static void sb16_speaker_off(void)
 {
     sb16_dsp_write(SB16_DSP_SPEAKER_OFF);
 }
@@ -352,7 +408,7 @@ static int sb16_program_rate(uint32_t sample_rate)
     return 0;
 }
 
-int sb16_play_pcm(const void *data, uint32_t size, uint32_t sample_rate)
+static int sb16_play_pcm(const void *data, uint32_t size, uint32_t sample_rate)
 {
     unsigned long irq_flags;
     int buf_idx;
@@ -414,7 +470,7 @@ fail:
  * Post-sti DMA+IRQ self-test: one silent buffer so smoke can grep SB16_IRQ_OK.
  * Must run after enable_interrupts() (boot_irq_init), not from sb16_hw_init.
  */
-void sb16_post_irq_selftest(void)
+static void sb16_post_irq_selftest(void)
 {
     static const uint8_t probe_silence[64];
 
@@ -436,7 +492,7 @@ void sb16_post_irq_selftest(void)
     klog_smoke("SB16_SELFTEST_FIRED");
 }
 
-void sb16_irq_handler(void)
+static void sb16_irq_handler(void)
 {
     static int irq_smoke_logged;
 

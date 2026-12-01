@@ -384,3 +384,15 @@ INPUT_EVIOCSCLOCKID EVIOCSCLOCKID (uapi linux/input.h)
 EVIOCGBIT_BASE EVIOCGBIT() (uapi linux/input.h)
 EVIOCGID_NR EVIOCGID (uapi linux/input.h)
 EVIOCGNAME_NR EVIOCGNAME() (uapi linux/input.h)
+
+# Audio class (includes/ir0/audio.h)
+audio_register_device register_audio_device()
+audio_backend_is_available audio_is_available()
+audio_backend_play_pcm audio_play_pcm()
+audio_backend_set_master_volume audio_set_master_volume()
+audio_backend_get_master_volume audio_get_master_volume()
+audio_backend_speaker_on audio_set_speaker(true)
+audio_backend_speaker_off audio_set_speaker(false)
+audio_backend_post_irq_selftest audio_post_irq_selftest()
+sb16_init the sb16_driver entry in the audio driver table
+adlib_init the adlib_driver entry in the audio driver table

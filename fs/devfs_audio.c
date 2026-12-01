@@ -26,7 +26,7 @@ static int64_t dev_audio_write(devfs_entry_t *entry, const void *buf, size_t cou
     (void)entry;
     (void)offset;
 #if CONFIG_ENABLE_SOUND
-    if (!audio_backend_is_available())
+    if (!audio_is_available())
     {
         /* Sound Blaster not available, accept data but don't process */
         return (int64_t)count;
@@ -34,10 +34,10 @@ static int64_t dev_audio_write(devfs_entry_t *entry, const void *buf, size_t cou
     if (!buf || count == 0)
         return (int64_t)count;
 
-    return (int64_t)audio_backend_play_pcm(buf, count,
-                                           audio_pcm_format.sample_rate,
-                                           audio_pcm_format.channels,
-                                           audio_pcm_format.bits_per_sample);
+    return (int64_t)audio_play_pcm(buf, count,
+                                   audio_pcm_format.sample_rate,
+                                   audio_pcm_format.channels,
+                                   audio_pcm_format.bits_per_sample);
 #else
     (void)buf; (void)count;
     return -ENODEV;
@@ -48,7 +48,7 @@ static int64_t dev_audio_ioctl(devfs_entry_t *entry, uint64_t request, void *arg
 {
     (void)entry;
 #if CONFIG_ENABLE_SOUND
-    if (!audio_backend_is_available())
+    if (!audio_is_available())
     {
         return -1;  /* Device not available */
     }
@@ -65,7 +65,7 @@ static int64_t dev_audio_ioctl(devfs_entry_t *entry, uint64_t request, void *arg
                     volume = 100;  /* Clamp to 0-100 */
                 /* Convert 0-100 to 0x00-0xFF mixer value */
                 uint8_t mixer_vol = (volume * 255) / 100;
-                audio_backend_set_master_volume(mixer_vol);
+                audio_set_master_volume(mixer_vol);
                 return 0;
             }
             return -1;
@@ -73,7 +73,7 @@ static int64_t dev_audio_ioctl(devfs_entry_t *entry, uint64_t request, void *arg
         case AUDIO_GET_VOLUME:
             if (arg)
             {
-                uint8_t mixer_vol = audio_backend_get_master_volume();
+                uint8_t mixer_vol = audio_get_master_volume();
                 /* Mixer value format: bits 7-4 = left, bits 3-0 = right */
                 uint8_t left = (mixer_vol >> 4) & 0x0F;
                 uint8_t right = mixer_vol & 0x0F;
@@ -86,11 +86,11 @@ static int64_t dev_audio_ioctl(devfs_entry_t *entry, uint64_t request, void *arg
             return -1;
             
         case AUDIO_PLAY:
-            audio_backend_speaker_on();
+            audio_set_speaker(true);
             return 0;
             
         case AUDIO_STOP:
-            audio_backend_speaker_off();
+            audio_set_speaker(false);
             return 0;
             
         case AUDIO_SET_FORMAT:

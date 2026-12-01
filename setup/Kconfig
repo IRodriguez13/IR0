@@ -598,12 +598,12 @@ menu "Debugging"
           private framebuffer without VBE. Never enable in products.
 
     config KTM_AUDIO_MOCK
-        bool "KTM audio facade mock (test-only)"
+        bool "KTM audio class mock (test-only)"
         depends on KTM
         default n
         help
           Links ktm/mocks/audio/ktm_audio_mock.c instead of
-          sound/audio_backend.c. Records PCM requests and forces success or
+          sound/audio.c. Records PCM requests and forces success or
           failure without an SB16 codec. Never enable in products.
 
     config KTM_MM_PORT_MOCK

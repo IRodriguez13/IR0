@@ -16,7 +16,7 @@
 #include <ir0/console_backend.h>
 #include <ir0/console.h>
 #if CONFIG_ENABLE_SOUND
-#include <ir0/audio_backend.h>
+#include <ir0/audio.h>
 #endif
 #include <ir0/kbd.h>
 #if CONFIG_ENABLE_NETWORKING

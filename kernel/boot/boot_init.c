@@ -32,7 +32,7 @@
 #include <ir0/clock.h>
 #include <ir0/init_drv.h>
 #include <ir0/blockdev.h>
-#include <ir0/audio_backend.h>
+#include <ir0/audio.h>
 #include <ir0/video_backend.h>
 #include <ir0/console_backend.h>
 #include <ir0/console.h>
@@ -237,7 +237,7 @@ void boot_irq_init(void)
 	irq_init();
 	ir0_boot_port_unmask_irqs();
 	enable_interrupts();
-	audio_backend_post_irq_selftest();
+	audio_post_irq_selftest();
 #if DEBUG_BOOT
 	klog_info("BOOT", "Interrupts enabled globally (sti)");
 #endif

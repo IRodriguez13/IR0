@@ -10,7 +10,7 @@
  */
 
 #include "test_harness_ir0.h"
-#include <ir0/audio_backend.h>
+#include <ir0/audio.h>
 #include <ir0/console_backend.h>
 #include <ir0/mm_port.h>
 #include <ir0/video_backend.h>
@@ -148,13 +148,13 @@ void test_audio_backend_mock_contract(void)
 	TEST_BEGIN("audio_backend_mock_contract");
 
 	ktm_audio_mock_reset();
-	ASSERT(!audio_backend_is_available());
-	ASSERT_EQ(audio_backend_play_pcm(NULL, 4, 48000, 2, 16), 0);
-	ASSERT_EQ(audio_backend_play_pcm(pcm, 0, 48000, 2, 16), 0);
+	ASSERT(!audio_is_available());
+	ASSERT_EQ(audio_play_pcm(NULL, 4, 48000, 2, 16), 0);
+	ASSERT_EQ(audio_play_pcm(pcm, 0, 48000, 2, 16), 0);
 	ASSERT_EQ(ktm_audio_mock_play_calls(), 0);
 
 	/* Without a codec the write is accepted but not programmed. */
-	ASSERT_EQ(audio_backend_play_pcm(pcm, 4, 48000, 2, 16), 4);
+	ASSERT_EQ(audio_play_pcm(pcm, 4, 48000, 2, 16), 4);
 	ASSERT_EQ(ktm_audio_mock_play_calls(), 1);
 	ASSERT_EQ((int)ktm_audio_mock_last_count(), 4);
 	ASSERT_EQ(ktm_audio_mock_last_sample_rate(), 48000u);
@@ -162,8 +162,8 @@ void test_audio_backend_mock_contract(void)
 	ASSERT_EQ((int)ktm_audio_mock_last_bits(), 16);
 
 	ktm_audio_mock_set_available(1);
-	ASSERT(audio_backend_is_available());
-	ASSERT_EQ(audio_backend_play_pcm(pcm, 4, 44100, 1, 8), 4);
+	ASSERT(audio_is_available());
+	ASSERT_EQ(audio_play_pcm(pcm, 4, 44100, 1, 8), 4);
 	ASSERT_EQ(ktm_audio_mock_play_calls(), 2);
 	ASSERT_EQ(ktm_audio_mock_last_sample_rate(), 44100u);
 	ASSERT_EQ((int)ktm_audio_mock_last_channels(), 1);
@@ -171,15 +171,15 @@ void test_audio_backend_mock_contract(void)
 
 	/* A codec failure is reported as -1, not as a short write. */
 	ktm_audio_mock_set_play_result(-1);
-	ASSERT_EQ(audio_backend_play_pcm(pcm, 4, 44100, 1, 8), -1);
+	ASSERT_EQ(audio_play_pcm(pcm, 4, 44100, 1, 8), -1);
 	ASSERT_EQ(ktm_audio_mock_play_calls(), 3);
 
-	audio_backend_set_master_volume(77);
-	ASSERT_EQ((int)audio_backend_get_master_volume(), 77);
-	audio_backend_speaker_on();
+	audio_set_master_volume(77);
+	ASSERT_EQ((int)audio_get_master_volume(), 77);
+	audio_set_speaker(true);
 	ASSERT_EQ(ktm_audio_mock_speaker_on_calls(), 1);
 	ASSERT_EQ(ktm_audio_mock_speaker_state(), 1);
-	audio_backend_speaker_off();
+	audio_set_speaker(false);
 	ASSERT_EQ(ktm_audio_mock_speaker_off_calls(), 1);
 	ASSERT_EQ(ktm_audio_mock_speaker_state(), 0);
 

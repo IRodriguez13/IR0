@@ -8,6 +8,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/audio.h>
 #include <ir0/boot_arch.h>
 #include <ir0/driver_bootstrap.h>
 #include <ir0/idle.h>
@@ -32,8 +33,6 @@
 #endif
 
 #if CONFIG_ENABLE_SOUND
-#include <sound/sound_blaster.h>
-#include <sound/adlib.h>
 #include <drivers/dma/dma.h>
 #endif
 
@@ -79,8 +78,7 @@ static int boot_init_pc_speaker(void)
 static int boot_init_sound(void)
 {
 #if CONFIG_ENABLE_SOUND && CONFIG_INIT_SOUND_DRIVERS
-    sb16_init();
-    adlib_init();
+    audio_probe_drivers();
     resource_register_ioport(DMA1_PORT_START, DMA1_PORT_END, "dma1");
 #endif
     return 0;

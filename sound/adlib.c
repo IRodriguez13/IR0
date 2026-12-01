@@ -12,6 +12,7 @@
  */
 
 #include "adlib.h"
+#include "audio_drivers.h"
 #include <ir0/cpu.h>
 #include <ir0/driver.h>
 #include <ir0/ktm/klog.h>
@@ -130,14 +131,19 @@ static bool adlib_detect(void)
 }
 
 /**
- * adlib_init - Register Adlib driver
+ * adlib_probe - Register the Adlib driver (FM synthesis: no PCM device)
  */
-bool adlib_init(void)
+static int adlib_probe(void)
 {
     klog_info("ADLIB", "Registering Adlib OPL2 driver...");
     ir0_register_driver(&adlib_info, &adlib_ops);
-    return true;
+    return 0;
 }
+
+const struct audio_driver adlib_driver = {
+    .name = "adlib",
+    .probe = adlib_probe,
+};
 
 /**
  * adlib_hw_init - Initialize Adlib hardware
