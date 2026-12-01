@@ -130,6 +130,11 @@ int bt_hci_open(void)
     return 0;
 }
 
+bool bt_hci_is_open(void)
+{
+    return bt_hci_opened;
+}
+
 /**
  * bt_hci_close - Close HCI device
  */

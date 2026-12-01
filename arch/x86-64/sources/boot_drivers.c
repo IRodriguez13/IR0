@@ -19,6 +19,7 @@
 #include <drivers/storage/nvme.h>
 #include <drivers/virtio/virtio_9p.h>
 #include <interrupt/keyboard.h>
+#include <drivers/serial/serial.h>
 
 #if CONFIG_ENABLE_MOUSE
 #include <drivers/input/ps2_mouse.h>
@@ -133,9 +134,15 @@ static int boot_init_i8042_irqs(void)
 	return 0;
 }
 
+static int boot_init_serial8250_irq(void)
+{
+	return serial8250_irq_init();
+}
+
 /* Within a stage the bootstrap runs these after the generic network stack. */
 static const struct driver_boot_entry pc_boot_drivers[] = {
 	{ "i8042_irq", boot_init_i8042_irqs, DRIVER_BOOT_STAGE_INPUT, 1 },
+	{ "serial8250_irq", boot_init_serial8250_irq, DRIVER_BOOT_STAGE_INPUT, 1 },
 	{ "ps2_controller", boot_init_ps2_controller, DRIVER_BOOT_STAGE_INPUT,
 	  CONFIG_INIT_PS2_CONTROLLER },
 	{ "ps2_keyboard", boot_init_keyboard, DRIVER_BOOT_STAGE_INPUT,

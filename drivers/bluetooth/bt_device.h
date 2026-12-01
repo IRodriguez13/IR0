@@ -80,6 +80,8 @@ void bt_scan_state_sync(void);
 
 /* Device file operations for /dev/bluetooth/hci0 */
 int bt_hci_open(void);
+/* True while /dev/bluetooth/hci0 is open (the transport is attached). */
+bool bt_hci_is_open(void);
 int bt_hci_close(void);
 int bt_hci_read(char *buffer, size_t count);
 int bt_hci_write(const char *buffer, size_t count);

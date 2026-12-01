@@ -15,6 +15,14 @@
 #include <ir0/irq.h>
 #include <interrupt/idt.h>
 #include <interrupt/pic.h>
+#include <ir0/errno.h>
+#include <stdint.h>
+
+/*
+ * Lines irq_request() enabled. Drivers request them before the PIC is
+ * remapped, and the remap masks every line, so it unmasks these again.
+ */
+static uint16_t irq_enabled_lines;
 
 void irq_tables_init(void)
 {
@@ -24,7 +32,24 @@ void irq_tables_init(void)
 
 void irq_controller_init(void)
 {
+	unsigned irq;
+
 	pic_remap64();
+	for (irq = 0; irq < 16; irq++)
+	{
+		if (irq_enabled_lines & (1U << irq))
+			pic_unmask_irq((uint8_t)irq);
+	}
+}
+
+/* irq_request() backend: the handler is installed, open its PIC line. */
+int irq_hw_enable(uint32_t irq)
+{
+	if (irq >= 16)
+		return -EINVAL;
+	irq_enabled_lines |= (uint16_t)(1U << irq);
+	pic_unmask_irq((uint8_t)irq);
+	return 0;
 }
 
 void irq_unmask_line(unsigned irq)

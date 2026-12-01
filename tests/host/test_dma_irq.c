@@ -15,6 +15,13 @@
 #include <stdint.h>
 
 static uint32_t g_seen_irq;
+
+/* Host backend of irq_request(): no interrupt controller to open. */
+int irq_hw_enable(uint32_t irq)
+{
+	(void)irq;
+	return 0;
+}
 static void *g_seen_data;
 
 static void test_irq_fn(uint32_t irq, void *data)

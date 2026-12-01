@@ -18,6 +18,8 @@
 
 /* Serial port definitions */
 #define SERIAL_PORT_COM1        0x3F8
+#define SERIAL_COM1_IRQ         4
+#define SERIAL_RX_BURST         16      /* the 16550 FIFO depth */
 
 /* UART Registers (offsets from base) */
 #define SERIAL_DATA_REG         0
@@ -33,6 +35,7 @@
 
 /* Interrupt Enable Register bits */
 #define SERIAL_IER_DISABLE      0x00    /* Disable all interrupts */
+#define SERIAL_IER_RDA          0x01    /* Received data (and timeout) */
 
 /* FIFO Control Register bits */
 #define SERIAL_FCR_ENABLE       0x01    /* Enable FIFO */
@@ -53,3 +56,5 @@
 /* Baud rate divisors */
 #define SERIAL_BAUD_38400       0x03    /* 115200 / 38400 = 3 */
 
+/* Boot, once IRQs can be requested: COM1 input feeds the line discipline. */
+int serial8250_irq_init(void);

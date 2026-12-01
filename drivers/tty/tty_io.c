@@ -16,6 +16,10 @@
 #include <stddef.h>
 #include "tty_drivers.h"
 
+#include <ir0/clock.h>
+#include <ir0/console.h>
+#include <ir0/kbd.h>
+
 static struct tty_driver *tty_drivers_list;
 
 int tty_register_driver(struct tty_driver *drv)
@@ -67,4 +71,25 @@ int tty_driver_write(struct tty_driver *drv, int index, const char *buf,
 	if (!drv)
 		return 0;
 	return drv->ops->write(drv, index, buf, len, attr);
+}
+
+void tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
+		     size_t len)
+{
+	size_t i;
+
+	(void)index;
+	if (!drv || !buf || len == 0)
+		return;
+	if (drv->type != TTY_DRIVER_TYPE_CONSOLE &&
+	    drv->type != TTY_DRIVER_TYPE_SERIAL)
+		return;
+	for (i = 0; i < len; i++)
+		kbd_receive(buf[i]);
+	/*
+	 * Producer side of the tty wait, as for a key: wake the readers and
+	 * let the interrupt return reschedule; never schedule from here.
+	 */
+	if (ir0_console_wake_readers())
+		clock_request_sched_resched();
 }

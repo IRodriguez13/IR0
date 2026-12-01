@@ -22,6 +22,8 @@
 #include <ir0/ktm/klog.h>
 #include <string.h>
 #include <asm/io.h>
+#include <ir0/irq.h>
+#include <ir0/tty.h>
 
 /* Compiler optimization hints */
 #define likely(x)	__builtin_expect(!!(x), 1)
@@ -197,6 +199,39 @@ char serial_read_char(void)
     }
 
     return (char)ch;
+}
+
+/*
+ * Receive: drain the FIFO on the receive-data and receive-timeout
+ * interrupts and hand the bytes to the line discipline.
+ */
+static void serial8250_irq(uint32_t irq, void *data)
+{
+    char buf[SERIAL_RX_BURST];
+    size_t n = 0;
+    int ch;
+
+    (void)irq;
+    (void)data;
+    while (n < sizeof(buf) && (ch = serial_try_read_char()) >= 0)
+        buf[n++] = (char)ch;
+    tty_receive_buf(&serial8250_tty_driver, 0, buf, n);
+}
+
+int serial8250_irq_init(void)
+{
+    int rc;
+
+    if (!serial_initialized)
+        return -1;
+    rc = irq_request(SERIAL_COM1_IRQ, serial8250_irq, NULL, "ttyS0");
+    if (rc != 0)
+        return rc;
+    /* Drop stale bytes, then interrupt on received data. */
+    while (serial_try_read_char() >= 0)
+        ;
+    outb(SERIAL_PORT_COM1 + SERIAL_INT_EN_REG, SERIAL_IER_RDA);
+    return 0;
 }
 
 /* The 8250 tty driver: raw bytes, the line discipline already did ONLCR. */

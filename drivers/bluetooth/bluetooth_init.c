@@ -150,7 +150,13 @@ static void bluetooth_cleanup(void)
  */
 void bluetooth_poll(void)
 {
-    if (!bluetooth_initialized)
+    /*
+     * The HCI UART shares COM1 with the serial console. Only an open
+     * /dev/bluetooth/hci0 owns its input (Linux attaches N_HCI to a tty on
+     * request); polling it otherwise swallowed every byte typed on the
+     * serial console before the line discipline saw it.
+     */
+    if (!bluetooth_initialized || !bt_hci_is_open())
         return;
     hci_process_events();
     bt_scan_state_sync();

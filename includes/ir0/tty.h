@@ -82,3 +82,13 @@ int tty_register_drivers(void);
 /* Send processed bytes to a driver; 0 when @drv is NULL. */
 int tty_driver_write(struct tty_driver *drv, int index, const char *buf,
 		     size_t len, uint8_t attr);
+
+/*
+ * A driver hands the bytes it received to the line discipline (Linux
+ * tty_insert_flip_string + tty_flip_buffer_push); called from its interrupt
+ * handler. The console and the serial ports share the console line
+ * discipline (the serial port mirrors the console), so their input lands
+ * where /dev/console readers wait, exactly like a typed key.
+ */
+void tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
+		     size_t len);

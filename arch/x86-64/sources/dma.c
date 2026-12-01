@@ -48,9 +48,3 @@ void dma_sync_for_cpu(void *va, size_t size)
 	(void)va;
 	(void)size;
 }
-
-int irq_hw_enable(uint32_t irq)
-{
-	(void)irq;
-	return 0;
-}
