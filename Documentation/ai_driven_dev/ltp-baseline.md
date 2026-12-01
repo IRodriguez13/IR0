@@ -1,65 +1,69 @@
 # LTP syscalls baseline (SMP entry gate, criterion 4)
 
-Measured on dev 98073405 (branch test/ltp-remeasure), 361 listed tests (x86_64
-242 + 119 in two disks, arm64 241 + 120), `--test-timeout 30`, LTP 20260930
-static musl, one QEMU at a time. Data: `scripts/smp_entry_gate/ltp_results.tsv`.
-Every non-PASS row is triaged below by cause; no row carries a `red:` tag
-because no failing test for these causes exists in `tests/` yet.
+Measured on dev 9639017d, 361 listed tests (x86_64 242 + 119 in two disks,
+arm64 241 + 120), `--test-timeout 30`, LTP 20260930 static musl, one QEMU at
+a time. Data: `scripts/smp_entry_gate/ltp_results.tsv`. Every non-PASS row is
+triaged below by cause; the fixed causes of the previous measurement have
+their red cases in `tests/selftests/kernel/linux_abi_ltp.c`
+(`make ir0-selftest-ltp-abi-{x86,arm64}`).
 
-TWARN counts tests whose only non-PASS line is LTP's
-`Kernel is older than minimal supported` warning, or a warning from setup
-(for example `test_dev.img: ENOSYS`); their checks passed.
+uname now reports release `6.6.0-ir0` and sysname `Linux` (maintainer
+decision), so LTP's "Kernel is older than minimal supported" warning is gone
+and the TWARN column is empty.
 
 | ISA | PASS | TWARN | FAIL | BROK | TCONF | PANIC/HANG |
 |---|---|---|---|---|---|---|
-| x86_64 | 26 | 188 | 29 | 114 | 4 | 0 |
-| x86_64 before (feat/map-shared-files 4062d9d4) | 23 | 172 | 39 | 122 | 5 | 0 |
-| arm64 | 13 | 0 | 0 | 345 | 3 | 0 |
-| arm64 before (dev 98f3972f) | 0 | 0 | 0 | 0 | 0 | 2 (no root boot) |
+| x86_64 | 229 | 0 | 27 | 93 | 12 | 0 |
+| x86_64 before (dev 98073405) | 26 | 188 | 29 | 114 | 4 | 0 |
+| arm64 | 230 | 0 | 25 | 94 | 12 | 0 |
+| arm64 before (dev 98073405) | 13 | 0 | 0 | 345 | 3 | 0 |
 
-arm64 now boots the vda MINIX root and runs the runner: all 361 tests produce a
-result, no panic, no hang. The arm64 harness needed no change.
-The arm64 PASS set: exit01, getrusage04, kill02, kill10, kill12, pipe04,
-pipe05, pipe09, sched_yield01, setsid01, sigaction01, sigaction02,
-sigprocmask01. TCONF: eventfd06 (libaio), fork05 (Intel only), signal06.
+The runner prints `LTP_PROBE <test> R= S= Z= T= X= memfree=` after every
+result and names each task that is not asleep; a full run leaves no task
+behind. Only pipe13 (both ISAs) and signal06 (x86_64) still reach the 30 s
+kill.
 
-## Root causes (tests per cause, x86_64 unless marked)
+## Fixed since dev 98073405
+
+fchmodat/faccessat 3 arguments (345 arm64 BROK), open(O_DIRECTORY) on a FIFO
+(6 hangs), x86_64 rcx/r11 across an IRQ-delivered signal (times03 hang),
+wait(WUNTRACED) stop reporting (waitpid08/13 hangs), tmpfs utimensat,
+clock_getres, get/setpriority PRIO_PGRP/PRIO_USER, ITIMER_VIRTUAL/PROF, a
+fatal tick signal killing the running task (guest stop in setitimer01), the
+arm64 RSS walk over a kernel thread's root (/proc/<kthread>/stat panic), and
+SIGKILL/exit_group ending every thread (leaked threads stalled every test
+after kill10).
+
+## Root causes (tests per cause, both ISAs unless marked)
 
 Kernel/ABI causes:
 
 | Cause | Tests | Syscall / area |
 |---|---|---|
-| arm64 `chmod()` on the test dir fails EINVAL (musl issues the 3-argument `fchmodat`; `sys_fchmodat` reads a 4th `flags` argument that Linux's `fchmodat` does not have; probable, not yet bisected) | 345 on arm64 (all BROK) | fchmodat |
-| `utimensat`/time update ENOSYS ("Failed to update the access/modification time") | 13 | utimensat |
-| test hangs until the 30 s kill (dup05, fcntl07, fsync03, lseek02, open06, pipe13, times03, waitpid08, waitpid13, write04) | 10 | mixed, individual |
-| SIGSEGV in the test (clone04, open08, rt_sigaction01, rt_sigprocmask01) | 4 | signals, clone, open |
-| `/proc/sys/*` and `/proc/self/maps` shape (pid_max close, kernel/tainted, pipe-user-pages-soft, net/ipv4 conf, maps parse) | 5 | procfs |
-| `clock_getres` (MONOTONIC_COARSE) ENOSYS | 7 | clock_getres |
-| `fallocate`/loop: `test_dev.img` ENOSYS, then "Failed to acquire device" | 27 | fallocate, loop device |
-| get/setpriority EOPNOTSUPP (getpriority01/02, setpriority01) | 3 | priority |
-| core dump bit not reported (waitpid01, kill11) | 2 | waitpid, kill |
+| `fallocate` ENOSYS on `test_dev.img`, then "Failed to acquire device" (no loop device) | 28 | fallocate, loop device |
+| prctl PR_SET_TIMERSLACK EINVAL; no CHILD_SUBREAPER/AMBIENT/capget (prctl02, 03, 07 TCONF) | 6 + 3 | prctl, capget |
+| core dump bit not reported (waitpid01, kill11) | 2 | wait status |
 | `readv`/`writev` iov validation (readv01, readv02, writev01) | 3 | readv, writev |
 | pipe2 flags, F_SETPIPE_SZ, FIONREAD ioctl (pipe2_01, pipe2_04, pipe12) | 3 | pipe2, fcntl, ioctl |
-| itimer EFAULT (getitimer02, setitimer02) | 2 | getitimer, setitimer |
-| prctl: timerslack EINVAL (prctl08, prctl09), no CHILD_SUBREAPER/AMBIENT/capget (prctl02, 03, 07) | 5 | prctl, capget |
-| `tst_checkpoint_wait` ETIMEDOUT (tgkill01, tgkill03; was 11) | 2 | futex through shared page |
 | fcntl locks (fcntl05 F_GETLK, fcntl09), FIFO `select` (select01), select03 | 4 | fcntl, select |
-| `creat()` failure (dup06, dup203, dup205), getcwd (getcwd01 ERANGE, getcwd03 ENOTDIR) | 5 | creat, getcwd |
-| other single-test divergences (execve06 argc, exit_group01, gettid02, gettimeofday01, madvise01, mprotect01/05, open01 sticky, open13, pwrite04, sbrk01/brk01/02, socketpair01, tgkill02, uname04 persona, waitpid04, fchown02, nice05 sched_getaffinity, clone08) | ~24 | individual |
+| `creat()` failure (dup06, dup203, dup205), getcwd01 ERANGE, getcwd03 ENOTDIR | 5 | creat, getcwd |
+| times03: stime stays 0 (syscalls run with interrupts off, no tick lands in one) | 1 | times |
+| pipe13: 100 forks + checkpoint + state wait exceed 30 s (about 0.4 s per child) | 1 | fork, futex, procfs |
+| gettid02: threads report the parent's ID (x86_64 FAIL; arm64 clone08 FAIL instead) | 1 | clone, gettid |
+| other single-test divergences (execve06 argc, gettimeofday01, madvise01, mprotect05, open01 sticky, open13, pwrite04, sbrk01, socketpair01, tgkill02, unlink07, waitpid04, chown02, fchown02, lstat01) | ~16 | individual |
 
 Environment causes (not kernel bugs, or bound to the LTP disk):
 
 | Cause | Tests |
 |---|---|
-| `Kernel is older than minimal supported` only (uname version) | 168 TWARN (188 TWARN total) |
-| no loop device / `test_dev.img` (shares the fallocate row above) | 27 |
+| `getpwnam(nobody)`/`getpwuid` ENOENT (no /etc/passwd entry on the LTP disk) | 23 |
 | `Cannot parse kernel .config` (no /proc/config.gz, /boot/config) | 10 |
-| `getpwnam(nobody)`/`getpwuid` ENOENT (no /etc/passwd entry on the LTP disk) | 22 |
 | `Failed to copy resource 'execve_child'`, `execlp(setpgid03_child)` ENOENT | 4 |
-| TCONF: libaio, Intel only, hugetlbfs, CPUs/MemAvailable, O_DIRECT on tmpfs | 4 TCONF + ~10 TWARN |
+| TCONF: libaio (eventfd06), Intel only (fork05), signal06, writev03, fork14, futex_wake04, getcwd04, getrusage03, openat03 | 9 |
 
 ## Harness notes
 
 - Chunk budget is capped to smoke_autokill's 3600 s ceiling.
 - `--only-chunk N` keeps the chunk's own number in its log name.
 - A boot-time death is charged to the first unreached test.
+- `LTP_PROBE` lines are ignored by `ltp_harness.py results`.
