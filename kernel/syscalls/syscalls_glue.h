@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <ir0/pipe.h>
 #include <ir0/copy_user.h>
+#include <ir0/console.h>
 #include "io_syscalls.h"
 
 /*
@@ -36,6 +37,3 @@
 /* Resolve user path against dirfd (Linux openat/fstatat subset). */
 int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
                         size_t resolved_sz);
-
-/* Unredirected stdin read path (keyboard wait + copy to user). */
-int64_t syscalls_read_stdio_stdin(void *buf, size_t count);

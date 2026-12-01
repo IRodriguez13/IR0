@@ -45,6 +45,3 @@ typedef struct pipe pipe_t;
  */
 
 /* Memory management — see mm_syscalls.h */
-
-/* Wake stdin and tty readers when keyboard input arrives (keyboard IRQ). */
-void stdin_wake_check(void);

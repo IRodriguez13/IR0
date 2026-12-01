@@ -465,7 +465,7 @@ KERNEL_OBJS = \
     kernel/process/credentials.o \
     kernel/power/power_manag.o \
     kernel/kexec/kexec.o \
-    kernel/syscalls/stdin.o \
+    drivers/tty/console_stdin.o \
     kernel/syscalls/fs_syscalls.o \
     kernel/syscalls/fs_rw.o \
     kernel/syscalls/fs_meta.o \

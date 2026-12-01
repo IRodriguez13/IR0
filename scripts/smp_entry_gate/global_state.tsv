@@ -143,6 +143,7 @@ drivers/tty/console.c	canon_readq_len	61
 drivers/tty/console.c	canon_readq_pos	62
 drivers/tty/console.c	canon_eof_pending	64
 drivers/tty/console.c	tty_lock	372
+drivers/tty/console_stdin.c	stdin_waiters	26
 drivers/tty/console_tty.c	console_tty_driver	27
 drivers/tty/pl011.c	g_pl011_base	30
 drivers/tty/pl011.c	pl011_tty_driver	111
@@ -408,7 +409,6 @@ kernel/syscalls/io_syscalls.c	fd_slot_created	844
 kernel/syscalls/io_syscalls.c	fd_slot_destroyed	845
 kernel/syscalls/io_syscalls.c	fd_slot_blocked_readers	846
 kernel/syscalls/io_syscalls.c	fd_slot_blocked_writers	847
-kernel/syscalls/stdin.c	stdin_waiters	26
 kernel/time/clock_accounting.c	clock_irq_total	11
 kernel/time/clock_accounting.c	clock_ctxt_total	12
 ktm/assert.c	g_assert_batch_active	17

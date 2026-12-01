@@ -7,11 +7,11 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: stdin.c
+ * File: console_stdin.c
  * Description: Unredirected stdin read and the keyboard wake of its readers
  */
 
-#include "syscalls.h"
+#include <ir0/errno.h>
 #include <ir0/console.h>
 #include <ir0/copy_user.h>
 #include <ir0/kbd.h>

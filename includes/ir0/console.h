@@ -129,3 +129,8 @@ int32_t ir0_console_get_fg_pgid(void);
 void tty_serial_mirror_set(int on);
 void tty_serial_mirror_handoff(void);
 void tty_serial_mirror_bytes(const char *str, size_t len);
+
+/* Unredirected stdin read path (keyboard wait + copy to user). */
+int64_t syscalls_read_stdio_stdin(void *buf, size_t count);
+/* Wake stdin and tty readers when keyboard input arrives (keyboard IRQ). */
+void stdin_wake_check(void);
