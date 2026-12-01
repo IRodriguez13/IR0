@@ -3,7 +3,7 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fs_dirent.c
+ * File: dirent_sys.c
  * Description: getdents/getdents64 dirent encoding and scratch buffers.
  */
 

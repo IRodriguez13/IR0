@@ -3,7 +3,7 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fs_syscalls.c
+ * File: open_sys.c
  * Description: open/openat/mknod and path-resolution syscalls.
  */
 

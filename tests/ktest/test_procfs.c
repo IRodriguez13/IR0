@@ -17,9 +17,9 @@
  */
 
 #include <tests/ktest/ktest_harness.h>
-#include <kernel/syscalls/syscalls.h>
+#include <kernel/entry/syscalls.h>
 #include <ir0/process.h>
-#include <kernel/syscalls/fs_syscalls.h>
+#include <fs/fs_syscalls.h>
 #include <ir0/abi/mmap_contract.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>

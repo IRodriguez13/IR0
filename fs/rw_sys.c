@@ -3,12 +3,12 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fs_rw.c
+ * File: rw_sys.c
  * Description: read/write/readv/writev syscalls.
  */
 
 #include "fs_syscalls_internal.h"
-#include "socket_syscalls.h"
+#include <net/socket_syscalls.h>
 
 static devfs_node_t *devfs_node_from_fd(int fd)
 {

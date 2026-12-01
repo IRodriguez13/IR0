@@ -14,10 +14,10 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
-#include <kernel/syscalls/syscalls.h>
-#include <kernel/syscalls/fs_path_syscalls.h>
-#include <kernel/syscalls/fs_syscalls.h>
-#include <kernel/syscalls/socket_syscalls.h>
+#include <kernel/entry/syscalls.h>
+#include <fs/fs_path_syscalls.h>
+#include <fs/fs_syscalls.h>
+#include <net/socket_syscalls.h>
 #include <asm/pgtable.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>

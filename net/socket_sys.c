@@ -6,17 +6,16 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: socket_syscalls.c
+ * File: socket_sys.c
  * Description: minimal AF_INET SOCK_DGRAM socket syscalls
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "socket_syscalls.h"
-#include "syscalls_glue.h"
-#include "io_syscalls.h"
+#include <fs/syscalls_glue.h>
+#include <fs/io_syscalls.h>
 #include <errno.h>
-#include <kernel/syscalls/syscalls.h>
 #include <ir0/process.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>

@@ -466,18 +466,18 @@ KERNEL_OBJS = \
     kernel/power/power_manag.o \
     kernel/kexec/kexec.o \
     drivers/tty/console_stdin.o \
-    kernel/syscalls/fs_syscalls.o \
-    kernel/syscalls/fs_rw.o \
-    kernel/syscalls/fs_meta.o \
-    kernel/syscalls/fs_dirent.o \
-    kernel/syscalls/fs_path_syscalls.o \
+    fs/open_sys.o \
+    fs/rw_sys.o \
+    fs/meta_sys.o \
+    fs/dirent_sys.o \
+    fs/path_sys.o \
     mm/mm_sys.o \
     mm/brk_sys.o \
     mm/swap/swap_sys.o \
-    kernel/syscalls/socket_syscalls.o \
+    net/socket_sys.o \
     kernel/process/syscalls.o \
-    kernel/syscalls/io_syscalls.o \
-    kernel/syscalls/epoll_syscalls.o \
+    fs/io_sys.o \
+    fs/epoll_sys.o \
     kernel/entry/syscall_dispatch.o \
     net/sock_udp.o \
     net/sock_icmp.o \

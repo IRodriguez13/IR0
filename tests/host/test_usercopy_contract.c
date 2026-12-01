@@ -104,7 +104,7 @@ void test_usercopy_no_raw_user_touch(void)
 	ASSERT(strstr(sig, "memcpy((void *)") == NULL);
 	ASSERT(strstr(sig, "copy_to_user_mm") != NULL);
 
-	ASSERT_EQ(read_file("../../kernel/syscalls/fs_path_syscalls.c", &uname,
+	ASSERT_EQ(read_file("../../fs/path_sys.c", &uname,
 			    &uname_len),
 		  0);
 	body = find_sys_uname_body(uname, &body_len);

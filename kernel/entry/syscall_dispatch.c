@@ -14,13 +14,14 @@
 
 #include "syscall_dispatch.h"
 #include <ir0/ktm/user_canary.h>
-#include <kernel/syscalls/fs_syscalls.h>
-#include <kernel/syscalls/fs_path_syscalls.h>
+#include <kernel/process/process_syscalls.h>
+#include <fs/fs_syscalls.h>
+#include <fs/fs_path_syscalls.h>
 #include <mm/mm_syscalls.h>
-#include <kernel/syscalls/socket_syscalls.h>
-#include <kernel/syscalls/io_syscalls.h>
+#include <net/socket_syscalls.h>
+#include <fs/io_syscalls.h>
 #include <kernel/time/time_syscalls.h>
-#include <kernel/syscalls/epoll_syscalls.h>
+#include <fs/epoll_syscalls.h>
 #include <ir0/syscall_table.h>
 #include <ir0/elf_loader.h>
 #include <ir0/kexec.h>

@@ -6,13 +6,12 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: fs_path_syscalls.c
+ * File: path_sys.c
  * Description: path-based filesystem syscalls (split from syscalls.c)
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <kernel/syscalls/syscalls.h>
 #include <ir0/process.h>
 #include "fs_path_syscalls.h"
 #include "fs_syscalls.h"

@@ -46,7 +46,7 @@
 #include <ir0/vfs.h>
 #include <ir0/swap.h>
 #include <ir0/ipc.h>
-#include <kernel/syscalls/syscalls.h>
+#include <kernel/entry/syscalls.h>
 #include <ir0/sched.h>
 #include <ir0/process.h>
 #include <ir0/idle.h>

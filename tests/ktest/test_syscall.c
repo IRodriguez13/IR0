@@ -17,7 +17,7 @@
  */
 
 #include <tests/ktest/ktest_harness.h>
-#include <kernel/syscalls/syscalls.h>
+#include <kernel/entry/syscalls.h>
 #include <ir0/fcntl.h>
 #include <string.h>
 

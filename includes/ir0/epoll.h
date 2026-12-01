@@ -14,6 +14,6 @@
 
 #pragma once
 
-/* Reference an epoll instance held by an fd (kernel/syscalls/epoll_syscalls.c). */
+/* Reference an epoll instance held by an fd (fs/epoll_sys.c). */
 void epoll_acquire(void *epoll_state);
 void epoll_release(void *epoll_state);

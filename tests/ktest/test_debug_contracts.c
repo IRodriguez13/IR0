@@ -14,7 +14,7 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <tests/ktest/ktest_decl.h>
-#include <kernel/syscalls/syscalls.h>
+#include <kernel/entry/syscalls.h>
 #include "../../drivers/storage/partition.h"
 #include "../../fs/devfs_internal.h"
 #include "../../fs/tmpfs/tmpfs.h"

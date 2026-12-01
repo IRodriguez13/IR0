@@ -14,7 +14,7 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
-#include <kernel/syscalls/syscalls.h>
+#include <kernel/entry/syscalls.h>
 #include <ir0/tls.h>
 #include <ir0/errno.h>
 #include <ir0/sched.h>

@@ -50,7 +50,7 @@ void files_put(files_struct_t *f);
 
 void process_files_bind(struct process *p, files_struct_t *f);
 
-/* Current task's fd table and fd-slot accounting (kernel/syscalls/io_syscalls.c). */
+/* Current task's fd table and fd-slot accounting (fs/io_sys.c). */
 fd_entry_t *get_process_fd_table(void);
 void fd_slot_note_created(fd_entry_t *entry);
 

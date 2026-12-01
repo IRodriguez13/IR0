@@ -13,7 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <tests/ktest/ktest_harness.h>
-#include <kernel/syscalls/syscalls.h>
+#include <kernel/entry/syscalls.h>
 #include <config.h>
 #include <ir0/abi/mmap_contract.h>
 #include <ir0/clock.h>

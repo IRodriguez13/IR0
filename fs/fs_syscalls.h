@@ -17,7 +17,6 @@
 #include <ir0/types.h>
 #include <stddef.h>
 #include <ir0/uio.h>
-#include <kernel/process/process_syscalls.h>
 
 struct stat;
 typedef struct stat stat_t;

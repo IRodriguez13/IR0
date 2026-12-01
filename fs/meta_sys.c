@@ -3,7 +3,7 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: fs_meta.c
+ * File: meta_sys.c
  * Description: stat, chmod/chown, link, rename and flock syscalls.
  */
 

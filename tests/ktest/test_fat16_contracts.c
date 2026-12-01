@@ -15,7 +15,7 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <tests/ktest/ktest_decl.h>
-#include <kernel/syscalls/syscalls.h>
+#include <kernel/entry/syscalls.h>
 #include <ir0/blockdev.h>
 #include <ir0/errno.h>
 #include <ir0/stat.h>

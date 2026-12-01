@@ -25,9 +25,9 @@
 #include <ir0/clock_wait.h>
 #include <kernel/process/process_syscalls.h>
 #include <mm/mm_syscalls.h>
-#include "io_syscalls.h"
-#include "fs_path_syscalls.h"
-#include "fs_syscalls.h"
+#include <fs/io_syscalls.h>
+#include <fs/fs_path_syscalls.h>
+#include <fs/fs_syscalls.h>
 #include <kernel/time/time_syscalls.h>
 #include <kernel/entry/syscall_dispatch.h>
 

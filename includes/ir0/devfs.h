@@ -210,5 +210,5 @@ static inline void fd_entry_devfs_unbind(fd_entry_t *e)
 	e->dev_node = NULL;
 }
 
-/* Mount /dev on first use (kernel/syscalls/io_syscalls.c). */
+/* Mount /dev on first use (fs/io_sys.c). */
 void ensure_devfs_init(void);

@@ -3,7 +3,7 @@
 IR0 architecture guardrails.
 
 Checks:
-1) No direct <drivers/...> includes inside fs/*, kernel/syscalls/ and kernel/entry/.
+1) No direct <drivers/...> includes inside fs/*, the syscall sources and kernel/entry/.
 2) Required facade headers for subsystem decoupling exist.
 3) Portable trees (fs/kernel/mm/net) must not include arch interrupt headers
    (#include <interrupt/...> or <arch/.../interrupt/...>);
@@ -129,9 +129,28 @@ SKIP_DIR_NAMES = frozenset(
     }
 )
 
+# Syscall implementations that lived in kernel/syscalls/ before each moved to
+# its owner subsystem (decision Q2); only entry and dispatch stay in
+# kernel/entry/. The syscall checks below cover these files and kernel/entry/.
+SYSCALL_SOURCES = tuple(ROOT / rel for rel in (
+    "drivers/tty/console_stdin.c",
+    "fs/dirent_sys.c",
+    "fs/epoll_sys.c",
+    "fs/io_sys.c",
+    "fs/meta_sys.c",
+    "fs/open_sys.c",
+    "fs/path_sys.c",
+    "fs/rw_sys.c",
+    "kernel/process/syscalls.c",
+    "mm/brk_sys.c",
+    "mm/mm_sys.c",
+    "mm/swap/swap_sys.c",
+    "net/socket_sys.c",
+))
+
 FORBIDDEN_PATHS = [
     ROOT / "fs",
-    ROOT / "kernel" / "syscalls",
+    *SYSCALL_SOURCES,
     ROOT / "kernel" / "entry",
 ]
 
@@ -808,9 +827,8 @@ def check_usercopy_no_raw_user_touch():
     uname_strncpy_re = re.compile(r"strncpy\s*\(\s*buf\s*->")
 
     targets = [ROOT / "kernel" / "lib" / "signals.c"]
-    for syscalls in (ROOT / "kernel" / "syscalls", ROOT / "kernel" / "entry"):
-        if syscalls.is_dir():
-            targets.extend(sorted(syscalls.glob("*.c")))
+    targets.extend(SYSCALL_SOURCES)
+    targets.extend(sorted((ROOT / "kernel" / "entry").glob("*.c")))
 
     for fpath in targets:
         if not fpath.is_file():
@@ -1026,10 +1044,10 @@ def check_ktm_angle_includes():
 
 
 def check_kernel_no_relative_includes():
-    """kernel/syscalls, kernel/entry and kernel/process must not use #include \"../…\"."""
+    """Syscall sources, kernel/entry and kernel/process: no #include \"../…\"."""
     errors = []
     bad_re = re.compile(r'^\s*#\s*include\s+"\.\./')
-    for base in (ROOT / "kernel" / "syscalls", ROOT / "kernel" / "entry",
+    for base in (*SYSCALL_SOURCES, ROOT / "kernel" / "entry",
                  ROOT / "kernel" / "process"):
         for fpath in iter_c_files(base):
             try:

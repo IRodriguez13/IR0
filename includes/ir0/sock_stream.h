@@ -22,7 +22,7 @@
 #define SOCK_STREAM_RIGHTS_MAX 4
 /*
  * One queued SCM_RIGHTS descriptor: an opaque copy of the sender's
- * fd_entry_t. socket_syscalls.c asserts that the entry fits.
+ * fd_entry_t. net/socket_sys.c asserts that the entry fits.
  */
 #define SOCK_STREAM_RIGHTS_ENTRY_SIZE 384
 
