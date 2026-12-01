@@ -1159,6 +1159,16 @@ run:
 	esac; \
 	ARCH="$$arch" BOARD="$$board" ./scripts/run_qemu.sh $(RUN_MODE)
 
+# Serial console input: the firstboot wizard, the login and one command on
+# an ISD image, typed on COM1 only (no QEMU sendkey). The ISD image is never
+# modified (the smoke boots a copy).
+ISD_SERIAL_DISK ?= $(or $(IR0_ISD_ROOT),$(KERNEL_ROOT)/../ISD)/out/x86_64/images/$(or $(PROFILE),minimal)/disk.img
+.PHONY: smoke-isd-serial-login
+smoke-isd-serial-login: kernel-x64.iso
+	@python3 $(KERNEL_ROOT)/scripts/smoke_serial_login.py --arch x86_64 \
+		--iso kernel-x64.iso --disk "$(ISD_SERIAL_DISK)" \
+		--log $(HOST_TMP)/smoke-isd-serial-login.log
+
 # Historical mode names remain valid shortcuts (`make debug` == run debug).
 .PHONY: gui console debug fullscreen gdb
 gui console debug fullscreen gdb: run
