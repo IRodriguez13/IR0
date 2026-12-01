@@ -49,12 +49,56 @@ int process_signal_is_default_fatal(process_t *p, int sig)
 	return 1;
 }
 
+static void signal_kill_one(process_t *dying, int sig)
+{
+	process_pre_zombie_teardown(dying);
+
+	dying->signal_pending &= ~SIGNAL_MASK(sig);
+	dying->exit_signal = sig;
+	process_lifecycle_publish_exit(dying, 0);
+	sched_remove(dying);
+
+#if IR0_DEBUG_PROC
+	klog_debug_fmt("SIGNAL", "[SIGTERM_AUDIT] process_signal_default_kill pid=%x sig=%x wait_status=%x", (unsigned)((uint32_t)dying->task.pid), (unsigned)((uint32_t)sig), (unsigned)((uint32_t)process_child_wait_status_word(dying)));
+#endif
+
+	process_notify_parent_of_exit(dying);
+}
+
+/*
+ * signal_zap_other_threads - End every other thread of @p's group (Linux
+ * zap_other_threads()): a fatal signal and exit_group(2) take the whole
+ * process. The caller's own thread, when it is one of them, gets SIGKILL
+ * pending and dies on its way back to user mode.
+ */
+void signal_zap_other_threads(process_t *p)
+{
+	process_t *t;
+	process_t *next;
+
+	if (!p)
+		return;
+	for (t = process_list; t; t = next)
+	{
+		next = t->next;
+		if (t == p || t->tgid != p->tgid || process_is_zombie(t))
+			continue;
+		if (t == current_process)
+		{
+			t->signal_pending |= SIGNAL_MASK(SIGKILL);
+			continue;
+		}
+		signal_kill_one(t, SIGKILL);
+	}
+}
+
 void signal_exit_current(int sig)
 {
 	process_t *self = current_process;
 
 	self->signal_pending &= ~SIGNAL_MASK(sig);
 	self->exit_signal = sig;
+	signal_zap_other_threads(self);
 	process_exit(0);
 }
 
@@ -82,18 +126,7 @@ int process_signal_default_kill(process_t *dying, int sig)
 		signal_exit_current(sig);
 	}
 
-	process_pre_zombie_teardown(dying);
-
-	dying->signal_pending &= ~SIGNAL_MASK(sig);
-	dying->exit_signal = sig;
-	process_lifecycle_publish_exit(dying, 0);
-	sched_remove(dying);
-
-#if IR0_DEBUG_PROC
-	klog_debug_fmt("SIGNAL", "[SIGTERM_AUDIT] process_signal_default_kill pid=%x sig=%x wait_status=%x", (unsigned)((uint32_t)dying->task.pid), (unsigned)((uint32_t)sig), (unsigned)((uint32_t)process_child_wait_status_word(dying)));
-#endif
-
-	process_notify_parent_of_exit(dying);
-
+	signal_kill_one(dying, sig);
+	signal_zap_other_threads(dying);
 	return 1;
 }

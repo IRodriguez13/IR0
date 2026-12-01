@@ -14,6 +14,8 @@
 #include "conf.h"
 
 #include <dirent.h>
+#include <sched.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -483,5 +485,98 @@ int ltp_proc_stat_every_task(void)
 	}
 	S1(SYS_close, dfd);
 	CHECK(tasks > 1);
+	return CONF_PASS;
+}
+
+#define THREAD_FLAGS (CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | \
+		      CLONE_THREAD | CLONE_SYSVSEM)
+
+static int g_never;
+static unsigned char g_thread_stack[2][16384] __attribute__((aligned(16)));
+
+static int sleeper(void *arg)
+{
+	(void)arg;
+	for (;;)
+		(void)S6(SYS_futex, &g_never, 0 /* FUTEX_WAIT */, 0, 0, 0, 0);
+	return 0;
+}
+
+static int spinner(void *arg)
+{
+	(void)arg;
+	for (;;)
+		;
+	return 0;
+}
+
+/*
+ * SIGKILL to a process ends every thread of its group (Linux
+ * zap_other_threads()): a thread asleep on a futex and a spinning one
+ * are gone once the leader is reaped. LTP's runner kills timed-out
+ * threaded tests this way, and survivors piled up across the run.
+ */
+/* State letter of /proc/<pid>/stat at @path, 0 when it does not exist. */
+static int proc_state(const char *path)
+{
+	static char st[256];
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long n;
+	long k;
+
+	if (fd < 0)
+		return 0;
+	n = S3(SYS_read, fd, st, sizeof(st) - 1);
+	S1(SYS_close, fd);
+	if (n <= 0)
+		return 0;
+	st[n] = '\0';
+	for (k = n - 1; k > 0 && st[k] != ')'; k--)
+		;
+	return st[k] == ')' && st[k + 1] == ' ' ? st[k + 2] : '?';
+}
+
+int ltp_sigkill_ends_all_threads(void)
+{
+	static char path[64];
+	long *tids;
+	long pid;
+	int status = 0;
+	int i;
+
+	tids = (long *)S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE,
+			  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK((unsigned long)tids < (unsigned long)-4095L);
+	tids[0] = tids[1] = 0;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		tids[0] = rt_clone_fn(THREAD_FLAGS,
+				      g_thread_stack[0] + sizeof(g_thread_stack[0]),
+				      sleeper, 0);
+		tids[1] = rt_clone_fn(THREAD_FLAGS,
+				      g_thread_stack[1] + sizeof(g_thread_stack[1]),
+				      spinner, 0);
+		for (;;)
+			(void)S0(SYS_sched_yield);
+	}
+	for (i = 0; i < 200 && (tids[0] <= 0 || tids[1] <= 0); i++)
+		rt_sleep_ms(5);
+	CHECK(tids[0] > 0 && tids[1] > 0);
+	rt_sleep_ms(50);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_SIGNALED(status) && RT_TERMSIG(status) == SIGKILL);
+	rt_sleep_ms(50);
+	for (i = 0; i < 2; i++)
+	{
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/proc/");
+		rt_catn(path, sizeof(path), tids[i]);
+		rt_cat(path, sizeof(path), "/stat");
+		rt_diag("thread", i);
+		/* Gone, or at most a zombie left for init to reap; never alive. */
+		CHECK(proc_state(path) == 0 || proc_state(path) == 'Z');
+	}
 	return CONF_PASS;
 }

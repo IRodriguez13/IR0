@@ -310,6 +310,9 @@ int send_signal_pgrp(int32_t pgid, int signal);
  */
 void signal_exit_current(int sig) __attribute__((noreturn));
 
+/* End every other thread of @p's group (Linux zap_other_threads()). */
+void signal_zap_other_threads(process_t *p);
+
 struct ir0_fault;
 
 /**

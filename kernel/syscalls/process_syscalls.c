@@ -540,8 +540,11 @@ int64_t sys_exit(int exit_code)
   return 0;
 }
 
+/* exit_group(2): every thread of the group ends (Linux do_group_exit()). */
 int64_t sys_exit_group(int exit_code)
 {
+  if (current_process)
+    signal_zap_other_threads(current_process);
   return sys_exit(exit_code);
 }
 
