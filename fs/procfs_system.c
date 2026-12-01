@@ -199,7 +199,7 @@ int proc_stat_read(char *buf, size_t count)
 	return len;
 }
 
-/* /proc/version: raw data only. One line: version\tdate\ttime\tuser\thost\tcompiler */
+/* /proc/version: Linux's line, "Linux version <release> (<user>@<host>) (<cc>) <uname -v>". */
 int proc_version_read(char *buf, size_t count)
 {
     char uname_ver[64];
@@ -209,10 +209,9 @@ int proc_version_read(char *buf, size_t count)
     memset(buf, 0, count);
     ir0_utsname_fill_version(uname_ver, sizeof(uname_ver));
     /* Human line aligned with uname(2), including the immutable build id. */
-    int len = snprintf(buf, count, "IR0 version %s %s (%s %s by %s@%s with %s)\n",
-                       IR0_VERSION_STRING, uname_ver,
-                       IR0_BUILD_DATE, IR0_BUILD_TIME,
-                       IR0_BUILD_USER, IR0_BUILD_HOST, IR0_BUILD_CC);
+    int len = snprintf(buf, count, "Linux version %s (%s@%s) (%s) %s\n",
+                       IR0_UTS_RELEASE, IR0_BUILD_USER, IR0_BUILD_HOST,
+                       IR0_BUILD_CC, uname_ver);
     if (len < 0) return -1;
     if (len >= (int)count) { buf[count - 1] = '\0'; return (int)(count - 1); }
     buf[len] = '\0';
@@ -726,8 +725,21 @@ int proc_kmsg_read(char *buf, size_t count)
 /* /proc/sys/kernel/osrelease: the release uname(2) reports. */
 int proc_sys_kernel_osrelease_read(char *buf, size_t count)
 {
-	int len = snprintf(buf, count, "%s\n", IR0_VERSION_STRING);
+	int len = snprintf(buf, count, "%s\n", IR0_UTS_RELEASE);
 
+	if (len < 0)
+		return -EIO;
+	return len >= (int)count ? (int)count - 1 : len;
+}
+
+/* /proc/sys/kernel/version: the version uname(2) reports. */
+int proc_sys_kernel_version_read(char *buf, size_t count)
+{
+	char version[_UTSNAME_LENGTH];
+	int len;
+
+	ir0_utsname_fill_version(version, sizeof(version));
+	len = snprintf(buf, count, "%s\n", version);
 	if (len < 0)
 		return -EIO;
 	return len >= (int)count ? (int)count - 1 : len;

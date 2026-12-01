@@ -495,7 +495,7 @@ int64_t sys_uname(struct utsname *buf)
     machine = "i686";
   else
     machine = get_arch_uname_machine();
-  ir0_utsname_init(&kbuf, "IR0", nodename, IR0_VERSION_STRING, version,
+  ir0_utsname_init(&kbuf, "IR0", nodename, IR0_UTS_RELEASE, version,
                    machine);
 
   if (copy_to_user(buf, &kbuf, sizeof(kbuf)) != 0)

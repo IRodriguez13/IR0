@@ -101,7 +101,14 @@ int sys_kernel_version_read_reg(char *buf, size_t count)
 /* /sys/kernel/osrelease — Linux-shaped single-field release string. */
 int sys_kernel_osrelease_read_reg(char *buf, size_t count)
 {
-    return sys_kernel_version_read_reg(buf, count);
+    int len;
+
+    if (!buf || count == 0)
+        return -EINVAL;
+    len = snprintf(buf, count, "%s\n", IR0_UTS_RELEASE);
+    if (len < 0)
+        return -1;
+    return len >= (int)count ? (int)count - 1 : len;
 }
 
 /**

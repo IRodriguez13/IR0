@@ -48,6 +48,14 @@
 #define IR0_VERSION_SUFFIX ""
 #define IR0_VERSION_STRING "0.0.1"
 
+/*
+ * utsname.release (uname -r): a Linux-compatible release, so userspace that
+ * gates on the kernel version (LTP tst_kvercmp, glibc) sees a kernel whose
+ * ABI IR0 implements. The IR0 identity is in utsname.version, /proc/version
+ * and the boot banner. The only definition of the release.
+ */
+#define IR0_UTS_RELEASE "6.6.0-ir0"
+
 /* Build information macros */
 /* If passed from Makefile, use those (real data), otherwise use compiler defaults */
 #ifndef IR0_BUILD_DATE_STRING

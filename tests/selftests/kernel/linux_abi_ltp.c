@@ -16,6 +16,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 
@@ -362,5 +363,71 @@ int ltp_itimer_default_kill_from_tick(void)
 		CHECK(RT_SIGNALED(status) && RT_TERMSIG(status) == SIGALRM);
 	}
 	rt_sleep_ms(20);
+	return CONF_PASS;
+}
+
+static long read_text(const char *path, char *buf, long cap)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, cap - 1);
+	S1(SYS_close, fd);
+	if (n >= 0)
+		buf[n] = '\0';
+	return n;
+}
+
+static int has_text(const char *hay, const char *needle)
+{
+	size_t n = rt_strlen(needle);
+
+	for (; *hay; hay++)
+		if (rt_memeq(hay, needle, n))
+			return 1;
+	return 0;
+}
+
+/*
+ * uname(2) release parses like LTP's tst_parse_kver() and is at least the
+ * 4.4 LTP requires; /proc/sys/kernel/osrelease and version repeat uname's
+ * fields; /proc/version starts like Linux's. On IR0 the version names IR0.
+ */
+int ltp_uname_release_linux_compatible(void)
+{
+	static struct utsname u;
+	static char buf[256];
+	long major = 0;
+	long minor = 0;
+	const char *p;
+	size_t len;
+
+	/* PID 1 on Linux starts without /proc; IR0 has it mounted (EBUSY). */
+	if (read_text("/proc/version", buf, sizeof(buf)) < 0)
+		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	EXPECT(S1(SYS_uname, &u), 0);
+	for (p = u.release; *p >= '0' && *p <= '9'; p++)
+		major = major * 10 + (*p - '0');
+	CHECK(*p == '.');
+	for (p++; *p >= '0' && *p <= '9'; p++)
+		minor = minor * 10 + (*p - '0');
+	rt_diag("major", major);
+	rt_diag("minor", minor);
+	CHECK(major > 4 || (major == 4 && minor >= 4));
+	if (rt_streq(u.sysname, "IR0"))
+		CHECK(has_text(u.version, "IR0"));
+
+	CHECK(read_text("/proc/sys/kernel/osrelease", buf, sizeof(buf)) > 0);
+	len = rt_strlen(u.release);
+	CHECK(rt_memeq(buf, u.release, len) && buf[len] == '\n');
+	CHECK(read_text("/proc/sys/kernel/version", buf, sizeof(buf)) > 0);
+	len = rt_strlen(u.version);
+	CHECK(rt_memeq(buf, u.version, len) && buf[len] == '\n');
+	CHECK(read_text("/proc/version", buf, sizeof(buf)) > 0);
+	CHECK(rt_memeq(buf, "Linux version ", 14));
+	len = rt_strlen(u.release);
+	CHECK(rt_memeq(buf + 14, u.release, len) && buf[14 + len] == ' ');
 	return CONF_PASS;
 }

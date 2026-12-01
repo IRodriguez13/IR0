@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/utsname.h>
+#include <ir0/version.h>
 #include <ir0/sched.h>
 #include <ir0/sysfs.h>
 #include <config.h>
@@ -66,10 +67,13 @@ void ir0_utsname_fill_version(char *dst, size_t n)
 	else
 		sched_label = sched_name;
 
-	/* Linux exposes the build identity in the uname version field. */
-	snprintf(dst, n, "#%lu %s %s",
+	/*
+	 * Linux exposes the build identity in the uname version field; the
+	 * IR0 version lives here, the release is IR0_UTS_RELEASE.
+	 */
+	snprintf(dst, n, "#%lu IR0 %s %s %s %s",
 		 (unsigned long)(uintptr_t)ir0_build_number_ref,
-		 cpu_mode, sched_label);
+		 IR0_VERSION_STRING, cpu_mode, sched_label, IR0_BUILD_DATE);
 	dst[n - 1] = '\0';
 }
 
