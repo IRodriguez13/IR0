@@ -69,6 +69,17 @@ DISK_BYTES = 65535 * 1024
 DISK_PAYLOAD_BUDGET = 56 * 1024 * 1024
 DISK_FILE_BUDGET = 1800
 MINIX_NAME_MAX = 14
+GUEST_RELEASE = "6.6.0-ir0"
+# Minimal Linux-standard account files LTP looks up (nobody, root, bin, ...).
+ETC_FILES = {
+    "etc/passwd": "root:x:0:0:root:/root:/bin/sh\n"
+                  "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
+                  "bin:x:2:2:bin:/bin:/usr/sbin/nologin\n"
+                  "nobody:x:65534:65534:nobody:/nonexistent:"
+                  "/usr/sbin/nologin\n",
+    "etc/group": "root:x:0:\ndaemon:x:1:\nbin:x:2:\nnogroup:x:65534:\n"
+                 "nobody:x:65534:\n",
+}
 
 BEGIN_RE = re.compile(r"LTP_BEGIN (\S+)")
 RESULT_RE = re.compile(r"LTP_RESULT (\S+) (PASS|FAIL|BROK|TWARN|TCONF|HANG)\b")
@@ -314,6 +325,15 @@ def inject(disk: Path, src: Path, dest: str) -> None:
         str(disk), str(src), dest], stdout=subprocess.DEVNULL, timeout=60)
 
 
+def inject_text(disk: Path, text: str, dest: str) -> None:
+    with tempfile.NamedTemporaryFile("w", delete=False) as fp:
+        fp.write(text)
+    try:
+        inject(disk, Path(fp.name), dest)
+    finally:
+        os.unlink(fp.name)
+
+
 def make_disk(disk: Path, runner: Path, tests, files, timeout: int) -> None:
     with disk.open("wb") as fp:
         fp.truncate(DISK_BYTES)
@@ -323,6 +343,21 @@ def make_disk(disk: Path, runner: Path, tests, files, timeout: int) -> None:
     names = disk_names(files)
     for name, path in files.items():
         inject(disk, path, f"ltp/bin/{names[name]}")
+    aliases = []
+    tests_bin = {argv[0] for _, argv in tests}
+    for name in files:
+        if name not in tests_bin:
+            aliases.append(f"/ltp/bin/{names[name]} "
+                           f"/tmp/ltproot/testcases/bin/{name}")
+    kconfig = ROOT / ".config"
+    if not kconfig.is_file():
+        kconfig = main_checkout() / ".config"
+    if kconfig.is_file():
+        inject(disk, kconfig, "ltp/kconfig")
+        aliases.append(f"/ltp/kconfig /boot/config-{GUEST_RELEASE}")
+    for dest, text in ETC_FILES.items():
+        inject_text(disk, text, dest)
+    inject_text(disk, "\n".join(aliases) + "\n", "ltp/aliases")
     lines = [f"@timeout {timeout}"]
     for tag, argv in tests:
         lines.append(" ".join([tag, f"/ltp/bin/{names[argv[0]]}", *argv]))

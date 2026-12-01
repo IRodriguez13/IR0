@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 #define RUNLIST "/ltp/runlist"
+#define ALIASES "/ltp/aliases"
 #define MAX_LINE 512
 #define MAX_ARGS 16
 #define KILL_GRACE_MS 5000
@@ -45,9 +46,9 @@
 #define LTP_TCONF 32
 
 static char *const test_env[] = {
-	"PATH=/ltp/bin",
+	"PATH=/tmp/ltproot/testcases/bin:/ltp/bin",
 	"TMPDIR=/tmp",
-	"LTPROOT=/ltp",
+	"LTPROOT=/tmp/ltproot",
 	"HOME=/tmp",
 	"LTP_COLORIZE_OUTPUT=0",
 	NULL,
@@ -267,6 +268,63 @@ static int split(char *line, char **argv)
 	return argc;
 }
 
+static void mkdir_p(char *path)
+{
+	char *p;
+
+	for (p = path + 1; *p; p++)
+	{
+		if (*p != '/')
+			continue;
+		*p = '\0';
+		mkdir(path, 0755);
+		*p = '/';
+	}
+}
+
+/*
+ * The root may be MINIX (14-character names) but LTP helpers and the kernel
+ * config have longer names: /ltp/aliases holds "SRC DEST" lines and each SRC
+ * is copied to DEST on the tmpfs (or any writable path) before the first test.
+ */
+static void install_aliases(void)
+{
+	char line[MAX_LINE];
+	FILE *list = fopen(ALIASES, "r");
+
+	if (!list)
+		return;
+	while (fgets(line, sizeof(line), list))
+	{
+		char *argv[MAX_ARGS + 1];
+		char buf[4096];
+		ssize_t n;
+		int in, out;
+
+		if (split(line, argv) != 2 || argv[0][0] == '#')
+			continue;
+		mkdir_p(argv[1]);
+		in = open(argv[0], O_RDONLY);
+		out = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0755);
+		if (in < 0 || out < 0)
+		{
+			emit("LTP_WARN alias %s -> %s errno=%d", argv[0], argv[1],
+			     errno);
+		}
+		else
+		{
+			while ((n = read(in, buf, sizeof(buf))) > 0)
+				if (write(out, buf, n) != n)
+					break;
+		}
+		if (in >= 0)
+			close(in);
+		if (out >= 0)
+			close(out);
+	}
+	fclose(list);
+}
+
 int main(void)
 {
 	char line[MAX_LINE];
@@ -298,6 +356,10 @@ int main(void)
 	if (chdir("/tmp") != 0)
 		emit("LTP_WARN chdir /tmp errno=%d", errno);
 
+	mkdir("/boot", 0755);
+	if (mount("tmpfs", "/boot", "tmpfs", MS_NOSUID | MS_NODEV, NULL) != 0)
+		emit("LTP_WARN mount tmpfs /boot errno=%d", errno);
+	install_aliases();
 	list = fopen(RUNLIST, "r");
 	if (!list)
 	{

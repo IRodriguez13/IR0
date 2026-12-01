@@ -52,14 +52,26 @@ Kernel/ABI causes:
 | gettid02: threads report the parent's ID (x86_64 FAIL; arm64 clone08 FAIL instead) | 1 | clone, gettid |
 | other single-test divergences (execve06 argc, gettimeofday01, madvise01, mprotect05, open01 sticky, open13, pwrite04, sbrk01, socketpair01, tgkill02, unlink07, waitpid04, chown02, fchown02, lstat01) | ~16 | individual |
 
-Environment causes (not kernel bugs, or bound to the LTP disk):
+Environment causes (not kernel bugs, or bound to the LTP disk). The disk
+now ships `/etc/passwd`, `/etc/group` (root, daemon, bin, nobody 65534,
+nogroup), the build `.config` as `/boot/config-6.6.0-ir0` (tmpfs mount, the
+name exceeds MINIX's 14 characters) and every helper binary under
+`/tmp/ltproot/testcases/bin` (`LTPROOT`; `/ltp/aliases` is copied by the
+runner at boot, so long names such as `setpgid03_child` resolve). The 39
+former `no-nobody-user`, `no-kernel-config`, `no-child-binary` rows now
+measure the kernel (see
+the re-run below); failures carry `gap:` ids; the four tests that
+still failing for lack of a shell are `no-shell`.
 
 | Cause | Tests |
 |---|---|
-| `getpwnam(nobody)`/`getpwuid` ENOENT (no /etc/passwd entry on the LTP disk) | 23 |
-| `Cannot parse kernel .config` (no /proc/config.gz, /boot/config) | 10 |
-| `Failed to copy resource 'execve_child'`, `execlp(setpgid03_child)` ENOENT | 4 |
-| TCONF: libaio (eventfd06), Intel only (fork05), signal06, writev03, fork14, futex_wake04, getcwd04, getrusage03, openat03 | 9 |
+| `no-loop-device`: `fallocate` ENOSYS on `test_dev.img`, "Failed to acquire device" (kernel work, queued) | 28 |
+| `no-shell`: `tst_resource_copy` runs `system("cp")`, access02 execs `#!/bin/sh` (needs a shell and cp on the disk) | 4 |
+| TCONF: libaio (eventfd06), Intel 32-bit only (fork05), x86_64 only (signal06 arm64), hugetlbfs (futex_wake04), 2 CPUs (getcwd04, writev03), 512MB MemAvailable (getrusage03), VM (getrusage04) | 9 |
+
+Re-run (39 tests per ISA, 30 s timeout), before -> after: PASS 0 -> 13
+(x86_64) and 12 (arm64); FAIL 0 -> 14 / 15; TCONF 0 -> 9 / 9; BROK 39 -> 3 / 3
+(execve02/04/05). Every reason above was re-checked in the guest logs.
 
 ## Harness notes
 
@@ -82,4 +94,4 @@ Each non-PASS row carries one class in the triage column:
 - `red:` / `approved:` as before; no existing test in `tests/` reproduces
   any current row (`linux_abi_ltp.c` covers only the fixed causes).
 
-Rows per class (x86_64 / arm64): env 74 / 74, gap 58 / 57.
+Rows per class (x86_64 / arm64): env 39 / 39, gap 80 / 80.

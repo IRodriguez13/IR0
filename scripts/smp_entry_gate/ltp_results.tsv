@@ -3,9 +3,9 @@
 # column: red:<path to the filed red case>, approved:<who, date, why>,
 # env:<reason in ltp_env.tsv> or gap:<id in ltp_gaps.tsv> (open until red/approved).
 # arch	test	result	triage
-arm64	access01	BROK	env:no-nobody-user
-arm64	access02	BROK	env:no-nobody-user
-arm64	access03	BROK	env:no-nobody-user
+arm64	access01	PASS
+arm64	access02	FAIL	env:no-shell
+arm64	access03	PASS
 arm64	access04	BROK	env:no-loop-device
 arm64	alarm02	PASS
 arm64	alarm03	PASS
@@ -19,16 +19,16 @@ arm64	chdir04	PASS
 arm64	chmod01	PASS
 arm64	chown01	PASS
 arm64	chown02	FAIL	gap:mode-bits
-arm64	chown03	BROK	env:no-nobody-user
+arm64	chown03	FAIL	gap:chown-group-perm
 arm64	chown04	BROK	env:no-loop-device
 arm64	chown05	PASS
 arm64	clock_gettime01	PASS
-arm64	clock_gettime02	BROK	env:no-kernel-config
-arm64	clock_gettime03	BROK	env:no-kernel-config
+arm64	clock_gettime02	PASS
+arm64	clock_gettime03	TCONF	gap:kconfig-symbols
 arm64	clock_gettime04	PASS
 arm64	clock_nanosleep01	PASS
 arm64	clock_nanosleep02	PASS
-arm64	clock_nanosleep03	BROK	env:no-kernel-config
+arm64	clock_nanosleep03	TCONF	gap:kconfig-symbols
 arm64	clock_nanosleep04	PASS
 arm64	clone01	PASS
 arm64	clone02	PASS
@@ -57,27 +57,27 @@ arm64	dup202	PASS
 arm64	dup203	BROK	gap:creat-einval
 arm64	dup204	PASS
 arm64	dup205	BROK	gap:creat-einval
-arm64	eventfd01	BROK	env:no-kernel-config
-arm64	eventfd02	BROK	env:no-kernel-config
-arm64	eventfd03	BROK	env:no-kernel-config
-arm64	eventfd04	BROK	env:no-kernel-config
-arm64	eventfd05	BROK	env:no-kernel-config
+arm64	eventfd01	TCONF	gap:kconfig-symbols
+arm64	eventfd02	TCONF	gap:kconfig-symbols
+arm64	eventfd03	TCONF	gap:kconfig-symbols
+arm64	eventfd04	TCONF	gap:kconfig-symbols
+arm64	eventfd05	TCONF	gap:kconfig-symbols
 arm64	eventfd06	TCONF	env:no-libaio
 arm64	execve01	PASS
-arm64	execve02	BROK	env:no-child-binary
-arm64	execve03	BROK	env:no-nobody-user
-arm64	execve04	BROK	env:no-child-binary
-arm64	execve05	BROK	env:no-child-binary
+arm64	execve02	BROK	env:no-shell
+arm64	execve03	FAIL	gap:path-enotdir
+arm64	execve04	BROK	env:no-shell
+arm64	execve05	BROK	env:no-shell
 arm64	execve06	FAIL	gap:execve-argc0
 arm64	exit01	PASS
 arm64	exit02	PASS
 arm64	exit_group01	PASS
 arm64	fchdir01	PASS
 arm64	fchdir02	PASS
-arm64	fchdir03	BROK	env:no-nobody-user
+arm64	fchdir03	PASS
 arm64	fchown01	PASS
 arm64	fchown02	FAIL	gap:mode-bits
-arm64	fchown03	BROK	env:no-nobody-user
+arm64	fchown03	FAIL	gap:chown-group-perm
 arm64	fchown04	BROK	env:no-loop-device
 arm64	fchown05	PASS
 arm64	fcntl01	PASS
@@ -123,11 +123,11 @@ arm64	getcwd04	TCONF	env:single-cpu
 arm64	getdents01	BROK	env:no-loop-device
 arm64	getdents02	BROK	env:no-loop-device
 arm64	getegid01	PASS
-arm64	getegid02	BROK	env:no-nobody-user
+arm64	getegid02	PASS
 arm64	geteuid01	PASS
 arm64	geteuid02	PASS
-arm64	getgid01	BROK	env:no-nobody-user
-arm64	getgid03	BROK	env:no-nobody-user
+arm64	getgid01	PASS
+arm64	getgid03	PASS
 arm64	getitimer01	PASS
 arm64	getitimer02	PASS
 arm64	getpgid01	PASS
@@ -161,20 +161,20 @@ arm64	kill08	PASS
 arm64	kill10	PASS
 arm64	kill11	FAIL	gap:coredump-status
 arm64	kill12	PASS
-arm64	kill13	BROK	env:no-kernel-config
+arm64	kill13	TCONF	gap:kconfig-symbols
 arm64	link02	PASS
-arm64	link04	BROK	env:no-nobody-user
+arm64	link04	FAIL	gap:path-enotdir
 arm64	link05	PASS
 arm64	lseek01	PASS
 arm64	lseek02	PASS
 arm64	lseek07	PASS
 arm64	lstat01	PASS
-arm64	lstat02	BROK	env:no-nobody-user
+arm64	lstat02	FAIL	gap:symlink-eloop
 arm64	madvise01	FAIL	gap:mm-prot-madvise
-arm64	mkdir02	BROK	env:no-nobody-user
+arm64	mkdir02	FAIL	gap:setgid-dir
 arm64	mkdir03	BROK	env:no-loop-device
 arm64	mkdir04	PASS
-arm64	mkdir05	BROK	env:no-nobody-user
+arm64	mkdir05	PASS
 arm64	mkdirat01	PASS
 arm64	mkdirat02	BROK	env:no-loop-device
 arm64	mmap01	PASS
@@ -198,17 +198,17 @@ arm64	nanosleep04	PASS
 arm64	nice01	PASS
 arm64	nice02	PASS
 arm64	nice03	PASS
-arm64	nice04	BROK	env:no-nobody-user
+arm64	nice04	FAIL	gap:nice-eperm
 arm64	nice05	BROK	gap:sched-affinity
 arm64	open01	FAIL	gap:mode-bits
-arm64	open02	BROK	env:no-nobody-user
+arm64	open02	FAIL	gap:perm-nonroot
 arm64	open03	PASS
 arm64	open04	PASS
 arm64	open06	PASS
 arm64	open07	PASS
 arm64	open08	BROK	gap:user-ptr-fault
 arm64	open09	PASS
-arm64	open10	BROK	env:no-nobody-user
+arm64	open10	FAIL	gap:setgid-dir
 arm64	open11	PASS
 arm64	open12	BROK	env:no-loop-device
 arm64	open13	FAIL	gap:o-path
@@ -256,8 +256,8 @@ arm64	read01	PASS
 arm64	read02	PASS
 arm64	read03	PASS
 arm64	read04	PASS
-arm64	readlink01	BROK	env:no-nobody-user
-arm64	readlink03	BROK	env:no-nobody-user
+arm64	readlink01	PASS
+arm64	readlink03	FAIL	gap:symlink-eloop
 arm64	readv01	FAIL	gap:iov-validate
 arm64	readv02	FAIL	gap:iov-validate
 arm64	rename01	BROK	env:no-loop-device
@@ -276,7 +276,7 @@ arm64	rename14	PASS
 arm64	renameat01	BROK	env:no-loop-device
 arm64	rmdir01	PASS
 arm64	rmdir02	BROK	env:no-loop-device
-arm64	rmdir03	BROK	env:no-nobody-user
+arm64	rmdir03	FAIL	gap:perm-nonroot
 arm64	rt_sigaction01	PASS
 arm64	rt_sigaction02	PASS
 arm64	rt_sigaction03	PASS
@@ -293,9 +293,9 @@ arm64	setitimer01	PASS
 arm64	setitimer02	PASS
 arm64	setpgid01	PASS
 arm64	setpgid02	PASS
-arm64	setpgid03	BROK	env:no-child-binary
+arm64	setpgid03	FAIL	gap:setpgid-exec
 arm64	setpriority01	PASS
-arm64	setpriority02	BROK	env:no-nobody-user
+arm64	setpriority02	PASS
 arm64	setsid01	PASS
 arm64	sigaction01	PASS
 arm64	sigaction02	PASS
@@ -310,12 +310,12 @@ arm64	sigsuspend01	PASS
 arm64	sigsuspend02	PASS
 arm64	socketpair01	FAIL	gap:socketpair-proto
 arm64	socketpair02	PASS
-arm64	stat01	BROK	env:no-nobody-user
+arm64	stat01	PASS
 arm64	stat02	PASS
-arm64	stat03	BROK	env:no-nobody-user
+arm64	stat03	FAIL	gap:symlink-eloop
 arm64	sysinfo01	PASS
 arm64	sysinfo02	PASS
-arm64	sysinfo03	BROK	env:no-kernel-config
+arm64	sysinfo03	TCONF	gap:kconfig-symbols
 arm64	tgkill01	BROK	gap:tgkill-sync
 arm64	tgkill02	BROK	gap:tgkill-sync
 arm64	tgkill03	BROK	gap:tgkill-sync
@@ -325,14 +325,14 @@ arm64	times03	FAIL	gap:times-stime
 arm64	tkill01	PASS
 arm64	tkill02	PASS
 arm64	truncate02	PASS
-arm64	truncate03	BROK	env:no-nobody-user
+arm64	truncate03	FAIL	gap:perm-nonroot
 arm64	umask01	PASS
 arm64	uname01	PASS
 arm64	uname02	PASS
 arm64	uname04	BROK	gap:personality
 arm64	unlink05	PASS
 arm64	unlink07	FAIL	gap:path-enotdir
-arm64	unlink08	BROK	env:no-nobody-user
+arm64	unlink08	PASS
 arm64	unlinkat01	PASS
 arm64	vfork01	PASS
 arm64	vfork02	PASS
@@ -364,9 +364,9 @@ arm64	writev03	TCONF	env:single-cpu
 arm64	writev05	PASS
 arm64	writev06	PASS
 arm64	writev07	PASS
-x86_64	access01	BROK	env:no-nobody-user
-x86_64	access02	BROK	env:no-nobody-user
-x86_64	access03	BROK	env:no-nobody-user
+x86_64	access01	PASS
+x86_64	access02	FAIL	env:no-shell
+x86_64	access03	PASS
 x86_64	access04	BROK	env:no-loop-device
 x86_64	alarm02	PASS
 x86_64	alarm03	PASS
@@ -380,16 +380,16 @@ x86_64	chdir04	PASS
 x86_64	chmod01	PASS
 x86_64	chown01	PASS
 x86_64	chown02	FAIL	gap:mode-bits
-x86_64	chown03	BROK	env:no-nobody-user
+x86_64	chown03	FAIL	gap:chown-group-perm
 x86_64	chown04	BROK	env:no-loop-device
 x86_64	chown05	PASS
 x86_64	clock_gettime01	PASS
-x86_64	clock_gettime02	BROK	env:no-kernel-config
-x86_64	clock_gettime03	BROK	env:no-kernel-config
+x86_64	clock_gettime02	PASS
+x86_64	clock_gettime03	TCONF	gap:kconfig-symbols
 x86_64	clock_gettime04	PASS
 x86_64	clock_nanosleep01	PASS
 x86_64	clock_nanosleep02	PASS
-x86_64	clock_nanosleep03	BROK	env:no-kernel-config
+x86_64	clock_nanosleep03	TCONF	gap:kconfig-symbols
 x86_64	clock_nanosleep04	PASS
 x86_64	clone01	PASS
 x86_64	clone02	PASS
@@ -418,27 +418,27 @@ x86_64	dup202	PASS
 x86_64	dup203	BROK	gap:creat-einval
 x86_64	dup204	PASS
 x86_64	dup205	BROK	gap:creat-einval
-x86_64	eventfd01	BROK	env:no-kernel-config
-x86_64	eventfd02	BROK	env:no-kernel-config
-x86_64	eventfd03	BROK	env:no-kernel-config
-x86_64	eventfd04	BROK	env:no-kernel-config
-x86_64	eventfd05	BROK	env:no-kernel-config
+x86_64	eventfd01	TCONF	gap:kconfig-symbols
+x86_64	eventfd02	TCONF	gap:kconfig-symbols
+x86_64	eventfd03	TCONF	gap:kconfig-symbols
+x86_64	eventfd04	TCONF	gap:kconfig-symbols
+x86_64	eventfd05	TCONF	gap:kconfig-symbols
 x86_64	eventfd06	TCONF	env:no-libaio
 x86_64	execve01	PASS
-x86_64	execve02	BROK	env:no-child-binary
-x86_64	execve03	BROK	env:no-nobody-user
-x86_64	execve04	BROK	env:no-child-binary
-x86_64	execve05	BROK	env:no-child-binary
+x86_64	execve02	BROK	env:no-shell
+x86_64	execve03	FAIL	gap:path-enotdir
+x86_64	execve04	BROK	env:no-shell
+x86_64	execve05	BROK	env:no-shell
 x86_64	execve06	FAIL	gap:execve-argc0
 x86_64	exit01	PASS
 x86_64	exit02	PASS
 x86_64	exit_group01	PASS
 x86_64	fchdir01	PASS
 x86_64	fchdir02	PASS
-x86_64	fchdir03	BROK	env:no-nobody-user
+x86_64	fchdir03	PASS
 x86_64	fchown01	PASS
 x86_64	fchown02	FAIL	gap:mode-bits
-x86_64	fchown03	BROK	env:no-nobody-user
+x86_64	fchown03	FAIL	gap:chown-group-perm
 x86_64	fchown04	BROK	env:no-loop-device
 x86_64	fchown05	PASS
 x86_64	fcntl01	PASS
@@ -484,11 +484,11 @@ x86_64	getcwd04	TCONF	env:single-cpu
 x86_64	getdents01	BROK	env:no-loop-device
 x86_64	getdents02	BROK	env:no-loop-device
 x86_64	getegid01	PASS
-x86_64	getegid02	BROK	env:no-nobody-user
+x86_64	getegid02	PASS
 x86_64	geteuid01	PASS
 x86_64	geteuid02	PASS
-x86_64	getgid01	BROK	env:no-nobody-user
-x86_64	getgid03	BROK	env:no-nobody-user
+x86_64	getgid01	PASS
+x86_64	getgid03	PASS
 x86_64	getitimer01	PASS
 x86_64	getitimer02	PASS
 x86_64	getpgid01	PASS
@@ -522,20 +522,20 @@ x86_64	kill08	PASS
 x86_64	kill10	PASS
 x86_64	kill11	FAIL	gap:coredump-status
 x86_64	kill12	PASS
-x86_64	kill13	BROK	env:no-kernel-config
+x86_64	kill13	TCONF	gap:kconfig-symbols
 x86_64	link02	PASS
-x86_64	link04	BROK	env:no-nobody-user
+x86_64	link04	FAIL	gap:path-enotdir
 x86_64	link05	PASS
 x86_64	lseek01	PASS
 x86_64	lseek02	PASS
 x86_64	lseek07	PASS
 x86_64	lstat01	FAIL	gap:lstat-symlink
-x86_64	lstat02	BROK	env:no-nobody-user
+x86_64	lstat02	FAIL	gap:symlink-eloop
 x86_64	madvise01	FAIL	gap:mm-prot-madvise
-x86_64	mkdir02	BROK	env:no-nobody-user
+x86_64	mkdir02	FAIL	gap:setgid-dir
 x86_64	mkdir03	BROK	env:no-loop-device
 x86_64	mkdir04	PASS
-x86_64	mkdir05	BROK	env:no-nobody-user
+x86_64	mkdir05	PASS
 x86_64	mkdirat01	PASS
 x86_64	mkdirat02	BROK	env:no-loop-device
 x86_64	mmap01	PASS
@@ -559,17 +559,17 @@ x86_64	nanosleep04	PASS
 x86_64	nice01	PASS
 x86_64	nice02	PASS
 x86_64	nice03	PASS
-x86_64	nice04	BROK	env:no-nobody-user
+x86_64	nice04	PASS
 x86_64	nice05	BROK	gap:sched-affinity
 x86_64	open01	FAIL	gap:mode-bits
-x86_64	open02	BROK	env:no-nobody-user
+x86_64	open02	FAIL	gap:perm-nonroot
 x86_64	open03	PASS
 x86_64	open04	PASS
 x86_64	open06	PASS
 x86_64	open07	PASS
 x86_64	open08	BROK	gap:user-ptr-fault
 x86_64	open09	PASS
-x86_64	open10	BROK	env:no-nobody-user
+x86_64	open10	FAIL	gap:setgid-dir
 x86_64	open11	PASS
 x86_64	open12	BROK	env:no-loop-device
 x86_64	open13	FAIL	gap:o-path
@@ -617,8 +617,8 @@ x86_64	read01	PASS
 x86_64	read02	PASS
 x86_64	read03	PASS
 x86_64	read04	PASS
-x86_64	readlink01	BROK	env:no-nobody-user
-x86_64	readlink03	BROK	env:no-nobody-user
+x86_64	readlink01	PASS
+x86_64	readlink03	FAIL	gap:symlink-eloop
 x86_64	readv01	FAIL	gap:iov-validate
 x86_64	readv02	FAIL	gap:iov-validate
 x86_64	rename01	BROK	env:no-loop-device
@@ -637,7 +637,7 @@ x86_64	rename14	PASS
 x86_64	renameat01	BROK	env:no-loop-device
 x86_64	rmdir01	PASS
 x86_64	rmdir02	BROK	env:no-loop-device
-x86_64	rmdir03	BROK	env:no-nobody-user
+x86_64	rmdir03	FAIL	gap:perm-nonroot
 x86_64	rt_sigaction01	BROK	gap:sig-exit-segv
 x86_64	rt_sigaction02	PASS
 x86_64	rt_sigaction03	PASS
@@ -654,9 +654,9 @@ x86_64	setitimer01	PASS
 x86_64	setitimer02	PASS
 x86_64	setpgid01	PASS
 x86_64	setpgid02	PASS
-x86_64	setpgid03	BROK	env:no-child-binary
+x86_64	setpgid03	FAIL	gap:setpgid-exec
 x86_64	setpriority01	PASS
-x86_64	setpriority02	BROK	env:no-nobody-user
+x86_64	setpriority02	PASS
 x86_64	setsid01	PASS
 x86_64	sigaction01	PASS
 x86_64	sigaction02	PASS
@@ -671,12 +671,12 @@ x86_64	sigsuspend01	PASS
 x86_64	sigsuspend02	PASS
 x86_64	socketpair01	FAIL	gap:socketpair-proto
 x86_64	socketpair02	PASS
-x86_64	stat01	BROK	env:no-nobody-user
+x86_64	stat01	PASS
 x86_64	stat02	PASS
-x86_64	stat03	BROK	env:no-nobody-user
+x86_64	stat03	FAIL	gap:symlink-eloop
 x86_64	sysinfo01	PASS
 x86_64	sysinfo02	PASS
-x86_64	sysinfo03	BROK	env:no-kernel-config
+x86_64	sysinfo03	TCONF	gap:kconfig-symbols
 x86_64	tgkill01	BROK	gap:tgkill-sync
 x86_64	tgkill02	FAIL	gap:tgkill-sync
 x86_64	tgkill03	BROK	gap:tgkill-sync
@@ -686,14 +686,14 @@ x86_64	times03	FAIL	gap:times-stime
 x86_64	tkill01	PASS
 x86_64	tkill02	PASS
 x86_64	truncate02	PASS
-x86_64	truncate03	BROK	env:no-nobody-user
+x86_64	truncate03	FAIL	gap:perm-nonroot
 x86_64	umask01	PASS
 x86_64	uname01	PASS
 x86_64	uname02	PASS
 x86_64	uname04	BROK	gap:personality
 x86_64	unlink05	PASS
 x86_64	unlink07	FAIL	gap:path-enotdir
-x86_64	unlink08	BROK	env:no-nobody-user
+x86_64	unlink08	PASS
 x86_64	unlinkat01	PASS
 x86_64	vfork01	PASS
 x86_64	vfork02	PASS
