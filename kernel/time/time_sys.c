@@ -156,10 +156,8 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 	suseconds_t usec;
 	struct timeval ktv;
 
-	(void)tz;
-
-	if (!current_process || !tv)
-		return -EFAULT;
+	if (!current_process)
+		return -ESRCH;
 
 	uptime_ms = clock_get_uptime_milliseconds();
 	if (clock_realtime_available())
@@ -176,8 +174,17 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 	}
 	ktv.tv_sec = sec;
 	ktv.tv_usec = usec;
-	if (copy_to_user(tv, &ktv, sizeof(ktv)) != 0)
+	/* Linux: either pointer may be NULL; each one given is written. */
+	if (tv && copy_to_user(tv, &ktv, sizeof(ktv)) != 0)
 		return -EFAULT;
+	if (tz)
+	{
+		/* struct timezone: IR0 keeps UTC, no DST (sys_tz is zero). */
+		int ktz[2] = { 0, 0 };
+
+		if (copy_to_user(tz, ktz, sizeof(ktz)) != 0)
+			return -EFAULT;
+	}
 	return 0;
 }
 

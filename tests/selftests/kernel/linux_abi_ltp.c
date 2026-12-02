@@ -909,3 +909,13 @@ int ltp_procfs_sysctl(void)
 	CHECK(rt_memeq(line, " rw-p ", 6));
 	return CONF_PASS;
 }
+
+/* user-ptr-fault: gettimeofday(2) with a bad pointer is EFAULT. */
+int ltp_user_ptr_fault(void)
+{
+	struct timeval tv;
+
+	EXPECT_ERR(S2(SYS_gettimeofday, (void *)-1L, 0), EFAULT);
+	EXPECT_ERR(S2(SYS_gettimeofday, &tv, (void *)-1L), EFAULT);
+	return CONF_PASS;
+}
