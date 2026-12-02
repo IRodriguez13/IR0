@@ -19,3 +19,5 @@
 void pl011_init(void);
 void pl011_putc(char c);
 void pl011_puts(const char *s);
+/* Receive interrupt into the tty class; -ENODEV without a known IRQ. */
+int pl011_irq_init(void);

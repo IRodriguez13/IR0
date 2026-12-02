@@ -763,6 +763,29 @@ ir0-selftest-fpsimd-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FPSIMD)
 
 ir0-selftest-fpsimd: ir0-selftest-fpsimd-x86 ir0-selftest-fpsimd-arm64
 
+# Serial input: a line typed on COM1 (x86) or the PL011 (arm64) reaches the
+# /dev/console reader through the console line discipline. The host types it
+# over a socket after the guest's ready tag (scripts/smoke_serial_input.py).
+.PHONY: ir0-selftest-serial-input-x86 ir0-selftest-serial-input-arm64 \
+	ir0-selftest-serial-input
+
+ir0-selftest-serial-input-x86: kernel-x64-userspace.iso
+	@$(MAKE) -C tests/conformance ARCH=x86_64 red RED=serial_input
+	@python3 $(KERNEL_ROOT)/scripts/smoke_serial_input.py --arch x86_64 \
+		--iso kernel-x64-userspace.iso \
+		--binary $(KERNEL_ROOT)/build/selftests/x86_64/serial_input \
+		--log $(HOST_TMP)/ir0-selftest-x86-serial-input.log
+
+ir0-selftest-serial-input-arm64: kernel-arm64-product.bin
+	@$(MAKE) -C tests/conformance ARCH=arm64 red RED=serial_input
+	@python3 $(KERNEL_ROOT)/scripts/smoke_serial_input.py --arch arm64 \
+		--kernel kernel-arm64-product.img \
+		--binary $(KERNEL_ROOT)/build/selftests/arm64/serial_input \
+		--log $(HOST_TMP)/ir0-selftest-arm64-serial-input.log
+
+ir0-selftest-serial-input: ir0-selftest-serial-input-x86 \
+	ir0-selftest-serial-input-arm64
+
 # Linux ABI groups whose red cases are all fixed (tests/selftests/kernel/
 # linux_abi_<group>.c, one case per fixed divergence): sock (socket
 # syscalls), mm (memory mapping and clocks), fs (file and path syscalls),

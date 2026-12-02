@@ -75,6 +75,7 @@ abi-signals-x86	x86	full	qemu	ir0-selftest-signals-abi-x86
 abi-uaccess-x86	x86	full	qemu	ir0-selftest-uaccess-abi-x86
 abi-kexec-x86	x86	full	qemu	ir0-selftest-kexec-abi-x86
 abi-tty-x86	x86	full	qemu	ir0-selftest-tty-abi-x86
+serial-input-x86	x86	full	qemu	ir0-selftest-serial-input-x86
 abi-sigframe-x86	x86	full	qemu	ir0-selftest-sigframe-abi-x86
 abi-sleep-x86	x86	full	qemu	ir0-selftest-sleep-abi-x86
 abi-input-x86	x86	full	qemu	ir0-selftest-input-abi-x86
@@ -156,6 +157,7 @@ abi-signals-arm64	arm64	full	qemu	ir0-selftest-signals-abi-arm64
 abi-uaccess-arm64	arm64	full	qemu	ir0-selftest-uaccess-abi-arm64
 abi-kexec-arm64	arm64	full	qemu	ir0-selftest-kexec-abi-arm64
 abi-tty-arm64	arm64	full	qemu	ir0-selftest-tty-abi-arm64
+serial-input-arm64	arm64	full	qemu	ir0-selftest-serial-input-arm64
 abi-sigframe-arm64	arm64	full	qemu	ir0-selftest-sigframe-abi-arm64
 abi-sleep-arm64	arm64	full	qemu	ir0-selftest-sleep-abi-arm64
 abi-input-arm64	arm64	full	qemu	ir0-selftest-input-abi-arm64

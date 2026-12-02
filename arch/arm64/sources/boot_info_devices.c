@@ -175,6 +175,15 @@ static int finish_console(struct arm64_board_boot_info *info,
 	{
 		return -1;
 	}
+	/* One GIC specifier <type number flags>: SPI n is ID n + 32. */
+	if (node->interrupts_value && node->interrupts_length == 12U)
+	{
+		uint32_t type = arm64_fdt_read_be32(node->interrupts_value);
+		uint32_t num = arm64_fdt_read_be32(node->interrupts_value + 4U);
+
+		if (type == 0U && num < 988U)
+			info->console_irq = num + 32U;
+	}
 	info->console_uart = ARM64_UART_PL011;
 	return 0;
 }
