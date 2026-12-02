@@ -567,6 +567,8 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 			return -ESRCH;
 		if (target->sid != current_process->sid)
 			return -EPERM;
+		if (target->did_exec)
+			return -EACCES;
 	}
 
 	if (pgid == 0)

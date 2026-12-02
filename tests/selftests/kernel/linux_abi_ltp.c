@@ -1255,3 +1255,29 @@ int ltp_perm_nonroot(void)
 	EXPECT(S2(SYS_truncate, "n", 4096), 0);
 	return CONF_PASS;
 }
+
+/* setpgid-exec: a child that has exec'd is EACCES to setpgid(2). */
+int ltp_setpgid_exec(void)
+{
+	char *argv[5] = { 0, "--probe", "sleep", "2000", 0 };
+	char *envp[1] = { 0 };
+	long pid;
+	int status = 0;
+
+	if (!conf_self)
+		return CONF_TCONF;
+	argv[0] = (char *)conf_self;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		rt_sleep_ms(200);
+		S3(SYS_execve, conf_self, argv, envp);
+		rt_exit(99);
+	}
+	EXPECT(S2(SYS_setpgid, pid, pid), 0);
+	rt_sleep_ms(600);
+	EXPECT_ERR(S2(SYS_setpgid, pid, pid), EACCES);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	return CONF_PASS;
+}

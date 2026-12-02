@@ -2146,6 +2146,8 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     /* @path is already absolute here (sys_exec resolved it). */
     strncpy(proc->exe_path, path, sizeof(proc->exe_path) - 1);
     proc->exe_path[sizeof(proc->exe_path) - 1] = '\0';
+    /* Linux clears PF_FORKNOEXEC here: setpgid(2) now refuses it. */
+    proc->did_exec = 1;
 
     task_set_ip(&proc->task, elf_main_entry(header));
     exec_commit_ctx.entry_ip = elf_main_entry(header);

@@ -197,6 +197,11 @@ typedef struct process
 	uint64_t default_timer_slack_ns;
 	/* sched_setaffinity(2) CPU mask (bit n = CPU n); fork copies it. */
 	uint64_t cpu_affinity;
+	/*
+	 * Set by a successful execve (Linux !PF_FORKNOEXEC); fork starts it at
+	 * 0. A parent's setpgid(2) on a child that exec'd is EACCES.
+	 */
+	uint8_t did_exec;
 	/* AT_SECURE of the running image; recomputed on every execve. */
 	uint8_t at_secure;
 	pid_t tgid;
