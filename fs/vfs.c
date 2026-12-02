@@ -14,6 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/chmod.h>
 #include <ir0/cred.h>
 #include <ir0/cpu.h>
 #include <ir0/dcache.h>
@@ -564,6 +565,44 @@ int vfs_parent_dir(const char *path, char *out, size_t out_sz)
         return -ENAMETOOLONG;
     strncpy(out, path, len);
     out[len] = '\0';
+    return 0;
+}
+
+/*
+ * vfs_init_owner - Linux inode_init_owner() for the entry just created at
+ * @path. In a S_ISGID directory the entry takes the directory's group and
+ * a new directory inherits S_ISGID; a group-executable S_ISGID file made
+ * by a caller outside that group, without privilege, loses S_ISGID.
+ */
+int vfs_init_owner(struct vfs_ops *ops, const char *path)
+{
+    const struct ir0_task_cred *cred = ir0_current_cred();
+    char parent[VFS_PATH_MAX];
+    stat_t dir;
+    stat_t st;
+    mode_t mode;
+    mode_t want;
+    int ret;
+
+    if (!ops || !cred || vfs_parent_dir(path, parent, sizeof(parent)) != 0 ||
+        vfs_stat(parent, &dir) != 0 || !(dir.st_mode & S_ISGID) ||
+        vfs_stat(path, &st) != 0)
+        return 0;
+    if (st.st_gid != dir.st_gid && ops->chown)
+    {
+        ret = vfs_ops_chown(ops, path, (uid_t)-1, dir.st_gid);
+        if (ret != 0)
+            return ret;
+    }
+    mode = st.st_mode & 07777;
+    want = mode;
+    if (S_ISDIR(st.st_mode))
+        want |= S_ISGID;
+    else if ((mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) &&
+             !ir0_cred_is_root() && !cred_in_group(cred, dir.st_gid))
+        want &= ~(mode_t)S_ISGID;
+    if (want != mode && ops->chmod)
+        return vfs_ops_chmod(ops, path, want);
     return 0;
 }
 

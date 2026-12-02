@@ -1152,3 +1152,48 @@ int ltp_lstat_symlink(void)
 	EXPECT(st.st_size, 9);
 	return CONF_PASS;
 }
+
+static int setgid_dir_user(void)
+{
+	struct stat st;
+	long fd;
+
+	if (S3(SYS_mkdirat, AT_FDCWD, "g/sub", 0755) != 0)
+		return 1;
+	if (stat_of("g/sub", &st, 0) != 0 || st.st_gid != CASE_GROUP ||
+	    !(st.st_mode & S_ISGID))
+		return 2;
+	/* Not in the directory's group: S_ISGID|S_IXGRP is dropped. */
+	fd = S4(SYS_openat, AT_FDCWD, "g/f", O_CREAT | O_RDWR, 02755);
+	if (fd < 0 || S2(SYS_fstat, fd, &st) != 0)
+		return 3;
+	if (st.st_gid != CASE_GROUP || (st.st_mode & 07777) != 0755)
+		return 4;
+	fd = S4(SYS_openat, AT_FDCWD, "plain/f", O_CREAT | O_RDWR, 0644);
+	if (fd < 0 || S2(SYS_fstat, fd, &st) != 0 || st.st_gid != CASE_GID)
+		return 5;
+	return 0;
+}
+
+static int setgid_dir_member(void)
+{
+	struct stat st;
+	long fd = S4(SYS_openat, AT_FDCWD, "g/m", O_CREAT | O_RDWR, 02755);
+
+	if (fd < 0 || S2(SYS_fstat, fd, &st) != 0)
+		return 1;
+	return st.st_gid == CASE_GROUP && (st.st_mode & 07777) == 02755 ? 0 : 2;
+}
+
+/* setgid-dir: entries of a S_ISGID directory take its group (inode_init_owner). */
+int ltp_setgid_dir(void)
+{
+	S1(SYS_umask, 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "g", 0777), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "g", 0, CASE_GROUP, 0), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "g", 02777), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "plain", 0777), 0);
+	EXPECT(as_user(setgid_dir_user, 0), 0);
+	EXPECT(as_user(setgid_dir_member, CASE_GROUP), 0);
+	return CONF_PASS;
+}

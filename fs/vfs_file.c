@@ -158,6 +158,8 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
                 mode_t fmode = mode & 07777;
 
                 ret = vfs_ops_create(ops, path, fmode);
+                if (ret == 0)
+                    ret = vfs_init_owner(ops, path);
                 if (ret != 0)
                     return ret;
                 if (DEBUG_VFS)

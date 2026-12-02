@@ -63,6 +63,8 @@ int vfs_ops_utimens(struct vfs_ops *ops, const char *path,
 int vfs_validate_path(const char *path);
 struct vfs_ops *vfs_ops_for_path(const char *path);
 int vfs_parent_dir(const char *path, char *out, size_t out_sz);
+/* Linux inode_init_owner() for the entry just created at @path. */
+int vfs_init_owner(struct vfs_ops *ops, const char *path);
 int vfs_lookup_parent(const char *path, char *out, size_t out_sz);
 
 /*

@@ -561,7 +561,10 @@ int vfs_mkdir(const char *path, int mode)
     struct vfs_ops *ops = vfs_ops_for_path(path);
     if (!ops || !ops->mkdir)
         return -ENOSYS;
-    return vfs_ops_mkdir(ops, path, (mode_t)mode);
+    ret = vfs_ops_mkdir(ops, path, (mode_t)mode);
+    if (ret != 0)
+        return ret;
+    return vfs_init_owner(ops, path);
 }
 
 /*
@@ -722,7 +725,10 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
     /* Linux vfs_mknod(): a filesystem without mknod is EPERM. */
     if (!ops->mknod)
         return -EPERM;
-    return vfs_ops_mknod(ops, path, mode, rdev);
+    ret = vfs_ops_mknod(ops, path, mode, rdev);
+    if (ret != 0)
+        return ret;
+    return vfs_init_owner(ops, path);
 }
 
 int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
