@@ -1197,3 +1197,25 @@ int ltp_setgid_dir(void)
 	EXPECT(as_user(setgid_dir_member, CASE_GROUP), 0);
 	return CONF_PASS;
 }
+
+/* symlink-eloop: more than 40 links is ELOOP, not ENAMETOOLONG. */
+int ltp_symlink_eloop(void)
+{
+	char path[128];
+	struct stat st;
+	char buf[8];
+	int i;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "e", 0755), 0);
+	EXPECT(S3(SYS_symlinkat, "../e", AT_FDCWD, "e/e"), 0);
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "e");
+	for (i = 0; i < 43; i++)
+		rt_cat(path, sizeof(path), "/e");
+	EXPECT_ERR(stat_of(path, &st, 0), ELOOP);
+	EXPECT_ERR(S4(SYS_readlinkat, AT_FDCWD, path, buf, sizeof(buf)), ELOOP);
+	EXPECT(S3(SYS_symlinkat, "b", AT_FDCWD, "a"), 0);
+	EXPECT(S3(SYS_symlinkat, "a", AT_FDCWD, "b"), 0);
+	EXPECT_ERR(stat_of("a", &st, 0), ELOOP);
+	return CONF_PASS;
+}

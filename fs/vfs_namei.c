@@ -807,7 +807,17 @@ int vfs_readlink(const char *path, char *buf, size_t buflen)
     ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    /* The walk to the link's directory reports ELOOP, ENOENT, ENOTDIR. */
+    {
+        struct nameidata nd;
+
+        ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
+        if (ret == 0)
+            ret = vfs_path_join_last(&nd, rpath, sizeof(rpath));
+        vfs_path_release(&nd);
+        if (ret != 0)
+            return ret;
+    }
     path = rpath;
     ops = vfs_ops_for_path(path);
     if (!ops || !ops->readlink)
