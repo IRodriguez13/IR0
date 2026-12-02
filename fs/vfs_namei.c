@@ -23,6 +23,7 @@
 #include <ir0/dcache.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
+#include <ir0/signals.h>
 #include <string.h>
 #include "vfs_internal.h"
 
@@ -1113,6 +1114,14 @@ int vfs_truncate(const char *path, size_t length)
     if (vfs_stat(path, &st) != 0 ||
         generic_permission(ir0_current_cred(), &st, ACCESS_WRITE) != 0)
         return -EACCES;
+
+    /* Linux inode_newsize_ok(): growing past RLIMIT_FSIZE is SIGXFSZ, EFBIG. */
+    if (current_process &&
+        length > current_process->rlimits[IR0_RLIMIT_FSIZE].rlim_cur)
+    {
+        (void)send_signal(current_process->task.pid, SIGXFSZ);
+        return -EFBIG;
+    }
 
     struct vfs_ops *ops = vfs_ops_for_path(path);
     if (!ops || !ops->truncate)

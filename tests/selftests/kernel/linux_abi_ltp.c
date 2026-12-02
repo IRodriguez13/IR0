@@ -1219,3 +1219,39 @@ int ltp_symlink_eloop(void)
 	EXPECT_ERR(stat_of("a", &st, 0), ELOOP);
 	return CONF_PASS;
 }
+
+static int perm_user(void)
+{
+	if (S4(SYS_openat, AT_FDCWD, "n", O_RDONLY | O_NOATIME, 0) != -EPERM)
+		return 1;
+	if (S3(SYS_unlinkat, AT_FDCWD, "t/d", AT_REMOVEDIR) != -EPERM)
+		return 2;
+	if (S3(SYS_unlinkat, AT_FDCWD, "t/f", 0) != -EPERM)
+		return 3;
+	return 0;
+}
+
+/* perm-nonroot: O_NOATIME owner rule, sticky directory, truncate(2) checks. */
+int ltp_perm_nonroot(void)
+{
+	struct { unsigned long cur, max; } lim = { 4096, 4096 };
+	unsigned long xfsz = 1UL << (SIGXFSZ - 1);
+	long fd;
+
+	S1(SYS_umask, 0);
+	fd = conf_creat("n", 0);
+	CHECK(fd >= 0);
+	EXPECT(S2(SYS_fchmod, fd, 0666), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 01777), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/d", 0777), 0);
+	fd = conf_creat("t/f", 0);
+	CHECK(fd >= 0);
+	EXPECT(S2(SYS_fchmod, fd, 0666), 0);
+	EXPECT(as_user(perm_user, 0), 0);
+	EXPECT_ERR(S2(SYS_truncate, "t", 0), EISDIR);
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, &xfsz, 0, 8), 0);
+	EXPECT(S4(SYS_prlimit64, 0, RLIMIT_FSIZE, &lim, 0), 0);
+	EXPECT_ERR(S2(SYS_truncate, "n", 8192), EFBIG);
+	EXPECT(S2(SYS_truncate, "n", 4096), 0);
+	return CONF_PASS;
+}

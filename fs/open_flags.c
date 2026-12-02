@@ -38,6 +38,8 @@ int linux_open_flags_to_ir0(int linux_flags)
         ir0 |= IR0_O_CLOEXEC;
     if (linux_flags & (int)LINUX_O_NOFOLLOW)
         ir0 |= IR0_O_NOFOLLOW;
+    if (linux_flags & (int)LINUX_O_NOATIME)
+        ir0 |= IR0_O_NOATIME;
 
     return ir0;
 }
@@ -56,6 +58,8 @@ int ir0_open_flags_to_linux(int ir0_flags)
         linux_flags |= (int)LINUX_O_DIRECT;
     if (ir0_flags & IR0_O_PATH)
         linux_flags |= (int)LINUX_O_PATH;
+    if (ir0_flags & IR0_O_NOATIME)
+        linux_flags |= (int)LINUX_O_NOATIME;
 
     return linux_flags;
 }

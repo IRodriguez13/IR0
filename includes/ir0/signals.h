@@ -51,6 +51,8 @@ typedef struct process process_t;
 #define SIGUSR2  12   /* User-defined signal 2 */
 #define SIGPIPE  13   /* Write on a pipe with no readers (Linux signal(7)) */
 #define SIGURG   23   /* Urgent data on a socket (default: ignore) */
+#define SIGXCPU  24   /* CPU time limit (RLIMIT_CPU) exceeded */
+#define SIGXFSZ  25   /* File size limit (RLIMIT_FSIZE) exceeded */
 #define SIGVTALRM 26  /* ITIMER_VIRTUAL expiry */
 #define SIGPROF  27   /* ITIMER_PROF expiry */
 #define SIGWINCH 28   /* Window size change (TTY) */

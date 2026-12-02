@@ -196,6 +196,16 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
             return -EACCES;
     }
 
+    /* Linux may_open(): O_NOATIME needs the owner or privilege. */
+    if ((flags & IR0_O_NOATIME) && !ir0_cred_is_root())
+    {
+        stat_t st;
+
+        if (ops->stat && vfs_ops_stat(ops, path, &st) == 0 &&
+            st.st_uid != ir0_current_cred()->euid)
+            return -EPERM;
+    }
+
     if ((flags & IR0_O_TRUNC) && ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY))
     {
         stat_t st;

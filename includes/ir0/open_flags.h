@@ -36,6 +36,8 @@
 #define IR0_O_DIRECT    0x1000000
 /* O_PATH: the descriptor names a file; I/O on it is EBADF. */
 #define IR0_O_PATH      0x2000000
+/* O_NOATIME: owner or privilege only (no atime is kept to skip). */
+#define IR0_O_NOATIME   0x4000000
 
 /*
  * Linux open(2) status flag bits (uapi). Must not appear in flags passed
@@ -51,6 +53,7 @@
 #define LINUX_O_CLOEXEC   0x080000U
 #define LINUX_O_ASYNC     0x002000U /* stored as is: no IR0 bit collides */
 #define LINUX_O_PATH      0x200000U /* 010000000 */
+#define LINUX_O_NOATIME   0x040000U /* 01000000 */
 
 /**
  * linux_open_flags_to_ir0 - Translate Linux open flags to IR0 VFS flags.
