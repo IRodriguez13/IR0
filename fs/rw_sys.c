@@ -316,6 +316,40 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 }
 
 /*
+ * rw_check_iovec - Linux do_readv()/do_writev() before any I/O: the fd
+ * first (EBADF), then import_iovec(): iovcnt 0 transfers nothing, a
+ * negative count or one above UIO_MAXIOV is EINVAL, an unreadable array
+ * EFAULT, and a length that is negative as ssize_t EINVAL. Returns 1 when
+ * there is I/O to do, 0 for none, or -errno.
+ */
+static int rw_check_iovec(int fd, const struct iovec *iov, int iovcnt)
+{
+  fd_entry_t *fd_table = get_process_fd_table();
+  int i;
+
+  if (!fd_table || fd < 0 || fd >= ir0_fd_span() || !fd_table[fd].in_use)
+    return -EBADF;
+  if (iovcnt == 0)
+    return 0;
+  if (iovcnt < 0 || iovcnt > IR0_UIO_MAXIOV)
+    return -EINVAL;
+  if (!iov || !access_ok(iov, (size_t)iovcnt * sizeof(struct iovec)))
+    return -EFAULT;
+  for (i = 0; i < iovcnt; i++)
+  {
+    struct iovec kiov;
+
+    if (copy_from_user(&kiov, &iov[i], sizeof(kiov)) != 0)
+      return -EFAULT;
+    if ((int64_t)kiov.iov_len < 0)
+      return -EINVAL;
+    if (kiov.iov_len && !access_ok(kiov.iov_base, kiov.iov_len))
+      return -EFAULT;
+  }
+  return 1;
+}
+
+/*
  * sys_writev - POSIX writev(2) via repeated sys_write.
  */
 int64_t sys_writev(int fd, const struct iovec *iov, int iovcnt)
@@ -323,16 +357,13 @@ int64_t sys_writev(int fd, const struct iovec *iov, int iovcnt)
   int64_t total = 0;
   int i;
 
+  int ok;
+
   if (!current_process)
     return -ESRCH;
-  if (!iov)
-    return -EFAULT;
-  if (iovcnt <= 0)
-    return -EINVAL;
-  if (iovcnt > IR0_UIO_MAXIOV)
-    return -EINVAL;
-  if (!access_ok(iov, (size_t)iovcnt * sizeof(struct iovec)))
-    return -EFAULT;
+  ok = rw_check_iovec(fd, iov, iovcnt);
+  if (ok <= 0)
+    return ok;
 
   for (i = 0; i < iovcnt; i++)
   {
@@ -668,16 +699,13 @@ int64_t sys_readv(int fd, const struct iovec *iov, int iovcnt)
   int64_t total = 0;
   int i;
 
+  int ok;
+
   if (!current_process)
     return -ESRCH;
-  if (!iov)
-    return -EFAULT;
-  if (iovcnt <= 0)
-    return -EINVAL;
-  if (iovcnt > IR0_UIO_MAXIOV)
-    return -EINVAL;
-  if (!access_ok(iov, (size_t)iovcnt * sizeof(struct iovec)))
-    return -EFAULT;
+  ok = rw_check_iovec(fd, iov, iovcnt);
+  if (ok <= 0)
+    return ok;
 
   for (i = 0; i < iovcnt; i++)
   {

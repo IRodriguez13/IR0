@@ -627,3 +627,27 @@ int ltp_prctl_timerslack(void)
 	EXPECT(S2(SYS_prctl, PR_GET_TIMERSLACK_, 0), base);
 	return CONF_PASS;
 }
+
+/* iov-validate: the iovec array is checked before any I/O. */
+int ltp_iov_validate(void)
+{
+	char buf[16];
+	struct iovec bad[2] = { { buf, (size_t)-1 }, { buf, 4 } };
+	struct iovec one[1] = { { buf, 4 } };
+	struct iovec tail[3] = { { buf, 4 }, { buf, 0 }, { 0, 0 } };
+	long fd = conf_creat("f", "0123456789");
+	long dir;
+
+	CHECK(fd >= 0);
+	EXPECT_ERR(S3(SYS_writev, fd, bad, 2), EINVAL);
+	EXPECT_ERR(S3(SYS_readv, fd, bad, 2), EINVAL);
+	EXPECT_ERR(S3(SYS_writev, fd, one, -1), EINVAL);
+	EXPECT(S3(SYS_writev, fd, one, 0), 0);
+	EXPECT(S3(SYS_readv, fd, one, 0), 0);
+	EXPECT_ERR(S3(SYS_writev, 999, one, -1), EBADF);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_END), 10);
+	EXPECT(S3(SYS_writev, fd, tail, 3), 4);
+	OK(dir, S4(SYS_openat, AT_FDCWD, ".", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT_ERR(S3(SYS_readv, dir, one, 1), EISDIR);
+	return CONF_PASS;
+}
