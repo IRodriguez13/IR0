@@ -24,7 +24,6 @@
 
 #include "mmu.h"
 
-#include <arch/common/arch_portable.h>
 #include <arm64_board.h>
 #include <ir0/errno.h>
 #include <ir0/io.h>

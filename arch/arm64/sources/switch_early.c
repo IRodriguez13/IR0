@@ -9,7 +9,7 @@
 
 #include "switch_early.h"
 
-#include <arch/common/arch_portable.h>
+#include <ir0/tlb.h>
 #include <stdint.h>
 
 void arm64_cpu_switch_mm(struct arm64_cpu_ctx *prev, struct arm64_cpu_ctx *next,

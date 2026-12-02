@@ -7,14 +7,16 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: mm_ops.c
- * Description: ARM64 MM activate / TLB / IRQ save behind arch_portable (F8-facade-mm).
+ * Description: ARM64 MM activate / TLB / IRQ save behind <ir0/tlb.h> and <ir0/cpu.h>.
  *
  * Freestanding process mm is not claimed — TTBR0 ops for facade parity / future AS.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <arch/common/arch_portable.h>
+#include <ir0/tlb.h>
+#include <asm/pgtable.h>
+#include <ir0/cpu.h>
 
 #include <stddef.h>
 #include <stdint.h>

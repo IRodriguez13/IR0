@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <arch/common/arch_portable.h>
+#include <ir0/early_clock.h>
 #include "irq_backend.h"
 #include "timer.h"
 

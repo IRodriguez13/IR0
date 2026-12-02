@@ -714,7 +714,6 @@ $(HEART_SRC_BLOB): \
 		$(KERNEL_ROOT)/includes/ir0/version.h \
 		$(KERNEL_ROOT)/includes/ir0/sock_stream.h \
 		$(KERNEL_ROOT)/includes/ir0/ahci_api.h \
-		$(KERNEL_ROOT)/arch/common/arch_portable.h \
 		$(KERNEL_ROOT)/kernel/entry/syscall_dispatch.c
 	@python3 $(KERNEL_ROOT)/scripts/gen_heart_src_blob.py \
 		--root $(KERNEL_ROOT) --out $(HEART_SRC_BLOB)

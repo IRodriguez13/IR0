@@ -7,7 +7,8 @@
  * Description: ARM64 first context switch behind first_switch_to.
  */
 
-#include <arch/common/arch_portable.h>
+#include <ir0/tlb.h>
+#include <ir0/context.h>
 #include <ir0/oops.h>
 #include <ir0/context_backend.h>
 #include <ir0/task.h>

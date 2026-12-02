@@ -18,7 +18,7 @@
 #include "irq_backend.h"
 #include <ir0/virtio_blk.h>
 
-#include <arch/common/arch_portable.h>
+#include <ir0/tlb.h>
 #include <arm64_board.h>
 #include <asm/boot.h>
 #include <ir0/boot_memory.h>

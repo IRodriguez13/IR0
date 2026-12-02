@@ -7,7 +7,7 @@
  * Description: EL1→EL0 entry (facade: switch_to_user / switch_to_user_task).
  */
 
-#include <arch/common/arch_portable.h>
+#include <ir0/context.h>
 #include <ir0/oops.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>

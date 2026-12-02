@@ -8,7 +8,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: user_mode.c
- * Description: x86-64 transition to ring 3 (implements switch_to_user declared in arch_portable.h)
+ * Description: x86-64 transition to ring 3 (implements switch_to_user declared in <ir0/context.h>)
  */
 
 #include <stdint.h>
@@ -17,7 +17,8 @@
 #include <ir0/oops.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/task.h>
-#include <arch/common/arch_portable.h>
+#include <ir0/tls.h>
+#include <ir0/context.h>
 #include <ir0/process.h>
 #include <ir0/paging.h>
 #include <ir0/tlb.h>

@@ -278,6 +278,7 @@ arch_syscall_frame_arm64 <asm/syscall_frame.h>
 arch_syscall_frame_x86_64 <asm/syscall_frame.h>
 arch_task_context_arm64 <asm/task_context.h>
 arch_task_context_x86_64 <asm/task_context.h>
+arch_portable the <ir0/*.h> or <asm/<topic>.h> header each file uses
 
 # Early rootfs world (Q1): the block root mounts through vfs_init_root()
 # (root=/dev/<name>) and PID 1 comes from the common kexecve("/sbin/init").

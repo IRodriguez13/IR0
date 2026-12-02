@@ -20,7 +20,7 @@
  * that is called through the portable architecture interface.
  */
 
-#include <arch/common/arch_portable.h>
+#include <ir0/context.h>
 #include <arch/x86-64/sources/gdt.h>
 #include <arch/x86-64/sources/tss.h>
 #include <ir0/irq.h>

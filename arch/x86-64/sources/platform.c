@@ -12,7 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <arch/common/arch_portable.h>
+#include <ir0/cpu.h>
 #include <asm/processor.h>
 #include <ir0/acpi_pm.h>
 #include <ir0/platform_ops.h>

@@ -8,7 +8,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: user_mode.h
- * Description: x86-specific optional exports; portable code uses arch_portable.h only.
+ * Description: x86-specific optional exports; portable code uses the <ir0/*.h> facades.
  */
 
 #pragma once
