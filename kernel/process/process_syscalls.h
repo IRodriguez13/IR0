@@ -91,3 +91,4 @@ int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
 		      void *old_limit);
 int64_t sys_getrlimit(unsigned int resource, void *rlim);
 int64_t sys_sigreturn(void);
+int64_t sys_pause(void);

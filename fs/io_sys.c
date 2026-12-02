@@ -782,29 +782,6 @@ void io_async_notify_device(uint32_t device_id)
   }
 }
 
-/**
- * sys_pause - Wait until a signal arrives (POSIX pause(2)).
- */
-int64_t sys_pause(void)
-{
-  if (!current_process)
-    return -ESRCH;
-
-  for (;;)
-  {
-    /*
-     * prepare_to_wait: BLOCKED before the pending-signal test, so a
-     * signal racing the sleep sets READY instead of being lost.
-     */
-    process_set_sched_state(current_process, PROCESS_BLOCKED);
-    if (signal_pending(current_process))
-      break;
-    schedule();
-  }
-  process_set_sched_state(current_process, PROCESS_READY);
-  return -ERESTARTNOHAND;
-}
-
 #define MAX_PIPE_WAITERS 32
 
 struct pipe_waiter
@@ -1746,70 +1723,4 @@ static int64_t sys_pipe_install(int pipefd[2], int flags)
 int64_t sys_pipe2(int pipefd[2], int flags)
 {
   return sys_pipe_install(pipefd, flags);
-}
-
-/*
- * Linux syslog(2) / klogctl — SYSLOG_ACTION_SIZE_BUFFER and READ_ALL.
- * Ring content comes from klog_read_records (same as /proc/kmsg).
- */
-#define IR0_SYSLOG_CLOSE          0
-#define IR0_SYSLOG_OPEN           1
-#define IR0_SYSLOG_READ           2
-#define IR0_SYSLOG_READ_ALL       3
-#define IR0_SYSLOG_READ_CLEAR     4
-#define IR0_SYSLOG_CLEAR          5
-#define IR0_SYSLOG_CONSOLE_OFF    6
-#define IR0_SYSLOG_CONSOLE_ON     7
-#define IR0_SYSLOG_CONSOLE_LEVEL  8
-#define IR0_SYSLOG_SIZE_UNREAD    9
-#define IR0_SYSLOG_SIZE_BUFFER    10
-
-#define IR0_SYSLOG_BUF_CAP        16384
-
-int64_t sys_syslog(int type, char *bufp, int len)
-{
-	char *kbuf;
-	int n;
-
-	switch (type)
-	{
-	case IR0_SYSLOG_CLOSE:
-	case IR0_SYSLOG_OPEN:
-	case IR0_SYSLOG_CLEAR:
-	case IR0_SYSLOG_CONSOLE_OFF:
-	case IR0_SYSLOG_CONSOLE_ON:
-		return 0;
-	case IR0_SYSLOG_CONSOLE_LEVEL:
-		if (len < 1 || len > 8)
-			return -EINVAL;
-		return 0;
-	case IR0_SYSLOG_SIZE_BUFFER:
-	case IR0_SYSLOG_SIZE_UNREAD:
-		return IR0_SYSLOG_BUF_CAP;
-	case IR0_SYSLOG_READ:
-	case IR0_SYSLOG_READ_ALL:
-	case IR0_SYSLOG_READ_CLEAR:
-		if (!bufp || len <= 0)
-			return -EINVAL;
-		if (len > IR0_SYSLOG_BUF_CAP)
-			len = IR0_SYSLOG_BUF_CAP;
-		kbuf = (char *)kmalloc((size_t)len);
-		if (!kbuf)
-			return -ENOMEM;
-		n = klog_read_records(kbuf, (size_t)len);
-		if (n < 0)
-		{
-			kfree(kbuf);
-			return -EIO;
-		}
-		if (n > 0 && copy_to_user(bufp, kbuf, (size_t)n) != 0)
-		{
-			kfree(kbuf);
-			return -EFAULT;
-		}
-		kfree(kbuf);
-		return n;
-	default:
-		return -EINVAL;
-	}
 }

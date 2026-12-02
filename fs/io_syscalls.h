@@ -38,7 +38,6 @@ void io_temp_sigmask_end(int applied, uint64_t saved_mask);
 int64_t syscall_sleep_ms_locked(uint64_t ms);
 int fd_can_read_for(process_t *proc, int fd);
 int fd_can_write_for(process_t *proc, int fd);
-int64_t sys_pause(void);
 
 int64_t sys_close(int fd);
 int64_t sys_lseek(int fd, off_t offset, int whence);
@@ -50,7 +49,6 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg);
 int64_t sys_pipe(int pipefd[2]);
 int64_t sys_pipe2(int pipefd[2], int flags);
 /* Linux syslog(2) / klogctl (read the kernel log ring). */
-int64_t sys_syslog(int type, char *bufp, int len);
 int stdio_is_redirected(fd_entry_t *fd_table, int fd);
 int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need);
 void pipe_wake_all(pipe_t *pipe);

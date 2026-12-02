@@ -593,3 +593,26 @@ int64_t sys_sigreturn(void)
 	switch_to_user_task(&current_process->task);
 	return 0;
 }
+
+/**
+ * sys_pause - Wait until a signal arrives (POSIX pause(2)).
+ */
+int64_t sys_pause(void)
+{
+	if (!current_process)
+		return -ESRCH;
+
+	for (;;)
+	{
+		/*
+		 * prepare_to_wait: BLOCKED before the pending-signal test, so a
+		 * signal racing the sleep sets READY instead of being lost.
+		 */
+		process_set_sched_state(current_process, PROCESS_BLOCKED);
+		if (signal_pending(current_process))
+			break;
+		schedule();
+	}
+	process_set_sched_state(current_process, PROCESS_READY);
+	return -ERESTARTNOHAND;
+}
