@@ -1139,6 +1139,13 @@ int64_t sys_ioctl(int fd, uint64_t request, void *arg)
     return ret;
   e = h.entry;
 
+  /* Linux: an O_PATH file has no file operations; ioctl(2) is EBADF. */
+  if (e->flags & IR0_O_PATH)
+  {
+    ret = -EBADF;
+    goto out;
+  }
+
   if (e->is_devfs)
   {
     ensure_devfs_init();

@@ -1048,3 +1048,24 @@ int ltp_chown_group_perm(void)
 	EXPECT(as_user(chown_group_user, CASE_GROUP), 0);
 	return CONF_PASS;
 }
+
+/* o-path: an O_PATH descriptor and its dup do not read or write. */
+int ltp_o_path(void)
+{
+	int avail;
+	char c;
+	long fd = conf_creat("f", "data");
+	long dup;
+
+	CHECK(fd >= 0);
+	S1(SYS_close, fd);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_PATH, 0));
+	EXPECT_ERR(S3(SYS_read, fd, &c, 1), EBADF);
+	EXPECT_ERR(S3(SYS_write, fd, &c, 1), EBADF);
+	EXPECT_ERR(S3(SYS_ioctl, fd, FIONREAD, &avail), EBADF);
+	EXPECT_ERR(S6(SYS_mmap, 0, 4096, PROT_READ, MAP_PRIVATE, fd, 0), EBADF);
+	OK(dup, S1(SYS_dup, fd));
+	EXPECT_ERR(S3(SYS_read, dup, &c, 1), EBADF);
+	CHECK(S2(SYS_fcntl, dup, F_GETFL) & O_PATH);
+	return CONF_PASS;
+}

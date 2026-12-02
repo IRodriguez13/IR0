@@ -445,7 +445,9 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 
     if (offset % PAGE_SIZE_4KB != 0)
       return SYSCALL_PTR_ERR(EINVAL);
-    if (fd < 0 || fd >= ir0_fd_span() || !fd_table || !fd_table[fd].in_use)
+    /* An O_PATH descriptor maps nothing (Linux: EBADF). */
+    if (fd < 0 || fd >= ir0_fd_span() || !fd_table || !fd_table[fd].in_use ||
+        (fd_table[fd].flags & IR0_O_PATH))
     {
       ret = SYSCALL_PTR_ERR(EBADF);
       mmap_audit_log_return("bad-fd", ret, 0, 0, 0,

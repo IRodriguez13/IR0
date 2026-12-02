@@ -11,6 +11,17 @@ int linux_open_flags_to_ir0(int linux_flags)
 {
     int ir0 = linux_flags & IR0_O_ACCMODE;
 
+    /*
+     * Linux build_open_flags(): O_PATH keeps only O_DIRECTORY, O_NOFOLLOW
+     * and O_CLOEXEC, and opens no access mode.
+     */
+    if (linux_flags & (int)LINUX_O_PATH)
+    {
+        ir0 = IR0_O_PATH;
+        linux_flags &= (int)(LINUX_O_DIRECTORY | LINUX_O_NOFOLLOW |
+                             LINUX_O_CLOEXEC);
+    }
+
     if (linux_flags & (int)LINUX_O_CREAT)
         ir0 |= IR0_O_CREAT;
     if (linux_flags & (int)LINUX_O_EXCL)
@@ -43,6 +54,8 @@ int ir0_open_flags_to_linux(int ir0_flags)
         linux_flags |= (int)LINUX_O_ASYNC;
     if (ir0_flags & IR0_O_DIRECT)
         linux_flags |= (int)LINUX_O_DIRECT;
+    if (ir0_flags & IR0_O_PATH)
+        linux_flags |= (int)LINUX_O_PATH;
 
     return linux_flags;
 }

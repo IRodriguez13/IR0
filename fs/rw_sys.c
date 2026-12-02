@@ -42,6 +42,15 @@ static devfs_node_t *devfs_resolve_read_fd(int fd, off_t *offset_out)
   return NULL;
 }
 
+/* An O_PATH descriptor: read, write and their variants are EBADF. */
+static int fd_is_path_only(int fd)
+{
+  fd_entry_t *fdt = get_process_fd_table();
+
+  return fdt && fd >= 0 && fd < ir0_fd_span() && fdt[fd].in_use &&
+         (fdt[fd].flags & IR0_O_PATH);
+}
+
 /* An AF_UNIX datagram socket: write(2) is send(2), one datagram per call. */
 static int fd_is_unix_dgram(int fd)
 {
@@ -59,6 +68,8 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 {
   if (!current_process)
     return -ESRCH;
+  if (fd_is_path_only(fd))
+    return -EBADF;
   /* Even an empty write sends an (empty) datagram, as on Linux. */
   if (fd_is_unix_dgram(fd))
     return sys_sendto(fd, buf, count, 0, NULL, 0);
@@ -327,7 +338,8 @@ static int rw_check_iovec(int fd, const struct iovec *iov, int iovcnt)
   fd_entry_t *fd_table = get_process_fd_table();
   int i;
 
-  if (!fd_table || fd < 0 || fd >= ir0_fd_span() || !fd_table[fd].in_use)
+  if (!fd_table || fd < 0 || fd >= ir0_fd_span() || !fd_table[fd].in_use ||
+      (fd_table[fd].flags & IR0_O_PATH))
     return -EBADF;
   if (iovcnt == 0)
     return 0;
@@ -389,6 +401,8 @@ int64_t sys_read(int fd, void *buf, size_t count)
 {
   if (!current_process)
     return -ESRCH;
+  if (fd_is_path_only(fd))
+    return -EBADF;
   if (count == 0)
     return 0;  /* POSIX: read with count 0 returns 0 */
   if (!buf)
