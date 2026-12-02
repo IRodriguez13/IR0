@@ -16,7 +16,6 @@
 #include <drivers/tty/pl011.h>
 #include "irq_backend.h"
 #include <ir0/irq.h>
-#include "timer.h"
 
 #include <config.h>
 
@@ -147,8 +146,6 @@ void arm64_exc_irq_el1(uint64_t *frame)
 	if ((frame[ARM64_EXC_IDX_SPSR] & 0xfU) == 0)
 		arm64_save_user_tls();
 	cpu_local_irq_enter();
-
-	arch_timer_oneshot_disarm();
 
 	prev_frame = cpu_local_set_irq_frame(frame);
 	(void)irq_dispatch(irq);

@@ -34,6 +34,13 @@ static void arch_timer_irq(uint32_t irq, void *data)
 {
 	(void)irq;
 	(void)data;
+	/*
+	 * The timer line stays asserted until the timer is re-armed or
+	 * disabled: disable it here, and re-arm it below once the clock runs.
+	 * Only this handler touches the timer; another device's interrupt
+	 * leaves the next tick armed.
+	 */
+	arch_timer_oneshot_disarm();
 	if (!g_timer_irq_seen)
 	{
 		g_timer_irq_seen = 1;
