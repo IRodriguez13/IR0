@@ -195,6 +195,8 @@ typedef struct process
 	 */
 	uint64_t timer_slack_ns;
 	uint64_t default_timer_slack_ns;
+	/* sched_setaffinity(2) CPU mask (bit n = CPU n); fork copies it. */
+	uint64_t cpu_affinity;
 	/* AT_SECURE of the running image; recomputed on every execve. */
 	uint8_t at_secure;
 	pid_t tgid;

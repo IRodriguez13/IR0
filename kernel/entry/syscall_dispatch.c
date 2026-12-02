@@ -229,6 +229,8 @@ WRAP1(sys_personality, unsigned long)
 WRAP2(sys_getpriority, int, int)
 WRAP3(sys_setpriority, int, int, int)
 WRAP0(sys_sched_yield)
+WRAP3(sys_sched_getaffinity, pid_t, unsigned int, void *)
+WRAP3(sys_sched_setaffinity, pid_t, unsigned int, const void *)
 WRAP0(sys_sync)
 WRAP1(sys_fsync, int)
 WRAP1(sys_fdatasync, int)
@@ -417,6 +419,8 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_SETPGID] = wrap_sys_setpgid;
   syscall_semantic_table[IR0_SYSCALL_SETPRIORITY] = wrap_sys_setpriority;
   syscall_semantic_table[IR0_SYSCALL_SCHED_YIELD] = wrap_sys_sched_yield;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_GETAFFINITY] = wrap_sys_sched_getaffinity;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_SETAFFINITY] = wrap_sys_sched_setaffinity;
   syscall_semantic_table[IR0_SYSCALL_SETREGID] = wrap_sys_setregid;
   syscall_semantic_table[IR0_SYSCALL_SETRESGID] = wrap_sys_setresgid;
   syscall_semantic_table[IR0_SYSCALL_SETRESUID] = wrap_sys_setresuid;

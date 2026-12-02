@@ -919,3 +919,25 @@ int ltp_user_ptr_fault(void)
 	EXPECT_ERR(S2(SYS_gettimeofday, &tv, (void *)-1L), EFAULT);
 	return CONF_PASS;
 }
+
+/* sched-affinity: one-CPU sched_{get,set}affinity(2). */
+int ltp_sched_affinity(void)
+{
+	unsigned long mask[16];
+	unsigned long one = 1;
+	unsigned long none = 0;
+	long n;
+
+	rt_fill(mask, 0, sizeof(mask));
+	OK(n, S3(SYS_sched_getaffinity, 0, sizeof(mask), mask));
+	CHECK(n >= 8 && n <= (long)sizeof(mask) && n % 8 == 0);
+	CHECK(mask[0] & 1);
+	EXPECT_ERR(S3(SYS_sched_getaffinity, 0, 4, mask), EINVAL);
+	EXPECT_ERR(S3(SYS_sched_getaffinity, 0, 12, mask), EINVAL);
+	EXPECT_ERR(S3(SYS_sched_getaffinity, 0x3ffffff0, sizeof(mask), mask), ESRCH);
+	EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(one), &one), 0);
+	EXPECT_ERR(S3(SYS_sched_setaffinity, 0, sizeof(none), &none), EINVAL);
+	OK(n, S3(SYS_sched_getaffinity, 0, sizeof(mask), mask));
+	EXPECT(mask[0], 1);
+	return CONF_PASS;
+}

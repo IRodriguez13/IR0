@@ -62,6 +62,7 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	/* Linux copy_process(): the default becomes the parent's slack. */
 	child->timer_slack_ns = parent->timer_slack_ns;
 	child->default_timer_slack_ns = parent->timer_slack_ns;
+	child->cpu_affinity = parent->cpu_affinity;
 	task_context_clone(&child->task.arch, &parent->task.arch);
 	child->start_ticks = clock_get_tick_count();
 	process_tls_set(child, process_tls_get(parent));

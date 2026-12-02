@@ -128,6 +128,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 		proc->keep_caps = current_process->keep_caps;
 		proc->timer_slack_ns = current_process->timer_slack_ns;
 		proc->default_timer_slack_ns = current_process->timer_slack_ns;
+		proc->cpu_affinity = current_process->cpu_affinity;
 		proc->at_secure = current_process->at_secure;
 		proc->umask = current_process->umask;
 		strncpy(proc->cwd, current_process->cwd, sizeof(proc->cwd) - 1);
@@ -146,6 +147,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 		proc->at_secure = 0;
 		proc->timer_slack_ns = PROCESS_TIMER_SLACK_NS;
 		proc->default_timer_slack_ns = PROCESS_TIMER_SLACK_NS;
+		proc->cpu_affinity = ~0ULL;
 		proc->umask = DEFAULT_UMASK;
 		strncpy(proc->cwd, "/", sizeof(proc->cwd) - 1);
 		proc->cwd[sizeof(proc->cwd) - 1] = '\0';

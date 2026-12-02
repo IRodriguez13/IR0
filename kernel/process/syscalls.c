@@ -26,6 +26,7 @@
 #include <ir0/oops.h>
 #include <ir0/power_manag.h>
 #include <ir0/sched.h>
+#include <ir0/sysfs.h>
 #include <ir0/wait_status.h>
 
 #define ARCH_SET_FS 0x1002
@@ -421,6 +422,89 @@ int64_t sys_setpriority(int which, int who, int prio)
  * legitimate negative nice is not mistaken for an error code; the libc
  * undoes the bias (Linux kernel/sys.c).
  */
+/*
+ * The CPUs tasks may run on (Linux cpu_active_mask), one bit each in a
+ * single word: nr_cpu_ids is at most 64 here, so cpumask_size() is 8.
+ */
+static uint64_t sched_online_mask(void)
+{
+	int n = sys_devices_cpu_online_count();
+
+	if (n <= 0)
+		n = 1;
+	return n >= 64 ? ~0ULL : (1ULL << n) - 1;
+}
+
+/* @pid 0 is the caller; another task needs its owner's euid or root. */
+static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
+{
+	process_t *p = pid ? process_find_by_pid(pid) : current_process;
+
+	*err = 0;
+	if (pid < 0 || !p)
+	{
+		*err = -ESRCH;
+		return NULL;
+	}
+	if (set && p != current_process && current_process->euid != 0 &&
+	    current_process->euid != p->euid && current_process->euid != p->uid)
+	{
+		*err = -EPERM;
+		return NULL;
+	}
+	return p;
+}
+
+/*
+ * sched_getaffinity(2): Linux returns the bytes written, min(len,
+ * cpumask_size()); a len below nr_cpu_ids bits or not a multiple of a
+ * long is EINVAL.
+ */
+int64_t sys_sched_getaffinity(pid_t pid, unsigned int len, void *mask)
+{
+	uint64_t online = sched_online_mask();
+	uint64_t kmask;
+	int64_t err;
+	process_t *p;
+
+	if (!current_process)
+		return -ESRCH;
+	if ((uint64_t)len * 8 < (uint64_t)sys_devices_cpu_online_count() ||
+	    (len & (sizeof(uint64_t) - 1)))
+		return -EINVAL;
+	p = sched_affinity_task(pid, 0, &err);
+	if (!p)
+		return err;
+	kmask = p->cpu_affinity & online;
+	if (copy_to_user(mask, &kmask, sizeof(kmask)) != 0)
+		return -EFAULT;
+	return (int64_t)sizeof(kmask);
+}
+
+/*
+ * sched_setaffinity(2): bits past cpumask_size() are ignored and a short
+ * mask is zero-filled; a mask with no online CPU is EINVAL.
+ */
+int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
+{
+	uint64_t kmask = 0;
+	int64_t err;
+	process_t *p;
+
+	if (!current_process)
+		return -ESRCH;
+	if (copy_from_user(&kmask, mask,
+			   len < sizeof(kmask) ? len : sizeof(kmask)) != 0)
+		return -EFAULT;
+	p = sched_affinity_task(pid, 1, &err);
+	if (!p)
+		return err;
+	if (!(kmask & sched_online_mask()))
+		return -EINVAL;
+	p->cpu_affinity = kmask;
+	return 0;
+}
+
 /* sched_yield(2): let every other runnable task run first; never fails. */
 int64_t sys_sched_yield(void)
 {
