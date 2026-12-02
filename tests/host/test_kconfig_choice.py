@@ -99,6 +99,18 @@ def main() -> int:
         if help_proc.returncode != 0 or "usage: menuconfig.py" not in help_proc.stdout:
             errors.append("--help must succeed without a terminal")
 
+        for bad_args, expected in ((["--lang", "fr"], "usage: menuconfig.py --lang"),
+                                   (["--preset", "unknown"], "Unknown preset"),
+                                   (["--set"], "--set requires")):
+            bad_proc = subprocess.run(
+                [sys.executable, str(tree / "scripts/kconfig/menuconfig.py"), *bad_args],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if bad_proc.returncode != 2 or expected not in bad_proc.stderr:
+                errors.append(f"invalid CLI {bad_args!r} must explain {expected!r}")
+
         tty_proc = subprocess.run(
             [sys.executable, str(tree / "scripts/kconfig/menuconfig.py")],
             text=True,

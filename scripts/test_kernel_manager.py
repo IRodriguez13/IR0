@@ -277,6 +277,11 @@ class KernelManagerTest(unittest.TestCase):
         self.assertIn("PgUp", text)
         self.assertIn(".build_number", text)
 
+    def test_help_documents_quit_binding(self) -> None:
+        text = self.run_manager("help").stdout
+        self.assertIn("q / Esc", text)
+        self.assertIn("Quit without booting", text)
+
     def test_help_compact_mentions_primary_bindings(self) -> None:
         full = KM.format_help_compact(200)
         for fragment in ("h/?", "q", "i", "Enter", "b", "d/p"):

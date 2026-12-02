@@ -858,7 +858,9 @@ KMANG_HELP_SECTIONS: tuple[HelpSection, ...] = (
 )
 
 # Single-letter keys handled by the TUI (excluding Enter and navigation).
-KMANG_TUI_ACTION_KEYS = frozenset("ircsvdpbh?")
+# Keep this list in sync with the legend.  It is also consumed by host tests so
+# adding a binding without documenting it is a contract failure.
+KMANG_TUI_ACTION_KEYS = frozenset("qircsvdpbh?")
 
 
 def format_help_plain_lines(section: HelpSection) -> list[str]:

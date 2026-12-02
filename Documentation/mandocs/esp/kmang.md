@@ -1,193 +1,83 @@
 # IR0 Kernel Manager (kmang)
 
-| Field | Value |
+| Campo | Valor |
 |-------|-------|
-| Version | 0.1 |
-| Fase IR0 | T1 (herramientas host para maquinas ISD persistentes) |
-| Estado | historico (targets make eliminados) |
-| Depende de | userspace, boot, onboarding |
-| Pagina man | IR0-kmang (seccion 7) |
-| Fuentes principales | `scripts/kernel_manager.py`, `scripts/test_kernel_manager.py` |
+| Estado | Herramienta host independiente; no es un target del Makefile raíz |
+| Fuente | `scripts/kernel_manager.py` |
+| Tests | `scripts/test_kernel_manager.py` |
+| Alcance | Catálogo de ISO de kernel para máquinas persistentes |
 
-> **Ultima verificacion:** 2026-09-20
+`kernel_manager.py` queda disponible para experimentos con máquinas
+persistentes que ya tengan un catálogo bajo `IR0-machines/`. El Makefile
+actual, que sólo construye el kernel, no ofrece `make kmang`, `make poweron` ni
+`make kernel-manager-*`. El flujo soportado usa `make run DISK=…`.
 
-> **Nota de build (2026-10-29):** `make kmang`, `make poweron`,
-> `make kernel-manager-*`, `make usmang` y `scripts/make/isd.mk` se eliminaron
-> con el Makefile solo-kernel. `scripts/kernel_manager.py` sigue en el arbol
-> como herramienta host independiente (`python3 scripts/kernel_manager.py`),
-> pero IR0 ya no la conecta a make. Arranca un kernel con `make run`, no con
-> `poweron`.
+## CLI
 
-## 1. Vision general
+Cada invocación necesita un directorio de máquina y funciona sin terminal:
 
-**kmang** (`make kmang`) es la TUI interactiva y la CLI del **catalogo de ISO kernel**
-por maquina persistente. Cada maquina bajo `IR0-machines/<arch>/<profile>/<nombre>/`
-guarda ISOs versionados, un symlink **Default** (`kernel-current.iso`) y un
-**Fallback** opcional (`kernel-fallback.iso`).
-
-`make poweron` arranca el **Default** del catalogo cuando `resolve` tiene exito — no
-el ISO suelto del workspace hasta enrollarlo (`i` en la TUI, o
-`make kernel-manager-install`).
-
-Los numeros de build `#N` / `-buildN` son contadores **locales a la maquina host**
-(`.build_number` en el arbol del kernel). No son IDs globales de release. Compare hosts
-por SHA-256, `ir0_build_number` en el ELF y metadata git al instalar — no solo por `#N`.
-
-**Fuera de alcance:** versionado userspace/rootfs (`make usmang`), pruebas KTM in-guest
-(`Documentation/KTM.md`), y `make run-isd` (siempre ISO workspace).
-
-## 2. Arquitectura interna
-
-| Componente | Ruta | Rol |
-|------------|------|-----|
-| Store | `KernelStore` en `scripts/kernel_manager.py` | CRUD, verify, resolve |
-| Imagenes | `<machine-dir>/kernels/<id>.iso` | Copias enrolladas |
-| Metadata | `<machine-dir>/kernels/<id>.json` | formato 3: sha256, embedded_build, arch, git |
-| Default | `<machine-dir>/kernel-current.iso` | Symlink al ISO seleccionado |
-| Fallback | `<machine-dir>/kernel-fallback.iso` | Default anterior tras re-seleccion |
-| Lock | `<machine-dir>/.kernel-manager.lock` | flock exclusivo |
-| Workspace | `kernel-x64-userspace.iso` | ISO construido; no lo bootea `poweron` sin enroll |
-
-**Id de catalogo:** `{IR0_VERSION_STRING}-build{N}` donde `N` sale de `nm ir0_build_number`
-dentro del ELF del kernel — nunca del nombre de archivo solo.
-
-**Capas de verificacion:**
-
-1. ISO con `/boot/kernel-x64.bin`, `/boot/kernel-arm64.bin` o `/boot/kernel.bin` extraible.
-2. ELF `e_machine` coincide con `--arch` del catalogo cuando esta configurado.
-3. Build embebido coincide con sufijo `-buildN` cuando existe.
-4. SHA-256 en disco y coherencia de metadata format/id/arch.
-
-Estados de salud: `verified`, `checksum-only`, `legacy-unverified`, o motivos de fallo.
-
-## 3. Flujo de datos
-
-**Enroll del ISO workspace (TUI `i` o `install-workspace`):**
-
-```text
-  make kernel-x64-userspace.iso
-       → source_identity(version, #N embebido)
-       → copia a kernels/<version-buildN>.iso (+ fsync)
-       → escribe .json (commit git, builder@host, sha256)
-       → symlink atomico kernel-current.iso
-       → Default anterior → kernel-fallback.iso
+```sh
+python3 scripts/kernel_manager.py --machine-dir IR0-machines/x86_64/desktop/default \
+  --arch x86_64 list
+python3 scripts/kernel_manager.py --machine-dir … --arch x86_64 \
+  --source kernel-x64-userspace.iso --version 0.0.1-rc5 compare
+python3 scripts/kernel_manager.py --machine-dir … --arch x86_64 help
 ```
 
-**Seleccion + arranque (`Enter` o `b`) en perfiles desktop:**
+Los subcomandos son `install`, `install-workspace`, `select`, `delete`,
+`prune`, `list`, `info`, `verify`, `resolve`, `workspace`, `compare`, `help`
+y `tui`. `compare` devuelve estado 1 cuando el workspace difiere de Default:
+es una señal de drift esperada. Entrada inválida o fallos del catálogo devuelven
+estado 2.
 
-```text
-  Enter → selecciona Default → t = solo terminal | x = X directo | q = quedarse
-       → inyecta etc/ir0-session (one-shot) → make poweron
+## Contrato de la TUI
+
+Ejecutá el mismo comando con el subcomando `tui` desde una terminal
+interactiva. La leyenda inferior y `h`, `?` o F1 muestran siempre las teclas:
+
+| Tecla | Acción |
+|-------|--------|
+| ↑/↓, PgUp/PgDn | Mover o paginar la selección |
+| `i` | Registrar el ISO del workspace y seleccionarlo como Default |
+| `r` | Reconstruir el ISO, registrarlo y seleccionarlo |
+| Enter | Seleccionar la entrada resaltada |
+| `b` | Verificar Default/Fallback y salir con el resultado de boot |
+| `c` | Comparar bytes e identidad del workspace con Default |
+| `s` | Mostrar metadatos y procedencia |
+| `v` | Verificar y registrar metadatos |
+| `d` | Borrar una entrada que no sea Default/Fallback (dos veces) |
+| `p` | Purgar todo salvo Default y Fallback (dos veces) |
+| `h`, `?`, F1 | Ayuda desplazable |
+| `q`, Esc | Salir sin seleccionar ni arrancar |
+
+La TUI nunca sustituye silenciosamente una imagen. `Default` es el symlink
+`kernel-current.iso` y `Fallback` es el Default anterior. `resolve` verifica
+primero Default y después Fallback; si ambos están corruptos falla en claro.
+
+## Identidad y seguridad
+
+Una entrada se llama `{IR0_VERSION_STRING}-build{N}`. `N` proviene del símbolo
+ELF embebido `ir0_build_number` y es local al `.build_number` del host; no es un
+identificador global. Al registrar, la herramienta comprueba payload extraíble,
+arquitectura ELF, build/release embebidos, SHA-256 y metadatos.
+
+También rechaza traversal de rutas, discrepancias de build o arquitectura y
+colisiones del mismo id con bytes distintos. Un `flock` por máquina impide dos
+escritores simultáneos.
+
+## Relación con el build activo
+
+`make run` no consulta este catálogo. El Makefile activo construye y ejecuta el
+artefacto elegido por `ARCH`/`BOARD`; ISD se adjunta desde su repositorio
+hermano mediante `DISK=…`. kmang no reemplaza la gestión de paquetes de ISD ni
+los tests KTM dentro del guest.
+
+## Verificación
+
+```sh
+python3 scripts/test_kernel_manager.py
+make test-fast
+make arch-guard
 ```
 
-**Arranque maquina persistente (`make poweron`):**
-
-```text
-  kernel_manager resolve
-       → verify Default; si falla, Fallback
-       → catalogo vacio: ISO workspace
-       → enrollado pero todo corrupto: exit 2 (no boot silencioso de workspace)
-       → qemu -cdrom <ISO resuelto> -drive disk.img
-```
-
-**Rebuild sin enroll (`make machine-update-kernel`):**
-
-```text
-  solo reconstruye ISO workspace
-       → poweron sigue con el Default viejo hasta kmang i / kernel-manager-install
-```
-
-## 4. Responsabilidades
-
-- kmang **debe** rechazar traversal de ids, mismatch build/id, mismatch arch/ELF,
-  y colision de id con bytes distintos.
-- kmang **debe** mantener Default/Fallback bootables via `resolve()` o fallar en claro.
-- kmang **debe** rotular `#N` como local en ayuda TUI y JSON de `compare`.
-- El operador **debe** ejecutar `i` tras rebuild si quiere que `poweron` use la imagen nueva.
-- `machine-update-kernel` **no debe** auto-enrollar (contrato de preservacion del disco).
-
-## 5. Limites del subsistema
-
-- kmang **no** repacka el rootfs completo — solo `etc/ir0-session`
-  opcional antes de un boot pedido desde la TUI.
-- kmang **no** reemplaza gestion de paquetes ISD (`userspace_manager.py`).
-- kmang **no** lanza QEMU; `poweron` consume solo la salida de `resolve`.
-- Tests host: `scripts/test_kernel_manager.py`; ejecutalos directamente (sin wrapper make).
-
-## 6. Relacion con otros subsistemas
-
-| Subsistema | Relacion |
-|------------|----------|
-| `scripts/make/isd.mk` | Eliminado 2026-10-29; sus definiciones son históricas |
-| ISD / userspace | Disco rootfs separado del catalogo kernel |
-| `make usmang` | Inspector host complementario para userland ISD |
-| Boot / version | `IR0_VERSION_STRING` prefija ids de catalogo |
-| KTM | Plano de prueba in-guest independiente |
-
-Ver tambien: `ISD`, `IR0-onboarding`, `Documentation/TOOLING.md`.
-
-## 7. Mapas visuales
-
-```text
-  Arbol workspace                   Store maquina persistente
-  ---------------                   -------------------------
-  kernel-x64-userspace.iso          kernels/
-  .build_number (N local)    i/r     ├── 0.0.1-pre-rc3-build42.iso
-                                    ├── 0.0.1-pre-rc3-build42.json
-                                    kernel-current.iso ──► build42.iso  (Default)
-                                    kernel-fallback.iso ─► build41.iso  (Fallback)
-                                    disk.img              (kmang no lo toca)
-
-  make poweron ──► resolve() ──► qemu -cdrom ISO Default
-```
-
-## 8. Invariantes importantes
-
-| Invariante | Motivo |
-|------------|--------|
-| Default ≠ Workspace sin enroll | Evita boot silencioso de builds locales no revisados |
-| Fallback sobrevive a select | Rollback con Enter sobre entrada anterior verificada |
-| `ir0_build_number` es SoT de `#N` | Sufijo id debe coincidir con simbolo ELF |
-| SHA-256 es SoT entre hosts | Dos `build42` pueden tener bytes distintos |
-| No borrar Current/Fallback | Evita catalogo vacio e irrecoverable |
-| Lock de escritor unico | Segunda TUI/CLI devuelve exit 2 |
-
-## 9. Depuracion
-
-| Sintoma | Comprobar |
-|---------|-----------|
-| `poweron` arranca kernel viejo | `make kmang` → linea compare; `i` o `kernel-manager-install` |
-| kernels instalados pero ninguno verifica | `KMANG_PY verify`; re-enroll o Fallback |
-| `identity mismatch` / `collision` | Rebuild cambio bytes; nuevo `-buildN` o borrar entrada |
-| otro kernel manager activo | Cerrar TUI; lock stale solo si no hay proceso |
-| Olvidaste una tecla TUI | **`h`**, **`?`** o **F1** dentro de `make kmang`; leyenda compacta abajo |
-
-**Leyenda TUI (completa):** overlay agrupado con `h`/`?`/F1; ↑↓ si el terminal es bajo.
-Copia no interactiva: `python3 scripts/kernel_manager.py … help`.
-
-**CLI:**
-
-```bash
-make kernel-manager-list
-make kmang-cli
-make kernel-manager-install
-python3 scripts/kernel_manager.py --machine-dir … compare
-python3 scripts/kernel_manager.py --machine-dir … info ID --json
-python3 scripts/kernel_manager.py --machine-dir … help
-```
-
-**Tests:** `python3 scripts/test_kernel_manager.py` (independiente; sin wrapper make).
-
-## 10. Roadmap
-
-- Perfiles arm64 de catalogo cuando existan maquinas persistentes arm64 en producto
-  (verify ya extrae payloads arm64; camino principal sigue siendo x86_64).
-- Prompt opcional post `machine-update-kernel` (hoy manual a proposito).
-- Manifiesto `IR0-system` unificando SHA Default + version ISD.
-
-## Build
-
-```bash
-make sync-mandocs
-make man TOPIC=kmang
-```
+Los tests host crean catálogos temporales y no modifican `IR0-machines/`.

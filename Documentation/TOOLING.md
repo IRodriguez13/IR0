@@ -37,6 +37,16 @@ out. See `Documentation/MAKEFILE.md` for the full variable list.
 - `python3 scripts/kconfig/menuconfig.py --set ...`: non-interactive mutation.
 - `python3 scripts/kconfig/menuconfig.py --preset ...`: preset-based setup.
 
+The menuconfig command is usable both as a TUI and as a deterministic host
+tool. With no action it requires an interactive terminal; `--sync`,
+`--preset NAME`, and `--set SYMBOL=value ...` never open curses and rewrite
+both `.config` and `includes/generated/autoconf.h`. Invalid language, preset,
+or assignment arguments return status 2 with an actionable message. Supported
+UI languages are `en` and `es`; `--lang en|es` selects the language for the
+interactive session. The TUI footer documents Space (toggle), Enter (edit),
+`S` (save), `/` (search), `?` (help), `Q` (quit), `D` (defaults), `G/T/I/C/W`
+(presets), `M` (manuals), `H` (preset help), and `L` (language).
+
 ### Key Config Areas
 
 - **`CONFIG_ENABLE_USB_HOST`** (Makefile / `autoconf.h`): gates compilation of the USB host PCI scan scaffold in `drivers/usb/usb_host.c`. When unset or `n`, `ir0_usb_host_init` is a no-op and `ir0_usb_host_controller_count` stays zero.
@@ -90,6 +100,18 @@ targets. `scripts/kernel_manager.py` remains in the tree for manual catalog
 inspection, but it is not wired to `make`. Build userspace images with the
 sibling [ISD](https://github.com/IRodriguez13/ISD) repository and attach the
 result with `make run DISK=…`.
+
+The historical persistent-machine catalog is still available as a standalone
+host tool when needed:
+
+```sh
+python3 scripts/kernel_manager.py --machine-dir … --arch x86_64 help
+python3 scripts/kernel_manager.py --machine-dir … --arch x86_64 tui
+```
+
+Its complete key legend and safety invariants live in
+`Documentation/mandocs/en/kmang.md` and `Documentation/mandocs/esp/kmang.md`;
+the tool is intentionally not coupled to the active kernel Makefile.
 
 **Build `#N` vs release tag:** `#363` in host tooling is the **machine-local**
 counter in `.build_number` (incremented on each `kernel-x64.bin` link). It is
