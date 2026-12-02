@@ -755,3 +755,15 @@ int ltp_path_enotdir(void)
 	EXPECT(S1(SYS_chdir, "l"), 0);
 	return CONF_PASS;
 }
+
+/* getcwd-erange: a buffer too short is ERANGE before any copy. */
+int ltp_getcwd_erange(void)
+{
+	char buf[8];
+
+	EXPECT_ERR(S2(SYS_getcwd, buf, 0), ERANGE);
+	EXPECT_ERR(S2(SYS_getcwd, buf, 1), ERANGE);
+	EXPECT_ERR(S2(SYS_getcwd, 0, 1), ERANGE);
+	EXPECT_ERR(S2(SYS_getcwd, 0, 4096), EFAULT);
+	return CONF_PASS;
+}

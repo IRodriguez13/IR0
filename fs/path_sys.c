@@ -647,8 +647,8 @@ int64_t sys_getcwd(char *buf, size_t size)
   char visible[256];
   size_t len;
 
-  if (!current_process || !buf || size == 0)
-    return -EFAULT;
+  if (!current_process)
+    return -ESRCH;
 
   process_cwd_ensure_absolute(current_process);
   if (current_process->root[0] != '/')
@@ -661,6 +661,7 @@ int64_t sys_getcwd(char *buf, size_t size)
                               visible, sizeof(visible)) != 0)
     return -ENAMETOOLONG;
 
+  /* Linux sys_getcwd(): too short is ERANGE before the copy can fault. */
   len = strlen(visible);
   if (len >= size)
     return -ERANGE;
