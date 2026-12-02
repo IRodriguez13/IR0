@@ -5,7 +5,7 @@
 > `mm/uaccess/user_va.h` (`mm_user_va_ok`, mm-private), `arch/*/sources/mm.c`,
 > `mm/uaccess/paging_uaccess.c` (`copy_*_user_mm`, `clear_user_mm`),
 > [`LINUX_SHAPED.md`](LINUX_SHAPED.md),  
-> `kernel/lib/signals.c`, `scripts/architecture_guard.py`  
+> `kernel/signals/signals.c`, `scripts/architecture_guard.py`
 > (`check_usercopy_no_raw_user_touch`), `tests/host/test_usercopy_contract.c`,  
 > `scripts/smoke_session_soak.py` (FATAL includes `KERNEL_UACCESS_FAULT`)
 
@@ -163,7 +163,7 @@ alone.
 | Guard tag | What it bans |
 |-----------|--------------|
 | `[usercopy-no-cr3-memcpy]` | `load_page_directory` then `memcpy((void *)` / `memset((void *)` in same function under `kernel/syscalls/**` or signals |
-| `[usercopy-signals]` | any `memcpy((void *)` in `kernel/lib/signals.c` |
+| `[usercopy-signals]` | any `memcpy((void *)` in `kernel/signals/signals.c` |
 | `[usercopy-sys-uname]` | `memset(buf` / `strncpy(buf->` inside `sys_uname` |
 
 Host contract: `tests/host/test_usercopy_contract.c` (`usercopy_no_raw_user_touch`)

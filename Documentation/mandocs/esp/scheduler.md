@@ -1,7 +1,7 @@
 # Planificador de IR0
 
 > **Última verificación:** 2026-11-09
-> **Fuente de verdad:** `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`, `sched/rr.c`, `sched/prio.c`
+> **Fuente de verdad:** `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`, `sched/cfs.c`, `sched/prio.c`
 
 | Campo | Valor |
 |-------|-------|
@@ -10,7 +10,7 @@
 | Estado | stable |
 | Depende de | process, memory |
 | Página man | IR0-scheduler (sección 7) |
-| Fuentes principales | `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`, `sched/rr.c`, `sched/prio.c`, `arch/common/arch_portable.h`, `sched/switch/switch_x64.asm`, `drivers/timer/clock_system.c` |
+| Fuentes principales | `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`, `sched/cfs.c`, `sched/prio.c`, `arch/x86-64/asm/context/switch_x64.asm`, `drivers/timer/clock_system.c` |
 
 ## 1. Visión general
 
@@ -30,12 +30,12 @@ El código portable **no** embebe `iretq`.
 | `includes/ir0/sched.h` | API portable (sin `<sched/…>`) |
 | `sched/core.c` | `schedule()`, `sched_switch_to()`, `sched_take_resched()` |
 | `sched/core.h` | Contrato privado núcleo/política (`sched_pick_next`, `rq_lock`/`rq_unlock`) |
-| `sched/prio.c` | Política por defecto (policy 2) |
-| `sched/rr.c` | Lista de listos (policy 0 / 1) |
+| `sched/cfs.c` | Política CFS predeterminada |
+| `sched/prio.c` | Política de prioridad alternativa |
 | `sched/switch/context_switch.c` | `switch_to(prev, next)` → `__switch_to()` de la arquitectura |
 
-**Policy `1` (`cfs`):** mismo objeto de política que RR; no existe `cfs_sched.c`
-ni un wrapper que incluya el runqueue de RR.
+La política seleccionada se enlaza como un único objeto desde `sched/<policy>.c`;
+CFS es la predeterminada, con prioridad y round-robin como alternativas.
 
 ## 3. Flujo
 

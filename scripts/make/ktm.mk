@@ -51,6 +51,7 @@ test-fast: kernel-x64.bin arch-guard
 	@python3 $(KERNEL_ROOT)/tests/host/test_kconfig_choice.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_mandocs_sync.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_mandoc_paths.py
+	@python3 $(KERNEL_ROOT)/tests/host/test_doc_source_refs.py
 	@$(MAKE) -s sync-menuconfig-defconfig-check
 	@python3 scripts/ktm_classify_selftest.py
 	@python3 scripts/ktm_panic_inventory.py --check

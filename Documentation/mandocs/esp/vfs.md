@@ -88,7 +88,7 @@ devfs dueño de su `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
 
 ### Ruta A — fichero en un montaje (p. ej. `/sbin/init`, `/tmp/x`)
 
-1. `open(2)` → `sys_open` en `fs_syscalls.c`.
+1. `open(2)` → `sys_open` en `fs/open_sys.c`.
 3. `ir0_resolve_kpath_at(IR0_AT_FDCWD, …)` produce ruta absoluta.
 4. Flags Linux `O_*` traducidos por `linux_open_flags_to_ir0()`.
 5. `vfs_open(path, ir0_flags, mode, &vfs_file)`:
@@ -128,7 +128,7 @@ devfs dueño de su `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
       |
       v
   +---+-------------------+
-  | fs_syscalls.c         |
+  | fs/open_sys.c         |
   +---+-------------------+
       |
       +-- resolver cwd/raíz, ".." en el recorrido -> vfs_open()
@@ -189,7 +189,7 @@ diagnóstico — aceptable en T0, no ideal a largo plazo.
 
 | Vecino | Interacción |
 |--------|-------------|
-| Syscalls | `fs_syscalls.c` como puerta; dispatch monolítico aún en `syscalls.c` |
+| Syscalls | `fs/open_sys.c` y los archivos de cada dueño; dispatch en `kernel/entry/syscall_dispatch.c` |
 | MM | `kmalloc` para montajes y `vfs_file`; ELF usa `vfs_read_file` |
 | Proceso | `cwd` por proceso; tabla fd; contexto `/proc/[pid]/` |
 | Drivers | ops devfs → block, net, fb, input vía facades |

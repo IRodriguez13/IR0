@@ -6,7 +6,7 @@
 > **Fuente de verdad:** `includes/ir0/copy_user.h`, `mm/uaccess/copy_user.c`,  
 > `mm/uaccess/user_va.h` (`mm_user_va_ok`, privado de mm), `arch/*/sources/mm.c`,
 > `mm/uaccess/paging_uaccess.c` (`copy_*_user_mm`, `clear_user_mm`),  
-> `kernel/lib/signals.c`, `scripts/architecture_guard.py`  
+> `kernel/signals/signals.c`, `scripts/architecture_guard.py`
 > (`check_usercopy_no_raw_user_touch`), `tests/host/test_usercopy_contract.c`,  
 > `scripts/smoke_session_soak.py` (FATAL incluye `KERNEL_UACCESS_FAULT`)
 
@@ -135,7 +135,7 @@ Ventana x86-64: `0x00400000` … `0x00007FFFFFFFFFFF` en
 | Tag | Prohíbe |
 |-----|---------|
 | `[usercopy-no-cr3-memcpy]` | `load_page_directory` + `memcpy((void *)` / `memset((void *)` en la misma función |
-| `[usercopy-signals]` | cualquier `memcpy((void *)` en `signals.c` |
+| `[usercopy-signals]` | cualquier `memcpy((void *)` en `kernel/signals/signals.c` |
 | `[usercopy-sys-uname]` | `memset(buf` / `strncpy(buf->` en `sys_uname` |
 
 Host: `tests/host/test_usercopy_contract.c`. Ver también

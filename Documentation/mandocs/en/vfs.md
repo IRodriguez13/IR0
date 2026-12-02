@@ -89,7 +89,7 @@ owning its `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
 
 ### Path A — regular file on a mount (e.g. `/sbin/init`, `/tmp/x`)
 
-1. User calls `open(2)` → `sys_open` in `fs_syscalls.c`.
+1. User calls `open(2)` → `sys_open` in `fs/open_sys.c`.
 3. `ir0_resolve_kpath_at(IR0_AT_FDCWD, …)` produces absolute path.
 4. Linux `O_*` flags translated by `linux_open_flags_to_ir0()`.
 5. `vfs_open(path, ir0_flags, mode, &vfs_file)`:
@@ -129,7 +129,7 @@ owning its `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
       |
       v
   +---+-------------------+
-  | fs_syscalls.c         |
+  | fs/open_sys.c         |
   +---+-------------------+
       |
       +-- resolve cwd/root, walk ".." -> vfs_open()
@@ -190,7 +190,7 @@ diagnostics — acceptable for T0 but not ideal long term.
 
 | Neighbor | Interaction |
 |----------|-------------|
-| Syscalls | `fs_syscalls.c` front door; `kernel/entry/syscall_dispatch.c` holds the dispatch table |
+| Syscalls | `fs/open_sys.c` and owner syscall files; `kernel/entry/syscall_dispatch.c` holds the dispatch table |
 | MM | `kmalloc` for mounts and `vfs_file`; ELF loader uses `vfs_read_file` |
 | Process | Per-process `cwd`; fd table; proc-specific `/proc/[pid]/` context |
 | Drivers | devfs ops → block, net, fb, input via facades |

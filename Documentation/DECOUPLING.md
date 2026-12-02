@@ -29,7 +29,7 @@ underlying `drivers/*` via those façades; direct `#include <drivers/serial/...>
 
 | Area | Mechanism |
 |------|-----------|
-| Syscall ISA hook | **`syscall_init()`** (x86‑64 installs int `0x80` trap to assembly stub in `arch/*/sources/interface.c`); portable [`kernel/syscalls/`](../../kernel/syscalls/) does not include `arch/x86-64/include/interrupt/idt.h`. |
+| Syscall ISA hook | **`syscall_init()`** (x86‑64 installs int `0x80` trap to assembly stub in `arch/*/sources/interface.c`); portable [`kernel/entry/`](../kernel/entry/) does not include `arch/x86-64/include/interrupt/idt.h`. |
 | Staged syscall dispatch | **`early_syscall_dispatch_invoke()`** owns provider registration and semantic-ID dispatch in common C. Narrow `user/time/console/vfs/process/mm` ops groups prevent a monolithic early facade. ISA code owns ABI decoding, exception return, machine layout and early mechanisms. |
 | Ring‑3 transition | **`switch_to_user(entry, stack)`** / **`switch_to_user_task`** ([`arch/x86-64/sources/user_mode.c`](../../arch/x86-64/sources/user_mode.c)); x86-only iretq repair stays behind `<asm/context.h>`. New portable code includes the domain header ([`context.h`](../../includes/ir0/context.h)). [`arch_cpu.h`](../../includes/ir0/arch_cpu.h) is a compatibility umbrella only (does **not** include `cpu.h`). |
 | Context switch | **`switch_to(prev, next)`** ([`includes/ir0/context.h`](../../includes/ir0/context.h)); first entry **`first_switch_to`**. Portable policy is in `sched/switch/context_switch.c`; ISA backends stay in `arch/*/sources/`. |
@@ -71,8 +71,8 @@ underlying `drivers/*` via those façades; direct `#include <drivers/serial/...>
 | `no-raw-atomics` | `block/`, `cpp/`, `drivers/`, `fs/`, `includes/`, `ipc/`, `kernel/`, `ktm/`, `mm/`, `net/`, `sched/`, `smp/`, `sound/` | No `__atomic_*`, `__sync_*` or inline asm outside `arch/` and `includes/asm-generic/atomic.h`; use **`<ir0/atomic.h>`** (`atomic_t`, `cmpxchg`, `test_and_set_bit_lock`, `barrier`). Empty exception ledger, injected-violation self-test. |
 | `isa-named-header` | `includes/` | No header whose path names an ISA (`*_x86_64.h`, `*_arm64.h`, `x86/`, ...); a per-ISA header lives in `arch/<isa>/include/asm/` (or `uapi/asm/`) under a neutral name and is included as **`<asm/...>`**. No ledger, injected-violation self-test. |
 | `no-syscall-stubs` | whole tree except `arch/`, `userspace/`, `setup/pid1/`, `tests/selftests/`, `tests/conformance/`, `scripts/linux_abi/workloads/` | No inline asm that traps into the kernel (`syscall`, `sysenter`, `int $0x80`, `svc #0`); userspace uses libc **`syscall()`** or its own nolibc stubs. No ledger, injected-violation self-test. |
-| `usercopy-no-cr3-memcpy` | `SYSCALL_SOURCES`, `kernel/entry/`, `kernel/lib/signals.c` | No `load_page_directory` + raw `memcpy((void *)` / `memset((void *)` in the same function; use **`copy_*_user` / region helpers** ([`uaccess.md`](uaccess.md)). |
-| `usercopy-signals` | `kernel/lib/signals.c` | No `memcpy((void *)` (signal frame must use region copy). |
+| `usercopy-no-cr3-memcpy` | `SYSCALL_SOURCES`, `kernel/entry/`, `kernel/signals/signals.c` | No `load_page_directory` + raw `memcpy((void *)` / `memset((void *)` in the same function; use **`copy_*_user` / region helpers** ([`uaccess.md`](uaccess.md)). |
+| `usercopy-signals` | `kernel/signals/signals.c` | No `memcpy((void *)` (signal frame must use region copy). |
 | `usercopy-sys-uname` | `sys_uname` | No `memset(buf` / `strncpy(buf->`; bounce + **`copy_to_user`**. |
 | `devfs-io-contract-usercopy` | `fs/devfs.c` | Device I/O must usercopy via allowlisted helpers ([`devfs-io-contract.md`](devfs-io-contract.md)). |
 
@@ -128,7 +128,7 @@ specific driver implementation file:
 | Power | `platform_ops.h` | `kernel/power/power_manag.c` |
 | Scheduler | **`sched.h`** | Process/timer/IRQ → `schedule()` |
 | IRQ subsystem | **`irq.h`** | Boot IDT/PIC/GIC + keyboard poll; not arch interrupt backend headers from portable/drivers |
-| UP spinlock | **`spinlock.h`** (`ir0_spinlock_t`; irq-save on UP) | Hot paths e.g. `kernel/lib/pipe.c` read/write |
+| UP spinlock | **`spinlock.h`** (`ir0_spinlock_t`; irq-save on UP) | Hot paths e.g. `fs/pipe.c` read/write |
 | Page-fault debug | **`arch_pf_debug.h`** (`pf_debug_*`; x86 frame layout) | `mm/fault/page_fault.c` calls; impl in `arch/*/sources/pf_debug.c` |
 | Signal sigreturn ctx | user `struct sigframe` only | No kernel copy; `process_saved_context_*` are retired names (`scripts/retired_api_names.txt`) |
 | Context switch | **`context.h`** | `switch_to` / kernel stack handoff |

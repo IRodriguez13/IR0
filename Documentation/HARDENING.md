@@ -15,10 +15,10 @@ This document tracks **post-milestone sanitization** (not new features). Each sp
 
 | Area | Change | Evidence |
 |------|--------|----------|
-| **pipe write** | ≤ `PIPE_BUF` atomic (wait if no room); blocking `sys_write` completes full count | `kernel/lib/pipe.c`, `fs_syscalls.c` |
+| **pipe write** | ≤ `PIPE_BUF` atomic (wait if no room); blocking `sys_write` completes full count | `fs/pipe.c`, `fs/rw_sys.c` |
 | **SIGPIPE** | Queue unless `SIG_IGN`; respect mask; default terminate via `do_signal` at the syscall exit | `fs_syscalls.c`, `signals.c` |
 | **pipe_wait** | Writer waits for `write_need` free bytes (no busy-spin); full waiter table yields | `io_syscalls.c` |
-| **IRQ signal SP** | `signals_deliver_from_irq_frame` uses `signal_pick_handler_sp` + TOP margin | `kernel/lib/signals.c` |
+| **IRQ signal SP** | `signals_deliver_from_irq_frame` uses `signal_pick_handler_sp` + TOP margin | `kernel/signals/signals.c` |
 | **Rootfs `/tmp`** | MINIX pack applies mode `1777` after inject mkdir (was `0755`) | ISD `scripts/pack-minix.sh` |
 
 **Gates:** `make smoke-pipeline-stress` (`PIPELINE_STRESS_OK`), `smoke-mm-cow-lazy`,
@@ -36,7 +36,7 @@ This document tracks **post-milestone sanitization** (not new features). Each sp
 | **SB16 playback** | Ping-pong static DMA buffers; DMA before PLAY; `sb16_play_pcm`; IRQ5 handler | `make smoke-sb16-probe`; `sound/sound_blaster.c` |
 | **poll ABI** | `fd_can_write_for(proc)` uses `process_fd_table(proc)` — no `current_process` swap | `fs/io_sys.c` |
 | **MM soft-grow** | Removed heap/stack implicit +1 page on fault past VMA top | `mm/fault/page_fault.c` |
-| **IPC lock facade** | `includes/ir0/spinlock.h` on pipe read/write hot path | `kernel/lib/pipe.c` |
+| **IPC lock facade** | `includes/ir0/spinlock.h` on pipe read/write hot path | `fs/pipe.c` |
 | **PF debug portable** | x86 `pf_debug_*` moved to `arch/x86-64/sources/pf_debug.c` | `arch-guard` (no `arch_*` from `mm/`) |
 | **saved_context** | Retired: `rt_sigreturn` restores only from the user sigframe; the accessor names are in `scripts/retired_api_names.txt` | `scripts/architecture_guard.py` `[retired-api]` |
 

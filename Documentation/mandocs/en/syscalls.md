@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | vfs, process, memory |
 | Man page | IR0-syscalls (section 7) |
-| Primary sources | `kernel/entry/syscall_dispatch.c`, `fs/open_sys.c`, `net/socket_sys.c`, `drivers/tty/console_stdin.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `includes/ir0/copy_user.c` |
+| Primary sources | `kernel/entry/syscall_dispatch.c`, `fs/{open,rw,meta,dirent,path,io,epoll}_sys.c`, `net/socket_sys.c`, `drivers/tty/console_stdin.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `mm/uaccess/paging_uaccess.c` |
 
 ## 1. Overview
 
@@ -25,9 +25,9 @@ under their owner (`fs/<x>_sys.c`, `mm/<x>_sys.c`, `net/socket_sys.c`, `kernel/p
 | `syscall_insn_entry_64.asm` | Linux syscall insn: rdi, rsi, rdx, r10, r8, r9; 8 KiB kstack |
 | `syscall_dispatch` | Bounds check, table lookup, invoke handler |
 | `init_syscall_table` | Wires `__NR_*` → `wrap_sys_*` (incl. socket family) |
-| `fs_syscalls.c` | open/read/write/stat path routing |
-| `socket_syscalls.c` | socket/bind/listen/accept/connect/send/recv/socketpair |
-| `copy_user.c` | User range checks + directory-aware copy |
+| `fs/{open,rw,meta,dirent,path,io,epoll}_sys.c` | open/read/write/stat/path and I/O routing |
+| `net/socket_sys.c` | socket/bind/listen/accept/connect/send/recv/socketpair |
+| `mm/uaccess/paging_uaccess.c` | User range checks + directory-aware copy |
 
 **FD model (`process.h`):**
 
@@ -49,7 +49,7 @@ under their owner (`fs/<x>_sys.c`, `mm/<x>_sys.c`, `net/socket_sys.c`, `kernel/p
         ▼
   syscall_dispatch(nr, args...)
         │
-        ├─ __NR_open ──► sys_open (fs_syscalls.c)
+        ├─ __NR_open ──► sys_open (fs/open_sys.c)
         │                    ├─ /proc → pseudo_bind_file_fd
         │                    ├─ /sys  → pseudo_bind_file_fd
         │                    ├─ /dev  → devfs path

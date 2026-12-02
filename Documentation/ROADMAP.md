@@ -54,7 +54,7 @@ T3 kernel prerequisites (verify with grep before coding): stable T1 boot, T2 fb+
 | Scheduler policy fix (preempt / RR promotion) | Done | `sched/core.c` (`sched_take_resched`), boot log in `kernel/main.c` |
 | Facade includes unified (`<ir0/...>` for kernel/mm/fs/sched/net) | Done | `arch-guard` `ir0-facade-include` |
 | **`SCHEDULER` in menuconfig** | Documented | `setup/Kconfig` help text |
-| **`sys_select` (__NR 23)** | Done | `kernel/syscalls.c`, `includes/ir0/select.h` |
+| **`sys_select` (__NR 23)** | Done | `fs/io_sys.c`, `includes/ir0/select.h` |
 | **Tier1 syscall manifest** | Done | `scripts/ktm_syscall_manifest.py --tier1` — **sin gaps** (incl. `connect`/`accept`) |
 | **MUSL cred/signal manifest** | Done | `python3 scripts/ktm_syscall_manifest.py --musl` |
 | **memsafe registry test** | Fixed | `tests/kernel_memsafe/test_resource_registry.c` |
@@ -65,7 +65,7 @@ T3 kernel prerequisites (verify with grep before coding): stable T1 boot, T2 fb+
 | Item | Status | Paths / smoke |
 |------|--------|----------------|
 | ABI musl (`sigaction` 128B, `set_robust_list` 273, cred syscalls) | Done | `process_syscalls.c`, `includes/ir0/signals.h`, `tests/host/test_musl_cred_abi.c` |
-| `wait4` status POSIX (`WIFEXITED`/`WIFSIGNALED`) | Done | `includes/ir0/wait.h`, `kernel/process.c` |
+| `wait4` status POSIX (`WIFEXITED`/`WIFSIGNALED`) | Done | `includes/ir0/wait_status.h`, `kernel/process/wait.c` |
 | Multi-UID + grupos suplementarios + `fchmod`/*at* | Done | `fs/permissions.c`, `fs/passwd_db.c`, `fs_syscalls.c` |
 | `S_ISUID`/`S_ISGID` on exec; deprecate `sudo_auth` | Done | `elf_loader.c`, `CONFIG_IR0_SUDO_AUTH_SYSCALL=n` |
 | Señales (`SIGHUP`/`SIGPIPE`, `kill`/`tgkill`, EINTR básico) | Done | `includes/ir0/signals.c`, `io_syscalls.c` |
@@ -193,7 +193,7 @@ Deferred: **IR0-system** (release manifest pinning kernel + userspace + desktop 
 |------|--------|
 | Legacy smoke catalog | Removed — no QA catalog; kernel gates live in `scripts/make/ktm.mk` |
 | Rust driver template | `rust_simple_driver.rs` |
-| **`kernel/syscalls.c` split (ARCH-1 / H1)** | **Done** — 86 L glue |
+| **syscall dispatch split (ARCH-1 / H1)** | **Done** — entry/dispatch in `kernel/entry/`, handlers in owner subsystems |
 | **FASE43–48 → `kernel/debug/fase_audit.c` (H2)** | **Done** |
 | **Facade hygiene (H3)** | **Done** — arch-guard rule 14 |
 | **`make kernel-text-budget` + `health` (H6)** | **Done** — ~815754 B / 850000 cap |

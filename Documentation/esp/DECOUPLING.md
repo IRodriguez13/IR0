@@ -87,7 +87,7 @@ drivers. Las reglas ejecutadas por `scripts/architecture_guard.py` están tabula
 | `kernel-use-arch-port-facade` | `kernel/` | Sin `#include <arch/common/arch_portable.h>`; **`ir0/arch_port.h`** |
 | `bluetooth-include-scope` | Fuera de `drivers/bluetooth/` | Sin `#include <bluetooth/...>` |
 | `usercopy-no-cr3-memcpy` | `SYSCALL_SOURCES`, `kernel/entry/`, `signals.c` | Sin `load_page_directory` + `memcpy((void *)` crudo; ver [`uaccess.md`](uaccess.md) |
-| `usercopy-signals` | `kernel/lib/signals.c` | Sin `memcpy((void *)` a stack user |
+| `usercopy-signals` | `kernel/signals/signals.c` | Sin `memcpy((void *)` a stack user |
 | `usercopy-sys-uname` | `sys_uname` | Bounce + `copy_to_user` |
 | Recursos | `resource_register_irq`, `resource_register_ioport` | Los drivers usan [`includes/ir0/resource_registry.h`](../../includes/ir0/resource_registry.h). |
 

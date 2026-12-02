@@ -1,7 +1,7 @@
 # IR0 Scheduler
 
 > **Última verificación:** 2026-11-09
-> **Fuente de verdad:** `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`, `sched/rr.c`, `sched/prio.c`
+> **Source of truth:** `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`, `sched/cfs.c`, `sched/prio.c`
 
 | Field | Value |
 |-------|-------|
@@ -34,14 +34,13 @@ Portable backend code must **not** embed `iretq` / ISA entry frames.
 | `includes/ir0/sched.h` | Portable API (no `<sched/…>` includes) |
 | `sched/core.c` | `schedule()`, `sched_switch_to()`, `sched_take_resched()` |
 | `sched/core.h` | Private core/policy contract (`sched_pick_next`, `rq_lock`/`rq_unlock`) |
-| `sched/prio.c` | Priority bands when `CONFIG_SCHEDULER=prio` |
-| `sched/rr.c` | Ready list when `CONFIG_SCHEDULER=rr` |
+| `sched/cfs.c` | Default CFS policy |
+| `sched/prio.c` | Priority-policy alternative |
 | `process_t::state` | `READY`, `RUNNING`, `BLOCKED`, `ZOMBIE` |
 | `sched/switch/context_switch.c` | `switch_to(prev, next)` → arch `__switch_to()` |
 
-**Policy `1` (name `cfs`):** uses the **RR policy object** with a different
-policy name. There is no `cfs_sched.c` and no fake CFS wrapper that includes
-peer runqueue internals.
+The selected policy is linked as one object from `sched/<policy>.c`; CFS is the
+default, with priority and round-robin available as alternatives.
 
 ## 3. Data flow
 

@@ -41,7 +41,7 @@ fd table, credentials, cwd, signal state, and mmap list. Creation paths include
 | `process_wait` / reap | `process/wait.c` | wait4 / reparent |
 | `process_release_fds` | `process/fdtable.c` | FD lifecycle |
 | MM helpers | `process/mm.c` | unmap / PML4 |
-| default-fatal signals | `process/signals.c` | SIGTERM/SIGKILL → exit |
+| default-fatal signals | `kernel/signals/default_action.c` | SIGTERM/SIGKILL → exit |
 | `exec_replace_current` | elf_loader.c | execve in-place |
 | `kexecve` | elf_loader.c | Kernel-initiated load |
 
