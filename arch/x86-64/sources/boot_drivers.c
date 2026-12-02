@@ -18,7 +18,7 @@
 #include <drivers/storage/ahci.h>
 #include <drivers/storage/nvme.h>
 #include <drivers/virtio/virtio_9p.h>
-#include <interrupt/keyboard.h>
+#include <drivers/input/ps2_keyboard.h>
 #include <drivers/serial/serial.h>
 
 #if CONFIG_ENABLE_MOUSE

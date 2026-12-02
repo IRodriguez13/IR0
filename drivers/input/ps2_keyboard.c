@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: keyboard.c
+ * File: ps2_keyboard.c
  * Description: i8042 port 1 keyboard (Linux atkbd): the IRQ path demuxes
  *              the controller byte, decodes scancode set 1 and reports
  *              keys to its input device. The console keyboard handler turns
@@ -15,8 +15,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <interrupt/idt.h>
-#include <interrupt/keyboard.h>
+#include "ps2_keyboard.h"
 #include <ir0/cpu.h>
 
 #define PS2_DATA_PORT 0x60

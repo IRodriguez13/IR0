@@ -4,12 +4,14 @@
 # APIC, ACPI power management, CMOS RTC, 16550 COM ports, PC speaker, ISA
 # sound and DMA, ATA, and the PCI devices probed through configuration
 # mechanism #1 (AHCI, NVMe, NICs, USB host, virtio-9p). Their boot entries
-# are registered by arch/x86-64/sources/boot_drivers.c. The root Makefile includes exactly one
-# scripts/make/platform/<platform>.mk; generic code never names these devices.
+# are registered by arch/x86-64/sources/boot_drivers.c. The root Makefile
+# includes exactly one scripts/make/platform/<platform>.mk; generic code
+# never names these devices.
 
 PLATFORM_OBJS = \
 	drivers/irq/i8259.o \
 	drivers/input/ps2.o \
+	drivers/input/ps2_keyboard.o \
 	drivers/input/ps2_set1.o \
 	drivers/input/ps2_mouse_pkt.o \
 	drivers/timer/pit/pit.o \
