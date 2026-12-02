@@ -114,14 +114,14 @@ done
 		"       ABI goal (musl, BusyBox, ISD). See also /heart/MANIFESTO." \
 		"" \
 		"PAGES ON THIS SYSTEM" \
-		"       man IR0-boot      boot and bring-up" \
-		"       man IR0-uspace    userspace and ISD" \
-		"       man IR0-port      porting software to ISD" \
-		"       man IR0-onboard   first boot / onboarding" \
-		"       man IR0-vfs       VFS" \
-		"       man IR0-syscalls  syscalls" \
-		"       man IR0-tty       TTY" \
-		"       man IR0-process   process model" \
+		"       man ir0 boot      boot and bring-up" \
+		"       man ir0 uspace    userspace and ISD" \
+		"       man ir0 port      porting software to ISD" \
+		"       man ir0 onboard   first boot / onboarding" \
+		"       man ir0 vfs       VFS" \
+		"       man ir0 syscalls  syscalls" \
+		"       man ir0 tty       TTY" \
+		"       man ir0 process   process model" \
 		"" \
 		"SEE ALSO" \
 		"       cat /heart/MANIFESTO, cat /etc/os-release" \

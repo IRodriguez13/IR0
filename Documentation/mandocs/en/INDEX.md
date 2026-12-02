@@ -10,7 +10,7 @@
 ## Purpose
 
 Bilingual, code-faithful kernel documentation under `Documentation/mandocs/`.
-Start here: `make man TOPIC=onboarding`. Study subsystems via `man IR0-vfs`, etc.
+Start here: `man ir0 onboarding`. Study subsystems via `man ir0 vfs`, etc.
 
 **Oleada note (0.5):** `IR0-tty` documents PTY multiplex (`pty_devfs.h`, audit gate);
 `ISD` documents the ISD boundary. **`IR0-kmang`** is historical: the persistent
@@ -32,7 +32,7 @@ catalog and its `make kmang` / `poweron` targets were removed (2026-10-29).
 | process | IR0-process | T1 | stable | process / signals facades |
 | userspace | ISD | T1–T2 | stable | exec / ash helpers |
 | kmang | IR0-kmang | T1 | historical | `scripts/kernel_manager.py` |
-| porting | IR0-port | T1 | stable | (ISD porting guide — guest `man IR0-port`) |
+| porting | IR0-port | T1 | stable | (ISD porting guide — guest `man ir0 port`) |
 | multi-arch | IR0-multi-arch | T0 | stable | `arch_port.h`, `arm64_board.h` |
 | net | IR0-net | T0 | stable | `net.h` |
 | interrupts | IR0-interrupts | T0 | stable | irq / arch port |
@@ -56,8 +56,8 @@ Template: `Documentation/mandocs/TEMPLATE.md`. Cursor rule: `ir0-mandocs-initiat
 
 ```bash
 make sync-mandocs
-make man TOPIC=onboarding
-make man TOPIC=boot
+man ir0 onboarding
+man ir0 boot
 ```
 
 See also: [SETUP.md](../../SETUP.md), [README.md](../../README.md).

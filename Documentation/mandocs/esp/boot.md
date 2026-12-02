@@ -104,7 +104,7 @@ Fuente Mermaid: `Documentation/mandocs/diagrams/boot.mmd`
 
 ## 9. Consejos de depuración
 
-Nuevos contribuidores: `make man TOPIC=onboarding`. Boot log opcional en el
+Nuevos contribuidores: `man ir0 onboarding`. Boot log opcional en el
 host: activá `CONFIG_BOOT_LOG_HOSTSHARE=y` en `make menuconfig` y adjuntá un
 share 9p con tag `ir0share` vía `IR0_QEMU_EXTRA` (`BOOT_LOG_HOSTSHARE_OK` /
 `_SKIP`).

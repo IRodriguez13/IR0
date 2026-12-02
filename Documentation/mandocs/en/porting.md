@@ -30,7 +30,7 @@ claiming Linux LTP parity.
 | Files | MINIX v1 root; **names ≤14 characters** |
 | Editor | `vi` / `nano` (if injected) |
 | Kernel sources | `/heart/dennis/src` via virtio-9p (`make run`) |
-| Manuals | `man IR0-*` under `/usr/share/man/cat7/` |
+| Manuals | `man ir0 <topic>` under `/usr/share/man/cat7/` |
 
 ## 3. Compile on the guest
 
@@ -96,7 +96,7 @@ kernel tree (`scripts/linux_abi/`) rather than guessing errno.
 
 ## 8. See also
 
-- `man IR0-uspace` — product userspace / ISD layout
-- `man IR0-syscalls` — syscall surface
-- `man IR0-onboard` — first clone / first boot
+- `man ir0 uspace` — product userspace / ISD layout
+- `man ir0 syscalls` — syscall surface
+- `man ir0 onboard` — first clone / first boot
 - Host: `Documentation/USERSPACE.md`, sibling `ISD/`

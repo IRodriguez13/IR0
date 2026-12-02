@@ -70,7 +70,9 @@ rule in [DOCS_POLICY.md](DOCS_POLICY.md).
   and the selftest that locks each one (Spanish: `esp/ABI_DEV.md`).
 - `SCHEDULING.md`: scheduler selection, blocking syscalls and signals.
 - `UNIX_DIFFERENCES.md`: compatibility boundaries and intentional divergences.
-- `mandocs/`: **internals initiative** — bilingual subsystem chapters, diagrams, `man IR0-vfs` targets (see `mandocs/en/INDEX.md`; MM COW in `mandocs/en/mm.md`; **boot banner-first** in `mandocs/en/boot.md`).
+- `mandocs/`: **internals initiative** — bilingual subsystem chapters, diagrams,
+  `man ir0 vfs` targets (source `scripts/completions/ir0-man.bash` for topic
+  completion; see `mandocs/en/INDEX.md`).
 - `fase58e-ash-interactive-console.md`: interactive BusyBox ash on `/dev/console`
   (historical smoke notes; userspace binaries come from ISD).
 - `input/ps2-routing.md`: i8042 demux (AUXDATA), set-1 modifiers, mouse packets
@@ -97,9 +99,9 @@ Generate and install kernel manuals (interactive — no extra flags):
 ```bash
 make mandocs-en    # English: legacy chapters + mandocs internals (IR0-vfs, …)
 make mandocs-es    # Spanish
-man IR0-krnl       # legacy unified manual
-man IR0-vfs        # subsystem chapter (mandocs initiative)
-man IR0-net        # example: networking stack chapter
+man ir0 krnl       # legacy unified manual
+man ir0 vfs        # subsystem chapter (mandocs initiative)
+man ir0 net        # example: networking stack chapter
 make mandocs-uninstall
 ```
 
@@ -113,7 +115,8 @@ make mandocs-uninstall
 
 Default install uses `~/.local` (no sudo). System-wide: `sudo MANDOC_PREFIX=/usr/local make mandocs-en`.
 
-Per-chapter pages: `build/mandoc/<lang>/IR0-krnl-<subsystem>.7` (legacy) and
+Per-chapter pages: `build/mandoc/<lang>/IR0-krnl-<subsystem>.7` (legacy filenames,
+opened as `man ir0 <subsystem>`) and
 `build/mandoc/<lang>/IR0-<subsystem>.7` (mandocs).
 
 ## Current Strengths

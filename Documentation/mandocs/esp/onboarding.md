@@ -27,7 +27,7 @@ Makefile.
 | `make check-env` | Diagnóstico host (required / optional / unusable) |
 | `make defconfig` / `ir0` / `run` | Primer boot oficial (x86-64 QEMU) |
 | `make menuconfig` | TUI de configuración (variantes inglés / español) |
-| `make sync-mandocs` / `make man TOPIC=` | Docs sin pelear MANPATH |
+| `make sync-mandocs` / `man ir0 <topic>` | Docs sin pelear MANPATH |
 | `make ctr` | Gate rápido de merge → `CTR_OK` |
 | `make agent-fast` | `ctr` + batería ktest en el kernel |
 | `CONFIG_BOOT_LOG_HOSTSHARE` | Dump opt-in del ring log → 9p `ir0-boot.log` |
@@ -126,7 +126,7 @@ serial `BOOT_LOG_HOSTSHARE_OK`.
 
 1. Arrancá con `make run` (o `make run console`) y mirá el banner serial
    `IR0 kernel …` (luego ARCH / HYPERVISOR / PLATFORM).
-2. `make man TOPIC=boot` — buscá `ir0_boot_serial_ready` /
+2. `man ir0 boot` — buscá `ir0_boot_serial_ready` /
    `includes/ir0/boot_log.h`.
 3. Grep el símbolo; abrí el `.c`; leé un call site en `kmain`.
 4. Un cambio de **un archivo**, luego corré el gate rápido:
@@ -148,7 +148,7 @@ Los manuales del host los instala este árbol:
 
 ```bash
 make sync-mandocs
-make man TOPIC=onboarding
+man ir0 onboarding
 ```
 
 Las páginas en el guest (`/usr/share/man/cat7/`) pertenecen al rootfs de

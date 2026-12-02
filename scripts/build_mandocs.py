@@ -17,7 +17,7 @@ Usage:
   make mandocs-en
   make mandocs-es
   make mandocs-uninstall
-  man IR0-krnl
+  man ir0 krnl
 """
 
 from __future__ import annotations
@@ -320,7 +320,7 @@ PROMPTS = {
             "System-wide: sudo MANDOC_PREFIX=/usr/local make mandocs-en"
         ),
         "uninstall_hint": "Uninstall: make mandocs-uninstall",
-        "manpath_hint": "If man IR0-krnl is not found: export MANPATH={prefix}/share/man:$MANPATH",
+        "manpath_hint": "If man ir0 krnl is not found: export MANPATH={prefix}/share/man:$MANPATH",
     },
     "es": {
         "pick_language": "Seleccione idioma de documentacion:",
@@ -350,7 +350,7 @@ PROMPTS = {
             "Todo el sistema: sudo MANDOC_PREFIX=/usr/local make mandocs-es"
         ),
         "uninstall_hint": "Desinstalar: make mandocs-uninstall",
-        "manpath_hint": "Si man IR0-krnl-es no aparece: export MANPATH={prefix}/share/man:$MANPATH",
+        "manpath_hint": "Si man ir0 krnl-es no aparece: export MANPATH={prefix}/share/man:$MANPATH",
     },
 }
 
@@ -819,10 +819,6 @@ def installed_page_name(src_name: str, lang: str) -> str:
     return src_name
 
 
-def primary_man_name(lang: str) -> str:
-    return "IR0-krnl-es" if lang == "es" else "IR0-krnl"
-
-
 def install_pages(lang: str, out_dir: Path, prefix: Path) -> tuple[Path, list[str]]:
     man7 = prefix / "share" / "man" / "man7"
     try:
@@ -1075,7 +1071,6 @@ def _run_mandocs_build(args: argparse.Namespace) -> int:
         if not ok:
             return 1
 
-    man_name = primary_man_name(lang)
     if do_install:
         try:
             man7, installed = install_pages(lang, out_dir, prefix)
@@ -1089,8 +1084,8 @@ def _run_mandocs_build(args: argparse.Namespace) -> int:
         print(f"  {prefix}/share/man")
         print("")
         print("Run:")
-        print(f"  man {man_name}")
-        print("  make man TOPIC=boot")
+        print("  man ir0 krnl")
+        print("  man ir0 boot   (source scripts/completions/ir0-man.bash)")
         print("")
         print(ui(lang)["manpath_hint"].format(prefix=prefix))
         print(ui(lang)["uninstall_hint"])

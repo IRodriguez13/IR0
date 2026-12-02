@@ -27,7 +27,7 @@ Legacy flat docs (`Documentation/*.md`) stay during migration; mandocs **superse
 
 Every chapter section 7 must include an **ASCII diagram inline** (mandoc renders this).
 Optional Mermaid in `Documentation/mandocs/diagrams/` is for export/git viewing only.
-Do not rely on external-only diagrams; the chapter must stand alone in `man IR0-<slug>`.
+Do not rely on external-only diagrams; the chapter must stand alone in `man ir0 <slug>`.
 
 ## Metadata block (top of every chapter)
 

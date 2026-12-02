@@ -117,7 +117,7 @@ Mermaid source: `Documentation/mandocs/diagrams/boot.mmd`
 
 ## 9. Debugging tips
 
-New contributors: start with `make man TOPIC=onboarding` (first bug walkthrough).
+New contributors: start with `man ir0 onboarding` (first bug walkthrough).
 
 | Symptom | Check |
 |---------|-------|

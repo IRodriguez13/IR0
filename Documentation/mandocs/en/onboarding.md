@@ -26,7 +26,7 @@ built by the sibling **ISD** repository, not by this Makefile.
 | `make check-env` | Host diagnostic (required / optional / unusable) |
 | `make defconfig` / `ir0` / `run` | Official first boot (x86-64 QEMU) |
 | `make menuconfig` | Curses configuration TUI (English / Spanish variants) |
-| `make sync-mandocs` / `make man TOPIC=` | Docs without MANPATH fights |
+| `make sync-mandocs` / `man ir0 <topic>` | Docs without MANPATH fights |
 | `make ctr` | Fast merge gate → `CTR_OK` |
 | `make agent-fast` | `ctr` plus the in-kernel ktest battery |
 | `CONFIG_BOOT_LOG_HOSTSHARE` | Opt-in dump of the log ring to a 9p `ir0-boot.log` |
@@ -127,7 +127,7 @@ serial tag `BOOT_LOG_HOSTSHARE_OK`.
 
 1. Boot with `make run` (or `make run console`) and note the serial banner
    `IR0 kernel …` (portable banner; then ARCH / HYPERVISOR / PLATFORM).
-2. `make man TOPIC=boot` — find `ir0_boot_serial_ready` /
+2. `man ir0 boot` — find `ir0_boot_serial_ready` /
    `includes/ir0/boot_log.h`.
 3. Grep the tree for that symbol; open the C file; read one call site in
    `kmain`.
@@ -150,7 +150,7 @@ Host manuals are installed by this tree:
 
 ```bash
 make sync-mandocs
-make man TOPIC=onboarding
+man ir0 onboarding
 ```
 
 Guest man pages (`/usr/share/man/cat7/`) belong to the **ISD** rootfs build,

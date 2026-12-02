@@ -182,9 +182,9 @@ exist. `make test` opens the picker; `SUITE=<id>` runs suites non-interactively.
 | Target | Output |
 |--------|--------|
 | `make sync-mandocs` | Rebuild + install → `~/.local/share/man` (no sudo) |
-| `make man TOPIC=boot` | `man IR0-boot` without requiring MANPATH setup |
+| `man ir0 boot` | Open the boot topic; source `scripts/completions/ir0-man.bash` for topic completion |
 | `make mandocs` / `mandocs-en` / `mandocs-es` | Build manuals (interactive / one language) |
-| `make mandocs-view` | Open installed / built `IR0-krnl` |
+| `make mandocs-view` | Open installed / built `ir0 krnl` overview |
 | `make mandocs-uninstall` | Remove installed pages |
 | `make ai-dev-rules-install` | Install tracked rules into gitignored `.cursor/` |
 | `make help-docs` | Documentation target help |

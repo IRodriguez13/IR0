@@ -10,7 +10,7 @@
 ## Propósito
 
 Documentación bilingüe fiel al código en `Documentation/mandocs/`.
-Empezá por: `make man TOPIC=onboarding`.
+Empezá por: `man ir0 onboarding`.
 
 **Nota de oleada (0.5):** `IR0-tty` documenta multiplex PTY; `ISD` documenta la
 frontera ISD. **`IR0-kmang`** es historico: el catalogo persistente y sus
@@ -52,7 +52,7 @@ cubren rodajas de subsistema, no una página por header.
 
 ```bash
 make sync-mandocs
-make man TOPIC=onboarding
+man ir0 onboarding
 ```
 
 Ver también: [SETUP.md](../../SETUP.md), [README.md](../../README.md).

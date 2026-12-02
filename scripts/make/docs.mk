@@ -4,7 +4,7 @@
 # Source of truth: Documentation/mandocs/{en,esp}/ → scripts/build_mandocs.py
 #
 #   make sync-mandocs         # rebuild+sync install → ~/.local/share/man (no sudo)
-#   make man TOPIC=boot       # view without fighting MANPATH
+#   man ir0 boot               # view a topic after sourcing scripts/completions/ir0-man.bash
 #   make mandocs-en / -es
 #
 
@@ -24,8 +24,8 @@ sync-mandocs:
 	@echo ""
 	@echo "✓ sync-mandocs OK (user install, no sudo)"
 	@echo "  Prefix: $(MANDOC_PREFIX)/share/man"
-	@echo "  Try:    man IR0-boot"
-	@echo "  Or:     make man TOPIC=boot"
+	@echo "  Try:    man ir0 boot"
+	@echo "  Or:     make man TOPIC=boot (compatibility wrapper)"
 	@echo "  If man cannot find pages, either use make man, or:"
 	@echo "          export MANPATH=$(MANDOC_PREFIX)/share/man:\$$MANPATH"
 
@@ -48,7 +48,7 @@ man:
 	else \
 		echo "✗ man: $$page.7 not found under $$pref/man7 or $$built"; \
 		echo "  Run: make sync-mandocs"; \
-		echo "  Then: make man TOPIC=$$slug"; \
+		 echo "  Then: man ir0 $$slug (or make man TOPIC=$$slug)"; \
 		echo "  Slugs: see Documentation/mandocs/en/INDEX.md"; \
 		exit 2; \
 	fi
@@ -56,10 +56,11 @@ man:
 help-docs:
 	@echo "IR0 docs → man pages"
 	@echo "  make sync-mandocs              # rebuild+install → ~/.local/share/man (--yes)"
-	@echo "  make man TOPIC=boot            # man IR0-boot without MANPATH fights"
-	@echo "  make man TOPIC=multi-arch"
+	@echo "  man ir0 boot                   # source scripts/completions/ir0-man.bash"
+	@echo "  man ir0 multi-arch"
+	@echo "  make man TOPIC=boot            # compatibility wrapper"
 	@echo "  make mandocs / mandocs-en|es   # interactive or one language"
-	@echo "  make mandocs-view              # open installed IR0-krnl"
+	@echo "  make mandocs-view              # open installed ir0 krnl overview"
 	@echo "  make mandocs-uninstall"
 	@echo "  Source: Documentation/mandocs/  (pull repo, then sync-mandocs)"
 
@@ -79,10 +80,10 @@ mandocs-uninstall:
 
 mandocs-view:
 	@lang=$${MANDOC_LANG:-$$(cat build/mandoc/last-lang 2>/dev/null || echo en)}; \
-	if [ "$$lang" = "es" ] && man -w ir0-krnl-es >/dev/null 2>&1; then \
-		man ir0-krnl-es; \
-	elif man -w ir0-krnl >/dev/null 2>&1; then \
-		man ir0-krnl; \
+	if [ "$$lang" = "es" ] && man -w ir0 krnl-es >/dev/null 2>&1; then \
+		man ir0 krnl-es; \
+	elif man -w ir0 krnl >/dev/null 2>&1; then \
+		man ir0 krnl; \
 	elif [ -f build/mandoc/$$lang/IR0-krnl.7 ]; then \
 		man -l build/mandoc/$$lang/IR0-krnl.7; \
 	else \

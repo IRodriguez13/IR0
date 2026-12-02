@@ -49,7 +49,7 @@ Offline samples on the MINIX disk (short names, ≤14 chars):
 Build sample with TinyCC:
   tcc -B/lib/tcc -static -o /tmp/hi /heart/dennis/src/hello.c
 
-Porting tips: man IR0-port
+Porting tips: man ir0 port
 EOF
 
 cat > "${STAGE}/heart/dennis/src/hello.c" <<'EOF'
@@ -80,7 +80,7 @@ EOF
 cat > "${STAGE}/heart/dennis/src/NOTES.txt" <<'EOF'
 Short-name files only fit on MINIX v1 (14-char names).
 Full IR0 tree appears here after stage1 9p mount (dennis).
-See /heart/dennis/README and: man IR0-port
+See /heart/dennis/README and: man ir0 port
 EOF
 
 echo "  DENNIS  /heart/dennis (README + src samples)"

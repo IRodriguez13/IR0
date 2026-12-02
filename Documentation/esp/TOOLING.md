@@ -72,7 +72,7 @@ de oleadas viejas en documentos de release siguen sin ser entrada de build.
 |--------|----------|
 | `make mandocs` | Pregunta idioma, luego todos los capitulos o seleccion; instala |
 | `make mandocs-en` | Preguntas en ingles; instala en `~/.local/share/man/man7/` (sin sudo) |
-| `make mandocs-es` | Preguntas en espanol; `man IR0-krnl-es` tras instalar |
+| `make mandocs-es` | Preguntas en espanol; `man ir0 krnl-es` tras instalar |
 
 Sistema completo: `sudo MANDOC_PREFIX=/usr/local make mandocs-en`
 

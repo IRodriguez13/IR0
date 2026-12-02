@@ -85,7 +85,7 @@ names in old docs are still not entry points.
 |--------|----------------|
 | `make mandocs` | Language prompt, then all chapters or custom selection; installs |
 | `make mandocs-en` | English prompts; installs to `~/.local/share/man/man7/` (no sudo) |
-| `make mandocs-es` | Spanish prompts; `man IR0-krnl-es` after install |
+| `make mandocs-es` | Spanish prompts; `man ir0 krnl-es` after install |
 
 System-wide: `sudo MANDOC_PREFIX=/usr/local make mandocs-en`
 

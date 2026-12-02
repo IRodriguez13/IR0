@@ -28,7 +28,7 @@ paridad LTP.
 | ash + applets BusyBox | `busybox --list` |
 | Archivos | MINIX v1; **nombres ≤14 caracteres** |
 | Fuentes del kernel | `/heart/dennis/src` vía virtio-9p (`make run`) |
-| Manuales | `man IR0-*` en `/usr/share/man/cat7/` |
+| Manuales | `man ir0 <topic>` en `/usr/share/man/cat7/` |
 
 ## 3. Compilar en el guest
 
@@ -64,5 +64,5 @@ usá los contratos en `scripts/linux_abi/`.
 
 ## 7. Ver también
 
-`man IR0-uspace`, `man IR0-syscalls`, `man IR0-onboard`,
+`man ir0 uspace`, `man ir0 syscalls`, `man ir0 onboard`,
 `Documentation/USERSPACE.md`.
