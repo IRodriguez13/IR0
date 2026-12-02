@@ -1109,3 +1109,10 @@ int ltp_socketpair_proto(void)
 	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, AF_UNIX, sv), 0);
 	return CONF_PASS;
 }
+
+/* waitpid-esrch: -INT_MIN is no process group. */
+int ltp_waitpid_esrch(void)
+{
+	EXPECT_ERR(S4(SYS_wait4, (int)0x80000000u, 0, 0, 0), ESRCH);
+	return CONF_PASS;
+}

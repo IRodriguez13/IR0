@@ -911,6 +911,9 @@ static int64_t wait4_reap(pid_t pid, int *status, int options)
   /* Linux kernel_wait4(): unknown option bits fail before any lookup. */
   if ((unsigned int)options & ~(unsigned int)WAIT4_VALID_OPTIONS)
     return -EINVAL;
+  /* -INT_MIN is not a process group (kernel_wait4()). */
+  if (pid == INT32_MIN)
+    return -ESRCH;
   if (current_process->mode == USER_MODE)
     process_wait_options_set(current_process, options);
 
