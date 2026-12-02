@@ -717,3 +717,16 @@ int ltp_select_semantics(void)
 	EXPECT_ERR(S6(SYS_pselect6, -1, 0, 0, 0, &ts, 0), EINVAL);
 	return CONF_PASS;
 }
+
+/* creat-einval: a name may hold any byte but '/' and NUL (LTP's "\n"). */
+int ltp_creat_name_bytes(void)
+{
+	static const char name[] = "a\nb|<>\\c";
+	long fd;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, name, O_CREAT | O_WRONLY | O_TRUNC,
+		  0644));
+	S1(SYS_close, fd);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, name, 0), 0);
+	return CONF_PASS;
+}

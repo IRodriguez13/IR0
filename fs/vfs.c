@@ -456,16 +456,16 @@ int vfs_validate_path(const char *path)
     if (len >= MAX_PATH)
         return -ENAMETOOLONG;
 
+    /*
+     * A name may hold any byte but '/' and NUL (Linux path_resolution(7));
+     * a filesystem with a narrower alphabet refuses the rest itself.
+     */
     int comp = 0;
     for (const char *p = path; *p; p++) {
         if (*p == '/')
             comp = 0;
         else if (++comp > 255)
             return -ENAMETOOLONG;
-
-        if (*p < 0x20 || *p == 0x7F ||
-            *p == '\\' || *p == '|' || *p == '<' || *p == '>')
-            return -EINVAL;
     }
     return 0;
 }

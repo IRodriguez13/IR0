@@ -372,9 +372,17 @@ static int fat16_name_match(const char *want, const struct fat16_dirent *de)
 	return strcmp(a, b) == 0;
 }
 
+/* Linux msdos_format_name(): control bytes and *?<>|":\\ are not 8.3. */
+static int fat16_bad_83_char(char c)
+{
+	return (unsigned char)c < 0x20 || c == 0x7f ||
+	       (c && strchr("*?<>|\":\\", c) != NULL);
+}
+
 static int fat16_encode_83(const char *name, uint8_t out[11])
 {
 	const char *dot;
+	const char *p;
 	size_t base_len;
 	size_t ext_len;
 	size_t i;
@@ -382,6 +390,9 @@ static int fat16_encode_83(const char *name, uint8_t out[11])
 	if (!name || !out || name[0] == '\0' || strcmp(name, ".") == 0 ||
 	    strcmp(name, "..") == 0)
 		return -EINVAL;
+	for (p = name; *p; p++)
+		if (fat16_bad_83_char(*p))
+			return -EINVAL;
 
 	memset(out, ' ', 11);
 	dot = strchr(name, '.');
