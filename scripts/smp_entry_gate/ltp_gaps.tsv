@@ -1,38 +1,21 @@
 # LTP kernel gaps (ltp_results.tsv gap:<id>), untriaged for the gate until red:<path> or approved:<...>.
 # <id>\t<cause>\t<tests>\t<owner-area>\t<plan: small|large: ...>
-prctl-timerslack	PR_SET_TIMERSLACK EINVAL, no /proc/<pid>/timerslack_ns	prctl08 prctl09	kernel/sys	small: accept and store timerslack_ns, expose it in procfs
 prctl-caps	no PR_SET_CHILD_SUBREAPER, PR_CAP_AMBIENT, capget	prctl02 prctl03 prctl07	kernel/sys	large: capability sets and subreaper reparenting
-coredump-status	wait status lacks the core dump bit	kill11 waitpid01	kernel/signal	small: set WCOREDUMP bit for core-dumping signals
-iov-validate	readv/writev iov_len/iovcnt validation	readv01 readv02 writev01	fs/vfs	small: validate iov array like Linux rw_copy_check_uvector
-pipe-ioctl	pipe2 flags (O_DIRECT/O_NOTIFICATION), F_SETPIPE_SZ, FIONREAD	pipe12 pipe2_01 pipe2_04	fs/pipe	small: accept flags, resize pipe buffer, FIONREAD
+coredump-status	WCOREDUMP is set by Linux only when a core file is written	kill11 waitpid01	kernel/signal	large: write an ELF core (RLIMIT_CORE, core_pattern) in the dying task context; Core-action signals are applied at send time today
 fcntl-locks	F_GETLK/F_SETLK return EINVAL	fcntl05 fcntl09	fs/vfs	large: POSIX record lock table
-select-semantics	FIFO select readiness count, invalid fd set not rejected	select01 select03	fs/poll	small: EBADF on bad fd, count both ready sets
-creat-einval	creat() with these flags/path returns EINVAL	dup06 dup203 dup205	fs/vfs	small: find the flag combination rejected; needs repro
-path-enotdir	path through a regular file returns ENOENT instead of ENOTDIR; empty exec file ENOENT instead of ENOEXEC	getcwd03 unlink07 execve03 link04	fs/vfs	small: ENOTDIR in path walk; ENOEXEC for an empty image
-getcwd-erange	getcwd with short buffer gives EFAULT, not ERANGE	getcwd01	fs/vfs	small: size check before copy
+path-enotdir	execve of "<file>/x" as nobody returns ENOENT, not ENOTDIR (root and tmpfs reproductions pass)	execve03	fs/vfs	small: needs a reproduction under the LTP setup (setuid nobody, absolute tmpdir path)
 times-stime	tms_stime stays 0: no tick lands in kernel mode	times03	kernel/sched	large: system-time accounting (needs interruptible syscalls)
-thread-ids	clone threads report parent's tid / ppid, CLONE_CHILD_SETTID	clone08 gettid02	kernel/clone	small: per-thread tid and ctid write
-procfs-sysctl	missing /proc/sys entries and /proc/self/maps format	clone09 fork13 mmap04 pipe15 wait403	fs/procfs	small: add sysctl files (pid_max, tainted, pipe-user-pages-soft), fix maps format
 mm-prot-madvise	madvise ENOSYS, mprotect/sbrk ENOMEM/EINVAL, 16TB mmap	fork14 madvise01 mprotect01 mprotect04 mprotect05 sbrk01	mm	large: VMA split/merge in mprotect, madvise, brk shrink
-user-ptr-fault	bad user pointer faults the task instead of EFAULT	clone04 gettimeofday01 open08	mm/uaccess	small: copy_*_user paths for these syscalls
-sched-affinity	sched_getaffinity ENOSYS	nice05	kernel/sched	small: implement get/setaffinity for one CPU
-personality	personality() EINVAL	uname04	kernel/sys	small: accept and store persona
-mode-bits	chown/open clear or set setuid/sgid/sticky bits wrongly	chown02 fchown02 open01	fs/vfs	small: mode handling in chown and open(O_CREAT)
-o-path	read on an O_PATH fd succeeds	open13	fs/vfs	small: reject read on O_PATH fd (EBADF)
-execve-argc0	execve with empty argv gives argc 0	execve06	kernel/exec	small: Linux inserts an empty argv[0]
-socketpair-proto	socketpair bad protocol gives EOPNOTSUPP not EPROTONOSUPPORT	socketpair01	net/socket	small: errno
-waitpid-esrch	waitpid(INT_MIN) gives ECHILD, expect ESRCH	waitpid04	kernel/wait	small: errno
-pwrite-append	pwrite on O_APPEND file size wrong	pwrite04	fs/vfs	small: pwrite offset ignored with O_APPEND
 tgkill-sync	tgkill/EAGAIN, checkpoint timeouts with threads	tgkill01 tgkill02 tgkill03	kernel/signal	large: thread-directed signals, futex checkpoints
 futex-arm	futex_wait03 hang, futex_wake02 child SIGKILL (arm64 only)	futex_wait03 futex_wake02	kernel/futex	large: arm64 futex wake/requeue path
 slow-fork	pipe13: 100 forks exceed 30 s (0.4 s per child)	pipe13	kernel/fork	large: fork/exit cost
 sig-exit-segv	x86_64 SIGSEGV or kill at exit after PASS (signal frames)	rt_sigaction01 rt_sigprocmask01 signal06	arch/x86_64 signal	large: x86_64 signal return/exit path; needs repro
-lstat-symlink	lstat reports wrong symlink size/mode on x86_64	lstat01	fs/vfs	small: symlink st_size
 o-tmpfile	O_TMPFILE not supported	openat03	fs/vfs	large: tmpfile inodes and linkat
-kconfig-symbols	/boot/config lacks the Linux CONFIG_* names IR0 implements (EVENTFD, TIME_NS, UBSAN_SIGNED_OVERFLOW); TIME_NS unimplemented	eventfd01 eventfd02 eventfd03 eventfd04 eventfd05 clock_gettime03 clock_nanosleep03 sysinfo03 kill13	build/kernel	small: export a Linux-named config fragment for implemented features; TIME_NS large
-chown-group-perm	owner chown(-1, gid) to a group it belongs to returns EPERM	chown03 fchown03	fs/attr	small: Linux chown_ok/inode_change_ok group rule
-setgid-dir	new entries in a setgid directory do not inherit the group or S_ISGID	mkdir02 open10	fs/vfs	small: inode_init_owner semantics
-symlink-eloop	symlink loop gives ENAMETOOLONG instead of ELOOP	lstat02 readlink03 stat03	fs/namei	small: ELOOP before length overflow
-perm-nonroot	O_NOATIME owner check, sticky-dir rmdir and truncate permission checks missing	open02 rmdir03 truncate03	fs/vfs	small: Linux may_delete/O_NOATIME/truncate checks
-setpgid-exec	setpgid on a child that already exec'd succeeds instead of EACCES	setpgid03	kernel/process	small: track did_exec
-nice-eperm	nice() raise by non-root returns EACCES instead of EPERM (arm64)	nice04	sched	small: EPERM per setpriority rules
+time-ns	time namespaces (CONFIG_TIME_NS) not implemented	clock_gettime03 clock_nanosleep03 sysinfo03	kernel/time	large: CLONE_NEWTIME, per-namespace clock offsets
+path-max	paths over 255 bytes are ENAMETOOLONG; Linux allows PATH_MAX (4096), so LTP's 43-link loop path is ELOOP there	lstat02 readlink03 stat03	fs/namei	large: 4096-byte path buffers through syscall, namei and backends
+pid-reuse	/proc/sys/kernel/pid_max is read-only: pids never wrap below it	fork13	kernel/process	large: pid allocator that wraps at pid_max and skips live pids, pgids and sids
+pipe-user-pages	no /proc/sys/fs/pipe-user-pages-{soft,hard}: no per-user pipe accounting	pipe15	fs/pipe	large: per-user pipe page accounting with Linux soft/hard limits
+netns	CLONE_NEWNET and per-namespace /proc/sys/net unsupported	clone09	net	large: network namespaces
+pipe-default-size	new pipes hold 4 KiB (one slot); Linux 64 KiB, so a large non-blocking write to a non-empty pipe is EAGAIN here	pipe12	fs/pipe	small: PIPE_SIZE 65536 (memory per pipe: maintainer call)
+eventfd-poll	select/poll report an eventfd at its maximum count as writable	eventfd04	fs/eventfd	small: POLLOUT only while a write of 1 would not block
+thread-cpuclock	clock_gettime on a thread CPU-time clock (pthread_getcpuclockid) is EINVAL	nice05	kernel/time	small: CPUCLOCK_SCHED clock ids from the task's utime+stime

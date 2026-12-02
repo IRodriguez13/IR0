@@ -9,3 +9,7 @@ no-hugetlbfs	futex_wake04	hugetlbfs is a configuration the guest does not provid
 single-cpu	getcwd04 writev03	guest boots one CPU until SMP lands: re-run with -smp 2 after SMP bring-up; harness change
 guest-ram	getrusage03	test wants 512MB MemAvailable: boot the guest with more RAM for this test; harness change
 vm-unsupported	getrusage04	test refuses to run on a virtual machine: permanent TCONF; exclude from the subset; harness change
+musl-clone-null-stack	clone04	musl clone() with a NULL stack faults in userspace before the syscall (SIGSEGV on Linux 7.3 too; glibc returns EINVAL): permanent; exclude or accept
+musl-nice-eacces	nice04 (arm64)	the aarch64 musl toolchain nice() returns setpriority's EACCES unmapped (x86_64 musl maps it to EPERM); Linux setpriority is EACCES too: toolchain update
+no-ubsan	kill13	test runs only on kernels built with CONFIG_UBSAN_SIGNED_OVERFLOW; IR0 builds without UBSAN: permanent TCONF
+ltp-older-linux	open13	Linux 7.3 allows fchmod/fchown on an O_PATH fd and so does IR0; LTP 20260930 still expects EBADF (FAIL on Linux 7.3 as well)
