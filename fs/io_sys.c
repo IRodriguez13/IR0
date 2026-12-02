@@ -506,6 +506,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
   fd_set ke;
   struct pollfd pfds[MAX_POLL_NFDS];
   unsigned int npoll = 0;
+  ir0_fd_t h;
   uint64_t expire;
   int ready;
   unsigned int i;
@@ -587,6 +588,10 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
       ev |= POLLERR | POLLHUP;
     if (!ev)
       continue;
+    /* Linux max_select_fd(): a closed descriptor in any set is EBADF. */
+    if (ir0_fd_get(current_process, fd, &h) != 0)
+      return -EBADF;
+    ir0_fd_put(&h);
     if (npoll >= MAX_POLL_NFDS)
       return -EINVAL;
     pfds[npoll].fd = fd;
@@ -643,18 +648,35 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
 		break;
   }
 
+  /*
+   * Linux do_select(): the result counts set bits, so one fd ready for
+   * reading and writing counts twice.
+   */
   IR0_FD_ZERO(&kr);
   IR0_FD_ZERO(&kw);
   IR0_FD_ZERO(&ke);
+  ready = 0;
   for (i = 0; i < npoll; i++)
   {
     fd = pfds[i].fd;
-    if (user_r && (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)))
+    if ((pfds[i].events & POLLIN) &&
+        (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)))
+    {
       IR0_FD_SET(fd, &kr);
-    if (user_w && (pfds[i].revents & POLLOUT))
+      ready++;
+    }
+    if ((pfds[i].events & POLLOUT) &&
+        (pfds[i].revents & (POLLOUT | POLLERR)))
+    {
       IR0_FD_SET(fd, &kw);
-    if (user_e && (pfds[i].revents & (POLLERR | POLLHUP)))
+      ready++;
+    }
+    if ((pfds[i].events & POLLHUP) &&
+        (pfds[i].revents & (POLLERR | POLLHUP)))
+    {
       IR0_FD_SET(fd, &ke);
+      ready++;
+    }
   }
 
   if (user_r && copy_to_user(user_r, &kr, sizeof(fd_set)) != 0)

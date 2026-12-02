@@ -693,3 +693,27 @@ int ltp_pipe_ioctl(void)
 	EXPECT_ERR(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 4096), EBUSY);
 	return CONF_PASS;
 }
+
+/* select-semantics: the count is of set bits; a closed fd is EBADF. */
+int ltp_select_semantics(void)
+{
+	struct timespec ts = { 0, 100000000L };
+	fd_set r;
+	fd_set w;
+	long fd;
+
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "fifo", S_IFIFO | 0600, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "fifo", O_RDWR, 0));
+	EXPECT(S3(SYS_write, fd, "x", 1), 1);
+	FD_ZERO(&r);
+	FD_ZERO(&w);
+	FD_SET(fd, &r);
+	FD_SET(fd, &w);
+	EXPECT(S6(SYS_pselect6, fd + 1, &r, &w, 0, &ts, 0), 2);
+	CHECK(FD_ISSET(fd, &r) && FD_ISSET(fd, &w));
+	FD_ZERO(&r);
+	FD_SET(fd + 1, &r);
+	EXPECT_ERR(S6(SYS_pselect6, fd + 2, &r, 0, 0, &ts, 0), EBADF);
+	EXPECT_ERR(S6(SYS_pselect6, -1, 0, 0, 0, &ts, 0), EINVAL);
+	return CONF_PASS;
+}
