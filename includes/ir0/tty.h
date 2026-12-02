@@ -31,16 +31,46 @@ typedef int (*tty_emit_fn)(void *ctx, const char *buf, size_t len);
 size_t n_tty_output(const struct ir0_termios *termios, const char *buf,
 		    size_t len, tty_emit_fn emit, void *ctx);
 
+#define N_TTY_LINE_MAX  256	/* longest canonical line being edited */
 #define N_TTY_BUF_SIZE  1024	/* bytes of completed lines a tty holds */
 #define N_TTY_MAX_LINES 32	/* completed lines a tty holds */
 
+struct n_tty_data;
+
 /*
- * Line discipline input state (Linux struct n_tty_data). Completed
- * canonical lines queue in read_buf until read(2) takes them, one line per
- * read; a line of length 0 is a VEOF typed on an empty line.
+ * What a line discipline needs from the terminal it serves (the console,
+ * a pty slave). echo is required; the others are optional.
+ */
+struct n_tty_ops
+{
+	/* Echo sink: n_tty_output() hands it the processed echo bytes. */
+	tty_emit_fn echo;
+	/* ISIG: VINTR/VQUIT signal the foreground process group. */
+	void (*signal)(struct n_tty_data *ldata, int sig);
+	/* Discard the bytes queued by receive_raw. */
+	void (*flush_raw)(struct n_tty_data *ldata);
+	/*
+	 * Queue one non-canonical byte: 0 when taken, -ENOSPC when full.
+	 * Without it the terminal queues its raw input itself.
+	 */
+	int (*receive_raw)(struct n_tty_data *ldata, char c);
+	/* A canonical line (or a VEOF) is queued: wake the readers. */
+	void (*line_done)(struct n_tty_data *ldata, const char *line,
+			  size_t len);
+};
+
+/*
+ * Line discipline input state (Linux struct n_tty_data). Bytes enter
+ * through n_tty_receive_char(); completed canonical lines queue in
+ * read_buf until read(2) takes them, one line per read; a line of length
+ * 0 is a VEOF typed on an empty line.
  */
 struct n_tty_data
 {
+	struct ir0_termios *termios;
+	const struct n_tty_ops *ops;
+	char line[N_TTY_LINE_MAX];		/* canonical line being edited */
+	size_t line_len;
 	char read_buf[N_TTY_BUF_SIZE];
 	size_t read_head;			/* end of the queued bytes */
 	size_t read_tail;			/* next byte read(2) returns */
@@ -48,6 +78,20 @@ struct n_tty_data
 	unsigned int lines;
 };
 
+/* Bind @ldata to @termios and @ops with no input pending. */
+void n_tty_init(struct n_tty_data *ldata, struct ir0_termios *termios,
+		const struct n_tty_ops *ops);
+/*
+ * The one receive path (Linux n_tty_receive_char()): input mapping
+ * (IGNCR, ICRNL, INLCR), ISIG, canonical editing with echo, or raw
+ * delivery. Returns 0 when the byte was taken (or dropped as the termios
+ * says), -ENOSPC when the terminal has no room for it yet.
+ */
+int n_tty_receive_char(struct n_tty_data *ldata, char c);
+/* Input mapping of n_tty_receive_char(); 0 for a dropped byte. */
+char n_tty_map_input(const struct ir0_termios *termios, char c);
+/* Discard all pending input: the edited line, queued lines, raw bytes. */
+void n_tty_flush(struct n_tty_data *ldata);
 /* Queue a completed line; -ENOSPC when the tty holds no more input. */
 int n_tty_queue_line(struct n_tty_data *ldata, const char *buf, size_t len);
 /*

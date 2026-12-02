@@ -41,7 +41,6 @@ _Static_assert(sizeof(struct ir0_termios) == 36,
 
 #define IR0_TTY_MAX_READ_WAITERS 8
 #define IR0_TTY_ECHO_COLOR       0x07u
-#define IR0_TTY_CANON_MAX        256
 
 static process_t *tty_read_waiters[IR0_TTY_MAX_READ_WAITERS];
 static struct ir0_termios tty_termios;
@@ -54,11 +53,15 @@ static pid_t console_ctty_sid;
 static uint16_t soft_ws_row;
 static uint16_t soft_ws_col;
 
-static char canon_line[IR0_TTY_CANON_MAX];
-static size_t canon_line_len;
-
-/* Completed lines wait here for read(2); a VEOF on an empty line is one. */
-static struct n_tty_data tty_ldata;
+static const struct n_tty_ops console_ldisc_ops;
+/*
+ * The console line discipline; the serial ports share it. Raw (!ICANON)
+ * bytes wait in the keyboard ring (kbd_queue()), completed lines here.
+ */
+static struct n_tty_data tty_ldata = {
+	.termios = &tty_termios,
+	.ops = &console_ldisc_ops,
+};
 
 static void tty_termios_ensure(void)
 {
@@ -78,12 +81,6 @@ static void tty_termios_ensure(void)
 		tty_termios.c_cc[IR0_CC_VMIN] = 1;
 		tty_termios_ready = 1;
 	}
-}
-
-static int tty_isig_on(void)
-{
-	tty_termios_ensure();
-	return (tty_termios.c_lflag & IR0_LFLAG_ISIG) ? 1 : 0;
 }
 
 /*
@@ -167,38 +164,10 @@ int32_t ir0_console_get_fg_pgid(void)
 	return 1;
 }
 
-static int tty_echo_on(void)
-{
-	tty_termios_ensure();
-	return (tty_termios.c_lflag & IR0_LFLAG_ECHO) ? 1 : 0;
-}
-
 static int tty_icanon_on(void)
 {
 	tty_termios_ensure();
 	return (tty_termios.c_lflag & IR0_LFLAG_ICANON) ? 1 : 0;
-}
-
-/*
- * Input mapping of Linux n_tty_receive_char_special(), the same in
- * canonical and raw mode: IGNCR drops CR, ICRNL turns CR into NL, INLCR
- * turns NL into CR. Returns 0 for a dropped byte.
- */
-static char tty_normalize_input(char c)
-{
-	tty_termios_ensure();
-	if (c == '\r')
-	{
-		if (tty_termios.c_iflag & IR0_IFLAG_IGNCR)
-			return 0;
-		if (tty_termios.c_iflag & IR0_IFLAG_ICRNL)
-			return '\n';
-	}
-	else if (c == '\n' && (tty_termios.c_iflag & IR0_IFLAG_INLCR))
-	{
-		return '\r';
-	}
-	return c;
 }
 
 static int tty_emit_screen(void *ctx, const char *buf, size_t len)
@@ -220,119 +189,6 @@ static void tty_output(const char *buf, size_t len, uint8_t color)
 {
 	tty_termios_ensure();
 	(void)n_tty_output(&tty_termios, buf, len, tty_emit_screen, &color);
-}
-
-static void tty_echo_char(char c)
-{
-	char echo_buf[4];
-	size_t echo_len = 0;
-
-	if (!tty_echo_on())
-		return;
-
-	if (c == '\b' || c == 127)
-	{
-		echo_buf[echo_len++] = '\b';
-		echo_buf[echo_len++] = ' ';
-		echo_buf[echo_len++] = '\b';
-	}
-	else if (c == '\r')
-	{
-		if (tty_termios.c_iflag & IR0_IFLAG_ICRNL)
-			echo_buf[echo_len++] = '\n';
-		else
-			echo_buf[echo_len++] = '\r';
-	}
-	else if (c == '\n' || c == '\t' || (unsigned char)c >= ' ')
-	{
-		echo_buf[echo_len++] = c;
-	}
-
-	if (echo_len > 0)
-		tty_output(echo_buf, echo_len, IR0_TTY_ECHO_COLOR);
-}
-
-static void tty_canon_erase(void)
-{
-	if (!tty_echo_on())
-		return;
-	if (!(tty_termios.c_lflag & IR0_LFLAG_ECHOE))
-		return;
-	tty_echo_char('\b');
-}
-
-/*
- * Feed one byte, already mapped by tty_normalize_input(), to the canonical
- * line. Returns 1 when a completed line is queued in tty_ldata.
- */
-static int tty_canon_feed(char c)
-{
-	unsigned char erase;
-
-	tty_termios_ensure();
-	erase = tty_termios.c_cc[IR0_CC_VERASE];
-	if (erase == 0)
-		erase = 127;
-
-	if (c == '\b' || c == 127 || (unsigned char)c == erase)
-	{
-		if (canon_line_len > 0)
-		{
-			canon_line_len--;
-			tty_canon_erase();
-		}
-		return 0;
-	}
-
-	if (c == '\n')
-	{
-		/*
-		 * The line queues behind the ones not read yet (Linux n_tty
-		 * read_buf); a full tty keeps it in the edit buffer.
-		 */
-		canon_line[canon_line_len] = '\n';
-		if (n_tty_queue_line(&tty_ldata, canon_line,
-				     canon_line_len + 1) != 0)
-			return 0;
-		/*
-		 * Linux ECHONL: echo NL even when ECHO is clear (password prompts).
-		 * Without this, "Password:" leaves the cursor on the same line.
-		 */
-		if (tty_echo_on() || (tty_termios.c_lflag & IR0_LFLAG_ECHONL))
-		{
-			char nl = '\n';
-
-			tty_output(&nl, 1, IR0_TTY_ECHO_COLOR);
-		}
-		d1_12_read_diag_tty_line(canon_line_len, canon_line,
-					 canon_line_len + 1);
-		d1_16_tty_line_ready((uintptr_t)(void *)&tty_ldata,
-				     canon_line_len + 1);
-		canon_line_len = 0;
-		return 1;
-	}
-
-	/*
-	 * VEOF (Ctrl+D): the partial line is read without a NL; on an empty
-	 * line it is a zero-length line, which read(2) returns as EOF.
-	 */
-	if ((unsigned char)c == tty_termios.c_cc[IR0_CC_VEOF] ||
-	    (unsigned char)c == 4)
-	{
-		if (n_tty_queue_line(&tty_ldata, canon_line,
-				     canon_line_len) != 0)
-			return 0;
-		canon_line_len = 0;
-		return 1;
-	}
-
-	if (canon_line_len + 1 >= IR0_TTY_CANON_MAX)
-		return 0;
-
-	canon_line[canon_line_len++] = c;
-	if (tty_echo_on())
-		tty_echo_char(c);
-	return 0;
 }
 
 static ir0_spinlock_t tty_lock;
@@ -464,80 +320,63 @@ static int tty_sleep_for_input(void)
 	return 1;
 }
 
-/*
- * Linux isig() (drivers/tty/n_tty.c): signal the foreground group and,
- * unless NOFLSH, discard all pending input, partial and completed lines.
- * Never schedule() here: keypress runs under IRQ1.
- */
-static void tty_isig(int sig)
+/* Echo in the echo colour; the termios processing is n_tty's. */
+static int console_ldisc_echo(void *ctx, const char *buf, size_t len)
 {
-	if (!(tty_termios.c_lflag & IR0_LFLAG_NOFLSH))
-		tty_flush_input();
+	uint8_t color = IR0_TTY_ECHO_COLOR;
+
+	(void)ctx;
+	return tty_emit_screen(&color, buf, len);
+}
+
+static void console_ldisc_signal(struct n_tty_data *ldata, int sig)
+{
+	(void)ldata;
 	kbd_reset();
 	tty_deliver_sig(sig);
 }
 
-static void tty_input_char(char c)
+/*
+ * The keyboard ring is the raw (!ICANON) read queue. In cooked mode it is
+ * not filled and must not be reset from termios (TCFLSH/TCSETSF): that
+ * races the IRQ1 producer (login garbage). Linux n_tty_flush_buffer()
+ * does not empty the i8042 either.
+ */
+static void console_ldisc_flush_raw(struct n_tty_data *ldata)
 {
-	ir0_console_keypress(c);
+	(void)ldata;
+	if (!tty_icanon_on())
+		kbd_flush();
 }
+
+static void console_ldisc_line_done(struct n_tty_data *ldata,
+				    const char *line, size_t len)
+{
+	if (len > 0 && line[len - 1] == '\n')
+	{
+		d1_12_read_diag_tty_line(len - 1, line, len);
+		d1_16_tty_line_ready((uintptr_t)(void *)ldata, len);
+	}
+	ir0_tty_smoke_line_ready();
+	/*
+	 * Wake waiters only. Scheduling from IRQ1 (keyboard -> keypress)
+	 * corrupted prev RIP -> #UD into .bss / process_t during firstboot
+	 * password Confirm; the next schedule() picks the READY reader.
+	 */
+	(void)ir0_console_wake_readers();
+}
+
+static const struct n_tty_ops console_ldisc_ops = {
+	.echo = console_ldisc_echo,
+	.signal = console_ldisc_signal,
+	.flush_raw = console_ldisc_flush_raw,
+	.line_done = console_ldisc_line_done,
+};
 
 void ir0_console_keypress(char c)
 {
-	char nc;
-	int line_done;
-	unsigned char vintr;
-	unsigned char vquit;
-
 	tty_termios_ensure();
-	nc = tty_normalize_input(c);
-	if (nc == 0)
-		return;
-
-	/*
-	 * ISIG: Ctrl+C / Ctrl+\ generate signals and are not queued as input.
-	 * Without this, Ctrl+C inserted literal 'c' into blocked readers (wc).
-	 */
-	if (tty_isig_on())
-	{
-		vintr = tty_termios.c_cc[IR0_CC_VINTR];
-		vquit = tty_termios.c_cc[IR0_CC_VQUIT];
-		if (vintr == 0)
-			vintr = 3;
-		if (vquit == 0)
-			vquit = 28;
-		if ((unsigned char)nc == vintr)
-		{
-			tty_isig(SIGINT);
-			return;
-		}
-		if ((unsigned char)nc == vquit)
-		{
-			tty_isig(SIGQUIT);
-			return;
-		}
-	}
-
-	if (tty_icanon_on())
-	{
-		line_done = tty_canon_feed(nc);
-		if (line_done)
-		{
-			ir0_tty_smoke_line_ready();
-			/*
-			 * Wake waiters only. Scheduling from IRQ1 (keyboard →
-			 * keypress) corrupted prev RIP → #UD into .bss /
-			 * process_t during firstboot password Confirm.
-			 * the next schedule() picks the READY reader.
-			 */
-			(void)ir0_console_wake_readers();
-		}
-		return;
-	}
-
-	/* Raw (!ICANON): optional echo; byte lands in the kbd ring via store. */
-	if (tty_echo_on())
-		tty_echo_char(nc);
+	(void)n_tty_receive_char(&tty_ldata, c);
 }
 
 /*
@@ -618,7 +457,7 @@ static int64_t tty_read_kernel(char *kbuf, size_t count, int nonblock)
 			{
 				char c = kbd_getc();
 
-				c = tty_normalize_input(c);
+				c = n_tty_map_input(&tty_termios, c);
 				if (c == 0)
 					continue;
 
@@ -761,16 +600,8 @@ int tty_input_bytes_available(void)
 
 static void tty_flush_input(void)
 {
-	/*
-	 * Line discipline only. The keyboard ring is the raw (!ICANON) readq;
-	 * in cooked mode it is not filled and must not be reset from termios
-	 * (TCFLSH/TCSETSF) — that races the IRQ1 producer (login garbage).
-	 * Linux n_tty_flush_buffer does not empty i8042.
-	 */
-	if (!tty_icanon_on())
-		kbd_flush();
-	canon_line_len = 0;
-	n_tty_flush_lines(&tty_ldata);
+	/* Line discipline only (console_ldisc_flush_raw() says why). */
+	n_tty_flush(&tty_ldata);
 }
 
 int ir0_console_wake_readers(void)
@@ -857,7 +688,7 @@ void ir0_console_purge_waiters_for_process(process_t *p)
 
 void ir0_console_input_enqueue(char c)
 {
-	tty_input_char(c);
+	ir0_console_keypress(c);
 }
 
 void ir0_console_on_userspace_attach(void)
