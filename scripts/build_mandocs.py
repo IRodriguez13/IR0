@@ -848,6 +848,38 @@ def install_pages(lang: str, out_dir: Path, prefix: Path) -> tuple[Path, list[st
     return man7, installed
 
 
+def prune_stale_installed_pages(lang: str, prefix: Path, installed: list[str]) -> list[Path]:
+    """Remove only pages this tool previously installed at the same prefix.
+
+    A rebuild already overwrites changed pages through ``copy2``.  The manifest
+    lets a sync also remove a page whose chapter was renamed or retired, while
+    never treating an unrelated manual in man7 as IR0-owned.
+    """
+    previous = read_install_manifest(lang)
+    if previous is None:
+        return []
+
+    previous_prefix, previous_pages = previous
+    if previous_prefix.resolve() != prefix.resolve():
+        # Keep an older installation at another prefix intact.  Its manifest
+        # remains useful to an explicit `--uninstall --prefix=...` invocation.
+        return []
+
+    man7 = prefix / "share" / "man" / "man7"
+    current = set(installed)
+    removed: list[Path] = []
+    for name in previous_pages:
+        # The manifest is local state, but still never let it escape man7.
+        if name in current or Path(name).name != name or not name.endswith(".7"):
+            continue
+        target = man7 / name
+        if target.is_file():
+            target.unlink()
+            removed.append(target)
+            print(f"removed stale {target}")
+    return removed
+
+
 def write_install_manifest(lang: str, prefix: Path, installed: list[str]) -> None:
     MANDOC_ROOT.mkdir(parents=True, exist_ok=True)
     manifest_path(lang).write_text(
@@ -1050,6 +1082,7 @@ def _run_mandocs_build(args: argparse.Namespace) -> int:
         except PermissionError as exc:
             print(ui(lang)["perm_denied"].format(path=exc.args[0]), file=sys.stderr)
             return 1
+        prune_stale_installed_pages(lang, prefix, installed)
         write_install_manifest(lang, prefix, installed)
         print("")
         print(f"Installed {len(installed)} manual pages into:")

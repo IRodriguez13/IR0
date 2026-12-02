@@ -3,7 +3,7 @@
 # Documentation / man pages — thin Makefile entry.
 # Source of truth: Documentation/mandocs/{en,esp}/ → scripts/build_mandocs.py
 #
-#   make sync-mandocs         # rebuild+install → ~/.local/share/man (no sudo)
+#   make sync-mandocs         # rebuild+sync install → ~/.local/share/man (no sudo)
 #   make man TOPIC=boot       # view without fighting MANPATH
 #   make mandocs-en / -es
 #
@@ -18,7 +18,7 @@ TOPIC ?= boot
 MAN_LANG ?= en
 
 sync-mandocs:
-	@echo "  MANDOC  sync from Documentation/mandocs (lang=$(MANDOC_SYNC_LANG))"
+	@echo "  MANDOC  rebuild + sync Documentation/mandocs (lang=$(MANDOC_SYNC_LANG))"
 	@python3 $(KERNEL_ROOT)/scripts/build_mandocs.py --lang $(MANDOC_SYNC_LANG) --yes \
 		--prefix "$(MANDOC_PREFIX)"
 	@echo ""
