@@ -38,7 +38,7 @@ man:
 		*) page="IR0-$$slug" ;; \
 	esac; \
 	pref="$(MANDOC_PREFIX)/share/man"; \
-	built="$(KERNEL_ROOT)/Documentation/mandocs/build/$(MAN_LANG)"; \
+	built="$(KERNEL_ROOT)/build/mandoc/$(MAN_LANG)"; \
 	if [ -f "$$pref/man7/$$page.7" ]; then \
 		echo "  MAN     $$page  ($$pref)"; \
 		MANPATH="$$pref:$${MANPATH:-}" man "$$page"; \
@@ -83,8 +83,8 @@ mandocs-view:
 		man ir0-krnl-es; \
 	elif man -w ir0-krnl >/dev/null 2>&1; then \
 		man ir0-krnl; \
-	elif [ -f build/mandoc/$$lang/ir0-krnl.7 ]; then \
-		man -l build/mandoc/$$lang/ir0-krnl.7; \
+	elif [ -f build/mandoc/$$lang/IR0-krnl.7 ]; then \
+		man -l build/mandoc/$$lang/IR0-krnl.7; \
 	else \
 		echo "missing manual — run: make mandocs MANDOC_LANG=$$lang"; \
 		exit 1; \
