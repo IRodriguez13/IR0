@@ -72,7 +72,7 @@ drivers. Las reglas ejecutadas por `scripts/architecture_guard.py` están tabula
 
 | Etiqueta | Ámbito | Regla |
 |----------|--------|-------|
-| `forbidden-include` | `fs/`, `kernel/syscalls/` | Sin `#include <drivers/...>` |
+| `forbidden-include` | `fs/`, `SYSCALL_SOURCES`, `kernel/entry/` | Sin `#include <drivers/...>` |
 | `missing-facade` | `includes/ir0/` | Deben existir las fachadas requeridas (`arch_port.h`, `mm_port.h`, …) |
 | `portable-no-interrupt-arch` | `fs/`, `kernel/`, `mm/`, `net/` | Sin cabeceras del backend de interrupciones de arch |
 | `fs-no-direct-arch` | `fs/` | Sin `#include <arch/...>`; usar **`ir0/arch_port.h`** |
@@ -86,7 +86,7 @@ drivers. Las reglas ejecutadas por `scripts/architecture_guard.py` están tabula
 | `kernel-no-driver-include` | `kernel/` (árbol completo) | Sin `#include <drivers/...>` |
 | `kernel-use-arch-port-facade` | `kernel/` | Sin `#include <arch/common/arch_portable.h>`; **`ir0/arch_port.h`** |
 | `bluetooth-include-scope` | Fuera de `drivers/bluetooth/` | Sin `#include <bluetooth/...>` |
-| `usercopy-no-cr3-memcpy` | `kernel/syscalls/**`, `signals.c` | Sin `load_page_directory` + `memcpy((void *)` crudo; ver [`uaccess.md`](uaccess.md) |
+| `usercopy-no-cr3-memcpy` | `SYSCALL_SOURCES`, `kernel/entry/`, `signals.c` | Sin `load_page_directory` + `memcpy((void *)` crudo; ver [`uaccess.md`](uaccess.md) |
 | `usercopy-signals` | `kernel/lib/signals.c` | Sin `memcpy((void *)` a stack user |
 | `usercopy-sys-uname` | `sys_uname` | Bounce + `copy_to_user` |
 | Recursos | `resource_register_irq`, `resource_register_ioport` | Los drivers usan [`includes/ir0/resource_registry.h`](../../includes/ir0/resource_registry.h). |

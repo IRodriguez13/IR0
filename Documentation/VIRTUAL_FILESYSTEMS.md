@@ -3,9 +3,9 @@
 > **Last verified:** 2026-11-06
 > **Source of truth:** `fs/procfs.c`, `fs/sysfs.c`, `fs/devfs.c`, `fs/heartfs.c`,
 > `fs/pseudo_fs_registry.c`, `fs/pseudo_fs_nodes.c`,
-> `kernel/syscalls/mm_syscalls.c` (`sys_sysinfo`),
+> `mm/mm_sys.c` (`sys_sysinfo`),
 > `fs/vfs_mount.c` (`vfs_statfs`), `includes/ir0/statfs.h`,
-> `kernel/test/test_procfs.c` (`procfs_pid_maps` ktest),
+> `tests/ktest/test_procfs.c` (`procfs_pid_maps` ktest),
 > [`PSEUDO_FS_HEART.md`](PSEUDO_FS_HEART.md),
 > [`KLOG.md`](KLOG.md) (`/proc/kmsg`, `/dev/kmsg`)
 
@@ -70,7 +70,7 @@ by on-disk inodes yet. Nothing is fabricated — a kernel thread with no user
 (`resident`, from `mm_count_resident_user_pages`); `shared`, `text`, `lib`,
 `data` and `dt` are `0` (no per-segment accounting yet).
 
-Runnable proof: the `procfs_pid_maps` ktest (`kernel/test/test_procfs.c`) opens
+Runnable proof: the `procfs_pid_maps` ktest (`tests/ktest/test_procfs.c`) opens
 `/proc/self/maps` and `/proc/self/statm` via `sys_open`/`sys_read` and asserts
 the format under `make kernel-tests`.
 
@@ -85,7 +85,7 @@ the format under `make kernel-tests`.
   inherited on fork. Empty for kernel threads with no exec-time env.
 
 Runnable proof: `procfs_pid_fd` and `procfs_pid_environ` ktests in
-`kernel/test/test_procfs.c`.
+`tests/ktest/test_procfs.c`.
 
 ### `/proc/self` and `/proc/[pid]/exe` symlinks
 
@@ -98,7 +98,7 @@ Runnable proof: `procfs_pid_fd` and `procfs_pid_environ` ktests in
   task has no recorded executable (e.g. kernel thread).
 
 Runnable proof: `procfs_self_symlink` and `procfs_pid_exe` ktests in
-`kernel/test/test_procfs.c`.
+`tests/ktest/test_procfs.c`.
 
 ### `/sys/kernel/mm`
 

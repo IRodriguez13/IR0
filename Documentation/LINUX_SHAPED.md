@@ -18,7 +18,7 @@ Spanish mirror: [`esp/LINUX_SHAPED.md`](esp/LINUX_SHAPED.md).
 
 | Take | Why | IR0 home |
 |------|-----|----------|
-| x86-64 syscall ABI (`rax`/`rdi`…, `-errno`) | musl / BusyBox / man pages are the spec | `kernel/syscalls/` |
+| x86-64 syscall ABI (`rax`/`rdi`…, `-errno`) | musl / BusyBox / man pages are the spec | `kernel/entry/` + owner `*_sys.c` |
 | Usercopy layering | Current mm vs explicit pgd; never CR3+`memcpy` | `copy_user.h` |
 | Simple public names (`copy_to_user`, `switch_to`, `udelay`) | Portable code must not say `arch_*` on hot paths | `includes/ir0/*.h` |
 | Observable contracts | Don't break userspace; classify before patching ports | `scripts/linux_abi/contracts.json` |
@@ -30,7 +30,7 @@ Spanish mirror: [`esp/LINUX_SHAPED.md`](esp/LINUX_SHAPED.md).
 |------|-----|
 | Linux `kernel/sched/` layout | IR0 `sched/` is the scheduler root; moving it is unpaid tree-clone debt |
 | `include/linux/*.h` dump | Facades stay small and IR0-owned |
-| One `.c` per syscall | Domain modules under `kernel/syscalls/` already exist |
+| One `.c` per syscall | Each syscall lives with its owner (`fs/<x>_sys.c`, `mm/`, `net/`, `kernel/<owner>/`, Q2) |
 | Linux Kconfig / `drivers/` clone | IR0 Kconfig + `includes/ir0/` facades |
 | A second ABI dump in `early_*.c` | Retired (Q1); `scripts/architecture_guard.py` [retired-file] rejects it ([`early-rootfs-retirement.md`](ai_driven_dev/early-rootfs-retirement.md)) |
 

@@ -5,7 +5,7 @@
 > `make build-matrix-min`, `make arch-guard`.
 
 > **Last verified:** 2026-09-01  
-> **Source of truth:** `kernel/syscalls/*`, `kernel/process/*`, `includes/ir0/*`, `scripts/architecture_guard.py`, CTR gates in `Makefile`, ktest runner in `kernel/test/test_runner.c`.
+> **Source of truth:** `kernel/entry/*`, the owners' `*_sys.c`/`syscalls.c`, `kernel/process/*`, `includes/ir0/*`, `scripts/architecture_guard.py`, CTR gates in `Makefile`, ktest runner in `tests/ktest/test_runner.c`.
 
 This document tracks **post-milestone sanitization** (not new features). Each sprint must close with green CTR gates before the next feature oleada. Canonical sprint IDs also appear in [`ROADMAP.md`](ROADMAP.md) and [`Documentation/ai_driven_dev/rules/ir0-optimization-arch-sprints.md`](ai_driven_dev/rules/ir0-optimization-arch-sprints.md).
 
@@ -34,7 +34,7 @@ This document tracks **post-milestone sanitization** (not new features). Each sp
 | Area | Change | Evidence |
 |------|--------|----------|
 | **SB16 playback** | Ping-pong static DMA buffers; DMA before PLAY; `sb16_play_pcm`; IRQ5 handler | `make smoke-sb16-probe`; `sound/sound_blaster.c` |
-| **poll ABI** | `fd_can_write_for(proc)` uses `process_fd_table(proc)` — no `current_process` swap | `kernel/syscalls/io_syscalls.c` |
+| **poll ABI** | `fd_can_write_for(proc)` uses `process_fd_table(proc)` — no `current_process` swap | `fs/io_sys.c` |
 | **MM soft-grow** | Removed heap/stack implicit +1 page on fault past VMA top | `mm/fault/page_fault.c` |
 | **IPC lock facade** | `includes/ir0/spinlock.h` on pipe read/write hot path | `kernel/lib/pipe.c` |
 | **PF debug portable** | x86 `pf_debug_*` moved to `arch/x86-64/sources/pf_debug.c` | `arch-guard` (no `arch_*` from `mm/`) |
@@ -74,7 +74,7 @@ This document tracks **post-milestone sanitization** (not new features). Each sp
 | Supplementary groups | `generic_permission()` in `fs/permissions.c`; `ir0_current_cred()` (`kernel/process/credentials.c`) carries the groups to every check, `access`/`faccessat`/`chdir` and the routed opens included | `ktest_cred_access_contract`, `make smoke-multiuser-perms` |
 | ARCH-3 lifecycle | `process_release_fds()` → `devfs_close_node()`; `fork_rollback()` releases child FDs | Code review + `kernel-tests` |
 | ARCH-4 log hygiene | Serial storms in `process_exit` / `process_destroy` / exec fail gated with `IR0_DEBUG_PROC` | Boot log on `smoke-tier1` |
-| ktest open ABI | Direct `sys_open()` from ktest must use **Linux** open bits (`KTEST_O_*` in `kernel/test/ktest_harness.h`), not `includes/ir0/fcntl.h` `O_*` (IR0 internal) | `mount_*` ktests green |
+| ktest open ABI | Direct `sys_open()` from ktest must use **Linux** open bits (`KTEST_O_*` in `tests/ktest/ktest_harness.h`), not `includes/ir0/fcntl.h` `O_*` (IR0 internal) | `mount_*` ktests green |
 | Block layer | `ata_identify` fills `ata_devices[].size`; `ata_get_size()` falls back to `capacity_bytes / 512` | `ktest_block_hda_read_contract` |
 | devfs read | `sys_read` on bound devfs FDs uses `fd_table[fd].offset` | Sequential `/dev/hda` reads |
 | sys_mount noise | No stderr flood on expected `-EBUSY` | Cleaner ktest serial |
@@ -85,7 +85,7 @@ This document tracks **post-milestone sanitization** (not new features). Each sp
 
 ## ktest ABI rule (do not regress)
 
-`sys_open(2)` in `kernel/syscalls/fs_syscalls.c` always runs `linux_open_flags_to_ir0()` on incoming flags (Linux/musl ABI).
+`sys_open(2)` in `fs/open_sys.c` always runs `linux_open_flags_to_ir0()` on incoming flags (Linux/musl ABI).
 
 | Caller | Correct flags |
 |--------|----------------|
@@ -105,7 +105,7 @@ Ordered by **risk reduction per diff size**. Each row: entry gate → files → 
 
 `kernel/syscalls.c` was **86 lines** (init + stdin wake); it is gone since:
 `syscalls_init()` lives in `kernel/entry/syscall_dispatch.c` and the stdin
-helpers in `kernel/syscalls/stdin.c`. Submodules:
+helpers in `drivers/tty/console_stdin.c`. Submodules:
 
 | File | ~Lines | Role |
 |------|--------|------|

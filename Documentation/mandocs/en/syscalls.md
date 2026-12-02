@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | vfs, process, memory |
 | Man page | IR0-syscalls (section 7) |
-| Primary sources | `kernel/entry/syscall_dispatch.c`, `kernel/syscalls/{fs_syscalls,socket_syscalls,stdin}.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `includes/ir0/copy_user.c` |
+| Primary sources | `kernel/entry/syscall_dispatch.c`, `fs/open_sys.c`, `net/socket_sys.c`, `drivers/tty/console_stdin.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `includes/ir0/copy_user.c` |
 
 ## 1. Overview
 
@@ -15,8 +15,8 @@ User programs reach the kernel through Linux-numbered syscalls on x86-64.
 The only entry is the **`syscall` instruction** (musl ABI); `int $0x80` from
 userspace is `#GP` → SIGSEGV, as on Linux without IA32 emulation. Dispatch is centralized in
 `syscall_dispatch()` with a table of `__NR_*` handlers, filled by
-`syscalls_init()` (`syscall_dispatch.c`). Handlers live in per-domain files
-under `kernel/syscalls/` (`fs_*`, `mm_*`, `io_*`, `process_*`, `socket_*`, ...).
+`syscalls_init()` (`syscall_dispatch.c`). Handlers live in files
+under their owner (`fs/<x>_sys.c`, `mm/<x>_sys.c`, `net/socket_sys.c`, `kernel/process/syscalls.c`, ...).
 
 ## 2. Internal architecture
 
@@ -85,7 +85,7 @@ Canonical contract: [`Documentation/uaccess.md`](../../uaccess.md).
 ## 5. Subsystem boundaries
 
 - `kernel/` keeps one loose file, `kernel/main.c`; syscall code goes to its
-  domain file under `kernel/syscalls/` and, per Q2, toward its owner subsystem.
+  owner subsystem's syscall file (Q2).
 - No `#include <drivers/...>` in syscall portable paths (architecture_guard).
 - Socket syscalls are wired (`socket_syscalls.c`): **AF_UNIX** stream +
   `socketpair`, and **AF_INET** `SOCK_STREAM` onto the TCP wire path. Other

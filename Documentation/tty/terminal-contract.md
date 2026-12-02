@@ -1,5 +1,5 @@
 > **Última verificación:** 2026-07-25
-> **Fuente de verdad:** `includes/ir0/console.c`, `drivers/video/console.c`, `kernel/syscalls/io_syscalls.c`, `scripts/smoke_desktop_nano_mnt.py`
+> **Fuente de verdad:** `includes/ir0/console.c`, `drivers/video/console.c`, `fs/io_sys.c`, `scripts/smoke_desktop_nano_mnt.py`
 
 # Terminal / TTY contract
 

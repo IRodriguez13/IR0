@@ -4,7 +4,7 @@
 > **Source of truth:** `drivers/tty/{console,console_backend,tty_mirror}.c`,
 > `drivers/tty/vt/vt.c`, `drivers/char/vga.c`,
 > `drivers/video/{console,fbcon,textcon,vbe,fb}.c`,
-> `kernel/printk/{klog,console}.c`, `kernel/syscalls/fs_rw.c`,
+> `kernel/printk/{klog,console}.c`, `fs/rw_sys.c`,
 > `arch/x86-64/sources/boot_arch.c`
 
 Decision Q8: split the text console into three layers, as Linux does:
@@ -22,7 +22,7 @@ Who calls whom after steps 1–7, file by file.
 | Caller | Calls | Notes |
 |--------|-------|-------|
 | `fs/devfs_console.c` (`/dev/console`, `/dev/tty`) | `ir0_console_read/write` | tty entry points |
-| `kernel/syscalls/fs_rw.c` (fd 1/2 not redirected) | `ir0_console_write`, `ir0_console_write_serial` | Same n_tty output processing as tty writes. Graphical console: serial only |
+| `fs/rw_sys.c` (fd 1/2 not redirected) | `ir0_console_write`, `ir0_console_write_serial` | Same n_tty output processing as tty writes. Graphical console: serial only |
 | `arch/x86-64/.../keyboard.c` | `ir0_console_keypress` | Input into the line discipline |
 | `drivers/tty/console.c` (tty: termios, canon, ISIG, fg pgrp, waiters) | `console_backend_write` (echo, output), `console_get_width/height/geometry` (TIOCGWINSZ), `console_backend_userspace_handoff` | tty reaches into the video console for window size |
 | `drivers/tty/console_backend.c` (facade) | `vt_*`, `tty_serial_mirror_*` | Public entry points only. Does not own the screen gate or the mirror |

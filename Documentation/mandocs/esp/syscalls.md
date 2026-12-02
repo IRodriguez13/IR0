@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | vfs, process, memory |
 | Página man | IR0-syscalls (sección 7) |
-| Fuentes principales | `kernel/entry/syscall_dispatch.c`, `kernel/syscalls/{fs_syscalls,socket_syscalls,stdin}.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `includes/ir0/copy_user.c` |
+| Fuentes principales | `kernel/entry/syscall_dispatch.c`, `fs/open_sys.c`, `net/socket_sys.c`, `drivers/tty/console_stdin.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `includes/ir0/copy_user.c` |
 
 ## 1. Visión general
 
@@ -16,7 +16,7 @@ Linux en x86-64. La única entrada es la instrucción **`syscall`**
 (ABI musl); `int $0x80` desde usuario es `#GP` → SIGSEGV. El despacho está
 centralizado en `syscall_dispatch()` con una tabla de handlers `__NR_*` que
 llena `syscalls_init()` (`syscall_dispatch.c`). Los handlers viven en archivos
-por dominio bajo `kernel/syscalls/` (`fs_*`, `mm_*`, `io_*`, `process_*`, `socket_*`, ...).
+por dominio bajo their owner (`fs/<x>_sys.c`, `mm/<x>_sys.c`, `net/socket_sys.c`, `kernel/process/syscalls.c`, ...).
 
 ## 2. Arquitectura interna
 
@@ -86,7 +86,7 @@ Contrato canónico: [`Documentation/esp/uaccess.md`](../../esp/uaccess.md)
 ## 5. Límites del subsistema
 
 - `kernel/` tiene un solo archivo suelto, `kernel/main.c`; el código de syscalls
-  va a su archivo por dominio bajo `kernel/syscalls/` y, según Q2, hacia su dueño.
+  va al archivo de syscalls de su subsistema dueño (Q2).
 - Sin `#include <drivers/...>` en rutas syscall portables (architecture_guard).
 - Syscalls de socket cableadas (`socket_syscalls.c`): stream **AF_UNIX** +
   `socketpair`, y **AF_INET** `SOCK_STREAM` al camino TCP wire. Otros

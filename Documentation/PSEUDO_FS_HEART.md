@@ -2,7 +2,7 @@
 
 > **Last verified:** 2026-07-10  
 > **Source of truth:** `fs/pseudo_fs_registry.c`, `fs/heartfs.c`, `fs/procfs.c`,  
-> `kernel/syscalls/fs_syscalls.c`, `Documentation/releases/IR0_SYSCALL_PSEUDOFS_MAP.md`,  
+> `fs/open_sys.c`, `Documentation/releases/IR0_SYSCALL_PSEUDOFS_MAP.md`,  
 > `make kernel-tests`, `make ctr`
 
 ## Architecture
@@ -47,7 +47,7 @@ name). Userspace never receives global virtual fds (`1001`/`1150`/
 
 ## Syscall module policy
 
-Domain modules under `kernel/syscalls/` only (fs / process / mm / io / net / time /
+Owner syscall files only (`fs/<x>_sys.c`, `mm/`, `net/`, `kernel/<owner>/`) (fs / process / mm / io / net / time /
 dispatch). **Forbidden:** one `.c` per syscall. See
 `~/.cursor/rules/kernel-linux/ir0-syscall-anti-fragmentation.mdc` and
 [`IR0_SYSCALL_PSEUDOFS_MAP.md`](releases/IR0_SYSCALL_PSEUDOFS_MAP.md).

@@ -19,7 +19,7 @@ userdev pilots, read **[`KTM.md`](../KTM.md)** first.
 The adoption ratchet (`make ktm-adoption-guard`, run by `test-fast`) keeps new
 `setup/pid1/*_{smoke,probe,stress}.c` harnesses from being added as serial-only
 tests. Legacy files are listed in `scripts/ktm_legacy_baseline.txt`; converting
-one to KTM means deleting its line. The in-kernel `kernel/test/test_*.c` suite
+one to KTM means deleting its line. The in-kernel `tests/ktest/test_*.c` suite
 reports through the `kernel.ktest` KTM scenario (`ktest_bridge.c`), and the
 guard verifies that bridge plus the `kernel-tests` PASS gate. The guard also
 checks that every `tests/ktm/userdev` pilot includes `libktm_user.h` and every

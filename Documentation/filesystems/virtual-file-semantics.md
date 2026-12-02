@@ -1,5 +1,5 @@
 > **Última verificación:** 2026-07-25
-> **Fuente de verdad:** `fs/devfs.c`, `fs/pseudo_fs_registry.c`, `fs/procfs.c`, `ktm/klog.c`, `kernel/syscalls/fs_syscalls.c`
+> **Fuente de verdad:** `fs/devfs.c`, `fs/pseudo_fs_registry.c`, `fs/procfs.c`, `ktm/klog.c`, `fs/open_sys.c`
 
 # Virtual file read semantics
 

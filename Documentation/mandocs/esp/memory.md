@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | boot, process, syscalls |
 | Página man | IR0-memory (sección 7) |
-| Fuentes principales | `mm/alloc/pmm.c`, `mm/paging/paging.c`, `mm/alloc/allocator.c`, `mm/alloc/kmem.c`, `mm/reclaim/oom.c`, `mm/reclaim/oom_kill.c`, `mm/fault/page_fault.c`, `kernel/syscalls/mm_syscalls.c`, `fs/binfmt_elf.c` |
+| Fuentes principales | `mm/alloc/pmm.c`, `mm/paging/paging.c`, `mm/alloc/allocator.c`, `mm/alloc/kmem.c`, `mm/reclaim/oom.c`, `mm/reclaim/oom_kill.c`, `mm/fault/page_fault.c`, `mm/mm_sys.c`, `fs/binfmt_elf.c` |
 
 ## 1. Visión general
 
@@ -26,7 +26,7 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 | Paging | `mm/paging/paging.c` | `map_page_in_directory`, mapas user/supervisor, auditoría OOM |
 | Política OOM | `mm/reclaim/oom.c` | Badness/eligibilidad pura y orden determinista de víctimas |
 | Killer OOM | `mm/reclaim/oom_kill.c` | Recorrido del registro, `SIGKILL`, hook de reintento (`oom_handle_alloc_failure`) |
-| Syscalls | `kernel/syscalls/mm_syscalls.c`, `mm_brk.c` | `sys_mmap`, `sys_brk`, `sys_munmap` |
+| Syscalls | `mm/mm_sys.c`, `mm_brk.c` | `sys_mmap`, `sys_brk`, `sys_munmap` |
 | ELF | `fs/binfmt_elf.c` | PT_LOAD vía `map_user_region_in_directory` |
 
 **Layout fijo (`config.h` / boot):**

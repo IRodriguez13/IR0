@@ -216,60 +216,60 @@ in its group, so it cannot hide the others.
 
 | # | Syscall | Case (conformance / red) | Linux | IR0 | ISA | Suspected file |
 |---|---------|--------------------------|-------|-----|-----|----------------|
-| F1 | openat, newfstatat | fs_open_errors, stat_empty_path / fs_empty_path_enoent | `""` → ENOENT | EINVAL | both | kernel/syscalls/fs_syscalls.c `sys_openat`, fs_meta.c `sys_newfstatat` (path copy) |
-| F2 | mkdirat | dir_mkdir_rmdir / fs_mkdir_missing_parent_enoent | missing parent → ENOENT | EACCES | both | kernel/syscalls/fs_path_syscalls.c `sys_mkdirat` |
-| F3 | lseek | fs_lseek_whence / fs_lseek_pipe_espipe | pipe → ESPIPE | 0 | both | kernel/syscalls/io_syscalls.c `sys_lseek` |
-| F4 | fcntl F_SETFL | fd_fcntl_flags / fs_setfl_append_sticks | O_APPEND settable | dropped | both | kernel/syscalls/io_syscalls.c `sys_fcntl` |
-| F5 | getdents64 | dir_getdents64 / fs_getdents64_lists_dot_entries | lists `.` and `..` | omitted | both | kernel/syscalls/fs_dirent.c `sys_getdents64` |
-| F6 | symlinkat + fstatat NOFOLLOW | stat_symlink / fs_lstat_symlink | S_ISLNK | ENOENT | both | kernel/syscalls/fs_meta.c `sys_symlinkat`, `sys_newfstatat` |
-| F7 | getcwd | dir_chdir_getcwd / fs_getcwd_counts_nul | returns strlen+1 | strlen | both | kernel/syscalls/fs_path_syscalls.c:690 `sys_getcwd` |
+| F1 | openat, newfstatat | fs_open_errors, stat_empty_path / fs_empty_path_enoent | `""` → ENOENT | EINVAL | both | fs/open_sys.c `sys_openat`, fs_meta.c `sys_newfstatat` (path copy) |
+| F2 | mkdirat | dir_mkdir_rmdir / fs_mkdir_missing_parent_enoent | missing parent → ENOENT | EACCES | both | fs/path_sys.c `sys_mkdirat` |
+| F3 | lseek | fs_lseek_whence / fs_lseek_pipe_espipe | pipe → ESPIPE | 0 | both | fs/io_sys.c `sys_lseek` |
+| F4 | fcntl F_SETFL | fd_fcntl_flags / fs_setfl_append_sticks | O_APPEND settable | dropped | both | fs/io_sys.c `sys_fcntl` |
+| F5 | getdents64 | dir_getdents64 / fs_getdents64_lists_dot_entries | lists `.` and `..` | omitted | both | fs/dirent_sys.c `sys_getdents64` |
+| F6 | symlinkat + fstatat NOFOLLOW | stat_symlink / fs_lstat_symlink | S_ISLNK | ENOENT | both | fs/meta_sys.c `sys_symlinkat`, `sys_newfstatat` |
+| F7 | getcwd | dir_chdir_getcwd / fs_getcwd_counts_nul | returns strlen+1 | strlen | both | fs/path_sys.c:690 `sys_getcwd` |
 | F8 | execve | proc_exec_errors / fs_execve_non_executable_eacces | file without x bit → EACCES | ENOENT | both | fs/exec.c `sys_execveat` |
 | F9 | fstat / fstatat | stat_fstat_regular, stat_umask, stat_fifo_and_dir, dir_openat_dirfd / fs_stat_layout_matches_isa | asm-generic `struct stat` on arm64 | x86_64 layout (mode reads as nlink) | arm64 | includes/ir0/stat.h (one layout for both ISAs) |
 | F10 | openat, newfstatat | fs_open_errors, stat_empty_path / fs_file_component_enotdir | regular file as a path component → ENOTDIR | ENOENT | both | fs/vfs_namei.c `vfs_stat`, fs/vfs_file.c `vfs_open` |
-| F11 | unlinkat AT_REMOVEDIR | dir_mkdir_rmdir / fs_rmdir_nonempty_enotempty | non-empty → ENOTEMPTY | tree removed | both | kernel/syscalls/fs_meta.c `sys_unlinkat` |
+| F11 | unlinkat AT_REMOVEDIR | dir_mkdir_rmdir / fs_rmdir_nonempty_enotempty | non-empty → ENOTEMPTY | tree removed | both | fs/meta_sys.c `sys_unlinkat` |
 | F12 | execve | — / fs_execve_long_arg, fs_execve_e2big | strings up to MAX_ARG_STRLEN; overflow → E2BIG | 256-byte copies, EFAULT | both | fs/exec.c `sys_exec` |
-| F13 | openat O_NOFOLLOW | stat_symlink / fs_open_nofollow_eloop | symlink → ELOOP | opens the target | both | kernel/syscalls/fs_syscalls.c `sys_open_vfs_resolved` |
+| F13 | openat O_NOFOLLOW | stat_symlink / fs_open_nofollow_eloop | symlink → ELOOP | opens the target | both | fs/open_sys.c `sys_open_vfs_resolved` |
 | F14 | openat O_DIRECTORY | fs_open_errors / fs_open_directory_on_file_enotdir | arm64 values (040000) → ENOTDIR | x86_64 values, flag lost | arm64 | includes/ir0/open_flags.h |
-| F15 | unlinkat, openat on a directory | fs_open_errors, dir_mkdir_rmdir / fs_unlink_dir_eisdir, fs_open_dir_for_write_eisdir | EISDIR | tree removed / fd / replaced by a file | both | kernel/syscalls/fs_meta.c, fs/vfs_file.c |
+| F15 | unlinkat, openat on a directory | fs_open_errors, dir_mkdir_rmdir / fs_unlink_dir_eisdir, fs_open_dir_for_write_eisdir | EISDIR | tree removed / fd / replaced by a file | both | fs/meta_sys.c, fs/vfs_file.c |
 | S1 | rt_sigprocmask | sig_kill_stop_uncatchable / sig_kill_stop_not_blockable | SIGKILL/SIGSTOP never blocked | **fixed**: every user mask goes through `set_current_blocked()` | both | kernel/signals/signals.c `set_current_blocked` |
 | S2 | rt_sigaction SA_RESETHAND | sig_resethand / sig_sa_resethand_resets | handler is SIG_DFL after delivery | old handler reported | both | kernel/signals/signals.c:248 vs `sys_rt_sigaction` storage |
-| S3 | rt_sigsuspend | sig_sigsuspend / sig_sigsuspend_returns_eintr | -EINTR | 0 | both | kernel/syscalls/process_syscalls.c `sys_rt_sigsuspend` |
-| S4 | nanosleep | sig_nanosleep_eintr / sig_nanosleep_eintr_from_other_process | caught signal from another process → EINTR | sleeps the full time | both | kernel/syscalls/io_syscalls.c `sys_nanosleep` (wakeup on signal) |
-| S5 | wait4 | proc_wait_echild / sig_wait4_bad_options_einval | bad options → EINVAL | **fixed** (`WAIT4_VALID_OPTIONS`) | both | kernel/syscalls/process_syscalls.c `sys_wait4` |
+| S3 | rt_sigsuspend | sig_sigsuspend / sig_sigsuspend_returns_eintr | -EINTR | 0 | both | kernel/process/syscalls.c `sys_rt_sigsuspend` |
+| S4 | nanosleep | sig_nanosleep_eintr / sig_nanosleep_eintr_from_other_process | caught signal from another process → EINTR | sleeps the full time | both | fs/io_sys.c `sys_nanosleep` (wakeup on signal) |
+| S5 | wait4 | proc_wait_echild / sig_wait4_bad_options_einval | bad options → EINVAL | **fixed** (`WAIT4_VALID_OPTIONS`) | both | kernel/process/syscalls.c `sys_wait4` |
 | S6 | signal delivery | sig_handler_runs, sig_sigchld_on_exit / sig_handler_gets_signum | handler x0 = signal number | 0 | arm64 | arch/arm64 signal frame setup (`signal_redirect_irq_frame`) |
-| K1 | kill(-1, sig) | fuzzer / sig_kill_all_spares_caller | skips init, the caller and kernel tasks | **fixed** (Linux `kill_something_info()`) | both | kernel/syscalls/process_syscalls.c `sys_kill` |
-| S7 | read on a stream socket | sig_socket_read_restarts | SA_RESTART restarts the read | **fixed**: polling sleeps return `-ERESTARTSYS` | both | kernel/syscalls/io_syscalls.c `syscall_sleep_ms_locked` |
+| K1 | kill(-1, sig) | fuzzer / sig_kill_all_spares_caller | skips init, the caller and kernel tasks | **fixed** (Linux `kill_something_info()`) | both | kernel/process/syscalls.c `sys_kill` |
+| S7 | read on a stream socket | sig_socket_read_restarts | SA_RESTART restarts the read | **fixed**: polling sleeps return `-ERESTARTSYS` | both | fs/io_sys.c `syscall_sleep_ms_locked` |
 | S8 | rt_sigreturn | sig_sigreturn_delivers_unmasked | a signal the restored mask unblocks runs before the interrupted code | **fixed**: `do_signal()` on rt_sigreturn's way out | both | kernel/signals/signals.c `do_signal` |
 | S9 | default actions | sig_default_action_terminates | SIGPROF/SIGSYS/SIGXCPU/SIGVTALRM terminate | **fixed**; before, they stayed pending and blocking syscalls restarted forever (fuzzer x86_64 seed 3 batch 8) | both | kernel/signals/signals.c `get_signal` |
 | S10 | asynchronous delivery | sig_kill_cpu_bound_child | SIGTERM kills a child spinning in userspace | **fixed**: preemption and `do_signal()` on the interrupt return to userspace (`irqentry_exit_to_user_mode()`, kernel/irq/entry.c), on top of per-task FP/SIMD state; before, the spinner kept the only CPU and the guest stopped | both | arch IRQ exit (x86 `isr_handler64`, arm64 `arm64_exc_irq_el1`) |
-| M1 | mmap | mm_mmap_einval / mm_mmap_requires_private_or_shared | no MAP_PRIVATE/SHARED → EINVAL | succeeds | both | kernel/syscalls/mm_syscalls.c `sys_mmap` |
-| M2 | mmap | mm_mmap_huge_enomem / mm_mmap_huge_enomem | 1 TiB → ENOMEM | EINVAL | both | kernel/syscalls/mm_syscalls.c `sys_mmap` |
-| M3 | munmap | mm_munmap_then_segv / mm_munmap_hole_succeeds | unmapped range → 0 | EINVAL | both | kernel/syscalls/mm_vma.c |
-| M4 | mprotect PROT_NONE | mm_mprotect_readonly / mm_prot_none_faults | read faults (SIGSEGV) | readable | both | kernel/syscalls/mm_syscalls.c `sys_mprotect` / PTE encoding |
+| M1 | mmap | mm_mmap_einval / mm_mmap_requires_private_or_shared | no MAP_PRIVATE/SHARED → EINVAL | succeeds | both | mm/mm_sys.c `sys_mmap` |
+| M2 | mmap | mm_mmap_huge_enomem / mm_mmap_huge_enomem | 1 TiB → ENOMEM | EINVAL | both | mm/mm_sys.c `sys_mmap` |
+| M3 | munmap | mm_munmap_then_segv / mm_munmap_hole_succeeds | unmapped range → 0 | EINVAL | both | mm/mmap.c |
+| M4 | mprotect PROT_NONE | mm_mprotect_readonly / mm_prot_none_faults | read faults (SIGSEGV) | readable | both | mm/mm_sys.c `sys_mprotect` / PTE encoding |
 | M5 | mmap MAP_SHARED anon | mm_shared_anon_fork / mm_shared_anon_survives_fork | shared with the child | copied (COW) | both | mm/paging/paging_fork.c (fork copies shared VMAs as private) |
 | M6 | clock_gettime | time_clock_gettime / time_clock_process_cputime | CLOCK_PROCESS_CPUTIME_ID works | EINVAL | both | kernel/time/time_sys.c |
 | M7 | clock_gettime | time_clock_gettime / time_realtime_from_rtc | REALTIME from RTC | near 0 | arm64 | arch/arm64/sources/rtc.c, drivers/timer/clock_system.c |
 | M8 | munmap of an ELF text page | mm_unmapped_segv_handler_kills_task | page unmapped; a fault whose handler is gone kills with SIGSEGV | munmap fails (child exit 60), the handler keeps running | both | kernel/syscalls/mm_vma.c (ELF image pages are not unmappable VMAs) |
-| M9 | mmap MAP_FIXED, munmap | fuzzer / mm_mmap_fixed_over_kernel_pages_is_harmless | plain user range | MAP_FIXED over the identity-mapped kernel heap (0x40800000) stops the guest; so does the fuzzer's `munmap(0x40800000, 1 GiB)` (replay: `make ir0-fuzz-arm64 SEED=3 COUNT=5000 BATCH=5 TRACE=1`, not reduced to a red case yet) | arm64 | kernel/syscalls/mm_syscalls.c `sys_mmap`, kernel/syscalls/mm_vma.c (no check against supervisor mappings) |
-| N1 | socket | sock_create_errors / sock_bad_family_eafnosupport | unknown family → EAFNOSUPPORT | EPROTOTYPE | both | kernel/syscalls/socket_syscalls.c:210 |
-| N2 | sendto | sock_not_a_socket / sock_send_non_socket_enotsock | non-socket fd → ENOTSOCK | EINVAL | both | kernel/syscalls/socket_syscalls.c `sys_sendto` |
-| N3 | bind | sock_bind_errors / sock_bind_twice_einval | bound socket → EINVAL | 0 | both | kernel/syscalls/socket_syscalls.c:290 |
-| N4 | connect | sock_connect_errors / sock_connect_missing_path_enoent | missing path → ENOENT | ECONNREFUSED | both | kernel/syscalls/socket_syscalls.c:708 |
-| N5 | getsockname | sock_getsockname / sock_getsockname_returns_path | bound path | other path | both | kernel/syscalls/socket_syscalls.c:1490 |
-| N6 | socketpair/bind SOCK_DGRAM | sock_pair_dgram_boundaries, sock_dgram_bound_sendto / sock_unix_dgram_supported, sock_unix_dgram_send_recv, sock_unix_dgram_msg | AF_UNIX datagrams | EPROTOTYPE / EINVAL | both | kernel/syscalls/socket_syscalls.c (no AF_UNIX DGRAM) |
-| N7 | bind | sock_bind_errors / sock_bind_null_addr_efault | NULL address → EFAULT | EINVAL | both | kernel/syscalls/socket_syscalls.c `sys_bind` |
-| N8 | bind | sock_bind_errors / sock_bind_missing_dir_enoent | missing parent directory → ENOENT | 0 | both | kernel/syscalls/socket_syscalls.c `sys_bind` |
-| N9 | sendto (UDP) | — / sock_udp_send_uses_peer | no address: connected peer, else EDESTADDRREQ | EINVAL | both | kernel/syscalls/socket_syscalls.c `sys_sendto` |
+| M9 | mmap MAP_FIXED, munmap | fuzzer / mm_mmap_fixed_over_kernel_pages_is_harmless | plain user range | MAP_FIXED over the identity-mapped kernel heap (0x40800000) stops the guest; so does the fuzzer's `munmap(0x40800000, 1 GiB)` (replay: `make ir0-fuzz-arm64 SEED=3 COUNT=5000 BATCH=5 TRACE=1`, not reduced to a red case yet) | arm64 | mm/mm_sys.c `sys_mmap`, kernel/syscalls/mm_vma.c (no check against supervisor mappings) |
+| N1 | socket | sock_create_errors / sock_bad_family_eafnosupport | unknown family → EAFNOSUPPORT | EPROTOTYPE | both | net/socket_sys.c:210 |
+| N2 | sendto | sock_not_a_socket / sock_send_non_socket_enotsock | non-socket fd → ENOTSOCK | EINVAL | both | net/socket_sys.c `sys_sendto` |
+| N3 | bind | sock_bind_errors / sock_bind_twice_einval | bound socket → EINVAL | 0 | both | net/socket_sys.c:290 |
+| N4 | connect | sock_connect_errors / sock_connect_missing_path_enoent | missing path → ENOENT | ECONNREFUSED | both | net/socket_sys.c:708 |
+| N5 | getsockname | sock_getsockname / sock_getsockname_returns_path | bound path | other path | both | net/socket_sys.c:1490 |
+| N6 | socketpair/bind SOCK_DGRAM | sock_pair_dgram_boundaries, sock_dgram_bound_sendto / sock_unix_dgram_supported, sock_unix_dgram_send_recv, sock_unix_dgram_msg | AF_UNIX datagrams | EPROTOTYPE / EINVAL | both | net/socket_sys.c (no AF_UNIX DGRAM) |
+| N7 | bind | sock_bind_errors / sock_bind_null_addr_efault | NULL address → EFAULT | EINVAL | both | net/socket_sys.c `sys_bind` |
+| N8 | bind | sock_bind_errors / sock_bind_missing_dir_enoent | missing parent directory → ENOENT | 0 | both | net/socket_sys.c `sys_bind` |
+| N9 | sendto (UDP) | — / sock_udp_send_uses_peer | no address: connected peer, else EDESTADDRREQ | EINVAL | both | net/socket_sys.c `sys_sendto` |
 | N10 | sendto (UDP) | — / sock_udp_sendto_overrides_peer | explicit address wins over the peer | peer port, explicit IP | both | net/sock_udp.c `sock_udp_sendto` |
 | N11 | sendmsg SCM_RIGHTS | — / sock_unix_stream_scm_rights | descriptor delivered | EINVAL (`fd_entry_t` outgrew the rights slot) | both | **fixed**: includes/ir0/sock_stream.h, build-time size assert |
-| U1 | pipe2 | — / uaccess_pipe2_flags_before_copy | bad flags → EINVAL before the array | EFAULT | both | **fixed**: kernel/syscalls/io_syscalls.c |
+| U1 | pipe2 | — / uaccess_pipe2_flags_before_copy | bad flags → EINVAL before the array | EFAULT | both | **fixed**: fs/io_sys.c |
 | U2 | wait4 | — / uaccess_wait4_bad_status_reaps | child reaped, then EFAULT | child left a zombie | both | **fixed**: kernel/process/wait.c |
 | U3 | clock_gettime | — / uaccess_clock_gettime_clock_first | unknown clock → EINVAL | EFAULT | both | **fixed**: kernel/time/time_sys.c |
-| U4 | futex | — / uaccess_futex_unknown_op_enosys | unknown op → ENOSYS | EFAULT | both | **fixed**: kernel/syscalls/process_syscalls.c |
+| U4 | futex | — / uaccess_futex_unknown_op_enosys | unknown op → ENOSYS | EFAULT | both | **fixed**: kernel/process/syscalls.c |
 | U5 | recvmsg (stream) | — / uaccess_recvmsg_fault_keeps_data_and_rights | a faulting copy keeps data and SCM_RIGHTS | both lost | both | **fixed**: payload via `sock_stream_recv_user()`, rights after it |
 | U6 | sendmsg (stream) | — / uaccess_sendmsg_fault_sends_nothing | a faulting iovec sends nothing | earlier iovecs sent | both | **fixed**: payload copied in before queuing |
-| U7 | recvfrom (UDP) | — / uaccess_recvfrom_bad_addr_consumes | datagram consumed, then EFAULT | datagram kept | both | **fixed**: kernel/syscalls/socket_syscalls.c |
-| U8 | mmap MAP_FIXED, mprotect | — / uaccess_mmap_fixed_beyond_user_enomem, uaccess_mprotect_beyond_user_enomem | beyond user space → ENOMEM | EINVAL / EFAULT | both | **fixed**: kernel/syscalls/mm_syscalls.c (`mm_user_range_mappable()` decides) |
+| U7 | recvfrom (UDP) | — / uaccess_recvfrom_bad_addr_consumes | datagram consumed, then EFAULT | datagram kept | both | **fixed**: net/socket_sys.c |
+| U8 | mmap MAP_FIXED, mprotect | — / uaccess_mmap_fixed_beyond_user_enomem, uaccess_mprotect_beyond_user_enomem | beyond user space → ENOMEM | EINVAL / EFAULT | both | **fixed**: mm/mm_sys.c (`mm_user_range_mappable()` decides) |
 
 ### Red/green workflow for the owner of a bug
 

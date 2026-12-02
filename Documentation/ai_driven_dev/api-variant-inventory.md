@@ -17,7 +17,7 @@ until they integrate; re-audit afterwards):
 
 | Branch | Touches | Families marked below |
 |--------|---------|-----------------------|
-| `refactor/blocking-linux` | `kernel/syscalls/process_syscalls.c`, `syscall_dispatch.c`, sigreturn/restart selftests | Signals, syscall resume (`syscall_resume_rax`) |
+| `refactor/blocking-linux` | `kernel/process/syscalls.c`, `syscall_dispatch.c`, sigreturn/restart selftests | Signals, syscall resume (`syscall_resume_rax`) |
 | switch series (already on dev at `3fac1100`) | `sched/switch/*` | Context switch |
 | `refactor/mm-diag-headers` | `mm/page_fault*.c`, `mm/page_fault_diag.c` -> `mm/diag.c`, `includes/ir0/mm_diag.h`, `kernel/mm_diag.c` | Page-fault logging, mm diag |
 | `fix/security-2` | mm COW/mprotect selftests | Page map/protect |
@@ -63,8 +63,8 @@ Hand-posted signals that bypass `send_signal` (one API rule):
 
 | Site | Code | Fix |
 |------|------|-----|
-| `kernel/syscalls/fs_rw.c:253`, `:264` | `signal_pending |= SIGNAL_MASK(SIGPIPE)` twice, copy of the SIG_IGN check | `send_signal(current pid, SIGPIPE)` (Linux `send_sig(SIGPIPE, current, 0)`) |
-| `kernel/syscalls/process_syscalls.c:1958` | `signal_pending |= SIGNAL_MASK(SIGSEGV)` on bad sigreturn frame | Linux `force_sigsegv()`; `kernel/signals/signals.c:680` already has a private `signal_force_segv` that should become the one helper (blocking branch is rewriting this exact code) |
+| `fs/rw_sys.c:253`, `:264` | `signal_pending |= SIGNAL_MASK(SIGPIPE)` twice, copy of the SIG_IGN check | `send_signal(current pid, SIGPIPE)` (Linux `send_sig(SIGPIPE, current, 0)`) |
+| `kernel/process/syscalls.c:1958` | `signal_pending |= SIGNAL_MASK(SIGSEGV)` on bad sigreturn frame | Linux `force_sigsegv()`; `kernel/signals/signals.c:680` already has a private `signal_force_segv` that should become the one helper (blocking branch is rewriting this exact code) |
 | `kernel/signals/signals.c:299`, `:439`, `:680` | Internal posting | fine (owner) |
 
 `includes/ir0/signal_irq.h` (13 arch-implemented hooks, x86-64 and arm64
@@ -120,7 +120,7 @@ Header `includes/ir0/copy_user.h` (`mm/copy_user.c`, `mm/paging_uaccess.c`).
 | mm internals (the copy itself, fault classification) | `mm/paging_uaccess.c:117,156,192`, `mm/copy_user.c:35`, `mm/page_fault_user.c:194`, `mm/page_fault_kernel.c:28` | KEEP, mm-private |
 | "Is this IP/SP a user address" for task state | `sched/switch/kernel_resume.c:47,64,68,87,88`, `kernel/process/core.c:33,341,369`, `kernel/process/wait_audit.c:20,22` | MERGE into one semantic predicate (`task_ip_is_user()`-style, owned by process/arch) — these are not syscall pointers |
 | Handler / restorer / sigcontext IP checks (no copy, Linux `access_ok`) | `kernel/signals/signals.c:169,603,849,977,988,1188` | use `access_ok` |
-| mmap/munmap/mprotect/brk/futex/prctl ranges | `kernel/syscalls/mm_syscalls.c:158,594,723,798,850,1003,1059`, `mm_brk.c:88`, `process_syscalls.c:704,1734` | use `access_ok` (Linux checks `TASK_SIZE`/`access_ok` here) |
+| mmap/munmap/mprotect/brk/futex/prctl ranges | `mm/mm_sys.c:158,594,723,798,850,1003,1059`, `mm_brk.c:88`, `process_syscalls.c:704,1734` | use `access_ok` (Linux checks `TASK_SIZE`/`access_ok` here) |
 
 ### 1.3 Strings and memory helpers — DONE (lane S, `refactor/inventory-lanes`)
 
@@ -284,7 +284,7 @@ Header `includes/ir0/clock.h` (`drivers/timer/clock_system.c`).
 | `heap_alloc` / `heap_free` (`mm/allocator.h`) | mm-private | 3 / 5 | KEEP private (guarded by `[kmem-single-api]`) |
 | `dma_alloc` / `dma_free` / `dma_sync_for_*` / `dma_map_mmio` | `ir0/dma.h` | 2 / 2 / 3 / 1 | KEEP (Linux names, both arches) |
 | `mm_alloc_frame(ctx)` | `ir0/mm_alloc.h` | 9 | KEEP as the one frame allocator (adds direct reclaim) |
-| `pmm_alloc_frame` | `mm/pmm.h` | 12 | PRIVATE to mm: non-mm users (`kernel/syscalls/mm_syscalls.c`, `ipc/sysv_shm.c`, `arch/x86-64/sources/task_stack.c`) skip reclaim; `mm/pmm.h` is also included by `fs/binfmt_elf.c` and `kernel/boot/boot_init.c` |
+| `pmm_alloc_frame` | `mm/pmm.h` | 12 | PRIVATE to mm: non-mm users (`mm/mm_sys.c`, `ipc/sysv_shm.c`, `arch/x86-64/sources/task_stack.c`) skip reclaim; `mm/pmm.h` is also included by `fs/binfmt_elf.c` and `kernel/boot/boot_init.c` |
 | `pmm_free_frame` vs `pmm_frame_put` | `mm/pmm.h` | 17 / 10 | MERGE: `pmm_free_frame` is literally `pmm_frame_put` |
 | `pmm_init` | `mm/pmm.h` | 0 | DELETE (`pmm_init_ranges` is used) |
 | `page_table_frame_alloc` / `_free` | `ir0/page_table_pool.h` | 4 / 6 | KEEP (dedicated pool) |
@@ -303,7 +303,7 @@ conditionals:
 | `kernel/entry/syscall_dispatch.c:91`, `:116`, `:454` | `CONFIG_ENABLE_NETWORKING` | socket syscall wrappers and table slots | Build `socket_syscalls.c` only with networking and give `syscall_dispatch` a `net_syscalls_register(table)` hook (stub returns nothing when disabled); coordinate with `refactor/net-fs-split` |
 | `kernel/signals/signals.c:255` | `SIGNAL_DELIVER_LOG` | delivery klog with `cr2=`/`rip=`/`rsp=` tags | `signal_trace_deliver()` in a `kernel/signals/signal_diag.c` |
 | `kernel/signals/signals.c:266` | `CONFIG_KTM_FLIGHT` | two `KTM_FLIGHT` records | same hook; KTM flight wrapper compiles to nothing when disabled |
-| `kernel/signals/signals.c:403`, `:449`, `kernel/signals/default_action.c:82`, `kernel/process/exit.c:60`, `kernel/process/wait.c:185`, `kernel/syscalls/process_syscalls.c:1626` | `IR0_DEBUG_PROC` | `[SIGTERM_AUDIT]` klog | `signal_trace_*()` / `process_trace_*()` hooks in a diag file (stubbed when the debug config is off) |
+| `kernel/signals/signals.c:403`, `:449`, `kernel/signals/default_action.c:82`, `kernel/process/exit.c:60`, `kernel/process/wait.c:185`, `kernel/process/syscalls.c:1626` | `IR0_DEBUG_PROC` | `[SIGTERM_AUDIT]` klog | `signal_trace_*()` / `process_trace_*()` hooks in a diag file (stubbed when the debug config is off) |
 | `kernel/signals/signals.c:456`, `:716`, `:725`, `:776`, `:851`, `:1124`, `kernel/process/wait.c:67` | `DEBUG_PROCESS` | narrative klog lines | delete (noise) or the same hooks |
 | `kernel/process/core.c:136`, `:144` | `CONFIG_DEBUG_ISRABI` | `[ISRABI][IRQ_SAVE]` klog on the IRQ save path | `process_trace_irq_save()` hook |
 | `kernel/process/exit_bind.c:17`, `:85` | `CONFIG_ENABLE_NETWORKING` | socket cleanup on exit | `net_files_exit()` stub header |
@@ -336,8 +336,8 @@ scanned (hardware register vocabulary, and HCI "rsp" = response).
 
 | Location | Identifier / concept | Neutral replacement |
 |----------|----------------------|---------------------|
-| `includes/ir0/process.h:264` + 10 files (`core.c`, `signal_enter.c`, `wait.c`, `signals.c`, `process_syscalls.c`, `syscall_dispatch.c`, `sched/switch/kernel_resume.c`, arch `context.c` x2, `kernel/test/test_ktm_sched.c`) | `syscall_resume_rax` | **Gone** (blocking rework); ledger lines removed |
-| `includes/ir0/signal_syscall_resume.h:91-111`, `kernel/syscalls/process_syscalls.c:1982-2026` | `resume_rax` | **Gone** (blocking rework); ledger lines removed |
+| `includes/ir0/process.h:264` + 10 files (`core.c`, `signal_enter.c`, `wait.c`, `signals.c`, `process_syscalls.c`, `syscall_dispatch.c`, `sched/switch/kernel_resume.c`, arch `context.c` x2, `tests/ktest/test_ktm_sched.c`) | `syscall_resume_rax` | **Gone** (blocking rework); ledger lines removed |
+| `includes/ir0/signal_syscall_resume.h:91-111`, `kernel/process/syscalls.c:1982-2026` | `resume_rax` | **Gone** (blocking rework); ledger lines removed |
 | `includes/ir0/syscall_frame.h:37`, `:43`; `includes/ir0/process.h:565`, `:781`; `kernel/process/core.c:186-232` | `rip_hw`, `rax` params (`stack_r9_slot` is gone) (`process_capture_syscall_frame_at_entry`, `process_syscall_restore_exit_regs`) | `entry_ip`, `exit_frame`; the r9-slot contract belongs in `arch/x86-64` |
 | `includes/ir0/task_ops.h:34` | `rax` param of `task_apply_syscall_frame` | `retval` |
 | `includes/ir0/process.h:591-594` | `fork_restore_emit_pre_iretq`, `fork_ret_first_syscall_entry(rax_hw, rip_hw, rsp_hw)`, `fork_flow_note_kernel_entry(rip_hw, ...)` | `fork_trace_before_user_return`, `(retval, ip, sp)`; these are arch hook prototypes and could move to an arch hook header |
@@ -349,7 +349,7 @@ scanned (hardware register vocabulary, and HCI "rsp" = response).
 | `includes/ir0/ktm/stack_watch.h:20`, `ktm/stack_watch.c` | `ktm_stack_watch(uint64_t rsp)` | `sp` |
 | `kernel/signals/signals.c:58-70`, `:211`, `:999`, `:931-959` | `signal_rip_is_registered_handler(p, rip)`, `snap_rdi`, `snap_rsi` | `signal_ip_is_registered_handler(ip)`, `snap_arg0/1` |
 | `fs/binfmt_elf.c:1513-2042` | `exec_commit_ctx.{task_cr3_entry, active_cr3_entry, entry_rip, task_rip_final, task_rsp_final}` | `{task_root, active_root, entry_ip, final_ip, final_sp}` |
-| `kernel/syscalls/fs_path_syscalls.c:154-162` | local `rflags` (means remount flags) | `remount_flags` (misleading name only) |
+| `fs/path_sys.c:154-162` | local `rflags` (means remount flags) | `remount_flags` (misleading name only) |
 | `drivers/timer/acpi/acpi_pm.c:125-147` | `cr3`, `pml4`, `& ~0xFFF` decode of the root | `map_page_in_directory(paging_current_address_space(), ...)` |
 | `ktm/d1_12_read_diag.c` (26), `ktm/d1_13_malloc_pf_diag.c` (7), `ktm/ktm_panic_class.c` (6), `ktm/include/d1_1{2,3}_*.h` (10), `ktm_probe_diag.[ch]` (4), `ktm/include/ktm.h` (2) | `pre_rax..pre_r10`, `magic_rax`, `USER_RIP_LO/HI`, ... | diag snapshots of x86 syscall registers: read them through `syscall_frame_arg(i)` / `task_get_ip/sp`, or move the x86-only probes under `arch/x86-64` |
 
@@ -389,7 +389,7 @@ through `switch_trace()` in `sched/switch/diag.c`), `mm/page_fault.c`,
   `kernel/entry/syscall_dispatch.c` (`config.h`).
 - Public definitions living in the wrong file: `get_process_fd_table`,
   `fd_slot_*` and `ensure_devfs_init` are defined in
-  `kernel/syscalls/io_syscalls.c`.
+  `fs/io_sys.c`.
 - `includes/ir0/paging.h` re-exports the whole of `mm/paging.h`.
 
 ---
@@ -400,7 +400,7 @@ Each item is one red/green (bug) or green/green (refactor) commit series.
 Items in the same lane touch disjoint files and can run in parallel; items
 in one lane are ordered. "After X" means wait for that concurrent branch.
 
-**Lane U — uaccess (files: `kernel/syscalls/process_syscalls.c` sigaction
+**Lane U — uaccess (files: `kernel/process/syscalls.c` sigaction
 part, `fs_meta.c`, `fs_path_syscalls.c`, `fs_syscalls.c`, `time_syscalls.c`,
 `epoll_syscalls.c`, `fs_dirent.c`, `io_syscalls.c`, `kernel/process/*.c`)**
 

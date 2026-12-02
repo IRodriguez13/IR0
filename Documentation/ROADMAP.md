@@ -110,8 +110,8 @@ T3 kernel prerequisites (verify with grep before coding): stable T1 boot, T2 fb+
 | Item | Status | Paths |
 |------|--------|-------|
 | IPv4 stack (UDP/ICMP/ARP, `/dev/net`) | Done | `net/`, `Documentation/mandocs/en/net.md` |
-| **`socket` / `bind` / `sendto` / `recvfrom`** (AF_INET SOCK_DGRAM) | Done | `net/sock_udp.c`, `kernel/syscalls/socket_syscalls.c` |
-| **`connect` / `accept`** (UDP) | Done | `kernel/syscalls/socket_syscalls.c` — `accept` → `-EOPNOTSUPP` (SOCK_DGRAM) |
+| **`socket` / `bind` / `sendto` / `recvfrom`** (AF_INET SOCK_DGRAM) | Done | `net/sock_udp.c`, `net/socket_sys.c` |
+| **`connect` / `accept`** (UDP) | Done | `net/socket_sys.c` — `accept` → `-EOPNOTSUPP` (SOCK_DGRAM) |
 | TCP stream ABI | Pending | Stack pieces may exist; no libc-facing TCP syscalls |
 
 ### KTM (developer tooling)
@@ -172,7 +172,7 @@ Deferred: **IR0-system** (release manifest pinning kernel + userspace + desktop 
 | ATA PIO + `block_dev` registration (`hda`–`hdd`) | Done | `drivers/storage/ata_block.c`, `fs/devfs.c` |
 | MINIX root from `disk.img` | Done | `CONFIG_ROOT_BLOCK_DEVICE=hda`, boot path |
 | VFS mount contracts (proc/tmpfs/multi-fs) | Done | ktests + `runtime-mount-check` |
-| **`block_hda_read_contract`** (512-byte read) | Done | `kernel/test/test_debug_contracts.c`; MBR `0x55AA` optional on raw MINIX `disk.img` |
+| **`block_hda_read_contract`** (512-byte read) | Done | `tests/ktest/test_debug_contracts.c`; MBR `0x55AA` optional on raw MINIX `disk.img` |
 | **`/dev/hda` read at offset 0 (QEMU)** | Fixed | `ata_get_size()` + `dev_disk_read`; ktest 512-byte contract |
 | **FAT16 backend** | **On-disk RO + write audit** | `smoke-fat16-mount`; `linux-abi-audit-vfs-write-fat` |
 | EXT2 read-only | Done (test) | `smoke-ext2-mount` |

@@ -47,7 +47,7 @@ underlying `drivers/*` via those façades; direct `#include <drivers/serial/...>
 
 | Tag | Scope | Rule |
 |-----|-------|------|
-| `forbidden-include` | `fs/`, `kernel/syscalls/` | No `#include <drivers/...>` |
+| `forbidden-include` | `fs/`, `SYSCALL_SOURCES`, `kernel/entry/` | No `#include <drivers/...>` |
 | `missing-facade` | `includes/ir0/` | Required façade headers exist (`arch_port.h`, `mm_port.h`, `sched.h`, `task.h`, …) |
 | `facade-no-drivers-include` | `includes/ir0/*.h` | No `#include <drivers/…>` |
 | `facade-no-arch-include` | `includes/ir0/*.h` | No `#include <arch/…>` |
@@ -71,7 +71,7 @@ underlying `drivers/*` via those façades; direct `#include <drivers/serial/...>
 | `no-raw-atomics` | `block/`, `cpp/`, `drivers/`, `fs/`, `includes/`, `ipc/`, `kernel/`, `ktm/`, `mm/`, `net/`, `sched/`, `smp/`, `sound/` | No `__atomic_*`, `__sync_*` or inline asm outside `arch/` and `includes/asm-generic/atomic.h`; use **`<ir0/atomic.h>`** (`atomic_t`, `cmpxchg`, `test_and_set_bit_lock`, `barrier`). Empty exception ledger, injected-violation self-test. |
 | `isa-named-header` | `includes/` | No header whose path names an ISA (`*_x86_64.h`, `*_arm64.h`, `x86/`, ...); a per-ISA header lives in `arch/<isa>/include/asm/` (or `uapi/asm/`) under a neutral name and is included as **`<asm/...>`**. No ledger, injected-violation self-test. |
 | `no-syscall-stubs` | whole tree except `arch/`, `userspace/`, `setup/pid1/`, `tests/selftests/`, `tests/conformance/`, `scripts/linux_abi/workloads/` | No inline asm that traps into the kernel (`syscall`, `sysenter`, `int $0x80`, `svc #0`); userspace uses libc **`syscall()`** or its own nolibc stubs. No ledger, injected-violation self-test. |
-| `usercopy-no-cr3-memcpy` | `kernel/syscalls/**`, `kernel/lib/signals.c` | No `load_page_directory` + raw `memcpy((void *)` / `memset((void *)` in the same function; use **`copy_*_user` / region helpers** ([`uaccess.md`](uaccess.md)). |
+| `usercopy-no-cr3-memcpy` | `SYSCALL_SOURCES`, `kernel/entry/`, `kernel/lib/signals.c` | No `load_page_directory` + raw `memcpy((void *)` / `memset((void *)` in the same function; use **`copy_*_user` / region helpers** ([`uaccess.md`](uaccess.md)). |
 | `usercopy-signals` | `kernel/lib/signals.c` | No `memcpy((void *)` (signal frame must use region copy). |
 | `usercopy-sys-uname` | `sys_uname` | No `memset(buf` / `strncpy(buf->`; bounce + **`copy_to_user`**. |
 | `devfs-io-contract-usercopy` | `fs/devfs.c` | Device I/O must usercopy via allowlisted helpers ([`devfs-io-contract.md`](devfs-io-contract.md)). |
@@ -102,7 +102,7 @@ Use this to compare before/after refactors **with the same toolchain**; bytecode
        drivers/, arch/, interrupt/
 ```
 
-**Policy (CTR):** In `fs/*` and `kernel/syscalls/`, avoid adding direct
+**Policy (CTR):** In `fs/*`, the syscall sources and `kernel/entry/`, avoid adding direct
 `#include <drivers/...>`. Prefer extending facades under `includes/ir0/`.
 
 ## Facade inventory (`includes/ir0/`)

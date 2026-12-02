@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | memory, syscalls, filesystems |
 | Man page | IR0-vfs (section 7) |
-| Primary sources | `fs/vfs.c`, `fs/vfs_mount.c`, `fs/vfs_file.c`, `fs/vfs_namei.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `kernel/syscalls/fs_syscalls.c`, `fs/pseudo_fs_registry.c` |
+| Primary sources | `fs/vfs.c`, `fs/vfs_mount.c`, `fs/vfs_file.c`, `fs/vfs_namei.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `fs/open_sys.c`, `fs/pseudo_fs_registry.c` |
 
 ## 1. Overview
 
@@ -17,7 +17,7 @@ operations through a `vfs_ops` function table.
 
 This is only half of the story. At the syscall boundary, paths under `/proc`,
 `/sys`, and `/dev/` are handled **before** `vfs_open()` via dedicated code in
-`kernel/syscalls/fs_syscalls.c`. Think of IR0 as a **two-stage router**:
+`fs/open_sys.c`. Think of IR0 as a **two-stage router**:
 
 1. **Syscall router** — fast paths for pseudo filesystems and Linux ABI fd ranges.
 2. **VFS router** — mount table + `vfs_ops` for real mounts (`/`, `/tmp`, …).
@@ -78,7 +78,7 @@ static `/proc` and `/sys` endpoints.
 Longest-prefix tables for `/proc` and `/sys` nodes registered at init from
 `fs/pseudo_fs_nodes.c`. Dynamic matchers exist for per-PID paths and similar patterns.
 
-### Syscall-side fd model (`kernel/syscalls/fs_syscalls.c`)
+### Syscall-side fd model (`fs/open_sys.c`)
 
 Every path resolves against `cwd` (or the process root) via
 `ir0_resolve_kpath_at()`, whose `..` the path walk resolves, then
@@ -272,7 +272,7 @@ Common failures:
 - Unified VFS registration for proc/dev/sys as true mount types (today: dual router).
 - Full mount namespace per process; bind mounts.
 - Rich permission model (ACLs, default ACLs on tmpfs).
-- New FS syscall logic lands in `kernel/syscalls/fs_*.c` (toward `fs/`, Q2) or helpers under `includes/ir0/`.
+- New FS syscall logic lands in `fs/<x>_sys.c` (Q2) or helpers under `includes/ir0/`.
 - Move VFS diagnostics off `vga.h`/`serial_io.h` to logging facade only.
 
 **Tradeoffs accepted:**

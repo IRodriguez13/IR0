@@ -17,7 +17,7 @@ Canónico en inglés: [`../LINUX_SHAPED.md`](../LINUX_SHAPED.md).
 
 | Tomar | Por qué | Dónde en IR0 |
 |-------|---------|--------------|
-| ABI x86-64 (`rax`/`rdi`…, `-errno`) | musl / BusyBox / man son la spec | `kernel/syscalls/` |
+| ABI x86-64 (`rax`/`rdi`…, `-errno`) | musl / BusyBox / man son la spec | `kernel/entry/` + owner `*_sys.c` |
 | Capas de usercopy | mm actual vs pgd explícito; nunca CR3+`memcpy` | `copy_user.h` |
 | Nombres públicos simples | Código portable no dice `arch_*` en hot paths | `includes/ir0/*.h` |
 | Contratos observables | No romper userspace; clasificar antes de parchear ports | `scripts/linux_abi/contracts.json` |

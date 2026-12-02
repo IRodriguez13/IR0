@@ -29,7 +29,8 @@ while the kernel still returns wrong behavior.
   `fs/`, `mm/`, `net/`.
 - Subsystems communicate through callback/facade tables; extend facades instead of
   cross-includes.
-- New syscall logic → `kernel/syscalls/<domain>.c` or `includes/ir0/*` helpers;
+- New syscall logic → its owner subsystem (`fs/<x>_sys.c`, `mm/`, `net/`,
+  `kernel/<owner>/`) or `includes/ir0/*` helpers;
   do not add loose files to `kernel/` (only `kernel/main.c`).
 
 ## ISD / rootfs scope

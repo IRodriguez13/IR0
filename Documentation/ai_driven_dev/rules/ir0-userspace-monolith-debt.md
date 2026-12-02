@@ -8,17 +8,15 @@ Apply to all fixes toward real userspace (init, musl, BusyBox, syscalls, exec, r
 
 ## Monolith split (debt — do not expand)
 
-- `kernel/syscalls/` must shrink toward the owner subsystems (Q2), not grow;
-  the old `kernel/syscalls.c` monolith is gone.
-- Target layout (incremental, not big-bang):
-  - `kernel/syscalls/fs_syscalls.c`
-  - `kernel/syscalls/process_syscalls.c`
-  - `kernel/syscalls/mm_syscalls.c`
-  - `kernel/syscalls/io_syscalls.c`
-  - `kernel/syscalls/time_syscalls.c`
-  - `kernel/entry/syscall_dispatch.c`
-- **New logic**: prefer small helpers in `includes/ir0/*` or new syscall submodules; avoid adding blocks to `syscalls.c`.
-- If a fix must touch `syscalls.c`, note `ARCH_DEBT: move to syscalls/<area>.c` in the commit/summary.
+- Done (Q2): `kernel/syscalls/` and the old `kernel/syscalls.c` monolith are
+  gone. Each syscall lives with its owner:
+  - `fs/{open,rw,meta,dirent,path,io,epoll}_sys.c`
+  - `kernel/process/syscalls.c`, `kernel/time/time_sys.c`
+  - `mm/{map,mm,brk}_sys.c`, `mm/swap/swap_sys.c`
+  - `net/socket_sys.c`
+  - `kernel/entry/syscall_dispatch.c` (entry and dispatch only)
+- **New logic**: prefer small helpers in `includes/ir0/*` or the owner's
+  `<x>_sys.c`; never recreate a shared syscall directory.
 
 ## Scheduler / context switch
 

@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | memory, syscalls, filesystems |
 | Página man | IR0-vfs (sección 7) |
-| Fuentes principales | `fs/vfs.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `kernel/syscalls/fs_syscalls.c`, `fs/pseudo_fs_registry.c` |
+| Fuentes principales | `fs/vfs.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`, `fs/open_sys.c`, `fs/pseudo_fs_registry.c` |
 
 ## 1. Visión general
 
@@ -17,7 +17,7 @@ y despacha operaciones mediante una tabla de funciones `vfs_ops`.
 
 Eso es solo la mitad del diseño. En la frontera de syscalls, las rutas bajo
 `/proc`, `/sys` y `/dev/` se tratan **antes** de `vfs_open()` en
-`kernel/syscalls/fs_syscalls.c`. IR0 actúa como **router en dos etapas**:
+`fs/open_sys.c`. IR0 actúa como **router en dos etapas**:
 
 1. **Router de syscalls** — fast paths para pseudo filesystems y rangos de fd ABI Linux.
 2. **Router VFS** — tabla de montajes + `vfs_ops` para montajes reales (`/`, `/tmp`, …).
@@ -77,7 +77,7 @@ completos en el árbol actual; usan dispatch en syscalls más
 Tablas longest-prefix para nodos `/proc` y `/sys`, registrados al init desde
 `fs/pseudo_fs_nodes.c`. Existen matchers dinámicos para rutas por PID, etc.
 
-### Modelo de fd en syscalls (`kernel/syscalls/fs_syscalls.c`)
+### Modelo de fd en syscalls (`fs/open_sys.c`)
 
 Toda ruta se resuelve contra `cwd` (o la raíz del proceso) con
 `ir0_resolve_kpath_at()`, cuyo `..` resuelve el recorrido de rutas, y luego
@@ -268,7 +268,7 @@ Fallos frecuentes:
 - Registro VFS unificado para proc/dev/sys como montajes reales (hoy: router dual).
 - Namespace de montajes por proceso; bind mounts.
 - Modelo de permisos rico (ACLs).
-- Lógica FS nueva de syscalls en `kernel/syscalls/fs_*.c` (hacia `fs/`, Q2) o `includes/ir0/`.
+- Lógica FS nueva de syscalls en `fs/<x>_sys.c` (Q2) o `includes/ir0/`.
 - Sacar diagnóstico VFS de `vga.h`/`serial_io.h`.
 
 **Tradeoffs aceptados:**

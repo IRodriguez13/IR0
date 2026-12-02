@@ -1,7 +1,7 @@
 # Modelo de Procesos en IR0
 
 > **Última verificación:** 2026-11-20
-> **Fuente de verdad:** `kernel/process/domains.c`, `kernel/syscalls/process_syscalls.c`,
+> **Fuente de verdad:** `kernel/process/domains.c`, `kernel/process/syscalls.c`,
 > `includes/ir0/fd_types.h`, [`PROCESSES.md`](../PROCESSES.md) (canónico en inglés)
 
 El manejo de procesos en IR0 prioriza ciclo de vida claro y semántica Unix de
@@ -10,7 +10,7 @@ credenciales en forma incremental.
 ## Áreas core
 
 - Ciclo de vida bajo `kernel/process/` (`exit.c`, `wait.c`, fork/create, …).
-- Integración con syscalls en `kernel/syscalls/process_syscalls.c`.
+- Integración con syscalls en `kernel/process/syscalls.c`.
 - Handoff al scheduler vía scheduler API.
 - Rutas de señales y wait/reap integradas al estado de proceso.
 - Frames/`siginfo` vía `copy_to_user_mm` (nunca CR3+`memcpy`);

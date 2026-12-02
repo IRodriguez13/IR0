@@ -53,25 +53,25 @@ Criterio del mantenedor para todo el kernel. Complementa
 
   | Subdirectorio | Responsabilidad |
   |---------------|-----------------|
-  | `kernel/process/` | ciclo de vida: registro, create, fork, exit, wait, credenciales, límites |
+  | `kernel/process/` | ciclo de vida: registro, create, fork, exit, wait, credenciales, límites y sus syscalls (`syscalls.c`) |
   | `kernel/signals/` | entrega, frame de usuario, acción por defecto, trampolín, syscalls de señales y su hook de diag |
-  | `kernel/exec/` | pila de entrada del mundo early (Q1), vDSO, caché environ/cmdline de exec |
   | `kernel/main.c` | `kmain()`: el orden de arranque de cada subsistema, una llamada por paso (único archivo suelto de `kernel/`, decisión Q11; lo hace cumplir `[kernel-loose-files]`) |
   | `kernel/boot/` | pasos de arranque que llama `kmain()`, parámetros, cmdline, rootfs base, handoff a init |
   | `kernel/panic/` | BUG/OOPS, panic y descripción neutral de faults |
   | `kernel/irq/` | tabla portable de IRQs y trabajo al volver a usuario desde una IRQ |
   | `kernel/futex/` | colas de futex y sus syscalls (robust list incluida) |
-  | `kernel/time/`, `kernel/power/` | esperas de reloj y contadores; apagado y reboot |
+  | `kernel/time/`, `kernel/power/` | esperas de reloj, contadores y los syscalls de tiempo (nanosleep incluido); apagado y reboot |
   | `kernel/kexec/` | `kexec_load` y el salto a la imagen cargada (como execve, para el kernel) |
-  | `kernel/syscalls/` | tabla y dispatch de syscalls (`syscalls_init()`), el resto de los syscalls (partición por dueño pendiente, Q2) y la lectura de stdin sin redirigir (`stdin.c`, hasta que pase al tty) |
+  | `kernel/entry/` | tabla y dispatch de syscalls (`syscalls_init()`) y los prototipos de los handlers (`syscalls.h`); los syscalls viven con su dueño (Q2) |
   | `kernel/sys/` | información del sistema: los campos de `uname(2)` (`utsname.c`); Linux tiene `uname`/`sethostname` en `kernel/sys.c` |
 
   Los helpers puros de biblioteca viven en `lib/` (nivel superior, como en
   Linux): hoy `lib/strerror.c` con su header `<ir0/strerror.h>`.
   Lo multi-CPU vive en `smp/` (nivel superior); las tablas de fds y
   `struct file` en `fs/`; `execve(2)` y la carga de ELF también en `fs/`
-  (`exec.c`, `binfmt_elf.c`, `elf64_image.c`, `exec_read_trace.c`, decisión
-  Q6); `mm_struct` y el espacio de direcciones del proceso en `mm/`; los
+  (`exec.c`, `binfmt_elf.c`, `elf64_image.c`, `exec_read_trace.c`,
+  `exec_environ.c` y `exec_vdso.c`, decisión Q6; las páginas del vDSO de
+  cada ISA siguen en `arch/<isa>/` detrás de `<ir0/vdso.h>`); `mm_struct` y el espacio de direcciones del proceso en `mm/`; los
   registros de drivers en `drivers/core/`.
 - El nivel superior del subsistema queda para lo transversal (p. ej.
   `mm/diag.c`, los hooks de `<ir0/mm_diag.h>`).
@@ -118,12 +118,20 @@ Criterio del mantenedor para todo el kernel. Complementa
   violación inyectada. `net/` y `drivers/` se suman con un `DomainSpec`.
 - `[kernel-loose-files]`: `kernel/main.c` es el único `.c`/`.h`/`.S`/`.asm`
   directamente en `kernel/`; lo demás va a un `kernel/<responsabilidad>/`, a
-  `lib/` o a su subsistema dueño. Sin ledger; auto-test de violación inyectada.
+  `lib/` o a su subsistema dueño. Cada subdirectorio de `kernel/` figura en
+  `KERNEL_SUBDIRS` con su razón (Q11: `boot` sin `init/` porque queda
+  `kernel/main.c`; `futex`, `irq`, `power`, `printk`, `time` como en Linux;
+  `kexec` por decisión; `sys` por `kernel/sys.c`); uno nuevo sin razón se
+  rechaza. Sin ledger; auto-test de violación inyectada.
+- Los syscalls viven con su dueño (Q2): `fs/<x>_sys.c`, `mm/<x>_sys.c`,
+  `mm/swap/swap_sys.c`, `net/socket_sys.c`, `kernel/<dueño>/syscalls.c`,
+  `kernel/time/time_sys.c`. `kernel/syscalls/` no existe;
+  `SYSCALL_SOURCES` del guard les aplica los chequeos de syscalls.
 - `[userspace-agnostic]` (UPROG-1): el kernel no sabe qué programa de
   userspace corre. Rechaza nombres de programas (shells, init y
   supervisores, logins, editores, programas gráficos, utilidades de red,
   compiladores, la libc) en código, comentarios y strings de los árboles
-  del kernel (sin `kernel/test/`, `ktm/mocks/` ni `includes/uapi/`). La
+  del kernel (sin `ktm/mocks/` ni `includes/uapi/`). La
   lista vive en `scripts/smp_entry_gate/userspace_programs.txt` y los falsos
   positivos revisados en `userspace_programs_ledger.txt` (sólo se achica);
   el criterio 2 de `make smp-entry-gate` usa el mismo escaneo. Coincidencia

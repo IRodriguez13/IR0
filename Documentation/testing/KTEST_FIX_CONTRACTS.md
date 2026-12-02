@@ -1,9 +1,9 @@
 # Guest contracts locked by ktest
 
 > **Last verified:** 2026-11-05
-> **Source of truth:** `kernel/test/test_fix_contracts.c`,
-> `kernel/test/test_mm_contracts.c`, `kernel/test/test_debug_contracts.c`,
-> `kernel/test/test_runner.c`,
+> **Source of truth:** `tests/ktest/test_fix_contracts.c`,
+> `tests/ktest/test_mm_contracts.c`, `tests/ktest/test_debug_contracts.c`,
+> `tests/ktest/test_runner.c`,
 > `includes/ir0/futex.h`, `includes/ir0/ipc.h`, `includes/ir0/arch_mm.h`,
 > `kernel/futex/futex.c`, `ipc/ipc.c`, `mm/fault/page_fault.c`, `mm/paging/paging.c`,
 > `arch/x86-64/sources/mm.c`, `arch/arm64/sources/mm.c`
@@ -15,9 +15,9 @@ Spanish: [`../esp/testing/KTEST_FIX_CONTRACTS.md`](../esp/testing/KTEST_FIX_CONT
 `TEST_END|kernel.ktest|PASS`. The later panic `Failed to load /sbin/init` is
 the test ISO, after that verdict.
 
-Sixteen of those cases live in `kernel/test/test_fix_contracts.c`. They fail
+Sixteen of those cases live in `tests/ktest/test_fix_contracts.c`. They fail
 the boot if the behavior below regresses. The COW cases below live in
-`kernel/test/test_mm_contracts.c`. The rest of the suite is older and is not
+`tests/ktest/test_mm_contracts.c`. The rest of the suite is older and is not
 listed here.
 
 ## How to run
@@ -51,14 +51,14 @@ bytes; search it with `rg -a`.
 | `map_fixed_aborts_when_unmap_fails` | `MAP_FIXED` over two anonymous pages returns `-ENOMEM` when the unmap backend refuses the second page. The first page is no longer mapped. The second page's PTE value is unchanged. |
 | `shmget_metadata_oom_returns_enomem` | With `kmem.alloc` armed to fail once, `sys_shmget` of a private 4 KiB segment returns `-ENOMEM` instead of publishing a half-initialized segment. |
 
-The COW cases are new and live in `kernel/test/test_mm_contracts.c`:
+The COW cases are new and live in `tests/ktest/test_mm_contracts.c`:
 
 | KTAP name | What a pass means |
 |-----------|-------------------|
 | `cow_write_fault_drops_old_once` | A write fault on a `PAGE_COW` PTE replaces the frame and drops the old frame exactly once (no `PMM: double free detected` panic). The new PTE is writable without `PAGE_COW`, and the page contents survive the copy. |
 | `copy_to_user_cow_break_drops_old_once` | A `copy_to_user_mm` write to a `PAGE_COW` page breaks COW through the uaccess path and drops the old frame exactly once (no double free). The new PTE is writable without `PAGE_COW`, and the written bytes read back through `copy_from_user_mm`. |
 
-The block-device case lives in `kernel/test/test_debug_contracts.c`:
+The block-device case lives in `tests/ktest/test_debug_contracts.c`:
 
 | KTAP name | What a pass means |
 |-----------|-------------------|

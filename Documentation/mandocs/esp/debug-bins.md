@@ -28,7 +28,7 @@ El target retirado `run-dbgshell` fue eliminado. No existen símbolos
 |--------------|---------------|
 | REPL PID1 | `/sbin/init` (runit) vía `kexecve` |
 | Comandos shell | applets BusyBox ash en ISD |
-| Contratos syscall/proc | `kernel/test/*`, `make kernel-tests` |
+| Contratos syscall/proc | `tests/ktest/*`, `make kernel-tests` |
 | Exploración boot/kmsg | ash + `cat /proc/kmsg` ([`KLOG.md`](../../KLOG.md)) |
 | Docs de acoplamiento | [`USERSPACE.md`](../../USERSPACE.md), `userspace/README.md` |
 

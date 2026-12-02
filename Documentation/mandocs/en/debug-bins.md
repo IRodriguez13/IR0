@@ -28,7 +28,7 @@ The retired `run-dbgshell` target has been removed. There are no
 |-------------|--------------|
 | PID1 REPL | `/sbin/init` (runit) via `kexecve` |
 | Shell cmds (`ls`, `cat`, …) | BusyBox ash applets in ISD |
-| Syscall / proc contracts | `kernel/test/*`, `make kernel-tests` |
+| Syscall / proc contracts | `tests/ktest/*`, `make kernel-tests` |
 | Boot / kmsg exploration | ash + `cat /proc/kmsg` ([`KLOG.md`](../../KLOG.md)) |
 | Coupling docs | [`USERSPACE.md`](../../USERSPACE.md), `userspace/README.md` |
 

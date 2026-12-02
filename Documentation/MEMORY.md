@@ -2,7 +2,7 @@
 
 > **Last verified:** 2026-11-20  
 > **Source of truth:** `mm/alloc/pmm.c`, `mm/paging/paging.c`, `mm/fault/page_fault.c`,  
-> `kernel/syscalls/mm_syscalls.c`, `includes/ir0/mman.h`,
+> `mm/mm_sys.c`, `includes/ir0/mman.h`,
 > `mm/swap/`, `includes/ir0/swap.h`, `arch/x86-64/sources/pf_debug.c`,
 > `Documentation/mandocs/en/mm.md`, `Documentation/uaccess.md`,  
 > `make smoke-mm-cow-lazy`, `tests/selftests/syscall/vm_commit.c`
@@ -60,7 +60,7 @@ atomic instructions live under `arch/<isa>/` behind `<ir0/arch_mm.h>`,
 
 `mmap` of anonymous `PROT_NONE`, and anonymous `MAP_NORESERVE` (`0x4000` in
 `includes/ir0/mman.h`), does not populate PTEs
-(`kernel/syscalls/mm_syscalls.c`). The first user access demand-zeros one
+(`mm/mm_sys.c`). The first user access demand-zeros one
 page. `MAP_NORESERVE` does not charge commit, so the mapping may be larger
 than free RAM. A read-write anonymous `mmap` without `MAP_NORESERVE` is still
 populated up front, so `copy_to_user` of an untouched buffer works.

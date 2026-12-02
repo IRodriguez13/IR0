@@ -4,7 +4,7 @@
 > **Fuente de verdad:** `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`,
 > `sched/idle.c`, `kernel/futex/futex.c`,
 > `sched/rr.c`, `sched/prio.c`,
-> `kernel/time/clock_wait.c`, `kernel/syscalls/io_syscalls.c`,
+> `kernel/time/clock_wait.c`, `fs/io_sys.c`,
 > `kernel/entry/syscall_dispatch.c`, `kernel/signals/signals.c`
 
 IR0 scheduling is one core plus one policy file chosen at build time from

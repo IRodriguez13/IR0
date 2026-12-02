@@ -40,8 +40,8 @@ Keep the failing and passing logs until the change is reviewed.
 
 1. Write the **smallest deterministic test** that encodes the bug contract:
    - host unit test under `tests/host/`, or
-   - in-kernel case under `kernel/test/test_*.c` registered in
-     `kernel/test/test_runner.c`, or
+   - in-kernel case under `tests/ktest/test_*.c` registered in
+     `tests/ktest/test_runner.c`, or
    - QEMU smoke/harness when the bug needs a real boot or userspace.
 2. Run the test on the **unpatched baseline first** and save the failing log.
    If the fix is already in the working tree, build the baseline in its own

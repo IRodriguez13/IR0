@@ -1,7 +1,7 @@
 # Subsistema de Memoria en IR0
 
 > **Última verificación:** 2026-11-20  
-> **Fuente de verdad:** [`../MEMORY.md`](../MEMORY.md), `kernel/syscalls/mm_syscalls.c`,
+> **Fuente de verdad:** [`../MEMORY.md`](../MEMORY.md), `mm/mm_sys.c`,
 > `includes/ir0/mman.h`
 
 La memoria en IR0 combina PMM, allocator del kernel y paginacion para

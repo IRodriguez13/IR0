@@ -5,8 +5,8 @@
 > `fs/path_routed.c`, `fs/pseudo_fs_registry.c`, `fs/pseudo_fs_nodes.c`,
 > `fs/named_*.c`, `fs/procfs*.c`, `fs/sysfs.c`, `fs/sysfs/sysfs.c`,
 > `fs/devfs*.c`,
-> `fs/heartfs/heartfs.c`, `kernel/syscalls/fs_syscalls.c`,
-> `kernel/syscalls/fs_dirent.c`
+> `fs/heartfs/heartfs.c`, `fs/open_sys.c`,
+> `fs/dirent_sys.c`
 
 Goal: proc, devfs, sysfs and heartfs become ordinary `struct vfs_fstype`
 mounts; the `named_*` side tables become nodes of the filesystem that holds
@@ -47,7 +47,7 @@ string *before* the VFS for what remains:
 |---|---|
 | `ir0_stat_path_routed()` (`fs/path_routed.c`) | `is_proc_path` → `proc_stat`; `ir0_is_dev_path` → `devfs_stat_path`; then `named_socket_stat`, `named_fifo_stat`, `named_devnode_stat`, `named_symlink_stat`; finally `vfs_stat` (`/sys` is the sysfs mount) |
 | `ir0_getdents_path_routed()` | `/dev` → `devfs_readdir_root`/`_subdir`; `/proc` → `proc_readdir`; else `vfs_readdir` |
-| `sys_open_routed_resolved()` (`kernel/syscalls/fs_syscalls.c`) | `/proc`: directories → `pseudo_bind_dir_fd`, files → `pseudo_bind_file_fd` (an `is_pseudo` fd holding registry ops/ctx); `/dev` → `devfs_find_node` + `devfs_open_node` + `devfs_bind_fd_slot` (an `is_devfs` fd); else `sys_open_vfs_resolved`, which itself first checks `named_fifo_lookup`, `posix_shm_path_is` and `named_devnode_lookup` |
+| `sys_open_routed_resolved()` (`fs/open_sys.c`) | `/proc`: directories → `pseudo_bind_dir_fd`, files → `pseudo_bind_file_fd` (an `is_pseudo` fd holding registry ops/ctx); `/dev` → `devfs_find_node` + `devfs_open_node` + `devfs_bind_fd_slot` (an `is_devfs` fd); else `sys_open_vfs_resolved`, which itself first checks `named_fifo_lookup`, `posix_shm_path_is` and `named_devnode_lookup` |
 | `getdents_trust_readdir_type()` (`fs_dirent.c`) | trusts `d_type` for `/proc` and `/dev` virtual directories |
 | `vfs_statfs()` | prefix table for `/proc` and `/dev` (Linux magic, zero blocks); `/sys` uses the sysfs `statfs` |
 | `proc_mounts_read()` | real mounts (including sysfs), then fixed lines for proc and devtmpfs |

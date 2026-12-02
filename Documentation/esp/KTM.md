@@ -146,7 +146,7 @@ make -s smoke-runit-boot
    El ratchet `make ktm-adoption-guard` (dentro de `test-fast`) falla si el
    archivo es solo-serial y no está en `scripts/ktm_legacy_baseline.txt`. El
    ledger solo se reduce: al convertir un harness a `libktm_user` se borra su
-   línea. La suite in-kernel `kernel/test/test_*.c` queda fuera del ledger
+   línea. La suite in-kernel `tests/ktest/test_*.c` queda fuera del ledger
    porque corre por el escenario KTM `kernel.ktest`
    (`tests/ktm/scenarios/ktest_bridge.c`); el guard verifica ese puente y que
    `kernel-tests` exija su PASS.

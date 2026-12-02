@@ -1,5 +1,5 @@
 > **Última verificación:** 2026-07-25
-> **Fuente de verdad:** `kernel/test/test_debug_contracts.c`, `kernel/main.c`, `includes/ir0/console.c`
+> **Fuente de verdad:** `tests/ktest/test_debug_contracts.c`, `kernel/main.c`, `includes/ir0/console.c`
 
 # Debt: `tty_canon_block_wake` boot ktest
 

@@ -114,7 +114,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 
 ### ir0-userspace-monolith-debt.md
 **When it applies:** touching syscalls, exec, mm or sched facades.
-- Do not grow `kernel/syscalls/`; new logic goes in owner subsystems or `includes/ir0/*`.
+- `kernel/syscalls/` is gone (Q2); new syscall logic goes in its owner subsystem (`fs/<x>_sys.c`, `mm/`, `net/`, `kernel/<owner>/`) or `includes/ir0/*`.
 - Linux open flags translate only in the ABI layer; never assume `active_cr3` for another process (`copy_*_user_mm`).
 → rules/ir0-userspace-monolith-debt.md
 

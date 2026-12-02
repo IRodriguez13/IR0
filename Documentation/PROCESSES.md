@@ -2,7 +2,7 @@
 
 > **Last verified:** 2026-11-20
 > **Source of truth:** `kernel/process/exit.c`, `kernel/process/wait.c`,
-> `kernel/syscalls/process_syscalls.c`, `kernel/signals/signals.c`,
+> `kernel/process/syscalls.c`, `kernel/signals/signals.c`,
 > `kernel/signals/syscalls.c`, `kernel/process/domains.c`,
 > `includes/ir0/files_struct.h`, `includes/ir0/fd_types.h`,
 > [`uaccess.md`](uaccess.md),
@@ -14,7 +14,7 @@ Unix credential semantics.
 ## Core Areas
 
 - Lifecycle split under `kernel/process/` (`exit.c`, `wait.c`, fork/create, …).
-- Syscall integration in `kernel/syscalls/process_syscalls.c` (and related).
+- Syscall integration in `kernel/process/syscalls.c` (and related).
 - Scheduler handoff through scheduler API.
 - Signal and wait/reap paths integrated with process state transitions.
 
