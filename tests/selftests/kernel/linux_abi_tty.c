@@ -178,6 +178,29 @@ int tty_canon_cr_is_data_without_icrnl(void)
 }
 
 /*
+ * n_tty.c: a completed line waits in read_buf behind the lines not read
+ * yet, and canon_copy_from_read_buf() returns one line per read(2).
+ */
+static int canon_lines_queue(void)
+{
+	char buf[16];
+
+	EXPECT(tty_case_begin(0, T_ICANON), 0);
+	EXPECT(tty_sti("ab\ncd\n"), 0);
+	EXPECT(tty_avail(), 6);
+	EXPECT(S3(SYS_read, 0, buf, sizeof(buf)), 3);
+	CHECK(rt_memeq(buf, "ab\n", 3));
+	EXPECT(S3(SYS_read, 0, buf, sizeof(buf)), 3);
+	CHECK(rt_memeq(buf, "cd\n", 3));
+	return CONF_PASS;
+}
+
+int tty_canon_lines_queue(void)
+{
+	return tty_case_end(canon_lines_queue());
+}
+
+/*
  * n_tty.c __isig(): VINTR signals the terminal's foreground process
  * group. A terminal nobody made a controlling terminal has none, so the
  * character signals nobody, the process that typed it included.

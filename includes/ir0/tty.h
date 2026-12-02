@@ -31,6 +31,36 @@ typedef int (*tty_emit_fn)(void *ctx, const char *buf, size_t len);
 size_t n_tty_output(const struct ir0_termios *termios, const char *buf,
 		    size_t len, tty_emit_fn emit, void *ctx);
 
+#define N_TTY_BUF_SIZE  1024	/* bytes of completed lines a tty holds */
+#define N_TTY_MAX_LINES 32	/* completed lines a tty holds */
+
+/*
+ * Line discipline input state (Linux struct n_tty_data). Completed
+ * canonical lines queue in read_buf until read(2) takes them, one line per
+ * read; a line of length 0 is a VEOF typed on an empty line.
+ */
+struct n_tty_data
+{
+	char read_buf[N_TTY_BUF_SIZE];
+	size_t read_head;			/* end of the queued bytes */
+	size_t read_tail;			/* next byte read(2) returns */
+	size_t line_end[N_TTY_MAX_LINES];	/* end of each queued line */
+	unsigned int lines;
+};
+
+/* Queue a completed line; -ENOSPC when the tty holds no more input. */
+int n_tty_queue_line(struct n_tty_data *ldata, const char *buf, size_t len);
+/*
+ * Copy up to @count bytes of the oldest completed line (Linux
+ * canon_copy_from_read_buf()): > 0 bytes, 0 for a VEOF on an empty line,
+ * -EAGAIN when no line is complete.
+ */
+int64_t n_tty_read_line(struct n_tty_data *ldata, char *buf, size_t count);
+/* Bytes of completed lines not yet read (TIOCINQ in canonical mode). */
+size_t n_tty_readable(const struct n_tty_data *ldata);
+/* Drop every completed line (n_tty_flush_buffer()). */
+void n_tty_flush_lines(struct n_tty_data *ldata);
+
 /* tty_driver.type */
 #define TTY_DRIVER_TYPE_CONSOLE 1	/* the VT the console line discipline drives */
 #define TTY_DRIVER_TYPE_SERIAL  2	/* 8250, PL011 */

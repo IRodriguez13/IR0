@@ -57,11 +57,8 @@ static uint16_t soft_ws_col;
 static char canon_line[IR0_TTY_CANON_MAX];
 static size_t canon_line_len;
 
-static char canon_readq[IR0_TTY_CANON_MAX + 1];
-static size_t canon_readq_len;
-static size_t canon_readq_pos;
-/* Set when ICANON VEOF arrives on an empty line — next read returns 0. */
-static int canon_eof_pending;
+/* Completed lines wait here for read(2); a VEOF on an empty line is one. */
+static struct n_tty_data tty_ldata;
 
 static void tty_termios_ensure(void)
 {
@@ -264,43 +261,12 @@ static void tty_canon_erase(void)
 	tty_echo_char('\b');
 }
 
-static void tty_canon_drain(char *kbuf, size_t count, size_t *out_len)
-{
-	size_t avail;
-	size_t n;
-
-	if (canon_readq_pos >= canon_readq_len)
-	{
-		canon_readq_len = 0;
-		canon_readq_pos = 0;
-		return;
-	}
-
-	avail = canon_readq_len - canon_readq_pos;
-	n = avail;
-	if (n > count - *out_len)
-		n = count - *out_len;
-	if (n == 0)
-		return;
-
-	memcpy(kbuf + *out_len, canon_readq + canon_readq_pos, n);
-	canon_readq_pos += n;
-	*out_len += n;
-
-	if (canon_readq_pos >= canon_readq_len)
-	{
-		canon_readq_len = 0;
-		canon_readq_pos = 0;
-	}
-}
-
 /*
  * Feed one byte, already mapped by tty_normalize_input(), to the canonical
- * line. Returns 1 when a completed line is queued in canon_readq.
+ * line. Returns 1 when a completed line is queued in tty_ldata.
  */
 static int tty_canon_feed(char c)
 {
-	size_t i;
 	unsigned char erase;
 
 	tty_termios_ensure();
@@ -321,6 +287,14 @@ static int tty_canon_feed(char c)
 	if (c == '\n')
 	{
 		/*
+		 * The line queues behind the ones not read yet (Linux n_tty
+		 * read_buf); a full tty keeps it in the edit buffer.
+		 */
+		canon_line[canon_line_len] = '\n';
+		if (n_tty_queue_line(&tty_ldata, canon_line,
+				     canon_line_len + 1) != 0)
+			return 0;
+		/*
 		 * Linux ECHONL: echo NL even when ECHO is clear (password prompts).
 		 * Without this, "Password:" leaves the cursor on the same line.
 		 */
@@ -330,32 +304,24 @@ static int tty_canon_feed(char c)
 
 			tty_output(&nl, 1, IR0_TTY_ECHO_COLOR);
 		}
-		canon_readq_len = 0;
-		canon_readq_pos = 0;
-		for (i = 0; i < canon_line_len; i++)
-			canon_readq[canon_readq_len++] = canon_line[i];
-		canon_readq[canon_readq_len++] = '\n';
+		d1_12_read_diag_tty_line(canon_line_len, canon_line,
+					 canon_line_len + 1);
+		d1_16_tty_line_ready((uintptr_t)(void *)&tty_ldata,
+				     canon_line_len + 1);
 		canon_line_len = 0;
-		d1_12_read_diag_tty_line(canon_readq_len - 1, canon_readq,
-					 canon_readq_len);
-		d1_16_tty_line_ready((uintptr_t)(void *)&canon_readq,
-				     canon_readq_len);
 		return 1;
 	}
 
-	/* VEOF (Ctrl+D): empty line → EOF; else push partial line without NL. */
+	/*
+	 * VEOF (Ctrl+D): the partial line is read without a NL; on an empty
+	 * line it is a zero-length line, which read(2) returns as EOF.
+	 */
 	if ((unsigned char)c == tty_termios.c_cc[IR0_CC_VEOF] ||
 	    (unsigned char)c == 4)
 	{
-		canon_readq_len = 0;
-		canon_readq_pos = 0;
-		if (canon_line_len == 0)
-		{
-			canon_eof_pending = 1;
-			return 1;
-		}
-		for (i = 0; i < canon_line_len; i++)
-			canon_readq[canon_readq_len++] = canon_line[i];
+		if (n_tty_queue_line(&tty_ldata, canon_line,
+				     canon_line_len) != 0)
+			return 0;
 		canon_line_len = 0;
 		return 1;
 	}
@@ -599,7 +565,7 @@ int ir0_console_ioctl_sti(const void *user_arg)
 
 int ir0_console_input_ready(void)
 {
-	if (canon_readq_pos < canon_readq_len)
+	if (n_tty_readable(&tty_ldata) > 0)
 		return 1;
 	if (!tty_icanon_on() && kbd_has_data())
 		return 1;
@@ -630,22 +596,21 @@ static int64_t tty_read_kernel(char *kbuf, size_t count, int nonblock)
 		 * signal_pending() only when it would block: a pending signal
 		 * never turns a completed line into EINTR.
 		 */
-		if (canon_eof_pending && canon_readq_pos >= canon_readq_len)
 		{
-			canon_eof_pending = 0;
-			klog_info_fmt("TTY",
-				      "TTY_EOF pid=%x (VEOF empty line)",
-				      current_process
-					  ? (unsigned)((uint32_t)current_process->task.pid)
-					  : 0u);
-			return 0;
+			int64_t n = n_tty_read_line(&tty_ldata, kbuf, count);
+
+			if (n == 0)
+			{
+				klog_info_fmt("TTY",
+					      "TTY_EOF pid=%x (VEOF empty line)",
+					      current_process
+						  ? (unsigned)((uint32_t)current_process->task.pid)
+						  : 0u);
+				return 0;
+			}
+			if (n > 0)
+				return n;
 		}
-
-		while (bytes_read < count && canon_readq_pos < canon_readq_len)
-			tty_canon_drain(kbuf, count, &bytes_read);
-
-		if (bytes_read > 0)
-			return (int64_t)bytes_read;
 
 		if (!tty_icanon_on())
 		{
@@ -787,8 +752,8 @@ int tty_ioctl_termios_kernel(uint64_t request, struct ir0_termios *ktermios)
 int tty_input_bytes_available(void)
 {
 	tty_termios_ensure();
-	if (canon_readq_pos < canon_readq_len)
-		return (int)(canon_readq_len - canon_readq_pos);
+	if (n_tty_readable(&tty_ldata) > 0)
+		return (int)n_tty_readable(&tty_ldata);
 	if (!tty_icanon_on() && kbd_has_data())
 		return 1;
 	return 0;
@@ -805,9 +770,7 @@ static void tty_flush_input(void)
 	if (!tty_icanon_on())
 		kbd_flush();
 	canon_line_len = 0;
-	canon_readq_len = 0;
-	canon_readq_pos = 0;
-	canon_eof_pending = 0;
+	n_tty_flush_lines(&tty_ldata);
 }
 
 int ir0_console_wake_readers(void)
@@ -913,7 +876,7 @@ int ir0_console_in_userspace(void)
 int64_t ir0_console_read(void *kbuf, size_t count, int nonblock)
 {
 	d1_16_tty_read_pre(current_process, 0, nonblock,
-			   (uintptr_t)(void *)&canon_readq);
+			   (uintptr_t)(void *)&tty_ldata);
 	return tty_read_kernel((char *)kbuf, count, nonblock);
 }
 
