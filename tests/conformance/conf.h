@@ -23,6 +23,9 @@
 #define CONF_FAIL 1
 #define CONF_TCONF 2
 
+/* Exit status of this program when exec'd with an empty argv. */
+#define CONF_ARGC0_PROBE_OK 42
+
 /* Absolute path of this program, for the exec cases (probe mode). */
 extern const char *conf_self;
 

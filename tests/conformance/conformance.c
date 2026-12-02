@@ -350,6 +350,13 @@ int rt_main(int argc, char **argv)
 	unsigned int i;
 	long pid = S0(SYS_getpid);
 
+	/*
+	 * execve(2) with an empty argv (ltp_execve_argc0): Linux hands the
+	 * image argv { "" }, so argc is 1 and argv[0] is empty.
+	 */
+	if (argc == 0 || (argc == 1 && argv[0] && !argv[0][0]))
+		return argc == 1 ? CONF_ARGC0_PROBE_OK : CONF_ARGC0_PROBE_OK + 1;
+
 	conf_guest = pid == 1;
 
 	if (argc > 0 && argv[0] && argv[0][0] == '/')

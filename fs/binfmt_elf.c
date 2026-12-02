@@ -1092,6 +1092,17 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
         while (argc < ELF_ARG_MAX && argv[argc])
             argc++;
     }
+    /*
+     * Linux 5.18 do_execveat_common(): an empty argv reaches the image as
+     * { "" }, so argv[0] is never NULL.
+     */
+    if (argc == 0)
+    {
+        static char *const empty_argv[] = { "", NULL };
+
+        argv = empty_argv;
+        argc = 1;
+    }
 
     /* Count environment variables (cap to ELF_ARG_MAX) */
     int envc = 0;

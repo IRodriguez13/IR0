@@ -1069,3 +1069,24 @@ int ltp_o_path(void)
 	CHECK(S2(SYS_fcntl, dup, F_GETFL) & O_PATH);
 	return CONF_PASS;
 }
+
+/* execve-argc0: an empty argv reaches the new image as { "" } (argc 1). */
+int ltp_execve_argc0(void)
+{
+	char *argv[1] = { 0 };
+	char *envp[1] = { 0 };
+	long pid;
+	int status = 0;
+
+	if (!conf_self)
+		return CONF_TCONF;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S3(SYS_execve, conf_self, argv, envp);
+		rt_exit(99);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITCODE(status), CONF_ARGC0_PROBE_OK);
+	return CONF_PASS;
+}
