@@ -21,7 +21,7 @@ exceptions map to signals for user tasks or panic for kernel faults.
 | Component | Path |
 |-----------|------|
 | IDT | `arch/x86-64/sources/interrupt/idt.c` — 256 gates, `#DF` uses IST1 |
-| PIC | `arch/x86-64/sources/interrupt/pic.c` — remap bases 0x20/0x28, mask/unmask, EOI |
+| PIC | `drivers/irq/i8259.c` — remap bases 0x20/0x28, mask/unmask, EOI |
 | Stubs | `isr_stubs_64.asm` → `isr_common_stub_64` → `isr_handler64` |
 | Syscall insn | `syscall_insn_entry_64.asm` — LSTAR, 8 KiB kstack |
 | Page fault | `fault.c` — demand-fill or SIGSEGV |

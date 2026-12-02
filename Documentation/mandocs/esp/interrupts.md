@@ -22,7 +22,7 @@ señales para tareas de usuario o panic para fallos en kernel.
 | Componente | Ruta |
 |------------|------|
 | IDT | `arch/x86-64/sources/interrupt/idt.c` — 256 gates, `#DF` usa IST1 |
-| PIC | `arch/x86-64/sources/interrupt/pic.c` — remap bases 0x20/0x28, mask/unmask, EOI |
+| PIC | `drivers/irq/i8259.c` — remap bases 0x20/0x28, mask/unmask, EOI |
 | Stubs | `isr_stubs_64.asm` → `isr_common_stub_64` → `isr_handler64` |
 | Syscall insn | `syscall_insn_entry_64.asm` — LSTAR, kstack 8 KiB |
 | Page fault | `fault.c` — demand-fill o SIGSEGV |

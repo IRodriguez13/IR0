@@ -18,7 +18,7 @@ excepciones con senales hacia procesos.
 ## Componentes Base
 
 - Setup/carga de IDT en `arch/x86-64/sources/interrupt/idt.c`.
-- Setup de PIC y manejo IRQ mask/unmask en `arch/x86-64/sources/interrupt/pic.c`.
+- Setup de PIC y manejo IRQ mask/unmask en `drivers/irq/i8259.c`.
 - Stubs ISR en assembly de arquitectura.
 - Routing y handlers en `arch/x86-64/sources/interrupt/isr_handlers.c`.
 
