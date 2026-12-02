@@ -22,6 +22,10 @@
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/uio.h>
+#include <sys/socket.h>
 
 #ifndef SYS_fchmodat2
 #define SYS_fchmodat2 452
@@ -578,5 +582,48 @@ int ltp_sigkill_ends_all_threads(void)
 		/* Gone, or at most a zombie left for init to reap; never alive. */
 		CHECK(proc_state(path) == 0 || proc_state(path) == 'Z');
 	}
+	return CONF_PASS;
+}
+
+/*
+ * Small gaps of scripts/smp_entry_gate/ltp_gaps.tsv: one case per gap,
+ * named after the gap id. Each one passes on Linux 7.3.
+ */
+#define PR_SET_TIMERSLACK_ 29
+#define PR_GET_TIMERSLACK_ 30
+#define PER_UNAME26_ 0x0020000
+#define CASE_UID 1000
+#define CASE_GID 100
+#define CASE_GROUP 200
+#define OTHER_GROUP 150
+
+/* prctl-timerslack: PR_{SET,GET}_TIMERSLACK, procfs, fork inheritance. */
+int ltp_prctl_timerslack(void)
+{
+	char buf[32];
+	long base;
+	long pid;
+	int status = 0;
+
+	OK(base, S2(SYS_prctl, PR_GET_TIMERSLACK_, 0));
+	CHECK(base > 0);
+	EXPECT(S2(SYS_prctl, PR_SET_TIMERSLACK_, 70000), 0);
+	EXPECT(S2(SYS_prctl, PR_GET_TIMERSLACK_, 0), 70000);
+	CHECK(read_text("/proc/self/timerslack_ns", buf, sizeof(buf)) > 0);
+	EXPECT(rt_atol(buf), 70000);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		/* Both the child's slack and its default are the parent's slack. */
+		if (S2(SYS_prctl, PR_GET_TIMERSLACK_, 0) != 70000)
+			rt_exit(1);
+		if (S2(SYS_prctl, PR_SET_TIMERSLACK_, 0) != 0)
+			rt_exit(2);
+		rt_exit(S2(SYS_prctl, PR_GET_TIMERSLACK_, 0) == 70000 ? 0 : 3);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(S2(SYS_prctl, PR_SET_TIMERSLACK_, 0), 0);
+	EXPECT(S2(SYS_prctl, PR_GET_TIMERSLACK_, 0), base);
 	return CONF_PASS;
 }

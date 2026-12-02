@@ -47,6 +47,8 @@ _Static_assert(offsetof(siginfo_t, _sifields) == 16,
 #define PR_GET_KEEPCAPS 7
 #define PR_SET_KEEPCAPS 8
 #define PR_SET_NAME 15
+#define PR_SET_TIMERSLACK 29
+#define PR_GET_TIMERSLACK 30
 #define PR_GET_NAME 16
 #define PR_SET_NO_NEW_PRIVS 38
 #define PR_GET_NO_NEW_PRIVS 39
@@ -954,7 +956,8 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 }
 
 /*
- * sys_prctl — Linux prctl(2), no_new_privs subset.
+ * sys_prctl — Linux prctl(2): pdeathsig, dumpable, keepcaps, name,
+ * timer slack and no_new_privs.
  * PR_SET_NO_NEW_PRIVS is one-way: once set it cannot be cleared, and it makes
  * every later execve ignore set-user-ID / set-group-ID bits.
  */
@@ -1014,6 +1017,13 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
                      sizeof(current_process->comm)) != 0)
       return -EFAULT;
     return 0;
+  case PR_SET_TIMERSLACK:
+    /* Linux kernel/sys.c: 0 restores the default the task was forked with. */
+    current_process->timer_slack_ns =
+        arg2 ? (uint64_t)arg2 : current_process->default_timer_slack_ns;
+    return 0;
+  case PR_GET_TIMERSLACK:
+    return (int64_t)current_process->timer_slack_ns;
   case PR_SET_NO_NEW_PRIVS:
     if (arg2 != 1 || arg3 || arg4 || arg5)
       return -EINVAL;

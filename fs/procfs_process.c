@@ -319,6 +319,7 @@ static const struct
 	{ "statm", "statm" },
 	{ "oom_score_adj", "oom_score_adj" },
 	{ "oom_score", "oom_score" },
+	{ "timerslack_ns", "timerslack_ns" },
 	{ "fd", "fd_dir" },
 	{ "environ", "environ" },
 	{ "exe", "exe_link" },
@@ -1071,6 +1072,71 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 	rc = process_oom_score_adj_set(target, (int)value);
 	if (rc != 0)
 		return rc;
+	return (int)count;
+}
+
+/*
+ * /proc/[pid]/timerslack_ns — Linux proc(5): the task's timer slack in ns,
+ * as prctl(PR_GET_TIMERSLACK) reports it.
+ */
+int proc_pid_timerslack_read(char *buf, size_t count, pid_t pid)
+{
+	process_t *target;
+	int len;
+
+	if (!buf || count == 0)
+		return -EINVAL;
+	if (pid == -1 && current_process)
+		pid = current_process->task.pid;
+	target = process_find_by_pid(pid);
+	if (!target)
+		return -ENOENT;
+	len = snprintf(buf, count, "%llu\n",
+		       (unsigned long long)target->timer_slack_ns);
+	if (len < 0)
+		return -EINVAL;
+	if (len >= (int)count)
+		len = (int)count - 1;
+	buf[len] = '\0';
+	return len;
+}
+
+/*
+ * /proc/[pid]/timerslack_ns write (Linux timerslack_ns_write()): 0 restores
+ * the default. Another task's slack needs privilege (CAP_SYS_NICE).
+ */
+int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count)
+{
+	process_t *target;
+	char value_buf[24];
+	unsigned long value;
+	char *end;
+
+	if (!buf || count == 0)
+		return -EINVAL;
+	if (!current_process)
+		return -ESRCH;
+	if (count >= sizeof(value_buf))
+		return -EINVAL;
+	memcpy(value_buf, buf, count);
+	value_buf[count] = '\0';
+	value = strtoul(value_buf, &end, 10);
+	if (end == value_buf)
+		return -EINVAL;
+	while (*end == '\n' || *end == ' ' || *end == '\t')
+		end++;
+	if (*end != '\0')
+		return -EINVAL;
+
+	if (pid == -1)
+		pid = current_process->task.pid;
+	target = process_find_by_pid(pid);
+	if (!target)
+		return -ESRCH;
+	if (target != current_process && current_process->euid != 0)
+		return -EPERM;
+	target->timer_slack_ns = value ? (uint64_t)value :
+		target->default_timer_slack_ns;
 	return (int)count;
 }
 

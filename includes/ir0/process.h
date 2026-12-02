@@ -127,6 +127,9 @@ typedef struct arch_thread_state
 	uint64_t tls_base;
 } arch_thread_state_t;
 
+/* Linux INIT_TASK timer_slack_ns: 50 us. */
+#define PROCESS_TIMER_SLACK_NS 50000ULL
+
 typedef struct process
 {
 	/*
@@ -185,6 +188,13 @@ typedef struct process
 	 * (fork zeroes the task); exec keeps the value.
 	 */
 	int pdeathsig;
+	/*
+	 * prctl(PR_SET_TIMERSLACK) and /proc/<pid>/timerslack_ns (Linux
+	 * task_struct timer_slack_ns): the slack in ns, and the value 0
+	 * restores. Fork gives the child the parent's slack as both.
+	 */
+	uint64_t timer_slack_ns;
+	uint64_t default_timer_slack_ns;
 	/* AT_SECURE of the running image; recomputed on every execve. */
 	uint8_t at_secure;
 	pid_t tgid;

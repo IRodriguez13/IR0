@@ -43,6 +43,7 @@ static int proc_readdir_fill_pid_subdir(struct vfs_dirent *entries, int max_entr
 	n = proc_readdir_add(entries, max_entries, n, "statm", DT_REG);
 	n = proc_readdir_add(entries, max_entries, n, "oom_score_adj", DT_REG);
 	n = proc_readdir_add(entries, max_entries, n, "oom_score", DT_REG);
+	n = proc_readdir_add(entries, max_entries, n, "timerslack_ns", DT_REG);
 	n = proc_readdir_add(entries, max_entries, n, "fd", DT_DIR);
 	n = proc_readdir_add(entries, max_entries, n, "task", DT_DIR);
 	n = proc_readdir_add(entries, max_entries, n, "environ", DT_REG);

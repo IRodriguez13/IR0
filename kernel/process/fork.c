@@ -59,6 +59,9 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	child->task.priority = parent->task.priority;
 	child->task.state = TASK_READY;
 	child->oom_score_adj = parent->oom_score_adj;
+	/* Linux copy_process(): the default becomes the parent's slack. */
+	child->timer_slack_ns = parent->timer_slack_ns;
+	child->default_timer_slack_ns = parent->timer_slack_ns;
 	task_context_clone(&child->task.arch, &parent->task.arch);
 	child->start_ticks = clock_get_tick_count();
 	process_tls_set(child, process_tls_get(parent));
