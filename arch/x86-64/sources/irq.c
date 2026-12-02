@@ -14,7 +14,7 @@
 
 #include <ir0/irq.h>
 #include <interrupt/idt.h>
-#include <interrupt/pic.h>
+#include <drivers/irq/i8259.h>
 #include <ir0/errno.h>
 #include <stdint.h>
 

@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# PC platform devices (x86-64): i8042 PS/2, PIT, HPET, local APIC, ACPI power
-# management, CMOS RTC, 16550 COM ports, PC speaker, ISA sound and DMA, ATA,
-# and the PCI devices probed through configuration mechanism #1 (AHCI, NVMe,
-# NICs, USB host, virtio-9p). Their boot entries are registered by
-# arch/x86-64/sources/boot_drivers.c. The root Makefile includes exactly one
+# PC platform devices (x86-64): i8259 PIC, i8042 PS/2, PIT, HPET, local
+# APIC, ACPI power management, CMOS RTC, 16550 COM ports, PC speaker, ISA
+# sound and DMA, ATA, and the PCI devices probed through configuration
+# mechanism #1 (AHCI, NVMe, NICs, USB host, virtio-9p). Their boot entries
+# are registered by arch/x86-64/sources/boot_drivers.c. The root Makefile includes exactly one
 # scripts/make/platform/<platform>.mk; generic code never names these devices.
 
 PLATFORM_OBJS = \
+	drivers/irq/i8259.o \
 	drivers/input/ps2.o \
 	drivers/input/ps2_set1.o \
 	drivers/input/ps2_mouse_pkt.o \

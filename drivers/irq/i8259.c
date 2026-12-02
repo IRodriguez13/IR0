@@ -7,11 +7,11 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: pic.c
+ * File: i8259.c
  * Description: IR0 kernel source/header file
  */
 
-#include <interrupt/pic.h>
+#include "i8259.h"
 #include <ir0/vga.h>
 #include <asm/io.h>
 

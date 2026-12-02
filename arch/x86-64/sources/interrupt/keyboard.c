@@ -16,7 +16,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <interrupt/idt.h>
-#include <interrupt/pic.h>
 #include <interrupt/keyboard.h>
 #include <ir0/cpu.h>
 

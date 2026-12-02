@@ -41,7 +41,7 @@
       "files": {
         "x86-64": [
           "arch/x86-64/sources/interrupt/idt.c",
-          "arch/x86-64/sources/interrupt/pic.c",
+          "drivers/irq/i8259.c",
           "arch/x86-64/sources/interrupt/isr_handlers.c",
           "arch/x86-64/sources/interrupt/keyboard.c",
           "arch/x86-64/asm/interrupt/isr_stubs_64.asm"

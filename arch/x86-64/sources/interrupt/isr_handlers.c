@@ -12,7 +12,7 @@
  */
 
 #include <interrupt/idt.h>
-#include <interrupt/pic.h>
+#include <drivers/irq/i8259.h>
 #include <ir0/vga.h>
 #include <ir0/entry.h>
 #include <ir0/signals.h>

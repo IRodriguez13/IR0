@@ -679,7 +679,6 @@ LIB_OBJS = \
 INTERRUPT_OBJS_X86_64 = \
     arch/x86-64/sources/interrupt/idt.o \
     arch/x86-64/sources/interrupt/early_idt.o \
-    arch/x86-64/sources/interrupt/pic.o \
     arch/x86-64/sources/interrupt/isr_handlers.o \
     arch/x86-64/sources/interrupt/keyboard.o \
     arch/x86-64/asm/interrupt/isr_stubs_64.o \
