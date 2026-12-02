@@ -441,8 +441,8 @@ static int sock_create_check(int domain, int type, int protocol)
 		return protocol == 0 || protocol == IPPROTO_UDP ?
 			0 : -EPROTONOSUPPORT;
 	case SOCK_RAW:
-		return protocol == 0 || protocol == IPPROTO_ICMP ?
-			0 : -EPROTONOSUPPORT;
+		/* Linux inet_create(): a raw socket names its protocol; 0 is none. */
+		return protocol == IPPROTO_ICMP ? 0 : -EPROTONOSUPPORT;
 	default:
 		return -ESOCKTNOSUPPORT;
 	}

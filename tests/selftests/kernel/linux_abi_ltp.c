@@ -1090,3 +1090,22 @@ int ltp_execve_argc0(void)
 	EXPECT(RT_EXITCODE(status), CONF_ARGC0_PROBE_OK);
 	return CONF_PASS;
 }
+
+/*
+ * socketpair-proto: the socket is created (protocol checked) before the
+ * family's socketpair op refuses it: AF_INET protocol mismatches are
+ * EPROTONOSUPPORT, valid AF_INET sockets EOPNOTSUPP.
+ */
+int ltp_socketpair_proto(void)
+{
+	int sv[2];
+
+	EXPECT_ERR(S4(SYS_socketpair, AF_INET, SOCK_DGRAM, 6, sv), EPROTONOSUPPORT);
+	EXPECT_ERR(S4(SYS_socketpair, AF_INET, SOCK_STREAM, 1, sv), EPROTONOSUPPORT);
+	EXPECT_ERR(S4(SYS_socketpair, AF_INET, SOCK_RAW, 0, sv), EPROTONOSUPPORT);
+	EXPECT_ERR(S4(SYS_socketpair, AF_INET, SOCK_STREAM, 6, sv), EOPNOTSUPP);
+	EXPECT_ERR(S4(SYS_socketpair, AF_INET, SOCK_DGRAM, 17, sv), EOPNOTSUPP);
+	EXPECT_ERR(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 6, sv), EPROTONOSUPPORT);
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, AF_UNIX, sv), 0);
+	return CONF_PASS;
+}
