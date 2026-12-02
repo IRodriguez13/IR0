@@ -142,6 +142,7 @@ SYSCALL_SOURCES = tuple(ROOT / rel for rel in (
     "fs/path_sys.c",
     "fs/rw_sys.c",
     "kernel/process/syscalls.c",
+    "kernel/sys/sys.c",
     "mm/brk_sys.c",
     "mm/mm_sys.c",
     "mm/swap/swap_sys.c",

@@ -21,6 +21,7 @@
 #include <net/socket_syscalls.h>
 #include <fs/io_syscalls.h>
 #include <kernel/time/time_syscalls.h>
+#include <kernel/sys/sys_syscalls.h>
 #include <fs/epoll_syscalls.h>
 #include <ir0/syscall_table.h>
 #include <ir0/elf_loader.h>

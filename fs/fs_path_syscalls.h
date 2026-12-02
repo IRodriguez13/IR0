@@ -15,7 +15,6 @@
 #pragma once
 
 #include <ir0/types.h>
-#include <ir0/utsname.h>
 #include <ir0/time.h>
 
 int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
@@ -32,7 +31,6 @@ int64_t sys_link(const char *oldpath, const char *newpath);
 int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
                    const char *newpath, int flags);
 int64_t sys_rename(const char *oldpath, const char *newpath);
-int64_t sys_uname(struct utsname *buf);
 int64_t sys_access(const char *pathname, int mode);
 int64_t sys_faccessat(int dirfd, const char *pathname, int mode);
 int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags);
