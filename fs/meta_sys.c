@@ -478,9 +478,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
   if (rc != 0)
     return rc;
 
-  if (current_process->euid != ROOT_UID)
-    return -EPERM;
-
+  /* vfs_chown() applies the Linux ownership rules. */
   return vfs_chown(resolved, owner, group);
 }
 
@@ -526,9 +524,7 @@ int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
   if (rc != 0)
     return rc;
 
-  if (current_process->euid != ROOT_UID)
-    return -EPERM;
-
+  /* vfs_chown() applies the Linux ownership rules. */
   return vfs_chown(resolved, owner, group);
 }
 

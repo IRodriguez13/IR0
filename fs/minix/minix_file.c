@@ -730,7 +730,8 @@ int minix_fs_touch(const char *path, mode_t mode)
     const struct ir0_task_cred *cr = ir0_current_cred();
     mode_t effective_mode = mode & ~(cr ? cr->umask : (mode_t)0);
 
-    return minix_new_inode(path, MINIX_IFREG | (effective_mode & 0777), 0,
+    /* S_ISUID, S_ISGID and S_ISVTX survive (Linux S_IALLUGO). */
+    return minix_new_inode(path, MINIX_IFREG | (effective_mode & 07777), 0,
                            NULL);
   }
 }

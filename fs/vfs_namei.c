@@ -1011,15 +1011,45 @@ int vfs_chown(const char *path, uid_t owner, gid_t group)
     if (ret != 0) return ret;
     vfs_resolve_dirs(path, rpath, sizeof(rpath));
     path = rpath;
-    if (!ir0_current_cred())
+    const struct ir0_task_cred *cred = ir0_current_cred();
+    if (!cred)
         return -ESRCH;
-    if (!ir0_cred_is_root())
+
+    stat_t st;
+    ret = vfs_stat(path, &st);
+    if (ret != 0)
+        return ret;
+    /*
+     * Linux chown_ok()/chgrp_ok(): without privilege only the owner may
+     * act, keeping the owner and choosing a group it belongs to.
+     */
+    if (!ir0_cred_is_root() &&
+        (cred->euid != st.st_uid ||
+         (owner != (uid_t)-1 && owner != st.st_uid) ||
+         (group != (gid_t)-1 && group != st.st_gid &&
+          !cred_in_group(cred, group))))
         return -EPERM;
 
     struct vfs_ops *ops = vfs_ops_for_path(path);
     if (!ops || !ops->chown)
         return -ENOSYS;
-    return vfs_ops_chown(ops, path, owner, group);
+    ret = vfs_ops_chown(ops, path, owner, group);
+    if (ret != 0 || S_ISDIR(st.st_mode) || !ops->chmod)
+        return ret;
+
+    /*
+     * Linux chown_common(): a non-directory loses S_ISUID, and S_ISGID
+     * when group-executable or, without privilege, outside its group.
+     */
+    mode_t mode = st.st_mode & 07777;
+    mode_t kept = mode & ~(mode_t)S_ISUID;
+    if ((mode & S_ISGID) &&
+        ((mode & S_IXGRP) ||
+         (!ir0_cred_is_root() && !cred_in_group(cred, st.st_gid))))
+        kept &= ~(mode_t)S_ISGID;
+    if (kept != mode)
+        ret = vfs_ops_chmod(ops, path, kept);
+    return ret;
 }
 
 int vfs_chmod(const char *path, mode_t mode)

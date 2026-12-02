@@ -21,7 +21,7 @@
  */
 
 /* in_group_p(): @gid is the effective group or a supplementary group. */
-static bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid)
+bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid)
 {
     int i;
 

@@ -958,3 +958,93 @@ int ltp_personality(void)
 	CHECK(!rt_memeq(u.release, "2.6.", 4));
 	return CONF_PASS;
 }
+
+static long stat_of(const char *path, struct stat *st, int flags)
+{
+	return S4(SYS_newfstatat, AT_FDCWD, path, st, flags);
+}
+
+/* mode-bits: O_CREAT keeps S_ISVTX; chown(2) drops S_ISUID and S_ISGID|S_IXGRP. */
+int ltp_mode_bits(void)
+{
+	struct stat st;
+	long fd;
+
+	S1(SYS_umask, 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "s", O_CREAT | O_RDWR, 01777));
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT(st.st_mode & 07777, 01777);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "s", 06770), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "s", 0, 0, 0), 0);
+	EXPECT(stat_of("s", &st, 0), 0);
+	EXPECT(st.st_mode & 07777, 0770);
+	EXPECT(S2(SYS_fchmod, fd, 06770), 0);
+	EXPECT(S3(SYS_fchown, fd, 0, 0), 0);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT(st.st_mode & 07777, 0770);
+	/* S_ISGID without group execute is mandatory locking: kept. */
+	EXPECT(S2(SYS_fchmod, fd, 02740), 0);
+	EXPECT(S3(SYS_fchown, fd, 0, 0), 0);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT(st.st_mode & 07777, 02740);
+	return CONF_PASS;
+}
+
+/* Become CASE_UID/CASE_GID with @group (if nonzero) as the only extra group. */
+static int become_user(unsigned int group)
+{
+	unsigned int groups[1] = { group };
+
+	if (S2(SYS_setgroups, group ? 1 : 0, groups) != 0 ||
+	    S3(SYS_setresgid, CASE_GID, CASE_GID, CASE_GID) != 0 ||
+	    S3(SYS_setresuid, CASE_UID, CASE_UID, CASE_UID) != 0)
+		return -1;
+	return 0;
+}
+
+/* Run @fn in a child as CASE_UID; the child's exit code is the verdict. */
+static int as_user(int (*fn)(void), unsigned int group)
+{
+	long pid = rt_fork();
+	int status = 0;
+
+	if (pid < 0)
+		return 90;
+	if (pid == 0)
+		rt_exit(become_user(group) != 0 ? 91 : fn());
+	if (conf_child_status(pid, &status, WAIT_MS) != pid || !RT_EXITED(status))
+		return 92;
+	return RT_EXITCODE(status);
+}
+
+static int chown_group_user(void)
+{
+	struct stat st;
+	long fd = S4(SYS_openat, AT_FDCWD, "d/f", O_CREAT | O_RDWR, 0644);
+
+	if (fd < 0)
+		return 1;
+	if (S5(SYS_fchownat, AT_FDCWD, "d/f", -1, CASE_GROUP, 0) != 0)
+		return 2;
+	if (stat_of("d/f", &st, 0) != 0 || st.st_gid != CASE_GROUP ||
+	    st.st_uid != CASE_UID)
+		return 3;
+	if (S5(SYS_fchownat, AT_FDCWD, "d/f", -1, OTHER_GROUP, 0) != -EPERM)
+		return 4;
+	if (S3(SYS_fchown, fd, -1, CASE_GID) != 0)
+		return 5;
+	if (S3(SYS_fchown, fd, CASE_UID, -1) != 0)
+		return 6;
+	if (S3(SYS_fchown, fd, 0, -1) != -EPERM)
+		return 7;
+	return 0;
+}
+
+/* chown-group-perm: an owner may chown(-1, gid) to a group it is in. */
+int ltp_chown_group_perm(void)
+{
+	S1(SYS_umask, 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0777), 0);
+	EXPECT(as_user(chown_group_user, CASE_GROUP), 0);
+	return CONF_PASS;
+}

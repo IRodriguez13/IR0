@@ -158,9 +158,6 @@ int minix_fs_chown(const char *path, uid_t owner, gid_t group)
   if (rc != 0)
     return rc;
 
-  if (!ir0_cred_is_root())
-    return -EPERM;
-
   if (owner != (uid_t)-1)
     inode_copy.i_uid = (uint16_t)owner;
   if (group != (gid_t)-1)

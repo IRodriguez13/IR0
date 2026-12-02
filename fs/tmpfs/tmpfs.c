@@ -715,7 +715,8 @@ static int tmpfs_mkdir(const char *path, mode_t mode)
         mode_t umask_value = (mode_t)(cr ? cr->umask : DEFAULT_UMASK);
         mode_t effective_mode = mode & ~umask_value;
 
-        new_inode->mode = S_IFDIR | (effective_mode & 0777);
+        /* Linux vfs_mkdir(): S_IRWXUGO | S_ISVTX of the requested mode. */
+        new_inode->mode = S_IFDIR | (effective_mode & 01777);
         new_inode->uid = cr ? cr->euid : ROOT_UID;
         new_inode->gid = cr ? cr->egid : ROOT_GID;
     }
@@ -823,7 +824,8 @@ int tmpfs_create_file(const char *path, mode_t mode)
     const struct ir0_task_cred *cr = ir0_current_cred();
     mode_t umask_value = (mode_t)(cr ? cr->umask : DEFAULT_UMASK);
 
-    return tmpfs_new_file(path, S_IFREG | (mode & ~umask_value & 0777), 0,
+    /* S_ISUID, S_ISGID and S_ISVTX survive (Linux S_IALLUGO). */
+    return tmpfs_new_file(path, S_IFREG | (mode & ~umask_value & 07777), 0,
                           NULL);
 }
 

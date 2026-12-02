@@ -106,7 +106,8 @@ int minix_fs_mkdir(const char *path, mode_t mode)
 
     mode_t effective_mode = mode & ~(cr ? cr->umask : (mode_t)0);
     /* POSIX: a new directory is owned by the creator's effective IDs. */
-    new_inode.i_mode = MINIX_IFDIR | (effective_mode & 0777);
+    /* Linux vfs_mkdir(): S_IRWXUGO | S_ISVTX of the requested mode. */
+    new_inode.i_mode = MINIX_IFDIR | (effective_mode & 01777);
     new_inode.i_uid = cr ? (uint16_t)cr->euid : (uint16_t)0;
     new_inode.i_gid = cr ? (uint8_t)cr->egid : (uint8_t)0;
   }

@@ -76,6 +76,9 @@ int ir0_cred_is_root(void);
 int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
                        int mask);
 
+/* Linux in_group_p(): @gid is @cred's effective or a supplementary group. */
+bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid);
+
 typedef struct ir0_cred_id_triplet
 {
 	uint32_t real;
