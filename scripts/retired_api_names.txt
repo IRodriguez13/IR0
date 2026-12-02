@@ -307,6 +307,7 @@ ep_g_euid current_process credentials (includes/ir0/cred.h)
 # keyboard_*/input_kbd_*/input_mouse_* facades and the single i8042 device.
 keyboard_buffer_get kbd_getc()
 keyboard_buffer_has_data kbd_has_data()
+stdin_wake_check ir0_console_wake_readers() and clock_request_sched_resched()
 keyboard_buffer_clear kbd_flush()
 keyboard_all_keys_up kbd_reset()
 keyboard_set_layout kbd_set_layout()

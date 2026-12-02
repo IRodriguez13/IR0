@@ -8,7 +8,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: console_stdin.c
- * Description: Unredirected stdin read and the keyboard wake of its readers
+ * Description: Unredirected stdin read
  */
 
 #include <ir0/errno.h>
@@ -19,11 +19,6 @@
 #include <ir0/sched.h>
 #include <ir0/clock.h>
 #include <ir0/ktm/klog.h>
-
-static int stdin_wake_check_nosched(void);
-
-#define MAX_STDIN_WAITERS 8
-static process_t *stdin_waiters[MAX_STDIN_WAITERS];
 
 int64_t syscalls_read_stdio_stdin(void *buf, size_t count)
 {
@@ -47,42 +42,4 @@ int64_t syscalls_read_stdio_stdin(void *buf, size_t count)
 	if (copy_to_user(buf, kbuf, (size_t)ret) != 0)
 		return -EFAULT;
 	return ret;
-}
-
-void stdin_wake_check(void)
-{
-	if (!stdin_wake_check_nosched())
-		return;
-	/*
-	 * Never schedule() from here: keyboard IRQ calls this while
-	 * current may be userspace or idle. Mid-IRQ switch_to saves [rsp] into
-	 * prev->task.rip (kernel C / stack junk) → later kernel_ret/#UD into
-	 * BSS (desk panic after top/TTY). Defer via resched flags; ISR exit
-	 * consumes the request after interrupt return; idle_poll yields too.
-	 */
-	clock_request_sched_resched();
-}
-
-static int stdin_wake_check_nosched(void)
-{
-	int woke_stdin = 0;
-	int woke_tty = 0;
-	int i;
-
-	if (!kbd_has_data() && !ir0_console_input_ready())
-		return 0;
-
-	woke_tty = ir0_console_wake_readers();
-
-	for (i = 0; i < MAX_STDIN_WAITERS; i++)
-	{
-		if (stdin_waiters[i])
-		{
-			stdin_waiters[i]->state = PROCESS_READY;
-			stdin_waiters[i] = NULL;
-			woke_stdin = 1;
-		}
-	}
-
-	return (woke_stdin || woke_tty) ? 1 : 0;
 }
