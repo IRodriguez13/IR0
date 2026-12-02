@@ -895,7 +895,7 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 	if (snap.heap_end > snap.heap_start)
 	{
 		n = snprintf(buf + len, count - (size_t)len,
-			     "%016llx-%016llx rw-p 00000000 00:00 0          [heap]\n",
+			     "%08llx-%08llx rw-p 00000000 00:00 0          [heap]\n",
 			     (unsigned long long)snap.heap_start,
 			     (unsigned long long)snap.heap_end);
 		if (n > 0 && n < (int)(count - (size_t)len))
@@ -915,7 +915,7 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 		perms[4] = '\0';
 
 		n = snprintf(buf + len, count - (size_t)len,
-			     "%016llx-%016llx %s 00000000 00:00 0\n",
+			     "%08llx-%08llx %s 00000000 00:00 0\n",
 			     (unsigned long long)start,
 			     (unsigned long long)end, perms);
 		if (n > 0 && n < (int)(count - (size_t)len))
@@ -930,7 +930,7 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 		uint64_t send = sstart + snap.stack_size;
 
 		n = snprintf(buf + len, count - (size_t)len,
-			     "%016llx-%016llx rw-p 00000000 00:00 0          [stack]\n",
+			     "%08llx-%08llx rw-p 00000000 00:00 0          [stack]\n",
 			     (unsigned long long)sstart,
 			     (unsigned long long)send);
 		if (n > 0 && n < (int)(count - (size_t)len))

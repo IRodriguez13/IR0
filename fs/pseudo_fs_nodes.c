@@ -423,6 +423,10 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_ostype_read);
     pseudo_fs_register("/proc", "sys/kernel/pid_max", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_pid_max_read);
+    pseudo_fs_register("/proc", "sys/kernel/tainted", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_tainted_read);
+    pseudo_fs_register("/proc", "sys/fs/pipe-max-size", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_fs_pipe_max_size_read);
     pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_dev_read);
     pseudo_fs_register("/proc", "net/route", &proc_static_read_ops,

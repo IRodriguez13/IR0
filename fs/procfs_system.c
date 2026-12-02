@@ -8,6 +8,7 @@
  */
 
 #include "procfs_internal.h"
+#include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
 
 
@@ -762,6 +763,29 @@ int proc_sys_kernel_version_read(char *buf, size_t count)
 int proc_sys_kernel_pid_max_read(char *buf, size_t count)
 {
 	int len = snprintf(buf, count, "%d\n", INT32_MAX);
+
+	if (len < 0)
+		return -EIO;
+	return len >= (int)count ? (int)count - 1 : len;
+}
+
+/*
+ * /proc/sys/kernel/tainted: the Linux taint bitmask. IR0 has no module
+ * loading, forced unloads or proprietary code, so nothing ever taints it.
+ */
+int proc_sys_kernel_tainted_read(char *buf, size_t count)
+{
+	int len = snprintf(buf, count, "0\n");
+
+	if (len < 0)
+		return -EIO;
+	return len >= (int)count ? (int)count - 1 : len;
+}
+
+/* /proc/sys/fs/pipe-max-size: the largest F_SETPIPE_SZ without privilege. */
+int proc_sys_fs_pipe_max_size_read(char *buf, size_t count)
+{
+	int len = snprintf(buf, count, "%d\n", PIPE_MAX_SIZE);
 
 	if (len < 0)
 		return -EIO;

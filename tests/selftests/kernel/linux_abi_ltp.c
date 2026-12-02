@@ -846,3 +846,66 @@ int ltp_thread_ids(void)
 	EXPECT(RT_EXITCODE(status), 7);
 	return CONF_PASS;
 }
+
+static char g_text[16384];
+
+/*
+ * procfs-sysctl: kernel.tainted, fs.pipe-max-size, the maps line format.
+ * Writing kernel.pid_max and fs.pipe-user-pages-soft are larger work.
+ */
+int ltp_procfs_sysctl(void)
+{
+	char want[32];
+	char *line;
+	char *base;
+	long n;
+
+	CHECK(read_text("/proc/sys/kernel/pid_max", g_text, 64) > 0);
+	CHECK(rt_atol(g_text) >= 301);
+	CHECK(read_text("/proc/sys/kernel/tainted", g_text, 64) > 0);
+	CHECK(g_text[0] >= '0' && g_text[0] <= '9');
+	CHECK(read_text("/proc/sys/fs/pipe-max-size", g_text, 64) > 0);
+	CHECK(rt_atol(g_text) >= 4096);
+
+	/* mmap04: the second page of a PROT_NONE pair, remapped rw-p. */
+	base = (char *)S6(SYS_mmap, 0, 8192, PROT_NONE,
+			  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK((unsigned long)base < (unsigned long)-4095L);
+	CHECK(S6(SYS_mmap, base + 4096, 4096, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == (long)(base + 4096));
+	want[0] = '\n';
+	want[1] = '\0';
+	{
+		static const char hex[] = "0123456789abcdef";
+		unsigned long v = (unsigned long)(base + 4096);
+		char digits[20];
+		int k = 0;
+
+		do
+		{
+			digits[k++] = hex[v & 15];
+			v >>= 4;
+		} while (v);
+		while (k < 8)
+			digits[k++] = '0';
+		n = 1;
+		while (k)
+			want[n++] = digits[--k];
+		want[n++] = '-';
+		want[n] = '\0';
+	}
+	CHECK(read_text("/proc/self/maps", g_text + 1, sizeof(g_text) - 1) > 0);
+	g_text[0] = '\n';
+	line = 0;
+	for (n = 0; g_text[n]; n++)
+		if (rt_memeq(g_text + n, want, rt_strlen(want)))
+		{
+			line = g_text + n + rt_strlen(want);
+			break;
+		}
+	CHECK(line != 0);
+	while (*line && *line != ' ')
+		line++;
+	CHECK(rt_memeq(line, " rw-p ", 6));
+	return CONF_PASS;
+}
