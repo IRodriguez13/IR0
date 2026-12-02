@@ -35,6 +35,11 @@ void devfs_set_read_nonblock(int nonblock)
 {
     g_devfs_read_nonblock = nonblock ? 1 : 0;
 }
+
+int devfs_read_nonblock(void)
+{
+    return g_devfs_read_nonblock;
+}
 int64_t dev_console_read(devfs_entry_t *entry, void *buf, size_t count, off_t offset)
 {
     (void)entry;

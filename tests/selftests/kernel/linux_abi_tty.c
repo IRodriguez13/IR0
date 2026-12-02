@@ -3,12 +3,15 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: linux_abi_tty.c
- * Description: Console line discipline against Linux drivers/tty/n_tty.c:
- *              termios is stored as given, ICRNL is honoured as set, VINTR
- *              signals only the foreground process group and flushes input
- *              unless NOFLSH, and neither signal delivery nor execve(2)
- *              touches the terminal. Input comes from TIOCSTI. One case per
- *              divergence; each passes on Linux with the runner as init.
+ * Description: Console and pty line discipline against Linux
+ *              drivers/tty/n_tty.c: termios is stored as given, ICRNL is
+ *              honoured as set, VINTR signals only the foreground process
+ *              group and flushes input unless NOFLSH, completed lines queue,
+ *              neither signal delivery nor execve(2) touches the terminal,
+ *              and a pty master's writes go through the slave's ICANON,
+ *              ECHO and ISIG. Console input comes from TIOCSTI. One case
+ *              per divergence; each passes on Linux with the runner as
+ *              init.
  *              Built with the conformance runner
  *              (make ir0-selftest-tty-abi-{x86,arm64}).
  */
@@ -347,4 +350,231 @@ static int console_onlcr_once(void)
 int tty_console_onlcr_once(void)
 {
 	return tty_case_end(console_onlcr_once());
+}
+
+/*
+ * Pseudo-terminals. A master write is the slave's input and runs through
+ * the slave's line discipline (drivers/tty/pty.c pty_write() into n_tty):
+ * ICANON holds bytes until a line completes, ECHO sends them back to the
+ * master through the slave's output processing, and ISIG signals the
+ * slave's foreground process group. Each pair starts from the default
+ * termios (ICANON, ECHO, ISIG, ICRNL, OPOST|ONLCR).
+ */
+#define T_TIOCSCTTY  0x540E
+#define T_TIOCGPTN   0x80045430UL
+#define T_TIOCSPTLCK 0x40045431UL
+#define PTY_WAIT_MS  1000L
+
+static long g_pty_master = -1;
+static long g_pty_slave = -1;
+
+static long pty_open_master(void)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, "/dev/ptmx",
+		     O_RDWR | O_NOCTTY | O_NONBLOCK, 0);
+
+	/* The Linux runner boots with no devpts; IR0 always has /dev/ptmx. */
+	if (fd == -ENOENT)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/dev/pts", 0755);
+		(void)S5(SYS_mount, "devpts", "/dev/pts", "devpts", 0,
+			 "ptmxmode=666");
+		fd = S4(SYS_openat, AT_FDCWD, "/dev/pts/ptmx",
+			O_RDWR | O_NOCTTY | O_NONBLOCK, 0);
+	}
+	return fd;
+}
+
+/* Name of the slave of g_pty_master, "/dev/pts/<n>". */
+static long pty_slave_path(char *path, size_t cap)
+{
+	unsigned int n = 0;
+	int unlock = 0;
+	long r;
+
+	r = S3(SYS_ioctl, g_pty_master, T_TIOCSPTLCK, &unlock);
+	if (r != 0)
+		return r;
+	r = S3(SYS_ioctl, g_pty_master, T_TIOCGPTN, &n);
+	if (r != 0)
+		return r;
+	rt_copy(path, "/dev/pts/", 10);
+	rt_catn(path, cap, (long)n);
+	return 0;
+}
+
+static long pty_case_begin(void)
+{
+	char path[24];
+	long r;
+
+	g_pty_master = pty_open_master();
+	if (g_pty_master < 0)
+		return g_pty_master;
+	r = pty_slave_path(path, sizeof(path));
+	if (r != 0)
+		return r;
+	g_pty_slave = S4(SYS_openat, AT_FDCWD, path,
+			 O_RDWR | O_NOCTTY | O_NONBLOCK, 0);
+	return g_pty_slave < 0 ? g_pty_slave : 0;
+}
+
+static int pty_case_end(int verdict)
+{
+	if (g_pty_slave >= 0)
+		(void)S1(SYS_close, g_pty_slave);
+	if (g_pty_master >= 0)
+		(void)S1(SYS_close, g_pty_master);
+	g_pty_slave = -1;
+	g_pty_master = -1;
+	return verdict;
+}
+
+/* Non-blocking reads of @fd until @want bytes came or PTY_WAIT_MS passed. */
+static long pty_read_wait(long fd, char *buf, size_t want)
+{
+	long deadline = rt_now_ms() + PTY_WAIT_MS;
+	size_t got = 0;
+
+	while (got < want)
+	{
+		long r = S3(SYS_read, fd, buf + got, want - got);
+
+		if (r > 0)
+		{
+			got += (size_t)r;
+			continue;
+		}
+		if (rt_now_ms() >= deadline)
+			break;
+		rt_sleep_ms(10);
+	}
+	return (long)got;
+}
+
+/* n_tty_read(): in canonical mode a partial line is not readable yet. */
+static int pty_canon_waits_for_line(void)
+{
+	char buf[8];
+
+	EXPECT(pty_case_begin(), 0);
+	EXPECT(tty_puts(g_pty_master, "ab"), 0);
+	rt_sleep_ms(100);
+	EXPECT_ERR(S3(SYS_read, g_pty_slave, buf, sizeof(buf)), EAGAIN);
+	EXPECT(tty_puts(g_pty_master, "\n"), 0);
+	EXPECT(pty_read_wait(g_pty_slave, buf, 3), 3);
+	CHECK(rt_memeq(buf, "ab\n", 3));
+	return CONF_PASS;
+}
+
+int tty_pty_canon_waits_for_line(void)
+{
+	return pty_case_end(pty_canon_waits_for_line());
+}
+
+/* n_tty echo: the typed line comes back to the master, NL as CR NL. */
+static int pty_echo_to_master(void)
+{
+	char buf[8];
+
+	EXPECT(pty_case_begin(), 0);
+	EXPECT(tty_puts(g_pty_master, "hi\n"), 0);
+	EXPECT(pty_read_wait(g_pty_master, buf, 4), 4);
+	CHECK(rt_memeq(buf, "hi\r\n", 4));
+	EXPECT(pty_read_wait(g_pty_slave, buf, 3), 3);
+	CHECK(rt_memeq(buf, "hi\n", 3));
+	return CONF_PASS;
+}
+
+int tty_pty_echo_to_master(void)
+{
+	return pty_case_end(pty_echo_to_master());
+}
+
+/* Without ECHO the master reads nothing back; the slave gets the line. */
+static int pty_echo_off(void)
+{
+	struct kterm t;
+	char buf[8];
+
+	EXPECT(pty_case_begin(), 0);
+	EXPECT(S3(SYS_ioctl, g_pty_slave, T_TCGETS, &t), 0);
+	t.c_lflag &= ~T_ECHO;
+	EXPECT(S3(SYS_ioctl, g_pty_slave, T_TCSETS, &t), 0);
+	EXPECT(tty_puts(g_pty_master, "x\n"), 0);
+	EXPECT(pty_read_wait(g_pty_slave, buf, 2), 2);
+	CHECK(rt_memeq(buf, "x\n", 2));
+	EXPECT(pty_read_wait(g_pty_master, buf, 1), 0);
+	return CONF_PASS;
+}
+
+int tty_pty_echo_off(void)
+{
+	return pty_case_end(pty_echo_off());
+}
+
+/* Without ICANON every byte is readable at once, no line needed. */
+static int pty_raw_bytes_readable(void)
+{
+	struct kterm t;
+	char buf[8];
+
+	EXPECT(pty_case_begin(), 0);
+	EXPECT(S3(SYS_ioctl, g_pty_slave, T_TCGETS, &t), 0);
+	t.c_lflag &= ~(T_ICANON | T_ECHO);
+	EXPECT(S3(SYS_ioctl, g_pty_slave, T_TCSETS, &t), 0);
+	EXPECT(tty_puts(g_pty_master, "ab"), 0);
+	EXPECT(pty_read_wait(g_pty_slave, buf, 2), 2);
+	CHECK(rt_memeq(buf, "ab", 2));
+	return CONF_PASS;
+}
+
+int tty_pty_raw_bytes_readable(void)
+{
+	return pty_case_end(pty_raw_bytes_readable());
+}
+
+/*
+ * n_tty isig(): VINTR on the master signals the slave's foreground process
+ * group (a child that made the slave its controlling terminal) and drops
+ * the partial line.
+ */
+static int pty_vintr_signals_foreground(void)
+{
+	char path[24];
+	char buf[8];
+	int status = 0;
+	long pid;
+
+	EXPECT(pty_case_begin(), 0);
+	EXPECT(pty_slave_path(path, sizeof(path)), 0);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		long fd;
+
+		if (S0(SYS_setsid) < 0)
+			rt_exit(120);
+		fd = S4(SYS_openat, AT_FDCWD, path, O_RDWR | O_NOCTTY, 0);
+		if (fd < 0 || S3(SYS_ioctl, fd, T_TIOCSCTTY, 0) != 0)
+			rt_exit(121);
+		rt_sleep_ms(WAIT_MS);
+		rt_exit(0);
+	}
+	rt_sleep_ms(300);
+	EXPECT(tty_puts(g_pty_master, "abc"), 0);
+	EXPECT(tty_puts(g_pty_master, "\003"), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_SIGNALED(status));
+	EXPECT(RT_TERMSIG(status), SIGINT);
+	EXPECT(tty_puts(g_pty_master, "d\n"), 0);
+	EXPECT(pty_read_wait(g_pty_slave, buf, 2), 2);
+	CHECK(rt_memeq(buf, "d\n", 2));
+	return CONF_PASS;
+}
+
+int tty_pty_vintr_signals_foreground(void)
+{
+	return pty_case_end(pty_vintr_signals_foreground());
 }

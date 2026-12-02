@@ -15,6 +15,7 @@
 #include <config.h>
 #include <ir0/console_backend.h>
 #include <ir0/console.h>
+#include <ir0/tty.h>
 #if CONFIG_ENABLE_SOUND
 #include <ir0/audio.h>
 #endif
@@ -74,6 +75,8 @@ struct pty_pair
 	struct ir0_winsize winsz;
 	struct ir0_termios termios;
 	int termios_ready;
+	/* Slave input: the shared n_tty receive path; m2s is its raw queue. */
+	struct n_tty_data ldata;
 };
 
 extern struct pty_pair g_ptys[DEVFS_PTY_MAX];
@@ -101,6 +104,8 @@ extern devfs_node_t dev_bluetooth_hci0;
 
 /* Cross-file helpers for the split /dev backend. */
 int devfs_console_can_read(devfs_entry_t *entry, pid_t pid);
+/* O_NONBLOCK of the sys_read that is calling a node's read op. */
+int devfs_read_nonblock(void);
 int64_t dev_console_read(devfs_entry_t *entry, void *buf, size_t count, off_t offset);
 int64_t dev_console_write(devfs_entry_t *entry, const void *buf, size_t count, off_t offset);
 int64_t dev_console_ioctl(devfs_entry_t *entry, uint64_t request, void *arg);

@@ -73,17 +73,30 @@ int tty_driver_write(struct tty_driver *drv, int index, const char *buf,
 	return drv->ops->write(drv, index, buf, len, attr);
 }
 
-void tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
-		     size_t len)
+size_t tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
+		       size_t len)
 {
+	struct n_tty_data *ldata;
 	size_t i;
 
-	(void)index;
 	if (!drv || !buf || len == 0)
-		return;
+		return 0;
+	if (drv->ops->ldisc)
+	{
+		ldata = drv->ops->ldisc(drv, index);
+		if (!ldata)
+			return 0;
+		for (i = 0; i < len; i++)
+		{
+			if (n_tty_receive_char(ldata, buf[i]) != 0)
+				break;
+		}
+		return i;
+	}
 	if (drv->type != TTY_DRIVER_TYPE_CONSOLE &&
 	    drv->type != TTY_DRIVER_TYPE_SERIAL)
-		return;
+		return 0;
+	/* The keyboard ring feeds the console line discipline. */
 	for (i = 0; i < len; i++)
 		kbd_receive(buf[i]);
 	/*
@@ -92,4 +105,5 @@ void tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
 	 */
 	if (ir0_console_wake_readers())
 		clock_request_sched_resched();
+	return len;
 }

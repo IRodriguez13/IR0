@@ -142,15 +142,25 @@ void devfs_pty_slave_dup_device(uint32_t device_id)
 	p->slave_open = 1;
 }
 
+static const struct n_tty_ops pty_ldisc_ops;
+
 static void pty_termios_ensure(struct pty_pair *p)
 {
-	if (!p || p->termios_ready)
+	if (!p)
+		return;
+	if (!p->ldata.ops)
+		n_tty_init(&p->ldata, &p->termios, &pty_ldisc_ops);
+	if (p->termios_ready)
 		return;
 	memset(&p->termios, 0, sizeof(p->termios));
 	p->termios.c_iflag = IR0_CONSOLE_IFLAG_DEFAULT;
 	p->termios.c_oflag = IR0_CONSOLE_OFLAG_DEFAULT;
 	p->termios.c_cflag = IR0_CONSOLE_CFLAG_DEFAULT;
-	p->termios.c_lflag = IR0_CONSOLE_LFLAG_DEFAULT;
+	/*
+	 * Linux tty_std_termios: no ECHONL, so with ECHO clear the master
+	 * reads nothing back, the NL included.
+	 */
+	p->termios.c_lflag = IR0_CONSOLE_LFLAG_DEFAULT & ~IR0_LFLAG_ECHONL;
 	p->termios.c_cc[IR0_CC_VINTR] = 3;
 	p->termios.c_cc[IR0_CC_VQUIT] = 28;
 	p->termios.c_cc[IR0_CC_VERASE] = 127;
@@ -240,82 +250,102 @@ int pty_ring_pop(struct pty_ring *r, char *dst, size_t n)
 	return (int)i;
 }
 
-static int pty_isig_on(const struct pty_pair *p)
+/* The pty tty driver: a write of pair @index fills its slave-to-master ring. */
+static int pty_tty_write(struct tty_driver *drv, int index, const char *buf,
+			 size_t len, uint8_t attr)
 {
-	return p && (p->termios.c_lflag & IR0_LFLAG_ISIG) != 0;
+	struct pty_pair *p = pty_slot(index);
+
+	(void)drv;
+	(void)attr;
+	if (!p)
+		return 0;
+	return pty_ring_push_all(&p->s2m, buf, len) ? (int)len : 0;
 }
 
-static void pty_deliver_sig(struct pty_pair *p, int sig)
+static struct n_tty_data *pty_tty_ldisc(struct tty_driver *drv, int index)
 {
-	if (p && p->ctty_set && p->fg_pgid > 0)
+	struct pty_pair *p = pty_slot(index);
+
+	(void)drv;
+	if (!p)
+		return NULL;
+	pty_termios_ensure(p);
+	return &p->ldata;
+}
+
+static const struct tty_operations pty_tty_ops = {
+	.write = pty_tty_write,
+	.ldisc = pty_tty_ldisc,
+};
+
+struct tty_driver pty_tty_driver = {
+	.name = "pts",
+	.type = TTY_DRIVER_TYPE_PTY,
+	.num = DEVFS_PTY_MAX,
+	.ops = &pty_tty_ops,
+};
+
+static struct pty_pair *pty_from_ldata(struct n_tty_data *ldata)
+{
+	return (struct pty_pair *)((char *)ldata -
+				   offsetof(struct pty_pair, ldata));
+}
+
+/* Echoes go back to the master, through the slave's output processing. */
+static int pty_ldisc_echo(void *ctx, const char *buf, size_t len)
+{
+	struct pty_pair *p = pty_from_ldata(ctx);
+
+	return tty_driver_write(&pty_tty_driver, (int)(p - g_ptys), buf, len,
+				0) == (int)len ? 0 : -1;
+}
+
+/* n_tty.c __isig(): the slave's foreground process group, if it has one. */
+static void pty_ldisc_signal(struct n_tty_data *ldata, int sig)
+{
+	struct pty_pair *p = pty_from_ldata(ldata);
+
+	if (p->ctty_set && p->fg_pgid > 0)
 		(void)send_signal_pgrp(p->fg_pgid, sig);
 }
 
-static int pty_handle_isig(struct pty_pair *p, unsigned char c)
+static void pty_ldisc_flush_raw(struct n_tty_data *ldata)
 {
-	unsigned char vintr;
-	unsigned char vquit;
+	struct pty_ring *r = &pty_from_ldata(ldata)->m2s;
+	unsigned long irq_flags = irq_save();
 
-	if (!pty_isig_on(p))
-		return 0;
-	vintr = p->termios.c_cc[IR0_CC_VINTR];
-	vquit = p->termios.c_cc[IR0_CC_VQUIT];
-	if (vintr == 0)
-		vintr = 3;
-	if (vquit == 0)
-		vquit = 28;
-	if (c == vintr)
-	{
-		p->m2s.head = p->m2s.tail = p->m2s.count = 0;
-		pty_deliver_sig(p, SIGINT);
-		return 1;
-	}
-	if (c == vquit)
-	{
-		p->m2s.head = p->m2s.tail = p->m2s.count = 0;
-		pty_deliver_sig(p, SIGQUIT);
-		return 1;
-	}
-	return 0;
+	r->head = r->tail = r->count = 0;
+	irq_restore(irq_flags);
 }
 
+/* Non-canonical input waits for the slave reader in the m2s ring. */
+static int pty_ldisc_receive_raw(struct n_tty_data *ldata, char c)
+{
+	return pty_ring_push(&pty_from_ldata(ldata)->m2s, &c, 1) == 1
+		? 0 : -ENOSPC;
+}
+
+static const struct n_tty_ops pty_ldisc_ops = {
+	.echo = pty_ldisc_echo,
+	.signal = pty_ldisc_signal,
+	.flush_raw = pty_ldisc_flush_raw,
+	.receive_raw = pty_ldisc_receive_raw,
+};
+
+/*
+ * A master write is the slave's input (Linux pty_write() pushes it to the
+ * slave's flip buffer): it enters the slave's line discipline, which
+ * echoes back to the master.
+ */
 static int64_t pty_master_write_pair(struct pty_pair *p, const void *buf,
 				     size_t count)
 {
-	const unsigned char *src = (const unsigned char *)buf;
-	size_t consumed = 0;
-
 	if (!p || !buf)
 		return -EFAULT;
 	pty_termios_ensure(p);
-	while (consumed < count)
-	{
-		unsigned char c = src[consumed];
-		char translated;
-
-		if (c == '\r')
-		{
-			if (p->termios.c_iflag & IR0_IFLAG_IGNCR)
-			{
-				consumed++;
-				continue;
-			}
-			if (p->termios.c_iflag & IR0_IFLAG_ICRNL)
-				c = '\n';
-		}
-		else if (c == '\n' && (p->termios.c_iflag & IR0_IFLAG_INLCR))
-			c = '\r';
-		if (pty_handle_isig(p, (unsigned char)c))
-		{
-			consumed++;
-			continue;
-		}
-		translated = (char)c;
-		if (pty_ring_push(&p->m2s, &translated, 1) != 1)
-			break;
-		consumed++;
-	}
-	return (int64_t)consumed;
+	return (int64_t)tty_receive_buf(&pty_tty_driver, (int)(p - g_ptys),
+					(const char *)buf, count);
 }
 
 int64_t devfs_pty_master_read(const void *vfs_file, void *buf, size_t count)
@@ -461,8 +491,9 @@ int64_t pty_master_ioctl_pair(struct pty_pair *p, int slot,
 			return -EFAULT;
 		p->termios = termios;
 		p->termios_ready = 1;
+		pty_termios_ensure(p);
 		if (request == IR0_CONSOLE_TCSETSF)
-			p->m2s.head = p->m2s.tail = p->m2s.count = 0;
+			n_tty_flush(&p->ldata);
 		return 0;
 	}
 	return -ENOTTY;
@@ -522,11 +553,14 @@ static int64_t dev_ptmx_open(devfs_entry_t *entry, int flags)
 	p->slave_refs = 0;
 	p->m2s.head = p->m2s.tail = p->m2s.count = 0;
 	p->s2m.head = p->s2m.tail = p->s2m.count = 0;
+	/* A new pty starts from the default termios with no input queued. */
+	p->termios_ready = 0;
+	p->ldata.ops = NULL;
+	pty_termios_ensure(p);
 	dev_pts_nodes[slot].entry.uid = 0;
 	dev_pts_nodes[slot].entry.gid = 0;
 	dev_pts_nodes[slot].entry.mode = 0620;
 	devtmpfs_create_node(&dev_pts_nodes[slot]);
-	pty_termios_ensure(p);
 	g_ptmx_pending_slot = slot;
 	g_ptmx_pending_pid = devfs_current_pid();
 	return 0;
@@ -591,37 +625,29 @@ static int64_t dev_pts_read(devfs_entry_t *entry, void *buf, size_t count,
 {
 	struct pty_pair *p = pty_from_pts_entry(entry);
 
+	int64_t n;
+
 	(void)offset;
 	if (!buf)
 		return -EFAULT;
 	if (!p)
 		return -EBADF;
-	return pty_ring_pop(&p->m2s, (char *)buf, count);
-}
-
-/* The pty tty driver: a write of pair @index fills its slave-to-master ring. */
-static int pty_tty_write(struct tty_driver *drv, int index, const char *buf,
-			 size_t len, uint8_t attr)
-{
-	struct pty_pair *p = pty_slot(index);
-
-	(void)drv;
-	(void)attr;
-	if (!p)
+	pty_termios_ensure(p);
+	/* Completed canonical lines first, one per read (n_tty_read()). */
+	n = n_tty_read_line(&p->ldata, (char *)buf, count);
+	if (n != -EAGAIN)
+		return n;
+	if (!(p->termios.c_lflag & IR0_LFLAG_ICANON))
+	{
+		n = pty_ring_pop(&p->m2s, (char *)buf, count);
+		if (n > 0)
+			return n;
+	}
+	if (!p->master_open)
 		return 0;
-	return pty_ring_push_all(&p->s2m, buf, len) ? (int)len : 0;
+	/* Empty: -EAGAIN for O_NONBLOCK, else 0 and the read waits. */
+	return devfs_read_nonblock() ? -EAGAIN : 0;
 }
-
-static const struct tty_operations pty_tty_ops = {
-	.write = pty_tty_write,
-};
-
-struct tty_driver pty_tty_driver = {
-	.name = "pts",
-	.type = TTY_DRIVER_TYPE_PTY,
-	.num = DEVFS_PTY_MAX,
-	.ops = &pty_tty_ops,
-};
 
 /* n_tty_output() sink of a slave write: the pty tty driver. */
 static int pty_emit_s2m(void *ctx, const char *buf, size_t len)
@@ -682,7 +708,10 @@ static int dev_pts_can_read(devfs_entry_t *entry, pid_t pid)
 	(void)pid;
 	if (!p)
 		return 0;
-	return (p->m2s.count > 0 || !p->master_open) ? 1 : 0;
+	if (p->ldata.lines > 0 || !p->master_open)
+		return 1;
+	return (!(p->termios.c_lflag & IR0_LFLAG_ICANON) && p->m2s.count > 0)
+		? 1 : 0;
 }
 
 static int dev_pts_can_write(devfs_entry_t *entry, pid_t pid)

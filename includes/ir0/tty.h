@@ -134,6 +134,11 @@ struct tty_operations
 			    const struct ir0_termios *old);
 	int (*ioctl)(struct tty_driver *drv, int index, unsigned int cmd,
 		     void *arg);
+	/*
+	 * The line discipline of device @index, for drivers whose devices
+	 * have their own (pty). Without it the device feeds the console's.
+	 */
+	struct n_tty_data *(*ldisc)(struct tty_driver *drv, int index);
 };
 
 struct tty_driver
@@ -159,10 +164,13 @@ int tty_driver_write(struct tty_driver *drv, int index, const char *buf,
 
 /*
  * A driver hands the bytes it received to the line discipline (Linux
- * tty_insert_flip_string + tty_flip_buffer_push); called from its interrupt
- * handler. The console and the serial ports share the console line
- * discipline (the serial port mirrors the console), so their input lands
- * where /dev/console readers wait, exactly like a typed key.
+ * tty_insert_flip_string + tty_flip_buffer_push); a serial port calls it
+ * from its interrupt handler, the pty master from write(2). The console
+ * and the serial ports share the console line discipline (the serial port
+ * mirrors the console), so their input lands where /dev/console readers
+ * wait, exactly like a typed key; a driver with an ldisc op feeds its
+ * device's own. Returns the bytes taken: all of them, or the prefix that
+ * fit before the line discipline ran out of room.
  */
-void tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
-		     size_t len);
+size_t tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
+		       size_t len);
