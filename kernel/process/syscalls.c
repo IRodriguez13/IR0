@@ -619,7 +619,8 @@ int64_t sys_getpid(void)
 {
   if (!current_process)
     return -ESRCH;
-  return process_pid(current_process);
+  /* The thread group id: every thread of a process reports the leader. */
+  return current_process->tgid;
 }
 
 int64_t sys_gettid(void)
@@ -638,7 +639,17 @@ int64_t sys_getppid(void)
 {
   if (!current_process)
     return -ESRCH;
-  /* Parent pid recorded at fork/exec */
+  /*
+   * A thread's parent is its group's (Linux real_parent of the group);
+   * the leader holds it.
+   */
+  if (current_process->tgid != process_pid(current_process))
+  {
+    process_t *leader = process_find_by_pid(current_process->tgid);
+
+    if (leader)
+      return (int64_t)leader->ppid;
+  }
   return (int64_t)current_process->ppid;
 }
 
@@ -785,10 +796,35 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 	if (flags & CLONE_THREAD)
 		return (int64_t)clone_thread(flags, stack, parent_tid, child_tid, tls);
 
-	(void)parent_tid;
-	(void)child_tid;
+	/* Linux copy_process(): init has no parent to share. */
+	if ((flags & CLONE_PARENT) && process_pid(current_process) == 1)
+		return -EINVAL;
+
 	(void)tls;
-	return fork_with_stack(stack, flags);
+	{
+		pid_t pid = fork_with_stack(stack, flags);
+		process_t *child = pid > 0 ? process_find_by_pid(pid) : NULL;
+		int tid = (int)pid;
+
+		/*
+		 * The child stays blocked until this syscall returns, so the
+		 * tid words are written before it can look at them.
+		 */
+		if (!child)
+			return pid;
+		if ((flags & CLONE_PARENT_SETTID) && parent_tid)
+			(void)copy_to_user(parent_tid, &tid, sizeof(tid));
+		if ((flags & CLONE_CHILD_SETTID) && child_tid)
+			(void)copy_to_user_mm(process_pgd(child),
+					      (uintptr_t)child_tid, &tid,
+					      sizeof(tid));
+		if (flags & CLONE_CHILD_CLEARTID)
+			child->set_tid_ptr = child_tid;
+		/* CLONE_PARENT: the child is the caller's sibling. */
+		if (flags & CLONE_PARENT)
+			child->ppid = current_process->ppid;
+		return pid;
+	}
 }
 
 

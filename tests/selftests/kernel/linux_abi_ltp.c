@@ -767,3 +767,82 @@ int ltp_getcwd_erange(void)
 	EXPECT_ERR(S2(SYS_getcwd, 0, 4096), EFAULT);
 	return CONF_PASS;
 }
+
+static volatile long g_ids[3];
+static unsigned char g_ids_stack[16384] __attribute__((aligned(16)));
+
+static int ids_thread(void *arg)
+{
+	(void)arg;
+	g_ids[0] = S0(SYS_getpid);
+	g_ids[1] = S0(SYS_gettid);
+	g_ids[2] = S0(SYS_getppid);
+	return 0;
+}
+
+/* clone(2) with no new stack: returns twice like fork(2). */
+static long clone_tids(unsigned long flags, volatile int *ptid,
+		       volatile int *ctid)
+{
+#if defined(__aarch64__)
+	return S5(SYS_clone, flags, 0, ptid, 0, ctid);
+#else
+	return S5(SYS_clone, flags, 0, ptid, ctid, 0);
+#endif
+}
+
+/* In a thread: getpid() is the group's, gettid() its own, getppid() the group's parent. */
+static int thread_ids_check(void)
+{
+	long me = S0(SYS_getpid);
+	long tid;
+	int i;
+
+	tid = rt_clone_fn(THREAD_FLAGS, g_ids_stack + sizeof(g_ids_stack),
+			  ids_thread, 0);
+	if (tid <= 0)
+		return 1;
+	for (i = 0; i < 400 && !g_ids[2]; i++)
+		rt_sleep_ms(5);
+	if (g_ids[0] != me)
+		return 2;
+	if (g_ids[1] != tid)
+		return 3;
+	return g_ids[2] == S0(SYS_getppid) ? 0 : 4;
+}
+
+/* thread-ids: ids in a thread; CLONE_*_SETTID; CLONE_PARENT. */
+int ltp_thread_ids(void)
+{
+	volatile int ptid = 0;
+	volatile int ctid = 0;
+	long me = S0(SYS_getpid);
+	long pid;
+	int status = 0;
+
+	/* In its own process: the thread must not be our wait(2) child. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(thread_ids_check());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+
+	OK(pid, clone_tids(CLONE_CHILD_SETTID | CLONE_PARENT_SETTID | SIGCHLD,
+			   &ptid, &ctid));
+	if (pid == 0)
+		rt_exit(ctid == S0(SYS_getpid) ? 0 : 1);
+	EXPECT(ptid, pid);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+
+	/* A CLONE_PARENT child of our child is our child. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(clone_tids(CLONE_PARENT | SIGCHLD, 0, 0) == 0 ?
+			(S0(SYS_getppid) == me ? 7 : 8) : 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	CHECK(conf_child_status(-1, &status, WAIT_MS) > 0);
+	EXPECT(RT_EXITCODE(status), 7);
+	return CONF_PASS;
+}
