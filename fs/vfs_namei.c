@@ -1109,6 +1109,10 @@ int vfs_truncate(const char *path, size_t length)
     if (ret != 0)
         return ret;
     vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    /* truncate(2) follows symlinks: a loop is ELOOP, not the link itself. */
+    ret = vfs_follow_symlinks(rpath, sizeof(rpath));
+    if (ret != 0)
+        return ret;
     path = rpath;
     stat_t st;
     if (vfs_stat(path, &st) != 0 ||

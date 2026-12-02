@@ -1281,3 +1281,12 @@ int ltp_setpgid_exec(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	return CONF_PASS;
 }
+
+/* perm-nonroot (truncate03): truncate(2) through a symlink loop is ELOOP. */
+int ltp_truncate_symlink_loop(void)
+{
+	EXPECT(S3(SYS_symlinkat, "l2", AT_FDCWD, "l1"), 0);
+	EXPECT(S3(SYS_symlinkat, "l1", AT_FDCWD, "l2"), 0);
+	EXPECT_ERR(S2(SYS_truncate, "l1", 0), ELOOP);
+	return CONF_PASS;
+}
