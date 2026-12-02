@@ -30,6 +30,7 @@ int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset);
 int64_t sys_open(const char *pathname, int flags, mode_t mode);
 int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
 int64_t sys_stat(const char *pathname, stat_t *buf);
+int64_t sys_lstat(const char *pathname, stat_t *buf);
 int64_t sys_fstat(int fd, stat_t *buf);
 int64_t sys_newfstatat(int dirfd, const char *pathname, stat_t *buf, int flags);
 int64_t sys_statx(int dirfd, const char *pathname, int flags,

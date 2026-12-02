@@ -1133,3 +1133,22 @@ int ltp_pwrite_append(void)
 	CHECK(rt_memeq(buf, "abcd", 4));
 	return CONF_PASS;
 }
+
+/* lstat-symlink: lstat(2) (x86_64) and fstatat(AT_SYMLINK_NOFOLLOW). */
+int ltp_lstat_symlink(void)
+{
+	struct stat st;
+
+	EXPECT(S3(SYS_symlinkat, "target123", AT_FDCWD, "l"), 0);
+#ifdef SYS_lstat
+	EXPECT(S2(SYS_lstat, "l", &st), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(st.st_size, 9);
+	EXPECT(st.st_uid, S0(SYS_getuid));
+	EXPECT(st.st_gid, S0(SYS_getgid));
+#endif
+	EXPECT(stat_of("l", &st, AT_SYMLINK_NOFOLLOW), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(st.st_size, 9);
+	return CONF_PASS;
+}

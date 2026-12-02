@@ -153,6 +153,7 @@ WRAP3(sys_lseek, int, off_t, int)
 WRAP2(sys_getcwd, char *, size_t)
 WRAP4(sys_utimensat, int, const char *, const struct timespec *, int)
 WRAP2(sys_stat, const char *, stat_t *)
+WRAP2(sys_lstat, const char *, stat_t *)
 WRAP2(sys_fstat, int, stat_t *)
 WRAP2(sys_statfs, const char *, void *)
 WRAP2(sys_fstatfs, int, void *)
@@ -371,7 +372,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_LINK] = wrap_sys_link;
   syscall_semantic_table[IR0_SYSCALL_LINKAT] = wrap_sys_linkat;
   syscall_semantic_table[IR0_SYSCALL_LSEEK] = wrap_sys_lseek;
-  syscall_semantic_table[IR0_SYSCALL_LSTAT] = wrap_sys_stat;
+  syscall_semantic_table[IR0_SYSCALL_LSTAT] = wrap_sys_lstat;
   syscall_semantic_table[IR0_SYSCALL_MEMFD_CREATE] = wrap_sys_memfd_create;
   syscall_semantic_table[IR0_SYSCALL_MKDIR] = wrap_sys_mkdir;
   syscall_semantic_table[IR0_SYSCALL_MKDIRAT] = wrap_sys_mkdirat;

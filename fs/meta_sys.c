@@ -159,6 +159,12 @@ int64_t sys_fstat(int fd, stat_t *buf)
   return 0;
 }
 
+/* lstat(2) (x86_64): fstatat(AT_FDCWD, path, buf, AT_SYMLINK_NOFOLLOW). */
+int64_t sys_lstat(const char *pathname, stat_t *buf)
+{
+  return sys_newfstatat(IR0_AT_FDCWD, pathname, buf, IR0_AT_SYMLINK_NOFOLLOW);
+}
+
 int64_t sys_stat(const char *pathname, stat_t *buf)
 {
   char resolved[256];
