@@ -201,27 +201,3 @@ int keymap_set_entry(unsigned int table, unsigned int index,
 	ir0_spin_unlock_irqrestore(&keymap_lock, flags);
 	return 0;
 }
-
-int keymap_load_layout(int layout)
-{
-	unsigned long flags;
-
-	if (layout != KBD_LAYOUT_US && layout != KBD_LAYOUT_LATAM)
-		return -EINVAL;
-	flags = ir0_spin_lock_irqsave(&keymap_lock);
-	keymap_load_locked(layout);
-	ir0_spin_unlock_irqrestore(&keymap_lock, flags);
-	return 0;
-}
-
-int keymap_get_layout(void)
-{
-	unsigned long flags;
-	int layout;
-
-	flags = ir0_spin_lock_irqsave(&keymap_lock);
-	keymap_ensure_loaded();
-	layout = keymap_layout;
-	ir0_spin_unlock_irqrestore(&keymap_lock, flags);
-	return layout;
-}

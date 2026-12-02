@@ -15,8 +15,7 @@
 /*
  * Semantic identities are independent of Linux ABI numbers. Each ISA decoder
  * maps its native Linux numbering into this namespace. IR0_SYSCALL_COUNT is
- * the exclusive end. keymap_get/set stay after IR0_SYSCALL_LINUX_COUNT
- * because ISD firstboot still calls them.
+ * the exclusive end.
  */
 enum ir0_syscall_id
 {
@@ -297,8 +296,6 @@ enum ir0_syscall_id
 	IR0_SYSCALL_SETNS,
 	IR0_SYSCALL_PROCESS_MRELEASE,
 	IR0_SYSCALL_LINUX_COUNT,
-	IR0_SYSCALL_EXTENSION_KEYMAP_GET,
-	IR0_SYSCALL_EXTENSION_KEYMAP_SET,
 	IR0_SYSCALL_COUNT
 };
 

@@ -248,9 +248,16 @@ is_root ir0_cred_is_root()
 process_cred_init_groups (nothing; the supplementary groups are what setgroups(2) set, possibly none)
 
 # Syscalls (uapi asm/unistd_ir0.h): clear and scroll left the table.
-# keymap_get/set stay: ISD firstboot still calls 442 and 443.
 __NR_console_scroll CSI through the console renderer
 __NR_console_clear CSI through the console renderer
+kbd_set_layout ioctl(KDSKBENT) on the console tty
+kbd_get_layout ioctl(KDGKBENT) on the console tty
+keymap_load_layout ioctl(KDSKBENT) on the console tty
+keymap_get_layout ioctl(KDGKBENT) on the console tty
+__NR_keymap_set ioctl(KDSKBENT) on the console tty
+__NR_keymap_get ioctl(KDGKBENT) on the console tty
+IR0_SYSCALL_EXTENSION_KEYMAP_SET ioctl(KDSKBENT) on the console tty
+IR0_SYSCALL_EXTENSION_KEYMAP_GET ioctl(KDGKBENT) on the console tty
 
 # Driver bootstrap (includes/ir0/driver_bootstrap.h): drivers are listed in
 # a struct driver_boot_entry table, never registered at runtime.
@@ -310,8 +317,8 @@ keyboard_buffer_has_data kbd_has_data()
 stdin_wake_check ir0_console_wake_readers() and clock_request_sched_resched()
 keyboard_buffer_clear kbd_flush()
 keyboard_all_keys_up kbd_reset()
-keyboard_set_layout kbd_set_layout()
-keyboard_get_layout kbd_get_layout()
+keyboard_set_layout ioctl(KDSKBENT) on the console tty
+keyboard_get_layout ioctl(KDGKBENT) on the console tty
 keyboard_get_layout_name (nothing; layouts are numbers)
 keyboard_set_console_mode kbd_set_mode()
 keyboard_get_console_mode kbd_get_mode()
@@ -326,8 +333,8 @@ input_kbd_has_data kbd_has_data()
 input_kbd_clear kbd_flush()
 input_kbd_resync_modifiers kbd_reset()
 input_kbd_poll_ps2 (nothing; the i8042 driver drains itself)
-input_kbd_set_layout kbd_set_layout()
-input_kbd_get_layout kbd_get_layout()
+input_kbd_set_layout ioctl(KDSKBENT) on the console tty
+input_kbd_get_layout ioctl(KDGKBENT) on the console tty
 input_kbd_get_layout_name (nothing; layouts are numbers)
 input_kbd_set_console_mode kbd_set_mode()
 input_kbd_get_console_mode kbd_get_mode()

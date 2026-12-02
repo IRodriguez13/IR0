@@ -90,8 +90,6 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_getuid: return IR0_SYSCALL_GETUID;
 	case __NR_ioctl: return IR0_SYSCALL_IOCTL;
 	case __NR_kexec_load: return IR0_SYSCALL_KEXEC_LOAD;
-	case __NR_keymap_get: return IR0_SYSCALL_EXTENSION_KEYMAP_GET;
-	case __NR_keymap_set: return IR0_SYSCALL_EXTENSION_KEYMAP_SET;
 	case __NR_kill: return IR0_SYSCALL_KILL;
 	case __NR_link: return IR0_SYSCALL_LINK;
 	case __NR_linkat: return IR0_SYSCALL_LINKAT;

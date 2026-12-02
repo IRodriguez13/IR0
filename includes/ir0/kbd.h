@@ -64,11 +64,9 @@ size_t kbd_translate(struct keyboard_modifiers *m, unsigned int keycode,
 int kbd_set_mode(int mode);
 int kbd_get_mode(void);
 
-/* Keymap layouts (IR0 keymap syscalls). */
+/* Boot-time keymap layouts (CONFIG_KEYBOARD_LAYOUT). */
 #define KBD_LAYOUT_US		0
 #define KBD_LAYOUT_LATAM	1
-int kbd_set_layout(int layout);
-int kbd_get_layout(void);
 
 /* The raw (!ICANON) console queue the handler fills. */
 char kbd_getc(void);

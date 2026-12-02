@@ -27,7 +27,6 @@
 #include <ir0/syscall_table.h>
 #include <ir0/elf_loader.h>
 #include <ir0/kexec.h>
-#include <ir0/kbd.h>
 #include <ir0/sched.h>
 #include <ir0/abi/mmap_contract.h>
 #include <ir0/cpu.h>
@@ -278,17 +277,6 @@ static int64_t wrap_sys_getgid(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a
 static int64_t wrap_sys_getegid(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
   (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return sys_getegid(); }
 
-/* ISD firstboot still switches the keyboard layout through these. */
-static int64_t wrap_keymap_set(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
-  (void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
-  return kbd_set_layout((int)a1);
-}
-
-static int64_t wrap_keymap_get(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
-  (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6;
-  return kbd_get_layout();
-}
-
 /* ABI numbers never index common kernel state. */
 static struct syscall_handler_table native_syscall_handlers;
 #define syscall_semantic_table native_syscall_handlers.handlers
@@ -366,8 +354,6 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_GETUID] = wrap_sys_getuid;
   syscall_semantic_table[IR0_SYSCALL_IOCTL] = wrap_sys_ioctl;
   syscall_semantic_table[IR0_SYSCALL_KEXEC_LOAD] = wrap_sys_kexec_load;
-  syscall_semantic_table[IR0_SYSCALL_EXTENSION_KEYMAP_GET] = wrap_keymap_get;
-  syscall_semantic_table[IR0_SYSCALL_EXTENSION_KEYMAP_SET] = wrap_keymap_set;
   syscall_semantic_table[IR0_SYSCALL_KILL] = wrap_sys_kill;
   syscall_semantic_table[IR0_SYSCALL_LINK] = wrap_sys_link;
   syscall_semantic_table[IR0_SYSCALL_LINKAT] = wrap_sys_linkat;

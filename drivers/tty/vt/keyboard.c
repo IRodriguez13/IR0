@@ -220,16 +220,6 @@ int kbd_get_mode(void)
 	return kbd_mode;
 }
 
-int kbd_set_layout(int layout)
-{
-	return keymap_load_layout(layout);
-}
-
-int kbd_get_layout(void)
-{
-	return keymap_get_layout();
-}
-
 int kbd_init(void)
 {
 	return input_register_handler(&kbd_handler);

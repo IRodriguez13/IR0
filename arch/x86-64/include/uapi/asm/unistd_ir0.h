@@ -29,12 +29,6 @@
 #define __NR_clock_getres_time64 406
 #define __NR_clock_nanosleep_time64 407
 
-/*
- * ISD firstboot and the keymap service still call these. Scroll and clear
- * are gone: nothing calls them, and the console already honors CSI.
- */
-#define __NR_keymap_set       442
-#define __NR_keymap_get       443
 /* 444 was an IR0 privilege-elevation call: that is userspace policy (setuid). */
 
 /* Max syscall number we handle (for table size) */

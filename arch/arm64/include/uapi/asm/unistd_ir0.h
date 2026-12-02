@@ -13,8 +13,7 @@
  * Exported by `make headers_install`.
  *
  * The arm64 decoder (arch/arm64/sources/syscall_decode.c) dispatches only
- * Linux numbers, so this ISA defines no IR0-specific one: a program that
- * tests `#ifdef __NR_keymap_set` sees that the call does not exist here.
+ * Linux numbers, so this ISA defines no IR0-specific one.
  */
 
 #ifndef _ASM_ARM64_UNISTD_IR0_H
