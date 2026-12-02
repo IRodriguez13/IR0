@@ -941,3 +941,20 @@ int ltp_sched_affinity(void)
 	EXPECT(mask[0], 1);
 	return CONF_PASS;
 }
+
+/* personality: any persona is stored; UNAME26 reports a 2.6 release. */
+int ltp_personality(void)
+{
+	struct utsname u;
+	long old;
+
+	OK(old, S1(SYS_personality, 0xffffffffL));
+	EXPECT(S1(SYS_personality, PER_UNAME26_), old);
+	EXPECT(S1(SYS_personality, 0xffffffffL), PER_UNAME26_);
+	EXPECT(S1(SYS_uname, &u), 0);
+	CHECK(rt_memeq(u.release, "2.6.", 4));
+	EXPECT(S1(SYS_personality, 0), PER_UNAME26_);
+	EXPECT(S1(SYS_uname, &u), 0);
+	CHECK(!rt_memeq(u.release, "2.6.", 4));
+	return CONF_PASS;
+}

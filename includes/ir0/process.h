@@ -358,7 +358,7 @@ typedef struct process
 	 */
 	int8_t sched_nice;
 
-	/* personality(2) execution domain; only PER_LINUX/PER_LINUX32 exist. */
+	/* personality(2) persona (Linux uapi/linux/personality.h). */
 	uint32_t personality;
 
 	/*

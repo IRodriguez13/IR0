@@ -19,6 +19,31 @@
 #include <ir0/process.h>
 #include <ir0/utsname.h>
 #include <ir0/version.h>
+#include <linux/personality.h>
+#include <string.h>
+
+/*
+ * Linux override_release(): under UNAME26 the release reads
+ * "2.6.<60 + minor><rest>", where rest is what follows the numeric prefix
+ * of the real release, so 2.6-era software still parses it.
+ */
+static void uname26_release(char *out, size_t n)
+{
+	const char *rest = IR0_UTS_RELEASE;
+	const char *minor = strchr(rest, '.');
+	int ndots = 0;
+
+	while (*rest)
+	{
+		if (*rest == '.' && ++ndots >= 3)
+			break;
+		if (!(*rest >= '0' && *rest <= '9') && *rest != '.')
+			break;
+		rest++;
+	}
+	snprintf(out, n, "2.6.%ld%s", (minor ? strtol(minor + 1, NULL, 10) : 0) + 60,
+		 rest);
+}
 
 /**
  * sys_uname - Get system information (POSIX/Linux)
@@ -28,10 +53,11 @@
  */
 int64_t sys_uname(struct utsname *buf)
 {
+  struct utsname kbuf;
   char version[64];
   char nodename[64];
+  char release[sizeof(kbuf.release)];
   const char *machine;
-  struct utsname kbuf;
 
   if (!current_process || !buf)
     return -EFAULT;
@@ -43,11 +69,15 @@ int64_t sys_uname(struct utsname *buf)
    * 32-bit machine on the same 64-bit kernel, as Linux does in
    * arch/x86/kernel/sys_x86_64.c.
    */
-  if (current_process && current_process->personality == 0x0008)
+  if ((current_process->personality & PER_MASK) == PER_LINUX32)
     machine = "i686";
   else
     machine = get_arch_uname_machine();
-  ir0_utsname_init(&kbuf, IR0_UTS_SYSNAME, nodename, IR0_UTS_RELEASE, version,
+  if (current_process->personality & UNAME26)
+    uname26_release(release, sizeof(release));
+  else
+    snprintf(release, sizeof(release), "%s", IR0_UTS_RELEASE);
+  ir0_utsname_init(&kbuf, IR0_UTS_SYSNAME, nodename, release, version,
                    machine);
 
   if (copy_to_user(buf, &kbuf, sizeof(kbuf)) != 0)

@@ -297,12 +297,10 @@ int64_t sys_getsid(pid_t pid)
 }
 
 /*
- * personality(2) execution domains (Linux uapi/linux/personality.h). Only the
- * two domains that change observable behavior here are accepted: PER_LINUX32
- * is what linux32(1) sets so uname(2) reports a 32-bit machine.
+ * personality(2) (Linux kernel/exec_domain.c): any persona is stored and
+ * 0xffffffff only queries. PER_LINUX32 makes uname(2) report a 32-bit
+ * machine and UNAME26 a 2.6 release; the other bits change nothing here.
  */
-#define PER_LINUX 0x0000
-#define PER_LINUX32 0x0008
 #define PERSONALITY_QUERY 0xffffffffu
 
 int64_t sys_personality(unsigned long persona)
@@ -313,13 +311,8 @@ int64_t sys_personality(unsigned long persona)
 		return -ESRCH;
 
 	old = current_process->personality;
-	if ((uint32_t)persona == PERSONALITY_QUERY)
-		return (int64_t)old;
-
-	if (persona != PER_LINUX && persona != PER_LINUX32)
-		return -EINVAL;
-
-	current_process->personality = (uint32_t)persona;
+	if ((uint32_t)persona != PERSONALITY_QUERY)
+		current_process->personality = (uint32_t)persona;
 	return (int64_t)old;
 }
 
