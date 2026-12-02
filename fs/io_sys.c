@@ -801,9 +801,9 @@ static int pipe_writer_ready(const pipe_t *pipe, size_t need)
 		return 1;
 	if (need == 0)
 		need = 1;
-	if (need > PIPE_SIZE)
-		need = PIPE_SIZE;
-	space = PIPE_SIZE - pipe->count;
+	if (need > pipe->size)
+		need = pipe->size;
+	space = pipe_room(pipe);
 	return space >= need;
 }
 
@@ -842,8 +842,8 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 	{
 		if (write_need == 0)
 			write_need = 1;
-		if (write_need > PIPE_SIZE)
-			write_need = PIPE_SIZE;
+		if (write_need > pipe->size)
+			write_need = pipe->size;
 	}
 
 	for (i = 0; i < MAX_PIPE_WAITERS; i++)
@@ -1135,6 +1135,15 @@ int64_t sys_ioctl(int fd, uint64_t request, void *arg)
 	 * (stack ioctl args near page end would false-fail). */
 	ret = node->ops->ioctl(&node->entry, request, arg);
     }
+    goto out;
+  }
+
+  /* Linux pipe_ioctl(): FIONREAD is the bytes queued, on either end. */
+  if (e->is_pipe && request == IR0_CONSOLE_FIONREAD)
+  {
+    int queued = (int)((pipe_t *)e->vfs_file)->count;
+
+    ret = copy_to_user(arg, &queued, sizeof(queued)) != 0 ? -EFAULT : 0;
     goto out;
   }
 
@@ -1516,7 +1525,11 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
      * @arg uses the Linux encoding; fd_table->flags the IR0 one.
      */
     {
-      int keep = e->flags & O_ACCMODE;
+      /*
+       * A pipe2(O_DIRECT) pipe stays packet-mode (pipe->packet), so its
+       * O_DIRECT bit stays reported as well.
+       */
+      int keep = e->flags & (O_ACCMODE | IR0_O_DIRECT);
       int settable = linux_open_flags_to_ir0((int)arg) &
                      (IR0_O_APPEND | IR0_O_NONBLOCK);
 
@@ -1588,19 +1601,15 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
       ret = -EINVAL;
       break;
     }
-    ret = PIPE_SIZE;
+    ret = (int64_t)((pipe_t *)e->vfs_file)->size;
     break;
   case F_SETPIPE_SZ:
-    /*
-     * The pipe buffer is the fixed PIPE_SIZE array. Any other size
-     * would report a capacity the object does not have.
-     */
-    if (!e->is_pipe || arg != (unsigned long)PIPE_SIZE)
+    if (!e->is_pipe)
     {
       ret = -EINVAL;
       break;
     }
-    ret = PIPE_SIZE;
+    ret = pipe_set_size((pipe_t *)e->vfs_file, arg, ir0_cred_is_root());
     break;
   default:
     ret = -EINVAL;
@@ -1632,7 +1641,7 @@ static int64_t sys_pipe_install(int pipefd[2], int flags)
    * Linux do_pipe2(): flags first; @pipefd is checked by the copy-out
    * below, which releases both new descriptors when it faults.
    */
-  if (flags & ~(O_NONBLOCK | O_CLOEXEC))
+  if (flags & ~(O_NONBLOCK | O_CLOEXEC | (int)LINUX_O_DIRECT))
     return -EINVAL;
   if (!pipefd)
     return -EFAULT;
@@ -1644,10 +1653,20 @@ static int64_t sys_pipe_install(int pipefd[2], int flags)
   }
   if (flags & O_CLOEXEC)
     cloexec = FD_CLOEXEC;
+  if (flags & (int)LINUX_O_DIRECT)
+  {
+    read_fl |= IR0_O_DIRECT;
+    write_fl |= IR0_O_DIRECT;
+  }
 
   pipe = pipe_create();
   if (!pipe)
     return -ENOMEM;
+  if ((flags & (int)LINUX_O_DIRECT) && pipe_set_packet(pipe) != 0)
+  {
+    pipe_abort_unopened(pipe);
+    return -ENOMEM;
+  }
 
   read_fd = fd_alloc_lowest(3);
   if (read_fd >= 0)

@@ -59,10 +59,8 @@ static inline int fd_entry_pipe_can_write(const fd_entry_t *e)
 		return 0;
 
 	pipe = (pipe_t *)e->vfs_file;
-	if (e->pipe_end == 1)
-		return (pipe->readers > 0 && pipe->count < PIPE_SIZE) ? 1 : 0;
-	if (fd_entry_pipe_is_rdwr(e))
-		return (pipe->readers > 0 && pipe->count < PIPE_SIZE) ? 1 : 0;
+	if (e->pipe_end == 1 || fd_entry_pipe_is_rdwr(e))
+		return (pipe->readers > 0 && pipe_room(pipe) > 0) ? 1 : 0;
 	return 0;
 }
 

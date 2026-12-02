@@ -32,11 +32,13 @@
 #define IR0_O_DIRECTORY 0x0200000
 #define IR0_O_CLOEXEC   0x80000
 #define IR0_O_NOFOLLOW  0x1000
+/* Pipes only: pipe2(O_DIRECT) packet mode, reported by F_GETFL. */
+#define IR0_O_DIRECT    0x1000000
 
 /*
  * Linux open(2) status flag bits (uapi). Must not appear in flags passed
- * to vfs_open after translation. O_DIRECTORY, O_NOFOLLOW and O_LARGEFILE
- * differ per ISA and come from the build-selected <asm/fcntl.h>.
+ * to vfs_open after translation. O_DIRECTORY, O_NOFOLLOW, O_LARGEFILE and
+ * O_DIRECT differ per ISA and come from the build-selected <asm/fcntl.h>.
  */
 #define LINUX_O_CREAT     0x0040U
 #define LINUX_O_EXCL      0x0080U

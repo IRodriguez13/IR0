@@ -651,3 +651,45 @@ int ltp_iov_validate(void)
 	EXPECT_ERR(S3(SYS_readv, dir, one, 1), EISDIR);
 	return CONF_PASS;
 }
+
+static char g_big[4 * 4096];
+
+/* pipe-ioctl: pipe2(O_DIRECT) packets, F_SETPIPE_SZ, FIONREAD. */
+int ltp_pipe_ioctl(void)
+{
+	int fds[2];
+	int avail = -1;
+	char buf[8];
+	long sz;
+
+	EXPECT(S2(SYS_pipe2, fds, O_DIRECT | O_NONBLOCK), 0);
+	CHECK(S2(SYS_fcntl, fds[1], F_GETFL) & O_DIRECT);
+	/* Four slots, four packets, whatever the default size. */
+	EXPECT(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 4 * 4096), 4 * 4096);
+	EXPECT(S3(SYS_write, fds[1], "abc", 3), 3);
+	EXPECT(S3(SYS_write, fds[1], "de", 2), 2);
+	EXPECT(S3(SYS_ioctl, fds[0], FIONREAD, &avail), 0);
+	EXPECT(avail, 5);
+	/* A packet read returns one write; a short read drops its rest. */
+	EXPECT(S3(SYS_read, fds[0], buf, sizeof(buf)), 3);
+	EXPECT(S3(SYS_write, fds[1], "fgh", 3), 3);
+	EXPECT(S3(SYS_read, fds[0], buf, 1), 1);
+	EXPECT(buf[0], 'd');
+	EXPECT(S3(SYS_read, fds[0], buf, sizeof(buf)), 3);
+	EXPECT(buf[0], 'f');
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+
+	EXPECT(S2(SYS_pipe2, fds, O_NONBLOCK), 0);
+	OK(sz, S2(SYS_fcntl, fds[1], F_GETPIPE_SZ));
+	CHECK(sz >= 4096);
+	EXPECT(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 0), 4096);
+	EXPECT(S2(SYS_fcntl, fds[0], F_GETPIPE_SZ), 4096);
+	EXPECT(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 3 * 4096), 4 * 4096);
+	EXPECT(S3(SYS_write, fds[1], g_big, sizeof(g_big)), 4 * 4096);
+	EXPECT_ERR(S3(SYS_write, fds[1], "x", 1), EAGAIN);
+	EXPECT(S3(SYS_ioctl, fds[1], FIONREAD, &avail), 0);
+	EXPECT(avail, 4 * 4096);
+	EXPECT_ERR(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 4096), EBUSY);
+	return CONF_PASS;
+}

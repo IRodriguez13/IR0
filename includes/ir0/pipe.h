@@ -15,13 +15,23 @@
 
 struct inode;
 
+/* Capacity of a new pipe; F_SETPIPE_SZ resizes it (fcntl(2)). */
 #define PIPE_SIZE 4096
-/* POSIX atomic write guarantee; Linux pipe(7) — same as capacity today. */
-#define PIPE_BUF  PIPE_SIZE
+/* POSIX atomic write guarantee (Linux pipe(7)): one page. */
+#define PIPE_BUF  4096
+/*
+ * Linux pipe_buffer slot: a packet (pipe2(O_DIRECT)) takes one slot, and a
+ * pipe of N bytes has N / PIPE_SLOT_SIZE of them.
+ */
+#define PIPE_SLOT_SIZE 4096
+/* Largest F_SETPIPE_SZ without privilege (/proc/sys/fs/pipe-max-size). */
+#define PIPE_MAX_SIZE 1048576
 
 typedef struct pipe
 {
-	char buffer[PIPE_SIZE];
+	char *buffer;
+	/* Capacity in bytes: a power of two, PIPE_SIZE..PIPE_MAX_SIZE. */
+	size_t size;
 	size_t read_pos;
 	size_t write_pos;
 	size_t count;
@@ -43,9 +53,36 @@ typedef struct pipe
 	 * for a partner that may have come and gone already. */
 	unsigned int r_counter;
 	unsigned int w_counter;
+	/*
+	 * Packet mode (pipe2(O_DIRECT)): each write is a packet and a read
+	 * returns at most one, dropping what it leaves (Linux
+	 * PIPE_BUF_FLAG_PACKET). pkt_len[] is a ring of queued packet sizes.
+	 */
+	int packet;
+	uint32_t *pkt_len;
+	unsigned int pkt_head;
+	unsigned int pkt_count;
 } pipe_t;
 
+/* Packets a pipe of @size bytes holds (its pipe_buffer slots). */
+static inline unsigned int pipe_slots(size_t size)
+{
+	return (unsigned int)(size / PIPE_SLOT_SIZE);
+}
+
+/* Bytes a write may queue now: none once packet mode has no free slot. */
+static inline size_t pipe_room(const pipe_t *pipe)
+{
+	if (pipe->packet && pipe->pkt_count >= pipe_slots(pipe->size))
+		return 0;
+	return pipe->size - pipe->count;
+}
+
 pipe_t *pipe_create(void);
+/* Make @pipe packet-mode (pipe2(O_DIRECT)) before either end is used. */
+int pipe_set_packet(pipe_t *pipe);
+/* F_SETPIPE_SZ: round @size up and resize; the new size or -errno. */
+long pipe_set_size(pipe_t *pipe, unsigned long size, int privileged);
 int pipe_read(pipe_t *pipe, void *buf, size_t count);
 int pipe_write(pipe_t *pipe, const void *buf, size_t count);
 /* Put bytes back at the read end. Returns how many fit. */

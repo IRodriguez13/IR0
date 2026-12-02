@@ -4,7 +4,8 @@
  *
  * File: pipe_sz.c
  * Description: F_GETPIPE_SZ returns the pipe capacity. F_SETPIPE_SZ of
- *              that size succeeds; any other size fails.
+ *              that size succeeds, and a larger one resizes the pipe for
+ *              both ends.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -70,7 +71,7 @@ int main(void)
 	if (same != 4096)
 		goto out;
 	bigger = fcntl_cmd(fds[0], F_SETPIPE_SZ, 8192);
-	if (bigger != -1 || errno != 22)
+	if (bigger != 8192 || fcntl_cmd(fds[1], F_GETPIPE_SZ, 0) != 8192)
 		goto out;
 	pass = 1;
 out:

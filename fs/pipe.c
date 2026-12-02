@@ -33,6 +33,13 @@ void pipe_stats_get(uint64_t *created, uint64_t *destroyed)
 		*destroyed = pipe_stats_destroyed;
 }
 
+static void pipe_free(pipe_t *pipe)
+{
+	kfree(pipe->pkt_len);
+	kfree(pipe->buffer);
+	kfree(pipe);
+}
+
 pipe_t *pipe_create(void)
 {
 	pipe_t *pipe;
@@ -45,6 +52,13 @@ pipe_t *pipe_create(void)
 		return NULL;
 
 	memset(pipe, 0, sizeof(*pipe));
+	pipe->size = PIPE_SIZE;
+	pipe->buffer = kmalloc(pipe->size);
+	if (!pipe->buffer)
+	{
+		kfree(pipe);
+		return NULL;
+	}
 	{
 		unsigned long irq_flags;
 
@@ -145,7 +159,7 @@ int pipe_read(pipe_t *pipe, void *buf, size_t count)
 	 * next reader hands userspace that much stale ring content — NUL runs on a
 	 * fresh pipe, old bytes on a reused one. Linux serialises the same window
 	 * with the pipe mutex; IR0 IPC uses ir0_spinlock (UP: irq-save).
-	 * Bounded by PIPE_SIZE (4 KiB), so the hold time stays comparable.
+	 * Bounded by the pipe size (4 KiB unless F_SETPIPE_SZ grew it).
 	 */
 	unsigned long irq_flags;
 
@@ -181,15 +195,28 @@ int pipe_read(pipe_t *pipe, void *buf, size_t count)
 	}
 
 	to_read = (count < pipe->count) ? count : pipe->count;
+	if (pipe->packet && pipe->pkt_count > 0 &&
+	    to_read > pipe->pkt_len[pipe->pkt_head])
+		to_read = pipe->pkt_len[pipe->pkt_head];
 
 	while (bytes_read < to_read)
 	{
 		dest[bytes_read] = pipe->buffer[pipe->read_pos];
-		pipe->read_pos = (pipe->read_pos + 1) % PIPE_SIZE;
+		pipe->read_pos = (pipe->read_pos + 1) % pipe->size;
 		bytes_read++;
 	}
 
 	pipe->count -= bytes_read;
+	if (pipe->packet && pipe->pkt_count > 0)
+	{
+		/* One packet per read; the part left unread is dropped. */
+		size_t rest = pipe->pkt_len[pipe->pkt_head] - bytes_read;
+
+		pipe->read_pos = (pipe->read_pos + rest) % pipe->size;
+		pipe->count -= rest;
+		pipe->pkt_head = (pipe->pkt_head + 1) % pipe_slots(pipe->size);
+		pipe->pkt_count--;
+	}
 	writers_snapshot = (uint32_t)pipe->writers;
 	count_snapshot = pipe->count;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
@@ -214,7 +241,7 @@ int pipe_unread(pipe_t *pipe, const void *buf, size_t count)
 
 	src = (const char *)buf;
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
-	space = PIPE_SIZE - pipe->count;
+	space = pipe_room(pipe);
 	n = (count < space) ? count : space;
 	/*
 	 * Prepend in order. A writer may have reused the space this read
@@ -223,10 +250,19 @@ int pipe_unread(pipe_t *pipe, const void *buf, size_t count)
 	 */
 	for (i = n; i > 0; i--)
 	{
-		pipe->read_pos = (pipe->read_pos + PIPE_SIZE - 1) % PIPE_SIZE;
+		pipe->read_pos = (pipe->read_pos + pipe->size - 1) % pipe->size;
 		pipe->buffer[pipe->read_pos] = src[i - 1];
 	}
 	pipe->count += n;
+	if (pipe->packet && n > 0)
+	{
+		/* The bytes go back as the packet at the head. */
+		unsigned int slots = pipe_slots(pipe->size);
+
+		pipe->pkt_head = (pipe->pkt_head + slots - 1) % slots;
+		pipe->pkt_len[pipe->pkt_head] = (uint32_t)n;
+		pipe->pkt_count++;
+	}
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 	return (int)n;
 }
@@ -262,7 +298,7 @@ int pipe_write(pipe_t *pipe, const void *buf, size_t count)
 		return -EPIPE;
 	}
 
-	space = PIPE_SIZE - pipe->count;
+	space = pipe_room(pipe);
 	if (space == 0)
 	{
 		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
@@ -282,15 +318,26 @@ int pipe_write(pipe_t *pipe, const void *buf, size_t count)
 	}
 
 	to_write = (count < space) ? count : space;
+	/* A packet holds at most one slot; longer writes become several. */
+	if (pipe->packet && to_write > PIPE_SLOT_SIZE)
+		to_write = PIPE_SLOT_SIZE;
 
 	while (bytes_written < to_write)
 	{
 		pipe->buffer[pipe->write_pos] = src[bytes_written];
-		pipe->write_pos = (pipe->write_pos + 1) % PIPE_SIZE;
+		pipe->write_pos = (pipe->write_pos + 1) % pipe->size;
 		bytes_written++;
 	}
 
 	pipe->count += bytes_written;
+	if (pipe->packet)
+	{
+		unsigned int slots = pipe_slots(pipe->size);
+
+		pipe->pkt_len[(pipe->pkt_head + pipe->pkt_count) % slots] =
+			(uint32_t)bytes_written;
+		pipe->pkt_count++;
+	}
 	readers_snapshot = (uint32_t)pipe->readers;
 	count_snapshot = pipe->count;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
@@ -326,7 +373,7 @@ static void pipe_try_destroy(pipe_t *pipe)
 
 	iput(pipe->inode);
 	pipe_stats_destroyed++;
-	kfree(pipe);
+	pipe_free(pipe);
 }
 
 pipe_t *pipe_fifo_get(struct inode *inode)
@@ -360,7 +407,7 @@ pipe_t *pipe_fifo_get(struct inode *inode)
 	{
 		iput(fresh->inode);
 		pipe_stats_destroyed++;
-		kfree(fresh);
+		pipe_free(fresh);
 	}
 	return pipe;
 }
@@ -480,6 +527,85 @@ void pipe_abort_unopened(pipe_t *pipe)
 		return;
 
 	pipe_stats_destroyed++;
-	kfree(pipe);
+	pipe_free(pipe);
 }
 
+int pipe_set_packet(pipe_t *pipe)
+{
+	if (!pipe)
+		return -EINVAL;
+	pipe->pkt_len = kmalloc(pipe_slots(pipe->size) * sizeof(uint32_t));
+	if (!pipe->pkt_len)
+		return -ENOMEM;
+	pipe->packet = 1;
+	return 0;
+}
+
+/*
+ * pipe_set_size - Linux pipe_set_size(): @size rounds up to a power of two
+ * of at least one slot; above PIPE_MAX_SIZE needs privilege (EPERM), and
+ * a size that cannot hold what is queued is EBUSY.
+ */
+long pipe_set_size(pipe_t *pipe, unsigned long size, int privileged)
+{
+	unsigned long irq_flags;
+	size_t new_size = PIPE_SLOT_SIZE;
+	char *buf;
+	uint32_t *pkt = NULL;
+	char *old_buf;
+	uint32_t *old_pkt;
+	size_t i;
+
+	if (!pipe)
+		return -EINVAL;
+	if (size > (1UL << 31))
+		return -EINVAL;
+	while (new_size < size)
+		new_size <<= 1;
+	if (new_size > PIPE_MAX_SIZE && !privileged)
+		return -EPERM;
+
+	buf = kmalloc(new_size);
+	if (!buf)
+		return -ENOMEM;
+	if (pipe->packet)
+	{
+		pkt = kmalloc(pipe_slots(new_size) * sizeof(uint32_t));
+		if (!pkt)
+		{
+			kfree(buf);
+			return -ENOMEM;
+		}
+	}
+
+	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
+	if (pipe->count > new_size ||
+	    (pipe->packet && pipe->pkt_count > pipe_slots(new_size)))
+	{
+		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+		kfree(pkt);
+		kfree(buf);
+		return -EBUSY;
+	}
+	for (i = 0; i < pipe->count; i++)
+		buf[i] = pipe->buffer[(pipe->read_pos + i) % pipe->size];
+	for (i = 0; pkt && i < pipe->pkt_count; i++)
+		pkt[i] = pipe->pkt_len[(pipe->pkt_head + i) %
+				       pipe_slots(pipe->size)];
+	old_buf = pipe->buffer;
+	old_pkt = pipe->pkt_len;
+	pipe->buffer = buf;
+	pipe->size = new_size;
+	pipe->read_pos = 0;
+	pipe->write_pos = pipe->count % new_size;
+	if (pkt)
+	{
+		pipe->pkt_len = pkt;
+		pipe->pkt_head = 0;
+	}
+	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+	kfree(old_buf);
+	if (pkt)
+		kfree(old_pkt);
+	return (long)new_size;
+}

@@ -41,6 +41,8 @@ int ir0_open_flags_to_linux(int ir0_flags)
         linux_flags |= (int)LINUX_O_NONBLOCK;
     if (ir0_flags & (int)LINUX_O_ASYNC)
         linux_flags |= (int)LINUX_O_ASYNC;
+    if (ir0_flags & IR0_O_DIRECT)
+        linux_flags |= (int)LINUX_O_DIRECT;
 
     return linux_flags;
 }
