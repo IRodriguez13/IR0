@@ -537,9 +537,12 @@ int vfs_check_dir_traverse(const char *path)
 
     if (!ir0_current_cred())
         return -EINVAL;
-    if (ir0_cred_is_root())
-        return 0;
-    ret = vfs_path_walk(path, LOOKUP_PARENT | LOOKUP_PERM, &nd);
+    /*
+     * Root skips the search permission checks only: a missing or
+     * non-directory component is still ENOENT or ENOTDIR.
+     */
+    ret = vfs_path_walk(path, LOOKUP_PARENT |
+                        (ir0_cred_is_root() ? 0 : LOOKUP_PERM), &nd);
     vfs_path_release(&nd);
     return ret;
 }

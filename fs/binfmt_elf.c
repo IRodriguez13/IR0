@@ -1910,7 +1910,8 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
             klog_debug_fmt("EXEC", "[EXEC_ONLY][LOADER] vfs_read_fail path=%s errno=%llx", path ? path : "(null)", (unsigned long long)((uint64_t)(int64_t)vfs_ret));
             exec_commit_emit("return-vfs_read_fail", (int64_t)vfs_ret, proc,
                              vfs_class ? vfs_class : "EXEC_ABORT_BEFORE_COMMIT");
-            return vfs_ret < 0 ? vfs_ret : -ENOENT;
+            /* An empty image reads no data: Linux finds no binfmt (ENOEXEC). */
+            return vfs_ret < 0 ? vfs_ret : -ENOEXEC;
         }
     }
 

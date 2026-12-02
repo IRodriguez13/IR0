@@ -618,8 +618,10 @@ int vfs_unlink(const char *path)
         return -EPERM;
 
     stat_t st;
-    if (vfs_stat(path, &st) != 0)
-        return -ENOENT;
+    /* ENOTDIR for a file on the way, ENOENT for a missing name. */
+    int stat_err = vfs_stat(path, &st);
+    if (stat_err != 0)
+        return stat_err;
 
     ret = may_delete(path, &st, false);
     if (ret != 0)
@@ -647,8 +649,10 @@ int vfs_link(const char *oldpath, const char *newpath)
         return -ESRCH;
 
     stat_t st;
-    if (vfs_stat(oldpath, &st) != 0)
-        return -ENOENT;
+    /* ENOTDIR for a file on the way, ENOENT for a missing name. */
+    int stat_err = vfs_stat(oldpath, &st);
+    if (stat_err != 0)
+        return stat_err;
     if (generic_permission(ir0_current_cred(), &st, ACCESS_READ) != 0)
         return -EACCES;
 
@@ -866,8 +870,10 @@ int vfs_rename(const char *oldpath, const char *newpath)
     char new_parent[MAX_PATH];
     struct vfs_ops *ops;
 
-    if (vfs_stat(oldpath, &st_old) != 0)
-        return -ENOENT;
+    /* ENOTDIR for a file on the way, ENOENT for a missing name. */
+    int stat_err = vfs_stat(oldpath, &st_old);
+    if (stat_err != 0)
+        return stat_err;
 
     struct vfs_mount *m_old = vfs_find_mount(oldpath);
     struct vfs_mount *m_new = vfs_find_mount(newpath);
@@ -953,8 +959,10 @@ int vfs_rmdir(const char *path)
         return -EPERM;
 
     stat_t st;
-    if (vfs_stat(norm, &st) != 0)
-        return -ENOENT;
+    /* ENOTDIR for a file on the way, ENOENT for a missing name. */
+    int stat_err = vfs_stat(norm, &st);
+    if (stat_err != 0)
+        return stat_err;
 
     ret = may_delete(norm, &st, true);
     if (ret != 0)
@@ -1080,8 +1088,10 @@ int vfs_utimens(const char *path, const struct timespec times[2])
         return -EINVAL;
     vfs_resolve_dirs(path, rpath, sizeof(rpath));
     path = rpath;
-    if (vfs_stat(path, &st) != 0)
-        return -ENOENT;
+    /* ENOTDIR for a file on the way, ENOENT for a missing name. */
+    int stat_err = vfs_stat(path, &st);
+    if (stat_err != 0)
+        return stat_err;
 
     ops = vfs_ops_for_path(path);
     if (!ops || !ops->utimens)

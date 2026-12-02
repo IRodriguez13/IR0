@@ -730,3 +730,28 @@ int ltp_creat_name_bytes(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, name, 0), 0);
 	return CONF_PASS;
 }
+
+/* path-enotdir: a regular file as a path prefix; an empty image. */
+int ltp_path_enotdir(void)
+{
+	char *argv[2] = { "x", 0 };
+	char *envp[1] = { 0 };
+	long fd = conf_creat("f", 0);
+
+	CHECK(fd >= 0);
+	S1(SYS_close, fd);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "f/x", 0), ENOTDIR);
+	EXPECT_ERR(S5(SYS_linkat, AT_FDCWD, "f/x", AT_FDCWD, "n", 0), ENOTDIR);
+	EXPECT_ERR(S3(SYS_mkdirat, AT_FDCWD, "f/d", 0755), ENOTDIR);
+	EXPECT_ERR(S3(SYS_execve, "f/x", argv, envp), ENOTDIR);
+	fd = conf_creat("empty", 0);
+	CHECK(fd >= 0);
+	S1(SYS_close, fd);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "empty", 0755), 0);
+	EXPECT_ERR(S3(SYS_execve, "empty", argv, envp), ENOEXEC);
+	/* getcwd03: chdir(2) through a relative symlink to a directory. */
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	EXPECT(S3(SYS_symlinkat, "d", AT_FDCWD, "l"), 0);
+	EXPECT(S1(SYS_chdir, "l"), 0);
+	return CONF_PASS;
+}

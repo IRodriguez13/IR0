@@ -603,6 +603,10 @@ int64_t ir0_chdir_resolved(const char *pathname)
       return -ENAMETOOLONG;
   }
 
+  /* chdir(2) follows a final symlink; the cwd is the directory reached. */
+  ret = vfs_follow_symlinks(new_path, sizeof(new_path));
+  if (ret < 0)
+    return ret;
   ret = vfs_stat(new_path, &st);
   if (ret < 0)
     return ret;
