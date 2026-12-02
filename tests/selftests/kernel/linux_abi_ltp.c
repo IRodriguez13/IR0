@@ -1116,3 +1116,20 @@ int ltp_waitpid_esrch(void)
 	EXPECT_ERR(S4(SYS_wait4, (int)0x80000000u, 0, 0, 0), ESRCH);
 	return CONF_PASS;
 }
+
+/* pwrite-append: on an O_APPEND file pwrite(2) appends (pwrite(2) BUGS). */
+int ltp_pwrite_append(void)
+{
+	struct stat st;
+	char buf[4];
+	long fd;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "a", O_CREAT | O_RDWR | O_APPEND, 0644));
+	EXPECT(S3(SYS_write, fd, "abcd", 4), 4);
+	EXPECT(S4(SYS_pwrite64, fd, "xy", 2, 0), 2);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT(st.st_size, 6);
+	EXPECT(S4(SYS_pread64, fd, buf, 4, 0), 4);
+	CHECK(rt_memeq(buf, "abcd", 4));
+	return CONF_PASS;
+}

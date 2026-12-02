@@ -382,6 +382,17 @@ int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset)
     if (vfs_mount_is_readonly(f->path))
         return -EROFS;
 
+    /*
+     * pwrite(2) BUGS: on an O_APPEND file Linux appends whatever the
+     * offset (generic_write_checks()); the file position does not move.
+     */
+    if (f->flags & IR0_O_APPEND) {
+        stat_t st;
+
+        if (vfs_fstat(f, &st) == 0)
+            offset = st.st_size;
+    }
+
     size_t done = 0;
     int ret = vfs_file_io_write(f, buf, count, &done, offset);
 
