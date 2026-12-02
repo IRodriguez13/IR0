@@ -854,6 +854,7 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 {
 	if (!current_process)
 		return -ESRCH;
+	clone_abi_order(&child_tid, &tls);
 
 	/*
 	 * Linux copy_process(): a thread shares the handlers (CLONE_THREAD

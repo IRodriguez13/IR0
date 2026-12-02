@@ -14,6 +14,9 @@
 
 #pragma once
 
+/* clone_abi_order(): this ISA's clone(2) argument order to the generic one. */
+#include <asm/clone.h>
+
 #define CLONE_VM              0x00000100UL
 #define CLONE_FS              0x00000200UL
 #define CLONE_FILES           0x00000400UL
