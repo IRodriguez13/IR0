@@ -48,6 +48,7 @@ LTP_TAG = "20260930"
 DEFAULT_LIST = ROOT / "tests" / "ltp" / "syscalls-ltp1.txt"
 RUNNER_SRC = ROOT / "tests" / "ltp" / "runner.c"
 RESULTS = ROOT / "scripts" / "smp_entry_gate" / "ltp_results.tsv"
+LINUX_ABI_CONFIG = ROOT / "setup" / "linux_abi.config"
 SYSCALLS = Path("testcases") / "kernel" / "syscalls"
 
 # Gate arch names; LTP and toolchains use the GNU tuple.
@@ -353,7 +354,9 @@ def make_disk(disk: Path, runner: Path, tests, files, timeout: int) -> None:
     if not kconfig.is_file():
         kconfig = main_checkout() / ".config"
     if kconfig.is_file():
-        inject(disk, kconfig, "ltp/kconfig")
+        # IR0's own options plus the Linux names of what it implements.
+        text = kconfig.read_text() + LINUX_ABI_CONFIG.read_text()
+        inject_text(disk, text, "ltp/kconfig")
         aliases.append(f"/ltp/kconfig /boot/config-{GUEST_RELEASE}")
     for dest, text in ETC_FILES.items():
         inject_text(disk, text, dest)
