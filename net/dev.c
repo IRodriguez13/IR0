@@ -44,11 +44,16 @@ static struct net_device *devices;
 struct net_device *alloc_etherdev(size_t sizeof_priv)
 {
 	struct net_device *dev;
+	size_t total_size;
 
-	dev = kmalloc(NETDEV_PRIV_OFFSET + sizeof_priv);
+	if (sizeof_priv > SIZE_MAX - NETDEV_PRIV_OFFSET)
+		return NULL;
+	total_size = NETDEV_PRIV_OFFSET + sizeof_priv;
+
+	dev = kmalloc_aligned(total_size, NETDEV_ALIGN);
 	if (!dev)
 		return NULL;
-	memset(dev, 0, NETDEV_PRIV_OFFSET + sizeof_priv);
+	memset(dev, 0, total_size);
 	dev->mtu = ETH_DATA_LEN;
 	dev->flags = IFF_BROADCAST;
 	dev->irq = -1;
@@ -58,7 +63,7 @@ struct net_device *alloc_etherdev(size_t sizeof_priv)
 void free_netdev(struct net_device *dev)
 {
 	if (dev)
-		kfree(dev);
+		kfree_aligned(dev);
 }
 
 void *netdev_priv(const struct net_device *dev)

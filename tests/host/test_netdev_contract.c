@@ -91,6 +91,7 @@ void test_netdev_contract(void)
 	ASSERT_EQ(a->irq, -1);
 	ASSERT(((uintptr_t)netdev_priv(a) & 31U) == 0);
 	ASSERT((char *)netdev_priv(a) >= (char *)a + sizeof(*a));
+	ASSERT(alloc_etherdev(SIZE_MAX) == NULL);
 	TEST_END();
 
 	TEST_BEGIN("netdev_register_requires_name_and_xmit");
