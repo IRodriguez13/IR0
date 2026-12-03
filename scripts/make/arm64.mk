@@ -110,9 +110,9 @@ arm64-slice-compile:
 		echo "  CC      $$src"; \
 		aarch64-linux-gnu-gcc $(ARM64_COMMON_CORE_COMPILE_CFLAGS) -c $$src -o $$f || exit 1; \
 	done
-	@echo "  CC      includes/string.c (compile-only probe, not linked — needs oops.h)"
+	@echo "  CC      lib/string.c (compile-only probe, not linked — needs oops.h)"
 	@aarch64-linux-gnu-gcc $(ARM64_COMMON_CORE_COMPILE_CFLAGS) \
-		-c includes/string.c -o $(HOST_TMP)/ir0-string-arm64-probe.o
+		-c lib/string.c -o $(HOST_TMP)/ir0-string-arm64-probe.o
 	@echo "✓ arm64-slice-compile OK (board+boot_info+pl011+serial + string.c probe)"
 
 arm64-portable-compile: arm64-slice-compile

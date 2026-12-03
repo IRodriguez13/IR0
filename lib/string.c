@@ -24,8 +24,7 @@
  * Description: Standard C library string manipulation functions
  */
 
-#include "string.h"
-#include "stdarg.h"
+#include "../includes/string.h"
 
 /* Compiler optimization hints */
 #define likely(x) __builtin_expect(!!(x), 1)
@@ -323,17 +322,24 @@ void *memmove(void *dest, const void *src, size_t num)
 {
     unsigned char *d = (unsigned char *)dest;
     const unsigned char *s = (const unsigned char *)src;
+    uintptr_t d_addr = (uintptr_t)d;
+    uintptr_t s_addr = (uintptr_t)s;
 
     if (num == 0 || d == s)
     {
         return dest;
     }
 
-    if (d < s)
+    /*
+     * Relational comparisons between pointers to different objects are
+     * undefined in C.  Compare their integer representations instead;
+     * this is also the representation used by the alignment fast paths.
+     */
+    if (d_addr < s_addr)
     {
         /* Disjoint ranges keep the faster memcpy paths; subtraction
          * avoids overflowing the end address. */
-        if ((uintptr_t)s - (uintptr_t)d >= num)
+        if (s_addr - d_addr >= num)
             return memcpy(dest, src, num);
 
         while (num-- > 0)
@@ -343,7 +349,7 @@ void *memmove(void *dest, const void *src, size_t num)
     }
     else
     {
-        if ((uintptr_t)d - (uintptr_t)s >= num)
+        if (d_addr - s_addr >= num)
             return memcpy(dest, src, num);
 
         d += num;

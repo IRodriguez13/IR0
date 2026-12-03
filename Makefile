@@ -676,7 +676,7 @@ LIB_OBJS = \
     ktm/process_introspect.o \
     drivers/rtc/rtc_calendar.o \
     $(AUDIO_BACKEND_OBJ) \
-    includes/string.o
+    lib/string.o
 
 INTERRUPT_OBJS_X86_64 = \
     arch/x86-64/sources/interrupt/idt.o \

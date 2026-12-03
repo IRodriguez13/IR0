@@ -124,7 +124,7 @@ Header `includes/ir0/copy_user.h` (`mm/copy_user.c`, `mm/paging_uaccess.c`).
 
 ### 1.3 Strings and memory helpers — DONE (lane S, `refactor/inventory-lanes`)
 
-Header `includes/string.h` (`includes/string.c`).
+Header `includes/string.h` (`lib/string.c`).
 
 | Symbol | Calls | Verdict |
 |--------|------:|---------|
@@ -553,4 +553,3 @@ the same commit.
 | S strings | `strlen` + `kstrlen`, `strcmp` + `kstrcmp`, `strncmp` + `kstrncmp`, `memset` + `kmemset` (+2 hidden), `memcpy` + `kmemcpy` (+2), `strncpy` + `kstrncpy` (+2), `snprintf` + `itoa` + `sprintf`, 8 dead ctype, `strcat`, `strtok[_r]`, `atol`, 2 private `memcmp` | one libc name each; `snprintf` is the one formatter (INT_MIN fixed) |
 | V drivers/console | 5 dead registry functions + 3 macros, `drivers_init`, 2 dead devfs, 4 dead `ir0_console_*` (+2 made static), 5 dead `typewriter_*`, two block facades (`block_dev_*` 7 + `ir0_block_*`), 11 screen printers + 3 `LOG_*` macros | `ir0_register_driver`, `init_all_drivers`, `devfs_register_node`, `ir0_block_*`, `print` / `print_colored` / `print_screen_only` |
 | K locks | `ir0_spin_lock` (non-nesting) + `ir0_spin_lock_irqsave`, 14 private `X_irq_save` wrapper pairs, 2 test-and-set spinners, per-function stack locks in pipe/ipc/input_events | `ir0_spin_lock_irqsave` / `ir0_spin_unlock_irqrestore` on one `ir0_spinlock_t` per protected structure (plus the named `process_registry_lock` and `rq_lock`) |
-

@@ -30,4 +30,4 @@
 #define strtoul ir0_strtoul
 #define vsnprintf ir0_vsnprintf
 
-#include "../../includes/string.c"
+#include "../../lib/string.c"

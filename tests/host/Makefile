@@ -151,7 +151,7 @@ host_usb_host_disabled.o: $(KERNEL_ROOT)/drivers/usb/usb_host.c
 host_kmem_stub.o: host_kmem_stub.c
 	$(CC) $(BASE_CFLAGS) -c -o $@ $<
 
-host_kernel_string.o: kernel_string_wrapper.c $(KERNEL_ROOT)/includes/string.c
+host_kernel_string.o: kernel_string_wrapper.c $(KERNEL_ROOT)/lib/string.c
 	$(KERNEL_CC)
 
 host_pmm.o: $(KERNEL_ROOT)/mm/alloc/pmm.c $(KERNEL_ROOT)/includes/ir0/pmm.h

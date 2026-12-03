@@ -1186,8 +1186,8 @@ ktm/  core/ (registry, scenario, assert, transport) probes/ (probe_diag, d1_*) f
 
 ## 13. lib
 
-Files: `includes/string.c` (a source file in the header directory),
-`includes/string.h`, `includes/stdint.h`, `includes/stddef.h`,
+Files: `lib/string.c` (the generic implementation) and `includes/string.h`,
+`includes/stdint.h`, `includes/stddef.h`,
 `includes/errno.h`, `kernel/errno.c` + `kernel/errno.h` (`strerror`, used by
 tests only), `includes/ir0/errno.h` (re-export), `includes/ir0/overflow.h`,
 `includes/ir0/types.h` (2 unused macros), `includes/ir0/compat.h` and
@@ -1198,7 +1198,7 @@ Leaks and candidates:
 
 | ID | Proposal | Risk | Size |
 |----|----------|------|------|
-| LIB-1 | `includes/string.c` -> `lib/string.c` | low | S |
+| LIB-1 | Keep the generic string implementation in `lib/string.c` | DONE | S |
 | LIB-2 | One `errno.h`; `strerror` to `lib/` (test-only today: keep only if wanted) | low | S |
 | LIB-3 | Pure helpers to `lib/`: ring buffer (ipc), calendar (`rtc_calendar.c`), `elf64_image.c` parser (if Q6 says so) | low | S |
 | LIB-4 | `LIB_OBJS` split by owner; fix `subsystems.json` (X-9) | low | S |

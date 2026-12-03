@@ -104,7 +104,7 @@
           "kernel/signals/signals.c",
           "fs/pipe.c",
           "mm/uaccess/copy_user.c",
-          "includes/string.c"
+          "lib/string.c"
         ],
         "arm32": []
       },

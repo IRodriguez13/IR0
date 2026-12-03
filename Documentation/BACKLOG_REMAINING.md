@@ -253,7 +253,7 @@ Bring-up F7.1–F7.3 history is unchanged below. Current fold contract:
 closed for that slice; track real port as **F7b** above.
 
 **F7b.1 (2026-07-12):** curated `ARM64_SLICE_OBJS` (`slice_hello`) linked post-MMU →
-`ARM64_SLICE_OK`; `make arm64-slice-compile` also probes `includes/string.c` (compile-only,
+`ARM64_SLICE_OK`; `make arm64-slice-compile` also probes `lib/string.c` (compile-only,
 not linked — still pulls oops headers). Not `ALL_OBJS`.
 
 **F7b pack (2026-07-12):** PL011 TU + `serial` + early paging API verify +
