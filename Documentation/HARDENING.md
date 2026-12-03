@@ -4,7 +4,7 @@
 > are no longer build targets. Current equivalents: `make ctr`, `make kernel-tests`,
 > `make build-matrix-min`, `make arch-guard`.
 
-> **Last verified:** 2026-09-01  
+> **Last verified:** 2026-12-03
 > **Source of truth:** `kernel/entry/*`, the owners' `*_sys.c`/`syscalls.c`, `kernel/process/*`, `includes/ir0/*`, `scripts/architecture_guard.py`, CTR gates in `Makefile`, ktest runner in `tests/ktest/test_runner.c`.
 
 This document tracks **post-milestone sanitization** (not new features). Each sprint must close with green CTR gates before the next feature oleada. Canonical sprint IDs also appear in [`ROADMAP.md`](ROADMAP.md) and [`Documentation/ai_driven_dev/rules/ir0-optimization-arch-sprints.md`](ai_driven_dev/rules/ir0-optimization-arch-sprints.md).
@@ -16,8 +16,8 @@ This document tracks **post-milestone sanitization** (not new features). Each sp
 | Area | Change | Evidence |
 |------|--------|----------|
 | **pipe write** | ≤ `PIPE_BUF` atomic (wait if no room); blocking `sys_write` completes full count | `fs/pipe.c`, `fs/rw_sys.c` |
-| **SIGPIPE** | Queue unless `SIG_IGN`; respect mask; default terminate via `do_signal` at the syscall exit | `fs_syscalls.c`, `signals.c` |
-| **pipe_wait** | Writer waits for `write_need` free bytes (no busy-spin); full waiter table yields | `io_syscalls.c` |
+| **SIGPIPE** | Queue unless `SIG_IGN`; respect mask; default terminate via `do_signal` at the syscall exit | `fs/rw_sys.c`, `kernel/signals/signals.c` |
+| **pipe_wait** | Writer waits for `write_need` free bytes (no busy-spin); full waiter table yields | `fs/pipe.c`, `fs/io_sys.c` |
 | **IRQ signal SP** | `signals_deliver_from_irq_frame` uses `signal_pick_handler_sp` + TOP margin | `kernel/signals/signals.c` |
 | **Rootfs `/tmp`** | MINIX pack applies mode `1777` after inject mkdir (was `0755`) | ISD `scripts/pack-minix.sh` |
 
@@ -109,15 +109,15 @@ helpers in `drivers/tty/console_stdin.c`. Submodules:
 
 | File | ~Lines | Role |
 |------|--------|------|
-| `fs_syscalls.c` | 1981 | open/read/write/stat/… |
-| `io_syscalls.c` | 1479 | close/dup/pipe/poll/ioctl/fcntl |
-| `process_syscalls.c` | 1308 | fork/exec/wait/signals/cred |
-| `mm_syscalls.c` | 1038 | mmap/munmap/mprotect/brk |
-| `fs_path_syscalls.c` | 570 | mount/path/chmod/access |
-| `syscall_dispatch.c` | 526 | table + dispatch |
-| `socket_syscalls.c` | 337 | UDP socket ABI |
-| `time_syscalls.c` | 89 | clock/time |
-| `validate_user.c` | 98 | userspace pointer validation |
+| `fs/open_sys.c`, `fs/rw_sys.c`, `fs/meta_sys.c` | current | open/read/write/stat/… |
+| `fs/io_sys.c`, `fs/epoll_sys.c` | current | close/dup/pipe/poll/ioctl/fcntl |
+| `kernel/process/syscalls.c` | current | fork/exec/wait/signals/cred |
+| `mm/mm_sys.c`, `mm/brk_sys.c` | current | mmap/munmap/mprotect/brk |
+| `fs/path_sys.c`, `fs/mount_prefix.c` | current | mount/path/chmod/access |
+| `kernel/entry/syscall_dispatch.c`, `kernel/entry/syscall_table.c` | current | table + dispatch |
+| `net/socket_sys.c` | current | socket ABI |
+| `kernel/time/time_sys.c` | current | clock/time |
+| `mm/uaccess/copy_user.c` | current | userspace pointer validation/copy |
 
 **Rule:** new syscalls go in the submodule matching Linux man7 section; `syscalls.c` must not grow.
 

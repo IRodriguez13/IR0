@@ -1,5 +1,5 @@
 # IR0 Kernel - Test suite Makefile
-# Solo se activa con make tests desde la raíz (o make -C test).
+# Solo se activa con make tests desde la raíz (o make -C tests/host).
 # Los tests se compilan con libc del host; no se usan includes del kernel
 # para evitar conflictos (stdint, stdarg, etc.). Para tests que enlacen
 # código del kernel haría falta un árbol de stubs.

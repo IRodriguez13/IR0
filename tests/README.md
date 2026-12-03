@@ -13,7 +13,7 @@ El directorio `tests/` centraliza todo lo que compila y ejecuta tests. El kernel
 | `make kernel-tests` | Arranca QEMU con kernel-x64-test.iso; los tests se ejecutan **en PID 1 (init de test)** para cubrir casos dependientes de proceso. Comprueba KTAP y resumen, y falla si hay `SKIP`. |
 | `make runtime-mount-check` | Verifica en la salida KTAP de QEMU que los contratos `mount_proc_contract` y `mount_tmpfs_contract` pasen (flujo mount reproducible). |
 | `make kernel-analyze` | Analiza el binario del kernel: size, secciones ELF, símbolos; comprueba que kmain exista. Útil para regresión de tamaño y salud. |
-| `make health` | Ejecuta toda la batería: kernel-analyze, kernel-memsafe, kernel-tests. Indica buena salud del SO si todo pasa. |
+| `make health` | Ejecuta análisis, presupuesto `.text`, `kernel-memsafe` y `kernel-tests`. No sustituye `make test-fast` ni `make ctr`. |
 | `make run-gdb`      | Arranca QEMU con servidor **GDB** (puerto 1234) para depurar el kernel (memoria, breakpoints). |
 
 ## Estructura de `tests/`
@@ -100,4 +100,9 @@ el FAT16 es una imagen en el disco RAM `ktfat` (`kernel/test/test_fat16_contract
 
 Resumen: con **init de test + un proceso** se puede testear todo lo que hoy está en kernel/test. Lo que queda fuera sin usermode real son solo las rutas que validan o copian desde espacio de usuario "de verdad".
 
-El análisis del binario del kernel (símbolos, tamaños, secciones) se hace con **`make kernel-analyze`** (size, readelf, nm) y comprueba que el punto de entrada `kmain` esté presente. Para una comprobación de **buena salud** del SO, usar **`make health`**: ejecuta kernel-analyze, kernel-memsafe y kernel-tests; si todo pasa, el árbol está sano.
+El análisis del binario del kernel (símbolos, tamaños, secciones) se hace con **`make kernel-analyze`** (size, readelf, nm) y comprueba que el punto de entrada `kmain` esté presente. Para una comprobación de **buena salud** del SO, usar **`make health`**: ejecuta análisis, presupuesto `.text`, kernel-memsafe y kernel-tests.
+
+`make test-fast` es la batería host/KTM de integración: enlaza el kernel x86,
+ejecuta los 98 contratos host y valida guards de arquitectura, UAPI,
+documentación y portabilidad. `make ctr` añade la matriz diaria de configuración
+y es la puerta de merge.
