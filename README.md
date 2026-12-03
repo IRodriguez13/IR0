@@ -1,179 +1,94 @@
 <p align="center">
-  <img src="scripts/kconfig/assets/ir0logo.png" alt="IR0 — black hole logo" width="160" />
+  <img src="scripts/kconfig/assets/ir0logo.png" alt="IR0 logo" width="144" />
 </p>
 
-<h1 align="center">IR0 Kernel</h1>
+# IR0 Kernel
 
-<p align="center">
- Unix-like kernel (GPL-3.0) — x86-64 and ARM64 bring-up under QEMU, narrow
- facades, partial Linux ABI.
-</p>
+Unix-like hobby kernel with a portable core, x86-64 as the primary runtime, and
+an ARM64 bring-up path under QEMU. IR0 exposes a deliberately small Linux-shaped
+ABI; userspace is built separately by [ISD](https://github.com/IRodriguez13/ISD).
 
-  IR0 is an operating-system kernel (GPL-3.0). Primary bring-up target is
-  **x86-64** under QEMU (Multiboot, GRUB, VFS/MINIX, ELF userspace); **ARM64**
-  boots under QEMU `virt` and compiles for Raspberry Pi 3/4/5. Version string:
-  **`0.0.1-rc6`** (last pre-release before `v0.0.1` final).
+The repository currently tracks the `v0.0.1` release line. ARM64 Raspberry Pi
+3/4/5 builds are compile/link targets; the supported virtual runtime is QEMU
+`virt`. SMP and desktop-class userspace remain future work.
 
-## Kernel and userspace
+## IR0 and ISD
 
-The kernel tree builds the kernel and its boot artifacts. The finished
-userspace — runit PID 1, BusyBox, login, packages, rootfs, and `disk.img` —
-lives in the sibling [`ISD`](https://github.com/IRodriguez13/ISD) repository.
+| Repository | Owns |
+|---|---|
+| **IR0** | kernel, drivers, UAPI, boot images, tests and architecture facades |
+| **ISD** | libc, BusyBox, init/services, packages, rootfs and disk images |
 
-| Layer | Role |
-|-------|------|
-| **IR0** (this tree) | mechanisms, drivers, UAPI, kernel ISO / ARM64 kernel image |
-| **ISD** (separate repo) | packages, services, rootfs, `disk.img` |
+IR0 never silently builds or patches ISD. `make run` boots an existing artifact;
+attach an ISD disk explicitly with `DISK=…`. Without `/sbin/init` on that disk,
+the kernel stops at the init handoff.
 
-The IR0 Makefile does **not** clone, build, or pack ISD. `make run` only boots
-an artifact that is already on disk; attach a userspace image with `DISK=…`
-when you have one. Without `/sbin/init` on a disk the kernel **panics** at the
-handoff — there is no in-kernel fallback shell.
-
-### Screenshots (ISD userspace on QEMU)
-
-<p align="center">
-  <img src="scripts/kconfig/assets/isd-firstboot.png" alt="ISD first boot — create your account" width="720" />
-</p>
-
-<p align="center"><em>First boot: runit stage1 → account wizard (password also used for doas).</em></p>
-
-<p align="center">
-  <img src="scripts/kconfig/assets/isd-shell-session.png" alt="ISD shell — ls, uname, doas" width="720" />
-</p>
-
-<p align="center"><em>Logged-in shell: Unix hierarchy, <code>uname -a</code>, privilege elevation with <code>doas</code>.</em></p>
-
-<p align="center">
-  <img src="scripts/kconfig/assets/isd-vi-editor.png" alt="ISD guest — BusyBox vi editing main.c" width="720" />
-</p>
-
-<p align="center"><em>BusyBox <code>vi</code> on the ISD rootfs (QEMU GTK).</em></p>
-
-<p align="center">
-  <img src="scripts/kconfig/assets/isd-top.png" alt="ISD guest — BusyBox top under runit" width="720" />
-</p>
-
-<p align="center"><em>BusyBox <code>top</code>: runit PID 1, <code>runsvdir</code>/<code>runsv</code>, ash, and idle.</em></p>
-
-<p align="center">
-  <img src="scripts/kconfig/assets/isd-doom.png" alt="IR0/Unix — Doom on QEMU" width="720" />
-</p>
-
-<p align="center"><em>Doom on IR0/Unix: framebuffer + input path.</em></p>
-
-<p align="center">
-  <img src="scripts/kconfig/assets/isd-x11-desktop.png" alt="IR0 running an upstream X11 desktop with uname output" width="960" />
-</p>
-
-<p align="center"><em>Upstream X11 session on IR0 (TinyX/Xfbdev, twm, xterm, Xaw clients). Terminal shows <code>uname -a</code> on kernel <code>0.0.1-rc6</code>.</em></p>
-
-<p align="center">
-  <img src="scripts/kconfig/assets/isd-nano-desktop.png" alt="IR0 X11 desktop — GNU nano editing main.c in xterm" width="960" />
-</p>
-
-<p align="center"><em>Desktop session with twm, xclock, xeyes, and xlogo; <code>GNU nano</code> editing a small C program in xterm.</em></p>
-
-<p align="center">
-  <img src="./scripts/kconfig/assets/isd-panic-gtk.png" alt="IR0 kernel panic on GTK framebuffer — uptime, fault site, safe shutdown" width="720" />
-</p>
-
-<p align="center"><em>Kernel panic on the GTK framebuffer (trigger: write to <code>/sys/kernel/panic</code>). Uptime, panic level, and <code>Safe to power off or reboot</code>.</em></p>
-
-## Getting started
+## Quick start
 
 ```bash
 git clone https://github.com/IRodriguez13/IR0.git
 cd IR0
-make check-env          # host diagnostic
-make defconfig          # write .config from setup/defconfig
-make ir0                # build kernel-x64.iso
-make run                # boot the ISO in QEMU
+make check-env
+make defconfig
+make ir0
+make run
 ```
 
-`make run` never builds. Re-run `make ir0` after a source change.
-
-ARM64:
+ARM64 QEMU:
 
 ```bash
-make ir0 arm64          # QEMU virt aggregate
-make run arm64          # serial console
-make ir0 arm64 rpi5     # same kernel built for a Raspberry Pi (compile/link only)
+make ir0 arm64
+make run arm64
 ```
 
-To boot a userspace disk built by ISD:
+To boot an ISD image:
 
 ```bash
 make run DISK=../ISD/out/x86_64/images/minimal/disk.img
 ```
 
-The kernel needs `musl-tools`, `bison` (`yacc`), `git`, `curl`, and the usual
-ISO toolchain — see [SETUP.md](SETUP.md). Rust nightly is optional and only
-needed when menuconfig enables the example drivers.
+See [SETUP.md](SETUP.md) for host dependencies and [Documentation/README.md](Documentation/README.md)
+for the subsystem map.
 
-Layout:
+## Common commands
 
-```text
-parent/
-├── IR0/                  # this repository (kernel)
-└── ISD/                  # optional sibling: userspace packages + disk.img
-```
-
-## Common targets
-
-| Target | Purpose |
-|--------|---------|
-| `make ir0` | Build the default artifact (x86 ISO or ARM64 image) |
-| `make run` | Boot an already-built artifact in QEMU |
-| `make menuconfig` | Curses configuration TUI |
-| `make kernel-tests` | In-kernel ktest battery in QEMU |
-| `make test` | Interactive test TUI |
-| `make ctr` | Fast merge gate: kernel + arch-guard + matrix-min + host tests |
-| `make arch-guard` | Architecture boundary guard |
-| `make build-matrix-min` | Minimal `.config` compile matrix (restores `.config`) |
+| Command | Purpose |
+|---|---|
+| `make ir0 [arm64]` | Build the kernel artifact |
+| `make run [arm64]` | Boot an existing artifact in QEMU |
+| `make menuconfig` | Configure the kernel |
+| `make test-fast` | Fast host/architecture validation |
+| `make ctr` | Merge gate: build matrix plus 98 host contracts |
+| `make kernel-tests` | In-kernel QEMU test battery |
+| `make arch-guard` | Enforce ISA boundary rules |
 | `make clean` | Remove generated build output |
+| `make help` | Show the complete public target list |
 
-Documentation:
+Documentation and man pages:
 
 ```bash
-make sync-mandocs         # man pages → ~/.local/share/man (no sudo)
-make man TOPIC=onboarding
-make man TOPIC=boot
+make mandocs-en
+make mandocs-es
+man ir0 vfs
 ```
 
-Full target list: `make help`. Full toolchain notes: **[SETUP.md](SETUP.md)**.
-How to contribute: **[CONTRIBUTING.md](CONTRIBUTING.md)**.
-Subsystem docs: **[Documentation/](Documentation/README.md)** — `make man TOPIC=…`.
-Userspace boundary: **[Documentation/USERSPACE.md](Documentation/USERSPACE.md)**.
+## Evidence
 
-## Context
+Runtime screenshots are kept in [`scrshots/`](scrshots/README.md), separate
+from build-tool assets under `scripts/kconfig/assets/`.
 
-**Linux ABI:** partial by design — syscall coverage grows contract-by-contract
-(`Documentation/releases/IR0_0.0.1_ABI_BOARD.md`).
+## Scope and failure model
 
-**x86-64 (default):** uniprocessor kernel with RR scheduling, fork/exec/wait,
-demand paging and fork COW paths exercised in-tree, VFS (MINIX root, tmpfs,
-path-routed `/proc`/`/sys`), console/TTY, musl/BusyBox bring-up. Networking
-includes UDP/ICMP, **AF_UNIX** streams, and lab-grade TCP — not a full Internet
-stack or production NIC story. Optional userspace demos (BusyBox `ash`, X11,
-doomgeneric on `/dev/fb0`) come from ISD.
+The x86-64 path includes process management, demand paging/COW paths, VFS,
+TTY/console, pseudo-filesystems, networking contracts and userspace bring-up.
+ARM64 shares the generic core but does not yet claim x86 feature parity.
 
-**ARM64:** the common product kernel boots under QEMU `virt`; Raspberry Pi 3/4/5
-builds compile and link only. Not a flashable appliance and not feature-parity
-with x86.
-
-**Non-goals today:** SMP, desktop-class userspace, or “better than Linux.”
-Near-term focus is open, rebuildable appliance profiles with a thin Makefile
-surface and actionable diagnostics.
-
-**Failure model:** `BUG_ON` / `ASSERT` go straight to `panicex()` and halt
-(no continue-in-prod path). Before the final banner you still get classified
-output on serial: panic level, optional **FAULT FRAME** (CPU cause vs reporter),
-`[KTM][PANIC_SITE]`, stack/registers, and nested-fault tagging
-(`CLASSIFY NESTED_PANIC_OR_FAULT`). Userspace faults log `USER_FAULT_FRAME`
-without kernel panic. See `includes/ir0/oops.h`, `kernel/lib/oops.c`.
+Kernel assertions and classified faults enter `panicex()`; userspace faults are
+reported without continuing through corrupted kernel state. See
+[`Documentation/HARDENING.md`](Documentation/HARDENING.md) and
+[`Documentation/USERSPACE.md`](Documentation/USERSPACE.md).
 
 ## License
 
-GNU General Public License v3.0 — see [LICENSE](LICENSE).
-Third-party trees (BusyBox, doomgeneric, …) keep their own licenses under `setup/`.
+GNU General Public License v3.0 — see [LICENSE](LICENSE). Third-party trees keep
+their own licenses under `setup/`.

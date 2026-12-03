@@ -94,7 +94,7 @@ Comentario de contrato: [`includes/ir0/copy_user.h`](../../includes/ir0/copy_use
 | `get_user` / `put_user` | Macros escalares sobre `copy_*_user` |
 | `copy_*_user_mm` / `clear_user_mm` | Raíz explícita (análogo a `access_process_vm`) |
 
-Implementación con COW: [`mm/uaccess/paging_uaccess.c`](../../mm/paging_uaccess.c). Es la **única**
+Implementación con COW: [`mm/uaccess/paging_uaccess.c`](../../mm/uaccess/paging_uaccess.c). Es la **única**
 vía soportada para romper COW en un write iniciado por el kernel.
 
 ## Layout multi-ISA (aislar fallos por arquitectura)

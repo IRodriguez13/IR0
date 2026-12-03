@@ -85,7 +85,8 @@ Notes: [`releases/IR0_0.0.1_RC4.md`](releases/IR0_0.0.1_RC4.md), [`releases/NETW
   `syscall_dispatch.c` is not linked on ARM.
 - No in-tree `make isd-aarch64-prep`; use `make headers_install` for exported uapi only.
   AArch64 rootfs packaging stays in the **ISD** sibling (`ISD_AARCH64_ROOTFS_ABSENT` honest).
-- Docs: [`EARLY_FOLD.md`](EARLY_FOLD.md).
+- Docs: early-fold notes were retired; current ARM convergence is tracked in
+  [`debts/arm64-core-convergence.md`](debts/arm64-core-convergence.md).
 
 ### Staged early path fold (2026-10-16)
 
@@ -93,7 +94,8 @@ Notes: [`releases/IR0_0.0.1_RC4.md`](releases/IR0_0.0.1_RC4.md), [`releases/NETW
 - Optional `includes/ir0/bpath.h` bind: ARM ALL `/tmp/*` uses product
   `vfs.c`/`tmpfs` (`ARM64_PRODUCT_VFS_OK`, `ARM64_EARLY_PATH_FOLD_OK`).
 - `early_rootfs.c` remains the adapter for `/`, `/init`, `/dev/*`, pipes, unix.
-- Docs: [`EARLY_FOLD.md`](EARLY_FOLD.md), [`debts/arm64-core-convergence.md`](debts/arm64-core-convergence.md).
+- Docs: early-fold notes were retired; see
+  [`debts/arm64-core-convergence.md`](debts/arm64-core-convergence.md).
 
 ### Session + cred + fcntl ABI (2026-09-22)
 

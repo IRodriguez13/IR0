@@ -48,12 +48,14 @@ Detalle: [`../releases/IR0_0.0.1_RC4.md`](../releases/IR0_0.0.1_RC4.md).
 ### IPC staged + slice de dispatch (2026-10-18)
 
 - Tablas pipe/AF_UNIX en `ipc/`. Identity/getcwd de producto en ARM ALL.
-- Sin `isd-aarch64-prep` en este árbol; `make headers_install` exporta uapi. Rootfs AArch64 = ISD. Ver [`../EARLY_FOLD.md`](../EARLY_FOLD.md).
+- Sin `isd-aarch64-prep` en este árbol; `make headers_install` exporta uapi.
+  Rootfs AArch64 = ISD. Las notas históricas de early-fold fueron retiradas;
+  el estado actual está en `../debts/arm64-core-convergence.md`.
 
 ### Fold del path staged (2026-10-16)
 
 - Tabla de nombres en `fs/ramtab.c`. `/tmp` en ARM ALL vía `vfs.c`.
-- Detalle: [`../EARLY_FOLD.md`](../EARLY_FOLD.md).
+- Detalle histórico: las notas de early-fold fueron retiradas.
 
 ### Sesión + credenciales + fcntl ABI (2026-09-22)
 
