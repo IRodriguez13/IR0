@@ -18,3 +18,25 @@ an image as release evidence.
 
 Build-tool artwork remains under `scripts/kconfig/assets/`; it is not mixed
 with runtime evidence.
+
+## Gallery
+
+### ISD shell and tools
+
+![ISD first boot](isd-firstboot.png)
+
+![ISD shell session](isd-shell-session.png)
+
+![BusyBox vi](isd-vi-editor.png)
+
+![BusyBox top](isd-top.png)
+
+### Graphics and fault presentation
+
+![Doom framebuffer session](isd-doom.png)
+
+![X11 desktop](isd-x11-desktop.png)
+
+![X11 desktop with nano](isd-nano-desktop.png)
+
+![Kernel panic presentation](isd-panic-gtk.png)
