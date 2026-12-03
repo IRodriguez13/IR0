@@ -31,8 +31,8 @@ Este directorio contiene traducciones de la documentacion tecnica principal.
 - `MEMORY.md`
 - `LINUX_SHAPED.md` — nombres/ABI Linux sin clonar el árbol
 - `HARNESS_MAP.md` — tags y targets semánticos; smokes ARM64 opcionales (`smoke-arm64-*`)
-- `../includes/ir0/smp_convergence.h` — mapa diseño Linux→IR0 para SMP/red (solo comentarios)
-- `testing/KTEST_FIX_CONTRACTS.md` — 13 casos del ktest de boot (canónico: `../testing/KTEST_FIX_CONTRACTS.md`)
+- `../../includes/ir0/smp_convergence.h` — mapa diseño Linux→IR0 para SMP/red (solo comentarios)
+- `../testing/KTEST_FIX_CONTRACTS.md` — 13 casos del ktest de boot (canónico: `../testing/KTEST_FIX_CONTRACTS.md`)
 - `uaccess.md` — frontera `copy_*_user` / `copy_*_user_mm` multi-ISA
 - `PROCESSES.md`
 - `SCHEDULING.md`
