@@ -650,8 +650,13 @@ int snprintf(char *str, size_t size, const char *format, ...)
 static char *emit_text(char *ptr, size_t *remaining, const char *text,
                        size_t len, int width, int left, char pad)
 {
-    size_t pad_len = width > (int)len ? (size_t)(width - (int)len) : 0;
+    size_t pad_len = 0;
     size_t i;
+
+    /* Keep the length in size_t: a large precision/string must not wrap
+     * through an implementation-defined size_t-to-int conversion. */
+    if (width > 0 && (size_t)width > len)
+        pad_len = (size_t)width - len;
 
     if (!left)
     {
@@ -998,5 +1003,12 @@ int vsnprintf(char *str, size_t size, const char *format, va_list ap)
     }
 
     *ptr = '\0';
-    return ptr - str;
+
+    /* snprintf returns int; never turn a large valid write into a negative
+     * value through a narrowing conversion. */
+    {
+        size_t written = (size_t)(ptr - str);
+
+        return written > (size_t)INT32_MAX ? INT32_MAX : (int)written;
+    }
 }
