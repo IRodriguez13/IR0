@@ -61,7 +61,7 @@ __attribute__((noreturn)) void process_exit(int code)
 	paging_ir0_mm_checkpoint("exit-before", (int32_t)dying->task.pid);
 #endif
 
-	process_notify_parent_of_exit(dying);
+	process_exit_notify(dying);
 
 	/* Remove process from scheduler - it should no longer be scheduled.
 	 * The process structure remains in memory as a zombie until reaped

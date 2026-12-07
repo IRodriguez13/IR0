@@ -30,6 +30,74 @@ static int process_reap_detach_zombie(process_t *child)
 	return 0;
 }
 
+/* Released tasks still waiting to be freed off their own kernel stack. */
+static process_t *g_released;
+
+/*
+ * Linux release_task() for a task that reaps itself: it leaves the task
+ * list now, so no lookup finds it, and is freed by process_free_released()
+ * once another task runs.
+ */
+static void process_release_self(process_t *dying)
+{
+	uint64_t irq_flags;
+
+	if (process_reap_detach_zombie(dying) != 0)
+		return;
+	irq_flags = process_registry_lock();
+	dying->next = g_released;
+	g_released = dying;
+	process_registry_unlock(irq_flags);
+}
+
+void process_free_released(void)
+{
+	process_t *list;
+	process_t *keep = NULL;
+	process_t *next;
+	uint64_t irq_flags;
+
+	if (!g_released)
+		return;
+	irq_flags = process_registry_lock();
+	list = g_released;
+	g_released = NULL;
+	process_registry_unlock(irq_flags);
+	for (; list; list = next)
+	{
+		next = list->next;
+		/* A task still on its stack (before its last switch) waits. */
+		if (list == current_process)
+		{
+			list->next = keep;
+			keep = list;
+			continue;
+		}
+		KTM_CHECKPOINT(KTM_CP_PROCESS_REAP);
+		process_destroy(list);
+		kfree(list);
+	}
+	if (keep)
+	{
+		irq_flags = process_registry_lock();
+		keep->next = g_released;
+		g_released = keep;
+		process_registry_unlock(irq_flags);
+	}
+}
+
+void process_exit_notify(process_t *dying)
+{
+	if (!dying)
+		return;
+	if (dying->task.pid != dying->tgid)
+	{
+		process_release_self(dying);
+		return;
+	}
+	process_notify_parent_of_exit(dying);
+}
+
 void process_reap_zombie_child(process_t *child)
 {
 	if (process_reap_detach_zombie(child) != 0)

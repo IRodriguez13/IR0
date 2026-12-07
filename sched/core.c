@@ -67,6 +67,8 @@ void sched_switch_to(process_t *next)
 	}
 
 	rq_unlock(irq_flags);
+	/* Back on a live task's stack: free the tasks that released themselves. */
+	process_free_released();
 }
 
 void schedule(void)

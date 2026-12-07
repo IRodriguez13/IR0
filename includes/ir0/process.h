@@ -656,6 +656,20 @@ int fork_flow_note_debug_exception(uint64_t *stack);
 __attribute__((noreturn)) void process_exit(int code);
 void process_pre_zombie_teardown(process_t *dying);
 void process_notify_parent_of_exit(process_t *dying);
+
+/*
+ * process_exit_notify - Settle a task that just became a zombie (Linux
+ * exit_notify()): a non-leader thread is released at once (autoreap),
+ * any other task notifies its parent.
+ */
+void process_exit_notify(process_t *dying);
+
+/*
+ * process_free_released - Free the released tasks that no longer run
+ * (Linux finish_task_switch() dropping a dead task). The scheduler calls
+ * it once it runs on another task's stack.
+ */
+void process_free_released(void);
 void process_resources_release_on_exit(process_t *dying);
 int process_wait(pid_t pid, int *status, int options);
 

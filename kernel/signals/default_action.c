@@ -64,7 +64,7 @@ static void signal_kill_one(process_t *dying, int sig)
 	klog_debug_fmt("SIGNAL", "[SIGTERM_AUDIT] process_signal_default_kill pid=%x sig=%x wait_status=%x", (unsigned)((uint32_t)dying->task.pid), (unsigned)((uint32_t)sig), (unsigned)((uint32_t)process_child_wait_status_word(dying)));
 #endif
 
-	process_notify_parent_of_exit(dying);
+	process_exit_notify(dying);
 }
 
 /*
