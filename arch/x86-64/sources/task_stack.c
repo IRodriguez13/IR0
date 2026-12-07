@@ -8,9 +8,54 @@
 #include <ir0/page.h>
 #include <ir0/pmm.h>
 #include <ir0/tlb.h>
+#include <ir0/spinlock.h>
 #include <config.h>
 
-static uint32_t kstack_slot_next;
+/*
+ * One bit per kernel stack slot. A freed slot goes back to the map, so a
+ * long-running system does not run out of slots (or of the page tables
+ * that back fresh ones) after IR0_KSTACK_MAX_SLOTS forks.
+ */
+static uint64_t kstack_slot_map[(IR0_KSTACK_MAX_SLOTS + 63U) / 64U];
+static ir0_spinlock_t kstack_slot_lock;
+
+static int kstack_slot_take(uint32_t *out)
+{
+	unsigned long flags;
+	uint32_t slot;
+
+	flags = ir0_spin_lock_irqsave(&kstack_slot_lock);
+	for (slot = 0; slot < IR0_KSTACK_MAX_SLOTS; slot++)
+	{
+		uint64_t bit = 1ULL << (slot % 64U);
+
+		if (kstack_slot_map[slot / 64U] & bit)
+			continue;
+		kstack_slot_map[slot / 64U] |= bit;
+		ir0_spin_unlock_irqrestore(&kstack_slot_lock, flags);
+		*out = slot;
+		return 0;
+	}
+	ir0_spin_unlock_irqrestore(&kstack_slot_lock, flags);
+	return -ENOMEM;
+}
+
+static void kstack_slot_release(uint32_t slot)
+{
+	unsigned long flags;
+
+	if (slot >= IR0_KSTACK_MAX_SLOTS)
+		return;
+	flags = ir0_spin_lock_irqsave(&kstack_slot_lock);
+	kstack_slot_map[slot / 64U] &= ~(1ULL << (slot % 64U));
+	ir0_spin_unlock_irqrestore(&kstack_slot_lock, flags);
+}
+
+static uint32_t kstack_slot_of(uintptr_t va)
+{
+	return (uint32_t)((va - (uintptr_t)IR0_KSTACK_VA_BASE) /
+			  (uintptr_t)IR0_KSTACK_SLOT_SIZE);
+}
 
 static uint64_t *kernel_page_root(void)
 {
@@ -37,8 +82,7 @@ int process_kernel_stack_alloc(process_t *p)
 	if (!pml4)
 		return -ENOMEM;
 
-	slot = __sync_fetch_and_add(&kstack_slot_next, 1u);
-	if (slot >= IR0_KSTACK_MAX_SLOTS)
+	if (kstack_slot_take(&slot) != 0)
 		return -ENOMEM;
 	va = (uintptr_t)IR0_KSTACK_VA_BASE +
 	     (uintptr_t)slot * (uintptr_t)IR0_KSTACK_SLOT_SIZE + PAGE_SIZE_4KB;
@@ -91,6 +135,7 @@ int process_kernel_stack_alloc(process_t *p)
 rollback:
 	for (off = 0; off < mapped; off += PAGE_SIZE_4KB)
 		(void)unmap_page_in_directory(pml4, va + off);
+	kstack_slot_release(slot);
 	return -ENOMEM;
 }
 
@@ -111,6 +156,7 @@ void process_kernel_stack_free(process_t *p)
 		for (off = 0; off < span; off += PAGE_SIZE_4KB)
 			(void)unmap_page_in_directory(pml4, va + off);
 	}
+	kstack_slot_release(kstack_slot_of(va));
 	p->kstack_base = NULL;
 	p->kstack_top = 0;
 }
