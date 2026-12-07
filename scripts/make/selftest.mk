@@ -1138,6 +1138,39 @@ ir0-selftest-segv-accerr-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SE
 
 ir0-selftest-segv-accerr: ir0-selftest-segv-accerr-x86 ir0-selftest-segv-accerr-arm64
 
+# COREDUMP-SELFTEST
+IR0_SELFTEST_X86_COREDUMP := $(KERNEL_ROOT)/build/selftests/x86_64/coredump
+IR0_SELFTEST_ARM64_COREDUMP := $(KERNEL_ROOT)/build/selftests/arm64/coredump
+
+.PHONY: ir0-selftest-coredump-x86 ir0-selftest-coredump-arm64 \
+	ir0-selftest-coredump
+
+$(IR0_SELFTEST_X86_COREDUMP): tests/selftests/syscall/coredump.c \
+		tests/selftests/ir0/ksft.h
+	@$(MAKE) -C tests/selftests ARCH=x86_64 coredump
+
+$(IR0_SELFTEST_ARM64_COREDUMP): tests/selftests/syscall/coredump.c \
+		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+	@$(MAKE) -C tests/selftests ARCH=arm64 coredump
+
+ir0-selftest-coredump-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_COREDUMP)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch x86_64 \
+		--binary $(IR0_SELFTEST_X86_COREDUMP) \
+		--done "ok 6 coredump_pattern_default" \
+		--log $(HOST_TMP)/ir0-selftest-x86-coredump.log
+	@echo "✓ ir0-selftest-coredump-x86"
+
+ir0-selftest-coredump-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_COREDUMP)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch arm64 \
+		--binary $(IR0_SELFTEST_ARM64_COREDUMP) \
+		--done "ok 6 coredump_pattern_default" \
+		--log $(HOST_TMP)/ir0-selftest-arm64-coredump.log
+	@echo "✓ ir0-selftest-coredump-arm64"
+
+ir0-selftest-coredump: ir0-selftest-coredump-x86 ir0-selftest-coredump-arm64
+
 # PROC-STATUS-SELFTEST
 IR0_SELFTEST_X86_PROC_STATUS := $(KERNEL_ROOT)/build/selftests/x86_64/proc_status
 IR0_SELFTEST_ARM64_PROC_STATUS := $(KERNEL_ROOT)/build/selftests/arm64/proc_status

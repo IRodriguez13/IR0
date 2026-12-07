@@ -589,6 +589,24 @@ $(SEGV_ACCERR_BIN): $(SEGV_ACCERR_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
+# COREDUMP-SELFTEST
+COREDUMP_SRC := syscall/coredump.c
+COREDUMP_BIN := $(BUILD_DIR)/coredump
+
+.PHONY: coredump
+
+coredump: $(COREDUMP_BIN)
+
+$(COREDUMP_BIN): $(COREDUMP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+	@if [ -z "$(CC)" ]; then \
+		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
+		exit 1; \
+	fi
+	@echo "  CC      $(ARCH) selftest coredump"
+	@$(CC) $(CFLAGS) -o $@ $(COREDUMP_SRC) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+	@test -x $@
+
 # PROC-STATUS-SELFTEST
 PROC_STATUS_SRC := syscall/proc_status.c
 PROC_STATUS_BIN := $(BUILD_DIR)/proc_status
