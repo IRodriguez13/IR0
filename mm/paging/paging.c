@@ -40,9 +40,13 @@ static int page_table_is_empty(const uint64_t *table)
 
     if (!table || entries == 0)
         return 1;
+    /*
+     * A swap or PROT_NONE entry is not present but still owns a slot or a
+     * frame; freeing its table would leak (and lose) the page.
+     */
     for (size_t i = 0; i < entries; i++)
     {
-        if (mm_pte_present(table[i]))
+        if (table[i] != 0)
             return 0;
     }
     return 1;

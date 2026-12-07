@@ -212,6 +212,8 @@ static const struct ktest_case ktest_cases[] = {
 	  "fork_rollback_published", 1 },
 	{ ktest_fork_rollback_copy_pte_at_swap,
 	  "fork_rollback_copy_pte_at_swap", 1 },
+	{ ktest_fork_rollback_copy_pte_after_swap,
+	  "fork_rollback_copy_pte_after_swap", 1 },
 	{ ktest_fork_rollback_kmem_alloc_sweep,
 	  "fork_rollback_kmem_alloc_sweep", 1 },
 	{ ktest_fork_swap_dup_at_ref_limit_keeps_parent_ref,
