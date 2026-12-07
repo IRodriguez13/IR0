@@ -265,7 +265,12 @@ void process_unmap_user_pages_all(address_space_root_t root,
 					uintptr_t virt;
 					size_t idx[4];
 
-					if (!mm_pte_present(ent) || !pte_user(ent))
+					/*
+					 * Linux zap_pte_range(): a swapped-out
+					 * page still holds a slot reference.
+					 */
+					if (!mm_pte_is_swap(ent) &&
+					    (!mm_pte_present(ent) || !pte_user(ent)))
 						continue;
 					if (stats)
 					{
