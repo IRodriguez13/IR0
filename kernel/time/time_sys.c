@@ -190,22 +190,64 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 
 /*
  * CPU time in milliseconds: clock_tick() charges one tick, one millisecond,
- * to the running task (utime or stime). CLOCK_PROCESS_CPUTIME_ID sums the
- * whole thread group, CLOCK_THREAD_CPUTIME_ID only the caller.
+ * to the running task (utime or stime). A process clock sums the whole
+ * thread group of @self, a thread clock only @self; @user_only reads
+ * CPUCLOCK_VIRT (utime), else PROF/SCHED (utime + stime).
  */
-static uint64_t cputime_ms(const process_t *self, int whole_group)
+static uint64_t cputime_ms(const process_t *self, int whole_group, int user_only)
 {
 	const process_t *p;
 	uint64_t ms = 0;
 
 	if (!whole_group)
-		return self->utime + self->stime;
+		return self->utime + (user_only ? 0 : self->stime);
 	for (p = process_list; p; p = p->next)
 	{
 		if (p->tgid == self->tgid)
-			ms += p->utime + p->stime;
+			ms += p->utime + (user_only ? 0 : p->stime);
 	}
 	return ms;
+}
+
+/* Linux CPU-time clockids (include/linux/posix-timers_types.h). */
+#define CPUCLOCK_PERTHREAD_MASK 4
+#define CPUCLOCK_CLOCK_MASK     3
+#define CPUCLOCK_VIRT           1
+#define CPUCLOCK_MAX            3
+
+/*
+ * cpu_clock_ms - Read CPU-time clock @clock_id into *@ms: the static
+ * CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID, or a clockid from
+ * clock_getcpuclockid(3)/pthread_getcpuclockid(3), (~pid << 3) | per-thread
+ * bit | clock, pid 0 meaning the caller. As Linux pid_for_clock(), a
+ * thread clock must name a thread of the caller's group. Returns 0, or
+ * -EINVAL when @clock_id is no CPU clock or its task does not exist.
+ */
+static int cpu_clock_ms(int clock_id, uint64_t *ms)
+{
+	const process_t *task = current_process;
+	int thread;
+	pid_t pid;
+
+	if (clock_id == CLOCK_PROCESS_CPUTIME_ID ||
+	    clock_id == CLOCK_THREAD_CPUTIME_ID)
+	{
+		*ms = cputime_ms(task, clock_id == CLOCK_PROCESS_CPUTIME_ID, 0);
+		return 0;
+	}
+	if (clock_id >= 0 || (clock_id & CPUCLOCK_CLOCK_MASK) >= CPUCLOCK_MAX)
+		return -EINVAL;
+	thread = (clock_id & CPUCLOCK_PERTHREAD_MASK) != 0;
+	pid = (pid_t)~(clock_id >> 3);
+	if (pid != 0)
+	{
+		task = process_find_by_pid(pid);
+		if (!task || (thread && task->tgid != current_process->tgid))
+			return -EINVAL;
+	}
+	*ms = cputime_ms(task, !thread,
+			 (clock_id & CPUCLOCK_CLOCK_MASK) == CPUCLOCK_VIRT);
+	return 0;
 }
 
 /* CPU time of the thread group and of its reaped children, in ticks. */
@@ -339,17 +381,15 @@ int64_t sys_clock_gettime(int clock_id, struct timespec *tp)
 		kts.tv_sec = (time_t)(uptime_ms / 1000);
 		kts.tv_nsec = (long)((uptime_ms % 1000) * 1000000UL);
 	}
-	else if (clock_id == 2 || clock_id == 3)
-	{
-		/* CLOCK_PROCESS_CPUTIME_ID (2), CLOCK_THREAD_CPUTIME_ID (3). */
-		uint64_t cpu_ms = cputime_ms(current_process, clock_id == 2);
-
-		kts.tv_sec = (time_t)(cpu_ms / 1000);
-		kts.tv_nsec = (long)((cpu_ms % 1000) * 1000000UL);
-	}
 	else
 	{
-		return -EINVAL;
+		/* CPU-time clocks; anything else is EINVAL. */
+		uint64_t cpu_ms;
+
+		if (cpu_clock_ms(clock_id, &cpu_ms) != 0)
+			return -EINVAL;
+		kts.tv_sec = (time_t)(cpu_ms / 1000);
+		kts.tv_nsec = (long)((cpu_ms % 1000) * 1000000UL);
 	}
 
 	/* Linux: an unknown clock is EINVAL before @tp is looked at. */
@@ -365,8 +405,10 @@ int64_t sys_clock_gettime(int clock_id, struct timespec *tp)
 int64_t sys_clock_getres(int clock_id, struct timespec *res)
 {
 	struct timespec kres;
+	uint64_t cpu_ms;
 
-	if (clock_id < CLOCK_REALTIME || clock_id > CLOCK_BOOTTIME)
+	if ((clock_id < CLOCK_REALTIME || clock_id > CLOCK_BOOTTIME) &&
+	    cpu_clock_ms(clock_id, &cpu_ms) != 0)
 		return -EINVAL;
 	if (!res)
 		return 0;

@@ -1474,3 +1474,59 @@ int ltp_eventfd_full_poll(void)
 	S1(SYS_close, fd);
 	return CONF_PASS;
 }
+
+/* Linux CPU-time clockid: (~pid << 3) | per-thread 4 | PROF 0, VIRT 1, SCHED 2. */
+#define CPUCLOCK_ID(pid, which) ((int)((~(unsigned int)(pid)) << 3) | (which))
+
+static long cpu_ns(int clock)
+{
+	struct timespec ts;
+	long r = S2(SYS_clock_gettime, clock, &ts);
+
+	return r < 0 ? r : ts.tv_sec * 1000000000L + ts.tv_nsec;
+}
+
+/*
+ * thread-cpuclock (nice05): the clocks of pthread_getcpuclockid(3) and
+ * clock_getcpuclockid(3) read; a thread clock is only for the own group.
+ */
+int ltp_cpu_clocks(void)
+{
+	struct timespec ts;
+	long tid, pid, child, t0, t1, end;
+	int p[2];
+	int status = 0;
+	char c;
+
+	OK(tid, S0(SYS_gettid));
+	OK(pid, S0(SYS_getpid));
+	OK(t0, cpu_ns(CPUCLOCK_ID(tid, 6)));
+	OK(t1, cpu_ns(CPUCLOCK_ID(0, 6)));
+	OK(t1, cpu_ns(CPUCLOCK_ID(pid, 2)));
+	OK(t1, cpu_ns(CPUCLOCK_ID(0, 1)));
+	OK(t1, cpu_ns(CPUCLOCK_ID(pid, 0)));
+	EXPECT(S2(SYS_clock_getres, CPUCLOCK_ID(pid, 2), &ts), 0);
+	EXPECT_ERR(S2(SYS_clock_gettime, CPUCLOCK_ID(pid, 3), &ts), EINVAL);
+	/* The thread clock advances while this thread runs. */
+	end = rt_now_ms() + 2000;
+	do
+		t1 = cpu_ns(CPUCLOCK_ID(tid, 6));
+	while (t1 == t0 && rt_now_ms() < end);
+	CHECK(t1 > t0);
+
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	OK(child, rt_fork());
+	if (child == 0)
+	{
+		S1(SYS_close, p[1]);
+		S3(SYS_read, p[0], &c, 1);
+		rt_exit(0);
+	}
+	S1(SYS_close, p[0]);
+	EXPECT(S2(SYS_clock_gettime, CPUCLOCK_ID(child, 2), &ts), 0);
+	EXPECT_ERR(S2(SYS_clock_gettime, CPUCLOCK_ID(child, 6), &ts), EINVAL);
+	S1(SYS_close, p[1]);
+	EXPECT(conf_child_status(child, &status, WAIT_MS), child);
+	EXPECT_ERR(S2(SYS_clock_gettime, CPUCLOCK_ID(child, 2), &ts), EINVAL);
+	return CONF_PASS;
+}
