@@ -625,6 +625,24 @@ $(THREAD_REAP_BIN): $(THREAD_REAP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
+# THREAD-WAIT-SELFTEST
+THREAD_WAIT_SRC := syscall/thread_wait.c
+THREAD_WAIT_BIN := $(BUILD_DIR)/thread_wait
+
+.PHONY: thread_wait
+
+thread_wait: $(THREAD_WAIT_BIN)
+
+$(THREAD_WAIT_BIN): $(THREAD_WAIT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+	@if [ -z "$(CC)" ]; then \
+		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
+		exit 1; \
+	fi
+	@echo "  CC      $(ARCH) selftest thread_wait"
+	@$(CC) $(CFLAGS) -o $@ $(THREAD_WAIT_SRC) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+	@test -x $@
+
 # PROC-STATUS-SELFTEST
 PROC_STATUS_SRC := syscall/proc_status.c
 PROC_STATUS_BIN := $(BUILD_DIR)/proc_status
