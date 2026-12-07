@@ -57,6 +57,7 @@ typedef struct process process_t;
 #define SIGPROF  27   /* ITIMER_PROF expiry */
 #define SIGWINCH 28   /* Window size change (TTY) */
 #define SIGIO    29   /* I/O readiness notification (F_SETOWN/O_ASYNC) */
+#define SIGSYS   31   /* Bad system call (seccomp, signal(7) Core) */
 
 /*
  * Linux sigset layout: signal N is bit N-1, so signals 1..64 fill one
@@ -311,6 +312,13 @@ int send_signal_pgrp(int32_t pgid, int signal);
  * returns.
  */
 void signal_exit_current(int sig) __attribute__((noreturn));
+
+/*
+ * make_task_dead - End the current task by @sig without a core dump (Linux
+ * make_task_dead() after a kernel-mode fault): wait(2) still reports
+ * WIFSIGNALED(@sig). signal_exit_current() is this plus the Core action.
+ */
+void make_task_dead(int sig) __attribute__((noreturn));
 
 /* End every other thread of @p's group (Linux zap_other_threads()). */
 void signal_zap_other_threads(process_t *p);

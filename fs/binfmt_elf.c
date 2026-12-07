@@ -771,9 +771,44 @@ static int elf_process_zero_segment(void *opaque, uint64_t vaddr, uint64_t lengt
 	return clear_user_mm(context->address_space_root, biased, (size_t)length);
 }
 
+/*
+ * Remember the PT_LOADs just mapped (Linux: the exec VMAs a core dump walks
+ * and names in NT_FILE). @interp says they come from the interpreter.
+ */
+static void elf_image_record(process_t *process, const elf64_header_t *header,
+			     const uint8_t *file_data, uint64_t load_bias,
+			     uint32_t interp)
+{
+	struct mm_exec_image *img;
+	const elf64_phdr_t *phdr;
+	uint16_t phnum = header->e_phnum;
+	uint16_t i;
+
+	if (!process->mm)
+		return;
+	img = &process->mm->image;
+	if (phnum > ELF_MAX_PHNUM)
+		phnum = ELF_MAX_PHNUM;
+	phdr = (const elf64_phdr_t *)(file_data + header->e_phoff);
+	for (i = 0; i < phnum && img->nr_segs < MM_IMAGE_SEGS; i++)
+	{
+		struct mm_image_seg *seg = &img->segs[img->nr_segs];
+		uint64_t va = phdr[i].p_vaddr + load_bias;
+
+		if (phdr[i].p_type != PT_LOAD || phdr[i].p_memsz == 0)
+			continue;
+		seg->start = va & ~0xFFFULL;
+		seg->end = (va + phdr[i].p_memsz + 0xFFFULL) & ~0xFFFULL;
+		seg->pgoff = phdr[i].p_offset / PAGE_SIZE_4KB;
+		seg->flags = phdr[i].p_flags;
+		seg->interp = interp;
+		img->nr_segs++;
+	}
+}
+
 static int elf_load_segments(elf64_header_t *header, uint8_t *file_data, size_t file_size,
 			     process_t *process, uint64_t load_bias, int apply_local_relocs,
-			     struct elf_load_plan *plan)
+			     struct elf_load_plan *plan, uint32_t interp)
 {
 	struct elf_process_load_context context = {
 		.address_space_root = process_pgd(process),
@@ -804,6 +839,7 @@ static int elf_load_segments(elf64_header_t *header, uint8_t *file_data, size_t 
 		return -1;
 	}
 
+	elf_image_record(process, header, file_data, load_bias, interp);
 	return 0;
 }
 
@@ -853,7 +889,7 @@ static int elf_try_load_interp(process_t *process, const char *path,
     memset(plan, 0, sizeof(*plan));
     plan->root = process_pgd(process);
     if (elf_load_segments(ih, (uint8_t *)idata, isize, process, load_bias, 0,
-			  plan) != 0)
+			  plan, 1) != 0)
     {
         kfree(idata);
         return -ENOEXEC;
@@ -925,12 +961,17 @@ static int elf_load_image_and_interp(elf64_header_t *header, uint8_t *file_data,
     if (pr == 0)
         have_interp_file = 1;
 
+    if (process->mm)
+        memset(&process->mm->image, 0, sizeof(process->mm->image));
     memset(&main_plan, 0, sizeof(main_plan));
     main_plan.root = process_pgd(process);
     if (elf_load_segments(header, file_data, file_size, process,
                           elf_main_bias(header), have_interp_file ? 0 : 1,
-                          &main_plan) != 0)
+                          &main_plan, 0) != 0)
         return -1;
+    if (have_interp_file && process->mm)
+        strncpy(process->mm->image.interp_path, ipath,
+                sizeof(process->mm->image.interp_path) - 1);
 
     if (!have_interp_file)
     {
@@ -1357,6 +1398,11 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
         };
         size_t i;
 
+        /* Linux mm->saved_auxv: what NT_AUXV of a core dump reports. */
+        _Static_assert(ELF_AUXV_PAIRS <= MM_SAVED_AUXV_PAIRS,
+                       "saved_auxv holds the whole auxv");
+        if (process->mm)
+            memcpy(process->mm->image.saved_auxv, auxv, sizeof(auxv));
         for (i = 0; i < ELF_AUXV_PAIRS; i++)
         {
             uint64_t off = i * 2 * sizeof(uint64_t);

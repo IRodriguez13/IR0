@@ -149,6 +149,7 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 		mm->heap_end = parent->mm->heap_end;
 		mm->stack_start = parent->mm->stack_start;
 		mm->stack_size = parent->mm->stack_size;
+		mm->image = parent->mm->image;
 	}
 	process_mm_bind(child, mm);
 	process_set_mm_root(child, (uint64_t)virt_to_phys(process_pgd(child)));

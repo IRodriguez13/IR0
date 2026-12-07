@@ -27,6 +27,35 @@
 struct mmap_region;
 struct process;
 
+/* Linux AT_VECTOR_SIZE_BASE: auxv pairs mm->saved_auxv keeps. */
+#define MM_SAVED_AUXV_PAIRS 24
+/* PT_LOAD segments of the executable and its interpreter that are kept. */
+#define MM_IMAGE_SEGS 16
+#define MM_INTERP_PATH_MAX 128
+
+/* One PT_LOAD of the running image (Linux: a file-backed VMA from exec). */
+struct mm_image_seg
+{
+	uint64_t start;
+	uint64_t end;
+	uint64_t pgoff;
+	uint32_t flags; /* ELF PF_R / PF_W / PF_X */
+	uint32_t interp; /* 1: mapped from the interpreter, 0: the executable */
+};
+
+/*
+ * What execve(2) loaded, for core dumps (Linux mm->saved_auxv and the
+ * exec VMAs): the auxv handed to the program, its PT_LOAD segments and the
+ * interpreter path. fork(2) copies it with the address space.
+ */
+struct mm_exec_image
+{
+	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];
+	struct mm_image_seg segs[MM_IMAGE_SEGS];
+	unsigned int nr_segs;
+	char interp_path[MM_INTERP_PATH_MAX];
+};
+
 typedef struct mm_struct
 {
 	int refcount;
@@ -38,6 +67,7 @@ typedef struct mm_struct
 	uint64_t heap_end;
 	uint64_t stack_start;
 	uint64_t stack_size;
+	struct mm_exec_image image;
 } mm_struct_t;
 
 /* Allocate empty mm (refcount=1). Returns NULL on OOM. */

@@ -31,7 +31,7 @@ int process_lifecycle_wait_status(const process_t *child)
 	if (!child)
 		return 0;
 	if (child->exit_signal > 0)
-		return child->exit_signal & 0x7f;
+		return (child->exit_signal & 0x7f) | (child->core_dumped ? 0x80 : 0);
 	return (child->exit_code & 0xff) << 8;
 }
 

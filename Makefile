@@ -456,6 +456,7 @@ KERNEL_OBJS = \
     mm/process_mm.o \
     kernel/signals/default_action.o \
     fs/exec_vdso.o \
+    fs/coredump.o \
     kernel/signals/sigtramp.o \
 	kernel/time/clock_wait.o \
 	kernel/time/clock_accounting.o \

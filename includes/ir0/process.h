@@ -160,6 +160,8 @@ typedef struct process
 	process_mode_t mode;  /* Execution mode (kernel vs user) */
 	int exit_code;
 	int exit_signal; /* >0 if killed by signal (wait WIFSIGNALED / WTERMSIG) */
+	/* A core file was started for exit_signal: WCOREDUMP (Linux 0x80). */
+	uint8_t core_dumped;
 	struct process *next;
 
 	/* User and permissions */
@@ -243,6 +245,7 @@ typedef struct process
 	/* Resource limits (Linux rlimit indices 0..15). */
 #define IR0_RLIM_NLIMITS 16
 #define IR0_RLIMIT_FSIZE 1
+#define IR0_RLIMIT_CORE 4
 #define IR0_RLIMIT_RSS 5
 #define IR0_RLIMIT_NOFILE 7
 	struct

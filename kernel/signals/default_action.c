@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/coredump.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
@@ -27,15 +28,16 @@ int process_signal_is_default_fatal(process_t *p, int sig)
 	if (sig == SIGKILL)
 		return 1;
 	/*
-	 * Signals whose default action is Term or Core in signal(7) and that
-	 * are killed here at send time when neither caught, ignored nor
-	 * blocked. The task ends WIFSIGNALED with that signal, as on Linux;
-	 * SIGPIPE is the one write(2) raises on a pipe or FIFO with no reader
-	 * (pipe(7)). The remaining Term signals are applied by get_signal().
+	 * Signals whose default action is Term in signal(7) and that are
+	 * killed here at send time when neither caught, ignored nor blocked.
+	 * The task ends WIFSIGNALED with that signal, as on Linux; SIGPIPE is
+	 * the one write(2) raises on a pipe or FIFO with no reader (pipe(7)).
+	 * Core-action signals stay pending: the target dumps its own core in
+	 * get_signal() (Linux do_coredump() runs in the dying task). The
+	 * remaining Term signals are applied by get_signal() too.
 	 */
-	if (sig != SIGTERM && sig != SIGHUP && sig != SIGINT && sig != SIGQUIT &&
-	    sig != SIGUSR1 && sig != SIGUSR2 && sig != SIGSEGV && sig != SIGFPE &&
-	    sig != SIGILL && sig != SIGBUS && sig != SIGABRT && sig != SIGALRM &&
+	if (sig != SIGTERM && sig != SIGHUP && sig != SIGINT &&
+	    sig != SIGUSR1 && sig != SIGUSR2 && sig != SIGALRM &&
 	    sig != SIGPIPE)
 		return 0;
 	if (p->signal_ignored & SIGNAL_MASK(sig))
@@ -92,6 +94,21 @@ void signal_zap_other_threads(process_t *p)
 	}
 }
 
+void make_task_dead(int sig)
+{
+	process_t *self = current_process;
+
+	self->signal_pending &= ~SIGNAL_MASK(sig);
+	self->exit_signal = sig;
+	signal_zap_other_threads(self);
+	process_exit(0);
+}
+
+/*
+ * Linux get_signal() -> do_coredump() -> do_group_exit(): the other threads
+ * are zapped first, then a Core-action signal writes the core in the dying
+ * task's own context; WCOREDUMP follows only when a core was started.
+ */
 void signal_exit_current(int sig)
 {
 	process_t *self = current_process;
@@ -99,6 +116,8 @@ void signal_exit_current(int sig)
 	self->signal_pending &= ~SIGNAL_MASK(sig);
 	self->exit_signal = sig;
 	signal_zap_other_threads(self);
+	if (sig_kernel_coredump(sig))
+		self->core_dumped = (uint8_t)do_coredump(sig);
 	process_exit(0);
 }
 

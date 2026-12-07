@@ -32,7 +32,7 @@ void pf_kernel_fault(const struct page_fault_info *info, uint64_t fault_addr)
 		/* Kernel uaccess fault while serving a user task: kill it. */
 		pf_diag_kernel_uaccess(&fault, pid, comm);
 		if (cur && cur->mode == USER_MODE)
-			signal_exit_current(SIGSEGV);
+			make_task_dead(SIGSEGV);
 		panic("Unhandled kernel page fault (uaccess, no user task)");
 	}
 

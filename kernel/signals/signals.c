@@ -192,6 +192,8 @@ int signals_deliver_from_irq_frame(process_t *p, int sig, uint64_t *frame,
 		if (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL ||
 		    sig == SIGFPE)
 		{
+			signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame,
+								  &ctx);
 			signal_exit_current(sig);
 		}
 		return 0;
@@ -208,7 +210,10 @@ int signals_deliver_from_irq_frame(process_t *p, int sig, uint64_t *frame,
 	if (si_code)
 		info._sifields._sigfault.si_addr = (void *)(uintptr_t)fault_addr;
 	if (signal_setup_frame(p, sig, &ctx, &info, &setup) != SIGFRAME_OK)
+	{
+		signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame, &ctx);
 		signal_exit_current(SIGSEGV);
+	}
 
 	signal_redirect_irq_frame(frame, (void *)handler, sig, setup.sp,
 				  setup.info_addr, setup.uctx_addr,
@@ -227,6 +232,15 @@ int signals_deliver_from_irq_frame(process_t *p, int sig, uint64_t *frame,
 		     sigcontext_ip(&ctx), (uint64_t)(uintptr_t)handler);
 
 	return 1;
+}
+
+static void signal_note_user_fault(process_t *p, const void *irq_frame)
+{
+	struct sigcontext ctx;
+
+	memset(&ctx, 0, sizeof(ctx));
+	signal_fill_sigcontext_from_irq_frame(&ctx, (const uint64_t *)irq_frame);
+	signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame, &ctx);
 }
 
 int signal_deliver_fault(int sig, const struct ir0_fault *fault,
@@ -252,9 +266,17 @@ int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 			si_code = fault->si_code;
 		else if (fault && fault->addr != 0)
 			si_code = SEGV_MAPERR;
-		return signals_deliver_from_irq_frame(p, sig, irq_frame,
-						      fault ? fault->addr : 0,
-						      si_code);
+		if (signals_deliver_from_irq_frame(p, sig, irq_frame,
+						   fault ? fault->addr : 0,
+						   si_code))
+			return 1;
+		/*
+		 * The task dies by the default action: its saved user state
+		 * becomes the faulting one (Linux pt_regs), which a core dump
+		 * reports.
+		 */
+		signal_note_user_fault(p, irq_frame);
+		return 0;
 	}
 	if (signals_has_user_handler(p, sig))
 	{

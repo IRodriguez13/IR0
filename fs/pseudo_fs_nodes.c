@@ -21,6 +21,7 @@
 #include <ir0/stat.h>
 #include <string.h>
 #include "procfs_internal.h"
+#include <ir0/coredump.h>
 
 #if CONFIG_ENABLE_BLUETOOTH
 #include <ir0/bluetooth.h>
@@ -146,6 +147,10 @@ static const struct proc_sysctl proc_sys_fs_pipe[] = {
       proc_sys_fs_pipe_user_pages_soft_write },
     { proc_sys_fs_pipe_user_pages_hard_read,
       proc_sys_fs_pipe_user_pages_hard_write },
+};
+
+static const struct proc_sysctl proc_sys_kernel_core_pattern = {
+    proc_sys_kernel_core_pattern_read, proc_sys_kernel_core_pattern_write
 };
 
 
@@ -464,6 +469,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_ostype_read);
     pseudo_fs_register("/proc", "sys/kernel/pid_max", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_pid_max_read);
+    pseudo_fs_register("/proc", "sys/kernel/core_pattern", &proc_sysctl_ops,
+                       (void *)&proc_sys_kernel_core_pattern);
     pseudo_fs_register("/proc", "sys/kernel/tainted", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_tainted_read);
     pseudo_fs_register("/proc", "sys/fs/pipe-max-size", &proc_sysctl_ops,
