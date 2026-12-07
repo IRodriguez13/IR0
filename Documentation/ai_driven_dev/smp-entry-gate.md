@@ -140,11 +140,9 @@ Design debts that SMP needs resolved are tracked in
 criteria. This section is informative: it is **not** a pass/fail criterion
 and never changes the exit status; it is the work list for the SMP phase.
 
-Current debts: syscalls run with interrupts off (`stime` is always 0); a
-single global `rq_lock`; exiting threads stay zombies until init reaps
-them; fs backend ops take path strings; no W^X (the arm64 kernel image is
-RWX); arm64 IPS is hard-coded to 40 bits; device registration is unlocked;
-`global_state` inventory hygiene.
+The file is the list of debts. [`smp-scheduler-design.md`](smp-scheduler-design.md)
+orders the scheduler and SMP ones into prep stages (single CPU, may land
+before the gate) and SMP stages, and names the stage that pays each row.
 
 ## Running it
 

@@ -25,6 +25,7 @@ Retired early rootfs (Q1): [`early-rootfs-retirement.md`](early-rootfs-retiremen
 | `skills/ctr/SKILL.md` | CTR checklist — compile gates and facade discipline |
 | `skills/baseline-compare/SKILL.md` | Unpatched vs patched runs (`scripts/baseline_compare.sh`) and internal branch cleanup |
 | `smp-entry-gate.md` | When SMP work may start: four criteria checked by `make smp-entry-gate` |
+| `smp-scheduler-design.md` | SMP scheduler design: rq lock handover, per-CPU current, task lifetime, lock order, staged plan |
 | `pseudo-fs-migration.md` | Decision Q3: proc/devfs/sysfs/heartfs as `vfs_fstype` mounts — current routing, needed ops, ordered steps |
 | `console-layers.md` | tty / console / video driver split: call graph, interfaces, migration steps |
 

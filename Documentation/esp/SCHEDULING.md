@@ -17,7 +17,8 @@ compilación desde Kconfig. No hay despacho en tiempo de ejecución.
   las operaciones de cola de `<ir0/sched.h>` y `sched_pick_next()`.
 - Lock de runqueue: `rq_lock()` / `rq_unlock()`; en UP enmascaran IRQs. Todo lo
   multi-CPU (arranque de CPUs, IPIs, áreas per-CPU, llamadas cruzadas, balanceo)
-  va en `smp/`, que implementará ese par sin tocar `sched/`.
+  va en `smp/`. El traspaso del lock en el cambio de contexto es código del
+  núcleo (`sched/`); ver `Documentation/ai_driven_dev/smp-scheduler-design.md`.
 
 ### Políticas
 

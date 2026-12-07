@@ -60,9 +60,11 @@ replace files in `smp/` and nothing else:
 
 Both files refuse to build with `CONFIG_SMP` until an SMP backend exists.
 The scheduler core and the policies only see `rq_lock()` / `rq_unlock()`
-(`sched/core.h`, local interrupt masking on UP); an SMP build implements
-that pair with the per-CPU runqueue spinlock from `smp/` without touching
-`sched/`. ISA details of CPU bring-up and IPIs stay under `arch/<isa>/`
+(`sched/core.h`, local interrupt masking on UP). A real per-CPU runqueue
+spinlock cannot just replace that pair: the lock is held across
+`switch_to()` and must be handed to the next task (Linux
+`finish_task_switch()`), which is scheduler core work. The plan is
+[`ai_driven_dev/smp-scheduler-design.md`](ai_driven_dev/smp-scheduler-design.md). ISA details of CPU bring-up and IPIs stay under `arch/<isa>/`
 behind `smp/` interfaces.
 
 ## Blocking syscalls and signals
