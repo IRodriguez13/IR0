@@ -1171,6 +1171,39 @@ ir0-selftest-coredump-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_CORED
 
 ir0-selftest-coredump: ir0-selftest-coredump-x86 ir0-selftest-coredump-arm64
 
+# THREAD-REAP-SELFTEST
+IR0_SELFTEST_X86_THREAD_REAP := $(KERNEL_ROOT)/build/selftests/x86_64/thread_reap
+IR0_SELFTEST_ARM64_THREAD_REAP := $(KERNEL_ROOT)/build/selftests/arm64/thread_reap
+
+.PHONY: ir0-selftest-thread-reap-x86 ir0-selftest-thread-reap-arm64 \
+	ir0-selftest-thread-reap
+
+$(IR0_SELFTEST_X86_THREAD_REAP): tests/selftests/syscall/thread_reap.c \
+		tests/selftests/ir0/ksft.h
+	@$(MAKE) -C tests/selftests ARCH=x86_64 thread_reap
+
+$(IR0_SELFTEST_ARM64_THREAD_REAP): tests/selftests/syscall/thread_reap.c \
+		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+	@$(MAKE) -C tests/selftests ARCH=arm64 thread_reap
+
+ir0-selftest-thread-reap-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_THREAD_REAP)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch x86_64 \
+		--binary $(IR0_SELFTEST_X86_THREAD_REAP) \
+		--done "ok 1 thread_released_at_exit" \
+		--log $(HOST_TMP)/ir0-selftest-x86-thread-reap.log
+	@echo "✓ ir0-selftest-thread-reap-x86"
+
+ir0-selftest-thread-reap-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_THREAD_REAP)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch arm64 \
+		--binary $(IR0_SELFTEST_ARM64_THREAD_REAP) \
+		--done "ok 1 thread_released_at_exit" \
+		--log $(HOST_TMP)/ir0-selftest-arm64-thread-reap.log
+	@echo "✓ ir0-selftest-thread-reap-arm64"
+
+ir0-selftest-thread-reap: ir0-selftest-thread-reap-x86 ir0-selftest-thread-reap-arm64
+
 # PROC-STATUS-SELFTEST
 IR0_SELFTEST_X86_PROC_STATUS := $(KERNEL_ROOT)/build/selftests/x86_64/proc_status
 IR0_SELFTEST_ARM64_PROC_STATUS := $(KERNEL_ROOT)/build/selftests/arm64/proc_status
