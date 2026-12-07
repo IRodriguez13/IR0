@@ -16,6 +16,7 @@
 #include <ir0/process_domains.h>
 #include <ir0/clone.h>
 #include <ir0/errno.h>
+#include <ir0/ktm/fault.h>
 #include <ir0/spinlock.h>
 #include <string.h>
 
@@ -299,6 +300,9 @@ int process_session_attrs_clone(process_t *dst, const process_t *src)
 	memcpy(dst->rlimits, src->rlimits, sizeof(dst->rlimits));
 	dst->robust_list = src->robust_list;
 	if (process_saved_environ_clone(dst, src) != 0)
+		return -ENOMEM;
+	/* Leaves the environ copy behind: the caller's destructor owns it. */
+	if (KTM_FAULT_HIT("process.fork_cmdline"))
 		return -ENOMEM;
 	return process_saved_cmdline_clone(dst, src);
 }

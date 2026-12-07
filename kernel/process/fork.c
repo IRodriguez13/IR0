@@ -31,6 +31,36 @@
 static ir0_spinlock_t fork_link_lock;
 
 /*
+ * fork_child_destroy - free a child that fork never handed to the scheduler
+ *
+ * The one destructor for a partially built child (Linux copy_process()
+ * bad_fork_* chain). Every handle starts NULL after the memset, and each
+ * step below tolerates a handle that was never acquired, so it is correct
+ * whatever construction stage failed.
+ */
+static void fork_child_destroy(process_t *child)
+{
+	if (!child)
+		return;
+
+	process_release_fds(child, "FORK_ROLLBACK");
+	if (child->files)
+	{
+		files_put(child->files);
+		child->files = NULL;
+	}
+	/* Drop slots before the mm. Shared-mm children have none. */
+	sysv_shm_detach_process(child);
+	process_fork_destroy_child_mm(child);
+	process_fork_free_mmap_list(child);
+	process_kernel_stack_free(child);
+	process_signals_drop(child);
+	process_saved_environ_clear(child);
+	process_saved_cmdline_clear(child);
+	kfree(child);
+}
+
+/*
  * Transactional child construction — no memcpy(process_t). Each domain is
  * cloned explicitly; resource handles start NULL until their phase succeeds.
  */
@@ -67,24 +97,20 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	child->start_ticks = clock_get_tick_count();
 	process_tls_set(child, process_tls_get(parent));
 
+	/* Each fault point fires after its domain acquired its resources. */
 	if (process_rel_init_child(child, parent, child_pid) < 0 ||
 	    process_cred_clone(child, parent) < 0 ||
+	    KTM_FAULT_HIT("process.fork_cred") ||
 	    process_session_attrs_clone(child, parent) < 0 ||
+	    KTM_FAULT_HIT("process.fork_session_attrs") ||
 	    process_signals_clone(child, parent, clone_flags) < 0 ||
-	    process_mm_cursor_clone(child, parent) < 0)
+	    KTM_FAULT_HIT("process.fork_signals") ||
+	    process_mm_cursor_clone(child, parent) < 0 ||
+	    KTM_FAULT_HIT("process.fork_mm_cursor"))
 	{
-		process_signals_drop(child);
-		kfree(child);
+		fork_child_destroy(child);
 		return NULL;
 	}
-
-	child->files = NULL;
-	child->set_tid_ptr = NULL;
-	child->next = NULL;
-	child->poll_waiter = NULL;
-	child->fork_pending_child = NULL;
-	child->kstack_base = NULL;
-	child->kstack_top = 0;
 
 	/* Kstack mapping follows child address-space-root creation. */
 
@@ -209,19 +235,7 @@ static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
 		(void)process_remove_from_list(child);
 	}
 
-	process_release_fds(child, "FORK_ROLLBACK");
-	if (child->files)
-	{
-		files_put(child->files);
-		child->files = NULL;
-	}
-	/* Drop slots before the mm. Shared-mm children have none. */
-	sysv_shm_detach_process(child);
-	process_fork_destroy_child_mm(child);
-	process_fork_free_mmap_list(child);
-	process_kernel_stack_free(child);
-	process_signals_drop(child);
-	kfree(child);
+	fork_child_destroy(child);
 }
 
 /*
@@ -375,6 +389,13 @@ pid_t fork_with_stack(void *child_stack, unsigned long clone_flags)
 	if (fork_attach_pending_child(child, parent) != 0)
 	{
 		fork_rollback(child, child_pid, 0);
+		return -ENOMEM;
+	}
+
+	/* Fails after the registry insert, before the parent is touched. */
+	if (KTM_FAULT_HIT("process.fork_published"))
+	{
+		fork_rollback(child, child_pid, 1);
 		return -ENOMEM;
 	}
 

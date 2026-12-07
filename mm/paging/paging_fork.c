@@ -17,6 +17,7 @@
 #include <ir0/pmm.h>
 #include <ir0/tlb_sync.h>
 #include <ir0/swap.h>
+#include <ir0/mm_diag.h>
 #include "paging_internal.h"
 
 /*
@@ -127,7 +128,8 @@ int copy_process_memory(struct process *parent, struct process *child)
                     if (mm_pte_executable(page_entry))
                         flags |= PAGE_EXEC;
 
-                    if (map_page_in_directory(child_root, virt_addr,
+                    if (mm_diag_fault_hit("mm.fork_copy_pte") ||
+                        map_page_in_directory(child_root, virt_addr,
                                               parent_phys, flags) != 0)
                     {
                         process_unmap_user_pages_all(child_root, NULL);

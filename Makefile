@@ -580,6 +580,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_oom_hook.o \
 	tests/ktest/test_fix_contracts.o \
 	tests/ktest/test_swap.o \
+	tests/ktest/test_fork_rollback.o \
 	ktm/ktm_invariant.o \
 	ktm/ktm_sched_gate.o
 
