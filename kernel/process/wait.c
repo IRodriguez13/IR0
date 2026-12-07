@@ -88,14 +88,22 @@ void process_free_released(void)
 
 void process_exit_notify(process_t *dying)
 {
+	process_t *leader;
+
 	if (!dying)
 		return;
 	if (dying->task.pid != dying->tgid)
 	{
 		process_release_self(dying);
+		/* The last thread out lets wait(2) report the exited leader. */
+		leader = process_find_by_pid(dying->tgid);
+		if (leader && process_lifecycle_exit_reportable(leader))
+			process_notify_parent_of_exit(leader);
 		return;
 	}
-	process_notify_parent_of_exit(dying);
+	/* Linux delay_group_leader(): the parent hears when the group is gone. */
+	if (process_lifecycle_exit_reportable(dying))
+		process_notify_parent_of_exit(dying);
 }
 
 void process_reap_zombie_child(process_t *child)
@@ -130,7 +138,8 @@ void process_reap_zombies(process_t *parent)
 		next = child->next;
 		
 		/* Check if this is a zombie child of the parent */
-		if (child->ppid == parent->task.pid && child->state == PROCESS_ZOMBIE)
+		if (child->ppid == parent->task.pid &&
+		    process_lifecycle_exit_reportable(child))
 		{
 #if DEBUG_PROCESS
 			klog_debug_fmt("KERN", "[PROCESS] Auto-reaping zombie child PID %x", (unsigned)((uint32_t)child->task.pid));
@@ -176,7 +185,7 @@ static int process_wait_prepare_child_wake(const process_t *parent,
 		return -EINVAL;
 	if (!process_wait_child_matches_blocked_target(parent, child->task.pid))
 		return -ECHILD;
-	if (!process_is_zombie(child) &&
+	if (!process_lifecycle_exit_reportable(child) &&
 	    !(child->jobctl_stop_sig &&
 	      (process_wait_options(parent) & WUNTRACED)))
 		return -EAGAIN;
@@ -255,7 +264,7 @@ static process_t *wait_find_matching_zombie(process_t *parent, pid_t pid)
 			continue;
 		if (!process_wait_pid_matches_child(pid, parent, p))
 			continue;
-		if (p->state == PROCESS_ZOMBIE)
+		if (process_lifecycle_exit_reportable(p))
 			return p;
 	}
 	return NULL;
@@ -303,7 +312,7 @@ int process_wait(pid_t pid, int *status, int options)
 				continue;
 
 			found_child = 1;
-			if (p->state == PROCESS_ZOMBIE) {
+			if (process_lifecycle_exit_reportable(p)) {
 				zombie = p;
 				break;
 			}
@@ -401,7 +410,7 @@ int process_wait(pid_t pid, int *status, int options)
 				continue;
 			if (!process_wait_pid_matches_child(pid, current_process, p))
 				continue;
-			if (p->state == PROCESS_ZOMBIE)
+			if (process_lifecycle_exit_reportable(p))
 			{
 				zombie = p;
 				break;

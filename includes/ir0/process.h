@@ -758,6 +758,12 @@ void process_wait_wake_blocked_parent(process_t *parent, process_t *child);
 int process_child_wait_status_word(const process_t *child);
 void process_lifecycle_publish_exit(process_t *process, int code);
 int process_lifecycle_wait_status(const process_t *child);
+/*
+ * 1 when wait(2) may report @child's exit: it is a zombie and, as a thread
+ * group leader, no thread of its group is still alive (Linux
+ * delay_group_leader()).
+ */
+int process_lifecycle_exit_reportable(const process_t *child);
 int process_lifecycle_child_matches(const process_t *parent,
 				    const process_t *child, pid_t wait_pid);
 void process_lifecycle_publish_reaped(process_t *process);

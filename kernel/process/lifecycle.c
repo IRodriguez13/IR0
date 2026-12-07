@@ -35,10 +35,27 @@ int process_lifecycle_wait_status(const process_t *child)
 	return (child->exit_code & 0xff) << 8;
 }
 
+int process_lifecycle_exit_reportable(const process_t *child)
+{
+	const process_t *t;
+
+	if (!child || !process_is_zombie(child))
+		return 0;
+	for (t = process_list; t; t = t->next)
+	{
+		if (t != child && t->tgid == child->tgid && !process_is_zombie(t))
+			return 0;
+	}
+	return 1;
+}
+
 int process_lifecycle_child_matches(const process_t *parent,
 				    const process_t *child, pid_t wait_pid)
 {
 	if (!parent || !child || child->ppid != parent->task.pid)
+		return 0;
+	/* Threads are never children (Linux: only group leaders are). */
+	if (child->task.pid != child->tgid)
 		return 0;
 	if (wait_pid == (pid_t)-1)
 		return 1;
