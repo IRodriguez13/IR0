@@ -107,6 +107,47 @@ static const pseudo_fs_ops_t proc_static_read_ops = {
     .stat = pseudo_default_stat,
 };
 
+/* A read/write /proc/sys value: @ctx is its struct proc_sysctl. */
+struct proc_sysctl
+{
+    int (*read)(char *buf, size_t count);
+    int (*write)(const char *buf, size_t count);
+};
+
+static int64_t proc_sysctl_read(void *ctx, char *buf, size_t count, off_t *offset)
+{
+    (void)offset;
+    return ((const struct proc_sysctl *)ctx)->read(buf, count);
+}
+
+static int64_t proc_sysctl_write(void *ctx, const char *buf, size_t count)
+{
+    return ((const struct proc_sysctl *)ctx)->write(buf, count);
+}
+
+static int proc_sysctl_stat(void *ctx, stat_t *st)
+{
+    int ret = pseudo_default_stat(ctx, st);
+
+    if (ret == 0)
+        st->st_mode = S_IFREG | 0644;
+    return ret;
+}
+
+static const pseudo_fs_ops_t proc_sysctl_ops = {
+    .read = proc_sysctl_read,
+    .write = proc_sysctl_write,
+    .stat = proc_sysctl_stat,
+};
+
+static const struct proc_sysctl proc_sys_fs_pipe[] = {
+    { proc_sys_fs_pipe_max_size_read, proc_sys_fs_pipe_max_size_write },
+    { proc_sys_fs_pipe_user_pages_soft_read,
+      proc_sys_fs_pipe_user_pages_soft_write },
+    { proc_sys_fs_pipe_user_pages_hard_read,
+      proc_sys_fs_pipe_user_pages_hard_write },
+};
+
 
 #if CONFIG_ENABLE_BLUETOOTH
 static const pseudo_fs_ops_t proc_bt_devices_ops = {
@@ -425,8 +466,12 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_pid_max_read);
     pseudo_fs_register("/proc", "sys/kernel/tainted", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_tainted_read);
-    pseudo_fs_register("/proc", "sys/fs/pipe-max-size", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_sys_fs_pipe_max_size_read);
+    pseudo_fs_register("/proc", "sys/fs/pipe-max-size", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_pipe[0]);
+    pseudo_fs_register("/proc", "sys/fs/pipe-user-pages-soft", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_pipe[1]);
+    pseudo_fs_register("/proc", "sys/fs/pipe-user-pages-hard", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_pipe[2]);
     pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_dev_read);
     pseudo_fs_register("/proc", "net/route", &proc_static_read_ops,

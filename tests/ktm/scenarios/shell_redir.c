@@ -32,7 +32,7 @@ static int scenario_shell_redir_run(ktm_context_t *ctx)
 	pipe_acquire_end(pipe, 1);
 
 	/* Shell-style: write to "stdout" pipe end, read redirected input. */
-	n = pipe_write(pipe, line, sizeof(line) - 1);
+	n = pipe_write(pipe, line, sizeof(line) - 1, sizeof(line) - 1);
 	KTM_V1_ASSERT_TRUE(n == (int)(sizeof(line) - 1));
 	memset(buf, 0, sizeof(buf));
 	n = pipe_read(pipe, buf, sizeof(buf));

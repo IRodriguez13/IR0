@@ -17,13 +17,31 @@
 #include <config.h>
 #include <ir0/files_struct.h>
 #include <ir0/inode.h>
+#include <ir0/cred.h>
 
-/* Guards pipe ids, end counts and ring state. */
+/* Guards pipe ids, end counts, ring state and the per-user charges. */
 static ir0_spinlock_t pipe_lock;
 
 static uint64_t pipe_stats_created;
 static uint64_t pipe_stats_destroyed;
 static uint64_t pipe_next_id = 1;
+
+unsigned int pipe_max_size = PIPE_MAX_SIZE;
+/* Linux: PIPE_DEF_BUFFERS * INR_OPEN_CUR, 1024 default-size pipes. */
+unsigned long pipe_user_pages_soft = PIPE_DEF_BUFFERS * 1024UL;
+unsigned long pipe_user_pages_hard;
+
+/*
+ * Slots charged to each user (Linux user_struct->pipe_bufs). A row with no
+ * slots is free; past PIPE_USERS_MAX users the last row is shared.
+ */
+#define PIPE_USERS_MAX 64
+
+static struct pipe_user
+{
+	uid_t uid;
+	unsigned long bufs;
+} pipe_users[PIPE_USERS_MAX];
 
 void pipe_stats_get(uint64_t *created, uint64_t *destroyed)
 {
@@ -33,15 +51,201 @@ void pipe_stats_get(uint64_t *created, uint64_t *destroyed)
 		*destroyed = pipe_stats_destroyed;
 }
 
+/*
+ * account_pipe_buffers - With pipe_lock held, move @uid's charge from @old
+ * to @new slots and return its total (Linux account_pipe_buffers()).
+ */
+static unsigned long account_pipe_buffers(uid_t uid, unsigned long old,
+					  unsigned long new)
+{
+	struct pipe_user *u = NULL;
+	struct pipe_user *spare = NULL;
+	size_t i;
+
+	for (i = 0; i < PIPE_USERS_MAX && !u; i++)
+	{
+		if (pipe_users[i].bufs && pipe_users[i].uid == uid)
+			u = &pipe_users[i];
+		else if (!pipe_users[i].bufs && !spare)
+			spare = &pipe_users[i];
+	}
+	if (!u)
+	{
+		u = spare ? spare : &pipe_users[PIPE_USERS_MAX - 1];
+		if (spare)
+			u->uid = uid;
+	}
+	u->bufs = (u->bufs > old ? u->bufs - old : 0) + new;
+	return u->bufs;
+}
+
+static int too_many_pipe_buffers_soft(unsigned long user_bufs)
+{
+	return pipe_user_pages_soft && user_bufs > pipe_user_pages_soft;
+}
+
+static int too_many_pipe_buffers_hard(unsigned long user_bufs)
+{
+	return pipe_user_pages_hard && user_bufs > pipe_user_pages_hard;
+}
+
+/* Linux pipe_is_unprivileged_user(): root ignores the pipe limits. */
+static int pipe_is_unprivileged_user(void)
+{
+	return !ir0_cred_is_root();
+}
+
+/* With pipe_lock held: does a queued byte live in page @idx? */
+static int pipe_page_in_use(const pipe_t *pipe, size_t idx)
+{
+	size_t d;
+
+	if (pipe->count == 0)
+		return 0;
+	d = (idx * PIPE_SLOT_SIZE + pipe->size - pipe->read_pos) % pipe->size;
+	return d < pipe->count || d + PIPE_SLOT_SIZE > pipe->size;
+}
+
+/*
+ * pipe_need_pages - With pipe_lock held (irq state in *@flags), make sure
+ * pages back the ring bytes [@pos, @pos + @len). The allocation runs
+ * outside the lock: 0 means every page is there and the lock is still
+ * held; 1 means the lock was dropped to add a page and the caller must
+ * retake it and look again; -ENOMEM means the lock was dropped.
+ */
+static int pipe_need_pages(pipe_t *pipe, size_t pos, size_t len,
+			   unsigned long *flags)
+{
+	size_t nr = pipe_slots(pipe->size);
+	size_t i;
+	char *page;
+
+	if (len == 0)
+		return 0;
+	for (i = pos / PIPE_SLOT_SIZE; i <= (pos + len - 1) / PIPE_SLOT_SIZE; i++)
+	{
+		size_t idx = i % nr;
+
+		if (pipe->pages[idx])
+			continue;
+		ir0_spin_unlock_irqrestore(&pipe_lock, *flags);
+		page = kmalloc(PIPE_SLOT_SIZE);
+		if (!page)
+			return -ENOMEM;
+		*flags = ir0_spin_lock_irqsave(&pipe_lock);
+		if (idx < pipe_slots(pipe->size) && !pipe->pages[idx])
+		{
+			pipe->pages[idx] = page;
+			page = NULL;
+		}
+		ir0_spin_unlock_irqrestore(&pipe_lock, *flags);
+		kfree(page);
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * pipe_drop_pages - With pipe_lock held, unhook the pages the ring bytes
+ * [@pos, @pos + @len) and the page at @pos + @len used once no queued byte
+ * is left in them. They are chained through their first word for
+ * pipe_free_pages() to release after the lock.
+ */
+static char *pipe_drop_pages(pipe_t *pipe, size_t pos, size_t len)
+{
+	size_t nr = pipe_slots(pipe->size);
+	size_t first = pos / PIPE_SLOT_SIZE;
+	size_t last = (pos + len) / PIPE_SLOT_SIZE;
+	char *list = NULL;
+	size_t i;
+
+	if (last - first >= nr)
+		last = first + nr - 1;
+	for (i = first; i <= last; i++)
+	{
+		size_t idx = i % nr;
+		char *page = pipe->pages[idx];
+
+		if (!page || pipe_page_in_use(pipe, idx))
+			continue;
+		pipe->pages[idx] = NULL;
+		*(char **)page = list;
+		list = page;
+	}
+	return list;
+}
+
+static void pipe_free_pages(char *list)
+{
+	while (list)
+	{
+		char *next = *(char **)list;
+
+		kfree(list);
+		list = next;
+	}
+}
+
+/* Copy @n bytes into the ring at *@pos, which advances; pages are there. */
+static void pipe_ring_put(pipe_t *pipe, size_t *pos, const char *src, size_t n)
+{
+	while (n > 0)
+	{
+		size_t off = *pos % PIPE_SLOT_SIZE;
+		size_t chunk = PIPE_SLOT_SIZE - off;
+
+		if (chunk > n)
+			chunk = n;
+		memcpy(pipe->pages[*pos / PIPE_SLOT_SIZE] + off, src, chunk);
+		*pos = (*pos + chunk) % pipe->size;
+		src += chunk;
+		n -= chunk;
+	}
+}
+
+static void pipe_ring_get(pipe_t *pipe, size_t *pos, char *dst, size_t n)
+{
+	while (n > 0)
+	{
+		size_t off = *pos % PIPE_SLOT_SIZE;
+		size_t chunk = PIPE_SLOT_SIZE - off;
+
+		if (chunk > n)
+			chunk = n;
+		memcpy(dst, pipe->pages[*pos / PIPE_SLOT_SIZE] + off, chunk);
+		*pos = (*pos + chunk) % pipe->size;
+		dst += chunk;
+		n -= chunk;
+	}
+}
+
 static void pipe_free(pipe_t *pipe)
 {
+	unsigned long irq_flags;
+	size_t i;
+
+	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
+	account_pipe_buffers(pipe->user, pipe->nr_accounted, 0);
+	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+	for (i = 0; pipe->pages && i < pipe_slots(pipe->size); i++)
+		kfree(pipe->pages[i]);
+	kfree(pipe->pages);
 	kfree(pipe->pkt_len);
-	kfree(pipe->buffer);
 	kfree(pipe);
 }
 
+/*
+ * pipe_create - Linux alloc_pipe_info(): PIPE_DEF_BUFFERS slots (fewer if
+ * pipe-max-size is smaller), PIPE_MIN_DEF_BUFFERS once the user passed
+ * pipe-user-pages-soft, none past pipe-user-pages-hard. No page yet.
+ */
 pipe_t *pipe_create(void)
 {
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	int unprivileged = pipe_is_unprivileged_user();
+	unsigned long bufs = PIPE_DEF_BUFFERS;
+	unsigned long user_bufs;
+	unsigned long irq_flags;
 	pipe_t *pipe;
 
 	if (KTM_FAULT_HIT("pipe.create"))
@@ -52,19 +256,35 @@ pipe_t *pipe_create(void)
 		return NULL;
 
 	memset(pipe, 0, sizeof(*pipe));
-	pipe->size = PIPE_SIZE;
-	pipe->buffer = kmalloc(pipe->size);
-	if (!pipe->buffer)
+	pipe->user = cred ? cred->uid : 0;
+	if (bufs * PIPE_SLOT_SIZE > pipe_max_size && unprivileged)
+		bufs = pipe_max_size / PIPE_SLOT_SIZE;
+
+	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
+	user_bufs = account_pipe_buffers(pipe->user, 0, bufs);
+	if (too_many_pipe_buffers_soft(user_bufs) && unprivileged)
 	{
+		user_bufs = account_pipe_buffers(pipe->user, bufs,
+						 PIPE_MIN_DEF_BUFFERS);
+		bufs = PIPE_MIN_DEF_BUFFERS;
+	}
+	if (too_many_pipe_buffers_hard(user_bufs) && unprivileged)
+	{
+		account_pipe_buffers(pipe->user, bufs, 0);
+		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 		kfree(pipe);
 		return NULL;
 	}
-	{
-		unsigned long irq_flags;
+	pipe->nr_accounted = bufs;
+	pipe->pipe_id = pipe_next_id++;
+	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 
-		irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
-		pipe->pipe_id = pipe_next_id++;
-		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+	pipe->size = bufs * PIPE_SLOT_SIZE;
+	pipe->pages = kcalloc(bufs, sizeof(char *));
+	if (!pipe->pages)
+	{
+		pipe_free(pipe);
+		return NULL;
 	}
 	pipe_stats_created++;
 	ktm_event_emit4(KTM_EVENT_PIPE_CREATE, KTM_SUBSYS_IPC, pipe->pipe_id, 0, 0, 0);
@@ -159,12 +379,14 @@ int pipe_read(pipe_t *pipe, void *buf, size_t count)
 	 * next reader hands userspace that much stale ring content — NUL runs on a
 	 * fresh pipe, old bytes on a reused one. Linux serialises the same window
 	 * with the pipe mutex; IR0 IPC uses ir0_spinlock (UP: irq-save).
-	 * Bounded by the pipe size (4 KiB unless F_SETPIPE_SZ grew it).
+	 * Bounded by the pipe size (64 KiB unless F_SETPIPE_SZ changed it).
 	 */
 	unsigned long irq_flags;
 
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
 	size_t to_read;
+	size_t start;
+	char *dropped;
 	char *dest = (char *)buf;
 	size_t bytes_read = 0;
 	uint32_t writers_snapshot;
@@ -199,12 +421,9 @@ int pipe_read(pipe_t *pipe, void *buf, size_t count)
 	    to_read > pipe->pkt_len[pipe->pkt_head])
 		to_read = pipe->pkt_len[pipe->pkt_head];
 
-	while (bytes_read < to_read)
-	{
-		dest[bytes_read] = pipe->buffer[pipe->read_pos];
-		pipe->read_pos = (pipe->read_pos + 1) % pipe->size;
-		bytes_read++;
-	}
+	start = pipe->read_pos;
+	pipe_ring_get(pipe, &pipe->read_pos, dest, to_read);
+	bytes_read = to_read;
 
 	pipe->count -= bytes_read;
 	if (pipe->packet && pipe->pkt_count > 0)
@@ -216,10 +435,14 @@ int pipe_read(pipe_t *pipe, void *buf, size_t count)
 		pipe->count -= rest;
 		pipe->pkt_head = (pipe->pkt_head + 1) % pipe_slots(pipe->size);
 		pipe->pkt_count--;
+		to_read += rest;
 	}
+	/* Pages the read emptied go back: an empty pipe holds none. */
+	dropped = pipe_drop_pages(pipe, start, to_read);
 	writers_snapshot = (uint32_t)pipe->writers;
 	count_snapshot = pipe->count;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+	pipe_free_pages(dropped);
 
 	ktm_event_emit4(KTM_EVENT_PIPE_READ, KTM_SUBSYS_IPC, pipe->pipe_id,
 			(uint64_t)bytes_read,
@@ -234,25 +457,33 @@ int pipe_unread(pipe_t *pipe, const void *buf, size_t count)
 	const char *src;
 	size_t space;
 	size_t n;
-	size_t i;
+	size_t pos;
 
 	if (!pipe || (!buf && count > 0))
 		return -EINVAL;
 
 	src = (const char *)buf;
-	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
-	space = pipe_room(pipe);
-	n = (count < space) ? count : space;
 	/*
 	 * Prepend in order. A writer may have reused the space this read
 	 * freed; restore only what still fits. The caller still reports
 	 * -EFAULT, so userspace retries the bytes that did not fit.
 	 */
-	for (i = n; i > 0; i--)
+	for (;;)
 	{
-		pipe->read_pos = (pipe->read_pos + pipe->size - 1) % pipe->size;
-		pipe->buffer[pipe->read_pos] = src[i - 1];
+		int ret;
+
+		irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
+		space = pipe_room(pipe);
+		n = (count < space) ? count : space;
+		pos = (pipe->read_pos + pipe->size - n) % pipe->size;
+		ret = pipe_need_pages(pipe, pos, n, &irq_flags);
+		if (ret == 0)
+			break;
+		if (ret < 0)
+			return 0;
 	}
+	pipe->read_pos = pos;
+	pipe_ring_put(pipe, &pos, src, n);
 	pipe->count += n;
 	if (pipe->packet && n > 0)
 	{
@@ -267,67 +498,67 @@ int pipe_unread(pipe_t *pipe, const void *buf, size_t count)
 	return (int)n;
 }
 
-int pipe_write(pipe_t *pipe, const void *buf, size_t count)
+int pipe_write(pipe_t *pipe, const void *buf, size_t count, size_t total)
 {
 	if (!pipe || !buf)
 		return -EINVAL;
 
 	/* Same critical section as pipe_read: see the comment there. */
 	unsigned long irq_flags;
-
-	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
 	size_t space;
 	size_t to_write;
 	const char *src = (const char *)buf;
-	size_t bytes_written = 0;
+	size_t bytes_written;
 	uint32_t readers_snapshot;
 	uint32_t writers_snapshot;
 	size_t count_snapshot;
+	int ret;
 
-	if (pipe->readers <= 0)
+	for (;;)
 	{
-		readers_snapshot = (uint32_t)pipe->readers;
-		writers_snapshot = (uint32_t)pipe->writers;
-		count_snapshot = pipe->count;
-		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+		irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
+		if (pipe->readers <= 0)
+		{
+			readers_snapshot = (uint32_t)pipe->readers;
+			writers_snapshot = (uint32_t)pipe->writers;
+			count_snapshot = pipe->count;
+			ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 
-		ktm_event_emit4(KTM_EVENT_PIPE_EPIPE, KTM_SUBSYS_IPC, pipe->pipe_id,
-				(uint64_t)readers_snapshot,
-				(uint64_t)writers_snapshot,
-				(uint64_t)count_snapshot);
-		return -EPIPE;
+			ktm_event_emit4(KTM_EVENT_PIPE_EPIPE, KTM_SUBSYS_IPC,
+					pipe->pipe_id,
+					(uint64_t)readers_snapshot,
+					(uint64_t)writers_snapshot,
+					(uint64_t)count_snapshot);
+			return -EPIPE;
+		}
+
+		space = pipe_room(pipe);
+		/*
+		 * Linux pipe(7): a write(2) of at most PIPE_BUF bytes is atomic.
+		 * If it does not fit whole, queue nothing: blocking callers
+		 * wait and O_NONBLOCK sees EAGAIN. A larger write may queue
+		 * any part, so it only waits for a full pipe.
+		 */
+		if (space == 0 || (total <= (size_t)PIPE_BUF && space < count))
+		{
+			ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+			return -EAGAIN;
+		}
+
+		to_write = (count < space) ? count : space;
+		/* A packet holds at most one slot; longer writes become several. */
+		if (pipe->packet && to_write > PIPE_SLOT_SIZE)
+			to_write = PIPE_SLOT_SIZE;
+
+		ret = pipe_need_pages(pipe, pipe->write_pos, to_write, &irq_flags);
+		if (ret == 0)
+			break;
+		if (ret < 0)
+			return ret;
 	}
 
-	space = pipe_room(pipe);
-	if (space == 0)
-	{
-		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
-		return -EAGAIN;
-	}
-
-	/*
-	 * Linux pipe(7): writes of ≤ PIPE_BUF are atomic. If the whole
-	 * request does not fit, do not emit a short write — return -EAGAIN
-	 * so blocking callers wait and O_NONBLOCK surfaces EAGAIN.
-	 * Requests larger than PIPE_BUF may partial-write (Linux).
-	 */
-	if (count <= (size_t)PIPE_BUF && space < count)
-	{
-		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
-		return -EAGAIN;
-	}
-
-	to_write = (count < space) ? count : space;
-	/* A packet holds at most one slot; longer writes become several. */
-	if (pipe->packet && to_write > PIPE_SLOT_SIZE)
-		to_write = PIPE_SLOT_SIZE;
-
-	while (bytes_written < to_write)
-	{
-		pipe->buffer[pipe->write_pos] = src[bytes_written];
-		pipe->write_pos = (pipe->write_pos + 1) % pipe->size;
-		bytes_written++;
-	}
+	pipe_ring_put(pipe, &pipe->write_pos, src, to_write);
+	bytes_written = to_write;
 
 	pipe->count += bytes_written;
 	if (pipe->packet)
@@ -542,18 +773,89 @@ int pipe_set_packet(pipe_t *pipe)
 }
 
 /*
- * pipe_set_size - Linux pipe_set_size(): @size rounds up to a power of two
- * of at least one slot; above PIPE_MAX_SIZE needs privilege (EPERM), and
- * a size that cannot hold what is queued is EBUSY.
+ * pipe_move_pages - With pipe_lock held, hand the queued bytes of @pipe to
+ * @pages, a ring of @size bytes that holds them (Linux pipe_resize_ring()):
+ * their pages move without a copy, the bytes keep their page offset, and
+ * the first queued byte lands in slot 0. A last page that would share a
+ * slot with the first one has its bytes copied: into the first page when
+ * the new ring wraps, else into @spare (*@spare is cleared if taken).
+ * Returns the pages no queued byte uses, chained as pipe_drop_pages().
  */
-long pipe_set_size(pipe_t *pipe, unsigned long size, int privileged)
+static char *pipe_move_pages(pipe_t *pipe, char **pages, size_t size,
+			     char **spare)
 {
+	size_t old_nr = pipe_slots(pipe->size);
+	size_t nr = pipe_slots(size);
+	size_t off = pipe->read_pos % PIPE_SLOT_SIZE;
+	size_t head = pipe->read_pos / PIPE_SLOT_SIZE;
+	size_t span = pipe->count ? (off + pipe->count + PIPE_SLOT_SIZE - 1) /
+				    PIPE_SLOT_SIZE : 0;
+	char *list = NULL;
+	size_t j;
+
+	for (j = 0; j < span; j++)
+	{
+		size_t from = (head + j) % old_nr;
+		size_t to = j % nr;
+		size_t tail = off + pipe->count - j * PIPE_SLOT_SIZE;
+
+		if (j > 0 && j == span - 1 && (from == head || to == 0))
+		{
+			/* The first page already moved to pages[0]. */
+			char *src = from == head ? pages[0] : pipe->pages[from];
+
+			if (to == 0)
+			{
+				/* Wraps onto the first page: tail <= off. */
+				if (src != pages[0])
+					memcpy(pages[0], src, tail);
+			}
+			else
+			{
+				memcpy(*spare, src, tail);
+				pages[to] = *spare;
+				*spare = NULL;
+			}
+			continue;
+		}
+		pages[to] = pipe->pages[from];
+		pipe->pages[from] = NULL;
+	}
+	for (j = 0; j < old_nr; j++)
+	{
+		char *page = pipe->pages[j];
+
+		if (!page)
+			continue;
+		pipe->pages[j] = NULL;
+		*(char **)page = list;
+		list = page;
+	}
+	pipe->read_pos = off % size;
+	pipe->write_pos = (off + pipe->count) % size;
+	return list;
+}
+
+/*
+ * pipe_set_size - Linux pipe_set_size(): @size rounds up to a power of two
+ * of at least one slot. Growing past pipe-max-size, or past the user's
+ * pipe-user-pages-soft/hard, needs privilege (EPERM); a size that cannot
+ * hold what is queued is EBUSY.
+ */
+long pipe_set_size(pipe_t *pipe, unsigned long size)
+{
+	int unprivileged = pipe_is_unprivileged_user();
 	unsigned long irq_flags;
 	size_t new_size = PIPE_SLOT_SIZE;
-	char *buf;
+	unsigned long nr_slots;
+	unsigned long user_bufs;
+	char **pages;
+	char **old_pages;
+	char *spare;
+	char *list;
 	uint32_t *pkt = NULL;
-	char *old_buf;
-	uint32_t *old_pkt;
+	uint32_t *old_pkt = NULL;
+	long err = 0;
 	size_t i;
 
 	if (!pipe)
@@ -562,50 +864,70 @@ long pipe_set_size(pipe_t *pipe, unsigned long size, int privileged)
 		return -EINVAL;
 	while (new_size < size)
 		new_size <<= 1;
-	if (new_size > PIPE_MAX_SIZE && !privileged)
+	nr_slots = new_size / PIPE_SLOT_SIZE;
+	/* Checked again under the lock; this spares a large allocation. */
+	if (nr_slots > pipe_slots(pipe->size) && new_size > pipe_max_size &&
+	    unprivileged)
 		return -EPERM;
 
-	buf = kmalloc(new_size);
-	if (!buf)
-		return -ENOMEM;
+	pages = kcalloc(nr_slots, sizeof(char *));
+	spare = kmalloc(PIPE_SLOT_SIZE);
 	if (pipe->packet)
+		pkt = kmalloc(nr_slots * sizeof(uint32_t));
+	if (!pages || !spare || (pipe->packet && !pkt))
 	{
-		pkt = kmalloc(pipe_slots(new_size) * sizeof(uint32_t));
-		if (!pkt)
-		{
-			kfree(buf);
-			return -ENOMEM;
-		}
+		kfree(pkt);
+		kfree(spare);
+		kfree(pages);
+		return -ENOMEM;
 	}
 
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
-	if (pipe->count > new_size ||
-	    (pipe->packet && pipe->pkt_count > pipe_slots(new_size)))
+	if (nr_slots > pipe_slots(pipe->size) && new_size > pipe_max_size &&
+	    unprivileged)
 	{
 		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 		kfree(pkt);
-		kfree(buf);
-		return -EBUSY;
+		kfree(spare);
+		kfree(pages);
+		return -EPERM;
 	}
-	for (i = 0; i < pipe->count; i++)
-		buf[i] = pipe->buffer[(pipe->read_pos + i) % pipe->size];
+	user_bufs = account_pipe_buffers(pipe->user, pipe->nr_accounted,
+					 nr_slots);
+	if (nr_slots > pipe->nr_accounted &&
+	    (too_many_pipe_buffers_hard(user_bufs) ||
+	     too_many_pipe_buffers_soft(user_bufs)) && unprivileged)
+		err = -EPERM;
+	else if (pipe->count > new_size ||
+		 (pipe->packet && pipe->pkt_count > nr_slots))
+		err = -EBUSY;
+	if (err)
+	{
+		account_pipe_buffers(pipe->user, nr_slots, pipe->nr_accounted);
+		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
+		kfree(pkt);
+		kfree(spare);
+		kfree(pages);
+		return err;
+	}
 	for (i = 0; pkt && i < pipe->pkt_count; i++)
 		pkt[i] = pipe->pkt_len[(pipe->pkt_head + i) %
 				       pipe_slots(pipe->size)];
-	old_buf = pipe->buffer;
-	old_pkt = pipe->pkt_len;
-	pipe->buffer = buf;
+	list = pipe_move_pages(pipe, pages, new_size, &spare);
+	old_pages = pipe->pages;
+	pipe->pages = pages;
 	pipe->size = new_size;
-	pipe->read_pos = 0;
-	pipe->write_pos = pipe->count % new_size;
+	pipe->nr_accounted = nr_slots;
 	if (pkt)
 	{
+		old_pkt = pipe->pkt_len;
 		pipe->pkt_len = pkt;
 		pipe->pkt_head = 0;
 	}
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
-	kfree(old_buf);
-	if (pkt)
-		kfree(old_pkt);
+	pipe_free_pages(list);
+	kfree(old_pages);
+	kfree(old_pkt);
+	kfree(spare);
 	return (long)new_size;
 }

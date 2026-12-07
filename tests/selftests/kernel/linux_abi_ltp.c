@@ -26,6 +26,7 @@
 #include <sys/select.h>
 #include <sys/uio.h>
 #include <sys/socket.h>
+#include <poll.h>
 
 #ifndef SYS_fchmodat2
 #define SYS_fchmodat2 452
@@ -1288,5 +1289,159 @@ int ltp_truncate_symlink_loop(void)
 	EXPECT(S3(SYS_symlinkat, "l2", AT_FDCWD, "l1"), 0);
 	EXPECT(S3(SYS_symlinkat, "l1", AT_FDCWD, "l2"), 0);
 	EXPECT_ERR(S2(SYS_truncate, "l1", 0), ELOOP);
+	return CONF_PASS;
+}
+
+/* Stream bytes for pipe data checks: no short period, so a misplaced page shows. */
+static unsigned long g_wseq;
+static unsigned long g_rseq;
+static unsigned char g_pipe_out[65536 + 4096];
+static unsigned char g_pipe_in[65536 + 4096];
+
+static unsigned char seq_byte(unsigned long i)
+{
+	return (unsigned char)(i * 7 + i / 251);
+}
+
+/* Write @n stream bytes; the write's result. */
+static long pipe_put(int fd, long n)
+{
+	long i;
+	long r;
+
+	for (i = 0; i < n; i++)
+		g_pipe_out[i] = seq_byte(g_wseq + (unsigned long)i);
+	r = S3(SYS_write, fd, g_pipe_out, n);
+	if (r > 0)
+		g_wseq += (unsigned long)r;
+	return r;
+}
+
+/* Read up to @n bytes; the count, or -1000 when they are not the stream's. */
+static long pipe_get(int fd, long n)
+{
+	long r = S3(SYS_read, fd, g_pipe_in, n);
+	long i;
+
+	for (i = 0; i < r; i++)
+		if (g_pipe_in[i] != seq_byte(g_rseq + (unsigned long)i))
+			return -1000;
+	if (r > 0)
+		g_rseq += (unsigned long)r;
+	return r;
+}
+
+/*
+ * pipe-default-size (pipe12): a new pipe holds 64 KiB; a write of at most
+ * PIPE_BUF is atomic, a larger one into a non-empty pipe may be short;
+ * F_SETPIPE_SZ keeps the queued bytes in order when it grows a wrapped
+ * ring and when it shrinks onto one.
+ */
+int ltp_pipe_default_size(void)
+{
+	int fds[2];
+	int avail = -1;
+	long n;
+
+	EXPECT(S2(SYS_pipe2, fds, O_NONBLOCK), 0);
+	EXPECT(S2(SYS_fcntl, fds[1], F_GETPIPE_SZ), 65536);
+	EXPECT(pipe_put(fds[1], 1), 1);
+	OK(n, pipe_put(fds[1], 65536 + 4096));
+	CHECK(n > 0 && n < 65536);
+	EXPECT(pipe_get(fds[0], 65536 + 4096), n + 1);
+	EXPECT(pipe_put(fds[1], 65536 + 4096), 65536);
+	EXPECT_ERR(S3(SYS_write, fds[1], "x", 1), EAGAIN);
+	EXPECT(S3(SYS_ioctl, fds[0], FIONREAD, &avail), 0);
+	EXPECT(avail, 65536);
+	EXPECT(pipe_get(fds[0], 65536), 65536);
+	/* 100 bytes free: 200 is atomic and does not fit, 50 does. */
+	EXPECT(pipe_put(fds[1], 65536 - 100), 65536 - 100);
+	EXPECT_ERR(S3(SYS_write, fds[1], g_pipe_out, 200), EAGAIN);
+	EXPECT(pipe_put(fds[1], 50), 50);
+	EXPECT_ERR(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 8192), EBUSY);
+	EXPECT(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 65537), 131072);
+	EXPECT(pipe_get(fds[0], 65536), 65536 - 50);
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+
+	/* Growing a full ring read from mid-page keeps the byte order. */
+	EXPECT(S2(SYS_pipe2, fds, O_NONBLOCK), 0);
+	g_wseq = g_rseq = 0;
+	EXPECT(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 16384), 16384);
+	EXPECT(pipe_put(fds[1], 16384), 16384);
+	EXPECT(pipe_get(fds[0], 100), 100);
+	EXPECT(S3(SYS_fcntl, fds[1], F_SETPIPE_SZ, 32768), 32768);
+	EXPECT(pipe_put(fds[1], 100), 100);
+	EXPECT(pipe_get(fds[0], 65536), 16384);
+	EXPECT(pipe_put(fds[1], 300), 300);
+	EXPECT(pipe_get(fds[0], 65536), 300);
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	return CONF_PASS;
+}
+
+static long write_text(const char *path, const char *text)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_WRONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_write, fd, text, rt_strlen(text));
+	S1(SYS_close, fd);
+	return n;
+}
+
+#define PIPE_SOFT "/proc/sys/fs/pipe-user-pages-soft"
+#define PIPE_HARD "/proc/sys/fs/pipe-user-pages-hard"
+
+/* As CASE_UID with soft 32 and hard 34 pages: 16 + 16 + 2, then none. */
+static int pipe_user_pages_child(void)
+{
+	int a[2], b[2], c[2], d[2];
+
+	EXPECT(S2(SYS_pipe2, a, 0), 0);
+	EXPECT(S2(SYS_fcntl, a[1], F_GETPIPE_SZ), 65536);
+	/* Above pipe-max-size needs privilege. */
+	EXPECT_ERR(S3(SYS_fcntl, a[1], F_SETPIPE_SZ, 2 * 1048576), EPERM);
+	EXPECT(S2(SYS_pipe2, b, 0), 0);
+	EXPECT(S2(SYS_fcntl, b[1], F_GETPIPE_SZ), 65536);
+	EXPECT(S2(SYS_pipe2, c, 0), 0);
+	EXPECT(S2(SYS_fcntl, c[1], F_GETPIPE_SZ), 8192);
+	EXPECT_ERR(S2(SYS_pipe2, d, 0), ENFILE);
+	S1(SYS_close, c[0]);
+	S1(SYS_close, c[1]);
+	EXPECT(S2(SYS_pipe2, c, 0), 0);
+	EXPECT(S2(SYS_fcntl, c[1], F_GETPIPE_SZ), 8192);
+	/* Shrinking frees pages; growing past the soft limit is EPERM. */
+	EXPECT(S3(SYS_fcntl, a[1], F_SETPIPE_SZ, 4096), 4096);
+	EXPECT_ERR(S3(SYS_fcntl, c[1], F_SETPIPE_SZ, 65536), EPERM);
+	EXPECT(S3(SYS_fcntl, c[1], F_SETPIPE_SZ, 16384), 16384);
+	return 0;
+}
+
+/* pipe-user-pages (pipe15): per-user pipe pages, Linux soft/hard limits. */
+int ltp_pipe_user_pages(void)
+{
+	int fds[2];
+	int r;
+
+	CHECK(read_text("/proc/sys/fs/pipe-max-size", g_text, 64) > 0);
+	CHECK(rt_streq(g_text, "1048576\n"));
+	CHECK(read_text(PIPE_SOFT, g_text, 64) > 0);
+	CHECK(rt_streq(g_text, "16384\n"));
+	CHECK(read_text(PIPE_HARD, g_text, 64) > 0);
+	CHECK(rt_streq(g_text, "0\n"));
+	EXPECT(write_text(PIPE_SOFT, "32\n"), 3);
+	EXPECT(write_text(PIPE_HARD, "34\n"), 3);
+	r = as_user(pipe_user_pages_child, 0);
+	/* Root is exempt. */
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	EXPECT(S2(SYS_fcntl, fds[1], F_GETPIPE_SZ), 65536);
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	EXPECT(write_text(PIPE_SOFT, "16384\n"), 6);
+	EXPECT(write_text(PIPE_HARD, "0\n"), 2);
+	EXPECT(r, 0);
 	return CONF_PASS;
 }

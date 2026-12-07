@@ -1638,7 +1638,7 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
       ret = -EINVAL;
       break;
     }
-    ret = pipe_set_size((pipe_t *)e->vfs_file, arg, ir0_cred_is_root());
+    ret = pipe_set_size((pipe_t *)e->vfs_file, arg);
     break;
   default:
     ret = -EINVAL;
@@ -1688,9 +1688,10 @@ static int64_t sys_pipe_install(int pipefd[2], int flags)
     write_fl |= IR0_O_DIRECT;
   }
 
+  /* Linux create_pipe_files(): no pipe is ENFILE (pipe-user-pages-hard). */
   pipe = pipe_create();
   if (!pipe)
-    return -ENOMEM;
+    return -ENFILE;
   if ((flags & (int)LINUX_O_DIRECT) && pipe_set_packet(pipe) != 0)
   {
     pipe_abort_unopened(pipe);

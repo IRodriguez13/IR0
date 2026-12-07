@@ -222,7 +222,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 
     /*
      * Linux pipe(7) / write(2): blocking write completes the full count
-     * (atomic ≤ PIPE_BUF via pipe_write, else partial chunks + wait).
+     * (atomic when count <= PIPE_BUF, else partial chunks + wait).
      * O_NONBLOCK may short-write after any progress.
      */
     while (total < count)
@@ -237,7 +237,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 
       while (off < chunk)
       {
-	ret = pipe_write(pipe, kernel_buf + off, chunk - off);
+	ret = pipe_write(pipe, kernel_buf + off, chunk - off, count);
 	if (ret > 0)
 	{
 	  off += (size_t)ret;
@@ -271,8 +271,9 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 	if (signal_pending(current_process))
 	  return total > 0 ? (int64_t)total : -ERESTARTSYS;
 	{
+	  /* An atomic write waits for room for all of it, else any. */
 	  int wait_ret = pipe_wait(current_process, pipe, 0,
-				     chunk - off);
+				     count <= PIPE_BUF ? chunk - off : 1);
 
 	  if (wait_ret == -ERESTARTSYS)
 	    return total > 0 ? (int64_t)total : -ERESTARTSYS;
@@ -598,7 +599,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
   {
     pipe_t *pipe = (pipe_t *)fd_table[fd].vfs_file;
     char kernel_read_buf[PAGE_SIZE_4KB];
-    size_t read_size = (count < sizeof(kernel_read_buf)) ? count : sizeof(kernel_read_buf);
+    size_t total = 0;
     int ret;
 
     if (!pipe)
@@ -607,17 +608,21 @@ int64_t sys_read(int fd, void *buf, size_t count)
     if (fd_table[fd].pipe_end != 0)
       return -EBADF;
 
+    /*
+     * Linux pipe_read(): take what is queued, up to @count, and block
+     * only while nothing was read. A packet pipe returns one packet.
+     */
     for (;;)
     {
+      size_t read_size = count - total;
+
+      if (read_size > sizeof(kernel_read_buf))
+        read_size = sizeof(kernel_read_buf);
       ret = pipe_read(pipe, kernel_read_buf, read_size);
-      if (ret >= 0)
+      if (ret > 0)
       {
         pipe_wake_all(pipe);
-        if (ret == 0)
-        {
-          return 0;
-        }
-        if (copy_to_user(buf, kernel_read_buf, (size_t)ret) != 0)
+        if (copy_to_user((char *)buf + total, kernel_read_buf, (size_t)ret) != 0)
         {
           /*
            * pipe_read already consumed the bytes. Put them back so a
@@ -625,10 +630,17 @@ int64_t sys_read(int fd, void *buf, size_t count)
            * copies into the user buffer before advancing the ring.
            */
           pipe_unread(pipe, kernel_read_buf, (size_t)ret);
-          return -EFAULT;
+          return total > 0 ? (int64_t)total : -EFAULT;
         }
-        return ret;
+        total += (size_t)ret;
+        if (total < count && (size_t)ret == read_size && !pipe->packet)
+          continue;
+        return (int64_t)total;
       }
+      if (total > 0)
+        return (int64_t)total;
+      if (ret == 0)
+        return 0;
       if (ret != -EAGAIN)
         return ret;
       if (fd_table[fd].flags & O_NONBLOCK)

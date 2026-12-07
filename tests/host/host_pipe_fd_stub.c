@@ -56,3 +56,9 @@ void iput(struct inode *inode)
 {
 	(void)inode;
 }
+
+/* Pipe limits charge the caller (fs/pipe.c); host tests run as root. */
+int ir0_cred_is_root(void)
+{
+	return 1;
+}

@@ -782,14 +782,85 @@ int proc_sys_kernel_tainted_read(char *buf, size_t count)
 	return len >= (int)count ? (int)count - 1 : len;
 }
 
-/* /proc/sys/fs/pipe-max-size: the largest F_SETPIPE_SZ without privilege. */
-int proc_sys_fs_pipe_max_size_read(char *buf, size_t count)
+static int proc_sys_print_ulong(char *buf, size_t count, unsigned long v)
 {
-	int len = snprintf(buf, count, "%d\n", PIPE_MAX_SIZE);
+	int len = snprintf(buf, count, "%lu\n", v);
 
 	if (len < 0)
 		return -EIO;
 	return len >= (int)count ? (int)count - 1 : len;
+}
+
+/*
+ * One decimal value written to a /proc/sys file, as Linux
+ * proc_doulongvec_minmax(): root only, trailing blanks allowed.
+ */
+static int proc_sys_parse_ulong(const char *buf, size_t count,
+				unsigned long *out)
+{
+	char text[24];
+	char *end;
+
+	if (!ir0_cred_is_root())
+		return -EACCES;
+	if (!buf || count == 0 || count >= sizeof(text))
+		return -EINVAL;
+	memcpy(text, buf, count);
+	text[count] = '\0';
+	*out = strtoul(text, &end, 10);
+	if (end == text)
+		return -EINVAL;
+	while (*end == '\n' || *end == ' ' || *end == '\t')
+		end++;
+	return *end == '\0' ? 0 : -EINVAL;
+}
+
+/* /proc/sys/fs/pipe-max-size: the largest F_SETPIPE_SZ without privilege. */
+int proc_sys_fs_pipe_max_size_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, pipe_max_size);
+}
+
+/* Linux proc_dopipe_max_size(): kept as a power-of-two page count. */
+int proc_sys_fs_pipe_max_size_write(const char *buf, size_t count)
+{
+	unsigned long v;
+	unsigned long size = 4096;
+	int err = proc_sys_parse_ulong(buf, count, &v);
+
+	if (err)
+		return err;
+	if (v > (1UL << 31))
+		return -EINVAL;
+	while (size < v)
+		size <<= 1;
+	pipe_max_size = (unsigned int)size;
+	return (int)count;
+}
+
+/* /proc/sys/fs/pipe-user-pages-{soft,hard}: per-user pipe pages, 0 none. */
+int proc_sys_fs_pipe_user_pages_soft_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, pipe_user_pages_soft);
+}
+
+int proc_sys_fs_pipe_user_pages_soft_write(const char *buf, size_t count)
+{
+	int err = proc_sys_parse_ulong(buf, count, &pipe_user_pages_soft);
+
+	return err ? err : (int)count;
+}
+
+int proc_sys_fs_pipe_user_pages_hard_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, pipe_user_pages_hard);
+}
+
+int proc_sys_fs_pipe_user_pages_hard_write(const char *buf, size_t count)
+{
+	int err = proc_sys_parse_ulong(buf, count, &pipe_user_pages_hard);
+
+	return err ? err : (int)count;
 }
 
 /*

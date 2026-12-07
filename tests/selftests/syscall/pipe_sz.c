@@ -3,9 +3,10 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: pipe_sz.c
- * Description: F_GETPIPE_SZ returns the pipe capacity. F_SETPIPE_SZ of
- *              that size succeeds, and a larger one resizes the pipe for
- *              both ends.
+ * Description: F_GETPIPE_SZ returns the pipe capacity, 64 KiB for a new
+ *              pipe (Linux PIPE_DEF_BUFFERS pages). F_SETPIPE_SZ of that
+ *              size succeeds, and a larger one resizes the pipe for both
+ *              ends.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -65,13 +66,13 @@ int main(void)
 	if (open_pipe(fds) < 0)
 		goto out;
 	got = fcntl_cmd(fds[0], F_GETPIPE_SZ, 0);
-	if (got != 4096)
+	if (got != 65536)
 		goto out;
-	same = fcntl_cmd(fds[0], F_SETPIPE_SZ, 4096);
-	if (same != 4096)
+	same = fcntl_cmd(fds[0], F_SETPIPE_SZ, 65536);
+	if (same != 65536)
 		goto out;
-	bigger = fcntl_cmd(fds[0], F_SETPIPE_SZ, 8192);
-	if (bigger != 8192 || fcntl_cmd(fds[1], F_GETPIPE_SZ, 0) != 8192)
+	bigger = fcntl_cmd(fds[0], F_SETPIPE_SZ, 131072);
+	if (bigger != 131072 || fcntl_cmd(fds[1], F_GETPIPE_SZ, 0) != 131072)
 		goto out;
 	pass = 1;
 out:
