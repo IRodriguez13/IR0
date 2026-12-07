@@ -11,11 +11,8 @@ futex-arm	futex_wait03 hang, futex_wake02 child SIGKILL (arm64 only)	futex_wait0
 slow-fork	pipe13: 100 forks exceed 30 s (0.4 s per child)	pipe13	kernel/fork	large: fork/exit cost
 sig-exit-segv	x86_64 SIGSEGV or kill at exit after PASS (signal frames)	rt_sigaction01 rt_sigprocmask01 signal06	arch/x86_64 signal	large: x86_64 signal return/exit path; needs repro
 o-tmpfile	O_TMPFILE not supported	openat03	fs/vfs	large: tmpfile inodes and linkat
-time-ns	time namespaces (CONFIG_TIME_NS) not implemented	clock_gettime03 clock_nanosleep03 sysinfo03	kernel/time	large: CLONE_NEWTIME, per-namespace clock offsets
+time-ns	time namespaces (CONFIG_TIME_NS) not implemented	clock_gettime03 clock_nanosleep03 sysinfo03	kernel/time	large: CLONE_NEWTIME, per-namespace clock offsets; approved:maintainer-2026-12-02 after Xfce/Minecraft
 path-max	paths over 255 bytes are ENAMETOOLONG; Linux allows PATH_MAX (4096), so LTP's 43-link loop path is ELOOP there	lstat02 readlink03 stat03	fs/namei	large: 4096-byte path buffers through syscall, namei and backends
 pid-reuse	/proc/sys/kernel/pid_max is read-only: pids never wrap below it	fork13	kernel/process	large: pid allocator that wraps at pid_max and skips live pids, pgids and sids
-pipe-user-pages	no /proc/sys/fs/pipe-user-pages-{soft,hard}: no per-user pipe accounting	pipe15	fs/pipe	large: per-user pipe page accounting with Linux soft/hard limits
-netns	CLONE_NEWNET and per-namespace /proc/sys/net unsupported	clone09	net	large: network namespaces
-pipe-default-size	new pipes hold 4 KiB (one slot); Linux 64 KiB, so a large non-blocking write to a non-empty pipe is EAGAIN here	pipe12	fs/pipe	small: PIPE_SIZE 65536 (memory per pipe: maintainer call)
-eventfd-poll	select/poll report an eventfd at its maximum count as writable	eventfd04	fs/eventfd	small: POLLOUT only while a write of 1 would not block
-thread-cpuclock	clock_gettime on a thread CPU-time clock (pthread_getcpuclockid) is EINVAL	nice05	kernel/time	small: CPUCLOCK_SCHED clock ids from the task's utime+stime
+netns	CLONE_NEWNET and per-namespace /proc/sys/net unsupported	clone09	net	large: network namespaces; approved:maintainer-2026-12-02 after Xfce/Minecraft
+arm64-thread-cancel	arm64 only: the test process ends by SIGKILL when nice05 pthread_cancel()s its two spinning threads (CPU clocks now read; TPASS printed first)	nice05	kernel/signals	small: find the fatal signal behind the group SIGKILL on arm64 (signals owner)

@@ -24,11 +24,11 @@ arm64	chown04	BROK	env:no-loop-device
 arm64	chown05	PASS
 arm64	clock_gettime01	PASS
 arm64	clock_gettime02	PASS
-arm64	clock_gettime03	TCONF	gap:time-ns
+arm64	clock_gettime03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 arm64	clock_gettime04	PASS
 arm64	clock_nanosleep01	PASS
 arm64	clock_nanosleep02	PASS
-arm64	clock_nanosleep03	TCONF	gap:time-ns
+arm64	clock_nanosleep03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 arm64	clock_nanosleep04	PASS
 arm64	clone01	PASS
 arm64	clone02	PASS
@@ -38,7 +38,7 @@ arm64	clone05	PASS
 arm64	clone06	PASS
 arm64	clone07	PASS
 arm64	clone08	PASS
-arm64	clone09	BROK	gap:netns
+arm64	clone09	BROK	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 arm64	close01	PASS
 arm64	close02	PASS
 arm64	creat01	PASS
@@ -60,7 +60,7 @@ arm64	dup205	PASS
 arm64	eventfd01	PASS
 arm64	eventfd02	PASS
 arm64	eventfd03	PASS
-arm64	eventfd04	FAIL	gap:eventfd-poll
+arm64	eventfd04	PASS
 arm64	eventfd05	PASS
 arm64	eventfd06	TCONF	env:no-libaio
 arm64	execve01	PASS
@@ -199,7 +199,7 @@ arm64	nice01	PASS
 arm64	nice02	PASS
 arm64	nice03	PASS
 arm64	nice04	FAIL	env:musl-nice-eacces
-arm64	nice05	BROK	gap:thread-cpuclock
+arm64	nice05	BROK	gap:arm64-thread-cancel
 arm64	open01	PASS
 arm64	open02	PASS
 arm64	open03	PASS
@@ -232,10 +232,10 @@ arm64	pipe08	PASS
 arm64	pipe09	PASS
 arm64	pipe10	PASS
 arm64	pipe11	PASS
-arm64	pipe12	FAIL	gap:pipe-default-size
+arm64	pipe12	PASS
 arm64	pipe13	BROK	gap:slow-fork
 arm64	pipe14	PASS
-arm64	pipe15	BROK	gap:pipe-user-pages
+arm64	pipe15	PASS
 arm64	poll01	PASS
 arm64	poll02	PASS
 arm64	prctl01	PASS
@@ -315,7 +315,7 @@ arm64	stat02	PASS
 arm64	stat03	FAIL	gap:path-max
 arm64	sysinfo01	PASS
 arm64	sysinfo02	PASS
-arm64	sysinfo03	TCONF	gap:time-ns
+arm64	sysinfo03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 arm64	tgkill01	BROK	gap:tgkill-sync
 arm64	tgkill02	BROK	gap:tgkill-sync
 arm64	tgkill03	BROK	gap:tgkill-sync
@@ -385,11 +385,11 @@ x86_64	chown04	BROK	env:no-loop-device
 x86_64	chown05	PASS
 x86_64	clock_gettime01	PASS
 x86_64	clock_gettime02	PASS
-x86_64	clock_gettime03	TCONF	gap:time-ns
+x86_64	clock_gettime03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 x86_64	clock_gettime04	PASS
 x86_64	clock_nanosleep01	PASS
 x86_64	clock_nanosleep02	PASS
-x86_64	clock_nanosleep03	TCONF	gap:time-ns
+x86_64	clock_nanosleep03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 x86_64	clock_nanosleep04	PASS
 x86_64	clone01	PASS
 x86_64	clone02	PASS
@@ -399,7 +399,7 @@ x86_64	clone05	PASS
 x86_64	clone06	PASS
 x86_64	clone07	PASS
 x86_64	clone08	PASS
-x86_64	clone09	BROK	gap:netns
+x86_64	clone09	BROK	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 x86_64	close01	PASS
 x86_64	close02	PASS
 x86_64	creat01	PASS
@@ -421,7 +421,7 @@ x86_64	dup205	PASS
 x86_64	eventfd01	PASS
 x86_64	eventfd02	PASS
 x86_64	eventfd03	PASS
-x86_64	eventfd04	FAIL	gap:eventfd-poll
+x86_64	eventfd04	PASS
 x86_64	eventfd05	PASS
 x86_64	eventfd06	TCONF	env:no-libaio
 x86_64	execve01	PASS
@@ -560,7 +560,7 @@ x86_64	nice01	PASS
 x86_64	nice02	PASS
 x86_64	nice03	PASS
 x86_64	nice04	PASS
-x86_64	nice05	BROK	gap:thread-cpuclock
+x86_64	nice05	PASS
 x86_64	open01	PASS
 x86_64	open02	PASS
 x86_64	open03	PASS
@@ -593,10 +593,10 @@ x86_64	pipe08	PASS
 x86_64	pipe09	PASS
 x86_64	pipe10	PASS
 x86_64	pipe11	PASS
-x86_64	pipe12	FAIL	gap:pipe-default-size
+x86_64	pipe12	PASS
 x86_64	pipe13	BROK	gap:slow-fork
 x86_64	pipe14	PASS
-x86_64	pipe15	BROK	gap:pipe-user-pages
+x86_64	pipe15	PASS
 x86_64	poll01	PASS
 x86_64	poll02	PASS
 x86_64	prctl01	PASS
@@ -676,7 +676,7 @@ x86_64	stat02	PASS
 x86_64	stat03	FAIL	gap:path-max
 x86_64	sysinfo01	PASS
 x86_64	sysinfo02	PASS
-x86_64	sysinfo03	TCONF	gap:time-ns
+x86_64	sysinfo03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 x86_64	tgkill01	BROK	gap:tgkill-sync
 x86_64	tgkill02	FAIL	gap:tgkill-sync
 x86_64	tgkill03	BROK	gap:tgkill-sync
