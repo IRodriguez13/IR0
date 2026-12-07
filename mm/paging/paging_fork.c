@@ -94,8 +94,18 @@ int copy_process_memory(struct process *parent, struct process *child)
                         idx[2] = i2;
                         idx[3] = i1;
                         virt_addr = mm_va_from_indices(idx);
-                        if (ir0_swap_dup_pte(page_entry) != 0 ||
-                            paging_install_pte(child_root, virt_addr,
+                        /*
+                         * Roll back only what was taken: a failed dup
+                         * (slot at its reference limit) took nothing, so
+                         * dropping there would release a parent reference.
+                         */
+                        if (mm_diag_fault_hit("mm.fork_copy_pte") ||
+                            ir0_swap_dup_pte(page_entry) != 0)
+                        {
+                            process_unmap_user_pages_all(child_root, NULL);
+                            return -1;
+                        }
+                        if (paging_install_pte(child_root, virt_addr,
                                                page_entry) != 0)
                         {
                             (void)ir0_swap_drop_pte(page_entry);

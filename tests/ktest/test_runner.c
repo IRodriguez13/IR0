@@ -200,6 +200,8 @@ static const struct ktest_case ktest_cases[] = {
 	  "fork_rollback_kstack", 1 },
 	{ ktest_fork_rollback_cow,
 	  "fork_rollback_cow", 1 },
+	{ ktest_fork_swap_dup_at_ref_limit_keeps_parent_ref,
+	  "fork_swap_dup_at_ref_limit_keeps_parent_ref", 1 },
 	/* Switches the live root mount; it must remain the final contract. */
 	/*
 	 * tty_canon_block_wake: needs cooperative schedule from a real
