@@ -23,6 +23,10 @@ def main() -> None:
             if "://" in target or target.startswith("#"):
                 continue
             resolved = (page.parent / target).resolve()
+            # Links into sibling repositories (e.g. ../../../IR0-desktop) only
+            # resolve from the main checkout, not from a worktree: skip them.
+            if not resolved.is_relative_to(ROOT):
+                continue
             if not resolved.exists():
                 errors.append(f"{page.relative_to(ROOT)}: broken link {target}")
 
