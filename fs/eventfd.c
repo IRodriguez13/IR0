@@ -83,9 +83,13 @@ int ir0_eventfd_poll_readable(const struct ir0_eventfd *e)
 	return (e && ir0_eventfd_is(e) && e->count > 0) ? 1 : 0;
 }
 
+/*
+ * The counter peaks at 0xfffffffffffffffe (eventfd(2)): writable while a
+ * write of 1 would not block, as Linux eventfd_poll().
+ */
 int ir0_eventfd_poll_writable(const struct ir0_eventfd *e)
 {
-	return (e && ir0_eventfd_is(e) && e->count != UINT64_MAX) ? 1 : 0;
+	return (e && ir0_eventfd_is(e) && e->count < UINT64_MAX - 1) ? 1 : 0;
 }
 
 int64_t ir0_eventfd_read(struct ir0_eventfd *e, void *buf, size_t count, int nonblock)
@@ -120,7 +124,8 @@ int64_t ir0_eventfd_write(struct ir0_eventfd *e, const void *buf, size_t count,
 		return -EFAULT;
 	if (add == UINT64_MAX)
 		return -EINVAL;
-	if (e->count > UINT64_MAX - add)
+	/* The sum must stay at or below 0xfffffffffffffffe. */
+	if (UINT64_MAX - e->count <= add)
 		return -EAGAIN;
 	e->count += add;
 	poll_wake_check();

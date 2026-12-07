@@ -1445,3 +1445,32 @@ int ltp_pipe_user_pages(void)
 	EXPECT(r, 0);
 	return CONF_PASS;
 }
+
+/* eventfd-poll (eventfd04): a counter at its maximum is not writable. */
+int ltp_eventfd_full_poll(void)
+{
+	struct timespec zero = { 0, 0 };
+	struct pollfd pfd;
+	fd_set wr;
+	uint64_t v = 0xfffffffffffffffeULL;
+	long fd;
+
+	OK(fd, S2(SYS_eventfd2, 0, O_NONBLOCK));
+	pfd.fd = (int)fd;
+	pfd.events = POLLOUT;
+	pfd.revents = 0;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &zero, 0, 8), 1);
+	EXPECT(S3(SYS_write, fd, &v, sizeof(v)), 8);
+	pfd.revents = 0;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &zero, 0, 8), 0);
+	FD_ZERO(&wr);
+	FD_SET((int)fd, &wr);
+	EXPECT(S6(SYS_pselect6, fd + 1, 0, &wr, 0, &zero, 0), 0);
+	v = 1;
+	EXPECT_ERR(S3(SYS_write, fd, &v, sizeof(v)), EAGAIN);
+	EXPECT(S3(SYS_read, fd, &v, sizeof(v)), 8);
+	CHECK(v == 0xfffffffffffffffeULL);
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &zero, 0, 8), 1);
+	S1(SYS_close, fd);
+	return CONF_PASS;
+}
