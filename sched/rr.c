@@ -43,16 +43,15 @@ static rr_task_t *rr_current = NULL;
  * sched_add - Add a process to the round-robin scheduler
  * @proc: Process to add (must be valid and not already in scheduler)
  *
- * Inserts a new process into the round-robin queue at the tail,
- * maintaining FIFO order. The process is marked as READY and will
- * be scheduled on the next scheduling pass.
+ * Inserts a process into the round-robin queue at the tail, maintaining
+ * FIFO order. Its state is the caller's: the core makes it READY
+ * (activate_task()); a queued BLOCKED task is skipped by the pick.
  *
  * Algorithm:
  * 1. Validate process pointer (prevent NULL pointer dereference)
  * 2. Allocate scheduler node (panic on failure - critical path)
  * 3. Link process to scheduler node
  * 4. Append to tail of the ready list (maintains FIFO order)
- * 5. Mark process as READY (eligible for scheduling)
  *
  * Complexity: O(1) - constant time insertion
  *
@@ -100,8 +99,7 @@ void sched_add(process_t *proc)
 	{
 		if (scan->process == proc)
 		{
-			/* Process already queued: only ensure READY state. */
-			process_set_sched_state(proc, PROCESS_READY);
+			/* Process already queued. */
 			rq_unlock(irq_flags);
 			kfree(node);
 			return;
@@ -120,11 +118,6 @@ void sched_add(process_t *proc)
 		rr_tail = node;
 	}
 	proc->task.on_rq = 1;
-
-	/* Mark process as ready for scheduling.
-	 * State machine: NEW -> READY -> RUNNING -> READY -> ...
-	 */
-	process_set_sched_state(proc, PROCESS_READY);
 	rq_unlock(irq_flags);
 }
 
@@ -184,13 +177,13 @@ void sched_remove(process_t *proc)
 					rr_tail = NULL;  /* Queue is now empty */
 			}
 			
-			/* If rr_current points to this node, advance it */
+			/*
+			 * If rr_current points to this node, step it back: the
+			 * pick advances before selecting, so the task after the
+			 * removed one is the next candidate (NULL picks the head).
+			 */
 			if (rr_current == current)
-			{
-				rr_current = current->next;
-				if (!rr_current && rr_head)
-					rr_current = rr_head;  /* Wrap to head if needed */
-			}
+				rr_current = prev;
 			
 			proc->task.on_rq = 0;
 			/* Free scheduler node */
@@ -298,7 +291,6 @@ void sched_promote(process_t *proc)
 			 * wake path intended to run.
 			 */
 			rr_current = prev ? prev : rr_tail;
-			process_set_sched_state(proc, PROCESS_READY);
 			break;
 		}
 		prev = walk;

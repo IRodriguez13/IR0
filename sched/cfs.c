@@ -302,7 +302,6 @@ void sched_add(process_t *proc)
 	irq_flags = rq_lock();
 	if (cfs_find(proc))
 	{
-		process_set_sched_state(proc, PROCESS_READY);
 		rq_unlock(irq_flags);
 		kfree(node);
 		return;
@@ -312,7 +311,6 @@ void sched_add(process_t *proc)
 	node->last_charge = clock_get_tick_count();
 	cfs_insert_before(node, NULL);
 	proc->task.on_rq = 1;
-	process_set_sched_state(proc, PROCESS_READY);
 	rq_unlock(irq_flags);
 }
 
@@ -402,7 +400,6 @@ void sched_promote(process_t *proc)
 	 */
 	node->last_charge = clock_get_tick_count();
 	cfs_make_first_equal(node);
-	process_set_sched_state(proc, PROCESS_READY);
 	rq_unlock(irq_flags);
 }
 

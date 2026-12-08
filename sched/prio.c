@@ -107,7 +107,6 @@ void sched_add(process_t *proc)
 
 	if (prio_already_queued(proc))
 	{
-		process_set_sched_state(proc, PROCESS_READY);
 		rq_unlock(irq_flags);
 		kfree(node);
 		return;
@@ -122,8 +121,6 @@ void sched_add(process_t *proc)
 		band->tail = node;
 	}
 	proc->task.on_rq = 1;
-
-	process_set_sched_state(proc, PROCESS_READY);
 	rq_unlock(irq_flags);
 }
 
@@ -155,8 +152,12 @@ void sched_remove(process_t *proc)
 				if (cur == prio_bands[b].tail)
 					prio_bands[b].tail = prev;
 
+				/*
+				 * The pick advances before selecting: step the
+				 * cursor back so the next task is not skipped.
+				 */
 				if (prio_bands[b].curr == cur)
-					prio_bands[b].curr = cur->next;
+					prio_bands[b].curr = prev;
 
 				proc->task.on_rq = 0;
 				kfree(cur);
@@ -326,7 +327,6 @@ void sched_promote(process_t *proc)
 		{
 			/* priority_pick_from_band() advances before selecting. */
 			prio_bands[b].curr = prev ? prev : prio_bands[b].tail;
-			process_set_sched_state(proc, PROCESS_READY);
 			break;
 		}
 		prev = walk;

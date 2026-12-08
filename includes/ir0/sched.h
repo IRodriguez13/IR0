@@ -70,7 +70,7 @@ void wake_up_new_task(process_t *p);
 /* Runqueue membership, implemented by the linked policy. */
 void sched_add(process_t *proc);
 void sched_remove(process_t *proc);
-/* Make @proc READY and the policy's next candidate. */
+/* Make the queued @proc the policy's next candidate. */
 void sched_promote(process_t *proc);
 int sched_count_runnable(void);
 

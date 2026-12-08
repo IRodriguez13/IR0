@@ -372,13 +372,15 @@ static int set_one_prio(process_t *target, int prio)
 
 	target->sched_nice = (int8_t)prio;
 	band = prio_band_from_nice(prio);
-	if (band != target->sched_prio)
+	if (band != target->sched_prio && target->task.on_rq)
 	{
 		/* Re-queue so the band change takes effect on the next pick. */
 		sched_remove(target);
 		target->sched_prio = band;
 		sched_add(target);
 	}
+	else
+		target->sched_prio = band;
 	return 0;
 }
 

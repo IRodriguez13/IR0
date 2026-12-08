@@ -7,7 +7,8 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: test_sched.c
- * Description: Scheduler core ktests: the rq lock handover across switch_to().
+ * Description: Scheduler core ktests: the rq lock handover across switch_to()
+ *              and a wake between the sleeper's test and schedule().
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -117,5 +118,53 @@ void ktest_sched_finish_switch(void)
 	child->exit_code = 0;
 	sched_remove(child);
 	KASSERT_EQ(process_wait(pid, &status, 0), pid);
+	KTEST_END();
+}
+
+/*
+ * A wake that lands between set_current_state(PROCESS_BLOCKED) and
+ * schedule() is not lost: schedule() finds the task READY under the rq
+ * lock, keeps it on its runqueue, and the woken task (promoted to be the
+ * next pick) runs again without switching away. A lost wake would take it
+ * off the runqueue and switch away for good.
+ */
+void ktest_sched_wake_before_schedule(void)
+{
+	struct ir0_cpu_local *cpu = cpu_local();
+	process_t *self = process_get_current();
+	uint64_t switches;
+	int saved_running;
+	int woke;
+	int on_rq;
+	process_state_t state;
+
+	KTEST_BEGIN("sched_wake_before_schedule");
+	KASSERT(self != NULL);
+	if (!self)
+	{
+		KTEST_END();
+		return;
+	}
+	KASSERT_EQ(self->task.on_rq, 1);
+
+	/* As in sched_finish_switch: the holder stands for the running task. */
+	saved_running = cpu->sched_has_running_context;
+	cpu->sched_has_running_context = 1;
+	atomic_set(&self->task.on_cpu, 1);
+	switches = self->nvcsw + self->nivcsw;
+
+	set_current_state(PROCESS_BLOCKED);
+	woke = wake_up_process(self);
+	schedule();
+
+	state = self->state;
+	on_rq = self->task.on_rq;
+	atomic_set(&self->task.on_cpu, 0);
+	cpu->sched_has_running_context = saved_running;
+
+	KASSERT_EQ(woke, 1);
+	KASSERT_EQ((int)state, (int)PROCESS_READY);
+	KASSERT_EQ(on_rq, 1);
+	KASSERT_EQ((long)(self->nvcsw + self->nivcsw), (long)switches);
 	KTEST_END();
 }

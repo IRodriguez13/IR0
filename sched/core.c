@@ -205,12 +205,28 @@ void wake_up_new_task(process_t *p)
 	rq_unlock(irq_flags);
 }
 
+/*
+ * Linux __schedule(). A task that is still BLOCKED under the rq lock goes to
+ * sleep: it leaves its runqueue (deactivate_task()) and only a wake queues
+ * it again. A wake that landed after the sleeper's condition test made it
+ * READY already, so it stays queued and may be picked again: the wakeup is
+ * not lost. The lock is held from that test until the switch, so no wake
+ * runs in between on this CPU.
+ */
 void schedule(void)
 {
-	process_t *next = sched_pick_next();
+	process_t *prev;
+	process_t *next;
+	unsigned long irq_flags;
 
+	irq_flags = rq_lock();
+	prev = process_get_current();
+	if (prev && prev->state == PROCESS_BLOCKED && prev->task.on_rq)
+		sched_remove(prev);
+	next = sched_pick_next();
 	if (next)
 		sched_switch_to(next);
+	rq_unlock(irq_flags);
 }
 
 int sched_take_resched(void)

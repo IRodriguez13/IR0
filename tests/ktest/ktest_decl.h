@@ -52,6 +52,7 @@ void ktest_arch_prctl_set_fs_rejects_nonuser(void);
 void ktest_vfork_complete_clears_link(void);
 void ktest_kill_sigterm_wait_status(void);
 void ktest_sched_finish_switch(void);
+void ktest_sched_wake_before_schedule(void);
 void ktest_proc_blockdevices_contract(void);
 void ktest_proc_cpuinfo_contract(void);
 void ktest_proc_version_contract(void);
