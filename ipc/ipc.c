@@ -169,16 +169,16 @@ void wait_queue_wake_all(wait_queue_t *wq)
     }
 }
 
-static void wait_queue_remove_process(wait_queue_t *wq, process_t *proc)
+/*
+ * Unlink @proc's node from @wq and return it, or NULL. Caller holds ipc_lock
+ * and frees the node after dropping it.
+ */
+static wait_queue_node_t *wait_queue_unlink_process(wait_queue_t *wq,
+                                                    process_t *proc)
 {
-    unsigned long irq_flags;
     wait_queue_node_t *prev;
     wait_queue_node_t *cur;
 
-    if (!wq || !proc)
-        return;
-
-    irq_flags = ir0_spin_lock_irqsave(&ipc_lock);
     prev = NULL;
     cur = wq->head;
     while (cur)
@@ -194,33 +194,66 @@ static void wait_queue_remove_process(wait_queue_t *wq, process_t *proc)
              * NULL even though head still held a waiter. */
             if (wq->tail == cur)
                 wq->tail = prev;
-            ir0_spin_unlock_irqrestore(&ipc_lock, irq_flags);
-            kfree(cur);
-            return;
+            cur->next = NULL;
+            return cur;
         }
         prev = cur;
         cur = cur->next;
     }
+    return NULL;
+}
+
+static void wait_queue_remove_process(wait_queue_t *wq, process_t *proc)
+{
+    unsigned long irq_flags;
+    wait_queue_node_t *node;
+
+    if (!wq || !proc)
+        return;
+
+    irq_flags = ir0_spin_lock_irqsave(&ipc_lock);
+    node = wait_queue_unlink_process(wq, proc);
     ir0_spin_unlock_irqrestore(&ipc_lock, irq_flags);
+    if (node)
+        kfree(node);
 }
 
 void ipc_purge_waiters_for_process(process_t *proc)
 {
     unsigned long irq_flags;
     ipc_channel_t *channel;
+    wait_queue_node_t *dead = NULL;
+    wait_queue_node_t *node;
 
     if (!proc)
         return;
 
+    /* One ipc_lock section; the unlinked nodes are freed after it. */
     irq_flags = ir0_spin_lock_irqsave(&ipc_lock);
     channel = ipc_channels;
     while (channel)
     {
-        wait_queue_remove_process(&channel->read_queue, proc);
-        wait_queue_remove_process(&channel->write_queue, proc);
+        node = wait_queue_unlink_process(&channel->read_queue, proc);
+        if (node)
+        {
+            node->next = dead;
+            dead = node;
+        }
+        node = wait_queue_unlink_process(&channel->write_queue, proc);
+        if (node)
+        {
+            node->next = dead;
+            dead = node;
+        }
         channel = channel->next;
     }
     ir0_spin_unlock_irqrestore(&ipc_lock, irq_flags);
+    while (dead)
+    {
+        node = dead->next;
+        kfree(dead);
+        dead = node;
+    }
 }
 
 static void semaphore_init(semaphore_t *sem, int initial_count)
