@@ -241,7 +241,7 @@ int ir0_memfd_install_fd(struct ir0_memfd *m, int open_flags, int cloexec)
 	fd_entry_t *tab;
 	int fd;
 
-	if (!m || !ir0_memfd_is(m) || !current_process)
+	if (!m || !ir0_memfd_is(m) || !process_get_current())
 		return -EINVAL;
 	fd = fd_alloc_lowest(3);
 	if (fd < 0)
@@ -266,7 +266,7 @@ int64_t sys_memfd_create(const char *uname, unsigned int flags)
 	struct ir0_memfd *m;
 	int fd;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (flags & ~IR0_MFD_CLOEXEC)
 		return -EINVAL;

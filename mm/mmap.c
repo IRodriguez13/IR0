@@ -72,7 +72,7 @@ static int mm_vma_file_contiguous(const struct mmap_region *a,
  */
 static void mm_merge_adjacent_vmas(void)
 {
-	struct mmap_region **head = process_mmap_list_p(current_process);
+	struct mmap_region **head = process_mmap_list_p(process_get_current());
 	struct mmap_region *a;
 	int merged;
 
@@ -145,9 +145,9 @@ int mm_detach_vma_range(uintptr_t start, uintptr_t end)
 	int need_split = 0;
 	int touched = 0;
 
-	if (!current_process || start >= end)
+	if (!process_get_current() || start >= end)
 		return 0;
-	link = process_mmap_list_p(current_process);
+	link = process_mmap_list_p(process_get_current());
 	if (!link)
 		return 0;
 
@@ -173,7 +173,7 @@ int mm_detach_vma_range(uintptr_t start, uintptr_t end)
 			return -ENOMEM;
 	}
 
-	link = process_mmap_list_p(current_process);
+	link = process_mmap_list_p(process_get_current());
 	while (*link)
 	{
 		struct mmap_region *region = *link;
@@ -251,9 +251,9 @@ int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot)
 	int need = 0;
 	int touched = 0;
 
-	if (!current_process || start >= end)
+	if (!process_get_current() || start >= end)
 		return 0;
-	link = process_mmap_list_p(current_process);
+	link = process_mmap_list_p(process_get_current());
 	if (!link)
 		return 0;
 
@@ -292,7 +292,7 @@ int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot)
 		need--;
 	}
 
-	link = process_mmap_list_p(current_process);
+	link = process_mmap_list_p(process_get_current());
 	while (*link)
 	{
 		struct mmap_region *region = *link;
@@ -418,7 +418,7 @@ int mm_prepare_map_fixed(uintptr_t start, size_t length)
 	int detached;
 	int failed;
 
-	if (!current_process || length == 0)
+	if (!process_get_current() || length == 0)
 		return 0;
 
 	if (start > UINTPTR_MAX - length)
@@ -431,9 +431,9 @@ int mm_prepare_map_fixed(uintptr_t start, size_t length)
 	failed = 0;
 	for (uintptr_t page = start; page < end; page += PAGE_SIZE_4KB)
 	{
-		if (is_page_mapped_in_directory(process_pgd(current_process), page,
+		if (is_page_mapped_in_directory(process_pgd(process_get_current()), page,
 						NULL) == 1 &&
-		    unmap_page_in_directory(process_pgd(current_process),
+		    unmap_page_in_directory(process_pgd(process_get_current()),
 					    page) != 0)
 			failed = 1;
 	}

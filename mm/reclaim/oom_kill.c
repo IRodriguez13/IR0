@@ -147,7 +147,7 @@ static int oom_out_of_memory(struct process *origin, const char *reason)
      * Foreign victims complete teardown synchronously on today's UP kernel;
      * keep the guard held through that teardown to prevent double selection.
      */
-    if (process == current_process)
+    if (process == process_get_current())
     {
         clear_bit_unlock(0, &oom_scan_active);
         return oom_kill_process(process, reason);

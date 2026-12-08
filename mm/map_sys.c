@@ -106,28 +106,30 @@ static void mmap_audit_log_args(void *addr, size_t length, int prot, int flags,
 {
   if (!DEBUG_MMAP_AUDIT)
     return;
-  if (current_process)
+  if (process_get_current())
   {
     klog_debug_fmt("MMAP", "ARGS classify=MMAP_ARGS_DECODED pid=%x comm=%s "
                    "addr=%llx length=%llx prot=%llx flags=%llx fd=%llx offset=%llx "
                    "caller_rip=%llx caller_rsp=%llx",
-                   (unsigned)(current_process ? (uint32_t)current_process->task.pid : 0),
-                   current_process ? current_process->comm : "(none)",
+                   (unsigned)(process_get_current()
+                              ? (uint32_t)process_get_current()->task.pid : 0),
+                   process_get_current() ? process_get_current()->comm : "(none)",
                    (unsigned long long)((uint64_t)(uintptr_t)addr),
                    (unsigned long long)((uint64_t)length),
                    (unsigned long long)((uint64_t)(unsigned int)prot),
                    (unsigned long long)((uint64_t)(unsigned int)flags),
                    (unsigned long long)((uint64_t)(unsigned int)fd),
                    (unsigned long long)((uint64_t)offset),
-                   (unsigned long long)(process_syscall_ip(current_process)),
-                   (unsigned long long)(process_syscall_sp(current_process)));
+                   (unsigned long long)(process_syscall_ip(process_get_current())),
+                   (unsigned long long)(process_syscall_sp(process_get_current())));
   }
   else
   {
     klog_debug_fmt("MMAP", "ARGS classify=MMAP_ARGS_DECODED pid=%x comm=%s "
                    "addr=%llx length=%llx prot=%llx flags=%llx fd=%llx offset=%llx",
-                   (unsigned)(current_process ? (uint32_t)current_process->task.pid : 0),
-                   current_process ? current_process->comm : "(none)",
+                   (unsigned)(process_get_current()
+                              ? (uint32_t)process_get_current()->task.pid : 0),
+                   process_get_current() ? process_get_current()->comm : "(none)",
                    (unsigned long long)((uint64_t)(uintptr_t)addr),
                    (unsigned long long)((uint64_t)length),
                    (unsigned long long)((uint64_t)(unsigned int)prot),
@@ -234,13 +236,13 @@ static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
 	if (addr && (hint & (PAGE_SIZE_4KB - 1)) == 0 && hint >= USER_MMAP_START &&
 	    hint + len >= hint && hint + len <= USER_MMAP_END &&
 	    mm_user_range_mappable(hint, len) &&
-	    !process_user_va_range_overlaps(current_process, hint, len))
+	    !process_user_va_range_overlaps(process_get_current(), hint, len))
 	{
 		uintptr_t va;
 
 		for (va = hint; va < hint + len; va += PAGE_SIZE_4KB)
 		{
-			if (is_page_mapped_in_directory(process_pgd(current_process), va,
+			if (is_page_mapped_in_directory(process_pgd(process_get_current()), va,
 							NULL) == 1)
 				break;
 		}
@@ -250,8 +252,8 @@ static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
 			return 0;
 		}
 	}
-	*out = mm_pick_free_va_topdown(current_process,
-				       process_pgd(current_process), len);
+	*out = mm_pick_free_va_topdown(process_get_current(),
+				       process_pgd(process_get_current()), len);
 	return *out ? 0 : -ENOMEM;
 }
 
@@ -269,7 +271,7 @@ static void *mm_mmap_file(void *addr, size_t length, int prot, int flags,
 			  int fd, off_t offset)
 {
 	fd_entry_t *tab = get_process_fd_table();
-	address_space_root_t root = process_pgd(current_process);
+	address_space_root_t root = process_pgd(process_get_current());
 	struct vfs_file *vf;
 	struct mmap_region *region;
 	stat_t st;
@@ -359,8 +361,8 @@ static void *mm_mmap_file(void *addr, size_t length, int prot, int flags,
 	region->flags = flags;
 	region->file_id = id;
 	region->pgoff = (uint64_t)offset / PAGE_SIZE_4KB;
-	region->next = process_mmap_list(current_process);
-	process_mm_set_mmap_list(current_process, region);
+	region->next = process_mmap_list(process_get_current());
+	process_mm_set_mmap_list(process_get_current(), region);
 	vfs_pagecache_unlock();
 	KTM_CHECKPOINT(KTM_CP_MM_MAP);
 	return (void *)va;
@@ -378,7 +380,7 @@ int mm_msync(void *addr, size_t len, int flags)
 	uintptr_t va;
 	int unmapped = 0;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (flags & ~(MS_ASYNC | MS_INVALIDATE | MS_SYNC))
 		return -EINVAL;
@@ -399,13 +401,13 @@ int mm_msync(void *addr, size_t len, int flags)
 
 	for (va = start; va < end;)
 	{
-		struct mmap_region *mr = find_vma(current_process, va);
+		struct mmap_region *mr = find_vma(process_get_current(), va);
 
 		if (!mr)
 		{
-			if (!process_user_va_range_overlaps(current_process, va,
+			if (!process_user_va_range_overlaps(process_get_current(), va,
 							    PAGE_SIZE_4KB) &&
-			    is_page_mapped_in_directory(process_pgd(current_process),
+			    is_page_mapped_in_directory(process_pgd(process_get_current()),
 							va, NULL) != 1)
 				unmapped = 1;
 			va += PAGE_SIZE_4KB;
@@ -427,7 +429,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 
   mmap_audit_log_args(addr, length, prot, flags, fd, offset);
 
-  if (!current_process)
+  if (!process_get_current())
   {
     klog_debug("KERN", "SERIAL: mmap: no current process\n");
     ret = (void *)(intptr_t)-ESRCH;
@@ -451,7 +453,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
     {
       ret = SYSCALL_PTR_ERR(EBADF);
       mmap_audit_log_return("bad-fd", ret, 0, 0, 0,
-                            process_pgd(current_process));
+                            process_pgd(process_get_current()));
       return ret;
     }
   }
@@ -460,7 +462,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   {
     klog_debug("KERN", "SERIAL: mmap: zero length\n");
     ret = SYSCALL_PTR_ERR(EINVAL);
-    mmap_audit_log_return("zero-length", ret, 0, 0, 0, process_pgd(current_process));
+    mmap_audit_log_return("zero-length", ret, 0, 0, 0, process_pgd(process_get_current()));
     return ret;
   }
 
@@ -470,7 +472,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
     klog_debug("KERN", "SERIAL: mmap: length exceeds user mmap arena\n");
     ret = SYSCALL_PTR_ERR(ENOMEM);
     mmap_audit_log_return("length-too-large", ret, 0, 0, 0,
-                          process_pgd(current_process));
+                          process_pgd(process_get_current()));
     return ret;
   }
 
@@ -479,7 +481,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   {
     klog_debug("KERN", "SERIAL: mmap: invalid protection flags\n");
     ret = SYSCALL_PTR_ERR(EINVAL);
-    mmap_audit_log_return("bad-prot", ret, 0, 0, 0, process_pgd(current_process));
+    mmap_audit_log_return("bad-prot", ret, 0, 0, 0, process_pgd(process_get_current()));
     return ret;
   }
 
@@ -493,7 +495,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   default:
     ret = SYSCALL_PTR_ERR(EINVAL);
     mmap_audit_log_return("bad-map-type", ret, 0, 0, 0,
-                          process_pgd(current_process));
+                          process_pgd(process_get_current()));
     return ret;
   }
 
@@ -551,7 +553,8 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
             return SYSCALL_PTR_ERR(EINVAL);
           if (!mm_user_range_mappable(hint_addr, map_len))
             return SYSCALL_PTR_ERR(EFAULT);
-          int mapped = is_page_mapped_in_directory(process_pgd(current_process), hint_addr, NULL);
+          int mapped = is_page_mapped_in_directory(process_pgd(process_get_current()),
+                                                   hint_addr, NULL);
           if (mapped == 1)
             return SYSCALL_PTR_ERR(EINVAL);
           virt_addr = hint_addr;
@@ -567,7 +570,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
             bool all_unmapped = true;
             for (uintptr_t check = candidate; check < candidate + map_len; check += PAGE_SIZE_4KB)
             {
-              int m = is_page_mapped_in_directory(process_pgd(current_process), check, NULL);
+              int m = is_page_mapped_in_directory(process_pgd(process_get_current()), check, NULL);
               if (m == 1)
               {
                 all_unmapped = false;
@@ -591,11 +594,11 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
         {
           uintptr_t v = virt_addr + off;
           uint64_t p = fb_phys + off_u + off;
-          if (map_page_in_directory(process_pgd(current_process), v, p, page_flags) != 0)
+          if (map_page_in_directory(process_pgd(process_get_current()), v, p, page_flags) != 0)
           {
             /* Rollback: unmap already mapped pages */
             for (size_t r = 0; r < off; r += PAGE_SIZE_4KB)
-              unmap_page_in_directory(process_pgd(current_process), virt_addr + r);
+              unmap_page_in_directory(process_pgd(process_get_current()), virt_addr + r);
             return SYSCALL_PTR_ERR(ENOMEM);
           }
         }
@@ -604,7 +607,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
         if (!region)
         {
           for (size_t off = 0; off < map_len; off += PAGE_SIZE_4KB)
-            unmap_page_in_directory(process_pgd(current_process), virt_addr + off);
+            unmap_page_in_directory(process_pgd(process_get_current()), virt_addr + off);
           return SYSCALL_PTR_ERR(ENOMEM);
         }
         region->addr = (void *)virt_addr;
@@ -612,8 +615,8 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
         region->length = map_len;
         region->prot = prot;
         region->flags = flags;
-        region->next = process_mmap_list(current_process);
-        process_mm_set_mmap_list(current_process, region);
+        region->next = process_mmap_list(process_get_current());
+        process_mm_set_mmap_list(process_get_current(), region);
         KTM_CHECKPOINT(KTM_CP_MM_MAP);
         {
           static int s_fb_mmap_devfs_tag;
@@ -681,15 +684,15 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 	    return SYSCALL_PTR_ERR(EINVAL);
 	  if (!mm_user_range_mappable(hint_addr, map_len))
 	    return SYSCALL_PTR_ERR(EFAULT);
-	  if (is_page_mapped_in_directory(process_pgd(current_process),
+	  if (is_page_mapped_in_directory(process_pgd(process_get_current()),
 					  hint_addr, NULL) == 1)
 	    return SYSCALL_PTR_ERR(EINVAL);
 	  virt_addr = hint_addr;
 	}
 	else
 	{
-	  virt_addr = mm_pick_free_va_topdown(current_process,
-					      process_pgd(current_process),
+	  virt_addr = mm_pick_free_va_topdown(process_get_current(),
+					      process_pgd(process_get_current()),
 					      map_len);
 	  if (virt_addr == 0)
 	    return SYSCALL_PTR_ERR(ENOMEM);
@@ -698,7 +701,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 	page_flags = PAGE_USER;
 	if (prot & PROT_WRITE)
 	  page_flags |= PAGE_RW;
-	mapped_len = ir0_memfd_mmap(m, process_pgd(current_process), virt_addr,
+	mapped_len = ir0_memfd_mmap(m, process_pgd(process_get_current()), virt_addr,
 				    map_len, offset, page_flags);
 	if (mapped_len < 0)
 	  return SYSCALL_PTR_ERR(-mapped_len);
@@ -708,7 +711,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 	if (!region)
 	{
 	  for (size_t off = 0; off < map_len; off += PAGE_SIZE_4KB)
-	    unmap_page_in_directory(process_pgd(current_process),
+	    unmap_page_in_directory(process_pgd(process_get_current()),
 				    virt_addr + off);
 	  return SYSCALL_PTR_ERR(ENOMEM);
 	}
@@ -717,8 +720,8 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 	region->length = map_len;
 	region->prot = prot;
 	region->flags = flags;
-	region->next = process_mmap_list(current_process);
-	process_mm_set_mmap_list(current_process, region);
+	region->next = process_mmap_list(process_get_current());
+	process_mm_set_mmap_list(process_get_current(), region);
 	{
 	  static int s_memfd_map_ok;
 
@@ -754,7 +757,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
     {
       ret = SYSCALL_PTR_ERR(EINVAL);
       mmap_audit_log_return("map-fixed-bad-addr", ret, 0, 0, 0,
-                            process_pgd(current_process));
+                            process_pgd(process_get_current()));
       return ret;
     }
     /* Linux: a fixed range outside the user address space is ENOMEM. */
@@ -762,7 +765,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
     {
       ret = SYSCALL_PTR_ERR(ENOMEM);
       mmap_audit_log_return("map-fixed-kernel-range", ret, hint_addr, length,
-			    0, process_pgd(current_process));
+			    0, process_pgd(process_get_current()));
       return ret;
     }
 
@@ -772,22 +775,22 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
      * protection instead of the heap. Narrow condition, logged to show
      * pid and ordering against the break.
      */
-    if (hint_addr < (uintptr_t)process_heap_end(current_process) &&
-        hint_addr + length > (uintptr_t)process_heap_start(current_process))
+    if (hint_addr < (uintptr_t)process_heap_end(process_get_current()) &&
+        hint_addr + length > (uintptr_t)process_heap_start(process_get_current()))
       klog_debug_fmt("MMAP",
 		      "map-fixed inside brk pid=%x addr=%llx len=%llx prot=%llx heap_end=%llx rip=%llx\n",
-		      (unsigned)((uint32_t)current_process->task.pid),
+		      (unsigned)((uint32_t)process_get_current()->task.pid),
 		      (unsigned long long)hint_addr,
 		      (unsigned long long)(uint64_t)length,
 		      (unsigned long long)(uint64_t)prot,
-		      (unsigned long long)(uint64_t)process_heap_end(current_process),
-		      (unsigned long long)process_syscall_ip(current_process));
+		      (unsigned long long)(uint64_t)process_heap_end(process_get_current()),
+		      (unsigned long long)process_syscall_ip(process_get_current()));
 
     if (mm_prepare_map_fixed(hint_addr, length) != 0)
     {
       ret = SYSCALL_PTR_ERR(ENOMEM);
       mmap_audit_log_return("map-fixed-vma-split-failed", ret, hint_addr,
-			    length, 0, process_pgd(current_process));
+			    length, 0, process_pgd(process_get_current()));
       return ret;
     }
     virt_addr = hint_addr;
@@ -810,13 +813,13 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
      * A reserved VMA may have no PTEs yet (PROT_NONE, MAP_NORESERVE).
      * Overlap is a collision even when the page tables are empty.
      */
-    if (process_user_va_range_overlaps(current_process, hint_addr, length))
+    if (process_user_va_range_overlaps(process_get_current(), hint_addr, length))
       collision = true;
 
     for (uintptr_t check = hint_addr; check < hint_addr + length;
          check += PAGE_SIZE_4KB)
     {
-      if (is_page_mapped_in_directory(process_pgd(current_process), check,
+      if (is_page_mapped_in_directory(process_pgd(process_get_current()), check,
                                       NULL) == 1)
       {
         collision = true;
@@ -833,8 +836,8 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 
   if (!use_hint)
   {
-    virt_addr = mm_pick_free_va_topdown(current_process,
-                                        process_pgd(current_process),
+    virt_addr = mm_pick_free_va_topdown(process_get_current(),
+                                        process_pgd(process_get_current()),
                                         length);
     if (virt_addr == 0)
       return SYSCALL_PTR_ERR(ENOMEM);
@@ -870,29 +873,30 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   if (!((flags & MAP_ANONYMOUS) &&
 	(prot == PROT_NONE || (flags & MAP_NORESERVE) != 0)))
   {
-    if (map_user_region_in_directory(process_pgd(current_process), virt_addr, length, page_flags) != 0)
+    if (map_user_region_in_directory(process_pgd(process_get_current()), virt_addr, length,
+                                     page_flags) != 0)
     {
       klog_debug("KERN", "SERIAL: mmap: failed to map pages\n");
       ret = SYSCALL_PTR_ERR(ENOMEM);
       mmap_audit_log_return("map-failed", ret, virt_addr, aligned_len, 0,
-                            process_pgd(current_process));
+                            process_pgd(process_get_current()));
       return ret;
     }
 
-    if (mm_mmap_verify_ptes(process_pgd(current_process), virt_addr,
+    if (mm_mmap_verify_ptes(process_pgd(process_get_current()), virt_addr,
                             aligned_len) != 0)
     {
       for (uintptr_t page = virt_addr; page < virt_addr + aligned_len;
            page += PAGE_SIZE_4KB)
-        unmap_page_in_directory(process_pgd(current_process), page);
+        unmap_page_in_directory(process_pgd(process_get_current()), page);
       ret = SYSCALL_PTR_ERR(ENOMEM);
       mmap_audit_log_return("pte-verify-fail", ret, virt_addr, aligned_len, 0,
-                            process_pgd(current_process));
+                            process_pgd(process_get_current()));
       return ret;
     }
 
     virt_addr_out = virt_addr;
-    mmap_audit_log_pte("post-map", process_pgd(current_process), virt_addr);
+    mmap_audit_log_pte("post-map", process_pgd(process_get_current()), virt_addr);
   }
   else if (DEBUG_MMAP_AUDIT)
   {
@@ -931,7 +935,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
       {
         for (uintptr_t page = virt_addr; page < virt_addr + length; page += PAGE_SIZE_4KB)
         {
-          unmap_page_in_directory(process_pgd(current_process), page);
+          unmap_page_in_directory(process_pgd(process_get_current()), page);
         }
       }
     return SYSCALL_PTR_ERR(ENOMEM);
@@ -942,15 +946,15 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   region->length = length;
   region->prot = prot;  /* Store protection flags for mprotect */
   region->flags = flags;
-  region->next = process_mmap_list(current_process);
-  process_mm_set_mmap_list(current_process, region);
+  region->next = process_mmap_list(process_get_current());
+  process_mm_set_mmap_list(process_get_current(), region);
   vma_inserted = 1;
   virt_addr_out = virt_addr;
   KTM_CHECKPOINT(KTM_CP_MM_MAP);
 
   ret = (void *)virt_addr;
   mmap_audit_log_return("ok", ret, virt_addr_out, aligned_len, vma_inserted,
-                        process_pgd(current_process));
+                        process_pgd(process_get_current()));
   if (DEBUG_MMAP_AUDIT)
     klog_debug("MMAP", "CLASSIFY MMAP_RETURN_OK stage=mmap-return-ok");
   return ret;
@@ -963,7 +967,7 @@ int mm_munmap(void *addr, size_t length)
   size_t aligned_length;
   int detached;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   /* Linux __vm_munmap(): the address must be page-aligned. */
   if (!addr || length == 0 || ((uintptr_t)addr & (PAGE_SIZE_4KB - 1)) != 0)
@@ -999,7 +1003,7 @@ int mm_munmap(void *addr, size_t length)
    * image pages are not in the mmap list), and a range with no mapping
    * at all is not an error.
    */
-  unmap_user_region_in_directory(process_pgd(current_process), start_page,
+  unmap_user_region_in_directory(process_pgd(process_get_current()), start_page,
                                  end_page);
 
   /* A page cache no mapping uses any more goes back to its file. */
@@ -1007,7 +1011,7 @@ int mm_munmap(void *addr, size_t length)
 
   KTM_CHECKPOINT(KTM_CP_MM_UNMAP);
   paging_ir0_mm_checkpoint("munmap-after",
-			   (int32_t)current_process->task.pid);
+			   (int32_t)process_get_current()->task.pid);
   return 0;
 }
 
@@ -1021,7 +1025,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
   uint64_t map_flags;
   int saw_present = 0;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!addr || len == 0)
     return -EINVAL;
@@ -1037,7 +1041,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
    * IR0 mmap_list only tracks sys_mmap regions — fall through to PTE walk so
    * libc RELRO (mprotect → PROT_READ after load) works for exec images.
    */
-  current = process_mmap_list(current_process);
+  current = process_mmap_list(process_get_current());
   while (current)
   {
     if (current->addr <= addr &&
@@ -1054,7 +1058,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
     return -EINVAL;
   range_end = (((uintptr_t)addr + len) + PAGE_SIZE_4KB - 1) &
 	      (uintptr_t)PAGE_FRAME_MASK;
-  root = process_pgd(current_process);
+  root = process_pgd(process_get_current());
 
   /* Linux: mprotect outside the user address space is ENOMEM. */
   if (!mm_user_range_mappable(range_start, range_end - range_start))
@@ -1117,7 +1121,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
      * shared on purpose and stay writable.
      */
     if ((page_flags & PAGE_RW) && pmm_frame_refcount(phys) > 1 &&
-        !vma_is_shared(current_process, page))
+        !vma_is_shared(process_get_current(), page))
       page_flags |= PAGE_COW;
     if ((page_flags & PAGE_COW) && (page_flags & PAGE_RW))
       page_flags &= ~PAGE_RW;

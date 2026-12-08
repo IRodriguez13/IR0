@@ -49,9 +49,9 @@ static uint64_t paging_oom_user_recoverable;
 
 static paging_oom_class_t paging_classify_oom(void)
 {
-    if (current_process && current_process->mode == USER_MODE)
+    if (process_get_current() && process_get_current()->mode == USER_MODE)
         return PAGING_OOM_USER_RECOVERABLE;
-    if (!current_process)
+    if (!process_get_current())
         return PAGING_OOM_BOOT_FATAL;
     return PAGING_OOM_KERNEL_FATAL;
 }

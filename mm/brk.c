@@ -42,30 +42,30 @@ int64_t mm_brk(void *addr)
 	uintptr_t new_brk;
 	uintptr_t current_brk;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	klog_debug_fmt("BRK", "req pid=%x addr=%llx hs=%llx he=%llx\n",
-			(unsigned)((uint32_t)current_process->task.pid),
+			(unsigned)((uint32_t)process_get_current()->task.pid),
 			(unsigned long long)(uintptr_t)addr,
-			(unsigned long long)(uint64_t)process_heap_start(current_process),
-			(unsigned long long)(uint64_t)process_heap_end(current_process));
+			(unsigned long long)(uint64_t)process_heap_start(process_get_current()),
+			(unsigned long long)(uint64_t)process_heap_end(process_get_current()));
 
 	/* brk(NULL) / brk(0): return current program break (Linux ABI). */
 	if (!addr)
 	{
-		if (process_heap_start(current_process) == 0 &&
-		    process_heap_end(current_process) == 0)
+		if (process_heap_start(process_get_current()) == 0 &&
+		    process_heap_end(process_get_current()) == 0)
 		{
-			process_set_heap_start(current_process, USER_HEAP_BASE);
-			process_set_heap_end(current_process, USER_HEAP_BASE);
+			process_set_heap_start(process_get_current(), USER_HEAP_BASE);
+			process_set_heap_end(process_get_current(), USER_HEAP_BASE);
 		}
-		return (int64_t)process_heap_end(current_process);
+		return (int64_t)process_heap_end(process_get_current());
 	}
 
 	new_brk = (uintptr_t)addr;
-	current_brk = process_heap_end(current_process);
-	heap_lo = process_heap_start(current_process);
+	current_brk = process_heap_end(process_get_current());
+	heap_lo = process_heap_start(process_get_current());
 
 	/*
 	 * Processes without ELF exec init (legacy smokes): fall back to
@@ -75,8 +75,8 @@ int64_t mm_brk(void *addr)
 	if (heap_lo == 0 && current_brk == 0)
 	{
 		heap_lo = USER_HEAP_BASE;
-		process_set_heap_start(current_process, heap_lo);
-		process_set_heap_end(current_process, heap_lo);
+		process_set_heap_start(process_get_current(), heap_lo);
+		process_set_heap_end(process_get_current(), heap_lo);
 		current_brk = heap_lo;
 	}
 
@@ -102,7 +102,7 @@ int64_t mm_brk(void *addr)
 	 * the break it set would then fail to grow. Known divergence.
 	 */
 	if (new_brk > current_brk &&
-	    brk_range_hits_mmap(current_process, current_brk, new_brk))
+	    brk_range_hits_mmap(process_get_current(), current_brk, new_brk))
 		return (int64_t)current_brk;
 
 	/* If expanding heap, map only pages past the current break. */
@@ -118,10 +118,10 @@ int64_t mm_brk(void *addr)
 		if (end_page > start_page)
 		{
 			size_to_map = end_page - start_page;
-			if (map_user_region_in_directory(process_pgd(current_process),
+			if (map_user_region_in_directory(process_pgd(process_get_current()),
 							 start_page, size_to_map,
 							 PAGE_RW) != 0)
-				return (int64_t)process_heap_end(current_process);
+				return (int64_t)process_heap_end(process_get_current());
 		}
 	}
 	else if (new_brk < current_brk)
@@ -132,9 +132,9 @@ int64_t mm_brk(void *addr)
 				      (uintptr_t)PAGE_FRAME_MASK;
 		     page < old_end;
 		     page += PAGE_SIZE_4KB)
-			unmap_page_in_directory(process_pgd(current_process), page);
+			unmap_page_in_directory(process_pgd(process_get_current()), page);
 	}
 
-	process_set_heap_end(current_process, new_brk);
+	process_set_heap_end(process_get_current(), new_brk);
 	return (int64_t)new_brk;
 }

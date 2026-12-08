@@ -131,7 +131,7 @@ static void pmm_owner_on_alloc_locked(size_t frame_index)
 	pmm_owner_class_t cls = PMM_OWNER_KERNEL;
 	int32_t pid = -1;
 
-	if (current_process && current_process->mode == USER_MODE)
+	if (process_get_current() && process_get_current()->mode == USER_MODE)
 	{
 		pid_t owner_pid = process_get_pid();
 
