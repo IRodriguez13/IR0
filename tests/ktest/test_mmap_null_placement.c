@@ -32,9 +32,9 @@
 
 static int ktest_pte_state(uintptr_t va, uint64_t *flags)
 {
-	if (!current_process || !process_pgd(current_process))
+	if (!process_get_current() || !process_pgd(process_get_current()))
 		return 0;
-	return is_page_mapped_in_directory(process_pgd(current_process), va,
+	return is_page_mapped_in_directory(process_pgd(process_get_current()), va,
 					   flags) == 1;
 }
 
@@ -84,7 +84,7 @@ static uintptr_t ktest_find_free_page_below(uintptr_t high)
 	while (va >= USER_MMAP_START)
 	{
 		if (va != USER_MMAP_START &&
-		    !process_user_va_range_overlaps(current_process, va,
+		    !process_user_va_range_overlaps(process_get_current(), va,
 						    PAGE_SIZE_4KB) &&
 		    !ktest_pte_present(va) &&
 		    ir0_mmap_respects_stack_gap(va, PAGE_SIZE_4KB,
@@ -110,13 +110,13 @@ void ktest_mmap_null_placement(void)
 
 	KTEST_BEGIN("mmap_null_placement");
 
-	saved_heap_start = process_heap_start(current_process);
-	saved_heap_end = process_heap_end(current_process);
-	saved_mmap_base = process_mmap_base(current_process);
+	saved_heap_start = process_heap_start(process_get_current());
+	saved_heap_end = process_heap_end(process_get_current());
+	saved_mmap_base = process_mmap_base(process_get_current());
 
-	process_set_heap_start(current_process, KTEST_INITIAL_BRK);
-	process_set_heap_end(current_process, KTEST_INITIAL_BRK);
-	process_set_mmap_base(current_process, 0);
+	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_mmap_base(process_get_current(), 0);
 
 	for (i = 0; i < 4; i++)
 	{
@@ -174,10 +174,10 @@ void ktest_mmap_null_placement(void)
 			KASSERT(ktest_pte_present(fixed_addr));
 			KASSERT(ktest_pte_user(fixed_addr));
 			/* The mapping must be usable, not merely present in the PTE. */
-			KASSERT(copy_to_user_mm(process_pgd(current_process),
+			KASSERT(copy_to_user_mm(process_pgd(process_get_current()),
 						fixed_addr, &written,
 						sizeof(written)) == 0);
-			KASSERT(copy_from_user_mm(process_pgd(current_process),
+			KASSERT(copy_from_user_mm(process_pgd(process_get_current()),
 						  fixed_addr, &readback,
 						  sizeof(readback)) == 0);
 			KASSERT(readback == written);
@@ -190,7 +190,7 @@ void ktest_mmap_null_placement(void)
 		void *heap_fixed;
 		void *anon;
 
-		KASSERT(is_page_mapped_in_directory(process_pgd(current_process),
+		KASSERT(is_page_mapped_in_directory(process_pgd(process_get_current()),
 						    0x800000UL, &id_flags) == 1);
 		KASSERT((id_flags & PAGE_USER) == 0);
 
@@ -224,9 +224,9 @@ void ktest_mmap_null_placement(void)
 		KASSERT(sys_munmap(fixed, 0x1000) == 0);
 	ktest_unmap_all(slot, 4);
 
-	process_set_heap_start(current_process, saved_heap_start);
-	process_set_heap_end(current_process, saved_heap_end);
-	process_set_mmap_base(current_process, saved_mmap_base);
+	process_set_heap_start(process_get_current(), saved_heap_start);
+	process_set_heap_end(process_get_current(), saved_heap_end);
+	process_set_mmap_base(process_get_current(), saved_mmap_base);
 
 	KTEST_END();
 }
@@ -252,22 +252,22 @@ void ktest_mmap_place_skips_blockers(void)
 	uint64_t ms;
 
 	KTEST_BEGIN("mmap_place_skips_blockers");
-	KASSERT(current_process && process_pgd(current_process));
-	if (!current_process || !process_pgd(current_process))
+	KASSERT(process_get_current() && process_pgd(process_get_current()));
+	if (!process_get_current() || !process_pgd(process_get_current()))
 	{
 		KTEST_END();
 		return;
 	}
-	root = process_pgd(current_process);
-	saved_mmap_base = process_mmap_base(current_process);
+	root = process_pgd(process_get_current());
+	saved_mmap_base = process_mmap_base(process_get_current());
 
 	/* The first top-down window [top - L, top) and the one below it. */
-	process_set_mmap_base(current_process, 0);
-	top = mm_pick_free_va_topdown(current_process, root, PAGE_SIZE_4KB) +
+	process_set_mmap_base(process_get_current(), 0);
+	top = mm_pick_free_va_topdown(process_get_current(), root, PAGE_SIZE_4KB) +
 	      PAGE_SIZE_4KB;
-	process_set_mmap_base(current_process, top);
+	process_set_mmap_base(process_get_current(), top);
 	KASSERT(top > 2 * KTEST_PLACE_LEN + USER_MMAP_START);
-	KASSERT(!process_user_va_range_overlaps(current_process,
+	KASSERT(!process_user_va_range_overlaps(process_get_current(),
 						top - 2 * KTEST_PLACE_LEN,
 						2 * KTEST_PLACE_LEN));
 	blocker = top - KTEST_PLACE_LEN;
@@ -275,7 +275,7 @@ void ktest_mmap_place_skips_blockers(void)
 					     PAGE_USER | PAGE_RW) == 0);
 
 	t0 = clock_get_uptime_milliseconds();
-	got = mm_pick_free_va_topdown(current_process, root, KTEST_PLACE_LEN);
+	got = mm_pick_free_va_topdown(process_get_current(), root, KTEST_PLACE_LEN);
 	ms = clock_get_uptime_milliseconds() - t0;
 	klog_info_fmt("KTEST", "[KTEST] mmap_place_skips_blockers ms=%u",
 		      (unsigned)ms);
@@ -285,7 +285,7 @@ void ktest_mmap_place_skips_blockers(void)
 	KASSERT(ms < KTEST_PLACE_MS_MAX);
 
 	unmap_user_region_in_directory(root, blocker, blocker + PAGE_SIZE_4KB);
-	process_set_mmap_base(current_process, saved_mmap_base);
+	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 

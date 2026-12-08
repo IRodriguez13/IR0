@@ -34,9 +34,9 @@ struct ktest_brk_page {
 
 static int ktest_pte_state(uintptr_t va, uint64_t *flags)
 {
-	if (!current_process || !process_pgd(current_process))
+	if (!process_get_current() || !process_pgd(process_get_current()))
 		return 0;
-	return is_page_mapped_in_directory(process_pgd(current_process), va,
+	return is_page_mapped_in_directory(process_pgd(process_get_current()), va,
 					   flags) == 1;
 }
 
@@ -82,9 +82,9 @@ static void ktest_brk_restore(const struct ktest_brk_page *state)
 	address_space_root_t root;
 	size_t i;
 
-	if (!current_process || !process_pgd(current_process))
+	if (!process_get_current() || !process_pgd(process_get_current()))
 		return;
-	root = process_pgd(current_process);
+	root = process_pgd(process_get_current());
 
 	for (i = 0; i < KTEST_BRK_PAGE_COUNT; i++)
 	{
@@ -110,12 +110,12 @@ void ktest_brk_post_exec(void)
 
 	KTEST_BEGIN("brk_post_exec");
 
-	saved_start = process_heap_start(current_process);
-	saved_end = process_heap_end(current_process);
+	saved_start = process_heap_start(process_get_current());
+	saved_end = process_heap_end(process_get_current());
 	ktest_brk_snapshot(state);
 
-	process_set_heap_start(current_process, KTEST_INITIAL_BRK);
-	process_set_heap_end(current_process, KTEST_INITIAL_BRK);
+	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
 
 	cur = sys_brk(NULL);
 	KASSERT_EQ((uint64_t)cur, KTEST_INITIAL_BRK);
@@ -133,11 +133,11 @@ void ktest_brk_post_exec(void)
 	KASSERT(ktest_pte_present(0x600000UL));
 	KASSERT(ktest_pte_user(0x600000UL));
 
-	process_set_heap_start(current_process, saved_start);
-	process_set_heap_end(current_process, saved_end);
+	process_set_heap_start(process_get_current(), saved_start);
+	process_set_heap_end(process_get_current(), saved_end);
 	ktest_brk_restore(state);
-	KASSERT_EQ(process_heap_start(current_process), saved_start);
-	KASSERT_EQ(process_heap_end(current_process), saved_end);
+	KASSERT_EQ(process_heap_start(process_get_current()), saved_start);
+	KASSERT_EQ(process_heap_end(process_get_current()), saved_end);
 
 	KTEST_END();
 }
@@ -151,11 +151,11 @@ void ktest_brk_linux_fail_returns_current(void)
 
 	KTEST_BEGIN("brk_linux_fail_returns_current");
 
-	saved_start = process_heap_start(current_process);
-	saved_end = process_heap_end(current_process);
+	saved_start = process_heap_start(process_get_current());
+	saved_end = process_heap_end(process_get_current());
 
-	process_set_heap_start(current_process, KTEST_INITIAL_BRK);
-	process_set_heap_end(current_process, KTEST_INITIAL_BRK);
+	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
 
 	cur = sys_brk(NULL);
 	KASSERT_EQ((uint64_t)cur, KTEST_INITIAL_BRK);
@@ -170,8 +170,8 @@ void ktest_brk_linux_fail_returns_current(void)
 	KASSERT_EQ((uint64_t)ret, (uint64_t)cur);
 	KASSERT_EQ((uint64_t)sys_brk(NULL), (uint64_t)cur);
 
-	process_set_heap_start(current_process, saved_start);
-	process_set_heap_end(current_process, saved_end);
+	process_set_heap_start(process_get_current(), saved_start);
+	process_set_heap_end(process_get_current(), saved_end);
 
 	KTEST_END();
 }

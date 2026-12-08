@@ -97,14 +97,14 @@ void ktest_signal_segv_deliver_irq_frame(void)
 
 	KTEST_BEGIN("signal_segv_deliver_irq_frame");
 
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
 	}
 
-	p = current_process;
+	p = process_get_current();
 
 	/*
 	 * This test drives the real delivery path, which mutates process and

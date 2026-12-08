@@ -101,10 +101,10 @@ void ktest_pmm_owner_audit_respects_lock_order(void)
 	unsigned long before;
 
 	KTEST_BEGIN("pmm_owner_audit_respects_lock_order");
-	KASSERT(current_process != NULL);
+	KASSERT(process_get_current() != NULL);
 	frame = pmm_alloc_frame();
 	KASSERT(frame != 0);
-	if (!frame || !current_process)
+	if (!frame || !process_get_current())
 	{
 		if (frame)
 			pmm_free_frame(frame);
@@ -113,7 +113,7 @@ void ktest_pmm_owner_audit_respects_lock_order(void)
 	}
 	/* A live user owner makes the audit look the pid up. */
 	pmm_frame_set_owner_class(frame, PMM_OWNER_USER,
-				  (int32_t)process_pid(current_process));
+				  (int32_t)process_pid(process_get_current()));
 	before = ir0_spin_violations;
 	pmm_owner_audit(&orphan, &double_free, &missing);
 	KASSERT_EQ(ir0_spin_violations - before, 0UL);

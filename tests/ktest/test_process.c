@@ -50,10 +50,10 @@ void ktest_boot_ok(void)
 void ktest_process_current(void)
 {
 	KTEST_BEGIN("process_current");
-	KASSERT(current_process != NULL);
-	KASSERT_GE(current_process->task.pid, 0);
+	KASSERT(process_get_current() != NULL);
+	KASSERT_GE(process_get_current()->task.pid, 0);
 	int64_t pid = sys_getpid();
-	KASSERT_EQ(pid, (int64_t)current_process->task.pid);
+	KASSERT_EQ(pid, (int64_t)process_get_current()->task.pid);
 	KTEST_END();
 }
 
@@ -86,15 +86,15 @@ void ktest_wait4_status(void)
 
 /*
  * Body of wait4_specific_reaps_requested_child.  It arms the wait contract
- * on current_process and calls process_wait(), which clears that contract on
+ * on the current process and calls process_wait(), which clears that contract on
  * reap, so snapshot and restore every wait field the body can touch.
  */
 static void ktest_wait4_specific_scenario(void)
 {
-	int saved_wait_blocked = process_wait_blocked(current_process);
-	pid_t saved_wait_target = process_wait_target_pid(current_process);
-	int saved_wait_options = process_wait_options(current_process);
-	int *saved_wait_status = process_wait_status_ptr_peek(current_process);
+	int saved_wait_blocked = process_wait_blocked(process_get_current());
+	pid_t saved_wait_target = process_wait_target_pid(process_get_current());
+	int saved_wait_options = process_wait_options(process_get_current());
+	int *saved_wait_status = process_wait_status_ptr_peek(process_get_current());
 	pid_t pid_a;
 	pid_t pid_b;
 	process_t *child_a;
@@ -112,11 +112,11 @@ static void ktest_wait4_specific_scenario(void)
 	child_b->exit_code = 20;
 	sched_remove(child_b);
 
-	process_wait_blocked_set(current_process);
-	process_wait_target_pid_set(current_process, pid_a);
-	KASSERT_EQ(process_wait_child_matches_blocked_target(current_process, pid_b), 0);
-	KASSERT_EQ(process_wait_child_matches_blocked_target(current_process, pid_a), 1);
-	process_wait_state_clear(current_process);
+	process_wait_blocked_set(process_get_current());
+	process_wait_target_pid_set(process_get_current(), pid_a);
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(), pid_b), 0);
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(), pid_a), 1);
+	process_wait_state_clear(process_get_current());
 
 	child_a = process_find_by_pid(pid_a);
 	KASSERT(child_a != NULL);
@@ -135,12 +135,12 @@ static void ktest_wait4_specific_scenario(void)
 
 	/* process_wait() cleared the contract; put the caller's state back. */
 	if (saved_wait_blocked)
-		process_wait_blocked_set(current_process);
+		process_wait_blocked_set(process_get_current());
 	else
-		process_wait_blocked_clear(current_process);
-	process_wait_target_pid_set(current_process, saved_wait_target);
-	process_wait_options_set(current_process, saved_wait_options);
-	process_wait_status_ptr_set(current_process, saved_wait_status);
+		process_wait_blocked_clear(process_get_current());
+	process_wait_target_pid_set(process_get_current(), saved_wait_target);
+	process_wait_options_set(process_get_current(), saved_wait_options);
+	process_wait_status_ptr_set(process_get_current(), saved_wait_status);
 }
 
 void ktest_wait4_specific_reaps_requested_child(void)
@@ -153,36 +153,36 @@ void ktest_wait4_specific_reaps_requested_child(void)
 
 	KTEST_BEGIN("wait4_specific_reaps_requested_child");
 
-	saved_wait_blocked = process_wait_blocked(current_process);
-	saved_wait_target = process_wait_target_pid(current_process);
-	saved_wait_options = process_wait_options(current_process);
-	saved_wait_status = process_wait_status_ptr_peek(current_process);
+	saved_wait_blocked = process_wait_blocked(process_get_current());
+	saved_wait_target = process_wait_target_pid(process_get_current());
+	saved_wait_options = process_wait_options(process_get_current());
+	saved_wait_status = process_wait_status_ptr_peek(process_get_current());
 
 	/*
 	 * Install a distinctive wait state and require the scenario to put it
 	 * back.  Without this check the test would still pass while leaving the
 	 * holder blocked/targeted or dropping a saved syscall frame.
 	 */
-	process_wait_blocked_set(current_process);
-	process_wait_target_pid_set(current_process, 0x7FFF);
-	process_wait_options_set(current_process, WNOHANG);
-	process_wait_status_ptr_set(current_process, &sentinel_status);
+	process_wait_blocked_set(process_get_current());
+	process_wait_target_pid_set(process_get_current(), 0x7FFF);
+	process_wait_options_set(process_get_current(), WNOHANG);
+	process_wait_status_ptr_set(process_get_current(), &sentinel_status);
 
 	ktest_wait4_specific_scenario();
 
-	KASSERT_EQ(process_wait_blocked(current_process), 1);
-	KASSERT_EQ(process_wait_target_pid(current_process), 0x7FFF);
-	KASSERT_EQ(process_wait_options(current_process), WNOHANG);
-	KASSERT(process_wait_status_ptr_peek(current_process) == &sentinel_status);
+	KASSERT_EQ(process_wait_blocked(process_get_current()), 1);
+	KASSERT_EQ(process_wait_target_pid(process_get_current()), 0x7FFF);
+	KASSERT_EQ(process_wait_options(process_get_current()), WNOHANG);
+	KASSERT(process_wait_status_ptr_peek(process_get_current()) == &sentinel_status);
 
 	/* Restore the holder exactly as it was before the test. */
 	if (saved_wait_blocked)
-		process_wait_blocked_set(current_process);
+		process_wait_blocked_set(process_get_current());
 	else
-		process_wait_blocked_clear(current_process);
-	process_wait_target_pid_set(current_process, saved_wait_target);
-	process_wait_options_set(current_process, saved_wait_options);
-	process_wait_status_ptr_set(current_process, saved_wait_status);
+		process_wait_blocked_clear(process_get_current());
+	process_wait_target_pid_set(process_get_current(), saved_wait_target);
+	process_wait_options_set(process_get_current(), saved_wait_options);
+	process_wait_status_ptr_set(process_get_current(), saved_wait_status);
 
 	KTEST_END();
 }
@@ -358,25 +358,25 @@ void ktest_wait4_pgrp(void)
 	KASSERT(child_same != NULL);
 	KASSERT(child_other != NULL);
 
-	child_same->pgid = current_process->pgid;
+	child_same->pgid = process_get_current()->pgid;
 	child_other->pgid = pid_other;
 
-	process_wait_blocked_set(current_process);
-	process_wait_target_pid_set(current_process, 0);
-	KASSERT_EQ(process_wait_child_matches_blocked_target(current_process,
+	process_wait_blocked_set(process_get_current());
+	process_wait_target_pid_set(process_get_current(), 0);
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
 							     pid_same),
 		   1);
-	KASSERT_EQ(process_wait_child_matches_blocked_target(current_process,
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
 							     pid_other),
 		   0);
-	process_wait_target_pid_set(current_process, (pid_t)(-pid_other));
-	KASSERT_EQ(process_wait_child_matches_blocked_target(current_process,
+	process_wait_target_pid_set(process_get_current(), (pid_t)(-pid_other));
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
 							     pid_other),
 		   1);
-	KASSERT_EQ(process_wait_child_matches_blocked_target(current_process,
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
 							     pid_same),
 		   0);
-	process_wait_state_clear(current_process);
+	process_wait_state_clear(process_get_current());
 
 	process_mark_zombie(child_same);
 	child_same->exit_code = 10;
@@ -404,24 +404,24 @@ void ktest_arch_prctl_set_fs_rejects_nonuser(void)
 	int64_t rc;
 
 	KTEST_BEGIN("arch_prctl_set_fs_rejects_nonuser");
-	KASSERT(current_process != NULL);
+	KASSERT(process_get_current() != NULL);
 
-	saved = process_tls_get(current_process);
+	saved = process_tls_get(process_get_current());
 
 	/* Live crash: addr=0xffffffffffffffe2 (-EROFS) as ARCH_SET_FS. */
 	rc = sys_arch_prctl(KTEST_ARCH_SET_FS, 0xffffffffffffffe2UL);
 	KASSERT_EQ(rc, -EPERM);
-	KASSERT_EQ(process_tls_get(current_process), saved);
+	KASSERT_EQ(process_tls_get(process_get_current()), saved);
 
 	rc = sys_arch_prctl(KTEST_ARCH_SET_FS, ~0UL);
 	KASSERT_EQ(rc, -EPERM);
-	KASSERT_EQ(process_tls_get(current_process), saved);
+	KASSERT_EQ(process_tls_get(process_get_current()), saved);
 
 	rc = sys_arch_prctl(KTEST_ARCH_SET_FS, 0);
 	KASSERT_EQ(rc, 0);
-	KASSERT_EQ(process_tls_get(current_process), 0UL);
+	KASSERT_EQ(process_tls_get(process_get_current()), 0UL);
 
-	process_tls_set(current_process, saved);
+	process_tls_set(process_get_current(), saved);
 	set_tls(saved);
 	KTEST_END();
 }
@@ -429,7 +429,7 @@ void ktest_arch_prctl_set_fs_rejects_nonuser(void)
 void ktest_vfork_complete_clears_link(void)
 {
 	process_t dummy;
-	process_t *parent = current_process;
+	process_t *parent = process_get_current();
 
 	KTEST_BEGIN("vfork_complete_clears_link");
 	KASSERT(parent != NULL);

@@ -88,7 +88,7 @@ void ktest_procfs_pid_status(void)
 	int64_t n;
 
 	KTEST_BEGIN("procfs_pid_status");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -154,7 +154,7 @@ void ktest_procfs_pid_maps(void)
 	int found = 0;
 
 	KTEST_BEGIN("procfs_pid_maps");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -242,7 +242,7 @@ void ktest_procfs_pid_fd(void)
 	stat_t b;
 
 	KTEST_BEGIN("procfs_pid_fd");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -279,7 +279,7 @@ void ktest_procfs_pid_environ(void)
 	int rc;
 
 	KTEST_BEGIN("procfs_pid_environ");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -294,14 +294,14 @@ void ktest_procfs_pid_environ(void)
 	 * Detach the boot blob first so process_saved_environ_set() does not
 	 * free it; restore it after the test.
 	 */
-	saved_blob = current_process->saved_environ;
-	saved_len = current_process->saved_environ_len;
-	saved_envp_user = current_process->exec_envp_user;
-	current_process->saved_environ = NULL;
-	current_process->saved_environ_len = 0;
-	current_process->exec_envp_user = 0;
+	saved_blob = process_get_current()->saved_environ;
+	saved_len = process_get_current()->saved_environ_len;
+	saved_envp_user = process_get_current()->exec_envp_user;
+	process_get_current()->saved_environ = NULL;
+	process_get_current()->saved_environ_len = 0;
+	process_get_current()->exec_envp_user = 0;
 
-	rc = process_saved_environ_set(current_process, test_envp);
+	rc = process_saved_environ_set(process_get_current(), test_envp);
 	if (rc != 0)
 	{
 		KASSERT_EQ(rc, 0);
@@ -309,7 +309,7 @@ void ktest_procfs_pid_environ(void)
 	}
 
 	expect_len = strlen(test_envp[0]) + 1 + strlen(test_envp[1]) + 1;
-	KASSERT_EQ(current_process->saved_environ_len, expect_len);
+	KASSERT_EQ(process_get_current()->saved_environ_len, expect_len);
 
 	fd = sys_open("/proc/self/environ", 0, 0);
 	KASSERT_GT(fd, 0);
@@ -319,7 +319,7 @@ void ktest_procfs_pid_environ(void)
 		memset(buf, 0, sizeof(buf));
 		n = sys_read((int)fd, buf, sizeof(buf) - 1);
 		KASSERT_EQ(n, (int64_t)expect_len);
-		KASSERT_EQ(memcmp(buf, current_process->saved_environ,
+		KASSERT_EQ(memcmp(buf, process_get_current()->saved_environ,
 				  expect_len), 0);
 
 		/* A second read is at EOF, not a replay of the same blob. */
@@ -329,10 +329,10 @@ void ktest_procfs_pid_environ(void)
 	}
 
 restore:
-	process_saved_environ_clear(current_process);
-	current_process->saved_environ = saved_blob;
-	current_process->saved_environ_len = saved_len;
-	current_process->exec_envp_user = saved_envp_user;
+	process_saved_environ_clear(process_get_current());
+	process_get_current()->saved_environ = saved_blob;
+	process_get_current()->saved_environ_len = saved_len;
+	process_get_current()->exec_envp_user = saved_envp_user;
 
 	KTEST_END();
 }
@@ -360,16 +360,16 @@ void ktest_path_permission(void)
 	int64_t fd;
 
 	KTEST_BEGIN("path_permission");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
 	}
 
-	saved_euid = current_process->euid;
-	saved_egid = current_process->egid;
+	saved_euid = process_get_current()->euid;
+	saved_egid = process_get_current()->egid;
 
-	KASSERT_EQ(proc_pid_get_owner(current_process->task.pid,
+	KASSERT_EQ(proc_pid_get_owner(process_get_current()->task.pid,
 				      &target_uid, &target_gid), 0);
 	KASSERT_EQ(target_uid, (uid_t)saved_euid);
 	KASSERT_EQ(proc_access_path("/proc/self/environ", target_uid), 0);
@@ -402,8 +402,8 @@ void ktest_path_permission(void)
 	KASSERT_EQ(vfs_stat(fifo_path, &st), 0);
 	KASSERT_EQ(st.st_uid, (uid_t)ROOT_UID);
 	KASSERT_EQ((unsigned)(st.st_mode & 0777), 0600U);
-	current_process->euid = 1000;
-	current_process->egid = 1000;
+	process_get_current()->euid = 1000;
+	process_get_current()->egid = 1000;
 	KASSERT_EQ(sys_open("/dev/kmsg", O_RDONLY, 0), -EACCES);
 	KASSERT_EQ(sys_open(fifo_path, O_RDONLY | O_NONBLOCK, 0), -EACCES);
 
@@ -412,8 +412,8 @@ void ktest_path_permission(void)
 	if (fd > 0)
 		sys_close((int)fd);
 
-	current_process->euid = saved_euid;
-	current_process->egid = saved_egid;
+	process_get_current()->euid = saved_euid;
+	process_get_current()->egid = saved_egid;
 	KASSERT_EQ(vfs_unlink(fifo_path), 0);
 	KTEST_END();
 }
@@ -433,35 +433,35 @@ void ktest_path_permission_supplementary_group(void)
 	int64_t fd;
 
 	KTEST_BEGIN("path_permission_supplementary_group");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
 	}
 
-	saved_euid = current_process->euid;
-	saved_egid = current_process->egid;
-	saved_ngroups = current_process->ngroups;
-	saved_group = current_process->groups[0];
+	saved_euid = process_get_current()->euid;
+	saved_egid = process_get_current()->egid;
+	saved_ngroups = process_get_current()->ngroups;
+	saved_group = process_get_current()->groups[0];
 
 	KASSERT_EQ(ktest_fifo_dir(), 0);
 	(void)vfs_unlink(fifo_path);
 	KASSERT_EQ(vfs_mknod(fifo_path, S_IFIFO | 0660, 0), 0);
 	KASSERT_EQ(vfs_chown(fifo_path, ROOT_UID, 2000), 0);
-	current_process->euid = USER_UID;
-	current_process->egid = USER_GID;
-	current_process->groups[0] = 2000;
-	current_process->ngroups = 1;
+	process_get_current()->euid = USER_UID;
+	process_get_current()->egid = USER_GID;
+	process_get_current()->groups[0] = 2000;
+	process_get_current()->ngroups = 1;
 
 	fd = sys_open(fifo_path, O_RDONLY | O_NONBLOCK, 0);
 	KASSERT(fd >= 0);
 	if (fd >= 0)
 		sys_close((int)fd);
 
-	current_process->euid = saved_euid;
-	current_process->egid = saved_egid;
-	current_process->groups[0] = saved_group;
-	current_process->ngroups = saved_ngroups;
+	process_get_current()->euid = saved_euid;
+	process_get_current()->egid = saved_egid;
+	process_get_current()->groups[0] = saved_group;
+	process_get_current()->ngroups = saved_ngroups;
 	KASSERT_EQ(vfs_unlink(fifo_path), 0);
 	KTEST_END();
 }
@@ -477,7 +477,7 @@ void ktest_procfs_self_symlink(void)
 	int expect_len;
 
 	KTEST_BEGIN("procfs_self_symlink");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -486,9 +486,9 @@ void ktest_procfs_self_symlink(void)
 	name = proc_resolve_path("/proc/self", &pid);
 	KASSERT(name != NULL);
 	KASSERT(strcmp(name, "self_link") == 0);
-	KASSERT_EQ(pid, current_process->task.pid);
+	KASSERT_EQ(pid, process_get_current()->task.pid);
 
-	expect_len = ktest_pid_to_str((int)current_process->task.pid,
+	expect_len = ktest_pid_to_str((int)process_get_current()->task.pid,
 				      expect, sizeof(expect));
 	KASSERT_GT(expect_len, 0);
 
@@ -522,7 +522,7 @@ void ktest_procfs_pid_exe(void)
 	int plen;
 
 	KTEST_BEGIN("procfs_pid_exe");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -531,7 +531,7 @@ void ktest_procfs_pid_exe(void)
 	name = proc_resolve_path("/proc/self/exe", &pid);
 	KASSERT(name != NULL);
 	KASSERT(strcmp(name, "exe_link") == 0);
-	KASSERT_EQ(pid, current_process->task.pid);
+	KASSERT_EQ(pid, process_get_current()->task.pid);
 
 	memset(&st, 0, sizeof(st));
 	KASSERT_EQ(proc_stat("/proc/self/exe", &st), 0);
@@ -539,10 +539,10 @@ void ktest_procfs_pid_exe(void)
 
 	memset(linkbuf, 0, sizeof(linkbuf));
 	plen = proc_readlink("/proc/self/exe", linkbuf, sizeof(linkbuf));
-	if (current_process->exe_path[0])
+	if (process_get_current()->exe_path[0])
 	{
 		KASSERT_GT(plen, 0);
-		KASSERT(strcmp(linkbuf, current_process->exe_path) == 0);
+		KASSERT(strcmp(linkbuf, process_get_current()->exe_path) == 0);
 	}
 	else
 		KASSERT(plen < 0);
@@ -552,10 +552,10 @@ void ktest_procfs_pid_exe(void)
 
 		memset(linkbuf, 0, sizeof(linkbuf));
 		link_len = sys_readlink("/proc/self/exe", linkbuf, sizeof(linkbuf));
-		if (current_process->exe_path[0])
+		if (process_get_current()->exe_path[0])
 		{
 			KASSERT_GT(link_len, 0);
-			KASSERT(strcmp(linkbuf, current_process->exe_path) == 0);
+			KASSERT(strcmp(linkbuf, process_get_current()->exe_path) == 0);
 		}
 		else
 			KASSERT(link_len < 0);
@@ -596,7 +596,7 @@ void ktest_procfs_oom_score(void)
 	uint32_t saved_euid;
 
 	KTEST_BEGIN("procfs_oom_score");
-	if (!current_process)
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -640,13 +640,13 @@ void ktest_procfs_oom_score(void)
 	KASSERT_EQ(atoi(buf), 500);
 
 	/* Unprivileged callers may raise their own score, but not gain immunity. */
-	saved_euid = current_process->euid;
-	current_process->euid = 1000;
+	saved_euid = process_get_current()->euid;
+	process_get_current()->euid = 1000;
 	fd = sys_open(adj_path, O_RDWR, 0);
 	KASSERT_GT(fd, 0);
 	KASSERT_EQ(sys_write((int)fd, "0\n", 2), -EPERM);
 	sys_close((int)fd);
-	current_process->euid = saved_euid;
+	process_get_current()->euid = saved_euid;
 
 	/* /proc/self/oom_score is a normalised 0..1000 integer. */
 	fd = sys_open(score_path, 0, 0);

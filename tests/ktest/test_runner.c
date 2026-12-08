@@ -272,7 +272,7 @@ int kernel_test_run_all(void)
 		const struct ktest_case *tc = &ktest_cases[idx];
 
 		_ktest_failed = 0;
-		if (tc->needs_process && current_process == NULL) {
+		if (tc->needs_process && process_get_current() == NULL) {
 			skipped++;
 			klog_print("ok ");
 			ktest_print_decimal((uint32_t)(idx + 1));

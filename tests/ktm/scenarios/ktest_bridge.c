@@ -21,7 +21,7 @@
  * tests/ktest is only linked into kernel-x64-test.bin, which links the
  * IR0_KERNEL_TESTS build of this object. Production registers nothing; the
  * test kernel registers the scenario and boot_init runs it from a holder
- * process (ktest needs current_process).
+ * process (ktest needs a current process).
  */
 
 #if defined(IR0_KERNEL_TESTS)

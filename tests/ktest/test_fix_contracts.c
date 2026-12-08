@@ -166,8 +166,8 @@ void ktest_read_efault_keeps_offset(void)
 	int64_t rc;
 
 	KTEST_BEGIN("read_efault_keeps_offset");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -195,14 +195,14 @@ void ktest_read_efault_keeps_offset(void)
 	 * copy_to_user() fails after the VFS read has already advanced f_pos.
 	 */
 	bad = mm_user_va_start();
-	if (is_page_mapped_in_directory(process_pgd(current_process), bad,
+	if (is_page_mapped_in_directory(process_pgd(process_get_current()), bad,
 					NULL) == 1)
 		bad = mm_user_va_start() + 0x00B00000UL;
 
-	saved = current_process->mode;
-	current_process->mode = USER_MODE;
+	saved = process_get_current()->mode;
+	process_get_current()->mode = USER_MODE;
 	rc = sys_read((int)file_fd, (void *)bad, 2);
-	current_process->mode = saved;
+	process_get_current()->mode = saved;
 	KASSERT_EQ(rc, (int64_t)-EFAULT);
 
 	/* A failed read must not consume the file; the same bytes stay there. */
@@ -228,8 +228,8 @@ void ktest_socket_read_efault_keeps_bytes(void)
 	int64_t rc;
 
 	KTEST_BEGIN("socket_read_efault_keeps_bytes");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -246,14 +246,14 @@ void ktest_socket_read_efault_keeps_bytes(void)
 	KASSERT_EQ(sys_write(sv[0], "AB", 2), (int64_t)2);
 
 	bad = mm_user_va_start();
-	if (is_page_mapped_in_directory(process_pgd(current_process), bad,
+	if (is_page_mapped_in_directory(process_pgd(process_get_current()), bad,
 					NULL) == 1)
 		bad = mm_user_va_start() + 0x00B00000UL;
 
-	saved = current_process->mode;
-	current_process->mode = USER_MODE;
+	saved = process_get_current()->mode;
+	process_get_current()->mode = USER_MODE;
 	rc = sys_read(sv[1], (void *)bad, 2);
-	current_process->mode = saved;
+	process_get_current()->mode = saved;
 	KASSERT_EQ(rc, (int64_t)-EFAULT);
 
 	/* EFAULT must not dequeue the peer's bytes. */
@@ -274,13 +274,13 @@ void ktest_fsync_null_fd_table(void)
 	struct ir0_user_stat st;
 
 	KTEST_BEGIN("fsync_null_fd_table");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
 	}
-	files = current_process->files;
+	files = process_get_current()->files;
 	KASSERT(files != NULL);
 	if (!files)
 	{
@@ -341,8 +341,8 @@ void ktest_pipe_read_efault_keeps_bytes(void)
 	uintptr_t bad = mm_user_va_start();
 
 	KTEST_BEGIN("pipe_read_efault_keeps_bytes");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -351,14 +351,14 @@ void ktest_pipe_read_efault_keeps_bytes(void)
 	KASSERT_EQ(sys_write(pipefd[1], "AB", 2), (int64_t)2);
 	(void)sys_close(pipefd[1]);
 
-	if (is_page_mapped_in_directory(process_pgd(current_process), bad,
+	if (is_page_mapped_in_directory(process_pgd(process_get_current()), bad,
 					NULL) == 1)
 		bad = mm_user_va_start() + 0x00B00000UL;
 
-	saved = current_process->mode;
-	current_process->mode = USER_MODE;
+	saved = process_get_current()->mode;
+	process_get_current()->mode = USER_MODE;
 	rc = sys_read(pipefd[0], (void *)bad, 2);
-	current_process->mode = saved;
+	process_get_current()->mode = saved;
 	KASSERT_EQ(rc, (int64_t)-EFAULT);
 
 	memset(got, 0, sizeof(got));
@@ -381,7 +381,7 @@ void ktest_rt_sigsuspend_consumes_pending(void)
 	int64_t rc;
 
 	KTEST_BEGIN("rt_sigsuspend_consumes_pending");
-	p = current_process;
+	p = process_get_current();
 	KASSERT(p != NULL);
 	if (!p)
 	{
@@ -451,25 +451,25 @@ void ktest_futex_interrupted_wait_frees_slot(void)
 	uint64_t saved_mask;
 
 	KTEST_BEGIN("futex_interrupted_wait_frees_slot");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
 	}
 
 	futex_word = 0;
-	saved_pending = current_process->signal_pending;
-	saved_mask = current_process->signal_mask;
-	current_process->signal_mask &= ~SIGNAL_MASK(SIGUSR1);
+	saved_pending = process_get_current()->signal_pending;
+	saved_mask = process_get_current()->signal_mask;
+	process_get_current()->signal_mask &= ~SIGNAL_MASK(SIGUSR1);
 	ir0_futex_before_sleep = futex_signal_on_sleep;
-	rc = ir0_futex_wait(current_process, &futex_word, 0, 0,
+	rc = ir0_futex_wait(process_get_current(), &futex_word, 0, 0,
 			    FUTEX_BITSET_MATCH_ANY, IR0_FUTEX_NO_TIMEOUT);
 	ir0_futex_before_sleep = NULL;
-	current_process->signal_pending = saved_pending;
-	current_process->signal_mask = saved_mask;
+	process_get_current()->signal_pending = saved_pending;
+	process_get_current()->signal_mask = saved_mask;
 	KASSERT_EQ(rc, -ERESTARTSYS);
-	KASSERT_EQ(ir0_futex_wake(current_process, &futex_word, 0, 1,
+	KASSERT_EQ(ir0_futex_wake(process_get_current(), &futex_word, 0, 1,
 				  FUTEX_BITSET_MATCH_ANY), 0);
 	KTEST_END();
 }
@@ -481,8 +481,8 @@ void ktest_futex_exit_drop_frees_slot(void)
 	uint64_t saved_mask;
 
 	KTEST_BEGIN("futex_exit_drop_frees_slot");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -490,18 +490,18 @@ void ktest_futex_exit_drop_frees_slot(void)
 
 	futex_word = 0;
 	futex_drop_wake = -1;
-	saved_pending = current_process->signal_pending;
-	saved_mask = current_process->signal_mask;
-	current_process->signal_mask &= ~SIGNAL_MASK(SIGUSR1);
+	saved_pending = process_get_current()->signal_pending;
+	saved_mask = process_get_current()->signal_mask;
+	process_get_current()->signal_mask &= ~SIGNAL_MASK(SIGUSR1);
 	ir0_futex_before_sleep = futex_drop_on_sleep;
-	rc = ir0_futex_wait(current_process, &futex_word, 0, 0,
+	rc = ir0_futex_wait(process_get_current(), &futex_word, 0, 0,
 			    FUTEX_BITSET_MATCH_ANY, IR0_FUTEX_NO_TIMEOUT);
 	ir0_futex_before_sleep = NULL;
-	current_process->signal_pending = saved_pending;
-	current_process->signal_mask = saved_mask;
+	process_get_current()->signal_pending = saved_pending;
+	process_get_current()->signal_mask = saved_mask;
 	KASSERT_EQ(rc, -ERESTARTSYS);
 	KASSERT_EQ(futex_drop_wake, 0);
-	KASSERT_EQ(ir0_futex_wake(current_process, &futex_word, 0, 1,
+	KASSERT_EQ(ir0_futex_wake(process_get_current(), &futex_word, 0, 1,
 				  FUTEX_BITSET_MATCH_ANY), 0);
 	KTEST_END();
 }
@@ -527,8 +527,8 @@ void ktest_futex_pending_signal_skips_sleep(void)
 	uint64_t saved_mask;
 
 	KTEST_BEGIN("futex_pending_signal_skips_sleep");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -536,19 +536,19 @@ void ktest_futex_pending_signal_skips_sleep(void)
 
 	futex_word = 0;
 	futex_presleep_calls = 0;
-	saved_pending = current_process->signal_pending;
-	saved_mask = current_process->signal_mask;
-	current_process->signal_mask &= ~SIGNAL_MASK(SIGUSR1);
-	current_process->signal_pending |= SIGNAL_MASK(SIGUSR1);
+	saved_pending = process_get_current()->signal_pending;
+	saved_mask = process_get_current()->signal_mask;
+	process_get_current()->signal_mask &= ~SIGNAL_MASK(SIGUSR1);
+	process_get_current()->signal_pending |= SIGNAL_MASK(SIGUSR1);
 	ir0_futex_before_sleep = futex_count_sleep;
-	rc = ir0_futex_wait(current_process, &futex_word, 0, 0,
+	rc = ir0_futex_wait(process_get_current(), &futex_word, 0, 0,
 			    FUTEX_BITSET_MATCH_ANY, IR0_FUTEX_NO_TIMEOUT);
 	ir0_futex_before_sleep = NULL;
-	current_process->signal_pending = saved_pending;
-	current_process->signal_mask = saved_mask;
+	process_get_current()->signal_pending = saved_pending;
+	process_get_current()->signal_mask = saved_mask;
 	KASSERT_EQ(rc, -ERESTARTSYS);
 	KASSERT_EQ(futex_presleep_calls, 0);
-	KASSERT_EQ(ir0_futex_wake(current_process, &futex_word, 0, 1,
+	KASSERT_EQ(ir0_futex_wake(process_get_current(), &futex_word, 0, 1,
 				  FUTEX_BITSET_MATCH_ANY), 0);
 	KTEST_END();
 }
@@ -567,8 +567,8 @@ void ktest_ipc_read_rechecks_after_enqueue(void)
 	ssize_t n;
 
 	KTEST_BEGIN("ipc_read_rechecks_after_enqueue");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -588,7 +588,7 @@ void ktest_ipc_read_rechecks_after_enqueue(void)
 	ipc_sleep_recheck_probe = NULL;
 	KASSERT_EQ(n, (ssize_t)1);
 	KASSERT(got == 'Z');
-	KASSERT_EQ((unsigned)current_process->state, (unsigned)PROCESS_READY);
+	KASSERT_EQ((unsigned)process_get_current()->state, (unsigned)PROCESS_READY);
 	ipc_channel_destroy(channel);
 	KTEST_END();
 }
@@ -601,8 +601,8 @@ void ktest_ipc_wait_queue_tail_survives_exit_purge(void)
 	uint32_t id = 0x4b54514eu; /* "KTQN" */
 
 	KTEST_BEGIN("ipc_wait_queue_tail_survives_exit_purge");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -617,20 +617,20 @@ void ktest_ipc_wait_queue_tail_survives_exit_purge(void)
 		return;
 	}
 	ipc_channel_ref(channel);
-	wait_queue_add(&channel->read_queue, current_process);
+	wait_queue_add(&channel->read_queue, process_get_current());
 	wait_queue_add(&channel->read_queue, &exiting);
 	ipc_purge_waiters_for_process(&exiting);
 	wait_queue_add(&channel->read_queue, &newcomer);
 	KASSERT(channel->read_queue.head != NULL);
 	KASSERT(channel->read_queue.tail != NULL);
-	KASSERT(channel->read_queue.head->process == current_process);
+	KASSERT(channel->read_queue.head->process == process_get_current());
 	KASSERT(channel->read_queue.tail->process == &newcomer);
 	KASSERT(channel->read_queue.head->next == channel->read_queue.tail);
 	/* Purge both nodes before dropping the only channel reference, so teardown
 	 * does not schedule synthetic test processes. */
 	ipc_purge_waiters_for_process(&newcomer);
-	ipc_purge_waiters_for_process(current_process);
-	process_set_sched_state(current_process, PROCESS_READY);
+	ipc_purge_waiters_for_process(process_get_current());
+	process_set_sched_state(process_get_current(), PROCESS_READY);
 	ipc_channel_unref(channel);
 	KTEST_END();
 }
@@ -781,8 +781,8 @@ void ktest_map_fixed_aborts_when_unmap_fails(void)
 	const int prot = PROT_READ | PROT_WRITE;
 
 	KTEST_BEGIN("map_fixed_aborts_when_unmap_fails");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -798,7 +798,7 @@ void ktest_map_fixed_aborts_when_unmap_fails(void)
 
 	base = (uintptr_t)region;
 	map_fixed_fail_va = base + PAGE_SIZE_4KB;
-	kept = paging_get_pte(process_pgd(current_process), map_fixed_fail_va);
+	kept = paging_get_pte(process_pgd(process_get_current()), map_fixed_fail_va);
 	KASSERT(kept != NULL);
 	if (!kept)
 	{
@@ -813,9 +813,9 @@ void ktest_map_fixed_aborts_when_unmap_fails(void)
 	paging_unmap_test_hook = NULL;
 
 	KASSERT(fixed == (void *)(intptr_t)(-ENOMEM));
-	KASSERT(is_page_mapped_in_directory(process_pgd(current_process), base,
+	KASSERT(is_page_mapped_in_directory(process_pgd(process_get_current()), base,
 					    NULL) != 1);
-	kept = paging_get_pte(process_pgd(current_process), map_fixed_fail_va);
+	kept = paging_get_pte(process_pgd(process_get_current()), map_fixed_fail_va);
 	KASSERT(kept != NULL);
 	if (kept)
 		KASSERT_EQ(*kept, kept_pte);

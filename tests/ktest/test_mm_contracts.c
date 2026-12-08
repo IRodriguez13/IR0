@@ -63,18 +63,18 @@ void ktest_usercopy_explicit_mm_range_contract(void)
 	KASSERT(clear_user_mm(invalid_root, UINTPTR_MAX - 1, 4) != 0);
 
 	/* Kernel-mode harness exercises the bounded C-string semantics. */
-	KASSERT(current_process != NULL);
-	if (current_process)
+	KASSERT(process_get_current() != NULL);
+	if (process_get_current())
 	{
-		saved_mode = current_process->mode;
-		current_process->mode = KERNEL_MODE;
+		saved_mode = process_get_current()->mode;
+		process_get_current()->mode = KERNEL_MODE;
 		KASSERT_EQ(strncpy_from_user(string_buf, "abc",
 					     sizeof(string_buf)), 3);
 		KASSERT_EQ(strcmp(string_buf, "abc"), 0);
 		KASSERT_EQ(strncpy_from_user(string_buf, "abcd",
 					     sizeof(string_buf)), 4);
 		KASSERT_EQ(strncpy_from_user(string_buf, "abc", 0), 0);
-		current_process->mode = saved_mode;
+		process_get_current()->mode = saved_mode;
 	}
 
 	KTEST_END();
@@ -82,9 +82,9 @@ void ktest_usercopy_explicit_mm_range_contract(void)
 
 static int ktest_mm_pte_flags(uintptr_t va, uint64_t *flags)
 {
-	if (!current_process || !process_pgd(current_process))
+	if (!process_get_current() || !process_pgd(process_get_current()))
 		return 0;
-	return is_page_mapped_in_directory(process_pgd(current_process), va,
+	return is_page_mapped_in_directory(process_pgd(process_get_current()), va,
 					   flags) == 1;
 }
 
@@ -105,7 +105,7 @@ static void *ktest_mm_mmap_anon(size_t len, int prot, int flags)
  */
 static void ktest_mm_drop_vmas(uintptr_t start, uintptr_t end)
 {
-	struct mmap_region **link = process_mmap_list_p(current_process);
+	struct mmap_region **link = process_mmap_list_p(process_get_current());
 
 	if (!link)
 		return;
@@ -128,7 +128,7 @@ static void ktest_mm_drop_vmas(uintptr_t start, uintptr_t end)
 
 static void ktest_mm_cleanup(uintptr_t base, size_t len)
 {
-	address_space_root_t root = process_pgd(current_process);
+	address_space_root_t root = process_pgd(process_get_current());
 	size_t off;
 
 	for (off = 0; off < len; off += PAGE_SIZE_4KB)
@@ -150,23 +150,23 @@ void ktest_munmap_partial_preserves_vma(void)
 	int rc;
 
 	KTEST_BEGIN("munmap_partial_preserves_vma");
-	KASSERT(current_process != NULL);
+	KASSERT(process_get_current() != NULL);
 
-	saved_heap_start = process_heap_start(current_process);
-	saved_heap_end = process_heap_end(current_process);
-	saved_mmap_base = process_mmap_base(current_process);
-	process_set_heap_start(current_process, KTEST_INITIAL_BRK);
-	process_set_heap_end(current_process, KTEST_INITIAL_BRK);
-	process_set_mmap_base(current_process, 0);
+	saved_heap_start = process_heap_start(process_get_current());
+	saved_heap_end = process_heap_end(process_get_current());
+	saved_mmap_base = process_mmap_base(process_get_current());
+	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(4 * PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
 	KASSERT(region != NULL && region != (void *)(intptr_t)-1);
 	if (region == NULL || region == (void *)(intptr_t)-1)
 	{
-		process_set_heap_start(current_process, saved_heap_start);
-		process_set_heap_end(current_process, saved_heap_end);
-		process_set_mmap_base(current_process, saved_mmap_base);
+		process_set_heap_start(process_get_current(), saved_heap_start);
+		process_set_heap_end(process_get_current(), saved_heap_end);
+		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
@@ -196,9 +196,9 @@ void ktest_munmap_partial_preserves_vma(void)
 
 	ktest_mm_cleanup(base, 4 * PAGE_SIZE_4KB);
 
-	process_set_heap_start(current_process, saved_heap_start);
-	process_set_heap_end(current_process, saved_heap_end);
-	process_set_mmap_base(current_process, saved_mmap_base);
+	process_set_heap_start(process_get_current(), saved_heap_start);
+	process_set_heap_end(process_get_current(), saved_heap_end);
+	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 
@@ -214,23 +214,23 @@ void ktest_mmap_fixed_partial_overlap_preserves_vma(void)
 	int rc;
 
 	KTEST_BEGIN("mmap_fixed_partial_overlap_preserves_vma");
-	KASSERT(current_process != NULL);
+	KASSERT(process_get_current() != NULL);
 
-	saved_heap_start = process_heap_start(current_process);
-	saved_heap_end = process_heap_end(current_process);
-	saved_mmap_base = process_mmap_base(current_process);
-	process_set_heap_start(current_process, KTEST_INITIAL_BRK);
-	process_set_heap_end(current_process, KTEST_INITIAL_BRK);
-	process_set_mmap_base(current_process, 0);
+	saved_heap_start = process_heap_start(process_get_current());
+	saved_heap_end = process_heap_end(process_get_current());
+	saved_mmap_base = process_mmap_base(process_get_current());
+	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(4 * PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
 	KASSERT(region != NULL && region != (void *)(intptr_t)-1);
 	if (region == NULL || region == (void *)(intptr_t)-1)
 	{
-		process_set_heap_start(current_process, saved_heap_start);
-		process_set_heap_end(current_process, saved_heap_end);
-		process_set_mmap_base(current_process, saved_mmap_base);
+		process_set_heap_start(process_get_current(), saved_heap_start);
+		process_set_heap_end(process_get_current(), saved_heap_end);
+		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
@@ -269,9 +269,9 @@ void ktest_mmap_fixed_partial_overlap_preserves_vma(void)
 	}
 	ktest_mm_cleanup(base, 4 * PAGE_SIZE_4KB);
 
-	process_set_heap_start(current_process, saved_heap_start);
-	process_set_heap_end(current_process, saved_heap_end);
-	process_set_mmap_base(current_process, saved_mmap_base);
+	process_set_heap_start(process_get_current(), saved_heap_start);
+	process_set_heap_end(process_get_current(), saved_heap_end);
+	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 
@@ -443,23 +443,23 @@ void ktest_mprotect_updates_maps(void)
 	int rc;
 
 	KTEST_BEGIN("mprotect_updates_maps");
-	KASSERT(current_process != NULL);
+	KASSERT(process_get_current() != NULL);
 
-	saved_heap_start = process_heap_start(current_process);
-	saved_heap_end = process_heap_end(current_process);
-	saved_mmap_base = process_mmap_base(current_process);
-	process_set_heap_start(current_process, KTEST_INITIAL_BRK);
-	process_set_heap_end(current_process, KTEST_INITIAL_BRK);
-	process_set_mmap_base(current_process, 0);
+	saved_heap_start = process_heap_start(process_get_current());
+	saved_heap_end = process_heap_end(process_get_current());
+	saved_mmap_base = process_mmap_base(process_get_current());
+	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(3 * PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
 	KASSERT(region != NULL && region != (void *)(intptr_t)-1);
 	if (region == NULL || region == (void *)(intptr_t)-1)
 	{
-		process_set_heap_start(current_process, saved_heap_start);
-		process_set_heap_end(current_process, saved_heap_end);
-		process_set_mmap_base(current_process, saved_mmap_base);
+		process_set_heap_start(process_get_current(), saved_heap_start);
+		process_set_heap_end(process_get_current(), saved_heap_end);
+		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
@@ -505,9 +505,9 @@ void ktest_mprotect_updates_maps(void)
 	KASSERT_EQ(sys_munmap(region, 3 * PAGE_SIZE_4KB), 0);
 	ktest_mm_cleanup(base, 3 * PAGE_SIZE_4KB);
 
-	process_set_heap_start(current_process, saved_heap_start);
-	process_set_heap_end(current_process, saved_heap_end);
-	process_set_mmap_base(current_process, saved_mmap_base);
+	process_set_heap_start(process_get_current(), saved_heap_start);
+	process_set_heap_end(process_get_current(), saved_heap_end);
+	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 
@@ -523,29 +523,29 @@ void ktest_mprotect_preserves_cow(void)
 	int rc;
 
 	KTEST_BEGIN("mprotect_preserves_cow");
-	KASSERT(current_process != NULL);
+	KASSERT(process_get_current() != NULL);
 
-	saved_heap_start = process_heap_start(current_process);
-	saved_heap_end = process_heap_end(current_process);
-	saved_mmap_base = process_mmap_base(current_process);
-	process_set_heap_start(current_process, KTEST_INITIAL_BRK);
-	process_set_heap_end(current_process, KTEST_INITIAL_BRK);
-	process_set_mmap_base(current_process, 0);
+	saved_heap_start = process_heap_start(process_get_current());
+	saved_heap_end = process_heap_end(process_get_current());
+	saved_mmap_base = process_mmap_base(process_get_current());
+	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
+	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
 	KASSERT(region != NULL && region != (void *)(intptr_t)-1);
 	if (region == NULL || region == (void *)(intptr_t)-1)
 	{
-		process_set_heap_start(current_process, saved_heap_start);
-		process_set_heap_end(current_process, saved_heap_end);
-		process_set_mmap_base(current_process, saved_mmap_base);
+		process_set_heap_start(process_get_current(), saved_heap_start);
+		process_set_heap_end(process_get_current(), saved_heap_end);
+		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
 	base = (uintptr_t)region;
 
-	pte = paging_get_pte(process_pgd(current_process), base);
+	pte = paging_get_pte(process_pgd(process_get_current()), base);
 	KASSERT(pte != NULL);
 	if (pte)
 	{
@@ -572,9 +572,9 @@ void ktest_mprotect_preserves_cow(void)
 	KASSERT_EQ(sys_munmap(region, PAGE_SIZE_4KB), 0);
 	ktest_mm_cleanup(base, PAGE_SIZE_4KB);
 
-	process_set_heap_start(current_process, saved_heap_start);
-	process_set_heap_end(current_process, saved_heap_end);
-	process_set_mmap_base(current_process, saved_mmap_base);
+	process_set_heap_start(process_get_current(), saved_heap_start);
+	process_set_heap_end(process_get_current(), saved_heap_end);
+	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 
@@ -593,8 +593,8 @@ void ktest_cow_write_fault_drops_old_once(void)
 	struct page_fault_info info;
 
 	KTEST_BEGIN("cow_write_fault_drops_old_once");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -623,7 +623,7 @@ void ktest_cow_write_fault_drops_old_once(void)
 	info.present = 0;
 	mm_page_fault_handle(&info, irq_frame);
 
-	pte = paging_get_pte(process_pgd(current_process), base);
+	pte = paging_get_pte(process_pgd(process_get_current()), base);
 	KASSERT(pte != NULL && pte_present(*pte));
 	if (pte && pte_present(*pte))
 	{
@@ -634,7 +634,7 @@ void ktest_cow_write_fault_drops_old_once(void)
 		 * user VA would fault on the active CR3. Walk the process root
 		 * instead, as the uaccess layer does.
 		 */
-		KASSERT_EQ(copy_to_user_mm(process_pgd(current_process), base,
+		KASSERT_EQ(copy_to_user_mm(process_pgd(process_get_current()), base,
 					   "AB", 2), 0);
 
 		/* Simulate a fork-shared page: read-only plus the COW bit. */
@@ -654,7 +654,7 @@ void ktest_cow_write_fault_drops_old_once(void)
 		KASSERT(ktest_mm_pte_flags(base, &flags));
 		KASSERT((flags & PAGE_COW) == 0);
 		KASSERT((flags & PAGE_RW) != 0);
-		KASSERT_EQ(copy_from_user_mm(process_pgd(current_process), base,
+		KASSERT_EQ(copy_from_user_mm(process_pgd(process_get_current()), base,
 					     verify, sizeof(verify)), 0);
 		KASSERT(memcmp(verify, "AB", sizeof(verify)) == 0);
 	}
@@ -680,8 +680,8 @@ void ktest_copy_to_user_cow_break_drops_old_once(void)
 	char verify[2] = { 0 };
 
 	KTEST_BEGIN("copy_to_user_cow_break_drops_old_once");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -707,21 +707,21 @@ void ktest_copy_to_user_cow_break_drops_old_once(void)
 	info.present = 0;
 	mm_page_fault_handle(&info, irq_frame);
 
-	pte = paging_get_pte(process_pgd(current_process), base);
+	pte = paging_get_pte(process_pgd(process_get_current()), base);
 	KASSERT(pte != NULL && pte_present(*pte));
 	if (pte && pte_present(*pte))
 	{
 		/* Simulate a fork-shared page: read-only plus the COW bit. */
 		mm_pte_mark_cow(pte);
 
-		KASSERT_EQ(copy_to_user_mm(process_pgd(current_process), base,
+		KASSERT_EQ(copy_to_user_mm(process_pgd(process_get_current()), base,
 					   "CD", 2), 0);
 
 		flags = 0;
 		KASSERT(ktest_mm_pte_flags(base, &flags));
 		KASSERT((flags & PAGE_COW) == 0);
 		KASSERT((flags & PAGE_RW) != 0);
-		KASSERT_EQ(copy_from_user_mm(process_pgd(current_process), base,
+		KASSERT_EQ(copy_from_user_mm(process_pgd(process_get_current()), base,
 					     verify, sizeof(verify)), 0);
 		KASSERT(memcmp(verify, "CD", sizeof(verify)) == 0);
 	}

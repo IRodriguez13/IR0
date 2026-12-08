@@ -36,7 +36,7 @@ static void ktest_switch_child_entry(void)
 	switch_child_ran = 1;
 	switch_child_saw_holder_on_cpu = atomic_read(&switch_holder->task.on_cpu);
 	switch_child_saw_self_on_cpu =
-		atomic_read(&current_process->task.on_cpu);
+		atomic_read(&process_get_current()->task.on_cpu);
 	switch_child_saw_pending = cpu_local()->switch_pending;
 	sched_switch_to(switch_holder);
 	panic("sched_finish_switch: the parked child was resumed");
@@ -63,7 +63,7 @@ void ktest_sched_finish_switch(void)
 	int status = -1;
 
 	KTEST_BEGIN("sched_finish_switch");
-	switch_holder = current_process;
+	switch_holder = process_get_current();
 	KASSERT(switch_holder != NULL);
 	if (!switch_holder)
 	{
@@ -108,7 +108,7 @@ void ktest_sched_finish_switch(void)
 	KASSERT_EQ(switch_child_saw_holder_on_cpu, 0);
 	KASSERT_EQ(switch_child_saw_self_on_cpu, 1);
 	KASSERT_EQ(switch_child_saw_pending, 0);
-	KASSERT(current_process == switch_holder);
+	KASSERT(process_get_current() == switch_holder);
 	KASSERT_EQ(holder_on_cpu, 1);
 	KASSERT_EQ(child_on_cpu, 0);
 	KASSERT_EQ(pending, 0);

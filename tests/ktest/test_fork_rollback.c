@@ -151,7 +151,7 @@ static int frb_world_setup(struct frb_world *w)
 
 	memset(w, 0, sizeof(*w));
 	w->fd = -1;
-	w->parent = current_process;
+	w->parent = process_get_current();
 	if (!w->parent || !process_pgd(w->parent) || !w->parent->files)
 		return -1;
 	root = process_pgd(w->parent);

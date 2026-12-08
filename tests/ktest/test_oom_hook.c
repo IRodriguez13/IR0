@@ -56,8 +56,8 @@ void ktest_oom_reclaim_before_kill(void)
 	int rc;
 
 	KTEST_BEGIN("oom_reclaim_before_kill");
-	KASSERT(current_process != NULL);
-	if (!current_process)
+	KASSERT(process_get_current() != NULL);
+	if (!process_get_current())
 	{
 		KTEST_END();
 		return;
@@ -73,14 +73,14 @@ void ktest_oom_reclaim_before_kill(void)
 	KASSERT_EQ(mm_reclaim_run(UINT64_MAX, &drained), 0);
 	oom_stock_left = 1;
 	kills = oom_kill_count();
-	saved = current_process->mode;
-	current_process->mode = USER_MODE;
-	rc = oom_handle_alloc_failure(current_process, "ktest-demand-zero");
-	current_process->mode = saved;
+	saved = process_get_current()->mode;
+	process_get_current()->mode = USER_MODE;
+	rc = oom_handle_alloc_failure(process_get_current(), "ktest-demand-zero");
+	process_get_current()->mode = saved;
 
 	KASSERT_EQ(rc, 0);
 	KASSERT_EQ(oom_stock_left, (uint64_t)0);
 	KASSERT_EQ(oom_kill_count(), kills);
-	KASSERT_EQ(current_process->signal_pending, (uint32_t)0);
+	KASSERT_EQ(process_get_current()->signal_pending, (uint32_t)0);
 	KTEST_END();
 }
