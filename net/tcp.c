@@ -36,16 +36,16 @@ static int tcp_consume_connect_sigalrm(void)
 {
 	uint64_t pend;
 
-	if (!current_process)
+	if (!process_get_current())
 		return 0;
-	pend = signal_pending_set(current_process);
+	pend = signal_pending_set(process_get_current());
 	if ((pend & SIGNAL_MASK(SIGALRM)) == 0)
 		return 0;
 	if ((pend & ~(SIGNAL_MASK(SIGALRM) | SIGNAL_MASK(SIGCHLD))) != 0)
 		return 0;
-	signal_flush(current_process, SIGNAL_MASK(SIGALRM));
-	current_process->it_real_expire_ms = 0;
-	current_process->it_real_interval_ms = 0;
+	signal_flush(process_get_current(), SIGNAL_MASK(SIGALRM));
+	process_get_current()->it_real_expire_ms = 0;
+	process_get_current()->it_real_interval_ms = 0;
 	return 1;
 }
 
@@ -392,7 +392,7 @@ int tcp_wire_connect(ip4_addr_t peer_ip, uint16_t peer_port,
 	if (!local_port_out || !seq_out || !ack_out || peer_port == 0)
 		return -EINVAL;
 
-	my_pid = current_process ? (uint32_t)current_process->task.pid : 0;
+	my_pid = process_get_current() ? (uint32_t)process_get_current()->task.pid : 0;
 
 	/*
 	 * One outbound association at a time. Concurrent connect(2) calls
@@ -457,8 +457,8 @@ int tcp_wire_connect(ip4_addr_t peer_ip, uint16_t peer_port,
 			return -ETIMEDOUT;
 		}
 
-		if (current_process &&
-		    signal_pending(current_process))
+		if (process_get_current() &&
+		    signal_pending(process_get_current()))
 		{
 			tcp_pending_clear();
 			g_tcp_connect_owner = 0;

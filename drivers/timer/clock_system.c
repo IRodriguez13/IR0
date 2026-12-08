@@ -200,7 +200,7 @@ uint32_t clock_get_timer_frequency(void)
  */
 int clock_sleep(uint32_t milliseconds)
 {
-	if (!current_process)
+	if (!process_get_current())
 	{
 		udelay((unsigned long)milliseconds * 1000UL);
 		return 0;
@@ -247,7 +247,7 @@ void clock_tick(void)
 	 * read 0% on a quiet desktop while the idle task was actually running.
 	 */
 	{
-		process_t *cur = current_process;
+		process_t *cur = process_get_current();
 
 		if (!cur || clock_comm_is_idle(cur->comm))
 		{

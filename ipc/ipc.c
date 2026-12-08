@@ -538,7 +538,7 @@ static void ipc_channel_sleep(ipc_channel_t *channel, wait_queue_t *wq,
 	unsigned long irq_flags;
 	int proceed;
 
-	wait_queue_add(wq, current_process);
+	wait_queue_add(wq, process_get_current());
 	if (ipc_sleep_recheck_probe)
 		ipc_sleep_recheck_probe(channel);
 
@@ -551,11 +551,11 @@ static void ipc_channel_sleep(ipc_channel_t *channel, wait_queue_t *wq,
 
 	if (proceed)
 	{
-		wait_queue_remove_process(wq, current_process);
-		process_set_sched_state(current_process, PROCESS_READY);
+		wait_queue_remove_process(wq, process_get_current());
+		process_set_sched_state(process_get_current(), PROCESS_READY);
 		return;
 	}
-	if (current_process->state == PROCESS_BLOCKED)
+	if (process_get_current()->state == PROCESS_BLOCKED)
 		schedule();
 }
 
@@ -567,7 +567,7 @@ ssize_t ipc_channel_read(ipc_channel_t *channel, void *buf, size_t count)
     if (!channel || !buf || count == 0)
         return -1;
 
-    if (!current_process)
+    if (!process_get_current())
         return -1;
 
     channel->readers++;
@@ -608,7 +608,7 @@ ssize_t ipc_channel_write(ipc_channel_t *channel, const void *buf, size_t count)
     if (!channel || !buf || count == 0)
         return -1;
 
-    if (!current_process)
+    if (!process_get_current())
         return -1;
 
     channel->writers++;

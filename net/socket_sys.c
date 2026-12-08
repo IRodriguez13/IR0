@@ -104,8 +104,8 @@ static int unix_addr_get(union sock_kaddr *k, socklen_t len,
 	memcpy(ua->sun_path, k->sun.sun_path, plen);
 	ua->sun_len = offsetof(struct sockaddr_un, sun_path) + plen + 1;
 	rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, k->sun.sun_path, resolved,
-				  sizeof(resolved), current_process->cwd,
-				  current_process->root);
+				  sizeof(resolved), process_get_current()->cwd,
+				  process_get_current()->root);
 	if (rc != 0)
 		return rc;
 	plen = strlen(resolved);
@@ -225,7 +225,7 @@ static int sock_alloc_fd_flags(void *sock, int is_stream, int type_flags)
 	fd_entry_t *fd_table;
 	int fd;
 
-	if (!sock || !current_process)
+	if (!sock || !process_get_current())
 		return -EINVAL;
 
 	fd = fd_alloc_lowest(3);
@@ -263,7 +263,7 @@ static int sock_fd_check(int fd)
 {
 	fd_entry_t *fd_table;
 
-	if (!current_process || fd < 0 || fd >= ir0_fd_span())
+	if (!process_get_current() || fd < 0 || fd >= ir0_fd_span())
 		return -EBADF;
 	fd_table = get_process_fd_table();
 	if (!fd_table[fd].in_use)
@@ -278,7 +278,7 @@ static struct sock_udp *sock_fd_lookup(int fd)
 	fd_entry_t *fd_table;
 	void *p;
 
-	if (!current_process)
+	if (!process_get_current())
 		return NULL;
 	if (fd < 0 || fd >= ir0_fd_span())
 		return NULL;
@@ -298,7 +298,7 @@ static struct sock_icmp *sock_icmp_fd_lookup(int fd)
 	fd_entry_t *fd_table;
 	void *p;
 
-	if (!current_process)
+	if (!process_get_current())
 		return NULL;
 	if (fd < 0 || fd >= ir0_fd_span())
 		return NULL;
@@ -316,7 +316,7 @@ static struct sock_stream *sock_stream_fd_lookup(int fd)
 	fd_entry_t *fd_table;
 	void *p;
 
-	if (!current_process)
+	if (!process_get_current())
 		return NULL;
 	if (fd < 0 || fd >= ir0_fd_span())
 		return NULL;
@@ -385,7 +385,7 @@ static ssize_t unix_dgram_send(int fd, struct sock_stream *ss,
 			return n;
 		if (sock_nonblock_fd(fd, flags))
 			return -EAGAIN;
-		if (signal_pending(current_process))
+		if (signal_pending(process_get_current()))
 			return -EINTR;
 		{
 			int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -460,7 +460,7 @@ int64_t sys_socket(int domain, int type, int protocol)
 	return -ENOSYS;
 #endif
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	ret = sock_create_check(domain, type, protocol);
 	if (ret < 0)
@@ -511,7 +511,7 @@ int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
 	return -ENOSYS;
 #endif
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	err = sock_fd_check(fd);
 	if (err < 0)
@@ -599,7 +599,7 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 	return -ENOSYS;
 #endif
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	/* Linux import_ubuf(): a zero length needs no buffer, NULL included. */
@@ -741,7 +741,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 	return -ENOSYS;
 #endif
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	err = sock_fd_check(fd);
@@ -768,7 +768,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 				return -EAGAIN;
 			if (deadline && clock_get_uptime_milliseconds() >= deadline)
 				return -EAGAIN; /* Linux SO_RCVTIMEO → EAGAIN */
-			if (signal_pending(current_process))
+			if (signal_pending(process_get_current()))
 				return -EINTR;
 			{
 				int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -822,7 +822,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 				kfree(kbuf);
 				return -EAGAIN;
 			}
-			if (signal_pending(current_process))
+			if (signal_pending(process_get_current()))
 			{
 				kfree(kbuf);
 				return -EINTR;
@@ -836,7 +836,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 					return sleep_ret;
 				}
 			}
-			if (signal_pending(current_process))
+			if (signal_pending(process_get_current()))
 			{
 				kfree(kbuf);
 				return -EINTR;
@@ -934,7 +934,7 @@ int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 	return -ENOSYS;
 #endif
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	err = sock_fd_check(fd);
 	if (err < 0)
@@ -991,7 +991,7 @@ int64_t sys_listen(int fd, int backlog)
 	(void)backlog;
 	return -ENOSYS;
 #endif
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	err = sock_fd_check(fd);
 	if (err < 0)
@@ -1020,7 +1020,7 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 	return -ENOSYS;
 #endif
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK))
 		return -EINVAL;
@@ -1049,7 +1049,7 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 			break;
 		if (sock_nonblock_fd(fd, 0) || (flags & SOCK_NONBLOCK))
 			return -EAGAIN;
-		if (signal_pending(current_process))
+		if (signal_pending(process_get_current()))
 			return -EINTR;
 #if CONFIG_ENABLE_NETWORKING
 		net_stack_poll();
@@ -1117,7 +1117,7 @@ int64_t sys_socketpair(int domain, int type, int protocol, int *sv)
 	return -ENOSYS;
 #endif
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (type & ~(SOCK_TYPE_MASK | SOCK_CLOEXEC | SOCK_NONBLOCK))
 		return -EINVAL;
@@ -1451,7 +1451,7 @@ static ssize_t unix_dgram_recvmsg(int fd, struct sock_stream *ss,
 			break;
 		if (sock_nonblock_fd(fd, flags))
 			break;
-		if (signal_pending(current_process))
+		if (signal_pending(process_get_current()))
 		{
 			n = -EINTR;
 			break;
@@ -1536,7 +1536,7 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 #endif
 	scm_rights_ensure_dtor();
 	(void)flags;
-	if (!current_process || !umsg)
+	if (!process_get_current() || !umsg)
 		return -EFAULT;
 	err = sock_fd_check(fd);
 	if (err < 0)
@@ -1670,7 +1670,7 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	return -ENOSYS;
 #endif
 	scm_rights_ensure_dtor();
-	if (!current_process || !umsg)
+	if (!process_get_current() || !umsg)
 		return -EFAULT;
 	err = sock_fd_check(fd);
 	if (err < 0)
@@ -1745,7 +1745,7 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 			/* Linux may return an already received prefix immediately. */
 			if (total > 0 || rights > 0 || nonblock)
 				break;
-			if (signal_pending(current_process))
+			if (signal_pending(process_get_current()))
 				return -EINTR;
 			{
 				int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -1842,7 +1842,7 @@ int64_t sys_shutdown(int fd, int how)
 	(void)how;
 	return -ENOSYS;
 #endif
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	err = sock_fd_check(fd);
 	if (err < 0)

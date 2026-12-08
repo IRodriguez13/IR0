@@ -26,7 +26,7 @@ int64_t syscalls_read_stdio_stdin(void *buf, size_t count)
 	size_t max_read = (count < sizeof(kbuf)) ? count : sizeof(kbuf);
 	int64_t ret;
 
-	if (!current_process || !buf)
+	if (!process_get_current() || !buf)
 		return -EFAULT;
 
 	ret = ir0_console_read(kbuf, max_read, 0);

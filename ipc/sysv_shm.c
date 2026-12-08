@@ -317,11 +317,11 @@ int64_t sys_shmget(int key, size_t size, int shmflg)
 	free_slot->key = key;
 	free_slot->id = g_next_id++;
 	free_slot->npages = npages;
-	free_slot->cpid = (int)process_pid(current_process);
+	free_slot->cpid = (int)process_pid(process_get_current());
 	free_slot->mode = (int)(shmflg & 0777);
 	free_slot->ctime = shm_now();
-	free_slot->uid = current_process ? (int)current_process->euid : 0;
-	free_slot->gid = current_process ? (int)current_process->egid : 0;
+	free_slot->uid = process_get_current() ? (int)process_get_current()->euid : 0;
+	free_slot->gid = process_get_current() ? (int)process_get_current()->egid : 0;
 	return free_slot->id;
 }
 
@@ -335,7 +335,7 @@ int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
 	size_t len;
 	uint64_t prot;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	/* SHM_RND and a chosen address are not implemented. */
 	if (shmaddr != NULL || (shmflg & ~IR0_SHM_RDONLY) != 0)
@@ -347,7 +347,7 @@ int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
 	if (!s || !s->frames)
 		return -EINVAL;
 
-	root = process_pgd(current_process);
+	root = process_pgd(process_get_current());
 	len = s->npages * PAGE_SZ;
 	va = 0x70000000UL + (uintptr_t)((unsigned)shmid * 0x01000000UL) +
 	     (uintptr_t)((unsigned)s->nattch * 0x00100000UL);
@@ -371,12 +371,12 @@ int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
 		if (!s->attaches[ai].used)
 		{
 			s->attaches[ai].used = 1;
-			s->attaches[ai].proc = current_process;
+			s->attaches[ai].proc = process_get_current();
 			s->attaches[ai].va = va;
 			s->attaches[ai].len = len;
 			s->attaches[ai].prot = prot;
 			s->nattch++;
-			s->lpid = (int)process_pid(current_process);
+			s->lpid = (int)process_pid(process_get_current());
 			s->atime = shm_now();
 			return (int64_t)va;
 		}
@@ -392,7 +392,7 @@ int64_t sys_shmdt(const void *shmaddr)
 	int i;
 	int ai;
 
-	if (!current_process || !shmaddr)
+	if (!process_get_current() || !shmaddr)
 		return -EINVAL;
 	for (i = 0; i < SHM_MAX; i++)
 	{
@@ -403,11 +403,11 @@ int64_t sys_shmdt(const void *shmaddr)
 		for (ai = 0; ai < SHM_ATTACH_MAX; ai++)
 		{
 			if (!s->attaches[ai].used ||
-			    s->attaches[ai].proc != current_process ||
+			    s->attaches[ai].proc != process_get_current() ||
 			    s->attaches[ai].va != va)
 				continue;
 			shm_detach_at(s, ai);
-			s->lpid = (int)process_pid(current_process);
+			s->lpid = (int)process_pid(process_get_current());
 			s->dtime = shm_now();
 			return 0;
 		}

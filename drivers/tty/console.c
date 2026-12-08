@@ -133,20 +133,20 @@ int ir0_console_ioctl_set_ctty(void)
 {
 	int32_t pgid;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	if (current_process->sid != (pid_t)current_process->task.pid)
+	if (process_get_current()->sid != (pid_t)process_get_current()->task.pid)
 		return -EPERM;
 
 	if (console_ctty_sid != 0 &&
-	    console_ctty_sid != current_process->sid)
+	    console_ctty_sid != process_get_current()->sid)
 		return -EPERM;
 
-	console_ctty_sid = current_process->sid;
+	console_ctty_sid = process_get_current()->sid;
 
-	pgid = current_process->pgid > 0 ? (int32_t)current_process->pgid
-					: (int32_t)current_process->task.pid;
+	pgid = process_get_current()->pgid > 0 ? (int32_t)process_get_current()->pgid
+					: (int32_t)process_get_current()->task.pid;
 	(void)ir0_console_set_fg_pgid(pgid);
 	return 0;
 }
@@ -155,11 +155,11 @@ int32_t ir0_console_get_fg_pgid(void)
 {
 	if (console_fg_pgid > 0)
 		return console_fg_pgid;
-	if (current_process)
+	if (process_get_current())
 	{
-		if (current_process->pgid > 0)
-			return (int32_t)current_process->pgid;
-		return (int32_t)current_process->task.pid;
+		if (process_get_current()->pgid > 0)
+			return (int32_t)process_get_current()->pgid;
+		return (int32_t)process_get_current()->task.pid;
 	}
 	return 1;
 }
@@ -282,7 +282,7 @@ static int tty_waiter_register(process_t *p)
  */
 static int tty_sleep_for_input(void)
 {
-	process_t *proc = current_process;
+	process_t *proc = process_get_current();
 	uint64_t flags;
 	int prev_state;
 	int ready;
@@ -389,9 +389,9 @@ int ir0_console_ioctl_sti(const void *user_arg)
 {
 	char c;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
-	if (!ir0_console_has_ctty_for_sid((int32_t)current_process->sid) &&
+	if (!ir0_console_has_ctty_for_sid((int32_t)process_get_current()->sid) &&
 	    !ir0_cred_is_root())
 		return -EPERM;
 	if (!user_arg)
@@ -442,8 +442,9 @@ static int64_t tty_read_kernel(char *kbuf, size_t count, int nonblock)
 			{
 				klog_info_fmt("TTY",
 					      "TTY_EOF pid=%x (VEOF empty line)",
-					      current_process
-						  ? (unsigned)((uint32_t)current_process->task.pid)
+					      process_get_current()
+						  ? (unsigned)((uint32_t)
+								process_get_current()->task.pid)
 						  : 0u);
 				return 0;
 			}
@@ -472,7 +473,7 @@ static int64_t tty_read_kernel(char *kbuf, size_t count, int nonblock)
 				return (int64_t)bytes_read;
 		}
 
-		if (current_process && signal_pending(current_process))
+		if (process_get_current() && signal_pending(process_get_current()))
 			return -ERESTARTSYS;
 
 		if (tty_icanon_on())
@@ -497,8 +498,8 @@ static int64_t tty_read_kernel(char *kbuf, size_t count, int nonblock)
 			 */
 			if (vmin == 0 && vtime == 0)
 			{
-				if (current_process &&
-				    signal_pending(current_process))
+				if (process_get_current() &&
+				    signal_pending(process_get_current()))
 					return -ERESTARTSYS;
 				return 0;
 			}
@@ -511,8 +512,8 @@ static int64_t tty_read_kernel(char *kbuf, size_t count, int nonblock)
 				{
 					if (kbd_has_data())
 						break;
-					if (current_process &&
-					    signal_pending(current_process))
+					if (process_get_current() &&
+					    signal_pending(process_get_current()))
 						return -ERESTARTSYS;
 					(void)ir0_clock_wait_block_until(deadline);
 				}
@@ -706,7 +707,7 @@ int ir0_console_in_userspace(void)
 
 int64_t ir0_console_read(void *kbuf, size_t count, int nonblock)
 {
-	d1_16_tty_read_pre(current_process, 0, nonblock,
+	d1_16_tty_read_pre(process_get_current(), 0, nonblock,
 			   (uintptr_t)(void *)&tty_ldata);
 	return tty_read_kernel((char *)kbuf, count, nonblock);
 }
