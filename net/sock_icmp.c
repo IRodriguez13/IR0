@@ -131,12 +131,11 @@ static void sock_icmp_list_add(struct sock_icmp *sock)
 }
 #endif
 
+/* Caller holds sock_icmp_lock. */
 static void sock_icmp_list_remove(struct sock_icmp *sock)
 {
 	struct sock_icmp **pp;
-	uint64_t flags;
 
-	flags = ir0_spin_lock_irqsave(&sock_icmp_lock);
 	for (pp = &sock_icmp_open_list; *pp; pp = &(*pp)->list_next)
 	{
 		if (*pp == sock)
@@ -146,7 +145,6 @@ static void sock_icmp_list_remove(struct sock_icmp *sock)
 		}
 	}
 	sock->list_next = NULL;
-	ir0_spin_unlock_irqrestore(&sock_icmp_lock, flags);
 }
 
 void sock_icmp_rx_deliver(uint32_t src_ip_be, uint32_t dst_ip_be, uint8_t ttl,

@@ -14,6 +14,7 @@
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
 #include <ir0/ipc.h>
+#include <ir0/sock_icmp.h>
 #include <ir0/spinlock.h>
 #include <config.h>
 #include <string.h>
@@ -68,5 +69,24 @@ void ktest_ipc_purge_takes_ipc_lock_once(void)
 	KASSERT(channel->read_queue.head == NULL);
 	KASSERT(channel->read_queue.tail == NULL);
 	ipc_channel_unref(channel);
+	KTEST_END();
+}
+
+void ktest_sock_icmp_release_takes_lock_once(void)
+{
+	struct sock_icmp *sock;
+	unsigned long before;
+
+	KTEST_BEGIN("sock_icmp_release_takes_lock_once");
+	sock = sock_icmp_create();
+	KASSERT(sock != NULL);
+	if (!sock)
+	{
+		KTEST_END();
+		return;
+	}
+	before = ir0_spin_violations;
+	sock_icmp_release(sock);
+	KASSERT_EQ(ir0_spin_violations - before, 0UL);
 	KTEST_END();
 }

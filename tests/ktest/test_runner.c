@@ -221,6 +221,8 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_spinlock_counts_violations, "spinlock_counts_violations", 0 },
 	{ ktest_ipc_purge_takes_ipc_lock_once,
 	  "ipc_purge_takes_ipc_lock_once", 1 },
+	{ ktest_sock_icmp_release_takes_lock_once,
+	  "sock_icmp_release_takes_lock_once", 0 },
 	/* Switches the live root mount; it must remain the final contract. */
 	/*
 	 * tty_canon_block_wake: needs cooperative schedule from a real
