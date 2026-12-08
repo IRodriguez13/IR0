@@ -14,6 +14,7 @@
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
 #include <ir0/ipc.h>
+#include <ir0/pmm.h>
 #include <ir0/sock_icmp.h>
 #include <ir0/spinlock.h>
 #include <config.h>
@@ -88,5 +89,35 @@ void ktest_sock_icmp_release_takes_lock_once(void)
 	before = ir0_spin_violations;
 	sock_icmp_release(sock);
 	KASSERT_EQ(ir0_spin_violations - before, 0UL);
+	KTEST_END();
+}
+
+void ktest_pmm_owner_audit_respects_lock_order(void)
+{
+	uintptr_t frame;
+	uint64_t orphan = 0;
+	uint64_t double_free = 0;
+	uint64_t missing = 0;
+	unsigned long before;
+
+	KTEST_BEGIN("pmm_owner_audit_respects_lock_order");
+	KASSERT(current_process != NULL);
+	frame = pmm_alloc_frame();
+	KASSERT(frame != 0);
+	if (!frame || !current_process)
+	{
+		if (frame)
+			pmm_free_frame(frame);
+		KTEST_END();
+		return;
+	}
+	/* A live user owner makes the audit look the pid up. */
+	pmm_frame_set_owner_class(frame, PMM_OWNER_USER,
+				  (int32_t)process_pid(current_process));
+	before = ir0_spin_violations;
+	pmm_owner_audit(&orphan, &double_free, &missing);
+	KASSERT_EQ(ir0_spin_violations - before, 0UL);
+	pmm_frame_set_owner_class(frame, PMM_OWNER_KERNEL, 0);
+	pmm_free_frame(frame);
 	KTEST_END();
 }

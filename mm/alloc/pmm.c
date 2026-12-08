@@ -54,6 +54,9 @@ static uint32_t pmm_diag_events;
 /* Guards the frame bitmap, reference counts and statistics. */
 static ir0_spinlock_t pmm_lock;
 
+/* Owner pids pmm_owner_audit() copies per pmm_lock section. */
+#define PMM_AUDIT_BATCH 32
+
 static void pmm_panic_mem(const char *msg)
 {
 	panicex(msg, PANIC_MEM, __FILE__, __LINE__, __func__);
@@ -534,47 +537,62 @@ void pmm_owner_audit(uint64_t *orphan_frames, uint64_t *double_free,
 	unsigned long irq_flags;
 	uint64_t orphan = 0;
 	uint64_t alive_missing = 0;
-	size_t i;
+	uint64_t doubles = 0;
+	int32_t pids[PMM_AUDIT_BATCH];
+	size_t n;
+	size_t i = 0;
+	size_t k;
 
 	if (!pmm.initialized)
 		return;
 
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	if (pmm_owner_class_tab)
+	/*
+	 * pmm_lock is a leaf and the process registry the outermost lock
+	 * (smp-scheduler-design.md D8): copy a batch of owner pids under
+	 * pmm_lock, drop it, then look them up.
+	 */
+	do
 	{
-		for (i = 0; i < pmm.total_frames; i++)
+		n = 0;
+		irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
+		if (pmm_owner_class_tab)
 		{
-			pmm_owner_class_t cls;
-
-			if (!bitmap_test(i))
-				continue;
-
-			cls = (pmm_owner_class_t)pmm_owner_class_tab[i];
-
-			if (cls == PMM_OWNER_NONE)
+			for (; i < pmm.total_frames && n < PMM_AUDIT_BATCH; i++)
 			{
-				orphan++;
-				continue;
-			}
+				pmm_owner_class_t cls;
 
-			if (cls == PMM_OWNER_USER && pmm_frame_owner_pid &&
-			    pmm_frame_owner_pid[i] > 0 &&
-			    process_find_by_pid((pid_t)pmm_frame_owner_pid[i]) == NULL)
-			{
-				alive_missing++;
+				if (!bitmap_test(i))
+					continue;
+
+				cls = (pmm_owner_class_t)pmm_owner_class_tab[i];
+
+				if (cls == PMM_OWNER_NONE)
+				{
+					orphan++;
+					continue;
+				}
+
+				if (cls == PMM_OWNER_USER && pmm_frame_owner_pid &&
+				    pmm_frame_owner_pid[i] > 0)
+					pids[n++] = pmm_frame_owner_pid[i];
 			}
 		}
-	}
+		doubles = pmm_diag_double_free;
+		ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
+
+		for (k = 0; k < n; k++)
+		{
+			if (process_find_by_pid((pid_t)pids[k]) == NULL)
+				alive_missing++;
+		}
+	} while (n == PMM_AUDIT_BATCH);
 
 	if (orphan_frames)
 		*orphan_frames = orphan;
 	if (double_free)
-		*double_free = pmm_diag_double_free;
+		*double_free = doubles;
 	if (alive_owner_missing)
 		*alive_owner_missing = alive_missing;
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
 }
 
 int pmm_frame_is_used(size_t frame_index)
