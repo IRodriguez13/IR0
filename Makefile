@@ -424,6 +424,7 @@ KERNEL_OBJS = \
 	kernel/boot/init_handoff.o \
     kernel/boot/cmdline.o \
     kernel/boot/rootfs_base.o \
+    kernel/locking/spinlock.o \
     kernel/process/registry.o \
 	kernel/process/registry_lock.o \
     kernel/process/limits.o \
@@ -582,6 +583,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_fix_contracts.o \
 	tests/ktest/test_swap.o \
 	tests/ktest/test_fork_rollback.o \
+	tests/ktest/test_lock_order.o \
 	ktm/ktm_invariant.o \
 	ktm/ktm_sched_gate.o
 

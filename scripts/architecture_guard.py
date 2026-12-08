@@ -3680,6 +3680,7 @@ KERNEL_SUBDIRS = {
     "futex": "Linux kernel/futex/: futex queues and their syscalls",
     "irq": "Linux kernel/irq/: portable IRQ table",
     "kexec": "kexec_load and the jump to the loaded image (maintainer)",
+    "locking": "Linux kernel/locking/: state shared by every spinlock",
     "panic": "Linux kernel/panic.c: BUG/OOPS, panic, fault description",
     "power": "Linux kernel/power/ and reboot.c: shutdown and reboot",
     "printk": "Linux kernel/printk/: console and kernel log",

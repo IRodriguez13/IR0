@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: test_lock_order.c
+ * Description: No lock is taken twice and the D8 order holds (kernel.ktest).
+ */
+
+#include <tests/ktest/ktest_harness.h>
+#include <ir0/process.h>
+#include <ir0/spinlock.h>
+
+/*
+ * A real spinlock deadlocks on both events the UP lock counts in
+ * ir0_spin_violations: a holder taking its own lock again, and the process
+ * registry (level 1, outermost) taken under another lock. Each case runs one
+ * operation and expects the counter not to move.
+ */
+static ir0_spinlock_t ktest_lock;
+
+void ktest_spinlock_counts_violations(void)
+{
+	unsigned long before;
+	unsigned long outer;
+	unsigned long inner;
+
+	KTEST_BEGIN("spinlock_counts_violations");
+	before = ir0_spin_violations;
+	outer = ir0_spin_lock_irqsave(&ktest_lock);
+	inner = ir0_spin_lock_irqsave(&ktest_lock);
+	ir0_spin_unlock_irqrestore(&ktest_lock, inner);
+	(void)process_find_by_pid(1);
+	ir0_spin_unlock_irqrestore(&ktest_lock, outer);
+	KASSERT_EQ(ir0_spin_violations - before, 2UL);
+	KASSERT_EQ(ir0_spin_held, 0U);
+	KTEST_END();
+}

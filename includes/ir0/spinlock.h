@@ -29,24 +29,49 @@
 
 /*
  * One lock object per protected structure, so an SMP backend has something
- * to spin on. On UP the object carries no state: the IRQ state lives with
- * the holder (Linux spin_lock_irqsave), so the lock nests and works from
- * IRQ context.
+ * to spin on. On UP the IRQ state lives with the holder (Linux
+ * spin_lock_irqsave), so the lock works from IRQ context.
+ *
+ * depth counts the holders. A real spinlock deadlocks when its holder takes
+ * it again, so a second acquisition is counted in ir0_spin_violations
+ * instead of being silently allowed. ir0_spin_held counts the locks held
+ * right now (one CPU); ir0_spin_assert_none_held() lets the outermost lock
+ * of the order (smp-scheduler-design.md D8) count a caller that already
+ * holds another. Both are counters, not panics: the lock-order checker
+ * makes them fatal.
  */
 typedef struct
 {
-	unsigned char unused;
+	unsigned int depth;
 } ir0_spinlock_t;
+
+/* kernel/locking/spinlock.c */
+extern unsigned long ir0_spin_violations;
+extern unsigned int ir0_spin_held;
 
 static inline unsigned long ir0_spin_lock_irqsave(ir0_spinlock_t *lock)
 {
-	(void)lock;
-	return irq_save();
+	unsigned long flags;
+
+	flags = irq_save();
+	if (lock->depth)
+		ir0_spin_violations++;
+	lock->depth++;
+	ir0_spin_held++;
+	return flags;
 }
 
 static inline void ir0_spin_unlock_irqrestore(ir0_spinlock_t *lock,
 					      unsigned long flags)
 {
-	(void)lock;
+	lock->depth--;
+	ir0_spin_held--;
 	irq_restore(flags);
+}
+
+/* Call before taking the outermost lock of the order. */
+static inline void ir0_spin_assert_none_held(void)
+{
+	if (ir0_spin_held)
+		ir0_spin_violations++;
 }

@@ -140,3 +140,4 @@ void ktest_fork_rollback_published(void);
 void ktest_fork_rollback_copy_pte_at_swap(void);
 void ktest_fork_rollback_copy_pte_after_swap(void);
 void ktest_fork_rollback_kmem_alloc_sweep(void);
+void ktest_spinlock_counts_violations(void);
