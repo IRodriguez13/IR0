@@ -567,6 +567,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_debug_contracts.o \
 	tests/ktest/test_fat16_contracts.o \
 	tests/ktest/test_process.o \
+	tests/ktest/test_sched.o \
 	tests/ktest/test_cred_access.o \
 	tests/ktest/test_resource_registry.o \
 	tests/ktest/test_allocator.o \

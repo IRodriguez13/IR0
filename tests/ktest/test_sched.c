@@ -1,0 +1,121 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: test_sched.c
+ * Description: Scheduler core ktests: the rq lock handover across switch_to().
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#include <tests/ktest/ktest_harness.h>
+#include <ir0/atomic.h>
+#include <ir0/oops.h>
+#include <ir0/percpu.h>
+#include <ir0/process.h>
+#include <ir0/sched.h>
+
+static process_t *switch_holder;
+static int switch_child_ran;
+static int switch_child_saw_holder_on_cpu;
+static int switch_child_saw_self_on_cpu;
+static unsigned int switch_child_saw_pending;
+static arch_task_context_t switch_holder_arch;
+
+/*
+ * First run of the child: ret_from_fork has called schedule_tail(last). If
+ * "last" was the holder, the holder's on_cpu is already 0 and no switch is
+ * pending on this CPU. Switch back; the child is never resumed.
+ */
+static void ktest_switch_child_entry(void)
+{
+	switch_child_ran = 1;
+	switch_child_saw_holder_on_cpu = atomic_read(&switch_holder->task.on_cpu);
+	switch_child_saw_self_on_cpu =
+		atomic_read(&current_process->task.on_cpu);
+	switch_child_saw_pending = cpu_local()->switch_pending;
+	sched_switch_to(switch_holder);
+	panic("sched_finish_switch: the parked child was resumed");
+}
+
+/*
+ * Two real switches: holder -> new kernel thread (its first run goes through
+ * the ISA's ret_from_fork and schedule_tail()) -> holder (resumed in
+ * sched_switch_to(), which calls finish_task_switch(last)). Each side must
+ * clear the on_cpu of exactly the task that switched out, once.
+ * finish_task_switch() itself panics when "last" is not the task that
+ * prepare_task_switch() recorded, or when a switch is finished twice.
+ */
+void ktest_sched_finish_switch(void)
+{
+	struct ir0_cpu_local *cpu = cpu_local();
+	process_state_t saved_state;
+	int saved_running;
+	int holder_on_cpu;
+	int child_on_cpu;
+	unsigned int pending;
+	process_t *child;
+	pid_t pid;
+	int status = -1;
+
+	KTEST_BEGIN("sched_finish_switch");
+	switch_holder = current_process;
+	KASSERT(switch_holder != NULL);
+	if (!switch_holder)
+	{
+		KTEST_END();
+		return;
+	}
+	pid = spawn_kernel(ktest_switch_child_entry, "ktest-switch");
+	KASSERT_GT(pid, 0);
+	child = pid > 0 ? process_find_by_pid(pid) : NULL;
+	KASSERT(child != NULL);
+	if (!child)
+	{
+		KTEST_END();
+		return;
+	}
+	KASSERT_EQ(atomic_read(&child->task.on_cpu), 0);
+
+	/*
+	 * The suite runs on the boot stack with the holder as current but not
+	 * yet switched to: let the holder stand for the running task, so that
+	 * switching away saves this continuation into it. Its context is
+	 * restored afterwards because it never really ran.
+	 */
+	switch_holder_arch = switch_holder->task.arch;
+	saved_state = switch_holder->state;
+	saved_running = cpu->sched_has_running_context;
+	cpu->sched_has_running_context = 1;
+	atomic_set(&switch_holder->task.on_cpu, 1);
+
+	sched_switch_to(child);
+
+	holder_on_cpu = atomic_read(&switch_holder->task.on_cpu);
+	child_on_cpu = atomic_read(&child->task.on_cpu);
+	pending = cpu->switch_pending;
+
+	atomic_set(&switch_holder->task.on_cpu, 0);
+	cpu->sched_has_running_context = saved_running;
+	switch_holder->task.arch = switch_holder_arch;
+	switch_holder->state = saved_state;
+
+	KASSERT_EQ(switch_child_ran, 1);
+	KASSERT_EQ(switch_child_saw_holder_on_cpu, 0);
+	KASSERT_EQ(switch_child_saw_self_on_cpu, 1);
+	KASSERT_EQ(switch_child_saw_pending, 0);
+	KASSERT(current_process == switch_holder);
+	KASSERT_EQ(holder_on_cpu, 1);
+	KASSERT_EQ(child_on_cpu, 0);
+	KASSERT_EQ(pending, 0);
+
+	process_mark_zombie(child);
+	child->exit_code = 0;
+	sched_remove(child);
+	KASSERT_EQ(process_wait(pid, &status, 0), pid);
+	KTEST_END();
+}

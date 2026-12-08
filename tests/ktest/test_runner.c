@@ -79,6 +79,7 @@ static const struct ktest_case ktest_cases[] = {
 	  "arch_prctl_set_fs_rejects_nonuser", 1 },
 	{ ktest_vfork_complete_clears_link, "vfork_complete_clears_link", 1 },
 	{ ktest_kill_sigterm_wait_status, "kill_sigterm_wait_status", 1 },
+	{ ktest_sched_finish_switch, "sched_finish_switch", 1 },
 	{ ktest_proc_blockdevices_contract, "proc_blockdevices_contract", 1 },
 	{ ktest_proc_cpuinfo_contract, "proc_cpuinfo_contract", 1 },
 	{ ktest_proc_version_contract, "proc_version_contract", 1 },
