@@ -90,3 +90,16 @@ Modelo Linux: cada tarea duerme en su propia pila de kernel y `switch_to()` vuel
 3. ¿Solo un `.c`? → privada.
 4. Dos backends → `*_ops` + helper compartido; nunca include peer-to-peer.
 5. ¿Cuerpo con asm ISA? → facade polimórfica de nombre simple + impl por cada arch.
+
+## Before adding an abstraction (layer, `*_ops`, facade, wrapper)
+
+Every abstraction is one more contract to keep, test and document. Answer
+these five questions in the commit message or the design doc. If every
+answer is "none, it only unifies names", do not add it, and fold an existing
+one that fails the same check.
+
+1. Which invariant does it protect?
+2. Which responsibility does it hide?
+3. Which consumers does it decouple?
+4. Which alternative implementation does it allow?
+5. Which error does it prevent?

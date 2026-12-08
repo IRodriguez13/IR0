@@ -96,6 +96,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 - No `__asm__`, `__atomic_*`, `__sync_*` in portable trees (`barrier()`, `<ir0/atomic.h>`).
 - Context switch is Linux-model (`switch_to`, sleep on kernel stack); no frame re-patching.
 - At most one public predicate per contract; retired names stay guarded.
+- A new abstraction must answer: which invariant it protects, which responsibility it hides, which consumers it decouples, which alternative implementation it allows, which error it prevents. "None, it only unifies names" means it should not exist.
 → rules/ir0-api-public-private.md
 
 ### ir0-source-layout.md
