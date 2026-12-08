@@ -50,7 +50,7 @@ struct robust_list_head;
  */
 struct sighand_struct
 {
-	int refcount;
+	refcount_t refcount;
 	void (*handlers[_NSIG + 1])(int);
 	uint32_t sa_flags[_NSIG + 1];
 	uint64_t sa_mask[_NSIG + 1];

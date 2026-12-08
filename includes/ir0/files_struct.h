@@ -21,6 +21,7 @@
 #pragma once
 
 #include <ir0/fd_types.h>
+#include <ir0/refcount.h>
 #include <stdint.h>
 
 struct process;
@@ -32,7 +33,7 @@ struct process;
 typedef struct files_struct
 {
 	uint32_t magic;
-	int refcount;
+	refcount_t refcount;
 	int max_fds; /* allocated slots; grows up to RLIMIT_NOFILE */
 	fd_entry_t *fd_table;
 } files_struct_t;

@@ -20,9 +20,6 @@
 #include <ir0/mm_struct.h>
 #include <ir0/tlb.h>
 #include <string.h>
-#include <ir0/spinlock.h>
-
-static ir0_spinlock_t mm_struct_lock;
 
 mm_struct_t *mm_create(void)
 {
@@ -33,44 +30,25 @@ mm_struct_t *mm_create(void)
 		return NULL;
 
 	memset(mm, 0, sizeof(*mm));
-	mm->refcount = 1;
+	refcount_set(&mm->refcount, 1);
 	return mm;
 }
 
 mm_struct_t *mm_get(mm_struct_t *mm)
 {
-	uint64_t irq_flags;
-
 	if (!mm)
 		return NULL;
 
-	irq_flags = ir0_spin_lock_irqsave(&mm_struct_lock);
-	mm->refcount++;
-	ir0_spin_unlock_irqrestore(&mm_struct_lock, irq_flags);
+	refcount_inc(&mm->refcount);
 	return mm;
 }
 
 void mm_put(mm_struct_t *mm)
 {
-	uint64_t irq_flags;
-	int last;
-
 	if (!mm)
 		return;
 
-	irq_flags = ir0_spin_lock_irqsave(&mm_struct_lock);
-	if (mm->refcount <= 0)
-	{
-		ir0_spin_unlock_irqrestore(&mm_struct_lock, irq_flags);
-		panic("mm_put: refcount underflow");
-		return;
-	}
-
-	mm->refcount--;
-	last = (mm->refcount == 0);
-	ir0_spin_unlock_irqrestore(&mm_struct_lock, irq_flags);
-
-	if (!last)
+	if (!refcount_dec_and_test(&mm->refcount))
 		return;
 
 	if (mm->page_directory && mm->owns_tables)
@@ -99,16 +77,10 @@ void mm_put(mm_struct_t *mm)
 
 int mm_users(const mm_struct_t *mm)
 {
-	uint64_t irq_flags;
-	int n;
-
 	if (!mm)
 		return 0;
 
-	irq_flags = ir0_spin_lock_irqsave(&mm_struct_lock);
-	n = mm->refcount;
-	ir0_spin_unlock_irqrestore(&mm_struct_lock, irq_flags);
-	return n;
+	return refcount_read(&mm->refcount);
 }
 
 void mm_init_root(mm_struct_t *mm, uint64_t *root, int owns_tables)
@@ -161,7 +133,7 @@ int process_mm_owns_tables(const process_t *p)
 	mm = p->mm;
 	if (!mm)
 		return 0;
-	return (mm->owns_tables && mm->refcount == 1) ? 1 : 0;
+	return (mm->owns_tables && refcount_read(&mm->refcount) == 1) ? 1 : 0;
 }
 
 int process_mm_ok(const process_t *p)

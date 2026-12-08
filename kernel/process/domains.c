@@ -17,10 +17,7 @@
 #include <ir0/clone.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/fault.h>
-#include <ir0/spinlock.h>
 #include <string.h>
-
-static ir0_spinlock_t sighand_lock;
 
 static struct sighand_struct *sighand_alloc_default(void)
 {
@@ -30,7 +27,7 @@ static struct sighand_struct *sighand_alloc_default(void)
 	hand = kmalloc(sizeof(*hand));
 	if (!hand)
 		return NULL;
-	hand->refcount = 1;
+	refcount_set(&hand->refcount, 1);
 	for (i = 0; i <= _NSIG; i++)
 	{
 		hand->handlers[i] = SIG_DFL;
@@ -51,54 +48,31 @@ static struct sighand_struct *sighand_alloc_copy(const struct sighand_struct *sr
 	if (!hand)
 		return NULL;
 	memcpy(hand, src, sizeof(*hand));
-	hand->refcount = 1;
+	refcount_set(&hand->refcount, 1);
 	return hand;
 }
 
 static struct sighand_struct *sighand_get(struct sighand_struct *hand)
 {
-	uint64_t irq_flags;
-
 	if (!hand)
 		return NULL;
-	irq_flags = ir0_spin_lock_irqsave(&sighand_lock);
-	hand->refcount++;
-	ir0_spin_unlock_irqrestore(&sighand_lock, irq_flags);
+	refcount_inc(&hand->refcount);
 	return hand;
 }
 
 static void sighand_put(struct sighand_struct *hand)
 {
-	uint64_t irq_flags;
-	int last;
-
 	if (!hand)
 		return;
-	irq_flags = ir0_spin_lock_irqsave(&sighand_lock);
-	if (hand->refcount <= 0)
-	{
-		ir0_spin_unlock_irqrestore(&sighand_lock, irq_flags);
-		panic("sighand_put: refcount underflow");
-		return;
-	}
-	hand->refcount--;
-	last = (hand->refcount == 0);
-	ir0_spin_unlock_irqrestore(&sighand_lock, irq_flags);
-	if (last)
+	if (refcount_dec_and_test(&hand->refcount))
 		kfree(hand);
 }
 
 static int sighand_users(const struct sighand_struct *hand)
 {
-	uint64_t irq_flags;
-	int n;
-
 	if (!hand)
 		return 0;
-	irq_flags = ir0_spin_lock_irqsave(&sighand_lock);
-	n = hand->refcount;
-	ir0_spin_unlock_irqrestore(&sighand_lock, irq_flags);
-	return n;
+	return refcount_read(&hand->refcount);
 }
 
 int process_signals_init(process_t *p)

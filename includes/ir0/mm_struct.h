@@ -22,6 +22,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <ir0/refcount.h>
 #include <ir0/types.h>
 
 struct mmap_region;
@@ -58,7 +59,7 @@ struct mm_exec_image
 
 typedef struct mm_struct
 {
-	int refcount;
+	refcount_t refcount;
 	uint64_t *page_directory;
 	uint8_t owns_tables;
 	struct mmap_region *mmap_list;

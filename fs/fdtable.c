@@ -158,7 +158,7 @@ void process_release_fds(process_t *p, const char *pipe_trace_op)
 	 * Shared files_struct (CLONE_FILES): other processes still use the table;
 	 * only the last reference closes underlying handles.
 	 */
-	if (p->files->refcount != 1)
+	if (refcount_read(&p->files->refcount) != 1)
 		return;
 
 	table = p->files->fd_table;

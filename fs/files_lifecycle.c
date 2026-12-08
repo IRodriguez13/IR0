@@ -15,9 +15,6 @@
 #include <asm/pgtable.h>
 #include <ir0/errno.h>
 #include <string.h>
-#include <ir0/spinlock.h>
-
-static ir0_spinlock_t files_struct_lock;
 
 int files_struct_live(const files_struct_t *f)
 {
@@ -31,7 +28,7 @@ int files_struct_live(const files_struct_t *f)
 	end = p + sizeof(*f);
 	if (end < p || end > mm_kernel_heap_start() + mm_kernel_heap_size())
 		return 0;
-	if (f->magic != IR0_FILES_MAGIC || f->refcount <= 0)
+	if (f->magic != IR0_FILES_MAGIC || refcount_read(&f->refcount) <= 0)
 		return 0;
 	return 1;
 }
@@ -51,7 +48,7 @@ files_struct_t *files_create(void)
 	}
 	memset(f, 0, sizeof(*f));
 	f->magic = IR0_FILES_MAGIC;
-	f->refcount = 1;
+	refcount_set(&f->refcount, 1);
 	f->max_fds = IR0_FD_INITIAL;
 	f->fd_table = table;
 	return f;
@@ -113,34 +110,17 @@ int files_ensure_fd(process_t *p, int fd)
 
 files_struct_t *files_get(files_struct_t *f)
 {
-	uint64_t irq_flags;
-
 	if (!files_struct_live(f))
 		return NULL;
-	irq_flags = ir0_spin_lock_irqsave(&files_struct_lock);
-	f->refcount++;
-	ir0_spin_unlock_irqrestore(&files_struct_lock, irq_flags);
+	refcount_inc(&f->refcount);
 	return f;
 }
 
 void files_put(files_struct_t *f)
 {
-	uint64_t irq_flags;
-	int last;
-
 	if (!files_struct_live(f))
 		return;
-	irq_flags = ir0_spin_lock_irqsave(&files_struct_lock);
-	if (f->refcount <= 0)
-	{
-		ir0_spin_unlock_irqrestore(&files_struct_lock, irq_flags);
-		panic("files_put: refcount underflow");
-		return;
-	}
-	f->refcount--;
-	last = (f->refcount == 0);
-	ir0_spin_unlock_irqrestore(&files_struct_lock, irq_flags);
-	if (!last)
+	if (!refcount_dec_and_test(&f->refcount))
 		return;
 	f->magic = IR0_FILES_MAGIC_DEAD;
 	if (f->fd_table && f->max_fds > 0)
