@@ -893,5 +893,4 @@ struct mmap_region *find_vma(process_t *proc, uintptr_t addr);
 /* Nonzero when @addr lies in a MAP_SHARED region of @proc. */
 int vma_is_shared(process_t *proc, uintptr_t addr);
 
-extern process_t *current_process;
 extern process_t *process_list;

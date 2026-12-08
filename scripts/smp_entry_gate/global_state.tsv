@@ -403,10 +403,9 @@ kernel/process/domains.c	sighand_lock	22
 kernel/process/fork.c	fork_link_lock	31
 kernel/process/fork.c	vfork_links	399
 kernel/process/limits.c	max_processes	8
-kernel/process/registry.c	current_process	7
-kernel/process/registry.c	process_list	8
-kernel/process/registry.c	next_pid	9
-kernel/process/registry.c	total_forks	27
+kernel/process/registry.c	process_list	7
+kernel/process/registry.c	next_pid	8
+kernel/process/registry.c	total_forks	26
 kernel/process/resources.c	g_exit_ops	17
 kernel/signals/signals.c	sigqueue_lock	61
 kernel/time/clock_accounting.c	clock_irq_total	11

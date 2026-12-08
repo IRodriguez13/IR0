@@ -1,13 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Host-only providers for the PMM bank-layout contract. */
 
+#include <asm/current.h>
 #include <asm/pgtable.h>
 #include <ir0/boot_memory.h>
 #include <ir0/boot_params.h>
 #include <ir0/oops.h>
 #include <ir0/process.h>
 
-process_t *current_process;
+/* Host: the per-CPU current_task from smp/percpu.c (host_percpu.o). */
+process_t *process_get_current(void)
+{
+	struct task *task = get_current();
+
+	return task ? task_to_process(task) : NULL;
+}
 
 int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
 				struct ir0_boot_snapshot *snapshot)

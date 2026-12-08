@@ -431,3 +431,7 @@ ir0_fb_info struct fb_info
 ir0_fb_is_available fb_open(0)
 ir0_fb_get_info fb_open(0)
 ir0_fb_write_bytes fb_write()
+
+# Per-CPU current (smp-scheduler-design.md D5/P2): current is this CPU's
+# current_task, written only by process_set_current().
+current_process process_get_current()

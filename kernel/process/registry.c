@@ -4,13 +4,12 @@
 #include "process_internal.h"
 #include <ir0/percpu.h>
 
-process_t *current_process;
 process_t *process_list;
 static pid_t next_pid = 2;
 
+/* The only writer of current: this CPU's current_task (Linux per-CPU current). */
 void process_set_current(process_t *process)
 {
-	current_process = process;
 	cpu_local_set_current_task(process ? &process->task : NULL);
 }
 
