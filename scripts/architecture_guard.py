@@ -1937,6 +1937,71 @@ def check_scheduler_runqueue_lock_boundary():
     return errors
 
 
+# One function makes a task runnable (smp-scheduler-design.md D3, P3): a
+# PROCESS_READY store outside sched/ is an open-coded wake that skips the
+# enqueue and the on_cpu rule. Comparisons and case labels are reads.
+SCHED_READY_TREES = (
+    "arch", "block", "drivers", "fs", "includes", "ipc", "kernel", "ktm",
+    "lib", "mm", "net", "smp", "sound", "tests")
+SCHED_READY_STORE_RE = re.compile(
+    r"\b(?:process_set_sched_state|__set_current_state|set_current_state)"
+    r"\s*\([^;]*?\bPROCESS_READY\b"
+    r"|(?<![=!<>])=\s*PROCESS_READY\b")
+
+
+def sched_ready_store_lines(text: str) -> list[int]:
+    """Return the lines of C *text* that store PROCESS_READY."""
+    text = _C_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    text = _C_LINE_COMMENT_RE.sub("", text)
+    text = _C_STRING_RE.sub('""', text)
+    lines = []
+    for match in SCHED_READY_STORE_RE.finditer(text):
+        end = match.end()
+        lines.append(text.count("\n", 0, end) + 1)
+    return lines
+
+
+def _sched_ready_owner_self_test() -> list[str]:
+    """Inject each store form; reads, comments and strings must pass."""
+    cases = (
+        ("\tprocess_set_sched_state(p, PROCESS_READY);\n", [1]),
+        ("\tprocess_set_sched_state(p,\n\t\t\t\tPROCESS_READY);\n", [2]),
+        ("\t__set_current_state(PROCESS_READY);\n", [1]),
+        ("\tp->state = PROCESS_READY;\n", [1]),
+        ("\tstruct x y = { .state = PROCESS_READY };\n", [1]),
+        ("\tif (p->state == PROCESS_READY ||\n\t    q->state != PROCESS_READY)\n"
+         "\t\treturn;\n\tcase PROCESS_READY:\n", []),
+        ("\t/* process_set_sched_state(p, PROCESS_READY); */\n"
+         "\tconst char *m = \"= PROCESS_READY\";\n", []),
+        ("\tprocess_set_sched_state(p, PROCESS_BLOCKED);\n"
+         "\tKASSERT_EQ(p->state, PROCESS_READY);\n", []),
+    )
+    failures = []
+    for text, expected in cases:
+        got = sched_ready_store_lines(text)
+        if got != expected:
+            failures.append(f"[sched-ready-owner] self-test: expected lines "
+                            f"{expected}, got {got} for {text!r}")
+    return failures
+
+
+def check_sched_ready_owner():
+    """PROCESS_READY is stored only in sched/: wakes call wake_up_process()."""
+    errors = _sched_ready_owner_self_test()
+    for tree in SCHED_READY_TREES:
+        base = ROOT / tree
+        if not base.is_dir():
+            continue
+        for path in iter_c_files(base):
+            rel = str(rel_to_root(path)).replace("\\", "/")
+            for lineno in sched_ready_store_lines(read_file_text(path)):
+                errors.append(
+                    f"[sched-ready-owner] {rel}:{lineno}: PROCESS_READY is "
+                    "stored only in sched/; wake with wake_up_process() or "
+                    "wake_up_new_task()")
+    return errors
+
+
 def _line_skipped_for_isa_token_scan(line: str) -> bool:
     """Skip // comments and common block-comment markers (fewer false positives)."""
     s = line.lstrip()
@@ -4725,6 +4790,7 @@ def main():
     errors.extend(check_scheduler_user_return_boundary())
     errors.extend(check_irq_entry_dispatch_only())
     errors.extend(check_scheduler_runqueue_lock_boundary())
+    errors.extend(check_sched_ready_owner())
     errors.extend(check_process_lifecycle_no_isa_conditionals())
     errors.extend(check_process_registry_ownership())
     errors.extend(check_common_c_has_no_isa_conditionals())
