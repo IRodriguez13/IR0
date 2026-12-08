@@ -32,7 +32,6 @@ The variable is `process_t *current_process` in `kernel/process/registry.c`. Tha
 ### fs
 
 - `pipe_lock` (`fs/pipe.c`) — pipe ids, end counts, and ring state.
-- `files_struct_lock` (`fs/files_lifecycle.c`) — `files_struct` refcount (`files_get`, `files_put`).
 - `named_fifo_lock` (`fs/named_fifo.c`) — in-memory FIFO path table from `mknod`/`mkfifo`.
 - `named_devnode_lock` (`fs/named_devnode.c`) — in-memory character and block device nodes from `mknod`.
 
@@ -42,7 +41,6 @@ The variable is `process_t *current_process` in `kernel/process/registry.c`. Tha
 
 ### mm
 
-- `mm_struct_lock` (`mm/mm_struct.c`) — `mm_struct` refcount (`mm_get`, `mm_put`, `mm_users`).
 - `reclaimer_lock` (`mm/reclaim/reclaim.c`) — reclaimer table. `reclaim_active` is a separate `unsigned long` taken with `test_and_set_bit_lock`, not this type.
 - `swap_area_lock` (`mm/swap/swap.c`) — swap-area table (bitmaps, reference counts, in-use counts).
 - `heap_lock` (`mm/alloc/allocator.c`) — kernel heap free list and statistics. `kmalloc`, `kcalloc`, and `kfree` reach it through `heap_alloc` / `heap_free`.
@@ -71,10 +69,12 @@ The variable is `process_t *current_process` in `kernel/process/registry.c`. Tha
 
 ### kernel/process
 
-- `sighand_lock` (`kernel/process/domains.c`) — `sighand_struct` refcount (`sighand_get`, `sighand_put`, `sighand_users`).
 - `fork_link_lock` (`kernel/process/fork.c`) — vfork parent/child table and `fork_pending_child`.
+- `process_registry` (`kernel/process/registry_lock.c`) — PID registry and process list, taken only through `process_registry_lock()` / `process_registry_unlock()`. It is the outermost lock: `ir0_spin_assert_none_held()` counts a caller that already holds another.
 
-`process_registry_lock()` in `kernel/process/registry_lock.c` masks IRQs. It is not an `ir0_spinlock_t`.
+The `files_struct`, `mm_struct` and `sighand_struct` reference counts are `refcount_t` (`<ir0/refcount.h>`) and take no lock.
+
+Every object keeps a holder depth: a second acquisition by its holder, or the registry taken under another lock, increments `ir0_spin_violations` (`kernel/locking/spinlock.c`). ktests `tests/ktest/test_lock_order.c` assert it does not move.
 
 ## Order where one function takes two locks
 
@@ -85,12 +85,7 @@ Two different `ir0_spinlock_t` objects:
 - `named_fifo_create_owned` holds `named_fifo_lock` and calls `pipe_create`, which takes `pipe_lock`.
 - `dns_resolve` holds `dns_lock` and calls `udp_register_handler`, which takes `udp_lock`.
 
-The same object taken again:
-
-- `ipc_purge_waiters_for_process` holds `ipc_lock` and calls `wait_queue_remove_process`, which takes `ipc_lock` again.
-- `sock_icmp_release` holds `sock_icmp_lock` and calls `sock_icmp_list_remove`, which takes `sock_icmp_lock` again.
-
-`pmm_owner_audit` holds `pmm_lock` and calls `process_find_by_pid`, which takes `process_registry_lock()`.
+No path takes the same object twice, and `pmm_owner_audit` looks owner pids up after dropping `pmm_lock` (stage P6).
 
 `heap_lock` is taken, via `kmalloc` / `kcalloc` / `kfree`, while another lock is still held:
 
@@ -98,5 +93,5 @@ The same object taken again:
 - `ir0_swap_area_install` (`swap_area_lock`): `kmalloc` and `kcalloc`.
 - `sched_remove` in `sched/rr.c` and `sched/prio.c` (`rq_lock`): `kfree`.
 - `sock_udp_rx_enqueue` (`sock_udp_lock`): `kfree`.
-- `arp_lookup_mac` (`arp_lock`): `kfree`. `arp_cache_add` (`arp_lock`): `kfree` in `arp_cache_remove_oldest`, then `kmalloc`. `arp_set_interface_ip` (`arp_lock`): `kmalloc`.
-- `udp_register_handler` (`udp_lock`): `kmalloc`. `udp_unregister_handler` (`udp_lock`): `kfree`. `dns_resolve` is still holding `dns_lock` across the `udp_register_handler` call.
+- `arp_lookup_mac` (`arp_lock`): `kfree`. `arp_cache_add` (`arp_lock`): `kfree` in `arp_cache_remove_oldest`; its `kmalloc` runs before the lock, as in `arp_set_interface_ip`.
+- `udp_unregister_handler` (`udp_lock`): `kfree`. `udp_register_handler` allocates before `udp_lock`, but `dns_resolve` still holds `dns_lock` across that call, so its `kmalloc` runs under `dns_lock`.

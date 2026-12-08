@@ -272,19 +272,24 @@ Rules:
 - Nothing allocates or frees under levels 4–5 (D4, D6). Allocation under
   levels 1–3 and 6 is allowed only because `heap_lock`/`pmm_lock` are leaves
   and `kmalloc` never sleeps nor wakes; if reclaim ever wakes a task from
-  `kmalloc`, that changes. Current sites (smp-invariants): `named_fifo_lock`,
-  `swap_area_lock`, `sock_udp_lock`, `arp_lock`, `udp_lock` (plus `dns_lock`
-  held across it), and `rq_lock` (removed by P4).
-- `pmm_owner_audit()` holds `pmm_lock` (level 7) and calls
-  `process_find_by_pid()` (level 1): an inversion. It must snapshot the owner
-  pids, drop `pmm_lock`, then look them up.
-- Recursive acquisition is removed before S1, because a real spinlock
-  deadlocks on it: `ipc_purge_waiters_for_process()` → `wait_queue_remove_process()`
-  (`ipc_lock`), and `sock_icmp_release()` → `sock_icmp_list_remove()`
-  (`sock_icmp_lock`). The inner body becomes a static helper documented as
-  "lock held"; the public function stays the one entry point.
-- Refcount locks (`files_struct_lock`, `mm_struct_lock`, `sighand_lock`)
-  become `refcount_t` and disappear from the order.
+  `kmalloc`, that changes. Current `kmalloc` sites (smp-invariants):
+  `named_fifo_lock`, `swap_area_lock`, `dns_lock` (across
+  `udp_register_handler()`), and `rq_lock` (removed by P4); P6 moved the
+  `arp_lock` and `udp_lock` ones before the lock.
+- Done in P6: `pmm_owner_audit()` no longer calls `process_find_by_pid()`
+  (level 1) under `pmm_lock` (level 7); it copies owner pids in batches,
+  drops `pmm_lock`, then looks them up.
+- Done in P6: no recursive acquisition. `ipc_purge_waiters_for_process()` and
+  `sock_icmp_release()` call static "lock held" helpers; the public
+  functions stay the one entry point.
+- Done in P6: `files_struct`, `mm_struct` and `sighand_struct` count
+  references with `refcount_t`; their locks are gone from the order.
+- For P7: every `ir0_spinlock_t` already keeps a holder depth, and
+  `ir0_spin_violations` counts a recursive acquisition or
+  `process_registry_lock()` under another lock (`ir0_spin_held`). P7 adds
+  the level to the lock object, a per-CPU stack of held levels, and turns
+  the counter into a panic in the debug build. `ir0_spin_held` assumes no
+  lock is held across `schedule()`; P7 should assert that too.
 - `smp-invariants.md` stays the inventory; the order lives here and moves
   there once P7 enforces it.
 
