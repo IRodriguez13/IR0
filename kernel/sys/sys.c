@@ -59,7 +59,7 @@ int64_t sys_uname(struct utsname *buf)
   char release[sizeof(kbuf.release)];
   const char *machine;
 
-  if (!current_process || !buf)
+  if (!process_get_current() || !buf)
     return -EFAULT;
 
   ir0_utsname_fill_version(version, sizeof(version));
@@ -69,11 +69,11 @@ int64_t sys_uname(struct utsname *buf)
    * 32-bit machine on the same 64-bit kernel, as Linux does in
    * arch/x86/kernel/sys_x86_64.c.
    */
-  if ((current_process->personality & PER_MASK) == PER_LINUX32)
+  if ((process_get_current()->personality & PER_MASK) == PER_LINUX32)
     machine = "i686";
   else
     machine = get_arch_uname_machine();
-  if (current_process->personality & UNAME26)
+  if (process_get_current()->personality & UNAME26)
     uname26_release(release, sizeof(release));
   else
     snprintf(release, sizeof(release), "%s", IR0_UTS_RELEASE);

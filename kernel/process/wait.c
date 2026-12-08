@@ -67,7 +67,7 @@ void process_free_released(void)
 	{
 		next = list->next;
 		/* A task still on its stack (before its last switch) waits. */
-		if (list == current_process)
+		if (list == process_get_current())
 		{
 			list->next = keep;
 			keep = list;
@@ -242,10 +242,10 @@ static int wait_report_stop(process_t *child, int *status, uint64_t irq_flags)
 
 	child->jobctl_stop_sig = 0;
 	process_registry_unlock(irq_flags);
-	process_wait_state_clear(current_process);
+	process_wait_state_clear(process_get_current());
 	if (status)
 	{
-		if (current_process->mode == KERNEL_MODE)
+		if (process_get_current()->mode == KERNEL_MODE)
 			*status = status_val;
 		else if (copy_to_user(status, &status_val, sizeof(int)) != 0)
 			return -EFAULT;
@@ -287,7 +287,7 @@ int process_wait(pid_t pid, int *status, int options)
 	 * User-mode block stores wait_target_pid; wake/resume must not complete or
 	 * reap a different child (see process_wait_wake_blocked_parent / wait-resume).
 	 */
-	if (!current_process) {
+	if (!process_get_current()) {
 		klog_debug("KERN", "[ERROR] process_wait called without current process context\n");
 		return -ESRCH;
 	}
@@ -298,17 +298,17 @@ int process_wait(pid_t pid, int *status, int options)
 	 */
 
 	for (;;) {
-		const int 		active_opts = (current_process->mode == USER_MODE)
-			? process_wait_options(current_process)
+		const int 		active_opts = (process_get_current()->mode == USER_MODE)
+			? process_wait_options(process_get_current())
 			: options;
 		found_child = 0;
 		zombie = NULL;
 		irq_flags = process_registry_lock();
 
 		for (p = process_list; p; p = p->next) {
-			if (p->ppid != current_process->task.pid)
+			if (p->ppid != process_get_current()->task.pid)
 				continue;
-			if (!process_wait_pid_matches_child(pid, current_process, p))
+			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
 
 			found_child = 1;
@@ -326,8 +326,8 @@ int process_wait(pid_t pid, int *status, int options)
 			status_val = process_child_wait_status_word(zombie);
 			reaped_pid = zombie->task.pid;
 			/* Linux wait_task_zombie(): the reaper inherits the CPU time. */
-			current_process->cutime += zombie->utime + zombie->cutime;
-			current_process->cstime += zombie->stime + zombie->cstime;
+			process_get_current()->cutime += zombie->utime + zombie->cutime;
+			process_get_current()->cstime += zombie->stime + zombie->cstime;
 			process_registry_unlock(irq_flags);
 
 			process_reap_zombie_child(zombie);
@@ -339,12 +339,12 @@ int process_wait(pid_t pid, int *status, int options)
 			 */
 			if (status)
 			{
-				if (current_process->mode == KERNEL_MODE)
+				if (process_get_current()->mode == KERNEL_MODE)
 					*status = status_val;
 				else if (copy_to_user(status, &status_val, sizeof(int)) != 0)
 					ret = -EFAULT;
 			}
-			process_wait_state_clear(current_process);
+			process_wait_state_clear(process_get_current());
 			/*
 			 * wait(2) consumed this child exit (Linux waitpid). Drop stale
 			 * SIGCHLD pending when no zombies remain — otherwise
@@ -352,8 +352,8 @@ int process_wait(pid_t pid, int *status, int options)
 			 * corrupted the supervisor syscall frame (rip=user stack).
 			 * Linux leaves SIGCHLD pending here; known divergence.
 			 */
-			if (!wait_find_matching_zombie(current_process, (pid_t)-1))
-				signal_flush(current_process, SIGNAL_MASK(SIGCHLD));
+			if (!wait_find_matching_zombie(process_get_current(), (pid_t)-1))
+				signal_flush(process_get_current(), SIGNAL_MASK(SIGCHLD));
 
 			return ret ? ret : reaped_pid;
 		}
@@ -361,7 +361,7 @@ int process_wait(pid_t pid, int *status, int options)
 		if (!zombie)
 		{
 			process_t *stopped = wait_find_matching_stop(
-				current_process, pid, active_opts);
+				process_get_current(), pid, active_opts);
 
 			if (stopped)
 				return wait_report_stop(stopped, status, irq_flags);
@@ -372,9 +372,9 @@ int process_wait(pid_t pid, int *status, int options)
 			process_registry_unlock(irq_flags);
 			if (IR0_DEBUG_WAIT)
 			{
-				klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] path=echild parent=%x target=%x ret=ECHILD\n", (unsigned)((uint32_t)current_process->task.pid), (unsigned)((uint32_t)pid));
+				klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] path=echild parent=%x target=%x ret=ECHILD\n", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned)((uint32_t)pid));
 			}
-			process_wait_state_clear(current_process);
+			process_wait_state_clear(process_get_current());
 			return -ECHILD;
 		}
 
@@ -383,9 +383,9 @@ int process_wait(pid_t pid, int *status, int options)
 			process_registry_unlock(irq_flags);
 			if (IR0_DEBUG_WAIT)
 			{
-				klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] path=wnohang_alive parent=%x target=%x ret=0 status_write=no\n", (unsigned)((uint32_t)current_process->task.pid), (unsigned)((uint32_t)pid));
+				klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] path=wnohang_alive parent=%x target=%x ret=0 status_write=no\n", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned)((uint32_t)pid));
 			}
-			process_wait_state_clear(current_process);
+			process_wait_state_clear(process_get_current());
 			return 0;
 		}
 
@@ -393,22 +393,22 @@ int process_wait(pid_t pid, int *status, int options)
 		 * Arm wait contract before dropping irq: child exit wake is ignored
 		 * until wait_blocked is set (process_wait_wake_blocked_parent).
 		 */
-		if (current_process->mode == USER_MODE)
+		if (process_get_current()->mode == USER_MODE)
 		{
 			wait_exit_audit_process_wait_block(pid, status);
-			process_wait_state_arm(current_process, pid, active_opts, status);
+			process_wait_state_arm(process_get_current(), pid, active_opts, status);
 			wait_exit_audit_classify_user_frame("parent-after-wait-arm",
-							    current_process);
+							    process_get_current());
 		}
 		else
-			process_wait_state_arm(current_process, pid, active_opts, NULL);
+			process_wait_state_arm(process_get_current(), pid, active_opts, NULL);
 
 		zombie = NULL;
 		for (p = process_list; p; p = p->next)
 		{
-			if (p->ppid != current_process->task.pid)
+			if (p->ppid != process_get_current()->task.pid)
 				continue;
-			if (!process_wait_pid_matches_child(pid, current_process, p))
+			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
 			if (process_lifecycle_exit_reportable(p))
 			{
@@ -425,10 +425,10 @@ int process_wait(pid_t pid, int *status, int options)
 		 * already reaped (pipeline completes, shell never returns).
 		 */
 		if (!zombie)
-			zombie = wait_find_matching_stop(current_process, pid,
+			zombie = wait_find_matching_stop(process_get_current(), pid,
 							 active_opts);
 		if (!zombie)
-			process_set_sched_state(current_process, PROCESS_BLOCKED);
+			process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
 		process_registry_unlock(irq_flags);
 		if (zombie)
 			continue;
@@ -438,36 +438,36 @@ int process_wait(pid_t pid, int *status, int options)
 		 * EINTR. Checked after BLOCKED is published, so a signal sent
 		 * in between has already set READY.
 		 */
-		if (signal_pending(current_process))
+		if (signal_pending(process_get_current()))
 		{
-			process_set_sched_state(current_process, PROCESS_READY);
-			process_wait_state_clear(current_process);
+			process_set_sched_state(process_get_current(), PROCESS_READY);
+			process_wait_state_clear(process_get_current());
 			return -ERESTARTSYS;
 		}
 
-		while (current_process->state == PROCESS_BLOCKED)
+		while (process_get_current()->state == PROCESS_BLOCKED)
 		{
 			/*
 			 * wait_event ordering: the condition, not just the
 			 * sleep state, ends the wait. The loop above rescans
 			 * for the zombie and the signal.
 			 */
-			if (wait_find_matching_zombie(current_process, pid) ||
-			    wait_find_matching_stop(current_process, pid,
+			if (wait_find_matching_zombie(process_get_current(), pid) ||
+			    wait_find_matching_stop(process_get_current(), pid,
 						    active_opts) ||
-			    signal_pending(current_process))
+			    signal_pending(process_get_current()))
 			{
 				/*
 				 * Unlike the sigsuspend/pause loops, the reap
 				 * path here does not republish READY, so the
 				 * caller would return still marked BLOCKED.
 				 */
-				process_set_sched_state(current_process,
+				process_set_sched_state(process_get_current(),
 							PROCESS_READY);
 				break;
 			}
 			schedule();
-			if (current_process->state != PROCESS_BLOCKED)
+			if (process_get_current()->state != PROCESS_BLOCKED)
 				break;
 		}
 	}

@@ -246,7 +246,7 @@ static void signal_note_user_fault(process_t *p, const void *irq_frame)
 int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 			 void *irq_frame)
 {
-	process_t *p = current_process;
+	process_t *p = process_get_current();
 
 	if (!p || p->mode != USER_MODE)
 		panic("fault signal without a user task");
@@ -1117,7 +1117,7 @@ static int handle_signal(process_t *p, int sig, const siginfo_t *info,
 
 void set_current_blocked(uint64_t mask)
 {
-	current_process->signal_mask = mask & ~SIGNAL_UNBLOCKABLE;
+	process_get_current()->signal_mask = mask & ~SIGNAL_UNBLOCKABLE;
 }
 
 void do_signal(process_t *p, const struct sigcontext *interrupted)

@@ -61,7 +61,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	proc->tgid = proc->task.pid;
 	proc->sid = proc->task.pid;
 	proc->pgid = proc->task.pid;
-	proc->ppid = current_process ? current_process->task.pid : 0;
+	proc->ppid = process_get_current() ? process_get_current()->task.pid : 0;
 	proc->start_ticks = clock_get_tick_count();
 	process_set_sched_state(proc, PROCESS_READY);
 	proc->sched_prio = IR0_SCHED_PRIO_DEFAULT;
@@ -116,24 +116,24 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	}
 
 	/* Inherit permissions from current process or default to root */
-	if (current_process) {
-		proc->uid = current_process->uid;
-		proc->gid = current_process->gid;
-		proc->euid = current_process->euid;
-		proc->egid = current_process->egid;
-		proc->suid = current_process->suid;
-		proc->sgid = current_process->sgid;
-		proc->no_new_privs = current_process->no_new_privs;
-		proc->dumpable = current_process->dumpable;
-		proc->keep_caps = current_process->keep_caps;
-		proc->timer_slack_ns = current_process->timer_slack_ns;
-		proc->default_timer_slack_ns = current_process->timer_slack_ns;
-		proc->cpu_affinity = current_process->cpu_affinity;
-		proc->at_secure = current_process->at_secure;
-		proc->umask = current_process->umask;
-		strncpy(proc->cwd, current_process->cwd, sizeof(proc->cwd) - 1);
+	if (process_get_current()) {
+		proc->uid = process_get_current()->uid;
+		proc->gid = process_get_current()->gid;
+		proc->euid = process_get_current()->euid;
+		proc->egid = process_get_current()->egid;
+		proc->suid = process_get_current()->suid;
+		proc->sgid = process_get_current()->sgid;
+		proc->no_new_privs = process_get_current()->no_new_privs;
+		proc->dumpable = process_get_current()->dumpable;
+		proc->keep_caps = process_get_current()->keep_caps;
+		proc->timer_slack_ns = process_get_current()->timer_slack_ns;
+		proc->default_timer_slack_ns = process_get_current()->timer_slack_ns;
+		proc->cpu_affinity = process_get_current()->cpu_affinity;
+		proc->at_secure = process_get_current()->at_secure;
+		proc->umask = process_get_current()->umask;
+		strncpy(proc->cwd, process_get_current()->cwd, sizeof(proc->cwd) - 1);
 		proc->cwd[sizeof(proc->cwd) - 1] = '\0';
-		strncpy(proc->root, current_process->root, sizeof(proc->root) - 1);
+		strncpy(proc->root, process_get_current()->root, sizeof(proc->root) - 1);
 		proc->root[sizeof(proc->root) - 1] = '\0';
 	} else {
 		proc->uid = ROOT_UID;

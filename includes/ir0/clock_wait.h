@@ -32,7 +32,7 @@ void ir0_clock_wait_fire_due(uint64_t now_ms);
 /*
  * Block current task until @deadline_ms (monotonic ms) or a signal.
  * Returns 0 at the deadline, -EINTR when signal_pending(), -ESRCH without
- * current_process.
+ * a current process.
  */
 int ir0_clock_wait_block_until(uint64_t deadline_ms);
 

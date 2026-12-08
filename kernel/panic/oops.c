@@ -521,16 +521,16 @@ static void dump_process_context(void)
     klog_print("\n--- PROCESS CONTEXT ---\n");
 
     klog_print("Current Process: 0x");
-    klog_hex64((uint64_t)(uintptr_t)current_process);
+    klog_hex64((uint64_t)(uintptr_t)process_get_current());
     klog_print("\n");
 
     klog_print("Process List Head: 0x");
     klog_hex64((uint64_t)(uintptr_t)process_list);
     klog_print("\n");
 
-    if (current_process)
+    if (process_get_current())
     {
-	uint32_t pid = (uint32_t)current_process->task.pid;
+	uint32_t pid = (uint32_t)process_get_current()->task.pid;
 
         klog_print("Current PID: ");
 	klog_u32_dec(pid);
@@ -538,27 +538,27 @@ static void dump_process_context(void)
         klog_hex32(pid);
         klog_print(")\n");
 	klog_print("comm: ");
-	klog_print(current_process->comm[0] ? current_process->comm : "(none)");
+	klog_print(process_get_current()->comm[0] ? process_get_current()->comm : "(none)");
 	klog_print("\n");
 	klog_print("state: 0x");
-        klog_hex64((uint64_t)current_process->state);
+        klog_hex64((uint64_t)process_get_current()->state);
         klog_print("\n");
 	klog_print("uid/euid/suid: ");
-	klog_u32_dec((uint32_t)current_process->uid);
+	klog_u32_dec((uint32_t)process_get_current()->uid);
 	klog_print("/");
-	klog_u32_dec((uint32_t)current_process->euid);
+	klog_u32_dec((uint32_t)process_get_current()->euid);
 	klog_print("/");
-	klog_u32_dec((uint32_t)current_process->suid);
+	klog_u32_dec((uint32_t)process_get_current()->suid);
 	klog_print("\n");
 	klog_print("gid/egid/sgid: ");
-	klog_u32_dec((uint32_t)current_process->gid);
+	klog_u32_dec((uint32_t)process_get_current()->gid);
 	klog_print("/");
-	klog_u32_dec((uint32_t)current_process->egid);
+	klog_u32_dec((uint32_t)process_get_current()->egid);
 	klog_print("/");
-	klog_u32_dec((uint32_t)current_process->sgid);
+	klog_u32_dec((uint32_t)process_get_current()->sgid);
 	klog_print("\n");
 	klog_print("cwd: ");
-	klog_print(current_process->cwd[0] ? current_process->cwd : "(none)");
+	klog_print(process_get_current()->cwd[0] ? process_get_current()->cwd : "(none)");
 	klog_print("\n");
     }
     else

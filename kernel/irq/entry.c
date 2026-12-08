@@ -24,7 +24,7 @@
 
 void irqentry_exit_to_user_mode(void *frame)
 {
-	process_t *p = current_process;
+	process_t *p = process_get_current();
 	struct sigcontext interrupted;
 
 	if (!p || p->mode != USER_MODE || !frame)

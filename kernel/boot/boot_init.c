@@ -260,7 +260,7 @@ void boot_diagnostics(void)
 
 #if defined(IR0_KERNEL_TESTS)
 	{
-		process_t *saved = current_process;
+		process_t *saved = process_get_current();
 		process_t *holder;
 		pid_t holder_pid;
 

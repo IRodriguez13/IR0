@@ -61,10 +61,10 @@ int64_t sys_getgroups(int size, gid_t *list)
 	uint8_t n;
 	int i;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	n = current_process->ngroups;
+	n = process_get_current()->ngroups;
 
 	if (size == 0)
 		return (int64_t)n;
@@ -76,7 +76,7 @@ int64_t sys_getgroups(int size, gid_t *list)
 
 	for (i = 0; i < (int)n; i++)
 	{
-		gid_t g = current_process->groups[i];
+		gid_t g = process_get_current()->groups[i];
 		if (copy_to_user(&list[i], &g, sizeof(g)) != 0)
 			return -EFAULT;
 	}
@@ -88,9 +88,9 @@ int64_t sys_setgroups(size_t size, const gid_t *list)
 	gid_t groups[IR0_NGROUPS_MAX];
 	size_t i;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
-	if (current_process->euid != ROOT_UID)
+	if (process_get_current()->euid != ROOT_UID)
 		return -EPERM;
 	if (size > IR0_NGROUPS_MAX)
 		return -EINVAL;
@@ -105,8 +105,8 @@ int64_t sys_setgroups(size_t size, const gid_t *list)
 	}
 
 	for (i = 0; i < size; i++)
-		current_process->groups[i] = groups[i];
-	current_process->ngroups = (uint8_t)size;
+		process_get_current()->groups[i] = groups[i];
+	process_get_current()->ngroups = (uint8_t)size;
 	return 0;
 }
 
@@ -152,15 +152,15 @@ int64_t sys_setreuid(uid_t ruid, uid_t euid)
 	ir0_cred_id_triplet_t ids;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	process_cred_load_uid(current_process, &ids);
+	process_cred_load_uid(process_get_current(), &ids);
 	ret = ir0_cred_setreid(&ids, (uint32_t)ruid, (uint32_t)euid,
-			       current_process->euid == ROOT_UID);
+			       process_get_current()->euid == ROOT_UID);
 	if (ret < 0)
 		return ret;
-	process_cred_store_uid(current_process, &ids);
+	process_cred_store_uid(process_get_current(), &ids);
 	return 0;
 }
 
@@ -169,15 +169,15 @@ int64_t sys_setregid(gid_t rgid, gid_t egid)
 	ir0_cred_id_triplet_t ids;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	process_cred_load_gid(current_process, &ids);
+	process_cred_load_gid(process_get_current(), &ids);
 	ret = ir0_cred_setreid(&ids, (uint32_t)rgid, (uint32_t)egid,
-			       current_process->euid == ROOT_UID);
+			       process_get_current()->euid == ROOT_UID);
 	if (ret < 0)
 		return ret;
-	process_cred_store_gid(current_process, &ids);
+	process_cred_store_gid(process_get_current(), &ids);
 	return 0;
 }
 
@@ -186,16 +186,16 @@ int64_t sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 	ir0_cred_id_triplet_t ids;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	process_cred_load_uid(current_process, &ids);
+	process_cred_load_uid(process_get_current(), &ids);
 	ret = ir0_cred_setresid(&ids, (uint32_t)ruid, (uint32_t)euid,
 				(uint32_t)suid,
-				current_process->euid == ROOT_UID);
+				process_get_current()->euid == ROOT_UID);
 	if (ret < 0)
 		return ret;
-	process_cred_store_uid(current_process, &ids);
+	process_cred_store_uid(process_get_current(), &ids);
 	return 0;
 }
 
@@ -206,12 +206,12 @@ int64_t sys_getresuid(uid_t *ruid, uid_t *euid, uid_t *suid)
 	uid_t su;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	u = (uid_t)current_process->uid;
-	eu = (uid_t)current_process->euid;
-	su = (uid_t)current_process->suid;
+	u = (uid_t)process_get_current()->uid;
+	eu = (uid_t)process_get_current()->euid;
+	su = (uid_t)process_get_current()->suid;
 
 	ret = cred_copy_out_u32(ruid, u);
 	if (ret < 0)
@@ -227,16 +227,16 @@ int64_t sys_setresgid(gid_t rgid, gid_t egid, gid_t sgid)
 	ir0_cred_id_triplet_t ids;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	process_cred_load_gid(current_process, &ids);
+	process_cred_load_gid(process_get_current(), &ids);
 	ret = ir0_cred_setresid(&ids, (uint32_t)rgid, (uint32_t)egid,
 				(uint32_t)sgid,
-				current_process->euid == ROOT_UID);
+				process_get_current()->euid == ROOT_UID);
 	if (ret < 0)
 		return ret;
-	process_cred_store_gid(current_process, &ids);
+	process_cred_store_gid(process_get_current(), &ids);
 	return 0;
 }
 
@@ -247,12 +247,12 @@ int64_t sys_getresgid(gid_t *rgid, gid_t *egid, gid_t *sgid)
 	gid_t sg;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	g = (gid_t)current_process->gid;
-	eg = (gid_t)current_process->egid;
-	sg = (gid_t)current_process->sgid;
+	g = (gid_t)process_get_current()->gid;
+	eg = (gid_t)process_get_current()->egid;
+	sg = (gid_t)process_get_current()->sgid;
 
 	ret = cred_copy_out_u32(rgid, g);
 	if (ret < 0)
@@ -269,16 +269,16 @@ int64_t sys_setsid(void)
 {
 	pid_t pid;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	pid = current_process->task.pid;
+	pid = process_get_current()->task.pid;
 	/* Already a session leader. */
-	if (current_process->sid == pid)
+	if (process_get_current()->sid == pid)
 		return -EPERM;
 
-	current_process->sid = pid;
-	current_process->pgid = pid;
+	process_get_current()->sid = pid;
+	process_get_current()->pgid = pid;
 	return (int64_t)pid;
 }
 
@@ -286,10 +286,10 @@ int64_t sys_getsid(pid_t pid)
 {
 	process_t *target;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	target = (pid == 0) ? current_process : process_find_by_pid(pid);
+	target = (pid == 0) ? process_get_current() : process_find_by_pid(pid);
 	if (!target)
 		return -ESRCH;
 
@@ -307,12 +307,12 @@ int64_t sys_personality(unsigned long persona)
 {
 	uint32_t old;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	old = current_process->personality;
+	old = process_get_current()->personality;
 	if ((uint32_t)persona != PERSONALITY_QUERY)
-		current_process->personality = (uint32_t)persona;
+		process_get_current()->personality = (uint32_t)persona;
 	return (int64_t)old;
 }
 
@@ -349,11 +349,11 @@ static int prio_who_matches(const process_t *p, int which, int who)
 	switch (which)
 	{
 	case PRIO_PROCESS:
-		return p->task.pid == (pid_t)(who ? who : current_process->task.pid);
+		return p->task.pid == (pid_t)(who ? who : process_get_current()->task.pid);
 	case PRIO_PGRP:
-		return p->pgid == (pid_t)(who ? who : current_process->pgid);
+		return p->pgid == (pid_t)(who ? who : process_get_current()->pgid);
 	default:
-		return p->uid == (uid_t)(who ? who : (int)current_process->uid);
+		return p->uid == (uid_t)(who ? who : (int)process_get_current()->uid);
 	}
 }
 
@@ -362,12 +362,12 @@ static int set_one_prio(process_t *target, int prio)
 {
 	int band;
 
-	if (current_process->euid != ROOT_UID &&
-	    current_process->euid != target->uid &&
-	    current_process->euid != target->euid)
+	if (process_get_current()->euid != ROOT_UID &&
+	    process_get_current()->euid != target->uid &&
+	    process_get_current()->euid != target->euid)
 		return -EPERM;
 	/* Raising priority (lowering nice) is privileged, as in Linux. */
-	if (prio < target->sched_nice && current_process->euid != ROOT_UID)
+	if (prio < target->sched_nice && process_get_current()->euid != ROOT_UID)
 		return -EACCES;
 
 	target->sched_nice = (int8_t)prio;
@@ -389,7 +389,7 @@ int64_t sys_setpriority(int which, int who, int prio)
 	int error = -ESRCH;
 	int rc;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
 		return -EINVAL;
@@ -431,7 +431,7 @@ static uint64_t sched_online_mask(void)
 /* @pid 0 is the caller; another task needs its owner's euid or root. */
 static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
 {
-	process_t *p = pid ? process_find_by_pid(pid) : current_process;
+	process_t *p = pid ? process_find_by_pid(pid) : process_get_current();
 
 	*err = 0;
 	if (pid < 0 || !p)
@@ -439,8 +439,8 @@ static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
 		*err = -ESRCH;
 		return NULL;
 	}
-	if (set && p != current_process && current_process->euid != 0 &&
-	    current_process->euid != p->euid && current_process->euid != p->uid)
+	if (set && p != process_get_current() && process_get_current()->euid != 0 &&
+	    process_get_current()->euid != p->euid && process_get_current()->euid != p->uid)
 	{
 		*err = -EPERM;
 		return NULL;
@@ -460,7 +460,7 @@ int64_t sys_sched_getaffinity(pid_t pid, unsigned int len, void *mask)
 	int64_t err;
 	process_t *p;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if ((uint64_t)len * 8 < (uint64_t)sys_devices_cpu_online_count() ||
 	    (len & (sizeof(uint64_t) - 1)))
@@ -484,7 +484,7 @@ int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
 	int64_t err;
 	process_t *p;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (copy_from_user(&kmask, mask,
 			   len < sizeof(kmask) ? len : sizeof(kmask)) != 0)
@@ -501,7 +501,7 @@ int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
 /* sched_yield(2): let every other runnable task run first; never fails. */
 int64_t sys_sched_yield(void)
 {
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	schedule();
 	return 0;
@@ -512,7 +512,7 @@ int64_t sys_getpriority(int which, int who)
 	process_t *p;
 	int64_t best = -ESRCH;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER)
 		return -EINVAL;
@@ -532,10 +532,10 @@ int64_t sys_getpgid(pid_t pid)
 {
 	process_t *target;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	target = (pid == 0) ? current_process : process_find_by_pid(pid);
+	target = (pid == 0) ? process_get_current() : process_find_by_pid(pid);
 	if (!target)
 		return -ESRCH;
 
@@ -547,10 +547,10 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 	process_t *target;
 	pid_t self;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	self = current_process->task.pid;
+	self = process_get_current()->task.pid;
 	if (pid == 0)
 		pid = self;
 	if (pgid < 0)
@@ -561,11 +561,11 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 		return -ESRCH;
 
 	/* Only self or a direct child in the same session. */
-	if (target != current_process)
+	if (target != process_get_current())
 	{
 		if (target->ppid != self)
 			return -ESRCH;
-		if (target->sid != current_process->sid)
+		if (target->sid != process_get_current()->sid)
 			return -EPERM;
 		if (target->did_exec)
 			return -EACCES;
@@ -604,7 +604,7 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 
 int64_t sys_exit(int exit_code)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   /* Use process_exit() for complete cleanup:
@@ -624,8 +624,8 @@ int64_t sys_exit(int exit_code)
 /* exit_group(2): every thread of the group ends (Linux do_group_exit()). */
 int64_t sys_exit_group(int exit_code)
 {
-  if (current_process)
-    signal_zap_other_threads(current_process);
+  if (process_get_current())
+    signal_zap_other_threads(process_get_current());
   return sys_exit(exit_code);
 }
 
@@ -696,88 +696,88 @@ int64_t sys_reboot(int magic1, int magic2, unsigned int cmd, void *arg)
 
 int64_t sys_getpid(void)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   /* The thread group id: every thread of a process reports the leader. */
-  return current_process->tgid;
+  return process_get_current()->tgid;
 }
 
 int64_t sys_gettid(void)
 {
   pid_t tid;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  tid = process_pid(current_process);
+  tid = process_pid(process_get_current());
 
   return (int64_t)tid;
 }
 
 int64_t sys_getppid(void)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   /*
    * A thread's parent is its group's (Linux real_parent of the group);
    * the leader holds it.
    */
-  if (current_process->tgid != process_pid(current_process))
+  if (process_get_current()->tgid != process_pid(process_get_current()))
   {
-    process_t *leader = process_find_by_pid(current_process->tgid);
+    process_t *leader = process_find_by_pid(process_get_current()->tgid);
 
     if (leader)
       return (int64_t)leader->ppid;
   }
-  return (int64_t)current_process->ppid;
+  return (int64_t)process_get_current()->ppid;
 }
 
 int64_t sys_getuid(void)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
-  return (int64_t)current_process->uid;
+  return (int64_t)process_get_current()->uid;
 }
 
 int64_t sys_geteuid(void)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
-  return (int64_t)current_process->euid;
+  return (int64_t)process_get_current()->euid;
 }
 
 int64_t sys_getgid(void)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
-  return (int64_t)current_process->gid;
+  return (int64_t)process_get_current()->gid;
 }
 
 int64_t sys_getegid(void)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
-  return (int64_t)current_process->egid;
+  return (int64_t)process_get_current()->egid;
 }
 
 int64_t sys_setuid(uid_t uid)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   /* Privileged: real, effective and saved UID all become @uid (no way back). */
-  if (current_process->euid == ROOT_UID)
+  if (process_get_current()->euid == ROOT_UID)
   {
-    current_process->uid = (uint32_t)uid;
-    current_process->euid = (uint32_t)uid;
-    current_process->suid = (uint32_t)uid;
+    process_get_current()->uid = (uint32_t)uid;
+    process_get_current()->euid = (uint32_t)uid;
+    process_get_current()->suid = (uint32_t)uid;
     return 0;
   }
 
   /* Unprivileged: only the effective UID moves, and only to real or saved. */
-  if ((uint32_t)uid == current_process->uid || (uint32_t)uid == current_process->suid)
+  if ((uint32_t)uid == process_get_current()->uid || (uint32_t)uid == process_get_current()->suid)
   {
-    current_process->euid = (uint32_t)uid;
+    process_get_current()->euid = (uint32_t)uid;
     return 0;
   }
 
@@ -786,20 +786,20 @@ int64_t sys_setuid(uid_t uid)
 
 int64_t sys_setgid(gid_t gid)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  if (current_process->euid == ROOT_UID)
+  if (process_get_current()->euid == ROOT_UID)
   {
-    current_process->gid = (uint32_t)gid;
-    current_process->egid = (uint32_t)gid;
-    current_process->sgid = (uint32_t)gid;
+    process_get_current()->gid = (uint32_t)gid;
+    process_get_current()->egid = (uint32_t)gid;
+    process_get_current()->sgid = (uint32_t)gid;
     return 0;
   }
 
-  if ((uint32_t)gid == current_process->gid || (uint32_t)gid == current_process->sgid)
+  if ((uint32_t)gid == process_get_current()->gid || (uint32_t)gid == process_get_current()->sgid)
   {
-    current_process->egid = (uint32_t)gid;
+    process_get_current()->egid = (uint32_t)gid;
     return 0;
   }
 
@@ -808,11 +808,11 @@ int64_t sys_setgid(gid_t gid)
 
 int64_t sys_umask(mode_t mask)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  mode_t old = (mode_t)(current_process->umask & 0777U);
-  current_process->umask = (uint32_t)(mask & 0777U);
+  mode_t old = (mode_t)(process_get_current()->umask & 0777U);
+  process_get_current()->umask = (uint32_t)(mask & 0777U);
   return (int64_t)old;
 }
 
@@ -821,7 +821,7 @@ int64_t sys_umask(mode_t mask)
 int64_t sys_fork(void)
 {
   int64_t r;
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   r = fork();
@@ -835,7 +835,7 @@ int64_t sys_fork(void)
  */
 int64_t sys_vfork(void)
 {
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	return (int64_t)vfork_process(NULL, 0);
 }
@@ -852,7 +852,7 @@ int64_t sys_vfork(void)
 int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
                   int *child_tid, unsigned long tls)
 {
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	clone_abi_order(&child_tid, &tls);
 
@@ -877,7 +877,7 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 		return (int64_t)clone_thread(flags, stack, parent_tid, child_tid, tls);
 
 	/* Linux copy_process(): init has no parent to share. */
-	if ((flags & CLONE_PARENT) && process_pid(current_process) == 1)
+	if ((flags & CLONE_PARENT) && process_pid(process_get_current()) == 1)
 		return -EINVAL;
 
 	(void)tls;
@@ -902,7 +902,7 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 			child->set_tid_ptr = child_tid;
 		/* CLONE_PARENT: the child is the caller's sibling. */
 		if (flags & CLONE_PARENT)
-			child->ppid = current_process->ppid;
+			child->ppid = process_get_current()->ppid;
 		return pid;
 	}
 }
@@ -917,13 +917,13 @@ static int64_t wait4_reap(pid_t pid, int *status, int options)
   /* -INT_MIN is not a process group (kernel_wait4()). */
   if (pid == INT32_MIN)
     return -ESRCH;
-  if (current_process->mode == USER_MODE)
-    process_wait_options_set(current_process, options);
+  if (process_get_current()->mode == USER_MODE)
+    process_wait_options_set(process_get_current(), options);
 
   if (IR0_DEBUG_WAIT)
   {
-    klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] wait_begin parent=%x target=%x options=%x wait_target_pid=%x wait_options=%x", (unsigned)((uint32_t)current_process->task.pid), (unsigned)((uint32_t)pid), (unsigned)((uint32_t)options), (unsigned)((uint32_t)process_wait_target_pid(current_process)), (unsigned)((uint32_t)process_wait_options(current_process)));
-    klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][sys_wait4] entry parent_pid=%x wait_pid=%x status_ptr=%llx options=%llx", (unsigned)((uint32_t)current_process->task.pid), (unsigned)((uint32_t)pid), (unsigned long long)((uint64_t)(uintptr_t)status), (unsigned long long)((uint64_t)(unsigned int)options));
+    klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] wait_begin parent=%x target=%x options=%x wait_target_pid=%x wait_options=%x", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned)((uint32_t)pid), (unsigned)((uint32_t)options), (unsigned)((uint32_t)process_wait_target_pid(process_get_current())), (unsigned)((uint32_t)process_wait_options(process_get_current())));
+    klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][sys_wait4] entry parent_pid=%x wait_pid=%x status_ptr=%llx options=%llx", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned)((uint32_t)pid), (unsigned long long)((uint64_t)(uintptr_t)status), (unsigned long long)((uint64_t)(unsigned int)options));
   }
 
   {
@@ -931,8 +931,8 @@ static int64_t wait4_reap(pid_t pid, int *status, int options)
 
     if (IR0_DEBUG_WAIT)
     {
-      klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] wait_return parent=%x ret=%llx status_write=%s", (unsigned)((uint32_t)current_process->task.pid), (unsigned long long)((uint64_t)ret), ret > 0 ? "yes" : "no");
-      klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][sys_wait4] return parent_pid=%x ret=%llx", (unsigned)((uint32_t)current_process->task.pid), (unsigned long long)((uint64_t)ret));
+      klog_debug_fmt("WAIT", "[WAIT4_WNOHANG_AUDIT] wait_return parent=%x ret=%llx status_write=%s", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned long long)((uint64_t)ret), ret > 0 ? "yes" : "no");
+      klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][sys_wait4] return parent_pid=%x ret=%llx", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned long long)((uint64_t)ret));
     }
     return ret;
   }
@@ -942,14 +942,14 @@ int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
 {
   (void)rusage;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  if (current_process->mode == USER_MODE)
+  if (process_get_current()->mode == USER_MODE)
   {
     /* Read the wait arguments from the syscall frame (pt_regs). */
-    pid = (pid_t)process_syscall_arg(current_process, 0);
-    options = (int)process_syscall_arg(current_process, 2);
+    pid = (pid_t)process_syscall_arg(process_get_current(), 0);
+    options = (int)process_syscall_arg(process_get_current(), 2);
   }
 
   return wait4_reap(pid, status, options);
@@ -982,16 +982,16 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 
 	(void)ru;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	if (current_process->mode == USER_MODE)
+	if (process_get_current()->mode == USER_MODE)
 	{
-		idtype = (int)process_syscall_arg(current_process, 0);
-		id = (pid_t)process_syscall_arg(current_process, 1);
+		idtype = (int)process_syscall_arg(process_get_current(), 0);
+		id = (pid_t)process_syscall_arg(process_get_current(), 1);
 		infop = (siginfo_t *)(uintptr_t)process_syscall_arg(
-			current_process, 2);
-		options = (int)process_syscall_arg(current_process, 3);
+			process_get_current(), 2);
+		options = (int)process_syscall_arg(process_get_current(), 3);
 	}
 
 	/* WSTOPPED is WUNTRACED: any bit outside this pair is EINVAL. */
@@ -1038,7 +1038,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 		return 0;
 
 	raw = 0;
-	if (current_process->mode == KERNEL_MODE)
+	if (process_get_current()->mode == KERNEL_MODE)
 		raw = *slot;
 	else if (copy_from_user(&raw, slot, sizeof(raw)) != 0)
 		return -EFAULT;
@@ -1064,7 +1064,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	memcpy((char *)&info._sifields + 8, &child_status,
 	       sizeof(child_status));
 
-	if (current_process->mode == KERNEL_MODE)
+	if (process_get_current()->mode == KERNEL_MODE)
 	{
 		*infop = info;
 		return 0;
@@ -1085,7 +1085,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
                   unsigned long arg4, unsigned long arg5)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   switch (option)
@@ -1093,11 +1093,11 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
   case PR_SET_PDEATHSIG:
     if (arg2 > _NSIG)
       return -EINVAL;
-    current_process->pdeathsig = (int)arg2;
+    process_get_current()->pdeathsig = (int)arg2;
     return 0;
   case PR_GET_PDEATHSIG:
     {
-      int word = current_process->pdeathsig;
+      int word = process_get_current()->pdeathsig;
 
       if (copy_to_user((void *)(uintptr_t)arg2, &word, sizeof(word)) != 0)
         return -EFAULT;
@@ -1106,20 +1106,20 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
   case PR_SET_DUMPABLE:
     if (arg2 > 1)
       return -EINVAL;
-    current_process->dumpable = (uint8_t)arg2;
+    process_get_current()->dumpable = (uint8_t)arg2;
     return 0;
   case PR_GET_DUMPABLE:
-    return (int64_t)current_process->dumpable;
+    return (int64_t)process_get_current()->dumpable;
   case PR_SET_KEEPCAPS:
     if (arg2 > 1)
       return -EINVAL;
-    current_process->keep_caps = (uint8_t)arg2;
+    process_get_current()->keep_caps = (uint8_t)arg2;
     return 0;
   case PR_GET_KEEPCAPS:
-    return (int64_t)current_process->keep_caps;
+    return (int64_t)process_get_current()->keep_caps;
   case PR_SET_NAME:
     {
-      char comm[sizeof(current_process->comm)];
+      char comm[sizeof(process_get_current()->comm)];
       long n;
 
       memset(comm, 0, sizeof(comm));
@@ -1128,30 +1128,30 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
       if (n < 0)
         return n;
       comm[sizeof(comm) - 1] = '\0';
-      memcpy(current_process->comm, comm, sizeof(comm));
+      memcpy(process_get_current()->comm, comm, sizeof(comm));
     }
     return 0;
   case PR_GET_NAME:
-    if (copy_to_user((void *)(uintptr_t)arg2, current_process->comm,
-                     sizeof(current_process->comm)) != 0)
+    if (copy_to_user((void *)(uintptr_t)arg2, process_get_current()->comm,
+                     sizeof(process_get_current()->comm)) != 0)
       return -EFAULT;
     return 0;
   case PR_SET_TIMERSLACK:
     /* Linux kernel/sys.c: 0 restores the default the task was forked with. */
-    current_process->timer_slack_ns =
-        arg2 ? (uint64_t)arg2 : current_process->default_timer_slack_ns;
+    process_get_current()->timer_slack_ns =
+        arg2 ? (uint64_t)arg2 : process_get_current()->default_timer_slack_ns;
     return 0;
   case PR_GET_TIMERSLACK:
-    return (int64_t)current_process->timer_slack_ns;
+    return (int64_t)process_get_current()->timer_slack_ns;
   case PR_SET_NO_NEW_PRIVS:
     if (arg2 != 1 || arg3 || arg4 || arg5)
       return -EINVAL;
-    current_process->no_new_privs = 1;
+    process_get_current()->no_new_privs = 1;
     return 0;
   case PR_GET_NO_NEW_PRIVS:
     if (arg2 || arg3 || arg4 || arg5)
       return -EINVAL;
-    return (int64_t)current_process->no_new_privs;
+    return (int64_t)process_get_current()->no_new_privs;
   default:
     return -EINVAL;
   }
@@ -1161,7 +1161,7 @@ int64_t sys_arch_prctl(int code, unsigned long addr)
 {
   uint64_t fsbase;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (code == ARCH_SET_FS)
@@ -1175,7 +1175,7 @@ int64_t sys_arch_prctl(int code, unsigned long addr)
     if (addr != 0 &&
         (addr < mm_user_va_start() || addr >= mm_user_va_end()))
       return -EPERM;
-    process_tls_set(current_process, (uint64_t)addr);
+    process_tls_set(process_get_current(), (uint64_t)addr);
     set_tls((uint64_t)addr);
     return 0;
   }
@@ -1184,7 +1184,7 @@ int64_t sys_arch_prctl(int code, unsigned long addr)
   {
     if (addr == 0)
       return -EINVAL;
-    fsbase = process_tls_get(current_process);
+    fsbase = process_tls_get(process_get_current());
     if (copy_to_user((void *)(uintptr_t)addr, &fsbase, sizeof(uint64_t)) != 0)
       return -EFAULT;
     return 0;
@@ -1198,14 +1198,14 @@ int64_t sys_arch_prctl(int code, unsigned long addr)
  */
 int64_t sys_set_tid_address(int *tidptr)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (tidptr && !access_ok(tidptr, sizeof(int)))
     return -EFAULT;
 
-  current_process->set_tid_ptr = tidptr;
-  return (int64_t)current_process->task.pid;
+  process_get_current()->set_tid_ptr = tidptr;
+  return (int64_t)process_get_current()->task.pid;
 }
 /*
  * sys_getrandom - Non-cryptographic entropy (getrandom(2) subset).
@@ -1216,14 +1216,14 @@ int64_t sys_getrandom(void *buf, size_t buflen, unsigned int flags)
 
   (void)flags;
 
-  if (!current_process || !buf)
+  if (!process_get_current() || !buf)
     return -EFAULT;
 
   if (buflen == 0)
     return 0;
 
   seed = clock_get_uptime_milliseconds() ^
-         ((uint64_t)current_process->task.pid << 32);
+         ((uint64_t)process_get_current()->task.pid << 32);
 
   {
     uint8_t kchunk[256];
@@ -1252,13 +1252,13 @@ int64_t sys_getrandom(void *buf, size_t buflen, unsigned int flags)
 int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
                       void *old_limit)
 {
-  process_t *target = current_process;
+  process_t *target = process_get_current();
   uint64_t lim[2];
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  if (pid != 0 && pid != (pid_t)current_process->task.pid)
+  if (pid != 0 && pid != (pid_t)process_get_current()->task.pid)
     return -ESRCH;
 
   if (resource >= IR0_RLIM_NLIMITS)

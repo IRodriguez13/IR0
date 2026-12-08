@@ -47,10 +47,10 @@ void wait_exit_audit_process_wait_block(pid_t wait_pid, int *status)
 	(void)wait_pid;
 	(void)status;
 #else
-	if (!current_process)
+	if (!process_get_current())
 		return;
-	klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][process_wait] action=block parent_pid=%x wait_pid=%x status_ptr=%llx", (unsigned)((uint32_t)current_process->task.pid), (unsigned)((uint32_t)wait_pid), (unsigned long long)(uintptr_t)status);
-	wait_exit_audit_classify_user_frame("parent-before-wait-sleep", current_process);
+	klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][process_wait] action=block parent_pid=%x wait_pid=%x status_ptr=%llx", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned)((uint32_t)wait_pid), (unsigned long long)(uintptr_t)status);
+	wait_exit_audit_classify_user_frame("parent-before-wait-sleep", process_get_current());
 #endif
 }
 
@@ -62,9 +62,9 @@ void wait_exit_audit_process_wait_reap(pid_t reaped_pid, int status_val,
 	(void)status_val;
 	(void)status;
 #else
-	if (!current_process)
+	if (!process_get_current())
 		return;
-	klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][process_wait] action=reap parent_pid=%x reaped_pid=%x status_val=%llx status_ptr=%llx", (unsigned)((uint32_t)current_process->task.pid), (unsigned)((uint32_t)reaped_pid), (unsigned long long)(uint32_t)status_val, (unsigned long long)(uintptr_t)status);
-	wait_exit_audit_classify_user_frame("parent-after-reap", current_process);
+	klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][process_wait] action=reap parent_pid=%x reaped_pid=%x status_val=%llx status_ptr=%llx", (unsigned)((uint32_t)process_get_current()->task.pid), (unsigned)((uint32_t)reaped_pid), (unsigned long long)(uint32_t)status_val, (unsigned long long)(uintptr_t)status);
+	wait_exit_audit_classify_user_frame("parent-after-reap", process_get_current());
 #endif
 }

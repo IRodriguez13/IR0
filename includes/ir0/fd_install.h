@@ -16,7 +16,7 @@ struct vfs_file;
 
 /*
  * Linux fs/file.c get_unused_fd_flags() + fd_install() put the number in
- * current->files. IR0 does the same on current_process->files. The
+ * current->files. IR0 does the same on process_get_current()->files. The
  * filesystem backend stays behind its own facade; this owner is the
  * generic-core files_struct.
  * https://www.kernel.org/doc/html/latest/filesystems/porting.html

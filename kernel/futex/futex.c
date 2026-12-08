@@ -242,7 +242,7 @@ int ir0_futex_wake(process_t *proc, int *uaddr, unsigned int flags,
 
 	if (!proc || !uaddr || !bitset)
 		return -EINVAL;
-	if ((flags & IR0_FUTEX_SHARED) && proc == current_process)
+	if ((flags & IR0_FUTEX_SHARED) && proc == process_get_current())
 	{
 		int unused = 0;
 

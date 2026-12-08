@@ -38,32 +38,32 @@ struct robust_list_head
 
 int64_t sys_set_robust_list(struct robust_list_head *head, size_t len)
 {
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	if (len != sizeof(struct robust_list_head))
 		return -EINVAL;
 
-	if (head && current_process->mode == USER_MODE)
+	if (head && process_get_current()->mode == USER_MODE)
 	{
 		if (!access_ok(head, sizeof(struct robust_list_head)))
 			return -EFAULT;
 	}
 
-	current_process->robust_list = head;
+	process_get_current()->robust_list = head;
 	return 0;
 }
 
 int64_t sys_get_robust_list(int pid, struct robust_list_head **head_ptr,
 			    size_t *len_ptr)
 {
-	process_t *target = current_process;
+	process_t *target = process_get_current();
 	struct robust_list_head *head;
 	size_t len = sizeof(struct robust_list_head);
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
-	if (pid != 0 && pid != (int)current_process->task.pid)
+	if (pid != 0 && pid != (int)process_get_current()->task.pid)
 		return -ESRCH;
 	if (!head_ptr || !len_ptr)
 		return -EFAULT;
@@ -180,7 +180,7 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 	struct timespec ts;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	switch (cmd)
@@ -199,7 +199,7 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 			if (ret)
 				return ret;
 		}
-		return ir0_futex_wait(current_process, uaddr, val, flags,
+		return ir0_futex_wait(process_get_current(), uaddr, val, flags,
 				      bitset, deadline);
 	case FUTEX_WAKE_BITSET:
 		bitset = (uint32_t)val3;
@@ -207,13 +207,13 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 	case FUTEX_WAKE:
 		if (op & FUTEX_CLOCK_REALTIME)
 			return -ENOSYS;
-		return ir0_futex_wake(current_process, uaddr, flags, val,
+		return ir0_futex_wake(process_get_current(), uaddr, flags, val,
 				      bitset);
 	case FUTEX_REQUEUE:
 	case FUTEX_CMP_REQUEUE:
 		if (op & FUTEX_CLOCK_REALTIME)
 			return -ENOSYS;
-		return ir0_futex_requeue(current_process, uaddr, uaddr2, flags,
+		return ir0_futex_requeue(process_get_current(), uaddr, uaddr2, flags,
 					 val, (int)(uintptr_t)timeout,
 					 cmd == FUTEX_CMP_REQUEUE ? &val3 :
 								    NULL);

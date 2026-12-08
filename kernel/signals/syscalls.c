@@ -75,7 +75,7 @@ int64_t sys_rt_sigaction(int signum, const struct sigaction *act,
 	struct sigaction kold;
 	size_t user_bytes;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (!valid_signal(signum))
 		return -EINVAL;
@@ -90,11 +90,11 @@ int64_t sys_rt_sigaction(int signum, const struct sigaction *act,
 	if (oldact)
 	{
 		memset(&kold, 0, sizeof(kold));
-		kold.sa_handler = current_process->sighand->handlers[signum];
+		kold.sa_handler = process_get_current()->sighand->handlers[signum];
 		rt_sigaction_mask_to_sigset(&kold.sa_mask, sigsetsize,
-					    current_process->sighand->sa_mask[signum]);
-		kold.sa_flags = (unsigned long)current_process->sighand->sa_flags[signum];
-		kold.sa_restorer = current_process->sighand->restorer[signum];
+					    process_get_current()->sighand->sa_mask[signum]);
+		kold.sa_flags = (unsigned long)process_get_current()->sighand->sa_flags[signum];
+		kold.sa_restorer = process_get_current()->sighand->restorer[signum];
 		if (copy_to_user(oldact, &kold, user_bytes) != 0)
 			return -EFAULT;
 	}
@@ -106,11 +106,11 @@ int64_t sys_rt_sigaction(int signum, const struct sigaction *act,
 			return -EFAULT;
 		if (register_signal_handler(signum, kact.sa_handler) != 0)
 			return -EFAULT;
-		current_process->sighand->sa_mask[signum] =
+		process_get_current()->sighand->sa_mask[signum] =
 			rt_sigaction_mask_from_sigset(&kact.sa_mask, sigsetsize) &
 			~SIGNAL_UNBLOCKABLE;
-		current_process->sighand->sa_flags[signum] = (uint32_t)kact.sa_flags;
-		current_process->sighand->restorer[signum] =
+		process_get_current()->sighand->sa_flags[signum] = (uint32_t)kact.sa_flags;
+		process_get_current()->sighand->restorer[signum] =
 			(kact.sa_flags & SA_RESTORER) ? kact.sa_restorer : NULL;
 	}
 
@@ -125,7 +125,7 @@ int64_t sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oldset,
 	uint64_t newmask;
 	uint64_t legacy64;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (sigsetsize != sizeof(sigset_t) && sigsetsize != sizeof(uint64_t))
 		return -EINVAL;
@@ -134,7 +134,7 @@ int64_t sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oldset,
 	 * Linux sigprocmask(): read the new set, apply it, and only then
 	 * report the old one, so a bad @how leaves *oldset untouched.
 	 */
-	oldmask = current_process->signal_mask;
+	oldmask = process_get_current()->signal_mask;
 	if (set)
 	{
 		if (sigsetsize == sizeof(uint64_t))
@@ -192,12 +192,12 @@ int64_t sys_rt_sigpending(sigset_t *set, size_t sigsetsize)
 {
 	uint64_t pending;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (sigsetsize > sizeof(uint64_t))
 		return -EINVAL;
 
-	pending = signal_pending_set(current_process) & current_process->signal_mask;
+	pending = signal_pending_set(process_get_current()) & process_get_current()->signal_mask;
 	if (copy_to_user(set, &pending, sigsetsize) != 0)
 		return -EFAULT;
 	return 0;
@@ -213,7 +213,7 @@ int64_t sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)
 	uint64_t saved_mask;
 	size_t copy_bytes;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	/*
 	 * sigsetsize=8 (uapi compact) or sizeof(sigset_t), same contract as
@@ -231,7 +231,7 @@ int64_t sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)
 	if (copy_from_user(&kset, mask, copy_bytes) != 0)
 		return -EFAULT;
 
-	saved_mask = current_process->signal_mask;
+	saved_mask = process_get_current()->signal_mask;
 	set_current_blocked(rt_sigaction_mask_from_sigset(&kset, sigsetsize));
 
 	for (;;)
@@ -240,29 +240,29 @@ int64_t sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)
 		 * prepare_to_wait: mark BLOCKED before testing for a signal, so
 		 * one sent in between sets READY instead of being lost.
 		 */
-		process_set_sched_state(current_process, PROCESS_BLOCKED);
-		if (signal_pending(current_process))
+		process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
+		if (signal_pending(process_get_current()))
 			break;
 		schedule();
 	}
-	process_set_sched_state(current_process, PROCESS_READY);
+	process_set_sched_state(process_get_current(), PROCESS_READY);
 
 	/*
 	 * Linux sigsuspend + set_restore_sigmask(): the handler runs with the
 	 * temporary mask still installed and its frame saves the caller's;
 	 * the syscall exit puts that back when no handler runs.
 	 */
-	current_process->saved_sigmask = saved_mask;
-	current_process->restore_sigmask = 1;
+	process_get_current()->saved_sigmask = saved_mask;
+	process_get_current()->restore_sigmask = 1;
 	return -ERESTARTNOHAND;
 }
 
 /* kill(2) permission (Linux check_kill_permission(), uid subset). */
 static int kill_permitted(const process_t *target)
 {
-	return current_process->euid == 0 ||
-	       current_process->euid == target->uid ||
-	       current_process->euid == target->suid;
+	return process_get_current()->euid == 0 ||
+	       process_get_current()->euid == target->uid ||
+	       process_get_current()->euid == target->suid;
 }
 
 /* The siginfo kill() and tkill() report: the sender's pid and real uid. */
@@ -271,8 +271,8 @@ static void sender_info(siginfo_t *info, int sig, int code)
 	memset(info, 0, sizeof(*info));
 	info->si_signo = sig;
 	info->si_code = code;
-	info->_sifields._kill.si_pid = (int32_t)current_process->tgid;
-	info->_sifields._kill.si_uid = (uint32_t)current_process->uid;
+	info->_sifields._kill.si_pid = (int32_t)process_get_current()->tgid;
+	info->_sifields._kill.si_uid = (uint32_t)process_get_current()->uid;
 }
 
 /*
@@ -302,7 +302,7 @@ int64_t sys_tkill(pid_t tid, int sig)
 {
 	siginfo_t info;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (sig < 0 || sig > _NSIG || tid <= 0)
 		return -EINVAL;
@@ -314,7 +314,7 @@ int64_t sys_tgkill(pid_t tgid, pid_t tid, int sig)
 {
 	siginfo_t info;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (sig < 0 || sig > _NSIG || tid <= 0 || tgid <= 0)
 		return -EINVAL;
@@ -333,7 +333,7 @@ static int64_t sigqueue_info_from_user(siginfo_t *info, const siginfo_t *uinfo,
 	if (copy_from_user(info, uinfo, sizeof(*info)) != 0)
 		return -EFAULT;
 	if ((info->si_code >= 0 || info->si_code == SI_TKILL) &&
-	    tgid != current_process->tgid)
+	    tgid != process_get_current()->tgid)
 		return -EPERM;
 	info->si_signo = sig;
 	return 0;
@@ -346,7 +346,7 @@ int64_t sys_rt_sigqueueinfo(pid_t pid, int sig, const siginfo_t *uinfo)
 	process_t *p;
 	int64_t ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	ret = sigqueue_info_from_user(&info, uinfo, sig, pid);
 	if (ret != 0)
@@ -370,7 +370,7 @@ int64_t sys_rt_tgsigqueueinfo(pid_t tgid, pid_t tid, int sig,
 	siginfo_t info;
 	int64_t ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (tid <= 0 || tgid <= 0)
 		return -EINVAL;
@@ -397,7 +397,7 @@ int64_t sys_kill(pid_t pid, int signal)
 	int count = 0;
 	int sent = 0;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (signal < 0 || signal > _NSIG)
 		return -EINVAL;
@@ -417,7 +417,7 @@ int64_t sys_kill(pid_t pid, int signal)
 
 	if (pid == INT32_MIN)
 		return -ESRCH;
-	pgid = (pid == 0) ? current_process->pgid : -pid;
+	pgid = (pid == 0) ? process_get_current()->pgid : -pid;
 	for (scan = process_list; scan; scan = scan->next)
 	{
 		/* One delivery per process: its threads share the pgid. */
@@ -425,7 +425,7 @@ int64_t sys_kill(pid_t pid, int signal)
 			continue;
 		if (pid == -1)
 		{
-			if (scan->task.pid <= 1 || scan->tgid == current_process->tgid)
+			if (scan->task.pid <= 1 || scan->tgid == process_get_current()->tgid)
 				continue;
 		}
 		else if (scan->pgid != pgid)
@@ -434,7 +434,7 @@ int64_t sys_kill(pid_t pid, int signal)
 		if (!kill_permitted(scan))
 			continue;
 		/* The caller last: a fatal signal to itself does not return. */
-		if (scan->tgid == current_process->tgid)
+		if (scan->tgid == process_get_current()->tgid)
 		{
 			self = scan;
 			continue;
@@ -472,18 +472,18 @@ int64_t sys_sigaltstack(const struct sigaltstack *ss,
 	int mode;
 	uint64_t sp;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	if (old_ss)
 	{
 		memset(&kold, 0, sizeof(kold));
-		kold.ss_sp = (void *)(uintptr_t)current_process->sas_ss_sp;
-		kold.ss_size = (size_t)current_process->sas_ss_size;
-		if (current_process->sas_ss_size == 0)
+		kold.ss_sp = (void *)(uintptr_t)process_get_current()->sas_ss_sp;
+		kold.ss_size = (size_t)process_get_current()->sas_ss_size;
+		if (process_get_current()->sas_ss_size == 0)
 			kold.ss_flags = SS_DISABLE;
-		else if (process_on_altstack(current_process,
-					     process_syscall_sp(current_process)))
+		else if (process_on_altstack(process_get_current(),
+					     process_syscall_sp(process_get_current())))
 			kold.ss_flags = SS_ONSTACK;
 		if (copy_to_user(old_ss, &kold, sizeof(kold)) != 0)
 			return -EFAULT;
@@ -496,8 +496,8 @@ int64_t sys_sigaltstack(const struct sigaltstack *ss,
 	if (copy_from_user(&kss, ss, sizeof(kss)) != 0)
 		return -EFAULT;
 
-	sp = process_syscall_sp(current_process);
-	if (process_on_altstack(current_process, sp))
+	sp = process_syscall_sp(process_get_current());
+	if (process_on_altstack(process_get_current(), sp))
 		return -EPERM;
 
 	mode = kss.ss_flags;
@@ -506,9 +506,9 @@ int64_t sys_sigaltstack(const struct sigaltstack *ss,
 
 	if (mode == SS_DISABLE)
 	{
-		current_process->sas_ss_sp = 0;
-		current_process->sas_ss_size = 0;
-		current_process->sas_ss_flags = SS_DISABLE;
+		process_get_current()->sas_ss_sp = 0;
+		process_get_current()->sas_ss_size = 0;
+		process_get_current()->sas_ss_flags = SS_DISABLE;
 		return 0;
 	}
 
@@ -517,9 +517,9 @@ int64_t sys_sigaltstack(const struct sigaltstack *ss,
 	if ((uint64_t)(uintptr_t)kss.ss_sp > UINT64_MAX - (uint64_t)kss.ss_size)
 		return -ENOMEM;
 
-	current_process->sas_ss_sp = (uint64_t)(uintptr_t)kss.ss_sp;
-	current_process->sas_ss_size = (uint64_t)kss.ss_size;
-	current_process->sas_ss_flags = 0;
+	process_get_current()->sas_ss_sp = (uint64_t)(uintptr_t)kss.ss_sp;
+	process_get_current()->sas_ss_size = (uint64_t)kss.ss_size;
+	process_get_current()->sas_ss_flags = 0;
 	return 0;
 }
 
@@ -542,17 +542,17 @@ int64_t sys_sigreturn(void)
 	uint64_t user_sp;
 	uint64_t mask;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
-	if (current_process->mode != USER_MODE)
+	if (process_get_current()->mode != USER_MODE)
 		return 0;
 
-	user_sp = process_syscall_sp(current_process);
+	user_sp = process_syscall_sp(process_get_current());
 	if (copy_from_user(&user_frame, (const void *)(uintptr_t)user_sp,
 			   sizeof(user_frame)) != 0)
 	{
-		current_process->signal_pending |= SIGNAL_MASK(SIGSEGV);
+		process_get_current()->signal_pending |= SIGNAL_MASK(SIGSEGV);
 		return -EFAULT;
 	}
 	restored = user_frame.ctx;
@@ -564,33 +564,34 @@ int64_t sys_sigreturn(void)
 	if (!signal_sigcontext_validate_and_sanitize(restore_ctx))
 	{
 		/* Linux force_sig(SIGSEGV), delivered on the way out. */
-		current_process->signal_pending |= SIGNAL_MASK(SIGSEGV);
+		process_get_current()->signal_pending |= SIGNAL_MASK(SIGSEGV);
 		return -EFAULT;
 	}
 
 	set_current_blocked(mask);
-	current_process->signal_mask_saved_valid = 0;
-	current_process->signal_frame_sp = 0;
+	process_get_current()->signal_mask_saved_valid = 0;
+	process_get_current()->signal_frame_sp = 0;
 
 	/*
 	 * Every register comes back, rcx/r11 included, so return through the
 	 * full user-state path rather than the syscall exit. The syscall frame
 	 * follows the restored context.
 	 */
-	task_load_sigcontext(&current_process->task, restore_ctx);
-	signal_fill_syscall_frame_from_sigcontext(&current_process->syscall_frame,
+	task_load_sigcontext(&process_get_current()->task, restore_ctx);
+	signal_fill_syscall_frame_from_sigcontext(&process_get_current()->syscall_frame,
 						  restore_ctx);
 	/*
 	 * Linux exit_to_user_mode() after rt_sigreturn: a signal the restored
 	 * mask unblocks runs now, saving the restored context in its frame.
 	 */
-	do_signal(current_process, restore_ctx);
-	process_apply_syscall_frame_to_task(&current_process->task,
-					    &current_process->syscall_frame,
-					    syscall_frame_return(&current_process->syscall_frame));
-	process_restore_user_task_segments(current_process);
+	do_signal(process_get_current(), restore_ctx);
+	process_apply_syscall_frame_to_task(&process_get_current()->task,
+					    &process_get_current()->syscall_frame,
+					    syscall_frame_return(
+						    &process_get_current()->syscall_frame));
+	process_restore_user_task_segments(process_get_current());
 	tls_restore_current();
-	switch_to_user_task(&current_process->task);
+	switch_to_user_task(&process_get_current()->task);
 	return 0;
 }
 
@@ -599,7 +600,7 @@ int64_t sys_sigreturn(void)
  */
 int64_t sys_pause(void)
 {
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	for (;;)
@@ -608,11 +609,11 @@ int64_t sys_pause(void)
 		 * prepare_to_wait: BLOCKED before the pending-signal test, so a
 		 * signal racing the sleep sets READY instead of being lost.
 		 */
-		process_set_sched_state(current_process, PROCESS_BLOCKED);
-		if (signal_pending(current_process))
+		process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
+		if (signal_pending(process_get_current()))
 			break;
 		schedule();
 	}
-	process_set_sched_state(current_process, PROCESS_READY);
+	process_set_sched_state(process_get_current(), PROCESS_READY);
 	return -ERESTARTNOHAND;
 }

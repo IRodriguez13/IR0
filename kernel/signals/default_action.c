@@ -85,7 +85,7 @@ void signal_zap_other_threads(process_t *p)
 		next = t->next;
 		if (t == p || t->tgid != p->tgid || process_is_zombie(t))
 			continue;
-		if (t == current_process)
+		if (t == process_get_current())
 		{
 			t->signal_pending |= SIGNAL_MASK(SIGKILL);
 			continue;
@@ -96,7 +96,7 @@ void signal_zap_other_threads(process_t *p)
 
 void make_task_dead(int sig)
 {
-	process_t *self = current_process;
+	process_t *self = process_get_current();
 
 	self->signal_pending &= ~SIGNAL_MASK(sig);
 	self->exit_signal = sig;
@@ -111,7 +111,7 @@ void make_task_dead(int sig)
  */
 void signal_exit_current(int sig)
 {
-	process_t *self = current_process;
+	process_t *self = process_get_current();
 
 	self->signal_pending &= ~SIGNAL_MASK(sig);
 	self->exit_signal = sig;
@@ -132,7 +132,7 @@ int process_signal_default_kill(process_t *dying, int sig)
 	 * Self-terminate must use process_exit(): publish the zombie and schedule
 	 * away. A dead task must never reach an ISA userspace-return path.
 	 */
-	if (dying == current_process)
+	if (dying == process_get_current())
 	{
 		/*
 		 * Sent from a device interrupt (a timer of the tick): leave it

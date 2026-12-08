@@ -156,7 +156,7 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 	suseconds_t usec;
 	struct timeval ktv;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	uptime_ms = clock_get_uptime_milliseconds();
@@ -225,7 +225,7 @@ static uint64_t cputime_ms(const process_t *self, int whole_group, int user_only
  */
 static int cpu_clock_ms(int clock_id, uint64_t *ms)
 {
-	const process_t *task = current_process;
+	const process_t *task = process_get_current();
 	int thread;
 	pid_t pid;
 
@@ -242,7 +242,7 @@ static int cpu_clock_ms(int clock_id, uint64_t *ms)
 	if (pid != 0)
 	{
 		task = process_find_by_pid(pid);
-		if (!task || (thread && task->tgid != current_process->tgid))
+		if (!task || (thread && task->tgid != process_get_current()->tgid))
 			return -EINVAL;
 	}
 	*ms = cputime_ms(task, !thread,
@@ -285,11 +285,11 @@ int64_t sys_times(struct tms *buf)
 	struct group_cputime t;
 	struct tms kt;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (buf)
 	{
-		group_cputime(current_process, &t);
+		group_cputime(process_get_current(), &t);
 		kt.tms_utime = (long)jiffies_to_clock_t(t.utime);
 		kt.tms_stime = (long)jiffies_to_clock_t(t.stime);
 		kt.tms_cutime = (long)jiffies_to_clock_t(t.cutime);
@@ -317,10 +317,10 @@ int64_t sys_getrusage(int who, struct rusage *ru)
 	struct group_cputime t;
 	struct rusage kr;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	memset(&kr, 0, sizeof(kr));
-	group_cputime(current_process, &t);
+	group_cputime(process_get_current(), &t);
 	switch (who)
 	{
 	case RUSAGE_SELF:
@@ -330,10 +330,10 @@ int64_t sys_getrusage(int who, struct rusage *ru)
 		kr.ru_nivcsw = (long)t.nivcsw;
 		break;
 	case RUSAGE_THREAD:
-		ticks_to_timeval(current_process->utime, &kr.ru_utime);
-		ticks_to_timeval(current_process->stime, &kr.ru_stime);
-		kr.ru_nvcsw = (long)current_process->nvcsw;
-		kr.ru_nivcsw = (long)current_process->nivcsw;
+		ticks_to_timeval(process_get_current()->utime, &kr.ru_utime);
+		ticks_to_timeval(process_get_current()->stime, &kr.ru_stime);
+		kr.ru_nvcsw = (long)process_get_current()->nvcsw;
+		kr.ru_nivcsw = (long)process_get_current()->nivcsw;
 		break;
 	case RUSAGE_CHILDREN:
 		ticks_to_timeval(t.cutime, &kr.ru_utime);
@@ -352,7 +352,7 @@ int64_t sys_clock_gettime(int clock_id, struct timespec *tp)
 	uint64_t uptime_ms;
 	struct timespec kts;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -EFAULT;
 
 	uptime_ms = clock_get_uptime_milliseconds();
@@ -465,7 +465,7 @@ int64_t sys_clock_nanosleep(int clock_id, int flags,
 	int realtime;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	ret = nsleep_clock(clock_id, &realtime);
 	if (ret)
@@ -507,7 +507,7 @@ int64_t sys_getitimer(int which, struct itimerval *curr_value)
 	struct itimerval old;
 	uint64_t now;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
@@ -515,13 +515,13 @@ int64_t sys_getitimer(int which, struct itimerval *curr_value)
 		return -EFAULT;
 
 	now = clock_get_uptime_milliseconds();
-	itimer_fill_old(current_process, now, &old);
+	itimer_fill_old(process_get_current(), now, &old);
 	if (which != ITIMER_REAL)
 	{
 		uint64_t *value;
 		uint64_t *interval;
 
-		itimer_cpu_slots(current_process, which, &value, &interval);
+		itimer_cpu_slots(process_get_current(), which, &value, &interval);
 		ms_to_timeval(*value, &old.it_value);
 		ms_to_timeval(*interval, &old.it_interval);
 	}
@@ -539,19 +539,19 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 	uint64_t value_ms;
 	uint64_t interval_ms;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
 
 	now = clock_get_uptime_milliseconds();
-	itimer_fill_old(current_process, now, &old);
+	itimer_fill_old(process_get_current(), now, &old);
 	if (which != ITIMER_REAL)
 	{
 		uint64_t *value;
 		uint64_t *interval;
 
-		itimer_cpu_slots(current_process, which, &value, &interval);
+		itimer_cpu_slots(process_get_current(), which, &value, &interval);
 		ms_to_timeval(*value, &old.it_value);
 		ms_to_timeval(*interval, &old.it_interval);
 	}
@@ -581,7 +581,7 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 		uint64_t *value;
 		uint64_t *interval;
 
-		itimer_cpu_slots(current_process, which, &value, &interval);
+		itimer_cpu_slots(process_get_current(), which, &value, &interval);
 		*value = value_ms;
 		*interval = value_ms ? interval_ms : 0;
 		return 0;
@@ -589,13 +589,13 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 
 	if (value_ms == 0)
 	{
-		current_process->it_real_expire_ms = 0;
-		current_process->it_real_interval_ms = 0;
+		process_get_current()->it_real_expire_ms = 0;
+		process_get_current()->it_real_interval_ms = 0;
 	}
 	else
 	{
-		current_process->it_real_expire_ms = now + value_ms;
-		current_process->it_real_interval_ms = interval_ms;
+		process_get_current()->it_real_expire_ms = now + value_ms;
+		process_get_current()->it_real_interval_ms = interval_ms;
 	}
 	return 0;
 }
@@ -612,11 +612,11 @@ int64_t sys_alarm(unsigned int seconds)
 	uint64_t rem_ms;
 	unsigned int prev;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 
 	now = clock_get_uptime_milliseconds();
-	itimer_fill_old(current_process, now, &old);
+	itimer_fill_old(process_get_current(), now, &old);
 	rem_ms = timeval_to_ms(&old.it_value);
 	prev = (unsigned int)((rem_ms + 999UL) / 1000UL);
 
@@ -624,13 +624,13 @@ int64_t sys_alarm(unsigned int seconds)
 	neu.it_value.tv_sec = (time_t)seconds;
 	if (seconds == 0)
 	{
-		current_process->it_real_expire_ms = 0;
-		current_process->it_real_interval_ms = 0;
+		process_get_current()->it_real_expire_ms = 0;
+		process_get_current()->it_real_interval_ms = 0;
 	}
 	else
 	{
-		current_process->it_real_expire_ms = now + (uint64_t)seconds * 1000UL;
-		current_process->it_real_interval_ms = 0;
+		process_get_current()->it_real_expire_ms = now + (uint64_t)seconds * 1000UL;
+		process_get_current()->it_real_interval_ms = 0;
 	}
 	(void)neu;
 	return (int64_t)prev;

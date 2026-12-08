@@ -29,18 +29,18 @@ const struct ir0_task_cred *ir0_current_cred(void)
         .ngroups = 0,
     };
 
-    if (!current_process)
+    if (!process_get_current())
         return &boot_root;
 
-    cred.uid = (uid_t)current_process->uid;
-    cred.gid = (gid_t)current_process->gid;
-    cred.euid = (uid_t)current_process->euid;
-    cred.egid = (gid_t)current_process->egid;
-    cred.umask = (mode_t)current_process->umask;
-    cred.pid = current_process->task.pid;
-    cred.cwd = current_process->cwd;
-    cred.groups = current_process->groups;
-    cred.ngroups = (int)current_process->ngroups;
+    cred.uid = (uid_t)process_get_current()->uid;
+    cred.gid = (gid_t)process_get_current()->gid;
+    cred.euid = (uid_t)process_get_current()->euid;
+    cred.egid = (gid_t)process_get_current()->egid;
+    cred.umask = (mode_t)process_get_current()->umask;
+    cred.pid = process_get_current()->task.pid;
+    cred.cwd = process_get_current()->cwd;
+    cred.groups = process_get_current()->groups;
+    cred.ngroups = (int)process_get_current()->ngroups;
 
     return &cred;
 }

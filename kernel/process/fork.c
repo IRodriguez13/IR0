@@ -226,7 +226,7 @@ static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
 
 	if (enqueued)
 	{
-		process_t *parent = current_process;
+		process_t *parent = process_get_current();
 
 		if (parent && parent->fork_pending_child == child)
 			parent->fork_pending_child = NULL;
@@ -269,7 +269,7 @@ pid_t fork(void)
 
 pid_t fork_with_stack(void *child_stack, unsigned long clone_flags)
 {
-	process_t *parent = current_process;
+	process_t *parent = process_get_current();
 	process_t *child;
 	pid_t child_pid;
 	int ret;
@@ -568,7 +568,7 @@ void process_mm_release_on_exit(process_t *dying)
  */
 pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 {
-	process_t *parent = current_process;
+	process_t *parent = process_get_current();
 	process_t *child;
 	pid_t child_pid;
 	int ret;
@@ -649,7 +649,7 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 		   int *child_tid, unsigned long tls)
 {
-	process_t *parent = current_process;
+	process_t *parent = process_get_current();
 	process_t *child;
 	pid_t child_pid;
 	uintptr_t child_sp;

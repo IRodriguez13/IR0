@@ -25,7 +25,6 @@
 #define NSEC_PER_SEC 1000000000L
 
 extern process_t *process_list;
-extern process_t *current_process;
 
 static void ir0_clock_wait_wake_process(process_t *proc)
 {
@@ -115,7 +114,7 @@ int ir0_clock_wait_block_until(uint64_t deadline_ms)
 	process_t *proc;
 	int ret = 0;
 
-	proc = current_process;
+	proc = process_get_current();
 	if (!proc)
 		return -ESRCH;
 

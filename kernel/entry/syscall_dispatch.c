@@ -477,10 +477,10 @@ void syscalls_init(void)
 	syscall_table_init();
 	klog_info("SYSCALL", "syscalls_init: using REAL process management");
 
-	real_current = current_process;
+	real_current = process_get_current();
 	real_list = get_process_list();
 
-	klog_debug_fmt("SYSCALL", "Real current_process = %x",
+	klog_debug_fmt("SYSCALL", "Real current = %x",
 		       (unsigned)(uintptr_t)real_current);
 	klog_debug_fmt("SYSCALL", "Real process_list = %x",
 		       (unsigned)(uintptr_t)real_list);
@@ -540,32 +540,32 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
    * Linux: longjmp from a handler skips rt_sigreturn. Drop stale kernel
    * sigframe bookkeeping when user SP has left the handler stack.
    */
-  if (current_process && current_process->mode == USER_MODE &&
+  if (process_get_current() && process_get_current()->mode == USER_MODE &&
       syscall_id != IR0_SYSCALL_RT_SIGRETURN)
-    signals_try_abandon_sigframe(current_process);
+    signals_try_abandon_sigframe(process_get_current());
 
-  if (current_process && current_process->mode == USER_MODE)
+  if (process_get_current() && process_get_current()->mode == USER_MODE)
   {
     fork_ret_first_syscall_entry(syscall_num,
-                                 process_syscall_ip(current_process),
-                                 process_syscall_sp(current_process));
+                                 process_syscall_ip(process_get_current()),
+                                 process_syscall_sp(process_get_current()));
   }
 
   if (syscall_id == IR0_SYSCALL_UNKNOWN)
   {
-    if (current_process && current_process->mode == USER_MODE)
-      return exit_to_user_mode(current_process, syscall_id, -ENOSYS);
+    if (process_get_current() && process_get_current()->mode == USER_MODE)
+      return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
     return -ENOSYS;
   }
 
   KTM_TRACE_SYSCALL_ENTER((uint32_t)syscall_num);
-  if (current_process && current_process->mode == USER_MODE)
+  if (process_get_current() && process_get_current()->mode == USER_MODE)
   {
     if (syscall_id == IR0_SYSCALL_READ)
     {
-      d1_12_read_diag_syscall_pre(current_process, (int)arg1,
+      d1_12_read_diag_syscall_pre(process_get_current(), (int)arg1,
 				  (uintptr_t)arg2, (size_t)arg3,
-				  process_syscall_ip(current_process));
+				  process_syscall_ip(process_get_current()));
     }
   }
   r = syscall_handler_invoke(&native_syscall_handlers, syscall_id,
@@ -576,16 +576,16 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
    * long a corrupted initial stack image can go unnoticed without putting a
    * user copy on every syscall.
    */
-  if (current_process && current_process->mode == USER_MODE)
-    ktm_user_canary_poll(process_pgd(current_process),
+  if (process_get_current() && process_get_current()->mode == USER_MODE)
+    ktm_user_canary_poll(process_pgd(process_get_current()),
 			 (uint64_t)USER_STACK_TOP,
-			 (uint32_t)current_process->task.pid);
-  if (current_process && current_process->mode == USER_MODE &&
+			 (uint32_t)process_get_current()->task.pid);
+  if (process_get_current() && process_get_current()->mode == USER_MODE &&
       syscall_id == IR0_SYSCALL_READ)
-    d1_12_read_diag_syscall_post(current_process, r);
+    d1_12_read_diag_syscall_post(process_get_current(), r);
 
-  if (current_process && current_process->mode == USER_MODE)
-    r = exit_to_user_mode(current_process, syscall_id, r);
+  if (process_get_current() && process_get_current()->mode == USER_MODE)
+    r = exit_to_user_mode(process_get_current(), syscall_id, r);
 
   return r;
 }

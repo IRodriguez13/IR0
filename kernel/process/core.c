@@ -52,7 +52,7 @@ void process_save_user_exception_frame(void *frame)
 	if (!frame)
 		return;
 
-	p = current_process;
+	p = process_get_current();
 	if (!p || p->mode != USER_MODE)
 		return;
 
@@ -61,8 +61,8 @@ void process_save_user_exception_frame(void *frame)
 
 #if CONFIG_DEBUG_ISRABI
 	klog_debug_fmt("ISR", "[ISRABI][IRQ_SAVE] pid=%x source=opaque_arch_frame",
-		       (unsigned)(current_process
-			? (uint32_t)current_process->task.pid : 0));
+		       (unsigned)(process_get_current()
+			? (uint32_t)process_get_current()->task.pid : 0));
 #endif
 
 	task_save_user_exception_frame(&p->task, frame);
@@ -74,12 +74,12 @@ void process_save_user_exception_frame(void *frame)
 
 pid_t process_get_pid(void)
 {
-	return current_process ? process_pid(current_process) : 0;
+	return process_get_current() ? process_pid(process_get_current()) : 0;
 }
 
 pid_t process_get_ppid(void)
 {
-	return current_process ? current_process->ppid : 0;
+	return process_get_current() ? process_get_current()->ppid : 0;
 }
 
 process_t *get_process_list(void)
@@ -111,7 +111,7 @@ process_t *process_find_by_pid(pid_t pid)
  */
 void process_capture_syscall_frame_at_entry(uint64_t *frame_base, uint64_t ip)
 {
-	syscall_capture_frame_at_entry(current_process, frame_base,
+	syscall_capture_frame_at_entry(process_get_current(), frame_base,
 						    ip);
 }
 
@@ -146,7 +146,7 @@ void process_apply_syscall_frame_to_task(task_t *task, const syscall_user_frame_
 
 void process_syscall_restore_exit_regs(uint64_t *exit_frame)
 {
-	syscall_restore_exit_regs(current_process, exit_frame);
+	syscall_restore_exit_regs(process_get_current(), exit_frame);
 }
 
 void process_restore_user_task_segments(process_t *p)

@@ -76,7 +76,7 @@ void sched_switch_to(process_t *next)
 
 	irq_flags = rq_lock();
 	cpu = cpu_local();
-	prev = current_process;
+	prev = process_get_current();
 
 	if (cpu->sched_has_running_context && prev == next)
 	{
@@ -133,7 +133,7 @@ void schedule(void)
 
 int sched_take_resched(void)
 {
-	if (!current_process || current_process->state == PROCESS_BLOCKED)
+	if (!process_get_current() || process_get_current()->state == PROCESS_BLOCKED)
 		return 0;
 	if (sched_count_runnable() <= 1)
 		return 0;

@@ -39,7 +39,7 @@ void process_pre_zombie_teardown(process_t *dying)
 
 __attribute__((noreturn)) void process_exit(int code)
 {
-	process_t *dying = current_process;
+	process_t *dying = process_get_current();
 
 	if (!dying)
 	{
