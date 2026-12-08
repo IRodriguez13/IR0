@@ -63,7 +63,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	proc->pgid = proc->task.pid;
 	proc->ppid = process_get_current() ? process_get_current()->task.pid : 0;
 	proc->start_ticks = clock_get_tick_count();
-	process_set_sched_state(proc, PROCESS_READY);
+	sched_fork(proc);
 	proc->sched_prio = IR0_SCHED_PRIO_DEFAULT;
 	proc->sched_nice = 0;
 	proc->personality = 0; /* PER_LINUX */
@@ -248,7 +248,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	process_registry_insert(proc);
 
 	/* Add to scheduler */
-	sched_add(proc);
+	wake_up_new_task(proc);
 
 	return proc->task.pid;
 

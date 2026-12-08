@@ -574,9 +574,7 @@ static void signal_wake(process_t *t, int sig)
 	if (sig != SIGKILL && sig != SIGCONT &&
 	    (t->signal_mask & SIGNAL_MASK(sig)))
 		return;
-	process_set_sched_state(t, PROCESS_READY);
-	sched_promote(t);
-	clock_request_sched_resched();
+	wake_up_process(t);
 	signal_trace(SIGNAL_TRACE_WAKE, t, sig, 0, 0, 0);
 }
 

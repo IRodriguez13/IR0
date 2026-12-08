@@ -26,18 +26,6 @@
 
 extern process_t *process_list;
 
-static void ir0_clock_wait_wake_process(process_t *proc)
-{
-	if (!proc || proc->state != PROCESS_BLOCKED)
-		return;
-
-	process_set_sched_state(proc, PROCESS_READY);
-	sched_add(proc);
-	sched_promote(proc);
-	/* Timer IRQ return takes the flag. Do not schedule() here. */
-	clock_request_sched_resched();
-}
-
 void ir0_clock_wait_arm(process_t *proc, uint64_t deadline_ms)
 {
 	if (!proc)
@@ -71,7 +59,8 @@ void ir0_clock_wait_fire_due(uint64_t now_ms)
 			continue;
 
 		ir0_clock_wait_disarm(p);
-		ir0_clock_wait_wake_process(p);
+		/* The timer IRQ return reschedules; never schedule() here. */
+		wake_up_process(p);
 	}
 }
 
@@ -127,7 +116,7 @@ int ir0_clock_wait_block_until(uint64_t deadline_ms)
 		 * Only the deadline or a signal ends the sleep; any other wake
 		 * goes back to sleep.
 		 */
-		process_set_sched_state(proc, PROCESS_BLOCKED);
+		set_current_state(PROCESS_BLOCKED);
 		if (clock_get_uptime_milliseconds() >= deadline_ms)
 			break;
 		if (signal_pending(proc))
@@ -142,7 +131,7 @@ int ir0_clock_wait_block_until(uint64_t deadline_ms)
 		schedule();
 	}
 
-	process_set_sched_state(proc, PROCESS_READY);
+	__set_current_state(PROCESS_RUNNING);
 	ir0_clock_wait_disarm(proc);
 	return ret;
 }

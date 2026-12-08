@@ -189,8 +189,7 @@ void process_fork_wake_pending(process_t *parent)
 		return;
 
 	parent->fork_pending_child = NULL;
-	process_set_sched_state(child, PROCESS_READY);
-	sched_add(child);
+	wake_up_new_task(child);
 }
 
 void process_fork_abort_pending_on_exit(process_t *parent)
@@ -213,8 +212,7 @@ void process_fork_abort_pending_on_exit(process_t *parent)
 	 * Parent died before fork syscall exit woke the child (signal/kill
 	 * race). Linux still runs the child; reparent happens separately.
 	 */
-	process_set_sched_state(child, PROCESS_READY);
-	sched_add(child);
+	wake_up_new_task(child);
 }
 
 static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
@@ -484,7 +482,7 @@ void process_vfork_complete(process_t *child)
 {
 	struct vfork_link *link;
 	process_t *parent;
-	int was_blocked = 0;
+	int wake_parent = 0;
 	uint64_t irq_flags;
 
 	if (!child)
@@ -500,21 +498,16 @@ void process_vfork_complete(process_t *child)
 	parent = link->parent;
 	link->parent = NULL;
 	link->child = NULL;
-	if (parent && parent->lifecycle == PROCESS_LIFECYCLE_ALIVE &&
-	    parent->state == PROCESS_BLOCKED)
-	{
-		was_blocked = 1;
-		process_set_sched_state(parent, PROCESS_READY);
-	}
+	if (parent && parent->lifecycle == PROCESS_LIFECYCLE_ALIVE)
+		wake_parent = 1;
 	ir0_spin_unlock_irqrestore(&fork_link_lock, irq_flags);
 
-	if (parent && was_blocked)
-	{
-		sched_add(parent);
-		sched_promote(parent);
-		/* Child syscall exit takes the flag and runs the parent. */
-		clock_request_sched_resched();
-	}
+	/*
+	 * The link is cleared: a parent that tests it after this sees the
+	 * vfork done. Child syscall exit takes the reschedule and runs it.
+	 */
+	if (wake_parent)
+		wake_up_process(parent);
 }
 
 void process_mm_release_on_exit(process_t *dying)
@@ -631,13 +624,13 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 		return -EAGAIN;
 	}
 
-	process_set_sched_state(child, PROCESS_READY);
-	sched_add(child);
-	process_set_sched_state(parent, PROCESS_BLOCKED);
+	wake_up_new_task(child);
+	set_current_state(PROCESS_BLOCKED);
 
 	while (process_vfork_parent_blocked(parent) &&
 	       parent->state == PROCESS_BLOCKED)
 		schedule();
+	__set_current_state(PROCESS_RUNNING);
 
 	KTM_CHECKPOINT(KTM_CP_PROCESS_FORK);
 	return child_pid;

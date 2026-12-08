@@ -201,9 +201,7 @@ void process_wait_wake_blocked_parent(process_t *parent, process_t *child)
 		return;
 
 	/* The woken wait4 reaps @child itself on its own stack. */
-	process_set_sched_state(parent, PROCESS_READY);
-	sched_add(parent);
-	sched_promote(parent);
+	wake_up_process(parent);
 }
 
 /* A stopped child that a wait with @options reports (Linux wait_task_stopped()). */
@@ -428,7 +426,7 @@ int process_wait(pid_t pid, int *status, int options)
 			zombie = wait_find_matching_stop(process_get_current(), pid,
 							 active_opts);
 		if (!zombie)
-			process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
+			set_current_state(PROCESS_BLOCKED);
 		process_registry_unlock(irq_flags);
 		if (zombie)
 			continue;
@@ -440,7 +438,7 @@ int process_wait(pid_t pid, int *status, int options)
 		 */
 		if (signal_pending(process_get_current()))
 		{
-			process_set_sched_state(process_get_current(), PROCESS_READY);
+			__set_current_state(PROCESS_RUNNING);
 			process_wait_state_clear(process_get_current());
 			return -ERESTARTSYS;
 		}
@@ -459,11 +457,10 @@ int process_wait(pid_t pid, int *status, int options)
 			{
 				/*
 				 * Unlike the sigsuspend/pause loops, the reap
-				 * path here does not republish READY, so the
+				 * path here does not end the sleep, so the
 				 * caller would return still marked BLOCKED.
 				 */
-				process_set_sched_state(process_get_current(),
-							PROCESS_READY);
+				__set_current_state(PROCESS_RUNNING);
 				break;
 			}
 			schedule();

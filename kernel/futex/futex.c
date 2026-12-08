@@ -137,9 +137,7 @@ static void futex_q_wake(struct futex_q *q)
 {
 	futex_q_unlink(q);
 	q->woken = 1;
-	process_set_sched_state(q->proc, PROCESS_READY);
-	sched_promote(q->proc);
-	clock_request_sched_resched();
+	wake_up_process(q->proc);
 }
 
 /* Read the futex word: @proc is current, or a kernel thread's own word. */
@@ -193,7 +191,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 		 * deadline or a signal in between sets READY instead of
 		 * being lost.
 		 */
-		process_set_sched_state(proc, PROCESS_BLOCKED);
+		set_current_state(PROCESS_BLOCKED);
 		if (q.woken)
 		{
 			ret = 0;
@@ -224,7 +222,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 			schedule();
 	}
 
-	process_set_sched_state(proc, PROCESS_READY);
+	__set_current_state(PROCESS_RUNNING);
 	if (timed)
 		ir0_clock_wait_disarm(proc);
 	futex_q_unlink(&q);

@@ -29,6 +29,7 @@
 #include <ir0/mman.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
+#include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/stat.h>
 #include <ir0/stat_user.h>
@@ -433,7 +434,7 @@ static int futex_drop_wake;
 static void futex_signal_on_sleep(process_t *proc)
 {
 	proc->signal_pending |= SIGNAL_MASK(SIGUSR1);
-	process_set_sched_state(proc, PROCESS_READY);
+	wake_up_process(proc);
 }
 
 static void futex_drop_on_sleep(process_t *proc)
@@ -508,11 +509,11 @@ void ktest_futex_exit_drop_frees_slot(void)
 
 static int futex_presleep_calls;
 
-/* Counts sleeps; READY keeps a task that did sleep from blocking forever. */
+/* Counts sleeps; the wake keeps a task that did sleep from blocking forever. */
 static void futex_count_sleep(process_t *proc)
 {
 	futex_presleep_calls++;
-	process_set_sched_state(proc, PROCESS_READY);
+	wake_up_process(proc);
 }
 
 /*
@@ -588,7 +589,7 @@ void ktest_ipc_read_rechecks_after_enqueue(void)
 	ipc_sleep_recheck_probe = NULL;
 	KASSERT_EQ(n, (ssize_t)1);
 	KASSERT(got == 'Z');
-	KASSERT_EQ((unsigned)process_get_current()->state, (unsigned)PROCESS_READY);
+	KASSERT_EQ((unsigned)process_get_current()->state, (unsigned)PROCESS_RUNNING);
 	ipc_channel_destroy(channel);
 	KTEST_END();
 }
@@ -630,7 +631,7 @@ void ktest_ipc_wait_queue_tail_survives_exit_purge(void)
 	 * does not schedule synthetic test processes. */
 	ipc_purge_waiters_for_process(&newcomer);
 	ipc_purge_waiters_for_process(process_get_current());
-	process_set_sched_state(process_get_current(), PROCESS_READY);
+	wake_up_process(process_get_current());
 	ipc_channel_unref(channel);
 	KTEST_END();
 }

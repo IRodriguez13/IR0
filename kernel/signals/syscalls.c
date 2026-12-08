@@ -240,12 +240,12 @@ int64_t sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)
 		 * prepare_to_wait: mark BLOCKED before testing for a signal, so
 		 * one sent in between sets READY instead of being lost.
 		 */
-		process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
+		set_current_state(PROCESS_BLOCKED);
 		if (signal_pending(process_get_current()))
 			break;
 		schedule();
 	}
-	process_set_sched_state(process_get_current(), PROCESS_READY);
+	__set_current_state(PROCESS_RUNNING);
 
 	/*
 	 * Linux sigsuspend + set_restore_sigmask(): the handler runs with the
@@ -609,11 +609,11 @@ int64_t sys_pause(void)
 		 * prepare_to_wait: BLOCKED before the pending-signal test, so a
 		 * signal racing the sleep sets READY instead of being lost.
 		 */
-		process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
+		set_current_state(PROCESS_BLOCKED);
 		if (signal_pending(process_get_current()))
 			break;
 		schedule();
 	}
-	process_set_sched_state(process_get_current(), PROCESS_READY);
+	__set_current_state(PROCESS_RUNNING);
 	return -ERESTARTNOHAND;
 }

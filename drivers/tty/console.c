@@ -305,7 +305,7 @@ static int tty_sleep_for_input(void)
 			return 0;
 		}
 		prev_state = proc->state;
-		process_set_sched_state(proc, PROCESS_BLOCKED);
+		set_current_state(PROCESS_BLOCKED);
 		ready = ir0_console_input_ready() || signal_pending(proc);
 		ir0_spin_unlock_irqrestore(&tty_lock, flags);
 		if (ready)
@@ -314,7 +314,7 @@ static int tty_sleep_for_input(void)
 		schedule();
 	}
 
-	process_set_sched_state(proc, PROCESS_READY);
+	__set_current_state(PROCESS_RUNNING);
 	tty_waiter_remove(proc);
 	d1_16_tty_read_resume(proc, "woke");
 	return 1;
@@ -634,16 +634,14 @@ int ir0_console_wake_readers(void)
 			tty_read_waiters[i] = NULL;
 			continue;
 		}
-		/* Async wake: mark READY; the reader drains on its own stack. */
-		prev_state = reader->state;
-		process_set_sched_state(reader, PROCESS_READY);
-		d1_16_tty_state_transition(reader, prev_state, PROCESS_READY);
 		/*
-		 * Prefer this reader. IRQ return takes the flag; the keypress
-		 * path must not call schedule().
+		 * Async wake: the reader drains on its own stack and runs next.
+		 * The interrupt return reschedules; the keypress path must not
+		 * call schedule().
 		 */
-		sched_promote(reader);
-		clock_request_sched_resched();
+		prev_state = reader->state;
+		wake_up_process(reader);
+		d1_16_tty_state_transition(reader, prev_state, reader->state);
 		last_pid = (uint32_t)reader->task.pid;
 		tty_read_waiters[i] = NULL;
 		woke = 1;

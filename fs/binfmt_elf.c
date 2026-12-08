@@ -1610,7 +1610,7 @@ static int kexecve_depth(const char *path, char *const argv[], char *const envp[
     }
     task_set_ip(&process->task, user_ip);
 
-    sched_add(process);
+    wake_up_new_task(process);
 
     /* Step 6: Clean up file data */
     kfree(file_data);

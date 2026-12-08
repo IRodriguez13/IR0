@@ -125,14 +125,9 @@ static process_t *wait_queue_wake_one(wait_queue_t *wq)
     proc = node->process;
     kfree(node);
 
-    /* Ready outside the IRQ-off section. Exit consumes the flag. */
+    /* Wake outside the ipc lock. Exit takes the reschedule. */
     if (proc)
-    {
-        process_set_sched_state(proc, PROCESS_READY);
-        sched_add(proc);
-        sched_promote(proc);
-        clock_request_sched_resched();
-    }
+        wake_up_process(proc);
 
     return proc;
 }
@@ -158,12 +153,7 @@ void wait_queue_wake_all(wait_queue_t *wq)
         wait_queue_node_t *next = node->next;
 
         if (node->process)
-        {
-            process_set_sched_state(node->process, PROCESS_READY);
-            sched_add(node->process);
-            sched_promote(node->process);
-            clock_request_sched_resched();
-        }
+            wake_up_process(node->process);
         kfree(node);
         node = next;
     }
@@ -552,7 +542,7 @@ static void ipc_channel_sleep(ipc_channel_t *channel, wait_queue_t *wq,
 	if (proceed)
 	{
 		wait_queue_remove_process(wq, process_get_current());
-		process_set_sched_state(process_get_current(), PROCESS_READY);
+		__set_current_state(PROCESS_RUNNING);
 		return;
 	}
 	if (process_get_current()->state == PROCESS_BLOCKED)

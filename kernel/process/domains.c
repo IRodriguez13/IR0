@@ -241,7 +241,7 @@ int process_rel_init_child(process_t *child, const process_t *parent,
 	child->ppid = parent->task.pid;
 	child->sid = parent->sid;
 	child->pgid = parent->pgid;
-	process_set_sched_state(child, PROCESS_READY);
+	sched_fork(child);
 	child->mode = parent->mode;
 	child->sched_prio = parent->sched_prio;
 	child->sched_nice = parent->sched_nice;

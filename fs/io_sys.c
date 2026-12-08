@@ -87,13 +87,13 @@ static int poll_wait_kernel(struct pollfd *kfds, unsigned int nfds,
 	w->woken = 0;
 	w->ready_count = 0;
 	process_get_current()->poll_waiter = w;
-	process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
+	set_current_state(PROCESS_BLOCKED);
 	(void)poll_wake_do();
 
 	while (process_get_current()->state == PROCESS_BLOCKED &&
 	       !signal_pending(process_get_current()))
 		schedule();
-	process_set_sched_state(process_get_current(), PROCESS_READY);
+	__set_current_state(PROCESS_RUNNING);
 
 	process_restore_user_task_segments(process_get_current());
 	ready = w->ready_count;
@@ -366,7 +366,7 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   w->woken = 0;
   w->ready_count = 0;
   process_get_current()->poll_waiter = w;
-  process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
+  set_current_state(PROCESS_BLOCKED);
 
   /*
    * Close the check-to-sleep race.  Data may become ready after the first
@@ -380,7 +380,7 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   while (process_get_current()->state == PROCESS_BLOCKED &&
          !signal_pending(process_get_current()))
     schedule();
-  process_set_sched_state(process_get_current(), PROCESS_READY);
+  __set_current_state(PROCESS_RUNNING);
 
   process_restore_user_task_segments(process_get_current());
 
@@ -746,13 +746,7 @@ static int poll_wake_do(void)
     if (ready > 0 || timeout) {
       w->ready_count = ready;
       w->woken = 1;
-      if (w->proc->state == PROCESS_BLOCKED)
-      {
-        process_set_sched_state(w->proc, PROCESS_READY);
-        sched_add(w->proc);
-        sched_promote(w->proc);
-        clock_request_sched_resched();
-      }
+      wake_up_process(w->proc);
       woke = 1;
     }
   }
@@ -917,11 +911,11 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 	for (;;)
 	{
 		/* prepare_to_wait: TASK_INTERRUPTIBLE before condition check */
-		process_set_sched_state(proc, PROCESS_BLOCKED);
+		set_current_state(PROCESS_BLOCKED);
 
 		if (signal_pending(proc))
 		{
-			process_set_sched_state(proc, PROCESS_READY);
+			__set_current_state(PROCESS_RUNNING);
 			if (pipe_waiters[slot].proc == proc)
 			{
 				pipe_waiters[slot].proc = NULL;
@@ -937,7 +931,7 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 		{
 			if (pipe->count > 0 || pipe->writers <= 0)
 			{
-				process_set_sched_state(proc, PROCESS_READY);
+				__set_current_state(PROCESS_RUNNING);
 				break;
 			}
 		}
@@ -945,7 +939,7 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 		{
 			if (pipe_writer_ready(pipe, write_need))
 			{
-				process_set_sched_state(proc, PROCESS_READY);
+				__set_current_state(PROCESS_RUNNING);
 				break;
 			}
 		}
@@ -955,7 +949,7 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 
 		if (signal_pending(proc))
 		{
-			process_set_sched_state(proc, PROCESS_READY);
+			__set_current_state(PROCESS_RUNNING);
 			if (pipe_waiters[slot].proc == proc)
 			{
 				pipe_waiters[slot].proc = NULL;
@@ -996,7 +990,6 @@ void pipe_wake_all(pipe_t *pipe)
 	for (i = 0; i < MAX_PIPE_WAITERS; i++)
 	{
 		struct pipe_waiter *w = &pipe_waiters[i];
-		process_t *proc;
 
 		if (!w->proc || w->pipe != pipe)
 			continue;
@@ -1011,10 +1004,7 @@ void pipe_wake_all(pipe_t *pipe)
 				 * pipe condition after setting BLOCKED so a close that
 				 * raced the emptiness check still completes (EOF).
 				 */
-				proc = w->proc;
-				process_set_sched_state(proc, PROCESS_READY);
-				sched_promote(proc);
-				clock_request_sched_resched();
+				wake_up_process(w->proc);
 				w->proc = NULL;
 				w->pipe = NULL;
 				w->waiting_read = 0;
@@ -1026,10 +1016,7 @@ void pipe_wake_all(pipe_t *pipe)
 			if (pipe_writer_ready(pipe, w->write_need))
 			{
 				pipe_ktm_note_write_wake(pipe);
-				proc = w->proc;
-				process_set_sched_state(proc, PROCESS_READY);
-				sched_promote(proc);
-				clock_request_sched_resched();
+				wake_up_process(w->proc);
 				w->proc = NULL;
 				w->pipe = NULL;
 				w->waiting_read = 0;
