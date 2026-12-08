@@ -119,6 +119,7 @@ void sched_add(process_t *proc)
 		rr_tail->next = node;
 		rr_tail = node;
 	}
+	proc->task.on_rq = 1;
 
 	/* Mark process as ready for scheduling.
 	 * State machine: NEW -> READY -> RUNNING -> READY -> ...
@@ -191,6 +192,7 @@ void sched_remove(process_t *proc)
 					rr_current = rr_head;  /* Wrap to head if needed */
 			}
 			
+			proc->task.on_rq = 0;
 			/* Free scheduler node */
 			kfree(current);
 			rq_unlock(irq_flags);

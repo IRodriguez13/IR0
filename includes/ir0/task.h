@@ -16,6 +16,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <ir0/atomic.h>
 #include <ir0/types.h>
 
 #include <asm/task_context.h>
@@ -51,7 +52,17 @@ typedef struct task
 
 	pid_t pid;
 	uint8_t priority;   /* 0-255, mayor = más prioridad */
+	/* Queued on its runqueue (Linux task_struct::on_rq); set by the policy. */
+	uint8_t on_rq;
+	/* CPU whose runqueue holds the task (Linux task_cpu()). */
+	uint16_t cpu;
 	task_state_t state;
+	/*
+	 * 1 from prepare_task_switch() until the CPU that ran the task has saved
+	 * its registers (finish_task_switch(), release store). Nothing runs or
+	 * frees a task while it is 1 (Linux task_struct::on_cpu).
+	 */
+	atomic_t on_cpu;
 	struct task *next;  /* Lista de tareas */
 
 	void *stack_base;

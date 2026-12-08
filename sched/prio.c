@@ -121,6 +121,7 @@ void sched_add(process_t *proc)
 		band->tail->next = node;
 		band->tail = node;
 	}
+	proc->task.on_rq = 1;
 
 	process_set_sched_state(proc, PROCESS_READY);
 	rq_unlock(irq_flags);
@@ -157,6 +158,7 @@ void sched_remove(process_t *proc)
 				if (prio_bands[b].curr == cur)
 					prio_bands[b].curr = cur->next;
 
+				proc->task.on_rq = 0;
 				kfree(cur);
 				rq_unlock(irq_flags);
 				return;

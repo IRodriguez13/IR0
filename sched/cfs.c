@@ -311,6 +311,7 @@ void sched_add(process_t *proc)
 	node->vruntime = cfs_min_vruntime();
 	node->last_charge = clock_get_tick_count();
 	cfs_insert_before(node, NULL);
+	proc->task.on_rq = 1;
 	process_set_sched_state(proc, PROCESS_READY);
 	rq_unlock(irq_flags);
 }
@@ -332,6 +333,7 @@ void sched_remove(process_t *proc)
 	}
 
 	cfs_unlink(node);
+	proc->task.on_rq = 0;
 	kfree(node);
 	rq_unlock(irq_flags);
 }
