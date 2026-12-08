@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "process_internal.h"
+#include <asm/current.h>
 #include <asm/hw_breakpoint.h>
 #include <ir0/task_ops.h>
 
@@ -32,9 +33,12 @@ void process_init(void)
 	debug_state_init();
 }
 
+/* The only reader of current; process_set_current() is the only writer. */
 process_t *process_get_current(void)
 {
-	return current_process;
+	struct task *task = get_current();
+
+	return task ? task_to_process(task) : NULL;
 }
 
 /*
