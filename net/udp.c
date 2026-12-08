@@ -276,6 +276,8 @@ void udp_register_handler(uint16_t port, void (*handler)(struct net_device *dev,
                                                           uint16_t src_port, const void *data, size_t len,
                                                           void *priv), void *priv)
 {
+    /* Allocated before udp_lock; freed after it when @port has a handler. */
+    struct udp_port_handler *new_handler = kmalloc(sizeof(struct udp_port_handler));
     uint64_t irq_flags = ir0_spin_lock_irqsave(&udp_lock);
 
     /* Check if handler already exists for this port */
@@ -288,14 +290,15 @@ void udp_register_handler(uint16_t port, void (*handler)(struct net_device *dev,
             existing->handler = handler;
             existing->priv = priv;
             ir0_spin_unlock_irqrestore(&udp_lock, irq_flags);
+            if (new_handler)
+                kfree(new_handler);
             klog_info_fmt("UDP", "Updated handler for port %d", (int)port);
             return;
         }
         existing = existing->next;
     }
-    
+
     /* Create new handler entry */
-    struct udp_port_handler *new_handler = kmalloc(sizeof(struct udp_port_handler));
     if (!new_handler)
     {
         ir0_spin_unlock_irqrestore(&udp_lock, irq_flags);

@@ -350,11 +350,14 @@ static void arp_cache_add(ip4_addr_t ip, const mac_addr_t mac)
 {
     uint64_t flags;
     struct arp_cache_entry *entry;
+    struct arp_cache_entry *fresh;
     size_t cache_count = 0;
 
     if (!mac)
         return;
 
+    /* Allocated before arp_lock; freed after it when the IP is cached. */
+    fresh = (struct arp_cache_entry *)kmalloc(sizeof(struct arp_cache_entry));
     flags = ir0_spin_lock_irqsave(&arp_lock);
     /* If the entry already exists, update it rather than creating a
      * duplicate.
@@ -375,7 +378,16 @@ static void arp_cache_add(ip4_addr_t ip, const mac_addr_t mac)
         memcpy(entry->mac, mac, 6);
         entry->timestamp = clock_get_uptime_milliseconds();
         ir0_spin_unlock_irqrestore(&arp_lock, flags);
+        if (fresh)
+            kfree(fresh);
         klog_info_fmt("ARP", "Updated ARP cache entry for IP " IP4_FMT, IP4_ARGS(ntohl(ip)));
+        return;
+    }
+
+    if (!fresh)
+    {
+        ir0_spin_unlock_irqrestore(&arp_lock, flags);
+        klog_error("ARP", "Failed to allocate ARP cache entry");
         return;
     }
 
@@ -387,16 +399,9 @@ static void arp_cache_add(ip4_addr_t ip, const mac_addr_t mac)
         arp_cache_remove_oldest();
         cache_count--;
     }
-    
+
     /* Create new entry */
-    entry = (struct arp_cache_entry *)kmalloc(sizeof(struct arp_cache_entry));
-    if (!entry)
-    {
-        ir0_spin_unlock_irqrestore(&arp_lock, flags);
-        klog_error("ARP", "Failed to allocate ARP cache entry");
-        return;
-    }
-    
+    entry = fresh;
     entry->ip = ip;
     memcpy(entry->mac, mac, 6);
     entry->timestamp = clock_get_uptime_milliseconds();
@@ -626,10 +631,13 @@ void arp_set_my_ip(ip4_addr_t ip)
 int arp_set_interface_ip(struct net_device *dev, ip4_addr_t ip)
 {
     uint64_t flags;
+    struct arp_interface_ip *fresh;
 
     if (!dev)
         return -1;
 
+    /* Allocated before arp_lock; freed after it when @dev has an entry. */
+    fresh = kmalloc(sizeof(struct arp_interface_ip));
     flags = ir0_spin_lock_irqsave(&arp_lock);
     /* Check if interface already has an IP */
     struct arp_interface_ip *if_ip = interface_ips;
@@ -640,21 +648,23 @@ int arp_set_interface_ip(struct net_device *dev, ip4_addr_t ip)
             /* Update existing IP */
             if_ip->ip = ip;
             ir0_spin_unlock_irqrestore(&arp_lock, flags);
+            if (fresh)
+                kfree(fresh);
             klog_info_fmt("ARP", "Updated IP for interface %s: " IP4_FMT,
                         dev->name, IP4_ARGS(ntohl(ip)));
             return 0;
         }
         if_ip = if_ip->next;
     }
-    
-    /* Create new interface IP entry */
-    if_ip = kmalloc(sizeof(struct arp_interface_ip));
-    if (!if_ip)
+
+    if (!fresh)
     {
         ir0_spin_unlock_irqrestore(&arp_lock, flags);
         return -1;
     }
-    
+
+    /* Create new interface IP entry */
+    if_ip = fresh;
     if_ip->dev = dev;
     if_ip->ip = ip;
     if_ip->next = interface_ips;
