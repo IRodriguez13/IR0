@@ -6,13 +6,11 @@
 
 Record of the locks that exist in this tree. `ir0_spin_lock_irqsave` masks IRQs and does not touch the lock object (`includes/ir0/spinlock.h`; a `CONFIG_SMP` build hits `#error`). This list is the inventory SMP-3 will turn into an order.
 
-## current_process
+## current
 
-The variable is `process_t *current_process` in `kernel/process/registry.c`. That file owns the architecture-neutral process registry state. The declaration is `extern process_t *current_process` in `includes/ir0/process.h`.
+There is no global. `current` is the `current_task` field of this CPU's `struct ir0_cpu_local` (`includes/ir0/percpu.h`).
 
-`process_set_current()` in `registry.c` is the only writer. It also stores `&process->task` through `cpu_local_set_current_task()` (`includes/ir0/percpu.h`, field `current_task` of `struct ir0_cpu_local`). The `current_process` symbol is one global pointer.
-
-`kernel/time/clock_wait.c` and `arch/arm64/sources/exc_early.c` repeat the `extern`. `tests/host/host_pmm_stubs.c` defines its own `current_process` for host tests.
+`process_set_current()` in `kernel/process/registry.c` is the only writer, through `cpu_local_set_current_task()`. `process_get_current()` in `kernel/process/core.c` is the only reader: `get_current()` from `<asm/current.h>` (each ISA over `includes/asm-generic/current.h`) and `task_to_process()`. `current_process` is a retired name (`scripts/retired_api_names.txt`). `tests/host/host_pmm_stubs.c` defines `process_get_current()` over the host build of `smp/percpu.c`.
 
 ## Runqueue lock
 

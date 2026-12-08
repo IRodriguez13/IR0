@@ -6,8 +6,8 @@ independent CPUs, not to claim that IRQ masking is an SMP lock.
 
 ## Current UP contracts
 
-- `current_process` remains the compatibility registry symbol, but all writers
-  use `process_set_current()` and update the CPU-local current-task slot.  The
+- `current` is the CPU-local current-task slot: `process_set_current()` is
+  its only writer and `process_get_current()` its only reader.  The
   scheduler also publishes the selected kernel stack through the same per-CPU
   state.  ARM ALL publishes idle/init/clone through `process_registry_insert()`
   (`ARM64_PROCESS_REGISTRY_OK`).  SMP replacement: make the compatibility

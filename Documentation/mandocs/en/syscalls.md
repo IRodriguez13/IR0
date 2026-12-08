@@ -97,7 +97,7 @@ Canonical contract: [`Documentation/uaccess.md`](../../uaccess.md).
 | Neighbor | Interaction |
 |----------|---------------|
 | VFS | `vfs_*` for mounted paths only |
-| Process | `current_process`, fd table, block/wake states |
+| Process | `process_get_current()`, fd table, block/wake states |
 | MM | mmap/brk/mprotect; copy_user uses process PML4 |
 | Scheduler | block → `PROCESS_BLOCKED`; idle poll wakes |
 | Console | dedicated `__NR_console_*`, keymap syscalls |

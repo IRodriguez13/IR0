@@ -98,7 +98,7 @@ Contrato canónico: [`Documentation/esp/uaccess.md`](../../esp/uaccess.md)
 | Vecino | Interacción |
 |--------|-------------|
 | VFS | `vfs_*` solo para rutas montadas |
-| Process | `current_process`, tabla fd, estados block/wake |
+| Process | `process_get_current()`, tabla fd, estados block/wake |
 | MM | mmap/brk/mprotect; copy_user usa PML4 del proceso |
 | Scheduler | block → `PROCESS_BLOCKED`; idle poll despierta |
 | Console | `__NR_console_*` dedicados, syscalls keymap |

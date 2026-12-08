@@ -94,8 +94,8 @@ el FAT16 es una imagen en el disco RAM `ktfat` (`kernel/test/test_fat16_contract
 
 **Sí, casi todo.** No hace falta init real ni procesos en ring 3 para la batería actual:
 
-- **Sin ningún proceso** (boot desde kmain): Se puede testear todo lo que no use `current_process` — p. ej. resource_registry, allocator, parser de paths, estructuras de datos.
-- **Con el init de test** (un proceso, kernel-mode, la shell como PID 1): Si el scheduler llega a ejecutar init_1, ese proceso tiene `current_process` y es KERNEL_MODE. Los syscalls aceptan buffers en memoria kernel (p. ej. el stack del proceso). Por tanto getpid, open, read, pipe, procfs y process_current **sí se pueden testear** desde ese único proceso, sin usermode real. No hace falta `/sbin/init` ni procesos en ring 3.
+- **Sin ningún proceso** (boot desde kmain): Se puede testear todo lo que no use `process_get_current()` — p. ej. resource_registry, allocator, parser de paths, estructuras de datos.
+- **Con el init de test** (un proceso, kernel-mode, la shell como PID 1): Si el scheduler llega a ejecutar init_1, ese proceso es el actual (`process_get_current()`) y es KERNEL_MODE. Los syscalls aceptan buffers en memoria kernel (p. ej. el stack del proceso). Por tanto getpid, open, read, pipe, procfs y process_current **sí se pueden testear** desde ese único proceso, sin usermode real. No hace falta `/sbin/init` ni procesos en ring 3.
 - **Usermode real** solo es necesario para probar rutas que exigen direcciones de usuario (ring 3) de verdad: p. ej. `copy_from_user`/`copy_to_user` con punteros de usuario, exec desde userspace, fork retornando a usuario. Eso sería otra batería (proceso usuario que invoca syscalls con punteros en su espacio).
 
 Resumen: con **init de test + un proceso** se puede testear todo lo que hoy está en kernel/test. Lo que queda fuera sin usermode real son solo las rutas que validan o copian desde espacio de usuario "de verdad".

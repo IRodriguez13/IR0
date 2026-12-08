@@ -185,8 +185,8 @@ Header `includes/ir0/clock.h` (`drivers/timer/clock_system.c`).
 
 | Symbol | Header | Calls | Verdict |
 |--------|--------|------:|---------|
-| `current_process` (global) | `includes/ir0/process.h` | 1176 | KEEP (Linux `current`) |
-| `process_get_current()` | `includes/ir0/process.h` | 27 | MERGE INTO `current_process` (accessor alias) |
+| `current_process` (global) | `includes/ir0/process.h` | 1176 | DELETED (smp-scheduler-design.md D5/P2: per-CPU `current_task`; retired name) |
+| `process_get_current()` | `includes/ir0/process.h` | 27 | KEEP (the only reader of current, D5) |
 | `process_get_pid()` / `process_get_ppid()` | `includes/ir0/process.h` | 6 / 2 | DELETE (aliases of `current_process->task.pid` / `->ppid`) |
 | `process_find_by_pid` | `includes/ir0/process.h` | 56 | KEEP (Linux `find_task_by_vpid`) |
 | `process_find_child_of` | `includes/ir0/process.h` | 2 | KEEP (wait) or PRIVATE |
@@ -504,7 +504,8 @@ part, `fs_meta.c`, `fs_path_syscalls.c`, `fs_syscalls.c`, `time_syscalls.c`,
 **Lane F — process/fd lookup (files: `includes/ir0/process.h`, fd users;
 overlaps U3/net-fs-split, run after them)**
 
-25. **F1.** `process_get_current/pid/ppid` -> `current_process`.
+25. **F1.** Superseded by D5/P2: `process_get_current()` is the accessor and
+    `current_process` is gone.
 26. **F2.** `get_process_fd_table` + 38 open-coded bounds checks ->
     `ir0_fd_get/ir0_fd_put`; move `fd_slot_*` out of `io_syscalls.c`;
     delete `ir0_fd_install_product`.
