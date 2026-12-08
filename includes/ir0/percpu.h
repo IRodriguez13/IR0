@@ -15,6 +15,15 @@ struct ir0_cpu_local
 	uint64_t context_switches;
 	uint64_t interrupts;
 	void *irq_frame;	/* opaque ISA frame of the IRQ being handled */
+	/* Set by the first switch_to() on this CPU, which leaves the boot stack. */
+	int sched_has_running_context;
+	/*
+	 * Switch in flight on this CPU: prepare_task_switch() records the task
+	 * switching out, finish_task_switch() on the resumed side checks it
+	 * against switch_to()'s "last" and clears it.
+	 */
+	unsigned int switch_pending;
+	struct task *switch_prev;
 };
 
 struct ir0_cpu_local *cpu_local(void);

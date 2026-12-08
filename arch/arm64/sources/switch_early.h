@@ -31,16 +31,26 @@ struct arm64_cpu_ctx
 	uint64_t sp;
 };
 
-/** Save @prev callee-saved state; restore @next and return into @next's LR. */
-void arm64_cpu_switch(struct arm64_cpu_ctx *prev, struct arm64_cpu_ctx *next);
+struct task;
+
+/**
+ * Save @prev callee-saved state (skipped when @prev is NULL); restore @next
+ * and return into @next's LR with x0 = @prev_task, so the resumed side gets
+ * "last" (Linux cpu_switch_to). A first run starts in ret_from_fork_asm.
+ */
+struct task *arm64_cpu_switch(struct arm64_cpu_ctx *prev,
+			      struct arm64_cpu_ctx *next,
+			      struct task *prev_task);
 
 /**
  * Activate @next_ttbr (if non-zero) via mm_activate, then arm64_cpu_switch.
  */
-void arm64_cpu_switch_mm(struct arm64_cpu_ctx *prev, struct arm64_cpu_ctx *next,
-			 uint64_t next_ttbr);
+struct task *arm64_cpu_switch_mm(struct arm64_cpu_ctx *prev,
+				 struct arm64_cpu_ctx *next,
+				 struct task *prev_task, uint64_t next_ttbr);
 
-struct task;
-
-/* Kernel-to-kernel task switch (switch.c); @prev may be NULL on first entry. */
-void switch_context_arm64(struct task *prev, struct task *next);
+/*
+ * Kernel-to-kernel task switch (switch.c); @prev may be NULL on first entry.
+ * Returns "last" when @prev runs again.
+ */
+struct task *switch_context_arm64(struct task *prev, struct task *next);

@@ -12,10 +12,11 @@
 #include <ir0/tlb.h>
 #include <stdint.h>
 
-void arm64_cpu_switch_mm(struct arm64_cpu_ctx *prev, struct arm64_cpu_ctx *next,
-			 uint64_t next_ttbr)
+struct task *arm64_cpu_switch_mm(struct arm64_cpu_ctx *prev,
+				 struct arm64_cpu_ctx *next,
+				 struct task *prev_task, uint64_t next_ttbr)
 {
 	if (next_ttbr)
 		mm_activate((uintptr_t)next_ttbr);
-	arm64_cpu_switch(prev, next);
+	return arm64_cpu_switch(prev, next, prev_task);
 }

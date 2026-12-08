@@ -623,7 +623,6 @@ net/udp.c	udp_proto	32
 net/udp.c	udp_handlers	43
 net/udp.c	udp_lock	45
 sched/cfs.c	cfs_rq	46
-sched/core.c	sched_has_running_context	22
 sched/idle.c	idle_polls	29
 sched/idle.c	idle_poll_count	30
 sched/loadavg.c	avenrun	28

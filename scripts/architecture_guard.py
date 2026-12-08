@@ -1681,6 +1681,7 @@ CONTEXT_BACKEND_INCLUDE_ALLOW = {
     "arch/x86-64/sources/user_mode.c",
     "arch/arm64/sources/context.c",
     "arch/arm64/sources/first_switch.c",
+    "arch/arm64/sources/switch.c",
 }
 
 PORTABLE_NO_ARCH_CALL_TREES = [
@@ -2603,6 +2604,8 @@ ASM_C_EXTERN_ALLOW = {
         "_etext",
         "switch_report_bad_ret",
         "process_after_task_save",
+        # First run of a task: schedule_tail() (smp-scheduler-design D1).
+        "ret_from_fork",
     },
 }
 ASM_EXTERN_RE = re.compile(r"^\s*extern\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.M)

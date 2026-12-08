@@ -3,7 +3,9 @@
 ; Raw x86-64 context mechanics behind __switch_to().
 
 global switch_context_x64
+global ret_from_fork_asm
 global iretq_checkpoint_buf
+extern ret_from_fork
 extern fork_ret_emit_pre_return
 extern fork_ret_pre_regs
 extern fork_flow_set_tf
@@ -108,12 +110,15 @@ fork_flow_set_tf:
 section .text
 
 ;
-; switch_context_x64(task_t *current, task_t *new)
+; task_t *switch_context_x64(task_t *current, task_t *new,
+;                            uint64_t new_kstack_top)
 ;
-; Save all register state into *current, load from *new and continue it
-; (kernel continuation, or iretq for a task whose saved state is a user
-; frame, e.g. a fork child). current=NULL skips the save (first transfer);
-; new=NULL returns without switching.
+; Save all register state into *current, load from *new and continue it.
+; A kernel continuation resumes with rax = current ("last", Linux
+; switch_to(prev, next, last)). A task whose saved state is a user frame
+; has never run (fork child, new image): it continues on new_kstack_top in
+; ret_from_fork(current, NULL), which returns to userspace. current=NULL
+; skips the save (first transfer); new=NULL returns NULL without switching.
 ;
 ; task_t offsets (from kernel/scheduler/task.h):
 ;   0x00 rax, 0x08 rbx, 0x10 rcx, 0x18 rdx, 0x20 rsi, 0x28 rdi,
@@ -164,9 +169,11 @@ switch_context_x64:
     ; [rsp] was not .text (seen: process_t* → later kernel_ret #UD)
     push rdi
     push rsi
+    push rdx
     mov rsi, rdi
     mov rdi, rax
     call switch_report_bad_ret
+    pop rdx
     pop rsi
     pop rdi
     mov rax, [rsp]
@@ -196,6 +203,9 @@ switch_context_x64:
     ; ---- Load new context (rsi = &new->task) ----
 
     mov r11, rsi
+    ; r9 keeps current ("last") for the task that resumes; its own r9 is
+    ; reloaded from the task slot below.
+    mov r9, rdi
 
     ;
     ; CR3 vs stack ordering (x86-64):
@@ -214,14 +224,23 @@ switch_context_x64:
     mov cr3, rax
     jmp .kernel_ret_resume
 
+    ; First run of a user task: continue on its own kernel stack in
+    ; ret_from_fork(last, NULL) (Linux ret_from_fork), which finishes the
+    ; switch and returns to userspace through switch_to_user_task().
 .load_user_cr3:
+    mov rsp, rdx
+    and rsp, -16
     mov rax, [r11 + TASK_ARCH_CR3_OFFSET]
     mov cr3, rax
-    jmp .user_iretq_resume
+    mov rdi, r9
+    xor esi, esi
+    call ret_from_fork
+    ud2
 
-    ; Ring-0 resume (blocked in kernel syscall path): ret to saved RIP/RSP.
+    ; Ring-0 resume (blocked in kernel syscall path): ret to saved RIP/RSP,
+    ; returning "last" in rax.
 .kernel_ret_resume:
-    mov rax, [r11 + 0x00]
+    mov rax, r9
     mov rbx, [r11 + 0x08]
     mov rcx, [r11 + 0x10]
     mov rdx, [r11 + 0x18]
@@ -267,73 +286,21 @@ switch_context_x64:
     call switch_report_bad_ret
     ; fall through unreachable (report panics)
 
-.user_iretq_resume:
-    ; Refuse non-canonical user RIP/RSP (heap #UD class if CS flipped alone).
-    mov rax, [r11 + TASK_ARCH_RIP_OFFSET]
-    cmp rax, 0x00400000
-    jb .bad_user_iret_frame
-    mov rbx, 0x00007FFFFFFFFFFF
-    cmp rax, rbx
-    ja .bad_user_iret_frame
-    mov rax, [r11 + 0x70]
-    cmp rax, 0x00400000
-    jb .bad_user_iret_frame
-    cmp rax, rbx
-    ja .bad_user_iret_frame
-
-    mov rax, [r11 + 0x00]
-    mov rbx, [r11 + 0x08]
-    mov rcx, [r11 + 0x10]
-    mov rdx, [r11 + 0x18]
-    mov rsi, [r11 + 0x20]
-    mov rbp, [r11 + 0x78]
-    mov r8,  [r11 + 0x30]
-    mov r9,  [r11 + 0x38]
-    mov r10, [r11 + 0x40]
-    mov r12, [r11 + 0x50]
-    mov r13, [r11 + 0x58]
-    mov r14, [r11 + 0x60]
-    mov r15, [r11 + 0x68]
-
-    ; FASE 18: restore IA32_FS_BASE from process_t->fs_base (offset 0x140).
-    ; task is at offset 0 of process_t, so r11 (=&task) doubles as process_t*.
-    ; Guarded by _Static_assert in includes/ir0/process.h.
-    push rax
-    push rcx
-    push rdx
-    mov rax, [r11 + PROC_FS_BASE_OFFSET]
-    mov rdx, rax
-    shr rdx, 32
-    mov ecx, 0xC0000100
-    wrmsr
-    pop rdx
-    pop rcx
-    pop rax
-
-    ; Build iretq frame on target CR3; segments reload on iretq (SS) / user entry.
-    movzx rdi, word [r11 + TASK_ARCH_SS_OFFSET]
-    push rdi
-    push qword [r11 + 0x70]
-    ; Force IF — task.rflags may have been saved under cli (IF=0).
-    mov rdi, [r11 + 0x88]
-    or rdi, 0x200
-    push rdi
-    movzx rdi, word [r11 + 0x90]
-    push rdi
-    push qword [r11 + TASK_ARCH_RIP_OFFSET]
-
-    mov rdi, [r11 + 0x28]
-    mov r11, [r11 + 0x48]
-
-    iretq
-
-.bad_user_iret_frame:
-    mov rdi, [r11 + TASK_ARCH_RIP_OFFSET]
-    mov rsi, r11
-    call switch_report_bad_ret
-
 .skip:
+    xor eax, eax
     ret
+
+;
+; ret_from_fork_asm: first run of a kernel thread (Linux ret_from_fork_asm).
+; switch_context_x64() jumps here with "last" in rax and the thread entry in
+; rbx (x86_prepare_first_run), on the thread's own stack.
+;
+ret_from_fork_asm:
+    mov rdi, rax
+    mov rsi, rbx
+    and rsp, -16
+    call ret_from_fork
+    ud2
 
 ;
 ; switch_to_user_task_asm(const task_t *task)

@@ -47,10 +47,10 @@ void set_current_kernel_stack(struct process *p)
  * outgoing task keeps its kernel continuation. SP_EL0 is restored from the
  * exception frame (asm/exc_frame.h), not programmed here.
  */
-void __switch_to(task_t *prev, task_t *next)
+task_t *__switch_to(task_t *prev, task_t *next)
 {
 	if (!next)
-		return;
+		return NULL;
 	fpu_switch(prev, next);
-	switch_context_arm64(prev, next);
+	return switch_context_arm64(prev, next);
 }

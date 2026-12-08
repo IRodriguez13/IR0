@@ -41,10 +41,14 @@
 process_t *sched_pick_next(void);
 
 /*
- * Runqueue lock. On UP, masking interrupts serializes runqueue changes
- * against timer-driven scheduling. A multi-CPU build implements this pair
- * with the per-CPU runqueue spinlock in smp/; neither the core nor the
- * policies change.
+ * Runqueue lock. On one CPU, masking interrupts serializes runqueue changes
+ * against timer-driven scheduling. sched_switch_to() takes it and holds it
+ * across switch_to(): the task that resumes on this CPU releases it after
+ * finish_task_switch(), with the IRQ state it saved itself (Linux
+ * context_switch()); a new task keeps it masked from schedule_tail() until
+ * it enters its thread or returns to userspace. A multi-CPU build changes
+ * this handover in the core too (smp-scheduler-design.md D1), not only
+ * this pair.
  */
 static inline unsigned long rq_lock(void)
 {

@@ -46,13 +46,13 @@ static void context_prepare_next(task_t *next)
 	set_tls(process_tls_get(next_proc));
 }
 
-void switch_to(task_t *prev, task_t *next)
+task_t *switch_to(task_t *prev, task_t *next)
 {
 	context_prepare_next(next);
 	if (!prev)
 	{
 		first_switch_to(task_to_process(next));
-		return;
+		return NULL;
 	}
-	__switch_to(prev, next);
+	return __switch_to(prev, next);
 }

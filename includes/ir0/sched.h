@@ -17,12 +17,20 @@
 #include <stdint.h>
 
 typedef struct process process_t;
+struct task;
 
 /* Run the next task the policy picks; returns when this task runs again. */
 void schedule(void);
 
 /* Switch to @next directly (the exit path hands the CPU to idle). */
 void sched_switch_to(process_t *next);
+
+/*
+ * First code a new task runs (Linux schedule_tail(), called from each ISA's
+ * ret_from_fork): finishes the switch that left @prev, which may be NULL
+ * when the task is the first one leaving the boot stack.
+ */
+void schedule_tail(struct task *prev);
 
 /*
  * Consume the timer's reschedule request. Returns 1 when the request was

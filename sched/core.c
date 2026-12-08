@@ -13,26 +13,72 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "core.h"
+#include <ir0/atomic.h>
 #include <ir0/clock.h>
 #include <ir0/context.h>
 #include <ir0/oops.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 
-static int sched_has_running_context;
+/*
+ * Linux prepare_task_switch(): with the rq lock held, before switch_to().
+ * @next runs on this CPU from now on. The CPU records @prev so that the
+ * resumed side can check the "last" that switch_to() hands it.
+ */
+static void prepare_task_switch(task_t *prev, task_t *next)
+{
+	struct ir0_cpu_local *cpu = cpu_local();
+
+	if (cpu->switch_pending)
+		panic("prepare_task_switch: the previous switch was never finished");
+	cpu->switch_pending = 1;
+	cpu->switch_prev = prev;
+	atomic_set(&next->on_cpu, 1);
+}
+
+/*
+ * Linux finish_task_switch(): the first code after a switch, on the resumed
+ * task's stack, on the CPU that took the rq lock. @prev is "last", the task
+ * that ran here before; its registers are saved, so its on_cpu clears with a
+ * release store and from then on it may run elsewhere or be freed. The
+ * caller releases the rq lock afterwards: on one CPU the lock is the IRQ
+ * mask, which the resumed task restores to its own saved state, and which a
+ * new task keeps until it enters its thread or returns to userspace.
+ */
+static void finish_task_switch(task_t *prev)
+{
+	struct ir0_cpu_local *cpu = cpu_local();
+
+	if (!cpu->switch_pending || cpu->switch_prev != prev)
+		panic("finish_task_switch: last is not the task that switched out");
+	cpu->switch_pending = 0;
+	cpu->switch_prev = NULL;
+	if (prev)
+		atomic_set_release(&prev->on_cpu, 0);
+	/* Free the tasks that released themselves and are off every CPU. */
+	process_free_released();
+}
+
+void schedule_tail(task_t *prev)
+{
+	finish_task_switch(prev);
+}
 
 void sched_switch_to(process_t *next)
 {
+	struct ir0_cpu_local *cpu;
 	process_t *prev;
+	task_t *last;
 	unsigned long irq_flags;
 
 	if (!next)
 		return;
 
 	irq_flags = rq_lock();
+	cpu = cpu_local();
 	prev = current_process;
 
-	if (sched_has_running_context && prev == next)
+	if (cpu->sched_has_running_context && prev == next)
 	{
 		rq_unlock(irq_flags);
 		return;
@@ -53,22 +99,28 @@ void sched_switch_to(process_t *next)
 	process_set_current(next);
 	cpu_local_note_context_switch();
 
-	if (!sched_has_running_context)
+	if (!cpu->sched_has_running_context)
 	{
-		sched_has_running_context = 1;
+		cpu->sched_has_running_context = 1;
+		prepare_task_switch(NULL, &next->task);
 		switch_to(NULL, &next->task);
 		panic("Returned from first context switch");
 	}
 
-	if (prev && next)
+	if (prev)
 	{
 		clock_note_context_switch();
-		switch_to(&prev->task, &next->task);
+		prepare_task_switch(&prev->task, &next->task);
+		last = switch_to(&prev->task, &next->task);
+		/*
+		 * This task runs again, maybe after many other switches: prev,
+		 * next and cpu describe the switch that left it, not the one
+		 * that resumed it. Only "last" and irq_flags are valid here.
+		 */
+		finish_task_switch(last);
 	}
 
 	rq_unlock(irq_flags);
-	/* Back on a live task's stack: free the tasks that released themselves. */
-	process_free_released();
 }
 
 void schedule(void)

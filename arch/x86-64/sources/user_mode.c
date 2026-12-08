@@ -21,6 +21,7 @@
 #include <ir0/context.h>
 #include <ir0/process.h>
 #include <ir0/paging.h>
+#include <ir0/sched.h>
 #include <ir0/tlb.h>
 #include <asm/context.h>
 #include <ir0/context_backend.h>
@@ -156,6 +157,8 @@ void first_switch_to(struct process *next)
 	if (!p)
 		panic("first_switch_to: null process");
 	fpu_switch(NULL, &p->task);
+	/* Nothing ran on this CPU before: finish the switch from boot. */
+	schedule_tail(NULL);
 
 #if MINGW_BUILD
 	(void)p;

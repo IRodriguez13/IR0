@@ -79,6 +79,7 @@ typedef struct arch_task_context
 	struct user_fpsimd_state fpsimd;
 } arch_task_context_t;
 
+#define ARM64_KCTX_X19 0
 #define ARM64_KCTX_LR 11
 #define ARM64_KCTX_SP 12
 

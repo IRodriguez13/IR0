@@ -44,7 +44,8 @@ typedef struct arch_task_context
 	uint16_t fs;       /* +0x96 */
 	uint16_t gs;       /* +0x98 */
 	uint16_t ss;       /* +0x9A */
-	uint16_t padding1; /* +0x9C */
+	/* +0x9C: non-zero once rip/rsp hold a kernel continuation (context.c) */
+	uint16_t kctx_valid;
 	uint16_t padding2; /* +0x9E — must stay 16-bit for switch_x64.asm offsets */
 	uint64_t cr0;      /* +0xA0 */
 	uint64_t cr2;      /* +0xA8 */
