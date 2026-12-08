@@ -434,13 +434,13 @@ int64_t pty_master_ioctl_pair(struct pty_pair *p, int slot,
 	}
 	if (request == IR0_TIOCSCTTY)
 	{
-		if (!current_process)
+		if (!process_get_current())
 			return -ESRCH;
-		if (current_process->sid != current_process->task.pid)
+		if (process_get_current()->sid != process_get_current()->task.pid)
 			return -EPERM;
 		p->ctty_set = 1;
-		p->session_sid = current_process->sid;
-		p->fg_pgid = current_process->pgid;
+		p->session_sid = process_get_current()->sid;
+		p->fg_pgid = process_get_current()->pgid;
 		klog_print("PTY_TIOCSCTTY_OK\n");
 		return 0;
 	}

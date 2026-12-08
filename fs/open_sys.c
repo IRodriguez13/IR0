@@ -17,12 +17,12 @@ static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
   stat_t st;
   const char *cwd;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (dirfd == IR0_AT_FDCWD)
   {
-    cwd = current_process->cwd;
+    cwd = process_get_current()->cwd;
     if (!cwd || cwd[0] != '/')
       cwd = "/";
     strncpy(base, cwd, base_sz - 1);
@@ -53,7 +53,7 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
   long len;
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!user_path || !resolved || resolved_sz == 0)
     return -EFAULT;
@@ -66,7 +66,7 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
   if (path_copy[0] == '/')
   {
     rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, path_copy, resolved, resolved_sz,
-                              current_process->cwd, current_process->root);
+                              process_get_current()->cwd, process_get_current()->root);
     return rc ? rc : ir0_path_walk_search(resolved);
   }
 
@@ -85,7 +85,7 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
   }
 
   return ir0_resolve_user_path_at(dirfd, user_path, resolved, resolved_sz,
-                                  current_process->cwd, current_process->root);
+                                  process_get_current()->cwd, process_get_current()->root);
 }
 
 /*
@@ -115,7 +115,7 @@ static int fifo_open_wait_peer(pipe_t *pipe, int end, int ir0_flags,
       return 0;
     }
 
-    if (signal_pending(current_process))
+    if (signal_pending(process_get_current()))
       return -EINTR;
 
     {
@@ -313,7 +313,7 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     return -EACCES;
   memset(&opened, 0, sizeof(opened));
   irqf = irq_save();
-  proc = pid > 0 ? process_find_by_pid(pid) : current_process;
+  proc = pid > 0 ? process_find_by_pid(pid) : process_get_current();
   if (!proc || !files_struct_live(proc->files) || n >= proc->files->max_fds ||
       !proc->files->fd_table[n].in_use)
   {
@@ -409,7 +409,7 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
     if (get_parent_path(path, dir, sizeof(dir)) != 0)
       return -ENAMETOOLONG;
     ret = ir0_resolve_kpath_at(IR0_AT_FDCWD, target, path, size, dir,
-                               current_process ? current_process->root : NULL);
+                               process_get_current() ? process_get_current()->root : NULL);
     if (ret != 0)
       return ret;
   }
@@ -658,7 +658,7 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
   long len;
   int path_rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!pathname)
     return -EFAULT;
@@ -679,7 +679,8 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
 
 
   path_rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, path_copy, resolved_path,
-                                 sizeof(resolved_path), current_process->cwd, current_process->root);
+                                 sizeof(resolved_path), process_get_current()->cwd,
+                                 process_get_current()->root);
   if (path_rc != 0)
     return path_rc;
 
@@ -697,7 +698,7 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
   int ir0_flags;
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!pathname)
     return -EFAULT;
@@ -727,13 +728,13 @@ int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
 {
   fd_entry_t *fd_table;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (dirfd == IR0_AT_FDCWD)
   {
     return ir0_resolve_user_path(".", resolved, resolved_sz,
-                               current_process->cwd, current_process->root);
+                               process_get_current()->cwd, process_get_current()->root);
   }
 
   if (dirfd < 0 || dirfd >= ir0_fd_span())
@@ -774,7 +775,7 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
   char resolved[256];
   int rc;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
 
   if ((mode & S_IFMT) != S_IFIFO &&
@@ -787,7 +788,7 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
     return -EINVAL;
 
   rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -800,7 +801,7 @@ int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
   char resolved[256];
   int rc;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
 
   if ((mode & S_IFMT) != S_IFIFO &&

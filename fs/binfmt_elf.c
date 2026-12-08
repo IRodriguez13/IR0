@@ -1889,7 +1889,7 @@ int exec_replace_current(const char *path, char *const argv[], char *const envp[
 static int exec_replace_current_depth(const char *path, char *const argv[],
                                       char *const envp[], int shebang_depth)
 {
-    process_t *proc = current_process;
+    process_t *proc = process_get_current();
     void *file_data = NULL;
     size_t file_size = 0;
     elf64_header_t *header;
@@ -2150,7 +2150,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
      * currently running — otherwise a concurrent parent keeps a live FS/TPIDR
      * while the child's process_t already says 0.
      */
-    if (proc == current_process)
+    if (proc == process_get_current())
 	    set_tls(0);
     /* Linux flush_thread(): the new image starts with clean FP/SIMD state. */
     fpu_flush_thread(&proc->task);
@@ -2251,7 +2251,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
      * Belt: switch_to_user() activates the current mm root. After vfork
      * detach, keep the hardware root aligned before the first user entry.
      */
-    if (proc == current_process && process_mm_root(proc))
+    if (proc == process_get_current() && process_mm_root(proc))
 	    paging_activate_address_space((uintptr_t)process_mm_root(proc));
     switch_to_user((uintptr_t)task_get_ip(&proc->task), (uintptr_t)task_get_sp(&proc->task));
     exec_commit_emit("return-after-userswitch", -1, proc, "EXEC_COMMIT_RETURNED");

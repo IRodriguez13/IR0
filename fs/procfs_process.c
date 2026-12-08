@@ -76,7 +76,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 
 	irqf = (uint64_t)irq_save();
 	if (pid == -1)
-		proc = current_process;
+		proc = process_get_current();
 	else
 		proc = process_find_by_pid(pid);
 
@@ -418,9 +418,9 @@ const char *proc_parse_path(const char *path, pid_t *pid_out)
 	if (strncmp(after_proc, "self", 4) == 0 &&
 	    (after_proc[4] == '\0' || after_proc[4] == '/'))
 	{
-		if (!current_process)
+		if (!process_get_current())
 			return NULL;
-		*pid_out = current_process->task.pid;
+		*pid_out = process_get_current()->task.pid;
 		if (after_proc[4] == '\0')
 			return "self_link";
 		return proc_parse_pid_rest(after_proc + 5, pid_out, 0);
@@ -464,7 +464,7 @@ int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid)
 
 	irqf = irq_save();
 	if (pid == -1)
-		proc = current_process;
+		proc = process_get_current();
 	else
 	{
 		proc = process_list;
@@ -1034,7 +1034,7 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 
 	if (!buf || count == 0)
 		return -EINVAL;
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	/* Never accept a valid prefix while silently discarding excess input. */
 	if (count >= sizeof(value_buf))
@@ -1054,11 +1054,11 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 		return -EINVAL;
 
 	if (pid == -1)
-		pid = current_process->task.pid;
+		pid = process_get_current()->task.pid;
 	target = process_find_by_pid(pid);
 	if (!target)
 		return -ENOENT;
-	if (target != current_process && current_process->euid != 0)
+	if (target != process_get_current() && process_get_current()->euid != 0)
 		return -EPERM;
 	/*
 	 * Linux requires CAP_SYS_RESOURCE to lower oom_score_adj. Without this
@@ -1066,7 +1066,7 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 	 * itself permanently immune to global OOM selection.
 	 */
 	if (value < process_oom_score_adj_get(target) &&
-	    current_process->euid != 0)
+	    process_get_current()->euid != 0)
 		return -EPERM;
 
 	rc = process_oom_score_adj_set(target, (int)value);
@@ -1086,8 +1086,8 @@ int proc_pid_timerslack_read(char *buf, size_t count, pid_t pid)
 
 	if (!buf || count == 0)
 		return -EINVAL;
-	if (pid == -1 && current_process)
-		pid = current_process->task.pid;
+	if (pid == -1 && process_get_current())
+		pid = process_get_current()->task.pid;
 	target = process_find_by_pid(pid);
 	if (!target)
 		return -ENOENT;
@@ -1114,7 +1114,7 @@ int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count)
 
 	if (!buf || count == 0)
 		return -EINVAL;
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (count >= sizeof(value_buf))
 		return -EINVAL;
@@ -1129,11 +1129,11 @@ int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count)
 		return -EINVAL;
 
 	if (pid == -1)
-		pid = current_process->task.pid;
+		pid = process_get_current()->task.pid;
 	target = process_find_by_pid(pid);
 	if (!target)
 		return -ESRCH;
-	if (target != current_process && current_process->euid != 0)
+	if (target != process_get_current() && process_get_current()->euid != 0)
 		return -EPERM;
 	target->timer_slack_ns = value ? (uint64_t)value :
 		target->default_timer_slack_ns;
@@ -1190,7 +1190,7 @@ int proc_fd_snap_acquire(pid_t pid, proc_fd_snap_t *snap)
 
 	irqf = irq_save();
 	if (pid == -1)
-		proc = current_process;
+		proc = process_get_current();
 	else
 	{
 		proc = process_list;
@@ -1318,7 +1318,7 @@ static int proc_pid_exe_link_target_read(char *buf, size_t count, pid_t pid)
 
 	irqf = irq_save();
 	if (pid == -1)
-		proc = current_process;
+		proc = process_get_current();
 	else
 	{
 		proc = process_list;
@@ -1359,7 +1359,7 @@ static int proc_environ_read_live(const process_t *proc, char *buf, size_t count
 	size_t pos = 0;
 	int i;
 
-	if (!proc || proc->mode != USER_MODE || proc != current_process)
+	if (!proc || proc->mode != USER_MODE || proc != process_get_current())
 		return 0;
 
 	envp_array = proc->exec_envp_user;
@@ -1415,7 +1415,7 @@ int proc_pid_environ_read(char *buf, size_t count, pid_t pid)
 
 	irqf = irq_save();
 	if (pid == -1)
-		proc = current_process;
+		proc = process_get_current();
 	else
 	{
 		proc = process_list;
@@ -1429,7 +1429,7 @@ int proc_pid_environ_read(char *buf, size_t count, pid_t pid)
 		return 0;
 	}
 
-	if (proc == current_process && proc->mode == USER_MODE)
+	if (proc == process_get_current() && proc->mode == USER_MODE)
 	{
 		irq_restore(irqf);
 		live_len = proc_environ_read_live(proc, buf, count);
@@ -1493,9 +1493,9 @@ int proc_readlink(const char *path, char *buf, size_t buflen)
 
 	if (strcmp(name, "self_link") == 0)
 	{
-		if (!current_process)
+		if (!process_get_current())
 			return -ENOENT;
-		len = snprintf(buf, buflen, "%d", (int)current_process->task.pid);
+		len = snprintf(buf, buflen, "%d", (int)process_get_current()->task.pid);
 		return proc_readlink_finish(buf, buflen, len);
 	}
 

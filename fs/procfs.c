@@ -157,9 +157,9 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
 
     if (strcmp(path, "/proc/self") == 0 || strcmp(path, "/proc/self/") == 0)
     {
-        if (!current_process)
+        if (!process_get_current())
             return -ENOENT;
-        pid = current_process->task.pid;
+        pid = process_get_current()->task.pid;
         if (!process_find_by_pid(pid))
             return -ENOENT;
         n = 0;

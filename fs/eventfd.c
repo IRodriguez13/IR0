@@ -139,7 +139,7 @@ int64_t sys_eventfd2(unsigned int count, int flags)
 	int i;
 	int fd;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (flags & ~(IR0_EFD_CLOEXEC | IR0_EFD_NONBLOCK))
 		return -EINVAL;

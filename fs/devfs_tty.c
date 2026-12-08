@@ -64,12 +64,12 @@ static struct pty_pair *dev_tty_current_pty(int *slot_out)
 {
 	int i;
 
-	if (!current_process)
+	if (!process_get_current())
 		return NULL;
 	for (i = 0; i < DEVFS_PTY_MAX; i++)
 	{
 		if (g_ptys[i].ctty_set &&
-		    g_ptys[i].session_sid == current_process->sid)
+		    g_ptys[i].session_sid == process_get_current()->sid)
 		{
 			if (slot_out)
 				*slot_out = i;
@@ -81,8 +81,8 @@ static struct pty_pair *dev_tty_current_pty(int *slot_out)
 
 static int dev_tty_uses_console(void)
 {
-	return current_process &&
-	       ir0_console_has_ctty_for_sid((int32_t)current_process->sid);
+	return process_get_current() &&
+	       ir0_console_has_ctty_for_sid((int32_t)process_get_current()->sid);
 }
 
 static int64_t dev_tty_read(devfs_entry_t *entry, void *buf, size_t count,

@@ -56,10 +56,10 @@ static int nd_push(struct nameidata *nd, struct dentry *d)
  */
 static const char *nd_proc_root(void)
 {
-    if (!current_process || current_process->root[0] != '/' ||
-        current_process->root[1] == '\0')
+    if (!process_get_current() || process_get_current()->root[0] != '/' ||
+        process_get_current()->root[1] == '\0')
         return NULL;
-    return current_process->root;
+    return process_get_current()->root;
 }
 
 /* Back to the directory the current one was entered from. */
@@ -1120,10 +1120,10 @@ int vfs_truncate(const char *path, size_t length)
         return -EACCES;
 
     /* Linux inode_newsize_ok(): growing past RLIMIT_FSIZE is SIGXFSZ, EFBIG. */
-    if (current_process &&
-        length > current_process->rlimits[IR0_RLIMIT_FSIZE].rlim_cur)
+    if (process_get_current() &&
+        length > process_get_current()->rlimits[IR0_RLIMIT_FSIZE].rlim_cur)
     {
-        (void)send_signal(current_process->task.pid, SIGXFSZ);
+        (void)send_signal(process_get_current()->task.pid, SIGXFSZ);
         return -EFBIG;
     }
 

@@ -85,7 +85,7 @@ int exec_detach_shared_mm(process_t *proc)
 	 */
 	process_mm_bind(proc, fresh);
 	process_set_mm_root(proc, (uint64_t)virt_to_phys(root));
-	if (proc == current_process)
+	if (proc == process_get_current())
 		paging_activate_address_space(virt_to_phys(root));
 	process_vfork_complete(proc);
 	mm_put(old);
@@ -142,7 +142,7 @@ static int exec_path_is_proc_self_exe(const char *path)
 	if (strncmp(p, "/exe", 4) != 0 || p[4] != '\0')
 		return 0;
 
-	return current_process && pid == current_process->task.pid;
+	return process_get_current() && pid == process_get_current()->task.pid;
 }
 
 /* Length of the user string @u, or @max when it has no NUL within @max. */
@@ -276,7 +276,7 @@ int64_t sys_exec(const char *pathname,
 		 char *const argv[],
 		 char *const envp[])
 {
-	if (!current_process || !pathname)
+	if (!process_get_current() || !pathname)
 	{
 		return -EFAULT;
 	}
@@ -287,7 +287,7 @@ int64_t sys_exec(const char *pathname,
 	int path_rc;
 
 	path_rc = ir0_resolve_user_path(pathname, resolved_path, sizeof(resolved_path),
-					current_process->cwd, current_process->root);
+					process_get_current()->cwd, process_get_current()->root);
 	if (path_rc != 0)
 		return path_rc;
 	path_to_use = resolved_path;
@@ -301,9 +301,9 @@ int64_t sys_exec(const char *pathname,
 	 */
 	if (exec_path_is_proc_self_exe(resolved_path))
 	{
-		if (!current_process->exe_path[0])
+		if (!process_get_current()->exe_path[0])
 			return -ENOENT;
-		path_to_use = current_process->exe_path;
+		path_to_use = process_get_current()->exe_path;
 	}
 
 	struct exec_args args;
@@ -313,14 +313,14 @@ int64_t sys_exec(const char *pathname,
 	result = argv ? exec_copy_strings(&args, argv, args.argv) : 0;
 	if (result >= 0)
 		result = envp ? exec_copy_strings(&args, envp, args.envp) :
-				exec_env_from_saved(current_process, &args);
+				exec_env_from_saved(process_get_current(), &args);
 	if (result < 0)
 	{
 		exec_args_release(&args);
 		return result;
 	}
 
-	if (current_process->mode == USER_MODE)
+	if (process_get_current()->mode == USER_MODE)
 	{
 		KTM_CHECKPOINT(KTM_CP_PROCESS_EXEC);
 		result = exec_replace_current(path_to_use, argv ? args.argv : NULL,
@@ -356,10 +356,10 @@ int64_t sys_exec(const char *pathname,
 		/* -ENOENT is the shell walking PATH; only real refusals are notable. */
 		if (result == -ENOENT)
 			klog_debug_fmt("EXEC", "exec enoent pid=%x\n",
-				       (unsigned)((uint32_t)current_process->task.pid));
+				       (unsigned)((uint32_t)process_get_current()->task.pid));
 		else
 			klog_notice_fmt("EXEC", "exec refused pid=%x err=%x path=%s heap_used=%x heap_total=%x\n",
-					(unsigned)((uint32_t)current_process->task.pid),
+					(unsigned)((uint32_t)process_get_current()->task.pid),
 					(unsigned)(-result),
 					path_to_use ? path_to_use : "(null)",
 					(unsigned)heap_used,
@@ -375,7 +375,7 @@ int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],
 	fd_entry_t *fd_table;
 	char first;
 
-	if (!current_process || !pathname)
+	if (!process_get_current() || !pathname)
 		return -EFAULT;
 	if (flags & ~IR0_AT_EMPTY_PATH)
 		return -EINVAL;

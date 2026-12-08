@@ -47,8 +47,8 @@ static wait_queue_t vfs_fs_op_waiters;
 
 static const void *vfs_fs_op_self(void)
 {
-	if (current_process)
-		return current_process;
+	if (process_get_current())
+		return process_get_current();
 	return &vfs_fs_op_busy;
 }
 
@@ -74,11 +74,11 @@ void vfs_fs_op_acquire(void)
 			irq_restore(flags);
 			return;
 		}
-		BUG_ON(!current_process);
+		BUG_ON(!process_get_current());
 		/* Queued and BLOCKED under the mask: release cannot slip by. */
-		wait_queue_add(&vfs_fs_op_waiters, current_process);
+		wait_queue_add(&vfs_fs_op_waiters, process_get_current());
 		irq_restore(flags);
-		if (current_process->state == PROCESS_BLOCKED)
+		if (process_get_current()->state == PROCESS_BLOCKED)
 			schedule();
 	}
 }

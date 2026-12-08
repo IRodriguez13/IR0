@@ -19,7 +19,7 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
   size_t copy_len;
   int rc;
 
-  if (!current_process || !pathname || !buf)
+  if (!process_get_current() || !pathname || !buf)
     return -EFAULT;
   if (bufsiz == 0)
     return -EINVAL;
@@ -55,7 +55,7 @@ static int64_t do_symlinkat(const char *target, int linkdirfd,
   long len;
   int rc;
 
-  if (!current_process || !target || !linkpath)
+  if (!process_get_current() || !target || !linkpath)
     return -EFAULT;
   len = copy_path_from_user(target_copy, target, sizeof(target_copy));
   if (len < 0)
@@ -77,7 +77,7 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
   stat_t kst;
   int64_t rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (fd < 0)
@@ -171,12 +171,12 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
   stat_t kst;
   int64_t rc;
 
-  if (!current_process || !pathname || !buf)
+  if (!process_get_current() || !pathname || !buf)
     return -EFAULT;
 
   memset(&kst, 0, sizeof(kst));
   rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -203,7 +203,7 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
   int64_t rc;
   char first;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   memset(kst, 0, sizeof(*kst));
@@ -348,7 +348,7 @@ int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
   char resolved[256];
   int rc;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
   if (flags & ~AT_REMOVEDIR)
     return -EINVAL;
@@ -372,7 +372,7 @@ int64_t sys_renameat(int olddirfd, const char *oldpath,
   char new_resolved[256];
   int rc;
 
-  if (!current_process || !oldpath || !newpath)
+  if (!process_get_current() || !oldpath || !newpath)
     return -EFAULT;
 
   rc = ir0_resolve_path_at(olddirfd, oldpath, old_resolved, sizeof(old_resolved));
@@ -442,7 +442,7 @@ int64_t sys_fchmod(int fd, mode_t mode)
   fd_entry_t *fd_table;
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (fd < 0 || fd >= ir0_fd_span())
     return -EBADF;
@@ -459,7 +459,7 @@ int64_t sys_fchmod(int fd, mode_t mode)
   if (rc != 0)
     return rc;
 
-  if (current_process->euid != ROOT_UID && current_process->euid != st.st_uid)
+  if (process_get_current()->euid != ROOT_UID && process_get_current()->euid != st.st_uid)
     return -EPERM;
 
   return vfs_chmod(resolved, mode);
@@ -471,7 +471,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
   fd_entry_t *fd_table;
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (fd < 0 || fd >= ir0_fd_span())
     return -EBADF;
@@ -494,7 +494,7 @@ int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags)
   stat_t st;
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, sizeof(resolved), flags);
@@ -505,7 +505,7 @@ int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags)
   if (rc != 0)
     return rc;
 
-  if (current_process->euid != ROOT_UID && current_process->euid != st.st_uid)
+  if (process_get_current()->euid != ROOT_UID && process_get_current()->euid != st.st_uid)
     return -EPERM;
 
   return vfs_chmod(resolved, mode);
@@ -523,7 +523,7 @@ int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
   char resolved[256];
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, sizeof(resolved), flags);
@@ -538,7 +538,7 @@ int64_t sys_flock(int fd, int operation)
 {
   fd_entry_t *fd_table;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (fd < 0 || fd >= ir0_fd_span())
@@ -559,7 +559,7 @@ int64_t sys_fchdir(int fd)
 {
   fd_entry_t *fd_table;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (fd < 0 || fd >= ir0_fd_span())

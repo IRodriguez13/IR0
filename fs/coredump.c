@@ -613,7 +613,7 @@ static struct vfs_file *core_open(const process_t *p, int sig)
 
 int do_coredump(int sig)
 {
-	process_t *p = current_process;
+	process_t *p = process_get_current();
 	struct core_dump cd;
 	struct core_vma *v;
 	uint8_t *notes;

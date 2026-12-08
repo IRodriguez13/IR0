@@ -63,7 +63,7 @@ static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
 	int count = 0;
 	unsigned int i;
 
-	if (!current_process)
+	if (!process_get_current())
 		return 0;
 	for (i = 0; i < nfds; i++)
 	{
@@ -71,10 +71,10 @@ static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
 		if (fds[i].fd < 0)
 			continue;
 		if ((fds[i].events & POLLIN) &&
-		    fd_can_read_for(current_process, fds[i].fd))
+		    fd_can_read_for(process_get_current(), fds[i].fd))
 			fds[i].revents |= POLLIN;
 		if ((fds[i].events & POLLOUT) &&
-		    fd_can_write_for(current_process, fds[i].fd))
+		    fd_can_write_for(process_get_current(), fds[i].fd))
 			fds[i].revents |= POLLOUT;
 		if (fds[i].revents)
 			count++;
@@ -86,9 +86,9 @@ static struct epoll_state *epoll_from_fd(int epfd)
 {
 	fd_entry_t *tab;
 
-	if (!current_process || epfd < 0 || epfd >= ir0_fd_span())
+	if (!process_get_current() || epfd < 0 || epfd >= ir0_fd_span())
 		return NULL;
-	tab = process_fd_table(current_process);
+	tab = process_fd_table(process_get_current());
 	if (!tab || !tab[epfd].in_use || !tab[epfd].is_epoll || !tab[epfd].vfs_file)
 		return NULL;
 	return (struct epoll_state *)tab[epfd].vfs_file;
@@ -200,7 +200,7 @@ int64_t sys_epoll_create1(int flags)
 	fd_entry_t *tab;
 
 	(void)flags;
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	for (int i = 0; i < EPOLL_MAX_SLOTS; i++)
 	{
@@ -213,13 +213,13 @@ int64_t sys_epoll_create1(int flags)
 	if (slot < 0)
 		return -EMFILE;
 
-	tab = process_fd_table(current_process);
+	tab = process_fd_table(process_get_current());
 	if (!tab)
 		return -ESRCH;
 	fd = fd_alloc_lowest(3);
 	if (fd < 0)
 		return fd;
-	tab = process_fd_table(current_process);
+	tab = process_fd_table(process_get_current());
 	if (!tab)
 		return -ESRCH;
 
@@ -247,7 +247,7 @@ int64_t sys_epoll_create1(int flags)
 		return -EBADF;
 	if (fd < 0 || fd >= ir0_fd_span())
 		return -EBADF;
-	tab = process_fd_table(current_process);
+	tab = process_fd_table(process_get_current());
 	if (!tab || !tab[fd].in_use)
 		return -EBADF;
 	if (fd == epfd)
@@ -364,7 +364,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		if (timeout >= 0 && expire != (uint64_t)-1 &&
 		    clock_get_uptime_milliseconds() >= expire)
 			break;
-		if (signal_pending_set(current_process) != 0)
+		if (signal_pending_set(process_get_current()) != 0)
 		{
 			epoll_wait_leave(ep);
 			return -EINTR;

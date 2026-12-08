@@ -66,7 +66,7 @@ static int fd_is_unix_dgram(int fd)
 
 int64_t sys_write(int fd, const void *buf, size_t count)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (fd_is_path_only(fd))
     return -EBADF;
@@ -144,8 +144,8 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 
 	  if (n > step)
 	    n = step;
-	  if (current_process &&
-	      signal_pending(current_process))
+	  if (process_get_current() &&
+	      signal_pending(process_get_current()))
 	  {
 	    if (done > 0)
 	      return (int64_t)done;
@@ -190,7 +190,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
       {
 	if (nb)
 	  return total > 0 ? (int64_t)total : -EAGAIN;
-	if (signal_pending(current_process))
+	if (signal_pending(process_get_current()))
 	  return total > 0 ? (int64_t)total : -ERESTARTSYS;
 	{
 	  int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -252,9 +252,9 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 	   * still get the signal; write returns -EPIPE if no bytes yet,
 	   * else short success (Linux pipe_write keeps prior progress).
 	   */
-	  if (current_process &&
-	      !(current_process->signal_ignored & SIGNAL_MASK(SIGPIPE)))
-	    send_signal(current_process->task.pid, SIGPIPE);
+	  if (process_get_current() &&
+	      !(process_get_current()->signal_ignored & SIGNAL_MASK(SIGPIPE)))
+	    send_signal(process_get_current()->task.pid, SIGPIPE);
 	  return total > 0 ? (int64_t)total : -EPIPE;
 	}
 	if (ret != -EAGAIN)
@@ -263,16 +263,16 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 	  return total > 0 ? (int64_t)total : -EAGAIN;
 	if (pipe->readers <= 0)
 	{
-	  if (current_process &&
-	      !(current_process->signal_ignored & SIGNAL_MASK(SIGPIPE)))
-	    send_signal(current_process->task.pid, SIGPIPE);
+	  if (process_get_current() &&
+	      !(process_get_current()->signal_ignored & SIGNAL_MASK(SIGPIPE)))
+	    send_signal(process_get_current()->task.pid, SIGPIPE);
 	  return total > 0 ? (int64_t)total : -EPIPE;
 	}
-	if (signal_pending(current_process))
+	if (signal_pending(process_get_current()))
 	  return total > 0 ? (int64_t)total : -ERESTARTSYS;
 	{
 	  /* An atomic write waits for room for all of it, else any. */
-	  int wait_ret = pipe_wait(current_process, pipe, 0,
+	  int wait_ret = pipe_wait(process_get_current(), pipe, 0,
 				     count <= PIPE_BUF ? chunk - off : 1);
 
 	  if (wait_ret == -ERESTARTSYS)
@@ -280,7 +280,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 	  if (wait_ret != 0)
 	    return total > 0 ? (int64_t)total : -EAGAIN;
 	}
-	if (signal_pending(current_process))
+	if (signal_pending(process_get_current()))
 	  return total > 0 ? (int64_t)total : -ERESTARTSYS;
       }
     }
@@ -372,7 +372,7 @@ int64_t sys_writev(int fd, const struct iovec *iov, int iovcnt)
 
   int ok;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   ok = rw_check_iovec(fd, iov, iovcnt);
   if (ok <= 0)
@@ -400,7 +400,7 @@ int64_t sys_writev(int fd, const struct iovec *iov, int iovcnt)
 
 int64_t sys_read(int fd, void *buf, size_t count)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (fd_is_path_only(fd))
     return -EBADF;
@@ -448,7 +448,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
 	  if (ret != 0 || nb ||
 	      devfs_pty_master_can_read(fd_table[fd].vfs_file))
 	    break;
-	  if (signal_pending(current_process))
+	  if (signal_pending(process_get_current()))
 	    return -ERESTARTSYS;
 	  {
 	    int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -482,7 +482,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
 	    ret = (int)r;
 	    break;
 	  }
-	  if (signal_pending(current_process))
+	  if (signal_pending(process_get_current()))
 	    return -ERESTARTSYS;
 	  {
 	    int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -507,9 +507,9 @@ int64_t sys_read(int fd, void *buf, size_t count)
 	    ret = node->ops->read(&node->entry, kernel_read_buf, read_size, read_off);
 	    devfs_set_read_nonblock(0);
 	    if (ret != 0 || nb || !node->ops->can_read ||
-	        node->ops->can_read(&node->entry, current_process->task.pid))
+	        node->ops->can_read(&node->entry, process_get_current()->task.pid))
 	      break;
-	    if (signal_pending(current_process))
+	    if (signal_pending(process_get_current()))
 	      return -ERESTARTSYS;
 	    {
 	      int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -582,7 +582,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
 	break;
       if (nb)
 	return -EAGAIN;
-      if (signal_pending(current_process))
+      if (signal_pending(process_get_current()))
 	return -ERESTARTSYS;
       {
 	int64_t sleep_ret = syscall_sleep_ms_locked(20);
@@ -654,17 +654,17 @@ int64_t sys_read(int fd, void *buf, size_t count)
        * cases together, as Linux pipe_read does under the pipe mutex —
        * buffered data first, EOF only on an empty pipe with no writers.
        */
-      if (signal_pending(current_process))
+      if (signal_pending(process_get_current()))
         return -ERESTARTSYS;
       {
-	int wait_ret = pipe_wait(current_process, pipe, 1, 0);
+	int wait_ret = pipe_wait(process_get_current(), pipe, 1, 0);
 
 	if (wait_ret == -ERESTARTSYS)
 	  return -ERESTARTSYS;
 	if (wait_ret != 0)
 	  return -EAGAIN;
       }
-      if (signal_pending(current_process))
+      if (signal_pending(process_get_current()))
         return -ERESTARTSYS;
     }
   }
@@ -727,7 +727,7 @@ int64_t sys_readv(int fd, const struct iovec *iov, int iovcnt)
 
   int ok;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   ok = rw_check_iovec(fd, iov, iovcnt);
   if (ok <= 0)
@@ -747,7 +747,7 @@ int64_t sys_readv(int fd, const struct iovec *iov, int iovcnt)
 
       if (table && fd >= 0 && fd < ir0_fd_span() &&
           table[fd].in_use && table[fd].is_socket &&
-          !fd_can_read_for(current_process, fd))
+          !fd_can_read_for(process_get_current(), fd))
         break;
     }
 
@@ -788,9 +788,9 @@ int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset)
   size_t total = 0;
   int64_t ret;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
-  ret = ir0_fd_get(current_process, fd, &h);
+  ret = ir0_fd_get(process_get_current(), fd, &h);
   if (ret != 0)
     return ret;
   f = fs_rw_positional_file(h.entry);
@@ -848,9 +848,9 @@ int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
   size_t total = 0;
   int64_t ret;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
-  ret = ir0_fd_get(current_process, fd, &h);
+  ret = ir0_fd_get(process_get_current(), fd, &h);
   if (ret != 0)
     return ret;
   f = fs_rw_positional_file(h.entry);

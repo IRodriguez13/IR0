@@ -130,7 +130,7 @@ static int devfs_disk_prepare_io(const devfs_entry_t *entry, off_t offset,
 
 static int devfs_disk_read_interrupted(void)
 {
-    if (current_process && signal_pending(current_process))
+    if (process_get_current() && signal_pending(process_get_current()))
     {
         return 1;
     }

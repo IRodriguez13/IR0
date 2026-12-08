@@ -224,7 +224,7 @@ static const char *fs_fd_resolved_dir_path(int fd, char *buf, size_t bufsz)
   }
 
   {
-    const char *cwd = current_process->cwd;
+    const char *cwd = process_get_current()->cwd;
 
     if (!cwd || cwd[0] != '/')
       cwd = "/";
@@ -326,7 +326,7 @@ static int64_t sys_getdents_scratch(int fd, void *dirent, size_t count,
   int entry_count;
   int64_t rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!dirent || count == 0)
     return -EINVAL;

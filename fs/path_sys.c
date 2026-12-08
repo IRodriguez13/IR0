@@ -90,7 +90,7 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
 
   rc = ir0_resolve_user_path(mountpoint, mountpoint_resolved,
                              sizeof(mountpoint_resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
   mount_path = mountpoint_resolved;
@@ -127,7 +127,8 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   else
   {
     rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, dev_copy, dev_resolved,
-                              sizeof(dev_resolved), current_process->cwd, current_process->root);
+                              sizeof(dev_resolved), process_get_current()->cwd,
+                              process_get_current()->root);
     if (rc != 0)
       return rc;
     dev_path = dev_resolved;
@@ -216,7 +217,7 @@ int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
 
   (void)data;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   rc = mount_copy_string(fstype, &fstype_k);
@@ -235,7 +236,7 @@ int64_t sys_umount(const char *target, int flags)
   char target_resolved[256];
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!target)
     return -EFAULT;
@@ -244,7 +245,7 @@ int64_t sys_umount(const char *target, int flags)
     return -EINVAL;
 
   rc = ir0_resolve_user_path(target, target_resolved, sizeof(target_resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -284,7 +285,7 @@ int64_t sys_fsync(int fd)
 {
   fd_entry_t *fd_table;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (fd < 0 || fd >= ir0_fd_span())
     return -EBADF;
@@ -312,13 +313,13 @@ int64_t sys_mkdir(const char *pathname, mode_t mode)
   char resolved[256];
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!pathname)
     return -EFAULT;
 
   rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                            current_process->cwd, current_process->root);
+                            process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -330,7 +331,7 @@ int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
   char resolved[256];
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (!pathname)
     return -EFAULT;
@@ -344,7 +345,7 @@ int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
 
 int64_t sys_chmod(const char *path, mode_t mode)
 {
-  if (!current_process || !path)
+  if (!process_get_current() || !path)
     return -EFAULT;
 
   /* Resolve relative paths against cwd; absolute under chroot. */
@@ -353,7 +354,7 @@ int64_t sys_chmod(const char *path, mode_t mode)
   int rc;
 
   rc = ir0_resolve_user_path(path, resolved, sizeof(resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
   path_to_use = resolved;
@@ -364,7 +365,7 @@ int64_t sys_chmod(const char *path, mode_t mode)
   if (sret != 0)
     return sret;
 
-  if (current_process->euid != ROOT_UID && current_process->euid != st.st_uid)
+  if (process_get_current()->euid != ROOT_UID && process_get_current()->euid != st.st_uid)
     return -EPERM;
 
   return chmod(path_to_use, mode);
@@ -375,11 +376,11 @@ int64_t sys_chown(const char *path, uid_t owner, gid_t group)
   char resolved[256];
   int rc;
 
-  if (!current_process || !path)
+  if (!process_get_current() || !path)
     return -EFAULT;
 
   rc = ir0_resolve_user_path(path, resolved, sizeof(resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -404,7 +405,7 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
   char new_resolved[256];
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (flags & ~(LINKAT_AT_SYMLINK_FOLLOW | LINKAT_AT_EMPTY_PATH))
     return -EINVAL;
@@ -446,16 +447,16 @@ int64_t sys_rename(const char *oldpath, const char *newpath)
   char new_resolved[256];
   int rc;
 
-  if (!current_process || !oldpath || !newpath)
+  if (!process_get_current() || !oldpath || !newpath)
     return -EFAULT;
 
   rc = ir0_resolve_user_path(oldpath, old_resolved, sizeof(old_resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
   rc = ir0_resolve_user_path(newpath, new_resolved, sizeof(new_resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -492,11 +493,11 @@ int64_t sys_access(const char *pathname, int mode)
   char resolved[256];
   int rc;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
 
   rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -518,7 +519,7 @@ int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
   int rc;
   int masked_flags;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
   masked_flags = flags & ~(IR0_AT_EACCESS | IR0_AT_SYMLINK_NOFOLLOW);
   if (masked_flags != 0)
@@ -561,11 +562,11 @@ int64_t sys_rmdir(const char *pathname)
   char resolved[256];
   int rc;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
 
   rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                            current_process->cwd, current_process->root);
+                            process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -579,7 +580,7 @@ int64_t ir0_chdir_resolved(const char *pathname)
   char new_path[256];
   stat_t st;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
 
   len = strlen(pathname);
@@ -597,7 +598,7 @@ int64_t ir0_chdir_resolved(const char *pathname)
   }
   else
   {
-    if (join_paths(current_process->cwd, pathname, new_path, sizeof(new_path)) != 0)
+    if (join_paths(process_get_current()->cwd, pathname, new_path, sizeof(new_path)) != 0)
       return -ENAMETOOLONG;
   }
 
@@ -616,9 +617,9 @@ int64_t ir0_chdir_resolved(const char *pathname)
   if (ret != 0)
     return ret;
 
-  strncpy(current_process->cwd, new_path, sizeof(current_process->cwd) - 1);
-  current_process->cwd[sizeof(current_process->cwd) - 1] = '\0';
-  process_cwd_ensure_absolute(current_process);
+  strncpy(process_get_current()->cwd, new_path, sizeof(process_get_current()->cwd) - 1);
+  process_get_current()->cwd[sizeof(process_get_current()->cwd) - 1] = '\0';
+  process_cwd_ensure_absolute(process_get_current());
 
   return 0;
 }
@@ -628,11 +629,11 @@ int64_t sys_chdir(const char *pathname)
   char resolved[256];
   int rc;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
 
   rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -645,17 +646,17 @@ int64_t sys_getcwd(char *buf, size_t size)
   char visible[256];
   size_t len;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  process_cwd_ensure_absolute(current_process);
-  if (current_process->root[0] != '/')
+  process_cwd_ensure_absolute(process_get_current());
+  if (process_get_current()->root[0] != '/')
   {
-    strncpy(current_process->root, "/", sizeof(current_process->root) - 1);
-    current_process->root[sizeof(current_process->root) - 1] = '\0';
+    strncpy(process_get_current()->root, "/", sizeof(process_get_current()->root) - 1);
+    process_get_current()->root[sizeof(process_get_current()->root) - 1] = '\0';
   }
 
-  if (ir0_path_getcwd_visible(current_process->root, current_process->cwd,
+  if (ir0_path_getcwd_visible(process_get_current()->root, process_get_current()->cwd,
                               visible, sizeof(visible)) != 0)
     return -ENAMETOOLONG;
 
@@ -678,14 +679,14 @@ int64_t sys_chroot(const char *path)
   int rc;
   int64_t ret;
 
-  if (!current_process || !path)
+  if (!process_get_current() || !path)
     return -EFAULT;
 
   if (!ir0_cred_is_root())
     return -EPERM;
 
   rc = ir0_resolve_user_path(path, resolved, sizeof(resolved),
-                             current_process->cwd, current_process->root);
+                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -698,8 +699,8 @@ int64_t sys_chroot(const char *path)
   /*
    * Linux: does not change cwd. Absolute paths after this use the new root.
    */
-  strncpy(current_process->root, resolved, sizeof(current_process->root) - 1);
-  current_process->root[sizeof(current_process->root) - 1] = '\0';
+  strncpy(process_get_current()->root, resolved, sizeof(process_get_current()->root) - 1);
+  process_get_current()->root[sizeof(process_get_current()->root) - 1] = '\0';
   return 0;
 }
 
@@ -710,7 +711,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
   struct timespec ktimes[2];
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -EFAULT;
 
   /* futimens(fd, times): utimensat(fd, NULL, times, 0) on the open file. */
@@ -720,7 +721,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
 
     if (dirfd < 0 || dirfd >= ir0_fd_span())
       return -EBADF;
-    slot = process_fd_table(current_process);
+    slot = process_fd_table(process_get_current());
     if (!slot)
       return -EBADF;
     slot = &slot[dirfd];
@@ -736,7 +737,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
       return -ENOSYS;
 
     rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                              current_process->cwd, current_process->root);
+                              process_get_current()->cwd, process_get_current()->root);
     if (rc != 0)
       return rc;
   }
@@ -762,13 +763,13 @@ int64_t sys_truncate(const char *pathname, off_t length)
   char resolved[256];
   int rc;
 
-  if (!current_process || !pathname)
+  if (!process_get_current() || !pathname)
     return -EFAULT;
   if (length < 0)
     return -EINVAL;
 
   rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-                            current_process->cwd, current_process->root);
+                            process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
@@ -781,7 +782,7 @@ int64_t sys_ftruncate(int fd, off_t length)
   const char *path;
   stat_t st;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (length < 0)
     return -EINVAL;
@@ -830,11 +831,11 @@ int64_t sys_statfs(const char *pathname, void *buf)
 	struct ir0_statfs kst;
 	int64_t rc;
 
-	if (!current_process || !pathname || !buf)
+	if (!process_get_current() || !pathname || !buf)
 		return -EFAULT;
 
 	rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
-				   current_process->cwd, current_process->root);
+				   process_get_current()->cwd, process_get_current()->root);
 	if (rc != 0)
 		return rc;
 
@@ -853,7 +854,7 @@ int64_t sys_fstatfs(int fd, void *buf)
 	const char *path;
 	int rc;
 
-	if (!current_process || !buf)
+	if (!process_get_current() || !buf)
 		return -EFAULT;
 	if (fd < 0 || fd >= ir0_fd_span())
 		return -EBADF;

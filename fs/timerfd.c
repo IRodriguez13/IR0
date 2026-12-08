@@ -138,7 +138,7 @@ int64_t sys_timerfd_create(int clockid, int flags)
 	int i;
 	int fd;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (clockid != IR0_CLOCK_MONOTONIC)
 		return -EINVAL;
@@ -216,7 +216,7 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	uint64_t interval_ms;
 
 	(void)flags;
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (!new_value)
 		return -EFAULT;
@@ -261,7 +261,7 @@ int64_t sys_timerfd_gettime(int fd, struct itimerspec *curr_value)
 	struct itimerspec ov;
 	uint64_t now;
 
-	if (!current_process || !curr_value)
+	if (!process_get_current() || !curr_value)
 		return -EFAULT;
 	if (fd < 0 || fd >= ir0_fd_span())
 		return -EBADF;

@@ -24,14 +24,14 @@
 
 int ir0_fd_span(void)
 {
-	if (!current_process)
+	if (!process_get_current())
 		return 0;
-	return process_fd_span(current_process);
+	return process_fd_span(process_get_current());
 }
 
 int fd_alloc_lowest(int from)
 {
-	process_t *p = current_process;
+	process_t *p = process_get_current();
 	files_struct_t *f;
 	int i;
 	int span;

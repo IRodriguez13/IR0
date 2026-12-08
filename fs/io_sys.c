@@ -79,25 +79,25 @@ static int poll_wait_kernel(struct pollfd *kfds, unsigned int nfds,
 	if (!w)
 		return -EAGAIN;
 
-	w->proc = current_process;
+	w->proc = process_get_current();
 	w->user_fds = NULL;
 	w->nfds = nfds;
 	w->kfds = kfds;
 	w->timeout_expire = expire;
 	w->woken = 0;
 	w->ready_count = 0;
-	current_process->poll_waiter = w;
-	process_set_sched_state(current_process, PROCESS_BLOCKED);
+	process_get_current()->poll_waiter = w;
+	process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
 	(void)poll_wake_do();
 
-	while (current_process->state == PROCESS_BLOCKED &&
-	       !signal_pending(current_process))
+	while (process_get_current()->state == PROCESS_BLOCKED &&
+	       !signal_pending(process_get_current()))
 		schedule();
-	process_set_sched_state(current_process, PROCESS_READY);
+	process_set_sched_state(process_get_current(), PROCESS_READY);
 
-	process_restore_user_task_segments(current_process);
+	process_restore_user_task_segments(process_get_current());
 	ready = w->ready_count;
-	current_process->poll_waiter = NULL;
+	process_get_current()->poll_waiter = NULL;
 	w->proc = NULL;
 	w->user_fds = NULL;
 	w->nfds = 0;
@@ -106,7 +106,7 @@ static int poll_wait_kernel(struct pollfd *kfds, unsigned int nfds,
 	w->woken = 0;
 	w->ready_count = 0;
 
-	if (ready == 0 && signal_pending(current_process))
+	if (ready == 0 && signal_pending(process_get_current()))
 		return -EINTR;
 	return ready;
 }
@@ -123,7 +123,7 @@ int64_t syscall_sleep_ms_locked(uint64_t ms)
 	uint64_t now;
 	int ret;
 
-	if (!current_process)
+	if (!process_get_current())
 		return -ESRCH;
 	if (ms == 0)
 		return 0;
@@ -148,7 +148,7 @@ int fd_can_read_for(process_t *proc, int fd)
   int ready = 0;
 
   if (!proc)
-    proc = current_process;
+    proc = process_get_current();
   if (!proc)
     return 0;
   pid = proc->task.pid;
@@ -248,7 +248,7 @@ int fd_can_write_for(process_t *proc, int fd)
   int ready;
 
   if (!proc)
-    proc = current_process;
+    proc = process_get_current();
   if (ir0_fd_get(proc, fd, &h) != 0)
     return 0;
   ready = fd_can_write_entry(h.entry, fd);
@@ -283,12 +283,12 @@ static int poll_check_ready_for(process_t *proc, struct pollfd *fds, unsigned in
  */
 static int poll_check_ready(struct pollfd *fds, unsigned int nfds)
 {
-  return poll_check_ready_for(current_process, fds, nfds);
+  return poll_check_ready_for(process_get_current(), fds, nfds);
 }
 
 int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (nfds > MAX_POLL_NFDS)
     return -EINVAL;
@@ -308,7 +308,7 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
 
         if (ret < 0)
           return ret == -ERESTARTSYS ? -EINTR : ret;
-        if (signal_pending(current_process))
+        if (signal_pending(process_get_current()))
           return -EINTR;
       }
     }
@@ -358,15 +358,15 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
     kfree(kfds);
     return -EAGAIN;
   }
-  w->proc = current_process;
+  w->proc = process_get_current();
   w->user_fds = user_fds;
   w->nfds = nfds;
   w->kfds = kfds;
   w->timeout_expire = expire;
   w->woken = 0;
   w->ready_count = 0;
-  current_process->poll_waiter = w;
-  process_set_sched_state(current_process, PROCESS_BLOCKED);
+  process_get_current()->poll_waiter = w;
+  process_set_sched_state(process_get_current(), PROCESS_BLOCKED);
 
   /*
    * Close the check-to-sleep race.  Data may become ready after the first
@@ -377,14 +377,14 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
    */
   (void)poll_wake_do();
 
-  while (current_process->state == PROCESS_BLOCKED &&
-         !signal_pending(current_process))
+  while (process_get_current()->state == PROCESS_BLOCKED &&
+         !signal_pending(process_get_current()))
     schedule();
-  process_set_sched_state(current_process, PROCESS_READY);
+  process_set_sched_state(process_get_current(), PROCESS_READY);
 
-  process_restore_user_task_segments(current_process);
+  process_restore_user_task_segments(process_get_current());
 
-  if (signal_pending(current_process) && w && w->ready_count <= 0)
+  if (signal_pending(process_get_current()) && w && w->ready_count <= 0)
   {
     if (w)
     {
@@ -392,12 +392,12 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
       w->proc = NULL;
       w->kfds = NULL;
     }
-    current_process->poll_waiter = NULL;
+    process_get_current()->poll_waiter = NULL;
     return -EINTR;
   }
 
-  w = (struct poll_waiter *)current_process->poll_waiter;
-  current_process->poll_waiter = NULL;
+  w = (struct poll_waiter *)process_get_current()->poll_waiter;
+  process_get_current()->poll_waiter = NULL;
   if (w)
   {
     ready = w->ready_count;
@@ -428,7 +428,7 @@ int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
   *saved_mask = 0;
   if (!user_sigmask)
     return 0;
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (sigsetsize == sizeof(uint64_t))
@@ -446,7 +446,7 @@ int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
   else
     return -EINVAL;
 
-  *saved_mask = current_process->signal_mask;
+  *saved_mask = process_get_current()->signal_mask;
   set_current_blocked(new_mask);
   *applied = 1;
   return 0;
@@ -454,8 +454,8 @@ int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
 
 void io_temp_sigmask_end(int applied, uint64_t saved_mask)
 {
-  if (applied && current_process)
-    current_process->signal_mask = saved_mask;
+  if (applied && process_get_current())
+    process_get_current()->signal_mask = saved_mask;
 }
 
 int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
@@ -469,7 +469,7 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
   int64_t ret;
   int rc;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
   if (timeout)
   {
@@ -512,9 +512,9 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
   unsigned int i;
   int fd;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
-  if (signal_pending(current_process))
+  if (signal_pending(process_get_current()))
     return -EINTR;
   /*
    * nfds is max_fd+1 (Linux/X11 often MaxClients=256), not the count of
@@ -561,7 +561,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
 
         if (ret < 0)
           return ret == -ERESTARTSYS ? -EINTR : ret;
-        if (signal_pending(current_process))
+        if (signal_pending(process_get_current()))
           return -EINTR;
       }
     }
@@ -570,7 +570,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
 
       if (slept < 0)
         return slept == -ERESTARTSYS ? -EINTR : slept;
-      if (signal_pending(current_process))
+      if (signal_pending(process_get_current()))
         return -EINTR;
       return 0;
     }
@@ -589,7 +589,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     if (!ev)
       continue;
     /* Linux max_select_fd(): a closed descriptor in any set is EBADF. */
-    if (ir0_fd_get(current_process, fd, &h) != 0)
+    if (ir0_fd_get(process_get_current(), fd, &h) != 0)
       return -EBADF;
     ir0_fd_put(&h);
     if (npoll >= MAX_POLL_NFDS)
@@ -612,7 +612,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
 
         if (ret < 0)
           return ret == -ERESTARTSYS ? -EINTR : ret;
-        if (signal_pending(current_process))
+        if (signal_pending(process_get_current()))
           return -EINTR;
       }
     }
@@ -621,7 +621,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
 
       if (slept < 0)
         return slept == -ERESTARTSYS ? -EINTR : slept;
-      if (signal_pending(current_process))
+      if (signal_pending(process_get_current()))
         return -EINTR;
       return 0;
     }
@@ -638,7 +638,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     if (timeout_ms >= 0 && expire != (uint64_t)-1 &&
         clock_get_uptime_milliseconds() >= expire)
       break;
-    if (signal_pending(current_process))
+    if (signal_pending(process_get_current()))
       return -EINTR;
 
 	ready = poll_wait_kernel(pfds, npoll, expire);
@@ -1086,7 +1086,7 @@ int stdio_is_redirected(fd_entry_t *fd_table, int fd)
 }
 int64_t sys_dup(int oldfd)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (oldfd < 0 || oldfd >= ir0_fd_span())
@@ -1106,21 +1106,21 @@ int64_t sys_dup(int oldfd)
 
 fd_entry_t *get_process_fd_table(void)
 {
-  if (!current_process)
+  if (!process_get_current())
     return NULL;
   /*
    * La tabla se inicializa en spawn() / process create; no usar un
    * flag estático global (rompía si el primer syscall no era del proceso init).
    */
-  if (current_process->files && !files_struct_live(current_process->files))
+  if (process_get_current()->files && !files_struct_live(process_get_current()->files))
   {
     klog_info_fmt("FD",
 		  "FILES_STRUCT_BAD ptr=%llx pid=%x",
-		  (unsigned long long)(uintptr_t)current_process->files,
-		  (unsigned)((uint32_t)current_process->task.pid));
+		  (unsigned long long)(uintptr_t)process_get_current()->files,
+		  (unsigned)((uint32_t)process_get_current()->task.pid));
     return NULL;
   }
-  return process_fd_table(current_process);
+  return process_fd_table(process_get_current());
 }
 int64_t sys_ioctl(int fd, uint64_t request, void *arg)
 {
@@ -1131,10 +1131,10 @@ int64_t sys_ioctl(int fd, uint64_t request, void *arg)
   /* Linux ioctl cmd is 32-bit; the register may arrive sign-extended. */
   request = (uint32_t)request;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  ret = ir0_fd_get(current_process, fd, &h);
+  ret = ir0_fd_get(process_get_current(), fd, &h);
   if (ret != 0)
     return ret;
   e = h.entry;
@@ -1314,10 +1314,10 @@ int64_t sys_close(int fd)
 {
   int ret;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  ret = (int)process_close_fd(current_process, fd);
+  ret = (int)process_close_fd(process_get_current(), fd);
   if (ret == 0)
     fd_slot_note_destroyed();
   return ret;
@@ -1364,10 +1364,10 @@ int64_t sys_lseek(int fd, off_t offset, int whence)
   int64_t ret;
   off_t new_offset;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  ret = ir0_fd_get(current_process, fd, &h);
+  ret = ir0_fd_get(process_get_current(), fd, &h);
   if (ret != 0)
     return ret;
   e = h.entry;
@@ -1448,7 +1448,7 @@ out:
 
 int64_t sys_dup2(int oldfd, int newfd)
 {
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   if (oldfd < 0 || oldfd >= ir0_fd_span())
@@ -1456,7 +1456,7 @@ int64_t sys_dup2(int oldfd, int newfd)
   if (newfd < 0)
     return -EBADF;
   {
-    int ensured = files_ensure_fd(current_process, newfd);
+    int ensured = files_ensure_fd(process_get_current(), newfd);
 
     if (ensured < 0)
       return ensured == -ENOMEM ? (int64_t)ensured : (int64_t)-EBADF;
@@ -1524,10 +1524,10 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   fd_entry_t *fd_table;
   int64_t ret;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
-  ret = ir0_fd_get(current_process, fd, &h);
+  ret = ir0_fd_get(process_get_current(), fd, &h);
   if (ret != 0)
     return ret;
   e = h.entry;
@@ -1585,7 +1585,7 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   case F_SETOWN:
     if ((int)arg <= 0 || !process_find_by_pid((int)arg))
       ret = -ESRCH;
-    else if ((int)arg != current_process->task.pid)
+    else if ((int)arg != process_get_current()->task.pid)
       ret = -EPERM;
     else
     {
@@ -1599,7 +1599,7 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
     int start = (int)arg;
     int i;
 
-    if (start < 0 || start >= process_nofile_limit(current_process))
+    if (start < 0 || start >= process_nofile_limit(process_get_current()))
     {
       ret = -EINVAL;
       break;
@@ -1663,7 +1663,7 @@ static int64_t sys_pipe_install(int pipefd[2], int flags)
   int read_fl = O_RDONLY;
   int write_fl = O_WRONLY;
 
-  if (!current_process)
+  if (!process_get_current())
     return -ESRCH;
 
   /*
