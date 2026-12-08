@@ -89,7 +89,7 @@ static void fpsimd_load(const struct user_fpsimd_state *state)
 
 static int task_is_current(const task_t *task)
 {
-	return current_process && task == &current_process->task;
+	return process_get_current() && task == &process_get_current()->task;
 }
 
 void fpu_init(void)

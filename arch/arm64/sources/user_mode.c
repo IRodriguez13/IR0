@@ -48,14 +48,14 @@ arm64_eret_to_user(uint64_t elr, uint64_t sp0, const uint64_t *gprs)
 {
 	uint64_t kstack;
 
-	if (!current_process || !current_process->kstack_top)
+	if (!process_get_current() || !process_get_current()->kstack_top)
 		panic("arm64: EL0 entry without a kernel stack");
-	kstack = current_process->kstack_top & ~0xfUL;
+	kstack = process_get_current()->kstack_top & ~0xfUL;
 
-	if (process_mm_root(current_process))
-		paging_activate_address_space((uintptr_t)process_mm_root(current_process));
+	if (process_mm_root(process_get_current()))
+		paging_activate_address_space((uintptr_t)process_mm_root(process_get_current()));
 	/* TLS base in TPIDR_EL0 before the first user insn (Linux arm64 ABI). */
-	tls_set_base(process_tls_get(current_process));
+	tls_set_base(process_tls_get(process_get_current()));
 	arm64_enable_fp_simd();
 	ir0_boot_smoke("ARM64_USER_ERET");
 

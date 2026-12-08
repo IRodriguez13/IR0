@@ -45,7 +45,7 @@ static void fxrstor(const struct _fpstate_64 *state)
 
 static int task_is_current(const task_t *task)
 {
-	return current_process && task == &current_process->task;
+	return process_get_current() && task == &process_get_current()->task;
 }
 
 static const struct _fpstate_64 *task_fpu(const task_t *task)

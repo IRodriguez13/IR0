@@ -47,7 +47,7 @@ void ret_from_fork(task_t *last, void (*fn)(void))
 		fn();
 		panic("ret_from_fork: kernel thread returned");
 	}
-	switch_to_user_task(&current_process->task);
+	switch_to_user_task(&process_get_current()->task);
 }
 
 /*

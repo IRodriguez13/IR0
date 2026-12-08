@@ -79,15 +79,15 @@ void switch_to_user(uintptr_t entry, uintptr_t stack_top)
 #else
     uintptr_t uentry = (uintptr_t)entry;
     uintptr_t ursp = (uintptr_t)stack_top;
-    uint64_t fsbase = current_process ? process_tls_get(current_process) : 0;
+    uint64_t fsbase = process_get_current() ? process_tls_get(process_get_current()) : 0;
 
     /*
      * exec/vfork may have rebound mm after the last context switch.
      * first_switch_to() already activates; this path must too.
      */
-    if (current_process && process_mm_root(current_process))
+    if (process_get_current() && process_mm_root(process_get_current()))
 	    paging_activate_address_space(
-		    (uintptr_t)process_mm_root(current_process));
+		    (uintptr_t)process_mm_root(process_get_current()));
 
     /*
      * iretq to user code with user DS/ES; RFLAGS_IF set so device IRQs work.
@@ -140,9 +140,9 @@ void switch_to_user_task(const task_t *task)
     if (!task)
         panic("switch_to_user_task: null task");
 
-    if (current_process && process_mm_root(current_process))
+    if (process_get_current() && process_mm_root(process_get_current()))
 	    paging_activate_address_space(
-		    (uintptr_t)process_mm_root(current_process));
+		    (uintptr_t)process_mm_root(process_get_current()));
 
     arch_audit_iret_frame(task);
     switch_to_user_task_asm(task);
@@ -224,7 +224,7 @@ void tls_set_base(uint64_t base)
  */
 void tls_restore_current(void)
 {
-	if (current_process)
-		tls_set_base(process_tls_get(current_process));
+	if (process_get_current())
+		tls_set_base(process_tls_get(process_get_current()));
 }
 

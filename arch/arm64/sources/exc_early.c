@@ -44,7 +44,6 @@ extern char ir0_el1_vectors[];
 
 static int g_el0_svc_tagged;
 
-extern process_t *current_process;
 
 static void exc_put_hex64(uint64_t value)
 {
@@ -86,10 +85,10 @@ static void arm64_save_user_tls(void)
 {
 	uint64_t tp;
 
-	if (!current_process)
+	if (!process_get_current())
 		return;
 	__asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
-	process_tls_set(current_process, tp);
+	process_tls_set(process_get_current(), tp);
 }
 
 void arm64_exc_sync_el1(void)
@@ -123,7 +122,7 @@ void arm64_exc_sync_el1(void)
 		pl011_putc('\n');
 		{
 			struct ir0_fault fault;
-			process_t *p = current_process;
+			process_t *p = process_get_current();
 			uint64_t spsr;
 			uint64_t sp;
 
@@ -183,7 +182,7 @@ static void arm64_abort_to_common_mm(uint64_t esr, uint64_t *frame)
  */
 static void arm64_el0_fault_signal(uint64_t esr, uint64_t *frame)
 {
-	process_t *p = current_process;
+	process_t *p = process_get_current();
 	struct ir0_fault fault;
 	uint64_t far;
 

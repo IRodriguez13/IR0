@@ -45,7 +45,7 @@ int fork_prepare_child_return(struct process *child, struct process *parent)
 	if (!child)
 		return 0;
 	/* Linux fpu_clone(): the child starts with the parent's registers. */
-	if (parent && parent == current_process)
+	if (parent && parent == process_get_current())
 		fpu_copy_current(&child->task);
 
 	if (parent && parent->mode == USER_MODE)
@@ -64,7 +64,7 @@ int process_set_tls(struct process *proc, uint64_t tls)
 	if (!proc)
 		return -EINVAL;
 	process_tls_set(proc, tls);
-	if (proc == current_process)
+	if (proc == process_get_current())
 		tls_set_base(tls);
 	return 0;
 }

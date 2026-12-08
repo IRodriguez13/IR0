@@ -24,7 +24,7 @@
 
 /*
  * Linux ret_from_fork: the first code of every task, on its own stack, with
- * current_process already pointing at it (switch_to() order). A kernel
+ * the per-CPU current already pointing at it (switch_to() order). A kernel
  * thread then runs @fn; a user task (fork child, new image) returns to EL0
  * through the common user-entry path.
  */
@@ -38,7 +38,7 @@ void ret_from_fork(task_t *last, void (*fn)(void))
 		fn();
 		panic("ret_from_fork: kernel thread returned");
 	}
-	p = current_process;
+	p = process_get_current();
 	if (!p)
 		panic("ret_from_fork: no current process");
 	switch_to_user_task(&p->task);

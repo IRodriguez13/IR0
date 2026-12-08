@@ -11,6 +11,6 @@ void tls_set_base(uint64_t base)
 
 void tls_restore_current(void)
 {
-	if (current_process)
-		tls_set_base(process_tls_get(current_process));
+	if (process_get_current())
+		tls_set_base(process_tls_get(process_get_current()));
 }
