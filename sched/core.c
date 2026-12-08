@@ -19,6 +19,7 @@
 #include <ir0/oops.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
+#include <ir0/problems.h>
 
 /*
  * Linux prepare_task_switch(): with the rq lock held, before switch_to().
@@ -120,6 +121,87 @@ void sched_switch_to(process_t *next)
 		finish_task_switch(last);
 	}
 
+	rq_unlock(irq_flags);
+}
+
+/*
+ * Linux activate_task(): the one place a task becomes runnable. Queue @p if
+ * it left its runqueue and mark it READY. The caller holds the rq lock.
+ */
+static void activate_task(process_t *p)
+{
+	if (!p->task.on_rq)
+		sched_add(p);
+	process_set_sched_state(p, PROCESS_READY);
+}
+
+void set_current_state(unsigned int state)
+{
+	process_set_sched_state(process_get_current(), (process_state_t)state);
+	/*
+	 * Linux smp_store_mb(): the state store is ordered before the loads of
+	 * the sleeper's condition that follow.
+	 */
+	smp_mb();
+}
+
+void __set_current_state(unsigned int state)
+{
+	process_set_sched_state(process_get_current(), (process_state_t)state);
+}
+
+int try_to_wake_up(process_t *p, unsigned int state)
+{
+	unsigned long irq_flags;
+
+	if (!p)
+		return 0;
+
+	irq_flags = rq_lock();
+	if ((unsigned int)p->state != state)
+	{
+		rq_unlock(irq_flags);
+		return 0;
+	}
+	/*
+	 * Linux ttwu waits for on_cpu == 0 before it enqueues a task that left
+	 * its runqueue (smp_cond_load_acquire(&p->on_cpu, !VAL), D2): the CPU
+	 * that ran @p may still be saving its registers. A task that is still
+	 * queued only needs its state flipped (ttwu_runnable()). With one CPU
+	 * and the rq lock held across the switch, a task off its runqueue that
+	 * is not current has finished switching out.
+	 */
+	if (!p->task.on_rq && p != process_get_current())
+		BUG_ON(atomic_read_acquire(&p->task.on_cpu) != 0);
+	activate_task(p);
+	/* Linux wakeup_preempt(): IR0 runs the woken task next. */
+	sched_promote(p);
+	clock_request_sched_resched();
+	rq_unlock(irq_flags);
+	return 1;
+}
+
+int wake_up_process(process_t *p)
+{
+	return try_to_wake_up(p, PROCESS_BLOCKED);
+}
+
+void sched_fork(process_t *p)
+{
+	if (!p)
+		return;
+	p->task.on_rq = 0;
+	process_set_sched_state(p, PROCESS_READY);
+}
+
+void wake_up_new_task(process_t *p)
+{
+	unsigned long irq_flags;
+
+	if (!p)
+		return;
+	irq_flags = rq_lock();
+	activate_task(p);
 	rq_unlock(irq_flags);
 }
 

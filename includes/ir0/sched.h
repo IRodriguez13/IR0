@@ -38,6 +38,35 @@ void schedule_tail(struct task *prev);
  */
 int sched_take_resched(void);
 
+/*
+ * Sleeping and waking (Linux kernel/sched/core.c). A sleeper publishes
+ * set_current_state(PROCESS_BLOCKED), tests its condition and calls
+ * schedule() only if the condition is still false; it ends the wait with
+ * __set_current_state(PROCESS_RUNNING). A waker changes the condition and
+ * then calls wake_up_process(). schedule() takes a sleeper off its runqueue
+ * only while it is still BLOCKED under the rq lock, so a wake that lands
+ * between the test and schedule() is not lost. Only the scheduler makes a
+ * task READY: these calls, never a direct state store.
+ *
+ * @state is a process_state_t (<ir0/process.h>).
+ */
+void set_current_state(unsigned int state);
+void __set_current_state(unsigned int state);
+
+/*
+ * Make @p READY if it is in @state, enqueue it if it left its runqueue and
+ * prefer it for the next pick. Returns 1 when @p was woken, 0 when it was
+ * not in @state (already runnable, or exited).
+ */
+int try_to_wake_up(process_t *p, unsigned int state);
+/* try_to_wake_up(@p, PROCESS_BLOCKED). */
+int wake_up_process(process_t *p);
+
+/* Scheduler fields of a task that was never queued: READY, off the runqueue. */
+void sched_fork(process_t *p);
+/* Make a new task READY and queue it (Linux wake_up_new_task()). */
+void wake_up_new_task(process_t *p);
+
 /* Runqueue membership, implemented by the linked policy. */
 void sched_add(process_t *proc);
 void sched_remove(process_t *proc);
