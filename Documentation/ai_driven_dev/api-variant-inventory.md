@@ -170,7 +170,7 @@ Header `includes/ir0/clock.h` (`drivers/timer/clock_system.c`).
 | `clock_get_current_time` | 14 | KEEP (realtime) |
 | `clock_get_uptime_seconds`, `get_system_time` | 0 | DONE: deleted |
 | `init_clock`, `detect_best_clock`, `get_current_timer_type`, `clock_set_current_time`, `clock_set_timezone_offset`, `clock_get_timezone_offset`, `clock_get_active_timer`, `clock_set_alarm`, `clock_cancel_all_alarms`, `clock_set_scheduler_quantum`, `clock_get_scheduler_quantum`, `clock_sched_resched_pending_peek`, `clock_print_stats` | 0 | DONE: deleted with the alarm list; `clock_state_t` is private to `clock_system.c` |
-| `clock_take_sched_resched_pending` / `clock_request_sched_resched` | 1 / 3 | KEEP (one pair) |
+| `clock_take_sched_resched_pending` / `clock_request_sched_resched` | 0 | DONE: retired by the per-task `need_resched` (`resched_curr()` / `sched_take_resched()`, smp-scheduler-design.md P3) |
 | `clock_sleep` / `clock_sleep_ticks` | 1 / 1 | DONE before `bc3e0e15` (`clock_sleep_ticks` retired) |
 | `timer_read` (`ir0/cpu.h`, arch) | 4 | KEEP (raw arch counter) |
 | `early_clock_read` / `early_clock_available` / `early_clock_quality` (`early_clock.h`) | 1 / 3 / 0 | KEEP the first two (pre-timer klog stamps); DONE: `early_clock_quality` deleted |
