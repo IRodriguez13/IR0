@@ -84,12 +84,6 @@ uint64_t jiffies_to_usecs(uint64_t ticks);
  */
 int clock_sleep(uint32_t milliseconds);
 
-
-int clock_take_sched_resched_pending(void);
-
-/* Request cooperative reschedule at user-return (e.g. after waking a blocked task). */
-void clock_request_sched_resched(void);
-
 int clock_get_stats(clock_stats_t *stats);
 
 void clock_tick(void);

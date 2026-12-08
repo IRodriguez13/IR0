@@ -103,7 +103,6 @@ size_t tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
 	 * Producer side of the tty wait, as for a key: wake the readers and
 	 * let the interrupt return reschedule; never schedule from here.
 	 */
-	if (ir0_console_wake_readers())
-		clock_request_sched_resched();
+	(void)ir0_console_wake_readers();
 	return len;
 }

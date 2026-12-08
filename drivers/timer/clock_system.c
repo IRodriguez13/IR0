@@ -50,7 +50,6 @@ typedef struct
 	uint32_t lapic_ticks_per_ms;
 	uint32_t scheduler_tick_counter;
 	uint32_t scheduler_ticks_per_quantum;
-	uint8_t sched_resched_pending;
 } clock_state_t;
 
 static clock_state_t clock_state;
@@ -292,7 +291,7 @@ void clock_tick(void)
     if (clock_state.scheduler_tick_counter >= clock_state.scheduler_ticks_per_quantum)
     {
         clock_state.scheduler_tick_counter = 0;
-        clock_state.sched_resched_pending = 1;
+        resched_curr();
     }
     
     /*
@@ -306,18 +305,3 @@ uint64_t clock_get_boot_time(void)
 {
     return clock_state.boot_time;
 }
-
-int clock_take_sched_resched_pending(void)
-{
-    int pending;
-
-    pending = clock_state.sched_resched_pending ? 1 : 0;
-    clock_state.sched_resched_pending = 0;
-    return pending;
-}
-
-void clock_request_sched_resched(void)
-{
-    clock_state.sched_resched_pending = 1;
-}
-

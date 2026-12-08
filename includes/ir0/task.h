@@ -71,6 +71,14 @@ typedef struct task
 	void *entry_arg;
 
 	uint32_t context_switches;
+	/*
+	 * Another task should run here at the next return from an interrupt
+	 * or syscall (Linux TIF_NEED_RESCHED). Set by resched_curr(), taken
+	 * by sched_take_resched() and cleared by the switch away, under the
+	 * rq lock. It fills the padding before total_runtime, so the
+	 * process_t offsets the ISA entry code uses do not move.
+	 */
+	uint8_t need_resched;
 	uint64_t total_runtime;
 	uint64_t last_run_time;
 

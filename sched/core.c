@@ -95,6 +95,9 @@ void sched_switch_to(process_t *next)
 	}
 	if (prev && prev->state == PROCESS_RUNNING)
 		process_set_sched_state(prev, PROCESS_READY);
+	/* Linux clear_tsk_need_resched(prev): the request is served. */
+	if (prev)
+		prev->task.need_resched = 0;
 
 	process_set_sched_state(next, PROCESS_RUNNING);
 	process_set_current(next);
@@ -174,9 +177,13 @@ int try_to_wake_up(process_t *p, unsigned int state)
 	if (!p->task.on_rq && p != process_get_current())
 		BUG_ON(atomic_read_acquire(&p->task.on_cpu) != 0);
 	activate_task(p);
-	/* Linux wakeup_preempt(): IR0 runs the woken task next. */
+	/*
+	 * Linux wakeup_preempt(): IR0 runs the woken task next, at the next
+	 * return from an interrupt or syscall of the task running here.
+	 */
 	sched_promote(p);
-	clock_request_sched_resched();
+	if (p != process_get_current())
+		resched_curr();
 	rq_unlock(irq_flags);
 	return 1;
 }
@@ -229,13 +236,31 @@ void schedule(void)
 	rq_unlock(irq_flags);
 }
 
+void resched_curr(void)
+{
+	process_t *curr = process_get_current();
+	unsigned long irq_flags;
+
+	if (!curr)
+		return;
+	irq_flags = rq_lock();
+	curr->task.need_resched = 1;
+	rq_unlock(irq_flags);
+}
+
 int sched_take_resched(void)
 {
-	if (!process_get_current() || process_get_current()->state == PROCESS_BLOCKED)
+	process_t *curr = process_get_current();
+	unsigned long irq_flags;
+	int take;
+
+	if (!curr || curr->state == PROCESS_BLOCKED)
 		return 0;
 	if (sched_count_runnable() <= 1)
 		return 0;
-	if (!clock_take_sched_resched_pending())
-		return 0;
-	return 1;
+	irq_flags = rq_lock();
+	take = curr->task.need_resched;
+	curr->task.need_resched = 0;
+	rq_unlock(irq_flags);
+	return take;
 }

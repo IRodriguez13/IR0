@@ -125,8 +125,7 @@ void keyboard_poll_ps2(void)
 	 * serial port: wake the readers of new input and let the interrupt
 	 * return reschedule; never schedule from here.
 	 */
-	if (ir0_console_wake_readers())
-		clock_request_sched_resched();
+	(void)ir0_console_wake_readers();
 }
 
 static void keyboard_irq(uint32_t irq, void *data)

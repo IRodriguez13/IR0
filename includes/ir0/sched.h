@@ -33,8 +33,16 @@ void sched_switch_to(process_t *next);
 void schedule_tail(struct task *prev);
 
 /*
- * Consume the timer's reschedule request. Returns 1 when the request was
- * pending and another task can run; the caller then calls schedule().
+ * Ask for the task running on this CPU to be switched away at its next
+ * return from an interrupt or syscall (Linux resched_curr()): the timer
+ * quantum and every wake set it.
+ */
+void resched_curr(void);
+
+/*
+ * Consume the running task's reschedule request (need_resched). Returns 1
+ * when it was set and another task can run; the caller then calls
+ * schedule().
  */
 int sched_take_resched(void);
 

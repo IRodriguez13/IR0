@@ -650,7 +650,7 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 	if (process_signal_is_default_fatal(t, sig) &&
 	    process_signal_default_kill(t, sig))
 	{
-		clock_request_sched_resched();
+		resched_curr();
 		return 0;
 	}
 

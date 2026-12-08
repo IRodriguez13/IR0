@@ -435,3 +435,8 @@ ir0_fb_write_bytes fb_write()
 # Per-CPU current (smp-scheduler-design.md D5/P2): current is this CPU's
 # current_task, written only by process_set_current().
 current_process process_get_current()
+
+# Wakeup (smp-scheduler-design.md D3/P3): one wake path in sched/, and the
+# reschedule request is the running task's need_resched.
+clock_request_sched_resched resched_curr(), or wake_up_process() for a wake
+clock_take_sched_resched_pending sched_take_resched()
