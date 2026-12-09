@@ -47,6 +47,10 @@
 /* Linux uapi: F_LINUX_SPECIFIC_BASE + 7 / + 8. Capacity stays PIPE_SIZE. */
 #define F_SETPIPE_SZ    1031
 #define F_GETPIPE_SZ    1032
+/* Open file description locks (Linux uapi, F_GETLK etc. owned by the file) */
+#define F_OFD_GETLK     36
+#define F_OFD_SETLK     37
+#define F_OFD_SETLKW    38
 
 #define FD_CLOEXEC      1   /* Close-on-exec flag */
 

@@ -77,6 +77,7 @@ struct lock_waiter
 	struct lock_waiter *next;
 	process_t *task;
 	const void *owner;
+	int ofd;
 	const void *blocker;
 	struct lock_key key;
 };
@@ -308,7 +309,7 @@ static int posix_locks_deadlock(const void *caller, const void *blocker)
 	{
 		for (w = lock_waiters; w; w = w->next)
 		{
-			if (w->owner == blocker)
+			if (!w->ofd && w->owner == blocker)
 				break;
 		}
 		if (!w)
@@ -346,7 +347,7 @@ static void spare_release(struct lock_spare *s)
  * other owner waits for the caller, -ERESTARTSYS on a signal.
  */
 static int posix_lock_file(const struct lock_key *key,
-			   const struct file_lock *req, int wait)
+			   const struct file_lock *req, int ofd, int wait)
 {
 	struct lock_spare s = { 0 };
 	struct lock_waiter w = { 0 };
@@ -372,6 +373,7 @@ static int posix_lock_file(const struct lock_key *key,
 		wait = 0;
 	w.task = cur;
 	w.owner = req->owner;
+	w.ofd = ofd;
 	w.key = *key;
 	for (;;)
 	{
@@ -386,7 +388,8 @@ static int posix_lock_file(const struct lock_key *key,
 		c = req->type != F_UNLCK ? posix_find_conflict(ctx, req) : NULL;
 		if (!c || !wait)
 			break;
-		if (posix_locks_deadlock(req->owner, c->owner))
+		/* Linux checks POSIX owners only: an OFD lock has no task. */
+		if (!ofd && posix_locks_deadlock(req->owner, c->owner))
 		{
 			ret = -EDEADLK;
 			goto out_unlock;
@@ -538,15 +541,22 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	int accmode;
 	int ret;
 
+	int ofd = cmd == F_OFD_GETLK || cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW;
+	int getlk = cmd == F_GETLK || cmd == F_OFD_GETLK;
+	int wait = cmd == F_SETLKW || cmd == F_OFD_SETLKW;
+
 	if (!f || !owner)
 		return -EBADF;
 	if (!cur)
 		return -ESRCH;
-	if (cmd != F_GETLK && cmd != F_SETLK && cmd != F_SETLKW)
+	if (!ofd && !getlk && !wait && cmd != F_SETLK)
 		return -EINVAL;
 	if (copy_from_user(&l, uarg, sizeof(l)) != 0)
 		return -EFAULT;
-	if (cmd == F_GETLK && l.l_type != F_RDLCK && l.l_type != F_WRLCK)
+	if (getlk && l.l_type != F_RDLCK && l.l_type != F_WRLCK)
+		return -EINVAL;
+	/* Linux: an OFD request names no process, l_pid must be 0. */
+	if (ofd && l.l_pid != 0)
 		return -EINVAL;
 
 	ret = lock_key_of(f, &key, &size);
@@ -558,10 +568,11 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	if (l.l_type != F_RDLCK && l.l_type != F_WRLCK && l.l_type != F_UNLCK)
 		return -EINVAL;
 	req.type = l.l_type;
-	req.owner = owner;
-	req.pid = cur->tgid;
+	/* An OFD lock belongs to the open file description, l_pid -1. */
+	req.owner = ofd ? (const void *)f : owner;
+	req.pid = ofd ? -1 : cur->tgid;
 
-	if (cmd == F_GETLK)
+	if (getlk)
 	{
 		ret = posix_test_lock(&key, &req, &l);
 		if (ret == 0 && copy_to_user(uarg, &l, sizeof(l)) != 0)
@@ -575,7 +586,7 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 		return -EBADF;
 	if (req.type == F_WRLCK && accmode == IR0_O_RDONLY)
 		return -EBADF;
-	return posix_lock_file(&key, &req, cmd == F_SETLKW);
+	return posix_lock_file(&key, &req, ofd, wait);
 }
 
 void locks_remove_posix(struct vfs_file *f, const void *owner)
@@ -592,5 +603,10 @@ void locks_remove_posix(struct vfs_file *f, const void *owner)
 	req.type = F_UNLCK;
 	req.start = 0;
 	req.end = OFFSET_MAX;
-	(void)posix_lock_file(&key, &req, 0);
+	(void)posix_lock_file(&key, &req, 0, 0);
+}
+
+void locks_remove_file(struct vfs_file *f)
+{
+	locks_remove_posix(f, f);
 }

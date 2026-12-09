@@ -1584,6 +1584,9 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   case F_GETLK:
   case F_SETLK:
   case F_SETLKW:
+  case F_OFD_GETLK:
+  case F_OFD_SETLK:
+  case F_OFD_SETLKW:
     /* Only open files are lockable here: other descriptors are ENOLCK. */
     if (fd_entry_file(e))
       ret = fcntl_lock((struct vfs_file *)e->vfs_file, h.files, (unsigned int)cmd,

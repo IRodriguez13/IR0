@@ -1385,3 +1385,64 @@ int fs_fcntl_setlkw_wait(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+#ifndef F_OFD_GETLK
+#define F_OFD_GETLK 36
+#define F_OFD_SETLK 37
+#define F_OFD_SETLKW 38
+#endif
+
+/*
+ * Open file description locks (Linux F_OFD_*, LTP fcntl34, fcntl36): the
+ * owner is the open file, so two open(2)s of one file conflict inside one
+ * process, a dup or a fork shares the lock, l_pid is -1 (and must be 0 on
+ * input), and only the last close of the description drops it.
+ */
+int fs_fcntl_ofd_locks(void)
+{
+	struct flock fl;
+	long fd1;
+	long fd2;
+	long fd3;
+	long fd4;
+	long pid;
+	int status;
+
+	OK(fd1, conf_creat("f", "0123456789"));
+	OK(fd2, S4(SYS_openat, AT_FDCWD, "f", O_RDWR, 0));
+	EXPECT(fl_cmd(fd1, F_OFD_SETLK, F_WRLCK, SEEK_SET, 0, 10, 0), 0);
+	EXPECT_ERR(fl_cmd(fd2, F_OFD_SETLK, F_WRLCK, SEEK_SET, 0, 10, 0),
+		   EAGAIN);
+	FL_EXPECT(fd2, F_RDLCK, 3, 1, F_WRLCK, 0, 10, -1);
+	/* A POSIX lock of the same process conflicts with it too. */
+	EXPECT_ERR(fl_cmd(fd2, F_SETLK, F_RDLCK, SEEK_SET, 0, 1, 0), EAGAIN);
+	EXPECT(fl_cmd(fd2, F_OFD_GETLK, F_RDLCK, SEEK_SET, 3, 1, &fl), 0);
+	EXPECT(fl.l_type, F_WRLCK);
+	EXPECT(fl.l_pid, -1);
+	rt_fill(&fl, 0, sizeof(fl));
+	fl.l_type = F_RDLCK;
+	fl.l_pid = 1;
+	EXPECT_ERR(S3(SYS_fcntl, fd2, F_OFD_SETLK, &fl), EINVAL);
+
+	/* A forked child shares the description, hence the lock. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(fl_cmd(fd1, F_OFD_SETLK, F_RDLCK, SEEK_SET, 0, 10, 0) ==
+				0 ? CONF_PASS : CONF_FAIL);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	FL_EXPECT(fd2, F_WRLCK, 3, 1, F_RDLCK, 0, 10, -1);
+
+	/* Closing another description, or a dup, keeps it. */
+	OK(fd3, S4(SYS_openat, AT_FDCWD, "f", O_RDWR, 0));
+	EXPECT(S1(SYS_close, fd3), 0);
+	OK(fd4, S1(SYS_dup, fd1));
+	EXPECT(S1(SYS_close, fd1), 0);
+	FL_EXPECT(fd2, F_WRLCK, 3, 1, F_RDLCK, 0, 10, -1);
+	/* The last close of the description drops it. */
+	EXPECT(S1(SYS_close, fd4), 0);
+	EXPECT(fl_cmd(fd2, F_OFD_SETLKW, F_WRLCK, SEEK_SET, 0, 0, 0), 0);
+	EXPECT(S1(SYS_close, fd2), 0);
+	return CONF_PASS;
+}

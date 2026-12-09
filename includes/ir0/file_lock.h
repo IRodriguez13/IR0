@@ -34,9 +34,10 @@ struct linux_flock
 _Static_assert(sizeof(struct linux_flock) == 32, "struct flock is 32 bytes");
 
 /*
- * fcntl(2) lock command @cmd on @f for lock owner @owner (the caller's
- * files_struct, Linux fl_owner = current->files), with the struct flock at
- * user address @uarg. Returns 0 or -errno.
+ * fcntl(2) lock command @cmd (F_GETLK, F_SETLK, F_SETLKW and their F_OFD_
+ * forms) on @f for lock owner @owner (the caller's files_struct, Linux
+ * fl_owner = current->files; an OFD lock is owned by @f), with the struct
+ * flock at user address @uarg. Returns 0 or -errno.
  */
 int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	       void *uarg);
@@ -47,3 +48,6 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
  * path closes every descriptor, so it releases them too.
  */
 void locks_remove_posix(struct vfs_file *f, const void *owner);
+
+/* The last reference to the open file @f goes: drop its OFD locks. */
+void locks_remove_file(struct vfs_file *f);
