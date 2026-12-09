@@ -2030,3 +2030,58 @@ int ltp_sigpending_rlimit(void)
 	EXPECT(as_user(sigpending_user, 0), 0);
 	return CONF_PASS;
 }
+
+/*
+ * pipe-many-readers (pipe13): 100 children block in read(2) on one empty
+ * pipe. Every one of them sleeps ('S'), however many already do; closing
+ * the last writer wakes them all with EOF.
+ */
+#define PIPE_READERS 100
+
+int ltp_pipe_many_readers(void)
+{
+	static char path[64];
+	static long pids[PIPE_READERS];
+	int fds[2];
+	int asleep = 0;
+	int status;
+	int done;
+	int i;
+	int t;
+	char c;
+
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	for (i = 0; i < PIPE_READERS; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			S1(SYS_close, fds[1]);
+			rt_exit(S3(SYS_read, fds[0], &c, 1) == 0 ? 0 : 1);
+		}
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/proc/");
+		rt_catn(path, sizeof(path), pids[i]);
+		rt_cat(path, sizeof(path), "/stat");
+		for (t = 0; t < 1000 && proc_state(path) != 'S'; t++)
+			rt_sleep_ms(1);
+		if (proc_state(path) != 'S')
+			break;
+		asleep++;
+	}
+	rt_diag("readers asleep", asleep);
+	done = i < PIPE_READERS ? i + 1 : i;
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	for (i = 0; i < done; i++)
+	{
+		status = -1;
+		if (conf_child_status(pids[i], &status, WAIT_MS) != pids[i])
+		{
+			S2(SYS_kill, pids[i], SIGKILL);
+			(void)conf_child_status(pids[i], &status, WAIT_MS);
+		}
+	}
+	CHECK(asleep == PIPE_READERS);
+	return CONF_PASS;
+}
