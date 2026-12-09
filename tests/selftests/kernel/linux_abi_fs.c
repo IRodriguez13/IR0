@@ -1446,3 +1446,22 @@ int fs_fcntl_ofd_locks(void)
 	EXPECT(S1(SYS_close, fd2), 0);
 	return CONF_PASS;
 }
+
+/*
+ * fcntl(2) lock arguments on any descriptor (Linux fcntl_setlk(), LTP
+ * fcntl13 on stdout): a bad pointer is EFAULT, a bad l_whence or l_type
+ * EINVAL, before anything about the file itself.
+ */
+int fs_fcntl_lock_args_any_fd(void)
+{
+	int p[2];
+
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT_ERR(S3(SYS_fcntl, p[1], F_SETLK, 0), EFAULT);
+	EXPECT_ERR(fl_cmd(p[1], F_SETLK, F_WRLCK, 5, 0, 0, 0), EINVAL);
+	EXPECT_ERR(fl_cmd(p[1], F_SETLK, 9, SEEK_SET, 0, 0, 0), EINVAL);
+	EXPECT_ERR(fl_cmd(p[0], F_GETLK, F_UNLCK, SEEK_SET, 0, 0, 0), EINVAL);
+	EXPECT(S1(SYS_close, p[0]), 0);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	return CONF_PASS;
+}

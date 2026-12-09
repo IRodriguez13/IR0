@@ -538,14 +538,13 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	struct lock_key key;
 	process_t *cur = process_get_current();
 	int64_t size = 0;
-	int accmode;
-	int ret;
-
 	int ofd = cmd == F_OFD_GETLK || cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW;
 	int getlk = cmd == F_GETLK || cmd == F_OFD_GETLK;
 	int wait = cmd == F_SETLKW || cmd == F_OFD_SETLKW;
+	int accmode;
+	int ret;
 
-	if (!f || !owner)
+	if (!owner)
 		return -EBADF;
 	if (!cur)
 		return -ESRCH;
@@ -558,6 +557,18 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	/* Linux: an OFD request names no process, l_pid must be 0. */
 	if (ofd && l.l_pid != 0)
 		return -EINVAL;
+	/*
+	 * Only open files carry locks so far. Another descriptor (pipe,
+	 * socket, device) gets the argument errors first, then ENOLCK.
+	 */
+	if (!f)
+	{
+		if (l.l_whence < SEEK_SET || l.l_whence > SEEK_END ||
+		    (l.l_type != F_RDLCK && l.l_type != F_WRLCK &&
+		     l.l_type != F_UNLCK))
+			return -EINVAL;
+		return -ENOLCK;
+	}
 
 	ret = lock_key_of(f, &key, &size);
 	if (ret != 0)

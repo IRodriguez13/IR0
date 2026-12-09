@@ -37,7 +37,8 @@ _Static_assert(sizeof(struct linux_flock) == 32, "struct flock is 32 bytes");
  * fcntl(2) lock command @cmd (F_GETLK, F_SETLK, F_SETLKW and their F_OFD_
  * forms) on @f for lock owner @owner (the caller's files_struct, Linux
  * fl_owner = current->files; an OFD lock is owned by @f), with the struct
- * flock at user address @uarg. Returns 0 or -errno.
+ * flock at user address @uarg. Returns 0 or -errno. @f is NULL for a
+ * descriptor that is not an open file: ENOLCK once the arguments check.
  */
 int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 	       void *uarg);

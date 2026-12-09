@@ -1587,12 +1587,8 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   case F_OFD_GETLK:
   case F_OFD_SETLK:
   case F_OFD_SETLKW:
-    /* Only open files are lockable here: other descriptors are ENOLCK. */
-    if (fd_entry_file(e))
-      ret = fcntl_lock((struct vfs_file *)e->vfs_file, h.files, (unsigned int)cmd,
-                       (void *)arg);
-    else
-      ret = -ENOLCK;
+    ret = fcntl_lock(fd_entry_file(e) ? (struct vfs_file *)e->vfs_file : NULL,
+                     h.files, (unsigned int)cmd, (void *)arg);
     break;
   case F_GETOWN:
     ret = e->async_owner;
