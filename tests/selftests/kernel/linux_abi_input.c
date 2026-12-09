@@ -57,6 +57,8 @@
 #define T_TCIFLUSH 0
 #define T_ICRNL 0000400u
 #define T_ICANON 0000002u
+#define T_ISIG 0000001u
+#define T_TIOCSCTTY 0x540E
 
 #define T_EV_SYN 0x00
 #define T_EV_KEY 0x01
@@ -65,7 +67,9 @@
 #define T_SYN_REPORT 0
 #define T_SYN_DROPPED 3
 #define T_KEY_ENTER 28
+#define T_KEY_LEFTCTRL 29
 #define T_KEY_A 30
+#define T_KEY_C 46
 #define T_BTN_0 0x100
 #define T_BTN_LEFT 0x110
 #define T_REL_X 0x00
@@ -731,7 +735,10 @@ int input_mice_reads_ps2_packets(void)
 	return CONF_PASS;
 }
 
-/* A uinput keyboard (KEY_A, KEY_ENTER): the console keyboard binds to it. */
+/*
+ * A uinput keyboard (KEY_A, KEY_C, KEY_ENTER, KEY_LEFTCTRL): the console
+ * keyboard binds to it.
+ */
 static long uinput_keyboard(const char *name)
 {
 	struct t_uinput_setup setup;
@@ -742,7 +749,9 @@ static long uinput_keyboard(const char *name)
 		return u;
 	if (S3(SYS_ioctl, u, T_UI_SET_EVBIT, T_EV_KEY) != 0 ||
 	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_KEY_A) != 0 ||
-	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_KEY_ENTER) != 0)
+	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_KEY_C) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_KEY_ENTER) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_KEY_LEFTCTRL) != 0)
 	{
 		(void)S1(SYS_close, u);
 		return -EIO;
@@ -817,4 +826,68 @@ int input_keyboard_reaches_console(void)
 	(void)S1(SYS_close, u);
 	(void)S1(SYS_close, tty);
 	return verdict;
+}
+
+static volatile int g_sigint;
+
+static void on_sigint(int sig)
+{
+	(void)sig;
+	g_sigint++;
+}
+
+/* Child: own session with /dev/tty0 as its terminal, then type Ctrl+C. */
+static int ctrl_c_in_session(void)
+{
+	struct t_kterm t;
+	long tty;
+	long u;
+	int i;
+
+	if (S0(SYS_setsid) < 0)
+		return 10;
+	tty = S4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDWR | O_NONBLOCK, 0);
+	if (tty < 0 || S3(SYS_ioctl, tty, T_TIOCSCTTY, 0) != 0)
+		return 11;
+	if (rt_sigaction(SIGINT, on_sigint, 0, 0) != 0)
+		return 12;
+	if (S3(SYS_ioctl, tty, T_TCGETS, &t) != 0)
+		return 13;
+	t.c_lflag = T_ISIG | T_ICANON;
+	if (S3(SYS_ioctl, tty, T_TCSETS, &t) != 0)
+		return 14;
+	u = uinput_keyboard("ir0 input ctrl-c");
+	if (u < 0)
+		return 15;
+	g_ufd = u;
+	if (packet(-1, T_KEY_LEFTCTRL, 1) != 0 || packet(-1, T_KEY_C, 1) != 0 ||
+	    packet(-1, T_KEY_C, 0) != 0 || packet(-1, T_KEY_LEFTCTRL, 0) != 0)
+		return 16;
+	for (i = 0; i < 50 && g_sigint == 0; i++)
+		rt_sleep_ms(10);
+	(void)S2(SYS_ioctl, u, T_UI_DEV_DESTROY);
+	(void)S1(SYS_close, u);
+	return g_sigint == 1 ? 0 : 17;
+}
+
+/*
+ * vt/keyboard.c + n_tty.c __isig(): Ctrl+C typed on the console keyboard
+ * (KEY_LEFTCTRL held, KEY_C) is VINTR, so with ISIG the terminal's
+ * foreground process group gets SIGINT. The key arrives under the input
+ * core lock; the signal must not be sent from there.
+ */
+int input_keyboard_ctrl_c_signals_foreground(void)
+{
+	int status = 0;
+	long pid;
+
+	dev_mount();
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+		rt_exit(ctrl_c_in_session());
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
 }
