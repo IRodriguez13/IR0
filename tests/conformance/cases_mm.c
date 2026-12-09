@@ -378,6 +378,33 @@ int mm_mmap_access_mode(void)
 	return CONF_PASS;
 }
 
+/*
+ * mmap(2) of /dev/zero is anonymous memory (Linux mmap_zero()); a shared
+ * map of the read-only fd cannot become writable (LTP mprotect01).
+ */
+int mm_mmap_dev_zero(void)
+{
+	volatile char *p;
+	long fd;
+	long a;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/dev/zero", O_RDONLY, 0));
+	OK(a, S6(SYS_mmap, 0, PG, PROT_READ, MAP_SHARED, fd, 0));
+	CHECK(*(volatile char *)a == 0);
+	EXPECT_ERR(S3(SYS_mprotect, a, PG, PROT_WRITE), EACCES);
+	EXPECT(S2(SYS_munmap, a, PG), 0);
+	EXPECT_ERR(S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0),
+		   EACCES);
+	OK(a, S6(SYS_mmap, 0, 2 * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0));
+	p = (volatile char *)a;
+	CHECK(p[0] == 0 && p[2 * PG - 1] == 0);
+	p[PG] = 3;
+	CHECK(p[PG] == 3);
+	EXPECT(S2(SYS_munmap, a, 2 * PG), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 int mm_brk(void)
 {
 	volatile char *p;

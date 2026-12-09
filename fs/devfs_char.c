@@ -146,6 +146,7 @@ static const devfs_ops_t null_ops = {
 static const devfs_ops_t zero_ops = {
     .read = dev_zero_read,
     .write = dev_zero_write,
+    .mmap_caps = DEVFS_MMAP_ANON,
 };
 
 static const devfs_ops_t random_ops = {

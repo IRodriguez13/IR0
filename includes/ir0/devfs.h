@@ -50,7 +50,12 @@ typedef struct {
     int64_t (*close)(devfs_entry_t *entry);
     int (*can_read)(devfs_entry_t *entry, pid_t pid);
     int (*can_write)(devfs_entry_t *entry, pid_t pid);
+    /* DEVFS_MMAP_* feature flags: what mmap(2) of the node maps. */
+    unsigned int mmap_caps;
 } devfs_ops_t;
+
+/* mmap(2) of the node is an anonymous mapping (Linux mmap_zero()). */
+#define DEVFS_MMAP_ANON 0x1u
 
 struct devfs_node;
 

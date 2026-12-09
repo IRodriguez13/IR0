@@ -17,6 +17,7 @@
 #include <mm/mm_syscalls_internal.h>
 #include <config.h>
 #include <ir0/copy_user.h>
+#include <ir0/devfs.h>
 #include <ir0/filemap.h>
 #include <ir0/fb.h>
 #include <ir0/kmem.h>
@@ -424,12 +425,44 @@ int mm_msync(void *addr, size_t len, int flags)
 	return unmapped ? -ENOMEM : 0;
 }
 
+/*
+ * mmap(2) of a device whose node maps anonymous memory (/dev/zero, Linux
+ * mmap_zero()): 1 when @fd is one, with the VMA flags in @vm_flags; 0 when
+ * it is not; -errno when the fd's access mode forbids the mapping
+ * (Linux do_mmap(): read access always, write access for a shared
+ * PROT_WRITE map; a shared map of a read-only fd loses VM_MAYWRITE).
+ */
+static int mm_mmap_dev_anon(int fd, int prot, int flags,
+			    unsigned int *vm_flags)
+{
+	fd_entry_t *tab = get_process_fd_table();
+	devfs_node_t *node;
+	int acc;
+
+	if (!tab || !tab[fd].is_devfs)
+		return 0;
+	node = fd_entry_devfs_node(&tab[fd]);
+	if (!node || !node->ops || !(node->ops->mmap_caps & DEVFS_MMAP_ANON))
+		return 0;
+	acc = tab[fd].flags & IR0_O_ACCMODE;
+	if (acc == IR0_O_WRONLY)
+		return -EACCES;
+	if ((flags & MAP_TYPE) != MAP_PRIVATE && acc != IR0_O_RDWR)
+	{
+		if (prot & PROT_WRITE)
+			return -EACCES;
+		*vm_flags |= VMA_NOMAYWRITE;
+	}
+	return 1;
+}
+
 void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
   void *ret;
   uintptr_t virt_addr_out = 0;
   size_t aligned_len = 0;
   int vma_inserted = 0;
+  unsigned int anon_vm_flags = 0;
 
   mmap_audit_log_args(addr, length, prot, flags, fd, offset);
 
@@ -501,6 +534,16 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
     mmap_audit_log_return("bad-map-type", ret, 0, 0, 0,
                           process_pgd(process_get_current()));
     return ret;
+  }
+
+  if (!(flags & MAP_ANONYMOUS))
+  {
+    int dev_anon = mm_mmap_dev_anon(fd, prot, flags, &anon_vm_flags);
+
+    if (dev_anon < 0)
+      return SYSCALL_PTR_ERR(-dev_anon);
+    if (dev_anon > 0)
+      flags |= MAP_ANONYMOUS;
   }
 
   if (!(flags & MAP_ANONYMOUS))
@@ -950,6 +993,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   region->length = length;
   region->prot = prot;  /* Store protection flags for mprotect */
   region->flags = flags;
+  region->vm_flags = anon_vm_flags;
   region->next = process_mmap_list(process_get_current());
   process_mm_set_mmap_list(process_get_current(), region);
   vma_inserted = 1;
