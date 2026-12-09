@@ -60,8 +60,20 @@ static int signal_setup_frame(process_t *p, int sig,
  */
 static ir0_spinlock_t sigqueue_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
-/* Queued siginfo per thread group: the RLIMIT_SIGPENDING role. */
-#define SIGQUEUE_MAX 1024
+/*
+ * Queued signals per user (Linux ucounts, UCOUNT_RLIMIT_SIGPENDING): each
+ * queued siginfo is charged to the real uid of the task it is queued on
+ * and counted against that task's RLIMIT_SIGPENDING. An account lives
+ * while it has charges. Guarded by sigqueue_lock.
+ */
+struct sigpending_user
+{
+	struct sigpending_user *next;
+	uint32_t uid;
+	uint64_t count;
+};
+
+static struct sigpending_user *sigpending_users;
 
 /*
  * A handler or restorer is a code address in the task's user window. It is
@@ -347,13 +359,12 @@ uint64_t signal_pending_set(const process_t *p)
 
 /*
  * Unlink the entries of @list whose signal is in @mask onto @freed.
- * Returns how many moved. Caller holds sigqueue_lock.
+ * Caller holds sigqueue_lock.
  */
-static int sigqueue_collect(struct sigqueue **list, uint64_t mask,
-			    struct sigqueue **freed)
+static void sigqueue_collect(struct sigqueue **list, uint64_t mask,
+			     struct sigqueue **freed)
 {
 	struct sigqueue **pp = list;
-	int n = 0;
 
 	while (*pp)
 	{
@@ -364,22 +375,108 @@ static int sigqueue_collect(struct sigqueue **list, uint64_t mask,
 			*pp = q->next;
 			q->next = *freed;
 			*freed = q;
-			n++;
 		}
 		else
 			pp = &q->next;
 	}
-	return n;
 }
 
+/* Caller holds sigqueue_lock. */
+static struct sigpending_user *sigpending_user_find(uint32_t uid)
+{
+	struct sigpending_user *u;
+
+	for (u = sigpending_users; u; u = u->next)
+	{
+		if (u->uid == uid)
+			return u;
+	}
+	return NULL;
+}
+
+/* Caller holds sigqueue_lock. */
+static void sigpending_user_unlink(struct sigpending_user *u)
+{
+	struct sigpending_user **pp = &sigpending_users;
+
+	while (*pp != u)
+		pp = &(*pp)->next;
+	*pp = u->next;
+}
+
+/*
+ * Linux sigqueue_alloc(): charge @q to @t's real uid unless that passes
+ * @t's RLIMIT_SIGPENDING; @override ignores the limit. A user with no
+ * account yet takes *@spare. Returns 0, -EAGAIN past the limit, or
+ * -ENOMEM when an account is needed and *@spare is NULL. Caller holds
+ * sigqueue_lock.
+ */
+static int sigqueue_charge(struct sigqueue *q, const process_t *t,
+			   int override, struct sigpending_user **spare)
+{
+	struct sigpending_user *u = sigpending_user_find(t->uid);
+
+	if (!u)
+	{
+		if (!*spare)
+			return -ENOMEM;
+		u = *spare;
+		*spare = NULL;
+		u->uid = t->uid;
+		u->count = 0;
+		u->next = sigpending_users;
+		sigpending_users = u;
+	}
+	if (!override &&
+	    u->count >= t->rlimits[IR0_RLIMIT_SIGPENDING].rlim_cur)
+	{
+		if (u->count == 0)
+		{
+			sigpending_user_unlink(u);
+			*spare = u;
+		}
+		return -EAGAIN;
+	}
+	u->count++;
+	q->user = u;
+	return 0;
+}
+
+/* Uncharge and free the list @q; an account left without charges goes. */
 static void sigqueue_free(struct sigqueue *q)
 {
+	struct sigpending_user *dead = NULL;
+	struct sigqueue *it;
+	unsigned long flags;
+
+	if (!q)
+		return;
+	flags = ir0_spin_lock_irqsave(&sigqueue_lock);
+	for (it = q; it; it = it->next)
+	{
+		struct sigpending_user *u = it->user;
+
+		if (u && --u->count == 0)
+		{
+			sigpending_user_unlink(u);
+			u->next = dead;
+			dead = u;
+		}
+	}
+	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
 	while (q)
 	{
 		struct sigqueue *next = q->next;
 
 		kfree(q);
 		q = next;
+	}
+	while (dead)
+	{
+		struct sigpending_user *next = dead->next;
+
+		kfree(dead);
+		dead = next;
 	}
 }
 
@@ -389,18 +486,15 @@ static void signal_flush_sets(process_t *p, uint64_t mask, int shared)
 	struct signal_struct *sig = p->signal;
 	struct sigqueue *freed = NULL;
 	unsigned long flags;
-	int n;
 
 	flags = ir0_spin_lock_irqsave(&sigqueue_lock);
 	p->signal_pending &= ~mask;
-	n = sigqueue_collect(&p->sigqueue, mask, &freed);
+	sigqueue_collect(&p->sigqueue, mask, &freed);
 	if (sig && shared)
 	{
 		sig->shared_pending &= ~mask;
-		n += sigqueue_collect(&sig->shared_queue, mask, &freed);
+		sigqueue_collect(&sig->shared_queue, mask, &freed);
 	}
-	if (sig)
-		sig->nr_queued -= n;
 	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
 	sigqueue_free(freed);
 }
@@ -487,8 +581,6 @@ static void dequeue_signal(process_t *p, int sig, siginfo_t *info)
 		{
 			q = *pp;
 			*pp = q->next;
-			if (group)
-				group->nr_queued--;
 			break;
 		}
 	}
@@ -507,7 +599,8 @@ static void dequeue_signal(process_t *p, int sig, siginfo_t *info)
 	if (q)
 	{
 		*info = q->info;
-		kfree(q);
+		q->next = NULL;
+		sigqueue_free(q);
 		return;
 	}
 	memset(info, 0, sizeof(*info));
@@ -604,11 +697,14 @@ static process_t *signal_pick_thread(process_t *t, int sig)
 
 int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 {
+	struct sigpending_user *spare = NULL;
 	struct sigqueue *q;
 	struct sigqueue **list;
 	uint64_t *set;
 	unsigned long flags;
 	uint64_t bit;
+	int override;
+	int ret;
 
 	if (!t || !valid_signal(sig) || !info)
 		return -EINVAL;
@@ -661,9 +757,23 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 	if (sig < SIGRTMIN && (*set & bit))
 		return 0;
 
+	/*
+	 * Linux __send_signal_locked(): a standard signal from the kernel or
+	 * kill() (si_code >= 0) is queued past RLIMIT_SIGPENDING, nothing else.
+	 */
+	override = sig < SIGRTMIN && info->si_code >= 0;
 	q = kmalloc(sizeof(*q));
 	flags = ir0_spin_lock_irqsave(&sigqueue_lock);
-	if (q && t->signal->nr_queued < SIGQUEUE_MAX)
+	ret = q ? sigqueue_charge(q, t, override, &spare) : -ENOMEM;
+	if (q && ret == -ENOMEM)
+	{
+		/* The receiver's user has no account yet. */
+		ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
+		spare = kmalloc(sizeof(*spare));
+		flags = ir0_spin_lock_irqsave(&sigqueue_lock);
+		ret = sigqueue_charge(q, t, override, &spare);
+	}
+	if (ret == 0)
 	{
 		struct sigqueue **tail = list;
 
@@ -673,7 +783,6 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 		while (*tail)
 			tail = &(*tail)->next;
 		*tail = q;
-		t->signal->nr_queued++;
 		q = NULL;
 	}
 	else if (sig >= SIGRTMIN && info->si_code != SI_USER &&
@@ -682,6 +791,8 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 		/* Linux __send_signal(): sigqueue past the limit is EAGAIN. */
 		ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
 		kfree(q);
+		if (spare)
+			kfree(spare);
 		return -EAGAIN;
 	}
 	/* Otherwise the signal still arrives, without its info. */
@@ -689,6 +800,8 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
 	if (q)
 		kfree(q);
+	if (spare)
+		kfree(spare);
 
 	if (group)
 		t = signal_pick_thread(t, sig);

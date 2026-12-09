@@ -175,10 +175,16 @@ typedef struct
 _Static_assert(sizeof(siginfo_t) == 128, "siginfo_t must match Linux");
 _Static_assert(offsetof(siginfo_t, _sifields) == 16, "siginfo_t preamble");
 
-/* One queued signal instance (Linux struct sigqueue). */
+struct sigpending_user;
+
+/*
+ * One queued signal instance (Linux struct sigqueue); @user is the account
+ * it is charged to for RLIMIT_SIGPENDING (Linux ucounts).
+ */
 struct sigqueue
 {
 	struct sigqueue *next;
+	struct sigpending_user *user;
 	siginfo_t info;
 };
 

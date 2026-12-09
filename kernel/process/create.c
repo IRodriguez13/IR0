@@ -59,6 +59,9 @@ static process_t *create_task(void (*entry)(void), const char *name,
 	/* RLIMIT_CORE soft 0 (no dump by default). */
 	proc->rlimits[4].rlim_cur = 0;
 	proc->rlimits[4].rlim_max = (uint64_t)-1;
+	/* Queued signals per user: Linux sets soft and hard alike. */
+	proc->rlimits[IR0_RLIMIT_SIGPENDING].rlim_cur = IR0_SIGPENDING_DEFAULT;
+	proc->rlimits[IR0_RLIMIT_SIGPENDING].rlim_max = IR0_SIGPENDING_DEFAULT;
 	/* RLIMIT_AS remains unlimited soft/hard. */
 
 	/* Basic process setup */

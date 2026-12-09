@@ -1924,3 +1924,109 @@ int ltp_sigchld_after_wait(void)
 	EXPECT(rt_sigaction(SIGCHLD, SIG_DFL, 0, 0), 0);
 	return CONF_PASS;
 }
+
+#define SIGQ_RT 40
+#define SIGQ_SI_QUEUE (-1)
+
+struct sigq_info
+{
+	int signo;
+	int err;
+	int code;
+	int pad;
+	int pid;
+	unsigned int uid;
+	long value;
+	char rest[128 - 32];
+};
+
+/* rt_sigqueueinfo(2) of @sig to the caller with an SI_QUEUE siginfo. */
+static long sigq_self(int sig)
+{
+	struct sigq_info si;
+
+	rt_fill(&si, 0, sizeof(si));
+	si.signo = sig;
+	si.code = SIGQ_SI_QUEUE;
+	si.pid = (int)S0(SYS_getpid);
+	si.uid = (unsigned int)S0(SYS_getuid);
+	return S3(SYS_rt_sigqueueinfo, si.pid, sig, &si);
+}
+
+/* Soft RLIMIT_SIGPENDING of the caller; the hard limit stays infinite. */
+static long sigq_limit(unsigned long n)
+{
+	unsigned long lim[2] = { n, ~0UL };
+
+	return S4(SYS_prlimit64, 0, RLIMIT_SIGPENDING, lim, 0);
+}
+
+/*
+ * As CASE_UID, which has nothing queued: a signal queued by this process
+ * counts against the RLIMIT_SIGPENDING of another process of the same user,
+ * and delivering it gives the slot back.
+ */
+static volatile int g_sigq_hits;
+
+static void on_sigq(int sig)
+{
+	(void)sig;
+	g_sigq_hits++;
+}
+
+static int sigpending_user(void)
+{
+	unsigned long rt = SIGBIT(SIGQ_RT);
+	int status = 0;
+	long pid;
+
+	if (sigq_limit(~0UL) != 0 ||
+	    rt_sigaction(SIGQ_RT, on_sigq, 0, 0) != 0 ||
+	    S4(SYS_rt_sigprocmask, SIG_BLOCK, &rt, 0, 8) != 0)
+		return 1;
+	if (sigq_self(SIGQ_RT) != 0)
+		return 2;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(sigq_limit(1) == 0 && sigq_self(SIGQ_RT) == -EAGAIN ?
+			0 : 1);
+	if (conf_child_status(pid, &status, WAIT_MS) != pid ||
+	    !RT_EXITED(status) || RT_EXITCODE(status) != 0)
+		return 3;
+	if (sigq_limit(1) != 0 || sigq_self(SIGQ_RT) != -EAGAIN)
+		return 4;
+	if (S4(SYS_rt_sigprocmask, SIG_UNBLOCK, &rt, 0, 8) != 0 ||
+	    g_sigq_hits != 1 ||
+	    S4(SYS_rt_sigprocmask, SIG_BLOCK, &rt, 0, 8) != 0)
+		return 5;
+	if (sigq_self(SIGQ_RT) != 0)
+		return 6;
+	return 0;
+}
+
+/*
+ * sigpending-rlimit (tgkill02): kernel/signal.c __send_signal_locked()
+ * charges each queued siginfo to the receiver's real uid against its
+ * RLIMIT_SIGPENDING. Past it a real-time tgkill or sigqueue fails with
+ * EAGAIN, while kill() still makes the signal pending (without its info)
+ * and a standard signal still coalesces into its pending bit.
+ */
+int ltp_sigpending_rlimit(void)
+{
+	unsigned long set = SIGBIT(SIGQ_RT) | SIGBIT(SIGUSR1);
+	unsigned long pending = 0;
+	long pid = S0(SYS_getpid);
+
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, 8), 0);
+	EXPECT(sigq_limit(0), 0);
+	EXPECT_ERR(S3(SYS_tgkill, pid, S0(SYS_gettid), SIGQ_RT), EAGAIN);
+	EXPECT_ERR(sigq_self(SIGQ_RT), EAGAIN);
+	EXPECT(S2(SYS_rt_sigpending, &pending, 8), 0);
+	EXPECT((long)pending, 0);
+	EXPECT(S2(SYS_kill, pid, SIGQ_RT), 0);
+	EXPECT(sigq_self(SIGUSR1), 0);
+	EXPECT(S2(SYS_rt_sigpending, &pending, 8), 0);
+	EXPECT((long)pending, (long)set);
+	EXPECT(as_user(sigpending_user, 0), 0);
+	return CONF_PASS;
+}

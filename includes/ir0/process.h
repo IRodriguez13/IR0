@@ -62,14 +62,13 @@ struct sighand_struct
  * What a thread group shares (Linux signal_struct subset). clone
  * (CLONE_THREAD) shares it; the last task frees it. shared_pending holds
  * the signals sent to the process (kill, sigqueue) until one of its
- * threads takes them; nr_queued counts the siginfo entries of the group.
+ * threads takes them.
  */
 struct signal_struct
 {
 	int refcount;
 	uint64_t shared_pending;
 	struct sigqueue *shared_queue;
-	int nr_queued;
 };
 
 
@@ -287,6 +286,9 @@ typedef struct process
 #define IR0_RLIMIT_CORE 4
 #define IR0_RLIMIT_RSS 5
 #define IR0_RLIMIT_NOFILE 7
+#define IR0_RLIMIT_SIGPENDING 11
+/* Default RLIMIT_SIGPENDING, soft and hard (Linux: max_threads / 2). */
+#define IR0_SIGPENDING_DEFAULT 1024
 	struct
 	{
 		uint64_t rlim_cur;
