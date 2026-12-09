@@ -59,6 +59,10 @@
 #define T_ICANON 0000002u
 #define T_ISIG 0000001u
 #define T_TIOCSCTTY 0x540E
+#define T_KDGKBMODE 0x4B44
+#define T_KDSKBMODE 0x4B45
+#define T_K_XLATE 0x01
+#define T_K_MEDIUMRAW 0x02
 
 #define T_EV_SYN 0x00
 #define T_EV_KEY 0x01
@@ -890,4 +894,39 @@ int input_keyboard_ctrl_c_signals_foreground(void)
 	CHECK(RT_EXITED(status));
 	EXPECT(RT_EXITCODE(status), 0);
 	return CONF_PASS;
+}
+
+static int kbmode_values(long tty)
+{
+	int mode = -1;
+
+	EXPECT(S3(SYS_ioctl, tty, T_KDGKBMODE, &mode), 0);
+	EXPECT(mode, T_K_XLATE);
+	EXPECT(S3(SYS_ioctl, tty, T_KDSKBMODE, T_K_MEDIUMRAW), 0);
+	EXPECT(S3(SYS_ioctl, tty, T_KDGKBMODE, &mode), 0);
+	EXPECT(mode, T_K_MEDIUMRAW);
+	EXPECT(S3(SYS_ioctl, tty, T_KDSKBMODE, T_K_XLATE), 0);
+	EXPECT(S3(SYS_ioctl, tty, T_KDGKBMODE, &mode), 0);
+	EXPECT(mode, T_K_XLATE);
+	return CONF_PASS;
+}
+
+/*
+ * console_ioctl(2) KDGKBMODE/KDSKBMODE take the linux/kd.h values
+ * (K_RAW 0, K_XLATE 1, K_MEDIUMRAW 2): the console starts translated
+ * (K_XLATE, Linux with vt.default_utf8=0) and goes to K_MEDIUMRAW and
+ * back.
+ */
+int input_console_kbmode_values(void)
+{
+	long tty;
+	int verdict;
+
+	dev_mount();
+	tty = S4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDWR | O_NONBLOCK, 0);
+	CHECK(tty >= 0);
+	verdict = kbmode_values(tty);
+	(void)S3(SYS_ioctl, tty, T_KDSKBMODE, T_K_XLATE);
+	(void)S1(SYS_close, tty);
+	return verdict;
 }
