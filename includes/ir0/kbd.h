@@ -58,9 +58,10 @@ void kbd_mods_release(struct keyboard_modifiers *m);
 size_t kbd_translate(struct keyboard_modifiers *m, unsigned int keycode,
 		     int value, uint8_t out[8]);
 
-/* Console keyboard mode (console_ioctl(2) KDSKBMODE). */
-#define KBD_MODE_XLATE		0
-#define KBD_MODE_MEDIUMRAW	2
+/*
+ * Console keyboard mode (console_ioctl(2) KDSKBMODE), a linux/kd.h K_*
+ * value: K_XLATE (the default) or K_MEDIUMRAW.
+ */
 int kbd_set_mode(int mode);
 int kbd_get_mode(void);
 

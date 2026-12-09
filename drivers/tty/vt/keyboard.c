@@ -27,6 +27,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/poll.h>
 #include <ir0/spinlock.h>
+#include <linux/kd.h>
 
 #define KBD_RING_SIZE 256
 
@@ -54,7 +55,7 @@ static unsigned int kbd_flip_tail;
 /* Guards kbd_mods and kbd_mode. Taken inside the input core lock. */
 static ir0_spinlock_t kbd_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct keyboard_modifiers kbd_mods;
-static int kbd_mode = KBD_MODE_XLATE;
+static int kbd_mode = K_XLATE;
 
 static void kbd_queue(char c)
 {
@@ -122,7 +123,7 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	if (type != EV_KEY)
 		return;
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
-	if (kbd_mode == KBD_MODE_MEDIUMRAW)
+	if (kbd_mode == K_MEDIUMRAW)
 	{
 		/* K_MEDIUMRAW: one byte, the keycode with bit 7 on release. */
 		if (code < 128)
@@ -139,7 +140,7 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	 * Legacy /dev/events0 contract: while it has readers translated keys
 	 * reach them only, not the console as well.
 	 */
-	if (kbd_mode != KBD_MODE_MEDIUMRAW && input_events_readers_active())
+	if (kbd_mode != K_MEDIUMRAW && input_events_readers_active())
 	{
 		static unsigned int suppressed;
 
@@ -244,7 +245,7 @@ int kbd_set_mode(int mode)
 {
 	unsigned long flags;
 
-	if (mode != KBD_MODE_XLATE && mode != KBD_MODE_MEDIUMRAW)
+	if (mode != K_XLATE && mode != K_MEDIUMRAW)
 		return -EINVAL;
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
 	kbd_mode = mode;
