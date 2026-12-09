@@ -37,6 +37,7 @@
 #include <ir0/pipe_fd.h>
 #include <ir0/memfd.h>
 #include <ir0/overflow.h>
+#include <ir0/atomic.h>
 
 static int devfs_initialized;
 
@@ -47,6 +48,15 @@ static int64_t sys_pipe_install(int pipefd[2], int flags);
 #define MAX_POLL_WAITERS  16
 #define MAX_POLL_NFDS     32
 
+/*
+ * A waiter slot is in use while ->proc is set. The timer tick walks the table
+ * (poll_wake_do() from poll_wake_check_nosched()) and may interrupt a
+ * syscall that fills or empties a slot, since syscalls run with IRQs on
+ * (PREEMPT_NONE, smp-scheduler-design.md D10). So ->proc is published after
+ * every other field and cleared before kfds is freed: the tick never sees a
+ * half-built waiter or a freed fd array. Slots are claimed only by the task
+ * that runs, which is not preempted between the search and the publish.
+ */
 struct poll_waiter {
   process_t *proc;
   struct pollfd *user_fds;
@@ -79,13 +89,14 @@ static int poll_wait_kernel(struct pollfd *kfds, unsigned int nfds,
 	if (!w)
 		return -EAGAIN;
 
-	w->proc = process_get_current();
 	w->user_fds = NULL;
 	w->nfds = nfds;
 	w->kfds = kfds;
 	w->timeout_expire = expire;
 	w->woken = 0;
 	w->ready_count = 0;
+	barrier();
+	w->proc = process_get_current();
 	process_get_current()->poll_waiter = w;
 	set_current_state(PROCESS_BLOCKED);
 	(void)poll_wake_do();
@@ -99,6 +110,7 @@ static int poll_wait_kernel(struct pollfd *kfds, unsigned int nfds,
 	ready = w->ready_count;
 	process_get_current()->poll_waiter = NULL;
 	w->proc = NULL;
+	barrier();
 	w->user_fds = NULL;
 	w->nfds = 0;
 	w->kfds = NULL;
@@ -358,13 +370,14 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
     kfree(kfds);
     return -EAGAIN;
   }
-  w->proc = process_get_current();
   w->user_fds = user_fds;
   w->nfds = nfds;
   w->kfds = kfds;
   w->timeout_expire = expire;
   w->woken = 0;
   w->ready_count = 0;
+  barrier();
+  w->proc = process_get_current();
   process_get_current()->poll_waiter = w;
   set_current_state(PROCESS_BLOCKED);
 
@@ -388,8 +401,9 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   {
     if (w)
     {
-      kfree(w->kfds);
       w->proc = NULL;
+      barrier();
+      kfree(w->kfds);
       w->kfds = NULL;
     }
     process_get_current()->poll_waiter = NULL;
@@ -401,16 +415,18 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   if (w)
   {
     ready = w->ready_count;
-    if (ready >= 0 && w->kfds &&
-        copy_to_user(user_fds, w->kfds, nfds * sizeof(struct pollfd)) != 0)
-      ready = -EFAULT;
-    kfree(w->kfds);
     w->proc = NULL;
+    barrier();
     w->kfds = NULL;
     w->user_fds = NULL;
     w->nfds = 0;
     w->woken = 0;
     w->ready_count = 0;
+    /* The slot is free; the fd array stays this caller's until freed. */
+    if (ready >= 0 &&
+        copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0)
+      ready = -EFAULT;
+    kfree(kfds);
   }
   return (int64_t)ready;
 }
