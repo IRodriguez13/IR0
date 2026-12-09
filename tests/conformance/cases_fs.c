@@ -244,6 +244,26 @@ int fs_unlink_open_file(void)
 	return CONF_PASS;
 }
 
+/*
+ * read(2) and write(2) need the descriptor's access mode, decided at open
+ * (Linux FMODE_READ/FMODE_WRITE), not the file's name or mode now: an
+ * unlinked file still reads and writes.
+ */
+int fs_rw_after_unlink(void)
+{
+	char buf[16];
+	long fd;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_CREAT | O_RDWR, 0644));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "f", 0), 0);
+	EXPECT(S3(SYS_write, fd, hello, HELLO_LEN), HELLO_LEN);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_SET), 0);
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), HELLO_LEN);
+	CHECK(rt_memeq(buf, hello, HELLO_LEN));
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* A rename over an open file takes its name, not its data (Linux iput). */
 int fs_rename_over_open_file(void)
 {

@@ -287,15 +287,6 @@ int64_t sys_write(int fd, const void *buf, size_t count)
     return (int64_t)total;
   }
 
-  /* Check write permissions */
-  {
-    stat_t st;
-
-    if (vfs_stat(fd_table[fd].path, &st) != 0 ||
-        generic_permission(ir0_current_cred(), &st, ACCESS_WRITE) != 0)
-      return -EACCES;
-  }
-
   /* Use VFS file handle if available */
   if (fd_table[fd].vfs_file)
   {
@@ -667,15 +658,6 @@ int64_t sys_read(int fd, void *buf, size_t count)
       if (signal_pending(process_get_current()))
         return -ERESTARTSYS;
     }
-  }
-
-  /* Check read permissions */
-  {
-    stat_t st;
-
-    if (vfs_stat(fd_table[fd].path, &st) != 0 ||
-        generic_permission(ir0_current_cred(), &st, ACCESS_READ) != 0)
-      return -EACCES;
   }
 
   /* Use VFS file handle if available */
