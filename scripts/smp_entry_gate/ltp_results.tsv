@@ -199,7 +199,7 @@ arm64	nice01	PASS
 arm64	nice02	PASS
 arm64	nice03	PASS
 arm64	nice04	FAIL	env:musl-nice-eacces
-arm64	nice05	BROK	gap:arm64-thread-cancel
+arm64	nice05	PASS
 arm64	open01	PASS
 arm64	open02	PASS
 arm64	open03	PASS

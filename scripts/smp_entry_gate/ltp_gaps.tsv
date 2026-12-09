@@ -13,5 +13,4 @@ time-ns	time namespaces (CONFIG_TIME_NS) not implemented	clock_gettime03 clock_n
 path-max	paths over 255 bytes are ENAMETOOLONG; Linux allows PATH_MAX (4096), so LTP's 43-link loop path is ELOOP there	lstat02 readlink03 stat03	fs/namei	large: 4096-byte path buffers through syscall, namei and backends
 pid-reuse	/proc/sys/kernel/pid_max is read-only: pids never wrap below it	fork13	kernel/process	large: pid allocator that wraps at pid_max and skips live pids, pgids and sids
 netns	CLONE_NEWNET and per-namespace /proc/sys/net unsupported	clone09	net	large: network namespaces; approved:maintainer-2026-12-02 after Xfce/Minecraft
-arm64-thread-cancel	arm64 only: the test process ends by SIGKILL when nice05 pthread_cancel()s its two spinning threads (CPU clocks now read; TPASS printed first)	nice05	kernel/signals	small: find the fatal signal behind the group SIGKILL on arm64 (signals owner)
 pid-max-wait	wait4(pid_max + 1) is ESRCH: pid_max reads INT32_MAX, so LTP's pid_max + 1 wraps to INT_MIN, which wait4 rejects with ESRCH since 91064b0a	wait402	kernel/process	small: report a Linux-sized pid_max (pid allocator ceiling), see pid-reuse
