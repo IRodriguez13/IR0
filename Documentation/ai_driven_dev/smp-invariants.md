@@ -54,7 +54,7 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 ### net
 
 - `dhcp_lock` (`net/dhcp.c`, 2b) — `dhcp_state` (xid, offer, ack, nak) and the handler-registered flag.
-- `sock_udp_lock` (`net/sock_udp.c`, 2b) — bound UDP sockets and per-socket RX queues.
+- `sock_udp_lock` (`net/sock_udp.c`, 2a) — bound UDP sockets and per-socket RX queues.
 - `arp_lock` (`net/arp.c`, 2b) — ARP cache and per-interface IP list.
 - `tcp_lock` (`net/tcp.c`, 2b, extern in `net/tcp_internal.h`) — `tcp_wire_*` connection state. Also taken from `net/tcp_cc.c`, `net/tcp_input.c`, and `net/tcp_listen.c`.
 - `udp_lock` (`net/udp.c`, 2b) — UDP port-handler list.
@@ -88,6 +88,7 @@ No function calls `ir0_spin_lock_irqsave` on two different objects in its own bo
 Two different `ir0_spinlock_t` objects:
 
 - `dns_resolve` holds `dns_lock` and calls `udp_register_handler`, which takes `udp_lock`.
+- `sock_udp_install_port_handler` and `sock_udp_unbind_locked` run under `sock_udp_lock` and call `udp_register_handler` / `udp_unregister_handler`, which take `udp_lock`. `udp_lock` is dropped before a handler runs, so the reverse never happens.
 - `input_lock` is held while handlers run, so `evdev_lock`, `mousedev_lock` and `kbd_lock` nest inside it.
 
 The outer lock of each nest is level 2a, the inner 2b; the checker rejects the reverse.
