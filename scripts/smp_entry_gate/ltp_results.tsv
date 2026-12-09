@@ -84,10 +84,10 @@ arm64	fcntl01	PASS
 arm64	fcntl02	PASS
 arm64	fcntl03	PASS
 arm64	fcntl04	PASS
-arm64	fcntl05	FAIL	gap:fcntl-locks
+arm64	fcntl05	PASS
 arm64	fcntl07	PASS
 arm64	fcntl08	PASS
-arm64	fcntl09	FAIL	gap:fcntl-locks
+arm64	fcntl09	PASS
 arm64	fork01	PASS
 arm64	fork03	PASS
 arm64	fork04	PASS
@@ -445,10 +445,10 @@ x86_64	fcntl01	PASS
 x86_64	fcntl02	PASS
 x86_64	fcntl03	PASS
 x86_64	fcntl04	PASS
-x86_64	fcntl05	FAIL	gap:fcntl-locks
+x86_64	fcntl05	PASS
 x86_64	fcntl07	PASS
 x86_64	fcntl08	PASS
-x86_64	fcntl09	FAIL	gap:fcntl-locks
+x86_64	fcntl09	PASS
 x86_64	fork01	PASS
 x86_64	fork03	PASS
 x86_64	fork04	PASS
