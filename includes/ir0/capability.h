@@ -46,3 +46,9 @@ void cap_task_fix_setuid(struct process *p, uint32_t old_uid,
 void cap_bprm_creds_from_file(struct process *p, uint32_t old_euid,
 			      uint32_t old_egid);
 
+/*
+ * Linux cap_task_prctl(): the capability options of prctl(2) (KEEPCAPS,
+ * CAPBSET, SECUREBITS, CAP_AMBIENT). -ENOSYS for any other option.
+ */
+int64_t cap_task_prctl(int option, unsigned long arg2, unsigned long arg3,
+		       unsigned long arg4, unsigned long arg5);

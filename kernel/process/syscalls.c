@@ -28,7 +28,6 @@
 #include <ir0/sched.h>
 #include <ir0/sysfs.h>
 #include <ir0/wait_status.h>
-#include <linux/securebits.h>
 
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
@@ -46,8 +45,6 @@ _Static_assert(offsetof(siginfo_t, _sifields) == 16,
 #define PR_GET_PDEATHSIG 2
 #define PR_GET_DUMPABLE 3
 #define PR_SET_DUMPABLE 4
-#define PR_GET_KEEPCAPS 7
-#define PR_SET_KEEPCAPS 8
 #define PR_SET_NAME 15
 #define PR_SET_TIMERSLACK 29
 #define PR_GET_TIMERSLACK 30
@@ -1094,8 +1091,9 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 }
 
 /*
- * sys_prctl — Linux prctl(2): pdeathsig, dumpable, keepcaps, name,
- * timer slack, child subreaper and no_new_privs.
+ * sys_prctl — Linux prctl(2): pdeathsig, dumpable, name, timer slack,
+ * child subreaper and no_new_privs; cap_task_prctl() serves the
+ * capability options.
  * PR_SET_NO_NEW_PRIVS is one-way: once set it cannot be cleared, and it makes
  * every later execve ignore set-user-ID / set-group-ID bits.
  */
@@ -1129,16 +1127,6 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
     return 0;
   case PR_GET_DUMPABLE:
     return (int64_t)process_get_current()->dumpable;
-  case PR_SET_KEEPCAPS:
-    if (arg2 > 1)
-      return -EINVAL;
-    if (arg2)
-      process_get_current()->securebits |= SECBIT_KEEP_CAPS;
-    else
-      process_get_current()->securebits &= ~SECBIT_KEEP_CAPS;
-    return 0;
-  case PR_GET_KEEPCAPS:
-    return (process_get_current()->securebits & SECBIT_KEEP_CAPS) ? 1 : 0;
   case PR_SET_NAME:
     {
       char comm[sizeof(process_get_current()->comm)];
@@ -1186,7 +1174,11 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
       return -EINVAL;
     return (int64_t)process_get_current()->no_new_privs;
   default:
-    return -EINVAL;
+    {
+      int64_t ret = cap_task_prctl(option, arg2, arg3, arg4, arg5);
+
+      return ret == -ENOSYS ? -EINVAL : ret;
+    }
   }
 }
 

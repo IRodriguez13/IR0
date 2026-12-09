@@ -18,6 +18,7 @@
 #include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
+#include <linux/prctl.h>
 #include <linux/securebits.h>
 #include <string.h>
 
@@ -196,4 +197,97 @@ int64_t sys_capset(cap_user_header_t header, const cap_user_data_t data)
 	p->cap_permitted = permitted;
 	p->cap_ambient &= permitted & inheritable;
 	return 0;
+}
+
+/* Changing these securebits needs CAP_SETPCAP (Linux securebits_need_setpcap()). */
+static bool securebits_need_setpcap(uint32_t old, unsigned long new)
+{
+	const unsigned long unpriv = SECURE_ALL_UNPRIVILEGED |
+				     SECURE_ALL_UNPRIVILEGED << 1;
+	unsigned long changed = old ^ new;
+
+	return !changed || (changed & ~unpriv);
+}
+
+/* PR_CAP_AMBIENT: the ambient set stays within permitted & inheritable. */
+static int64_t cap_prctl_ambient(process_t *p, unsigned long op,
+				 unsigned long cap, unsigned long arg4,
+				 unsigned long arg5)
+{
+	if (op == PR_CAP_AMBIENT_CLEAR_ALL)
+	{
+		if (cap | arg4 | arg5)
+			return -EINVAL;
+		p->cap_ambient = 0;
+		return 0;
+	}
+	if (cap > CAP_LAST_CAP || arg4 || arg5)
+		return -EINVAL;
+	switch (op)
+	{
+	case PR_CAP_AMBIENT_IS_SET:
+		return (p->cap_ambient >> cap) & 1;
+	case PR_CAP_AMBIENT_RAISE:
+		if (!((p->cap_permitted & p->cap_inheritable) >> cap & 1) ||
+		    issecure(p, SECURE_NO_CAP_AMBIENT_RAISE))
+			return -EPERM;
+		p->cap_ambient |= 1ULL << cap;
+		return 0;
+	case PR_CAP_AMBIENT_LOWER:
+		p->cap_ambient &= ~(1ULL << cap);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+int64_t cap_task_prctl(int option, unsigned long arg2, unsigned long arg3,
+		       unsigned long arg4, unsigned long arg5)
+{
+	process_t *p = process_get_current();
+
+	switch (option)
+	{
+	case PR_CAPBSET_READ:
+		if (arg2 > CAP_LAST_CAP)
+			return -EINVAL;
+		return (p->cap_bset >> arg2) & 1;
+	case PR_CAPBSET_DROP:
+		if (!capable(CAP_SETPCAP))
+			return -EPERM;
+		if (arg2 > CAP_LAST_CAP)
+			return -EINVAL;
+		p->cap_bset &= ~(1ULL << arg2);
+		return 0;
+	case PR_SET_SECUREBITS:
+		/* A locked bit cannot change, a lock cannot be cleared. */
+		if ((((p->securebits & SECURE_ALL_LOCKS) >> 1) &
+		     (p->securebits ^ arg2)) ||
+		    (p->securebits & SECURE_ALL_LOCKS & ~arg2) ||
+		    (arg2 & ~(unsigned long)(SECURE_ALL_LOCKS | SECURE_ALL_BITS)))
+			return -EPERM;
+		if (securebits_need_setpcap(p->securebits, arg2) &&
+		    !capable(CAP_SETPCAP))
+			return -EPERM;
+		p->securebits = (uint32_t)arg2;
+		return 0;
+	case PR_GET_SECUREBITS:
+		return p->securebits;
+	case PR_GET_KEEPCAPS:
+		return issecure(p, SECURE_KEEP_CAPS);
+	case PR_SET_KEEPCAPS:
+		if (arg2 > 1)
+			return -EINVAL;
+		if (issecure(p, SECURE_KEEP_CAPS_LOCKED))
+			return -EPERM;
+		if (arg2)
+			p->securebits |= SECBIT_KEEP_CAPS;
+		else
+			p->securebits &= ~SECBIT_KEEP_CAPS;
+		return 0;
+	case PR_CAP_AMBIENT:
+		return cap_prctl_ambient(p, arg2, arg3, arg4, arg5);
+	default:
+		return -ENOSYS;
+	}
 }

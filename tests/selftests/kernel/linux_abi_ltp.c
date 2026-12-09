@@ -1803,3 +1803,87 @@ int ltp_capget_capset(void)
 	EXPECT_ERR(S2(SYS_capset, hdr, &e), EPERM);
 	return CONF_PASS;
 }
+
+#define PR_CAPBSET_READ_ 23
+#define PR_CAPBSET_DROP_ 24
+#define PR_GET_SECUREBITS_ 27
+#define PR_SET_SECUREBITS_ 28
+#define PR_CAP_AMBIENT_ 47
+#define AMB_IS_SET 1
+#define AMB_RAISE 2
+#define AMB_LOWER 3
+#define AMB_CLEAR_ALL 4
+#define SECBIT_NO_CAP_AMBIENT_RAISE_ 0x40
+#define CAP_SETPCAP_ 8
+#define CAPS3 (1UL << CAP_NET_RAW_ | 1UL << CAP_NET_BIND_ | 1UL << CAP_SETPCAP_)
+
+static long ambient(long op, long cap)
+{
+	return S5(SYS_prctl, PR_CAP_AMBIENT_, op, cap, 0, 0);
+}
+
+/* A user with an ambient CAP_NET_BIND_SERVICE execs; the probe's code. */
+static int ambient_exec_child(void)
+{
+	if (S2(SYS_prctl, PR_SET_KEEPCAPS_, 1) != 0 ||
+	    S3(SYS_setresuid, CASE_UID, CASE_UID, CASE_UID) != 0 ||
+	    ambient(AMB_RAISE, CAP_NET_BIND_) != 0)
+		return 1;
+	return exec_caps_probe();
+}
+
+/*
+ * prctl-caps (prctl02, prctl07): PR_CAPBSET_READ/DROP, PR_GET/SET_SECUREBITS
+ * and PR_CAP_AMBIENT with the Linux permission rules; an ambient
+ * capability survives a user's execve.
+ */
+int ltp_prctl_caps(void)
+{
+	long pid;
+	int status;
+
+	EXPECT(S2(SYS_prctl, PR_CAPBSET_READ_, CAP_SETPCAP_), 1);
+	EXPECT_ERR(S2(SYS_prctl, PR_CAPBSET_READ_, 41), EINVAL);
+	EXPECT(S1(SYS_prctl, PR_GET_SECUREBITS_), 0);
+	EXPECT(ambient(AMB_CLEAR_ALL, 0), 0);
+	EXPECT_ERR(ambient(AMB_CLEAR_ALL, 1), EINVAL);
+	EXPECT_ERR(ambient(AMB_IS_SET, -1), EINVAL);
+	EXPECT_ERR(ambient(-1, 0), EINVAL);
+
+	EXPECT(cap_set(CAPS3, CAPS3, CAPS3), 0);
+	EXPECT(S2(SYS_prctl, PR_SET_SECUREBITS_, SECBIT_NO_CAP_AMBIENT_RAISE_), 0);
+	EXPECT_ERR(ambient(AMB_RAISE, CAP_NET_BIND_), EPERM);
+	EXPECT(S2(SYS_prctl, PR_SET_SECUREBITS_, 0), 0);
+	EXPECT(ambient(AMB_RAISE, CAP_NET_BIND_), 0);
+	EXPECT(ambient(AMB_RAISE, CAP_NET_BIND_), 0);
+	EXPECT(ambient(AMB_IS_SET, CAP_NET_BIND_), 1);
+	EXPECT(ambient(AMB_IS_SET, CAP_NET_RAW_), 0);
+	CHECK(read_text("/proc/self/status", g_text, sizeof(g_text)) > 0);
+	CHECK(has_text(g_text, "CapAmb:\t0000000000000400\n"));
+	EXPECT(ambient(AMB_LOWER, CAP_NET_RAW_), 0);
+	EXPECT(ambient(AMB_LOWER, CAP_NET_BIND_), 0);
+	EXPECT(ambient(AMB_IS_SET, CAP_NET_BIND_), 0);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(ambient_exec_child());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	/* Probe: effective == permitted == { CAP_NET_BIND_SERVICE }. */
+	EXPECT(RT_EXITCODE(status), 15);
+
+	/* Leaving the inheritable set drops the ambient bit. */
+	EXPECT(ambient(AMB_RAISE, CAP_NET_BIND_), 0);
+	EXPECT(cap_set(CAPS3, CAPS3, CAPS3 & ~(1UL << CAP_NET_BIND_)), 0);
+	EXPECT(ambient(AMB_IS_SET, CAP_NET_BIND_), 0);
+	EXPECT_ERR(ambient(AMB_RAISE, CAP_NET_BIND_), EPERM);
+
+	EXPECT(S2(SYS_prctl, PR_CAPBSET_DROP_, CAP_NET_RAW_), 0);
+	EXPECT(S2(SYS_prctl, PR_CAPBSET_READ_, CAP_NET_RAW_), 0);
+	/* Without CAP_SETPCAP (prctl02). */
+	EXPECT(cap_set(0, CAPS3, 0), 0);
+	EXPECT_ERR(S2(SYS_prctl, PR_CAPBSET_DROP_, 1), EPERM);
+	EXPECT_ERR(S2(SYS_prctl, PR_SET_SECUREBITS_, 0), EPERM);
+	/* Permitted without inheritable: no ambient raise (prctl07). */
+	EXPECT_ERR(ambient(AMB_RAISE, CAP_NET_RAW_), EPERM);
+	return CONF_PASS;
+}
