@@ -885,12 +885,14 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 	(void)tls;
 	{
 		pid_t pid = fork_with_stack(stack, flags);
-		process_t *child = pid > 0 ? process_find_by_pid(pid) : NULL;
+		process_t *child = pid > 0 ? find_get_task_by_vpid(pid) : NULL;
 		int tid = (int)pid;
 
 		/*
 		 * The child stays blocked until this syscall returns, so the
-		 * tid words are written before it can look at them.
+		 * tid words are written before it can look at them. A copy may
+		 * sleep on a fault while a SIGKILL ends the child: the reference
+		 * keeps it.
 		 */
 		if (!child)
 			return pid;
@@ -905,6 +907,7 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 		/* CLONE_PARENT: the child is the caller's sibling. */
 		if (flags & CLONE_PARENT)
 			child->ppid = process_get_current()->ppid;
+		put_task_struct(child);
 		return pid;
 	}
 }
