@@ -65,7 +65,7 @@ arm64	eventfd05	PASS
 arm64	eventfd06	TCONF	env:no-libaio
 arm64	execve01	PASS
 arm64	execve02	BROK	env:no-shell
-arm64	execve03	FAIL	gap:path-enotdir
+arm64	execve03	PASS
 arm64	execve04	BROK	env:no-shell
 arm64	execve05	BROK	env:no-shell
 arm64	execve06	PASS
@@ -169,7 +169,7 @@ arm64	lseek01	PASS
 arm64	lseek02	PASS
 arm64	lseek07	PASS
 arm64	lstat01	PASS
-arm64	lstat02	FAIL	gap:path-max
+arm64	lstat02	PASS
 arm64	madvise01	FAIL	gap:mm-prot-madvise
 arm64	mkdir02	PASS
 arm64	mkdir03	BROK	env:no-loop-device
@@ -215,7 +215,7 @@ arm64	open13	FAIL	env:ltp-older-linux
 arm64	open14	BROK	env:no-loop-device
 arm64	openat01	PASS
 arm64	openat02	BROK	env:no-loop-device
-arm64	openat03	TCONF	gap:o-tmpfile
+arm64	openat03	BROK	gap:cwd-max
 arm64	openat04	BROK	env:no-loop-device
 arm64	pause01	PASS
 arm64	pause02	PASS
@@ -257,7 +257,7 @@ arm64	read02	PASS
 arm64	read03	PASS
 arm64	read04	PASS
 arm64	readlink01	PASS
-arm64	readlink03	FAIL	gap:path-max
+arm64	readlink03	FAIL	env:musl-readlink-bufsiz0
 arm64	readv01	PASS
 arm64	readv02	PASS
 arm64	rename01	BROK	env:no-loop-device
@@ -312,7 +312,7 @@ arm64	socketpair01	PASS
 arm64	socketpair02	PASS
 arm64	stat01	PASS
 arm64	stat02	PASS
-arm64	stat03	FAIL	gap:path-max
+arm64	stat03	PASS
 arm64	sysinfo01	PASS
 arm64	sysinfo02	PASS
 arm64	sysinfo03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
@@ -426,7 +426,7 @@ x86_64	eventfd05	PASS
 x86_64	eventfd06	TCONF	env:no-libaio
 x86_64	execve01	PASS
 x86_64	execve02	BROK	env:no-shell
-x86_64	execve03	FAIL	gap:path-enotdir
+x86_64	execve03	PASS
 x86_64	execve04	BROK	env:no-shell
 x86_64	execve05	BROK	env:no-shell
 x86_64	execve06	PASS
@@ -530,7 +530,7 @@ x86_64	lseek01	PASS
 x86_64	lseek02	PASS
 x86_64	lseek07	PASS
 x86_64	lstat01	PASS
-x86_64	lstat02	FAIL	gap:path-max
+x86_64	lstat02	PASS
 x86_64	madvise01	FAIL	gap:mm-prot-madvise
 x86_64	mkdir02	PASS
 x86_64	mkdir03	BROK	env:no-loop-device
@@ -576,7 +576,7 @@ x86_64	open13	FAIL	env:ltp-older-linux
 x86_64	open14	BROK	env:no-loop-device
 x86_64	openat01	PASS
 x86_64	openat02	BROK	env:no-loop-device
-x86_64	openat03	TCONF	gap:o-tmpfile
+x86_64	openat03	BROK	gap:cwd-max
 x86_64	openat04	BROK	env:no-loop-device
 x86_64	pause01	PASS
 x86_64	pause02	PASS
@@ -618,7 +618,7 @@ x86_64	read02	PASS
 x86_64	read03	PASS
 x86_64	read04	PASS
 x86_64	readlink01	PASS
-x86_64	readlink03	FAIL	gap:path-max
+x86_64	readlink03	FAIL	env:musl-readlink-bufsiz0
 x86_64	readv01	PASS
 x86_64	readv02	PASS
 x86_64	rename01	BROK	env:no-loop-device
@@ -673,7 +673,7 @@ x86_64	socketpair01	PASS
 x86_64	socketpair02	PASS
 x86_64	stat01	PASS
 x86_64	stat02	PASS
-x86_64	stat03	FAIL	gap:path-max
+x86_64	stat03	PASS
 x86_64	sysinfo01	PASS
 x86_64	sysinfo02	PASS
 x86_64	sysinfo03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc

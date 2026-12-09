@@ -13,3 +13,4 @@ musl-clone-null-stack	clone04	musl clone() with a NULL stack faults in userspace
 musl-nice-eacces	nice04 (arm64)	the aarch64 musl toolchain nice() returns setpriority's EACCES unmapped (x86_64 musl maps it to EPERM); Linux setpriority is EACCES too: toolchain update
 no-ubsan	kill13	test runs only on kernels built with CONFIG_UBSAN_SIGNED_OVERFLOW; IR0 builds without UBSAN: permanent TCONF
 ltp-older-linux	open13	Linux 7.3 allows fchmod/fchown on an O_PATH fd and so does IR0; LTP 20260930 still expects EBADF (FAIL on Linux 7.3 as well)
+musl-readlink-bufsiz0	readlink03	musl readlink() with bufsiz 0 calls the syscall with a 1-byte dummy buffer and returns 0 (checked on Linux: musl ret=0, glibc EINVAL); LTP expects EINVAL, which IR0 returns for the syscall: permanent with musl
