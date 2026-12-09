@@ -99,7 +99,7 @@ arm64	fork09	PASS
 arm64	fork10	PASS
 arm64	fork11	PASS
 arm64	fork13	PASS
-arm64	fork14	TCONF	gap:mm-16t-mmap
+arm64	fork14	TCONF	approved:maintainer-2026-12-10-mm-16t-mmap-deferred
 arm64	fstat02	PASS
 arm64	fstat03	PASS
 arm64	fsync01	BROK	env:no-loop-device
@@ -460,7 +460,7 @@ x86_64	fork09	PASS
 x86_64	fork10	PASS
 x86_64	fork11	PASS
 x86_64	fork13	PASS
-x86_64	fork14	TCONF	gap:mm-16t-mmap
+x86_64	fork14	TCONF	approved:maintainer-2026-12-10-mm-16t-mmap-deferred
 x86_64	fstat02	PASS
 x86_64	fstat03	PASS
 x86_64	fsync01	BROK	env:no-loop-device
