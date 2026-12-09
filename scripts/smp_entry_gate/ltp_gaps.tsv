@@ -2,7 +2,7 @@
 # <id>\t<cause>\t<tests>\t<owner-area>\t<plan: small|large: ...>
 prctl-caps	no PR_SET_CHILD_SUBREAPER, PR_CAP_AMBIENT, capget	prctl02 prctl03 prctl07	kernel/sys	large: capability sets and subreaper reparenting
 fcntl-locks	F_GETLK/F_SETLK return EINVAL	fcntl05 fcntl09	fs/vfs	large: POSIX record lock table
-mm-prot-madvise	madvise ENOSYS, mprotect/sbrk ENOMEM/EINVAL, 16TB mmap	fork14 madvise01 mprotect01 mprotect04 mprotect05 sbrk01	mm	large: VMA split/merge in mprotect, madvise, brk shrink
+mm-16t-mmap	mmap of 16K x 1 GiB private anonymous maps fails: anonymous mmap is populated at once and capped at 256 MiB, and the x86_64 user stack top is 0x7ffff000 (2 GiB of VA)	fork14	mm	large: lazy private anonymous mmap with Linux heuristic overcommit (no 256 MiB cap), an x86_64 user layout up to 47-bit VA; then rerun with a guest of more than 1 GiB (512 MiB TCONFs on Linux too)
 tgkill-sync	tgkill02: a thread past RLIMIT_SIGPENDING still gets SIGRTMIN queued (no EAGAIN)	tgkill02	kernel/signal	small: count queued signals per user against RLIMIT_SIGPENDING
 slow-fork	pipe13: 100 forks exceed 30 s (0.4 s per child)	pipe13	kernel/fork	large: fork/exit cost
 sig-exit-segv	x86_64 SIGSEGV or kill at exit after PASS (signal frames)	rt_sigaction01 rt_sigprocmask01 signal06	arch/x86_64 signal	large: x86_64 signal return/exit path; needs repro

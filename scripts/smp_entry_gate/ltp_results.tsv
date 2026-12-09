@@ -99,7 +99,7 @@ arm64	fork09	PASS
 arm64	fork10	PASS
 arm64	fork11	PASS
 arm64	fork13	BROK	gap:pid-reuse
-arm64	fork14	TCONF	gap:mm-prot-madvise
+arm64	fork14	TCONF	gap:mm-16t-mmap
 arm64	fstat02	PASS
 arm64	fstat03	PASS
 arm64	fsync01	BROK	env:no-loop-device
@@ -170,7 +170,7 @@ arm64	lseek02	PASS
 arm64	lseek07	PASS
 arm64	lstat01	PASS
 arm64	lstat02	PASS
-arm64	madvise01	FAIL	gap:mm-prot-madvise
+arm64	madvise01	PASS
 arm64	mkdir02	PASS
 arm64	mkdir03	BROK	env:no-loop-device
 arm64	mkdir04	PASS
@@ -185,11 +185,11 @@ arm64	mmap05	PASS
 arm64	mmap06	PASS
 arm64	mmap08	PASS
 arm64	mmap09	PASS
-arm64	mprotect01	BROK	gap:mm-prot-madvise
+arm64	mprotect01	PASS
 arm64	mprotect02	PASS
 arm64	mprotect03	PASS
-arm64	mprotect04	BROK	gap:mm-prot-madvise
-arm64	mprotect05	FAIL	gap:mm-prot-madvise
+arm64	mprotect04	PASS
+arm64	mprotect05	PASS
 arm64	munmap01	PASS
 arm64	munmap03	PASS
 arm64	nanosleep01	PASS
@@ -282,7 +282,7 @@ arm64	rt_sigaction02	PASS
 arm64	rt_sigaction03	PASS
 arm64	rt_sigprocmask01	PASS
 arm64	rt_sigprocmask02	PASS
-arm64	sbrk01	FAIL	gap:mm-prot-madvise
+arm64	sbrk01	FAIL	env:musl-sbrk-enomem
 arm64	sbrk02	PASS
 arm64	sched_yield01	PASS
 arm64	select01	PASS
@@ -460,7 +460,7 @@ x86_64	fork09	PASS
 x86_64	fork10	PASS
 x86_64	fork11	PASS
 x86_64	fork13	BROK	gap:pid-reuse
-x86_64	fork14	TCONF	gap:mm-prot-madvise
+x86_64	fork14	TCONF	gap:mm-16t-mmap
 x86_64	fstat02	PASS
 x86_64	fstat03	PASS
 x86_64	fsync01	BROK	env:no-loop-device
@@ -531,7 +531,7 @@ x86_64	lseek02	PASS
 x86_64	lseek07	PASS
 x86_64	lstat01	PASS
 x86_64	lstat02	PASS
-x86_64	madvise01	FAIL	gap:mm-prot-madvise
+x86_64	madvise01	PASS
 x86_64	mkdir02	PASS
 x86_64	mkdir03	BROK	env:no-loop-device
 x86_64	mkdir04	PASS
@@ -546,11 +546,11 @@ x86_64	mmap05	PASS
 x86_64	mmap06	PASS
 x86_64	mmap08	PASS
 x86_64	mmap09	PASS
-x86_64	mprotect01	BROK	gap:mm-prot-madvise
+x86_64	mprotect01	PASS
 x86_64	mprotect02	PASS
 x86_64	mprotect03	PASS
 x86_64	mprotect04	PASS
-x86_64	mprotect05	FAIL	gap:mm-prot-madvise
+x86_64	mprotect05	PASS
 x86_64	munmap01	PASS
 x86_64	munmap03	PASS
 x86_64	nanosleep01	PASS
@@ -643,7 +643,7 @@ x86_64	rt_sigaction02	PASS
 x86_64	rt_sigaction03	PASS
 x86_64	rt_sigprocmask01	BROK	gap:sig-exit-segv
 x86_64	rt_sigprocmask02	PASS
-x86_64	sbrk01	FAIL	gap:mm-prot-madvise
+x86_64	sbrk01	FAIL	env:musl-sbrk-enomem
 x86_64	sbrk02	PASS
 x86_64	sched_yield01	PASS
 x86_64	select01	PASS
