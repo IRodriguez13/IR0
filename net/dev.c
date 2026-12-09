@@ -13,6 +13,7 @@
  * the pseudo filesystems never test which driver is behind a device.
  */
 
+#include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/klog.h>
 #include <ir0/kmem.h>
@@ -260,10 +261,22 @@ int eth_mac_addr(struct net_device *dev, const uint8_t *addr)
 	return 0;
 }
 
+/*
+ * A NIC's interrupt runs the receive path, which transmits too (ACKs, ARP
+ * replies), and syscalls and the idle task poll the same rings with IRQs on
+ * (PREEMPT_NONE, smp-scheduler-design.md D10). The poll runs with IRQs
+ * masked, as Linux runs NAPI with bottom halves off: the interrupt never
+ * enters a driver whose ring a poll left half updated.
+ */
 static void dev_poll_controller(struct net_device *dev)
 {
-	if (dev->netdev_ops->ndo_poll_controller)
-		dev->netdev_ops->ndo_poll_controller(dev);
+	unsigned long flags;
+
+	if (!dev->netdev_ops->ndo_poll_controller)
+		return;
+	flags = irq_save();
+	dev->netdev_ops->ndo_poll_controller(dev);
+	irq_restore(flags);
 }
 
 void net_stack_poll(void)

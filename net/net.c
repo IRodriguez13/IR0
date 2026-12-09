@@ -37,6 +37,7 @@
 #include "dhcp.h"
 #include "dns.h"
 #include "net_internal.h"
+#include <ir0/cpu.h>
 #include <ir0/idle.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
@@ -144,7 +145,15 @@ int net_send(struct net_device *dev, uint16_t ethertype, const uint8_t *dest_mac
      * - Triggering hardware transmission
      * The frame must be fully transmitted or queued before this returns.
      */
+    /*
+     * The NIC's interrupt receives and may transmit (an ACK, an ARP reply)
+     * while a syscall sends with IRQs on (D10). Mask them across the
+     * driver's transmit, as Linux runs dev_queue_xmit() with bottom halves
+     * off, so the interrupt never finds a TX descriptor half claimed.
+     */
+    unsigned long irq_flags = irq_save();
     int ret = dev->netdev_ops->ndo_start_xmit(dev, frame, frame_len);
+    irq_restore(irq_flags);
     klog_debug_fmt("NET", "net_send: ndo_start_xmit returned %d, freeing frame buffer", ret);
 
     /* Free frame buffer. The driver must have copied/DMA'd the frame by now.
