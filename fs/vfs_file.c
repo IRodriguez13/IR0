@@ -25,6 +25,7 @@
 #include <ir0/inode.h>
 #include <ir0/process.h>
 #include <ir0/swap.h>
+#include <string.h>
 #include "vfs_internal.h"
 
 #define VFS_READ_FILE_MAX_BYTES (64U * 1024U * 1024U)
@@ -103,6 +104,85 @@ static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
     vfs_path_release(&nd);
     vfs_fs_op_release();
     return ret;
+}
+
+int vfs_tmpfile(const char *path, int flags, mode_t mode,
+                struct vfs_file **out)
+{
+    const struct ir0_task_cred *cred = ir0_current_cred();
+    char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!name)
+        return -ENOMEM;
+    const struct vfs_inode_ops *iops = NULL;
+    struct inode *dir = NULL;
+    struct inode *inode = NULL;
+    struct vfs_file *f;
+    struct nameidata nd;
+    stat_t st;
+    int ret;
+
+    if (!out)
+        return -EFAULT;
+    if (!cred)
+        return -ESRCH;
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_fs_op_acquire();
+    ret = vfs_path_walk(path, LOOKUP_FOLLOW | LOOKUP_PERM, &nd);
+    if (ret == 0)
+    {
+        dir = nd.dentry->d_inode;
+        iops = nd.dentry->d_sb->s_op->iops;
+        ret = S_ISDIR(dir->i_mode) ? inode_stat(dir, &st) : -ENOTDIR;
+    }
+    /* Linux do_tmpfile(): mnt_want_write(), then vfs_tmpfile(). */
+    if (ret == 0 && vfs_mount_is_readonly(nd.path))
+        ret = -EROFS;
+    if (ret == 0 && generic_permission(cred, &st,
+                                       ACCESS_WRITE | ACCESS_EXEC) != 0)
+        ret = -EACCES;
+    if (ret == 0 && !iops->tmpfile)
+        ret = -EOPNOTSUPP;
+    if (ret == 0)
+        ret = iops->tmpfile(dir, S_IFREG | (mode & 07777 & ~cred->umask),
+                            &st);
+    if (ret == 0)
+    {
+        inode = iget(dir->i_sb, nd.path, &st);
+        if (!inode)
+        {
+            struct inode lost = { .i_sb = dir->i_sb, .i_ino = st.st_ino,
+                                  .i_mode = S_IFREG };
+
+            if (iops->evict)
+                iops->evict(&lost);
+            ret = -ENOMEM;
+        }
+    }
+    if (ret == 0)
+    {
+        /* Nameless: the last iput() evicts it unless linkat() names it. */
+        inode_state_change(inode, I_ORPHAN |
+                           ((flags & IR0_O_EXCL) ? 0 : I_LINKABLE), 0);
+        /* What /proc/<pid>/fd/<n> shows, as Linux d_path(). */
+        snprintf(name, VFS_PATH_MAX, "%s/#%lu (deleted)",
+                 strcmp(nd.path, "/") == 0 ? "" : nd.path,
+                 (unsigned long)st.st_ino);
+    }
+    vfs_path_release(&nd);
+    vfs_fs_op_release();
+    if (ret != 0)
+        return ret;
+    f = vfs_file_alloc(name, flags);
+    if (!f)
+    {
+        iput(inode);
+        return -ENOMEM;
+    }
+    f->inode = inode;
+    *out = f;
+    return 0;
 }
 
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)

@@ -174,6 +174,14 @@ int vfs_sync(void);
 
 /* File operations — @flags must be IR0_O_* (see includes/ir0/open_flags.h) */
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out);
+/*
+ * open(2) O_TMPFILE (Linux do_tmpfile()): an unnamed regular file with
+ * @mode (umask applied) on the filesystem of directory @path, opened with
+ * @flags. EOPNOTSUPP where the filesystem has no iops->tmpfile. Without
+ * IR0_O_EXCL in @flags, vfs_link_inode() may give it a name.
+ */
+int vfs_tmpfile(const char *path, int flags, mode_t mode,
+                struct vfs_file **out);
 int vfs_read(struct vfs_file *f, char *buf, size_t count);
 int vfs_write(struct vfs_file *f, const char *buf, size_t count);
 int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset);
@@ -215,6 +223,13 @@ int vfs_mkdir(const char *path, int mode);
 int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);
 int vfs_link(const char *oldpath, const char *newpath);
+/*
+ * Linux vfs_link() for the inode of an open file (linkat(2) with
+ * AT_EMPTY_PATH or through /proc/<pid>/fd/<n>): the name @newpath for
+ * @inode. A file with no name left is ENOENT unless it is a linkable
+ * O_TMPFILE file; EPERM when the filesystem cannot (no iops->link).
+ */
+int vfs_link_inode(struct inode *inode, const char *newpath);
 int vfs_rename(const char *oldpath, const char *newpath);
 int vfs_symlink(const char *target, const char *linkpath);
 /*

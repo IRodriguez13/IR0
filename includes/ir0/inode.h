@@ -41,6 +41,8 @@ struct super_block
 
 /* i_state: the last name is gone; the last iput() evicts the file. */
 #define I_ORPHAN 1u
+/* i_state: an O_TMPFILE file without O_EXCL: linkat(2) may name it. */
+#define I_LINKABLE 2u
 
 /*
  * One file of one filesystem with inode operations (vfs_ops.iops), named
@@ -84,6 +86,9 @@ void iput(struct inode *inode);
  * returned inode alive until it is released.
  */
 struct inode *inode_orphan(struct super_block *sb, ino_t ino);
+/* Set then clear i_state bits of @inode (I_ORPHAN, I_LINKABLE). */
+void inode_state_change(struct inode *inode, unsigned int set,
+			unsigned int clear);
 
 /*
  * File I/O through an inode (fs-op lock taken inside). They keep the

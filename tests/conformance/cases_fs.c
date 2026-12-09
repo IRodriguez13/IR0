@@ -1066,6 +1066,97 @@ int fs_path_max(void)
 	return CONF_PASS;
 }
 
+/* /proc/self/fd/@fd of the caller, in @out. */
+static const char *self_fd_path(char *out, size_t cap, long fd)
+{
+	out[0] = '\0';
+	rt_cat(out, cap, "/proc/self/fd/");
+	rt_catn(out, cap, fd);
+	return out;
+}
+
+/*
+ * open(2) O_TMPFILE (Linux do_tmpfile(), LTP openat03): an unnamed file in
+ * the directory's filesystem, umask applied, link count 0, kept by its
+ * descriptor after its directory is gone; linkat(2) names it through
+ * /proc/self/fd or AT_EMPTY_PATH unless it was opened O_EXCL. MINIX has
+ * no tmpfile operation: EOPNOTSUPP, as Linux minix.
+ */
+int fs_o_tmpfile(void)
+{
+	char dir[256];
+	char name[256];
+	char link[64];
+	char buf[8];
+	struct stat st;
+	long fd, fd2, fd3;
+
+	(void)S1(SYS_umask, 022);
+	if (S4(SYS_newfstatat, AT_FDCWD, "/proc/self", &st, 0) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	}
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, ".", O_TMPFILE | O_RDWR, 0600),
+		   EOPNOTSUPP);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, ".", O_TMPFILE | O_RDONLY, 0600),
+		   EINVAL);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, ".",
+		      O_TMPFILE | O_CREAT | O_RDWR, 0600), EINVAL);
+	CHECK(S2(SYS_getcwd, dir, sizeof(dir) - 8) > 0);
+	rt_cat(dir, sizeof(dir), "/t");
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, dir, 0777), 0);
+	EXPECT(S5(SYS_mount, "tmpfs", dir, "tmpfs", 0, 0), 0);
+	EXPECT(S1(SYS_chdir, dir), 0);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_CREAT | O_WRONLY, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "f", O_TMPFILE | O_RDWR, 0600),
+		   ENOTDIR);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0700), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "d", O_TMPFILE | O_RDWR, 0666));
+	/* The directory stays empty: it can go while the file lives. */
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "d", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_write, fd, "hello", 5), 5);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	CHECK(S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0644);
+	CHECK(st.st_size == 5 && st.st_nlink == 0);
+	EXPECT(S4(SYS_pread64, fd, buf, 5, 0), 5);
+	CHECK(buf[0] == 'h' && buf[4] == 'o');
+	CHECK(S4(SYS_readlinkat, AT_FDCWD, self_fd_path(link, sizeof(link), fd),
+		 name, sizeof(name)) > 0);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, self_fd_path(link, sizeof(link), fd),
+		  AT_FDCWD, "named", AT_SYMLINK_FOLLOW), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "named", &st, 0), 0);
+	CHECK(st.st_size == 5 && st.st_nlink == 1);
+	EXPECT_ERR(S5(SYS_linkat, AT_FDCWD,
+		      self_fd_path(link, sizeof(link), fd), AT_FDCWD, "named",
+		      AT_SYMLINK_FOLLOW), EEXIST);
+
+	OK(fd2, S4(SYS_openat, AT_FDCWD, ".", O_TMPFILE | O_WRONLY | O_EXCL,
+		   0600));
+	EXPECT_ERR(S5(SYS_linkat, AT_FDCWD,
+		      self_fd_path(link, sizeof(link), fd2), AT_FDCWD, "excl",
+		      AT_SYMLINK_FOLLOW), ENOENT);
+	OK(fd3, S4(SYS_openat, AT_FDCWD, ".", O_TMPFILE | O_WRONLY, 07777));
+	EXPECT(S5(SYS_linkat, fd3, "", AT_FDCWD, "byfd", AT_EMPTY_PATH), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "byfd", &st, 0), 0);
+	CHECK((st.st_mode & 07777) == 07755);
+
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, fd2), 0);
+	EXPECT(S1(SYS_close, fd3), 0);
+	/* The named ones outlive their descriptors. */
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "named", &st, 0), 0);
+	CHECK(st.st_size == 5);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "named", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "byfd", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "f", 0), 0);
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S2(SYS_umount2, dir, 0), 0);
+	return CONF_PASS;
+}
+
 /*
  * A symlink is resolved by walking its target: every directory on the
  * way needs search permission, the target's included (may_lookup()).

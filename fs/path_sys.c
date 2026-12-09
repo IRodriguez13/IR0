@@ -23,6 +23,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/path.h>
 #include <ir0/path_user.h>
+#include <ir0/procfs.h>
 #include <ir0/cred.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/stat.h>
@@ -407,10 +408,37 @@ int64_t sys_chown(const char *path, uid_t owner, gid_t group)
 #define LINKAT_AT_EMPTY_PATH 0x1000
 
 /*
+ * linkat(2) of the caller's open file @fd (AT_EMPTY_PATH, or a followed
+ * /proc/<pid>/fd/<n> magic link): the file itself gets the name
+ * @new_resolved, even one with no name left (an O_TMPFILE file).
+ */
+static int64_t linkat_open_file(int fd, const char *new_resolved)
+{
+  fd_entry_t *fd_table = get_process_fd_table();
+  fd_entry_t *e;
+  struct vfs_file *f;
+
+  if (fd == IR0_AT_FDCWD)
+    return -EPERM; /* the cwd: a directory */
+  if (!fd_table || fd < 0 || fd >= ir0_fd_span() || !fd_table[fd].in_use)
+    return -EBADF;
+  e = &fd_table[fd];
+  /* Pipes, sockets and the other anonymous files live on no mount here. */
+  if (e->is_pipe || e->is_socket || e->is_epoll || e->is_memfd ||
+      e->is_eventfd || e->is_timerfd || e->is_devfs || !e->vfs_file)
+    return -EXDEV;
+  f = (struct vfs_file *)e->vfs_file;
+  if (f->inode)
+    return vfs_link_inode(f->inode, new_resolved);
+  return vfs_link(e->path, new_resolved);
+}
+
+/*
  * sys_linkat - linkat(2): give the file at @oldpath a second name. Without
- * AT_SYMLINK_FOLLOW a symlink is linked itself. AT_EMPTY_PATH needs
- * CAP_DAC_READ_SEARCH, which nobody has here, so an empty path stays
- * ENOENT as on Linux without the capability.
+ * AT_SYMLINK_FOLLOW a symlink is linked itself; with it a /proc/<pid>/fd/<n>
+ * link of the caller names its open file. AT_EMPTY_PATH links the open
+ * file @olddirfd and needs CAP_DAC_READ_SEARCH (root here); without it an
+ * empty path stays ENOENT.
  */
 int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
                    const char *newpath, int flags)
@@ -421,6 +449,8 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
   char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!new_resolved)
     return -ENOMEM;
+  pid_t pid;
+  int fd;
   int rc;
 
   if (!process_get_current())
@@ -428,12 +458,36 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
   if (flags & ~(LINKAT_AT_SYMLINK_FOLLOW | LINKAT_AT_EMPTY_PATH))
     return -EINVAL;
 
+  if (flags & LINKAT_AT_EMPTY_PATH)
+  {
+    char first;
+
+    if (!oldpath || copy_from_user(&first, oldpath, sizeof(first)) != 0)
+      return -EFAULT;
+    if (first == '\0')
+    {
+      if (!ir0_cred_is_root())
+        return -ENOENT;
+      rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
+                               VFS_PATH_MAX);
+      return rc != 0 ? rc : linkat_open_file(olddirfd, new_resolved);
+    }
+  }
+
   rc = ir0_resolve_path_at(olddirfd, oldpath, old_resolved,
                            VFS_PATH_MAX);
   if (rc != 0)
     return rc;
   if (flags & LINKAT_AT_SYMLINK_FOLLOW)
   {
+    /* Linux proc_fd_link(): the magic link is the open file. */
+    if (proc_fd_link_parse(old_resolved, &pid, &fd) == 0 &&
+        (pid <= 0 || pid == process_get_current()->task.pid))
+    {
+      rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
+                               VFS_PATH_MAX);
+      return rc != 0 ? rc : linkat_open_file(fd, new_resolved);
+    }
     rc = vfs_follow_symlinks(old_resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;

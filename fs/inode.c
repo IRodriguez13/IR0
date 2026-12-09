@@ -230,6 +230,16 @@ struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 	return inode;
 }
 
+void inode_state_change(struct inode *inode, unsigned int set,
+			unsigned int clear)
+{
+	unsigned long flags;
+
+	flags = ir0_spin_lock_irqsave(&icache_lock);
+	inode->i_state = (inode->i_state | set) & ~clear;
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+}
+
 /* Backend I/O of @inode without the page cache. fs-op lock held. */
 static int inode_raw_read(struct inode *inode, void *buf, size_t count,
 			  size_t *done, off_t offset)

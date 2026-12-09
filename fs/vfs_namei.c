@@ -721,6 +721,57 @@ int vfs_link(const char *oldpath, const char *newpath)
     return vfs_ops_link(ops, oldpath, newpath);
 }
 
+int vfs_link_inode(struct inode *inode, const char *newpath)
+{
+    char *rnew __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rnew)
+        return -ENOMEM;
+    const struct vfs_inode_ops *iops;
+    struct nameidata nd;
+    stat_t st;
+    int ret;
+
+    if (!inode)
+        return -EBADF;
+    ret = vfs_validate_path(newpath);
+    if (ret == 0)
+        ret = vfs_resolve_dirs(newpath, rnew, VFS_PATH_MAX);
+    if (ret != 0)
+        return ret;
+    if (S_ISDIR(inode->i_mode))
+        return -EPERM;
+    if (vfs_stat(rnew, &st) == 0)
+        return -EEXIST;
+    ret = may_create(rnew);
+    if (ret != 0)
+        return ret;
+    if (vfs_mount_is_readonly(rnew))
+        return -EROFS;
+
+    iops = inode->i_sb->s_op->iops;
+    vfs_fs_op_acquire();
+    ret = vfs_path_walk(rnew, LOOKUP_PARENT, &nd);
+    if (ret == 0 && nd.dentry->d_sb != inode->i_sb)
+        ret = -EXDEV;
+    if (ret == 0 && !iops->link)
+        ret = -EPERM;
+    if (ret == 0)
+        ret = inode_stat(inode, &st);
+    /* Linux: a file that lost its last name stays nameless. */
+    if (ret == 0 && st.st_nlink == 0 && !(inode->i_state & I_LINKABLE))
+        ret = -ENOENT;
+    if (ret == 0)
+        ret = iops->link(inode, nd.dentry->d_inode, nd.last);
+    if (ret == 0)
+    {
+        inode_state_change(inode, 0, I_ORPHAN | I_LINKABLE);
+        vfs_dcache_invalidate(rnew);
+    }
+    vfs_path_release(&nd);
+    vfs_fs_op_release();
+    return ret;
+}
+
 int vfs_symlink(const char *target, const char *linkpath)
 {
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);

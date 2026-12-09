@@ -35,6 +35,15 @@ struct inode;
  * frees it when the inode goes. @evict frees a file whose link count is 0
  * when the VFS drops its last reference (see inode_orphan() in
  * <ir0/inode.h>).
+ *
+ * @tmpfile (optional, Linux inode_operations.tmpfile) makes a regular
+ * file with no name and link count 0 on the filesystem of directory
+ * @dir, with @mode (S_IFREG and the permission bits, umask applied),
+ * owned by the caller, and fills @st; @evict frees it after its last
+ * reference unless @link named it. NULL: O_TMPFILE is EOPNOTSUPP there.
+ * @link (optional, Linux inode_operations.link) gives @inode the new
+ * name @name, which the VFS has checked is free, in directory @dir of
+ * the same filesystem: what linkat(2) of an open file uses.
  */
 struct vfs_inode_ops {
 	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
@@ -47,6 +56,8 @@ struct vfs_inode_ops {
 	int (*truncate)(struct inode *inode, size_t length);
 	void (*evict)(struct inode *inode);
 	void (*release)(struct inode *inode);
+	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);
+	int (*link)(struct inode *inode, struct inode *dir, const char *name);
 };
 
 /*

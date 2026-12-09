@@ -1457,6 +1457,62 @@ static void tmpfs_ievict(struct inode *inode)
         tmpfs_file_free(file);
 }
 
+/*
+ * vfs_inode_ops.tmpfile (Linux shmem_tmpfile()): a file in no directory,
+ * link count 0, freed by tmpfs_ievict() unless tmpfs_ilink() names it.
+ */
+static int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
+{
+    tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
+    tmpfs_inode_t *node = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
+    const struct ir0_task_cred *cr = ir0_current_cred();
+    tmpfs_file_t *file;
+
+    if (!node || !node->is_dir)
+        return -ENOTDIR;
+    file = kmalloc(sizeof(*file));
+    if (!file)
+        return -ENOMEM;
+    file->ino = ++tmpfs_last_ino;
+    file->mode = (uint16_t)(S_IFREG | (mode & 07777));
+    file->uid = cr ? cr->euid : ROOT_UID;
+    file->gid = cr ? cr->egid : ROOT_GID;
+    file->mtime = clock_get_current_time();
+    file->nlink = 0;
+    file->sb = tmpfs;
+    file->hnext = *tmpfs_file_slot(file->ino);
+    *tmpfs_file_slot(file->ino) = file;
+    tmpfs_file_stat(file, st);
+    return 0;
+}
+
+/* vfs_inode_ops.link: the name @name in @dir for the open file @inode. */
+static int tmpfs_ilink(struct inode *inode, struct inode *dir,
+                       const char *name)
+{
+    tmpfs_data_t *tmpfs = dir->i_sb->s_fs_info;
+    tmpfs_inode_t *parent = tmpfs_dir_by_ino(tmpfs, dir->i_ino);
+    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_inode_t *dst;
+
+    if (!parent || !parent->is_dir)
+        return -ENOTDIR;
+    if (!file)
+        return -EPERM;
+    if (strlen(name) > TMPFS_MAX_NAME_LEN)
+        return -ENAMETOOLONG;
+    dst = tmpfs_alloc_inode(tmpfs);
+    if (!dst)
+        return -ENOSPC;
+    dst->is_dir = false;
+    dst->file = file;
+    file->nlink++;
+    strncpy(dst->name, name, TMPFS_MAX_NAME_LEN);
+    dst->name[TMPFS_MAX_NAME_LEN] = '\0';
+    tmpfs_add_child(parent, dst);
+    return 0;
+}
+
 static int tmpfs_fill_super(struct super_block *vsb, const char *dir)
 {
     tmpfs_data_t *tmpfs = tmpfs_get_instance(dir);
@@ -1475,6 +1531,8 @@ static const struct vfs_inode_ops tmpfs_inode_ops = {
     .write    = tmpfs_iwrite,
     .truncate = tmpfs_itruncate,
     .evict    = tmpfs_ievict,
+    .tmpfile  = tmpfs_itmpfile,
+    .link     = tmpfs_ilink,
 };
 
 int tmpfs_statfs(const char *path, struct ir0_statfs *buf)

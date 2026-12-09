@@ -427,6 +427,58 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
   return -ELOOP;
 }
 
+/* Fill the slot @e for the open file @vfs_file of @path. */
+static void open_fd_install(fd_entry_t *e, const char *path, int flags,
+                            struct vfs_file *vfs_file)
+{
+  e->in_use = true;
+  strncpy(e->path, path, sizeof(e->path) - 1);
+  e->path[sizeof(e->path) - 1] = '\0';
+  e->flags = flags;
+  e->fd_flags = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
+  e->vfs_file = vfs_file;
+  if (flags & O_DIRECTORY)
+    e->offset = 0;
+  else
+    e->offset = vfs_file ? vfs_file->pos : 0;
+  e->is_pipe = false;
+  e->is_socket = false;
+  fd_entry_devfs_unbind(e);
+  e->is_epoll = false;
+  e->pipe_end = -1;
+  fd_slot_note_created(e);
+}
+
+/*
+ * open(2) O_TMPFILE (Linux build_open_flags(), do_tmpfile()): O_TMPFILE
+ * carries O_DIRECTORY and takes no O_CREAT; the file must be writable.
+ * The descriptor is a regular file: it keeps neither flag.
+ */
+static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
+{
+  struct vfs_file *vfs_file = NULL;
+  int accmode = ir0_flags & O_ACCMODE;
+  fd_entry_t *fd_table;
+  int64_t ret;
+  int fd;
+
+  if (!(ir0_flags & IR0_O_DIRECTORY) || (ir0_flags & IR0_O_CREAT) ||
+      (accmode != O_WRONLY && accmode != O_RDWR))
+    return -EINVAL;
+  ir0_flags &= ~(IR0_O_TMPFILE | IR0_O_DIRECTORY);
+  fd = fd_alloc_lowest(0);
+  if (fd < 0)
+    return fd;
+  fd_table = get_process_fd_table();
+  if (!fd_table)
+    return -ESRCH;
+  ret = vfs_tmpfile(dir, ir0_flags, mode, &vfs_file);
+  if (ret != 0)
+    return ret;
+  open_fd_install(&fd_table[fd], vfs_file->path, ir0_flags, vfs_file);
+  return fd;
+}
+
 static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
                                      int linux_open_flags, mode_t mode,
                                      int dirfd_dbg)
@@ -446,6 +498,8 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
     return -EINVAL;
 
   flags = ir0_flags;
+  if (flags & IR0_O_TMPFILE)
+    return open_tmpfile_fd(path_to_use, flags, mode);
 
   /* open(2) O_NOFOLLOW: a symlink as the last component is ELOOP. */
   if (ir0_flags & IR0_O_NOFOLLOW)
@@ -641,23 +695,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
     }
   }
 
-  fd_table[fd].in_use = true;
-  strncpy(fd_table[fd].path, path_to_use, sizeof(fd_table[fd].path) - 1);
-  fd_table[fd].path[sizeof(fd_table[fd].path) - 1] = '\0';
-  fd_table[fd].flags = flags;
-  fd_table[fd].fd_flags = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-  fd_table[fd].vfs_file = vfs_file;
-  if (flags & O_DIRECTORY)
-    fd_table[fd].offset = 0;
-  else
-    fd_table[fd].offset = vfs_file ? vfs_file->pos : 0;
-  fd_table[fd].is_pipe = false;
-  fd_table[fd].is_socket = false;
-  fd_entry_devfs_unbind(&fd_table[fd]);
-  fd_table[fd].is_epoll = false;
-  fd_table[fd].pipe_end = -1;
-  fd_slot_note_created(&fd_table[fd]);
-
+  open_fd_install(&fd_table[fd], path_to_use, flags, vfs_file);
   return fd;
 }
 
