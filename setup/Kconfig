@@ -490,7 +490,8 @@ menu "Debugging"
           (smp-scheduler-design.md D8). Taking a lock whose level is not
           above every lock held, or switching tasks with a lock held,
           panics. Costs a short scan of the held-lock stack per lock;
-          on by default so kernel-tests and smokes enforce the order.
+          on by default so kernel-tests and smokes enforce the order;
+          off in the product configs (desktop, hub, watch).
 
     config DEBUG_FORK
         bool "Fork path debug output"
