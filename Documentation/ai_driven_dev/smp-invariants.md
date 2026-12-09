@@ -16,12 +16,7 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 
 `rq_lock()` and `rq_unlock()` live in `sched/core.h`. Today they are `irq_save()` and `irq_restore()`. No `ir0_spinlock_t` backs them.
 
-`CONFIG_SCHEDULER` links one policy file (`sched/core.h`, `Makefile`). The policy files call `rq_lock()`:
-
-- `sched/rr.c` (`rr`): `sched_add`, `sched_remove`, `sched_pick_next`, `sched_count_runnable`, `sched_promote`. `sched_selftest` does not.
-- `sched/prio.c` (`prio`): the same five, plus `sched_selftest`.
-
-`sched/core.c` is not a policy file. `sched_switch_to()` calls `rq_lock()`. `schedule()` calls `sched_pick_next()` (which takes and drops the lock) and then `sched_switch_to()`.
+`CONFIG_SCHEDULER` links one policy file (`sched/core.h`, `Makefile`). Policy files never take the lock: `sched/core.c` takes `rq_lock()` in `sched_add`, `sched_remove`, `sched_promote`, `sched_count_runnable`, `init_idle`, `schedule`, `sched_switch_to`, `try_to_wake_up`, `wake_up_new_task`, `resched_curr` and `sched_take_resched`, and calls the policy (`policy_enqueue`, `policy_dequeue`, `policy_promote`, `policy_nr_runnable`, `policy_pick_next`) with it held. The policy queues are fields of `struct rq` and link the `struct sched_entity` embedded in `task_t`, so nothing allocates under the lock (arch-guard check 34). `rq->idle` is never queued; `pick_next_task()` returns it when the policy has nothing.
 
 ## ir0_spinlock_t objects
 
