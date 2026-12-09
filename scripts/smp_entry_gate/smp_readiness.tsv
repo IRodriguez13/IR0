@@ -1,7 +1,7 @@
 # id<TAB>design debt SMP needs resolved<TAB>status(open|partial|done)<TAB>note
 # Informational: reported by `make smp-entry-gate`, never a pass/fail criterion.
 irq-off-syscalls	syscalls run with interrupts off (stime is always 0)	open	smp-scheduler-design.md D10/P8: PREEMPT_NONE syscalls (IRQs on, no kernel preemption), tick charges stime; before S4 IPIs
-global-rq-lock	a single global rq_lock serializes the scheduler	partial	smp-scheduler-design.md P1 handover (done), P4 struct rq, S5 per-CPU rq locks (D1-D4)
+global-rq-lock	a single global rq_lock serializes the scheduler	partial	smp-scheduler-design.md P1 handover (done), P4 struct rq (done), S5 per-CPU rq locks (D1-D4)
 zombie-until-init	exiting threads stay zombies until init reaps them	open	smp-scheduler-design.md D6/P5: stack and sched ref released in finish_task_switch, reap drops only the registry ref
 fs-ops-path-strings	fs backend ops take path strings	open	ops by (dir inode, name)
 no-wx	no W^X: the arm64 kernel image is mapped RWX	open	split text/rodata/data permissions
@@ -11,6 +11,6 @@ global-state-hygiene	global_state inventory hygiene	open	keep global_state.tsv c
 rq-lock-handover	rq lock and IRQ flags are held across switch_to; no on_cpu, switch_to returns no last	done	smp-scheduler-design.md D1-D2/P1: prepare/finish_task_switch, schedule_tail (ktest sched_finish_switch)
 current-process-global	current_process is one global pointer (81 files)	done	smp-scheduler-design.md D5/P2: process_get_current() reads cpu_local()->current_task via asm/current.h; arch-guard retires current_process
 open-coded-wakeup	42 sites make a task READY by hand; blocked tasks stay queued	done	smp-scheduler-design.md D3/P3: try_to_wake_up()/wake_up_process() in sched/core.c, schedule() dequeues a BLOCKED task, per-task need_resched (ktest sched_wake_before_schedule; arch-guard sched-ready-owner)
-idle-by-comm	the idle task is found by comm "idle"; policies allocate under rq_lock	open	smp-scheduler-design.md D4,D7/P4: per-CPU rq->idle, embedded sched entity
+idle-by-comm	the idle task is found by comm "idle"; policies allocate under rq_lock	done	smp-scheduler-design.md D4,D7/P4: rq->idle via init_idle()/is_idle_task(), sched_entity embedded in task_t (selftest sched_idle_name)
 process-refcount	process_t has no refcount; reap frees a task another CPU may still run	open	smp-scheduler-design.md D6/P5: usage refcount, release after finish_task_switch
 recursive-locks	ipc_lock and sock_icmp_lock are taken recursively; pmm_lock->registry inversion	open	smp-scheduler-design.md D8/P6-P7: remove recursion, enforce lock order
