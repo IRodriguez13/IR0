@@ -284,12 +284,13 @@ Rules:
   functions stay the one entry point.
 - Done in P6: `files_struct`, `mm_struct` and `sighand_struct` count
   references with `refcount_t`; their locks are gone from the order.
-- For P7: every `ir0_spinlock_t` already keeps a holder depth, and
-  `ir0_spin_violations` counts a recursive acquisition or
-  `process_registry_lock()` under another lock (`ir0_spin_held`). P7 adds
-  the level to the lock object, a per-CPU stack of held levels, and turns
-  the counter into a panic in the debug build. `ir0_spin_held` assumes no
-  lock is held across `schedule()`; P7 should assert that too.
+- Done in P7: every `ir0_spinlock_t` is defined with its level
+  (`IR0_SPINLOCK_INIT`, arch-guard `[spinlock-level]`); level 2 splits
+  into 2a (`input_lock`, `dns_lock`, which hold another level-2 lock) and
+  2b. With `CONFIG_DEBUG_LOCK_ORDER` a stack of held locks (per CPU) makes
+  a lower-or-equal acquisition, or a lock held across a context switch,
+  panic (smp-invariants "Lock-order checker"). The rq lock gets level 5
+  when it becomes an `ir0_spinlock_t` in `sched/core.h`.
 - `smp-invariants.md` stays the inventory; the order lives here and moves
   there once P7 enforces it.
 
