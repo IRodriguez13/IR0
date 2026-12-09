@@ -85,6 +85,8 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_task_exit_wait_loop, "task_exit_wait_loop", 1 },
 	{ ktest_task_killed_pending_child_stays_dead,
 	  "task_killed_pending_child_stays_dead", 1 },
+	{ ktest_task_reaped_pending_child_stays_referenced,
+	  "task_reaped_pending_child_stays_referenced", 1 },
 	{ ktest_proc_blockdevices_contract, "proc_blockdevices_contract", 1 },
 	{ ktest_proc_cpuinfo_contract, "proc_cpuinfo_contract", 1 },
 	{ ktest_proc_version_contract, "proc_version_contract", 1 },

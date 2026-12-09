@@ -21,6 +21,7 @@
 #include <ir0/percpu.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
+#include <ir0/refcount.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/wait_status.h>
@@ -284,5 +285,75 @@ void ktest_task_killed_pending_child_stays_dead(void)
 	/* The parent's fork exit wakes it, or the parent dies too. */
 	life_killed_pending_child_stays_dead(0);
 	life_killed_pending_child_stays_dead(1);
+	KTEST_END();
+}
+
+/*
+ * A multi-threaded parent forks; while the forking thread sleeps in the
+ * syscall exit, only the pending child is SIGKILLed and a sibling thread's
+ * wait4 reaps it (the holder runs that wait here: a thread group shares its
+ * children). The next finish_task_switch() drops the child's scheduler
+ * reference. The parent's pending slot must still own a reference, or its
+ * fork exit (@abort 0) or its death (@abort 1) wakes a freed process_t.
+ */
+static void life_reaped_pending_child_stays_referenced(int abort)
+{
+	process_t *holder = life_holder;
+	arch_task_context_t saved_arch = holder->task.arch;
+	arch_syscall_frame_t saved_frame = holder->syscall_frame;
+	int saved_mode = holder->mode;
+	process_t *child;
+	int status = -1;
+	int live;
+	pid_t pid;
+
+	holder->mode = USER_MODE;
+	pid = fork_with_stack(NULL, 0);
+	holder->mode = saved_mode;
+	holder->syscall_frame = saved_frame;
+	holder->task.arch = saved_arch;
+	child = pid > 0 ? process_find_by_pid(pid) : NULL;
+	KASSERT(child != NULL);
+	if (!child)
+		return;
+	KASSERT(holder->fork_pending_child == child);
+
+	KASSERT_EQ(send_signal(pid, SIGKILL), 0);
+	KASSERT_EQ(process_wait(pid, &status, 0), pid);
+	KASSERT(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	/* What the next finish_task_switch() runs: off-CPU, off-rq. */
+	process_free_released();
+
+	/*
+	 * Only the slot's reference may be left. Red: the release dropped
+	 * the last one and freed the process_t; nothing allocated since, so
+	 * the stale count still reads 0. Never wake freed memory.
+	 */
+	live = refcount_read(&child->usage) == 1;
+	KASSERT(live);
+	if (!live)
+	{
+		holder->fork_pending_child = NULL;
+		return;
+	}
+	if (abort)
+		process_fork_abort_pending_on_exit(holder);
+	else
+		process_fork_wake_pending(holder);
+	KASSERT(holder->fork_pending_child == NULL);
+}
+
+void ktest_task_reaped_pending_child_stays_referenced(void)
+{
+	KTEST_BEGIN("task_reaped_pending_child_stays_referenced");
+	life_holder = process_get_current();
+	KASSERT(life_holder != NULL && process_pgd(life_holder) != NULL);
+	if (!life_holder || !process_pgd(life_holder))
+	{
+		KTEST_END();
+		return;
+	}
+	life_reaped_pending_child_stays_referenced(0);
+	life_reaped_pending_child_stays_referenced(1);
 	KTEST_END();
 }

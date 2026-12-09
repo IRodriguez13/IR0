@@ -56,6 +56,7 @@ void ktest_sched_wake_before_schedule(void);
 void ktest_task_reap_before_finish(void);
 void ktest_task_exit_wait_loop(void);
 void ktest_task_killed_pending_child_stays_dead(void);
+void ktest_task_reaped_pending_child_stays_referenced(void);
 void ktest_proc_blockdevices_contract(void);
 void ktest_proc_cpuinfo_contract(void);
 void ktest_proc_version_contract(void);
