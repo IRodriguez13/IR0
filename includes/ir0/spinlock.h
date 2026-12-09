@@ -30,9 +30,10 @@
 /*
  * Lock order (smp-scheduler-design.md D8), outermost first. A path may skip
  * levels, never go back up: taking a lock whose level is lower than or
- * equal to one already held is a violation. Level 2 is split where two
- * subsystem locks nest (2a outer, 2b everything else); level 7 orders
- * heap_lock before pmm_lock. The numbers keep gaps for later splits.
+ * equal to one already held is a violation. Level 2 is split where
+ * subsystem locks nest (2a outer, 2b everything else, 2c a leaf taken under
+ * a 2b lock); level 7 orders heap_lock before pmm_lock. The numbers keep
+ * gaps for later splits.
  */
 enum ir0_lock_level
 {
@@ -40,6 +41,7 @@ enum ir0_lock_level
 	IR0_LOCK_REGISTRY = 10,		/* 1: process_registry */
 	IR0_LOCK_SUBSYS_OUTER = 20,	/* 2a: holds another level-2 lock */
 	IR0_LOCK_SUBSYS = 21,		/* 2b: subsystem object locks */
+	IR0_LOCK_SUBSYS_INNER = 22,	/* 2c: leaf taken under a 2b lock */
 	IR0_LOCK_WAITQUEUE = 30,	/* 3: wait-queue lock */
 	IR0_LOCK_PI = 40,		/* 4: p->pi_lock */
 	IR0_LOCK_RQ = 50,		/* 5: rq->lock */

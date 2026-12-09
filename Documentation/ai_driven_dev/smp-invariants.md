@@ -4,7 +4,7 @@
 > **Source of truth:** `kernel/process/registry.c`, `includes/ir0/process.h`, `sched/core.h`, `includes/ir0/spinlock.h`, and the objects below
 > **Tree:** `dev` at `ca3df89b` plus P7 (lock-order checker)
 
-Record of the locks that exist in this tree. `ir0_spin_lock_irqsave` masks IRQs (`includes/ir0/spinlock.h`; a `CONFIG_SMP` build hits `#error`) and, with `CONFIG_DEBUG_LOCK_ORDER`, runs the lock-order checker. Each object below names its level of the order (smp-scheduler-design.md D8): 1 registry, 2a/2b subsystem, 3 wait queue, 6 reclaim, 7 heap then pmm.
+Record of the locks that exist in this tree. `ir0_spin_lock_irqsave` masks IRQs (`includes/ir0/spinlock.h`; a `CONFIG_SMP` build hits `#error`) and, with `CONFIG_DEBUG_LOCK_ORDER`, runs the lock-order checker. Each object below names its level of the order (smp-scheduler-design.md D8): 1 registry, 2a/2b/2c subsystem, 3 wait queue, 6 reclaim, 7 heap then pmm.
 
 ## current
 
@@ -48,7 +48,7 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 - `mousedev_lock` (`drivers/input/mousedev.c`, 2b) — `/dev/input/mice` client queues and the motion gathered since the last report. Taken inside `input_lock`.
 - `kbd_lock` (`drivers/tty/vt/keyboard.c`, 2b) — console keyboard modifiers and mode. Taken inside `input_lock`; dropped before bytes reach the line discipline.
 - `uinput_lock` (`drivers/input/uinput.c`, 2b) — the refcount of each `/dev/uinput` open.
-- `keymap_lock` (`drivers/input/keymap.c`, 2b) — the console keymap, shared by the keyboard IRQ decoder and the ioctls.
+- `keymap_lock` (`drivers/input/keymap.c`, 2c, leaf) — the console keymap, shared by the keyboard IRQ decoder and the ioctls. Taken inside `kbd_lock`; takes nothing.
 - `rtl8139_lock` (`drivers/net/rtl8139.c`, 2b) — `rtl8139_rx_processing` in `rtl8139_try_enter_rx` and `rtl8139_leave_rx`.
 
 ### net
@@ -90,8 +90,9 @@ Two different `ir0_spinlock_t` objects:
 - `dns_resolve` holds `dns_lock` and calls `udp_register_handler`, which takes `udp_lock`.
 - `sock_udp_install_port_handler` and `sock_udp_unbind_locked` run under `sock_udp_lock` and call `udp_register_handler` / `udp_unregister_handler`, which take `udp_lock`. `udp_lock` is dropped before a handler runs, so the reverse never happens.
 - `input_lock` is held while handlers run, so `evdev_lock`, `mousedev_lock` and `kbd_lock` nest inside it.
+- `kbd_event` holds `kbd_lock` (under `input_lock`) across `kbd_translate`, which calls `keymap_get_entry`; that takes `keymap_lock`. `keymap_lock` calls nothing that locks, so the reverse never happens.
 
-The outer lock of each nest is level 2a, the inner 2b; the checker rejects the reverse.
+The outer lock of each nest is level 2a, the inner 2b, and a 2b lock's leaf 2c; the checker rejects the reverse.
 
 No path takes the same object twice, and `pmm_owner_audit` looks owner pids up after dropping `pmm_lock` (stage P6).
 

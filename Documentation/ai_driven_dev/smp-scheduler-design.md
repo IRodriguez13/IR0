@@ -287,8 +287,8 @@ Rules:
 - Done in P7: every `ir0_spinlock_t` is defined with its level
   (`IR0_SPINLOCK_INIT`, arch-guard `[spinlock-level]`); level 2 splits
   into 2a (`input_lock`, `dns_lock`, `sock_udp_lock`, which hold another
-  level-2 lock) and
-  2b. With `CONFIG_DEBUG_LOCK_ORDER` a stack of held locks (per CPU) makes
+  level-2 lock), 2b and 2c (`keymap_lock`, a leaf taken under the 2b
+  `kbd_lock`). With `CONFIG_DEBUG_LOCK_ORDER` a stack of held locks (per CPU) makes
   a lower-or-equal acquisition, or a lock held across a context switch,
   panic (smp-invariants "Lock-order checker"). The rq lock gets level 5
   when it becomes an `ir0_spinlock_t` in `sched/core.h`.
