@@ -177,6 +177,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
         if minix_disk(binary, disk, ltp) != 0:
             return 1
+        # The ELF (not the flat .img) resolves the stall dump addresses.
+        symbols = ROOT / "kernel-arm64-product.bin"
+        if symbols.is_file():
+            smoke += ["--symbols", str(symbols)]
         argv = [*smoke, "--expected-panic", "--success-mode", "all",
                 "--done", "INIT_EXEC_LOADED_OK", "--done", done, "--",
                 "qemu-system-aarch64", "-M", "virt,gic-version=2",

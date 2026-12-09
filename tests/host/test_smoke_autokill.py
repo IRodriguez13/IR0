@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import qemu_stall_dump as stall_dump  # noqa: E402
 import smoke_autokill as autokill  # noqa: E402
 
 DONE = "ok 2 last_case"
@@ -63,6 +64,37 @@ def run_guest(tmp: Path, name: str, text: str) -> int:
             timeout_sec=20,
             stale_sec=0,
         )
+
+
+def check_stall_dump() -> int:
+    """The stall dump splits vCPUs and walks {prev fp, ret} frame records."""
+    errors = 0
+    regs = ("CPU#0\n PC=ffff800000001000 X29=0000000000000100\n"
+            "CPU#1\n RIP=0000000000002000 RBP=0000000000000200\n")
+    cpus = stall_dump.split_cpus(regs)
+    errors += check([c for c, _ in cpus] == [0, 1], "vCPU blocks not split")
+    errors += check(bool(stall_dump.PC_RE.search(cpus[1][1])),
+                    "x86_64 RIP not parsed")
+    # 0x100 -> 0x110 -> 0x100 loops: the walk must stop, not spin.
+    memory = {0x100: (0x110, 0xA), 0x110: (0x100, 0xB)}
+    chain = stall_dump.frame_chain(memory.get, 0x100)
+    errors += check(chain == [0xA, 0xB], f"frame chain {chain}")
+    errors += check(stall_dump.frame_chain(memory.get, 0x104) == [],
+                    "misaligned frame pointer was followed")
+    # Ring of 4 rows, head=1, 3 stored: rows 2, 3, 0 in that order.
+    ring = [0] * 16
+    for row, (kind, pid, addr) in enumerate(((2, 7, 0x30), (0, 0, 0),
+                                             (2, 5, 0x10), (3, 6, 0x20))):
+        ring[4 * row:4 * row + 4] = [kind | (pid << 32), addr, 0xD, 0x40]
+    rows = stall_dump.decode_deferred_ring(1, 3, ring)
+    errors += check(len(rows) == 3 and "pid=5 addr=0x10 flags=nux" in rows[0]
+                    and rows[1].startswith("kind=3 pid=6")
+                    and "pid=7 addr=0x30" in rows[2],
+                    f"deferred ring order {rows}")
+    lines = stall_dump.dump(Path("/nonexistent/qmp.sock"), None)
+    errors += check(lines[-1] == "=== END QEMU STALL DUMP ===" and
+                    "no QMP" in lines[1], "dump without QMP raised or lied")
+    return errors
 
 
 def main() -> int:
@@ -123,6 +155,7 @@ def main() -> int:
             "run_smoke passed a guest that printed a lock-order report",
         )
 
+    errors += check_stall_dump()
     if errors:
         return 1
     print("smoke autokill contract ok")

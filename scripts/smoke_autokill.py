@@ -13,8 +13,10 @@ import argparse
 import os
 import re
 import signal
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -35,6 +37,7 @@ from ktm_host_safety import (  # noqa: E402  (after sys.path setup)
     ensure_qemu_mem,
     parse_mem_mib,
 )
+import qemu_stall_dump  # noqa: E402
 
 DEFAULT_TIMEOUT_SEC = 180
 DEFAULT_STALE_SEC = 90
@@ -412,10 +415,52 @@ def run_smoke(
     timeout_sec: int,
     stale_sec: int,
     max_log_mib: int = DEFAULT_MAX_LOG_MIB,
+    symbols: Path | None = None,
 ) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if log_path.exists():
         log_path.unlink()
+    # A QMP socket lets a stall be dumped from outside the guest.
+    qmp_dir = None
+    qmp_sock = None
+    if qemu_cmd and Path(qemu_cmd[0]).name.startswith("qemu-system"):
+        qmp_dir = Path(tempfile.mkdtemp(prefix="ir0-qmp."))
+        qmp_sock = qmp_dir / "qmp.sock"
+        if len(str(qmp_sock)) < qemu_stall_dump.MAX_SOCK_PATH:
+            qemu_cmd = [*qemu_cmd, *qemu_stall_dump.qmp_argv(qmp_sock)]
+        else:
+            qmp_sock = None
+    try:
+        return _run_smoke(log_path, qemu_cmd, success_tags, success_mode,
+                          fail_res, timeout_sec, stale_sec, max_log_mib,
+                          qmp_sock, symbols)
+    finally:
+        if qmp_dir:
+            shutil.rmtree(qmp_dir, ignore_errors=True)
+
+
+def stall_dump(log_fp, qmp_sock: Path | None, symbols: Path | None) -> None:
+    """Append the guest post-mortem to the serial log and stdout."""
+    if qmp_sock is None:
+        return
+    lines = qemu_stall_dump.dump(qmp_sock, symbols)
+    text = "\n".join(lines) + "\n"
+    log_fp.write(("\n" + text).encode(errors="replace"))
+    print(text, end="")
+
+
+def _run_smoke(
+    log_path: Path,
+    qemu_cmd: list[str],
+    success_tags: list[str],
+    success_mode: str,
+    fail_res: list[str],
+    timeout_sec: int,
+    stale_sec: int,
+    max_log_mib: int,
+    qmp_sock: Path | None,
+    symbols: Path | None,
+) -> int:
 
     state = MonitorState(
         log_path=log_path,
@@ -471,6 +516,7 @@ def run_smoke(
 
                     if elapsed >= timeout_sec:
                         state.reason = "timeout"
+                        stall_dump(log_fp, qmp_sock, symbols)
                         kill_process_group(proc)
                         print_summary(state, elapsed, "FAIL")
                         return 1
@@ -481,6 +527,7 @@ def run_smoke(
                         and (time.monotonic() - state.last_growth_at) >= stale_sec
                     ):
                         state.reason = "stale_no_progress"
+                        stall_dump(log_fp, qmp_sock, symbols)
                         kill_process_group(proc)
                         print_summary(state, elapsed, "FAIL")
                         return 1
@@ -565,6 +612,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         type=int,
         default=DEFAULT_MAX_LOG_MIB,
         help=f"Fail when the serial log exceeds this size (default {DEFAULT_MAX_LOG_MIB})",
+    )
+    parser.add_argument(
+        "--symbols",
+        default="",
+        help="Kernel ELF whose symbols resolve the stall dump addresses",
     )
     parser.add_argument(
         "qemu_cmd",
@@ -669,6 +721,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         timeout_sec=timeout_sec,
         stale_sec=stale_sec,
         max_log_mib=args.max_log_mib,
+        symbols=Path(args.symbols) if args.symbols else None,
     )
 
 

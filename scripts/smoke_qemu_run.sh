@@ -23,13 +23,14 @@ mem=""
 max_mem_mib=""
 allow_low_mem=0
 max_log_mib=""
+symbols=""
 qemu_args=()
 
 usage()
 {
 	echo "usage: $0 --log FILE [--timeout SEC] [--stale-sec SEC] [--profile NAME]" \
 		"[--success-mode all|any] [--mem SIZE] [--max-mem-mib N]" \
-		"[--allow-low-mem] [--max-log-mib N] [--done TAG]... [--fail-regex RE]... -- QEMU_ARGS..." >&2
+		"[--allow-low-mem] [--max-log-mib N] [--symbols ELF] [--done TAG]... [--fail-regex RE]... -- QEMU_ARGS..." >&2
 	exit 2
 }
 
@@ -83,6 +84,10 @@ while [[ $# -gt 0 ]]; do
 		max_log_mib="${2:-}"
 		shift 2
 		;;
+	--symbols)
+		symbols="${2:-}"
+		shift 2
+		;;
 	--)
 		shift
 		qemu_args=("$@")
@@ -127,6 +132,9 @@ if [[ "$allow_low_mem" -eq 1 ]]; then
 fi
 if [[ -n "$max_log_mib" ]]; then
 	cmd+=("--max-log-mib" "$max_log_mib")
+fi
+if [[ -n "$symbols" ]]; then
+	cmd+=("--symbols" "$symbols")
 fi
 
 # bash 3.2 (macOS) treats an empty "${arr[@]}" as unbound under set -u.

@@ -15,6 +15,10 @@
 #include <ir0/ktm/deferred.h>
 #include <ir0/ktm/event.h>
 
+/*
+ * scripts/qemu_stall_dump.py reads these rows, ktm_deferred_head and
+ * ktm_deferred_stored from a stalled guest by symbol: keep the layout.
+ */
 struct ktm_deferred_row
 {
 	uint32_t kind;
