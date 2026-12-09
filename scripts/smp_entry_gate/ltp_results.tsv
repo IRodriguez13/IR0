@@ -316,8 +316,8 @@ arm64	stat03	PASS
 arm64	sysinfo01	PASS
 arm64	sysinfo02	PASS
 arm64	sysinfo03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
-arm64	tgkill01	BROK	gap:tgkill-sync
-arm64	tgkill02	FAIL	gap:tgkill-sync
+arm64	tgkill01	PASS
+arm64	tgkill02	PASS
 arm64	tgkill03	PASS
 arm64	time01	PASS
 arm64	times01	PASS
@@ -638,10 +638,10 @@ x86_64	renameat01	BROK	env:no-loop-device
 x86_64	rmdir01	PASS
 x86_64	rmdir02	BROK	env:no-loop-device
 x86_64	rmdir03	PASS
-x86_64	rt_sigaction01	BROK	gap:sig-exit-segv
+x86_64	rt_sigaction01	BROK	env:musl-sa-restorer
 x86_64	rt_sigaction02	PASS
 x86_64	rt_sigaction03	PASS
-x86_64	rt_sigprocmask01	BROK	gap:sig-exit-segv
+x86_64	rt_sigprocmask01	BROK	env:musl-sa-restorer
 x86_64	rt_sigprocmask02	PASS
 x86_64	sbrk01	FAIL	env:musl-sbrk-enomem
 x86_64	sbrk02	PASS
@@ -665,7 +665,7 @@ x86_64	signal02	PASS
 x86_64	signal03	PASS
 x86_64	signal04	PASS
 x86_64	signal05	PASS
-x86_64	signal06	BROK	gap:sig-exit-segv
+x86_64	signal06	PASS
 x86_64	sigprocmask01	PASS
 x86_64	sigsuspend01	PASS
 x86_64	sigsuspend02	PASS
@@ -678,7 +678,7 @@ x86_64	sysinfo01	PASS
 x86_64	sysinfo02	PASS
 x86_64	sysinfo03	TCONF	approved:maintainer-2026-12-02-namespaces-post-xfce-mc
 x86_64	tgkill01	PASS
-x86_64	tgkill02	FAIL	gap:tgkill-sync
+x86_64	tgkill02	PASS
 x86_64	tgkill03	PASS
 x86_64	time01	PASS
 x86_64	times01	PASS

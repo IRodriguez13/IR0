@@ -11,6 +11,7 @@ single-cpu	getcwd04 writev03	guest boots one CPU until SMP lands: re-run with -s
 guest-ram	getrusage03	test wants 512MB MemAvailable: boot the guest with more RAM for this test; harness change
 vm-unsupported	getrusage04	test refuses to run on a virtual machine: permanent TCONF; exclude from the subset; harness change
 musl-clone-null-stack	clone04	musl clone() with a NULL stack faults in userspace before the syscall (SIGSEGV on Linux 7.3 too; glibc returns EINVAL): permanent; exclude or accept
+musl-sa-restorer	rt_sigaction01 rt_sigprocmask01 (x86_64)	LTP lapi/rt_sigaction.h on x86_64 takes its SA_RESTORER trampoline from oact.sa_restorer of libc sigaction(); musl never fills that field, so the handler returns to NULL or stack garbage: the same static binaries SIGSEGV on Linux 7.0 (strace: sa_restorer=NULL, SEGV_MAPERR si_addr=NULL / 0x100000000) and pass on arm64, which has no SA_RESTORER; permanent with musl; build LTP with glibc or accept
 musl-nice-eacces	nice04 (arm64)	the aarch64 musl toolchain nice() returns setpriority's EACCES unmapped (x86_64 musl maps it to EPERM); Linux setpriority is EACCES too: toolchain update
 no-ubsan	kill13	test runs only on kernels built with CONFIG_UBSAN_SIGNED_OVERFLOW; IR0 builds without UBSAN: permanent TCONF
 ltp-older-linux	open13	Linux 7.3 allows fchmod/fchown on an O_PATH fd and so does IR0; LTP 20260930 still expects EBADF (FAIL on Linux 7.3 as well)
