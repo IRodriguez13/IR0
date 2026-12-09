@@ -89,7 +89,7 @@ struct evdev
  * and every client ring. Taken inside the input core lock when an event
  * arrives, so it is never held across a call into the input core.
  */
-static ir0_spinlock_t evdev_lock;
+static ir0_spinlock_t evdev_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct evdev *evdev_table[EVDEV_MINORS];
 static struct evdev evdev_mux;
 static int events0_readers;

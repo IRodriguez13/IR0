@@ -97,7 +97,7 @@ struct dhcp_runtime_state
 static struct dhcp_runtime_state dhcp_state;
 static int dhcp_handler_registered;
 
-static ir0_spinlock_t dhcp_lock;
+static ir0_spinlock_t dhcp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static void dhcp_state_reset_for_xid(uint32_t xid)
 {

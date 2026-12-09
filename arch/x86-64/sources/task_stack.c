@@ -17,7 +17,7 @@
  * that back fresh ones) after IR0_KSTACK_MAX_SLOTS forks.
  */
 static uint64_t kstack_slot_map[(IR0_KSTACK_MAX_SLOTS + 63U) / 64U];
-static ir0_spinlock_t kstack_slot_lock;
+static ir0_spinlock_t kstack_slot_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static int kstack_slot_take(uint32_t *out)
 {

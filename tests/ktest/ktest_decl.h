@@ -142,7 +142,7 @@ void ktest_fork_rollback_published(void);
 void ktest_fork_rollback_copy_pte_at_swap(void);
 void ktest_fork_rollback_copy_pte_after_swap(void);
 void ktest_fork_rollback_kmem_alloc_sweep(void);
-void ktest_spinlock_counts_violations(void);
+void ktest_lock_order_reverse_panics(void);
 void ktest_ipc_purge_takes_ipc_lock_once(void);
 void ktest_sock_icmp_release_takes_lock_once(void);
 void ktest_pmm_owner_audit_respects_lock_order(void);

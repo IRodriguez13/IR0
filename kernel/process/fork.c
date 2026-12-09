@@ -28,7 +28,7 @@
 #include <string.h>
 #include <ir0/spinlock.h>
 
-static ir0_spinlock_t fork_link_lock;
+static ir0_spinlock_t fork_link_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /*
  * fork_child_destroy - free a child that fork never handed to the scheduler

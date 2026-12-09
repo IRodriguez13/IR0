@@ -23,7 +23,7 @@
  * it is never held across backend I/O or together with filemap_lock.
  */
 static struct inode *icache[ICACHE_BUCKETS];
-static ir0_spinlock_t icache_lock;
+static ir0_spinlock_t icache_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static unsigned int icache_bucket(const struct super_block *sb, ino_t ino)
 {

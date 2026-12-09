@@ -46,7 +46,7 @@ struct uinput_device
 };
 
 /* Guards the refcount of every uinput_device. */
-static ir0_spinlock_t uinput_lock;
+static ir0_spinlock_t uinput_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static int uinput_open(devfs_node_t *node, int flags, void **priv)
 {

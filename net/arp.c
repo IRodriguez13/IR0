@@ -74,7 +74,7 @@ static struct net_protocol arp_proto;
 /* Broadcast MAC address */
 static const uint8_t broadcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
-static ir0_spinlock_t arp_lock;
+static ir0_spinlock_t arp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static void arp_cache_add(ip4_addr_t ip, const mac_addr_t mac);
 static void arp_print_cache(void);

@@ -97,6 +97,12 @@
 #else
 #define DEBUG_SCHEDULER 0
 #endif
+/* Lock-order checker: panic on a D8 violation (<ir0/spinlock.h>) */
+#if defined(CONFIG_DEBUG_LOCK_ORDER) && CONFIG_DEBUG_LOCK_ORDER
+#define DEBUG_LOCK_ORDER 1
+#else
+#define DEBUG_LOCK_ORDER 0
+#endif
 #if defined(CONFIG_DEBUG_FORK) && CONFIG_DEBUG_FORK
 #define DEBUG_FORK 1                  /* Fork operations */
 #else

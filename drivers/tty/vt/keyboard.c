@@ -39,7 +39,7 @@ static volatile int kbd_head;
 static volatile int kbd_tail;
 
 /* Guards kbd_mods and kbd_mode. Taken inside the input core lock. */
-static ir0_spinlock_t kbd_lock;
+static ir0_spinlock_t kbd_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct keyboard_modifiers kbd_mods;
 static int kbd_mode = KBD_MODE_XLATE;
 

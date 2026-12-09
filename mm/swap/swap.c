@@ -17,7 +17,7 @@
 
 static struct ir0_swap_area g_areas[IR0_SWAP_MAX_AREAS];
 /* Guards g_areas (bitmaps, reference counts, in-use counts). */
-static ir0_spinlock_t swap_area_lock;
+static ir0_spinlock_t swap_area_lock = IR0_SPINLOCK_INIT(IR0_LOCK_RECLAIM);
 static int g_inited;
 
 static int prio_from_flags(int flags)

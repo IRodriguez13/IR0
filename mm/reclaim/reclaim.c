@@ -17,7 +17,7 @@
 static const struct ir0_reclaimer *reclaimers[IR0_RECLAIMER_MAX];
 static uint32_t reclaimer_count;
 /* Guards the reclaimer table. */
-static ir0_spinlock_t reclaimer_lock;
+static ir0_spinlock_t reclaimer_lock = IR0_SPINLOCK_INIT(IR0_LOCK_RECLAIM);
 /* One reclaim pass at a time; a nested caller gets -EBUSY (try-lock). */
 static unsigned long reclaim_active;
 

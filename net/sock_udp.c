@@ -60,7 +60,7 @@ static struct sock_udp *sock_bound_list;
 static uint16_t sock_next_ephemeral = 32768;
 #endif
 
-static ir0_spinlock_t sock_udp_lock;
+static ir0_spinlock_t sock_udp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 #if CONFIG_ENABLE_NETWORKING
 static bool sock_port_in_use(uint16_t port)

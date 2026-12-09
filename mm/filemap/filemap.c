@@ -53,7 +53,7 @@ struct filemap
  */
 static struct filemap *filemap_list;
 static uint64_t filemap_last_id;
-static ir0_spinlock_t filemap_lock;
+static ir0_spinlock_t filemap_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static size_t fm_pages(size_t bytes)
 {

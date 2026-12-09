@@ -35,7 +35,7 @@ static struct dentry *dcache[DCACHE_BUCKETS];
 static struct dentry *dcache_lru_head;
 static struct dentry *dcache_lru_tail;
 static unsigned int dcache_nr;
-static ir0_spinlock_t dcache_lock;
+static ir0_spinlock_t dcache_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static unsigned int d_hash_of(const struct dentry *parent, const char *name,
 			      size_t len)

@@ -20,7 +20,7 @@
 #include <ir0/cred.h>
 
 /* Guards pipe ids, end counts, ring state and the per-user charges. */
-static ir0_spinlock_t pipe_lock;
+static ir0_spinlock_t pipe_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static uint64_t pipe_stats_created;
 static uint64_t pipe_stats_destroyed;

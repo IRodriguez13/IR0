@@ -75,7 +75,7 @@ static const char latin_shift_latam[] = {
 };
 
 /* Shared by the keyboard IRQ (decoder) and process context (ioctls). */
-static ir0_spinlock_t keymap_lock;
+static ir0_spinlock_t keymap_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static unsigned short key_maps[KEYMAP_NR_TABLES][NR_KEYS];
 static unsigned char key_map_present[KEYMAP_NR_TABLES];
 static int keymap_layout = -1;

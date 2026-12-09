@@ -55,7 +55,7 @@ struct mousedev_client
  * Guards the client list, every client queue and the motion gathered
  * since the last report. Taken inside the input core lock.
  */
-static ir0_spinlock_t mousedev_lock;
+static ir0_spinlock_t mousedev_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct mousedev_client *mousedev_clients;
 static struct mousedev_packet mousedev_pending;
 static unsigned int mousedev_buttons;

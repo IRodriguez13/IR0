@@ -42,7 +42,7 @@ struct udp_port_handler {
 
 static struct udp_port_handler *udp_handlers = NULL;
 
-static ir0_spinlock_t udp_lock;
+static ir0_spinlock_t udp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /**
  * udp_checksum - Calculate UDP checksum (pseudo-header + UDP header + data)

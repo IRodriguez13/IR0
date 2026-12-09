@@ -220,7 +220,7 @@ static const struct ktest_case ktest_cases[] = {
 	  "fork_rollback_kmem_alloc_sweep", 1 },
 	{ ktest_fork_swap_dup_at_ref_limit_keeps_parent_ref,
 	  "fork_swap_dup_at_ref_limit_keeps_parent_ref", 1 },
-	{ ktest_spinlock_counts_violations, "spinlock_counts_violations", 0 },
+	{ ktest_lock_order_reverse_panics, "lock_order_reverse_panics", 0 },
 	{ ktest_ipc_purge_takes_ipc_lock_once,
 	  "ipc_purge_takes_ipc_lock_once", 1 },
 	{ ktest_sock_icmp_release_takes_lock_once,

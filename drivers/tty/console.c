@@ -191,7 +191,7 @@ static void tty_output(const char *buf, size_t len, uint8_t color)
 	(void)n_tty_output(&tty_termios, buf, len, tty_emit_screen, &color);
 }
 
-static ir0_spinlock_t tty_lock;
+static ir0_spinlock_t tty_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static int tty_waiter_count(void)
 {

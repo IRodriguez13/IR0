@@ -52,7 +52,7 @@ static uint64_t pmm_diag_double_free;
 static uint32_t pmm_diag_events;
 
 /* Guards the frame bitmap, reference counts and statistics. */
-static ir0_spinlock_t pmm_lock;
+static ir0_spinlock_t pmm_lock = IR0_SPINLOCK_INIT(IR0_LOCK_PMM);
 
 /* Owner pids pmm_owner_audit() copies per pmm_lock section. */
 #define PMM_AUDIT_BATCH 32

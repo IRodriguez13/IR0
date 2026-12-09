@@ -28,7 +28,7 @@
 #include <ir0/spinlock.h>
 
 /* Guards the channel table and message queues. */
-static ir0_spinlock_t ipc_lock;
+static ir0_spinlock_t ipc_lock = IR0_SPINLOCK_INIT(IR0_LOCK_WAITQUEUE);
 
 static ipc_channel_t *ipc_channels = NULL;  /* Linked list of all channels */
 static uint32_t next_channel_id = 1;

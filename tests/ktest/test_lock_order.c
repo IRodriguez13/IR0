@@ -8,7 +8,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: test_lock_order.c
- * Description: No lock is taken twice and the D8 order holds (kernel.ktest).
+ * Description: The lock-order checker enforces D8; no path violates it (kernel.ktest).
  */
 
 #include <tests/ktest/ktest_harness.h>
@@ -21,28 +21,76 @@
 #include <string.h>
 
 /*
- * A real spinlock deadlocks on both events the UP lock counts in
- * ir0_spin_violations: a holder taking its own lock again, and the process
- * registry (level 1, outermost) taken under another lock. Each case runs one
- * operation and expects the counter not to move.
+ * The lock-order checker (CONFIG_DEBUG_LOCK_ORDER, on in the default and
+ * test builds) panics on a D8 violation. Each case announces the one
+ * violation it causes in ir0_spin_expected_violations, so the checker
+ * counts it instead of panicking: the counter moving and the announcement
+ * being consumed prove the path that panics otherwise was taken.
  */
-static ir0_spinlock_t ktest_lock;
+static ir0_spinlock_t ktest_outer = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+static ir0_spinlock_t ktest_inner = IR0_SPINLOCK_INIT(IR0_LOCK_HEAP);
 
-void ktest_spinlock_counts_violations(void)
+static void ktest_expect_one_violation(unsigned long before)
+{
+	KASSERT_EQ(ir0_spin_violations - before, 1UL);
+	KASSERT_EQ(ir0_spin_expected_violations, 0U);
+	ir0_spin_expected_violations = 0;
+}
+
+void ktest_lock_order_reverse_panics(void)
 {
 	unsigned long before;
 	unsigned long outer;
 	unsigned long inner;
 
-	KTEST_BEGIN("spinlock_counts_violations");
+	KTEST_BEGIN("lock_order_reverse_panics");
+	KASSERT_EQ(DEBUG_LOCK_ORDER, 1);
+	KASSERT_EQ(ir0_spin_held(), 0U);
+
+	/* The order itself: outer then inner is legal. */
 	before = ir0_spin_violations;
-	outer = ir0_spin_lock_irqsave(&ktest_lock);
-	inner = ir0_spin_lock_irqsave(&ktest_lock);
-	ir0_spin_unlock_irqrestore(&ktest_lock, inner);
+	outer = ir0_spin_lock_irqsave(&ktest_outer);
+	inner = ir0_spin_lock_irqsave(&ktest_inner);
+	KASSERT_EQ(ir0_spin_held(), 2U);
+	ir0_spin_unlock_irqrestore(&ktest_inner, inner);
+	ir0_spin_unlock_irqrestore(&ktest_outer, outer);
+	KASSERT_EQ(ir0_spin_violations - before, 0UL);
+
+	/* Reverse order: a lower level under a deeper one. */
+	before = ir0_spin_violations;
+	ir0_spin_expected_violations = 1;
+	inner = ir0_spin_lock_irqsave(&ktest_inner);
+	outer = ir0_spin_lock_irqsave(&ktest_outer);
+	ir0_spin_unlock_irqrestore(&ktest_outer, outer);
+	ir0_spin_unlock_irqrestore(&ktest_inner, inner);
+	ktest_expect_one_violation(before);
+
+	/* A holder taking its own lock again (equal level). */
+	before = ir0_spin_violations;
+	ir0_spin_expected_violations = 1;
+	outer = ir0_spin_lock_irqsave(&ktest_outer);
+	inner = ir0_spin_lock_irqsave(&ktest_outer);
+	ir0_spin_unlock_irqrestore(&ktest_outer, inner);
+	ir0_spin_unlock_irqrestore(&ktest_outer, outer);
+	ktest_expect_one_violation(before);
+
+	/* The process registry (level 1) under a subsystem lock. */
+	before = ir0_spin_violations;
+	ir0_spin_expected_violations = 1;
+	outer = ir0_spin_lock_irqsave(&ktest_outer);
 	(void)process_find_by_pid(1);
-	ir0_spin_unlock_irqrestore(&ktest_lock, outer);
-	KASSERT_EQ(ir0_spin_violations - before, 2UL);
-	KASSERT_EQ(ir0_spin_held, 0U);
+	ir0_spin_unlock_irqrestore(&ktest_outer, outer);
+	ktest_expect_one_violation(before);
+
+	/* A spinlock held across a context switch. */
+	before = ir0_spin_violations;
+	ir0_spin_expected_violations = 1;
+	outer = ir0_spin_lock_irqsave(&ktest_outer);
+	ir0_spin_assert_none_held();
+	ir0_spin_unlock_irqrestore(&ktest_outer, outer);
+	ktest_expect_one_violation(before);
+
+	KASSERT_EQ(ir0_spin_held(), 0U);
 	KTEST_END();
 }
 

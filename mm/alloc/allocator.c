@@ -46,7 +46,7 @@ static struct {
 } allocator = {0};
 
 /* kmalloc/kfree run from IRQ and network paths: every list walk is locked. */
-static ir0_spinlock_t heap_lock;
+static ir0_spinlock_t heap_lock = IR0_SPINLOCK_INIT(IR0_LOCK_HEAP);
 
 /*
  * Keyed by the header address, so a header read out of user data, an

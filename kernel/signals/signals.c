@@ -58,7 +58,7 @@ static int signal_setup_frame(process_t *p, int sig,
  * Guards every pending set and siginfo list (Linux sighand->siglock).
  * Senders run in IRQ context too (SIGALRM from the tick).
  */
-static ir0_spinlock_t sigqueue_lock;
+static ir0_spinlock_t sigqueue_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /* Queued siginfo per thread group: the RLIMIT_SIGPENDING role. */
 #define SIGQUEUE_MAX 1024

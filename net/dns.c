@@ -74,7 +74,7 @@ static uint16_t dns_client_port = 5353;  /* Ephemeral port for DNS queries */
 static bool dns_handler_registered = false;
 static ip4_addr_t dns_default_server = 0;
 
-static ir0_spinlock_t dns_lock;
+static ir0_spinlock_t dns_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 
 static struct dns_query_state *dns_pending_find_locked(uint16_t id)
 {

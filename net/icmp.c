@@ -92,7 +92,7 @@ static void icmp_pending_append_locked(struct icmp_pending_echo *entry)
     tail->next = entry;
 }
 
-static ir0_spinlock_t icmp_lock;
+static ir0_spinlock_t icmp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /**
  * icmp_checksum - Calculate ICMP packet checksum (RFC 792)

@@ -23,7 +23,7 @@
 
 static struct net_protocol tcp_proto;
 
-ir0_spinlock_t tcp_lock;
+ir0_spinlock_t tcp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 struct tcp_pending_conn tcp_wire_pending;
 /*
  * Serialize outbound connect: single tcp_wire_pending/tcp_wire_out

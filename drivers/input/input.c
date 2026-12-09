@@ -25,7 +25,7 @@
  * state bitmaps and pending count, and event delivery. Handlers run under
  * it with interrupts masked.
  */
-static ir0_spinlock_t input_lock;
+static ir0_spinlock_t input_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 static struct input_dev *input_dev_list;
 static struct input_handler *input_handler_list;
 

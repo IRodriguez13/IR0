@@ -145,7 +145,7 @@ static int rtl8139_recover_tx_path(void)
     return 1;
 }
 
-static ir0_spinlock_t rtl8139_lock;
+static ir0_spinlock_t rtl8139_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static bool rtl8139_try_enter_rx(void)
 {

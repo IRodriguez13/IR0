@@ -28,50 +28,74 @@
 #endif
 
 /*
+ * Lock order (smp-scheduler-design.md D8), outermost first. A path may skip
+ * levels, never go back up: taking a lock whose level is lower than or
+ * equal to one already held is a violation. Level 2 is split where two
+ * subsystem locks nest (2a outer, 2b everything else); level 7 orders
+ * heap_lock before pmm_lock. The numbers keep gaps for later splits.
+ */
+enum ir0_lock_level
+{
+	IR0_LOCK_BIG = 0,		/* 0: big kernel lock (reserved, S3) */
+	IR0_LOCK_REGISTRY = 10,		/* 1: process_registry */
+	IR0_LOCK_SUBSYS_OUTER = 20,	/* 2a: holds another level-2 lock */
+	IR0_LOCK_SUBSYS = 21,		/* 2b: subsystem object locks */
+	IR0_LOCK_WAITQUEUE = 30,	/* 3: wait-queue lock */
+	IR0_LOCK_PI = 40,		/* 4: p->pi_lock */
+	IR0_LOCK_RQ = 50,		/* 5: rq->lock */
+	IR0_LOCK_RECLAIM = 60,		/* 6: swap_area_lock, reclaimer_lock */
+	IR0_LOCK_HEAP = 70,		/* 7: heap_lock */
+	IR0_LOCK_PMM = 71,		/* 7: pmm_lock, the innermost leaf */
+};
+
+/*
  * One lock object per protected structure, so an SMP backend has something
  * to spin on. On UP the IRQ state lives with the holder (Linux
- * spin_lock_irqsave), so the lock works from IRQ context.
- *
- * depth counts the holders. A real spinlock deadlocks when its holder takes
- * it again, so a second acquisition is counted in ir0_spin_violations
- * instead of being silently allowed. ir0_spin_held counts the locks held
- * right now (one CPU); ir0_spin_assert_none_held() lets the outermost lock
- * of the order (smp-scheduler-design.md D8) count a caller that already
- * holds another. Both are counters, not panics: the lock-order checker
- * makes them fatal.
+ * spin_lock_irqsave), so the lock works from IRQ context. Every lock is
+ * defined with IR0_SPINLOCK_INIT(level).
  */
 typedef struct
 {
-	unsigned int depth;
+	enum ir0_lock_level level;
 } ir0_spinlock_t;
 
-/* kernel/locking/spinlock.c */
+#define IR0_SPINLOCK_INIT(lvl) { .level = (lvl) }
+
+/*
+ * Lock-order checker (CONFIG_DEBUG_LOCK_ORDER, Linux lockdep-lite), in
+ * kernel/locking/spinlock.c. It keeps the stack of locks held on this CPU
+ * (one CPU today, per-CPU with the SMP backend). An acquisition whose level
+ * is not above every held one, or a context switch with a lock held, is a
+ * violation: it is counted in ir0_spin_violations and panics, unless a
+ * test announced it in ir0_spin_expected_violations first.
+ */
 extern unsigned long ir0_spin_violations;
-extern unsigned int ir0_spin_held;
+extern unsigned int ir0_spin_expected_violations;
+
+void ir0_lock_acquire(const ir0_spinlock_t *lock);
+void ir0_lock_release(const ir0_spinlock_t *lock);
+unsigned int ir0_spin_held(void);
 
 static inline unsigned long ir0_spin_lock_irqsave(ir0_spinlock_t *lock)
 {
 	unsigned long flags;
 
 	flags = irq_save();
-	if (lock->depth)
-		ir0_spin_violations++;
-	lock->depth++;
-	ir0_spin_held++;
+	if (DEBUG_LOCK_ORDER)
+		ir0_lock_acquire(lock);
 	return flags;
 }
 
 static inline void ir0_spin_unlock_irqrestore(ir0_spinlock_t *lock,
 					      unsigned long flags)
 {
-	lock->depth--;
-	ir0_spin_held--;
+	if (DEBUG_LOCK_ORDER)
+		ir0_lock_release(lock);
 	irq_restore(flags);
 }
 
-/* Call before taking the outermost lock of the order. */
-static inline void ir0_spin_assert_none_held(void)
-{
-	if (ir0_spin_held)
-		ir0_spin_violations++;
-}
+/*
+ * Linux schedule_debug(): no spinlock may be held across a context switch.
+ * The rq lock that the switch hands over (D1) is not an ir0_spinlock_t yet.
+ */
+void ir0_spin_assert_none_held(void);

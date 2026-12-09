@@ -482,6 +482,16 @@ menu "Debugging"
         bool "Scheduler debug output"
         default n
 
+    config DEBUG_LOCK_ORDER
+        bool "Lock-order checker (lockdep-lite)"
+        default y
+        help
+          Every ir0_spinlock_t carries its level of the lock order
+          (smp-scheduler-design.md D8). Taking a lock whose level is not
+          above every lock held, or switching tasks with a lock held,
+          panics. Costs a short scan of the held-lock stack per lock;
+          on by default so kernel-tests and smokes enforce the order.
+
     config DEBUG_FORK
         bool "Fork path debug output"
         default n

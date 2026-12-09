@@ -57,7 +57,7 @@ struct sock_icmp
 
 static struct sock_icmp *sock_icmp_open_list;
 
-static ir0_spinlock_t sock_icmp_lock;
+static ir0_spinlock_t sock_icmp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 int sock_icmp_is(const void *ptr)
 {
