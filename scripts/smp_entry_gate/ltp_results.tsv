@@ -321,7 +321,7 @@ arm64	tgkill02	FAIL	gap:tgkill-sync
 arm64	tgkill03	PASS
 arm64	time01	PASS
 arm64	times01	PASS
-arm64	times03	FAIL	gap:times-stime
+arm64	times03	PASS
 arm64	tkill01	PASS
 arm64	tkill02	PASS
 arm64	truncate02	PASS
@@ -682,7 +682,7 @@ x86_64	tgkill02	FAIL	gap:tgkill-sync
 x86_64	tgkill03	PASS
 x86_64	time01	PASS
 x86_64	times01	PASS
-x86_64	times03	FAIL	gap:times-stime
+x86_64	times03	PASS
 x86_64	tkill01	PASS
 x86_64	tkill02	PASS
 x86_64	truncate02	PASS

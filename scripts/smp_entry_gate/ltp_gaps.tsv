@@ -3,7 +3,6 @@
 prctl-caps	no PR_SET_CHILD_SUBREAPER, PR_CAP_AMBIENT, capget	prctl02 prctl03 prctl07	kernel/sys	large: capability sets and subreaper reparenting
 fcntl-locks	F_GETLK/F_SETLK return EINVAL	fcntl05 fcntl09	fs/vfs	large: POSIX record lock table
 path-enotdir	execve of "<file>/x" as nobody returns ENOENT, not ENOTDIR (root and tmpfs reproductions pass)	execve03	fs/vfs	small: needs a reproduction under the LTP setup (setuid nobody, absolute tmpdir path)
-times-stime	tms_stime stays 0: no tick lands in kernel mode	times03	kernel/sched	large: system-time accounting (needs interruptible syscalls)
 mm-prot-madvise	madvise ENOSYS, mprotect/sbrk ENOMEM/EINVAL, 16TB mmap	fork14 madvise01 mprotect01 mprotect04 mprotect05 sbrk01	mm	large: VMA split/merge in mprotect, madvise, brk shrink
 tgkill-sync	tgkill02: a thread past RLIMIT_SIGPENDING still gets SIGRTMIN queued (no EAGAIN)	tgkill02	kernel/signal	small: count queued signals per user against RLIMIT_SIGPENDING
 slow-fork	pipe13: 100 forks exceed 30 s (0.4 s per child)	pipe13	kernel/fork	large: fork/exit cost
