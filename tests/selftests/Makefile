@@ -1157,3 +1157,21 @@ $(SCHED_LAT_BIN): $(SCHED_LAT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@$(CC) $(CFLAGS) -o $@ $(SCHED_LAT_SRC) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
+
+# FORK-KILL-STORM-SELFTEST
+FORK_KILL_STORM_SRC := kernel/fork_kill_storm.c
+FORK_KILL_STORM_BIN := $(BUILD_DIR)/fork_kill_storm
+
+.PHONY: fork_kill_storm
+
+fork_kill_storm: $(FORK_KILL_STORM_BIN)
+
+$(FORK_KILL_STORM_BIN): $(FORK_KILL_STORM_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+	@if [ -z "$(CC)" ]; then \
+		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
+		exit 1; \
+	fi
+	@echo "  CC      $(ARCH) selftest fork_kill_storm"
+	@$(CC) $(CFLAGS) -o $@ $(FORK_KILL_STORM_SRC) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+	@test -x $@

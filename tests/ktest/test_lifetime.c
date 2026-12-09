@@ -222,3 +222,67 @@ void ktest_task_exit_wait_loop(void)
 	KASSERT(life_next_kernel_stack() == stack_before);
 	KTEST_END();
 }
+
+/*
+ * fcntl14 under the LTP timeout: a fork returns with its child still
+ * pending (attached, not yet woken), the parent sleeps in the syscall exit,
+ * and a group SIGKILL ends the child off-CPU first, freeing its mm. The
+ * parent's fork exit (@abort 0) or its own death (@abort 1) then wakes the
+ * pending child. A killed child must stay dead: queued, the next switch
+ * would load its freed address-space root.
+ */
+static void life_killed_pending_child_stays_dead(int abort)
+{
+	process_t *holder = life_holder;
+	arch_task_context_t saved_arch = holder->task.arch;
+	arch_syscall_frame_t saved_frame = holder->syscall_frame;
+	int saved_mode = holder->mode;
+	process_t *child;
+	int status = -1;
+	pid_t pid;
+
+	/* A user parent takes the arch child-return path of a real fork. */
+	holder->mode = USER_MODE;
+	pid = fork_with_stack(NULL, 0);
+	holder->mode = saved_mode;
+	holder->syscall_frame = saved_frame;
+	holder->task.arch = saved_arch;
+	child = pid > 0 ? process_find_by_pid(pid) : NULL;
+	KASSERT(child != NULL);
+	if (!child)
+		return;
+	KASSERT(holder->fork_pending_child == child);
+
+	KASSERT_EQ(send_signal(pid, SIGKILL), 0);
+	KASSERT(process_is_zombie(child));
+	KASSERT(child->mm == NULL);
+	if (abort)
+		process_fork_abort_pending_on_exit(holder);
+	else
+		process_fork_wake_pending(holder);
+	KASSERT(holder->fork_pending_child == NULL);
+	KASSERT(!child->task.on_rq);
+	KASSERT_EQ((int)child->state, (int)PROCESS_ZOMBIE);
+
+	/* Red: never let a later switch pick the dead child. */
+	if (child->task.on_rq)
+		sched_remove(child);
+	KASSERT_EQ(process_wait(pid, &status, 0), pid);
+	KASSERT(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+}
+
+void ktest_task_killed_pending_child_stays_dead(void)
+{
+	KTEST_BEGIN("task_killed_pending_child_stays_dead");
+	life_holder = process_get_current();
+	KASSERT(life_holder != NULL && process_pgd(life_holder) != NULL);
+	if (!life_holder || !process_pgd(life_holder))
+	{
+		KTEST_END();
+		return;
+	}
+	/* The parent's fork exit wakes it, or the parent dies too. */
+	life_killed_pending_child_stays_dead(0);
+	life_killed_pending_child_stays_dead(1);
+	KTEST_END();
+}

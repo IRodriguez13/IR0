@@ -2151,3 +2151,36 @@ ir0-selftest-sched-lat-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SCHE
 	@echo "✓ ir0-selftest-sched-lat-arm64"
 
 ir0-selftest-sched-lat: ir0-selftest-sched-lat-x86 ir0-selftest-sched-lat-arm64
+
+# FORK-KILL-STORM-SELFTEST
+IR0_SELFTEST_X86_FORK_KILL_STORM := $(KERNEL_ROOT)/build/selftests/x86_64/fork_kill_storm
+IR0_SELFTEST_ARM64_FORK_KILL_STORM := $(KERNEL_ROOT)/build/selftests/arm64/fork_kill_storm
+
+.PHONY: ir0-selftest-fork-kill-storm-x86 ir0-selftest-fork-kill-storm-arm64 \
+	ir0-selftest-fork-kill-storm
+
+$(IR0_SELFTEST_X86_FORK_KILL_STORM): tests/selftests/kernel/fork_kill_storm.c \
+		tests/selftests/ir0/ksft.h
+	@$(MAKE) -C tests/selftests ARCH=x86_64 fork_kill_storm
+
+$(IR0_SELFTEST_ARM64_FORK_KILL_STORM): tests/selftests/kernel/fork_kill_storm.c \
+		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+	@$(MAKE) -C tests/selftests ARCH=arm64 fork_kill_storm
+
+ir0-selftest-fork-kill-storm-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FORK_KILL_STORM)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch x86_64 \
+		--binary $(IR0_SELFTEST_X86_FORK_KILL_STORM) \
+		--done "ok 1 group_kill_mid_fork_storm" \
+		--log $(HOST_TMP)/ir0-selftest-x86-fork-kill-storm.log
+	@echo "✓ ir0-selftest-fork-kill-storm-x86"
+
+ir0-selftest-fork-kill-storm-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FORK_KILL_STORM)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch arm64 \
+		--binary $(IR0_SELFTEST_ARM64_FORK_KILL_STORM) \
+		--done "ok 1 group_kill_mid_fork_storm" \
+		--log $(HOST_TMP)/ir0-selftest-arm64-fork-kill-storm.log
+	@echo "✓ ir0-selftest-fork-kill-storm-arm64"
+
+ir0-selftest-fork-kill-storm: ir0-selftest-fork-kill-storm-x86 ir0-selftest-fork-kill-storm-arm64
