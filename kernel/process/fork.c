@@ -84,6 +84,8 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 		return NULL;
 
 	memset(child, 0, sizeof(*child));
+	/* The registry reference and the scheduler reference (D6). */
+	refcount_set(&child->usage, 2);
 
 	child_pid = process_get_next_pid();
 	child->task.priority = parent->task.priority;

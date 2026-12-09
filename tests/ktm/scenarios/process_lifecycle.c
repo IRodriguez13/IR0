@@ -54,6 +54,8 @@ static int scenario_process_lifecycle_run(ktm_context_t *ctx)
 	pid = process_get_next_pid();
 	child->task.pid = pid;
 	child->tgid = pid;
+	/* Never ran: only the registry reference, which the reap drops. */
+	refcount_set(&child->usage, 1);
 	child->state = PROCESS_ZOMBIE;
 	child->exit_code = 0;
 	child->next = process_list;

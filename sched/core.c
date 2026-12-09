@@ -158,7 +158,12 @@ static void finish_task_switch(task_t *prev)
 	cpu->switch_prev = NULL;
 	if (prev)
 		atomic_set_release(&prev->on_cpu, 0);
-	/* Free the tasks that released themselves and are off every CPU. */
+	/*
+	 * Linux put_task_stack() + put_task_struct() on a TASK_DEAD prev: every
+	 * dead task off every CPU, prev included, loses its stacks and its
+	 * scheduler reference here, on the stack of the task that switched in.
+	 * On one CPU the rq lock is the IRQ mask, so no lock nests in it.
+	 */
 	process_free_released();
 }
 

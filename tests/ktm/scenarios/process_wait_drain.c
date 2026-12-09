@@ -50,6 +50,7 @@ static int scenario_process_wait_drain_run(ktm_context_t *ctx)
 		pids[i] = process_get_next_pid();
 		kids[i]->task.pid = pids[i];
 		kids[i]->tgid = pids[i];
+		refcount_set(&kids[i]->usage, 1);
 		kids[i]->state = PROCESS_ZOMBIE;
 		kids[i]->exit_code = 0;
 		kids[i]->next = process_list;

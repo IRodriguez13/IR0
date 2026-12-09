@@ -30,6 +30,7 @@
 #include <ir0/files_struct.h>
 #include <ir0/errno.h>
 #include <ir0/mm_struct.h>
+#include <ir0/refcount.h>
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
 #include <linux/wait.h>
@@ -163,6 +164,20 @@ typedef struct process
 	/* A core file was started for exit_signal: WCOREDUMP (Linux 0x80). */
 	uint8_t core_dumped;
 	struct process *next;
+	/*
+	 * Linux task_struct::usage. Creation sets 2: the registry reference,
+	 * which the reap drops, and the scheduler reference, which
+	 * finish_task_switch() drops after the last switch-out. A lookup that
+	 * keeps the pointer takes one more (find_get_task_by_vpid()).
+	 */
+	refcount_t usage;
+	/*
+	 * Linux TASK_DEAD: the task never runs again. It waits on the dead
+	 * list (@dead_next) until a finish_task_switch() finds it off every
+	 * CPU, frees its stacks and drops the scheduler reference.
+	 */
+	uint8_t task_dead;
+	struct process *dead_next;
 
 	/* User and permissions */
 	uint32_t uid;
@@ -352,6 +367,12 @@ typedef struct process
 	 */
 	void *kstack_base;
 	uint64_t kstack_top;
+	/*
+	 * The heap stack a kernel thread runs on (spawn(), Linux
+	 * task_struct::stack); NULL for a user task. It outlives the mm, which
+	 * exit drops, until put_task_stack().
+	 */
+	void *stack;
 
 	/*
 	 * Priority-band scheduler (CONFIG_SCHEDULER "prio"): 0 = lowest,
@@ -665,9 +686,24 @@ void process_notify_parent_of_exit(process_t *dying);
 void process_exit_notify(process_t *dying);
 
 /*
- * process_free_released - Free the released tasks that no longer run
- * (Linux finish_task_switch() dropping a dead task). The scheduler calls
- * it once it runs on another task's stack.
+ * Task lifetime (Linux get_task_struct() / put_task_struct()). The last
+ * put frees the process_t, on whichever CPU drops it.
+ */
+static inline void get_task_struct(process_t *p)
+{
+	refcount_inc(&p->usage);
+}
+
+void put_task_struct(process_t *p);
+
+/* Linux find_get_task_by_vpid(): the task with @pid, referenced, or NULL. */
+process_t *find_get_task_by_vpid(pid_t pid);
+
+/*
+ * process_free_released - Release the dead tasks that are off every CPU
+ * (Linux finish_task_switch() on a TASK_DEAD prev): free their stacks and
+ * drop the scheduler reference. Only finish_task_switch() calls it, on the
+ * stack of the task that switched in.
  */
 void process_free_released(void);
 void process_resources_release_on_exit(process_t *dying);

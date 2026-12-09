@@ -38,6 +38,8 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	}
 
 	memset(proc, 0, sizeof(process_t));
+	/* The registry reference and the scheduler reference (D6). */
+	refcount_set(&proc->usage, 2);
 
 	/* Default unlimited resource limits (Linux RLIM_INFINITY = ~0ULL). */
 	for (int ri = 0; ri < IR0_RLIM_NLIMITS; ri++)
@@ -204,6 +206,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 				process_unmap_user_pages_all(process_pgd(proc), NULL);
 			goto fail_proc;
 		}
+		proc->stack = kstack;
 		process_set_stack_layout(proc, (uint64_t)(uintptr_t)kstack, 0x2000);
 		memset(kstack, 0, 0x2000);
 		task_set_sp(&proc->task, process_stack_start(proc) + process_stack_size(proc) - 16);
@@ -232,15 +235,8 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	if (process_kernel_stack_alloc(proc) != 0)
 	{
 		klog_debug("KERN", "SERIAL: spawn: kernel stack alloc failed\n");
-		if (proc->mode != USER_MODE && process_stack_start(proc))
-		{
-			kfree((void *)(uintptr_t)process_stack_start(proc));
-			process_set_stack_layout(proc, 0, 0);
-		}
-		else if (process_mm_owns_tables(proc))
-		{
+		if (!proc->stack && process_mm_owns_tables(proc))
 			process_unmap_user_pages_all(process_pgd(proc), NULL);
-		}
 		goto fail_proc;
 	}
 
@@ -254,12 +250,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 
 fail_proc:
 	process_signals_drop(proc);
-	process_kernel_stack_free(proc);
-	if (process_stack_start(proc) && proc->mode == KERNEL_MODE)
-	{
-		kfree((void *)(uintptr_t)process_stack_start(proc));
-		process_set_stack_layout(proc, 0, 0);
-	}
+	put_task_stack(proc);
 	if (proc->mm)
 	{
 		mm_put(proc->mm);

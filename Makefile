@@ -448,6 +448,7 @@ KERNEL_OBJS = \
     kernel/process/exit_bind.o \
     fs/file_table.o \
     kernel/process/exit.o \
+    kernel/process/lifetime.o \
     kernel/process/wait.o \
     kernel/process/wait_audit.o \
     kernel/process/wait_state.o \
@@ -568,6 +569,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_fat16_contracts.o \
 	tests/ktest/test_process.o \
 	tests/ktest/test_sched.o \
+	tests/ktest/test_lifetime.o \
 	tests/ktest/test_cred_access.o \
 	tests/ktest/test_resource_registry.o \
 	tests/ktest/test_allocator.o \

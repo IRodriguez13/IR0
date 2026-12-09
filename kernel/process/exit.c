@@ -19,12 +19,15 @@
  * Teardown ownership policy
  * -------------------------
  * process_exit():
- *   - reparent children, release FDs, mark PROCESS_ZOMBIE
- *   - does NOT free page tables, kernel stack, or process_t
- * process_destroy() (reaper only):
- *   - release FDs again (idempotent clears), unmap user pages if owns_pml4,
- *     reclaim translation tables, free mmap_list, kernel stack
- *   - caller frees process_t after remove-from-list
+ *   - reparent children, release FDs and the mm, mark PROCESS_ZOMBIE
+ *     (dead for the scheduler)
+ *   - does NOT free the stacks or process_t
+ * finish_task_switch() after the last switch-out:
+ *   - frees the stacks, drops the scheduler reference
+ * reap (wait4, or autoreap of a thread):
+ *   - leaves the task list, drops the registry reference
+ * last put_task_struct():
+ *   - process_destroy() (idempotent clears), then frees process_t
  */
 
 void process_pre_zombie_teardown(process_t *dying)

@@ -1,15 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /** IR0 Kernel — ISA-neutral process lifecycle transitions. */
 
-#include <ir0/process.h>
-#include <ir0/errno.h>
-#include <ir0/oops.h>
-#include <string.h>
+#include "process_internal.h"
 
 /*
  * Every exit (return, exit_group, fatal signal) publishes here. Nothing can
  * adopt the orphans of init, so its death stops the system as on Linux
  * (find_child_reaper), reporting the wait status it would have produced.
+ * A zombie never runs again, whether it exits itself or a killer ends it
+ * off-CPU: it is dead for the scheduler, and its stacks and scheduler
+ * reference go in a finish_task_switch() once it is off every CPU and
+ * runqueue.
  */
 void process_lifecycle_publish_exit(process_t *process, int code)
 {
@@ -19,6 +20,7 @@ void process_lifecycle_publish_exit(process_t *process, int code)
 		return;
 	process_mark_zombie(process);
 	process->exit_code = process->exit_signal == 0 ? code : 0;
+	process_task_dead(process);
 	if (process->task.pid != 1)
 		return;
 	snprintf(msg, sizeof(msg), "Attempted to kill init! exitcode=0x%08x",

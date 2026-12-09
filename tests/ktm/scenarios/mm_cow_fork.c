@@ -42,6 +42,8 @@ static int scenario_mm_cow_fork_run(ktm_context_t *ctx)
 	child->task.pid = pid;
 	child->tgid = pid;
 	child->ppid = 0;
+	/* Never ran: only the registry reference, which the reap drops. */
+	refcount_set(&child->usage, 1);
 	child->state = PROCESS_ZOMBIE;
 	child->exit_code = 0;
 	child->next = process_list;

@@ -74,7 +74,6 @@ void process_destroy(process_t *process)
 	uint64_t orphan_frames = 0;
 	uint64_t double_free = 0;
 	uint64_t alive_owner_missing = 0;
-	uint64_t kstack = 0;
 
 	if (!process)
 		return;
@@ -95,18 +94,14 @@ void process_destroy(process_t *process)
 	}
 	process_signals_drop(process);
 
-	if (process->mode == KERNEL_MODE)
-		kstack = process_stack_start(process);
-	process_kernel_stack_free(process);
+	/* A task that never ran still holds its stacks. */
+	put_task_stack(process);
 
 	if (process->mm)
 	{
 		mm_put(process->mm);
 		process->mm = NULL;
 	}
-	if (process->mode == KERNEL_MODE && kstack &&
-	    kstack != INIT_DEBUG_STACK_BASE)
-		kfree((void *)(uintptr_t)kstack);
 
 	process_saved_environ_clear(process);
 	process_saved_cmdline_clear(process);

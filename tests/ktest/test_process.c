@@ -74,8 +74,7 @@ void ktest_wait4_status(void)
 	 */
 	child = process_find_by_pid(pid);
 	KASSERT(child != NULL);
-	process_mark_zombie(child);
-	child->exit_code = 42;
+	process_lifecycle_publish_exit(child, 42);
 	sched_remove(child);
 
 	waited = process_wait(pid, &status, 0);
@@ -108,8 +107,7 @@ static void ktest_wait4_specific_scenario(void)
 
 	child_b = process_find_by_pid(pid_b);
 	KASSERT(child_b != NULL);
-	process_mark_zombie(child_b);
-	child_b->exit_code = 20;
+	process_lifecycle_publish_exit(child_b, 20);
 	sched_remove(child_b);
 
 	process_wait_blocked_set(process_get_current());
@@ -120,8 +118,7 @@ static void ktest_wait4_specific_scenario(void)
 
 	child_a = process_find_by_pid(pid_a);
 	KASSERT(child_a != NULL);
-	process_mark_zombie(child_a);
-	child_a->exit_code = 10;
+	process_lifecycle_publish_exit(child_a, 10);
 	sched_remove(child_a);
 
 	KASSERT(process_find_by_pid(pid_b) != NULL);
@@ -202,8 +199,7 @@ void ktest_wait4_minus_one_reaps_any_child(void)
 
 	child_b = process_find_by_pid(pid_b);
 	KASSERT(child_b != NULL);
-	process_mark_zombie(child_b);
-	child_b->exit_code = 20;
+	process_lifecycle_publish_exit(child_b, 20);
 	sched_remove(child_b);
 
 	status = -1;
@@ -218,8 +214,7 @@ void ktest_wait4_minus_one_reaps_any_child(void)
 		KASSERT(child_a != NULL);
 		if (child_a)
 		{
-			process_mark_zombie(child_a);
-			child_a->exit_code = 10;
+			process_lifecycle_publish_exit(child_a, 10);
 			sched_remove(child_a);
 			KASSERT_EQ(process_wait(pid_a, NULL, 0), pid_a);
 		}
@@ -238,8 +233,7 @@ void ktest_wait4_specific_no_leak_after_destroy(void)
 
 	child = process_find_by_pid(pid);
 	KASSERT(child != NULL);
-	process_mark_zombie(child);
-	child->exit_code = 7;
+	process_lifecycle_publish_exit(child, 7);
 	sched_remove(child);
 
 	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
@@ -264,8 +258,7 @@ void ktest_wait4_wnohang_specific(void)
 	KASSERT(process_find_by_pid(pid) != NULL);
 
 	/* WNOHANG must leave the child alive, but the test must reap it. */
-	process_mark_zombie(child);
-	child->exit_code = 10;
+	process_lifecycle_publish_exit(child, 10);
 	sched_remove(child);
 	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
 	KASSERT(process_find_by_pid(pid) == NULL);
@@ -283,8 +276,7 @@ void ktest_wait4_wnohang_echild_after_reap(void)
 
 	child = process_find_by_pid(pid);
 	KASSERT(child != NULL);
-	process_mark_zombie(child);
-	child->exit_code = 5;
+	process_lifecycle_publish_exit(child, 5);
 	sched_remove(child);
 
 	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
@@ -307,9 +299,8 @@ void ktest_kill_sigterm_wait_status(void)
 	KASSERT(child != NULL);
 
 	/* Simulate SIGTERM death encoding (same path as a default-terminate signal + wait4). */
-	process_mark_zombie(child);
 	child->exit_signal = SIGTERM;
-	child->exit_code = 0;
+	process_lifecycle_publish_exit(child, 0);
 	sched_remove(child);
 
 	waited = process_wait(pid, &status, 0);
@@ -331,8 +322,7 @@ void ktest_kill_sigterm_wait_status(void)
 		KASSERT(signal_pending_set(child) & SIGNAL_MASK(SIGTERM));
 	if (child->state != PROCESS_ZOMBIE)
 	{
-		process_mark_zombie(child);
-		child->exit_code = 0;
+		process_lifecycle_publish_exit(child, 0);
 		sched_remove(child);
 	}
 	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
@@ -378,11 +368,9 @@ void ktest_wait4_pgrp(void)
 		   0);
 	process_wait_state_clear(process_get_current());
 
-	process_mark_zombie(child_same);
-	child_same->exit_code = 10;
+	process_lifecycle_publish_exit(child_same, 10);
 	sched_remove(child_same);
-	process_mark_zombie(child_other);
-	child_other->exit_code = 20;
+	process_lifecycle_publish_exit(child_other, 20);
 	sched_remove(child_other);
 
 	status = -1;

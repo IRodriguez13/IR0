@@ -30,60 +30,19 @@ static int process_reap_detach_zombie(process_t *child)
 	return 0;
 }
 
-/* Released tasks still waiting to be freed off their own kernel stack. */
-static process_t *g_released;
-
 /*
- * Linux release_task() for a task that reaps itself: it leaves the task
- * list now, so no lookup finds it, and is freed by process_free_released()
- * once another task runs.
+ * Linux release_task(): the zombie leaves the task list, so no lookup finds
+ * it, and its registry reference goes. A wait4 reaper and an exiting thread
+ * (autoreap, on its own stack) both end here. The stacks and the scheduler
+ * reference go in finish_task_switch() (lifetime.c), so a release frees
+ * nothing a CPU may still run on.
  */
-static void process_release_self(process_t *dying)
+static void release_task(process_t *p)
 {
-	uint64_t irq_flags;
-
-	if (process_reap_detach_zombie(dying) != 0)
+	if (process_reap_detach_zombie(p) != 0)
 		return;
-	irq_flags = process_registry_lock();
-	dying->next = g_released;
-	g_released = dying;
-	process_registry_unlock(irq_flags);
-}
-
-void process_free_released(void)
-{
-	process_t *list;
-	process_t *keep = NULL;
-	process_t *next;
-	uint64_t irq_flags;
-
-	if (!g_released)
-		return;
-	irq_flags = process_registry_lock();
-	list = g_released;
-	g_released = NULL;
-	process_registry_unlock(irq_flags);
-	for (; list; list = next)
-	{
-		next = list->next;
-		/* A task still on its stack (before its last switch) waits. */
-		if (list == process_get_current())
-		{
-			list->next = keep;
-			keep = list;
-			continue;
-		}
-		KTM_CHECKPOINT(KTM_CP_PROCESS_REAP);
-		process_destroy(list);
-		kfree(list);
-	}
-	if (keep)
-	{
-		irq_flags = process_registry_lock();
-		keep->next = g_released;
-		g_released = keep;
-		process_registry_unlock(irq_flags);
-	}
+	KTM_CHECKPOINT(KTM_CP_PROCESS_REAP);
+	put_task_struct(p);
 }
 
 void process_exit_notify(process_t *dying)
@@ -94,7 +53,7 @@ void process_exit_notify(process_t *dying)
 		return;
 	if (dying->task.pid != dying->tgid)
 	{
-		process_release_self(dying);
+		release_task(dying);
 		/* The last thread out lets wait(2) report the exited leader. */
 		leader = process_find_by_pid(dying->tgid);
 		if (leader && process_lifecycle_exit_reportable(leader))
@@ -108,12 +67,7 @@ void process_exit_notify(process_t *dying)
 
 void process_reap_zombie_child(process_t *child)
 {
-	if (process_reap_detach_zombie(child) != 0)
-		return;
-
-	KTM_CHECKPOINT(KTM_CP_PROCESS_REAP);
-	process_destroy(child);
-	kfree(child);
+	release_task(child);
 }
 
 /**

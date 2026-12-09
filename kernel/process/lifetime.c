@@ -1,0 +1,117 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: lifetime.c
+ * Description: process_t lifetime: usage references, dead tasks released
+ *              by finish_task_switch().
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#include "process_internal.h"
+#include <ir0/atomic.h>
+
+/*
+ * Dead tasks whose scheduler reference is still held, under the registry
+ * lock. A task leaves the list in the first finish_task_switch() that finds
+ * it off every CPU and off its runqueue (smp-scheduler-design.md D6).
+ */
+static process_t *dead_tasks;
+
+process_t *find_get_task_by_vpid(pid_t pid)
+{
+	process_t *proc;
+	uint64_t irq_flags = process_registry_lock();
+
+	for (proc = process_list; proc; proc = proc->next)
+	{
+		if (proc->task.pid == pid)
+		{
+			get_task_struct(proc);
+			break;
+		}
+	}
+	process_registry_unlock(irq_flags);
+	return proc;
+}
+
+void put_task_struct(process_t *p)
+{
+	if (!p || !refcount_dec_and_test(&p->usage))
+		return;
+	process_destroy(p);
+	kfree(p);
+}
+
+/*
+ * Linux put_task_stack(): free the stacks @p runs on in the kernel, its
+ * entry stack and, for a kernel thread, the stack its thread runs on.
+ * Idempotent.
+ */
+void put_task_stack(process_t *p)
+{
+	process_kernel_stack_free(p);
+	if (!p->stack)
+		return;
+	kfree(p->stack);
+	p->stack = NULL;
+	process_set_stack_layout(p, 0, 0);
+}
+
+void process_task_dead(process_t *p)
+{
+	uint64_t irq_flags = process_registry_lock();
+
+	if (!p->task_dead)
+	{
+		p->task_dead = 1;
+		p->dead_next = dead_tasks;
+		dead_tasks = p;
+	}
+	process_registry_unlock(irq_flags);
+}
+
+void process_free_released(void)
+{
+	process_t *list;
+	process_t *keep = NULL;
+	process_t *next;
+	uint64_t irq_flags;
+
+	if (!dead_tasks)
+		return;
+	irq_flags = process_registry_lock();
+	list = dead_tasks;
+	dead_tasks = NULL;
+	process_registry_unlock(irq_flags);
+	for (; list; list = next)
+	{
+		next = list->dead_next;
+		/*
+		 * Still running (the task that just switched out clears its
+		 * on_cpu before this runs) or still queued: it waits.
+		 */
+		if (atomic_read_acquire(&list->task.on_cpu) || list->task.on_rq)
+		{
+			list->dead_next = keep;
+			keep = list;
+			continue;
+		}
+		list->dead_next = NULL;
+		put_task_stack(list);
+		put_task_struct(list);
+	}
+	if (!keep)
+		return;
+	irq_flags = process_registry_lock();
+	for (list = keep; list->dead_next; list = list->dead_next)
+		;
+	list->dead_next = dead_tasks;
+	dead_tasks = keep;
+	process_registry_unlock(irq_flags);
+}

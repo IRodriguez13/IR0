@@ -55,6 +55,14 @@
 uint64_t process_registry_lock(void);
 void process_registry_unlock(uint64_t irq_flags);
 
+/* lifetime.c */
+/*
+ * Linux TASK_DEAD: @p never runs again. Queue it for the finish_task_switch()
+ * that drops its scheduler reference; queueing twice is a no-op.
+ */
+void process_task_dead(process_t *p);
+void put_task_stack(process_t *p);
+
 /* wait.c */
 void wait_exit_audit_process_exit(process_t *dying, process_t *parent,
 				  int parent_state_before);
