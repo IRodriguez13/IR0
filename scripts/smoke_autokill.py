@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ktm_host_safety import (  # noqa: E402  (after sys.path setup)
     DEFAULT_MEM_MIB,
+    LOCK_ORDER_REPORT_RE,
     LOG_CHUNK,
     MAX_LINE_CHARS,
     MAX_LOG_BYTES,
@@ -254,6 +255,10 @@ def ingest_lines(state: MonitorState, new_text: str) -> None:
                 if pat.search(line):
                     state.matched_fail = line.strip()
                     break
+        # A lock-order report fails every run, before or after the tags and
+        # whatever --expected-panic or --no-default-fail dropped.
+        if not state.matched_fail and LOCK_ORDER_REPORT_RE.search(line):
+            state.matched_fail = line.strip()
         # Lines are joined without separators so a tag the serial split
         # across lines still matches; the tail is bounded.
         state.scan_tail = (state.scan_tail + line)[-TAG_TAIL_CHARS:]
@@ -381,6 +386,10 @@ def finish_after_exit(state: MonitorState, elapsed_sec: float) -> int:
     drain_log(state)
     if state.offset > state.max_log_bytes:
         state.reason = "log_too_large"
+        print_summary(state, elapsed_sec, "FAIL")
+        return 1
+    if state.matched_fail:
+        state.reason = "fail_tag"
         print_summary(state, elapsed_sec, "FAIL")
         return 1
     if success_satisfied(state):

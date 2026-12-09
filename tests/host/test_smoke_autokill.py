@@ -22,6 +22,8 @@ import smoke_autokill as autokill  # noqa: E402
 
 DONE = "ok 2 last_case"
 PANIC = "KERNEL PANIC: Attempted to kill init! exitcode=0x00000000"
+# kernel/locking/spinlock.c: the kernel keeps running after it.
+LOCKDEP = "WARNING: lock order violation: level taken under a deeper one"
 
 
 def new_state(log: Path) -> autokill.MonitorState:
@@ -104,6 +106,21 @@ def main() -> int:
         errors += check(
             run_guest(tmp, "fail", f"ok 1 first_case\n{PANIC}\n{DONE}\n") == 1,
             "run_smoke passed a guest that panicked before its last tag",
+        )
+
+        # A lock-order report fails the run wherever it is printed, even
+        # with no default fail patterns (--no-default-fail, ltp_harness)
+        # and after every success tag.
+        state = new_state(tmp / "d.log")
+        state.fail_res = []
+        autokill.ingest_lines(state, f"ok 1 first_case\n{DONE}\n{LOCKDEP}\n")
+        errors += check(
+            autokill.first_fail_match(state) == LOCKDEP,
+            "lock-order report after the success tags was ignored",
+        )
+        errors += check(
+            run_guest(tmp, "lockdep", f"ok 1 first_case\n{DONE}\n{LOCKDEP}\n") == 1,
+            "run_smoke passed a guest that printed a lock-order report",
         )
 
     if errors:

@@ -339,7 +339,20 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
     bad = bool(regressions or stale or not parsed["done"])
     if strict and (fixed or changed):
         bad = True
+    if lock_order_reported(log):
+        bad = True
     return 1 if bad else 0
+
+
+def lock_order_reported(log: Path) -> bool:
+    """The checker reports once and the kernel runs on: the cases can all
+    pass, so the report alone fails the run."""
+    for raw in safety.iter_log_lines(log):
+        if safety.LOCK_ORDER_REPORT_RE.search(raw):
+            print(f"ir0-conformance: lock order report: {raw.strip()}",
+                  file=sys.stderr)
+            return True
+    return False
 
 
 def judge_fuzz(log: Path, arch: str, summary_path: Path | None) -> int:
@@ -370,7 +383,7 @@ def judge_fuzz(log: Path, arch: str, summary_path: Path | None) -> int:
                 crashes.append(line[2:])
         if PANIC_RE.search(line) and len(panic) < 5 and not done:
             panic.append(line)
-    healthy = done and not lost and not panic
+    healthy = done and not lost and not panic and not lock_order_reported(log)
     result = {"arch": arch, "log": str(log), "healthy": healthy, "done": done,
               "health_lost": lost, "kernel_panic": panic, "summary": summary,
               "last_batch": last_batch, "oracle_findings": oracles,

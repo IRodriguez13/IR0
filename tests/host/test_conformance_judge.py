@@ -69,6 +69,15 @@ def main() -> int:
         if rc != 0:
             print("a panic after the done tag failed the run:\n" + out, file=sys.stderr)
             return 1
+        # The lock-order checker reports once and the kernel keeps running:
+        # every case can pass and the run must still fail.
+        rc, out = judge(tmp, base + "c_new_fail FAIL\n",
+                        done_log.replace("ok 1 a_pass\n", "ok 1 a_pass\n"
+                                         "WARNING: lock order violation: "
+                                         "lock taken twice\n"))
+        if rc == 0 or "lock order" not in out:
+            print("a lock-order report passed the run:\n" + out, file=sys.stderr)
+            return 1
         rc, out = judge(tmp, base + "c_new_fail FAIL\nz_gone FAIL\n", done_log)
         if rc == 0 or "STALE" not in out:
             print("a stale baseline entry was accepted:\n" + out, file=sys.stderr)

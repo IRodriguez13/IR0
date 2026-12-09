@@ -25,6 +25,11 @@ MAX_TIMEOUT_SEC = 3600
 
 MEM_RE = re.compile(r"(\d+)([KMG]?)", re.IGNORECASE)
 
+# kernel/locking/spinlock.c, as Linux lockdep: the first lock-order
+# violation prints this report, turns the checker off and the kernel keeps
+# running. Any serial log that carries it fails, whatever else it shows.
+LOCK_ORDER_REPORT_RE = re.compile(r"WARNING: lock order violation")
+
 
 def parse_mem_mib(text: str) -> int:
     """Parse a QEMU -m value (128, 128M, 1G) into MiB."""
