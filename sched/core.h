@@ -12,10 +12,12 @@
  * CONFIG_SCHEDULER names the one policy file that is linked: sched/rr.c
  * ("rr"), sched/prio.c ("prio") or sched/cfs.c ("cfs"); the Makefile
  * registry sched-policy-<name> maps the name to the object. There is no
- * run-time dispatch. A policy implements the queue operations published in
- * <ir0/sched.h> (add, remove, promote, count, name, selftest) plus
- * sched_pick_next() below; the core (sched/core.c) owns schedule() and the
- * context switch. Policies never call each other.
+ * run-time dispatch. A policy implements the policy_*() queue operations
+ * below on the queue embedded in struct rq, plus sched_policy_name() and
+ * sched_selftest() from <ir0/sched.h>. The core (sched/core.c) owns the
+ * rq lock, on_rq, schedule() and the context switch, and
+ * calls the policy with the lock held. Policies never call each other and
+ * never allocate: the queue links the entity embedded in each task.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -23,6 +25,7 @@
 #pragma once
 
 #include <ir0/cpu.h>
+#include <ir0/process.h>
 #include <ir0/sched.h>
 
 /*
@@ -34,11 +37,71 @@
 	_Static_assert(__builtin_strcmp(CONFIG_SCHEDULER, name) == 0, \
 		       "sched/" name ".c is linked but CONFIG_SCHEDULER selects another policy")
 
+/* sched/rr.c: one FIFO list; @curr is the last task picked. */
+struct rr_rq
+{
+	struct sched_entity *head;
+	struct sched_entity *tail;
+	struct sched_entity *curr;
+};
+
+/* sched/prio.c: one FIFO list per band, each with its own cursor. */
+struct prio_band
+{
+	struct sched_entity *head;
+	struct sched_entity *tail;
+	struct sched_entity *curr;
+};
+
 /*
- * Choose the next task to run, or NULL when nothing is runnable. Takes the
- * runqueue lock itself; the caller switches to the result.
+ * The zero state is the initial state: band 0 preferred with no runs and
+ * no relief band yet.
  */
-process_t *sched_pick_next(void);
+struct prio_rq
+{
+	struct prio_band band[IR0_SCHED_PRIO_BANDS];
+	int preferred_band;
+	unsigned int preferred_runs;
+	int relief_band;
+};
+
+/* sched/cfs.c: one list; the pick scans it for the lowest vruntime. */
+struct cfs_rq
+{
+	struct sched_entity *head;
+	struct sched_entity *tail;
+};
+
+/*
+ * A CPU's runqueue (Linux struct rq). Each policy queue is a field, as
+ * Linux embeds cfs_rq and rt_rq; only the linked policy uses its own.
+ * One rq today; SMP makes one per CPU.
+ */
+struct rq
+{
+	struct rr_rq rr;
+	struct prio_rq prio;
+	struct cfs_rq cfs;
+};
+
+static inline process_t *se_process(struct sched_entity *se)
+{
+	return task_to_process((task_t *)((char *)se - offsetof(task_t, se)));
+}
+
+/*
+ * Policy contract. The core holds the rq lock across each call and keeps
+ * task.on_rq: enqueue is called only for a task off every runqueue,
+ * dequeue and promote only for a task queued on @rq.
+ */
+void policy_enqueue(struct rq *rq, process_t *p);
+void policy_dequeue(struct rq *rq, process_t *p);
+/* Make the queued @p the next candidate. */
+void policy_promote(struct rq *rq, process_t *p);
+/* Queued tasks that are READY or RUNNING. */
+int policy_nr_runnable(struct rq *rq);
+/* The queued task to run next, or NULL when none is runnable. */
+process_t *policy_pick_next(struct rq *rq);
 
 /*
  * Runqueue lock. On one CPU, masking interrupts serializes runqueue changes

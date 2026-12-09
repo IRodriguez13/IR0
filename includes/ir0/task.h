@@ -43,6 +43,19 @@ typedef task_sched_state_t task_state_t;
 #define TASK_TERMINATED TASK_SCHED_TERMINATED
 
 /*
+ * Scheduling entity (Linux struct sched_entity). The policy linked from
+ * sched/ owns the fields while the task is on a runqueue: @next links the
+ * queue, @vruntime and @last_charge are the fair policy's clock (unused by
+ * the others).
+ */
+struct sched_entity
+{
+	struct sched_entity *next;
+	uint64_t vruntime;
+	uint64_t last_charge;
+};
+
+/*
  * Proceso / hilo del kernel: registros guardados y metadatos mínimos.
  * La política de planificación usa priority y la lista next.
  */
@@ -63,7 +76,6 @@ typedef struct task
 	 * frees a task while it is 1 (Linux task_struct::on_cpu).
 	 */
 	atomic_t on_cpu;
-	struct task *next;  /* Lista de tareas */
 
 	void *stack_base;
 	uint32_t stack_size;
@@ -75,13 +87,16 @@ typedef struct task
 	 * Another task should run here at the next return from an interrupt
 	 * or syscall (Linux TIF_NEED_RESCHED). Set by resched_curr(), taken
 	 * by sched_take_resched() and cleared by the switch away, under the
-	 * rq lock. It fills the padding before total_runtime, so the
+	 * rq lock. It fills the padding before se, so the
 	 * process_t offsets the ISA entry code uses do not move.
 	 */
 	uint8_t need_resched;
-	uint64_t total_runtime;
-	uint64_t last_run_time;
-
+	/*
+	 * Run-queue node, embedded so that queueing a task never allocates
+	 * (Linux task_struct::se). It takes the place of two unused counters
+	 * and a list pointer, so the process_t offsets do not move.
+	 */
+	struct sched_entity se;
 } task_t;
 
 TASK_CONTEXT_ASSERT_LAYOUT(task_t);
@@ -97,7 +112,6 @@ TASK_CONTEXT_ASSERT_LAYOUT(task_t);
 		.priority = (prio),                \
 		.state = TASK_READY,               \
 		.context_switches = 0,             \
-		.total_runtime = 0,                \
 		.next = NULL,                      \
 	}
 

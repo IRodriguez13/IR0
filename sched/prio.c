@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: backend.c
+ * File: prio.c
  * Description: Fixed priority-band runqueues (RR within band); not CFS.
  */
 
@@ -14,26 +14,9 @@
 
 #include "core.h"
 #include <ir0/process.h>
-#include <ir0/kmem.h>
-#include <ir0/problems.h>
 #include <string.h>
 
 SCHED_POLICY_LINKED("prio");
-
-typedef struct prio_task
-{
-	process_t *process;
-	struct prio_task *next;
-} prio_task_t;
-
-typedef struct prio_band
-{
-	prio_task_t *head;
-	prio_task_t *tail;
-	prio_task_t *curr; /* last selected in this band (RR cursor) */
-} prio_band_t;
-
-static prio_band_t prio_bands[IR0_SCHED_PRIO_BANDS];
 
 /*
  * nice(2) is a proportional CPU-share hint, not a real-time scheduling
@@ -46,9 +29,6 @@ static prio_band_t prio_bands[IR0_SCHED_PRIO_BANDS];
 /* One preferred dispatch followed by one rotating lower-band dispatch gives
  * nice -1 a modest bias while keeping interactive peers responsive on UP. */
 #define PRIO_PREFERRED_RUNS 1
-static int prio_preferred_band = -1;
-static unsigned prio_preferred_runs;
-static int prio_relief_band = -1;
 
 static int prio_clamp(int prio)
 {
@@ -59,181 +39,121 @@ static int prio_clamp(int prio)
 	return prio;
 }
 
-static int prio_band_of(process_t *proc)
+static int prio_band_of(const process_t *p)
 {
-	if (!proc)
-		return IR0_SCHED_PRIO_DEFAULT;
-	return prio_clamp(proc->sched_prio);
+	return prio_clamp(p->sched_prio);
 }
 
-static int prio_already_queued(process_t *proc)
+static int prio_runnable(const process_t *p)
 {
-	int b;
-	prio_task_t *scan;
-
-	for (b = 0; b < IR0_SCHED_PRIO_BANDS; b++)
-	{
-		for (scan = prio_bands[b].head; scan; scan = scan->next)
-		{
-			if (scan->process == proc)
-				return 1;
-		}
-	}
-	return 0;
+	return p->state != PROCESS_ZOMBIE && p->state != PROCESS_BLOCKED;
 }
 
-void sched_add(process_t *proc)
+void policy_enqueue(struct rq *rq, process_t *p)
 {
-	prio_task_t *node;
-	prio_band_t *band;
-	unsigned long irq_flags;
-	int b;
+	struct prio_band *band = &rq->prio.band[prio_band_of(p)];
+	struct sched_entity *se = &p->task.se;
 
-	if (!proc)
-		return;
-
-	node = kmalloc(sizeof(prio_task_t));
-	if (!node)
-	{
-		BUG_ON(1);
-		return;
-	}
-
-	node->process = proc;
-	node->next = NULL;
-	b = prio_band_of(proc);
-
-	irq_flags = rq_lock();
-
-	if (prio_already_queued(proc))
-	{
-		rq_unlock(irq_flags);
-		kfree(node);
-		return;
-	}
-
-	band = &prio_bands[b];
+	se->next = NULL;
 	if (!band->head)
-		band->head = band->tail = node;
+		band->head = se;
 	else
-	{
-		band->tail->next = node;
-		band->tail = node;
-	}
-	proc->task.on_rq = 1;
-	rq_unlock(irq_flags);
+		band->tail->next = se;
+	band->tail = se;
 }
 
-void sched_remove(process_t *proc)
+/*
+ * Search every band: sched_prio may have changed since the enqueue (the
+ * setpriority path dequeues and enqueues again, but stay robust).
+ */
+void policy_dequeue(struct rq *rq, process_t *p)
 {
-	prio_task_t *cur;
-	prio_task_t *prev;
-	unsigned long irq_flags;
+	struct sched_entity *se = &p->task.se;
 	int b;
-
-	if (!proc)
-		return;
-
-	irq_flags = rq_lock();
 
 	for (b = 0; b < IR0_SCHED_PRIO_BANDS; b++)
 	{
-		prev = NULL;
-		cur = prio_bands[b].head;
-		while (cur)
+		struct prio_band *band = &rq->prio.band[b];
+		struct sched_entity *prev = NULL;
+		struct sched_entity *walk;
+
+		for (walk = band->head; walk; prev = walk, walk = walk->next)
 		{
-			if (cur->process == proc)
-			{
-				if (prev)
-					prev->next = cur->next;
-				else
-					prio_bands[b].head = cur->next;
-
-				if (cur == prio_bands[b].tail)
-					prio_bands[b].tail = prev;
-
-				/*
-				 * The pick advances before selecting: step the
-				 * cursor back so the next task is not skipped.
-				 */
-				if (prio_bands[b].curr == cur)
-					prio_bands[b].curr = prev;
-
-				proc->task.on_rq = 0;
-				kfree(cur);
-				rq_unlock(irq_flags);
-				return;
-			}
-			prev = cur;
-			cur = cur->next;
+			if (walk != se)
+				continue;
+			if (prev)
+				prev->next = se->next;
+			else
+				band->head = se->next;
+			if (band->tail == se)
+				band->tail = prev;
+			/*
+			 * The pick advances before selecting: step the cursor
+			 * back so the next task is not skipped.
+			 */
+			if (band->curr == se)
+				band->curr = prev;
+			se->next = NULL;
+			return;
 		}
 	}
-
-	rq_unlock(irq_flags);
 }
 
-static process_t *priority_pick_from_band(int b)
+static process_t *prio_pick_from_band(struct prio_band *band)
 {
-	int attempts;
-	prio_task_t *start;
-	prio_task_t *walk;
-	process_t *cand;
+	struct sched_entity *start;
+	struct sched_entity *walk;
+	int attempts = 0;
 
-	if (b < 0 || b >= IR0_SCHED_PRIO_BANDS || !prio_bands[b].head)
+	if (!band->head)
 		return NULL;
 
-	if (!prio_bands[b].curr)
-		prio_bands[b].curr = prio_bands[b].head;
-	else if (prio_bands[b].curr->next)
-		prio_bands[b].curr = prio_bands[b].curr->next;
+	if (!band->curr)
+		band->curr = band->head;
+	else if (band->curr->next)
+		band->curr = band->curr->next;
 	else
-		prio_bands[b].curr = prio_bands[b].head;
+		band->curr = band->head;
 
-	start = prio_bands[b].curr;
+	start = band->curr;
 	walk = start;
-	attempts = 0;
 	do
 	{
-		cand = walk ? walk->process : NULL;
-		if (cand && cand->state != PROCESS_ZOMBIE &&
-		    cand->state != PROCESS_BLOCKED)
+		process_t *cand = se_process(walk);
+
+		if (prio_runnable(cand))
 		{
-			prio_bands[b].curr = walk;
+			band->curr = walk;
 			return cand;
 		}
-		walk = walk->next ? walk->next : prio_bands[b].head;
+		walk = walk->next ? walk->next : band->head;
 		attempts++;
-	} while (walk && walk != start && attempts < 64);
+	} while (walk != start && attempts < 64);
 	return NULL;
 }
 
 /* True when the band has a task pick would return. Does not move the cursor. */
-static int priority_band_has_runnable(int b)
+static int prio_band_has_runnable(const struct prio_band *band)
 {
-	prio_task_t *walk;
+	struct sched_entity *walk;
 
-	if (b < 0 || b >= IR0_SCHED_PRIO_BANDS || !prio_bands[b].head)
-		return 0;
-
-	for (walk = prio_bands[b].head; walk; walk = walk->next)
+	for (walk = band->head; walk; walk = walk->next)
 	{
-		process_t *cand = walk->process;
-
-		if (cand && cand->state != PROCESS_ZOMBIE &&
-		    cand->state != PROCESS_BLOCKED)
+		if (prio_runnable(se_process(walk)))
 			return 1;
 	}
 	return 0;
 }
 
-static process_t *priority_pick_next(void)
+process_t *policy_pick_next(struct rq *rq)
 {
+	struct prio_rq *pq = &rq->prio;
 	process_t *next;
 	int highest;
 	int b;
 
 	for (highest = IR0_SCHED_PRIO_MAX; highest >= 0; highest--)
-		if (priority_band_has_runnable(highest))
+		if (prio_band_has_runnable(&pq->band[highest]))
 			break;
 	if (highest < 0)
 		return NULL;
@@ -241,11 +161,11 @@ static process_t *priority_pick_next(void)
 	/* A preferred task commonly blocks for a few ticks on a full pipe/socket.
 	 * Do not reset its budget merely because a lower band ran while it slept:
 	 * doing so lets wake/sleep loops evade the starvation bound forever. */
-	if (prio_preferred_band < highest)
+	if (pq->preferred_band < highest)
 	{
-		prio_preferred_band = highest;
-		prio_preferred_runs = 0;
-		prio_relief_band = highest - 1;
+		pq->preferred_band = highest;
+		pq->preferred_runs = 0;
+		pq->relief_band = highest - 1;
 	}
 
 	/*
@@ -254,136 +174,105 @@ static process_t *priority_pick_next(void)
 	 * returning a lower one skipped that task on every later turn. A woken
 	 * sleeper sharing the preferred band with a spinner never ran again.
 	 */
-	if (prio_preferred_runs >= PRIO_PREFERRED_RUNS && highest > 0)
+	if (pq->preferred_runs >= PRIO_PREFERRED_RUNS && highest > 0)
 	{
-		if (prio_relief_band < 0 || prio_relief_band >= highest)
-			prio_relief_band = highest - 1;
+		if (pq->relief_band < 0 || pq->relief_band >= highest)
+			pq->relief_band = highest - 1;
 		for (b = 0; b < highest; b++)
 		{
-			int candidate = prio_relief_band;
+			int candidate = pq->relief_band;
 
-			prio_relief_band--;
-			if (prio_relief_band < 0)
-				prio_relief_band = highest - 1;
-			if ((next = priority_pick_from_band(candidate)) != NULL)
+			pq->relief_band--;
+			if (pq->relief_band < 0)
+				pq->relief_band = highest - 1;
+			next = prio_pick_from_band(&pq->band[candidate]);
+			if (next)
 			{
-				prio_preferred_runs = 0;
+				pq->preferred_runs = 0;
 				return next;
 			}
 		}
 	}
 
-	prio_preferred_runs++;
-	return priority_pick_from_band(highest);
+	pq->preferred_runs++;
+	return prio_pick_from_band(&pq->band[highest]);
 }
 
-process_t *sched_pick_next(void)
+int policy_nr_runnable(struct rq *rq)
 {
-	process_t *next;
-	unsigned long irq_flags = rq_lock();
-
-	next = priority_pick_next();
-	rq_unlock(irq_flags);
-	return next;
-}
-
-int sched_count_runnable(void)
-{
-	int b;
+	struct sched_entity *walk;
 	int count = 0;
-	prio_task_t *walk;
-	unsigned long irq_flags = rq_lock();
+	int b;
 
 	for (b = 0; b < IR0_SCHED_PRIO_BANDS; b++)
 	{
-		for (walk = prio_bands[b].head; walk; walk = walk->next)
+		for (walk = rq->prio.band[b].head; walk; walk = walk->next)
 		{
-			if (walk->process &&
-			    (walk->process->state == PROCESS_READY ||
-			     walk->process->state == PROCESS_RUNNING))
+			process_t *p = se_process(walk);
+
+			if (p->state == PROCESS_READY || p->state == PROCESS_RUNNING)
 				count++;
 		}
 	}
-
-	rq_unlock(irq_flags);
 	return count;
 }
 
-void sched_promote(process_t *proc)
+void policy_promote(struct rq *rq, process_t *p)
 {
-	int b;
-	prio_task_t *walk;
-	prio_task_t *prev = NULL;
-	unsigned long irq_flags;
+	struct prio_band *band = &rq->prio.band[prio_band_of(p)];
+	struct sched_entity *se = &p->task.se;
+	struct sched_entity *prev = NULL;
+	struct sched_entity *walk;
 
-	if (!proc)
-		return;
-
-	irq_flags = rq_lock();
-	b = prio_band_of(proc);
-	for (walk = prio_bands[b].head; walk; walk = walk->next)
+	for (walk = band->head; walk; prev = walk, walk = walk->next)
 	{
-		if (walk->process == proc)
+		if (walk == se)
 		{
-			/* priority_pick_from_band() advances before selecting. */
-			prio_bands[b].curr = prev ? prev : prio_bands[b].tail;
-			break;
+			/* prio_pick_from_band() advances before selecting. */
+			band->curr = prev ? prev : band->tail;
+			return;
 		}
-		prev = walk;
 	}
-	rq_unlock(irq_flags);
 }
 
 /*
- * Boot selftest: higher band must be picked before a lower band when both READY.
- * Uses stack-backed process_t stubs (never scheduled for real).
+ * Boot selftest on a private rq with stack tasks, never switched: the
+ * higher band is picked first when both are READY, and the lower band
+ * still runs within a few picks.
  */
 int sched_selftest(void)
 {
+	struct rq rq;
 	process_t lo;
 	process_t hi;
-	process_t *pick;
 	int saw_lo = 0;
+	int rc = 0;
 	int i;
-	unsigned long irq_flags;
 
+	memset(&rq, 0, sizeof(rq));
 	memset(&lo, 0, sizeof(lo));
 	memset(&hi, 0, sizeof(hi));
 	lo.state = PROCESS_READY;
 	hi.state = PROCESS_READY;
 	lo.sched_prio = 1;
 	hi.sched_prio = 6;
-	lo.task.pid = 9001;
-	hi.task.pid = 9002;
 
-	sched_add(&lo);
-	sched_add(&hi);
-
-	irq_flags = rq_lock();
-	pick = priority_pick_next();
-	if (pick != &hi)
-	{
-		rq_unlock(irq_flags);
-		sched_remove(&lo);
-		sched_remove(&hi);
-		return -1;
-	}
+	policy_enqueue(&rq, &lo);
+	policy_enqueue(&rq, &hi);
+	if (policy_pick_next(&rq) != &hi)
+		rc = -1;
 	for (i = 0; i < PRIO_PREFERRED_RUNS + 2; i++)
 	{
-		pick = priority_pick_next();
-		if (pick == &lo)
+		if (policy_pick_next(&rq) == &lo)
 			saw_lo = 1;
 	}
-	rq_unlock(irq_flags);
-
-	sched_remove(&lo);
-	sched_remove(&hi);
-
 	if (!saw_lo)
-		return -1;
-	if (sched_count_runnable() != 0)
-		return -1;
-	return 0;
+		rc = -1;
+	policy_dequeue(&rq, &lo);
+	policy_dequeue(&rq, &hi);
+	if (policy_nr_runnable(&rq) != 0)
+		rc = -1;
+	return rc;
 }
 
 const char *sched_policy_name(void)

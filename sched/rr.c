@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: backend.c
+ * File: rr.c
  * Description: IR0 Kernel - Round-Robin Scheduler
  */
 
@@ -14,24 +14,14 @@
 
 #include "core.h"
 #include <ir0/process.h>
-#include <ir0/kmem.h>
-#include <ir0/problems.h>
+#include <string.h>
 
 SCHED_POLICY_LINKED("rr");
 
 /*
- * Ready list is singly linked (head -> ... -> tail, next=NULL). Advance wraps
- * with `next ? next : rr_head`; it is not a circular queue.
+ * The ready list is singly linked (head -> ... -> tail, next = NULL).
+ * Advance wraps with `next ? next : head`; it is not a circular queue.
  */
-typedef struct rr_task
-{
-	process_t *process;
-	struct rr_task *next;
-} rr_task_t;
-
-static rr_task_t *rr_head = NULL;
-static rr_task_t *rr_tail = NULL;
-static rr_task_t *rr_current = NULL;
 
 /*
  * Bound a pick walk if the list is dirty with zombies/blocked tasks.
@@ -39,265 +29,110 @@ static rr_task_t *rr_current = NULL;
  */
 #define RR_MAX_PICK_ATTEMPTS 100
 
-/**
- * sched_add - Add a process to the round-robin scheduler
- * @proc: Process to add (must be valid and not already in scheduler)
- *
- * Inserts a process into the round-robin queue at the tail, maintaining
- * FIFO order. Its state is the caller's: the core makes it READY
- * (activate_task()); a queued BLOCKED task is skipped by the pick.
- *
- * Algorithm:
- * 1. Validate process pointer (prevent NULL pointer dereference)
- * 2. Allocate scheduler node (panic on failure - critical path)
- * 3. Link process to scheduler node
- * 4. Append to tail of the ready list (maintains FIFO order)
- *
- * Complexity: O(1) - constant time insertion
- *
- * Thread safety: NOT thread-safe - caller must ensure mutual exclusion
- */
-void sched_add(process_t *proc)
+static int rr_runnable(const process_t *p)
 {
-	rr_task_t *scan;
-	rr_task_t *node;
-	unsigned long irq_flags;
+	return p->state != PROCESS_ZOMBIE && p->state != PROCESS_BLOCKED;
+}
 
-	/* Sanity check - prevent adding NULL processes.
-	 * This is a defensive check for API misuse.
-	 */
-	if (!proc)
-		return;
+/* Append @p at the tail: FIFO order. O(1), no allocation. */
+void policy_enqueue(struct rq *rq, process_t *p)
+{
+	struct sched_entity *se = &p->task.se;
 
-	/* Allocate scheduler node - must succeed.
-	 * Out of memory in the scheduler is a critical failure since
-	 * we can't schedule new processes. Panic if allocation fails.
-	 */
-	node = kmalloc(sizeof(rr_task_t));
-	if (!node)
-	{
-		BUG_ON(1); /* Out of memory in scheduler - unrecoverable */
-		return;
-	}
-
-	BUG_ON(!proc); /* Invalid process parameter - should never happen */
-	
-	/* Initialize scheduler node with process pointer.
-	 * The node will be linked into the ready list.
-	 */
-	node->process = proc;
-	node->next = NULL;
-
-	irq_flags = rq_lock();
-
-	/* Insert at tail of the singly-linked ready list.
-	 * If queue is empty, initialize head and tail to point to new node.
-	 * Otherwise, append to tail and update tail pointer.
-	 * This maintains FIFO order for fair scheduling.
-	 */
-	for (scan = rr_head; scan; scan = scan->next)
-	{
-		if (scan->process == proc)
-		{
-			/* Process already queued. */
-			rq_unlock(irq_flags);
-			kfree(node);
-			return;
-		}
-	}
-
-	if (!rr_head)
-	{
-		/* First process - initialize queue */
-		rr_head = rr_tail = node;
-	}
+	se->next = NULL;
+	if (!rq->rr.head)
+		rq->rr.head = se;
 	else
-	{
-		/* Append to tail - maintains order */
-		rr_tail->next = node;
-		rr_tail = node;
-	}
-	proc->task.on_rq = 1;
-	rq_unlock(irq_flags);
+		rq->rr.tail->next = se;
+	rq->rr.tail = se;
 }
 
-/**
- * sched_remove - Remove a process from the round-robin scheduler
- * @proc: Process to remove (must be valid and in scheduler)
- *
- * Removes a process from the scheduler queue. This is used when a process
- * exits or becomes a zombie. The process structure remains in memory until
- * reaped by the parent, but it is no longer scheduled for execution.
- *
- * Algorithm:
- * 1. Find the scheduler node containing this process
- * 2. Remove node from the ready list (handle head, middle, tail cases)
- * 3. Free scheduler node
- * 4. Update rr_current if it pointed to removed node
- *
- * Complexity: O(n) worst case where n = number of processes
- * Could be optimized to O(1) with a doubly-linked list or hash table
- *
- * Thread safety: NOT thread-safe - caller must ensure mutual exclusion
- */
-void sched_remove(process_t *proc)
+void policy_dequeue(struct rq *rq, process_t *p)
 {
-	rr_task_t *current;
-	rr_task_t *prev;
-	unsigned long irq_flags;
-	
-	if (!proc)
+	struct sched_entity *se = &p->task.se;
+	struct sched_entity *prev = NULL;
+	struct sched_entity *walk;
+
+	for (walk = rq->rr.head; walk; prev = walk, walk = walk->next)
+	{
+		if (walk != se)
+			continue;
+		if (prev)
+			prev->next = se->next;
+		else
+			rq->rr.head = se->next;
+		if (rq->rr.tail == se)
+			rq->rr.tail = prev;
+		/*
+		 * The pick advances before selecting: step the cursor back so
+		 * the task after the removed one is the next candidate (NULL
+		 * picks the head).
+		 */
+		if (rq->rr.curr == se)
+			rq->rr.curr = prev;
+		se->next = NULL;
 		return;
-
-	irq_flags = rq_lock();
-	
-	/* Find the scheduler node containing this process */
-	current = rr_head;
-	prev = NULL;
-	
-	while (current)
-	{
-		if (current->process == proc)
-		{
-			/* Found it - remove from queue */
-			
-			/* Update queue pointers */
-			if (prev)
-			{
-				/* Node is in middle or at tail */
-				prev->next = current->next;
-				if (current == rr_tail)
-					rr_tail = prev;
-			}
-			else
-			{
-				/* Node is at head */
-				rr_head = current->next;
-				if (!rr_head)
-					rr_tail = NULL;  /* Queue is now empty */
-			}
-			
-			/*
-			 * If rr_current points to this node, step it back: the
-			 * pick advances before selecting, so the task after the
-			 * removed one is the next candidate (NULL picks the head).
-			 */
-			if (rr_current == current)
-				rr_current = prev;
-			
-			proc->task.on_rq = 0;
-			/* Free scheduler node */
-			kfree(current);
-			rq_unlock(irq_flags);
-			return;
-		}
-		
-		prev = current;
-		current = current->next;
-		
-		/* Prevent infinite loop if queue is corrupted */
-		if (current == rr_head)
-			break;
 	}
-
-	rq_unlock(irq_flags);
 }
 
-/**
- * sched_pick_next - Select the next process in round-robin order
- */
-process_t *sched_pick_next(void)
+process_t *policy_pick_next(struct rq *rq)
 {
+	struct rr_rq *rr = &rq->rr;
 	process_t *next = NULL;
-	unsigned long irq_flags = rq_lock();
 	int attempts = 0;
 
-	if (!rr_head)
-	{
-		rq_unlock(irq_flags);
+	if (!rr->head)
 		return NULL;
-	}
 
-	if (!rr_current)
-		rr_current = rr_head;
+	if (!rr->curr)
+		rr->curr = rr->head;
 	else
-		rr_current = rr_current->next ? rr_current->next : rr_head;
+		rr->curr = rr->curr->next ? rr->curr->next : rr->head;
 
-	while (rr_current && attempts < RR_MAX_PICK_ATTEMPTS)
+	while (attempts < RR_MAX_PICK_ATTEMPTS)
 	{
-		next = rr_current->process;
-
-		if (next && next->state != PROCESS_ZOMBIE && next->state != PROCESS_BLOCKED)
-			break;
-
-		rr_current = rr_current->next ? rr_current->next : rr_head;
+		next = se_process(rr->curr);
+		if (rr_runnable(next))
+			return next;
+		rr->curr = rr->curr->next ? rr->curr->next : rr->head;
 		attempts++;
 	}
-
-	if (!rr_current || !next || next->state == PROCESS_ZOMBIE ||
-	    next->state == PROCESS_BLOCKED)
-	{
-		rq_unlock(irq_flags);
-		return NULL;
-	}
-
-	BUG_ON(!next);
-	rq_unlock(irq_flags);
-	return next;
+	return NULL;
 }
 
-int sched_count_runnable(void)
+int policy_nr_runnable(struct rq *rq)
 {
-	rr_task_t *walk;
+	struct sched_entity *walk;
 	int count = 0;
-	unsigned long irq_flags;
 
-	if (!rr_head)
-		return 0;
-
-	irq_flags = rq_lock();
-	walk = rr_head;
-	do
+	for (walk = rq->rr.head; walk; walk = walk->next)
 	{
-		if (walk->process &&
-		    (walk->process->state == PROCESS_READY ||
-		     walk->process->state == PROCESS_RUNNING))
-			count++;
-		walk = walk->next;
-	} while (walk && walk != rr_head);
+		process_t *p = se_process(walk);
 
-	rq_unlock(irq_flags);
+		if (p->state == PROCESS_READY || p->state == PROCESS_RUNNING)
+			count++;
+	}
 	return count;
 }
 
-void sched_promote(process_t *proc)
+void policy_promote(struct rq *rq, process_t *p)
 {
-	rr_task_t *walk;
-	rr_task_t *prev = NULL;
-	unsigned long irq_flags;
+	struct sched_entity *se = &p->task.se;
+	struct sched_entity *prev = NULL;
+	struct sched_entity *walk;
 
-	if (!proc || !rr_head)
-		return;
-
-	irq_flags = rq_lock();
-	for (walk = rr_head; walk; walk = walk->next)
+	for (walk = rq->rr.head; walk; prev = walk, walk = walk->next)
 	{
-		if (walk->process == proc)
+		if (walk == se)
 		{
 			/*
-			 * sched_pick_next() advances the cursor before selecting.
-			 * Point at the predecessor so the promoted task is the next
-			 * candidate.  Pointing at @walk skipped the very task that the
-			 * wake path intended to run.
+			 * The pick advances the cursor before selecting: point
+			 * at the predecessor so @p is the next candidate.
 			 */
-			rr_current = prev ? prev : rr_tail;
-			break;
+			rq->rr.curr = prev ? prev : rq->rr.tail;
+			return;
 		}
-		prev = walk;
-		if (walk->next == rr_head)
-			break;
 	}
-	rq_unlock(irq_flags);
 }
 
 const char *sched_policy_name(void)
@@ -305,8 +140,42 @@ const char *sched_policy_name(void)
 	return "round_robin";
 }
 
-/* FIFO rotation has no ordering invariant to check at boot. */
+/*
+ * Boot selftest on a private rq with stack tasks, never switched: the
+ * pick rotates in FIFO order, skips a blocked task and starts from a
+ * promoted one.
+ */
 int sched_selftest(void)
 {
-	return 0;
+	struct rq rq;
+	process_t a;
+	process_t b;
+	process_t c;
+	int rc = 0;
+
+	memset(&rq, 0, sizeof(rq));
+	memset(&a, 0, sizeof(a));
+	memset(&b, 0, sizeof(b));
+	memset(&c, 0, sizeof(c));
+	a.state = PROCESS_READY;
+	b.state = PROCESS_READY;
+	c.state = PROCESS_BLOCKED;
+
+	policy_enqueue(&rq, &a);
+	policy_enqueue(&rq, &b);
+	policy_enqueue(&rq, &c);
+	if (policy_nr_runnable(&rq) != 2)
+		rc = -1;
+	if (policy_pick_next(&rq) != &a || policy_pick_next(&rq) != &b ||
+	    policy_pick_next(&rq) != &a)
+		rc = -1;
+	policy_promote(&rq, &b);
+	if (policy_pick_next(&rq) != &b)
+		rc = -1;
+	policy_dequeue(&rq, &a);
+	policy_dequeue(&rq, &b);
+	policy_dequeue(&rq, &c);
+	if (rq.rr.head || rq.rr.tail || policy_nr_runnable(&rq) != 0)
+		rc = -1;
+	return rc;
 }

@@ -21,6 +21,75 @@
 #include <ir0/process.h>
 #include <ir0/problems.h>
 
+/* The boot CPU's runqueue; SMP makes one per CPU. */
+static struct rq runqueue;
+
+static struct rq *this_rq(void)
+{
+	return &runqueue;
+}
+
+void sched_add(process_t *p)
+{
+	struct rq *rq = this_rq();
+	unsigned long irq_flags;
+
+	if (!p)
+		return;
+	irq_flags = rq_lock();
+	if (!p->task.on_rq)
+	{
+		policy_enqueue(rq, p);
+		p->task.on_rq = 1;
+	}
+	rq_unlock(irq_flags);
+}
+
+void sched_remove(process_t *p)
+{
+	struct rq *rq = this_rq();
+	unsigned long irq_flags;
+
+	if (!p)
+		return;
+	irq_flags = rq_lock();
+	if (p->task.on_rq)
+	{
+		policy_dequeue(rq, p);
+		p->task.on_rq = 0;
+	}
+	rq_unlock(irq_flags);
+}
+
+void sched_promote(process_t *p)
+{
+	unsigned long irq_flags;
+
+	if (!p)
+		return;
+	irq_flags = rq_lock();
+	if (p->task.on_rq)
+		policy_promote(this_rq(), p);
+	rq_unlock(irq_flags);
+}
+
+int sched_count_runnable(void)
+{
+	unsigned long irq_flags;
+	int n;
+
+	irq_flags = rq_lock();
+	n = policy_nr_runnable(this_rq());
+	rq_unlock(irq_flags);
+	return n;
+}
+
+/* Linux pick_next_task(). The caller holds the rq lock. */
+static process_t *pick_next_task(struct rq *rq)
+{
+	return policy_pick_next(rq);
+}
+
 /*
  * Linux prepare_task_switch(): with the rq lock held, before switch_to().
  * @next runs on this CPU from now on. The CPU records @prev so that the
@@ -230,7 +299,7 @@ void schedule(void)
 	prev = process_get_current();
 	if (prev && prev->state == PROCESS_BLOCKED && prev->task.on_rq)
 		sched_remove(prev);
-	next = sched_pick_next();
+	next = pick_next_task(this_rq());
 	if (next)
 		sched_switch_to(next);
 	rq_unlock(irq_flags);

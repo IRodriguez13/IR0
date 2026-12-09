@@ -75,11 +75,15 @@ void sched_fork(process_t *p);
 /* Make a new task READY and queue it (Linux wake_up_new_task()). */
 void wake_up_new_task(process_t *p);
 
-/* Runqueue membership, implemented by the linked policy. */
+/*
+ * Runqueue membership. sched_add() queues @proc unless it is queued; it
+ * never allocates, so it is safe in IRQ context.
+ */
 void sched_add(process_t *proc);
 void sched_remove(process_t *proc);
 /* Make the queued @proc the policy's next candidate. */
 void sched_promote(process_t *proc);
+/* Queued tasks that are READY or RUNNING. */
 int sched_count_runnable(void);
 
 const char *sched_policy_name(void);

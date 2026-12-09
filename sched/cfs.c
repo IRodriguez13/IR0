@@ -14,36 +14,15 @@
 
 #include "core.h"
 #include <ir0/clock.h>
-#include <ir0/kmem.h>
-#include <ir0/problems.h>
 #include <ir0/process.h>
 #include <string.h>
 
 SCHED_POLICY_LINKED("cfs");
 
 /*
- * One singly-linked runqueue. Pick scans for the lowest vruntime; equal
- * vruntimes keep list order. There is no tree and no second policy.
+ * One singly-linked queue of entities. Pick scans for the lowest vruntime;
+ * equal vruntimes keep list order. There is no tree and no second policy.
  */
-typedef struct cfs_task
-{
-	process_t *process;
-	uint64_t vruntime;
-	uint64_t last_charge;
-	struct cfs_task *next;
-} cfs_task_t;
-
-/*
- * Everything a runqueue owns. There is one; SMP turns it into one per CPU
- * and the code below keeps working on the CPU's own queue.
- */
-struct cfs_rq
-{
-	cfs_task_t *head;
-	cfs_task_t *tail;
-};
-
-static struct cfs_rq cfs_rq;
 
 /* Same predicate as clock_system.c clock_comm_is_idle. Kept local. */
 static int cfs_comm_is_idle(const char *comm)
@@ -84,31 +63,19 @@ static uint64_t cfs_weight(int nice)
 	return weight;
 }
 
-static cfs_task_t *cfs_find(process_t *proc)
-{
-	cfs_task_t *walk;
-
-	for (walk = cfs_rq.head; walk; walk = walk->next)
-	{
-		if (walk->process == proc)
-			return walk;
-	}
-	return NULL;
-}
-
 /*
  * Minimum vruntime of queued fair tasks. Idle is not a peer: its vruntime
  * must not pin this value. An empty fair queue yields 0.
  */
-static uint64_t cfs_min_vruntime(void)
+static uint64_t cfs_min_vruntime(struct cfs_rq *cfs)
 {
-	cfs_task_t *walk;
+	struct sched_entity *walk;
 	uint64_t min = 0;
 	int seen = 0;
 
-	for (walk = cfs_rq.head; walk; walk = walk->next)
+	for (walk = cfs->head; walk; walk = walk->next)
 	{
-		if (!walk->process || cfs_comm_is_idle(walk->process->comm))
+		if (cfs_comm_is_idle(se_process(walk)->comm))
 			continue;
 		if (!seen || walk->vruntime < min)
 		{
@@ -119,112 +86,95 @@ static uint64_t cfs_min_vruntime(void)
 	return min;
 }
 
-static void cfs_unlink(cfs_task_t *node)
+static void cfs_unlink(struct cfs_rq *cfs, struct sched_entity *se)
 {
-	cfs_task_t *prev = NULL;
-	cfs_task_t *walk;
+	struct sched_entity *prev = NULL;
+	struct sched_entity *walk;
 
-	for (walk = cfs_rq.head; walk; walk = walk->next)
+	for (walk = cfs->head; walk; prev = walk, walk = walk->next)
 	{
-		if (walk != node)
-		{
-			prev = walk;
+		if (walk != se)
 			continue;
-		}
-
 		if (prev)
-			prev->next = node->next;
+			prev->next = se->next;
 		else
-			cfs_rq.head = node->next;
-		if (cfs_rq.tail == node)
-			cfs_rq.tail = prev;
-		node->next = NULL;
+			cfs->head = se->next;
+		if (cfs->tail == se)
+			cfs->tail = prev;
+		se->next = NULL;
 		return;
 	}
 }
 
-static void cfs_insert_before(cfs_task_t *node, cfs_task_t *before)
+/* Insert @se before @before, or at the tail when @before is NULL. */
+static void cfs_insert_before(struct cfs_rq *cfs, struct sched_entity *se,
+			      struct sched_entity *before)
 {
-	cfs_task_t *prev;
-	cfs_task_t *walk;
+	struct sched_entity *prev = NULL;
+	struct sched_entity *walk;
 
 	if (!before)
 	{
-		node->next = NULL;
-		if (!cfs_rq.head)
-			cfs_rq.head = cfs_rq.tail = node;
+		se->next = NULL;
+		if (!cfs->head)
+			cfs->head = se;
 		else
-		{
-			cfs_rq.tail->next = node;
-			cfs_rq.tail = node;
-		}
+			cfs->tail->next = se;
+		cfs->tail = se;
 		return;
 	}
 
-	prev = NULL;
-	for (walk = cfs_rq.head; walk; walk = walk->next)
+	for (walk = cfs->head; walk; prev = walk, walk = walk->next)
 	{
 		if (walk != before)
-		{
-			prev = walk;
 			continue;
-		}
-
-		node->next = before;
+		se->next = before;
 		if (prev)
-			prev->next = node;
+			prev->next = se;
 		else
-			cfs_rq.head = node;
+			cfs->head = se;
 		return;
 	}
 }
 
-/* Place @node first among tasks that share its vruntime. */
-static void cfs_make_first_equal(cfs_task_t *node)
+/* Place @se first among tasks that share its vruntime. */
+static void cfs_make_first_equal(struct cfs_rq *cfs, struct sched_entity *se)
 {
-	cfs_task_t *walk;
+	struct sched_entity *walk;
 
-	cfs_unlink(node);
-	for (walk = cfs_rq.head; walk; walk = walk->next)
+	cfs_unlink(cfs, se);
+	for (walk = cfs->head; walk; walk = walk->next)
 	{
-		if (walk->vruntime == node->vruntime)
+		if (walk->vruntime == se->vruntime)
 		{
-			cfs_insert_before(node, walk);
+			cfs_insert_before(cfs, se, walk);
 			return;
 		}
 	}
-	cfs_insert_before(node, NULL);
+	cfs_insert_before(cfs, se, NULL);
 }
 
-static void cfs_add_vruntime(cfs_task_t *node, uint64_t delta)
+static void cfs_add_vruntime(struct sched_entity *se, uint64_t delta)
 {
-	process_t *proc;
-	uint64_t weight;
+	process_t *p = se_process(se);
 
-	if (!node || delta == 0)
+	if (delta == 0)
 		return;
-
-	proc = node->process;
-	if (!proc)
+	if (p->state == PROCESS_BLOCKED || p->state == PROCESS_ZOMBIE)
 		return;
-	if (proc->state == PROCESS_BLOCKED || proc->state == PROCESS_ZOMBIE)
-		return;
-
-	weight = cfs_weight(proc->sched_nice);
-	node->vruntime += (delta * 1024ull) / weight;
+	se->vruntime += (delta * 1024ull) / cfs_weight(p->sched_nice);
 }
 
-static void cfs_charge_running(void)
+static void cfs_charge_running(struct cfs_rq *cfs)
 {
-	cfs_task_t *walk;
-	uint64_t now;
+	struct sched_entity *walk;
+	uint64_t now = clock_get_tick_count();
 
-	now = clock_get_tick_count();
-	for (walk = cfs_rq.head; walk; walk = walk->next)
+	for (walk = cfs->head; walk; walk = walk->next)
 	{
 		uint64_t delta = 0;
 
-		if (!walk->process || walk->process->state != PROCESS_RUNNING)
+		if (se_process(walk)->state != PROCESS_RUNNING)
 			continue;
 		if (now >= walk->last_charge)
 			delta = now - walk->last_charge;
@@ -233,38 +183,24 @@ static void cfs_charge_running(void)
 	}
 }
 
-/* Synthetic charge for the selftest. Does not read or store the tick. */
-static void cfs_charge_delta(process_t *proc, uint64_t delta)
+static int cfs_is_runnable(const process_t *p)
 {
-	cfs_task_t *node;
-	unsigned long irq_flags;
-
-	irq_flags = rq_lock();
-	node = cfs_find(proc);
-	if (node)
-		cfs_add_vruntime(node, delta);
-	rq_unlock(irq_flags);
+	return p->state == PROCESS_READY || p->state == PROCESS_RUNNING;
 }
 
-static int cfs_is_runnable(process_t *proc)
+static process_t *cfs_choose(struct cfs_rq *cfs)
 {
-	return proc && (proc->state == PROCESS_READY ||
-			proc->state == PROCESS_RUNNING);
-}
+	struct sched_entity *walk;
+	struct sched_entity *best = NULL;
+	struct sched_entity *idle = NULL;
 
-static process_t *cfs_choose(void)
-{
-	cfs_task_t *walk;
-	cfs_task_t *best = NULL;
-	cfs_task_t *idle = NULL;
-
-	for (walk = cfs_rq.head; walk; walk = walk->next)
+	for (walk = cfs->head; walk; walk = walk->next)
 	{
-		process_t *proc = walk->process;
+		process_t *p = se_process(walk);
 
-		if (!cfs_is_runnable(proc))
+		if (!cfs_is_runnable(p))
 			continue;
-		if (cfs_comm_is_idle(proc->comm))
+		if (cfs_comm_is_idle(p->comm))
 		{
 			if (!idle)
 				idle = walk;
@@ -273,134 +209,64 @@ static process_t *cfs_choose(void)
 		if (!best || walk->vruntime < best->vruntime)
 			best = walk;
 	}
-
 	if (best)
-		return best->process;
-	if (idle)
-		return idle->process;
-	return NULL;
+		return se_process(best);
+	return idle ? se_process(idle) : NULL;
 }
 
-void sched_add(process_t *proc)
+void policy_enqueue(struct rq *rq, process_t *p)
 {
-	cfs_task_t *node;
-	unsigned long irq_flags;
+	struct sched_entity *se = &p->task.se;
 
-	if (!proc)
-		return;
-
-	node = kmalloc(sizeof(cfs_task_t));
-	if (!node)
-	{
-		BUG_ON(1);
-		return;
-	}
-
-	node->process = proc;
-	node->next = NULL;
-
-	irq_flags = rq_lock();
-	if (cfs_find(proc))
-	{
-		rq_unlock(irq_flags);
-		kfree(node);
-		return;
-	}
-
-	node->vruntime = cfs_min_vruntime();
-	node->last_charge = clock_get_tick_count();
-	cfs_insert_before(node, NULL);
-	proc->task.on_rq = 1;
-	rq_unlock(irq_flags);
+	se->vruntime = cfs_min_vruntime(&rq->cfs);
+	se->last_charge = clock_get_tick_count();
+	cfs_insert_before(&rq->cfs, se, NULL);
 }
 
-void sched_remove(process_t *proc)
+void policy_dequeue(struct rq *rq, process_t *p)
 {
-	cfs_task_t *node;
-	unsigned long irq_flags;
-
-	if (!proc)
-		return;
-
-	irq_flags = rq_lock();
-	node = cfs_find(proc);
-	if (!node)
-	{
-		rq_unlock(irq_flags);
-		return;
-	}
-
-	cfs_unlink(node);
-	proc->task.on_rq = 0;
-	kfree(node);
-	rq_unlock(irq_flags);
+	cfs_unlink(&rq->cfs, &p->task.se);
 }
 
-process_t *sched_pick_next(void)
+process_t *policy_pick_next(struct rq *rq)
 {
 	process_t *next;
-	unsigned long irq_flags;
 
-	irq_flags = rq_lock();
-	cfs_charge_running();
-	next = cfs_choose();
+	cfs_charge_running(&rq->cfs);
+	next = cfs_choose(&rq->cfs);
+	/*
+	 * A task that waited READY must not be charged for the wait on the
+	 * pick that follows this dispatch.
+	 */
 	if (next && next->state != PROCESS_RUNNING)
-	{
-		cfs_task_t *node = cfs_find(next);
-
-		/*
-		 * A task that waited READY must not be charged for the wait
-		 * on the pick that follows this dispatch.
-		 */
-		if (node)
-			node->last_charge = clock_get_tick_count();
-	}
-	rq_unlock(irq_flags);
+		next->task.se.last_charge = clock_get_tick_count();
 	return next;
 }
 
-int sched_count_runnable(void)
+int policy_nr_runnable(struct rq *rq)
 {
-	cfs_task_t *walk;
+	struct sched_entity *walk;
 	int count = 0;
-	unsigned long irq_flags;
 
-	irq_flags = rq_lock();
-	for (walk = cfs_rq.head; walk; walk = walk->next)
+	for (walk = rq->cfs.head; walk; walk = walk->next)
 	{
-		if (walk->process &&
-		    (walk->process->state == PROCESS_READY ||
-		     walk->process->state == PROCESS_RUNNING))
+		if (cfs_is_runnable(se_process(walk)))
 			count++;
 	}
-	rq_unlock(irq_flags);
 	return count;
 }
 
-void sched_promote(process_t *proc)
+void policy_promote(struct rq *rq, process_t *p)
 {
-	cfs_task_t *node;
-	unsigned long irq_flags;
+	struct sched_entity *se = &p->task.se;
 
-	if (!proc)
-		return;
-
-	irq_flags = rq_lock();
-	node = cfs_find(proc);
-	if (!node)
-	{
-		rq_unlock(irq_flags);
-		return;
-	}
-
-	node->vruntime = cfs_min_vruntime();
+	se->vruntime = cfs_min_vruntime(&rq->cfs);
 	/*
 	 * The sleep is not CPU time. The next charge starts when this task
 	 * is dispatched, not at the tick where it last ran.
 	 */
-	node->last_charge = clock_get_tick_count();
-	cfs_make_first_equal(node);
-	rq_unlock(irq_flags);
+	se->last_charge = clock_get_tick_count();
+	cfs_make_first_equal(&rq->cfs, se);
 }
 
 const char *sched_policy_name(void)
@@ -409,44 +275,37 @@ const char *sched_policy_name(void)
 }
 
 /*
- * Boot selftest: stack process_t, never switched. Charge one READY task by
- * an explicit delta; the next pick must be the other. Promote the heavy
- * task and the following pick must return it. Then the queue is empty.
+ * Boot selftest on a private rq with stack tasks, never switched. Charge
+ * one READY task by an explicit delta; the next pick must be the other.
+ * Promote the heavy task and the following pick must return it. Then the
+ * queue is empty.
  */
 int sched_selftest(void)
 {
+	struct rq rq;
 	process_t light;
 	process_t heavy;
-	process_t *pick;
 	int rc = 0;
 
+	memset(&rq, 0, sizeof(rq));
 	memset(&light, 0, sizeof(light));
 	memset(&heavy, 0, sizeof(heavy));
 	light.state = PROCESS_READY;
 	heavy.state = PROCESS_READY;
-	light.task.pid = 9001;
-	heavy.task.pid = 9002;
 
-	sched_add(&light);
-	sched_add(&heavy);
-	cfs_charge_delta(&heavy, 100000ull);
+	policy_enqueue(&rq, &light);
+	policy_enqueue(&rq, &heavy);
+	cfs_add_vruntime(&heavy.task.se, 100000ull);
 
-	pick = sched_pick_next();
-	if (pick != &light)
-	{
+	if (policy_pick_next(&rq) != &light)
 		rc = -1;
-		goto out;
-	}
-
-	sched_promote(&heavy);
-	pick = sched_pick_next();
-	if (pick != &heavy)
+	policy_promote(&rq, &heavy);
+	if (policy_pick_next(&rq) != &heavy)
 		rc = -1;
 
-out:
-	sched_remove(&light);
-	sched_remove(&heavy);
-	if (rc == 0 && sched_count_runnable() != 0)
+	policy_dequeue(&rq, &light);
+	policy_dequeue(&rq, &heavy);
+	if (rq.cfs.head || rq.cfs.tail || policy_nr_runnable(&rq) != 0)
 		rc = -1;
 	return rc;
 }

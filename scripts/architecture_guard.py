@@ -78,13 +78,15 @@ Checks:
     section in rules-digest.md and every section names an existing rule
     file. No ledger; injected-violation self-test.
 34) Scheduler policies share one private contract. A sched/*.c other than
-    core.c, idle.c and trace.c that defines sched_pick_next also defines
-    sched_add, sched_remove, sched_promote, sched_count_runnable,
-    sched_pick_next, sched_policy_name and sched_selftest; it does not
-    define schedule or sched_switch_to, and it does not include rr.c,
-    prio.c, cfs.c or idle.c. includes/ir0/sched.h keeps the public set
-    and does not declare sched_pick_next. No ledger; injected-violation
-    self-test.
+    core.c, idle.c and trace.c that defines policy_pick_next also defines
+    policy_enqueue, policy_dequeue, policy_promote, policy_nr_runnable,
+    policy_pick_next, sched_policy_name and sched_selftest; it does not
+    define the core's schedule, sched_switch_to, sched_add, sched_remove,
+    sched_promote or sched_count_runnable, it
+    calls no allocator (kmalloc, kzalloc, kfree: the rq lock is held), and
+    it does not include rr.c, prio.c, cfs.c or idle.c.
+    includes/ir0/sched.h keeps the public set and declares no policy_*
+    function. No ledger; injected-violation self-test.
 35) No weak symbols: kernel sources carry no __attribute__((weak)),
     __weak or #pragma weak. A required ISA hook is a strong definition per
     ISA (arch/template/port.h) so a missing one fails the link; an optional
@@ -4540,21 +4542,31 @@ def check_userspace_agnostic():
 
 
 # A policy is any sched/*.c other than the core, the idle loop and the
-# trace hook that defines sched_pick_next. Every policy implements the same
-# private contract; schedule() and the context switch stay in sched/core.c.
-# sched_pick_next() is declared in sched/core.h, not in the public facade.
-# A future sched/cfs.c is covered once it defines sched_pick_next. No ledger.
+# trace hook that defines policy_pick_next. Every policy implements the same
+# private contract on struct rq; schedule(), the context switch, on_rq and
+# the idle task stay in sched/core.c. The policy_*() prototypes live in
+# sched/core.h, not in the public facade. The core calls a policy with the
+# rq lock held, so a policy never allocates. No ledger.
 SCHED_POLICY_SKIP = frozenset({"core.c", "idle.c", "trace.c"})
+SCHED_POLICY_KEY = "policy_pick_next"
 SCHED_POLICY_REQUIRED = (
+    "policy_enqueue",
+    "policy_dequeue",
+    "policy_promote",
+    "policy_nr_runnable",
+    "policy_pick_next",
+    "sched_policy_name",
+    "sched_selftest",
+)
+SCHED_POLICY_CORE_ONLY = (
+    "schedule",
+    "sched_switch_to",
     "sched_add",
     "sched_remove",
     "sched_promote",
     "sched_count_runnable",
-    "sched_pick_next",
-    "sched_policy_name",
-    "sched_selftest",
 )
-SCHED_POLICY_CORE_ONLY = ("schedule", "sched_switch_to")
+SCHED_POLICY_NO_ALLOC_RE = re.compile(r"\b(kmalloc|kzalloc|kfree)\s*\(")
 SCHED_POLICY_INCLUDES = frozenset({"rr.c", "prio.c", "cfs.c", "idle.c"})
 SCHED_PUBLIC_DECLS = (
     "schedule",
@@ -4597,7 +4609,7 @@ def sched_policy_errors(sched_dir: Path) -> list[str]:
             continue
         source = path.read_text(encoding="utf-8", errors="replace")
         defined = _sched_definitions(source)
-        if "sched_pick_next" not in defined:
+        if SCHED_POLICY_KEY not in defined:
             continue
         rel = f"sched/{path.name}"
         for name in SCHED_POLICY_REQUIRED:
@@ -4610,6 +4622,11 @@ def sched_policy_errors(sched_dir: Path) -> list[str]:
                     f"[sched-policy] {rel}:{defined[name]}: defines {name}; "
                     "that stays in sched/core.c")
         code = _sched_source(source)
+        for match in SCHED_POLICY_NO_ALLOC_RE.finditer(code):
+            lineno = code.count("\n", 0, match.start()) + 1
+            errors.append(
+                f"[sched-policy] {rel}:{lineno}: calls {match.group(1)}; "
+                "a policy runs under the rq lock and never allocates")
         for match in _DOMAIN_INCLUDE_RE.finditer(code):
             header = match.group(1)
             base = header.replace("\\", "/").rsplit("/", 1)[-1]
@@ -4623,7 +4640,7 @@ def sched_policy_errors(sched_dir: Path) -> list[str]:
 
 
 def sched_facade_errors(text: str, rel: str) -> list[str]:
-    """The public facade keeps its declarations and not sched_pick_next."""
+    """The public facade keeps its declarations and no policy_*()."""
     declared = _header_prototypes(text)
     errors = []
     for name in SCHED_PUBLIC_DECLS:
@@ -4631,10 +4648,11 @@ def sched_facade_errors(text: str, rel: str) -> list[str]:
             errors.append(
                 f"[sched-policy] {rel}: public facade does not declare "
                 f"{name}")
-    if "sched_pick_next" in declared:
-        errors.append(
-            f"[sched-policy] {rel}: declares sched_pick_next; "
-            "that prototype stays in sched/core.h")
+    for name in sorted(declared):
+        if name.startswith("policy_"):
+            errors.append(
+                f"[sched-policy] {rel}: declares {name}; "
+                "the policy contract stays in sched/core.h")
     return errors
 
 
@@ -4643,11 +4661,14 @@ def _sched_policy_stub(names) -> str:
 
 
 def _sched_policy_self_test() -> list[str]:
-    """Inject a policy that omits sched_promote and one that defines
-    schedule. Both must be reported, then the scratch files are removed."""
+    """Inject a policy that omits policy_promote, one that defines
+    schedule and one that calls kmalloc. All must be reported, then the
+    scratch files are removed."""
     omit = _sched_policy_stub(
-        name for name in SCHED_POLICY_REQUIRED if name != "sched_promote")
+        name for name in SCHED_POLICY_REQUIRED if name != "policy_promote")
     takeover = _sched_policy_stub((*SCHED_POLICY_REQUIRED, "schedule"))
+    alloc = _sched_policy_stub(SCHED_POLICY_REQUIRED) + (
+        "void *policy_node(void)\n{\n\treturn kmalloc(8);\n}\n")
     failures = []
     got: list[str] = []
     facade_got: list[str] = []
@@ -4655,9 +4676,11 @@ def _sched_policy_self_test() -> list[str]:
     with tempfile.TemporaryDirectory(prefix="ir0-sched-policy-") as tmp:
         sched = Path(tmp) / "sched"
         sched.mkdir()
-        scratch = [sched / "omit_promote.c", sched / "defines_schedule.c"]
+        scratch = [sched / "omit_promote.c", sched / "defines_schedule.c",
+                   sched / "allocates.c"]
         scratch[0].write_text(omit, encoding="utf-8")
         scratch[1].write_text(takeover, encoding="utf-8")
+        scratch[2].write_text(alloc, encoding="utf-8")
         got = sched_policy_errors(sched)
         for path in scratch:
             path.unlink()
@@ -4670,11 +4693,16 @@ def _sched_policy_self_test() -> list[str]:
         failures.append(
             "[sched-policy] self-test: scratch files left behind: "
             + ", ".join(leftovers))
-    if not any("omit_promote.c" in err and "sched_promote" in err
+    if not any("omit_promote.c" in err and "policy_promote" in err
                for err in got):
         failures.append(
             "[sched-policy] self-test: missed a policy that omits "
-            f"sched_promote ({got})")
+            f"policy_promote ({got})")
+    if not any("allocates.c" in err and "calls kmalloc" in err
+               for err in got):
+        failures.append(
+            "[sched-policy] self-test: missed a policy that calls "
+            f"kmalloc ({got})")
     if not any("defines_schedule.c" in err and "defines schedule" in err
                for err in got):
         failures.append(
