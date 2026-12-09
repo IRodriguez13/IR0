@@ -277,6 +277,11 @@ static void fork_child_set_user_stack(process_t *child, void *stack)
 /*
  * fork() — clone address space (COW), files, and arrange parent/child returns
  * via arch_fork_* hooks. Child is not runnable until process_fork_wake_pending.
+ *
+ * Nothing from fork_process_create() to the attach sleeps or touches user
+ * memory (no-preempt syscalls, polled reclaim I/O), and a fatal signal to a
+ * running parent stays pending, so the parent cannot die while the half-built
+ * child lives only in this frame. A sleep added here needs an unwind.
  */
 pid_t fork(void)
 {
