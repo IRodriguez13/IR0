@@ -2056,6 +2056,65 @@ def check_spinlock_level():
     return errors
 
 
+# One writer of the per-CPU current task (smp-scheduler-design.md D5, P2):
+# process_set_current() in kernel/process/registry.c. Any other call of
+# cpu_local_set_current_task() bypasses the registry's view of current.
+CURRENT_TASK_WRITER = "kernel/process/registry.c"
+# The host unit test exercises the per-CPU storage itself.
+CURRENT_TASK_TEST_ALLOW = ("tests/host/test_percpu.c",)
+CURRENT_TASK_CALL_RE = re.compile(
+    r"(?<![\w])(?<!void )cpu_local_set_current_task\s*\(")
+
+
+def current_task_set_lines(text: str) -> list[int]:
+    """Return the lines of C *text* that call cpu_local_set_current_task()."""
+    text = _C_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    text = _C_LINE_COMMENT_RE.sub("", text)
+    text = _C_STRING_RE.sub('""', text)
+    return [text.count("\n", 0, m.start()) + 1
+            for m in CURRENT_TASK_CALL_RE.finditer(text)]
+
+
+def _current_task_owner_self_test() -> list[str]:
+    """Inject calls; the declaration, definition, comments must pass."""
+    cases = (
+        ("\tcpu_local_set_current_task(&p->task);\n", [1]),
+        ("\tx = 1;\n\tcpu_local_set_current_task (NULL);\n", [2]),
+        ("void cpu_local_set_current_task(struct task *task);\n"
+         "void cpu_local_set_current_task(struct task *task)\n{\n}\n"
+         "/* cpu_local_set_current_task(t) */\n"
+         "\tconst char *m = \"cpu_local_set_current_task(t)\";\n"
+         "\tmy_cpu_local_set_current_task(t);\n", []),
+    )
+    failures = []
+    for text, expected in cases:
+        got = current_task_set_lines(text)
+        if got != expected:
+            failures.append(f"[current-task-owner] self-test: expected lines "
+                            f"{expected}, got {got} for {text!r}")
+    return failures
+
+
+def check_current_task_owner():
+    """Only kernel/process/registry.c sets the per-CPU current task."""
+    errors = _current_task_owner_self_test()
+    allowed = (CURRENT_TASK_WRITER,) + CURRENT_TASK_TEST_ALLOW
+    for tree in SCHED_READY_TREES:
+        base = ROOT / tree
+        if not base.is_dir():
+            continue
+        for path in iter_c_files(base):
+            rel = str(rel_to_root(path)).replace("\\", "/")
+            if rel in allowed:
+                continue
+            for lineno in current_task_set_lines(read_file_text(path)):
+                errors.append(
+                    f"[current-task-owner] {rel}:{lineno}: only "
+                    f"{CURRENT_TASK_WRITER} calls cpu_local_set_current_task();"
+                    " use process_set_current()")
+    return errors
+
+
 def _line_skipped_for_isa_token_scan(line: str) -> bool:
     """Skip // comments and common block-comment markers (fewer false positives)."""
     s = line.lstrip()
@@ -4876,6 +4935,7 @@ def main():
     errors.extend(check_scheduler_runqueue_lock_boundary())
     errors.extend(check_sched_ready_owner())
     errors.extend(check_spinlock_level())
+    errors.extend(check_current_task_owner())
     errors.extend(check_process_lifecycle_no_isa_conditionals())
     errors.extend(check_process_registry_ownership())
     errors.extend(check_common_c_has_no_isa_conditionals())
