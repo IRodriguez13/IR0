@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: cfs.c
- * Description: UP CFS on one vruntime list; nice sets the weight, idle runs last.
+ * Description: UP CFS on one vruntime list; nice sets the weight.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -22,16 +22,8 @@ SCHED_POLICY_LINKED("cfs");
 /*
  * One singly-linked queue of entities. Pick scans for the lowest vruntime;
  * equal vruntimes keep list order. There is no tree and no second policy.
+ * The idle task is not queued: it runs when nothing here is runnable.
  */
-
-/* Same predicate as clock_system.c clock_comm_is_idle. Kept local. */
-static int cfs_comm_is_idle(const char *comm)
-{
-	if (!comm)
-		return 0;
-	return (comm[0] == 'i' && comm[1] == 'd' && comm[2] == 'l' &&
-		comm[3] == 'e' && comm[4] == '\0');
-}
 
 /*
  * nice 0 weighs 1024. Each +1 nice multiplies by 4/5, each -1 by 5/4,
@@ -63,10 +55,7 @@ static uint64_t cfs_weight(int nice)
 	return weight;
 }
 
-/*
- * Minimum vruntime of queued fair tasks. Idle is not a peer: its vruntime
- * must not pin this value. An empty fair queue yields 0.
- */
+/* Minimum vruntime of the queued tasks; an empty queue yields 0. */
 static uint64_t cfs_min_vruntime(struct cfs_rq *cfs)
 {
 	struct sched_entity *walk;
@@ -75,8 +64,6 @@ static uint64_t cfs_min_vruntime(struct cfs_rq *cfs)
 
 	for (walk = cfs->head; walk; walk = walk->next)
 	{
-		if (cfs_comm_is_idle(se_process(walk)->comm))
-			continue;
 		if (!seen || walk->vruntime < min)
 		{
 			min = walk->vruntime;
@@ -192,26 +179,15 @@ static process_t *cfs_choose(struct cfs_rq *cfs)
 {
 	struct sched_entity *walk;
 	struct sched_entity *best = NULL;
-	struct sched_entity *idle = NULL;
 
 	for (walk = cfs->head; walk; walk = walk->next)
 	{
-		process_t *p = se_process(walk);
-
-		if (!cfs_is_runnable(p))
+		if (!cfs_is_runnable(se_process(walk)))
 			continue;
-		if (cfs_comm_is_idle(p->comm))
-		{
-			if (!idle)
-				idle = walk;
-			continue;
-		}
 		if (!best || walk->vruntime < best->vruntime)
 			best = walk;
 	}
-	if (best)
-		return se_process(best);
-	return idle ? se_process(idle) : NULL;
+	return best ? se_process(best) : NULL;
 }
 
 void policy_enqueue(struct rq *rq, process_t *p)

@@ -58,7 +58,8 @@ void kernel_idle_loop(void)
 		enable_interrupts();
 		for (i = 0; i < idle_poll_count; i++)
 			idle_polls[i]();
-		if (sched_count_runnable() > 1)
+		/* The idle task is never queued: any queued task can run. */
+		if (sched_count_runnable() > 0)
 			schedule();
 		else
 			cpu_idle();

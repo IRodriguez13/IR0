@@ -37,7 +37,7 @@ void sched_add(process_t *p)
 	if (!p)
 		return;
 	irq_flags = rq_lock();
-	if (!p->task.on_rq)
+	if (!p->task.on_rq && p != rq->idle)
 	{
 		policy_enqueue(rq, p);
 		p->task.on_rq = 1;
@@ -84,10 +84,43 @@ int sched_count_runnable(void)
 	return n;
 }
 
-/* Linux pick_next_task(). The caller holds the rq lock. */
+/*
+ * Linux init_idle(): @idle becomes this CPU's idle task. It leaves the
+ * policy queue for good; pick_next_task() returns it when the policy has
+ * nothing to run.
+ */
+void init_idle(process_t *idle)
+{
+	struct rq *rq = this_rq();
+	unsigned long irq_flags;
+
+	if (!idle)
+		return;
+	irq_flags = rq_lock();
+	if (idle->task.on_rq)
+	{
+		policy_dequeue(rq, idle);
+		idle->task.on_rq = 0;
+	}
+	rq->idle = idle;
+	rq_unlock(irq_flags);
+}
+
+int is_idle_task(const process_t *p)
+{
+	return p && p == this_rq()->idle;
+}
+
+/*
+ * Linux pick_next_task(): the policy's choice, else the idle task, which
+ * is chosen by its place in @rq and never by its name. NULL only before
+ * init_idle(). The caller holds the rq lock.
+ */
 static process_t *pick_next_task(struct rq *rq)
 {
-	return policy_pick_next(rq);
+	process_t *next = policy_pick_next(rq);
+
+	return next ? next : rq->idle;
 }
 
 /*
@@ -325,9 +358,16 @@ int sched_take_resched(void)
 
 	if (!curr || curr->state == PROCESS_BLOCKED)
 		return 0;
-	if (sched_count_runnable() <= 1)
-		return 0;
 	irq_flags = rq_lock();
+	/*
+	 * Another task can run when the policy holds one besides @curr: the
+	 * running task stays queued, the idle task never is.
+	 */
+	if (policy_nr_runnable(this_rq()) <= (curr->task.on_rq ? 1 : 0))
+	{
+		rq_unlock(irq_flags);
+		return 0;
+	}
 	take = curr->task.need_resched;
 	curr->task.need_resched = 0;
 	rq_unlock(irq_flags);

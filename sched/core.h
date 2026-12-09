@@ -15,7 +15,7 @@
  * run-time dispatch. A policy implements the policy_*() queue operations
  * below on the queue embedded in struct rq, plus sched_policy_name() and
  * sched_selftest() from <ir0/sched.h>. The core (sched/core.c) owns the
- * rq lock, on_rq, schedule() and the context switch, and
+ * rq lock, on_rq, the idle task, schedule() and the context switch, and
  * calls the policy with the lock held. Policies never call each other and
  * never allocate: the queue links the entity embedded in each task.
  */
@@ -75,10 +75,12 @@ struct cfs_rq
 /*
  * A CPU's runqueue (Linux struct rq). Each policy queue is a field, as
  * Linux embeds cfs_rq and rt_rq; only the linked policy uses its own.
- * One rq today; SMP makes one per CPU.
+ * @idle runs when the policy has nothing; it is never queued (Linux
+ * rq->idle). One rq today; SMP makes one per CPU.
  */
 struct rq
 {
+	process_t *idle;
 	struct rr_rq rr;
 	struct prio_rq prio;
 	struct cfs_rq cfs;

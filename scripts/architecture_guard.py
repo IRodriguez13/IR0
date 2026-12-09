@@ -82,7 +82,7 @@ Checks:
     policy_enqueue, policy_dequeue, policy_promote, policy_nr_runnable,
     policy_pick_next, sched_policy_name and sched_selftest; it does not
     define the core's schedule, sched_switch_to, sched_add, sched_remove,
-    sched_promote or sched_count_runnable, it
+    sched_promote, sched_count_runnable, init_idle or is_idle_task, it
     calls no allocator (kmalloc, kzalloc, kfree: the rq lock is held), and
     it does not include rr.c, prio.c, cfs.c or idle.c.
     includes/ir0/sched.h keeps the public set and declares no policy_*
@@ -4565,6 +4565,8 @@ SCHED_POLICY_CORE_ONLY = (
     "sched_remove",
     "sched_promote",
     "sched_count_runnable",
+    "init_idle",
+    "is_idle_task",
 )
 SCHED_POLICY_NO_ALLOC_RE = re.compile(r"\b(kmalloc|kzalloc|kfree)\s*\(")
 SCHED_POLICY_INCLUDES = frozenset({"rr.c", "prio.c", "cfs.c", "idle.c"})
@@ -4578,6 +4580,8 @@ SCHED_PUBLIC_DECLS = (
     "sched_count_runnable",
     "sched_policy_name",
     "sched_selftest",
+    "init_idle",
+    "is_idle_task",
 )
 
 

@@ -70,32 +70,9 @@ __attribute__((noreturn)) void process_exit(int code)
 	sched_remove(dying);
 
 	/*
-	 * kmain keeps the kernel idle task off the RR queue while PID 1 runs;
-	 * enqueue it again when a user process exits so sched has a fallback.
-	 */
-	{
-		process_t *p;
-
-		for (p = process_list; p; p = p->next)
-		{
-			if (p->mode == KERNEL_MODE && p->state != PROCESS_ZOMBIE &&
-			    strncmp(p->comm, "idle", sizeof(p->comm)) == 0)
-			{
-				sched_add(p);
-				if (sched_count_runnable() <= 1)
-				{
-					sched_switch_to(p);
-					for (;;)
-						cpu_idle();
-				}
-				break;
-			}
-		}
-	}
-
-	/* Switch to another process - this will never return to this code.
-	 * The zombie process remains in memory with its exit code for the
-	 * parent to retrieve via wait().
+	 * Switch to another process, or to the idle task when nothing is
+	 * queued; this never returns here. The zombie remains in memory with
+	 * its exit code for the parent to retrieve via wait().
 	 */
 	schedule();
 

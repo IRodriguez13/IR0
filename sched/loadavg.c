@@ -17,7 +17,7 @@
 #include <config.h>
 #include <ir0/loadavg.h>
 #include <ir0/process.h>
-#include <string.h>
+#include <ir0/sched.h>
 
 #define LOAD_FREQ (5 * CONFIG_TICK_RATE_HZ + 1)
 /* 1/exp(5s/1min), 1/exp(5s/5min), 1/exp(5s/15min) in fixed point. */
@@ -28,12 +28,6 @@
 static unsigned long avenrun[3];
 static uint64_t calc_load_ticks;
 
-/* The idle task is never load, as in Linux (rq->idle is not nr_running). */
-static int task_is_idle(const process_t *p)
-{
-	return p->mode == KERNEL_MODE && strcmp(p->comm, "idle") == 0;
-}
-
 unsigned int nr_running(void)
 {
 	const process_t *p;
@@ -41,8 +35,9 @@ unsigned int nr_running(void)
 
 	for (p = process_list; p; p = p->next)
 	{
+		/* The idle task is never load (rq->idle is not nr_running). */
 		if ((p->state == PROCESS_READY || p->state == PROCESS_RUNNING) &&
-		    process_is_alive(p) && !task_is_idle(p))
+		    process_is_alive(p) && !is_idle_task(p))
 			n++;
 	}
 	return n;

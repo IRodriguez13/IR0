@@ -76,15 +76,23 @@ void sched_fork(process_t *p);
 void wake_up_new_task(process_t *p);
 
 /*
- * Runqueue membership. sched_add() queues @proc unless it is queued; it
- * never allocates, so it is safe in IRQ context.
+ * Runqueue membership. sched_add() queues @proc unless it is queued or is
+ * the idle task; it never allocates, so it is safe in IRQ context.
  */
 void sched_add(process_t *proc);
 void sched_remove(process_t *proc);
 /* Make the queued @proc the policy's next candidate. */
 void sched_promote(process_t *proc);
-/* Queued tasks that are READY or RUNNING. */
+/* Queued tasks that are READY or RUNNING; the idle task is never queued. */
 int sched_count_runnable(void);
+
+/*
+ * Make @idle this CPU's idle task (Linux init_idle()): it leaves the
+ * runqueue and runs only when nothing queued is runnable.
+ */
+void init_idle(process_t *idle);
+/* @p is a CPU's idle task, by position in its runqueue, never by name. */
+int is_idle_task(const process_t *p);
 
 const char *sched_policy_name(void);
 /* Policy self-check at boot; 0 when it holds. */

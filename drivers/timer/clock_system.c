@@ -62,14 +62,6 @@ static uint64_t clock_cpu_idle;
 
 static int clock_realtime_ok;
 
-static int clock_comm_is_idle(const char *comm)
-{
-	if (!comm)
-		return 0;
-	return (comm[0] == 'i' && comm[1] == 'd' && comm[2] == 'l' &&
-		comm[3] == 'e' && comm[4] == '\0');
-}
-
 static void clock_try_set_realtime_from_rtc(void)
 {
 	rtc_time_t rt;
@@ -248,7 +240,7 @@ void clock_tick(void)
 	{
 		process_t *cur = process_get_current();
 
-		if (!cur || clock_comm_is_idle(cur->comm))
+		if (!cur || is_idle_task(cur))
 		{
 			clock_cpu_idle++;
 			clock_idle_ms++;
