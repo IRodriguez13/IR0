@@ -180,6 +180,12 @@ static int fork_attach_pending_child(process_t *child, process_t *parent)
 	process_registry_insert(child);
 
 	process_set_sched_state(child, PROCESS_BLOCKED);
+	/*
+	 * The slot owns a reference until the wake (Linux holds the new task
+	 * across wake_up_new_task() the same way): a kill and a sibling
+	 * thread's wait4 may release the child before the parent's fork exit.
+	 */
+	get_task_struct(child);
 	parent->fork_pending_child = child;
 	return 0;
 }
@@ -197,6 +203,7 @@ void process_fork_wake_pending(process_t *parent)
 
 	parent->fork_pending_child = NULL;
 	wake_up_new_task(child);
+	put_task_struct(child);
 }
 
 void process_fork_abort_pending_on_exit(process_t *parent)
@@ -220,6 +227,7 @@ void process_fork_abort_pending_on_exit(process_t *parent)
 	 * race). Linux still runs the child; reparent happens separately.
 	 */
 	wake_up_new_task(child);
+	put_task_struct(child);
 }
 
 static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
@@ -234,7 +242,10 @@ static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
 		process_t *parent = process_get_current();
 
 		if (parent && parent->fork_pending_child == child)
+		{
 			parent->fork_pending_child = NULL;
+			put_task_struct(child);
+		}
 
 		if (child->state == PROCESS_READY || child->state == PROCESS_RUNNING)
 			sched_remove(child);

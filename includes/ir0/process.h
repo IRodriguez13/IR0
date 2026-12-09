@@ -382,7 +382,8 @@ typedef struct process
 	/*
 	 * Child blocked off runqueue until parent completes fork syscall return
 	 * (process_fork_wake_pending at syscall exit; IRQs remain disabled until
-	 * the ISA completes its userspace return).
+	 * the ISA completes its userspace return). Holds a task reference that
+	 * the wake drops.
 	 */
 	struct process *fork_pending_child;
 
