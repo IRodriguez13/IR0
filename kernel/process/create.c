@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "process_internal.h"
+#include <ir0/idle.h>
 #include <ir0/process_domains.h>
 #include <ir0/task_ops.h>
 
@@ -21,20 +22,21 @@
  * POSIX fork()/clone() live in fork.c: they build the child with
  * fork_process_create() and domain clones (mm, files, ...). They do not
  * call spawn() internally.
+ *
+ * create_task() builds and publishes the task without queueing it; the
+ * caller says whether it is the idle task, never its name.
  */
-pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
+static process_t *create_task(void (*entry)(void), const char *name,
+			      process_mode_t mode, int idle)
 {
 	process_t *proc;
-	
-	if (!entry || !name)
-		return -1;
 
 	klog_debug_fmt("KERN", "SERIAL: spawn: begin %s", name);
-	
+
 	proc = kmalloc(sizeof(process_t));
 	if (!proc) {
 		klog_debug("KERN", "[ERROR] Failed to allocate process structure\n");
-		return -ENOMEM;
+		return NULL;
 	}
 
 	memset(proc, 0, sizeof(process_t));
@@ -74,7 +76,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	proc->mode = mode;
 
 	/*
-	 * Kernel idle reuses the active kernel address-space root (boot/kmain
+	 * The idle task reuses the active kernel address-space root (boot/kmain
 	 * tables). Avoids
 	 * remapping ~48MB of supervisor pages on every idle spawn (slow + PMM).
 	 * Lowest sched band so priority pick never starves userspace (IRQ
@@ -86,10 +88,10 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 		if (!mm)
 		{
 			kfree(proc);
-			return -ENOMEM;
+			return NULL;
 		}
 
-		if (mode == KERNEL_MODE && name && strcmp(name, "idle") == 0)
+		if (idle)
 		{
 			uintptr_t kcr3 = paging_current_address_space();
 
@@ -108,7 +110,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 				mm_put(mm);
 				klog_debug("KERN", "[ERROR] Failed to create page directory for process\n");
 				kfree(proc);
-				return -ENOMEM;
+				return NULL;
 			}
 			mm_init_root(mm, root, 1);
 			process_mm_bind(proc, mm);
@@ -242,11 +244,7 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 
 	/* Publish only after the process owns all mandatory resources. */
 	process_registry_insert(proc);
-
-	/* Add to scheduler */
-	wake_up_new_task(proc);
-
-	return proc->task.pid;
+	return proc;
 
 fail_proc:
 	process_signals_drop(proc);
@@ -257,7 +255,29 @@ fail_proc:
 		proc->mm = NULL;
 	}
 	kfree(proc);
-	return -ENOMEM;
+	return NULL;
+}
+
+pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
+{
+	process_t *proc;
+
+	if (!entry || !name)
+		return -1;
+	proc = create_task(entry, name, mode, 0);
+	if (!proc)
+		return -ENOMEM;
+	wake_up_new_task(proc);
+	return proc->task.pid;
+}
+
+process_t *fork_idle(void)
+{
+	process_t *idle = create_task(kernel_idle_loop, "idle", KERNEL_MODE, 1);
+
+	if (idle)
+		init_idle(idle);
+	return idle;
 }
 
 /* Convenience wrapper for user-mode processes */

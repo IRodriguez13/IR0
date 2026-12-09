@@ -846,6 +846,13 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode);
 pid_t spawn_user(void (*entry)(void), const char *name);
 pid_t spawn_kernel(void (*entry)(void), const char *name);
 
+/*
+ * Linux fork_idle() + init_idle(): this CPU's idle task, a kernel thread
+ * on the kernel address-space root in the lowest band, never queued.
+ * NULL when it cannot be created.
+ */
+process_t *fork_idle(void);
+
 /* POSIX fork/clone: kernel/process/fork.c (not spawn internally). */
 pid_t fork(void);
 /* clone_flags is the Linux clone(2) word. CLONE_SIGHAND shares handlers. */

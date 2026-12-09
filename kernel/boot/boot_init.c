@@ -303,18 +303,11 @@ static long handoff_load_init(void *context, const char *path,
 
 static int handoff_spawn_idle(void *context)
 {
-	pid_t pid;
-	int result;
-
 	(void)context;
-	pid = spawn_kernel(kernel_idle_loop, "idle");
-	result = pid < 0 ? -1 : 0;
-	if (result == 0)
-		init_idle(process_find_by_pid(pid));
-	if (result != 0)
-		klog_notice("BOOT",
-			    "idle task spawn failed; UP idle heuristic only");
-	return result;
+	if (fork_idle())
+		return 0;
+	klog_notice("BOOT", "idle task spawn failed; UP idle heuristic only");
+	return -1;
 }
 
 static void handoff_init_loaded(void *context, long init_pid)
