@@ -297,16 +297,7 @@ int process_wait(pid_t pid, int *status, int options)
 					ret = -EFAULT;
 			}
 			process_wait_state_clear(process_get_current());
-			/*
-			 * wait(2) consumed this child exit (Linux waitpid). Drop stale
-			 * SIGCHLD pending when no zombies remain — otherwise
-			 * sigprocmask(SIG_UNBLOCK) after waitpid ran the handler and
-			 * corrupted the supervisor syscall frame (rip=user stack).
-			 * Linux leaves SIGCHLD pending here; known divergence.
-			 */
-			if (!wait_find_matching_zombie(process_get_current(), (pid_t)-1))
-				signal_flush(process_get_current(), SIGNAL_MASK(SIGCHLD));
-
+			/* The child's SIGCHLD stays pending (Linux wait_task_zombie()). */
 			return ret ? ret : reaped_pid;
 		}
 

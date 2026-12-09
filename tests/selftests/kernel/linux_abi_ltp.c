@@ -1887,3 +1887,40 @@ int ltp_prctl_caps(void)
 	EXPECT_ERR(ambient(AMB_RAISE, CAP_NET_RAW_), EPERM);
 	return CONF_PASS;
 }
+
+static volatile int g_chld;
+
+static void on_chld(int sig)
+{
+	(void)sig;
+	g_chld++;
+}
+
+/*
+ * sigchld-wait (prctl03): reaping a child does not discard its SIGCHLD;
+ * the handler runs whether the exit woke a blocked wait4 or came before.
+ */
+int ltp_sigchld_after_wait(void)
+{
+	long pid;
+	int status;
+
+	EXPECT(rt_sigaction(SIGCHLD, on_chld, SA_RESTART, 0), 0);
+	g_chld = 0;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		rt_sleep_ms(50);
+		rt_exit(0);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	CHECK(g_chld == 1);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(0);
+	rt_sleep_ms(50);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	CHECK(g_chld == 2);
+	EXPECT(rt_sigaction(SIGCHLD, SIG_DFL, 0, 0), 0);
+	return CONF_PASS;
+}
