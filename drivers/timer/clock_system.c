@@ -23,7 +23,9 @@
 #include <ir0/poll.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/rtc.h>
+#include <ir0/percpu.h>
 #include <ir0/process.h>
+#include <ir0/syscall_frame.h>
 #include <ir0/clock.h>
 #include <ir0/loadavg.h>
 
@@ -221,6 +223,34 @@ int clock_get_stats(clock_stats_t *stats)
     return 0;
 }
 
+/*
+ * Linux account_process_tick(): charge this tick to whoever runs now, by the
+ * mode the interrupt came from. A tick that lands in a syscall or any other
+ * kernel code run for @p is system time; one that interrupts userspace is
+ * user time. Do not infer busy from other READY tasks: that made /proc/stat
+ * idle read 0% on a quiet desktop while the idle task was actually running.
+ */
+static void account_process_tick(process_t *p, int user_tick)
+{
+	if (!p || is_idle_task(p))
+	{
+		clock_cpu_idle++;
+		clock_idle_ms++;
+		return;
+	}
+	if (user_tick)
+	{
+		p->utime++;
+		clock_cpu_user++;
+	}
+	else
+	{
+		p->stime++;
+		clock_cpu_system++;
+	}
+	process_itimer_cpu_tick(p, user_tick);
+}
+
 /* Tick handler (called from interrupt) */
 void clock_tick(void)
 {
@@ -232,31 +262,8 @@ void clock_tick(void)
     /* Increment tick count */
     clock_state.tick_count++;
     
-	/*
-	 * UP CPU accounting: attribute each tick to whoever is running now.
-	 * Do not infer busy from other READY tasks — that made /proc/stat idle
-	 * read 0% on a quiet desktop while the idle task was actually running.
-	 */
-	{
-		process_t *cur = process_get_current();
-
-		if (!cur || is_idle_task(cur))
-		{
-			clock_cpu_idle++;
-			clock_idle_ms++;
-		}
-		else if (cur->mode == USER_MODE)
-		{
-			cur->utime++;
-			clock_cpu_user++;
-			process_itimer_cpu_tick(cur);
-		}
-		else
-		{
-			cur->stime++;
-			clock_cpu_system++;
-		}
-	}
+	account_process_tick(process_get_current(),
+			     exception_frame_is_user(cpu_local_irq_frame()));
 
     /* Update uptime */
     clock_state.uptime_milliseconds++;

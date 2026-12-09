@@ -136,15 +136,16 @@ static void itimer_cpu_charge(process_t *p, uint64_t *value,
 
 /*
  * process_itimer_cpu_tick - Charge one tick of @p's CPU time to its
- * ITIMER_VIRTUAL and ITIMER_PROF (Linux account_process_tick()). A tick
- * that clock_tick() charges to user time counts for both.
+ * ITIMER_PROF, and to its ITIMER_VIRTUAL when @user_tick says the tick
+ * interrupted userspace (Linux account_process_tick()).
  */
-void process_itimer_cpu_tick(process_t *p)
+void process_itimer_cpu_tick(process_t *p, int user_tick)
 {
 	if (!p)
 		return;
-	itimer_cpu_charge(p, &p->it_virt_value_ms, p->it_virt_interval_ms,
-			  SIGVTALRM);
+	if (user_tick)
+		itimer_cpu_charge(p, &p->it_virt_value_ms,
+				  p->it_virt_interval_ms, SIGVTALRM);
 	itimer_cpu_charge(p, &p->it_prof_value_ms, p->it_prof_interval_ms,
 			  SIGPROF);
 }

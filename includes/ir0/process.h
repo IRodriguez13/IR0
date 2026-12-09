@@ -882,7 +882,7 @@ void process_save_user_exception_frame(void *frame);
 process_t *get_process_list(void);
 /* Called from clock_tick — fire ITIMER_REAL → SIGALRM. */
 void process_itimer_tick(uint64_t now_ms);
-void process_itimer_cpu_tick(process_t *p);
+void process_itimer_cpu_tick(process_t *p, int user_tick);
 pid_t process_get_next_pid(void);
 pid_t process_last_assigned_pid(void);
 /* Tasks created since boot, threads included (/proc/stat processes). */
