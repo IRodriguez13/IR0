@@ -14,6 +14,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <ir0/cleanup.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,3 +58,6 @@ void __kfree_aligned_checked(void *ptr, const char *file, int line, const char *
 
 #define kfree_aligned(ptr) \
 	__kfree_aligned_checked((ptr), __FILE__, __LINE__, __func__)
+
+/* "char *buf __free(kfree) = kmalloc(n);" is released at scope exit. */
+DEFINE_FREE(kfree, void *, if (_T) kfree(_T))
