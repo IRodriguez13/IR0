@@ -41,6 +41,11 @@ int sys_msync(void *addr, size_t len, int flags)
 	return mm_msync(addr, len, flags);
 }
 
+int sys_madvise(void *addr, size_t len, int advice)
+{
+	return mm_madvise(addr, len, advice);
+}
+
 /*
  * sysinfo(2) — memory, load and uptime in one struct.
  *

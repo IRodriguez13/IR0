@@ -61,6 +61,13 @@ int vma_is_shared(process_t *proc, uintptr_t addr)
 	return vma && (vma->flags & MAP_SHARED);
 }
 
+int vma_fork_copies_pages(process_t *proc, uintptr_t addr)
+{
+	struct mmap_region *vma = find_vma(proc, addr);
+
+	return !vma || !(vma->vm_flags & (VMA_DONTCOPY | VMA_WIPEONFORK));
+}
+
 bool process_user_va_range_overlaps(process_t *proc, uintptr_t addr, size_t length)
 {
 	struct mmap_region *r;
@@ -350,7 +357,12 @@ struct mmap_region *process_clone_mmap_list(struct mmap_region *parent_list)
 
 	for (walk = parent_list; walk; walk = walk->next)
 	{
-		struct mmap_region *node = kmalloc(sizeof(*node));
+		struct mmap_region *node;
+
+		/* MADV_DONTFORK: the child does not get the mapping at all. */
+		if (walk->vm_flags & VMA_DONTCOPY)
+			continue;
+		node = kmalloc(sizeof(*node));
 
 		if (!node)
 		{

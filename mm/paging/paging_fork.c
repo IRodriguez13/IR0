@@ -94,6 +94,8 @@ int copy_process_memory(struct process *parent, struct process *child)
                         idx[2] = i2;
                         idx[3] = i1;
                         virt_addr = mm_va_from_indices(idx);
+                        if (!vma_fork_copies_pages(parent, virt_addr))
+                            continue;
                         /*
                          * Roll back only what was taken: a failed dup
                          * (slot at its reference limit) took nothing, so
@@ -124,6 +126,9 @@ int copy_process_memory(struct process *parent, struct process *child)
 					idx[2] = i2;
 					idx[3] = i1;
 					virt_addr = mm_va_from_indices(idx);
+                    /* MADV_DONTFORK / MADV_WIPEONFORK: the child starts empty. */
+                    if (!vma_fork_copies_pages(parent, virt_addr))
+                        continue;
 
                     was_writable = pte_write(page_entry) != 0;
 					flags = mm_pte_mapping_flags(page_entry);
@@ -186,7 +191,9 @@ int copy_process_memory(struct process *parent, struct process *child)
 					idx[1] = i3;
 					idx[2] = i2;
 					idx[3] = i1;
-					if (vma_is_shared(parent, mm_va_from_indices(idx)))
+					if (vma_is_shared(parent, mm_va_from_indices(idx)) ||
+					    !vma_fork_copies_pages(parent,
+								   mm_va_from_indices(idx)))
 						continue;
 
 					mm_pte_mark_cow(&level3_table[i1]);

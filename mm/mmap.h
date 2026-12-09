@@ -20,3 +20,9 @@
 int mm_detach_vma_range(uintptr_t start, uintptr_t end);
 int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot);
 int mm_prepare_map_fixed(uintptr_t start, size_t length);
+/*
+ * Set @set and clear @clear in the vm_flags of the VMAs in [start, end),
+ * splitting and merging them (madvise(2)). 0 or -ENOMEM, list unchanged.
+ */
+int mm_vma_set_flags(uintptr_t start, uintptr_t end, unsigned int set,
+		     unsigned int clear);

@@ -48,6 +48,12 @@ int filemap_map_file(struct inode *inode, uint64_t pgoff, size_t npages,
  */
 int filemap_get_page(uint64_t id, uint64_t index, uintptr_t *phys);
 
+/*
+ * madvise(MADV_REMOVE): file pages [index, index + npages) of cache @id
+ * read as zeros from now on, in every mapping and through read(2), and
+ * the zeros are written back (Linux punches a hole, keeping the size).
+ */
+int filemap_punch(uint64_t id, uint64_t index, size_t npages);
 /* msync(): write the cache back to the filesystem. */
 int filemap_writeback(uint64_t id);
 

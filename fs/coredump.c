@@ -426,7 +426,9 @@ static int core_collect(struct core_vma *v, const process_t *p)
 		uint64_t end = start + ((r->length + CORE_PAGE - 1) & ~(CORE_PAGE - 1));
 		int anon = r->file_id == 0;
 
+		/* MADV_DONTDUMP: the segment is listed, its contents are not. */
 		nr = core_add(v, nr, start, end, core_prot_flags(r->prot), -1, 0,
+			      (r->vm_flags & VMA_DONTDUMP) ? 0 :
 			      core_dump_size(root, start, end, anon,
 					     (r->flags & MAP_SHARED) != 0,
 					     (r->prot & PROT_WRITE) != 0, r->pgoff));

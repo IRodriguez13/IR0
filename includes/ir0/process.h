@@ -109,6 +109,11 @@ typedef enum
  * below (Linux vm_flags).
  */
 #define VMA_NOMAYWRITE	0x01u /* shared map of a read-only fd: no PROT_WRITE */
+#define VMA_DONTCOPY	0x02u /* MADV_DONTFORK: fork(2) leaves it out */
+#define VMA_WIPEONFORK	0x04u /* MADV_WIPEONFORK: the child gets it empty */
+#define VMA_DONTDUMP	0x08u /* MADV_DONTDUMP: no core dump contents */
+#define VMA_SEQ_READ	0x10u /* MADV_SEQUENTIAL */
+#define VMA_RAND_READ	0x20u /* MADV_RANDOM */
 
 struct mmap_region
 {
@@ -939,5 +944,10 @@ bool process_user_va_range_overlaps(process_t *proc, uintptr_t addr, size_t leng
 struct mmap_region *find_vma(process_t *proc, uintptr_t addr);
 /* Nonzero when @addr lies in a MAP_SHARED region of @proc. */
 int vma_is_shared(process_t *proc, uintptr_t addr);
+/*
+ * Nonzero when fork(2) copies the page at @addr of @proc into the child:
+ * not for a MADV_DONTFORK or MADV_WIPEONFORK region (Linux dup_mmap()).
+ */
+int vma_fork_copies_pages(process_t *proc, uintptr_t addr);
 
 extern process_t *process_list;

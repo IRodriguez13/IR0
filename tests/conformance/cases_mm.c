@@ -440,6 +440,81 @@ int mm_madvise_dontneed(void)
 	return CONF_PASS;
 }
 
+/* Run in a child: 0 when *@p reads @want, 1 otherwise, signal number if killed. */
+static long child_reads(volatile char *p, char want)
+{
+	int status = 0;
+	long pid = rt_fork();
+	long ret;
+
+	if (pid < 0)
+		return pid;
+	if (pid == 0)
+		rt_exit(*p == want ? 0 : 1);
+	ret = conf_child_status(pid, &status, WAIT_MS);
+	if (ret != pid)
+		return ret;
+	return RT_SIGNALED(status) ? RT_TERMSIG(status) : ((status >> 8) & 0xff);
+}
+
+/*
+ * The madvise(2) advice LTP madvise01 uses (Linux mm/madvise.c): hints
+ * succeed, MADV_DONTFORK hides a mapping from the child, MADV_WIPEONFORK
+ * gives it zeros, MADV_REMOVE zeros a shared file range, and a hole in
+ * the range is ENOMEM.
+ */
+int mm_madvise_advice(void)
+{
+	static const int hints[] = { MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL,
+				     MADV_WILLNEED, MADV_DONTDUMP, MADV_DODUMP,
+				     MADV_COLD, MADV_PAGEOUT };
+	char buf[4];
+	volatile char *p;
+	unsigned int i;
+	long fd;
+	long a;
+
+	OK(a, map_anon(4, PROT_READ | PROT_WRITE));
+	p = (volatile char *)a;
+	p[0] = 'a';
+	p[PG] = 'b';
+	for (i = 0; i < sizeof(hints) / sizeof(hints[0]); i++)
+		EXPECT(S3(SYS_madvise, a, 4 * PG, hints[i]), 0);
+	CHECK(p[0] == 'a');
+
+	EXPECT(S3(SYS_madvise, a, PG, MADV_DONTFORK), 0);
+	EXPECT(child_reads(p, 'a'), SIGSEGV);
+	EXPECT(child_reads(p + PG, 'b'), 0);
+	EXPECT(S3(SYS_madvise, a, PG, MADV_DOFORK), 0);
+	EXPECT(child_reads(p, 'a'), 0);
+
+	EXPECT(S3(SYS_madvise, a + PG, PG, MADV_WIPEONFORK), 0);
+	EXPECT(child_reads(p + PG, 0), 0);
+	CHECK(p[PG] == 'b');
+	EXPECT(S3(SYS_madvise, a + PG, PG, MADV_KEEPONFORK), 0);
+	EXPECT(child_reads(p + PG, 'b'), 0);
+
+	EXPECT(S3(SYS_madvise, a, PG, MADV_FREE), 0);
+	CHECK(p[0] == 0 || p[0] == 'a');
+	EXPECT(S2(SYS_munmap, a + 2 * PG, PG), 0);
+	EXPECT_ERR(S3(SYS_madvise, a, 4 * PG, MADV_WILLNEED), ENOMEM);
+	EXPECT_ERR(S3(SYS_madvise, a, PG, MADV_REMOVE), EACCES);
+
+	OK(fd, conf_creat("f", "filedata"));
+	OK(a, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	EXPECT_ERR(S3(SYS_madvise, a, PG, MADV_WIPEONFORK), EINVAL);
+	EXPECT_ERR(S3(SYS_madvise, a, PG, MADV_FREE), EINVAL);
+	EXPECT(S3(SYS_madvise, a, PG, MADV_DONTNEED), 0);
+	CHECK(rt_memeq((const void *)a, "filedata", 8));
+	EXPECT(S3(SYS_madvise, a, PG, MADV_REMOVE), 0);
+	CHECK(*(volatile char *)a == 0);
+	EXPECT(S4(SYS_pread64, fd, buf, 4, 0), 4);
+	CHECK(buf[0] == 0);
+	EXPECT(S2(SYS_munmap, a, PG), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 int mm_fork_cow_isolation(void)
 {
 	volatile char *p;

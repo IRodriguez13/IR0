@@ -234,6 +234,29 @@ int filemap_get_page(uint64_t id, uint64_t index, uintptr_t *phys)
 	return ret;
 }
 
+int filemap_punch(uint64_t id, uint64_t index, size_t npages)
+{
+	struct filemap *fm;
+	unsigned long flags;
+	int ret = -EINVAL;
+
+	flags = ir0_spin_lock_irqsave(&filemap_lock);
+	fm = fm_by_id(id);
+	if (fm)
+	{
+		for (size_t i = index; i < fm->npages && i - index < npages; i++)
+		{
+			if (fm->frames[i])
+				memset(fm_page_va(fm->frames[i]), 0, FM_PAGE);
+		}
+		/* The zeros reach the file at the next write back. */
+		fm->writable = 1;
+		ret = 0;
+	}
+	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+	return ret;
+}
+
 /* Write the resident pages inside the file to the backend. fs-op lock held. */
 static void fm_write_back(struct filemap *fm)
 {

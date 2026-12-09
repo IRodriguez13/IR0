@@ -3,4 +3,3 @@
 # A case that starts passing is reported as FIXED: remove its line.
 # See Documentation/conformance.md.
 
-mm_madvise_dontneed TCONF  # madvise is ENOSYS

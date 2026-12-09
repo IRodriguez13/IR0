@@ -418,6 +418,94 @@ int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot)
 	return 0;
 }
 
+/*
+ * Split the VMAs that straddle @start or @end so that each VMA lies wholly
+ * inside or outside [start, end) (Linux split_vma()). The nodes are
+ * allocated first: on -ENOMEM the list is unchanged.
+ */
+static int mm_vma_split_at(uintptr_t start, uintptr_t end)
+{
+	struct mmap_region *walk;
+	struct mmap_region *spares = NULL;
+	int need = 0;
+
+	for (walk = process_mmap_list(process_get_current()); walk; walk = walk->next)
+	{
+		uintptr_t rs;
+		uintptr_t re;
+
+		if (mm_vma_bounds(walk, &rs, &re) != 0)
+			continue;
+		need += (rs < start && start < re) + (rs < end && end < re);
+	}
+	while (need-- > 0)
+	{
+		struct mmap_region *node = kmalloc(sizeof(*node));
+
+		if (!node)
+		{
+			while (spares)
+			{
+				walk = spares->next;
+				kfree(spares);
+				spares = walk;
+			}
+			return -ENOMEM;
+		}
+		node->next = spares;
+		spares = node;
+	}
+	for (walk = process_mmap_list(process_get_current()); walk; walk = walk->next)
+	{
+		uintptr_t rs;
+		uintptr_t re;
+		uintptr_t at;
+		struct mmap_region *right;
+
+		if (mm_vma_bounds(walk, &rs, &re) != 0)
+			continue;
+		if (rs < start && start < re)
+			at = start;
+		else if (rs < end && end < re)
+			at = end;
+		else
+			continue;
+		/* The right part is visited next and may be split at @end. */
+		right = spares;
+		spares = right->next;
+		*right = *walk;
+		mm_vma_inherit_file(right, walk, at);
+		right->addr = (void *)at;
+		right->hint_addr = (void *)at;
+		right->length = re - at;
+		walk->length = at - rs;
+		walk->next = right;
+	}
+	return 0;
+}
+
+int mm_vma_set_flags(uintptr_t start, uintptr_t end, unsigned int set,
+		     unsigned int clear)
+{
+	struct mmap_region *walk;
+
+	if (!process_get_current() || start >= end)
+		return 0;
+	if (mm_vma_split_at(start, end) != 0)
+		return -ENOMEM;
+	for (walk = process_mmap_list(process_get_current()); walk; walk = walk->next)
+	{
+		uintptr_t rs;
+		uintptr_t re;
+
+		if (mm_vma_bounds(walk, &rs, &re) != 0 || re <= start || rs >= end)
+			continue;
+		walk->vm_flags = (walk->vm_flags & ~clear) | set;
+	}
+	mm_merge_adjacent_vmas();
+	return 0;
+}
+
 int mm_prepare_map_fixed(uintptr_t start, size_t length)
 {
 	uintptr_t end;

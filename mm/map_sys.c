@@ -1068,8 +1068,7 @@ int mm_munmap(void *addr, size_t length)
  * exec image segment, the heap, the stack, or a page mapped outside all of
  * them (the vDSO). 0 when @va lies in a hole.
  */
-static uintptr_t mm_mapping_end(process_t *p, uintptr_t va,
-				struct mmap_region **vma)
+uintptr_t mm_mapping_end(process_t *p, uintptr_t va, struct mmap_region **vma)
 {
 	struct mmap_region *mr = find_vma(p, va);
 	uintptr_t lo;
