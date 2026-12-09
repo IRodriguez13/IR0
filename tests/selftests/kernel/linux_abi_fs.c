@@ -1291,3 +1291,97 @@ int fs_fcntl_record_locks(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+static void on_lock_signal(int sig)
+{
+	(void)sig;
+}
+
+/*
+ * F_SETLKW child: lock [1,2), tell the parent on @sync, then wait for the
+ * parent's [0,1). Exits 0 once it holds it.
+ */
+static int setlkw_deadlock_child(long sync)
+{
+	long fd;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_RDWR, 0));
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 1, 1, 0), 0);
+	EXPECT(S3(SYS_write, sync, "r", 1), 1);
+	EXPECT(fl_cmd(fd, F_SETLKW, F_WRLCK, SEEK_SET, 0, 1, 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * fcntl(2) F_SETLKW (Linux fcntl_setlk(), LTP fcntl14, fcntl17): it
+ * sleeps until the conflicting lock goes; a signal whose handler has no
+ * SA_RESTART ends it with EINTR; a wait that would close a cycle of
+ * owners is EDEADLK.
+ */
+int fs_fcntl_setlkw_wait(void)
+{
+	long fd;
+	long pid;
+	long t0;
+	long sync[2];
+	int p[2];
+	int status;
+	char c;
+
+	OK(fd, conf_creat("f", "0123456789"));
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 0, 1, 0), 0);
+
+	/* Wakes when the holder unlocks. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		long cfd = S4(SYS_openat, AT_FDCWD, "f", O_RDWR, 0);
+
+		t0 = rt_now_ms();
+		if (fl_cmd(cfd, F_SETLKW, F_RDLCK, SEEK_SET, 0, 0, 0) != 0)
+			rt_exit(CONF_FAIL);
+		rt_exit(rt_now_ms() - t0 >= 100 ? CONF_PASS : CONF_FAIL);
+	}
+	rt_sleep_ms(200);
+	EXPECT(fl_cmd(fd, F_SETLK, F_UNLCK, SEEK_SET, 0, 1, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+
+	/* A signal without SA_RESTART interrupts it: EINTR. */
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 0, 1, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		long cfd = S4(SYS_openat, AT_FDCWD, "f", O_RDWR, 0);
+
+		if (rt_sigaction(SIGUSR1, on_lock_signal, 0, 0) != 0)
+			rt_exit(CONF_FAIL);
+		rt_exit(fl_cmd(cfd, F_SETLKW, F_WRLCK, SEEK_SET, 0, 1, 0) ==
+				-EINTR ? CONF_PASS : CONF_FAIL);
+	}
+	rt_sleep_ms(200);
+	EXPECT(S2(SYS_kill, pid, SIGUSR1), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+
+	/* The child holds [1,2) and waits for [0,1): waiting for [1,2) deadlocks. */
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	sync[0] = p[0];
+	sync[1] = p[1];
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(setlkw_deadlock_child(sync[1]));
+	EXPECT(S3(SYS_read, sync[0], &c, 1), 1);
+	rt_sleep_ms(200);
+	EXPECT_ERR(fl_cmd(fd, F_SETLKW, F_WRLCK, SEEK_SET, 1, 1, 0), EDEADLK);
+	EXPECT(fl_cmd(fd, F_SETLK, F_UNLCK, SEEK_SET, 0, 1, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(S1(SYS_close, sync[0]), 0);
+	EXPECT(S1(SYS_close, sync[1]), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

@@ -18,9 +18,13 @@
 #include <ir0/fcntl.h>
 #include <ir0/kmem.h>
 #include <ir0/process.h>
+#include <ir0/sched.h>
+#include <ir0/signals.h>
 #include <ir0/spinlock.h>
 
 #define OFFSET_MAX INT64_MAX
+/* Linux fs/locks.c: how far posix_locks_deadlock() follows the chain. */
+#define MAX_DEADLK_ITERATIONS 10
 
 /*
  * One held lock: bytes [start, end] of a file, end OFFSET_MAX for "to the
@@ -64,9 +68,23 @@ struct lock_spare
 	struct file_lock_context *dead_ctx;
 };
 
-/* Guards file_lock_contexts and every lock in it. */
+/*
+ * An F_SETLKW caller asleep until @blocker's lock on @key goes (Linux
+ * blocked_hash): woken on every change to the file's locks, it tests again.
+ */
+struct lock_waiter
+{
+	struct lock_waiter *next;
+	process_t *task;
+	const void *owner;
+	const void *blocker;
+	struct lock_key key;
+};
+
+/* Guards file_lock_contexts, every lock in it and lock_waiters. */
 static ir0_spinlock_t file_lock_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct file_lock_context *file_lock_contexts;
+static struct lock_waiter *lock_waiters;
 
 static int lock_key_of(struct vfs_file *f, struct lock_key *key,
 		       int64_t *size)
@@ -251,6 +269,57 @@ static void posix_lock_apply(struct file_lock_context *ctx,
 	}
 }
 
+static void waiter_unlink(struct lock_waiter *w)
+{
+	struct lock_waiter **pp;
+
+	for (pp = &lock_waiters; *pp; pp = &(*pp)->next)
+	{
+		if (*pp == w)
+		{
+			*pp = w->next;
+			return;
+		}
+	}
+}
+
+/* Wake every task waiting for a lock on @key: the locks there changed. */
+static void locks_wake(const struct lock_key *key)
+{
+	struct lock_waiter *w;
+
+	for (w = lock_waiters; w; w = w->next)
+	{
+		if (w->key.dev == key->dev && w->key.ino == key->ino)
+			(void)wake_up_process(w->task);
+	}
+}
+
+/*
+ * Would @caller waiting for @blocker close a cycle (Linux
+ * posix_locks_deadlock())? Follow what each blocker is itself waiting for.
+ */
+static int posix_locks_deadlock(const void *caller, const void *blocker)
+{
+	const struct lock_waiter *w;
+	int i;
+
+	for (i = 0; i < MAX_DEADLK_ITERATIONS; i++)
+	{
+		for (w = lock_waiters; w; w = w->next)
+		{
+			if (w->owner == blocker)
+				break;
+		}
+		if (!w)
+			return 0;
+		blocker = w->blocker;
+		if (blocker == caller)
+			return 1;
+	}
+	return 0;
+}
+
 static void spare_release(struct lock_spare *s)
 {
 	struct file_lock *fl;
@@ -271,13 +340,21 @@ static void spare_release(struct lock_spare *s)
 	}
 }
 
-/* F_SETLK of @req on the file @key: 0, -EAGAIN or -ENOLCK. */
+/*
+ * F_SETLK of @req on the file @key: 0, -EAGAIN or -ENOLCK. With @wait
+ * (F_SETLKW) a conflict sleeps until it goes instead: -EDEADLK when the
+ * other owner waits for the caller, -ERESTARTSYS on a signal.
+ */
 static int posix_lock_file(const struct lock_key *key,
-			   const struct file_lock *req)
+			   const struct file_lock *req, int wait)
 {
 	struct lock_spare s = { 0 };
+	struct lock_waiter w = { 0 };
 	struct file_lock_context *ctx;
+	const struct file_lock *c;
+	process_t *cur = process_get_current();
 	unsigned long flags;
+	int queued = 0;
 	int ret = 0;
 
 	s.lock[0] = kmalloc(sizeof(struct file_lock));
@@ -291,9 +368,48 @@ static int posix_lock_file(const struct lock_key *key,
 		return -ENOLCK;
 	}
 
-	flags = ir0_spin_lock_irqsave(&file_lock_lock);
-	ctx = ctx_find(key);
-	if (req->type != F_UNLCK && posix_find_conflict(ctx, req))
+	if (wait && !cur)
+		wait = 0;
+	w.task = cur;
+	w.owner = req->owner;
+	w.key = *key;
+	for (;;)
+	{
+		/*
+		 * BLOCKED before the test, under the lock every waker takes:
+		 * a release between the test and schedule() makes us READY.
+		 */
+		if (wait)
+			set_current_state(PROCESS_BLOCKED);
+		flags = ir0_spin_lock_irqsave(&file_lock_lock);
+		ctx = ctx_find(key);
+		c = req->type != F_UNLCK ? posix_find_conflict(ctx, req) : NULL;
+		if (!c || !wait)
+			break;
+		if (posix_locks_deadlock(req->owner, c->owner))
+		{
+			ret = -EDEADLK;
+			goto out_unlock;
+		}
+		w.blocker = c->owner;
+		if (!queued)
+		{
+			w.next = lock_waiters;
+			lock_waiters = &w;
+			queued = 1;
+		}
+		ir0_spin_unlock_irqrestore(&file_lock_lock, flags);
+		/* Restarted under SA_RESTART, else EINTR (Linux F_SETLKW). */
+		if (signal_pending(cur))
+		{
+			ret = -ERESTARTSYS;
+			goto out;
+		}
+		if (cur->state == PROCESS_BLOCKED)
+			schedule();
+	}
+
+	if (c)
 	{
 		ret = -EAGAIN;
 	}
@@ -311,9 +427,19 @@ static int posix_lock_file(const struct lock_key *key,
 		posix_lock_apply(ctx, req, &s);
 		if (!ctx->locks)
 			ctx_unlink(ctx, &s);
+		locks_wake(key);
 	}
+out_unlock:
 	ir0_spin_unlock_irqrestore(&file_lock_lock, flags);
-
+out:
+	if (wait)
+		__set_current_state(PROCESS_RUNNING);
+	if (queued)
+	{
+		flags = ir0_spin_lock_irqsave(&file_lock_lock);
+		waiter_unlink(&w);
+		ir0_spin_unlock_irqrestore(&file_lock_lock, flags);
+	}
 	spare_release(&s);
 	return ret;
 }
@@ -416,7 +542,7 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 		return -EBADF;
 	if (!cur)
 		return -ESRCH;
-	if (cmd != F_GETLK && cmd != F_SETLK)
+	if (cmd != F_GETLK && cmd != F_SETLK && cmd != F_SETLKW)
 		return -EINVAL;
 	if (copy_from_user(&l, uarg, sizeof(l)) != 0)
 		return -EFAULT;
@@ -449,7 +575,7 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
 		return -EBADF;
 	if (req.type == F_WRLCK && accmode == IR0_O_RDONLY)
 		return -EBADF;
-	return posix_lock_file(&key, &req);
+	return posix_lock_file(&key, &req, cmd == F_SETLKW);
 }
 
 void locks_remove_posix(struct vfs_file *f, const void *owner)
@@ -466,5 +592,5 @@ void locks_remove_posix(struct vfs_file *f, const void *owner)
 	req.type = F_UNLCK;
 	req.start = 0;
 	req.end = OFFSET_MAX;
-	(void)posix_lock_file(&key, &req);
+	(void)posix_lock_file(&key, &req, 0);
 }
