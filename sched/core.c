@@ -316,6 +316,12 @@ void sched_fork(process_t *p)
 	process_set_sched_state(p, PROCESS_READY);
 }
 
+/*
+ * Linux wake_up_new_task(): the first wake of a new task. On Linux nothing
+ * else touches a TASK_NEW task before it; here a fatal signal may already
+ * have ended a fork child that was still pending, off-CPU, and released its
+ * mm. Such a task stays dead: queued, it would run on a freed root.
+ */
 void wake_up_new_task(process_t *p)
 {
 	unsigned long irq_flags;
@@ -323,7 +329,8 @@ void wake_up_new_task(process_t *p)
 	if (!p)
 		return;
 	irq_flags = rq_lock();
-	activate_task(p);
+	if (process_is_alive(p))
+		activate_task(p);
 	rq_unlock(irq_flags);
 }
 
