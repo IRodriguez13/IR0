@@ -11,8 +11,9 @@
  * Description: Console keyboard input handler, Linux drivers/tty/vt/
  *              keyboard.c model: attaches to every device with keyboard
  *              keys, translates EV_KEY through the keymap and the modifier
- *              and lock state, and hands the bytes to the console line
- *              discipline (cooked) or its raw queue (!ICANON).
+ *              and lock state, and hands the bytes, once the input core
+ *              lock is dropped, to the console line discipline (cooked)
+ *              or its raw queue (!ICANON).
  */
 
 #include <ir0/kbd.h>
@@ -37,6 +38,18 @@
 static char kbd_ring[KBD_RING_SIZE];
 static volatile int kbd_head;
 static volatile int kbd_tail;
+
+/*
+ * The flip buffer (Linux tty_insert_flip_char): kbd_event() stores the
+ * translated bytes here under the input core lock, and kbd_push() hands
+ * them to the line discipline once that lock is dropped, because VINTR
+ * and VQUIT signal (send_signal_pgrp takes process_registry, an outer
+ * lock). Both sides run with interrupts masked.
+ */
+#define KBD_FLIP_SIZE 64
+static char kbd_flip[KBD_FLIP_SIZE];
+static unsigned int kbd_flip_head;
+static unsigned int kbd_flip_tail;
 
 /* Guards kbd_mods and kbd_mode. Taken inside the input core lock. */
 static ir0_spinlock_t kbd_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
@@ -68,9 +81,34 @@ static void kbd_queue(char c)
 	}
 }
 
+static void kbd_flip_put(char c)
+{
+	unsigned int next = (kbd_flip_head + 1) % KBD_FLIP_SIZE;
+
+	if (next == kbd_flip_tail)
+		return;	/* Full: the byte is lost, as with a full flip buffer. */
+	kbd_flip[kbd_flip_head] = c;
+	kbd_flip_head = next;
+}
+
+/* Input core deferred(): the core lock is dropped, interrupts masked. */
+static void kbd_push(struct input_handler *handler)
+{
+	char c;
+
+	(void)handler;
+	while (kbd_flip_tail != kbd_flip_head)
+	{
+		c = kbd_flip[kbd_flip_tail];
+		kbd_flip_tail = (kbd_flip_tail + 1) % KBD_FLIP_SIZE;
+		kbd_queue(c);
+	}
+}
+
 /*
- * The bytes go to the line discipline after kbd_lock is dropped: the
- * discipline may signal and resync the keyboard (kbd_reset) on its own.
+ * The bytes go to the line discipline from kbd_push(), after kbd_lock and
+ * the input core lock are dropped: the discipline may signal and resync
+ * the keyboard (kbd_reset) on its own.
  */
 static void kbd_event(struct input_handle *handle, unsigned int type,
 		      unsigned int code, int value)
@@ -112,7 +150,7 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 		return;
 	}
 	for (i = 0; i < n; i++)
-		kbd_queue((char)out[i]);
+		kbd_flip_put((char)out[i]);
 }
 
 /* kbd_match(): a device with any key below BTN_MISC is a keyboard. */
@@ -155,6 +193,7 @@ static struct input_handler kbd_handler = {
 	.event = kbd_event,
 	.connect = kbd_connect,
 	.disconnect = kbd_disconnect,
+	.deferred = kbd_push,
 };
 
 char kbd_getc(void)

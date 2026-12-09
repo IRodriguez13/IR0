@@ -15,6 +15,7 @@
  */
 
 #include <ir0/input.h>
+#include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/spinlock.h>
@@ -28,6 +29,9 @@
 static ir0_spinlock_t input_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 static struct input_dev *input_dev_list;
 static struct input_handler *input_handler_list;
+
+/* Handlers with deferred work, at most, after one event (kbd today). */
+#define INPUT_DEFERRED_MAX 4
 
 struct input_dev *input_allocate_device(void)
 {
@@ -122,6 +126,17 @@ static int event_passes(struct input_dev *dev, unsigned int type,
 }
 
 /* Caller holds input_lock. */
+static void pass_event(struct input_handle *h, unsigned int type,
+		       unsigned int code, int value)
+{
+	h->handler->event(h, type, code, value);
+	if (h->handler->deferred)
+	{
+		h->handler->deferred_pending = 1;
+	}
+}
+
+/* Caller holds input_lock. */
 static void handle_event(struct input_dev *dev, unsigned int type,
 			 unsigned int code, int value)
 {
@@ -147,19 +162,60 @@ static void handle_event(struct input_dev *dev, unsigned int type,
 
 	if (dev->grab)
 	{
-		dev->grab->handler->event(dev->grab, type, code, value);
+		pass_event(dev->grab, type, code, value);
 		return;
 	}
 	for (h = dev->h_list; h; h = h->d_next)
 	{
-		h->handler->event(h, type, code, value);
+		pass_event(h, type, code, value);
 	}
+}
+
+/*
+ * Caller holds input_lock: collect the handlers whose deferred work is
+ * due. Handlers are never unregistered, so the pointers outlive the lock.
+ */
+static size_t take_deferred(struct input_handler **run)
+{
+	struct input_handler *handler;
+	size_t n = 0;
+
+	for (handler = input_handler_list; handler; handler = handler->next)
+	{
+		if (!handler->deferred_pending || n == INPUT_DEFERRED_MAX)
+		{
+			continue;
+		}
+		handler->deferred_pending = 0;
+		run[n++] = handler;
+	}
+	return n;
+}
+
+/* No input lock held: the deferred work may take outer locks. */
+static void run_deferred(struct input_handler **run, size_t n)
+{
+	unsigned long flags;
+	size_t i;
+
+	if (n == 0)
+	{
+		return;
+	}
+	flags = irq_save();
+	for (i = 0; i < n; i++)
+	{
+		run[i]->deferred(run[i]);
+	}
+	irq_restore(flags);
 }
 
 void input_event(struct input_dev *dev, unsigned int type,
 		 unsigned int code, int value)
 {
+	struct input_handler *run[INPUT_DEFERRED_MAX];
 	unsigned long flags;
+	size_t n;
 
 	if (!dev || type > EV_MAX || !test_bit(type, dev->evbit))
 	{
@@ -170,14 +226,18 @@ void input_event(struct input_dev *dev, unsigned int type,
 	{
 		handle_event(dev, type, code, value);
 	}
+	n = take_deferred(run);
 	ir0_spin_unlock_irqrestore(&input_lock, flags);
+	run_deferred(run, n);
 }
 
 void input_inject_event(struct input_handle *handle, unsigned int type,
 			unsigned int code, int value)
 {
+	struct input_handler *run[INPUT_DEFERRED_MAX];
 	struct input_dev *dev;
 	unsigned long flags;
+	size_t n;
 
 	if (!handle || type > EV_MAX)
 	{
@@ -190,7 +250,9 @@ void input_inject_event(struct input_handle *handle, unsigned int type,
 	{
 		handle_event(dev, type, code, value);
 	}
+	n = take_deferred(run);
 	ir0_spin_unlock_irqrestore(&input_lock, flags);
+	run_deferred(run, n);
 }
 
 int input_handle_locked(struct input_handle *handle,
@@ -379,6 +441,7 @@ int input_register_handler(struct input_handler *handler)
 		return -EINVAL;
 	}
 	flags = ir0_spin_lock_irqsave(&input_lock);
+	handler->deferred_pending = 0;
 	handler->next = input_handler_list;
 	input_handler_list = handler;
 	ir0_spin_unlock_irqrestore(&input_lock, flags);

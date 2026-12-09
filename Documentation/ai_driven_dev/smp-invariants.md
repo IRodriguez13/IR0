@@ -43,10 +43,10 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 ### drivers
 
 - `tty_lock` (`drivers/tty/console.c`, 2b) — tty read-waiter table in `tty_sleep_for_input`.
-- `input_lock` (`drivers/input/input.c`, 2a) — input device and handler lists, each device's handle list, grab, key/LED/switch state and event delivery. Handlers run under it.
+- `input_lock` (`drivers/input/input.c`, 2a) — input device and handler lists, each device's handle list, grab, key/LED/switch state and event delivery. Handlers run under it; a handler's `deferred()` runs after it is dropped.
 - `evdev_lock` (`drivers/input/evdev.c`, 2b) — evdev minor table, client lists, grabs, refcounts and client rings. Taken inside `input_lock`, never held across a call into the input core.
 - `mousedev_lock` (`drivers/input/mousedev.c`, 2b) — `/dev/input/mice` client queues and the motion gathered since the last report. Taken inside `input_lock`.
-- `kbd_lock` (`drivers/tty/vt/keyboard.c`, 2b) — console keyboard modifiers and mode. Taken inside `input_lock`; dropped before bytes reach the line discipline.
+- `kbd_lock` (`drivers/tty/vt/keyboard.c`, 2b) — console keyboard modifiers and mode. Taken inside `input_lock`. Translated bytes wait in the flip buffer and reach the line discipline from `kbd_push` (the handler's `deferred()`), with no input lock held, because VINTR/VQUIT signal and `send_signal_pgrp` takes `process_registry` (1).
 - `uinput_lock` (`drivers/input/uinput.c`, 2b) — the refcount of each `/dev/uinput` open.
 - `keymap_lock` (`drivers/input/keymap.c`, 2c, leaf) — the console keymap, shared by the keyboard IRQ decoder and the ioctls. Taken inside `kbd_lock`; takes nothing.
 - `rtl8139_lock` (`drivers/net/rtl8139.c`, 2b) — `rtl8139_rx_processing` in `rtl8139_try_enter_rx` and `rtl8139_leave_rx`.

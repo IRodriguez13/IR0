@@ -90,6 +90,15 @@ struct input_handler
 	int (*connect)(struct input_handler *handler, struct input_dev *dev);
 	/* The device is going away: unregister and drop the handle. */
 	void (*disconnect)(struct input_handle *handle);
+	/*
+	 * Optional. Runs once the core has dropped its lock, interrupts
+	 * masked, after an input_event()/input_inject_event() in which
+	 * event() ran: work that takes outer locks goes here (the console
+	 * keyboard pushes its bytes to the line discipline, which signals).
+	 */
+	void (*deferred)(struct input_handler *handler);
+	/* Core-owned, under the core lock: deferred() is due. */
+	int deferred_pending;
 	struct input_handler *next;
 };
 
