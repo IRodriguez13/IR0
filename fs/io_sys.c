@@ -39,6 +39,7 @@
 #include <ir0/memfd.h>
 #include <ir0/overflow.h>
 #include <ir0/atomic.h>
+#include <ir0/spinlock.h>
 
 static int devfs_initialized;
 
@@ -815,10 +816,17 @@ void io_async_notify_device(uint32_t device_id)
   }
 }
 
-#define MAX_PIPE_WAITERS 32
-
+/*
+ * A task blocked on a pipe (Linux wait_queue_entry on pipe->rd_wait or
+ * wr_wait): the entry lives on the sleeper's kernel stack for the length
+ * of pipe_wait(), so any number of tasks can sleep. @proc is NULL once
+ * the entry is off the list. pipe_waiters_lock (Linux wq_head->lock)
+ * guards the list and is held across the wake, so a sleeper never leaves
+ * pipe_wait() while a waker still holds its entry.
+ */
 struct pipe_waiter
 {
+	struct pipe_waiter *next;
 	process_t *proc;
 	pipe_t *pipe;
 	int waiting_read;
@@ -840,7 +848,8 @@ static int pipe_writer_ready(const pipe_t *pipe, size_t need)
 	return space >= need;
 }
 
-static struct pipe_waiter pipe_waiters[MAX_PIPE_WAITERS];
+static struct pipe_waiter *pipe_waiters;
+static ir0_spinlock_t pipe_waiters_lock = IR0_SPINLOCK_INIT(IR0_LOCK_WAITQUEUE);
 static uint64_t fd_slot_created;
 static uint64_t fd_slot_destroyed;
 static uint64_t fd_slot_blocked_readers;
@@ -860,10 +869,33 @@ static void fd_slot_note_destroyed(void)
 	fd_slot_destroyed++;
 }
 
+/* Take @w off the list if a wake has not done it already. */
+static void pipe_waiter_unlink(struct pipe_waiter *w)
+{
+	struct pipe_waiter **link;
+	uint64_t irq_flags;
+
+	irq_flags = ir0_spin_lock_irqsave(&pipe_waiters_lock);
+	if (w->proc)
+	{
+		for (link = &pipe_waiters; *link; link = &(*link)->next)
+		{
+			if (*link != w)
+				continue;
+			*link = w->next;
+			break;
+		}
+		w->next = NULL;
+		w->proc = NULL;
+		w->pipe = NULL;
+	}
+	ir0_spin_unlock_irqrestore(&pipe_waiters_lock, irq_flags);
+}
+
 int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need)
 {
-	unsigned int i;
-	int slot = -1;
+	struct pipe_waiter wait;
+	uint64_t irq_flags;
 	int ret = 0;
 
 	if (!proc || !pipe)
@@ -879,35 +911,18 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 			write_need = pipe->size;
 	}
 
-	for (i = 0; i < MAX_PIPE_WAITERS; i++)
-	{
-		if (!pipe_waiters[i].proc)
-		{
-			slot = (int)i;
-			break;
-		}
-	}
-	if (slot < 0)
-	{
-		/*
-		 * Waiter table full (ceiling MAX_PIPE_WAITERS). Do not return
-		 * -EAGAIN to userspace on a blocking fd — that looks like
-		 * O_NONBLOCK. Yield and let the caller retry pipe_write/read.
-		 */
-		enable_interrupts();
-		schedule();
-		ret = 0;
-		goto out;
-	}
-
-	pipe_waiters[slot].proc = proc;
-	pipe_waiters[slot].pipe = pipe;
-	pipe_waiters[slot].waiting_read = waiting_read;
-	pipe_waiters[slot].write_need = waiting_read ? 0 : write_need;
+	wait.proc = proc;
+	wait.pipe = pipe;
+	wait.waiting_read = waiting_read;
+	wait.write_need = waiting_read ? 0 : write_need;
+	irq_flags = ir0_spin_lock_irqsave(&pipe_waiters_lock);
+	wait.next = pipe_waiters;
+	pipe_waiters = &wait;
 	if (waiting_read)
 		fd_slot_blocked_readers++;
 	else
 		fd_slot_blocked_writers++;
+	ir0_spin_unlock_irqrestore(&pipe_waiters_lock, irq_flags);
 	if (waiting_read)
 		pipe_ktm_note_read_sleep(pipe);
 
@@ -933,13 +948,6 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 		if (signal_pending(proc))
 		{
 			__set_current_state(PROCESS_RUNNING);
-			if (pipe_waiters[slot].proc == proc)
-			{
-				pipe_waiters[slot].proc = NULL;
-				pipe_waiters[slot].pipe = NULL;
-				pipe_waiters[slot].waiting_read = 0;
-				pipe_waiters[slot].write_need = 0;
-			}
 			ret = -ERESTARTSYS;
 			goto out;
 		}
@@ -967,13 +975,6 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 		if (signal_pending(proc))
 		{
 			__set_current_state(PROCESS_RUNNING);
-			if (pipe_waiters[slot].proc == proc)
-			{
-				pipe_waiters[slot].proc = NULL;
-				pipe_waiters[slot].pipe = NULL;
-				pipe_waiters[slot].waiting_read = 0;
-				pipe_waiters[slot].write_need = 0;
-			}
 			ret = -ERESTARTSYS;
 			goto out;
 		}
@@ -984,78 +985,83 @@ int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need
 
 	if (waiting_read)
 		pipe_ktm_note_read_wake(pipe);
-	if (pipe_waiters[slot].proc == proc)
-	{
-		pipe_waiters[slot].proc = NULL;
-		pipe_waiters[slot].pipe = NULL;
-		pipe_waiters[slot].waiting_read = 0;
-		pipe_waiters[slot].write_need = 0;
-	}
 
 out:
+	pipe_waiter_unlink(&wait);
 	pipe_wait_leave(pipe);
 	return ret;
 }
 
 void pipe_wake_all(pipe_t *pipe)
 {
-	unsigned int i;
+	struct pipe_waiter **link;
+	struct pipe_waiter *w;
+	process_t *sleeper;
+	uint64_t irq_flags;
+	int ready;
 
 	if (!pipe)
 		return;
 
-	for (i = 0; i < MAX_PIPE_WAITERS; i++)
+	irq_flags = ir0_spin_lock_irqsave(&pipe_waiters_lock);
+	link = &pipe_waiters;
+	while ((w = *link) != NULL)
 	{
-		struct pipe_waiter *w = &pipe_waiters[i];
-
-		if (!w->proc || w->pipe != pipe)
+		if (w->pipe != pipe)
+		{
+			link = &w->next;
 			continue;
-
+		}
 		if (w->waiting_read)
-		{
-			if (pipe->count > 0 || pipe->writers <= 0)
-			{
-				pipe_ktm_note_read_wake(pipe);
-				/*
-				 * Clear the waiter slot here; pipe_wait rechecks the
-				 * pipe condition after setting BLOCKED so a close that
-				 * raced the emptiness check still completes (EOF).
-				 */
-				wake_up_process(w->proc);
-				w->proc = NULL;
-				w->pipe = NULL;
-				w->waiting_read = 0;
-				w->write_need = 0;
-			}
-		}
+			ready = pipe->count > 0 || pipe->writers <= 0;
 		else
+			ready = pipe_writer_ready(pipe, w->write_need);
+		if (!ready)
 		{
-			if (pipe_writer_ready(pipe, w->write_need))
-			{
-				pipe_ktm_note_write_wake(pipe);
-				wake_up_process(w->proc);
-				w->proc = NULL;
-				w->pipe = NULL;
-				w->waiting_read = 0;
-				w->write_need = 0;
-			}
+			link = &w->next;
+			continue;
 		}
+		if (w->waiting_read)
+			pipe_ktm_note_read_wake(pipe);
+		else
+			pipe_ktm_note_write_wake(pipe);
+		/*
+		 * Off the list before the wake; pipe_wait rechecks the pipe
+		 * condition after setting BLOCKED so a close that raced the
+		 * emptiness check still completes (EOF).
+		 */
+		*link = w->next;
+		sleeper = w->proc;
+		w->next = NULL;
+		w->pipe = NULL;
+		w->proc = NULL;
+		wake_up_process(sleeper);
 	}
+	ir0_spin_unlock_irqrestore(&pipe_waiters_lock, irq_flags);
 }
 
 void pipe_purge_waiters_for_process(process_t *proc)
 {
-	unsigned int i;
+	struct pipe_waiter **link;
+	struct pipe_waiter *w;
+	uint64_t irq_flags;
 
 	if (!proc)
 		return;
 
-	for (i = 0; i < MAX_PIPE_WAITERS; i++)
+	/*
+	 * A task killed off-CPU inside pipe_wait() never unlinks its entry;
+	 * it is on that task's kernel stack, which outlives this teardown.
+	 */
+	irq_flags = ir0_spin_lock_irqsave(&pipe_waiters_lock);
+	link = &pipe_waiters;
+	while ((w = *link) != NULL)
 	{
-		struct pipe_waiter *w = &pipe_waiters[i];
-
 		if (w->proc != proc)
+		{
+			link = &w->next;
 			continue;
+		}
 		if (w->waiting_read)
 		{
 			if (fd_slot_blocked_readers > 0)
@@ -1063,11 +1069,12 @@ void pipe_purge_waiters_for_process(process_t *proc)
 		}
 		else if (fd_slot_blocked_writers > 0)
 			fd_slot_blocked_writers--;
+		*link = w->next;
+		w->next = NULL;
 		w->proc = NULL;
 		w->pipe = NULL;
-		w->waiting_read = 0;
-		w->write_need = 0;
 	}
+	ir0_spin_unlock_irqrestore(&pipe_waiters_lock, irq_flags);
 }
 
 void ensure_devfs_init(void)
