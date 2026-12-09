@@ -1140,3 +1140,154 @@ int fs_tmpfs_holds_many_files_and_large_file(void)
 	EXPECT(fail, 0);
 	return CONF_PASS;
 }
+
+/* fcntl(@fd, @cmd) on a struct flock of @type, @whence, @start, @len. */
+static long fl_cmd(long fd, int cmd, int type, int whence, long start,
+		   long len, struct flock *out)
+{
+	struct flock fl;
+	long ret;
+
+	rt_fill(&fl, 0, sizeof(fl));
+	fl.l_type = (short)type;
+	fl.l_whence = (short)whence;
+	fl.l_start = start;
+	fl.l_len = len;
+	ret = S3(SYS_fcntl, fd, cmd, &fl);
+	if (out)
+		rt_copy(out, &fl, sizeof(fl));
+	return ret;
+}
+
+/* F_GETLK of a @type lock on [@start, +@len) finds exactly this lock. */
+static int fl_expect(long fd, int type, long start, long len, int got_type,
+		     long got_start, long got_len, long got_pid, int line)
+{
+	struct flock fl;
+
+	if (conf_check(fl_cmd(fd, F_GETLK, type, SEEK_SET, start, len, &fl), 0,
+		       "F_GETLK", line) ||
+	    conf_check(fl.l_type, got_type, "l_type", line))
+		return CONF_FAIL;
+	if (got_type == F_UNLCK)
+		return CONF_PASS;
+	if (conf_check(fl.l_whence, SEEK_SET, "l_whence", line) ||
+	    conf_check(fl.l_start, got_start, "l_start", line) ||
+	    conf_check(fl.l_len, got_len, "l_len", line) ||
+	    conf_check(fl.l_pid, got_pid, "l_pid", line))
+		return CONF_FAIL;
+	return CONF_PASS;
+}
+
+#define FL_EXPECT(fd, type, start, len, gtype, gstart, glen, gpid)            \
+	do                                                                   \
+	{                                                                    \
+		if (fl_expect(fd, type, start, len, gtype, gstart, glen,     \
+			      gpid, __LINE__))                               \
+			return CONF_FAIL;                                    \
+	} while (0)
+
+/* The child's view of the parent @ppid's locks set by fs_fcntl_record_locks. */
+static int record_locks_child(long ppid)
+{
+	long fd;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_RDWR, 0));
+	/* WR [0,10) with [5,6) unlocked: two locks. */
+	FL_EXPECT(fd, F_WRLCK, 0, 1, F_WRLCK, 0, 5, ppid);
+	FL_EXPECT(fd, F_WRLCK, 5, 1, F_UNLCK, 0, 0, 0);
+	FL_EXPECT(fd, F_WRLCK, 6, 4, F_WRLCK, 6, 4, ppid);
+	/* RD [20,30) and [30,40) merged, then [25,30) converted to WR. */
+	FL_EXPECT(fd, F_RDLCK, 20, 5, F_UNLCK, 0, 0, 0);
+	FL_EXPECT(fd, F_WRLCK, 21, 2, F_RDLCK, 20, 5, ppid);
+	FL_EXPECT(fd, F_RDLCK, 20, 0, F_WRLCK, 25, 5, ppid);
+	FL_EXPECT(fd, F_WRLCK, 30, 1, F_RDLCK, 30, 10, ppid);
+	/* l_len < 0 locks the bytes before l_start; l_len 0 runs to EOF. */
+	FL_EXPECT(fd, F_WRLCK, 44, 1, F_RDLCK, 42, 3, ppid);
+	FL_EXPECT(fd, F_RDLCK, 1000, 1, F_WRLCK, 50, 0, ppid);
+	EXPECT_ERR(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 0, 1, 0), EAGAIN);
+	EXPECT_ERR(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 30, 1, 0), EAGAIN);
+	EXPECT(fl_cmd(fd, F_SETLK, F_RDLCK, SEEK_SET, 30, 2, 0), 0);
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 5, 1, 0), 0);
+	/* Exiting drops the child's locks. */
+	return CONF_PASS;
+}
+
+/*
+ * fcntl(2) POSIX record locks (Linux fs/locks.c, LTP fcntl05, fcntl09):
+ * F_GETLK reports the lowest conflicting lock of another process with its
+ * pid; F_SETLK merges, splits and converts the caller's own locks and is
+ * EAGAIN on a conflict. Closing any descriptor of the file, or exiting,
+ * drops the process's locks on it.
+ */
+int fs_fcntl_record_locks(void)
+{
+	struct flock fl;
+	long fd;
+	long fd2;
+	long rd;
+	long pid;
+	long me = S0(SYS_getpid);
+	int status;
+	char buf[100];
+
+	rt_fill(buf, 'x', sizeof(buf));
+	OK(fd, conf_creat("f", 0));
+	EXPECT(S3(SYS_write, fd, buf, sizeof(buf)), (long)sizeof(buf));
+
+	/* Nothing conflicts: only l_type changes (fcntl05). */
+	rt_fill(&fl, 0, sizeof(fl));
+	fl.l_type = F_RDLCK;
+	fl.l_whence = SEEK_CUR;
+	fl.l_pid = (int)me;
+	EXPECT(S3(SYS_fcntl, fd, F_GETLK, &fl), 0);
+	EXPECT(fl.l_type, F_UNLCK);
+	EXPECT(fl.l_whence, SEEK_CUR);
+	EXPECT(fl.l_start, 0);
+	EXPECT(fl.l_len, 0);
+	EXPECT(fl.l_pid, me);
+
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 0, 10, 0), 0);
+	EXPECT(fl_cmd(fd, F_SETLK, F_UNLCK, SEEK_SET, 5, 1, 0), 0);
+	EXPECT(fl_cmd(fd, F_SETLK, F_RDLCK, SEEK_SET, 20, 10, 0), 0);
+	EXPECT(fl_cmd(fd, F_SETLK, F_RDLCK, SEEK_SET, 30, 10, 0), 0);
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 25, 5, 0), 0);
+	EXPECT(fl_cmd(fd, F_SETLK, F_RDLCK, SEEK_SET, 45, -3, 0), 0);
+	/* SEEK_END: 100 - 50. */
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_END, -50, 0, 0), 0);
+	/* The caller's own locks never conflict with it. */
+	FL_EXPECT(fd, F_WRLCK, 0, 0, F_UNLCK, 0, 0, 0);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(record_locks_child(me));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	/* The child's read lock on [30,32) and [5,6) went with it. */
+	EXPECT(fl_cmd(fd, F_SETLK, F_WRLCK, SEEK_SET, 0, 40, 0), 0);
+
+	/* Linux errors. */
+	EXPECT_ERR(fl_cmd(fd, F_GETLK, F_UNLCK, SEEK_SET, 0, 0, 0), EINVAL);
+	EXPECT_ERR(fl_cmd(fd, F_SETLK, 7, SEEK_SET, 0, 0, 0), EINVAL);
+	EXPECT_ERR(fl_cmd(fd, F_SETLK, F_RDLCK, 3, 0, 0, 0), EINVAL);
+	EXPECT_ERR(fl_cmd(fd, F_SETLK, F_RDLCK, SEEK_SET, -1, 0, 0), EINVAL);
+	EXPECT_ERR(fl_cmd(fd, F_SETLK, F_RDLCK, SEEK_SET, 2, -3, 0), EINVAL);
+	EXPECT_ERR(S3(SYS_fcntl, fd, F_SETLK, 0), EFAULT);
+	OK(rd, S4(SYS_openat, AT_FDCWD, "f", O_RDONLY, 0));
+	EXPECT_ERR(fl_cmd(rd, F_SETLK, F_WRLCK, SEEK_SET, 0, 0, 0), EBADF);
+
+	/* Closing another descriptor of the file drops every lock on it. */
+	EXPECT(S1(SYS_close, rd), 0);
+	OK(fd2, S4(SYS_openat, AT_FDCWD, "f", O_RDWR, 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(fl_cmd(fd2, F_SETLK, F_WRLCK, SEEK_SET, 0, 0, 0) == 0 ?
+				CONF_PASS : CONF_FAIL);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(S1(SYS_close, fd2), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

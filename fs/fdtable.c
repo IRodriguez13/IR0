@@ -19,6 +19,8 @@
 #include <ir0/fd_get.h>
 #include <ir0/fd_install.h>
 #include <ir0/fd_resource.h>
+#include <ir0/fd_dispatch.h>
+#include <ir0/file_lock.h>
 #include <ir0/vfs_file.h>
 #include <ir0/errno.h>
 
@@ -134,6 +136,9 @@ int64_t process_close_fd(process_t *proc, int fd)
 		return 0;
 	}
 
+	/* POSIX: any close of a file drops the owner's record locks on it. */
+	if (fd_entry_file(entry))
+		locks_remove_posix((struct vfs_file *)entry->vfs_file, h.files);
 	ret = fd_resource_release(entry);
 	if (ret == 0)
 	{
@@ -169,6 +174,9 @@ void process_release_fds(process_t *p, const char *pipe_trace_op)
 		if (!e->in_use)
 			continue;
 
+		/* Exit and destroy: the last user of the table drops its locks. */
+		if (fd_entry_file(e))
+			locks_remove_posix((struct vfs_file *)e->vfs_file, p->files);
 		if (fd_resource_release(e) != 0)
 			panic("process_release_fds: descriptor without lifecycle provider");
 		/*

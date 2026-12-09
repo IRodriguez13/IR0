@@ -34,6 +34,7 @@
 #include <ir0/sock_inet_ioctl.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/fd_get.h>
+#include <ir0/file_lock.h>
 #include <ir0/pipe_fd.h>
 #include <ir0/memfd.h>
 #include <ir0/overflow.h>
@@ -1474,6 +1475,10 @@ int64_t sys_dup2(int oldfd, int newfd)
 
   if (fd_table[newfd].in_use)
   {
+    /* Closing newfd drops this process's record locks on its file. */
+    if (fd_entry_file(&fd_table[newfd]))
+      locks_remove_posix((struct vfs_file *)fd_table[newfd].vfs_file,
+                         process_get_current()->files);
     if (fd_resource_release(&fd_table[newfd]) != 0)
       return -EINVAL;
     memset(&fd_table[newfd], 0, sizeof(fd_table[newfd]));
@@ -1578,8 +1583,15 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
     break;
   case F_GETLK:
   case F_SETLK:
+    /* Only open files are lockable here: other descriptors are ENOLCK. */
+    if (fd_entry_file(e))
+      ret = fcntl_lock((struct vfs_file *)e->vfs_file, h.files, (unsigned int)cmd,
+                       (void *)arg);
+    else
+      ret = -ENOLCK;
+    break;
   case F_SETLKW:
-    /* Byte-range locks are not implemented; flock(2) is whole-file only. */
+    /* A conflicting lock cannot be waited for yet. */
     ret = -EINVAL;
     break;
   case F_GETOWN:
