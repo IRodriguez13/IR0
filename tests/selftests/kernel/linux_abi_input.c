@@ -11,7 +11,8 @@
  *              injection and uinput devices. Events come from a uinput
  *              device made of buttons and REL_X only, so no console
  *              keyboard or mouse handler sees them; without /dev/uinput a
- *              keyboard node is used. Each case passes on Linux with
+ *              keyboard node is used. One case makes a uinput keyboard,
+ *              whose keys the console keyboard translates onto /dev/tty0. Each case passes on Linux with
  *              the runner as init (make ir0-selftest-input-abi-{x86,arm64}).
  */
 
@@ -50,6 +51,12 @@
 #define T_UI_GET_VERSION T_IOR('U', 45, 4)
 
 #define T_TCGETS 0x5401
+#define T_TCSETS 0x5402
+#define T_TCFLSH 0x540B
+#define T_FIONREAD 0x541B
+#define T_TCIFLUSH 0
+#define T_ICRNL 0000400u
+#define T_ICANON 0000002u
 
 #define T_EV_SYN 0x00
 #define T_EV_KEY 0x01
@@ -57,6 +64,7 @@
 #define T_EV_REP 0x14
 #define T_SYN_REPORT 0
 #define T_SYN_DROPPED 3
+#define T_KEY_ENTER 28
 #define T_KEY_A 30
 #define T_BTN_0 0x100
 #define T_BTN_LEFT 0x110
@@ -97,6 +105,17 @@ struct t_uinput_setup
 	struct t_input_id id;
 	char name[80];
 	unsigned int ff_effects_max;
+};
+
+/* Kernel struct termios (TCGETS/TCSETS), NCCS = 19. */
+struct t_kterm
+{
+	unsigned int c_iflag;
+	unsigned int c_oflag;
+	unsigned int c_cflag;
+	unsigned int c_lflag;
+	unsigned char c_line;
+	unsigned char c_cc[19];
 };
 
 struct t_pollfd
@@ -710,4 +729,92 @@ int input_mice_reads_ps2_packets(void)
 	EXPECT(pkt[2], 3);
 	EXPECT_ERR(S3(SYS_ioctl, m, T_EVIOCGNAME(sizeof(name)), name), ENOTTY);
 	return CONF_PASS;
+}
+
+/* A uinput keyboard (KEY_A, KEY_ENTER): the console keyboard binds to it. */
+static long uinput_keyboard(const char *name)
+{
+	struct t_uinput_setup setup;
+	long u;
+
+	u = S4(SYS_openat, AT_FDCWD, "/dev/uinput", O_RDWR, 0);
+	if (u < 0)
+		return u;
+	if (S3(SYS_ioctl, u, T_UI_SET_EVBIT, T_EV_KEY) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_KEY_A) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_KEY_ENTER) != 0)
+	{
+		(void)S1(SYS_close, u);
+		return -EIO;
+	}
+	rt_fill(&setup, 0, sizeof(setup));
+	setup.id.bustype = T_BUS_VIRTUAL;
+	rt_copy(setup.name, name, rt_strlen(name) + 1);
+	if (S3(SYS_ioctl, u, T_UI_DEV_SETUP, &setup) != 0 ||
+	    S2(SYS_ioctl, u, T_UI_DEV_CREATE) != 0)
+	{
+		(void)S1(SYS_close, u);
+		return -EIO;
+	}
+	return u;
+}
+
+static long key_tap(long u, unsigned int code)
+{
+	long ufd = g_ufd;
+	long r;
+
+	g_ufd = u;
+	r = packet(-1, code, 1);
+	if (r == 0)
+		r = packet(-1, code, 0);
+	g_ufd = ufd;
+	return r;
+}
+
+static int keyboard_reaches_tty(long tty, long u, const struct t_kterm *saved)
+{
+	struct t_kterm t;
+	char buf[8];
+	int n = -1;
+
+	t = *saved;
+	t.c_iflag |= T_ICRNL;
+	t.c_lflag = T_ICANON;
+	EXPECT(S3(SYS_ioctl, tty, T_TCSETS, &t), 0);
+	EXPECT(S3(SYS_ioctl, tty, T_TCFLSH, T_TCIFLUSH), 0);
+	EXPECT(key_tap(u, T_KEY_A), 0);
+	EXPECT(key_tap(u, T_KEY_ENTER), 0);
+	EXPECT(S3(SYS_ioctl, tty, T_FIONREAD, &n), 0);
+	EXPECT(n, 2);
+	EXPECT(S3(SYS_read, tty, buf, sizeof(buf)), 2);
+	CHECK(rt_memeq(buf, "a\n", 2));
+	return CONF_PASS;
+}
+
+/*
+ * vt/keyboard.c kbd_keycode(): in the translated mode a keyboard's key
+ * goes through the keymap (handler under the input core lock, keymap
+ * lookup under the keyboard lock) and reaches the console as text.
+ */
+int input_keyboard_reaches_console(void)
+{
+	struct t_kterm saved;
+	long tty;
+	long u;
+	int verdict;
+
+	dev_mount();
+	tty = S4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDWR | O_NONBLOCK, 0);
+	CHECK(tty >= 0);
+	u = uinput_keyboard("ir0 input keyboard");
+	CHECK(u >= 0);
+	EXPECT(S3(SYS_ioctl, tty, T_TCGETS, &saved), 0);
+	verdict = keyboard_reaches_tty(tty, u, &saved);
+	(void)S3(SYS_ioctl, tty, T_TCFLSH, T_TCIFLUSH);
+	(void)S3(SYS_ioctl, tty, T_TCSETS, &saved);
+	(void)S2(SYS_ioctl, u, T_UI_DEV_DESTROY);
+	(void)S1(SYS_close, u);
+	(void)S1(SYS_close, tty);
+	return verdict;
 }
