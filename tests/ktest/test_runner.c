@@ -82,6 +82,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_sched_finish_switch, "sched_finish_switch", 1 },
 	{ ktest_sched_wake_before_schedule, "sched_wake_before_schedule", 1 },
 	{ ktest_task_reap_before_finish, "task_reap_before_finish", 1 },
+	{ ktest_task_exit_wait_loop, "task_exit_wait_loop", 1 },
 	{ ktest_proc_blockdevices_contract, "proc_blockdevices_contract", 1 },
 	{ ktest_proc_cpuinfo_contract, "proc_cpuinfo_contract", 1 },
 	{ ktest_proc_version_contract, "proc_version_contract", 1 },

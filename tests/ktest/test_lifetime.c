@@ -19,6 +19,7 @@
 #include <ir0/kmem.h>
 #include <ir0/ktm/checkpoint.h>
 #include <ir0/percpu.h>
+#include <ir0/pmm.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
@@ -146,5 +147,78 @@ void ktest_task_reap_before_finish(void)
 	KASSERT(exiter->kstack_base == NULL);
 	KASSERT_EQ(process_wait(exiter_pid, &status, 0), exiter_pid);
 	KASSERT(WIFEXITED(status));
+	KTEST_END();
+}
+
+#define LIFE_LOOP_ROUNDS 32
+
+/* One spawn, a real exit and a wait4; the exited task's references. */
+static int life_spawn_exit_wait(void)
+{
+	process_t *child;
+	pid_t pid;
+	int status = -1;
+	int ok;
+
+	pid = spawn_kernel(life_exit_entry, "life-loop");
+	child = pid > 0 ? find_get_task_by_vpid(pid) : NULL;
+	if (!child)
+		return 0;
+	/* Registry, scheduler and this lookup. */
+	ok = refcount_read(&child->usage) == 3;
+	life_run_until_exit(child);
+	/* finish_task_switch() dropped the scheduler reference and the stacks. */
+	ok = ok && refcount_read(&child->usage) == 2 && !child->kstack_base &&
+	     !child->stack && process_is_zombie(child);
+	ok = ok && process_wait(pid, &status, 0) == pid && WIFEXITED(status);
+	/* The reap dropped the registry reference; ours is the last. */
+	ok = ok && refcount_read(&child->usage) == 1 &&
+	     process_find_by_pid(pid) == NULL;
+	put_task_struct(child);
+	return ok;
+}
+
+/*
+ * fork/exit/wait loop: every round frees all it took. The frame count, the
+ * PMM owner audit and the next kernel stack come back to where they were.
+ */
+void ktest_task_exit_wait_loop(void)
+{
+	uint64_t orphan[2];
+	uint64_t double_free[2];
+	uint64_t owner_missing[2];
+	size_t total;
+	size_t used[2];
+	size_t free_frames;
+	void *stack_before;
+	int round;
+	int ok = 1;
+
+	KTEST_BEGIN("task_exit_wait_loop");
+	life_holder = process_get_current();
+	KASSERT(life_holder != NULL);
+	if (!life_holder)
+	{
+		KTEST_END();
+		return;
+	}
+	/* One warm-up round: lazily grown pools settle first. */
+	KASSERT(life_spawn_exit_wait());
+	stack_before = life_next_kernel_stack();
+	pmm_stats(&total, &used[0], &free_frames);
+	pmm_owner_audit(&orphan[0], &double_free[0], &owner_missing[0]);
+
+	for (round = 0; round < LIFE_LOOP_ROUNDS && ok; round++)
+		ok = life_spawn_exit_wait();
+	KASSERT(ok);
+	KASSERT_EQ(round, LIFE_LOOP_ROUNDS);
+
+	pmm_stats(&total, &used[1], &free_frames);
+	pmm_owner_audit(&orphan[1], &double_free[1], &owner_missing[1]);
+	KASSERT_EQ((long)used[1], (long)used[0]);
+	KASSERT_EQ((long)orphan[1], (long)orphan[0]);
+	KASSERT_EQ((long)double_free[1], (long)double_free[0]);
+	KASSERT_EQ((long)owner_missing[1], (long)owner_missing[0]);
+	KASSERT(life_next_kernel_stack() == stack_before);
 	KTEST_END();
 }
