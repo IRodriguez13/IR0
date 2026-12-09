@@ -422,8 +422,16 @@ int procfs_swap_consistent(void)
  * N spinning tasks show up in procs_running and in the run count of
  * /proc/loadavg at once, raise load1 over the next LOAD_FREQ periods
  * (5 s each), and load1 decays once they are gone.
+ *
+ * load1 is an EWMA of the run count sampled once per LOAD_FREQ, and any
+ * task runnable at a sample counts (Linux calc_global_load()): the
+ * harness parent polls its case every 2 ms, so one more task is sometimes
+ * caught. Each update moves load1 toward the sampled count, so it falls
+ * only while that count is below load1. Two periods of 8 spinners leave
+ * load1 near 1.23, above the one task the background may add; with 4 it
+ * was near 0.62 and one stray task at both later samples raised it.
  */
-#define LOAD_SPINNERS 4
+#define LOAD_SPINNERS 8
 
 int procfs_loadavg_runqueue(void)
 {
