@@ -19,6 +19,7 @@ ir0-selftest-elf-interp-x86	x86	full	qemu	ir0-selftest-elf-interp-x86
 ir0-selftest-exec-sigmask-x86	x86	full	qemu	ir0-selftest-exec-sigmask-x86
 ir0-selftest-fault-x86	x86	full	qemu	ir0-selftest-fault-x86
 ir0-selftest-fault-signals-x86	x86	full	qemu	ir0-selftest-fault-signals-x86
+ir0-selftest-fork-kill-storm-x86	x86	full	qemu	ir0-selftest-fork-kill-storm-x86
 ir0-selftest-fpsimd-x86	x86	full	qemu	ir0-selftest-fpsimd-x86
 ir0-selftest-futex-x86	x86	full	qemu	ir0-selftest-futex-x86
 ir0-selftest-getdents-layout-x86	x86	full	qemu	ir0-selftest-getdents-layout-x86
@@ -102,6 +103,7 @@ ir0-selftest-elf-interp-arm64	arm64	full	qemu	ir0-selftest-elf-interp-arm64
 ir0-selftest-exec-sigmask-arm64	arm64	full	qemu	ir0-selftest-exec-sigmask-arm64
 ir0-selftest-fault-arm64	arm64	full	qemu	ir0-selftest-fault-arm64
 ir0-selftest-fault-signals-arm64	arm64	full	qemu	ir0-selftest-fault-signals-arm64
+ir0-selftest-fork-kill-storm-arm64	arm64	full	qemu	ir0-selftest-fork-kill-storm-arm64
 ir0-selftest-fpsimd-arm64	arm64	full	qemu	ir0-selftest-fpsimd-arm64
 ir0-selftest-futex-arm64	arm64	full	qemu	ir0-selftest-futex-arm64
 ir0-selftest-getdents-layout-arm64	arm64	full	qemu	ir0-selftest-getdents-layout-arm64
