@@ -20,7 +20,12 @@
 /* Device-nGnRnE block, never executable (PXN, UXN, AF). */
 #define PMD_DEVICE	0x0060000000000401
 #define PTE_TABLE	0x3
-#define SCTLR_MMU_ON	0x1005	/* M, C, I */
+/*
+ * M, C, I, plus UCT (bit 15) and UCI (bit 26) as Linux INIT_SCTLR_EL1_MMU_ON
+ * sets them: EL0 reads CTR_EL0 and runs DC CVAU / IC IVAU, the sequence
+ * libgcc __clear_cache uses before running code it wrote.
+ */
+#define SCTLR_MMU_ON	0x4009005
 #define SCTLR_MMU_CLR	0x2080000	/* EE, WXN */
 
 

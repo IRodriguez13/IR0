@@ -152,6 +152,50 @@ int mm_mprotect_errors(void)
 	return CONF_PASS;
 }
 
+/* A leaf function with no PC-relative reference: its bytes run anywhere. */
+static __attribute__((noinline, aligned(64))) int exec_copy_probe(void)
+{
+	return 42;
+}
+
+/*
+ * Code copied into a writable page runs once mprotect(2) makes the page
+ * executable after the libgcc cache flush (LTP mprotect04). On arm64 that
+ * flush reads CTR_EL0 and cleans the caches from EL0, which Linux allows
+ * (SCTLR_EL1.UCT and UCI).
+ */
+int mm_mprotect_exec_copy(void)
+{
+	int status = 0;
+	long pid;
+	long a;
+
+	OK(a, map_anon(1, PROT_READ | PROT_WRITE));
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		volatile unsigned char *dst = (volatile unsigned char *)a;
+		const volatile unsigned char *src =
+			(const volatile unsigned char *)(uintptr_t)exec_copy_probe;
+		int (*fn)(void) = (int (*)(void))a;
+		int i;
+
+		for (i = 0; i < 64; i++)
+			dst[i] = src[i];
+		__builtin___clear_cache((char *)a, (char *)a + 64);
+		if (S3(SYS_mprotect, a, PG, PROT_READ | PROT_EXEC) != 0)
+			rt_exit(2);
+		rt_exit(fn() == 42 ? 0 : 1);
+	}
+	CHECK(pid > 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	if (RT_SIGNALED(status))
+		rt_diag("exec copy: child killed by signal", status & 0x7f);
+	CHECK(RT_EXITED(status) && ((status >> 8) & 0xff) == 0);
+	EXPECT(S2(SYS_munmap, a, PG), 0);
+	return CONF_PASS;
+}
+
 static volatile int g_lazy_hits;
 
 static void on_lazy_signal(int sig)
