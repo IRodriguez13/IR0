@@ -739,6 +739,116 @@ int input_mice_reads_ps2_packets(void)
 	return CONF_PASS;
 }
 
+static volatile int g_sigio;
+
+static void on_sigio(int sig)
+{
+	(void)sig;
+	g_sigio++;
+}
+
+/* A uinput mouse (REL_X, REL_Y, BTN_LEFT): mousedev and evdev bind to it. */
+static long uinput_mouse(const char *name)
+{
+	struct t_uinput_setup setup;
+	long u;
+
+	u = S4(SYS_openat, AT_FDCWD, "/dev/uinput", O_RDWR, 0);
+	if (u < 0)
+		return u;
+	if (S3(SYS_ioctl, u, T_UI_SET_EVBIT, T_EV_KEY) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_EVBIT, T_EV_REL) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_KEYBIT, T_BTN_LEFT) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_RELBIT, T_REL_X) != 0 ||
+	    S3(SYS_ioctl, u, T_UI_SET_RELBIT, T_REL_Y) != 0)
+	{
+		(void)S1(SYS_close, u);
+		return -EIO;
+	}
+	rt_fill(&setup, 0, sizeof(setup));
+	setup.id.bustype = T_BUS_VIRTUAL;
+	rt_copy(setup.name, name, rt_strlen(name) + 1);
+	if (S3(SYS_ioctl, u, T_UI_DEV_SETUP, &setup) != 0 ||
+	    S2(SYS_ioctl, u, T_UI_DEV_CREATE) != 0)
+	{
+		(void)S1(SYS_close, u);
+		return -EIO;
+	}
+	return u;
+}
+
+/* Move the mouse once; the SIGIO count it raised within 500 ms. */
+static int move_and_count_sigio(void)
+{
+	int i;
+
+	g_sigio = 0;
+	if (emit(-1, T_EV_REL, T_REL_X, 4) != (long)sizeof(struct t_input_event) ||
+	    emit(-1, T_EV_REL, T_REL_Y, 2) != (long)sizeof(struct t_input_event) ||
+	    emit(-1, T_EV_SYN, T_SYN_REPORT, 0) !=
+		    (long)sizeof(struct t_input_event))
+		return -1;
+	for (i = 0; i < 50 && g_sigio == 0; i++)
+		rt_sleep_ms(10);
+	return g_sigio;
+}
+
+/* fcntl(F_SETOWN, self) then O_ASYNC on: the X server's input setup. */
+static int sigio_on(long fd)
+{
+	long fl = S2(SYS_fcntl, fd, F_GETFL);
+
+	if (fl < 0 || S3(SYS_fcntl, fd, F_SETOWN, S0(SYS_getpid)) != 0)
+		return -1;
+	return (int)S3(SYS_fcntl, fd, F_SETFL, fl | O_ASYNC);
+}
+
+static int sigio_off(long fd)
+{
+	long fl = S2(SYS_fcntl, fd, F_GETFL);
+
+	if (fl < 0)
+		return -1;
+	return (int)S3(SYS_fcntl, fd, F_SETFL, fl & ~(long)O_ASYNC);
+}
+
+/*
+ * mousedev.c mousedev_notify_readers() and evdev.c evdev_pass_values():
+ * a mouse report sends SIGIO (kill_fasync) to the F_SETOWN owner of an
+ * O_ASYNC /dev/input/mice or /dev/input/eventN, as the X server sets
+ * up; with O_ASYNC off no SIGIO comes. The report arrives under the input
+ * core lock; the signal must not be sent from there.
+ */
+int input_mouse_sigio_to_async_owner(void)
+{
+	int verdict = CONF_FAIL;
+	long u;
+	long m;
+	long ev;
+
+	dev_mount();
+	CHECK(rt_sigaction(SIGIO, on_sigio, 0, 0) == 0);
+	u = uinput_mouse("ir0 input sigio");
+	CHECK(u >= 0);
+	g_ufd = u;
+	m = S4(SYS_openat, AT_FDCWD, "/dev/input/mice", O_RDONLY | O_NONBLOCK, 0);
+	ev = find_by_name("ir0 input sigio", O_RDONLY | O_NONBLOCK);
+	if (m >= 0 && ev >= 0 && sigio_on(m) == 0 &&
+	    move_and_count_sigio() >= 1 && sigio_off(m) == 0 &&
+	    sigio_on(ev) == 0 && move_and_count_sigio() >= 1 &&
+	    sigio_off(ev) == 0 && move_and_count_sigio() == 0)
+		verdict = CONF_PASS;
+	(void)S2(SYS_ioctl, u, T_UI_DEV_DESTROY);
+	(void)S1(SYS_close, u);
+	g_ufd = -1;
+	if (m >= 0)
+		(void)S1(SYS_close, m);
+	if (ev >= 0)
+		(void)S1(SYS_close, ev);
+	(void)rt_sigaction(SIGIO, SIG_IGN, 0, 0);
+	return verdict;
+}
+
 /*
  * A uinput keyboard (KEY_A, KEY_C, KEY_ENTER, KEY_LEFTCTRL): the console
  * keyboard binds to it.
