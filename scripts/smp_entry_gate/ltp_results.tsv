@@ -233,7 +233,7 @@ arm64	pipe09	PASS
 arm64	pipe10	PASS
 arm64	pipe11	PASS
 arm64	pipe12	PASS
-arm64	pipe13	BROK	gap:slow-fork
+arm64	pipe13	PASS
 arm64	pipe14	PASS
 arm64	pipe15	PASS
 arm64	poll01	PASS
@@ -594,7 +594,7 @@ x86_64	pipe09	PASS
 x86_64	pipe10	PASS
 x86_64	pipe11	PASS
 x86_64	pipe12	PASS
-x86_64	pipe13	BROK	gap:slow-fork
+x86_64	pipe13	PASS
 x86_64	pipe14	PASS
 x86_64	pipe15	PASS
 x86_64	poll01	PASS

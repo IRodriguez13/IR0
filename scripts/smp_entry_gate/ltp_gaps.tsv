@@ -1,7 +1,6 @@
 # LTP kernel gaps (ltp_results.tsv gap:<id>), untriaged for the gate until red:<path> or approved:<...>.
 # <id>\t<cause>\t<tests>\t<owner-area>\t<plan: small|large: ...>
 mm-16t-mmap	mmap of 16K x 1 GiB private anonymous maps fails: anonymous mmap is populated at once and capped at 256 MiB, and the x86_64 user stack top is 0x7ffff000 (2 GiB of VA)	fork14	mm	large: lazy private anonymous mmap with Linux heuristic overcommit (no 256 MiB cap), an x86_64 user layout up to 47-bit VA; then rerun with a guest of more than 1 GiB (512 MiB TCONFs on Linux too); approved:maintainer-2026-12-10 deferred while it does not block the goals, lands with the SMP/JVM memory work (Linux overcommit + larger x86_64 user VA)
-slow-fork	pipe13: 100 forks exceed 30 s (0.4 s per child)	pipe13	kernel/fork	large: fork/exit cost
 cwd-max	the cwd is kept as a name in process_t.cwd (256 bytes): chdir(2) deeper is ENAMETOOLONG; openat03 tests 2 and 3 nest 100 directories (O_TMPFILE itself passes, test 1)	openat03	kernel/process fs	large: Linux fs_struct (pwd and root as path references, not names), so the cwd has no length of its own
 time-ns	time namespaces (CONFIG_TIME_NS) not implemented	clock_gettime03 clock_nanosleep03 sysinfo03	kernel/time	large: CLONE_NEWTIME, per-namespace clock offsets; approved:maintainer-2026-12-02 after Xfce/Minecraft
 netns	CLONE_NEWNET and per-namespace /proc/sys/net unsupported	clone09	net	large: network namespaces; approved:maintainer-2026-12-02 after Xfce/Minecraft
