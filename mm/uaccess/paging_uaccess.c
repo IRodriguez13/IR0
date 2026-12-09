@@ -20,6 +20,7 @@
 #include <string.h>
 #include <ir0/paging.h>
 #include <mm/paging/paging_internal.h>
+#include <mm/fault/page_fault_internal.h>
 #include "user_va.h"
 
 /*
@@ -84,11 +85,22 @@ int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
 static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 				     int write, uintptr_t *phys_out)
 {
+	process_t *cur;
 	uint64_t *pte;
 
 	if (!root || !phys_out)
 		return -1;
 	pte = paging_get_pte(root, page);
+	/*
+	 * A page of current's that nothing touched yet is faulted in as the
+	 * user access would (Linux uaccess fixup): a lazy anonymous VMA page
+	 * or a heap or stack hole.
+	 */
+	cur = process_get_current();
+	if ((!pte || !mm_pte_present(*pte)) && cur &&
+	    root == process_pgd(cur) &&
+	    pf_fault_in_user(cur, page, write) == 0)
+		pte = paging_get_pte(root, page);
 	/*
 	 * Only user-accessible leaves count: the low user VA window also holds
 	 * supervisor identity pages (x86_64 keyboard ring), and a syscall must

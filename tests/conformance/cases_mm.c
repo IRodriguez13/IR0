@@ -152,6 +152,80 @@ int mm_mprotect_errors(void)
 	return CONF_PASS;
 }
 
+static volatile int g_lazy_hits;
+
+static void on_lazy_signal(int sig)
+{
+	(void)sig;
+	g_lazy_hits++;
+}
+
+/* Linux stack_t: same layout on x86_64 and arm64. */
+struct conf_stack
+{
+	void *sp;
+	int flags;
+	unsigned long size;
+};
+
+/*
+ * Map @pages anonymous pages nothing has touched yet: PROT_NONE, then
+ * read-write, the way musl allocates a thread stack and its guard.
+ */
+static long map_lazy(long pages)
+{
+	long a = map_anon(pages, PROT_NONE);
+
+	if (a < 0)
+		return a;
+	if (S3(SYS_mprotect, a, pages * PG, PROT_READ | PROT_WRITE) != 0)
+		return -EFAULT;
+	return a;
+}
+
+/*
+ * The kernel writes to an untouched page of a valid anonymous mapping by
+ * faulting it in, as a user store would (Linux uaccess): read(2) fills it
+ * and a signal frame lands on it. A thread that never used the low part
+ * of its stack gets its handler frame there (nice05: pthread_cancel).
+ */
+int mm_uaccess_lazy_anon(void)
+{
+	struct conf_stack ss;
+	int status = 0;
+	int fds[2];
+	long pid;
+	long a;
+
+	OK(a, map_lazy(1));
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	EXPECT(S3(SYS_write, fds[1], "z", 1), 1);
+	EXPECT(S3(SYS_read, fds[0], a, 1), 1);
+	CHECK(*(volatile char *)a == 'z');
+	(void)S1(SYS_close, fds[0]);
+	(void)S1(SYS_close, fds[1]);
+
+	OK(a, map_lazy(4));
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		ss.sp = (void *)a;
+		ss.flags = 0;
+		ss.size = 4 * PG;
+		if (S2(SYS_sigaltstack, &ss, 0) != 0 ||
+		    rt_sigaction(SIGUSR1, on_lazy_signal, SA_ONSTACK, 0) != 0)
+			rt_exit(2);
+		(void)S2(SYS_kill, S0(SYS_getpid), SIGUSR1);
+		rt_exit(g_lazy_hits == 1 ? 0 : 1);
+	}
+	CHECK(pid > 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	if (RT_SIGNALED(status))
+		rt_diag("lazy sigframe: child killed by signal", status & 0x7f);
+	CHECK(RT_EXITED(status) && ((status >> 8) & 0xff) == 0);
+	return CONF_PASS;
+}
+
 int mm_mmap_fixed_replaces(void)
 {
 	volatile char *p;

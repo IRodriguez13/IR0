@@ -31,6 +31,8 @@ void pf_demand_zero_page(process_t *current, uint64_t fault_addr,
 			 const struct page_fault_info *info);
 int pf_identity_to_anon_zero(process_t *current, uint64_t vaddr_aligned,
 			     uint64_t map_flags);
+/* Fault in a not-present anonymous page for a user copy (0 = mapped). */
+int pf_fault_in_user(process_t *p, uintptr_t addr, int write);
 
 /* Deliver SIGSEGV, or kill the task when no handler takes it (page_fault.c). */
 void pf_user_segv(process_t *p, uint64_t *stack, uint64_t fault_addr,
