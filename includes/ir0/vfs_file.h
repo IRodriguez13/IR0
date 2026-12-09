@@ -13,7 +13,14 @@
 #include <ir0/types.h>
 #include <stddef.h>
 
-#define IR0_VFS_PATH_MAX 256
+/* Linux PATH_MAX: a user path name with its NUL (uapi/linux/limits.h). */
+#define IR0_PATH_MAX 4096
+/*
+ * A name inside the VFS: a user name joined to the cwd or the root
+ * (process_t.cwd and .root hold 256 bytes), so every user name that
+ * getname() accepts can be walked.
+ */
+#define IR0_VFS_PATH_MAX (IR0_PATH_MAX + 256)
 
 struct fd_resource_ops;
 struct inode;
@@ -28,11 +35,12 @@ struct inode;
  */
 struct vfs_file
 {
-	char path[IR0_VFS_PATH_MAX];
 	off_t pos;
 	int flags;
 	int ref_count;
 	struct inode *inode;
+	/* The name it was opened by, sized to it (at most IR0_VFS_PATH_MAX). */
+	char path[];
 };
 
 struct vfs_file *vfs_file_alloc(const char *path, int flags);

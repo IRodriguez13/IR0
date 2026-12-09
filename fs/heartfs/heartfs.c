@@ -16,6 +16,7 @@
 #include <fs/vfs.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
+#include <ir0/kmem.h>
 #include <ir0/open_flags.h>
 #include <ir0/pseudo_fs.h>
 #include <ir0/stat.h>
@@ -264,13 +265,17 @@ static int heart_alias_stat(const char *canon, stat_t *st)
 
 static int heart_stat(const char *path, stat_t *st)
 {
-    char rel[VFS_PATH_MAX];
-    char canon[VFS_PATH_MAX];
+    char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rel)
+        return -ENOMEM;
+    char *canon __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!canon)
+        return -ENOMEM;
     const char *data;
     size_t size;
     int ret;
 
-    ret = heart_rel_path(path, rel, sizeof(rel));
+    ret = heart_rel_path(path, rel, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
     if (heart_is_dir(rel))
@@ -278,7 +283,7 @@ static int heart_stat(const char *path, stat_t *st)
         heart_fill_dir_stat(st);
         return 0;
     }
-    if (heart_alias_canonical(rel, canon, sizeof(canon)))
+    if (heart_alias_canonical(rel, canon, VFS_PATH_MAX))
         return heart_alias_stat(canon, st);
 
     ret = heart_file_data(rel, &data, &size);
@@ -311,12 +316,14 @@ static int heart_add_dirent(struct vfs_dirent *entries, int max, int n,
 
 static int heart_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
-    char rel[VFS_PATH_MAX];
+    char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rel)
+        return -ENOMEM;
     size_t len;
     int n = 0;
     int ret;
 
-    ret = heart_rel_path(path, rel, sizeof(rel));
+    ret = heart_rel_path(path, rel, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
 
@@ -356,15 +363,19 @@ static int heart_readdir(const char *path, struct vfs_dirent *entries, int max)
 
 static int heart_open(const char *path, int flags)
 {
-    char rel[VFS_PATH_MAX];
-    char canon[VFS_PATH_MAX];
+    char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rel)
+        return -ENOMEM;
+    char *canon __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!canon)
+        return -ENOMEM;
     struct vfs_file *f;
     int ret;
 
-    ret = heart_rel_path(path, rel, sizeof(rel));
+    ret = heart_rel_path(path, rel, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
-    if (!heart_alias_canonical(rel, canon, sizeof(canon)))
+    if (!heart_alias_canonical(rel, canon, VFS_PATH_MAX))
         return 0;
     ret = vfs_open(canon, flags & ~IR0_O_CREAT, 0, &f);
     if (ret != 0)
@@ -375,8 +386,12 @@ static int heart_open(const char *path, int flags)
 static int heart_read(const char *path, void *buf, size_t count,
                       size_t *bytes_read, off_t offset)
 {
-    char rel[VFS_PATH_MAX];
-    char canon[VFS_PATH_MAX];
+    char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rel)
+        return -ENOMEM;
+    char *canon __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!canon)
+        return -ENOMEM;
     const char *data;
     size_t size;
     int ret;
@@ -384,13 +399,13 @@ static int heart_read(const char *path, void *buf, size_t count,
     *bytes_read = 0;
     if (offset < 0)
         return -EINVAL;
-    ret = heart_rel_path(path, rel, sizeof(rel));
+    ret = heart_rel_path(path, rel, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
     if (heart_is_dir(rel))
         return -EISDIR;
 
-    if (heart_alias_canonical(rel, canon, sizeof(canon)))
+    if (heart_alias_canonical(rel, canon, VFS_PATH_MAX))
     {
         struct vfs_file *f;
         int n;
@@ -425,17 +440,21 @@ static int heart_read(const char *path, void *buf, size_t count,
 static int heart_write(const char *path, const void *buf, size_t count,
                        size_t *bytes_written, off_t offset)
 {
-    char rel[VFS_PATH_MAX];
-    char canon[VFS_PATH_MAX];
+    char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rel)
+        return -ENOMEM;
+    char *canon __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!canon)
+        return -ENOMEM;
     struct vfs_file *f;
     int n;
     int ret;
 
     *bytes_written = 0;
-    ret = heart_rel_path(path, rel, sizeof(rel));
+    ret = heart_rel_path(path, rel, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
-    if (!heart_alias_canonical(rel, canon, sizeof(canon)))
+    if (!heart_alias_canonical(rel, canon, VFS_PATH_MAX))
         return -EINVAL;
     ret = vfs_open(canon, IR0_O_WRONLY, 0, &f);
     if (ret != 0)

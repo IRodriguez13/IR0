@@ -77,8 +77,12 @@ static int mount_copy_string(const char *ustr, char **out)
 static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
                              const char *fstype, unsigned long flags)
 {
-  char mountpoint_resolved[256];
-  char dev_resolved[256];
+  char *mountpoint_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!mountpoint_resolved)
+    return -ENOMEM;
+  char *dev_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!dev_resolved)
+    return -ENOMEM;
   const char *mount_path;
   const char *dev_path;
   const char *mount_fstype;
@@ -89,7 +93,7 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
     return -EFAULT;
 
   rc = ir0_resolve_user_path(mountpoint, mountpoint_resolved,
-                             sizeof(mountpoint_resolved),
+                             VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -127,7 +131,7 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   else
   {
     rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, dev_copy, dev_resolved,
-                              sizeof(dev_resolved), process_get_current()->cwd,
+                              VFS_PATH_MAX, process_get_current()->cwd,
                               process_get_current()->root);
     if (rc != 0)
       return rc;
@@ -152,14 +156,14 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
     return -EINVAL;
 
   /* Validate device path unless pseudo device was allowed. */
-  if (!dev_is_pseudo && (dev_path[0] != '/' || strlen(dev_path) >= 256))
+  if (!dev_is_pseudo && (dev_path[0] != '/' || strlen(dev_path) >= VFS_PATH_MAX))
   {
     sys_write(STDERR_FILENO, "mount: invalid device path\n", 27);
     return -EINVAL;
   }
 
   /* Validate mountpoint path */
-  if (mount_path[0] != '/' || strlen(mount_path) >= 256)
+  if (mount_path[0] != '/' || strlen(mount_path) >= VFS_PATH_MAX)
   {
     sys_write(STDERR_FILENO, "mount: invalid mount point\n", 27);
     return -EINVAL;
@@ -233,7 +237,9 @@ int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
 
 int64_t sys_umount(const char *target, int flags)
 {
-  char target_resolved[256];
+  char *target_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!target_resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current())
@@ -244,12 +250,12 @@ int64_t sys_umount(const char *target, int flags)
   if (flags != 0)
     return -EINVAL;
 
-  rc = ir0_resolve_user_path(target, target_resolved, sizeof(target_resolved),
+  rc = ir0_resolve_user_path(target, target_resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
-  if (target_resolved[0] != '/' || strlen(target_resolved) >= 256)
+  if (target_resolved[0] != '/' || strlen(target_resolved) >= VFS_PATH_MAX)
   {
     sys_write(STDERR_FILENO, "umount: invalid target path\n", 28);
     return -EINVAL;
@@ -310,7 +316,9 @@ int64_t sys_fdatasync(int fd)
 
 int64_t sys_mkdir(const char *pathname, mode_t mode)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current())
@@ -318,7 +326,7 @@ int64_t sys_mkdir(const char *pathname, mode_t mode)
   if (!pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -328,7 +336,9 @@ int64_t sys_mkdir(const char *pathname, mode_t mode)
 
 int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current())
@@ -336,7 +346,7 @@ int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
   if (!pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, sizeof(resolved));
+  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -349,11 +359,13 @@ int64_t sys_chmod(const char *path, mode_t mode)
     return -EFAULT;
 
   /* Resolve relative paths against cwd; absolute under chroot. */
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   const char *path_to_use = path;
   int rc;
 
-  rc = ir0_resolve_user_path(path, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -373,13 +385,15 @@ int64_t sys_chmod(const char *path, mode_t mode)
 
 int64_t sys_chown(const char *path, uid_t owner, gid_t group)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !path)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(path, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -401,8 +415,12 @@ int64_t sys_chown(const char *path, uid_t owner, gid_t group)
 int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
                    const char *newpath, int flags)
 {
-  char old_resolved[256];
-  char new_resolved[256];
+  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!old_resolved)
+    return -ENOMEM;
+  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!new_resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current())
@@ -411,18 +429,18 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
     return -EINVAL;
 
   rc = ir0_resolve_path_at(olddirfd, oldpath, old_resolved,
-                           sizeof(old_resolved));
+                           VFS_PATH_MAX);
   if (rc != 0)
     return rc;
   if (flags & LINKAT_AT_SYMLINK_FOLLOW)
   {
-    rc = vfs_follow_symlinks(old_resolved, sizeof(old_resolved));
+    rc = vfs_follow_symlinks(old_resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;
   }
 
   rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
-                           sizeof(new_resolved));
+                           VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -443,19 +461,23 @@ int64_t sys_link(const char *oldpath, const char *newpath)
  */
 int64_t sys_rename(const char *oldpath, const char *newpath)
 {
-  char old_resolved[256];
-  char new_resolved[256];
+  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!old_resolved)
+    return -ENOMEM;
+  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!new_resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !oldpath || !newpath)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(oldpath, old_resolved, sizeof(old_resolved),
+  rc = ir0_resolve_user_path(oldpath, old_resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
-  rc = ir0_resolve_user_path(newpath, new_resolved, sizeof(new_resolved),
+  rc = ir0_resolve_user_path(newpath, new_resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -490,13 +512,15 @@ static int64_t access_check(const char *path, int mode,
 int64_t sys_access(const char *pathname, int mode)
 {
   struct ir0_task_cred cred;
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -515,7 +539,9 @@ int64_t sys_access(const char *pathname, int mode)
 int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
 {
   struct ir0_task_cred cred;
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
   int masked_flags;
 
@@ -525,7 +551,7 @@ int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
   if (masked_flags != 0)
     return -EINVAL;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, sizeof(resolved));
+  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -559,13 +585,15 @@ int64_t sys_faccessat(int dirfd, const char *pathname, int mode)
  */
 int64_t sys_rmdir(const char *pathname)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -583,9 +611,12 @@ int64_t ir0_chdir_resolved(const char *pathname)
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
+  /* The cwd is kept in process_t.cwd (256 bytes), not PATH_MAX. */
   len = strlen(pathname);
-  if (len == 0 || len >= 256)
+  if (len == 0)
     return -EINVAL;
+  if (len >= sizeof(new_path))
+    return -ENAMETOOLONG;
 
   /*
    * pathname is a kernel/host path (already chroot-mapped by sys_chdir,
@@ -626,13 +657,15 @@ int64_t ir0_chdir_resolved(const char *pathname)
 
 int64_t sys_chdir(const char *pathname)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -674,7 +707,9 @@ int64_t sys_getcwd(char *buf, size_t size)
 
 int64_t sys_chroot(const char *path)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   stat_t st;
   int rc;
   int64_t ret;
@@ -685,7 +720,7 @@ int64_t sys_chroot(const char *path)
   if (!ir0_cred_is_root())
     return -EPERM;
 
-  rc = ir0_resolve_user_path(path, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -707,7 +742,9 @@ int64_t sys_chroot(const char *path)
 int64_t sys_utimensat(int dirfd, const char *pathname,
                       const struct timespec *times, int flags)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   struct timespec ktimes[2];
   int rc;
 
@@ -727,7 +764,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
     slot = &slot[dirfd];
     if (!slot->in_use || slot->path[0] == '\0')
       return -EBADF;
-    if (strlen(slot->path) >= sizeof(resolved))
+    if (strlen(slot->path) >= VFS_PATH_MAX)
       return -ENAMETOOLONG;
     strcpy(resolved, slot->path);
   }
@@ -736,7 +773,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
     if (dirfd != IR0_AT_FDCWD)
       return -ENOSYS;
 
-    rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+    rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                               process_get_current()->cwd, process_get_current()->root);
     if (rc != 0)
       return rc;
@@ -760,7 +797,9 @@ int64_t sys_unlink(const char *pathname)
 
 int64_t sys_truncate(const char *pathname, off_t length)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !pathname)
@@ -768,7 +807,7 @@ int64_t sys_truncate(const char *pathname, off_t length)
   if (length < 0)
     return -EINVAL;
 
-  rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                             process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -827,14 +866,16 @@ int64_t sys_ftruncate(int fd, off_t length)
 
 int64_t sys_statfs(const char *pathname, void *buf)
 {
-	char resolved[256];
+	char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!resolved)
+		return -ENOMEM;
 	struct ir0_statfs kst;
 	int64_t rc;
 
 	if (!process_get_current() || !pathname || !buf)
 		return -EFAULT;
 
-	rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+	rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
 				   process_get_current()->cwd, process_get_current()->root);
 	if (rc != 0)
 		return rc;

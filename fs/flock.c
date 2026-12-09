@@ -32,8 +32,8 @@
  */
 struct flock_holder
 {
+	/* Held until its last reference goes (ir0_flock_release_file()). */
 	struct vfs_file *file;
-	char path[VFS_PATH_MAX];
 	int exclusive;
 };
 
@@ -79,7 +79,7 @@ static int flock_conflicts(const struct vfs_file *file, const char *path,
 
 		if (!h->file || h->file == file)
 			continue;
-		if (strcmp(h->path, path) != 0)
+		if (strcmp(h->file->path, path) != 0)
 			continue;
 		if (want_exclusive || h->exclusive)
 			return 1;
@@ -132,8 +132,6 @@ int ir0_flock_apply(struct vfs_file *file, int operation)
 		if (!own)
 			return -ENOLCK;
 		own->file = file;
-		strncpy(own->path, file->path, sizeof(own->path) - 1);
-		own->path[sizeof(own->path) - 1] = '\0';
 	}
 
 	/* Re-locking the same description converts the mode in place. */
@@ -154,5 +152,4 @@ void ir0_flock_release_file(struct vfs_file *file)
 
 	own->file = NULL;
 	own->exclusive = 0;
-	own->path[0] = '\0';
 }

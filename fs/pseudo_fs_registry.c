@@ -754,7 +754,7 @@ int pseudo_fs_collect_registry_children(const char *dir_path,
     {
         const char *rest;
         const char *slash;
-        char top[VFS_PATH_MAX];
+        char top[VFS_NAME_MAX + 1];
         size_t len;
 
         if (!g_proc_entries[i].in_use)

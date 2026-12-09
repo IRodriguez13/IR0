@@ -39,12 +39,16 @@ static void vfs_file_copy_path(char *dst, size_t dst_size, const char *src)
 struct vfs_file *vfs_file_alloc(const char *path, int flags)
 {
 	struct vfs_file *f;
+	size_t plen = 1;
 
-	f = kmalloc(sizeof(*f));
+	while (path && path[plen - 1] != '\0' && plen < IR0_VFS_PATH_MAX)
+		plen++;
+
+	f = kmalloc(sizeof(*f) + plen);
 	if (!f)
 		return NULL;
-	memset(f, 0, sizeof(*f));
-	vfs_file_copy_path(f->path, sizeof(f->path), path);
+	memset(f, 0, sizeof(*f) + plen);
+	vfs_file_copy_path(f->path, plen, path);
 	f->pos = 0;
 	f->flags = flags;
 	f->ref_count = 1;

@@ -121,12 +121,14 @@ static int hs_mkdir_one(const char *rel, mode_t mode)
 static int hs_mkdir(const char *path, mode_t mode)
 {
 	const char *rel = rel_of(path);
-	char tmp[VFS_PATH_MAX];
+	char *tmp __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!tmp)
+		return -ENOMEM;
 	size_t i;
 
 	if (!rel || !rel[0])
 		return -EINVAL;
-	if (strlen(rel) >= sizeof(tmp))
+	if (strlen(rel) >= VFS_PATH_MAX)
 		return -ENAMETOOLONG;
 	memcpy(tmp, rel, strlen(rel) + 1);
 

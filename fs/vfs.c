@@ -21,6 +21,7 @@
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
 #include <ir0/ipc.h>
+#include <ir0/kmem.h>
 #include <ir0/problems.h>
 #include <ir0/sched.h>
 #include <ir0/process.h>
@@ -111,10 +112,12 @@ static struct inode *vfs_cached_inode(const char *path, const char *backend)
 
 int vfs_ops_stat(struct vfs_ops *ops, const char *path, stat_t *st)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -126,10 +129,12 @@ int vfs_ops_stat(struct vfs_ops *ops, const char *path, stat_t *st)
 int vfs_ops_read(struct vfs_ops *ops, const char *path, void *buf,
 		 size_t count, size_t *done, off_t offset)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -148,10 +153,12 @@ int vfs_ops_read(struct vfs_ops *ops, const char *path, void *buf,
 int vfs_ops_write(struct vfs_ops *ops, const char *path, const void *buf,
 		  size_t count, size_t *done, off_t offset)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -169,10 +176,12 @@ int vfs_ops_write(struct vfs_ops *ops, const char *path, const void *buf,
 
 int vfs_ops_create(struct vfs_ops *ops, const char *path, mode_t mode)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -187,10 +196,12 @@ int vfs_ops_create(struct vfs_ops *ops, const char *path, mode_t mode)
 
 int vfs_ops_mkdir(struct vfs_ops *ops, const char *path, mode_t mode)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -205,10 +216,12 @@ int vfs_ops_mkdir(struct vfs_ops *ops, const char *path, mode_t mode)
 
 int vfs_ops_unlink(struct vfs_ops *ops, const char *path)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -223,10 +236,12 @@ int vfs_ops_unlink(struct vfs_ops *ops, const char *path)
 
 int vfs_ops_rmdir(struct vfs_ops *ops, const char *path)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -242,10 +257,12 @@ int vfs_ops_rmdir(struct vfs_ops *ops, const char *path)
 int vfs_ops_readdir(struct vfs_ops *ops, const char *path,
 		    struct vfs_dirent *entries, int max)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -256,10 +273,12 @@ int vfs_ops_readdir(struct vfs_ops *ops, const char *path,
 
 int vfs_ops_open(struct vfs_ops *ops, const char *path, int flags)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -271,14 +290,18 @@ int vfs_ops_open(struct vfs_ops *ops, const char *path, int flags)
 int vfs_ops_link(struct vfs_ops *ops, const char *oldpath,
 		 const char *newpath)
 {
-	char old_backend[VFS_PATH_MAX];
-	char new_backend[VFS_PATH_MAX];
+	char *old_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!old_backend)
+		return -ENOMEM;
+	char *new_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!new_backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, oldpath, old_backend, sizeof(old_backend));
+	ret = vfs_backend_path(ops, oldpath, old_backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
-	ret = vfs_backend_path(ops, newpath, new_backend, sizeof(new_backend));
+	ret = vfs_backend_path(ops, newpath, new_backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -294,10 +317,12 @@ int vfs_ops_link(struct vfs_ops *ops, const char *oldpath,
 int vfs_ops_mknod(struct vfs_ops *ops, const char *path, mode_t mode,
 		  dev_t rdev)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -313,10 +338,12 @@ int vfs_ops_mknod(struct vfs_ops *ops, const char *path, mode_t mode,
 int vfs_ops_symlink(struct vfs_ops *ops, const char *target,
 		    const char *linkpath)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, linkpath, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, linkpath, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -332,10 +359,12 @@ int vfs_ops_symlink(struct vfs_ops *ops, const char *target,
 int vfs_ops_readlink(struct vfs_ops *ops, const char *path, char *buf,
 		     size_t buflen)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -347,14 +376,18 @@ int vfs_ops_readlink(struct vfs_ops *ops, const char *path, char *buf,
 int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
 		   const char *newpath)
 {
-	char old_backend[VFS_PATH_MAX];
-	char new_backend[VFS_PATH_MAX];
+	char *old_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!old_backend)
+		return -ENOMEM;
+	char *new_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!new_backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, oldpath, old_backend, sizeof(old_backend));
+	ret = vfs_backend_path(ops, oldpath, old_backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
-	ret = vfs_backend_path(ops, newpath, new_backend, sizeof(new_backend));
+	ret = vfs_backend_path(ops, newpath, new_backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -381,10 +414,12 @@ void vfs_pagecache_unlock(void)
 int vfs_ops_chown(struct vfs_ops *ops, const char *path, uid_t owner,
 		  gid_t group)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -395,10 +430,12 @@ int vfs_ops_chown(struct vfs_ops *ops, const char *path, uid_t owner,
 
 int vfs_ops_chmod(struct vfs_ops *ops, const char *path, mode_t mode)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -409,10 +446,12 @@ int vfs_ops_chmod(struct vfs_ops *ops, const char *path, mode_t mode)
 
 int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length)
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -431,10 +470,12 @@ int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length)
 int vfs_ops_utimens(struct vfs_ops *ops, const char *path,
 		    const struct timespec times[2])
 {
-	char backend[VFS_PATH_MAX];
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!backend)
+		return -ENOMEM;
 	int ret;
 
-	ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
@@ -454,7 +495,7 @@ int vfs_validate_path(const char *path)
     size_t len = strlen(path);
     if (len == 0)
         return -EINVAL;
-    if (len >= MAX_PATH)
+    if (len >= VFS_PATH_MAX)
         return -ENAMETOOLONG;
 
     /*
@@ -577,14 +618,16 @@ int vfs_parent_dir(const char *path, char *out, size_t out_sz)
 int vfs_init_owner(struct vfs_ops *ops, const char *path)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
-    char parent[VFS_PATH_MAX];
+    char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!parent)
+        return -ENOMEM;
     stat_t dir;
     stat_t st;
     mode_t mode;
     mode_t want;
     int ret;
 
-    if (!ops || !cred || vfs_parent_dir(path, parent, sizeof(parent)) != 0 ||
+    if (!ops || !cred || vfs_parent_dir(path, parent, VFS_PATH_MAX) != 0 ||
         vfs_stat(parent, &dir) != 0 || !(dir.st_mode & S_ISGID) ||
         vfs_stat(path, &st) != 0)
         return 0;

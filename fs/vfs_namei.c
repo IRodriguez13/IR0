@@ -31,10 +31,25 @@
 /*  Path walk                                                          */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The walk's buffers: names up to PATH_MAX (Linux getname()) would not fit
+ * on the kernel stack, so they live on the heap for one walk. @path is
+ * nd->path and lives until vfs_path_release().
+ */
+struct nd_walk
+{
+    char path[VFS_PATH_MAX];
+    /* The components still to walk: the name, then symlink bodies. */
+    char todo[VFS_PATH_MAX];
+    char target[VFS_PATH_MAX];
+    unsigned short plen[NAMEI_DEPTH];
+    struct dentry *stack[NAMEI_DEPTH];
+};
+
 /* The current directory of the walk. */
 static struct dentry *nd_top(const struct nameidata *nd)
 {
-    return nd->stack[nd->depth - 1];
+    return nd->w->stack[nd->depth - 1];
 }
 
 /* Enter @d (its reference is taken over) as the new current directory. */
@@ -45,8 +60,8 @@ static int nd_push(struct nameidata *nd, struct dentry *d)
         dput(d);
         return -ENAMETOOLONG;
     }
-    nd->plen[nd->depth] = (unsigned short)strlen(nd->path);
-    nd->stack[nd->depth++] = d;
+    nd->w->plen[nd->depth] = (unsigned short)strlen(nd->path);
+    nd->w->stack[nd->depth++] = d;
     return 0;
 }
 
@@ -67,8 +82,8 @@ static void nd_pop(struct nameidata *nd)
 {
     if (nd->depth <= 1)
         return;
-    dput(nd->stack[--nd->depth]);
-    nd->path[nd->plen[nd->depth - 1]] = '\0';
+    dput(nd->w->stack[--nd->depth]);
+    nd->path[nd->w->plen[nd->depth - 1]] = '\0';
 }
 
 /* "..": nd_pop(), except that ".." of the process root is the root. */
@@ -85,7 +100,7 @@ static int nd_append(struct nameidata *nd, const char *name, size_t len)
 {
     size_t plen = strlen(nd->path);
 
-    if (plen + 1 + len >= sizeof(nd->path))
+    if (plen + 1 + len >= VFS_PATH_MAX)
         return -ENAMETOOLONG;
     nd->path[plen] = '/';
     memcpy(nd->path + plen + 1, name, len);
@@ -119,7 +134,7 @@ static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
     struct dentry *dir = nd_top(nd);
     struct super_block *sb = dir->d_sb;
     char cname[VFS_NAME_MAX + 1];
-    char backend[VFS_PATH_MAX];
+    char *backend;
     struct inode *inode = NULL;
     struct dentry *d;
     stat_t st;
@@ -141,12 +156,19 @@ static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
     ret = sb->s_op->iops->lookup(dir->d_inode, cname, &st);
     if (ret == 0)
     {
-        ret = vfs_backend_path(sb->s_op, nd->path, backend, sizeof(backend));
+        backend = kmalloc(VFS_PATH_MAX);
+        if (!backend)
+            return -ENOMEM;
+        ret = vfs_backend_path(sb->s_op, nd->path, backend, VFS_PATH_MAX);
+        if (ret == 0)
+        {
+            inode = iget(sb, backend, &st);
+            if (!inode)
+                ret = -ENOMEM;
+        }
+        kfree(backend);
         if (ret != 0)
             return ret;
-        inode = iget(sb, backend, &st);
-        if (!inode)
-            return -ENOMEM;
     }
     else if (ret != -ENOENT)
     {
@@ -160,14 +182,15 @@ static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
 }
 
 /*
- * Replace the walk's remaining components with symlink @target followed by
- * @rest; an absolute target starts again from the process root (Linux
- * nd_jump_root(): the chroot, not the global "/").
+ * Replace the walk's remaining components, @rest (inside w->todo), with the
+ * symlink body w->target followed by @rest; an absolute target starts again
+ * from the process root (Linux nd_jump_root(): the chroot, not the global
+ * "/").
  */
-static int nd_splice(struct nameidata *nd, char *todo, size_t todo_sz,
-                     const char *target, const char *rest)
+static int nd_splice(struct nameidata *nd, const char *rest)
 {
-    char merged[VFS_PATH_MAX];
+    char *todo = nd->w->todo;
+    const char *target = nd->w->target;
     const char *root = target[0] == '/' ? nd_proc_root() : NULL;
     size_t olen = root ? strlen(root) : 0;
     size_t tlen = strlen(target);
@@ -176,13 +199,12 @@ static int nd_splice(struct nameidata *nd, char *todo, size_t todo_sz,
 
     if (tlen == 0)
         return -ENOENT;
-    if (len >= sizeof(merged) || len >= todo_sz)
+    if (len >= VFS_PATH_MAX)
         return -ENAMETOOLONG;
-    memcpy(merged, root ? root : "", olen);
-    memcpy(merged + olen, target, tlen);
-    merged[olen + tlen] = '/';
-    memcpy(merged + olen + tlen + 1, rest, rlen + 1);
-    memcpy(todo, merged, len + 1);
+    memmove(todo + olen + tlen + 1, rest, rlen + 1);
+    memcpy(todo, root ? root : "", olen);
+    memcpy(todo + olen, target, tlen);
+    todo[olen + tlen] = '/';
     if (target[0] == '/')
     {
         while (nd->depth > 1)
@@ -193,23 +215,30 @@ static int nd_splice(struct nameidata *nd, char *todo, size_t todo_sz,
 
 int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
 {
-    char todo[VFS_PATH_MAX];
-    char target[VFS_PATH_MAX];
+    char *todo;
+    char *target;
     struct vfs_mount *m;
     const char *p;
     int ret = 0;
 
-    nd->path[0] = '\0';
+    nd->path = NULL;
     nd->last[0] = '\0';
     nd->dentry = NULL;
     nd->flags = flags;
     nd->links = 0;
     nd->depth = 0;
+    nd->w = NULL;
     /* Like the mount table: a relative name is on no filesystem. */
     if (!path || path[0] != '/')
         return -ENODEV;
-    if (strlen(path) >= sizeof(todo))
+    if (strlen(path) >= VFS_PATH_MAX)
         return -ENAMETOOLONG;
+    nd->w = kmalloc(sizeof(*nd->w));
+    if (!nd->w)
+        return -ENOMEM;
+    nd->path = nd->w->path;
+    todo = nd->w->todo;
+    target = nd->w->target;
     memcpy(todo, path, strlen(path) + 1);
 
     vfs_fs_op_acquire();
@@ -313,16 +342,16 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             }
             ret = ops->readlink
                       ? vfs_ops_readlink(ops, nd->path, target,
-                                         sizeof(target))
+                                         VFS_PATH_MAX)
                       : -EINVAL;
-            if (ret >= (int)sizeof(target))
+            if (ret >= VFS_PATH_MAX)
                 ret = -ENAMETOOLONG;
             else if (ret > 0)
                 ret = 0;
             dput(child);
-            nd->path[nd->plen[nd->depth - 1]] = '\0';
+            nd->path[nd->w->plen[nd->depth - 1]] = '\0';
             if (ret == 0)
-                ret = nd_splice(nd, todo, sizeof(todo), target, p);
+                ret = nd_splice(nd, p);
             if (ret != 0)
                 goto out;
             p = todo;
@@ -355,7 +384,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
 out:
     while (nd->depth > 0)
     {
-        struct dentry *d = nd->stack[--nd->depth];
+        struct dentry *d = nd->w->stack[--nd->depth];
 
         /* LOOKUP_PARENT keeps the last directory as the result. */
         if ((flags & LOOKUP_PARENT) && !nd->dentry && ret == 0)
@@ -373,6 +402,9 @@ void vfs_path_release(struct nameidata *nd)
 {
     dput(nd->dentry);
     nd->dentry = NULL;
+    kfree(nd->w);
+    nd->w = NULL;
+    nd->path = NULL;
 }
 
 int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz)
@@ -390,7 +422,7 @@ int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz)
     return 0;
 }
 
-void vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
+int vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
 {
     struct nameidata nd;
     int ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
@@ -400,9 +432,12 @@ void vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
     vfs_path_release(&nd);
     if (ret != 0 && path)
     {
-        strncpy(out, path, out_sz - 1);
-        out[out_sz - 1] = '\0';
+        /* The caller's own walk reports the error; never a cut name. */
+        if (strlen(path) >= out_sz)
+            return -ENAMETOOLONG;
+        memcpy(out, path, strlen(path) + 1);
     }
+    return 0;
 }
 
 int vfs_follow_symlinks(char *path, size_t size)
@@ -509,7 +544,9 @@ int vfs_permission(const char *path, int access,
 int may_create(const char *path)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
-    char parent[MAX_PATH];
+    char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!parent)
+        return -ENOMEM;
     stat_t dir;
     int ret;
 
@@ -518,7 +555,7 @@ int may_create(const char *path)
     ret = vfs_check_dir_traverse(path);
     if (ret != 0)
         return ret;
-    ret = vfs_parent_dir(path, parent, sizeof(parent));
+    ret = vfs_parent_dir(path, parent, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
     ret = vfs_stat(parent, &dir);
@@ -533,19 +570,23 @@ int may_create(const char *path)
 
 int vfs_mkdir(const char *path, int mode)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
     if (vfs_mount_is_readonly(path))
         return -EROFS;
 
-    char parent[MAX_PATH];
+    char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!parent)
+        return -ENOMEM;
     stat_t st;
-    ret = vfs_lookup_parent(path, parent, sizeof(parent));
+    ret = vfs_lookup_parent(path, parent, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
 
@@ -580,7 +621,9 @@ int vfs_mkdir(const char *path, int mode)
 int may_delete(const char *path, const stat_t *victim, bool isdir)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
-    char parent[MAX_PATH];
+    char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!parent)
+        return -ENOMEM;
     stat_t dir;
     int ret;
 
@@ -589,7 +632,7 @@ int may_delete(const char *path, const stat_t *victim, bool isdir)
     ret = vfs_check_dir_traverse(path);
     if (ret != 0)
         return ret;
-    ret = vfs_parent_dir(path, parent, sizeof(parent));
+    ret = vfs_parent_dir(path, parent, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
     ret = vfs_stat(parent, &dir);
@@ -609,10 +652,12 @@ int may_delete(const char *path, const stat_t *victim, bool isdir)
 
 int vfs_unlink(const char *path)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
@@ -639,14 +684,18 @@ int vfs_unlink(const char *path)
 
 int vfs_link(const char *oldpath, const char *newpath)
 {
-    char rold[VFS_PATH_MAX];
-    char rnew[VFS_PATH_MAX];
+    char *rold __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rold)
+        return -ENOMEM;
+    char *rnew __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rnew)
+        return -ENOMEM;
     int ret = vfs_validate_path(oldpath);
     if (ret != 0) return ret;
     ret = vfs_validate_path(newpath);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(oldpath, rold, sizeof(rold));
-    vfs_resolve_dirs(newpath, rnew, sizeof(rnew));
+    vfs_resolve_dirs(oldpath, rold, VFS_PATH_MAX);
+    vfs_resolve_dirs(newpath, rnew, VFS_PATH_MAX);
     oldpath = rold;
     newpath = rnew;
     if (!ir0_current_cred())
@@ -674,7 +723,9 @@ int vfs_link(const char *oldpath, const char *newpath)
 
 int vfs_symlink(const char *target, const char *linkpath)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     int ret;
     struct vfs_ops *ops;
 
@@ -683,7 +734,7 @@ int vfs_symlink(const char *target, const char *linkpath)
     ret = vfs_validate_path(linkpath);
     if (ret != 0)
         return ret;
-    vfs_resolve_dirs(linkpath, rpath, sizeof(rpath));
+    vfs_resolve_dirs(linkpath, rpath, VFS_PATH_MAX);
     linkpath = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
@@ -701,7 +752,9 @@ int vfs_symlink(const char *target, const char *linkpath)
 
 int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     struct vfs_ops *ops;
     stat_t st;
     int ret;
@@ -709,7 +762,7 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
     ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
@@ -799,7 +852,9 @@ int vfs_kern_unlink(const char *path)
 
 int vfs_readlink(const char *path, char *buf, size_t buflen)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     int ret;
     struct vfs_ops *ops;
 
@@ -814,7 +869,7 @@ int vfs_readlink(const char *path, char *buf, size_t buflen)
 
         ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
         if (ret == 0)
-            ret = vfs_path_join_last(&nd, rpath, sizeof(rpath));
+            ret = vfs_path_join_last(&nd, rpath, VFS_PATH_MAX);
         vfs_path_release(&nd);
         if (ret != 0)
             return ret;
@@ -866,14 +921,18 @@ static int vfs_dir_has_entries(const char *path)
  */
 int vfs_rename(const char *oldpath, const char *newpath)
 {
-    char rold[VFS_PATH_MAX];
-    char rnew[VFS_PATH_MAX];
+    char *rold __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rold)
+        return -ENOMEM;
+    char *rnew __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rnew)
+        return -ENOMEM;
     int ret = vfs_validate_path(oldpath);
     if (ret != 0) return ret;
     ret = vfs_validate_path(newpath);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(oldpath, rold, sizeof(rold));
-    vfs_resolve_dirs(newpath, rnew, sizeof(rnew));
+    vfs_resolve_dirs(oldpath, rold, VFS_PATH_MAX);
+    vfs_resolve_dirs(newpath, rnew, VFS_PATH_MAX);
     oldpath = rold;
     newpath = rnew;
     if (!ir0_current_cred())
@@ -883,8 +942,12 @@ int vfs_rename(const char *oldpath, const char *newpath)
     stat_t st_new;
     int have_new;
     bool isdir;
-    char old_parent[MAX_PATH];
-    char new_parent[MAX_PATH];
+    char *old_parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!old_parent)
+        return -ENOMEM;
+    char *new_parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!new_parent)
+        return -ENOMEM;
     struct vfs_ops *ops;
 
     /* ENOTDIR for a file on the way, ENOENT for a missing name. */
@@ -917,9 +980,9 @@ int vfs_rename(const char *oldpath, const char *newpath)
         return ret;
     if (isdir)
     {
-        ret = vfs_parent_dir(oldpath, old_parent, sizeof(old_parent));
+        ret = vfs_parent_dir(oldpath, old_parent, VFS_PATH_MAX);
         if (ret == 0)
-            ret = vfs_parent_dir(newpath, new_parent, sizeof(new_parent));
+            ret = vfs_parent_dir(newpath, new_parent, VFS_PATH_MAX);
         if (ret != 0)
             return ret;
         if (strcmp(old_parent, new_parent) != 0 &&
@@ -961,16 +1024,20 @@ int vfs_rename(const char *oldpath, const char *newpath)
 
 int vfs_rmdir(const char *path)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
 
-    char norm[MAX_PATH];
-    if (normalize_path(path, norm, sizeof(norm)) != 0)
+    char *norm __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!norm)
+        return -ENOMEM;
+    if (normalize_path(path, norm, VFS_PATH_MAX) != 0)
         return -ENAMETOOLONG;
     if (strcmp(norm, "/") == 0)
         return -EPERM;
@@ -993,13 +1060,15 @@ int vfs_rmdir(const char *path)
 
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
 
     if (!path || !entries || max <= 0)
         return -EINVAL;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
@@ -1021,12 +1090,14 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 
 int vfs_chown(const char *path, uid_t owner, gid_t group)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
 
     if (!path) return -EINVAL;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     const struct ir0_task_cred *cred = ir0_current_cred();
     if (!cred)
@@ -1071,14 +1142,16 @@ int vfs_chown(const char *path, uid_t owner, gid_t group)
 
 int vfs_chmod(const char *path, mode_t mode)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
 
     if (!path)
         return -EINVAL;
     int ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!ir0_current_cred())
         return -ESRCH;
@@ -1099,7 +1172,9 @@ int vfs_chmod(const char *path, mode_t mode)
 
 int vfs_truncate(const char *path, size_t length)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
 
     if (!path)
         return -EINVAL;
@@ -1108,9 +1183,9 @@ int vfs_truncate(const char *path, size_t length)
     int ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     /* truncate(2) follows symlinks: a loop is ELOOP, not the link itself. */
-    ret = vfs_follow_symlinks(rpath, sizeof(rpath));
+    ret = vfs_follow_symlinks(rpath, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
     path = rpath;
@@ -1135,7 +1210,9 @@ int vfs_truncate(const char *path, size_t length)
 
 int vfs_utimens(const char *path, const struct timespec times[2])
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     struct vfs_ops *ops;
     stat_t st;
 
@@ -1145,7 +1222,7 @@ int vfs_utimens(const char *path, const struct timespec times[2])
         return -ESRCH;
     if (vfs_validate_path(path) != 0)
         return -EINVAL;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     /* ENOTDIR for a file on the way, ENOENT for a missing name. */
     int stat_err = vfs_stat(path, &st);

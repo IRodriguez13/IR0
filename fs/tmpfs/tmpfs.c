@@ -403,8 +403,10 @@ static tmpfs_inode_t *tmpfs_lookup_inode(tmpfs_data_t *tmpfs, const char *rel_pa
         return tmpfs->root;
     
     /* Split path into components */
-    char path_copy[VFS_PATH_MAX];
-    if (tmpfs_copy_path(path_copy, sizeof(path_copy), rel_path) != 0)
+    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path_copy)
+        return NULL;
+    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, rel_path) != 0)
         return NULL;
     
     tmpfs_inode_t *current = tmpfs->root;
@@ -676,8 +678,10 @@ static int tmpfs_mkdir(const char *path, mode_t mode)
         return -EEXIST;
     
     /* Split into parent and name */
-    char path_copy[VFS_PATH_MAX];
-    if (tmpfs_copy_path(path_copy, sizeof(path_copy), rel_path) != 0)
+    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path_copy)
+        return -ENOMEM;
+    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, rel_path) != 0)
         return -ENAMETOOLONG;
     
     char *last_slash = strrchr(path_copy, '/');
@@ -753,8 +757,10 @@ static int tmpfs_new_file(const char *path, mode_t mode, dev_t rdev,
         return -EEXIST;
     
     /* Split into parent and name */
-    char path_copy[VFS_PATH_MAX];
-    if (tmpfs_copy_path(path_copy, sizeof(path_copy), rel_path) != 0)
+    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path_copy)
+        return -ENOMEM;
+    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, rel_path) != 0)
         return -ENAMETOOLONG;
     
     char *last_slash = strrchr(path_copy, '/');
@@ -1088,8 +1094,10 @@ static int tmpfs_link(const char *oldpath, const char *newpath)
     if (tmpfs_lookup_inode(tmpfs, new_rel))
         return -EEXIST;
 
-    char path_copy[VFS_PATH_MAX];
-    if (tmpfs_copy_path(path_copy, sizeof(path_copy), new_rel) != 0)
+    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path_copy)
+        return -ENOMEM;
+    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, new_rel) != 0)
         return -ENAMETOOLONG;
 
     char *last_slash = strrchr(path_copy, '/');
@@ -1168,7 +1176,9 @@ static int tmpfs_rename(const char *oldpath, const char *newpath)
     tmpfs_data_t *tmpfs = tmpfs_get_instance_for_path(oldpath);
     const char *old_rel;
     const char *new_rel;
-    char path_copy[VFS_PATH_MAX];
+    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path_copy)
+        return -ENOMEM;
     tmpfs_inode_t *node;
     tmpfs_inode_t *parent;
     tmpfs_inode_t *up;
@@ -1188,7 +1198,7 @@ static int tmpfs_rename(const char *oldpath, const char *newpath)
         return -EBUSY;
     if (tmpfs_lookup_inode(tmpfs, new_rel))
         return -EEXIST;
-    if (tmpfs_copy_path(path_copy, sizeof(path_copy), new_rel) != 0)
+    if (tmpfs_copy_path(path_copy, VFS_PATH_MAX, new_rel) != 0)
         return -ENAMETOOLONG;
     slash = strrchr(path_copy, '/');
     if (slash)

@@ -8,6 +8,7 @@
  */
 
 #include "minix_fs_internal.h"
+#include <ir0/kmem.h>
 
 // ===============================================================================
 // FUNCIÓN PARA ESCRIBIR CONTENIDO A ARCHIVOS
@@ -743,7 +744,9 @@ int minix_fs_touch(const char *path, mode_t mode)
 int minix_new_inode(const char *path, mode_t mode, dev_t rdev,
                     uint16_t *ino_out)
 {
-  char parent_path[VFS_PATH_MAX];
+  char *parent_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!parent_path)
+    return -ENOMEM;
   char filename[64];
   uint16_t existing;
   uint16_t new_inode_num;

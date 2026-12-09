@@ -8,6 +8,7 @@
  */
 
 #include "minix_fs_internal.h"
+#include <ir0/kmem.h>
 
 int minix_read_inode(uint32_t inode_num, minix_inode_t *inode)
 {
@@ -76,7 +77,9 @@ int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
 {
   uint16_t current_inode_num = MINIX_ROOT_INODE;
   minix_inode_t current_inode;
-  char path_copy[VFS_PATH_MAX];
+  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!path_copy)
+    return -ENOMEM;
   char *token;
   char *next;
 
@@ -101,8 +104,8 @@ int minix_lookup(const char *pathname, minix_inode_t *out, uint16_t *ino_out)
     return 0;
   }
 
-  strncpy(path_copy, pathname, sizeof(path_copy) - 1);
-  path_copy[sizeof(path_copy) - 1] = '\0';
+  strncpy(path_copy, pathname, VFS_PATH_MAX - 1);
+  path_copy[VFS_PATH_MAX - 1] = '\0';
 
   if (minix_read_inode(MINIX_ROOT_INODE, &current_inode) != 0)
     return -EIO;

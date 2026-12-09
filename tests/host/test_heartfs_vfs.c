@@ -47,7 +47,13 @@ const struct ir0_task_cred *ir0_current_cred(void)
  * through vfs_stat/vfs_readdir/vfs_open/vfs_pread, whoever serves them.
  */
 static const char g_uptime[] = "12.50 3.00\n";
-static struct vfs_file g_file;
+/* struct vfs_file ends in its name: room for one. */
+static union
+{
+	struct vfs_file f;
+	char room[sizeof(struct vfs_file) + 256];
+} g_file_mem;
+#define g_file (g_file_mem.f)
 
 int vfs_stat(const char *path, stat_t *st)
 {
@@ -92,7 +98,7 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
 		return ret;
 	if ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
 		return -EACCES;
-	strncpy(g_file.path, path, sizeof(g_file.path) - 1);
+	strncpy(g_file.path, path, 255);
 	*out = &g_file;
 	return 0;
 }

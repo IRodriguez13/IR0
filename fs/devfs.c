@@ -21,6 +21,7 @@
 #include <ir0/net.h>
 #endif
 #include <ir0/blockdev.h>
+#include <ir0/kmem.h>
 #include <ir0/partition.h>
 #include <string.h>
 #include <ir0/clock.h>
@@ -73,11 +74,13 @@ static int devtmpfs_node_path(const devfs_node_t *node, char *out, size_t size)
 
 void devtmpfs_create_node(devfs_node_t *node)
 {
-    char path[VFS_PATH_MAX];
+    char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path)
+        return;
     char *slash;
 
     if (!devtmpfs_mounted || !node || !node->entry.name ||
-        devtmpfs_node_path(node, path, sizeof(path)) != 0)
+        devtmpfs_node_path(node, path, VFS_PATH_MAX) != 0)
         return;
     /* Linux create_path(): the directories of a nested name. */
     for (slash = strchr(path + sizeof(DEVTMPFS_ROOT), '/'); slash;
@@ -95,11 +98,13 @@ void devtmpfs_create_node(devfs_node_t *node)
 
 void devtmpfs_delete_node(devfs_node_t *node)
 {
-    char path[VFS_PATH_MAX];
+    char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path)
+        return;
     stat_t st;
 
     if (!devtmpfs_mounted || !node || !node->entry.name ||
-        devtmpfs_node_path(node, path, sizeof(path)) != 0)
+        devtmpfs_node_path(node, path, VFS_PATH_MAX) != 0)
         return;
     /* Linux dev_mynode(): only the node this device made goes. */
     if (vfs_stat(path, &st) == 0 && S_ISCHR(st.st_mode) &&

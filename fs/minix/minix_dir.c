@@ -8,6 +8,7 @@
  */
 
 #include "minix_fs_internal.h"
+#include <ir0/kmem.h>
 
 int minix_fs_mkdir(const char *path, mode_t mode)
 {
@@ -31,7 +32,9 @@ int minix_fs_mkdir(const char *path, mode_t mode)
     return -EIO;
   }
 
-  char parent_path[VFS_PATH_MAX];
+  char *parent_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!parent_path)
+    return -ENOMEM;
   char dirname[64];
 
   int rc_split = minix_fs_split_path(path, parent_path, dirname);
@@ -249,7 +252,9 @@ int minix_fs_rm(const char *path)
   if ((file_inode.i_mode & MINIX_IFMT) == MINIX_IFDIR)
     return -EISDIR;
 
-  char parent_path[VFS_PATH_MAX];
+  char *parent_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!parent_path)
+    return -ENOMEM;
   char filename[64];
 
   int rc_split = minix_fs_split_path(path, parent_path, filename);
@@ -362,7 +367,9 @@ int minix_fs_link(const char *oldpath, const char *newpath)
   }
 
   // Split new path into parent directory and filename
-  char parent_path[VFS_PATH_MAX];
+  char *parent_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!parent_path)
+    return -ENOMEM;
   char filename[64];
   int rc_split = minix_fs_split_path(newpath, parent_path, filename);
   if (rc_split != 0)
@@ -497,7 +504,9 @@ int minix_fs_rmdir(const char *path)
   if (!is_empty)
     return -ENOTEMPTY;
 
-  char parent_path[VFS_PATH_MAX] = {0};
+  char *parent_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!parent_path)
+    return -ENOMEM;
   char dirname[64] = {0};
 
   int rc_split = minix_fs_split_path(path, parent_path, dirname);
@@ -644,8 +653,12 @@ static int minix_dir_set_entry(const minix_inode_t *dir, const char *name,
  */
 int minix_fs_rename(const char *oldpath, const char *newpath)
 {
-  char old_parent[VFS_PATH_MAX];
-  char new_parent[VFS_PATH_MAX];
+  char *old_parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!old_parent)
+    return -ENOMEM;
+  char *new_parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!new_parent)
+    return -ENOMEM;
   char old_name[64];
   char new_name[64];
   minix_inode_t node;

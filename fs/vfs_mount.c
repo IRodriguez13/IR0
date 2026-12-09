@@ -273,11 +273,13 @@ int lookup_bdev(const char *source, struct vfs_bdev *bdev)
 
     /* Not a block device: tell a missing path from a file of another type. */
     {
-        char path[VFS_PATH_MAX];
+        char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+        if (!path)
+            return -ENOMEM;
 
-        strncpy(path, source, sizeof(path) - 1);
-        path[sizeof(path) - 1] = '\0';
-        ret = vfs_follow_symlinks(path, sizeof(path));
+        strncpy(path, source, VFS_PATH_MAX - 1);
+        path[VFS_PATH_MAX - 1] = '\0';
+        ret = vfs_follow_symlinks(path, VFS_PATH_MAX);
         if (ret == 0)
             ret = vfs_stat(path, &st);
     }
@@ -312,7 +314,9 @@ int vfs_mount(const char *dev, const char *path, const char *fstype)
 static int vfs_mount_locked(const char *dev, const char *path,
                             const char *fstype)
 {
-    char mount_path[MAX_PATH];
+    char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!mount_path)
+        return -ENOMEM;
 
     if (!fstype || !path)
         return -EINVAL;
@@ -323,7 +327,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     if (ret != 0)
         return ret;
 
-    normalize_mount_path(path, mount_path, sizeof(mount_path));
+    normalize_mount_path(path, mount_path, VFS_PATH_MAX);
 
     /* Linux do_new_mount(): an unknown type is -ENODEV before anything else. */
     struct vfs_fstype *ft = vfs_find_fstype(fstype);
@@ -401,7 +405,9 @@ int vfs_bind_mount(const char *source, const char *target)
 static int vfs_bind_mount_locked(const char *source, const char *target)
 {
     struct nameidata nd;
-    char target_path[MAX_PATH];
+    char *target_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!target_path)
+        return -ENOMEM;
     struct vfs_mount *src;
     struct vfs_mount *b;
     int ret;
@@ -414,7 +420,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
     if (ret != 0)
         return ret;
 
-    normalize_mount_path(target, target_path, sizeof(target_path));
+    normalize_mount_path(target, target_path, VFS_PATH_MAX);
     for (struct vfs_mount *existing = mounts; existing; existing = existing->next)
     {
         if (strcmp(existing->path, target_path) == 0)
@@ -456,7 +462,9 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
 
 int vfs_remount(const char *path, unsigned long flags)
 {
-    char mount_path[MAX_PATH];
+    char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!mount_path)
+        return -ENOMEM;
     struct vfs_mount *m;
     int ret;
 
@@ -469,7 +477,7 @@ int vfs_remount(const char *path, unsigned long flags)
     if (ret != 0)
         return ret;
 
-    normalize_mount_path(path, mount_path, sizeof(mount_path));
+    normalize_mount_path(path, mount_path, VFS_PATH_MAX);
     m = vfs_find_mount(mount_path);
     if (!m)
         return -EINVAL;
@@ -496,7 +504,9 @@ int vfs_umount(const char *path)
 
 static int vfs_umount_locked(const char *path)
 {
-    char mount_path[MAX_PATH];
+    char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!mount_path)
+        return -ENOMEM;
     struct vfs_mount *prev = NULL;
     struct vfs_mount *victim = NULL;
     int ret;
@@ -510,7 +520,7 @@ static int vfs_umount_locked(const char *path)
     if (ret != 0)
         return ret;
 
-    normalize_mount_path(path, mount_path, sizeof(mount_path));
+    normalize_mount_path(path, mount_path, VFS_PATH_MAX);
     if (strcmp(mount_path, "/") == 0)
         return -EBUSY;
 
@@ -624,9 +634,18 @@ static int vfs_pivot_mount_path(const struct vfs_mount *m,
 
 int vfs_pivot_root(const char *new_root, const char *put_old)
 {
-    char new_path[VFS_PATH_MAX];
-    char old_path[VFS_PATH_MAX];
-    char candidate[VFS_PATH_MAX];
+    char *new_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!new_path)
+        return -ENOMEM;
+    char *old_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!old_path)
+        return -ENOMEM;
+    char *candidate __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!candidate)
+        return -ENOMEM;
+    char *other_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!other_path)
+        return -ENOMEM;
     struct vfs_mount *new_mount;
     struct vfs_mount *m;
     struct vfs_mount *other;
@@ -639,8 +658,8 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
         return -EPERM;
     if (vfs_validate_path(new_root) != 0 || vfs_validate_path(put_old) != 0)
         return -EINVAL;
-    normalize_mount_path(new_root, new_path, sizeof(new_path));
-    normalize_mount_path(put_old, old_path, sizeof(old_path));
+    normalize_mount_path(new_root, new_path, VFS_PATH_MAX);
+    normalize_mount_path(put_old, old_path, VFS_PATH_MAX);
     if (strcmp(new_path, "/") == 0)
         return -EBUSY;
     new_len = strlen(new_path);
@@ -660,16 +679,14 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     {
         int ret = vfs_pivot_mount_path(m, new_mount, new_path,
                                        old_path + new_len,
-                                       candidate, sizeof(candidate));
+                                       candidate, VFS_PATH_MAX);
         if (ret != 0)
             return ret;
         for (other = mounts; other != m; other = other->next)
         {
-            char other_path[VFS_PATH_MAX];
-
             ret = vfs_pivot_mount_path(other, new_mount, new_path,
                                        old_path + new_len,
-                                       other_path, sizeof(other_path));
+                                       other_path, VFS_PATH_MAX);
             if (ret != 0)
                 return ret;
             if (strcmp(candidate, other_path) == 0)
@@ -681,7 +698,7 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     {
         if (vfs_pivot_mount_path(m, new_mount, new_path,
                                  old_path + new_len,
-                                 candidate, sizeof(candidate)) != 0)
+                                 candidate, VFS_PATH_MAX) != 0)
             return -EIO;
         strncpy(m->path, candidate, sizeof(m->path) - 1);
         m->path[sizeof(m->path) - 1] = '\0';

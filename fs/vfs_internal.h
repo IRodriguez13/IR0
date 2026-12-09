@@ -19,8 +19,6 @@
 #include <stddef.h>
 #include "vfs.h"
 
-#define MAX_PATH 256
-
 /* One fs_ops critical section at a time; recursive for the owner (vfs.c). */
 void vfs_fs_op_acquire(void);
 void vfs_fs_op_release(void);
@@ -79,14 +77,20 @@ int vfs_lookup_parent(const char *path, char *out, size_t out_sz);
 #define LOOKUP_PERM   4u /* search (exec) on every directory, may_lookup() */
 #define LOOKUP_CACHED 8u /* cached names only; -EAGAIN at the first miss */
 
-#define NAMEI_DEPTH 48
+/* Directories one walk can stand in (the ".." stack). */
+#define NAMEI_DEPTH 256
 
 struct dentry;
+struct nd_walk;
 
 struct nameidata
 {
-	/* Resolved absolute path of the result (LOOKUP_PARENT: its parent). */
-	char path[VFS_PATH_MAX];
+	/*
+	 * Resolved absolute path of the result (LOOKUP_PARENT: its parent),
+	 * VFS_PATH_MAX bytes on the heap: valid until vfs_path_release(),
+	 * NULL when the walk could not allocate it.
+	 */
+	char *path;
 	/* LOOKUP_PARENT: the last component, "" for "/". */
 	char last[VFS_NAME_MAX + 1];
 	/*
@@ -98,8 +102,8 @@ struct nameidata
 	unsigned int flags;
 	unsigned int links;
 	int depth;
-	unsigned short plen[NAMEI_DEPTH];
-	struct dentry *stack[NAMEI_DEPTH];
+	/* The path buffers and the directory stack (heap, PATH_MAX names). */
+	struct nd_walk *w;
 };
 
 int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd);

@@ -281,8 +281,12 @@ int64_t sys_exec(const char *pathname,
 		return -EFAULT;
 	}
 
-	/* Unix-style: resolve relative against cwd; absolute under chroot. */
-	char resolved_path[256];
+	/*
+	 * Unix-style: resolve relative against cwd; absolute under chroot.
+	 * On the stack, sized like proc->exe_path: a successful exec never
+	 * returns here, so a heap buffer would leak.
+	 */
+	char resolved_path[sizeof(process_get_current()->exe_path)];
 	const char *path_to_use = pathname;
 	int path_rc;
 

@@ -7,6 +7,7 @@
 #include <ir0/copy_user.h>
 #include <ir0/path.h>
 #include <ir0/errno.h>
+#include <ir0/kmem.h>
 #include <ir0/cred.h>
 #include <ir0/utimens.h>
 #include <fs/vfs.h>
@@ -51,7 +52,9 @@ int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
                          size_t resolved_sz, const char *cwd,
                          const char *root)
 {
-    char joined[VFS_PATH_MAX];
+    char *joined __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!joined)
+        return -ENOMEM;
 
     if (!path || !resolved || resolved_sz == 0)
         return -EINVAL;
@@ -65,7 +68,7 @@ int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
         /* Linux nd_jump_root(): an absolute name starts at the root. */
         if (!root || root[0] != '/')
             root = "/";
-        if (path_concat(root, path, joined, sizeof(joined)) != 0)
+        if (path_concat(root, path, joined, VFS_PATH_MAX) != 0)
             return -ENAMETOOLONG;
     }
     else
@@ -74,13 +77,12 @@ int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
             return -EBADF;
         if (!cwd || cwd[0] != '/')
             cwd = "/";
-        if (path_concat(cwd, path, joined, sizeof(joined)) != 0)
+        if (path_concat(cwd, path, joined, VFS_PATH_MAX) != 0)
             return -ENAMETOOLONG;
     }
 
     /* ".." and symlinks are resolved by the path walk (Linux follow_dotdot()). */
-    vfs_resolve_dirs(joined, resolved, resolved_sz);
-    return 0;
+    return vfs_resolve_dirs(joined, resolved, resolved_sz);
 }
 
 /*
@@ -99,14 +101,16 @@ int ir0_resolve_user_path_at(int dirfd, const char *user_path, char *resolved,
                              size_t resolved_sz, const char *cwd,
                              const char *root)
 {
-    char path_copy[256];
+    char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!path_copy)
+        return -ENOMEM;
     long len;
     int rc;
 
     if (!user_path || !resolved || resolved_sz == 0)
         return -EFAULT;
 
-    len = copy_path_from_user(path_copy, user_path, sizeof(path_copy));
+    len = copy_path_from_user(path_copy, user_path, IR0_PATH_MAX);
     if (len < 0)
         return (int)len;
 

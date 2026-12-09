@@ -106,7 +106,7 @@ int vfs_bind_mount(const char *source, const char *target);
  *       0 means the backend has none and getdents counts entries instead.
  */
 struct vfs_dirent {
-    char name[VFS_PATH_MAX];
+    char name[VFS_NAME_MAX + 1];
     uint8_t type;
     uint64_t off;
 };
@@ -197,9 +197,10 @@ int vfs_follow_symlinks(char *path, size_t size);
 /*
  * @path with every directory resolved (symlinks, "..", mounts) and the
  * last component kept as is; @path itself when the walk fails, so the
- * caller reports the error the way it always has.
+ * caller reports the error the way it always has. -ENAMETOOLONG when the
+ * name does not fit @out_sz, else 0.
  */
-void vfs_resolve_dirs(const char *path, char *out, size_t out_sz);
+int vfs_resolve_dirs(const char *path, char *out, size_t out_sz);
 
 
 /*

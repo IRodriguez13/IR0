@@ -393,9 +393,11 @@ static int name_lookup(struct inode *dir, const char *name, stat_t *st)
 	const char *base = dir->i_private;
 	size_t blen = strlen(base);
 	size_t nlen = strlen(name);
-	char path[VFS_PATH_MAX];
+	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!path)
+		return -ENOMEM;
 
-	if (blen + 1 + nlen >= sizeof(path))
+	if (blen + 1 + nlen >= VFS_PATH_MAX)
 		return -ENAMETOOLONG;
 	memcpy(path, base, blen);
 	path[blen] = '/';

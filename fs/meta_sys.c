@@ -12,8 +12,12 @@
 static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
                              size_t bufsiz)
 {
-  char resolved[256];
-  char kbuf[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
+  char *kbuf __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!kbuf)
+    return -ENOMEM;
   stat_t st;
   size_t len;
   size_t copy_len;
@@ -24,12 +28,12 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
   if (bufsiz == 0)
     return -EINVAL;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, sizeof(resolved));
+  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
 
-  rc = vfs_readlink(resolved, kbuf, sizeof(kbuf));
+  rc = vfs_readlink(resolved, kbuf, VFS_PATH_MAX);
   if (rc >= 0)
   {
     len = (size_t)rc;
@@ -49,20 +53,24 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
 static int64_t do_symlinkat(const char *target, int linkdirfd,
                             const char *linkpath)
 {
-  char link_resolved[256];
-  char target_copy[256];
+  char *link_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!link_resolved)
+    return -ENOMEM;
+  char *target_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!target_copy)
+    return -ENOMEM;
   stat_t st;
   long len;
   int rc;
 
   if (!process_get_current() || !target || !linkpath)
     return -EFAULT;
-  len = copy_path_from_user(target_copy, target, sizeof(target_copy));
+  len = copy_path_from_user(target_copy, target, IR0_PATH_MAX);
   if (len < 0)
     return (int)len;
 
   rc = ir0_resolve_path_at(linkdirfd, linkpath, link_resolved,
-                           sizeof(link_resolved));
+                           VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -167,7 +175,9 @@ int64_t sys_lstat(const char *pathname, stat_t *buf)
 
 int64_t sys_stat(const char *pathname, stat_t *buf)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   stat_t kst;
   int64_t rc;
 
@@ -175,13 +185,13 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
     return -EFAULT;
 
   memset(&kst, 0, sizeof(kst));
-  rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
 
 
-  rc = vfs_follow_symlinks(resolved, sizeof(resolved));
+  rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
   if (rc == 0)
     rc = vfs_stat(resolved, &kst);
 
@@ -199,7 +209,9 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
 static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
                                  stat_t *kst)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int64_t rc;
   char first;
 
@@ -212,17 +224,17 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
   {
     if (dirfd != IR0_AT_FDCWD)
       return fs_fstat_kernel(dirfd, kst);
-    rc = fs_resolve_at_empty(dirfd, resolved, sizeof(resolved));
+    rc = fs_resolve_at_empty(dirfd, resolved, VFS_PATH_MAX);
   }
   else
   {
-    rc = ir0_resolve_path_at(dirfd, pathname, resolved, sizeof(resolved));
+    rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   }
   if (rc != 0)
     return rc;
   if (!(flags & IR0_AT_SYMLINK_NOFOLLOW))
   {
-    rc = vfs_follow_symlinks(resolved, sizeof(resolved));
+    rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;
   }
@@ -345,7 +357,9 @@ int64_t sys_statx(int dirfd, const char *pathname, int flags,
 
 int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !pathname)
@@ -353,7 +367,7 @@ int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
   if (flags & ~AT_REMOVEDIR)
     return -EINVAL;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, sizeof(resolved));
+  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -368,17 +382,21 @@ int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
 int64_t sys_renameat(int olddirfd, const char *oldpath,
                      int newdirfd, const char *newpath)
 {
-  char old_resolved[256];
-  char new_resolved[256];
+  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!old_resolved)
+    return -ENOMEM;
+  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!new_resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !oldpath || !newpath)
     return -EFAULT;
 
-  rc = ir0_resolve_path_at(olddirfd, oldpath, old_resolved, sizeof(old_resolved));
+  rc = ir0_resolve_path_at(olddirfd, oldpath, old_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
-  rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved, sizeof(new_resolved));
+  rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -412,7 +430,9 @@ int64_t sys_symlinkat(const char *target, int dirfd, const char *linkpath)
 static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resolved,
                                   size_t resolved_sz, int flags)
 {
-  char path_copy[256];
+  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!path_copy)
+    return -ENOMEM;
   long len;
   int rc;
 
@@ -420,7 +440,7 @@ static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resol
     return -EFAULT;
   if (flags & ~(IR0_AT_SYMLINK_NOFOLLOW | IR0_AT_EMPTY_PATH))
     return -EINVAL;
-  len = copy_path_from_user(path_copy, pathname, sizeof(path_copy));
+  len = copy_path_from_user(path_copy, pathname, IR0_PATH_MAX);
   if (len < 0)
     return (int)len;
 
@@ -437,7 +457,9 @@ static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resol
 
 int64_t sys_fchmod(int fd, mode_t mode)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   stat_t st;
   fd_entry_t *fd_table;
   int rc;
@@ -451,7 +473,7 @@ int64_t sys_fchmod(int fd, mode_t mode)
   if (!fd_table || !fd_table[fd].in_use || fd_table[fd].path[0] == '\0')
     return -EBADF;
 
-  rc = fs_resolve_at_empty(fd, resolved, sizeof(resolved));
+  rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -467,7 +489,9 @@ int64_t sys_fchmod(int fd, mode_t mode)
 
 int64_t sys_fchown(int fd, uid_t owner, gid_t group)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   fd_entry_t *fd_table;
   int rc;
 
@@ -480,7 +504,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
   if (!fd_table || !fd_table[fd].in_use || fd_table[fd].path[0] == '\0')
     return -EBADF;
 
-  rc = fs_resolve_at_empty(fd, resolved, sizeof(resolved));
+  rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -490,14 +514,16 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
 
 int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   stat_t st;
   int rc;
 
   if (!process_get_current())
     return -ESRCH;
 
-  rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, sizeof(resolved), flags);
+  rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, VFS_PATH_MAX, flags);
   if (rc != 0)
     return rc;
 
@@ -520,13 +546,15 @@ int64_t sys_fchmodat(int dirfd, const char *pathname, mode_t mode)
 int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
 		     int flags)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current())
     return -ESRCH;
 
-  rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, sizeof(resolved), flags);
+  rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, VFS_PATH_MAX, flags);
   if (rc != 0)
     return rc;
 

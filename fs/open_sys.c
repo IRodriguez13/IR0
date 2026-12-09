@@ -9,6 +9,7 @@
 
 #include "fs_syscalls_internal.h"
 #include <ir0/cpu.h>
+#include <ir0/kmem.h>
 
 
 static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
@@ -48,8 +49,12 @@ static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
 int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
                         size_t resolved_sz)
 {
-  char path_copy[256];
-  char dirpath[256];
+  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!path_copy)
+    return -ENOMEM;
+  char *dirpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!dirpath)
+    return -ENOMEM;
   long len;
   int rc;
 
@@ -57,7 +62,7 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
     return -ESRCH;
   if (!user_path || !resolved || resolved_sz == 0)
     return -EFAULT;
-  len = copy_path_from_user(path_copy, user_path, sizeof(path_copy));
+  len = copy_path_from_user(path_copy, user_path, IR0_PATH_MAX);
   if (len < 0)
     return (int)len;
   if (path_copy[0] == '\0')
@@ -72,7 +77,7 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
 
   if (dirfd != IR0_AT_FDCWD)
   {
-    rc = fs_dirfd_base_path(dirfd, dirpath, sizeof(dirpath));
+    rc = fs_dirfd_base_path(dirfd, dirpath, VFS_PATH_MAX);
     if (rc != 0)
       return rc;
     /*
@@ -362,10 +367,12 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     return 1;
   {
     stat_t st;
-    char dpath[VFS_PATH_MAX];
+    char *dpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!dpath)
+      return -ENOMEM;
 
     /* The permissions of the device node, as open(2) of /dev checks. */
-    snprintf(dpath, sizeof(dpath), "/dev/%s", node->entry.name);
+    snprintf(dpath, VFS_PATH_MAX, "/dev/%s", node->entry.name);
     if (vfs_stat(dpath, &st) == 0 &&
         generic_permission(cred, &st, open_access_mask(ir0_flags)) != 0)
       return -EACCES;
@@ -382,8 +389,12 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
  */
 static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
 {
-  char target[VFS_PATH_MAX];
-  char dir[VFS_PATH_MAX];
+  char *target __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!target)
+    return -ENOMEM;
+  char *dir __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!dir)
+    return -ENOMEM;
   int hops;
 
   for (hops = 0; hops <= VFS_MAXSYMLINKS; hops++)
@@ -392,7 +403,7 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
     int64_t ret;
     int len;
 
-    vfs_resolve_dirs(path, dir, sizeof(dir));
+    vfs_resolve_dirs(path, dir, VFS_PATH_MAX);
     strncpy(path, dir, size - 1);
     path[size - 1] = '\0';
     ret = open_proc_fd_link(path, ir0_flags);
@@ -400,13 +411,13 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
       return ret;
     if (vfs_stat(path, &st) != 0 || !S_ISLNK(st.st_mode))
       return 1;
-    len = vfs_readlink(path, target, sizeof(target));
+    len = vfs_readlink(path, target, VFS_PATH_MAX);
     if (len < 0)
       return len;
-    if ((size_t)len >= sizeof(target))
+    if ((size_t)len >= VFS_PATH_MAX)
       return -ENAMETOOLONG;
     target[len] = '\0';
-    if (get_parent_path(path, dir, sizeof(dir)) != 0)
+    if (get_parent_path(path, dir, VFS_PATH_MAX) != 0)
       return -ENAMETOOLONG;
     ret = ir0_resolve_kpath_at(IR0_AT_FDCWD, target, path, size, dir,
                                process_get_current() ? process_get_current()->root : NULL);
@@ -446,10 +457,10 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   }
   else
   {
-    open_ret = open_follow_links(path_to_use, 256, ir0_flags);
+    open_ret = open_follow_links(path_to_use, VFS_PATH_MAX, ir0_flags);
     if (open_ret != 1)
       return open_ret;
-    path_rc = vfs_follow_symlinks(path_to_use, 256);
+    path_rc = vfs_follow_symlinks(path_to_use, VFS_PATH_MAX);
     if (path_rc != 0)
       return path_rc;
   }
@@ -538,10 +549,12 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
 
     if (vfs_stat(path_to_use, &st) != 0)
     {
-      char parent[256];
+      char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
+      if (!parent)
+        return -ENOMEM;
       stat_t pst;
 
-      if (get_parent_path(path_to_use, parent, sizeof(parent)) != 0)
+      if (get_parent_path(path_to_use, parent, VFS_PATH_MAX) != 0)
         return -ENAMETOOLONG;
       /*
        * Missing parent is ENOENT (Linux path_openat()), not EACCES.
@@ -651,8 +664,12 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
 /* Open file and return file descriptor */
 int64_t sys_open(const char *pathname, int flags, mode_t mode)
 {
-  char path_copy[256];
-  char resolved_path[256];
+  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!path_copy)
+    return -ENOMEM;
+  char *resolved_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved_path)
+    return -ENOMEM;
   int ir0_flags;
   int linux_open_flags = flags;
   long len;
@@ -663,7 +680,7 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
   if (!pathname)
     return -EFAULT;
 
-  len = copy_path_from_user(path_copy, pathname, sizeof(path_copy));
+  len = copy_path_from_user(path_copy, pathname, IR0_PATH_MAX);
   if (len < 0)
     return len;
 
@@ -679,7 +696,7 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
 
 
   path_rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, path_copy, resolved_path,
-                                 sizeof(resolved_path), process_get_current()->cwd,
+                                 VFS_PATH_MAX, process_get_current()->cwd,
                                  process_get_current()->root);
   if (path_rc != 0)
     return path_rc;
@@ -693,8 +710,12 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
  */
 int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
 {
-  char resolved[256];
-  char path_copy[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
+  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!path_copy)
+    return -ENOMEM;
   int ir0_flags;
   int rc;
 
@@ -703,12 +724,12 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
   if (!pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, sizeof(resolved));
+  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-  strncpy(path_copy, resolved, sizeof(path_copy) - 1);
-  path_copy[sizeof(path_copy) - 1] = '\0';
+  strncpy(path_copy, resolved, VFS_PATH_MAX - 1);
+  path_copy[VFS_PATH_MAX - 1] = '\0';
 
   ir0_flags = linux_open_flags_to_ir0(flags);
   ir0_open_flags_log_translation(flags, ir0_flags);
@@ -772,7 +793,9 @@ static int64_t mknod_resolved(const char *resolved, unsigned int mode,
 
 int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !pathname)
@@ -787,7 +810,7 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
   if ((mode & S_IFMT) == S_IFIFO && dev != 0)
     return -EINVAL;
 
-  rc = ir0_resolve_user_path(pathname, resolved, sizeof(resolved),
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
                              process_get_current()->cwd, process_get_current()->root);
   if (rc != 0)
     return rc;
@@ -798,7 +821,9 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
 int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
 		    unsigned int dev)
 {
-  char resolved[256];
+  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !pathname)
@@ -813,7 +838,7 @@ int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
   if ((mode & S_IFMT) == S_IFIFO && dev != 0)
     return -EINVAL;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, sizeof(resolved));
+  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 

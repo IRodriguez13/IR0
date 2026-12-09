@@ -594,12 +594,14 @@ static struct vfs_file *core_open(const process_t *p, int sig)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 	char name[CORENAME_MAX];
-	char path[VFS_PATH_MAX];
+	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+	if (!path)
+		return NULL;
 	struct vfs_file *f = NULL;
 	mode_t mode = 0600;
 
 	if (core_format_name(name, sizeof(name), p, sig) != 0 ||
-	    ir0_resolve_kpath_at(IR0_AT_FDCWD, name, path, sizeof(path),
+	    ir0_resolve_kpath_at(IR0_AT_FDCWD, name, path, VFS_PATH_MAX,
 				 p->cwd, p->root) != 0)
 		return NULL;
 	if (cred)

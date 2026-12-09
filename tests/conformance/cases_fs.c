@@ -980,6 +980,72 @@ int fs_symlink_loop_limit(void)
 	return CONF_PASS;
 }
 
+static char g_long_path[4300];
+
+/* "./" @n times, then @last. */
+static const char *dot_path(int n, const char *last)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_long_path[2 * i] = '.';
+		g_long_path[2 * i + 1] = '/';
+	}
+	g_long_path[2 * n] = '\0';
+	rt_cat(g_long_path, sizeof(g_long_path), last);
+	return g_long_path;
+}
+
+/*
+ * Linux PATH_MAX (4096 with the NUL) bounds a path name, NAME_MAX (255) a
+ * component (getname(), link_path_walk()). LTP lstat02/stat03/readlink03
+ * walk "." plus 43 "/test_eloop" through test_eloop/test_eloop ->
+ * ../test_eloop, 474 bytes: ELOOP, not ENAMETOOLONG.
+ */
+int fs_path_max(void)
+{
+	char name[260];
+	char buf[64];
+	struct stat st;
+	long fd;
+	int i;
+
+	OK(fd, conf_creat("f", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "f", AT_FDCWD, "l"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, dot_path(1000, "f"), &st, 0), 0);
+	CHECK(S_ISREG(st.st_mode));
+	/* 4095 bytes and the NUL: the longest name. */
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, dot_path(2047, "f"), &st, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, dot_path(2047, "f"), O_RDONLY, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_readlinkat, AT_FDCWD, dot_path(2047, "l"), buf,
+		  sizeof(buf)), 1);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, dot_path(2047, "ff"), &st, 0),
+		   ENAMETOOLONG);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, dot_path(2100, "f"), &st, 0),
+		   ENAMETOOLONG);
+	for (i = 0; i < 256; i++)
+		name[i] = 'a';
+	name[256] = '\0';
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, name, &st, 0), ENAMETOOLONG);
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "test_eloop", 0777), 0);
+	EXPECT(S3(SYS_symlinkat, "../test_eloop", AT_FDCWD,
+		  "test_eloop/test_eloop"), 0);
+	g_long_path[0] = '.';
+	g_long_path[1] = '\0';
+	for (i = 0; i < 43; i++)
+		rt_cat(g_long_path, sizeof(g_long_path), "/test_eloop");
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, g_long_path, &st, 0), ELOOP);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, g_long_path, &st,
+		      AT_SYMLINK_NOFOLLOW), ELOOP);
+	EXPECT_ERR(S4(SYS_readlinkat, AT_FDCWD, g_long_path, buf, sizeof(buf)),
+		   ELOOP);
+	return CONF_PASS;
+}
+
 /*
  * A symlink is resolved by walking its target: every directory on the
  * way needs search permission, the target's included (may_lookup()).

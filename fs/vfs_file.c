@@ -107,10 +107,12 @@ static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
 
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
 {
-    char rpath[VFS_PATH_MAX];
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!rpath)
+        return -ENOMEM;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, sizeof(rpath));
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!out)     return -EFAULT;
     if (!ir0_current_cred())
@@ -456,7 +458,9 @@ off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence)
 int vfs_read_file(const char *path, void **data, size_t *size)
 {
     struct vfs_ops *ops;
-    char backend[VFS_PATH_MAX];
+    char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+    if (!backend)
+        return -ENOMEM;
     stat_t st;
     int ret;
     size_t fsize;
@@ -494,7 +498,7 @@ int vfs_read_file(const char *path, void **data, size_t *size)
         klog_print("\n");
     }
 
-    ret = vfs_backend_path(ops, path, backend, sizeof(backend));
+    ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
     if (ret != 0)
         return ret;
     vfs_fs_op_acquire();
