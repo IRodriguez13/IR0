@@ -1766,34 +1766,31 @@ struct exec_setid
 };
 
 /*
- * DAC on exec. vfs_read_file() enforces nothing, so without this an
- * unprivileged task could load (and with set-user-ID bits, gain the identity
- * of) a binary it has no execute permission on. As in Linux
- * generic_permission(), root bypasses the owner/group/other split but still
- * needs at least one execute bit, and only a regular file can be executed
- * (do_open_execat()).
+ * Linux do_open_execat(): the path walk decides first, so its error is
+ * exec's error (ENOENT, ENOTDIR, ELOOP, EACCES on a directory on the way);
+ * vfs_read_file() goes to the backend by name and would answer ENOENT for
+ * "<file>/x" on some filesystems. Then DAC: vfs_read_file() enforces
+ * nothing, so without this an unprivileged task could load (and with
+ * set-user-ID bits, gain the identity of) a binary it has no execute
+ * permission on. As in Linux generic_permission(), root bypasses the
+ * owner/group/other split but still needs at least one execute bit, and
+ * only a regular file can be executed. Returns 0 or a negative errno.
  */
-static int exec_permission_denied(const process_t *proc, const char *path)
+static int exec_may_open(const process_t *proc, const char *path)
 {
 	stat_t st;
+	int ret;
 
 	if (!proc)
 		return 0;
-
-	/*
-	 * Linux resolves the path before judging permission (do_open_execat):
-	 * a missing file is -ENOENT, and -EACCES is reserved for one that
-	 * exists without the exec bit. Answering "denied" for both turned every
-	 * miss of a shell PATH walk into a permission refusal — a plain
-	 * `mount` typed by a non-root user logged EACCES for
-	 * /home/labuser/mount before reaching the real binary.
-	 */
-	if (vfs_stat(path, &st) != 0)
-		return 0;
+	ret = vfs_stat(path, &st);
+	if (ret != 0)
+		return ret;
 	if (!S_ISREG(st.st_mode))
-		return 1;
-
-	return generic_permission(ir0_current_cred(), &st, ACCESS_EXEC) != 0;
+		return -EACCES;
+	if (generic_permission(ir0_current_cred(), &st, ACCESS_EXEC) != 0)
+		return -EACCES;
+	return 0;
 }
 
 static void exec_setid_collect(const process_t *proc, const char *path,
@@ -1933,11 +1930,15 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
         }
     }
 
-    if (exec_permission_denied(proc, path))
     {
-        exec_commit_emit("return-eacces", -EACCES, proc,
-                         "EXEC_ABORT_BEFORE_COMMIT");
-        return -EACCES;
+        int may = exec_may_open(proc, path);
+
+        if (may != 0)
+        {
+            exec_commit_emit("return-may-open", may, proc,
+                             "EXEC_ABORT_BEFORE_COMMIT");
+            return may;
+        }
     }
 
     /*
@@ -2002,11 +2003,12 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
                              "EXEC_SHEBANG_DEPTH");
             return -ENOEXEC;
         }
-        if (exec_permission_denied(proc, interp))
+        sh_rc = exec_may_open(proc, interp);
+        if (sh_rc != 0)
         {
-            exec_commit_emit("return-eacces", -EACCES, proc,
+            exec_commit_emit("return-may-open", sh_rc, proc,
                              "EXEC_ABORT_BEFORE_COMMIT");
-            return -EACCES;
+            return sh_rc;
         }
         {
             char **new_argv = exec_build_shebang_argv(interp,

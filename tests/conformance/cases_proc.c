@@ -285,6 +285,49 @@ int proc_exec_errors(void)
 	return CONF_PASS;
 }
 
+/*
+ * A regular file used as a directory is ENOTDIR for execve as for any
+ * lookup (Linux do_open_execat() -> path walk), relative or absolute,
+ * whatever the caller's group (LTP execve03 runs with setgid(nobody)).
+ */
+static int exec_enotdir_here(void)
+{
+	char path[256];
+	char *argv[2];
+	long fd;
+
+	argv[0] = (char *)"x";
+	argv[1] = 0;
+	OK(fd, S4(SYS_openat, AT_FDCWD, "fake", O_CREAT | O_WRONLY, 0444));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT_ERR(S3(SYS_execve, "fake/fake", argv, 0), ENOTDIR);
+	CHECK(S2(SYS_getcwd, path, sizeof(path) - 16) > 0);
+	rt_cat(path, sizeof(path), "/fake/fake");
+	EXPECT_ERR(S3(SYS_execve, path, argv, 0), ENOTDIR);
+	return CONF_PASS;
+}
+
+int proc_exec_enotdir(void)
+{
+	char dir[256];
+	int ret;
+
+	(void)S1(SYS_umask, 0);
+	EXPECT(S1(SYS_setgid, 65534), 0);
+	if (exec_enotdir_here() != CONF_PASS)
+		return CONF_FAIL;
+	/* The LTP tmpdir: a tmpfs, entered by its absolute path. */
+	CHECK(S2(SYS_getcwd, dir, sizeof(dir) - 8) > 0);
+	rt_cat(dir, sizeof(dir), "/t");
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, dir, 0777), 0);
+	EXPECT(S5(SYS_mount, "tmpfs", dir, "tmpfs", 0, 0), 0);
+	EXPECT(S1(SYS_chdir, dir), 0);
+	ret = exec_enotdir_here();
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S2(SYS_umount2, dir, 0), 0);
+	return ret;
+}
+
 static long exec_probe(const char *mode, long arg, const char *extra)
 {
 	char num[24];
