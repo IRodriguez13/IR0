@@ -147,8 +147,50 @@ int mm_mprotect_errors(void)
 	OK(a, map_anon(1, PROT_READ | PROT_WRITE));
 	EXPECT_ERR(S3(SYS_mprotect, a + 1, PG, PROT_READ), EINVAL);
 	EXPECT_ERR(S3(SYS_mprotect, a, PG, 0x7f000000), EINVAL);
+	/* An empty range succeeds; page 0 is aligned, so it is ENOMEM (mprotect01). */
+	EXPECT(S3(SYS_mprotect, a, 0, PROT_READ), 0);
+	EXPECT_ERR(S3(SYS_mprotect, 0, PG + 1, PROT_READ), ENOMEM);
 	EXPECT(S2(SYS_munmap, a, PG), 0);
 	EXPECT_ERR(S3(SYS_mprotect, a, PG, PROT_READ), ENOMEM);
+	return CONF_PASS;
+}
+
+/*
+ * One mprotect(2) may span several VMAs: they split and merge again as the
+ * protections change (LTP mprotect05, Linux 2fcd07b7ccd5). A hole in the
+ * range is ENOMEM; PROT_WRITE on a shared map of a read-only file is EACCES.
+ */
+int mm_mprotect_split_merge(void)
+{
+	volatile char *p;
+	long fd;
+	long a;
+
+	OK(fd, conf_creat("f", 0));
+	OK(a, S6(SYS_mmap, 0, 5 * PG, PROT_READ, MAP_SHARED, fd, 0));
+	EXPECT(S3(SYS_mprotect, a + PG, PG, PROT_EXEC), 0);
+	EXPECT(S3(SYS_mprotect, a + 3 * PG, PG, PROT_WRITE), 0);
+	EXPECT(S3(SYS_mprotect, a + PG, 4 * PG, PROT_READ), 0);
+	EXPECT(S2(SYS_munmap, a, 5 * PG), 0);
+
+	OK(a, map_anon(4, PROT_READ | PROT_WRITE));
+	p = (volatile char *)a;
+	EXPECT(S3(SYS_mprotect, a + PG, PG, PROT_READ), 0);
+	EXPECT(child_touch(p + PG, 1), SIGSEGV);
+	EXPECT(S3(SYS_mprotect, a, 4 * PG, PROT_READ | PROT_WRITE), 0);
+	p[PG] = 1;
+	CHECK(p[PG] == 1);
+	EXPECT(S2(SYS_munmap, a + 2 * PG, PG), 0);
+	EXPECT_ERR(S3(SYS_mprotect, a, 4 * PG, PROT_READ), ENOMEM);
+	EXPECT(S2(SYS_munmap, a, 4 * PG), 0);
+
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_RDONLY, 0));
+	OK(a, S6(SYS_mmap, 0, PG, PROT_READ, MAP_SHARED, fd, 0));
+	EXPECT_ERR(S3(SYS_mprotect, a, PG, PROT_READ | PROT_WRITE), EACCES);
+	EXPECT(S3(SYS_mprotect, a, PG, PROT_READ), 0);
+	EXPECT(S2(SYS_munmap, a, PG), 0);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
 

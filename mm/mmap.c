@@ -98,6 +98,7 @@ static void mm_merge_adjacent_vmas(void)
 				uintptr_t end;
 
 				if (b->prot != a->prot || b->flags != a->flags ||
+				    b->vm_flags != a->vm_flags ||
 				    mm_vma_bounds(b, &b_start, &b_end) != 0)
 				{
 					link = &b->next;
@@ -206,6 +207,7 @@ int mm_detach_vma_range(uintptr_t start, uintptr_t end)
 			right->length = region_end - end;
 			right->prot = region->prot;
 			right->flags = region->flags;
+			right->vm_flags = region->vm_flags;
 			right->next = region->next;
 			region->length = start - region_start;
 			region->next = right;
@@ -332,6 +334,7 @@ int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot)
 			middle->length = end - start;
 			middle->prot = prot;
 			middle->flags = region->flags;
+			middle->vm_flags = region->vm_flags;
 			middle->next = right;
 
 			right->addr = (void *)end;
@@ -339,6 +342,7 @@ int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot)
 			right->length = region_end - end;
 			right->prot = old_prot;
 			right->flags = region->flags;
+			right->vm_flags = region->vm_flags;
 			right->next = region->next;
 
 			region->length = start - region_start;
@@ -360,6 +364,7 @@ int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot)
 			right->length = region_end - start;
 			right->prot = prot;
 			right->flags = region->flags;
+			right->vm_flags = region->vm_flags;
 			right->next = region->next;
 
 			region->length = start - region_start;
@@ -381,6 +386,7 @@ int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot)
 			left->length = end - region_start;
 			left->prot = prot;
 			left->flags = region->flags;
+			left->vm_flags = region->vm_flags;
 			left->next = region;
 
 			region->addr = (void *)end;

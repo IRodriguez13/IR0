@@ -105,8 +105,11 @@ typedef enum
 /*
  * One user mapping (Linux vm_area_struct). A MAP_SHARED file mapping names
  * its page cache by @file_id (0 for every other mapping) and maps file
- * page @pgoff at @addr (Linux vm_pgoff).
+ * page @pgoff at @addr (Linux vm_pgoff). @vm_flags holds the VMA_* bits
+ * below (Linux vm_flags).
  */
+#define VMA_NOMAYWRITE	0x01u /* shared map of a read-only fd: no PROT_WRITE */
+
 struct mmap_region
 {
 	void *addr;
@@ -114,6 +117,7 @@ struct mmap_region
 	size_t length;
 	int prot;
 	int flags;
+	unsigned int vm_flags;
 	uint64_t file_id;
 	uint64_t pgoff;
 	struct mmap_region *next;

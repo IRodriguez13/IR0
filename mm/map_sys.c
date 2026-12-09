@@ -25,6 +25,7 @@
 #include <ir0/memfd.h>
 #include <ir0/mm.h>
 #include <ir0/mman.h>
+#include <ir0/mm_struct.h>
 #include <ir0/open_flags.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
@@ -359,6 +360,9 @@ static void *mm_mmap_file(void *addr, size_t length, int prot, int flags,
 	region->length = len;
 	region->prot = prot;
 	region->flags = flags;
+	/* Linux do_mmap(): a shared map of a read-only file loses VM_MAYWRITE. */
+	if (shared && acc != IR0_O_RDWR)
+		region->vm_flags |= VMA_NOMAYWRITE;
 	region->file_id = id;
 	region->pgoff = (uint64_t)offset / PAGE_SIZE_4KB;
 	region->next = process_mmap_list(process_get_current());
@@ -1015,55 +1019,100 @@ int mm_munmap(void *addr, size_t length)
   return 0;
 }
 
+/*
+ * End of the mapping of @p that holds @va: a VMA (returned in @vma), an
+ * exec image segment, the heap, the stack, or a page mapped outside all of
+ * them (the vDSO). 0 when @va lies in a hole.
+ */
+static uintptr_t mm_mapping_end(process_t *p, uintptr_t va,
+				struct mmap_region **vma)
+{
+	struct mmap_region *mr = find_vma(p, va);
+	uintptr_t lo;
+	uintptr_t hi;
+	unsigned int i;
+
+	*vma = mr;
+	if (mr)
+		return (uintptr_t)mr->addr +
+		       ((mr->length + PAGE_SIZE_4KB - 1) & PAGE_FRAME_MASK);
+	if (p->mm)
+	{
+		for (i = 0; i < p->mm->image.nr_segs; i++)
+		{
+			lo = (uintptr_t)p->mm->image.segs[i].start & PAGE_FRAME_MASK;
+			hi = ((uintptr_t)p->mm->image.segs[i].end + PAGE_SIZE_4KB - 1) &
+			     PAGE_FRAME_MASK;
+			if (va >= lo && va < hi)
+				return hi;
+		}
+	}
+	lo = (uintptr_t)process_heap_start(p) & PAGE_FRAME_MASK;
+	hi = ((uintptr_t)process_heap_end(p) + PAGE_SIZE_4KB - 1) & PAGE_FRAME_MASK;
+	if (va >= lo && va < hi)
+		return hi;
+	lo = (uintptr_t)process_stack_start(p);
+	hi = lo + (uintptr_t)process_stack_size(p);
+	if (va >= lo && va < hi)
+		return hi;
+	if (is_page_mapped_in_directory(process_pgd(p), va, NULL) == 1)
+		return va + PAGE_SIZE_4KB;
+	return 0;
+}
+
+/*
+ * mprotect(2), Linux do_mprotect_pkey(): the range may span several
+ * mappings, which are split and merged again as their protections change.
+ * The mappings are walked in address order; the first hole is ENOMEM and
+ * PROT_WRITE on a shared mapping of a read-only file is EACCES (no
+ * VM_MAYWRITE). Pages not faulted in yet take the new protection from the
+ * VMA.
+ */
 int mm_mprotect(void *addr, size_t len, int prot)
 {
-  struct mmap_region *current;
-  struct mmap_region *matched = NULL;
-  uintptr_t range_start;
+  process_t *p = process_get_current();
+  uintptr_t range_start = (uintptr_t)addr;
   uintptr_t range_end;
+  uintptr_t va;
   address_space_root_t root;
   uint64_t map_flags;
-  int saw_present = 0;
 
-  if (!process_get_current())
+  if (!p)
     return -ESRCH;
-  if (!addr || len == 0)
+  if ((range_start & (PAGE_SIZE_4KB - 1)) != 0)
     return -EINVAL;
-
-  if (((uintptr_t)addr & (PAGE_SIZE_4KB - 1)) != 0)
+  if (len == 0)
+    return 0;
+  if (len > SIZE_MAX - (PAGE_SIZE_4KB - 1))
+    return -ENOMEM;
+  len = (len + PAGE_SIZE_4KB - 1) & (size_t)PAGE_FRAME_MASK;
+  range_end = range_start + len;
+  if (range_end <= range_start)
+    return -ENOMEM;
+  if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC | PROT_SEM)) != 0)
     return -EINVAL;
-
-  if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
-    return -EINVAL;
-
-  /*
-   * Linux allows mprotect on any mapped VA (including ELF LOAD segments).
-   * IR0 mmap_list only tracks sys_mmap regions — fall through to PTE walk so
-   * libc RELRO (mprotect → PROT_READ after load) works for exec images.
-   */
-  current = process_mmap_list(process_get_current());
-  while (current)
-  {
-    if (current->addr <= addr &&
-        (char *)addr + len <= (char *)current->addr + current->length)
-    {
-      matched = current;
-      break;
-    }
-    current = current->next;
-  }
-
-  range_start = (uintptr_t)addr & (uintptr_t)PAGE_FRAME_MASK;
-  if (len > UINTPTR_MAX - (uintptr_t)addr)
-    return -EINVAL;
-  range_end = (((uintptr_t)addr + len) + PAGE_SIZE_4KB - 1) &
-	      (uintptr_t)PAGE_FRAME_MASK;
-  root = process_pgd(process_get_current());
+  prot &= ~PROT_SEM;
 
   /* Linux: mprotect outside the user address space is ENOMEM. */
-  if (!mm_user_range_mappable(range_start, range_end - range_start))
+  if (!mm_user_range_mappable(range_start, len))
     return -ENOMEM;
 
+  for (va = range_start; va < range_end;)
+  {
+    struct mmap_region *vma;
+    uintptr_t next = mm_mapping_end(p, va, &vma);
+
+    if (next == 0)
+      return -ENOMEM;
+    if (vma && (vma->vm_flags & VMA_NOMAYWRITE) && (prot & PROT_WRITE))
+      return -EACCES;
+    va = next;
+  }
+
+  if (mm_apply_vma_prot(range_start, range_end, prot) != 0)
+    return -ENOMEM;
+
+  root = process_pgd(p);
   map_flags = PAGE_USER;
   if (prot & PROT_WRITE)
     map_flags |= PAGE_RW;
@@ -1080,19 +1129,10 @@ int mm_mprotect(void *addr, size_t len, int prot)
     uint64_t page_flags = map_flags;
 
     pte = paging_get_pte(root, page);
+    /* A page not faulted in yet takes the VMA protection at its fault. */
     if (!pte || !pte_present(*pte))
-    {
-      /*
-       * A known VMA with no page yet stays empty. PROT_NONE→RW only
-       * updates the VMA; the fault allocates the page that is touched.
-       * A hole with no VMA does not count as a mapping.
-       */
-      if (matched)
-        saw_present = 1;
       continue;
-    }
 
-    saw_present = 1;
     /*
      * PAGE_COW means "writable once copied": without PROT_WRITE a store
      * must fault and uaccess must fail, not copy the page. Take the private
@@ -1121,7 +1161,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
      * shared on purpose and stay writable.
      */
     if ((page_flags & PAGE_RW) && pmm_frame_refcount(phys) > 1 &&
-        !vma_is_shared(process_get_current(), page))
+        !vma_is_shared(p, page))
       page_flags |= PAGE_COW;
     if ((page_flags & PAGE_COW) && (page_flags & PAGE_RW))
       page_flags &= ~PAGE_RW;
@@ -1130,11 +1170,8 @@ int mm_mprotect(void *addr, size_t len, int prot)
     mm_tlb_sync_page(root, (uintptr_t)page);
   }
 
-  if (!saw_present)
-    return -ENOMEM; /* Linux: no mapping in range → typically ENOMEM */
-
-  if (mm_apply_vma_prot(range_start, range_end, prot) != 0)
-    return -ENOMEM;
-
+  /* Code made executable: Linux __sync_icache_dcache() on set_pte_at(). */
+  if (prot & PROT_EXEC)
+    paging_sync_icache_user(root, range_start, len);
   return 0;
 }
