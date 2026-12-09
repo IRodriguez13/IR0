@@ -1122,6 +1122,24 @@ $(SCHED_NICE_BIN): $(SCHED_NICE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
+# SCHED-IDLE-NAME-SELFTEST
+SCHED_IDLE_NAME_SRC := syscall/sched_idle_name.c
+SCHED_IDLE_NAME_BIN := $(BUILD_DIR)/sched_idle_name
+
+.PHONY: sched_idle_name
+
+sched_idle_name: $(SCHED_IDLE_NAME_BIN)
+
+$(SCHED_IDLE_NAME_BIN): $(SCHED_IDLE_NAME_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+	@if [ -z "$(CC)" ]; then \
+		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
+		exit 1; \
+	fi
+	@echo "  CC      $(ARCH) selftest sched_idle_name"
+	@$(CC) $(CFLAGS) -o $@ $(SCHED_IDLE_NAME_SRC) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+	@test -x $@
+
 # SCHED-LAT-SELFTEST
 SCHED_LAT_SRC := syscall/sched_lat.c
 SCHED_LAT_BIN := $(BUILD_DIR)/sched_lat

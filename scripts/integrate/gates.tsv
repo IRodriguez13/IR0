@@ -42,6 +42,7 @@ ir0-selftest-proc-status-x86	x86	full	qemu	ir0-selftest-proc-status-x86
 ir0-selftest-proc-umask-x86	x86	full	qemu	ir0-selftest-proc-umask-x86
 ir0-selftest-rt-sig-x86	x86	full	qemu	ir0-selftest-rt-sig-x86
 ir0-selftest-sched-lat-x86	x86	full	qemu	ir0-selftest-sched-lat-x86
+ir0-selftest-sched-idle-name-x86	x86	full	qemu	ir0-selftest-sched-idle-name-x86
 ir0-selftest-sched-nice-x86	x86	full	qemu	ir0-selftest-sched-nice-x86
 ir0-selftest-segv-accerr-x86	x86	full	qemu	ir0-selftest-segv-accerr-x86
 ir0-selftest-setgroups-efault-x86	x86	full	qemu	ir0-selftest-setgroups-efault-x86
@@ -124,6 +125,7 @@ ir0-selftest-proc-status-arm64	arm64	full	qemu	ir0-selftest-proc-status-arm64
 ir0-selftest-proc-umask-arm64	arm64	full	qemu	ir0-selftest-proc-umask-arm64
 ir0-selftest-rt-sig-arm64	arm64	full	qemu	ir0-selftest-rt-sig-arm64
 ir0-selftest-sched-lat-arm64	arm64	full	qemu	ir0-selftest-sched-lat-arm64
+ir0-selftest-sched-idle-name-arm64	arm64	full	qemu	ir0-selftest-sched-idle-name-arm64
 ir0-selftest-sched-nice-arm64	arm64	full	qemu	ir0-selftest-sched-nice-arm64
 ir0-selftest-segv-accerr-arm64	arm64	full	qemu	ir0-selftest-segv-accerr-arm64
 ir0-selftest-setgroups-efault-arm64	arm64	full	qemu	ir0-selftest-setgroups-efault-arm64

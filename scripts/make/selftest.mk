@@ -2079,6 +2079,45 @@ ir0-selftest-sched-nice-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SCH
 
 ir0-selftest-sched-nice: ir0-selftest-sched-nice-x86 ir0-selftest-sched-nice-arm64
 
+# SCHED-IDLE-NAME-SELFTEST
+IR0_SELFTEST_X86_SCHED_IDLE_NAME := $(KERNEL_ROOT)/build/selftests/x86_64/sched_idle_name
+IR0_SELFTEST_ARM64_SCHED_IDLE_NAME := $(KERNEL_ROOT)/build/selftests/arm64/sched_idle_name
+
+.PHONY: ir0-selftest-sched-idle-name-x86 ir0-selftest-sched-idle-name-arm64 \
+	ir0-selftest-sched-idle-name
+
+$(IR0_SELFTEST_X86_SCHED_IDLE_NAME): tests/selftests/syscall/sched_idle_name.c \
+		tests/selftests/ir0/ksft.h
+	@$(MAKE) -C tests/selftests ARCH=x86_64 sched_idle_name
+
+$(IR0_SELFTEST_ARM64_SCHED_IDLE_NAME): tests/selftests/syscall/sched_idle_name.c \
+		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+	@$(MAKE) -C tests/selftests ARCH=arm64 sched_idle_name
+
+ir0-selftest-sched-idle-name-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_IDLE_NAME)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch x86_64 \
+		--binary $(IR0_SELFTEST_X86_SCHED_IDLE_NAME) \
+		--mem 256M \
+		--timeout 60 \
+		--stale-sec 45 \
+		--done "ok 1 sched_idle_name" \
+		--log $(HOST_TMP)/ir0-selftest-x86-sched-idle-name.log
+	@echo "✓ ir0-selftest-sched-idle-name-x86"
+
+ir0-selftest-sched-idle-name-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SCHED_IDLE_NAME)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch arm64 \
+		--binary $(IR0_SELFTEST_ARM64_SCHED_IDLE_NAME) \
+		--mem 256M \
+		--timeout 60 \
+		--stale-sec 45 \
+		--done "ok 1 sched_idle_name" \
+		--log $(HOST_TMP)/ir0-selftest-arm64-sched-idle-name.log
+	@echo "✓ ir0-selftest-sched-idle-name-arm64"
+
+ir0-selftest-sched-idle-name: ir0-selftest-sched-idle-name-x86 ir0-selftest-sched-idle-name-arm64
+
 # SCHED-LAT-SELFTEST
 IR0_SELFTEST_X86_SCHED_LAT := $(KERNEL_ROOT)/build/selftests/x86_64/sched_lat
 IR0_SELFTEST_ARM64_SCHED_LAT := $(KERNEL_ROOT)/build/selftests/arm64/sched_lat
