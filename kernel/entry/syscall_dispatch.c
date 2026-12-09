@@ -176,6 +176,8 @@ WRAP4(sys_rt_sigprocmask, int, const sigset_t *, sigset_t *, size_t)
 WRAP2(sys_rt_sigpending, sigset_t *, size_t)
 WRAP2(sys_rt_sigsuspend, const sigset_t *, size_t)
 WRAP2(sys_sigaltstack, const struct sigaltstack *, struct sigaltstack *)
+WRAP2(sys_capget, cap_user_header_t, cap_user_data_t)
+WRAP2(sys_capset, cap_user_header_t, cap_user_data_t)
 WRAP2(sys_getgroups, int, gid_t *)
 WRAP2(sys_setgroups, size_t, const gid_t *)
 WRAP2(sys_setreuid, uid_t, uid_t)
@@ -339,6 +341,8 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_GETEGID] = wrap_sys_getegid;
   syscall_semantic_table[IR0_SYSCALL_GETEUID] = wrap_sys_geteuid;
   syscall_semantic_table[IR0_SYSCALL_GETGID] = wrap_sys_getgid;
+  syscall_semantic_table[IR0_SYSCALL_CAPGET] = wrap_sys_capget;
+  syscall_semantic_table[IR0_SYSCALL_CAPSET] = wrap_sys_capset;
   syscall_semantic_table[IR0_SYSCALL_GETGROUPS] = wrap_sys_getgroups;
   syscall_semantic_table[IR0_SYSCALL_GETITIMER] = wrap_sys_getitimer;
   syscall_semantic_table[IR0_SYSCALL_GETPGID] = wrap_sys_getpgid;

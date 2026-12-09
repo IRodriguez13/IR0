@@ -22,6 +22,8 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_arch_prctl: return IR0_SYSCALL_ARCH_PRCTL;
 	case __NR_bind: return IR0_SYSCALL_BIND;
 	case __NR_brk: return IR0_SYSCALL_BRK;
+	case __NR_capget: return IR0_SYSCALL_CAPGET;
+	case __NR_capset: return IR0_SYSCALL_CAPSET;
 	case __NR_chdir: return IR0_SYSCALL_CHDIR;
 	case __NR_chmod: return IR0_SYSCALL_CHMOD;
 	case __NR_chown: return IR0_SYSCALL_CHOWN;

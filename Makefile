@@ -467,6 +467,7 @@ KERNEL_OBJS = \
 	smp/cpu_topology.o \
 	smp/percpu.o \
     kernel/process/credentials.o \
+    kernel/process/capability.o \
     kernel/power/power_manag.o \
     kernel/kexec/kexec.o \
     drivers/tty/console_stdin.o \

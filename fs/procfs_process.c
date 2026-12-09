@@ -31,6 +31,8 @@ typedef struct proc_fs_snap
 	uint64_t rsslim;
 	int threads;
 	int no_new_privs;
+	/* CapInh, CapPrm, CapEff, CapBnd, CapAmb. */
+	uint64_t caps[5];
 	int fd_size;
 	uint32_t umask;
 	uint64_t sig_pending;
@@ -106,6 +108,11 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->nivcsw = proc->nivcsw;
 	snap->state = (int)proc->state;
 	snap->no_new_privs = (int)proc->no_new_privs;
+	snap->caps[0] = proc->cap_inheritable;
+	snap->caps[1] = proc->cap_permitted;
+	snap->caps[2] = proc->cap_effective;
+	snap->caps[3] = proc->cap_bset;
+	snap->caps[4] = proc->cap_ambient;
 	snap->umask = proc->umask;
 	snap->sig_pending = proc->signal_pending;
 	snap->sig_blocked = proc->signal_mask;
@@ -695,6 +702,11 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       "SigBlk:\t%016llx\n"
 		       "SigIgn:\t%016llx\n"
 		       "SigCgt:\t%016llx\n"
+		       "CapInh:\t%016llx\n"
+		       "CapPrm:\t%016llx\n"
+		       "CapEff:\t%016llx\n"
+		       "CapBnd:\t%016llx\n"
+		       "CapAmb:\t%016llx\n"
 		       "NoNewPrivs:\t%d\n"
 		       "voluntary_ctxt_switches:\t%llu\n"
 		       "nonvoluntary_ctxt_switches:\t%llu\n",
@@ -722,6 +734,11 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       (unsigned long long)snap.sig_blocked,
 		       (unsigned long long)snap.sig_ignored,
 		       (unsigned long long)snap.sig_caught,
+		       (unsigned long long)snap.caps[0],
+		       (unsigned long long)snap.caps[1],
+		       (unsigned long long)snap.caps[2],
+		       (unsigned long long)snap.caps[3],
+		       (unsigned long long)snap.caps[4],
 		       snap.no_new_privs,
 		       (unsigned long long)snap.nvcsw,
 		       (unsigned long long)snap.nivcsw);

@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "process_internal.h"
+#include <ir0/capability.h>
 #include <ir0/idle.h>
 #include <ir0/process_domains.h>
 #include <ir0/task_ops.h>
@@ -134,7 +135,12 @@ static process_t *create_task(void (*entry)(void), const char *name,
 		proc->sgid = process_get_current()->sgid;
 		proc->no_new_privs = process_get_current()->no_new_privs;
 		proc->dumpable = process_get_current()->dumpable;
-		proc->keep_caps = process_get_current()->keep_caps;
+		proc->cap_inheritable = process_get_current()->cap_inheritable;
+		proc->cap_permitted = process_get_current()->cap_permitted;
+		proc->cap_effective = process_get_current()->cap_effective;
+		proc->cap_bset = process_get_current()->cap_bset;
+		proc->cap_ambient = process_get_current()->cap_ambient;
+		proc->securebits = process_get_current()->securebits;
 		proc->timer_slack_ns = process_get_current()->timer_slack_ns;
 		proc->default_timer_slack_ns = process_get_current()->timer_slack_ns;
 		proc->cpu_affinity = process_get_current()->cpu_affinity;
@@ -153,6 +159,7 @@ static process_t *create_task(void (*entry)(void), const char *name,
 		proc->sgid = ROOT_GID;
 		proc->no_new_privs = 0;
 		proc->dumpable = 1;
+		cap_init_full(proc);
 		proc->at_secure = 0;
 		proc->timer_slack_ns = PROCESS_TIMER_SLACK_NS;
 		proc->default_timer_slack_ns = PROCESS_TIMER_SLACK_NS;

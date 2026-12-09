@@ -28,6 +28,7 @@
 #include <ir0/sched.h>
 #include <ir0/sysfs.h>
 #include <ir0/wait_status.h>
+#include <linux/securebits.h>
 
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
@@ -128,11 +129,17 @@ static void process_cred_load_uid(const process_t *p, ir0_cred_id_triplet_t *ids
 	ids->saved = p->suid;
 }
 
+/* Commit new uids; the capability sets follow (cap_task_fix_setuid()). */
 static void process_cred_store_uid(process_t *p, const ir0_cred_id_triplet_t *ids)
 {
+	uint32_t old_uid = p->uid;
+	uint32_t old_euid = p->euid;
+	uint32_t old_suid = p->suid;
+
 	p->uid = ids->real;
 	p->euid = ids->effective;
 	p->suid = ids->saved;
+	cap_task_fix_setuid(p, old_uid, old_euid, old_suid);
 }
 
 static void process_cred_load_gid(const process_t *p, ir0_cred_id_triplet_t *ids)
@@ -766,22 +773,27 @@ int64_t sys_getegid(void)
 
 int64_t sys_setuid(uid_t uid)
 {
+  ir0_cred_id_triplet_t ids;
+
   if (!process_get_current())
     return -ESRCH;
 
+  process_cred_load_uid(process_get_current(), &ids);
   /* Privileged: real, effective and saved UID all become @uid (no way back). */
   if (process_get_current()->euid == ROOT_UID)
   {
-    process_get_current()->uid = (uint32_t)uid;
-    process_get_current()->euid = (uint32_t)uid;
-    process_get_current()->suid = (uint32_t)uid;
+    ids.real = (uint32_t)uid;
+    ids.effective = (uint32_t)uid;
+    ids.saved = (uint32_t)uid;
+    process_cred_store_uid(process_get_current(), &ids);
     return 0;
   }
 
   /* Unprivileged: only the effective UID moves, and only to real or saved. */
   if ((uint32_t)uid == process_get_current()->uid || (uint32_t)uid == process_get_current()->suid)
   {
-    process_get_current()->euid = (uint32_t)uid;
+    ids.effective = (uint32_t)uid;
+    process_cred_store_uid(process_get_current(), &ids);
     return 0;
   }
 
@@ -1120,10 +1132,13 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
   case PR_SET_KEEPCAPS:
     if (arg2 > 1)
       return -EINVAL;
-    process_get_current()->keep_caps = (uint8_t)arg2;
+    if (arg2)
+      process_get_current()->securebits |= SECBIT_KEEP_CAPS;
+    else
+      process_get_current()->securebits &= ~SECBIT_KEEP_CAPS;
     return 0;
   case PR_GET_KEEPCAPS:
-    return (int64_t)process_get_current()->keep_caps;
+    return (process_get_current()->securebits & SECBIT_KEEP_CAPS) ? 1 : 0;
   case PR_SET_NAME:
     {
       char comm[sizeof(process_get_current()->comm)];

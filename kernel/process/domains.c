@@ -141,7 +141,12 @@ int process_cred_clone(process_t *dst, const process_t *src)
 	memcpy(dst->groups, src->groups, sizeof(dst->groups));
 	dst->no_new_privs = src->no_new_privs;
 	dst->dumpable = src->dumpable;
-	dst->keep_caps = src->keep_caps;
+	dst->cap_inheritable = src->cap_inheritable;
+	dst->cap_permitted = src->cap_permitted;
+	dst->cap_effective = src->cap_effective;
+	dst->cap_bset = src->cap_bset;
+	dst->cap_ambient = src->cap_ambient;
+	dst->securebits = src->securebits;
 	dst->at_secure = src->at_secure;
 	return 0;
 }

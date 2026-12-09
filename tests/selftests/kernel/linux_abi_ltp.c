@@ -1674,3 +1674,132 @@ int ltp_child_subreaper(void)
 	EXPECT(S2(SYS_prctl, PR_SET_CHILD_SUBREAPER_, 0), 0);
 	return CONF_PASS;
 }
+
+#define CAP_V3 0x20080522
+#define CAP_ALL 0x1ffffffffffUL
+#define CAP_NET_BIND_ 10
+#define CAP_NET_RAW_ 13
+#define CAP_SYS_ADMIN_ 21
+#define PR_SET_KEEPCAPS_ 8
+
+/* capget(2) of @pid into @e, @p, @i; the syscall result. */
+static long cap_get(long pid, unsigned long *e, unsigned long *p,
+		    unsigned long *i)
+{
+	unsigned int hdr[2] = { CAP_V3, (unsigned int)pid };
+	unsigned int d[6];
+	long r = S2(SYS_capget, hdr, d);
+
+	*e = d[0] | (unsigned long)d[3] << 32;
+	*p = d[1] | (unsigned long)d[4] << 32;
+	*i = d[2] | (unsigned long)d[5] << 32;
+	return r;
+}
+
+static long cap_set(unsigned long e, unsigned long p, unsigned long i)
+{
+	unsigned int hdr[2] = { CAP_V3, 0 };
+	unsigned int d[6] = { (unsigned int)e, (unsigned int)p, (unsigned int)i,
+			      (unsigned int)(e >> 32), (unsigned int)(p >> 32),
+			      (unsigned int)(i >> 32) };
+
+	return S2(SYS_capset, hdr, d);
+}
+
+/* The "caps" probe exit code of conformance.c after an execve. */
+static int exec_caps_probe(void)
+{
+	char *argv[5] = { 0, "--probe", "caps", "10", 0 };
+	char *envp[1] = { 0 };
+
+	argv[0] = (char *)conf_self;
+	S3(SYS_execve, conf_self, argv, envp);
+	return 99;
+}
+
+/*
+ * Leave uid 0 step by step (with @keep PR_SET_KEEPCAPS), then exec as a
+ * user; the exit code is the verdict.
+ */
+static int cap_setuid_child(int keep)
+{
+	unsigned long e, p, i;
+
+	if (S2(SYS_prctl, PR_SET_KEEPCAPS_, keep) != 0)
+		return 1;
+	/* euid 0 -> user clears the effective set only. */
+	if (S3(SYS_setresuid, CASE_UID, CASE_UID, 0) != 0 ||
+	    cap_get(0, &e, &p, &i) != 0 || e != 0 || p != CAP_ALL)
+		return 2;
+	/* user -> euid 0 makes it the permitted set again. */
+	if (S3(SYS_setresuid, -1, 0, -1) != 0 ||
+	    cap_get(0, &e, &p, &i) != 0 || e != CAP_ALL)
+		return 3;
+	/* No uid 0 left: the sets go, but the permitted one with KEEPCAPS. */
+	if (S3(SYS_setresuid, CASE_UID, CASE_UID, CASE_UID) != 0 ||
+	    cap_get(0, &e, &p, &i) != 0 || e != 0 ||
+	    p != (keep ? CAP_ALL : 0))
+		return 4;
+	return exec_caps_probe();
+}
+
+/*
+ * prctl-caps (prctl02 and the LTP capability library): capget(2) and
+ * capset(2) with the Linux sets; root holds every capability, dropping
+ * uid 0 clears them (but PR_SET_KEEPCAPS), execve recomputes them, and
+ * /proc/<pid>/status shows them.
+ */
+int ltp_capget_capset(void)
+{
+	unsigned int hdr[2] = { 0x12345678, 0 };
+	unsigned long e, p, i;
+	long pid;
+	int status;
+
+	EXPECT(cap_get(0, &e, &p, &i), 0);
+	CHECK(e == CAP_ALL && p == CAP_ALL && i == 0);
+	EXPECT(S2(SYS_capget, hdr, 0), 0);
+	EXPECT(hdr[0], CAP_V3);
+	hdr[0] = 1;
+	EXPECT_ERR(S2(SYS_capget, hdr, &e), EINVAL);
+	EXPECT_ERR(cap_get(-1, &e, &p, &i), EINVAL);
+	EXPECT_ERR(cap_get(0x7ffffff0, &e, &p, &i), ESRCH);
+	EXPECT(cap_get(S0(SYS_getppid), &e, &p, &i), 0);
+	CHECK(e == CAP_ALL);
+
+	/* Root's execve: every capability. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(exec_caps_probe());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITCODE(status), 31);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(cap_setuid_child(0));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	/* A user's execve: nothing (probe bit 2, effective == permitted). */
+	EXPECT(RT_EXITCODE(status), 4);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(cap_setuid_child(1));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITCODE(status), 4);
+
+	/* LTP's TST_CAP_DROP: clear one effective bit. */
+	EXPECT(cap_set(CAP_ALL & ~(1UL << CAP_SYS_ADMIN_), CAP_ALL, 0), 0);
+	CHECK(read_text("/proc/self/status", g_text, sizeof(g_text)) > 0);
+	CHECK(has_text(g_text, "CapEff:\t000001ffffdfffff\n"));
+	CHECK(has_text(g_text, "CapBnd:\t000001ffffffffff\n"));
+	EXPECT_ERR(cap_set(CAP_ALL, CAP_ALL & ~1UL, 0), EPERM);
+	EXPECT(cap_set(0, CAP_ALL & ~(1UL << CAP_NET_RAW_), 0), 0);
+	EXPECT_ERR(cap_set(0, CAP_ALL, 0), EPERM);
+	EXPECT(cap_set(0, CAP_ALL & ~(1UL << CAP_NET_RAW_), 1UL << CAP_NET_BIND_), 0);
+	EXPECT(cap_get(0, &e, &p, &i), 0);
+	CHECK(e == 0 && i == 1UL << CAP_NET_BIND_);
+	/* Without CAP_SETPCAP no inheritable bit outside the permitted set. */
+	EXPECT_ERR(cap_set(0, CAP_ALL & ~(1UL << CAP_NET_RAW_), 1UL << CAP_NET_RAW_), EPERM);
+	hdr[0] = CAP_V3;
+	hdr[1] = (unsigned int)S0(SYS_getppid);
+	EXPECT_ERR(S2(SYS_capset, hdr, &e), EPERM);
+	return CONF_PASS;
+}

@@ -38,6 +38,7 @@
 #include <ir0/fpu.h>
 #include <ir0/context.h>
 #include <ir0/chmod.h>
+#include <ir0/capability.h>
 #include <ir0/cred.h>
 #include <ir0/sysv_shm.h>
 #include <config.h>
@@ -1846,8 +1847,14 @@ static void exec_setid_collect(const process_t *proc, const char *path,
 
 static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 {
+	uint32_t old_euid;
+	uint32_t old_egid;
+
 	if (!proc || !setid)
 		return;
+
+	old_euid = proc->euid;
+	old_egid = proc->egid;
 
 	if (setid->raise_uid)
 		proc->euid = setid->new_euid;
@@ -1857,6 +1864,7 @@ static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 	/* POSIX: the saved IDs track the effective IDs of the new image. */
 	proc->suid = proc->euid;
 	proc->sgid = proc->egid;
+	cap_bprm_creds_from_file(proc, old_euid, old_egid);
 	proc->at_secure = (proc->uid != proc->euid || proc->gid != proc->egid);
 
 	if (setid->raise_uid || setid->raise_gid)

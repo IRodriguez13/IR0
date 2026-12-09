@@ -207,8 +207,18 @@ typedef struct process
 	uint8_t no_new_privs;
 	/* prctl(PR_SET_DUMPABLE): 1 dumpable, 0 not. Fork copies it. */
 	uint8_t dumpable;
-	/* prctl(PR_SET_KEEPCAPS): keep permitted caps when dropping root. */
-	uint8_t keep_caps;
+	/*
+	 * Linux struct cred capability sets (bit n = capability n) and
+	 * securebits (SECBIT_*, PR_SET_KEEPCAPS is SECBIT_KEEP_CAPS). Fork
+	 * copies them; execve and the setuid family transform them
+	 * (kernel/process/capability.c).
+	 */
+	uint64_t cap_inheritable;
+	uint64_t cap_permitted;
+	uint64_t cap_effective;
+	uint64_t cap_bset;
+	uint64_t cap_ambient;
+	uint32_t securebits;
 	/*
 	 * prctl(PR_SET_CHILD_SUBREAPER): orphaned descendants are reparented
 	 * here instead of to init. Fork starts the child at 0.

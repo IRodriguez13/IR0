@@ -347,6 +347,25 @@ static int probe(int argc, char **argv)
 			return 2;
 		return (term[3] & (unsigned int)v) == 0 ? 0 : 1;
 	}
+	if (rt_streq(argv[2], "caps"))
+	{
+		/*
+		 * capget(2) after exec: bit 0 effective set nonempty, 1
+		 * permitted nonempty, 2 effective == permitted, 3 bit v
+		 * effective, 4 permitted holds capabilities 0..40.
+		 */
+		unsigned int hdr[2] = { 0x20080522, 0 };
+		unsigned int d[6];
+		unsigned long e, p;
+
+		if (S2(SYS_capget, hdr, d) != 0)
+			return 99;
+		e = d[0] | (unsigned long)d[3] << 32;
+		p = d[1] | (unsigned long)d[4] << 32;
+		return (e != 0) | (p != 0) << 1 | (e == p) << 2 |
+		       (int)((e >> v) & 1) << 3 |
+		       ((p & 0x1ffffffffffUL) == 0x1ffffffffffUL) << 4;
+	}
 	return 98;
 }
 

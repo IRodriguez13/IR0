@@ -119,6 +119,8 @@
 #define __NR_getresgid       120
 #define __NR_getpgid         121
 #define __NR_getsid          124
+#define __NR_capget          125
+#define __NR_capset          126
 #define __NR_rt_sigpending   127
 #define __NR_rt_sigqueueinfo 129
 #define __NR_rt_sigsuspend   130

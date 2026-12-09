@@ -18,6 +18,7 @@
 #include <ir0/types.h>
 #include <ir0/signals.h>
 #include <ir0/process.h>
+#include <ir0/capability.h>
 #include <ir0/errno.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -33,6 +34,8 @@ int64_t sys_rt_sigpending(sigset_t *set, size_t sigsetsize);
 int64_t sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize);
 int64_t sys_sigaltstack(const struct sigaltstack *ss,
 			struct sigaltstack *old_ss);
+int64_t sys_capget(cap_user_header_t header, cap_user_data_t dataptr);
+int64_t sys_capset(cap_user_header_t header, const cap_user_data_t data);
 int64_t sys_getgroups(int size, gid_t *list);
 int64_t sys_setgroups(size_t size, const gid_t *list);
 int64_t sys_setreuid(uid_t ruid, uid_t euid);
