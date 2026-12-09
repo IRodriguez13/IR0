@@ -1,6 +1,6 @@
 # id<TAB>design debt SMP needs resolved<TAB>status(open|partial|done)<TAB>note
 # Informational: reported by `make smp-entry-gate`, never a pass/fail criterion.
-irq-off-syscalls	syscalls run with interrupts off (stime is always 0)	open	smp-scheduler-design.md D10/P8: PREEMPT_NONE syscalls (IRQs on, no kernel preemption), tick charges stime; before S4 IPIs
+irq-off-syscalls	syscalls run with interrupts off (stime is always 0)	done	smp-scheduler-design.md D10/P8: PREEMPT_NONE syscalls (IRQs on, no kernel preemption), account_process_tick charges stime by the interrupted mode (selftest sleep_yields syscall_loop_charges_stime)
 global-rq-lock	a single global rq_lock serializes the scheduler	partial	smp-scheduler-design.md P1 handover (done), P4 struct rq (done), S5 per-CPU rq locks (D1-D4)
 zombie-until-init	exiting threads stay zombies until init reaps them	done	smp-scheduler-design.md D6/P5: a thread autoreaps (registry ref) and the next task frees its stacks and drops the sched ref in finish_task_switch (ktest task_exit_wait_loop)
 fs-ops-path-strings	fs backend ops take path strings	open	ops by (dir inode, name)
