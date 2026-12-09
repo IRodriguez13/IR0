@@ -2004,6 +2004,58 @@ def check_sched_ready_owner():
     return errors
 
 
+# Every lock carries its D8 level (smp-scheduler-design.md, P7): a lock
+# defined without IR0_SPINLOCK_INIT() gets level 0, the big kernel lock, and
+# the lock-order checker would accept it under any other lock.
+SPINLOCK_LEVEL_RE = re.compile(
+    r"^[ \t]*(?:static[ \t]+)?ir0_spinlock_t[ \t]+\w+[ \t]*"
+    r"(?!=[ \t]*IR0_SPINLOCK_INIT\()[;=]", re.M)
+
+
+def spinlock_unleveled_lines(text: str) -> list[int]:
+    """Return the lines of C *text* that define a lock without a level."""
+    text = _C_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    text = _C_LINE_COMMENT_RE.sub("", text)
+    return [text.count("\n", 0, m.start()) + 1
+            for m in SPINLOCK_LEVEL_RE.finditer(text)]
+
+
+def _spinlock_level_self_test() -> list[str]:
+    """Inject unleveled definitions; leveled ones and externs must pass."""
+    cases = (
+        ("static ir0_spinlock_t a_lock;\n", [1]),
+        ("ir0_spinlock_t a_lock;\n", [1]),
+        ("static ir0_spinlock_t a_lock = { 0 };\n", [1]),
+        ("static ir0_spinlock_t a_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);\n"
+         "extern ir0_spinlock_t b_lock;\n"
+         "/* static ir0_spinlock_t c_lock; */\n"
+         "\tir0_spinlock_t *p;\n", []),
+    )
+    failures = []
+    for text, expected in cases:
+        got = spinlock_unleveled_lines(text)
+        if got != expected:
+            failures.append(f"[spinlock-level] self-test: expected lines "
+                            f"{expected}, got {got} for {text!r}")
+    return failures
+
+
+def check_spinlock_level():
+    """Every ir0_spinlock_t is defined with IR0_SPINLOCK_INIT(level)."""
+    errors = _spinlock_level_self_test()
+    for tree in SCHED_READY_TREES:
+        base = ROOT / tree
+        if not base.is_dir():
+            continue
+        for path in iter_c_files(base):
+            rel = str(rel_to_root(path)).replace("\\", "/")
+            for lineno in spinlock_unleveled_lines(read_file_text(path)):
+                errors.append(
+                    f"[spinlock-level] {rel}:{lineno}: define the lock with "
+                    "IR0_SPINLOCK_INIT(<D8 level>)")
+    return errors
+
+
 def _line_skipped_for_isa_token_scan(line: str) -> bool:
     """Skip // comments and common block-comment markers (fewer false positives)."""
     s = line.lstrip()
@@ -4823,6 +4875,7 @@ def main():
     errors.extend(check_irq_entry_dispatch_only())
     errors.extend(check_scheduler_runqueue_lock_boundary())
     errors.extend(check_sched_ready_owner())
+    errors.extend(check_spinlock_level())
     errors.extend(check_process_lifecycle_no_isa_conditionals())
     errors.extend(check_process_registry_ownership())
     errors.extend(check_common_c_has_no_isa_conditionals())
