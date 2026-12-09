@@ -2,6 +2,7 @@
 # <reason>\t<tests>\t<fix plan>
 no-shell	access02 execve02 execve04 execve05	LTP runs tst_resource_copy through system("cp ...") and access02 execs a "#!/bin/sh" file: the LTP disk has no /bin/sh or cp; stage a static shell and cp on the disk (userspace, not the kernel); harness change
 no-loop-device	access04 chdir01 chown04 fchown04 fsync01 fsync04 getdents01 getdents02 mkdir03 mkdirat02 open12 open14 openat02 openat04 prctl06 rename01 rename03 rename04 rename05 rename06 rename07 rename08 rename10 rename11 rename12 rename13 renameat01 rmdir02	LTP tst_device needs a loop device and a fallocate-able test_dev.img (fallocate returns ENOSYS here, then "Failed to acquire device"): loop driver and fallocate are kernel work, queued separately
+no-libcap	prctl07	LTP is built without libcap, so prctl07 stops at "libcap devel files missing" after its setup saw PR_CAP_AMBIENT work (linux_abi_ltp ltp_prctl_caps runs the same sequence); build LTP with libcap in the static musl toolchain; harness change
 no-libaio	eventfd06	build LTP with libaio in the static musl toolchain, or keep as environment TCONF; harness change
 intel-only	fork05	test is x86-32 only: permanent TCONF on both ISAs; exclude from the subset list; harness change
 x86-only	signal06 (arm64)	test is x86_64 only: exclude signal06 from the arm64 list; harness change

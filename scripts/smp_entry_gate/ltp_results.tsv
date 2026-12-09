@@ -98,7 +98,7 @@ arm64	fork08	PASS
 arm64	fork09	PASS
 arm64	fork10	PASS
 arm64	fork11	PASS
-arm64	fork13	BROK	gap:pid-reuse
+arm64	fork13	PASS
 arm64	fork14	TCONF	gap:mm-16t-mmap
 arm64	fstat02	PASS
 arm64	fstat03	PASS
@@ -239,11 +239,11 @@ arm64	pipe15	PASS
 arm64	poll01	PASS
 arm64	poll02	PASS
 arm64	prctl01	PASS
-arm64	prctl02	TCONF	gap:prctl-caps
-arm64	prctl03	TCONF	gap:prctl-caps
+arm64	prctl02	PASS
+arm64	prctl03	PASS
 arm64	prctl05	PASS
 arm64	prctl06	BROK	env:no-loop-device
-arm64	prctl07	TCONF	gap:prctl-caps
+arm64	prctl07	TCONF	env:no-libcap
 arm64	prctl08	PASS
 arm64	prctl09	PASS
 arm64	pread01	PASS
@@ -339,7 +339,7 @@ arm64	vfork02	PASS
 arm64	wait01	PASS
 arm64	wait02	PASS
 arm64	wait401	PASS
-arm64	wait402	FAIL	gap:pid-max-wait
+arm64	wait402	PASS
 arm64	wait403	PASS
 arm64	waitpid01	PASS
 arm64	waitpid03	PASS
@@ -459,7 +459,7 @@ x86_64	fork08	PASS
 x86_64	fork09	PASS
 x86_64	fork10	PASS
 x86_64	fork11	PASS
-x86_64	fork13	BROK	gap:pid-reuse
+x86_64	fork13	PASS
 x86_64	fork14	TCONF	gap:mm-16t-mmap
 x86_64	fstat02	PASS
 x86_64	fstat03	PASS
@@ -600,11 +600,11 @@ x86_64	pipe15	PASS
 x86_64	poll01	PASS
 x86_64	poll02	PASS
 x86_64	prctl01	PASS
-x86_64	prctl02	TCONF	gap:prctl-caps
-x86_64	prctl03	TCONF	gap:prctl-caps
+x86_64	prctl02	PASS
+x86_64	prctl03	PASS
 x86_64	prctl05	PASS
 x86_64	prctl06	BROK	env:no-loop-device
-x86_64	prctl07	TCONF	gap:prctl-caps
+x86_64	prctl07	TCONF	env:no-libcap
 x86_64	prctl08	PASS
 x86_64	prctl09	PASS
 x86_64	pread01	PASS
@@ -700,7 +700,7 @@ x86_64	vfork02	PASS
 x86_64	wait01	PASS
 x86_64	wait02	PASS
 x86_64	wait401	PASS
-x86_64	wait402	FAIL	gap:pid-max-wait
+x86_64	wait402	PASS
 x86_64	wait403	PASS
 x86_64	waitpid01	PASS
 x86_64	waitpid03	PASS
