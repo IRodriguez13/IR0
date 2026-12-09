@@ -60,6 +60,8 @@ static struct mousedev_client *mousedev_clients;
 static struct mousedev_packet mousedev_pending;
 static unsigned int mousedev_buttons;
 static int mousedev_changed;
+/* A report was queued: readers and O_ASYNC owners are due a wakeup. */
+static int mousedev_notify;
 
 static int clamp127(int v)
 {
@@ -97,7 +99,6 @@ static void mousedev_event(struct input_handle *handle, unsigned int type,
 		[BTN_EXTRA - BTN_MOUSE] = 1u << 4,
 	};
 	unsigned long flags;
-	int notify = 0;
 
 	(void)handle;
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
@@ -126,19 +127,35 @@ static void mousedev_event(struct input_handle *handle, unsigned int type,
 		{
 			mousedev_report();
 			mousedev_changed = 0;
-			notify = 1;
+			mousedev_notify = 1;
 		}
 		break;
 	default:
 		break;
 	}
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
-	if (notify)
-	{
-		(void)poll_wake_check_nosched();
-		io_async_notify_device(MOUSEDEV_DEVICE_ID);
-		io_async_notify_device(MOUSEDEV_LEGACY_ID);
-	}
+}
+
+/*
+ * Input core deferred(): the core lock is dropped, interrupts masked.
+ * mousedev_notify_readers(): wake pollers and send SIGIO (kill_fasync),
+ * which takes the process registry, an outer lock of the input core's.
+ */
+static void mousedev_wake(struct input_handler *handler)
+{
+	unsigned long flags;
+	int notify;
+
+	(void)handler;
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	notify = mousedev_notify;
+	mousedev_notify = 0;
+	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+	if (!notify)
+		return;
+	(void)poll_wake_check_nosched();
+	io_async_notify_device(MOUSEDEV_DEVICE_ID);
+	io_async_notify_device(MOUSEDEV_LEGACY_ID);
 }
 
 /* mousedev_ids: a relative pointer with a left button. */
@@ -176,6 +193,7 @@ static struct input_handler mousedev_handler = {
 	.event = mousedev_event,
 	.connect = mousedev_connect,
 	.disconnect = mousedev_disconnect,
+	.deferred = mousedev_wake,
 };
 
 static int mousedev_open(devfs_node_t *node, int flags, void **priv)

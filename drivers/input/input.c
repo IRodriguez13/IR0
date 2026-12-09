@@ -30,7 +30,7 @@ static ir0_spinlock_t input_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 static struct input_dev *input_dev_list;
 static struct input_handler *input_handler_list;
 
-/* Handlers with deferred work, at most, after one event (kbd today). */
+/* Handlers with deferred work, at most (kbd, mousedev, evdev today). */
 #define INPUT_DEFERRED_MAX 4
 
 struct input_dev *input_allocate_device(void)

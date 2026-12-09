@@ -21,6 +21,7 @@
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
+#include <ir0/io_async.h>
 #include <ir0/kbd.h>
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
@@ -93,6 +94,12 @@ static ir0_spinlock_t evdev_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct evdev *evdev_table[EVDEV_MINORS];
 static struct evdev evdev_mux;
 static int events0_readers;
+/*
+ * Packets queued since the last evdev_wake(): one bit per minor, and the
+ * legacy multiplexer. Readers and O_ASYNC owners are due a wakeup.
+ */
+static uint32_t evdev_notify_minors;
+static int evdev_notify_mux;
 
 static const struct devfs_file_ops evdev_fops;
 
@@ -248,10 +255,50 @@ static void evdev_event(struct input_handle *handle, unsigned int type,
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	evdev_pass(evdev, type, code, value);
 	evdev_pass(&evdev_mux, type, code, value);
-	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	if (type == EV_SYN && code == SYN_REPORT)
 	{
-		(void)poll_wake_check_nosched();
+		evdev_notify_minors |= 1u << evdev->minor;
+		evdev_notify_mux = 1;
+	}
+	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
+}
+
+/*
+ * Input core deferred(): the core lock is dropped, interrupts masked.
+ * evdev_pass_values() on SYN_REPORT: wake pollers and send SIGIO
+ * (kill_fasync), which takes the process registry, an outer lock of the
+ * input core's.
+ */
+static void evdev_wake(struct input_handler *handler)
+{
+	unsigned long flags;
+	uint32_t minors;
+	int mux;
+	int minor;
+
+	(void)handler;
+	flags = ir0_spin_lock_irqsave(&evdev_lock);
+	minors = evdev_notify_minors;
+	mux = evdev_notify_mux;
+	evdev_notify_minors = 0;
+	evdev_notify_mux = 0;
+	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
+	if (!minors && !mux)
+	{
+		return;
+	}
+	(void)poll_wake_check_nosched();
+	for (minor = 0; minor < EVDEV_MINORS; minor++)
+	{
+		if (minors & (1u << minor))
+		{
+			io_async_notify_device(EVDEV_DEVICE_ID_BASE +
+					       (uint32_t)minor);
+		}
+	}
+	if (mux)
+	{
+		io_async_notify_device(EVDEV_EVENTS0_ID);
 	}
 }
 
@@ -333,6 +380,7 @@ static struct input_handler evdev_handler = {
 	.event = evdev_event,
 	.connect = evdev_connect,
 	.disconnect = evdev_disconnect,
+	.deferred = evdev_wake,
 };
 
 static int evdev_open(devfs_node_t *node, int flags, void **priv)
