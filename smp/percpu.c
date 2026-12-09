@@ -4,6 +4,7 @@
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/percpu.h>
+#include <ir0/spinlock.h>
 #include <config.h>
 
 #if defined(CONFIG_SMP) && CONFIG_SMP
@@ -71,7 +72,12 @@ void *cpu_local_irq_frame(void)
 	return cpu_local()->irq_frame;
 }
 
+/*
+ * Every switch passes here with only the rq lock (D1) held: Linux
+ * schedule_debug() makes a spinlock held across the switch fatal.
+ */
 void cpu_local_note_context_switch(void)
 {
+	ir0_spin_assert_none_held();
 	cpu_local()->context_switches++;
 }
