@@ -38,6 +38,8 @@
 #define SYS_ppoll		73
 #define SYS_futex		98
 #define SYS_gettid		178
+#define SYS_getrusage		165
+#define RUSAGE_SELF		0
 #define POLLIN			0x001
 #define CLOCK_MONOTONIC		1
 #define AF_UNIX			1
@@ -359,6 +361,23 @@ static int nanosleep(const struct timespec *req, struct timespec *rem)
 static int clock_gettime(int clk, struct timespec *ts)
 {
 	return (int)syscall(SYS_clock_gettime, clk, (long)ts);
+}
+
+struct timeval {
+	long tv_sec;
+	long tv_usec;
+};
+
+/* Linux struct rusage: two timevals, then fourteen longs. */
+struct rusage {
+	struct timeval ru_utime;
+	struct timeval ru_stime;
+	long ru_rest[14];
+};
+
+static int getrusage(int who, struct rusage *ru)
+{
+	return (int)syscall(SYS_getrusage, who, (long)ru);
 }
 
 struct pollfd {

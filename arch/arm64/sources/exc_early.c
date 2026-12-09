@@ -25,6 +25,7 @@
 
 #include <stdint.h>
 #include <ir0/boot_log.h>
+#include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/entry.h>
 #include <ir0/oops.h>
@@ -172,6 +173,12 @@ static void arm64_abort_to_common_mm(uint64_t esr, uint64_t *frame)
 	if (page_fault_decode(&info, esr, frame) != 0)
 		panic("arm64: abort decode failed");
 	mm_page_fault_handle(&info, frame);
+	/*
+	 * A fault that slept (I/O, a busy lock) comes back from schedule()
+	 * with IRQs on; the exception exit rewrites ELR/SPSR and must not be
+	 * interrupted.
+	 */
+	disable_interrupts();
 }
 
 /*
@@ -236,7 +243,10 @@ void arm64_exc_sync_lower(uint64_t *frame)
 		if (ec == ESR_EC_IABT_LOWER || ec == ESR_EC_DABT_LOWER)
 			arm64_abort_to_common_mm(esr, frame);
 		else
+		{
 			arm64_el0_fault_signal(esr, frame);
+			disable_interrupts();
+		}
 		return;
 	}
 
@@ -257,10 +267,15 @@ void arm64_exc_sync_lower(uint64_t *frame)
 	 * Same entry contract as x86 syscall_64.asm: snapshot the user frame
 	 * (fork, clone, sigreturn and restart read p->syscall_frame), dispatch,
 	 * then reload the thread pointer of whichever task returns to EL0.
+	 * The syscall body runs with IRQs on (Linux PREEMPT_NONE el0_svc);
+	 * they are masked again before the exit, whose ELR/SPSR writes an
+	 * interrupt would overwrite.
 	 */
 	process_capture_syscall_frame_at_entry(frame, frame[ARM64_EXC_IDX_ELR]);
+	enable_interrupts();
 	ret = syscall_dispatch(frame[8], frame[0], frame[1], frame[2],
 			       frame[3], frame[4], frame[5]);
+	disable_interrupts();
 	frame[0] = (uint64_t)ret;
 	process_syscall_restore_exit_regs(frame);
 	tls_restore_current();

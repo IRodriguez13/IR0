@@ -20,6 +20,7 @@
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/problems.h>
+#include <ir0/spinlock.h>
 
 /* The boot CPU's runqueue; SMP makes one per CPU. */
 static struct rq runqueue;
@@ -146,7 +147,7 @@ static void prepare_task_switch(task_t *prev, task_t *next)
  * release store and from then on it may run elsewhere or be freed. The
  * caller releases the rq lock afterwards: on one CPU the lock is the IRQ
  * mask, which the resumed task restores to its own saved state, and which a
- * new task keeps until it enters its thread or returns to userspace.
+ * new task drops in schedule_tail().
  */
 static void finish_task_switch(task_t *prev)
 {
@@ -167,9 +168,16 @@ static void finish_task_switch(task_t *prev)
 	process_free_released();
 }
 
+/*
+ * Linux schedule_tail(): finish the switch, then release the rq lock with
+ * IRQs on (raw_spin_rq_unlock_irq()). The new task runs its thread or its
+ * way back to userspace with interrupts enabled, like a syscall body; the
+ * ISA user return masks them before it loads the user state.
+ */
 void schedule_tail(task_t *prev)
 {
 	finish_task_switch(prev);
+	rq_unlock_irq();
 }
 
 void sched_switch_to(process_t *next)
@@ -326,21 +334,29 @@ void wake_up_new_task(process_t *p)
  * READY already, so it stays queued and may be picked again: the wakeup is
  * not lost. The lock is held from that test until the switch, so no wake
  * runs in between on this CPU.
+ *
+ * Called with IRQs on (PREEMPT_NONE syscalls, D10); returns with them on
+ * (Linux raw_spin_rq_unlock_irq()). A caller on the interrupt return masks
+ * them again itself.
  */
 void schedule(void)
 {
 	process_t *prev;
 	process_t *next;
-	unsigned long irq_flags;
 
-	irq_flags = rq_lock();
+	/*
+	 * Linux schedule_debug(): the IRQ enable on the way out would open a
+	 * held spinlock's section even when no switch happens.
+	 */
+	ir0_spin_assert_none_held();
+	rq_lock_irq();
 	prev = process_get_current();
 	if (prev && prev->state == PROCESS_BLOCKED && prev->task.on_rq)
 		sched_remove(prev);
 	next = pick_next_task(this_rq());
 	if (next)
 		sched_switch_to(next);
-	rq_unlock(irq_flags);
+	rq_unlock_irq();
 }
 
 void resched_curr(void)

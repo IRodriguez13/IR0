@@ -20,6 +20,11 @@
 ;   exit path restores the user RSP from that pushed slot, so a task that
 ;   slept inside the syscall returns with its own value (Linux pt_regs->sp).
 ;
+; Interrupts (Linux PREEMPT_NONE): IF stays masked until the user frame is
+; saved and the kernel segments are loaded, then the syscall body runs with
+; IRQs on. They are masked again as soon as syscall_dispatch() returns, so
+; the user register restore and sysret never take an interrupt.
+;
 ; Violating ABI corrupts user computation across any syscall whose caller keeps
 ; a live value in those registers (e.g. a libc that keeps the TLS pointer in
 ; %rdx across `syscall gettid`).
@@ -97,6 +102,9 @@ syscall_insn_entry_asm:
     mov es, ax
     pop rax
 
+    ; The entry state is saved: the syscall body takes interrupts.
+    sti
+
     ; ---- Stage 5: marshal args from saved stack to System V ABI ----
     ;
     ; syscall_dispatch(uint64_t nr, a1, a2, a3, a4, a5, a6) — System V uses
@@ -111,6 +119,7 @@ syscall_insn_entry_asm:
     mov r9,  [rsp + 8]    ; arg6 = user r8
     push qword [rsp + 0]  ; arg7 (stack) = user r9
     call syscall_dispatch
+    cli                   ; exit path: no interrupt until sysret
     add rsp, 8            ; drop stack arg slot
     ; rax = retval; C call clobbered volatile regs (we'll restore from stack).
 

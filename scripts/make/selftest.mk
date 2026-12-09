@@ -542,12 +542,13 @@ $(IR0_SELFTEST_ARM64_SLEEP_YIELDS): tests/selftests/kernel/sleep_yields.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 sleep_yields
 
 # A task sleeping in the kernel gives the CPU away: timed sleeps (nanosleep,
-# a ppoll timeout) charge the sleeper no system time in /proc/self/stat.
+# a ppoll timeout) charge the sleeper no system time in /proc/self/stat,
+# while a loop of syscalls is charged some (ru_stime > 0).
 ir0-selftest-sleep-yields-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SLEEP_YIELDS)
 	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SLEEP_YIELDS) \
-		--done "ok 2 ppoll_timeout_charges_no_cpu" \
+		--done "ok 3 syscall_loop_charges_stime" \
 		--log $(HOST_TMP)/ir0-selftest-x86-sleep-yields.log
 	@echo "✓ ir0-selftest-sleep-yields-x86"
 
@@ -555,7 +556,7 @@ ir0-selftest-sleep-yields-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_S
 	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SLEEP_YIELDS) \
-		--done "ok 2 ppoll_timeout_charges_no_cpu" \
+		--done "ok 3 syscall_loop_charges_stime" \
 		--log $(HOST_TMP)/ir0-selftest-arm64-sleep-yields.log
 	@echo "✓ ir0-selftest-sleep-yields-arm64"
 

@@ -15,6 +15,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/context.h>
+#include <ir0/cpu.h>
 #include <ir0/entry.h>
 #include <ir0/sched.h>
 #include <ir0/signal_irq.h>
@@ -30,8 +31,15 @@ void irqentry_exit_to_user_mode(void *frame)
 	if (!p || p->mode != USER_MODE || !frame)
 		return;
 
+	/*
+	 * schedule() returns with IRQs on (Linux exit_to_user_mode_loop());
+	 * the rest of the exit and the ISA return run with them masked.
+	 */
 	if (sched_take_resched())
+	{
 		schedule();
+		disable_interrupts();
+	}
 	if (!signal_pending(p))
 		return;
 

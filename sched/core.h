@@ -110,10 +110,13 @@ process_t *policy_pick_next(struct rq *rq);
  * against timer-driven scheduling. sched_switch_to() takes it and holds it
  * across switch_to(): the task that resumes on this CPU releases it after
  * finish_task_switch(), with the IRQ state it saved itself (Linux
- * context_switch()); a new task keeps it masked from schedule_tail() until
- * it enters its thread or returns to userspace. A multi-CPU build changes
- * this handover in the core too (smp-scheduler-design.md D1), not only
- * this pair.
+ * context_switch()). schedule() and a new task's schedule_tail() release it
+ * with IRQs on (Linux raw_spin_rq_unlock_irq()): syscalls run with IRQs on
+ * (PREEMPT_NONE, smp-scheduler-design.md D10), so schedule() is entered
+ * with them on, and a new task enters its thread or its way back to
+ * userspace with them on too; the user return masks them itself. A
+ * multi-CPU build changes this handover in the core too (D1), not only
+ * these helpers.
  */
 static inline unsigned long rq_lock(void)
 {
@@ -123,4 +126,14 @@ static inline unsigned long rq_lock(void)
 static inline void rq_unlock(unsigned long flags)
 {
 	irq_restore(flags);
+}
+
+static inline void rq_lock_irq(void)
+{
+	disable_interrupts();
+}
+
+static inline void rq_unlock_irq(void)
+{
+	enable_interrupts();
 }

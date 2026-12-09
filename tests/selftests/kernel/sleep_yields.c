@@ -7,7 +7,8 @@
  *              woken, as on Linux: timed sleeps (nanosleep, a ppoll timeout)
  *              charge the sleeper no CPU time. A sleeper that halted in
  *              place instead took a timer tick per sleep, which
- *              /proc/self/stat reports as utime + stime.
+ *              /proc/self/stat reports as utime + stime. The converse
+ *              holds too: a task busy in syscalls is charged system time.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -25,6 +26,7 @@
 #ifndef IR0_SELFTEST_NOLIBC
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -136,11 +138,66 @@ static int ppoll_timeout_charges_no_cpu(void)
 	return ok;
 }
 
+#define STIME_LOOP_NS 2000000000L
+
+/*
+ * A task that spends its time in syscalls is charged system time: the tick
+ * that interrupts kernel code on its behalf goes to ru_stime (Linux
+ * account_process_tick() from the interrupted mode). Pipe round trips of a
+ * page keep the task in the kernel; within two seconds a tick must land in
+ * one. With syscalls run under masked IRQs no tick ever did, and ru_stime
+ * stayed 0.
+ */
+static int syscall_loop_charges_stime(void)
+{
+	static char buf[4096];
+	struct timespec start;
+	struct timespec now;
+	struct rusage ru;
+	long elapsed;
+	int fds[2];
+	int ok = 1;
+	int i;
+
+	if (pipe2(fds, 0) != 0 || clock_gettime(CLOCK_MONOTONIC, &start) != 0)
+		return 0;
+	for (;;)
+	{
+		for (i = 0; i < 64 && ok; i++)
+		{
+			if (write(fds[1], buf, sizeof(buf)) != (ssize_t)sizeof(buf) ||
+			    read(fds[0], buf, sizeof(buf)) != (ssize_t)sizeof(buf))
+				ok = 0;
+		}
+		if (!ok || getrusage(RUSAGE_SELF, &ru) != 0 ||
+		    clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+		{
+			ok = 0;
+			break;
+		}
+		if (ru.ru_stime.tv_sec > 0 || ru.ru_stime.tv_usec > 0)
+			break;
+		elapsed = (now.tv_sec - start.tv_sec) * 1000000000L +
+			  (now.tv_nsec - start.tv_nsec);
+		if (elapsed >= STIME_LOOP_NS)
+		{
+			ksft_print_num("stime_usec", ru.ru_stime.tv_usec);
+			ok = 0;
+			break;
+		}
+	}
+	close(fds[0]);
+	close(fds[1]);
+	return ok;
+}
+
 int main(void)
 {
-	ksft_set_plan(2);
+	ksft_set_plan(3);
 	ksft_test_result(nanosleep_charges_no_cpu(), "nanosleep_charges_no_cpu");
 	ksft_test_result(ppoll_timeout_charges_no_cpu(),
 			 "ppoll_timeout_charges_no_cpu");
+	ksft_test_result(syscall_loop_charges_stime(),
+			 "syscall_loop_charges_stime");
 	return ksft_exit();
 }

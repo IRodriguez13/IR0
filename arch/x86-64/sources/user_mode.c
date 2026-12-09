@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <config.h>
 #include <ir0/vga.h>
+#include <ir0/cpu.h>
 #include <ir0/oops.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/task.h>
@@ -145,6 +146,12 @@ void switch_to_user_task(const task_t *task)
 		    (uintptr_t)process_mm_root(process_get_current()));
 
     arch_audit_iret_frame(task);
+    /*
+     * The user state loads with interrupts masked, as on the syscall exit:
+     * a task entered from schedule_tail() or a syscall runs here with IRQs
+     * on, and iretq sets IF from the frame.
+     */
+    disable_interrupts();
     switch_to_user_task_asm(task);
     panic("Returned from switch_to_user_task unexpectedly");
 #endif
