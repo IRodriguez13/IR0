@@ -68,8 +68,10 @@ typedef struct
  * kernel/locking/spinlock.c. It keeps the stack of locks held on this CPU
  * (one CPU today, per-CPU with the SMP backend). An acquisition whose level
  * is not above every held one, or a context switch with a lock held, is a
- * violation: it is counted in ir0_spin_violations and panics, unless a
- * test announced it in ir0_spin_expected_violations first.
+ * violation: it is counted in ir0_spin_violations. Unless a test announced
+ * it in ir0_spin_expected_violations first, the first one prints a
+ * "WARNING: lock order violation" report and turns the checker off, as
+ * Linux lockdep does; the kernel keeps running and the runners fail.
  */
 extern unsigned long ir0_spin_violations;
 extern unsigned int ir0_spin_expected_violations;

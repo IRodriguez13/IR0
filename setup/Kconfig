@@ -489,7 +489,9 @@ menu "Debugging"
           Every ir0_spinlock_t carries its level of the lock order
           (smp-scheduler-design.md D8). Taking a lock whose level is not
           above every lock held, or switching tasks with a lock held,
-          panics. Costs a short scan of the held-lock stack per lock;
+          prints one report and turns the checker off, as Linux lockdep
+          does; the kernel keeps running and the QEMU runners fail on the
+          report. Costs a short scan of the held-lock stack per lock;
           on by default so kernel-tests and smokes enforce the order;
           off in the product configs (desktop, hub, watch).
 

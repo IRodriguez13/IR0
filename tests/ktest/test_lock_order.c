@@ -22,10 +22,11 @@
 
 /*
  * The lock-order checker (CONFIG_DEBUG_LOCK_ORDER, on in the default and
- * test builds) panics on a D8 violation. Each case announces the one
- * violation it causes in ir0_spin_expected_violations, so the checker
- * counts it instead of panicking: the counter moving and the announcement
- * being consumed prove the path that panics otherwise was taken.
+ * test builds) reports a D8 violation once and turns itself off; the
+ * runners fail on the report. Each case announces the one violation it
+ * causes in ir0_spin_expected_violations, so the checker only counts it:
+ * the counter moving and the announcement being consumed prove the path
+ * that reports otherwise was taken, and the checker stays on.
  */
 static ir0_spinlock_t ktest_outer = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static ir0_spinlock_t ktest_inner = IR0_SPINLOCK_INIT(IR0_LOCK_HEAP);
