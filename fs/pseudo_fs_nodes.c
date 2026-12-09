@@ -153,6 +153,9 @@ static const struct proc_sysctl proc_sys_kernel_core_pattern = {
     proc_sys_kernel_core_pattern_read, proc_sys_kernel_core_pattern_write
 };
 
+static const struct proc_sysctl proc_sys_kernel_pid_max = {
+    proc_sys_kernel_pid_max_read, proc_sys_kernel_pid_max_write
+};
 
 #if CONFIG_ENABLE_BLUETOOTH
 static const pseudo_fs_ops_t proc_bt_devices_ops = {
@@ -467,8 +470,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_sys_kernel_version_read);
     pseudo_fs_register("/proc", "sys/kernel/ostype", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_ostype_read);
-    pseudo_fs_register("/proc", "sys/kernel/pid_max", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_sys_kernel_pid_max_read);
+    pseudo_fs_register("/proc", "sys/kernel/pid_max", &proc_sysctl_ops,
+                       (void *)&proc_sys_kernel_pid_max);
     pseudo_fs_register("/proc", "sys/kernel/core_pattern", &proc_sysctl_ops,
                        (void *)&proc_sys_kernel_core_pattern);
     pseudo_fs_register("/proc", "sys/kernel/tainted", &proc_static_read_ops,

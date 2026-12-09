@@ -757,19 +757,6 @@ int proc_sys_kernel_version_read(char *buf, size_t count)
 }
 
 /*
- * /proc/sys/kernel/pid_max: one more than the largest pid. IR0 hands out
- * pids in increasing order without reuse, so the limit is that of pid_t.
- */
-int proc_sys_kernel_pid_max_read(char *buf, size_t count)
-{
-	int len = snprintf(buf, count, "%d\n", INT32_MAX);
-
-	if (len < 0)
-		return -EIO;
-	return len >= (int)count ? (int)count - 1 : len;
-}
-
-/*
  * /proc/sys/kernel/tainted: the Linux taint bitmask. IR0 has no module
  * loading, forced unloads or proprietary code, so nothing ever taints it.
  */
@@ -813,6 +800,29 @@ static int proc_sys_parse_ulong(const char *buf, size_t count,
 	while (*end == '\n' || *end == ' ' || *end == '\t')
 		end++;
 	return *end == '\0' ? 0 : -EINVAL;
+}
+
+/*
+ * /proc/sys/kernel/pid_max: one more than the largest pid the allocator
+ * hands out. Linux pid_table: proc_dointvec_minmax() between
+ * RESERVED_PIDS + 1 and PID_MAX_LIMIT.
+ */
+int proc_sys_kernel_pid_max_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, (unsigned long)pid_max);
+}
+
+int proc_sys_kernel_pid_max_write(const char *buf, size_t count)
+{
+	unsigned long v;
+	int err = proc_sys_parse_ulong(buf, count, &v);
+
+	if (err)
+		return err;
+	if (v < RESERVED_PIDS + 1 || v > PID_MAX_LIMIT)
+		return -EINVAL;
+	pid_max = (int)v;
+	return (int)count;
 }
 
 /* /proc/sys/fs/pipe-max-size: the largest F_SETPIPE_SZ without privilege. */

@@ -99,6 +99,7 @@ int proc_sys_kernel_osrelease_read(char *buf, size_t count);
 int proc_sys_kernel_version_read(char *buf, size_t count);
 int proc_sys_kernel_ostype_read(char *buf, size_t count);
 int proc_sys_kernel_pid_max_read(char *buf, size_t count);
+int proc_sys_kernel_pid_max_write(const char *buf, size_t count);
 int proc_sys_kernel_tainted_read(char *buf, size_t count);
 int proc_sys_fs_pipe_max_size_read(char *buf, size_t count);
 int proc_sys_fs_pipe_max_size_write(const char *buf, size_t count);

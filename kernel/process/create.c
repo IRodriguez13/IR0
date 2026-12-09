@@ -62,6 +62,11 @@ static process_t *create_task(void (*entry)(void), const char *name,
 
 	/* Basic process setup */
 	proc->task.pid = process_get_next_pid();
+	if (proc->task.pid < 0)
+	{
+		kfree(proc);
+		return NULL;
+	}
 	proc->tgid = proc->task.pid;
 	proc->sid = proc->task.pid;
 	proc->pgid = proc->task.pid;

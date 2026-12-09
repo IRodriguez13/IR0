@@ -88,6 +88,11 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	refcount_set(&child->usage, 2);
 
 	child_pid = process_get_next_pid();
+	if (child_pid < 0)
+	{
+		kfree(child);
+		return NULL;
+	}
 	child->task.priority = parent->task.priority;
 	child->task.state = TASK_READY;
 	child->oom_score_adj = parent->oom_score_adj;

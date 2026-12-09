@@ -852,7 +852,6 @@ static char g_text[16384];
 
 /*
  * procfs-sysctl: kernel.tainted, fs.pipe-max-size, the maps line format.
- * Writing kernel.pid_max and fs.pipe-user-pages-soft are larger work.
  */
 int ltp_procfs_sysctl(void)
 {
@@ -1528,5 +1527,77 @@ int ltp_cpu_clocks(void)
 	S1(SYS_close, p[1]);
 	EXPECT(conf_child_status(child, &status, WAIT_MS), child);
 	EXPECT_ERR(S2(SYS_clock_gettime, CPUCLOCK_ID(child, 2), &ts), EINVAL);
+	return CONF_PASS;
+}
+
+#define PID_MAX "/proc/sys/kernel/pid_max"
+
+/* A child that sleeps until @p reaches EOF; @setid 1 setpgid, 2 setsid. */
+static long pid_holder(const int *p, int setid)
+{
+	long pid = rt_fork();
+	char c;
+
+	if (pid != 0)
+		return pid;
+	S1(SYS_close, p[1]);
+	if (setid == 1)
+		S2(SYS_setpgid, 0, 0);
+	if (setid == 2)
+		S0(SYS_setsid);
+	if (setid && rt_fork() != 0)
+		rt_exit(0);
+	S3(SYS_read, p[0], &c, 1);
+	rt_exit(0);
+}
+
+/*
+ * pid-reuse (fork13, wait402): pids wrap at a writable pid_max (32768 at
+ * boot, root only, 301..4194304) to RESERVED_PIDS, skipping the pids still
+ * held by a task, a process group or a session; wait4(pid_max + 1) is
+ * ECHILD.
+ */
+int ltp_pid_max_wrap(void)
+{
+	long held[3] = { 0, 0, 0 };
+	long pid, prev = 0;
+	int p[2], status, i, j, wraps = 0;
+
+	CHECK(read_text(PID_MAX, g_text, 64) > 0);
+	CHECK(rt_streq(g_text, "32768\n"));
+	EXPECT_ERR(S4(SYS_wait4, 32769, 0, 0, 0), ECHILD);
+	EXPECT_ERR(write_text(PID_MAX, "300"), EINVAL);
+	EXPECT_ERR(write_text(PID_MAX, "4194305"), EINVAL);
+	EXPECT(write_text(PID_MAX, "4194304\n"), 8);
+	CHECK(read_text(PID_MAX, g_text, 64) > 0);
+	CHECK(rt_streq(g_text, "4194304\n"));
+	EXPECT(write_text(PID_MAX, "400"), 3);
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	/* Holders made after the first wrap sit in 300..399: a task, a
+	 * process group and a session whose leaders are gone. */
+	for (i = 0; i < 1200 && wraps < 3; i++)
+	{
+		for (j = 0; wraps == 1 && j < 3 && !held[2]; j++)
+		{
+			OK(held[j], pid_holder(p, j));
+			if (j)
+				EXPECT(conf_child_status(held[j], &status, WAIT_MS),
+				       held[j]);
+		}
+		OK(pid, rt_fork());
+		if (pid == 0)
+			rt_exit(0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if (pid < prev)
+			wraps++;
+		prev = pid;
+		CHECK(pid < 400 && (wraps == 0 || pid >= 300));
+		CHECK(pid != held[0] && pid != held[1] && pid != held[2]);
+	}
+	S1(SYS_close, p[1]);
+	S1(SYS_close, p[0]);
+	EXPECT(write_text(PID_MAX, "32768"), 5);
+	CHECK(wraps == 3);
+	EXPECT(conf_child_status(held[0], &status, WAIT_MS), held[0]);
 	return CONF_PASS;
 }
