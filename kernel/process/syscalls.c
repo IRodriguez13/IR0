@@ -51,6 +51,8 @@ _Static_assert(offsetof(siginfo_t, _sifields) == 16,
 #define PR_SET_TIMERSLACK 29
 #define PR_GET_TIMERSLACK 30
 #define PR_GET_NAME 16
+#define PR_SET_CHILD_SUBREAPER 36
+#define PR_GET_CHILD_SUBREAPER 37
 #define PR_SET_NO_NEW_PRIVS 38
 #define PR_GET_NO_NEW_PRIVS 39
 
@@ -1081,7 +1083,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 
 /*
  * sys_prctl — Linux prctl(2): pdeathsig, dumpable, keepcaps, name,
- * timer slack and no_new_privs.
+ * timer slack, child subreaper and no_new_privs.
  * PR_SET_NO_NEW_PRIVS is one-way: once set it cannot be cleared, and it makes
  * every later execve ignore set-user-ID / set-group-ID bits.
  */
@@ -1148,6 +1150,17 @@ int64_t sys_prctl(int option, unsigned long arg2, unsigned long arg3,
     return 0;
   case PR_GET_TIMERSLACK:
     return (int64_t)process_get_current()->timer_slack_ns;
+  case PR_SET_CHILD_SUBREAPER:
+    process_get_current()->is_child_subreaper = arg2 ? 1 : 0;
+    return 0;
+  case PR_GET_CHILD_SUBREAPER:
+    {
+      int word = process_get_current()->is_child_subreaper;
+
+      if (copy_to_user((void *)(uintptr_t)arg2, &word, sizeof(word)) != 0)
+        return -EFAULT;
+    }
+    return 0;
   case PR_SET_NO_NEW_PRIVS:
     if (arg2 != 1 || arg3 || arg4 || arg5)
       return -EINVAL;

@@ -37,15 +37,80 @@ static void process_send_pdeathsig(process_t *dying)
 	}
 }
 
+/*
+ * Tell @parent that its child @child exited: SIGCHLD, and wake a wait4
+ * blocked on it (Linux do_notify_parent()).
+ */
+static void process_notify_parent(process_t *parent, process_t *child)
+{
+	const struct process_exit_services *ops = process_exit_services();
+
+	if (ops && ops->notify_signal)
+		(void)ops->notify_signal(parent->task.pid, SIGCHLD);
+	if (parent->state == PROCESS_BLOCKED || process_wait_blocked(parent))
+		process_wait_wake_blocked_parent(parent, child);
+}
+
+/*
+ * Linux find_new_reaper(): the nearest live ancestor of @dying that set
+ * PR_SET_CHILD_SUBREAPER, or NULL when init adopts the orphans.
+ */
+static process_t *process_find_child_subreaper(const process_t *dying)
+{
+	pid_t ppid = dying->ppid;
+	int depth;
+
+	for (depth = 0; ppid > 1 && depth < pid_max; depth++)
+	{
+		process_t *p = process_find_by_pid(ppid);
+
+		if (!p || p == dying)
+			return NULL;
+		if (p->is_child_subreaper && process_is_alive(p))
+			return p;
+		ppid = p->ppid;
+	}
+	return NULL;
+}
+
+/*
+ * A subreaper adopts every child, zombies included, and is notified of
+ * each zombie so that its wait4 reaps them (Linux reparent_leader()).
+ */
+static void process_reparent_to_subreaper(process_t *dying, process_t *reaper)
+{
+	process_t *child;
+
+	for (child = process_list; child; child = child->next)
+	{
+		if (child == dying || child == reaper ||
+		    child->ppid != dying->task.pid)
+			continue;
+		child->ppid = reaper->task.pid;
+		if (process_lifecycle_exit_reportable(child))
+			process_notify_parent(reaper, child);
+	}
+}
+
 void process_reparent_children(process_t *dying_parent)
 {
 	process_t *init;
+	process_t *reaper;
 
 	if (!dying_parent)
 		return;
 
 	process_send_pdeathsig(dying_parent);
 
+	reaper = process_find_child_subreaper(dying_parent);
+	if (reaper)
+	{
+		process_reparent_to_subreaper(dying_parent, reaper);
+		return;
+	}
+
+	/* Init adopts the live children; the zombies are reaped here. */
+	process_reap_zombies(dying_parent);
 	init = process_find_by_pid(1);
 	if (!init || init == dying_parent || !process_is_alive(init))
 		init = NULL;
@@ -68,14 +133,7 @@ void process_notify_parent_of_exit(process_t *dying)
 			parent_state_before = parent->state;
 		if (parent && parent->state != PROCESS_ZOMBIE)
 		{
-			const struct process_exit_services *ops =
-				process_exit_services();
-
-			if (ops && ops->notify_signal)
-				(void)ops->notify_signal(parent->task.pid, SIGCHLD);
-			if (parent->state == PROCESS_BLOCKED ||
-			    process_wait_blocked(parent))
-				process_wait_wake_blocked_parent(parent, dying);
+			process_notify_parent(parent, dying);
 		}
 		else
 		{
@@ -84,18 +142,9 @@ void process_notify_parent_of_exit(process_t *dying)
 			parent = process_find_by_pid(1);
 			if (parent)
 			{
-				const struct process_exit_services *ops =
-					process_exit_services();
-
 				if (parent_state_before == -1)
 					parent_state_before = parent->state;
-				if (ops && ops->notify_signal)
-					(void)ops->notify_signal(parent->task.pid,
-								 SIGCHLD);
-				if (parent->state == PROCESS_BLOCKED ||
-				    process_wait_blocked(parent))
-					process_wait_wake_blocked_parent(parent,
-									 dying);
+				process_notify_parent(parent, dying);
 			}
 			else
 			{

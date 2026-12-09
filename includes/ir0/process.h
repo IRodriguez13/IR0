@@ -210,6 +210,11 @@ typedef struct process
 	/* prctl(PR_SET_KEEPCAPS): keep permitted caps when dropping root. */
 	uint8_t keep_caps;
 	/*
+	 * prctl(PR_SET_CHILD_SUBREAPER): orphaned descendants are reparented
+	 * here instead of to init. Fork starts the child at 0.
+	 */
+	uint8_t is_child_subreaper;
+	/*
 	 * prctl(PR_SET_PDEATHSIG). 0 means none. The child starts at 0
 	 * (fork zeroes the task); exec keeps the value.
 	 */
@@ -815,6 +820,11 @@ void process_lifecycle_publish_reaped(process_t *process);
 int process_lifecycle_prepare_reap(const process_t *process);
 size_t process_lifecycle_reparent(process_t *head, process_t *dying,
 				  process_t *adopter);
+/*
+ * Linux forget_original_parent(): the nearest child subreaper ancestor
+ * adopts the children of @dying_parent, zombies included; otherwise init
+ * adopts the live ones and the zombies are reaped.
+ */
 void process_reparent_children(process_t *dying_parent);
 
 /*

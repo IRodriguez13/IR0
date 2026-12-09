@@ -35,7 +35,6 @@ void process_pre_zombie_teardown(process_t *dying)
 	if (!dying)
 		return;
 
-	process_reap_zombies(dying);
 	process_reparent_children(dying);
 	process_resources_release_on_exit(dying);
 }

@@ -1601,3 +1601,76 @@ int ltp_pid_max_wrap(void)
 	EXPECT(conf_child_status(held[0], &status, WAIT_MS), held[0]);
 	return CONF_PASS;
 }
+
+#define PR_SET_CHILD_SUBREAPER_ 36
+#define PR_GET_CHILD_SUBREAPER_ 37
+
+/* The middle child of ltp_child_subreaper: two orphans, one a zombie. */
+static int subreaper_middle(const int *p, long self)
+{
+	static char path[32];
+	long zombie, end;
+	int v = -1;
+	char c;
+
+	if (S2(SYS_prctl, PR_GET_CHILD_SUBREAPER_, &v) != 0 || v != 0)
+		return 3;
+	if (rt_fork() == 0)
+	{
+		S1(SYS_close, p[1]);
+		S3(SYS_read, p[0], &c, 1);
+		rt_exit(S0(SYS_getppid) == self ? 7 : 8);
+	}
+	zombie = rt_fork();
+	if (zombie == 0)
+		rt_exit(9);
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/");
+	rt_catn(path, sizeof(path), zombie);
+	rt_cat(path, sizeof(path), "/stat");
+	end = rt_now_ms() + WAIT_MS;
+	while (proc_state(path) != 'Z' && rt_now_ms() < end)
+		rt_sleep_ms(2);
+	return proc_state(path) == 'Z' ? 0 : 4;
+}
+
+/* wait4(-1) for up to WAIT_MS: the pid, -ECHILD or -ETIMEDOUT. */
+static long wait_any(int *status)
+{
+	long end = rt_now_ms() + WAIT_MS;
+	long r;
+
+	while ((r = rt_wait(-1, status, WNOHANG)) == 0 && rt_now_ms() < end)
+		rt_sleep_ms(2);
+	return r == 0 ? -ETIMEDOUT : r;
+}
+
+/*
+ * prctl-caps (prctl03): PR_SET_CHILD_SUBREAPER makes the caller adopt the
+ * orphans of its descendants, a zombie one too; the flag is not inherited.
+ */
+int ltp_child_subreaper(void)
+{
+	long self, mid;
+	int p[2], status, v = -1;
+
+	OK(self, S0(SYS_getpid));
+	EXPECT(S2(SYS_prctl, PR_GET_CHILD_SUBREAPER_, &v), 0);
+	EXPECT(v, 0);
+	EXPECT(S2(SYS_prctl, PR_SET_CHILD_SUBREAPER_, 2), 0);
+	EXPECT(S2(SYS_prctl, PR_GET_CHILD_SUBREAPER_, &v), 0);
+	EXPECT(v, 1);
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	OK(mid, rt_fork());
+	if (mid == 0)
+		rt_exit(subreaper_middle(p, self));
+	S1(SYS_close, p[0]);
+	EXPECT(conf_child_status(mid, &status, WAIT_MS), mid);
+	EXPECT(status, 0);
+	CHECK(wait_any(&status) > 0 && RT_EXITCODE(status) == 9);
+	S1(SYS_close, p[1]);
+	CHECK(wait_any(&status) > 0 && RT_EXITCODE(status) == 7);
+	EXPECT(wait_any(&status), -ECHILD);
+	EXPECT(S2(SYS_prctl, PR_SET_CHILD_SUBREAPER_, 0), 0);
+	return CONF_PASS;
+}
