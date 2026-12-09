@@ -869,6 +869,64 @@ int dir_chdir_getcwd(void)
 	return CONF_PASS;
 }
 
+/* 14 bytes, the MINIX root disk's longest name. */
+#define DEEP_NAME "deep_level_dir"
+#define DEEP_LEVELS 48
+
+/*
+ * Linux keeps the cwd as a path reference (fs_struct), so it has no length
+ * of its own: 48 nested directories of 14-byte names make a 720-byte cwd,
+ * then getcwd() and relative names at the bottom, and back up. Every
+ * relative name still costs a walk from "/" in IR0's name-keyed VFS, so
+ * the depth stays well under the case timeout.
+ */
+int dir_chdir_deep(void)
+{
+	static char before[4096];
+	static char deep[4096];
+	char small[64];
+	struct stat st;
+	long n;
+	long m;
+	long fd;
+	int i;
+
+	OK(n, S2(SYS_getcwd, before, sizeof(before)));
+	for (i = 0; i < DEEP_LEVELS; i++)
+	{
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, DEEP_NAME, 0755), 0);
+		EXPECT(S1(SYS_chdir, DEEP_NAME), 0);
+	}
+	OK(m, S2(SYS_getcwd, deep, sizeof(deep)));
+	EXPECT(m, n + DEEP_LEVELS * (long)rt_strlen("/" DEEP_NAME));
+	CHECK(rt_memeq(deep, before, (size_t)n - 1));
+	CHECK(rt_streq(deep + m - 1 - (long)rt_strlen("/" DEEP_NAME),
+		       "/" DEEP_NAME));
+	EXPECT_ERR(S2(SYS_getcwd, small, sizeof(small)), ERANGE);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_CREAT | O_RDWR, 0644));
+	EXPECT(S3(SYS_write, fd, "deep", 4), 4);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "../" DEEP_NAME "/f", &st, 0), 0);
+	EXPECT((long)st.st_size, 4);
+	/* The same file by its absolute name. */
+	CHECK(m + 2 <= (long)sizeof(deep));
+	deep[m - 1] = '/';
+	deep[m] = 'f';
+	deep[m + 1] = '\0';
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, deep, &st, 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "f", 0), 0);
+
+	for (i = 0; i < DEEP_LEVELS; i++)
+	{
+		EXPECT(S1(SYS_chdir, ".."), 0);
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, DEEP_NAME, AT_REMOVEDIR), 0);
+	}
+	OK(m, S2(SYS_getcwd, deep, sizeof(deep)));
+	CHECK(rt_streq(deep, before));
+	return CONF_PASS;
+}
+
 int dir_openat_dirfd(void)
 {
 	struct stat st;
