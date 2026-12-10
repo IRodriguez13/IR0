@@ -927,6 +927,78 @@ int dir_chdir_deep(void)
 	return CONF_PASS;
 }
 
+/*
+ * An open file keeps its whole name (Linux struct file f_path): at the
+ * bottom of DEEP_LEVELS, /proc/self/fd/N reads back the file's absolute
+ * name, a link through it works (LTP openat03 test 3, on a tmpfs like its
+ * TMPDIR: the link goes by inode), and a directory fd works for fchdir()
+ * and openat().
+ */
+int dir_deep_fd_paths(void)
+{
+	static char top[4096];
+	static char deep[4096];
+	static char want[4096];
+	static char link[4096];
+	char proc[64];
+	struct stat st;
+	long n;
+	long fd;
+	long dfd;
+	int i;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, "/proc/self", &st, 0) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	}
+	OK(n, S2(SYS_getcwd, top, sizeof(top) - 8));
+	rt_cat(top, sizeof(top), "/t");
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S5(SYS_mount, "tmpfs", top, "tmpfs", 0, 0), 0);
+	EXPECT(S1(SYS_chdir, "t"), 0);
+	for (i = 0; i < DEEP_LEVELS; i++)
+	{
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, DEEP_NAME, 0755), 0);
+		EXPECT(S1(SYS_chdir, DEEP_NAME), 0);
+	}
+	OK(n, S2(SYS_getcwd, deep, sizeof(deep)));
+	want[0] = '\0';
+	rt_cat(want, sizeof(want), deep);
+	rt_cat(want, sizeof(want), "/f");
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_CREAT | O_RDWR, 0644));
+	proc[0] = '\0';
+	rt_cat(proc, sizeof(proc), "/proc/self/fd/");
+	rt_catn(proc, sizeof(proc), fd);
+	OK(n, S4(SYS_readlinkat, AT_FDCWD, proc, link, sizeof(link) - 1));
+	link[n] = '\0';
+	CHECK(rt_streq(link, want));
+	EXPECT(S5(SYS_linkat, AT_FDCWD, proc, AT_FDCWD, "g", AT_SYMLINK_FOLLOW), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "g", &st, 0), 0);
+	EXPECT((long)st.st_nlink, 2);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(dfd, S4(SYS_openat, AT_FDCWD, ".", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S1(SYS_chdir, "/"), 0);
+	OK(fd, S4(SYS_openat, dfd, "h", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_fchdir, dfd), 0);
+	OK(n, S2(SYS_getcwd, link, sizeof(link)));
+	CHECK(rt_streq(link, deep));
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "h", &st, 0), 0);
+	EXPECT(S1(SYS_close, dfd), 0);
+
+	/* A cwd inside a mount keeps it busy (Linux do_umount()). */
+	EXPECT_ERR(S2(SYS_umount2, top, 0), EBUSY);
+	EXPECT(S1(SYS_chdir, top), 0);
+	/* Its root too: the mount counts the reference, not the inode. */
+	EXPECT_ERR(S2(SYS_umount2, top, 0), EBUSY);
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S2(SYS_umount2, top, 0), 0);
+	return CONF_PASS;
+}
+
 int dir_openat_dirfd(void)
 {
 	struct stat st;
