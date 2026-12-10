@@ -366,6 +366,31 @@ static int probe(int argc, char **argv)
 		       (int)((e >> v) & 1) << 3 |
 		       ((p & 0x1ffffffffffUL) == 0x1ffffffffffUL) << 4;
 	}
+	if (rt_streq(argv[2], "links") && argc == 5)
+	{
+		/* exe is argv[4], cwd is getcwd(), root is "/". */
+		static char a[4096];
+		static char b[4096];
+		long n;
+
+		n = S4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", a, sizeof(a) - 1);
+		if (n < 0)
+			return 3;
+		a[n] = '\0';
+		if (!rt_streq(a, argv[4]))
+			return 4;
+		n = S4(SYS_readlinkat, AT_FDCWD, "/proc/self/cwd", a, sizeof(a) - 1);
+		if (n < 0)
+			return 5;
+		a[n] = '\0';
+		if (S2(SYS_getcwd, b, sizeof(b)) <= 0 || !rt_streq(a, b))
+			return 6;
+		n = S4(SYS_readlinkat, AT_FDCWD, "/proc/self/root", a, sizeof(a) - 1);
+		if (n < 0)
+			return 7;
+		a[n] = '\0';
+		return rt_streq(a, "/") ? 0 : 8;
+	}
 	return 98;
 }
 

@@ -12,6 +12,7 @@
 
 #include "conf.h"
 
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <time.h>
 
@@ -359,6 +360,57 @@ static long exec_probe(const char *mode, long arg, const char *extra)
 		return -1000 - RT_TERMSIG(status);
 	return RT_EXITCODE(status);
 }
+
+/*
+ * /proc/self/exe is the whole name execve() ran, and /proc/self/cwd and
+ * /proc/self/root are the task's cwd and root (Linux proc_exe_link(),
+ * proc_cwd_link(), proc_root_link()), however deep: this image runs
+ * again from the bottom of 128 nested directories and checks them.
+ */
+int proc_deep_exe_cwd_links(void)
+{
+	static char path[4096];
+	struct stat st;
+	char *argv[6];
+	int status = 0;
+	long pid;
+	long ret;
+	int i;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, "/proc/self", &st, 0) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	}
+	for (i = 0; i < 128; i++)
+	{
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, "deep_level_", 0755), 0);
+		EXPECT(S1(SYS_chdir, "deep_level_"), 0);
+	}
+	CHECK(S2(SYS_getcwd, path, sizeof(path) - 8) > 0);
+	rt_cat(path, sizeof(path), "/c");
+	EXPECT(S5(SYS_linkat, AT_FDCWD, conf_self, AT_FDCWD, "c", 0), 0);
+	argv[0] = path;
+	argv[1] = (char *)"--probe";
+	argv[2] = (char *)"links";
+	argv[3] = (char *)"0";
+	argv[4] = path;
+	argv[5] = 0;
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		ret = S3(SYS_execve, path, argv, 0);
+		rt_exit(ret == -ENAMETOOLONG ? 122 : 121);
+	}
+	ret = conf_child_status(pid, &status, WAIT_MS);
+	EXPECT(ret, pid);
+	CHECK(RT_EXITED(status));
+	EXPECT((long)RT_EXITCODE(status), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "c", 0), 0);
+	return CONF_PASS;
+}
+
 
 int proc_exec_exit_status(void)
 {
