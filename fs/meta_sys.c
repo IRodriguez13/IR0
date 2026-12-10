@@ -145,7 +145,7 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
   }
   else
   {
-    rc = vfs_stat(fd_table[fd].path, &kst);
+    rc = vfs_stat(fd_entry_path(&fd_table[fd]), &kst);
     if (rc != 0)
       return rc;
   }
@@ -469,7 +469,7 @@ int64_t sys_fchmod(int fd, mode_t mode)
     return -EBADF;
 
   fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use || fd_table[fd].path[0] == '\0')
+  if (!fd_table || !fd_table[fd].in_use || fd_entry_path(&fd_table[fd])[0] == '\0')
     return -EBADF;
 
   rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
@@ -500,7 +500,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
     return -EBADF;
 
   fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use || fd_table[fd].path[0] == '\0')
+  if (!fd_table || !fd_table[fd].in_use || fd_entry_path(&fd_table[fd])[0] == '\0')
     return -EBADF;
 
   rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
@@ -599,7 +599,7 @@ int64_t sys_fchdir(int fd)
   if (fd_table[fd].is_pipe || fd_table[fd].is_socket)
     return -EBADF;
 
-  if (fd_table[fd].path[0] == '\0')
+  if (fd_entry_path(&fd_table[fd])[0] == '\0')
     return -EBADF;
 
   /*
@@ -607,5 +607,5 @@ int64_t sys_fchdir(int fd)
    * pointers with -EFAULT, so fchdir(2) must not go through it: it would
    * fail on every valid directory fd and leave the cwd unchanged.
    */
-  return ir0_chdir_resolved(fd_table[fd].path);
+  return ir0_chdir_resolved(fd_entry_path(&fd_table[fd]));
 }

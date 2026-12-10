@@ -21,6 +21,7 @@
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
+#include <ir0/fd_get.h>
 #include <ir0/path.h>
 #include <ir0/path_user.h>
 #include <ir0/fs_struct.h>
@@ -413,7 +414,7 @@ static int64_t linkat_open_file(int fd, const char *new_resolved)
   f = (struct vfs_file *)e->vfs_file;
   if (f->inode)
     return vfs_link_inode(f->inode, new_resolved);
-  return vfs_link(e->path, new_resolved);
+  return vfs_link(fd_entry_path(e), new_resolved);
 }
 
 /*
@@ -875,7 +876,7 @@ int64_t sys_ftruncate(int fd, off_t length)
   if (fd <= 2 && !fd_table[fd].vfs_file && !fd_table[fd].is_devfs)
     return -EINVAL;
 
-  path = fd_table[fd].path;
+  path = fd_entry_path(&fd_table[fd]);
   if (!fd_table[fd].vfs_file || !path || path[0] != '/')
     return -EBADF;
 
@@ -928,7 +929,7 @@ int64_t sys_fstatfs(int fd, void *buf)
 	if (!fd_table || !fd_table[fd].in_use)
 		return -EBADF;
 
-	path = fd_table[fd].path;
+	path = fd_entry_path(&fd_table[fd]);
 	if (!path || path[0] != '/')
 		return -EBADF;
 

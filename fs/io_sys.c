@@ -1444,7 +1444,7 @@ int64_t sys_lseek(int fd, off_t offset, int whence)
   {
     stat_t st;
 
-    if (vfs_stat(e->path, &st) != 0)
+    if (vfs_stat(fd_entry_path(e), &st) != 0)
     {
       ret = -EBADF;
       goto out;

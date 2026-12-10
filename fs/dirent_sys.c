@@ -205,7 +205,7 @@ static const char *fs_fd_resolved_dir_path(int fd, char *buf, size_t bufsz)
       !fd_table[fd].in_use)
     return NULL;
 
-  path = fd_table[fd].path;
+  path = fd_entry_path(&fd_table[fd]);
   if (!path || path[0] == '\0')
   {
     struct vfs_file *vf = (struct vfs_file *)fd_table[fd].vfs_file;

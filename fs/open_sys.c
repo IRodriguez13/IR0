@@ -21,14 +21,14 @@ static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
   fdt = get_process_fd_table();
   if (!fdt || dirfd < 0 || dirfd >= ir0_fd_span() || !fdt[dirfd].in_use)
     return -EBADF;
-  if (fdt[dirfd].path[0] != '/')
+  if (fd_entry_path(&fdt[dirfd])[0] != '/')
     return -EBADF;
-  if (vfs_stat(fdt[dirfd].path, &st) != 0)
+  if (vfs_stat(fd_entry_path(&fdt[dirfd]), &st) != 0)
     return -ENOTDIR;
   if (!S_ISDIR(st.st_mode))
     return -ENOTDIR;
 
-  strncpy(base, fdt[dirfd].path, base_sz - 1);
+  strncpy(base, fd_entry_path(&fdt[dirfd]), base_sz - 1);
   base[base_sz - 1] = '\0';
   return 0;
 }
@@ -773,13 +773,13 @@ int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
     return -EBADF;
 
   fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[dirfd].in_use || fd_table[dirfd].path[0] == '\0')
+  if (!fd_table || !fd_table[dirfd].in_use || fd_entry_path(&fd_table[dirfd])[0] == '\0')
     return -EBADF;
 
-  if (strlen(fd_table[dirfd].path) >= resolved_sz)
+  if (strlen(fd_entry_path(&fd_table[dirfd])) >= resolved_sz)
     return -ENAMETOOLONG;
 
-  memcpy(resolved, fd_table[dirfd].path, strlen(fd_table[dirfd].path) + 1);
+  memcpy(resolved, fd_entry_path(&fd_table[dirfd]), strlen(fd_entry_path(&fd_table[dirfd])) + 1);
   return 0;
 }
 

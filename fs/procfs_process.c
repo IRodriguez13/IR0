@@ -10,6 +10,7 @@
 #include "procfs_internal.h"
 #include <ir0/signals.h>
 #include <ir0/console.h>
+#include <ir0/fd_get.h>
 
 
 /*
@@ -1274,8 +1275,8 @@ static int proc_fd_entry_target(const fd_entry_t *ent, char *buf, size_t count)
 	if (!ent || !ent->in_use)
 		return -ENOENT;
 
-	if (ent->path[0] != '\0')
-		return snprintf(buf, count, "%s", ent->path);
+	if (fd_entry_path(ent)[0] != '\0')
+		return snprintf(buf, count, "%s", fd_entry_path(ent));
 	if (ent->is_pipe)
 		return snprintf(buf, count, "[pipe]");
 	if (ent->is_socket)

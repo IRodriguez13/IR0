@@ -16,6 +16,7 @@
 
 #include <ir0/fd_types.h>
 #include <ir0/files_struct.h>
+#include <ir0/vfs_file.h>
 
 struct process;
 
@@ -46,4 +47,17 @@ static inline int fd_entry_is_redirected(const fd_entry_t *e)
 	if (e->vfs_file)
 		return 1;
 	return 0;
+}
+
+/*
+ * The name @e was opened by. An open file keeps its whole name in its
+ * struct vfs_file (Linux f_path, up to IR0_VFS_PATH_MAX); pipes, sockets,
+ * devices and the anonymous fds keep a short one in @e->path.
+ */
+static inline const char *fd_entry_path(const fd_entry_t *e)
+{
+	if (e->vfs_file && !e->is_pipe && !e->is_socket && !e->is_devfs &&
+	    !e->is_epoll && !e->is_memfd && !e->is_eventfd && !e->is_timerfd)
+		return ((const struct vfs_file *)e->vfs_file)->path;
+	return e->path;
 }

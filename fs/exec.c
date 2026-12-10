@@ -18,6 +18,7 @@
 #include <ir0/paging.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
+#include <ir0/fd_get.h>
 #include <ir0/sysv_shm.h>
 #include <ir0/copy_user.h>
 #include <ir0/elf_loader.h>
@@ -397,7 +398,7 @@ int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],
 		return -EBADF;
 	fd_table = get_process_fd_table();
 	if (!fd_table || !fd_table[dirfd].in_use ||
-	    fd_table[dirfd].path[0] == '\0')
+	    fd_entry_path(&fd_table[dirfd])[0] == '\0')
 		return -EBADF;
-	return sys_exec(fd_table[dirfd].path, argv, envp);
+	return sys_exec(fd_entry_path(&fd_table[dirfd]), argv, envp);
 }
