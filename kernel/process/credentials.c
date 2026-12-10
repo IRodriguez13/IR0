@@ -24,7 +24,6 @@ const struct ir0_task_cred *ir0_current_cred(void)
         .egid = 0,
         .umask = 0022,
         .pid = 0,
-        .cwd = "/",
         .groups = NULL,
         .ngroups = 0,
     };
@@ -38,7 +37,6 @@ const struct ir0_task_cred *ir0_current_cred(void)
     cred.egid = (gid_t)process_get_current()->egid;
     cred.umask = (mode_t)process_get_current()->umask;
     cred.pid = process_get_current()->task.pid;
-    cred.cwd = process_get_current()->cwd;
     cred.groups = process_get_current()->groups;
     cred.ngroups = (int)process_get_current()->ngroups;
 

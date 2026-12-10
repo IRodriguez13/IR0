@@ -1,0 +1,263 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: fs_struct.c
+ * Description: The root and the current directory of a task as path
+ *              references, shared under CLONE_FS (Linux fs/fs_struct.c),
+ *              and their names (Linux fs/d_path.c).
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#include <ir0/fs_struct.h>
+#include <ir0/clone.h>
+#include <ir0/dcache.h>
+#include <ir0/errno.h>
+#include <ir0/kmem.h>
+#include <ir0/process.h>
+#include <ir0/spinlock.h>
+#include <string.h>
+#include "vfs.h"
+#include "vfs_internal.h"
+
+/*
+ * Guards every task's ->fs and the root and pwd of every fs_struct.
+ * dget() nests inside it; dput() never does (it may free an inode).
+ */
+static ir0_spinlock_t fs_struct_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
+
+void path_get(const struct path *path)
+{
+	dget(path->dentry);
+	mntget(path->mnt);
+}
+
+void path_put(struct path *path)
+{
+	dput(path->dentry);
+	mntput(path->mnt);
+	path->dentry = NULL;
+	path->mnt = NULL;
+}
+
+static void fs_put(struct fs_struct *fs)
+{
+	if (!fs || !refcount_dec_and_test(&fs->users))
+		return;
+	path_put(&fs->root);
+	path_put(&fs->pwd);
+	kfree(fs);
+}
+
+int process_fs_clone(process_t *child, process_t *parent,
+		     unsigned long clone_flags)
+{
+	struct fs_struct *fs = NULL;
+	unsigned long flags;
+
+	if (!child)
+		return -EINVAL;
+	if (clone_flags & CLONE_FS)
+	{
+		flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+		if (parent && parent->fs)
+		{
+			fs = parent->fs;
+			refcount_inc(&fs->users);
+		}
+		ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+		if (fs)
+		{
+			child->fs = fs;
+			return 0;
+		}
+	}
+
+	/* Linux copy_fs_struct(). */
+	fs = kcalloc(1, sizeof(*fs));
+	if (!fs)
+		return -ENOMEM;
+	refcount_set(&fs->users, 1);
+	flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+	if (parent && parent->fs)
+	{
+		fs->root = parent->fs->root;
+		fs->pwd = parent->fs->pwd;
+		path_get(&fs->root);
+		path_get(&fs->pwd);
+	}
+	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+	child->fs = fs;
+	return 0;
+}
+
+void exit_fs(process_t *p)
+{
+	struct fs_struct *fs;
+	unsigned long flags;
+
+	if (!p)
+		return;
+	flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+	fs = p->fs;
+	p->fs = NULL;
+	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+	fs_put(fs);
+}
+
+static void get_fs_path(process_t *p, int pwd, struct path *out)
+{
+	unsigned long flags;
+
+	out->mnt = NULL;
+	out->dentry = NULL;
+	flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+	if (p && p->fs)
+	{
+		*out = pwd ? p->fs->pwd : p->fs->root;
+		path_get(out);
+	}
+	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+}
+
+void get_fs_pwd(process_t *p, struct path *pwd)
+{
+	get_fs_path(p, 1, pwd);
+}
+
+void get_fs_root(process_t *p, struct path *root)
+{
+	get_fs_path(p, 0, root);
+}
+
+static void set_fs_path(int pwd, const struct path *path)
+{
+	process_t *p = process_get_current();
+	struct path old = *path;
+	unsigned long flags;
+
+	path_get(path);
+	flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+	if (p && p->fs)
+	{
+		struct path *slot = pwd ? &p->fs->pwd : &p->fs->root;
+
+		old = *slot;
+		*slot = *path;
+	}
+	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+	path_put(&old);
+}
+
+void set_fs_pwd(const struct path *path)
+{
+	set_fs_path(1, path);
+}
+
+void set_fs_root(const struct path *path)
+{
+	set_fs_path(0, path);
+}
+
+/*
+ * Built from the end of @buf: the names from @path up to the root of its
+ * mount, then the mount's place in the tree. The fs-op lock keeps the
+ * mount table (pivot_root renames mounts) still; the references keep the
+ * dentry chain.
+ */
+int d_absolute_path(const struct path *path, char *buf, size_t size)
+{
+	const struct dentry *d;
+	const char *mp = "/";
+	size_t pos = size;
+	size_t mlen;
+	int ret = 0;
+
+	if (!buf || size < 2)
+		return -ENAMETOOLONG;
+	buf[--pos] = '\0';
+	vfs_fs_op_acquire();
+	if (path->mnt && path->dentry)
+	{
+		for (d = path->dentry; d != path->mnt->mnt_root && d->d_parent;
+		     d = d->d_parent)
+		{
+			if (pos < d->d_namelen + 1)
+			{
+				ret = -ENAMETOOLONG;
+				goto out;
+			}
+			pos -= d->d_namelen;
+			memcpy(buf + pos, d->d_name, d->d_namelen);
+			buf[--pos] = '/';
+		}
+		mp = path->mnt->path;
+	}
+	mlen = strlen(mp);
+	/* "/" followed by names is already their leading slash. */
+	if (mlen == 1 && pos < size - 1)
+		mlen = 0;
+	if (pos < mlen)
+	{
+		ret = -ENAMETOOLONG;
+		goto out;
+	}
+	pos -= mlen;
+	memcpy(buf + pos, mp, mlen);
+out:
+	vfs_fs_op_release();
+	if (ret != 0)
+		return ret;
+	memmove(buf, buf + pos, size - pos);
+	return (int)(size - pos - 1);
+}
+
+static int fs_name(int pwd, char *buf, size_t size)
+{
+	struct path path;
+	int ret;
+
+	get_fs_path(process_get_current(), pwd, &path);
+	ret = d_absolute_path(&path, buf, size);
+	path_put(&path);
+	return ret;
+}
+
+int fs_pwd_name(char *buf, size_t size)
+{
+	return fs_name(1, buf, size);
+}
+
+int fs_root_name(char *buf, size_t size)
+{
+	return fs_name(0, buf, size);
+}
+
+int d_path(const struct path *path, char *buf, size_t size)
+{
+	char *root __free(kfree) = kmalloc(VFS_PATH_MAX);
+	int len;
+	int rlen;
+
+	if (!root)
+		return -ENOMEM;
+	len = d_absolute_path(path, buf, size);
+	if (len < 0)
+		return len;
+	rlen = fs_root_name(root, VFS_PATH_MAX);
+	if (rlen <= 1)
+		return len;
+	if (len == rlen && memcmp(buf, root, (size_t)rlen) == 0)
+	{
+		buf[1] = '\0';
+		return 1;
+	}
+	if (len > rlen && memcmp(buf, root, (size_t)rlen) == 0 &&
+	    buf[rlen] == '/')
+	{
+		memmove(buf, buf + rlen, (size_t)(len - rlen) + 1);
+		return len - rlen;
+	}
+	return len;
+}

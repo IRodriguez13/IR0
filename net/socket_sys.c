@@ -103,9 +103,8 @@ static int unix_addr_get(union sock_kaddr *k, socklen_t len,
 	plen = strlen(k->sun.sun_path);
 	memcpy(ua->sun_path, k->sun.sun_path, plen);
 	ua->sun_len = offsetof(struct sockaddr_un, sun_path) + plen + 1;
-	rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, k->sun.sun_path, resolved,
-				  sizeof(resolved), process_get_current()->cwd,
-				  process_get_current()->root);
+	rc = ir0_resolve_kpath_at(NULL, k->sun.sun_path, resolved,
+				  sizeof(resolved));
 	if (rc != 0)
 		return rc;
 	plen = strlen(resolved);

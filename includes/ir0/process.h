@@ -43,6 +43,7 @@
 #endif
 
 struct robust_list_head;
+struct fs_struct;
 
 /*
  * One handler table (Linux sighand_struct). refcount is the number of tasks
@@ -254,10 +255,8 @@ typedef struct process
 	uint64_t stime;
 	struct robust_list_head *robust_list;
 	
-	/* Current working directory (host-absolute). */
-	char cwd[256];
-	/* chroot(2) root (host-absolute); "/" = no jail. Inherited on fork. */
-	char root[256];
+	/* Root and current directory (Linux fs_struct), shared under CLONE_FS. */
+	struct fs_struct *fs;
 	
 	/* Process command name (for ps) */
 	char comm[16]; /* Process command name (max 15 chars + null) */

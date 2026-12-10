@@ -55,6 +55,9 @@ void test_path_resolve_at(void)
 
 	memset(long_path, 'b', sizeof(long_path));
 	long_path[0] = '/';
+	/* A parent longer than the buffer fails; it is never cut. */
+	long_path[sizeof(long_path) - 3] = '/';
+	long_path[sizeof(long_path) - 2] = 'x';
 	long_path[sizeof(long_path) - 1] = '\0';
 	TEST_BEGIN("path_parent_rejects_truncation");
 	ASSERT_EQ(get_parent_path(long_path, resolved, sizeof(resolved)), -1);

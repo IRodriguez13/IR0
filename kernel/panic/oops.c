@@ -557,9 +557,6 @@ static void dump_process_context(void)
 	klog_print("/");
 	klog_u32_dec((uint32_t)process_get_current()->sgid);
 	klog_print("\n");
-	klog_print("cwd: ");
-	klog_print(process_get_current()->cwd[0] ? process_get_current()->cwd : "(none)");
-	klog_print("\n");
     }
     else
     {

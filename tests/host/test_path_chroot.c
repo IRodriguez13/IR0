@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: test_path_chroot.c
- * Description: Host test — chroot root apply / under / getcwd strip
+ * Description: Host test — chroot root apply, parent of a long name
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -41,26 +41,25 @@ void test_path_chroot(void)
 	ASSERT_STR_EQ(out, "/jail/etc");
 	TEST_END();
 
-	TEST_BEGIN("path_chroot_under_root");
-	ASSERT_EQ(ir0_path_under_root("/jail", "/jail"), 1);
-	ASSERT_EQ(ir0_path_under_root("/jail", "/jail/tmp"), 1);
-	ASSERT_EQ(ir0_path_under_root("/jail", "/jailx"), 0);
-	ASSERT_EQ(ir0_path_under_root("/jail", "/other"), 0);
-	ASSERT_EQ(ir0_path_under_root("/", "/anything"), 1);
-	TEST_END();
+	TEST_BEGIN("path_parent_long_name");
+	{
+		static char longp[1024];
+		static char parent[1024];
+		size_t i;
 
-	TEST_BEGIN("path_chroot_getcwd_visible");
-	rc = ir0_path_getcwd_visible("/jail", "/jail", out, sizeof(out));
-	ASSERT_EQ(rc, 0);
-	ASSERT_STR_EQ(out, "/");
-	rc = ir0_path_getcwd_visible("/jail", "/jail/tmp", out, sizeof(out));
-	ASSERT_EQ(rc, 0);
-	ASSERT_STR_EQ(out, "/tmp");
-	rc = ir0_path_getcwd_visible("/jail", "/home", out, sizeof(out));
-	ASSERT_EQ(rc, 0);
-	ASSERT_STR_EQ(out, "/home");
-	rc = ir0_path_getcwd_visible("/", "/home/ivan", out, sizeof(out));
-	ASSERT_EQ(rc, 0);
-	ASSERT_STR_EQ(out, "/home/ivan");
+		/* 100 levels of "/dir_" (500 bytes): no 256-byte copy on the way. */
+		for (i = 0; i < 100; i++)
+			memcpy(longp + i * 5, "/dir_", 5);
+		memcpy(longp + 500, "/f", 3);
+		ASSERT_EQ(get_parent_path(longp, parent, sizeof(parent)), 0);
+		ASSERT_EQ((int)strlen(parent), 500);
+		ASSERT_EQ(get_parent_path(longp, parent, 100), -1);
+		ASSERT_EQ(get_parent_path("/a/b//", parent, sizeof(parent)), 0);
+		ASSERT_STR_EQ(parent, "/a");
+		ASSERT_EQ(get_parent_path("/a", parent, sizeof(parent)), 0);
+		ASSERT_STR_EQ(parent, "/");
+		ASSERT_EQ(get_parent_path("a", parent, sizeof(parent)), 0);
+		ASSERT_STR_EQ(parent, ".");
+	}
 	TEST_END();
 }

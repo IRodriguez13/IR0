@@ -146,45 +146,31 @@ int is_absolute_path(const char *path)
 
 int get_parent_path(const char *path, char *dest, size_t size)
 {
+    size_t len;
+    size_t parent_len;
+
     if (!path || !dest || size == 0)
         return -1;
 
-    // Special case: root directory
-    if (strcmp(path, "/") == 0)
+    /* Without its trailing slashes ("/" stays "/"). */
+    len = strlen(path);
+    while (len > 1 && path[len - 1] == '/')
+        len--;
+
+    /* The last slash: none is the current directory, the first is "/". */
+    parent_len = len;
+    while (parent_len > 0 && path[parent_len - 1] != '/')
+        parent_len--;
+    if (parent_len == 0)
     {
-        if (size < 2)
-            return -1;
-        dest[0] = '/';
-        dest[1] = '\0';
-        return 0;
-    }
-
-    // Copy path. Truncating here would resolve the parent of another path.
-    char temp[256];
-    if (strlen(path) >= sizeof(temp))
-        return -1;
-    strncpy(temp, path, sizeof(temp) - 1);
-    temp[sizeof(temp) - 1] = '\0';
-
-    // Remove trailing slashes
-    size_t len = strlen(temp);
-    while (len > 1 && temp[len - 1] == '/')
-        temp[--len] = '\0';
-
-    // Find last slash
-    char *last_slash = strrchr(temp, '/');
-    if (!last_slash)
-    {
-        // No slash found, use current directory
         if (size < 2)
             return -1;
         dest[0] = '.';
         dest[1] = '\0';
         return 0;
     }
-
-    // Special case: path starts with slash
-    if (last_slash == temp)
+    parent_len--;
+    if (parent_len == 0 || len == 1)
     {
         if (size < 2)
             return -1;
@@ -193,12 +179,10 @@ int get_parent_path(const char *path, char *dest, size_t size)
         return 0;
     }
 
-    // Get parent directory
-    size_t parent_len = last_slash - temp;
+    /* The whole name is copied, never a cut that names another path. */
     if (parent_len >= size)
         return -1;
-
-    strncpy(dest, temp, parent_len);
+    memmove(dest, path, parent_len);
     dest[parent_len] = '\0';
     return 0;
 }
@@ -228,78 +212,4 @@ int ir0_path_apply_root(const char *root, const char *abs_user,
 
 	/* join_paths ignores base when rel is absolute — strip leading '/'. */
 	return join_paths(norm_root, norm_user + 1, dest, size);
-}
-
-int ir0_path_under_root(const char *root, const char *cwd)
-{
-	char norm_root[256];
-	char norm_cwd[256];
-	size_t rlen;
-
-	if (!cwd || cwd[0] != '/')
-		return 0;
-	if (!root || root[0] == '\0' ||
-	    (root[0] == '/' && root[1] == '\0'))
-		return 1;
-
-	if (normalize_path(root, norm_root, sizeof(norm_root)) != 0)
-		return 0;
-	if (normalize_path(cwd, norm_cwd, sizeof(norm_cwd)) != 0)
-		return 0;
-
-	rlen = strlen(norm_root);
-	if (strcmp(norm_cwd, norm_root) == 0)
-		return 1;
-	if (strncmp(norm_cwd, norm_root, rlen) != 0)
-		return 0;
-	return norm_cwd[rlen] == '/';
-}
-
-int ir0_path_getcwd_visible(const char *root, const char *cwd,
-			    char *dest, size_t size)
-{
-	char norm_root[256];
-	char norm_cwd[256];
-	size_t rlen;
-	const char *vis;
-
-	if (!cwd || !dest || size == 0)
-		return -1;
-
-	if (normalize_path(cwd, norm_cwd, sizeof(norm_cwd)) != 0)
-		return -1;
-
-	if (!root || root[0] == '\0' ||
-	    (root[0] == '/' && root[1] == '\0'))
-	{
-		if (strlen(norm_cwd) >= size)
-			return -1;
-		strncpy(dest, norm_cwd, size - 1);
-		dest[size - 1] = '\0';
-		return 0;
-	}
-
-	if (normalize_path(root, norm_root, sizeof(norm_root)) != 0)
-		return -1;
-
-	if (!ir0_path_under_root(norm_root, norm_cwd))
-	{
-		if (strlen(norm_cwd) >= size)
-			return -1;
-		strncpy(dest, norm_cwd, size - 1);
-		dest[size - 1] = '\0';
-		return 0;
-	}
-
-	rlen = strlen(norm_root);
-	if (strcmp(norm_cwd, norm_root) == 0)
-		vis = "/";
-	else
-		vis = norm_cwd + rlen; /* starts with '/' */
-
-	if (strlen(vis) >= size)
-		return -1;
-	strncpy(dest, vis, size - 1);
-	dest[size - 1] = '\0';
-	return 0;
 }

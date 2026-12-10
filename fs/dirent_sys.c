@@ -223,20 +223,9 @@ static const char *fs_fd_resolved_dir_path(int fd, char *buf, size_t bufsz)
     return buf;
   }
 
-  {
-    const char *cwd = process_get_current()->cwd;
-
-    if (!cwd || cwd[0] != '/')
-      cwd = "/";
-    if (strcmp(path, ".") == 0)
-    {
-      strncpy(buf, cwd, bufsz - 1);
-      buf[bufsz - 1] = '\0';
-    }
-    else if (join_paths(cwd, path, buf, bufsz) != 0)
-      return NULL;
-  }
-
+  /* A relative name is below the current directory. */
+  if (ir0_resolve_kpath_at(NULL, path, buf, bufsz) != 0)
+    return NULL;
   return buf;
 }
 

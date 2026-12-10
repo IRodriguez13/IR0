@@ -16,9 +16,10 @@
 /* Linux PATH_MAX: a user path name with its NUL (uapi/linux/limits.h). */
 #define IR0_PATH_MAX 4096
 /*
- * A name inside the VFS: a user name joined to the cwd or the root
- * (process_t.cwd and .root hold 256 bytes), so every user name that
- * getname() accepts can be walked.
+ * A name inside the VFS: a user name joined to the name of the cwd or the
+ * root (fs_struct references). The walk takes whole names, so a relative
+ * name whose cwd and itself exceed this is ENAMETOOLONG (Linux walks from
+ * the cwd reference and has no such limit).
  */
 #define IR0_VFS_PATH_MAX (IR0_PATH_MAX + 256)
 

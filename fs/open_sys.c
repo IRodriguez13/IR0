@@ -12,24 +12,11 @@
 #include <ir0/kmem.h>
 
 
+/* The directory @dirfd names, as a resolved name (Linux path_init()). */
 static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
 {
   fd_entry_t *fdt;
   stat_t st;
-  const char *cwd;
-
-  if (!process_get_current())
-    return -ESRCH;
-
-  if (dirfd == IR0_AT_FDCWD)
-  {
-    cwd = process_get_current()->cwd;
-    if (!cwd || cwd[0] != '/')
-      cwd = "/";
-    strncpy(base, cwd, base_sz - 1);
-    base[base_sz - 1] = '\0';
-    return 0;
-  }
 
   fdt = get_process_fd_table();
   if (!fdt || dirfd < 0 || dirfd >= ir0_fd_span() || !fdt[dirfd].in_use)
@@ -68,29 +55,18 @@ int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
   if (path_copy[0] == '\0')
     return -ENOENT;
 
-  if (path_copy[0] == '/')
+  if (path_copy[0] == '/' || dirfd == IR0_AT_FDCWD)
   {
-    rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, path_copy, resolved, resolved_sz,
-                              process_get_current()->cwd, process_get_current()->root);
+    rc = ir0_resolve_kpath_at(NULL, path_copy, resolved, resolved_sz);
     return rc ? rc : ir0_path_walk_search(resolved);
   }
 
-  if (dirfd != IR0_AT_FDCWD)
-  {
-    rc = fs_dirfd_base_path(dirfd, dirpath, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
-    /*
-     * dirfd path is already host-absolute (may be outside the jail).
-     * Do not re-apply process root (Linux openat via outside fd).
-     */
-    rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, path_copy, resolved, resolved_sz,
-                              dirpath, NULL);
-    return rc ? rc : ir0_path_walk_search(resolved);
-  }
-
-  return ir0_resolve_user_path_at(dirfd, user_path, resolved, resolved_sz,
-                                  process_get_current()->cwd, process_get_current()->root);
+  rc = fs_dirfd_base_path(dirfd, dirpath, VFS_PATH_MAX);
+  if (rc != 0)
+    return rc;
+  /* A dirfd may be outside the jail (Linux openat through an outside fd). */
+  rc = ir0_resolve_kpath_at(dirpath, path_copy, resolved, resolved_sz);
+  return rc ? rc : ir0_path_walk_search(resolved);
 }
 
 /*
@@ -419,8 +395,7 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
     target[len] = '\0';
     if (get_parent_path(path, dir, VFS_PATH_MAX) != 0)
       return -ENAMETOOLONG;
-    ret = ir0_resolve_kpath_at(IR0_AT_FDCWD, target, path, size, dir,
-                               process_get_current() ? process_get_current()->root : NULL);
+    ret = ir0_resolve_kpath_at(dir, target, path, size);
     if (ret != 0)
       return ret;
   }
@@ -733,9 +708,8 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
   }
 
 
-  path_rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, path_copy, resolved_path,
-                                 VFS_PATH_MAX, process_get_current()->cwd,
-                                 process_get_current()->root);
+  path_rc = ir0_resolve_kpath_at(NULL, path_copy, resolved_path,
+                                 VFS_PATH_MAX);
   if (path_rc != 0)
     return path_rc;
 
@@ -792,8 +766,7 @@ int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
 
   if (dirfd == IR0_AT_FDCWD)
   {
-    return ir0_resolve_user_path(".", resolved, resolved_sz,
-                               process_get_current()->cwd, process_get_current()->root);
+    return ir0_resolve_user_path(".", resolved, resolved_sz);
   }
 
   if (dirfd < 0 || dirfd >= ir0_fd_span())
@@ -848,8 +821,7 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
   if ((mode & S_IFMT) == S_IFIFO && dev != 0)
     return -EINVAL;
 
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 

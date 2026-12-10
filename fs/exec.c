@@ -290,8 +290,7 @@ int64_t sys_exec(const char *pathname,
 	const char *path_to_use = pathname;
 	int path_rc;
 
-	path_rc = ir0_resolve_user_path(pathname, resolved_path, sizeof(resolved_path),
-					process_get_current()->cwd, process_get_current()->root);
+	path_rc = ir0_resolve_user_path(pathname, resolved_path, sizeof(resolved_path));
 	if (path_rc != 0)
 		return path_rc;
 	path_to_use = resolved_path;

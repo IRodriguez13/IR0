@@ -7,6 +7,7 @@
 #include <ir0/copy_user.h>
 #include <ir0/path.h>
 #include <ir0/errno.h>
+#include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
 #include <ir0/cred.h>
 #include <ir0/utimens.h>
@@ -48,13 +49,14 @@ static int path_concat(const char *base, const char *rel, char *out,
     return 0;
 }
 
-int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
-                         size_t resolved_sz, const char *cwd,
-                         const char *root)
+int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
+                         size_t resolved_sz)
 {
     char *joined __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!joined)
         return -ENOMEM;
+    char *base __free(kfree) = NULL;
+    int rc;
 
     if (!path || !resolved || resolved_sz == 0)
         return -EINVAL;
@@ -63,23 +65,24 @@ int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
     if (path[0] == '\0')
         return -ENOENT;
 
-    if (path[0] == '/')
+    /*
+     * Linux nd_jump_root() and path_init(): an absolute name starts at the
+     * task's root, a relative one at @dir or at its cwd. The VFS takes
+     * names, so the start is the name of the fs_struct's reference.
+     */
+    if (path[0] == '/' || !dir)
     {
-        /* Linux nd_jump_root(): an absolute name starts at the root. */
-        if (!root || root[0] != '/')
-            root = "/";
-        if (path_concat(root, path, joined, VFS_PATH_MAX) != 0)
-            return -ENAMETOOLONG;
+        base = kmalloc(VFS_PATH_MAX);
+        if (!base)
+            return -ENOMEM;
+        rc = path[0] == '/' ? fs_root_name(base, VFS_PATH_MAX)
+                            : fs_pwd_name(base, VFS_PATH_MAX);
+        if (rc < 0)
+            return rc;
+        dir = base;
     }
-    else
-    {
-        if (dirfd != IR0_AT_FDCWD)
-            return -EBADF;
-        if (!cwd || cwd[0] != '/')
-            cwd = "/";
-        if (path_concat(cwd, path, joined, VFS_PATH_MAX) != 0)
-            return -ENAMETOOLONG;
-    }
+    if (path_concat(dir, path, joined, VFS_PATH_MAX) != 0)
+        return -ENAMETOOLONG;
 
     /* ".." and symlinks are resolved by the path walk (Linux follow_dotdot()). */
     return vfs_resolve_dirs(joined, resolved, resolved_sz);
@@ -97,9 +100,8 @@ int ir0_path_walk_search(const char *path)
     return vfs_check_dir_traverse(path);
 }
 
-int ir0_resolve_user_path_at(int dirfd, const char *user_path, char *resolved,
-                             size_t resolved_sz, const char *cwd,
-                             const char *root)
+int ir0_resolve_user_path(const char *user_path, char *resolved,
+                          size_t resolved_sz)
 {
     char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!path_copy)
@@ -114,17 +116,9 @@ int ir0_resolve_user_path_at(int dirfd, const char *user_path, char *resolved,
     if (len < 0)
         return (int)len;
 
-    rc = ir0_resolve_kpath_at(dirfd, path_copy, resolved, resolved_sz, cwd,
-                              root);
+    rc = ir0_resolve_kpath_at(NULL, path_copy, resolved, resolved_sz);
     if (rc != 0)
         return rc;
     return ir0_path_walk_search(resolved);
 }
 
-int ir0_resolve_user_path(const char *user_path, char *resolved,
-                          size_t resolved_sz, const char *cwd,
-                          const char *root)
-{
-    return ir0_resolve_user_path_at(IR0_AT_FDCWD, user_path, resolved,
-                                    resolved_sz, cwd, root);
-}

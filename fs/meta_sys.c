@@ -185,8 +185,7 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
     return -EFAULT;
 
   memset(&kst, 0, sizeof(kst));
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 

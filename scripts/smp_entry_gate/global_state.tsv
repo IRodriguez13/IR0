@@ -288,6 +288,7 @@ fs/fat16/fat16_disk.c	g_vols	52
 fs/fat16/fat16_fs.c	fat16_ops	17
 fs/fat16/fat16_fs.c	fat16_fs_type	33
 fs/files_lifecycle.c	files_struct_lock	20
+fs/fs_struct.c	fs_struct_lock	28
 fs/flock.c	flock_table	40
 fs/heartfs/heartfs.c	g_heart_version_buf	69
 fs/heartfs/heartfs.c	g_heart_build_buf	70

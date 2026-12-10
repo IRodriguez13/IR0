@@ -120,6 +120,8 @@ void vfs_dcache_invalidate(const char *path);
 extern struct vfs_fstype *const vfs_builtin_filesystems[];
 
 /* Mount table lookups (vfs_mount.c). */
+struct vfs_mount *mntget(struct vfs_mount *m);
+void mntput(struct vfs_mount *m);
 struct vfs_mount *vfs_find_mount(const char *path);
 /* The mount whose path is exactly @path (@len bytes), or NULL. */
 struct vfs_mount *vfs_mount_at(const char *path, size_t len);

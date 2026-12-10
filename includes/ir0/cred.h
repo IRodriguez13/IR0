@@ -48,12 +48,6 @@ struct ir0_task_cred
     mode_t umask;
     pid_t pid;
 
-    /*
-     * Points at the current process cwd buffer (nul-terminated) while the
-     * caller holds the scheduler lock / runs in syscall context.
-     */
-    const char *cwd;
-
     /* Supplementary groups (setgroups(2)); they count for DAC like egid. */
     const gid_t *groups;
     int ngroups;

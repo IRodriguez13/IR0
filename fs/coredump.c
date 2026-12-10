@@ -603,8 +603,7 @@ static struct vfs_file *core_open(const process_t *p, int sig)
 	mode_t mode = 0600;
 
 	if (core_format_name(name, sizeof(name), p, sig) != 0 ||
-	    ir0_resolve_kpath_at(IR0_AT_FDCWD, name, path, VFS_PATH_MAX,
-				 p->cwd, p->root) != 0)
+	    ir0_resolve_kpath_at(NULL, name, path, VFS_PATH_MAX) != 0)
 		return NULL;
 	if (cred)
 		mode &= (mode_t)~cred->umask;

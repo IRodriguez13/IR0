@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <ir0/refcount.h>
 #include <ir0/types.h>
 #include <ir0/vfs_backend.h>
 #include <ir0/vfs_file.h>
@@ -77,6 +78,11 @@ struct vfs_mount {
     /* The directory the mount shows, with a reference; NULL: by name. */
     struct dentry *mnt_root;
     unsigned long flags; /* MS_RDONLY and friends */
+    /*
+     * Path references into this mount (struct path: a cwd, a chroot root,
+     * a walk in progress): while there is one, umount is EBUSY.
+     */
+    refcount_t mnt_count;
     struct vfs_mount *next;
 };
 

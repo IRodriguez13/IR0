@@ -22,31 +22,23 @@
 long copy_path_from_user(char *dst, const char *user_path, size_t size);
 
 /*
- * ir0_resolve_kpath_at - Resolve kernel-side path against dirfd + chroot.
- * Absolute paths: mapped under @root (host-absolute jail).
- * Relative paths: join @cwd (AT_FDCWD only); not forced under root (Linux).
- * @root: process chroot (NULL or "/" = no jail).
+ * ir0_resolve_kpath_at - Resolve the kernel-side name @path: an absolute
+ * one from the calling task's root (chroot), a relative one from @dir (a
+ * resolved directory name, e.g. a dirfd's) or, when @dir is NULL, from the
+ * task's current directory (its fs_struct pwd).
  */
-int ir0_resolve_kpath_at(int dirfd, const char *path, char *resolved,
-                         size_t resolved_sz, const char *cwd,
-                         const char *root);
-
-/*
- * ir0_resolve_user_path_at - Copy user path then ir0_resolve_kpath_at().
- */
-int ir0_resolve_user_path_at(int dirfd, const char *user_path, char *resolved,
-                             size_t resolved_sz, const char *cwd,
-                             const char *root);
+int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
+                         size_t resolved_sz);
 
 /* Search permission on the directories of the resolved @path (may_lookup). */
 int ir0_path_walk_search(const char *path);
 
 /*
- * ir0_resolve_user_path - Copy NUL-terminated user path and resolve against
- * cwd + chroot root.
+ * ir0_resolve_user_path - Copy the user name @user_path, resolve it with
+ * ir0_resolve_kpath_at(NULL, ...) and check search permission on its
+ * directories.
  */
 int ir0_resolve_user_path(const char *user_path, char *resolved,
-                          size_t resolved_sz, const char *cwd,
-                          const char *root);
+                          size_t resolved_sz);
 
 #endif /* _IR0_PATH_USER_H */

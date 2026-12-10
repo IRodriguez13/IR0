@@ -21,6 +21,7 @@
 #include <ir0/chmod.h>
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
+#include <ir0/fs_struct.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
 #include <ir0/signals.h>
@@ -42,6 +43,8 @@ struct nd_walk
     /* The components still to walk: the name, then symlink bodies. */
     char todo[VFS_PATH_MAX];
     char target[VFS_PATH_MAX];
+    /* The calling task's root (chroot) as a name, "" for "/". */
+    char root[VFS_PATH_MAX];
     unsigned short plen[NAMEI_DEPTH];
     struct dentry *stack[NAMEI_DEPTH];
 };
@@ -69,12 +72,9 @@ static int nd_push(struct nameidata *nd, struct dentry *d)
  * The calling process's root (chroot) as a global path, or NULL when it
  * is "/": absolute symlink targets start there and ".." stops there.
  */
-static const char *nd_proc_root(void)
+static const char *nd_proc_root(const struct nameidata *nd)
 {
-    if (!process_get_current() || process_get_current()->root[0] != '/' ||
-        process_get_current()->root[1] == '\0')
-        return NULL;
-    return process_get_current()->root;
+    return nd->w->root[0] ? nd->w->root : NULL;
 }
 
 /* Back to the directory the current one was entered from. */
@@ -89,7 +89,7 @@ static void nd_pop(struct nameidata *nd)
 /* "..": nd_pop(), except that ".." of the process root is the root. */
 static void nd_dotdot(struct nameidata *nd)
 {
-    const char *root = nd_proc_root();
+    const char *root = nd_proc_root(nd);
 
     if (root && strcmp(nd->path, root) == 0)
         return;
@@ -191,7 +191,7 @@ static int nd_splice(struct nameidata *nd, const char *rest)
 {
     char *todo = nd->w->todo;
     const char *target = nd->w->target;
-    const char *root = target[0] == '/' ? nd_proc_root() : NULL;
+    const char *root = target[0] == '/' ? nd_proc_root(nd) : NULL;
     size_t olen = root ? strlen(root) : 0;
     size_t tlen = strlen(target);
     size_t rlen = strlen(rest);
@@ -240,6 +240,8 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
     todo = nd->w->todo;
     target = nd->w->target;
     memcpy(todo, path, strlen(path) + 1);
+    if (fs_root_name(nd->w->root, VFS_PATH_MAX) <= 1)
+        nd->w->root[0] = '\0';
 
     vfs_fs_op_acquire();
     m = vfs_mount_at("/", 1);
@@ -405,6 +407,27 @@ void vfs_path_release(struct nameidata *nd)
     kfree(nd->w);
     nd->w = NULL;
     nd->path = NULL;
+}
+
+int kern_path(const char *path, struct path *out)
+{
+    struct nameidata nd;
+    int ret;
+
+    out->mnt = NULL;
+    out->dentry = NULL;
+    /* The mount is found under the same lock as the walk that entered it. */
+    vfs_fs_op_acquire();
+    ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
+    if (ret == 0)
+    {
+        out->dentry = nd.dentry;
+        nd.dentry = NULL;
+        out->mnt = mntget(vfs_find_mount(nd.path));
+    }
+    vfs_fs_op_release();
+    vfs_path_release(&nd);
+    return ret;
 }
 
 int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz)

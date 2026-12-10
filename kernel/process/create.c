@@ -14,6 +14,7 @@
 
 #include "process_internal.h"
 #include <ir0/capability.h>
+#include <ir0/fs_struct.h>
 #include <ir0/idle.h>
 #include <ir0/process_domains.h>
 #include <ir0/task_ops.h>
@@ -149,10 +150,6 @@ static process_t *create_task(void (*entry)(void), const char *name,
 		proc->cpu_affinity = process_get_current()->cpu_affinity;
 		proc->at_secure = process_get_current()->at_secure;
 		proc->umask = process_get_current()->umask;
-		strncpy(proc->cwd, process_get_current()->cwd, sizeof(proc->cwd) - 1);
-		proc->cwd[sizeof(proc->cwd) - 1] = '\0';
-		strncpy(proc->root, process_get_current()->root, sizeof(proc->root) - 1);
-		proc->root[sizeof(proc->root) - 1] = '\0';
 	} else {
 		proc->uid = ROOT_UID;
 		proc->gid = ROOT_GID;
@@ -168,22 +165,8 @@ static process_t *create_task(void (*entry)(void), const char *name,
 		proc->default_timer_slack_ns = PROCESS_TIMER_SLACK_NS;
 		proc->cpu_affinity = ~0ULL;
 		proc->umask = DEFAULT_UMASK;
-		strncpy(proc->cwd, "/", sizeof(proc->cwd) - 1);
-		proc->cwd[sizeof(proc->cwd) - 1] = '\0';
-		strncpy(proc->root, "/", sizeof(proc->root) - 1);
-		proc->root[sizeof(proc->root) - 1] = '\0';
 	}
-	if (proc->cwd[0] != '/')
-	{
-		strncpy(proc->cwd, "/", sizeof(proc->cwd) - 1);
-		proc->cwd[sizeof(proc->cwd) - 1] = '\0';
-	}
-	if (proc->root[0] != '/')
-	{
-		strncpy(proc->root, "/", sizeof(proc->root) - 1);
-		proc->root[sizeof(proc->root) - 1] = '\0';
-	}
-	
+
 	/* Set command name */
 	strncpy(proc->comm, name, sizeof(proc->comm) - 1);
 	proc->comm[sizeof(proc->comm) - 1] = '\0';
@@ -243,6 +226,9 @@ static process_t *create_task(void (*entry)(void), const char *name,
 
 	/* Initialize file descriptor table */
 	process_init_fd_table(proc);
+	/* The creator's root and cwd, or "/" for the first tasks. */
+	if (process_fs_clone(proc, process_get_current(), 0) != 0)
+		goto fail_proc;
 
 	if (process_signals_init(proc) != 0)
 		goto fail_proc;
@@ -262,6 +248,7 @@ static process_t *create_task(void (*entry)(void), const char *name,
 	return proc;
 
 fail_proc:
+	exit_fs(proc);
 	process_signals_drop(proc);
 	put_task_stack(proc);
 	if (proc->mm)

@@ -23,6 +23,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/path.h>
 #include <ir0/path_user.h>
+#include <ir0/fs_struct.h>
 #include <ir0/procfs.h>
 #include <ir0/cred.h>
 #include <ir0/ktm/klog.h>
@@ -38,16 +39,6 @@
 
 /* Linux strndup_user(.., PATH_MAX) for the mount(2) source and type. */
 #define MOUNT_STRING_MAX 4096
-
-static void process_cwd_ensure_absolute(process_t *proc)
-{
-  if (!proc)
-    return;
-  if (proc->cwd[0] == '/')
-    return;
-  strncpy(proc->cwd, "/", sizeof(proc->cwd) - 1);
-  proc->cwd[sizeof(proc->cwd) - 1] = '\0';
-}
 
 /*
  * Linux copy_mount_string(): strndup_user(@ustr, PATH_MAX). A NULL string
@@ -93,9 +84,7 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   if (!mountpoint)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(mountpoint, mountpoint_resolved,
-                             VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(mountpoint, mountpoint_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
   mount_path = mountpoint_resolved;
@@ -131,9 +120,7 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   }
   else
   {
-    rc = ir0_resolve_kpath_at(IR0_AT_FDCWD, dev_copy, dev_resolved,
-                              VFS_PATH_MAX, process_get_current()->cwd,
-                              process_get_current()->root);
+    rc = ir0_resolve_kpath_at(NULL, dev_copy, dev_resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;
     dev_path = dev_resolved;
@@ -251,8 +238,7 @@ int64_t sys_umount(const char *target, int flags)
   if (flags != 0)
     return -EINVAL;
 
-  rc = ir0_resolve_user_path(target, target_resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(target, target_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -327,8 +313,7 @@ int64_t sys_mkdir(const char *pathname, mode_t mode)
   if (!pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                            process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -366,8 +351,7 @@ int64_t sys_chmod(const char *path, mode_t mode)
   const char *path_to_use = path;
   int rc;
 
-  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
   path_to_use = resolved;
@@ -394,8 +378,7 @@ int64_t sys_chown(const char *path, uid_t owner, gid_t group)
   if (!process_get_current() || !path)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -526,13 +509,11 @@ int64_t sys_rename(const char *oldpath, const char *newpath)
   if (!process_get_current() || !oldpath || !newpath)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(oldpath, old_resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(oldpath, old_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-  rc = ir0_resolve_user_path(newpath, new_resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(newpath, new_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -574,8 +555,7 @@ int64_t sys_access(const char *pathname, int mode)
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -647,65 +627,67 @@ int64_t sys_rmdir(const char *pathname)
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                            process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
   return vfs_rmdir(resolved);
 }
 
-int64_t ir0_chdir_resolved(const char *pathname)
+/*
+ * The directory a resolved name reaches, as a reference for the cwd or the
+ * root: a final symlink is followed, and entering it needs search (exec)
+ * permission (Linux set_fs_pwd() callers: chdir, fchdir, chroot).
+ */
+static int64_t dir_path_get(const char *pathname, struct path *out)
 {
+  char *dir __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!dir)
+    return -ENOMEM;
   int64_t ret;
-  size_t len;
-  char new_path[256];
   stat_t st;
 
-  if (!process_get_current() || !pathname)
-    return -EFAULT;
-
-  /* The cwd is kept in process_t.cwd (256 bytes), not PATH_MAX. */
-  len = strlen(pathname);
-  if (len == 0)
-    return -EINVAL;
-  if (len >= sizeof(new_path))
-    return -ENAMETOOLONG;
-
-  /*
-   * pathname is a kernel/host path (already chroot-mapped by sys_chdir,
-   * or an open directory path from fchdir).
-   */
+  if (!pathname || pathname[0] == '\0')
+    return -ENOENT;
   if (is_absolute_path(pathname))
   {
-    if (normalize_path(pathname, new_path, sizeof(new_path)) != 0)
+    if (strlen(pathname) >= VFS_PATH_MAX)
       return -ENAMETOOLONG;
+    memcpy(dir, pathname, strlen(pathname) + 1);
   }
   else
   {
-    if (join_paths(process_get_current()->cwd, pathname, new_path, sizeof(new_path)) != 0)
-      return -ENAMETOOLONG;
+    ret = ir0_resolve_kpath_at(NULL, pathname, dir, VFS_PATH_MAX);
+    if (ret != 0)
+      return ret;
   }
 
-  /* chdir(2) follows a final symlink; the cwd is the directory reached. */
-  ret = vfs_follow_symlinks(new_path, sizeof(new_path));
+  ret = vfs_follow_symlinks(dir, VFS_PATH_MAX);
   if (ret < 0)
     return ret;
-  ret = vfs_stat(new_path, &st);
+  ret = vfs_stat(dir, &st);
   if (ret < 0)
     return ret;
   if (!S_ISDIR(st.st_mode))
     return -ENOTDIR;
-
-  /* In Unix, entering a directory requires execute permission on that path. */
-  ret = vfs_permission(new_path, ACCESS_EXEC, ir0_current_cred());
+  ret = vfs_permission(dir, ACCESS_EXEC, ir0_current_cred());
   if (ret != 0)
     return ret;
+  return kern_path(dir, out);
+}
 
-  strncpy(process_get_current()->cwd, new_path, sizeof(process_get_current()->cwd) - 1);
-  process_get_current()->cwd[sizeof(process_get_current()->cwd) - 1] = '\0';
-  process_cwd_ensure_absolute(process_get_current());
+int64_t ir0_chdir_resolved(const char *pathname)
+{
+  struct path path;
+  int64_t ret;
 
+  if (!process_get_current() || !pathname)
+    return -EFAULT;
+  ret = dir_path_get(pathname, &path);
+  if (ret != 0)
+    return ret;
+  set_fs_pwd(&path);
+  path_put(&path);
   return 0;
 }
 
@@ -719,44 +701,42 @@ int64_t sys_chdir(const char *pathname)
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
-
 
   return ir0_chdir_resolved(resolved);
 }
 
+/* Linux sys_getcwd(): the name of the pwd reference, below the root. */
 int64_t sys_getcwd(char *buf, size_t size)
 {
-  char visible[256];
-  size_t len;
+  char *page __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!page)
+    return -ENOMEM;
+  struct path pwd;
+  int len;
 
   if (!process_get_current())
     return -ESRCH;
 
-  process_cwd_ensure_absolute(process_get_current());
-  if (process_get_current()->root[0] != '/')
-  {
-    strncpy(process_get_current()->root, "/", sizeof(process_get_current()->root) - 1);
-    process_get_current()->root[sizeof(process_get_current()->root) - 1] = '\0';
-  }
-
-  if (ir0_path_getcwd_visible(process_get_current()->root, process_get_current()->cwd,
-                              visible, sizeof(visible)) != 0)
+  get_fs_pwd(process_get_current(), &pwd);
+  len = d_path(&pwd, page, VFS_PATH_MAX);
+  path_put(&pwd);
+  if (len < 0)
+    return len;
+  /* The name and its NUL fit one page (PATH_MAX) or it is ENAMETOOLONG. */
+  if ((size_t)len + 1 > IR0_PATH_MAX)
     return -ENAMETOOLONG;
-
-  /* Linux sys_getcwd(): too short is ERANGE before the copy can fault. */
-  len = strlen(visible);
-  if (len >= size)
+  /* Too short is ERANGE before the copy can fault. */
+  if ((size_t)len + 1 > size)
     return -ERANGE;
 
-  if (copy_to_user(buf, visible, len + 1) != 0)
+  if (copy_to_user(buf, page, (size_t)len + 1) != 0)
     return -EFAULT;
 
   /* Linux sys_getcwd() returns the length including the NUL. */
-  return (int64_t)(len + 1);
+  return (int64_t)len + 1;
 }
 
 int64_t sys_chroot(const char *path)
@@ -764,8 +744,7 @@ int64_t sys_chroot(const char *path)
   char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!resolved)
     return -ENOMEM;
-  stat_t st;
-  int rc;
+  struct path root;
   int64_t ret;
 
   if (!process_get_current() || !path)
@@ -774,22 +753,16 @@ int64_t sys_chroot(const char *path)
   if (!ir0_cred_is_root())
     return -EPERM;
 
-  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX,
-                             process_get_current()->cwd, process_get_current()->root);
-  if (rc != 0)
-    return rc;
-
-  ret = vfs_stat(resolved, &st);
-  if (ret < 0)
+  ret = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX);
+  if (ret != 0)
     return ret;
-  if (!S_ISDIR(st.st_mode))
-    return -ENOTDIR;
+  ret = dir_path_get(resolved, &root);
+  if (ret != 0)
+    return ret;
 
-  /*
-   * Linux: does not change cwd. Absolute paths after this use the new root.
-   */
-  strncpy(process_get_current()->root, resolved, sizeof(process_get_current()->root) - 1);
-  process_get_current()->root[sizeof(process_get_current()->root) - 1] = '\0';
+  /* Linux: does not change cwd. Absolute paths after this use the new root. */
+  set_fs_root(&root);
+  path_put(&root);
   return 0;
 }
 
@@ -827,8 +800,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
     if (dirfd != IR0_AT_FDCWD)
       return -ENOSYS;
 
-    rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                              process_get_current()->cwd, process_get_current()->root);
+    rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;
   }
@@ -861,8 +833,7 @@ int64_t sys_truncate(const char *pathname, off_t length)
   if (length < 0)
     return -EINVAL;
 
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-                            process_get_current()->cwd, process_get_current()->root);
+  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
@@ -929,8 +900,7 @@ int64_t sys_statfs(const char *pathname, void *buf)
 	if (!process_get_current() || !pathname || !buf)
 		return -EFAULT;
 
-	rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX,
-				   process_get_current()->cwd, process_get_current()->root);
+	rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
 	if (rc != 0)
 		return rc;
 

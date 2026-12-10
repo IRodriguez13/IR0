@@ -55,8 +55,7 @@ int64_t sys_swapon(const char *user_path, int flags)
 		return -EPERM;
 	if (!user_path)
 		return -EFAULT;
-	rc = ir0_resolve_user_path(user_path, resolved, sizeof(resolved),
-				   process_get_current()->cwd, process_get_current()->root);
+	rc = ir0_resolve_user_path(user_path, resolved, sizeof(resolved));
 	if (rc < 0)
 		return rc;
 	if (vfs_stat(resolved, &st) != 0)
@@ -116,8 +115,7 @@ int64_t sys_swapoff(const char *user_path)
 		return -EPERM;
 	if (!user_path)
 		return -EFAULT;
-	rc = ir0_resolve_user_path(user_path, resolved, sizeof(resolved),
-				   process_get_current()->cwd, process_get_current()->root);
+	rc = ir0_resolve_user_path(user_path, resolved, sizeof(resolved));
 	if (rc < 0)
 		return rc;
 	return ir0_swap_area_remove(resolved);

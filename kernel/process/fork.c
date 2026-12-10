@@ -16,6 +16,7 @@
 #include <ir0/clock.h>
 #include <ir0/clone.h>
 #include <ir0/fork.h>
+#include <ir0/fs_struct.h>
 #include <ir0/process_limits.h>
 #include <ir0/task_access.h>
 #include <ir0/process_domains.h>
@@ -49,6 +50,7 @@ static void fork_child_destroy(process_t *child)
 		files_put(child->files);
 		child->files = NULL;
 	}
+	exit_fs(child);
 	/* Drop slots before the mm. Shared-mm children have none. */
 	sysv_shm_detach_process(child);
 	process_fork_destroy_child_mm(child);
@@ -110,6 +112,7 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	    KTM_FAULT_HIT("process.fork_cred") ||
 	    process_session_attrs_clone(child, parent) < 0 ||
 	    KTM_FAULT_HIT("process.fork_session_attrs") ||
+	    process_fs_clone(child, parent, clone_flags) < 0 ||
 	    process_signals_clone(child, parent, clone_flags) < 0 ||
 	    KTM_FAULT_HIT("process.fork_signals") ||
 	    process_mm_cursor_clone(child, parent) < 0 ||

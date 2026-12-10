@@ -271,8 +271,6 @@ int process_session_attrs_clone(process_t *dst, const process_t *src)
 	if (!dst || !src)
 		return -EINVAL;
 
-	memcpy(dst->cwd, src->cwd, sizeof(dst->cwd));
-	memcpy(dst->root, src->root, sizeof(dst->root));
 	memcpy(dst->comm, src->comm, sizeof(dst->comm));
 	/* A fork runs the parent's image until it execs. */
 	memcpy(dst->exe_path, src->exe_path, sizeof(dst->exe_path));

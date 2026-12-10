@@ -441,6 +441,7 @@ KERNEL_OBJS = \
     mm/va_search.o \
     fs/files_lifecycle.o \
     fs/files_struct.o \
+    fs/fs_struct.o \
     kernel/process/fork.o \
     fs/exec.o \
     kernel/process/lifecycle.o \

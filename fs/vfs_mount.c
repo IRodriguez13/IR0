@@ -59,6 +59,19 @@ struct vfs_mount *vfs_find_mount(const char *path)
     return best;
 }
 
+struct vfs_mount *mntget(struct vfs_mount *m)
+{
+    if (m)
+        refcount_inc(&m->mnt_count);
+    return m;
+}
+
+void mntput(struct vfs_mount *m)
+{
+    if (m)
+        (void)refcount_dec_and_test(&m->mnt_count);
+}
+
 struct vfs_mount *vfs_mount_at(const char *path, size_t len)
 {
     struct vfs_mount *m;
@@ -356,6 +369,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
     m->mnt_root = NULL;
+    refcount_set(&m->mnt_count, 0);
 
     strncpy(m->path, mount_path, sizeof(m->path) - 1);
     m->path[sizeof(m->path) - 1] = '\0';
@@ -451,6 +465,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
     b->flags = src->flags | IR0_MS_BIND;
     /* The bind shows the source directory's dentry: one tree per sb. */
     b->mnt_root = NULL;
+    refcount_set(&b->mnt_count, 0);
     if (vfs_path_walk(source, LOOKUP_FOLLOW, &nd) == 0 &&
         S_ISDIR(nd.dentry->d_inode->i_mode))
         b->mnt_root = dget(nd.dentry);
@@ -536,6 +551,9 @@ static int vfs_umount_locked(const char *path)
 
     if (!victim)
         return -ENOENT;
+    /* Linux do_umount(): a cwd or a root inside it keeps it busy. */
+    if (refcount_read(&victim->mnt_count) > 0)
+        return -EBUSY;
 
     for (struct vfs_mount *m = mounts; m; m = m->next)
     {
