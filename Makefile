@@ -8,6 +8,13 @@
 
 KERNEL_ROOT := $(CURDIR)
 
+# The default IR0 session uses the reproducible graphical ISD userspace.  Keep
+# the profile overridable for serial/minimal bring-up, but do not silently
+# fall back to an unrelated stale disk when `make run` is used from this tree.
+IR0_ISD_ROOT ?= $(KERNEL_ROOT)/../ISD
+IR0_ISD_PROFILE ?= custom
+IR0_ISD_CONFIG ?= $(IR0_ISD_ROOT)/.isdconfig.d/development-openrc
+
 # `make help` is the default goal; the build entry point is `make ir0`.
 # Every rule this tree uses is explicit. Clearing the built-in suffix list stops
 # make from searching it for the thousands of prerequisites recorded in the
@@ -1137,7 +1144,8 @@ ir0: $(IR0_PRECHECK_TARGETS) $(DEFAULT_BUILD_TARGET)
 # With no arch/board on the command line it reuses build/last-product.env,
 # written by the last `make ir0`, so `make run console` boots the ISA just
 # compiled. A board word alone implies arm64; only qemu-virt has a QEMU run.
-# x86 attaches the ISD profile root (PROFILE=minimal unless overridden).
+# x86 attaches the ISD profile root (custom OpenRC + X by default; override
+# with PROFILE=... or ISD_PROFILE=... for another built profile).
 #
 #   make run                 GUI (x86) / serial (ARM64)
 #   make run console         -nographic
@@ -1166,7 +1174,11 @@ run:
 	x86_64|amd64) arch=x86-64 ;; \
 	aarch64) arch=arm64 ;; \
 	esac; \
-	ARCH="$$arch" BOARD="$$board" ./scripts/run_qemu.sh $(RUN_MODE)
+	ARCH="$$arch" BOARD="$$board" \
+		IR0_ISD_ROOT="$(IR0_ISD_ROOT)" \
+		ISD_PROFILE="$${ISD_PROFILE:-$${PROFILE:-$(IR0_ISD_PROFILE)}}" \
+		ISD_CONFIG="$${ISD_CONFIG:-$(IR0_ISD_CONFIG)}" \
+		./scripts/run_qemu.sh $(RUN_MODE)
 
 # Serial console input: the firstboot wizard, the login and one command on
 # an ISD image, typed on COM1 only (no QEMU sendkey). The ISD image is never
