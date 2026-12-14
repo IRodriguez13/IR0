@@ -13,8 +13,6 @@
 
 static void ir0_debug_clear_dr6_dr7(void);
 
-extern uint8_t fork_flow_set_tf;
-
 static void debug_trap_tag_once(const char *tag)
 {
 	static char seen[384];
@@ -44,7 +42,6 @@ static void debug_trap_tag_once(const char *tag)
 
 void ir0_debug_trap_init(void)
 {
-	fork_flow_set_tf = 0;
 	ir0_debug_clear_dr6_dr7();
 	debug_trap_tag_once("DEBUG_TRAP_GATED_BY_FLAG_OK");
 	debug_trap_tag_once("STEP_C_DEBUG_TRAP_GATING_OK");
@@ -53,15 +50,6 @@ void ir0_debug_trap_init(void)
 static int ir0_debug_single_step_active(void)
 {
 #if IR0_ENABLE_SINGLE_STEP
-	return 1;
-#else
-	return 0;
-#endif
-}
-
-static int ir0_debug_fork_singlestep_active(void)
-{
-#if IR0_ENABLE_FORK_SINGLESTEP_TRACE
 	return 1;
 #else
 	return 0;
@@ -106,12 +94,6 @@ int ir0_debug_handle_user_db(uint64_t *stack)
 	if (!stack)
 		return 0;
 
-	if (ir0_debug_fork_singlestep_active())
-	{
-		if (fork_flow_note_debug_exception(stack))
-			return 1;
-	}
-
 	if (ir0_debug_single_step_active())
 		return 0;
 
@@ -120,7 +102,6 @@ int ir0_debug_handle_user_db(uint64_t *stack)
 	rflags_after = ir0_rflags_sanitize_user(rflags_before);
 	stack[4] = rflags_after;
 
-	fork_flow_set_tf = 0;
 	ir0_debug_clear_dr6_dr7();
 
 	if ((rflags_before & IR0_RFLAGS_TF) && !(rflags_after & IR0_RFLAGS_TF))

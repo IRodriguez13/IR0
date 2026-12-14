@@ -14,10 +14,6 @@
 #define IR0_ENABLE_SINGLE_STEP 0
 #endif
 
-#ifndef IR0_ENABLE_FORK_SINGLESTEP_TRACE
-#define IR0_ENABLE_FORK_SINGLESTEP_TRACE 0
-#endif
-
 void ir0_debug_trap_init(void);
 
 uint64_t ir0_rflags_sanitize_user(uint64_t rflags);

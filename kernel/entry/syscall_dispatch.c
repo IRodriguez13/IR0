@@ -550,13 +550,6 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
       syscall_id != IR0_SYSCALL_RT_SIGRETURN)
     signals_try_abandon_sigframe(process_get_current());
 
-  if (process_get_current() && process_get_current()->mode == USER_MODE)
-  {
-    fork_ret_first_syscall_entry(syscall_num,
-                                 process_syscall_ip(process_get_current()),
-                                 process_syscall_sp(process_get_current()));
-  }
-
   if (syscall_id == IR0_SYSCALL_UNKNOWN)
   {
     if (process_get_current() && process_get_current()->mode == USER_MODE)

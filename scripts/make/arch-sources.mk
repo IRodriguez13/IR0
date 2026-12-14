@@ -23,7 +23,6 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/early.o \
 	arch/x86-64/sources/user_mode.o \
 	arch/x86-64/sources/fork.o \
-	arch/x86-64/sources/fork_asm_hooks.o \
 	arch/x86-64/sources/task.o \
 	arch/x86-64/sources/task_stack.o \
 	arch/x86-64/sources/syscall_decode.o \
@@ -93,7 +92,6 @@ ARM64_PRODUCT_ENTRY_OBJS = \
 ARM64_PROCESS_BACKEND_OBJS = \
 	arch/arm64/sources/platform.o \
 	arch/arm64/sources/fork.o \
-	arch/arm64/sources/fork_asm_hooks.o \
 	arch/arm64/sources/task.o \
 	arch/arm64/sources/tls.o \
 	arch/arm64/sources/task_stack.o \

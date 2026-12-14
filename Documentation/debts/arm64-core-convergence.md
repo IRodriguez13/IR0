@@ -49,7 +49,7 @@ pure-move pass.
 - `arch/arm64/sources/{arch_mm,mm_ops,arch_page_fault,arch_pf_debug}.c`;
   owner: ARM translation mechanism; destination: keep, later `arch/arm64/mm/`;
   must not acquire VMA, allocator or exec policy.
-- `arch/arm64/sources/{arch_switch,arch_fork,fork_asm_hooks,task_stack}.c`;
+- `arch/arm64/sources/{arch_switch,arch_fork,task_stack}.c`;
   owner: ARM context mechanism; destination: keep, later `arch/arm64/task/`;
   common process lifecycle must call it through semantic task/fork contracts.
 - `arch/arm64/sources/{syscall_decode,elf_policy,arch_debug}.c`;

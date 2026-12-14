@@ -2775,10 +2775,6 @@ ASM_C_EXTERN_ALLOW = {
         "tls_restore_current",
     },
     "arch/x86-64/asm/context/switch_x64.asm": {
-        "fork_ret_emit_pre_return",
-        "fork_ret_pre_regs",
-        "fork_flow_set_tf",
-        "fork_restore_audit",
         "_etext",
         "switch_report_bad_ret",
         "process_after_task_save",
