@@ -77,12 +77,23 @@ void smp_prepare_cpus(void)
 		      (unsigned)((uint64_t)version >> 16),
 		      (unsigned)((uint64_t)version & 0xffffU),
 		      (unsigned)boot->cpu_mpidr_count);
-	for (i = 0; i < boot->cpu_mpidr_count && next < NR_CPUS; i++)
+	if (boot->cpu_count > boot->cpu_mpidr_count)
+		klog_warn_fmt("SMP", "%u device-tree CPUs unusable (disabled, no reg or over %u)",
+			      (unsigned)(boot->cpu_count - boot->cpu_mpidr_count),
+			      (unsigned)ARM64_BOARD_MAX_CPUS);
+	for (i = 0; i < boot->cpu_mpidr_count; i++)
 	{
 		uint64_t mpidr = boot->cpu_mpidr[i] & MPIDR_HWID_MASK;
 
 		if (mpidr == self)
 			continue;
+		if (next >= NR_CPUS)
+		{
+			klog_warn_fmt("SMP", "MPIDR 0x%llx over NR_CPUS=%u: CPU ignored",
+				      (unsigned long long)mpidr,
+				      (unsigned int)NR_CPUS);
+			continue;
+		}
 		cpu_mpidr[next] = mpidr;
 		set_cpu_possible(next);
 		set_cpu_present(next);

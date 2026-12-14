@@ -67,13 +67,28 @@ struct acpi_madt
 /* Local APIC id of each logical CPU (Linux x86_cpu_to_apicid). */
 static uint32_t cpu_apicid[NR_CPUS];
 
-/* Next logical id for an enabled APIC that is not the boot CPU's. */
+/*
+ * Next logical id for an enabled APIC that is not the boot CPU's. A CPU
+ * the firmware lists but IR0 cannot drive is logged, never dropped
+ * silently (Linux "APIC: NR_CPUS/possible_cpus limit ... reached").
+ */
 static void smp_add_apic(uint32_t apicid, uint32_t flags, uint32_t boot_id,
 			 unsigned int *next)
 {
-	if (!(flags & MADT_LAPIC_ENABLED) || apicid == boot_id ||
-	    apicid > XAPIC_MAX_ID || *next >= NR_CPUS)
+	if (!(flags & MADT_LAPIC_ENABLED) || apicid == boot_id)
 		return;
+	if (apicid > XAPIC_MAX_ID)
+	{
+		klog_warn_fmt("SMP", "APIC id 0x%x needs x2APIC: CPU ignored",
+			      apicid);
+		return;
+	}
+	if (*next >= NR_CPUS)
+	{
+		klog_warn_fmt("SMP", "APIC id 0x%x over NR_CPUS=%u: CPU ignored",
+			      apicid, (unsigned int)NR_CPUS);
+		return;
+	}
 	cpu_apicid[*next] = apicid;
 	set_cpu_possible(*next);
 	set_cpu_present(*next);
