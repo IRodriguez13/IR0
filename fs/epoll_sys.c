@@ -20,6 +20,7 @@
 #include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/files_struct.h>
+#include <ir0/kmem.h>
 #include <ir0/time.h>
 #include <ir0/clock.h>
 #include <ir0/cpu.h>
@@ -31,8 +32,7 @@
 #define EPOLLIN 0x001
 #define EPOLLOUT 0x004
 #define EPOLLERR 0x008
-#define EPOLL_MAX_SLOTS 16
-#define EPOLL_MAX_INTEREST 32
+#define EPOLL_MAGIC 0x45504f4cu /* EPOL */
 
 struct epoll_event
 {
@@ -45,18 +45,24 @@ struct epoll_interest
 	int fd;
 	uint32_t events;
 	uint64_t data;
-	int in_use;
 };
 
+/*
+ * One instance per epoll_create1() call (Linux struct eventpoll), freed
+ * once its last fd and waiter are gone. The watch list grows on demand:
+ * Linux bounds instances by RLIMIT_NOFILE and watches by memory
+ * (max_user_watches), so the only failures are EMFILE and ENOMEM.
+ */
 struct epoll_state
 {
+	uint32_t magic;
 	int in_use;
 	int refs;
 	int waiters;
-	struct epoll_interest interest[EPOLL_MAX_INTEREST];
+	int count;
+	int cap;
+	struct epoll_interest *interest;
 };
-
-static struct epoll_state g_epoll[EPOLL_MAX_SLOTS];
 
 static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
 {
@@ -98,9 +104,7 @@ static int epoll_state_live(const struct epoll_state *ep)
 {
 	if (!ep)
 		return 0;
-	return ep >= g_epoll &&
-	       ep < g_epoll + EPOLL_MAX_SLOTS &&
-	       ep->in_use;
+	return ep->magic == EPOLL_MAGIC && ep->in_use;
 }
 
 static void epoll_try_destroy(struct epoll_state *ep)
@@ -120,7 +124,9 @@ static void epoll_try_destroy(struct epoll_state *ep)
 	if (!destroy)
 		return;
 
-	memset(ep, 0, sizeof(*ep));
+	kfree(ep->interest);
+	ep->magic = 0;
+	kfree(ep);
 }
 
 static int epoll_wait_enter(struct epoll_state *ep)
@@ -195,52 +201,64 @@ void epoll_release(void *epoll_state)
 
 int64_t sys_epoll_create1(int flags)
 {
-	int slot = -1;
+	struct epoll_state *ep;
 	int fd;
 	fd_entry_t *tab;
 
 	(void)flags;
 	if (!process_get_current())
 		return -ESRCH;
-	for (int i = 0; i < EPOLL_MAX_SLOTS; i++)
-	{
-		if (!g_epoll[i].in_use)
-		{
-			slot = i;
-			break;
-		}
-	}
-	if (slot < 0)
-		return -EMFILE;
+	ep = kmalloc(sizeof(*ep));
+	if (!ep)
+		return -ENOMEM;
+	memset(ep, 0, sizeof(*ep));
+	ep->magic = EPOLL_MAGIC;
+	ep->in_use = 1;
 
-	tab = process_fd_table(process_get_current());
-	if (!tab)
-		return -ESRCH;
 	fd = fd_alloc_lowest(3);
-	if (fd < 0)
-		return fd;
-	tab = process_fd_table(process_get_current());
+	tab = fd >= 0 ? process_fd_table(process_get_current()) : NULL;
 	if (!tab)
-		return -ESRCH;
+	{
+		epoll_try_destroy(ep);
+		return fd < 0 ? fd : -ESRCH;
+	}
 
-	memset(&g_epoll[slot], 0, sizeof(g_epoll[slot]));
-	g_epoll[slot].in_use = 1;
-	g_epoll[slot].refs = 1;
+	ep->refs = 1;
 	memset(&tab[fd], 0, sizeof(tab[fd]));
 	tab[fd].in_use = true;
 	tab[fd].is_epoll = true;
-	tab[fd].vfs_file = &g_epoll[slot];
+	tab[fd].vfs_file = ep;
 	tab[fd].flags = 0;
 	fd_slot_note_created(&tab[fd]);
 	return fd;
 }
 
-	int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
+/* Room for one more watch; the list doubles when full. */
+static int epoll_interest_reserve(struct epoll_state *ep)
+{
+	struct epoll_interest *grown;
+	int cap;
+
+	if (ep->count < ep->cap)
+		return 0;
+	cap = ep->cap ? ep->cap * 2 : 8;
+	grown = kcalloc((size_t)cap, sizeof(*grown));
+	if (!grown)
+		return -ENOMEM;
+	if (ep->count)
+		memcpy(grown, ep->interest, (size_t)ep->count * sizeof(*grown));
+	kfree(ep->interest);
+	ep->interest = grown;
+	ep->cap = cap;
+	return 0;
+}
+
+int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 {
 	struct epoll_state *ep;
 	struct epoll_event ev;
 	fd_entry_t *tab;
-	int free_i = -1;
+	int rc;
 
 	ep = epoll_from_fd(epfd);
 	if (!ep)
@@ -259,43 +277,37 @@ int64_t sys_epoll_create1(int flags)
 			return -EFAULT;
 	}
 
-	for (int i = 0; i < EPOLL_MAX_INTEREST; i++)
+	for (int i = 0; i < ep->count; i++)
 	{
-		if (!ep->interest[i].in_use)
-		{
-			if (free_i < 0)
-				free_i = i;
+		if (ep->interest[i].fd != fd)
 			continue;
-		}
-		if (ep->interest[i].fd == fd)
+		if (op == EPOLL_CTL_DEL)
 		{
-			if (op == EPOLL_CTL_DEL)
-			{
-				ep->interest[i].in_use = 0;
-				return 0;
-			}
-			if (op == EPOLL_CTL_ADD)
-				return -EEXIST;
-			if (op == EPOLL_CTL_MOD)
-			{
-				ep->interest[i].events = ev.events;
-				ep->interest[i].data = ev.data;
-				return 0;
-			}
-			return -EINVAL;
+			ep->interest[i] = ep->interest[--ep->count];
+			return 0;
 		}
+		if (op == EPOLL_CTL_ADD)
+			return -EEXIST;
+		if (op == EPOLL_CTL_MOD)
+		{
+			ep->interest[i].events = ev.events;
+			ep->interest[i].data = ev.data;
+			return 0;
+		}
+		return -EINVAL;
 	}
 
 	if (op == EPOLL_CTL_DEL)
 		return -ENOENT;
 	if (op != EPOLL_CTL_ADD)
 		return -EINVAL;
-	if (free_i < 0)
-		return -ENOSPC;
-	ep->interest[free_i].in_use = 1;
-	ep->interest[free_i].fd = fd;
-	ep->interest[free_i].events = ev.events;
-	ep->interest[free_i].data = ev.data;
+	rc = epoll_interest_reserve(ep);
+	if (rc < 0)
+		return rc;
+	ep->interest[ep->count].fd = fd;
+	ep->interest[ep->count].events = ev.events;
+	ep->interest[ep->count].data = ev.data;
+	ep->count++;
 	return 0;
 }
 
@@ -303,9 +315,9 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		       int timeout)
 {
 	struct epoll_state *ep;
-	struct pollfd pfds[EPOLL_MAX_INTEREST];
+	struct pollfd *pfds __free(kfree) = NULL;
+	uint64_t *data __free(kfree) = NULL;
 	unsigned int nfds = 0;
-	int map[EPOLL_MAX_INTEREST];
 	int ready;
 	int out = 0;
 	uint64_t expire;
@@ -332,10 +344,22 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		return -EFAULT;
 	}
 
-	for (int i = 0; i < EPOLL_MAX_INTEREST; i++)
+	/*
+	 * A snapshot of the watch list: epoll_ctl() from another task may
+	 * grow or reorder it while this one sleeps.
+	 */
+	if (ep->count > 0)
 	{
-		if (!ep->interest[i].in_use)
-			continue;
+		pfds = kcalloc((size_t)ep->count, sizeof(*pfds));
+		data = kcalloc((size_t)ep->count, sizeof(*data));
+		if (!pfds || !data)
+		{
+			epoll_wait_leave(ep);
+			return -ENOMEM;
+		}
+	}
+	for (int i = 0; i < ep->count; i++)
+	{
 		pfds[nfds].fd = ep->interest[i].fd;
 		pfds[nfds].events = 0;
 		if (ep->interest[i].events & EPOLLIN)
@@ -343,7 +367,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		if (ep->interest[i].events & EPOLLOUT)
 			pfds[nfds].events |= POLLOUT;
 		pfds[nfds].revents = 0;
-		map[nfds] = i;
+		data[nfds] = ep->interest[i].data;
 		nfds++;
 	}
 
@@ -384,11 +408,9 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	for (unsigned int i = 0; i < nfds && out < maxevents; i++)
 	{
 		struct epoll_event ev;
-		int ii;
 
 		if (pfds[i].revents == 0)
 			continue;
-		ii = map[i];
 		ev.events = 0;
 		if (pfds[i].revents & POLLIN)
 			ev.events |= EPOLLIN;
@@ -396,7 +418,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 			ev.events |= EPOLLOUT;
 		if (pfds[i].revents & POLLERR)
 			ev.events |= EPOLLERR;
-		ev.data = ep->interest[ii].data;
+		ev.data = data[i];
 		if (copy_to_user(&events[out], &ev, sizeof(ev)) != 0)
 		{
 			epoll_wait_leave(ep);
