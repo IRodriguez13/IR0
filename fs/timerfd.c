@@ -21,26 +21,26 @@
 #include <ir0/files_struct.h>
 #include <ir0/poll.h>
 
-#define TFD_MAX 16
 #define TFD_MAGIC 0x54464421u /* TFD! */
 
+/*
+ * One timer per timerfd_create() call, freed with its last reference
+ * (Linux struct timerfd_ctx): bounded by RLIMIT_NOFILE and memory.
+ */
 struct ir0_timerfd
 {
 	uint32_t magic;
-	int in_use;
 	int refs;
 	uint64_t expire_ms;
 	uint64_t interval_ms;
 	uint64_t ticks;
 };
 
-static struct ir0_timerfd g_tfd[TFD_MAX];
-
 static void timerfd_tick(struct ir0_timerfd *t)
 {
 	uint64_t now;
 
-	if (!t || !t->in_use || t->expire_ms == 0)
+	if (!t || t->expire_ms == 0)
 		return;
 	now = clock_get_uptime_milliseconds();
 	while (t->expire_ms != 0 && now >= t->expire_ms)
@@ -60,18 +60,9 @@ static void timerfd_tick(struct ir0_timerfd *t)
 		poll_wake_check();
 }
 
-static int ir0_timerfd_is(const void *ptr)
+static int ir0_timerfd_is(const struct ir0_timerfd *t)
 {
-	const struct ir0_timerfd *t = ptr;
-	uintptr_t base = (uintptr_t)&g_tfd[0];
-	uintptr_t end = (uintptr_t)&g_tfd[TFD_MAX];
-	uintptr_t p = (uintptr_t)ptr;
-
-	if (p < base || p >= end)
-		return 0;
-	if (((p - base) % sizeof(g_tfd[0])) != 0)
-		return 0;
-	return t && t->magic == TFD_MAGIC && t->in_use;
+	return t && t->magic == TFD_MAGIC;
 }
 
 void ir0_timerfd_acquire(struct ir0_timerfd *t)
@@ -102,7 +93,8 @@ void ir0_timerfd_release(struct ir0_timerfd *t)
 
 	if (!last)
 		return;
-	memset(t, 0, sizeof(*t));
+	t->magic = 0;
+	kfree(t);
 }
 
 int ir0_timerfd_poll_readable(struct ir0_timerfd *t)
@@ -133,9 +125,8 @@ int64_t ir0_timerfd_read(struct ir0_timerfd *t, void *buf, size_t count, int non
 
 int64_t sys_timerfd_create(int clockid, int flags)
 {
-	struct ir0_timerfd *t = NULL;
+	struct ir0_timerfd *t;
 	fd_entry_t *tab;
-	int i;
 	int fd;
 
 	if (!process_get_current())
@@ -144,37 +135,18 @@ int64_t sys_timerfd_create(int clockid, int flags)
 		return -EINVAL;
 	if (flags & ~(IR0_TFD_CLOEXEC | IR0_TFD_NONBLOCK))
 		return -EINVAL;
-	for (i = 0; i < TFD_MAX; i++)
-	{
-		if (!g_tfd[i].in_use)
-		{
-			t = &g_tfd[i];
-			break;
-		}
-	}
+	t = kmalloc(sizeof(*t));
 	if (!t)
 		return -ENOMEM;
 	memset(t, 0, sizeof(*t));
-	t->in_use = 1;
 	t->magic = TFD_MAGIC;
 	t->refs = 1;
-	tab = get_process_fd_table();
-	if (!tab)
-	{
-		memset(t, 0, sizeof(*t));
-		return -ESRCH;
-	}
 	fd = fd_alloc_lowest(3);
-	if (fd < 0)
-	{
-		memset(t, 0, sizeof(*t));
-		return fd;
-	}
-	tab = get_process_fd_table();
+	tab = fd >= 0 ? get_process_fd_table() : NULL;
 	if (!tab)
 	{
-		memset(t, 0, sizeof(*t));
-		return -ESRCH;
+		ir0_timerfd_release(t);
+		return fd < 0 ? fd : -ESRCH;
 	}
 	memset(&tab[fd], 0, sizeof(tab[fd]));
 	tab[fd].in_use = true;
