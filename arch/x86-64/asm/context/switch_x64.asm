@@ -496,6 +496,12 @@ switch_to_user_task_asm:
 
     FORK_RESTORE_SNAP_PRE_IRETQ
 
+    ; To ring 3 (CS at +8): user GS base in. Only RFLAGS changes here, and
+    ; iretq reloads it from the frame.
+    test byte [rsp + 8], 3
+    jz .aus_iret
+    swapgs
+.aus_iret:
     iretq
 
 .aus_ret:

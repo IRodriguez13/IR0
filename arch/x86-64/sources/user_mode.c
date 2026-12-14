@@ -103,10 +103,13 @@ void switch_to_user(uintptr_t entry, uintptr_t stack_top)
         "mov %[udsel], %%eax\n"
         "mov %%ax, %%ds\n"
         "mov %%ax, %%es\n"
-        /* Null FS/GS selectors; MSR base installed below after this. */
+        /*
+         * Null FS selector; its MSR base is installed below. GS is never
+         * reloaded: it is null since boot, and a load would clear the
+         * kernel's per-CPU GS base (arch/x86-64/sources/percpu.c).
+         */
         "xor %%eax, %%eax\n"
         "mov %%ax, %%fs\n"
-        "mov %%ax, %%gs\n"
         :
         : [udsel] "i"(USER_DATA_SEL)
         : "rax", "memory");
@@ -121,6 +124,7 @@ void switch_to_user(uintptr_t entry, uintptr_t stack_top)
         "push %%rax\n"
         "pushq %[ucsel64]\n"
         "pushq %1\n"
+        "swapgs\n"	/* user GS base in for ring 3 */
         "iretq\n"
         :
         : "r"(ursp), "r"(uentry),
@@ -182,7 +186,7 @@ void first_switch_to(struct process *next)
 			"mov %w[ds], %%ds\n"
 			"mov %w[ds], %%es\n"
 			"mov %w[ds], %%fs\n"
-			"mov %w[ds], %%gs\n"
+			/* GS is not reloaded: that would clear the per-CPU base. */
 			"pushq %[ds]\n"
 			"pushq %[rsp_val]\n"
 			"pushq %[rflags]\n"

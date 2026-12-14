@@ -52,8 +52,12 @@ kernel_syscall_stack_top:
 section .text
 
 syscall_insn_entry_asm:
+    ; Kernel GS base (this CPU's struct ir0_cpu_local) in, user GS base out;
+    ; the exit swaps back right before sysret (Linux entry_SYSCALL_64).
+    swapgs
     ; Save user RSP and load the dedicated syscall kernel stack BEFORE
-    ; touching memory off RSP. Single-CPU, no SWAPGS, no per-CPU.
+    ; touching memory off RSP. The two scratch words are still global: they
+    ; move to the per-CPU area before secondary CPUs run (S2).
     mov [rel user_rsp_save], rsp
     mov rsp, [rel kernel_syscall_stack_top]
 
@@ -190,6 +194,7 @@ syscall_insn_entry_asm:
     ; sysret would return to user mode with IRQs masked (no keyboard IRQ).
     or r11, 0x200
 
+    swapgs                      ; user GS base back; IF is still masked
     o64 sysret
 
 section .note.GNU-stack noalloc noexec nowrite progbits

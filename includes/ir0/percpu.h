@@ -18,6 +18,8 @@ struct ir0_held_locks
 
 struct ir0_cpu_local
 {
+	/* First member: an ISA may find the area with one register-relative load. */
+	struct ir0_cpu_local *self;
 	unsigned int logical_id;
 	struct task *current_task;
 	uintptr_t kernel_stack_top;
@@ -37,7 +39,15 @@ struct ir0_cpu_local
 	struct ir0_held_locks held_locks;
 };
 
+/*
+ * One area per possible CPU (NR_CPUS, 1 on UP), reached through the ISA's
+ * per-CPU register: cpu_local() and cpu_local_install() are the ISA hooks
+ * (arch/<isa>/sources/percpu.c). percpu_init_boot() installs the boot
+ * CPU's area; kmain() calls it first, before anything takes a lock.
+ */
 struct ir0_cpu_local *cpu_local(void);
+void cpu_local_install(struct ir0_cpu_local *cpu);
+void percpu_init_boot(void);
 struct ir0_cpu_local *cpu_local_by_id(unsigned int cpu);
 void cpu_local_set_current_task(struct task *task);
 void cpu_local_set_kernel_stack(uintptr_t stack_top);

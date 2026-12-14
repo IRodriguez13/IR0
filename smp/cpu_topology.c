@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: cpu_topology.c
- * Description: Architecture-neutral logical CPU topology for UP builds.
+ * Description: Architecture-neutral logical CPU topology.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -15,16 +15,11 @@
 #include <ir0/cpu.h>
 #include <config.h>
 
-#if defined(CONFIG_SMP) && CONFIG_SMP
-#error "cpu_topology: SMP identity backend not implemented"
-#endif
-
+/*
+ * Only the boot CPU exists until secondary CPUs are started (stage S2 of
+ * smp-scheduler-design.md); cpu_id() reads the per-CPU area (smp/percpu.c).
+ */
 #define IR0_BOOT_CPU_BIT UINT64_C(1)
-
-unsigned int cpu_id(void)
-{
-	return 0;
-}
 
 uint64_t cpu_possible_mask(void)
 {

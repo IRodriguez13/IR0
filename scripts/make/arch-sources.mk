@@ -16,6 +16,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/debug.o \
 	arch/x86-64/sources/debug_trap.o \
 	arch/x86-64/sources/interface.o \
+	arch/x86-64/sources/percpu.o \
 	arch/x86-64/sources/platform.o \
 	arch/x86-64/sources/gdt.o \
 	arch/x86-64/sources/tss.o \
@@ -79,7 +80,8 @@ ARM64_BACKEND_OBJS = \
 
 # Portable kernel: ir0/cpu.h + irq.h facades.
 ARM64_INTERFACE_OBJS_PRODUCT = \
-	arch/arm64/sources/interface.o
+	arch/arm64/sources/interface.o \
+	arch/arm64/sources/percpu.o
 
 # ISA entry retained in the product image (name “early” is historical).
 ARM64_PRODUCT_ENTRY_OBJS = \

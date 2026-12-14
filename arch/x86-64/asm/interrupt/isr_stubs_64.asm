@@ -150,6 +150,12 @@ ISR_NOERRCODE 47  ; ATA2
 
 ; Handler común para todas las interrupciones
 isr_common_stub_64:
+    ; From ring 3 (saved CS at +24: int_no, errcode, RIP, CS): kernel GS
+    ; base in, as Linux does on every user->kernel entry.
+    test byte [rsp + 24], 3
+    jz .from_kernel
+    swapgs
+.from_kernel:
     ; Guardar todos los registros
     push rax
     push rcx
@@ -242,6 +248,7 @@ isr_common_stub_64:
     pop rcx
     pop rax
     ; -------------------------
+    swapgs                  ; user GS base back for the return to ring 3
 .kernel_iret:
 
     ; Habilitar interrupciones y retornar

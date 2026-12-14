@@ -45,3 +45,24 @@ void host_arch_irq_reset(void)
 	g_irq_depth = 0;
 	g_saved_n = 0;
 }
+
+/*
+ * Host per-CPU register: one pointer stands in for the GS base / TPIDR_EL1.
+ * The first cpu_local() installs the boot area, as kmain() does on boot.
+ */
+struct ir0_cpu_local;
+void percpu_init_boot(void);
+
+static struct ir0_cpu_local *host_cpu_area;
+
+void cpu_local_install(struct ir0_cpu_local *cpu)
+{
+	host_cpu_area = cpu;
+}
+
+struct ir0_cpu_local *cpu_local(void)
+{
+	if (!host_cpu_area)
+		percpu_init_boot();
+	return host_cpu_area;
+}

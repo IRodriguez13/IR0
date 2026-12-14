@@ -18,6 +18,7 @@
 
 #include <ir0/driver.h>
 #include <ir0/kernel.h>
+#include <ir0/percpu.h>
 #include <kernel/boot/boot_init.h>
 
 /*
@@ -28,6 +29,9 @@
  */
 void kmain(uintptr_t firmware_handle)
 {
+	/* The boot CPU's per-CPU area: every lock and cpu_local() needs it. */
+	percpu_init_boot();
+
 	/* Boot parameters, firmware tables and the command line. */
 	boot_firmware_init(firmware_handle);
 

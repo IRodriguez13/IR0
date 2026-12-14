@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/** IR0 UP per-CPU storage; SMP allocation and ISA lookup land later. */
+/*
+ * Per-CPU areas: one struct ir0_cpu_local per possible CPU, the same code
+ * on UP (NR_CPUS == 1) and SMP. The ISA hooks cpu_local() and
+ * cpu_local_install() reach the running CPU's area through its per-CPU
+ * register; this file owns the storage and the generic accessors.
+ */
 
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
@@ -7,23 +12,27 @@
 #include <ir0/spinlock.h>
 #include <config.h>
 
-#if defined(CONFIG_SMP) && CONFIG_SMP
-#error "percpu: SMP storage backend not implemented"
-#endif
-
-static struct ir0_cpu_local boot_cpu;
+static struct ir0_cpu_local cpu_areas[NR_CPUS];
 
 struct ir0_cpu_local *cpu_local_by_id(unsigned int cpu)
 {
-	if (!cpu_is_possible(cpu))
+	if (cpu >= NR_CPUS || !cpu_is_possible(cpu))
 		return NULL;
-	boot_cpu.logical_id = 0;
-	return &boot_cpu;
+	return &cpu_areas[cpu];
 }
 
-struct ir0_cpu_local *cpu_local(void)
+void percpu_init_boot(void)
 {
-	return cpu_local_by_id(cpu_id());
+	struct ir0_cpu_local *cpu = &cpu_areas[0];
+
+	cpu->self = cpu;
+	cpu->logical_id = 0;
+	cpu_local_install(cpu);
+}
+
+unsigned int cpu_id(void)
+{
+	return cpu_local()->logical_id;
 }
 
 void cpu_local_set_current_task(struct task *task)
