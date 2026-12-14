@@ -12,6 +12,8 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <asm/apic.h>
+#include <config.h>
 #include <ir0/cpu.h>
 #include <asm/processor.h>
 #include <ir0/delay.h>
@@ -436,39 +438,83 @@ static void cpuinfo_uint(struct cpuinfo_out *o, const char *key, uint32_t v)
 	cpuinfo_line(o, key, t);
 }
 
-/* x86 show_cpuinfo(): identification and features from CPUID. */
+/*
+ * CPUID of each CPU, executed by that CPU at bring-up (Linux
+ * identify_secondary_cpu()): /proc/cpuinfo shows each core's own values,
+ * which differ on hybrid parts and always in the APIC id.
+ */
+struct x86_cpuinfo
+{
+	int valid;
+	char vendor[13];
+	char model_name[49];
+	uint32_t family;
+	uint32_t model;
+	uint32_t stepping;
+	uint32_t max_leaf;
+	uint32_t edx;
+	uint32_t ecx;
+	uint32_t clflush;
+	uint32_t apicid;
+	uint32_t initial_apicid;
+	uint32_t addr_sizes;	/* CPUID 0x80000008 EAX; 0 when absent */
+};
+
+static struct x86_cpuinfo cpu_data[NR_CPUS];
+
+uint64_t cpuinfo_store_cpu(void)
+{
+	struct x86_cpuinfo *c = &cpu_data[cpu_id()];
+	uint32_t eax, ebx, ecx, edx;
+
+	if (get_cpu_vendor(c->vendor) < 0)
+		strncpy(c->vendor, "unknown", sizeof(c->vendor) - 1);
+	get_cpu_signature(&c->family, &c->model, &c->stepping);
+	if (get_cpu_brand_string(c->model_name, sizeof(c->model_name)) < 0)
+		strncpy(c->model_name, "unknown", sizeof(c->model_name) - 1);
+	get_cpuid_max_leaf(&c->max_leaf);
+	get_cpu_feature_bits(&c->edx, &c->ecx);
+	c->clflush = get_cpu_clflush_size() ? get_cpu_clflush_size() : 64;
+	cpuid_count(1, 0, &eax, &ebx, &ecx, &edx);
+	c->initial_apicid = ebx >> 24;
+	c->apicid = apic_read_id();
+	c->addr_sizes = 0;
+	cpuid_count(0x80000000u, 0, &eax, &ebx, &ecx, &edx);
+	if (eax >= 0x80000008u)
+	{
+		cpuid_count(0x80000008u, 0, &eax, &ebx, &ecx, &edx);
+		c->addr_sizes = eax;
+	}
+	c->valid = 1;
+	return c->apicid;
+}
+
+/* x86 show_cpuinfo(): identification and features from @cpu's CPUID. */
 int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 {
 	struct cpuinfo_out o = { buf, count, 0 };
-	char vendor[13] = { 0 };
-	char model_name[49] = { 0 };
+	const struct x86_cpuinfo *c;
 	char t[64];
-	uint32_t family = 0, model = 0, stepping = 0, max_leaf = 0;
-	uint32_t edx = 0, ecx = 0, eax, ebx, ecx2, edx2;
 	size_t i;
 
-	if (!buf || count == 0)
+	if (!buf || count == 0 || cpu >= NR_CPUS || !cpu_data[cpu].valid)
 		return -EINVAL;
 	buf[0] = '\0';
-	if (get_cpu_vendor(vendor) < 0)
-		strncpy(vendor, "unknown", sizeof(vendor) - 1);
-	get_cpu_signature(&family, &model, &stepping);
-	if (get_cpu_brand_string(model_name, sizeof(model_name)) < 0)
-		strncpy(model_name, "unknown", sizeof(model_name) - 1);
-	get_cpuid_max_leaf(&max_leaf);
-	get_cpu_feature_bits(&edx, &ecx);
+	c = &cpu_data[cpu];
 
 	cpuinfo_uint(&o, "processor", cpu);
-	cpuinfo_line(&o, "vendor_id", vendor);
-	cpuinfo_uint(&o, "cpu family", family);
-	cpuinfo_uint(&o, "model", model);
-	cpuinfo_line(&o, "model name", model_name);
-	cpuinfo_uint(&o, "stepping", stepping);
-	cpuinfo_uint(&o, "cpuid level", max_leaf);
+	cpuinfo_line(&o, "vendor_id", c->vendor);
+	cpuinfo_uint(&o, "cpu family", c->family);
+	cpuinfo_uint(&o, "model", c->model);
+	cpuinfo_line(&o, "model name", c->model_name);
+	cpuinfo_uint(&o, "stepping", c->stepping);
+	cpuinfo_uint(&o, "apicid", c->apicid);
+	cpuinfo_uint(&o, "initial apicid", c->initial_apicid);
+	cpuinfo_uint(&o, "cpuid level", c->max_leaf);
 	cpuinfo_puts(&o, "flags\t:");
 	for (i = 0; i < sizeof(cpuinfo_edx_flags) / sizeof(cpuinfo_edx_flags[0]); i++)
 	{
-		if (edx & (1U << cpuinfo_edx_flags[i].bit))
+		if (c->edx & (1U << cpuinfo_edx_flags[i].bit))
 		{
 			cpuinfo_puts(&o, " ");
 			cpuinfo_puts(&o, cpuinfo_edx_flags[i].name);
@@ -476,21 +522,18 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	}
 	for (i = 0; i < sizeof(cpuinfo_ecx_flags) / sizeof(cpuinfo_ecx_flags[0]); i++)
 	{
-		if (ecx & (1U << cpuinfo_ecx_flags[i].bit))
+		if (c->ecx & (1U << cpuinfo_ecx_flags[i].bit))
 		{
 			cpuinfo_puts(&o, " ");
 			cpuinfo_puts(&o, cpuinfo_ecx_flags[i].name);
 		}
 	}
 	cpuinfo_puts(&o, "\n");
-	cpuinfo_uint(&o, "clflush size", get_cpu_clflush_size() ? get_cpu_clflush_size() : 64);
-	/* CPUID 0x80000008: physical and linear address widths. */
-	cpuid_count(0x80000000u, 0, &eax, &ebx, &ecx2, &edx2);
-	if (eax >= 0x80000008u)
+	cpuinfo_uint(&o, "clflush size", c->clflush);
+	if (c->addr_sizes)
 	{
-		cpuid_count(0x80000008u, 0, &eax, &ebx, &ecx2, &edx2);
 		snprintf(t, sizeof(t), "%u bits physical, %u bits virtual",
-			 eax & 0xffu, (eax >> 8) & 0xffu);
+			 c->addr_sizes & 0xffu, (c->addr_sizes >> 8) & 0xffu);
 		cpuinfo_line(&o, "address sizes", t);
 	}
 	return (int)o.off;

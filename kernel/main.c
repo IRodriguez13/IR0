@@ -62,7 +62,7 @@ void kmain(uintptr_t firmware_handle)
 	/* Interrupts on: the kernel core is up. */
 	boot_irq_init();
 
-	/* Secondary CPUs to their idle loops (CONFIG_SMP; none on UP). */
+	/* Boot CPU identified; secondary CPUs to their idle loops (CONFIG_SMP). */
 	smp_init();
 
 	/* KTM checks and the in-kernel test suite when built in. */

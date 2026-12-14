@@ -11,6 +11,7 @@
 
 #include <ir0/clock.h>
 #include <ir0/cpu.h>
+#include <ir0/cpu_info.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/percpu.h>
@@ -28,11 +29,24 @@ void smp_local_timer_tick(void)
 	cpu_local()->local_timer_ticks++;
 }
 
+/*
+ * Linux smp_store_cpu_info(): the running CPU records its identification
+ * registers for /proc/cpuinfo and logs the hardware id it read.
+ */
+static void smp_store_cpu_info(void)
+{
+	uint64_t hwid = cpuinfo_store_cpu();
+
+	klog_info_fmt("SMP", "CPU%u: hardware id 0x%llx", cpu_id(),
+		      (unsigned long long)hwid);
+}
+
 void secondary_start_kernel(void)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
 
 	process_set_current(cpu->idle);
+	smp_store_cpu_info();
 	cpu_local_timer_init();
 	set_cpu_online(cpu->logical_id);
 	for (;;)
@@ -97,6 +111,7 @@ void smp_init(void)
 	unsigned int cpu;
 	int ret;
 
+	smp_store_cpu_info();
 	if (!CONFIG_SMP)
 		return;
 	smp_prepare_cpus();

@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <config.h>
 
 /* ARM DEN 0028 fast SMC32, vendor-hypervisor owner, Call UID query. */
 #define ARM64_SMCCC_VENDOR_HYP_UID 0x8600ff01u
@@ -297,19 +298,49 @@ static size_t cpuinfo_cat(char *buf, size_t count, size_t off, const char *s)
  * ID_AA64PFR0/ISAR0, then the MIDR_EL1 identification. BogoMIPS is left
  * out: IR0 does not calibrate a delay loop.
  */
+/*
+ * Identification registers of each CPU, read by that CPU at bring-up
+ * (Linux cpuinfo_store_cpu()): /proc/cpuinfo shows each core's own values,
+ * which differ on big.LITTLE parts.
+ */
+struct arm64_cpuinfo
+{
+	int valid;
+	uint64_t midr;
+	uint64_t mpidr;
+	uint64_t pfr0;
+	uint64_t isar0;
+};
+
+static struct arm64_cpuinfo cpu_data[NR_CPUS];
+
+uint64_t cpuinfo_store_cpu(void)
+{
+	struct arm64_cpuinfo *c = &cpu_data[cpu_id()];
+
+	__asm__ volatile("mrs %0, midr_el1" : "=r"(c->midr));
+	__asm__ volatile("mrs %0, mpidr_el1" : "=r"(c->mpidr));
+	__asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(c->pfr0));
+	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(c->isar0));
+	c->valid = 1;
+	return c->mpidr & 0xff00ffffffUL;
+}
+
 int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 {
+	const struct arm64_cpuinfo *c;
 	uint64_t midr, pfr0, isar0;
 	char line[160];
 	size_t off = 0;
 	int n;
 
-	if (!buf || count == 0)
+	if (!buf || count == 0 || cpu >= NR_CPUS || !cpu_data[cpu].valid)
 		return -EINVAL;
 	buf[0] = '\0';
-	__asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
-	__asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
-	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+	c = &cpu_data[cpu];
+	midr = c->midr;
+	pfr0 = c->pfr0;
+	isar0 = c->isar0;
 
 	n = snprintf(line, sizeof(line), "processor\t: %u\nFeatures\t:", cpu);
 	if (n < 0)

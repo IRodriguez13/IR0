@@ -18,7 +18,10 @@
 
 struct process;
 
-/* Boot CPU, interrupts on, clock running: bring every present AP up. */
+/*
+ * Boot CPU, interrupts on, clock running: record the boot CPU's
+ * identification (also on UP), then bring every present AP up.
+ */
 void smp_init(void);
 
 /* AP, its per-CPU area installed: never returns. */

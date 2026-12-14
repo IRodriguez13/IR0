@@ -119,7 +119,6 @@ void boot_serial_init(void)
 	klog_set_boot_phase(KLOG_BOOT_EARLY_ARCH);
 	ir0_boot_serial_ready();
 	ir0_boot_arch(boot_entry_name());
-	ir0_boot_info("SMP", "boot CPU online");
 
 	klog_set_boot_phase(KLOG_BOOT_MEMORY);
 	klog_info("PMM", "physical memory manager online");

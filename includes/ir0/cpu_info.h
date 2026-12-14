@@ -58,4 +58,12 @@ uint32_t get_cpu_clflush_size(void);
  */
 int show_cpuinfo(unsigned int cpu, char *buf, size_t count);
 
+/*
+ * Linux cpuinfo_store_cpu() / identify_secondary_cpu(), per ISA: the
+ * running CPU records its own identification registers for
+ * show_cpuinfo() and returns its hardware id (APIC id, MPIDR affinity).
+ * Every CPU calls it once at bring-up.
+ */
+uint64_t cpuinfo_store_cpu(void);
+
 void timer_init(void);
