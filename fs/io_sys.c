@@ -45,9 +45,7 @@ static int devfs_initialized;
 
 static int64_t sys_pipe_install(int pipefd[2], int flags);
 
-/* poll(2): esperar eventos en fd. Bloquea hasta que haya datos o timeout.      */
-
-#define MAX_POLL_NFDS     32
+/* poll(2): wait for events on fds; blocks until one is ready or the timeout. */
 
 /*
  * A task blocked in poll, ppoll, select or pselect6 (Linux poll_wqueues):
@@ -344,7 +342,8 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
 {
   if (!process_get_current())
     return -ESRCH;
-  if (nfds > MAX_POLL_NFDS)
+  /* Linux do_sys_poll(): more entries than RLIMIT_NOFILE is EINVAL. */
+  if (nfds > (unsigned int)process_nofile_limit(process_get_current()))
     return -EINVAL;
 
   /*
@@ -494,7 +493,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
   fd_set kr;
   fd_set kw;
   fd_set ke;
-  struct pollfd pfds[MAX_POLL_NFDS];
+  struct pollfd *pfds __free(kfree) = NULL;
   unsigned int npoll = 0;
   ir0_fd_t h;
   uint64_t expire;
@@ -582,8 +581,13 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     if (ir0_fd_get(process_get_current(), fd, &h) != 0)
       return -EBADF;
     ir0_fd_put(&h);
-    if (npoll >= MAX_POLL_NFDS)
-      return -EINVAL;
+    if (!pfds)
+    {
+      /* At most one entry per descriptor below nfds. */
+      pfds = kcalloc((size_t)nfds, sizeof(*pfds));
+      if (!pfds)
+        return -ENOMEM;
+    }
     pfds[npoll].fd = fd;
     pfds[npoll].events = ev;
     pfds[npoll].revents = 0;
