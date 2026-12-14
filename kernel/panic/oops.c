@@ -233,6 +233,17 @@ static const char *panic_level_name(panic_level_t level)
 static void dump_process_context(void);
 static void dump_memory_state(void);
 
+/*
+ * panic()'s final stop, private to the panic path: sleep in the CPU's
+ * low-power wait forever. Interrupts keep the state the panic left, as in
+ * Linux, whose panic() loop also leaves them as they are.
+ */
+static void __attribute__((noreturn)) panic_stop(void)
+{
+	for (;;)
+		cpu_sleep();
+}
+
 /* Panic-safe decimal (no malloc, no printf). */
 static void klog_u32_dec(uint32_t n)
 {
@@ -355,7 +366,7 @@ void panicex(const char *message, panic_level_t level, const char *file, int lin
         klog_fatal("OOPS", "PRIMARY_FAULT_FRAME_KEPT (ignore nested vector as cause)");
         klog_smoke("PANICEX_DOUBLE_FAULT_SAFE_OK");
         klog_smoke("PANIC_HANDLER_NO_USERPTR_DEREF_OK");
-        cpu_halt();
+        panic_stop();
     }
 
     in_panic = 1;
@@ -503,10 +514,7 @@ void panicex(const char *message, panic_level_t level, const char *file, int lin
     clear_screen();
     panic_print_final_screen(message, level, file, line, caller);
 
-    goto sleep;
-
-    sleep:
-        cpu_halt();
+    panic_stop();
 }
 
 /**

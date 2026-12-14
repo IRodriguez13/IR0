@@ -78,7 +78,7 @@ void cpu_sync(void)
 	__asm__ volatile("isb" ::: "memory");
 }
 
-void cpu_wait(void)
+void cpu_sleep(void)
 {
 	__asm__ volatile("wfi" ::: "memory");
 }
@@ -86,14 +86,7 @@ void cpu_wait(void)
 void cpu_idle(void)
 {
 	enable_interrupts();
-	cpu_wait();
-}
-
-/* Terminal halt for panic and failed power-off (<ir0/oops_port.h>). */
-void cpu_halt(void)
-{
-	for (;;)
-		cpu_wait();
+	cpu_sleep();
 }
 
 void early_init(void)

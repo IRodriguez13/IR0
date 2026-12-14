@@ -43,11 +43,12 @@ Checks:
     comes before the first function definition (no late includes).
     `--self-test` injects both violations into scratch files and checks that
     the layout check reports them.
-27) No busy-wait primitive: cpu_relax() is retired, the terminal halt
-    cpu_halt() is called only from the panic / power-off / kexec paths and
-    declared only in <ir0/oops_port.h>, and the idle wake-polling names
-    (kernel_idle_poll, process_idle_bind, ...) stay gone. The check runs an
-    injected-violation self-test first.
+27) No busy-wait primitive: cpu_relax(), cpu_halt() and cpu_wait() are
+    retired; cpu_sleep() (stop until an interrupt) is called only by the
+    idle backends (arch/), panic's final stop and machine_halt()
+    (kernel/panic/, kernel/power/) and declared only in <ir0/cpu.h>; the
+    idle wake-polling names (kernel_idle_poll, process_idle_bind, ...) stay
+    gone. The check runs an injected-violation self-test first.
 28) No raw atomics: __atomic_*, __sync_* and inline asm appear only under
     arch/ and in includes/asm-generic/atomic.h; portable code uses
     <ir0/atomic.h>. Empty exception ledger; injected-violation self-test.
@@ -3127,20 +3128,17 @@ def _register_name_self_test() -> list[str]:
     return errors
 
 
-# Terminal halt: the only callers of cpu_halt() (Linux stop_this_cpu users).
-TERMINAL_HALT_CALLERS = frozenset((
-    "kernel/panic/oops.c",
-    "kernel/kexec/kexec.c",
-    "kernel/power/power_manag.c",
-))
-TERMINAL_HALT_HEADER = "includes/ir0/oops_port.h"
+# cpu_sleep() stops the CPU until an interrupt. Its only callers: the idle
+# backends, panic's final stop and machine_halt() (Linux stop_this_cpu).
+CPU_SLEEP_CALLERS = ("arch/", "kernel/panic/", "kernel/power/")
+CPU_SLEEP_HEADER = "includes/ir0/cpu.h"
 RETIRED_WAIT_RE = re.compile(
-    r"\b(cpu_relax|kernel_idle_poll|kernel_idle_poll_nosched|"
+    r"\b(cpu_relax|cpu_halt|cpu_wait|kernel_idle_poll|kernel_idle_poll_nosched|"
     r"process_idle_bind|process_idle_services|pipe_wake_check|"
     r"sleep_wake_check|ir0_clock_wait_service_runqueue|"
     r"ir0_clock_wait_service_clockevents|clock_sleep_ticks)\b"
 )
-CPU_HALT_RE = re.compile(r"\bcpu_halt\s*\(")
+CPU_SLEEP_RE = re.compile(r"\bcpu_sleep\s*\(")
 BUSY_WAIT_TREES = ("arch", "drivers", "fs", "includes", "ipc", "kernel",
                    "ktm", "lib", "mm", "net", "sched", "smp", "sound", "cpp",
                    "tests")
@@ -3152,21 +3150,21 @@ def busy_wait_violations(rel: str, text: str) -> list[tuple[int, str]]:
     text = _C_LINE_COMMENT_RE.sub("", text)
     text = _C_STRING_RE.sub('""', text)
     found = []
-    in_arch = rel.startswith("arch/")
     for lineno, line in enumerate(text.splitlines(), 1):
         match = RETIRED_WAIT_RE.search(line)
         if match:
             found.append((lineno, f"{match.group(1)} is retired; sleep on a "
                           "wait queue, clock_sleep() or udelay()"))
-        if not CPU_HALT_RE.search(line):
+        if not CPU_SLEEP_RE.search(line):
             continue
         is_decl = line.rstrip().endswith(";") and line.lstrip().startswith("void")
-        if is_decl and rel != TERMINAL_HALT_HEADER:
-            found.append((lineno, f"cpu_halt() is declared only in "
-                          f"{TERMINAL_HALT_HEADER}"))
-        elif not is_decl and not in_arch and rel not in TERMINAL_HALT_CALLERS:
-            found.append((lineno, "cpu_halt() is the terminal halt of panic / "
-                          "power-off / kexec; it is never a way to wait"))
+        if is_decl and rel != CPU_SLEEP_HEADER:
+            found.append((lineno, f"cpu_sleep() is declared only in "
+                          f"{CPU_SLEEP_HEADER}"))
+        elif not is_decl and not rel.startswith(CPU_SLEEP_CALLERS):
+            found.append((lineno, "cpu_sleep() stops the CPU: only the idle "
+                          "backends, panic and machine_halt() call it; "
+                          "anything else sleeps on a wait queue"))
     return found
 
 
@@ -3174,12 +3172,16 @@ def _busy_wait_self_test() -> list[str]:
     """Inject each violation; the scanner must report exactly those lines."""
     cases = {
         "fs/clean.c": ("/* cpu_relax() in a comment is fine */\n"
-                       "static const char *m = \"cpu_halt()\";\n", []),
+                       "static const char *m = \"cpu_sleep()\";\n", []),
         "fs/relax.c": ("void f(void)\n{\n\twhile (busy)\n\t\tcpu_relax();\n}\n",
                        [4]),
         "net/halt.c": ("void f(void)\n{\n\tcpu_halt();\n}\n", [3]),
-        "kernel/panic/oops.c": ("void f(void)\n{\n\tcpu_halt();\n}\n", []),
-        "includes/ir0/cpu.h": ("void cpu_halt(void);\n", [1]),
+        "net/sleep.c": ("void f(void)\n{\n\tcpu_sleep();\n}\n", [3]),
+        "kernel/panic/oops.c": ("void f(void)\n{\n\tcpu_sleep();\n}\n", []),
+        "kernel/power/power_manag.c": ("void f(void)\n{\n\tcpu_sleep();\n}\n",
+                                       []),
+        "includes/ir0/cpu.h": ("void cpu_sleep(void);\n", []),
+        "includes/ir0/oops_port.h": ("void cpu_sleep(void);\n", [1]),
         "kernel/boot.c": ("\tkernel_idle_poll();\n", [1]),
     }
     failures = []
@@ -3192,7 +3194,7 @@ def _busy_wait_self_test() -> list[str]:
 
 
 def check_no_busy_wait_primitives():
-    """Reject retired busy-wait names and cpu_halt() outside terminal paths."""
+    """Reject retired busy-wait names and cpu_sleep() outside its callers."""
     errors = _busy_wait_self_test()
     for tree in BUSY_WAIT_TREES:
         base = ROOT / tree

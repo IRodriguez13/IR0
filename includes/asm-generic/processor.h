@@ -17,4 +17,3 @@
 
 uintptr_t read_fault_address(void);
 
-void cpu_wait(void);

@@ -251,13 +251,9 @@ uint64_t timer_read(void)
 	return ((uint64_t)hi << 32) | lo;
 }
 
-void cpu_wait(void)
+void cpu_sleep(void)
 {
-#if   MINGW_BUILD
-    __asm__ __volatile__("hlt" ::: "memory");
-#else
-    asm volatile("hlt");
-#endif
+	__asm__ volatile("hlt" ::: "memory");
 }
 
 void cpu_idle(void)
@@ -268,14 +264,7 @@ void cpu_idle(void)
      * them too; keep the halt safe for any caller.
      */
     enable_interrupts();
-    cpu_wait();
-}
-
-/* Terminal halt for panic and failed power-off (<ir0/oops_port.h>). */
-void cpu_halt(void)
-{
-	for (;;)
-		cpu_wait();
+    cpu_sleep();
 }
 
 /**

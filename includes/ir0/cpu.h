@@ -41,6 +41,17 @@ void disable_interrupts(void);
 unsigned long irq_save(void);
 void irq_restore(unsigned long flags);
 
+/*
+ * cpu_sleep(): stop this CPU until the next interrupt (x86 HLT, arm64 WFI);
+ * one job, no IRQ change. Only the idle backends, panic's final stop and
+ * machine_halt() call it (arch-guard); anything else that waits sleeps on
+ * a wait queue.
+ *
+ * cpu_idle(): called with IRQs masked after the last "anything to run?"
+ * check; sleeps until an interrupt and returns with IRQs enabled, without
+ * losing a wakeup that arrives in between (Linux arch_cpu_idle()).
+ */
+void cpu_sleep(void);
 void cpu_idle(void);
 
 /*
