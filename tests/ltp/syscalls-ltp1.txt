@@ -281,6 +281,7 @@ rt_sigaction02
 rt_sigaction03
 rt_sigprocmask01
 rt_sigprocmask02
+rt_sigtimedwait01
 sbrk01
 sbrk02
 sched_yield01
@@ -307,6 +308,9 @@ signal06
 sigprocmask01
 sigsuspend01
 sigsuspend02
+sigtimedwait01
+sigwait01
+sigwaitinfo01
 socketpair01
 socketpair02
 stat01
