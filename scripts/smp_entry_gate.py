@@ -22,7 +22,8 @@ only when all five pass.
              (scripts/smp_entry_gate/ltp_results.tsv). UNKNOWN until that
              file exists.
 5. flakes    No unexplained intermittent failure: no row of
-             scripts/smp_entry_gate/flakes.tsv has status open.
+             scripts/smp_entry_gate/flakes.tsv has status open
+             (accepted rows carry the maintainer's approved:<...>).
 
 The SMP-readiness debts (scripts/smp_entry_gate/smp_readiness.tsv) are
 listed after the criteria; they are informative and never change the exit
@@ -46,7 +47,7 @@ LTP_RESULTS = DATA / "ltp_results.tsv"
 LTP_ENV = DATA / "ltp_env.tsv"
 FLAKES = DATA / "flakes.tsv"
 READINESS = DATA / "smp_readiness.tsv"
-FLAKE_STATUSES = ("open", "explained", "fixed")
+FLAKE_STATUSES = ("open", "explained", "fixed", "accepted")
 READINESS_STATUSES = ("open", "partial", "done")
 
 
@@ -293,6 +294,9 @@ def check_flakes(path: Path):
     for _, (fid, symptom, status, evidence) in rows:
         if status == "open":
             details.append(f"{fid}: {symptom} ({evidence})")
+        elif status == "accepted" and "approved:" not in evidence:
+            details.append(f"{fid}: 'accepted' needs the maintainer's "
+                           "'approved:<who, date, why>' in the evidence")
     counts = {s: sum(1 for _, f in rows if f[2] == s) for s in FLAKE_STATUSES}
     summary = ", ".join(f"{n} {s}" for s, n in counts.items())
     return (PASS if not details else FAIL), summary, details

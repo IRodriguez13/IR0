@@ -124,11 +124,14 @@ its own races, so every known flake is explained or fixed first.
 `scripts/smp_entry_gate/flakes.tsv` is the registry, tab-separated:
 
 ```text
-<id>	<symptom>	<status: open|explained|fixed>	<evidence>
+<id>	<symptom>	<status: open|explained|fixed|accepted>	<evidence>
 ```
 
 `open` means seen and not understood; `explained` means the root cause is
-recorded in the evidence; `fixed` means a red/green proof landed. The
+recorded in the evidence; `fixed` means a red/green proof landed;
+`accepted` means the flake no longer reproduces after a recorded search, a
+permanent detector will capture it if it returns, and the maintainer
+approved going on (`approved:<who, date, why>` in the evidence). The
 criterion passes only when no row is `open`. A new intermittent failure is
 added as `open` in the commit that notices it.
 
