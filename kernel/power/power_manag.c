@@ -20,7 +20,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/vfs.h>
 
-/* Set once at boot by the ISA / board code (x86 early init, arm64 board). */
+/* Set once at boot by the ISA early init or the board descriptor. */
 static const struct ir0_platform_ops *platform_ops;
 
 const struct ir0_platform_ops *ir0_platform_ops_get(void)

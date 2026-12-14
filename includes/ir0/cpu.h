@@ -42,7 +42,7 @@ unsigned long irq_save(void);
 void irq_restore(unsigned long flags);
 
 /*
- * cpu_sleep(): stop this CPU until the next interrupt (x86 HLT, arm64 WFI);
+ * cpu_sleep(): stop this CPU until the next interrupt (the ISA wait insn);
  * one job, no IRQ change. Only the idle backends, panic's final stop and
  * machine_halt() call it (arch-guard); anything else that waits sleeps on
  * a wait queue.
