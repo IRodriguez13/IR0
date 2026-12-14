@@ -16,6 +16,7 @@
 #include <ir0/atomic.h>
 #include <ir0/clock.h>
 #include <ir0/context.h>
+#include <ir0/cpu.h>
 #include <ir0/oops.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
@@ -86,16 +87,18 @@ int sched_count_runnable(void)
 }
 
 /*
- * Linux init_idle(): @idle becomes this CPU's idle task. It leaves the
+ * Linux init_idle(idle, cpu): @idle becomes @cpu's idle task. It leaves the
  * policy queue for good; pick_next_task() returns it when the policy has
- * nothing to run.
+ * nothing to run. One runqueue serves the boot CPU until S5; an AP's idle
+ * is only recorded in its per-CPU area.
  */
-void init_idle(process_t *idle)
+void init_idle(process_t *idle, unsigned int cpu)
 {
+	struct ir0_cpu_local *area = cpu_local_by_id(cpu);
 	struct rq *rq = this_rq();
 	unsigned long irq_flags;
 
-	if (!idle)
+	if (!idle || !area)
 		return;
 	irq_flags = rq_lock();
 	if (idle->task.on_rq)
@@ -103,13 +106,21 @@ void init_idle(process_t *idle)
 		policy_dequeue(rq, idle);
 		idle->task.on_rq = 0;
 	}
-	rq->idle = idle;
+	idle->task.cpu = (uint16_t)cpu;
+	area->idle = idle;
+	if (cpu == cpu_id())
+		rq->idle = idle;
 	rq_unlock(irq_flags);
 }
 
 int is_idle_task(const process_t *p)
 {
-	return p && p == this_rq()->idle;
+	const struct ir0_cpu_local *area;
+
+	if (!p)
+		return 0;
+	area = cpu_local_by_id(p->task.cpu);
+	return area && area->idle == p;
 }
 
 /*

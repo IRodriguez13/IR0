@@ -30,10 +30,10 @@
 #include <interrupt/idt.h> /* idt_early_install64 only */
 
 /*
- * arch_enable_sse_x86_64 - Allow SSE/x87 in ring 0/3 (user code may use XMM).
+ * x86_cpu_enable_sse - Allow SSE/x87 in ring 0/3 (user code may use XMM).
  * Clears CR0.EM, sets CR0.MP, CR4.OSFXSR and CR4.OSXMMEXCPT.
  */
-static void arch_enable_sse_x86_64(void)
+void x86_cpu_enable_sse(void)
 {
 	uint64_t cr0;
 	uint64_t cr4;
@@ -69,7 +69,7 @@ void early_init_x86_64(void)
     /* Early exception table — diagnose PF/GPF before late irq_init(). */
     idt_early_install64();
 
-    arch_enable_sse_x86_64();
+    x86_cpu_enable_sse();
     fpu_init();
     
     klog_info("ARCH", "x86-64 early init: GDT, TSS, and early IDT");

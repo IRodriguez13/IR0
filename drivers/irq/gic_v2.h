@@ -40,3 +40,6 @@ void arm64_gic_v2_eoi(uint32_t irq);
 
 /** Read GICC_IAR (acknowledge). */
 uint32_t arm64_gic_v2_ack(void);
+
+/* This CPU (an AP): CPU interface on, the boot CPU's PPIs enabled. */
+int arm64_gic_v2_cpu_init(void);

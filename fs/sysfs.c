@@ -340,8 +340,6 @@ int sys_console_mode_read_reg(char *buf, size_t count)
     return len;
 }
 
-static int sys_devices_cpu_online[SYS_MAX_CPUS] = { 1 };
-
 /* Possible CPUs (Linux nr_cpu_ids), from the logical topology, not CPUID. */
 uint32_t sys_devices_cpu_count(void)
 {
@@ -420,16 +418,7 @@ int sys_devices_cpu_present_list_read_reg(char *buf, size_t count)
 
 int sys_devices_cpu_online_count(void)
 {
-	uint32_t n = sys_sysfs_cpu_count();
-	uint32_t i;
-	int online = 0;
-
-	for (i = 0; i < n; i++)
-	{
-		if (sys_devices_cpu_online[i])
-			online++;
-	}
-	return online > 0 ? online : 1;
+	return (int)cpu_online_count();
 }
 
 /* /sys/devices/system — the cpu directory. */
@@ -507,7 +496,7 @@ int sys_devices_cpu_online_read_reg(char *buf, size_t count, unsigned cpu)
         return -EINVAL;
 
     memset(buf, 0, count);
-    len = snprintf(buf, count, "%d\n", sys_devices_cpu_online[cpu]);
+    len = snprintf(buf, count, "%d\n", cpu_is_online(cpu) ? 1 : 0);
     if (len < 0)
         return -1;
     if (len >= (int)count)

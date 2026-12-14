@@ -69,6 +69,10 @@ int cpu_is_possible(unsigned int cpu);
 int cpu_is_present(unsigned int cpu);
 int cpu_is_online(unsigned int cpu);
 int cpu_is_active(unsigned int cpu);
+/* Linux set_cpu_possible/present/online(cpu, true); a CPU never leaves. */
+void set_cpu_possible(unsigned int cpu);
+void set_cpu_present(unsigned int cpu);
+void set_cpu_online(unsigned int cpu);
 
 uint64_t timer_read(void);
 

@@ -886,11 +886,11 @@ pid_t spawn_user(void (*entry)(void), const char *name);
 pid_t spawn_kernel(void (*entry)(void), const char *name);
 
 /*
- * Linux fork_idle() + init_idle(): this CPU's idle task, a kernel thread
- * on the kernel address-space root in the lowest band, never queued.
- * NULL when it cannot be created.
+ * Linux fork_idle(cpu) + init_idle(): the idle task of @cpu, a kernel
+ * thread on the kernel address-space root in the lowest band, never
+ * queued. An AP starts on its kernel stack. NULL when it cannot be created.
  */
-process_t *fork_idle(void);
+process_t *fork_idle(unsigned int cpu);
 
 /* POSIX fork/clone: kernel/process/fork.c (not spawn internally). */
 pid_t fork(void);

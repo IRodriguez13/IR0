@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 struct task;
+struct process;
 struct ir0_spinlock;
 
 /* Locks held on one CPU, outermost first (lock-order checker). */
@@ -22,6 +23,10 @@ struct ir0_cpu_local
 	struct ir0_cpu_local *self;
 	unsigned int logical_id;
 	struct task *current_task;
+	/* This CPU's idle task (Linux rq->idle per CPU), set by fork_idle(). */
+	struct process *idle;
+	/* Local timer interrupts taken on this CPU (Linux irq_stat LOC). */
+	uint64_t local_timer_ticks;
 	uintptr_t kernel_stack_top;
 	unsigned int irq_depth;
 	uint64_t context_switches;
@@ -48,6 +53,8 @@ struct ir0_cpu_local
 struct ir0_cpu_local *cpu_local(void);
 void cpu_local_install(struct ir0_cpu_local *cpu);
 void percpu_init_boot(void);
+/* On an AP, before anything touches cpu_local(): install area @cpu. */
+void percpu_init_secondary(unsigned int cpu);
 struct ir0_cpu_local *cpu_local_by_id(unsigned int cpu);
 void cpu_local_set_current_task(struct task *task);
 void cpu_local_set_kernel_stack(uintptr_t stack_top);

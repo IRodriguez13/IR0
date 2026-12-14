@@ -206,6 +206,72 @@ _start:
 	wfe
 	b	.Lunsupported_el
 
+/*
+ * Secondary CPU entry (Linux secondary_entry / secondary_startup): PSCI
+ * CPU_ON starts the AP here, MMU off, x0 = physical address of its
+ * struct arm64_secondary_boot (smpboot.c): TTBR0, TTBR1, stack, C entry,
+ * CPU id. Same EL1 normalisation and MMU setup as the boot CPU, on the
+ * kernel's own tables.
+ */
+	.global	secondary_entry
+	.type	secondary_entry, %function
+secondary_entry:
+	mov	x21, x0
+	mrs	x2, CurrentEL
+	cmp	x2, #0x4
+	b.eq	.Lsecondary_el1
+	cmp	x2, #0x8
+	b.ne	.Lunsupported_el
+	mov	x3, #0x80000000
+	msr	hcr_el2, x3
+	mov	x3, #3
+	msr	cnthctl_el2, x3
+	msr	cntvoff_el2, xzr
+	msr	cptr_el2, xzr
+	msr	hstr_el2, xzr
+	msr	vttbr_el2, xzr
+	adr	x3, .Lsecondary_el1
+	msr	elr_el2, x3
+	mov	x3, #0x3c5
+	msr	spsr_el2, x3
+	isb
+	eret
+
+.Lsecondary_el1:
+	msr	spsel, #1
+	isb
+	msr	daifset, #0xf
+	ldr	x0, =MAIR_INIT
+	msr	mair_el1, x0
+	ldr	x0, =TCR_INIT
+	msr	tcr_el1, x0
+	ldr	x0, [x21, #0]
+	msr	ttbr0_el1, x0
+	ldr	x0, [x21, #8]
+	msr	ttbr1_el1, x0
+	isb
+	tlbi	vmalle1
+	dsb	nsh
+	isb
+	mrs	x0, sctlr_el1
+	ldr	x1, =SCTLR_MMU_ON
+	orr	x0, x0, x1
+	ldr	x1, =SCTLR_MMU_CLR
+	bic	x0, x0, x1
+	msr	sctlr_el1, x0
+	isb
+	ic	iallu
+	dsb	nsh
+	isb
+	/* Still at the identity address: load the rest, then go virtual. */
+	ldr	x1, [x21, #16]
+	ldr	x2, [x21, #24]
+	ldr	w0, [x21, #32]
+	mov	sp, x1
+	br	x2
+	.ltorg
+	.size	secondary_entry, .-secondary_entry
+
 /* dc ivac over [init_pg_start, init_pg_end); clobbers x0-x3. No stack. */
 .Linval_init_pg:
 	mrs	x3, ctr_el0

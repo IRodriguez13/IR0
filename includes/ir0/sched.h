@@ -87,11 +87,11 @@ void sched_promote(process_t *proc);
 int sched_count_runnable(void);
 
 /*
- * Make @idle this CPU's idle task (Linux init_idle()): it leaves the
+ * Make @idle the idle task of @cpu (Linux init_idle()): it leaves the
  * runqueue and runs only when nothing queued is runnable.
  */
-void init_idle(process_t *idle);
-/* @p is a CPU's idle task, by position in its runqueue, never by name. */
+void init_idle(process_t *idle, unsigned int cpu);
+/* @p is a CPU's idle task, by its per-CPU slot, never by name. */
 int is_idle_task(const process_t *p);
 
 const char *sched_policy_name(void);

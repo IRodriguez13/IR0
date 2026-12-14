@@ -192,8 +192,7 @@
           "drivers/timer/clock_system.c",
           "drivers/timer/rtc/rtc.c",
           "drivers/timer/hpet/hpet.c",
-          "drivers/timer/hpet/find_hpet.c",
-          "drivers/timer/lapic/lapic.c"
+          "drivers/timer/hpet/find_hpet.c"
         ],
         "arm32": []
       },

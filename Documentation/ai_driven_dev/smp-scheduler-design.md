@@ -362,6 +362,16 @@ QEMU `-smp 2` and `-smp 4` on x86_64 and arm64 `virt`.
 | S5 per-CPU rq | rq lock replaces the big lock in `sched/`; remote `try_to_wake_up()`; `double_rq_lock()`; `sched_setaffinity`; simple pull balancing; later `ttwu_queue_wakelist` | D4: a task is on one rq and runs on one CPU | futex ping-pong across CPUs ×10⁶ without a lost wakeup; LTP `sched_setaffinity01`, `sched_getaffinity01` | no |
 | S6 fine-grained | per-subsystem locks replace the big lock: mm, fs, net, drivers; then delete it | D8 with no level 0 | per subsystem stress under `-smp 4`; full LTP subset on both ISAs | no |
 
+S2 status: landed. `smp_init()` (`smp/smpboot.c`) runs after interrupts are
+on; x86 starts APs through a trampoline at 0x8000 with one TSS per CPU in a
+shared GDT and a LAPIC timer on vector 0xec; arm64 starts them with PSCI
+`CPU_ON` over the device-tree conduit, opens the banked GICv2 PPIs and arms
+the generic timer. An AP's tick only counts (`local_timer_ticks`, idle time
+in `/proc/stat`). Gate: `smp-config-x86` / `smp-config-arm64` run with
+`QEMU_SMP=4`; the conformance runner requires `Brought up 4 CPUs` and
+`SMP_AP_TIMER_OK`, and `sysfs_cpu_lists` requires online == present. The
+syscall scratch words and RSP0 are per CPU only once APs run tasks (S3).
+
 ## 4. Readiness rows
 
 `scripts/smp_entry_gate/smp_readiness.tsv` rows and the stage that pays them:

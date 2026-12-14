@@ -514,7 +514,10 @@ static long cpu_list_count(const char *path)
 	return hi - lo + 1;
 }
 
-/* online/possible/present name the CPUs /proc/stat lists. */
+/*
+ * online/possible/present name the CPUs /proc/stat lists, and every
+ * present CPU came online at boot (SMP stage S2: run with -smp N).
+ */
 int sysfs_cpu_lists(void)
 {
 	long ncpu, online, possible, present, n;
@@ -527,8 +530,9 @@ int sysfs_cpu_lists(void)
 	present = cpu_list_count("/sys/devices/system/cpu/present");
 	rt_diag("stat_ncpu=", ncpu);
 	rt_diag("online=", online);
+	rt_diag("present=", present);
 	EXPECT(online, ncpu);
-	CHECK(present >= online);
+	EXPECT(online, present);
 	CHECK(possible >= present);
 	return CONF_PASS;
 }

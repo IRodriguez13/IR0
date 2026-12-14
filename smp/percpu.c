@@ -30,6 +30,15 @@ void percpu_init_boot(void)
 	cpu_local_install(cpu);
 }
 
+void percpu_init_secondary(unsigned int cpu)
+{
+	struct ir0_cpu_local *area = &cpu_areas[cpu < NR_CPUS ? cpu : 0];
+
+	area->self = area;
+	area->logical_id = cpu;
+	cpu_local_install(area);
+}
+
 unsigned int cpu_id(void)
 {
 	return cpu_local()->logical_id;

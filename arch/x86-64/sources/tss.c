@@ -8,57 +8,54 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: tss.c
- * Description: IR0 kernel source/header file
+ * Description: One TSS per CPU (Linux cpu_tss_rw): RSP0 and the #DF stack.
  */
 
-#include <stdint.h>
-#include <ir0/vga.h>
+#include <ir0/cpu.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include "gdt.h"
 #include "tss.h"
 
+static tss_t cpu_tss[NR_CPUS] __attribute__((aligned(64)));
 
-/* Global TSS instance */
-tss_t kernel_tss __attribute__((aligned(4096)));
-
-/* Kernel stack for Ring 0 - 32KB for safety */
+/* Ring 0 stack of the boot CPU until the first task switch sets RSP0. */
 static uint8_t kernel_stack[32768] __attribute__((aligned(4096)));
 
 /*
- * Dedicated stack for double fault (#DF) via IST1. Prevents recursive #DF
- * when the primary #DF handler runs with a corrupt or exhausted RSP0 stack.
+ * #DF runs on IST1 (idt.c) so a fault on a broken RSP0 still has a stack;
+ * one per CPU, as two CPUs can fault at once.
  */
-static uint8_t df_ist_stack[8192] __attribute__((aligned(16)));
+static uint8_t df_ist_stack[NR_CPUS][8192] __attribute__((aligned(16)));
 
-void setup_tss()
+tss_t *tss_of_cpu(unsigned int cpu)
 {
-    /* Clear TSS structure */
-    memset(&kernel_tss, 0, sizeof(tss_t));
-
-    /* Set up kernel stack pointer for Ring 0 */
-    kernel_tss.rsp0 = (uint64_t)(kernel_stack + sizeof(kernel_stack) - 16);
-
-    /*
-     * IST1: top of stack (16-byte down from end), index 1 in the IDT IST field.
-     */
-    kernel_tss.ist1 =
-        (uint64_t)(df_ist_stack + sizeof(df_ist_stack) - 16);
-    kernel_tss.ist2 = 0;
-    kernel_tss.ist3 = 0;
-    kernel_tss.ist4 = 0;
-    kernel_tss.ist5 = 0;
-    kernel_tss.ist6 = 0;
-    kernel_tss.ist7 = 0;
-
-    /* I/O permission bitmap */
-    kernel_tss.iopb_offset = sizeof(tss_t);
-
-    /* Update GDT TSS descriptor */
-    update_gdt_tss((uint64_t)&kernel_tss);
+    return &cpu_tss[cpu < NR_CPUS ? cpu : 0];
 }
 
+void tss_init_cpu(unsigned int cpu, uint64_t rsp0)
+{
+    tss_t *tss;
+
+    if (cpu >= NR_CPUS)
+        return;
+    tss = &cpu_tss[cpu];
+    memset(tss, 0, sizeof(*tss));
+    tss->rsp0 = rsp0;
+    tss->ist1 = (uint64_t)(uintptr_t)(df_ist_stack[cpu] + sizeof(df_ist_stack[cpu]) - 16);
+    /* No I/O permission bitmap: the offset points past the TSS. */
+    tss->iopb_offset = sizeof(tss_t);
+    gdt_set_tss(cpu, (uint64_t)(uintptr_t)tss);
+}
+
+void setup_tss(void)
+{
+    tss_init_cpu(0, (uint64_t)(uintptr_t)(kernel_stack + sizeof(kernel_stack) - 16));
+}
+
+/* The switch sets the stack the next ring 3 -> ring 0 entry uses on this CPU. */
 void tss_set_rsp0(uint64_t rsp0)
 {
-    kernel_tss.rsp0 = rsp0;
+    tss_of_cpu(cpu_id())->rsp0 = rsp0;
 }

@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Stage S1 proof (Documentation/ai_driven_dev/smp-scheduler-design.md): the
-# CONFIG_SMP=y kernel boots on one CPU and passes the make targets given as
-# arguments. The tree's .config is saved, SMP is switched on, the targets
+# SMP stage proofs (Documentation/ai_driven_dev/smp-scheduler-design.md): the
+# CONFIG_SMP=y kernel passes the make targets given as arguments (S1: it
+# builds and boots; S2: on several CPUs, every AP online, scripts/make/smp.mk).
+# The tree's .config is saved, SMP is switched on, the targets
 # run from a clean tree, and the saved configuration and a clean tree come
 # back whatever the outcome, so the gates after this one build as before.
 

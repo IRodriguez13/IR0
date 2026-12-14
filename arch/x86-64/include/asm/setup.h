@@ -4,3 +4,6 @@
 
 /* Register the x86 power ops (QEMU exit device, 8042 reset, ACPI). */
 void x86_platform_register(void);
+
+/* This CPU: allow SSE/x87 in rings 0 and 3 (boot CPU and every AP). */
+void x86_cpu_enable_sse(void);

@@ -1,6 +1,7 @@
 /** IR0 ARM64 firmware-selected interrupt-controller facade. */
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <stddef.h>
 #include "irq_backend.h"
 #include <drivers/irq/gic_v2.h>
 #include <drivers/irq/bcm2836_irq.h>
@@ -11,6 +12,7 @@ struct arm64_irq_ops
 	int (*enable)(uint32_t irq);
 	uint32_t (*ack)(void);
 	void (*eoi)(uint32_t token);
+	int (*cpu_init)(void);
 };
 
 static const struct arm64_irq_ops g_gic_v2_ops = {
@@ -18,12 +20,14 @@ static const struct arm64_irq_ops g_gic_v2_ops = {
 	arm64_gic_v2_enable,
 	arm64_gic_v2_ack,
 	arm64_gic_v2_eoi,
+	arm64_gic_v2_cpu_init,
 };
 static const struct arm64_irq_ops g_bcm2836_ops = {
 	arm64_bcm2836_irq_init,
 	arm64_bcm2836_irq_enable,
 	arm64_bcm2836_irq_ack,
 	arm64_bcm2836_irq_eoi,
+	NULL,
 };
 static const struct arm64_irq_ops *g_ops;
 
@@ -72,4 +76,10 @@ void arm64_irq_backend_eoi(uint32_t token)
 {
 	if (g_ops)
 		g_ops->eoi(token);
+}
+
+/* This CPU (an AP): its interrupt controller interface, as the boot CPU's. */
+int arm64_irq_backend_cpu_init(void)
+{
+	return (g_ops && g_ops->cpu_init) ? g_ops->cpu_init() : -1;
 }

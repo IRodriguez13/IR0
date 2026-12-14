@@ -290,87 +290,90 @@ static int fadt_accept(uint64_t phys)
 	return 0;
 }
 
-static int scan_rsdt_for_fadt(uint32_t rsdt_phys)
+/*
+ * Physical address of the first table with @sig listed in the root table
+ * at @root_phys (@wide: XSDT, 64-bit entries; else RSDT), whole length
+ * mapped; 0 when none.
+ */
+static uint64_t acpi_scan_root(uint64_t root_phys, int wide, const char *sig)
 {
-	acpi_sdt_header_t *rsdt;
-	uint32_t *ptrs;
+	acpi_sdt_header_t *root;
+	const uint8_t *ptrs;
+	size_t entry_size = wide ? 8U : 4U;
 	int entries;
 	int i;
 
-	if (!phys_safe(rsdt_phys, sizeof(*rsdt)))
-		return -1;
-	rsdt = (acpi_sdt_header_t *)(uintptr_t)rsdt_phys;
-	if (memcmp(rsdt->signature, "RSDT", 4) != 0)
-		return -1;
-	if (rsdt->length < sizeof(*rsdt) + 4)
-		return -1;
-	if (!phys_safe(rsdt_phys, rsdt->length))
-		return -1;
-	entries = (int)((rsdt->length - sizeof(*rsdt)) / 4);
+	if (!phys_safe(root_phys, sizeof(*root)))
+		return 0;
+	root = (acpi_sdt_header_t *)(uintptr_t)root_phys;
+	if (memcmp(root->signature, wide ? "XSDT" : "RSDT", 4) != 0)
+		return 0;
+	if (root->length < sizeof(*root) + entry_size)
+		return 0;
+	if (!phys_safe(root_phys, root->length))
+		return 0;
+	entries = (int)((root->length - sizeof(*root)) / entry_size);
 	if (entries <= 0 || entries > 64)
-		return -1;
-	ptrs = (uint32_t *)((uint8_t *)rsdt + sizeof(*rsdt));
+		return 0;
+	ptrs = (const uint8_t *)root + sizeof(*root);
 	for (i = 0; i < entries; i++)
 	{
-		if (fadt_accept(ptrs[i]) == 0)
-			return 0;
+		uint64_t phys = 0;
+		const acpi_sdt_header_t *hdr;
+
+		memcpy(&phys, ptrs + (size_t)i * entry_size, entry_size);
+		if (!phys_safe(phys, sizeof(*hdr)))
+			continue;
+		hdr = (const acpi_sdt_header_t *)(uintptr_t)phys;
+		if (memcmp(hdr->signature, sig, 4) == 0 &&
+		    hdr->length >= sizeof(*hdr) && phys_safe(phys, hdr->length))
+			return phys;
 	}
-	return -1;
+	return 0;
 }
 
-static int scan_xsdt_for_fadt(uint64_t xsdt_phys)
+/* The RSDP the boot protocol (or its arch fallback) located, or NULL. */
+static const struct acpi_rsdp *acpi_rsdp_get(void)
 {
-	acpi_sdt_header_t *xsdt;
-	uint64_t *ptrs;
-	int entries;
-	int i;
+	const struct ir0_boot_snapshot *snapshot = boot_memory_snapshot();
+	const struct acpi_rsdp *rsdp;
 
-	if (!phys_safe(xsdt_phys, sizeof(*xsdt)))
-		return -1;
-	xsdt = (acpi_sdt_header_t *)(uintptr_t)xsdt_phys;
-	if (memcmp(xsdt->signature, "XSDT", 4) != 0)
-		return -1;
-	if (xsdt->length < sizeof(*xsdt) + 8)
-		return -1;
-	if (!phys_safe(xsdt_phys, xsdt->length))
-		return -1;
-	entries = (int)((xsdt->length - sizeof(*xsdt)) / 8);
-	if (entries <= 0 || entries > 64)
-		return -1;
-	ptrs = (uint64_t *)((uint8_t *)xsdt + sizeof(*xsdt));
-	for (i = 0; i < entries; i++)
-	{
-		if (fadt_accept(ptrs[i]) == 0)
-			return 0;
-	}
-	return -1;
+	if (!snapshot || snapshot->acpi_rsdp == 0 ||
+	    !phys_safe(snapshot->acpi_rsdp, sizeof(*rsdp)))
+		return NULL;
+	rsdp = (const struct acpi_rsdp *)(uintptr_t)snapshot->acpi_rsdp;
+	return acpi_rsdp_valid(rsdp) ? rsdp : NULL;
+}
+
+/* Linux acpi_get_table(): the XSDT when the RSDP has one, else the RSDT. */
+const void *acpi_table_find(const char *sig)
+{
+	const struct acpi_rsdp *rsdp = acpi_rsdp_get();
+	uint64_t phys = 0;
+
+	if (!rsdp || !sig)
+		return NULL;
+	if (rsdp->revision >= 2 && rsdp->length >= 33 &&
+	    rsdp->length <= sizeof(*rsdp) &&
+	    acpi_checksum_ok(rsdp, rsdp->length))
+		phys = acpi_scan_root(rsdp->xsdt_address, 1, sig);
+	if (phys == 0)
+		phys = acpi_scan_root(rsdp->rsdt_address, 0, sig);
+	return phys ? (const void *)(uintptr_t)phys : NULL;
 }
 
 int ir0_acpi_pm_init(void)
 {
-	const struct ir0_boot_snapshot *snapshot;
-	const struct acpi_rsdp *rsdp;
+	const void *fadt;
 
 	if (g_acpi_pm_ready)
 		return 0;
-
-	/* The boot protocol (or its arch fallback) located the RSDP. */
-	snapshot = boot_memory_snapshot();
-	if (!snapshot || snapshot->acpi_rsdp == 0 ||
-	    !phys_safe(snapshot->acpi_rsdp, sizeof(*rsdp)))
+	fadt = acpi_table_find("FACP");
+	if (!fadt)
 		return -1;
-	rsdp = (const struct acpi_rsdp *)(uintptr_t)snapshot->acpi_rsdp;
-	if (!acpi_rsdp_valid(rsdp))
-		return -1;
-
-	if (rsdp->revision >= 2 && rsdp->length >= 33 &&
-	    rsdp->length <= sizeof(*rsdp) &&
-	    acpi_checksum_ok(rsdp, rsdp->length) &&
-	    scan_xsdt_for_fadt(rsdp->xsdt_address) == 0)
-		return 0;
-
-	return scan_rsdt_for_fadt(rsdp->rsdt_address);
+	return fadt_accept((uint64_t)(uintptr_t)fadt);
 }
+
 
 int ir0_acpi_pm_try_poweroff(void)
 {

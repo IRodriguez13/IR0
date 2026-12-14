@@ -117,88 +117,93 @@ int proc_uptime_read(char *buf, size_t count)
 /*
  * /proc/stat — Linux proc(5) contract.
  *
- * Aggregate "cpu" + single "cpu0" lines in USER_HZ, as times(2) counts.
- * Jiffies from clock_get_cpu_accounting(); nice/iowait/irq/softirq/steal are 0
- * until IR0 tracks those buckets (honest zeros, not invented).
+ * The aggregate "cpu" line, then one "cpuN" line per online CPU, in USER_HZ
+ * as times(2) counts. Jiffies from clock_get_cpu_accounting(); nice,
+ * iowait, irq, softirq and steal are 0 until IR0 tracks those buckets
+ * (honest zeros, not invented). Eight fields after each label, as Linux
+ * prints them: readers parse the aggregate line and each cpuN the same way.
  * Source: man7.org/linux/man-pages/man5/proc_stat.5.html
  */
+static int proc_stat_cpu_line(char *buf, size_t count, const char *label,
+			      uint64_t user, uint64_t system, uint64_t idle)
+{
+	int n = snprintf(buf, count, "%s %llu 0 %llu %llu 0 0 0 0\n", label,
+			 (unsigned long long)jiffies_to_clock_t(user),
+			 (unsigned long long)jiffies_to_clock_t(system),
+			 (unsigned long long)jiffies_to_clock_t(idle));
+
+	return (n < 0 || (size_t)n >= count) ? -1 : n;
+}
+
 int proc_stat_read(char *buf, size_t count)
 {
-	uint64_t user;
-	uint64_t system;
-	uint64_t idle;
-	uint64_t nice = 0;
-	uint64_t iowait = 0;
-	uint64_t irq = 0;
-	uint64_t softirq = 0;
-	uint64_t steal = 0;
-	unsigned runnable = 0;
-	uint64_t irq_total;
-	uint64_t ctxt_total;
-	time_t btime;
+	uint64_t online = cpu_online_mask();
+	uint64_t user = 0;
+	uint64_t system = 0;
+	uint64_t idle = 0;
+	size_t off;
+	unsigned cpu;
+	char label[8];
 	int len;
 
 	if (!buf || count == 0)
 		return -1;
 	memset(buf, 0, count);
 
-	clock_get_cpu_accounting(&user, &system, &idle);
-	/* Scheduler ticks to USER_HZ, the unit of every clock_t in /proc. */
-	user = jiffies_to_clock_t(user);
-	system = jiffies_to_clock_t(system);
-	idle = jiffies_to_clock_t(idle);
+	for (cpu = 0; cpu < 64; cpu++)
+	{
+		uint64_t u, s, i;
 
-	runnable = nr_running();
-	irq_total = clock_get_irq_count();
-	ctxt_total = clock_get_context_switch_count();
-	btime = (time_t)clock_get_boot_time();
+		if (!(online & ((uint64_t)1 << cpu)))
+			continue;
+		clock_get_cpu_accounting(cpu, &u, &s, &i);
+		user += u;
+		system += s;
+		idle += i;
+	}
+	len = proc_stat_cpu_line(buf, count, "cpu ", user, system, idle);
+	if (len < 0)
+		return -1;
+	off = (size_t)len;
+	for (cpu = 0; cpu < 64; cpu++)
+	{
+		uint64_t u, s, i;
 
-	/*
-	 * Eight fields after the label, as Linux prints them (proc(5)): readers
-	 * parse the aggregate line and each cpuN line the same way. Duplicate
-	 * cpu0: one logical CPU.
-	 * intr/ctxt/btime: runtime counters (not placeholder zeros when activity exists).
-	 */
-	len = snprintf(buf, count,
-		       "cpu  %llu %llu %llu %llu %llu %llu %llu %llu\n"
-		       "cpu0 %llu %llu %llu %llu %llu %llu %llu %llu\n"
+		if (!(online & ((uint64_t)1 << cpu)))
+			continue;
+		clock_get_cpu_accounting(cpu, &u, &s, &i);
+		snprintf(label, sizeof(label), "cpu%u", cpu);
+		len = proc_stat_cpu_line(buf + off, count - off, label, u, s, i);
+		if (len < 0)
+			return -1;
+		off += (size_t)len;
+	}
+
+	/* intr/ctxt/btime: runtime counters, not placeholder zeros. */
+	len = snprintf(buf + off, count - off,
 		       "intr %llu\n"
 		       "ctxt %llu\n"
 		       "btime %lld\n"
 		       "processes %lu\n"
 		       "procs_running %u\n"
 		       "procs_blocked 0\n",
-		       (unsigned long long)user,
-		       (unsigned long long)nice,
-		       (unsigned long long)system,
-		       (unsigned long long)idle,
-		       (unsigned long long)iowait,
-		       (unsigned long long)irq,
-		       (unsigned long long)softirq,
-		       (unsigned long long)steal,
-		       (unsigned long long)user,
-		       (unsigned long long)nice,
-		       (unsigned long long)system,
-		       (unsigned long long)idle,
-		       (unsigned long long)iowait,
-		       (unsigned long long)irq,
-		       (unsigned long long)softirq,
-		       (unsigned long long)steal,
-		       (unsigned long long)irq_total,
-		       (unsigned long long)ctxt_total,
-		       (long long)btime,
+		       (unsigned long long)clock_get_irq_count(),
+		       (unsigned long long)clock_get_context_switch_count(),
+		       (long long)clock_get_boot_time(),
 		       process_total_forks(),
-		       runnable);
+		       nr_running());
 	if (len < 0)
 		return -1;
-	if (len >= (int)count)
+	if ((size_t)len >= count - off)
 	{
 		buf[count - 1] = '\0';
 		return (int)(count - 1);
 	}
-	buf[len] = '\0';
-	return len;
+	off += (size_t)len;
+	buf[off] = '\0';
+	return (int)off;
 }
+
 
 /* /proc/version: Linux's line, "Linux version <release> (<user>@<host>) (<cc>) <uname -v>". */
 int proc_version_read(char *buf, size_t count)

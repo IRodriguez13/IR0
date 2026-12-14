@@ -110,7 +110,7 @@ kernel-tests: kernel-x64-test.iso disk.img
 	$(SMOKE_QEMU_RUN) --log "$$ktest_log" --timeout 60 --expected-panic \
 		--done "TEST_END|kernel.ktest|PASS" \
 		--fail-regex 'Some tests FAILED|not ok |TEST_END[|]kernel[.]ktest[|]FAIL' -- \
-		$(QEMU_64_CMD) -cdrom kernel-x64-test.iso -drive file=disk.img,format=raw,if=ide,index=0 -serial stdio -display none -m 128M -no-reboot -net none; \
+		$(QEMU_64_CMD) -cdrom kernel-x64-test.iso -drive file=disk.img,format=raw,if=ide,index=0 -serial stdio -display none -m 128M -smp $(QEMU_SMP) -no-reboot -net none; \
 	run_status=$$?; \
 	passed=0; \
 	if [ $$run_status -eq 0 ] && \

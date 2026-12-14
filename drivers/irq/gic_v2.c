@@ -34,6 +34,8 @@
 static int g_gic_inited;
 static uint64_t g_gicd_base;
 static uint64_t g_gicc_base;
+/* SGIs/PPIs enabled on the boot CPU; each AP enables them on its bank. */
+static uint32_t g_banked_enabled;
 
 int arm64_gic_v2_configure(uint64_t distributor_base, uint64_t distributor_size,
 			   uint64_t cpu_base, uint64_t cpu_size)
@@ -101,6 +103,8 @@ int arm64_gic_v2_enable(uint32_t irq)
 	bit = 1U << (irq % 32U);
 	GICD_REG32_PTR(0x280UL)[irq / 32U] = bit;
 	GICD_REG32_PTR(0x100UL)[irq / 32U] = bit;
+	if (irq < 32U)
+		g_banked_enabled |= bit;
 
 	mb();
 	cpu_sync();
@@ -117,3 +121,29 @@ void arm64_gic_v2_eoi(uint32_t irq)
 	GICC_REG32(0x010UL) = irq;
 	mb();
 }
+
+/*
+ * Linux gic_cpu_init(): the CPU interface and the banked SGI/PPI enables
+ * are per CPU. An AP opens its interface and the PPIs the boot CPU
+ * enabled (its timer), with their priority.
+ */
+int arm64_gic_v2_cpu_init(void)
+{
+	uint32_t irq;
+
+	if (!g_gic_inited)
+		return -1;
+	GICC_REG32(0x004UL) = 0xffU;
+	GICC_REG32(0x000UL) = GICC_CTLR_ENABLE;
+	for (irq = 0; irq < 32U; irq++)
+	{
+		if (!(g_banked_enabled & (1U << irq)))
+			continue;
+		GICD_REG8_PTR(0x400UL)[irq] = 0xa0;
+		GICD_REG32_PTR(0x100UL)[0] = 1U << irq;
+	}
+	mb();
+	cpu_sync();
+	return 0;
+}
+

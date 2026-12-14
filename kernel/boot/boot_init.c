@@ -119,7 +119,7 @@ void boot_serial_init(void)
 	klog_set_boot_phase(KLOG_BOOT_EARLY_ARCH);
 	ir0_boot_serial_ready();
 	ir0_boot_arch(boot_entry_name());
-	ir0_boot_info("SMP", "UP (1 CPU online)");
+	ir0_boot_info("SMP", "boot CPU online");
 
 	klog_set_boot_phase(KLOG_BOOT_MEMORY);
 	klog_info("PMM", "physical memory manager online");
@@ -304,7 +304,7 @@ static long handoff_load_init(void *context, const char *path,
 static int handoff_spawn_idle(void *context)
 {
 	(void)context;
-	if (fork_idle())
+	if (fork_idle(cpu_id()))
 		return 0;
 	klog_notice("BOOT", "idle task spawn failed; UP idle heuristic only");
 	return -1;

@@ -19,6 +19,7 @@
 #include <ir0/driver.h>
 #include <ir0/kernel.h>
 #include <ir0/percpu.h>
+#include <ir0/smp.h>
 #include <kernel/boot/boot_init.h>
 
 /*
@@ -60,6 +61,9 @@ void kmain(uintptr_t firmware_handle)
 
 	/* Interrupts on: the kernel core is up. */
 	boot_irq_init();
+
+	/* Secondary CPUs to their idle loops (CONFIG_SMP; none on UP). */
+	smp_init();
 
 	/* KTM checks and the in-kernel test suite when built in. */
 	boot_diagnostics();

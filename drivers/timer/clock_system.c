@@ -169,15 +169,26 @@ uint64_t clock_get_idle_milliseconds(void)
 	return clock_idle_ms;
 }
 
-void clock_get_cpu_accounting(uint64_t *user, uint64_t *system, uint64_t *idle)
+/*
+ * Linux kcpustat_cpu(cpu): the boot CPU's ticks split by the tick handler;
+ * an AP runs only its idle loop until the big lock (S3), so every local
+ * timer tick it took is idle time.
+ */
+void clock_get_cpu_accounting(unsigned int cpu, uint64_t *user,
+			      uint64_t *system, uint64_t *idle)
 {
+	const struct ir0_cpu_local *area = cpu_local_by_id(cpu);
+	int boot = cpu == 0;
+
 	if (user)
-		*user = clock_cpu_user;
+		*user = boot ? clock_cpu_user : 0;
 	if (system)
-		*system = clock_cpu_system;
+		*system = boot ? clock_cpu_system : 0;
 	if (idle)
-		*idle = clock_cpu_idle;
+		*idle = boot ? clock_cpu_idle :
+			(area ? area->local_timer_ticks : 0);
 }
+
 
 uint32_t clock_get_timer_frequency(void)
 {

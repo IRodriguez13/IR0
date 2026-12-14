@@ -63,11 +63,12 @@ int clock_realtime_available(void);
 uint64_t clock_get_idle_milliseconds(void);
 
 /*
- * Aggregate CPU time since boot in scheduler ticks (jiffies_to_clock_t()
- * gives the USER_HZ figure /proc/stat prints).
- * user + system + idle <= clock_get_tick_count() (UP).
+ * CPU time of @cpu since boot in scheduler ticks (jiffies_to_clock_t()
+ * gives the USER_HZ figure /proc/stat prints; Linux kcpustat_cpu()).
+ * user + system + idle <= clock_get_tick_count().
  */
-void clock_get_cpu_accounting(uint64_t *user, uint64_t *system, uint64_t *idle);
+void clock_get_cpu_accounting(unsigned int cpu, uint64_t *user,
+			      uint64_t *system, uint64_t *idle);
 
 uint32_t clock_get_timer_frequency(void);
 

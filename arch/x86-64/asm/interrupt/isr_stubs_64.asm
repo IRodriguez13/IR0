@@ -79,6 +79,9 @@ ISR_NOERRCODE 44  ; PS2
 ISR_NOERRCODE 45  ; FPU
 ISR_NOERRCODE 46  ; ATA1
 ISR_NOERRCODE 47  ; ATA2
+; Local APIC vectors (asm/irq_vectors.h): AP timer, spurious
+ISR_NOERRCODE 236 ; LOCAL_TIMER_VECTOR
+ISR_NOERRCODE 255 ; SPURIOUS_APIC_VECTOR
 
 ; Common path for every vector
 isr_common_stub_64:

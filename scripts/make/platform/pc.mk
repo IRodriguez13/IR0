@@ -18,7 +18,6 @@ PLATFORM_OBJS = \
 	drivers/timer/hpet/hpet.o \
 	drivers/timer/hpet/find_hpet.o \
 	drivers/timer/acpi/acpi_pm.o \
-	drivers/timer/lapic/lapic.o \
 	drivers/serial/serial.o \
 	drivers/tty/tty_drivers_pc.o \
 	drivers/timer/rtc/rtc.o \

@@ -418,6 +418,10 @@ KERNEL_ARM64_PRODUCT_LINK_FLAGS := -nostdlib -static \
 # used from any shell and never builds or touches ISD. Only the test runner
 # needs the raw binary name here.
 QEMU_64_CMD ?= qemu-system-x86_64
+# QEMU CPUs for the kernel-tests and conformance guests (-smp); above one
+# only means something with CONFIG_SMP=y (scripts/make/smp.mk).
+QEMU_SMP ?= 1
+
 SMOKE_QEMU_RUN ?= bash scripts/smoke_qemu_run.sh
 IR0_DISK ?= disk.img
 
@@ -474,6 +478,7 @@ KERNEL_OBJS = \
 	kernel/time/time_sys.o \
 	smp/cpu_topology.o \
 	smp/percpu.o \
+	smp/smpboot.o \
     kernel/process/credentials.o \
     kernel/process/capability.o \
     kernel/power/power_manag.o \

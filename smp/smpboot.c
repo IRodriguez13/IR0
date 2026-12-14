@@ -1,0 +1,115 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/*
+ * Secondary CPU bring-up, the generic half (smp-scheduler-design.md D7,
+ * stage S2; Linux kernel/cpu.c bringup_cpu() and kernel/smpboot.c). The
+ * ISA half enumerates the CPUs and starts each one (<ir0/smp.h>).
+ *
+ * Until the big lock (S3) an AP runs no tasks: it installs its idle task
+ * as current, starts its local timer, marks itself online and waits for
+ * interrupts. It never calls schedule() and never takes the rq lock.
+ */
+
+#include <ir0/clock.h>
+#include <ir0/cpu.h>
+#include <ir0/errno.h>
+#include <ir0/ktm/klog.h>
+#include <ir0/percpu.h>
+#include <ir0/process.h>
+#include <ir0/smp.h>
+#include <config.h>
+
+/* Linux waits up to 10 s for an AP; QEMU and firmware answer in ms. */
+#define SMP_AP_ONLINE_TIMEOUT_MS	2000U
+/* Time the boot CPU lets the APs' local timers run before it checks them. */
+#define SMP_AP_TIMER_CHECK_MS		50U
+
+void smp_local_timer_tick(void)
+{
+	cpu_local()->local_timer_ticks++;
+}
+
+void secondary_start_kernel(void)
+{
+	struct ir0_cpu_local *cpu = cpu_local();
+
+	process_set_current(cpu->idle);
+	cpu_local_timer_init();
+	set_cpu_online(cpu->logical_id);
+	for (;;)
+	{
+		disable_interrupts();
+		cpu_idle();
+	}
+}
+
+static int smp_wait_ms(unsigned int cpu, uint64_t ms)
+{
+	uint64_t deadline = clock_get_uptime_milliseconds() + ms;
+
+	while (!cpu_is_online(cpu))
+	{
+		if (clock_get_uptime_milliseconds() > deadline)
+			return -ETIMEDOUT;
+	}
+	return 0;
+}
+
+/* Linux cpu_up() -> bringup_cpu(): idle task, ISA start, wait online. */
+static int cpu_up(unsigned int cpu)
+{
+	process_t *idle = fork_idle(cpu);
+	int ret;
+
+	if (!idle)
+		return -ENOMEM;
+	ret = __cpu_up(cpu, idle);
+	if (ret != 0)
+		return ret;
+	return smp_wait_ms(cpu, SMP_AP_ONLINE_TIMEOUT_MS);
+}
+
+/* Every online AP must have taken local timer interrupts by now. */
+static void smp_check_local_timers(void)
+{
+	uint64_t until = clock_get_uptime_milliseconds() + SMP_AP_TIMER_CHECK_MS;
+	unsigned int cpu;
+	int ok = 1;
+
+	while (clock_get_uptime_milliseconds() <= until)
+		;
+	for (cpu = 1; cpu < NR_CPUS; cpu++)
+	{
+		struct ir0_cpu_local *area;
+
+		if (!cpu_is_online(cpu))
+			continue;
+		area = cpu_local_by_id(cpu);
+		klog_info_fmt("SMP", "CPU%u local timer: %llu ticks", cpu,
+			      (unsigned long long)area->local_timer_ticks);
+		if (area->local_timer_ticks == 0)
+			ok = 0;
+	}
+	klog_smoke(ok ? "SMP_AP_TIMER_OK" : "SMP_AP_TIMER_FAIL");
+}
+
+void smp_init(void)
+{
+	unsigned int cpu;
+	int ret;
+
+	if (!CONFIG_SMP)
+		return;
+	smp_prepare_cpus();
+	for (cpu = 1; cpu < NR_CPUS; cpu++)
+	{
+		if (!cpu_is_present(cpu) || cpu_is_online(cpu))
+			continue;
+		ret = cpu_up(cpu);
+		if (ret != 0)
+			klog_warn_fmt("SMP", "CPU%u failed to come online (%d)",
+				      cpu, ret);
+	}
+	klog_info_fmt("SMP", "Brought up %u CPUs", cpu_online_count());
+	if (cpu_online_count() > 1)
+		smp_check_local_timers();
+}

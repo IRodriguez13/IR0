@@ -41,31 +41,37 @@ int mm_boot_identity_covers(uint64_t phys, uint64_t size)
 	       end <= X86_BOOT_FB_WINDOW_END;
 }
 
-/* Device registers are reached at their physical address (identity). */
-void *ioremap(uintptr_t phys, size_t size)
-{
-	(void)size;
-	return (void *)phys;
-}
-
 /*
- * Framebuffer pages the boot tables do not already identity-map get
- * write-combining identity pages (which may allocate page tables).
+ * Device memory the boot tables do not already identity-map gets identity
+ * pages with the requested cache mode (which may allocate page tables).
+ * The range may have been covered by a cacheable RAM block, so the TLB
+ * is flushed.
  */
-void *ioremap_wc(uintptr_t phys, size_t size)
+static void *ioremap_identity(uintptr_t phys, size_t size, uint64_t cache)
 {
 	uint64_t off;
 
-	if (!mm_boot_identity_covers(phys, size))
+	if (mm_boot_identity_covers(phys, size))
+		return (void *)phys;
+	for (off = 0; off < size; off += 4096)
 	{
-		for (off = 0; off < size; off += 4096)
-		{
-			if (map_page(phys + off, phys + off,
-				     PAGE_PRESENT | PAGE_RW | PAGE_WRITECOMBINE) != 0)
-				return NULL;
-		}
-		/* The range may have been covered by a cacheable RAM block. */
-		tlb_invalidate_all();
+		if (map_page(phys + off, phys + off,
+			     PAGE_PRESENT | PAGE_RW | cache) != 0)
+			return NULL;
 	}
+	tlb_invalidate_all();
 	return (void *)phys;
 }
+
+/* Registers: uncached (Linux ioremap() is UC- on x86). */
+void *ioremap(uintptr_t phys, size_t size)
+{
+	return ioremap_identity(phys, size, PAGE_CACHE_DISABLE);
+}
+
+/* Framebuffers: write-combining. */
+void *ioremap_wc(uintptr_t phys, size_t size)
+{
+	return ioremap_identity(phys, size, PAGE_WRITECOMBINE);
+}
+

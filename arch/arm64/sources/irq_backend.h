@@ -14,4 +14,5 @@ int arm64_irq_backend_init(void);
 int arm64_irq_backend_enable(uint32_t irq);
 uint32_t arm64_irq_backend_ack(void);
 void arm64_irq_backend_eoi(uint32_t token);
+int arm64_irq_backend_cpu_init(void);
 

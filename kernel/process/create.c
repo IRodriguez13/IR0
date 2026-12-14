@@ -273,12 +273,12 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 	return proc->task.pid;
 }
 
-process_t *fork_idle(void)
+process_t *fork_idle(unsigned int cpu)
 {
 	process_t *idle = create_task(kernel_idle_loop, "idle", KERNEL_MODE, 1);
 
 	if (idle)
-		init_idle(idle);
+		init_idle(idle, cpu);
 	return idle;
 }
 

@@ -34,5 +34,9 @@ typedef struct
     uint16_t iopb_offset; // I/O permission bitmap offset
 } __attribute__((packed)) tss_t;
 
+/* Boot CPU: its TSS on the static boot stack. */
 void setup_tss(void);
+/* @cpu's TSS: RSP0, its own #DF stack, descriptor in the GDT. */
+void tss_init_cpu(unsigned int cpu, uint64_t rsp0);
+tss_t *tss_of_cpu(unsigned int cpu);
 void tss_set_rsp0(uint64_t rsp0);

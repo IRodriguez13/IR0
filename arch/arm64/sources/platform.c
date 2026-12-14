@@ -199,22 +199,43 @@ int hypervisor_vendor(char *buf, size_t n)
 	return -1;
 }
 
-static int arm64_psci_call(uint64_t fn,
-			   enum arm64_psci_conduit fallback_conduit)
+/*
+ * PSCI call over the conduit the device tree names (@fallback_conduit when
+ * it names none); x0 back, or PSCI_RET_NOT_SUPPORTED with no conduit.
+ */
+int64_t arm64_psci_call(uint64_t fn, uint64_t arg0, uint64_t arg1,
+			uint64_t arg2, enum arm64_psci_conduit fallback_conduit)
 {
-	register uint64_t x0 __asm__("x0") = fn;
 	enum arm64_psci_conduit conduit = arm64_board_boot_info()->psci_conduit;
 
 	if (conduit == ARM64_PSCI_CONDUIT_UNKNOWN)
 		conduit = fallback_conduit;
-	if (conduit == ARM64_PSCI_CONDUIT_HVC)
-		__asm__ volatile("hvc #0" : "+r"(x0) :: "memory", "x1", "x2", "x3");
-	else if (conduit == ARM64_PSCI_CONDUIT_SMC)
-		__asm__ volatile("smc #0" : "+r"(x0) :: "memory", "x1", "x2", "x3");
-	else
-		return -1;
-	return 0;
+	if (conduit != ARM64_PSCI_CONDUIT_HVC &&
+	    conduit != ARM64_PSCI_CONDUIT_SMC)
+		return ARM64_PSCI_RET_NOT_SUPPORTED;
+	/*
+	 * Bind the argument registers only now: a function call between a
+	 * register variable's assignment and the asm that reads it reuses
+	 * x0-x3, so the conduit is looked up first.
+	 */
+	{
+		register uint64_t x0 __asm__("x0") = fn;
+		register uint64_t x1 __asm__("x1") = arg0;
+		register uint64_t x2 __asm__("x2") = arg1;
+		register uint64_t x3 __asm__("x3") = arg2;
+
+		if (conduit == ARM64_PSCI_CONDUIT_HVC)
+			__asm__ volatile("hvc #0"
+					 : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+					 :: "memory");
+		else
+			__asm__ volatile("smc #0"
+					 : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+					 :: "memory");
+		return (int64_t)x0;
+	}
 }
+
 
 /*
  * PSCI 0.2 SYSTEM_RESET / SYSTEM_OFF do not return on success; returning
@@ -224,12 +245,12 @@ static int arm64_psci_call(uint64_t fn,
 static void arm64_virt_reboot(void)
 {
 	/* QEMU virt: HVC conduit unless the boot info names one. */
-	(void)arm64_psci_call(0x84000009UL, ARM64_PSCI_CONDUIT_HVC);
+	(void)arm64_psci_call(0x84000009UL, 0, 0, 0, ARM64_PSCI_CONDUIT_HVC);
 }
 
 static void arm64_virt_poweroff(void)
 {
-	(void)arm64_psci_call(0x84000008UL, ARM64_PSCI_CONDUIT_HVC);
+	(void)arm64_psci_call(0x84000008UL, 0, 0, 0, ARM64_PSCI_CONDUIT_HVC);
 }
 
 /* QEMU virt (default) — selected via arm64_board_get(). */
@@ -244,12 +265,12 @@ const struct ir0_platform_ops arm64_virt_platform_ops = {
  */
 static void arm64_rpi_reboot(void)
 {
-	(void)arm64_psci_call(0x84000009UL, ARM64_PSCI_CONDUIT_UNKNOWN);
+	(void)arm64_psci_call(0x84000009UL, 0, 0, 0, ARM64_PSCI_CONDUIT_UNKNOWN);
 }
 
 static void arm64_rpi_poweroff(void)
 {
-	(void)arm64_psci_call(0x84000008UL, ARM64_PSCI_CONDUIT_UNKNOWN);
+	(void)arm64_psci_call(0x84000008UL, 0, 0, 0, ARM64_PSCI_CONDUIT_UNKNOWN);
 }
 
 const struct ir0_platform_ops arm64_rpi_platform_ops = {

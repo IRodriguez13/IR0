@@ -21,6 +21,10 @@
 #include <ir0/ktm/stack_watch.h>
 #include <ir0/ktm/klog.h>
 #include <asm/debug_trap.h>
+#include <asm/apic.h>
+#include <asm/irq_vectors.h>
+#include <ir0/smp.h>
+
 #include <ir0/process.h>
 #include <ir0/cpu.h>
 #include <ir0/percpu.h>
@@ -125,6 +129,21 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack);
  */
 void isr_handler64(uint64_t interrupt_number, uint64_t *stack)
 {
+    /*
+     * Local APIC vectors touch only this CPU's state: an AP takes its
+     * timer here before the big lock exists (S3). Spurious takes no EOI.
+     */
+    if (interrupt_number == LOCAL_TIMER_VECTOR)
+    {
+        cpu_local_irq_enter();
+        smp_local_timer_tick();
+        apic_eoi();
+        (void)cpu_local_irq_leave();
+        return;
+    }
+    if (interrupt_number == SPURIOUS_APIC_VECTOR)
+        return;
+
     cpu_local_irq_enter();
     ktm_stack_watch((uint64_t)(uintptr_t)&interrupt_number);
     ktm_irq_nest_enter();

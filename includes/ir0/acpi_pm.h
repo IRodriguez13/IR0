@@ -12,6 +12,13 @@
 
 #include <stdint.h>
 
+/*
+ * The ACPI table whose 4-byte signature is @sig ("FACP", "APIC", ...),
+ * header first and its whole length mapped; NULL when the firmware has
+ * none (Linux acpi_get_table()).
+ */
+const void *acpi_table_find(const char *sig);
+
 /**
  * Discover FADT, cache PM1a/PM1b, and optionally parse DSDT _S5_/_S3_.
  * Safe to call more than once; returns 0 if PM1a is known.

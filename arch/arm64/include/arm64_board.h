@@ -40,6 +40,15 @@ enum arm64_psci_conduit
 	ARM64_PSCI_CONDUIT_SMC,
 };
 
+/* PSCI return codes (Linux include/uapi/linux/psci.h). */
+#define ARM64_PSCI_RET_SUCCESS		0
+#define ARM64_PSCI_RET_NOT_SUPPORTED	(-1)
+#define ARM64_PSCI_RET_ALREADY_ON	(-4)
+
+/* PSCI call over the device-tree conduit (platform.c); returns x0. */
+int64_t arm64_psci_call(uint64_t fn, uint64_t arg0, uint64_t arg1,
+			uint64_t arg2, enum arm64_psci_conduit fallback_conduit);
+
 enum arm64_uart_model
 {
 	ARM64_UART_UNKNOWN = 0,
@@ -75,6 +84,9 @@ struct arm64_board_desc
 	uintptr_t dtb_fallback_pa;
 };
 
+/* CPUs the boot info records; the kernel brings up at most NR_CPUS. */
+#define ARM64_BOARD_MAX_CPUS 8U
+
 struct arm64_board_boot_info
 {
 	uintptr_t fdt_pa;
@@ -82,6 +94,9 @@ struct arm64_board_boot_info
 	uint32_t fdt_magic;
 	int fdt_valid;
 	uint32_t cpu_count;
+	/* MPIDR of each enabled /cpus/cpu@ node, firmware order (DT reg). */
+	uint32_t cpu_mpidr_count;
+	uint64_t cpu_mpidr[ARM64_BOARD_MAX_CPUS];
 	enum arm64_irq_controller_model irq_controller;
 	uint32_t irq_range_count;
 	struct ir0_phys_range irq_mmio[2];

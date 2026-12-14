@@ -17,6 +17,8 @@
 #include <ir0/boot_log.h>
 #include <ir0/clock.h>
 #include <ir0/delay.h>
+#include <ir0/cpu.h>
+#include <ir0/smp.h>
 #include <ir0/irq.h>
 #include "irq_backend.h"
 #include "timer.h"
@@ -41,6 +43,17 @@ static void arch_timer_irq(uint32_t irq, void *data)
 	 * leaves the next tick armed.
 	 */
 	arch_timer_oneshot_disarm();
+	/*
+	 * The PPI is per CPU. The boot CPU keeps time and drives the
+	 * scheduler (Linux tick_do_timer_cpu); an AP only counts its tick
+	 * until it runs tasks (S3).
+	 */
+	if (cpu_id() != 0)
+	{
+		smp_local_timer_tick();
+		arch_timer_periodic_arm();
+		return;
+	}
 	if (!g_timer_irq_seen)
 	{
 		g_timer_irq_seen = 1;

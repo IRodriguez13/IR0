@@ -192,6 +192,26 @@ static int finish_console(struct arm64_board_boot_info *info,
  * First enabled "arm,pl031" node: the wall-clock source. A malformed node
  * only leaves the board without an RTC; it never fails the boot parse.
  */
+/*
+ * /cpus/cpu@N: reg is the MPIDR affinity, #size-cells 0 (Linux
+ * of_get_cpu_hwid()). Disabled CPUs are not recorded.
+ */
+static int finish_cpu(struct arm64_board_boot_info *info,
+		      const struct arm64_fdt_device_node *nodes, uint32_t depth)
+{
+	const struct arm64_fdt_device_node *node = &nodes[depth - 1U];
+
+	if (!node->cpu || node->disabled || node->reg_value == NULL ||
+	    node->reg_address_cells == 0U || node->reg_address_cells > 2U ||
+	    node->reg_length < node->reg_address_cells * 4U ||
+	    info->cpu_mpidr_count >= ARM64_BOARD_MAX_CPUS)
+		return 0;
+	info->cpu_mpidr[info->cpu_mpidr_count++] =
+	    arm64_fdt_read_cells(node->reg_value, node->reg_address_cells);
+	return 0;
+}
+
+
 static int finish_rtc(struct arm64_board_boot_info *info,
 		      const struct arm64_fdt_device_node *nodes, uint32_t depth)
 {
@@ -428,6 +448,7 @@ int arm64_boot_parse_devices(struct arm64_boot_parse_context *context,
 			if (depth == 0U ||
 			    finish_console(info, nodes, depth) != 0 ||
 			    finish_rtc(info, nodes, depth) != 0 ||
+			    finish_cpu(info, nodes, depth) != 0 ||
 			    finish_irq_controller(info, nodes, depth) != 0 ||
 			    finish_genet(info, nodes, depth) != 0)
 			{

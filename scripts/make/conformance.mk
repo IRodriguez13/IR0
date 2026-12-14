@@ -20,6 +20,7 @@ SEED ?= 1
 COUNT ?= 2000
 BATCH ?= 0
 TRACE ?= 0
+
 LTP_SRC ?=
 LTP_CC_X86 ?= x86_64-linux-musl-gcc
 
@@ -50,7 +51,7 @@ ir0-conformance-x86: kernel-x64-userspace.iso \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-x86.log \
-		--summary $(HOST_TMP)/ir0-conformance-x86.json \
+		--summary $(HOST_TMP)/ir0-conformance-x86.json --smp $(QEMU_SMP) \
 		$${ltp:+--ltp-dir "$$ltp"}
 	@echo "✓ ir0-conformance-x86 (no regressions against the baseline)"
 
@@ -60,7 +61,7 @@ ir0-conformance-arm64: kernel-arm64-product.bin \
 		--binary $(KERNEL_ROOT)/build/conformance/arm64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-arm64.txt \
 		--log $(HOST_TMP)/ir0-conformance-arm64.log \
-		--summary $(HOST_TMP)/ir0-conformance-arm64.json
+		--summary $(HOST_TMP)/ir0-conformance-arm64.json --smp $(QEMU_SMP)
 	@echo "✓ ir0-conformance-arm64 (no regressions against the baseline)"
 
 ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64

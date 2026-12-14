@@ -42,6 +42,25 @@ FUZZ_SETUP = "IR0_FUZZ_SETUP_BROKEN"
 TAIL_LINES = 30
 
 
+def smp_args(args) -> list[str]:
+    """QEMU -smp for --smp N above one CPU."""
+    return ["-smp", str(args.smp)] if args.smp > 1 else []
+
+
+def smp_bringup_failed(log: Path, cpus: int) -> bool:
+    """With --smp N, every CPU came online and the APs' timers ticked
+    (smp-scheduler-design.md S2); the cases alone cannot tell N."""
+    if cpus <= 1:
+        return False
+    text = safety.read_log_text(log)
+    for want in (f"Brought up {cpus} CPUs", "SMP_AP_TIMER_OK"):
+        if want not in text:
+            print(f"ir0-conformance: --smp {cpus}: {want!r} not in {log}",
+                  file=sys.stderr)
+            return True
+    return False
+
+
 def run_cmd(argv: list[str], timeout: int) -> int:
     return subprocess.run(argv, cwd=str(ROOT), check=False, timeout=timeout).returncode
 
@@ -143,7 +162,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                     "qemu-system-x86_64", "-cdrom", str(iso),
                     "-drive", f"file={disk},format=raw,if=ide,index=0{args.drive_opts}",
                     "-serial", "stdio", "-display", "none", "-no-reboot",
-                    "-net", "none"]
+                    "-net", "none", *smp_args(args)]
             # Second IDE disk (hdb): ext2 scratch for the ext2 cases.
             if ext2_disk(scratch):
                 argv += ["-drive", f"file={scratch},format=raw,if=ide,index=1"]
@@ -189,7 +208,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                 "-nographic", "-serial", "mon:stdio",
                 "-drive", f"file={disk},format=raw,if=none,id=conf{args.drive_opts}",
                 "-device", "virtio-blk-device,drive=conf",
-                "-display", "none", "-no-reboot"]
+                "-display", "none", "-no-reboot", *smp_args(args)]
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)
@@ -484,6 +503,8 @@ def main() -> int:
             # Extra QEMU -drive options for the root disk, e.g.
             # ",throttling.iops-total=10" to emulate a slow host disk.
             p.add_argument("--drive-opts", default="")
+            # QEMU CPUs (-smp N); the kernel needs CONFIG_SMP=y to use them.
+            p.add_argument("--smp", type=int, default=1)
             # Smoke mode: pass once REGEX is logged, fail on the first
             # 'not ok' case or kernel panic before it; no baseline judging.
             p.add_argument("--done", default="",
@@ -513,6 +534,8 @@ def main() -> int:
         if rc != 0:
             print(f"ir0-conformance: QEMU runner rc={rc} log={log}", file=sys.stderr)
         if not log.is_file():
+            return 1
+        if smp_bringup_failed(log, args.smp):
             return 1
     if args.mode == "fuzz":
         return judge_fuzz(log, args.arch, summary)

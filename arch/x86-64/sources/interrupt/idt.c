@@ -11,6 +11,7 @@
  * Description: IR0 kernel source/header file
  */
 
+#include <asm/irq_vectors.h>
 #include <interrupt/idt.h>
 #include <ir0/ktm/klog.h>
 
@@ -149,6 +150,16 @@ void idt_init64(void)
     idt_set_gate64(45, (uint64_t)isr45_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
     idt_set_gate64(46, (uint64_t)isr46_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
     idt_set_gate64(47, (uint64_t)isr47_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
+    /* Local APIC: the AP timer and the spurious vector (asm/irq_vectors.h). */
+    {
+        extern void isr236_64(void);
+        extern void isr255_64(void);
+
+        idt_set_gate64(LOCAL_TIMER_VECTOR, (uint64_t)isr236_64, 0x08,
+                       IDT_TYPE_INTERRUPT_GATE, 0);
+        idt_set_gate64(SPURIOUS_APIC_VECTOR, (uint64_t)isr255_64, 0x08,
+                       IDT_TYPE_INTERRUPT_GATE, 0);
+    }
 
     klog_info("IDT", "x86-64 IDT initialized");
 }
