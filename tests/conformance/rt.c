@@ -108,8 +108,11 @@ void rt_start(long *sp)
 	long argc = sp ? sp[0] : 0;
 	char **argv = (char **)(sp + 1);
 
-	/* An exec that hands over no argument vector still runs the default. */
-	if (argc < 0 || argc > 64)
+	/*
+	 * An exec that hands over no argument vector still runs the default.
+	 * A real one is bounded by the exec argument space (a pointer each).
+	 */
+	if (argc < 0 || argc > 0x100000)
 		argc = 0;
 	rt_exit(rt_main((int)argc, argc ? argv : 0));
 }
