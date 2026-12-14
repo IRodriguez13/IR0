@@ -286,17 +286,27 @@
 #define VFS_MAX_OPEN_FILES 128
 
 /* HARDWARE LIMITS */
-#define MAX_CPUS 8
 #define MAX_IRQ_HANDLERS 256
 #define TIMER_FREQUENCY CONFIG_TICK_RATE_HZ
 
+/*
+ * SMP backends (setup/Kconfig SMP, NR_CPUS). As in Linux, a UP build has
+ * NR_CPUS == 1. Portable code tests CONFIG_SMP with a plain if (), never
+ * with #if: both sides always compile.
+ */
+#ifndef CONFIG_SMP
+#define CONFIG_SMP 0
+#endif
+#if CONFIG_SMP && defined(CONFIG_NR_CPUS)
+#define NR_CPUS CONFIG_NR_CPUS
+#elif CONFIG_SMP
+#define NR_CPUS 8
+#else
+#define NR_CPUS 1
+#endif
+
 /* FEATURE FLAGS — CONFIG_ENABLE_* from Makefile / autoconf take precedence.
  * When building without menuconfig, optional subsystems default to disabled.     */
-
-#ifndef CONFIG_ENABLE_SMP
-#define CONFIG_ENABLE_SMP 0
-#endif
-#define ENABLE_SMP CONFIG_ENABLE_SMP
 #ifndef CONFIG_ENABLE_USB_HOST
 #define CONFIG_ENABLE_USB_HOST 0
 #endif

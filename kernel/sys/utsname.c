@@ -19,10 +19,6 @@
 #include <config.h>
 #include <string.h>
 
-#ifndef CONFIG_ENABLE_SMP
-#define CONFIG_ENABLE_SMP 0
-#endif
-
 /*
  * Absolute value supplied by the linker for every concrete kernel image.
  * It is read through a data word: a PC-relative reference cannot reach a
@@ -46,7 +42,7 @@ void ir0_utsname_fill_version(char *dst, size_t n)
 	 * Honest runtime: SMP only when the kernel was built with SMP hooks
 	 * and more than one CPU is marked online. Topology alone is not enough.
 	 */
-	if (CONFIG_ENABLE_SMP && online > 1)
+	if (CONFIG_SMP && online > 1)
 		cpu_mode = "SMP";
 	else
 		cpu_mode = "UP";

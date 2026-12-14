@@ -127,5 +127,5 @@ New contributors: start with `man ir0 onboarding` (first bug walkthrough).
 
 ## 10. Known limits
 
-- SMP/APIC-first boot not primary (`CONFIG_ENABLE_SMP=0`).
+- SMP/APIC-first boot not primary (`CONFIG_SMP=n`).
 - Bare-metal first-boot sentinel only when no hypervisor is detected.

@@ -28,6 +28,6 @@
  * - Cross-CPU MM: TLB flush via arch facade after pmap update (see mm/paging/tlb_sync.c)
  * - Drivers: register through ir0/driver.h / block_dev / netdev tables — no arch/ in fs/
  *
- * CONFIG_ENABLE_SMP (version.h): build gate only — runtime SMP-safe paths must
+ * CONFIG_SMP (config.h): build gate only — runtime SMP-safe paths must
  * be proven with ktest/smoke before enabling.
  */

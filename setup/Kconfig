@@ -90,12 +90,22 @@ menu "General"
         help
           Filesystem type used for root mount attempt.
 
-    config ENABLE_SMP
-        bool "Enable SMP build hooks (experimental)"
+    config SMP
+        bool "Symmetric multi-processing support (experimental)"
         default n
         help
-          Enables SMP-oriented compile-time hooks. Runtime SMP support is
-          still work-in-progress.
+          Builds the SMP backends: ticket spinlocks, one per-CPU area per
+          CPU reached through the ISA's per-CPU register, cpu_id() from
+          that area. Secondary CPUs are not started yet (stage S2 of
+          smp-scheduler-design.md), so only the boot CPU runs.
+
+    config NR_CPUS
+        int "Maximum number of CPUs"
+        range 1 64
+        default 8
+        help
+          Size of the per-CPU array. CPU masks are 64-bit, hence the
+          upper bound.
 
     config ENABLE_EXAMPLE_DRIVERS
         bool "Enable example external drivers (C++/Rust)"

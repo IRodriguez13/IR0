@@ -102,13 +102,13 @@
  * Build-time fallback for early diagnostics only.
  * Runtime uname(2) /proc/version use ir0_utsname_fill_version()
  * (online CPUs + active scheduler policy).
- * CONFIG_ENABLE_SMP reflects SMP build hooks (not a claim of SMP-safe runtime).
+ * CONFIG_SMP reflects the SMP build (not a claim that more CPUs run).
  */
-#ifndef CONFIG_ENABLE_SMP
-#define CONFIG_ENABLE_SMP 0
+#ifndef CONFIG_SMP
+#define CONFIG_SMP 0
 #endif
 
-#if CONFIG_ENABLE_SMP
+#if CONFIG_SMP
 #define IR0_UNAME_CPU_MODE "SMP"
 #else
 #define IR0_UNAME_CPU_MODE "UP"
