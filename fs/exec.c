@@ -33,19 +33,21 @@
 /*
  * Linux fs/exec.c copy_strings(): one string, NUL included, may be
  * MAX_ARG_STRLEN (32 pages) long, and argv and envp share a bounded
- * argument space; overflowing either is E2BIG. IR0's space is 128 KiB so
- * the copies also fit the saved /proc cmdline and environ blobs. Each
- * string is its own heap block: the loader frees them once the new image
- * holds them (exec_replace_current() does not return on success).
+ * argument space that also pays for their pointers (bprm_stack_limits());
+ * overflowing either is E2BIG. There is no count limit of its own
+ * (MAX_ARG_STRINGS is 0x7fffffff). IR0's space is 128 KiB so the copies
+ * also fit the saved /proc cmdline and environ blobs. Each string is its
+ * own heap block, and each vector one NULL-terminated heap array: the
+ * loader frees the strings once the new image holds them
+ * (exec_replace_current() does not return on success).
  */
 #define EXEC_ARG_STRLEN_MAX (32L * 4096L)
 #define EXEC_ARG_SPACE (128L * 1024L)
-#define EXEC_ARG_SLOTS 256
 
 struct exec_args
 {
-	char *argv[EXEC_ARG_SLOTS];
-	char *envp[EXEC_ARG_SLOTS];
+	char **argv;
+	char **envp;
 	long used;
 };
 
@@ -197,26 +199,79 @@ static char *exec_args_store(struct exec_args *args, const char *src,
 	return dst;
 }
 
-static void exec_args_release(struct exec_args *args)
+/* Free the strings of the NULL-terminated vector @vec and the vector. */
+static void exec_vector_release(char **vec)
 {
 	int i;
 
-	for (i = 0; i < EXEC_ARG_SLOTS && args->argv[i]; i++)
-		kfree(args->argv[i]);
-	for (i = 0; i < EXEC_ARG_SLOTS && args->envp[i]; i++)
-		kfree(args->envp[i]);
+	if (!vec)
+		return;
+	for (i = 0; vec[i]; i++)
+		kfree(vec[i]);
+	kfree(vec);
+}
+
+static void exec_args_release(struct exec_args *args)
+{
+	exec_vector_release(args->argv);
+	exec_vector_release(args->envp);
+	args->argv = NULL;
+	args->envp = NULL;
 }
 
 /*
- * Copy the NULL-terminated user vector @uvec into @out. Returns the count
- * or -EFAULT / -E2BIG / -ENOMEM.
+ * Charge @count pointers plus the terminating NULL to the argument space
+ * and allocate the zeroed vector into @out.
+ */
+static int exec_vector_alloc(struct exec_args *args, long count, char ***out)
+{
+	long bytes = (count + 1) * (long)sizeof(char *);
+
+	if (bytes >= EXEC_ARG_SPACE - args->used)
+		return -E2BIG;
+	*out = kcalloc((size_t)count + 1, sizeof(char *));
+	if (!*out)
+		return -ENOMEM;
+	args->used += bytes;
+	return 0;
+}
+
+/* Pointers in the NULL-terminated user vector @uvec, or -EFAULT / -E2BIG. */
+static long exec_count_user(char *const *uvec)
+{
+	long max = EXEC_ARG_SPACE / (long)sizeof(char *);
+	long i;
+
+	for (i = 0; i < max; i++)
+	{
+		const char *uptr;
+
+		if (copy_from_user(&uptr, (const char *)uvec + i * sizeof(char *),
+				   sizeof(uptr)) != 0)
+			return -EFAULT;
+		if (!uptr)
+			return i;
+	}
+	return -E2BIG;
+}
+
+/*
+ * Copy the NULL-terminated user vector @uvec into a new vector at @out.
+ * Returns the count or -EFAULT / -E2BIG / -ENOMEM.
  */
 static int exec_copy_strings(struct exec_args *args, char *const *uvec,
-			     char **out)
+			     char ***out)
 {
-	int i;
+	long count = exec_count_user(uvec);
+	long i;
+	int rc;
 
-	for (i = 0; i < EXEC_ARG_SLOTS - 1; i++)
+	if (count < 0)
+		return (int)count;
+	rc = exec_vector_alloc(args, count, out);
+	if (rc < 0)
+		return rc;
+	for (i = 0; i < count; i++)
 	{
 		const char *uptr;
 		long limit;
@@ -225,8 +280,9 @@ static int exec_copy_strings(struct exec_args *args, char *const *uvec,
 		if (copy_from_user(&uptr, (const char *)uvec + i * sizeof(char *),
 				   sizeof(uptr)) != 0)
 			return -EFAULT;
+		/* Another thread may shorten the vector under us (Linux too). */
 		if (!uptr)
-			return i;
+			return (int)i;
 		limit = EXEC_ARG_SPACE - args->used;
 		if (limit > EXEC_ARG_STRLEN_MAX)
 			limit = EXEC_ARG_STRLEN_MAX;
@@ -235,11 +291,11 @@ static int exec_copy_strings(struct exec_args *args, char *const *uvec,
 			return (int)len;
 		if (len == limit)
 			return -E2BIG;
-		out[i] = exec_args_store(args, uptr, len, 1);
-		if (!out[i])
+		(*out)[i] = exec_args_store(args, uptr, len, 1);
+		if (!(*out)[i])
 			return -ENOMEM;
 	}
-	return -E2BIG;
+	return (int)count;
 }
 
 /*
@@ -250,9 +306,20 @@ static int exec_env_from_saved(const process_t *proc, struct exec_args *args)
 {
 	const char *walk = proc->saved_environ;
 	size_t rem = walk ? proc->saved_environ_len : 0;
+	long count = 0;
+	size_t k;
 	int i;
+	int rc;
 
-	for (i = 0; i < EXEC_ARG_SLOTS - 1 && rem > 0; i++)
+	for (k = 0; k < rem; k++)
+	{
+		if (walk[k] == '\0')
+			count++;
+	}
+	rc = exec_vector_alloc(args, count, &args->envp);
+	if (rc < 0)
+		return rc;
+	for (i = 0; i < count && rem > 0; i++)
 	{
 		size_t len = 0;
 
@@ -330,9 +397,9 @@ int64_t sys_exec(const char *pathname,
 	int64_t result;
 
 	memset(&args, 0, sizeof(args));
-	result = argv ? exec_copy_strings(&args, argv, args.argv) : 0;
+	result = argv ? exec_copy_strings(&args, argv, &args.argv) : 0;
 	if (result >= 0)
-		result = envp ? exec_copy_strings(&args, envp, args.envp) :
+		result = envp ? exec_copy_strings(&args, envp, &args.envp) :
 				exec_env_from_saved(process_get_current(), &args);
 	if (result < 0)
 	{

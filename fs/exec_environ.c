@@ -17,13 +17,10 @@
 #include <string.h>
 
 #define PROCESS_ENVIRON_MAX (128U * 1024U)
-#define PROCESS_ENVIRON_VARS_MAX 256
 #define PROCESS_CMDLINE_MAX (128U * 1024U) /* execve argument space */
-#define PROCESS_CMDLINE_ARGS_MAX 256
 
 static int process_saved_nul_blob_set(char **dst, size_t *dst_len,
-				      char *const items[], unsigned max_vars,
-				      size_t max_bytes)
+				      char *const items[], size_t max_bytes)
 {
 	size_t total = 0;
 	int count = 0;
@@ -45,7 +42,7 @@ static int process_saved_nul_blob_set(char **dst, size_t *dst_len,
 	{
 		size_t len = strlen(items[count]) + 1;
 
-		if (count >= (int)max_vars || total + len > max_bytes)
+		if (total + len > max_bytes)
 			return -E2BIG;
 		total += len;
 		count++;
@@ -109,8 +106,7 @@ int process_saved_environ_set(process_t *p, char *const envp[])
 
 	process_saved_environ_clear(p);
 	return process_saved_nul_blob_set(&p->saved_environ, &p->saved_environ_len,
-					  envp, PROCESS_ENVIRON_VARS_MAX,
-					  PROCESS_ENVIRON_MAX);
+					  envp, PROCESS_ENVIRON_MAX);
 }
 
 int process_saved_environ_clone(process_t *dst, const process_t *src)
@@ -152,8 +148,7 @@ int process_saved_cmdline_set(process_t *p, char *const argv[])
 
 	process_saved_cmdline_clear(p);
 	return process_saved_nul_blob_set(&p->saved_cmdline, &p->saved_cmdline_len,
-					  argv, PROCESS_CMDLINE_ARGS_MAX,
-					  PROCESS_CMDLINE_MAX);
+					  argv, PROCESS_CMDLINE_MAX);
 }
 
 int process_saved_cmdline_clone(process_t *dst, const process_t *src)

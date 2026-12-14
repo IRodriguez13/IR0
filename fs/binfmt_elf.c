@@ -140,7 +140,6 @@ typedef struct
 #define ELF_MAX_PHNUM 64
 
 /* Cap argv/envp enumeration so hostile or buggy user stacks cannot unbounded-scan */
-#define ELF_ARG_MAX 256
 
 #define AT_NULL   0
 #define AT_PHDR   3
@@ -315,7 +314,7 @@ static void exec_release_string_vector(char *const vec[])
 	if (!vec)
 		return;
 
-	for (i = 0; i < 256 && vec[i]; i++)
+	for (i = 0; vec[i]; i++)
 		kfree((void *)(uintptr_t)vec[i]);
 }
 
@@ -330,12 +329,9 @@ static char **exec_build_shebang_argv(const char *interp, const char *iarg,
 
     if (orig_argv)
     {
-        while (origc < 256 && orig_argv[origc])
+        while (orig_argv[origc])
             origc++;
     }
-
-    if (origc == 256)
-        return NULL;
 
     nv = kcalloc((size_t)origc + 4, sizeof(char *));
     if (!nv)
@@ -1124,11 +1120,11 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
 
     (void)builder_tag;
 
-    /* Count arguments (cap to ELF_ARG_MAX) */
+    /* Count arguments; sys_exec() bounded them by the argument space. */
     int argc = 0;
     if (argv)
     {
-        while (argc < ELF_ARG_MAX && argv[argc])
+        while (argv[argc])
             argc++;
     }
     /*
@@ -1143,11 +1139,11 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
         argc = 1;
     }
 
-    /* Count environment variables (cap to ELF_ARG_MAX) */
+    /* Count environment variables */
     int envc = 0;
     if (envp)
     {
-        while (envc < ELF_ARG_MAX && envp[envc])
+        while (envp[envc])
             envc++;
     }
     
@@ -2284,6 +2280,9 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
      */
     exec_release_string_vector(argv);
     exec_release_string_vector(envp);
+    /* The vectors themselves are heap arrays too (sys_exec(), shebang). */
+    kfree((void *)(uintptr_t)argv);
+    kfree((void *)(uintptr_t)envp);
 
     exec_commit_emit("before-userswitch", 0, proc, "EXEC_COMMIT_OK");
     /*
