@@ -53,6 +53,7 @@ void ktest_vfork_complete_clears_link(void);
 void ktest_kill_sigterm_wait_status(void);
 void ktest_sched_finish_switch(void);
 void ktest_sched_wake_before_schedule(void);
+void ktest_sched_idle_pending_wakeup(void);
 void ktest_task_reap_before_finish(void);
 void ktest_task_exit_wait_loop(void);
 void ktest_task_killed_pending_child_stays_dead(void);

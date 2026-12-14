@@ -251,31 +251,19 @@ uint64_t timer_read(void)
 	return ((uint64_t)hi << 32) | lo;
 }
 
-void cpu_wait(void)
+void cpu_sleep(void)
 {
-#if   MINGW_BUILD
-    __asm__ __volatile__("hlt" ::: "memory");
-#else
-    asm volatile("hlt");
-#endif
+	__asm__ volatile("hlt" ::: "memory");
 }
 
+/*
+ * Linux x86 default_idle(): STI's one-instruction shadow holds the
+ * interrupt until HLT has started, so a wakeup that arrives after the
+ * caller's last check wakes this HLT instead of being lost.
+ */
 void cpu_idle(void)
 {
-    /*
-     * Safe halt: IRQs must be on or hlt never wakes (no IRQ1 → dead TTY
-     * once every task blocks and the idle task runs). The idle loop enables
-     * them too; keep the halt safe for any caller.
-     */
-    enable_interrupts();
-    cpu_wait();
-}
-
-/* Terminal halt for panic and failed power-off (<ir0/oops_port.h>). */
-void cpu_halt(void)
-{
-	for (;;)
-		cpu_wait();
+	__asm__ volatile("sti; hlt" ::: "memory");
 }
 
 /**
@@ -287,22 +275,6 @@ void early_init(void)
     /* x86-64 specific early init */
     extern void early_init_x86_64(void);
     early_init_x86_64();
-}
-
-/**
- * Architecture-specific interrupt initialization wrapper
- * Calls the appropriate architecture implementation
- */
-void interrupt_init(void)
-{
-    /* x86-64 specific interrupt init */
-    extern void interrupt_init_x86_64(void);
-    interrupt_init_x86_64();
-}
-
-void irq_init(void)
-{
-    interrupt_init();
 }
 
 void ir0_boot_port_unmask_irqs(void)

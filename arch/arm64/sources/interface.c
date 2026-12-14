@@ -78,22 +78,20 @@ void cpu_sync(void)
 	__asm__ volatile("isb" ::: "memory");
 }
 
-void cpu_wait(void)
+void cpu_sleep(void)
 {
 	__asm__ volatile("wfi" ::: "memory");
 }
 
+/*
+ * Linux arm64 cpu_do_idle(): WFI with IRQs still masked wakes on a pending
+ * interrupt, which is taken once they are unmasked, so a wakeup that
+ * arrives after the caller's last check is not lost.
+ */
 void cpu_idle(void)
 {
+	__asm__ volatile("dsb sy; wfi" ::: "memory");
 	enable_interrupts();
-	cpu_wait();
-}
-
-/* Terminal halt for panic and failed power-off (<ir0/oops_port.h>). */
-void cpu_halt(void)
-{
-	for (;;)
-		cpu_wait();
 }
 
 void early_init(void)
@@ -102,17 +100,6 @@ void early_init(void)
 
 	early_init_arm64();
 	fpu_init();
-}
-
-void interrupt_init(void)
-{
-	irq_tables_init();
-	irq_controller_init();
-}
-
-void irq_init(void)
-{
-	interrupt_init();
 }
 
 void ir0_boot_port_unmask_irqs(void)

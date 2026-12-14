@@ -14,7 +14,9 @@
 
 #include <ir0/cpu.h>
 #include <asm/processor.h>
+#include <ir0/delay.h>
 #include <ir0/acpi_pm.h>
+#include <asm/setup.h>
 #include <ir0/platform_ops.h>
 #include <ir0/cpu_info.h>
 #include <ir0/errno.h>
@@ -339,13 +341,6 @@ int hypervisor_vendor(char *buf, size_t n)
 }
 
 
-static void __attribute__((noreturn)) x86_platform_halt_loop(void)
-{
-	disable_interrupts();
-	for (;;)
-		cpu_wait();
-}
-
 static void x86_platform_halt(void)
 {
 	/*
@@ -355,13 +350,13 @@ static void x86_platform_halt(void)
 	 */
 	klog_smoke("ISA_DEBUG_EXIT_OK");
 	outb(0xf4, 0x01);
-	x86_platform_halt_loop();
 }
 
 static void x86_platform_reboot(void)
 {
 	outb(0x64, 0xFE);
-	x86_platform_halt_loop();
+	/* The reset pulse is not instant on real boards: give it time. */
+	udelay(100000);
 }
 
 static void x86_platform_poweroff(void)
@@ -370,12 +365,12 @@ static void x86_platform_poweroff(void)
 	 * isa-debug-exit FIRST. With QEMU -no-shutdown, an ACPI PM1a write
 	 * pauses the VM immediately ("QEMU [Paused]") and never reaches a
 	 * later outb(0xf4). Exit the process when the device is present;
-	 * then try ACPI; then hlt.
+	 * then try ACPI. Returning means both failed.
 	 */
 	klog_smoke("ISA_DEBUG_EXIT_OK");
 	outb(0xf4, 0x01);
 	(void)ir0_acpi_pm_try_poweroff();
-	x86_platform_halt_loop();
+	udelay(100000);
 }
 
 static const struct ir0_platform_ops x86_platform_ops = {
@@ -384,17 +379,10 @@ static const struct ir0_platform_ops x86_platform_ops = {
 	.poweroff = x86_platform_poweroff,
 };
 
-static const struct ir0_platform_ops *g_platform_ops = &x86_platform_ops;
-
-const struct ir0_platform_ops *ir0_platform_ops_get(void)
+/* Register this ISA's power ops for kernel_system_shutdown(). */
+void x86_platform_register(void)
 {
-	return g_platform_ops;
-}
-
-void ir0_platform_ops_set(const struct ir0_platform_ops *ops)
-{
-	if (ops)
-		g_platform_ops = ops;
+	ir0_platform_ops_set(&x86_platform_ops);
 }
 
 

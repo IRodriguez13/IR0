@@ -226,16 +226,3 @@ void tls_set_base(uint64_t base)
 #endif
 }
 
-/*
- * tls_restore_current - Re-install the current task TLS base before ring 3.
- *
- * Sysret/ISR paths historically only reloaded DS/ES. Anything that clobbers
- * IA32_FS_BASE (or a context switch that restored fs_base=0) left glibc with
- * FS=0 → __ctype_b_loc returns -0x48 → SEGV. Always reload from process_t.
- */
-void tls_restore_current(void)
-{
-	if (process_get_current())
-		tls_set_base(process_tls_get(process_get_current()));
-}
-

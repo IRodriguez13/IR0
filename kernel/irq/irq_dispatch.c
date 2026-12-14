@@ -40,3 +40,10 @@ int irq_dispatch(uint32_t irq)
 	g_fn[irq](irq, g_data[irq]);
 	return 0;
 }
+
+/* Install the ISA vector table, then bring up the interrupt controller. */
+void irq_init(void)
+{
+	irq_tables_init();
+	irq_controller_init();
+}

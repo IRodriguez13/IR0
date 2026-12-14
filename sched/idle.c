@@ -58,9 +58,18 @@ void kernel_idle_loop(void)
 		enable_interrupts();
 		for (i = 0; i < idle_poll_count; i++)
 			idle_polls[i]();
-		/* The idle task is never queued: any queued task can run. */
+		/*
+		 * Linux do_idle(): check with IRQs masked, then cpu_idle() sleeps
+		 * and unmasks them in one step, so a wakeup that lands after the
+		 * check wakes the sleep instead of waiting for the next tick. The
+		 * idle task is never queued: any queued task can run.
+		 */
+		disable_interrupts();
 		if (sched_count_runnable() > 0)
+		{
+			enable_interrupts();
 			schedule();
+		}
 		else
 			cpu_idle();
 	}

@@ -14,6 +14,13 @@
 
 #pragma once
 
+/*
+ * Platform power requests (Linux machine_restart / machine_power_off).
+ * Each one asks the firmware or device and returns if that failed;
+ * kernel_system_shutdown() turns a return into panic(). halt is only the
+ * platform's step before machine_halt() stops the CPU (e.g. QEMU's exit
+ * device); none of them stop the CPU themselves.
+ */
 struct ir0_platform_ops
 {
 	void (*halt)(void);

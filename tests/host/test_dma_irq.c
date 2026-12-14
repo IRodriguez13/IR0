@@ -22,6 +22,16 @@ int irq_hw_enable(uint32_t irq)
 	(void)irq;
 	return 0;
 }
+
+/* Host backends of irq_init(): no vector table or controller. */
+void irq_tables_init(void)
+{
+}
+
+void irq_controller_init(void)
+{
+}
+
 static void *g_seen_data;
 
 static void test_irq_fn(uint32_t irq, void *data)

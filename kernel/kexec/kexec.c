@@ -18,7 +18,7 @@
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/cred.h>
-#include <ir0/oops_port.h>
+#include <ir0/oops.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -179,5 +179,5 @@ void ir0_kexec_execute(void)
 
 	fn = (void (*)(void))(uintptr_t)g_entry;
 	fn();
-	cpu_halt();
+	panic("kexec: the new kernel returned");
 }

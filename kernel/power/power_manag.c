@@ -15,10 +15,36 @@
 #include "power_manag.h"
 
 #include <ir0/cpu.h>
-#include <ir0/oops_port.h>
+#include <ir0/oops.h>
 #include <ir0/platform_ops.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/vfs.h>
+
+/* Set once at boot by the ISA / board code (x86 early init, arm64 board). */
+static const struct ir0_platform_ops *platform_ops;
+
+const struct ir0_platform_ops *ir0_platform_ops_get(void)
+{
+	return platform_ops;
+}
+
+void ir0_platform_ops_set(const struct ir0_platform_ops *ops)
+{
+	if (ops)
+		platform_ops = ops;
+}
+
+/*
+ * Linux machine_halt(): stop this CPU for good with interrupts masked,
+ * for reboot(LINUX_REBOOT_CMD_HALT). The only non-panic path that stops a
+ * CPU (arch-guard).
+ */
+void __attribute__((noreturn)) machine_halt(void)
+{
+	disable_interrupts();
+	for (;;)
+		cpu_sleep();
+}
 
 void kernel_system_shutdown(enum ir0_system_action action)
 {
@@ -49,29 +75,29 @@ void kernel_system_shutdown(enum ir0_system_action action)
 	 */
 	disable_interrupts();
 
+	/* Every platform registers its ops at boot: none is a broken kernel. */
 	ops = ir0_platform_ops_get();
 	if (!ops)
-	{
-		cpu_halt();
-	}
+		panic("power: no platform ops registered");
 
+	/*
+	 * Reboot and power-off ask the firmware; returning means it failed.
+	 * Halt runs the platform's hook (e.g. QEMU's exit device), then stops.
+	 */
 	switch (action)
 	{
 	case IR0_SYSTEM_REBOOT:
 		if (ops->reboot)
 			ops->reboot();
-		break;
+		panic("power: reboot failed");
 	case IR0_SYSTEM_POWEROFF:
 		if (ops->poweroff)
 			ops->poweroff();
-		break;
+		panic("power: power-off failed");
 	case IR0_SYSTEM_HALT:
 	default:
 		if (ops->halt)
 			ops->halt();
-		break;
+		machine_halt();
 	}
-
-	/* Unreachable if platform callbacks are correct. */
-	cpu_halt();
 }

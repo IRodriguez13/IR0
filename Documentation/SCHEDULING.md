@@ -109,11 +109,16 @@ bounded hardware delay.
 poll the devices that may not interrupt (NIC, Bluetooth HCI UART, PS/2;
 builds without networking or Bluetooth link no-op stubs, so there is no
 `#if`), run a woken task if one is READY, otherwise halt in `cpu_idle()`
-until the next interrupt. Sleeping tasks never run the idle poll.
+until the next interrupt. The runnable check runs with IRQs masked and
+`cpu_idle()` unmasks them and sleeps as one step (x86 `sti; hlt`, arm64
+`wfi` before unmasking), so a wakeup between check and sleep is never
+lost. Sleeping tasks never run the idle poll.
 
 `cpu_relax()` is retired. The only low-power stop besides `cpu_idle()` is
-the terminal `cpu_halt()` in `<ir0/oops_port.h>` (panic, failed power-off,
-returning kexec); arch-guard `[no-busy-wait]` rejects any other caller.
+`cpu_sleep()` in `<ir0/cpu.h>`, used only by panic's final stop and
+`machine_halt()` (reboot HALT); a failed reboot/power-off or a returning
+kexec entry is a `panic()`. arch-guard `[no-busy-wait]` rejects any other
+caller.
 
 ## Runtime Characteristics
 

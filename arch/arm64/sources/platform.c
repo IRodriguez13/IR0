@@ -199,13 +199,6 @@ int hypervisor_vendor(char *buf, size_t n)
 	return -1;
 }
 
-static void __attribute__((noreturn)) arm64_halt_loop(void)
-{
-	disable_interrupts();
-	for (;;)
-		cpu_wait();
-}
-
 static int arm64_psci_call(uint64_t fn,
 			   enum arm64_psci_conduit fallback_conduit)
 {
@@ -223,72 +216,46 @@ static int arm64_psci_call(uint64_t fn,
 	return 0;
 }
 
-static void arm64_virt_halt(void)
-{
-	arm64_halt_loop();
-}
-
+/*
+ * PSCI 0.2 SYSTEM_RESET / SYSTEM_OFF do not return on success; returning
+ * means the call failed and kernel_system_shutdown() panics. Halt needs no
+ * platform step: machine_halt() stops the CPU.
+ */
 static void arm64_virt_reboot(void)
 {
-	/* PSCI 0.2 SYSTEM_RESET — QEMU virt HVC conduit. */
+	/* QEMU virt: HVC conduit unless the boot info names one. */
 	(void)arm64_psci_call(0x84000009UL, ARM64_PSCI_CONDUIT_HVC);
-	arm64_halt_loop();
 }
 
 static void arm64_virt_poweroff(void)
 {
-	/* PSCI 0.2 SYSTEM_OFF — QEMU virt HVC conduit. */
 	(void)arm64_psci_call(0x84000008UL, ARM64_PSCI_CONDUIT_HVC);
-	arm64_halt_loop();
 }
 
 /* QEMU virt (default) — selected via arm64_board_get(). */
 const struct ir0_platform_ops arm64_virt_platform_ops = {
-	.halt = arm64_virt_halt,
 	.reboot = arm64_virt_reboot,
 	.poweroff = arm64_virt_poweroff,
 };
 
 /*
- * Raspberry Pi stub — same WFI halt until PSCI/mailbox power is wired.
+ * Raspberry Pi: PSCI through the conduit the boot info found.
  * Selected via arm64_board (rpi4 / rpi5) or ir0_platform_ops_set().
  */
-static void arm64_rpi_halt(void)
-{
-	arm64_halt_loop();
-}
-
 static void arm64_rpi_reboot(void)
 {
 	(void)arm64_psci_call(0x84000009UL, ARM64_PSCI_CONDUIT_UNKNOWN);
-	arm64_halt_loop();
 }
 
 static void arm64_rpi_poweroff(void)
 {
 	(void)arm64_psci_call(0x84000008UL, ARM64_PSCI_CONDUIT_UNKNOWN);
-	arm64_halt_loop();
 }
 
 const struct ir0_platform_ops arm64_rpi_platform_ops = {
-	.halt = arm64_rpi_halt,
 	.reboot = arm64_rpi_reboot,
 	.poweroff = arm64_rpi_poweroff,
 };
-
-static const struct ir0_platform_ops *g_platform_ops = &arm64_virt_platform_ops;
-
-const struct ir0_platform_ops *ir0_platform_ops_get(void)
-{
-	return g_platform_ops;
-}
-
-void ir0_platform_ops_set(const struct ir0_platform_ops *ops)
-{
-	if (ops)
-		g_platform_ops = ops;
-}
-
 
 /* A 4-bit ID register field. */
 static unsigned int cpuinfo_field(uint64_t reg, unsigned int shift)

@@ -50,4 +50,5 @@ enum ir0_system_action
 void kernel_system_shutdown(enum ir0_system_action action)
 	__attribute__((noreturn));
 
-/* ISA power primitives behind kernel_system_shutdown(); none return. */
+/* Stop this CPU for good, IRQs masked (reboot(LINUX_REBOOT_CMD_HALT)). */
+void machine_halt(void) __attribute__((noreturn));
