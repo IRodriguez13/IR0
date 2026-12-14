@@ -20,31 +20,23 @@
 #include <ir0/files_struct.h>
 #include <ir0/poll.h>
 
-#define EFD_MAX 32
 #define EFD_MAGIC 0x45464421u /* EFD! */
 
+/*
+ * One counter per eventfd2() call, freed with its last reference (Linux
+ * struct eventfd_ctx): the count is bounded by RLIMIT_NOFILE and memory,
+ * not by a table.
+ */
 struct ir0_eventfd
 {
 	uint32_t magic;
-	int in_use;
 	int refs;
 	uint64_t count;
 };
 
-static struct ir0_eventfd g_efd[EFD_MAX];
-
-static int ir0_eventfd_is(const void *ptr)
+static int ir0_eventfd_is(const struct ir0_eventfd *e)
 {
-	const struct ir0_eventfd *e = ptr;
-	uintptr_t base = (uintptr_t)&g_efd[0];
-	uintptr_t end = (uintptr_t)&g_efd[EFD_MAX];
-	uintptr_t p = (uintptr_t)ptr;
-
-	if (p < base || p >= end)
-		return 0;
-	if (((p - base) % sizeof(g_efd[0])) != 0)
-		return 0;
-	return e && e->magic == EFD_MAGIC && e->in_use;
+	return e && e->magic == EFD_MAGIC;
 }
 
 void ir0_eventfd_acquire(struct ir0_eventfd *e)
@@ -75,7 +67,8 @@ void ir0_eventfd_release(struct ir0_eventfd *e)
 
 	if (!last)
 		return;
-	memset(e, 0, sizeof(*e));
+	e->magic = 0;
+	kfree(e);
 }
 
 int ir0_eventfd_poll_readable(const struct ir0_eventfd *e)
@@ -134,47 +127,26 @@ int64_t ir0_eventfd_write(struct ir0_eventfd *e, const void *buf, size_t count,
 
 int64_t sys_eventfd2(unsigned int count, int flags)
 {
-	struct ir0_eventfd *e = NULL;
+	struct ir0_eventfd *e;
 	fd_entry_t *tab;
-	int i;
 	int fd;
 
 	if (!process_get_current())
 		return -ESRCH;
 	if (flags & ~(IR0_EFD_CLOEXEC | IR0_EFD_NONBLOCK))
 		return -EINVAL;
-	for (i = 0; i < EFD_MAX; i++)
-	{
-		if (!g_efd[i].in_use)
-		{
-			e = &g_efd[i];
-			break;
-		}
-	}
+	e = kmalloc(sizeof(*e));
 	if (!e)
 		return -ENOMEM;
-	memset(e, 0, sizeof(*e));
-	e->in_use = 1;
 	e->magic = EFD_MAGIC;
 	e->refs = 1;
 	e->count = count;
-	tab = get_process_fd_table();
-	if (!tab)
-	{
-		memset(e, 0, sizeof(*e));
-		return -ESRCH;
-	}
 	fd = fd_alloc_lowest(3);
-	if (fd < 0)
-	{
-		memset(e, 0, sizeof(*e));
-		return fd;
-	}
-	tab = get_process_fd_table();
+	tab = fd >= 0 ? get_process_fd_table() : NULL;
 	if (!tab)
 	{
-		memset(e, 0, sizeof(*e));
-		return -ESRCH;
+		ir0_eventfd_release(e);
+		return fd < 0 ? fd : -ESRCH;
 	}
 	memset(&tab[fd], 0, sizeof(tab[fd]));
 	tab[fd].in_use = true;
