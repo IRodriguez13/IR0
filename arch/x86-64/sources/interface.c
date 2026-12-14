@@ -256,15 +256,14 @@ void cpu_sleep(void)
 	__asm__ volatile("hlt" ::: "memory");
 }
 
+/*
+ * Linux x86 default_idle(): STI's one-instruction shadow holds the
+ * interrupt until HLT has started, so a wakeup that arrives after the
+ * caller's last check wakes this HLT instead of being lost.
+ */
 void cpu_idle(void)
 {
-    /*
-     * Safe halt: IRQs must be on or hlt never wakes (no IRQ1 → dead TTY
-     * once every task blocks and the idle task runs). The idle loop enables
-     * them too; keep the halt safe for any caller.
-     */
-    enable_interrupts();
-    cpu_sleep();
+	__asm__ volatile("sti; hlt" ::: "memory");
 }
 
 /**

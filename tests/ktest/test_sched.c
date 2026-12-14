@@ -18,6 +18,9 @@
 #include <ir0/oops.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
+#include <ir0/clock.h>
+#include <ir0/cpu.h>
+#include <ir0/delay.h>
 #include <ir0/sched.h>
 
 static process_t *switch_holder;
@@ -165,5 +168,47 @@ void ktest_sched_wake_before_schedule(void)
 	KASSERT_EQ((int)state, (int)PROCESS_READY);
 	KASSERT_EQ(on_rq, 1);
 	KASSERT_EQ((long)(self->nvcsw + self->nivcsw), (long)switches);
+	KTEST_END();
+}
+
+/*
+ * cpu_idle() must not lose a wakeup that arrives between the idle loop's
+ * last runnable check (IRQs masked) and the sleep. Hold IRQs masked until a
+ * timer tick is pending, then idle: the pending tick must end the sleep
+ * itself (one tick). If cpu_idle() unmasks before the sleep instruction can
+ * see the interrupt, the tick is taken first and the CPU then sleeps until
+ * the following one (two ticks), as a wakeup posted by that IRQ would wait.
+ */
+static uint64_t ktest_next_tick_counter(void)
+{
+	uint64_t tick = clock_get_tick_count();
+
+	while (clock_get_tick_count() == tick)
+		;
+	return timer_read();
+}
+
+void ktest_sched_idle_pending_wakeup(void)
+{
+	uint64_t period;
+	uint64_t start;
+	uint64_t before;
+	uint64_t after;
+
+	KTEST_BEGIN("sched_idle_pending_wakeup");
+	/* Counter cycles per tick, measured between two tick edges. */
+	enable_interrupts();
+	start = ktest_next_tick_counter();
+	period = ktest_next_tick_counter() - start;
+	disable_interrupts();
+	/* Three tick periods with IRQs masked: a tick is surely pending. */
+	start = timer_read();
+	while (timer_read() - start < 3 * period)
+		;
+	before = clock_get_tick_count();
+	cpu_idle();
+	after = clock_get_tick_count();
+	enable_interrupts();
+	KASSERT_EQ((long)(after - before), 1L);
 	KTEST_END();
 }

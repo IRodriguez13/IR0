@@ -81,6 +81,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_kill_sigterm_wait_status, "kill_sigterm_wait_status", 1 },
 	{ ktest_sched_finish_switch, "sched_finish_switch", 1 },
 	{ ktest_sched_wake_before_schedule, "sched_wake_before_schedule", 1 },
+	{ ktest_sched_idle_pending_wakeup, "sched_idle_pending_wakeup", 1 },
 	{ ktest_task_reap_before_finish, "task_reap_before_finish", 1 },
 	{ ktest_task_exit_wait_loop, "task_exit_wait_loop", 1 },
 	{ ktest_task_killed_pending_child_stays_dead,

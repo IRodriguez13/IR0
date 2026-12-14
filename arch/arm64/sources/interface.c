@@ -83,10 +83,15 @@ void cpu_sleep(void)
 	__asm__ volatile("wfi" ::: "memory");
 }
 
+/*
+ * Linux arm64 cpu_do_idle(): WFI with IRQs still masked wakes on a pending
+ * interrupt, which is taken once they are unmasked, so a wakeup that
+ * arrives after the caller's last check is not lost.
+ */
 void cpu_idle(void)
 {
+	__asm__ volatile("dsb sy; wfi" ::: "memory");
 	enable_interrupts();
-	cpu_sleep();
 }
 
 void early_init(void)
