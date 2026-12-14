@@ -331,6 +331,8 @@ static int probe(int argc, char **argv)
 		return S2(SYS_fcntl, v, F_GETFD) >= 0 ? 0 : 1;
 	if (rt_streq(argv[2], "argv"))
 		return argc == 5 && rt_streq(argv[4], "last") ? 0 : 1;
+	if (rt_streq(argv[2], "argc"))
+		return argc == v && rt_streq(argv[argc - 1], "last") ? 0 : 1;
 	if (rt_streq(argv[2], "sleep"))
 	{
 		rt_sleep_ms(v);
