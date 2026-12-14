@@ -3,8 +3,8 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: oops_port.c
- * Description: x86_64 panic hooks: fault register names, user fault peeks
- *              and the iretq checkpoint buffer.
+ * Description: x86_64 panic hooks: fault register names and user fault
+ *              peeks.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -15,13 +15,10 @@
 #include <ir0/process.h>
 #include <ir0/ktm/klog.h>
 
-#include <stddef.h>
 #include <stdint.h>
 
 #define X86_VECTOR_GP  13U
 #define X86_OPCODE_HLT 0xF4U
-
-extern uint64_t iretq_checkpoint_buf[40];
 
 void ir0_oops_show_fault_regs(const struct ir0_fault *fault)
 {
@@ -91,15 +88,4 @@ const char *ir0_oops_user_fault_extra(const struct ir0_fault *fault,
 
 void ir0_oops_dump_arch_extra(void)
 {
-	size_t k;
-
-	klog_print("\n--- IRETQ CHECKPOINT BUFFER ---\n");
-	for (k = 0; k < 40; k++)
-	{
-		klog_print("ckpt[");
-		klog_hex32((uint32_t)k);
-		klog_print("] = ");
-		klog_hex64(iretq_checkpoint_buf[k]);
-		klog_print("\n");
-	}
 }

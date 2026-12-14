@@ -35,60 +35,6 @@
 #include <ir0/net.h>
 #endif
 
-extern uint64_t iretq_checkpoint_buf[40];
-
-static void isr_contract_single_check(uint64_t interrupt_number, uint64_t *stack)
-{
-    uint64_t marker_b;
-    uint64_t expected_rip;
-    uint64_t expected_cs;
-    uint64_t expected_rflags;
-    uint64_t expected_rsp;
-    uint64_t expected_ss;
-    uint64_t actual_fault_rip;
-    uint64_t actual_fault_cs;
-    uint64_t actual_fault_rsp;
-    const char *classification = "CONTEXT_RESTORE_BROKEN";
-
-    if (!stack || interrupt_number >= 32)
-        return;
-
-    marker_b = iretq_checkpoint_buf[8];
-    expected_rip = iretq_checkpoint_buf[9];
-    expected_cs = iretq_checkpoint_buf[10];
-    expected_rflags = iretq_checkpoint_buf[11];
-    expected_rsp = iretq_checkpoint_buf[12];
-    expected_ss = iretq_checkpoint_buf[13];
-
-    actual_fault_rip = stack[2];
-    actual_fault_cs = stack[3];
-    actual_fault_rsp = stack[5];
-
-    /*
-     * Marker unset (zeros): contract never armed — common on lazy user #PF.
-     * Do not classify as CONTEXT_LIFETIME_BROKEN or dump RAW (serial storm).
-     */
-    if (marker_b != 0xBBB1ULL)
-        return;
-
-    if ((expected_cs & 0x3ULL) != 0x3ULL && (actual_fault_cs & 0x3ULL) == 0x0ULL)
-        classification = "CONTEXT_RESTORE_BROKEN";
-    else if ((expected_cs & 0x3ULL) == 0x3ULL && (actual_fault_cs & 0x3ULL) == 0x0ULL)
-        classification = "IRET_TRANSITION_BROKEN";
-    else if (expected_cs != actual_fault_cs && (actual_fault_cs & 0x3ULL) == 0x3ULL)
-        classification = "CONTEXT_LAYOUT_MISMATCH";
-    else if (expected_rip != actual_fault_rip || expected_rsp != actual_fault_rsp)
-        classification = "CONTEXT_COPY_BROKEN";
-
-    klog_debug_fmt("ISR", "PRE_IRET_RAW marker=%llx rip=%llx cs=%llx rflags=%llx rsp=%llx ss=%llx", (unsigned long long)(marker_b), (unsigned long long)(expected_rip), (unsigned long long)(expected_cs), (unsigned long long)(expected_rflags), (unsigned long long)(expected_rsp), (unsigned long long)(expected_ss));
-
-    klog_debug_fmt("ISR", "POST_FAULT_RAW int=%llx rip=%llx cs=%llx rsp=%llx", (unsigned long long)(interrupt_number), (unsigned long long)(actual_fault_rip), (unsigned long long)(actual_fault_cs), (unsigned long long)(actual_fault_rsp));
-
-    klog_debug_fmt("ISR", "COMPARE expected_rip=%llx actual_fault_rip=%llx expected_cs=%llx actual_fault_cs=%llx expected_rsp=%llx actual_fault_rsp=%llx", (unsigned long long)(expected_rip), (unsigned long long)(actual_fault_rip), (unsigned long long)(expected_cs), (unsigned long long)(actual_fault_cs), (unsigned long long)(expected_rsp), (unsigned long long)(actual_fault_rsp));
-
-    klog_debug_fmt("ISR", "CLASSIFY %s", classification);
-}
-
 static int is_user_exception_frame(uint64_t *stack)
 {
     if (!stack)
@@ -206,9 +152,6 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack)
         }
     }
     if (interrupt_number < 32 && stack)
-        isr_contract_single_check(interrupt_number, stack);
-
-    if (interrupt_number < 32 && stack)
     {
         process_t *current = process_get_current();
         uint64_t user = (uint64_t)is_user_exception_frame(stack);
@@ -269,11 +212,6 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack)
         {
             page_fault_handler_x64(stack);
             return;
-        }
-
-        if (interrupt_number == 13 && stack)
-        {
-            gpf_audit_from_isr(stack);
         }
 
 	x86_fault_from_frame(&fault, interrupt_number, stack);

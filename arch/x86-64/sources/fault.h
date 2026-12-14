@@ -17,4 +17,3 @@
 #include <stdint.h>
 
 void page_fault_handler_x64(uint64_t *stack);
-void gpf_audit_from_isr(uint64_t *stack);

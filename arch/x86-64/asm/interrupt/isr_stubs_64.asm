@@ -6,7 +6,6 @@
 BITS 64
 
 extern isr_handler64
-extern iretq_checkpoint_buf
 
 section .text
 
@@ -136,36 +135,15 @@ isr_common_stub_64:
     test byte [rsp + 8], 3
     jz .kernel_iret
 
-    ; --- FASE 16 PRE: snapshot rax immediately after pop rax, before DS/ES ---
-    push rax
-    push rcx
-    lea rcx, [rel iretq_checkpoint_buf]
-    mov qword [rcx + 288], 0x16A1
-    mov rax, [rsp + 8]
-    mov [rcx + 296], rax
-    pop rcx
-    pop rax
-    ; -------------------------
-
     mov word [rsp + 32], 0x23
-    ; FASE 16 FIX: preserve rax across DS/ES scratch load (otherwise mov ax,0x23
-    ; clobbers the low16 of the user-visible rax saved/restored by ISR).
+    ; Preserve rax across the DS/ES scratch load: mov ax, 0x23 would clobber
+    ; the low 16 bits of the user rax just restored.
     push rax
     mov ax, 0x23
     mov ds, ax
     mov es, ax
     pop rax
 
-    ; --- FASE 16 POST: snapshot rax immediately before iretq ---
-    push rax
-    push rcx
-    lea rcx, [rel iretq_checkpoint_buf]
-    mov qword [rcx + 304], 0x16A2
-    mov rax, [rsp + 8]
-    mov [rcx + 312], rax
-    pop rcx
-    pop rax
-    ; -------------------------
     swapgs                  ; user GS base back for the return to ring 3
 .kernel_iret:
 

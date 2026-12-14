@@ -4,7 +4,6 @@
 
 global switch_context_x64
 global ret_from_fork_asm
-global iretq_checkpoint_buf
 extern ret_from_fork
 extern fork_ret_emit_pre_return
 extern fork_ret_pre_regs
@@ -18,8 +17,6 @@ extern switch_report_bad_ret
 
 section .bss
 align 16
-iretq_checkpoint_buf:
-    resq 40
 fork_flow_set_tf:
     resb 1
 
@@ -313,30 +310,6 @@ switch_to_user_task_asm:
 
     mov r11, rdi
 
-    ; --- CHECKPOINT A: snapshot intended iretq frame from task_t ---
-    push rax
-    push rcx
-    lea rax, [rel iretq_checkpoint_buf]
-    mov qword [rax + 0], 0xAAA1
-    mov rcx, [r11 + TASK_ARCH_CR3_OFFSET]
-    mov [rax + 8], rcx
-    mov rcx, [r11 + TASK_ARCH_RIP_OFFSET]
-    mov [rax + 16], rcx
-    movzx rcx, word [r11 + 0x90]
-    mov [rax + 24], rcx
-    mov rcx, [r11 + 0x88]
-    or rcx, 2
-    and rcx, 0xFFFFFFFFFFFFFEFF
-    mov [rax + 32], rcx
-    mov rcx, [r11 + 0x70]
-    mov [rax + 40], rcx
-    movzx rcx, word [r11 + TASK_ARCH_SS_OFFSET]
-    mov [rax + 48], rcx
-    mov [rax + 56], r11
-    pop rcx
-    pop rax
-    ; -------------------------
-
     sub rsp, 8
     mov rax, [r11 + TASK_ARCH_CR3_OFFSET]
     mov [rsp], rax
@@ -381,34 +354,11 @@ switch_to_user_task_asm:
     mov [rsi + FRA_live_rbx_after_load], rbx
     pop rsi
 
-    ; --- FASE 9A: capture rax around DS/ES load (no new regs, no CR3 touch) ---
-    push rax
-    push rcx
-    lea rax, [rel iretq_checkpoint_buf]
-    mov qword [rax + 256], 0xEEE1
-    mov rcx, [r11 + 0x00]
-    mov [rax + 264], rcx              ; ckpt_task_rax = task->rax
-    mov rcx, [rsp + 8]                ; rax saved on stack (pre DS/ES load)
-    mov [rax + 272], rcx              ; ckpt_rax_before_ds
-    pop rcx
-    pop rax
-    ; -------------------------
-
     mov dx, 0x23
     mov ds, dx
     mov es, dx
 
-    ; --- FASE 9A POST: capture rax AFTER segment load (now via dx) ---
-    push rax
-    push rcx
-    lea rax, [rel iretq_checkpoint_buf]
-    mov rcx, [rsp + 8]                ; rax saved on stack (post DS/ES load)
-    mov [rax + 280], rcx              ; ckpt_rax_after_ds
-    pop rcx
-    pop rax
-    ; -------------------------
-
-    ; FASE 18: restore IA32_FS_BASE from process_t->fs_base (offset 0x140).
+    ; Restore IA32_FS_BASE from process_t->fs_base (offset 0x140).
     ; task is at offset 0 of process_t, so r11 doubles as process_t*.
     ; Guarded by _Static_assert in includes/ir0/process.h.
     push rax
