@@ -36,93 +36,6 @@
 #endif
 
 extern uint64_t iretq_checkpoint_buf[40];
-extern uint64_t isr_abi_entry_intno;
-extern uint64_t isr_abi_entry_has_err;
-extern uint64_t isr_abi_entry_rsp;
-extern uint64_t isr_abi_entry_qwords[16];
-
-#if CONFIG_DEBUG_ISRABI
-static int is_exception_with_hw_error_code(uint64_t int_no)
-{
-    switch (int_no)
-    {
-        case 8:
-        case 10:
-        case 11:
-        case 12:
-        case 13:
-        case 14:
-        case 17:
-            return 1;
-        default:
-            return 0;
-    }
-}
-#endif
-
-#if CONFIG_DEBUG_ISRABI
-static void dump_qwords16(const char *tag, const uint64_t *q)
-{
-    char buf[384];
-    size_t off;
-    int i;
-
-    if (!q)
-        return;
-
-    off = (size_t)snprintf(buf, sizeof(buf), "%s q0=",
-			   tag ? tag : "[ISRABI]");
-    for (i = 0; i < 16 && off < sizeof(buf) - 24; i++)
-    {
-        off += (size_t)snprintf(buf + off, sizeof(buf) - off, "%s%llx",
-				i ? "," : "",
-				(unsigned long long)q[i]);
-    }
-    klog_debug("ISR", buf);
-}
-
-static void isr_abi_audit(uint64_t interrupt_number, uint64_t *stack)
-{
-    uint64_t c_qwords[16] = {0};
-    uint64_t c_rip;
-    uint64_t c_cs;
-    uint64_t c_rflags;
-    uint64_t c_rsp;
-    uint64_t c_ss;
-    uint64_t old_rip;
-    uint64_t old_cs;
-    uint64_t old_rsp;
-    uint64_t old_ss;
-    int hw_err_expected;
-    int i;
-
-    if (!stack)
-        return;
-
-    for (i = 0; i < 16; i++)
-        c_qwords[i] = stack[i];
-
-    hw_err_expected = is_exception_with_hw_error_code(interrupt_number);
-    c_rip = stack[2];
-    c_cs = stack[3];
-    c_rflags = stack[4];
-    c_rsp = stack[5];
-    c_ss = stack[6];
-    old_rip = stack[0];
-    old_cs = stack[3];
-    old_rsp = stack[5];
-    old_ss = stack[6];
-
-    klog_debug_fmt("ISR", "[ISRABI] int=%llx asm_int=%llx asm_has_err=%llx hw_err_expected=%llx asm_rsp=%llx c_stack=%llx", (unsigned long long)(interrupt_number), (unsigned long long)(isr_abi_entry_intno), (unsigned long long)(isr_abi_entry_has_err), (unsigned long long)((uint64_t)hw_err_expected), (unsigned long long)(isr_abi_entry_rsp), (unsigned long long)((uint64_t)(uintptr_t)stack));
-
-    dump_qwords16("[ISRABI][ASM_ENTRY]", isr_abi_entry_qwords);
-    dump_qwords16("[ISRABI][C_FRAME]", c_qwords);
-
-    klog_debug_fmt("ISR", "[ISRABI][LAYOUT] int=%llx real_rip=stack[2]=%llx real_cs=stack[3]=%llx real_rflags=stack[4]=%llx real_rsp=stack[5]=%llx real_ss=stack[6]=%llx", (unsigned long long)(interrupt_number), (unsigned long long)(c_rip), (unsigned long long)(c_cs), (unsigned long long)(c_rflags), (unsigned long long)(c_rsp), (unsigned long long)(c_ss));
-
-    klog_debug_fmt("ISR", "[ISRABI][LEGACY_MAP] int=%llx stack[0]=%llx stack[3]=%llx stack[5]=%llx stack[6]=%llx", (unsigned long long)(interrupt_number), (unsigned long long)(old_rip), (unsigned long long)(old_cs), (unsigned long long)(old_rsp), (unsigned long long)(old_ss));
-}
-#endif
 
 static void isr_contract_single_check(uint64_t interrupt_number, uint64_t *stack)
 {
@@ -256,7 +169,7 @@ static void x86_fault_from_frame(struct ir0_fault *fault,
 static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack);
 
 /*
- * Handler de interrupciones para 64-bit.
+ * Common C entry for every vector.
  *
  * Interrupts run on the kernel stack of whatever task they preempt, and IR0
  * has no separate IRQ stack. Nesting therefore costs stack that the
@@ -294,11 +207,6 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack)
     }
     if (interrupt_number < 32 && stack)
         isr_contract_single_check(interrupt_number, stack);
-
-    if (interrupt_number < 32 && stack)
-#if CONFIG_DEBUG_ISRABI
-        isr_abi_audit(interrupt_number, stack);
-#endif
 
     if (interrupt_number < 32 && stack)
     {
@@ -350,7 +258,7 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack)
 	}
     }
 
-    /* Manejar excepciones del CPU (0-31) */
+    /* CPU exceptions (0-31) */
     if (interrupt_number < 32)
     {
         process_t *current = process_get_current();
@@ -436,7 +344,7 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack)
 	}
     }
 
-    /* Manejar IRQs del PIC (32-47) */
+    /* Legacy PIC IRQs (32-47) */
     if (interrupt_number >= 32 && interrupt_number <= 47)
     {
         uint8_t irq = interrupt_number - 32;
@@ -448,7 +356,7 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack)
 #endif
         (void)cpu_local_set_irq_frame(prev_frame);
 
-        /* Enviar EOI para IRQs */
+        /* Acknowledge the IRQ at the PIC */
         pic_send_eoi64(irq);
         return;
     }
