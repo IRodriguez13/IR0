@@ -106,9 +106,10 @@ void exit_fs(process_t *p)
 	fs_put(fs);
 }
 
-static void get_fs_path(process_t *p, int pwd, struct path *out)
+static int get_fs_path(process_t *p, int pwd, struct path *out)
 {
 	unsigned long flags;
+	int ret = -ENOENT;
 
 	out->mnt = NULL;
 	out->dentry = NULL;
@@ -117,18 +118,20 @@ static void get_fs_path(process_t *p, int pwd, struct path *out)
 	{
 		*out = pwd ? p->fs->pwd : p->fs->root;
 		path_get(out);
+		ret = 0;
 	}
 	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+	return ret;
 }
 
-void get_fs_pwd(process_t *p, struct path *pwd)
+int get_fs_pwd(process_t *p, struct path *pwd)
 {
-	get_fs_path(p, 1, pwd);
+	return get_fs_path(p, 1, pwd);
 }
 
-void get_fs_root(process_t *p, struct path *root)
+int get_fs_root(process_t *p, struct path *root)
 {
-	get_fs_path(p, 0, root);
+	return get_fs_path(p, 0, root);
 }
 
 static void set_fs_path(int pwd, const struct path *path)

@@ -59,6 +59,7 @@ static void fork_child_destroy(process_t *child)
 	process_signals_drop(child);
 	process_saved_environ_clear(child);
 	process_saved_cmdline_clear(child);
+	(void)process_set_exe_path(child, NULL);
 	kfree(child);
 }
 

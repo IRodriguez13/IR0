@@ -273,7 +273,8 @@ int process_session_attrs_clone(process_t *dst, const process_t *src)
 
 	memcpy(dst->comm, src->comm, sizeof(dst->comm));
 	/* A fork runs the parent's image until it execs. */
-	memcpy(dst->exe_path, src->exe_path, sizeof(dst->exe_path));
+	if (process_set_exe_path(dst, src->exe_path) != 0)
+		return -ENOMEM;
 	memcpy(dst->rlimits, src->rlimits, sizeof(dst->rlimits));
 	dst->robust_list = src->robust_list;
 	if (process_saved_environ_clone(dst, src) != 0)

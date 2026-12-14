@@ -109,6 +109,7 @@ void process_destroy(process_t *process)
 
 	process_saved_environ_clear(process);
 	process_saved_cmdline_clear(process);
+	(void)process_set_exe_path(process, NULL);
 
 	pmm_owner_audit(&orphan_frames, &double_free, &alive_owner_missing);
 	paging_ir0_mm_checkpoint("destroy-after", (int32_t)process->task.pid);

@@ -1026,12 +1026,9 @@ static process_t *elf_create_process(elf64_header_t *header, const char *path)
 
     /* Find the created process */
     process_t *process = process_find_by_pid(pid);
+    /* spawn_user only carries the basename; /proc/<pid>/exe needs the path. */
     if (process)
-    {
-        /* spawn_user only carries the basename; /proc/<pid>/exe needs the path. */
-        strncpy(process->exe_path, full_path, sizeof(process->exe_path) - 1);
-        process->exe_path[sizeof(process->exe_path) - 1] = '\0';
-    }
+        (void)process_set_exe_path(process, full_path);
     if (!process)
     {
         klog_debug("ELF", "SERIAL: ELF: Failed to find created process\n");
@@ -1884,15 +1881,21 @@ static void exec_fail_kill(process_t *proc, int code, const char *point)
 }
 
 static int exec_replace_current_depth(const char *path, char *const argv[],
-                                      char *const envp[], int shebang_depth);
+                                      char *const envp[], int shebang_depth,
+                                      char *name);
 
-int exec_replace_current(const char *path, char *const argv[], char *const envp[])
+int exec_replace_current(char *path, char *const argv[], char *const envp[])
 {
-    return exec_replace_current_depth(path, argv, envp, 0);
+    return exec_replace_current_depth(path, argv, envp, 0, path);
 }
 
+/*
+ * @name is the caller's heap name (exec_replace_current()); @path is it,
+ * or a script's interpreter at @shebang_depth > 0.
+ */
 static int exec_replace_current_depth(const char *path, char *const argv[],
-                                      char *const envp[], int shebang_depth)
+                                      char *const envp[], int shebang_depth,
+                                      char *name)
 {
     process_t *proc = process_get_current();
     void *file_data = NULL;
@@ -2031,7 +2034,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
                 return -ENOMEM;
             }
             rc = exec_replace_current_depth(interp, new_argv, envp,
-                                            shebang_depth + 1);
+                                            shebang_depth + 1, name);
             exec_release_string_vector(new_argv);
             kfree(new_argv);
             return rc;
@@ -2086,12 +2089,33 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     /* Decided on the old image; committed below, past the point of no return. */
     exec_setid_collect(proc, path, &setid);
 
+    /*
+     * /proc/<pid>/exe names the image that runs, a script's interpreter
+     * included; the copy is the last allocation that may fail.
+     */
+    char *exe_name = name;
+
+    if (shebang_depth > 0)
+    {
+        exe_name = kmalloc(strlen(path) + 1);
+        if (!exe_name)
+        {
+            kfree(file_data);
+            exec_commit_emit("return-exe-name", -ENOMEM, proc,
+                             "EXEC_ABORT_BEFORE_COMMIT");
+            return -ENOMEM;
+        }
+        memcpy(exe_name, path, strlen(path) + 1);
+    }
+
     if (proc->mm && mm_users(proc->mm) > 1)
     {
         int detach_rc = exec_detach_shared_mm(proc);
 
         if (detach_rc < 0)
         {
+            if (exe_name != name)
+                kfree(exe_name);
             kfree(file_data);
             exec_commit_emit("return-shared-mm", detach_rc, proc,
                              "EXEC_MM_SHARED");
@@ -2108,6 +2132,8 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
 
         if (sighand_rc < 0)
         {
+            if (exe_name != name)
+                kfree(exe_name);
             kfree(file_data);
             exec_commit_emit("return-sighand", sighand_rc, proc,
                              "EXEC_SIGHAND");
@@ -2130,6 +2156,12 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
         pmm_stats(NULL, &used_after_unmap, NULL);
         exec_commit_ctx.unmapped = 1;
     }
+
+    /* Past the point of no return: the task owns the new name. */
+    kfree(proc->exe_path);
+    proc->exe_path = exe_name;
+    if (exe_name != name)
+        kfree(name);
 
     {
         unsigned freed = 0;
@@ -2199,9 +2231,6 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     /* Old image is gone: raise credentials before auxv (AT_SECURE/AT_EUID). */
     exec_setid_commit(proc, &setid);
     exec_set_comm(proc, path, argv);
-    /* @path is already absolute here (sys_exec resolved it). */
-    strncpy(proc->exe_path, path, sizeof(proc->exe_path) - 1);
-    proc->exe_path[sizeof(proc->exe_path) - 1] = '\0';
     /* Linux clears PF_FORKNOEXEC here: setpgid(2) now refuses it. */
     proc->did_exec = 1;
 

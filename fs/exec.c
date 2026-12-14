@@ -284,31 +284,47 @@ int64_t sys_exec(const char *pathname,
 
 	/*
 	 * Unix-style: resolve relative against cwd; absolute under chroot.
-	 * On the stack, sized like proc->exe_path: a successful exec never
-	 * returns here, so a heap buffer would leak.
+	 * The name goes to the loader in a block sized to it, which the loader
+	 * keeps as /proc/<pid>/exe: a successful exec never returns here.
 	 */
-	char resolved_path[sizeof(process_get_current()->exe_path)];
-	const char *path_to_use = pathname;
+	char *resolved = kmalloc(IR0_VFS_PATH_MAX);
+	const char *src;
+	char *name;
 	int path_rc;
 
-	path_rc = ir0_resolve_user_path(pathname, resolved_path, sizeof(resolved_path));
+	if (!resolved)
+		return -ENOMEM;
+	path_rc = ir0_resolve_user_path(pathname, resolved, IR0_VFS_PATH_MAX);
 	if (path_rc != 0)
+	{
+		kfree(resolved);
 		return path_rc;
-	path_to_use = resolved_path;
+	}
+	src = resolved;
 
 	/*
 	 * /proc/<pid>/exe is a symlink in Linux, resolved by the path walk before
-	 * the binary is ever opened. IR0's /proc is not a VFS mount and the ELF
-	 * loader only reads through vfs_read_file, so the substitution happens
-	 * here instead — the one place that still knows it is handling a path.
+	 * the binary is ever opened. The ELF loader only reads through
+	 * vfs_read_file, so the substitution happens here instead — the one
+	 * place that still knows it is handling a path.
 	 * execve("/proc/self/exe") runs the caller's own image again (proc(5)).
 	 */
-	if (exec_path_is_proc_self_exe(resolved_path))
+	if (exec_path_is_proc_self_exe(resolved))
 	{
-		if (!process_get_current()->exe_path[0])
+		if (!process_get_current()->exe_path)
+		{
+			kfree(resolved);
 			return -ENOENT;
-		path_to_use = process_get_current()->exe_path;
+		}
+		src = process_get_current()->exe_path;
 	}
+	name = kmalloc(strlen(src) + 1);
+	if (name)
+		memcpy(name, src, strlen(src) + 1);
+	kfree(resolved);
+	if (!name)
+		return -ENOMEM;
+
 
 	struct exec_args args;
 	int64_t result;
@@ -321,24 +337,27 @@ int64_t sys_exec(const char *pathname,
 	if (result < 0)
 	{
 		exec_args_release(&args);
+		kfree(name);
 		return result;
 	}
 
 	if (process_get_current()->mode == USER_MODE)
 	{
 		KTM_CHECKPOINT(KTM_CP_PROCESS_EXEC);
-		result = exec_replace_current(path_to_use, argv ? args.argv : NULL,
+		result = exec_replace_current(name, argv ? args.argv : NULL,
 					      args.envp);
 	}
 	else
 	{
-		result = kexecve(path_to_use, argv ? args.argv : NULL, args.envp);
+		result = kexecve(name, argv ? args.argv : NULL, args.envp);
 	}
 	/*
 	 * A successful exec_replace_current() does not return: the loader freed
-	 * the strings. Anything that returns here left them to us.
+	 * the strings and the task keeps @name. Anything that returns here left
+	 * them to us.
 	 */
 	exec_args_release(&args);
+
 
 	/*
 	 * A refused exec used to return to ring 3 with nothing in the log, so a
@@ -365,11 +384,12 @@ int64_t sys_exec(const char *pathname,
 			klog_notice_fmt("EXEC", "exec refused pid=%x err=%x path=%s heap_used=%x heap_total=%x\n",
 					(unsigned)((uint32_t)process_get_current()->task.pid),
 					(unsigned)(-result),
-					path_to_use ? path_to_use : "(null)",
+					name,
 					(unsigned)heap_used,
 					(unsigned)heap_total);
 	}
 
+	kfree(name);
 	return result;
 }
 

@@ -48,6 +48,8 @@ static int proc_readdir_fill_pid_subdir(struct vfs_dirent *entries, int max_entr
 	n = proc_readdir_add(entries, max_entries, n, "task", DT_DIR);
 	n = proc_readdir_add(entries, max_entries, n, "environ", DT_REG);
 	n = proc_readdir_add(entries, max_entries, n, "exe", DT_LNK);
+	n = proc_readdir_add(entries, max_entries, n, "cwd", DT_LNK);
+	n = proc_readdir_add(entries, max_entries, n, "root", DT_LNK);
 	return n;
 }
 
@@ -261,7 +263,9 @@ int proc_stat(const char *path, stat_t *st)
         }
 
         if (strcmp(filename, "fd_link") == 0 ||
-            strcmp(filename, "exe_link") == 0)
+            strcmp(filename, "exe_link") == 0 ||
+            strcmp(filename, "cwd_link") == 0 ||
+            strcmp(filename, "root_link") == 0)
         {
             owner_rc = proc_pid_get_owner(pid, &owner_uid, &owner_gid);
             if (owner_rc != 0)

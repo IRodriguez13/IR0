@@ -539,7 +539,7 @@ void ktest_procfs_pid_exe(void)
 
 	memset(linkbuf, 0, sizeof(linkbuf));
 	plen = proc_readlink("/proc/self/exe", linkbuf, sizeof(linkbuf));
-	if (process_get_current()->exe_path[0])
+	if (process_get_current()->exe_path)
 	{
 		KASSERT_GT(plen, 0);
 		KASSERT(strcmp(linkbuf, process_get_current()->exe_path) == 0);
@@ -552,7 +552,7 @@ void ktest_procfs_pid_exe(void)
 
 		memset(linkbuf, 0, sizeof(linkbuf));
 		link_len = sys_readlink("/proc/self/exe", linkbuf, sizeof(linkbuf));
-		if (process_get_current()->exe_path[0])
+		if (process_get_current()->exe_path)
 		{
 			KASSERT_GT(link_len, 0);
 			KASSERT(strcmp(linkbuf, process_get_current()->exe_path) == 0);

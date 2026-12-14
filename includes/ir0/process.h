@@ -266,7 +266,7 @@ typedef struct process
 	 * may execve(2) to run itself again; comm[] cannot serve because it is
 	 * only the basename.
 	 */
-	char exe_path[256];
+	char *exe_path; /* heap, sized to the name; NULL before the first exec */
 	/*
 	 * NUL-separated environment blob copied at exec (Linux /proc/pid/environ).
 	 * Not walked from user stack at read time.
@@ -846,6 +846,11 @@ void process_reparent_children(process_t *dying_parent);
 int process_signal_is_default_fatal(process_t *p, int sig);
 int process_signal_default_kill(process_t *target, int signal);
 
+/*
+ * The task's /proc/<pid>/exe name becomes a copy of @path (NULL: none).
+ * 0 or -ENOMEM (the old name stays).
+ */
+int process_set_exe_path(process_t *p, const char *path);
 void process_saved_environ_clear(process_t *p);
 int process_saved_environ_set(process_t *p, char *const envp[]);
 int process_saved_environ_clone(process_t *dst, const process_t *src);

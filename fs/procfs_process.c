@@ -11,6 +11,7 @@
 #include <ir0/signals.h>
 #include <ir0/console.h>
 #include <ir0/fd_get.h>
+#include <ir0/fs_struct.h>
 
 
 /*
@@ -331,6 +332,8 @@ static const struct
 	{ "fd", "fd_dir" },
 	{ "environ", "environ" },
 	{ "exe", "exe_link" },
+	{ "cwd", "cwd_link" },
+	{ "root", "root_link" },
 };
 
 #define PROC_PID_ENTRIES (sizeof(proc_pid_entries) / sizeof(proc_pid_entries[0]))
@@ -520,7 +523,9 @@ int proc_access_path(const char *path, uid_t euid)
 	     strcmp(filename, "maps") == 0 ||
 	     strcmp(filename, "fd_dir") == 0 ||
 	     strcmp(filename, "fd_link") == 0 ||
-	     strcmp(filename, "exe_link") == 0) &&
+	     strcmp(filename, "exe_link") == 0 ||
+	     strcmp(filename, "cwd_link") == 0 ||
+	     strcmp(filename, "root_link") == 0) &&
 	    euid != ROOT_UID && euid != target_euid)
 		return -EACCES;
 
@@ -1325,6 +1330,30 @@ int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
 	return len;
 }
 
+/*
+ * Linux proc_cwd_link() / proc_root_link(): the name of the task's cwd
+ * (@pwd) or root as the reader sees it.
+ */
+static int proc_pid_fs_link_target_read(char *buf, size_t count, pid_t pid,
+					 int pwd)
+{
+	process_t *proc;
+	struct path path;
+	int len;
+
+	proc = pid > 0 ? find_get_task_by_vpid(pid) : process_get_current();
+	if (!proc)
+		return -ENOENT;
+	/* A task without an fs_struct (a zombie) has no cwd (Linux ENOENT). */
+	len = pwd ? get_fs_pwd(proc, &path) : get_fs_root(proc, &path);
+	if (len == 0)
+		len = d_path(&path, buf, count);
+	path_put(&path);
+	if (pid > 0)
+		put_task_struct(proc);
+	return len;
+}
+
 static int proc_pid_exe_link_target_read(char *buf, size_t count, pid_t pid)
 {
 	process_t *proc;
@@ -1344,7 +1373,7 @@ static int proc_pid_exe_link_target_read(char *buf, size_t count, pid_t pid)
 			proc = proc->next;
 	}
 
-	if (!proc || !proc->exe_path[0])
+	if (!proc || !proc->exe_path)
 	{
 		irq_restore(irqf);
 		return -ENOENT;
@@ -1520,6 +1549,13 @@ int proc_readlink(const char *path, char *buf, size_t buflen)
 	if (strcmp(name, "exe_link") == 0)
 	{
 		len = proc_pid_exe_link_target_read(buf, buflen, pid);
+		return proc_readlink_finish(buf, buflen, len);
+	}
+
+	if (strcmp(name, "cwd_link") == 0 || strcmp(name, "root_link") == 0)
+	{
+		len = proc_pid_fs_link_target_read(buf, buflen, pid,
+						   name[0] == 'c');
 		return proc_readlink_finish(buf, buflen, len);
 	}
 

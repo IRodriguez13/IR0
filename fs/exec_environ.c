@@ -70,6 +70,24 @@ static int process_saved_nul_blob_set(char **dst, size_t *dst_len,
 	return 0;
 }
 
+int process_set_exe_path(process_t *p, const char *path)
+{
+	char *name = NULL;
+
+	if (!p)
+		return -EINVAL;
+	if (path)
+	{
+		name = kmalloc(strlen(path) + 1);
+		if (!name)
+			return -ENOMEM;
+		memcpy(name, path, strlen(path) + 1);
+	}
+	kfree(p->exe_path);
+	p->exe_path = name;
+	return 0;
+}
+
 void process_saved_environ_clear(process_t *p)
 {
 	if (!p)

@@ -59,9 +59,12 @@ int process_fs_clone(struct process *child, struct process *parent,
 /* Linux exit_fs(): @p drops its fs_struct. Idempotent. */
 void exit_fs(struct process *p);
 
-/* @p's cwd or root with a reference ({NULL, NULL} when @p has none). */
-void get_fs_pwd(struct process *p, struct path *pwd);
-void get_fs_root(struct process *p, struct path *root);
+/*
+ * @p's cwd or root with a reference ({NULL, NULL}: "/", the namespace
+ * root). -ENOENT when @p has no fs_struct (it exited), else 0.
+ */
+int get_fs_pwd(struct process *p, struct path *pwd);
+int get_fs_root(struct process *p, struct path *root);
 /* The calling task's cwd or root becomes @path (takes its own reference). */
 void set_fs_pwd(const struct path *path);
 void set_fs_root(const struct path *path);

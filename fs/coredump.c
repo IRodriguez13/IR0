@@ -308,7 +308,8 @@ static size_t core_auxv_len(const struct mm_exec_image *img)
 static size_t core_files(uint8_t *out, size_t cap, const struct core_vma *v,
 			 int nr, const process_t *p)
 {
-	const char *names[2] = { p->exe_path, p->mm->image.interp_path };
+	const char *names[2] = { p->exe_path ? p->exe_path : "",
+				 p->mm->image.interp_path };
 	uint64_t count = 0;
 	size_t off;
 	int i;
