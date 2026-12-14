@@ -215,7 +215,7 @@ arm64	open13	FAIL	env:ltp-older-linux
 arm64	open14	BROK	env:no-loop-device
 arm64	openat01	PASS
 arm64	openat02	BROK	env:no-loop-device
-arm64	openat03	BROK	gap:cwd-max
+arm64	openat03	PASS
 arm64	openat04	BROK	env:no-loop-device
 arm64	pause01	PASS
 arm64	pause02	PASS
@@ -576,7 +576,7 @@ x86_64	open13	FAIL	env:ltp-older-linux
 x86_64	open14	BROK	env:no-loop-device
 x86_64	openat01	PASS
 x86_64	openat02	BROK	env:no-loop-device
-x86_64	openat03	BROK	gap:cwd-max
+x86_64	openat03	PASS
 x86_64	openat04	BROK	env:no-loop-device
 x86_64	pause01	PASS
 x86_64	pause02	PASS
