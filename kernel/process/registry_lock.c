@@ -4,9 +4,6 @@
 #include "process_internal.h"
 #include <ir0/spinlock.h>
 
-#if defined(CONFIG_SMP) && CONFIG_SMP
-#error "process registry: SMP lock backend not implemented"
-#endif
 
 /*
  * Linux tasklist_lock: level 1 of the lock order (smp-scheduler-design.md

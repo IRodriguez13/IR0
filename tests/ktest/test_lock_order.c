@@ -66,12 +66,16 @@ void ktest_lock_order_reverse_panics(void)
 	ir0_spin_unlock_irqrestore(&ktest_inner, inner);
 	ktest_expect_one_violation(before);
 
-	/* A holder taking its own lock again (equal level). */
+	/*
+	 * A holder taking its own lock again (equal level). Only the checker
+	 * sees the second acquisition: with the SMP ticket lock a real one
+	 * spins forever on itself, as in Linux once lockdep has reported.
+	 */
 	before = ir0_spin_violations;
 	ir0_spin_expected_violations = 1;
 	outer = ir0_spin_lock_irqsave(&ktest_outer);
-	inner = ir0_spin_lock_irqsave(&ktest_outer);
-	ir0_spin_unlock_irqrestore(&ktest_outer, inner);
+	ir0_lock_acquire(&ktest_outer);
+	ir0_lock_release(&ktest_outer);
 	ir0_spin_unlock_irqrestore(&ktest_outer, outer);
 	ktest_expect_one_violation(before);
 

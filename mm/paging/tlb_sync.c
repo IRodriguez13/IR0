@@ -5,9 +5,11 @@
 #include <ir0/tlb.h>
 #include <ir0/tlb_sync.h>
 
-#if defined(CONFIG_SMP) && CONFIG_SMP
-#error "TLB sync: remote shootdown backend not implemented"
-#endif
+/*
+ * Local invalidation only. That is complete while the boot CPU is the only
+ * one running user tasks; remote shootdown by IPI comes with stage S4 of
+ * smp-scheduler-design.md, before user tasks run on other CPUs.
+ */
 
 static int mm_tlb_root_is_local(address_space_root_t root)
 {
