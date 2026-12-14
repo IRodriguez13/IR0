@@ -20,15 +20,17 @@
 #include <ir0/overflow.h>
 #include <string.h>
 
-#define MEMFD_MAX 16
 #define MEMFD_MAX_PAGES 1024
 #define PAGE_SZ 4096u
 #define MEMFD_MAGIC 0x4D464421u /* MFD! */
 
+/*
+ * One object per memfd_create() call, freed with its last reference (Linux
+ * shmem inode): bounded by RLIMIT_NOFILE and memory, not by a table.
+ */
 struct ir0_memfd
 {
 	uint32_t magic;
-	int in_use;
 	int refs;
 	size_t size;
 	size_t npages;
@@ -36,20 +38,9 @@ struct ir0_memfd
 	char name[64];
 };
 
-static struct ir0_memfd g_memfd[MEMFD_MAX];
-
-static int ir0_memfd_is(const void *ptr)
+static int ir0_memfd_is(const struct ir0_memfd *m)
 {
-	const struct ir0_memfd *m = ptr;
-	uintptr_t base = (uintptr_t)&g_memfd[0];
-	uintptr_t end = (uintptr_t)&g_memfd[MEMFD_MAX];
-	uintptr_t p = (uintptr_t)ptr;
-
-	if (p < base || p >= end)
-		return 0;
-	if (((p - base) % sizeof(g_memfd[0])) != 0)
-		return 0;
-	return m && m->magic == MEMFD_MAGIC && m->in_use;
+	return m && m->magic == MEMFD_MAGIC;
 }
 
 void ir0_memfd_acquire(struct ir0_memfd *m)
@@ -98,7 +89,8 @@ void ir0_memfd_release(struct ir0_memfd *m)
 	if (!last)
 		return;
 	memfd_free_frames(m);
-	memset(m, 0, sizeof(*m));
+	m->magic = 0;
+	kfree(m);
 }
 
 size_t ir0_memfd_size(const struct ir0_memfd *m)
@@ -220,20 +212,14 @@ int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
 
 struct ir0_memfd *ir0_memfd_alloc(void)
 {
-	int i;
+	struct ir0_memfd *m = kmalloc(sizeof(*m));
 
-	for (i = 0; i < MEMFD_MAX; i++)
-	{
-		if (!g_memfd[i].in_use)
-		{
-			memset(&g_memfd[i], 0, sizeof(g_memfd[i]));
-			g_memfd[i].in_use = 1;
-			g_memfd[i].magic = MEMFD_MAGIC;
-			g_memfd[i].refs = 1;
-			return &g_memfd[i];
-		}
-	}
-	return NULL;
+	if (!m)
+		return NULL;
+	memset(m, 0, sizeof(*m));
+	m->magic = MEMFD_MAGIC;
+	m->refs = 1;
+	return m;
 }
 
 int ir0_memfd_install_fd(struct ir0_memfd *m, int open_flags, int cloexec)
