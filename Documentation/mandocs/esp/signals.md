@@ -12,7 +12,11 @@
 ## 1. Visión general
 
 IR0 implementa un subconjunto de señales POSIX: bitmask pending, handlers, mask,
-`kill`, `rt_sigaction`, `rt_sigprocmask`, `rt_sigsuspend` y `rt_sigreturn`. La
+`kill`, `rt_sigaction`, `rt_sigprocmask`, `rt_sigsuspend`, `rt_sigtimedwait` y
+`rt_sigreturn`. `rt_sigtimedwait` toma una señal pendiente de su conjunto sin
+correr el handler; mientras espera, la máscara del llamador queda en
+`real_blocked`, así una señal esperada no se descarta como ignorada ni mata al
+enviarse (Linux `do_sigtimedwait()`). La
 entrega sigue a Linux: una syscall bloqueada que ve `signal_pending()` devuelve
 `-ERESTARTSYS` (o `-ERESTARTNOHAND` / `-EINTR`), y la salida de syscall corre
 `do_signal()`: acciones por defecto, reinicio o `EINTR` según `SA_RESTART`, y

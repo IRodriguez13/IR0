@@ -471,9 +471,20 @@ int procfs_loadavg_runqueue(void)
 		(void)S2(SYS_kill, pids[i], SIGKILL);
 		(void)rt_wait(pids[i], &status, 0);
 	}
-	rt_sleep_ms(10600);
-	OK(n, slurp("/proc/loadavg"));
-	l2 = parse_centi(g_buf, 0);
+	/*
+	 * load1 is an EWMA sampled every 5 s that counts every runnable task
+	 * at the sample, so a stray runnable task (the harness parent polls
+	 * every 2 ms) at the first samples can hold it up. Read it once per
+	 * window, up to four windows: it must fall below the spinning value.
+	 */
+	l2 = l1;
+	for (i = 0; i < 4 && l2 >= l1; i++)
+	{
+		rt_sleep_ms(i == 0 ? 10600 : 5300);
+		OK(n, slurp("/proc/loadavg"));
+		l2 = parse_centi(g_buf, 0);
+	}
+	rt_diag("load1_windows=", i);
 	rt_diag("load1_before_x100=", l0);
 	rt_diag("load1_spinning_x100=", l1);
 	rt_diag("load1_after_x100=", l2);

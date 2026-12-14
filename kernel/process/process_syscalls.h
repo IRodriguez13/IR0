@@ -32,6 +32,8 @@ int64_t sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oldset,
 			   size_t sigsetsize);
 int64_t sys_rt_sigpending(sigset_t *set, size_t sigsetsize);
 int64_t sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize);
+int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
+			    const struct timespec *uts, size_t sigsetsize);
 int64_t sys_sigaltstack(const struct sigaltstack *ss,
 			struct sigaltstack *old_ss);
 int64_t sys_capget(cap_user_header_t header, cap_user_data_t dataptr);

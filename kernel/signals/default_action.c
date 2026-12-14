@@ -42,8 +42,11 @@ int process_signal_is_default_fatal(process_t *p, int sig)
 		return 0;
 	if (p->signal_ignored & SIGNAL_MASK(sig))
 		return 0;
-	/* A blocked signal stays pending (Linux): not fatal until unblocked. */
-	if (p->signal_mask & SIGNAL_MASK(sig))
+	/*
+	 * A blocked signal stays pending (Linux): not fatal until unblocked.
+	 * Nor is one rt_sigtimedwait waits for (real_blocked): it takes it.
+	 */
+	if ((p->signal_mask | p->real_blocked) & SIGNAL_MASK(sig))
 		return 0;
 	handler = p->sighand->handlers[sig];
 	if (handler && handler != SIG_DFL && handler != SIG_IGN)

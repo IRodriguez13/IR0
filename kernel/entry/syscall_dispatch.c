@@ -175,6 +175,7 @@ WRAP4(sys_rt_sigaction, int, const struct sigaction *, struct sigaction *, size_
 WRAP4(sys_rt_sigprocmask, int, const sigset_t *, sigset_t *, size_t)
 WRAP2(sys_rt_sigpending, sigset_t *, size_t)
 WRAP2(sys_rt_sigsuspend, const sigset_t *, size_t)
+WRAP4(sys_rt_sigtimedwait, const sigset_t *, siginfo_t *, const struct timespec *, size_t)
 WRAP2(sys_sigaltstack, const struct sigaltstack *, struct sigaltstack *)
 WRAP2(sys_capget, cap_user_header_t, cap_user_data_t)
 WRAP2(sys_capset, cap_user_header_t, cap_user_data_t)
@@ -403,6 +404,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_RT_SIGPROCMASK] = wrap_sys_rt_sigprocmask;
   syscall_semantic_table[IR0_SYSCALL_RT_SIGRETURN] = wrap_sys_sigreturn;
   syscall_semantic_table[IR0_SYSCALL_RT_SIGSUSPEND] = wrap_sys_rt_sigsuspend;
+  syscall_semantic_table[IR0_SYSCALL_RT_SIGTIMEDWAIT] = wrap_sys_rt_sigtimedwait;
   syscall_semantic_table[IR0_SYSCALL_SELECT] = wrap_sys_select;
   syscall_semantic_table[IR0_SYSCALL_SET_ROBUST_LIST] = wrap_sys_set_robust_list;
   syscall_semantic_table[IR0_SYSCALL_SET_TID_ADDRESS] = wrap_sys_set_tid_address;
