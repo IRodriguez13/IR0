@@ -97,6 +97,7 @@ extern void test_acpi_rsdp_validation(void);
 extern void test_no_mmu_policy_contract(void);
 extern void test_cpu_topology_up_contract(void);
 extern void test_percpu_up_contract(void);
+extern void test_spinlock_ticket_mutual_exclusion(void);
 extern void test_tlb_sync_up_contract(void);
 extern void test_harness_assertion_contract(void);
 extern void test_mm_user_root_slot_contract(void);
@@ -197,6 +198,7 @@ static void (*test_functions[])(void) = {
 	test_no_mmu_policy_contract,
 	test_cpu_topology_up_contract,
 	test_percpu_up_contract,
+	test_spinlock_ticket_mutual_exclusion,
 	test_tlb_sync_up_contract,
 	test_harness_assertion_contract,
 	test_mm_user_root_slot_contract,

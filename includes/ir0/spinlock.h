@@ -17,15 +17,14 @@
 #include <ir0/cpu.h>
 #include <config.h>
 
+#include <ir0/atomic.h>
+
 /*
- * UP (default): mask IRQs for the critical section.
- *
- * SMP (future): a per-lock word taken with test_and_set_bit_lock() and
- * released with clear_bit_unlock() from <ir0/atomic.h>; not wired yet.
+ * Every build masks IRQs for the critical section. An SMP build
+ * (CONFIG_SMP) also takes a ticket lock, so the lock owner is a CPU:
+ * tickets are served in order, so no CPU starves (Linux ticket spinlock).
+ * The ticket code compiles on UP too and is skipped by a constant test.
  */
-#if defined(CONFIG_SMP) && CONFIG_SMP
-#error "ir0_spinlock: SMP backend not implemented — use UP build for now"
-#endif
 
 /*
  * Lock order (smp-scheduler-design.md D8), outermost first. A path may skip
@@ -56,17 +55,45 @@ enum ir0_lock_level
  * spin_lock_irqsave), so the lock works from IRQ context. Every lock is
  * defined with IR0_SPINLOCK_INIT(level).
  */
-typedef struct
+typedef struct ir0_spinlock
 {
 	enum ir0_lock_level level;
+	atomic_t next;		/* ticket the next CPU to ask will draw */
+	atomic_t owner;		/* ticket that holds the lock now */
 } ir0_spinlock_t;
 
-#define IR0_SPINLOCK_INIT(lvl) { .level = (lvl) }
+#define IR0_SPINLOCK_INIT(lvl) \
+	{ .level = (lvl), .next = ATOMIC_INIT(0), .owner = ATOMIC_INIT(0) }
+
+/*
+ * Draw a ticket and spin until it is served. The acquire load orders the
+ * critical section after the previous owner's release store. Counters wrap
+ * through unsigned arithmetic; only equality is ever tested.
+ */
+static inline void ticket_spin_lock(ir0_spinlock_t *lock)
+{
+	int ticket = atomic_fetch_add(1, &lock->next);
+
+	(void)atomic_cond_read_acquire(&lock->owner, VAL == ticket);
+}
+
+/* Only the owner writes owner, so a plain read before the release store. */
+static inline void ticket_spin_unlock(ir0_spinlock_t *lock)
+{
+	unsigned int served = (unsigned int)atomic_read(&lock->owner) + 1U;
+
+	atomic_set_release(&lock->owner, (int)served);
+}
+
+static inline int ticket_spin_is_locked(const ir0_spinlock_t *lock)
+{
+	return atomic_read(&lock->owner) != atomic_read(&lock->next);
+}
 
 /*
  * Lock-order checker (CONFIG_DEBUG_LOCK_ORDER, Linux lockdep-lite), in
  * kernel/locking/spinlock.c. It keeps the stack of locks held on this CPU
- * (one CPU today, per-CPU with the SMP backend). An acquisition whose level
+ * (per CPU, in struct ir0_cpu_local). An acquisition whose level
  * is not above every held one, or a context switch with a lock held, is a
  * violation: it is counted in ir0_spin_violations. Unless a test announced
  * it in ir0_spin_expected_violations first, the first one prints a
@@ -85,14 +112,19 @@ static inline unsigned long ir0_spin_lock_irqsave(ir0_spinlock_t *lock)
 	unsigned long flags;
 
 	flags = irq_save();
+	/* Check the order before spinning: an inversion is reported, not hung. */
 	if (DEBUG_LOCK_ORDER)
 		ir0_lock_acquire(lock);
+	if (CONFIG_SMP)
+		ticket_spin_lock(lock);
 	return flags;
 }
 
 static inline void ir0_spin_unlock_irqrestore(ir0_spinlock_t *lock,
 					      unsigned long flags)
 {
+	if (CONFIG_SMP)
+		ticket_spin_unlock(lock);
 	if (DEBUG_LOCK_ORDER)
 		ir0_lock_release(lock);
 	irq_restore(flags);

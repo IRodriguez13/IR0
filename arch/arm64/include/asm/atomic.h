@@ -6,4 +6,8 @@
  * LDAR/STLR for acquire/release (Arm ARM B2.3). The generic backend is the
  * ARM64 implementation.
  */
+
+/* YIELD: spin-loop hint to the core (Arm ARM C6.2, YIELD). */
+#define __atomic_spin_hint()	__asm__ __volatile__("yield" ::: "memory")
+
 #include <asm-generic/atomic.h>

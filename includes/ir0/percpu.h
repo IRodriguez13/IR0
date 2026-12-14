@@ -5,6 +5,16 @@
 #include <stdint.h>
 
 struct task;
+struct ir0_spinlock;
+
+/* Locks held on one CPU, outermost first (lock-order checker). */
+#define IR0_LOCK_STACK_DEPTH 16U
+
+struct ir0_held_locks
+{
+	unsigned int depth;
+	const struct ir0_spinlock *lock[IR0_LOCK_STACK_DEPTH];
+};
 
 struct ir0_cpu_local
 {
@@ -24,6 +34,7 @@ struct ir0_cpu_local
 	 */
 	unsigned int switch_pending;
 	struct task *switch_prev;
+	struct ir0_held_locks held_locks;
 };
 
 struct ir0_cpu_local *cpu_local(void);

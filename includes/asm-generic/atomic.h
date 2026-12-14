@@ -68,6 +68,34 @@ IR0_ATOMIC_OPS(atomic64, atomic64_t, int64_t)
 
 #undef IR0_ATOMIC_OPS
 
+/*
+ * Spin-loop hint for atomic_cond_read_acquire(); an ISA with a cheaper
+ * wait (x86 PAUSE, arm64 YIELD) defines it before including this file.
+ */
+#ifndef __atomic_spin_hint
+#define __atomic_spin_hint()	barrier()
+#endif
+
+/*
+ * Linux atomic_cond_read_acquire(): re-read @v with acquire ordering until
+ * the condition @c, written in terms of VAL, holds; returns that value.
+ * The one sanctioned spin, for lock primitives only (the ticket spinlock);
+ * everything else that waits sleeps on a wait queue.
+ */
+#define atomic_cond_read_acquire(v, c)					\
+({									\
+	int VAL;							\
+									\
+	for (;;)							\
+	{								\
+		VAL = atomic_read_acquire(v);				\
+		if (c)							\
+			break;						\
+		__atomic_spin_hint();					\
+	}								\
+	VAL;								\
+})
+
 /* Returns the value *ptr held before the call; stores @n only if it was @o. */
 #define cmpxchg(ptr, o, n)						\
 ({									\

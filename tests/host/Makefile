@@ -17,7 +17,7 @@ HOST_KERNEL_CPPFLAGS = -I$(KERNEL_ROOT) -I$(KERNEL_ROOT)/ktm/include \
 	-idirafter $(KERNEL_ROOT)/includes \
 	-I$(KERNEL_ROOT)/tests/mocks
 KERNEL_CFLAGS = $(BASE_CFLAGS) $(HOST_KERNEL_CPPFLAGS)
-LDFLAGS    =
+LDFLAGS    = -pthread
 
 TEST_SRCS  = test_runner.c test_example.c \
 	test_pseudo_fs_registry.c test_pseudo_fs_proc_registry.c \
@@ -62,6 +62,7 @@ TEST_SRCS += test_arm64_boot_info.c test_arm64_syscall_decode.c \
 TEST_SRCS += test_utsname_abi.c
 TEST_SRCS += test_cpu_topology.c
 TEST_SRCS += test_percpu.c
+TEST_SRCS += test_spinlock_ticket.c
 TEST_SRCS += test_tlb_sync.c
 TEST_SRCS += test_swap.c test_bcmgenet.c test_dma_irq.c
 TEST_SRCS += test_vbe_boot.c
