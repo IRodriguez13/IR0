@@ -22,7 +22,7 @@
 #include <arm64_board.h>
 #include <asm/boot.h>
 #include <ir0/boot_memory.h>
-#include <ir0/boot_log.h>
+#include <ir0/ktm/klog.h>
 #include <ir0/io.h>
 #include <ir0/page.h>
 #include <ir0/percpu.h>
@@ -46,15 +46,15 @@ static void arm64_irq_oneshot_demo(void)
 
 	if (arm64_irq_backend_enable(ARM64_IRQ_PHYS_TIMER) != 0)
 	{
-		ir0_boot_smoke("ARM64_IRQ_BACKEND_FAIL");
+		klog_smoke("ARM64_IRQ_BACKEND_FAIL");
 		return;
 	}
-	ir0_boot_smoke("ARM64_IRQ_BACKEND_OK");
+	klog_smoke("ARM64_IRQ_BACKEND_OK");
 	if (boot_info &&
 	    boot_info->irq_controller == ARM64_IRQ_CONTROLLER_BCM2836_LOCAL)
-		ir0_boot_smoke("ARM64_BCM2836_IRQ_OK");
+		klog_smoke("ARM64_BCM2836_IRQ_OK");
 	else
-		ir0_boot_smoke("ARM64_GIC_OK");
+		klog_smoke("ARM64_GIC_OK");
 
 	{
 		unsigned long irqf = irq_save();
@@ -73,15 +73,15 @@ static void arm64_irq_oneshot_demo(void)
 
 	if (!arm64_timer_irq_seen())
 	{
-		ir0_boot_smoke("ARM64_TIMER_IRQ_FAIL");
+		klog_smoke("ARM64_TIMER_IRQ_FAIL");
 	}
 	else if (cpu_local()->irq_depth == 0 && cpu_local()->interrupts != 0)
 	{
-		ir0_boot_smoke("ARM64_IRQ_ACCOUNTING_OK");
+		klog_smoke("ARM64_IRQ_ACCOUNTING_OK");
 	}
 	else
 	{
-		ir0_boot_smoke("ARM64_IRQ_ACCOUNTING_FAIL");
+		klog_smoke("ARM64_IRQ_ACCOUNTING_FAIL");
 	}
 }
 #endif
@@ -122,33 +122,33 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 	pl011_init();
 
 	/*
-	 * Banner-first: ir0_boot_serial_ready() must be the first framed line
-	 * (IR0 kernel <version>), then board/ARCH detail.
+	 * Banner-first: the BOOT banner is the first framed line, then the
+	 * board detail read from the device tree. The hypervisor line comes
+	 * from the portable boot (boot_serial_init()).
 	 */
-	ir0_boot_serial_ready();
+	klog_boot_banner();
 	arm64_board_log_arch();
-	ir0_boot_log_platform_hypervisor();
-	ir0_boot_smoke("ARM64_BOOT_OK");
+	klog_smoke("ARM64_BOOT_OK");
 
 	if (arm64_mmu_enable() != 0)
 	{
-		ir0_boot_smoke("ARM64_MMU_FAIL");
+		klog_smoke("ARM64_MMU_FAIL");
 		for (;;)
 			__asm__ volatile("wfi" ::: "memory");
 	}
 #if DEBUG_BOOT
-	ir0_boot_smoke("ARM64_MMU_OK");
+	klog_smoke("ARM64_MMU_OK");
 	pl011_init();
-	ir0_boot_smoke("ARM64_PL011_OK");
+	klog_smoke("ARM64_PL011_OK");
 
 	if (arm64_mmu_verify() == 0)
-		ir0_boot_smoke("ARM64_PAGING_OK");
+		klog_smoke("ARM64_PAGING_OK");
 	else
-		ir0_boot_smoke("ARM64_PAGING_FAIL");
+		klog_smoke("ARM64_PAGING_FAIL");
 	if (ioremap(0x1001ff000UL, 0x3000UL))
-		ir0_boot_smoke("ARM64_MMIO_HIGH_OK");
+		klog_smoke("ARM64_MMIO_HIGH_OK");
 	else
-		ir0_boot_smoke("ARM64_MMIO_HIGH_FAIL");
+		klog_smoke("ARM64_MMIO_HIGH_FAIL");
 #endif
 
 	boot_info = arm64_board_boot_info();
@@ -159,30 +159,30 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 	    (boot_info->fdt_valid && arm64_irq_select_and_map(boot_info) == 0))
 	{
 #if DEBUG_BOOT
-		ir0_boot_smoke("ARM64_IRQ_MAP_OK");
+		klog_smoke("ARM64_IRQ_MAP_OK");
 		if (boot_info->fdt_valid &&
 		    boot_info->irq_controller == ARM64_IRQ_CONTROLLER_BCM2836_LOCAL)
-			ir0_boot_smoke("ARM64_BCM2836_IRQ_MAP_OK");
+			klog_smoke("ARM64_BCM2836_IRQ_MAP_OK");
 		else
-			ir0_boot_smoke("ARM64_GIC_MAP_OK");
+			klog_smoke("ARM64_GIC_MAP_OK");
 #endif
 	}
 	else
 	{
-		ir0_boot_smoke("ARM64_IRQ_MAP_FAIL");
+		klog_smoke("ARM64_IRQ_MAP_FAIL");
 	}
 
 	timer_init();
 #if DEBUG_BOOT
 	if (arch_timer_smoke_ok() == 0)
-		ir0_boot_smoke("ARM64_TIMER_OK");
+		klog_smoke("ARM64_TIMER_OK");
 	else
-		ir0_boot_smoke("ARM64_TIMER_FAIL");
+		klog_smoke("ARM64_TIMER_FAIL");
 #endif
 
 	if (arm64_vbar_early_install() != 0)
 	{
-		ir0_boot_smoke("ARM64_VBAR_FAIL");
+		klog_smoke("ARM64_VBAR_FAIL");
 		for (;;)
 			__asm__ volatile("wfi" ::: "memory");
 	}
@@ -191,7 +191,7 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 	arm64_irq_oneshot_demo();
 
 	arm64_exc_trigger_svc();
-	ir0_boot_smoke("ARM64_SVC_RET_OK");
+	klog_smoke("ARM64_SVC_RET_OK");
 #endif
 	mm_activate(arm64_mmu_kernel_root());
 
@@ -201,35 +201,35 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 		if (virtio_probe == VIRTIO_MMIO_PROBE_OK)
 		{
 #if DEBUG_BOOT
-			ir0_boot_smoke("ARM64_VIRTIO_MMIO_OK");
+			klog_smoke("ARM64_VIRTIO_MMIO_OK");
 #endif
 			if (virtio_mmio_find(VIRTIO_ID_BLOCK))
 			{
 				if (virtio_blk_init() == 0)
 				{
 #if DEBUG_BOOT
-					ir0_boot_smoke("ARM64_VIRTIO_BLK_OK");
+					klog_smoke("ARM64_VIRTIO_BLK_OK");
 					if (virtio_blk_facade_probe() == 0)
-						ir0_boot_smoke("ARM64_BLOCKDEV_FACADE_OK");
+						klog_smoke("ARM64_BLOCKDEV_FACADE_OK");
 					else
-						ir0_boot_smoke("ARM64_BLOCKDEV_FACADE_FAIL");
+						klog_smoke("ARM64_BLOCKDEV_FACADE_FAIL");
 #endif
 				}
 				else
 				{
-					ir0_boot_smoke("ARM64_VIRTIO_BLK_FAIL");
+					klog_smoke("ARM64_VIRTIO_BLK_FAIL");
 				}
 			}
 		}
 		else if (virtio_probe == VIRTIO_MMIO_PROBE_ABSENT)
 		{
 #if DEBUG_BOOT
-			ir0_boot_smoke("ARM64_VIRTIO_MMIO_ABSENT");
+			klog_smoke("ARM64_VIRTIO_MMIO_ABSENT");
 #endif
 		}
 		else
 		{
-			ir0_boot_smoke("ARM64_VIRTIO_MMIO_FAIL");
+			klog_smoke("ARM64_VIRTIO_MMIO_FAIL");
 		}
 	}
 }

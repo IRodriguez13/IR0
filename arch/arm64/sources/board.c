@@ -13,7 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <arm64_board.h>
-#include <ir0/boot_log.h>
+#include <ir0/ktm/klog.h>
 #include <config.h>
 
 #include <stddef.h>
@@ -93,6 +93,12 @@ void arm64_board_apply_platform(void)
 	}
 }
 
+/* One "label=0x..." detail line of what the device tree gave. */
+static void board_log_hex(const char *label, uint64_t value)
+{
+	klog_info_fmt("ARCH", "%s=0x%016llx", label, (unsigned long long)value);
+}
+
 void arm64_board_log_arch(void)
 {
 	const struct arm64_board_desc *b = arm64_board_get();
@@ -104,97 +110,97 @@ void arm64_board_log_arch(void)
 	}
 	boot = arm64_board_boot_info();
 
-	ir0_boot_arch(b->arch_line);
+	klog_info("ARCH", b->arch_line);
 	if (b->uart_mmio_line)
 	{
-		ir0_boot_arch(b->uart_mmio_line);
+		klog_info("ARCH", b->uart_mmio_line);
 	}
 	if (b->uart_mmio == 0 &&
 	    (!boot->fdt_valid || boot->console_uart != ARM64_UART_PL011))
 	{
-		ir0_boot_warn("ARCH", "firmware console unavailable board=rpi5");
-		ir0_boot_smoke("ARM64_BOARD_RPI5_STUB");
+		klog_warn("ARCH", "firmware console unavailable board=rpi5");
+		klog_smoke("ARM64_BOARD_RPI5_STUB");
 	}
 	if (boot->fdt_valid)
 	{
-		ir0_boot_arch("dtb=firmware-x0");
-		ir0_boot_smoke("ARM64_DTB_OK");
+		klog_info("ARCH", "dtb=firmware-x0");
+		klog_smoke("ARM64_DTB_OK");
 		if (boot->usable_range_count > 0U)
-			ir0_boot_smoke("ARM64_DTB_USABLE_MEMORY_OK");
+			klog_smoke("ARM64_DTB_USABLE_MEMORY_OK");
 		else
-			ir0_boot_smoke("ARM64_DTB_USABLE_MEMORY_FAIL");
+			klog_smoke("ARM64_DTB_USABLE_MEMORY_FAIL");
 #if DEBUG_BOOT
 		if (boot->memory_range_count > 0)
 		{
-			ir0_boot_info_hex64("ARCH", "dtb_ram_base",
+			board_log_hex("dtb_ram_base",
 					    boot->memory[0].base);
-			ir0_boot_info_hex64("ARCH", "dtb_ram_size",
+			board_log_hex("dtb_ram_size",
 					    boot->memory[0].size);
-			ir0_boot_smoke("ARM64_DTB_MEMORY_OK");
+			klog_smoke("ARM64_DTB_MEMORY_OK");
 		}
 		else
 		{
-			ir0_boot_warn("ARCH", "DTB has no usable memory range");
-			ir0_boot_smoke("ARM64_DTB_MEMORY_FAIL");
+			klog_warn("ARCH", "DTB has no usable memory range");
+			klog_smoke("ARM64_DTB_MEMORY_FAIL");
 		}
-		ir0_boot_info_hex64("ARCH", "dtb_cpu_count", boot->cpu_count);
+		board_log_hex("dtb_cpu_count", boot->cpu_count);
 		if (boot->cpu_count > 0U)
-			ir0_boot_smoke("ARM64_DTB_CPU_OK");
+			klog_smoke("ARM64_DTB_CPU_OK");
 		else
-			ir0_boot_smoke("ARM64_DTB_CPU_FAIL");
-		ir0_boot_info_hex64("ARCH", "dtb_irq_controller",
+			klog_smoke("ARM64_DTB_CPU_FAIL");
+		board_log_hex("dtb_irq_controller",
 				    boot->irq_controller);
 		if (boot->irq_range_count > 0U)
 		{
-			ir0_boot_info_hex64("ARCH", "irq_mmio_base",
+			board_log_hex("irq_mmio_base",
 					    boot->irq_mmio[0].base);
-			ir0_boot_smoke("ARM64_DTB_IRQ_MMIO_OK");
+			klog_smoke("ARM64_DTB_IRQ_MMIO_OK");
 			if (boot->irq_controller == ARM64_IRQ_CONTROLLER_GIC_V2 &&
 			    boot->irq_range_count >= 2U)
 			{
-				ir0_boot_info_hex64("ARCH", "gic_dist_base",
+				board_log_hex("gic_dist_base",
 						    boot->irq_mmio[0].base);
-				ir0_boot_info_hex64("ARCH", "gic_cpu_base",
+				board_log_hex("gic_cpu_base",
 						    boot->irq_mmio[1].base);
-				ir0_boot_smoke("ARM64_DTB_GIC_MMIO_OK");
+				klog_smoke("ARM64_DTB_GIC_MMIO_OK");
 			}
 		}
 		else
-			ir0_boot_smoke("ARM64_DTB_IRQ_MMIO_FAIL");
+			klog_smoke("ARM64_DTB_IRQ_MMIO_FAIL");
 		if (boot->console_uart == ARM64_UART_PL011)
 		{
-			ir0_boot_info_hex64("ARCH", "console_uart_base",
+			board_log_hex("console_uart_base",
 					    boot->console_mmio.base);
-			ir0_boot_smoke("ARM64_DTB_CONSOLE_OK");
+			klog_smoke("ARM64_DTB_CONSOLE_OK");
 		}
-		ir0_boot_info_hex64("ARCH", "dtb_psci_conduit",
+		board_log_hex("dtb_psci_conduit",
 				    boot->psci_conduit);
 		if (boot->architected_timer)
-			ir0_boot_smoke("ARM64_DTB_TIMER_OK");
+			klog_smoke("ARM64_DTB_TIMER_OK");
 		else
-			ir0_boot_smoke("ARM64_DTB_TIMER_FAIL");
-		ir0_boot_info_hex64("ARCH", "dtb_reserved_count",
+			klog_smoke("ARM64_DTB_TIMER_FAIL");
+		board_log_hex("dtb_reserved_count",
 				    boot->reserved_range_count);
-		ir0_boot_info_hex64("ARCH", "dtb_usable_count",
+		board_log_hex("dtb_usable_count",
 				    boot->usable_range_count);
 		if (boot->usable_range_count > 0U)
 		{
-			ir0_boot_info_hex64("ARCH", "usable_ram_base",
+			board_log_hex("usable_ram_base",
 					    boot->usable[0].base);
-			ir0_boot_info_hex64("ARCH", "usable_ram_size",
+			board_log_hex("usable_ram_size",
 					    boot->usable[0].size);
-			ir0_boot_smoke("ARM64_DTB_USABLE_MEMORY_OK");
+			klog_smoke("ARM64_DTB_USABLE_MEMORY_OK");
 		}
 		else
-			ir0_boot_smoke("ARM64_DTB_USABLE_MEMORY_FAIL");
+			klog_smoke("ARM64_DTB_USABLE_MEMORY_FAIL");
 #endif
 	}
 	else
 	{
-		ir0_boot_warn("ARCH", "firmware DTB missing or invalid");
-		ir0_boot_info_hex64("ARCH", "dtb_x0", (uint64_t)boot->fdt_pa);
-		ir0_boot_info_hex64("ARCH", "dtb_magic", boot->fdt_magic);
-		ir0_boot_info_hex64("ARCH", "dtb_size", boot->fdt_size);
-		ir0_boot_smoke("ARM64_DTB_FAIL");
+		klog_warn("ARCH", "firmware DTB missing or invalid");
+		board_log_hex("dtb_x0", (uint64_t)boot->fdt_pa);
+		board_log_hex("dtb_magic", boot->fdt_magic);
+		board_log_hex("dtb_size", boot->fdt_size);
+		klog_smoke("ARM64_DTB_FAIL");
 	}
 }

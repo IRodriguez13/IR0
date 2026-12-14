@@ -16,9 +16,8 @@
 #include <stdarg.h>
 #include <time.h>
 
-void klog_boot_hold(int on)
+void klog_boot_banner(void)
 {
-	(void)on;
 }
 
 void klog_set_level(klog_level_t level)

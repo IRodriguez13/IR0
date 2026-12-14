@@ -135,9 +135,9 @@ Checklist de porting:
 3. Ficheros scaffold listados en el guard deben existir para builds matrix arm64.
 4. Smokes musl/ISO de producción apuntan solo a x86-64 hoy.
 5. `arm64_cpu_switch_mm`: activa `next_ttbr` si es no-cero y distinto del TTBR0 actual.
-6. **Contrato serial de boot ISA-agnóstico:** tras init UART, `ir0_boot_serial_ready()`
+6. **Contrato serial de boot ISA-agnóstico:** tras init UART, `klog_boot_banner()`
    emite primero el banner `[BOOT] IR0 kernel <ver>`; detalle ISA en COMP
-   `ARCH`, tags de etapa en COMP `SMOKE` (`includes/ir0/boot_log.h`).
+   `ARCH`, tags de etapa en COMP `SMOKE` (`<ir0/ktm/klog.h>`).
 7. **Board ARM64 en compile-time** (`includes/ir0/arm64_board.h`, `ARM64_BOARD=` /
    Kconfig): `qemu-virt` (PL011 `0x09000000`), `rpi4` (PL011 `0xfe201000`),
    `rpi5` (PL011 de firmware — sin RP1 aún). Sólo `qemu-virt` arranca en QEMU.

@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: klog.c
- * Description: KTM kernel logging hub — kprintf + levelled human channel.
+ * Description: KTM kernel logging hub — the levelled human channel.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -22,12 +22,13 @@
 #include <ir0/klog_event.h>
 #include <ir0/kmem.h>
 #include <ir0/printk_console.h>
+#include <ir0/version.h>
 
 static klog_level_t g_klog_level = KLOG_LEVEL_INFO;
 static klog_profile_t g_klog_profile = KLOG_PROFILE_NORMAL;
 static uint32_t g_klog_trace_mask;
 static klog_protocol_mirror_fn g_protocol_mirror;
-/* Suppress serial until BOOT banner (see klog_boot_hold in kmain). */
+/* Screen mirror held until the BOOT banner (klog_boot_banner()). */
 static int g_boot_hold = 1;
 
 #define KLOG_EARLY_RECORDS 256
@@ -40,9 +41,13 @@ static atomic64_t g_record_head;
 static atomic64_t g_record_count;
 static klog_boot_phase_t g_boot_phase = KLOG_BOOT_EARLY_ARCH;
 
-void klog_boot_hold(int on)
+void klog_boot_banner(void)
 {
-	g_boot_hold = on ? 1 : 0;
+	if (!g_boot_hold)
+		return;
+	g_boot_hold = 0;
+	klog_event(KLOG_EVENT_BOOT_BANNER, 0, KLOG_LEVEL_INFO, "BOOT",
+		   "IR0 kernel " IR0_VERSION_STRING);
 }
 
 void klog_set_boot_phase(klog_boot_phase_t phase)
@@ -557,25 +562,4 @@ void klog_fatal_fmt(const char *component, const char *format, ...)
 	va_start(args, format);
 	klog_vfmt(KLOG_LEVEL_FATAL, component, format, args);
 	va_end(args);
-}
-
-static int kvprintf(const char *fmt, va_list ap)
-{
-	char buf[512];
-	int n;
-
-	n = vsnprintf(buf, sizeof(buf), fmt, ap);
-	klog_write_raw(buf);
-	return n;
-}
-
-int kprintf(const char *fmt, ...)
-{
-	va_list args;
-	int n;
-
-	va_start(args, fmt);
-	n = kvprintf(fmt, args);
-	va_end(args);
-	return n;
 }

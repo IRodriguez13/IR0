@@ -647,7 +647,7 @@ static int elf_apply_local_relocs(elf64_header_t *header, uint8_t *file_data,
     }
 
     if (applied > 0)
-        klog_debug_fmt("ELF", "SERIAL: ELF: applied %x local relocs\n", applied);
+        klog_debug_fmt("ELF", "applied %x local relocs", applied);
     return 0;
 }
 
@@ -824,7 +824,7 @@ static int elf_load_segments(elf64_header_t *header, uint8_t *file_data, size_t 
 	if (!context.address_space_root || !plan ||
 	    ir0_elf64_image_load(file_data, file_size, &ops, &context, &image) != 0)
 	{
-		klog_debug("ELF", "SERIAL: ELF: common image load failed\n");
+		klog_debug("ELF", "common image load failed");
 		return -1;
 	}
 
@@ -832,7 +832,7 @@ static int elf_load_segments(elf64_header_t *header, uint8_t *file_data, size_t 
 	    elf_apply_local_relocs(header, file_data, file_size,
 				  context.address_space_root) != 0)
 	{
-		klog_debug("ELF", "SERIAL: ELF: local reloc apply failed\n");
+		klog_debug("ELF", "local reloc apply failed");
 		return -1;
 	}
 
@@ -894,7 +894,7 @@ static int elf_try_load_interp(process_t *process, const char *path,
 
     (void)ir0_elf64_interp_at_base(min_vaddr, load_bias, at_base);
     (void)ir0_elf64_interp_entry(ih->e_type, ih->e_entry, load_bias, interp_entry);
-    klog_debug_fmt("ELF", "SERIAL: ELF: PT_INTERP loaded %s at_base=0x%x entry=0x%x\n",
+    klog_debug_fmt("ELF", "PT_INTERP loaded %s at_base=0x%x entry=0x%x",
                    path, (unsigned)(uint32_t)*at_base,
                    (unsigned)(uint32_t)*interp_entry);
     kfree(idata);
@@ -983,7 +983,7 @@ static int elf_load_image_and_interp(elf64_header_t *header, uint8_t *file_data,
         elf_load_plan_seal(&interp_plan) != 0)
         return -1;
     *user_ip = interp_entry;
-    klog_debug("ELF", "SERIAL: ELF: PT_INTERP_OK\n");
+    klog_debug("ELF", "PT_INTERP_OK");
     return 0;
 }
 
@@ -991,7 +991,7 @@ static int elf_load_image_and_interp(elf64_header_t *header, uint8_t *file_data,
 static void elf_dummy_entry(void)
 {
     /* This should never be called as we override the task IP */
-    panic("ELF dummy entry should never be called :)\n");
+    panic("ELF dummy entry should never be called :)");
 }
 
 /* Create a new process for the ELF program */
@@ -999,7 +999,7 @@ static process_t *elf_create_process(elf64_header_t *header, const char *path)
 {
     const char *full_path = path;
 
-    klog_debug_fmt("ELF", "SERIAL: ELF: Creating process for %s with entry point 0x%x", path, (unsigned)((uint32_t)header->e_entry));
+    klog_debug_fmt("ELF", "Creating process for %s with entry point 0x%x", path, (unsigned)((uint32_t)header->e_entry));
 
     /* Extract basename for process name */
     const char *basename = path;
@@ -1016,7 +1016,7 @@ static process_t *elf_create_process(elf64_header_t *header, const char *path)
     pid_t pid = spawn_user(elf_dummy_entry, basename);
     if (pid < 0)
     {
-        klog_debug("ELF", "SERIAL: ELF: Failed to create process\n");
+        klog_debug("ELF", "Failed to create process");
         return NULL;
     }
 
@@ -1027,7 +1027,7 @@ static process_t *elf_create_process(elf64_header_t *header, const char *path)
         (void)process_set_exe_path(process, full_path);
     if (!process)
     {
-        klog_debug("ELF", "SERIAL: ELF: Failed to find created process\n");
+        klog_debug("ELF", "Failed to find created process");
         return NULL;
     }
 
@@ -1050,9 +1050,9 @@ static process_t *elf_create_process(elf64_header_t *header, const char *path)
     /* Enable interrupts in user mode */
     task_set_flags(&process->task, task_initial_user_status());
 
-    klog_debug_fmt("ELF", "SERIAL: ELF: Process created with PID %x", (unsigned)(process->task.pid));
-    klog_debug_fmt("ELF", "SERIAL: ELF: Entry point: 0x%x", (unsigned)((uint32_t)task_get_ip(&process->task)));
-    klog_debug_fmt("ELF", "SERIAL: ELF: Stack: 0x%x", (unsigned)((uint32_t)task_get_sp(&process->task)));
+    klog_debug_fmt("ELF", "Process created with PID %x", (unsigned)(process->task.pid));
+    klog_debug_fmt("ELF", "Entry point: 0x%x", (unsigned)((uint32_t)task_get_ip(&process->task)));
+    klog_debug_fmt("ELF", "Stack: 0x%x", (unsigned)((uint32_t)task_get_sp(&process->task)));
 
     return process;
 }
@@ -1112,7 +1112,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     vdso_ok = (vdso_map(process) == 0);
     if (!vdso_ok)
     {
-        klog_debug("ELF", "SERIAL: ELF: vDSO map failed (continuing without AT_SYSINFO_EHDR)\n");
+        klog_debug("ELF", "vDSO map failed (continuing without AT_SYSINFO_EHDR)");
     }
     /* -ENOSYS: the ISA requires SA_RESTORER (x86-64), nothing to map. */
     if (sigtramp_map(process) < 0 && sigtramp_addr() != 0)
@@ -1198,7 +1198,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     stack_available = process_stack_size(process) - stack_margin;
     if (stack_size > stack_available)
     {
-        klog_debug_fmt("ELF", "SERIAL: ELF: ERROR - Stack too small for arguments (need %x bytes, have %x)\n", (unsigned)((uint32_t)stack_size), (unsigned)((uint32_t)process_stack_size(process)));
+        klog_debug_fmt("ELF", "ERROR - Stack too small for arguments (need %x bytes, have %x)", (unsigned)((uint32_t)stack_size), (unsigned)((uint32_t)process_stack_size(process)));
         return -ENOMEM;
     }
     
@@ -1434,7 +1434,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     kfree(argv_ptrs);
     kfree(envp_ptrs);
     
-    klog_debug_fmt("ELF", "SERIAL: ELF: Stack initialized: argc=%x, argv=%x, envp=%x", (unsigned)(argc), (unsigned)((uint32_t)argv_array), (unsigned)((uint32_t)envp_array));
+    klog_debug_fmt("ELF", "Stack initialized: argc=%x, argv=%x, envp=%x", (unsigned)(argc), (unsigned)((uint32_t)argv_array), (unsigned)((uint32_t)envp_array));
     elf_trace_argv_contract(process, image_path, "stack-builder-final");
     elf_trace_entry_stack_layout(process, header, at_phdr, at_base, "elf_setup_stack-final");
 
@@ -1497,12 +1497,12 @@ static int kexecve_depth(const char *path, char *const argv[], char *const envp[
     result = vfs_read_file(path, &file_data, &file_size);
     if (result != 0 || !file_data)
     {
-        klog_error_fmt("ELF", "kexecve vfs_read_file %s ret=%d size=%x\n",
+        klog_error_fmt("ELF", "kexecve vfs_read_file %s ret=%d size=%x",
                        path ? path : "(null)", result, (unsigned)file_size);
         return -1;
     }
 
-    klog_debug_fmt("ELF", "SERIAL: ELF: File loaded successfully, size: %x bytes\n", (unsigned)(file_size));
+    klog_debug_fmt("ELF", "File loaded successfully, size: %x bytes", (unsigned)(file_size));
 
     if (!exec_buffer_is_elf(file_data, file_size))
     {
@@ -1539,13 +1539,13 @@ static int kexecve_depth(const char *path, char *const argv[], char *const envp[
     /* Step 2: Validate ELF header */
     if (!validate_elf_header((elf64_header_t *)file_data, file_size))
     {
-        klog_debug("ELF", "SERIAL: ELF: ERROR - Invalid ELF header\n");
+        klog_debug("ELF", "ERROR - Invalid ELF header");
         kfree(file_data);
         return -ENOEXEC;
     }
 
     header = (elf64_header_t *)file_data;
-    klog_debug("ELF", "SERIAL: ELF: Header validation passed\n");
+    klog_debug("ELF", "Header validation passed");
 
     {
         char ipath[IR0_ELF_INTERP_PATH_MAX + 1];
@@ -1564,7 +1564,7 @@ static int kexecve_depth(const char *path, char *const argv[], char *const envp[
     process = elf_create_process(header, path);
     if (!process)
     {
-        klog_debug("ELF", "SERIAL: ELF: ERROR - Failed to create process\n");
+        klog_debug("ELF", "ERROR - Failed to create process");
         kfree(file_data);
         return -1;
     }
@@ -1579,7 +1579,7 @@ static int kexecve_depth(const char *path, char *const argv[], char *const envp[
                                         process, &at_base, &user_ip);
     if (load_rc != 0)
     {
-        klog_debug("ELF", "SERIAL: ELF: ERROR - Failed to load segments\n");
+        klog_debug("ELF", "ERROR - Failed to load segments");
         /*
          * spawn_user() already queued this process; drop it from the scheduler
          * and free the struct so we do not run a half-loaded image.
@@ -1599,7 +1599,7 @@ static int kexecve_depth(const char *path, char *const argv[], char *const envp[
     if (elf_setup_stack(process, argv, envp, header, at_phdr, at_base,
                         "kexecve", path) != 0)
     {
-        klog_debug("ELF", "SERIAL: ELF: WARNING - Failed to set up stack arguments, continuing anyway\n");
+        klog_debug("ELF", "WARNING - Failed to set up stack arguments, continuing anyway");
         /* Continue even if stack setup fails - some binaries don't need args */
     }
     task_set_ip(&process->task, user_ip);
@@ -1609,8 +1609,8 @@ static int kexecve_depth(const char *path, char *const argv[], char *const envp[
     /* Step 6: Clean up file data */
     kfree(file_data);
 
-    klog_debug_fmt("ELF", "SERIAL: ELF: SUCCESS - Program loaded and scheduled for execution\nSERIAL: ELF: PID: %x Entry: 0x%x", (unsigned)(process->task.pid), (unsigned)((uint32_t)task_get_ip(&process->task)));
-    klog_debug("ELF", "SERIAL: ELF: ========================================\n");
+    klog_debug_fmt("ELF", "SUCCESS - Program loaded and scheduled for execution\nSERIAL: ELF: PID: %x Entry: 0x%x", (unsigned)(process->task.pid), (unsigned)((uint32_t)task_get_ip(&process->task)));
+    klog_debug("ELF", "========================================");
 
     return process->task.pid;
 }
@@ -1719,7 +1719,7 @@ static void exec_audit_emit_elf_header(const uint8_t *file_data, size_t file_siz
 
 	if (!file_data || file_size < 4)
 	{
-		klog_debug("EXEC", "[EXEC_AUDIT][ELF] stage=header_read bytes=0 magic=(none)\n");
+		klog_debug("EXEC", "[EXEC_AUDIT][ELF] stage=header_read bytes=0 magic=(none)");
 		return;
 	}
 
@@ -1921,7 +1921,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     paging_ir0_mm_checkpoint("exec-before", (int32_t)proc->task.pid);
     pmm_stats(&total_frames_before, &used_frames_before, NULL);
 
-    klog_debug_fmt("ELF", "SERIAL: ELF: exec_replace_current: %s", path);
+    klog_debug_fmt("ELF", "exec_replace_current: %s", path);
 
     if (argv)
     {
@@ -2170,7 +2170,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
             process_mm_set_mmap_list(proc, next);
             freed++;
         }
-        klog_debug_fmt("EXEC", "vma teardown pid=%x freed=%x\n",
+        klog_debug_fmt("EXEC", "vma teardown pid=%x freed=%x",
                        (unsigned)((uint32_t)proc->task.pid), freed);
     }
 
@@ -2257,8 +2257,8 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     pmm_stats(&total_frames_after, &used_frames_after, NULL);
     paging_ir0_mm_checkpoint("exec-after", (int32_t)proc->task.pid);
 
-    klog_debug_fmt("ELF", "SERIAL: ELF: exec_replace success PID %x", (unsigned)((uint32_t)proc->task.pid));
-    klog_debug_fmt("ELF", "SERIAL: ELF: exec root active=%llx task_root=%llx mm_root=%llx", (unsigned long long)paging_current_address_space(), (unsigned long long)(process_mm_root(proc)), (unsigned long long)((uint64_t)(uintptr_t)process_pgd(proc)));
+    klog_debug_fmt("ELF", "exec_replace success PID %x", (unsigned)((uint32_t)proc->task.pid));
+    klog_debug_fmt("ELF", "exec root active=%llx task_root=%llx mm_root=%llx", (unsigned long long)paging_current_address_space(), (unsigned long long)(process_mm_root(proc)), (unsigned long long)((uint64_t)(uintptr_t)process_pgd(proc)));
     /*
      * Linux clears pending catchable signals across execve. IR0 had
      * signals_reset_on_exec() but never called it — fork PF leftovers

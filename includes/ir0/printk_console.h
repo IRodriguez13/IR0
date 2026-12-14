@@ -14,7 +14,7 @@
 
 #pragma once
 
-/* Every rendered klog record, smoke tag and kprintf line. */
+/* Every rendered klog record and smoke tag. */
 #define CON_RECORDS 0x1u
 /* Only records worth showing on a screen (NOTICE and up, boot components). */
 #define CON_MIRROR  0x2u

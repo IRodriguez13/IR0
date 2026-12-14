@@ -468,7 +468,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 
   if (!process_get_current())
   {
-    klog_debug("KERN", "SERIAL: mmap: no current process\n");
+    klog_debug("KERN", "no current process");
     ret = (void *)(intptr_t)-ESRCH;
     mmap_audit_log_return("no-process", ret, 0, 0, 0, NULL);
     return ret;
@@ -497,7 +497,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 
   if (length == 0)
   {
-    klog_debug("KERN", "SERIAL: mmap: zero length\n");
+    klog_debug("KERN", "zero length");
     ret = SYSCALL_PTR_ERR(EINVAL);
     mmap_audit_log_return("zero-length", ret, 0, 0, 0, process_pgd(process_get_current()));
     return ret;
@@ -506,7 +506,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   /* Linux: a length the address space cannot hold is ENOMEM. */
   if (length > (USER_MMAP_END - USER_MMAP_START) || length > (1UL << 28))
   {
-    klog_debug("KERN", "SERIAL: mmap: length exceeds user mmap arena\n");
+    klog_debug("KERN", "length exceeds user mmap arena");
     ret = SYSCALL_PTR_ERR(ENOMEM);
     mmap_audit_log_return("length-too-large", ret, 0, 0, 0,
                           process_pgd(process_get_current()));
@@ -516,7 +516,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   /* Validate protection flags */
   if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
   {
-    klog_debug("KERN", "SERIAL: mmap: invalid protection flags\n");
+    klog_debug("KERN", "invalid protection flags");
     ret = SYSCALL_PTR_ERR(EINVAL);
     mmap_audit_log_return("bad-prot", ret, 0, 0, 0, process_pgd(process_get_current()));
     return ret;
@@ -825,7 +825,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
     if (hint_addr < (uintptr_t)process_heap_end(process_get_current()) &&
         hint_addr + length > (uintptr_t)process_heap_start(process_get_current()))
       klog_debug_fmt("MMAP",
-		      "map-fixed inside brk pid=%x addr=%llx len=%llx prot=%llx heap_end=%llx rip=%llx\n",
+		      "map-fixed inside brk pid=%x addr=%llx len=%llx prot=%llx heap_end=%llx rip=%llx",
 		      (unsigned)((uint32_t)process_get_current()->task.pid),
 		      (unsigned long long)hint_addr,
 		      (unsigned long long)(uint64_t)length,
@@ -896,7 +896,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
        virt_addr + aligned_len < virt_addr))
   {
     klog_debug_fmt("MMAP",
-		    "reject va=%llx len=%llx outside mmap arena\n",
+		    "reject va=%llx len=%llx outside mmap arena",
 		    (unsigned long long)virt_addr,
 		    (unsigned long long)aligned_len);
     return SYSCALL_PTR_ERR(ENOMEM);
@@ -923,7 +923,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
     if (map_user_region_in_directory(process_pgd(process_get_current()), virt_addr, length,
                                      page_flags) != 0)
     {
-      klog_debug("KERN", "SERIAL: mmap: failed to map pages\n");
+      klog_debug("KERN", "failed to map pages");
       ret = SYSCALL_PTR_ERR(ENOMEM);
       mmap_audit_log_return("map-failed", ret, virt_addr, aligned_len, 0,
                             process_pgd(process_get_current()));

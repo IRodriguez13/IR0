@@ -954,22 +954,30 @@ def check_ktm_no_fase_serial():
 
 def check_klog_serial_print_allowlist():
     """
-    Human logging must go through KTM hub (ktm/klog.c / kprintf / klog_*).
-    serial_print is only allowed in the printk serial console
-    (kernel/printk/console.c), serial drivers, KTM protocol
-    transport, and remaining gated diag TUs (shrinking allowlist).
+    Every kernel log line goes through the KTM hub (klog_*). Writing to a
+    console directly (serial_print, the PL011 UART, the VGA text console,
+    console_write) is only allowed in the printk console, the klog core,
+    the console drivers themselves and the KTM protocol transport.
     """
     errors = []
     allow = {
         "kernel/printk/console.c",
+        "kernel/printk/klog.c",
         "ktm/transport_serial.c",
         "drivers/serial/serial.c",
         "drivers/serial/serial.h",
         "includes/ir0/serial_io.h",
+        "includes/ir0/printk_console.h",
         "drivers/tty/arm_serial.c",
+        "drivers/tty/pl011.c",
+        "drivers/tty/pl011.h",
+        "drivers/char/vga.c",
+        "includes/ir0/vga.h",
         "tests/host/host_serial_stub.c",
     }
-    serial_re = re.compile(r"\bserial_print\s*\(")
+    serial_re = re.compile(
+        r"\b(serial_print|pl011_puts|pl011_putc|console_puts|console_write|kprintf)\s*\("
+    )
     scan_roots = [
         ROOT / "kernel",
         ROOT / "lib",
@@ -1001,12 +1009,10 @@ def check_klog_serial_print_allowlist():
             for idx, line in enumerate(text.splitlines(), 1):
                 if _line_is_comment_only(line):
                     continue
-                if "serial_print" not in line:
-                    continue
                 if serial_re.search(line):
                     errors.append(
-                        f"[klog-hub] {rel}:{idx}: use kprintf/klog_* "
-                        f"(serial_print only in the printk serial console + serial/KTM protocol)"
+                        f"[klog-hub] {rel}:{idx}: log through klog_* "
+                        f"(direct console output only in printk/klog, console drivers, KTM transport)"
                     )
     return errors
 
@@ -2734,7 +2740,7 @@ def check_ktm_mock_boundaries():
     if mock_root.exists():
         for path in iter_c_files(mock_root):
             text = path.read_text(errors="replace")
-            if "ir0_boot_smoke" in text or "klog_smoke" in text:
+            if "klog_smoke" in text:
                 rel = rel_to_root(path)
                 errors.append(
                     f"[ktm-mock-self-report] {rel}: harness must observe facade results"
@@ -2749,7 +2755,7 @@ def check_hardware_backends_do_not_self_test_log():
         ROOT / "drivers" / "virtio" / "virtio_mmio.c",
         ROOT / "drivers" / "virtio" / "virtio_blk.c",
     ]
-    forbidden = ("ir0_boot_smoke", "klog_smoke", "pl011_puts")
+    forbidden = ("klog_smoke", "pl011_puts")
 
     for path in paths:
         if not path.exists():

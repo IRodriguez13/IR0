@@ -49,7 +49,7 @@ GRUB → boot_x64.asm
               → pmm_init (32–48 MiB)
               → logging_init + klog_promote_normal_ring
               → ir0_driver_registry_init + serial_init
-              → phase EARLY_ARCH: ir0_boot_serial_ready() (BOOT banner)
+              → phase EARLY_ARCH: klog_boot_banner() (BOOT banner)
               → PLATFORM / HYPERVISOR lines
               → phase DRIVERS: init_all_drivers() + DRIVER_PROBE_RESULT*
               → vfs_init_root() + optional FIRST_BAREMETAL_BOOT sentinel

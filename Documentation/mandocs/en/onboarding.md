@@ -127,8 +127,8 @@ serial tag `BOOT_LOG_HOSTSHARE_OK`.
 
 1. Boot with `make run` (or `make run console`) and note the serial banner
    `IR0 kernel …` (portable banner; then ARCH / HYPERVISOR / PLATFORM).
-2. `man ir0 boot` — find `ir0_boot_serial_ready` /
-   `includes/ir0/boot_log.h`.
+2. `man ir0 boot` — find `klog_boot_banner` /
+   `<ir0/ktm/klog.h>`.
 3. Grep the tree for that symbol; open the C file; read one call site in
    `kmain`.
 4. Make a **one-file** doc or comment fix, then run the fast gate:

@@ -15,16 +15,16 @@ int minix_read_inode(uint32_t inode_num, minix_inode_t *inode)
 
   if (inode_num == 0 || inode_num >= MINIX_MAX_INODES || !inode)
   {
-    klog_print("SERIAL: minix_read_inode: invalid parameters - inode_num=");
+    klog_print("read_inode: invalid parameters - inode_num=");
     klog_hex32(inode_num);
-    klog_print("\n");
+    klog_print("");
     return -1;
   }
 
   // Check if filesystem is initialized
   if (!minix_fs.initialized)
   {
-    klog_print("SERIAL: minix_read_inode: filesystem not initialized!\n");
+    klog_print("read_inode: filesystem not initialized!");
     return -1;
   }
 
@@ -252,13 +252,13 @@ int minix_fs_write_inode(uint16_t inode_num, const minix_inode_t *inode)
 
 
 #if DEBUG_VFS
-  klog_print("SERIAL: write_inode: inode_num=");
+  klog_print("write_inode: inode_num=");
   klog_hex32(inode_num);
   klog_print(" block=");
   klog_hex32(inode_block);
   klog_print(" offset=");
   klog_hex32(inode_offset);
-  klog_print("\n");
+  klog_print("");
 #endif
 
   // Leer el bloque que contiene el inode
@@ -266,7 +266,7 @@ int minix_fs_write_inode(uint16_t inode_num, const minix_inode_t *inode)
   if (minix_read_block(inode_block, block_buffer) != 0)
   {
 #if DEBUG_VFS
-    klog_print("SERIAL: write_inode: failed to read block\n");
+    klog_print("write_inode: failed to read block");
 #endif
     return -EIO;
   }
@@ -278,7 +278,7 @@ int minix_fs_write_inode(uint16_t inode_num, const minix_inode_t *inode)
   if (minix_write_block(inode_block, block_buffer) != 0)
   {
 #if DEBUG_VFS
-    klog_print("SERIAL: write_inode: failed to write block\n");
+    klog_print("write_inode: failed to write block");
 #endif
     return -EIO;
   }
@@ -290,7 +290,7 @@ int minix_fs_write_inode(uint16_t inode_num, const minix_inode_t *inode)
   }
 
 #if DEBUG_VFS
-  klog_print("SERIAL: write_inode: success\n");
+  klog_print("write_inode: success");
 #endif
   return 0;
 }

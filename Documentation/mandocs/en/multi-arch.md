@@ -139,9 +139,9 @@ Porting checklist:
 3. Scaffold files listed in guard must exist for arm64 matrix builds.
 4. Production musl/ISO smokes target x86-64 only today.
 5. `arm64_cpu_switch_mm`: activate `next_ttbr` when non-zero and ≠ current TTBR0.
-6. **Boot serial contract is ISA-agnostic:** after UART init, `ir0_boot_serial_ready()`
+6. **Boot serial contract is ISA-agnostic:** after UART init, `klog_boot_banner()`
    emits the same `[BOOT] IR0 kernel <ver>` banner first; ISA detail uses
-   COMP `ARCH`, stage tags COMP `SMOKE` (`includes/ir0/boot_log.h`).
+   COMP `ARCH`, stage tags COMP `SMOKE` (`<ir0/ktm/klog.h>`).
 7. **ARM64 board is compile-time** (`arch/arm64/include/arm64_board.h`, `ARM64_BOARD=` /
    Kconfig): `qemu-virt` (PL011 `0x09000000`), `rpi4` (PL011 `0xfe201000`),
    `rpi5` (firmware PL011 — no RP1 yet). Only `qemu-virt` boots under QEMU.

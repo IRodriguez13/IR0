@@ -61,13 +61,6 @@ typedef enum
 #define KLOG_TRACE_VFS_STAT (1u << 1)
 #define KLOG_TRACE_ALL ((uint32_t)-1)
 
-/*
- * kprintf — Linux printk analogue: formatted kernel output to serial
- * (+ console screen when console_backend_printk_to_screen()).
- * Prefer klog_* / kprintf_level for [ts][LEVEL][COMP] lines.
- */
-int kprintf(const char *fmt, ...);
-
 /* Smoke/autokill tags (token preserved as substring). */
 void klog_smoke(const char *tag);
 
@@ -101,8 +94,8 @@ void klog_set_trace_mask(uint32_t mask);
 uint32_t klog_get_trace_mask(void);
 int klog_trace_enabled(uint32_t category);
 
-/* 1 = suppress serial until BOOT banner; 0 = normal. Default held at boot. */
-void klog_boot_hold(int on);
+/* BOOT banner, first framed line; ends the screen-mirror hold. Once. */
+void klog_boot_banner(void);
 
 typedef void (*klog_protocol_mirror_fn)(klog_level_t level, const char *component,
 					const char *message);

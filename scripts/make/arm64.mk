@@ -186,16 +186,17 @@ smoke-arm64-hypervisor-log: kernel-arm64-product.bin
 		echo "  SMOKE   ARM64 QEMU virt HYPERVISOR boot log (product)..."; \
 		rm -f $(HOST_TMP)/arm64-hypervisor-smoke.log; \
 		$(SMOKE_QEMU_RUN) --log $(HOST_TMP)/arm64-hypervisor-smoke.log \
-			--timeout 25 --stale-sec 10 --mem 256M --done ARM64_BOOT_OK -- \
+			--timeout 25 --stale-sec 10 --mem 256M --done '[HYPERVISOR]' -- \
 			qemu-system-aarch64 -M $(ARM64_QEMU_MACHINE) -cpu cortex-a57 \
 			-kernel kernel-arm64-product.img -nographic -serial mon:stdio \
 			-display none -no-reboot 2>/dev/null; \
-		grep -q '\[HYPERVISOR\]' $(HOST_TMP)/arm64-hypervisor-smoke.log; \
-		grep -Eq 'TCG \(QEMU TCG\)|vendor=KVM|Microsoft Hv|VMware|none detected' \
-			$(HOST_TMP)/arm64-hypervisor-smoke.log || \
-		grep -q 'Bare-metal execution confirmed' $(HOST_TMP)/arm64-hypervisor-smoke.log; \
-		grep -q 'ARM64_BOOT_OK' $(HOST_TMP)/arm64-hypervisor-smoke.log; \
-		echo "✓ smoke-arm64-hypervisor-log (HYPERVISOR line + ARM64_BOOT_OK)"; \
+		log=$(HOST_TMP)/arm64-hypervisor-smoke.log; \
+		if ! grep -Eq '\[HYPERVISOR\] (none detected|detected kind=)' $$log || \
+		   ! grep -q 'ARM64_BOOT_OK' $$log || \
+		   [ "$$(grep -c 'IR0 kernel ' $$log)" != 1 ]; then \
+			echo "✗ smoke-arm64-hypervisor-log: see $$log"; exit 1; \
+		fi; \
+		echo "✓ smoke-arm64-hypervisor-log (one banner, HYPERVISOR line, ARM64_BOOT_OK)"; \
 	fi
 
 # Portable product kernel (kmain): tag before /sbin/init handoff.

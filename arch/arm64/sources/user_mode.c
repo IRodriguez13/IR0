@@ -13,7 +13,7 @@
 #include <ir0/process.h>
 #include <ir0/task_access.h>
 #include <ir0/tls.h>
-#include <ir0/boot_log.h>
+#include <ir0/ktm/klog.h>
 #include <ir0/task.h>
 
 #include <stdint.h>
@@ -57,7 +57,7 @@ arm64_eret_to_user(uint64_t elr, uint64_t sp0, const uint64_t *gprs)
 	/* TLS base in TPIDR_EL0 before the first user insn (Linux arm64 ABI). */
 	tls_set_base(process_tls_get(process_get_current()));
 	arm64_enable_fp_simd();
-	ir0_boot_smoke("ARM64_USER_ERET");
+	klog_smoke("ARM64_USER_ERET");
 
 	/* Bind operands only now: the calls above clobber x9..x13. */
 	register uint64_t r_sp0 __asm__("x9") = sp0;

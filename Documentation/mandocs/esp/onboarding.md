@@ -126,8 +126,8 @@ serial `BOOT_LOG_HOSTSHARE_OK`.
 
 1. Arrancá con `make run` (o `make run console`) y mirá el banner serial
    `IR0 kernel …` (luego ARCH / HYPERVISOR / PLATFORM).
-2. `man ir0 boot` — buscá `ir0_boot_serial_ready` /
-   `includes/ir0/boot_log.h`.
+2. `man ir0 boot` — buscá `klog_boot_banner` /
+   `<ir0/ktm/klog.h>`.
 3. Grep el símbolo; abrí el `.c`; leé un call site en `kmain`.
 4. Un cambio de **un archivo**, luego corré el gate rápido:
 

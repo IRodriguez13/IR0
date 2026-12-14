@@ -72,7 +72,7 @@ struct arm64_board_desc
 	const char *name;	 /* qemu-virt | rpi4 | rpi5 */
 	const char *uart;	 /* pl011 | none */
 	uintptr_t uart_mmio; /* 0 = no UART (honest stub) */
-	const char *arch_line;	  /* for ir0_boot_arch() */
+	const char *arch_line;	  /* first ARCH boot line */
 	const char *uart_mmio_line; /* optional second ARCH line; may be NULL */
 	const struct ir0_platform_ops *platform_ops;
 	int (*boot_info_init)(uintptr_t fdt_pa);

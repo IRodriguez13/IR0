@@ -104,9 +104,10 @@ Rules of thumb:
 - Classify lines use one COMP plus the word `CLASSIFY` in the message, e.g.
   `[#n] [phase] [ts] [INFO] [VFS] CLASSIFY VFS_FS_CONTRACT_ACTIVE`.
 - **Boot banner is the first framed serial line on every ISA.** Call
-  `ir0_boot_serial_ready()` after UART/serial init (`includes/ir0/boot_log.h`).
-  Every kernel routes it through `klog_boot_hold` + `klog_event(BOOT_BANNER, …)`
-  in `arch/common/boot_log.c`.
+  `klog_boot_banner()` (`<ir0/ktm/klog.h>`) after UART/serial init; it emits once.
+- **Boot logs go through KTM only.** Every boot line comes from `klog_*`; no
+  subsystem writes to the serial port, UART or screen directly (arch-guard
+  `ktm-log-only`).
 - `CONFIG_KTM=n`: klog + `/proc/kmsg` still work (covered by host/ktest runs).
 - `CONFIG_KTM_SERIAL_VERBOSE` (default **n**): when off, product/desk boots omit noisy
   `CHECKPOINT` / `PROBE` / optional `KTM|LOG` mirrors; ASSERT / SUITE / smoke tags still emit.

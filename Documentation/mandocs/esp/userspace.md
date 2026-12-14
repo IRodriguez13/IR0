@@ -100,5 +100,5 @@ Usar `make ir0` + `make run DISK=…` y los comandos propios de ISD.
 
 ## 5. Identidad
 
-- Banner serial: `IR0 kernel <IR0_VERSION_STRING>` (`ir0_boot_serial_ready()`).
+- Banner serial: `IR0 kernel <IR0_VERSION_STRING>` (`klog_boot_banner()`).
 - `uname`: sysname `IR0`, nodename `unix`, version `IR0/Unix`.

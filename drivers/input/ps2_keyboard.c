@@ -91,7 +91,7 @@ void keyboard_poll_ps2(void)
 			break;
 
 #if DEBUG_PS2
-		kprintf("[PS2] status=0x%02x data=0x%02x source=%s\n", status, data,
+		klog_debug_fmt("PS2", "status=0x%02x data=0x%02x source=%s", status, data,
 			(status & PS2_STATUS_AUXDATA) ? "mouse" : "keyboard");
 #endif
 

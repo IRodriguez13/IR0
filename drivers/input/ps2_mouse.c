@@ -330,7 +330,7 @@ void ps2_mouse_feed_byte(uint8_t data)
 	{
 #if DEBUG_PS2
 		if (pkt_state.index == 0 && !(data & PS2_MOUSE_PKT_ALWAYS_1))
-			kprintf("[MOUSE] resync drop=0x%02x\n", data);
+			klog_debug_fmt("MOUSE", "resync drop=0x%02x", data);
 #endif
 		return;
 	}
@@ -342,7 +342,7 @@ void ps2_mouse_feed_byte(uint8_t data)
 	packet.extra_buttons = mouse_state.has_5buttons ? assembled.extra_buttons : 0;
 
 #if DEBUG_PS2
-	kprintf("[MOUSE] packet=[%02x %02x %02x] dx=%d dy=%d buttons=0x%02x\n",
+	klog_debug_fmt("MOUSE", "packet=[%02x %02x %02x] dx=%d dy=%d buttons=0x%02x",
 		assembled.flags, (uint8_t)assembled.dx, (uint8_t)assembled.dy,
 		(int)packet.delta_x, (int)packet.delta_y, packet.flags & 0x07);
 #endif

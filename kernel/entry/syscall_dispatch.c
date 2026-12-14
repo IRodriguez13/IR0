@@ -479,19 +479,7 @@ void syscall_table_init(void)
 
 void syscalls_init(void)
 {
-	process_t *real_current;
-	process_t *real_list;
-
 	syscall_table_init();
-	klog_info("SYSCALL", "syscalls_init: using REAL process management");
-
-	real_current = process_get_current();
-	real_list = get_process_list();
-
-	klog_debug_fmt("SYSCALL", "Real current = %x",
-		       (unsigned)(uintptr_t)real_current);
-	klog_debug_fmt("SYSCALL", "Real process_list = %x",
-		       (unsigned)(uintptr_t)real_list);
 }
 
 /*

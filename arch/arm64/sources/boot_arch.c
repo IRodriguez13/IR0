@@ -9,7 +9,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/boot_arch.h>
-#include <ir0/boot_log.h>
+#include <ir0/ktm/klog.h>
 #include <ir0/driver_bootstrap.h>
 #include <drivers/tty/pl011.h>
 
@@ -43,6 +43,6 @@ const struct driver_boot_table ir0_boot_arch_driver_table =
 void ir0_boot_arch_userspace_handoff_smoke(void)
 {
 #if defined(IR0_ARM64_PRODUCT_KERNEL)
-	ir0_boot_smoke("ARM64_PRODUCT_BOOT_HANDOFF");
+	klog_smoke("ARM64_PRODUCT_BOOT_HANDOFF");
 #endif
 }

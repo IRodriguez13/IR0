@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 #include <config.h>
-#include <ir0/boot_log.h>
+#include <ir0/ktm/klog.h>
 #include <ir0/clock.h>
 #include <ir0/delay.h>
 #include <ir0/cpu.h>
@@ -57,7 +57,7 @@ static void arch_timer_irq(uint32_t irq, void *data)
 	if (!g_timer_irq_seen)
 	{
 		g_timer_irq_seen = 1;
-		ir0_boot_smoke("ARM64_TIMER_IRQ_OK");
+		klog_smoke("ARM64_TIMER_IRQ_OK");
 	}
 
 	if (clock_is_ready())

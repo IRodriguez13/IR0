@@ -103,7 +103,7 @@ Use `make ir0` + `make run DISK=…` and ISD's own build commands.
 
 ## 5. Identity
 
-- Kernel serial banner: `IR0 kernel <IR0_VERSION_STRING>` via `ir0_boot_serial_ready()`.
+- Kernel serial banner: `IR0 kernel <IR0_VERSION_STRING>` via `klog_boot_banner()`.
 - Userspace: `uname` → sysname `IR0`, nodename `unix`, version `IR0/Unix`.
 - `/proc/version` human line matches the same stamp.
 

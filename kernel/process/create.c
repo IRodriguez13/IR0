@@ -33,11 +33,11 @@ static process_t *create_task(void (*entry)(void), const char *name,
 {
 	process_t *proc;
 
-	klog_debug_fmt("KERN", "SERIAL: spawn: begin %s", name);
+	klog_debug_fmt("KERN", "spawn: begin %s", name);
 
 	proc = kmalloc(sizeof(process_t));
 	if (!proc) {
-		klog_debug("KERN", "[ERROR] Failed to allocate process structure\n");
+		klog_debug("KERN", "[ERROR] Failed to allocate process structure");
 		return NULL;
 	}
 
@@ -109,7 +109,7 @@ static process_t *create_task(void (*entry)(void), const char *name,
 			mm_init_root(mm, phys_to_virt(kcr3), 0);
 			process_mm_bind(proc, mm);
 			process_set_mm_root(proc, kcr3);
-			klog_debug("KERN", "SERIAL: spawn: kernel mm root shared (idle)\n");
+			klog_debug("KERN", "spawn: kernel mm root shared (idle)");
 		}
 		else
 		{
@@ -118,13 +118,13 @@ static process_t *create_task(void (*entry)(void), const char *name,
 			if (!root)
 			{
 				mm_put(mm);
-				klog_debug("KERN", "[ERROR] Failed to create page directory for process\n");
+				klog_debug("KERN", "[ERROR] Failed to create page directory for process");
 				kfree(proc);
 				return NULL;
 			}
 			mm_init_root(mm, root, 1);
 			process_mm_bind(proc, mm);
-			klog_debug("KERN", "SERIAL: spawn: page directory OK\n");
+			klog_debug("KERN", "spawn: page directory OK");
 			process_set_mm_root(proc, (uint64_t)virt_to_phys(process_pgd(proc)));
 		}
 	}
@@ -185,11 +185,11 @@ static process_t *create_task(void (*entry)(void), const char *name,
 		 */
 		if (map_user_region_in_directory(process_pgd(proc), process_stack_start(proc), process_stack_size(proc), PAGE_RW) != 0)
 		{
-			klog_debug("KERN", "SERIAL: spawn: stack map failed\n");
+			klog_debug("KERN", "spawn: stack map failed");
 			process_unmap_user_pages_all(process_pgd(proc), NULL);
 			goto fail_proc;
 		}
-		klog_debug("KERN", "SERIAL: spawn: stack mapped\n");
+		klog_debug("KERN", "spawn: stack mapped");
 
 		/* Setup stack pointer just below USER_STACK_TOP (stack grows down) */
 		task_set_sp(&proc->task, USER_STACK_TOP - 16);
@@ -237,7 +237,7 @@ static process_t *create_task(void (*entry)(void), const char *name,
 	/* Private kernel stack for syscall/IRQ entry (see IR0_PROC_KSTACK_SIZE). */
 	if (process_kernel_stack_alloc(proc) != 0)
 	{
-		klog_debug("KERN", "SERIAL: spawn: kernel stack alloc failed\n");
+		klog_debug("KERN", "spawn: kernel stack alloc failed");
 		if (!proc->stack && process_mm_owns_tables(proc))
 			process_unmap_user_pages_all(process_pgd(proc), NULL);
 		goto fail_proc;

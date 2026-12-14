@@ -237,7 +237,7 @@ Header `includes/ir0/clock.h` (`drivers/timer/clock_system.c`).
 | Alias layer 1 (`ir0/logging.h`) | `log_{debug,info,warn,error,fatal}[_fmt]`, `log_subsystem_ok` | ~78 | DELETE (pure `#define` aliases of `klog_*`; keep `log_subsystem_ok` as a function if wanted) |
 | Alias layer 2 (`ir0/logging.h`) | `LOG_{DEBUG,INFO,WARNING,ERROR}[_FMT]` | 334 | DELETE (aliases of aliases); `LOG_FATAL[_FMT]` have 0 callers |
 | Wrapper header | `kernel/log.h` (only `#include <ir0/logging.h>`) | 2 includers | DELETE |
-| Boot log (`ir0/boot_log.h`, `arch/common/boot_log.c`) | `ir0_boot_{info,notice,warn,info_hex64,arch,smoke}` | 1-72 | KEEP (pre-klog serial channel), but `ir0_boot_smoke` (72) vs `klog_smoke` (111) are two smoke-tag emitters: MERGE |
+| Boot log (former `ir0/boot_log.h`) | `ir0_boot_{info,notice,warn,info_hex64,arch,smoke}` | 0 | DONE: merged into `klog_*` (KTM); banner is `klog_boot_banner()` |
 | Serial (`ir0/serial_io.h`) | `serial_print`, `serial_print_hex32/64`, `serial_putchar` | 28 / 3 / 2 / 12 | KEEP as the driver; callers outside `ktm/klog.c`, panic and boot should log via klog (allowlist exists: `check_klog_serial_print_allowlist`) |
 | Screen print (`ir0/vga.h`) | `print` (inline), `print_colored`, `print_screen_only` | — | Console output, not logging: see 1.10 (the other `print_*` are DONE: deleted) |
 

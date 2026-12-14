@@ -21,7 +21,7 @@ catalog and its `make kmang` / `poweron` targets were removed (2026-10-29).
 | Slug | Man page | Tier | Status | Primary facades (`includes/ir0/`) |
 |------|----------|------|--------|-----------------------------------|
 | onboarding | IR0-onboarding | T0 | stable | (entry docs — `boot_log_hostshare.h`) |
-| boot | IR0-boot | T0 | stable | `boot_log.h`, `arch_port.h` |
+| boot | IR0-boot | T0 | stable | `boot_port.h`, `boot_arch.h` |
 | vfs | IR0-vfs | T0 | stable | path walk, VFS facades |
 | scheduler | IR0-scheduler | T0 | stable | `sched.h` |
 | memory / mm | IR0-memory | T0–T1 | stable | `mm_port.h`, paging/PMM (see also `mm.md`) |

@@ -8,7 +8,6 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <ir0/boot_log.h>
 #include <ir0/boot_params.h>
 #include <ir0/boot_memory.h>
 #include <ir0/boot_port.h>
@@ -82,7 +81,7 @@ int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
 					   IR0_BOOT_MEMORY_MAP_BUILTIN;
 	snapshot->valid = 1;
 	if (boot->fdt_valid)
-		ir0_boot_smoke("ARM64_DTB_USABLE_MEMORY_OK");
+		klog_smoke("ARM64_DTB_USABLE_MEMORY_OK");
 	return 0;
 }
 

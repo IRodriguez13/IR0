@@ -21,7 +21,7 @@ targets `make kmang` / `poweron` se eliminaron (2026-10-29).
 | Slug | Man page | Tier | Estado | Facades primarias (`includes/ir0/`) |
 |------|----------|------|--------|-------------------------------------|
 | onboarding | IR0-onboarding | T0 | stable | (entrada — `boot_log_hostshare.h`) |
-| boot | IR0-boot | T0 | stable | `boot_log.h`, `arch_port.h` |
+| boot | IR0-boot | T0 | stable | `boot_port.h`, `boot_arch.h` |
 | vfs | IR0-vfs | T0 | stable | recorrido de rutas, facades VFS |
 | scheduler | IR0-scheduler | T0 | stable | `sched.h` |
 | memory / mm | IR0-memory | T0–T1 | stable | `mm_port.h` (ver también `mm.md`) |

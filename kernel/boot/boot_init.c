@@ -39,7 +39,7 @@
 #include <ir0/ktm/ktm.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/boot_arch.h>
-#include <ir0/boot_log.h>
+#include <ir0/cpu_info.h>
 #include <ir0/boot_memory.h>
 #include <ir0/boot_firmware_sysfs.h>
 #include <ir0/init_handoff.h>
@@ -112,22 +112,45 @@ void boot_log_init(void)
 	(void)klog_promote_normal_ring();
 }
 
+/*
+ * What the ISA's hypervisor probe found. No hypervisor found is not
+ * proof of bare metal (plain emulation shows none either), so the line
+ * only states what was detected.
+ */
+static void boot_log_hypervisor(void)
+{
+	static const char *const names[] = {
+		[IR0_HV_NONE] = "none detected",
+		[IR0_HV_KVM] = "detected kind=kvm",
+		[IR0_HV_XEN] = "detected kind=xen",
+	};
+	enum ir0_hv_kind kind;
+
+	if (hypervisor_kind(&kind) < 0)
+		klog_info("HYPERVISOR", "probe did not run");
+	else if ((unsigned)kind < sizeof(names) / sizeof(names[0]) &&
+		 names[kind])
+		klog_info("HYPERVISOR", names[kind]);
+	else
+		klog_info("HYPERVISOR", "detected kind=other");
+}
+
 void boot_serial_init(void)
 {
 	ir0_boot_port_serial_after_driver_registry();
 
 	klog_set_boot_phase(KLOG_BOOT_EARLY_ARCH);
-	ir0_boot_serial_ready();
-	ir0_boot_arch(boot_entry_name());
+	klog_boot_banner();
+	klog_info("ARCH", boot_entry_name());
 
 	klog_set_boot_phase(KLOG_BOOT_MEMORY);
 	klog_info("PMM", "physical memory manager online");
 	if (boot_memory_check_pmm() == 0)
-		ir0_boot_smoke("PMM_RESERVED_RANGES_OK");
+		klog_smoke("PMM_RESERVED_RANGES_OK");
 	else
-		ir0_boot_smoke("PMM_RESERVED_RANGES_OVERLAP");
+		klog_smoke("PMM_RESERVED_RANGES_OVERLAP");
 	klog_set_boot_phase(KLOG_BOOT_PLATFORM);
-	ir0_boot_log_platform_hypervisor();
+	boot_log_hypervisor();
 
 #if CONFIG_ENABLE_VBE
 	{

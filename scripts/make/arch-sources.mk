@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Architecture-specific object inventories (ARM64 portable product path).
 
-ARCH_COMMON_BOOT_LOG_OBJ = build/$(ARCH)/arch/common/boot_log.o
-
-ARCH_OBJS_COMMON = \
-	$(ARCH_COMMON_BOOT_LOG_OBJ)
-
 ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/boot_arch.o \
 	arch/x86-64/sources/boot_drivers.o \
@@ -53,7 +48,6 @@ ARCH_OBJS_X86_64 = \
 
 # ARM64 backend providers used by both the normal and freestanding paths.
 ARM64_BACKEND_OBJS = \
-	$(ARCH_COMMON_BOOT_LOG_OBJ) \
 	arch/arm64/sources/firmware_sysfs.o \
 	arch/arm64/sources/boot_port.o \
 	arch/arm64/sources/debug.o \
@@ -125,11 +119,6 @@ ARM64_FIRST_SWITCH_OBJS = \
 	arch/arm64/sources/first_switch.o \
 	arch/arm64/sources/switch.o
 
-$(ARCH_COMMON_BOOT_LOG_OBJ): arch/common/boot_log.c
-	@mkdir -p $(@D)
-	@echo "  CC      $< ($(ARCH) namespace)"
-	@$(CC) $(CFLAGS) -c $< -o $@
-
 # Product portable ARM64 kernel: common $(ALL_OBJS) path, no userspace bring-up.
 ARCH_OBJS_ARM64 = \
 	arch/arm64/asm/boot/entry.o \
@@ -144,5 +133,5 @@ ARCH_OBJS_ARM64 = \
 ifeq ($(ARCH),arm64)
 ARCH_OBJS := $(ARCH_OBJS_ARM64)
 else
-ARCH_OBJS := $(ARCH_OBJS_COMMON) $(ARCH_OBJS_X86_64)
+ARCH_OBJS := $(ARCH_OBJS_X86_64)
 endif

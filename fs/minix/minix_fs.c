@@ -544,30 +544,30 @@ int minix_fs_format(void)
   root_inode.i_nlinks = 2;                                    // . and .. links
   root_inode.i_zone[0] = minix_fs.superblock.s_firstdatazone; // First data zone
 
-  klog_print("SERIAL: minix_fs_format: creating root inode with mode=");
+  klog_print("format: creating root inode with mode=");
   klog_hex32(root_inode.i_mode);
   klog_print(" zone[0]=");
   klog_hex32(root_inode.i_zone[0]);
-  klog_print("\n");
+  klog_print("");
 
   // Write root inode using proper function
   if (minix_fs_write_inode(MINIX_ROOT_INODE, &root_inode) != 0)
   {
-    klog_print("SERIAL: minix_fs_format: FAILED to write root inode!\n");
+    klog_print("format: FAILED to write root inode!");
     return -1;
   }
   
   // Verify what we just wrote
   minix_inode_t verify_inode;
   if (minix_read_inode(MINIX_ROOT_INODE, &verify_inode) == 0) {
-    klog_print("SERIAL: minix_fs_format: VERIFY root inode mode=");
+    klog_print("format: VERIFY root inode mode=");
     klog_hex32(verify_inode.i_mode);
-    klog_print("\n");
+    klog_print("");
   } else {
-    klog_print("SERIAL: minix_fs_format: VERIFY FAILED to read back!\n");
+    klog_print("format: VERIFY FAILED to read back!");
   }
   
-  klog_print("SERIAL: minix_fs_format: root inode written successfully\n");
+  klog_print("format: root inode written successfully");
 
   // Create root directory with . and .. entries
   uint8_t root_dir_block[MINIX_BLOCK_SIZE];
@@ -587,11 +587,11 @@ int minix_fs_format(void)
   if (minix_write_block(minix_fs.superblock.s_firstdatazone, root_dir_block) !=
       0)
   {
-    klog_print("SERIAL: minix_fs_format: FAILED to write root directory block!\n");
+    klog_print("format: FAILED to write root directory block!");
     return -1;
   }
 
-  klog_print("SERIAL: minix_fs_format: root directory block written successfully\n");
+  klog_print("format: root directory block written successfully");
 
   // Mark only inode 1 as used in bitmap
   minix_fs.inode_bitmap[0] |= 0x02; // Bit 1 = inode 1
@@ -601,31 +601,31 @@ int minix_fs_format(void)
   // Root directory uses s_firstdatazone (zone 5), so clear bit 5
   minix_fs.zone_bitmap[0] &= ~(1 << 5); // Mark zone 5 as USED (clear bit)
 
-  klog_print("SERIAL: minix_fs_format: marked root inode and root zone as used\n");
+  klog_print("format: marked root inode and root zone as used");
 
   // Write inode bitmap
   if (minix_write_block(imap_block, minix_fs.inode_bitmap) != 0)
   {
-    klog_print("SERIAL: minix_fs_format: FAILED to write inode bitmap!\n");
+    klog_print("format: FAILED to write inode bitmap!");
     return -1;
   }
 
   // Write zone bitmap
   if (minix_write_block(zmap_block, minix_fs.zone_bitmap) != 0)
   {
-    klog_print("SERIAL: minix_fs_format: FAILED to write zone bitmap!\n");
+    klog_print("format: FAILED to write zone bitmap!");
     return -1;
   }
 
-  klog_print("SERIAL: minix_fs_format: filesystem formatted successfully!\n");
+  klog_print("format: filesystem formatted successfully!");
 
   minix_fs.initialized = true;
   root_inode_cached = false; // Reset cache
 
   // Create test files to verify ls works
-  klog_print("SERIAL: minix_fs_format: creating test files...\n");  
+  klog_print("format: creating test files...");  
 
-  klog_print("SERIAL: minix_fs_format: test files created successfully\n");
+  klog_print("format: test files created successfully");
 
   return 0;
 }
@@ -724,7 +724,7 @@ static int minix_mount(const char *dev_name __attribute__((unused)), const char 
 	if (!minix_fs_is_working()) {
 		int ret = minix_fs_init();
 		if (ret != 0) {
-			klog_print("[VFS] ERROR - MINIX_MOUNT: minix_fs_init failed\n");
+			klog_print("[VFS] ERROR - MINIX_MOUNT: minix_fs_init failed");
 			return ret;
 		}
 	}
