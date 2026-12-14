@@ -66,13 +66,6 @@ void *dma_alloc(size_t size, uintptr_t *phys)
 	return va;
 }
 
-void dma_free(void *va, size_t size)
-{
-	(void)size;
-	if (va)
-		kfree_aligned(va);
-}
-
 void dma_sync_for_device(void *va, size_t size)
 {
 	if (va)

@@ -20,6 +20,7 @@
  * that is called through the portable architecture interface.
  */
 
+#include <asm/setup.h>
 #include <ir0/context.h>
 #include <arch/x86-64/sources/gdt.h>
 #include <arch/x86-64/sources/tss.h>
@@ -56,6 +57,9 @@ static void arch_enable_sse_x86_64(void)
  */
 void early_init_x86_64(void)
 {
+    /* Power ops before anything can request reboot or power-off. */
+    x86_platform_register();
+
     /* Initialize GDT (Global Descriptor Table) */
     gdt_install();
     
@@ -69,18 +73,4 @@ void early_init_x86_64(void)
     fpu_init();
     
     klog_info("ARCH", "x86-64 early init: GDT, TSS, and early IDT");
-}
-
-/**
- * interrupt_init_x86_64 - x86-64 interrupt system initialization
- *
- * Sets up IDT (Interrupt Descriptor Table) and PIC (Programmable Interrupt Controller).
- * Called after core subsystems but before enabling interrupts.
- * This function is called via interrupt_init() wrapper.
- */
-void interrupt_init_x86_64(void)
-{
-	irq_tables_init();
-	irq_controller_init();
-	klog_info("ARCH", "x86-64 interrupt init: IDT and PIC initialized");
 }

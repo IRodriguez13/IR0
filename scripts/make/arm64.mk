@@ -99,7 +99,6 @@ ARM64_PORTABLE_OBJS = \
 	drivers/irq/bcm2836_irq.o \
 	arch/arm64/sources/irq_backend.o \
 	arch/arm64/sources/irq.o \
-	arch/arm64/sources/interrupts.o \
 	arch/arm64/sources/timer.o
 
 .PHONY: arm64-slice-compile arm64-portable-compile arm64-all-objs-probe

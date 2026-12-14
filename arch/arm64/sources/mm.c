@@ -106,15 +106,6 @@ address_space_root_t mm_create_user_root(void)
 	return root;
 }
 
-void mm_destroy_user_root(address_space_root_t root)
-{
-	if (!root)
-		return;
-	paging_reclaim_user_tables(root);
-	paging_ir0_mm_note_root_freed(virt_to_phys(root));
-	page_table_frame_free(virt_to_phys(root));
-}
-
 void mm_prepare_root_activation(address_space_root_t root)
 {
 	/* Nothing to sync: kernel mappings live only in TTBR1. */

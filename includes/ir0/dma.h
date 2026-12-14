@@ -11,10 +11,17 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <ir0/kmem.h>
 
 #define IR0_DMA_MAX_BYTES (2U * 1024U * 1024U)
 
 void *dma_alloc(size_t size, uintptr_t *phys);
-void dma_free(void *va, size_t size);
+/* dma_alloc() memory comes from kmalloc_aligned() on every ISA. */
+static inline void dma_free(void *va, size_t size)
+{
+	(void)size;
+	if (va)
+		kfree_aligned(va);
+}
 void dma_sync_for_device(void *va, size_t size);
 void dma_sync_for_cpu(void *va, size_t size);

@@ -277,22 +277,6 @@ void early_init(void)
     early_init_x86_64();
 }
 
-/**
- * Architecture-specific interrupt initialization wrapper
- * Calls the appropriate architecture implementation
- */
-void interrupt_init(void)
-{
-    /* x86-64 specific interrupt init */
-    extern void interrupt_init_x86_64(void);
-    interrupt_init_x86_64();
-}
-
-void irq_init(void)
-{
-    interrupt_init();
-}
-
 void ir0_boot_port_unmask_irqs(void)
 {
 	/* PIC lines — x86 only; arm64 uses GIC PPIs via arch_irq_init. */

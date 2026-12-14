@@ -58,3 +58,16 @@ void irqentry_exit_to_user_mode(void *frame)
 	tls_restore_current();
 	switch_to_user_task(&p->task);
 }
+
+/*
+ * Re-install the current task's TLS base before returning to user mode:
+ * a path that clobbered it (or a switch that restored 0) would leave libc
+ * with a null thread pointer.
+ */
+void tls_restore_current(void)
+{
+	process_t *p = process_get_current();
+
+	if (p)
+		tls_set_base(process_tls_get(p));
+}

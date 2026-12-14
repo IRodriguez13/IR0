@@ -257,21 +257,6 @@ const struct ir0_platform_ops arm64_rpi_platform_ops = {
 	.poweroff = arm64_rpi_poweroff,
 };
 
-
-static const struct ir0_platform_ops *g_platform_ops = &arm64_virt_platform_ops;
-
-const struct ir0_platform_ops *ir0_platform_ops_get(void)
-{
-	return g_platform_ops;
-}
-
-void ir0_platform_ops_set(const struct ir0_platform_ops *ops)
-{
-	if (ops)
-		g_platform_ops = ops;
-}
-
-
 /* A 4-bit ID register field. */
 static unsigned int cpuinfo_field(uint64_t reg, unsigned int shift)
 {

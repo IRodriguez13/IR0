@@ -102,17 +102,6 @@ void early_init(void)
 	fpu_init();
 }
 
-void interrupt_init(void)
-{
-	irq_tables_init();
-	irq_controller_init();
-}
-
-void irq_init(void)
-{
-	interrupt_init();
-}
-
 void ir0_boot_port_unmask_irqs(void)
 {
 	(void)arm64_irq_backend_enable(ARM64_IRQ_PHYS_TIMER);

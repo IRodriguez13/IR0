@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/page_table_pool.h>
 #include <ir0/paging.h>
 #include "paging_internal.h"
 
@@ -192,3 +193,13 @@ void paging_reclaim_user_tables(address_space_root_t root)
     }
 }
 
+
+/* Free a user root and every user page table below it. */
+void mm_destroy_user_root(address_space_root_t root)
+{
+	if (!root)
+		return;
+	paging_reclaim_user_tables(root);
+	paging_ir0_mm_note_root_freed(virt_to_phys(root));
+	page_table_frame_free(virt_to_phys(root));
+}

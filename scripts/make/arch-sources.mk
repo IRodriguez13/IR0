@@ -63,7 +63,6 @@ ARM64_BACKEND_OBJS = \
 	arch/arm64/sources/irq_backend.o \
 	arch/arm64/sources/boot_common.o \
 	arch/arm64/sources/early.o \
-	arch/arm64/sources/interrupts.o \
 	arch/arm64/sources/timer.o \
 	drivers/rtc/rtc.o \
 	arch/arm64/sources/vdso.o \
