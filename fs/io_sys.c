@@ -47,21 +47,22 @@ static int64_t sys_pipe_install(int pipefd[2], int flags);
 
 /* poll(2): esperar eventos en fd. Bloquea hasta que haya datos o timeout.      */
 
-#define MAX_POLL_WAITERS  16
 #define MAX_POLL_NFDS     32
 
 /*
- * A waiter slot is in use while ->proc is set. The timer tick walks the table
- * (poll_wake_do() from poll_wake_check_nosched()) and may interrupt a
- * syscall that fills or empties a slot, since syscalls run with IRQs on
- * (PREEMPT_NONE, smp-scheduler-design.md D10). So ->proc is published after
- * every other field and cleared before kfds is freed: the tick never sees a
- * half-built waiter or a freed fd array. Slots are claimed only by the task
- * that runs, which is not preempted between the search and the publish.
+ * A task blocked in poll, ppoll, select or pselect6 (Linux poll_wqueues):
+ * the entry lives on the sleeper's kernel stack for the length of the
+ * wait, so any number of tasks can block. The timer tick and every
+ * producer walk the list (poll_wake_do()), from IRQ or task context; the
+ * list is changed and walked only with IRQs off, so a walk never sees a
+ * half-linked entry nor one whose stack frame is gone. That is the same
+ * single-CPU contract the fixed table had (PREEMPT_NONE,
+ * smp-scheduler-design.md D10). Exit drops the entry of a task killed
+ * off-CPU (poll_purge_waiters_for_process()).
  */
 struct poll_waiter {
+  struct poll_waiter *next;
   process_t *proc;
-  struct pollfd *user_fds;
   unsigned int nfds;
   struct pollfd *kfds;
   uint64_t timeout_expire;
@@ -69,60 +70,99 @@ struct poll_waiter {
   int ready_count;
 };
 
-static struct poll_waiter poll_waiters[MAX_POLL_WAITERS];
+static struct poll_waiter *poll_waiters;
 
 static int poll_wake_do(void);
 
+/* Take @w off the list if it is still on it. */
+static void poll_waiter_unlink(struct poll_waiter *w)
+{
+	struct poll_waiter **link;
+	unsigned long irq_flags;
+
+	irq_flags = irq_save();
+	for (link = &poll_waiters; *link; link = &(*link)->next)
+	{
+		if (*link != w)
+			continue;
+		*link = w->next;
+		break;
+	}
+	w->next = NULL;
+	irq_restore(irq_flags);
+}
+
+/*
+ * Sleep until one of @kfds is ready, @expire passes or a signal arrives.
+ * Fills the revents of @kfds; returns the ready count, 0 on timeout or
+ * -EINTR.
+ */
 static int poll_wait_kernel(struct pollfd *kfds, unsigned int nfds,
 			    uint64_t expire)
 {
-	struct poll_waiter *w = NULL;
-	unsigned int i;
+	struct poll_waiter w;
+	process_t *self = process_get_current();
+	unsigned long irq_flags;
 	int ready;
 
-	for (i = 0; i < MAX_POLL_WAITERS; i++)
-	{
-		if (!poll_waiters[i].proc)
-		{
-			w = &poll_waiters[i];
-			break;
-		}
-	}
-	if (!w)
-		return -EAGAIN;
-
-	w->user_fds = NULL;
-	w->nfds = nfds;
-	w->kfds = kfds;
-	w->timeout_expire = expire;
-	w->woken = 0;
-	w->ready_count = 0;
-	barrier();
-	w->proc = process_get_current();
-	process_get_current()->poll_waiter = w;
+	w.proc = self;
+	w.nfds = nfds;
+	w.kfds = kfds;
+	w.timeout_expire = expire;
+	w.woken = 0;
+	w.ready_count = 0;
+	irq_flags = irq_save();
+	w.next = poll_waiters;
+	poll_waiters = &w;
+	self->poll_waiter = &w;
+	irq_restore(irq_flags);
 	set_current_state(PROCESS_BLOCKED);
+
+	/*
+	 * Close the check-to-sleep race. Data may become ready after the
+	 * caller's first check but before PROCESS_BLOCKED is visible to the
+	 * producer; that producer then observes a running task and has
+	 * nothing to wake. Rechecking once the entry and the blocked state
+	 * are both published gives the Linux wait-queue no-lost-wakeup
+	 * contract.
+	 */
 	(void)poll_wake_do();
 
-	while (process_get_current()->state == PROCESS_BLOCKED &&
-	       !signal_pending(process_get_current()))
+	while (self->state == PROCESS_BLOCKED && !signal_pending(self))
 		schedule();
 	__set_current_state(PROCESS_RUNNING);
 
-	process_restore_user_task_segments(process_get_current());
-	ready = w->ready_count;
-	process_get_current()->poll_waiter = NULL;
-	w->proc = NULL;
-	barrier();
-	w->user_fds = NULL;
-	w->nfds = 0;
-	w->kfds = NULL;
-	w->timeout_expire = 0;
-	w->woken = 0;
-	w->ready_count = 0;
+	process_restore_user_task_segments(self);
+	poll_waiter_unlink(&w);
+	self->poll_waiter = NULL;
+	ready = w.ready_count;
 
-	if (ready == 0 && signal_pending(process_get_current()))
+	if (ready == 0 && signal_pending(self))
 		return -EINTR;
 	return ready;
+}
+
+void poll_purge_waiters_for_process(process_t *proc)
+{
+	struct poll_waiter **link;
+	unsigned long irq_flags;
+
+	if (!proc)
+		return;
+
+	irq_flags = irq_save();
+	link = &poll_waiters;
+	while (*link)
+	{
+		if ((*link)->proc != proc)
+		{
+			link = &(*link)->next;
+			continue;
+		}
+		*link = (*link)->next;
+	}
+	proc->poll_waiter = NULL;
+	irq_restore(irq_flags);
 }
 
 /*
@@ -357,79 +397,11 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   uint64_t now = clock_get_uptime_milliseconds();
   uint64_t expire = (timeout_ms < 0) ? (uint64_t)-1 : (now + (uint64_t)timeout_ms);
 
-  struct poll_waiter *w = NULL;
-  unsigned int i;
-  for (i = 0; i < MAX_POLL_WAITERS; i++)
-  {
-    if (!poll_waiters[i].proc)
-    {
-      w = &poll_waiters[i];
-      break;
-    }
-  }
-  if (!w)
-  {
-    kfree(kfds);
-    return -EAGAIN;
-  }
-  w->user_fds = user_fds;
-  w->nfds = nfds;
-  w->kfds = kfds;
-  w->timeout_expire = expire;
-  w->woken = 0;
-  w->ready_count = 0;
-  barrier();
-  w->proc = process_get_current();
-  process_get_current()->poll_waiter = w;
-  set_current_state(PROCESS_BLOCKED);
-
-  /*
-   * Close the check-to-sleep race.  Data may become ready after the first
-   * poll_check_ready() but before PROCESS_BLOCKED is visible to the producer;
-   * that producer then observes a running task and has nothing to enqueue.
-   * Rechecking after the waiter and blocked state are both published gives
-   * poll the same no-lost-wakeup contract as Linux wait queues.
-   */
-  (void)poll_wake_do();
-
-  while (process_get_current()->state == PROCESS_BLOCKED &&
-         !signal_pending(process_get_current()))
-    schedule();
-  __set_current_state(PROCESS_RUNNING);
-
-  process_restore_user_task_segments(process_get_current());
-
-  if (signal_pending(process_get_current()) && w && w->ready_count <= 0)
-  {
-    if (w)
-    {
-      w->proc = NULL;
-      barrier();
-      kfree(w->kfds);
-      w->kfds = NULL;
-    }
-    process_get_current()->poll_waiter = NULL;
-    return -EINTR;
-  }
-
-  w = (struct poll_waiter *)process_get_current()->poll_waiter;
-  process_get_current()->poll_waiter = NULL;
-  if (w)
-  {
-    ready = w->ready_count;
-    w->proc = NULL;
-    barrier();
-    w->kfds = NULL;
-    w->user_fds = NULL;
-    w->nfds = 0;
-    w->woken = 0;
-    w->ready_count = 0;
-    /* The slot is free; the fd array stays this caller's until freed. */
-    if (ready >= 0 &&
-        copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0)
-      ready = -EFAULT;
-    kfree(kfds);
-  }
+  ready = poll_wait_kernel(kfds, nfds, expire);
+  if (ready >= 0 &&
+      copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0)
+    ready = -EFAULT;
+  kfree(kfds);
   return (int64_t)ready;
 }
 
@@ -751,14 +723,12 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
 static int poll_wake_do(void)
 {
   uint64_t now = clock_get_uptime_milliseconds();
-  unsigned int i;
+  unsigned long irq_flags;
+  struct poll_waiter *w;
   int woke = 0;
 
-  for (i = 0; i < MAX_POLL_WAITERS; i++) {
-    struct poll_waiter *w = &poll_waiters[i];
-
-    if (!w->proc)
-      continue;
+  irq_flags = irq_save();
+  for (w = poll_waiters; w; w = w->next) {
     int ready = poll_check_ready_for(w->proc, w->kfds, w->nfds);
     int timeout = (w->timeout_expire != (uint64_t)-1 && now >= w->timeout_expire);
     if (ready > 0 || timeout) {
@@ -768,6 +738,7 @@ static int poll_wake_do(void)
       woke = 1;
     }
   }
+  irq_restore(irq_flags);
   return woke;
 }
 

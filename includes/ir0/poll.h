@@ -39,4 +39,8 @@ void poll_wake_check(void);
 /* Called from timer IRQ: wake poll waiters without scheduling. */
 int poll_wake_check_nosched(void);
 
+/* Exit: drop the poll/select entry of a task killed while it slept. */
+struct process;
+void poll_purge_waiters_for_process(struct process *proc);
+
 #endif
