@@ -138,6 +138,7 @@ void test_arm64_syscall_decode_contract(void)
 	ASSERT(syscall_decode_number(171) == IR0_SYSCALL_ADJTIMEX);
 	ASSERT(syscall_decode_number(268) == IR0_SYSCALL_SETNS);
 	ASSERT(syscall_decode_number(448) == IR0_SYSCALL_PROCESS_MRELEASE);
-	ASSERT(decoded == 248);
+	ASSERT(syscall_decode_number(137) == IR0_SYSCALL_RT_SIGTIMEDWAIT);
+	ASSERT(decoded == 249);
 	TEST_END();
 }

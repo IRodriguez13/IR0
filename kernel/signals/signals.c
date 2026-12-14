@@ -608,6 +608,33 @@ static void dequeue_signal(process_t *p, int sig, siginfo_t *info)
 	info->si_code = SI_KERNEL;
 }
 
+/* Linux SYNCHRONOUS_MASK: fault signals are taken before the others. */
+#define SIGNAL_SYNCHRONOUS_SET                                       \
+	(SIGNAL_MASK(SIGSEGV) | SIGNAL_MASK(SIGBUS) | SIGNAL_MASK(SIGILL) | \
+	 SIGNAL_MASK(SIGTRAP) | SIGNAL_MASK(SIGFPE) | SIGNAL_MASK(SIGSYS))
+
+int signal_dequeue_set(process_t *p, uint64_t set, siginfo_t *info)
+{
+	uint64_t pending;
+	int sig;
+
+	if (!p || !info)
+		return 0;
+	pending = signal_pending_set(p) & set;
+	/* Linux next_signal(): synchronous signals first, then lowest number. */
+	if (pending & SIGNAL_SYNCHRONOUS_SET)
+		pending &= SIGNAL_SYNCHRONOUS_SET;
+	for (sig = 1; sig <= _NSIG; sig++)
+	{
+		if (pending & SIGNAL_MASK(sig))
+		{
+			dequeue_signal(p, sig, info);
+			return sig;
+		}
+	}
+	return 0;
+}
+
 /*
  * signal_pending - @p has a signal that must end an interruptible sleep
  * (Linux signal_pending()): pending and not blocked, or SIGKILL. Ignored
@@ -649,7 +676,7 @@ static int sig_ignored(const process_t *t, int sig)
 
 	if (sig == SIGKILL || sig == SIGSTOP)
 		return 0;
-	if (t->signal_mask & SIGNAL_MASK(sig))
+	if ((t->signal_mask | t->real_blocked) & SIGNAL_MASK(sig))
 		return 0;
 	return handler == SIG_IGN ||
 	       (handler == SIG_DFL && signal_default_ignored(sig));

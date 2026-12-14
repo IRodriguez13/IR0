@@ -344,6 +344,12 @@ typedef struct process
 	 */
 	uint64_t saved_sigmask;
 	uint8_t restore_sigmask;
+	/*
+	 * Linux real_blocked: the caller's mask while rt_sigtimedwait waits
+	 * with the awaited signals unblocked. A signal in it is neither
+	 * dropped as ignored nor killed at send time: the waiter takes it.
+	 */
+	uint64_t real_blocked;
 	int *set_tid_ptr;      /* set_tid_address(2) userspace pointer */
 	/*
 	 * Handler entry RSP (points at restorer slot). Non-zero while a

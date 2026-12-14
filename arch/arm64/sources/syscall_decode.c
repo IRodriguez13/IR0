@@ -123,6 +123,7 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_tgkill: return IR0_SYSCALL_TGKILL;
 	case __NR_sigaltstack: return IR0_SYSCALL_SIGALTSTACK;
 	case __NR_rt_sigsuspend: return IR0_SYSCALL_RT_SIGSUSPEND;
+	case __NR_rt_sigtimedwait: return IR0_SYSCALL_RT_SIGTIMEDWAIT;
 	case __NR_rt_sigaction: return IR0_SYSCALL_RT_SIGACTION;
 	case __NR_rt_sigpending: return IR0_SYSCALL_RT_SIGPENDING;
 	case __NR_rt_sigqueueinfo: return IR0_SYSCALL_RT_SIGQUEUEINFO;

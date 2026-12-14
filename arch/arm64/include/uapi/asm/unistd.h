@@ -123,6 +123,7 @@
 #define __NR_rt_sigaction            134
 #define __NR_rt_sigprocmask          135
 #define __NR_rt_sigpending           136
+#define __NR_rt_sigtimedwait         137
 #define __NR_rt_sigqueueinfo         138
 #define __NR_rt_sigreturn            139
 #define __NR_setpriority             140

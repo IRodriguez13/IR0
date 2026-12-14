@@ -12,7 +12,11 @@
 ## 1. Overview
 
 IR0 implements a subset of POSIX signals: pending bitmask, handlers, mask,
-`kill`, `rt_sigaction`, `rt_sigprocmask`, `rt_sigsuspend` and `rt_sigreturn`.
+`kill`, `rt_sigaction`, `rt_sigprocmask`, `rt_sigsuspend`, `rt_sigtimedwait`
+and `rt_sigreturn`. `rt_sigtimedwait` takes a pending signal of its set
+without running the handler; while it waits, the caller's mask parks in
+`real_blocked`, so an awaited signal is neither dropped as ignored nor fatal
+at send time (Linux `do_sigtimedwait()`).
 Delivery follows Linux: a blocked syscall that sees `signal_pending()` returns
 `-ERESTARTSYS` (or `-ERESTARTNOHAND` / `-EINTR`), and the syscall exit runs
 `do_signal()`, which applies default actions, restarts the call or turns it
@@ -34,7 +38,7 @@ into `EINTR`, and sets the task's syscall frame up to enter the handler.
 | `signal_pending` | Must an interruptible sleep end? (Linux `signal_pending()`) |
 | `do_signal` | Syscall exit: default actions, restart / EINTR, handler entry |
 | `register_signal_handler` | Install handler; reject SIGKILL/SIGSTOP |
-| Syscalls | `sys_kill`, `sys_rt_sigaction`, `sys_rt_sigprocmask`, `sys_rt_sigsuspend`, `sys_sigreturn` |
+| Syscalls | `sys_kill`, `sys_rt_sigaction`, `sys_rt_sigprocmask`, `sys_rt_sigsuspend`, `sys_rt_sigtimedwait`, `sys_sigreturn` |
 
 ## 3. Data flow
 

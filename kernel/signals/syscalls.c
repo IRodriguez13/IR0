@@ -20,6 +20,8 @@
 #include <string.h>
 #include <ir0/abi/signal_contract.h>
 #include <ir0/context.h>
+#include <ir0/clock.h>
+#include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/sched.h>
 #include <ir0/signal_irq.h>
@@ -255,6 +257,85 @@ int64_t sys_rt_sigsuspend(const sigset_t *mask, size_t sigsetsize)
 	process_get_current()->saved_sigmask = saved_mask;
 	process_get_current()->restore_sigmask = 1;
 	return -ERESTARTNOHAND;
+}
+
+/*
+ * sys_rt_sigtimedwait - Linux rt_sigtimedwait(2) (do_sigtimedwait()): take
+ * a pending signal of @uthese without running its handler, waiting up to
+ * @uts (NULL: forever). While waiting the awaited signals are unblocked
+ * and the caller's mask parks in real_blocked, so one that would be
+ * ignored or kill at send time is queued for this task instead.
+ * Returns the signal, -EAGAIN at the timeout, -EINTR when another
+ * unblocked signal arrives (never restarted, as on Linux).
+ */
+int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
+			    const struct timespec *uts, size_t sigsetsize)
+{
+	process_t *p = process_get_current();
+	struct timespec kts;
+	sigset_t kset;
+	siginfo_t info;
+	uint64_t these;
+	uint64_t deadline = 0;
+	int sig;
+	int ret = -EAGAIN;
+
+	if (!p)
+		return -ESRCH;
+	if (sigsetsize != sizeof(sigset_t) && sigsetsize != sizeof(uint64_t))
+		return -EINVAL;
+	memset(&kset, 0, sizeof(kset));
+	if (copy_from_user(&kset, uthese, sigsetsize) != 0)
+		return -EFAULT;
+	these = rt_sigaction_mask_from_sigset(&kset, sigsetsize) &
+		~(SIGNAL_MASK(SIGKILL) | SIGNAL_MASK(SIGSTOP));
+	if (uts)
+	{
+		if (copy_from_user(&kts, uts, sizeof(kts)) != 0)
+			return -EFAULT;
+		ret = ir0_clock_deadline_ms(&kts, 0, 0, &deadline);
+		if (ret)
+			return ret;
+		ret = -EAGAIN;
+	}
+
+	memset(&info, 0, sizeof(info));
+	sig = signal_dequeue_set(p, these, &info);
+	if (!sig)
+	{
+		p->real_blocked = p->signal_mask;
+		set_current_blocked(p->signal_mask & ~these);
+		if (uts)
+			ir0_clock_wait_arm(p, deadline);
+		for (;;)
+		{
+			/* prepare_to_wait: BLOCKED before the tests (no lost wake). */
+			set_current_state(PROCESS_BLOCKED);
+			if (signal_pending_set(p) & these)
+				break;
+			if (signal_pending(p))
+			{
+				ret = -EINTR;
+				break;
+			}
+			if (uts && clock_get_uptime_milliseconds() >= deadline)
+				break;
+			if (uts && !p->clock_wait_armed)
+				ir0_clock_wait_arm(p, deadline);
+			schedule();
+		}
+		__set_current_state(PROCESS_RUNNING);
+		if (uts)
+			ir0_clock_wait_disarm(p);
+		set_current_blocked(p->real_blocked);
+		p->real_blocked = 0;
+		sig = signal_dequeue_set(p, these, &info);
+	}
+	if (!sig)
+		return ret;
+	if (uinfo && copy_to_user(uinfo, &info, sizeof(info)) != 0)
+		return -EFAULT;
+	return sig;
 }
 
 /* kill(2) permission (Linux check_kill_permission(), uid subset). */
