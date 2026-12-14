@@ -167,3 +167,5 @@ abi-sleep-arm64	arm64	full	qemu	ir0-selftest-sleep-abi-arm64
 abi-input-arm64	arm64	full	qemu	ir0-selftest-input-abi-arm64
 abi-ltp-arm64	arm64	full	qemu	ir0-selftest-ltp-abi-arm64
 fuzz-arm64	arm64	full	qemu	ir0-fuzz-arm64 SEED=3 COUNT=5000
+smp-config-x86	x86	full	qemu,link,disk	smp-config-x86
+smp-config-arm64	arm64	full	qemu,link	smp-config-arm64
