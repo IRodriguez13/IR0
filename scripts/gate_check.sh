@@ -78,18 +78,10 @@ J=$((NPROC - 1)); [ "$J" -ge 1 ] || J=1
 
 # This script runs inside `make gate-check`, whose -j and jobserver do not
 # reach the gates' own make: they fell back to -j1 ("jobserver unavailable").
-# Each gate gets its own -j instead, from the cores and the RAM free right
-# now: one job per core, at most one per IR0_JOB_RAM_MB of free RAM, so a
-# busy desktop gets fewer.
+# Each gate's make starts at the top level instead, where the Makefile
+# picks its -j from the cores and the RAM free at that moment
+# (PARALLEL_JOBS, IR0_JOB_RAM_MB).
 unset MAKEFLAGS MFLAGS MAKELEVEL
-JOB_RAM_MB=${IR0_JOB_RAM_MB:-400}
-build_jobs() {
-	local by_ram=$(( $(freeram_mb) / JOB_RAM_MB ))
-	local j=$NPROC
-	[ "$by_ram" -lt "$j" ] && j=$by_ram
-	[ "$j" -ge 1 ] || j=1
-	echo "$j"
-}
 
 QLOCK=${TMPDIR:-/tmp}/ir0-qemu.lock
 # Recipes that take the lock themselves are not wrapped a second time.
@@ -149,7 +141,7 @@ while IFS=$'\t' read -r name isa tiers flags args; do
 		echo "gate-check: not enough free RAM for $name; retry when the host is idle (IR0_BIGMEM_MIN_MB, IR0_BIGMEM_WAIT_S)" >&2
 		exit 3
 	fi
-	run=(make -s -j"$(build_jobs)" -C "$WT" $cmd HOST_TMP="$HT")
+	run=(make -s -C "$WT" $cmd HOST_TMP="$HT")
 	# stdin is /dev/null: the registry feeds this loop on stdin, and a
 	# QEMU with -serial stdio would read the rest of it as guest input.
 	if [[ ",$flags," == *,qemu,* ]] && [ "$OUTER_LOCK" = 1 ]; then

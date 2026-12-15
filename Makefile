@@ -1096,10 +1096,18 @@ disk.img:
 # BUILD CONFIGURATION
 # ============================================
 
-# Parallel jobs: default to all CPU cores (override: make -j1 or PARALLEL_JOBS=1).
-# getconf is POSIX; sysctl covers BSD/macOS where nproc does not exist.
+# Parallel jobs: one per CPU core, but at most one per IR0_JOB_RAM_MB of the
+# RAM free when make starts, so a loaded or small host is not pushed into
+# swap (override: make -j1 or PARALLEL_JOBS=1). getconf is POSIX; sysctl
+# covers BSD/macOS where nproc does not exist; without /proc/meminfo only
+# the core count applies.
 NPROC := $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
-PARALLEL_JOBS ?= $(NPROC)
+IR0_JOB_RAM_MB ?= 400
+FREE_RAM_MB := $(shell awk '/^MemAvailable:/ { print int($$2 / 1024) }' /proc/meminfo 2>/dev/null)
+ifeq ($(origin PARALLEL_JOBS),undefined)
+PARALLEL_JOBS := $(shell n=$(NPROC); r=$(if $(FREE_RAM_MB),$$(( $(FREE_RAM_MB) / $(IR0_JOB_RAM_MB) )),$(NPROC)); \
+	[ "$$r" -lt "$$n" ] && n=$$r; [ "$$n" -ge 1 ] || n=1; echo $$n)
+endif
 
 # Top-level invocations compile object files in parallel unless -j is already set.
 ifeq ($(MAKELEVEL), 0)
