@@ -208,15 +208,54 @@ static int fork_copy_mm(process_t *child, process_t *parent)
 	return ret;
 }
 
+/*
+ * List @child, that @parent forked. -EINTR, and not listed, when the process
+ * of @parent is being killed: nobody would tell the child.
+ */
+static int fork_link_child(process_t *child, process_t *parent)
+{
+	uint64_t irq_flags = process_registry_lock();
+	int ret = 0;
+
+	if (signal_group_dying(parent))
+	{
+		ret = -EINTR;
+	}
+	else
+	{
+		if (child->tgid == parent->tgid)
+		{
+			/* A stop that came before it was listed is its stop too. */
+			child->jobctl_stop_pending = parent->jobctl_stop_pending;
+		}
+		else
+		{
+			/* setpgid(2) of another process may have moved @parent. */
+			child->pgid = parent->pgid;
+			child->sid = parent->sid;
+			signal_inherit_delayed(child, parent->fork_delayed);
+		}
+		process_link(child);
+	}
+	parent->fork_pid = 0;
+	parent->fork_delayed = 0;
+	process_registry_unlock(irq_flags);
+	return ret;
+}
+
 static int fork_attach_pending_child(process_t *child, process_t *parent)
 {
+	int ret;
+
 	if (!child || !parent)
 		return -EINVAL;
 
 	if (KTM_FAULT_HIT("process.fork_enqueue"))
 		return -ENOMEM;
 
-	process_registry_insert(child);
+	ret = fork_link_child(child, parent);
+	if (ret != 0)
+		return ret;
 
 	/*
 	 * READY but not queued, as sched_fork() left it (Linux TASK_NEW): no
@@ -289,9 +328,12 @@ static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
 			put_task_struct(child);
 		}
 
-		if (child->state == PROCESS_READY || child->state == PROCESS_RUNNING)
-			sched_remove(child);
 		(void)process_remove_from_list(child);
+		/* Someone may still hold it from the list: the last put frees it. */
+		sysv_shm_detach_process(child);
+		put_task_struct(child);
+		put_task_struct(child);
+		return;
 	}
 
 	fork_child_destroy(child);
@@ -410,10 +452,11 @@ pid_t fork_with_stack(void *child_stack, unsigned long clone_flags)
 		fork_child_set_user_stack(child, child_stack);
 	}
 
-	if (fork_attach_pending_child(child, parent) != 0)
+	ret = fork_attach_pending_child(child, parent);
+	if (ret != 0)
 	{
 		fork_rollback(child, child_pid, 0);
-		return -ENOMEM;
+		return ret;
 	}
 
 	/* Fails after the registry insert, before the parent is touched. */
@@ -500,39 +543,37 @@ int process_vfork_link(process_t *parent, process_t *child)
 
 int process_vfork_parent_blocked(const process_t *parent)
 {
-	return vfork_link_find_parent(parent) ? 1 : 0;
+	uint64_t irq_flags = ir0_spin_lock_irqsave(&fork_link_lock);
+	int blocked = vfork_link_find_parent(parent) != NULL;
+
+	ir0_spin_unlock_irqrestore(&fork_link_lock, irq_flags);
+	return blocked;
 }
 
 void process_vfork_complete(process_t *child)
 {
 	struct vfork_link *link;
 	process_t *parent;
-	int wake_parent = 0;
 	uint64_t irq_flags;
 
 	if (!child)
 		return;
 
+	/*
+	 * The wake is under the lock: a parent that dies takes itself out of
+	 * the link there first, so the one found here is still a task.
+	 */
 	irq_flags = ir0_spin_lock_irqsave(&fork_link_lock);
 	link = vfork_link_find_child(child);
-	if (!link)
+	if (link)
 	{
-		ir0_spin_unlock_irqrestore(&fork_link_lock, irq_flags);
-		return;
+		parent = link->parent;
+		link->parent = NULL;
+		link->child = NULL;
+		if (parent && parent->lifecycle == PROCESS_LIFECYCLE_ALIVE)
+			wake_up_process(parent);
 	}
-	parent = link->parent;
-	link->parent = NULL;
-	link->child = NULL;
-	if (parent && parent->lifecycle == PROCESS_LIFECYCLE_ALIVE)
-		wake_parent = 1;
 	ir0_spin_unlock_irqrestore(&fork_link_lock, irq_flags);
-
-	/*
-	 * The link is cleared: a parent that tests it after this sees the
-	 * vfork done. Child syscall exit takes the reschedule and runs it.
-	 */
-	if (wake_parent)
-		wake_up_process(parent);
 }
 
 void process_mm_release_on_exit(process_t *dying)
@@ -546,8 +587,7 @@ void process_mm_release_on_exit(process_t *dying)
 	if (!dying)
 		return;
 
-	if (vfork_link_find_child(dying))
-		process_vfork_complete(dying);
+	process_vfork_complete(dying);
 
 	irq_flags = ir0_spin_lock_irqsave(&fork_link_lock);
 	link = vfork_link_find_parent(dying);
@@ -641,20 +681,33 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 		}
 	}
 
-	process_registry_insert(child);
-
 	if (process_vfork_link(parent, child) != 0)
 	{
-		fork_rollback(child, child_pid, 1);
+		fork_rollback(child, child_pid, 0);
 		return -EAGAIN;
+	}
+	ret = fork_link_child(child, parent);
+	if (ret != 0)
+	{
+		process_vfork_complete(child);
+		fork_rollback(child, child_pid, 0);
+		return ret;
 	}
 
 	wake_up_new_task(child);
-	set_current_state(PROCESS_BLOCKED);
-
-	while (process_vfork_parent_blocked(parent) &&
-	       parent->state == PROCESS_BLOCKED)
+	/*
+	 * Linux wait_for_vfork_done(): the child uses this memory, so only a
+	 * fatal signal ends the wait. Any other one is taken afterwards.
+	 */
+	for (;;)
+	{
+		/* Blocked before the test: the child's end wakes it. */
+		set_current_state(PROCESS_BLOCKED);
+		if (!process_vfork_parent_blocked(parent) ||
+		    (signal_pending_set(parent) & SIGNAL_MASK(SIGKILL)))
+			break;
 		schedule();
+	}
 	__set_current_state(PROCESS_RUNNING);
 
 	KTM_CHECKPOINT(KTM_CP_PROCESS_FORK);
@@ -671,7 +724,7 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 	process_t *child;
 	pid_t child_pid;
 	uintptr_t child_sp;
-	uint64_t irq_flags;
+	int ret;
 
 	if (!parent)
 		return -ESRCH;
@@ -771,15 +824,12 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 	if (flags & CLONE_CHILD_CLEARTID && child_tid)
 		child->set_tid_ptr = child_tid;
 
-	if (fork_attach_pending_child(child, parent) != 0)
+	ret = fork_attach_pending_child(child, parent);
+	if (ret != 0)
 	{
 		fork_rollback(child, child_pid, 0);
-		return -ENOMEM;
+		return ret;
 	}
-	/* A stop that came before the thread was listed is its stop too. */
-	irq_flags = process_registry_lock();
-	child->jobctl_stop_pending = parent->jobctl_stop_pending;
-	process_registry_unlock(irq_flags);
 
 	if (parent->mode == USER_MODE)
 	{

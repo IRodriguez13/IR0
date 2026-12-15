@@ -519,6 +519,8 @@ int64_t sys_kill(pid_t pid, int signal)
 		count++;
 		if (!kill_permitted(scan))
 			continue;
+		if (signal != 0)
+			signal_delay_for_forks(scan, signal);
 		/* The caller last: a fatal signal to itself does not return. */
 		if (scan->tgid == process_get_current()->tgid)
 		{

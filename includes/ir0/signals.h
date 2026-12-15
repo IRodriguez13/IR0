@@ -416,6 +416,25 @@ struct k_sigaction;
 int do_sigaction(int sig, const struct k_sigaction *act,
 		 struct k_sigaction *old);
 
+/* Is the process of @t being killed? Registry lock held. */
+int signal_group_dying(const process_t *t);
+
+/*
+ * @p ends and may have been the thread woken for a signal of the group: wake
+ * the others that can take it (Linux retarget_shared_pending()). Registry
+ * lock held.
+ */
+void signal_retarget_shared(process_t *p);
+
+/* Make the signals @delayed pending for the new process @child. */
+void signal_inherit_delayed(process_t *child, uint64_t delayed);
+
+/*
+ * @sig went to a process group, @leader's process in it: a child that one of
+ * its threads is forking takes it as well. Registry lock held.
+ */
+void signal_delay_for_forks(const process_t *leader, int sig);
+
 /*
  * @t stopped, or ended, while its group stops: the parent hears of the stop
  * when no thread is left to wait for. Registry lock held.

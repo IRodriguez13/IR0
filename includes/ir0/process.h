@@ -431,6 +431,14 @@ typedef struct process
 	 * the wake drops.
 	 */
 	struct process *fork_pending_child;
+	/*
+	 * A fork under way, under the registry lock: the pid its child will
+	 * have, taken though no task shows it yet, and the signals sent to a
+	 * process group meanwhile, which the child takes too (Linux
+	 * struct multiprocess_signals).
+	 */
+	pid_t fork_pid;
+	uint64_t fork_delayed;
 
 	/*
 	 * Per-process kernel stack (IR0_PROC_KSTACK_SIZE). Mapped supervisor-only

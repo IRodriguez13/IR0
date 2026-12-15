@@ -37,6 +37,13 @@ unsigned long process_total_forks(void)
 	return total_forks;
 }
 
+void process_link(process_t *process)
+{
+	process->next = process_list;
+	process_list = process;
+	total_forks++;
+}
+
 void process_registry_insert(process_t *process)
 {
 	uint64_t irq_flags;
@@ -44,9 +51,7 @@ void process_registry_insert(process_t *process)
 	if (!process)
 		return;
 	irq_flags = process_registry_lock();
-	process->next = process_list;
-	process_list = process;
-	total_forks++;
+	process_link(process);
 	process_registry_unlock(irq_flags);
 }
 
@@ -63,7 +68,7 @@ static int pid_in_use(pid_t pid)
 	for (proc = process_list; proc; proc = proc->next)
 	{
 		if (proc->task.pid == pid || proc->pgid == pid ||
-		    proc->sid == pid)
+		    proc->sid == pid || proc->fork_pid == pid)
 			return 1;
 	}
 	return 0;
@@ -79,6 +84,7 @@ pid_t process_get_next_pid(void)
 	uint64_t irq_flags = process_registry_lock();
 	pid_t max = (pid_t)pid_max;
 	pid_t min = last_pid >= RESERVED_PIDS ? RESERVED_PIDS : 1;
+	process_t *cur = process_get_current();
 	pid_t pid = last_pid + 1;
 	pid_t tries;
 
@@ -89,6 +95,11 @@ pid_t process_get_next_pid(void)
 		if (!pid_in_use(pid))
 		{
 			last_pid = pid;
+			if (cur)
+			{
+				cur->fork_pid = pid;
+				cur->fork_delayed = 0;
+			}
 			process_registry_unlock(irq_flags);
 			return pid;
 		}

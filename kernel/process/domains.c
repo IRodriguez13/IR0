@@ -91,12 +91,17 @@ int process_signals_init(process_t *p)
 void process_signals_drop(process_t *p)
 {
 	struct sighand_struct *hand;
+	uint64_t flags;
 
 	if (!p)
 		return;
+	/* Senders look at both under this lock: they find them whole or gone. */
+	flags = process_registry_lock();
+	signal_retarget_shared(p);
 	signals_task_release(p);
 	hand = p->sighand;
 	p->sighand = NULL;
+	process_registry_unlock(flags);
 	sighand_put(hand);
 }
 

@@ -905,6 +905,56 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 	return 0;
 }
 
+int signal_group_dying(const process_t *t)
+{
+	return (t->signal && t->signal->group_exit) ||
+	       (signal_pending_set(t) & SIGNAL_MASK(SIGKILL));
+}
+
+void signal_retarget_shared(process_t *p)
+{
+	process_t *t;
+	uint64_t todo;
+
+	if (!p->signal || p->signal->group_exit || !p->signal->shared_pending)
+		return;
+	todo = p->signal->shared_pending & ~p->signal_mask;
+	for (t = process_list; t && todo; t = t->next)
+	{
+		if (t == p || t->tgid != p->tgid || process_is_zombie(t) ||
+		    !(todo & ~t->signal_mask))
+			continue;
+		todo &= t->signal_mask;
+		if (t->state == PROCESS_BLOCKED)
+			wake_up_process(t);
+		else
+			kick_process(t);
+	}
+}
+
+void signal_inherit_delayed(process_t *child, uint64_t delayed)
+{
+	int sig;
+
+	for (sig = 1; sig <= _NSIG && delayed; sig++)
+	{
+		if ((delayed & SIGNAL_MASK(sig)) && !sig_ignored(child, sig))
+			child->signal->shared_pending |= SIGNAL_MASK(sig);
+		delayed &= ~SIGNAL_MASK(sig);
+	}
+}
+
+void signal_delay_for_forks(const process_t *leader, int sig)
+{
+	process_t *t;
+
+	for (t = process_list; t; t = t->next)
+	{
+		if (t->tgid == leader->tgid && t->fork_pid)
+			t->fork_delayed |= SIGNAL_MASK(sig);
+	}
+}
+
 int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 {
 	uint64_t flags = process_registry_lock();
@@ -949,6 +999,8 @@ int send_signal_pgrp(int32_t pgid, int signal)
 		/* One delivery per process: its threads share the pgid. */
 		if ((int32_t)p->pgid != pgid || p->task.pid != p->tgid)
 			continue;
+		if (signal != 0)
+			signal_delay_for_forks(p, signal);
 		if (signal == 0 || send_signal_locked(signal, NULL, p, 1) == 0)
 			n++;
 	}
