@@ -852,6 +852,26 @@ int mm_shared_anon_noreserve_fork(void)
 }
 
 /*
+ * One mapping may be as large as the address space allows: runtimes reserve
+ * hundreds of MiB up front (a JVM heap) and touch little of it.
+ */
+int mm_large_reserve(void)
+{
+	const long len = 512L * 1024 * 1024;
+	volatile char *p;
+	long a;
+
+	OK(a, S6(SYS_mmap, 0, len, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+	p = (volatile char *)a;
+	p[0] = 1;
+	p[len - 1] = 2;
+	CHECK(p[0] == 1 && p[len / 2] == 0 && p[len - 1] == 2);
+	EXPECT(S2(SYS_munmap, a, len), 0);
+	return CONF_PASS;
+}
+
+/*
  * An x86_64 process has supervisor leaves of kernel memory under this part
  * of its window. They must behave as the hole Linux has there.
  */

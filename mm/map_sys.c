@@ -519,7 +519,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   }
 
   /* Linux: a length the address space cannot hold is ENOMEM. */
-  if (length > (USER_MMAP_END - USER_MMAP_START) || length > (1UL << 28))
+  if (length > (USER_MMAP_END - USER_MMAP_START))
   {
     klog_debug("KERN", "length exceeds user mmap arena");
     ret = SYSCALL_PTR_ERR(ENOMEM);
