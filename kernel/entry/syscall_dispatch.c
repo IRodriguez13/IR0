@@ -599,6 +599,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   {
   case IR0_SYSCALL_BRK:
   case IR0_SYSCALL_CLOCK_GETTIME:
+  case IR0_SYSCALL_FUTEX:
   case IR0_SYSCALL_GETCPU:
   case IR0_SYSCALL_GETPID:
   case IR0_SYSCALL_GETTID:

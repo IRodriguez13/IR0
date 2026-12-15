@@ -23,6 +23,7 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
+#include <ir0/spinlock.h>
 
 #define FUTEX_HASH_SIZE 64U
 #define FUTEX_PAGE_MASK 0xfffUL
@@ -56,6 +57,11 @@ struct futex_q
 	int woken;
 };
 
+/*
+ * The queues and the key and woken word of every waiter on them. One lock:
+ * requeue works on two queues. User memory is read with it dropped.
+ */
+static ir0_spinlock_t futex_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct futex_q *futex_queues[FUTEX_HASH_SIZE];
 
 /* Key space of MAP_SHARED words; only its address is used. */
@@ -111,7 +117,10 @@ static int futex_key_get(process_t *proc, int *uaddr, unsigned int flags,
 	return 0;
 }
 
-/* Append @q to its key's bucket: waiters of one word wake in FIFO order. */
+/*
+ * Append @q to its key's bucket: waiters of one word wake in FIFO order.
+ * This and the next two want futex_lock held.
+ */
 static void futex_q_link(struct futex_q *q)
 {
 	struct futex_q **pp = futex_bucket(&q->key);
@@ -134,11 +143,23 @@ static void futex_q_unlink(struct futex_q *q)
 	q->pprev = NULL;
 }
 
+/* The waiter, whose stack holds @q, leaves only after it takes the lock. */
 static void futex_q_wake(struct futex_q *q)
 {
 	futex_q_unlink(q);
 	q->woken = 1;
 	wake_up_process(q->proc);
+}
+
+/* Take @q off its queue; 1 when a waker had already done so. */
+static int futex_q_leave(struct futex_q *q)
+{
+	unsigned long irq_flags = ir0_spin_lock_irqsave(&futex_lock);
+	int woken = q->woken;
+
+	futex_q_unlink(q);
+	ir0_spin_unlock_irqrestore(&futex_lock, irq_flags);
+	return woken;
 }
 
 /* Read the futex word: @proc is current, or a kernel thread's own word. */
@@ -154,6 +175,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 	int timed = deadline_ms != IR0_FUTEX_NO_TIMEOUT;
 	int cur = 0;
 	int ret;
+	unsigned long irq_flags;
 
 	if (!proc || !uaddr || !bitset)
 		return -EINVAL;
@@ -168,7 +190,9 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 	q.bitset = bitset;
 	q.woken = 0;
 	q.pprev = NULL;
+	irq_flags = ir0_spin_lock_irqsave(&futex_lock);
 	futex_q_link(&q);
+	ir0_spin_unlock_irqrestore(&futex_lock, irq_flags);
 
 	/*
 	 * Linux futex_wait_setup(): queue first, then compare, so a waker
@@ -178,10 +202,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 	if (ret == 0 && cur != val)
 		ret = -EAGAIN;
 	if (ret)
-	{
-		futex_q_unlink(&q);
-		return ret;
-	}
+		return futex_q_leave(&q) ? 0 : ret;
 
 	if (timed)
 		ir0_clock_wait_arm(proc, deadline_ms);
@@ -226,8 +247,8 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 	__set_current_state(PROCESS_RUNNING);
 	if (timed)
 		ir0_clock_wait_disarm(proc);
-	futex_q_unlink(&q);
-	return ret;
+	/* A wake that chose this waiter is not lost to a timeout or a signal. */
+	return futex_q_leave(&q) ? 0 : ret;
 }
 
 int ir0_futex_wake(process_t *proc, int *uaddr, unsigned int flags,
@@ -238,6 +259,7 @@ int ir0_futex_wake(process_t *proc, int *uaddr, unsigned int flags,
 	struct futex_q *next;
 	int woke = 0;
 	int ret;
+	unsigned long irq_flags;
 
 	if (!proc || !uaddr || !bitset)
 		return -EINVAL;
@@ -252,6 +274,7 @@ int ir0_futex_wake(process_t *proc, int *uaddr, unsigned int flags,
 	if (ret)
 		return ret;
 
+	irq_flags = ir0_spin_lock_irqsave(&futex_lock);
 	for (q = *futex_bucket(&key); q; q = next)
 	{
 		next = q->next;
@@ -262,6 +285,7 @@ int ir0_futex_wake(process_t *proc, int *uaddr, unsigned int flags,
 		if (++woke >= nr_wake)
 			break;
 	}
+	ir0_spin_unlock_irqrestore(&futex_lock, irq_flags);
 	return woke;
 }
 
@@ -276,6 +300,7 @@ int ir0_futex_requeue(process_t *proc, int *uaddr, int *uaddr2,
 	int count = 0;
 	int cur = 0;
 	int ret;
+	unsigned long irq_flags;
 
 	if (!proc || !uaddr || !uaddr2)
 		return -EINVAL;
@@ -300,6 +325,7 @@ int ir0_futex_requeue(process_t *proc, int *uaddr, int *uaddr2,
 	 * nr_requeue move to uaddr2; the result counts both. A waiter moved
 	 * to another bucket's tail has key2 and is skipped if met again.
 	 */
+	irq_flags = ir0_spin_lock_irqsave(&futex_lock);
 	for (q = *futex_bucket(&key1); q; q = next)
 	{
 		next = q->next;
@@ -319,6 +345,7 @@ int ir0_futex_requeue(process_t *proc, int *uaddr, int *uaddr2,
 			futex_q_link(q);
 		}
 	}
+	ir0_spin_unlock_irqrestore(&futex_lock, irq_flags);
 	return count;
 }
 
@@ -327,9 +354,11 @@ void ir0_futex_drop_process(process_t *proc)
 	unsigned int i;
 	struct futex_q *q;
 	struct futex_q *next;
+	unsigned long irq_flags;
 
 	if (!proc)
 		return;
+	irq_flags = ir0_spin_lock_irqsave(&futex_lock);
 	for (i = 0; i < FUTEX_HASH_SIZE; i++)
 	{
 		for (q = futex_queues[i]; q; q = next)
@@ -339,4 +368,5 @@ void ir0_futex_drop_process(process_t *proc)
 				futex_q_unlink(q);
 		}
 	}
+	ir0_spin_unlock_irqrestore(&futex_lock, irq_flags);
 }
