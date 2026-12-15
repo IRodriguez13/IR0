@@ -272,7 +272,7 @@ void ktm_userdev_register(void)
 		return;
 	if (devfs_register_node(&dev_ktm) != 0)
 	{
-		klog_print("KTM_USERDEV_REGISTER_FAIL\n");
+		klog_error("KTM", "KTM_USERDEV_REGISTER_FAIL");
 		return;
 	}
 	g_registered = 1;

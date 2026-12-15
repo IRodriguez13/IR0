@@ -59,23 +59,12 @@ static void vfs_exec_audit_log(const char *stage, const char *path, int ret,
     if (!vfs_exec_audit_active)
         return;
 
-    klog_print("[EXEC_AUDIT][VFS] stage=");
-    klog_print(stage ? stage : "?");
-    klog_print(" path=");
-    klog_print(path ? path : "(null)");
-    klog_print(" ret=");
-    klog_hex64((uint64_t)(int64_t)ret);
-    klog_print(" offset=");
-    klog_hex64((uint64_t)offset);
-    klog_print(" req=");
-    klog_hex64((uint64_t)req);
-    klog_print(" got=");
-    klog_hex64((uint64_t)got);
-    klog_print(" st_ino=");
-    klog_hex64(st_ino);
-    klog_print(" st_size=");
-    klog_hex64((uint64_t)st_size);
-    klog_print("\n");
+    klog_info_fmt("EXEC_AUDIT",
+                  "VFS stage=%s path=%s ret=%d offset=0x%llx req=0x%llx got=0x%llx st_ino=0x%llx st_size=0x%llx",
+                  stage ? stage : "?", path ? path : "(null)", ret,
+                  (unsigned long long)offset, (unsigned long long)req,
+                  (unsigned long long)got, (unsigned long long)st_ino,
+                  (unsigned long long)st_size);
 }
 
 /* ------------------------------------------------------------------ */
@@ -559,11 +548,8 @@ int vfs_read_file(const char *path, void **data, size_t *size)
     {
         if (vfs_exec_audit_active)
         {
-            klog_print("[EXEC_AUDIT][VFS] stage=lookup_no_ops path=");
-            klog_print(path);
-            klog_print(" ops=");
-            klog_hex64((uint64_t)(uintptr_t)ops);
-            klog_print("\n");
+            klog_info_fmt("EXEC_AUDIT", "VFS stage=lookup_no_ops path=%s ops=%p",
+                          path, (const void *)ops);
             vfs_exec_audit_log("lookup_fail", path, -ENOSYS, 0, 0, 0, 0, -1);
         }
         return -ENOSYS;
@@ -571,11 +557,8 @@ int vfs_read_file(const char *path, void **data, size_t *size)
 
     if (vfs_exec_audit_active)
     {
-        klog_print("[EXEC_AUDIT][VFS] stage=lookup_ok path=");
-        klog_print(path);
-        klog_print(" ops=");
-        klog_hex64((uint64_t)(uintptr_t)ops);
-        klog_print("\n");
+        klog_info_fmt("EXEC_AUDIT", "VFS stage=lookup_ok path=%s ops=%p", path,
+                      (const void *)ops);
     }
 
     ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);

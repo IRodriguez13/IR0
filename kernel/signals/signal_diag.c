@@ -87,7 +87,6 @@ void signal_trace(enum signal_trace_event ev, const process_t *p, int sig,
 			      "pid=%x comm=%s",
 			      (unsigned)((uint32_t)p->task.pid),
 			      p->comm[0] ? p->comm : "(none)");
-		klog_print("USER_FAULT_FRAME\n");
 		break;
 	}
 }

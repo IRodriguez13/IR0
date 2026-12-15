@@ -978,6 +978,18 @@ def check_klog_serial_print_allowlist():
     serial_re = re.compile(
         r"\b(serial_print|pl011_puts|pl011_putc|console_puts|console_write|kprintf)\s*\("
     )
+    # Unframed dump writers: they bypass the record lock and numbering, so
+    # only the panic path, the lock-order report and the ktest runner use them.
+    raw_dump_re = re.compile(r"\bklog_(print|hex32|hex64)\s*\(")
+    raw_dump_allow = {
+        "kernel/printk/klog.c",
+        "ktm/include/klog.h",
+        "kernel/panic/oops.c",
+        "kernel/locking/spinlock.c",
+        "arch/x86-64/sources/oops_port.c",
+        "arch/x86-64/sources/debug_dump.c",
+        "arch/arm64/sources/oops_port.c",
+    }
     scan_roots = [
         ROOT / "kernel",
         ROOT / "lib",
@@ -1013,6 +1025,11 @@ def check_klog_serial_print_allowlist():
                     errors.append(
                         f"[klog-hub] {rel}:{idx}: log through klog_* "
                         f"(direct console output only in printk/klog, console drivers, KTM transport)"
+                    )
+                if rel not in raw_dump_allow and raw_dump_re.search(line):
+                    errors.append(
+                        f"[klog-hub] {rel}:{idx}: klog_print/klog_hex* write unframed "
+                        f"text; only panic and lock-report dumps use them, log with klog_*"
                     )
     return errors
 

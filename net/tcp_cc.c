@@ -442,7 +442,7 @@ static void tcp_out_run_recovery_selftest(struct net_device *dev, ip4_addr_t pee
 		if (tcp_wire_out.in_recovery && !tcp_wire_out.reno_recovery_ok_logged)
 		{
 			tcp_wire_out.reno_recovery_ok_logged = 1;
-			klog_print("F8_TCP_WIRE_RENO_RECOVERY_OK\n");
+			klog_smoke("F8_TCP_WIRE_RENO_RECOVERY_OK");
 		}
 	}
 

@@ -173,7 +173,7 @@ static void pty_hangup_fg(struct pty_pair *p)
 {
 	if (!p || !p->ctty_set || p->fg_pgid <= 0)
 		return;
-	klog_print("PTY_SIGHUP_PGRP\n");
+	klog_smoke("PTY_SIGHUP_PGRP");
 	(void)send_signal_pgrp(p->fg_pgid, SIGHUP);
 	p->ctty_set = 0;
 	p->fg_pgid = 0;
@@ -406,7 +406,7 @@ int64_t pty_master_ioctl_pair(struct pty_pair *p, int slot,
 		p->winsz = win;
 		if (p->ctty_set && p->fg_pgid > 0)
 		{
-			klog_print("PTY_WINCH_SENT\n");
+			klog_smoke("PTY_WINCH_SENT");
 			(void)send_signal_pgrp(p->fg_pgid, SIGWINCH);
 		}
 		return 0;
@@ -441,7 +441,7 @@ int64_t pty_master_ioctl_pair(struct pty_pair *p, int slot,
 		p->ctty_set = 1;
 		p->session_sid = process_get_current()->sid;
 		p->fg_pgid = process_get_current()->pgid;
-		klog_print("PTY_TIOCSCTTY_OK\n");
+		klog_smoke("PTY_TIOCSCTTY_OK");
 		return 0;
 	}
 	if (request == IR0_TIOCSPGRP)
@@ -763,6 +763,6 @@ void devfs_pty_register_nodes(void)
 		dev_pts_nodes[i].ops = &pts_ops;
 		dev_pts_nodes[i].ref_count = 0;
 		if (devfs_register_node(&dev_pts_nodes[i]) != 0)
-			klog_print("DEVFS_PTS_REGISTER_FAIL\n");
+			klog_error("DEVFS", "DEVFS_PTS_REGISTER_FAIL");
 	}
 }

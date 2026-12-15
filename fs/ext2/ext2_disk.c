@@ -1871,7 +1871,7 @@ static int ext2_disk_mount(const char *dev, const char *mount_dir)
 
 	strncpy(slot->mount_path, mount_dir, sizeof(slot->mount_path) - 1);
 	slot->in_use = 1;
-	klog_print("EXT2_MOUNT_OK\n");
+	klog_smoke("EXT2_MOUNT_OK");
 	return 0;
 }
 

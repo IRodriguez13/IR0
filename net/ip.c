@@ -305,9 +305,8 @@ static void ip_receive_handler(struct net_device *dev, const void *data,
         if (ip_rx_frag_dropped == 1U ||
             (ip_rx_frag_dropped % IP_RX_FRAG_DROP_LOG_EVERY) == 0U)
         {
-            klog_print("[IP] dropped IPv4 fragment (no reassembly), total drops=0x");
-            klog_hex64(ip_rx_frag_dropped);
-            klog_print("\n");
+            klog_info_fmt("IP", "dropped IPv4 fragment (no reassembly), total drops=%llu",
+                          (unsigned long long)ip_rx_frag_dropped);
         }
         return;
     }
@@ -327,7 +326,7 @@ static void ip_receive_handler(struct net_device *dev, const void *data,
         size_t n;
 
         n = (size_t)snprintf(line, sizeof(line),
-                             "[IP] RX ICMP: type=%d code=%d",
+                             "RX ICMP: type=%d code=%d",
                              (int)icmp_type, (int)icmp_code);
         if (icmp_type == 0)
         {
@@ -342,8 +341,7 @@ static void ip_receive_handler(struct net_device *dev, const void *data,
                          (int)icmp_id, (int)icmp_seq);
             }
         }
-        klog_print(line);
-        klog_print("\n");
+        klog_debug("IP", line);
     }
 #endif
 
@@ -462,7 +460,7 @@ int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
 
     if (dev->mtu <= sizeof(struct eth_header) + sizeof(struct ip_header))
     {
-        klog_print("IP: ip_send: MTU too small for Ethernet and IP headers\n");
+        klog_error("IP", "ip_send: MTU too small for Ethernet and IP headers");
         return -1;
     }
 

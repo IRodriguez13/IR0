@@ -552,7 +552,7 @@ int tcp_wire_send(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 	{
 		tcp_wire_out.window_ok_logged = 1;
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);
-		klog_print("F8_TCP_WIRE_WINDOW_OK\n");
+		klog_smoke("F8_TCP_WIRE_WINDOW_OK");
 	}
 	else
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);
@@ -639,11 +639,11 @@ int tcp_wire_send(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 					tcp_wire_out.reno_recovery_print_pending = 0;
 				ir0_spin_unlock_irqrestore(&tcp_lock, f);
 				if (print_dup)
-					klog_print("F8_TCP_WIRE_DUPACK_OK\n");
+					klog_smoke("F8_TCP_WIRE_DUPACK_OK");
 				if (print_sack)
-					klog_print("F8_TCP_WIRE_SACK_OK\n");
+					klog_smoke("F8_TCP_WIRE_SACK_OK");
 				if (print_reno)
-					klog_print("F8_TCP_WIRE_RENO_RECOVERY_OK\n");
+					klog_smoke("F8_TCP_WIRE_RENO_RECOVERY_OK");
 			}
 		}
 		tcp_busy_wait_ms(1);
@@ -660,9 +660,9 @@ int tcp_wire_send(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 		tcp_wire_out.rexmit_ok_logged = 1;
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);
 		if (peer_cc)
-			klog_print("F8_TCP_PEER_REXMIT_OK\n");
+			klog_smoke("F8_TCP_PEER_REXMIT_OK");
 		else
-			klog_print("F8_TCP_WIRE_REXMIT_OK\n");
+			klog_smoke("F8_TCP_WIRE_REXMIT_OK");
 	}
 	else
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);

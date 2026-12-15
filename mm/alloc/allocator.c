@@ -87,7 +87,7 @@ static inline block_header_t *get_prev_block(block_header_t *current)
 	    current_addr > (uintptr_t)allocator.heap_end)
 	{
 	#if DEBUG_MEMORY_ALLOCATOR
-		klog_print("[ALLOC] We're not in heap start");
+		klog_debug("ALLOC", "block before the heap start");
 	#endif
 
 		return NULL;
@@ -102,7 +102,7 @@ static inline block_header_t *get_prev_block(block_header_t *current)
 	    (prev_footer->is_free != 0 && prev_footer->is_free != 1))
 	{
 	#if DEBUG_MEMORY_ALLOCATOR
-		klog_print("[ALLOC] Invalid previous boundary tag");
+		klog_debug("ALLOC", "invalid previous boundary tag");
 	#endif
 
 		return NULL;
@@ -115,7 +115,7 @@ static inline block_header_t *get_prev_block(block_header_t *current)
 	    (uintptr_t)previous + previous->size != current_addr)
 	{
 	#if DEBUG_MEMORY_ALLOCATOR
-		klog_print("[ALLOC] Inconsistent previous boundary tag");
+		klog_debug("ALLOC", "inconsistent previous boundary tag");
 	#endif
 
 		return NULL;
@@ -173,7 +173,7 @@ void heap_init(void)
 	allocator.initialized = 1;
 
 #if DEBUG_MEMORY_ALLOCATOR
-	klog_print("[ALLOCATOR] Initialized\n");
+	klog_debug("ALLOC", "initialized");
 #endif
 }
 
@@ -367,7 +367,7 @@ void *heap_alloc(size_t size)
 				((char *)ptr)[i] = 0;
 
 #if DEBUG_MEMORY_ALLOCATOR
-			klog_print("[ALLOC] Memory allocated\n");
+			klog_debug("ALLOC", "allocated");
 #endif
 
 			return ptr;
@@ -377,7 +377,7 @@ void *heap_alloc(size_t size)
 	ir0_spin_unlock_irqrestore(&heap_lock, irq_flags);
 
 #if DEBUG_MEMORY_ALLOCATOR
-	klog_print("[ALLOC] FAILED: no suitable block\n");
+	klog_debug("ALLOC", "no suitable block");
 #endif
 
 	return NULL; /* Out of memory */
@@ -454,7 +454,7 @@ static int heap_free_locked(void *ptr)
 	allocator.live_allocs--;
 
 #if DEBUG_MEMORY_ALLOCATOR
-	klog_print("[FREE] Memory freed\n");
+	klog_debug("ALLOC", "freed");
 #endif
 
 	/* COALESCE WITH NEXT BLOCK (Forward)                                    */
@@ -478,7 +478,7 @@ static int heap_free_locked(void *ptr)
 		allocator.coalesce_forward_count++;
 
 #if DEBUG_MEMORY_COALESCING
-		klog_print("[COALESCE] Forward merge\n");
+		klog_debug("ALLOC", "coalesce: forward merge");
 #endif
 	}
 
@@ -506,7 +506,7 @@ static int heap_free_locked(void *ptr)
 		allocator.coalesce_backward_count++;
 
 #if DEBUG_MEMORY_COALESCING
-		klog_print("[COALESCE] Backward merge\n");
+		klog_debug("ALLOC", "coalesce: backward merge");
 #endif
 	}
 
@@ -548,14 +548,6 @@ void heap_stats(size_t *total, size_t *used, size_t *allocs)
 	if (allocs)
 		*allocs = allocator.live_allocs;
 	ir0_spin_unlock_irqrestore(&heap_lock, irq_flags);
-
-#if DEBUG_MEMORY_STATS
-	klog_print("[ALLOCATOR STATS]\n");
-	klog_print("  Stats available via debugger\n");
-	/* Detailed stats viewable via debugger: */
-	/* allocator.total_allocated, allocator.total_freed */
-	/* allocator.coalesce_forward_count, allocator.coalesce_backward_count */
-#endif
 }
 
 void heap_coalesce_stats(size_t *forward, size_t *backward)

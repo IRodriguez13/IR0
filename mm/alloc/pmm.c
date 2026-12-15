@@ -251,7 +251,7 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 		if (frame_refs)
 			kfree(frame_refs);
 #if DEBUG_PMM
-		klog_print("[PMM] CRITICAL: Failed to allocate mandatory metadata\n");
+		klog_debug("PMM", "cannot allocate the frame metadata");
 #endif
 		return -1;
 	}
@@ -283,7 +283,7 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 	pmm.initialized = 1;
 
 #if DEBUG_PMM
-	klog_print("[PMM] Initialized\n");
+	klog_debug("PMM", "initialized");
 #endif
 	return 0;
 }
@@ -337,7 +337,7 @@ uintptr_t pmm_alloc_frame(void)
 	if (ret == 0)
 	{
 #if DEBUG_PMM
-		klog_print("[PMM] FAILED: Out of physical memory\n");
+		klog_debug("PMM", "out of physical memory");
 #endif
 	}
 
@@ -383,7 +383,7 @@ void pmm_frame_put(uintptr_t phys_addr)
 	if (pmm_frame_index(phys_addr, &frame_index) != 0)
 	{
 #if DEBUG_PMM
-		klog_print("[PMM] WARN: Invalid address in put\n");
+		klog_debug("PMM", "put: invalid address");
 #endif
 		return;
 	}
@@ -428,7 +428,7 @@ void pmm_frame_put(uintptr_t phys_addr)
 	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
 
 #if DEBUG_PMM
-	klog_print("[PMM] Freed frame\n");
+	klog_debug("PMM", "frame freed");
 #endif
 }
 
@@ -524,11 +524,6 @@ void pmm_stats(size_t *total_frames, size_t *used_frames, size_t *free_frames)
 		*free_frames = pmm.total_frames - pmm.used_frames;
 
 	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-
-#if DEBUG_PMM
-	klog_print("[PMM STATS]\n");
-	klog_print("  Stats available via debugger\n");
-#endif
 }
 
 void pmm_owner_audit(uint64_t *orphan_frames, uint64_t *double_free,

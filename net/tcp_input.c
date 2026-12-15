@@ -120,9 +120,9 @@ void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 				tcp_wire_out.sack_print_pending = 0;
 			ir0_spin_unlock_irqrestore(&tcp_lock, f);
 			if (print_cwnd)
-				klog_print("F8_TCP_WIRE_CWND_OK\n");
+				klog_smoke("F8_TCP_WIRE_CWND_OK");
 			if (print_sack)
-				klog_print("F8_TCP_WIRE_SACK_OK\n");
+				klog_smoke("F8_TCP_WIRE_SACK_OK");
 			if (wake)
 				(void)poll_wake_check_nosched();
 		}

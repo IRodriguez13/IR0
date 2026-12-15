@@ -93,7 +93,7 @@ void devtmpfs_create_node(devfs_node_t *node)
     if (vfs_kern_mknod(path, S_IFCHR | (node->entry.mode & 07777),
                        node->entry.rdev, node->entry.uid,
                        node->entry.gid) != 0)
-        klog_print("DEVTMPFS_NODE_FAIL\n");
+        klog_error("DEVFS", "DEVTMPFS_NODE_FAIL");
 }
 
 void devtmpfs_delete_node(devfs_node_t *node)
@@ -206,7 +206,7 @@ int devfs_register_node(devfs_node_t *node)
         return -1;
     if (devfs_find_node_by_id(node->entry.device_id))
     {
-        klog_print("DEVFS_DUP_DEVICE_ID\n");
+        klog_error("DEVFS", "DEVFS_DUP_DEVICE_ID");
         return -EEXIST;
     }
     /* A node with no Linux number gets one from the local-use majors. */
@@ -250,7 +250,7 @@ static int devfs_register_node_checked(devfs_node_t *node)
     int rc = devfs_register_node(node);
 
     if (rc != 0)
-        klog_print("DEVFS_INIT_REGISTER_FAIL\n");
+        klog_error("DEVFS", "DEVFS_INIT_REGISTER_FAIL");
     return rc;
 }
 
