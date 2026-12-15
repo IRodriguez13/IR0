@@ -195,7 +195,7 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
  * CPU time in ns: the tick charges whole ticks to the running task
  * (utime or stime). A process clock sums the whole thread group of @self,
  * a thread clock only @self; @user_only reads CPUCLOCK_VIRT (utime), else
- * PROF/SCHED (utime + stime).
+ * PROF/SCHED (utime + stime). Registry lock held.
  */
 static uint64_t cputime_ns(const process_t *self, int whole_group, int user_only)
 {
@@ -229,28 +229,32 @@ static uint64_t cputime_ns(const process_t *self, int whole_group, int user_only
 static int cpu_clock_ns(int clock_id, uint64_t *ns)
 {
 	const process_t *task = process_get_current();
-	int thread;
-	pid_t pid;
+	int whole_group = clock_id == CLOCK_PROCESS_CPUTIME_ID;
+	int user_only = 0;
+	uint64_t flags;
+	pid_t pid = 0;
+	int ret = 0;
 
-	if (clock_id == CLOCK_PROCESS_CPUTIME_ID ||
-	    clock_id == CLOCK_THREAD_CPUTIME_ID)
+	if (clock_id != CLOCK_PROCESS_CPUTIME_ID &&
+	    clock_id != CLOCK_THREAD_CPUTIME_ID)
 	{
-		*ns = cputime_ns(task, clock_id == CLOCK_PROCESS_CPUTIME_ID, 0);
-		return 0;
-	}
-	if (clock_id >= 0 || (clock_id & CPUCLOCK_CLOCK_MASK) >= CPUCLOCK_MAX)
-		return -EINVAL;
-	thread = (clock_id & CPUCLOCK_PERTHREAD_MASK) != 0;
-	pid = (pid_t)~(clock_id >> 3);
-	if (pid != 0)
-	{
-		task = process_find_by_pid(pid);
-		if (!task || (thread && task->tgid != process_get_current()->tgid))
+		if (clock_id >= 0 ||
+		    (clock_id & CPUCLOCK_CLOCK_MASK) >= CPUCLOCK_MAX)
 			return -EINVAL;
+		whole_group = !(clock_id & CPUCLOCK_PERTHREAD_MASK);
+		user_only = (clock_id & CPUCLOCK_CLOCK_MASK) == CPUCLOCK_VIRT;
+		pid = (pid_t)~(clock_id >> 3);
 	}
-	*ns = cputime_ns(task, !thread,
-			 (clock_id & CPUCLOCK_CLOCK_MASK) == CPUCLOCK_VIRT);
-	return 0;
+	flags = process_registry_lock();
+	if (pid != 0)
+		task = find_task_by_vpid(pid);
+	if (!task ||
+	    (!whole_group && task->tgid != process_get_current()->tgid))
+		ret = -EINVAL;
+	else
+		*ns = cputime_ns(task, whole_group, user_only);
+	process_registry_unlock(flags);
+	return ret;
 }
 
 /* CPU time of the thread group and of its reaped children, in ticks. */
@@ -267,8 +271,10 @@ struct group_cputime
 static void group_cputime(const process_t *self, struct group_cputime *t)
 {
 	const process_t *p;
+	uint64_t flags;
 
 	memset(t, 0, sizeof(*t));
+	flags = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 	{
 		if (p->tgid != self->tgid)
@@ -280,6 +286,7 @@ static void group_cputime(const process_t *self, struct group_cputime *t)
 		t->nvcsw += p->nvcsw;
 		t->nivcsw += p->nivcsw;
 	}
+	process_registry_unlock(flags);
 }
 
 /* times(2): clock_t in USER_HZ; returns clock ticks since boot. */

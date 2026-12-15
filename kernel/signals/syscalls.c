@@ -364,15 +364,37 @@ static void sender_info(siginfo_t *info, int sig, int code)
 static int64_t send_specific(pid_t tgid, pid_t tid, int sig,
 			     const siginfo_t *info)
 {
-	process_t *p = process_find_by_pid(tid);
+	uint64_t flags = process_registry_lock();
+	process_t *p = find_task_by_vpid(tid);
+	int64_t ret = 0;
 
 	if (!p || (tgid > 0 && p->tgid != tgid))
-		return -ESRCH;
-	if (!kill_permitted(p))
-		return -EPERM;
-	if (sig == 0)
-		return 0;
-	return send_sig_info(sig, info, p, 0);
+		ret = -ESRCH;
+	else if (!kill_permitted(p))
+		ret = -EPERM;
+	else if (sig != 0)
+		ret = send_signal_locked(sig, info, p, 0);
+	process_registry_unlock(flags);
+	return ret;
+}
+
+/* Linux kill_proc_info(): the same for the whole process @pid is in. */
+static int64_t kill_proc_info(int sig, const siginfo_t *info, pid_t pid)
+{
+	uint64_t flags = process_registry_lock();
+	process_t *p = find_task_by_vpid(pid);
+	int64_t ret = 0;
+
+	if (!p)
+		ret = -ESRCH;
+	else if (sig < 0 || sig > _NSIG)
+		ret = -EINVAL;
+	else if (!kill_permitted(p))
+		ret = -EPERM;
+	else if (sig != 0)
+		ret = send_signal_locked(sig, info, p, 1);
+	process_registry_unlock(flags);
+	return ret;
 }
 
 /*
@@ -424,7 +446,6 @@ static int64_t sigqueue_info_from_user(siginfo_t *info, const siginfo_t *uinfo,
 int64_t sys_rt_sigqueueinfo(pid_t pid, int sig, const siginfo_t *uinfo)
 {
 	siginfo_t info;
-	process_t *p;
 	int64_t ret;
 
 	if (!process_get_current())
@@ -432,16 +453,7 @@ int64_t sys_rt_sigqueueinfo(pid_t pid, int sig, const siginfo_t *uinfo)
 	ret = sigqueue_info_from_user(&info, uinfo, sig, pid);
 	if (ret != 0)
 		return ret;
-	p = pid > 0 ? process_find_by_pid(pid) : NULL;
-	if (!p)
-		return -ESRCH;
-	if (sig < 0 || sig > _NSIG)
-		return -EINVAL;
-	if (!kill_permitted(p))
-		return -EPERM;
-	if (sig == 0)
-		return 0;
-	return send_sig_info(sig, &info, p, 1);
+	return pid > 0 ? kill_proc_info(sig, &info, pid) : -ESRCH;
 }
 
 /* sys_rt_tgsigqueueinfo - Linux rt_tgsigqueueinfo(2): to one thread. */
@@ -471,12 +483,12 @@ int64_t sys_rt_tgsigqueueinfo(pid_t tgid, pid_t tid, int sig,
 int64_t sys_kill(pid_t pid, int signal)
 {
 	siginfo_t info;
-	process_t *target;
 	process_t *scan;
 	pid_t pgid;
 	process_t *self = NULL;
 	int count = 0;
 	int sent = 0;
+	uint64_t flags;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -485,20 +497,11 @@ int64_t sys_kill(pid_t pid, int signal)
 	sender_info(&info, signal, SI_USER);
 
 	if (pid > 0)
-	{
-		target = process_find_by_pid(pid);
-		if (!target)
-			return -ESRCH;
-		if (!kill_permitted(target))
-			return -EPERM;
-		if (signal == 0)
-			return 0;
-		return send_sig_info(signal, &info, target, 1);
-	}
-
+		return kill_proc_info(signal, &info, pid);
 	if (pid == INT32_MIN)
 		return -ESRCH;
 	pgid = (pid == 0) ? process_get_current()->pgid : -pid;
+	flags = process_registry_lock();
 	for (scan = process_list; scan; scan = scan->next)
 	{
 		/* One delivery per process: its threads share the pgid. */
@@ -521,7 +524,7 @@ int64_t sys_kill(pid_t pid, int signal)
 			continue;
 		}
 		/* A zombie still counts and takes the signal as a no-op (Linux). */
-		if (signal == 0 || send_sig_info(signal, &info, scan, 1) == 0)
+		if (signal == 0 || send_signal_locked(signal, &info, scan, 1) == 0)
 			sent++;
 	}
 
@@ -529,11 +532,12 @@ int64_t sys_kill(pid_t pid, int signal)
 	 * kill(-1) succeeds once any process qualified, even if permission was
 	 * refused for all of them; a process group needs one delivery.
 	 */
+	if (self && (signal == 0 ||
+		     send_signal_locked(signal, &info, self, 1) == 0))
+		sent++;
+	process_registry_unlock(flags);
 	if (count == 0)
 		return -ESRCH;
-	if (self && (signal == 0 ||
-		     send_sig_info(signal, &info, self, 1) == 0))
-		sent++;
 	if (sent == 0 && pid != -1)
 		return -EPERM;
 	return 0;

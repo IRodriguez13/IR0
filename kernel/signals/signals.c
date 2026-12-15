@@ -769,9 +769,9 @@ static process_t *signal_live_thread(const process_t *t)
  * keeps @t and its thread group in place, also for an interrupt handler
  * that runs while another CPU forks or reaps.
  */
-static int __send_sig_info(int sig, const siginfo_t *info, process_t *t,
-			   int group)
+int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 {
+	siginfo_t kinfo;
 	struct sigpending_user *spare = NULL;
 	struct sigqueue *q;
 	struct sigqueue **list;
@@ -781,8 +781,15 @@ static int __send_sig_info(int sig, const siginfo_t *info, process_t *t,
 	int override;
 	int ret;
 
-	if (!t || !valid_signal(sig) || !info)
+	if (!t || !valid_signal(sig))
 		return -EINVAL;
+	if (!info)
+	{
+		memset(&kinfo, 0, sizeof(kinfo));
+		kinfo.si_signo = sig;
+		kinfo.si_code = SI_KERNEL;
+		info = &kinfo;
+	}
 	/*
 	 * An ended leader keeps the process's pid while other threads run: one
 	 * of them takes the signal. A dead group takes it as a no-op (Linux).
@@ -890,20 +897,10 @@ static int __send_sig_info(int sig, const siginfo_t *info, process_t *t,
 int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 {
 	uint64_t flags = process_registry_lock();
-	int ret = __send_sig_info(sig, info, t, group);
+	int ret = send_signal_locked(sig, info, t, group);
 
 	process_registry_unlock(flags);
 	return ret;
-}
-
-int send_signal_locked(process_t *t, int signal)
-{
-	siginfo_t info;
-
-	memset(&info, 0, sizeof(info));
-	info.si_signo = signal;
-	info.si_code = SI_KERNEL;
-	return __send_sig_info(signal, &info, t, 1);
 }
 
 /**
@@ -921,7 +918,7 @@ int send_signal(int pid, int signal)
 	proc = find_task_by_vpid(pid);
 	/* kill(pid, 0) only asks whether the task exists. */
 	if (proc)
-		ret = signal == 0 || send_signal_locked(proc, signal) == 0 ? 0 : -1;
+		ret = signal == 0 || send_signal_locked(signal, NULL, proc, 1) == 0 ? 0 : -1;
 	process_registry_unlock(flags);
 	return ret;
 }
@@ -941,7 +938,7 @@ int send_signal_pgrp(int32_t pgid, int signal)
 		/* One delivery per process: its threads share the pgid. */
 		if ((int32_t)p->pgid != pgid || p->task.pid != p->tgid)
 			continue;
-		if (signal == 0 || send_signal_locked(p, signal) == 0)
+		if (signal == 0 || send_signal_locked(signal, NULL, p, 1) == 0)
 			n++;
 	}
 	process_registry_unlock(flags);
@@ -1129,7 +1126,7 @@ static void do_signal_stop(process_t *p, int sig)
 	parent = p->ppid > 0 ? find_task_by_vpid(p->ppid) : NULL;
 	if (parent && parent->sighand &&
 	    !(parent->sighand->sa_flags[SIGCHLD] & SA_NOCLDSTOP))
-		(void)send_signal_locked(parent, SIGCHLD);
+		(void)send_signal_locked(SIGCHLD, NULL, parent, 1);
 	if (parent)
 		process_wait_wake_blocked_parent(parent, p);
 	process_registry_unlock(flags);

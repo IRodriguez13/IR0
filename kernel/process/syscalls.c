@@ -276,6 +276,7 @@ int64_t sys_setsid(void)
 {
 	process_t *t;
 	pid_t pid;
+	uint64_t flags;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -285,6 +286,7 @@ int64_t sys_setsid(void)
 	if (process_get_current()->sid == pid)
 		return -EPERM;
 
+	flags = process_registry_lock();
 	for (t = process_list; t; t = t->next)
 	{
 		if (t->tgid != pid)
@@ -292,21 +294,24 @@ int64_t sys_setsid(void)
 		t->sid = pid;
 		t->pgid = pid;
 	}
+	process_registry_unlock(flags);
 	return (int64_t)pid;
 }
 
 int64_t sys_getsid(pid_t pid)
 {
 	process_t *target;
+	uint64_t flags;
+	int64_t ret = -ESRCH;
 
 	if (!process_get_current())
 		return -ESRCH;
-
-	target = (pid == 0) ? process_get_current() : process_find_by_pid(pid);
-	if (!target)
-		return -ESRCH;
-
-	return (int64_t)target->sid;
+	flags = process_registry_lock();
+	target = pid ? find_task_by_vpid(pid) : process_get_current();
+	if (target)
+		ret = target->sid;
+	process_registry_unlock(flags);
+	return ret;
 }
 
 /*
@@ -372,6 +377,7 @@ static int set_one_prio(process_t *target, int prio)
 int64_t sys_setpriority(int which, int who, int prio)
 {
 	process_t *p;
+	uint64_t flags;
 	int error = -ESRCH;
 	int rc;
 
@@ -385,6 +391,7 @@ int64_t sys_setpriority(int which, int who, int prio)
 	if (prio > 19)
 		prio = 19;
 
+	flags = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 	{
 		if (!prio_who_matches(p, which, who))
@@ -393,6 +400,7 @@ int64_t sys_setpriority(int which, int who, int prio)
 		if (error == -ESRCH || rc != 0)
 			error = rc;
 	}
+	process_registry_unlock(flags);
 	return error;
 }
 
@@ -414,13 +422,17 @@ static uint64_t sched_online_mask(void)
 	return n >= 64 ? ~0ULL : (1ULL << n) - 1;
 }
 
-/* @pid 0 is the caller; another task needs its owner's euid or root. */
+/*
+ * The task @pid names, referenced; 0 is the caller. To @set another one takes
+ * its owner's euid or root.
+ */
 static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
 {
-	process_t *p = pid ? process_find_by_pid(pid) : process_get_current();
+	process_t *p = find_get_task_by_vpid(
+		pid ? pid : process_get_current()->task.pid);
 
 	*err = 0;
-	if (pid < 0 || !p)
+	if (!p)
 	{
 		*err = -ESRCH;
 		return NULL;
@@ -428,6 +440,7 @@ static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
 	if (set && p != process_get_current() && process_get_current()->euid != 0 &&
 	    process_get_current()->euid != p->euid && process_get_current()->euid != p->uid)
 	{
+		put_task_struct(p);
 		*err = -EPERM;
 		return NULL;
 	}
@@ -444,7 +457,7 @@ int64_t sys_sched_getaffinity(pid_t pid, unsigned int len, void *mask)
 	uint64_t online = sched_online_mask();
 	uint64_t kmask;
 	int64_t err;
-	process_t *p;
+	process_t *p __free(put_task) = NULL;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -468,7 +481,7 @@ int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
 {
 	uint64_t kmask = 0;
 	int64_t err;
-	process_t *p;
+	process_t *p __free(put_task) = NULL;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -516,6 +529,7 @@ int64_t sys_sched_yield(void)
 int64_t sys_getpriority(int which, int who)
 {
 	process_t *p;
+	uint64_t flags;
 	int64_t best = -ESRCH;
 
 	if (!process_get_current())
@@ -524,6 +538,7 @@ int64_t sys_getpriority(int which, int who)
 		return -EINVAL;
 
 	/* The highest priority (lowest nice) among the matches. */
+	flags = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 	{
 		if (!prio_who_matches(p, which, who))
@@ -531,39 +546,33 @@ int64_t sys_getpriority(int which, int who)
 		if (20 - (int)p->sched_nice > best)
 			best = 20 - (int)p->sched_nice;
 	}
+	process_registry_unlock(flags);
 	return best;
 }
 
 int64_t sys_getpgid(pid_t pid)
 {
 	process_t *target;
+	uint64_t flags;
+	int64_t ret = -ESRCH;
 
 	if (!process_get_current())
 		return -ESRCH;
-
-	target = (pid == 0) ? process_get_current() : process_find_by_pid(pid);
-	if (!target)
-		return -ESRCH;
-
-	return (int64_t)target->pgid;
+	flags = process_registry_lock();
+	target = pid ? find_task_by_vpid(pid) : process_get_current();
+	if (target)
+		ret = target->pgid;
+	process_registry_unlock(flags);
+	return ret;
 }
 
-int64_t sys_setpgid(pid_t pid, pid_t pgid)
+/* setpgid(2) for process @pid of the caller @self; registry lock held. */
+static int64_t do_setpgid(pid_t self, pid_t pid, pid_t pgid)
 {
 	process_t *target;
 	process_t *t;
-	pid_t self;
 
-	if (!process_get_current())
-		return -ESRCH;
-
-	self = process_get_current()->tgid;
-	if (pid == 0)
-		pid = self;
-	if (pgid < 0)
-		return -EINVAL;
-
-	target = process_find_by_pid(pid);
+	target = find_task_by_vpid(pid);
 	if (!target)
 		return -ESRCH;
 
@@ -612,6 +621,24 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 			t->pgid = pgid;
 	}
 	return 0;
+}
+
+int64_t sys_setpgid(pid_t pid, pid_t pgid)
+{
+	uint64_t flags;
+	int64_t ret;
+	pid_t self;
+
+	if (!process_get_current())
+		return -ESRCH;
+
+	self = process_get_current()->tgid;
+	if (pgid < 0)
+		return -EINVAL;
+	flags = process_registry_lock();
+	ret = do_setpgid(self, pid ? pid : self, pgid);
+	process_registry_unlock(flags);
+	return ret;
 }
 
 /* Exit, reboot, and identity getters/setters. */

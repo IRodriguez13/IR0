@@ -282,8 +282,6 @@ _Static_assert(IR0_UCONTEXT_MCONTEXT_OFF + sizeof(struct sigcontext) ==
  * Returns: 0 on success, -1 on error
  */
 int send_signal(int pid, int signal);
-/* The same for task @t, with the registry lock held. */
-int send_signal_locked(process_t *t, int signal);
 
 /**
  * send_sig_info - Queue @sig with @info (Linux send_sig_info() and
@@ -298,6 +296,8 @@ int send_signal_locked(process_t *t, int signal);
  * sigqueue cannot be queued.
  */
 int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group);
+/* The same with the registry lock held; @info NULL is the kernel's (SI_KERNEL). */
+int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group);
 
 /*
  * Signal state of a new task: nothing pending; with CLONE_THREAD it joins

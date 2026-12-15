@@ -26,7 +26,8 @@ static void process_send_pdeathsig(const process_t *dying)
 		/* Its pid is free for another thread from now on. */
 		child->parent_tid = child->ppid;
 		if (process_is_alive(child) && valid_signal(child->pdeathsig))
-			(void)send_signal_locked(child, child->pdeathsig);
+			(void)send_signal_locked(child->pdeathsig, NULL,
+						 child, 1);
 	}
 }
 
@@ -36,7 +37,7 @@ static void process_send_pdeathsig(const process_t *dying)
  */
 static void process_notify_parent(process_t *parent, process_t *child)
 {
-	(void)send_signal_locked(parent, SIGCHLD);
+	(void)send_signal_locked(SIGCHLD, NULL, parent, 1);
 	process_wait_wake_blocked_parent(parent, child);
 }
 

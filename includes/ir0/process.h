@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <ir0/cleanup.h>
 #include <ir0/task.h>
 #include <ir0/syscall_frame.h>
 #include <ir0/signals.h>
@@ -756,6 +757,8 @@ void put_task_struct(process_t *p);
 
 /* Linux find_get_task_by_vpid(): the task with @pid, referenced, or NULL. */
 process_t *find_get_task_by_vpid(pid_t pid);
+/* __free(put_task): drop the reference when the scope ends. */
+DEFINE_FREE(put_task, process_t *, if (_T) put_task_struct(_T))
 
 /*
  * process_free_released - Release the dead tasks that are off every CPU
