@@ -15,6 +15,7 @@
 struct ir0_swap_area
 {
 	int used;
+	int draining; /* swapoff: no new slot (Linux !SWP_WRITEOK) */
 	int kind;
 	int prio;
 	char path[256];

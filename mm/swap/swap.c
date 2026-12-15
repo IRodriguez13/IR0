@@ -185,15 +185,22 @@ int ir0_swap_area_remove(const char *path)
 	{
 		if (!g_areas[i].used || strcmp(g_areas[i].path, path) != 0)
 			continue;
+		if (g_areas[i].draining)
+		{
+			ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
+			return -EBUSY;
+		}
 		if (g_areas[i].inuse != 0)
 		{
+			g_areas[i].draining = 1;
 			ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
 			rc = ir0_swap_drain_area(i);
 			irq_flags = ir0_spin_lock_irqsave(&swap_area_lock);
-			if (rc < 0 && g_areas[i].inuse != 0)
+			if (g_areas[i].inuse != 0)
 			{
+				g_areas[i].draining = 0;
 				ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
-				return rc;
+				return rc < 0 ? rc : -EBUSY;
 			}
 		}
 		area_free_meta(&g_areas[i]);
@@ -238,7 +245,7 @@ int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset)
 	irq_flags = ir0_spin_lock_irqsave(&swap_area_lock);
 	for (i = 0; i < IR0_SWAP_MAX_AREAS; i++)
 	{
-		if (!g_areas[i].used)
+		if (!g_areas[i].used || g_areas[i].draining)
 			continue;
 		if (best == IR0_SWAP_MAX_AREAS || g_areas[i].prio > best_prio)
 		{
