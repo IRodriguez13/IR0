@@ -183,16 +183,13 @@
     },
     "TIMER": {
       "name": "Timer Drivers",
-      "description": "Timer drivers including PIT, HPET, LAPIC, and RTC (x86-64) or ARM timer. Required for system timing.",
+      "description": "Timer drivers: PIT and CMOS RTC (x86-64). Required for system timing.",
       "required": false,
       "architectures": ["x86-64", "arm32"],
       "files": {
         "x86-64": [
           "drivers/timer/pit/pit.c",
-          "drivers/timer/clock_system.c",
-          "drivers/timer/rtc/rtc.c",
-          "drivers/timer/hpet/hpet.c",
-          "drivers/timer/hpet/find_hpet.c"
+          "drivers/rtc/rtc_cmos.c"
         ],
         "arm32": []
       },

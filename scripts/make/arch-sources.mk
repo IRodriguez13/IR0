@@ -62,7 +62,7 @@ ARM64_BACKEND_OBJS = \
 	arch/arm64/sources/early.o \
 	arch/arm64/sources/timer.o \
 	arch/arm64/sources/smpboot.o \
-	drivers/rtc/rtc.o \
+	drivers/rtc/rtc_pl031.o \
 	arch/arm64/sources/vdso.o \
 	arch/arm64/sources/mm_ops.o \
 	arch/arm64/sources/dma.o \

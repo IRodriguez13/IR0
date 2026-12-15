@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# PC platform devices (x86-64): i8259 PIC, i8042 PS/2, PIT, HPET, local
+# PC platform devices (x86-64): i8259 PIC, i8042 PS/2, PIT, local
 # APIC, ACPI power management, CMOS RTC, 16550 COM ports, PC speaker, ISA
 # sound and DMA, ATA, and the PCI devices probed through configuration
 # mechanism #1 (AHCI, NVMe, NICs, USB host, virtio-9p). Their boot entries
@@ -15,12 +15,10 @@ PLATFORM_OBJS = \
 	drivers/input/ps2_set1.o \
 	drivers/input/ps2_mouse_pkt.o \
 	drivers/timer/pit/pit.o \
-	drivers/timer/hpet/hpet.o \
-	drivers/timer/hpet/find_hpet.o \
-	drivers/timer/acpi/acpi_pm.o \
+	drivers/acpi/acpi_pm.o \
 	drivers/serial/serial.o \
 	drivers/tty/tty_drivers_pc.o \
-	drivers/timer/rtc/rtc.o \
+	drivers/rtc/rtc_cmos.o \
 	drivers/storage/ahci.o \
 	drivers/storage/nvme.o \
 	drivers/virtio/virtio_9p_pci.o

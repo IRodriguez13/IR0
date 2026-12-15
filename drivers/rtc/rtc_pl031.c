@@ -6,7 +6,7 @@
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
- * File: rtc.c
+ * File: rtc_pl031.c
  * Description: ARM64 wall-clock provider: the ARM PL031 real-time clock the
  *              devicetree describes (QEMU virt). Boards without one report
  *              -ENODEV and CLOCK_REALTIME stays boot-relative.
