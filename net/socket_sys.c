@@ -19,6 +19,7 @@
 #include <ir0/process.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
+#include <ir0/fd_resource.h>
 #include <ir0/fcntl.h>
 #include <ir0/kmem.h>
 #include <ir0/net.h>
@@ -1157,48 +1158,12 @@ int64_t sys_socketpair(int domain, int type, int protocol, int *sv)
 	return 0;
 }
 
+/* Drop a descriptor in flight that no process received. */
 static void scm_rights_dtor(void *entry, size_t sz)
 {
-	fd_entry_t *e = (fd_entry_t *)entry;
-
 	(void)sz;
-	if (!e || !e->in_use)
-		return;
-	if (e->is_pipe && e->vfs_file)
-		pipe_fd_entry_release_refs((pipe_t *)e->vfs_file, e);
-	else if (e->is_socket && e->vfs_file)
-	{
-		if (sock_stream_is(e->vfs_file))
-			sock_stream_release((struct sock_stream *)e->vfs_file);
-		else if (sock_icmp_is(e->vfs_file))
-			sock_icmp_release((struct sock_icmp *)e->vfs_file);
-		else if (!sock_stream_is_slot(e->vfs_file))
-			sock_udp_release((struct sock_udp *)e->vfs_file);
-	}
-	else if (e->is_devfs)
-	{
-		devfs_node_t *node = fd_entry_devfs_node(e);
-
-		if (e->vfs_file &&
-		    devfs_is_ptmx_device(e->dev_device_id))
-		{
-			devfs_pty_master_release_vfs(e->vfs_file);
-			e->vfs_file = NULL;
-		}
-		else if (e->vfs_file &&
-		    devfs_node_wants_text_snap(e->dev_device_id))
-		{
-			devfs_text_snap_release((devfs_text_snap_t *)e->vfs_file);
-			e->vfs_file = NULL;
-		}
-		if (node)
-			devfs_close_node(node);
-	}
-	else if (e->is_memfd && e->vfs_file)
-		ir0_memfd_release((struct ir0_memfd *)e->vfs_file);
-	else if (e->vfs_file)
-		vfs_close((struct vfs_file *)e->vfs_file);
-	memset(e, 0, sizeof(*e));
+	(void)fd_resource_release((fd_entry_t *)entry);
+	memset(entry, 0, sizeof(fd_entry_t));
 }
 
 static void scm_rights_ensure_dtor(void)
@@ -1212,45 +1177,20 @@ static void scm_rights_ensure_dtor(void)
 	}
 }
 
+/* Take one more reference to @srcfd's open file, as dup(2) does. */
 static int scm_clone_fd_entry(fd_entry_t *dst, int srcfd)
 {
 	fd_entry_t *tab = get_process_fd_table();
+	int ret;
 
 	if (!tab || srcfd < 0 || srcfd >= ir0_fd_span() || !tab[srcfd].in_use)
 		return -EBADF;
 	*dst = tab[srcfd];
 	dst->fd_flags = 0;
-	if (dst->is_pipe && dst->vfs_file)
-		pipe_fd_entry_acquire_refs(dst);
-	else if (dst->is_socket && dst->vfs_file)
-	{
-		if (sock_stream_is(dst->vfs_file))
-			sock_stream_acquire((struct sock_stream *)dst->vfs_file);
-		else if (sock_icmp_is(dst->vfs_file))
-			sock_icmp_acquire((struct sock_icmp *)dst->vfs_file);
-		else if (!sock_stream_is_slot(dst->vfs_file))
-			sock_udp_acquire((struct sock_udp *)dst->vfs_file);
-	}
-	else if (dst->is_devfs)
-	{
-		devfs_node_t *node = fd_entry_devfs_node(dst);
-
-		if (node)
-			node->ref_count++;
-		if (dst->vfs_file &&
-		    devfs_is_ptmx_device(dst->dev_device_id))
-			devfs_pty_master_dup_vfs(dst->vfs_file);
-		else if (devfs_is_pts_device(dst->dev_device_id))
-			devfs_pty_slave_dup_device(dst->dev_device_id);
-		else if (dst->vfs_file &&
-		    devfs_node_wants_text_snap(dst->dev_device_id))
-			devfs_text_snap_acquire((devfs_text_snap_t *)dst->vfs_file);
-	}
-	else if (dst->is_memfd && dst->vfs_file)
-		ir0_memfd_acquire((struct ir0_memfd *)dst->vfs_file);
-	else if (dst->vfs_file)
-		vfs_file_acquire((struct vfs_file *)dst->vfs_file);
-	return 0;
+	ret = fd_resource_acquire(dst);
+	if (ret != 0)
+		memset(dst, 0, sizeof(*dst));
+	return ret;
 }
 
 static int scm_install_fd_entry(const fd_entry_t *src)

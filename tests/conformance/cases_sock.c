@@ -11,6 +11,7 @@
 
 #include "conf.h"
 
+#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -228,5 +229,75 @@ int sock_dgram_bound_sendto(void)
 	EXPECT(S6(SYS_recvfrom, s, buf, sizeof(buf), 0, 0, 0), 5);
 	CHECK(rt_memeq(buf, "dgram", 5));
 	EXPECT_ERR(S6(SYS_sendto, c, "x", 1, 0, 0, 0), ENOTCONN);
+	return CONF_PASS;
+}
+
+/* Send @fd over @sv[0], close it here, and return the descriptor received. */
+static long pass_fd(const int *sv, long fd)
+{
+	union
+	{
+		struct cmsghdr hdr;
+		char buf[CMSG_SPACE(sizeof(int))];
+	} ctl = { .buf = { 0 } };
+	char byte = 'r';
+	struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
+	struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+			      .msg_control = ctl.buf,
+			      .msg_controllen = sizeof(ctl.buf) };
+	long r;
+
+	ctl.hdr.cmsg_len = CMSG_LEN(sizeof(int));
+	ctl.hdr.cmsg_level = SOL_SOCKET;
+	ctl.hdr.cmsg_type = SCM_RIGHTS;
+	*(int *)CMSG_DATA(&ctl.hdr) = (int)fd;
+	r = S3(SYS_sendmsg, sv[0], &msg, 0);
+	if (r != 1)
+		return r < 0 ? r : -EIO;
+	(void)S1(SYS_close, fd);
+	ctl.hdr.cmsg_len = 0;
+	msg.msg_controllen = sizeof(ctl.buf);
+	r = S3(SYS_recvmsg, sv[1], &msg, 0);
+	if (r != 1)
+		return r < 0 ? r : -EIO;
+	return ctl.hdr.cmsg_type == SCM_RIGHTS &&
+	       ctl.hdr.cmsg_len == CMSG_LEN(sizeof(int)) ?
+		*(int *)CMSG_DATA(&ctl.hdr) : -EIO;
+}
+
+/* A passed descriptor keeps its eventfd alive once the sender closed it. */
+int sock_scm_rights_eventfd(void)
+{
+	unsigned long v = 7, got = 0;
+	int sv[2];
+	long fd;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	OK(fd, S2(SYS_eventfd2, 0, 0));
+	OK(fd, pass_fd(sv, fd));
+	EXPECT(S3(SYS_write, fd, &v, sizeof(v)), sizeof(v));
+	EXPECT(S3(SYS_read, fd, &got, sizeof(got)), sizeof(got));
+	CHECK(got == 7);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* The same for an epoll instance, with the watch it holds. */
+int sock_scm_rights_epoll(void)
+{
+	struct epoll_event ev = { .events = EPOLLIN, .data.u64 = 42 };
+	struct epoll_event out;
+	unsigned long v = 1;
+	int sv[2];
+	long ep, efd;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	OK(efd, S2(SYS_eventfd2, 0, 0));
+	OK(ep, S1(SYS_epoll_create1, 0));
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, &ev), 0);
+	OK(ep, pass_fd(sv, ep));
+	EXPECT(S3(SYS_write, efd, &v, sizeof(v)), sizeof(v));
+	EXPECT(S6(SYS_epoll_pwait, ep, &out, 1, 1000, 0, 8), 1);
+	CHECK(out.data.u64 == 42);
 	return CONF_PASS;
 }
