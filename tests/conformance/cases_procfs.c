@@ -766,3 +766,17 @@ int procfs_stat_intr_excludes_faults(void)
 	(void)S2(SYS_munmap, map, pages * RT_PAGE);
 	return CONF_PASS;
 }
+
+/*
+ * pid 1 is init, a process of user space, however many idle tasks the
+ * kernel made before it (Linux gives them all pid 0).
+ */
+int procfs_pid1_is_init(void)
+{
+	long len;
+
+	ensure_proc();
+	OK(len, slurp("/proc/1/cmdline"));
+	CHECK(len > 0);
+	return CONF_PASS;
+}

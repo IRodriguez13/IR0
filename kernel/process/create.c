@@ -27,7 +27,9 @@
  * call spawn() internally.
  *
  * __create_task() builds and publishes the task without queueing it; the
- * caller says whether it is the idle task, never its name.
+ * caller says whether it is the idle task, never its name. Every CPU's idle
+ * task has pid 0 and is in no list (Linux init_idle_pids()): the first pid
+ * handed out is init's, however many CPUs came up before it.
  */
 static process_t *__create_task(void (*entry)(void), const char *name,
 				process_mode_t mode, int idle)
@@ -67,7 +69,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	/* RLIMIT_AS remains unlimited soft/hard. */
 
 	/* Basic process setup */
-	proc->task.pid = process_get_next_pid();
+	proc->task.pid = idle ? 0 : process_get_next_pid();
 	if (proc->task.pid < 0)
 	{
 		kfree(proc);
@@ -247,7 +249,8 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	}
 
 	/* Publish only after the process owns all mandatory resources. */
-	process_registry_insert(proc);
+	if (!idle)
+		process_registry_insert(proc);
 	return proc;
 
 fail_proc:
