@@ -24,10 +24,15 @@ int serial_line_reaches_console(void)
 	struct pollfd pfd = { 0, POLLIN, 0 };
 	struct timespec ts = { 20, 0 };
 	char buf[32];
+	long t0;
 	long n;
 
 	rt_puts("IR0_SERIAL_INPUT_READY\n");
+	t0 = rt_now_ms();
 	EXPECT(S5(SYS_ppoll, &pfd, 1, &ts, 0, 0), 1);
+	/* The harness types the line at once: the poll wakes on it. */
+	rt_diag("woke_after_ms", rt_now_ms() - t0);
+	CHECK(rt_now_ms() - t0 < 5000);
 	n = S3(SYS_read, 0, buf, sizeof(buf));
 	EXPECT(n, (long)(sizeof(SERIAL_LINE) - 1));
 	CHECK(rt_memeq(buf, SERIAL_LINE, sizeof(SERIAL_LINE) - 1));

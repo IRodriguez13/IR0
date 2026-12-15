@@ -32,6 +32,7 @@
 #include <ir0/clock_wait.h>
 #include <string.h>
 #include <ir0/spinlock.h>
+#include <ir0/poll.h>
 
 static void tty_flush_input(void);
 
@@ -614,6 +615,8 @@ int ir0_console_wake_readers(void)
 
 	if (!ir0_console_input_ready())
 		return 0;
+	/* Pollers of the console wait on the same input (Linux read_wait). */
+	poll_wake_check();
 
 	/*
 	 * Wake one waiter back into tty_read_kernel(), which drains the input
