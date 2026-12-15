@@ -11,10 +11,62 @@
 
 #include "tcp.h"
 #include "ip.h"
+#include <ir0/errno.h>
 #include <ir0/klog.h>
+#include <ir0/netdevice.h>
 #include <ir0/poll.h>
 #include <string.h>
 #include "tcp_internal.h"
+
+int tcp_rcv_segment(struct tcp_rcv *rcv, uint32_t seq, const uint8_t *data,
+		    size_t len, int fin)
+{
+	uint32_t seen = rcv->nxt - seq;
+	size_t room;
+
+	if (len == 0 && !fin)
+		return 0;
+	/* Past a gap, or all of it received before: say what is expected. */
+	if (seen > len)
+		return 1;
+	data += seen;
+	len -= seen;
+	if (rcv->off > 0)
+	{
+		memmove(rcv->buf, rcv->buf + rcv->off, rcv->len - rcv->off);
+		rcv->len -= rcv->off;
+		rcv->off = 0;
+	}
+	room = TCP_WIRE_RX_MAX - rcv->len;
+	if (len > room)
+	{
+		len = room;
+		fin = 0;
+	}
+	memcpy(rcv->buf + rcv->len, data, len);
+	rcv->len += (unsigned)len;
+	rcv->nxt += (uint32_t)len;
+	/* FIN takes one sequence number. */
+	if (fin && !rcv->fin)
+	{
+		rcv->fin = 1;
+		rcv->nxt++;
+	}
+	return 1;
+}
+
+int tcp_rcv_read(struct tcp_rcv *rcv, void *buf, size_t len)
+{
+	size_t n = rcv->len - rcv->off;
+
+	if (n == 0)
+		return rcv->fin ? 0 : -EAGAIN;
+	if (n > len)
+		n = len;
+	memcpy(buf, rcv->buf + rcv->off, n);
+	rcv->off += (unsigned)n;
+	return (int)n;
+}
 
 void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 			 void *priv)
@@ -45,6 +97,12 @@ void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 		return;
 
 	src_ip = rx_ctx ? rx_ctx->src_addr : 0;
+	if (rx_ctx && tcp_checksum(data, len, src_ip, rx_ctx->dest_addr) != 0)
+	{
+		if (dev)
+			dev->stats.rx_errors++;
+		return;
+	}
 	seq = ntohl(tcp->seq_num);
 	ack = ntohl(tcp->ack_num);
 	window = ntohs(tcp->window);
@@ -70,46 +128,19 @@ void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 	    tcp_wire_out.peer_port == src_port && tcp_wire_out.peer_ip == src_ip &&
 	    (flags & TCP_FLAG_ACK))
 	{
-		int wake = 0;
+		struct tcp_header hdr;
+		uint32_t snd_nxt;
+		uint32_t rcv_nxt;
+		int send_ack;
 
 		if (hdr_len > TCP_HDR_LEN)
 			tcp_parse_sack_options((const uint8_t *)data + TCP_HDR_LEN,
 					       hdr_len - TCP_HDR_LEN);
 		tcp_out_note_ack(ack, window ? window : tcp_wire_out.peer_window);
-		if (payload_len > 0)
-		{
-			size_t space;
-			size_t ncopy;
-
-			if (tcp_wire_out.rx_off > 0 && tcp_wire_out.rx_off == tcp_wire_out.rx_len)
-			{
-				tcp_wire_out.rx_off = 0;
-				tcp_wire_out.rx_len = 0;
-			}
-			else if (tcp_wire_out.rx_off > 0)
-			{
-				memmove(tcp_wire_out.rx, tcp_wire_out.rx + tcp_wire_out.rx_off,
-					tcp_wire_out.rx_len - tcp_wire_out.rx_off);
-				tcp_wire_out.rx_len -= tcp_wire_out.rx_off;
-				tcp_wire_out.rx_off = 0;
-			}
-			space = TCP_WIRE_RX_MAX - tcp_wire_out.rx_len;
-			ncopy = payload_len;
-			if (ncopy > space)
-				ncopy = space;
-			if (ncopy > 0)
-			{
-				memcpy(tcp_wire_out.rx + tcp_wire_out.rx_len, payload, ncopy);
-				tcp_wire_out.rx_len += (unsigned)ncopy;
-				tcp_wire_out.ack_to_peer = seq + (uint32_t)ncopy;
-				wake = 1;
-			}
-		}
-		if (flags & TCP_FLAG_FIN)
-		{
-			tcp_wire_out.peer_fin = 1;
-			wake = 1;
-		}
+		send_ack = tcp_rcv_segment(&tcp_wire_out.rcv, seq, payload,
+					   payload_len, flags & TCP_FLAG_FIN);
+		snd_nxt = tcp_wire_out.snd_nxt;
+		rcv_nxt = tcp_wire_out.rcv.nxt;
 		{
 			int print_cwnd = tcp_wire_out.cwnd_print_pending;
 			int print_sack = tcp_wire_out.sack_print_pending;
@@ -123,8 +154,13 @@ void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 				klog_smoke("F8_TCP_WIRE_CWND_OK");
 			if (print_sack)
 				klog_smoke("F8_TCP_WIRE_SACK_OK");
-			if (wake)
+			if (send_ack)
+			{
+				tcp_build_header(&hdr, dest_port, src_port,
+						 snd_nxt, rcv_nxt, TCP_FLAG_ACK);
+				(void)tcp_send_raw(dev, src_ip, &hdr, NULL, 0);
 				poll_wake_check();
+			}
 		}
 		return;
 	}

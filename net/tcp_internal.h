@@ -59,21 +59,37 @@ struct tcp_wire_listener
 	uint16_t port;
 };
 
+/* What a connection receives; tcp_lock held. */
+struct tcp_rcv
+{
+	uint32_t nxt; /* the next byte expected, which our ACKs carry */
+	int fin;      /* the peer sent all it had */
+	unsigned len;
+	unsigned off;
+	uint8_t buf[TCP_WIRE_RX_MAX];
+};
+
+/*
+ * Take a segment in order: bytes already received are skipped, a segment
+ * past a gap is left for the peer to send again, and so is what does not
+ * fit. Returns 1 when an ACK of @rcv->nxt is due.
+ */
+int tcp_rcv_segment(struct tcp_rcv *rcv, uint32_t seq, const uint8_t *data,
+		    size_t len, int fin);
+/* Bytes moved to @buf, 0 at the end of the stream, -EAGAIN with none yet. */
+int tcp_rcv_read(struct tcp_rcv *rcv, void *buf, size_t len);
+
 struct tcp_wire_inbound
 {
 	int active;
 	int established;
 	int taken;
-	int peer_fin;
 	uint16_t local_port;
 	ip4_addr_t peer_ip;
 	uint16_t peer_port;
 	uint32_t local_seq;
-	uint32_t peer_ack;
 	uint16_t peer_window;
-	uint8_t rx[TCP_WIRE_RX_MAX];
-	unsigned rx_len;
-	unsigned rx_off;
+	struct tcp_rcv rcv;
 };
 
 /* Single outbound client association (F8 smoke path). */
@@ -85,7 +101,6 @@ struct tcp_wire_outbound
 	uint16_t local_port;
 	uint32_t snd_nxt;
 	uint32_t snd_una;	 /* highest peer ACK of our sequence space */
-	uint32_t ack_to_peer;	 /* ACK field we put on outbound segments */
 	uint16_t peer_window;
 	struct tcp_out_seg sb[TCP_WIRE_SB_MAX];
 	unsigned sb_count;
@@ -113,10 +128,7 @@ struct tcp_wire_outbound
 	int sack_ok_logged;
 	int sack_print_pending;
 	int reno_applied;
-	uint8_t rx[TCP_WIRE_RX_MAX];
-	unsigned rx_len;
-	unsigned rx_off;
-	int peer_fin;
+	struct tcp_rcv rcv;
 };
 
 /* Connection state (tcp.c: outbound + pending connect; tcp_listen.c: passive). */
@@ -128,6 +140,9 @@ extern struct tcp_wire_inbound tcp_wire_inbound_conns[TCP_WIRE_CONN_MAX];
 /* Guards the tcp_wire_* connection state above (defined in tcp.c). */
 extern ir0_spinlock_t tcp_lock;
 /* Segment output (tcp_output.c). */
+/* 0 over a segment whose checksum field is right. */
+uint16_t tcp_checksum(const void *tcp_pkt, size_t len, ip4_addr_t src_ip,
+		      ip4_addr_t dest_ip);
 int tcp_send_raw(struct net_device *dev, ip4_addr_t dest_ip,
 		 const struct tcp_header *hdr, const void *payload,
 		 size_t payload_len);

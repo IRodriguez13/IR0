@@ -109,8 +109,7 @@ int tcp_wire_recv(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 {
 	uint64_t f;
 	struct tcp_wire_inbound *c;
-	size_t n;
-	uint8_t *dst = buf;
+	int n;
 
 	if (!buf || len == 0)
 		return -EINVAL;
@@ -120,53 +119,15 @@ int tcp_wire_recv(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 	if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
 	    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
 	{
-		if (tcp_wire_out.rx_off >= tcp_wire_out.rx_len)
-		{
-			int fin = tcp_wire_out.peer_fin;
-
-			ir0_spin_unlock_irqrestore(&tcp_lock, f);
-			return fin ? 0 : -EAGAIN;
-		}
-		n = tcp_wire_out.rx_len - tcp_wire_out.rx_off;
-		if (n > len)
-			n = len;
-		memcpy(dst, tcp_wire_out.rx + tcp_wire_out.rx_off, n);
-		tcp_wire_out.rx_off += (unsigned)n;
-		if (tcp_wire_out.rx_off >= tcp_wire_out.rx_len)
-		{
-			tcp_wire_out.rx_off = 0;
-			tcp_wire_out.rx_len = 0;
-		}
+		n = tcp_rcv_read(&tcp_wire_out.rcv, buf, len);
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);
-		return (int)n;
+		return n;
 	}
 
 	c = tcp_inbound_find(peer_ip, peer_port, local_port);
-	if (!c || !c->taken)
-	{
-		ir0_spin_unlock_irqrestore(&tcp_lock, f);
-		return -EPIPE;
-	}
-	if (c->rx_off >= c->rx_len)
-	{
-		int fin = c->peer_fin;
-
-		ir0_spin_unlock_irqrestore(&tcp_lock, f);
-		/* Peer FIN + drained RX → EOF; otherwise would-block. */
-		return fin ? 0 : -EAGAIN;
-	}
-	n = c->rx_len - c->rx_off;
-	if (n > len)
-		n = len;
-	memcpy(dst, c->rx + c->rx_off, n);
-	c->rx_off += (unsigned)n;
-	if (c->rx_off >= c->rx_len)
-	{
-		c->rx_off = 0;
-		c->rx_len = 0;
-	}
+	n = c && c->taken ? tcp_rcv_read(&c->rcv, buf, len) : -EPIPE;
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
-	return (int)n;
+	return n;
 }
 
 uint32_t tcp_wire_peer_ack(ip4_addr_t peer_ip, uint16_t peer_port,
@@ -179,10 +140,10 @@ uint32_t tcp_wire_peer_ack(ip4_addr_t peer_ip, uint16_t peer_port,
 	f = ir0_spin_lock_irqsave(&tcp_lock);
 	if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
 	    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
-		ack = tcp_wire_out.ack_to_peer;
+		ack = tcp_wire_out.rcv.nxt;
 	c = tcp_inbound_find(peer_ip, peer_port, local_port);
 	if (c && c->taken)
-		ack = c->peer_ack;
+		ack = c->rcv.nxt;
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
 	return ack;
 }
@@ -213,13 +174,10 @@ static int tcp_wire_activate_outbound(ip4_addr_t peer_ip, uint16_t peer_port,
 	tcp_wire_out.local_port = lport;
 	tcp_wire_out.snd_nxt = isn + 1;
 	tcp_wire_out.snd_una = isn + 1;
-	tcp_wire_out.ack_to_peer = peer_ack;
+	tcp_wire_out.rcv.nxt = peer_ack;
 	tcp_wire_out.peer_window = peer_window ? peer_window : 8192;
 	tcp_wire_out.cwnd = 1;
 	tcp_wire_out.ssthresh = TCP_WIRE_CWND_CAP;
-	tcp_wire_out.rx_len = 0;
-	tcp_wire_out.rx_off = 0;
-	tcp_wire_out.peer_fin = 0;
 	if (peer_port == TCP_WIRE_PEER_CC_PORT)
 	{
 		tcp_wire_out.peer_cc_mode = 1;
@@ -285,7 +243,7 @@ int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
 		    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
 		{
 			*seq_out = tcp_wire_out.snd_nxt;
-			*ack_out = tcp_wire_out.ack_to_peer;
+			*ack_out = tcp_wire_out.rcv.nxt;
 			return 0;
 		}
 		return -EINVAL;
@@ -329,13 +287,13 @@ int tcp_wire_poll_readable(ip4_addr_t peer_ip, uint16_t peer_port,
 	if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
 	    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
 	{
-		if (tcp_wire_out.rx_off < tcp_wire_out.rx_len || tcp_wire_out.peer_fin)
+		if (tcp_wire_out.rcv.off < tcp_wire_out.rcv.len || tcp_wire_out.rcv.fin)
 			ready = 1;
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);
 		return ready;
 	}
 	c = tcp_inbound_find(peer_ip, peer_port, local_port);
-	if (c && c->taken && (c->rx_off < c->rx_len || c->peer_fin))
+	if (c && c->taken && (c->rcv.off < c->rcv.len || c->rcv.fin))
 		ready = 1;
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
 	return ready;
@@ -371,9 +329,9 @@ int tcp_wire_peer_fin(ip4_addr_t peer_ip, uint16_t peer_port,
 	f = ir0_spin_lock_irqsave(&tcp_lock);
 	if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
 	    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
-		fin = tcp_wire_out.peer_fin;
+		fin = tcp_wire_out.rcv.fin;
 	c = tcp_inbound_find(peer_ip, peer_port, local_port);
-	if (c && c->taken && c->peer_fin)
+	if (c && c->taken && c->rcv.fin)
 		fin = 1;
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
 	return fin;

@@ -14,8 +14,8 @@
 #include <string.h>
 #include "tcp_internal.h"
 
-static uint16_t tcp_checksum(const void *tcp_pkt, size_t len,
-			     ip4_addr_t src_ip, ip4_addr_t dest_ip)
+uint16_t tcp_checksum(const void *tcp_pkt, size_t len, ip4_addr_t src_ip,
+		      ip4_addr_t dest_ip)
 {
 	struct
 	{

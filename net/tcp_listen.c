@@ -68,35 +68,6 @@ void tcp_inbound_free(struct tcp_wire_inbound *c)
 		memset(c, 0, sizeof(*c));
 }
 
-static void tcp_rx_append(struct tcp_wire_inbound *c, const uint8_t *data,
-			  size_t len)
-{
-	size_t space;
-	size_t n;
-
-	if (!c || !data || len == 0)
-		return;
-	if (c->rx_off > 0 && c->rx_off == c->rx_len)
-	{
-		c->rx_off = 0;
-		c->rx_len = 0;
-	}
-	if (c->rx_off > 0)
-	{
-		memmove(c->rx, c->rx + c->rx_off, c->rx_len - c->rx_off);
-		c->rx_len -= c->rx_off;
-		c->rx_off = 0;
-	}
-	space = TCP_WIRE_RX_MAX - c->rx_len;
-	n = len;
-	if (n > space)
-		n = space;
-	if (n == 0)
-		return;
-	memcpy(c->rx + c->rx_len, data, n);
-	c->rx_len += (unsigned)n;
-}
-
 int tcp_wire_listen_register(uint16_t port)
 {
 	uint64_t f;
@@ -168,7 +139,7 @@ int tcp_wire_accept_take(uint16_t listen_port, ip4_addr_t *peer_ip,
 			*peer_port = c->peer_port;
 			*local_port = c->local_port;
 			*seq_out = c->local_seq;
-			*ack_out = c->peer_ack;
+			*ack_out = c->rcv.nxt;
 			ir0_spin_unlock_irqrestore(&tcp_lock, f);
 			return 0;
 		}
@@ -203,7 +174,7 @@ void tcp_handle_listen_syn(struct net_device *dev, ip4_addr_t src_ip,
 		{
 			uint32_t syn_seq = c->local_seq - 1;
 
-			c->peer_ack = seq + 1;
+			c->rcv.nxt = seq + 1;
 			ir0_spin_unlock_irqrestore(&tcp_lock, f);
 			tcp_build_header(&hdr, dest_port, src_port, syn_seq,
 					 seq + 1, TCP_FLAG_SYN | TCP_FLAG_ACK);
@@ -224,10 +195,9 @@ void tcp_handle_listen_syn(struct net_device *dev, ip4_addr_t src_ip,
 	c->peer_ip = src_ip;
 	c->peer_port = src_port;
 	c->local_seq = isn + 1;
-	c->peer_ack = seq + 1;
+	c->rcv.nxt = seq + 1;
 	c->established = 0;
 	c->taken = 0;
-	c->peer_fin = 0;
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
 
 	tcp_build_header(&hdr, dest_port, src_port, isn, seq + 1,
@@ -265,29 +235,11 @@ void tcp_handle_inbound(struct net_device *dev, ip4_addr_t src_ip,
 	if (!c->established && (flags & TCP_FLAG_ACK))
 		c->established = 1;
 
-	if (payload_len > 0)
-	{
-		tcp_rx_append(c, payload, payload_len);
-		c->peer_ack = seq + (uint32_t)payload_len;
-	}
-
-	if (flags & TCP_FLAG_FIN)
-	{
-		/* FIN consumes one sequence number. */
-		if (payload_len == 0)
-			c->peer_ack = seq + 1;
-		else
-			c->peer_ack = seq + (uint32_t)payload_len + 1;
-		c->peer_fin = 1;
-	}
-	else if (payload_len == 0 && (flags & TCP_FLAG_ACK) && c->established)
-	{
-		(void)ack;
-	}
-
-	next_ack = c->peer_ack;
+	(void)ack;
+	need_ack = tcp_rcv_segment(&c->rcv, seq, payload, payload_len,
+				   flags & TCP_FLAG_FIN);
+	next_ack = c->rcv.nxt;
 	local_seq = c->local_seq;
-	need_ack = (payload_len > 0) || (flags & TCP_FLAG_FIN);
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
 
 	if (need_ack)
