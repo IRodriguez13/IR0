@@ -21,6 +21,14 @@
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1
 
+#define STORM_FD 60
+#define PIPE_TURNS 2000
+#define PIPE_STREAM (2 * 1024 * 1024)
+#define GROUP_SIGNAL 40
+#define STOP_ROUNDS 2000
+#define RECORD 5000
+#define RECORD_ROUNDS 15 /* each worker: 300 KB fit the test disk */
+
 static unsigned long online_mask(void)
 {
 	unsigned long mask[16] = { 0 };
@@ -499,8 +507,6 @@ int smp_mmap_storm(void)
  * twice; and STORM_FD, which all of them replace, use and close, names a
  * live eventfd or nothing.
  */
-#define STORM_FD 60
-
 static int fd_round(int worker, int round)
 {
 	int tag = worker * MAP_ROUNDS + round + 1;
@@ -548,8 +554,6 @@ int smp_fd_storm(void)
  * A pipe between CPUs: a byte that goes back and forth loses no wakeup, and
  * a stream arrives whole and in order, then ends.
  */
-#define PIPE_TURNS 2000
-#define PIPE_STREAM (2 * 1024 * 1024)
 
 static unsigned char stream_byte(long at)
 {
@@ -766,8 +770,6 @@ int smp_kill_between_cpus(void)
  * Every thread sends real-time signals to its process. Each one is queued
  * and runs one handler, in whichever thread takes it.
  */
-#define GROUP_SIGNAL 40
-
 static volatile int g_group_sent;
 static volatile int g_group_taken;
 
@@ -814,8 +816,6 @@ static int moves_on(volatile int *word, long limit_ms)
 }
 
 /* A SIGCONT sent right after a SIGSTOP always leaves the process running. */
-#define STOP_ROUNDS 2000
-
 int smp_stop_then_cont(void)
 {
 	volatile int *word = shared_page();
@@ -860,9 +860,6 @@ int smp_stop_then_cont(void)
  * goes where the last one ended and no other lands inside it: with O_APPEND
  * (inode lock) and without (the position of the shared open file).
  */
-#define RECORD 5000
-#define RECORD_ROUNDS 15 /* each worker: 300 KB fit the test disk */
-
 static long g_record_fd;
 
 static int record_round(int worker, int round)

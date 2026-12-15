@@ -32,6 +32,16 @@
 #include <string.h>
 #include "signal_diag.h"
 
+/* Default action Stop (Linux SIG_KERNEL_STOP_MASK). */
+#define SIGNAL_STOP_SET                                  \
+	(SIGNAL_MASK(SIGSTOP) | SIGNAL_MASK(SIGTSTP) |   \
+	 SIGNAL_MASK(SIGTTIN) | SIGNAL_MASK(SIGTTOU))
+
+/* Linux SYNCHRONOUS_MASK: fault signals are taken before the others. */
+#define SIGNAL_SYNCHRONOUS_SET                                       \
+	(SIGNAL_MASK(SIGSEGV) | SIGNAL_MASK(SIGBUS) | SIGNAL_MASK(SIGILL) | \
+	 SIGNAL_MASK(SIGTRAP) | SIGNAL_MASK(SIGFPE) | SIGNAL_MASK(SIGSYS))
+
 /* Where signal_setup_frame() left the handler frame. */
 struct signal_frame_setup
 {
@@ -327,10 +337,6 @@ static int signal_default_ignored(int sig)
 }
 
 /* Default action Stop (Linux sig_kernel_stop()). */
-#define SIGNAL_STOP_SET                                  \
-	(SIGNAL_MASK(SIGSTOP) | SIGNAL_MASK(SIGTSTP) |   \
-	 SIGNAL_MASK(SIGTTIN) | SIGNAL_MASK(SIGTTOU))
-
 static int signal_default_stops(int sig)
 {
 	return (SIGNAL_MASK(sig) & SIGNAL_STOP_SET) != 0;
@@ -608,11 +614,6 @@ static int dequeue_signal(process_t *p, int sig, siginfo_t *info)
 	info->si_code = SI_KERNEL;
 	return 1;
 }
-
-/* Linux SYNCHRONOUS_MASK: fault signals are taken before the others. */
-#define SIGNAL_SYNCHRONOUS_SET                                       \
-	(SIGNAL_MASK(SIGSEGV) | SIGNAL_MASK(SIGBUS) | SIGNAL_MASK(SIGILL) | \
-	 SIGNAL_MASK(SIGTRAP) | SIGNAL_MASK(SIGFPE) | SIGNAL_MASK(SIGSYS))
 
 int signal_dequeue_set(process_t *p, uint64_t set, siginfo_t *info)
 {

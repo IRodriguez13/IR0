@@ -33,6 +33,9 @@
 #include <ir0/atomic.h>
 #include <ir0/spinlock.h>
 
+/* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
+#define LSEEK_WHENCE_MAX 4
+
 static int devfs_initialized;
 
 /* poll(2): wait for events on fds; blocks until one is ready or the timeout. */
@@ -708,9 +711,6 @@ int64_t noop_llseek(struct file *f, off_t offset, int whence)
   (void)whence;
   return (int64_t)f->offset;
 }
-
-/* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
-#define LSEEK_WHENCE_MAX 4
 
 int64_t sys_lseek(int fd, off_t offset, int whence)
 {
