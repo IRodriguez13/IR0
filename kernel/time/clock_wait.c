@@ -56,9 +56,9 @@ int ir0_clock_wait_armed(const process_t *proc)
 int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 			  int realtime, uint64_t *deadline_ms)
 {
-	uint64_t now = clock_get_uptime_milliseconds();
+	uint64_t now = ktime_get_ns();
+	uint64_t req;
 	uint64_t base;
-	uint64_t ms;
 
 	if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= (long)NSEC_PER_SEC)
 		return -EINVAL;
@@ -67,15 +67,18 @@ int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 		*deadline_ms = IR0_CLOCK_WAIT_DISARMED - 1;
 		return 0;
 	}
-	ms = (uint64_t)ts->tv_sec * 1000ULL +
-	     ((uint64_t)ts->tv_nsec + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
-	if (!absolute)
+	req = (uint64_t)ts->tv_sec * NSEC_PER_SEC + (uint64_t)ts->tv_nsec;
+	if (absolute)
 	{
-		*deadline_ms = now + ms;
-		return 0;
+		base = realtime ? ktime_get_real_ns() : now;
+		req = req > base ? req - base : 0;
 	}
-	base = realtime ? ktime_get_real_ns() / NSEC_PER_MSEC : now;
-	*deadline_ms = ms > base ? now + (ms - base) : now;
+	/*
+	 * Linux sleeps at least the time asked for: the deadline is the
+	 * first whole millisecond at or after now + @ts, in nanoseconds, so
+	 * the millisecond the wait starts in is not counted as a whole one.
+	 */
+	*deadline_ms = (now + req + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
 	return 0;
 }
 
