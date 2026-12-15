@@ -21,6 +21,7 @@
 #include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
+#include <ir0/smp_lock.h>
 #include <ir0/spinlock.h>
 #include <ir0/vfs.h>
 #include <string.h>
@@ -46,8 +47,9 @@ struct filemap
 
 /*
  * The caches. filemap_lock guards the list, every field above and the
- * inodes' i_mapping; it is the only lock the page fault path takes here. Everything that changes a
- * cache's size, name or frame table, or frees it, also holds the fs-op lock
+ * inodes' i_mapping; it is the only lock the page fault path takes here.
+ * Everything that changes a cache's size, name or frame table, or frees it,
+ * also holds the fs-op lock
  * (vfs_pagecache_lock), so code holding that lock may use a cache across
  * backend I/O, which runs without filemap_lock.
  */
@@ -309,10 +311,24 @@ static int fm_unmapped(const struct filemap *fm)
 	return 1;
 }
 
+/* 1 when some cache has no mapping left. */
+static int fm_any_unmapped(void)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&filemap_lock);
+	struct filemap *fm = filemap_list;
+
+	while (fm && !fm_unmapped(fm))
+		fm = fm->next;
+	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
+	return fm != NULL;
+}
+
 void filemap_reclaim(void)
 {
-	if (!filemap_list)
+	if (!filemap_list || !fm_any_unmapped())
 		return;
+	/* The write back and iput() reach filesystems and block drivers. */
+	lock_kernel();
 	vfs_pagecache_lock();
 	for (;;)
 	{

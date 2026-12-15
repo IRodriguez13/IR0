@@ -369,6 +369,122 @@ int smp_first_touch_race(void)
 	return CONF_PASS;
 }
 
+/*
+ * Threads on every CPU map, write, protect, drop and unmap memory of their
+ * own in one address space: no thread sees another's pages or loses its own.
+ */
+#define MAP_WORKERS 4
+#define MAP_ROUNDS 150
+#define MAP_PAGES 8
+
+struct map_storm
+{
+	volatile int next_worker;
+	volatile int done;
+	unsigned long mask;
+};
+
+static int map_round(int worker, int round)
+{
+	int tag = worker * MAP_ROUNDS + round + 1;
+	volatile char *pages;
+	long r;
+	int i;
+
+	r = S6(SYS_mmap, 0, MAP_PAGES * PG, PROT_READ | PROT_WRITE,
+	       MAP_ANONYMOUS | (round & 1 ? MAP_PRIVATE : MAP_SHARED), -1, 0);
+	if (r < 0 && r > -4096)
+		return 20;
+	pages = (volatile char *)r;
+	for (i = 0; i < MAP_PAGES; i++)
+	{
+		if (*(volatile int *)(pages + i * PG) != 0)
+			return 21;
+		*(volatile int *)(pages + i * PG) = tag;
+	}
+	/* The middle page becomes a mapping of its own, and merges back. */
+	if (S3(SYS_mprotect, pages + 3 * PG, PG, PROT_READ) != 0)
+		return 22;
+	for (i = 0; i < MAP_PAGES; i++)
+	{
+		if (*(volatile int *)(pages + i * PG) != tag)
+			return 23;
+	}
+	if (S3(SYS_mprotect, pages + 3 * PG, PG, PROT_READ | PROT_WRITE) != 0)
+		return 24;
+	if (round & 1)
+	{
+		if (S3(SYS_madvise, pages, PG, MADV_DONTNEED) != 0)
+			return 25;
+		if (*(volatile int *)pages != 0)
+			return 26;
+	}
+	/* A hole first, then the rest. */
+	if (S2(SYS_munmap, pages + 2 * PG, PG) != 0)
+		return 27;
+	if (*(volatile int *)(pages + PG) != tag ||
+	    *(volatile int *)(pages + 5 * PG) != tag)
+		return 28;
+	return S2(SYS_munmap, pages, MAP_PAGES * PG) == 0 ? 0 : 29;
+}
+
+static int map_worker(void *arg)
+{
+	struct map_storm *m = arg;
+	int worker = __atomic_fetch_add(&m->next_worker, 1, __ATOMIC_ACQ_REL);
+	int cpu = -1;
+	int round;
+	int ret;
+	int i;
+
+	for (i = 0; i <= worker; i++)
+	{
+		do
+			cpu = (cpu + 1) % 64;
+		while (!(m->mask >> cpu & 1UL));
+	}
+	if (pin(cpu) != 0)
+		rt_exit(10);
+	for (round = 0; round < MAP_ROUNDS; round++)
+	{
+		ret = map_round(worker, round);
+		if (ret != 0)
+			rt_exit(ret);
+	}
+	__atomic_fetch_add(&m->done, 1, __ATOMIC_ACQ_REL);
+	for (;;)
+		rt_sleep_ms(1000);
+}
+
+int smp_mmap_storm(void)
+{
+	static char stacks[MAP_WORKERS][16384] __attribute__((aligned(16)));
+	struct map_storm m = { .mask = online_mask() };
+	int status = 0;
+	long pid;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		for (i = 0; i < MAP_WORKERS; i++)
+		{
+			if (rt_clone_fn(THREAD_FLAGS,
+					stacks[i] + sizeof(stacks[i]),
+					map_worker, &m) < 0)
+				rt_exit(2);
+		}
+		rt_exit(spin_until(&m.done, MAP_WORKERS, WAIT_MS) != 0 ? 3 : 0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
 /* futex(2) between CPUs loses no wakeup. */
 #define FUTEX_TURNS 2000
 

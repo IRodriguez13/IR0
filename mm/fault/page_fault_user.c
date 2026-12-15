@@ -169,8 +169,6 @@ static enum pf_result pf_file_page(process_t *current, struct mmap_region *mr,
 		map_flags |= PAGE_COW;
 	if (mr->prot & 0x4) /* PROT_EXEC */
 		map_flags |= PAGE_EXEC;
-	/* The page cache is still under the big lock. */
-	lock_kernel();
 	if (filemap_get_page(mr->file_id,
 			     mr->pgoff + (va - (uintptr_t)mr->addr) / PAGE_SIZE_4KB,
 			     &phys) != 0)

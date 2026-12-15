@@ -591,7 +591,8 @@ static int64_t syscall_run(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
 /*
  * The calls that run without the big lock: they touch the caller's own task,
  * or data with a lock of its own (S6, smp-scheduler-design.md). A call joins
- * the list when all it reaches does; with every call here the lock goes.
+ * the list when all it reaches does, or takes the lock for the part that does
+ * not; with every call here the lock goes.
  */
 static int syscall_runs_unlocked(enum ir0_syscall_id id)
 {
@@ -617,6 +618,10 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_GETUID:
   case IR0_SYSCALL_GET_ROBUST_LIST:
   case IR0_SYSCALL_KILL:
+  case IR0_SYSCALL_MADVISE:
+  case IR0_SYSCALL_MMAP:
+  case IR0_SYSCALL_MPROTECT:
+  case IR0_SYSCALL_MUNMAP:
   case IR0_SYSCALL_NANOSLEEP:
   case IR0_SYSCALL_RT_SIGPROCMASK:
   case IR0_SYSCALL_SCHED_GETAFFINITY:
