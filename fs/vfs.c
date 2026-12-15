@@ -41,6 +41,7 @@
  * the owner of any busy lock; contention without a current task means the
  * holder can never run again, so it is a bug, not a wait.
  */
+static ir0_spinlock_t vfs_fs_op_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static int vfs_fs_op_busy;
 static int vfs_fs_op_depth;
 static const void *vfs_fs_op_owner;
@@ -59,12 +60,12 @@ void vfs_fs_op_acquire(void)
 
 	for (;;)
 	{
-		unsigned long flags = irq_save();
+		unsigned long flags = ir0_spin_lock_irqsave(&vfs_fs_op_lock);
 
 		if (vfs_fs_op_busy && vfs_fs_op_owner == me)
 		{
 			vfs_fs_op_depth++;
-			irq_restore(flags);
+			ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
 			return;
 		}
 		if (!vfs_fs_op_busy)
@@ -72,13 +73,13 @@ void vfs_fs_op_acquire(void)
 			vfs_fs_op_busy = 1;
 			vfs_fs_op_owner = me;
 			vfs_fs_op_depth = 1;
-			irq_restore(flags);
+			ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
 			return;
 		}
 		BUG_ON(!process_get_current());
-		/* Queued and BLOCKED under the mask: release cannot slip by. */
+		/* Queued and BLOCKED under the lock: release cannot slip by. */
 		wait_queue_add(&vfs_fs_op_waiters, process_get_current());
-		irq_restore(flags);
+		ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
 		if (process_get_current()->state == PROCESS_BLOCKED)
 			schedule();
 	}
@@ -86,18 +87,18 @@ void vfs_fs_op_acquire(void)
 
 void vfs_fs_op_release(void)
 {
-	unsigned long flags = irq_save();
+	unsigned long flags = ir0_spin_lock_irqsave(&vfs_fs_op_lock);
 
 	if (vfs_fs_op_depth > 1)
 	{
 		vfs_fs_op_depth--;
-		irq_restore(flags);
+		ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
 		return;
 	}
 	vfs_fs_op_busy = 0;
 	vfs_fs_op_owner = NULL;
 	vfs_fs_op_depth = 0;
-	irq_restore(flags);
+	ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
 	wait_queue_wake_all(&vfs_fs_op_waiters);
 }
 

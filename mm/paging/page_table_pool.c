@@ -13,9 +13,12 @@
 #include <ir0/page_table_pool.h>
 #include <ir0/pmm.h>
 #include <ir0/reclaim.h>
+#include <ir0/spinlock.h>
 
 #define PAGE_TABLE_CACHE_FRAMES 16U
 
+/* A leaf, like pmm_lock: frames go back to the pmm with it dropped. */
+static ir0_spinlock_t cache_lock = IR0_SPINLOCK_INIT(IR0_LOCK_PMM);
 static uintptr_t cached_frames[PAGE_TABLE_CACHE_FRAMES];
 static size_t cached_count;
 static atomic_t reclaimer_state;
@@ -26,9 +29,9 @@ static uint64_t page_table_cache_count(void *context)
 	uint64_t count;
 
 	(void)context;
-	flags = irq_save();
+	flags = ir0_spin_lock_irqsave(&cache_lock);
 	count = cached_count;
-	irq_restore(flags);
+	ir0_spin_unlock_irqrestore(&cache_lock, flags);
 	return count;
 }
 
@@ -45,14 +48,14 @@ static int page_table_cache_scan(void *context, uint64_t target,
 		unsigned long flags;
 		uintptr_t frame;
 
-		flags = irq_save();
+		flags = ir0_spin_lock_irqsave(&cache_lock);
 		if (cached_count == 0)
 		{
-			irq_restore(flags);
+			ir0_spin_unlock_irqrestore(&cache_lock, flags);
 			break;
 		}
 		frame = cached_frames[--cached_count];
-		irq_restore(flags);
+		ir0_spin_unlock_irqrestore(&cache_lock, flags);
 		pmm_free_frame(frame);
 		released++;
 	}
@@ -85,10 +88,10 @@ uintptr_t page_table_frame_alloc(mm_alloc_context_t context)
 	uintptr_t frame = 0;
 
 	page_table_pool_register_reclaimer();
-	flags = irq_save();
+	flags = ir0_spin_lock_irqsave(&cache_lock);
 	if (cached_count != 0)
 		frame = cached_frames[--cached_count];
-	irq_restore(flags);
+	ir0_spin_unlock_irqrestore(&cache_lock, flags);
 	if (frame == 0)
 		frame = mm_alloc_frame(context);
 	if (frame != 0)
@@ -103,13 +106,13 @@ void page_table_frame_free(uintptr_t frame)
 	if (frame == 0)
 		return;
 	page_table_pool_register_reclaimer();
-	flags = irq_save();
+	flags = ir0_spin_lock_irqsave(&cache_lock);
 	if (cached_count < PAGE_TABLE_CACHE_FRAMES)
 	{
 		cached_frames[cached_count++] = frame;
-		irq_restore(flags);
+		ir0_spin_unlock_irqrestore(&cache_lock, flags);
 		return;
 	}
-	irq_restore(flags);
+	ir0_spin_unlock_irqrestore(&cache_lock, flags);
 	pmm_free_frame(frame);
 }
