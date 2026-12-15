@@ -80,69 +80,20 @@ int devfs_pty_take_pending_master_slot(void)
 	return slot;
 }
 
-void devfs_pty_abort_pending_master(void)
+void devfs_pty_master_release(const void *mark)
 {
 	struct pty_pair *p;
-
-	if (g_ptmx_pending_slot < 0 ||
-	    g_ptmx_pending_pid != devfs_current_pid())
-		return;
-	p = pty_slot(g_ptmx_pending_slot);
-	if (p)
-	{
-		pty_hangup_fg(p);
-		p->master_open = 0;
-		p->master_refs = 0;
-		p->locked = 0;
-	}
-	g_ptmx_pending_slot = -1;
-	g_ptmx_pending_pid = 0;
-}
-
-void devfs_pty_master_release_vfs(const void *vfs_file)
-{
-	struct pty_pair *p;
-	int slot = devfs_pty_vfs_slot(vfs_file);
+	int slot = devfs_pty_vfs_slot(mark);
 
 	if (slot < 0)
 		return;
 	p = pty_slot(slot);
-	if (!p || p->master_refs <= 0)
-		return;
-	p->master_refs--;
-	if (p->master_refs > 0)
+	if (!p)
 		return;
 	pty_hangup_fg(p);
 	p->master_open = 0;
 	p->locked = 0;
-	p->slave_open = p->slave_refs > 0;
 	poll_wake_check();
-}
-
-void devfs_pty_master_dup_vfs(const void *vfs_file)
-{
-	struct pty_pair *p;
-	int slot = devfs_pty_vfs_slot(vfs_file);
-
-	if (slot < 0)
-		return;
-	p = pty_slot(slot);
-	if (!p || p->master_refs <= 0)
-		return;
-	p->master_refs++;
-}
-
-void devfs_pty_slave_dup_device(uint32_t device_id)
-{
-	struct pty_pair *p;
-
-	if (!devfs_is_pts_device(device_id))
-		return;
-	p = pty_slot((int)(device_id - DEVFS_PTS0_DEVICE_ID));
-	if (!p || p->slave_refs <= 0)
-		return;
-	p->slave_refs++;
-	p->slave_open = 1;
 }
 
 static const struct n_tty_ops pty_ldisc_ops;
@@ -365,6 +316,7 @@ static int64_t pty_master_write_pair(struct pty_pair *p, const void *buf,
 int64_t devfs_pty_master_read(const void *vfs_file, void *buf, size_t count)
 {
 	struct pty_pair *p;
+	int64_t ret;
 	int slot = devfs_pty_vfs_slot(vfs_file);
 
 	if (slot < 0 || !buf)
@@ -372,7 +324,10 @@ int64_t devfs_pty_master_read(const void *vfs_file, void *buf, size_t count)
 	p = pty_slot(slot);
 	if (!p)
 		return -EBADF;
-	return pty_ring_pop(&p->s2m, (char *)buf, count);
+	ret = pty_ring_pop(&p->s2m, (char *)buf, count);
+	if (ret == 0)
+		return p->slave_closed ? -EIO : -EAGAIN;
+	return ret;
 }
 
 int64_t devfs_pty_master_write(const void *vfs_file, const void *buf,
@@ -522,30 +477,20 @@ int64_t devfs_pty_master_ioctl(const void *vfs_file, uint64_t request,
 	return pty_master_ioctl_pair(pty_slot(slot), slot, request, arg);
 }
 
-int devfs_pty_master_can_read(const void *vfs_file)
+unsigned int devfs_pty_master_poll(const void *vfs_file)
 {
-	struct pty_pair *p;
-	int slot = devfs_pty_vfs_slot(vfs_file);
+	struct pty_pair *p = pty_slot(devfs_pty_vfs_slot(vfs_file));
+	unsigned int mask = 0;
 
-	if (slot < 0)
-		return 0;
-	p = pty_slot(slot);
 	if (!p)
-		return 0;
-	return (p->s2m.count > 0 || !p->slave_open) ? 1 : 0;
-}
-
-int devfs_pty_master_can_write(const void *vfs_file)
-{
-	struct pty_pair *p;
-	int slot = devfs_pty_vfs_slot(vfs_file);
-
-	if (slot < 0)
-		return 0;
-	p = pty_slot(slot);
-	if (!p)
-		return 0;
-	return p->m2s.count < PTY_BUF_SIZE ? 1 : 0;
+		return POLLHUP;
+	if (p->s2m.count > 0)
+		mask |= POLL_READABLE;
+	if (p->m2s.count < PTY_BUF_SIZE)
+		mask |= POLL_WRITABLE;
+	if (p->slave_closed)
+		mask |= POLLHUP;
+	return mask;
 }
 
 static int64_t dev_ptmx_open(devfs_entry_t *entry, int flags)
@@ -560,9 +505,8 @@ static int64_t dev_ptmx_open(devfs_entry_t *entry, int flags)
 		return -EBUSY;
 	p = pty_slot(slot);
 	p->master_open = 1;
-	p->master_refs = 1;
 	p->locked = 1;
-	p->slave_open = 0;
+	p->slave_closed = 0;
 	p->slave_refs = 0;
 	p->m2s.head = p->m2s.tail = p->m2s.count = 0;
 	p->s2m.head = p->s2m.tail = p->s2m.count = 0;
@@ -590,7 +534,7 @@ static int64_t dev_pts_open(devfs_entry_t *entry, int flags)
 		return -EIO;
 	if (!p->master_open)
 		return -EIO;
-	p->slave_open = 1;
+	p->slave_closed = 0;
 	p->slave_refs++;
 	return 0;
 }
@@ -607,9 +551,9 @@ static int64_t dev_pts_close(devfs_entry_t *entry)
 
 	if (!p)
 		return 0;
-	if (p->slave_refs > 0)
-		p->slave_refs--;
-	p->slave_open = p->slave_refs > 0;
+	/* Only the last close of the node gets here. */
+	p->slave_refs = 0;
+	p->slave_closed = 1;
 	poll_wake_check();
 	return 0;
 }

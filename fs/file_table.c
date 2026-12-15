@@ -2,83 +2,64 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
- * File: vfs_file.c
- * Description: Portable open-file description (Linux struct file).
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: file_table.c
+ * Description: Open files: allocation, references and class dispatch.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <ir0/cpu.h>
-#include <ir0/errno.h>
-#include <ir0/fd_resource.h>
-#include <ir0/file_lock.h>
-#include <ir0/inode.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
+#include <ir0/poll.h>
 #include <ir0/vfs_file.h>
-#include <stdint.h>
 #include <string.h>
 
-_Static_assert(sizeof(off_t) == sizeof(uint64_t),
-	       "vfs_file.pos is the 64-bit cursor used by fd pos_of_fd");
-
-static void vfs_file_copy_path(char *dst, size_t dst_size, const char *src)
+struct file *file_alloc(const struct file_operations *op, void *private_data,
+			int flags, const char *path)
 {
-	size_t i;
+	size_t len = path ? strlen(path) : 0;
+	struct file *f = kmalloc(sizeof(*f) + len + 1);
 
-	if (!dst || dst_size == 0)
-		return;
-	if (!src)
-	{
-		dst[0] = '\0';
-		return;
-	}
-	for (i = 0; src[i] != '\0' && i + 1 < dst_size; i++)
-		dst[i] = src[i];
-	dst[i] = '\0';
-}
-
-struct vfs_file *vfs_file_alloc(const char *path, int flags)
-{
-	struct vfs_file *f;
-	size_t plen = 1;
-
-	while (path && path[plen - 1] != '\0' && plen < IR0_VFS_PATH_MAX)
-		plen++;
-
-	f = kmalloc(sizeof(*f) + plen);
 	if (!f)
 		return NULL;
-	memset(f, 0, sizeof(*f) + plen);
-	vfs_file_copy_path(f->path, plen, path);
-	f->pos = 0;
-	f->flags = flags;
-	refcount_set(&f->ref_count, 1);
+	memset(f, 0, sizeof(*f));
+	refcount_set(&f->refs, 1);
+	f->op = op;
+	f->private_data = private_data;
+	f->flags = flags & ~O_CLOEXEC;
+	if (len)
+		memcpy(f->path, path, len);
+	f->path[len] = '\0';
 	return f;
 }
 
-void vfs_file_acquire(struct vfs_file *f)
+struct file *get_file(struct file *f)
 {
-	if (f)
-		refcount_inc(&f->ref_count);
+	refcount_inc(&f->refs);
+	return f;
 }
 
-int vfs_file_put_last(struct vfs_file *f, void (*on_last)(struct vfs_file *f))
+void fput(struct file *f)
 {
-	if (!f)
-		return -EBADF;
-	if (!refcount_dec_and_test(&f->ref_count))
-		return 0;
-	/* Every last put, mmap's included: an OFD lock dies with its file. */
-	locks_remove_file(f);
-	if (on_last)
-		on_last(f);
-	iput(f->inode);
+	if (!refcount_dec_and_test(&f->refs))
+		return;
+	if (f->op->release)
+		f->op->release(f);
 	kfree(f);
-	return 0;
 }
 
-int vfs_file_put(struct vfs_file *f)
+const char *file_path(const struct file *f)
 {
-	return vfs_file_put_last(f, NULL);
+	const struct vfs_file *vf = file_vfs(f);
+
+	return vf ? vf->path : f->path;
 }
 
+unsigned int file_poll(struct file *f)
+{
+	return f->op->poll ? f->op->poll(f) : POLL_READABLE | POLL_WRITABLE;
+}

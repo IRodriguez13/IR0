@@ -18,12 +18,4 @@
 #define IR0_EFD_NONBLOCK 0x800u
 #define IR0_EFD_SEMAPHORE 0x1u
 
-struct ir0_eventfd;
-
 int64_t sys_eventfd2(unsigned int count, int flags);
-int64_t ir0_eventfd_read(struct ir0_eventfd *e, void *buf, size_t count, int nonblock);
-int64_t ir0_eventfd_write(struct ir0_eventfd *e, const void *buf, size_t count, int nonblock);
-int ir0_eventfd_poll_readable(const struct ir0_eventfd *e);
-int ir0_eventfd_poll_writable(const struct ir0_eventfd *e);
-void ir0_eventfd_acquire(struct ir0_eventfd *e);
-void ir0_eventfd_release(struct ir0_eventfd *e);

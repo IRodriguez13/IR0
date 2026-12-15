@@ -18,7 +18,8 @@
 #include <ir0/paging.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
-#include <ir0/fd_get.h>
+#include <ir0/vfs.h>
+#include "fs_syscalls_internal.h"
 #include <ir0/sysv_shm.h>
 #include <ir0/copy_user.h>
 #include <ir0/elf_loader.h>
@@ -175,30 +176,6 @@ int exec_detach_shared_mm(process_t *proc)
 	process_vfork_complete(proc);
 	mm_put(old);
 	return 0;
-}
-
-void process_exec_close_cloexec(process_t *p)
-{
-	fd_entry_t *table;
-	int i;
-
-	if (!p)
-		return;
-
-	table = process_fd_table(p);
-	if (!table)
-		return;
-
-	for (i = 3; i < process_fd_span(p); i++)
-	{
-		fd_entry_t *e = &table[i];
-
-		if (!e->in_use)
-			continue;
-		if (!(e->fd_flags & FD_CLOEXEC))
-			continue;
-		(void)process_close_fd(p, i);
-	}
 }
 
 /*
@@ -545,8 +522,9 @@ int64_t sys_exec(const char *pathname,
 int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],
 		     char *const envp[], int flags)
 {
-	fd_entry_t *fd_table;
+	char *name;
 	char first;
+	int64_t ret;
 
 	if (!process_get_current() || !pathname)
 		return -EFAULT;
@@ -563,11 +541,13 @@ int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],
 	}
 	if (!(flags & IR0_AT_EMPTY_PATH))
 		return -ENOENT;
-	if (dirfd < 0 || dirfd >= ir0_fd_span())
-		return -EBADF;
-	fd_table = get_process_fd_table();
-	if (!fd_table || !fd_table[dirfd].in_use ||
-	    fd_entry_path(&fd_table[dirfd])[0] == '\0')
-		return -EBADF;
-	return sys_exec(fd_entry_path(&fd_table[dirfd]), argv, envp);
+	/* A copy: exec may replace the table @dirfd is in. */
+	name = kmalloc(VFS_PATH_MAX);
+	if (!name)
+		return -ENOMEM;
+	ret = fs_resolve_at_empty(dirfd, name, VFS_PATH_MAX);
+	if (ret == 0)
+		ret = sys_exec(name, argv, envp);
+	kfree(name);
+	return ret;
 }

@@ -393,6 +393,21 @@ the registry lock for exit, reaping and calls that name another task,
 Still under the big lock: file descriptors and open files, pipes, the page
 cache, swap, reclaim, signal delivery, net and the drivers.
 
+Descriptors (next step). Today `fd_entry_t` is the open file: every dup and
+fork copies its type, flags and offset, so no lock can guard them and
+`F_SETFL` is not seen through a dup (`fs_dup_shares_status_flags`). Target,
+as Linux:
+
+- `struct file`: refcount, status flags, position with its own mutex, the
+  operations of its class and the object behind it. dup, fork and
+  `SCM_RIGHTS` take one reference; the last put releases the object.
+- `fd_entry_t`: a `struct file *` and `FD_CLOEXEC`, nothing else.
+- `files->file_lock` guards the table. A call takes a reference with
+  `fget()` under it, works on the file without it and drops it with `fput()`,
+  so a close on another CPU cannot free a file in use.
+- Then read, write, poll, dup, close and fcntl leave the big lock for the
+  classes whose object has a lock: pipe, eventfd, timerfd, epoll.
+
 ## 4. Readiness rows
 
 `scripts/smp_entry_gate/smp_readiness.tsv` rows and the stage that pays them:

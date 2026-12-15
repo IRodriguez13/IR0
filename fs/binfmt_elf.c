@@ -2117,11 +2117,14 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     }
 
     /*
-     * Linux execve does not keep a shared handler table. Fail before the
-     * old image is destroyed so the other task keeps its handlers.
+     * Linux execve does not keep a shared handler or descriptor table.
+     * Fail before the old image is destroyed so the other task keeps both.
      */
     {
         int sighand_rc = process_signals_unshare(proc);
+
+        if (sighand_rc == 0)
+            sighand_rc = unshare_files(proc);
 
         if (sighand_rc < 0)
         {
@@ -2134,7 +2137,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
         }
     }
 
-    process_exec_close_cloexec(proc);
+    do_close_on_exec(proc->files);
 
     /*
      * Old image is still mapped. Drop this task's shm attaches before

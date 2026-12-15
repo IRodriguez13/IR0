@@ -51,7 +51,7 @@ TEST_SRCS  = test_runner.c test_example.c \
 TEST_SRCS += test_pmm_banks.c test_boot_memory.c test_no_mmu_policy.c
 TEST_SRCS += test_oom_policy.c test_mutex.c
 TEST_SRCS += test_mm_reclaim.c
-TEST_SRCS += test_fd_resource_contract.c
+TEST_SRCS += test_open_file.c
 TEST_SRCS += test_harness_contract.c
 TEST_SRCS += test_mm_root_slots.c
 # ARM64 firmware contract is pure C and host-testable.
@@ -92,7 +92,7 @@ KERNEL_HOST_OBJS += host_arm64_boot_info.o host_arm64_fdt_reader.o \
 	host_arm64_syscall_decode.o \
 	host_x86_syscall_decode.o host_arm64_elf_policy.o host_x86_elf_policy.o
 KERNEL_HOST_OBJS += host_syscall_table.o
-KERNEL_HOST_OBJS += host_fd_resource.o
+KERNEL_HOST_OBJS += host_file_table.o
 KERNEL_HOST_OBJS += host_cpu_topology.o
 KERNEL_HOST_OBJS += host_percpu.o
 KERNEL_HOST_OBJS += host_mutex.o host_wait.o \
@@ -238,7 +238,7 @@ host_syscall_table.o: $(KERNEL_ROOT)/kernel/entry/syscall_table.c \
 	$(KERNEL_ROOT)/includes/ir0/syscall_table.h
 	$(KERNEL_CC)
 
-host_fd_resource.o: $(KERNEL_ROOT)/fs/fd_resource.c
+host_file_table.o: $(KERNEL_ROOT)/fs/file_table.c
 	$(KERNEL_CC)
 
 host_cpu_topology.o: $(KERNEL_ROOT)/smp/cpu_topology.c

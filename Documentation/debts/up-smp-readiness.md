@@ -25,7 +25,7 @@ independent CPUs, not to claim that IRQ masking is an SMP lock.
   facade and must combine CPU residency masks, IPIs and architecture-local TLB
   invalidation.  A local invalidate is not sufficient after a remote CPU can
   run the same address space.
-- `kernel/process/{registry,mm_struct,files_lifecycle,fork}.c` protects global
+- `kernel/process/{registry,mm_struct,files_struct,fork}.c` protects global
   process ownership and lifecycle lists with local IRQ masking.  SMP
   replacement: process-list and per-object lifetime locks with a documented
   lock order; descriptor/resource references need atomic or locked ownership.

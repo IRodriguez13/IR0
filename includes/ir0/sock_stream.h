@@ -20,12 +20,8 @@
 #define IR0_SOCK_DGRAM 2
 
 #define SOCK_STREAM_RIGHTS_MAX 4
-/*
- * One queued SCM_RIGHTS descriptor: an opaque copy of the sender's
- * fd_entry_t. net/socket_sys.c asserts that the entry fits.
- */
-#define SOCK_STREAM_RIGHTS_ENTRY_SIZE 384
 
+struct file;
 struct sock_stream;
 
 #define SOCK_UNIX_PATH_MAX 108
@@ -96,16 +92,18 @@ uint64_t sock_stream_get_timeout_ms(const struct sock_stream *s, int is_rcv);
 int sock_stream_is(const void *ptr);
 /* Address in g_socks[] even if already released (magic cleared). */
 int sock_stream_is_slot(const void *ptr);
-void sock_stream_acquire(struct sock_stream *s);
 int sock_stream_socketpair(int type, struct sock_stream **a_out,
 			   struct sock_stream **b_out);
 
-int sock_stream_rights_push_batch(struct sock_stream *recv_side,
-				  const void *entries, size_t count,
-				  size_t entry_sz);
-int sock_stream_rights_pop(struct sock_stream *s, void *entry, size_t sz);
+/*
+ * Open files riding to the reader of @s (SCM_RIGHTS). A push takes the
+ * references on success, or fails with -ENOBUFS; a pop gives one back, NULL
+ * when there is none.
+ */
+int sock_stream_rights_push(struct sock_stream *s, struct file *const *files,
+			    size_t count);
+struct file *sock_stream_rights_pop(struct sock_stream *s);
 int sock_stream_rights_count(const struct sock_stream *s);
-void sock_stream_set_rights_dtor(void (*dtor)(void *entry, size_t sz));
 
 int sock_stream_shutdown(struct sock_stream *s, int how);
 /*

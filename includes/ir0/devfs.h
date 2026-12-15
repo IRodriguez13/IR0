@@ -19,7 +19,6 @@
 #include <ir0/types.h>
 #include <ir0/stat.h>
 #include <ir0/pty_devfs.h>
-#include <ir0/refcount.h>
 
 // Virtual Device Filesystem - /dev
 // Implements Unix "everything is a file" for devices
@@ -63,14 +62,12 @@ struct devfs_node;
 /*
  * Per-open file operations (Linux struct file_operations with
  * file->private_data). A node with fops gets its own state for every
- * open: open() returns it, the fd layer keeps it for the descriptor and
- * passes it back to every call. get() and release() follow dup/fork and
- * close. Each call validates its own arguments and returns -errno.
+ * open: open() returns it, the open file keeps it and passes it back to
+ * every call, and release() ends it. Each call validates its own arguments and returns -errno.
  */
 struct devfs_file_ops
 {
 	int (*open)(struct devfs_node *node, int flags, void **priv);
-	void (*get)(void *priv);
 	void (*release)(void *priv);
 	int64_t (*read)(void *priv, void *buf, size_t count, int nonblock);
 	int64_t (*write)(void *priv, const void *buf, size_t count);
@@ -89,14 +86,13 @@ typedef struct devfs_node
 } devfs_node_t;
 
 /*
- * Finite text snapshots for /dev/net and /dev/kmsg (per-open, refcounted).
+ * Finite text snapshots for /dev/net and /dev/kmsg (one per open file).
  * Captured at open; read honors offset and returns 0 at EOF.
  */
 typedef struct devfs_text_snap
 {
 	char *buf;
 	size_t len;
-	refcount_t refs;
 } devfs_text_snap_t;
 
 #define DEVFS_ID_KMSG 5u
@@ -110,7 +106,6 @@ typedef struct devfs_text_snap
 
 int devfs_node_wants_text_snap(uint32_t device_id);
 devfs_text_snap_t *devfs_text_snap_capture(uint32_t device_id);
-void devfs_text_snap_acquire(devfs_text_snap_t *snap);
 void devfs_text_snap_release(devfs_text_snap_t *snap);
 int64_t devfs_text_snap_read(const devfs_text_snap_t *snap, void *buf,
 			     size_t count, off_t offset);
@@ -135,11 +130,8 @@ devfs_node_t *devfs_find_node_by_id(uint32_t device_id);
 devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev);
 int devfs_register_node(devfs_node_t *node);
 void devfs_unregister_node(devfs_node_t *node);
-int devfs_fd_can_read(uint32_t device_id, pid_t pid);
 
 int64_t devfs_open_node(devfs_node_t *node, int flags);
-/* One more open descriptor on @node; devfs_close_node() drops it. */
-void devfs_node_get(devfs_node_t *node);
 int64_t devfs_close_node(devfs_node_t *node);
 /* Per-syscall: O_NONBLOCK for shared console/tty read ops. */
 void devfs_set_read_nonblock(int nonblock);
@@ -182,41 +174,6 @@ struct audio_format {
 /* Framebuffer (OSDev /dev/fb0, Linux-compatible ioctl) */
 /* Framebuffer uapi (FBIO*, fb_var/fix_screeninfo): <ir0/fb.h>. */
 #include <ir0/fb.h>
-
-#include <ir0/fd_types.h>
-
-/*
- * Resolve the devfs node bound to an fd slot. Prefer the pointer stored at
- * open time — devfs_find_node_by_id() is first-match and unsafe if IDs collide.
- */
-static inline devfs_node_t *fd_entry_devfs_node(const fd_entry_t *e)
-{
-	if (!e || !e->is_devfs)
-		return NULL;
-	if (e->dev_node)
-		return e->dev_node;
-	return devfs_find_node_by_id(e->dev_device_id);
-}
-
-static inline void fd_entry_devfs_bind(fd_entry_t *e, devfs_node_t *node)
-{
-	if (!e || !node)
-		return;
-
-	e->is_devfs = true;
-	e->dev_device_id = node->entry.device_id;
-	e->dev_node = node;
-}
-
-static inline void fd_entry_devfs_unbind(fd_entry_t *e)
-{
-	if (!e)
-		return;
-
-	e->is_devfs = false;
-	e->dev_device_id = 0;
-	e->dev_node = NULL;
-}
 
 /* Mount /dev on first use (fs/io_sys.c). */
 void ensure_devfs_init(void);

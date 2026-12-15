@@ -11,6 +11,7 @@
 #define _IR0_PIPE_H
 
 #include <stdint.h>
+#include <ir0/wait.h>
 #include <stddef.h>
 
 struct inode;
@@ -57,8 +58,10 @@ typedef struct pipe
 	size_t count;
 	uint64_t pipe_id;
 	int fd_refs;
-	/* Blocked read/write syscalls pin the object until pipe_wait_leave(). */
+	/* An open in progress pins the object until pipe_wait_leave(). */
 	int wait_refs;
+	wait_queue_head_t rd_wait;
+	wait_queue_head_t wr_wait;
 	int readers;
 	int writers;
 	int closed_read;
@@ -117,6 +120,8 @@ int pipe_write(pipe_t *pipe, const void *buf, size_t count, size_t total);
 /* Put bytes back at the read end. Returns how many fit. */
 int pipe_unread(pipe_t *pipe, const void *buf, size_t count);
 void pipe_close_end(pipe_t *pipe, int end);
+/* Wake the readers, the writers and the pollers of @pipe to look again. */
+void pipe_wake_all(pipe_t *pipe);
 void pipe_wait_enter(pipe_t *pipe);
 void pipe_wait_leave(pipe_t *pipe);
 void pipe_acquire_end(pipe_t *pipe, int end);

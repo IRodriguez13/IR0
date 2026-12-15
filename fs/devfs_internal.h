@@ -59,8 +59,7 @@ struct pty_pair
 	struct pty_ring m2s;
 	struct pty_ring s2m;
 	int master_open;
-	int master_refs;
-	int slave_open;
+	int slave_closed; /* Linux TTY_OTHER_CLOSED: opened, then closed */
 	int slave_refs;
 	int locked;
 	int ctty_set;

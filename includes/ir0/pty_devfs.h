@@ -46,15 +46,12 @@ static inline int devfs_is_pts_device(uint32_t device_id)
 }
 
 int devfs_pty_take_pending_master_slot(void);
-void devfs_pty_abort_pending_master(void);
 void *devfs_pty_vfs_mark(int slot);
-void devfs_pty_master_release_vfs(const void *vfs_file);
-void devfs_pty_master_dup_vfs(const void *vfs_file);
-void devfs_pty_slave_dup_device(uint32_t device_id);
+void devfs_pty_master_release(const void *mark);
 int64_t devfs_pty_master_read(const void *vfs_file, void *buf, size_t count);
 int64_t devfs_pty_master_write(const void *vfs_file, const void *buf,
 			       size_t count);
 int64_t devfs_pty_master_ioctl(const void *vfs_file, uint64_t request,
 			       void *arg);
-int devfs_pty_master_can_read(const void *vfs_file);
-int devfs_pty_master_can_write(const void *vfs_file);
+/* The poll(2) events of a master; POLLHUP once its slave was closed. */
+unsigned int devfs_pty_master_poll(const void *vfs_file);

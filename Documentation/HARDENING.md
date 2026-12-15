@@ -72,7 +72,7 @@ This document tracks **post-milestone sanitization** (not new features). Each sp
 | Area | Change | Evidence |
 |------|--------|----------|
 | Supplementary groups | `generic_permission()` in `fs/permissions.c`; `ir0_current_cred()` (`kernel/process/credentials.c`) carries the groups to every check, `access`/`faccessat`/`chdir` and the routed opens included | `ktest_cred_access_contract`, `make smoke-multiuser-perms` |
-| ARCH-3 lifecycle | `process_release_fds()` → `devfs_close_node()`; `fork_rollback()` releases child FDs | Code review + `kernel-tests` |
+| ARCH-3 lifecycle | `exit_files()` drops each `struct file`; its last `fput()` releases the object | Code review + `kernel-tests` |
 | ARCH-4 log hygiene | Serial storms in `process_exit` / `process_destroy` / exec fail gated with `IR0_DEBUG_PROC` | Boot log on `smoke-tier1` |
 | ktest open ABI | Direct `sys_open()` from ktest must use **Linux** open bits (`KTEST_O_*` in `tests/ktest/ktest_harness.h`), not `includes/ir0/fcntl.h` `O_*` (IR0 internal) | `mount_*` ktests green |
 | Block layer | `ata_identify` fills `ata_devices[].size`; `ata_get_size()` falls back to `capacity_bytes / 512` | `ktest_block_hda_read_contract` |

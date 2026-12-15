@@ -21,7 +21,6 @@
 struct sock_icmp;
 
 struct sock_icmp *sock_icmp_create(void);
-void sock_icmp_acquire(struct sock_icmp *sock);
 void sock_icmp_release(struct sock_icmp *sock);
 
 int sock_icmp_is(const void *ptr);

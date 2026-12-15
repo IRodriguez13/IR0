@@ -20,11 +20,12 @@
 struct ir0_memfd;
 
 int64_t sys_memfd_create(const char *uname, unsigned int flags);
-struct ir0_memfd *ir0_memfd_alloc(void);
-int ir0_memfd_install_fd(struct ir0_memfd *m, int open_flags, int cloexec);
 int ir0_memfd_ftruncate(struct ir0_memfd *m, size_t length);
 int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
 		   size_t length, off_t offset, uint64_t page_flags);
-void ir0_memfd_acquire(struct ir0_memfd *m);
-void ir0_memfd_release(struct ir0_memfd *m);
+/* Copy to or from the user @buf at @pos; a write past the end grows it. */
+int64_t ir0_memfd_pread(struct ir0_memfd *m, void *buf, size_t count,
+			uint64_t pos);
+int64_t ir0_memfd_pwrite(struct ir0_memfd *m, const void *buf, size_t count,
+			 uint64_t pos);
 size_t ir0_memfd_size(const struct ir0_memfd *m);

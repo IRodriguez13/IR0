@@ -191,26 +191,25 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
 
     if (strcmp(filename, "fd_dir") == 0)
     {
-        proc_fd_snap_t snap;
+        process_t *proc __free(put_task) = proc_get_task(pid);
+        files_struct_t *files = proc ? get_files_struct(proc) : NULL;
         int i;
 
-        if (!process_find_by_pid(pid))
+        if (!proc)
             return -ENOENT;
-        if (!proc_fd_snap_acquire(pid, &snap))
+        if (!files)
             return 0;
 
         n = 0;
-        for (i = 0; i < snap.span && n < max_entries; i++)
+        for (i = files_next_fd(files, 0); i >= 0 && n < max_entries;
+             i = files_next_fd(files, i + 1))
         {
             char fd_name[16];
 
-            if (!snap.table[i].in_use)
-                continue;
-            if (snprintf(fd_name, sizeof(fd_name), "%d", i) <= 0)
-                continue;
+            snprintf(fd_name, sizeof(fd_name), "%d", i);
             n = proc_readdir_add(entries, max_entries, n, fd_name, DT_LNK);
         }
-        proc_fd_snap_release(&snap);
+        files_put(files);
         return n;
     }
 

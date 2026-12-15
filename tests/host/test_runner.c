@@ -87,7 +87,7 @@ extern void test_x86_syscall_decode_contract(void);
 extern void test_syscall_handler_table_contract(void);
 extern void test_architecture_guard_py(void);
 extern void test_utsname_linux_abi(void);
-extern void test_fd_resource_contract(void);
+extern void test_open_file(void);
 extern void test_pmm_banked_physical_layout(void);
 extern void test_boot_memory_normalization(void);
 extern void test_vbe_boot_framebuffer_bounds(void);
@@ -188,7 +188,7 @@ static void (*test_functions[])(void) = {
 	test_syscall_handler_table_contract,
 	test_architecture_guard_py,
 	test_utsname_linux_abi,
-	test_fd_resource_contract,
+	test_open_file,
 	test_pmm_banked_physical_layout,
 	test_boot_memory_normalization,
 	test_vbe_boot_framebuffer_bounds,

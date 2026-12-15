@@ -1,0 +1,167 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: file.h
+ * Description: Open files (Linux struct file) and the calls that find them.
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#pragma once
+
+#include <ir0/cleanup.h>
+#include <ir0/fcntl.h>
+#include <ir0/refcount.h>
+#include <ir0/types.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct devfs_node;
+struct file;
+struct files_struct;
+struct process;
+struct vfs_file;
+
+/* What file->private_data is, for the few calls that only one class takes. */
+enum file_type
+{
+	FILE_CONSOLE,	/* the boot console: no object */
+	FILE_VFS,	/* struct vfs_file: a name in a file system */
+	FILE_DEVFS,	/* the state a device keeps per open, may be NULL */
+	FILE_PIPE,	/* pipe_t */
+	FILE_SOCKET,	/* sock_stream, sock_udp or sock_icmp */
+	FILE_EPOLL,
+	FILE_MEMFD,
+	FILE_EVENTFD,
+	FILE_TIMERFD,
+};
+
+/*
+ * What a class of open file does (Linux struct file_operations). The buffers
+ * are user pointers. A missing read or write is EINVAL, a missing ioctl
+ * ENOTTY, a missing llseek ESPIPE; a class without poll is always ready. release() runs once, with the last reference, and may
+ * sleep. flush() runs at every close of a descriptor: @files is the table
+ * that lost it.
+ */
+struct file_operations
+{
+	enum file_type type;
+	const char *name;
+	int64_t (*read)(struct file *f, void *buf, size_t count);
+	int64_t (*write)(struct file *f, const void *buf, size_t count);
+	unsigned int (*poll)(struct file *f);
+	int64_t (*ioctl)(struct file *f, uint32_t request, void *arg);
+	int64_t (*llseek)(struct file *f, off_t offset, int whence);
+	void (*flush)(struct file *f, struct files_struct *files);
+	void (*release)(struct file *f);
+};
+
+/*
+ * One open file. Every descriptor that names it (dup, fork, SCM_RIGHTS)
+ * holds a reference, and so does every system call at work on it, so a close
+ * in another thread never frees it under the caller.
+ */
+struct file
+{
+	refcount_t refs;
+	int flags;		/* O_ACCMODE and the F_SETFL flags */
+	const struct file_operations *op;
+	void *private_data;
+	uint64_t offset;	/* FILE_VFS keeps it in its vfs_file */
+	int32_t async_owner;	/* F_SETOWN, for O_ASYNC */
+	struct devfs_node *dev_node; /* FILE_DEVFS */
+	char path[];		/* its name; see file_path() */
+};
+
+/*
+ * A new open file with one reference, or NULL. @path names the files that
+ * are not FILE_VFS, and may be NULL. On failure @private_data stays the
+ * caller's.
+ */
+struct file *file_alloc(const struct file_operations *op, void *private_data,
+			int flags, const char *path);
+struct file *get_file(struct file *f);
+/* Drop a reference; the last one releases the object. May sleep. */
+void fput(struct file *f);
+DEFINE_FREE(fput, struct file *, if (_T) fput(_T))
+
+/* The file behind @fd of the caller, or of @p, referenced, or NULL. */
+struct file *fget(int fd);
+struct file *fget_task(struct process *p, int fd);
+
+/*
+ * Linux get_unused_fd_flags(): reserve the lowest descriptor >= @from, with
+ * the O_CLOEXEC of @flags. fd_install() makes it name @f, whose reference it
+ * takes; put_unused_fd() gives it back.
+ */
+int get_unused_fd_flags(int from, int flags);
+void put_unused_fd(int fd);
+void fd_install(int fd, struct file *f);
+/* Both in one step. Takes the reference of @f on success only. */
+int fd_install_file(struct file *f, int flags);
+/*
+ * Linux anon_inode_getfd(): a descriptor for a new file of @private_data,
+ * which stays the caller's on failure. O_CLOEXEC comes in @flags.
+ */
+int anon_file_getfd(const struct file_operations *op, void *private_data,
+		    int flags);
+
+/* FD_CLOEXEC of the caller's @fd: 0 or 1 (0 for the set), or -EBADF. */
+int fd_get_cloexec(int fd);
+int fd_set_cloexec(int fd, int cloexec);
+
+static inline enum file_type file_type(const struct file *f)
+{
+	return f->op->type;
+}
+
+static inline int file_is(const struct file *f, enum file_type type)
+{
+	return f && f->op->type == type;
+}
+
+/* The struct vfs_file of @f, or NULL for the other classes. */
+static inline struct vfs_file *file_vfs(const struct file *f)
+{
+	return file_is(f, FILE_VFS) ? (struct vfs_file *)f->private_data : NULL;
+}
+
+static inline int file_nonblock(const struct file *f)
+{
+	return (f->flags & O_NONBLOCK) != 0;
+}
+
+static inline int file_readable(const struct file *f)
+{
+	return (f->flags & O_ACCMODE) != O_WRONLY;
+}
+
+static inline int file_writable(const struct file *f)
+{
+	return (f->flags & O_ACCMODE) != O_RDONLY;
+}
+
+/* The name @f was opened by; empty for an anonymous file. */
+const char *file_path(const struct file *f);
+
+/*
+ * lseek(2) for a class that keeps its position in @f->offset, over @size
+ * bytes (Linux generic_file_llseek_size()); and for one whose position means
+ * nothing, which stays where it is.
+ */
+int64_t file_seek(struct file *f, off_t size, off_t offset, int whence);
+int64_t noop_llseek(struct file *f, off_t offset, int whence);
+
+/* The poll(2) events @f has now (Linux vfs_poll()). */
+unsigned int file_poll(struct file *f);
+/*
+ * Sleep until @f has one of @events, POLLERR or POLLHUP, or until @expire
+ * (uptime ms, 0 for none). Returns 0 (the caller retries its operation) or
+ * -ERESTARTSYS for a signal.
+ */
+int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire);

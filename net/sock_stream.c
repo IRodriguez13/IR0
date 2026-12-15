@@ -13,6 +13,7 @@
 #include <ir0/socket.h>
 #include <ir0/types.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/copy_user.h>
 #include <ir0/ktm/fault.h>
@@ -104,72 +105,43 @@ struct sock_stream
 	uint64_t snd_timeout_ms;
 	uint8_t magic;
 	uint8_t rights_n;
-	uint8_t rights[SOCK_STREAM_RIGHTS_MAX][SOCK_STREAM_RIGHTS_ENTRY_SIZE];
+	struct file *rights[SOCK_STREAM_RIGHTS_MAX]; /* one reference each */
 };
 
 #define SS_MAGIC 0xA5
 
 static struct sock_stream g_socks[CONFIG_STREAM_SOCKET_CAPACITY];
-static void (*g_rights_dtor)(void *entry, size_t sz);
 
-void sock_stream_set_rights_dtor(void (*dtor)(void *entry, size_t sz))
-{
-	g_rights_dtor = dtor;
-}
-
+/* Drop the descriptors in flight that no process received. */
 static void sock_stream_rights_clear(struct sock_stream *s)
 {
-	int i;
-
-	if (!s)
-		return;
-	for (i = 0; i < s->rights_n; i++)
-	{
-		if (g_rights_dtor)
-			g_rights_dtor(s->rights[i], SOCK_STREAM_RIGHTS_ENTRY_SIZE);
-	}
-	s->rights_n = 0;
+	while (s->rights_n > 0)
+		fput(s->rights[--s->rights_n]);
 }
 
-int sock_stream_rights_push_batch(struct sock_stream *recv_side,
-				  const void *entries, size_t count,
-				  size_t entry_sz)
+int sock_stream_rights_push(struct sock_stream *s, struct file *const *files,
+			    size_t count)
 {
-	const uint8_t *src = (const uint8_t *)entries;
-	size_t i;
-
-	if (!recv_side || (!entries && count != 0) ||
-	    entry_sz == 0 || entry_sz > SOCK_STREAM_RIGHTS_ENTRY_SIZE)
-		return -EINVAL;
-	if (count > (size_t)(SOCK_STREAM_RIGHTS_MAX - recv_side->rights_n))
+	if (count > (size_t)(SOCK_STREAM_RIGHTS_MAX - s->rights_n))
 		return -ENOBUFS;
-	for (i = 0; i < count; i++)
-	{
-		uint8_t *dst = recv_side->rights[recv_side->rights_n + i];
-
-		memset(dst, 0, SOCK_STREAM_RIGHTS_ENTRY_SIZE);
-		memcpy(dst, src + i * entry_sz, entry_sz);
-	}
-	recv_side->rights_n += (uint8_t)count;
+	memcpy(&s->rights[s->rights_n], files, count * sizeof(*files));
+	s->rights_n += (uint8_t)count;
 	if (count != 0)
 		poll_wake_check();
 	return 0;
 }
 
-int sock_stream_rights_pop(struct sock_stream *s, void *entry, size_t sz)
+struct file *sock_stream_rights_pop(struct sock_stream *s)
 {
-	if (!s || !entry || sz == 0 || sz > SOCK_STREAM_RIGHTS_ENTRY_SIZE)
-		return -EINVAL;
+	struct file *f;
+
 	if (s->rights_n == 0)
-		return -EAGAIN;
-	memcpy(entry, s->rights[0], sz);
+		return NULL;
+	f = s->rights[0];
 	s->rights_n--;
-	if (s->rights_n > 0)
-	{
-		memmove(s->rights[0], s->rights[1],
-			(size_t)s->rights_n * SOCK_STREAM_RIGHTS_ENTRY_SIZE);
-	}
-	return 0;
+	memmove(&s->rights[0], &s->rights[1],
+		(size_t)s->rights_n * sizeof(s->rights[0]));
+	return f;
 }
 
 int sock_stream_rights_count(const struct sock_stream *s)
@@ -476,18 +448,6 @@ int sock_stream_is_slot(const void *ptr)
 	if (((p - base) % sizeof(g_socks[0])) != 0)
 		return 0;
 	return 1;
-}
-
-void sock_stream_acquire(struct sock_stream *s)
-{
-	unsigned long irq_flags;
-
-	if (!s || !s->in_use || s->magic != SS_MAGIC)
-		return;
-
-	irq_flags = irq_save();
-	s->fd_refs++;
-	irq_restore(irq_flags);
 }
 
 struct sock_stream *sock_stream_create(int family, int type)

@@ -30,7 +30,7 @@ the existing x86 and ARM runtime gates remain green.
   semantic `debug_state_init()` operation.
 - Thread-local storage: `includes/ir0/tls.h`; common process and syscall code
   use semantic TLS operations, while each ISA owns its thread-pointer register.
-- Descriptor resources: `includes/ir0/fd_resource.h`; common process code owns
+- Descriptor resources: `includes/ir0/file.h`; common process code owns
   descriptor-table policy and rollback, while each provider owns acquire and
   release semantics. The current legacy adapter is a migration boundary and
   must shrink as providers publish their operations directly.

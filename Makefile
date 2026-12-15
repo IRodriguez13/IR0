@@ -451,7 +451,6 @@ KERNEL_OBJS = \
     mm/madvise.o \
     mm/filemap/filemap.o \
     mm/va_search.o \
-    fs/files_lifecycle.o \
     fs/files_struct.o \
     fs/fs_struct.o \
     kernel/process/fork.o \
@@ -461,13 +460,16 @@ KERNEL_OBJS = \
     kernel/process/resources.o \
     kernel/process/exit_bind.o \
     fs/file_table.o \
+    fs/console_file.o \
+    fs/pipe_file.o \
+    fs/devfs_file.o \
+    fs/vfs_fops.o \
     kernel/process/exit.o \
     kernel/process/lifetime.o \
     kernel/process/wait.o \
     kernel/process/wait_audit.o \
     kernel/process/wait_state.o \
     fs/exec_environ.o \
-    fs/fdtable_init.o \
     fs/fdtable.o \
     mm/process_mm.o \
     kernel/signals/default_action.o \
@@ -522,8 +524,6 @@ KERNEL_OBJS = \
     ipc/ipc.o \
     kernel/futex/futex.o \
     kernel/futex/syscalls.o \
-    fs/fd_resource.o \
-    fs/fd_resource_legacy.o \
     kernel/printk/klog.o \
     kernel/printk/syslog.o \
     kernel/printk/console.o \

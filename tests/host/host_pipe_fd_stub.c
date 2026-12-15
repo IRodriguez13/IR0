@@ -7,16 +7,12 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: host_pipe_fd_stub.c
- * Description: No-op FD stats + KTM emit stubs for host-linked pipe.c
+ * Description: KTM emit stubs for host-linked pipe.c
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <stdint.h>
-
-void fd_slot_note_created(void)
-{
-}
 
 void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 		     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)

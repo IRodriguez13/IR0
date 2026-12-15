@@ -61,7 +61,6 @@ struct evdev_client
 {
 	struct evdev *evdev;
 	struct evdev_client *next;
-	int refs;
 	int revoked;
 	int clk_type;
 	unsigned int head;
@@ -396,7 +395,6 @@ static int evdev_open(devfs_node_t *node, int flags, void **priv)
 		return -ENOMEM;
 	}
 	c->evdev = evdev;
-	c->refs = 1;
 	c->clk_type = EVDEV_CLK_REAL;
 	irq_flags = ir0_spin_lock_irqsave(&evdev_lock);
 	if (!evdev->exist)
@@ -421,20 +419,6 @@ static int evdev_open(devfs_node_t *node, int flags, void **priv)
 	}
 	*priv = c;
 	return 0;
-}
-
-static void evdev_get(void *priv)
-{
-	struct evdev_client *c = priv;
-	unsigned long flags;
-
-	if (!c)
-	{
-		return;
-	}
-	flags = ir0_spin_lock_irqsave(&evdev_lock);
-	c->refs++;
-	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 }
 
 /* evdev_ungrab(): only the grabbing client may release. */
@@ -500,7 +484,6 @@ static void evdev_release(void *priv)
 	struct evdev *evdev;
 	struct evdev_client **pp;
 	unsigned long flags;
-	int last;
 	int mux_idle = 0;
 
 	if (!c)
@@ -508,13 +491,6 @@ static void evdev_release(void *priv)
 		return;
 	}
 	evdev = c->evdev;
-	flags = ir0_spin_lock_irqsave(&evdev_lock);
-	last = --c->refs == 0;
-	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
-	if (!last)
-	{
-		return;
-	}
 	(void)evdev_ungrab(c);
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	for (pp = &evdev->clients; *pp; pp = &(*pp)->next)
@@ -1263,7 +1239,6 @@ static int64_t evdev_ioctl(void *priv, uint64_t request, void *arg)
 
 static const struct devfs_file_ops evdev_fops = {
 	.open = evdev_open,
-	.get = evdev_get,
 	.release = evdev_release,
 	.read = evdev_read,
 	.write = evdev_write,

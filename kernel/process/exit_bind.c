@@ -52,11 +52,6 @@ static void product_purge_console(process_t *dying)
 	ir0_console_purge_waiters_for_process(dying);
 }
 
-static void product_purge_pipe(process_t *dying)
-{
-	pipe_purge_waiters_for_process(dying);
-}
-
 static void product_purge_wait_queues(process_t *dying)
 {
 	wait_queue_purge_task(dying);
@@ -104,7 +99,6 @@ void process_exit_bind_product(void)
 		.exit_robust_list = product_exit_robust_list,
 		.clear_child_tid = product_clear_child_tid,
 		.purge_console_waiters = product_purge_console,
-		.purge_pipe_waiters = product_purge_pipe,
 		.purge_wait_queues = product_purge_wait_queues,
 		.purge_ipc_waiters = product_purge_ipc,
 		.clear_console_session = product_clear_console_session,

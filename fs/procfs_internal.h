@@ -59,15 +59,8 @@
 #define BYTES_PER_SECTOR           512
 #define SECTORS_PER_MB             (2 * 1024)
 
-typedef struct proc_fd_snap
-{
-	fd_entry_t *table;
-	int span;
-	int valid;
-} proc_fd_snap_t;
-
-int proc_fd_snap_acquire(pid_t pid, proc_fd_snap_t *snap);
-void proc_fd_snap_release(proc_fd_snap_t *snap);
+/* The task /proc/<pid> names, referenced; -1 is the caller. */
+struct process *proc_get_task(pid_t pid);
 const char *proc_parse_path(const char *path, pid_t *pid_out);
 void proc_u64_to_dec(uint64_t value, char *out, size_t out_len);
 

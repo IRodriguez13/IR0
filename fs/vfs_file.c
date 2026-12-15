@@ -16,6 +16,7 @@
 #include "vfs.h"
 #include <ir0/kmem.h>
 #include <ir0/fcntl.h>
+#include <ir0/file_lock.h>
 #include <ir0/flock.h>
 #include <ir0/exec_read_trace.h>
 #include <ir0/cred.h>
@@ -29,6 +30,23 @@
 #include "vfs_internal.h"
 
 #define VFS_READ_FILE_MAX_BYTES (64U * 1024U * 1024U)
+
+struct vfs_file *vfs_file_alloc(const char *path, int flags)
+{
+	size_t len = strlen(path) + 1;
+	struct vfs_file *f;
+
+	if (len > IR0_VFS_PATH_MAX)
+		len = IR0_VFS_PATH_MAX;
+	f = kmalloc(sizeof(*f) + len);
+	if (!f)
+		return NULL;
+	memset(f, 0, sizeof(*f));
+	memcpy(f->path, path, len - 1);
+	f->path[len - 1] = '\0';
+	f->flags = flags;
+	return f;
+}
 
 static int vfs_exec_audit_active;
 static const char *vfs_exec_audit_path;
@@ -308,7 +326,7 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
     ret = vfs_file_bind_inode(path, f);
     if (ret != 0)
     {
-        vfs_file_put(f);
+        vfs_close(f);
         return ret;
     }
 
@@ -486,7 +504,13 @@ int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset)
 
 int vfs_close(struct vfs_file *f)
 {
-	return vfs_file_put_last(f, ir0_flock_release_file);
+	if (!f)
+		return -EBADF;
+	ir0_flock_release_file(f);
+	locks_remove_file(f);
+	iput(f->inode);
+	kfree(f);
+	return 0;
 }
 
 off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence)

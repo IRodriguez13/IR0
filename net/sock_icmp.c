@@ -209,17 +209,6 @@ struct sock_icmp *sock_icmp_create(void)
 #endif
 }
 
-void sock_icmp_acquire(struct sock_icmp *sock)
-{
-	uint64_t flags;
-
-	if (!sock)
-		return;
-	flags = ir0_spin_lock_irqsave(&sock_icmp_lock);
-	sock->refcount++;
-	ir0_spin_unlock_irqrestore(&sock_icmp_lock, flags);
-}
-
 static void sock_icmp_free_rx(struct sock_icmp *sock)
 {
 	struct sock_icmp_rx_pkt *pkt;

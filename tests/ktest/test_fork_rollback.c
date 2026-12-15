@@ -47,7 +47,7 @@ struct frb_world
 	unsigned swap_type;
 	uint64_t swap_offset;
 	int fd;
-	struct vfs_file *file;
+	struct file *file;
 	int saved_mode;
 	int own_environ;
 	int own_cmdline;
@@ -106,7 +106,7 @@ static void frb_state_take(const struct frb_world *w, struct frb_state *s)
 		s->pte[i] = frb_pte(w, i);
 	s->frame_refs[0] = pmm_frame_refcount(mm_pte_phys(s->pte[0]));
 	s->frame_refs[1] = pmm_frame_refcount(mm_pte_phys(s->pte[2]));
-	s->file_refs = w->file ? refcount_read(&w->file->ref_count) : -1;
+	s->file_refs = w->file ? refcount_read(&w->file->refs) : -1;
 	s->processes = frb_registry_size();
 	s->pending = w->parent->fork_pending_child;
 }
@@ -147,7 +147,6 @@ static int frb_world_setup(struct frb_world *w)
 {
 	struct ir0_swap_extent ext;
 	address_space_root_t root;
-	fd_entry_t *e;
 
 	memset(w, 0, sizeof(*w));
 	w->fd = -1;
@@ -210,8 +209,7 @@ static int frb_world_setup(struct frb_world *w)
 	w->fd = (int)sys_open("/proc/uptime", 0, 0);
 	if (w->fd < 0)
 		return -1;
-	e = &w->parent->files->fd_table[w->fd];
-	w->file = (struct vfs_file *)e->vfs_file;
+	w->file = w->parent->files->fd_table[w->fd].file;
 	if (!w->file)
 		return -1;
 

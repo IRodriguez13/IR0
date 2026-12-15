@@ -11,7 +11,7 @@
 
 #include <ir0/memfd.h>
 #include <ir0/kmem.h>
-#include <ir0/refcount.h>
+#include <ir0/file.h>
 #include <ir0/process.h>
 #include <ir0/paging.h>
 #include <ir0/mm_alloc.h>
@@ -23,39 +23,23 @@
 
 #define MEMFD_MAX_PAGES 1024
 #define PAGE_SZ 4096u
-#define MEMFD_MAGIC 0x4D464421u /* MFD! */
 
 /*
- * One object per memfd_create() call, freed with its last reference (Linux
+ * One object per memfd_create() call, freed with its open file (Linux
  * shmem inode): bounded by RLIMIT_NOFILE and memory, not by a table.
  */
 struct ir0_memfd
 {
-	uint32_t magic;
-	refcount_t refs;
 	size_t size;
 	size_t npages;
 	uintptr_t *frames;
 	char name[64];
 };
 
-static int ir0_memfd_is(const struct ir0_memfd *m)
-{
-	return m && m->magic == MEMFD_MAGIC;
-}
-
-void ir0_memfd_acquire(struct ir0_memfd *m)
-{
-	if (m && ir0_memfd_is(m))
-		refcount_inc(&m->refs);
-}
-
 static void memfd_free_frames(struct ir0_memfd *m)
 {
 	size_t i;
 
-	if (!m || !m->frames)
-		return;
 	for (i = 0; i < m->npages; i++)
 	{
 		if (m->frames[i])
@@ -67,18 +51,9 @@ static void memfd_free_frames(struct ir0_memfd *m)
 	m->size = 0;
 }
 
-void ir0_memfd_release(struct ir0_memfd *m)
-{
-	if (!m || !ir0_memfd_is(m) || !refcount_dec_and_test(&m->refs))
-		return;
-	memfd_free_frames(m);
-	m->magic = 0;
-	kfree(m);
-}
-
 size_t ir0_memfd_size(const struct ir0_memfd *m)
 {
-	return (m && ir0_memfd_is(m)) ? m->size : 0;
+	return m->size;
 }
 
 int ir0_memfd_ftruncate(struct ir0_memfd *m, size_t length)
@@ -87,8 +62,6 @@ int ir0_memfd_ftruncate(struct ir0_memfd *m, size_t length)
 	size_t i;
 	uintptr_t *nf;
 
-	if (!m || !ir0_memfd_is(m))
-		return -EINVAL;
 	if (length > (size_t)MEMFD_MAX_PAGES * PAGE_SZ)
 		return -EINVAL;
 	need = (length + PAGE_SZ - 1) / PAGE_SZ;
@@ -150,8 +123,6 @@ int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
 	size_t page_count;
 	size_t map_end;
 
-	if (!m || !ir0_memfd_is(m) || !root)
-		return -EINVAL;
 	if (offset < 0 || (size_t)offset >= m->size)
 		return -EINVAL;
 	off_u = (size_t)offset;
@@ -193,41 +164,110 @@ int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
 	return (int)map_len;
 }
 
-struct ir0_memfd *ir0_memfd_alloc(void)
+/* The part of a transfer at @pos that stays inside one page. */
+static size_t memfd_chunk(uint64_t pos, size_t left)
 {
-	struct ir0_memfd *m = kmalloc(sizeof(*m));
+	size_t room = PAGE_SZ - (size_t)(pos % PAGE_SZ);
 
-	if (!m)
-		return NULL;
-	memset(m, 0, sizeof(*m));
-	m->magic = MEMFD_MAGIC;
-	refcount_set(&m->refs, 1);
-	return m;
+	return left < room ? left : room;
 }
 
-int ir0_memfd_install_fd(struct ir0_memfd *m, int open_flags, int cloexec)
+int64_t ir0_memfd_pread(struct ir0_memfd *m, void *buf, size_t count,
+			uint64_t pos)
 {
-	fd_entry_t *tab;
-	int fd;
+	size_t total = 0;
 
-	if (!m || !ir0_memfd_is(m) || !process_get_current())
-		return -EINVAL;
-	fd = fd_alloc_lowest(3);
-	if (fd < 0)
-		return fd;
-	tab = get_process_fd_table();
-	if (!tab)
-		return -ESRCH;
-	memset(&tab[fd], 0, sizeof(tab[fd]));
-	tab[fd].in_use = true;
-	tab[fd].is_memfd = true;
-	tab[fd].vfs_file = m;
-	tab[fd].flags = open_flags;
-	if (cloexec)
-		tab[fd].fd_flags = FD_CLOEXEC;
-	fd_slot_note_created(&tab[fd]);
-	return fd;
+	if (pos >= m->size)
+		return 0;
+	if (count > m->size - pos)
+		count = m->size - (size_t)pos;
+	while (total < count)
+	{
+		size_t n = memfd_chunk(pos, count - total);
+		const char *page = phys_to_virt(m->frames[pos / PAGE_SZ]);
+
+		if (copy_to_user((char *)buf + total, page + pos % PAGE_SZ, n))
+			return total ? (int64_t)total : -EFAULT;
+		total += n;
+		pos += n;
+	}
+	return (int64_t)total;
 }
+
+int64_t ir0_memfd_pwrite(struct ir0_memfd *m, const void *buf, size_t count,
+			 uint64_t pos)
+{
+	const uint64_t limit = (uint64_t)MEMFD_MAX_PAGES * PAGE_SZ;
+	size_t total = 0;
+	int ret;
+
+	if (count == 0)
+		return 0;
+	if (pos >= limit)
+		return -EFBIG;
+	if (count > limit - pos)
+		count = (size_t)(limit - pos);
+	if (pos + count > m->size)
+	{
+		ret = ir0_memfd_ftruncate(m, (size_t)pos + count);
+		if (ret != 0)
+			return ret;
+	}
+	while (total < count)
+	{
+		size_t n = memfd_chunk(pos, count - total);
+		char *page = phys_to_virt(m->frames[pos / PAGE_SZ]);
+
+		if (copy_from_user(page + pos % PAGE_SZ, (const char *)buf + total, n))
+			return total ? (int64_t)total : -EFAULT;
+		total += n;
+		pos += n;
+	}
+	return (int64_t)total;
+}
+
+static int64_t memfd_read(struct file *f, void *buf, size_t count)
+{
+	int64_t ret = ir0_memfd_pread(f->private_data, buf, count, f->offset);
+
+	if (ret > 0)
+		f->offset += (uint64_t)ret;
+	return ret;
+}
+
+static int64_t memfd_write(struct file *f, const void *buf, size_t count)
+{
+	struct ir0_memfd *m = f->private_data;
+	int64_t ret;
+
+	if (f->flags & O_APPEND)
+		f->offset = m->size;
+	ret = ir0_memfd_pwrite(m, buf, count, f->offset);
+	if (ret > 0)
+		f->offset += (uint64_t)ret;
+	return ret;
+}
+
+static int64_t memfd_llseek(struct file *f, off_t offset, int whence)
+{
+	return file_seek(f, (off_t)ir0_memfd_size(f->private_data), offset,
+			 whence);
+}
+
+static void memfd_release(struct file *f)
+{
+	memfd_free_frames(f->private_data);
+	kfree(f->private_data);
+}
+
+static const struct file_operations memfd_fops = {
+	.type = FILE_MEMFD,
+	.name = "memfd",
+	.read = memfd_read,
+	.write = memfd_write,
+	.llseek = memfd_llseek,
+	.release = memfd_release,
+};
 
 int64_t sys_memfd_create(const char *uname, unsigned int flags)
 {
@@ -235,25 +275,19 @@ int64_t sys_memfd_create(const char *uname, unsigned int flags)
 	struct ir0_memfd *m;
 	int fd;
 
-	if (!process_get_current())
-		return -ESRCH;
 	if (flags & ~IR0_MFD_CLOEXEC)
 		return -EINVAL;
 	memset(name, 0, sizeof(name));
-	if (uname)
-	{
-		if (copy_from_user(name, uname, sizeof(name) - 1) != 0)
-			return -EFAULT;
-	}
-	m = ir0_memfd_alloc();
+	if (uname && copy_from_user(name, uname, sizeof(name) - 1) != 0)
+		return -EFAULT;
+	m = kmalloc(sizeof(*m));
 	if (!m)
 		return -ENOMEM;
-	memcpy(m->name, name, sizeof(m->name) - 1);
-	fd = ir0_memfd_install_fd(m, O_RDWR, (flags & IR0_MFD_CLOEXEC) ? 1 : 0);
+	memset(m, 0, sizeof(*m));
+	memcpy(m->name, name, sizeof(m->name));
+	fd = anon_file_getfd(&memfd_fops, m,
+			     O_RDWR | ((flags & IR0_MFD_CLOEXEC) ? O_CLOEXEC : 0));
 	if (fd < 0)
-	{
-		ir0_memfd_release(m);
-		return fd;
-	}
+		kfree(m);
 	return fd;
 }

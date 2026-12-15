@@ -7,185 +7,308 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: fdtable.c
- * Description: Process fd_table init, release on exit/destroy, and fork duplicate.
+ * Description: Descriptors of the calling task: lookup, install, dup and close.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <ir0/process.h>
-#include <ir0/files_struct.h>
-#include <ir0/oops.h>
-#include <string.h>
-#include <ir0/fd_get.h>
-#include <ir0/fd_install.h>
-#include <ir0/fd_resource.h>
-#include <ir0/fd_dispatch.h>
-#include <ir0/file_lock.h>
-#include <ir0/vfs_file.h>
+#include "io_syscalls.h"
 #include <ir0/errno.h>
+#include <ir0/fcntl.h>
+#include <ir0/file.h>
+#include <ir0/files_struct.h>
+#include <ir0/process.h>
 
-int ir0_fd_span(void)
-{
-	if (!process_get_current())
-		return 0;
-	return process_fd_span(process_get_current());
-}
-
-int fd_alloc_lowest(int from)
+/* The caller's own table: only the caller replaces it, so no task_lock(). */
+static files_struct_t *current_files(void)
 {
 	process_t *p = process_get_current();
-	files_struct_t *f;
-	int i;
-	int span;
+
+	return p && files_struct_live(p->files) ? p->files : NULL;
+}
+
+/* With the table lock held: the slot @fd of @files, or NULL. */
+static fd_entry_t *fd_slot(files_struct_t *files, int fd)
+{
+	return fd >= 0 && fd < files->max_fds ? &files->fd_table[fd] : NULL;
+}
+
+static struct file *files_fget(files_struct_t *files, int fd)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
+	fd_entry_t *e = fd_slot(files, fd);
+	struct file *f = e && e->file ? get_file(e->file) : NULL;
+
+	ir0_spin_unlock_irqrestore(&files->lock, flags);
+	return f;
+}
+
+struct file *fget(int fd)
+{
+	files_struct_t *files = current_files();
+
+	return files ? files_fget(files, fd) : NULL;
+}
+
+struct file *fget_task(process_t *p, int fd)
+{
+	files_struct_t *files = get_files_struct(p);
+	struct file *f;
+
+	if (!files)
+		return NULL;
+	f = files_fget(files, fd);
+	files_put(files);
+	return f;
+}
+
+int get_unused_fd_flags(int from, int flags)
+{
+	process_t *p = process_get_current();
+	files_struct_t *files = current_files();
+	unsigned long irqf;
 	int limit;
 	int rc;
+	int fd;
 
-	if (!p || !files_struct_live(p->files))
+	if (!files)
 		return -ESRCH;
-	if (from < 0)
-		from = 0;
 	limit = process_nofile_limit(p);
-	if (from >= limit)
-		return -EMFILE;
-
-	f = p->files;
-	span = process_fd_span(p);
-	for (i = from; i < span && i < limit; i++)
+	for (;;)
 	{
-		if (!f->fd_table[i].in_use)
-			return i;
-	}
+		irqf = ir0_spin_lock_irqsave(&files->lock);
+		for (fd = from; fd < files->max_fds && fd < limit; fd++)
+		{
+			fd_entry_t *e = &files->fd_table[fd];
 
-	i = span > from ? span : from;
-	if (i >= limit)
-		return -EMFILE;
-	rc = files_grow(f, i + 1, limit);
-	if (rc < 0)
-		return rc;
-	return i;
+			if (e->file || e->reserved)
+				continue;
+			e->reserved = true;
+			e->cloexec = (flags & O_CLOEXEC) != 0;
+			ir0_spin_unlock_irqrestore(&files->lock, irqf);
+			return fd;
+		}
+		ir0_spin_unlock_irqrestore(&files->lock, irqf);
+		if (fd >= limit)
+			return -EMFILE;
+		rc = files_grow(files, fd + 1, limit);
+		if (rc < 0)
+			return rc;
+	}
 }
 
-int ir0_fd_get(process_t *proc, int fd, ir0_fd_t *out)
+void put_unused_fd(int fd)
 {
-	files_struct_t *f;
-	fd_entry_t *e;
+	files_struct_t *files = current_files();
+	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
 
-	if (!out)
-		return -EINVAL;
-
-	out->files = NULL;
-	out->entry = NULL;
-	out->fd = -1;
-
-	if (!proc)
-		return -ESRCH;
-	if (fd < 0 || fd >= process_fd_span(proc))
-		return -EBADF;
-
-	f = proc->files;
-	if (!files_struct_live(f))
-		return -EBADF;
-	if (!files_get(f))
-		return -EBADF;
-
-	e = &f->fd_table[fd];
-	if (!e->in_use)
-	{
-		files_put(f);
-		return -EBADF;
-	}
-
-	out->files = f;
-	out->entry = e;
-	out->fd = fd;
-	return 0;
+	files->fd_table[fd].reserved = false;
+	files->fd_table[fd].cloexec = false;
+	ir0_spin_unlock_irqrestore(&files->lock, flags);
 }
 
-void ir0_fd_put(ir0_fd_t *h)
+void fd_install(int fd, struct file *f)
 {
-	if (!h || !h->files)
-		return;
-	files_put(h->files);
-	h->files = NULL;
-	h->entry = NULL;
-	h->fd = -1;
+	files_struct_t *files = current_files();
+	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
+
+	files->fd_table[fd].file = f;
+	files->fd_table[fd].reserved = false;
+	ir0_spin_unlock_irqrestore(&files->lock, flags);
+}
+
+int fd_install_file(struct file *f, int flags)
+{
+	int fd = get_unused_fd_flags(0, flags);
+
+	if (fd >= 0)
+		fd_install(fd, f);
+	return fd;
+}
+
+int anon_file_getfd(const struct file_operations *op, void *private_data,
+		    int flags)
+{
+	int fd = get_unused_fd_flags(0, flags);
+	struct file *f;
+
+	if (fd < 0)
+		return fd;
+	f = file_alloc(op, private_data, flags, NULL);
+	if (!f)
+	{
+		put_unused_fd(fd);
+		return -ENOMEM;
+	}
+	fd_install(fd, f);
+	return fd;
 }
 
 /*
- * Close one descriptor owned by @proc without depending on the syscall
- * dispatcher.  exec uses this for FD_CLOEXEC; sys_close adds only the
- * userspace accounting around the same lifecycle operation.
+ * Linux filp_close(): a descriptor of @files stopped naming @f. POSIX record
+ * locks go with any close; the object with the last one.
  */
-int64_t process_close_fd(process_t *proc, int fd)
+static void filp_close(struct file *f, files_struct_t *files)
 {
-	ir0_fd_t h;
-	fd_entry_t *entry;
+	if (f->op->flush)
+		f->op->flush(f, files);
+	fput(f);
+}
+
+int files_close_fd(files_struct_t *files, int fd)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&files->lock);
+	fd_entry_t *e = fd_slot(files, fd);
+	struct file *f = e ? e->file : NULL;
+
+	if (f)
+	{
+		e->file = NULL;
+		e->cloexec = false;
+	}
+	ir0_spin_unlock_irqrestore(&files->lock, flags);
+	if (!f)
+		return -EBADF;
+	filp_close(f, files);
+	return 0;
+}
+
+void do_close_on_exec(files_struct_t *files)
+{
+	unsigned long flags;
+	bool cloexec;
+	int fd;
+
+	for (fd = files_next_fd(files, 0); fd >= 0;
+	     fd = files_next_fd(files, fd + 1))
+	{
+		flags = ir0_spin_lock_irqsave(&files->lock);
+		cloexec = files->fd_table[fd].cloexec;
+		ir0_spin_unlock_irqrestore(&files->lock, flags);
+		if (cloexec)
+			(void)files_close_fd(files, fd);
+	}
+}
+
+int fd_get_cloexec(int fd)
+{
+	files_struct_t *files = current_files();
+	unsigned long flags;
+	fd_entry_t *e;
 	int ret;
 
-	ret = ir0_fd_get(proc, fd, &h);
-	if (ret != 0)
-		return ret;
-	entry = h.entry;
-
-	/* Bare console stdio has no backing resource to release. */
-	if (fd <= 2 && !entry->resource_ops && !entry->vfs_file)
-	{
-		memset(entry, 0, sizeof(*entry));
-		entry->pipe_end = -1;
-		ir0_fd_put(&h);
-		return 0;
-	}
-
-	/* POSIX: any close of a file drops the owner's record locks on it. */
-	if (fd_entry_file(entry))
-		locks_remove_posix((struct vfs_file *)entry->vfs_file, h.files);
-	ret = fd_resource_release(entry);
-	if (ret == 0)
-	{
-		memset(entry, 0, sizeof(*entry));
-		entry->pipe_end = -1;
-	}
-	ir0_fd_put(&h);
+	if (!files)
+		return -EBADF;
+	flags = ir0_spin_lock_irqsave(&files->lock);
+	e = fd_slot(files, fd);
+	ret = e && e->file ? e->cloexec : -EBADF;
+	ir0_spin_unlock_irqrestore(&files->lock, flags);
 	return ret;
 }
 
-void process_release_fds(process_t *p, const char *pipe_trace_op)
+int fd_set_cloexec(int fd, int cloexec)
 {
-	fd_entry_t *table;
-	int i;
+	files_struct_t *files = current_files();
+	unsigned long flags;
+	fd_entry_t *e;
+	int ret = -EBADF;
 
-	(void)pipe_trace_op;
-
-	if (!p || !files_struct_live(p->files))
-		return;
-
-	/*
-	 * Shared files_struct (CLONE_FILES): other processes still use the table;
-	 * only the last reference closes underlying handles.
-	 */
-	if (refcount_read(&p->files->refcount) != 1)
-		return;
-
-	table = p->files->fd_table;
-	for (i = 0; i < process_fd_span(p); i++)
+	if (!files)
+		return -EBADF;
+	flags = ir0_spin_lock_irqsave(&files->lock);
+	e = fd_slot(files, fd);
+	if (e && e->file)
 	{
-		fd_entry_t *e = &table[i];
-
-		if (!e->in_use)
-			continue;
-
-		/* Exit and destroy: the last user of the table drops its locks. */
-		if (fd_entry_file(e))
-			locks_remove_posix((struct vfs_file *)e->vfs_file, p->files);
-		if (fd_resource_release(e) != 0)
-			panic("process_release_fds: descriptor without lifecycle provider");
-		/*
-		 * Console stdio (0/1/2) with no backend: fall through and clear.
-		 * Redirected stdio must take the branches above (Linux closes all).
-		 */
-
-		memset(e, 0, sizeof(*e));
-		e->pipe_end = -1;
+		e->cloexec = cloexec != 0;
+		ret = 0;
 	}
+	ir0_spin_unlock_irqrestore(&files->lock, flags);
+	return ret;
 }
 
+int64_t fd_dup_from(int oldfd, int from, int flags)
+{
+	struct file *f = fget(oldfd);
+	int fd;
+
+	if (!f)
+		return -EBADF;
+	fd = get_unused_fd_flags(from, flags);
+	if (fd < 0)
+	{
+		fput(f);
+		return fd;
+	}
+	fd_install(fd, f);
+	return fd;
+}
+
+int64_t sys_dup(int oldfd)
+{
+	return fd_dup_from(oldfd, 0, 0);
+}
+
+/*
+ * Linux do_dup2(): @newfd stops naming its old file and names that of @oldfd
+ * in one step. A descriptor another thread is still opening is EBUSY.
+ */
+static int64_t do_dup2(int oldfd, int newfd, int flags)
+{
+	process_t *p = process_get_current();
+	files_struct_t *files = current_files();
+	struct file *old;
+	struct file *f;
+	unsigned long irqf;
+	fd_entry_t *e;
+	int limit;
+	int rc;
+
+	if (!files)
+		return -ESRCH;
+	limit = process_nofile_limit(p);
+	if (newfd < 0 || newfd >= limit)
+		return -EBADF;
+	rc = files_grow(files, newfd + 1, limit);
+	if (rc < 0)
+		return rc;
+
+	irqf = ir0_spin_lock_irqsave(&files->lock);
+	e = fd_slot(files, oldfd);
+	f = e ? e->file : NULL;
+	e = &files->fd_table[newfd];
+	if (!f || e->reserved)
+	{
+		ir0_spin_unlock_irqrestore(&files->lock, irqf);
+		return f ? -EBUSY : -EBADF;
+	}
+	old = e->file;
+	e->file = get_file(f);
+	e->cloexec = (flags & O_CLOEXEC) != 0;
+	ir0_spin_unlock_irqrestore(&files->lock, irqf);
+	if (old)
+		filp_close(old, files);
+	return newfd;
+}
+
+int64_t sys_dup2(int oldfd, int newfd)
+{
+	if (oldfd == newfd)
+		return fd_get_cloexec(oldfd) < 0 ? -EBADF : newfd;
+	return do_dup2(oldfd, newfd, 0);
+}
+
+int64_t sys_dup3(int oldfd, int newfd, int flags)
+{
+	if (flags & ~O_CLOEXEC)
+		return -EINVAL;
+	if (oldfd == newfd)
+		return -EINVAL;
+	return do_dup2(oldfd, newfd, flags);
+}
+
+int64_t sys_close(int fd)
+{
+	files_struct_t *files = current_files();
+
+	return files ? files_close_fd(files, fd) : -EBADF;
+}

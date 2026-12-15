@@ -82,70 +82,47 @@ static int64_t do_symlinkat(const char *target, int linkdirfd,
 /* fstat(2) into a kernel stat_t. */
 static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
 {
+  struct file *f __free(fput) = fget(fd);
   stat_t kst;
-  int64_t rc;
+  int rc;
 
-  if (!process_get_current())
-    return -ESRCH;
-
-  if (fd < 0)
+  if (!f)
     return -EBADF;
 
-  if (fd >= ir0_fd_span())
-    return -EBADF;
-
-  fd_entry_t *fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use)
-    return -EBADF;
-
-  if (fd_table[fd].is_pipe)
+  if (file_is(f, FILE_PIPE))
   {
-    /*
-     * Linux: fstat(2) on pipe/fifo fds reports S_IFIFO. Must run before the
-     * fd<=2 stdio fallback — PID1 may open /run/initctl as fd 0 when stdio
-     * is not installed yet (sysvinit check_init_fifo).
-     */
-    pipe_t *pipe = (pipe_t *)fd_table[fd].vfs_file;
+    pipe_t *pipe = f->private_data;
 
     /* A FIFO answers for its inode (Linux pipefs only for pipe(2)). */
-    rc = pipe && pipe->inode ? inode_stat(pipe->inode, &kst) : -ENOENT;
+    rc = pipe->inode ? inode_stat(pipe->inode, &kst) : -ENOENT;
     if (rc != 0 || !S_ISFIFO(kst.st_mode))
     {
-      mode_t perm = 0600;
+      mode_t perm = rc == 0 ? kst.st_mode & 07777 : 0600;
 
-      if (rc == 0)
-        perm = kst.st_mode & 07777;
       memset(&kst, 0, sizeof(kst));
       kst.st_mode = S_IFIFO | perm;
       kst.st_nlink = 1;
-      rc = 0;
     }
   }
-  else if (fd <= 2 && !stdio_is_redirected(fd_table, fd))
-  {
-    memset(&kst, 0, sizeof(kst));
-    kst.st_dev = 0;
-    kst.st_ino = (ino_t)fd;
-    kst.st_mode = S_IFCHR | S_IRUSR | S_IWUSR;
-    kst.st_nlink = 1;
-    kst.st_uid = 0;
-    kst.st_gid = 0;
-    kst.st_size = 0;
-    rc = 0;
-  }
-  else if (fd_table[fd].vfs_file && !fd_table[fd].is_devfs &&
-           !fd_table[fd].is_socket && !fd_table[fd].is_epoll &&
-           !fd_table[fd].is_memfd && !fd_table[fd].is_eventfd &&
-           !fd_table[fd].is_timerfd)
+  else if (file_vfs(f))
   {
     /* An open file answers for its inode, named or not (Linux vfs_fstat). */
-    rc = vfs_fstat((struct vfs_file *)fd_table[fd].vfs_file, &kst);
+    rc = vfs_fstat(file_vfs(f), &kst);
     if (rc != 0)
       return rc;
   }
   else
   {
-    rc = vfs_stat(fd_entry_path(&fd_table[fd]), &kst);
+    rc = vfs_stat(file_path(f), &kst);
+    if (rc != 0 && file_is(f, FILE_CONSOLE))
+    {
+      /* The boot console of a root that has no /dev yet. */
+      memset(&kst, 0, sizeof(kst));
+      kst.st_mode = S_IFCHR | S_IRUSR | S_IWUSR;
+      kst.st_rdev = IR0_MKDEV(5, 1);
+      kst.st_nlink = 1;
+      rc = 0;
+    }
     if (rc != 0)
       return rc;
   }
@@ -460,17 +437,7 @@ int64_t sys_fchmod(int fd, mode_t mode)
   if (!resolved)
     return -ENOMEM;
   stat_t st;
-  fd_entry_t *fd_table;
   int rc;
-
-  if (!process_get_current())
-    return -ESRCH;
-  if (fd < 0 || fd >= ir0_fd_span())
-    return -EBADF;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use || fd_entry_path(&fd_table[fd])[0] == '\0')
-    return -EBADF;
 
   rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
   if (rc != 0)
@@ -491,17 +458,7 @@ int64_t sys_fchown(int fd, uid_t owner, gid_t group)
   char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!resolved)
     return -ENOMEM;
-  fd_entry_t *fd_table;
   int rc;
-
-  if (!process_get_current())
-    return -ESRCH;
-  if (fd < 0 || fd >= ir0_fd_span())
-    return -EBADF;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use || fd_entry_path(&fd_table[fd])[0] == '\0')
-    return -EBADF;
 
   rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
   if (rc != 0)
@@ -563,49 +520,22 @@ int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
 
 int64_t sys_flock(int fd, int operation)
 {
-  fd_entry_t *fd_table;
+  struct file *f __free(fput) = fget(fd);
 
-  if (!process_get_current())
-    return -ESRCH;
-
-  if (fd < 0 || fd >= ir0_fd_span())
+  if (!f)
     return -EBADF;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use)
-    return -EBADF;
-
-  /* Pipes and pseudo fds have no open file description to lock. */
-  if (fd_table[fd].is_pipe || !fd_table[fd].vfs_file)
-    return -EINVAL;
-
-  return ir0_flock_apply((struct vfs_file *)fd_table[fd].vfs_file, operation);
+  /* Only a file of a file system has an open file description to lock. */
+  return file_vfs(f) ? ir0_flock_apply(file_vfs(f), operation) : -EINVAL;
 }
 
 int64_t sys_fchdir(int fd)
 {
-  fd_entry_t *fd_table;
+  struct file *f __free(fput) = fget(fd);
 
-  if (!process_get_current())
-    return -ESRCH;
-
-  if (fd < 0 || fd >= ir0_fd_span())
+  if (!f)
     return -EBADF;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use)
-    return -EBADF;
-
-  if (fd_table[fd].is_pipe || fd_table[fd].is_socket)
-    return -EBADF;
-
-  if (fd_entry_path(&fd_table[fd])[0] == '\0')
-    return -EBADF;
-
-  /*
-   * fd_table[].path is a kernel string. sys_chdir() rejects non-userspace
-   * pointers with -EFAULT, so fchdir(2) must not go through it: it would
-   * fail on every valid directory fd and leave the cwd unchanged.
-   */
-  return ir0_chdir_resolved(fd_entry_path(&fd_table[fd]));
+  if (file_path(f)[0] != '/')
+    return -ENOTDIR;
+  /* A kernel string: not sys_chdir(), which takes a user pointer. */
+  return ir0_chdir_resolved(file_path(f));
 }

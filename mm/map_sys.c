@@ -23,6 +23,7 @@
 #include <ir0/kmem.h>
 #include <ir0/ktm/checkpoint.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/file.h>
 #include <ir0/memfd.h>
 #include <ir0/mm.h>
 #include <ir0/mman.h>
@@ -285,9 +286,8 @@ static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
  * mprotect() can open them later.
  */
 static void *mm_mmap_file(void *addr, size_t length, int prot, int flags,
-			  int fd, off_t offset)
+			  const struct file *file, off_t offset)
 {
-	fd_entry_t *tab = get_process_fd_table();
 	address_space_root_t root = process_pgd(process_get_current());
 	struct vfs_file *vf;
 	struct mmap_region *region;
@@ -304,12 +304,8 @@ static void *mm_mmap_file(void *addr, size_t length, int prot, int flags,
 
 	if (offset < 0)
 		return SYSCALL_PTR_ERR(EINVAL);
-	if (tab[fd].is_pipe || tab[fd].is_devfs || tab[fd].is_socket ||
-	    tab[fd].is_epoll || tab[fd].is_eventfd ||
-	    tab[fd].is_timerfd || !tab[fd].vfs_file)
-		return SYSCALL_PTR_ERR(ENODEV);
-	vf = (struct vfs_file *)tab[fd].vfs_file;
-	if (!vf->inode || vfs_fstat(vf, &st) != 0 || !S_ISREG(st.st_mode))
+	vf = file_vfs(file);
+	if (!vf || !vf->inode || vfs_fstat(vf, &st) != 0 || !S_ISREG(st.st_mode))
 		return SYSCALL_PTR_ERR(ENODEV);
 	/*
 	 * Linux do_mmap(): read access always; a shared mapping needs write
@@ -442,24 +438,23 @@ int mm_msync(void *addr, size_t len, int flags)
 
 /*
  * mmap(2) of a device whose node maps anonymous memory (/dev/zero, Linux
- * mmap_zero()): 1 when @fd is one, with the VMA flags in @vm_flags; 0 when
+ * mmap_zero()): 1 when @file is one, with the VMA flags in @vm_flags; 0 when
  * it is not; -errno when the fd's access mode forbids the mapping
  * (Linux do_mmap(): read access always, write access for a shared
  * PROT_WRITE map; a shared map of a read-only fd loses VM_MAYWRITE).
  */
-static int mm_mmap_dev_anon(int fd, int prot, int flags,
+static int mm_mmap_dev_anon(const struct file *file, int prot, int flags,
 			    unsigned int *vm_flags)
 {
-	fd_entry_t *tab = get_process_fd_table();
 	devfs_node_t *node;
 	int acc;
 
-	if (!tab || !tab[fd].is_devfs)
+	if (!file_is(file, FILE_DEVFS))
 		return 0;
-	node = fd_entry_devfs_node(&tab[fd]);
+	node = file->dev_node;
 	if (!node || !node->ops || !(node->ops->mmap_caps & DEVFS_MMAP_ANON))
 		return 0;
-	acc = tab[fd].flags & IR0_O_ACCMODE;
+	acc = file->flags & IR0_O_ACCMODE;
 	if (acc == IR0_O_WRONLY)
 		return -EACCES;
 	if ((flags & MAP_TYPE) != MAP_PRIVATE && acc != IR0_O_RDWR)
@@ -473,6 +468,7 @@ static int mm_mmap_dev_anon(int fd, int prot, int flags,
 
 void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
+  struct file *file __free(fput) = NULL;
   void *ret;
   uintptr_t virt_addr_out = 0;
   size_t aligned_len = 0;
@@ -495,13 +491,11 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
    */
   if (!(flags & MAP_ANONYMOUS))
   {
-    fd_entry_t *fd_table = get_process_fd_table();
-
     if (offset % PAGE_SIZE_4KB != 0)
       return SYSCALL_PTR_ERR(EINVAL);
     /* An O_PATH descriptor maps nothing (Linux: EBADF). */
-    if (fd < 0 || fd >= ir0_fd_span() || !fd_table || !fd_table[fd].in_use ||
-        (fd_table[fd].flags & IR0_O_PATH))
+    file = fget(fd);
+    if (!file || (file->flags & IR0_O_PATH))
     {
       ret = SYSCALL_PTR_ERR(EBADF);
       mmap_audit_log_return("bad-fd", ret, 0, 0, 0,
@@ -553,7 +547,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 
   if (!(flags & MAP_ANONYMOUS))
   {
-    int dev_anon = mm_mmap_dev_anon(fd, prot, flags, &anon_vm_flags);
+    int dev_anon = mm_mmap_dev_anon(file, prot, flags, &anon_vm_flags);
 
     if (dev_anon < 0)
       return SYSCALL_PTR_ERR(-dev_anon);
@@ -564,23 +558,12 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   if (!(flags & MAP_ANONYMOUS))
   {
     /*
-     * mmap of /dev/fb0 — real fd_table slot (is_devfs + device_id 15).
+     * mmap of /dev/fb0 — device 15.
      * Maps framebuffer physical memory into userspace for efficient access.
      */
     {
-      bool fb_mmap_devfs = false;
-      uint32_t device_id = UINT32_MAX;
-      fd_entry_t *fd_table = get_process_fd_table();
-
-      if (fd >= 0 && fd < ir0_fd_span() &&
-          fd_table && fd_table[fd].in_use && fd_table[fd].is_devfs)
-      {
-        device_id = fd_table[fd].dev_device_id;
-        fb_mmap_devfs = true;
-      }
-
 #if CONFIG_ENABLE_VBE
-      if (device_id == 15U)
+      if (file_is(file, FILE_DEVFS) && file->dev_node->entry.device_id == 15U)
       {
         struct fb_info *fb_info = fb_open(0);
         uint64_t fb_phys;
@@ -684,7 +667,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
           static int s_fb_mmap_devfs_tag;
           static int s_fb_mmap_ok_tag;
 
-          if (fb_mmap_devfs && !s_fb_mmap_devfs_tag)
+          if (!s_fb_mmap_devfs_tag)
           {
             s_fb_mmap_devfs_tag = 1;
             klog_smoke("FB_MMAP_DEVFS_FD_OK");
@@ -708,20 +691,14 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
         }
         return (void *)virt_addr;
       }
-#else
-      (void)fb_mmap_devfs;
-      (void)device_id;
 #endif
     }
 
     /* memfd_create fd: MAP_SHARED (or MAP_PRIVATE copy-like via shared frames). */
     {
-      fd_entry_t *fd_table = get_process_fd_table();
-
-      if (fd >= 0 && fd < ir0_fd_span() && fd_table &&
-	  fd_table[fd].in_use && fd_table[fd].is_memfd && fd_table[fd].vfs_file)
+      if (file_is(file, FILE_MEMFD))
       {
-	struct ir0_memfd *m = (struct ir0_memfd *)fd_table[fd].vfs_file;
+	struct ir0_memfd *m = file->private_data;
 	size_t map_len;
 	uintptr_t virt_addr = 0;
 	uint64_t page_flags;
@@ -797,7 +774,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
       }
     }
 
-    return mm_mmap_file(addr, length, prot, flags, fd, offset);
+    return mm_mmap_file(addr, length, prot, flags, file, offset);
   }
 
   /* Align length to page boundary */

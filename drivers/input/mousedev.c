@@ -41,7 +41,6 @@ struct mousedev_packet
 struct mousedev_client
 {
 	struct mousedev_client *next;
-	int refs;
 	unsigned int head;
 	unsigned int tail;
 	struct mousedev_packet packets[MOUSEDEV_PACKETS];
@@ -206,7 +205,6 @@ static int mousedev_open(devfs_node_t *node, int flags, void **priv)
 	c = kmalloc(sizeof(*c));
 	if (!c)
 		return -ENOMEM;
-	c->refs = 1;
 	irq_flags = ir0_spin_lock_irqsave(&mousedev_lock);
 	c->next = mousedev_clients;
 	mousedev_clients = c;
@@ -215,39 +213,23 @@ static int mousedev_open(devfs_node_t *node, int flags, void **priv)
 	return 0;
 }
 
-static void mousedev_get(void *priv)
-{
-	struct mousedev_client *c = priv;
-	unsigned long flags;
-
-	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	c->refs++;
-	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
-}
-
 static void mousedev_release(void *priv)
 {
 	struct mousedev_client *c = priv;
 	struct mousedev_client **pp;
 	unsigned long flags;
-	int last;
 
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	last = --c->refs == 0;
-	if (last)
+	for (pp = &mousedev_clients; *pp; pp = &(*pp)->next)
 	{
-		for (pp = &mousedev_clients; *pp; pp = &(*pp)->next)
+		if (*pp == c)
 		{
-			if (*pp == c)
-			{
-				*pp = c->next;
-				break;
-			}
+			*pp = c->next;
+			break;
 		}
 	}
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
-	if (last)
-		kfree(c);
+	kfree(c);
 }
 
 /* Caller holds mousedev_lock. mousedev_packet(), plain PS/2 protocol. */
@@ -309,7 +291,6 @@ static int mousedev_poll(void *priv)
 
 static const struct devfs_file_ops mousedev_fops = {
 	.open = mousedev_open,
-	.get = mousedev_get,
 	.release = mousedev_release,
 	.read = mousedev_read,
 	.write = mousedev_write,

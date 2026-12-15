@@ -256,6 +256,8 @@ pipe_t *pipe_create(void)
 		return NULL;
 
 	memset(pipe, 0, sizeof(*pipe));
+	init_waitqueue_head(&pipe->rd_wait);
+	init_waitqueue_head(&pipe->wr_wait);
 	pipe->user = cred ? cred->uid : 0;
 	if (bufs * PIPE_SLOT_SIZE > pipe_max_size && unprivileged)
 		bufs = pipe_max_size / PIPE_SLOT_SIZE;
@@ -293,7 +295,7 @@ pipe_t *pipe_create(void)
 
 /*
  * Register one open fd slot on @end (0 read, 1 write).
- * Called from pipe2 install, dup/dup2, and fork inheritance.
+ * Called when an open file of the end is made; dup and fork share that file.
  */
 void pipe_acquire_end(pipe_t *pipe, int end)
 {
@@ -329,11 +331,7 @@ void pipe_acquire_end(pipe_t *pipe, int end)
 			(uint64_t)(uint32_t)pipe->writers);
 
 	if (pipe->inode)
-	{
-		extern void pipe_wake_all(pipe_t *p);
-
 		pipe_wake_all(pipe);
-	}
 }
 
 int pipe_named_peer_is_open(pipe_t *pipe, int end)
@@ -672,7 +670,6 @@ void pipe_wait_leave(pipe_t *pipe)
 
 void pipe_close_end(pipe_t *pipe, int end)
 {
-	int last_fd = 0;
 	unsigned long irq_flags;
 
 	if (!pipe)
@@ -698,10 +695,9 @@ void pipe_close_end(pipe_t *pipe, int end)
 	}
 
 	if (pipe->fd_refs > 0)
-	{
 		pipe->fd_refs--;
-		last_fd = (pipe->fd_refs == 0);
-	}
+	/* The other end may close meanwhile: keep the pipe for the wake. */
+	pipe->wait_refs++;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 
 	ktm_event_emit4(KTM_EVENT_PIPE_END_CLOSE, KTM_SUBSYS_IPC, pipe->pipe_id,
@@ -709,18 +705,8 @@ void pipe_close_end(pipe_t *pipe, int end)
 			(uint64_t)(uint32_t)pipe->readers,
 			(uint64_t)(uint32_t)pipe->writers);
 
-	/*
-	 * Wake waiters while pipe_t is still alive. Destruction is deferred
-	 * until fd_refs==0 and wait_refs==0 (pipe_wait_leave).
-	 */
-	{
-		extern void pipe_wake_all(pipe_t *p);
-
-		pipe_wake_all(pipe);
-	}
-
-	if (last_fd)
-		pipe_try_destroy(pipe);
+	pipe_wake_all(pipe);
+	pipe_wait_leave(pipe);
 }
 
 void pipe_ktm_note_read_sleep(pipe_t *pipe)

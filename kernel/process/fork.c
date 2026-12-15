@@ -45,7 +45,6 @@ static void fork_child_destroy(process_t *child)
 	if (!child)
 		return;
 
-	process_release_fds(child, "FORK_ROLLBACK");
 	exit_files(child);
 	exit_fs(child);
 	/* Drop slots before the mm. Shared-mm children have none. */

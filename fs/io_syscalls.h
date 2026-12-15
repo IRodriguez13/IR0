@@ -37,10 +37,10 @@ int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
 void io_temp_sigmask_end(int applied, uint64_t saved_mask);
 int64_t syscall_sleep_ms_locked(uint64_t ms);
 /*
- * fd_poll_mask - Linux vfs_poll(): the poll(2) events @fd of @proc (NULL:
- * the caller) has now, or POLLNVAL when @fd is not open.
+ * Linux do_pollfd(): the poll(2) events @fd of the caller has now, or
+ * POLLNVAL when it is closed.
  */
-unsigned int fd_poll_mask(process_t *proc, int fd);
+unsigned int fd_poll_mask(int fd);
 
 /*
  * poll_wait_fds - Linux do_poll(): sleep until one of @fds has revents,
@@ -51,24 +51,14 @@ unsigned int fd_poll_mask(process_t *proc, int fd);
 int poll_wait_fds(struct pollfd *fds, unsigned int nfds, uint64_t expire,
                   int epoll);
 
-/*
- * fd_wait_event - Block until @fd has one of @events (or POLLERR/POLLHUP,
- * or is closed) or @expire (uptime ms, 0 for none) passes. Returns 0 (the
- * caller retries its operation) or -ERESTARTSYS for a signal.
- */
-int64_t fd_wait_event(int fd, unsigned int events, uint64_t expire);
-
 int64_t sys_close(int fd);
 int64_t sys_lseek(int fd, off_t offset, int whence);
 int64_t sys_dup(int oldfd);
+/* F_DUPFD: the lowest free descriptor >= @from names the file of @oldfd. */
+int64_t fd_dup_from(int oldfd, int from, int flags);
 int64_t sys_dup2(int oldfd, int newfd);
 int64_t sys_dup3(int oldfd, int newfd, int flags);
 int64_t sys_ioctl(int fd, uint64_t request, void *arg);
 int64_t sys_fcntl(int fd, int cmd, unsigned long arg);
 int64_t sys_pipe(int pipefd[2]);
 int64_t sys_pipe2(int pipefd[2], int flags);
-/* Linux syslog(2) / klogctl (read the kernel log ring). */
-int stdio_is_redirected(fd_entry_t *fd_table, int fd);
-int pipe_wait(process_t *proc, pipe_t *pipe, int waiting_read, size_t write_need);
-void pipe_wake_all(pipe_t *pipe);
-void pipe_purge_waiters_for_process(process_t *proc);

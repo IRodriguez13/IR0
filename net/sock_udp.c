@@ -212,17 +212,6 @@ struct sock_udp *sock_udp_create(void)
 #endif
 }
 
-void sock_udp_acquire(struct sock_udp *sock)
-{
-	uint64_t flags;
-
-	if (!sock)
-		return;
-	flags = ir0_spin_lock_irqsave(&sock_udp_lock);
-	sock->refcount++;
-	ir0_spin_unlock_irqrestore(&sock_udp_lock, flags);
-}
-
 static void sock_udp_free_rx(struct sock_udp *sock)
 {
 	struct sock_udp_rx_pkt *pkt;

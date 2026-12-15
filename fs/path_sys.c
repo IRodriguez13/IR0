@@ -21,7 +21,6 @@
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
-#include <ir0/fd_get.h>
 #include <ir0/path.h>
 #include <ir0/path_user.h>
 #include <ir0/fs_struct.h>
@@ -277,24 +276,20 @@ int64_t sys_sync(void)
  */
 int64_t sys_fsync(int fd)
 {
-  fd_entry_t *fd_table;
+  struct file *f __free(fput) = fget(fd);
 
-  if (!process_get_current())
-    return -ESRCH;
-  if (fd < 0 || fd >= ir0_fd_span())
+  if (!f)
     return -EBADF;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use)
-    return -EBADF;
-
-  if (fd_table[fd].is_pipe || fd_table[fd].is_socket)
-    return -EINVAL;
-
-  if (fd_table[fd].is_devfs || fd_table[fd].is_memfd)
+  switch (file_type(f))
+  {
+  case FILE_VFS:
+    return vfs_sync();
+  case FILE_DEVFS:
+  case FILE_MEMFD:
     return 0;
-
-  return vfs_sync();
+  default:
+    return -EINVAL;
+  }
 }
 
 int64_t sys_fdatasync(int fd)
@@ -398,23 +393,21 @@ int64_t sys_chown(const char *path, uid_t owner, gid_t group)
  */
 static int64_t linkat_open_file(int fd, const char *new_resolved)
 {
-  fd_entry_t *fd_table = get_process_fd_table();
-  fd_entry_t *e;
+  struct file *file __free(fput) = NULL;
   struct vfs_file *f;
 
   if (fd == IR0_AT_FDCWD)
     return -EPERM; /* the cwd: a directory */
-  if (!fd_table || fd < 0 || fd >= ir0_fd_span() || !fd_table[fd].in_use)
+  file = fget(fd);
+  if (!file)
     return -EBADF;
-  e = &fd_table[fd];
   /* Pipes, sockets and the other anonymous files live on no mount here. */
-  if (e->is_pipe || e->is_socket || e->is_epoll || e->is_memfd ||
-      e->is_eventfd || e->is_timerfd || e->is_devfs || !e->vfs_file)
+  f = file_vfs(file);
+  if (!f)
     return -EXDEV;
-  f = (struct vfs_file *)e->vfs_file;
   if (f->inode)
     return vfs_link_inode(f->inode, new_resolved);
-  return vfs_link(fd_entry_path(e), new_resolved);
+  return vfs_link(f->path, new_resolved);
 }
 
 /*
@@ -782,19 +775,13 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
   /* futimens(fd, times): utimensat(fd, NULL, times, 0) on the open file. */
   if (!pathname)
   {
-    fd_entry_t *slot;
+    struct file *f __free(fput) = fget(dirfd);
 
-    if (dirfd < 0 || dirfd >= ir0_fd_span())
+    if (!f || file_path(f)[0] == '\0')
       return -EBADF;
-    slot = process_fd_table(process_get_current());
-    if (!slot)
-      return -EBADF;
-    slot = &slot[dirfd];
-    if (!slot->in_use || slot->path[0] == '\0')
-      return -EBADF;
-    if (strlen(slot->path) >= VFS_PATH_MAX)
+    if (strlen(file_path(f)) >= VFS_PATH_MAX)
       return -ENAMETOOLONG;
-    strcpy(resolved, slot->path);
+    strcpy(resolved, file_path(f));
   }
   else
   {
@@ -840,51 +827,25 @@ int64_t sys_truncate(const char *pathname, off_t length)
 
 int64_t sys_ftruncate(int fd, off_t length)
 {
-  fd_entry_t *fd_table;
-  const char *path;
+  struct file *f __free(fput) = NULL;
   stat_t st;
 
-  if (!process_get_current())
-    return -ESRCH;
   if (length < 0)
     return -EINVAL;
-
-  if (fd < 0 || fd >= ir0_fd_span())
+  f = fget(fd);
+  if (!f)
     return -EBADF;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[fd].in_use)
-    return -EBADF;
-
   /*
    * Linux do_ftruncate(): only a regular file open for writing; anything
    * else (read-only fd, pipe, socket, pseudo file, directory) is EINVAL.
    */
-  if ((fd_table[fd].flags & IR0_O_ACCMODE) == IR0_O_RDONLY)
+  if (!file_writable(f))
     return -EINVAL;
-
-  if (fd_table[fd].is_memfd && fd_table[fd].vfs_file)
-    return ir0_memfd_ftruncate((struct ir0_memfd *)fd_table[fd].vfs_file,
-			       (size_t)length);
-
-  if (fd_table[fd].is_pipe || fd_table[fd].is_socket)
+  if (file_is(f, FILE_MEMFD))
+    return ir0_memfd_ftruncate(f->private_data, (size_t)length);
+  if (!file_vfs(f) || vfs_fstat(file_vfs(f), &st) != 0 || !S_ISREG(st.st_mode))
     return -EINVAL;
-
-  if (fd <= 2 && !fd_table[fd].vfs_file && !fd_table[fd].is_devfs)
-    return -EINVAL;
-
-  path = fd_entry_path(&fd_table[fd]);
-  if (!fd_table[fd].vfs_file || !path || path[0] != '/')
-    return -EBADF;
-
-  if (vfs_fstat((struct vfs_file *)fd_table[fd].vfs_file, &st) != 0)
-    return -EBADF;
-
-  if (!S_ISREG(st.st_mode))
-    return -EINVAL;
-
-  return vfs_ftruncate((struct vfs_file *)fd_table[fd].vfs_file,
-                       (size_t)length);
+  return vfs_ftruncate(file_vfs(f), (size_t)length);
 }
 
 int64_t sys_statfs(const char *pathname, void *buf)
@@ -912,28 +873,14 @@ int64_t sys_statfs(const char *pathname, void *buf)
 
 int64_t sys_fstatfs(int fd, void *buf)
 {
-	fd_entry_t *fd_table;
+	struct file *f __free(fput) = fget(fd);
 	struct ir0_statfs kst;
-	const char *path;
 	int rc;
 
-	if (!process_get_current() || !buf)
-		return -EFAULT;
-	if (fd < 0 || fd >= ir0_fd_span())
+	if (!f || file_path(f)[0] != '/')
 		return -EBADF;
-
-	fd_table = get_process_fd_table();
-	if (!fd_table || !fd_table[fd].in_use)
-		return -EBADF;
-
-	path = fd_entry_path(&fd_table[fd]);
-	if (!path || path[0] != '/')
-		return -EBADF;
-
-	rc = vfs_statfs(path, &kst);
+	rc = vfs_statfs(file_path(f), &kst);
 	if (rc != 0)
 		return rc;
-	if (copy_to_user(buf, &kst, sizeof(kst)) != 0)
-		return -EFAULT;
-	return 0;
+	return copy_to_user(buf, &kst, sizeof(kst)) != 0 ? -EFAULT : 0;
 }

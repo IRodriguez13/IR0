@@ -19,7 +19,8 @@
 #include <ir0/process.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
-#include <ir0/fd_resource.h>
+#include <ir0/file.h>
+#include <ir0/paging.h>
 #include <ir0/fcntl.h>
 #include <ir0/kmem.h>
 #include <ir0/net.h>
@@ -27,14 +28,12 @@
 #include <ir0/sock_udp.h>
 #include <ir0/sock_stream.h>
 #include <ir0/sock_icmp.h>
+#include <ir0/sock_inet_ioctl.h>
 #include <ir0/socket.h>
 #include <ir0/time.h>
 #include <ir0/signals.h>
 #include <ir0/clock.h>
-#include <ir0/pipe.h>
-#include <ir0/pipe_fd.h>
 #include <ir0/vfs.h>
-#include <ir0/memfd.h>
 #include <ir0/inode.h>
 #include <ir0/cred.h>
 #include <ir0/path_user.h>
@@ -51,10 +50,6 @@ union sock_kaddr
 	struct sockaddr_un sun;
 	uint8_t raw[128];
 };
-
-/* A staged SCM_RIGHTS descriptor travels as one opaque rights entry. */
-_Static_assert(sizeof(fd_entry_t) <= SOCK_STREAM_RIGHTS_ENTRY_SIZE,
-	       "fd_entry_t outgrew SOCK_STREAM_RIGHTS_ENTRY_SIZE");
 
 /*
  * net/socket.c move_addr_to_kernel(): a length past sockaddr_storage is
@@ -220,38 +215,35 @@ static int unix_bind_path_check(struct sock_stream *ss, const char *path)
 	return 0;
 }
 
-static int sock_alloc_fd_flags(void *sock, int is_stream, int type_flags)
+/* The last reference to socket @sock of any family. */
+static void sock_put(void *sock)
 {
-	fd_entry_t *fd_table;
+	if (sock_stream_is(sock))
+		sock_stream_release(sock);
+	else if (sock_icmp_is(sock))
+		sock_icmp_release(sock);
+	else if (!sock_stream_is_slot(sock))
+		sock_udp_release(sock);
+}
+
+static const struct file_operations sock_fops;
+
+/*
+ * A descriptor for the new socket @sock, with the SOCK_CLOEXEC and
+ * SOCK_NONBLOCK of @type_flags. On failure @sock is released.
+ */
+static int sock_alloc_fd_flags(void *sock, int type_flags)
+{
+	int flags = O_RDWR;
 	int fd;
 
-	if (!sock || !process_get_current())
-		return -EINVAL;
-
-	fd = fd_alloc_lowest(3);
-	if (fd < 0)
-	{
-		if (is_stream)
-			sock_stream_release(sock);
-		else if (sock_icmp_is(sock))
-			sock_icmp_release(sock);
-		else
-			sock_udp_release(sock);
-		return fd;
-	}
-	fd_table = get_process_fd_table();
-	if (!fd_table)
-		return -ESRCH;
-
-	memset(&fd_table[fd], 0, sizeof(fd_table[fd]));
-	fd_table[fd].in_use = true;
-	fd_table[fd].vfs_file = sock;
-	fd_table[fd].is_socket = true;
 	if (type_flags & SOCK_CLOEXEC)
-		fd_table[fd].fd_flags = FD_CLOEXEC;
+		flags |= O_CLOEXEC;
 	if (type_flags & SOCK_NONBLOCK)
-		fd_table[fd].flags = O_NONBLOCK;
-	fd_slot_note_created(&fd_table[fd]);
+		flags |= O_NONBLOCK;
+	fd = anon_file_getfd(&sock_fops, sock, flags);
+	if (fd < 0)
+		sock_put(sock);
 	return fd;
 }
 
@@ -259,86 +251,37 @@ static int sock_alloc_fd_flags(void *sock, int is_stream, int type_flags)
  * net/socket.c sockfd_lookup(): a descriptor that is not open is EBADF,
  * one that is open but not a socket is ENOTSOCK.
  */
-static int sock_fd_check(int fd)
+static int sock_file_check(const struct file *file)
 {
-	fd_entry_t *fd_table;
-
-	if (!process_get_current() || fd < 0 || fd >= ir0_fd_span())
+	if (!file)
 		return -EBADF;
-	fd_table = get_process_fd_table();
-	if (!fd_table[fd].in_use)
-		return -EBADF;
-	if (!fd_table[fd].is_socket)
-		return -ENOTSOCK;
-	return 0;
+	return file_is(file, FILE_SOCKET) ? 0 : -ENOTSOCK;
 }
 
-static struct sock_udp *sock_fd_lookup(int fd)
+/* The socket of @file when it is of that family, else NULL. */
+static struct sock_stream *sock_stream_from_file(const struct file *file)
 {
-	fd_entry_t *fd_table;
-	void *p;
-
-	if (!process_get_current())
-		return NULL;
-	if (fd < 0 || fd >= ir0_fd_span())
-		return NULL;
-	fd_table = get_process_fd_table();
-	if (!fd_table[fd].in_use || !fd_table[fd].is_socket)
-		return NULL;
-	p = fd_table[fd].vfs_file;
-	if (sock_stream_is(p))
-		return NULL;
-	if (sock_icmp_is(p))
-		return NULL;
-	return (struct sock_udp *)p;
+	return file_is(file, FILE_SOCKET) && sock_stream_is(file->private_data)
+		? (struct sock_stream *)file->private_data : NULL;
 }
 
-static struct sock_icmp *sock_icmp_fd_lookup(int fd)
+static struct sock_icmp *sock_icmp_from_file(const struct file *file)
 {
-	fd_entry_t *fd_table;
-	void *p;
-
-	if (!process_get_current())
-		return NULL;
-	if (fd < 0 || fd >= ir0_fd_span())
-		return NULL;
-	fd_table = get_process_fd_table();
-	if (!fd_table[fd].in_use || !fd_table[fd].is_socket)
-		return NULL;
-	p = fd_table[fd].vfs_file;
-	if (!sock_icmp_is(p))
-		return NULL;
-	return (struct sock_icmp *)p;
+	return file_is(file, FILE_SOCKET) && sock_icmp_is(file->private_data)
+		? (struct sock_icmp *)file->private_data : NULL;
 }
 
-static struct sock_stream *sock_stream_fd_lookup(int fd)
+static struct sock_udp *sock_udp_from_file(const struct file *file)
 {
-	fd_entry_t *fd_table;
-	void *p;
-
-	if (!process_get_current())
+	if (!file_is(file, FILE_SOCKET) || sock_stream_is(file->private_data) ||
+	    sock_icmp_is(file->private_data))
 		return NULL;
-	if (fd < 0 || fd >= ir0_fd_span())
-		return NULL;
-	fd_table = get_process_fd_table();
-	if (!fd_table[fd].in_use || !fd_table[fd].is_socket)
-		return NULL;
-	p = fd_table[fd].vfs_file;
-	if (!sock_stream_is(p))
-		return NULL;
-	return (struct sock_stream *)p;
+	return (struct sock_udp *)file->private_data;
 }
 
-static int sock_nonblock_fd(int fd, int flags)
+static int sock_nonblock(const struct file *file, int flags)
 {
-	fd_entry_t *fd_table;
-
-	if (flags & MSG_DONTWAIT)
-		return 1;
-	fd_table = get_process_fd_table();
-	if (fd_table[fd].flags & O_NONBLOCK)
-		return 1;
-	return 0;
+	return (flags & MSG_DONTWAIT) || file_nonblock(file);
 }
 
 /*
@@ -372,7 +315,7 @@ static int unix_dgram_dest(const struct sockaddr *uaddr, socklen_t len,
  * Queue one datagram from the kernel buffer @kbuf, waiting while the
  * receiver's queue is full unless the socket or @flags say not to.
  */
-static ssize_t unix_dgram_send(int fd, struct sock_stream *ss,
+static ssize_t unix_dgram_send(struct file *file, struct sock_stream *ss,
 			       const struct sock_unix_addr *dest,
 			       const void *kbuf, size_t len, int flags)
 {
@@ -383,19 +326,16 @@ static ssize_t unix_dgram_send(int fd, struct sock_stream *ss,
 		n = sock_stream_sendto(ss, dest, kbuf, len);
 		if (n != -EAGAIN)
 			return n;
-		if (sock_nonblock_fd(fd, flags))
+		if (sock_nonblock(file, flags))
 			return -EAGAIN;
 		if (signal_pending(process_get_current()))
 			return -EINTR;
 		{
-			int64_t sleep_ret = fd_wait_event(fd, POLLOUT, 0);
+			int64_t sleep_ret = file_wait_event(file, POLLOUT, 0);
 
 			if (sleep_ret < 0)
 				return sleep_ret;
 		}
-		ss = sock_stream_fd_lookup(fd);
-		if (!ss)
-			return -EBADF;
 	}
 }
 
@@ -475,7 +415,7 @@ int64_t sys_socket(int domain, int type, int protocol)
 							      IR0_SOCK_DGRAM);
 		if (!ss)
 			return -ENOMEM;
-		return sock_alloc_fd_flags(ss, 1, type);
+		return sock_alloc_fd_flags(ss, type);
 	}
 
 	if (base == SOCK_RAW)
@@ -484,7 +424,7 @@ int64_t sys_socket(int domain, int type, int protocol)
 
 		if (!icmp)
 			return -ENOMEM;
-		return sock_alloc_fd_flags(icmp, 0, type);
+		return sock_alloc_fd_flags(icmp, type);
 	}
 
 	{
@@ -492,12 +432,13 @@ int64_t sys_socket(int domain, int type, int protocol)
 
 		if (!sock)
 			return -ENOMEM;
-		return sock_alloc_fd_flags(sock, 0, type);
+		return sock_alloc_fd_flags(sock, type);
 	}
 }
 
 int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
 {
+	struct file *file __free(fput) = fget(fd);
 	union sock_kaddr k;
 	struct sock_stream *ss;
 	struct sock_icmp *icmp;
@@ -513,14 +454,14 @@ int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
 
 	if (!process_get_current())
 		return -ESRCH;
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
 	err = sock_addr_copy(&k, addr, addrlen);
 	if (err < 0)
 		return err;
 
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (ss && sock_stream_family(ss) == IR0_AF_UNIX)
 	{
 		struct sock_unix_addr ua;
@@ -568,16 +509,16 @@ int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
 		return -EAFNOSUPPORT;
 	if (ss)
 		return sock_stream_bind_inet(ss, ntohs(k.sin.sin_port));
-	icmp = sock_icmp_fd_lookup(fd);
+	icmp = sock_icmp_from_file(file);
 	if (icmp)
 		return sock_icmp_bind(icmp, k.sin.sin_addr);
-	sock = sock_fd_lookup(fd);
+	sock = sock_udp_from_file(file);
 	if (!sock)
 		return -ENOTSOCK;
 	return sock_udp_bind(sock, ntohs(k.sin.sin_port));
 }
 
-ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
+static ssize_t sock_sendto(struct file *file, const void *buf, size_t len, int flags,
 		   const struct sockaddr *dest_addr, socklen_t addrlen)
 {
 	int err;
@@ -590,7 +531,7 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 	int ret;
 
 #if !CONFIG_ENABLE_NETWORKING
-	(void)fd;
+	(void)file;
 	(void)buf;
 	(void)len;
 	(void)flags;
@@ -606,10 +547,10 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 	if (len && !access_ok(buf, len))
 		return -EFAULT;
 
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (ss && sock_stream_type(ss) == IR0_SOCK_DGRAM)
 	{
 		struct sock_unix_addr ua;
@@ -627,7 +568,7 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 			return -ENOMEM;
 		}
 		n = copy_from_user(kbuf, buf, len) != 0 ? -EFAULT :
-			unix_dgram_send(fd, ss, dest, kbuf, len, flags);
+			unix_dgram_send(file, ss, dest, kbuf, len, flags);
 		kfree(kbuf);
 		if (dest)
 			unix_addr_put(&ua);
@@ -666,7 +607,7 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 			return -EAFNOSUPPORT;
 	}
 
-	icmp = sock_icmp_fd_lookup(fd);
+	icmp = sock_icmp_from_file(file);
 	if (icmp)
 	{
 		if (!dest_addr)
@@ -687,7 +628,7 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 		return (ssize_t)ret;
 	}
 
-	sock = sock_fd_lookup(fd);
+	sock = sock_udp_from_file(file);
 	if (!sock)
 		return -ENOTSOCK;
 	if (!dest_addr)
@@ -716,7 +657,15 @@ ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
 	return (ssize_t)ret;
 }
 
-ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
+ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
+		   const struct sockaddr *dest_addr, socklen_t addrlen)
+{
+	struct file *file __free(fput) = fget(fd);
+
+	return sock_sendto(file, buf, len, flags, dest_addr, addrlen);
+}
+
+static ssize_t sock_recvfrom(struct file *file, void *buf, size_t len, int flags,
 		     struct sockaddr *src_addr, socklen_t *addrlen)
 {
 	int err;
@@ -732,7 +681,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 	uint32_t src_ip_be = 0;
 
 #if !CONFIG_ENABLE_NETWORKING
-	(void)fd;
+	(void)file;
 	(void)buf;
 	(void)len;
 	(void)flags;
@@ -744,10 +693,10 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 	if (!process_get_current())
 		return -ESRCH;
 
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (ss)
 	{
 		struct sock_unix_addr from;
@@ -755,7 +704,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 		uint64_t rto;
 
 		/* Dequeues only what reached @buf: a bad @buf keeps the bytes. */
-		nb = sock_nonblock_fd(fd, flags);
+		nb = sock_nonblock(file, flags);
 		rto = sock_stream_get_timeout_ms(ss, 1);
 		if (rto > 0)
 			deadline = clock_get_uptime_milliseconds() + rto;
@@ -768,17 +717,15 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 				return -EAGAIN;
 			if (deadline && clock_get_uptime_milliseconds() >= deadline)
 				return -EAGAIN; /* Linux SO_RCVTIMEO → EAGAIN */
+			/* sock_intr_errno(): only an untimed wait restarts. */
 			if (signal_pending(process_get_current()))
-				return -EINTR;
+				return deadline ? -EINTR : -ERESTARTSYS;
 			{
-				int64_t sleep_ret = fd_wait_event(fd, POLLIN, deadline);
+				int64_t sleep_ret = file_wait_event(file, POLLIN, deadline);
 
 				if (sleep_ret < 0)
 					return sleep_ret;
 			}
-			ss = sock_stream_fd_lookup(fd);
-			if (!ss)
-				return -EBADF;
 		}
 		/* unix_dgram_recvmsg(): the sender's name, empty if unbound. */
 		if (n >= 0 && src_addr && addrlen &&
@@ -803,10 +750,10 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 	if (addrlen && copy_from_user(&out_len, addrlen, sizeof(socklen_t)) != 0)
 		return -EFAULT;
 
-	icmp = sock_icmp_fd_lookup(fd);
+	icmp = sock_icmp_from_file(file);
 	if (icmp)
 	{
-		nb = sock_nonblock_fd(fd, flags);
+		nb = sock_nonblock(file, flags);
 		kbuf = sock_bounce_alloc(len);
 		if (!kbuf)
 			return -ENOMEM;
@@ -828,7 +775,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 				return -EINTR;
 			}
 			{
-				int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
+				int64_t sleep_ret = file_wait_event(file, POLLIN, 0);
 
 				if (sleep_ret < 0)
 				{
@@ -840,12 +787,6 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 			{
 				kfree(kbuf);
 				return -EINTR;
-			}
-			icmp = sock_icmp_fd_lookup(fd);
-			if (!icmp)
-			{
-				kfree(kbuf);
-				return -EBADF;
 			}
 		}
 		if (n < 0)
@@ -878,11 +819,11 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 		return n;
 	}
 
-	sock = sock_fd_lookup(fd);
+	sock = sock_udp_from_file(file);
 	if (!sock)
 		return -ENOTSOCK;
 
-	nb = sock_nonblock_fd(fd, flags);
+	nb = sock_nonblock(file, flags);
 	kbuf = sock_bounce_alloc(len);
 	if (!kbuf)
 		return -ENOMEM;
@@ -920,8 +861,102 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 	return n;
 }
 
+ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
+		     struct sockaddr *src_addr, socklen_t *addrlen)
+{
+	struct file *file __free(fput) = fget(fd);
+
+	return sock_recvfrom(file, buf, len, flags, src_addr, addrlen);
+}
+
+/*
+ * Linux sock_read_iter() and sock_write_iter(): recvmsg(2) and sendmsg(2)
+ * with no address and no flags. Reading nothing is 0; writing nothing sends
+ * an empty datagram.
+ */
+static int64_t sock_file_read(struct file *f, void *buf, size_t count)
+{
+	return count ? sock_recvfrom(f, buf, count, 0, NULL, NULL) : 0;
+}
+
+/* A blocking write to a stream queues the whole count. */
+static int64_t sock_stream_write(struct file *f, struct sock_stream *ss,
+				 const void *buf, size_t count)
+{
+	char kbuf[PAGE_SIZE_4KB];
+	size_t total = 0;
+	ssize_t n;
+
+	while (total < count)
+	{
+		size_t chunk = count - total;
+
+		if (chunk > sizeof(kbuf))
+			chunk = sizeof(kbuf);
+		if (copy_from_user(kbuf, (const char *)buf + total, chunk) != 0)
+			return total > 0 ? (int64_t)total : -EFAULT;
+		n = sock_stream_send(ss, kbuf, chunk);
+		if (n == 0)
+		{
+			n = file_nonblock(f) ? -EAGAIN
+					     : file_wait_event(f, POLLOUT, 0);
+			if (n == 0)
+				continue;
+		}
+		if (n < 0)
+			return total > 0 ? (int64_t)total : n;
+		total += (size_t)n;
+	}
+	return (int64_t)total;
+}
+
+static int64_t sock_file_write(struct file *f, const void *buf, size_t count)
+{
+	struct sock_stream *ss = sock_stream_from_file(f);
+
+	if (ss && sock_stream_type(ss) != IR0_SOCK_DGRAM)
+		return sock_stream_write(f, ss, buf, count);
+	return sock_sendto(f, buf, count, 0, NULL, 0);
+}
+
+static unsigned int sock_file_poll(struct file *f)
+{
+	struct sock_stream *ss = sock_stream_from_file(f);
+	struct sock_icmp *icmp = sock_icmp_from_file(f);
+
+	if (ss)
+		return sock_stream_poll(ss);
+	if (icmp)
+		return (sock_icmp_poll_readable(icmp) ? POLL_READABLE : 0) |
+		       POLL_WRITABLE | POLL_BUSY_LOOP;
+	return POLL_READABLE | POLL_WRITABLE;
+}
+
+/* Linux SIOCGIF* (netdevice(7), read-only). */
+static int64_t sock_file_ioctl(struct file *f, uint32_t request, void *arg)
+{
+	(void)f;
+	return sock_inet_ioctl(request, arg);
+}
+
+static void sock_file_release(struct file *f)
+{
+	sock_put(f->private_data);
+}
+
+static const struct file_operations sock_fops = {
+	.type = FILE_SOCKET,
+	.name = "socket",
+	.read = sock_file_read,
+	.write = sock_file_write,
+	.poll = sock_file_poll,
+	.ioctl = sock_file_ioctl,
+	.release = sock_file_release,
+};
+
 int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	union sock_kaddr k;
 	struct sock_stream *ss;
@@ -936,7 +971,7 @@ int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 
 	if (!process_get_current())
 		return -ESRCH;
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
 	err = sock_addr_copy(&k, addr, addrlen);
@@ -945,7 +980,7 @@ int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 	if (addrlen < 2)
 		return -EINVAL;
 
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (ss && sock_stream_family(ss) == IR0_AF_UNIX)
 	{
 		struct sock_unix_addr ua;
@@ -968,14 +1003,14 @@ int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 			return -EAFNOSUPPORT;
 		return sock_stream_connect_inet_flags(ss, k.sin.sin_addr,
 						      ntohs(k.sin.sin_port),
-						      sock_nonblock_fd(fd, 0));
+						      sock_nonblock(file, 0));
 	}
 
 	if (addrlen < sizeof(struct sockaddr_in))
 		return -EINVAL;
 	if (k.sin.sin_family != AF_INET)
 		return -EAFNOSUPPORT;
-	sock = sock_fd_lookup(fd);
+	sock = sock_udp_from_file(file);
 	if (!sock)
 		return -ENOTSOCK;
 	return sock_udp_connect(sock, k.sin.sin_addr, ntohs(k.sin.sin_port));
@@ -983,6 +1018,7 @@ int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
 
 int64_t sys_listen(int fd, int backlog)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct sock_stream *ss;
 
@@ -993,10 +1029,10 @@ int64_t sys_listen(int fd, int backlog)
 #endif
 	if (!process_get_current())
 		return -ESRCH;
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 		return -ENOTSOCK;
 	return sock_stream_listen(ss, backlog);
@@ -1009,6 +1045,7 @@ int64_t sys_accept(int fd, struct sockaddr *addr, socklen_t *addrlen)
 
 int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct sock_stream *ss;
 	struct sock_stream *child;
@@ -1025,13 +1062,13 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 	if (flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK))
 		return -EINVAL;
 
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 	{
-		if (!sock_fd_lookup(fd))
+		if (!sock_udp_from_file(file))
 			return -ENOTSOCK;
 		return -EOPNOTSUPP;
 	}
@@ -1047,7 +1084,7 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 		child = sock_stream_accept(ss);
 		if (child)
 			break;
-		if (sock_nonblock_fd(fd, 0) || (flags & SOCK_NONBLOCK))
+		if (sock_nonblock(file, 0) || (flags & SOCK_NONBLOCK))
 			return -EAGAIN;
 		if (signal_pending(process_get_current()))
 			return -EINTR;
@@ -1055,7 +1092,7 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 		net_stack_poll();
 #endif
 		{
-			int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
+			int64_t sleep_ret = file_wait_event(file, POLLIN, 0);
 
 			if (sleep_ret < 0)
 				return sleep_ret;
@@ -1063,11 +1100,8 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 #if CONFIG_ENABLE_NETWORKING
 		net_stack_poll();
 #endif
-		ss = sock_stream_fd_lookup(fd);
-		if (!ss)
-			return -EBADF;
 	}
-	nfd = sock_alloc_fd_flags(child, 1, flags);
+	nfd = sock_alloc_fd_flags(child, flags);
 	if (nfd < 0)
 		return nfd;
 	/*
@@ -1134,13 +1168,13 @@ int64_t sys_socketpair(int domain, int type, int protocol, int *sv)
 	if (ret < 0)
 		return ret;
 
-	fd0 = sock_alloc_fd_flags(a, 1, type);
+	fd0 = sock_alloc_fd_flags(a, type);
 	if (fd0 < 0)
 	{
 		sock_stream_release(b);
 		return fd0;
 	}
-	fd1 = sock_alloc_fd_flags(b, 1, type);
+	fd1 = sock_alloc_fd_flags(b, type);
 	if (fd1 < 0)
 	{
 		(void)sys_close(fd0);
@@ -1158,60 +1192,6 @@ int64_t sys_socketpair(int domain, int type, int protocol, int *sv)
 	return 0;
 }
 
-/* Drop a descriptor in flight that no process received. */
-static void scm_rights_dtor(void *entry, size_t sz)
-{
-	(void)sz;
-	(void)fd_resource_release((fd_entry_t *)entry);
-	memset(entry, 0, sizeof(fd_entry_t));
-}
-
-static void scm_rights_ensure_dtor(void)
-{
-	static int once;
-
-	if (!once)
-	{
-		sock_stream_set_rights_dtor(scm_rights_dtor);
-		once = 1;
-	}
-}
-
-/* Take one more reference to @srcfd's open file, as dup(2) does. */
-static int scm_clone_fd_entry(fd_entry_t *dst, int srcfd)
-{
-	fd_entry_t *tab = get_process_fd_table();
-	int ret;
-
-	if (!tab || srcfd < 0 || srcfd >= ir0_fd_span() || !tab[srcfd].in_use)
-		return -EBADF;
-	*dst = tab[srcfd];
-	dst->fd_flags = 0;
-	ret = fd_resource_acquire(dst);
-	if (ret != 0)
-		memset(dst, 0, sizeof(*dst));
-	return ret;
-}
-
-static int scm_install_fd_entry(const fd_entry_t *src)
-{
-	fd_entry_t *tab = get_process_fd_table();
-	int fd;
-
-	if (!src)
-		return -EINVAL;
-	fd = fd_alloc_lowest(3);
-	if (fd < 0)
-		return fd;
-	tab = get_process_fd_table();
-	if (!tab)
-		return -ESRCH;
-	tab[fd] = *src;
-	tab[fd].in_use = true;
-	fd_slot_note_created(&tab[fd]);
-	return fd;
-}
-
 static void scm_close_installed_fds(int *fds, size_t count)
 {
 	while (count > 0)
@@ -1221,18 +1201,15 @@ static void scm_close_installed_fds(int *fds, size_t count)
 	}
 }
 
-static void scm_discard_staged(fd_entry_t *entries, size_t count)
+static void scm_discard_staged(struct file **files, size_t count)
 {
 	while (count > 0)
-	{
-		count--;
-		scm_rights_dtor(&entries[count], sizeof(entries[count]));
-	}
+		fput(files[--count]);
 }
 
 static int scm_stage_rights(struct sock_stream *peer, const uint8_t *ctrl,
-			    size_t ctrl_len, fd_entry_t *entries,
-			    size_t *entry_count)
+			    size_t ctrl_len, struct file **files,
+			    size_t *file_count)
 {
 	size_t off = 0;
 	size_t count = 0;
@@ -1262,12 +1239,11 @@ static int scm_stage_rights(struct sock_stream *peer, const uint8_t *ctrl,
 			fds = (const int *)IR0_CMSG_DATA(cmsg);
 			for (fi = 0; fi < nfd; fi++)
 			{
-				int ret = scm_clone_fd_entry(&entries[count], fds[fi]);
-
-				if (ret < 0)
+				files[count] = fget(fds[fi]);
+				if (!files[count])
 				{
-					scm_discard_staged(entries, count);
-					return ret;
+					scm_discard_staged(files, count);
+					return -EBADF;
 				}
 				count++;
 			}
@@ -1278,14 +1254,14 @@ static int scm_stage_rights(struct sock_stream *peer, const uint8_t *ctrl,
 	if (count > (size_t)(SOCK_STREAM_RIGHTS_MAX -
 			     sock_stream_rights_count(peer)))
 		goto no_buffer;
-	*entry_count = count;
+	*file_count = count;
 	return 0;
 
 invalid:
-	scm_discard_staged(entries, count);
+	scm_discard_staged(files, count);
 	return -EINVAL;
 no_buffer:
-	scm_discard_staged(entries, count);
+	scm_discard_staged(files, count);
 	return -ENOBUFS;
 }
 
@@ -1317,7 +1293,7 @@ static int unix_dgram_iov(const struct msghdr *msg, struct iovec *iov,
  * datagram for msg_name, or for the peer. Ancillary data is not supported
  * on datagram sockets yet (EOPNOTSUPP).
  */
-static ssize_t unix_dgram_sendmsg(int fd, struct sock_stream *ss,
+static ssize_t unix_dgram_sendmsg(struct file *file, struct sock_stream *ss,
 				  const struct msghdr *msg, int flags)
 {
 	struct iovec iov[8];
@@ -1351,7 +1327,7 @@ static ssize_t unix_dgram_sendmsg(int fd, struct sock_stream *ss,
 		}
 		off += iov[i].iov_len;
 	}
-	n = unix_dgram_send(fd, ss, dest, kbuf, total, flags);
+	n = unix_dgram_send(file, ss, dest, kbuf, total, flags);
 	kfree(kbuf);
 	return n;
 }
@@ -1361,7 +1337,7 @@ static ssize_t unix_dgram_sendmsg(int fd, struct sock_stream *ss,
  * the iovecs, the sender in msg_name and MSG_TRUNC in msg_flags when the
  * iovecs were too short (unix_dgram_recvmsg()).
  */
-static ssize_t unix_dgram_recvmsg(int fd, struct sock_stream *ss,
+static ssize_t unix_dgram_recvmsg(struct file *file, struct sock_stream *ss,
 				  struct msghdr *umsg, struct msghdr *msg,
 				  int flags)
 {
@@ -1388,7 +1364,7 @@ static ssize_t unix_dgram_recvmsg(int fd, struct sock_stream *ss,
 					   &from);
 		if (n != -EAGAIN)
 			break;
-		if (sock_nonblock_fd(fd, flags))
+		if (sock_nonblock(file, flags))
 			break;
 		if (signal_pending(process_get_current()))
 		{
@@ -1396,19 +1372,13 @@ static ssize_t unix_dgram_recvmsg(int fd, struct sock_stream *ss,
 			break;
 		}
 		{
-			int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
+			int64_t sleep_ret = file_wait_event(file, POLLIN, 0);
 
 			if (sleep_ret < 0)
 			{
 				n = sleep_ret;
 				break;
 			}
-		}
-		ss = sock_stream_fd_lookup(fd);
-		if (!ss)
-		{
-			n = -EBADF;
-			break;
 		}
 	}
 	if (n < 0)
@@ -1453,13 +1423,14 @@ static ssize_t unix_dgram_recvmsg(int fd, struct sock_stream *ss,
 
 ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct msghdr msg;
 	struct sock_stream *ss;
 	struct sock_stream *peer;
 	uint8_t ctrl[256];
 	struct iovec iov_stack[8];
-	fd_entry_t staged_rights[SOCK_STREAM_RIGHTS_MAX];
+	struct file *staged_rights[SOCK_STREAM_RIGHTS_MAX];
 	size_t staged_count = 0;
 	uint8_t *kbuf = NULL;
 	size_t len = 0;
@@ -1473,22 +1444,21 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 	(void)flags;
 	return -ENOSYS;
 #endif
-	scm_rights_ensure_dtor();
 	(void)flags;
 	if (!process_get_current() || !umsg)
 		return -EFAULT;
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
 	if (copy_from_user(&msg, umsg, sizeof(msg)) != 0)
 		return -EFAULT;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 		return -ENOTSOCK;
 	if (sock_stream_family(ss) != IR0_AF_UNIX)
 		return -EOPNOTSUPP;
 	if (sock_stream_type(ss) == IR0_SOCK_DGRAM)
-		return unix_dgram_sendmsg(fd, ss, &msg, flags);
+		return unix_dgram_sendmsg(file, ss, &msg, flags);
 	peer = sock_stream_get_peer(ss);
 	if (!peer)
 		return -ENOTCONN;
@@ -1551,7 +1521,6 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 			ret = -EFAULT;
 		else
 		{
-			memset(staged_rights, 0, sizeof(staged_rights));
 			ret = scm_stage_rights(peer, ctrl, msg.msg_controllen,
 					       staged_rights, &staged_count);
 		}
@@ -1573,9 +1542,8 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 	}
 	if (staged_count > 0)
 	{
-		int ret = sock_stream_rights_push_batch(peer, staged_rights,
-							staged_count,
-							sizeof(staged_rights[0]));
+		int ret = sock_stream_rights_push(peer, staged_rights,
+						  staged_count);
 
 		if (ret < 0)
 		{
@@ -1588,6 +1556,7 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 
 ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct msghdr msg;
 	struct sock_stream *ss;
@@ -1608,22 +1577,21 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	(void)flags;
 	return -ENOSYS;
 #endif
-	scm_rights_ensure_dtor();
 	if (!process_get_current() || !umsg)
 		return -EFAULT;
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
 	if (copy_from_user(&msg, umsg, sizeof(msg)) != 0)
 		return -EFAULT;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 		return -ENOTSOCK;
 	if (sock_stream_family(ss) != IR0_AF_UNIX)
 		return -EOPNOTSUPP;
 	if (sock_stream_type(ss) == IR0_SOCK_DGRAM)
-		return unix_dgram_recvmsg(fd, ss, umsg, &msg, flags);
-	nonblock = sock_nonblock_fd(fd, flags);
+		return unix_dgram_recvmsg(file, ss, umsg, &msg, flags);
+	nonblock = sock_nonblock(file, flags);
 	iovlen = msg.msg_iovlen;
 	if (iovlen > 8)
 		return -EMSGSIZE;
@@ -1687,14 +1655,11 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 			if (signal_pending(process_get_current()))
 				return -EINTR;
 			{
-				int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
+				int64_t sleep_ret = file_wait_event(file, POLLIN, 0);
 
 				if (sleep_ret < 0)
 					return sleep_ret;
 			}
-			ss = sock_stream_fd_lookup(fd);
-			if (!ss)
-				return -EBADF;
 		}
 		if (n < 0)
 		{
@@ -1710,25 +1675,23 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	/* Then the descriptors that rode with it (scm_recv_unix()). */
 	if (rights > 0)
 	{
-		fd_entry_t ents[SOCK_STREAM_RIGHTS_MAX];
 		struct cmsghdr *cmsg;
 		int *fdp;
 		size_t fi;
 
 		for (fi = 0; fi < rights; fi++)
 		{
-			memset(&ents[fi], 0, sizeof(ents[fi]));
-			if (sock_stream_rights_pop(ss, &ents[fi], sizeof(ents[fi])) != 0)
+			struct file *f = sock_stream_rights_pop(ss);
+
+			if (!f)
 				break;
-			installed_fds[fi] = scm_install_fd_entry(&ents[fi]);
+			installed_fds[fi] = fd_install_file(f, 0);
 			if (installed_fds[fi] < 0)
 			{
-				int err = installed_fds[fi];
-
-				scm_rights_dtor(&ents[fi], sizeof(ents[fi]));
+				fput(f);
 				scm_close_installed_fds(installed_fds,
 							installed_fd_count);
-				return err;
+				return installed_fds[fi];
 			}
 			installed_fd_count++;
 		}
@@ -1773,6 +1736,7 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 
 int64_t sys_shutdown(int fd, int how)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct sock_stream *ss;
 
@@ -1783,10 +1747,10 @@ int64_t sys_shutdown(int fd, int how)
 #endif
 	if (!process_get_current())
 		return -ESRCH;
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 		return -ENOTSOCK;
 	return sock_stream_shutdown(ss, how);
@@ -1794,6 +1758,7 @@ int64_t sys_shutdown(int fd, int how)
 
 int64_t sys_getsockname(int fd, struct sockaddr *addr, socklen_t *addrlen)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct sock_stream *ss;
 
@@ -1803,10 +1768,10 @@ int64_t sys_getsockname(int fd, struct sockaddr *addr, socklen_t *addrlen)
 	(void)addrlen;
 	return -ENOSYS;
 #endif
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 		return -ENOTSOCK;
 	if (sock_stream_family(ss) != IR0_AF_UNIX)
@@ -1816,6 +1781,7 @@ int64_t sys_getsockname(int fd, struct sockaddr *addr, socklen_t *addrlen)
 
 int64_t sys_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct sock_stream *ss;
 	struct sock_stream *peer;
@@ -1826,10 +1792,10 @@ int64_t sys_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen)
 	(void)addrlen;
 	return -ENOSYS;
 #endif
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 		return -ENOTSOCK;
 	peer = sock_stream_get_peer(ss);
@@ -1843,6 +1809,7 @@ int64_t sys_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen)
 int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 		       socklen_t optlen)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct sock_stream *ss;
 	struct sock_icmp *icmp;
@@ -1856,11 +1823,11 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 	(void)optlen;
 	return -ENOSYS;
 #endif
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
-	ss = sock_stream_fd_lookup(fd);
-	icmp = sock_icmp_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
+	icmp = sock_icmp_from_file(file);
 
 	if (icmp)
 	{
@@ -1962,6 +1929,7 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 		       socklen_t *optlen)
 {
+	struct file *file __free(fput) = fget(fd);
 	int err;
 	struct sock_stream *ss;
 	socklen_t len;
@@ -1975,14 +1943,14 @@ int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 	(void)optlen;
 	return -ENOSYS;
 #endif
-	err = sock_fd_check(fd);
+	err = sock_file_check(file);
 	if (err < 0)
 		return err;
 	if (!optval || !optlen)
 		return -EFAULT;
 	if (copy_from_user(&len, optlen, sizeof(len)) != 0)
 		return -EFAULT;
-	ss = sock_stream_fd_lookup(fd);
+	ss = sock_stream_from_file(file);
 	if (!ss)
 		return -ENOTSOCK;
 	if (level != SOL_SOCKET)

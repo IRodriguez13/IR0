@@ -20,8 +20,8 @@
 #include <ir0/mutex.h>
 #include <ir0/poll.h>
 #include <ir0/process.h>
-#include <ir0/refcount.h>
-#include <ir0/files_struct.h>
+#include <ir0/fcntl.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/time.h>
 #include <ir0/clock.h>
@@ -45,15 +45,13 @@ struct epoll_interest
 };
 
 /*
- * One instance per epoll_create1() call (Linux struct eventpoll). Each fd
- * that names it and each system call at work on it hold a reference. The
- * watch list is under mtx and grows on demand: Linux bounds instances by
- * RLIMIT_NOFILE and watches by memory (max_user_watches), so the only
- * failures are EMFILE and ENOMEM.
+ * One instance per epoll_create1() call (Linux struct eventpoll), freed with
+ * its open file. The watch list is under mtx and grows on demand: Linux
+ * bounds instances by RLIMIT_NOFILE and watches by memory (max_user_watches),
+ * so the only failures are EMFILE and ENOMEM.
  */
 struct epoll_state
 {
-	refcount_t refs;
 	struct mutex mtx;
 	int count;
 	int cap;
@@ -71,7 +69,7 @@ static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
 
 	for (i = 0; i < nfds; i++)
 	{
-		unsigned int mask = fd_poll_mask(NULL, fds[i].fd) & ~POLL_BUSY_LOOP;
+		unsigned int mask = fd_poll_mask(fds[i].fd) & ~POLL_BUSY_LOOP;
 
 		if (mask & POLLNVAL)
 			mask = 0;
@@ -83,69 +81,36 @@ static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
 	return count;
 }
 
-void epoll_acquire(void *epoll_state)
+static void epoll_release(struct file *f)
 {
-	struct epoll_state *ep = epoll_state;
+	struct epoll_state *ep = f->private_data;
 
-	refcount_inc(&ep->refs);
-}
-
-void epoll_release(void *epoll_state)
-{
-	struct epoll_state *ep = epoll_state;
-
-	if (!refcount_dec_and_test(&ep->refs))
-		return;
 	kfree(ep->interest);
 	kfree(ep);
 }
 
-DEFINE_FREE(epoll_put, struct epoll_state *, if (_T) epoll_release(_T))
-
-/* The instance @epfd names, referenced, or NULL. */
-static struct epoll_state *epoll_get_from_fd(int epfd)
-{
-	fd_entry_t *tab;
-
-	if (!process_get_current() || epfd < 0 || epfd >= ir0_fd_span())
-		return NULL;
-	tab = process_fd_table(process_get_current());
-	if (!tab || !tab[epfd].in_use || !tab[epfd].is_epoll || !tab[epfd].vfs_file)
-		return NULL;
-	epoll_acquire(tab[epfd].vfs_file);
-	return (struct epoll_state *)tab[epfd].vfs_file;
-}
+static const struct file_operations epoll_fops = {
+	.type = FILE_EPOLL,
+	.name = "eventpoll",
+	.llseek = noop_llseek,
+	.release = epoll_release,
+};
 
 int64_t sys_epoll_create1(int flags)
 {
 	struct epoll_state *ep;
 	int fd;
-	fd_entry_t *tab;
 
-	(void)flags;
-	if (!process_get_current())
-		return -ESRCH;
+	if (flags & ~O_CLOEXEC)
+		return -EINVAL;
 	ep = kmalloc(sizeof(*ep));
 	if (!ep)
 		return -ENOMEM;
 	memset(ep, 0, sizeof(*ep));
-	refcount_set(&ep->refs, 1);
 	mutex_init(&ep->mtx);
-
-	fd = fd_alloc_lowest(3);
-	tab = fd >= 0 ? process_fd_table(process_get_current()) : NULL;
-	if (!tab)
-	{
-		epoll_release(ep);
-		return fd < 0 ? fd : -ESRCH;
-	}
-
-	memset(&tab[fd], 0, sizeof(tab[fd]));
-	tab[fd].in_use = true;
-	tab[fd].is_epoll = true;
-	tab[fd].vfs_file = ep;
-	tab[fd].flags = 0;
-	fd_slot_note_created(&tab[fd]);
+	fd = anon_file_getfd(&epoll_fops, ep, O_RDWR | flags);
+	if (fd < 0)
+		kfree(ep);
 	return fd;
 }
 
@@ -211,27 +176,20 @@ static int epoll_modify(struct epoll_state *ep, int op, int fd,
 
 int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 {
-	struct epoll_state *ep __free(epoll_put) = NULL;
+	struct file *epf __free(fput) = fget(epfd);
+	struct file *f __free(fput) = fget(fd);
+	struct epoll_state *ep;
 	struct epoll_event ev = { 0 };
-	fd_entry_t *tab;
 	int rc;
 
-	ep = epoll_get_from_fd(epfd);
-	if (!ep)
+	/* Linux order: the event, both descriptors, then what they are. */
+	if (op != EPOLL_CTL_DEL && copy_from_user(&ev, event, sizeof(ev)) != 0)
+		return -EFAULT;
+	if (!epf || !f)
 		return -EBADF;
-	if (fd < 0 || fd >= ir0_fd_span())
-		return -EBADF;
-	tab = process_fd_table(process_get_current());
-	if (!tab || !tab[fd].in_use)
-		return -EBADF;
-	if (fd == epfd)
+	if (!file_is(epf, FILE_EPOLL) || f == epf)
 		return -EINVAL;
-
-	if (op == EPOLL_CTL_ADD || op == EPOLL_CTL_MOD)
-	{
-		if (!event || copy_from_user(&ev, event, sizeof(ev)) != 0)
-			return -EFAULT;
-	}
+	ep = epf->private_data;
 
 	mutex_lock(&ep->mtx);
 	rc = epoll_modify(ep, op, fd, &ev);
@@ -272,7 +230,7 @@ static int epoll_snapshot(struct epoll_state *ep, struct pollfd **pfds,
 int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		       int timeout)
 {
-	struct epoll_state *ep __free(epoll_put) = NULL;
+	struct file *epf __free(fput) = fget(epfd);
 	struct pollfd *pfds __free(kfree) = NULL;
 	uint64_t *data __free(kfree) = NULL;
 	unsigned int nfds = 0;
@@ -281,9 +239,6 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	int rc;
 	uint64_t expire;
 
-	ep = epoll_get_from_fd(epfd);
-	if (!ep)
-		return -EBADF;
 	if (maxevents <= 0)
 		return -EINVAL;
 	/*
@@ -295,7 +250,11 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		       (size_t)maxevents * sizeof(struct epoll_event)))
 		return -EFAULT;
 
-	rc = epoll_snapshot(ep, &pfds, &data, &nfds);
+	if (!epf)
+		return -EBADF;
+	if (!file_is(epf, FILE_EPOLL))
+		return -EINVAL;
+	rc = epoll_snapshot(epf->private_data, &pfds, &data, &nfds);
 	if (rc != 0)
 		return rc;
 	expire = (timeout < 0) ? (uint64_t)-1

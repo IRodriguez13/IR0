@@ -21,7 +21,6 @@
 struct sock_udp;
 
 struct sock_udp *sock_udp_create(void);
-void sock_udp_acquire(struct sock_udp *sock);
 void sock_udp_release(struct sock_udp *sock);
 
 int sock_udp_bind(struct sock_udp *sock, uint16_t port_host);

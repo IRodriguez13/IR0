@@ -40,13 +40,11 @@ struct uinput_device
 {
 	struct input_dev *dev;
 	enum uinput_state state;
-	int refs;
 	char name[UINPUT_MAX_NAME_SIZE];
 	char phys[UINPUT_PHYS_MAX];
 };
 
 /* Guards the refcount of every uinput_device. */
-static ir0_spinlock_t uinput_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static int uinput_open(devfs_node_t *node, int flags, void **priv)
 {
@@ -59,20 +57,9 @@ static int uinput_open(devfs_node_t *node, int flags, void **priv)
 	{
 		return -ENOMEM;
 	}
-	udev->refs = 1;
 	udev->state = UIST_NEW_DEVICE;
 	*priv = udev;
 	return 0;
-}
-
-static void uinput_get(void *priv)
-{
-	struct uinput_device *udev = priv;
-	unsigned long flags;
-
-	flags = ir0_spin_lock_irqsave(&uinput_lock);
-	udev->refs++;
-	ir0_spin_unlock_irqrestore(&uinput_lock, flags);
 }
 
 static void uinput_destroy_device(struct uinput_device *udev)
@@ -93,16 +80,7 @@ static void uinput_destroy_device(struct uinput_device *udev)
 static void uinput_release(void *priv)
 {
 	struct uinput_device *udev = priv;
-	unsigned long flags;
-	int last;
 
-	flags = ir0_spin_lock_irqsave(&uinput_lock);
-	last = --udev->refs == 0;
-	ir0_spin_unlock_irqrestore(&uinput_lock, flags);
-	if (!last)
-	{
-		return;
-	}
 	uinput_destroy_device(udev);
 	kfree(udev);
 }
@@ -290,7 +268,6 @@ static int64_t uinput_ioctl(void *priv, uint64_t request, void *arg)
 
 static const struct devfs_file_ops uinput_fops = {
 	.open = uinput_open,
-	.get = uinput_get,
 	.release = uinput_release,
 	.read = uinput_read,
 	.write = uinput_write,

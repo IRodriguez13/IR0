@@ -195,27 +195,12 @@ static size_t linux_dirent64_reclen(size_t name_len_with_nul)
   return (LINUX_DIRENT64_NAME_OFF + namlen + 1U + 7U) & ~((size_t)7U);
 }
 
-static const char *fs_fd_resolved_dir_path(int fd, char *buf, size_t bufsz)
+static const char *file_dir_path(const struct file *f, char *buf, size_t bufsz)
 {
-  fd_entry_t *fd_table;
-  const char *path;
+  const char *path = file_path(f);
 
-  fd_table = get_process_fd_table();
-  if (!fd_table || fd < 0 || fd >= ir0_fd_span() ||
-      !fd_table[fd].in_use)
+  if (path[0] == '\0')
     return NULL;
-
-  path = fd_entry_path(&fd_table[fd]);
-  if (!path || path[0] == '\0')
-  {
-    struct vfs_file *vf = (struct vfs_file *)fd_table[fd].vfs_file;
-
-    if (vf && vf->path[0] != '\0')
-      path = vf->path;
-    else
-      return NULL;
-  }
-
   if (is_absolute_path(path))
   {
     if (normalize_path(path, buf, bufsz) != 0)
@@ -281,79 +266,62 @@ static int getdents_list(const char *dir_path, struct vfs_dirent **out)
   }
 }
 
-static int64_t sys_getdents_scratch(int fd, void *dirent, size_t count,
-                                    int legacy_layout,
-                                    struct getdents_scratch *scr);
-
-static int64_t sys_getdents_common(int fd, void *dirent, size_t count, int legacy_layout)
-{
-  struct getdents_scratch *scr = kmalloc(sizeof(*scr));
-  int64_t rc;
-
-  if (!scr)
-    return -ENOMEM;
-
-  rc = sys_getdents_scratch(fd, dirent, count, legacy_layout, scr);
-  kfree(scr);
-  return rc;
-}
-
-static int64_t getdents_emit(int fd, void *dirent, size_t count,
+static int64_t getdents_emit(struct vfs_file *vf, void *dirent, size_t count,
                              int legacy_layout, struct getdents_scratch *scr,
                              const char *dir_path, const stat_t *dir_st,
                              const struct vfs_dirent *entries,
                              int entry_count);
 
-static int64_t sys_getdents_scratch(int fd, void *dirent, size_t count,
-                                    int legacy_layout,
-                                    struct getdents_scratch *scr)
+static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
+                                int legacy_layout,
+                                struct getdents_scratch *scr)
 {
-  fd_entry_t *fd_table;
-  const char *dir_path;
-  stat_t st;
   struct vfs_dirent *entries;
+  const char *dir_path;
   int entry_count;
+  stat_t st;
   int64_t rc;
 
-  if (!process_get_current())
-    return -ESRCH;
-  if (!dirent || count == 0)
-    return -EINVAL;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || fd < 0 || fd >= ir0_fd_span() ||
-      !fd_table[fd].in_use)
-    return -EBADF;
-
-  dir_path = fs_fd_resolved_dir_path(fd, scr->resolved_dir,
-                                     GETDENTS_RESOLVED_MAX);
-  if (!dir_path)
-    return -EBADF;
-
-  if (vfs_stat(dir_path, &st) < 0)
-    return -ENOTDIR;
-
-  if (!S_ISDIR(st.st_mode))
+  dir_path = file_dir_path(f, scr->resolved_dir, GETDENTS_RESOLVED_MAX);
+  if (!dir_path || !file_vfs(f) || vfs_stat(dir_path, &st) < 0 ||
+      !S_ISDIR(st.st_mode))
     return -ENOTDIR;
 
   entry_count = getdents_list(dir_path, &entries);
   if (entry_count < 0)
     return entry_count;
 
-  rc = getdents_emit(fd, dirent, count, legacy_layout, scr, dir_path, &st,
-                     entries, entry_count);
+  rc = getdents_emit(file_vfs(f), dirent, count, legacy_layout, scr, dir_path,
+                     &st, entries, entry_count);
   kfree(entries);
   return rc;
 }
 
-/* Encode the entries from the fd's cookie on and copy them to @dirent. */
-static int64_t getdents_emit(int fd, void *dirent, size_t count,
+static int64_t sys_getdents_common(int fd, void *dirent, size_t count, int legacy_layout)
+{
+  struct file *f __free(fput) = fget(fd);
+  struct getdents_scratch *scr;
+  int64_t rc;
+
+  if (!f || (f->flags & IR0_O_PATH))
+    return -EBADF;
+  if (!dirent || count == 0)
+    return -EINVAL;
+  scr = kmalloc(sizeof(*scr));
+  if (!scr)
+    return -ENOMEM;
+  rc = getdents_scratch(f, dirent, count, legacy_layout, scr);
+  kfree(scr);
+  return rc;
+}
+
+/* Encode the entries from the position of @vf on and copy them to @dirent. */
+static int64_t getdents_emit(struct vfs_file *vf, void *dirent, size_t count,
                              int legacy_layout, struct getdents_scratch *scr,
                              const char *dir_path, const stat_t *dir_st,
                              const struct vfs_dirent *entries,
                              int entry_count)
 {
-  fd_entry_t *fd_table = get_process_fd_table();
   int stable;
   uint64_t start_cookie;
   uint64_t last_cookie;
@@ -364,7 +332,7 @@ static int64_t getdents_emit(int fd, void *dirent, size_t count,
   int64_t copy_size;
 
   stable = getdents_stable_cookies(entries, entry_count);
-  start_cookie = (uint64_t)fd_table[fd].offset;
+  start_cookie = (uint64_t)vf->pos;
 
   buf_offset = 0;
 
@@ -520,7 +488,7 @@ static int64_t getdents_emit(int fd, void *dirent, size_t count,
                                                                pos))->d_off;
       pos += (size_t)dent_reclen;
     }
-    fd_table[fd].offset = last_cookie;
+    vf->pos = (off_t)last_cookie;
   }
 
   return copy_size;

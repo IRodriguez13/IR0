@@ -10,7 +10,7 @@
 #include "procfs_internal.h"
 #include <ir0/signals.h>
 #include <ir0/console.h>
-#include <ir0/fd_get.h>
+#include <ir0/file.h>
 #include <ir0/fs_struct.h>
 
 
@@ -69,8 +69,7 @@ typedef struct proc_fs_snap
 	mm_struct_t *mm;
 } proc_fs_snap_t;
 
-/* The task /proc/<pid> names, referenced; -1 is the caller. */
-static process_t *proc_get_task(pid_t pid)
+process_t *proc_get_task(pid_t pid)
 {
 	process_t *p = process_get_current();
 
@@ -1179,33 +1178,6 @@ int proc_pid_oom_score_read(char *buf, size_t count, pid_t pid)
 	return len;
 }
 
-int proc_fd_snap_acquire(pid_t pid, proc_fd_snap_t *snap)
-{
-	process_t *proc __free(put_task) = proc_get_task(pid);
-	files_struct_t *files;
-
-	if (!snap)
-		return -EINVAL;
-	memset(snap, 0, sizeof(*snap));
-	files = proc ? get_files_struct(proc) : NULL;
-	if (!files)
-		return 0;
-	snap->table = files_table_dup(files, &snap->span);
-	snap->valid = snap->table != NULL;
-	files_put(files);
-	return snap->valid;
-}
-
-void proc_fd_snap_release(proc_fd_snap_t *snap)
-{
-	if (!snap || !snap->table)
-		return;
-	kfree(snap->table);
-	snap->table = NULL;
-	snap->span = 0;
-	snap->valid = 0;
-}
-
 int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
 {
 	const char *name;
@@ -1231,58 +1203,23 @@ int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
 	return 0;
 }
 
-static int proc_fd_entry_target(const fd_entry_t *ent, char *buf, size_t count)
-{
-	if (!ent || !ent->in_use)
-		return -ENOENT;
-
-	if (fd_entry_path(ent)[0] != '\0')
-		return snprintf(buf, count, "%s", fd_entry_path(ent));
-	if (ent->is_pipe)
-		return snprintf(buf, count, "[pipe]");
-	if (ent->is_socket)
-		return snprintf(buf, count, "[socket]");
-	if (ent->is_epoll)
-		return snprintf(buf, count, "[eventpoll]");
-	if (ent->is_eventfd)
-		return snprintf(buf, count, "[eventfd]");
-	if (ent->is_timerfd)
-		return snprintf(buf, count, "[timerfd]");
-	if (ent->is_memfd)
-		return snprintf(buf, count, "[memfd]");
-	if (ent->is_devfs)
-		return snprintf(buf, count, "[dev]");
-	return snprintf(buf, count, "[anon]");
-}
-
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
 {
-	proc_fd_snap_t snap;
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	struct file *f __free(fput) = proc ? fget_task(proc, fd_num) : NULL;
 	int len;
 
 	if (!buf || count == 0)
 		return -1;
-
-	if (!proc_fd_snap_acquire(pid, &snap))
+	if (!f)
 		return -ENOENT;
 
-	if (fd_num < 0 || fd_num >= snap.span ||
-	    !snap.table[fd_num].in_use)
-	{
-		proc_fd_snap_release(&snap);
-		return -ENOENT;
-	}
-
-	len = proc_fd_entry_target(&snap.table[fd_num], buf, count);
-	proc_fd_snap_release(&snap);
-	if (len < 0)
-		return len;
-	if ((size_t)len >= count)
-	{
-		buf[count - 1] = '\0';
-		return (int)(count - 1);
-	}
-	buf[len] = '\0';
+	if (file_path(f)[0] != '\0')
+		len = snprintf(buf, count, "%s", file_path(f));
+	else
+		len = snprintf(buf, count, "[%s]", f->op->name);
+	if (len >= 0 && (size_t)len >= count)
+		len = (int)(count - 1);
 	return len;
 }
 

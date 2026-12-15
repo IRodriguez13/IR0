@@ -18,7 +18,6 @@
 #include <ir0/select.h>
 #include <ir0/time.h>
 #include <stdint.h>
-#include <ir0/epoll.h>
 
 struct epoll_event;
 

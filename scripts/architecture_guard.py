@@ -2684,7 +2684,7 @@ def check_devfs_no_find_by_id_outside_devfs():
                 rel = rel_to_root(path)
                 errors.append(
                     f"[devfs-find-by-id] {needle} in portable path {rel} "
-                    f"(use fd_entry_devfs_node / dev_node at open)"
+                    f"(use file->dev_node)"
                 )
     return errors
 

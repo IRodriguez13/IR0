@@ -11,7 +11,6 @@
 #include <ir0/timerfd.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
-#include <ir0/refcount.h>
 #include <ir0/spinlock.h>
 #include <ir0/process.h>
 #include <ir0/copy_user.h>
@@ -20,23 +19,19 @@
 #include <ir0/time.h>
 #include <ir0/cpu.h>
 #include <string.h>
-#include <ir0/files_struct.h>
+#include <ir0/file.h>
 #include <ir0/poll.h>
 #include <ir0/timer.h>
 #include <ir0/timekeeping.h>
 
-#define TFD_MAGIC 0x54464421u /* TFD! */
-
 /*
- * One timer per timerfd_create() call, freed with its last reference
- * (Linux struct timerfd_ctx): bounded by RLIMIT_NOFILE and memory. The
+ * One timer per timerfd_create() call, freed with its open
+ * file (Linux struct timerfd_ctx): bounded by RLIMIT_NOFILE and memory. The
  * expiry is kept on the monotonic clock; a CLOCK_REALTIME timer converts
  * its absolute time when it is set.
  */
 struct ir0_timerfd
 {
-	uint32_t magic;
-	refcount_t refs;
 	ir0_spinlock_t lock;	/* expire_ns, interval_ns and ticks */
 	int clockid;
 	struct timer_list timer;
@@ -73,68 +68,76 @@ static void timerfd_fire(struct timer_list *timer)
 	poll_wake_check();
 }
 
-static int ir0_timerfd_is(const struct ir0_timerfd *t)
+/* The expirations since the last call, which this one forgets. */
+static uint64_t timerfd_take(struct ir0_timerfd *t)
 {
-	return t && t->magic == TFD_MAGIC;
+	unsigned long flags = ir0_spin_lock_irqsave(&t->lock);
+	uint64_t v = t->ticks;
+
+	t->ticks = 0;
+	ir0_spin_unlock_irqrestore(&t->lock, flags);
+	return v;
 }
 
-void ir0_timerfd_acquire(struct ir0_timerfd *t)
+/* Linux timerfd_read(): waits for the next expiration when there is none. */
+static int64_t timerfd_read(struct file *f, void *buf, size_t count)
 {
-	if (t && ir0_timerfd_is(t))
-		refcount_inc(&t->refs);
+	struct ir0_timerfd *t = f->private_data;
+	unsigned long flags;
+	int64_t ret;
+	uint64_t v;
+
+	if (count < sizeof(v))
+		return -EINVAL;
+	while ((v = timerfd_take(t)) == 0)
+	{
+		if (file_nonblock(f))
+			return -EAGAIN;
+		ret = file_wait_event(f, POLLIN, 0);
+		if (ret < 0)
+			return ret;
+	}
+	if (copy_to_user(buf, &v, sizeof(v)) == 0)
+		return (int64_t)sizeof(v);
+	flags = ir0_spin_lock_irqsave(&t->lock);
+	t->ticks += v;
+	ir0_spin_unlock_irqrestore(&t->lock, flags);
+	return -EFAULT;
 }
 
-void ir0_timerfd_release(struct ir0_timerfd *t)
+static unsigned int timerfd_poll(struct file *f)
 {
-	if (!t || !ir0_timerfd_is(t) || !refcount_dec_and_test(&t->refs))
-		return;
+	struct ir0_timerfd *t = f->private_data;
+	unsigned long flags = ir0_spin_lock_irqsave(&t->lock);
+	uint64_t ticks = t->ticks;
+
+	ir0_spin_unlock_irqrestore(&t->lock, flags);
+	return ticks > 0 ? POLL_READABLE : 0;
+}
+
+static void timerfd_release(struct file *f)
+{
+	struct ir0_timerfd *t = f->private_data;
+
 	del_timer_sync(&t->timer);
-	t->magic = 0;
 	kfree(t);
 }
 
-int ir0_timerfd_poll_readable(struct ir0_timerfd *t)
-{
-	if (!t || !ir0_timerfd_is(t))
-		return 0;
-	return t->ticks > 0 ? 1 : 0;
-}
-
-/* Linux timerfd_read(): the expirations since the last read, or EAGAIN. */
-int64_t ir0_timerfd_read(struct ir0_timerfd *t, void *buf, size_t count)
-{
-	unsigned long flags;
-	uint64_t v;
-
-	if (!t || !ir0_timerfd_is(t) || !buf)
-		return -EINVAL;
-	if (count < sizeof(uint64_t))
-		return -EINVAL;
-	flags = ir0_spin_lock_irqsave(&t->lock);
-	v = t->ticks;
-	t->ticks = 0;
-	ir0_spin_unlock_irqrestore(&t->lock, flags);
-	if (v == 0)
-		return -EAGAIN;
-	if (copy_to_user(buf, &v, sizeof(v)) != 0)
-	{
-		flags = ir0_spin_lock_irqsave(&t->lock);
-		t->ticks += v;
-		ir0_spin_unlock_irqrestore(&t->lock, flags);
-		return -EFAULT;
-	}
-	return (ssize_t)sizeof(v);
-}
+static const struct file_operations timerfd_fops = {
+	.type = FILE_TIMERFD,
+	.name = "timerfd",
+	.read = timerfd_read,
+	.poll = timerfd_poll,
+	.llseek = noop_llseek,
+	.release = timerfd_release,
+};
 
 /* Linux timerfd_create(): CLOCK_MONOTONIC, CLOCK_BOOTTIME or CLOCK_REALTIME. */
 int64_t sys_timerfd_create(int clockid, int flags)
 {
 	struct ir0_timerfd *t;
-	fd_entry_t *tab;
 	int fd;
 
-	if (!process_get_current())
-		return -ESRCH;
 	if (clockid != CLOCK_MONOTONIC && clockid != CLOCK_REALTIME &&
 	    clockid != CLOCK_BOOTTIME)
 		return -EINVAL;
@@ -144,28 +147,13 @@ int64_t sys_timerfd_create(int clockid, int flags)
 	if (!t)
 		return -ENOMEM;
 	memset(t, 0, sizeof(*t));
-	t->magic = TFD_MAGIC;
-	refcount_set(&t->refs, 1);
 	t->lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 	t->clockid = clockid;
 	timer_setup(&t->timer, timerfd_fire);
-	fd = fd_alloc_lowest(3);
-	tab = fd >= 0 ? get_process_fd_table() : NULL;
-	if (!tab)
-	{
-		ir0_timerfd_release(t);
-		return fd < 0 ? fd : -ESRCH;
-	}
-	memset(&tab[fd], 0, sizeof(tab[fd]));
-	tab[fd].in_use = true;
-	tab[fd].is_timerfd = true;
-	tab[fd].vfs_file = t;
-	tab[fd].flags = O_RDWR;
-	if (flags & IR0_TFD_NONBLOCK)
-		tab[fd].flags |= O_NONBLOCK;
-	if (flags & IR0_TFD_CLOEXEC)
-		tab[fd].fd_flags = FD_CLOEXEC;
-	fd_slot_note_created(&tab[fd]);
+	fd = anon_file_getfd(&timerfd_fops, t,
+			     O_RDWR | (flags & (O_CLOEXEC | O_NONBLOCK)));
+	if (fd < 0)
+		kfree(t);
 	return fd;
 }
 
@@ -181,20 +169,6 @@ static void ns_to_timespec(uint64_t ns, struct timespec *ts)
 {
 	ts->tv_sec = (time_t)(ns / NSEC_PER_SEC);
 	ts->tv_nsec = (long)(ns % NSEC_PER_SEC);
-}
-
-static struct ir0_timerfd *timerfd_from_fd(int fd)
-{
-	fd_entry_t *tab;
-	struct ir0_timerfd *t;
-
-	if (fd < 0 || fd >= ir0_fd_span())
-		return NULL;
-	tab = get_process_fd_table();
-	if (!tab || !tab[fd].in_use || !tab[fd].is_timerfd || !tab[fd].vfs_file)
-		return NULL;
-	t = (struct ir0_timerfd *)tab[fd].vfs_file;
-	return ir0_timerfd_is(t) ? t : NULL;
 }
 
 /* The time left and the interval, as timerfd_gettime() reports them. */
@@ -213,6 +187,7 @@ static void timerfd_get(struct ir0_timerfd *t, struct itimerspec *cur)
 int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_value,
 			    struct itimerspec *old_value)
 {
+	struct file *f __free(fput) = fget(fd);
 	struct ir0_timerfd *t;
 	struct itimerspec nv;
 	struct itimerspec ov;
@@ -221,13 +196,13 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	uint64_t now;
 	unsigned long irq;
 
-	if (!process_get_current())
-		return -ESRCH;
 	if (flags & ~(IR0_TFD_TIMER_ABSTIME | IR0_TFD_TIMER_CANCEL_ON_SET))
 		return -EINVAL;
-	t = timerfd_from_fd(fd);
-	if (!t)
+	if (!f)
 		return -EBADF;
+	if (!file_is(f, FILE_TIMERFD))
+		return -EINVAL;
+	t = f->private_data;
 	if (!new_value || copy_from_user(&nv, new_value, sizeof(nv)) != 0)
 		return -EFAULT;
 	if (timespec_to_ns(&nv.it_value, &value_ns) < 0 ||
@@ -269,14 +244,15 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 
 int64_t sys_timerfd_gettime(int fd, struct itimerspec *curr_value)
 {
+	struct file *f __free(fput) = fget(fd);
 	struct ir0_timerfd *t;
 	struct itimerspec ov;
 
-	if (!process_get_current())
-		return -ESRCH;
-	t = timerfd_from_fd(fd);
-	if (!t)
+	if (!f)
 		return -EBADF;
+	if (!file_is(f, FILE_TIMERFD))
+		return -EINVAL;
+	t = f->private_data;
 	timerfd_get(t, &ov);
 	if (!curr_value || copy_to_user(curr_value, &ov, sizeof(ov)) != 0)
 		return -EFAULT;

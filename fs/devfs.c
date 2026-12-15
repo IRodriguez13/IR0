@@ -153,22 +153,6 @@ static int devfs_net_can_read(devfs_entry_t *entry, pid_t pid)
 }
 #endif
 
-static int devfs_poll_default(int (*hook)(devfs_entry_t *, pid_t),
-                              devfs_node_t *node, pid_t pid)
-{
-    if (node && node->ops && hook)
-        return hook(&node->entry, pid);
-    return 1;
-}
-
-int devfs_fd_can_read(uint32_t device_id, pid_t pid)
-{
-    devfs_node_t *node = devfs_find_node_by_id(device_id);
-
-    return devfs_poll_default(
-        node && node->ops ? node->ops->can_read : NULL, node, pid);
-}
-
 static const devfs_ops_t net_ops = {
     .read = dev_net_read,
     .write = dev_net_write,
@@ -328,6 +312,7 @@ int devfs_init(void)
 
 int64_t devfs_open_node(devfs_node_t *node, int flags)
 {
+    unsigned long irq_flags;
     int64_t rc;
 
     if (!node)
@@ -340,16 +325,10 @@ int64_t devfs_open_node(devfs_node_t *node, int flags)
             return rc;
     }
 
-    devfs_node_get(node);
-    return 0;
-}
-
-void devfs_node_get(devfs_node_t *node)
-{
-    unsigned long irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
-
+    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
     node->ref_count++;
     ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
+    return 0;
 }
 
 int64_t devfs_close_node(devfs_node_t *node)

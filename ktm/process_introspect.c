@@ -24,30 +24,20 @@ int ir0_proc_snapshot_collect(ir0_proc_snapshot_t *out)
 	uint64_t z = 0;
 	uint64_t fds = 0;
 	uint64_t pipes = 0;
-	int i;
+	uint64_t flags;
 
 	if (!out)
 		return -1;
 
+	flags = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 	{
-		fd_entry_t *fdt;
-
 		n++;
 		if (p->state == PROCESS_ZOMBIE)
 			z++;
-		fdt = process_fd_table(p);
-		if (!fdt)
-			continue;
-		for (i = 0; i < process_fd_span(p); i++)
-		{
-			if (!fdt[i].in_use)
-				continue;
-			fds++;
-			if (fdt[i].is_pipe)
-				pipes++;
-		}
+		files_count(p, &fds, &pipes);
 	}
+	process_registry_unlock(flags);
 
 	out->processes = n;
 	out->zombies = z;

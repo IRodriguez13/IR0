@@ -9,27 +9,29 @@
 
 #include "fs_syscalls_internal.h"
 #include <ir0/cpu.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
+#include "devfs_file.h"
+#include "pipe_file.h"
 
 
 /* The directory @dirfd names, as a resolved name (Linux path_init()). */
 static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
 {
-  fd_entry_t *fdt;
+  struct file *f __free(fput) = fget(dirfd);
+  const char *path;
   stat_t st;
 
-  fdt = get_process_fd_table();
-  if (!fdt || dirfd < 0 || dirfd >= ir0_fd_span() || !fdt[dirfd].in_use)
+  if (!f)
     return -EBADF;
-  if (fd_entry_path(&fdt[dirfd])[0] != '/')
-    return -EBADF;
-  if (vfs_stat(fd_entry_path(&fdt[dirfd]), &st) != 0)
+  path = file_path(f);
+  if (path[0] != '/')
     return -ENOTDIR;
-  if (!S_ISDIR(st.st_mode))
+  if (vfs_stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
     return -ENOTDIR;
-
-  strncpy(base, fd_entry_path(&fdt[dirfd]), base_sz - 1);
-  base[base_sz - 1] = '\0';
+  if (strlen(path) >= base_sz)
+    return -ENAMETOOLONG;
+  strcpy(base, path);
   return 0;
 }
 
@@ -113,123 +115,31 @@ static int fifo_open_wait_peer(pipe_t *pipe, int end, int ir0_flags,
  * The descriptor appears only once the open is complete, so a task that
  * dies waiting for its partner has no half-made descriptor.
  */
-static int open_fifo_fd(const char *path, struct inode *inode, int ir0_flags)
+static int64_t open_fifo_fd(const char *path, struct inode *inode,
+                            int ir0_flags)
 {
-  fd_entry_t entry;
-  fd_entry_t *fd_table;
+  struct file *f;
   pipe_t *pipe;
   unsigned int seen;
-  int accmode;
+  int accmode = ir0_flags & O_ACCMODE;
+  int end = accmode == O_WRONLY ? 1 : 0;
   int fd;
-  int rc;
 
-  accmode = ir0_flags & O_ACCMODE;
   if (accmode != O_WRONLY && accmode != O_RDONLY && accmode != O_RDWR)
     return -EINVAL;
   pipe = pipe_fifo_get(inode);
   if (!pipe)
     return -ENOMEM;
-
-  memset(&entry, 0, sizeof(entry));
-  entry.in_use = true;
-  strncpy(entry.path, path, sizeof(entry.path) - 1);
-  entry.flags = ir0_flags;
-  entry.fd_flags = (ir0_flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-  entry.vfs_file = (void *)pipe;
-  entry.is_pipe = true;
-  entry.pipe_end = accmode == O_WRONLY ? 1 : 0;
-
-  seen = pipe_partner_count(pipe, entry.pipe_end);
-  pipe_fd_entry_acquire_refs(&entry);
+  seen = pipe_partner_count(pipe, end);
+  f = pipe_file_alloc(pipe, ir0_flags, path);
   pipe_wait_leave(pipe);
-  rc = fifo_open_wait_peer(pipe, entry.pipe_end, ir0_flags, seen);
-  if (rc == 0)
-  {
-    fd = fd_alloc_lowest(0);
-    fd_table = get_process_fd_table();
-    rc = fd < 0 ? fd : (fd_table ? 0 : -ESRCH);
-  }
-  if (rc != 0)
-  {
-    pipe_fd_entry_release_refs(pipe, &entry);
-    return rc;
-  }
-  fd_table[fd] = entry;
-  fd_slot_note_created(&fd_table[fd]);
-  return fd;
-}
-
-static int devfs_bind_fd_slot(const char *path, devfs_node_t *node, int ir0_flags)
-{
-  fd_entry_t *fd_table;
-  int fd;
-
-  if (!node || !path)
-    return -EINVAL;
-
-  fd = fd_alloc_lowest(0);
+  if (!f)
+    return -ENOMEM;
+  fd = fifo_open_wait_peer(pipe, end, ir0_flags, seen);
+  if (fd == 0)
+    fd = fd_install_file(f, ir0_flags);
   if (fd < 0)
-    return fd;
-  fd_table = get_process_fd_table();
-  if (!fd_table)
-    return -ESRCH;
-
-  memset(&fd_table[fd], 0, sizeof(fd_table[fd]));
-  fd_table[fd].in_use = true;
-  fd_entry_devfs_bind(&fd_table[fd], node);
-  fd_table[fd].is_pipe = false;
-  fd_table[fd].pipe_end = -1;
-  fd_table[fd].vfs_file = NULL;
-  fd_table[fd].offset = 0;
-  fd_table[fd].flags = ir0_flags;
-  fd_table[fd].fd_flags = 0;
-  strncpy(fd_table[fd].path, path, sizeof(fd_table[fd].path) - 1);
-  fd_table[fd].path[sizeof(fd_table[fd].path) - 1] = '\0';
-
-  if (devfs_is_ptmx_device(node->entry.device_id))
-  {
-    int slot = devfs_pty_take_pending_master_slot();
-
-    if (slot < 0)
-    {
-      fd_table[fd].in_use = false;
-      return -EIO;
-    }
-    fd_table[fd].vfs_file = devfs_pty_vfs_mark(slot);
-  }
-
-  /*
-   * Finite text devices: capture a per-open snapshot so read() honors
-   * offset and reaches EOF, as a regular file does. Failure falls back to
-   * ops->read bounce+slice.
-   */
-  if (devfs_node_wants_text_snap(node->entry.device_id))
-    fd_table[fd].vfs_file = devfs_text_snap_capture(node->entry.device_id);
-
-  /* A node with per-open operations keeps its own state per descriptor. */
-  if (node->fops && node->fops->open)
-  {
-    void *priv = NULL;
-    int rc = node->fops->open(node, ir0_flags, &priv);
-
-    if (rc < 0)
-    {
-      fd_table[fd].in_use = false;
-      return rc;
-    }
-    fd_table[fd].vfs_file = priv;
-  }
-
-  if (DEBUG_VFS)
-  {
-    klog_debug_fmt("VFS", "[VFS][OPEN] path=%s fd=%llx dev_id=%x", path, (unsigned long long)((uint64_t)fd), (unsigned)(node->entry.device_id));
-  }
-
-  /*
-   * devfs is a resource provider just like VFS, pipes and sockets.  Register
-   * its lifecycle before the descriptor becomes observable by fork/dup/exit.
-   */
-  fd_slot_note_created(&fd_table[fd]);
+    fput(f);
   return fd;
 }
 
@@ -246,23 +156,22 @@ static int open_access_mask(int flags)
   return access;
 }
 
-/* A new descriptor on the open device @node (devfs_open_node() and a slot). */
+/* open(2) of device @node under the name @path. */
 static int64_t open_devfs_node_fd(const char *path, devfs_node_t *node,
                                   int ir0_flags)
 {
-  int64_t ret;
+  struct file *f;
+  int fd;
+  int ret;
 
   ensure_devfs_init();
-  ret = devfs_open_node(node, ir0_flags);
+  ret = devfs_file_open(path, node, ir0_flags, &f);
   if (ret < 0)
     return ret;
-  ret = devfs_bind_fd_slot(path, node, ir0_flags);
-  if (ret < 0)
-  {
-    devfs_pty_abort_pending_master();
-    devfs_close_node(node);
-  }
-  return ret;
+  fd = fd_install_file(f, ir0_flags);
+  if (fd < 0)
+    fput(f);
+  return fd;
 }
 
 /*
@@ -278,71 +187,53 @@ static int64_t open_devfs_node_fd(const char *path, devfs_node_t *node,
 static int64_t open_proc_fd_link(const char *path, int ir0_flags)
 {
   const struct ir0_task_cred *cred = ir0_current_cred();
-  fd_entry_t entry;
-  fd_entry_t opened;
-  devfs_node_t *node = NULL;
-  process_t *proc;
-  unsigned long irqf;
+  process_t *proc __free(put_task) = NULL;
+  struct file *target __free(fput) = NULL;
+  devfs_node_t *node;
+  struct file *f;
+  stat_t st;
   pid_t pid;
-  int n;
   int fd;
-  int64_t ret;
+  int n;
 
   if (proc_fd_link_parse(path, &pid, &n) != 0)
     return 1;
   if (cred && proc_access_path(path, cred->euid) != 0)
     return -EACCES;
-  memset(&opened, 0, sizeof(opened));
-  irqf = irq_save();
-  proc = pid > 0 ? process_find_by_pid(pid) : process_get_current();
-  if (!proc || !files_struct_live(proc->files) || n >= proc->files->max_fds ||
-      !proc->files->fd_table[n].in_use)
+  if (pid > 0)
   {
-    irq_restore(irqf);
+    proc = find_get_task_by_vpid(pid);
+    target = proc ? fget_task(proc, n) : NULL;
+  }
+  else
+    target = fget(n);
+  if (!target)
     return -ENOENT;
-  }
-  entry = proc->files->fd_table[n];
-  if (entry.is_pipe && entry.vfs_file)
-  {
-    int accmode = ir0_flags & O_ACCMODE;
 
-    opened.in_use = true;
-    strncpy(opened.path, entry.path, sizeof(opened.path) - 1);
-    opened.flags = ir0_flags;
-    opened.fd_flags = (ir0_flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-    opened.vfs_file = entry.vfs_file;
-    opened.is_pipe = true;
-    opened.pipe_end = accmode == O_WRONLY ? 1 : 0;
-    /* The pipe lives while the target's end does: take ours first. */
-    pipe_fd_entry_acquire_refs(&opened);
-  }
-  irq_restore(irqf);
-
-  if (opened.is_pipe)
+  switch (file_type(target))
   {
-    fd = fd_alloc_lowest(0);
-    if (fd >= 0 && !get_process_fd_table())
-      fd = -ESRCH;
+  case FILE_VFS:
+    return 1;
+  case FILE_PIPE:
+    f = pipe_file_alloc(target->private_data, ir0_flags, file_path(target));
+    if (!f)
+      return -ENOMEM;
+    fd = fd_install_file(f, ir0_flags);
     if (fd < 0)
-    {
-      pipe_fd_entry_release_refs((pipe_t *)opened.vfs_file, &opened);
-      return fd;
-    }
-    get_process_fd_table()[fd] = opened;
-    fd_slot_note_created(&get_process_fd_table()[fd]);
+      fput(f);
     return fd;
-  }
-  if (entry.is_socket || entry.is_epoll || entry.is_eventfd ||
-      entry.is_timerfd || entry.is_memfd)
-    return -ENXIO;
-  if (entry.is_devfs)
-    node = fd_entry_devfs_node(&entry);
-  else if (!entry.vfs_file && n <= 2)
+  case FILE_DEVFS:
+    node = target->dev_node;
+    break;
+  case FILE_CONSOLE:
     node = devfs_find_node_by_rdev(IR0_MKDEV(5, 1));
+    break;
+  default:
+    return -ENXIO;
+  }
   if (!node)
     return 1;
   {
-    stat_t st;
     char *dpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!dpath)
       return -ENOMEM;
@@ -352,9 +243,8 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     if (vfs_stat(dpath, &st) == 0 &&
         generic_permission(cred, &st, open_access_mask(ir0_flags)) != 0)
       return -EACCES;
-    ret = open_devfs_node_fd(dpath, node, ir0_flags);
+    return open_devfs_node_fd(dpath, node, ir0_flags);
   }
-  return ret;
 }
 
 /*
@@ -402,26 +292,22 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
   return -ELOOP;
 }
 
-/* Fill the slot @e for the open file @vfs_file of @path. */
-static void open_fd_install(fd_entry_t *e, const char *path, int flags,
-                            struct vfs_file *vfs_file)
+/*
+ * Descriptor @fd, reserved, names the open file @vf: the result @ret of the
+ * open(2) that made it, or that one's error.
+ */
+static int64_t open_vfs_install(int fd, int ret, struct vfs_file *vf,
+                                int ir0_flags)
 {
-  e->in_use = true;
-  strncpy(e->path, path, sizeof(e->path) - 1);
-  e->path[sizeof(e->path) - 1] = '\0';
-  e->flags = flags;
-  e->fd_flags = (flags & O_CLOEXEC) ? FD_CLOEXEC : 0;
-  e->vfs_file = vfs_file;
-  if (flags & O_DIRECTORY)
-    e->offset = 0;
-  else
-    e->offset = vfs_file ? vfs_file->pos : 0;
-  e->is_pipe = false;
-  e->is_socket = false;
-  fd_entry_devfs_unbind(e);
-  e->is_epoll = false;
-  e->pipe_end = -1;
-  fd_slot_note_created(e);
+  struct file *f = ret == 0 ? file_from_vfs(vf, ir0_flags) : NULL;
+
+  if (!f)
+  {
+    put_unused_fd(fd);
+    return ret ? ret : -ENOMEM;
+  }
+  fd_install(fd, f);
+  return fd;
 }
 
 /*
@@ -433,25 +319,18 @@ static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
 {
   struct vfs_file *vfs_file = NULL;
   int accmode = ir0_flags & O_ACCMODE;
-  fd_entry_t *fd_table;
-  int64_t ret;
+  int ret;
   int fd;
 
   if (!(ir0_flags & IR0_O_DIRECTORY) || (ir0_flags & IR0_O_CREAT) ||
       (accmode != O_WRONLY && accmode != O_RDWR))
     return -EINVAL;
   ir0_flags &= ~(IR0_O_TMPFILE | IR0_O_DIRECTORY);
-  fd = fd_alloc_lowest(0);
+  fd = get_unused_fd_flags(0, ir0_flags);
   if (fd < 0)
     return fd;
-  fd_table = get_process_fd_table();
-  if (!fd_table)
-    return -ESRCH;
   ret = vfs_tmpfile(dir, ir0_flags, mode, &vfs_file);
-  if (ret != 0)
-    return ret;
-  open_fd_install(&fd_table[fd], vfs_file->path, ir0_flags, vfs_file);
-  return fd;
+  return open_vfs_install(fd, ret, vfs_file, ir0_flags);
 }
 
 static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
@@ -461,9 +340,8 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   int flags;
   int64_t open_ret;
   int path_rc;
-  fd_entry_t *fd_table;
   int fd;
-  struct vfs_file *vfs_file;
+  struct vfs_file *vfs_file = NULL;
   int ret;
 
   (void)linux_open_flags;
@@ -535,17 +413,7 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
 
         if (!dn)
           return -ENXIO;
-        ensure_devfs_init();
-        drc = devfs_open_node(dn, ir0_flags);
-        if (drc < 0)
-          return drc;
-        open_ret = devfs_bind_fd_slot(path_to_use, dn, ir0_flags);
-        if (open_ret < 0)
-        {
-          devfs_pty_abort_pending_master();
-          devfs_close_node(dn);
-        }
-        return open_ret;
+        return open_devfs_node_fd(path_to_use, dn, ir0_flags);
       }
     }
     else
@@ -638,40 +506,11 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
     }
   }
 
-  fd = fd_alloc_lowest(0);
+  fd = get_unused_fd_flags(0, flags);
   if (fd < 0)
     return fd;
-  fd_table = get_process_fd_table();
-  if (!fd_table)
-    return -ESRCH;
-
-  vfs_file = NULL;
   ret = vfs_open(path_to_use, flags, mode, &vfs_file);
-  if (ret != 0)
-  {
-    return ret;
-  }
-
-  if (flags & O_DIRECTORY)
-  {
-    stat_t st;
-
-    if (vfs_stat(path_to_use, &st) < 0)
-    {
-      if (vfs_file)
-        vfs_close(vfs_file);
-      return -ENOTDIR;
-    }
-    if (!S_ISDIR(st.st_mode))
-    {
-      if (vfs_file)
-        vfs_close(vfs_file);
-      return -ENOTDIR;
-    }
-  }
-
-  open_fd_install(&fd_table[fd], path_to_use, flags, vfs_file);
-  return fd;
+  return open_vfs_install(fd, ret, vfs_file, flags);
 }
 
 /* Open file and return file descriptor */
@@ -759,27 +598,19 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
  */
 int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
 {
-  fd_entry_t *fd_table;
-
-  if (!process_get_current())
-    return -ESRCH;
+  struct file *f __free(fput) = NULL;
+  const char *path;
 
   if (dirfd == IR0_AT_FDCWD)
-  {
     return ir0_resolve_user_path(".", resolved, resolved_sz);
-  }
 
-  if (dirfd < 0 || dirfd >= ir0_fd_span())
+  f = fget(dirfd);
+  path = f ? file_path(f) : "";
+  if (path[0] == '\0')
     return -EBADF;
-
-  fd_table = get_process_fd_table();
-  if (!fd_table || !fd_table[dirfd].in_use || fd_entry_path(&fd_table[dirfd])[0] == '\0')
-    return -EBADF;
-
-  if (strlen(fd_entry_path(&fd_table[dirfd])) >= resolved_sz)
+  if (strlen(path) >= resolved_sz)
     return -ENAMETOOLONG;
-
-  memcpy(resolved, fd_entry_path(&fd_table[dirfd]), strlen(fd_entry_path(&fd_table[dirfd])) + 1);
+  strcpy(resolved, path);
   return 0;
 }
 

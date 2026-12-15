@@ -525,27 +525,6 @@ void process_registry_insert(process_t *process);
  */
 PROCESS_CONTEXT_ASSERT_LAYOUT(process_t);
 
-static inline fd_entry_t *process_fd_table(const process_t *p)
-{
-	if (!p || !files_struct_live(p->files))
-		return NULL;
-	return p->files->fd_table;
-}
-
-static inline int process_fd_span(const process_t *p)
-{
-	int n;
-
-	if (!p || !files_struct_live(p->files))
-		return 0;
-	n = p->files->max_fds;
-	if (n <= 0)
-		return 0;
-	if (n > IR0_NOFILE_CEILING)
-		return IR0_NOFILE_CEILING;
-	return n;
-}
-
 static inline int process_nofile_limit(const process_t *p)
 {
 	uint64_t cur;
@@ -1035,8 +1014,6 @@ void mm_count_user_pages(const mm_struct_t *mm, uint64_t *resident_pages,
 uint64_t mm_count_resident_range(const mm_struct_t *mm, uint64_t start,
 				 uint64_t len);
 
-int64_t process_close_fd(process_t *proc, int fd);
-void process_exec_close_cloexec(process_t *p);
 bool process_user_va_range_overlaps(process_t *proc, uintptr_t addr, size_t length);
 /* The mmap(2) region of @proc that contains @addr, or NULL (Linux find_vma). */
 struct mmap_region *find_vma(process_t *proc, uintptr_t addr);

@@ -1,19 +1,17 @@
 /**
  * IR0 Kernel — Core system software
- * Copyright (C) 2026  Iván Rodriguez
  *
  * This file is part of the IR0 Operating System.
  * Distributed under the terms of the GNU General Public License v3.0.
  * See the LICENSE file in the project root for full license information.
  *
  * File: files_struct.h
- * Description: Shared open-files object (refcount) for fork / CLONE_FILES.
+ * Description: Descriptor tables, private to a process or shared by threads.
  *
  * Ownership:
  *   - files_create() returns refcount=1
  *   - files_get() / files_put() balance shares (CLONE_FILES)
- *   - files_put() does not close fds — caller must release entries first
- * May sleep: no.
+ *   - the last files_put() closes every descriptor, and may sleep
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -21,7 +19,9 @@
 #pragma once
 
 #include <ir0/fd_types.h>
+#include <ir0/file.h>
 #include <ir0/refcount.h>
+#include <ir0/spinlock.h>
 #include <stdint.h>
 
 struct process;
@@ -34,6 +34,7 @@ typedef struct files_struct
 {
 	uint32_t magic;
 	refcount_t refcount;
+	ir0_spinlock_t lock; /* the table (Linux files->file_lock) */
 	int max_fds; /* allocated slots; grows up to RLIMIT_NOFILE */
 	fd_entry_t *fd_table;
 } files_struct_t;
@@ -58,16 +59,13 @@ void exit_files(struct process *p);
  * @device_id, or 0. Callable from an interrupt, with the registry lock held
  * so that @p stays.
  */
-/* A copy of the table of @f, *@span entries, to kfree(); no references. */
-fd_entry_t *files_table_dup(files_struct_t *f, int *span);
 int32_t files_async_owner(struct process *p, uint32_t device_id);
 
-/* Current task's fd table and fd-slot accounting (fs/io_sys.c). */
-fd_entry_t *get_process_fd_table(void);
-void fd_slot_note_created(fd_entry_t *entry);
+/* The first open descriptor of @f that is >= @from, or -1. */
+int files_next_fd(files_struct_t *f, int from);
 
-/* Allocated slots of the current task (0 when there is none). */
-int ir0_fd_span(void);
+/* How many descriptors of @p are open, and how many name a pipe. */
+void files_count(struct process *p, uint64_t *open, uint64_t *pipes);
 
 /*
  * Grow @f so slot indexes [0, min_span) exist. @limit is the task's
@@ -75,19 +73,20 @@ int ir0_fd_span(void);
  */
 int files_grow(files_struct_t *f, int min_span, int limit);
 
-/* Make @fd indexable when it is below the task rlimit. dup2 uses -EBADF. */
-int files_ensure_fd(struct process *p, int fd);
-
-/* Lowest free descriptor >= @from, growing the table. -errno on failure. */
-int fd_alloc_lowest(int from);
-
 /* CLONE_FILES: share parent's table (same memory). Returns 0 or -errno. */
 int process_files_share(struct process *child, struct process *parent);
 
 /* fork: duplicate table into child's private files_struct. Returns 0 or -errno. */
 int process_files_clone(struct process *child, struct process *parent);
 
-/* fs/fdtable.c: close every fd of @p on exit/destroy (@pipe_trace_op tags pipe traces). */
-void process_release_fds(struct process *p, const char *pipe_trace_op);
+/*
+ * Give @p a table of its own when another task shares it (Linux
+ * unshare_files()). Returns 0 or -errno.
+ */
+int unshare_files(struct process *p);
 
-/* fs/fdtable.c: copy @parent's fd entries into @child's table. Returns 0 or -errno. */
+/* execve(2): close the FD_CLOEXEC descriptors of @f. */
+void do_close_on_exec(files_struct_t *f);
+
+/* close(2) of one descriptor of @f. Returns 0 or -EBADF. */
+int files_close_fd(files_struct_t *f, int fd);

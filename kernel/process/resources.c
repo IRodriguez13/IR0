@@ -24,7 +24,6 @@ void process_exit_bind_services(const struct process_exit_services *ops)
 		g_exit_ops.exit_robust_list = 0;
 		g_exit_ops.clear_child_tid = 0;
 		g_exit_ops.purge_console_waiters = 0;
-		g_exit_ops.purge_pipe_waiters = 0;
 		g_exit_ops.purge_wait_queues = 0;
 		g_exit_ops.purge_ipc_waiters = 0;
 		g_exit_ops.clear_console_session = 0;
@@ -53,8 +52,6 @@ void process_resources_release_on_exit(process_t *dying)
 		g_exit_ops.clear_child_tid(dying);
 	if (g_exit_ops.purge_console_waiters)
 		g_exit_ops.purge_console_waiters(dying);
-	if (g_exit_ops.purge_pipe_waiters)
-		g_exit_ops.purge_pipe_waiters(dying);
 	if (g_exit_ops.purge_wait_queues)
 		g_exit_ops.purge_wait_queues(dying);
 	if (g_exit_ops.purge_ipc_waiters)
@@ -67,7 +64,7 @@ void process_resources_release_on_exit(process_t *dying)
 	process_mm_release_on_exit(dying);
 	if (g_exit_ops.clear_console_session)
 		g_exit_ops.clear_console_session(dying);
-	process_release_fds(dying, "EXIT_CLOSE");
+	exit_files(dying);
 	/* Linux exit_fs(): a zombie keeps no cwd, so it never busies a mount. */
 	exit_fs(dying);
 	/* Linux exit drops the handler table; the last task frees it. */
@@ -86,13 +83,10 @@ void process_destroy(process_t *process)
 	process_mm_release_on_exit(process);
 	if (g_exit_ops.purge_console_waiters)
 		g_exit_ops.purge_console_waiters(process);
-	if (g_exit_ops.purge_pipe_waiters)
-		g_exit_ops.purge_pipe_waiters(process);
 	if (g_exit_ops.purge_wait_queues)
 		g_exit_ops.purge_wait_queues(process);
 	if (g_exit_ops.disarm_clock_wait)
 		g_exit_ops.disarm_clock_wait(process);
-	process_release_fds(process, "DESTROY");
 
 	exit_files(process);
 	exit_fs(process);
