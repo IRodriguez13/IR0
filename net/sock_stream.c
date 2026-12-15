@@ -239,7 +239,7 @@ static int sock_stream_wire_progress(struct sock_stream *s)
 #endif
 }
 
-int sock_stream_poll_readable(const struct sock_stream *s)
+static int sock_stream_readable(const struct sock_stream *s)
 {
 	struct sock_stream *mut = (struct sock_stream *)s;
 
@@ -273,7 +273,7 @@ int sock_stream_poll_readable(const struct sock_stream *s)
 	return 0;
 }
 
-int sock_stream_poll_writable(const struct sock_stream *s)
+static int sock_stream_writable(const struct sock_stream *s)
 {
 	struct sock_stream *mut = (struct sock_stream *)s;
 
@@ -302,11 +302,41 @@ int sock_stream_poll_writable(const struct sock_stream *s)
 					      s->wire_peer_port,
 					      s->wire_local_port);
 #endif
-	if (!s->peer)
-		return 0;
-	if (s->peer->shut_rd)
-		return 0;
+	/* Without a reader, write fails at once with EPIPE (unix_writable()). */
+	if (!s->peer || s->peer->shut_rd)
+		return 1;
 	return s->peer->queued_bytes < SS_QUEUE_MAX;
+}
+
+/*
+ * Linux unix_poll(): readable and writable as above; a pending error is
+ * POLLERR; a connected stream whose receive side is shut (own shutdown,
+ * peer's write shutdown or peer gone) adds POLLRDHUP, and with the send
+ * side shut too (POLLHUP) the connection is over.
+ */
+unsigned int sock_stream_poll(struct sock_stream *s)
+{
+	unsigned int mask = 0;
+
+	if (!s)
+		return POLLNVAL;
+	if (s->so_error)
+		mask |= POLLERR;
+	if (s->type != IR0_SOCK_DGRAM && s->state == SS_CONNECTED && !s->wire_tcp)
+	{
+		int rcv_shut = s->shut_rd || !s->peer || s->peer->shut_wr;
+		int snd_shut = s->shut_wr || !s->peer;
+
+		if (rcv_shut)
+			mask |= POLLRDHUP;
+		if (rcv_shut && snd_shut)
+			mask |= POLLHUP;
+	}
+	if (sock_stream_readable(s))
+		mask |= POLL_READABLE;
+	if (sock_stream_writable(s))
+		mask |= POLL_WRITABLE;
+	return mask;
 }
 
 static void sock_stream_queue_free(struct ss_chunk *chunk)

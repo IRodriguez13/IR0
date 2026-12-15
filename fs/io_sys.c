@@ -189,150 +189,103 @@ int64_t syscall_sleep_ms_locked(uint64_t ms)
 	return 0;
 }
 
-/**
- * fd_can_read_for - Non-blocking read readiness for @proc's fd table.
+/*
+ * The events of @e as poll(2) reports them (Linux file_operations->poll).
+ * A file type without its own poll is always readable and writable
+ * (Linux DEFAULT_POLLMASK), as regular files are.
  */
-int fd_can_read_for(process_t *proc, int fd)
+static unsigned int fd_entry_poll(fd_entry_t *e, int fd, pid_t pid)
 {
-  ir0_fd_t h;
-  fd_entry_t *e;
-  pid_t pid;
-  int ready = 0;
-
-  if (!proc)
-    proc = process_get_current();
-  if (!proc)
-    return 0;
-  pid = proc->task.pid;
-
-  if (ir0_fd_get(proc, fd, &h) != 0)
-    return 0;
-  e = h.entry;
+  unsigned int mask = 0;
 
   if (fd == STDIN_FILENO && !fd_entry_is_redirected(e))
-  {
-    ready = ir0_console_input_ready() ? 1 : 0;
-    goto out;
-  }
+    return ir0_console_input_ready() ? POLL_READABLE : 0;
   if ((fd == STDOUT_FILENO || fd == STDERR_FILENO) && !fd_entry_is_redirected(e))
-    goto out;
-
+    return POLL_WRITABLE;
   if (e->is_devfs)
   {
     if (devfs_is_ptmx_device(e->dev_device_id) && e->vfs_file)
-      ready = devfs_pty_master_can_read(e->vfs_file);
-    else if (fd_entry_devfs_node(e) && fd_entry_devfs_node(e)->fops &&
-	     fd_entry_devfs_node(e)->fops->poll)
-      ready = fd_entry_devfs_node(e)->fops->poll(e->vfs_file) ? 1 : 0;
-    else
-      ready = devfs_fd_can_read(e->dev_device_id, pid) ? 1 : 0;
-    goto out;
+    {
+      if (devfs_pty_master_can_read(e->vfs_file))
+        mask |= POLL_READABLE;
+      if (devfs_pty_master_can_write(e->vfs_file))
+        mask |= POLL_WRITABLE;
+      return mask;
+    }
+    if (fd_entry_devfs_node(e) && fd_entry_devfs_node(e)->fops &&
+        fd_entry_devfs_node(e)->fops->poll)
+    {
+      if (fd_entry_devfs_node(e)->fops->poll(e->vfs_file))
+        mask |= POLL_READABLE;
+    }
+    else if (devfs_fd_can_read(e->dev_device_id, pid))
+      mask |= POLL_READABLE;
+    if ((e->flags & O_ACCMODE) != O_RDONLY)
+      mask |= POLL_WRITABLE;
+    return mask;
   }
-  if (e->is_pipe && e->pipe_end == 0)
-  {
-    ready = fd_entry_pipe_can_read(e);
-    goto out;
-  }
+  if (e->is_pipe && e->vfs_file)
+    return fd_entry_pipe_poll(e);
   if (e->is_socket && e->vfs_file && sock_stream_is(e->vfs_file))
-  {
-    ready = sock_stream_poll_readable((struct sock_stream *)e->vfs_file);
-    goto out;
-  }
+    return sock_stream_poll((struct sock_stream *)e->vfs_file);
   if (e->is_socket && e->vfs_file && sock_icmp_is(e->vfs_file))
-  {
-    ready = sock_icmp_poll_readable((struct sock_icmp *)e->vfs_file);
-    goto out;
-  }
+    return (sock_icmp_poll_readable((struct sock_icmp *)e->vfs_file) ?
+            POLL_READABLE : 0) | POLL_WRITABLE;
   if (e->is_eventfd && e->vfs_file)
   {
-    ready = ir0_eventfd_poll_readable((struct ir0_eventfd *)e->vfs_file);
-    goto out;
+    if (ir0_eventfd_poll_readable((struct ir0_eventfd *)e->vfs_file))
+      mask |= POLL_READABLE;
+    if (ir0_eventfd_poll_writable((struct ir0_eventfd *)e->vfs_file))
+      mask |= POLL_WRITABLE;
+    return mask;
   }
   if (e->is_timerfd && e->vfs_file)
-  {
-    ready = ir0_timerfd_poll_readable((struct ir0_timerfd *)e->vfs_file);
-    goto out;
-  }
-  /*
-   * Regular VFS / redirected files: poll-readable unless write-only.
-   * O_RDONLY is 0 — never use `flags & O_RDONLY` (always false).
-   */
-  if ((e->flags & O_ACCMODE) != O_WRONLY)
-    ready = 1;
-
-out:
-  ir0_fd_put(&h);
-  return ready;
+    return ir0_timerfd_poll_readable((struct ir0_timerfd *)e->vfs_file) ?
+           POLL_READABLE : 0;
+  return POLL_READABLE | POLL_WRITABLE;
 }
 
-/**
- * fd_can_write - Comprueba si se puede escribir en el fd.
- */
-static int fd_can_write_entry(const fd_entry_t *e, int fd)
+unsigned int fd_poll_mask(process_t *proc, int fd)
 {
-  if (!e)
-    return 0;
-  if (fd == STDIN_FILENO && !fd_entry_is_redirected(e))
-    return 0;
-  if ((fd == STDOUT_FILENO || fd == STDERR_FILENO) && !fd_entry_is_redirected(e))
-    return 1;
-  if (e->is_devfs)
-  {
-    if (devfs_is_ptmx_device(e->dev_device_id) && e->vfs_file)
-      return devfs_pty_master_can_write(e->vfs_file);
-  }
-  if (e->is_pipe && (e->pipe_end == 1 || fd_entry_pipe_is_rdwr(e)))
-    return fd_entry_pipe_can_write(e);
-  if (e->is_socket && e->vfs_file && sock_stream_is(e->vfs_file))
-    return sock_stream_poll_writable((struct sock_stream *)e->vfs_file);
-  if (e->is_eventfd && e->vfs_file)
-    return ir0_eventfd_poll_writable((struct ir0_eventfd *)e->vfs_file);
-  if (e->is_timerfd && e->vfs_file)
-    return 1;
-  if (e->flags & (O_WRONLY | O_RDWR))
-    return 1;
-  return 0;
-}
-
-int fd_can_write_for(process_t *proc, int fd)
-{
+  unsigned int mask;
   ir0_fd_t h;
-  int ready;
 
   if (!proc)
     proc = process_get_current();
-  if (ir0_fd_get(proc, fd, &h) != 0)
-    return 0;
-  ready = fd_can_write_entry(h.entry, fd);
+  if (!proc || fd < 0 || ir0_fd_get(proc, fd, &h) != 0)
+    return POLLNVAL;
+  mask = fd_entry_poll(h.entry, fd, proc->task.pid);
   ir0_fd_put(&h);
-  return ready;
+  return mask;
 }
 
-/**
- * poll_check_ready_for - poll(2) readiness scan for @proc's fd table.
+/*
+ * Linux do_pollfd(): revents are the requested events that hold plus
+ * POLLERR and POLLHUP, which are always reported; a closed fd is POLLNVAL
+ * and a negative one is skipped. Returns how many entries have revents.
  */
 static int poll_check_ready_for(process_t *proc, struct pollfd *fds, unsigned int nfds)
 {
   int count = 0;
   unsigned int i;
 
-  for (i = 0; i < nfds; i++) {
+  for (i = 0; i < nfds; i++)
+  {
+    unsigned int mask;
+
     fds[i].revents = 0;
     if (fds[i].fd < 0)
       continue;
-    if ((fds[i].events & POLLIN) && fd_can_read_for(proc, fds[i].fd))
-      fds[i].revents |= POLLIN;
-    if ((fds[i].events & POLLOUT) && fd_can_write_for(proc, fds[i].fd))
-      fds[i].revents |= POLLOUT;
-    if (fds[i].revents)
+    mask = fd_poll_mask(proc, fds[i].fd);
+    if (!(mask & POLLNVAL))
+      mask &= (unsigned int)(unsigned short)fds[i].events | POLLERR | POLLHUP;
+    fds[i].revents = (short)mask;
+    if (mask)
       count++;
   }
   return count;
 }
 
-/**
- * poll_check_ready - Rellena revents y devuelve cuántos fd tienen eventos.
- */
 static int poll_check_ready(struct pollfd *fds, unsigned int nfds)
 {
   return poll_check_ready_for(process_get_current(), fds, nfds);
@@ -574,7 +527,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     if (user_w && IR0_FD_ISSET(fd, &kw))
       ev |= POLLOUT;
     if (user_e && IR0_FD_ISSET(fd, &ke))
-      ev |= POLLERR | POLLHUP;
+      ev |= POLLPRI;
     if (!ev)
       continue;
     /* Linux max_select_fd(): a closed descriptor in any set is EBADF. */
@@ -643,8 +596,10 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
   }
 
   /*
-   * Linux do_select(): the result counts set bits, so one fd ready for
-   * reading and writing counts twice.
+   * Linux do_select(): readable is POLLIN_SET (hang-up and error count, so
+   * a read returns at once), writable POLLOUT_SET, exceptional POLLEX_SET
+   * (POLLPRI). The result counts set bits, so one fd ready for reading and
+   * writing counts twice.
    */
   IR0_FD_ZERO(&kr);
   IR0_FD_ZERO(&kw);
@@ -665,8 +620,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
       IR0_FD_SET(fd, &kw);
       ready++;
     }
-    if ((pfds[i].events & POLLHUP) &&
-        (pfds[i].revents & (POLLERR | POLLHUP)))
+    if ((pfds[i].events & POLLPRI) && (pfds[i].revents & POLLPRI))
     {
       IR0_FD_SET(fd, &ke);
       ready++;

@@ -36,8 +36,11 @@ int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
 			  int *applied, uint64_t *saved_mask);
 void io_temp_sigmask_end(int applied, uint64_t saved_mask);
 int64_t syscall_sleep_ms_locked(uint64_t ms);
-int fd_can_read_for(process_t *proc, int fd);
-int fd_can_write_for(process_t *proc, int fd);
+/*
+ * fd_poll_mask - Linux vfs_poll(): the poll(2) events @fd of @proc (NULL:
+ * the caller) has now, or POLLNVAL when @fd is not open.
+ */
+unsigned int fd_poll_mask(process_t *proc, int fd);
 
 int64_t sys_close(int fd);
 int64_t sys_lseek(int fd, off_t offset, int whence);

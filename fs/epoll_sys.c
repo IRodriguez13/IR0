@@ -29,9 +29,6 @@
 #define EPOLL_CTL_ADD 1
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
-#define EPOLLIN 0x001
-#define EPOLLOUT 0x004
-#define EPOLLERR 0x008
 #define EPOLL_MAGIC 0x45504f4cu /* EPOL */
 
 struct epoll_event
@@ -64,25 +61,24 @@ struct epoll_state
 	struct epoll_interest *interest;
 };
 
+/*
+ * Linux ep_item_poll(): the watched events that hold, plus EPOLLERR and
+ * EPOLLHUP, which are always reported. A closed fd has none.
+ */
 static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
 {
 	int count = 0;
 	unsigned int i;
 
-	if (!process_get_current())
-		return 0;
 	for (i = 0; i < nfds; i++)
 	{
-		fds[i].revents = 0;
-		if (fds[i].fd < 0)
-			continue;
-		if ((fds[i].events & POLLIN) &&
-		    fd_can_read_for(process_get_current(), fds[i].fd))
-			fds[i].revents |= POLLIN;
-		if ((fds[i].events & POLLOUT) &&
-		    fd_can_write_for(process_get_current(), fds[i].fd))
-			fds[i].revents |= POLLOUT;
-		if (fds[i].revents)
+		unsigned int mask = fd_poll_mask(NULL, fds[i].fd);
+
+		if (mask & POLLNVAL)
+			mask = 0;
+		mask &= (unsigned int)(unsigned short)fds[i].events | POLLERR | POLLHUP;
+		fds[i].revents = (short)mask;
+		if (mask)
 			count++;
 	}
 	return count;
@@ -361,11 +357,8 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	for (int i = 0; i < ep->count; i++)
 	{
 		pfds[nfds].fd = ep->interest[i].fd;
-		pfds[nfds].events = 0;
-		if (ep->interest[i].events & EPOLLIN)
-			pfds[nfds].events |= POLLIN;
-		if (ep->interest[i].events & EPOLLOUT)
-			pfds[nfds].events |= POLLOUT;
+		/* The poll events; the high bits are epoll flags (EPOLLET...). */
+		pfds[nfds].events = (short)(ep->interest[i].events & 0xFFFFu);
 		pfds[nfds].revents = 0;
 		data[nfds] = ep->interest[i].data;
 		nfds++;
@@ -411,13 +404,8 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 
 		if (pfds[i].revents == 0)
 			continue;
-		ev.events = 0;
-		if (pfds[i].revents & POLLIN)
-			ev.events |= EPOLLIN;
-		if (pfds[i].revents & POLLOUT)
-			ev.events |= EPOLLOUT;
-		if (pfds[i].revents & POLLERR)
-			ev.events |= EPOLLERR;
+		/* EPOLL* event bits are the POLL* ones. */
+		ev.events = (uint16_t)pfds[i].revents;
 		ev.data = data[i];
 		if (copy_to_user(&events[out], &ev, sizeof(ev)) != 0)
 		{

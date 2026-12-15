@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <ir0/poll.h>
+
 #include <ir0/fcntl.h>
 #include <ir0/fd_types.h>
 #include <ir0/pipe.h>
@@ -51,30 +53,31 @@ static inline void pipe_fd_entry_release_refs(pipe_t *pipe, const fd_entry_t *e)
 	pipe_close_end(pipe, e->pipe_end);
 }
 
-static inline int fd_entry_pipe_can_write(const fd_entry_t *e)
+/*
+ * Linux pipe_poll(): the read side is readable with bytes queued and hung
+ * up once every writer is gone (a FIFO that never had a writer is not);
+ * the write side is writable with room, and an error once no reader is
+ * left. An O_RDWR FIFO end is both sides.
+ */
+static inline unsigned int fd_entry_pipe_poll(const fd_entry_t *e)
 {
-	pipe_t *pipe;
+	const pipe_t *pipe = (const pipe_t *)e->vfs_file;
+	int rdwr = fd_entry_pipe_is_rdwr(e);
+	unsigned int mask = 0;
 
-	if (!e || !e->is_pipe || !e->vfs_file)
-		return 0;
-
-	pipe = (pipe_t *)e->vfs_file;
-	if (e->pipe_end == 1 || fd_entry_pipe_is_rdwr(e))
-		return (pipe->readers > 0 && pipe_room(pipe) > 0) ? 1 : 0;
-	return 0;
-}
-
-static inline int fd_entry_pipe_can_read(const fd_entry_t *e)
-{
-	pipe_t *pipe;
-
-	if (!e || !e->is_pipe || !e->vfs_file || e->pipe_end != 0)
-		return 0;
-
-	pipe = (pipe_t *)e->vfs_file;
-	if (pipe->count > 0)
-		return 1;
-	if (fd_entry_pipe_is_rdwr(e))
-		return 0;
-	return (pipe->writers <= 0) ? 1 : 0;
+	if (e->pipe_end == 0)
+	{
+		if (pipe->count > 0)
+			mask |= POLL_READABLE;
+		if (pipe->writers <= 0 && pipe->w_counter > 0)
+			mask |= POLLHUP;
+	}
+	if (e->pipe_end == 1 || rdwr)
+	{
+		if (pipe_room(pipe) > 0)
+			mask |= POLL_WRITABLE;
+		if (pipe->readers <= 0)
+			mask |= POLLERR;
+	}
+	return mask;
 }

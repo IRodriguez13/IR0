@@ -729,7 +729,7 @@ int64_t sys_readv(int fd, const struct iovec *iov, int iovcnt)
 
       if (table && fd >= 0 && fd < ir0_fd_span() &&
           table[fd].in_use && table[fd].is_socket &&
-          !fd_can_read_for(process_get_current(), fd))
+          !(fd_poll_mask(NULL, fd) & POLLIN))
         break;
     }
 

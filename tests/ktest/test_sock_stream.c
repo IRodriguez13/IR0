@@ -13,6 +13,7 @@
 #include <ir0/kmem.h>
 #include <ir0/socket.h>
 #include <ir0/sock_stream.h>
+#include <ir0/poll.h>
 #include <string.h>
 
 #define KTEST_STREAM_BYTES (64U * 1024U + 37U)
@@ -53,7 +54,7 @@ void ktest_sock_stream_accept_fifo_backlog(void)
 	KASSERT_EQ(sock_stream_connect_unix(client_b, &addr), 0);
 	KASSERT_EQ(sock_stream_connect_unix(client_c, &addr),
 		   -ECONNREFUSED);
-	KASSERT(sock_stream_poll_readable(listener));
+	KASSERT(sock_stream_poll(listener) & POLLIN);
 
 	KASSERT_EQ(sock_stream_send(client_a, "A", 1), 1);
 	KASSERT_EQ(sock_stream_send(client_b, "B", 1), 1);
@@ -125,7 +126,7 @@ void ktest_sock_stream_segmented_queue(void)
 	n = sock_stream_send(sender, source, KTEST_STREAM_BYTES);
 	KASSERT_EQ(n, (ssize_t)KTEST_STREAM_BYTES);
 	KASSERT_EQ(sock_stream_buf_count(receiver), (int)KTEST_STREAM_BYTES);
-	KASSERT(sock_stream_poll_readable(receiver));
+	KASSERT(sock_stream_poll(receiver) & POLLIN);
 
 	n = sock_stream_recv_flags(receiver, peek, KTEST_PEEK_BYTES, MSG_PEEK,
 				   NULL);
@@ -151,7 +152,7 @@ void ktest_sock_stream_segmented_queue(void)
 		KASSERT_EQ(result[offset], source[offset]);
 	KASSERT_EQ(sock_stream_buf_count(receiver), 0);
 	KASSERT_EQ(sock_stream_recv(receiver, result, 1), -EAGAIN);
-	KASSERT(sock_stream_poll_writable(sender));
+	KASSERT(sock_stream_poll(sender) & POLLOUT);
 
 	/* Fill the advertised receive capacity and verify sender backpressure. */
 	while (sock_stream_buf_space(receiver) > 0) {
@@ -166,7 +167,7 @@ void ktest_sock_stream_segmented_queue(void)
 		filled += (size_t)n;
 	}
 	KASSERT_EQ(sock_stream_buf_space(receiver), 0);
-	KASSERT(!sock_stream_poll_writable(sender));
+	KASSERT(!(sock_stream_poll(sender) & POLLOUT));
 	KASSERT_EQ(sock_stream_send(sender, source, 1), 0);
 	offset = 0;
 	while (offset < filled) {
@@ -193,7 +194,7 @@ void ktest_sock_stream_segmented_queue(void)
 	}
 	KASSERT_EQ(offset, filled);
 	KASSERT_EQ(sock_stream_buf_count(receiver), 0);
-	KASSERT(sock_stream_poll_writable(sender));
+	KASSERT(sock_stream_poll(sender) & POLLOUT);
 
 out:
 	if (peek)

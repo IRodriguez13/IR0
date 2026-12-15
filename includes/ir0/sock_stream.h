@@ -113,8 +113,8 @@ int sock_stream_shutdown(struct sock_stream *s, int how);
  * NULL for a socket that has none, as an unbound or non-AF_UNIX socket.
  */
 const struct sock_unix_addr *sock_stream_unix_addr(const struct sock_stream *s);
-int sock_stream_poll_readable(const struct sock_stream *s);
-int sock_stream_poll_writable(const struct sock_stream *s);
+/* The poll(2) events of @s now (POLLIN, POLLOUT, POLLERR, POLLRDHUP, POLLHUP). */
+unsigned int sock_stream_poll(struct sock_stream *s);
 int sock_stream_family(const struct sock_stream *s);
 int sock_stream_type(const struct sock_stream *s);
 int sock_stream_buf_space(const struct sock_stream *peer_of_sender);
