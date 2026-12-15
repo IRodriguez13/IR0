@@ -307,12 +307,24 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 	user_exception = from_user && vector < X86_NR_EXCEPTIONS;
 	if (user_exception)
 		user_exception_enter();
-	cpu_local_irq_enter();
 	ktm_stack_watch((uint64_t)(uintptr_t)&vector);
-	ktm_irq_nest_enter();
-	isr_handler64_dispatch(vector, stack);
-	ktm_irq_nest_exit();
-	(void)cpu_local_irq_leave();
+	if (vector < X86_NR_EXCEPTIONS)
+	{
+		/*
+		 * Task context (Linux irqentry_enter(), not irq_enter()): a
+		 * page fault may sleep or switch, so it is neither counted
+		 * as an interrupt nor held in irq_depth.
+		 */
+		isr_handler64_dispatch(vector, stack);
+	}
+	else
+	{
+		cpu_local_irq_enter();
+		ktm_irq_nest_enter();
+		isr_handler64_dispatch(vector, stack);
+		ktm_irq_nest_exit();
+		(void)cpu_local_irq_leave();
+	}
 	if (user_exception)
 		user_exception_exit();
 	else if (from_user)

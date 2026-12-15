@@ -14,6 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <sys/mman.h>
 #include "conf.h"
 
 #include <sys/mount.h>
@@ -734,5 +735,34 @@ int procfs_stat_intr_lines(void)
 	CHECK(fields >= 1);
 	/* Lines can all be idle (the x86 tick is LOC, not a line). */
 	CHECK(sum <= total);
+	return CONF_PASS;
+}
+
+/*
+ * /proc/stat intr counts interrupts; a page fault is an exception and is
+ * not one of them (Linux counts it in /proc/vmstat pgfault). With
+ * MAP_NORESERVE every first touch faults.
+ */
+int procfs_stat_intr_excludes_faults(void)
+{
+	const long pages = 4000;
+	volatile char *m;
+	long before, after, map, i;
+
+	ensure_proc();
+	OK(map, S6(SYS_mmap, 0, pages * RT_PAGE, PROT_READ | PROT_WRITE,
+		   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+	m = (volatile char *)map;
+	OK(before, slurp("/proc/stat"));
+	before = key_num(g_buf, "intr ");
+	for (i = 0; i < pages; i++)
+		m[i * RT_PAGE] = 1;
+	OK(after, slurp("/proc/stat"));
+	after = key_num(g_buf, "intr ");
+	rt_diag("pages=", pages);
+	rt_diag("intr_delta=", after - before);
+	CHECK(after >= before);
+	CHECK(after - before < pages / 2);
+	(void)S2(SYS_munmap, map, pages * RT_PAGE);
 	return CONF_PASS;
 }
