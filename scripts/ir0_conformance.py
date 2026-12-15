@@ -179,7 +179,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                     "qemu-system-x86_64", "-cdrom", str(iso),
                     "-drive", f"file={disk},format=raw,if=ide,index=0{args.drive_opts}",
                     "-serial", "stdio", "-display", "none", "-no-reboot",
-                    "-net", "none", *smp_args(args)]
+                    # One NIC on a closed user network: 10.0.2.100 port 7 echoes.
+                    "-netdev", "user,id=conf,restrict=on,"
+                    "guestfwd=tcp:10.0.2.100:7-cmd:cat",
+                    "-device", "rtl8139,netdev=conf", *smp_args(args)]
             # Second IDE disk (hdb): ext2 scratch for the ext2 cases.
             if ext2_disk(scratch):
                 argv += ["-drive", f"file={scratch},format=raw,if=ide,index=1"]

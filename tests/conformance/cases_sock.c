@@ -301,3 +301,95 @@ int sock_scm_rights_epoll(void)
 	CHECK(out.data.u64 == 42);
 	return CONF_PASS;
 }
+
+/*
+ * TCP over the NIC: the runner's closed user network has an echo server at
+ * 10.0.2.100 port 7 (scripts/ir0_conformance.py). One process per CPU talks
+ * to it in turn (the kernel has one outbound connection), so transmits on
+ * every CPU meet the receive interrupt on its own. TCONF on a host and on a
+ * guest without a NIC.
+ */
+#define ECHO_PEERS 4
+#define ECHO_ROUNDS 40
+#define ECHO_SIZE 700
+#define ECHO_WAIT_MS 60000L
+
+static int echo_client(int seed)
+{
+	struct
+	{
+		unsigned short family;
+		unsigned short port;
+		unsigned int addr;
+		char zero[8];
+	} to = { AF_INET, __builtin_bswap16(7),
+		 __builtin_bswap32(10U << 24 | 2U << 8 | 100U), { 0 } };
+	unsigned char out[ECHO_SIZE];
+	unsigned char in[ECHO_SIZE];
+	unsigned long cpu = 1UL << seed;
+	long fd;
+	long n;
+	int round;
+	int i;
+
+	(void)S3(SYS_sched_setaffinity, 0, sizeof(cpu), &cpu);
+	fd = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return 2;
+	n = S3(SYS_connect, fd, &to, sizeof(to));
+	if (n < 0)
+		return n == -ENETUNREACH || n == -ENODEV ? 77 : 3;
+	for (round = 0; round < ECHO_ROUNDS; round++)
+	{
+		for (i = 0; i < ECHO_SIZE; i++)
+			out[i] = (unsigned char)(seed * 31 + round * 7 + i);
+		for (i = 0; i < ECHO_SIZE; i += (int)n)
+		{
+			n = S3(SYS_write, fd, out + i, ECHO_SIZE - i);
+			if (n <= 0)
+				return 4;
+		}
+		/* Unless it is told the data came, the server sends it again. */
+		if (seed == 0 && round == 2)
+			rt_sleep_ms(3000);
+		for (i = 0; i < ECHO_SIZE; i += (int)n)
+		{
+			n = S3(SYS_read, fd, in + i, ECHO_SIZE - i);
+			if (n <= 0)
+				return 5;
+		}
+		for (i = 0; i < ECHO_SIZE; i++)
+		{
+			if (in[i] != out[i])
+			{
+				rt_diag("round", round);
+				rt_diag("byte", i);
+				rt_diag("got", in[i]);
+				rt_diag("want", out[i]);
+				return 6;
+			}
+		}
+	}
+	return 0;
+}
+
+int net_tcp_echo_over_nic(void)
+{
+	int status = 0;
+	long pid;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	for (i = 0; i < ECHO_PEERS; i++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+			rt_exit(echo_client(i));
+		EXPECT(conf_child_status(pid, &status, ECHO_WAIT_MS), pid);
+		if (status == 77 << 8)
+			return CONF_TCONF;
+		EXPECT(status, 0);
+	}
+	return CONF_PASS;
+}
