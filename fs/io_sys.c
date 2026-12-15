@@ -669,7 +669,10 @@ int64_t sys_ioctl(int fd, uint64_t request, void *arg)
   if (!f || (f->flags & IR0_O_PATH))
     return -EBADF;
   /* Linux ioctl cmd is 32-bit; the register may arrive sign-extended. */
-  return f->op->ioctl ? f->op->ioctl(f, (uint32_t)request, arg) : -ENOTTY;
+  if (!f->op->ioctl)
+    return -ENOTTY;
+  file_lock_kernel(f);
+  return f->op->ioctl(f, (uint32_t)request, arg);
 }
 
 int64_t file_seek(struct file *f, off_t size, off_t offset, int whence)
@@ -717,7 +720,10 @@ int64_t sys_lseek(int fd, off_t offset, int whence)
     return -EBADF;
   if (whence < 0 || whence > LSEEK_WHENCE_MAX)
     return -EINVAL;
-  return f->op->llseek ? f->op->llseek(f, offset, whence) : -ESPIPE;
+  if (!f->op->llseek)
+    return -ESPIPE;
+  file_lock_kernel(f);
+  return f->op->llseek(f, offset, whence);
 }
 
 /*
@@ -727,8 +733,10 @@ int64_t sys_lseek(int fd, off_t offset, int whence)
  */
 static void fcntl_setfl(struct file *f, int arg)
 {
+  static ir0_spinlock_t setfl_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
   struct vfs_file *vf = file_vfs(f);
   int settable = linux_open_flags_to_ir0(arg) & (IR0_O_APPEND | IR0_O_NONBLOCK);
+  unsigned long irqf = ir0_spin_lock_irqsave(&setfl_lock);
 
   f->flags = (f->flags & (O_ACCMODE | IR0_O_DIRECT | IR0_O_DIRECTORY |
                           IR0_O_PATH)) | settable | (arg & O_ASYNC);
@@ -736,11 +744,14 @@ static void fcntl_setfl(struct file *f, int arg)
     io_async_used = 1;
   if (vf)
     vf->flags = (vf->flags & ~IR0_O_APPEND) | (settable & IR0_O_APPEND);
+  ir0_spin_unlock_irqrestore(&setfl_lock, irqf);
 }
 
 static int64_t fcntl_setown(struct file *f, int owner)
 {
-  if (owner <= 0 || !process_find_by_pid(owner))
+  process_t *p __free(put_task) = owner > 0 ? find_get_task_by_vpid(owner) : NULL;
+
+  if (!p)
     return -ESRCH;
   if (owner != process_get_current()->task.pid)
     return -EPERM;
@@ -772,6 +783,7 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   case F_OFD_GETLK:
   case F_OFD_SETLK:
   case F_OFD_SETLKW:
+    lock_kernel();
     return fcntl_lock(file_vfs(f), process_get_current()->files,
                       (unsigned int)cmd, (void *)arg);
   case F_GETOWN:

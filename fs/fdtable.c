@@ -151,7 +151,10 @@ int anon_file_getfd(const struct file_operations *op, void *private_data,
 static void filp_close(struct file *f, files_struct_t *files)
 {
 	if (f->op->flush)
+	{
+		file_lock_kernel(f);
 		f->op->flush(f, files);
+	}
 	fput(f);
 }
 

@@ -17,7 +17,9 @@
 #include <ir0/cleanup.h>
 #include <ir0/fcntl.h>
 #include <ir0/refcount.h>
+#include <ir0/smp_lock.h>
 #include <ir0/types.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -51,6 +53,7 @@ enum file_type
 struct file_operations
 {
 	enum file_type type;
+	bool unlocked; /* its state has locks of its own: no big lock */
 	const char *name;
 	int64_t (*read)(struct file *f, void *buf, size_t count);
 	int64_t (*write)(struct file *f, const void *buf, size_t count);
@@ -77,6 +80,13 @@ struct file
 	struct devfs_node *dev_node; /* FILE_DEVFS */
 	char path[];		/* its name; see file_path() */
 };
+
+/* Before an operation of @f: the big lock, for a class that still needs it. */
+static inline void file_lock_kernel(const struct file *f)
+{
+	if (!f->op->unlocked)
+		lock_kernel();
+}
 
 /*
  * A new open file with one reference, or NULL. @path names the files that

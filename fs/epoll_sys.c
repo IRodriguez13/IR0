@@ -92,6 +92,7 @@ static void epoll_release(struct file *f)
 static const struct file_operations epoll_fops = {
 	.type = FILE_EPOLL,
 	.name = "eventpoll",
+	.unlocked = true,
 	.llseek = noop_llseek,
 	.release = epoll_release,
 };

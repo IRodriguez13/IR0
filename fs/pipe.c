@@ -226,6 +226,7 @@ static void pipe_free(pipe_t *pipe)
 
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
 	account_pipe_buffers(pipe->user, pipe->nr_accounted, 0);
+	pipe_stats_destroyed++;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 	for (i = 0; pipe->pages && i < pipe_slots(pipe->size); i++)
 		kfree(pipe->pages[i]);
@@ -279,6 +280,7 @@ pipe_t *pipe_create(void)
 	}
 	pipe->nr_accounted = bufs;
 	pipe->pipe_id = pipe_next_id++;
+	pipe_stats_created++;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 
 	pipe->size = bufs * PIPE_SLOT_SIZE;
@@ -288,7 +290,6 @@ pipe_t *pipe_create(void)
 		pipe_free(pipe);
 		return NULL;
 	}
-	pipe_stats_created++;
 	ktm_event_emit4(KTM_EVENT_PIPE_CREATE, KTM_SUBSYS_IPC, pipe->pipe_id, 0, 0, 0);
 	return pipe;
 }
@@ -579,32 +580,6 @@ int pipe_write(pipe_t *pipe, const void *buf, size_t count, size_t total)
 	return (int)bytes_written;
 }
 
-static void pipe_try_destroy(pipe_t *pipe)
-{
-	unsigned long irq_flags;
-	int destroy = 0;
-
-	if (!pipe)
-		return;
-
-	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
-	if (pipe->fd_refs == 0 && pipe->wait_refs == 0)
-	{
-		destroy = 1;
-		/* The last end of a FIFO closed: the next open starts afresh. */
-		if (pipe->inode && pipe->inode->i_pipe == pipe)
-			pipe->inode->i_pipe = NULL;
-	}
-	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
-
-	if (!destroy)
-		return;
-
-	iput(pipe->inode);
-	pipe_stats_destroyed++;
-	pipe_free(pipe);
-}
-
 pipe_t *pipe_fifo_get(struct inode *inode)
 {
 	unsigned long irq_flags;
@@ -635,7 +610,6 @@ pipe_t *pipe_fifo_get(struct inode *inode)
 	if (fresh)
 	{
 		iput(fresh->inode);
-		pipe_stats_destroyed++;
 		pipe_free(fresh);
 	}
 	return pipe;
@@ -656,16 +630,24 @@ void pipe_wait_enter(pipe_t *pipe)
 void pipe_wait_leave(pipe_t *pipe)
 {
 	unsigned long irq_flags;
+	int last;
 
 	if (!pipe)
 		return;
 
+	/* One step: of two tasks that leave together, only the last frees. */
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
 	if (pipe->wait_refs > 0)
 		pipe->wait_refs--;
+	last = pipe->fd_refs == 0 && pipe->wait_refs == 0;
+	/* The last end of a FIFO closed: the next open starts afresh. */
+	if (last && pipe->inode && pipe->inode->i_pipe == pipe)
+		pipe->inode->i_pipe = NULL;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
-
-	pipe_try_destroy(pipe);
+	if (!last)
+		return;
+	iput(pipe->inode);
+	pipe_free(pipe);
 }
 
 void pipe_close_end(pipe_t *pipe, int end)
@@ -743,7 +725,6 @@ void pipe_abort_unopened(pipe_t *pipe)
 	if (!pipe)
 		return;
 
-	pipe_stats_destroyed++;
 	pipe_free(pipe);
 }
 

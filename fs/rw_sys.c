@@ -44,14 +44,20 @@ static int64_t file_read(struct file *f, void *buf, size_t count)
 {
   if (count && !access_ok(buf, count))
     return -EFAULT;
-  return f->op->read ? f->op->read(f, buf, count) : -EINVAL;
+  if (!f->op->read)
+    return -EINVAL;
+  file_lock_kernel(f);
+  return f->op->read(f, buf, count);
 }
 
 static int64_t file_write(struct file *f, const void *buf, size_t count)
 {
   if (count && !access_ok(buf, count))
     return -EFAULT;
-  return f->op->write ? f->op->write(f, buf, count) : -EINVAL;
+  if (!f->op->write)
+    return -EINVAL;
+  file_lock_kernel(f);
+  return f->op->write(f, buf, count);
 }
 
 int64_t sys_read(int fd, void *buf, size_t count)
@@ -201,6 +207,7 @@ int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset)
     return -ESPIPE;
   if (!file_readable(file))
     return -EBADF;
+  file_lock_kernel(file);
   if (file_is(file, FILE_MEMFD))
     return ir0_memfd_pread(file->private_data, buf, count, (uint64_t)offset);
   if (count == 0)
@@ -256,6 +263,7 @@ int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
     return -ESPIPE;
   if (!file_writable(file))
     return -EBADF;
+  file_lock_kernel(file);
   if (file_is(file, FILE_MEMFD))
     return ir0_memfd_pwrite(file->private_data, buf, count, (uint64_t)offset);
   if (count == 0)

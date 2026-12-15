@@ -48,7 +48,10 @@ void fput(struct file *f)
 	if (!refcount_dec_and_test(&f->refs))
 		return;
 	if (f->op->release)
+	{
+		file_lock_kernel(f);
 		f->op->release(f);
+	}
 	kfree(f);
 }
 
@@ -61,5 +64,8 @@ const char *file_path(const struct file *f)
 
 unsigned int file_poll(struct file *f)
 {
-	return f->op->poll ? f->op->poll(f) : POLL_READABLE | POLL_WRITABLE;
+	if (!f->op->poll)
+		return POLL_READABLE | POLL_WRITABLE;
+	file_lock_kernel(f);
+	return f->op->poll(f);
 }

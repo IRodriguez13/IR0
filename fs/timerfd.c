@@ -126,6 +126,7 @@ static void timerfd_release(struct file *f)
 static const struct file_operations timerfd_fops = {
 	.type = FILE_TIMERFD,
 	.name = "timerfd",
+	.unlocked = true,
 	.read = timerfd_read,
 	.poll = timerfd_poll,
 	.llseek = noop_llseek,
@@ -171,7 +172,7 @@ static void ns_to_timespec(uint64_t ns, struct timespec *ts)
 	ts->tv_nsec = (long)(ns % NSEC_PER_SEC);
 }
 
-/* The time left and the interval, as timerfd_gettime() reports them. */
+/* With the lock held: the time left and the interval, as timerfd_gettime() reports them. */
 static void timerfd_get(struct ir0_timerfd *t, struct itimerspec *cur)
 {
 	uint64_t now = ktime_get_ns();
@@ -195,6 +196,7 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	uint64_t interval_ns;
 	uint64_t now;
 	unsigned long irq;
+	int due;
 
 	if (flags & ~(IR0_TFD_TIMER_ABSTIME | IR0_TFD_TIMER_CANCEL_ON_SET))
 		return -EINVAL;
@@ -208,7 +210,6 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	if (timespec_to_ns(&nv.it_value, &value_ns) < 0 ||
 	    timespec_to_ns(&nv.it_interval, &interval_ns) < 0)
 		return -EINVAL;
-	del_timer(&t->timer);
 	irq = ir0_spin_lock_irqsave(&t->lock);
 	timerfd_get(t, &ov);
 	now = ktime_get_ns();
@@ -229,14 +230,13 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	}
 	else
 		t->expire_ns = now + value_ns;
+	/* Under the lock: the timer is always set for expire_ns. */
+	due = t->expire_ns && t->expire_ns <= now;
+	if (t->expire_ns && !due)
+		mod_timer(&t->timer, t->expire_ns);
 	ir0_spin_unlock_irqrestore(&t->lock, irq);
-	if (t->expire_ns)
-	{
-		if (t->expire_ns <= now)
-			timerfd_fire(&t->timer);
-		else
-			mod_timer(&t->timer, t->expire_ns);
-	}
+	if (due)
+		timerfd_fire(&t->timer);
 	if (old_value && copy_to_user(old_value, &ov, sizeof(ov)) != 0)
 		return -EFAULT;
 	return 0;
@@ -247,13 +247,16 @@ int64_t sys_timerfd_gettime(int fd, struct itimerspec *curr_value)
 	struct file *f __free(fput) = fget(fd);
 	struct ir0_timerfd *t;
 	struct itimerspec ov;
+	unsigned long irq;
 
 	if (!f)
 		return -EBADF;
 	if (!file_is(f, FILE_TIMERFD))
 		return -EINVAL;
 	t = f->private_data;
+	irq = ir0_spin_lock_irqsave(&t->lock);
 	timerfd_get(t, &ov);
+	ir0_spin_unlock_irqrestore(&t->lock, irq);
 	if (!curr_value || copy_to_user(curr_value, &ov, sizeof(ov)) != 0)
 		return -EFAULT;
 	return 0;

@@ -262,6 +262,7 @@ static void pipe_file_release(struct file *f)
 static const struct file_operations pipe_fops = {
 	.type = FILE_PIPE,
 	.name = "pipe",
+	.unlocked = true,
 	.read = pipe_file_read,
 	.write = pipe_file_write,
 	.poll = pipe_file_poll,
