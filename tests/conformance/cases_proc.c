@@ -904,6 +904,119 @@ static int sleep_forever(void *arg)
 	return 0;
 }
 
+/*
+ * A stop holds every thread of the process, SIGCONT lets them all go on, and
+ * the parent is told of each once. One thread makes calls and the other
+ * sleeps in them, so both ways into the stop are used.
+ */
+static volatile int *g_beats;
+
+static int beat_asleep(void *arg)
+{
+	(void)arg;
+	for (;;)
+	{
+		__atomic_fetch_add(&g_beats[1], 1, __ATOMIC_ACQ_REL);
+		rt_sleep_ms(1);
+	}
+	return 0;
+}
+
+static int both_beat(void)
+{
+	int a = __atomic_load_n(&g_beats[0], __ATOMIC_ACQUIRE);
+	int b = __atomic_load_n(&g_beats[1], __ATOMIC_ACQUIRE);
+
+	rt_sleep_ms(100);
+	return (__atomic_load_n(&g_beats[0], __ATOMIC_ACQUIRE) != a) +
+	       (__atomic_load_n(&g_beats[1], __ATOMIC_ACQUIRE) != b);
+}
+
+int sig_stop_holds_every_thread(void)
+{
+	static char stack[8192] __attribute__((aligned(16)));
+	int status = 0;
+	long page;
+	long pid;
+	int round;
+
+	OK(page, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE,
+		    MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	g_beats = (volatile int *)page;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack),
+				beat_asleep, 0) < 0)
+			rt_exit(8);
+		for (;;)
+		{
+			S0(SYS_getppid);
+			__atomic_fetch_add(&g_beats[0], 1, __ATOMIC_ACQ_REL);
+		}
+	}
+	for (round = 0; round < 3; round++)
+	{
+		EXPECT(both_beat(), 2);
+		EXPECT(S2(SYS_kill, pid, SIGSTOP), 0);
+		EXPECT(rt_wait(pid, &status, WUNTRACED), pid);
+		EXPECT(status, SIGSTOP << 8 | 0x7f);
+		EXPECT(both_beat(), 0);
+		EXPECT(rt_wait(pid, &status, WUNTRACED | WNOHANG), 0);
+		EXPECT(S2(SYS_kill, pid, SIGCONT), 0);
+		EXPECT(rt_wait(pid, &status, WCONTINUED), pid);
+		EXPECT(status, 0xffff);
+		EXPECT(rt_wait(pid, &status, WCONTINUED | WNOHANG), 0);
+	}
+	EXPECT(both_beat(), 2);
+	/* A stopped process still dies of SIGKILL. */
+	EXPECT(S2(SYS_kill, pid, SIGSTOP), 0);
+	EXPECT(rt_wait(pid, &status, WUNTRACED), pid);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGKILL);
+	return CONF_PASS;
+}
+
+/* waitid(2) reports only the changes it is asked for, and which one it was. */
+int proc_waitid_stop_and_continue(void)
+{
+	siginfo_t info;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		for (;;)
+			rt_sleep_ms(1000);
+	}
+	/* A living child with no news: 0, and no pid in the answer. */
+	info.si_pid = 1;
+	EXPECT(S5(SYS_waitid, P_PID, pid, &info, WSTOPPED | WNOHANG, 0), 0);
+	EXPECT(info.si_pid, 0);
+	EXPECT(S2(SYS_kill, pid, SIGSTOP), 0);
+	EXPECT(S5(SYS_waitid, P_PID, pid, &info, WSTOPPED, 0), 0);
+	EXPECT(info.si_signo, SIGCHLD);
+	EXPECT(info.si_code, CLD_STOPPED);
+	EXPECT(info.si_pid, pid);
+	EXPECT(info.si_status, SIGSTOP);
+	EXPECT(S2(SYS_kill, pid, SIGCONT), 0);
+	EXPECT(S5(SYS_waitid, P_PID, pid, &info, WCONTINUED, 0), 0);
+	EXPECT(info.si_code, CLD_CONTINUED);
+	EXPECT(info.si_status, SIGCONT);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	rt_sleep_ms(50);
+	/* An exit is not a stop, and a dead child has no more of those. */
+	EXPECT_ERR(S5(SYS_waitid, P_PID, pid, &info, WSTOPPED | WNOHANG, 0),
+		   ECHILD);
+	EXPECT(S5(SYS_waitid, P_PID, pid, &info, WEXITED | WNOWAIT, 0), 0);
+	EXPECT(info.si_code, CLD_KILLED);
+	EXPECT(S5(SYS_waitid, P_PID, pid, &info, WEXITED, 0), 0);
+	EXPECT(info.si_code, CLD_KILLED);
+	EXPECT(info.si_status, SIGKILL);
+	return CONF_PASS;
+}
+
 /* kill(2) names the process: it still ends after its leader has. */
 int sig_kill_after_leader_exit(void)
 {
