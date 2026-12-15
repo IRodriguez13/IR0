@@ -345,7 +345,7 @@ static int32_t rtl8139_hw_init(void)
          RTL8139_RCR_APM |  /* Accept physical match */
          RTL8139_RCR_AB  |  /* Accept broadcast */
          RTL8139_RCR_AM  |  /* Accept multicast */
-         RTL8139_RCR_WRAP); /* Wrap around */
+         RTL8139_RCR_WRAP); /* Frames stay whole past the ring end */
 
     /* Enable TX and RX */
     outb(rtl8139_io_base + RTL8139_REG_CR, RTL8139_CR_TE | RTL8139_CR_RE);
@@ -783,26 +783,6 @@ static uint16_t rtl8139_rx_ring_u16(uint16_t off)
     return (uint16_t)b[o0] | ((uint16_t)b[o1] << 8);
 }
 
-/*
- * Copy nbytes from the RX ring starting at byte offset ring_start (wraps).
- */
-static void rtl8139_rx_ring_copy(uint16_t ring_start, uint16_t nbytes, uint8_t *dst)
-{
-    uint16_t mask = (uint16_t)(RTL8139_RX_BUF_SIZE - 1);
-    uint16_t pos = (uint16_t)(ring_start & mask);
-
-    while (nbytes != 0)
-    {
-        uint16_t room = (uint16_t)(RTL8139_RX_BUF_SIZE - pos);
-        uint16_t chunk = nbytes < room ? nbytes : room;
-
-        memcpy(dst, rtl8139_rx_buffer + pos, chunk);
-        dst += chunk;
-        nbytes = (uint16_t)(nbytes - chunk);
-        pos = (uint16_t)((pos + chunk) & mask);
-    }
-}
-
 /**
  * rtl8139_process_rx_packets - Process received packets from RX buffer
  * 
@@ -935,11 +915,6 @@ static void rtl8139_process_rx_packets(void)
             continue;
         }
         
-        /* Payload (frame + CRC) starts after 4-byte header; may wrap in ring */
-        uint32_t payload_start = (uint32_t)rtl8139_rx_read_offset + 4U;
-        uint32_t payload_end = payload_start + (uint32_t)length;
-        int payload_wraps = payload_end > (uint32_t)RTL8139_RX_BUF_SIZE;
-
         /* Check if packet is OK */
         if (status & RTL8139_RX_STAT_ROK)
         {
@@ -948,77 +923,34 @@ static void rtl8139_process_rx_packets(void)
             
             if (packet_len > 0 && packet_len <= 1518) /* Valid Ethernet frame size */
             {
-                void *packet_data;
-                uint8_t merge_stack[2048];
-                uint8_t *merge_heap = NULL;
-                uint8_t *merge_buf = NULL;
+                /*
+                 * Whole even at the end of the ring: RCR_WRAP has the card
+                 * run on into the padding instead of back to the start
+                 * (Linux 8139too RxNoWrap).
+                 */
+                const uint8_t *packet_data =
+                    rtl8139_rx_buffer + rtl8139_rx_read_offset + 4;
 
-                if (payload_wraps)
+#if KERNEL_DEBUG
+                if (packet_len >= 14)
                 {
-                    /*
-                     * Frame spans end of RX buffer: assemble contiguous copy
-                     * then hand length-4 bytes (Ethernet without CRC) to stack.
-                     */
-                    if (length > (uint16_t)sizeof(merge_stack))
-                    {
-                        merge_heap = (uint8_t *)kmalloc(length);
-                        if (!merge_heap)
-                        {
-                            rtl8139_dev->stats.rx_dropped++;
-                            klog_warn_fmt("RTL8139", "RX wrap: kmalloc(%u) failed, skipping packet", (unsigned int)length);
-                            merge_buf = NULL;
-                        }
-                        else
-                        {
-                            merge_buf = merge_heap;
-                        }
-                    }
-                    else
-                    {
-                        merge_buf = merge_stack;
-                    }
+                    struct eth_header *eth = (struct eth_header *)packet_data;
+                    uint16_t type = ntohs(eth->type);
 
-                    if (merge_buf)
-                    {
-                        rtl8139_rx_ring_copy((uint16_t)payload_start, length, merge_buf);
-                        packet_data = merge_buf;
-                    }
-                    else
-                    {
-                        packet_data = NULL;
-                    }
+                    klog_debug_fmt("RTL8139", "RX len=%d type=0x%x",
+                                   (int)packet_len, (unsigned)type);
                 }
                 else
                 {
-                    packet_data = rtl8139_rx_buffer + rtl8139_rx_read_offset + 4;
+                    klog_debug_fmt("RTL8139", "RX len=%d", (int)packet_len);
                 }
-
-                if (packet_data)
-                {
-#if KERNEL_DEBUG
-                    if (packet_len >= 14)
-                    {
-                        struct eth_header *eth = (struct eth_header *)packet_data;
-                        uint16_t type = ntohs(eth->type);
-
-                        klog_debug_fmt("RTL8139", "RX len=%d type=0x%x",
-                                       (int)packet_len, (unsigned)type);
-                    }
-                    else
-                    {
-                        klog_debug_fmt("RTL8139", "RX len=%d", (int)packet_len);
-                    }
 #endif
-                    
-                    /* Pass Ethernet frame without trailing CRC */
-                    netif_rx(rtl8139_dev, packet_data, packet_len);
-                    rtl8139_dev->stats.rx_packets++;
-                    rtl8139_dev->stats.rx_bytes += packet_len;
-                    packet_count++;
-                }
-
-                if (merge_heap)
-                    kfree(merge_heap);
+                
+                /* Pass Ethernet frame without trailing CRC */
+                netif_rx(rtl8139_dev, packet_data, packet_len);
+                rtl8139_dev->stats.rx_packets++;
+                rtl8139_dev->stats.rx_bytes += packet_len;
+                packet_count++;
             }
             else
             {

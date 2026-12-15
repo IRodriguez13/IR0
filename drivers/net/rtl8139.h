@@ -32,7 +32,8 @@
 
 /* RTL8139 size definitions */
 #define RTL8139_RX_BUF_SIZE     8192
-#define RTL8139_RX_BUF_PADDING  (16 + 1500)
+/* Room for the last frame, which does not wrap (RTL8139_RCR_WRAP). */
+#define RTL8139_RX_BUF_PADDING  (16 + 2048)
 #define RTL8139_MAX_TX_SIZE     1792
 
 /* PCI definitions for RTL8139 */
@@ -81,7 +82,7 @@
 #define RTL8139_RCR_APM (1 << 1)  /* Accept Physical Match */
 #define RTL8139_RCR_AM (1 << 2)   /* Accept Multicast */
 #define RTL8139_RCR_AB (1 << 3)   /* Accept Broadcast */
-#define RTL8139_RCR_WRAP (1 << 7) /* Wrap around */
+#define RTL8139_RCR_WRAP (1 << 7) /* A frame past the ring's end runs on */
 
 /* Transmit Status Descriptor bits (QEMU TxHostOwns / Realtek OWN) */
 #define RTL8139_TSD_SIZE_MASK   0x1FFF /* Packet size mask */
