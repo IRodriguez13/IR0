@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef void (*ir0_irq_fn)(uint32_t irq, void *data);
@@ -20,3 +21,22 @@ void irq_init(void);
 int irq_hw_enable(uint32_t irq);
 int irq_request(uint32_t irq, ir0_irq_fn fn, void *data, const char *name);
 int irq_dispatch(uint32_t irq);
+
+/* Lines the portable table holds (Linux NR_IRQS). */
+#define IR0_NR_IRQS 256U
+
+/* The name a line was requested with, or NULL when nothing requested it. */
+const char *irq_name(uint32_t irq);
+
+/* How often @irq fired on @cpu (Linux kstat_irqs_cpu()). */
+unsigned int irq_count_cpu(uint32_t irq, unsigned int cpu);
+
+/* The interrupt controller's name for /proc/interrupts ("XT-PIC", "GICv2"). */
+const char *irq_chip_name(void);
+
+/*
+ * Linux arch_show_interrupts(): the ISA's /proc/interrupts rows for
+ * interrupts outside the line table (x86 LOC). Writes at most @count bytes
+ * to @buf; returns how many.
+ */
+int irq_show_cpu_rows(char *buf, size_t count);

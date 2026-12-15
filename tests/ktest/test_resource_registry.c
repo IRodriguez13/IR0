@@ -27,25 +27,11 @@
 struct ktest_res_probe {
 	int found;
 	int calls;
-	uint8_t irq;
 	uint16_t ioport_start;
 	uint16_t ioport_end;
 	uint64_t mmio_start;
 	uint64_t mmio_end;
 };
-
-static int cb_irq(uint8_t irq, const char *name, void *ctx)
-{
-	struct ktest_res_probe *probe = ctx;
-
-	probe->calls++;
-	if (name && strcmp(name, "ktest_irq") == 0)
-	{
-		probe->found = 1;
-		probe->irq = irq;
-	}
-	return 0;
-}
 
 static int cb_ioport(uint16_t start, uint16_t end, const char *name, void *ctx)
 {
@@ -75,11 +61,13 @@ static int cb_mmio(uint64_t start, uint64_t end, const char *name, void *ctx)
 	return 0;
 }
 
-static int cb_stop_first(uint8_t irq, const char *name, void *ctx)
+static int cb_stop_first(uint16_t start, uint16_t end, const char *name,
+			 void *ctx)
 {
 	int *calls = ctx;
 
-	(void)irq;
+	(void)start;
+	(void)end;
 	(void)name;
 	(*calls)++;
 	return 1;
@@ -90,11 +78,13 @@ struct ktest_name_probe {
 	char name[RESOURCE_NAME_MAX];
 };
 
-static int cb_irq_name(uint8_t irq, const char *name, void *ctx)
+static int cb_ioport_name(uint16_t start, uint16_t end, const char *name,
+			  void *ctx)
 {
 	struct ktest_name_probe *probe = ctx;
 
-	if (irq == 0x5B && name)
+	(void)end;
+	if (start == 0x5B00 && name)
 	{
 		probe->found = 1;
 		strncpy(probe->name, name, sizeof(probe->name) - 1);
@@ -112,31 +102,8 @@ void ktest_resource_registry(void)
 	/*
 	 * Register, verify, and unregister each resource.  The registry is a
 	 * boot-wide table; leaving test entries behind would leak them into
-	 * /proc/interrupts, /proc/ioports, and /proc/iomem for every later
-	 * test and for userspace.
+	 * /proc/ioports and /proc/iomem for every later test and userspace.
 	 */
-	resource_register_irq(0x5A, "ktest_irq");
-	memset(&probe, 0, sizeof(probe));
-	resource_foreach_irq(cb_irq, &probe);
-	KASSERT(probe.found);
-	KASSERT_EQ(probe.irq, 0x5A);
-	KASSERT_GT(probe.calls, 0);
-
-	/* A non-zero callback return stops the walk after the current entry. */
-	resource_foreach_irq(cb_stop_first, &stop_calls);
-	KASSERT_EQ(stop_calls, 1);
-
-	/* Wrong name or range must not remove the entry. */
-	KASSERT_EQ(resource_unregister_irq(0x5A, "ktest_other"), -ENOENT);
-	memset(&probe, 0, sizeof(probe));
-	resource_foreach_irq(cb_irq, &probe);
-	KASSERT(probe.found);
-
-	KASSERT_EQ(resource_unregister_irq(0x5A, "ktest_irq"), 0);
-	memset(&probe, 0, sizeof(probe));
-	resource_foreach_irq(cb_irq, &probe);
-	KASSERT(!probe.found);
-	KASSERT_EQ(resource_unregister_irq(0x5A, "ktest_irq"), -ENOENT);
 
 	/*
 	 * Names are copied at registration.  Keeping the caller's pointer
@@ -148,13 +115,14 @@ void ktest_resource_registry(void)
 		struct ktest_name_probe name_probe;
 
 		strcpy(mutable_name, "ktest_copy");
-		resource_register_irq(0x5B, mutable_name);
+		resource_register_ioport(0x5B00, 0x5B03, mutable_name);
 		strcpy(mutable_name, "mutated");
 		memset(&name_probe, 0, sizeof(name_probe));
-		resource_foreach_irq(cb_irq_name, &name_probe);
+		resource_foreach_ioport(cb_ioport_name, &name_probe);
 		KASSERT(name_probe.found);
 		KASSERT(strcmp(name_probe.name, "ktest_copy") == 0);
-		KASSERT_EQ(resource_unregister_irq(0x5B, "ktest_copy"), 0);
+		KASSERT_EQ(resource_unregister_ioport(0x5B00, 0x5B03,
+						      "ktest_copy"), 0);
 	}
 
 	resource_register_ioport(0x1234, 0x1237, "ktest_ioport");
@@ -164,6 +132,10 @@ void ktest_resource_registry(void)
 	KASSERT_EQ(probe.ioport_start, 0x1234);
 	KASSERT_EQ(probe.ioport_end, 0x1237);
 	KASSERT_GT(probe.calls, 0);
+
+	/* A non-zero callback return stops the walk after the current entry. */
+	resource_foreach_ioport(cb_stop_first, &stop_calls);
+	KASSERT_EQ(stop_calls, 1);
 
 	KASSERT_EQ(resource_unregister_ioport(0x1234, 0x1236,
 					      "ktest_ioport"), -ENOENT);
@@ -198,7 +170,6 @@ void ktest_resource_registry(void)
 	KASSERT(!probe.found);
 
 	/* NULL callbacks are a documented no-op, not a crash. */
-	resource_foreach_irq(NULL, NULL);
 	resource_foreach_ioport(NULL, NULL);
 	resource_foreach_mmio(NULL, NULL);
 
@@ -226,14 +197,16 @@ void ktest_resource_procfs_visibility(void)
 {
 	KTEST_BEGIN("resource_procfs_visibility");
 
-	resource_register_irq(0x7E, "ktest_proc_irq");
 	resource_register_ioport(0x2F00, 0x2F03, "ktest_proc_ioport");
 	resource_register_mmio(0xCAFE0000ULL, 0xCAFE0FFFULL,
 			       "ktest_proc_mmio");
 
-	/* Each reader must expose the registered resource in its own format. */
-	KASSERT_EQ(ktest_proc_contains("/proc/interrupts",
-				       "126\tktest_proc_irq"), 1);
+	/*
+	 * Each reader must expose the registered resource in its own format.
+	 * /proc/interrupts lists requested lines (irq_request()), in Linux's
+	 * table: a CPU0 column at least.
+	 */
+	KASSERT_EQ(ktest_proc_contains("/proc/interrupts", "CPU0"), 1);
 	KASSERT_EQ(ktest_proc_contains("/proc/ioports",
 				       "12032\t12035\tktest_proc_ioport"), 1);
 	KASSERT_EQ(ktest_proc_contains(
@@ -241,15 +214,12 @@ void ktest_resource_procfs_visibility(void)
 			   "00000000cafe0000-00000000cafe0fff : ktest_proc_mmio"),
 		   1);
 
-	KASSERT_EQ(resource_unregister_irq(0x7E, "ktest_proc_irq"), 0);
 	KASSERT_EQ(resource_unregister_ioport(0x2F00, 0x2F03,
 					      "ktest_proc_ioport"), 0);
 	KASSERT_EQ(resource_unregister_mmio(0xCAFE0000ULL, 0xCAFE0FFFULL,
 					    "ktest_proc_mmio"), 0);
 
 	/* Unregistered resources must disappear from the exported views. */
-	KASSERT_EQ(ktest_proc_contains("/proc/interrupts",
-				       "ktest_proc_irq"), 0);
 	KASSERT_EQ(ktest_proc_contains("/proc/ioports",
 				       "ktest_proc_ioport"), 0);
 	KASSERT_EQ(ktest_proc_contains("/proc/iomem", "ktest_proc_mmio"), 0);

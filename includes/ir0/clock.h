@@ -79,14 +79,16 @@ int clock_sleep(uint32_t milliseconds);
 
 void clock_get_stats(clock_stats_t *stats);
 
-/* The periodic tick, from the timer interrupt of the timekeeping CPU. */
-void clock_tick(void);
+/*
+ * The periodic tick, from the local timer interrupt of every CPU (Linux
+ * tick_handle_periodic()). The handler publishes the interrupted frame
+ * (cpu_local_set_irq_frame()) so the tick knows user from kernel time.
+ */
+void tick_handle_periodic(void);
 
 /* CLOCK_REALTIME at boot, in seconds (/proc/stat btime). */
 uint64_t clock_get_boot_time(void);
 
-/* /proc/stat aggregate counters (Linux proc(5) intr/ctxt lines). */
-void clock_note_irq(void);
-void clock_note_context_switch(void);
+/* /proc/stat intr and ctxt: the sums over every online CPU. */
 uint64_t clock_get_irq_count(void);
 uint64_t clock_get_context_switch_count(void);

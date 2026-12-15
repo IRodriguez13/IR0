@@ -27,9 +27,6 @@ void smp_init(void);
 /* AP, its per-CPU area installed: never returns. */
 void secondary_start_kernel(void) __attribute__((noreturn));
 
-/* AP local timer interrupt: count the tick on this CPU. */
-void smp_local_timer_tick(void);
-
 /*
  * ISA hooks. smp_prepare_cpus() marks the CPUs the firmware describes
  * possible and present (set_cpu_possible/present in <ir0/cpu.h>);

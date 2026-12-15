@@ -43,14 +43,13 @@ static ir0_driver_info_t pit_info = {
     .language = IR0_DRIVER_LANG_C
 };
 
-/* The tick saves the interrupted user context before clock_tick(). */
+/* The tick saves the interrupted user context before the tick runs. */
 static void pit_irq(uint32_t irq, void *data)
 {
 	(void)irq;
 	(void)data;
 	process_save_user_exception_frame(cpu_local_irq_frame());
-	clock_note_irq();
-	clock_tick();
+	tick_handle_periodic();
 }
 
 /*
@@ -69,8 +68,6 @@ void init_PIT(uint32_t frequency)
     outb(PIT_REG_COMMAND, PIT_COMMAND_VAL);
     outb(PIT_REG_CHAN0, divisor & 0xFF);
     outb(PIT_REG_CHAN0, (divisor >> 8) & 0xFF);
-
-    resource_register_irq(0, "timer");
     if (irq_request(0, pit_irq, NULL, "timer") != 0)
         klog_warn("PIT", "IRQ 0 already claimed");
     resource_register_ioport(PIT_REG_CHAN0, PIT_REG_COMMAND, "timer0");

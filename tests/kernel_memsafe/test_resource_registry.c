@@ -20,18 +20,8 @@
 #include <ir0/resource_registry.h>
 #include <string.h>
 
-static int count_irqs;
 static int count_ioports;
 static int count_mmio;
-
-static int cb_irq(uint8_t irq, const char *name, void *ctx)
-{
-	(void)irq;
-	(void)ctx;
-	if (name)
-		count_irqs++;
-	return 0;
-}
 
 static int cb_ioport(uint16_t start, uint16_t end, const char *name, void *ctx)
 {
@@ -55,15 +45,6 @@ static int cb_mmio(uint64_t start, uint64_t end, const char *name, void *ctx)
 
 void test_resource_registry(void)
 {
-	KTEST_BEGIN("resource_registry_irq");
-	resource_register_irq(0, "timer");
-	resource_register_irq(1, "keyboard");
-	resource_register_irq(14, "ata");
-	count_irqs = 0;
-	resource_foreach_irq(cb_irq, NULL);
-	KASSERT(count_irqs == 3);
-	KTEST_END();
-
 	KTEST_BEGIN("resource_registry_ioport");
 	resource_register_ioport(0x1F0, 0x1F7, "ata_primary");
 	resource_register_ioport(0x3F8, 0x3FF, "serial_com1");
@@ -80,7 +61,6 @@ void test_resource_registry(void)
 	KTEST_END();
 
 	KTEST_BEGIN("resource_registry_null_cb");
-	resource_foreach_irq(NULL, NULL);
 	resource_foreach_ioport(NULL, NULL);
 	resource_foreach_mmio(NULL, NULL);
 	KTEST_END();

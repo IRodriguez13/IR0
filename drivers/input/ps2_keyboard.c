@@ -134,7 +134,6 @@ static void keyboard_irq(uint32_t irq, void *data)
 
 	(void)irq;
 	(void)data;
-	clock_note_irq();
 	if (ir0_cmdline_tty_smoke_enabled() && !kbd_irq_tag)
 	{
 		kbd_irq_tag = 1;
@@ -148,7 +147,6 @@ static void i8042_aux_irq(uint32_t irq, void *data)
 {
 	(void)irq;
 	(void)data;
-	clock_note_irq();
 	/*
 	 * IRQ12 and IRQ1 share the i8042 output buffer: demux by AUXDATA,
 	 * never assume this IRQ's byte is the mouse's.

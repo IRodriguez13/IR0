@@ -32,3 +32,16 @@ void irq_unmask_line(unsigned irq)
 {
 	(void)arm64_irq_backend_enable((uint32_t)irq);
 }
+
+const char *irq_chip_name(void)
+{
+	return "GICv2";
+}
+
+/* The arch timer is a line of the table (its PPI): no rows of its own. */
+int irq_show_cpu_rows(char *buf, size_t count)
+{
+	(void)buf;
+	(void)count;
+	return 0;
+}

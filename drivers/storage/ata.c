@@ -341,12 +341,10 @@ void ata_init(void)
     }
     if (ata_drives_present[0] || ata_drives_present[1])
     {
-        resource_register_irq(14, "ata14");
         resource_register_ioport(ATA_PRIMARY_DATA, ATA_PRIMARY_COMMAND, "ata primary");
     }
     if (ata_drives_present[2] || ata_drives_present[3])
     {
-        resource_register_irq(15, "ata15");
         resource_register_ioport(ATA_SECONDARY_DATA, ATA_SECONDARY_COMMAND, "ata secondary");
     }
 }

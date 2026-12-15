@@ -378,7 +378,6 @@ static int32_t rtl8139_hw_init(void)
     uint32_t pci_int_line = pci_config_read(bus, slot, 0, PCI_REG_INTERRUPT_LINE);
     uint8_t irq = (uint8_t)(pci_int_line & 0xFF);
     klog_info_fmt("RTL8139", "PCI Interrupt Line (IRQ): %d", (int)irq);
-    resource_register_irq(irq, "rtl8139");
     resource_register_ioport(rtl8139_io_base, (uint16_t)(rtl8139_io_base + 0x40), "rtl8139");
 
     /*

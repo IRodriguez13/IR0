@@ -16,6 +16,7 @@
 #include <config.h>
 #include <asm/io.h>
 #include <drivers/timer/pit/pit.h>
+#include <asm/apic.h>
 #include <ir0/delay.h>
 #include <ir0/cpu.h>
 #include <ir0/ktm/klog.h>
@@ -118,8 +119,20 @@ void udelay(unsigned long us)
 		__asm__ volatile("pause" ::: "memory");
 }
 
+/*
+ * Linux setup_boot_APIC_clock(): with the TSC as clocksource the boot CPU
+ * ticks on its local APIC timer, as every other CPU does, and the PIT only
+ * served to calibrate the TSC. Without a calibrated TSC the APIC timer has
+ * nothing to be measured against, and the PIT keeps the tick.
+ */
 void time_init(void)
 {
 	tsc_init();
+	if (tsc_khz != 0 && apic_timer_calibrate() == 0 &&
+	    apic_setup_local_timer() == 0)
+	{
+		klog_info("TSC", "tick on the local APIC timer");
+		return;
+	}
 	init_PIT(CONFIG_TICK_RATE_HZ);
 }

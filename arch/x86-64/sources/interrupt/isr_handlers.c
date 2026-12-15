@@ -252,6 +252,15 @@ static void isr_handler64_dispatch(uint64_t vector, uint64_t *stack)
 		x86_exception(vector, stack);
 		return;
 	}
+	/* The local APIC timer: every CPU's periodic tick. */
+	if (vector == LOCAL_TIMER_VECTOR)
+	{
+		void *prev_frame = cpu_local_set_irq_frame(stack);
+
+		apic_timer_interrupt();
+		(void)cpu_local_set_irq_frame(prev_frame);
+		return;
+	}
 	if (vector >= X86_FIRST_PIC_VECTOR && vector <= X86_LAST_PIC_VECTOR)
 	{
 		uint8_t irq = (uint8_t)(vector - X86_FIRST_PIC_VECTOR);
@@ -283,14 +292,6 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 	int from_user = is_user_frame(stack);
 	int user_exception;
 
-	if (vector == LOCAL_TIMER_VECTOR)
-	{
-		cpu_local_irq_enter();
-		smp_local_timer_tick();
-		apic_eoi();
-		(void)cpu_local_irq_leave();
-		return;
-	}
 	/* Spurious, and every vector nothing installed (idt.c): no EOI. */
 	if (vector == SPURIOUS_APIC_VECTOR)
 		return;

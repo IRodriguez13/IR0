@@ -100,7 +100,7 @@ static void arch_timer_irq(uint32_t irq, void *data)
 	 */
 	if (cpu_id() != 0)
 	{
-		smp_local_timer_tick();
+		tick_handle_periodic();
 		arch_timer_periodic_arm();
 		return;
 	}
@@ -114,8 +114,7 @@ static void arch_timer_irq(uint32_t irq, void *data)
 		arch_timer_oneshot_disarm();
 		return;
 	}
-	clock_note_irq();
-	clock_tick();
+	tick_handle_periodic();
 	arch_timer_periodic_arm();
 }
 

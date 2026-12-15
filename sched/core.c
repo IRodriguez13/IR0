@@ -243,7 +243,6 @@ void sched_switch_to(process_t *next)
 
 	if (prev)
 	{
-		clock_note_context_switch();
 		prepare_task_switch(&prev->task, &next->task);
 		last = switch_to(&prev->task, &next->task);
 		/*

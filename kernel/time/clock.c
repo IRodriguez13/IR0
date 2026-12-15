@@ -21,6 +21,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/loadavg.h>
 #include <ir0/percpu.h>
+#include <ir0/cpu.h>
 #include <ir0/process.h>
 #include <ir0/rtc.h>
 #include <ir0/sched.h>
@@ -36,12 +37,9 @@ static int clock_ready;
 
 /* Linux jiffies_64: written by the timekeeping CPU's tick only. */
 static atomic64_t jiffies_64;
-static unsigned int quantum_ticks;
 
-/* Boot CPU tick split (Linux kcpustat), in ticks. */
-static uint64_t clock_cpu_user;
-static uint64_t clock_cpu_system;
-static uint64_t clock_cpu_idle;
+/* The CPU whose tick keeps time (Linux tick_do_timer_cpu). */
+static const unsigned int tick_do_timer_cpu = 0;
 
 /* Wall clock from the RTC, if the platform has one (Linux rtc_hctosys). */
 static void clock_set_realtime_from_rtc(void)
@@ -94,32 +92,37 @@ uint64_t clock_get_boot_time(void)
 	return (ktime_get_real_ns() - ktime_get_ns()) / NSEC_PER_SEC;
 }
 
+/* /proc/uptime: the idle time of every online CPU, summed as Linux does. */
 uint64_t clock_get_idle_milliseconds(void)
 {
-	uint64_t idle;
+	uint64_t online = cpu_online_mask();
+	uint64_t idle = 0;
+	unsigned int cpu;
 
-	clock_get_cpu_accounting(0, NULL, NULL, &idle);
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		uint64_t i;
+
+		if (!(online & ((uint64_t)1 << cpu)))
+			continue;
+		clock_get_cpu_accounting(cpu, NULL, NULL, &i);
+		idle += i;
+	}
 	return jiffies_to_usecs(idle) / 1000;
 }
 
-/*
- * Linux kcpustat_cpu(cpu): the boot CPU's ticks split by the tick handler;
- * an AP runs only its idle loop until user tasks are unpinned (S4), so
- * every local timer tick it took is idle time.
- */
+/* Linux kcpustat_cpu(cpu): the ticks @cpu charged to each mode. */
 void clock_get_cpu_accounting(unsigned int cpu, uint64_t *user,
 			      uint64_t *system, uint64_t *idle)
 {
 	const struct ir0_cpu_local *area = cpu_local_by_id(cpu);
-	int boot = cpu == 0;
 
 	if (user)
-		*user = boot ? clock_cpu_user : 0;
+		*user = area ? area->cpustat[CPUTIME_USER] : 0;
 	if (system)
-		*system = boot ? clock_cpu_system : 0;
+		*system = area ? area->cpustat[CPUTIME_SYSTEM] : 0;
 	if (idle)
-		*idle = boot ? clock_cpu_idle :
-			(area ? area->local_timer_ticks : 0);
+		*idle = area ? area->cpustat[CPUTIME_IDLE] : 0;
 }
 
 uint32_t clock_get_timer_frequency(void)
@@ -160,44 +163,58 @@ void clock_get_stats(clock_stats_t *stats)
  * user time. Do not infer busy from other READY tasks: that made /proc/stat
  * idle read 0% on a quiet desktop while the idle task was actually running.
  */
-static void account_process_tick(process_t *p, int user_tick)
+static void account_process_tick(struct ir0_cpu_local *cpu, process_t *p,
+				 int user_tick)
 {
 	if (!p || is_idle_task(p))
 	{
-		clock_cpu_idle++;
+		cpu->cpustat[CPUTIME_IDLE]++;
 		return;
 	}
 	if (user_tick)
 	{
 		p->utime++;
-		clock_cpu_user++;
+		cpu->cpustat[CPUTIME_USER]++;
 	}
 	else
 	{
 		p->stime++;
-		clock_cpu_system++;
+		cpu->cpustat[CPUTIME_SYSTEM]++;
 	}
 	process_itimer_cpu_tick(p, user_tick);
 }
 
-/* The tick of the timekeeping CPU (Linux tick_periodic()). */
-void clock_tick(void)
+/*
+ * Linux tick_handle_periodic(): the periodic local timer interrupt of
+ * every CPU. The timekeeping CPU advances time, the load average and the
+ * timer queue (tick_periodic()); each CPU then charges the tick to the
+ * task it runs and ends its quantum (update_process_times()).
+ */
+void tick_handle_periodic(void)
 {
+	struct ir0_cpu_local *cpu = cpu_local();
+	process_t *curr;
+
+	cpu->local_timer_ticks++;
 	if (!clock_ready)
 		return;
-	atomic64_add(1, &jiffies_64);
-	timekeeping_tick();
-	account_process_tick(process_get_current(),
+	if (cpu_id() == tick_do_timer_cpu)
+	{
+		atomic64_add(1, &jiffies_64);
+		timekeeping_tick();
+		calc_global_load_tick();
+		/* Sleeps, ITIMER_REAL and every other kernel timer now due. */
+		run_timers(ktime_get_ns());
+	}
+	curr = process_get_current();
+	account_process_tick(cpu, curr,
 			     exception_frame_is_user(cpu_local_irq_frame()));
-	calc_global_load_tick();
-
-	/* Sleeps, ITIMER_REAL and every other kernel timer now due. */
-	run_timers(ktime_get_ns());
 
 	/* The quantum ran out: preempt on the way out of the interrupt. */
-	if (++quantum_ticks >= CLOCK_QUANTUM_TICKS)
+	if (curr && !is_idle_task(curr) &&
+	    ++cpu->quantum_ticks >= CLOCK_QUANTUM_TICKS)
 	{
-		quantum_ticks = 0;
+		cpu->quantum_ticks = 0;
 		resched_curr();
 	}
 }

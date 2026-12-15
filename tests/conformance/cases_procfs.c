@@ -634,3 +634,105 @@ int procfs_cpuinfo_format(void)
 	EXPECT(blocks, ncpu);
 	return CONF_PASS;
 }
+
+/*
+ * /proc/interrupts sums: on each row after the "CPUn" header, the counts
+ * of every CPU column (Linux show_interrupts()). *@rows gets how many rows
+ * parsed; returns the sum of every count, or -1 on a malformed table.
+ */
+static long interrupts_sum(long *rows)
+{
+	const char *p = g_buf;
+	long ncpu = 0;
+	long sum = 0;
+
+	*rows = 0;
+	if (slurp("/proc/interrupts") <= 0)
+		return -1;
+	/* Header: blanks, then "CPU0 CPU1 ..." */
+	while (*p && *p != '\n')
+	{
+		if (rt_memeq(p, "CPU", 3) && is_digit(p[3]))
+			ncpu++;
+		p++;
+	}
+	if (ncpu == 0 || *p != '\n')
+		return -1;
+	p++;
+	while (*p)
+	{
+		const char *colon = p;
+		long c;
+
+		while (*colon && *colon != ':' && *colon != '\n')
+			colon++;
+		if (*colon != ':')
+			return -1;
+		p = colon + 1;
+		for (c = 0; c < ncpu; c++)
+		{
+			while (*p == ' ')
+				p++;
+			if (!is_digit(*p))
+				return -1;
+			sum += parse_num(p, &p);
+		}
+		while (*p && *p != '\n')
+			p++;
+		if (*p == '\n')
+			p++;
+		(*rows)++;
+	}
+	return sum;
+}
+
+/*
+ * /proc/interrupts is the Linux table: a CPUn header, one row per line
+ * with a count per CPU; the counts grow with the tick, and every one of
+ * them is also in /proc/stat's intr total.
+ */
+int procfs_interrupts_counts(void)
+{
+	long rows, s0, s1, total;
+
+	ensure_proc();
+	OK(s0, interrupts_sum(&rows));
+	rt_diag("rows=", rows);
+	CHECK(rows >= 1);
+	rt_sleep_ms(100);
+	OK(s1, interrupts_sum(&rows));
+	rt_diag("grew=", s1 - s0);
+	CHECK(s1 - s0 >= 50);
+	OK(total, slurp("/proc/stat"));
+	total = key_num(g_buf, "intr ");
+	rt_diag("intr=", total);
+	CHECK(total >= s1);
+	return CONF_PASS;
+}
+
+/*
+ * /proc/stat intr: the total, then a count per IRQ number (Linux
+ * show_stat()) that never adds up to more than the total.
+ */
+int procfs_stat_intr_lines(void)
+{
+	const char *p;
+	long total, sum = 0, fields = 0;
+
+	ensure_proc();
+	OK(total, slurp("/proc/stat"));
+	p = find_line(g_buf, "intr ");
+	CHECK(p != 0);
+	total = parse_num(p, &p);
+	while (*p == ' ')
+	{
+		sum += parse_num(p, &p);
+		fields++;
+	}
+	rt_diag("fields=", fields);
+	rt_diag("sum=", sum);
+	CHECK(fields >= 1);
+	/* Lines can all be idle (the x86 tick is LOC, not a line). */
+	CHECK(sum <= total);
+	return CONF_PASS;
+}

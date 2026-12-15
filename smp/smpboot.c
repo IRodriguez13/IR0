@@ -26,11 +26,6 @@
 /* Time the boot CPU lets the APs' local timers run before it checks them. */
 #define SMP_AP_TIMER_CHECK_MS		50U
 
-void smp_local_timer_tick(void)
-{
-	cpu_local()->local_timer_ticks++;
-}
-
 /*
  * Linux smp_store_cpu_info(): the running CPU records its identification
  * registers for /proc/cpuinfo and logs the hardware id it read.

@@ -7,9 +7,14 @@
  * Description: /proc system-wide entries (meminfo, stat, devices, irq, ...).
  */
 
+#include <config.h>
 #include "procfs_internal.h"
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
+#include <ir0/irq.h>
+#include <ir0/percpu.h>
+#include <ir0/cpu.h>
+#include <stdarg.h>
 
 
 int proc_drivers_read(char *buf, size_t count)
@@ -124,6 +129,23 @@ int proc_uptime_read(char *buf, size_t count)
  * prints them: readers parse the aggregate line and each cpuN the same way.
  * Source: man7.org/linux/man-pages/man5/proc_stat.5.html
  */
+/* Append to @buf at *@off; returns -1 once the buffer is full. */
+static int proc_append(char *buf, size_t count, size_t *off, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    if (*off >= count)
+        return -1;
+    va_start(ap, fmt);
+    n = vsnprintf(buf + *off, count - *off, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= count - *off)
+        return -1;
+    *off += (size_t)n;
+    return 0;
+}
+
 static int proc_stat_cpu_line(char *buf, size_t count, const char *label,
 			      uint64_t user, uint64_t system, uint64_t idle)
 {
@@ -179,15 +201,43 @@ int proc_stat_read(char *buf, size_t count)
 		off += (size_t)len;
 	}
 
-	/* intr/ctxt/btime: runtime counters, not placeholder zeros. */
+	/*
+	 * intr: every interrupt taken, then each line's count (Linux prints
+	 * one per IRQ number; up to the highest requested line here). The
+	 * lines are read before the total: irq_enter() counts the total
+	 * before irq_dispatch() counts the line, so the total read last is
+	 * never below their sum.
+	 */
+	{
+		uint32_t lines[IR0_NR_IRQS];
+		uint32_t irq;
+		uint32_t top = 0;
+
+		for (irq = 0; irq < IR0_NR_IRQS; irq++)
+			if (irq_name(irq))
+				top = irq + 1;
+		for (irq = 0; irq < top; irq++)
+		{
+			lines[irq] = 0;
+			for (cpu = 0; cpu < NR_CPUS; cpu++)
+				if (online & ((uint64_t)1 << cpu))
+					lines[irq] += irq_count_cpu(irq, cpu);
+		}
+		if (proc_append(buf, count, &off, "intr %llu",
+				(unsigned long long)clock_get_irq_count()) < 0)
+			return (int)off;
+		for (irq = 0; irq < top; irq++)
+			if (proc_append(buf, count, &off, " %u", lines[irq]) < 0)
+				return (int)off;
+		if (proc_append(buf, count, &off, "\n") < 0)
+			return (int)off;
+	}
 	len = snprintf(buf + off, count - off,
-		       "intr %llu\n"
 		       "ctxt %llu\n"
 		       "btime %lld\n"
 		       "processes %lu\n"
 		       "procs_running %u\n"
 		       "procs_blocked 0\n",
-		       (unsigned long long)clock_get_irq_count(),
 		       (unsigned long long)clock_get_context_switch_count(),
 		       (long long)clock_get_boot_time(),
 		       process_total_forks(),
@@ -582,54 +632,49 @@ int proc_mounts_read(char *buf, size_t count)
 }
 
 /*
- * Generate /proc/interrupts content from resource registry only.
- * Data comes from drivers that registered their IRQ (silicon/hardware).
+ * /proc/interrupts (Linux show_interrupts()): a CPUn header per online CPU,
+ * then one row per requested line with its count on each CPU, the
+ * controller and the name it was requested with; the ISA adds its own
+ * rows (irq_show_cpu_rows(): local timer, IPIs).
  */
-struct irq_collect_ctx {
-    char *buf;
-    size_t count;
-    size_t off;
-    uint8_t irqs[16];
-    const char *names[16];
-    int n;
-};
-
-static int irq_collect_cb(uint8_t irq, const char *name, void *ctx)
-{
-    struct irq_collect_ctx *c = (struct irq_collect_ctx *)ctx;
-    if (c->n < 16)
-    {
-        c->irqs[c->n] = irq;
-        c->names[c->n] = name;
-        c->n++;
-    }
-    return 0;
-}
-
-/* /proc/interrupts: raw data only. One line per IRQ: irq\tname */
 int proc_interrupts_read(char *buf, size_t count)
 {
+    uint64_t online = cpu_online_mask();
+    size_t off = 0;
+    unsigned int cpu;
+    uint32_t irq;
+
     if (!buf || count == 0)
         return -1;
     memset(buf, 0, count);
-    struct irq_collect_ctx ctx = { .buf = buf, .count = count, .off = 0, .n = 0 };
-    resource_foreach_irq(irq_collect_cb, &ctx);
-    size_t off = 0;
-    uint8_t order[16];
-    for (int i = 0; i < ctx.n; i++) order[i] = (uint8_t)i;
-    for (int i = 0; i < ctx.n - 1; i++)
-        for (int j = i + 1; j < ctx.n; j++)
-            if (ctx.irqs[order[i]] > ctx.irqs[order[j]])
-                { uint8_t t = order[i]; order[i] = order[j]; order[j] = t; }
-    for (int i = 0; i < ctx.n && off < count; i++)
+    if (proc_append(buf, count, &off, "%*s", 4, "") < 0)
+        return (int)off;
+    for (cpu = 0; cpu < NR_CPUS; cpu++)
+        if ((online & ((uint64_t)1 << cpu)) &&
+            proc_append(buf, count, &off, "       CPU%u", cpu) < 0)
+            return (int)off;
+    if (proc_append(buf, count, &off, "\n") < 0)
+        return (int)off;
+    for (irq = 0; irq < IR0_NR_IRQS; irq++)
     {
-        int idx = order[i];
-        int n = snprintf(buf + off, (off < count) ? (count - off) : 0,
-                         "%u\t%s\n", (unsigned)ctx.irqs[idx], ctx.names[idx]);
-        if (n <= 0 || n >= (int)(count - off)) break;
-        off += (size_t)n;
+        const char *name = irq_name(irq);
+
+        if (!name)
+            continue;
+        if (proc_append(buf, count, &off, "%3u:", irq) < 0)
+            return (int)off;
+        for (cpu = 0; cpu < NR_CPUS; cpu++)
+            if ((online & ((uint64_t)1 << cpu)) &&
+                proc_append(buf, count, &off, " %10u",
+                            irq_count_cpu(irq, cpu)) < 0)
+                return (int)off;
+        if (proc_append(buf, count, &off, "  %8s  %s\n", irq_chip_name(),
+                        name) < 0)
+            return (int)off;
     }
-    if (off < count) buf[off] = '\0';
+    off += (size_t)irq_show_cpu_rows(buf + off, count - off);
+    if (off < count)
+        buf[off] = '\0';
     return (int)off;
 }
 

@@ -189,7 +189,7 @@ void mm_prepare_root_activation(address_space_root_t root)
 
 static int mm_map_platform_supervisor(address_space_root_t root)
 {
-	if (fb_map_supervisor(root) != 0)
+	if (fb_map_supervisor(root) != 0 || ioremap_map_into(root) != 0)
 		return -ENOMEM;
 	ahci_map_mmio_in_directory(root);
 	return 0;

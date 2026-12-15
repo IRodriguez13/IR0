@@ -12,10 +12,14 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <config.h>
 #include <ir0/irq.h>
 #include <interrupt/idt.h>
 #include <drivers/irq/i8259.h>
 #include <ir0/errno.h>
+#include <ir0/cpu.h>
+#include <ir0/percpu.h>
+#include <string.h>
 #include <stdint.h>
 
 /*
@@ -40,6 +44,39 @@ void irq_controller_init(void)
 		if (irq_enabled_lines & (1U << irq))
 			pic_unmask_irq((uint8_t)irq);
 	}
+}
+
+const char *irq_chip_name(void)
+{
+	return "XT-PIC";
+}
+
+/* Linux x86 irq_show_cpu_rows(): the local APIC timer row (LOC). */
+int irq_show_cpu_rows(char *buf, size_t count)
+{
+	uint64_t online = cpu_online_mask();
+	size_t off;
+	unsigned int cpu;
+	int n;
+
+	n = snprintf(buf, count, "LOC:");
+	if (n < 0 || (size_t)n >= count)
+		return 0;
+	off = (size_t)n;
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		if (!(online & ((uint64_t)1 << cpu)))
+			continue;
+		n = snprintf(buf + off, count - off, " %10llu",
+			     (unsigned long long)cpu_local_by_id(cpu)->local_timer_ticks);
+		if (n < 0 || (size_t)n >= count - off)
+			return 0;
+		off += (size_t)n;
+	}
+	n = snprintf(buf + off, count - off, "  Local timer interrupts\n");
+	if (n < 0 || (size_t)n >= count - off)
+		return 0;
+	return (int)(off + (size_t)n);
 }
 
 /* irq_request() backend: the handler is installed, open its PIC line. */

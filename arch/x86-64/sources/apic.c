@@ -12,6 +12,8 @@
 #include <ir0/delay.h>
 #include <ir0/errno.h>
 #include <ir0/io.h>
+#include <ir0/percpu.h>
+#include <ir0/process.h>
 #include <config.h>
 
 #define MSR_IA32_APIC_BASE	0x1BU
@@ -36,7 +38,7 @@
 #define APIC_LVTT_PERIODIC	(1U << 17)
 #define APIC_TDCR_DIV_16	0x3U
 
-#define APIC_CALIBRATE_MS	50U
+#define APIC_CALIBRATE_MS	10U
 
 static volatile uint32_t *apic_regs;
 /* Timer counts per scheduler tick at divide-by-16, from the boot CPU. */
@@ -142,6 +144,18 @@ int apic_timer_calibrate(void)
 				       ((uint64_t)APIC_CALIBRATE_MS *
 					CONFIG_TICK_RATE_HZ));
 	return apic_timer_period ? 0 : -EIO;
+}
+
+/*
+ * The local timer interrupt (Linux sysvec_apic_timer_interrupt()): the
+ * entry has published the interrupted frame; save a user one for the
+ * tick, run the tick and acknowledge.
+ */
+void apic_timer_interrupt(void)
+{
+	process_save_user_exception_frame(cpu_local_irq_frame());
+	tick_handle_periodic();
+	apic_eoi();
 }
 
 int apic_setup_local_timer(void)

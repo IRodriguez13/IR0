@@ -16,3 +16,5 @@ int apic_wakeup_secondary(uint32_t apicid, uintptr_t start_phys);
 int apic_timer_calibrate(void);
 /* This CPU: enable its APIC and a periodic LOCAL_TIMER_VECTOR tick. */
 int apic_setup_local_timer(void);
+/* LOCAL_TIMER_VECTOR handler, called by the IRQ entry. */
+void apic_timer_interrupt(void);

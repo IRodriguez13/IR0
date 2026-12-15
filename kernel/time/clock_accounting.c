@@ -8,28 +8,33 @@
 #include <config.h>
 #include <ir0/clock.h>
 #include <ir0/timekeeping.h>
+#include <ir0/percpu.h>
+#include <ir0/cpu.h>
+#include <ir0/smp.h>
 
-static uint64_t clock_irq_total;
-static uint64_t clock_ctxt_total;
-
-void clock_note_irq(void)
-{
-	clock_irq_total++;
-}
-
-void clock_note_context_switch(void)
-{
-	clock_ctxt_total++;
-}
-
+/* Linux kstat_cpu_irqs_sum() and nr_context_switches(), over online CPUs. */
 uint64_t clock_get_irq_count(void)
 {
-	return clock_irq_total;
+	uint64_t online = cpu_online_mask();
+	uint64_t sum = 0;
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+		if (online & ((uint64_t)1 << cpu))
+			sum += cpu_local_by_id(cpu)->interrupts;
+	return sum;
 }
 
 uint64_t clock_get_context_switch_count(void)
 {
-	return clock_ctxt_total;
+	uint64_t online = cpu_online_mask();
+	uint64_t sum = 0;
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+		if (online & ((uint64_t)1 << cpu))
+			sum += cpu_local_by_id(cpu)->context_switches;
+	return sum;
 }
 
 uint64_t jiffies_to_clock_t(uint64_t ticks)

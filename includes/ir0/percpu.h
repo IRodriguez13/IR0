@@ -17,6 +17,15 @@ struct ir0_held_locks
 	const struct ir0_spinlock *lock[IR0_LOCK_STACK_DEPTH];
 };
 
+/* CPU time buckets of one CPU, in ticks (Linux enum cpu_usage_stat). */
+enum cpu_usage_stat
+{
+	CPUTIME_USER,
+	CPUTIME_SYSTEM,
+	CPUTIME_IDLE,
+	NR_STATS,
+};
+
 struct ir0_cpu_local
 {
 	/* First member: an ISA may find the area with one register-relative load. */
@@ -30,7 +39,12 @@ struct ir0_cpu_local
 	uintptr_t kernel_stack_top;
 	unsigned int irq_depth;
 	uint64_t context_switches;
+	/* Every interrupt taken on this CPU, local timer included. */
 	uint64_t interrupts;
+	/* Ticks charged by mode (Linux kcpustat_cpu()); see account_process_tick(). */
+	uint64_t cpustat[NR_STATS];
+	/* Ticks into the running task's quantum. */
+	unsigned int quantum_ticks;
 	void *irq_frame;	/* opaque ISA frame of the IRQ being handled */
 	/* Set by the first switch_to() on this CPU, which leaves the boot stack. */
 	int sched_has_running_context;

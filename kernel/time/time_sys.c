@@ -192,7 +192,7 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 }
 
 /*
- * CPU time in ns: clock_tick() charges whole ticks to the running task
+ * CPU time in ns: the tick charges whole ticks to the running task
  * (utime or stime). A process clock sums the whole thread group of @self,
  * a thread clock only @self; @user_only reads CPUCLOCK_VIRT (utime), else
  * PROF/SCHED (utime + stime).
