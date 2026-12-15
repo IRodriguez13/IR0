@@ -1323,7 +1323,15 @@ static int handle_signal(process_t *p, int sig, const siginfo_t *info,
 
 void set_current_blocked(uint64_t mask)
 {
+	/*
+	 * A sender marks the signal and then reads the mask, under the same
+	 * lock: either it sees the new mask and wakes or kicks this task, or
+	 * this task sees the signal on its way to user mode.
+	 */
+	uint64_t flags = process_registry_lock();
+
 	process_get_current()->signal_mask = mask & ~SIGNAL_UNBLOCKABLE;
+	process_registry_unlock(flags);
 }
 
 void do_signal(process_t *p, const struct sigcontext *interrupted)
@@ -1338,7 +1346,7 @@ void do_signal(process_t *p, const struct sigcontext *interrupted)
 		syscall_restart_or_eintr(&p->syscall_frame, 0, 0);
 	if (p->restore_sigmask)
 	{
-		p->signal_mask = p->saved_sigmask;
+		set_current_blocked(p->saved_sigmask);
 		p->restore_sigmask = 0;
 	}
 }

@@ -375,7 +375,7 @@ int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
 void io_temp_sigmask_end(int applied, uint64_t saved_mask)
 {
   if (applied && process_get_current())
-    process_get_current()->signal_mask = saved_mask;
+    set_current_blocked(saved_mask);
 }
 
 int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
