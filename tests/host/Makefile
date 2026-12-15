@@ -49,7 +49,7 @@ TEST_SRCS  = test_runner.c test_example.c \
 	test_mount_prefix_boundary.c \
 	test_backend_mock_contract.c
 TEST_SRCS += test_pmm_banks.c test_boot_memory.c test_no_mmu_policy.c
-TEST_SRCS += test_oom_policy.c
+TEST_SRCS += test_oom_policy.c test_mutex.c
 TEST_SRCS += test_mm_reclaim.c
 TEST_SRCS += test_fd_resource_contract.c
 TEST_SRCS += test_harness_contract.c
@@ -95,6 +95,8 @@ KERNEL_HOST_OBJS += host_syscall_table.o
 KERNEL_HOST_OBJS += host_fd_resource.o
 KERNEL_HOST_OBJS += host_cpu_topology.o
 KERNEL_HOST_OBJS += host_percpu.o
+KERNEL_HOST_OBJS += host_mutex.o host_wait.o \
+	host_registry.o host_registry_lock.o
 KERNEL_HOST_OBJS += host_tlb_sync.o
 KERNEL_HOST_OBJS += host_vbe.o host_fbmem.o host_x86_ioremap.o
 KERNEL_HOST_OBJS += host_fault.o
@@ -162,6 +164,18 @@ host_boot_memory.o: $(KERNEL_ROOT)/mm/boot/boot_memory.c
 	$(KERNEL_CC)
 
 host_vbe.o: host_vbe_seam.c
+	$(KERNEL_CC)
+
+host_mutex.o: $(KERNEL_ROOT)/kernel/locking/mutex.c
+	$(KERNEL_CC)
+
+host_registry.o: $(KERNEL_ROOT)/kernel/process/registry.c
+	$(KERNEL_CC)
+
+host_registry_lock.o: $(KERNEL_ROOT)/kernel/process/registry_lock.c
+	$(KERNEL_CC)
+
+host_wait.o: $(KERNEL_ROOT)/sched/wait.c
 	$(KERNEL_CC)
 
 host_fbmem.o: $(KERNEL_ROOT)/drivers/video/fbmem.c

@@ -436,6 +436,7 @@ KERNEL_OBJS = \
     kernel/boot/cmdline.o \
     kernel/boot/rootfs_base.o \
     kernel/locking/spinlock.o \
+    kernel/locking/mutex.o \
     kernel/process/registry.o \
 	kernel/process/registry_lock.o \
     kernel/process/limits.o \

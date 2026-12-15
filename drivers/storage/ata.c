@@ -22,6 +22,7 @@
 #include <fs/vfs.h>
 #include <asm/io.h>
 #include <ir0/delay.h>
+#include <ir0/mutex.h>
 
 static void ata_reset_drive(uint8_t drive);
 static bool ata_identify_drive(uint8_t drive);
@@ -666,15 +667,23 @@ static bool ata_read_multi_pio(uint8_t drive, uint32_t lba, uint8_t num_sectors,
 	return ata_wait_ready(drive);
 }
 
+/*
+ * One command at a time per channel: master and slave share its registers,
+ * and a PIO transfer is not reentrant. The driver polls (nobody requests
+ * IRQ 14/15), so interrupts stay on and the tick runs during a transfer.
+ */
+static struct mutex ata_channel_mutex[2] = { MUTEX_INIT, MUTEX_INIT };
+
 bool ata_read_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors, void *buffer)
 {
 	uint8_t s;
 	int need_bounce;
-	unsigned long irq_flags;
+	struct mutex *channel;
 	int failed = 0;
 
 	if (!ata_drives_present[drive] || !buffer || num_sectors == 0)
 		return false;
+	channel = &ata_channel_mutex[drive / 2U];
 
 	need_bounce = (((uintptr_t)buffer & 0x1U) != 0U);
 	if (need_bounce && !ata_buffer_align_warned)
@@ -683,11 +692,7 @@ bool ata_read_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors, void *bu
 		ata_emit_classify("ATA_BUFFER_ALIGNMENT_SUSPECT");
 	}
 
-	/*
-	 * PIO command/data is not reentrant. Two tasks exec'ing the same
-	 * binary at once preempted each other mid-DRQ and tore the ELF.
-	 */
-	irq_flags = irq_save();
+	mutex_lock(channel);
 
 	if (!need_bounce && num_sectors > 1)
 	{
@@ -697,7 +702,7 @@ bool ata_read_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors, void *bu
 			ata_emit_classify("ATA_MULTI_SECTOR_PIO");
 		}
 		failed = !ata_read_multi_pio(drive, lba, num_sectors, buffer);
-		irq_restore(irq_flags);
+		mutex_unlock(channel);
 		return !failed;
 	}
 
@@ -729,7 +734,7 @@ bool ata_read_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors, void *bu
 			break;
 		}
 	}
-	irq_restore(irq_flags);
+	mutex_unlock(channel);
 	return !failed;
 }
 
@@ -774,11 +779,12 @@ bool ata_write_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors,
 {
 	uint8_t s;
 	int need_bounce;
-	unsigned long irq_flags;
+	struct mutex *channel;
 	bool ok = false;
 
 	if (!ata_drives_present[drive] || !buffer || num_sectors == 0)
 		return false;
+	channel = &ata_channel_mutex[drive / 2U];
 
 	need_bounce = (((uintptr_t)buffer & 0x1U) != 0U);
 	if (need_bounce && !ata_buffer_align_warned)
@@ -787,7 +793,7 @@ bool ata_write_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors,
 		ata_emit_classify("ATA_BUFFER_ALIGNMENT_SUSPECT");
 	}
 
-	irq_flags = irq_save();
+	mutex_lock(channel);
 
 	/*
 	 * Odd caller buffers: PIO one sector through an aligned bounce.
@@ -859,7 +865,7 @@ bool ata_write_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors,
 	}
 
 out:
-	irq_restore(irq_flags);
+	mutex_unlock(channel);
 	return ok;
 }
 
