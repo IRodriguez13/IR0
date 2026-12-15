@@ -416,6 +416,12 @@ struct k_sigaction;
 int do_sigaction(int sig, const struct k_sigaction *act,
 		 struct k_sigaction *old);
 
+/*
+ * @t stopped, or ended, while its group stops: the parent hears of the stop
+ * when no thread is left to wait for. Registry lock held.
+ */
+void signal_group_stop_check(process_t *t);
+
 /* Mark @sig, without a siginfo, pending for the thread @t; wakes nobody. */
 void signal_raise(process_t *t, int sig);
 /**

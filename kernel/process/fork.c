@@ -671,6 +671,7 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 	process_t *child;
 	pid_t child_pid;
 	uintptr_t child_sp;
+	uint64_t irq_flags;
 
 	if (!parent)
 		return -ESRCH;
@@ -775,6 +776,10 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 		fork_rollback(child, child_pid, 0);
 		return -ENOMEM;
 	}
+	/* A stop that came before the thread was listed is its stop too. */
+	irq_flags = process_registry_lock();
+	child->jobctl_stop_pending = parent->jobctl_stop_pending;
+	process_registry_unlock(irq_flags);
 
 	if (parent->mode == USER_MODE)
 	{

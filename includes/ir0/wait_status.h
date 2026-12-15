@@ -21,6 +21,19 @@
 #define WAIT4_VALID_OPTIONS \
 	(WNOHANG | WUNTRACED | WCONTINUED | __WNOTHREAD | __WALL | __WCLONE)
 
+/* waitid(2) option bits (Linux kernel_waitid()); WSTOPPED is WUNTRACED. */
+#define WAITID_VALID_OPTIONS \
+	(WAIT4_VALID_OPTIONS | WEXITED | WNOWAIT)
+
+/*
+ * A wait that does not ask for exits: waitid(2) without WEXITED. Kernel
+ * only, in a bit neither call accepts from userspace.
+ */
+#define __WNOEXIT	0x00100000
+
+/* Status of a child that SIGCONT let go on. */
+#define WSTATUS_CONTINUED	0xffff
+
 #ifndef WIFEXITED
 #define WIFEXITED(status)   (((status) & 0x7f) == 0)
 #endif

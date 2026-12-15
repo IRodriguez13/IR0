@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "process_internal.h"
+#include <ir0/wait_status.h>
 #include <ir0/ktm/checkpoint.h>
 
 /*
@@ -79,6 +80,8 @@ static process_t *process_exit_notify_locked(process_t *dying)
 		leader = find_task_by_vpid(dying->tgid);
 	}
 	process_wake_group_exec(dying);
+	if (leader)
+		signal_group_stop_check(leader);
 	/* Linux delay_group_leader(): the parent hears when the group is gone. */
 	if (process_lifecycle_exit_reportable(leader))
 		process_notify_parent_of_exit(leader);
@@ -141,18 +144,47 @@ int process_child_wait_status_word(const process_t *child)
 	return process_lifecycle_wait_status(child);
 }
 
+/* __WNOEXIT: waitid(2) without WEXITED, an exit is not what it asks for. */
+static int wait_reports_exit(const process_t *child, int options)
+{
+	return !(options & __WNOEXIT) &&
+	       process_lifecycle_exit_reportable(child);
+}
+
+/*
+ * The stop or continue of @child that a wait with @options reports (Linux
+ * wait_task_stopped(), wait_task_continued()).
+ */
+static int wait_reports_jobctl(const process_t *child, int options)
+{
+	if (process_lifecycle_exit_reportable(child))
+		return 0;
+	return ((options & WUNTRACED) && child->jobctl_stop_sig) ||
+	       ((options & WCONTINUED) && child->jobctl_continued);
+}
+
+static int wait_jobctl_status(const process_t *child)
+{
+	return child->jobctl_stop_sig ? (child->jobctl_stop_sig << 8) | 0x7f
+				      : WSTATUS_CONTINUED;
+}
+
 static int process_wait_prepare_child_wake(const process_t *parent,
 				    const process_t *child, int *status_word)
 {
+	int options;
+
 	if (!parent || !child || !status_word)
 		return -EINVAL;
 	if (!process_wait_child_matches_blocked_target(parent, child))
 		return -ECHILD;
-	if (!process_lifecycle_exit_reportable(child) &&
-	    !(child->jobctl_stop_sig &&
-	      (process_wait_options(parent) & WUNTRACED)))
+	options = process_wait_options(parent);
+	if (wait_reports_exit(child, options))
+		*status_word = process_child_wait_status_word(child);
+	else if (wait_reports_jobctl(child, options))
+		*status_word = wait_jobctl_status(child);
+	else
 		return -EAGAIN;
-	*status_word = process_child_wait_status_word(child);
 	return 0;
 }
 
@@ -170,15 +202,8 @@ void process_wait_wake_blocked_parent(process_t *parent, process_t *child)
 	}
 }
 
-/* A stopped child that a wait with @options reports (Linux wait_task_stopped()). */
-static int wait_reports_stop(const process_t *child, int options)
-{
-	return (options & WUNTRACED) && child->jobctl_stop_sig &&
-	       !process_is_zombie(child);
-}
-
-/* First child of @parent matching @pid whose stop @options report, or NULL. */
-static process_t *wait_find_matching_stop(process_t *parent, pid_t pid,
+/* First child of @parent matching @pid whose stop or continue @options report. */
+static process_t *wait_find_jobctl(process_t *parent, pid_t pid,
 					  int options)
 {
 	process_t *p;
@@ -189,31 +214,33 @@ static process_t *wait_find_matching_stop(process_t *parent, pid_t pid,
 			continue;
 		if (!process_wait_pid_matches_child(pid, parent, p))
 			continue;
-		if (wait_reports_stop(p, options))
+		if (wait_reports_jobctl(p, options))
 			return p;
 	}
 	return NULL;
 }
 
 /*
- * Report @child's stop to the waiting parent once: status (sig << 8) |
- * 0x7f, the child stays. Called with the registry lock held, drops it.
+ * Report the stop or continue of @child to the waiting parent once; the
+ * child stays. Called with the registry lock held, drops it.
  */
-static int wait_report_stop(process_t *child, int *status, uint64_t irq_flags)
+static int wait_report_jobctl(process_t *child, int *status, int options,
+			      uint64_t irq_flags)
 {
-	int status_val = (child->jobctl_stop_sig << 8) | 0x7f;
+	int status_val = wait_jobctl_status(child);
 	pid_t pid = child->task.pid;
 
-	child->jobctl_stop_sig = 0;
+	if (!(options & WNOWAIT))
+	{
+		if (child->jobctl_stop_sig)
+			child->jobctl_stop_sig = 0;
+		else
+			child->jobctl_continued = 0;
+	}
 	process_registry_unlock(irq_flags);
 	process_wait_state_clear(process_get_current());
 	if (status)
-	{
-		if (process_get_current()->mode == KERNEL_MODE)
-			*status = status_val;
-		else if (copy_to_user(status, &status_val, sizeof(int)) != 0)
-			return -EFAULT;
-	}
+		*status = status_val;
 	return pid;
 }
 
@@ -258,8 +285,12 @@ int process_wait(pid_t pid, int *status, int options)
 			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
 
+			/* Linux: a dead child has no news but its exit. */
+			if ((active_opts & __WNOEXIT) &&
+			    process_lifecycle_exit_reportable(p))
+				continue;
 			found_child = 1;
-			if (process_lifecycle_exit_reportable(p)) {
+			if (wait_reports_exit(p, active_opts)) {
 				zombie = p;
 				break;
 			}
@@ -268,10 +299,17 @@ int process_wait(pid_t pid, int *status, int options)
 		if (zombie) {
 			int status_val;
 			pid_t reaped_pid;
-			int ret = 0;
 
 			status_val = process_child_wait_status_word(zombie);
 			reaped_pid = zombie->task.pid;
+			if (active_opts & WNOWAIT)
+			{
+				process_registry_unlock(irq_flags);
+				if (status)
+					*status = status_val;
+				process_wait_state_clear(process_get_current());
+				return reaped_pid;
+			}
 			/* Linux wait_task_zombie(): the reaper inherits the CPU time. */
 			process_get_current()->cutime += zombie->utime + zombie->cutime;
 			process_get_current()->cstime += zombie->stime + zombie->cstime;
@@ -281,29 +319,22 @@ int process_wait(pid_t pid, int *status, int options)
 			process_put_released(zombie);
 			wait_exit_audit_process_wait_reap(reaped_pid, status_val, status);
 
-			/*
-			 * Linux kernel_wait4(): the child is reaped first; a
-			 * status word that cannot be written is then EFAULT.
-			 */
 			if (status)
-			{
-				if (process_get_current()->mode == KERNEL_MODE)
-					*status = status_val;
-				else if (copy_to_user(status, &status_val, sizeof(int)) != 0)
-					ret = -EFAULT;
-			}
+				*status = status_val;
 			process_wait_state_clear(process_get_current());
 			/* The child's SIGCHLD stays pending (Linux wait_task_zombie()). */
-			return ret ? ret : reaped_pid;
+			return reaped_pid;
 		}
 
 		if (!zombie)
 		{
-			process_t *stopped = wait_find_matching_stop(
+			process_t *stopped = wait_find_jobctl(
 				process_get_current(), pid, active_opts);
 
 			if (stopped)
-				return wait_report_stop(stopped, status, irq_flags);
+				return wait_report_jobctl(stopped, status,
+							  active_opts,
+							  irq_flags);
 		}
 
 		if (!found_child)
@@ -335,12 +366,12 @@ int process_wait(pid_t pid, int *status, int options)
 		if (process_get_current()->mode == USER_MODE)
 		{
 			wait_exit_audit_process_wait_block(pid, status);
-			process_wait_state_arm(process_get_current(), pid, active_opts, status);
+			process_wait_state_arm(process_get_current(), pid, active_opts);
 			wait_exit_audit_classify_user_frame("parent-after-wait-arm",
 							    process_get_current());
 		}
 		else
-			process_wait_state_arm(process_get_current(), pid, active_opts, NULL);
+			process_wait_state_arm(process_get_current(), pid, active_opts);
 
 		zombie = NULL;
 		for (p = process_list; p; p = p->next)
@@ -349,7 +380,7 @@ int process_wait(pid_t pid, int *status, int options)
 				continue;
 			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
-			if (process_lifecycle_exit_reportable(p))
+			if (wait_reports_exit(p, active_opts))
 			{
 				zombie = p;
 				break;
@@ -364,7 +395,7 @@ int process_wait(pid_t pid, int *status, int options)
 		 * already reaped (pipeline completes, shell never returns).
 		 */
 		if (!zombie)
-			zombie = wait_find_matching_stop(process_get_current(), pid,
+			zombie = wait_find_jobctl(process_get_current(), pid,
 							 active_opts);
 		if (!zombie)
 			set_current_state(PROCESS_BLOCKED);

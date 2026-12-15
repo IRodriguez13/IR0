@@ -398,7 +398,6 @@ typedef struct process
 	 * a signal handler.
 	 */
 	arch_syscall_frame_t syscall_frame;
-	int *wait_status_ptr;    /* userspace wait4 status word while blocked */
 	/*
 	 * wait4 blocked-syscall contract (D1.17): while blocked in wait4,
 	 * wait_target_pid holds the pid argument:
@@ -412,11 +411,17 @@ typedef struct process
 	int wait_options;
 
 	/*
-	 * Job control (Linux JOBCTL_STOP_*): jobctl_stopped while a stop
-	 * signal holds the task until SIGCONT; jobctl_stop_sig is that stop,
-	 * kept until a wait(WUNTRACED) of the parent reports it once.
+	 * Job control (Linux JOBCTL_STOP_*), under the registry lock. A stop
+	 * signal marks every thread of the group stop_pending; each holds
+	 * itself (stopped) on its way to user mode until SIGCONT. The leader
+	 * keeps what is the group's: group_stop is the signal while threads
+	 * are still to stop, stop_sig and continued what the parent has not
+	 * waited for yet.
 	 */
+	uint8_t jobctl_stop_pending;
 	uint8_t jobctl_stopped;
+	uint8_t jobctl_continued;
+	int jobctl_group_stop;
 	int jobctl_stop_sig;
 
 	/*
@@ -907,9 +912,7 @@ pid_t process_wait_target_pid(const process_t *p);
 void process_wait_target_pid_set(process_t *p, pid_t pid);
 int process_wait_options(const process_t *p);
 void process_wait_options_set(process_t *p, int options);
-int *process_wait_status_ptr_peek(process_t *p);
-void process_wait_status_ptr_set(process_t *p, int *status_ptr);
-void process_wait_state_arm(process_t *p, pid_t pid, int options, int *status_ptr);
+void process_wait_state_arm(process_t *p, pid_t pid, int options);
 void process_wait_state_clear(process_t *p);
 
 /*

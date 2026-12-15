@@ -37,6 +37,8 @@
 #define CLD_EXITED 1
 #define CLD_KILLED 2
 #define CLD_DUMPED 3
+#define CLD_STOPPED 5
+#define CLD_CONTINUED 6
 
 _Static_assert(offsetof(siginfo_t, _sifields) == 16,
 	       "waitid si_pid is the siginfo union");
@@ -953,9 +955,6 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 /* Body of sys_wait4 once pid and options are already the wait4 ABI. */
 static int64_t wait4_reap(pid_t pid, int *status, int options)
 {
-  /* Linux kernel_wait4(): unknown option bits fail before any lookup. */
-  if ((unsigned int)options & ~(unsigned int)WAIT4_VALID_OPTIONS)
-    return -EINVAL;
   /* -INT_MIN is not a process group (kernel_wait4()). */
   if (pid == INT32_MIN)
     return -ESRCH;
@@ -982,6 +981,9 @@ static int64_t wait4_reap(pid_t pid, int *status, int options)
 
 int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
 {
+  int64_t ret;
+  int word = 0;
+
   (void)rusage;
 
   if (!process_get_current())
@@ -994,7 +996,18 @@ int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
     options = (int)process_syscall_arg(process_get_current(), 2);
   }
 
-  return wait4_reap(pid, status, options);
+  /* Linux kernel_wait4(): unknown option bits fail before any lookup. */
+  if ((unsigned int)options & ~(unsigned int)WAIT4_VALID_OPTIONS)
+    return -EINVAL;
+  ret = wait4_reap(pid, &word, options);
+  if (ret <= 0 || !status)
+    return ret;
+  /* The child is reaped first: a bad status pointer is then EFAULT. */
+  if (process_get_current()->mode == KERNEL_MODE)
+    *status = word;
+  else if (copy_to_user(status, &word, sizeof(word)) != 0)
+    return -EFAULT;
+  return ret;
 }
 
 int64_t sys_waitpid(pid_t pid, int *status, int options)
@@ -1003,24 +1016,21 @@ int64_t sys_waitpid(pid_t pid, int *status, int options)
 }
 
 /*
- * sys_waitid — Linux waitid(2) for an exited child.
- * WEXITED is required. WNOHANG is the only other accepted bit: WSTOPPED
- * and WCONTINUED have no stopped state here and return EINVAL.
- * The zombie is reaped by wait4_reap (the body of sys_wait4). Success is
- * 0; the child pid and exit code go into the signal-path siginfo.
- * A null infop still reaps. No matching child is ECHILD, or 0 with WNOHANG.
+ * sys_waitid — Linux waitid(2): the next exit (WEXITED), stop (WSTOPPED) or
+ * continue (WCONTINUED) of a matching child, whichever the options ask for;
+ * WNOWAIT leaves it to be reported again. Success is 0, and the siginfo says
+ * which child and what happened; with WNOHANG and no news it is all zeros.
  */
 int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 		   void *ru)
 {
 	pid_t wait_pid;
 	int wait_opts;
-	int raw;
+	int raw = 0;
 	int child_pid;
 	int child_status;
 	int64_t ret;
 	siginfo_t info;
-	int *slot;
 
 	(void)ru;
 
@@ -1036,10 +1046,9 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 		options = (int)process_syscall_arg(process_get_current(), 3);
 	}
 
-	/* WSTOPPED is WUNTRACED: any bit outside this pair is EINVAL. */
-	if ((unsigned int)options & ~(unsigned int)(WEXITED | WNOHANG))
+	if ((unsigned int)options & ~(unsigned int)WAITID_VALID_OPTIONS)
 		return -EINVAL;
-	if ((options & WEXITED) == 0)
+	if (!(options & (WEXITED | WSTOPPED | WCONTINUED)))
 		return -EINVAL;
 
 	switch (idtype)
@@ -1065,32 +1074,30 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 		return -EINVAL;
 	}
 
-	wait_opts = (options & WNOHANG) ? WNOHANG : 0;
-	/*
-	 * In user mode process_wait copies the raw wait status through a
-	 * user pointer. infop is that slot; the siginfo overwrites it.
-	 * sys_wait4 itself would re-read idtype/infop from the frame, so
-	 * the translated pid and options go to wait4_reap.
-	 */
-	slot = infop ? (int *)(void *)infop : NULL;
-	ret = wait4_reap(wait_pid, slot, wait_opts);
-	if (ret <= 0)
-		return ret;
-	if (!infop)
-		return 0;
-
-	raw = 0;
-	if (process_get_current()->mode == KERNEL_MODE)
-		raw = *slot;
-	else if (copy_from_user(&raw, slot, sizeof(raw)) != 0)
-		return -EFAULT;
+	wait_opts = options & ~WEXITED;
+	if (!(options & WEXITED))
+		wait_opts |= __WNOEXIT;
+	ret = wait4_reap(wait_pid, &raw, wait_opts);
+	if (ret < 0 || !infop)
+		return ret < 0 ? ret : 0;
 
 	memset(&info, 0, sizeof(info));
-	info.si_signo = SIGCHLD;
 	child_pid = (int)ret;
-	if (WIFEXITED(raw))
+	/* WNOHANG and nothing to tell: si_signo and si_pid are 0. */
+	info.si_signo = ret > 0 ? SIGCHLD : 0;
+	if (raw == WSTATUS_CONTINUED)
 	{
-		info.si_code = CLD_EXITED;
+		info.si_code = CLD_CONTINUED;
+		child_status = SIGCONT;
+	}
+	else if ((raw & 0xff) == 0x7f)
+	{
+		info.si_code = CLD_STOPPED;
+		child_status = (raw >> 8) & 0xff;
+	}
+	else if (WIFEXITED(raw))
+	{
+		info.si_code = ret > 0 ? CLD_EXITED : 0;
 		child_status = WEXITSTATUS(raw);
 	}
 	else

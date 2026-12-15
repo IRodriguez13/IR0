@@ -55,34 +55,19 @@ void process_wait_options_set(process_t *p, int options)
 		p->wait_options = options;
 }
 
-int *process_wait_status_ptr_peek(process_t *p)
-{
-	if (!p)
-		return NULL;
-	return p->wait_status_ptr;
-}
-
-void process_wait_status_ptr_set(process_t *p, int *status_ptr)
-{
-	if (p)
-		p->wait_status_ptr = status_ptr;
-}
-
 static void process_wait_state_init(process_t *p)
 {
 	if (!p)
 		return;
-	p->wait_status_ptr = NULL;
 	p->wait_blocked = 0;
 	p->wait_target_pid = 0;
 	p->wait_options = 0;
 }
 
-void process_wait_state_arm(process_t *p, pid_t pid, int options, int *status_ptr)
+void process_wait_state_arm(process_t *p, pid_t pid, int options)
 {
 	if (!p)
 		return;
-	p->wait_status_ptr = status_ptr;
 	p->wait_blocked = 1;
 	p->wait_target_pid = pid;
 	p->wait_options = options;

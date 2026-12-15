@@ -646,10 +646,12 @@ int signal_pending(process_t *p)
 	uint64_t deliverable;
 	int sig;
 
-	if (!p || pending == 0)
+	if (!p)
 		return 0;
-	if (pending & SIGNAL_MASK(SIGKILL))
+	if (p->jobctl_stop_pending || (pending & SIGNAL_MASK(SIGKILL)))
 		return 1;
+	if (pending == 0)
+		return 0;
 
 	deliverable = pending & ~p->signal_mask & ~p->signal_ignored;
 	for (sig = 1; sig <= _NSIG && deliverable; sig++)
@@ -761,6 +763,8 @@ static process_t *signal_live_thread(const process_t *t)
 	return NULL;
 }
 
+static void signal_group_continue(process_t *t);
+
 /* Drop @mask from every thread of @t's group. Registry lock held. */
 static void signal_flush_group(process_t *t, uint64_t mask)
 {
@@ -829,12 +833,7 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 	if (signal_default_stops(sig))
 		signal_flush_group(t, SIGNAL_MASK(SIGCONT));
 	if (sig == SIGCONT)
-	{
-		signal_flush_group(t, SIGNAL_STOP_SET);
-		t->jobctl_stopped = 0;
-		t->jobctl_stop_sig = 0;
-		signal_wake(t, sig);
-	}
+		signal_group_continue(t);
 	if (sig_ignored(t, sig))
 		return 0;
 
@@ -1106,32 +1105,84 @@ static const int signal_default_terminate[] = {
 	SIGABRT, SIGPIPE,
 };
 
-/*
- * do_signal_stop - Take the pending stop signal @sig and stop @p until
- * SIGCONT or SIGKILL (Linux do_signal_stop()). Both under the registry lock
- * its senders hold: a SIGCONT finds the signal pending or the task stopped.
- * The parent learns it twice: SIGCHLD unless its handler has SA_NOCLDSTOP,
- * and a wait(WUNTRACED) asleep on @p wakes.
- */
-static void do_signal_stop(process_t *p, int sig)
+/* Tell the parent of @leader about its stop or continue. Registry lock held. */
+static void notify_parent_cldstop(process_t *leader)
 {
-	process_t *parent;
+	process_t *parent = leader->ppid > 0 ? find_task_by_vpid(leader->ppid)
+					     : NULL;
+
+	if (!parent)
+		return;
+	if (parent->sighand &&
+	    !(parent->sighand->action[SIGCHLD].flags & SA_NOCLDSTOP))
+		(void)send_signal_locked(SIGCHLD, NULL, parent, 1);
+	process_wait_wake_blocked_parent(parent, leader);
+}
+
+void signal_group_stop_check(process_t *t)
+{
+	process_t *leader = find_task_by_vpid(t->tgid);
+	process_t *scan;
+
+	if (!leader || !leader->jobctl_group_stop || process_group_dead(leader))
+		return;
+	for (scan = process_list; scan; scan = scan->next)
+	{
+		if (scan->tgid == t->tgid && !process_is_zombie(scan) &&
+		    !scan->jobctl_stopped)
+			return;
+	}
+	leader->jobctl_stop_sig = leader->jobctl_group_stop;
+	leader->jobctl_group_stop = 0;
+	notify_parent_cldstop(leader);
+}
+
+/*
+ * Take the pending stop signal @sig and start the group's stop. Both under
+ * the registry lock its senders hold: a SIGCONT finds the signal pending or
+ * the threads marked, never neither.
+ */
+static void signal_group_stop(process_t *p, int sig)
+{
+	process_t *leader;
+	process_t *t;
 	siginfo_t info;
 	uint64_t flags = process_registry_lock();
 
-	if (!dequeue_signal(p, sig, &info))
+	leader = find_task_by_vpid(p->tgid);
+	if (leader && dequeue_signal(p, sig, &info))
 	{
-		process_registry_unlock(flags);
-		return;
+		leader->jobctl_group_stop = sig;
+		leader->jobctl_continued = 0;
+		for (t = process_list; t; t = t->next)
+		{
+			if (t->tgid != p->tgid || process_is_zombie(t) ||
+			    t->jobctl_stopped)
+				continue;
+			t->jobctl_stop_pending = 1;
+			if (t != p)
+				signal_wake(t, SIGCONT);
+		}
 	}
-	p->jobctl_stopped = 1;
-	p->jobctl_stop_sig = sig;
-	parent = p->ppid > 0 ? find_task_by_vpid(p->ppid) : NULL;
-	if (parent && parent->sighand &&
-	    !(parent->sighand->action[SIGCHLD].flags & SA_NOCLDSTOP))
-		(void)send_signal_locked(SIGCHLD, NULL, parent, 1);
-	if (parent)
-		process_wait_wake_blocked_parent(parent, p);
+	process_registry_unlock(flags);
+}
+
+/*
+ * do_signal_stop - Hold @p, part of a stopping group, until SIGCONT or
+ * SIGKILL (Linux do_signal_stop()). The last thread to stop tells the
+ * parent: SIGCHLD unless its handler has SA_NOCLDSTOP, and a wait(WUNTRACED)
+ * asleep on the process wakes.
+ */
+static void do_signal_stop(process_t *p)
+{
+	uint64_t flags = process_registry_lock();
+
+	if (p->jobctl_stop_pending)
+	{
+		p->jobctl_stop_pending = 0;
+		p->jobctl_stopped = 1;
+		signal_group_stop_check(p);
+	}
 	process_registry_unlock(flags);
 
 	for (;;)
@@ -1145,6 +1196,36 @@ static void do_signal_stop(process_t *p, int sig)
 	}
 	__set_current_state(PROCESS_RUNNING);
 	p->jobctl_stopped = 0;
+}
+
+/*
+ * SIGCONT for the group of @t (Linux prepare_signal()): stop signals still
+ * pending are gone, and every thread goes on. Registry lock held.
+ */
+static void signal_group_continue(process_t *t)
+{
+	process_t *leader = find_task_by_vpid(t->tgid);
+	process_t *scan;
+	int was_stopped = leader && leader->jobctl_group_stop;
+
+	for (scan = process_list; scan; scan = scan->next)
+	{
+		if (scan->tgid != t->tgid)
+			continue;
+		signal_flush(scan, SIGNAL_STOP_SET);
+		scan->jobctl_stop_pending = 0;
+		if (!scan->jobctl_stopped)
+			continue;
+		was_stopped = 1;
+		scan->jobctl_stopped = 0;
+		signal_wake(scan, SIGCONT);
+	}
+	if (!leader || !was_stopped)
+		return;
+	leader->jobctl_group_stop = 0;
+	leader->jobctl_stop_sig = 0;
+	leader->jobctl_continued = 1;
+	notify_parent_cldstop(leader);
 }
 
 void exit_if_killed(void)
@@ -1194,7 +1275,9 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 	exit_if_killed();
 
 	if (signal_pending_set(p) & SIGNAL_MASK(SIGSTOP))
-		do_signal_stop(p, SIGSTOP);
+		signal_group_stop(p, SIGSTOP);
+	if (p->jobctl_stop_pending)
+		do_signal_stop(p);
 
 	for (i = 0; i < sizeof(signal_default_terminate) /
 			    sizeof(signal_default_terminate[0]); i++)
@@ -1244,7 +1327,8 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 		}
 		if (handler == SIG_DFL && signal_default_stops(sig))
 		{
-			do_signal_stop(p, sig);
+			signal_group_stop(p, sig);
+			do_signal_stop(p);
 			continue;
 		}
 		/* Every other default action terminates (signal(7) Term/Core). */

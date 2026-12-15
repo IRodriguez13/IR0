@@ -93,7 +93,6 @@ static void ktest_wait4_specific_scenario(void)
 	int saved_wait_blocked = process_wait_blocked(process_get_current());
 	pid_t saved_wait_target = process_wait_target_pid(process_get_current());
 	int saved_wait_options = process_wait_options(process_get_current());
-	int *saved_wait_status = process_wait_status_ptr_peek(process_get_current());
 	pid_t pid_a;
 	pid_t pid_b;
 	process_t *child_a;
@@ -137,7 +136,6 @@ static void ktest_wait4_specific_scenario(void)
 		process_wait_blocked_clear(process_get_current());
 	process_wait_target_pid_set(process_get_current(), saved_wait_target);
 	process_wait_options_set(process_get_current(), saved_wait_options);
-	process_wait_status_ptr_set(process_get_current(), saved_wait_status);
 }
 
 void ktest_wait4_specific_reaps_requested_child(void)
@@ -145,15 +143,12 @@ void ktest_wait4_specific_reaps_requested_child(void)
 	int saved_wait_blocked;
 	pid_t saved_wait_target;
 	int saved_wait_options;
-	int *saved_wait_status;
-	int sentinel_status;
 
 	KTEST_BEGIN("wait4_specific_reaps_requested_child");
 
 	saved_wait_blocked = process_wait_blocked(process_get_current());
 	saved_wait_target = process_wait_target_pid(process_get_current());
 	saved_wait_options = process_wait_options(process_get_current());
-	saved_wait_status = process_wait_status_ptr_peek(process_get_current());
 
 	/*
 	 * Install a distinctive wait state and require the scenario to put it
@@ -163,14 +158,12 @@ void ktest_wait4_specific_reaps_requested_child(void)
 	process_wait_blocked_set(process_get_current());
 	process_wait_target_pid_set(process_get_current(), 0x7FFF);
 	process_wait_options_set(process_get_current(), WNOHANG);
-	process_wait_status_ptr_set(process_get_current(), &sentinel_status);
 
 	ktest_wait4_specific_scenario();
 
 	KASSERT_EQ(process_wait_blocked(process_get_current()), 1);
 	KASSERT_EQ(process_wait_target_pid(process_get_current()), 0x7FFF);
 	KASSERT_EQ(process_wait_options(process_get_current()), WNOHANG);
-	KASSERT(process_wait_status_ptr_peek(process_get_current()) == &sentinel_status);
 
 	/* Restore the holder exactly as it was before the test. */
 	if (saved_wait_blocked)
@@ -179,7 +172,6 @@ void ktest_wait4_specific_reaps_requested_child(void)
 		process_wait_blocked_clear(process_get_current());
 	process_wait_target_pid_set(process_get_current(), saved_wait_target);
 	process_wait_options_set(process_get_current(), saved_wait_options);
-	process_wait_status_ptr_set(process_get_current(), saved_wait_status);
 
 	KTEST_END();
 }

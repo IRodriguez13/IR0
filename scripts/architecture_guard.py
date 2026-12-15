@@ -1506,7 +1506,7 @@ def check_signal_resume_retired():
 
 PROCESS_WAIT_FIELD_RE = re.compile(
     r"(?<![.\w])([A-Za-z_][A-Za-z0-9_]*)->"
-    r"(wait_blocked|wait_target_pid|wait_options|wait_status_ptr)\b"
+    r"(wait_blocked|wait_target_pid|wait_options)\b"
 )
 
 PROCESS_WAIT_FIELD_ALLOWLIST = {
