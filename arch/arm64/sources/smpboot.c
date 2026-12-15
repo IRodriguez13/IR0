@@ -101,12 +101,15 @@ void smp_prepare_cpus(void)
 	}
 }
 
-/* First C code on the AP: MMU on, stack is its idle task's. */
+/*
+ * First C code on the AP: MMU on, stack is its idle task's. The per-CPU
+ * area goes in first: logging and locks read it.
+ */
 static void __attribute__((noreturn)) arm64_secondary_start(unsigned int cpu)
 {
+	percpu_init_secondary(cpu);
 	(void)arm64_vbar_early_install();
 	fpu_init();
-	percpu_init_secondary(cpu);
 	secondary_start_kernel();
 }
 

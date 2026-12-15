@@ -134,14 +134,18 @@ void smp_prepare_cpus(void)
 		klog_warn("SMP", "APIC timer calibration failed");
 }
 
-/* First C code on the AP: the trampoline's stack is its idle task's. */
+/*
+ * First C code on the AP: the trampoline's stack is its idle task's. The
+ * per-CPU area goes in right after the GDT reload clears GS, before any
+ * code that may log or take a lock (both read it).
+ */
 static void __attribute__((noreturn)) x86_secondary_entry(unsigned int cpu)
 {
 	gdt_load_secondary(cpu);
+	percpu_init_secondary(cpu);
 	idt_load64();
 	x86_cpu_enable_sse();
 	fpu_init();
-	percpu_init_secondary(cpu);
 	secondary_start_kernel();
 }
 
