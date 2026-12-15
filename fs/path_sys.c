@@ -145,42 +145,21 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
 
   /* Validate device path unless pseudo device was allowed. */
   if (!dev_is_pseudo && (dev_path[0] != '/' || strlen(dev_path) >= VFS_PATH_MAX))
-  {
-    sys_write(STDERR_FILENO, "mount: invalid device path\n", 27);
     return -EINVAL;
-  }
 
   /* Validate mountpoint path */
   if (mount_path[0] != '/' || strlen(mount_path) >= VFS_PATH_MAX)
-  {
-    sys_write(STDERR_FILENO, "mount: invalid mount point\n", 27);
     return -EINVAL;
-  }
 
   /* Check if mountpoint exists and is a directory */
   stat_t st;
   if (vfs_stat(mount_path, &st) < 0)
-  {
-    sys_write(STDERR_FILENO, "mount: mount point does not exist\n", 34);
     return -ENOENT;
-  }
   if (!S_ISDIR(st.st_mode))
-  {
-    sys_write(STDERR_FILENO, "mount: mount point is not a directory\n", 38);
     return -ENOTDIR;
-  }
   rc = vfs_mount(dev_path, mount_path, mount_fstype);
   if (rc < 0)
-  {
-    /* Report specific error (skip noise for expected EBUSY remount attempts). */
-    if (rc != -EBUSY)
-    {
-      sys_write(STDERR_FILENO, "mount: failed to mount ", 22);
-      sys_write(STDERR_FILENO, mount_fstype, strlen(mount_fstype));
-      sys_write(STDERR_FILENO, " filesystem\n", 12);
-    }
     return rc;
-  }
 
   if (flags & IR0_MS_RDONLY)
   {
@@ -243,17 +222,11 @@ int64_t sys_umount(const char *target, int flags)
     return rc;
 
   if (target_resolved[0] != '/' || strlen(target_resolved) >= VFS_PATH_MAX)
-  {
-    sys_write(STDERR_FILENO, "umount: invalid target path\n", 28);
     return -EINVAL;
-  }
 
   stat_t st;
   if (vfs_stat(target_resolved, &st) < 0)
-  {
-    sys_write(STDERR_FILENO, "umount: target path does not exist\n", 35);
     return -ENOENT;
-  }
 
   return vfs_umount(target_resolved);
 }
