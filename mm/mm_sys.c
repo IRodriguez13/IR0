@@ -18,32 +18,70 @@
 #include <ir0/loadavg.h>
 #include <ir0/copy_user.h>
 #include <ir0/mm_port.h>
+#include <ir0/process.h>
 #include <ir0/swap.h>
 #include <string.h>
 
+/* The caller's mm, locked for the call; NULL for a task without one. */
+static mm_struct_t *lock_current_mm(void)
+{
+	process_t *p = process_get_current();
+	mm_struct_t *mm = p ? p->mm : NULL;
+
+	if (mm)
+		mmap_write_lock(mm);
+	return mm;
+}
+
+static void unlock_mm(mm_struct_t *mm)
+{
+	if (mm)
+		mmap_write_unlock(mm);
+}
+
 void *sys_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
-	return mm_mmap(addr, length, prot, flags, fd, offset);
+	mm_struct_t *mm = lock_current_mm();
+	void *ret = mm_mmap(addr, length, prot, flags, fd, offset);
+
+	unlock_mm(mm);
+	return ret;
 }
 
 int sys_munmap(void *addr, size_t length)
 {
-	return mm_munmap(addr, length);
+	mm_struct_t *mm = lock_current_mm();
+	int ret = mm_munmap(addr, length);
+
+	unlock_mm(mm);
+	return ret;
 }
 
 int sys_mprotect(void *addr, size_t len, int prot)
 {
-	return mm_mprotect(addr, len, prot);
+	mm_struct_t *mm = lock_current_mm();
+	int ret = mm_mprotect(addr, len, prot);
+
+	unlock_mm(mm);
+	return ret;
 }
 
 int sys_msync(void *addr, size_t len, int flags)
 {
-	return mm_msync(addr, len, flags);
+	mm_struct_t *mm = lock_current_mm();
+	int ret = mm_msync(addr, len, flags);
+
+	unlock_mm(mm);
+	return ret;
 }
 
 int sys_madvise(void *addr, size_t len, int advice)
 {
-	return mm_madvise(addr, len, advice);
+	mm_struct_t *mm = lock_current_mm();
+	int ret = mm_madvise(addr, len, advice);
+
+	unlock_mm(mm);
+	return ret;
 }
 
 /*

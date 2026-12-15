@@ -227,8 +227,12 @@ void pf_diag_user_segv(process_t *p, uint64_t fault_addr,
 	}
 
 	/* Locate the fault against the address space: heap vs mmap vs neither. */
+	if (p->mm)
 	{
-		struct mmap_region *mr = find_vma(p, fault_addr);
+		struct mmap_region *mr;
+
+		mmap_write_lock(p->mm);
+		mr = find_vma(p, fault_addr);
 
 		/*
 		 * Split across two records: klog_notice_fmt drops arguments
@@ -250,6 +254,7 @@ void pf_diag_user_segv(process_t *p, uint64_t fault_addr,
 					(unsigned long long)(uint64_t)mr->prot,
 					(unsigned long long)(uint64_t)mr->flags,
 					(unsigned long long)(uint64_t)(uintptr_t)mr->hint_addr);
+		mmap_write_unlock(p->mm);
 	}
 }
 

@@ -12,11 +12,9 @@
  * Description: User faults: VMA lookup, anonymous zero pages, not-present and read-protection faults.
  */
 
-#include <ir0/cpu.h>
 #include <ir0/tlb_sync.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/pmm.h>
-#include <ir0/oom.h>
 #include <ir0/paging.h>
 #include <ir0/abi/mmap_contract.h>
 #include <ir0/filemap.h>
@@ -68,8 +66,9 @@ int pf_addr_in_stack(process_t *p, uint64_t fa)
 }
 
 /*
- * Map a zeroed private frame at the page of @addr in @p. Returns 0, or -1
- * when no frame or no page-table slot could be had.
+ * Linux do_anonymous_page (mm/memory.c): map a zeroed private frame at the
+ * page of @addr in @p, for the heap, the stack and anonymous VMAs. Returns 0,
+ * or -1 when no frame or no page-table slot could be had.
  */
 static int pf_map_zero_page(process_t *p, uint64_t addr, uint64_t map_flags)
 {
@@ -86,26 +85,6 @@ static int pf_map_zero_page(process_t *p, uint64_t addr, uint64_t map_flags)
 	}
 	mm_tlb_fix_spurious_page(addr & ~0xFFFUL);
 	return 0;
-}
-
-/*
- * Linux do_anonymous_page (mm/memory.c): install a private zeroed USER leaf.
- * Heap, stack, and anonymous mmap VMAs share this path for !present faults.
- */
-static void pf_demand_zero_page(process_t *current, uint64_t fault_addr,
-				uint64_t map_flags, uint64_t *stack,
-				const struct page_fault_info *info)
-{
-	if (pf_map_zero_page(current, fault_addr, map_flags) == 0)
-		return;
-	/*
-	 * Linux __alloc_pages_slowpath: reclaim, then at most one kill, then
-	 * one retry. Return 0 means a page was freed or another task was
-	 * killed. Killing this task does not return here.
-	 */
-	if (oom_handle_alloc_failure(current, "demand-zero") != 0 ||
-	    pf_map_zero_page(current, fault_addr, map_flags) != 0)
-		pf_user_segv(current, stack, fault_addr, info);
 }
 
 /*
@@ -172,9 +151,9 @@ int pf_fault_in_user(process_t *p, uintptr_t addr, int write)
  * when the page lies past the end of the file. A MAP_PRIVATE page is
  * mapped copy-on-write: a store faults again and takes a private copy.
  */
-static void pf_file_page(process_t *current, struct mmap_region *mr,
-			 const struct page_fault_info *info, uint64_t *stack,
-			 uint64_t fault_addr)
+static enum pf_result pf_file_page(process_t *current, struct mmap_region *mr,
+				   const struct page_fault_info *info,
+				   uint64_t fault_addr)
 {
 	uint64_t va = fault_addr & ~0xFFFULL;
 	uint64_t map_flags = PAGE_USER;
@@ -182,10 +161,7 @@ static void pf_file_page(process_t *current, struct mmap_region *mr,
 
 	if (mr->prot == 0 || (info->write && (mr->prot & 0x2) == 0) ||
 	    (info->exec && (mr->prot & 0x4) == 0))
-	{
-		pf_user_segv(current, stack, fault_addr, info);
-		return;
-	}
+		return PF_SEGV;
 	if ((mr->prot & 0x2) && (mr->flags & IR0_MAP_SHARED)) /* PROT_WRITE */
 		map_flags |= PAGE_RW;
 	else if (mr->prot & 0x2)
@@ -195,103 +171,64 @@ static void pf_file_page(process_t *current, struct mmap_region *mr,
 	if (filemap_get_page(mr->file_id,
 			     mr->pgoff + (va - (uintptr_t)mr->addr) / PAGE_SIZE_4KB,
 			     &phys) != 0)
-	{
-		pf_user_sigbus(current, stack, fault_addr, info);
-		return;
-	}
+		return PF_SIGBUS;
 	if (map_page_in_directory(process_pgd(current), va, phys, map_flags) != 0)
 	{
 		pmm_frame_put(phys);
-		pf_user_segv(current, stack, fault_addr, info);
-		return;
+		return PF_OOM;
 	}
 	if (map_flags & PAGE_EXEC)
 		paging_sync_icache_user(process_pgd(current), va, PAGE_SIZE_4KB);
+	return PF_DONE;
+}
+
+/* Swap the page of @fault_addr back in. */
+static enum pf_result pf_swap_page(process_t *p, uint64_t fault_addr)
+{
+	struct mmap_region *mr = find_vma(p, fault_addr);
+	uint64_t map_flags = PAGE_USER | PAGE_RW;
+
+	if (mr)
+		map_flags = PAGE_USER | ((mr->prot & 0x2) ? PAGE_RW : 0) |
+			    ((mr->prot & 0x4) ? PAGE_EXEC : 0);
+	return ir0_swap_in_page(p->mm, (uintptr_t)fault_addr, map_flags) == 0 ?
+		       PF_DONE : PF_SEGV;
 }
 
 /* User access to a page with no valid descriptor (demand paging, swap-in). */
-void pf_user_not_present(const struct page_fault_info *info, uint64_t *stack,
-			 uint64_t fault_addr)
+enum pf_result pf_user_not_present(const struct page_fault_info *info,
+				   process_t *p, uint64_t fault_addr)
 {
-	process_t *current;
-	int write = info->write;
-	int insn_fetch = info->exec;
+	struct mmap_region *mr;
+	uint64_t map_flags;
+	uint64_t *pte;
 
 	if (!mm_user_va_ok((uintptr_t)fault_addr, 1))
-	{
-		current = process_get_current();
-		if (current)
-			pf_user_segv(current, stack, fault_addr, info);
-		return;
-	}
-
-	current = process_get_current();
-	if (!current || !process_pgd(current))
-		return;
-
-	{
-		uint64_t *swap_pte;
-		uint64_t map_flags = PAGE_USER | PAGE_RW;
-		struct mmap_region *swap_mr;
-
-		swap_pte = paging_get_pte(process_pgd(current),
-					  (uintptr_t)(fault_addr & ~0xFFFULL));
-		if (swap_pte && mm_pte_is_swap(*swap_pte))
-		{
-			swap_mr = find_vma(current, fault_addr);
-			if (swap_mr)
-			{
-				map_flags = PAGE_USER;
-				if (swap_mr->prot & 0x2)
-					map_flags |= PAGE_RW;
-				if (swap_mr->prot & 0x4)
-					map_flags |= PAGE_EXEC;
-			}
-			if (ir0_swap_in_page(current,
-					     (uintptr_t)fault_addr,
-					     map_flags) == 0)
-				return;
-			pf_user_segv(current, stack, fault_addr, info);
-			return;
-		}
-	}
-
-	{
-		struct mmap_region *mr = find_vma(current, fault_addr);
-		uint64_t map_flags;
-
-		if (mr && mr->file_id != 0)
-		{
-			pf_file_page(current, mr, info, stack, fault_addr);
-			return;
-		}
-		map_flags = pf_anon_leaf_flags(current, mr, fault_addr, write,
-					       insn_fetch);
-		if (map_flags == 0)
-		{
-			pf_user_segv(current, stack, fault_addr, info);
-			return;
-		}
-		pf_demand_zero_page(current, fault_addr, map_flags, stack, info);
-	}
+		return PF_SEGV;
+	pte = paging_get_pte(process_pgd(p), (uintptr_t)(fault_addr & ~0xFFFULL));
+	if (pte && mm_pte_is_swap(*pte))
+		return pf_swap_page(p, fault_addr);
+	mr = find_vma(p, fault_addr);
+	if (mr && mr->file_id != 0)
+		return pf_file_page(p, mr, info, fault_addr);
+	map_flags = pf_anon_leaf_flags(p, mr, fault_addr, info->write,
+				       info->exec);
+	if (map_flags == 0)
+		return PF_SEGV;
+	return pf_map_zero_page(p, fault_addr, map_flags) == 0 ? PF_DONE : PF_OOM;
 }
 
 /*
  * Read fault on a present leaf. A supervisor leaf is a hole of the process:
- * the not-present path decides from the VMA. 0 when the page is the
- * process's own, so the access broke its protection.
+ * the not-present path decides from the VMA. Otherwise the page is the
+ * process's own and the access broke its protection.
  */
-int pf_user_read_present(const struct page_fault_info *info, uint64_t *stack,
-			 uint64_t fault_addr)
+enum pf_result pf_user_read_present(const struct page_fault_info *info,
+				    process_t *p, uint64_t fault_addr)
 {
-	process_t *current = process_get_current();
-	uint64_t *pte;
+	uint64_t *pte = paging_get_pte(process_pgd(p), fault_addr & ~0xFFFUL);
 
-	if (!current || !process_pgd(current))
-		return 1;
-	pte = paging_get_pte(process_pgd(current), fault_addr & ~0xFFFUL);
 	if (pte && pte_user_page(*pte))
-		return 0;
-	pf_user_not_present(info, stack, fault_addr);
-	return 1;
+		return PF_SEGV;
+	return pf_user_not_present(info, p, fault_addr);
 }

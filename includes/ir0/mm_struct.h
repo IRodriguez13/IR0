@@ -22,6 +22,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <ir0/mutex.h>
 #include <ir0/refcount.h>
 #include <ir0/types.h>
 
@@ -60,6 +61,7 @@ struct mm_exec_image
 typedef struct mm_struct
 {
 	refcount_t refcount;
+	struct mutex mmap_lock;
 	uint64_t *page_directory;
 	uint8_t owns_tables;
 	struct mmap_region *mmap_list;
@@ -73,6 +75,27 @@ typedef struct mm_struct
 
 /* Allocate empty mm (refcount=1). Returns NULL on OOM. */
 mm_struct_t *mm_create(void);
+
+/*
+ * The VMA list, the user page tables and the cursors below change and are
+ * walked under mmap_lock (Linux mmap_write_lock(); there is no shared mode).
+ * The page fault handler and the copies to and from user space take it, so
+ * its holder must do neither. Order: the fs-op lock goes inside it.
+ */
+static inline void mmap_write_lock(mm_struct_t *mm)
+{
+	mutex_lock(&mm->mmap_lock);
+}
+
+static inline int mmap_write_trylock(mm_struct_t *mm)
+{
+	return mutex_trylock(&mm->mmap_lock);
+}
+
+static inline void mmap_write_unlock(mm_struct_t *mm)
+{
+	mutex_unlock(&mm->mmap_lock);
+}
 
 /* Bump refcount. Returns mm or NULL. */
 mm_struct_t *mm_get(mm_struct_t *mm);

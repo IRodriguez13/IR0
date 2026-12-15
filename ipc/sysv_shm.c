@@ -57,6 +57,8 @@ struct shm_seg
 
 static struct shm_seg g_shm[SHM_MAX];
 static int g_next_id = 1;
+/* The segments and their attach slots; taken inside an mmap_lock. */
+static DEFINE_MUTEX(shm_lock);
 
 
 static struct shm_seg *shm_by_id(int shmid)
@@ -123,13 +125,11 @@ static void shm_detach_at(struct shm_seg *s, int ai)
 	shm_try_destroy(s);
 }
 
-void sysv_shm_detach_process(struct process *proc)
+static void shm_detach_locked(struct process *proc)
 {
 	int i;
 	int ai;
 
-	if (!proc)
-		return;
 	for (i = 0; i < SHM_MAX; i++)
 	{
 		struct shm_seg *s = &g_shm[i];
@@ -145,6 +145,21 @@ void sysv_shm_detach_process(struct process *proc)
 			shm_detach_at(s, ai);
 		}
 	}
+}
+
+void sysv_shm_detach_process(struct process *proc)
+{
+	mm_struct_t *mm = proc ? proc->mm : NULL;
+
+	if (!proc)
+		return;
+	if (mm)
+		mmap_write_lock(mm);
+	mutex_lock(&shm_lock);
+	shm_detach_locked(proc);
+	mutex_unlock(&shm_lock);
+	if (mm)
+		mmap_write_unlock(mm);
 }
 
 /*
@@ -214,7 +229,7 @@ static int shm_fork_one(struct shm_seg *s, const struct shm_attach *src,
 	return 0;
 }
 
-int sysv_shm_fork(struct process *parent, struct process *child)
+static int do_shm_fork(struct process *parent, struct process *child)
 {
 	int i;
 	int ai;
@@ -242,7 +257,7 @@ int sysv_shm_fork(struct process *parent, struct process *child)
 			rc = shm_fork_one(s, &s->attaches[ai], child);
 			if (rc < 0)
 			{
-				sysv_shm_detach_process(child);
+				shm_detach_locked(child);
 				return rc;
 			}
 		}
@@ -250,7 +265,17 @@ int sysv_shm_fork(struct process *parent, struct process *child)
 	return 0;
 }
 
-int64_t sys_shmget(int key, size_t size, int shmflg)
+int sysv_shm_fork(struct process *parent, struct process *child)
+{
+	int ret;
+
+	mutex_lock(&shm_lock);
+	ret = do_shm_fork(parent, child);
+	mutex_unlock(&shm_lock);
+	return ret;
+}
+
+static int64_t do_shmget(int key, size_t size, int shmflg)
 {
 	int i;
 	struct shm_seg *free_slot = NULL;
@@ -317,7 +342,17 @@ int64_t sys_shmget(int key, size_t size, int shmflg)
 	return free_slot->id;
 }
 
-int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
+int64_t sys_shmget(int key, size_t size, int shmflg)
+{
+	int64_t ret;
+
+	mutex_lock(&shm_lock);
+	ret = do_shmget(key, size, shmflg);
+	mutex_unlock(&shm_lock);
+	return ret;
+}
+
+static int64_t do_shmat(int shmid, const void *shmaddr, int shmflg)
 {
 	struct shm_seg *s;
 	uintptr_t va;
@@ -378,7 +413,22 @@ int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
 	return -ENOSPC;
 }
 
-int64_t sys_shmdt(const void *shmaddr)
+int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
+{
+	process_t *p = process_get_current();
+	int64_t ret;
+
+	if (!p || !p->mm)
+		return -ESRCH;
+	mmap_write_lock(p->mm);
+	mutex_lock(&shm_lock);
+	ret = do_shmat(shmid, shmaddr, shmflg);
+	mutex_unlock(&shm_lock);
+	mmap_write_unlock(p->mm);
+	return ret;
+}
+
+static int64_t do_shmdt(const void *shmaddr)
 {
 	uintptr_t va = (uintptr_t)shmaddr;
 	int i;
@@ -407,10 +457,25 @@ int64_t sys_shmdt(const void *shmaddr)
 	return -EINVAL;
 }
 
-int64_t sys_shmctl(int shmid, int cmd, void *buf)
+int64_t sys_shmdt(const void *shmaddr)
+{
+	process_t *p = process_get_current();
+	int64_t ret;
+
+	if (!p || !p->mm)
+		return -ESRCH;
+	mmap_write_lock(p->mm);
+	mutex_lock(&shm_lock);
+	ret = do_shmdt(shmaddr);
+	mutex_unlock(&shm_lock);
+	mmap_write_unlock(p->mm);
+	return ret;
+}
+
+/* shmctl(2) with shm_lock held; IPC_STAT fills @st. */
+static int64_t do_shmctl(int shmid, int cmd, struct ir0_shmid_ds *st)
 {
 	struct shm_seg *s = shm_by_id(shmid);
-	struct ir0_shmid_ds st;
 
 	if (!s)
 		return -EINVAL;
@@ -422,22 +487,32 @@ int64_t sys_shmctl(int shmid, int cmd, void *buf)
 	}
 	if (cmd == IR0_IPC_STAT)
 	{
-		if (!buf)
-			return -EFAULT;
-		memset(&st, 0, sizeof(st));
-		st.shm_segsz = s->npages * PAGE_SZ;
-		st.shm_nattch = s->nattch;
-		st.shm_perm_mode = s->mode;
-		st.shm_cpid = s->cpid;
-		st.shm_lpid = s->lpid;
-		st.shm_atime = s->atime;
-		st.shm_dtime = s->dtime;
-		st.shm_ctime = s->ctime;
-		st.shm_uid = s->uid;
-		st.shm_gid = s->gid;
-		if (copy_to_user(buf, &st, sizeof(st)) != 0)
-			return -EFAULT;
+		memset(st, 0, sizeof(*st));
+		st->shm_segsz = s->npages * PAGE_SZ;
+		st->shm_nattch = s->nattch;
+		st->shm_perm_mode = s->mode;
+		st->shm_cpid = s->cpid;
+		st->shm_lpid = s->lpid;
+		st->shm_atime = s->atime;
+		st->shm_dtime = s->dtime;
+		st->shm_ctime = s->ctime;
+		st->shm_uid = s->uid;
+		st->shm_gid = s->gid;
 		return 0;
 	}
 	return -EINVAL;
+}
+
+int64_t sys_shmctl(int shmid, int cmd, void *buf)
+{
+	struct ir0_shmid_ds st;
+	int64_t ret;
+
+	mutex_lock(&shm_lock);
+	ret = do_shmctl(shmid, cmd, &st);
+	mutex_unlock(&shm_lock);
+	if (ret == 0 && cmd == IR0_IPC_STAT &&
+	    (!buf || copy_to_user(buf, &st, sizeof(st)) != 0))
+		return -EFAULT;
+	return ret;
 }

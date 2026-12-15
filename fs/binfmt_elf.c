@@ -1888,6 +1888,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     size_t total_frames_after = 0;
     size_t used_frames_after = 0;
     struct exec_setid setid;
+    int map_rc;
 
     if (!proc || proc->mode != USER_MODE || !path)
     {
@@ -2140,6 +2141,8 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
      * the address space is discarded. A failed exec returns above this.
      */
     sysv_shm_detach_process(proc);
+    /* A reader of /proc on another CPU may have a reference to this mm. */
+    mmap_write_lock(proc->mm);
 
     {
         size_t used_after_unmap = 0;
@@ -2190,8 +2193,11 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
 			     USER_STACK_SIZE);
 
-    if (map_user_region_in_directory(process_pgd(proc), process_stack_start(proc),
-                                     process_stack_size(proc), PAGE_RW) != 0)
+    map_rc = map_user_region_in_directory(process_pgd(proc),
+                                      process_stack_start(proc),
+                                      process_stack_size(proc), PAGE_RW);
+    mmap_write_unlock(proc->mm);
+    if (map_rc != 0)
     {
         kfree(file_data);
         exec_fail_kill(proc, 127, "map_stack_fail");

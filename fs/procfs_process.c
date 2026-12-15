@@ -190,6 +190,8 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->mm = get_task_mm(proc);
 	if (snap->mm)
 	{
+		/* Until the release: the readers walk the VMAs and the tables. */
+		mmap_write_lock(snap->mm);
 		snap->heap_start = snap->mm->heap_start;
 		snap->heap_end = snap->mm->heap_end;
 		snap->stack_start = snap->mm->stack_start;
@@ -214,6 +216,7 @@ static void proc_fs_snap_release(proc_fs_snap_t *snap)
 	if (!snap->mm)
 		return;
 
+	mmap_write_unlock(snap->mm);
 	mm_put(snap->mm);
 	snap->mm = NULL;
 }

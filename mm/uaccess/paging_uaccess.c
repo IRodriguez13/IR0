@@ -13,7 +13,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/copy_user.h>
-#include <ir0/cpu.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/tlb_sync.h>
 #include <ir0/pmm.h>
@@ -43,15 +42,12 @@ int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
 	uintptr_t old_phys;
 	uintptr_t new_phys;
 	uint64_t map_flags;
-	unsigned long irq_flags;
 
 	if (!root)
 		return -1;
-	irq_flags = irq_save();
 	pte = paging_get_pte(root, page);
 	if (!pte || !pte_present(*pte) || !pte_cow(*pte) || !pte_user(*pte))
 	{
-		irq_restore(irq_flags);
 		return -1;
 	}
 	entry = *pte;
@@ -59,9 +55,13 @@ int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
 	new_phys = mm_alloc_frame(MM_ALLOC_ATOMIC);
 	if (!new_phys)
 	{
-		irq_restore(irq_flags);
 		return -1;
 	}
+	/*
+	 * Always a copy, never the shared frame promoted in place: its other
+	 * users may be in an mm this lock says nothing about. The entry keeps
+	 * its reference to the old frame until the new one is mapped.
+	 */
 	paging_copy_phys_page(new_phys, old_phys);
 	map_flags = mm_pte_mapping_flags(entry) | PAGE_USER;
 	map_flags &= ~(PAGE_COW | PAGE_GLOBAL | PAGE_RW);
@@ -72,13 +72,32 @@ int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
 	if (map_page_in_directory(root, page, new_phys, map_flags) != 0)
 	{
 		pmm_free_frame(new_phys);
-		irq_restore(irq_flags);
 		return -1;
 	}
 	if (map_flags & PAGE_EXEC)
 		paging_sync_icache_user(root, page, PAGE_SIZE_4KB);
-	irq_restore(irq_flags);
 	return 0;
+}
+
+/*
+ * Lock the mm @root belongs to, so a page stays mapped while it is copied.
+ * NULL when it is not the caller's: an image execve builds or a child that
+ * has not run, which no other task touches.
+ */
+static mm_struct_t *uaccess_lock(address_space_root_t root)
+{
+	process_t *p = process_get_current();
+
+	if (!p || !p->mm || process_pgd(p) != root)
+		return NULL;
+	mmap_write_lock(p->mm);
+	return p->mm;
+}
+
+static void uaccess_unlock(mm_struct_t *mm)
+{
+	if (mm)
+		mmap_write_unlock(mm);
 }
 
 static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
@@ -140,15 +159,21 @@ int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
         uintptr_t phys;
         size_t off;
         size_t chunk;
+        mm_struct_t *mm;
 
+        mm = uaccess_lock(root);
         if (paging_resolve_user_page(root, page, 1, &phys) != 0)
+        {
+            uaccess_unlock(mm);
             return -EFAULT;
+        }
         off = dst & (uintptr_t)PAGE_OFFSET_MASK;
         chunk = (size_t)(PAGE_SIZE_4KB - off);
         if (chunk > n)
             chunk = n;
 
         memcpy((char *)phys_to_virt(phys) + off, s, chunk);
+        uaccess_unlock(mm);
         dst += chunk;
         s += chunk;
         n -= chunk;
@@ -173,15 +198,21 @@ int copy_from_user_mm(address_space_root_t root, uintptr_t src, void *dst,
         uintptr_t phys;
         size_t off;
         size_t chunk;
+        mm_struct_t *mm;
 
+        mm = uaccess_lock(root);
         if (paging_resolve_user_page(root, page, 0, &phys) != 0)
+        {
+            uaccess_unlock(mm);
             return -EFAULT;
+        }
         off = src & (uintptr_t)PAGE_OFFSET_MASK;
         chunk = (size_t)(PAGE_SIZE_4KB - off);
         if (chunk > n)
             chunk = n;
 
         memcpy(d, (const char *)phys_to_virt(phys) + off, chunk);
+        uaccess_unlock(mm);
         src += chunk;
         d += chunk;
         n -= chunk;
@@ -203,15 +234,21 @@ int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n)
         uintptr_t phys;
         size_t off;
         size_t chunk;
+        mm_struct_t *mm;
 
+        mm = uaccess_lock(root);
         if (paging_resolve_user_page(root, page, 1, &phys) != 0)
+        {
+            uaccess_unlock(mm);
             return -EFAULT;
+        }
         off = dst & (uintptr_t)PAGE_OFFSET_MASK;
         chunk = (size_t)(PAGE_SIZE_4KB - off);
         if (chunk > n)
             chunk = n;
 
         memset((char *)phys_to_virt(phys) + off, 0, chunk);
+        uaccess_unlock(mm);
         dst += chunk;
         n -= chunk;
     }

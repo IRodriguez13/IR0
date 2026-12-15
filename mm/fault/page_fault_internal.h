@@ -25,12 +25,18 @@ int pf_addr_in_stack(process_t *p, uint64_t fa);
 /* Fault in a not-present anonymous page for a user copy (0 = mapped). */
 int pf_fault_in_user(process_t *p, uintptr_t addr, int write);
 
-/* Deliver SIGSEGV, or kill the task when no handler takes it (page_fault.c). */
-void pf_user_segv(process_t *p, uint64_t *stack, uint64_t fault_addr,
-		  const struct page_fault_info *info);
-/* SIGBUS (BUS_ADRERR) for an access past the end of a mapped file. */
-void pf_user_sigbus(process_t *p, uint64_t *stack, uint64_t fault_addr,
-		    const struct page_fault_info *info);
+/*
+ * What became of a user fault (Linux vm_fault_t). The fault classes run under
+ * mmap_lock; mm_page_fault_handle() drops it before it acts on the result,
+ * since a signal may end the task and reclaim takes the lock of other mms.
+ */
+enum pf_result
+{
+	PF_DONE,	/* the access runs again */
+	PF_SEGV,
+	PF_SIGBUS,	/* past the end of a mapped file */
+	PF_OOM,
+};
 
 /*
  * Diagnostic hooks (mm/diag.c). They only report; the fault policy above
@@ -45,11 +51,11 @@ void pf_diag_kernel_uaccess(const struct ir0_fault *fault, unsigned int pid,
 void pf_diag_kernel_fault(const struct ir0_fault *fault,
 			  const struct page_fault_info *info, unsigned int pid);
 
-/* Fault classes, called by mm_page_fault_handle(). */
-void pf_user_not_present(const struct page_fault_info *info, uint64_t *stack,
-			 uint64_t fault_addr);
-int pf_user_read_present(const struct page_fault_info *info, uint64_t *stack,
-			 uint64_t fault_addr);
-void pf_user_write_present(const struct page_fault_info *info,
-			   uint64_t *stack, uint64_t fault_addr);
+/* Fault classes of a user access by @p, called by mm_page_fault_handle(). */
+enum pf_result pf_user_not_present(const struct page_fault_info *info,
+				   process_t *p, uint64_t fault_addr);
+enum pf_result pf_user_read_present(const struct page_fault_info *info,
+				    process_t *p, uint64_t fault_addr);
+enum pf_result pf_user_write_present(const struct page_fault_info *info,
+				     process_t *p, uint64_t fault_addr);
 void pf_kernel_fault(const struct page_fault_info *info, uint64_t fault_addr);

@@ -21,6 +21,8 @@
 static uintptr_t g_emergency[2];
 static uint8_t g_emergency_used[2];
 static uintptr_t g_bounce_phys;
+/* The bounce page and the emergency frames; inside an mmap_lock. */
+static DEFINE_MUTEX(swap_io_lock);
 
 static uintptr_t alloc_frame_or_reserve(void)
 {
@@ -87,7 +89,7 @@ int ir0_swap_drop_pte(uint64_t pte)
 	return ir0_swap_slot_put(type, offset);
 }
 
-static int ir0_swap_out_page(process_t *proc, uintptr_t va)
+static int swap_out_page(mm_struct_t *mm, uintptr_t va)
 {
 	uint64_t *pte;
 	uintptr_t phys;
@@ -96,13 +98,13 @@ static int ir0_swap_out_page(process_t *proc, uintptr_t va)
 	uint64_t present;
 	int rc;
 
-	if (!proc || !process_pgd(proc))
+	if (!mm->page_directory)
 		return -EINVAL;
 	ensure_bounce();
 	if (!g_bounce_phys)
 		return -ENOMEM;
 	va &= ~(uintptr_t)(PAGE_SIZE_4KB - 1U);
-	pte = paging_get_pte(process_pgd(proc), va);
+	pte = paging_get_pte(mm->page_directory, va);
 	/* A PROT_NONE page would come back accessible: keep it resident. */
 	if (!pte || !mm_pte_present(*pte) || !pte_user(*pte) ||
 	    pte_protnone(*pte))
@@ -120,7 +122,7 @@ static int ir0_swap_out_page(process_t *proc, uintptr_t va)
 	 */
 	present = *pte;
 	*pte = mm_make_swap_pte(type, offset);
-	mm_tlb_sync_page(process_pgd(proc), va);
+	mm_tlb_sync_page(mm->page_directory, va);
 	paging_copy_phys_page(g_bounce_phys, phys);
 	rc = ir0_swap_write_page(type, offset, phys_to_virt(g_bounce_phys));
 	if (rc < 0)
@@ -134,7 +136,7 @@ static int ir0_swap_out_page(process_t *proc, uintptr_t va)
 	return 0;
 }
 
-int ir0_swap_in_page(process_t *proc, uintptr_t va, uint64_t map_flags)
+static int swap_in_page(mm_struct_t *mm, uintptr_t va, uint64_t map_flags)
 {
 	uint64_t *pte;
 	unsigned type;
@@ -142,13 +144,13 @@ int ir0_swap_in_page(process_t *proc, uintptr_t va, uint64_t map_flags)
 	uintptr_t frame;
 	int rc;
 
-	if (!proc || !process_pgd(proc))
+	if (!mm->page_directory)
 		return -EINVAL;
 	ensure_bounce();
 	if (!g_bounce_phys)
 		return -ENOMEM;
 	va &= ~(uintptr_t)(PAGE_SIZE_4KB - 1U);
-	pte = paging_get_pte(process_pgd(proc), va);
+	pte = paging_get_pte(mm->page_directory, va);
 	if (!pte || !mm_pte_is_swap(*pte))
 		return -ENOENT;
 	mm_pte_swap_decode(*pte, &type, &offset);
@@ -161,19 +163,39 @@ int ir0_swap_in_page(process_t *proc, uintptr_t va, uint64_t map_flags)
 	paging_copy_phys_page(frame, g_bounce_phys);
 	if (map_flags == 0)
 		map_flags = PAGE_USER | PAGE_RW;
-	rc = map_page_in_directory(process_pgd(proc), va, frame, map_flags);
+	rc = map_page_in_directory(mm->page_directory, va, frame, map_flags);
 	if (rc < 0)
 	{
 		free_frame_or_reserve(frame);
 		return rc;
 	}
 	(void)ir0_swap_slot_put(type, offset);
-	mm_tlb_sync_page(process_pgd(proc), va);
+	mm_tlb_sync_page(mm->page_directory, va);
 	ir0_swap_count_page(1);
 	return 0;
 }
 
-static int try_range(process_t *proc, uintptr_t start, uintptr_t end,
+int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uint64_t map_flags)
+{
+	int ret;
+
+	mutex_lock(&swap_io_lock);
+	ret = swap_in_page(mm, va, map_flags);
+	mutex_unlock(&swap_io_lock);
+	return ret;
+}
+
+static int ir0_swap_out_page(mm_struct_t *mm, uintptr_t va)
+{
+	int ret;
+
+	mutex_lock(&swap_io_lock);
+	ret = swap_out_page(mm, va);
+	mutex_unlock(&swap_io_lock);
+	return ret;
+}
+
+static int try_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
 		     int swap_in, unsigned want_type, uint64_t *reclaimed)
 {
 	uintptr_t va;
@@ -183,7 +205,7 @@ static int try_range(process_t *proc, uintptr_t start, uintptr_t end,
 	start &= ~(uintptr_t)(PAGE_SIZE_4KB - 1U);
 	for (va = start; va < end; va += PAGE_SIZE_4KB)
 	{
-		uint64_t *pte = paging_get_pte(process_pgd(proc), va);
+		uint64_t *pte = paging_get_pte(mm->page_directory, va);
 
 		if (!pte)
 			continue;
@@ -197,7 +219,7 @@ static int try_range(process_t *proc, uintptr_t start, uintptr_t end,
 			mm_pte_swap_decode(*pte, &type, &off);
 			if (want_type != (unsigned)-1 && type != want_type)
 				continue;
-			if (ir0_swap_in_page(proc, va, PAGE_USER | PAGE_RW) == 0)
+			if (ir0_swap_in_page(mm, va, PAGE_USER | PAGE_RW) == 0)
 			{
 				if (reclaimed)
 					(*reclaimed)++;
@@ -205,7 +227,7 @@ static int try_range(process_t *proc, uintptr_t start, uintptr_t end,
 			}
 		}
 		else if (mm_pte_present(*pte) && pte_user(*pte) &&
-			 ir0_swap_out_page(proc, va) == 0)
+			 ir0_swap_out_page(mm, va) == 0)
 		{
 			if (reclaimed)
 				(*reclaimed)++;
@@ -215,28 +237,28 @@ static int try_range(process_t *proc, uintptr_t start, uintptr_t end,
 	return 0;
 }
 
-static int walk_process(process_t *proc, int swap_in, unsigned want_type,
+static int walk_mm(mm_struct_t *mm, int swap_in, unsigned want_type,
 			uint64_t *reclaimed)
 {
 	struct mmap_region *r;
 	uintptr_t stack_lo;
 	uintptr_t stack_hi;
 
-	if (!proc || !process_pgd(proc))
+	if (!mm->page_directory)
 		return 0;
-	if (try_range(proc, (uintptr_t)process_heap_start(proc),
-		      (uintptr_t)process_heap_end(proc), swap_in, want_type,
+	if (try_range(mm, (uintptr_t)mm->heap_start,
+		      (uintptr_t)mm->heap_end, swap_in, want_type,
 		      reclaimed))
 		return 1;
-	stack_lo = (uintptr_t)process_stack_start(proc);
-	stack_hi = stack_lo + (uintptr_t)process_stack_size(proc);
-	if (try_range(proc, stack_lo, stack_hi, swap_in, want_type, reclaimed))
+	stack_lo = (uintptr_t)mm->stack_start;
+	stack_hi = stack_lo + (uintptr_t)mm->stack_size;
+	if (try_range(mm, stack_lo, stack_hi, swap_in, want_type, reclaimed))
 		return 1;
-	for (r = process_mmap_list(proc); r; r = r->next)
+	for (r = mm->mmap_list; r; r = r->next)
 	{
 		if ((r->flags & IR0_MAP_ANONYMOUS) == 0)
 			continue;
-		if (try_range(proc, (uintptr_t)r->addr,
+		if (try_range(mm, (uintptr_t)r->addr,
 			      (uintptr_t)r->addr + r->length, swap_in, want_type,
 			      reclaimed))
 			return 1;
@@ -244,9 +266,38 @@ static int walk_process(process_t *proc, int swap_in, unsigned want_type,
 	return 0;
 }
 
+/*
+ * The address space of the task with the lowest pid above *@pid, locked and
+ * referenced, or NULL after the last one. One whose lock is taken is passed
+ * over: reclaim may run in a task that already holds its own.
+ */
+static mm_struct_t *swap_next_mm(pid_t *pid)
+{
+	mm_struct_t *mm;
+	process_t *p;
+
+	while ((p = find_get_next_task(*pid)) != NULL)
+	{
+		*pid = p->task.pid;
+		mm = get_task_mm(p);
+		put_task_struct(p);
+		if (mm && mmap_write_trylock(mm))
+			return mm;
+		mm_put(mm);
+	}
+	return NULL;
+}
+
+static void swap_put_mm(mm_struct_t *mm)
+{
+	mmap_write_unlock(mm);
+	mm_put(mm);
+}
+
 int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
 {
-	process_t *p;
+	mm_struct_t *mm;
+	pid_t pid = 0;
 	uint64_t got = 0;
 
 	if (!reclaimed)
@@ -255,11 +306,11 @@ int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
 	if (ir0_swap_area_count() == 0)
 		return -ENOSPC;
 	ensure_bounce();
-	p = process_list;
-	while (p && got < target)
+	while (got < target && (mm = swap_next_mm(&pid)) != NULL)
 	{
-		if (walk_process(p, 0, (unsigned)-1, &got) == 0)
-			p = p->next;
+		while (got < target && walk_mm(mm, 0, (unsigned)-1, &got))
+			;
+		swap_put_mm(mm);
 	}
 	*reclaimed = got;
 	return got > 0 ? 0 : -ENOSPC;
@@ -267,7 +318,8 @@ int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
 
 int ir0_swap_drain_area(unsigned type)
 {
-	process_t *p;
+	mm_struct_t *mm;
+	pid_t pid;
 	unsigned rounds = 0;
 	uint64_t dummy;
 
@@ -275,13 +327,13 @@ int ir0_swap_drain_area(unsigned type)
 	{
 		int progress = 0;
 
-		p = process_list;
-		while (p)
+		pid = 0;
+		while ((mm = swap_next_mm(&pid)) != NULL)
 		{
 			dummy = 0;
-			if (walk_process(p, 1, type, &dummy))
+			if (walk_mm(mm, 1, type, &dummy))
 				progress = 1;
-			p = p->next;
+			swap_put_mm(mm);
 		}
 		if (!progress)
 			break;
@@ -304,16 +356,9 @@ int ir0_swap_drop_pte(uint64_t pte)
 	return 0;
 }
 
-int ir0_swap_out_page(process_t *proc, uintptr_t va)
+int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uint64_t map_flags)
 {
-	(void)proc;
-	(void)va;
-	return -ENOSYS;
-}
-
-int ir0_swap_in_page(process_t *proc, uintptr_t va, uint64_t map_flags)
-{
-	(void)proc;
+	(void)mm;
 	(void)va;
 	(void)map_flags;
 	return -ENOSYS;

@@ -97,16 +97,17 @@ static int futex_key_get(process_t *proc, int *uaddr, unsigned int flags,
 	key->space = proc->mm;
 	key->word = addr;
 	key->shared = flags & IR0_FUTEX_SHARED;
-	if (!(flags & IR0_FUTEX_SHARED) || proc->mode != USER_MODE ||
-	    !vma_is_shared(proc, addr))
+	if (!(flags & IR0_FUTEX_SHARED) || proc->mode != USER_MODE)
 		return 0;
 
-	pte = paging_get_pte(process_pgd(proc), addr & ~FUTEX_PAGE_MASK);
+	mmap_write_lock(proc->mm);
+	pte = !vma_is_shared(proc, addr) ? NULL : paging_get_pte(process_pgd(proc), addr & ~FUTEX_PAGE_MASK);
 	if (pte && pte_user_page(*pte))
 	{
 		key->space = &futex_shared_space;
 		key->word = mm_pte_phys(*pte) + (addr & FUTEX_PAGE_MASK);
 	}
+	mmap_write_unlock(proc->mm);
 	return 0;
 }
 

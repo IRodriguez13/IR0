@@ -217,23 +217,6 @@ static int wait_report_stop(process_t *child, int *status, uint64_t irq_flags)
 	return pid;
 }
 
-/* First zombie child of @parent matching the wait4 @pid selector, or NULL. */
-static process_t *wait_find_matching_zombie(process_t *parent, pid_t pid)
-{
-	process_t *p;
-
-	for (p = process_list; p; p = p->next)
-	{
-		if (p->ppid != parent->tgid)
-			continue;
-		if (!process_wait_pid_matches_child(pid, parent, p))
-			continue;
-		if (process_lifecycle_exit_reportable(p))
-			return p;
-	}
-	return NULL;
-}
-
 int process_wait(pid_t pid, int *status, int options)
 {
 	process_t *p;

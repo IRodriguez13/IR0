@@ -55,6 +55,6 @@ void sysv_shm_detach_process(struct process *proc);
  * protection, shared: no second physical copy, and nattch grows by
  * one per slot. Returns 0 or a negative errno. On failure the child
  * owns no slots. A child that shares the parent's root (vfork,
- * CLONE_VM) is left unchanged.
+ * CLONE_VM) is left unchanged. The parent's mmap_lock is held.
  */
 int sysv_shm_fork(struct process *parent, struct process *child);

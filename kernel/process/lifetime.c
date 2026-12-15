@@ -46,6 +46,24 @@ process_t *find_get_task_by_vpid(pid_t pid)
 	return proc;
 }
 
+process_t *find_get_next_task(pid_t pid)
+{
+	uint64_t irq_flags = process_registry_lock();
+	process_t *best = NULL;
+	process_t *p;
+
+	for (p = process_list; p; p = p->next)
+	{
+		if (p->task.pid > pid &&
+		    (!best || p->task.pid < best->task.pid))
+			best = p;
+	}
+	if (best)
+		get_task_struct(best);
+	process_registry_unlock(irq_flags);
+	return best;
+}
+
 void put_task_struct(process_t *p)
 {
 	if (!p || !refcount_dec_and_test(&p->usage))

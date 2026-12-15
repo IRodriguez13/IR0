@@ -18,7 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-struct process;
+struct mm_struct;
 
 #define IR0_SWAP_PAGE_SIZE 4096U
 #define IR0_SWAP_MAX_AREAS 8U
@@ -80,7 +80,8 @@ int ir0_swap_slot_busy(unsigned type);
 int ir0_swap_read_page(unsigned type, uint64_t offset, void *buf);
 int ir0_swap_write_page(unsigned type, uint64_t offset, const void *buf);
 
-int ir0_swap_in_page(struct process *proc, uintptr_t va, uint64_t map_flags);
+/* Bring the page of @va back from swap; the mmap_lock of @mm is held. */
+int ir0_swap_in_page(struct mm_struct *mm, uintptr_t va, uint64_t map_flags);
 int ir0_swap_dup_pte(uint64_t pte);
 int ir0_swap_drop_pte(uint64_t pte);
 int ir0_swap_drain_area(unsigned type);

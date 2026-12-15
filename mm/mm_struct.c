@@ -31,6 +31,7 @@ mm_struct_t *mm_create(void)
 
 	memset(mm, 0, sizeof(*mm));
 	refcount_set(&mm->refcount, 1);
+	mutex_init(&mm->mmap_lock);
 	return mm;
 }
 

@@ -151,12 +151,14 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 	}
 	if (parent->mm)
 	{
+		mmap_write_lock(parent->mm);
 		mm->mmap_base = parent->mm->mmap_base;
 		mm->heap_start = parent->mm->heap_start;
 		mm->heap_end = parent->mm->heap_end;
 		mm->stack_start = parent->mm->stack_start;
 		mm->stack_size = parent->mm->stack_size;
 		mm->image = parent->mm->image;
+		mmap_write_unlock(parent->mm);
 	}
 	process_mm_bind(child, mm);
 	process_set_mm_root(child, (uint64_t)virt_to_phys(process_pgd(child)));
@@ -167,6 +169,44 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 		return -ENOMEM;
 	}
 	return 0;
+}
+
+/*
+ * The pages and the VMA list of @parent for @child (Linux dup_mmap()): the
+ * tables share the parent's user frames as COW. No thread of the parent
+ * maps or faults meanwhile.
+ */
+static int fork_dup_mmap(process_t *child, process_t *parent)
+{
+	struct mmap_region *mmap_list;
+	int ret;
+
+	if (KTM_FAULT_HIT("process.fork_cow") ||
+	    copy_process_memory(parent, child) != 0)
+		return -ENOMEM;
+	/* Shm pages stay on the segment frames instead of COW. */
+	ret = sysv_shm_fork(parent, child);
+	if (ret < 0)
+		return ret;
+	if (KTM_FAULT_HIT("process.fork_mmap_clone"))
+		return -ENOMEM;
+	mmap_list = process_clone_mmap_list(process_mmap_list(parent));
+	if (process_mmap_list(parent) && !mmap_list)
+		return -ENOMEM;
+	process_mm_set_mmap_list(child, mmap_list);
+	return 0;
+}
+
+static int fork_copy_mm(process_t *child, process_t *parent)
+{
+	int ret;
+
+	if (parent->mm)
+		mmap_write_lock(parent->mm);
+	ret = fork_dup_mmap(child, parent);
+	if (parent->mm)
+		mmap_write_unlock(parent->mm);
+	return ret;
 }
 
 static int fork_attach_pending_child(process_t *child, process_t *parent)
@@ -331,51 +371,11 @@ pid_t fork_with_stack(void *child_stack, unsigned long clone_flags)
 		return -ENOMEM;
 	}
 
-	if (!(clone_flags & CLONE_VM) &&
-	    (KTM_FAULT_HIT("process.fork_cow") || copy_process_memory(parent, child) != 0))
+	ret = clone_flags & CLONE_VM ? 0 : fork_copy_mm(child, parent);
+	if (ret < 0)
 	{
 		fork_rollback(child, child_pid, 0);
-		return -ENOMEM;
-	}
-
-	if (!(clone_flags & CLONE_VM))
-	{
-		struct mmap_region *mmap_list;
-
-		/*
-		 * Page tables exist and already share the parent's user
-		 * frames as COW. Shm must stay on the segment frames.
-		 */
-		ret = sysv_shm_fork(parent, child);
-		if (ret < 0)
-		{
-			fork_rollback(child, child_pid, 0);
-			return ret;
-		}
-
-		if (KTM_FAULT_HIT("process.fork_mmap_clone"))
-		{
-			fork_rollback(child, child_pid, 0);
-			return -ENOMEM;
-		}
-
-		mmap_list = process_clone_mmap_list(process_mmap_list(parent));
-		if (process_mmap_list(parent) && !mmap_list)
-		{
-			fork_rollback(child, child_pid, 0);
-			return -ENOMEM;
-		}
-		process_mm_set_mmap_list(child, mmap_list);
-		{
-			const struct mmap_region *r;
-			unsigned n = 0;
-
-			for (r = mmap_list; r; r = r->next)
-				n++;
-			klog_debug_fmt("FORK", "vma clone child=%x parent=%x n=%x\n",
-				       (unsigned)((uint32_t)child_pid),
-				       (unsigned)((uint32_t)parent->task.pid), n);
-		}
+		return ret;
 	}
 
 	if (KTM_FAULT_HIT("process.fork_files") ||

@@ -13,11 +13,20 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "mm_syscalls.h"
+#include <ir0/process.h>
 #include <mm/brk.h>
 
 int64_t sys_brk(void *addr)
 {
-	return mm_brk(addr);
+	process_t *p = process_get_current();
+	int64_t ret;
+
+	if (!p || !p->mm)
+		return mm_brk(addr);
+	mmap_write_lock(p->mm);
+	ret = mm_brk(addr);
+	mmap_write_unlock(p->mm);
+	return ret;
 }
 
 /* sbrk is typically implemented as a userspace library function using brk */
