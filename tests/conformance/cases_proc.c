@@ -22,6 +22,10 @@
 
 #define WAIT_MS 5000L
 #define FAR_PID 0x3ffffff0L
+/* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
+#define THREAD_FLAGS 0x00010f00UL
+/* VM, VFORK. */
+#define VFORK_FLAGS 0x00004100UL
 
 static volatile int g_hits;
 static volatile int g_last_sig;
@@ -764,8 +768,6 @@ int sig_kill_sleeper_frees_buffers(void)
 	return CONF_PASS;
 }
 
-/* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
-#define THREAD_FLAGS 0x00010f00UL
 
 static int exit_group_seven(void *arg)
 {
@@ -975,6 +977,47 @@ int sig_stop_holds_every_thread(void)
 	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, SIGKILL);
+	return CONF_PASS;
+}
+
+/*
+ * vfork(2): the parent stays asleep until the child ends or calls exec, even
+ * when a signal comes for it. They share the memory, and with vfork() itself
+ * the stack.
+ */
+static volatile int g_vfork_done;
+static volatile int g_vfork_alarms;
+
+static void on_vfork_alarm(int sig)
+{
+	(void)sig;
+	g_vfork_alarms++;
+}
+
+static int vfork_child(void *arg)
+{
+	(void)arg;
+	rt_sleep_ms(120);
+	g_vfork_done = 1;
+	return 0;
+}
+
+int proc_vfork_outlasts_signal(void)
+{
+	static char stack[8192] __attribute__((aligned(16)));
+	struct itimerval soon = { .it_value = { .tv_usec = 30000 } };
+	int status = 0;
+	long pid;
+	long r;
+
+	OK(r, rt_sigaction(SIGALRM, on_vfork_alarm, SA_RESTART, 0));
+	EXPECT(S3(SYS_setitimer, ITIMER_REAL, &soon, 0), 0);
+	OK(pid, rt_clone_fn(VFORK_FLAGS | SIGCHLD,
+			    stack + sizeof(stack), vfork_child, 0));
+	EXPECT(g_vfork_done, 1);
+	EXPECT(g_vfork_alarms, 1);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }
 

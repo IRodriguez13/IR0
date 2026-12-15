@@ -14,6 +14,7 @@
 #include <sys/file.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 
 #define WAIT_MS 20000L
@@ -1122,6 +1123,133 @@ static int shm_round(int worker, int round)
 int smp_shm_storm(void)
 {
 	return storm_run(shm_round);
+}
+
+/*
+ * Threads make threads while another ends the process. No thread made at
+ * that moment is left behind: wait(2) reports a process once all are gone.
+ */
+#define RACE_ROUNDS 25
+#define RACE_THREADS 4
+
+static char g_race_stacks[RACE_THREADS][4096] __attribute__((aligned(16)));
+static char g_race_kids[RACE_THREADS][4096] __attribute__((aligned(16)));
+
+static int race_linger(void *arg)
+{
+	(void)arg;
+	for (;;)
+		rt_sleep_ms(1000);
+	return 0;
+}
+
+static int race_cloner(void *arg)
+{
+	char *top = arg;
+
+	/* They sleep at once, so one stack serves them all. */
+	for (;;)
+	{
+		if (rt_clone_fn(THREAD_FLAGS, top, race_linger, 0) < 0)
+			S0(SYS_sched_yield);
+	}
+	return 0;
+}
+
+int smp_clone_against_exit_group(void)
+{
+	int status = 0;
+	int round;
+	long pid;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	for (round = 0; round < RACE_ROUNDS; round++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			for (i = 0; i < RACE_THREADS; i++)
+			{
+				if (rt_clone_fn(THREAD_FLAGS,
+						g_race_stacks[i] + 4096,
+						race_cloner,
+						g_race_kids[i] + 4096) < 0)
+					rt_exit(2);
+			}
+			rt_sleep_ms(1 + round % 4);
+			rt_exit(7);
+		}
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		EXPECT(status, 7 << 8);
+	}
+	return CONF_PASS;
+}
+
+/*
+ * A process that forks and ends, over and over, so it is always a new one.
+ * One kill(2) of its process group ends it: the child of a fork that was
+ * under way takes the signal too.
+ */
+static void run_away(void)
+{
+	long pid;
+
+	for (;;)
+	{
+		pid = rt_fork();
+		if (pid > 0)
+			S1(SYS_exit_group, 0);
+		if (pid < 0)
+			S0(SYS_sched_yield);
+	}
+}
+
+int smp_fork_against_killpg(void)
+{
+	long start;
+	long pid;
+	long r;
+	int round;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	EXPECT(S5(SYS_prctl, PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0), 0);
+	for (round = 0; round < RACE_ROUNDS; round++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			S2(SYS_setpgid, 0, 0);
+			for (i = 1; i < RACE_THREADS; i++)
+			{
+				if (rt_fork() == 0)
+					run_away();
+			}
+			run_away();
+		}
+		(void)S2(SYS_setpgid, pid, pid);
+		rt_sleep_ms(2 + round % 5);
+		EXPECT(S2(SYS_kill, -pid, SIGKILL), 0);
+		start = rt_now_ms();
+		while ((r = S4(SYS_wait4, -1, 0, WNOHANG, 0)) != -ECHILD)
+		{
+			if (rt_now_ms() - start > WAIT_MS)
+			{
+				(void)S2(SYS_kill, -pid, SIGKILL);
+				EXPECT(r, -ECHILD);
+			}
+			if (r == 0)
+				rt_sleep_ms(1);
+		}
+	}
+	return CONF_PASS;
 }
 
 /* Processes that fork, exit and change CPU at the same time. */
