@@ -604,6 +604,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_CLOCK_GETRES:
   case IR0_SYSCALL_CLOCK_GETTIME:
   case IR0_SYSCALL_CLOCK_NANOSLEEP:
+  case IR0_SYSCALL_CLOCK_SETTIME:
   case IR0_SYSCALL_CLOSE:
   case IR0_SYSCALL_DUP:
   case IR0_SYSCALL_DUP2:
@@ -678,10 +679,13 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_SETRESUID:
   case IR0_SYSCALL_SETREUID:
   case IR0_SYSCALL_SETSID:
+  case IR0_SYSCALL_SETTIMEOFDAY:
   case IR0_SYSCALL_SETUID:
   case IR0_SYSCALL_SET_ROBUST_LIST:
   case IR0_SYSCALL_SET_TID_ADDRESS:
   case IR0_SYSCALL_SIGALTSTACK:
+  case IR0_SYSCALL_SYSINFO:
+  case IR0_SYSCALL_SYSLOG:
   case IR0_SYSCALL_TGKILL:
   case IR0_SYSCALL_TIMERFD_CREATE:
   case IR0_SYSCALL_TIMERFD_GETTIME:
@@ -690,6 +694,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_TKILL:
   case IR0_SYSCALL_UMASK:
   case IR0_SYSCALL_UNAME:
+  case IR0_SYSCALL_UNKNOWN:
   case IR0_SYSCALL_WAIT4:
   case IR0_SYSCALL_WAITID:
   case IR0_SYSCALL_WRITE:

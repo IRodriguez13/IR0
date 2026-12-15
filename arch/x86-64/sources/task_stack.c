@@ -78,6 +78,10 @@ static uint64_t *kernel_page_root(void)
 	return root ? phys_to_virt(root) : NULL;
 }
 
+/*
+ * Every slot sits under one entry of the kernel root, there since the first
+ * stack; new roots copy it, so no other address space needs an update.
+ */
 int process_kernel_stack_alloc(process_t *p)
 {
 	uint64_t *pml4;
@@ -113,20 +117,6 @@ int process_kernel_stack_alloc(process_t *p)
 			goto rollback;
 		}
 		mapped = off + PAGE_SIZE_4KB;
-	}
-
-	{
-		process_t *it;
-		uint64_t irqf = (uint64_t)irq_save();
-
-		for (it = process_list; it; it = it->next)
-		{
-			uint64_t *proc_pml4 = process_pgd(it);
-
-			if (proc_pml4 && proc_pml4 != pml4)
-				mm_copy_kernel_half(proc_pml4, pml4);
-		}
-		irq_restore((unsigned long)irqf);
 	}
 
 	p->kstack_base = (void *)va;

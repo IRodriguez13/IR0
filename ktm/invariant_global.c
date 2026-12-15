@@ -20,6 +20,8 @@ int ktm_invariants_run(uint32_t mask)
 
 	if (mask & KTM_INV_PROCESS)
 	{
+		uint64_t flags = process_registry_lock();
+
 		for (p = process_list; p; p = p->next)
 		{
 			if (p->task.pid <= 0)
@@ -41,6 +43,7 @@ int ktm_invariants_run(uint32_t mask)
 				bad++;
 			}
 		}
+		process_registry_unlock(flags);
 		if (bad == 0)
 			ktm_transport_emit("INVARIANT", "process.list", "PASS");
 	}
