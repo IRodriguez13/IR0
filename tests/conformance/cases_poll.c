@@ -14,6 +14,7 @@
 
 #include "conf.h"
 
+#include <sys/eventfd.h>
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/select.h>
@@ -407,5 +408,77 @@ int timerfd_blocking_read(void)
 	CHECK(n == 1);
 	CHECK(r >= 29 && r < 1000);
 	EXPECT(S1(SYS_close, tfd), 0);
+	return CONF_PASS;
+}
+
+/* Write @v to @fd from a child after 50 ms; its pid. */
+static long delayed_write(long fd, unsigned long v)
+{
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 50000000L };
+	long pid = rt_fork();
+
+	if (pid != 0)
+		return pid;
+	(void)S2(SYS_nanosleep, &ts, 0);
+	rt_exit(S3(SYS_write, fd, &v, sizeof(v)) == sizeof(v) ? 0 : 1);
+}
+
+/* Without EFD_NONBLOCK a read of an empty eventfd(2) waits for a write. */
+int poll_eventfd_read_blocks(void)
+{
+	unsigned long got = 0;
+	int status = 0;
+	long fd, pid;
+
+	OK(fd, S2(SYS_eventfd2, 0, 0));
+	OK(pid, delayed_write(fd, 9));
+	EXPECT(S3(SYS_read, fd, &got, sizeof(got)), sizeof(got));
+	CHECK(got == 9);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(status == 0);
+	OK(fd, S2(SYS_eventfd2, 0, EFD_NONBLOCK));
+	EXPECT_ERR(S3(SYS_read, fd, &got, sizeof(got)), EAGAIN);
+	return CONF_PASS;
+}
+
+/*
+ * A write that does not fit waits for a read, also when POLLOUT is already
+ * set because 1 would fit.
+ */
+int poll_eventfd_write_blocks(void)
+{
+	unsigned long max = 0xfffffffffffffffdUL, got = 0;
+	int status = 0;
+	long fd, pid;
+
+	OK(fd, S2(SYS_eventfd2, 0, 0));
+	EXPECT(S3(SYS_write, fd, &max, sizeof(max)), sizeof(max));
+	OK(pid, delayed_write(fd, 5));
+	{
+		struct timespec ts = { .tv_sec = 0, .tv_nsec = 150000000L };
+
+		(void)S2(SYS_nanosleep, &ts, 0);
+	}
+	EXPECT(S3(SYS_read, fd, &got, sizeof(got)), sizeof(got));
+	CHECK(got == max);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(status == 0);
+	EXPECT(S3(SYS_read, fd, &got, sizeof(got)), sizeof(got));
+	CHECK(got == 5);
+	return CONF_PASS;
+}
+
+/* EFD_SEMAPHORE: each read takes 1 from the counter. */
+int poll_eventfd_semaphore(void)
+{
+	unsigned long got = 0;
+	long fd;
+
+	OK(fd, S2(SYS_eventfd2, 2, EFD_SEMAPHORE | EFD_NONBLOCK));
+	EXPECT(S3(SYS_read, fd, &got, sizeof(got)), sizeof(got));
+	CHECK(got == 1);
+	EXPECT(S3(SYS_read, fd, &got, sizeof(got)), sizeof(got));
+	CHECK(got == 1);
+	EXPECT_ERR(S3(SYS_read, fd, &got, sizeof(got)), EAGAIN);
 	return CONF_PASS;
 }

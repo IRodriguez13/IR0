@@ -16,6 +16,7 @@
 
 #define IR0_EFD_CLOEXEC  0x80000u
 #define IR0_EFD_NONBLOCK 0x800u
+#define IR0_EFD_SEMAPHORE 0x1u
 
 struct ir0_eventfd;
 
