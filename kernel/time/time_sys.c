@@ -636,8 +636,9 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 		uint64_t *interval;
 
 		itimer_cpu_slots(process_get_current(), which, &value, &interval);
-		*value = value_ms;
+		/* The tick reads the interval when the value runs out. */
 		*interval = value_ms ? interval_ms : 0;
+		*value = value_ms;
 		return 0;
 	}
 

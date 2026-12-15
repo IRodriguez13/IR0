@@ -73,10 +73,6 @@ void process_resources_release_on_exit(process_t *dying)
 
 void process_destroy(process_t *process)
 {
-	uint64_t orphan_frames = 0;
-	uint64_t double_free = 0;
-	uint64_t alive_owner_missing = 0;
-
 	if (!process)
 		return;
 
@@ -105,6 +101,5 @@ void process_destroy(process_t *process)
 	process_saved_cmdline_clear(process);
 	(void)process_set_exe_path(process, NULL);
 
-	pmm_owner_audit(&orphan_frames, &double_free, &alive_owner_missing);
 	paging_ir0_mm_checkpoint("destroy-after", (int32_t)process->task.pid);
 }

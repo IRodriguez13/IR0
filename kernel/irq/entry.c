@@ -50,9 +50,6 @@ void irqentry_exit_to_user_mode(void *frame)
 		return;
 	}
 
-	/* The handler ran without the big lock; do_signal() needs it. */
-	lock_kernel();
-
 	/*
 	 * Same path as rt_sigreturn: the interrupted state becomes the task's
 	 * user state and its syscall frame, do_signal() may turn the frame into

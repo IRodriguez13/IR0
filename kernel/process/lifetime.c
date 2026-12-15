@@ -70,6 +70,7 @@ void put_task_struct(process_t *p)
 {
 	if (!p || !refcount_dec_and_test(&p->usage))
 		return;
+	lock_kernel();
 	process_destroy(p);
 	kfree(p);
 }

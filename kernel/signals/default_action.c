@@ -15,6 +15,7 @@
 #include <ir0/coredump.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
+#include <ir0/smp_lock.h>
 #include <ir0/signals.h>
 
 /*
@@ -99,6 +100,9 @@ void signal_exit_current(int sig)
 
 	signal_group_exit_current(sig, 0);
 	if (self->signal->group_exit_sig == sig && sig_kernel_coredump(sig))
+	{
+		lock_kernel();
 		self->core_dumped = (uint8_t)do_coredump(sig);
+	}
 	process_exit(0);
 }

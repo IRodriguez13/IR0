@@ -503,8 +503,6 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
   syscall_frame_set_return(&p->syscall_frame, (uint64_t)r);
   if (sched_take_resched())
     schedule();
-  if (signal_pending(p))
-    lock_kernel();
   do_signal(p, NULL);
 
   /*
@@ -598,7 +596,11 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
 {
   switch (id)
   {
+  case IR0_SYSCALL_ALARM:
+  case IR0_SYSCALL_ARCH_PRCTL:
   case IR0_SYSCALL_BRK:
+  case IR0_SYSCALL_CAPGET:
+  case IR0_SYSCALL_CAPSET:
   case IR0_SYSCALL_CLOCK_GETRES:
   case IR0_SYSCALL_CLOCK_GETTIME:
   case IR0_SYSCALL_CLOCK_NANOSLEEP:
@@ -617,12 +619,18 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_GETEGID:
   case IR0_SYSCALL_GETEUID:
   case IR0_SYSCALL_GETGID:
+  case IR0_SYSCALL_GETGROUPS:
+  case IR0_SYSCALL_GETITIMER:
   case IR0_SYSCALL_GETPGID:
   case IR0_SYSCALL_GETPID:
   case IR0_SYSCALL_GETPPID:
   case IR0_SYSCALL_GETPRIORITY:
   case IR0_SYSCALL_GETRANDOM:
+  case IR0_SYSCALL_GETRESGID:
+  case IR0_SYSCALL_GETRESUID:
+  case IR0_SYSCALL_GETRLIMIT:
   case IR0_SYSCALL_GETRUSAGE:
+  case IR0_SYSCALL_GETSID:
   case IR0_SYSCALL_GETTID:
   case IR0_SYSCALL_GETTIMEOFDAY:
   case IR0_SYSCALL_GETUID:
@@ -635,22 +643,45 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_MPROTECT:
   case IR0_SYSCALL_MUNMAP:
   case IR0_SYSCALL_NANOSLEEP:
+  case IR0_SYSCALL_PAUSE:
+  case IR0_SYSCALL_PERSONALITY:
   case IR0_SYSCALL_PIPE:
   case IR0_SYSCALL_PIPE2:
   case IR0_SYSCALL_POLL:
   case IR0_SYSCALL_PPOLL:
+  case IR0_SYSCALL_PRCTL:
   case IR0_SYSCALL_PREAD64:
+  case IR0_SYSCALL_PRLIMIT64:
   case IR0_SYSCALL_PSELECT6:
   case IR0_SYSCALL_PWRITE64:
   case IR0_SYSCALL_READ:
   case IR0_SYSCALL_READV:
+  case IR0_SYSCALL_RT_SIGACTION:
+  case IR0_SYSCALL_RT_SIGPENDING:
   case IR0_SYSCALL_RT_SIGPROCMASK:
+  case IR0_SYSCALL_RT_SIGQUEUEINFO:
+  case IR0_SYSCALL_RT_SIGRETURN:
+  case IR0_SYSCALL_RT_SIGSUSPEND:
+  case IR0_SYSCALL_RT_SIGTIMEDWAIT:
+  case IR0_SYSCALL_RT_TGSIGQUEUEINFO:
   case IR0_SYSCALL_SCHED_GETAFFINITY:
   case IR0_SYSCALL_SCHED_SETAFFINITY:
   case IR0_SYSCALL_SCHED_YIELD:
   case IR0_SYSCALL_SELECT:
+  case IR0_SYSCALL_SETGID:
+  case IR0_SYSCALL_SETGROUPS:
+  case IR0_SYSCALL_SETITIMER:
+  case IR0_SYSCALL_SETPGID:
+  case IR0_SYSCALL_SETPRIORITY:
+  case IR0_SYSCALL_SETREGID:
+  case IR0_SYSCALL_SETRESGID:
+  case IR0_SYSCALL_SETRESUID:
+  case IR0_SYSCALL_SETREUID:
+  case IR0_SYSCALL_SETSID:
+  case IR0_SYSCALL_SETUID:
   case IR0_SYSCALL_SET_ROBUST_LIST:
   case IR0_SYSCALL_SET_TID_ADDRESS:
+  case IR0_SYSCALL_SIGALTSTACK:
   case IR0_SYSCALL_TGKILL:
   case IR0_SYSCALL_TIMERFD_CREATE:
   case IR0_SYSCALL_TIMERFD_GETTIME:
@@ -658,6 +689,9 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_TIMES:
   case IR0_SYSCALL_TKILL:
   case IR0_SYSCALL_UMASK:
+  case IR0_SYSCALL_UNAME:
+  case IR0_SYSCALL_WAIT4:
+  case IR0_SYSCALL_WAITID:
   case IR0_SYSCALL_WRITE:
   case IR0_SYSCALL_WRITEV:
     return 1;
