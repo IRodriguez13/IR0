@@ -64,6 +64,13 @@ typedef enum
 /* Smoke/autokill tags (token preserved as substring). */
 void klog_smoke(const char *tag);
 
+/*
+ * Write @line, already framed by its caller (the KTM serial protocol), to
+ * the record consoles whole: under the console lock, so no record logged by
+ * an interrupt or another CPU lands inside it.
+ */
+void klog_write_line(const char *line);
+
 /* Raw helpers (legacy audit migration; prefer klog_*_fmt). */
 void klog_print(const char *str);
 void klog_hex32(uint32_t num);

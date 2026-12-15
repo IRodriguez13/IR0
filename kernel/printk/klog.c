@@ -420,6 +420,18 @@ void klog_bust_console(void)
 	g_console_busted = 1;
 }
 
+void klog_write_line(const char *line)
+{
+	unsigned long flags = 0;
+	int locked = !g_console_busted;
+
+	if (locked)
+		flags = ir0_spin_lock_irqsave(&klog_console_lock);
+	console_write(CON_RECORDS, line);
+	if (locked)
+		ir0_spin_unlock_irqrestore(&klog_console_lock, flags);
+}
+
 static klog_record_t *klog_output(klog_level_t level, uint32_t event_id,
 				  uint16_t subsystem, const char *component,
 				  const char *message, char *line, size_t size)

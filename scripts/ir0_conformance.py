@@ -61,12 +61,15 @@ def smp_bringup_failed(log: Path, cpus: int) -> bool:
     return False
 
 
-KLOG_RECORD_MID_LINE = re.compile(r".\[#\d{6}\] ")
+# A kernel line (a klog record or a KTM protocol line) with a record inside.
+KLOG_RECORD_MID_LINE = re.compile(r"^(\[#\d{6}\] |KTM\|).*?.\[#\d{6}\] ")
 
 
 def klog_records_split(log: Path) -> bool:
-    """Each kernel record starts its own line: one that starts mid-line was
-    written inside another record (an interrupt or another CPU logging)."""
+    """Each kernel line is written whole: a record that starts inside a
+    record or a KTM line was logged by an interrupt or another CPU in the
+    middle of it. Userspace tty output may interleave with records, as on
+    Linux, so a record after a partial user line is not a split."""
     for line in safety.iter_log_lines(log):
         if KLOG_RECORD_MID_LINE.search(line):
             print(f"ir0-conformance: klog record split in {log}: {line.strip()[:120]}",

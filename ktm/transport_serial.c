@@ -11,12 +11,12 @@
 
 #include <ktm_internal.h>
 #include <config.h>
-#include <ir0/serial_io.h>
 #include <stdint.h>
 #include <string.h>
+#include <ir0/atomic.h>
 #include <ir0/ktm/klog.h>
 
-static uint64_t g_tx_seq;
+static atomic64_t g_tx_seq;
 
 static int ktm_transport_kind_always(const char *kind)
 {
@@ -52,87 +52,56 @@ static int ktm_transport_should_emit(const char *kind)
 #endif
 }
 
-static void ktm_print_u64_dec(uint64_t v)
+/* KTM lines are framed here and written whole by klog_write_line(). */
+#define KTM_LINE_MAX 192
+
+static uint64_t ktm_next_seq(void)
 {
-	char tmp[24];
-	int i = 0;
-
-	if (v == 0)
-	{
-		serial_print("0");
-		return;
-	}
-	while (v > 0 && i < (int)sizeof(tmp) - 1)
-	{
-		tmp[i++] = (char)('0' + (v % 10));
-		v /= 10;
-	}
-	while (i > 0)
-	{
-		char one[2];
-
-		one[0] = tmp[--i];
-		one[1] = '\0';
-		serial_print(one);
-	}
+	return (uint64_t)atomic64_add_return(1, &g_tx_seq);
 }
 
 void ktm_transport_emit(const char *kind, const char *name, const char *status)
 {
+	char line[KTM_LINE_MAX];
+	int has_status = status && status[0];
+
 	if (!ktm_transport_should_emit(kind) && !ktm_transport_kind_always(kind))
 		return;
-
-	g_tx_seq++;
-	serial_print("KTM|");
-	ktm_print_u64_dec(g_tx_seq);
-	serial_print("|");
-	serial_print(kind ? kind : "?");
-	serial_print("|");
-	serial_print(name ? name : "?");
-	if (status && status[0])
-	{
-		serial_print("|");
-		serial_print(status);
-	}
-	serial_print("\n");
+	snprintf(line, sizeof(line), "KTM|%llu|%s|%s%s%s\n",
+		 (unsigned long long)ktm_next_seq(), kind ? kind : "?",
+		 name ? name : "?", has_status ? "|" : "",
+		 has_status ? status : "");
+	klog_write_line(line);
 }
 
 void ktm_transport_emit_u64(const char *kind, const char *name, uint64_t value)
 {
-	char hex[20];
+	char line[KTM_LINE_MAX];
+	char hex[17];
 	int i;
 
 	if (!ktm_transport_should_emit(kind) && !ktm_transport_kind_always(kind))
 		return;
-
-	g_tx_seq++;
-	serial_print("KTM|");
-	ktm_print_u64_dec(g_tx_seq);
-	serial_print("|");
-	serial_print(kind ? kind : "?");
-	serial_print("|");
-	serial_print(name ? name : "?");
-	serial_print("|0x");
 	for (i = 15; i >= 0; i--)
 	{
 		unsigned nibble = (unsigned)((value >> (i * 4)) & 0xF);
+
 		hex[15 - i] = (char)(nibble < 10 ? '0' + nibble : 'a' + nibble - 10);
 	}
 	hex[16] = '\0';
-	serial_print(hex);
-	serial_print("\n");
+	snprintf(line, sizeof(line), "KTM|%llu|%s|%s|0x%s\n",
+		 (unsigned long long)ktm_next_seq(), kind ? kind : "?",
+		 name ? name : "?", hex);
+	klog_write_line(line);
 }
 
 void ktm_transport_suite_end(unsigned pass, unsigned fail)
 {
-	g_tx_seq++;
-	serial_print("KTM|");
-	ktm_print_u64_dec(g_tx_seq);
-	serial_print("|SUITE_END|pass=");
-	ktm_print_u64_dec(pass);
-	serial_print("|fail=");
-	ktm_print_u64_dec(fail);
-	serial_print("\n");
+	char line[KTM_LINE_MAX];
+
+	snprintf(line, sizeof(line), "KTM|%llu|SUITE_END|pass=%u|fail=%u\n",
+		 (unsigned long long)ktm_next_seq(), pass, fail);
+	klog_write_line(line);
 	/* Autokill-friendly single tag. */
 	if (fail == 0)
 		klog_smoke("KTM_SUITE_OK");
