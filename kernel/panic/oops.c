@@ -370,6 +370,7 @@ void panicex(const char *message, panic_level_t level, const char *file, int lin
     }
 
     in_panic = 1;
+    klog_bust_console();
 
     if (!panicex_tag_done)
     {

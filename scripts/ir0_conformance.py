@@ -61,6 +61,20 @@ def smp_bringup_failed(log: Path, cpus: int) -> bool:
     return False
 
 
+KLOG_RECORD_MID_LINE = re.compile(r".\[#\d{6}\] ")
+
+
+def klog_records_split(log: Path) -> bool:
+    """Each kernel record starts its own line: one that starts mid-line was
+    written inside another record (an interrupt or another CPU logging)."""
+    for line in safety.iter_log_lines(log):
+        if KLOG_RECORD_MID_LINE.search(line):
+            print(f"ir0-conformance: klog record split in {log}: {line.strip()[:120]}",
+                  file=sys.stderr)
+            return True
+    return False
+
+
 def run_cmd(argv: list[str], timeout: int) -> int:
     return subprocess.run(argv, cwd=str(ROOT), check=False, timeout=timeout).returncode
 
@@ -535,7 +549,7 @@ def main() -> int:
             print(f"ir0-conformance: QEMU runner rc={rc} log={log}", file=sys.stderr)
         if not log.is_file():
             return 1
-        if smp_bringup_failed(log, args.smp):
+        if smp_bringup_failed(log, args.smp) or klog_records_split(log):
             return 1
     if args.mode == "fuzz":
         return judge_fuzz(log, args.arch, summary)

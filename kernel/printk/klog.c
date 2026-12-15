@@ -22,6 +22,7 @@
 #include <ir0/klog_event.h>
 #include <ir0/kmem.h>
 #include <ir0/printk_console.h>
+#include <ir0/spinlock.h>
 #include <ir0/version.h>
 
 static klog_level_t g_klog_level = KLOG_LEVEL_INFO;
@@ -405,6 +406,39 @@ int klog_read_records(char *buf, size_t size)
 	return (int)off;
 }
 
+/*
+ * Serial records: one lock (Linux logbuf_lock / console_lock) so a record is
+ * numbered, rendered and written whole. Without it an interrupt or another
+ * CPU logging in the middle of a line split it ("CPU0: ... 0x[#000068] ...").
+ * Innermost lock level: any path, holding any lock, may log.
+ */
+static ir0_spinlock_t klog_console_lock = IR0_SPINLOCK_INIT(IR0_LOCK_CONSOLE);
+static int g_console_busted;
+
+void klog_bust_console(void)
+{
+	g_console_busted = 1;
+}
+
+static klog_record_t *klog_output(klog_level_t level, uint32_t event_id,
+				  uint16_t subsystem, const char *component,
+				  const char *message, char *line, size_t size)
+{
+	klog_record_t *record;
+	unsigned long flags = 0;
+	int locked = !g_console_busted;
+
+	if (locked)
+		flags = ir0_spin_lock_irqsave(&klog_console_lock);
+	record = klog_capture_record(level, event_id, subsystem, component,
+				     message);
+	(void)klog_render_record(record, line, size);
+	klog_write_raw(line);
+	if (locked)
+		ir0_spin_unlock_irqrestore(&klog_console_lock, flags);
+	return record;
+}
+
 void klog_event(uint32_t event_id, uint16_t subsystem, uint8_t severity,
 		const char *component, const char *message)
 {
@@ -421,10 +455,8 @@ void klog_event(uint32_t event_id, uint16_t subsystem, uint8_t severity,
 	if (!message)
 		message = "";
 
-	record = klog_capture_record(level, event_id, subsystem, component,
-				     message);
-	(void)klog_render_record(record, line, sizeof(line));
-	klog_write_raw(line);
+	record = klog_output(level, event_id, subsystem, component, message,
+			     line, sizeof(line));
 	if (!g_boot_hold && klog_should_mirror_screen(record))
 		console_write(CON_MIRROR, line);
 
@@ -475,7 +507,6 @@ void klog_fatal(const char *component, const char *message)
 void klog_smoke(const char *tag)
 {
 	char line[256];
-	klog_record_t *record;
 
 	/*
 	 * Smoke/autokill tags must always reach serial regardless of profile
@@ -483,9 +514,8 @@ void klog_smoke(const char *tag)
 	 */
 	if (!tag)
 		tag = "?";
-	record = klog_capture_record(KLOG_LEVEL_INFO, 0, 0, "SMOKE", tag);
-	(void)klog_render_record(record, line, sizeof(line));
-	klog_write_raw(line);
+	(void)klog_output(KLOG_LEVEL_INFO, 0, 0, "SMOKE", tag, line,
+			  sizeof(line));
 	if (g_protocol_mirror)
 		g_protocol_mirror(KLOG_LEVEL_INFO, "SMOKE", tag);
 }

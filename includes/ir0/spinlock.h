@@ -46,7 +46,8 @@ enum ir0_lock_level
 	IR0_LOCK_RQ = 50,		/* 5: rq->lock */
 	IR0_LOCK_RECLAIM = 60,		/* 6: swap_area_lock, reclaimer_lock */
 	IR0_LOCK_HEAP = 70,		/* 7: heap_lock */
-	IR0_LOCK_PMM = 71,		/* 7: pmm_lock, the innermost leaf */
+	IR0_LOCK_PMM = 71,		/* 7: pmm_lock */
+	IR0_LOCK_CONSOLE = 80,		/* 8: klog_console_lock, the innermost leaf */
 };
 
 /*

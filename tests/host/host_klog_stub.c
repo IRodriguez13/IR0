@@ -20,6 +20,10 @@ void klog_boot_banner(void)
 {
 }
 
+void klog_bust_console(void)
+{
+}
+
 void klog_set_level(klog_level_t level)
 {
 	(void)level;

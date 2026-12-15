@@ -262,6 +262,7 @@ Outermost first. A path may skip levels, never go back up.
 | 5 | `rq->lock`; two rqs in CPU-id order | Linux `double_rq_lock()` |
 | 6 | `swap_area_lock`, `reclaimer_lock` | |
 | 7 | `heap_lock`, then `pmm_lock` | leaves |
+| 8 | `klog_console_lock` | innermost: any path may log; Linux `console_lock`/`logbuf_lock` |
 
 Rules:
 

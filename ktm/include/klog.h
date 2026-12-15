@@ -96,6 +96,11 @@ int klog_trace_enabled(uint32_t category);
 
 /* BOOT banner, first framed line; ends the screen-mirror hold. Once. */
 void klog_boot_banner(void);
+/*
+ * Panic in progress (Linux bust_spinlocks()): records stop waiting for the
+ * console lock, which the panicking CPU may already hold.
+ */
+void klog_bust_console(void);
 
 typedef void (*klog_protocol_mirror_fn)(klog_level_t level, const char *component,
 					const char *message);
