@@ -408,15 +408,16 @@ int signal_dequeue_set(process_t *p, uint64_t set, siginfo_t *info);
  */
 void set_current_blocked(uint64_t mask);
 
-/**
- * register_signal_handler - Register a signal handler for current process
- * @signal: Signal number
- * @handler: Handler function pointer (userspace address)
- *
- * Returns: 0 on success, -1 on error
+/*
+ * Linux do_sigaction() for the caller's group: the action of @sig into @old,
+ * then @act; either may be NULL. -EFAULT for a handler outside userspace.
  */
-int register_signal_handler(int signal, void (*handler)(int));
+struct k_sigaction;
+int do_sigaction(int sig, const struct k_sigaction *act,
+		 struct k_sigaction *old);
 
+/* Mark @sig, without a siginfo, pending for the thread @t; wakes nobody. */
+void signal_raise(process_t *t, int sig);
 /**
  * signal_ignore - Ignore a signal for current process
  * @signal: Signal number to ignore

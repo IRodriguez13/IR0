@@ -53,13 +53,19 @@ struct fs_struct;
  * that use it. clone(CLONE_SIGHAND) shares it; execve copies it when the
  * count is greater than 1; the last exit frees it.
  */
+/* One signal's action (Linux struct k_sigaction); all zero is SIG_DFL. */
+struct k_sigaction
+{
+	void (*handler)(int);
+	void (*restorer)(void);
+	uint64_t mask;
+	uint32_t flags;
+};
+
 struct sighand_struct
 {
 	refcount_t refcount;
-	void (*handlers[_NSIG + 1])(int);
-	uint32_t sa_flags[_NSIG + 1];
-	uint64_t sa_mask[_NSIG + 1];
-	void (*restorer[_NSIG + 1])(void);
+	struct k_sigaction action[_NSIG + 1]; /* registry lock */
 };
 
 /*

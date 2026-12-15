@@ -37,7 +37,7 @@ entrada al handler a través del frame de la syscall.
 | `send_signal` | Pone bit pending en proceso destino |
 | `signal_pending` | ¿Debe terminar un sueño interrumpible? |
 | `do_signal` | Salida de syscall: defaults, reinicio / EINTR, handler |
-| `register_signal_handler` | Instala handler; rechaza SIGKILL/SIGSTOP |
+| `do_sigaction` | Lee y reemplaza la acción de una señal; `sys_rt_sigaction` rechaza SIGKILL/SIGSTOP |
 | Syscalls | `sys_kill`, `sys_sigaction`, `sys_rt_sigprocmask`, `sys_sigreturn` |
 
 ## 3. Flujo de datos

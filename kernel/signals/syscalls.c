@@ -75,7 +75,10 @@ int64_t sys_rt_sigaction(int signum, const struct sigaction *act,
 {
 	struct sigaction kact;
 	struct sigaction kold;
+	struct k_sigaction ka;
+	struct k_sigaction old;
 	size_t user_bytes;
+	int ret;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -89,33 +92,32 @@ int64_t sys_rt_sigaction(int signum, const struct sigaction *act,
 
 	user_bytes = rt_sigaction_user_copy_size(sigsetsize);
 
-	if (oldact)
-	{
-		memset(&kold, 0, sizeof(kold));
-		kold.sa_handler = process_get_current()->sighand->handlers[signum];
-		rt_sigaction_mask_to_sigset(&kold.sa_mask, sigsetsize,
-					    process_get_current()->sighand->sa_mask[signum]);
-		kold.sa_flags = (unsigned long)process_get_current()->sighand->sa_flags[signum];
-		kold.sa_restorer = process_get_current()->sighand->restorer[signum];
-		if (copy_to_user(oldact, &kold, user_bytes) != 0)
-			return -EFAULT;
-	}
-
 	if (act)
 	{
 		memset(&kact, 0, sizeof(kact));
 		if (copy_from_user(&kact, act, user_bytes) != 0)
 			return -EFAULT;
-		if (register_signal_handler(signum, kact.sa_handler) != 0)
-			return -EFAULT;
-		process_get_current()->sighand->sa_mask[signum] =
-			rt_sigaction_mask_from_sigset(&kact.sa_mask, sigsetsize) &
-			~SIGNAL_UNBLOCKABLE;
-		process_get_current()->sighand->sa_flags[signum] = (uint32_t)kact.sa_flags;
-		process_get_current()->sighand->restorer[signum] =
-			(kact.sa_flags & SA_RESTORER) ? kact.sa_restorer : NULL;
+		ka.handler = kact.sa_handler;
+		ka.mask = rt_sigaction_mask_from_sigset(&kact.sa_mask,
+							sigsetsize) &
+			  ~SIGNAL_UNBLOCKABLE;
+		ka.flags = (uint32_t)kact.sa_flags;
+		ka.restorer = (kact.sa_flags & SA_RESTORER) ? kact.sa_restorer
+							    : NULL;
 	}
-
+	ret = do_sigaction(signum, act ? &ka : NULL, &old);
+	if (ret != 0)
+		return ret;
+	if (oldact)
+	{
+		memset(&kold, 0, sizeof(kold));
+		kold.sa_handler = old.handler;
+		rt_sigaction_mask_to_sigset(&kold.sa_mask, sigsetsize, old.mask);
+		kold.sa_flags = (unsigned long)old.flags;
+		kold.sa_restorer = old.restorer;
+		if (copy_to_user(oldact, &kold, user_bytes) != 0)
+			return -EFAULT;
+	}
 	return 0;
 }
 
@@ -637,7 +639,7 @@ int64_t sys_sigreturn(void)
 	if (copy_from_user(&user_frame, (const void *)(uintptr_t)user_sp,
 			   sizeof(user_frame)) != 0)
 	{
-		process_get_current()->signal_pending |= SIGNAL_MASK(SIGSEGV);
+		signal_raise(process_get_current(), SIGSEGV);
 		return -EFAULT;
 	}
 	restored = user_frame.ctx;
@@ -649,7 +651,7 @@ int64_t sys_sigreturn(void)
 	if (!signal_sigcontext_validate_and_sanitize(restore_ctx))
 	{
 		/* Linux force_sig(SIGSEGV), delivered on the way out. */
-		process_get_current()->signal_pending |= SIGNAL_MASK(SIGSEGV);
+		signal_raise(process_get_current(), SIGSEGV);
 		return -EFAULT;
 	}
 

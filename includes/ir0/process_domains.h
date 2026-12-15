@@ -42,6 +42,7 @@ int process_signals_clone(struct process *dst, const struct process *src,
  * SIG_IGN / a real handler is a property of the shared table. Every task
  * that holds @owner's sighand gets the same ignored bit, so a sibling's
  * sigaction is not hidden by a stale per-task mask.
+ * Registry lock held.
  */
 void process_sighand_note_ignore(struct process *owner, int sig, int ignored);
 

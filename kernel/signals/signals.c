@@ -51,6 +51,7 @@ enum signal_frame_error
 };
 
 static int signal_setup_frame(process_t *p, int sig,
+			      const struct k_sigaction *ka,
 			      const struct sigcontext *ctx,
 			      const siginfo_t *info,
 			      struct signal_frame_setup *out);
@@ -87,22 +88,22 @@ static int signal_code_addr_ok(const void *addr)
 				mm_user_va_start(), mm_user_va_end());
 }
 
-static int signal_ip_is_registered_handler(process_t *p, uint64_t ip)
+/* What the caller's group does with @sig, the four fields of one sigaction(). */
+static void current_sigaction(int sig, struct k_sigaction *ka)
 {
-	int i;
+	uint64_t flags = process_registry_lock();
 
-	if (!p || ip < 0x1000ul)
-		return 0;
-	for (i = 1; i <= _NSIG; i++)
-	{
-		void (*h)(int) = p->sighand->handlers[i];
+	*ka = process_get_current()->sighand->action[sig];
+	process_registry_unlock(flags);
+}
 
-		if (!h || h == SIG_DFL || h == SIG_IGN)
-			continue;
-		if ((uint64_t)(uintptr_t)h == ip)
-			return 1;
-	}
-	return 0;
+/* The handler of @sig goes back to the default (SA_RESETHAND, a bad one). */
+static void current_reset_handler(int sig)
+{
+	uint64_t flags = process_registry_lock();
+
+	process_get_current()->sighand->action[sig].handler = SIG_DFL;
+	process_registry_unlock(flags);
 }
 
 /*
@@ -114,18 +115,19 @@ static uint64_t sigmask_to_save(const process_t *p)
 	return p->restore_sigmask ? p->saved_sigmask : p->signal_mask;
 }
 
-static void signals_apply_handler_mask(process_t *p, int sig, uint32_t sa_flags)
+static void signals_apply_handler_mask(process_t *p, int sig,
+				       const struct k_sigaction *ka)
 {
-	if (!p || !valid_signal(sig))
-		return;
+	uint64_t mask = p->signal_mask | ka->mask;
+
 	if (!p->signal_mask_saved_valid)
 	{
 		p->signal_mask_saved = sigmask_to_save(p);
 		p->signal_mask_saved_valid = 1;
 	}
-	p->signal_mask |= p->sighand->sa_mask[sig];
-	if (!(sa_flags & SA_NODEFER))
-		p->signal_mask |= SIGNAL_MASK(sig);
+	if (!(ka->flags & SA_NODEFER))
+		mask |= SIGNAL_MASK(sig);
+	set_current_blocked(mask);
 }
 
 void signals_try_abandon_sigframe(process_t *p)
@@ -172,7 +174,7 @@ int signals_has_user_handler(process_t *p, int sig)
 		return 0;
 	if (p->signal_mask & SIGNAL_MASK(sig))
 		return 0;
-	handler = p->sighand->handlers[sig];
+	handler = p->sighand->action[sig].handler;
 	if (!handler || handler == SIG_DFL || handler == SIG_IGN)
 		return 0;
 	if (p->mode == USER_MODE &&
@@ -184,34 +186,20 @@ int signals_has_user_handler(process_t *p, int sig)
 int signals_deliver_from_irq_frame(process_t *p, int sig, uint64_t *frame,
 				   uint64_t fault_addr, int si_code)
 {
-	void (*handler)(int);
+	struct k_sigaction ka;
 	struct sigcontext ctx;
 	struct signal_frame_setup setup;
 	siginfo_t info;
-	uint32_t sa_flags;
 
 	if (!signals_has_user_handler(p, sig))
 		return 0;
 	if (!frame || p->mode != USER_MODE)
 		return 0;
 
-	handler = p->sighand->handlers[sig];
-	sa_flags = p->sighand->sa_flags[sig];
+	current_sigaction(sig, &ka);
 
 	memset(&ctx, 0, sizeof(ctx));
 	signal_fill_sigcontext_from_irq_frame(&ctx, frame);
-	if (signal_ip_is_registered_handler(p, sigcontext_ip(&ctx)))
-	{
-		if (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL ||
-		    sig == SIGFPE)
-		{
-			signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame,
-								  &ctx);
-			signal_exit_current(sig);
-		}
-		return 0;
-	}
-
 	/*
 	 * Linux setup_rt_frame() then force_sigsegv() on failure: the frame
 	 * is what lets the handler return (rt_sigreturn reads it back), so a
@@ -222,27 +210,27 @@ int signals_deliver_from_irq_frame(process_t *p, int sig, uint64_t *frame,
 	info.si_code = si_code ? si_code : SI_KERNEL;
 	if (si_code)
 		info._sifields._sigfault.si_addr = (void *)(uintptr_t)fault_addr;
-	if (signal_setup_frame(p, sig, &ctx, &info, &setup) != SIGFRAME_OK)
+	if (signal_setup_frame(p, sig, &ka, &ctx, &info, &setup) != SIGFRAME_OK)
 	{
 		signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame, &ctx);
 		signal_exit_current(SIGSEGV);
 	}
 
-	signal_redirect_irq_frame(frame, (void *)handler, sig, setup.sp,
+	signal_redirect_irq_frame(frame, (void *)ka.handler, sig, setup.sp,
 				  setup.info_addr, setup.uctx_addr,
-				  (sa_flags & SA_SIGINFO) ? 1 : 0,
+				  (ka.flags & SA_SIGINFO) ? 1 : 0,
 				  setup.restorer);
 	process_save_user_exception_frame(frame);
 
-	if (sa_flags & SA_RESETHAND)
-		p->sighand->handlers[sig] = SIG_DFL;
+	if (ka.flags & SA_RESETHAND)
+		current_reset_handler(sig);
 
 	p->signal_frame_sp = setup.sp;
-	signals_apply_handler_mask(p, sig, sa_flags);
+	signals_apply_handler_mask(p, sig, &ka);
 	signal_flush(p, SIGNAL_MASK(sig));
 
 	signal_trace(SIGNAL_TRACE_DELIVER_FAULT, p, sig, fault_addr,
-		     sigcontext_ip(&ctx), (uint64_t)(uintptr_t)handler);
+		     sigcontext_ip(&ctx), (uint64_t)(uintptr_t)ka.handler);
 
 	return 1;
 }
@@ -293,7 +281,7 @@ int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 	}
 	if (signals_has_user_handler(p, sig))
 	{
-		p->signal_pending |= SIGNAL_MASK(sig);
+		signal_raise(p, sig);
 		return 1;
 	}
 	return 0;
@@ -308,7 +296,7 @@ void force_sig_fault(int sig, const struct ir0_fault *fault, void *irq_frame)
 
 void signals_reset_on_exec(process_t *p)
 {
-	int i;
+	uint64_t flags;
 
 	if (!p)
 		return;
@@ -326,13 +314,9 @@ void signals_reset_on_exec(process_t *p)
 	 */
 	if (process_signals_unshare(p) < 0 || !p->sighand)
 		return;
-	for (i = 1; i <= _NSIG; i++)
-	{
-		p->sighand->handlers[i] = SIG_DFL;
-		p->sighand->sa_flags[i] = 0;
-		p->sighand->sa_mask[i] = 0;
-		p->sighand->restorer[i] = NULL;
-	}
+	flags = process_registry_lock();
+	memset(p->sighand->action, 0, sizeof(p->sighand->action));
+	process_registry_unlock(flags);
 }
 
 /* Default action Ign (Linux sig_kernel_ignore()). */
@@ -343,10 +327,13 @@ static int signal_default_ignored(int sig)
 }
 
 /* Default action Stop (Linux sig_kernel_stop()). */
+#define SIGNAL_STOP_SET                                  \
+	(SIGNAL_MASK(SIGSTOP) | SIGNAL_MASK(SIGTSTP) |   \
+	 SIGNAL_MASK(SIGTTIN) | SIGNAL_MASK(SIGTTOU))
+
 static int signal_default_stops(int sig)
 {
-	return sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN ||
-	       sig == SIGTTOU;
+	return (SIGNAL_MASK(sig) & SIGNAL_STOP_SET) != 0;
 }
 
 uint64_t signal_pending_set(const process_t *p)
@@ -498,6 +485,14 @@ static void signal_flush_sets(process_t *p, uint64_t mask, int shared)
 	sigqueue_free(freed);
 }
 
+void signal_raise(process_t *t, int sig)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&sigqueue_lock);
+
+	t->signal_pending |= SIGNAL_MASK(sig);
+	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
+}
+
 void signal_flush(process_t *p, uint64_t mask)
 {
 	if (p)
@@ -554,9 +549,10 @@ void signals_task_release(process_t *p)
  * dequeue_signal - Take one instance of @sig off @p's pending set into
  * @info (Linux collect_signal()). The bit stays set while another
  * real-time instance is queued. A bit with no entry was raised by the
- * kernel without info: SI_KERNEL.
+ * kernel without info: SI_KERNEL. Returns 0 when another thread of the group
+ * took it first.
  */
-static void dequeue_signal(process_t *p, int sig, siginfo_t *info)
+static int dequeue_signal(process_t *p, int sig, siginfo_t *info)
 {
 	struct signal_struct *group = p->signal;
 	struct sigqueue **list = &p->sigqueue;
@@ -573,6 +569,11 @@ static void dequeue_signal(process_t *p, int sig, siginfo_t *info)
 	{
 		list = &group->shared_queue;
 		set = &group->shared_pending;
+	}
+	if (!(*set & SIGNAL_MASK(sig)))
+	{
+		ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
+		return 0;
 	}
 	for (pp = list; *pp; pp = &(*pp)->next)
 	{
@@ -600,11 +601,12 @@ static void dequeue_signal(process_t *p, int sig, siginfo_t *info)
 		*info = q->info;
 		q->next = NULL;
 		sigqueue_free(q);
-		return;
+		return 1;
 	}
 	memset(info, 0, sizeof(*info));
 	info->si_signo = sig;
 	info->si_code = SI_KERNEL;
+	return 1;
 }
 
 /* Linux SYNCHRONOUS_MASK: fault signals are taken before the others. */
@@ -625,11 +627,8 @@ int signal_dequeue_set(process_t *p, uint64_t set, siginfo_t *info)
 		pending &= SIGNAL_SYNCHRONOUS_SET;
 	for (sig = 1; sig <= _NSIG; sig++)
 	{
-		if (pending & SIGNAL_MASK(sig))
-		{
-			dequeue_signal(p, sig, info);
+		if ((pending & SIGNAL_MASK(sig)) && dequeue_signal(p, sig, info))
 			return sig;
-		}
 	}
 	return 0;
 }
@@ -654,7 +653,7 @@ int signal_pending(process_t *p)
 	deliverable = pending & ~p->signal_mask & ~p->signal_ignored;
 	for (sig = 1; sig <= _NSIG && deliverable; sig++)
 	{
-		void (*handler)(int) = p->sighand->handlers[sig];
+		void (*handler)(int) = p->sighand->action[sig].handler;
 		int caught = handler && handler != SIG_DFL && handler != SIG_IGN;
 
 		if (!(deliverable & SIGNAL_MASK(sig)))
@@ -671,7 +670,7 @@ int signal_pending(process_t *p)
  */
 static int sig_ignored(const process_t *t, int sig)
 {
-	void (*handler)(int) = t->sighand->handlers[sig];
+	void (*handler)(int) = t->sighand->action[sig].handler;
 
 	if (sig == SIGKILL || sig == SIGSTOP)
 		return 0;
@@ -702,10 +701,7 @@ static void signal_wake(process_t *t, int sig)
 
 void signal_kill_thread(process_t *t)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&sigqueue_lock);
-
-	t->signal_pending |= SIGNAL_MASK(SIGKILL);
-	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
+	signal_raise(t, SIGKILL);
 	signal_wake(t, SIGKILL);
 }
 
@@ -717,7 +713,7 @@ void signal_kill_thread(process_t *t)
  */
 static int sig_fatal(const process_t *t, int sig)
 {
-	void (*handler)(int) = t->sighand->handlers[sig];
+	void (*handler)(int) = t->sighand->action[sig].handler;
 
 	if (sig == SIGKILL)
 		return 1;
@@ -762,6 +758,18 @@ static process_t *signal_live_thread(const process_t *t)
 			return scan;
 	}
 	return NULL;
+}
+
+/* Drop @mask from every thread of @t's group. Registry lock held. */
+static void signal_flush_group(process_t *t, uint64_t mask)
+{
+	process_t *scan;
+
+	for (scan = process_list; scan; scan = scan->next)
+	{
+		if (scan->tgid == t->tgid)
+			signal_flush(scan, mask);
+	}
 }
 
 /*
@@ -810,15 +818,18 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 	 */
 	if (t->task.pid == 1)
 	{
-		void (*handler)(int) = t->sighand->handlers[sig];
+		void (*handler)(int) = t->sighand->action[sig].handler;
 
 		if (!handler || handler == SIG_DFL || handler == SIG_IGN)
 			return 0;
 	}
 
+	/* Linux prepare_signal(): a stop and SIGCONT cancel each other. */
+	if (signal_default_stops(sig))
+		signal_flush_group(t, SIGNAL_MASK(SIGCONT));
 	if (sig == SIGCONT)
 	{
-		/* Linux prepare_signal(): SIGCONT resumes a stopped task. */
+		signal_flush_group(t, SIGNAL_STOP_SET);
 		t->jobctl_stopped = 0;
 		t->jobctl_stop_sig = 0;
 		signal_wake(t, sig);
@@ -958,7 +969,8 @@ int send_signal_pgrp(int32_t pgid, int signal)
  * Returns the handler's SP and the frame address, or 0 when the chosen
  * stack cannot hold a frame.
  */
-static uint64_t signal_pick_handler_sp(process_t *p, int sig,
+static uint64_t signal_pick_handler_sp(const process_t *p,
+				       const struct k_sigaction *ka,
 				       uint64_t saved_sp,
 				       uint64_t *frame_addr_out)
 {
@@ -969,9 +981,7 @@ static uint64_t signal_pick_handler_sp(process_t *p, int sig,
 
 	alt = 0;
 	sp = saved_sp;
-	if (p && p->sighand && valid_signal(sig) &&
-	    (p->sighand->sa_flags[sig] & SA_ONSTACK) &&
-	    p->sas_ss_size != 0 &&
+	if ((ka->flags & SA_ONSTACK) && p->sas_ss_size != 0 &&
 	    !process_on_altstack(p, saved_sp))
 	{
 		sp = p->sas_ss_sp + p->sas_ss_size;
@@ -1002,19 +1012,17 @@ static uint64_t signal_pick_handler_sp(process_t *p, int sig,
 }
 
 /*
- * Return address for @sig's handler: SA_RESTORER when the caller supplied
+ * Return address for the handler of @ka: SA_RESTORER when the caller supplied
  * one, otherwise the kernel trampoline (Linux arm64 vDSO sigtramp). 0 when
  * the ISA requires SA_RESTORER and none was given (Linux x86-64). Like
  * Linux, a supplied restorer is not checked: the handler runs, and a bad
  * one faults when the handler returns to it.
  */
-static uint64_t signal_handler_restorer(process_t *p, int sig)
+static uint64_t signal_handler_restorer(const struct k_sigaction *ka)
 {
-	void (*fn)(void) = p->sighand->restorer[sig];
-
-	if (!fn)
+	if (!ka->restorer)
 		return sigtramp_addr();
-	return (uint64_t)(uintptr_t)fn;
+	return (uint64_t)(uintptr_t)ka->restorer;
 }
 
 /*
@@ -1030,6 +1038,7 @@ static uint64_t signal_handler_restorer(process_t *p, int sig)
  * Returns SIGFRAME_OK and fills @out, or why no frame was written.
  */
 static int signal_setup_frame(process_t *p, int sig,
+			      const struct k_sigaction *ka,
 			      const struct sigcontext *ctx,
 			      const siginfo_t *info,
 			      struct signal_frame_setup *out)
@@ -1039,15 +1048,15 @@ static int signal_setup_frame(process_t *p, int sig,
 	uint64_t user_sp;
 	uint64_t restorer;
 
-	user_sp = signal_pick_handler_sp(p, sig, sigcontext_sp(ctx), &frame_addr);
+	user_sp = signal_pick_handler_sp(p, ka, sigcontext_sp(ctx), &frame_addr);
 	if (user_sp == 0)
 		return SIGFRAME_BAD_SP;
-	restorer = signal_handler_restorer(p, sig);
+	restorer = signal_handler_restorer(ka);
 	if (restorer == 0)
 		return SIGFRAME_NO_RESTORER;
 
 	memset(&frame, 0, sizeof(frame));
-	frame.handler = p->sighand->handlers[sig];
+	frame.handler = ka->handler;
 	frame.signum = sig;
 	frame.ctx = *ctx;
 	/*
@@ -1087,7 +1096,7 @@ static void signal_force_segv(process_t *p, int sig)
 {
 	if (sig == SIGSEGV || !signals_has_user_handler(p, SIGSEGV))
 		signal_exit_current(SIGSEGV);
-	p->signal_pending |= SIGNAL_MASK(SIGSEGV);
+	signal_raise(p, SIGSEGV);
 }
 
 /* Pending signals whose default action is Terminate, in handling order. */
@@ -1096,36 +1105,29 @@ static const int signal_default_terminate[] = {
 	SIGABRT, SIGPIPE,
 };
 
-static int signal_is_fault(int sig)
-{
-	return sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE;
-}
-
 /*
- * get_signal - Apply the default actions of @p's pending signals (Linux
- * get_signal()) and return the next one whose user handler must run, or 0.
- *
- * SIGKILL and every uncaught signal whose default action is Term or Core
- * end the task here (the fault signals first); SIGSTOP and an uncaught
- * SIGTSTP/SIGTTIN/SIGTTOU sleep until SIGCONT. Ignored signals, and
- * uncaught ones whose default is Ign, are dropped; blocked ones stay
- * pending until unblocked, so a blocked SIGTERM never kills the task.
- */
-/*
- * do_signal_stop - Stop @p on @sig until SIGCONT or SIGKILL (Linux
- * do_signal_stop()). The parent learns it twice: SIGCHLD unless its
- * handler has SA_NOCLDSTOP, and a wait(WUNTRACED) asleep on @p wakes.
+ * do_signal_stop - Take the pending stop signal @sig and stop @p until
+ * SIGCONT or SIGKILL (Linux do_signal_stop()). Both under the registry lock
+ * its senders hold: a SIGCONT finds the signal pending or the task stopped.
+ * The parent learns it twice: SIGCHLD unless its handler has SA_NOCLDSTOP,
+ * and a wait(WUNTRACED) asleep on @p wakes.
  */
 static void do_signal_stop(process_t *p, int sig)
 {
 	process_t *parent;
+	siginfo_t info;
 	uint64_t flags = process_registry_lock();
 
+	if (!dequeue_signal(p, sig, &info))
+	{
+		process_registry_unlock(flags);
+		return;
+	}
 	p->jobctl_stopped = 1;
 	p->jobctl_stop_sig = sig;
 	parent = p->ppid > 0 ? find_task_by_vpid(p->ppid) : NULL;
 	if (parent && parent->sighand &&
-	    !(parent->sighand->sa_flags[SIGCHLD] & SA_NOCLDSTOP))
+	    !(parent->sighand->action[SIGCHLD].flags & SA_NOCLDSTOP))
 		(void)send_signal_locked(SIGCHLD, NULL, parent, 1);
 	if (parent)
 		process_wait_wake_blocked_parent(parent, p);
@@ -1152,7 +1154,38 @@ void exit_if_killed(void)
 		signal_exit_current(SIGKILL);
 }
 
-static int get_signal(process_t *p, siginfo_t *info)
+/*
+ * Take @sig for the handler get_signal() chose in @ka. One step with the
+ * action, so SA_RESETHAND lets a single thread run the handler.
+ */
+static int claim_signal(process_t *p, int sig, siginfo_t *info,
+			struct k_sigaction *ka)
+{
+	struct k_sigaction *cur = &p->sighand->action[sig];
+	uint64_t flags = process_registry_lock();
+	int taken = cur->handler == ka->handler && dequeue_signal(p, sig, info);
+
+	if (taken)
+	{
+		*ka = *cur;
+		if (ka->flags & SA_RESETHAND)
+			cur->handler = SIG_DFL;
+	}
+	process_registry_unlock(flags);
+	return taken;
+}
+
+/*
+ * get_signal - Apply the default actions of @p's pending signals (Linux
+ * get_signal()) and return the next one whose user handler must run, or 0.
+ *
+ * SIGKILL and every uncaught signal whose default action is Term or Core
+ * end the task here (the fault signals first); SIGSTOP and an uncaught
+ * SIGTSTP/SIGTTIN/SIGTTOU sleep until SIGCONT. Ignored signals, and
+ * uncaught ones whose default is Ign, are dropped; blocked ones stay
+ * pending until unblocked, so a blocked SIGTERM never kills the task.
+ */
+static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 {
 	size_t i;
 	int sig;
@@ -1160,10 +1193,7 @@ static int get_signal(process_t *p, siginfo_t *info)
 	exit_if_killed();
 
 	if (signal_pending_set(p) & SIGNAL_MASK(SIGSTOP))
-	{
-		signal_flush(p, SIGNAL_MASK(SIGSTOP));
 		do_signal_stop(p, SIGSTOP);
-	}
 
 	for (i = 0; i < sizeof(signal_default_terminate) /
 			    sizeof(signal_default_terminate[0]); i++)
@@ -1192,10 +1222,12 @@ static int get_signal(process_t *p, siginfo_t *info)
 	for (sig = 1; sig <= _NSIG; sig++)
 	{
 		uint64_t bit = SIGNAL_MASK(sig);
-		void (*handler)(int) = p->sighand->handlers[sig];
+		void (*handler)(int);
 
 		if (!(signal_pending_set(p) & bit))
 			continue;
+		current_sigaction(sig, ka);
+		handler = ka->handler;
 		if (p->signal_ignored & bit)
 		{
 			signal_flush(p, bit);
@@ -1211,7 +1243,6 @@ static int get_signal(process_t *p, siginfo_t *info)
 		}
 		if (handler == SIG_DFL && signal_default_stops(sig))
 		{
-			signal_flush(p, bit);
 			do_signal_stop(p, sig);
 			continue;
 		}
@@ -1221,12 +1252,12 @@ static int get_signal(process_t *p, siginfo_t *info)
 		if (!signal_code_addr_ok((const void *)handler))
 		{
 			/* A handler outside userspace falls back to the default. */
-			p->sighand->handlers[sig] = SIG_DFL;
+			current_reset_handler(sig);
 			signal_flush(p, bit);
 			continue;
 		}
-		dequeue_signal(p, sig, info);
-		return sig;
+		/* Taken by another thread, or its action changed: look again. */
+		return claim_signal(p, sig, info, ka) ? sig : 0;
 	}
 	return 0;
 }
@@ -1274,17 +1305,13 @@ static void syscall_restart_or_eintr(arch_syscall_frame_t *regs, int handler,
  * nest: a signal not blocked while a handler runs gets its own frame below
  * the running handler's.
  */
-static int handle_signal(process_t *p, int sig, const siginfo_t *info,
+static int handle_signal(process_t *p, int sig, const struct k_sigaction *ka,
+			 const siginfo_t *info,
 			 const struct sigcontext *interrupted)
 {
 	arch_syscall_frame_t *regs = &p->syscall_frame;
-	void (*handler)(int) = p->sighand->handlers[sig];
-	uint32_t sa_flags = p->sighand->sa_flags[sig];
 	struct signal_frame_setup setup;
 	struct sigcontext ctx;
-
-	if (!interrupted)
-		syscall_restart_or_eintr(regs, 1, (sa_flags & SA_RESTART) != 0);
 
 	if (interrupted)
 		ctx = *interrupted;
@@ -1292,21 +1319,14 @@ static int handle_signal(process_t *p, int sig, const siginfo_t *info,
 		signal_fill_sigcontext_from_syscall_frame(&ctx, regs,
 							  syscall_frame_return(regs));
 
-	if (signal_ip_is_registered_handler(p, sigcontext_ip(&ctx)))
-	{
-		if (signal_is_fault(sig))
-			signal_exit_current(sig);
-		return 0;
-	}
-
-	if (signal_setup_frame(p, sig, &ctx, info, &setup) != SIGFRAME_OK)
+	if (signal_setup_frame(p, sig, ka, &ctx, info, &setup) != SIGFRAME_OK)
 	{
 		/* Linux force_sigsegv(): no frame, no handler. */
 		signal_force_segv(p, sig);
 		return 0;
 	}
 
-	syscall_frame_set_ip(regs, (uint64_t)(uintptr_t)handler);
+	syscall_frame_set_ip(regs, (uint64_t)(uintptr_t)ka->handler);
 	syscall_frame_set_sp(regs, setup.sp);
 	syscall_frame_set_arg(regs, 0, (uint64_t)(uint32_t)sig);
 	syscall_frame_set_arg(regs, 1, setup.info_addr);
@@ -1314,9 +1334,7 @@ static int handle_signal(process_t *p, int sig, const siginfo_t *info,
 	signal_set_return(regs, setup.restorer);
 
 	p->signal_frame_sp = setup.sp;
-	if (sa_flags & SA_RESETHAND)
-		p->sighand->handlers[sig] = SIG_DFL;
-	signals_apply_handler_mask(p, sig, sa_flags);
+	signals_apply_handler_mask(p, sig, ka);
 	p->restore_sigmask = 0;
 	return 1;
 }
@@ -1336,10 +1354,29 @@ void set_current_blocked(uint64_t mask)
 
 void do_signal(process_t *p, const struct sigcontext *interrupted)
 {
+	struct k_sigaction ka;
 	siginfo_t info;
-	int sig = signal_pending(p) ? get_signal(p, &info) : 0;
+	int handled = 0;
+	int sig;
 
-	if (sig && handle_signal(p, sig, &info, interrupted))
+	/*
+	 * Linux exit_to_user_mode_loop(): every deliverable signal gets its
+	 * frame now, each on top of the handler entry before it.
+	 */
+	while (signal_pending(p))
+	{
+		sig = get_signal(p, &info, &ka);
+		if (!sig)
+			continue;
+		/* The interrupted call is settled once, by the first handler. */
+		if (!interrupted && !handled)
+			syscall_restart_or_eintr(&p->syscall_frame, 1,
+						 (ka.flags & SA_RESTART) != 0);
+		if (handle_signal(p, sig, &ka, &info,
+					 handled ? NULL : interrupted))
+			handled = 1;
+	}
+	if (handled)
 		return;
 
 	if (!interrupted)
@@ -1351,32 +1388,26 @@ void do_signal(process_t *p, const struct sigcontext *interrupted)
 	}
 }
 
-/**
- * register_signal_handler - Register a signal handler for current process
- */
-int register_signal_handler(int signal, void (*handler)(int))
+int do_sigaction(int sig, const struct k_sigaction *act,
+		 struct k_sigaction *old)
 {
-    if (!valid_signal(signal))
-        return -1;
-    
-    /* Signals that cannot be caught */
-    if (signal == SIGKILL || signal == SIGSTOP)
-        return -1;
-    
-    process_t *current = process_get_current();
-    if (!current)
-        return -1;
-    
-    /* Validate handler is in userspace (for USER_MODE processes) */
-    if (current->mode == USER_MODE && handler != SIG_DFL && handler != SIG_IGN)
-    {
-        if (!signal_code_addr_ok((const void *)handler))
-            return -1; /* Invalid handler address */  
-    }
-    
-    current->sighand->handlers[signal] = handler;
-    process_sighand_note_ignore(current, signal, handler == SIG_IGN);
-    
-    return 0;
+	process_t *self = process_get_current();
+	struct k_sigaction *cur = &self->sighand->action[sig];
+	uint64_t flags;
+
+	if (act && act->handler != SIG_DFL && act->handler != SIG_IGN &&
+	    self->mode == USER_MODE &&
+	    !signal_code_addr_ok((const void *)act->handler))
+		return -EFAULT;
+	flags = process_registry_lock();
+	if (old)
+		*old = *cur;
+	if (act)
+	{
+		*cur = *act;
+		process_sighand_note_ignore(self, sig, act->handler == SIG_IGN);
+	}
+	process_registry_unlock(flags);
+	return 0;
 }
 

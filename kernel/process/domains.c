@@ -22,19 +22,12 @@
 static struct sighand_struct *sighand_alloc_default(void)
 {
 	struct sighand_struct *hand;
-	int i;
 
 	hand = kmalloc(sizeof(*hand));
 	if (!hand)
 		return NULL;
+	memset(hand, 0, sizeof(*hand));
 	refcount_set(&hand->refcount, 1);
-	for (i = 0; i <= _NSIG; i++)
-	{
-		hand->handlers[i] = SIG_DFL;
-		hand->sa_flags[i] = 0;
-		hand->sa_mask[i] = 0;
-		hand->restorer[i] = NULL;
-	}
 	return hand;
 }
 
@@ -218,14 +211,8 @@ int process_signals_clone(process_t *dst, const process_t *src,
 void process_sighand_note_ignore(process_t *owner, int sig, int ignored)
 {
 	process_t *p;
-	uint64_t bit;
-	uint64_t irq_flags;
+	uint64_t bit = SIGNAL_MASK(sig);
 
-	if (!owner || !owner->sighand || !valid_signal(sig))
-		return;
-
-	bit = SIGNAL_MASK(sig);
-	irq_flags = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 	{
 		if (p->sighand != owner->sighand)
@@ -238,7 +225,6 @@ void process_sighand_note_ignore(process_t *owner, int sig, int ignored)
 		else
 			p->signal_ignored &= ~bit;
 	}
-	process_registry_unlock(irq_flags);
 }
 
 int process_rel_init_child(process_t *child, const process_t *parent,

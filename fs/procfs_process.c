@@ -133,7 +133,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 
 		for (sig = 1; sig <= _NSIG; sig++)
 		{
-			void (*handler)(int) = proc->sighand->handlers[sig];
+			void (*handler)(int) = proc->sighand->action[sig].handler;
 
 			if (handler == SIG_IGN)
 			{

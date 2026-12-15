@@ -37,7 +37,7 @@ into `EINTR`, and sets the task's syscall frame up to enter the handler.
 | `send_signal` | Set pending bit on target process; wake a blocked target |
 | `signal_pending` | Must an interruptible sleep end? (Linux `signal_pending()`) |
 | `do_signal` | Syscall exit: default actions, restart / EINTR, handler entry |
-| `register_signal_handler` | Install handler; reject SIGKILL/SIGSTOP |
+| `do_sigaction` | Read and replace one signal action; `sys_rt_sigaction` rejects SIGKILL/SIGSTOP |
 | Syscalls | `sys_kill`, `sys_rt_sigaction`, `sys_rt_sigprocmask`, `sys_rt_sigsuspend`, `sys_rt_sigtimedwait`, `sys_sigreturn` |
 
 ## 3. Data flow
