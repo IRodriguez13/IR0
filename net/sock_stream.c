@@ -23,10 +23,8 @@
 #include <ir0/poll.h>
 #include <ir0/inode.h>
 
-#if CONFIG_ENABLE_NETWORKING
 #include "tcp.h"
 #include <ir0/net.h>
-#endif
 
 /* X11 setup/property bursts exceed one page.  Linux AF_UNIX sockets provide
  * substantially larger queues; a page-sized queue can deadlock peers when a

@@ -21,29 +21,17 @@
 #include <drivers/input/ps2_keyboard.h>
 #include <drivers/serial/serial.h>
 
-#if CONFIG_ENABLE_MOUSE
 #include <drivers/input/ps2_mouse.h>
-#endif
 
-#if CONFIG_ENABLE_PC_SPEAKER
 #include <drivers/char/pc_speaker.h>
-#endif
 
-#if CONFIG_ENABLE_STORAGE_ATA
 #include <drivers/storage/ata.h>
-#endif
 
-#if CONFIG_ENABLE_SOUND
 #include <drivers/dma/dma.h>
-#endif
 
-#if CONFIG_ENABLE_BLUETOOTH
 #include <ir0/bluetooth.h>
-#endif
 
-#if CONFIG_ENABLE_USB_HOST
 #include <ir0/usb_host.h>
-#endif
 
 static int boot_init_ps2_controller(void)
 {

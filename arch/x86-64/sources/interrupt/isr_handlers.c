@@ -32,9 +32,7 @@
 #include <config.h>
 #include <string.h>
 #include <arch/x86-64/sources/fault.h>
-#if CONFIG_ENABLE_NETWORKING
 #include <ir0/net.h>
-#endif
 
 /* Architectural exception vectors (Intel SDM vol. 3 table 6-1). */
 enum x86_trap

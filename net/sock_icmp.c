@@ -23,9 +23,7 @@
 #include <string.h>
 #include <ir0/spinlock.h>
 
-#if CONFIG_ENABLE_NETWORKING
 #include "ip.h"
-#endif
 
 #define SOCK_ICMP_MAGIC     0xC1
 #define SOCK_ICMP_RX_MAX    32

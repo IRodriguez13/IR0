@@ -3935,6 +3935,45 @@ def _kernel_loose_self_test() -> list[str]:
     return []
 
 
+# Kernel trees whose headers must include unconditionally (Linux style: a
+# header is a declaration and compiles whatever the configuration).
+CONFIG_INCLUDE_TREES = ("arch", "block", "drivers", "fs", "includes", "ipc",
+                        "kernel", "ktm", "lib", "mm", "net", "sched", "smp",
+                        "sound")
+CONFIG_GUARDED_INCLUDE_RE = re.compile(
+    r"^#if\s+(?:CONFIG_\w+|defined\s*\(\s*CONFIG_\w+\s*\)|IS_ENABLED\(CONFIG_\w+\))"
+    r"\s*\n(?:#include[^\n]*\n)+#endif", re.M)
+
+
+def config_guarded_includes(text: str) -> list[int]:
+    """Line numbers of #if CONFIG_X blocks that only hold #include lines."""
+    return [text.count("\n", 0, m.start()) + 1
+            for m in CONFIG_GUARDED_INCLUDE_RE.finditer(text)]
+
+
+def _config_include_self_test() -> list[str]:
+    sample = ("#include <a.h>\n#if CONFIG_NET\n#include <ir0/net.h>\n#endif\n"
+              "#if CONFIG_NET\nint x;\n#endif\n"
+              "#if IS_ENABLED(CONFIG_SOUND)\n#include <b.h>\n#include <c.h>\n#endif\n")
+    got = config_guarded_includes(sample)
+    if got != [2, 8]:
+        return [f"[config-guarded-include] self-test: expected [2, 8], got {got}"]
+    return []
+
+
+def check_config_guarded_includes():
+    """Headers are included unconditionally; only code depends on CONFIG_X."""
+    errors = _config_include_self_test()
+    for tree in CONFIG_INCLUDE_TREES:
+        for path in iter_c_files(ROOT / tree):
+            for line in config_guarded_includes(read_file_text(path)):
+                errors.append(
+                    f"[config-guarded-include] {rel_to_root(path)}:{line}: "
+                    "include the header unconditionally; a header declares "
+                    "and compiles whatever the configuration (Linux style)")
+    return errors
+
+
 def check_kernel_loose_files():
     """kernel/main.c is the only source file directly under kernel/."""
     errors = _kernel_loose_self_test()
@@ -4888,6 +4927,7 @@ def main():
                     _legacy_pc_self_test() +
                     _domain_isolation_self_test() +
                     _kernel_loose_self_test() +
+                    _config_include_self_test() +
                     _rules_digest_self_test() +
                     _userspace_agnostic_self_test() +
                     _sched_policy_self_test() + _spdx_self_test())
@@ -4900,7 +4940,8 @@ def main():
               "portable-no-register-names, uaccess-single-api, "
               "no-raw-atomics, no-weak-symbols, undefined-prototype, "
               "legacy-pc-io, "
-              "domain-isolation, kernel-loose-files, rules-digest, "
+              "domain-isolation, kernel-loose-files, config-guarded-include, "
+              "rules-digest, "
               "userspace-agnostic, sched-policy, spdx)")
         return 0
 
@@ -4987,6 +5028,7 @@ def main():
     errors.extend(check_domain_isolation())
     errors.extend(check_userspace_agnostic())
     errors.extend(check_kernel_loose_files())
+    errors.extend(check_config_guarded_includes())
     errors.extend(check_rules_digest())
     errors.extend(check_sched_policy_contract())
     errors.extend(spdx_errors(SPDX_SOURCE_ROOTS))

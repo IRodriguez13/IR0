@@ -35,9 +35,7 @@
 #include <ir0/tty.h>
 #include <ir0/kbd.h>
 
-#if CONFIG_ENABLE_NETWORKING
 #include <ir0/net.h>
-#endif
 
 static int g_registry_ready = 0;
 static int g_bootstrap_done = 0;

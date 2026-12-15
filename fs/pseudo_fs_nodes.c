@@ -23,9 +23,7 @@
 #include "procfs_internal.h"
 #include <ir0/coredump.h>
 
-#if CONFIG_ENABLE_BLUETOOTH
 #include <ir0/bluetooth.h>
-#endif
 
 
 static int g_pseudo_fs_nodes_ready;

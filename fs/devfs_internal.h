@@ -16,13 +16,9 @@
 #include <ir0/console_backend.h>
 #include <ir0/console.h>
 #include <ir0/tty.h>
-#if CONFIG_ENABLE_SOUND
 #include <ir0/audio.h>
-#endif
 #include <ir0/kbd.h>
-#if CONFIG_ENABLE_NETWORKING
 #include <ir0/net.h>
-#endif
 #include <ir0/blockdev.h>
 #include <ir0/partition.h>
 #include <string.h>
@@ -33,9 +29,7 @@
 #include <ir0/klog.h>
 #include <ir0/serial_io.h>
 #include <ir0/ipc.h>
-#if CONFIG_ENABLE_BLUETOOTH
 #include <ir0/bluetooth.h>
-#endif
 #include <ir0/copy_user.h>
 #include <ir0/input.h>
 #include <ir0/cred.h>

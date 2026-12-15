@@ -29,9 +29,7 @@
 #include <config.h>
 #endif
 
-#if CONFIG_ENABLE_BLUETOOTH
 #include <ir0/bluetooth.h>
-#endif
 
 #define SYS_ROOT "/sys"
 #define SYS_ROOT_LEN (sizeof(SYS_ROOT) - 1)

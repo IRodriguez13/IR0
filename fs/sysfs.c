@@ -51,10 +51,8 @@
 #include <ir0/cpu.h>
 #include <ir0/mm_port.h>
 #include <ir0/ktm/stack_watch.h>
-#if CONFIG_ENABLE_NETWORKING
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
-#endif
 
 #define SYS_BUFFER_SIZE 4096
 #define SYS_FD_BASE 3000  /* sysfs uses FD range 3000-3999 */
