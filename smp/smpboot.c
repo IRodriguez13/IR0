@@ -15,9 +15,11 @@
 #include <ir0/cpu.h>
 #include <ir0/cpu_info.h>
 #include <ir0/errno.h>
+#include <ir0/idle.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
+#include <ir0/sched.h>
 #include <ir0/smp.h>
 #include <ir0/smp_lock.h>
 #include <ir0/tlb.h>
@@ -45,22 +47,12 @@ void secondary_start_kernel(void)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
 
-	process_set_current(cpu->idle);
+	sched_start_secondary();
 	mm_tlb_note_root(mm_current_root());
 	smp_store_cpu_info();
 	cpu_local_timer_init();
 	set_cpu_online(cpu->logical_id);
-	for (;;)
-	{
-		disable_interrupts();
-		/*
-		 * Nothing runs here until S4, so the AP never takes the big lock:
-		 * taking and dropping it on every tick only fought the CPU in the
-		 * kernel for it, and three APs spinning on it starved a CPU doing
-		 * PIO disk I/O until its waits timed out (smp-config-x86 hang).
-		 */
-		cpu_idle();
-	}
+	kernel_idle_loop();
 }
 
 static int smp_wait_ms(unsigned int cpu, uint64_t ms)
@@ -148,8 +140,7 @@ void smp_init(void)
 	smp_store_cpu_info();
 	/*
 	 * The boot thread holds the big lock from here to its first schedule()
-	 * (Linux start_kernel()): the APs it starts run no kernel code before
-	 * userspace does.
+	 * (Linux start_kernel()): a task the APs take waits for it.
 	 */
 	lock_kernel();
 	if (!CONFIG_SMP)

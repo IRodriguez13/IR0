@@ -13,16 +13,16 @@ Kconfig. There is no run-time dispatch.
 ## Selection Model
 
 - Portable API: [`includes/ir0/sched.h`](../includes/ir0/sched.h):
-  `schedule()`, `sched_switch_to()`, `sched_take_resched()`, `sched_add()`,
-  `sched_remove()`, `sched_promote()`, `sched_count_runnable()`,
+  `schedule()`, `sched_switch_to()`, `sched_take_resched()`, `set_user_nice()`,
+  `set_cpus_allowed()`, `sched_remove()`, `sched_promote()`, `sched_count_runnable()`,
   `sched_policy_name()`, `sched_selftest()`.
 - Core: [`sched/core.c`](../sched/core.c) owns `schedule()` (pick, then
   switch), the context switch and the reschedule check.
 - Policy contract: [`sched/core.h`](../sched/core.h) (private to `sched/`).
   A policy implements the queue operations of `<ir0/sched.h>` plus
   `sched_pick_next()`. Policies never include or call each other.
-- Runqueue lock: `rq_lock()` / `rq_unlock()` in `sched/core.h`. On UP they
-  mask local interrupts; see "Multi-CPU boundary" below.
+- Runqueue lock: `rq_lock()` / `rq_unlock()` in `sched/core.h`; see "Several
+  CPUs" below.
 
 ### Policies
 
@@ -45,27 +45,30 @@ build. The default (`cfs`) is set once, in `setup/Kconfig`. `sched_selftest()` c
 CFS vruntime order (round robin has nothing to check and returns 0);
 `kernel/boot/boot_init.c` prints `SCHED_POLICY_OK` or `SCHED_POLICY_FAIL`.
 
-### Multi-CPU boundary
+### Several CPUs
 
-IR0 is UP. Everything that only exists with several CPUs (CPU bring-up,
-IPIs, per-CPU areas, cross-CPU calls, runqueue load balancing) lives in
-the top-level `smp/` directory. Today it holds the single-CPU
-implementations of the per-CPU interfaces, so that their SMP versions
-replace files in `smp/` and nothing else:
+Each CPU has its own `struct rq` with its own spinlock and policy queue; a
+task is queued on one at most, the one `task.cpu` names. The scheduler needs
+no other lock, the big kernel lock included.
 
-| File | Interface | UP behavior |
-|------|-----------|-------------|
-| `smp/cpu_topology.c` | `<ir0/cpu.h>` CPU masks and `cpu_id()` | one possible/present/online CPU |
-| `smp/percpu.c` | `<ir0/percpu.h>` `cpu_local()` | one static `struct ir0_cpu_local` |
+- The rq lock is held across `switch_to()`; the task that resumes on that CPU
+  releases it in `finish_task_switch()`, after it cleared the previous task's
+  `on_cpu`. A task that left its queue is therefore off its CPU for whoever
+  holds that lock.
+- A wakeup and a fork choose the allowed CPU with the fewest queued tasks and
+  interrupt it (`smp_send_reschedule()`).
+- An idle CPU pulls a waiting task from the busiest one before it sleeps, and
+  again on every tick (`sched_pull_task()`).
+- `sched_setaffinity(2)` moves a waiting task at once. A running one leaves
+  the CPU it lost in its next `schedule()`, and `finish_task_switch()` queues
+  it on another: nobody runs on its stack by then.
+- Two rq locks are never held together. A task that moves is READY and off
+  both queues in between, so no waker and no puller takes it.
 
-Both files refuse to build with `CONFIG_SMP` until an SMP backend exists.
-The scheduler core and the policies only see `rq_lock()` / `rq_unlock()`
-(`sched/core.h`, local interrupt masking on UP). A real per-CPU runqueue
-spinlock cannot just replace that pair: the lock is held across
-`switch_to()` and must be handed to the next task (Linux
-`finish_task_switch()`), which is scheduler core work. The plan is
-[`ai_driven_dev/smp-scheduler-design.md`](ai_driven_dev/smp-scheduler-design.md). ISA details of CPU bring-up and IPIs stay under `arch/<isa>/`
-behind `smp/` interfaces.
+CPU bring-up, per-CPU areas and cross-CPU calls live in `smp/`; interrupt
+controllers and the secondary entry code under `arch/<isa>/`. Design and
+pending stages:
+[`ai_driven_dev/smp-scheduler-design.md`](ai_driven_dev/smp-scheduler-design.md).
 
 ## Blocking syscalls and signals
 

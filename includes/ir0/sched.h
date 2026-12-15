@@ -75,22 +75,30 @@ void sched_fork(process_t *p);
 /* Make a new task READY and queue it (Linux wake_up_new_task()). */
 void wake_up_new_task(process_t *p);
 
-/*
- * Runqueue membership. sched_add() queues @proc unless it is queued or is
- * the idle task; it never allocates, so it is safe in IRQ context.
- */
-void sched_add(process_t *proc);
+/* Make the CPU that runs @p, if another one, look at its signals (Linux). */
+void kick_process(process_t *p);
+
+/* Take a task that ends off its runqueue. */
 void sched_remove(process_t *proc);
 /* Make the queued @proc the policy's next candidate. */
 void sched_promote(process_t *proc);
-/* Queued tasks that are READY or RUNNING; the idle task is never queued. */
+/* Tasks READY or RUNNING queued on this CPU; the idle task never is. */
 int sched_count_runnable(void);
+/* Bring a waiting task from a busier CPU to this one; 1 if there was one. */
+int sched_pull_task(void);
+
+/* Restrict @p to the CPUs of @mask, moving it if it must (Linux). */
+void set_cpus_allowed(process_t *p, uint64_t mask);
+/* setpriority(2): @nice and the runqueue band it maps to (Linux). */
+void set_user_nice(process_t *p, int nice);
 
 /*
  * Make @idle the idle task of @cpu (Linux init_idle()): it leaves the
  * runqueue and runs only when nothing queued is runnable.
  */
 void init_idle(process_t *idle, unsigned int cpu);
+/* On an AP: its idle task is what runs on it already. */
+void sched_start_secondary(void);
 /* @p is a CPU's idle task, by its per-CPU slot, never by name. */
 int is_idle_task(const process_t *p);
 

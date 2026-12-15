@@ -31,6 +31,12 @@ struct ir0_cpu_local
 {
 	/* First member: an ISA may find the area with one register-relative load. */
 	struct ir0_cpu_local *self;
+	/*
+	 * Fixed offsets too: the syscall entry loads the running task's kernel
+	 * stack and keeps the user stack pointer before it has a stack.
+	 */
+	uintptr_t kernel_stack_top;
+	uintptr_t entry_scratch;
 	unsigned int logical_id;
 	struct task *current_task;
 	/* This CPU's idle task (Linux rq->idle per CPU), set by fork_idle(). */
@@ -40,7 +46,6 @@ struct ir0_cpu_local
 	/* IPIs taken on this CPU (Linux irq_stat RES and CAL). */
 	uint64_t resched_ipis;
 	uint64_t call_function_ipis;
-	uintptr_t kernel_stack_top;
 	unsigned int irq_depth;
 	uint64_t context_switches;
 	/* Every interrupt taken on this CPU, local timer included. */

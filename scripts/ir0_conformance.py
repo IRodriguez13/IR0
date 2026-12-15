@@ -280,8 +280,9 @@ def parse_conformance(log: Path) -> dict:
             "summary": summary}
 
 
-def read_baseline(path: Path | None) -> dict[str, str]:
-    """Lines: '<case> <STATUS> [# why]'. Unlisted cases are expected to PASS."""
+def read_baseline(path: Path | None, cpus: int = 1) -> dict[str, str]:
+    """Lines: '<case> <STATUS> [1cpu] [# why]'. Unlisted cases are expected to
+    PASS, and so is one marked 1cpu when the guest has more CPUs."""
     expected: dict[str, str] = {}
     if path is None or not path.is_file():
         return expected
@@ -289,8 +290,11 @@ def read_baseline(path: Path | None) -> dict[str, str]:
         body = line.split("#", 1)[0].split()
         if not body:
             continue
-        if len(body) != 2 or body[1] not in STATUSES:
+        if (len(body) not in (2, 3) or body[1] not in STATUSES or
+                body[2:] not in ([], ["1cpu"])):
             raise SystemExit(f"ir0-conformance: bad baseline line {line!r} in {path}")
+        if body[2:] and cpus > 1:
+            continue
         expected[body[0]] = body[1]
     return expected
 
@@ -309,9 +313,9 @@ def known_cases(cases_h: Path = DEFAULT_CASES) -> list[str]:
 
 def judge_conformance(log: Path, baseline: Path | None, arch: str,
                       summary_path: Path | None, strict: bool,
-                      cases_h: Path = DEFAULT_CASES) -> int:
+                      cases_h: Path = DEFAULT_CASES, cpus: int = 1) -> int:
     parsed = parse_conformance(log)
-    expected = read_baseline(baseline)
+    expected = read_baseline(baseline, cpus)
     cases = parsed["cases"]
     # Cases the guest never reported (it died or hung) are BROK.
     for name in known_cases(cases_h):
@@ -558,7 +562,7 @@ def main() -> int:
         return judge_fuzz(log, args.arch, summary)
     baseline = Path(args.baseline) if args.baseline else None
     return judge_conformance(log, baseline, args.arch, summary, args.strict,
-                             Path(args.cases))
+                             Path(args.cases), args.smp)
 
 
 if __name__ == "__main__":

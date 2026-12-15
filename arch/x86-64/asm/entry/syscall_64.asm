@@ -13,12 +13,12 @@
 ;
 ; Stack discipline:
 ;   The syscall instruction does NOT switch RSP automatically (unlike int 0x80,
-;   which uses TSS.RSP0). Linux uses SWAPGS + per-CPU; IR0 single-CPU loads
-;   the current task's kernel stack top from kernel_syscall_stack_top (set on
-;   every context switch). user_rsp_save is only scratch for the two
-;   instructions before the user RSP is pushed (IF is masked by SFMASK); the
-;   exit path restores the user RSP from that pushed slot, so a task that
-;   slept inside the syscall returns with its own value (Linux pt_regs->sp).
+;   which uses TSS.RSP0). As in Linux, SWAPGS brings this CPU's area and the
+;   running task's kernel stack top comes from it (set on every context
+;   switch). Its scratch word is only used for the instructions before the
+;   user RSP is pushed (IF is masked by SFMASK); the exit path restores the
+;   user RSP from that pushed slot, so a task that slept inside the syscall
+;   returns with its own value (Linux pt_regs->sp), on whatever CPU.
 ;
 ; Interrupts (Linux PREEMPT_NONE): IF stays masked until the user frame is
 ; saved and the kernel segments are loaded, then the syscall body runs with
@@ -36,18 +36,9 @@ extern process_capture_syscall_frame_at_entry
 extern process_syscall_restore_exit_regs
 extern tls_restore_current
 
-section .bss
-align 16
-kernel_syscall_stack_base:
-    resb 8192                          ; 8 KiB boot syscall kernel stack
-kernel_syscall_stack_end:
-
-user_rsp_save:           resq 1
-
-section .data
-global kernel_syscall_stack_top
-kernel_syscall_stack_top:
-    dq kernel_syscall_stack_end        ; top of the syscall kernel stack
+; struct ir0_cpu_local (includes/ir0/percpu.h)
+%define CPU_KERNEL_STACK  8
+%define CPU_ENTRY_SCRATCH 16
 
 section .text
 
@@ -55,18 +46,15 @@ syscall_insn_entry_asm:
     ; Kernel GS base (this CPU's struct ir0_cpu_local) in, user GS base out;
     ; the exit swaps back right before sysret (Linux entry_SYSCALL_64).
     swapgs
-    ; Save user RSP and load the dedicated syscall kernel stack BEFORE
-    ; touching memory off RSP. The two scratch words are still global: they
-    ; move to the per-CPU area before secondary CPUs run (S2).
-    mov [rel user_rsp_save], rsp
-    mov rsp, [rel kernel_syscall_stack_top]
+    mov [gs:CPU_ENTRY_SCRATCH], rsp
+    mov rsp, [gs:CPU_KERNEL_STACK]
 
     ; ---- Stage 1: snapshot callee-saved + RIP/RFLAGS first ----
     ;
     ; Layout consumed by process_capture_syscall_frame_at_entry (frame_base ptr):
     ;   [+0]=rbx [+8]=rbp [+16]=r12 [+24]=r13 [+32]=r14 [+40]=r15
     ;   [+48]=rflags [+56]=rip [+64]=user_rsp
-    push qword [rel user_rsp_save] ; user RSP (consumed by process_capture)
+    push qword [gs:CPU_ENTRY_SCRATCH] ; user RSP (consumed by process_capture)
     push rcx           ; user RIP
     push r11           ; user RFLAGS
     push r15

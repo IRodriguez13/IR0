@@ -292,13 +292,17 @@ void boot_diagnostics(void)
 	{
 		process_t *saved = process_get_current();
 		process_t *holder;
-		pid_t holder_pid;
 
-		holder_pid = spawn_kernel(kernel_idle_loop, "ktest-ctx");
-		holder = (holder_pid > 0) ? process_find_by_pid(holder_pid)
-					 : NULL;
+		/*
+		 * The suite runs on the boot stack with @holder as current. Its
+		 * tests drive the scheduler of this CPU by hand, so it and the
+		 * tasks they spawn stay here.
+		 */
+		holder = create_task(kernel_idle_loop, "ktest-ctx", KERNEL_MODE);
 		if (holder)
 		{
+			holder->cpu_affinity = 1ULL << cpu_id();
+			wake_up_new_task(holder);
 			process_set_current(holder);
 			if (ktm_scenario_run("kernel.ktest") != KTM_OK)
 				klog_error("KTEST", "kernel.ktest scenario failed");

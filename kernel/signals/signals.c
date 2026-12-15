@@ -689,7 +689,10 @@ static int sig_ignored(const process_t *t, int sig)
 static void signal_wake(process_t *t, int sig)
 {
 	if (t->state != PROCESS_BLOCKED)
+	{
+		kick_process(t);
 		return;
+	}
 	if (sig != SIGKILL && sig != SIGCONT &&
 	    (t->signal_mask & SIGNAL_MASK(sig)))
 		return;

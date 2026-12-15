@@ -23,8 +23,6 @@
 
 #include "tss.h"
 
-extern uint64_t kernel_syscall_stack_top;
-
 void set_current_kernel_stack(struct process *p)
 {
 	process_t *proc = (process_t *)p;
@@ -32,7 +30,6 @@ void set_current_kernel_stack(struct process *p)
 	if (!proc || !proc->kstack_top)
 		return;
 
-	kernel_syscall_stack_top = proc->kstack_top;
 	tss_set_rsp0(proc->kstack_top);
 }
 

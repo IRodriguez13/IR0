@@ -8,6 +8,7 @@
  * after boot: on Intel a selector load clears the base.
  */
 
+#include <stddef.h>
 #include <asm/msr.h>
 #include <ir0/percpu.h>
 #include <stdint.h>
@@ -16,6 +17,12 @@
 #define MSR_KERNEL_GS_BASE	0xC0000102U
 
 /* The area starts with its own address, so one GS-relative load finds it. */
+/* asm/entry/syscall_64.asm reads these before it has a stack. */
+_Static_assert(offsetof(struct ir0_cpu_local, kernel_stack_top) == 8,
+	       "syscall_64.asm CPU_KERNEL_STACK");
+_Static_assert(offsetof(struct ir0_cpu_local, entry_scratch) == 16,
+	       "syscall_64.asm CPU_ENTRY_SCRATCH");
+
 struct ir0_cpu_local *cpu_local(void)
 {
 	struct ir0_cpu_local *cpu;

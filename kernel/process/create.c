@@ -26,11 +26,11 @@
  * fork_process_create() and domain clones (mm, files, ...). They do not
  * call spawn() internally.
  *
- * create_task() builds and publishes the task without queueing it; the
+ * __create_task() builds and publishes the task without queueing it; the
  * caller says whether it is the idle task, never its name.
  */
-static process_t *create_task(void (*entry)(void), const char *name,
-			      process_mode_t mode, int idle)
+static process_t *__create_task(void (*entry)(void), const char *name,
+				process_mode_t mode, int idle)
 {
 	process_t *proc;
 
@@ -261,13 +261,19 @@ fail_proc:
 	return NULL;
 }
 
+process_t *create_task(void (*entry)(void), const char *name,
+		       process_mode_t mode)
+{
+	return __create_task(entry, name, mode, 0);
+}
+
 pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 {
 	process_t *proc;
 
 	if (!entry || !name)
 		return -1;
-	proc = create_task(entry, name, mode, 0);
+	proc = create_task(entry, name, mode);
 	if (!proc)
 		return -ENOMEM;
 	wake_up_new_task(proc);
@@ -276,17 +282,11 @@ pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode)
 
 process_t *fork_idle(unsigned int cpu)
 {
-	process_t *idle = create_task(kernel_idle_loop, "idle", KERNEL_MODE, 1);
+	process_t *idle = __create_task(kernel_idle_loop, "idle", KERNEL_MODE, 1);
 
 	if (idle)
 		init_idle(idle, cpu);
 	return idle;
-}
-
-/* Convenience wrapper for user-mode processes */
-pid_t spawn_user(void (*entry)(void), const char *name)
-{
-	return spawn(entry, name, USER_MODE);
 }
 
 /* Convenience wrapper for kernel-mode processes */

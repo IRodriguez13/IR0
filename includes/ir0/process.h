@@ -406,7 +406,7 @@ typedef struct process
 	/*
 	 * Per-process kernel stack (IR0_PROC_KSTACK_SIZE). Mapped supervisor-only
 	 * at IR0_KSTACK_VA_BASE+slot (not kmalloc identity). kstack_top feeds
-	 * kernel_syscall_stack_top and TSS.rsp0.
+	 * this CPU's kernel_stack_top and TSS.rsp0.
 	 */
 	void *kstack_base;
 	uint64_t kstack_top;
@@ -898,8 +898,14 @@ void process_wait_state_clear(process_t *p);
 /* spawn() — explicit-mode process creation (kernel vs user). */
 pid_t spawn(void (*entry)(void), const char *name, process_mode_t mode);
 
-/* Convenience wrappers for explicit mode specification */
-pid_t spawn_user(void (*entry)(void), const char *name);
+/*
+ * spawn() without the start (Linux kthread_create()): the caller finishes the
+ * task and then calls wake_up_new_task(). NULL without memory.
+ */
+process_t *create_task(void (*entry)(void), const char *name,
+		       process_mode_t mode);
+
+/* Convenience wrapper for explicit mode specification */
 pid_t spawn_kernel(void (*entry)(void), const char *name);
 
 /*

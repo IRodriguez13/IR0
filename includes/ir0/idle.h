@@ -22,4 +22,4 @@ void kernel_idle_poll_register(void (*poll)(void));
  * tasks, and halts the CPU until the next interrupt. Never returns.
  * Implemented in sched/idle.c.
  */
-void kernel_idle_loop(void);
+void kernel_idle_loop(void) __attribute__((noreturn));

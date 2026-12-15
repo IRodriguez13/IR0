@@ -42,6 +42,7 @@ typedef struct proc_fs_snap
 	uint64_t sig_ignored;
 	uint64_t sig_caught;
 	uint64_t start_boottime;
+	unsigned int cpu;
 	uint64_t utime;
 	uint64_t stime;
 	uint64_t cutime;
@@ -102,6 +103,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->kernel_thread = proc->mode == KERNEL_MODE;
 	snap->rsslim = proc->rlimits[IR0_RLIMIT_RSS].rlim_cur;
 	snap->start_boottime = proc->start_boottime;
+	snap->cpu = proc->task.cpu;
 	snap->utime = proc->utime;
 	snap->stime = proc->stime;
 	snap->cutime = proc->cutime;
@@ -878,7 +880,7 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 		       (unsigned long long)snap.sig_caught,
 		       /* 38: exit_signal; a thread signals no one. */
 		       snap.pid == snap.tgid ? SIGCHLD : -1,
-		       cpu_id(),                       /* 39: processor */
+		       snap.cpu,                       /* 39: processor */
 		       (unsigned long long)snap.heap_start); /* 47: start_brk */
 	proc_fs_snap_release(&snap);
 	if (len < 0)

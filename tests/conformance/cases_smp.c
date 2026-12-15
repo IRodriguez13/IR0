@@ -1,0 +1,369 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/*
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: cases_smp.c
+ * Description: Linux ABI conformance cases on several CPUs: affinity, user
+ *              code running at the same time, and changes one CPU makes to
+ *              an address space another one is using. TCONF on one CPU.
+ */
+
+#include "conf.h"
+
+#include <sys/mman.h>
+
+#define WAIT_MS 20000L
+#define PG 4096L
+/* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
+#define THREAD_FLAGS 0x00010f00UL
+/* Linux uapi/linux/futex.h */
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+
+static unsigned long online_mask(void)
+{
+	unsigned long mask[16] = { 0 };
+
+	if (S3(SYS_sched_getaffinity, 0, sizeof(mask), mask) < 0)
+		return 1;
+	return mask[0];
+}
+
+static long pin(int cpu)
+{
+	unsigned long mask = 1UL << cpu;
+
+	return S3(SYS_sched_setaffinity, 0, sizeof(mask), &mask);
+}
+
+static long on_cpu(void)
+{
+	unsigned int cpu = 99;
+
+	return S3(SYS_getcpu, &cpu, 0, 0) < 0 ? -1 : (long)cpu;
+}
+
+/* Two CPUs this process may use, or 0. */
+static int two_cpus(int *a, int *b)
+{
+	unsigned long mask = online_mask();
+	int cpu;
+
+	*a = *b = -1;
+	for (cpu = 0; cpu < 64; cpu++)
+	{
+		if (!(mask >> cpu & 1))
+			continue;
+		if (*a < 0)
+			*a = cpu;
+		else if (*b < 0)
+			*b = cpu;
+	}
+	return *b >= 0;
+}
+
+static void *shared_page(void)
+{
+	long p = S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+		    MAP_SHARED | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+
+	return p < 0 && p > -4096 ? 0 : (void *)p;
+}
+
+/* sched_setaffinity(2) has moved the caller by the time it returns. */
+int smp_affinity_moves(void)
+{
+	unsigned long mask = online_mask();
+	int status = 0;
+	long pid;
+	int round;
+	int cpu;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		for (round = 0; round < 50; round++)
+		{
+			for (cpu = 0; cpu < 64; cpu++)
+			{
+				if (!(mask >> cpu & 1))
+					continue;
+				if (pin(cpu) != 0)
+					rt_exit(2);
+				if (on_cpu() != cpu)
+					rt_exit(3);
+			}
+		}
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/* Wait in user mode, with no system call, until *@word is @want. */
+static int spin_until(volatile int *word, int want, long limit_ms)
+{
+	long start = rt_now_ms();
+	long n;
+
+	for (n = 1; __atomic_load_n(word, __ATOMIC_ACQUIRE) != want; n++)
+	{
+		if (n % 5000000 == 0 && rt_now_ms() - start > limit_ms)
+			return -1;
+	}
+	return 0;
+}
+
+/*
+ * Two processes hand a word to each other in shared memory and never enter
+ * the kernel for it. On two CPUs a turn takes nanoseconds; sharing one, every
+ * turn waits for the other's quantum to end, 20 s or more in all.
+ */
+#define SPIN_TURNS 10000
+#define SPIN_MAX_MS 3000
+
+int smp_user_code_in_parallel(void)
+{
+	volatile int *word = shared_page();
+	int status = 0;
+	long start;
+	long took;
+	long pid;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	CHECK(word != 0);
+	*word = 0;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (pin(b) != 0)
+			rt_exit(2);
+		for (i = 0; i < SPIN_TURNS; i++)
+		{
+			if (spin_until(word, 2 * i + 1, WAIT_MS) != 0)
+				rt_exit(3);
+			__atomic_store_n(word, 2 * i + 2, __ATOMIC_RELEASE);
+		}
+		rt_exit(0);
+	}
+	EXPECT(pin(a), 0);
+	start = rt_now_ms();
+	for (i = 0; i < SPIN_TURNS; i++)
+	{
+		__atomic_store_n(word, 2 * i + 1, __ATOMIC_RELEASE);
+		if (spin_until(word, 2 * i + 2, WAIT_MS) != 0)
+			break;
+	}
+	took = rt_now_ms() - start;
+	rt_diag("turns", i);
+	rt_diag("ms", took);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT(i, SPIN_TURNS);
+	CHECK(took < SPIN_MAX_MS);
+	return CONF_PASS;
+}
+
+/* A page one thread uses without pause while the other takes it away. */
+struct taken_page
+{
+	volatile char *page;
+	volatile int using_it;
+	volatile int taken;
+	int write;
+	int cpu;
+};
+
+static int page_user(void *arg)
+{
+	struct taken_page *t = arg;
+
+	if (pin(t->cpu) != 0)
+		S1(SYS_exit_group, 2);
+	while (!__atomic_load_n(&t->taken, __ATOMIC_ACQUIRE))
+	{
+		if (t->write)
+			t->page[0]++;
+		else
+			(void)t->page[0];
+		t->using_it = 1;
+	}
+	/* The other CPU is done: one more access must fault. */
+	if (t->write)
+		t->page[0]++;
+	else
+		(void)t->page[0];
+	S1(SYS_exit_group, 5);
+	return 0;
+}
+
+static int page_taken_away(int write)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	static struct taken_page t;
+	int status = 0;
+	long pid;
+	long r;
+	int a;
+	int b;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		r = S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+		t.page = (volatile char *)r;
+		t.write = write;
+		t.cpu = b;
+		if (pin(a) != 0 ||
+		    rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack), page_user,
+				&t) < 0)
+			rt_exit(3);
+		if (spin_until(&t.using_it, 1, WAIT_MS) != 0)
+			rt_exit(4);
+		r = write ? S3(SYS_mprotect, t.page, PG, PROT_READ)
+			  : S2(SYS_munmap, t.page, PG);
+		if (r != 0)
+			rt_exit(6);
+		__atomic_store_n(&t.taken, 1, __ATOMIC_RELEASE);
+		rt_sleep_ms(WAIT_MS / 2);
+		rt_exit(7);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status & 0x7f, SIGSEGV);
+	return CONF_PASS;
+}
+
+/* After munmap(2) returns, no CPU reads the page any more. */
+int smp_munmap_seen_by_other_cpu(void)
+{
+	return page_taken_away(0);
+}
+
+/* After mprotect(PROT_READ) returns, no CPU writes the page any more. */
+int smp_mprotect_seen_by_other_cpu(void)
+{
+	return page_taken_away(1);
+}
+
+/* futex(2) between CPUs loses no wakeup. */
+#define FUTEX_TURNS 2000
+
+static int futex_turn(volatile int *word, int from, int to)
+{
+	while (__atomic_load_n(word, __ATOMIC_ACQUIRE) != from)
+	{
+		struct timespec ts = { .tv_sec = 5, .tv_nsec = 0 };
+		long r = S6(SYS_futex, word, FUTEX_WAIT, to, &ts, 0, 0);
+
+		if (r == -ETIMEDOUT)
+			return -1;
+	}
+	__atomic_store_n(word, to, __ATOMIC_RELEASE);
+	S6(SYS_futex, word, FUTEX_WAKE, 1, 0, 0, 0);
+	return 0;
+}
+
+int smp_futex_between_cpus(void)
+{
+	volatile int *word = shared_page();
+	int status = 0;
+	long start;
+	long pid;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	CHECK(word != 0);
+	*word = 0;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (pin(b) != 0)
+			rt_exit(2);
+		for (i = 0; i < FUTEX_TURNS; i++)
+		{
+			if (futex_turn(word, 1, 0) != 0)
+				rt_exit(3);
+		}
+		rt_exit(0);
+	}
+	EXPECT(pin(a), 0);
+	start = rt_now_ms();
+	for (i = 0; i < FUTEX_TURNS; i++)
+	{
+		if (futex_turn(word, 0, 1) != 0)
+			break;
+	}
+	rt_diag("ms", rt_now_ms() - start);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT(i, FUTEX_TURNS);
+	return CONF_PASS;
+}
+
+/* Processes that fork, exit and change CPU at the same time. */
+#define STORM_WORKERS 6
+#define STORM_ROUNDS 40
+
+static int storm_worker(unsigned long mask, int seed)
+{
+	int status = 0;
+	int cpu = seed;
+	long pid;
+	int i;
+
+	for (i = 0; i < STORM_ROUNDS; i++)
+	{
+		do
+			cpu = (cpu + 1) % 64;
+		while (!(mask >> cpu & 1));
+		pid = rt_fork();
+		if (pid < 0)
+			return 2;
+		if (pid == 0)
+		{
+			if (pin(cpu) != 0 || on_cpu() != cpu)
+				rt_exit(3);
+			rt_exit(40);
+		}
+		if (pin(cpu) != 0 || on_cpu() != cpu)
+			return 4;
+		if (rt_wait(pid, &status, 0) != pid)
+			return 5;
+		if (!RT_EXITED(status) || RT_EXITCODE(status) != 40)
+			return 6;
+	}
+	return 0;
+}
+
+int smp_fork_affinity_storm(void)
+{
+	unsigned long mask = online_mask();
+	long pid[STORM_WORKERS];
+	int status = 0;
+	int i;
+
+	for (i = 0; i < STORM_WORKERS; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] == 0)
+			rt_exit(storm_worker(mask, i));
+	}
+	for (i = 0; i < STORM_WORKERS; i++)
+	{
+		EXPECT(conf_child_status(pid[i], &status, WAIT_MS), pid[i]);
+		EXPECT(status, 0);
+	}
+	return CONF_PASS;
+}

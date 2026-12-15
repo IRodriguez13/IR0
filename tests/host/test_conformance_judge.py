@@ -31,7 +31,8 @@ ok 5 e_fixed
 """
 
 
-def judge(tmp: Path, baseline: str, log: str = LOG) -> tuple[int, str]:
+def judge(tmp: Path, baseline: str, log: str = LOG,
+          cpus: int = 1) -> tuple[int, str]:
     (tmp / "cases.h").write_text(CASES_H)
     (tmp / "baseline.txt").write_text(baseline)
     (tmp / "guest.log").write_text(log)
@@ -39,7 +40,7 @@ def judge(tmp: Path, baseline: str, log: str = LOG) -> tuple[int, str]:
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         rc = conf.judge_conformance(tmp / "guest.log", tmp / "baseline.txt",
                                     "x86_64", tmp / "s.json", False,
-                                    tmp / "cases.h")
+                                    tmp / "cases.h", cpus)
     return rc, out.getvalue()
 
 
@@ -81,6 +82,17 @@ def main() -> int:
         rc, out = judge(tmp, base + "c_new_fail FAIL\nz_gone FAIL\n", done_log)
         if rc == 0 or "STALE" not in out:
             print("a stale baseline entry was accepted:\n" + out, file=sys.stderr)
+            return 1
+        # A 1cpu line excuses the case on one CPU only.
+        one_cpu = base.replace("d_tconf TCONF", "d_tconf TCONF 1cpu")
+        one_cpu += "c_new_fail FAIL\n"
+        rc, out = judge(tmp, one_cpu, done_log)
+        if rc != 0:
+            print("a 1cpu line was ignored on one CPU:\n" + out, file=sys.stderr)
+            return 1
+        rc, out = judge(tmp, one_cpu, done_log, cpus=4)
+        if rc == 0 or "REGRESSION d_tconf" not in out:
+            print("a 1cpu line excused a skip on 4 CPUs:\n" + out, file=sys.stderr)
             return 1
         fuzz_ok = ("# batch 1 calls=100 child=exit:0\n" + conf.FUZZ_DONE
                    + "\nKERNEL PANIC: init exited\n")

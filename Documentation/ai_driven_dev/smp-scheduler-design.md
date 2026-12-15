@@ -314,8 +314,6 @@ Rules:
   x86 by IPI (Linux `flush_tlb_mm_range()`, `arch/x86/mm/tlb.c`), arm64 with
   broadcast `TLBI ...IS` plus `DSB ISH` and no IPI (Linux
   `arch/arm64/include/asm/tlbflush.h`). Callers do not change.
-- Until S4 lands, user tasks are pinned to the boot CPU; APs run kernel
-  threads and idle only.
 
 ### D10. Preemptible syscalls
 
@@ -374,6 +372,16 @@ in `/proc/stat`). Gate: `smp-config-x86` / `smp-config-arm64` run with
 `QEMU_SMP=4`; the conformance runner requires `Brought up 4 CPUs` and
 `SMP_AP_TIMER_OK`, and `sysfs_cpu_lists` requires online == present. The
 syscall scratch words and RSP0 are per CPU only once APs run tasks (S3).
+
+S4 status: landed (`smp/smp.c`, `mm/paging/tlb_sync.c`).
+
+S5 status: `sched/core.c` has one `struct rq` per CPU and user tasks run on
+every CPU. Differences from the plan above: no `double_rq_lock()` (a moving
+task is off both queues in between, so two rq locks are never held) and no
+`ttwu_queue_wakelist`. The idle loop and an exit to user mode with no work
+pending do not take the big lock; syscalls still do, so kernel code of two
+tasks does not run at once until S6. Proof: the `smp_*` conformance cases
+(`tests/conformance/cases_smp.c`) under `QEMU_SMP=4`.
 
 ## 4. Readiness rows
 

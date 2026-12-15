@@ -151,6 +151,8 @@ static void __attribute__((noreturn)) x86_secondary_entry(unsigned int cpu)
 	idt_load64();
 	x86_cpu_enable_sse();
 	fpu_init();
+	/* STAR, LSTAR, SFMASK and EFER.SCE are this CPU's own. */
+	syscall_init();
 	secondary_start_kernel();
 }
 

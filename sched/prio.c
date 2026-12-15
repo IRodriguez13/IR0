@@ -198,6 +198,22 @@ process_t *policy_pick_next(struct rq *rq)
 	return prio_pick_from_band(&pq->band[highest]);
 }
 
+process_t *policy_pick_migratable(struct rq *rq, unsigned int cpu)
+{
+	struct sched_entity *walk;
+	int b;
+
+	for (b = IR0_SCHED_PRIO_MAX; b >= 0; b--)
+	{
+		for (walk = rq->prio.band[b].head; walk; walk = walk->next)
+		{
+			if (can_migrate_task(se_process(walk), cpu))
+				return se_process(walk);
+		}
+	}
+	return NULL;
+}
+
 int policy_nr_runnable(struct rq *rq)
 {
 	struct sched_entity *walk;

@@ -73,6 +73,8 @@ PASS.
 - A listed case that now passes is shown as **FIXED**. Remove its line in the
   same commit as the fix.
 - `--strict` also fails on FIXED and CHANGED.
+- A line marked `1cpu` only holds when the guest has one CPU (`--smp 1`); with
+  more, the case must PASS.
 - A baseline line that names no case is **STALE** and fails the target.
 - The run must reach `IR0_CONFORMANCE_DONE`. A kernel panic after the done
   tag (for example when PID 1 exits) is recorded but does not change the

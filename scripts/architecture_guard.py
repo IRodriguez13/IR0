@@ -81,8 +81,8 @@ Checks:
 34) Scheduler policies share one private contract. A sched/*.c other than
     core.c, idle.c and trace.c that defines policy_pick_next also defines
     policy_enqueue, policy_dequeue, policy_promote, policy_nr_runnable,
-    policy_pick_next, sched_policy_name and sched_selftest; it does not
-    define the core's schedule, sched_switch_to, sched_add, sched_remove,
+    policy_pick_next, policy_pick_migratable, sched_policy_name and sched_selftest; it does not
+    define the core's schedule, sched_switch_to, sched_remove,
     sched_promote, sched_count_runnable, init_idle or is_idle_task, it
     calls no allocator (kmalloc, kzalloc, kfree: the rq lock is held), and
     it does not include rr.c, prio.c, cfs.c or idle.c.
@@ -4728,13 +4728,13 @@ SCHED_POLICY_REQUIRED = (
     "policy_promote",
     "policy_nr_runnable",
     "policy_pick_next",
+    "policy_pick_migratable",
     "sched_policy_name",
     "sched_selftest",
 )
 SCHED_POLICY_CORE_ONLY = (
     "schedule",
     "sched_switch_to",
-    "sched_add",
     "sched_remove",
     "sched_promote",
     "sched_count_runnable",
@@ -4747,7 +4747,6 @@ SCHED_PUBLIC_DECLS = (
     "schedule",
     "sched_switch_to",
     "sched_take_resched",
-    "sched_add",
     "sched_remove",
     "sched_promote",
     "sched_count_runnable",

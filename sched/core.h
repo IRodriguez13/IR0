@@ -27,6 +27,7 @@
 #include <ir0/cpu.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
+#include <ir0/spinlock.h>
 
 /*
  * Each policy file ends its includes with SCHED_POLICY_LINKED("<name>").
@@ -75,12 +76,21 @@ struct cfs_rq
 /*
  * A CPU's runqueue (Linux struct rq). Each policy queue is a field, as
  * Linux embeds cfs_rq and rt_rq; only the linked policy uses its own.
- * @idle runs when the policy has nothing; it is never queued (Linux
- * rq->idle). One rq today; SMP makes one per CPU.
+ * The running task stays queued; @idle runs when the policy has nothing and
+ * is never queued (Linux rq->idle).
+ * @nr_queued is written under @lock and read without it to compare loads.
  */
 struct rq
 {
+	ir0_spinlock_t lock;
+	unsigned int cpu;
+	atomic_t nr_queued;
 	process_t *idle;
+	/*
+	 * A task that may no longer run here: off the queue since the switch
+	 * away from it, finish_task_switch() queues it on another CPU.
+	 */
+	process_t *push;
 	struct rr_rq rr;
 	struct prio_rq prio;
 	struct cfs_rq cfs;
@@ -89,6 +99,21 @@ struct rq
 static inline process_t *se_process(struct sched_entity *se)
 {
 	return task_to_process((task_t *)((char *)se - offsetof(task_t, se)));
+}
+
+static inline int cpu_allowed(const process_t *p, unsigned int cpu)
+{
+	return (p->cpu_affinity >> cpu) & 1U;
+}
+
+/*
+ * Linux can_migrate_task(): @p waits in a queue, runs nowhere, and may run
+ * on @cpu. Its rq lock is held.
+ */
+static inline int can_migrate_task(const process_t *p, unsigned int cpu)
+{
+	return p->state == PROCESS_READY && !atomic_read(&p->task.on_cpu) &&
+	       cpu_allowed(p, cpu);
 }
 
 /*
@@ -104,36 +129,36 @@ void policy_promote(struct rq *rq, process_t *p);
 int policy_nr_runnable(struct rq *rq);
 /* The queued task to run next, or NULL when none is runnable. */
 process_t *policy_pick_next(struct rq *rq);
+/* A queued task that can_migrate_task() to @cpu, or NULL. */
+process_t *policy_pick_migratable(struct rq *rq, unsigned int cpu);
 
 /*
- * Runqueue lock. On one CPU, masking interrupts serializes runqueue changes
- * against timer-driven scheduling. sched_switch_to() takes it and holds it
- * across switch_to(): the task that resumes on this CPU releases it after
- * finish_task_switch(), with the IRQ state it saved itself (Linux
- * context_switch()). schedule() and a new task's schedule_tail() release it
- * with IRQs on (Linux raw_spin_rq_unlock_irq()): syscalls run with IRQs on
- * (PREEMPT_NONE, smp-scheduler-design.md D10), so schedule() is entered
- * with them on, and a new task enters its thread or its way back to
- * userspace with them on too; the user return masks them itself. A
- * multi-CPU build changes this handover in the core too (D1), not only
- * these helpers.
+ * Runqueue lock, with IRQs masked: an interrupt wakes tasks. schedule() takes
+ * its own CPU's and holds it across switch_to(); the task that resumes there
+ * releases the same lock in finish_task_switch() (Linux context_switch(),
+ * smp-scheduler-design.md D1). Two are never held at once: a task moves by
+ * leaving one queue and then entering the other.
  */
-static inline unsigned long rq_lock(void)
+static inline unsigned long rq_lock(struct rq *rq)
 {
-	return irq_save();
+	return ir0_spin_lock_irqsave(&rq->lock);
 }
 
-static inline void rq_unlock(unsigned long flags)
+static inline void rq_unlock(struct rq *rq, unsigned long flags)
 {
-	irq_restore(flags);
+	ir0_spin_unlock_irqrestore(&rq->lock, flags);
 }
 
-static inline void rq_lock_irq(void)
+/* Trade the lock of @rq for that of @next, with IRQs masked throughout. */
+static inline void rq_lock_next(struct rq *rq, struct rq *next)
 {
-	disable_interrupts();
+	ir0_spin_unlock_irqrestore(&rq->lock, irq_save());
+	(void)ir0_spin_lock_irqsave(&next->lock);
 }
 
-static inline void rq_unlock_irq(void)
+/* Linux raw_spin_rq_unlock_irq(). */
+static inline void rq_unlock_irq(struct rq *rq)
 {
+	ir0_spin_unlock_irqrestore(&rq->lock, irq_save());
 	enable_interrupts();
 }

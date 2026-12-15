@@ -209,7 +209,7 @@
 #define USER_HEAP_MAX_SIZE (256 * 1024 * 1024) // 256MB max per process
 /*
  * Per-process kernel stack (Linux thread-stack model). Used for both the
- * syscall-insn entry (kernel_syscall_stack_top) and CPL3->CPL0 transitions
+ * syscall-insn entry (cpu_local kernel_stack_top) and CPL3->CPL0 transitions
  * (TSS.rsp0) of that process. A private stack per task means a peer's syscall
  * can no longer clobber a task parked mid-syscall (poll/pause in-kernel loops),
  * which a single shared global syscall stack allowed.

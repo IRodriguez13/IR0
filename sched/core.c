@@ -21,99 +21,213 @@
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/problems.h>
+#include <ir0/smp.h>
 #include <ir0/smp_lock.h>
 #include <ir0/spinlock.h>
 #include <ir0/task_access.h>
 #include <ir0/tlb_sync.h>
 
-/* The boot CPU's runqueue; SMP makes one per CPU. */
-static struct rq runqueue;
+static struct rq runqueues[NR_CPUS] = {
+	[0 ... NR_CPUS - 1] = { .lock = IR0_SPINLOCK_INIT(IR0_LOCK_RQ) },
+};
+
+static struct rq *cpu_rq(unsigned int cpu)
+{
+	return &runqueues[cpu];
+}
 
 static struct rq *this_rq(void)
 {
-	return &runqueue;
+	return cpu_rq(cpu_id());
 }
 
-void sched_add(process_t *p)
+static unsigned int task_cpu(const process_t *p)
 {
-	struct rq *rq = this_rq();
-	unsigned long irq_flags;
+	return *(const volatile uint16_t *)&p->task.cpu;
+}
 
-	if (!p)
-		return;
-	irq_flags = rq_lock();
-	if (!p->task.on_rq && p != rq->idle)
+/*
+ * Linux task_rq_lock(): lock the queue of the CPU @p belongs to. That lock
+ * guards p->task.cpu too, so the task may move while this one waits.
+ */
+static struct rq *task_rq_lock(const process_t *p, unsigned long *flags)
+{
+	for (;;)
 	{
-		policy_enqueue(rq, p);
-		p->task.on_rq = 1;
+		struct rq *rq = cpu_rq(task_cpu(p));
+
+		*flags = rq_lock(rq);
+		if (rq == cpu_rq(task_cpu(p)))
+			return rq;
+		rq_unlock(rq, *flags);
 	}
-	rq_unlock(irq_flags);
+}
+
+/* The task running on @rq's CPU; it changes under the rq lock only. */
+static process_t *rq_curr(const struct rq *rq)
+{
+	return task_to_process(cpu_local_by_id(rq->cpu)->current_task);
+}
+
+/* The rq lock is held for everything named with an rq from here on. */
+static void enqueue_task(struct rq *rq, process_t *p)
+{
+	if (p->task.on_rq || p == rq->idle)
+		return;
+	policy_enqueue(rq, p);
+	p->task.on_rq = 1;
+	atomic_add(1, &rq->nr_queued);
+}
+
+static void dequeue_task(struct rq *rq, process_t *p)
+{
+	if (!p->task.on_rq)
+		return;
+	policy_dequeue(rq, p);
+	p->task.on_rq = 0;
+	atomic_add(-1, &rq->nr_queued);
+}
+
+/* Linux resched_curr(rq): an interrupt makes another CPU look at the flag. */
+static void resched_rq(struct rq *rq)
+{
+	process_t *curr = rq_curr(rq);
+
+	if (!curr)
+		return;
+	curr->task.need_resched = 1;
+	if (rq->cpu != cpu_id())
+		smp_send_reschedule(rq->cpu);
+}
+
+/*
+ * Linux select_task_rq(): the online CPU @p may use with the fewest queued
+ * tasks, its own when no other has fewer. The loads are read without their
+ * locks: a stale one costs a worse choice, nothing else.
+ */
+static unsigned int select_task_cpu(const process_t *p)
+{
+	uint64_t online = cpu_online_mask();
+	uint64_t allowed = p->cpu_affinity & online;
+	unsigned int best = task_cpu(p);
+	int best_load = -1;
+	unsigned int cpu;
+
+	/* None of its CPUs is online: run it anywhere (select_fallback_rq()). */
+	if (!allowed)
+		allowed = online;
+	if (allowed & (1ULL << best))
+		best_load = atomic_read(&cpu_rq(best)->nr_queued);
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		int load;
+
+		if (!(allowed & (1ULL << cpu)))
+			continue;
+		load = atomic_read(&cpu_rq(cpu)->nr_queued);
+		if (best_load < 0 || load < best_load)
+		{
+			best = cpu;
+			best_load = load;
+		}
+	}
+	return best;
+}
+
+/*
+ * @p is off every queue and off every CPU, and @rq, its CPU's, is locked:
+ * settle it on @cpu. Returns the queue that is locked instead. Between the
+ * two locks @p is READY and unqueued, so no waker and no puller takes it; an
+ * affinity change that got in between picks the CPU again.
+ */
+static struct rq *move_task(struct rq *rq, process_t *p, unsigned int cpu)
+{
+	while (cpu != task_cpu(p))
+	{
+		p->task.cpu = (uint16_t)cpu;
+		rq_lock_next(rq, cpu_rq(cpu));
+		rq = cpu_rq(cpu);
+		if (!cpu_allowed(p, cpu))
+			cpu = select_task_cpu(p);
+	}
+	return rq;
+}
+
+/* Queue @p, next in line, and make the CPU look (Linux wakeup_preempt()). */
+static void activate_task(struct rq *rq, process_t *p)
+{
+	enqueue_task(rq, p);
+	policy_promote(rq, p);
+	if (rq_curr(rq) != p)
+		resched_rq(rq);
 }
 
 void sched_remove(process_t *p)
 {
-	struct rq *rq = this_rq();
-	unsigned long irq_flags;
+	unsigned long flags;
+	struct rq *rq;
 
 	if (!p)
 		return;
-	irq_flags = rq_lock();
-	if (p->task.on_rq)
-	{
-		policy_dequeue(rq, p);
-		p->task.on_rq = 0;
-	}
-	rq_unlock(irq_flags);
+	rq = task_rq_lock(p, &flags);
+	dequeue_task(rq, p);
+	rq_unlock(rq, flags);
 }
 
 void sched_promote(process_t *p)
 {
-	unsigned long irq_flags;
+	unsigned long flags;
+	struct rq *rq;
 
 	if (!p)
 		return;
-	irq_flags = rq_lock();
+	rq = task_rq_lock(p, &flags);
 	if (p->task.on_rq)
-		policy_promote(this_rq(), p);
-	rq_unlock(irq_flags);
+		policy_promote(rq, p);
+	rq_unlock(rq, flags);
 }
 
 int sched_count_runnable(void)
 {
-	unsigned long irq_flags;
-	int n;
+	struct rq *rq = this_rq();
+	unsigned long flags = rq_lock(rq);
+	int n = policy_nr_runnable(rq);
 
-	irq_flags = rq_lock();
-	n = policy_nr_runnable(this_rq());
-	rq_unlock(irq_flags);
+	rq_unlock(rq, flags);
 	return n;
 }
 
 /*
  * Linux init_idle(idle, cpu): @idle becomes @cpu's idle task. It leaves the
  * policy queue for good; pick_next_task() returns it when the policy has
- * nothing to run. One runqueue serves the boot CPU until S5; an AP's idle
- * is only recorded in its per-CPU area.
+ * nothing to run.
  */
 void init_idle(process_t *idle, unsigned int cpu)
 {
 	struct ir0_cpu_local *area = cpu_local_by_id(cpu);
-	struct rq *rq = this_rq();
-	unsigned long irq_flags;
+	struct rq *rq = cpu_rq(cpu);
+	unsigned long flags;
 
 	if (!idle || !area)
 		return;
-	irq_flags = rq_lock();
-	if (idle->task.on_rq)
-	{
-		policy_dequeue(rq, idle);
-		idle->task.on_rq = 0;
-	}
+	sched_remove(idle);
+	flags = rq_lock(rq);
 	idle->task.cpu = (uint16_t)cpu;
+	idle->cpu_affinity = 1ULL << cpu;
 	area->idle = idle;
-	if (cpu == cpu_id())
-		rq->idle = idle;
-	rq_unlock(irq_flags);
+	rq->cpu = cpu;
+	rq->idle = idle;
+	rq_unlock(rq, flags);
+}
+
+void sched_start_secondary(void)
+{
+	struct ir0_cpu_local *cpu = cpu_local();
+
+	process_set_current(cpu->idle);
+	process_set_sched_state(cpu->idle, PROCESS_RUNNING);
+	atomic_set(&cpu->idle->task.on_cpu, 1);
+	cpu->sched_has_running_context = 1;
 }
 
 int is_idle_task(const process_t *p)
@@ -122,14 +236,14 @@ int is_idle_task(const process_t *p)
 
 	if (!p)
 		return 0;
-	area = cpu_local_by_id(p->task.cpu);
+	area = cpu_local_by_id(task_cpu(p));
 	return area && area->idle == p;
 }
 
 /*
  * Linux pick_next_task(): the policy's choice, else the idle task, which
  * is chosen by its place in @rq and never by its name. NULL only before
- * init_idle(). The caller holds the rq lock.
+ * init_idle().
  */
 static process_t *pick_next_task(struct rq *rq)
 {
@@ -153,6 +267,9 @@ static void prepare_task_switch(task_t *prev, task_t *next)
 	cpu->switch_prev = prev;
 	if (task_mm_root(next))
 		mm_tlb_note_root((uintptr_t)task_mm_root(next));
+	/* A task still switching out elsewhere must not start here. */
+	if (atomic_read_acquire(&next->on_cpu))
+		panic("prepare_task_switch: next runs on another CPU");
 	atomic_set(&next->on_cpu, 1);
 }
 
@@ -160,79 +277,67 @@ static void prepare_task_switch(task_t *prev, task_t *next)
  * Linux finish_task_switch(): the first code after a switch, on the resumed
  * task's stack, on the CPU that took the rq lock. @prev is "last", the task
  * that ran here before; its registers are saved, so its on_cpu clears with a
- * release store and from then on it may run elsewhere or be freed. The
- * caller releases the rq lock afterwards: on one CPU the lock is the IRQ
- * mask, which the resumed task restores to its own saved state, and which a
- * new task drops in schedule_tail().
+ * release store and from then on it may run elsewhere or be freed. Releases
+ * the rq lock with IRQs on, as every path into schedule() has them
+ * (PREEMPT_NONE, D10), and takes the big lock back.
  */
 static void finish_task_switch(task_t *prev)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
+	struct rq *rq = this_rq();
+	process_t *push = rq->push;
 
 	if (!atomic_read(&cpu->switch_pending) || cpu->switch_prev != prev)
 		panic("finish_task_switch: last is not the task that switched out");
 	cpu->switch_prev = NULL;
+	rq->push = NULL;
 	atomic_set_release(&cpu->switch_pending, 0);
 	if (prev)
 		atomic_set_release(&prev->on_cpu, 0);
+	if (push)
+	{
+		rq = move_task(rq, push, select_task_cpu(push));
+		activate_task(rq, push);
+	}
+	rq_unlock_irq(rq);
+	lock_kernel();
 	/*
 	 * Linux put_task_stack() + put_task_struct() on a TASK_DEAD prev: every
 	 * dead task off every CPU, prev included, loses its stacks and its
 	 * scheduler reference here, on the stack of the task that switched in.
-	 * On one CPU the rq lock is the IRQ mask, so no lock nests in it.
 	 */
 	process_free_released();
 }
 
 /*
- * Linux schedule_tail(): finish the switch, then release the rq lock with
- * IRQs on (raw_spin_rq_unlock_irq()). The new task runs its thread or its
- * way back to userspace with interrupts enabled, like a syscall body; the
- * ISA user return masks them before it loads the user state. Like a task
- * resuming in schedule(), it then takes the big lock; a user task drops it
- * again on its way to user mode.
+ * Linux schedule_tail(): what a new task finds of the switch that started it.
+ * It runs its thread or its way back to userspace with interrupts enabled and
+ * the big lock held, like a syscall body; the ISA user return masks them and
+ * a user task drops the lock on its way to user mode.
  */
 void schedule_tail(task_t *prev)
 {
 	finish_task_switch(prev);
-	rq_unlock_irq();
-	lock_kernel();
 }
 
-void sched_switch_to(process_t *next)
+/* Linux context_switch(): @rq is this CPU's, locked; returns with it free. */
+static void context_switch(struct rq *rq, process_t *next)
 {
-	struct ir0_cpu_local *cpu;
-	process_t *prev;
-	task_t *last;
-	unsigned long irq_flags;
+	struct ir0_cpu_local *cpu = cpu_local();
+	process_t *prev = rq_curr(rq);
 
-	if (!next)
-		return;
-
-	irq_flags = rq_lock();
-	cpu = cpu_local();
-	prev = process_get_current();
-
-	if (cpu->sched_has_running_context && prev == next)
-	{
-		rq_unlock(irq_flags);
-		return;
-	}
-
-	if (prev && prev != next)
+	if (prev)
 	{
 		/* Linux nivcsw: switched away while still runnable. */
 		if (prev->state == PROCESS_RUNNING)
 			prev->nivcsw++;
 		else
 			prev->nvcsw++;
-	}
-	if (prev && prev->state == PROCESS_RUNNING)
-		process_set_sched_state(prev, PROCESS_READY);
-	/* Linux clear_tsk_need_resched(prev): the request is served. */
-	if (prev)
+		if (prev->state == PROCESS_RUNNING)
+			process_set_sched_state(prev, PROCESS_READY);
+		/* Linux clear_tsk_need_resched(prev): the request is served. */
 		prev->task.need_resched = 0;
-
+	}
 	process_set_sched_state(next, PROCESS_RUNNING);
 	process_set_current(next);
 	cpu_local_note_context_switch();
@@ -244,31 +349,28 @@ void sched_switch_to(process_t *next)
 		switch_to(NULL, &next->task);
 		panic("Returned from first context switch");
 	}
-
-	if (prev)
-	{
-		prepare_task_switch(&prev->task, &next->task);
-		last = switch_to(&prev->task, &next->task);
-		/*
-		 * This task runs again, maybe after many other switches: prev,
-		 * next and cpu describe the switch that left it, not the one
-		 * that resumed it. Only "last" and irq_flags are valid here.
-		 */
-		finish_task_switch(last);
-	}
-
-	rq_unlock(irq_flags);
+	prepare_task_switch(&prev->task, &next->task);
+	/*
+	 * This task runs again, maybe after many other switches and on another
+	 * CPU: rq, prev, next and cpu describe the switch that left it, not the
+	 * one that resumed it. Only "last" is valid here.
+	 */
+	finish_task_switch(switch_to(&prev->task, &next->task));
 }
 
-/*
- * Linux activate_task(): the one place a task becomes runnable. Queue @p if
- * it left its runqueue and mark it READY. The caller holds the rq lock.
- */
-static void activate_task(process_t *p)
+void sched_switch_to(process_t *next)
 {
-	if (!p->task.on_rq)
-		sched_add(p);
-	process_set_sched_state(p, PROCESS_READY);
+	struct rq *rq = this_rq();
+
+	if (!next)
+		return;
+	(void)rq_lock(rq);
+	if (cpu_local()->sched_has_running_context && rq_curr(rq) == next)
+	{
+		rq_unlock_irq(rq);
+		return;
+	}
+	context_switch(rq, next);
 }
 
 void set_current_state(unsigned int state)
@@ -288,36 +390,33 @@ void __set_current_state(unsigned int state)
 
 int try_to_wake_up(process_t *p, unsigned int state)
 {
-	unsigned long irq_flags;
+	unsigned long flags;
+	struct rq *rq;
 
 	if (!p)
 		return 0;
-
-	irq_flags = rq_lock();
+	/* Linux smp_mb__before_spinlock(): the condition, then the state. */
+	smp_mb();
+	rq = task_rq_lock(p, &flags);
 	if ((unsigned int)p->state != state)
 	{
-		rq_unlock(irq_flags);
+		rq_unlock(rq, flags);
 		return 0;
 	}
+	process_set_sched_state(p, PROCESS_READY);
 	/*
-	 * Linux ttwu waits for on_cpu == 0 before it enqueues a task that left
-	 * its runqueue (smp_cond_load_acquire(&p->on_cpu, !VAL), D2): the CPU
-	 * that ran @p may still be saving its registers. A task that is still
-	 * queued only needs its state flipped (ttwu_runnable()). With one CPU
-	 * and the rq lock held across the switch, a task off its runqueue that
-	 * is not current has finished switching out.
+	 * A task still queued has not gone to sleep yet, or runs: its state is
+	 * all it needs (Linux ttwu_runnable()). One that left its queue did it
+	 * under this lock, which its CPU held until the switch away from it was
+	 * over: on_cpu is clear (D2) and it may wake on any CPU.
 	 */
-	if (!p->task.on_rq && p != process_get_current())
+	if (!p->task.on_rq && p != rq_curr(rq))
+	{
 		BUG_ON(atomic_read_acquire(&p->task.on_cpu) != 0);
-	activate_task(p);
-	/*
-	 * Linux wakeup_preempt(): IR0 runs the woken task next, at the next
-	 * return from an interrupt or syscall of the task running here.
-	 */
-	sched_promote(p);
-	if (p != process_get_current())
-		resched_curr();
-	rq_unlock(irq_flags);
+		rq = move_task(rq, p, select_task_cpu(p));
+	}
+	activate_task(rq, p);
+	rq_unlock(rq, flags);
 	return 1;
 }
 
@@ -326,30 +425,141 @@ int wake_up_process(process_t *p)
 	return try_to_wake_up(p, PROCESS_BLOCKED);
 }
 
+/*
+ * Linux kick_process(): @p runs on another CPU, maybe in user mode; make it
+ * pass through the kernel to see what changed (a signal).
+ */
+void kick_process(process_t *p)
+{
+	unsigned int cpu = task_cpu(p);
+
+	if (cpu != cpu_id() && atomic_read(&p->task.on_cpu))
+		smp_send_reschedule(cpu);
+}
+
 void sched_fork(process_t *p)
 {
 	if (!p)
 		return;
 	p->task.on_rq = 0;
+	p->task.cpu = (uint16_t)cpu_id();
 	process_set_sched_state(p, PROCESS_READY);
 }
 
 /*
- * Linux wake_up_new_task(): the first wake of a new task. On Linux nothing
- * else touches a TASK_NEW task before it; here a fatal signal may already
- * have ended a fork child that was still pending, off-CPU, and released its
- * mm. Such a task stays dead: queued, it would run on a freed root.
+ * Linux wake_up_new_task(): the first wake of a new task, on the least
+ * loaded of its CPUs.
  */
 void wake_up_new_task(process_t *p)
 {
-	unsigned long irq_flags;
+	unsigned long flags;
+	struct rq *rq;
 
 	if (!p)
 		return;
-	irq_flags = rq_lock();
-	if (process_is_alive(p))
-		activate_task(p);
-	rq_unlock(irq_flags);
+	rq = task_rq_lock(p, &flags);
+	if (process_is_alive(p) && !p->task.on_rq)
+	{
+		rq = move_task(rq, p, select_task_cpu(p));
+		enqueue_task(rq, p);
+		/* A CPU with something to run takes it in its turn. */
+		if (rq_curr(rq) == rq->idle)
+			resched_rq(rq);
+	}
+	rq_unlock(rq, flags);
+}
+
+/*
+ * Linux sched_balance_newidle(): this CPU has nothing to run; take a waiting
+ * task from the CPU with the most. Returns 1 when one was moved here.
+ */
+int sched_pull_task(void)
+{
+	unsigned int this_cpu = cpu_id();
+	struct rq *busiest = NULL;
+	unsigned long flags;
+	int max_load = 1;	/* a CPU with one task is running it */
+	process_t *p;
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		int load = atomic_read(&cpu_rq(cpu)->nr_queued);
+
+		if (cpu != this_cpu && load > max_load)
+		{
+			busiest = cpu_rq(cpu);
+			max_load = load;
+		}
+	}
+	if (!busiest)
+		return 0;
+	flags = rq_lock(busiest);
+	p = policy_pick_migratable(busiest, this_cpu);
+	if (p)
+	{
+		dequeue_task(busiest, p);
+		busiest = move_task(busiest, p, this_cpu);
+		activate_task(busiest, p);
+	}
+	rq_unlock(busiest, flags);
+	return p != NULL;
+}
+
+/*
+ * Linux set_cpus_allowed_ptr(). A queued task that waits moves at once; one
+ * that runs on a CPU it lost leaves it in its next schedule(), which this
+ * asks for.
+ */
+void set_cpus_allowed(process_t *p, uint64_t mask)
+{
+	unsigned long flags;
+	struct rq *rq = task_rq_lock(p, &flags);
+
+	p->cpu_affinity = mask;
+	if (p->task.on_rq && !cpu_allowed(p, rq->cpu))
+	{
+		if (rq_curr(rq) == p)
+		{
+			resched_rq(rq);
+		}
+		else
+		{
+			dequeue_task(rq, p);
+			rq = move_task(rq, p, select_task_cpu(p));
+			activate_task(rq, p);
+		}
+	}
+	rq_unlock(rq, flags);
+}
+
+/*
+ * The runqueue band of a nice value: default at nice 0, one band per five
+ * steps, clamped to the bands the policy has.
+ */
+static int prio_band_from_nice(int nice)
+{
+	int band = IR0_SCHED_PRIO_DEFAULT - nice / 5;
+
+	if (band < 0)
+		return 0;
+	return band > IR0_SCHED_PRIO_MAX ? IR0_SCHED_PRIO_MAX : band;
+}
+
+void set_user_nice(process_t *p, int nice)
+{
+	unsigned long flags;
+	struct rq *rq = task_rq_lock(p, &flags);
+	int queued = p->task.on_rq;
+
+	/* Queue it again so the band counts from the next pick. */
+	if (queued)
+		dequeue_task(rq, p);
+	p->sched_nice = (int8_t)nice;
+	p->sched_prio = prio_band_from_nice(nice);
+	if (queued)
+		enqueue_task(rq, p);
+	rq_unlock(rq, flags);
 }
 
 /*
@@ -357,8 +567,8 @@ void wake_up_new_task(process_t *p)
  * sleep: it leaves its runqueue (deactivate_task()) and only a wake queues
  * it again. A wake that landed after the sleeper's condition test made it
  * READY already, so it stays queued and may be picked again: the wakeup is
- * not lost. The lock is held from that test until the switch, so no wake
- * runs in between on this CPU.
+ * not lost. The lock is held from that test until the switch is over, so a
+ * waker on any CPU finds it either queued or gone from this one.
  *
  * Called with IRQs on (PREEMPT_NONE syscalls, D10); returns with them on
  * (Linux raw_spin_rq_unlock_irq()). A caller on the interrupt return masks
@@ -368,6 +578,7 @@ void schedule(void)
 {
 	process_t *prev;
 	process_t *next;
+	struct rq *rq;
 
 	/*
 	 * Linux schedule_debug(): the IRQ enable on the way out would open a
@@ -378,49 +589,67 @@ void schedule(void)
 	 */
 	unlock_kernel();
 	ir0_spin_assert_none_held();
-	rq_lock_irq();
-	prev = process_get_current();
-	if (prev && prev->state == PROCESS_BLOCKED && prev->task.on_rq)
-		sched_remove(prev);
-	next = pick_next_task(this_rq());
+	rq = this_rq();
+	(void)rq_lock(rq);
+	prev = rq_curr(rq);
+	if (prev && prev->task.on_rq)
+	{
+		if (prev->state == PROCESS_BLOCKED)
+		{
+			dequeue_task(rq, prev);
+		}
+		else if (!cpu_allowed(prev, rq->cpu) &&
+			 (prev->cpu_affinity & cpu_online_mask()))
+		{
+			dequeue_task(rq, prev);
+			rq->push = prev;
+		}
+	}
+	next = pick_next_task(rq);
+	if (next && (next != prev || !cpu_local()->sched_has_running_context))
+	{
+		context_switch(rq, next);
+		return;
+	}
 	if (next)
-		sched_switch_to(next);
-	rq_unlock_irq();
+	{
+		process_set_sched_state(next, PROCESS_RUNNING);
+		next->task.need_resched = 0;
+	}
+	rq_unlock_irq(rq);
 	lock_kernel();
 }
 
 void resched_curr(void)
 {
-	process_t *curr = process_get_current();
-	unsigned long irq_flags;
+	struct rq *rq = this_rq();
+	unsigned long flags = rq_lock(rq);
 
-	if (!curr)
-		return;
-	irq_flags = rq_lock();
-	curr->task.need_resched = 1;
-	rq_unlock(irq_flags);
+	resched_rq(rq);
+	rq_unlock(rq, flags);
 }
 
 int sched_take_resched(void)
 {
 	process_t *curr = process_get_current();
-	unsigned long irq_flags;
-	int take;
+	struct rq *rq = this_rq();
+	unsigned long flags;
+	int take = 0;
 
 	if (!curr || curr->state == PROCESS_BLOCKED)
 		return 0;
-	irq_flags = rq_lock();
+	flags = rq_lock(rq);
 	/*
 	 * Another task can run when the policy holds one besides @curr: the
-	 * running task stays queued, the idle task never is.
+	 * running task stays queued, the idle task never is. A task that may
+	 * not stay on this CPU leaves it even for idle.
 	 */
-	if (policy_nr_runnable(this_rq()) <= (curr->task.on_rq ? 1 : 0))
+	if (policy_nr_runnable(rq) > (curr->task.on_rq ? 1 : 0) ||
+	    !cpu_allowed(curr, rq->cpu))
 	{
-		rq_unlock(irq_flags);
-		return 0;
+		take = curr->task.need_resched;
+		curr->task.need_resched = 0;
 	}
-	take = curr->task.need_resched;
-	curr->task.need_resched = 0;
-	rq_unlock(irq_flags);
+	rq_unlock(rq, flags);
 	return take;
 }

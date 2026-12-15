@@ -165,7 +165,7 @@ void ktest_sched_wake_before_schedule(void)
 	cpu->sched_has_running_context = saved_running;
 
 	KASSERT_EQ(woke, 1);
-	KASSERT_EQ((int)state, (int)PROCESS_READY);
+	KASSERT_EQ((int)state, (int)PROCESS_RUNNING);
 	KASSERT_EQ(on_rq, 1);
 	KASSERT_EQ((long)(self->nvcsw + self->nivcsw), (long)switches);
 	KTEST_END();

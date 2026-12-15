@@ -329,23 +329,6 @@ int64_t sys_personality(unsigned long persona)
 #define PRIO_USER 2
 
 /*
- * Project a Linux nice value (-20..19) onto IR0's 8 priority bands, keeping
- * nice 0 on the default band and lower nice on higher bands. Backends other
- * than CONFIG_SCHEDULER "prio" ignore sched_prio, so there the nice value
- * is recorded and reported but does not change scheduling.
- */
-static int prio_band_from_nice(int nice_val)
-{
-	int band = IR0_SCHED_PRIO_DEFAULT - (nice_val / 5);
-
-	if (band < 0)
-		return 0;
-	if (band > IR0_SCHED_PRIO_MAX)
-		return IR0_SCHED_PRIO_MAX;
-	return band;
-}
-
-/*
  * Linux kernel/sys.c: @who selects one process (PRIO_PROCESS), a process
  * group (PRIO_PGRP) or a user's processes (PRIO_USER); 0 is the caller's.
  */
@@ -367,8 +350,6 @@ static int prio_who_matches(const process_t *p, int which, int who)
 /* Linux set_one_prio(): EPERM for a foreign task, EACCES to lower nice. */
 static int set_one_prio(process_t *target, int prio)
 {
-	int band;
-
 	if (process_get_current()->euid != ROOT_UID &&
 	    process_get_current()->euid != target->uid &&
 	    process_get_current()->euid != target->euid)
@@ -377,17 +358,7 @@ static int set_one_prio(process_t *target, int prio)
 	if (prio < target->sched_nice && process_get_current()->euid != ROOT_UID)
 		return -EACCES;
 
-	target->sched_nice = (int8_t)prio;
-	band = prio_band_from_nice(prio);
-	if (band != target->sched_prio && target->task.on_rq)
-	{
-		/* Re-queue so the band change takes effect on the next pick. */
-		sched_remove(target);
-		target->sched_prio = band;
-		sched_add(target);
-	}
-	else
-		target->sched_prio = band;
+	set_user_nice(target, prio);
 	return 0;
 }
 
@@ -503,7 +474,10 @@ int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
 		return err;
 	if (!(kmask & sched_online_mask()))
 		return -EINVAL;
-	p->cpu_affinity = kmask;
+	set_cpus_allowed(p, kmask);
+	/* Linux: the caller is on one of its CPUs when the call returns. */
+	if (p == process_get_current() && !(kmask >> cpu_id() & 1U))
+		schedule();
 	return 0;
 }
 

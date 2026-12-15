@@ -100,6 +100,18 @@ process_t *policy_pick_next(struct rq *rq)
 	return NULL;
 }
 
+process_t *policy_pick_migratable(struct rq *rq, unsigned int cpu)
+{
+	struct sched_entity *walk;
+
+	for (walk = rq->rr.head; walk; walk = walk->next)
+	{
+		if (can_migrate_task(se_process(walk), cpu))
+			return se_process(walk);
+	}
+	return NULL;
+}
+
 int policy_nr_runnable(struct rq *rq)
 {
 	struct sched_entity *walk;

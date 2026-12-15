@@ -1,5 +1,6 @@
 # Known non-PASS conformance cases on arm64 (IR0 dev 629036ef).
-# Format: <case> <PASS|FAIL|TCONF|BROK>  # why. Unlisted cases must PASS.
+# Format: <case> <PASS|FAIL|TCONF|BROK> [1cpu]  # why. Unlisted cases must
+# PASS; a 1cpu line only holds for a guest with one CPU.
 # A case that starts passing is reported as FIXED: remove its line.
 # See Documentation/conformance.md.
 
@@ -12,3 +13,7 @@ fs_symlink_ext2_remount TCONF  # the arm64 guest has no second (ext2 scratch) di
 fs_fat_mknod_eperm TCONF  # the arm64 guest has no FAT16 scratch disk
 fs_rename_dir_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
 sig_fpe_si_code TCONF  # arm64 traps FP exceptions only optionally; QEMU cortex-a57 does not (FPCR trap enables RAZ)
+smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs
+smp_munmap_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
+smp_mprotect_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
+smp_futex_between_cpus TCONF 1cpu  # needs two CPUs

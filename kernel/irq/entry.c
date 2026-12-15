@@ -31,8 +31,9 @@ void irqentry_exit_to_user_mode(void *frame)
 
 	if (!p || p->mode != USER_MODE || !frame)
 		return;
-	/* The handler ran without the big lock; the exit work needs it. */
-	lock_kernel();
+	/* Most ticks leave nothing to do: no lock for them. */
+	if (!p->task.need_resched && !signal_pending(p))
+		return;
 
 	/*
 	 * schedule() returns with IRQs on (Linux exit_to_user_mode_loop());
@@ -48,6 +49,9 @@ void irqentry_exit_to_user_mode(void *frame)
 		unlock_kernel();
 		return;
 	}
+
+	/* The handler ran without the big lock; do_signal() needs it. */
+	lock_kernel();
 
 	/*
 	 * Same path as rt_sigreturn: the interrupted state becomes the task's
