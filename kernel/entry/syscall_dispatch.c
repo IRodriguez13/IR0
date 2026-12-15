@@ -611,6 +611,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_CLOCK_GETTIME64:
   case IR0_SYSCALL_CLOCK_NANOSLEEP:
   case IR0_SYSCALL_CLOCK_SETTIME:
+  case IR0_SYSCALL_CLONE:
   case IR0_SYSCALL_CLOSE:
   case IR0_SYSCALL_DUP:
   case IR0_SYSCALL_DUP2:
@@ -621,6 +622,8 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_EPOLL_PWAIT:
   case IR0_SYSCALL_EPOLL_WAIT:
   case IR0_SYSCALL_EVENTFD2:
+  case IR0_SYSCALL_EXIT:
+  case IR0_SYSCALL_EXIT_GROUP:
   case IR0_SYSCALL_FACCESSAT:
   case IR0_SYSCALL_FACCESSAT2:
   case IR0_SYSCALL_FCHDIR:
@@ -632,6 +635,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_FCNTL:
   case IR0_SYSCALL_FDATASYNC:
   case IR0_SYSCALL_FLOCK:
+  case IR0_SYSCALL_FORK:
   case IR0_SYSCALL_FSTAT:
   case IR0_SYSCALL_FSTATFS:
   case IR0_SYSCALL_FSYNC:
@@ -754,6 +758,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_UNLINK:
   case IR0_SYSCALL_UNLINKAT:
   case IR0_SYSCALL_UTIMENSAT:
+  case IR0_SYSCALL_VFORK:
   case IR0_SYSCALL_WAIT4:
   case IR0_SYSCALL_WAITID:
   case IR0_SYSCALL_WRITE:

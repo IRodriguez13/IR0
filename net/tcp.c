@@ -11,6 +11,7 @@
 
 #include "tcp.h"
 #include "net_internal.h"
+#include <ir0/smp_lock.h>
 #include <ir0/atomic.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/clock.h>
@@ -62,6 +63,8 @@ void tcp_wire_on_process_exit(uint32_t pid)
 {
 	if (!test_bit(0, &g_tcp_connect_busy) || g_tcp_connect_owner != pid)
 		return;
+	/* Sockets still run under the big lock. */
+	lock_kernel();
 	tcp_pending_clear();
 	g_tcp_connect_owner = 0;
 	clear_bit_unlock(0, &g_tcp_connect_busy);

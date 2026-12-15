@@ -8,6 +8,7 @@
  */
 
 #include "process_internal.h"
+#include <ir0/smp_lock.h>
 #include <ir0/wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>
@@ -71,6 +72,7 @@ static void product_clear_console_session(process_t *dying)
 	{
 		if (ir0_console_has_ctty_for_sid((int32_t)dying->sid))
 		{
+			lock_kernel();
 			ir0_console_flush_input_session();
 			ir0_console_reset_cooked_echo();
 		}

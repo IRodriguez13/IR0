@@ -24,6 +24,11 @@ static uint64_t kstack_slot_map[(IR0_KSTACK_MAX_SLOTS + 63U) / 64U];
  */
 static uint64_t kstack_slot_stale[IR0_KSTACK_MAX_SLOTS / 64U];
 static ir0_spinlock_t kstack_slot_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+/*
+ * Two CPUs that map a stack may both miss the same page table: one at a time
+ * adds it. Unmapping only clears the slot's own entries and needs no lock.
+ */
+static ir0_spinlock_t kstack_map_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static int kstack_slot_take(uint32_t *out)
 {
@@ -89,6 +94,8 @@ int process_kernel_stack_alloc(process_t *p)
 	uintptr_t va;
 	size_t off;
 	size_t mapped = 0;
+	unsigned long flags;
+	int ret;
 
 	if (!p)
 		return -EINVAL;
@@ -111,7 +118,10 @@ int process_kernel_stack_alloc(process_t *p)
 		if (!phys)
 			goto rollback;
 		paging_poison_phys_page(phys, IR0_KSTACK_POISON);
-		if (map_page_in_directory(pml4, va + off, phys, PAGE_RW) != 0)
+		flags = ir0_spin_lock_irqsave(&kstack_map_lock);
+		ret = map_page_in_directory(pml4, va + off, phys, PAGE_RW);
+		ir0_spin_unlock_irqrestore(&kstack_map_lock, flags);
+		if (ret != 0)
 		{
 			pmm_free_frame(phys);
 			goto rollback;

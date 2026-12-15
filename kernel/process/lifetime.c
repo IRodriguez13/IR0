@@ -15,7 +15,6 @@
 
 #include "process_internal.h"
 #include <ir0/atomic.h>
-#include <ir0/smp_lock.h>
 
 /*
  * Dead tasks whose scheduler reference is still held, under the registry
@@ -70,7 +69,6 @@ void put_task_struct(process_t *p)
 {
 	if (!p || !refcount_dec_and_test(&p->usage))
 		return;
-	lock_kernel();
 	process_destroy(p);
 	kfree(p);
 }
@@ -105,12 +103,9 @@ void process_free_released(void)
 	process_t *keep = NULL;
 	process_t *next;
 	uint64_t irq_flags;
-	int locked = kernel_locked();
 
 	if (!dead_tasks)
 		return;
-	/* The last put tears down an address space and its files. */
-	lock_kernel();
 	irq_flags = process_registry_lock();
 	list = dead_tasks;
 	dead_tasks = NULL;
@@ -132,8 +127,6 @@ void process_free_released(void)
 		put_task_stack(list);
 		put_task_struct(list);
 	}
-	if (!locked)
-		unlock_kernel();
 	if (!keep)
 		return;
 	irq_flags = process_registry_lock();

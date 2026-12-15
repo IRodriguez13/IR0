@@ -47,8 +47,6 @@ __attribute__((noreturn)) void process_exit(int code)
 		for (;;)
 			cpu_idle();
 	}
-	/* The teardown still reaches code under the big lock. */
-	lock_kernel();
 	/* Linux do_group_exit(): the group's end is the one wait(2) reports. */
 	if (dying->signal && dying->signal->group_exit)
 	{

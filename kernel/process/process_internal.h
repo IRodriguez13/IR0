@@ -58,6 +58,8 @@
 void process_task_dead(process_t *p);
 /* The following five want the registry lock held. */
 int process_unlink(process_t *target);
+/* Put @process on the task list. Registry lock held. */
+void process_link(process_t *process);
 /* Returns the zombies it took off the list, for the caller to put. */
 process_t *process_reparent_children(process_t *dying);
 void process_notify_parent_of_exit(process_t *dying);
