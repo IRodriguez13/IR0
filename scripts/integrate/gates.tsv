@@ -87,7 +87,6 @@ ktm-userdev-cow-run	x86	full	qemu	ktm-userdev-cow-run
 fork-storm	x86	full	qemu	ktm-userdev-fork-storm-run
 smoke-mm-cow-lazy	x86	full	qemu	smoke-mm-cow-lazy
 fuzz-x86	x86	full	qemu	ir0-fuzz-x86 SEED=1 COUNT=2000
-build-matrix-min	x86	full	link	build-matrix-min
 ir0-arm64-rpi5	arm64	full	clean,link	ir0 arm64 rpi5
 ir0-arm64	arm64	full	clean,link	ir0 arm64
 build-arm64	arm64	full	link	-j{J} kernel-arm64-product.bin

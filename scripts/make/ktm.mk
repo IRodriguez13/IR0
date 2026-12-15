@@ -176,7 +176,10 @@ health: kernel-analyze kernel-text-budget
 # rebuilds). build-matrix-full adds the scheduler, split-storage, USB and
 # Bluetooth rebuilds for CI. Both restore the caller's .config on every
 # exit path. ARCH=x86_64 is forced so a caller's ARCH=arm64 cannot poison
-# the generated objects.
+# the generated objects. Each case is one kernel build, so it runs on every
+# core (the gate runs niced); the cases themselves stay one after another.
+MATRIX_JOBS ?= $(PARALLEL_JOBS)
+
 build-matrix-min:
 	@$(MAKE) -s build-matrix-run IR0_MATRIX_TIER=min
 
@@ -209,22 +212,22 @@ build-matrix-run:
 	trap restore EXIT INT TERM; \
 	echo "  MATRIX  defconfig"; \
 	$(MAKE) defconfig >/dev/null; \
-	$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  tiny preset"; \
 	python3 scripts/kconfig/menuconfig.py --preset tiny >/dev/null; \
-	$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  networking disabled"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set ENABLE_NETWORKING=n INIT_NETWORK_STACK=n >/dev/null; \
-	$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  storage fully disabled"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set ENABLE_STORAGE_ATA=n ENABLE_STORAGE_ATA_BLOCK=n INIT_STORAGE_ATA=n INIT_STORAGE_ATA_BLOCK=n >/dev/null; \
-	$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  tmpfs-only root"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set ENABLE_FS_MINIX=n ENABLE_FS_TMPFS=y ROOT_FILESYSTEM=tmpfs >/dev/null; \
-	$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  arm64 config scaffold"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set ARCH_X86_64=n ARCH_ARM64=y DRV_NIC_RTL8139=n DRV_NIC_E1000=n >/dev/null; \
@@ -232,11 +235,11 @@ build-matrix-run:
 	echo "  MATRIX  lazy MM disabled (eager mmap/brk bisect)"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set LAZY_ANON_MMAP=n LAZY_BRK_HEAP=n >/dev/null; \
-	$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  KTM hardware backend mocks"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set KTM_CONSOLE_MOCK=y KTM_VIDEO_MOCK=y KTM_AUDIO_MOCK=y KTM_MM_PORT_MOCK=y KTM_PLATFORM_MOCK=y KTM_BLOCK_FAKE=y >/dev/null; \
-	$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  boot debug chatter (-Werror)"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set DEBUG_BOOT=y >/dev/null; \
@@ -245,23 +248,23 @@ build-matrix-run:
 		echo "  MATRIX  storage core without block layer"; \
 		$(MAKE) defconfig >/dev/null; \
 		python3 scripts/kconfig/menuconfig.py --set ENABLE_STORAGE_ATA=y ENABLE_STORAGE_ATA_BLOCK=n INIT_STORAGE_ATA=y INIT_STORAGE_ATA_BLOCK=n >/dev/null; \
-		$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+		$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 		echo "  MATRIX  scheduler policy rr"; \
 		$(MAKE) defconfig >/dev/null; \
 		python3 scripts/kconfig/menuconfig.py --set SCHEDULER=rr >/dev/null; \
-		$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+		$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 		echo "  MATRIX  scheduler policy prio"; \
 		$(MAKE) defconfig >/dev/null; \
 		python3 scripts/kconfig/menuconfig.py --set SCHEDULER=prio >/dev/null; \
-		$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+		$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 		echo "  MATRIX  USB host enabled"; \
 		$(MAKE) defconfig >/dev/null; \
 		python3 scripts/kconfig/menuconfig.py --set ENABLE_USB_HOST=y INIT_USB_HOST=y >/dev/null; \
-		$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+		$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 		echo "  MATRIX  Bluetooth disabled"; \
 		$(MAKE) defconfig >/dev/null; \
 		python3 scripts/kconfig/menuconfig.py --set ENABLE_BLUETOOTH=n INIT_BLUETOOTH_DRIVER=n >/dev/null; \
-		$(MAKE) -s ARCH=x86_64 kernel-x64.bin >/dev/null; \
+		$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	fi; \
 	$(MAKE) defconfig >/dev/null; \
 	$(MAKE) -s arch-guard; \

@@ -1026,10 +1026,18 @@ kernel-x64.iso: kernel-x64.bin arch/x86-64/grub.cfg
 	@grub-mkrescue -o $@ iso
 	@echo "✓ ISO created: $@"
 
-# linux-abi-audit, kmang, and tier-1 smokes use this historical name.
-kernel-x64-userspace.iso: kernel-x64.iso
-	@ln -sfn kernel-x64.iso $@
-	@echo "✓ $@ → kernel-x64.iso (rescue ISO with current kernel-x64.bin)"
+# The automated runs (selftests, conformance, smokes) boot this one: the
+# product ISO plus boot/grub/test.cfg, so GRUB boots at once instead of
+# showing the 5 s menu kernel-x64.iso keeps for people.
+kernel-x64-userspace.iso: kernel-x64.bin arch/x86-64/grub.cfg
+	@echo "  ISO     $@ (no GRUB menu wait)"
+	@rm -rf iso_auto
+	@mkdir -p iso_auto/boot/grub
+	@cp arch/x86-64/grub.cfg iso_auto/boot/grub/
+	@echo "set timeout=0" > iso_auto/boot/grub/test.cfg
+	@cp kernel-x64.bin iso_auto/boot/
+	@grub-mkrescue -o $@ iso_auto 2>/dev/null
+	@rm -rf iso_auto
 
 # Kernel con tests in-kernel (solo al hacer make tests / kernel-tests)
 # config.h documents IR0_KERNEL_TESTS; Makefile ensures it for this target.
@@ -1056,6 +1064,7 @@ kernel-x64-test.iso: kernel-x64-test.bin arch/x86-64/grub.cfg
 	@rm -rf iso_test
 	@mkdir -p iso_test/boot/grub
 	@cp arch/x86-64/grub.cfg iso_test/boot/grub/
+	@echo "set timeout=0" > iso_test/boot/grub/test.cfg
 	@cp kernel-x64-test.bin iso_test/boot/kernel-x64.bin
 	@grub-mkrescue -o $@ iso_test
 	@rm -rf iso_test

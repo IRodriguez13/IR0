@@ -160,8 +160,6 @@ PROFILES["fase54c-input-det"] = PROFILES["input-det"]
 SYSCALL_LINE_RES: list[str] = [
     r"\[WAIT_EXIT_AUDIT\]\[sys_\w+\]",
     r"\[EXEC_AUDIT\]\[SYSCALL\]",
-    r"SERIAL: sys_\w+",
-    r"SERIAL: mmap: entering syscall",
     r"\[MMAP_AUDIT\].*stage=",
     r"CLASSIFY.*stage=",
     r"\[KTM\]\[EXEC_ARGV\].*stage=sys_exec",
