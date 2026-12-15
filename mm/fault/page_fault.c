@@ -15,6 +15,8 @@
 #include <ir0/oops.h>
 #include <ir0/fault.h>
 #include <ir0/signals.h>
+#include <ir0/paging.h>
+#include <ir0/tlb_sync.h>
 #include "page_fault_internal.h"
 
 void pf_user_segv(process_t *p, uint64_t *stack, uint64_t fault_addr,
@@ -57,6 +59,29 @@ void pf_user_sigbus(process_t *p, uint64_t *stack, uint64_t fault_addr,
 	force_sig_fault(SIGBUS, &fault, stack);
 }
 
+/*
+ * Linux spurious faults: another thread handled the same page between the
+ * access and this handler, so the entry allows the access now. The
+ * instruction runs again.
+ */
+static int pf_user_spurious(const struct page_fault_info *info,
+			    uint64_t fault_addr)
+{
+	process_t *p = process_get_current();
+	uintptr_t page = (uintptr_t)fault_addr & ~(uintptr_t)(PAGE_SIZE_4KB - 1U);
+	uint64_t *pte;
+
+	if (!p || !process_pgd(p))
+		return 0;
+	pte = paging_get_pte(process_pgd(p), page);
+	if (!pte || !pte_user(*pte) || pte_protnone(*pte) ||
+	    (info->write && !pte_write(*pte)) ||
+	    (info->exec && !mm_pte_executable(*pte)))
+		return 0;
+	mm_tlb_fix_spurious_page(page);
+	return 1;
+}
+
 void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 {
 	uint64_t *stack = (uint64_t *)irq_frame;
@@ -72,6 +97,8 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	pf_diag_fault_entry(info, stack);
 
 	fault_addr = (uint64_t)info->address;
+	if (info->user && pf_user_spurious(info, fault_addr))
+		return;
 	not_present = !info->present;
 	write = info->write;
 	user = info->user;

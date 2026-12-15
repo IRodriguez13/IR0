@@ -23,6 +23,8 @@
 #include <ir0/problems.h>
 #include <ir0/smp_lock.h>
 #include <ir0/spinlock.h>
+#include <ir0/task_access.h>
+#include <ir0/tlb_sync.h>
 
 /* The boot CPU's runqueue; SMP makes one per CPU. */
 static struct rq runqueue;
@@ -145,10 +147,12 @@ static void prepare_task_switch(task_t *prev, task_t *next)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
 
-	if (cpu->switch_pending)
+	if (atomic_read(&cpu->switch_pending))
 		panic("prepare_task_switch: the previous switch was never finished");
-	cpu->switch_pending = 1;
+	atomic_set(&cpu->switch_pending, 1);
 	cpu->switch_prev = prev;
+	if (task_mm_root(next))
+		mm_tlb_note_root((uintptr_t)task_mm_root(next));
 	atomic_set(&next->on_cpu, 1);
 }
 
@@ -165,10 +169,10 @@ static void finish_task_switch(task_t *prev)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
 
-	if (!cpu->switch_pending || cpu->switch_prev != prev)
+	if (!atomic_read(&cpu->switch_pending) || cpu->switch_prev != prev)
 		panic("finish_task_switch: last is not the task that switched out");
-	cpu->switch_pending = 0;
 	cpu->switch_prev = NULL;
+	atomic_set_release(&cpu->switch_pending, 0);
 	if (prev)
 		atomic_set_release(&prev->on_cpu, 0);
 	/*

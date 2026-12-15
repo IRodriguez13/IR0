@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <ir0/atomic.h>
 
 struct task;
 struct process;
@@ -56,7 +57,9 @@ struct ir0_cpu_local
 	 * switching out, finish_task_switch() on the resumed side checks it
 	 * against switch_to()'s "last" and clears it.
 	 */
-	unsigned int switch_pending;
+	atomic_t switch_pending;
+	/* Root loaded here, for TLB shootdowns (mm/paging/tlb_sync.c). */
+	atomic64_t active_root;
 	struct task *switch_prev;
 	struct ir0_held_locks held_locks;
 };

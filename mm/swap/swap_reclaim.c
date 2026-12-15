@@ -93,6 +93,7 @@ static int ir0_swap_out_page(process_t *proc, uintptr_t va)
 	uintptr_t phys;
 	unsigned type;
 	uint64_t offset;
+	uint64_t present;
 	int rc;
 
 	if (!proc || !process_pgd(proc))
@@ -112,15 +113,22 @@ static int ir0_swap_out_page(process_t *proc, uintptr_t va)
 	rc = ir0_swap_slot_alloc(&type, &offset);
 	if (rc < 0)
 		return rc;
+	/*
+	 * Unmap on every CPU, then copy (Linux try_to_unmap() before
+	 * pageout()): a thread could otherwise still write to the page after it
+	 * was copied.
+	 */
+	present = *pte;
+	*pte = mm_make_swap_pte(type, offset);
+	mm_tlb_sync_page(process_pgd(proc), va);
 	paging_copy_phys_page(g_bounce_phys, phys);
 	rc = ir0_swap_write_page(type, offset, phys_to_virt(g_bounce_phys));
 	if (rc < 0)
 	{
+		*pte = present;
 		(void)ir0_swap_slot_put(type, offset);
 		return rc;
 	}
-	*pte = mm_make_swap_pte(type, offset);
-	mm_tlb_sync_page(process_pgd(proc), va);
 	pmm_frame_put(phys);
 	ir0_swap_count_page(0);
 	return 0;

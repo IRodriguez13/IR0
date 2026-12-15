@@ -16,3 +16,12 @@ void mm_activate(uintptr_t root);
 uintptr_t mm_current_root(void);
 void tlb_invalidate_page(uintptr_t va);
 void tlb_invalidate_all(void);
+
+/*
+ * The same on the other CPUs of @cpus, complete on return: by IPI, or by a
+ * broadcast that may reach more CPUs than asked (arm64). A CPU that has
+ * left @root may skip the page. Callable with IRQs masked, but not with a
+ * spinlock held.
+ */
+void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va);
+void tlb_shootdown_all(uint64_t cpus);

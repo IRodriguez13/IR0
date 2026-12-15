@@ -20,6 +20,8 @@
 #include <ir0/process.h>
 #include <ir0/smp.h>
 #include <ir0/smp_lock.h>
+#include <ir0/tlb.h>
+#include <ir0/tlb_sync.h>
 #include <config.h>
 
 /* Linux waits up to 10 s for an AP; QEMU and firmware answer in ms. */
@@ -44,6 +46,7 @@ void secondary_start_kernel(void)
 	struct ir0_cpu_local *cpu = cpu_local();
 
 	process_set_current(cpu->idle);
+	mm_tlb_note_root(mm_current_root());
 	smp_store_cpu_info();
 	cpu_local_timer_init();
 	set_cpu_online(cpu->logical_id);

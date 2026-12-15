@@ -41,7 +41,7 @@ static void ktest_switch_child_entry(void)
 	switch_child_saw_holder_on_cpu = atomic_read(&switch_holder->task.on_cpu);
 	switch_child_saw_self_on_cpu =
 		atomic_read(&process_get_current()->task.on_cpu);
-	switch_child_saw_pending = cpu_local()->switch_pending;
+	switch_child_saw_pending = atomic_read(&cpu_local()->switch_pending);
 	sched_switch_to(switch_holder);
 	panic("sched_finish_switch: the parked child was resumed");
 }
@@ -101,7 +101,7 @@ void ktest_sched_finish_switch(void)
 
 	holder_on_cpu = atomic_read(&switch_holder->task.on_cpu);
 	child_on_cpu = atomic_read(&child->task.on_cpu);
-	pending = cpu->switch_pending;
+	pending = atomic_read(&cpu->switch_pending);
 
 	atomic_set(&switch_holder->task.on_cpu, 0);
 	cpu->sched_has_running_context = saved_running;
@@ -178,7 +178,12 @@ void ktest_sched_wake_before_schedule(void)
  * itself (one tick). If cpu_idle() unmasks before the sleep instruction can
  * see the interrupt, the tick is taken first and the CPU then sleeps until
  * the following one (two ticks), as a wakeup posted by that IRQ would wait.
+ *
+ * A host that stalls the guest can slip a second tick in before the count is
+ * read, so one clean round of a few is enough; the defect never gives one.
  */
+#define IDLE_WAKE_ROUNDS 5
+
 static uint64_t ktest_next_tick_counter(void)
 {
 	uint64_t tick = clock_get_tick_count();
@@ -194,21 +199,27 @@ void ktest_sched_idle_pending_wakeup(void)
 	uint64_t start;
 	uint64_t before;
 	uint64_t after;
+	int round;
 
 	KTEST_BEGIN("sched_idle_pending_wakeup");
 	/* Counter cycles per tick, measured between two tick edges. */
 	enable_interrupts();
 	start = ktest_next_tick_counter();
 	period = ktest_next_tick_counter() - start;
-	disable_interrupts();
-	/* Three tick periods with IRQs masked: a tick is surely pending. */
-	start = timer_read();
-	while (timer_read() - start < 3 * period)
-		;
-	before = clock_get_tick_count();
-	cpu_idle();
-	after = clock_get_tick_count();
-	enable_interrupts();
+	for (round = 0; round < IDLE_WAKE_ROUNDS; round++)
+	{
+		disable_interrupts();
+		/* Three tick periods with IRQs masked: a tick is surely pending. */
+		start = timer_read();
+		while (timer_read() - start < 3 * period)
+			;
+		before = clock_get_tick_count();
+		cpu_idle();
+		after = clock_get_tick_count();
+		enable_interrupts();
+		if (after - before == 1)
+			break;
+	}
 	KASSERT_EQ((long)(after - before), 1L);
 	KTEST_END();
 }

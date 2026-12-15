@@ -44,6 +44,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/apic.o \
 	arch/x86-64/sources/tsc.o \
 	arch/x86-64/sources/smpboot.o \
+	arch/x86-64/sources/tlb.o \
 	arch/x86-64/asm/entry/syscall_64.o \
 	arch/x86-64/asm/context/switch_x64.o
 

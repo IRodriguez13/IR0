@@ -78,6 +78,29 @@ void tlb_invalidate_all(void)
 	__asm__ volatile("isb" ::: "memory");
 }
 
+/*
+ * The inner-shareable forms reach every CPU and DSB ISH waits for all of
+ * them (Linux asm/tlbflush.h): no IPI, and no use for the masks.
+ */
+void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va)
+{
+	(void)cpus;
+	(void)root;
+	__asm__ volatile("dsb ishst" ::: "memory");
+	__asm__ volatile("tlbi vaae1is, %0" :: "r"(va >> 12) : "memory");
+	__asm__ volatile("dsb ish" ::: "memory");
+	__asm__ volatile("isb" ::: "memory");
+}
+
+void tlb_shootdown_all(uint64_t cpus)
+{
+	(void)cpus;
+	__asm__ volatile("dsb ishst" ::: "memory");
+	__asm__ volatile("tlbi vmalle1is" ::: "memory");
+	__asm__ volatile("dsb ish" ::: "memory");
+	__asm__ volatile("isb" ::: "memory");
+}
+
 unsigned long irq_save(void)
 {
 	unsigned long daif;

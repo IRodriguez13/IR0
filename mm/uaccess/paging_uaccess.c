@@ -75,7 +75,6 @@ int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
 		irq_restore(irq_flags);
 		return -1;
 	}
-	mm_tlb_sync_page(root, page);
 	if (map_flags & PAGE_EXEC)
 		paging_sync_icache_user(root, page, PAGE_SIZE_4KB);
 	irq_restore(irq_flags);

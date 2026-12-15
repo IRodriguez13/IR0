@@ -84,7 +84,7 @@ static int pf_map_zero_page(process_t *p, uint64_t addr, uint64_t map_flags)
 		pmm_free_frame(phys_addr);
 		return -1;
 	}
-	mm_tlb_sync_page(process_pgd(p), addr & ~0xFFFUL);
+	mm_tlb_fix_spurious_page(addr & ~0xFFFUL);
 	return 0;
 }
 

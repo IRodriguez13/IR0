@@ -7,7 +7,7 @@
 #include <ir0/paging.h>
 #include <ir0/page.h>
 #include <ir0/pmm.h>
-#include <ir0/tlb.h>
+#include <ir0/tlb_sync.h>
 #include <ir0/spinlock.h>
 #include <config.h>
 
@@ -17,10 +17,17 @@
  * that back fresh ones) after IR0_KSTACK_MAX_SLOTS forks.
  */
 static uint64_t kstack_slot_map[(IR0_KSTACK_MAX_SLOTS + 63U) / 64U];
+/*
+ * Slots used before: a CPU may still hold translations of the old stack
+ * there, so the next user flushes them everywhere first (Linux vmap's lazy
+ * TLB flush). Freeing a stack cannot: it runs under the rq lock.
+ */
+static uint64_t kstack_slot_stale[IR0_KSTACK_MAX_SLOTS / 64U];
 static ir0_spinlock_t kstack_slot_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static int kstack_slot_take(uint32_t *out)
 {
+	int stale;
 	unsigned long flags;
 	uint32_t slot;
 
@@ -32,7 +39,11 @@ static int kstack_slot_take(uint32_t *out)
 		if (kstack_slot_map[slot / 64U] & bit)
 			continue;
 		kstack_slot_map[slot / 64U] |= bit;
+		stale = (kstack_slot_stale[slot / 64U] & bit) != 0;
+		kstack_slot_stale[slot / 64U] &= ~bit;
 		ir0_spin_unlock_irqrestore(&kstack_slot_lock, flags);
+		if (stale)
+			mm_tlb_sync_kernel();
 		*out = slot;
 		return 0;
 	}
@@ -48,6 +59,7 @@ static void kstack_slot_release(uint32_t slot)
 		return;
 	flags = ir0_spin_lock_irqsave(&kstack_slot_lock);
 	kstack_slot_map[slot / 64U] &= ~(1ULL << (slot % 64U));
+	kstack_slot_stale[slot / 64U] |= 1ULL << (slot % 64U);
 	ir0_spin_unlock_irqrestore(&kstack_slot_lock, flags);
 }
 
@@ -101,17 +113,6 @@ int process_kernel_stack_alloc(process_t *p)
 			goto rollback;
 		}
 		mapped = off + PAGE_SIZE_4KB;
-	}
-
-	{
-		uintptr_t saved = paging_current_address_space();
-		uintptr_t pml4_phys = virt_to_phys(pml4);
-
-		if (saved != pml4_phys)
-			paging_activate_address_space(pml4_phys);
-		tlb_invalidate_all();
-		if (saved != pml4_phys)
-			paging_activate_address_space(saved);
 	}
 
 	{

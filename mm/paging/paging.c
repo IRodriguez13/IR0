@@ -108,6 +108,7 @@ void paging_activate_address_space(uintptr_t root)
 	 */
 	if (root)
 		mm_prepare_root_activation(phys_to_virt(root));
+	mm_tlb_note_root(root);
 	mm_activate(root);
 }
 
@@ -478,6 +479,16 @@ int map_page_in_directory(address_space_root_t root, uint64_t virt_addr,
 		old_phys = had_leaf ? paging_entry_pfn(old_entry) : 0;
 		entry = mm_make_leaf_pte((uintptr_t)phys_addr, flags & PAGE_MAP_FLAGS_MASK,
 					     !!(flags & PAGE_EXEC));
+		/*
+		 * Another frame: no CPU may still reach the old one when it is
+		 * dropped below, and arm64 forbids changing the output address
+		 * of a live entry (break before make).
+		 */
+		if (had_leaf && old_phys != paging_entry_pfn(entry))
+		{
+			level3_table[idx[3]] = 0;
+			mm_tlb_sync_page(root, virt_addr);
+		}
 		level3_table[idx[3]] = entry;
 		/*
 		 * Replacing a different PMM frame must drop the old one.
