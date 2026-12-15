@@ -111,6 +111,7 @@ int process_signals_unshare(process_t *p)
 {
 	struct sighand_struct *old;
 	struct sighand_struct *copy;
+	uint64_t flags;
 
 	if (!p || !p->sighand)
 		return -EINVAL;
@@ -119,8 +120,11 @@ int process_signals_unshare(process_t *p)
 	copy = sighand_alloc_copy(p->sighand);
 	if (!copy)
 		return -ENOMEM;
+	/* A sender on another CPU looks at it with this lock held. */
+	flags = process_registry_lock();
 	old = p->sighand;
 	p->sighand = copy;
+	process_registry_unlock(flags);
 	sighand_put(old);
 	return 0;
 }

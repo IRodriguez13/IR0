@@ -43,6 +43,15 @@ mm_struct_t *mm_get(mm_struct_t *mm)
 	return mm;
 }
 
+mm_struct_t *get_task_mm(process_t *p)
+{
+	unsigned long flags = task_lock(p);
+	mm_struct_t *mm = mm_get(p->mm);
+
+	task_unlock(p, flags);
+	return mm;
+}
+
 void mm_put(mm_struct_t *mm)
 {
 	if (!mm)
@@ -93,9 +102,13 @@ void mm_init_root(mm_struct_t *mm, uint64_t *root, int owns_tables)
 
 void process_mm_bind(process_t *p, mm_struct_t *mm)
 {
+	unsigned long flags;
+
 	if (!p)
 		return;
+	flags = task_lock(p);
 	p->mm = mm;
+	task_unlock(p, flags);
 	if (mm && mm->page_directory)
 		task_set_mm_root(&p->task,
 				 (uint64_t)virt_to_phys(mm->page_directory));

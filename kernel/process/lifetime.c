@@ -23,6 +23,18 @@
  */
 static process_t *dead_tasks;
 
+process_t *alloc_task_struct(void)
+{
+	process_t *p = kmalloc(sizeof(*p));
+
+	if (!p)
+		return NULL;
+	memset(p, 0, sizeof(*p));
+	p->alloc_lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
+	refcount_set(&p->usage, 1);
+	return p;
+}
+
 process_t *find_get_task_by_vpid(pid_t pid)
 {
 	uint64_t irq_flags = process_registry_lock();

@@ -38,13 +38,12 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 
 	klog_debug_fmt("KERN", "spawn: begin %s", name);
 
-	proc = kmalloc(sizeof(process_t));
+	proc = alloc_task_struct();
 	if (!proc) {
 		klog_debug("KERN", "[ERROR] Failed to allocate process structure");
 		return NULL;
 	}
 
-	memset(proc, 0, sizeof(process_t));
 	/* The registry reference and the scheduler reference (D6). */
 	refcount_set(&proc->usage, 2);
 

@@ -58,6 +58,8 @@ void exit_files(struct process *p);
  * @device_id, or 0. Callable from an interrupt, with the registry lock held
  * so that @p stays.
  */
+/* A copy of the table of @f, *@span entries, to kfree(); no references. */
+fd_entry_t *files_table_dup(files_struct_t *f, int *span);
 int32_t files_async_owner(struct process *p, uint32_t device_id);
 
 /* Current task's fd table and fd-slot accounting (fs/io_sys.c). */

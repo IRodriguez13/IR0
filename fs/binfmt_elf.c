@@ -2150,8 +2150,7 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
     }
 
     /* Past the point of no return: the task owns the new name. */
-    kfree(proc->exe_path);
-    proc->exe_path = exe_name;
+    process_exe_path_replace(proc, exe_name);
     if (exe_name != name)
         kfree(name);
 

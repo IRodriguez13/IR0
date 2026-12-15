@@ -33,6 +33,7 @@
 #include <ir0/errno.h>
 #include <ir0/mm_struct.h>
 #include <ir0/refcount.h>
+#include <ir0/spinlock.h>
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
 #include <linux/wait.h>
@@ -288,6 +289,11 @@ typedef struct process
 	 * only the basename.
 	 */
 	char *exe_path; /* heap, sized to the name; NULL before the first exec */
+	/*
+	 * Which mm, files, exe_path and saved blobs the task has (Linux
+	 * alloc_lock). The task itself reads them without it.
+	 */
+	ir0_spinlock_t alloc_lock;
 	/*
 	 * NUL-separated environment blob copied at exec (Linux /proc/pid/environ).
 	 * Not walked from user stack at read time.
@@ -755,6 +761,23 @@ static inline void get_task_struct(process_t *p)
 
 void put_task_struct(process_t *p);
 
+/* A zeroed process_t with one reference (Linux alloc_task_struct_node()). */
+process_t *alloc_task_struct(void);
+
+static inline unsigned long task_lock(process_t *p)
+{
+	return ir0_spin_lock_irqsave(&p->alloc_lock);
+}
+
+static inline void task_unlock(process_t *p, unsigned long flags)
+{
+	ir0_spin_unlock_irqrestore(&p->alloc_lock, flags);
+}
+
+/* The address space or the file table of @p, referenced, or NULL. */
+mm_struct_t *get_task_mm(process_t *p);
+files_struct_t *get_files_struct(process_t *p);
+
 /* Linux find_get_task_by_vpid(): the task with @pid, referenced, or NULL. */
 process_t *find_get_task_by_vpid(pid_t pid);
 /* __free(put_task): drop the reference when the scope ends. */
@@ -883,6 +906,12 @@ int process_saved_environ_clone(process_t *dst, const process_t *src);
 void process_saved_cmdline_clear(process_t *p);
 int process_saved_cmdline_set(process_t *p, char *const argv[]);
 int process_saved_cmdline_clone(process_t *dst, const process_t *src);
+/* Copies for another task to read, to kfree(); NULL when @p has none. */
+char *process_saved_environ_dup(process_t *p, size_t *len);
+char *process_saved_cmdline_dup(process_t *p, size_t *len);
+char *process_exe_path_dup(process_t *p);
+/* Take over @name, a kmalloc block or NULL, as the running image's path. */
+void process_exe_path_replace(process_t *p, char *name);
 
 int process_wait_blocked(const process_t *p);
 void process_wait_blocked_set(process_t *p);

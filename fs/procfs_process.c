@@ -16,7 +16,7 @@
 
 /*
  * Snapshot scalar /proc fields and pin the address space while a read path
- * walks page tables. process_find_by_pid() drops the irq lock before return;
+ * walks page tables. The snapshot holds references of its own:
  * a concurrent reap could free process_t and mm while stat/cmdline still run.
  */
 typedef struct proc_fs_snap
@@ -69,27 +69,33 @@ typedef struct proc_fs_snap
 	mm_struct_t *mm;
 } proc_fs_snap_t;
 
+/* The task /proc/<pid> names, referenced; -1 is the caller. */
+static process_t *proc_get_task(pid_t pid)
+{
+	process_t *p = process_get_current();
+
+	if (pid != -1)
+		return find_get_task_by_vpid(pid);
+	if (p)
+		get_task_struct(p);
+	return p;
+}
+
 static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 {
-	process_t *proc;
+	process_t *proc __free(put_task) = NULL;
+	files_struct_t *files;
 	uint64_t irqf;
 
 	if (!snap)
 		return -EINVAL;
 
 	memset(snap, 0, sizeof(*snap));
-
-	irqf = (uint64_t)irq_save();
-	if (pid == -1)
-		proc = process_get_current();
-	else
-		proc = process_find_by_pid(pid);
-
+	proc = proc_get_task(pid);
 	if (!proc)
-	{
-		irq_restore((unsigned long)irqf);
 		return -ENOENT;
-	}
+
+	irqf = process_registry_lock();
 
 	strncpy(snap->comm, proc->comm, sizeof(snap->comm) - 1);
 	snap->comm[sizeof(snap->comm) - 1] = '\0';
@@ -140,7 +146,6 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 			}
 		}
 	}
-	snap->fd_size = process_fd_span(proc);
 	snap->threads = 0;
 	{
 		process_t *scan;
@@ -173,34 +178,24 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 		}
 	}
 	snap->oom_score_adj = process_oom_score_adj_get(proc);
-	snap->cmdline_copy = NULL;
-	snap->cmdline_len = 0;
+	process_registry_unlock(irqf);
 
-	if (proc->saved_cmdline && proc->saved_cmdline_len > 0)
+	files = get_files_struct(proc);
+	if (files)
 	{
-		snap->cmdline_copy = kmalloc(proc->saved_cmdline_len);
-		if (snap->cmdline_copy)
-		{
-			memcpy(snap->cmdline_copy, proc->saved_cmdline,
-			       proc->saved_cmdline_len);
-			snap->cmdline_len = proc->saved_cmdline_len;
-		}
+		snap->fd_size = files->max_fds;
+		files_put(files);
 	}
-
-	if (proc->mm)
+	snap->cmdline_copy = process_saved_cmdline_dup(proc, &snap->cmdline_len);
+	snap->mm = get_task_mm(proc);
+	if (snap->mm)
 	{
-		snap->mm = mm_get(proc->mm);
-		if (snap->mm)
-		{
-			snap->heap_start = snap->mm->heap_start;
-			snap->heap_end = snap->mm->heap_end;
-			snap->stack_start = snap->mm->stack_start;
-			snap->stack_size = snap->mm->stack_size;
-			snap->mmap_list = snap->mm->mmap_list;
-		}
+		snap->heap_start = snap->mm->heap_start;
+		snap->heap_end = snap->mm->heap_end;
+		snap->stack_start = snap->mm->stack_start;
+		snap->stack_size = snap->mm->stack_size;
+		snap->mmap_list = snap->mm->mmap_list;
 	}
-
-	irq_restore((unsigned long)irqf);
 	return 0;
 }
 
@@ -261,7 +256,7 @@ int proc_ps_read(char *buf, size_t count)
 	}
 	off += (size_t)n;
 
-	irqf = (uint64_t)irq_save();
+	irqf = process_registry_lock();
 	for (p = process_list; p && row_count < (int)(sizeof(rows) / sizeof(rows[0]));
 	     p = p->next)
 	{
@@ -273,7 +268,7 @@ int proc_ps_read(char *buf, size_t count)
 		rows[row_count].comm[sizeof(rows[row_count].comm) - 1] = '\0';
 		row_count++;
 	}
-	irq_restore((unsigned long)irqf);
+	process_registry_unlock(irqf);
 
 	for (i = 0; i < row_count && off < count - 1; i++)
 	{
@@ -371,7 +366,7 @@ static pid_t proc_parse_pid(const char *s, size_t len)
 /* @tid is a live thread of the group led by @pid. */
 static int proc_tid_in_group(pid_t pid, pid_t tid)
 {
-	process_t *p = process_find_by_pid(tid);
+	process_t *p __free(put_task) = find_get_task_by_vpid(tid);
 
 	return p && p->tgid == pid;
 }
@@ -469,30 +464,14 @@ const char *proc_resolve_path(const char *path, pid_t *pid_out)
 
 int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid)
 {
-	process_t *proc;
-	unsigned long irqf;
+	process_t *proc __free(put_task) = proc_get_task(pid);
 
 	if (!uid || !gid)
 		return -EINVAL;
-
-	irqf = irq_save();
-	if (pid == -1)
-		proc = process_get_current();
-	else
-	{
-		proc = process_list;
-		while (proc && proc->task.pid != pid)
-			proc = proc->next;
-	}
 	if (!proc)
-	{
-		irq_restore(irqf);
 		return -ENOENT;
-	}
-
 	*uid = (uid_t)proc->euid;
 	*gid = (gid_t)proc->egid;
-	irq_restore(irqf);
 	return 0;
 }
 
@@ -1051,7 +1030,7 @@ int proc_pid_oom_score_adj_read(char *buf, size_t count, pid_t pid)
  */
 int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 {
-	process_t *target;
+	process_t *target __free(put_task) = NULL;
 	char value_buf[16];
 	long value;
 	char *end;
@@ -1078,9 +1057,7 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 	if (value < IR0_OOM_SCORE_ADJ_MIN || value > IR0_OOM_SCORE_ADJ_MAX)
 		return -EINVAL;
 
-	if (pid == -1)
-		pid = process_get_current()->task.pid;
-	target = process_find_by_pid(pid);
+	target = proc_get_task(pid);
 	if (!target)
 		return -ENOENT;
 	if (target != process_get_current() && process_get_current()->euid != 0)
@@ -1106,14 +1083,12 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
  */
 int proc_pid_timerslack_read(char *buf, size_t count, pid_t pid)
 {
-	process_t *target;
+	process_t *target __free(put_task) = NULL;
 	int len;
 
 	if (!buf || count == 0)
 		return -EINVAL;
-	if (pid == -1 && process_get_current())
-		pid = process_get_current()->task.pid;
-	target = process_find_by_pid(pid);
+	target = proc_get_task(pid);
 	if (!target)
 		return -ENOENT;
 	len = snprintf(buf, count, "%llu\n",
@@ -1132,7 +1107,7 @@ int proc_pid_timerslack_read(char *buf, size_t count, pid_t pid)
  */
 int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count)
 {
-	process_t *target;
+	process_t *target __free(put_task) = NULL;
 	char value_buf[24];
 	unsigned long value;
 	char *end;
@@ -1153,9 +1128,7 @@ int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count)
 	if (*end != '\0')
 		return -EINVAL;
 
-	if (pid == -1)
-		pid = process_get_current()->task.pid;
-	target = process_find_by_pid(pid);
+	target = proc_get_task(pid);
 	if (!target)
 		return -ESRCH;
 	if (target != process_get_current() && process_get_current()->euid != 0)
@@ -1205,40 +1178,18 @@ int proc_pid_oom_score_read(char *buf, size_t count, pid_t pid)
 
 int proc_fd_snap_acquire(pid_t pid, proc_fd_snap_t *snap)
 {
-	process_t *proc;
-	unsigned long irqf;
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	files_struct_t *files;
 
 	if (!snap)
 		return -EINVAL;
-
 	memset(snap, 0, sizeof(*snap));
-
-	irqf = irq_save();
-	if (pid == -1)
-		proc = process_get_current();
-	else
-	{
-		proc = process_list;
-		while (proc && proc->task.pid != pid)
-			proc = proc->next;
-	}
-
-	if (proc && proc->files && files_struct_live(proc->files) &&
-	    proc->files->fd_table && proc->files->max_fds > 0)
-	{
-		int span = proc->files->max_fds;
-		fd_entry_t *copy = kmalloc(sizeof(*copy) * (size_t)span);
-
-		if (copy)
-		{
-			memcpy(copy, proc->files->fd_table,
-			       sizeof(*copy) * (size_t)span);
-			snap->table = copy;
-			snap->span = span;
-			snap->valid = 1;
-		}
-	}
-	irq_restore(irqf);
+	files = proc ? get_files_struct(proc) : NULL;
+	if (!files)
+		return 0;
+	snap->table = files_table_dup(files, &snap->span);
+	snap->valid = snap->table != NULL;
+	files_put(files);
 	return snap->valid;
 }
 
@@ -1358,40 +1309,20 @@ static int proc_pid_fs_link_target_read(char *buf, size_t count, pid_t pid,
 
 static int proc_pid_exe_link_target_read(char *buf, size_t count, pid_t pid)
 {
-	process_t *proc;
-	unsigned long irqf;
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	char *path;
 	int len;
 
 	if (!buf || count == 0)
 		return -1;
-
-	irqf = irq_save();
-	if (pid == -1)
-		proc = process_get_current();
-	else
-	{
-		proc = process_list;
-		while (proc && proc->task.pid != pid)
-			proc = proc->next;
-	}
-
-	if (!proc || !proc->exe_path)
-	{
-		irq_restore(irqf);
+	path = proc ? process_exe_path_dup(proc) : NULL;
+	if (!path)
 		return -ENOENT;
-	}
-
-	len = snprintf(buf, count, "%s", proc->exe_path);
-	irq_restore(irqf);
+	len = snprintf(buf, count, "%s", path);
+	kfree(path);
 	if (len < 0)
 		return -1;
-	if ((size_t)len >= count)
-	{
-		buf[count - 1] = '\0';
-		return (int)(count - 1);
-	}
-	buf[len] = '\0';
-	return len;
+	return (size_t)len < count ? len : (int)(count - 1);
 }
 
 #define PROC_ENVIRON_VARS_MAX 256
@@ -1451,60 +1382,27 @@ static int proc_environ_read_live(const process_t *proc, char *buf, size_t count
 
 int proc_pid_environ_read(char *buf, size_t count, pid_t pid)
 {
-	process_t *proc;
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	size_t len;
 	char *blob;
-	size_t blob_len;
-	unsigned long irqf;
 	int live_len;
 
 	if (!buf || count == 0)
 		return -1;
-
 	memset(buf, 0, count);
-
-	irqf = irq_save();
-	if (pid == -1)
-		proc = process_get_current();
-	else
-	{
-		proc = process_list;
-		while (proc && proc->task.pid != pid)
-			proc = proc->next;
-	}
-
 	if (!proc)
-	{
-		irq_restore(irqf);
 		return 0;
-	}
-
-	if (proc == process_get_current() && proc->mode == USER_MODE)
-	{
-		irq_restore(irqf);
-		live_len = proc_environ_read_live(proc, buf, count);
-		if (live_len > 0)
-			return live_len;
-		irqf = irq_save();
-	}
-
-	if (!proc->saved_environ || proc->saved_environ_len == 0)
-	{
-		irq_restore(irqf);
+	live_len = proc_environ_read_live(proc, buf, count);
+	if (live_len > 0)
+		return live_len;
+	blob = process_saved_environ_dup(proc, &len);
+	if (!blob)
 		return 0;
-	}
-
-	blob = proc->saved_environ;
-	blob_len = proc->saved_environ_len;
-	irq_restore(irqf);
-
-	if (blob_len > count)
-	{
-		memcpy(buf, blob, count);
-		return (int)count;
-	}
-
-	memcpy(buf, blob, blob_len);
-	return (int)blob_len;
+	if (len > count)
+		len = count;
+	memcpy(buf, blob, len);
+	kfree(blob);
+	return (int)len;
 }
 
 static int proc_readlink_finish(char *buf, size_t buflen, int len)

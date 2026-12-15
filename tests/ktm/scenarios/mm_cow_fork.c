@@ -35,15 +35,13 @@ static int scenario_mm_cow_fork_run(ktm_context_t *ctx)
 	KTM_REQUIRE(ktm_snapshot_take(&before) == 0);
 	frames_before = before.used_frames;
 
-	child = kmalloc(sizeof(process_t));
+	child = alloc_task_struct();
 	KTM_REQUIRE(child != NULL);
-	memset(child, 0, sizeof(*child));
 	pid = process_get_next_pid();
 	child->task.pid = pid;
 	child->tgid = pid;
 	child->ppid = 0;
 	/* Never ran: only the registry reference, which the reap drops. */
-	refcount_set(&child->usage, 1);
 	child->state = PROCESS_ZOMBIE;
 	child->exit_code = 0;
 	child->next = process_list;

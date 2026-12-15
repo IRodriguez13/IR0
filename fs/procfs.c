@@ -57,6 +57,7 @@ static int proc_readdir_fill_pid_subdir(struct vfs_dirent *entries, int max_entr
 static int proc_readdir_fill_tasks(struct vfs_dirent *entries, int max_entries,
                                    pid_t tgid)
 {
+    uint64_t flags = process_registry_lock();
     process_t *p;
     int n = 0;
 
@@ -70,11 +71,12 @@ static int proc_readdir_fill_tasks(struct vfs_dirent *entries, int max_entries,
             continue;
         n = proc_readdir_add(entries, max_entries, n, tid, DT_DIR);
     }
+    process_registry_unlock(flags);
     return n;
 }
 
 /*
- * Snapshot live PIDs under irq_save, then fill entries — same pattern as
+ * Snapshot live PIDs under the registry lock, then fill entries — same pattern as
  * proc_ps_read. Avoids UAF if a concurrent exit unlinks process_list while
  * ls/getdents walks /proc (session soak: ls /proc | head → shell SIGSEGV).
  */
@@ -84,13 +86,13 @@ static int proc_readdir_fill_live_pids(struct vfs_dirent *entries, int max_entri
     pid_t snap[64];
     int snap_count = 0;
     process_t *p;
-    unsigned long irqf;
+    uint64_t flags;
     int i;
 
     if (!entries || max_entries <= 0 || n < 0)
         return n;
 
-    irqf = irq_save();
+    flags = process_registry_lock();
     for (p = process_list;
          p && snap_count < (int)(sizeof(snap) / sizeof(snap[0])) &&
          n + snap_count < max_entries;
@@ -103,7 +105,7 @@ static int proc_readdir_fill_live_pids(struct vfs_dirent *entries, int max_entri
             continue;
         snap[snap_count++] = p->task.pid;
     }
-    irq_restore(irqf);
+    process_registry_unlock(flags);
 
     for (i = 0; i < snap_count && n < max_entries; i++)
     {

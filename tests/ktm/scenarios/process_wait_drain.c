@@ -44,13 +44,11 @@ static int scenario_process_wait_drain_run(ktm_context_t *ctx)
 	ktm_assert_batch_begin("process.wait_drain");
 	for (i = 0; i < WAIT_DRAIN_N; i++)
 	{
-		kids[i] = kmalloc(sizeof(process_t));
+		kids[i] = alloc_task_struct();
 		KTM_REQUIRE(kids[i] != NULL);
-		memset(kids[i], 0, sizeof(*kids[i]));
 		pids[i] = process_get_next_pid();
 		kids[i]->task.pid = pids[i];
 		kids[i]->tgid = pids[i];
-		refcount_set(&kids[i]->usage, 1);
 		kids[i]->state = PROCESS_ZOMBIE;
 		kids[i]->exit_code = 0;
 		kids[i]->next = process_list;

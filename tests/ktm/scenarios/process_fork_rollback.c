@@ -31,9 +31,8 @@ static int scenario_process_fork_rollback_run(ktm_context_t *ctx)
 	 * is freed again. The real fork transaction, with a fault injected
 	 * after each acquisition, is tests/ktest/test_fork_rollback.c.
 	 */
-	child = kmalloc(sizeof(process_t));
+	child = alloc_task_struct();
 	KTM_REQUIRE(child != NULL);
-	memset(child, 0, sizeof(*child));
 	pid = process_get_next_pid();
 	child->task.pid = pid;
 	KTM_CHECKPOINT(KTM_CP_PROCESS_FORK);

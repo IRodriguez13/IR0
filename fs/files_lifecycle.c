@@ -19,8 +19,8 @@
 #include <string.h>
 
 /*
- * Which table a task has and where its entries are (Linux task_lock() and
- * files->file_lock). System calls are also serialized by the big lock; the
+ * Where the entries of a table are (Linux files->file_lock); which table a
+ * task has is under its task_lock(). System calls are also serialized by the big lock; the
  * interrupt that looks for O_ASYNC owners is not.
  */
 static ir0_spinlock_t files_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
@@ -152,9 +152,39 @@ void process_files_bind(process_t *p, files_struct_t *f)
 
 	if (!p)
 		return;
-	flags = ir0_spin_lock_irqsave(&files_lock);
+	flags = task_lock(p);
 	p->files = f;
+	task_unlock(p, flags);
+}
+
+files_struct_t *get_files_struct(process_t *p)
+{
+	unsigned long flags = task_lock(p);
+	files_struct_t *f = p->files;
+
+	f = files_struct_live(f) ? files_get(f) : NULL;
+	task_unlock(p, flags);
+	return f;
+}
+
+fd_entry_t *files_table_dup(files_struct_t *f, int *span)
+{
+	int size = f->max_fds;
+	fd_entry_t *copy;
+	unsigned long flags;
+
+	*span = 0;
+	if (size <= 0)
+		return NULL;
+	copy = kcalloc((size_t)size, sizeof(*copy));
+	if (!copy)
+		return NULL;
+	/* A table only grows. */
+	flags = ir0_spin_lock_irqsave(&files_lock);
+	memcpy(copy, f->fd_table, sizeof(*copy) * (size_t)size);
 	ir0_spin_unlock_irqrestore(&files_lock, flags);
+	*span = size;
+	return copy;
 }
 
 void exit_files(process_t *p)
@@ -167,6 +197,7 @@ void exit_files(process_t *p)
 
 int32_t files_async_owner(process_t *p, uint32_t device_id)
 {
+	unsigned long task_flags = task_lock(p);
 	unsigned long flags = ir0_spin_lock_irqsave(&files_lock);
 	files_struct_t *f = p->files;
 	int32_t owner = 0;
@@ -181,5 +212,6 @@ int32_t files_async_owner(process_t *p, uint32_t device_id)
 			owner = e->async_owner;
 	}
 	ir0_spin_unlock_irqrestore(&files_lock, flags);
+	task_unlock(p, task_flags);
 	return owner;
 }

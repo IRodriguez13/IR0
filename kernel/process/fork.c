@@ -79,11 +79,10 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	if ((uint32_t)process_live_count() >= process_limit_get())
 		return NULL;
 
-	child = kmalloc(sizeof(process_t));
+	child = alloc_task_struct();
 	if (!child)
 		return NULL;
 
-	memset(child, 0, sizeof(*child));
 	/* The registry reference and the scheduler reference (D6). */
 	refcount_set(&child->usage, 2);
 
@@ -578,7 +577,7 @@ void process_mm_release_on_exit(process_t *dying)
 			return;
 		paging_activate_address_space(kernel_root);
 	}
-	dying->mm = NULL;
+	process_mm_bind(dying, NULL);
 	mm_put(mm);
 }
 
