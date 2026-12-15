@@ -63,7 +63,7 @@ static int devfs_resource_acquire(fd_entry_t *entry)
 	devfs_node_t *node = fd_entry_devfs_node(entry);
 
 	if (node)
-		node->ref_count++;
+		devfs_node_get(node);
 	if (entry->vfs_file && devfs_is_ptmx_device(entry->dev_device_id))
 		devfs_pty_master_dup_vfs(entry->vfs_file);
 	else if (devfs_is_pts_device(entry->dev_device_id))

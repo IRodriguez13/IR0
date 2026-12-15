@@ -106,7 +106,7 @@ static void frb_state_take(const struct frb_world *w, struct frb_state *s)
 		s->pte[i] = frb_pte(w, i);
 	s->frame_refs[0] = pmm_frame_refcount(mm_pte_phys(s->pte[0]));
 	s->frame_refs[1] = pmm_frame_refcount(mm_pte_phys(s->pte[2]));
-	s->file_refs = w->file ? w->file->ref_count : -1;
+	s->file_refs = w->file ? refcount_read(&w->file->ref_count) : -1;
 	s->processes = frb_registry_size();
 	s->pending = w->parent->fork_pending_child;
 }

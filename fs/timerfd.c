@@ -11,6 +11,8 @@
 #include <ir0/timerfd.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/refcount.h>
+#include <ir0/spinlock.h>
 #include <ir0/process.h>
 #include <ir0/copy_user.h>
 #include <ir0/fcntl.h>
@@ -34,7 +36,8 @@
 struct ir0_timerfd
 {
 	uint32_t magic;
-	int refs;
+	refcount_t refs;
+	ir0_spinlock_t lock;	/* expire_ns, interval_ns and ticks */
 	int clockid;
 	struct timer_list timer;
 	uint64_t expire_ns;	/* monotonic; 0 when disarmed */
@@ -50,7 +53,7 @@ static void timerfd_fire(struct timer_list *timer)
 {
 	struct ir0_timerfd *t = from_timer(t, timer, timer);
 	uint64_t now = ktime_get_ns();
-	unsigned long flags = irq_save();
+	unsigned long flags = ir0_spin_lock_irqsave(&t->lock);
 
 	if (t->expire_ns && now >= t->expire_ns)
 	{
@@ -66,7 +69,7 @@ static void timerfd_fire(struct timer_list *timer)
 		else
 			t->expire_ns = 0;
 	}
-	irq_restore(flags);
+	ir0_spin_unlock_irqrestore(&t->lock, flags);
 	poll_wake_check();
 }
 
@@ -77,31 +80,13 @@ static int ir0_timerfd_is(const struct ir0_timerfd *t)
 
 void ir0_timerfd_acquire(struct ir0_timerfd *t)
 {
-	unsigned long irq_flags;
-
-	if (!t || !ir0_timerfd_is(t))
-		return;
-
-	irq_flags = irq_save();
-	t->refs++;
-	irq_restore(irq_flags);
+	if (t && ir0_timerfd_is(t))
+		refcount_inc(&t->refs);
 }
 
 void ir0_timerfd_release(struct ir0_timerfd *t)
 {
-	unsigned long irq_flags;
-	int last;
-
-	if (!t || !ir0_timerfd_is(t))
-		return;
-
-	irq_flags = irq_save();
-	if (t->refs > 0)
-		t->refs--;
-	last = (t->refs == 0);
-	irq_restore(irq_flags);
-
-	if (!last)
+	if (!t || !ir0_timerfd_is(t) || !refcount_dec_and_test(&t->refs))
 		return;
 	del_timer(&t->timer);
 	t->magic = 0;
@@ -125,17 +110,17 @@ int64_t ir0_timerfd_read(struct ir0_timerfd *t, void *buf, size_t count)
 		return -EINVAL;
 	if (count < sizeof(uint64_t))
 		return -EINVAL;
-	flags = irq_save();
+	flags = ir0_spin_lock_irqsave(&t->lock);
 	v = t->ticks;
 	t->ticks = 0;
-	irq_restore(flags);
+	ir0_spin_unlock_irqrestore(&t->lock, flags);
 	if (v == 0)
 		return -EAGAIN;
 	if (copy_to_user(buf, &v, sizeof(v)) != 0)
 	{
-		flags = irq_save();
+		flags = ir0_spin_lock_irqsave(&t->lock);
 		t->ticks += v;
-		irq_restore(flags);
+		ir0_spin_unlock_irqrestore(&t->lock, flags);
 		return -EFAULT;
 	}
 	return (ssize_t)sizeof(v);
@@ -160,7 +145,8 @@ int64_t sys_timerfd_create(int clockid, int flags)
 		return -ENOMEM;
 	memset(t, 0, sizeof(*t));
 	t->magic = TFD_MAGIC;
-	t->refs = 1;
+	refcount_set(&t->refs, 1);
+	t->lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 	t->clockid = clockid;
 	timer_setup(&t->timer, timerfd_fire);
 	fd = fd_alloc_lowest(3);
@@ -248,7 +234,7 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	    timespec_to_ns(&nv.it_interval, &interval_ns) < 0)
 		return -EINVAL;
 	del_timer(&t->timer);
-	irq = irq_save();
+	irq = ir0_spin_lock_irqsave(&t->lock);
 	timerfd_get(t, &ov);
 	now = ktime_get_ns();
 	t->ticks = 0;
@@ -268,7 +254,7 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	}
 	else
 		t->expire_ns = now + value_ns;
-	irq_restore(irq);
+	ir0_spin_unlock_irqrestore(&t->lock, irq);
 	if (t->expire_ns)
 	{
 		if (t->expire_ns <= now)

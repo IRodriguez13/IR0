@@ -29,6 +29,7 @@
 #include <ir0/cmdline.h>
 #include <ir0/console.h>
 #include <ir0/ps2_set1.h>
+#include <ir0/spinlock.h>
 #include <asm/io.h>
 
 #define PS2_STATUS_PORT        0x64
@@ -50,6 +51,9 @@ static struct ps2_set1_state kbd_state;
 /* The AT keyboard behind i8042 port 1 (Linux atkbd). */
 static struct input_dev *kbd_dev;
 
+/* A status read and the data read it announces are one step (Linux i8042_lock). */
+static ir0_spinlock_t i8042_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
+
 void keyboard_poll_ps2(void)
 {
 	static int kbd_poll_tag;
@@ -67,9 +71,9 @@ void keyboard_poll_ps2(void)
 		 * the status test and the data read; the byte is consumed by
 		 * the handler and this read returns the i8042's last byte
 		 * again, duplicating a keystroke ("uptimee", "/proc//uptime").
-		 * Linux serialises the same pair under i8042_lock.
+		 * Another CPU may poll at the same time too.
 		 */
-		flags = irq_save();
+		flags = ir0_spin_lock_irqsave(&i8042_lock);
 		status = inb(PS2_STATUS_PORT);
 		if (status & PS2_STATUS_OUTPUT_FULL)
 		{
@@ -85,7 +89,7 @@ void keyboard_poll_ps2(void)
 		{
 			data = 0;
 		}
-		irq_restore(flags);
+		ir0_spin_unlock_irqrestore(&i8042_lock, flags);
 
 		if (!claimed)
 			break;

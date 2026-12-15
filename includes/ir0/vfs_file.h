@@ -12,6 +12,7 @@
 
 #include <ir0/types.h>
 #include <stddef.h>
+#include <ir0/refcount.h>
 
 /* Linux PATH_MAX: a user path name with its NUL (uapi/linux/limits.h). */
 #define IR0_PATH_MAX 4096
@@ -38,7 +39,7 @@ struct vfs_file
 {
 	off_t pos;
 	int flags;
-	int ref_count;
+	refcount_t ref_count;
 	struct inode *inode;
 	/* The name it was opened by, sized to it (at most IR0_VFS_PATH_MAX). */
 	char path[];

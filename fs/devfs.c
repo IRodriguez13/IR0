@@ -38,6 +38,7 @@
 #include <linux/vt.h>
 #include "vfs.h"
 #include <ir0/devfs.h>
+#include <ir0/spinlock.h>
 
 pid_t devfs_current_pid(void)
 {
@@ -48,6 +49,8 @@ pid_t devfs_current_pid(void)
 #define MAX_DEV_NODES 224
 static devfs_node_t *dev_nodes[MAX_DEV_NODES];
 static int num_dev_nodes = 0;
+/* Guards dev_nodes[], num_dev_nodes and every node's ref_count. */
+static ir0_spinlock_t devfs_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /*
  * devtmpfs (Linux drivers/base/devtmpfs.c): /dev is a tmpfs the kernel
@@ -187,6 +190,17 @@ devfs_node_t dev_disk = {
     .ref_count = 0
 };
 
+/* The node of @device_id, or NULL. Caller holds devfs_lock. */
+static devfs_node_t *devfs_lookup_id(uint32_t device_id)
+{
+    for (int i = 0; i < num_dev_nodes; i++)
+    {
+        if (dev_nodes[i]->entry.device_id == device_id)
+            return dev_nodes[i];
+    }
+    return NULL;
+}
+
 /**
  * devfs_register_node - Registra un nodo pre-asignado en devfs
  * @node: Nodo con entry y ops ya configurados
@@ -196,19 +210,30 @@ devfs_node_t dev_disk = {
  */
 int devfs_register_node(devfs_node_t *node)
 {
-    if (!node || num_dev_nodes >= MAX_DEV_NODES)
+    unsigned long irq_flags;
+    int ret = 0;
+
+    if (!node)
         return -1;
-    if (devfs_find_node_by_id(node->entry.device_id))
+    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
+    if (num_dev_nodes >= MAX_DEV_NODES)
+        ret = -1;
+    else if (devfs_lookup_id(node->entry.device_id))
+        ret = -EEXIST;
+    else
     {
-        klog_error("DEVFS", "DEVFS_DUP_DEVICE_ID");
-        return -EEXIST;
+        /* A node with no Linux number gets one from the local-use majors. */
+        if (node->entry.rdev == 0)
+            node->entry.rdev = IR0_MKDEV(DEVFS_DYN_MAJOR +
+                                         (node->entry.device_id >> 8),
+                                         node->entry.device_id & 0xFFu);
+        dev_nodes[num_dev_nodes++] = node;
     }
-    /* A node with no Linux number gets one from the local-use majors. */
-    if (node->entry.rdev == 0)
-        node->entry.rdev = IR0_MKDEV(DEVFS_DYN_MAJOR +
-                                     (node->entry.device_id >> 8),
-                                     node->entry.device_id & 0xFFu);
-    dev_nodes[num_dev_nodes++] = node;
+    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
+    if (ret == -EEXIST)
+        klog_error("DEVFS", "DEVFS_DUP_DEVICE_ID");
+    if (ret != 0)
+        return ret;
     devtmpfs_create_node(node);
     return 0;
 }
@@ -225,7 +250,7 @@ void devfs_unregister_node(devfs_node_t *node)
     if (!node)
         return;
     devtmpfs_delete_node(node);
-    irq_flags = irq_save();
+    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
     for (i = 0; i < num_dev_nodes; i++)
     {
         if (dev_nodes[i] == node)
@@ -236,7 +261,7 @@ void devfs_unregister_node(devfs_node_t *node)
             break;
         }
     }
-    irq_restore(irq_flags);
+    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
 }
 
 static int devfs_register_node_checked(devfs_node_t *node)
@@ -309,13 +334,16 @@ int64_t devfs_open_node(devfs_node_t *node, int flags)
             return rc;
     }
 
-    {
-        unsigned long irq_flags = irq_save();
-
-        node->ref_count++;
-        irq_restore(irq_flags);
-    }
+    devfs_node_get(node);
     return 0;
+}
+
+void devfs_node_get(devfs_node_t *node)
+{
+    unsigned long irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
+
+    node->ref_count++;
+    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
 }
 
 int64_t devfs_close_node(devfs_node_t *node)
@@ -327,16 +355,16 @@ int64_t devfs_close_node(devfs_node_t *node)
     if (!node)
         return -EINVAL;
 
-    irq_flags = irq_save();
+    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
     if (node->ref_count == 0)
     {
-        irq_restore(irq_flags);
+        ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
         return -EBADF;
     }
 
     node->ref_count--;
     ref_after = node->ref_count;
-    irq_restore(irq_flags);
+    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
 
     rc = 0;
     if (node->ops && node->ops->close)
@@ -351,44 +379,46 @@ int64_t devfs_close_node(devfs_node_t *node)
 
 devfs_node_t *devfs_find_node(const char *path)
 {
+    devfs_node_t *found = NULL;
+    unsigned long irq_flags;
+
     if (!path || strncmp(path, "/dev/", 5) != 0)
         return NULL;
-    
-    const char *name = path + 5;  /* Skip "/dev/" */
-    
-    for (int i = 0; i < num_dev_nodes; i++)
+
+    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
+    for (int i = 0; i < num_dev_nodes && !found; i++)
     {
-        if (strcmp(dev_nodes[i]->entry.name, name) == 0)
-        {
-            return dev_nodes[i];
-        }
+        if (strcmp(dev_nodes[i]->entry.name, path + 5) == 0)
+            found = dev_nodes[i];
     }
-    
-    return NULL;
+    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
+    return found;
 }
 
 devfs_node_t *devfs_find_node_by_id(uint32_t device_id)
 {
-    for (int i = 0; i < num_dev_nodes; i++)
-    {
-        if (dev_nodes[i] && dev_nodes[i]->entry.device_id == device_id)
-        {
-            return dev_nodes[i];
-        }
-    }
-    return NULL;
+    unsigned long irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
+    devfs_node_t *node = devfs_lookup_id(device_id);
+
+    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
+    return node;
 }
 
 devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev)
 {
+    devfs_node_t *found = NULL;
+    unsigned long irq_flags;
+
     if (rdev == 0)
         return NULL;
 
-    for (int i = 0; i < num_dev_nodes; i++)
+    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
+    for (int i = 0; i < num_dev_nodes && !found; i++)
     {
-        if (dev_nodes[i] && dev_nodes[i]->entry.rdev == rdev)
-            return dev_nodes[i];
+        if (dev_nodes[i]->entry.rdev == rdev)
+            found = dev_nodes[i];
     }
-    return NULL;
+    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
+    return found;
 }
 

@@ -25,6 +25,7 @@
 #include <ir0/resource_registry.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/irq.h>
+#include <ir0/spinlock.h>
 #include <ir0/audio.h>
 #include <asm/io.h>
 
@@ -61,6 +62,8 @@ static sb16_state_t sb16_state = {0};
 #define SB16_SELFTEST_SPIN_LIMIT  200000u
 static uint8_t sb16_pcm_buf[2][SB16_PCM_BUF_MAX]
     __attribute__((aligned(SB16_DMA_BOUNDARY)));
+/* Guards the DSP, its DMA channel and the playback state below. */
+static ir0_spinlock_t sb16_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static volatile int sb16_active_buf = -1;
 static volatile bool sb16_hw_playing;
 static uint32_t sb16_cached_rate;
@@ -422,11 +425,14 @@ static int sb16_play_pcm(const void *data, uint32_t size, uint32_t sample_rate)
     if (size > 0xFFFEu)
         return -1;
 
+    /*
+     * The free buffer is chosen and filled under the lock: two writers must
+     * not take the same one, and the interrupt must not see a half
+     * programmed DSP or DMA transfer.
+     */
+    irq_flags = ir0_spin_lock_irqsave(&sb16_lock);
     buf_idx = (sb16_active_buf == 0) ? 1 : 0;
     memcpy(sb16_pcm_buf[buf_idx], data, size);
-
-    /* IRQ5 must not observe a partially programmed DSP/DMA transaction. */
-    irq_flags = irq_save();
     sb16_reclaim_playback();
 
     if (!sb16_speaker_on_state)
@@ -455,13 +461,13 @@ static int sb16_play_pcm(const void *data, uint32_t size, uint32_t sample_rate)
 
     sb16_active_buf = buf_idx;
     sb16_hw_playing = true;
-    irq_restore(irq_flags);
+    ir0_spin_unlock_irqrestore(&sb16_lock, irq_flags);
     return 0;
 
 fail:
     dma_disable_channel(SB16_DMA_8BIT);
     sb16_hw_playing = false;
-    irq_restore(irq_flags);
+    ir0_spin_unlock_irqrestore(&sb16_lock, irq_flags);
     return -1;
 }
 
@@ -494,10 +500,12 @@ static void sb16_post_irq_selftest(void)
 static void sb16_irq_handler(void)
 {
     static int irq_smoke_logged;
+    unsigned long flags = ir0_spin_lock_irqsave(&sb16_lock);
 
     /* Reading base+0x0e acknowledges an SB16 8-bit DMA interrupt. */
     (void)inb(SB16_READ_STATUS);
     sb16_hw_playing = false;
+    ir0_spin_unlock_irqrestore(&sb16_lock, flags);
     if (!irq_smoke_logged)
     {
         irq_smoke_logged = 1;

@@ -19,6 +19,7 @@
 #include <ir0/types.h>
 #include <ir0/stat.h>
 #include <ir0/pty_devfs.h>
+#include <ir0/refcount.h>
 
 // Virtual Device Filesystem - /dev
 // Implements Unix "everything is a file" for devices
@@ -95,7 +96,7 @@ typedef struct devfs_text_snap
 {
 	char *buf;
 	size_t len;
-	int refs;
+	refcount_t refs;
 } devfs_text_snap_t;
 
 #define DEVFS_ID_KMSG 5u
@@ -137,6 +138,8 @@ void devfs_unregister_node(devfs_node_t *node);
 int devfs_fd_can_read(uint32_t device_id, pid_t pid);
 
 int64_t devfs_open_node(devfs_node_t *node, int flags);
+/* One more open descriptor on @node; devfs_close_node() drops it. */
+void devfs_node_get(devfs_node_t *node);
 int64_t devfs_close_node(devfs_node_t *node);
 /* Per-syscall: O_NONBLOCK for shared console/tty read ops. */
 void devfs_set_read_nonblock(int nonblock);

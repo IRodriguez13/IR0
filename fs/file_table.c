@@ -52,34 +52,21 @@ struct vfs_file *vfs_file_alloc(const char *path, int flags)
 	vfs_file_copy_path(f->path, plen, path);
 	f->pos = 0;
 	f->flags = flags;
-	f->ref_count = 1;
+	refcount_set(&f->ref_count, 1);
 	return f;
 }
 
 void vfs_file_acquire(struct vfs_file *f)
 {
-	unsigned long irq_flags;
-
-	if (!f)
-		return;
-	irq_flags = irq_save();
-	f->ref_count++;
-	irq_restore(irq_flags);
+	if (f)
+		refcount_inc(&f->ref_count);
 }
 
 int vfs_file_put_last(struct vfs_file *f, void (*on_last)(struct vfs_file *f))
 {
-	unsigned long irq_flags;
-	int last;
-
 	if (!f)
 		return -EBADF;
-	irq_flags = irq_save();
-	if (f->ref_count > 0)
-		f->ref_count--;
-	last = (f->ref_count <= 0);
-	irq_restore(irq_flags);
-	if (!last)
+	if (!refcount_dec_and_test(&f->ref_count))
 		return 0;
 	/* Every last put, mmap's included: an OFD lock dies with its file. */
 	locks_remove_file(f);

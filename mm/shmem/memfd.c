@@ -11,6 +11,7 @@
 
 #include <ir0/memfd.h>
 #include <ir0/kmem.h>
+#include <ir0/refcount.h>
 #include <ir0/process.h>
 #include <ir0/paging.h>
 #include <ir0/mm_alloc.h>
@@ -31,7 +32,7 @@
 struct ir0_memfd
 {
 	uint32_t magic;
-	int refs;
+	refcount_t refs;
 	size_t size;
 	size_t npages;
 	uintptr_t *frames;
@@ -45,14 +46,8 @@ static int ir0_memfd_is(const struct ir0_memfd *m)
 
 void ir0_memfd_acquire(struct ir0_memfd *m)
 {
-	unsigned long irq_flags;
-
-	if (!m || !ir0_memfd_is(m))
-		return;
-
-	irq_flags = irq_save();
-	m->refs++;
-	irq_restore(irq_flags);
+	if (m && ir0_memfd_is(m))
+		refcount_inc(&m->refs);
 }
 
 static void memfd_free_frames(struct ir0_memfd *m)
@@ -74,19 +69,7 @@ static void memfd_free_frames(struct ir0_memfd *m)
 
 void ir0_memfd_release(struct ir0_memfd *m)
 {
-	unsigned long irq_flags;
-	int last;
-
-	if (!m || !ir0_memfd_is(m))
-		return;
-
-	irq_flags = irq_save();
-	if (m->refs > 0)
-		m->refs--;
-	last = (m->refs == 0);
-	irq_restore(irq_flags);
-
-	if (!last)
+	if (!m || !ir0_memfd_is(m) || !refcount_dec_and_test(&m->refs))
 		return;
 	memfd_free_frames(m);
 	m->magic = 0;
@@ -218,7 +201,7 @@ struct ir0_memfd *ir0_memfd_alloc(void)
 		return NULL;
 	memset(m, 0, sizeof(*m));
 	m->magic = MEMFD_MAGIC;
-	m->refs = 1;
+	refcount_set(&m->refs, 1);
 	return m;
 }
 

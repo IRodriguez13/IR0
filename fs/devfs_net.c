@@ -560,31 +560,13 @@ int64_t devfs_text_snap_read(const devfs_text_snap_t *snap, void *buf,
 
 void devfs_text_snap_acquire(devfs_text_snap_t *snap)
 {
-	unsigned long irq_flags;
-
-	if (!snap)
-		return;
-
-	irq_flags = irq_save();
-	snap->refs++;
-	irq_restore(irq_flags);
+	if (snap)
+		refcount_inc(&snap->refs);
 }
 
 void devfs_text_snap_release(devfs_text_snap_t *snap)
 {
-	unsigned long irq_flags;
-	int last;
-
-	if (!snap)
-		return;
-
-	irq_flags = irq_save();
-	if (snap->refs > 0)
-		snap->refs--;
-	last = (snap->refs == 0);
-	irq_restore(irq_flags);
-
-	if (!last)
+	if (!snap || !refcount_dec_and_test(&snap->refs))
 		return;
 	if (snap->buf)
 		kfree(snap->buf);
@@ -624,7 +606,7 @@ devfs_text_snap_t *devfs_text_snap_capture(uint32_t device_id)
 	memcpy(snap->buf, tmp, len);
 	snap->buf[len] = '\0';
 	snap->len = len;
-	snap->refs = 1;
+	refcount_set(&snap->refs, 1);
 	return snap;
 }
 

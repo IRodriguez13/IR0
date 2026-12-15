@@ -9,6 +9,7 @@
 #include "devfs_internal.h"
 #include <ir0/tty.h>
 #include <ir0/poll.h>
+#include <ir0/spinlock.h>
 
 struct pty_pair g_ptys[DEVFS_PTY_MAX];
 devfs_node_t dev_pts_nodes[DEVFS_PTY_MAX];
@@ -182,6 +183,12 @@ static void pty_hangup_fg(struct pty_pair *p)
 	p->session_sid = 0;
 }
 
+/*
+ * Guards head, tail and count of every ring: the master, the slave and the
+ * line discipline's echo reach the same ring from different processes.
+ */
+static ir0_spinlock_t pty_ring_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
+
 static int pty_ring_push(struct pty_ring *r, const char *src, size_t n)
 {
 	unsigned long irq_flags;
@@ -190,12 +197,7 @@ static int pty_ring_push(struct pty_ring *r, const char *src, size_t n)
 	if (!r || !src || n == 0)
 		return 0;
 
-	/*
-	 * Same race as pipe_write: count++ is a read-modify-write. Master and
-	 * slave are different processes; preemption between load and store can
-	 * drop bytes or inflate count past what is actually queued.
-	 */
-	irq_flags = irq_save();
+	irq_flags = ir0_spin_lock_irqsave(&pty_ring_lock);
 	for (i = 0; i < n; i++)
 	{
 		if (r->count >= PTY_BUF_SIZE)
@@ -204,7 +206,7 @@ static int pty_ring_push(struct pty_ring *r, const char *src, size_t n)
 		r->head = (r->head + 1) % PTY_BUF_SIZE;
 		r->count++;
 	}
-	irq_restore(irq_flags);
+	ir0_spin_unlock_irqrestore(&pty_ring_lock, irq_flags);
 	if (i > 0)
 		poll_wake_check();
 	return (int)i;
@@ -217,10 +219,10 @@ static int pty_ring_push_all(struct pty_ring *r, const char *src, size_t n)
 
 	if (!r || !src || n == 0 || n > PTY_BUF_SIZE)
 		return 0;
-	irq_flags = irq_save();
+	irq_flags = ir0_spin_lock_irqsave(&pty_ring_lock);
 	if (PTY_BUF_SIZE - r->count < n)
 	{
-		irq_restore(irq_flags);
+		ir0_spin_unlock_irqrestore(&pty_ring_lock, irq_flags);
 		return 0;
 	}
 	for (i = 0; i < n; i++)
@@ -229,7 +231,7 @@ static int pty_ring_push_all(struct pty_ring *r, const char *src, size_t n)
 		r->head = (r->head + 1) % PTY_BUF_SIZE;
 		r->count++;
 	}
-	irq_restore(irq_flags);
+	ir0_spin_unlock_irqrestore(&pty_ring_lock, irq_flags);
 	poll_wake_check();
 	return 1;
 }
@@ -242,7 +244,7 @@ int pty_ring_pop(struct pty_ring *r, char *dst, size_t n)
 	if (!r || !dst || n == 0)
 		return 0;
 
-	irq_flags = irq_save();
+	irq_flags = ir0_spin_lock_irqsave(&pty_ring_lock);
 	for (i = 0; i < n; i++)
 	{
 		if (r->count == 0)
@@ -251,7 +253,7 @@ int pty_ring_pop(struct pty_ring *r, char *dst, size_t n)
 		r->tail = (r->tail + 1) % PTY_BUF_SIZE;
 		r->count--;
 	}
-	irq_restore(irq_flags);
+	ir0_spin_unlock_irqrestore(&pty_ring_lock, irq_flags);
 	if (i > 0)
 		poll_wake_check();
 	return (int)i;
@@ -320,10 +322,10 @@ static void pty_ldisc_signal(struct n_tty_data *ldata, int sig)
 static void pty_ldisc_flush_raw(struct n_tty_data *ldata)
 {
 	struct pty_ring *r = &pty_from_ldata(ldata)->m2s;
-	unsigned long irq_flags = irq_save();
+	unsigned long irq_flags = ir0_spin_lock_irqsave(&pty_ring_lock);
 
 	r->head = r->tail = r->count = 0;
-	irq_restore(irq_flags);
+	ir0_spin_unlock_irqrestore(&pty_ring_lock, irq_flags);
 }
 
 /* Non-canonical input waits for the slave reader in the m2s ring. */
