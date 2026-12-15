@@ -1133,7 +1133,6 @@ int smp_shm_storm(void)
 #define RACE_THREADS 4
 
 static char g_race_stacks[RACE_THREADS][4096] __attribute__((aligned(16)));
-static char g_race_kids[RACE_THREADS][4096] __attribute__((aligned(16)));
 
 static int race_linger(void *arg)
 {
@@ -1145,12 +1144,17 @@ static int race_linger(void *arg)
 
 static int race_cloner(void *arg)
 {
-	char *top = arg;
+	long stack;
 
-	/* They sleep at once, so one stack serves them all. */
+	(void)arg;
+	/* A stack each: a new thread may start late, with the next one made. */
 	for (;;)
 	{
-		if (rt_clone_fn(THREAD_FLAGS, top, race_linger, 0) < 0)
+		stack = S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+			   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (stack < 0 ||
+		    rt_clone_fn(THREAD_FLAGS, (char *)stack + PG, race_linger,
+				0) < 0)
 			S0(SYS_sched_yield);
 	}
 	return 0;
@@ -1176,8 +1180,7 @@ int smp_clone_against_exit_group(void)
 			{
 				if (rt_clone_fn(THREAD_FLAGS,
 						g_race_stacks[i] + 4096,
-						race_cloner,
-						g_race_kids[i] + 4096) < 0)
+						race_cloner, 0) < 0)
 					rt_exit(2);
 			}
 			rt_sleep_ms(1 + round % 4);
