@@ -168,6 +168,30 @@ int proc_fork_exit_status(void)
 	return CONF_PASS;
 }
 
+/*
+ * fork, _exit and wait a thousand times in a row: every child is reaped
+ * once with its own status. Under QEMU_SMP the other CPUs take the big
+ * lock on every tick while this loop runs through the kernel.
+ */
+int proc_fork_exit_wait_loop(void)
+{
+	int status;
+	long pid;
+	int i;
+
+	for (i = 0; i < 1000; i++)
+	{
+		status = 0;
+		OK(pid, spawn_exit(i & 0x7f));
+		CHECK(pid > 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		CHECK(RT_EXITED(status));
+		EXPECT(RT_EXITCODE(status), i & 0x7f);
+	}
+	EXPECT_ERR(rt_wait(-1, &status, 0), ECHILD);
+	return CONF_PASS;
+}
+
 int proc_wait_echild(void)
 {
 	int status;

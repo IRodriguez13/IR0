@@ -21,6 +21,7 @@
 #include <ir0/signal_irq.h>
 #include <ir0/task_ops.h>
 #include <ir0/tls.h>
+#include <ir0/smp_lock.h>
 #include <ir0/process.h>
 
 void irqentry_exit_to_user_mode(void *frame)
@@ -30,6 +31,8 @@ void irqentry_exit_to_user_mode(void *frame)
 
 	if (!p || p->mode != USER_MODE || !frame)
 		return;
+	/* The handler ran without the big lock; the exit work needs it. */
+	lock_kernel();
 
 	/*
 	 * schedule() returns with IRQs on (Linux exit_to_user_mode_loop());
@@ -41,7 +44,10 @@ void irqentry_exit_to_user_mode(void *frame)
 		disable_interrupts();
 	}
 	if (!signal_pending(p))
+	{
+		unlock_kernel();
 		return;
+	}
 
 	/*
 	 * Same path as rt_sigreturn: the interrupted state becomes the task's
@@ -70,4 +76,14 @@ void tls_restore_current(void)
 
 	if (p)
 		tls_set_base(process_tls_get(p));
+}
+
+void user_exception_enter(void)
+{
+	lock_kernel();
+}
+
+void user_exception_exit(void)
+{
+	unlock_kernel();
 }

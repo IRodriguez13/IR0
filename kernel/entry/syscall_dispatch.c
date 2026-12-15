@@ -38,6 +38,7 @@
 #include <ktm.h>
 #include <d1_12_read_diag.h>
 #include <config.h>
+#include <ir0/smp_lock.h>
 
 /* Wrappers to adapt IR0 handlers to uniform 6-arg signature */
 #define WRAP0(h) \
@@ -523,9 +524,9 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
  *
  * Returns: System call return value, or -ENOSYS for unknown/unimplemented
  */
-int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
-                         uint64_t arg3, uint64_t arg4, uint64_t arg5,
-                         uint64_t arg6)
+static int64_t syscall_run(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
+                           uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                           uint64_t arg6)
 {
   int64_t r;
   enum ir0_syscall_id syscall_id;
@@ -576,5 +577,25 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
   if (process_get_current() && process_get_current()->mode == USER_MODE)
     r = exit_to_user_mode(process_get_current(), syscall_id, r);
 
+  return r;
+}
+
+/*
+ * Entry from user mode takes the big kernel lock (S3) and the return
+ * releases it. A caller already in the kernel holds it and keeps it. A
+ * syscall that does not return here (execve, rt_sigreturn, a signal
+ * handler entry) releases it on its own way to user mode.
+ */
+int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
+                         uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                         uint64_t arg6)
+{
+  int took = !kernel_locked();
+  int64_t r;
+
+  lock_kernel();
+  r = syscall_run(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6);
+  if (took)
+    unlock_kernel();
   return r;
 }

@@ -129,9 +129,12 @@ static void isr_handler64_dispatch(uint64_t interrupt_number, uint64_t *stack);
  */
 void isr_handler64(uint64_t interrupt_number, uint64_t *stack)
 {
+    int user_exception = interrupt_number < 32 && stack &&
+                         is_user_exception_frame(stack);
+
     /*
-     * Local APIC vectors touch only this CPU's state: an AP takes its
-     * timer here before the big lock exists (S3). Spurious takes no EOI.
+     * Local APIC vectors touch only this CPU's state and, like every
+     * interrupt handler, run without the big lock. Spurious takes no EOI.
      */
     if (interrupt_number == LOCAL_TIMER_VECTOR)
     {
@@ -144,12 +147,16 @@ void isr_handler64(uint64_t interrupt_number, uint64_t *stack)
     if (interrupt_number == SPURIOUS_APIC_VECTOR)
         return;
 
+    if (user_exception)
+        user_exception_enter();
     cpu_local_irq_enter();
     ktm_stack_watch((uint64_t)(uintptr_t)&interrupt_number);
     ktm_irq_nest_enter();
     isr_handler64_dispatch(interrupt_number, stack);
     ktm_irq_nest_exit();
     (void)cpu_local_irq_leave();
+    if (user_exception)
+        user_exception_exit();
     /* Device interrupts from ring 3: preemption and signals (Linux irqentry). */
     if (interrupt_number >= 32 && stack && is_user_exception_frame(stack))
         irqentry_exit_to_user_mode(stack);

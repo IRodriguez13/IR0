@@ -16,6 +16,7 @@
 #include <ir0/cpu.h>
 #include <ir0/idle.h>
 #include <ir0/sched.h>
+#include <ir0/smp_lock.h>
 
 #define KERNEL_IDLE_POLLS 8
 
@@ -56,6 +57,8 @@ void kernel_idle_loop(void)
 	for (;;)
 	{
 		enable_interrupts();
+		/* The polls are kernel code: the big lock, taken on leaving cpu_idle(). */
+		lock_kernel();
 		for (i = 0; i < idle_poll_count; i++)
 			idle_polls[i]();
 		/*
@@ -71,6 +74,9 @@ void kernel_idle_loop(void)
 			schedule();
 		}
 		else
+		{
+			unlock_kernel();
 			cpu_idle();
+		}
 	}
 }

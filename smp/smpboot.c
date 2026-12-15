@@ -4,9 +4,10 @@
  * stage S2; Linux kernel/cpu.c bringup_cpu() and kernel/smpboot.c). The
  * ISA half enumerates the CPUs and starts each one (<ir0/smp.h>).
  *
- * Until the big lock (S3) an AP runs no tasks: it installs its idle task
- * as current, starts its local timer, marks itself online and waits for
- * interrupts. It never calls schedule() and never takes the rq lock.
+ * An AP runs no tasks until S5 gives each CPU its runqueue: it installs
+ * its idle task as current, starts its local timer, marks itself online
+ * and waits for interrupts. It never calls schedule() and never takes the
+ * rq lock; it takes the big lock (S3) only as an idle loop does.
  */
 
 #include <ir0/clock.h>
@@ -17,6 +18,7 @@
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/smp.h>
+#include <ir0/smp_lock.h>
 #include <config.h>
 
 /* Linux waits up to 10 s for an AP; QEMU and firmware answer in ms. */
@@ -53,6 +55,13 @@ void secondary_start_kernel(void)
 	{
 		disable_interrupts();
 		cpu_idle();
+		/*
+		 * D7: an idle loop takes the big lock when it leaves cpu_idle().
+		 * With nothing to run here yet it gives it back at once; taking it
+		 * still contends with the CPU in the kernel on every tick.
+		 */
+		lock_kernel();
+		unlock_kernel();
 	}
 }
 
@@ -112,6 +121,12 @@ void smp_init(void)
 	int ret;
 
 	smp_store_cpu_info();
+	/*
+	 * The boot thread holds the big lock from here to its first schedule()
+	 * (Linux start_kernel()): the APs it starts run no kernel code before
+	 * userspace does.
+	 */
+	lock_kernel();
 	if (!CONFIG_SMP)
 		return;
 	smp_prepare_cpus();

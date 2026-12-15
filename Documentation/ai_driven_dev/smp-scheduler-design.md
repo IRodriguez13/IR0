@@ -241,8 +241,8 @@ Decision (Linux `task_struct::usage`, `get_task_struct()` /
   with one global lock (historical Linux BKL, `lock_kernel()`): taken at
   kernel entry from user mode (syscall, exception, IRQ from EL0/ring 3) and
   when an idle loop leaves `cpu_idle()`, released at return to user and before
-  `cpu_idle()`. `schedule()` hands it over across `switch_to()` exactly as the
-  rq lock (D1). Hardware IRQs taken in kernel mode do not take it; their
+  `cpu_idle()`. `schedule()` drops it before `switch_to()` and the resumed
+  task takes it back (Linux `release_kernel_lock()` / `reacquire_kernel_lock()`); it is not on the order checker's held-lock stack. Hardware IRQs taken in kernel mode do not take it; their
   handlers already use `ir0_spin_lock_irqsave`. IPI handlers (reschedule, TLB
   flush) never take it. Fine-grained locks then replace it subsystem by
   subsystem (scheduler first, then mm, fs, net, drivers), each with a stress
@@ -358,8 +358,8 @@ QEMU `-smp 2` and `-smp 4` on x86_64 and arm64 `virt`.
 | P8 preemptible syscalls | D10 steps 1–5 | IRQs are on in syscalls; `stime` is charged | selftest: `getrusage(RUSAGE_SELF).ru_stime > 0` after a syscall-heavy loop (red today); LTP `getrusage*` on both ISAs | yes |
 | S1 SMP backends | `CONFIG_SMP`: ticket/queued spinlock in `smp/` + `<ir0/atomic.h>`; per-CPU areas (x86 `GS_BASE`, arm64 `TPIDR_EL1`); `cpu_id()`; `rq_lock(rq)` on a real lock | the lock owner is a CPU; `cpu_local()` is per CPU | host test of the spinlock; `CONFIG_SMP=y` boots on `-smp 1` both ISAs | no |
 | S2 AP bring-up | `smp/` `cpu_up()`; x86 MADT + INIT-SIPI-SIPI; arm64 DT + PSCI `CPU_ON`; `fork_idle()`; per-CPU timer | every AP reaches its idle loop; APs run no tasks | selftest reads `/sys/devices/system/cpu/online` = `0-N`; `-smp N` boot gate | no |
-| S3 big lock | global lock at kernel entry/exit and idle; handover in `schedule()`; device registration on the boot CPU before `cpu_up()` | at most one CPU runs kernel code outside IRQ handlers | stress: N CPU-bound tasks land on different CPUs (`/proc/self/stat` field 39); fork/exit/wait ×1000 under `-smp 4` | no |
-| S4 IPIs + TLB | `smp_send_reschedule()`, `smp_call_function_*()`; `mm_cpumask`; SMP backend of `mm_tlb_sync_*` | no CPU uses a stale translation after `munmap`/`mprotect` returns | selftest: thread on CPU 1 touches a page that a thread on CPU 0 unmapped, gets `SIGSEGV`; LTP `mmap*`, `mprotect*` under `-smp N`; then user tasks unpinned | no |
+| S3 big lock | `lock_kernel()`/`unlock_kernel()` (`smp/kernel_lock.c`): taken at syscall entry, user exceptions, IRQ exit work from user mode, `schedule_tail()`, the idle loops on leaving `cpu_idle()` and by the boot thread from `smp_init()`; released by `switch_to_user*()`, the syscall and exception returns, `schedule()` before the switch (retaken on resume) and before `cpu_idle()`; device registration on the boot CPU before `cpu_up()`; user tasks stay on the boot CPU (D9) | at most one CPU runs kernel code outside IRQ handlers | every `lock_kernel()` checks it is the only holder: with the ticket lock removed it fires at boot under `-smp 4` (red), with it QA ktests and conformance pass on both ISAs under `-smp 4`; conformance `proc_fork_exit_wait_loop` (fork/exit/wait ×1000) | no |
+| S4 IPIs + TLB | `smp_send_reschedule()`, `smp_call_function_*()`; `mm_cpumask`; SMP backend of `mm_tlb_sync_*`; user tasks unpinned | no CPU uses a stale translation after `munmap`/`mprotect` returns | selftest: thread on CPU 1 touches a page that a thread on CPU 0 unmapped, gets `SIGSEGV`; LTP `mmap*`, `mprotect*` under `-smp N`; N CPU-bound tasks land on different CPUs (`/proc/self/stat` field 39) | no |
 | S5 per-CPU rq | rq lock replaces the big lock in `sched/`; remote `try_to_wake_up()`; `double_rq_lock()`; `sched_setaffinity`; simple pull balancing; later `ttwu_queue_wakelist` | D4: a task is on one rq and runs on one CPU | futex ping-pong across CPUs ×10⁶ without a lost wakeup; LTP `sched_setaffinity01`, `sched_getaffinity01` | no |
 | S6 fine-grained | per-subsystem locks replace the big lock: mm, fs, net, drivers; then delete it | D8 with no level 0 | per subsystem stress under `-smp 4`; full LTP subset on both ISAs | no |
 

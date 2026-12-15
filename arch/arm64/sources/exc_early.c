@@ -212,6 +212,7 @@ void arm64_exc_sync_lower(uint64_t *frame)
 			__asm__ volatile("isb" ::: "memory");
 			return;
 		}
+		user_exception_enter();
 		if (ec == ESR_EC_IABT_LOWER)
 			klog_smoke("ARM64_EL0_INSN_ABORT");
 		else if (ec == ESR_EC_DABT_LOWER)
@@ -231,6 +232,7 @@ void arm64_exc_sync_lower(uint64_t *frame)
 			arm64_el0_fault_signal(esr, frame);
 			disable_interrupts();
 		}
+		user_exception_exit();
 		return;
 	}
 

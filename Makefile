@@ -479,6 +479,7 @@ KERNEL_OBJS = \
 	smp/cpu_topology.o \
 	smp/percpu.o \
 	smp/smpboot.o \
+	smp/kernel_lock.o \
     kernel/process/credentials.o \
     kernel/process/capability.o \
     kernel/power/power_manag.o \

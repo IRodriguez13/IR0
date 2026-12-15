@@ -21,6 +21,7 @@
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/problems.h>
+#include <ir0/smp_lock.h>
 #include <ir0/spinlock.h>
 
 /* The boot CPU's runqueue; SMP makes one per CPU. */
@@ -183,12 +184,15 @@ static void finish_task_switch(task_t *prev)
  * Linux schedule_tail(): finish the switch, then release the rq lock with
  * IRQs on (raw_spin_rq_unlock_irq()). The new task runs its thread or its
  * way back to userspace with interrupts enabled, like a syscall body; the
- * ISA user return masks them before it loads the user state.
+ * ISA user return masks them before it loads the user state. Like a task
+ * resuming in schedule(), it then takes the big lock; a user task drops it
+ * again on its way to user mode.
  */
 void schedule_tail(task_t *prev)
 {
 	finish_task_switch(prev);
 	rq_unlock_irq();
+	lock_kernel();
 }
 
 void sched_switch_to(process_t *next)
@@ -364,8 +368,12 @@ void schedule(void)
 
 	/*
 	 * Linux schedule_debug(): the IRQ enable on the way out would open a
-	 * held spinlock's section even when no switch happens.
+	 * held spinlock's section even when no switch happens. The big lock
+	 * is not held across the switch: it is dropped here and the task
+	 * takes it back when it resumes (Linux release_kernel_lock() and
+	 * reacquire_kernel_lock()), so a task in the kernel always holds it.
 	 */
+	unlock_kernel();
 	ir0_spin_assert_none_held();
 	rq_lock_irq();
 	prev = process_get_current();
@@ -375,6 +383,7 @@ void schedule(void)
 	if (next)
 		sched_switch_to(next);
 	rq_unlock_irq();
+	lock_kernel();
 }
 
 void resched_curr(void)
