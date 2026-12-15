@@ -762,6 +762,99 @@ int smp_kill_between_cpus(void)
 	return CONF_PASS;
 }
 
+/*
+ * Every thread sends real-time signals to its process. Each one is queued
+ * and runs one handler, in whichever thread takes it.
+ */
+#define GROUP_SIGNAL 40
+
+static volatile int g_group_sent;
+static volatile int g_group_taken;
+
+static void on_group_signal(int sig)
+{
+	(void)sig;
+	__atomic_fetch_add(&g_group_taken, 1, __ATOMIC_ACQ_REL);
+}
+
+static int group_signal_round(int worker, int round)
+{
+	int taken;
+
+	(void)worker;
+	(void)round;
+	__atomic_fetch_add(&g_group_sent, 1, __ATOMIC_ACQ_REL);
+	if (S2(SYS_kill, S0(SYS_getpid), GROUP_SIGNAL) != 0)
+		return 50;
+	taken = __atomic_load_n(&g_group_taken, __ATOMIC_ACQUIRE);
+	return taken > __atomic_load_n(&g_group_sent, __ATOMIC_ACQUIRE) ? 51 : 0;
+}
+
+int smp_group_signal_taken_once(void)
+{
+	long r;
+
+	OK(r, rt_sigaction(GROUP_SIGNAL, on_group_signal, SA_RESTART, 0));
+	return storm_run(group_signal_round);
+}
+
+/* The counter at @word moves on by two: one step may be in flight. */
+static int moves_on(volatile int *word, long limit_ms)
+{
+	int seen = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+	long start = rt_now_ms();
+	long n;
+
+	for (n = 1; __atomic_load_n(word, __ATOMIC_ACQUIRE) - seen < 2; n++)
+	{
+		if (n % 1000000 == 0 && rt_now_ms() - start > limit_ms)
+			return 0;
+	}
+	return 1;
+}
+
+/* A SIGCONT sent right after a SIGSTOP always leaves the process running. */
+#define STOP_ROUNDS 2000
+
+int smp_stop_then_cont(void)
+{
+	volatile int *word = shared_page();
+	int status = 0;
+	int round;
+	long pid;
+	int a;
+	int b;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	CHECK(word != 0);
+	*word = 0;
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (pin(b) != 0)
+			rt_exit(2);
+		for (;;)
+		{
+			S0(SYS_getppid);
+			__atomic_fetch_add(word, 1, __ATOMIC_ACQ_REL);
+		}
+	}
+	EXPECT(pin(a), 0);
+	for (round = 0; round < STOP_ROUNDS; round++)
+	{
+		if (S2(SYS_kill, pid, SIGSTOP) != 0 ||
+		    S2(SYS_kill, pid, SIGCONT) != 0)
+			break;
+		if (!moves_on(word, 2000))
+			break;
+	}
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(round, STOP_ROUNDS);
+	return CONF_PASS;
+}
+
 /* Processes that fork, exit and change CPU at the same time. */
 #define STORM_WORKERS 6
 #define STORM_ROUNDS 40
