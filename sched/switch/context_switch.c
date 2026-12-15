@@ -12,12 +12,12 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <asm/pgtable.h>
 #include <ir0/context.h>
 #include <ir0/context_backend.h>
 #include <ir0/process.h>
 #include <ir0/percpu.h>
 #include <ir0/tls.h>
+#include <asm/pgtable.h>
 
 /*
  * Common pre-switch preparation.  It deliberately does not activate @next's
