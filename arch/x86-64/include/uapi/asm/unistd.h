@@ -188,6 +188,7 @@
 #define __NR_pipe2           293
 #define __NR_rt_tgsigqueueinfo 297
 #define __NR_prlimit64       302
+#define __NR_getcpu          309
 #define __NR_getrandom       318
 #define __NR_memfd_create    319
 #define __NR_execveat        322

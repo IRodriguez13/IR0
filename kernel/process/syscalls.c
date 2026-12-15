@@ -20,6 +20,7 @@
 #include <ir0/clock.h>
 #include <ir0/clone.h>
 #include <ir0/copy_user.h>
+#include <ir0/cpu.h>
 #include <ir0/cred.h>
 #include <ir0/kexec.h>
 #include <ir0/ktm/klog.h>
@@ -503,6 +504,23 @@ int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
 	if (!(kmask & sched_online_mask()))
 		return -EINVAL;
 	p->cpu_affinity = kmask;
+	return 0;
+}
+
+/*
+ * getcpu(2): the CPU and the NUMA node the caller runs on, where asked for
+ * (Linux kernel/sys.c). One node; the third argument is unused since 2.6.24.
+ */
+int64_t sys_getcpu(unsigned int *cpup, unsigned int *nodep, void *unused)
+{
+	unsigned int cpu = cpu_id();
+	unsigned int node = 0;
+
+	(void)unused;
+	if (cpup && copy_to_user(cpup, &cpu, sizeof(cpu)) != 0)
+		return -EFAULT;
+	if (nodep && copy_to_user(nodep, &node, sizeof(node)) != 0)
+		return -EFAULT;
 	return 0;
 }
 

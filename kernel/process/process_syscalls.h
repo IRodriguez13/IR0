@@ -63,6 +63,7 @@ int64_t sys_setpriority(int which, int who, int prio);
 int64_t sys_getpriority(int which, int who);
 int64_t sys_sched_yield(void);
 int64_t sys_sched_getaffinity(pid_t pid, unsigned int len, void *mask);
+int64_t sys_getcpu(unsigned int *cpup, unsigned int *nodep, void *unused);
 int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask);
 int64_t sys_setpgid(pid_t pid, pid_t pgid);
 

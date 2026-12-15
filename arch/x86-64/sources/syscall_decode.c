@@ -144,6 +144,7 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_rt_sigreturn: return IR0_SYSCALL_RT_SIGRETURN;
 	case __NR_rt_sigsuspend: return IR0_SYSCALL_RT_SIGSUSPEND;
 	case __NR_rt_sigtimedwait: return IR0_SYSCALL_RT_SIGTIMEDWAIT;
+	case __NR_getcpu: return IR0_SYSCALL_GETCPU;
 	case __NR_sched_getaffinity: return IR0_SYSCALL_SCHED_GETAFFINITY;
 	case __NR_sched_setaffinity: return IR0_SYSCALL_SCHED_SETAFFINITY;
 	case __NR_sched_yield: return IR0_SYSCALL_SCHED_YIELD;
