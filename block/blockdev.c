@@ -230,6 +230,11 @@ const char *ir0_block_legacy_name(uint8_t disk_id)
 	return legacy[disk_id];
 }
 
+dev_t ir0_block_legacy_rdev(uint8_t disk_id, unsigned int partition)
+{
+	return IR0_MKDEV(disk_id < 2 ? 3 : 22, (disk_id & 1u) * 64u + partition);
+}
+
 #ifdef TEST_HOST
 void ir0_block_reset_for_test(void)
 {

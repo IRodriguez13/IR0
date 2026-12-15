@@ -59,6 +59,12 @@ dev_t ir0_block_dev_at(int index);
 /** Map legacy ATA-style disk_id 0..3 → "hda"/"hdb"/"hdc"/"hdd". */
 const char *ir0_block_legacy_name(uint8_t disk_id);
 
+/*
+ * The (major, minor) of @partition of that disk, 0 the whole disk (Linux
+ * devices.txt: two disks per IDE channel, 64 minors each, majors 3 and 22).
+ */
+dev_t ir0_block_legacy_rdev(uint8_t disk_id, unsigned int partition);
+
 #ifdef TEST_HOST
 /* Host-only: clear registry between unit tests. */
 void ir0_block_reset_for_test(void);

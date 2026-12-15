@@ -28,7 +28,7 @@ struct vfs_dirent;
 
 typedef struct {
     const char *name;
-    uint32_t mode;        // File permissions
+    uint32_t mode;        // Permissions, with S_IFBLK for a block device
     uid_t uid;            // Runtime node owner (devpts grantpt/chown)
     gid_t gid;            // Runtime node group
     uint32_t device_id;   // Device identifier

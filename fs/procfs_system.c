@@ -558,13 +558,17 @@ int proc_filesystems_read(char *buf, size_t count)
     return (int)off;
 }
 
-/* /proc/partitions: raw data only. One line per device: major\tminor\tblocks_1k\tname */
+/* /proc/partitions, in the format of Linux show_partition(). */
 int proc_partitions_read(char *buf, size_t count)
 {
     if (!buf || count == 0)
         return -1;
     memset(buf, 0, count);
-    size_t off = 0;
+    size_t off = (size_t)snprintf(buf, count,
+                                  "major minor  #blocks  name\n\n");
+
+    if (off >= count)
+        return (int)count - 1;
     for (uint8_t disk_id = 0; disk_id < MAX_DISKS; disk_id++)
     {
         const char *disk_name = ir0_block_legacy_name(disk_id);
@@ -578,8 +582,10 @@ int proc_partitions_read(char *buf, size_t count)
         char disk_blocks_str[24];
         proc_u64_to_dec(disk_blocks_1k, disk_blocks_str, sizeof(disk_blocks_str));
         int n = snprintf(buf + off, (off < count) ? (count - off) : 0,
-                         "%u\t%u\t%s\t%s\n",
-                         (unsigned)disk_id, 0u, disk_blocks_str, name_buf);
+                         "%4u  %7u %10s %s\n",
+                         (unsigned)(ir0_block_legacy_rdev(disk_id, 0) >> 8),
+                         (unsigned)(ir0_block_legacy_rdev(disk_id, 0) & 0xFFu),
+                         disk_blocks_str, name_buf);
         if (n < 0) break;
         if (n >= (int)(count - off)) n = (int)(count - off) - 1;
         off += (size_t)n;
@@ -589,14 +595,16 @@ int proc_partitions_read(char *buf, size_t count)
             partition_info_t part_info;
             if (partition_nth_on_disk(disk_id, (unsigned)part_idx, &part_info) != 0)
                 continue;
+            dev_t part_rdev = ir0_block_legacy_rdev(
+                disk_id, (unsigned)part_info.partition_number + 1u);
             uint64_t part_blocks_1k = part_info.total_sectors / 2;
             snprintf(name_buf, sizeof(name_buf), "hd%c%d", 'a' + disk_id,
                      (int)part_info.partition_number + 1);
             char part_blocks_str[24];
             proc_u64_to_dec(part_blocks_1k, part_blocks_str, sizeof(part_blocks_str));
             n = snprintf(buf + off, (off < count) ? (count - off) : 0,
-                         "%u\t%u\t%s\t%s\n",
-                         (unsigned)disk_id, (unsigned)(part_info.partition_number + 1),
+                         "%4u  %7u %10s %s\n",
+                         (unsigned)(part_rdev >> 8), (unsigned)(part_rdev & 0xFFu),
                          part_blocks_str, name_buf);
             if (n < 0) break;
             if (n >= (int)(count - off)) n = (int)(count - off) - 1;

@@ -69,6 +69,12 @@ static int devtmpfs_node_path(const devfs_node_t *node, char *out, size_t size)
     return n > 0 && (size_t)n < size ? 0 : -ENAMETOOLONG;
 }
 
+/* S_IFBLK for a node that says so; every other one is a character device. */
+static mode_t devfs_node_type(const devfs_node_t *node)
+{
+    return (node->entry.mode & S_IFMT) == S_IFBLK ? S_IFBLK : S_IFCHR;
+}
+
 void devtmpfs_create_node(devfs_node_t *node)
 {
     char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
@@ -87,7 +93,7 @@ void devtmpfs_create_node(devfs_node_t *node)
         (void)vfs_kern_mknod(path, S_IFDIR | 0755, 0, 0, 0);
         *slash = '/';
     }
-    if (vfs_kern_mknod(path, S_IFCHR | (node->entry.mode & 07777),
+    if (vfs_kern_mknod(path, devfs_node_type(node) | (node->entry.mode & 07777),
                        node->entry.rdev, node->entry.uid,
                        node->entry.gid) != 0)
         klog_error("DEVFS", "DEVTMPFS_NODE_FAIL");
@@ -104,7 +110,7 @@ void devtmpfs_delete_node(devfs_node_t *node)
         devtmpfs_node_path(node, path, VFS_PATH_MAX) != 0)
         return;
     /* Linux dev_mynode(): only the node this device made goes. */
-    if (vfs_stat(path, &st) == 0 && S_ISCHR(st.st_mode) &&
+    if (vfs_stat(path, &st) == 0 && (st.st_mode & S_IFMT) == devfs_node_type(node) &&
         st.st_rdev == node->entry.rdev)
         (void)vfs_kern_unlink(path);
 }

@@ -759,7 +759,7 @@ static const devfs_ops_t pts_ops = {
 };
 devfs_node_t dev_ptmx = {
 	.entry = { .name = "ptmx", .mode = 0666,
-		   .device_id = DEVFS_PTMX_DEVICE_ID },
+		   .device_id = DEVFS_PTMX_DEVICE_ID, .rdev = IR0_MKDEV(5, 2) },
 	.ops = &ptmx_ops,
 	.ref_count = 0,
 };
@@ -774,6 +774,8 @@ void devfs_pty_register_nodes(void)
 		dev_pts_nodes[i].entry.name = dev_pts_names[i];
 		dev_pts_nodes[i].entry.mode = 0620;
 		dev_pts_nodes[i].entry.device_id = DEVFS_PTS0_DEVICE_ID + (uint32_t)i;
+		/* Linux UNIX98_PTY_SLAVE_MAJOR. */
+		dev_pts_nodes[i].entry.rdev = IR0_MKDEV(136, i);
 		dev_pts_nodes[i].ops = &pts_ops;
 		dev_pts_nodes[i].ref_count = 0;
 		if (devfs_register_node(&dev_pts_nodes[i]) != 0)

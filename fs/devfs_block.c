@@ -597,7 +597,8 @@ void devfs_register_disk_topology(void)
         disk_ctx_whole_slots[d].is_whole = 1;
         memset(&disk_node_whole_slots[d], 0, sizeof(disk_node_whole_slots[d]));
         disk_node_whole_slots[d].entry.name = disk_whole_name[d];
-        disk_node_whole_slots[d].entry.mode = 0660;
+        disk_node_whole_slots[d].entry.mode = S_IFBLK | 0660;
+        disk_node_whole_slots[d].entry.rdev = ir0_block_legacy_rdev((uint8_t)d, 0);
         disk_node_whole_slots[d].entry.device_id = (uint32_t)(DEVFS_DISK_BASE_ID + d);
         disk_node_whole_slots[d].entry.driver_data = &disk_ctx_whole_slots[d];
         disk_node_whole_slots[d].ops = dev_disk.ops;
@@ -629,7 +630,10 @@ void devfs_register_disk_topology(void)
 
             memset(&disk_part_nodes[ix], 0, sizeof(disk_part_nodes[ix]));
             disk_part_nodes[ix].entry.name = nm;
-            disk_part_nodes[ix].entry.mode = 0660;
+            disk_part_nodes[ix].entry.mode = S_IFBLK | 0660;
+            disk_part_nodes[ix].entry.rdev =
+                ir0_block_legacy_rdev((uint8_t)d,
+                                      pi.partition_number + 1u);
             disk_part_nodes[ix].entry.device_id = next_dyn_dev++;
             disk_part_nodes[ix].entry.driver_data = &disk_part_ctx[ix];
             disk_part_nodes[ix].ops = dev_disk.ops;

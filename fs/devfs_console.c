@@ -366,19 +366,19 @@ devfs_node_t dev_console = {
 
 /* Virtual consoles (console_ioctl(2): VT_OPENQRY answers tty1). */
 devfs_node_t dev_tty0 = {
-    .entry = { .name = "tty0", .mode = 0620, .device_id = 46 },
+    .entry = { .name = "tty0", .mode = 0620, .device_id = 46, .rdev = IR0_MKDEV(4, 0) },
     .ops = &console_ops,
     .ref_count = 0
 };
 
 devfs_node_t dev_tty1 = {
-    .entry = { .name = "tty1", .mode = 0620, .device_id = 47 },
+    .entry = { .name = "tty1", .mode = 0620, .device_id = 47, .rdev = IR0_MKDEV(4, 1) },
     .ops = &console_ops,
     .ref_count = 0
 };
 
 devfs_node_t dev_kmsg = {
-    .entry = { .name = "kmsg", .mode = 0600, .device_id = 5 },
+    .entry = { .name = "kmsg", .mode = 0600, .device_id = 5, .rdev = IR0_MKDEV(1, 11) },
     .ops = &kmsg_ops,
     .ref_count = 0
 };

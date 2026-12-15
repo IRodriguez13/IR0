@@ -52,7 +52,7 @@ static const devfs_ops_t fb0_ops = {
 };
 
 devfs_node_t dev_fb0 = {
-    .entry = { .name = "fb0", .mode = 0660, .device_id = 15 },
+    .entry = { .name = "fb0", .mode = 0660, .device_id = 15, .rdev = IR0_MKDEV(29, 0) },
     .ops = &fb0_ops,
     .ref_count = 0,
 };
