@@ -24,6 +24,7 @@
 #include <asm/io.h>
 
 #define PCI_CONFIG_ADDRESS 0xCF8
+#define PCI_COMMAND_INTX_DISABLE 0x400U
 #define PCI_CONFIG_DATA    0xCFC
 #define PCI_ENABLE_BIT     0x80000000U
 
@@ -336,7 +337,11 @@ static int virtio_net_probe(void)
 	}
 
 	cmd = pci_read(bus, slot, 0, 0x04);
-	pci_write(bus, slot, 0, 0x04, cmd | 0x5);
+	/*
+	 * IO, bus master, and no INTx: the driver polls, and a line it shares
+	 * with a device that does interrupt would stay asserted for ever.
+	 */
+	pci_write(bus, slot, 0, 0x04, cmd | 0x5 | PCI_COMMAND_INTX_DISABLE);
 
 	bar0 = pci_read(bus, slot, 0, 0x10);
 	if (!(bar0 & 1))
