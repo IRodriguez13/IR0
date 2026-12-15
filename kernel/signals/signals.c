@@ -319,8 +319,6 @@ void signals_reset_on_exec(process_t *p)
 	p->sas_ss_sp = 0;
 	p->sas_ss_size = 0;
 	p->sas_ss_flags = SS_DISABLE;
-	p->it_real_expire_ms = 0;
-	p->it_real_interval_ms = 0;
 	/*
 	 * Linux execve does not keep a shared handler table. Reset only the
 	 * private copy so another task keeps the handlers it installed.

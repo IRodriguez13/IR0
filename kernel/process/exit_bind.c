@@ -85,6 +85,7 @@ static void product_clear_console_session(process_t *dying)
 static void product_disarm_clock(process_t *dying)
 {
 	ir0_clock_wait_disarm(dying);
+	itimer_real_set(dying, 0, 0);
 }
 
 static void product_tcp_on_exit(process_t *dying)

@@ -181,8 +181,8 @@ int process_signals_clone(process_t *dst, const process_t *src,
 	dst->saved_sigmask = 0;
 	dst->restore_sigmask = 0;
 	/* Linux: interval timers are not inherited by the child. */
-	dst->it_real_expire_ms = 0;
-	dst->it_real_interval_ms = 0;
+	timer_setup(&dst->it_real_timer, NULL);
+	dst->it_real_interval_ns = 0;
 	dst->it_virt_value_ms = 0;
 	dst->it_virt_interval_ms = 0;
 	dst->it_prof_value_ms = 0;

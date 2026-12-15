@@ -261,7 +261,7 @@ Outermost first. A path may skip levels, never go back up.
 | 4 | `p->pi_lock` | Linux `task_struct::pi_lock` |
 | 5 | `rq->lock`; two rqs in CPU-id order | Linux `double_rq_lock()` |
 | 6 | `swap_area_lock`, `reclaimer_lock` | |
-| 7 | `heap_lock`, then `pmm_lock`, then `tk_lock` (timekeeper) | leaves |
+| 7 | `heap_lock`, then `pmm_lock`, then `timer_lock`, then `tk_lock` (timekeeper) | leaves |
 | 8 | `klog_console_lock` | innermost: any path may log; Linux `console_lock`/`logbuf_lock` |
 
 Rules:

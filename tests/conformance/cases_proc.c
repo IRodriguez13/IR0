@@ -13,6 +13,7 @@
 #include "conf.h"
 
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <time.h>
 
@@ -383,6 +384,38 @@ static long exec_probe(const char *mode, long arg, const char *extra)
 	if (!RT_EXITED(status))
 		return -1000 - RT_TERMSIG(status);
 	return RT_EXITCODE(status);
+}
+
+/*
+ * Interval timers are not inherited by fork but survive execve (setitimer(2),
+ * alarm(2)): the image a child execs still has the alarm it armed.
+ */
+int proc_exec_keeps_itimer(void)
+{
+	struct itimerval it = { { 0, 0 }, { 5, 0 } };
+	char *argv[5];
+	int status = 0;
+	long pid;
+	long ret;
+
+	argv[0] = (char *)conf_self;
+	argv[1] = (char *)"--probe";
+	argv[2] = (char *)"itimer";
+	argv[3] = (char *)"5";
+	argv[4] = 0;
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		if (S3(SYS_setitimer, ITIMER_REAL, &it, 0) != 0)
+			rt_exit(122);
+		ret = S3(SYS_execve, conf_self, argv, 0);
+		rt_exit(ret == -ENOSYS ? 120 : 121);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	rt_diag("probe_status", RT_EXITED(status) ? RT_EXITCODE(status) : -1);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	return CONF_PASS;
 }
 
 /*

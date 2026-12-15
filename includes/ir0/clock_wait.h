@@ -22,12 +22,13 @@ struct timespec;
 #define IR0_CLOCK_WAIT_DISARMED UINT64_MAX
 
 /*
- * Arm @proc's timer: ir0_clock_wait_fire_due() makes it READY once the
- * monotonic clock reaches @deadline_ms. Disarm it when the wait ends.
+ * Arm @proc's sleep timer: it makes @proc READY once the monotonic clock
+ * reaches @deadline_ms. Disarm it when the wait ends; armed tells whether
+ * it is still pending (a fired timer re-arms for the next sleep).
  */
 void ir0_clock_wait_arm(struct process *proc, uint64_t deadline_ms);
 void ir0_clock_wait_disarm(struct process *proc);
-void ir0_clock_wait_fire_due(uint64_t now_ms);
+int ir0_clock_wait_armed(const struct process *proc);
 
 /*
  * Block current task until @deadline_ms (monotonic ms) or a signal.

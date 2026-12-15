@@ -213,7 +213,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 			ret = timed ? -ERESTARTNOHAND : -ERESTARTSYS;
 			break;
 		}
-		if (timed && !proc->clock_wait_armed)
+		if (timed && !ir0_clock_wait_armed(proc))
 			ir0_clock_wait_arm(proc, deadline_ms);
 		if (ir0_futex_before_sleep)
 			ir0_futex_before_sleep(proc);

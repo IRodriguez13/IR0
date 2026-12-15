@@ -24,6 +24,7 @@
 #include <ir0/syscall_frame.h>
 #include <ir0/signals.h>
 #include <ir0/types.h>
+#include <ir0/timer.h>
 #include <ir0/mm.h>
 #include <ir0/page.h>
 #include <ir0/fd_types.h>
@@ -303,15 +304,16 @@ typedef struct process
 	
 	/* Poll: waiter activo mientras el proceso está bloqueado en poll() */
 	void *poll_waiter;
-	uint8_t clock_wait_armed;
-	uint64_t clock_wait_deadline_ms;
+	/* Wakes the task at the deadline of a timed wait (clock_wait.h). */
+	struct timer_list sleep_timer;
 
 	/*
-	 * ITIMER_REAL (setitimer/alarm): absolute expire in uptime ms; 0 = off.
-	 * interval_ms 0 = one-shot. Cleared on fork child and exec.
+	 * ITIMER_REAL (setitimer/alarm): pending while armed, expiring on
+	 * CLOCK_MONOTONIC; interval_ms 0 = one-shot. Not inherited by a fork
+	 * child; kept across execve.
 	 */
-	uint64_t it_real_expire_ms;
-	uint64_t it_real_interval_ms;
+	struct timer_list it_real_timer;
+	uint64_t it_real_interval_ns;
 	/*
 	 * ITIMER_VIRTUAL and ITIMER_PROF: CPU time left before the signal
 	 * and the reload, in ticks (1 ms) charged to this task.
@@ -919,8 +921,8 @@ pid_t process_get_ppid(void);
 process_t *process_get_current(void);
 void process_save_user_exception_frame(void *frame);
 process_t *get_process_list(void);
-/* Called from clock_tick — fire ITIMER_REAL → SIGALRM. */
-void process_itimer_tick(uint64_t now_ms);
+/* Arm @p's ITIMER_REAL @value ns from now (0 disarms), then every @interval ns. */
+void itimer_real_set(process_t *p, uint64_t value, uint64_t interval);
 void process_itimer_cpu_tick(process_t *p, int user_tick);
 /*
  * Linux <linux/threads.h>: pids are below pid_max (/proc/sys/kernel/pid_max,

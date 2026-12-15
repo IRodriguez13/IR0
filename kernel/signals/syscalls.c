@@ -320,7 +320,7 @@ int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
 			}
 			if (uts && clock_get_uptime_milliseconds() >= deadline)
 				break;
-			if (uts && !p->clock_wait_armed)
+			if (uts && !ir0_clock_wait_armed(p))
 				ir0_clock_wait_arm(p, deadline);
 			schedule();
 		}

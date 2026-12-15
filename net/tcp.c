@@ -44,8 +44,7 @@ static int tcp_consume_connect_sigalrm(void)
 	if ((pend & ~(SIGNAL_MASK(SIGALRM) | SIGNAL_MASK(SIGCHLD))) != 0)
 		return 0;
 	signal_flush(process_get_current(), SIGNAL_MASK(SIGALRM));
-	process_get_current()->it_real_expire_ms = 0;
-	process_get_current()->it_real_interval_ms = 0;
+	itimer_real_set(process_get_current(), 0, 0);
 	return 1;
 }
 

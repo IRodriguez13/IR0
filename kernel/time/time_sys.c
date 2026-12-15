@@ -70,59 +70,71 @@ static void itimer_cpu_slots(process_t *p, int which, uint64_t **value,
 	}
 }
 
-static void itimer_fill_old(process_t *p, uint64_t now, struct itimerval *old)
+static uint64_t timeval_to_ns(const struct timeval *tv)
 {
+	return (uint64_t)tv->tv_sec * NSEC_PER_SEC +
+	       (uint64_t)tv->tv_usec * NSEC_PER_USEC;
+}
+
+/* Rounded up to whole microseconds, so a running timer never reads 0. */
+static void ns_to_timeval(uint64_t ns, struct timeval *tv)
+{
+	ns += NSEC_PER_USEC - 1;
+	tv->tv_sec = (time_t)(ns / NSEC_PER_SEC);
+	tv->tv_usec = (suseconds_t)(ns % NSEC_PER_SEC / NSEC_PER_USEC);
+}
+
+static void itimer_fill_old(process_t *p, struct itimerval *old)
+{
+	uint64_t now = ktime_get_ns();
 	uint64_t rem = 0;
 
 	memset(old, 0, sizeof(*old));
-	if (p->it_real_expire_ms != 0)
-	{
-		if (p->it_real_expire_ms > now)
-			rem = p->it_real_expire_ms - now;
-		else
-			rem = 1;
-	}
-	ms_to_timeval(rem, &old->it_value);
-	ms_to_timeval(p->it_real_interval_ms, &old->it_interval);
+	if (timer_pending(&p->it_real_timer))
+		rem = p->it_real_timer.expires > now ?
+		      p->it_real_timer.expires - now : 1;
+	ns_to_timeval(rem, &old->it_value);
+	ns_to_timeval(p->it_real_interval_ns, &old->it_interval);
 }
 
 /*
- * process_itimer_tick - Fire ITIMER_REAL expiries from the clock tick.
- * Called from clock_tick(); may wake blocked tasks via send_signal().
+ * ITIMER_REAL expired (Linux it_real_fn()): SIGALRM, and a periodic timer
+ * re-arms one interval after its last expiry, skipping intervals already
+ * past. Standard signals coalesce: one pending SIGALRM stands for every
+ * expiry until it is delivered; a running handler blocks it (unless
+ * SA_NODEFER), so the next one waits for rt_sigreturn.
  */
-void process_itimer_tick(uint64_t now_ms)
+static void itimer_real_fire(struct timer_list *timer)
 {
-	process_t *p;
+	process_t *p = from_timer(p, timer, it_real_timer);
+	uint64_t interval = p->it_real_interval_ns;
 
-	for (p = process_list; p; p = p->next)
+	if (interval != 0)
 	{
-		if (p->it_real_expire_ms == 0)
-			continue;
-		if (now_ms < p->it_real_expire_ms)
-			continue;
+		uint64_t now = ktime_get_ns();
+		uint64_t next = timer->expires + interval;
 
-		if (p->it_real_interval_ms != 0)
-		{
-			/* Catch up like timerfd: advance by whole intervals. */
-			do
-			{
-				p->it_real_expire_ms += p->it_real_interval_ms;
-			} while (p->it_real_expire_ms <= now_ms &&
-				 p->it_real_interval_ms != 0);
-		}
-		else
-			p->it_real_expire_ms = 0;
-
-		/*
-		 * Standard (non-realtime) timer signals coalesce: one pending
-		 * SIGALRM stands for every expiry until it is delivered. A
-		 * running handler blocks it (unless SA_NODEFER), so the next one
-		 * waits for rt_sigreturn. Advancing the expiry above still
-		 * accounts for elapsed intervals.
-		 */
-		if (!(signal_pending_set(p) & SIGNAL_MASK(SIGALRM)))
-			(void)send_signal((int)p->task.pid, SIGALRM);
+		if (next <= now)
+			next += ((now - next) / interval + 1) * interval;
+		mod_timer(timer, next);
 	}
+	if (!(signal_pending_set(p) & SIGNAL_MASK(SIGALRM)))
+		(void)send_signal((int)p->task.pid, SIGALRM);
+}
+
+/* Arm ITIMER_REAL of @p @value ns from now, or disarm it for 0. */
+void itimer_real_set(process_t *p, uint64_t value, uint64_t interval)
+{
+	if (value == 0)
+	{
+		(void)del_timer(&p->it_real_timer);
+		p->it_real_interval_ns = 0;
+		return;
+	}
+	if (!timer_pending(&p->it_real_timer))
+		timer_setup(&p->it_real_timer, itimer_real_fire);
+	p->it_real_interval_ns = interval;
+	mod_timer(&p->it_real_timer, ktime_get_ns() + value);
 }
 
 static void itimer_cpu_charge(process_t *p, uint64_t *value,
@@ -544,7 +556,6 @@ int64_t sys_nanosleep(const struct timespec *req, struct timespec *rem)
 int64_t sys_getitimer(int which, struct itimerval *curr_value)
 {
 	struct itimerval old;
-	uint64_t now;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -553,8 +564,7 @@ int64_t sys_getitimer(int which, struct itimerval *curr_value)
 	if (!curr_value)
 		return -EFAULT;
 
-	now = clock_get_uptime_milliseconds();
-	itimer_fill_old(process_get_current(), now, &old);
+	itimer_fill_old(process_get_current(), &old);
 	if (which != ITIMER_REAL)
 	{
 		uint64_t *value;
@@ -574,7 +584,6 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 {
 	struct itimerval kval;
 	struct itimerval old;
-	uint64_t now;
 	uint64_t value_ms;
 	uint64_t interval_ms;
 
@@ -583,8 +592,7 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
 
-	now = clock_get_uptime_milliseconds();
-	itimer_fill_old(process_get_current(), now, &old);
+	itimer_fill_old(process_get_current(), &old);
 	if (which != ITIMER_REAL)
 	{
 		uint64_t *value;
@@ -626,51 +634,27 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
 		return 0;
 	}
 
-	if (value_ms == 0)
-	{
-		process_get_current()->it_real_expire_ms = 0;
-		process_get_current()->it_real_interval_ms = 0;
-	}
-	else
-	{
-		process_get_current()->it_real_expire_ms = now + value_ms;
-		process_get_current()->it_real_interval_ms = interval_ms;
-	}
+	itimer_real_set(process_get_current(), timeval_to_ns(&kval.it_value),
+			timeval_to_ns(&kval.it_interval));
 	return 0;
 }
 
 /*
- * alarm(2) — one-shot ITIMER_REAL in whole seconds (alarm(2); setitimer(2) is the same timer).
- * Returns previous remaining seconds (rounded up), like Linux.
+ * alarm(2): one-shot ITIMER_REAL in whole seconds, the same timer as
+ * setitimer(2). Returns the seconds the previous alarm had left, rounded
+ * to nearest and never 0 for a running alarm (Linux alarm_setitimer()).
  */
 int64_t sys_alarm(unsigned int seconds)
 {
 	struct itimerval old;
-	struct itimerval neu;
-	uint64_t now;
-	uint64_t rem_ms;
 	unsigned int prev;
 
 	if (!process_get_current())
 		return -ESRCH;
-
-	now = clock_get_uptime_milliseconds();
-	itimer_fill_old(process_get_current(), now, &old);
-	rem_ms = timeval_to_ms(&old.it_value);
-	prev = (unsigned int)((rem_ms + 999UL) / 1000UL);
-
-	memset(&neu, 0, sizeof(neu));
-	neu.it_value.tv_sec = (time_t)seconds;
-	if (seconds == 0)
-	{
-		process_get_current()->it_real_expire_ms = 0;
-		process_get_current()->it_real_interval_ms = 0;
-	}
-	else
-	{
-		process_get_current()->it_real_expire_ms = now + (uint64_t)seconds * 1000UL;
-		process_get_current()->it_real_interval_ms = 0;
-	}
-	(void)neu;
+	itimer_fill_old(process_get_current(), &old);
+	prev = (unsigned int)old.it_value.tv_sec;
+	if ((prev == 0 && old.it_value.tv_usec) || old.it_value.tv_usec >= 500000)
+		prev++;
+	itimer_real_set(process_get_current(), (uint64_t)seconds * NSEC_PER_SEC, 0);
 	return (int64_t)prev;
 }

@@ -23,6 +23,7 @@
 
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 
 /* Ceiling only; procfs_loadavg_runqueue may need seven LOAD_FREQ periods. */
 #define CASE_TIMEOUT_MS 45000L
@@ -333,6 +334,16 @@ static int probe(int argc, char **argv)
 		return argc == 5 && rt_streq(argv[4], "last") ? 0 : 1;
 	if (rt_streq(argv[2], "argc"))
 		return argc == v && rt_streq(argv[argc - 1], "last") ? 0 : 1;
+	if (rt_streq(argv[2], "itimer"))
+	{
+		/* ITIMER_REAL still runs: 0 < it_value <= v seconds. */
+		struct itimerval it;
+
+		if (S2(SYS_getitimer, ITIMER_REAL, &it) != 0)
+			return 2;
+		return it.it_value.tv_sec * 1000000L + it.it_value.tv_usec > 0 &&
+		       it.it_value.tv_sec <= v ? 0 : 1;
+	}
 	if (rt_streq(argv[2], "sleep"))
 	{
 		rt_sleep_ms(v);

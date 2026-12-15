@@ -23,47 +23,35 @@
 /* Seconds beyond this saturate: the deadline is then never reached. */
 #define CLOCK_DEADLINE_MAX_SEC (1ULL << 40)
 
-extern process_t *process_list;
+/* The sleep timer fired: the task re-checks its deadline (Linux process_timeout()). */
+static void clock_wait_timeout(struct timer_list *timer)
+{
+	process_t *proc = from_timer(proc, timer, sleep_timer);
+
+	wake_up_process(proc);
+}
 
 void ir0_clock_wait_arm(process_t *proc, uint64_t deadline_ms)
 {
 	if (!proc)
 		return;
-
-	proc->clock_wait_deadline_ms = deadline_ms;
-	proc->clock_wait_armed = 1;
+	if (!timer_pending(&proc->sleep_timer))
+		timer_setup(&proc->sleep_timer, clock_wait_timeout);
+	/* A deadline past the ns range (an infinite wait) saturates. */
+	mod_timer(&proc->sleep_timer, deadline_ms < UINT64_MAX / NSEC_PER_MSEC ?
+				      deadline_ms * NSEC_PER_MSEC : UINT64_MAX);
 }
 
 void ir0_clock_wait_disarm(process_t *proc)
 {
-	if (!proc)
-		return;
-
-	proc->clock_wait_armed = 0;
-	proc->clock_wait_deadline_ms = IR0_CLOCK_WAIT_DISARMED;
+	if (proc)
+		(void)del_timer(&proc->sleep_timer);
 }
 
-void ir0_clock_wait_fire_due(uint64_t now_ms)
+int ir0_clock_wait_armed(const process_t *proc)
 {
-	process_t *p;
-
-	for (p = process_list; p; p = p->next)
-	{
-		/* poll_waiter owns its own timeout (poll_wake_do). */
-		if (p->poll_waiter)
-			continue;
-		if (!p->clock_wait_armed)
-			continue;
-		if (now_ms < p->clock_wait_deadline_ms)
-			continue;
-
-		ir0_clock_wait_disarm(p);
-		/* The timer IRQ return reschedules; never schedule() here. */
-		wake_up_process(p);
-	}
+	return timer_pending(&proc->sleep_timer);
 }
-
-/* CLOCK_REALTIME in ms, as clock_gettime(2) reports it, at uptime @now. */
 
 int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 			  int realtime, uint64_t *deadline_ms)
@@ -117,10 +105,10 @@ int ir0_clock_wait_block_until(uint64_t deadline_ms)
 			ret = -EINTR;
 			break;
 		}
-		if (!proc->clock_wait_armed)
+		if (!ir0_clock_wait_armed(proc))
 			ir0_clock_wait_arm(proc, deadline_ms);
 
-		/* The timer IRQ (ir0_clock_wait_fire_due) wakes us. */
+		/* The sleep timer wakes us. */
 		schedule();
 	}
 

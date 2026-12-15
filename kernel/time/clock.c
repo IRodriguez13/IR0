@@ -27,6 +27,7 @@
 #include <ir0/sched.h>
 #include <ir0/syscall_frame.h>
 #include <ir0/timekeeping.h>
+#include <ir0/timer.h>
 
 /* Ticks per scheduler quantum (~10 ms). */
 #define CLOCK_QUANTUM_TICKS \
@@ -183,8 +184,6 @@ static void account_process_tick(process_t *p, int user_tick)
 /* The tick of the timekeeping CPU (Linux tick_periodic()). */
 void clock_tick(void)
 {
-	uint64_t now_ms;
-
 	if (!clock_ready)
 		return;
 	atomic64_add(1, &jiffies_64);
@@ -193,11 +192,8 @@ void clock_tick(void)
 			     exception_frame_is_user(cpu_local_irq_frame()));
 	calc_global_load_tick();
 
-	now_ms = clock_get_uptime_milliseconds();
-	/* POSIX ITIMER_REAL → SIGALRM (setitimer(2), alarm(2)). */
-	process_itimer_tick(now_ms);
-	/* Timed waits (nanosleep, poll timeout) and poll fd timeouts. */
-	ir0_clock_wait_fire_due(now_ms);
+	/* Sleeps, ITIMER_REAL and every other kernel timer now due. */
+	run_timers(ktime_get_ns());
 	(void)poll_wake_check_nosched();
 
 	/* The quantum ran out: preempt on the way out of the interrupt. */
