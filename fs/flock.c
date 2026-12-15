@@ -18,6 +18,7 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/spinlock.h>
 #include <string.h>
 
 #define IR0_FLOCK_MAX 64
@@ -27,8 +28,7 @@
  * share the description and therefore the lock; a second open(2) of the same
  * path is a separate holder and conflicts.
  *
- * Single-CPU kernel, syscall context only: no interrupt handler touches this
- * table, so it needs no irq-save section.
+ * flock_lock covers the table.
  */
 struct flock_holder
 {
@@ -38,6 +38,7 @@ struct flock_holder
 };
 
 static struct flock_holder flock_table[IR0_FLOCK_MAX];
+static ir0_spinlock_t flock_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static struct flock_holder *flock_find(const struct vfs_file *file)
 {
@@ -90,6 +91,7 @@ static int flock_conflicts(const struct vfs_file *file, const char *path,
 int ir0_flock_apply(struct vfs_file *file, int operation)
 {
 	struct flock_holder *own;
+	unsigned long flags;
 	int want_exclusive;
 
 	if (!file)
@@ -110,8 +112,10 @@ int ir0_flock_apply(struct vfs_file *file, int operation)
 
 	want_exclusive = (operation & LOCK_EX) != 0;
 
+	flags = ir0_spin_lock_irqsave(&flock_lock);
 	if (flock_conflicts(file, file->path, want_exclusive))
 	{
+		ir0_spin_unlock_irqrestore(&flock_lock, flags);
 		if (operation & LOCK_NB)
 			return -EWOULDBLOCK;
 		/*
@@ -127,29 +131,31 @@ int ir0_flock_apply(struct vfs_file *file, int operation)
 
 	own = flock_find(file);
 	if (!own)
-	{
 		own = flock_alloc();
-		if (!own)
-			return -ENOLCK;
+	if (own)
+	{
 		own->file = file;
+		/* Re-locking the same description converts the mode. */
+		own->exclusive = want_exclusive;
 	}
-
-	/* Re-locking the same description converts the mode in place. */
-	own->exclusive = want_exclusive;
-	return 0;
+	ir0_spin_unlock_irqrestore(&flock_lock, flags);
+	return own ? 0 : -ENOLCK;
 }
 
 void ir0_flock_release_file(struct vfs_file *file)
 {
 	struct flock_holder *own;
+	unsigned long flags;
 
 	if (!file)
 		return;
 
+	flags = ir0_spin_lock_irqsave(&flock_lock);
 	own = flock_find(file);
-	if (!own)
-		return;
-
-	own->file = NULL;
-	own->exclusive = 0;
+	if (own)
+	{
+		own->file = NULL;
+		own->exclusive = 0;
+	}
+	ir0_spin_unlock_irqrestore(&flock_lock, flags);
 }
