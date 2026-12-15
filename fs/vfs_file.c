@@ -198,6 +198,7 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
+    stat_t st;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
     vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
@@ -225,58 +226,39 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
     if (!ops)
         return -ENODEV;
 
-    if (flags & IR0_O_CREAT)
+    ret = vfs_stat(path, &st);
+    if (ret != 0 && !(flags & IR0_O_CREAT))
+        return ret == -ENOTDIR ? ret : -ENOENT;
+    if (ret != 0)
     {
-        stat_t st;
-        int target_exists;
-
-        target_exists = (ops->stat && vfs_ops_stat(ops, path, &st) == 0) ? 1 : 0;
-
-        /* open(2): O_CREAT never replaces a directory; it is EISDIR. */
-        if (target_exists && S_ISDIR(st.st_mode))
-            return -EISDIR;
-
-        if (!target_exists)
-        {
-            /* Only a new file changes the parent directory. */
-            ret = may_create(path);
-            if (ret != 0)
-                return ret;
-            if (ops->create)
-            {
-                /* open(2): the caller's mode is authoritative, 0000 included. */
-                mode_t fmode = mode & 07777;
-
-                ret = vfs_ops_create(ops, path, fmode);
-                if (ret == 0)
-                    ret = vfs_init_owner(ops, path);
-                if (ret != 0)
-                    return ret;
-                if (DEBUG_VFS)
-                    klog_info("VFS", "CLASSIFY VFS_CREATE_SEMANTICS_GENERIC");
-            }
-            else
-            {
-                return -ENOSYS;
-            }
-        }
-        else if (flags & IR0_O_EXCL)
-        {
-            return -EEXIST;
-        }
+        /* Only a new file changes the parent directory. */
+        ret = may_create(path);
+        if (ret != 0)
+            return ret;
+        if (!ops->create)
+            return -ENOSYS;
+        /* open(2): the caller's mode is authoritative, 0000 included. */
+        ret = vfs_ops_create(ops, path, mode & 07777);
+        if (ret == 0)
+            ret = vfs_init_owner(ops, path);
+        if (ret != 0)
+            return ret;
+        if (DEBUG_VFS)
+            klog_info("VFS", "CLASSIFY VFS_CREATE_SEMANTICS_GENERIC");
     }
     else
     {
-        int acc = 0;
         int accmode = flags & IR0_O_ACCMODE;
-        stat_t st;
+        int acc = 0;
 
-        ret = vfs_stat(path, &st);
-        if (ret != 0)
-            return ret == -ENOTDIR ? ret : -ENOENT;
-        /* open(2): a directory opens read-only. */
-        if (S_ISDIR(st.st_mode) && accmode != IR0_O_RDONLY)
+        /* O_CREAT never replaces a directory, which only opens to read. */
+        if (S_ISDIR(st.st_mode) &&
+            ((flags & IR0_O_CREAT) || accmode != IR0_O_RDONLY))
             return -EISDIR;
+        if ((flags & IR0_O_CREAT) && (flags & IR0_O_EXCL))
+            return -EEXIST;
+        if ((flags & IR0_O_DIRECTORY) && !S_ISDIR(st.st_mode))
+            return -ENOTDIR;
 
         if (accmode == IR0_O_RDONLY || accmode == IR0_O_RDWR)
             acc |= ACCESS_READ;
@@ -289,8 +271,6 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
     /* Linux may_open(): O_NOATIME needs the owner or privilege. */
     if ((flags & IR0_O_NOATIME) && !ir0_cred_is_root())
     {
-        stat_t st;
-
         if (ops->stat && vfs_ops_stat(ops, path, &st) == 0 &&
             st.st_uid != ir0_current_cred()->euid)
             return -EPERM;
@@ -298,8 +278,6 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
 
     if ((flags & IR0_O_TRUNC) && ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY))
     {
-        stat_t st;
-
         if (!ops->stat || vfs_ops_stat(ops, path, &st) != 0)
             return -ENOENT;
         if (S_ISDIR(st.st_mode))
