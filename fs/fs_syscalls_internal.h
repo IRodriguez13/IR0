@@ -19,7 +19,7 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
-#include <ir0/flock.h>
+#include <ir0/file_lock.h>
 #include <ir0/open_flags.h>
 #include <ir0/path.h>
 #include <ir0/stat_user.h>

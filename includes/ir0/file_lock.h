@@ -50,5 +50,12 @@ int fcntl_lock(struct vfs_file *f, const void *owner, unsigned int cmd,
  */
 void locks_remove_posix(struct vfs_file *f, const void *owner);
 
-/* The last reference to the open file @f goes: drop its OFD locks. */
+/*
+ * flock(2): LOCK_SH, LOCK_EX or LOCK_UN on the open file @f. A conflict
+ * sleeps until the lock is free or a signal comes (-ERESTARTSYS); with
+ * LOCK_NB it is -EAGAIN.
+ */
+int flock_file(struct vfs_file *f, int operation);
+
+/* The last reference to the open file @f goes: drop its OFD and flock locks. */
 void locks_remove_file(struct vfs_file *f);

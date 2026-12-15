@@ -525,7 +525,7 @@ int64_t sys_flock(int fd, int operation)
   if (!f)
     return -EBADF;
   /* Only a file of a file system has an open file description to lock. */
-  return file_vfs(f) ? ir0_flock_apply(file_vfs(f), operation) : -EINVAL;
+  return file_vfs(f) ? flock_file(file_vfs(f), operation) : -EINVAL;
 }
 
 int64_t sys_fchdir(int fd)

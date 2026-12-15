@@ -17,7 +17,6 @@
 #include <ir0/kmem.h>
 #include <ir0/fcntl.h>
 #include <ir0/file_lock.h>
-#include <ir0/flock.h>
 #include <ir0/exec_read_trace.h>
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
@@ -495,7 +494,6 @@ int vfs_close(struct vfs_file *f)
 {
 	if (!f)
 		return -EBADF;
-	ir0_flock_release_file(f);
 	locks_remove_file(f);
 	iput(f->inode);
 	kfree(f);

@@ -783,7 +783,6 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   case F_OFD_GETLK:
   case F_OFD_SETLK:
   case F_OFD_SETLKW:
-    lock_kernel();
     return fcntl_lock(file_vfs(f), process_get_current()->files,
                       (unsigned int)cmd, (void *)arg);
   case F_GETOWN:

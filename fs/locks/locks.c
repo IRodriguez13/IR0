@@ -41,11 +41,16 @@ struct file_lock
 	int64_t end;
 };
 
-/* A file is the backend file (st_dev, st_ino), whichever name opened it. */
+/*
+ * A file is the backend file (st_dev, st_ino), whichever name opened it.
+ * flock(2) locks and record locks of one file never meet (Linux FL_FLOCK,
+ * FL_POSIX), so each kind has its own context.
+ */
 struct lock_key
 {
 	uint64_t dev;
 	uint64_t ino;
+	int flock;
 };
 
 /* The locks of one file (Linux struct file_lock_context). */
@@ -98,9 +103,15 @@ static int lock_key_of(struct vfs_file *f, struct lock_key *key,
 		return ret;
 	key->dev = (uint64_t)st.st_dev;
 	key->ino = (uint64_t)st.st_ino;
+	key->flock = 0;
 	if (size)
 		*size = (int64_t)st.st_size;
 	return 0;
+}
+
+static int lock_key_equal(const struct lock_key *a, const struct lock_key *b)
+{
+	return a->dev == b->dev && a->ino == b->ino && a->flock == b->flock;
 }
 
 static struct file_lock_context *ctx_find(const struct lock_key *key)
@@ -109,7 +120,7 @@ static struct file_lock_context *ctx_find(const struct lock_key *key)
 
 	for (ctx = file_lock_contexts; ctx; ctx = ctx->next)
 	{
-		if (ctx->key.dev == key->dev && ctx->key.ino == key->ino)
+		if (lock_key_equal(&ctx->key, key))
 			return ctx;
 	}
 	return NULL;
@@ -291,7 +302,7 @@ static void locks_wake(const struct lock_key *key)
 
 	for (w = lock_waiters; w; w = w->next)
 	{
-		if (w->key.dev == key->dev && w->key.ino == key->ino)
+		if (lock_key_equal(&w->key, key))
 			(void)wake_up_process(w->task);
 	}
 }
@@ -617,7 +628,70 @@ void locks_remove_posix(struct vfs_file *f, const void *owner)
 	(void)posix_lock_file(&key, &req, 0, 0);
 }
 
+/* Does @f hold a flock(2) lock of @type on @key? */
+static int flock_held(const struct lock_key *key, const struct vfs_file *f,
+		      short type)
+{
+	struct file_lock_context *ctx;
+	const struct file_lock *fl = NULL;
+	unsigned long flags;
+
+	flags = ir0_spin_lock_irqsave(&file_lock_lock);
+	ctx = ctx_find(key);
+	if (ctx)
+	{
+		for (fl = ctx->locks; fl; fl = fl->next)
+		{
+			if (fl->owner == f && fl->type == type)
+				break;
+		}
+	}
+	ir0_spin_unlock_irqrestore(&file_lock_lock, flags);
+	return fl != NULL;
+}
+
+int flock_file(struct vfs_file *f, int operation)
+{
+	struct file_lock req = { .owner = f, .pid = -1, .end = OFFSET_MAX };
+	struct lock_key key;
+	short type;
+	int ret;
+
+	switch (operation & ~LOCK_NB)
+	{
+	case LOCK_SH:
+		type = F_RDLCK;
+		break;
+	case LOCK_EX:
+		type = F_WRLCK;
+		break;
+	case LOCK_UN:
+		type = F_UNLCK;
+		break;
+	default:
+		return -EINVAL;
+	}
+	ret = lock_key_of(f, &key, NULL);
+	if (ret != 0)
+		return ret;
+	key.flock = 1;
+	if (type != F_UNLCK && flock_held(&key, f, type))
+		return 0;
+	/*
+	 * Linux flock_lock_inode(): a conversion drops the old lock first, so
+	 * two files that both want the other's shared lock gone get it.
+	 */
+	req.type = F_UNLCK;
+	ret = posix_lock_file(&key, &req, 1, 0);
+	if (ret != 0 || type == F_UNLCK)
+		return ret;
+	req.type = type;
+	return posix_lock_file(&key, &req, 1, !(operation & LOCK_NB));
+}
+
 void locks_remove_file(struct vfs_file *f)
 {
 	locks_remove_posix(f, f);
+	if (f && file_lock_contexts)
+		(void)flock_file(f, LOCK_UN);
 }
