@@ -427,6 +427,78 @@ int smp_futex_between_cpus(void)
 	return CONF_PASS;
 }
 
+/*
+ * kill(2) from one CPU against a task that blocks and unblocks the signal and
+ * sleeps on another: every round's signal runs its handler.
+ */
+#define KILL_ROUNDS 500
+
+static volatile int kill_handled;
+
+static void on_round_signal(int sig)
+{
+	(void)sig;
+	kill_handled++;
+}
+
+static int kill_target(volatile int *word)
+{
+	unsigned long set = 1UL << (SIGUSR1 - 1);
+	int round;
+
+	if (rt_sigaction(SIGUSR1, on_round_signal, 0, 0) != 0)
+		return 3;
+	for (round = 1; round <= KILL_ROUNDS; round++)
+	{
+		long start = rt_now_ms();
+
+		if (S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, 8) != 0)
+			return 4;
+		__atomic_store_n(word, round, __ATOMIC_RELEASE);
+		if (S4(SYS_rt_sigprocmask, SIG_UNBLOCK, &set, 0, 8) != 0)
+			return 5;
+		while (kill_handled < round)
+		{
+			if (rt_now_ms() - start > WAIT_MS / 2)
+				return 6;
+			rt_sleep_ms(5);
+		}
+		if (kill_handled != round)
+			return 7;
+	}
+	return 0;
+}
+
+int smp_kill_between_cpus(void)
+{
+	volatile int *word = shared_page();
+	int status = 0;
+	int round;
+	long pid;
+	int a;
+	int b;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	CHECK(word != 0);
+	*word = 0;
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(pin(b) != 0 ? 2 : kill_target(word));
+	EXPECT(pin(a), 0);
+	for (round = 1; round <= KILL_ROUNDS; round++)
+	{
+		if (spin_until(word, round, WAIT_MS) != 0)
+			break;
+		if (S2(SYS_kill, pid, SIGUSR1) != 0)
+			break;
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT(round, KILL_ROUNDS + 1);
+	return CONF_PASS;
+}
+
 /* Processes that fork, exit and change CPU at the same time. */
 #define STORM_WORKERS 6
 #define STORM_ROUNDS 40
