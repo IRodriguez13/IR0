@@ -210,6 +210,38 @@ def read_deferred_ring(qmp: Qmp, syms: Symbols) -> list[str]:
             *decode_deferred_ring(head_v, stored_v, words)]
 
 
+def read_time_state(qmp: Qmp, syms: Symbols) -> list[str]:
+    """Is the tick alive, and is the timer queue holding an expired timer?"""
+    jiffies = syms.addr("jiffies_64")
+    queue = syms.addr("timer_queue")
+    if jiffies is None or queue is None:
+        return []
+    j = read_words(qmp, jiffies, 1)
+    q = read_words(qmp, queue, 1)
+    if not j or not q:
+        return ["time: unreadable"]
+    line = f"time: jiffies={j[0]} timer_queue={q[0]:#x}"
+    if q[0]:
+        # struct timer_list: next, pprev, expires (ns), function.
+        head = read_words(qmp, q[0], 4)
+        if len(head) == 4:
+            line += (f" first.expires_ns={head[2]} first.fn="
+                     f"{syms.resolve(head[3])}")
+    return [line]
+
+
+def read_gic_state(qmp: Qmp, syms: Symbols) -> list[str]:
+    """QEMU virt GICv2: is the timer PPI stuck active or pending?"""
+    if syms.addr("arch_timer_periodic_arm") is None:
+        return []
+    out = []
+    for name, addr in (("GICD_ISPENDR0", 0x08000200), ("GICD_ISACTIVER0", 0x08000300),
+                       ("GICC_RPR", 0x08010014), ("GICC_HPPIR", 0x08010018)):
+        words = re.findall(r":\s*0x([0-9a-fA-F]{8})", qmp.hmp(f"xp /1wx {addr:#x}"))
+        out.append(f"{name}={words[-1] if words else '?'}")
+    return ["gic: " + " ".join(out)]
+
+
 def dump(sock: Path, elf: Path | None) -> list[str]:
     """Return the post-mortem lines; never raises."""
     lines = ["=== QEMU STALL DUMP ==="]
@@ -243,6 +275,8 @@ def dump(sock: Path, elf: Path | None) -> list[str]:
 
             for n, ret in enumerate(frame_chain(read_pair, int(fp.group(1), 16))):
                 lines.append(f"#{n} {ret:016x} {resolve(ret)}")
+        lines.extend(read_time_state(qmp, syms))
+        lines.extend(read_gic_state(qmp, syms))
         lines.extend(read_deferred_ring(qmp, syms))
     except (OSError, ValueError) as exc:
         lines.append(f"stall-dump: stopped ({exc})")

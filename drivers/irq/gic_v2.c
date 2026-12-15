@@ -96,7 +96,14 @@ int arm64_gic_v2_enable(uint32_t irq)
 
 	reg = irq / 16U;
 	shift = (irq % 16U) * 2U;
-	cfg = (irq < 32U) ? 2U : 0U; /* PPI edge; SPI level */
+	/*
+	 * Level-sensitive, as the device tree declares the timer PPIs and
+	 * virtio SPIs (Linux takes the type from the DT). The arch timer holds
+	 * its output high until the compare value moves; as an edge PPI one
+	 * lost rising edge left the line high with nothing pending and the
+	 * tick stopped for good.
+	 */
+	cfg = 0U;
 	GICD_REG32_PTR(0xC00UL)[reg] =
 		(GICD_REG32_PTR(0xC00UL)[reg] & ~(3U << shift)) | (cfg << shift);
 
