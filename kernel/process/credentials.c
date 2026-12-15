@@ -16,31 +16,23 @@
 
 const struct ir0_task_cred *ir0_current_cred(void)
 {
-    static struct ir0_task_cred cred;
-    static struct ir0_task_cred boot_root = {
-        .uid = 0,
-        .gid = 0,
-        .euid = 0,
-        .egid = 0,
-        .umask = 0022,
-        .pid = 0,
-        .groups = NULL,
-        .ngroups = 0,
-    };
+	static const struct ir0_task_cred boot_root = { .umask = 0022 };
+	process_t *p = process_get_current();
+	struct ir0_task_cred *cred;
 
-    if (!process_get_current())
-        return &boot_root;
-
-    cred.uid = (uid_t)process_get_current()->uid;
-    cred.gid = (gid_t)process_get_current()->gid;
-    cred.euid = (uid_t)process_get_current()->euid;
-    cred.egid = (gid_t)process_get_current()->egid;
-    cred.umask = (mode_t)process_get_current()->umask;
-    cred.pid = process_get_current()->task.pid;
-    cred.groups = process_get_current()->groups;
-    cred.ngroups = (int)process_get_current()->ngroups;
-
-    return &cred;
+	if (!p)
+		return &boot_root;
+	/* The task's own copy: other CPUs look at theirs at the same time. */
+	cred = &p->cred_view;
+	cred->uid = (uid_t)p->uid;
+	cred->gid = (gid_t)p->gid;
+	cred->euid = (uid_t)p->euid;
+	cred->egid = (gid_t)p->egid;
+	cred->umask = (mode_t)p->umask;
+	cred->pid = p->task.pid;
+	cred->groups = p->groups;
+	cred->ngroups = (int)p->ngroups;
+	return cred;
 }
 
 pid_t ir0_current_pid(void)

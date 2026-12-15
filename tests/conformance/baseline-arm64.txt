@@ -33,4 +33,5 @@ smp_memfd_storm TCONF 1cpu  # needs two CPUs
 smp_shm_storm TCONF 1cpu  # needs two CPUs
 smp_clone_against_exit_group TCONF 1cpu  # needs two CPUs
 smp_fork_against_killpg TCONF 1cpu  # needs two CPUs
+smp_credentials_are_private TCONF 1cpu  # needs two CPUs
 net_tcp_echo_over_nic TCONF  # the arm64 guest has no NIC

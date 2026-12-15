@@ -31,6 +31,9 @@
 #define GROUP_SIGNAL 40
 #define STOP_ROUNDS 2000
 #define NAME_ROUNDS 15
+#define CRED_UID 1000
+#define CRED_MS 3000
+#define CRED_PIPES 20
 #define RECORD 5000
 #define RECORD_ROUNDS 15 /* each worker: 300 KB fit the test disk */
 
@@ -1251,6 +1254,79 @@ int smp_fork_against_killpg(void)
 			if (r == 0)
 				rt_sleep_ms(1);
 		}
+	}
+	return CONF_PASS;
+}
+
+/* Open the file only root may open, as who we are; 1: it went as it should. */
+static int cred_worker(int cpu, int uid, volatile int *stop)
+{
+	long want = uid ? -EACCES : 0;
+	long start = rt_now_ms();
+	long fd;
+	int fds[2];
+	int i;
+
+	if (pin(cpu) != 0 || (uid && S3(SYS_setresuid, uid, uid, uid) != 0))
+		return 2;
+	if ((fd = S4(SYS_openat, AT_FDCWD, "public", O_RDONLY, 0)) < 0)
+		return 3;
+	S1(SYS_close, fd);
+	while (!*stop && rt_now_ms() - start < CRED_MS)
+	{
+		/* pipe2(2) looks at the IDs as well, for the user's limits. */
+		for (i = 0; !uid && i < CRED_PIPES; i++)
+		{
+			if (S2(SYS_pipe2, fds, 0) != 0)
+				return 6;
+			S1(SYS_close, fds[0]);
+			S1(SYS_close, fds[1]);
+		}
+		fd = S4(SYS_openat, AT_FDCWD, "secret", O_RDONLY, 0);
+		if (fd >= 0)
+			S1(SYS_close, fd);
+		if ((fd < 0 ? fd : 0) != want)
+		{
+			*stop = 1;
+			return uid ? 4 : 5;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Permission checks use the IDs of the caller, whatever a process with
+ * others does on another CPU at that moment.
+ */
+int smp_credentials_are_private(void)
+{
+	volatile int *stop;
+	int status = 0;
+	long pid[2];
+	long fd;
+	int a;
+	int b;
+	int i;
+
+	if (S0(SYS_geteuid) != 0 || !two_cpus(&a, &b))
+		return CONF_TCONF;
+	stop = shared_page();
+	EXPECT(stop != 0, 1);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, ".", 0755), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "public", O_CREAT | O_WRONLY, 0644));
+	S1(SYS_close, fd);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "secret", O_CREAT | O_WRONLY, 0600));
+	S1(SYS_close, fd);
+	for (i = 0; i < 2; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] == 0)
+			rt_exit(cred_worker(i ? b : a, i ? CRED_UID : 0, stop));
+	}
+	for (i = 0; i < 2; i++)
+	{
+		EXPECT(conf_child_status(pid[i], &status, WAIT_MS) >= 0, 1);
+		EXPECT(status, 0);
 	}
 	return CONF_PASS;
 }

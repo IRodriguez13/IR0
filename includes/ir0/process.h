@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <ir0/cleanup.h>
+#include <ir0/cred.h>
 #include <ir0/task.h>
 #include <ir0/syscall_frame.h>
 #include <ir0/signals.h>
@@ -224,6 +225,7 @@ typedef struct process
 	uint32_t umask;
 	gid_t groups[IR0_NGROUPS_MAX];
 	uint8_t ngroups;
+	struct ir0_task_cred cred_view; /* ir0_current_cred(): the task only */
 	/*
 	 * POSIX saved set-user-ID / set-group-ID: written from the effective IDs
 	 * on setuid-on-exec, so a privileged program can drop and regain its
