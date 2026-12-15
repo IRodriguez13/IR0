@@ -298,9 +298,6 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	rc = epoll_snapshot(ep, &pfds, &data, &nfds);
 	if (rc != 0)
 		return rc;
-	if (nfds == 0)
-		return 0;
-
 	expire = (timeout < 0) ? (uint64_t)-1
 			       : (clock_get_uptime_milliseconds() + (uint64_t)timeout);
 

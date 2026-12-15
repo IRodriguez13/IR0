@@ -250,6 +250,22 @@ int epoll_pipe_hup_wakeup(void)
 	return CONF_PASS;
 }
 
+/* With nothing to watch epoll_wait(2) still sleeps for its timeout. */
+int epoll_empty_set_waits(void)
+{
+	struct epoll_event ev;
+	long ep, t0, waited;
+
+	OK(ep, S1(SYS_epoll_create1, 0));
+	t0 = rt_now_ms();
+	EXPECT(S6(SYS_epoll_pwait, ep, &ev, 1, 100, 0, 8), 0);
+	waited = rt_now_ms() - t0;
+	rt_diag("waited_ms", waited);
+	CHECK(waited >= 99);
+	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
 /*
  * Round trips between two tasks over @a (parent's end) and @b (child's).
  * The waiter sleeps in poll (@use_poll) or in a blocking read; Linux wakes
