@@ -216,6 +216,21 @@ static void mmap_audit_log_return(const char *stage, void *ret, uintptr_t virt_a
 }
 
 /*
+ * Whether an anonymous mapping starts with no page: each one is zero-filled
+ * by its first access (Linux do_anonymous_page()). MAP_POPULATE and
+ * MAP_LOCKED ask for the pages now. A shared mapping also gets them now:
+ * nothing but the page tables records its pages, so one first touched after
+ * fork() would be a different page in each process.
+ */
+static int mm_anon_is_lazy(int prot, int flags)
+{
+	if (prot == PROT_NONE)
+		return 1;
+	return (flags & MAP_TYPE) == MAP_PRIVATE &&
+	       (flags & (MAP_POPULATE | MAP_LOCKED)) == 0;
+}
+
+/*
  * Pick the address of a new mapping of @len bytes: MAP_FIXED takes @addr
  * (replacing what is there), a usable hint is honoured, else the top-down
  * search decides. 0 and the address in @out, or -errno.
@@ -789,6 +804,11 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   length = (length + PAGE_SIZE_4KB - 1) & ~(PAGE_SIZE_4KB - 1);
   aligned_len = length;
 
+  /* Linux accountable_mapping(): private, writable, not MAP_NORESERVE. */
+  if ((flags & MAP_TYPE) == MAP_PRIVATE && (prot & PROT_WRITE) &&
+      !(flags & MAP_NORESERVE) && !mm_enough_memory(length / PAGE_SIZE_4KB))
+    return SYSCALL_PTR_ERR(ENOMEM);
+
   /* Address hint support:
    * - If addr is NULL: Kernel chooses address
    * - If addr is provided: Try to use it if valid and page-aligned
@@ -911,14 +931,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   if (prot & PROT_EXEC)
     page_flags |= PAGE_EXEC;
 
-  /*
-   * Leave anonymous PROT_NONE and MAP_NORESERVE unpopulated. The first
-   * user access demand-zeros one page. MAP_NORESERVE does not charge
-   * commit, so a mapping larger than free RAM is allowed.
-   * Linux: mm/mmap.c do_mmap / accountable_mapping, MAP_NORESERVE.
-   */
-  if (!((flags & MAP_ANONYMOUS) &&
-	(prot == PROT_NONE || (flags & MAP_NORESERVE) != 0)))
+  if (!mm_anon_is_lazy(prot, flags))
   {
     if (map_user_region_in_directory(process_pgd(process_get_current()), virt_addr, length,
                                      page_flags) != 0)
@@ -977,8 +990,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
   if (!region)
   {
       /* Failed to allocate region entry - unmap pages */
-      if (!((flags & MAP_ANONYMOUS) &&
-	    (prot == PROT_NONE || (flags & MAP_NORESERVE) != 0)))
+      if (!mm_anon_is_lazy(prot, flags))
       {
         for (uintptr_t page = virt_addr; page < virt_addr + length; page += PAGE_SIZE_4KB)
         {

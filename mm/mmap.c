@@ -16,6 +16,16 @@
 #include <ir0/kmem.h>
 #include <ir0/process.h>
 #include <ir0/paging.h>
+#include <ir0/pmm.h>
+#include <ir0/swap.h>
+
+int mm_enough_memory(uint64_t pages)
+{
+	struct ir0_swap_stats swap;
+
+	ir0_swap_get_stats(&swap);
+	return pages <= pmm_total_frames() + swap.totalswap_pages;
+}
 
 /*
  * Compute the page-aligned bounds of a VMA. Returns -1 when the stored

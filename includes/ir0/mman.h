@@ -25,6 +25,9 @@
 #define MAP_ANONYMOUS 0x20
 /* Linux asm-generic/mman-common.h: do not charge commit for this mapping. */
 #define MAP_NORESERVE 0x4000
+/* Both fault the whole mapping in at mmap(2) time. */
+#define MAP_LOCKED    0x2000
+#define MAP_POPULATE  0x8000
 
 /* msync(2) flags (Linux asm-generic/mman-common.h). */
 #define MS_ASYNC      1

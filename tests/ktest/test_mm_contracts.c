@@ -30,6 +30,7 @@
 #define KTEST_MAP_PRIVATE   0x02
 #define KTEST_MAP_ANONYMOUS 0x20
 #define KTEST_MAP_FIXED     0x10
+#define KTEST_MAP_POPULATE  0x8000
 #define KTEST_PROT_READ     0x1
 #define KTEST_PROT_WRITE    0x2
 #define KTEST_PROT_RW       (KTEST_PROT_READ | KTEST_PROT_WRITE)
@@ -95,7 +96,8 @@ static int ktest_mm_present(uintptr_t va)
 
 static void *ktest_mm_mmap_anon(size_t len, int prot, int flags)
 {
-	return sys_mmap(NULL, len, prot, flags, -1, 0);
+	/* These cases are about pages that are present. */
+	return sys_mmap(NULL, len, prot, flags | KTEST_MAP_POPULATE, -1, 0);
 }
 
 /*
@@ -243,7 +245,7 @@ void ktest_mmap_fixed_partial_overlap_preserves_vma(void)
 	fixed = sys_mmap((void *)(base + PAGE_SIZE_4KB), 2 * PAGE_SIZE_4KB,
 			 KTEST_PROT_RW,
 			 KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS |
-				 KTEST_MAP_FIXED,
+				 KTEST_MAP_FIXED | KTEST_MAP_POPULATE,
 			 -1, 0);
 	KASSERT_EQ((uintptr_t)fixed, base + PAGE_SIZE_4KB);
 	KASSERT(ktest_mm_present(base));

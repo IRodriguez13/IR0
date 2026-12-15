@@ -44,6 +44,8 @@ int pf_addr_in_heap(process_t *p, uint64_t fa)
 	if (heap_lo == 0)
 		heap_lo = mm_user_va_start();
 
+	/* The page that holds the break is heap to its end, as in Linux. */
+	heap_hi = (heap_hi + PAGE_SIZE_4KB - 1U) & ~(uint64_t)(PAGE_SIZE_4KB - 1U);
 	return (fa >= heap_lo && fa < heap_hi);
 }
 
@@ -143,7 +145,10 @@ static uint64_t pf_anon_leaf_flags(process_t *p, const struct mmap_region *mr,
 
 	if (!mr)
 	{
-		if (!pf_addr_in_heap(p, addr) && !pf_addr_in_stack(p, addr))
+		/* The heap is never executable (Linux VM_DATA_DEFAULT_FLAGS). */
+		if (pf_addr_in_heap(p, addr))
+			return exec ? 0 : PAGE_USER | PAGE_RW;
+		if (!pf_addr_in_stack(p, addr))
 			return 0;
 		return PAGE_USER | PAGE_RW | (exec ? PAGE_EXEC : 0);
 	}

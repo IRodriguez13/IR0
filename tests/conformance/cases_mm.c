@@ -706,3 +706,147 @@ int time_gettimeofday(void)
 	CHECK(ts.tv_sec - tv.tv_sec >= 0 && ts.tv_sec - tv.tv_sec <= 1);
 	return CONF_PASS;
 }
+
+/* Resident pages of this process: the second field of /proc/self/statm. */
+static long resident_pages(void)
+{
+	char buf[128];
+	long fd, n, i = 0, v = 0;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/proc/self/statm", O_RDONLY, 0);
+	if (fd < 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+		fd = S4(SYS_openat, AT_FDCWD, "/proc/self/statm", O_RDONLY, 0);
+	}
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	(void)S1(SYS_close, fd);
+	if (n <= 0)
+		return -EIO;
+	buf[n] = '\0';
+	while (buf[i] && buf[i] != ' ')
+		i++;
+	while (buf[i] == ' ')
+		i++;
+	for (; buf[i] >= '0' && buf[i] <= '9'; i++)
+		v = v * 10 + (buf[i] - '0');
+	return v;
+}
+
+/*
+ * @pages of fresh memory at @a hold no page until touched; touching 100 of
+ * them, or a read(2) into one, adds just those (with a few for tables and
+ * this case's own stack and data).
+ */
+static int check_lazy(long a, long pages, long before)
+{
+	const long slack = 32;
+	volatile char *p = (volatile char *)a;
+	long now, i;
+	int fds[2];
+
+	OK(now, resident_pages());
+	rt_diag("untouched=", now - before);
+	CHECK(now - before < slack);
+	for (i = 0; i < 100; i++)
+		p[i * PG] = 1;
+	OK(now, resident_pages());
+	rt_diag("touched=", now - before);
+	CHECK(now - before >= 100 && now - before < 100 + slack);
+
+	/* The kernel writes to a page nobody touched; the rest reads zero. */
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	EXPECT(S3(SYS_write, fds[1], "xy", 2), 2);
+	EXPECT(S3(SYS_read, fds[0], a + (pages - 1) * PG, 2), 2);
+	CHECK(p[(pages - 1) * PG] == 'x' && p[(pages - 1) * PG + 1] == 'y');
+	CHECK(p[(pages - 1) * PG + 2] == 0 && p[(pages - 2) * PG] == 0);
+	(void)S1(SYS_close, fds[0]);
+	(void)S1(SYS_close, fds[1]);
+	return CONF_PASS;
+}
+
+int mm_anon_demand_paged(void)
+{
+	const long pages = 4096;
+	long a, before;
+
+	OK(before, resident_pages());
+	OK(a, map_anon(pages, PROT_READ | PROT_WRITE));
+	return check_lazy(a, pages, before);
+}
+
+int mm_brk_demand_paged(void)
+{
+	const long pages = 4096;
+	long cur, start, before;
+
+	OK(cur, S1(SYS_brk, 0));
+	start = (cur + PG - 1) & ~(PG - 1);
+	OK(before, resident_pages());
+	EXPECT(S1(SYS_brk, start + pages * PG), start + pages * PG);
+	return check_lazy(start, pages, before);
+}
+
+/* The break's last page is usable to its end; the next one is not. */
+int mm_brk_tail_page(void)
+{
+	long cur, start;
+
+	OK(cur, S1(SYS_brk, 0));
+	start = (cur + PG - 1) & ~(PG - 1);
+	EXPECT(S1(SYS_brk, start + 16), start + 16);
+	EXPECT(child_touch((volatile char *)(start + PG - 1), 1), 0);
+	EXPECT(child_touch((volatile char *)(start + PG), 1), SIGSEGV);
+	return CONF_PASS;
+}
+
+/* Fresh heap is not executable: calling into it is SIGSEGV at fetch. */
+int mm_brk_not_executable(void)
+{
+	int status = 0;
+	long cur, start, pid;
+
+	OK(cur, S1(SYS_brk, 0));
+	start = (cur + PG - 1) & ~(PG - 1);
+	EXPECT(S1(SYS_brk, start + PG), start + PG);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		((void (*)(void))start)();
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_SIGNALED(status) && RT_TERMSIG(status) == SIGSEGV);
+	return CONF_PASS;
+}
+
+/* MAP_POPULATE asks for every page now. */
+int mm_populate_resident(void)
+{
+	const long pages = 256;
+	long a, before, now;
+
+	OK(before, resident_pages());
+	OK(a, S6(SYS_mmap, 0, pages * PG, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0));
+	OK(now, resident_pages());
+	CHECK(now - before >= pages);
+	return CONF_PASS;
+}
+
+/* A shared page first touched after fork() is still the same page. */
+int mm_shared_anon_noreserve_fork(void)
+{
+	volatile char *p;
+	long a;
+
+	OK(a, S6(SYS_mmap, 0, 2 * PG, PROT_READ | PROT_WRITE,
+		 MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+	p = (volatile char *)a;
+	EXPECT(child_touch(&p[PG], 1), 0);
+	CHECK(p[PG] == 1);
+	return CONF_PASS;
+}

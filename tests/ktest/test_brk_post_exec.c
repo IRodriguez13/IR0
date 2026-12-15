@@ -40,13 +40,6 @@ static int ktest_pte_state(uintptr_t va, uint64_t *flags)
 					   flags) == 1;
 }
 
-static int ktest_pte_present(uintptr_t va)
-{
-	uint64_t flags = 0;
-
-	return ktest_pte_state(va, &flags);
-}
-
 static int ktest_pte_user(uintptr_t va)
 {
 	uint64_t flags = 0;
@@ -54,6 +47,19 @@ static int ktest_pte_user(uintptr_t va)
 	if (!ktest_pte_state(va, &flags))
 		return 0;
 	return (flags & PAGE_USER) != 0;
+}
+
+/* Nothing before the first access, a USER page after it (demand paging). */
+static int ktest_demand_paged(uintptr_t va)
+{
+	uint8_t byte = 1;
+
+	if (ktest_pte_user(va))
+		return 0;
+	if (copy_from_user_mm(process_pgd(process_get_current()), va, &byte,
+			      sizeof(byte)) != 0 || byte != 0)
+		return 0;
+	return ktest_pte_user(va);
 }
 
 static void ktest_brk_snapshot(struct ktest_brk_page *state)
@@ -122,16 +128,13 @@ void ktest_brk_post_exec(void)
 
 	grown = sys_brk((void *)(KTEST_INITIAL_BRK + KTEST_BRK_GROW));
 	KASSERT_EQ((uint64_t)grown, KTEST_INITIAL_BRK + KTEST_BRK_GROW);
-	KASSERT(ktest_pte_present(KTEST_INITIAL_BRK));
-	KASSERT(ktest_pte_user(KTEST_INITIAL_BRK));
-	KASSERT(ktest_pte_present(KTEST_INITIAL_BRK + 0x1000UL));
-	KASSERT(ktest_pte_user(KTEST_INITIAL_BRK + 0x1000UL));
+	KASSERT(ktest_demand_paged(KTEST_INITIAL_BRK));
+	KASSERT(ktest_demand_paged(KTEST_INITIAL_BRK + 0x1000UL));
 
 	/* Cross the 6 MiB supervisor-2MB identity seam (Linux split_huge_pmd). */
 	grown = sys_brk((void *)KTEST_BRK_ACROSS_6M);
 	KASSERT_EQ((uint64_t)grown, KTEST_BRK_ACROSS_6M);
-	KASSERT(ktest_pte_present(0x600000UL));
-	KASSERT(ktest_pte_user(0x600000UL));
+	KASSERT(ktest_demand_paged(0x600000UL));
 
 	process_set_heap_start(process_get_current(), saved_start);
 	process_set_heap_end(process_get_current(), saved_end);

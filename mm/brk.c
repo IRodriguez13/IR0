@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <mm/brk.h>
+#include <mm/mmap.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/process.h>
 #include <ir0/paging.h>
@@ -105,26 +106,14 @@ int64_t mm_brk(void *addr)
 	    brk_range_hits_mmap(process_get_current(), current_brk, new_brk))
 		return (int64_t)current_brk;
 
-	/* If expanding heap, map only pages past the current break. */
-	if (new_brk > current_brk)
-	{
-		uintptr_t start_page =
-			(current_brk + PAGE_SIZE_4KB - 1) &
-			(uintptr_t)PAGE_FRAME_MASK;
-		uintptr_t end_page = (new_brk + PAGE_SIZE_4KB - 1) &
-				     (uintptr_t)PAGE_FRAME_MASK;
-		size_t size_to_map;
-
-		if (end_page > start_page)
-		{
-			size_to_map = end_page - start_page;
-			if (map_user_region_in_directory(process_pgd(process_get_current()),
-							 start_page, size_to_map,
-							 PAGE_RW) != 0)
-				return (int64_t)process_heap_end(process_get_current());
-		}
-	}
-	else if (new_brk < current_brk)
+	/*
+	 * Growing only moves the break: the first access to each page fills
+	 * it with zeros (Linux do_brk_flags() adds a VMA, no pages).
+	 */
+	if (new_brk > current_brk &&
+	    !mm_enough_memory((new_brk - current_brk) / PAGE_SIZE_4KB))
+		return (int64_t)current_brk;
+	if (new_brk < current_brk)
 	{
 		uintptr_t old_end = current_brk;
 

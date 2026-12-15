@@ -54,6 +54,19 @@ static int ktest_pte_user(uintptr_t va)
 	return (flags & PAGE_USER) != 0;
 }
 
+/* Nothing before the first access, a USER page after it (demand paging). */
+static int ktest_demand_paged(uintptr_t va)
+{
+	uint8_t byte = 1;
+
+	if (ktest_pte_user(va))
+		return 0;
+	if (copy_from_user_mm(process_pgd(process_get_current()), va, &byte,
+			      sizeof(byte)) != 0 || byte != 0)
+		return 0;
+	return ktest_pte_user(va);
+}
+
 static void *ktest_mmap_anon(size_t len, int prot, int flags, void *addr)
 {
 	return sys_mmap(addr, len, prot, flags, -1, 0);
@@ -129,8 +142,7 @@ void ktest_mmap_null_placement(void)
 		KASSERT(addrs[i] != USER_MMAP_START);
 		KASSERT(ir0_mmap_respects_stack_gap(addrs[i], 0x1000,
 						    USER_STACK_BASE));
-		KASSERT(ktest_pte_present(addrs[i]));
-		KASSERT(ktest_pte_user(addrs[i]));
+		KASSERT(ktest_demand_paged(addrs[i]));
 	}
 
 	for (i = 0; i < 4; i++)
@@ -171,8 +183,7 @@ void ktest_mmap_null_placement(void)
 			uint8_t written = 0x5A;
 			uint8_t readback = 0;
 
-			KASSERT(ktest_pte_present(fixed_addr));
-			KASSERT(ktest_pte_user(fixed_addr));
+			KASSERT(ktest_demand_paged(fixed_addr));
 			/* The mapping must be usable, not merely present in the PTE. */
 			KASSERT(copy_to_user_mm(process_pgd(process_get_current()),
 						fixed_addr, &written,
@@ -199,8 +210,7 @@ void ktest_mmap_null_placement(void)
 						KTEST_MAP_FIXED,
 					(void *)0x600000UL);
 		KASSERT(split == (void *)0x600000UL);
-		KASSERT(ktest_pte_present(0x600000UL));
-		KASSERT(ktest_pte_user(0x600000UL));
+		KASSERT(ktest_demand_paged(0x600000UL));
 		KASSERT(sys_munmap(split, 0x1000) == 0);
 
 		heap_fixed = ktest_mmap_anon(0x1000, KTEST_PROT_RW,
@@ -215,8 +225,8 @@ void ktest_mmap_null_placement(void)
 		KASSERT(anon != (void *)(intptr_t)-1);
 		KASSERT((uintptr_t)anon >= USER_MMAP_START);
 		KASSERT((uintptr_t)anon >= IR0_MMAP_NULL_MIN_VA);
-		KASSERT(ktest_pte_present((uintptr_t)anon));
-		KASSERT(ktest_pte_present((uintptr_t)anon + 0x3000UL));
+		KASSERT(ktest_demand_paged((uintptr_t)anon));
+		KASSERT(ktest_demand_paged((uintptr_t)anon + 0x3000UL));
 		KASSERT(sys_munmap(anon, 0x4000) == 0);
 	}
 

@@ -778,7 +778,7 @@ void ktest_map_fixed_aborts_when_unmap_fails(void)
 	uintptr_t base;
 	uint64_t *kept;
 	uint64_t kept_pte;
-	const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE;
 	const int prot = PROT_READ | PROT_WRITE;
 
 	KTEST_BEGIN("map_fixed_aborts_when_unmap_fails");

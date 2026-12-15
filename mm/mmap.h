@@ -26,3 +26,10 @@ int mm_prepare_map_fixed(uintptr_t start, size_t length);
  */
 int mm_vma_set_flags(uintptr_t start, uintptr_t end, unsigned int set,
 		     unsigned int clear);
+
+/*
+ * Linux __vm_enough_memory(), OVERCOMMIT_GUESS: 0 for a request larger than
+ * all RAM and swap together. Memory is given out at first access, so a
+ * smaller request succeeds whatever is free now.
+ */
+int mm_enough_memory(uint64_t pages);

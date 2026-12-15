@@ -36,7 +36,9 @@
 #endif
 
 #define SYSINFO_BYTES 112
+#define SYSINFO_TOTALRAM 32
 #define SYSINFO_FREERAM 40
+#define SYSINFO_TOTALSWAP 64
 #define SYSINFO_MEM_UNIT 104
 #define PAGE 4096UL
 
@@ -54,7 +56,8 @@ static void load_mem(void *dst, const unsigned char *src, unsigned n)
 		d[i] = src[i];
 }
 
-static int free_bytes(unsigned long long *out)
+/* One byte-count field of struct sysinfo, at @field. */
+static int mem_bytes(unsigned int field, unsigned long long *out)
 {
 	unsigned char raw[SYSINFO_BYTES];
 	unsigned long long pages;
@@ -62,7 +65,7 @@ static int free_bytes(unsigned long long *out)
 
 	if (ir0_sysinfo(raw) != 0)
 		return -1;
-	load_mem(&pages, raw + SYSINFO_FREERAM, sizeof(pages));
+	load_mem(&pages, raw + field, sizeof(pages));
 	load_mem(&unit, raw + SYSINFO_MEM_UNIT, sizeof(unit));
 	if (unit == 0)
 		unit = 1;
@@ -90,7 +93,8 @@ int main(void)
 {
 	long t0;
 	long ms;
-	unsigned long long free0;
+	unsigned long long total;
+	unsigned long long swap;
 	unsigned long long before;
 	unsigned long long after;
 	unsigned long long drop;
@@ -102,13 +106,18 @@ int main(void)
 
 	ksft_set_plan(3);
 
-	pass = free_bytes(&free0) == 0 && free0 > (4UL * PAGE);
+	/*
+	 * Linux OVERCOMMIT_GUESS (__vm_enough_memory()): one mapping larger than
+	 * all RAM and swap is refused unless it is MAP_NORESERVE. How much is
+	 * free does not matter.
+	 */
+	len = 0;
+	pass = mem_bytes(SYSINFO_TOTALRAM, &total) == 0 &&
+	       mem_bytes(SYSINFO_TOTALSWAP, &swap) == 0 && total > 0;
 	if (pass)
 	{
-		len = (unsigned long)free0 + (16UL * PAGE);
+		len = (unsigned long)(total + swap) + (16UL * PAGE);
 		len = (len + PAGE - 1UL) & ~(PAGE - 1UL);
-		/* The kernel still rejects a single mmap above 256 MiB. */
-		pass = len < (1UL << 28);
 	}
 	if (pass)
 	{
@@ -126,7 +135,7 @@ int main(void)
 			munmap(p, len);
 		}
 	}
-	ksft_test_result(pass, "noreserve_over_free");
+	ksft_test_result(pass, "noreserve_over_total");
 	if (!pass)
 		return ksft_exit();
 
@@ -135,17 +144,17 @@ int main(void)
 	pass = p == MAP_FAILED && errno == LINUX_ENOMEM;
 	if (p != MAP_FAILED)
 		munmap(p, len);
-	ksft_test_result(pass, "reserve_over_free_enomem");
+	ksft_test_result(pass, "reserve_over_total_enomem");
 	if (!pass)
 		return ksft_exit();
 
 	chunk = 8UL * 1024UL * 1024UL;
-	pass = free_bytes(&before) == 0;
+	pass = mem_bytes(SYSINFO_FREERAM, &before) == 0;
 	p = mmap(0, chunk, LINUX_PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	mp = -1;
 	if (p != MAP_FAILED)
 		mp = mprotect(p, chunk, PROT_READ | PROT_WRITE);
-	pass = pass && p != MAP_FAILED && mp == 0 && free_bytes(&after) == 0;
+	pass = pass && p != MAP_FAILED && mp == 0 && mem_bytes(SYSINFO_FREERAM, &after) == 0;
 	if (pass)
 	{
 		drop = (before > after) ? (before - after) : 0;
