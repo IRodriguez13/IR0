@@ -14,6 +14,8 @@
 #include "conf.h"
 
 #include <dirent.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1716,5 +1718,166 @@ int fs_fat_mknod_eperm(void)
 	EXPECT_ERR(S4(SYS_mknodat, AT_FDCWD, "t/p", S_IFIFO | 0644, 0), EPERM);
 	EXPECT_ERR(S3(SYS_symlinkat, "x", AT_FDCWD, "t/l"), EPERM);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * open(2): the status flags and the offset belong to the open file
+ * description, which dup(2) and fork(2) share; FD_CLOEXEC belongs to the
+ * descriptor.
+ */
+static int dup_shares_flags(int fd)
+{
+	int status = 0;
+	long pid;
+	long dup;
+
+	dup = S1(SYS_dup, fd);
+	if (dup < 0)
+		return 1;
+	if (S3(SYS_fcntl, fd, F_SETFL, O_NONBLOCK) != 0)
+		return 2;
+	if (!(S3(SYS_fcntl, dup, F_GETFL, 0) & O_NONBLOCK))
+		return 3;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S3(SYS_fcntl, dup, F_SETFL, 0) != 0);
+	if (pid < 0 || rt_wait(pid, &status, 0) != pid || status != 0)
+		return 4;
+	if (S3(SYS_fcntl, fd, F_GETFL, 0) & O_NONBLOCK)
+		return 5;
+	if (S3(SYS_fcntl, fd, F_SETFD, FD_CLOEXEC) != 0)
+		return 6;
+	if (S3(SYS_fcntl, dup, F_GETFD, 0) & FD_CLOEXEC)
+		return 7;
+	return S1(SYS_close, dup) == 0 ? 0 : 8;
+}
+
+int fs_dup_shares_status_flags(void)
+{
+	int p[2];
+	long fd;
+
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT(dup_shares_flags(p[0]), 0);
+	EXPECT(S1(SYS_close, p[0]), 0);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "dupf", O_CREAT | O_RDWR, 0644));
+	EXPECT(dup_shares_flags((int)fd), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* Every open takes the lowest free descriptor, 0 included. */
+int fd_lowest_free_anonymous(void)
+{
+	long saved;
+	long fd;
+	int p[2];
+	int ok;
+
+	OK(saved, S3(SYS_fcntl, 0, F_DUPFD, 10));
+	EXPECT(S1(SYS_close, 0), 0);
+	ok = S2(SYS_pipe2, p, 0) == 0 && p[0] == 0;
+	S1(SYS_close, p[0]);
+	S1(SYS_close, p[1]);
+	fd = S2(SYS_eventfd2, 0, 0);
+	ok = ok && fd == 0;
+	S1(SYS_close, fd);
+	fd = S1(SYS_epoll_create1, 0);
+	ok = ok && fd == 0;
+	S1(SYS_close, fd);
+	fd = S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0);
+	ok = ok && fd == 0;
+	S1(SYS_close, fd);
+	EXPECT(S3(SYS_dup3, saved, 0, 0), 0);
+	EXPECT(S1(SYS_close, saved), 0);
+	EXPECT(ok, 1);
+	return CONF_PASS;
+}
+
+/* memfd_create(2): read(2), write(2), pread(2) and lseek(2) like any file. */
+int fd_memfd_read_write(void)
+{
+	char buf[16];
+	long fd;
+
+	OK(fd, S2(SYS_memfd_create, "rw", 0));
+	EXPECT(S3(SYS_write, fd, "abcdef", 6), 6);
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 0);
+	EXPECT(S3(SYS_lseek, fd, 2, SEEK_SET), 2);
+	EXPECT(S3(SYS_read, fd, buf, 2), 2);
+	EXPECT(rt_memeq(buf, "cd", 2), 1);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_CUR), 4);
+	EXPECT(S4(SYS_pread64, fd, buf, sizeof(buf), 1), 5);
+	EXPECT(rt_memeq(buf, "bcdef", 5), 1);
+	EXPECT(S4(SYS_pwrite64, fd, "XY", 2, 5000), 2);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_END), 5002);
+	EXPECT(S4(SYS_pread64, fd, buf, 4, 4999), 3);
+	EXPECT(rt_memeq(buf, "\0XY", 3), 1);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* An epoll instance has no read or write operation. */
+int fd_epoll_has_no_read(void)
+{
+	char c = 0;
+	long fd;
+
+	OK(fd, S1(SYS_epoll_create1, 0));
+	EXPECT(S3(SYS_read, fd, &c, 1), -EINVAL);
+	EXPECT(S3(SYS_write, fd, &c, 1), -EINVAL);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* sock_read_iter() and sock_write_iter(): recv and send without address. */
+int fd_udp_read_write(void)
+{
+	char c = 0;
+	long fd;
+
+	fd = S3(SYS_socket, AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+	if (fd == -EAFNOSUPPORT || fd == -ENOSYS)
+		return CONF_TCONF;
+	EXPECT(fd >= 0, 1);
+	EXPECT(S3(SYS_read, fd, &c, 1), -EAGAIN);
+	EXPECT(S3(SYS_write, fd, &c, 1), -EDESTADDRREQ);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* The master hangs up when the last of two slave opens is closed. */
+int fd_pty_slave_hangup(void)
+{
+	const struct timespec now = {0, 0};
+	struct pollfd pfd;
+	char name[32] = "/dev/pts/";
+	int unlock = 0;
+	unsigned int n;
+	long master;
+	long a;
+	long b;
+	char c;
+
+	OK(master, S4(SYS_openat, AT_FDCWD, "/dev/ptmx", O_RDWR | O_NOCTTY, 0));
+	EXPECT(S3(SYS_ioctl, master, TIOCGPTN, &n), 0);
+	EXPECT(S3(SYS_ioctl, master, TIOCSPTLCK, &unlock), 0);
+	if (n >= 10)
+		name[9] = (char)('0' + n / 10 % 10);
+	name[n >= 10 ? 10 : 9] = (char)('0' + n % 10);
+	OK(a, S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0));
+	OK(b, S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0));
+	pfd.fd = (int)master;
+	pfd.events = POLLIN;
+	EXPECT(S1(SYS_close, a), 0);
+	pfd.revents = 0;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &now, 0, 8), 0);
+	EXPECT(S1(SYS_close, b), 0);
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &now, 0, 8), 1);
+	EXPECT(pfd.revents & POLLHUP, POLLHUP);
+	EXPECT(S3(SYS_read, master, &c, 1), -EIO);
+	EXPECT(S1(SYS_close, master), 0);
 	return CONF_PASS;
 }
