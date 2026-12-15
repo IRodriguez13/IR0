@@ -200,6 +200,7 @@ WRAP4(sys_newfstatat, int, const char *, stat_t *, int)
 WRAP5(sys_statx, int, const char *, int, unsigned int, void *)
 WRAP2(sys_clock_gettime, int, struct timespec *)
 WRAP2(sys_clock_getres, int, struct timespec *)
+WRAP2(sys_clock_settime, int, const struct timespec *)
 WRAP1(sys_times, struct tms *)
 WRAP2(sys_getrusage, int, struct rusage *)
 WRAP4(sys_clock_nanosleep, int, int, const struct timespec *, struct timespec *)
@@ -240,6 +241,7 @@ WRAP0(sys_sync)
 WRAP1(sys_fsync, int)
 WRAP1(sys_fdatasync, int)
 WRAP2(sys_gettimeofday, struct timeval *, void *)
+WRAP2(sys_settimeofday, const struct timeval *, const void *)
 WRAP2(sys_getitimer, int, struct itimerval *)
 WRAP3(sys_setitimer, int, const struct itimerval *, struct itimerval *)
 WRAP1(sys_alarm, unsigned int)
@@ -300,6 +302,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_CHROOT] = wrap_sys_chroot;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETTIME] = wrap_sys_clock_gettime;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETRES] = wrap_sys_clock_getres;
+  syscall_semantic_table[IR0_SYSCALL_CLOCK_SETTIME] = wrap_sys_clock_settime;
   syscall_semantic_table[IR0_SYSCALL_TIMES] = wrap_sys_times;
   syscall_semantic_table[IR0_SYSCALL_GETRUSAGE] = wrap_sys_getrusage;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETTIME64] = wrap_sys_clock_gettime;
@@ -358,6 +361,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_GETSID] = wrap_sys_getsid;
   syscall_semantic_table[IR0_SYSCALL_GETTID] = wrap_sys_gettid;
   syscall_semantic_table[IR0_SYSCALL_GETTIMEOFDAY] = wrap_sys_gettimeofday;
+  syscall_semantic_table[IR0_SYSCALL_SETTIMEOFDAY] = wrap_sys_settimeofday;
   syscall_semantic_table[IR0_SYSCALL_GETUID] = wrap_sys_getuid;
   syscall_semantic_table[IR0_SYSCALL_IOCTL] = wrap_sys_ioctl;
   syscall_semantic_table[IR0_SYSCALL_KEXEC_LOAD] = wrap_sys_kexec_load;

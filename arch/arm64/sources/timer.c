@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: timer.c
- * Description: ARM64 generic timer (CNTFRQ_EL0 / CNTPCT_EL0) for QEMU virt.
+ * Description: ARM64 generic timer: system counter clocksource and the tick
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -20,11 +20,13 @@
 #include <ir0/cpu.h>
 #include <ir0/smp.h>
 #include <ir0/irq.h>
+#include <ir0/timekeeping.h>
 #include "irq_backend.h"
 #include "timer.h"
 
+#define CNTP_CTL_ENABLE		1UL
+
 static uint64_t g_cntfrq;
-static uint32_t g_hz;
 static volatile int g_timer_irq_seen;
 
 int arm64_timer_irq_seen(void)
@@ -32,21 +34,69 @@ int arm64_timer_irq_seen(void)
 	return g_timer_irq_seen;
 }
 
+uint64_t timer_read(void)
+{
+	uint64_t pct;
+
+	__asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(pct) :: "memory");
+	return pct;
+}
+
+static uint64_t cntfrq(void)
+{
+	if (g_cntfrq == 0)
+		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(g_cntfrq));
+	return g_cntfrq;
+}
+
+static void cntp_write(uint64_t cval, uint64_t ctl)
+{
+	__asm__ volatile("msr cntp_cval_el0, %0" :: "r"(cval) : "memory");
+	__asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(ctl) : "memory");
+	__asm__ volatile("isb" ::: "memory");
+}
+
+/*
+ * The next tick of this CPU, one period after the last compare value: an
+ * absolute deadline, so the time the handler takes does not stretch the
+ * period (re-arming TVAL from the handler drifted by that much each tick).
+ * After a missed deadline, the period restarts from now.
+ */
+void arch_timer_periodic_arm(void)
+{
+	uint64_t period = cntfrq() / CONFIG_TICK_RATE_HZ;
+	uint64_t now = timer_read();
+	uint64_t cval;
+
+	if (period == 0)
+		return;
+	__asm__ volatile("mrs %0, cntp_cval_el0" : "=r"(cval));
+	cval += period;
+	if ((int64_t)(cval - now) <= 0 || cval - now > period)
+		cval = now + period;
+	cntp_write(cval, CNTP_CTL_ENABLE);
+}
+
+void arch_timer_oneshot_arm(uint32_t ticks)
+{
+	cntp_write(timer_read() + (ticks ? ticks : 1000U), CNTP_CTL_ENABLE);
+}
+
+void arch_timer_oneshot_disarm(void)
+{
+	__asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(0UL) : "memory");
+	__asm__ volatile("isb" ::: "memory");
+}
+
 static void arch_timer_irq(uint32_t irq, void *data)
 {
 	(void)irq;
 	(void)data;
 	/*
-	 * The timer line stays asserted until the timer is re-armed or
-	 * disabled: disable it here, and re-arm it below once the clock runs.
-	 * Only this handler touches the timer; another device's interrupt
-	 * leaves the next tick armed.
-	 */
-	arch_timer_oneshot_disarm();
-	/*
 	 * The PPI is per CPU. The boot CPU keeps time and drives the
 	 * scheduler (Linux tick_do_timer_cpu); an AP only counts its tick
-	 * until it runs tasks (S3).
+	 * until it runs tasks (S4). The line stays asserted until the compare
+	 * value moves into the future or the timer is disabled.
 	 */
 	if (cpu_id() != 0)
 	{
@@ -59,108 +109,47 @@ static void arch_timer_irq(uint32_t irq, void *data)
 		g_timer_irq_seen = 1;
 		klog_smoke("ARM64_TIMER_IRQ_OK");
 	}
-
-	if (clock_is_ready())
+	if (!clock_is_ready())
 	{
-		clock_note_irq();
-		clock_tick();
-		arch_timer_periodic_arm();
+		arch_timer_oneshot_disarm();
+		return;
 	}
+	clock_note_irq();
+	clock_tick();
+	arch_timer_periodic_arm();
 }
 
-/*
- * Runs at platform setup, before the boot IRQ demo, and again from
- * clock_timer_init(), where the line is already taken (-EBUSY).
- */
+/* Platform setup: take the timer PPI; the tick starts at IRQ unmask. */
 void timer_init(void)
 {
-	uint64_t frq;
-
-	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
-	g_cntfrq = frq;
-	g_hz = (uint32_t)frq;
+	(void)cntfrq();
 	(void)irq_request(ARM64_IRQ_PHYS_TIMER, arch_timer_irq, NULL,
 			  "arch_timer");
 }
 
-/* The tick IRQ is armed later by arch_timer_periodic_arm(); no PC timer runs. */
-clock_timer_t clock_timer_init(void)
-{
-	timer_init();
-	return CLOCK_TIMER_NONE;
-}
+static struct clocksource arch_counter = {
+	.name = "arch_sys_counter",
+	.read = timer_read,
+};
 
-uint64_t timer_read(void)
+void time_init(void)
 {
-	uint64_t pct;
-
-	__asm__ volatile("mrs %0, cntpct_el0" : "=r"(pct));
-	return pct;
+	if (cntfrq() != 0)
+		clocksource_register_hz(&arch_counter, cntfrq());
 }
 
 /* Generic-timer delay: CNTPCT_EL0 runs at CNTFRQ_EL0 on every core. */
 void udelay(unsigned long us)
 {
-	uint64_t frq = g_cntfrq;
-	uint64_t start;
-	uint64_t ticks;
+	uint64_t ticks = ((uint64_t)us * cntfrq() + 999999U) / 1000000U;
+	uint64_t start = timer_read();
 
-	if (frq == 0)
-		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
-	ticks = ((uint64_t)us * frq + 999999U) / 1000000U;
-	start = timer_read();
 	while (timer_read() - start < ticks)
-		;
+		__asm__ volatile("yield" ::: "memory");
 }
 
 /** Returns 0 if CNTFRQ looks sane for smoke tag ARM64_TIMER_OK. */
 int arch_timer_smoke_ok(void)
 {
-	if (g_cntfrq == 0)
-	{
-		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(g_cntfrq));
-	}
-	return g_cntfrq != 0 ? 0 : -1;
-}
-
-void arch_timer_oneshot_disarm(void)
-{
-	uint64_t ctl = 0;
-
-	__asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(ctl) : "memory");
-	__asm__ volatile("isb" ::: "memory");
-}
-
-void arch_timer_oneshot_arm(uint32_t ticks)
-{
-	uint64_t tval = ticks ? ticks : 1000U;
-	uint64_t ctl = 1UL; /* ENABLE=1, IMASK=0 */
-
-	arch_timer_oneshot_disarm();
-	__asm__ volatile("msr cntp_tval_el0, %0" :: "r"(tval) : "memory");
-	__asm__ volatile("isb" ::: "memory");
-	__asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(ctl) : "memory");
-	__asm__ volatile("isb" ::: "memory");
-}
-
-void arch_timer_periodic_arm(void)
-{
-	uint64_t frq = g_cntfrq;
-	uint64_t tval;
-	uint64_t ctl = 1UL; /* ENABLE=1, interrupt unmasked */
-
-	if (frq == 0)
-		__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
-	if (frq == 0)
-		return;
-
-	tval = frq / (uint64_t)CONFIG_TICK_RATE_HZ;
-	if (tval == 0)
-		tval = 1;
-
-	arch_timer_oneshot_disarm();
-	__asm__ volatile("msr cntp_tval_el0, %0" :: "r"(tval) : "memory");
-	__asm__ volatile("isb" ::: "memory");
-	__asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(ctl) : "memory");
-	__asm__ volatile("isb" ::: "memory");
+	return cntfrq() != 0 ? 0 : -1;
 }

@@ -41,7 +41,7 @@ typedef struct proc_fs_snap
 	uint64_t sig_blocked;
 	uint64_t sig_ignored;
 	uint64_t sig_caught;
-	uint64_t start_ticks;
+	uint64_t start_boottime;
 	uint64_t utime;
 	uint64_t stime;
 	uint64_t cutime;
@@ -101,7 +101,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->nice = proc->sched_nice;
 	snap->kernel_thread = proc->mode == KERNEL_MODE;
 	snap->rsslim = proc->rlimits[IR0_RLIMIT_RSS].rlim_cur;
-	snap->start_ticks = proc->start_ticks;
+	snap->start_boottime = proc->start_boottime;
 	snap->utime = proc->utime;
 	snap->stime = proc->stime;
 	snap->cutime = proc->cutime;
@@ -868,7 +868,7 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 		       20 + snap.nice,                 /* 18: priority */
 		       snap.nice,                      /* 19: nice */
 		       snap.threads,                   /* 20: num_threads */
-		       (unsigned long long)jiffies_to_clock_t(snap.start_ticks),
+		       (unsigned long long)nsec_to_clock_t(snap.start_boottime),
 		       (unsigned long long)vsize,      /* 23: vsize (bytes) */
 		       (unsigned long long)rss,        /* 24: rss (pages) */
 		       (unsigned long long)snap.rsslim,

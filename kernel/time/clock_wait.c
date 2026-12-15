@@ -18,11 +18,10 @@
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/time.h>
+#include <ir0/timekeeping.h>
 
 /* Seconds beyond this saturate: the deadline is then never reached. */
 #define CLOCK_DEADLINE_MAX_SEC (1ULL << 40)
-#define NSEC_PER_MSEC 1000000L
-#define NSEC_PER_SEC 1000000000L
 
 extern process_t *process_list;
 
@@ -65,12 +64,6 @@ void ir0_clock_wait_fire_due(uint64_t now_ms)
 }
 
 /* CLOCK_REALTIME in ms, as clock_gettime(2) reports it, at uptime @now. */
-static uint64_t clock_realtime_ms(uint64_t now)
-{
-	if (!clock_realtime_available())
-		return now;
-	return (uint64_t)clock_get_current_time() * 1000ULL + now % 1000ULL;
-}
 
 int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 			  int realtime, uint64_t *deadline_ms)
@@ -79,7 +72,7 @@ int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 	uint64_t base;
 	uint64_t ms;
 
-	if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= NSEC_PER_SEC)
+	if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= (long)NSEC_PER_SEC)
 		return -EINVAL;
 	if ((uint64_t)ts->tv_sec >= CLOCK_DEADLINE_MAX_SEC)
 	{
@@ -87,13 +80,13 @@ int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 		return 0;
 	}
 	ms = (uint64_t)ts->tv_sec * 1000ULL +
-	     (uint64_t)(ts->tv_nsec + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
+	     ((uint64_t)ts->tv_nsec + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
 	if (!absolute)
 	{
 		*deadline_ms = now + ms;
 		return 0;
 	}
-	base = realtime ? clock_realtime_ms(now) : now;
+	base = realtime ? ktime_get_real_ns() / NSEC_PER_MSEC : now;
 	*deadline_ms = ms > base ? now + (ms - base) : now;
 	return 0;
 }

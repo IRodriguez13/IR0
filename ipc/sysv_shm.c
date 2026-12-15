@@ -58,14 +58,6 @@ struct shm_seg
 static struct shm_seg g_shm[SHM_MAX];
 static int g_next_id = 1;
 
-static time_t shm_now(void)
-{
-	uint64_t uptime_ms = clock_get_uptime_milliseconds();
-
-	if (clock_realtime_available())
-		return clock_get_current_time();
-	return (time_t)(uptime_ms / 1000);
-}
 
 static struct shm_seg *shm_by_id(int shmid)
 {
@@ -319,7 +311,7 @@ int64_t sys_shmget(int key, size_t size, int shmflg)
 	free_slot->npages = npages;
 	free_slot->cpid = (int)process_pid(process_get_current());
 	free_slot->mode = (int)(shmflg & 0777);
-	free_slot->ctime = shm_now();
+	free_slot->ctime = clock_get_current_time();
 	free_slot->uid = process_get_current() ? (int)process_get_current()->euid : 0;
 	free_slot->gid = process_get_current() ? (int)process_get_current()->egid : 0;
 	return free_slot->id;
@@ -377,7 +369,7 @@ int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
 			s->attaches[ai].prot = prot;
 			s->nattch++;
 			s->lpid = (int)process_pid(process_get_current());
-			s->atime = shm_now();
+			s->atime = clock_get_current_time();
 			return (int64_t)va;
 		}
 	}
@@ -408,7 +400,7 @@ int64_t sys_shmdt(const void *shmaddr)
 				continue;
 			shm_detach_at(s, ai);
 			s->lpid = (int)process_pid(process_get_current());
-			s->dtime = shm_now();
+			s->dtime = clock_get_current_time();
 			return 0;
 		}
 	}

@@ -475,6 +475,8 @@ KERNEL_OBJS = \
     kernel/signals/sigtramp.o \
 	kernel/time/clock_wait.o \
 	kernel/time/clock_accounting.o \
+	kernel/time/clock.o \
+	kernel/time/timekeeping.o \
 	kernel/time/time_sys.o \
 	smp/cpu_topology.o \
 	smp/percpu.o \
@@ -717,7 +719,6 @@ endif
 
 DRIVER_OBJS = \
     drivers/driver_bootstrap.o \
-    drivers/timer/clock_system.o \
     drivers/storage/fs_types.o \
 	drivers/video/console.o \
 	drivers/video/console_font.o \

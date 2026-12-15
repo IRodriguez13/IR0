@@ -603,6 +603,78 @@ int time_clock_getres(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux clocks read a cycle counter, not the tick: CLOCK_MONOTONIC moves in
+ * nanoseconds between two ticks and clock_getres() reports the hrtimer
+ * resolution (1 ns); only the COARSE clocks keep the tick resolution.
+ */
+int time_clock_hres(void)
+{
+	struct timespec ts = { 9, 9 };
+	int sub_ms = 0;
+	int i;
+
+	for (i = 0; i < 4000 && !sub_ms; i++)
+	{
+		EXPECT(S2(SYS_clock_gettime, CLOCK_MONOTONIC, &ts), 0);
+		sub_ms = ts.tv_nsec % 1000000L != 0;
+	}
+	CHECK(sub_ms);
+	EXPECT(S2(SYS_clock_getres, CLOCK_MONOTONIC, &ts), 0);
+	CHECK(ts.tv_sec == 0 && ts.tv_nsec == 1);
+	EXPECT(S2(SYS_clock_getres, CLOCK_MONOTONIC_COARSE, &ts), 0);
+	CHECK(ts.tv_sec == 0 && ts.tv_nsec >= 1000000L);
+	return CONF_PASS;
+}
+
+/* CLOCK_REALTIME_COARSE is the wall clock at tick resolution. */
+int time_realtime_coarse(void)
+{
+	struct timespec fine;
+	struct timespec coarse;
+
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME_COARSE, &coarse), 0);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME, &fine), 0);
+	CHECK(fine.tv_sec - coarse.tv_sec >= 0 && fine.tv_sec - coarse.tv_sec <= 1);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_MONOTONIC_COARSE, &coarse), 0);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_MONOTONIC, &fine), 0);
+	CHECK(fine.tv_sec - coarse.tv_sec >= 0 && fine.tv_sec - coarse.tv_sec <= 1);
+	return CONF_PASS;
+}
+
+/*
+ * clock_settime(2)/settimeofday(2) step CLOCK_REALTIME (CAP_SYS_TIME; the
+ * suite runs as root); CLOCK_MONOTONIC cannot be set. The clock is put
+ * back right after.
+ */
+int time_settime(void)
+{
+	struct timespec before;
+	struct timespec ts;
+	struct timeval tv;
+
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME, &before), 0);
+	ts = before;
+	ts.tv_sec += 1000;
+	EXPECT(S2(SYS_clock_settime, CLOCK_REALTIME, &ts), 0);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME, &ts), 0);
+	EXPECT(S2(SYS_clock_settime, CLOCK_REALTIME, &before), 0);
+	CHECK(ts.tv_sec - before.tv_sec >= 1000 && ts.tv_sec - before.tv_sec <= 1001);
+	tv.tv_sec = before.tv_sec + 2000;
+	tv.tv_usec = 0;
+	EXPECT(S2(SYS_settimeofday, &tv, 0), 0);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME, &ts), 0);
+	tv.tv_sec = before.tv_sec + (ts.tv_sec - before.tv_sec - 2000);
+	EXPECT(S2(SYS_settimeofday, &tv, 0), 0);
+	CHECK(ts.tv_sec - before.tv_sec >= 2000 && ts.tv_sec - before.tv_sec <= 2001);
+	EXPECT(S2(SYS_settimeofday, 0, 0), 0);
+	EXPECT_ERR(S2(SYS_clock_settime, CLOCK_MONOTONIC, &before), EINVAL);
+	ts.tv_nsec = 1000000000L;
+	EXPECT_ERR(S2(SYS_clock_settime, CLOCK_REALTIME, &ts), EINVAL);
+	EXPECT_ERR(S2(SYS_clock_settime, CLOCK_REALTIME, 0), EFAULT);
+	return CONF_PASS;
+}
+
 int time_nanosleep(void)
 {
 	struct timespec req = { 0, 30000000L };

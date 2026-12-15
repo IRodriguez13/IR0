@@ -22,6 +22,9 @@
 #include <ir0/copy_user.h>
 #include <ir0/signals.h>
 #include <ir0/time.h>
+#include <ir0/timekeeping.h>
+#include <ir0/capability.h>
+#include <linux/capability.h>
 #include <string.h>
 #include <linux/resource.h>
 #include <linux/times.h>
@@ -125,10 +128,15 @@ void process_itimer_tick(uint64_t now_ms)
 static void itimer_cpu_charge(process_t *p, uint64_t *value,
 			      uint64_t interval, int sig)
 {
+	const uint64_t tick_ms = TICK_NSEC / NSEC_PER_MSEC;
+
 	if (*value == 0)
 		return;
-	if (--*value != 0)
+	if (*value > tick_ms)
+	{
+		*value -= tick_ms;
 		return;
+	}
 	*value = interval;
 	if (!(signal_pending_set(p) & SIGNAL_MASK(sig)))
 		(void)send_signal((int)p->task.pid, sig);
@@ -152,29 +160,11 @@ void process_itimer_cpu_tick(process_t *p, int user_tick)
 
 int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 {
-	uint64_t uptime_ms;
-	time_t sec;
-	suseconds_t usec;
+	uint64_t now = ktime_get_real_ns();
 	struct timeval ktv;
 
-	if (!process_get_current())
-		return -ESRCH;
-
-	uptime_ms = clock_get_uptime_milliseconds();
-	if (clock_realtime_available())
-	{
-		sec = clock_get_current_time();
-		/* current_time advances on second boundaries; residual from uptime. */
-		usec = (suseconds_t)((uptime_ms % 1000) * 1000);
-	}
-	else
-	{
-		/* Honest fallback: no wall clock — boot-relative (same as MONOTONIC). */
-		sec = (time_t)(uptime_ms / 1000);
-		usec = (suseconds_t)((uptime_ms % 1000) * 1000);
-	}
-	ktv.tv_sec = sec;
-	ktv.tv_usec = usec;
+	ktv.tv_sec = (time_t)(now / NSEC_PER_SEC);
+	ktv.tv_usec = (suseconds_t)(now % NSEC_PER_SEC / NSEC_PER_USEC);
 	/* Linux: either pointer may be NULL; each one given is written. */
 	if (tv && copy_to_user(tv, &ktv, sizeof(ktv)) != 0)
 		return -EFAULT;
@@ -190,24 +180,24 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 }
 
 /*
- * CPU time in milliseconds: clock_tick() charges one tick, one millisecond,
- * to the running task (utime or stime). A process clock sums the whole
- * thread group of @self, a thread clock only @self; @user_only reads
- * CPUCLOCK_VIRT (utime), else PROF/SCHED (utime + stime).
+ * CPU time in ns: clock_tick() charges whole ticks to the running task
+ * (utime or stime). A process clock sums the whole thread group of @self,
+ * a thread clock only @self; @user_only reads CPUCLOCK_VIRT (utime), else
+ * PROF/SCHED (utime + stime).
  */
-static uint64_t cputime_ms(const process_t *self, int whole_group, int user_only)
+static uint64_t cputime_ns(const process_t *self, int whole_group, int user_only)
 {
 	const process_t *p;
-	uint64_t ms = 0;
+	uint64_t ticks = 0;
 
 	if (!whole_group)
-		return self->utime + (user_only ? 0 : self->stime);
+		return jiffies_to_nsecs(self->utime + (user_only ? 0 : self->stime));
 	for (p = process_list; p; p = p->next)
 	{
 		if (p->tgid == self->tgid)
-			ms += p->utime + (user_only ? 0 : p->stime);
+			ticks += p->utime + (user_only ? 0 : p->stime);
 	}
-	return ms;
+	return jiffies_to_nsecs(ticks);
 }
 
 /* Linux CPU-time clockids (include/linux/posix-timers_types.h). */
@@ -217,14 +207,14 @@ static uint64_t cputime_ms(const process_t *self, int whole_group, int user_only
 #define CPUCLOCK_MAX            3
 
 /*
- * cpu_clock_ms - Read CPU-time clock @clock_id into *@ms: the static
+ * cpu_clock_ns - Read CPU-time clock @clock_id into *@ns: the static
  * CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID, or a clockid from
  * clock_getcpuclockid(3)/pthread_getcpuclockid(3), (~pid << 3) | per-thread
  * bit | clock, pid 0 meaning the caller. As Linux pid_for_clock(), a
  * thread clock must name a thread of the caller's group. Returns 0, or
  * -EINVAL when @clock_id is no CPU clock or its task does not exist.
  */
-static int cpu_clock_ms(int clock_id, uint64_t *ms)
+static int cpu_clock_ns(int clock_id, uint64_t *ns)
 {
 	const process_t *task = process_get_current();
 	int thread;
@@ -233,7 +223,7 @@ static int cpu_clock_ms(int clock_id, uint64_t *ms)
 	if (clock_id == CLOCK_PROCESS_CPUTIME_ID ||
 	    clock_id == CLOCK_THREAD_CPUTIME_ID)
 	{
-		*ms = cputime_ms(task, clock_id == CLOCK_PROCESS_CPUTIME_ID, 0);
+		*ns = cputime_ns(task, clock_id == CLOCK_PROCESS_CPUTIME_ID, 0);
 		return 0;
 	}
 	if (clock_id >= 0 || (clock_id & CPUCLOCK_CLOCK_MASK) >= CPUCLOCK_MAX)
@@ -246,7 +236,7 @@ static int cpu_clock_ms(int clock_id, uint64_t *ms)
 		if (!task || (thread && task->tgid != process_get_current()->tgid))
 			return -EINVAL;
 	}
-	*ms = cputime_ms(task, !thread,
+	*ns = cputime_ns(task, !thread,
 			 (clock_id & CPUCLOCK_CLOCK_MASK) == CPUCLOCK_VIRT);
 	return 0;
 }
@@ -348,76 +338,124 @@ int64_t sys_getrusage(int who, struct rusage *ru)
 	return 0;
 }
 
+/*
+ * The ns value of clock @clock_id: the timekeeping clocks (BOOTTIME is
+ * MONOTONIC, as nothing suspends; MONOTONIC_RAW too, as nothing slews
+ * time) or a CPU-time clock. *@res gets its resolution. 0 or -EINVAL.
+ */
+static int clock_read_ns(int clock_id, uint64_t *ns, uint64_t *res)
+{
+	*res = ktime_get_resolution_ns();
+	switch (clock_id)
+	{
+	case CLOCK_REALTIME:
+		*ns = ktime_get_real_ns();
+		return 0;
+	case CLOCK_MONOTONIC:
+	case CLOCK_MONOTONIC_RAW:
+	case CLOCK_BOOTTIME:
+		*ns = ktime_get_ns();
+		return 0;
+	case CLOCK_REALTIME_COARSE:
+		*res = TICK_NSEC;
+		*ns = ktime_get_coarse_real_ns();
+		return 0;
+	case CLOCK_MONOTONIC_COARSE:
+		*res = TICK_NSEC;
+		*ns = ktime_get_coarse_ns();
+		return 0;
+	default:
+		*res = TICK_NSEC;
+		return cpu_clock_ns(clock_id, ns);
+	}
+}
+
+static void ns_to_timespec(uint64_t ns, struct timespec *ts)
+{
+	ts->tv_sec = (time_t)(ns / NSEC_PER_SEC);
+	ts->tv_nsec = (long)(ns % NSEC_PER_SEC);
+}
+
 int64_t sys_clock_gettime(int clock_id, struct timespec *tp)
 {
-	uint64_t uptime_ms;
 	struct timespec kts;
-
-	if (!process_get_current())
-		return -EFAULT;
-
-	uptime_ms = clock_get_uptime_milliseconds();
-
-	/*
-	 * CLOCK_REALTIME (0): RTC_UTC + monotonic elapsed when available.
-	 * CLOCK_MONOTONIC (1), MONOTONIC_RAW (4), BOOTTIME (7): uptime since boot.
-	 * COARSE variants (5/6): same sources, lower precision (no separate hw).
-	 */
-	if (clock_id == 0 || clock_id == 5)
-	{
-		if (clock_id == 0 && clock_realtime_available())
-		{
-			kts.tv_sec = clock_get_current_time();
-			kts.tv_nsec = (long)((uptime_ms % 1000) * 1000000UL);
-		}
-		else
-		{
-			/* No RTC or REALTIME_COARSE: boot-relative wall time. */
-			kts.tv_sec = (time_t)(uptime_ms / 1000);
-			kts.tv_nsec = (long)((uptime_ms % 1000) * 1000000UL);
-		}
-	}
-	else if (clock_id == 1 || clock_id == 4 || clock_id == 6 || clock_id == 7)
-	{
-		kts.tv_sec = (time_t)(uptime_ms / 1000);
-		kts.tv_nsec = (long)((uptime_ms % 1000) * 1000000UL);
-	}
-	else
-	{
-		/* CPU-time clocks; anything else is EINVAL. */
-		uint64_t cpu_ms;
-
-		if (cpu_clock_ms(clock_id, &cpu_ms) != 0)
-			return -EINVAL;
-		kts.tv_sec = (time_t)(cpu_ms / 1000);
-		kts.tv_nsec = (long)((cpu_ms % 1000) * 1000000UL);
-	}
+	uint64_t res;
+	uint64_t ns;
 
 	/* Linux: an unknown clock is EINVAL before @tp is looked at. */
+	if (clock_read_ns(clock_id, &ns, &res) != 0)
+		return -EINVAL;
+	ns_to_timespec(ns, &kts);
 	if (!tp || copy_to_user(tp, &kts, sizeof(kts)) != 0)
 		return -EFAULT;
 	return 0;
 }
 
-/*
- * clock_getres(2): every clock sys_clock_gettime() reads advances with the
- * 1 ms clock tick. An unknown clock is EINVAL; a NULL @res is allowed.
- */
+/* clock_getres(2): an unknown clock is EINVAL; a NULL @res is allowed. */
 int64_t sys_clock_getres(int clock_id, struct timespec *res)
 {
 	struct timespec kres;
-	uint64_t cpu_ms;
+	uint64_t step;
+	uint64_t ns;
 
-	if ((clock_id < CLOCK_REALTIME || clock_id > CLOCK_BOOTTIME) &&
-	    cpu_clock_ms(clock_id, &cpu_ms) != 0)
+	if (clock_read_ns(clock_id, &ns, &step) != 0)
 		return -EINVAL;
 	if (!res)
 		return 0;
-	kres.tv_sec = 0;
-	kres.tv_nsec = 1000000L;
+	ns_to_timespec(step, &kres);
 	if (copy_to_user(res, &kres, sizeof(kres)) != 0)
 		return -EFAULT;
 	return 0;
+}
+
+/*
+ * Step CLOCK_REALTIME to @ts (Linux do_settimeofday64()): CAP_SYS_TIME,
+ * a normalized time. Monotonic time and every timer on it are unaffected.
+ */
+static int64_t settime_realtime(const struct timespec *ts)
+{
+	if (!capable(CAP_SYS_TIME))
+		return -EPERM;
+	if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= (long)NSEC_PER_SEC)
+		return -EINVAL;
+	timekeeping_set_real_ns((uint64_t)ts->tv_sec * NSEC_PER_SEC +
+				(uint64_t)ts->tv_nsec);
+	return 0;
+}
+
+/* clock_settime(2): only CLOCK_REALTIME can be set; others are EINVAL. */
+int64_t sys_clock_settime(int clock_id, const struct timespec *tp)
+{
+	struct timespec kts;
+
+	if (clock_id != CLOCK_REALTIME)
+		return -EINVAL;
+	if (!tp || copy_from_user(&kts, tp, sizeof(kts)) != 0)
+		return -EFAULT;
+	return settime_realtime(&kts);
+}
+
+/*
+ * settimeofday(2): @tv steps the clock; @tz, the kernel timezone, is
+ * accepted and ignored (IR0 keeps UTC, as gettimeofday reports).
+ */
+int64_t sys_settimeofday(const struct timeval *tv, const void *tz)
+{
+	struct timeval ktv;
+	struct timespec kts;
+	int ktz[2];
+
+	if (tz && copy_from_user(ktz, tz, sizeof(ktz)) != 0)
+		return -EFAULT;
+	if (!tv)
+		return tz && !capable(CAP_SYS_TIME) ? -EPERM : 0;
+	if (copy_from_user(&ktv, tv, sizeof(ktv)) != 0)
+		return -EFAULT;
+	if (ktv.tv_usec < 0 || ktv.tv_usec >= (long)USEC_PER_SEC)
+		return -EINVAL;
+	kts.tv_sec = ktv.tv_sec;
+	kts.tv_nsec = (long)ktv.tv_usec * (long)NSEC_PER_USEC;
+	return settime_realtime(&kts);
 }
 
 /*

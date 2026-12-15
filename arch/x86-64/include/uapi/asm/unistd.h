@@ -136,6 +136,7 @@
 #define __NR_arch_prctl      158
 #define __NR_chroot          161
 #define __NR_sync            162
+#define __NR_settimeofday    164
 #define __NR_mount           165
 #define __NR_umount2         166
 #define __NR_swapon          167
@@ -149,6 +150,7 @@
 #define __NR_epoll_create    213
 #define __NR_getdents64      217
 #define __NR_set_tid_address 218
+#define __NR_clock_settime   227
 #define __NR_clock_gettime   228
 #define __NR_clock_getres    229
 #define __NR_clock_nanosleep 230

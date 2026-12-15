@@ -22,7 +22,7 @@
  * - net/core/dev.c, drivers/net/* — netdev ops, NAPI, softirq budget
  *
  * IR0 mapping (facades and boundaries — implement incrementally):
- * - Barriers: smp_mb(), smp_rmb(), smp_wmb() in ir0/cpu.h backends
+ * - Barriers: smp_mb() in ir0/cpu.h; smp_rmb(), smp_wmb() in ir0/atomic.h
  * - Topology: cpu_id() / cpu_online_* in ir0/cpu.h; no raw APIC/GIC from mm/fs/net
  * - Critical sections: ir0/spinlock.h → irq_save/restore today; CONFIG_SMP path = atomics + IPI
  * - Cross-CPU MM: TLB flush via arch facade after pmap update (see mm/paging/tlb_sync.c)

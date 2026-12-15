@@ -17,49 +17,37 @@
 #include <stdint.h>
 #include <ir0/types.h>
 
-typedef enum
-{
-	CLOCK_TIMER_NONE = 0,
-	CLOCK_TIMER_PIT,
-	CLOCK_TIMER_HPET,
-	CLOCK_TIMER_LAPIC,
-	CLOCK_TIMER_RTC
-} clock_timer_t;
+/*
+ * The clock core: jiffies (the tick count), per-CPU time accounting and the
+ * millisecond view of the timekeeping clocks (<ir0/timekeeping.h>) that
+ * most of the kernel uses.
+ */
 
-#define CLOCK_RESOLUTION_MS 1
-
-
-
+/* Snapshot for /proc/timer_list. */
 typedef struct
 {
-	int initialized;
-	clock_timer_t active_timer;
-	uint32_t timer_frequency;
+	const char *clocksource;
+	uint32_t tick_hz;
 	uint64_t tick_count;
-	uint64_t uptime_seconds;
-	uint32_t uptime_milliseconds;
-	time_t current_time;
+	uint64_t uptime_ns;
 } clock_stats_t;
 
+/* Set up the time hardware and the wall clock; once, at boot. */
 int clock_system_init(void);
 
-/*
- * Start the platform's periodic tick at CONFIG_TICK_RATE_HZ and return the
- * timer that drives it. The platform timer driver implements it (PC: the
- * PIT; arm64: the generic timer).
- */
-clock_timer_t clock_timer_init(void);
-
-
-/* Non-zero once PIT/timer path marked clock_state.initialized. */
+/* Non-zero once clock_system_init() has run and ticks are counted. */
 int clock_is_ready(void);
 
+/* CLOCK_MONOTONIC in milliseconds. */
 uint64_t clock_get_uptime_milliseconds(void);
+
+/* Ticks since boot (Linux jiffies_64). */
 uint64_t clock_get_tick_count(void);
+
+/* CLOCK_REALTIME in seconds; boot-relative when there is no RTC. */
 time_t clock_get_current_time(void);
 
-/* Non-zero when CLOCK_REALTIME is backed by the RTC wall epoch. */
-int clock_realtime_available(void);
+/* Time the CPUs spent idle, in milliseconds (/proc/uptime). */
 uint64_t clock_get_idle_milliseconds(void);
 
 /*
@@ -70,14 +58,18 @@ uint64_t clock_get_idle_milliseconds(void);
 void clock_get_cpu_accounting(unsigned int cpu, uint64_t *user,
 			      uint64_t *system, uint64_t *idle);
 
+/* The tick rate, CONFIG_TICK_RATE_HZ. */
 uint32_t clock_get_timer_frequency(void);
 
 /* Linux USER_HZ: the unit of every clock_t in the ABI (/proc, times(2)). */
 #define USER_HZ 100
 
-/* Scheduler ticks (CONFIG_TICK_RATE_HZ) to clock_t and to microseconds. */
+/* Scheduler ticks (CONFIG_TICK_RATE_HZ) to clock_t, microseconds, ns. */
 uint64_t jiffies_to_clock_t(uint64_t ticks);
 uint64_t jiffies_to_usecs(uint64_t ticks);
+uint64_t jiffies_to_nsecs(uint64_t ticks);
+/* ns of a clock to clock_t (Linux nsec_to_clock_t()). */
+uint64_t nsec_to_clock_t(uint64_t ns);
 
 /*
  * Sleep at least @milliseconds; 0, or -EINTR when a signal ended it.
@@ -85,10 +77,12 @@ uint64_t jiffies_to_usecs(uint64_t ticks);
  */
 int clock_sleep(uint32_t milliseconds);
 
-int clock_get_stats(clock_stats_t *stats);
+void clock_get_stats(clock_stats_t *stats);
 
+/* The periodic tick, from the timer interrupt of the timekeeping CPU. */
 void clock_tick(void);
 
+/* CLOCK_REALTIME at boot, in seconds (/proc/stat btime). */
 uint64_t clock_get_boot_time(void);
 
 /* /proc/stat aggregate counters (Linux proc(5) intr/ctxt lines). */

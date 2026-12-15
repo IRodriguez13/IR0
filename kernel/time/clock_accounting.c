@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <config.h>
 #include <ir0/clock.h>
+#include <ir0/timekeeping.h>
 
 static uint64_t clock_irq_total;
 static uint64_t clock_ctxt_total;
@@ -39,4 +40,14 @@ uint64_t jiffies_to_clock_t(uint64_t ticks)
 uint64_t jiffies_to_usecs(uint64_t ticks)
 {
 	return ticks * 1000000ULL / CONFIG_TICK_RATE_HZ;
+}
+
+uint64_t jiffies_to_nsecs(uint64_t ticks)
+{
+	return ticks * TICK_NSEC;
+}
+
+uint64_t nsec_to_clock_t(uint64_t ns)
+{
+	return ns / (NSEC_PER_SEC / USER_HZ);
 }

@@ -248,8 +248,8 @@ typedef struct process
 	pid_t tgid;
 	pid_t sid;  /* session id (Linux setsid) */
 	pid_t pgid; /* process group id */
-	/* Ticks since boot at creation — /proc/[pid]/stat field 22 (starttime). */
-	uint64_t start_ticks;
+	/* CLOCK_MONOTONIC ns at creation (Linux start_boottime); /proc/[pid]/stat starttime. */
+	uint64_t start_boottime;
 	/* Scheduler tick accounting (USER_HZ jiffies) for /proc/stat and pid stat. */
 	uint64_t utime;
 	uint64_t stime;

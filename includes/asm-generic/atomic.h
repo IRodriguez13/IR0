@@ -69,6 +69,19 @@ IR0_ATOMIC_OPS(atomic64, atomic64_t, int64_t)
 #undef IR0_ATOMIC_OPS
 
 /*
+ * Linux smp_rmb()/smp_wmb(): order this CPU's loads (stores) as other CPUs
+ * observe them. An acquire (release) fence gives at least that order; an
+ * ISA whose memory model already keeps it defines them before including
+ * this file.
+ */
+#ifndef smp_rmb
+#define smp_rmb()	__atomic_thread_fence(__ATOMIC_ACQUIRE)
+#endif
+#ifndef smp_wmb
+#define smp_wmb()	__atomic_thread_fence(__ATOMIC_RELEASE)
+#endif
+
+/*
  * Spin-loop hint for atomic_cond_read_acquire(); an ISA with a cheaper
  * wait (x86 PAUSE, arm64 YIELD) defines it before including this file.
  */

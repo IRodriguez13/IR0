@@ -17,6 +17,7 @@
 
 #include <ir0/input.h>
 #include <ir0/clock.h>
+#include <ir0/timekeeping.h>
 #include <ir0/console.h>
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
@@ -119,18 +120,12 @@ static void evdev_put(struct evdev *evdev)
 
 static void evdev_stamp(struct input_event *ev, int clk_type)
 {
-	uint64_t ms = clock_get_uptime_milliseconds();
+	/* The clock the client chose (EVIOCSCLOCKID), as gettimeofday(2) reads it. */
+	uint64_t ns = clk_type == EVDEV_CLK_REAL ? ktime_get_real_ns() :
+						   ktime_get_ns();
 
-	if (clk_type == EVDEV_CLK_REAL && clock_realtime_available())
-	{
-		/* Same sources as gettimeofday(2). */
-		ev->time.tv_sec = clock_get_current_time();
-	}
-	else
-	{
-		ev->time.tv_sec = (time_t)(ms / 1000u);
-	}
-	ev->time.tv_usec = (suseconds_t)((ms % 1000u) * 1000u);
+	ev->time.tv_sec = (time_t)(ns / NSEC_PER_SEC);
+	ev->time.tv_usec = (suseconds_t)(ns % NSEC_PER_SEC / NSEC_PER_USEC);
 }
 
 /* Caller holds evdev_lock. __pass_event() */

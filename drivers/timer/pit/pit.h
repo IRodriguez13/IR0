@@ -24,7 +24,7 @@
 #define PIT_CMD_MODE3   0x06
 #define PIT_COMMAND_VAL (PIT_CMD_CHAN0 | PIT_CMD_LOHI | PIT_CMD_MODE3)
 
-#define PIT_BASE_FREC   1193180
+#define PIT_BASE_FREC   1193182
 
 void init_PIT(uint32_t frequency);
 

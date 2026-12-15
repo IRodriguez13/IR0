@@ -18,6 +18,7 @@
 #include <ir0/idle.h>
 #include <ir0/process_domains.h>
 #include <ir0/task_ops.h>
+#include <ir0/timekeeping.h>
 
 /*
  * spawn() creates a new process with an explicit mode (kernel vs user).
@@ -76,7 +77,7 @@ static process_t *create_task(void (*entry)(void), const char *name,
 	proc->sid = proc->task.pid;
 	proc->pgid = proc->task.pid;
 	proc->ppid = process_get_current() ? process_get_current()->task.pid : 0;
-	proc->start_ticks = clock_get_tick_count();
+	proc->start_boottime = ktime_get_ns();
 	sched_fork(proc);
 	proc->sched_prio = IR0_SCHED_PRIO_DEFAULT;
 	proc->sched_nice = 0;

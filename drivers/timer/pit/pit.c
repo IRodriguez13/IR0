@@ -75,9 +75,3 @@ void init_PIT(uint32_t frequency)
         klog_warn("PIT", "IRQ 0 already claimed");
     resource_register_ioport(PIT_REG_CHAN0, PIT_REG_COMMAND, "timer0");
 }
-
-clock_timer_t clock_timer_init(void)
-{
-	init_PIT(CONFIG_TICK_RATE_HZ);
-	return CLOCK_TIMER_PIT;
-}

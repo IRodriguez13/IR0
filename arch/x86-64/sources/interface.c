@@ -103,11 +103,7 @@ int early_clock_available(void)
 
 uint64_t early_clock_read(void)
 {
-	uint32_t lo;
-	uint32_t hi;
-
-	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-	return ((uint64_t)hi << 32) | lo;
+	return timer_read();
 }
 
 void outb(uint16_t port, uint8_t value)
@@ -129,12 +125,6 @@ void io_wait(void)
  * microsecond on ISA-compatible hardware (Linux slow_down_io). Emulators
  * may retire it faster; callers only need a short bounded delay.
  */
-void udelay(unsigned long us)
-{
-	while (us--)
-		io_wait();
-}
-
 uint16_t inw(uint16_t port)
 {
 	uint16_t ret;
@@ -241,14 +231,6 @@ uint64_t debug_reg_read(unsigned int regno)
 		break;
 	}
 	return v;
-}
-
-uint64_t timer_read(void)
-{
-	uint32_t lo, hi;
-
-	__asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-	return ((uint64_t)hi << 32) | lo;
 }
 
 void cpu_sleep(void)

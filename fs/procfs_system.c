@@ -947,32 +947,29 @@ int proc_modules_read(char *buf, size_t count)
     return ir0_driver_list_to_buffer(buf, count);
 }
 
-/* /proc/timer_list: raw data only. One line: timer\tname\tfrequency\ttick_count\tuptime_sec\tuptime_ms */
+/*
+ * /proc/timer_list: raw data only. One line:
+ * clocksource\ttick_hz\ttick_count\tuptime_sec\tuptime_ms
+ */
 int proc_timer_list_read(char *buf, size_t count)
 {
+    clock_stats_t stats;
+    char tick_count_str[24];
+    char uptime_sec_str[24];
+    uint64_t uptime_ms;
+
     if (!buf || count == 0)
         return -1;
     memset(buf, 0, count);
-    clock_stats_t stats;
-    if (clock_get_stats(&stats) != 0)
-        return 0;
-    const char *timer_name = "Unknown";
-    switch (stats.active_timer) {
-        case CLOCK_TIMER_NONE: timer_name = "None"; break;
-        case CLOCK_TIMER_PIT:  timer_name = "PIT"; break;
-        case CLOCK_TIMER_HPET:  timer_name = "HPET"; break;
-        case CLOCK_TIMER_LAPIC: timer_name = "LAPIC"; break;
-        case CLOCK_TIMER_RTC:  timer_name = "RTC"; break;
-    }
-    char tick_count_str[24];
-    char uptime_sec_str[24];
+    clock_get_stats(&stats);
+    uptime_ms = stats.uptime_ns / 1000000ULL;
     proc_u64_to_dec(stats.tick_count, tick_count_str, sizeof(tick_count_str));
-    proc_u64_to_dec(stats.uptime_seconds, uptime_sec_str, sizeof(uptime_sec_str));
+    proc_u64_to_dec(uptime_ms / 1000, uptime_sec_str, sizeof(uptime_sec_str));
     int n = snprintf(buf, count, "%s\t%u\t%s\t%s\t%u\n",
-                     timer_name, stats.timer_frequency,
+                     stats.clocksource, stats.tick_hz,
                      tick_count_str,
                      uptime_sec_str,
-                     stats.uptime_milliseconds);
+                     (unsigned)(uptime_ms % 1000));
     if (n < 0) return -1;
     if (n >= (int)count) { buf[count - 1] = '\0'; return (int)(count - 1); }
     return n;
