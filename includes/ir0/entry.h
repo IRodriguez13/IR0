@@ -33,7 +33,8 @@ void irqentry_exit_to_user_mode(void *frame);
 /*
  * user_exception_enter - An exception from user mode (a fault, a trap) is
  * about to run its handler: kernel work on behalf of the task, under the
- * big lock (Linux enter_from_user_mode()). Device interrupts do not call
+ * big lock (Linux enter_from_user_mode()). A page fault does not call it:
+ * mm_page_fault_handle() takes the lock where it needs it. Device interrupts do not call
  * it; their handlers never take the lock.
  */
 void user_exception_enter(void);

@@ -249,11 +249,12 @@ void arm64_exc_sync_lower(uint64_t *frame)
 		__asm__ volatile("isb" ::: "memory");
 		return;
 	}
-	user_exception_enter();
+	/* A page fault takes the big lock itself where it needs it. */
 	if (ec == ESR_EC_IABT_LOWER || ec == ESR_EC_DABT_LOWER)
 		arm64_abort_to_common_mm(esr, frame);
 	else
 	{
+		user_exception_enter();
 		arm64_el0_fault_signal(esr, frame);
 		disable_interrupts();
 	}

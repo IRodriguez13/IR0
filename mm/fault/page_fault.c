@@ -12,7 +12,9 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/cpu.h>
 #include <ir0/oom.h>
+#include <ir0/smp_lock.h>
 #include <ir0/oops.h>
 #include <ir0/fault.h>
 #include <ir0/signals.h>
@@ -93,15 +95,15 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	uint64_t fault_addr;
 	process_t *current;
 	enum pf_result result = PF_SEGV;
+	unsigned long flags;
 
 	if (!info)
 		return;
 
-	pf_diag_fault_entry(info, stack);
-
 	fault_addr = (uint64_t)info->address;
 	if (!info->user)
 	{
+		pf_diag_fault_entry(info, stack);
 		pf_kernel_fault(info, fault_addr);
 		return;
 	}
@@ -109,9 +111,17 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	current = process_get_current();
 	if (!current)
 		panic("[PF] userspace fault without process");
+	/*
+	 * Linux do_user_addr_fault(): the access came from user mode, so
+	 * interrupts were on. Without them this CPU would not answer the TLB
+	 * shootdown of another one that waits for it.
+	 */
+	flags = irq_save();
+	enable_interrupts();
 	if (current->mm && process_pgd(current))
 	{
 		mmap_write_lock(current->mm);
+		pf_diag_fault_entry(info, stack);
 		result = pf_user_resolve(info, current, fault_addr);
 		mmap_write_unlock(current->mm);
 	}
@@ -119,9 +129,12 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	 * Linux __alloc_pages_slowpath: reclaim, then at most one kill. 0 means
 	 * a page was freed or another task was chosen: the access runs again.
 	 */
+	if (result != PF_DONE)
+		lock_kernel();
 	if (result == PF_OOM)
 		result = oom_handle_alloc_failure(current, "page fault") == 0 ?
 				 PF_DONE : PF_SEGV;
+	irq_restore(flags);
 	if (result == PF_SEGV)
 		pf_user_segv(current, stack, fault_addr, info);
 	else if (result == PF_SIGBUS)

@@ -16,5 +16,6 @@ sig_fpe_si_code TCONF  # arm64 traps FP exceptions only optionally; QEMU cortex-
 smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs
 smp_munmap_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
 smp_mprotect_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
+smp_first_touch_race TCONF 1cpu  # needs two CPUs
 smp_futex_between_cpus TCONF 1cpu  # needs two CPUs
 net_tcp_echo_over_nic TCONF  # the arm64 guest has no NIC

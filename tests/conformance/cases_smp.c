@@ -254,6 +254,121 @@ int smp_mprotect_seen_by_other_cpu(void)
 	return page_taken_away(1);
 }
 
+/*
+ * Threads on every CPU add to the same words the moment their pages are
+ * mapped (even rounds, the first touch) or are copy-on-write after a fork
+ * (odd rounds). The faults on one page race: a kernel that maps two frames
+ * for it, one after the other, loses the additions made to the first.
+ */
+#define TOUCH_WORKERS 4
+#define TOUCH_PAGES 64
+#define TOUCH_ROUNDS 60
+
+struct touch
+{
+	volatile int round;	/* the round the workers may run */
+	volatile int done;	/* workers that finished it */
+	volatile int next_worker;
+	unsigned long mask;
+	volatile char *pages;
+};
+
+static int touch_worker(void *arg)
+{
+	struct touch *t = arg;
+	int worker = __atomic_fetch_add(&t->next_worker, 1, __ATOMIC_ACQ_REL);
+	int cpu = -1;
+	int round;
+	int i;
+
+	for (i = 0; i <= worker; i++)
+	{
+		do
+			cpu = (cpu + 1) % 64;
+		while (!(t->mask >> cpu & 1UL));
+	}
+	if (pin(cpu) != 0)
+		rt_exit(10);
+	for (round = 1; round <= TOUCH_ROUNDS; round++)
+	{
+		if (spin_until(&t->round, round, WAIT_MS) != 0)
+			rt_exit(11);
+		for (i = 0; i < TOUCH_PAGES; i++)
+			__atomic_fetch_add((volatile int *)(t->pages + i * PG),
+					   1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&t->done, 1, __ATOMIC_ACQ_REL);
+	}
+	for (;;)
+		rt_sleep_ms(1000);
+}
+
+static int touch_run(unsigned long mask)
+{
+	static char stacks[TOUCH_WORKERS][16384] __attribute__((aligned(16)));
+	struct touch t = { .mask = mask };
+	long pid = -1;
+	int status;
+	int round;
+	int i;
+
+	for (i = 0; i < TOUCH_WORKERS; i++)
+	{
+		if (rt_clone_fn(THREAD_FLAGS, stacks[i] + sizeof(stacks[i]),
+				touch_worker, &t) < 0)
+			return 2;
+	}
+	for (round = 1; round <= TOUCH_ROUNDS; round++)
+	{
+		long r = S6(SYS_mmap, 0, TOUCH_PAGES * PG, PROT_READ | PROT_WRITE,
+			    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+		if (r < 0 && r > -4096)
+			return 3;
+		t.pages = (volatile char *)r;
+		if (round & 1)
+		{
+			for (i = 0; i < TOUCH_PAGES; i++)
+				*(volatile int *)(t.pages + i * PG) = 0;
+			pid = rt_fork();
+			if (pid == 0)
+				rt_exit(0);
+			if (pid < 0)
+				return 4;
+		}
+		t.done = 0;
+		__atomic_store_n(&t.round, round, __ATOMIC_RELEASE);
+		if (spin_until(&t.done, TOUCH_WORKERS, WAIT_MS) != 0)
+			return 5;
+		for (i = 0; i < TOUCH_PAGES; i++)
+		{
+			if (*(volatile int *)(t.pages + i * PG) != TOUCH_WORKERS)
+				return 6 + (round & 1);
+		}
+		if (S2(SYS_munmap, r, TOUCH_PAGES * PG) != 0)
+			return 8;
+		if ((round & 1) && conf_child_status(pid, &status, WAIT_MS) != pid)
+			return 9;
+	}
+	return 0;
+}
+
+int smp_first_touch_race(void)
+{
+	int status = 0;
+	long pid;
+	int a;
+	int b;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(touch_run(online_mask()));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
 /* futex(2) between CPUs loses no wakeup. */
 #define FUTEX_TURNS 2000
 

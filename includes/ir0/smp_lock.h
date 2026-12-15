@@ -7,9 +7,10 @@
  * Taken on every entry from user mode (syscall, user exception, the exit
  * work after an interrupt from user mode) and when an idle loop leaves
  * cpu_idle(); released on every return to user mode and before cpu_idle().
- * schedule() drops it before the switch and the task that resumes takes it
- * again, so a task in the kernel always holds it while it runs. Interrupt
- * handlers never take it.
+ * schedule() drops it before the switch and a task that held it takes it
+ * again when it resumes. Interrupt handlers never take it. The system calls
+ * in syscall_runs_unlocked() and the page faults on anonymous memory run
+ * without it, next to any other kernel code: what they touch has its own lock.
  *
  * Both calls are idempotent on the calling CPU: lock_kernel() on a CPU that
  * holds it and unlock_kernel() on one that does not do nothing, so each

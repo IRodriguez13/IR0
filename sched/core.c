@@ -300,7 +300,8 @@ static void finish_task_switch(task_t *prev)
 		activate_task(rq, push);
 	}
 	rq_unlock_irq(rq);
-	lock_kernel();
+	if (process_get_current()->task.big_lock)
+		lock_kernel();
 	/*
 	 * Linux put_task_stack() + put_task_struct() on a TASK_DEAD prev: every
 	 * dead task off every CPU, prev included, loses its stacks and its
@@ -579,19 +580,23 @@ void schedule(void)
 	process_t *prev;
 	process_t *next;
 	struct rq *rq;
+	int locked;
 
 	/*
 	 * Linux schedule_debug(): the IRQ enable on the way out would open a
 	 * held spinlock's section even when no switch happens. The big lock
-	 * is not held across the switch: it is dropped here and the task
-	 * takes it back when it resumes (Linux release_kernel_lock() and
-	 * reacquire_kernel_lock()), so a task in the kernel always holds it.
+	 * is not held across the switch: it is dropped here and a task that
+	 * held it takes it back when it resumes (Linux release_kernel_lock()
+	 * and reacquire_kernel_lock()).
 	 */
+	locked = kernel_locked();
 	unlock_kernel();
 	ir0_spin_assert_none_held();
 	rq = this_rq();
 	(void)rq_lock(rq);
 	prev = rq_curr(rq);
+	if (prev)
+		prev->task.big_lock = (uint8_t)locked;
 	if (prev && prev->task.on_rq)
 	{
 		if (prev->state == PROCESS_BLOCKED)
@@ -617,7 +622,8 @@ void schedule(void)
 		next->task.need_resched = 0;
 	}
 	rq_unlock_irq(rq);
-	lock_kernel();
+	if (locked)
+		lock_kernel();
 }
 
 void resched_curr(void)

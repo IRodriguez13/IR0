@@ -503,6 +503,8 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
   syscall_frame_set_return(&p->syscall_frame, (uint64_t)r);
   if (sched_take_resched())
     schedule();
+  if (signal_pending(p))
+    lock_kernel();
   do_signal(p, NULL);
 
   /*
@@ -587,8 +589,30 @@ static int64_t syscall_run(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
 }
 
 /*
- * Entry from user mode takes the big kernel lock (S3) and the return
- * releases it. A caller already in the kernel holds it and keeps it. A
+ * The calls that run without the big lock: they touch the caller's own task,
+ * or data with a lock of its own (S6, smp-scheduler-design.md). A call joins
+ * the list when all it reaches does; with every call here the lock goes.
+ */
+static int syscall_runs_unlocked(enum ir0_syscall_id id)
+{
+  switch (id)
+  {
+  case IR0_SYSCALL_BRK:
+  case IR0_SYSCALL_CLOCK_GETTIME:
+  case IR0_SYSCALL_GETCPU:
+  case IR0_SYSCALL_GETPID:
+  case IR0_SYSCALL_GETTID:
+  case IR0_SYSCALL_GETTIMEOFDAY:
+  case IR0_SYSCALL_SCHED_YIELD:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+/*
+ * Entry from user mode takes the big kernel lock, except for the calls above,
+ * and the return releases it. A caller already in the kernel holds it and keeps it. A
  * syscall that does not return here (execve, rt_sigreturn, a signal
  * handler entry) releases it on its own way to user mode.
  */
@@ -599,7 +623,8 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
   int took = !kernel_locked();
   int64_t r;
 
-  lock_kernel();
+  if (!syscall_runs_unlocked(syscall_decode_number(syscall_num)))
+    lock_kernel();
   r = syscall_run(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6);
   if (took)
     unlock_kernel();

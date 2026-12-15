@@ -317,7 +317,8 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 	}
 
 	user_exception = from_user && vector < X86_NR_EXCEPTIONS;
-	if (user_exception)
+	/* A page fault takes the big lock itself where it needs it. */
+	if (user_exception && vector != X86_TRAP_PF)
 		user_exception_enter();
 	ktm_stack_watch((uint64_t)(uintptr_t)&vector);
 	if (vector < X86_NR_EXCEPTIONS)
