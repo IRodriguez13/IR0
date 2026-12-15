@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/un.h>
+#include <time.h>
 
 #define TMPFS_MAGIC 0x01021994L
 
@@ -394,5 +395,115 @@ int fs_proc_fd_socket_enxio(void)
 	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, path, O_RDWR, 0), ENXIO);
 	EXPECT(S1(SYS_close, sv[0]), 0);
 	EXPECT(S1(SYS_close, sv[1]), 0);
+	return CONF_PASS;
+}
+
+/* 2020-01-01: later than any clock that was never set, earlier than any run. */
+#define SANE_DATE 1577836800L
+
+static int dated(const char *path)
+{
+	struct timespec now;
+	struct stat st;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, path, &st, AT_SYMLINK_NOFOLLOW) != 0)
+		return -1;
+	if (S2(SYS_clock_gettime, CLOCK_REALTIME, &now) != 0)
+		return -2;
+	if (st.st_mtim.tv_sec < SANE_DATE || st.st_atim.tv_sec < SANE_DATE ||
+	    st.st_ctim.tv_sec < SANE_DATE)
+		return -3;
+	return st.st_mtim.tv_sec <= now.tv_sec + 1 ? 0 : -4;
+}
+
+/* ls -l of /dev, /proc and /sys shows when the node appeared, not 1970. */
+int fs_pseudo_files_have_dates(void)
+{
+	conf_mounts();
+	EXPECT(dated("/proc"), 0);
+	EXPECT(dated("/proc/version"), 0);
+	EXPECT(dated("/proc/self/status"), 0);
+	EXPECT(dated("/sys/kernel"), 0);
+	EXPECT(dated("/dev"), 0);
+	EXPECT(dated("/dev/null"), 0);
+	EXPECT(dated("/dev/tty"), 0);
+	EXPECT(dated("/dev/fd"), 0);
+	return CONF_PASS;
+}
+
+/*
+ * The type and number of @path are @type and (@major, @minor) when it exists:
+ * a machine need not have the device.
+ */
+static int dev_is(const char *path, unsigned int type, unsigned long major,
+		  unsigned long minor)
+{
+	struct stat st;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) != 0)
+		return 0;
+	if ((st.st_mode & S_IFMT) != type)
+		return -1;
+	return (unsigned long)st.st_rdev == (major << 8 | minor) ? 0 : -2;
+}
+
+/* Linux admin-guide/devices.txt numbers; a disk is a block device. */
+int fs_dev_canonical_numbers(void)
+{
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	EXPECT(dev_is("/dev/null", S_IFCHR, 1, 3), 0);
+	EXPECT(dev_is("/dev/kmsg", S_IFCHR, 1, 11), 0);
+	EXPECT(dev_is("/dev/hda", S_IFBLK, 3, 0), 0);
+	EXPECT(dev_is("/dev/hda1", S_IFBLK, 3, 1), 0);
+	EXPECT(dev_is("/dev/hdb", S_IFBLK, 3, 64), 0);
+	EXPECT(dev_is("/dev/hdc", S_IFBLK, 22, 0), 0);
+	EXPECT(dev_is("/dev/hdd", S_IFBLK, 22, 64), 0);
+	EXPECT(dev_is("/dev/tty0", S_IFCHR, 4, 0), 0);
+	EXPECT(dev_is("/dev/tty1", S_IFCHR, 4, 1), 0);
+	EXPECT(dev_is("/dev/ptmx", S_IFCHR, 5, 2), 0);
+	EXPECT(dev_is("/dev/fb0", S_IFCHR, 29, 0), 0);
+	return CONF_PASS;
+}
+
+/* tmpfs keeps the three times of inode(7). */
+int fs_tmpfs_times(void)
+{
+	const struct timespec set[2] = { { .tv_sec = SANE_DATE },
+					 { .tv_sec = SANE_DATE + 100 } };
+	const struct timespec now_omit[2] = { { .tv_nsec = UTIME_NOW },
+					      { .tv_nsec = UTIME_OMIT } };
+	struct stat st;
+	long fd;
+
+	conf_mounts();
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "tt", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "tt", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "tt/f", O_CREAT | O_RDWR, 0644));
+	EXPECT(S4(SYS_utimensat, AT_FDCWD, "tt/f", set, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "tt/f", &st, 0), 0);
+	EXPECT(st.st_atim.tv_sec, SANE_DATE);
+	EXPECT(st.st_mtim.tv_sec, SANE_DATE + 100);
+	CHECK(st.st_ctim.tv_sec > SANE_DATE + 100);
+	/* UTIME_OMIT leaves a time alone, UTIME_NOW is the current one. */
+	EXPECT(S4(SYS_utimensat, AT_FDCWD, "tt/f", now_omit, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "tt/f", &st, 0), 0);
+	CHECK(st.st_atim.tv_sec > SANE_DATE + 100);
+	EXPECT(st.st_mtim.tv_sec, SANE_DATE + 100);
+	/* A change of owner or mode moves only the change time. */
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "tt/f", 0, 0, 0), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "tt/f", 0600), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "tt/f", &st, 0), 0);
+	EXPECT(st.st_mtim.tv_sec, SANE_DATE + 100);
+	/* A write moves the modification time, a new name its directory's. */
+	EXPECT(S3(SYS_write, fd, "x", 1), 1);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "tt/f", &st, 0), 0);
+	CHECK(st.st_mtim.tv_sec > SANE_DATE + 100);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S4(SYS_utimensat, AT_FDCWD, "tt", set, 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "tt/f", 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "tt", &st, 0), 0);
+	CHECK(st.st_mtim.tv_sec > SANE_DATE + 100);
+	EXPECT(S2(SYS_umount2, "tt", 0), 0);
 	return CONF_PASS;
 }
