@@ -18,7 +18,6 @@
 #include <ir0/paging.h>
 #include <ir0/abi/mmap_contract.h>
 #include <ir0/filemap.h>
-#include <ir0/smp_lock.h>
 #include <ir0/swap.h>
 #include "page_fault_internal.h"
 #include <mm/uaccess/user_va.h>
@@ -192,7 +191,6 @@ static enum pf_result pf_swap_page(process_t *p, uint64_t fault_addr)
 	if (mr)
 		map_flags = PAGE_USER | ((mr->prot & 0x2) ? PAGE_RW : 0) |
 			    ((mr->prot & 0x4) ? PAGE_EXEC : 0);
-	lock_kernel();
 	return ir0_swap_in_page(p->mm, (uintptr_t)fault_addr, map_flags) == 0 ?
 		       PF_DONE : PF_SEGV;
 }

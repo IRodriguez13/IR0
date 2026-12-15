@@ -18,6 +18,7 @@
 #include <ir0/pmm.h>
 #include <ir0/fcntl.h>
 #include <ir0/cpu.h>
+#include <ir0/mutex.h>
 #include <ir0/overflow.h>
 #include <string.h>
 
@@ -30,6 +31,13 @@
  */
 struct ir0_memfd
 {
+	/* One write or truncate at a time, whole; taken before mmap_lock. */
+	struct mutex write;
+	/*
+	 * size, npages and frames. Inside mmap_lock, so never held over a copy
+	 * to or from user memory: that takes a reference on the page instead.
+	 */
+	struct mutex lock;
 	size_t size;
 	size_t npages;
 	uintptr_t *frames;
@@ -56,7 +64,8 @@ size_t ir0_memfd_size(const struct ir0_memfd *m)
 	return m->size;
 }
 
-int ir0_memfd_ftruncate(struct ir0_memfd *m, size_t length)
+/* Give @m the length @length. m->lock held. */
+static int memfd_resize(struct ir0_memfd *m, size_t length)
 {
 	size_t need;
 	size_t i;
@@ -113,8 +122,44 @@ int ir0_memfd_ftruncate(struct ir0_memfd *m, size_t length)
 	return 0;
 }
 
-int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
-		   size_t length, off_t offset, uint64_t page_flags)
+int ir0_memfd_ftruncate(struct ir0_memfd *m, size_t length)
+{
+	int ret;
+
+	mutex_lock(&m->write);
+	mutex_lock(&m->lock);
+	ret = memfd_resize(m, length);
+	mutex_unlock(&m->lock);
+	mutex_unlock(&m->write);
+	return ret;
+}
+
+/*
+ * The page of @m at @pos with a reference of its own, and how many of @left
+ * bytes it serves; 0 past the end.
+ */
+static size_t memfd_get_page(struct ir0_memfd *m, uint64_t pos, size_t left,
+			     uintptr_t *phys)
+{
+	size_t n = PAGE_SZ - (size_t)(pos % PAGE_SZ);
+
+	mutex_lock(&m->lock);
+	if (pos >= m->size)
+		n = 0;
+	else if (n > m->size - pos)
+		n = m->size - (size_t)pos;
+	if (n != 0)
+	{
+		*phys = m->frames[pos / PAGE_SZ];
+		pmm_frame_get(*phys);
+	}
+	mutex_unlock(&m->lock);
+	return left < n ? left : n;
+}
+
+static int memfd_map(struct ir0_memfd *m, address_space_root_t root,
+		     uintptr_t va, size_t length, off_t offset,
+		     uint64_t page_flags)
 {
 	size_t off_u;
 	size_t map_len;
@@ -164,29 +209,69 @@ int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
 	return (int)map_len;
 }
 
-/* The part of a transfer at @pos that stays inside one page. */
-static size_t memfd_chunk(uint64_t pos, size_t left)
+int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
+		   size_t length, off_t offset, uint64_t page_flags)
 {
-	size_t room = PAGE_SZ - (size_t)(pos % PAGE_SZ);
+	int ret;
 
-	return left < room ? left : room;
+	mutex_lock(&m->lock);
+	ret = memfd_map(m, root, va, length, offset, page_flags);
+	mutex_unlock(&m->lock);
+	return ret;
 }
 
 int64_t ir0_memfd_pread(struct ir0_memfd *m, void *buf, size_t count,
 			uint64_t pos)
 {
 	size_t total = 0;
+	uintptr_t phys;
+	size_t n;
+	int bad;
 
-	if (pos >= m->size)
-		return 0;
-	if (count > m->size - pos)
-		count = m->size - (size_t)pos;
-	while (total < count)
+	while (total < count &&
+	       (n = memfd_get_page(m, pos, count - total, &phys)) != 0)
 	{
-		size_t n = memfd_chunk(pos, count - total);
-		const char *page = phys_to_virt(m->frames[pos / PAGE_SZ]);
+		bad = copy_to_user((char *)buf + total,
+				   (const char *)phys_to_virt(phys) +
+					   pos % PAGE_SZ, n);
+		pmm_frame_put(phys);
+		if (bad)
+			return total ? (int64_t)total : -EFAULT;
+		total += n;
+		pos += n;
+	}
+	return (int64_t)total;
+}
 
-		if (copy_to_user((char *)buf + total, page + pos % PAGE_SZ, n))
+/* Body of ir0_memfd_pwrite(). m->write held. */
+static int64_t memfd_write_at(struct ir0_memfd *m, const void *buf,
+			      size_t count, uint64_t pos)
+{
+	const uint64_t limit = (uint64_t)MEMFD_MAX_PAGES * PAGE_SZ;
+	size_t total = 0;
+	uintptr_t phys;
+	size_t n;
+	int ret = 0;
+
+	if (count == 0)
+		return 0;
+	if (pos >= limit)
+		return -EFBIG;
+	if (count > limit - pos)
+		count = (size_t)(limit - pos);
+	mutex_lock(&m->lock);
+	if (pos + count > m->size)
+		ret = memfd_resize(m, (size_t)pos + count);
+	mutex_unlock(&m->lock);
+	if (ret != 0)
+		return ret;
+	while (total < count &&
+	       (n = memfd_get_page(m, pos, count - total, &phys)) != 0)
+	{
+		ret = copy_from_user((char *)phys_to_virt(phys) + pos % PAGE_SZ,
+				     (const char *)buf + total, n);
+		pmm_frame_put(phys);
+		if (ret != 0)
 			return total ? (int64_t)total : -EFAULT;
 		total += n;
 		pos += n;
@@ -197,41 +282,23 @@ int64_t ir0_memfd_pread(struct ir0_memfd *m, void *buf, size_t count,
 int64_t ir0_memfd_pwrite(struct ir0_memfd *m, const void *buf, size_t count,
 			 uint64_t pos)
 {
-	const uint64_t limit = (uint64_t)MEMFD_MAX_PAGES * PAGE_SZ;
-	size_t total = 0;
-	int ret;
+	int64_t ret;
 
-	if (count == 0)
-		return 0;
-	if (pos >= limit)
-		return -EFBIG;
-	if (count > limit - pos)
-		count = (size_t)(limit - pos);
-	if (pos + count > m->size)
-	{
-		ret = ir0_memfd_ftruncate(m, (size_t)pos + count);
-		if (ret != 0)
-			return ret;
-	}
-	while (total < count)
-	{
-		size_t n = memfd_chunk(pos, count - total);
-		char *page = phys_to_virt(m->frames[pos / PAGE_SZ]);
-
-		if (copy_from_user(page + pos % PAGE_SZ, (const char *)buf + total, n))
-			return total ? (int64_t)total : -EFAULT;
-		total += n;
-		pos += n;
-	}
-	return (int64_t)total;
+	mutex_lock(&m->write);
+	ret = memfd_write_at(m, buf, count, pos);
+	mutex_unlock(&m->write);
+	return ret;
 }
 
 static int64_t memfd_read(struct file *f, void *buf, size_t count)
 {
-	int64_t ret = ir0_memfd_pread(f->private_data, buf, count, f->offset);
+	int64_t ret;
 
+	mutex_lock(&f->f_pos_lock);
+	ret = ir0_memfd_pread(f->private_data, buf, count, f->offset);
 	if (ret > 0)
 		f->offset += (uint64_t)ret;
+	mutex_unlock(&f->f_pos_lock);
 	return ret;
 }
 
@@ -240,18 +307,27 @@ static int64_t memfd_write(struct file *f, const void *buf, size_t count)
 	struct ir0_memfd *m = f->private_data;
 	int64_t ret;
 
+	mutex_lock(&f->f_pos_lock);
+	mutex_lock(&m->write);
 	if (f->flags & O_APPEND)
 		f->offset = m->size;
-	ret = ir0_memfd_pwrite(m, buf, count, f->offset);
+	ret = memfd_write_at(m, buf, count, f->offset);
 	if (ret > 0)
 		f->offset += (uint64_t)ret;
+	mutex_unlock(&m->write);
+	mutex_unlock(&f->f_pos_lock);
 	return ret;
 }
 
 static int64_t memfd_llseek(struct file *f, off_t offset, int whence)
 {
-	return file_seek(f, (off_t)ir0_memfd_size(f->private_data), offset,
-			 whence);
+	int64_t ret;
+
+	mutex_lock(&f->f_pos_lock);
+	ret = file_seek(f, (off_t)ir0_memfd_size(f->private_data), offset,
+			whence);
+	mutex_unlock(&f->f_pos_lock);
+	return ret;
 }
 
 static void memfd_release(struct file *f)
@@ -263,6 +339,7 @@ static void memfd_release(struct file *f)
 static const struct file_operations memfd_fops = {
 	.type = FILE_MEMFD,
 	.name = "memfd",
+	.unlocked = true,
 	.read = memfd_read,
 	.write = memfd_write,
 	.llseek = memfd_llseek,
@@ -284,6 +361,8 @@ int64_t sys_memfd_create(const char *uname, unsigned int flags)
 	if (!m)
 		return -ENOMEM;
 	memset(m, 0, sizeof(*m));
+	mutex_init(&m->write);
+	mutex_init(&m->lock);
 	memcpy(m->name, name, sizeof(m->name));
 	fd = anon_file_getfd(&memfd_fops, m,
 			     O_RDWR | ((flags & IR0_MFD_CLOEXEC) ? O_CLOEXEC : 0));

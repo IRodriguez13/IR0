@@ -20,7 +20,6 @@
 #include <ir0/mm_port.h>
 #include <ir0/mman.h>
 #include <ir0/process.h>
-#include <ir0/smp_lock.h>
 #include <ir0/swap.h>
 #include <string.h>
 
@@ -46,9 +45,6 @@ void *sys_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t off
 	mm_struct_t *mm;
 	void *ret;
 
-	/* The descriptor, its file and the read into the page cache. */
-	if (!(flags & MAP_ANONYMOUS))
-		lock_kernel();
 	mm = lock_current_mm();
 	ret = mm_mmap(addr, length, prot, flags, fd, offset);
 

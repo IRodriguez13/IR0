@@ -21,7 +21,6 @@
 #include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
-#include <ir0/smp_lock.h>
 #include <ir0/spinlock.h>
 #include <ir0/vfs.h>
 #include <string.h>
@@ -327,8 +326,6 @@ void filemap_reclaim(void)
 {
 	if (!filemap_list || !fm_any_unmapped())
 		return;
-	/* The write back and iput() reach filesystems and block drivers. */
-	lock_kernel();
 	vfs_pagecache_lock();
 	for (;;)
 	{

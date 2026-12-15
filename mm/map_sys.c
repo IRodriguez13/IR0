@@ -694,7 +694,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 #endif
     }
 
-    /* memfd_create fd: MAP_SHARED (or MAP_PRIVATE copy-like via shared frames). */
+    /* memfd_create fd: MAP_PRIVATE copies a page on its first write. */
     {
       if (file_is(file, FILE_MEMFD))
       {
@@ -739,7 +739,7 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 
 	page_flags = PAGE_USER;
 	if (prot & PROT_WRITE)
-	  page_flags |= PAGE_RW;
+	  page_flags |= (flags & MAP_SHARED) ? PAGE_RW : PAGE_COW;
 	mapped_len = ir0_memfd_mmap(m, process_pgd(process_get_current()), virt_addr,
 				    map_len, offset, page_flags);
 	if (mapped_len < 0)
