@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: exc_early.h
- * Description: ARM64 early VBAR / SVC / EL0 / IRQ hooks (F7.2–F7c).
+ * Description: C handlers of the arm64 exception vector table.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -16,24 +16,17 @@
 
 #include <stdint.h>
 
-/** Install ir0_el1_vectors into VBAR_EL1. Returns 0 or -EINVAL. */
+/* Install ir0_el1_vectors into VBAR_EL1. Returns 0 or -EINVAL. */
 int arm64_vbar_early_install(void);
 
-/** Trigger SVC #0 from EL1 (takes sync vector @ VBAR+0x200). */
-void arm64_exc_trigger_svc(void);
-
-/** C sync handler (Current EL SPx); prints ARM64_VBAR_OK on SVC. */
-void arm64_exc_sync_el1(void);
-
-/** C IRQ handler (Current EL SPx); timer disarm, irq_dispatch(), EOI. */
+/*
+ * C handlers of the vector table (vectors.S). @frame is the saved state
+ * (asm/exc_frame.h): x0..x30, then SP_EL0, ELR_EL1, SPSR_EL1.
+ */
+void arm64_exc_sync_el1(uint64_t *frame);
+void arm64_exc_sync_lower(uint64_t *frame);
 void arm64_exc_irq_el1(uint64_t *frame);
 
-/**
- * C sync handler (Lower EL AArch64). @frame is saved GPRs (x0 at [0], x8 at [8]).
- * Dispatches SVC through syscall_dispatch(); aborts go to common MM.
- */
-void arm64_exc_sync_lower(uint64_t *frame);
-
-/** PSCI SYSTEM_OFF via HVC (QEMU virt). */
-
-/** PSCI SYSTEM_RESET via HVC (QEMU virt). */
+/* An entry IR0 does not handle; @vector is its table index. Panics. */
+void arm64_exc_bad_mode(uint64_t *frame, unsigned int vector)
+	__attribute__((noreturn));

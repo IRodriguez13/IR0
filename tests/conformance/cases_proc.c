@@ -694,3 +694,104 @@ int sig_sigchld_on_exit(void)
 	EXPECT(g_last_sig, SIGCHLD);
 	return CONF_PASS;
 }
+
+/*
+ * A floating-point trap reports which exception it was in si_code (Linux
+ * math_error() / fpu__exception_code()): an unmasked x87 divide by zero
+ * is FPE_FLTDIV. It runs in a child whose SA_SIGINFO handler exits with
+ * the si_code it got. Only x87 is tested: QEMU TCG never raises the SSE
+ * trap (#XM), and arm64 cores trap FP exceptions only optionally (QEMU's
+ * do not).
+ */
+#define CONF_FPE_FLTDIV 3
+#define CONF_SA_SIGINFO 4UL
+
+static void exit_with_si_code(int sig, void *info, void *uc)
+{
+	(void)sig;
+	(void)uc;
+	rt_exit(((const int *)info)[2]);
+}
+
+#if defined(__x86_64__)
+static void raise_x87_div_zero(void)
+{
+	static const float zero = 0.0f;
+	unsigned short cw;
+
+	__asm__ volatile("fninit; fnstcw %0" : "=m"(cw));
+	cw &= (unsigned short)~(1U << 2);	/* ZM */
+	__asm__ volatile("fldcw %0" : : "m"(cw));
+	__asm__ volatile("fld1; fdivs %0; fwait" : : "m"(zero) : "st");
+}
+
+int sig_fpe_si_code(void)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_sigaction(SIGFPE,
+				 (void (*)(int))(void (*)(void))exit_with_si_code,
+				 CONF_SA_SIGINFO, 0) != 0)
+			rt_exit(100);
+		raise_x87_div_zero();
+		rt_exit(101);	/* no trap */
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), CONF_FPE_FLTDIV);
+	return CONF_PASS;
+}
+#else
+int sig_fpe_si_code(void)
+{
+	return CONF_TCONF;
+}
+#endif
+
+/*
+ * An instruction user mode may not execute is SIGILL with the code Linux
+ * gives it: x86 ud2 is ILL_ILLOPN (do_error_trap() for #UD); an arm64
+ * access to a system register EL0 is denied, here the EL1 physical timer
+ * (CNTKCTL_EL1.EL0PTEN clear), is ILL_ILLOPC (do_sysinstr() without an
+ * emulation hook).
+ */
+static void raise_illegal(void)
+{
+#if defined(__x86_64__)
+	__asm__ volatile("ud2");
+#else
+	unsigned long v;
+
+	__asm__ volatile("mrs %0, cntp_ctl_el0" : "=r"(v));
+	(void)v;
+#endif
+}
+
+int sig_ill_si_code(void)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_sigaction(SIGILL,
+				 (void (*)(int))(void (*)(void))exit_with_si_code,
+				 CONF_SA_SIGINFO, 0) != 0)
+			rt_exit(100);
+		raise_illegal();
+		rt_exit(101);	/* no trap */
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+#if defined(__x86_64__)
+	EXPECT(RT_EXITCODE(status), 2);	/* ILL_ILLOPN */
+#else
+	EXPECT(RT_EXITCODE(status), 1);	/* ILL_ILLOPC */
+#endif
+	return CONF_PASS;
+}

@@ -70,6 +70,27 @@ int page_fault_decode(struct page_fault_info *out, uint64_t errcode,
 	return 0;
 }
 
+/*
+ * The SIGFPE code of a trapped FP exception (Linux do_fpsimd_exc()): the
+ * first flag the syndrome reports when it reports them, else unknown.
+ */
+static int arm64_fp_exception_code(uint64_t esr)
+{
+	if (!(esr & ESR_ISS_FP_TFV))
+		return FPE_FLTUNK;
+	if (esr & ESR_ISS_FP_IOF)
+		return FPE_FLTINV;
+	if (esr & ESR_ISS_FP_DZF)
+		return FPE_FLTDIV;
+	if (esr & ESR_ISS_FP_OFF)
+		return FPE_FLTOVF;
+	if (esr & ESR_ISS_FP_UFF)
+		return FPE_FLTUND;
+	if (esr & ESR_ISS_FP_IXF)
+		return FPE_FLTRES;
+	return FPE_FLTUNK;
+}
+
 void arm64_fault_from_esr(struct ir0_fault *fault, uint64_t esr, uint64_t pc,
 			  uint64_t sp, uint64_t far, uint64_t spsr)
 {
@@ -83,27 +104,48 @@ void arm64_fault_from_esr(struct ir0_fault *fault, uint64_t esr, uint64_t pc,
 	fault->status = spsr;
 	fault->ip = (uintptr_t)pc;
 	fault->sp = (uintptr_t)sp;
+	/* Classes and codes follow Linux arch/arm64/kernel/traps.c. */
 	switch (ec)
 	{
 	case ESR_EC_BRK64:
 		fault->kind = IR0_FAULT_BREAKPOINT;
 		fault->si_code = TRAP_BRKPT;
 		break;
+	case ESR_EC_BREAKPT_LOW:
+	case ESR_EC_WATCHPT_LOW:
+		fault->kind = IR0_FAULT_BREAKPOINT;
+		fault->si_code = TRAP_HWBKPT;
+		break;
+	case ESR_EC_SOFTSTP_LOW:
+		fault->kind = IR0_FAULT_BREAKPOINT;
+		fault->si_code = TRAP_TRACE;
+		break;
 	case ESR_EC_PC_ALIGN:
-	case ESR_EC_SP_ALIGN:
 		fault->kind = IR0_FAULT_ALIGNMENT;
 		fault->addr = (uintptr_t)far;
 		fault->si_code = BUS_ADRALN;
 		break;
+	case ESR_EC_SP_ALIGN:	/* Linux do_sp_pc_abort(regs->sp) */
+		fault->kind = IR0_FAULT_ALIGNMENT;
+		fault->addr = (uintptr_t)sp;
+		fault->si_code = BUS_ADRALN;
+		break;
 	case ESR_EC_FP_EXC64:
 		fault->kind = IR0_FAULT_ARITHMETIC;
+		fault->si_code = arm64_fp_exception_code(esr);
 		break;
-	case ESR_EC_UNKNOWN: /* undefined insn → SIGILL / ILL_ILLOPC */
-		fault->kind = IR0_FAULT_ILLEGAL_INSN;
-		fault->si_code = ILL_ILLOPC;
+	case ESR_EC_SERROR:
+		fault->kind = IR0_FAULT_MACHINE_CHECK;
 		break;
 	default:
-		fault->kind = IR0_FAULT_OTHER;
+		/*
+		 * An undefined instruction, a trapped system register or SVE
+		 * access (IR0 emulates none), BTI, an illegal execution state,
+		 * and every class IR0 does not enable: Linux do_undefinstr() and
+		 * bad_el0_sync() send SIGILL / ILL_ILLOPC.
+		 */
+		fault->kind = IR0_FAULT_ILLEGAL_INSN;
+		fault->si_code = ILL_ILLOPC;
 		break;
 	}
 }

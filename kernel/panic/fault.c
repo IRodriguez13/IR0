@@ -54,6 +54,7 @@ int fault_signal(const struct ir0_fault *fault)
 		return SIGTRAP;
 	case IR0_FAULT_ARITHMETIC:
 		return SIGFPE;
+	case IR0_FAULT_MACHINE_CHECK:
 	case IR0_FAULT_DOUBLE:
 		return 0;
 	case IR0_FAULT_ILLEGAL_INSN:
@@ -85,6 +86,8 @@ const char *ir0_fault_kind_name(enum ir0_fault_kind kind)
 		return "BREAKPOINT";
 	case IR0_FAULT_DOUBLE:
 		return "DOUBLE_FAULT";
+	case IR0_FAULT_MACHINE_CHECK:
+		return "MACHINE_CHECK";
 	case IR0_FAULT_OTHER:
 	default:
 		return "CPU_EXCEPTION";

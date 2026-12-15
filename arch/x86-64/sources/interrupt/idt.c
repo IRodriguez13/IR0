@@ -42,10 +42,15 @@ void idt_init64(void)
     idt_ptr.limit = (sizeof(struct idt_entry64) * 256) - 1;
     idt_ptr.base = (uint64_t)&idt;
 
-    /* Clear IDT: default every vector to stub isr0 */
+    /*
+     * Every vector nothing installs below lands on the spurious stub
+     * (Linux spurious_interrupt()), not on #DE: a stray vector reported
+     * as a divide error panicked the kernel or sent SIGFPE.
+     */
+    extern void isr255_64(void);
     for (int i = 0; i < 256; i++)
     {
-        idt_set_gate64(i, (uint64_t)isr0_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
+        idt_set_gate64(i, (uint64_t)isr255_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
     }
 
     /* Per-vector ISR stubs */

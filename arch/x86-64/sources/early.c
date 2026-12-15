@@ -31,7 +31,9 @@
 
 /*
  * x86_cpu_enable_sse - Allow SSE/x87 in ring 0/3 (user code may use XMM).
- * Clears CR0.EM, sets CR0.MP, CR4.OSFXSR and CR4.OSXMMEXCPT.
+ * Clears CR0.EM, sets CR0.MP, CR0.NE, CR4.OSFXSR and CR4.OSXMMEXCPT.
+ * CR0.NE reports x87 errors as #MF (Linux sets it in cpu_init()); without
+ * it they went to the legacy FERR# line and no SIGFPE was ever sent.
  */
 void x86_cpu_enable_sse(void)
 {
@@ -40,7 +42,7 @@ void x86_cpu_enable_sse(void)
 
 	__asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
 	cr0 &= ~(1ULL << 2);
-	cr0 |= (1ULL << 1);
+	cr0 |= (1ULL << 1) | (1ULL << 5);
 	__asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
 
 	__asm__ volatile("mov %%cr4, %0" : "=r"(cr4));

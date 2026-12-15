@@ -33,6 +33,7 @@ enum ir0_fault_kind
 	IR0_FAULT_BREAKPOINT,     /* ARM64 BRK, x86 #BP/#DB */
 	IR0_FAULT_DOUBLE,         /* x86 #DF: never recoverable */
 	IR0_FAULT_SEGMENT_NOT_PRESENT, /* x86 #NP */
+	IR0_FAULT_MACHINE_CHECK,  /* x86 #MC, ARM64 SError: hardware, never recoverable */
 };
 
 struct ir0_fault

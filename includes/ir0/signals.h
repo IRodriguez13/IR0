@@ -125,15 +125,23 @@ _Static_assert(offsetof(struct sigaltstack, ss_size) == 16, "ss_size");
 /* Linux uapi si_code for SIGSEGV (subset). */
 #define SEGV_MAPERR   1
 #define SEGV_ACCERR   2
+#define SEGV_CPERR    10	/* control protection (CET) */
 
 /* Linux uapi si_code for the other synchronous faults (subset). */
 #define ILL_ILLOPC    1
 #define ILL_ILLOPN    2
 #define FPE_INTDIV    1
+#define FPE_FLTDIV    3
+#define FPE_FLTOVF    4
+#define FPE_FLTUND    5
+#define FPE_FLTRES    6
+#define FPE_FLTINV    7
+#define FPE_FLTUNK    14
 #define BUS_ADRALN    1
 #define BUS_ADRERR    2
 #define TRAP_BRKPT    1
 #define TRAP_TRACE    2
+#define TRAP_HWBKPT   4
 
 /* Linux uapi si_code of the senders (<= 0 come from userspace). */
 #define SI_USER       0

@@ -105,9 +105,7 @@ void early_init(void)
 void ir0_boot_port_unmask_irqs(void)
 {
 	(void)arm64_irq_backend_enable(ARM64_IRQ_PHYS_TIMER);
-#if defined(IR0_ARM64_PRODUCT_KERNEL)
 	arch_timer_periodic_arm();
-#endif
 }
 
 void syscall_init(void)

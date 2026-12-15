@@ -189,9 +189,6 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 
 #if DEBUG_BOOT
 	arm64_irq_oneshot_demo();
-
-	arm64_exc_trigger_svc();
-	klog_smoke("ARM64_SVC_RET_OK");
 #endif
 	mm_activate(arm64_mmu_kernel_root());
 

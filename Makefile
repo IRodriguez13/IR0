@@ -839,7 +839,6 @@ PLATFORM := $(PLATFORM_$(ARCH))
 include scripts/make/platform/$(PLATFORM).mk
 
 ifeq ($(ARCH),arm64)
-CFLAGS += -DIR0_ARM64_PRODUCT_KERNEL=1
 # Avoid libgcc LSE init that calls glibc __getauxval.
 CFLAGS += -mno-outline-atomics
 endif

@@ -42,7 +42,5 @@ const struct driver_boot_table ir0_boot_arch_driver_table =
 
 void ir0_boot_arch_userspace_handoff_smoke(void)
 {
-#if defined(IR0_ARM64_PRODUCT_KERNEL)
 	klog_smoke("ARM64_PRODUCT_BOOT_HANDOFF");
-#endif
 }
