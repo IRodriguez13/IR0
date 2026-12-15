@@ -5,6 +5,7 @@
 
 #include <ir0/blockdev.h>
 #include <ir0/errno.h>
+#include <ir0/mutex.h>
 #include <string.h>
 
 #define IR0_BLOCKDEV_MAX 8
@@ -12,6 +13,7 @@
 
 struct ir0_block_slot
 {
+	struct mutex io; /* one request at a time reaches the driver */
 	struct ir0_block_device dev;
 	int used;
 };
@@ -20,16 +22,23 @@ static struct ir0_block_slot ir0_block_slots[IR0_BLOCKDEV_MAX];
 static int ir0_block_slot_count;
 static dev_t ir0_block_next_id = IR0_BLOCKDEV_ID_BASE;
 
-static struct ir0_block_device *ir0_block_find(dev_t id)
+static struct ir0_block_slot *ir0_block_slot(dev_t id)
 {
 	int i;
 
 	for (i = 0; i < IR0_BLOCKDEV_MAX; i++)
 	{
 		if (ir0_block_slots[i].used && ir0_block_slots[i].dev.id == id)
-			return &ir0_block_slots[i].dev;
+			return &ir0_block_slots[i];
 	}
 	return NULL;
+}
+
+static struct ir0_block_device *ir0_block_find(dev_t id)
+{
+	struct ir0_block_slot *slot = ir0_block_slot(id);
+
+	return slot ? &slot->dev : NULL;
 }
 
 int ir0_block_register(struct ir0_block_device *dev)
@@ -64,6 +73,7 @@ int ir0_block_register(struct ir0_block_device *dev)
 
 	slot = &ir0_block_slots[free_slot];
 	slot->dev = *dev;
+	mutex_init(&slot->io);
 	if (slot->dev.id == 0)
 	{
 		slot->dev.id = ir0_block_next_id;
@@ -104,13 +114,15 @@ bool ir0_block_is_present(dev_t dev)
 static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 			int write_path)
 {
+	struct ir0_block_slot *slot = ir0_block_slot(dev);
 	struct ir0_block_device *bd;
 	uint32_t max_io;
 	uint32_t done = 0;
+	int ret = 0;
 
-	bd = ir0_block_find(dev);
-	if (!bd || !buf || count == 0)
+	if (!slot || !buf || count == 0)
 		return -EINVAL;
+	bd = &slot->dev;
 	if (write_path && !bd->ops->write)
 		return -EROFS;
 	if (write_path && (bd->info.flags & IR0_BLOCK_FLAG_READONLY))
@@ -120,12 +132,12 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 	if (max_io == 0)
 		max_io = 1;
 
+	mutex_lock(&slot->io);
 	while (done < count)
 	{
 		uint32_t chunk = count - done;
 		uint64_t chunk_lba = lba + done;
 		size_t byte_off = (size_t)done * bd->info.sector_size;
-		int ret;
 
 		if (chunk > max_io)
 			chunk = max_io;
@@ -141,10 +153,11 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 					    (uint8_t *)buf + byte_off);
 		}
 		if (ret != 0)
-			return ret;
+			break;
 		done += chunk;
 	}
-	return 0;
+	mutex_unlock(&slot->io);
+	return ret;
 }
 
 int ir0_block_read(dev_t dev, uint64_t lba, uint32_t count, void *buf)
@@ -161,13 +174,17 @@ int ir0_block_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf)
 
 int ir0_block_flush(dev_t dev)
 {
-	struct ir0_block_device *bd = ir0_block_find(dev);
+	struct ir0_block_slot *slot = ir0_block_slot(dev);
+	int ret;
 
-	if (!bd)
+	if (!slot)
 		return -ENODEV;
-	if (!bd->ops->flush)
+	if (!slot->dev.ops->flush)
 		return 0;
-	return bd->ops->flush(bd->ctx);
+	mutex_lock(&slot->io);
+	ret = slot->dev.ops->flush(slot->dev.ctx);
+	mutex_unlock(&slot->io);
+	return ret;
 }
 
 void ir0_block_flush_all(void)
