@@ -12,6 +12,7 @@
 #include "conf.h"
 
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 #define WAIT_MS 20000L
 #define PG 4096L
@@ -26,6 +27,7 @@
 #define PIPE_STREAM (2 * 1024 * 1024)
 #define GROUP_SIGNAL 40
 #define STOP_ROUNDS 2000
+#define NAME_ROUNDS 15
 #define RECORD 5000
 #define RECORD_ROUNDS 15 /* each worker: 300 KB fit the test disk */
 
@@ -943,6 +945,64 @@ int smp_create_exclusive(void)
 		return ret;
 	for (i = 0; i < MAP_ROUNDS; i++)
 		EXPECT(g_made[i], 1);
+	return CONF_PASS;
+}
+
+/*
+ * Every CPU makes files, renames them over names the others use, reads and
+ * removes them. A shared name is a whole file or no file, and at the end the
+ * directory has nothing left in it.
+ */
+static int name_round(int worker, int round)
+{
+	char own[] = "names/o0";
+	char shared[] = "names/s0";
+	char link[] = "names/l0";
+	char buf[8];
+	struct stat st;
+	long fd;
+	long r;
+
+	if (round >= NAME_ROUNDS)
+		return 0;
+	own[7] = (char)('0' + worker);
+	link[7] = (char)('0' + worker);
+	shared[7] = (char)('0' + round % 3);
+	fd = S4(SYS_openat, AT_FDCWD, own, O_CREAT | O_EXCL | O_WRONLY, 0600);
+	if (fd < 0)
+		return 60;
+	if (S3(SYS_write, fd, "whole", 5) != 5 || S1(SYS_close, fd) != 0)
+		return 61;
+	if (S5(SYS_linkat, AT_FDCWD, own, AT_FDCWD, link, 0) != 0)
+		return 62;
+	if (S4(SYS_renameat, AT_FDCWD, own, AT_FDCWD, shared) != 0)
+		return 63;
+	if (S4(SYS_newfstatat, AT_FDCWD, own, &st, 0) != -ENOENT)
+		return 64;
+	fd = S4(SYS_openat, AT_FDCWD, shared, O_RDONLY, 0);
+	if (fd < 0 && fd != -ENOENT)
+		return 65;
+	if (fd >= 0)
+	{
+		r = S3(SYS_read, fd, buf, sizeof(buf));
+		if (S1(SYS_close, fd) != 0 || r != 5)
+			return 66;
+	}
+	r = S3(SYS_unlinkat, AT_FDCWD, shared, 0);
+	if (r != 0 && r != -ENOENT)
+		return 67;
+	return S3(SYS_unlinkat, AT_FDCWD, link, 0) == 0 ? 0 : 68;
+}
+
+int smp_name_storm(void)
+{
+	int ret;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "names", 0755), 0);
+	ret = storm_run(name_round);
+	if (ret != CONF_PASS)
+		return ret;
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "names", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }
 
