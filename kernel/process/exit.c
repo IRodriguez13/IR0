@@ -57,8 +57,11 @@ __attribute__((noreturn)) void process_exit(int code)
 	if (IR0_DEBUG_WAIT)
 		klog_debug("WAIT", "CLASSIFY ZOMBIE_IRQ_SAVED_CLEARED");
 
-	/* Mark as zombie */
-	process_lifecycle_publish_exit(dying, code);
+	/*
+	 * Zombie, orphans adopted and parent told in one step: a wait4 on
+	 * another CPU never reaps a task that still has to settle its children.
+	 */
+	process_publish_exit_notify(dying, code);
 	KTM_CHECKPOINT(KTM_CP_PROCESS_EXIT);
 #if IR0_DEBUG_PROC
 	if (dying->exit_signal > 0)
@@ -67,8 +70,6 @@ __attribute__((noreturn)) void process_exit(int code)
 	}
 	paging_ir0_mm_checkpoint("exit-before", (int32_t)dying->task.pid);
 #endif
-
-	process_exit_notify(dying);
 
 	/* Remove process from scheduler - it should no longer be scheduled.
 	 * The process structure remains in memory as a zombie until reaped

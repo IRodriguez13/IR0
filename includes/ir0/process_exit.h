@@ -29,7 +29,6 @@ struct process_exit_services
 	void (*clear_console_session)(process_t *dying);
 	void (*disarm_clock_wait)(process_t *dying);
 	void (*tcp_on_exit)(process_t *dying);
-	int (*notify_signal)(int pid, int sig);
 };
 
 void process_exit_bind_services(const struct process_exit_services *ops);

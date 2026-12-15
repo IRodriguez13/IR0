@@ -61,14 +61,18 @@ Signal frame / `siginfo` setup **must** use `copy_to_user_mm`
 
 On `process_exit()` (`kernel/process/exit.c`):
 
-1. Reap the dying task’s own zombie children (`process_reap_zombies`).
-2. **`process_reparent_children`** — every live child with `ppid == dying->pid`
-   gets **`ppid = 1`** (init), Linux/Unix orphan adoption.
-3. Mark the dying task `PROCESS_ZOMBIE` until its parent (or init) `wait`s it.
-4. Notify parent (`SIGCHLD` / wait wake) then schedule away.
+`process_publish_exit_notify()` does it in one registry-lock section, so a
+`wait4` on another CPU never reaps a task that still has children to settle:
 
-Edge case: if PID 1 is missing or the dying task *is* init, orphans are detached
-with **`ppid = 0`** (no alternate subreaper). ISD/runit does not implement
+1. Mark the dying task `PROCESS_ZOMBIE` until its parent `wait`s it.
+2. **`process_reparent_children`**, once the last thread of the process ends:
+   the nearest `PR_SET_CHILD_SUBREAPER` ancestor adopts the children, zombies
+   included; otherwise init adopts the live ones and the zombies are released.
+3. Notify the parent (`SIGCHLD` / wait wake), drop the lock, put the released
+   tasks, then schedule away.
+
+Edge case: without a live PID 1, orphans are detached with **`ppid = 0`**. The
+exit of init itself is a panic, as on Linux. ISD/runit does not implement
 userspace adoption; it relies on this kernel path.
 
 ## Current Credential Semantics

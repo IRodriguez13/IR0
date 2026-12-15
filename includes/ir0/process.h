@@ -727,7 +727,6 @@ void process_restore_user_task_segments(process_t *p);
 
 __attribute__((noreturn)) void process_exit(int code);
 void process_pre_zombie_teardown(process_t *dying);
-void process_notify_parent_of_exit(process_t *dying);
 
 /*
  * process_exit_notify - Settle a task that just became a zombie (Linux
@@ -842,11 +841,12 @@ static inline int process_is_alive(const process_t *p)
 }
 
 /*
- * True when parent is blocked in wait4 and child_pid satisfies the wait target.
- * Exported for ktests; used by wake/resume/reap paths.
+ * True when @parent sleeps in a wait4 that @child satisfies. Registry lock
+ * held, as for process_wait_wake_blocked_parent(), process_group_dead() and
+ * process_lifecycle_exit_reportable().
  */
 int process_wait_child_matches_blocked_target(const process_t *parent,
-					      pid_t child_pid);
+					      const process_t *child);
 void process_wait_wake_blocked_parent(process_t *parent, process_t *child);
 
 /* Linux wait status word for a zombie (exit << 8 or WTERMSIG). */
@@ -863,18 +863,7 @@ int process_lifecycle_exit_reportable(const process_t *child);
 int process_group_dead(const process_t *p);
 int process_lifecycle_child_matches(const process_t *parent,
 				    const process_t *child, pid_t wait_pid);
-void process_lifecycle_publish_reaped(process_t *process);
 int process_lifecycle_prepare_reap(const process_t *process);
-size_t process_lifecycle_reparent(process_t *head, process_t *dying,
-				  process_t *adopter);
-/*
- * Linux forget_original_parent(), for a zombie: a child that @dying_parent
- * forked gets its pdeathsig. The other threads keep the children; with the
- * last one gone the nearest child subreaper ancestor adopts them, zombies
- * included, otherwise init adopts the live ones and the zombies are reaped.
- */
-void process_reparent_children(process_t *dying_parent);
-
 /*
  * Fatal default action for kill(2): SIGKILL always; SIGTERM/SIGHUP when not
  * caught or ignored. Returns 1 if @target is now a zombie (or self-exited).
@@ -955,7 +944,6 @@ pid_t process_get_pid(void);
 pid_t process_get_ppid(void);
 process_t *process_get_current(void);
 void process_save_user_exception_frame(void *frame);
-process_t *get_process_list(void);
 /* Arm @p's ITIMER_REAL @value ns from now (0 disarms), then every @interval ns. */
 void itimer_real_set(process_t *p, uint64_t value, uint64_t interval);
 void process_itimer_cpu_tick(process_t *p, int user_tick);
@@ -974,13 +962,13 @@ pid_t process_last_assigned_pid(void);
 unsigned long process_total_forks(void);
 void process_prepare_pid1_for_init(void);
 process_t *process_find_by_pid(pid_t pid);  /* Find process by PID */
-process_t *process_find_child_of(pid_t ppid);
+/* Linux find_task_by_vpid(): registry lock held, as long as the task is used. */
+process_t *find_task_by_vpid(pid_t pid);
 
 address_space_root_t process_mm_create_root(void);
 void process_init_fd_table(process_t *process);
 
 /* Process lifecycle management */
-void process_reap_zombies(process_t *parent); /* Reap zombie children (used by init) */
 void process_reap_zombie_child(process_t *child);
 void process_destroy(process_t *p);
 

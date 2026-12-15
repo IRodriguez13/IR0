@@ -30,7 +30,6 @@ void process_exit_bind_services(const struct process_exit_services *ops)
 		g_exit_ops.clear_console_session = 0;
 		g_exit_ops.disarm_clock_wait = 0;
 		g_exit_ops.tcp_on_exit = 0;
-		g_exit_ops.notify_signal = 0;
 		return;
 	}
 	g_exit_ops = *ops;

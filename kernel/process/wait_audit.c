@@ -26,21 +26,6 @@ void wait_exit_audit_classify_user_frame(const char *tag, process_t *p)
 #endif
 }
 
-void wait_exit_audit_process_exit(process_t *dying, process_t *parent,
-				  int parent_state_before)
-{
-#if !IR0_DEBUG_WAIT
-	(void)dying;
-	(void)parent;
-	(void)parent_state_before;
-#else
-	klog_debug_fmt("WAIT", "[WAIT_EXIT_AUDIT][process_exit] child_pid=%x child_state_before=RUNNING child_state_after=ZOMBIE parent_pid=%x parent_state_before=%llx parent_state_after=%llx parent_woken=%llx", (unsigned)((uint32_t)dying->task.pid), (unsigned)(parent ? (uint32_t)parent->task.pid : 0), (unsigned long long)(uint32_t)parent_state_before, (unsigned long long)(parent ? (uint32_t)parent->state : 0), (unsigned long long)(parent && parent_state_before == PROCESS_BLOCKED && parent->state == PROCESS_READY));
-	klog_debug("WAIT", "[WAIT_EXIT_AUDIT][process_exit] child retains task/MM until reap");
-	if (parent)
-		wait_exit_audit_classify_user_frame("parent-at-child-exit", parent);
-#endif
-}
-
 void wait_exit_audit_process_wait_block(pid_t wait_pid, int *status)
 {
 #if !IR0_DEBUG_WAIT

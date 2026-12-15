@@ -3,6 +3,14 @@
 
 #include "process_internal.h"
 
+/* The wait status of @p when it ends with @code (exit << 8, or WTERMSIG). */
+static int wait_status_word(const process_t *p, int code)
+{
+	if (p->exit_signal > 0)
+		return (p->exit_signal & 0x7f) | (p->core_dumped ? 0x80 : 0);
+	return (code & 0xff) << 8;
+}
+
 /*
  * Every exit (return, exit_group, fatal signal) publishes here. Nothing can
  * adopt the orphans of init, so its death stops the system as on Linux
@@ -12,29 +20,41 @@
  * reference go in a finish_task_switch() once it is off every CPU and
  * runqueue.
  */
-void process_lifecycle_publish_exit(process_t *process, int code)
+void process_lifecycle_publish_exit_locked(process_t *process, int code)
 {
-	char msg[48];
-
-	if (!process)
-		return;
 	process_mark_zombie(process);
 	process->exit_code = process->exit_signal == 0 ? code : 0;
 	process_task_dead(process);
+}
+
+void process_lifecycle_check_init_exit(const process_t *process, int code)
+{
+	char msg[48];
+
 	if (process->task.pid != 1)
 		return;
 	snprintf(msg, sizeof(msg), "Attempted to kill init! exitcode=0x%08x",
-		 (unsigned int)process_lifecycle_wait_status(process));
+		 (unsigned int)wait_status_word(process, code));
 	panic(msg);
+}
+
+void process_lifecycle_publish_exit(process_t *process, int code)
+{
+	uint64_t flags;
+
+	if (!process)
+		return;
+	process_lifecycle_check_init_exit(process, code);
+	flags = process_registry_lock();
+	process_lifecycle_publish_exit_locked(process, code);
+	process_registry_unlock(flags);
 }
 
 int process_lifecycle_wait_status(const process_t *child)
 {
 	if (!child)
 		return 0;
-	if (child->exit_signal > 0)
-		return (child->exit_signal & 0x7f) | (child->core_dumped ? 0x80 : 0);
-	return (child->exit_code & 0xff) << 8;
+	return wait_status_word(child, child->exit_code);
 }
 
 int process_group_dead(const process_t *p)
@@ -85,28 +105,4 @@ int process_lifecycle_prepare_reap(const process_t *process)
 	if (!process_is_zombie(process))
 		return -EBUSY;
 	return 0;
-}
-
-size_t process_lifecycle_reparent(process_t *head, process_t *dying,
-				  process_t *adopter)
-{
-	process_t *child;
-	size_t reparented = 0;
-	pid_t new_parent;
-
-	if (!dying)
-		return 0;
-	if (adopter == dying)
-		adopter = NULL;
-	new_parent = adopter ? adopter->tgid : 0;
-
-	for (child = head; child; child = child->next) {
-		if (child == dying || child == adopter ||
-		    child->ppid != dying->tgid)
-			continue;
-		child->ppid = new_parent;
-		child->parent_tid = new_parent;
-		reparented++;
-	}
-	return reparented;
 }

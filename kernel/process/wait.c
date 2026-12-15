@@ -15,40 +15,43 @@
 #include "process_internal.h"
 #include <ir0/ktm/checkpoint.h>
 
-static int process_reap_detach_zombie(process_t *child)
+/*
+ * Linux release_task(), first half: the zombie leaves the task list, so no
+ * lookup finds it. Registry lock held; process_put_released() follows once
+ * the lock is dropped. Nonzero when @p is no zombie or someone reaped it.
+ */
+static int process_release_locked(process_t *p)
 {
-	int removed;
+	int ret = process_lifecycle_prepare_reap(p);
 
-	removed = process_lifecycle_prepare_reap(child);
-	if (removed != 0)
-		return removed;
-
-	removed = process_remove_from_list(child);
-	if (removed != 0)
-		return removed;
-	process_lifecycle_publish_reaped(child);
-	return 0;
+	if (ret == 0)
+		ret = process_unlink(p);
+	if (ret == 0)
+		process_lifecycle_publish_reaped(p);
+	return ret;
 }
 
 /*
- * Linux release_task(): the zombie leaves the task list, so no lookup finds
- * it, and its registry reference goes. A wait4 reaper and an exiting thread
- * (autoreap, on its own stack) both end here. The stacks and the scheduler
- * reference go in finish_task_switch() (lifetime.c), so a release frees
- * nothing a CPU may still run on.
+ * Second half: drop the registry references of the tasks on @list. The
+ * stacks and the scheduler reference go in finish_task_switch()
+ * (lifetime.c), so this frees nothing a CPU may still run on.
  */
-static void release_task(process_t *p)
+static void process_put_released(process_t *list)
 {
-	if (process_reap_detach_zombie(p) != 0)
-		return;
-	KTM_CHECKPOINT(KTM_CP_PROCESS_REAP);
-	put_task_struct(p);
+	process_t *next;
+
+	for (; list; list = next)
+	{
+		next = list->next;
+		list->next = NULL;
+		KTM_CHECKPOINT(KTM_CP_PROCESS_REAP);
+		put_task_struct(list);
+	}
 }
 
 /* An execve(2) that waits for the threads of @dying's group to end. */
 static void process_wake_group_exec(const process_t *dying)
 {
-	uint64_t flags = process_registry_lock();
 	process_t *t;
 
 	for (t = process_list; t; t = t->next)
@@ -57,70 +60,65 @@ static void process_wake_group_exec(const process_t *dying)
 		    t->signal->group_exec_task == t)
 			wake_up_process(t);
 	}
-	process_registry_unlock(flags);
+}
+
+/* Body of process_exit_notify(); returns the tasks to put. */
+static process_t *process_exit_notify_locked(process_t *dying)
+{
+	process_t *released = process_reparent_children(dying);
+	process_t *leader = dying;
+
+	if (dying->task.pid != dying->tgid)
+	{
+		if (process_release_locked(dying) == 0)
+		{
+			dying->next = released;
+			released = dying;
+		}
+		/* The last thread out lets wait(2) report the exited leader. */
+		leader = find_task_by_vpid(dying->tgid);
+	}
+	process_wake_group_exec(dying);
+	/* Linux delay_group_leader(): the parent hears when the group is gone. */
+	if (process_lifecycle_exit_reportable(leader))
+		process_notify_parent_of_exit(leader);
+	return released;
 }
 
 void process_exit_notify(process_t *dying)
 {
-	process_t *leader;
+	process_t *released;
+	uint64_t flags;
 
 	if (!dying)
 		return;
-	process_reparent_children(dying);
-	if (dying->task.pid != dying->tgid)
-	{
-		release_task(dying);
-		process_wake_group_exec(dying);
-		/* The last thread out lets wait(2) report the exited leader. */
-		leader = process_find_by_pid(dying->tgid);
-		if (leader && process_lifecycle_exit_reportable(leader))
-			process_notify_parent_of_exit(leader);
-		return;
-	}
-	process_wake_group_exec(dying);
-	/* Linux delay_group_leader(): the parent hears when the group is gone. */
-	if (process_lifecycle_exit_reportable(dying))
-		process_notify_parent_of_exit(dying);
+	flags = process_registry_lock();
+	released = process_exit_notify_locked(dying);
+	process_registry_unlock(flags);
+	process_put_released(released);
+}
+
+void process_publish_exit_notify(process_t *dying, int code)
+{
+	process_t *released;
+	uint64_t flags;
+
+	process_lifecycle_check_init_exit(dying, code);
+	flags = process_registry_lock();
+	process_lifecycle_publish_exit_locked(dying, code);
+	released = process_exit_notify_locked(dying);
+	process_registry_unlock(flags);
+	process_put_released(released);
 }
 
 void process_reap_zombie_child(process_t *child)
 {
-	release_task(child);
-}
+	uint64_t flags = process_registry_lock();
+	int ret = process_release_locked(child);
 
-/**
- * process_reap_zombies - Automatically reap zombie children of a process
- * @parent: Parent process
- *
- * When a process exits, clean up any zombie children that were waiting for it.
- * Also used by init to periodically clean up zombies.
- */
-void process_reap_zombies(process_t *parent)
-{
-	process_t *child;
-	process_t *next;
-	
-	if (!parent)
-		return;
-	
-	child = process_list;
-	
-	while (child)
-	{
-		next = child->next;
-		
-		/* Check if this is a zombie child of the parent */
-		if (child->ppid == parent->tgid &&
-		    process_lifecycle_exit_reportable(child))
-		{
-#if DEBUG_PROCESS
-			klog_debug_fmt("KERN", "[PROCESS] Auto-reaping zombie child PID %x", (unsigned)((uint32_t)child->task.pid));
-#endif
-			process_reap_zombie_child(child);
-		}
-		
-		child = next;
-	}
+	process_registry_unlock(flags);
+	if (ret == 0)
+		process_put_released(child);
 }
 
 static int process_wait_pid_matches_child(pid_t wait_pid,
@@ -131,18 +129,11 @@ static int process_wait_pid_matches_child(pid_t wait_pid,
 }
 
 int process_wait_child_matches_blocked_target(const process_t *parent,
-					    pid_t child_pid)
+					      const process_t *child)
 {
-	process_t *child;
-
-	if (!parent || child_pid <= 0 || !process_wait_blocked(parent))
-		return 0;
-
-	child = process_find_by_pid(child_pid);
-	if (!child || child->ppid != parent->tgid)
-		return 0;
-	return process_wait_pid_matches_child(process_wait_target_pid(parent), parent,
-					      child);
+	return process_wait_blocked(parent) &&
+	       process_wait_pid_matches_child(process_wait_target_pid(parent),
+					      parent, child);
 }
 
 int process_child_wait_status_word(const process_t *child)
@@ -155,7 +146,7 @@ static int process_wait_prepare_child_wake(const process_t *parent,
 {
 	if (!parent || !child || !status_word)
 		return -EINVAL;
-	if (!process_wait_child_matches_blocked_target(parent, child->task.pid))
+	if (!process_wait_child_matches_blocked_target(parent, child))
 		return -ECHILD;
 	if (!process_lifecycle_exit_reportable(child) &&
 	    !(child->jobctl_stop_sig &&
@@ -301,9 +292,10 @@ int process_wait(pid_t pid, int *status, int options)
 			/* Linux wait_task_zombie(): the reaper inherits the CPU time. */
 			process_get_current()->cutime += zombie->utime + zombie->cutime;
 			process_get_current()->cstime += zombie->stime + zombie->cstime;
+			/* Off the list before anyone else can reap it. */
+			(void)process_release_locked(zombie);
 			process_registry_unlock(irq_flags);
-
-			process_reap_zombie_child(zombie);
+			process_put_released(zombie);
 			wait_exit_audit_process_wait_reap(reaped_pid, status_val, status);
 
 			/*
@@ -409,29 +401,12 @@ int process_wait(pid_t pid, int *status, int options)
 			return -ERESTARTSYS;
 		}
 
-		while (process_get_current()->state == PROCESS_BLOCKED)
-		{
-			/*
-			 * wait_event ordering: the condition, not just the
-			 * sleep state, ends the wait. The loop above rescans
-			 * for the zombie and the signal.
-			 */
-			if (wait_find_matching_zombie(process_get_current(), pid) ||
-			    wait_find_matching_stop(process_get_current(), pid,
-						    active_opts) ||
-			    signal_pending(process_get_current()))
-			{
-				/*
-				 * Unlike the sigsuspend/pause loops, the reap
-				 * path here does not end the sleep, so the
-				 * caller would return still marked BLOCKED.
-				 */
-				__set_current_state(PROCESS_RUNNING);
-				break;
-			}
-			schedule();
-			if (process_get_current()->state != PROCESS_BLOCKED)
-				break;
-		}
+		/*
+		 * BLOCKED was published under the registry lock with nothing
+		 * to report, so whatever ends the wait also wakes this task;
+		 * the loop scans again.
+		 */
+		schedule();
+		__set_current_state(PROCESS_RUNNING);
 	}
 }

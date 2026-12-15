@@ -282,6 +282,8 @@ _Static_assert(IR0_UCONTEXT_MCONTEXT_OFF + sizeof(struct sigcontext) ==
  * Returns: 0 on success, -1 on error
  */
 int send_signal(int pid, int signal);
+/* The same for task @t, with the registry lock held. */
+int send_signal_locked(process_t *t, int signal);
 
 /**
  * send_sig_info - Queue @sig with @info (Linux send_sig_info() and

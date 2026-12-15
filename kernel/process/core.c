@@ -82,27 +82,25 @@ pid_t process_get_ppid(void)
 	return process_get_current() ? process_get_current()->ppid : 0;
 }
 
-process_t *get_process_list(void)
-{
-	return process_list;
-}
-
-process_t *process_find_by_pid(pid_t pid)
+process_t *find_task_by_vpid(pid_t pid)
 {
 	process_t *proc;
-	uint64_t irq_flags = process_registry_lock();
 
 	for (proc = process_list; proc; proc = proc->next)
 	{
 		if (proc->task.pid == pid)
-		{
-			process_registry_unlock(irq_flags);
 			return proc;
-		}
 	}
+	return NULL;
+}
+
+process_t *process_find_by_pid(pid_t pid)
+{
+	uint64_t irq_flags = process_registry_lock();
+	process_t *proc = find_task_by_vpid(pid);
 
 	process_registry_unlock(irq_flags);
-	return NULL;
+	return proc;
 }
 
 /*

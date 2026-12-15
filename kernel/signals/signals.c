@@ -896,7 +896,7 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 	return ret;
 }
 
-static int send_signal_locked(process_t *t, int signal)
+int send_signal_locked(process_t *t, int signal)
 {
 	siginfo_t info;
 
@@ -918,11 +918,7 @@ int send_signal(int pid, int signal)
 	if (signal < 0 || signal > _NSIG)
 		return -1;
 	flags = process_registry_lock();
-	for (proc = process_list; proc; proc = proc->next)
-	{
-		if (proc->task.pid == pid)
-			break;
-	}
+	proc = find_task_by_vpid(pid);
 	/* kill(pid, 0) only asks whether the task exists. */
 	if (proc)
 		ret = signal == 0 || send_signal_locked(proc, signal) == 0 ? 0 : -1;
@@ -1126,15 +1122,17 @@ static int signal_is_fault(int sig)
 static void do_signal_stop(process_t *p, int sig)
 {
 	process_t *parent;
+	uint64_t flags = process_registry_lock();
 
 	p->jobctl_stopped = 1;
 	p->jobctl_stop_sig = sig;
-	parent = p->ppid > 0 ? process_find_by_pid(p->ppid) : NULL;
+	parent = p->ppid > 0 ? find_task_by_vpid(p->ppid) : NULL;
 	if (parent && parent->sighand &&
 	    !(parent->sighand->sa_flags[SIGCHLD] & SA_NOCLDSTOP))
-		(void)send_signal((int)parent->task.pid, SIGCHLD);
+		(void)send_signal_locked(parent, SIGCHLD);
 	if (parent)
 		process_wait_wake_blocked_parent(parent, p);
+	process_registry_unlock(flags);
 
 	for (;;)
 	{

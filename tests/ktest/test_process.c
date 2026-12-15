@@ -112,8 +112,8 @@ static void ktest_wait4_specific_scenario(void)
 
 	process_wait_blocked_set(process_get_current());
 	process_wait_target_pid_set(process_get_current(), pid_a);
-	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(), pid_b), 0);
-	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(), pid_a), 1);
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(), child_b), 0);
+	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(), process_find_by_pid(pid_a)), 1);
 	process_wait_state_clear(process_get_current());
 
 	child_a = process_find_by_pid(pid_a);
@@ -357,17 +357,17 @@ void ktest_wait4_pgrp(void)
 	process_wait_blocked_set(process_get_current());
 	process_wait_target_pid_set(process_get_current(), 0);
 	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
-							     pid_same),
+							     child_same),
 		   1);
 	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
-							     pid_other),
+							     child_other),
 		   0);
 	process_wait_target_pid_set(process_get_current(), (pid_t)(-pid_other));
 	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
-							     pid_other),
+							     child_other),
 		   1);
 	KASSERT_EQ(process_wait_child_matches_blocked_target(process_get_current(),
-							     pid_same),
+							     child_same),
 		   0);
 	process_wait_state_clear(process_get_current());
 

@@ -57,11 +57,20 @@
  * that drops its scheduler reference; queueing twice is a no-op.
  */
 void process_task_dead(process_t *p);
+/* The following five want the registry lock held. */
+int process_unlink(process_t *target);
+/* Returns the zombies it took off the list, for the caller to put. */
+process_t *process_reparent_children(process_t *dying);
+void process_notify_parent_of_exit(process_t *dying);
+void process_lifecycle_publish_exit_locked(process_t *process, int code);
+void process_lifecycle_publish_reaped(process_t *process);
+/* Nothing can adopt the orphans of init: its exit is a panic. */
+void process_lifecycle_check_init_exit(const process_t *process, int code);
+/* process_lifecycle_publish_exit() and process_exit_notify() in one step. */
+void process_publish_exit_notify(process_t *dying, int code);
 void put_task_stack(process_t *p);
 
 /* wait.c */
-void wait_exit_audit_process_exit(process_t *dying, process_t *parent,
-				  int parent_state_before);
 void wait_exit_audit_classify_user_frame(const char *tag, process_t *p);
 void wait_exit_audit_process_wait_block(pid_t wait_pid, int *status);
 void wait_exit_audit_process_wait_reap(pid_t reaped_pid, int status_val, int *status);

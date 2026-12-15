@@ -50,24 +50,6 @@ void process_registry_insert(process_t *process)
 	process_registry_unlock(irq_flags);
 }
 
-process_t *process_find_child_of(pid_t ppid)
-{
-	process_t *proc;
-	uint64_t irq_flags = process_registry_lock();
-
-	for (proc = process_list; proc; proc = proc->next)
-	{
-		if (proc->ppid == ppid &&
-		    proc->lifecycle == PROCESS_LIFECYCLE_ALIVE)
-		{
-			process_registry_unlock(irq_flags);
-			return proc;
-		}
-	}
-	process_registry_unlock(irq_flags);
-	return NULL;
-}
-
 /*
  * Is @pid taken? A task holds its pid until it is reaped, and a process
  * group or a session holds the pid of its leader while any member lives
@@ -142,31 +124,30 @@ void process_prepare_pid1_for_init(void)
 	process_registry_unlock(irq_flags);
 }
 
+int process_unlink(process_t *target)
+{
+	process_t **link;
+
+	for (link = &process_list; *link; link = &(*link)->next)
+	{
+		if (*link != target)
+			continue;
+		*link = target->next;
+		target->next = NULL;
+		return 0;
+	}
+	return -ENOENT;
+}
+
 int process_remove_from_list(process_t *target)
 {
-	process_t *scan;
-	process_t *prev;
 	uint64_t irq_flags;
+	int ret;
 
 	if (!target)
 		return -EINVAL;
 	irq_flags = process_registry_lock();
-	prev = NULL;
-	for (scan = process_list; scan; scan = scan->next)
-	{
-		if (scan != target)
-		{
-			prev = scan;
-			continue;
-		}
-		if (prev)
-			prev->next = scan->next;
-		else
-			process_list = scan->next;
-		scan->next = NULL;
-		process_registry_unlock(irq_flags);
-		return 0;
-	}
+	ret = process_unlink(target);
 	process_registry_unlock(irq_flags);
-	return -ENOENT;
+	return ret;
 }

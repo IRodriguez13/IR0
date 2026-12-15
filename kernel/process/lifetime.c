@@ -25,17 +25,11 @@ static process_t *dead_tasks;
 
 process_t *find_get_task_by_vpid(pid_t pid)
 {
-	process_t *proc;
 	uint64_t irq_flags = process_registry_lock();
+	process_t *proc = find_task_by_vpid(pid);
 
-	for (proc = process_list; proc; proc = proc->next)
-	{
-		if (proc->task.pid == pid)
-		{
-			get_task_struct(proc);
-			break;
-		}
-	}
+	if (proc)
+		get_task_struct(proc);
 	process_registry_unlock(irq_flags);
 	return proc;
 }
@@ -65,15 +59,11 @@ void put_task_stack(process_t *p)
 
 void process_task_dead(process_t *p)
 {
-	uint64_t irq_flags = process_registry_lock();
-
-	if (!p->task_dead)
-	{
-		p->task_dead = 1;
-		p->dead_next = dead_tasks;
-		dead_tasks = p;
-	}
-	process_registry_unlock(irq_flags);
+	if (p->task_dead)
+		return;
+	p->task_dead = 1;
+	p->dead_next = dead_tasks;
+	dead_tasks = p;
 }
 
 void process_free_released(void)

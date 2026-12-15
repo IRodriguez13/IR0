@@ -189,8 +189,6 @@ Header `includes/ir0/clock.h` (`drivers/timer/clock_system.c`).
 | `process_get_current()` | `includes/ir0/process.h` | 27 | KEEP (the only reader of current, D5) |
 | `process_get_pid()` / `process_get_ppid()` | `includes/ir0/process.h` | 6 / 2 | DELETE (aliases of `current_process->task.pid` / `->ppid`) |
 | `process_find_by_pid` | `includes/ir0/process.h` | 56 | KEEP (Linux `find_task_by_vpid`) |
-| `process_find_child_of` | `includes/ir0/process.h` | 2 | KEEP (wait) or PRIVATE |
-| `get_process_list` | `includes/ir0/process.h` | 2 | PRIVATE (registry iteration should be one `for_each_process`) |
 | `get_process_fd_table()` (def in `io_syscalls.c`) | `ir0/files_struct.h` | 48 | MERGE INTO `ir0_fd_get`: raw table pointer plus 38 open-coded `fd < 0 || fd >= MAX_FDS_PER_PROCESS || !in_use` checks in 17 files (`socket_syscalls.c` 6, `fs_meta.c` 5, `fs_path_syscalls.c` 4, ...) |
 | `ir0_fd_get` / `ir0_fd_put` | `ir0/fd_get.h` | 8 / 11 | KEEP (Linux `fdget`/`fdput`); it is the one validated lookup |
 | `ir0_fd_install_product` | `ir0/fd_install.h` | 0 | DELETE |

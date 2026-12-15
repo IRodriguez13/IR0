@@ -98,11 +98,6 @@ static void product_tcp_on_exit(process_t *dying)
 #endif
 }
 
-static int product_notify_signal(int pid, int sig)
-{
-	return send_signal(pid, sig);
-}
-
 void process_exit_bind_product(void)
 {
 	static const struct process_exit_services ops = {
@@ -115,7 +110,6 @@ void process_exit_bind_product(void)
 		.clear_console_session = product_clear_console_session,
 		.disarm_clock_wait = product_disarm_clock,
 		.tcp_on_exit = product_tcp_on_exit,
-		.notify_signal = product_notify_signal,
 	};
 
 	process_exit_bind_services(&ops);
