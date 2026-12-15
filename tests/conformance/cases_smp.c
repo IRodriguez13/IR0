@@ -377,11 +377,13 @@ int smp_first_touch_race(void)
 #define MAP_ROUNDS 150
 #define MAP_PAGES 8
 
-struct map_storm
+struct storm
 {
 	volatile int next_worker;
 	volatile int done;
 	unsigned long mask;
+	/* 0, or the exit status that says what went wrong */
+	int (*round)(int worker, int round);
 };
 
 static int map_round(int worker, int round)
@@ -428,9 +430,9 @@ static int map_round(int worker, int round)
 	return S2(SYS_munmap, pages, MAP_PAGES * PG) == 0 ? 0 : 29;
 }
 
-static int map_worker(void *arg)
+static int storm_thread(void *arg)
 {
-	struct map_storm *m = arg;
+	struct storm *m = arg;
 	int worker = __atomic_fetch_add(&m->next_worker, 1, __ATOMIC_ACQ_REL);
 	int cpu = -1;
 	int round;
@@ -447,7 +449,7 @@ static int map_worker(void *arg)
 		rt_exit(10);
 	for (round = 0; round < MAP_ROUNDS; round++)
 	{
-		ret = map_round(worker, round);
+		ret = m->round(worker, round);
 		if (ret != 0)
 			rt_exit(ret);
 	}
@@ -456,10 +458,11 @@ static int map_worker(void *arg)
 		rt_sleep_ms(1000);
 }
 
-int smp_mmap_storm(void)
+/* @round in a thread on each CPU, MAP_ROUNDS times, in one process. */
+static int storm_run(int (*round)(int worker, int round))
 {
 	static char stacks[MAP_WORKERS][16384] __attribute__((aligned(16)));
-	struct map_storm m = { .mask = online_mask() };
+	struct storm m = { .mask = online_mask(), .round = round };
 	int status = 0;
 	long pid;
 	int a;
@@ -475,11 +478,155 @@ int smp_mmap_storm(void)
 		{
 			if (rt_clone_fn(THREAD_FLAGS,
 					stacks[i] + sizeof(stacks[i]),
-					map_worker, &m) < 0)
+					storm_thread, &m) < 0)
 				rt_exit(2);
 		}
 		rt_exit(spin_until(&m.done, MAP_WORKERS, WAIT_MS) != 0 ? 3 : 0);
 	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+int smp_mmap_storm(void)
+{
+	return storm_run(map_round);
+}
+
+/*
+ * Threads on every CPU open, duplicate and close in one descriptor table.
+ * Each pipe returns the bytes its thread wrote, so no descriptor was given
+ * twice; and STORM_FD, which all of them replace, use and close, names a
+ * live eventfd or nothing.
+ */
+#define STORM_FD 60
+
+static int fd_round(int worker, int round)
+{
+	int tag = worker * MAP_ROUNDS + round + 1;
+	uint64_t v = 1;
+	int got = 0;
+	int p[2];
+	long e;
+	long d;
+	long r;
+
+	if (S2(SYS_pipe2, p, 0) != 0)
+		return 20;
+	d = S1(SYS_dup, p[0]);
+	if (d < 0 || S1(SYS_close, p[0]) != 0)
+		return 21;
+	if (S3(SYS_write, p[1], &tag, sizeof(tag)) != sizeof(tag) ||
+	    S3(SYS_read, d, &got, sizeof(got)) != sizeof(got) || got != tag)
+		return 22;
+	e = S2(SYS_eventfd2, 0, O_NONBLOCK);
+	if (e < 0 || S3(SYS_dup3, e, STORM_FD, 0) != STORM_FD)
+		return 23;
+	r = S3(SYS_write, STORM_FD, &v, sizeof(v));
+	if (r != sizeof(v) && r != -EBADF)
+		return 24;
+	r = S3(SYS_read, STORM_FD, &v, sizeof(v));
+	if (r != sizeof(v) && r != -EBADF && r != -EAGAIN)
+		return 25;
+	r = S1(SYS_close, STORM_FD);
+	if (r != 0 && r != -EBADF)
+		return 26;
+	if (S1(SYS_close, e) != 0 || S1(SYS_close, p[1]) != 0)
+		return 27;
+	/* The last writer is gone: end of file, not a wait. */
+	if (S3(SYS_read, d, &got, sizeof(got)) != 0)
+		return 28;
+	return S1(SYS_close, d) == 0 ? 0 : 29;
+}
+
+int smp_fd_storm(void)
+{
+	return storm_run(fd_round);
+}
+
+/*
+ * A pipe between CPUs: a byte that goes back and forth loses no wakeup, and
+ * a stream arrives whole and in order, then ends.
+ */
+#define PIPE_TURNS 2000
+#define PIPE_STREAM (2 * 1024 * 1024)
+
+static unsigned char stream_byte(long at)
+{
+	return (unsigned char)(at * 7 + (at >> 8));
+}
+
+static int pipe_peer(int in, int out)
+{
+	static unsigned char buf[5000];
+	long at = 0;
+	char c;
+	long r;
+	int i;
+
+	for (i = 0; i < PIPE_TURNS; i++)
+	{
+		if (S3(SYS_read, in, &c, 1) != 1 || S3(SYS_write, out, &c, 1) != 1)
+			return 3;
+	}
+	while (at < PIPE_STREAM)
+	{
+		long n = 1 + at % (long)sizeof(buf);
+
+		if (n > PIPE_STREAM - at)
+			n = PIPE_STREAM - at;
+		for (i = 0; i < n; i++)
+			buf[i] = stream_byte(at + i);
+		r = S3(SYS_write, out, buf, n);
+		if (r != n)
+			return 4;
+		at += r;
+	}
+	return 0;
+}
+
+int smp_pipe_between_cpus(void)
+{
+	static unsigned char buf[4096];
+	int status = 0;
+	int to[2];
+	int from[2];
+	long at = 0;
+	long pid;
+	long r;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	EXPECT(S2(SYS_pipe2, to, 0), 0);
+	EXPECT(S2(SYS_pipe2, from, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S1(SYS_close, from[0]);
+		rt_exit(pin(b) != 0 ? 2 : pipe_peer(to[0], from[1]));
+	}
+	EXPECT(S1(SYS_close, from[1]), 0);
+	EXPECT(pin(a), 0);
+	for (i = 0; i < PIPE_TURNS; i++)
+	{
+		char c = (char)i;
+		char back = 0;
+
+		CHECK(S3(SYS_write, to[1], &c, 1) == 1);
+		CHECK(S3(SYS_read, from[0], &back, 1) == 1);
+		CHECK(back == c);
+	}
+	while ((r = S3(SYS_read, from[0], buf, sizeof(buf))) > 0)
+	{
+		for (i = 0; i < r; i++)
+			CHECK(buf[i] == stream_byte(at + i));
+		at += r;
+	}
+	EXPECT(r, 0);
+	EXPECT(at, PIPE_STREAM);
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, 0);
 	return CONF_PASS;
