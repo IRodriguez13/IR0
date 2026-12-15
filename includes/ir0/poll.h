@@ -35,6 +35,13 @@
 #define POLLMSG    0x0400
 #define POLLRDHUP  0x2000
 
+/*
+ * Kernel-only (Linux POLL_BUSY_LOOP): the fd changes without a wake, as a
+ * socket fed by a polled NIC, so a waiter must look again on the next tick.
+ * Never reported to userspace.
+ */
+#define POLL_BUSY_LOOP 0x8000
+
 /* Readable / writable as poll reports them (Linux EPOLLIN | EPOLLRDNORM). */
 #define POLL_READABLE (POLLIN | POLLRDNORM)
 #define POLL_WRITABLE (POLLOUT | POLLWRNORM)
@@ -45,14 +52,11 @@ struct pollfd {
 	short revents;
 };
 
-/* Re-check poll/select waiters after an fd became ready. */
+/*
+ * An fd changed (data, room, hang-up, error): wake every task waiting in
+ * poll, select, epoll or a blocking fd operation to look again. Safe from
+ * interrupt context; never schedules.
+ */
 void poll_wake_check(void);
-
-/* Called from timer IRQ: wake poll waiters without scheduling. */
-int poll_wake_check_nosched(void);
-
-/* Exit: drop the poll/select entry of a task killed while it slept. */
-struct process;
-void poll_purge_waiters_for_process(struct process *proc);
 
 #endif

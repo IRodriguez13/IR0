@@ -193,7 +193,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 	if (signal_pending(process_get_current()))
 	  return total > 0 ? (int64_t)total : -ERESTARTSYS;
 	{
-	  int64_t sleep_ret = syscall_sleep_ms_locked(20);
+	  int64_t sleep_ret = fd_wait_event(fd, POLLOUT, 0);
 
 	  if (sleep_ret < 0)
 	    return total > 0 ? (int64_t)total : sleep_ret;
@@ -442,7 +442,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
 	  if (signal_pending(process_get_current()))
 	    return -ERESTARTSYS;
 	  {
-	    int64_t sleep_ret = syscall_sleep_ms_locked(20);
+	    int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 	    if (sleep_ret < 0)
 	      return sleep_ret;
@@ -476,7 +476,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
 	  if (signal_pending(process_get_current()))
 	    return -ERESTARTSYS;
 	  {
-	    int64_t sleep_ret = syscall_sleep_ms_locked(20);
+	    int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 	    if (sleep_ret < 0)
 	      return sleep_ret;
@@ -503,7 +503,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
 	    if (signal_pending(process_get_current()))
 	      return -ERESTARTSYS;
 	    {
-	      int64_t sleep_ret = syscall_sleep_ms_locked(20);
+	      int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 	      if (sleep_ret < 0)
 	        return sleep_ret;
@@ -551,8 +551,23 @@ int64_t sys_read(int fd, void *buf, size_t count)
     return ir0_eventfd_read((struct ir0_eventfd *)fd_table[fd].vfs_file, buf, count,
 			    (fd_table[fd].flags & O_NONBLOCK) != 0);
   if (fd_table[fd].is_timerfd && fd_table[fd].vfs_file)
-    return ir0_timerfd_read((struct ir0_timerfd *)fd_table[fd].vfs_file, buf, count,
-			    (fd_table[fd].flags & O_NONBLOCK) != 0);
+  {
+    struct ir0_timerfd *t = (struct ir0_timerfd *)fd_table[fd].vfs_file;
+    int nb = (fd_table[fd].flags & O_NONBLOCK) != 0;
+
+    /* Linux timerfd_read(): a blocking read waits for the next expiry. */
+    for (;;)
+    {
+      int64_t n = ir0_timerfd_read(t, buf, count);
+      int64_t w;
+
+      if (n != -EAGAIN || nb)
+	return n;
+      w = fd_wait_event(fd, POLLIN, 0);
+      if (w < 0)
+	return w;
+    }
+  }
 
   /* AF_UNIX/TCP stream sockets: read(2) → sock_stream_recv (blocking). */
   if (fd_table[fd].is_socket && fd_table[fd].vfs_file &&
@@ -576,7 +591,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
       if (signal_pending(process_get_current()))
 	return -ERESTARTSYS;
       {
-	int64_t sleep_ret = syscall_sleep_ms_locked(20);
+	int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 	if (sleep_ret < 0)
 	  return sleep_ret;

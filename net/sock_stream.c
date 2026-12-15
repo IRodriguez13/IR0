@@ -336,6 +336,9 @@ unsigned int sock_stream_poll(struct sock_stream *s)
 		mask |= POLL_READABLE;
 	if (sock_stream_writable(s))
 		mask |= POLL_WRITABLE;
+	/* AF_INET traffic arrives only when the stack polls the NIC. */
+	if (s->family == IR0_AF_INET)
+		mask |= POLL_BUSY_LOOP;
 	return mask;
 }
 

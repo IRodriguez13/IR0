@@ -282,7 +282,7 @@ static void evdev_wake(struct input_handler *handler)
 	{
 		return;
 	}
-	(void)poll_wake_check_nosched();
+	poll_wake_check();
 	for (minor = 0; minor < EVDEV_MINORS; minor++)
 	{
 		if (minors & (1u << minor))
@@ -366,7 +366,7 @@ static void evdev_disconnect(struct input_handle *handle)
 	evdev_table[evdev->minor] = NULL;
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	/* Readers wake to -ENODEV. */
-	(void)poll_wake_check_nosched();
+	poll_wake_check();
 	evdev_put(evdev);
 }
 
@@ -976,7 +976,7 @@ static int evdev_revoke(struct evdev_client *c)
 	c->revoked = 1;
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	(void)evdev_ungrab(c);
-	(void)poll_wake_check_nosched();
+	poll_wake_check();
 	return 0;
 }
 

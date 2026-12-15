@@ -314,7 +314,7 @@ int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
 		return ret;
 	*seq_out = isn + 1;
 	*ack_out = peer_ack;
-	(void)poll_wake_check_nosched();
+	poll_wake_check();
 	return 0;
 }
 

@@ -63,7 +63,7 @@ void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 		tcp_wire_pending.peer_ack = seq + 1;
 		tcp_wire_pending.peer_window = window ? window : 8192;
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);
-		(void)poll_wake_check_nosched();
+		poll_wake_check();
 		return;
 	}
 	if (tcp_wire_out.active && tcp_wire_out.local_port == dest_port &&
@@ -124,7 +124,7 @@ void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 			if (print_sack)
 				klog_smoke("F8_TCP_WIRE_SACK_OK");
 			if (wake)
-				(void)poll_wake_check_nosched();
+				poll_wake_check();
 		}
 		return;
 	}

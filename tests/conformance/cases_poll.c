@@ -18,6 +18,8 @@
 #include <sys/epoll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/timerfd.h>
+#include <string.h>
 #include <time.h>
 
 #define WAIT_MS 5000L
@@ -244,5 +246,166 @@ int epoll_pipe_hup_wakeup(void)
 	CHECK(ev.events == (EPOLLIN | EPOLLHUP));
 	EXPECT(S1(SYS_close, fd[0]), 0);
 	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Round trips between two tasks over @a (parent's end) and @b (child's).
+ * The waiter sleeps in poll (@use_poll) or in a blocking read; Linux wakes
+ * it when the byte lands, so 200 round trips take a few milliseconds. A
+ * kernel that rescans on the tick or sleeps between checks pays a tick or
+ * more per hop.
+ */
+#define PINGPONG_ROUNDS 200
+#define PINGPONG_MAX_MS 400L
+
+static int pingpong(int a_rd, int a_wr, int b_rd, int b_wr, int use_poll)
+{
+	struct pollfd p;
+	char c = 'x';
+	long pid;
+	long t0;
+	long r;
+	int status;
+	int i;
+
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		for (i = 0; i < PINGPONG_ROUNDS; i++)
+		{
+			if (use_poll)
+			{
+				p.fd = b_rd;
+				p.events = POLLIN;
+				if (poll_ms(&p, 1, -1) != 1)
+					rt_exit(2);
+			}
+			if (S3(SYS_read, b_rd, &c, 1) != 1 ||
+			    S3(SYS_write, b_wr, &c, 1) != 1)
+				rt_exit(1);
+		}
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	t0 = rt_now_ms();
+	for (i = 0; i < PINGPONG_ROUNDS; i++)
+	{
+		EXPECT(S3(SYS_write, a_wr, &c, 1), 1);
+		if (use_poll)
+		{
+			p.fd = a_rd;
+			p.events = POLLIN;
+			EXPECT(poll_ms(&p, 1, -1), 1);
+		}
+		EXPECT(S3(SYS_read, a_rd, &c, 1), 1);
+	}
+	r = rt_now_ms() - t0;
+	rt_diag("round_trips_ms", r);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(status == 0);
+	CHECK(r < PINGPONG_MAX_MS);
+	return CONF_PASS;
+}
+
+/* poll wakes a pipe reader when the byte is written, not on a later tick. */
+int poll_pipe_latency(void)
+{
+	int ab[2];
+	int ba[2];
+	long r;
+
+	OK(r, S2(SYS_pipe2, ab, 0));
+	OK(r, S2(SYS_pipe2, ba, 0));
+	if (pingpong(ba[0], ab[1], ab[0], ba[1], 1) != CONF_PASS)
+		return CONF_FAIL;
+	S1(SYS_close, ab[0]);
+	S1(SYS_close, ab[1]);
+	S1(SYS_close, ba[0]);
+	S1(SYS_close, ba[1]);
+	return CONF_PASS;
+}
+
+/* A blocking read and poll on a unix socket wake when data arrives. */
+int socket_read_latency(void)
+{
+	int sv[2];
+	long r;
+
+	OK(r, S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv));
+	if (pingpong(sv[0], sv[0], sv[1], sv[1], 0) != CONF_PASS)
+		return CONF_FAIL;
+	if (pingpong(sv[0], sv[0], sv[1], sv[1], 1) != CONF_PASS)
+		return CONF_FAIL;
+	S1(SYS_close, sv[0]);
+	S1(SYS_close, sv[1]);
+	return CONF_PASS;
+}
+
+/* epoll_wait wakes when the byte is written, not on its next rescan. */
+int epoll_latency(void)
+{
+	struct epoll_event ev;
+	char c = 'x';
+	int ab[2];
+	int ba[2];
+	long ep;
+	long pid;
+	long t0;
+	long r;
+	int status;
+	int i;
+
+	OK(r, S2(SYS_pipe2, ab, 0));
+	OK(r, S2(SYS_pipe2, ba, 0));
+	OK(ep, S1(SYS_epoll_create1, 0));
+	ev.events = EPOLLIN;
+	ev.data.u64 = 1;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, ba[0], &ev), 0);
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		for (i = 0; i < PINGPONG_ROUNDS; i++)
+			if (S3(SYS_read, ab[0], &c, 1) != 1 ||
+			    S3(SYS_write, ba[1], &c, 1) != 1)
+				rt_exit(1);
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	t0 = rt_now_ms();
+	for (i = 0; i < PINGPONG_ROUNDS; i++)
+	{
+		EXPECT(S3(SYS_write, ab[1], &c, 1), 1);
+		EXPECT(S6(SYS_epoll_pwait, ep, &ev, 1, -1, 0, 8), 1);
+		EXPECT(S3(SYS_read, ba[0], &c, 1), 1);
+	}
+	r = rt_now_ms() - t0;
+	rt_diag("round_trips_ms", r);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(status == 0);
+	CHECK(r < PINGPONG_MAX_MS);
+	return CONF_PASS;
+}
+
+/* A blocking read of a timerfd sleeps until the expiry (Linux timerfd_read). */
+int timerfd_blocking_read(void)
+{
+	struct itimerspec its;
+	unsigned long long n = 0;
+	long tfd;
+	long t0;
+	long r;
+
+	OK(tfd, S2(SYS_timerfd_create, CLOCK_MONOTONIC, 0));
+	memset(&its, 0, sizeof(its));
+	its.it_value.tv_nsec = 30 * 1000000L;
+	EXPECT(S4(SYS_timerfd_settime, tfd, 0, &its, 0), 0);
+	t0 = rt_now_ms();
+	EXPECT(S3(SYS_read, tfd, &n, sizeof(n)), (long)sizeof(n));
+	r = rt_now_ms() - t0;
+	rt_diag("waited_ms", r);
+	CHECK(n == 1);
+	CHECK(r >= 29 && r < 1000);
+	EXPECT(S1(SYS_close, tfd), 0);
 	return CONF_PASS;
 }

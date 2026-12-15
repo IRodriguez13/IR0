@@ -73,7 +73,7 @@ static void kbd_queue(char c)
 	}
 	kbd_ring[kbd_head] = c;
 	kbd_head = next;
-	(void)poll_wake_check_nosched();
+	poll_wake_check();
 	if (ir0_cmdline_tty_smoke_enabled() && !ascii_tag &&
 	    (unsigned char)c >= ' ')
 	{

@@ -27,10 +27,10 @@ void ktm_invariant_process(const process_t *p, const char *tag)
 	}
 
 	klog_debug_fmt("KTM",
-		       "[KTM][PROC] tag=%s pid=%x state=%llx poll_waiter=%llx",
+		       "[KTM][PROC] tag=%s pid=%x state=%llx wait_entries=%llx",
 		       tag ? tag : "?", (unsigned)(uint32_t)p->task.pid,
 		       (unsigned long long)(uint64_t)p->state,
-		       (unsigned long long)(uint64_t)(uintptr_t)p->poll_waiter);
+		       (unsigned long long)(uint64_t)(uintptr_t)p->wait_entries);
 }
 
 #endif /* IR0_KERNEL_TESTS */

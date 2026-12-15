@@ -24,7 +24,7 @@ struct process_exit_services
 	void (*clear_child_tid)(process_t *dying);
 	void (*purge_console_waiters)(process_t *dying);
 	void (*purge_pipe_waiters)(process_t *dying);
-	void (*purge_poll_waiters)(process_t *dying);
+	void (*purge_wait_queues)(process_t *dying);
 	void (*purge_ipc_waiters)(process_t *dying);
 	void (*clear_console_session)(process_t *dying);
 	void (*disarm_clock_wait)(process_t *dying);

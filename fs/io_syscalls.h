@@ -42,6 +42,22 @@ int64_t syscall_sleep_ms_locked(uint64_t ms);
  */
 unsigned int fd_poll_mask(process_t *proc, int fd);
 
+/*
+ * poll_wait_fds - Linux do_poll(): sleep until one of @fds has revents,
+ * @expire (uptime ms, (uint64_t)-1 for none) passes or a signal arrives.
+ * @epoll drops closed fds instead of reporting POLLNVAL. Returns the ready
+ * count, 0 at the deadline, or -EINTR.
+ */
+int poll_wait_fds(struct pollfd *fds, unsigned int nfds, uint64_t expire,
+                  int epoll);
+
+/*
+ * fd_wait_event - Block until @fd has one of @events (or POLLERR/POLLHUP,
+ * or is closed) or @expire (uptime ms, 0 for none) passes. Returns 0 (the
+ * caller retries its operation) or -ERESTARTSYS for a signal.
+ */
+int64_t fd_wait_event(int fd, unsigned int events, uint64_t expire);
+
 int64_t sys_close(int fd);
 int64_t sys_lseek(int fd, off_t offset, int whence);
 int64_t sys_dup(int oldfd);

@@ -8,6 +8,7 @@
  */
 #include "devfs_internal.h"
 #include <ir0/tty.h>
+#include <ir0/poll.h>
 
 struct pty_pair g_ptys[DEVFS_PTY_MAX];
 devfs_node_t dev_pts_nodes[DEVFS_PTY_MAX];
@@ -114,6 +115,7 @@ void devfs_pty_master_release_vfs(const void *vfs_file)
 	p->master_open = 0;
 	p->locked = 0;
 	p->slave_open = p->slave_refs > 0;
+	poll_wake_check();
 }
 
 void devfs_pty_master_dup_vfs(const void *vfs_file)
@@ -203,6 +205,8 @@ static int pty_ring_push(struct pty_ring *r, const char *src, size_t n)
 		r->count++;
 	}
 	irq_restore(irq_flags);
+	if (i > 0)
+		poll_wake_check();
 	return (int)i;
 }
 
@@ -226,6 +230,7 @@ static int pty_ring_push_all(struct pty_ring *r, const char *src, size_t n)
 		r->count++;
 	}
 	irq_restore(irq_flags);
+	poll_wake_check();
 	return 1;
 }
 
@@ -247,6 +252,8 @@ int pty_ring_pop(struct pty_ring *r, char *dst, size_t n)
 		r->count--;
 	}
 	irq_restore(irq_flags);
+	if (i > 0)
+		poll_wake_check();
 	return (int)i;
 }
 
@@ -343,9 +350,14 @@ static int64_t pty_master_write_pair(struct pty_pair *p, const void *buf,
 {
 	if (!p || !buf)
 		return -EFAULT;
+	int64_t n;
+
 	pty_termios_ensure(p);
-	return (int64_t)tty_receive_buf(&pty_tty_driver, (int)(p - g_ptys),
-					(const char *)buf, count);
+	n = (int64_t)tty_receive_buf(&pty_tty_driver, (int)(p - g_ptys),
+				     (const char *)buf, count);
+	/* A canonical line may have completed for a slave reader. */
+	poll_wake_check();
+	return n;
 }
 
 int64_t devfs_pty_master_read(const void *vfs_file, void *buf, size_t count)
@@ -597,6 +609,7 @@ static int64_t dev_pts_close(devfs_entry_t *entry)
 	if (p->slave_refs > 0)
 		p->slave_refs--;
 	p->slave_open = p->slave_refs > 0;
+	poll_wake_check();
 	return 0;
 }
 

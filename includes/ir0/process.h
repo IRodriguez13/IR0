@@ -302,8 +302,9 @@ typedef struct process
 	 */
 	int16_t oom_score_adj;
 	
-	/* Poll: waiter activo mientras el proceso está bloqueado en poll() */
-	void *poll_waiter;
+	/* Wait-queue entries this task has queued (<ir0/wait.h>). */
+	struct wait_queue_entry *wait_entries;
+
 	/* Wakes the task at the deadline of a timed wait (clock_wait.h). */
 	struct timer_list sleep_timer;
 

@@ -183,6 +183,8 @@ int process_signals_clone(process_t *dst, const process_t *src,
 	/* Linux: interval timers are not inherited by the child. */
 	timer_setup(&dst->it_real_timer, NULL);
 	dst->it_real_interval_ns = 0;
+	/* The child waits on nothing yet: the parent's queued entries stay its own. */
+	dst->wait_entries = NULL;
 	dst->it_virt_value_ms = 0;
 	dst->it_virt_interval_ms = 0;
 	dst->it_prof_value_ms = 0;

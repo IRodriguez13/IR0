@@ -21,7 +21,6 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/loadavg.h>
 #include <ir0/percpu.h>
-#include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/rtc.h>
 #include <ir0/sched.h>
@@ -194,7 +193,6 @@ void clock_tick(void)
 
 	/* Sleeps, ITIMER_REAL and every other kernel timer now due. */
 	run_timers(ktime_get_ns());
-	(void)poll_wake_check_nosched();
 
 	/* The quantum ran out: preempt on the way out of the interrupt. */
 	if (++quantum_ticks >= CLOCK_QUANTUM_TICKS)

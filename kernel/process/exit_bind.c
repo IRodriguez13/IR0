@@ -8,6 +8,7 @@
  */
 
 #include "process_internal.h"
+#include <ir0/wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>
 #include <ir0/poll.h>
@@ -56,9 +57,9 @@ static void product_purge_pipe(process_t *dying)
 	pipe_purge_waiters_for_process(dying);
 }
 
-static void product_purge_poll(process_t *dying)
+static void product_purge_wait_queues(process_t *dying)
 {
-	poll_purge_waiters_for_process(dying);
+	wait_queue_purge_task(dying);
 }
 
 static void product_purge_ipc(process_t *dying)
@@ -109,7 +110,7 @@ void process_exit_bind_product(void)
 		.clear_child_tid = product_clear_child_tid,
 		.purge_console_waiters = product_purge_console,
 		.purge_pipe_waiters = product_purge_pipe,
-		.purge_poll_waiters = product_purge_poll,
+		.purge_wait_queues = product_purge_wait_queues,
 		.purge_ipc_waiters = product_purge_ipc,
 		.clear_console_session = product_clear_console_session,
 		.disarm_clock_wait = product_disarm_clock,

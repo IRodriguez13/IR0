@@ -17,6 +17,7 @@
 #include "syscalls_glue.h"
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
+#include <ir0/wait.h>
 #include <ir0/console.h>
 #include <ir0/devfs.h>
 #include <ir0/sched.h>
@@ -48,120 +49,14 @@ static int64_t sys_pipe_install(int pipefd[2], int flags);
 /* poll(2): wait for events on fds; blocks until one is ready or the timeout. */
 
 /*
- * A task blocked in poll, ppoll, select or pselect6 (Linux poll_wqueues):
- * the entry lives on the sleeper's kernel stack for the length of the
- * wait, so any number of tasks can block. The timer tick and every
- * producer walk the list (poll_wake_do()), from IRQ or task context; the
- * list is changed and walked only with IRQs off, so a walk never sees a
- * half-linked entry nor one whose stack frame is gone. That is the same
- * single-CPU contract the fixed table had (PREEMPT_NONE,
- * smp-scheduler-design.md D10). Exit drops the entry of a task killed
- * off-CPU (poll_purge_waiters_for_process()).
+ * Every task blocked in poll, select, epoll_wait or a blocking fd operation
+ * sleeps on this queue (Linux poll_wqueues). Linux keeps one queue per
+ * object; one shared queue keeps the same no-lost-wakeup contract (queue,
+ * BLOCKED, test, sleep) at the price of waking every poller on each event.
+ * Producers call poll_wake_check() after changing an object; a timed wait
+ * arms its deadline on the task's timer.
  */
-struct poll_waiter {
-  struct poll_waiter *next;
-  process_t *proc;
-  unsigned int nfds;
-  struct pollfd *kfds;
-  uint64_t timeout_expire;
-  int woken;
-  int ready_count;
-};
-
-static struct poll_waiter *poll_waiters;
-
-static int poll_wake_do(void);
-
-/* Take @w off the list if it is still on it. */
-static void poll_waiter_unlink(struct poll_waiter *w)
-{
-	struct poll_waiter **link;
-	unsigned long irq_flags;
-
-	irq_flags = irq_save();
-	for (link = &poll_waiters; *link; link = &(*link)->next)
-	{
-		if (*link != w)
-			continue;
-		*link = w->next;
-		break;
-	}
-	w->next = NULL;
-	irq_restore(irq_flags);
-}
-
-/*
- * Sleep until one of @kfds is ready, @expire passes or a signal arrives.
- * Fills the revents of @kfds; returns the ready count, 0 on timeout or
- * -EINTR.
- */
-static int poll_wait_kernel(struct pollfd *kfds, unsigned int nfds,
-			    uint64_t expire)
-{
-	struct poll_waiter w;
-	process_t *self = process_get_current();
-	unsigned long irq_flags;
-	int ready;
-
-	w.proc = self;
-	w.nfds = nfds;
-	w.kfds = kfds;
-	w.timeout_expire = expire;
-	w.woken = 0;
-	w.ready_count = 0;
-	irq_flags = irq_save();
-	w.next = poll_waiters;
-	poll_waiters = &w;
-	self->poll_waiter = &w;
-	irq_restore(irq_flags);
-	set_current_state(PROCESS_BLOCKED);
-
-	/*
-	 * Close the check-to-sleep race. Data may become ready after the
-	 * caller's first check but before PROCESS_BLOCKED is visible to the
-	 * producer; that producer then observes a running task and has
-	 * nothing to wake. Rechecking once the entry and the blocked state
-	 * are both published gives the Linux wait-queue no-lost-wakeup
-	 * contract.
-	 */
-	(void)poll_wake_do();
-
-	while (self->state == PROCESS_BLOCKED && !signal_pending(self))
-		schedule();
-	__set_current_state(PROCESS_RUNNING);
-
-	process_restore_user_task_segments(self);
-	poll_waiter_unlink(&w);
-	self->poll_waiter = NULL;
-	ready = w.ready_count;
-
-	if (ready == 0 && signal_pending(self))
-		return -EINTR;
-	return ready;
-}
-
-void poll_purge_waiters_for_process(process_t *proc)
-{
-	struct poll_waiter **link;
-	unsigned long irq_flags;
-
-	if (!proc)
-		return;
-
-	irq_flags = irq_save();
-	link = &poll_waiters;
-	while (*link)
-	{
-		if ((*link)->proc != proc)
-		{
-			link = &(*link)->next;
-			continue;
-		}
-		*link = (*link)->next;
-	}
-	proc->poll_waiter = NULL;
-	irq_restore(irq_flags);
-}
+static wait_queue_head_t poll_wq = WAIT_QUEUE_HEAD_INIT;
 
 /*
  * syscall_sleep_ms_locked - Block the current task for @ms between polls of
@@ -218,8 +113,13 @@ static unsigned int fd_entry_poll(fd_entry_t *e, int fd, pid_t pid)
       if (fd_entry_devfs_node(e)->fops->poll(e->vfs_file))
         mask |= POLL_READABLE;
     }
-    else if (devfs_fd_can_read(e->dev_device_id, pid))
-      mask |= POLL_READABLE;
+    else
+    {
+      /* A node without a poll of its own has no wake: poll it per tick. */
+      mask |= POLL_BUSY_LOOP;
+      if (devfs_fd_can_read(e->dev_device_id, pid))
+        mask |= POLL_READABLE;
+    }
     if ((e->flags & O_ACCMODE) != O_RDONLY)
       mask |= POLL_WRITABLE;
     return mask;
@@ -230,7 +130,7 @@ static unsigned int fd_entry_poll(fd_entry_t *e, int fd, pid_t pid)
     return sock_stream_poll((struct sock_stream *)e->vfs_file);
   if (e->is_socket && e->vfs_file && sock_icmp_is(e->vfs_file))
     return (sock_icmp_poll_readable((struct sock_icmp *)e->vfs_file) ?
-            POLL_READABLE : 0) | POLL_WRITABLE;
+            POLL_READABLE : 0) | POLL_WRITABLE | POLL_BUSY_LOOP;
   if (e->is_eventfd && e->vfs_file)
   {
     if (ir0_eventfd_poll_readable((struct ir0_eventfd *)e->vfs_file))
@@ -262,9 +162,12 @@ unsigned int fd_poll_mask(process_t *proc, int fd)
 /*
  * Linux do_pollfd(): revents are the requested events that hold plus
  * POLLERR and POLLHUP, which are always reported; a closed fd is POLLNVAL
- * and a negative one is skipped. Returns how many entries have revents.
+ * (dropped for epoll, whose closed watches Linux removes) and a negative
+ * one is skipped. Sets *@busy when an fd asked to be polled again
+ * (POLL_BUSY_LOOP). Returns how many entries have revents.
  */
-static int poll_check_ready_for(process_t *proc, struct pollfd *fds, unsigned int nfds)
+static int poll_check_ready_for(process_t *proc, struct pollfd *fds,
+                                unsigned int nfds, int epoll, int *busy)
 {
   int count = 0;
   unsigned int i;
@@ -277,7 +180,15 @@ static int poll_check_ready_for(process_t *proc, struct pollfd *fds, unsigned in
     if (fds[i].fd < 0)
       continue;
     mask = fd_poll_mask(proc, fds[i].fd);
-    if (!(mask & POLLNVAL))
+    if (mask & POLL_BUSY_LOOP)
+    {
+      if (busy)
+        *busy = 1;
+      mask &= ~POLL_BUSY_LOOP;
+    }
+    if (mask & POLLNVAL)
+      mask = epoll ? 0 : POLLNVAL;
+    else
       mask &= (unsigned int)(unsigned short)fds[i].events | POLLERR | POLLHUP;
     fds[i].revents = (short)mask;
     if (mask)
@@ -288,7 +199,74 @@ static int poll_check_ready_for(process_t *proc, struct pollfd *fds, unsigned in
 
 static int poll_check_ready(struct pollfd *fds, unsigned int nfds)
 {
-  return poll_check_ready_for(process_get_current(), fds, nfds);
+  return poll_check_ready_for(process_get_current(), fds, nfds, 0, NULL);
+}
+
+int poll_wait_fds(struct pollfd *fds, unsigned int nfds, uint64_t expire,
+                  int epoll)
+{
+  process_t *self = process_get_current();
+  struct wait_queue_entry we;
+  int ready;
+
+  if (!self)
+    return -ESRCH;
+  init_waitqueue_entry(&we, self);
+  add_wait_queue(&poll_wq, &we);
+  for (;;)
+  {
+    uint64_t now;
+    int busy = 0;
+
+    set_current_state(PROCESS_BLOCKED);
+    ready = poll_check_ready_for(self, fds, nfds, epoll, &busy);
+    if (ready > 0 || signal_pending(self))
+      break;
+    now = clock_get_uptime_milliseconds();
+    if (expire != (uint64_t)-1 && now >= expire)
+      break;
+    /*
+     * A busy-polled fd changes without a wake (its producer is polled,
+     * not interrupt driven): look again on the next tick.
+     */
+    if (busy)
+      ir0_clock_wait_arm(self, expire < now + 1 ? expire : now + 1);
+    else if (expire != (uint64_t)-1)
+      ir0_clock_wait_arm(self, expire);
+    schedule();
+    ir0_clock_wait_disarm(self);
+  }
+  __set_current_state(PROCESS_RUNNING);
+  remove_wait_queue(&poll_wq, &we);
+  process_restore_user_task_segments(self);
+  if (ready == 0 && signal_pending(self))
+    return -EINTR;
+  return ready;
+}
+
+int64_t fd_wait_event(int fd, unsigned int events, uint64_t expire)
+{
+  struct pollfd p;
+  int ret;
+
+  if (!expire)
+    expire = (uint64_t)-1;
+  /*
+   * A busy-polled fd only changes when its operation polls the producer
+   * (the NIC): give the caller one tick, then let it retry.
+   */
+  if (fd_poll_mask(NULL, fd) & POLL_BUSY_LOOP)
+  {
+    uint64_t tick = clock_get_uptime_milliseconds() + 1;
+
+    if (expire > tick)
+      expire = tick;
+  }
+  p.fd = fd;
+  p.events = (short)events;
+  p.revents = 0;
+  ret = poll_wait_fds(&p, 1, expire, 0);
+  return ret < 0 ? -ERESTARTSYS : 0;
 }
 
 int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
@@ -349,7 +327,7 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
   uint64_t now = clock_get_uptime_milliseconds();
   uint64_t expire = (timeout_ms < 0) ? (uint64_t)-1 : (now + (uint64_t)timeout_ms);
 
-  ready = poll_wait_kernel(kfds, nfds, expire);
+  ready = poll_wait_fds(kfds, nfds, expire, 0);
   if (ready >= 0 &&
       copy_to_user(user_fds, kfds, nfds * sizeof(struct pollfd)) != 0)
     ready = -EFAULT;
@@ -588,7 +566,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     if (signal_pending(process_get_current()))
       return -EINTR;
 
-	ready = poll_wait_kernel(pfds, npoll, expire);
+	ready = poll_wait_fds(pfds, npoll, expire, 0);
 	if (ready < 0)
 		return ready;
 	if (ready > 0)
@@ -678,41 +656,9 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
   return ret;
 }
 
-static int poll_wake_do(void)
-{
-  uint64_t now = clock_get_uptime_milliseconds();
-  unsigned long irq_flags;
-  struct poll_waiter *w;
-  int woke = 0;
-
-  irq_flags = irq_save();
-  for (w = poll_waiters; w; w = w->next) {
-    int ready = poll_check_ready_for(w->proc, w->kfds, w->nfds);
-    int timeout = (w->timeout_expire != (uint64_t)-1 && now >= w->timeout_expire);
-    if (ready > 0 || timeout) {
-      w->ready_count = ready;
-      w->woken = 1;
-      wake_up_process(w->proc);
-      woke = 1;
-    }
-  }
-  irq_restore(irq_flags);
-  return woke;
-}
-
-int poll_wake_check_nosched(void)
-{
-	return poll_wake_do();
-}
-
 void poll_wake_check(void)
 {
-  /*
-   * Do not call schedule() here. A switch inside connect never resumed the
-   * producer for its setup write. poll_wake_do() promotes a blocked waiter
-   * and sets the resched flag; syscall exit and IRQ return call schedule().
-   */
-	(void)poll_wake_do();
+  wake_up(&poll_wq);
 }
 
 /*
@@ -967,6 +913,7 @@ void pipe_wake_all(pipe_t *pipe)
 		wake_up_process(sleeper);
 	}
 	ir0_spin_unlock_irqrestore(&pipe_waiters_lock, irq_flags);
+	poll_wake_check();
 }
 
 void pipe_purge_waiters_for_process(process_t *proc)

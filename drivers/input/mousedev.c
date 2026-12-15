@@ -153,7 +153,7 @@ static void mousedev_wake(struct input_handler *handler)
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
 	if (!notify)
 		return;
-	(void)poll_wake_check_nosched();
+	poll_wake_check();
 	io_async_notify_device(MOUSEDEV_DEVICE_ID);
 	io_async_notify_device(MOUSEDEV_LEGACY_ID);
 }

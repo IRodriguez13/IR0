@@ -2030,8 +2030,10 @@ def check_sched_ready_owner():
 # Every lock carries its D8 level (smp-scheduler-design.md, P7): a lock
 # defined without IR0_SPINLOCK_INIT() gets level 0, the big kernel lock, and
 # the lock-order checker would accept it under any other lock.
+# File-scope definitions only: a struct member (indented) takes its level
+# from the struct's initializer, as wait_queue_head's from WAIT_QUEUE_HEAD_INIT.
 SPINLOCK_LEVEL_RE = re.compile(
-    r"^[ \t]*(?:static[ \t]+)?ir0_spinlock_t[ \t]+\w+[ \t]*"
+    r"^(?:static[ \t]+)?ir0_spinlock_t[ \t]+\w+[ \t]*"
     r"(?!=[ \t]*IR0_SPINLOCK_INIT\()[;=]", re.M)
 
 
@@ -2052,7 +2054,8 @@ def _spinlock_level_self_test() -> list[str]:
         ("static ir0_spinlock_t a_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);\n"
          "extern ir0_spinlock_t b_lock;\n"
          "/* static ir0_spinlock_t c_lock; */\n"
-         "\tir0_spinlock_t *p;\n", []),
+         "\tir0_spinlock_t *p;\n"
+         "\tir0_spinlock_t member;\n", []),
     )
     failures = []
     for text, expected in cases:

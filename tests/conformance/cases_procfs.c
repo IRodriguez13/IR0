@@ -466,6 +466,7 @@ int procfs_loadavg_runqueue(void)
 	rt_sleep_ms(10600);
 	OK(n, slurp("/proc/loadavg"));
 	l1 = parse_centi(g_buf, 0);
+	rt_diag("load1_spinning_centi=", l1);
 	for (i = 0; i < LOAD_SPINNERS; i++)
 	{
 		(void)S2(SYS_kill, pids[i], SIGKILL);
@@ -483,6 +484,8 @@ int procfs_loadavg_runqueue(void)
 		rt_sleep_ms(i == 0 ? 10600 : 5300);
 		OK(n, slurp("/proc/loadavg"));
 		l2 = parse_centi(g_buf, 0);
+		/* One line per window: the runner stops a guest silent for 40 s. */
+		rt_diag("load1_centi=", l2);
 	}
 	rt_diag("load1_windows=", i);
 	rt_diag("load1_before_x100=", l0);

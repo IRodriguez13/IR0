@@ -387,7 +387,7 @@ static ssize_t unix_dgram_send(int fd, struct sock_stream *ss,
 		if (signal_pending(process_get_current()))
 			return -EINTR;
 		{
-			int64_t sleep_ret = syscall_sleep_ms_locked(20);
+			int64_t sleep_ret = fd_wait_event(fd, POLLOUT, 0);
 
 			if (sleep_ret < 0)
 				return sleep_ret;
@@ -770,7 +770,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 			if (signal_pending(process_get_current()))
 				return -EINTR;
 			{
-				int64_t sleep_ret = syscall_sleep_ms_locked(20);
+				int64_t sleep_ret = fd_wait_event(fd, POLLIN, deadline);
 
 				if (sleep_ret < 0)
 					return sleep_ret;
@@ -827,7 +827,7 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 				return -EINTR;
 			}
 			{
-				int64_t sleep_ret = syscall_sleep_ms_locked(20);
+				int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 				if (sleep_ret < 0)
 				{
@@ -1054,7 +1054,7 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 		net_stack_poll();
 #endif
 		{
-			int64_t sleep_ret = syscall_sleep_ms_locked(20);
+			int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 			if (sleep_ret < 0)
 				return sleep_ret;
@@ -1456,7 +1456,7 @@ static ssize_t unix_dgram_recvmsg(int fd, struct sock_stream *ss,
 			break;
 		}
 		{
-			int64_t sleep_ret = syscall_sleep_ms_locked(20);
+			int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 			if (sleep_ret < 0)
 			{
@@ -1747,7 +1747,7 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 			if (signal_pending(process_get_current()))
 				return -EINTR;
 			{
-				int64_t sleep_ret = syscall_sleep_ms_locked(20);
+				int64_t sleep_ret = fd_wait_event(fd, POLLIN, 0);
 
 				if (sleep_ret < 0)
 					return sleep_ret;

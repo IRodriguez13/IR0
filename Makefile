@@ -528,6 +528,7 @@ KERNEL_OBJS = \
 	sched/core.o \
     sched/idle.o \
     sched/loadavg.o \
+    sched/wait.o \
     sched/switch/context_switch.o \
     $(CONSOLE_BACKEND_OBJ)
 

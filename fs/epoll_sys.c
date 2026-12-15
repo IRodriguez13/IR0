@@ -72,7 +72,7 @@ static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
 
 	for (i = 0; i < nfds; i++)
 	{
-		unsigned int mask = fd_poll_mask(NULL, fds[i].fd);
+		unsigned int mask = fd_poll_mask(NULL, fds[i].fd) & ~POLL_BUSY_LOOP;
 
 		if (mask & POLLNVAL)
 			mask = 0;
@@ -373,28 +373,20 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	expire = (timeout < 0) ? (uint64_t)-1
 			       : (clock_get_uptime_milliseconds() + (uint64_t)timeout);
 
-	for (;;)
+	ready = epoll_check_ready(pfds, nfds);
+	if (ready == 0 && timeout != 0)
 	{
-		ready = epoll_check_ready(pfds, nfds);
-		if (ready > 0 || timeout == 0)
-			break;
-		if (timeout >= 0 && expire != (uint64_t)-1 &&
-		    clock_get_uptime_milliseconds() >= expire)
-			break;
 		if (signal_pending_set(process_get_current()) != 0)
 		{
 			epoll_wait_leave(ep);
 			return -EINTR;
 		}
+		/* Linux ep_poll(): a signal ends the wait with EINTR, never a restart. */
+		ready = poll_wait_fds(pfds, nfds, expire, 1);
+		if (ready < 0)
 		{
-			int64_t ret = syscall_sleep_ms_locked(50);
-
-			if (ret < 0)
-			{
-				epoll_wait_leave(ep);
-				/* Linux ep_poll(): EINTR, never a restart. */
-				return ret == -ERESTARTSYS ? -EINTR : ret;
-			}
+			epoll_wait_leave(ep);
+			return -EINTR;
 		}
 	}
 
