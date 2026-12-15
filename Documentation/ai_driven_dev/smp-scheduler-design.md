@@ -383,6 +383,16 @@ pending do not take the big lock; syscalls still do, so kernel code of two
 tasks does not run at once until S6. Proof: the `smp_*` conformance cases
 (`tests/conformance/cases_smp.c`) under `QEMU_SMP=4`.
 
+S6 status: in progress. The big lock is optional per entry: `schedule()`
+takes it back only for a task that held it (`task_t::big_lock`). Without it
+run the page faults on anonymous memory and the calls listed in
+`syscall_runs_unlocked()` (`kernel/entry/syscall_dispatch.c`); a call joins
+the list when everything it reaches has a lock of its own. Locks in place:
+the registry lock for exit, reaping and calls that name another task,
+`task_lock()`, `mmap_lock`, `futex_lock`, the epoll mutex, `vfs_fs_op_lock`.
+Still under the big lock: file descriptors and open files, pipes, the page
+cache, swap, reclaim, signal delivery, net and the drivers.
+
 ## 4. Readiness rows
 
 `scripts/smp_entry_gate/smp_readiness.tsv` rows and the stage that pays them:
