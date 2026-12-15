@@ -15,6 +15,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/context.h>
+#include <ir0/entry.h>
 #include <ir0/context_backend.h>
 #include <ir0/oops.h>
 #include <ir0/process.h>
@@ -41,6 +42,7 @@ void ret_from_fork(task_t *last, void (*fn)(void))
 	p = process_get_current();
 	if (!p)
 		panic("ret_from_fork: no current process");
+	ret_from_fork_to_user();
 	switch_to_user_task(&p->task);
 }
 

@@ -24,6 +24,7 @@
 #include <ir0/process.h>
 #include <ir0/process_domains.h>
 #include <ir0/clone.h>
+#include <ir0/coredump.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/spinlock.h>
@@ -696,6 +697,33 @@ static void signal_wake(process_t *t, int sig)
 	signal_trace(SIGNAL_TRACE_WAKE, t, sig, 0, 0, 0);
 }
 
+void signal_kill_thread(process_t *t)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&sigqueue_lock);
+
+	t->signal_pending |= SIGNAL_MASK(SIGKILL);
+	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
+	signal_wake(t, SIGKILL);
+}
+
+/*
+ * Linux sig_fatal() in complete_signal(): @sig, taken by @t, ends its group
+ * now. A Core-action signal does not: @t dumps its own core first. Neither
+ * does a signal a sigwait asks for (real_blocked), nor any but SIGKILL on a
+ * stopped task, which keeps it pending until SIGCONT.
+ */
+static int sig_fatal(const process_t *t, int sig)
+{
+	void (*handler)(int) = t->sighand->handlers[sig];
+
+	if (sig == SIGKILL)
+		return 1;
+	return handler == SIG_DFL && !signal_default_ignored(sig) &&
+	       !signal_default_stops(sig) && !sig_kernel_coredump(sig) &&
+	       !(t->signal_ignored & SIGNAL_MASK(sig)) &&
+	       !(t->real_blocked & SIGNAL_MASK(sig)) && !t->jobctl_stopped;
+}
+
 /*
  * Linux complete_signal(): the thread that takes a signal sent to @t's
  * group. @t itself when it does not block @sig, otherwise another live
@@ -720,7 +748,13 @@ static process_t *signal_pick_thread(process_t *t, int sig)
 	return NULL;
 }
 
-int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
+/*
+ * Linux __send_signal_locked() and complete_signal(). Registry lock held: it
+ * keeps @t and its thread group in place, also for an interrupt handler
+ * that runs while another CPU forks or reaps.
+ */
+static int __send_sig_info(int sig, const siginfo_t *info, process_t *t,
+			   int group)
 {
 	struct sigpending_user *spare = NULL;
 	struct sigqueue *q;
@@ -764,16 +798,9 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 	if (sig_ignored(t, sig))
 		return 0;
 
-	/*
-	 * Default-fatal: zombieize immediately. Do not promote BLOCKED→READY
-	 * first (that raced schedule into a half-dead task → #UD on iret).
-	 */
-	if (process_signal_is_default_fatal(t, sig) &&
-	    process_signal_default_kill(t, sig))
-	{
-		resched_curr();
+	/* Linux ignore_signals(): nobody ends a kernel thread by a signal. */
+	if (t->mode == KERNEL_MODE && sig_fatal(t, sig))
 		return 0;
-	}
 
 	list = group ? &t->signal->shared_queue : &t->sigqueue;
 	set = group ? &t->signal->shared_pending : &t->signal_pending;
@@ -828,11 +855,34 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
 	if (spare)
 		kfree(spare);
 
-	if (group)
+	if (group || (t->signal_mask & bit))
 		t = signal_pick_thread(t, sig);
-	if (t)
+	if (!t)
+		return 0;
+	if (sig_fatal(t, sig))
+		signal_group_kill(t, sig);
+	else
 		signal_wake(t, sig);
 	return 0;
+}
+
+int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
+{
+	uint64_t flags = process_registry_lock();
+	int ret = __send_sig_info(sig, info, t, group);
+
+	process_registry_unlock(flags);
+	return ret;
+}
+
+static int send_signal_locked(process_t *t, int signal)
+{
+	siginfo_t info;
+
+	memset(&info, 0, sizeof(info));
+	info.si_signo = signal;
+	info.si_code = SI_KERNEL;
+	return __send_sig_info(signal, &info, t, 1);
 }
 
 /**
@@ -840,43 +890,44 @@ int send_sig_info(int sig, const siginfo_t *info, process_t *t, int group)
  */
 int send_signal(int pid, int signal)
 {
-	siginfo_t info;
 	process_t *proc;
+	uint64_t flags;
+	int ret = -1;
 
 	if (signal < 0 || signal > _NSIG)
 		return -1;
-	proc = process_find_by_pid(pid);
-	if (!proc)
-		return -1;
-	/*
-	 * kill(pid, 0): existence probe only (Linux). Must not set pending,
-	 * wake blocked tasks, or run default-fatal teardown.
-	 */
-	if (signal == 0)
-		return 0;
-
-	memset(&info, 0, sizeof(info));
-	info.si_signo = signal;
-	info.si_code = SI_KERNEL;
-	return send_sig_info(signal, &info, proc, 1) == 0 ? 0 : -1;
+	flags = process_registry_lock();
+	for (proc = process_list; proc; proc = proc->next)
+	{
+		if (proc->task.pid == pid)
+			break;
+	}
+	/* kill(pid, 0) only asks whether the task exists. */
+	if (proc)
+		ret = signal == 0 || send_signal_locked(proc, signal) == 0 ? 0 : -1;
+	process_registry_unlock(flags);
+	return ret;
 }
 
 int send_signal_pgrp(int32_t pgid, int signal)
 {
 	process_t *p;
+	uint64_t flags;
 	int n = 0;
 
 	if (pgid <= 0 || signal < 0 || signal > _NSIG)
 		return 0;
 
+	flags = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 	{
 		/* One delivery per process: its threads share the pgid. */
 		if ((int32_t)p->pgid != pgid || p->task.pid != p->tgid)
 			continue;
-		if (send_signal((int)p->task.pid, signal) == 0)
+		if (signal == 0 || send_signal_locked(p, signal) == 0)
 			n++;
 	}
+	process_registry_unlock(flags);
 	return n;
 }
 
@@ -1081,13 +1132,20 @@ static void do_signal_stop(process_t *p, int sig)
 	p->jobctl_stopped = 0;
 }
 
+void exit_if_killed(void)
+{
+	process_t *p = process_get_current();
+
+	if (signal_pending_set(p) & SIGNAL_MASK(SIGKILL))
+		signal_exit_current(SIGKILL);
+}
+
 static int get_signal(process_t *p, siginfo_t *info)
 {
 	size_t i;
 	int sig;
 
-	if (signal_pending_set(p) & SIGNAL_MASK(SIGKILL))
-		signal_exit_current(SIGKILL);
+	exit_if_killed();
 
 	if (signal_pending_set(p) & SIGNAL_MASK(SIGSTOP))
 	{

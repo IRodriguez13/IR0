@@ -51,10 +51,6 @@
 #include <fs/io_syscalls.h>
 #include <ir0/ipc.h>
 
-/* Global PID/process-list ownership; distinct from per-process object state. */
-uint64_t process_registry_lock(void);
-void process_registry_unlock(uint64_t irq_flags);
-
 /* lifetime.c */
 /*
  * Linux TASK_DEAD: @p never runs again. Queue it for the finish_task_switch()

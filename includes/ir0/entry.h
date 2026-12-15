@@ -39,7 +39,15 @@ void irqentry_exit_to_user_mode(void *frame);
 void user_exception_enter(void);
 
 /*
- * user_exception_exit - The exception handler is done and the ISA returns
- * straight to user mode: release the big lock.
+ * user_exception_exit - The exception handler is done: the same exit work
+ * as after an interrupt (Linux irqentry_exit()). A signal raised while the
+ * fault was handled, the OOM killer's included, is delivered here and not at
+ * the next tick. @frame is the exception's; IRQs are masked on return.
  */
-void user_exception_exit(void);
+void user_exception_exit(void *frame);
+
+/*
+ * ret_from_fork_to_user - First return to user mode of a new task: one that
+ * was killed before it ever ran ends here.
+ */
+void ret_from_fork_to_user(void);

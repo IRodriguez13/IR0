@@ -71,6 +71,14 @@ struct signal_struct
 	int refcount;
 	uint64_t shared_pending;
 	struct sigqueue *shared_queue;
+	/*
+	 * The group is exiting (Linux SIGNAL_GROUP_EXIT): its first fatal
+	 * signal, or the exit_group(2) code when @group_exit_sig is 0. Every
+	 * thread has SIGKILL pending and reports this, not its own end.
+	 */
+	int group_exit;
+	int group_exit_sig;
+	int group_exit_code;
 };
 
 
@@ -718,6 +726,14 @@ void process_notify_parent_of_exit(process_t *dying);
 void process_exit_notify(process_t *dying);
 
 /*
+ * Linux tasklist_lock: process_list and the links between its tasks. Taken
+ * with interrupts masked, because handlers walk the list too (a signal from
+ * the terminal or a timer, the load average).
+ */
+uint64_t process_registry_lock(void);
+void process_registry_unlock(uint64_t irq_flags);
+
+/*
  * Task lifetime (Linux get_task_struct() / put_task_struct()). The last
  * put frees the process_t, on whichever CPU drops it.
  */
@@ -849,8 +865,6 @@ void process_reparent_children(process_t *dying_parent);
  * Fatal default action for kill(2): SIGKILL always; SIGTERM/SIGHUP when not
  * caught or ignored. Returns 1 if @target is now a zombie (or self-exited).
  */
-int process_signal_is_default_fatal(process_t *p, int sig);
-int process_signal_default_kill(process_t *target, int signal);
 
 /*
  * The task's /proc/<pid>/exe name becomes a copy of @path (NULL: none).

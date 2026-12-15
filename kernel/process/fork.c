@@ -184,8 +184,11 @@ static int fork_attach_pending_child(process_t *child, process_t *parent)
 
 	process_registry_insert(child);
 
-	process_set_sched_state(child, PROCESS_BLOCKED);
 	/*
+	 * READY but not queued, as sched_fork() left it (Linux TASK_NEW): no
+	 * wakeup starts it, only wake_up_new_task(). A signal stays pending
+	 * until the child first runs.
+	 *
 	 * The slot owns a reference until the wake (Linux holds the new task
 	 * across wake_up_new_task() the same way): a kill and a sibling
 	 * thread's wait4 may release the child before the parent's fork exit.

@@ -334,8 +334,18 @@ void signal_exit_current(int sig) __attribute__((noreturn));
  */
 void make_task_dead(int sig) __attribute__((noreturn));
 
-/* End every other thread of @p's group (Linux zap_other_threads()). */
-void signal_zap_other_threads(process_t *p);
+/*
+ * signal_group_kill - @sig ends @p's whole group (Linux complete_signal()):
+ * SIGKILL becomes pending on every thread and each one exits by itself on
+ * its way back to user mode. Registry lock held.
+ */
+void signal_group_kill(process_t *p, int sig);
+/* The current task dies here if SIGKILL is pending; its group's end counts. */
+void exit_if_killed(void);
+/* SIGKILL pending on @t alone, awake to notice it. */
+void signal_kill_thread(process_t *t);
+/* exit_group(2): the current task's group ends with @code (Linux). */
+void do_group_exit(int code) __attribute__((noreturn));
 
 struct ir0_fault;
 

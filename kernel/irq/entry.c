@@ -83,7 +83,13 @@ void user_exception_enter(void)
 	lock_kernel();
 }
 
-void user_exception_exit(void)
+void user_exception_exit(void *frame)
 {
+	irqentry_exit_to_user_mode(frame);
 	unlock_kernel();
+}
+
+void ret_from_fork_to_user(void)
+{
+	exit_if_killed();
 }

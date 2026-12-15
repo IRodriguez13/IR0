@@ -310,21 +310,24 @@ void ktest_kill_sigterm_wait_status(void)
 	KASSERT_EQ(WTERMSIG(status), SIGTERM);
 	KASSERT(process_find_by_pid(pid) == NULL);
 
-	/* send_signal must wake a blocked target; default-fatal may zombie. */
+	/*
+	 * A fatal signal does not end the target: it leaves SIGKILL pending and
+	 * wakes it to die by itself. A kernel thread ignores it.
+	 */
 	pid = spawn_kernel(ktest_wait4_child_entry, "sigterm_wake");
 	KASSERT_GT(pid, 0);
 	child = process_find_by_pid(pid);
 	KASSERT(child != NULL);
 	process_set_sched_state(child, PROCESS_BLOCKED);
 	KASSERT_EQ(send_signal(pid, SIGTERM), 0);
-	KASSERT(child->state == PROCESS_READY || child->state == PROCESS_ZOMBIE);
-	if (child->state == PROCESS_READY)
-		KASSERT(signal_pending_set(child) & SIGNAL_MASK(SIGTERM));
-	if (child->state != PROCESS_ZOMBIE)
-	{
-		process_lifecycle_publish_exit(child, 0);
-		sched_remove(child);
-	}
+	KASSERT_EQ((int)child->state, (int)PROCESS_BLOCKED);
+	child->mode = USER_MODE;
+	KASSERT_EQ(send_signal(pid, SIGTERM), 0);
+	child->mode = KERNEL_MODE;
+	KASSERT_EQ((int)child->state, (int)PROCESS_READY);
+	KASSERT(signal_pending_set(child) & SIGNAL_MASK(SIGKILL));
+	process_lifecycle_publish_exit(child, 0);
+	sched_remove(child);
 	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
 	KTEST_END();
 }

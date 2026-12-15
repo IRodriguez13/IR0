@@ -17,6 +17,8 @@
 #include <ir0/oom.h>
 #include <ir0/atomic.h>
 #include <ir0/reclaim.h>
+#include <ir0/sched.h>
+#include <ir0/signals.h>
 #include <ir0/process.h>
 #include <ir0/pmm.h>
 #include <ir0/percpu.h>
@@ -82,11 +84,7 @@ static int oom_kill_process(struct process *victim, const char *reason)
                     reason ? reason : "unknown");
     atomic64_add(1, &oom_kills);
 
-    /*
-     * send_signal() owns default-fatal delivery: for a foreign task it tears
-     * the address space down and leaves a zombie for the parent; for the
-     * current task it never returns from process_exit().
-     */
+    /* The victim frees its memory itself, on its way back to user mode. */
     if (send_signal(pid, SIGKILL) != 0)
     {
         atomic64_sub(1, &oom_kills);
@@ -100,25 +98,38 @@ static int oom_out_of_memory(struct process *origin, const char *reason)
     struct ir0_oom_candidate candidate;
     struct ir0_oom_candidate best;
     process_t *process;
-    unsigned long flags;
+    uint64_t flags;
     uint64_t total;
     int found = 0;
-    int pid;
+    int rc;
 
     if (test_and_set_bit_lock(0, &oom_scan_active))
         return -EBUSY;
 
     total = (uint64_t)pmm_total_frames();
-    flags = irq_save();
+    flags = process_registry_lock();
     for (process = process_list; process; process = process->next)
     {
+        /*
+         * Linux oom_evaluate_task(): a victim that has not freed its memory
+         * yet is waited for, not joined by a second one.
+         */
+        if (process->mm && process->mode == USER_MODE &&
+            process_is_alive(process) &&
+            (signal_pending_set(process) & SIGNAL_MASK(SIGKILL)))
+        {
+            process_registry_unlock(flags);
+            clear_bit_unlock(0, &oom_scan_active);
+            resched_curr();
+            return 0;
+        }
         oom_candidate_project(process, &candidate);
         if (!oom_candidate_better(&candidate, found ? &best : NULL, total))
             continue;
         best = candidate;
         found = 1;
     }
-    irq_restore(flags);
+    process_registry_unlock(flags);
     if (!found)
     {
         klog_info_fmt("OOM",
@@ -129,35 +140,12 @@ static int oom_out_of_memory(struct process *origin, const char *reason)
         return -ESRCH;
     }
 
-    /*
-     * Re-resolve by PID instead of keeping the pointer: the election ran with
-     * IRQs disabled, and the victim may have been reaped while we unlocked.
-     */
-    pid = (int)best.pid;
-    process = process_find_by_pid(pid);
-    if (!process)
-    {
-        clear_bit_unlock(0, &oom_scan_active);
-        return -ESRCH;
-    }
-
-    /*
-     * Killing current never returns. Release the election guard first so the
-     * global OOM path is not left permanently disabled after this task exits.
-     * Foreign victims complete teardown synchronously on today's UP kernel;
-     * keep the guard held through that teardown to prevent double selection.
-     */
-    if (process == process_get_current())
-    {
-        clear_bit_unlock(0, &oom_scan_active);
-        return oom_kill_process(process, reason);
-    }
-    {
-        int rc = oom_kill_process(process, reason);
-
-        clear_bit_unlock(0, &oom_scan_active);
-        return rc;
-    }
+    process = find_get_task_by_vpid((pid_t)best.pid);
+    rc = process ? oom_kill_process(process, reason) : -ESRCH;
+    if (process)
+        put_task_struct(process);
+    clear_bit_unlock(0, &oom_scan_active);
+    return rc;
 }
 
 int oom_handle_alloc_failure(struct process *current, const char *site)

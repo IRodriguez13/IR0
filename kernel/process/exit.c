@@ -48,6 +48,12 @@ __attribute__((noreturn)) void process_exit(int code)
 		for (;;)
 			cpu_idle();
 	}
+	/* Linux do_group_exit(): the group's end is the one wait(2) reports. */
+	if (dying->signal && dying->signal->group_exit)
+	{
+		dying->exit_signal = dying->signal->group_exit_sig;
+		code = dying->signal->group_exit_code;
+	}
 	process_pre_zombie_teardown(dying);
 	if (IR0_DEBUG_WAIT)
 		klog_debug("WAIT", "CLASSIFY ZOMBIE_IRQ_SAVED_CLEARED");

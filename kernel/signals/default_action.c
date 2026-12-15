@@ -13,97 +13,73 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/coredump.h>
-#include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
-#include <ir0/ktm/klog.h>
-
-int process_signal_is_default_fatal(process_t *p, int sig)
-{
-	void (*handler)(int);
-
-	if (!p)
-		return 0;
-	if (sig == SIGKILL)
-		return 1;
-	/*
-	 * Signals whose default action is Term in signal(7) and that are
-	 * killed here at send time when neither caught, ignored nor blocked.
-	 * The task ends WIFSIGNALED with that signal, as on Linux; SIGPIPE is
-	 * the one write(2) raises on a pipe or FIFO with no reader (pipe(7)).
-	 * Core-action signals stay pending: the target dumps its own core in
-	 * get_signal() (Linux do_coredump() runs in the dying task). The
-	 * remaining Term signals are applied by get_signal() too.
-	 */
-	if (sig != SIGTERM && sig != SIGHUP && sig != SIGINT &&
-	    sig != SIGUSR1 && sig != SIGUSR2 && sig != SIGALRM &&
-	    sig != SIGPIPE)
-		return 0;
-	if (p->signal_ignored & SIGNAL_MASK(sig))
-		return 0;
-	/*
-	 * A blocked signal stays pending (Linux): not fatal until unblocked.
-	 * Nor is one rt_sigtimedwait waits for (real_blocked): it takes it.
-	 */
-	if ((p->signal_mask | p->real_blocked) & SIGNAL_MASK(sig))
-		return 0;
-	handler = p->sighand->handlers[sig];
-	if (handler && handler != SIG_DFL && handler != SIG_IGN)
-		return 0;
-	return 1;
-}
-
-static void signal_kill_one(process_t *dying, int sig)
-{
-	process_pre_zombie_teardown(dying);
-
-	dying->signal_pending &= ~SIGNAL_MASK(sig);
-	dying->exit_signal = sig;
-	process_lifecycle_publish_exit(dying, 0);
-	sched_remove(dying);
-
-#if IR0_DEBUG_PROC
-	klog_debug_fmt("SIGNAL", "[SIGTERM_AUDIT] process_signal_default_kill pid=%x sig=%x wait_status=%x", (unsigned)((uint32_t)dying->task.pid), (unsigned)((uint32_t)sig), (unsigned)((uint32_t)process_child_wait_status_word(dying)));
-#endif
-
-	process_exit_notify(dying);
-}
 
 /*
- * signal_zap_other_threads - End every other thread of @p's group (Linux
- * zap_other_threads()): a fatal signal and exit_group(2) take the whole
- * process. The caller's own thread, when it is one of them, gets SIGKILL
- * pending and dies on its way back to user mode.
+ * Every other thread of @p's group dies on its own way back to user mode
+ * (Linux zap_other_threads()): SIGKILL becomes pending and ends its sleep.
+ * Nobody tears down another task, which may be running on another CPU or
+ * hold a lock or a buffer in the syscall it sleeps in. A leader that ended
+ * before its group reports the group's end. Registry lock held.
  */
-void signal_zap_other_threads(process_t *p)
+static void signal_zap_other_threads(process_t *p)
 {
 	process_t *t;
-	process_t *next;
 
-	if (!p)
-		return;
-	for (t = process_list; t; t = next)
+	for (t = process_list; t; t = t->next)
 	{
-		next = t->next;
-		if (t == p || t->tgid != p->tgid || process_is_zombie(t))
+		if (t == p || t->tgid != p->tgid)
 			continue;
-		if (t == process_get_current())
+		if (!process_is_zombie(t))
+			signal_kill_thread(t);
+		else if (t->task.pid == t->tgid)
 		{
-			t->signal_pending |= SIGNAL_MASK(SIGKILL);
-			continue;
+			t->exit_signal = p->signal->group_exit_sig;
+			t->exit_code = p->signal->group_exit_code;
 		}
-		signal_kill_one(t, SIGKILL);
 	}
+}
+
+/* The first end of the group is the one wait(2) reports. */
+static void signal_group_exit_set(struct signal_struct *signal, int sig,
+				  int code)
+{
+	if (signal->group_exit)
+		return;
+	signal->group_exit = 1;
+	signal->group_exit_sig = sig;
+	signal->group_exit_code = code;
+}
+
+void signal_group_kill(process_t *p, int sig)
+{
+	signal_group_exit_set(p->signal, sig, 0);
+	signal_zap_other_threads(p);
+	signal_kill_thread(p);
+}
+
+/* The current task ends its group: by @sig, or with @code when it is 0. */
+static void signal_group_exit_current(int sig, int code)
+{
+	process_t *self = process_get_current();
+	uint64_t flags = process_registry_lock();
+
+	signal_group_exit_set(self->signal, sig, code);
+	signal_zap_other_threads(self);
+	process_registry_unlock(flags);
+}
+
+void do_group_exit(int code)
+{
+	signal_group_exit_current(0, code);
+	process_exit(code);
 }
 
 void make_task_dead(int sig)
 {
-	process_t *self = process_get_current();
-
-	self->signal_pending &= ~SIGNAL_MASK(sig);
-	self->exit_signal = sig;
-	signal_zap_other_threads(self);
+	signal_group_exit_current(sig, 0);
 	process_exit(0);
 }
 
@@ -116,39 +92,8 @@ void signal_exit_current(int sig)
 {
 	process_t *self = process_get_current();
 
-	self->signal_pending &= ~SIGNAL_MASK(sig);
-	self->exit_signal = sig;
-	signal_zap_other_threads(self);
-	if (sig_kernel_coredump(sig))
+	signal_group_exit_current(sig, 0);
+	if (self->signal->group_exit_sig == sig && sig_kernel_coredump(sig))
 		self->core_dumped = (uint8_t)do_coredump(sig);
 	process_exit(0);
-}
-
-int process_signal_default_kill(process_t *dying, int sig)
-{
-	if (!dying || dying->state == PROCESS_ZOMBIE)
-		return 0;
-	if (!process_signal_is_default_fatal(dying, sig))
-		return 0;
-
-	/*
-	 * Self-terminate must use process_exit(): publish the zombie and schedule
-	 * away. A dead task must never reach an ISA userspace-return path.
-	 */
-	if (dying == process_get_current())
-	{
-		/*
-		 * Sent from a device interrupt (a timer of the tick): leave it
-		 * pending. Exiting here would switch away inside the handler,
-		 * before its end of interrupt; the interrupt exit delivers it
-		 * instead (Linux irqentry_exit_to_user_mode()).
-		 */
-		if (cpu_local_irq_frame())
-			return 0;
-		signal_exit_current(sig);
-	}
-
-	signal_kill_one(dying, sig);
-	signal_zap_other_threads(dying);
-	return 1;
 }

@@ -257,5 +257,5 @@ void arm64_exc_sync_lower(uint64_t *frame)
 		arm64_el0_fault_signal(esr, frame);
 		disable_interrupts();
 	}
-	user_exception_exit();
+	user_exception_exit(frame);
 }

@@ -12,6 +12,7 @@
 
 #include "conf.h"
 
+#include <poll.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
@@ -638,6 +639,108 @@ int sig_kill_child_sigterm(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(RT_SIGNALED(status));
 	EXPECT(RT_TERMSIG(status), SIGTERM);
+	return CONF_PASS;
+}
+
+static long slab_kb(void)
+{
+	static char buf[2048];
+	const char *key = "Slab:";
+	long fd = S4(SYS_openat, AT_FDCWD, "/proc/meminfo", O_RDONLY, 0);
+	long n;
+	long i;
+	long k;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	S1(SYS_close, fd);
+	for (i = 0; i < n; i++)
+	{
+		for (k = 0; key[k] && i + k < n && buf[i + k] == key[k]; k++)
+			;
+		if (key[k])
+			continue;
+		for (i += k; i < n && buf[i] == ' '; i++)
+			;
+		buf[n] = 0;
+		return rt_atol(&buf[i]);
+	}
+	return -1;
+}
+
+/*
+ * A task killed in the middle of a syscall leaves it by itself and gives
+ * back what the kernel allocated for it: here the pollfd copy of ppoll(2),
+ * 8 KiB a time.
+ */
+#define KILL_ROUNDS 128
+#define KILL_NFDS 1024
+
+int sig_kill_sleeper_frees_buffers(void)
+{
+	static struct pollfd fds[KILL_NFDS];
+	long before;
+	long after;
+	long pid;
+	int status = 0;
+	int i;
+
+	for (i = 0; i < KILL_NFDS; i++)
+		fds[i].fd = -1;
+	OK(before, slab_kb());
+	for (i = 0; i < KILL_ROUNDS; i++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			S5(SYS_ppoll, fds, KILL_NFDS, 0, 0, 8);
+			rt_exit(9);
+		}
+		rt_sleep_ms(2);
+		EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		CHECK(RT_SIGNALED(status) && RT_TERMSIG(status) == SIGKILL);
+	}
+	OK(after, slab_kb());
+	rt_diag("slab_before_kb=", before);
+	rt_diag("slab_after_kb=", after);
+	/* All of it leaked would be 1 MiB. */
+	CHECK(after - before < 256);
+	return CONF_PASS;
+}
+
+/* Linux uapi/linux/sched.h: VM, FS, FILES, SIGHAND, THREAD. */
+#define THREAD_FLAGS 0x00010f00UL
+
+static int exit_group_seven(void *arg)
+{
+	(void)arg;
+	rt_sleep_ms(30);
+	S1(SYS_exit_group, 7);
+	return 0;
+}
+
+/*
+ * The leader leaves with exit(2) while another thread lives on; the status
+ * wait(2) reports is the group's, from the exit_group(2) that ends it.
+ */
+int sig_exit_group_after_leader(void)
+{
+	static char stack[8192] __attribute__((aligned(16)));
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack),
+				exit_group_seven, 0) < 0)
+			rt_exit(8);
+		S1(SYS_exit, 3);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 7 << 8);
 	return CONF_PASS;
 }
 

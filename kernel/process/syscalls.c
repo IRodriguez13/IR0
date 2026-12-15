@@ -633,7 +633,7 @@ int64_t sys_exit(int exit_code)
 int64_t sys_exit_group(int exit_code)
 {
   if (process_get_current())
-    signal_zap_other_threads(process_get_current());
+    do_group_exit(exit_code);
   return sys_exit(exit_code);
 }
 

@@ -338,7 +338,7 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 		(void)cpu_local_irq_leave();
 	}
 	if (user_exception)
-		user_exception_exit();
+		user_exception_exit(stack);
 	else if (from_user)
 		irqentry_exit_to_user_mode(stack);
 }

@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/context.h>
+#include <ir0/entry.h>
 #include <ir0/context_backend.h>
 #include <ir0/oops.h>
 #include <ir0/process.h>
@@ -47,6 +48,7 @@ void ret_from_fork(task_t *last, void (*fn)(void))
 		fn();
 		panic("ret_from_fork: kernel thread returned");
 	}
+	ret_from_fork_to_user();
 	switch_to_user_task(&process_get_current()->task);
 }
 
