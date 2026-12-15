@@ -71,3 +71,8 @@ struct ir0_cpu_local *cpu_local(void)
 		percpu_init_boot();
 	return host_cpu_area;
 }
+
+/* smp/kernel_lock.c: one host thread, nothing to exclude. */
+void lock_kernel(void)
+{
+}
