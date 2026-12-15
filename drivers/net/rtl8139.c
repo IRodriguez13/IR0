@@ -42,7 +42,6 @@ static uint8_t *rtl8139_tx_buffers[4] = {NULL, NULL, NULL, NULL}; /* 4 TX descri
 static uint32_t rtl8139_current_tx_descriptor = 0;
 static uint8_t rtl8139_mac[6];
 static uint16_t rtl8139_rx_read_offset = 0; /* Current read offset in RX buffer */
-static volatile uint8_t rtl8139_rx_processing = 0;
 
 /* TX tracking for robust DMA management */
 #define RTL8139_MAX_TX_IN_FLIGHT 4  /* Maximum number of TX packets in flight */
@@ -74,7 +73,6 @@ static int32_t rtl8139_hw_init(void);
 static void rtl8139_check_tx_completion(void);
 static int rtl8139_find_free_tx_descriptor(void);
 static void rtl8139_handle_interrupt(void);
-static void rtl8139_poll(void);
 
 /*
  * Force-recover TX path when descriptors appear wedged.
@@ -143,28 +141,6 @@ static int rtl8139_recover_tx_path(void)
         klog_warn("RTL8139", "TX path recovered (descriptor ring re-armed)");
     }
     return 1;
-}
-
-static ir0_spinlock_t rtl8139_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
-
-static bool rtl8139_try_enter_rx(void)
-{
-    uint64_t flags = ir0_spin_lock_irqsave(&rtl8139_lock);
-    if (rtl8139_rx_processing)
-    {
-        ir0_spin_unlock_irqrestore(&rtl8139_lock, flags);
-        return false;
-    }
-    rtl8139_rx_processing = 1;
-    ir0_spin_unlock_irqrestore(&rtl8139_lock, flags);
-    return true;
-}
-
-static void rtl8139_leave_rx(void)
-{
-    uint64_t flags = ir0_spin_lock_irqsave(&rtl8139_lock);
-    rtl8139_rx_processing = 0;
-    ir0_spin_unlock_irqrestore(&rtl8139_lock, flags);
 }
 
 static ir0_driver_ops_t rtl8139_ops = {
@@ -784,14 +760,13 @@ static int rtl8139_netdev_send(struct net_device *dev, const void *data, size_t 
 static void rtl8139_netdev_poll(struct net_device *dev)
 {
     (void)dev;
-    rtl8139_poll();
+    rtl8139_handle_interrupt();
 }
 
 static void rtl8139_irq(uint32_t irq, void *data)
 {
     (void)irq;
-    (void)data;
-    rtl8139_handle_interrupt();
+    netif_poll(data);
 }
 
 /*
@@ -1084,6 +1059,8 @@ static void rtl8139_process_rx_packets(void)
  */
 static void rtl8139_handle_interrupt(void)
 {
+    unsigned long flags;
+
     if (!rtl8139_io_base || !rtl8139_rx_buffer)
     {
         klog_warn("RTL8139", "Interrupt handler called but device not initialized");
@@ -1111,12 +1088,9 @@ static void rtl8139_handle_interrupt(void)
             klog_warn_fmt("RTL8139", "RX overflow ISR=0x%x — draining ring",
                             (unsigned)isr);
         }
-        if (rtl8139_try_enter_rx())
-        {
-            rtl8139_process_rx_packets();
-            rtl8139_leave_rx();
-        }
     }
+    /* The ring may hold frames whose ROK an earlier pass cleared. */
+    rtl8139_process_rx_packets();
 
     if (isr & RTL8139_INT_RER)
     {
@@ -1133,15 +1107,12 @@ static void rtl8139_handle_interrupt(void)
     
     /* Check for transmit interrupt (optional, for TX completion) */
     if (isr & RTL8139_INT_TOK)
-    {
         klog_debug("RTL8139", "TX interrupt: transmission completed");
-        /* CRITICAL: Check TX completion and update in-flight counter */
-        rtl8139_check_tx_completion();
-    }
-    
-    /* CRITICAL: Always check TX completion, even if no TX interrupt */
-    /* Hardware might complete TX without generating interrupt */
+
+    /* Hardware may complete a frame without an interrupt: always look. */
+    flags = netif_tx_lock(rtl8139_dev);
     rtl8139_check_tx_completion();
+    netif_tx_unlock(rtl8139_dev, flags);
     
     /* CRITICAL: Clear interrupt status by writing back ISR
      * This must be done AFTER processing to ensure we don't miss interrupts
@@ -1155,62 +1126,4 @@ static void rtl8139_handle_interrupt(void)
         /* ISR still set after clearing - this shouldn't happen but log it */
         klog_warn_fmt("RTL8139", "ISR still set after clearing (was=0x%04x, now=0x%04x)", isr, isr_after);
     }
-}
-
-/**
- * rtl8139_poll - Poll for received packets (fallback when interrupts don't work)
- * 
- * This function can be called periodically to check for received packets
- * without relying on interrupts. Useful for debugging or when interrupts
- * are not working properly.
- */
-static void rtl8139_poll(void)
-{
-    if (!rtl8139_io_base || !rtl8139_rx_buffer)
-    {
-        return;
-    }
-
-    /* Check interrupt status register to see if there are packets */
-    uint16_t isr = inw(rtl8139_io_base + RTL8139_REG_ISR);
-    
-    /* Debug: Log polling activity only in debug builds. */
-#if KERNEL_DEBUG
-    static int poll_count = 0;
-    poll_count++;
-    if ((poll_count % 500) == 0)
-    {
-        uint16_t current_write = inw(rtl8139_io_base + RTL8139_REG_CBR);
-
-        current_write &= (RTL8139_RX_BUF_SIZE - 1);
-        klog_debug_fmt("RTL8139",
-                       "Poll #%d ISR=0x%x write=%u read=%u",
-                       poll_count, (unsigned)isr, (unsigned)current_write,
-                       (unsigned)rtl8139_rx_read_offset);
-    }
-#endif
-    
-    if (isr & (RTL8139_INT_ROK | RTL8139_INT_RXOVW | RTL8139_INT_FIFOOVW))
-    {
-        if (rtl8139_try_enter_rx())
-        {
-            rtl8139_process_rx_packets();
-            rtl8139_leave_rx();
-            outw(rtl8139_io_base + RTL8139_REG_ISR,
-                 (uint16_t)(isr & (RTL8139_INT_ROK | RTL8139_INT_RXOVW |
-                                   RTL8139_INT_FIFOOVW)));
-        }
-    }
-    else
-    {
-        /* Even if ISR doesn't show ROK, check the buffer directly */
-        if (rtl8139_try_enter_rx())
-        {
-            rtl8139_process_rx_packets();
-            rtl8139_leave_rx();
-        }
-    }
-    
-    /* CRITICAL: Check TX completion during polling */
-    rtl8139_check_tx_completion();
 }

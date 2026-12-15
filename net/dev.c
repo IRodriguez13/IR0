@@ -55,6 +55,7 @@ struct net_device *alloc_etherdev(size_t sizeof_priv)
 	if (!dev)
 		return NULL;
 	memset(dev, 0, total_size);
+	dev->tx_lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
 	dev->mtu = ETH_DATA_LEN;
 	dev->flags = IFF_BROADCAST;
 	dev->irq = -1;
@@ -261,22 +262,36 @@ int eth_mac_addr(struct net_device *dev, const uint8_t *addr)
 	return 0;
 }
 
-/*
- * A NIC's interrupt runs the receive path, which transmits too (ACKs, ARP
- * replies), and syscalls and the idle task poll the same rings with IRQs on
- * (PREEMPT_NONE, smp-scheduler-design.md D10). The poll runs with IRQs
- * masked, as Linux runs NAPI with bottom halves off: the interrupt never
- * enters a driver whose ring a poll left half updated.
- */
-static void dev_poll_controller(struct net_device *dev)
+void netif_poll(struct net_device *dev)
 {
 	unsigned long flags;
+	int seen = 1;
+	int now;
 
 	if (!dev->netdev_ops->ndo_poll_controller)
 		return;
 	flags = irq_save();
-	dev->netdev_ops->ndo_poll_controller(dev);
+	if (atomic_add_return(1, &dev->polls) == 1)
+	{
+		for (;;)
+		{
+			dev->netdev_ops->ndo_poll_controller(dev);
+			now = atomic_cmpxchg(&dev->polls, seen, 0);
+			if (now == seen)
+				break;
+			seen = now;
+		}
+	}
 	irq_restore(flags);
+}
+
+int netif_start_xmit(struct net_device *dev, const void *frame, size_t len)
+{
+	unsigned long flags = netif_tx_lock(dev);
+	int ret = dev->netdev_ops->ndo_start_xmit(dev, frame, len);
+
+	netif_tx_unlock(dev, flags);
+	return ret;
 }
 
 void net_stack_poll(void)
@@ -284,7 +299,7 @@ void net_stack_poll(void)
 	struct net_device *dev;
 
 	for_each_netdev(dev)
-		dev_poll_controller(dev);
+		netif_poll(dev);
 }
 
 int net_stack_get_irq_line(void)
@@ -316,6 +331,6 @@ void net_stack_handle_irq(uint8_t irq)
 	for_each_netdev(dev)
 	{
 		if (dev->irq < 0)
-			dev_poll_controller(dev);
+			netif_poll(dev);
 	}
 }

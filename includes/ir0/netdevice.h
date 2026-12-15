@@ -19,6 +19,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <ir0/atomic.h>
+#include <ir0/spinlock.h>
 
 #define ETH_ALEN	6
 #define ETH_MIN_MTU	68
@@ -74,10 +76,11 @@ struct net_device_stats
  * @ndo_set_mac_address: change the station address. NULL: -EOPNOTSUPP.
  *                       eth_mac_addr() suits cards that need no register
  *                       write (they receive in promiscuous mode).
- * @ndo_poll_controller: receive and reap transmit completions without an
- *                       interrupt. The core calls it from net_stack_poll()
- *                       and, for devices without an IRQ line, from every
- *                       interrupt the stack sees.
+ * @ndo_poll_controller: receive and reap transmit completions. Called only
+ *                       through netif_poll(), on one CPU at a time.
+ *
+ * ndo_start_xmit runs under dev->tx_lock, and so does whatever else touches
+ * the transmit ring (netif_tx_lock()).
  */
 struct net_device_ops
 {
@@ -99,6 +102,8 @@ struct net_device
 	unsigned long state;		/* link state, see netif_* */
 	struct net_device_stats stats;
 	const struct net_device_ops *netdev_ops;
+	atomic_t polls;			/* netif_poll() calls not answered yet */
+	ir0_spinlock_t tx_lock;		/* Linux _xmit_lock: the transmit ring */
 	struct net_device *next;
 };
 
@@ -111,6 +116,28 @@ void unregister_netdev(struct net_device *dev);
 
 /* Receive path: a driver hands every received Ethernet frame to the stack. */
 void netif_rx(struct net_device *dev, const void *frame, size_t len);
+
+/*
+ * Run ndo_poll_controller: from the driver's interrupt handler, the idle
+ * loop and system calls that wait for a frame. One CPU polls a device at a
+ * time, with IRQs masked; a call that comes meanwhile, from another CPU or
+ * from the receive path itself, makes it poll once more (Linux
+ * NAPI_STATE_SCHED and NAPI_STATE_MISSED).
+ */
+void netif_poll(struct net_device *dev);
+
+/* Send one frame through the driver, one CPU at a time. */
+int netif_start_xmit(struct net_device *dev, const void *frame, size_t len);
+
+static inline unsigned long netif_tx_lock(struct net_device *dev)
+{
+	return ir0_spin_lock_irqsave(&dev->tx_lock);
+}
+
+static inline void netif_tx_unlock(struct net_device *dev, unsigned long flags)
+{
+	ir0_spin_unlock_irqrestore(&dev->tx_lock, flags);
+}
 
 /*
  * Link state, as in Linux: the driver reports the carrier, dev_open() and

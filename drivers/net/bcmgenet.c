@@ -269,7 +269,7 @@ static void genet_irq(uint32_t irq, void *data)
 
 		genet_write(GENET_INTRL2_0_OFF, INTRL2_CPU_CLEAR, stat);
 		if (stat & UMAC_IRQ_RXDMA_DONE)
-			genet_poll_rx();
+			netif_poll(g_netdev);
 	}
 }
 
