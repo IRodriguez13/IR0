@@ -20,6 +20,7 @@
 #include <ir0/blockdev.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/io.h>
 #include <ir0/paging.h>
 #include <string.h>
 #include <stdint.h>
@@ -521,24 +522,6 @@ static void ahci_register_block(struct ahci_slot *slot)
 	}
 }
 
-void ahci_map_mmio_in_directory(address_space_root_t root)
-{
-	uint32_t off;
-
-	if (!root || ahci_abar_phys == 0)
-		return;
-
-	for (off = 0; off < AHCI_ABAR_MAP_PAGES * PAGE_SIZE_4KB;
-	     off += PAGE_SIZE_4KB)
-	{
-		uint64_t p = (uint64_t)ahci_abar_phys + off;
-
-		(void)map_page_in_directory(root, p, p,
-					    PAGE_PRESENT | PAGE_RW |
-						    PAGE_CACHE_DISABLE);
-	}
-}
-
 void ahci_probe(void)
 {
 	uint8_t bus, slot, func;
@@ -587,32 +570,14 @@ void ahci_probe(void)
 					return;
 				}
 
+				ahci_abar = ioremap(ahci_abar_phys,
+						    AHCI_ABAR_MAP_PAGES *
+							    PAGE_SIZE_4KB);
+				if (!ahci_abar)
 				{
-					uint32_t off;
-
-					for (off = 0;
-					     off < AHCI_ABAR_MAP_PAGES *
-							   PAGE_SIZE_4KB;
-					     off += PAGE_SIZE_4KB)
-					{
-						uint64_t p =
-							(uint64_t)ahci_abar_phys +
-							off;
-
-						if (map_page(p, p,
-							     PAGE_PRESENT |
-								     PAGE_RW |
-								     PAGE_CACHE_DISABLE) !=
-						    0)
-						{
-							klog_smoke("AHCI_MAP_FAIL");
-							return;
-						}
-					}
+					klog_smoke("AHCI_MAP_FAIL");
+					return;
 				}
-
-				ahci_abar =
-					(volatile struct hba_mem *)ahci_abar_phys;
 				ahci_abar->ghc |= AHCI_GHC_AE;
 
 				cap = ahci_abar->cap;

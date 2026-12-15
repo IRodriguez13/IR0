@@ -16,6 +16,5 @@
 
 #include <ir0/mm.h>
 #include <stdint.h>
-#include <ir0/ahci_api.h>
 
 void ahci_probe(void);

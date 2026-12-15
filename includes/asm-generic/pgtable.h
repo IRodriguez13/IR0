@@ -52,12 +52,6 @@ size_t mm_kernel_heap_size(void);
 uintptr_t mm_user_va_start(void);
 uintptr_t mm_user_va_end(void);
 
-/*
- * Nonzero when the boot page tables already identity-map [@phys, @phys +
- * @size) for the kernel, so a driver need not map_page() it again.
- */
-int mm_boot_identity_covers(uint64_t phys, uint64_t size);
-
 /* Whether the backend can encode the common large identity-map leaf. */
 int mm_large_identity_supported(void);
 

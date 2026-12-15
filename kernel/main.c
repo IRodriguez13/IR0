@@ -36,11 +36,14 @@ void kmain(uintptr_t firmware_handle)
 	/* Boot parameters, firmware tables and the command line. */
 	boot_firmware_init(firmware_handle);
 
-	/* Early CPU state, kernel heap and the boot console. */
-	boot_console_init();
+	/* Early CPU state and the kernel heap. */
+	boot_early_init();
 
 	/* Physical memory manager and the kernel address space. */
 	boot_memory_init();
+
+	/* The boot console, on the framebuffer when there is one. */
+	boot_console_init();
 
 	/* Kernel log ring. */
 	boot_log_init();

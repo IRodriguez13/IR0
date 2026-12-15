@@ -17,7 +17,6 @@
  * Scanout memory is shared with the display engine: never map it cacheable
  * (Linux maps fbdev memory with pgprot_writecombine()).
  */
-#define FB_MAP_FLAGS (PAGE_PRESENT | PAGE_RW | PAGE_WRITECOMBINE)
 
 static struct fb_info *registered_fbs[FB_MAX];
 
@@ -111,32 +110,3 @@ int fb_set_console_palette(struct fb_info *info, const uint8_t rgb[16][3])
 	return 0;
 }
 
-/*
- * Kernel console writes go through the PA==VA screen pointer, so every
- * address space the kernel runs in needs all of the screen pages.
- */
-int fb_map_supervisor(address_space_root_t root)
-{
-	int i;
-
-	if (!root)
-		return 0;
-	for (i = 0; i < FB_MAX; i++)
-	{
-		struct fb_info *info = registered_fbs[i];
-		uint64_t base;
-
-		if (!info || (info->flags & FBINFO_VIRTFB))
-			continue;
-		base = info->screen_phys;
-		if (base == 0 || info->screen_size == 0)
-			continue;
-		for (uint64_t off = 0; off < info->screen_size; off += 4096U)
-		{
-			if (map_page_in_directory(root, base + off, base + off,
-						  FB_MAP_FLAGS) != 0)
-				return -ENOMEM;
-		}
-	}
-	return 0;
-}

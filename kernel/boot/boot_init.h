@@ -19,7 +19,10 @@
 /* Typed boot parameters, arch firmware setup, firmware sysfs, log profile. */
 void boot_firmware_init(uintptr_t firmware_handle);
 
-/* Early CPU state, kernel heap, framebuffer or text console. */
+/* Early CPU state and the kernel heap. */
+void boot_early_init(void);
+
+/* Framebuffer or text console, once the PMM can back ioremap(). */
 void boot_console_init(void);
 
 /* PMM from the firmware memory inventory; pin the kernel address space. */

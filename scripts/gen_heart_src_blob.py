@@ -15,7 +15,6 @@ DEFAULT_FILES = [
     "fs/heartfs/heartfs.c",
     "includes/ir0/version.h",
     "includes/ir0/sock_stream.h",
-    "includes/ir0/ahci_api.h",
     "kernel/entry/syscall_dispatch.c",
 ]
 

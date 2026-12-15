@@ -17,14 +17,26 @@
 int host_vbe_setup(const struct ir0_boot_framebuffer *bfb);
 struct fb_info *host_vbe_info(void);
 
+/* ioremap() maps the screen into the kernel half of the kernel root. */
+#define HOST_IOREMAP_START 0xffffc90000000000ULL
+
 static uint64_t g_map_first;
 static uint64_t g_map_last;
 static unsigned long g_map_calls;
 
 int map_page(uint64_t virt_addr, uint64_t phys_addr, uint64_t flags)
 {
+	(void)virt_addr;
+	(void)phys_addr;
 	(void)flags;
-	if (virt_addr != phys_addr)
+	return -1;
+}
+
+int map_page_in_directory(address_space_root_t root, uint64_t virt_addr,
+			  uint64_t phys_addr, uint64_t flags)
+{
+	(void)flags;
+	if (!root || virt_addr < HOST_IOREMAP_START)
 		return -1;
 	if (g_map_calls == 0)
 		g_map_first = phys_addr;
@@ -33,21 +45,21 @@ int map_page(uint64_t virt_addr, uint64_t phys_addr, uint64_t flags)
 	return 0;
 }
 
-static uint64_t g_root_map_last;
-static unsigned long g_root_map_calls;
-
-int map_page_in_directory(address_space_root_t root, uint64_t virt_addr,
-			  uint64_t phys_addr, uint64_t flags)
+uintptr_t paging_current_address_space(void)
 {
-	(void)flags;
-	if (!root || virt_addr != phys_addr)
-		return -1;
-	g_root_map_last = phys_addr;
-	g_root_map_calls++;
-	return 0;
+	return 0x1000;
 }
 
-/* No platform text screen: these cases only exercise the firmware path. */
+uintptr_t paging_kernel_address_space(void)
+{
+	return 0x1000;
+}
+
+void paging_sync_kernel_mappings(address_space_root_t root)
+{
+	(void)root;
+}
+
 const struct console_text_screen *console_text_screen(void)
 {
 	return NULL;
@@ -105,10 +117,7 @@ void test_vbe_boot_framebuffer_bounds(void)
 	ASSERT_EQ(g_mmio_start, 0x100000000ULL);
 	ASSERT_EQ(g_mmio_end, 0x100000000ULL + 3U * 1024U * 1024U - 1U);
 
-	/*
-	 * Inside the pre-mapped GRUB window but running past 4 GiB: the end
-	 * must not wrap, so every page outside the window gets mapped.
-	 */
+	/* Running past 4 GiB: the end must not wrap; every page is mapped. */
 	map_reset();
 	fb = fb32(0xFD000000ULL, 4096, 12288, 16384);
 	ASSERT_EQ(host_vbe_setup(&fb), 0);
@@ -130,60 +139,35 @@ void test_vbe_boot_framebuffer_bounds(void)
  * 16000 KiB, and clipping the supervisor mapping to 4 MiB left the bottom
  * three quarters of the screen unmapped once a user root was active.
  */
-void test_vbe_supervisor_map_covers_framebuffer(void)
+/*
+ * The screen lands in the shared ioremap window, every page of it is
+ * mapped, and a second screen never overlaps the first.
+ */
+void test_vbe_screen_in_shared_ioremap_window(void)
 {
-	static uint64_t root_storage[512];
 	struct ir0_boot_framebuffer fb;
 	const uint64_t base = 0xE0000000ULL;
 	const uint64_t size = 2560ULL * 4ULL * 1600ULL;
+	uintptr_t first;
 
-	TEST_BEGIN("vbe_supervisor_map_covers_framebuffer");
-
-	fb = fb32(base, 2560, 1600, 2560 * 4);
-	ASSERT_EQ(host_vbe_setup(&fb), 0);
-	ASSERT_EQ(host_vbe_info()->screen_size, size);
-
-	g_root_map_last = 0;
-	g_root_map_calls = 0;
-	ASSERT_EQ(register_framebuffer(host_vbe_info()), 0);
-	ASSERT_EQ(fb_map_supervisor(root_storage), 0);
-	unregister_framebuffer(host_vbe_info());
-	ASSERT_EQ(g_root_map_calls, (unsigned long)(size / 4096ULL));
-	ASSERT_EQ(g_root_map_last, base + size - 4096ULL);
-
-	TEST_END();
-}
-
-/*
- * The x86-64 boot tables pre-map only 4 MiB at 0xFD000000 (two 2 MiB pages
- * in boot_x64.asm). A 16000 KiB framebuffer at that address must still get
- * every page past the first 4 MiB mapped into the kernel root.
- */
-void test_vbe_boot_premapped_window_is_4mib(void)
-{
-	struct ir0_boot_framebuffer fb;
-	const uint64_t base = 0xFD000000ULL;
-	const uint64_t size = 2560ULL * 4ULL * 1600ULL;
-
-	TEST_BEGIN("vbe_boot_premapped_window_is_4mib");
+	TEST_BEGIN("vbe_screen_in_shared_ioremap_window");
 
 	map_reset();
 	fb = fb32(base, 2560, 1600, 2560 * 4);
 	ASSERT_EQ(host_vbe_setup(&fb), 0);
-	ASSERT(g_map_calls != 0UL);
+	first = (uintptr_t)host_vbe_info()->screen_base;
+	ASSERT(first >= HOST_IOREMAP_START);
+	ASSERT_EQ(host_vbe_info()->screen_phys, base);
+	ASSERT_EQ(g_map_calls, (unsigned long)(size / 4096ULL));
+	ASSERT_EQ(g_map_first, base);
 	ASSERT_EQ(g_map_last, base + size - 4096ULL);
 
-	/* A mode that fits the boot window needs no extra mappings. */
-	map_reset();
-	fb = fb32(base, 1280, 800, 1280 * 4);
-	ASSERT_EQ(host_vbe_setup(&fb), 0);
-	ASSERT_EQ(g_map_calls, 0UL);
-
-	/* Nor does one inside the low 32 MiB the boot tables identity-map. */
+	/* Even a screen in the low 32 MiB is mapped through the window. */
 	map_reset();
 	fb = fb32(0x01000000ULL, 640, 480, 640 * 4);
 	ASSERT_EQ(host_vbe_setup(&fb), 0);
-	ASSERT_EQ(g_map_calls, 0UL);
+	ASSERT((uintptr_t)host_vbe_info()->screen_base >= first + size);
+	ASSERT_EQ(g_map_calls, (unsigned long)(640U * 4U * 480U / 4096U));
 
 	TEST_END();
 }

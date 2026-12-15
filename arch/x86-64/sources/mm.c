@@ -18,13 +18,10 @@
 #include <ir0/page_table_pool.h>
 #include <ir0/page.h>
 #include <ir0/pmm.h>
-#include <ir0/fb.h>
-#include <ir0/ahci_api.h>
 #include <ir0/paging.h>
 #include <ir0/tlb.h>
 #include <string.h>
 
-static int mm_map_platform_supervisor(address_space_root_t root);
 
 /* Supervisor 4 KiB identity around the keyboard ring, below the 2 MiB map. */
 #define X86_SUPERVISOR_KBD_END 0x00600000UL
@@ -169,8 +166,7 @@ address_space_root_t mm_create_user_root(void)
 	    map_supervisor_identity_low(root, KEYBOARD_BUFFER_ADDR,
 					X86_SUPERVISOR_KBD_END) != 0 ||
 	    map_supervisor_identity_2mb(root, X86_SUPERVISOR_KBD_END,
-					PMM_PHYS_BASE + PMM_PHYS_SIZE) != 0 ||
-	    mm_map_platform_supervisor(root) != 0)
+					PMM_PHYS_BASE + PMM_PHYS_SIZE) != 0)
 	{
 		paging_reclaim_user_tables(root);
 		page_table_frame_free(root_phys);
@@ -187,11 +183,4 @@ void mm_prepare_root_activation(address_space_root_t root)
 		paging_sync_kernel_mappings(root);
 }
 
-static int mm_map_platform_supervisor(address_space_root_t root)
-{
-	if (fb_map_supervisor(root) != 0 || ioremap_map_into(root) != 0)
-		return -ENOMEM;
-	ahci_map_mmio_in_directory(root);
-	return 0;
-}
 

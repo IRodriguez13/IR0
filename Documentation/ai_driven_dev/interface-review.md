@@ -994,7 +994,7 @@ includes `fs/vfs.h`.
 | DRV-3 | Console stack: one tty API (`tty_*`), one console-backend contract; delete the 5 backend calls only the mock uses and the read/flush duplicates; `cursor_pos` private (Q8) | medium | L |
 | DRV-4 | x86 i8042 keyboard to `drivers/input/` (port I/O through the facade); remove `irq_keyboard_*` from `irq.h`; one `keyboard.h` implementation per platform file | medium | M |
 | DRV-5 | Block: one handle-based API; by-name only as `ir0_block_lookup_by_name()`; delete `_by_name` variants and `legacy_name` after callers convert | medium | M |
-| DRV-6 | `ahci_map_mmio_in_directory` driven by the driver through mm (`ioremap`-style), not by arch | low | S |
+| DRV-6 | ~~`ahci_map_mmio_in_directory` driven by the driver through mm (`ioremap`-style), not by arch~~ done: AHCI calls `ioremap()`; x86 ioremap maps into the shared kernel half | low | S |
 | DRV-7 | Board resources for `bcmgenet` through `platform_resource.h` / FDT, not `arm64_board.h` | low | S |
 | DRV-8 | All IRQ users through `irq_request()`; the x86 ISR calls `irq_dispatch()` like arm64 (X-8) | medium | M |
 | DRV-9 | Delete `multilang_drivers` if example-only; delete unused SB16/VBE/partition/serial/typewriter entry points (Appendix B) | low | S |

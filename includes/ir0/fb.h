@@ -150,5 +150,3 @@ int64_t fb_ioctl(struct fb_info *info, uint64_t cmd, void *arg);
 /* Ask the driver for the 16 console colours (pseudo_palette); 0 or -errno. */
 int fb_set_console_palette(struct fb_info *info, const uint8_t rgb[16][3]);
 
-/* Identity-map every registered device screen into a process root. */
-int fb_map_supervisor(address_space_root_t root);

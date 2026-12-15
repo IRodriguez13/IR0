@@ -76,11 +76,19 @@ void boot_firmware_init(uintptr_t firmware_handle)
 	ir0_cmdline_apply_log_profile();
 }
 
-void boot_console_init(void)
+void boot_early_init(void)
 {
 	early_init();
 	heap_init();
+}
 
+/*
+ * The console comes up once the kernel address space can grow: the
+ * framebuffer is ioremap()ed, which may need page tables (Linux brings up
+ * fbcon after memory too; until then output is the early serial port).
+ */
+void boot_console_init(void)
+{
 #if CONFIG_ENABLE_VBE
 	fb_probe_drivers();
 #endif

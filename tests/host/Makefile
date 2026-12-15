@@ -96,7 +96,7 @@ KERNEL_HOST_OBJS += host_fd_resource.o
 KERNEL_HOST_OBJS += host_cpu_topology.o
 KERNEL_HOST_OBJS += host_percpu.o
 KERNEL_HOST_OBJS += host_tlb_sync.o
-KERNEL_HOST_OBJS += host_vbe.o host_fbmem.o host_x86_boot_identity.o
+KERNEL_HOST_OBJS += host_vbe.o host_fbmem.o host_x86_ioremap.o
 KERNEL_HOST_OBJS += host_fault.o
 KERNEL_HOST_OBJS += host_swap_header.o host_swap.o host_swap_reclaim.o host_dma.o host_irq_dispatch.o
 KERNEL_HOST_OBJS += host_net_dev.o
@@ -167,7 +167,7 @@ host_vbe.o: host_vbe_seam.c
 host_fbmem.o: $(KERNEL_ROOT)/drivers/video/fbmem.c
 	$(KERNEL_CC)
 
-host_x86_boot_identity.o: $(KERNEL_ROOT)/arch/x86-64/sources/boot_identity.c
+host_x86_ioremap.o: $(KERNEL_ROOT)/arch/x86-64/sources/ioremap.c
 	$(KERNEL_CC)
 
 host_alloc_policy.o: $(KERNEL_ROOT)/mm/alloc/alloc_policy.c

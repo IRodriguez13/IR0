@@ -92,7 +92,6 @@ void test_console_backend_mock_contract(void)
 void test_video_class_contract(void)
 {
 	static const uint8_t pal[16][3] = {{0x12, 0x34, 0x56}};
-	static uint64_t root_storage[512];
 	const uint8_t px[4] = {1, 2, 3, 4};
 	struct fb_info *info;
 	struct fb_info other = {0};
@@ -149,9 +148,6 @@ void test_video_class_contract(void)
 	ASSERT_EQ(ktm_video_mock_setcolreg_calls(), 16);
 	ASSERT_EQ(info->pseudo_palette[0], 0x123456u);
 	ASSERT_EQ(fb_set_console_palette(&other, pal), -EINVAL);
-
-	/* System-RAM screens are never mapped into process roots. */
-	ASSERT_EQ(fb_map_supervisor(root_storage), 0);
 
 	/* The registry is bounded. */
 	ASSERT_EQ(register_framebuffer(&other), 0);
