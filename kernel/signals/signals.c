@@ -1105,7 +1105,6 @@ static int signal_is_fault(int sig)
 static void do_signal_stop(process_t *p, int sig)
 {
 	process_t *parent;
-	unsigned long flags;
 
 	p->jobctl_stopped = 1;
 	p->jobctl_stop_sig = sig;
@@ -1118,17 +1117,14 @@ static void do_signal_stop(process_t *p, int sig)
 
 	for (;;)
 	{
-		flags = irq_save();
+		/* Blocked before the test: a SIGCONT in between wakes it. */
+		set_current_state(PROCESS_BLOCKED);
 		if (!p->jobctl_stopped ||
 		    (signal_pending_set(p) & SIGNAL_MASK(SIGKILL)))
-		{
-			irq_restore(flags);
 			break;
-		}
-		process_set_sched_state(p, PROCESS_BLOCKED);
-		irq_restore(flags);
 		schedule();
 	}
+	__set_current_state(PROCESS_RUNNING);
 	p->jobctl_stopped = 0;
 }
 

@@ -661,6 +661,9 @@ void poll_wake_check(void)
   wake_up(&poll_wq);
 }
 
+/* Some descriptor has had O_ASYNC: until then no event looks for owners. */
+static int io_async_used;
+
 /*
  * Linux fasync facade for device IRQ producers.  Drivers identify only the
  * devfs endpoint; fd ownership, O_ASYNC policy, and signal delivery remain in
@@ -669,26 +672,38 @@ void poll_wake_check(void)
 void io_async_notify_device(uint32_t device_id)
 {
   process_t *proc;
+  uint64_t flags;
+  int32_t owner;
+  int32_t found;
+  pid_t last = 0;
+  pid_t pid;
 
-  for (proc = process_list; proc; proc = proc->next)
+  if (!io_async_used)
+    return;
+  /*
+   * One signal per pass, in pid order of the holders: send_signal() takes the
+   * registry lock itself, and the list may change while it is dropped.
+   */
+  do
   {
-    fd_entry_t *table = process_fd_table(proc);
-    int fd;
-
-    if (!table || proc->state == PROCESS_ZOMBIE)
-      continue;
-    for (fd = 0; fd < process_fd_span(proc); fd++)
+    owner = 0;
+    pid = 0;
+    flags = process_registry_lock();
+    for (proc = process_list; proc; proc = proc->next)
     {
-      fd_entry_t *entry = fd_table_slot(table, fd);
-
-      if (!fd_entry_live(entry) || !entry->is_devfs ||
-          entry->dev_device_id != device_id ||
-          !(entry->flags & O_ASYNC) || entry->async_owner <= 0)
+      if (proc->task.pid <= last || (owner && proc->task.pid > pid))
         continue;
-      (void)send_signal(entry->async_owner, SIGIO);
-      break;
+      found = files_async_owner(proc, device_id);
+      if (!found)
+        continue;
+      owner = found;
+      pid = proc->task.pid;
     }
-  }
+    process_registry_unlock(flags);
+    last = pid;
+    if (owner)
+      (void)send_signal(owner, SIGIO);
+  } while (owner);
 }
 
 /*
@@ -1454,6 +1469,8 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
                      (IR0_O_APPEND | IR0_O_NONBLOCK);
 
       e->flags = keep | settable | ((int)arg & O_ASYNC);
+      if (e->flags & O_ASYNC)
+        io_async_used = 1;
       /* O_APPEND lives in the open file, shared by every dup of it. */
       if (fd_entry_file(e))
       {

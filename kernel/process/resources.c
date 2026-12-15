@@ -95,11 +95,7 @@ void process_destroy(process_t *process)
 		g_exit_ops.disarm_clock_wait(process);
 	process_release_fds(process, "DESTROY");
 
-	if (process->files)
-	{
-		files_put(process->files);
-		process->files = NULL;
-	}
+	exit_files(process);
 	exit_fs(process);
 	process_signals_drop(process);
 

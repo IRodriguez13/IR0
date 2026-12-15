@@ -60,6 +60,7 @@ static const struct n_tty_ops console_ldisc_ops;
  * bytes wait in the keyboard ring (kbd_queue()), completed lines here.
  */
 static struct n_tty_data tty_ldata = {
+	.lock = N_TTY_LOCK_INIT,
 	.termios = &tty_termios,
 	.ops = &console_ldisc_ops,
 };
@@ -105,18 +106,21 @@ int ir0_console_set_fg_pgid(int32_t pgid)
 void ir0_console_clear_fg_pgid(int32_t pgid, int32_t exiting_pid)
 {
 	process_t *p;
+	uint64_t flags;
 
 	if (pgid <= 1 || console_fg_pgid != pgid)
 		return;
 
+	flags = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 	{
-		if ((int32_t)p->task.pid == exiting_pid)
-			continue;
-		if ((int32_t)p->pgid == pgid)
-			return;
+		if ((int32_t)p->task.pid != exiting_pid &&
+		    (int32_t)p->pgid == pgid)
+			break;
 	}
-	console_fg_pgid = 0;
+	process_registry_unlock(flags);
+	if (!p)
+		console_fg_pgid = 0;
 }
 
 void ir0_console_clear_ctty_session(int32_t sid)
@@ -171,10 +175,19 @@ static int tty_icanon_on(void)
 	return (tty_termios.c_lflag & IR0_LFLAG_ICANON) ? 1 : 0;
 }
 
+/*
+ * Cursor, escape state and cells of the screen (Linux console_lock()): a
+ * write(2) and the echo of a typed byte draw from different CPUs.
+ */
+static ir0_spinlock_t screen_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
+
 static int tty_emit_screen(void *ctx, const char *buf, size_t len)
 {
+	unsigned long flags = ir0_spin_lock_irqsave(&screen_lock);
+
 	(void)tty_driver_write(tty_find_driver(TTY_DRIVER_TYPE_CONSOLE), 0,
 			       buf, len, *(const uint8_t *)ctx);
+	ir0_spin_unlock_irqrestore(&screen_lock, flags);
 	return 0;
 }
 
@@ -192,10 +205,15 @@ static void tty_output(const char *buf, size_t len, uint8_t color)
 	(void)n_tty_output(&tty_termios, buf, len, tty_emit_screen, &color);
 }
 
+/*
+ * Guards tty_read_waiters: readers sleep and die in process context, and
+ * the receive interrupt wakes them from any CPU.
+ */
 static ir0_spinlock_t tty_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static int tty_waiter_count(void)
 {
+	unsigned long flags = ir0_spin_lock_irqsave(&tty_lock);
 	int i;
 	int n = 0;
 
@@ -204,11 +222,13 @@ static int tty_waiter_count(void)
 		if (tty_read_waiters[i])
 			n++;
 	}
+	ir0_spin_unlock_irqrestore(&tty_lock, flags);
 	return n;
 }
 
 static void tty_waiter_remove(process_t *p)
 {
+	unsigned long flags = ir0_spin_lock_irqsave(&tty_lock);
 	int i;
 
 	for (i = 0; i < IR0_TTY_MAX_READ_WAITERS; i++)
@@ -216,6 +236,7 @@ static void tty_waiter_remove(process_t *p)
 		if (tty_read_waiters[i] == p)
 			tty_read_waiters[i] = NULL;
 	}
+	ir0_spin_unlock_irqrestore(&tty_lock, flags);
 }
 
 static int tty_waiter_evict_stale(void)
@@ -405,7 +426,7 @@ int ir0_console_ioctl_sti(const void *user_arg)
 
 int ir0_console_input_ready(void)
 {
-	if (n_tty_readable(&tty_ldata) > 0)
+	if (n_tty_input_available(&tty_ldata))
 		return 1;
 	if (!tty_icanon_on() && kbd_has_data())
 		return 1;
@@ -568,8 +589,7 @@ int tty_ioctl_termios_kernel(uint64_t request, struct ir0_termios *ktermios)
 		 * Store the caller's termios as given (Linux tty_set_termios()):
 		 * no flag is forced on or off here, whatever the mode.
 		 */
-		tty_termios = *ktermios;
-		tty_termios_ready = 1;
+		n_tty_set_termios(&tty_ldata, ktermios);
 		/*
 		 * Mode flip or TCSETSF: drop pending LD input so raw↔cooked does
 		 * not replay stale NL/ESC bytes (empty-prompt storms).
@@ -593,7 +613,7 @@ int tty_ioctl_termios_kernel(uint64_t request, struct ir0_termios *ktermios)
 int tty_input_bytes_available(void)
 {
 	tty_termios_ensure();
-	if (n_tty_readable(&tty_ldata) > 0)
+	if (n_tty_input_available(&tty_ldata))
 		return (int)n_tty_readable(&tty_ldata);
 	if (!tty_icanon_on() && kbd_has_data())
 		return 1;
@@ -612,6 +632,7 @@ int ir0_console_wake_readers(void)
 	int woke = 0;
 	int waiters_before = tty_waiter_count();
 	uint32_t last_pid = 0;
+	unsigned long flags;
 
 	if (!ir0_console_input_ready())
 		return 0;
@@ -623,6 +644,7 @@ int ir0_console_wake_readers(void)
 	 * on the reader's own stack inside its read(2), as n_tty_read() does
 	 * after wait_woken(). The wake never copies data to the reader.
 	 */
+	flags = ir0_spin_lock_irqsave(&tty_lock);
 	for (i = 0; i < IR0_TTY_MAX_READ_WAITERS; i++)
 	{
 		process_t *reader;
@@ -650,6 +672,7 @@ int ir0_console_wake_readers(void)
 		woke = 1;
 		break;
 	}
+	ir0_spin_unlock_irqrestore(&tty_lock, flags);
 
 	if (woke)
 		d1_16_tty_wake(waiters_before, woke, last_pid);
@@ -664,28 +687,13 @@ int ir0_console_poll(void)
 
 int ir0_console_has_blocked_reader(void)
 {
-	int i;
-
-	for (i = 0; i < IR0_TTY_MAX_READ_WAITERS; i++)
-	{
-		if (tty_read_waiters[i])
-			return 1;
-	}
-	return 0;
+	return tty_waiter_count() > 0;
 }
 
 void ir0_console_purge_waiters_for_process(process_t *p)
 {
-	int i;
-
-	if (!p)
-		return;
-
-	for (i = 0; i < IR0_TTY_MAX_READ_WAITERS; i++)
-	{
-		if (tty_read_waiters[i] == p)
-			tty_read_waiters[i] = NULL;
-	}
+	if (p)
+		tty_waiter_remove(p);
 }
 
 void ir0_console_input_enqueue(char c)

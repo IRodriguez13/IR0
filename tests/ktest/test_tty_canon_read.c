@@ -126,3 +126,23 @@ void ktest_tty_raw_icrnl_maps_cr(void)
 
 	KTEST_END();
 }
+
+/*
+ * Linux input_available_p(): VEOF on an empty line is input. poll(2) reports
+ * the terminal readable, and the read(2) that follows returns 0.
+ */
+void ktest_tty_eof_is_input(void)
+{
+	char c;
+
+	KTEST_BEGIN("tty_eof_is_input");
+
+	ir0_console_flush_input();
+	KASSERT(!ir0_console_input_ready());
+	ir0_console_input_enqueue(4);
+	KASSERT(ir0_console_input_ready());
+	KASSERT_EQ(ir0_console_read(&c, 1, 1), 0);
+	KASSERT(!ir0_console_input_ready());
+
+	KTEST_END();
+}

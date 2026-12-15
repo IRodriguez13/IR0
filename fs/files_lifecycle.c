@@ -14,7 +14,16 @@
 #include <ir0/files_struct.h>
 #include <asm/pgtable.h>
 #include <ir0/errno.h>
+#include <ir0/fcntl.h>
+#include <ir0/spinlock.h>
 #include <string.h>
+
+/*
+ * Which table a task has and where its entries are (Linux task_lock() and
+ * files->file_lock). System calls are also serialized by the big lock; the
+ * interrupt that looks for O_ASYNC owners is not.
+ */
+static ir0_spinlock_t files_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 int files_struct_live(const files_struct_t *f)
 {
@@ -59,6 +68,8 @@ int files_grow(files_struct_t *f, int min_span, int limit)
 	int n;
 	int old;
 	fd_entry_t *neu;
+	fd_entry_t *stale;
+	unsigned long flags;
 
 	if (!f || min_span <= 0)
 		return -EINVAL;
@@ -90,9 +101,12 @@ int files_grow(files_struct_t *f, int min_span, int limit)
 	old = f->max_fds;
 	if (f->fd_table && old > 0)
 		memcpy(neu, f->fd_table, sizeof(*neu) * (size_t)old);
-	kfree(f->fd_table);
+	flags = ir0_spin_lock_irqsave(&files_lock);
+	stale = f->fd_table;
 	f->fd_table = neu;
 	f->max_fds = n;
+	ir0_spin_unlock_irqrestore(&files_lock, flags);
+	kfree(stale);
 	return 0;
 }
 
@@ -134,6 +148,38 @@ void files_put(files_struct_t *f)
 
 void process_files_bind(process_t *p, files_struct_t *f)
 {
-	if (p)
-		p->files = f;
+	unsigned long flags;
+
+	if (!p)
+		return;
+	flags = ir0_spin_lock_irqsave(&files_lock);
+	p->files = f;
+	ir0_spin_unlock_irqrestore(&files_lock, flags);
+}
+
+void exit_files(process_t *p)
+{
+	files_struct_t *f = p->files;
+
+	process_files_bind(p, NULL);
+	files_put(f);
+}
+
+int32_t files_async_owner(process_t *p, uint32_t device_id)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&files_lock);
+	files_struct_t *f = p->files;
+	int32_t owner = 0;
+	int fd;
+
+	for (fd = 0; f && fd < f->max_fds && !owner; fd++)
+	{
+		const fd_entry_t *e = &f->fd_table[fd];
+
+		if (e->in_use && e->is_devfs && e->dev_device_id == device_id &&
+		    (e->flags & O_ASYNC) && e->async_owner > 0)
+			owner = e->async_owner;
+	}
+	ir0_spin_unlock_irqrestore(&files_lock, flags);
+	return owner;
 }

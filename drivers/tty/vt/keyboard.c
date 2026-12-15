@@ -31,11 +31,8 @@
 
 #define KBD_RING_SIZE 256
 
-/*
- * The raw queue: one producer (the handler, interrupts masked) publishes
- * head, the consumer publishes tail; flushing only moves tail, so neither
- * side resets the other's index (n_tty_data ownership).
- */
+/* The raw queue between the receive interrupt and read(2) on any CPU. */
+static ir0_spinlock_t kbd_ring_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
 static char kbd_ring[KBD_RING_SIZE];
 static volatile int kbd_head;
 static volatile int kbd_tail;
@@ -45,7 +42,7 @@ static volatile int kbd_tail;
  * translated bytes here under the input core lock, and kbd_push() hands
  * them to the line discipline once that lock is dropped, because VINTR
  * and VQUIT signal (send_signal_pgrp takes process_registry, an outer
- * lock). Both sides run with interrupts masked.
+ * lock). kbd_lock guards it.
  */
 #define KBD_FLIP_SIZE 64
 static char kbd_flip[KBD_FLIP_SIZE];
@@ -59,20 +56,29 @@ static int kbd_mode = K_XLATE;
 
 static void kbd_queue(char c)
 {
-	int next = (kbd_head + 1) % KBD_RING_SIZE;
 	static int ascii_tag;
+	unsigned long flags;
+	int full;
+	int next;
 
 	ir0_console_keypress(c);
 	if (!ir0_console_store_key_in_ring())
 		return;
-	if (next == kbd_tail)
+	flags = ir0_spin_lock_irqsave(&kbd_ring_lock);
+	next = (kbd_head + 1) % KBD_RING_SIZE;
+	full = next == kbd_tail;
+	if (!full)
+	{
+		kbd_ring[kbd_head] = c;
+		kbd_head = next;
+	}
+	ir0_spin_unlock_irqrestore(&kbd_ring_lock, flags);
+	if (full)
 	{
 		/* Overflow: resync the momentary modifiers. */
 		kbd_reset();
 		return;
 	}
-	kbd_ring[kbd_head] = c;
-	kbd_head = next;
 	poll_wake_check();
 	if (ir0_cmdline_tty_smoke_enabled() && !ascii_tag &&
 	    (unsigned char)c >= ' ')
@@ -82,6 +88,7 @@ static void kbd_queue(char c)
 	}
 }
 
+/* kbd_lock held. */
 static void kbd_flip_put(char c)
 {
 	unsigned int next = (kbd_flip_head + 1) % KBD_FLIP_SIZE;
@@ -92,18 +99,28 @@ static void kbd_flip_put(char c)
 	kbd_flip_head = next;
 }
 
+static int kbd_flip_get(char *c)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&kbd_lock);
+	int some = kbd_flip_tail != kbd_flip_head;
+
+	if (some)
+	{
+		*c = kbd_flip[kbd_flip_tail];
+		kbd_flip_tail = (kbd_flip_tail + 1) % KBD_FLIP_SIZE;
+	}
+	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
+	return some;
+}
+
 /* Input core deferred(): the core lock is dropped, interrupts masked. */
 static void kbd_push(struct input_handler *handler)
 {
 	char c;
 
 	(void)handler;
-	while (kbd_flip_tail != kbd_flip_head)
-	{
-		c = kbd_flip[kbd_flip_tail];
-		kbd_flip_tail = (kbd_flip_tail + 1) % KBD_FLIP_SIZE;
+	while (kbd_flip_get(&c))
 		kbd_queue(c);
-	}
 }
 
 /*
@@ -150,8 +167,10 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 					suppressed);
 		return;
 	}
+	flags = ir0_spin_lock_irqsave(&kbd_lock);
 	for (i = 0; i < n; i++)
 		kbd_flip_put((char)out[i]);
+	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
 }
 
 /* kbd_match(): a device with any key below BTN_MISC is a keyboard. */
@@ -199,12 +218,15 @@ static struct input_handler kbd_handler = {
 
 char kbd_getc(void)
 {
-	char c;
+	unsigned long flags = ir0_spin_lock_irqsave(&kbd_ring_lock);
+	char c = 0;
 
-	if (kbd_head == kbd_tail)
-		return 0;
-	c = kbd_ring[kbd_tail];
-	kbd_tail = (kbd_tail + 1) % KBD_RING_SIZE;
+	if (kbd_head != kbd_tail)
+	{
+		c = kbd_ring[kbd_tail];
+		kbd_tail = (kbd_tail + 1) % KBD_RING_SIZE;
+	}
+	ir0_spin_unlock_irqrestore(&kbd_ring_lock, flags);
 	return c;
 }
 
@@ -215,11 +237,10 @@ int kbd_has_data(void)
 
 void kbd_flush(void)
 {
-	int guard = KBD_RING_SIZE;
+	unsigned long flags = ir0_spin_lock_irqsave(&kbd_ring_lock);
 
-	/* Only tail moves; bounded because a held key refills the ring. */
-	while (guard-- > 0 && kbd_head != kbd_tail)
-		kbd_tail = (kbd_tail + 1) % KBD_RING_SIZE;
+	kbd_tail = kbd_head;
+	ir0_spin_unlock_irqrestore(&kbd_ring_lock, flags);
 }
 
 void kbd_reset(void)
@@ -233,12 +254,8 @@ void kbd_reset(void)
 
 void kbd_receive(char c)
 {
-	unsigned long flags;
-
-	/* Same path as a typed byte, with interrupts masked like it. */
-	flags = irq_save();
+	/* Same path as a typed byte. */
 	kbd_queue(c);
-	irq_restore(flags);
 }
 
 int kbd_set_mode(int mode)

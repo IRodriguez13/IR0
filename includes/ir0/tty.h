@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ir0/console.h>
+#include <ir0/spinlock.h>
 
 /*
  * Where n_tty_output() sends processed bytes: one byte, or a CR NL pair
@@ -37,6 +38,8 @@ size_t n_tty_output(const struct ir0_termios *termios, const char *buf,
 
 struct n_tty_data;
 
+#define N_TTY_LOCK_INIT IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER)
+
 /*
  * What a line discipline needs from the terminal it serves (the console,
  * a pty slave). echo is required; the others are optional.
@@ -45,7 +48,10 @@ struct n_tty_ops
 {
 	/* Echo sink: n_tty_output() hands it the processed echo bytes. */
 	tty_emit_fn echo;
-	/* ISIG: VINTR/VQUIT signal the foreground process group. */
+	/*
+	 * ISIG: VINTR/VQUIT signal the foreground process group. Runs with
+	 * the discipline unlocked, because it takes the registry lock.
+	 */
 	void (*signal)(struct n_tty_data *ldata, int sig);
 	/* Discard the bytes queued by receive_raw. */
 	void (*flush_raw)(struct n_tty_data *ldata);
@@ -63,10 +69,12 @@ struct n_tty_ops
  * Line discipline input state (Linux struct n_tty_data). Bytes enter
  * through n_tty_receive_char(); completed canonical lines queue in
  * read_buf until read(2) takes them, one line per read; a line of length
- * 0 is a VEOF typed on an empty line.
+ * 0 is a VEOF typed on an empty line. @lock guards all of it and the
+ * termios: the receiver may be an interrupt on another CPU.
  */
 struct n_tty_data
 {
+	ir0_spinlock_t lock;
 	struct ir0_termios *termios;
 	const struct n_tty_ops *ops;
 	char line[N_TTY_LINE_MAX];		/* canonical line being edited */
@@ -92,8 +100,8 @@ int n_tty_receive_char(struct n_tty_data *ldata, char c);
 char n_tty_map_input(const struct ir0_termios *termios, char c);
 /* Discard all pending input: the edited line, queued lines, raw bytes. */
 void n_tty_flush(struct n_tty_data *ldata);
-/* Queue a completed line; -ENOSPC when the tty holds no more input. */
-int n_tty_queue_line(struct n_tty_data *ldata, const char *buf, size_t len);
+/* Replace the termios between two received bytes (Linux termios_rwsem). */
+void n_tty_set_termios(struct n_tty_data *ldata, const struct ir0_termios *new);
 /*
  * Copy up to @count bytes of the oldest completed line (Linux
  * canon_copy_from_read_buf()): > 0 bytes, 0 for a VEOF on an empty line,
@@ -101,9 +109,12 @@ int n_tty_queue_line(struct n_tty_data *ldata, const char *buf, size_t len);
  */
 int64_t n_tty_read_line(struct n_tty_data *ldata, char *buf, size_t count);
 /* Bytes of completed lines not yet read (TIOCINQ in canonical mode). */
-size_t n_tty_readable(const struct n_tty_data *ldata);
-/* Drop every completed line (n_tty_flush_buffer()). */
-void n_tty_flush_lines(struct n_tty_data *ldata);
+size_t n_tty_readable(struct n_tty_data *ldata);
+/*
+ * A line or a VEOF waits for read(2) (Linux input_available_p()). Takes no
+ * lock, so a sleeper may test it under its own.
+ */
+int n_tty_input_available(const struct n_tty_data *ldata);
 
 /* tty_driver.type */
 #define TTY_DRIVER_TYPE_CONSOLE 1	/* the VT the console line discipline drives */

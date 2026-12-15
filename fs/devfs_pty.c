@@ -503,9 +503,8 @@ int64_t pty_master_ioctl_pair(struct pty_pair *p, int slot,
 			return -EINVAL;
 		if (copy_from_user(&termios, arg, sizeof(termios)) != 0)
 			return -EFAULT;
-		p->termios = termios;
-		p->termios_ready = 1;
 		pty_termios_ensure(p);
+		n_tty_set_termios(&p->ldata, &termios);
 		if (request == IR0_CONSOLE_TCSETSF)
 			n_tty_flush(&p->ldata);
 		return 0;
@@ -723,7 +722,7 @@ static int dev_pts_can_read(devfs_entry_t *entry, pid_t pid)
 	(void)pid;
 	if (!p)
 		return 0;
-	if (p->ldata.lines > 0 || !p->master_open)
+	if (n_tty_input_available(&p->ldata) || !p->master_open)
 		return 1;
 	return (!(p->termios.c_lflag & IR0_LFLAG_ICANON) && p->m2s.count > 0)
 		? 1 : 0;

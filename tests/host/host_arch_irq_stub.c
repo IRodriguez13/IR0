@@ -40,6 +40,11 @@ unsigned long host_arch_irq_depth(void)
 	return g_irq_depth;
 }
 
+void smp_mb(void)
+{
+	__sync_synchronize();
+}
+
 void host_arch_irq_reset(void)
 {
 	g_irq_depth = 0;

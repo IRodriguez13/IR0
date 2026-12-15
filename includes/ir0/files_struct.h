@@ -50,6 +50,15 @@ files_struct_t *files_get(files_struct_t *f);
 void files_put(files_struct_t *f);
 
 void process_files_bind(struct process *p, files_struct_t *f);
+/* Drop @p's reference to its table (Linux exit_files()). */
+void exit_files(struct process *p);
+
+/*
+ * The F_SETOWN owner of an O_ASYNC descriptor of @p open on device
+ * @device_id, or 0. Callable from an interrupt, with the registry lock held
+ * so that @p stays.
+ */
+int32_t files_async_owner(struct process *p, uint32_t device_id);
 
 /* Current task's fd table and fd-slot accounting (fs/io_sys.c). */
 fd_entry_t *get_process_fd_table(void);

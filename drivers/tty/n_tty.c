@@ -13,6 +13,7 @@
 #include <ir0/tty.h>
 #include <ir0/errno.h>
 #include <ir0/signals.h>
+#include <ir0/spinlock.h>
 #include <string.h>
 
 size_t n_tty_output(const struct ir0_termios *termios, const char *buf,
@@ -39,12 +40,12 @@ size_t n_tty_output(const struct ir0_termios *termios, const char *buf,
 	return done;
 }
 
-int n_tty_queue_line(struct n_tty_data *ldata, const char *buf, size_t len)
+/* Queue a completed line; -ENOSPC when the tty holds no more. @lock held. */
+static int n_tty_queue_line(struct n_tty_data *ldata, const char *buf,
+			    size_t len)
 {
 	unsigned int i;
 
-	if (!ldata || (len && !buf))
-		return -EINVAL;
 	if (ldata->lines >= N_TTY_MAX_LINES)
 		return -ENOSPC;
 	/* Slide the unread bytes to the front before giving up on room. */
@@ -79,13 +80,18 @@ static void n_tty_pop_line(struct n_tty_data *ldata)
 
 int64_t n_tty_read_line(struct n_tty_data *ldata, char *buf, size_t count)
 {
+	unsigned long flags;
 	size_t end;
 	size_t n;
 
 	if (!ldata || !buf)
 		return -EFAULT;
+	flags = ir0_spin_lock_irqsave(&ldata->lock);
 	if (ldata->lines == 0)
+	{
+		ir0_spin_unlock_irqrestore(&ldata->lock, flags);
 		return -EAGAIN;
+	}
 	end = ldata->line_end[0];
 	n = end - ldata->read_tail;
 	if (n > count)
@@ -94,21 +100,26 @@ int64_t n_tty_read_line(struct n_tty_data *ldata, char *buf, size_t count)
 	ldata->read_tail += n;
 	if (ldata->read_tail == end)
 		n_tty_pop_line(ldata);
+	ir0_spin_unlock_irqrestore(&ldata->lock, flags);
 	return (int64_t)n;
 }
 
-size_t n_tty_readable(const struct n_tty_data *ldata)
+size_t n_tty_readable(struct n_tty_data *ldata)
 {
-	return ldata ? ldata->read_head - ldata->read_tail : 0;
+	unsigned long flags;
+	size_t n;
+
+	if (!ldata)
+		return 0;
+	flags = ir0_spin_lock_irqsave(&ldata->lock);
+	n = ldata->read_head - ldata->read_tail;
+	ir0_spin_unlock_irqrestore(&ldata->lock, flags);
+	return n;
 }
 
-void n_tty_flush_lines(struct n_tty_data *ldata)
+int n_tty_input_available(const struct n_tty_data *ldata)
 {
-	if (!ldata)
-		return;
-	ldata->read_head = 0;
-	ldata->read_tail = 0;
-	ldata->lines = 0;
+	return *(const volatile unsigned int *)&ldata->lines > 0;
 }
 
 void n_tty_init(struct n_tty_data *ldata, struct ir0_termios *termios,
@@ -119,6 +130,15 @@ void n_tty_init(struct n_tty_data *ldata, struct ir0_termios *termios,
 	memset(ldata, 0, sizeof(*ldata));
 	ldata->termios = termios;
 	ldata->ops = ops;
+	ldata->lock = (ir0_spinlock_t)N_TTY_LOCK_INIT;
+}
+
+void n_tty_set_termios(struct n_tty_data *ldata, const struct ir0_termios *new)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&ldata->lock);
+
+	*ldata->termios = *new;
+	ir0_spin_unlock_irqrestore(&ldata->lock, flags);
 }
 
 /* Every echo leaves through the n_tty output policy, like a write. */
@@ -183,27 +203,46 @@ char n_tty_map_input(const struct ir0_termios *termios, char c)
 	return c;
 }
 
-void n_tty_flush(struct n_tty_data *ldata)
+/* Drop the raw bytes, the line being edited and the queued ones. @lock held. */
+static void __n_tty_flush(struct n_tty_data *ldata)
 {
-	if (!ldata)
-		return;
 	if (ldata->ops && ldata->ops->flush_raw)
 		ldata->ops->flush_raw(ldata);
 	ldata->line_len = 0;
-	n_tty_flush_lines(ldata);
+	ldata->read_head = 0;
+	ldata->read_tail = 0;
+	ldata->lines = 0;
+}
+
+void n_tty_flush(struct n_tty_data *ldata)
+{
+	unsigned long flags;
+
+	if (!ldata)
+		return;
+	flags = ir0_spin_lock_irqsave(&ldata->lock);
+	__n_tty_flush(ldata);
+	ir0_spin_unlock_irqrestore(&ldata->lock, flags);
 }
 
 /*
- * Linux isig(): signal the foreground group and, unless NOFLSH, discard
- * all pending input, partial and completed lines. Never schedule() here:
- * the console receives under its keyboard interrupt.
+ * The signal a byte stands for under ISIG, or 0. Without this, Ctrl+C
+ * inserted a literal byte into blocked readers.
  */
-static void n_tty_isig(struct n_tty_data *ldata, int sig)
+static int n_tty_char_signal(const struct ir0_termios *termios, char c)
 {
-	if (!(ldata->termios->c_lflag & IR0_LFLAG_NOFLSH))
-		n_tty_flush(ldata);
-	if (ldata->ops->signal)
-		ldata->ops->signal(ldata, sig);
+	unsigned char vintr = termios->c_cc[IR0_CC_VINTR];
+	unsigned char vquit = termios->c_cc[IR0_CC_VQUIT];
+
+	if (!(termios->c_lflag & IR0_LFLAG_ISIG))
+		return 0;
+	if (vintr == 0)
+		vintr = 3;
+	if (vquit == 0)
+		vquit = 28;
+	if ((unsigned char)c == vintr)
+		return SIGINT;
+	return (unsigned char)c == vquit ? SIGQUIT : 0;
 }
 
 /* Feed one mapped byte to the canonical line being edited. */
@@ -278,49 +317,44 @@ static int n_tty_receive_canon(struct n_tty_data *ldata, char c)
 	return 0;
 }
 
+/* Raw (!ICANON): queue the byte, then the optional echo. */
+static int n_tty_receive_raw(struct n_tty_data *ldata, char c)
+{
+	if (ldata->ops->receive_raw && ldata->ops->receive_raw(ldata, c) != 0)
+		return -ENOSPC;
+	n_tty_echo_char(ldata, c);
+	return 0;
+}
+
 int n_tty_receive_char(struct n_tty_data *ldata, char c)
 {
 	const struct ir0_termios *termios;
-	char nc;
+	unsigned long flags;
+	int sig = 0;
+	int ret = 0;
 
 	if (!ldata || !ldata->termios || !ldata->ops)
 		return -EINVAL;
+	flags = ir0_spin_lock_irqsave(&ldata->lock);
 	termios = ldata->termios;
-	nc = n_tty_map_input(termios, c);
-	if (nc == 0)
-		return 0;
-
-	/*
-	 * ISIG: VINTR / VQUIT generate signals and are not queued as input.
-	 * Without this, Ctrl+C inserted a literal byte into blocked readers.
-	 */
-	if (termios->c_lflag & IR0_LFLAG_ISIG)
+	c = n_tty_map_input(termios, c);
+	if (c != 0)
 	{
-		unsigned char vintr = termios->c_cc[IR0_CC_VINTR];
-		unsigned char vquit = termios->c_cc[IR0_CC_VQUIT];
-
-		if (vintr == 0)
-			vintr = 3;
-		if (vquit == 0)
-			vquit = 28;
-		if ((unsigned char)nc == vintr)
-		{
-			n_tty_isig(ldata, SIGINT);
-			return 0;
-		}
-		if ((unsigned char)nc == vquit)
-		{
-			n_tty_isig(ldata, SIGQUIT);
-			return 0;
-		}
+		sig = n_tty_char_signal(termios, c);
+		/*
+		 * Linux isig(): VINTR and VQUIT are not input; unless NOFLSH
+		 * they discard what is pending, partial and completed lines.
+		 */
+		if (sig && !(termios->c_lflag & IR0_LFLAG_NOFLSH))
+			__n_tty_flush(ldata);
+		else if (!sig && (termios->c_lflag & IR0_LFLAG_ICANON))
+			ret = n_tty_receive_canon(ldata, c);
+		else if (!sig)
+			ret = n_tty_receive_raw(ldata, c);
 	}
-
-	if (termios->c_lflag & IR0_LFLAG_ICANON)
-		return n_tty_receive_canon(ldata, nc);
-
-	/* Raw (!ICANON): queue the byte, then the optional echo. */
-	if (ldata->ops->receive_raw && ldata->ops->receive_raw(ldata, nc) != 0)
-		return -ENOSPC;
-	n_tty_echo_char(ldata, nc);
-	return 0;
+	ir0_spin_unlock_irqrestore(&ldata->lock, flags);
+	/* Never schedule() here: the console receives under its interrupt. */
+	if (sig && ldata->ops->signal)
+		ldata->ops->signal(ldata, sig);
+	return ret;
 }

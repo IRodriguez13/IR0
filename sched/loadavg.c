@@ -30,6 +30,7 @@ static uint64_t calc_load_ticks;
 
 unsigned int nr_running(void)
 {
+	uint64_t flags = process_registry_lock();
 	const process_t *p;
 	unsigned int n = 0;
 
@@ -40,17 +41,20 @@ unsigned int nr_running(void)
 		    process_is_alive(p) && !is_idle_task(p))
 			n++;
 	}
+	process_registry_unlock(flags);
 	return n;
 }
 
 unsigned int nr_threads(void)
 {
+	uint64_t flags = process_registry_lock();
 	const process_t *p;
 	unsigned int n = 0;
 
 	for (p = process_list; p; p = p->next)
 		if (process_is_alive(p))
 			n++;
+	process_registry_unlock(flags);
 	return n;
 }
 
