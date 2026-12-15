@@ -54,14 +54,13 @@ void secondary_start_kernel(void)
 	for (;;)
 	{
 		disable_interrupts();
-		cpu_idle();
 		/*
-		 * D7: an idle loop takes the big lock when it leaves cpu_idle().
-		 * With nothing to run here yet it gives it back at once; taking it
-		 * still contends with the CPU in the kernel on every tick.
+		 * Nothing runs here until S4, so the AP never takes the big lock:
+		 * taking and dropping it on every tick only fought the CPU in the
+		 * kernel for it, and three APs spinning on it starved a CPU doing
+		 * PIO disk I/O until its waits timed out (smp-config-x86 hang).
 		 */
-		lock_kernel();
-		unlock_kernel();
+		cpu_idle();
 	}
 }
 

@@ -240,8 +240,10 @@ Decision (Linux `task_struct::usage`, `get_task_struct()` /
 - **Big lock first.** The first SMP stage serializes all kernel execution
   with one global lock (historical Linux BKL, `lock_kernel()`): taken at
   kernel entry from user mode (syscall, exception, IRQ from EL0/ring 3) and
-  when an idle loop leaves `cpu_idle()`, released at return to user and before
-  `cpu_idle()`. `schedule()` drops it before `switch_to()` and the resumed
+  when an idle loop with work to run leaves `cpu_idle()`, released at return
+  to user and before `cpu_idle()`. An AP with nothing to run (until S4) never
+  takes it: grabbing it on every tick starved the CPU in the kernel (three
+  spinning APs made PIO disk waits time out under `-smp 4`). `schedule()` drops it before `switch_to()` and the resumed
   task takes it back (Linux `release_kernel_lock()` / `reacquire_kernel_lock()`); it is not on the order checker's held-lock stack. Hardware IRQs taken in kernel mode do not take it; their
   handlers already use `ir0_spin_lock_irqsave`. IPI handlers (reschedule, TLB
   flush) never take it. Fine-grained locks then replace it subsystem by
