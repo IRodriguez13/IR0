@@ -46,8 +46,11 @@ void boot_process_init(void);
 /* Kernel IPC channels. */
 void boot_ipc_init(void);
 
-/* Clock sources and the scheduler policy check. */
+/* Clock sources, the tick and the wall clock; before any file is made. */
 void boot_clock_init(void);
+
+/* Scheduler policy check. */
+void boot_sched_init(void);
 
 /* Syscall entry and the syscall table. */
 void boot_syscalls_init(void);

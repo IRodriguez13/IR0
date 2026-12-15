@@ -19,12 +19,14 @@
 #include <ir0/path.h>
 #include <ir0/kmem.h>
 #include <ir0/chmod.h>
+#include <ir0/clock.h>
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
 #include <ir0/fs_struct.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
 #include <ir0/signals.h>
+#include <ir0/utimens.h>
 #include <string.h>
 #include "vfs_internal.h"
 
@@ -1288,6 +1290,7 @@ int vfs_utimens(const char *path, const struct timespec times[2])
     if (!rpath)
         return -ENOMEM;
     struct vfs_ops *ops;
+    struct timespec set[2];
     stat_t st;
 
     if (!path)
@@ -1306,5 +1309,31 @@ int vfs_utimens(const char *path, const struct timespec times[2])
     ops = vfs_ops_for_path(path);
     if (!ops || !ops->utimens)
         return -ENOSYS;
-    return vfs_ops_utimens(ops, path, times);
+    if (times)
+    {
+        const time_t old[2] = { st.st_atime, st.st_mtime };
+        int i;
+
+        /* Linux vfs_utimes(): both now is a NULL @times, both kept is a no-op. */
+        if (times[0].tv_nsec == IR0_UTIME_OMIT &&
+            times[1].tv_nsec == IR0_UTIME_OMIT)
+            return 0;
+        for (i = 0; i < 2; i++)
+        {
+            set[i] = times[i];
+            if (times[i].tv_nsec == IR0_UTIME_NOW)
+                set[i].tv_sec = clock_get_current_time();
+            else if (times[i].tv_nsec == IR0_UTIME_OMIT)
+                set[i].tv_sec = old[i];
+            else if (times[i].tv_nsec < 0 || times[i].tv_nsec >= 1000000000L)
+                return -EINVAL;
+            else
+                continue;
+            set[i].tv_nsec = 0;
+        }
+        if (times[0].tv_nsec != IR0_UTIME_NOW ||
+            times[1].tv_nsec != IR0_UTIME_NOW)
+            return vfs_ops_utimens(ops, path, set);
+    }
+    return vfs_ops_utimens(ops, path, NULL);
 }

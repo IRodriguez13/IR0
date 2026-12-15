@@ -245,6 +245,10 @@ void boot_clock_init(void)
 	klog_set_boot_phase(KLOG_BOOT_TIME);
 	clock_system_init();
 	klog_info("CLOCK", "monotonic clock online");
+}
+
+void boot_sched_init(void)
+{
 	if (sched_selftest() == 0)
 		klog_smoke("SCHED_POLICY_OK");
 	else

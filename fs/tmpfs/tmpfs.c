@@ -53,6 +53,14 @@ static const struct vfs_inode_ops tmpfs_inode_ops;
 /* Largest file size a write may reach (the page table is one array). */
 #define TMPFS_MAX_WRITE_PAGES ((size_t)1 << 20)
 
+/* The times of inode(7). */
+struct tmpfs_times
+{
+    time_t atime;
+    time_t mtime;
+    time_t ctime;
+};
+
 /*
  * Regular-file contents live in whole pages (Linux shmem): pages[i] is the
  * physical frame holding bytes [i * TMPFS_PAGE, (i + 1) * TMPFS_PAGE), or 0
@@ -69,7 +77,7 @@ typedef struct tmpfs_file
     uintptr_t *pages;
     size_t nr_frames;  /* allocated frames, for st_blocks */
     dev_t rdev;        /* device nodes */
-    time_t mtime;
+    struct tmpfs_times times;
     uint32_t nlink;
     struct tmpfs_data *sb; /* the mount it is charged to */
     struct tmpfs_file *hnext;
@@ -88,7 +96,7 @@ typedef struct tmpfs_inode
     struct tmpfs_inode *children;
     struct tmpfs_inode *sibling;
     struct tmpfs_inode *hnext; /* tmpfs_dirs chain (directories) */
-    time_t mtime;
+    struct tmpfs_times times;
 } tmpfs_inode_t;
 
 /*
@@ -208,6 +216,28 @@ static const char *tmpfs_get_relative_path(const char *full_path, const char *mo
     return rel_path;
 }
 
+/* A new file or directory: the three times are now. */
+static void tmpfs_times_new(struct tmpfs_times *t)
+{
+    t->atime = clock_get_current_time();
+    t->mtime = t->atime;
+    t->ctime = t->atime;
+}
+
+/* The contents changed, and the inode with them. */
+static void tmpfs_times_modified(struct tmpfs_times *t)
+{
+    t->mtime = clock_get_current_time();
+    t->ctime = t->mtime;
+}
+
+static void tmpfs_times_to_stat(const struct tmpfs_times *t, stat_t *buf)
+{
+    buf->st_atime = t->atime;
+    buf->st_mtime = t->mtime;
+    buf->st_ctime = t->ctime;
+}
+
 static tmpfs_inode_t *tmpfs_alloc_inode(tmpfs_data_t *tmpfs)
 {
     tmpfs_inode_t *inode;
@@ -219,7 +249,7 @@ static tmpfs_inode_t *tmpfs_alloc_inode(tmpfs_data_t *tmpfs)
         return NULL;
     memset(inode, 0, sizeof(*inode));
     inode->ino = ++tmpfs_last_ino;
-    inode->mtime = clock_get_current_time();
+    tmpfs_times_new(&inode->times);
     tmpfs->nr_inodes++;
     return inode;
 }
@@ -372,6 +402,7 @@ static void tmpfs_add_child(tmpfs_inode_t *parent, tmpfs_inode_t *inode)
     inode->parent = parent;
     inode->sibling = *link;
     *link = inode;
+    tmpfs_times_modified(&parent->times);
 }
 
 /* Take @inode out of its parent's list. */
@@ -381,6 +412,7 @@ static void tmpfs_del_child(tmpfs_inode_t *inode)
 
     if (!inode->parent)
         return;
+    tmpfs_times_modified(&inode->parent->times);
     for (link = &inode->parent->children; *link; link = &(*link)->sibling)
     {
         if (*link == inode)
@@ -621,7 +653,7 @@ static void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf)
     buf->st_nlink = file->nlink;
     buf->st_uid = file->uid;
     buf->st_gid = file->gid;
-    buf->st_mtime = file->mtime;
+    tmpfs_times_to_stat(&file->times, buf);
     buf->st_blocks = file->nr_frames * (TMPFS_PAGE / 512);
     buf->st_rdev = file->rdev;
 }
@@ -645,7 +677,7 @@ static void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf)
             buf->st_nlink++;
     buf->st_uid = inode->uid;
     buf->st_gid = inode->gid;
-    buf->st_mtime = inode->mtime;
+    tmpfs_times_to_stat(&inode->times, buf);
 }
 
 static int tmpfs_stat(const char *path, stat_t *buf)
@@ -808,7 +840,7 @@ static int tmpfs_new_file(const char *path, mode_t mode, dev_t rdev,
         file->rdev = rdev;
         file->uid = cr ? cr->euid : ROOT_UID;
         file->gid = cr ? cr->egid : ROOT_GID;
-        file->mtime = clock_get_current_time();
+        tmpfs_times_new(&file->times);
         file->nlink = 1;
         file->sb = tmpfs;
         file->hnext = *tmpfs_file_slot(file->ino);
@@ -925,6 +957,9 @@ static int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
         done += chunk;
     }
     
+    /* Linux relatime: the first read after a change, not every one. */
+    if (done && file->times.atime <= file->times.mtime)
+        file->times.atime = clock_get_current_time();
     if (read_count)
         *read_count = done;
     
@@ -1048,7 +1083,7 @@ static int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
 
     if (pos + done > file->size)
         file->size = pos + done;
-    file->mtime = clock_get_current_time();
+    tmpfs_times_modified(&file->times);
     if (written_count)
         *written_count = done;
     
@@ -1131,6 +1166,7 @@ static int tmpfs_link(const char *oldpath, const char *newpath)
     dst->is_dir = false;
     dst->file = src->file;
     dst->file->nlink++;
+    dst->file->times.ctime = clock_get_current_time();
     strncpy(dst->name, linkname, TMPFS_MAX_NAME_LEN);
     dst->name[TMPFS_MAX_NAME_LEN] = '\0';
     tmpfs_add_child(parent, dst);
@@ -1281,11 +1317,13 @@ int tmpfs_chmod(const char *path, mode_t mode)
     else
         inode->mode = (uint16_t)(((uint32_t)inode->mode & ~07777U) |
                      ((uint32_t)mode & 07777U));
+    (inode->file ? &inode->file->times : &inode->times)->ctime =
+        clock_get_current_time();
     return 0;
 }
 
 /*
- * tmpfs_utimens - Set the modification time, the only one tmpfs keeps
+ * tmpfs_utimens - Set the access and modification times
  * (Linux utimes_common()): the owner or root may set any time, and
  * "now" (@times NULL) also needs only write permission.
  */
@@ -1294,7 +1332,7 @@ static int tmpfs_utimens(const char *path, const struct timespec times[2])
     const struct ir0_task_cred *cr = ir0_current_cred();
     tmpfs_inode_t *inode;
     stat_t st;
-    time_t when;
+    struct tmpfs_times *t;
 
     if (!path)
         return -EINVAL;
@@ -1308,11 +1346,10 @@ static int tmpfs_utimens(const char *path, const struct timespec times[2])
         (times || generic_permission(cr, &st, ACCESS_WRITE) != 0))
         return times ? -EPERM : -EACCES;
 
-    when = times ? times[1].tv_sec : clock_get_current_time();
-    if (inode->file)
-        inode->file->mtime = when;
-    else
-        inode->mtime = when;
+    t = inode->file ? &inode->file->times : &inode->times;
+    t->ctime = clock_get_current_time();
+    t->atime = times ? times[0].tv_sec : t->ctime;
+    t->mtime = times ? times[1].tv_sec : t->ctime;
     return 0;
 }
 
@@ -1331,7 +1368,7 @@ static int tmpfs_chown(const char *path, uid_t owner, gid_t group)
             inode->file->uid = (uint32_t)owner;
         if (group != (gid_t)-1)
             inode->file->gid = (uint32_t)group;
-        inode->file->mtime = clock_get_current_time();
+        inode->file->times.ctime = clock_get_current_time();
     }
     else
     {
@@ -1339,7 +1376,7 @@ static int tmpfs_chown(const char *path, uid_t owner, gid_t group)
             inode->uid = (uint32_t)owner;
         if (group != (gid_t)-1)
             inode->gid = (uint32_t)group;
-        inode->mtime = clock_get_current_time();
+        inode->times.ctime = clock_get_current_time();
     }
     return 0;
 }
@@ -1363,7 +1400,7 @@ static void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
                    TMPFS_PAGE - tail);
     }
     file->size = length;
-    file->mtime = clock_get_current_time();
+    tmpfs_times_modified(&file->times);
 }
 
 static int tmpfs_truncate(const char *path, size_t length)
@@ -1477,7 +1514,7 @@ static int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
     file->mode = (uint16_t)(S_IFREG | (mode & 07777));
     file->uid = cr ? cr->euid : ROOT_UID;
     file->gid = cr ? cr->egid : ROOT_GID;
-    file->mtime = clock_get_current_time();
+    tmpfs_times_new(&file->times);
     file->nlink = 0;
     file->sb = tmpfs;
     file->hnext = *tmpfs_file_slot(file->ino);
@@ -1507,6 +1544,7 @@ static int tmpfs_ilink(struct inode *inode, struct inode *dir,
     dst->is_dir = false;
     dst->file = file;
     file->nlink++;
+    file->times.ctime = clock_get_current_time();
     strncpy(dst->name, name, TMPFS_MAX_NAME_LEN);
     dst->name[TMPFS_MAX_NAME_LEN] = '\0';
     tmpfs_add_child(parent, dst);

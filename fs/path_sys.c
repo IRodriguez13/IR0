@@ -798,10 +798,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
   }
   else
   {
-    if (dirfd != IR0_AT_FDCWD)
-      return -ENOSYS;
-
-    rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
+    rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;
   }

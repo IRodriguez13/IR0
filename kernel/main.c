@@ -52,14 +52,15 @@ void kmain(uintptr_t firmware_handle)
 	ir0_driver_registry_init();
 	boot_serial_init();
 
-	/* Drivers and the root filesystem. */
+	/* Drivers, the clock that dates new files, the root filesystem. */
 	boot_drivers_init();
+	boot_clock_init();
 	boot_rootfs_init();
 
-	/* Processes, IPC, clock and scheduler, system calls. */
+	/* Processes, IPC, scheduler, system calls. */
 	boot_process_init();
 	boot_ipc_init();
-	boot_clock_init();
+	boot_sched_init();
 	boot_syscalls_init();
 
 	/* Interrupts on: the kernel core is up. */
