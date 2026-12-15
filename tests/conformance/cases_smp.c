@@ -11,6 +11,7 @@
 
 #include "conf.h"
 
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 
@@ -1004,6 +1005,46 @@ int smp_name_storm(void)
 		return ret;
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "names", AT_REMOVEDIR), 0);
 	return CONF_PASS;
+}
+
+/* Threads with their own open files add to one number under flock(2). */
+static volatile int g_locked_sum;
+static volatile int g_flock_done;
+
+static int flock_round(int worker, int round)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, "lock", O_CREAT | O_RDWR, 0600);
+	int seen;
+
+	(void)worker;
+	(void)round;
+	if (fd < 0)
+		return 70;
+	if (S2(SYS_flock, fd, LOCK_EX) != 0)
+		return 71;
+	seen = g_locked_sum;
+	S0(SYS_sched_yield);
+	g_locked_sum = seen + 1;
+	/* The close is the unlock. */
+	return S1(SYS_close, fd) == 0 ? 0 : 72;
+}
+
+static int flock_sum_round(int worker, int round)
+{
+	int ret = flock_round(worker, round);
+
+	if (ret != 0 || round != MAP_ROUNDS - 1)
+		return ret;
+	/* The last of them to get here sees every addition. */
+	__atomic_fetch_add(&g_flock_done, 1, __ATOMIC_ACQ_REL);
+	if (spin_until(&g_flock_done, MAP_WORKERS, WAIT_MS) != 0)
+		return 73;
+	return g_locked_sum == MAP_WORKERS * MAP_ROUNDS ? 0 : 74;
+}
+
+int smp_flock_excludes(void)
+{
+	return storm_run(flock_sum_round);
 }
 
 /* Processes that fork, exit and change CPU at the same time. */

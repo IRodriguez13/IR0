@@ -26,6 +26,7 @@
 #include "rt.h"
 
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -516,6 +517,8 @@ static void sanitize(long nr, long *a)
 		a[2] |= O_NONBLOCK;
 	if (nr == SYS_fcntl && (a[1] == F_SETLKW || a[1] == F_OFD_SETLKW))
 		a[1] = F_GETFD;
+	if (nr == SYS_flock)
+		a[1] |= LOCK_NB;
 	if (nr == SYS_pipe2)
 		a[1] |= O_NONBLOCK;
 	if (nr == SYS_socket || nr == SYS_socketpair)

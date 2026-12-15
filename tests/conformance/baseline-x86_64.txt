@@ -19,3 +19,4 @@ smp_append_whole_records TCONF 1cpu  # needs two CPUs
 smp_shared_position TCONF 1cpu  # needs two CPUs
 smp_create_exclusive TCONF 1cpu  # needs two CPUs
 smp_name_storm TCONF 1cpu  # needs two CPUs
+smp_flock_excludes TCONF 1cpu  # needs two CPUs

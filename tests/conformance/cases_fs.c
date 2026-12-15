@@ -13,6 +13,9 @@
 
 #include "conf.h"
 
+#include <sys/file.h>
+#include <sys/time.h>
+
 #include <dirent.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -280,6 +283,91 @@ int fs_seek_end_without_name(void)
 	EXPECT(S3(SYS_lseek, fd2, 0, SEEK_END), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "g", 0), 0);
 	EXPECT(S3(SYS_lseek, fd, 1, SEEK_END), HELLO_LEN + 1);
+	return CONF_PASS;
+}
+
+/*
+ * flock(2) locks the file, whatever name opened it, for one open file: a
+ * duplicate shares the lock, another open(2) conflicts with it. Record locks
+ * of fcntl(2) are another kind and never meet it.
+ */
+int fs_flock_is_per_file(void)
+{
+	struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+	long fd;
+	long fd2;
+	long dup;
+
+	OK(fd, conf_creat("a", hello));
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "a", AT_FDCWD, "b", 0), 0);
+	OK(fd2, S4(SYS_openat, AT_FDCWD, "b", O_RDWR, 0));
+	OK(dup, S1(SYS_dup, fd));
+
+	EXPECT(S2(SYS_flock, fd, LOCK_EX), 0);
+	EXPECT(S2(SYS_flock, dup, LOCK_EX | LOCK_NB), 0);
+	EXPECT_ERR(S2(SYS_flock, fd2, LOCK_SH | LOCK_NB), EAGAIN);
+	EXPECT(S3(SYS_fcntl, fd2, F_SETLK, &fl), 0);
+	EXPECT(S2(SYS_flock, dup, LOCK_UN), 0);
+	EXPECT(S2(SYS_flock, fd2, LOCK_SH | LOCK_NB), 0);
+	EXPECT(S2(SYS_flock, fd, LOCK_SH | LOCK_NB), 0);
+
+	/* A conversion gives the old lock up first: a failed one loses it. */
+	EXPECT_ERR(S2(SYS_flock, fd, LOCK_EX | LOCK_NB), EAGAIN);
+	EXPECT(S2(SYS_flock, fd2, LOCK_EX | LOCK_NB), 0);
+
+	/* The last descriptor of the open file takes its lock along. */
+	EXPECT_ERR(S2(SYS_flock, fd, LOCK_EX | LOCK_NB), EAGAIN);
+	EXPECT(S1(SYS_close, fd2), 0);
+	EXPECT(S2(SYS_flock, fd, LOCK_EX | LOCK_NB), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd2, S4(SYS_openat, AT_FDCWD, "b", O_RDWR, 0));
+	EXPECT_ERR(S2(SYS_flock, fd2, LOCK_EX | LOCK_NB), EAGAIN);
+	EXPECT(S1(SYS_close, dup), 0);
+	EXPECT(S2(SYS_flock, fd2, LOCK_EX | LOCK_NB), 0);
+
+	EXPECT_ERR(S2(SYS_flock, fd2, LOCK_SH | LOCK_EX), EINVAL);
+	EXPECT_ERR(S2(SYS_flock, fd2, LOCK_NB), EINVAL);
+	EXPECT_ERR(S2(SYS_flock, -1, LOCK_EX), EBADF);
+	return CONF_PASS;
+}
+
+static void on_alarm(int sig)
+{
+	(void)sig;
+}
+
+/* Without LOCK_NB the caller sleeps until the lock is free, or a signal. */
+int fs_flock_waits(void)
+{
+	struct itimerval soon = { .it_value = { .tv_usec = 50000 } };
+	int status = 0;
+	long start;
+	long fd;
+	long fd2;
+	long pid;
+	long r;
+
+	OK(fd, conf_creat("a", hello));
+	OK(fd2, S4(SYS_openat, AT_FDCWD, "a", O_RDWR, 0));
+	EXPECT(S2(SYS_flock, fd, LOCK_EX), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		start = rt_now_ms();
+		if (S2(SYS_flock, fd2, LOCK_EX) != 0)
+			rt_exit(2);
+		rt_exit(rt_now_ms() - start >= 90 ? 0 : 3);
+	}
+	rt_sleep_ms(120);
+	EXPECT(rt_wait(pid, &status, WNOHANG), 0);
+	EXPECT(S2(SYS_flock, fd, LOCK_UN), 0);
+	EXPECT(conf_child_status(pid, &status, 5000L), pid);
+	EXPECT(status, 0);
+
+	/* The child's lock stays: the parent holds the same open file. */
+	OK(r, rt_sigaction(SIGALRM, on_alarm, 0, 0));
+	EXPECT(S3(SYS_setitimer, ITIMER_REAL, &soon, 0), 0);
+	EXPECT_ERR(S2(SYS_flock, fd, LOCK_EX), EINTR);
 	return CONF_PASS;
 }
 
