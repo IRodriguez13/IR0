@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/timer.h>
+#include <ir0/atomic.h>
 #include <ir0/spinlock.h>
 
 /*
@@ -23,6 +24,12 @@
  * arm timers and wake tasks.
  */
 static struct timer_list *timer_queue;
+/*
+ * The timer whose callback runs now, on the timekeeping CPU, and how many
+ * have ended; both change under timer_lock.
+ */
+static struct timer_list *running_timer;
+static atomic_t callbacks_done;
 static ir0_spinlock_t timer_lock = IR0_SPINLOCK_INIT(IR0_LOCK_TIMER);
 
 static void timer_unlink(struct timer_list *timer)
@@ -78,6 +85,31 @@ int del_timer(struct timer_list *timer)
 	return pending;
 }
 
+/* Wait for the callback of @timer to end, if it runs on another CPU. */
+static void timer_wait_callback(const struct timer_list *timer)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&timer_lock);
+	int running = running_timer == timer;
+	int seen = atomic_read(&callbacks_done);
+
+	ir0_spin_unlock_irqrestore(&timer_lock, flags);
+	if (running)
+		(void)atomic_cond_read_acquire(&callbacks_done, VAL != seen);
+}
+
+int del_timer_sync(struct timer_list *timer)
+{
+	int pending = 0;
+
+	/* A periodic callback may arm itself again while this waits for it. */
+	do
+	{
+		pending |= del_timer(timer);
+		timer_wait_callback(timer);
+	} while (timer_pending(timer));
+	return pending;
+}
+
 void run_timers(uint64_t now)
 {
 	struct timer_list *timer;
@@ -88,9 +120,12 @@ void run_timers(uint64_t now)
 		void (*function)(struct timer_list *) = timer->function;
 
 		timer_unlink(timer);
+		running_timer = timer;
 		ir0_spin_unlock_irqrestore(&timer_lock, flags);
 		function(timer);
 		flags = ir0_spin_lock_irqsave(&timer_lock);
+		running_timer = NULL;
+		atomic_add(1, &callbacks_done);
 	}
 	ir0_spin_unlock_irqrestore(&timer_lock, flags);
 }

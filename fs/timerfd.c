@@ -88,7 +88,7 @@ void ir0_timerfd_release(struct ir0_timerfd *t)
 {
 	if (!t || !ir0_timerfd_is(t) || !refcount_dec_and_test(&t->refs))
 		return;
-	del_timer(&t->timer);
+	del_timer_sync(&t->timer);
 	t->magic = 0;
 	kfree(t);
 }

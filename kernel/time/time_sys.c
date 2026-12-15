@@ -127,7 +127,7 @@ void itimer_real_set(process_t *p, uint64_t value, uint64_t interval)
 {
 	if (value == 0)
 	{
-		(void)del_timer(&p->it_real_timer);
+		(void)del_timer_sync(&p->it_real_timer);
 		p->it_real_interval_ns = 0;
 		return;
 	}

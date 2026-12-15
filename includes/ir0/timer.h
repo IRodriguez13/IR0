@@ -42,6 +42,11 @@ void mod_timer(struct timer_list *timer, uint64_t expires);
 
 /* Disarm @timer; 1 if it was pending. The callback may still be running. */
 int del_timer(struct timer_list *timer);
+/*
+ * del_timer(), and the callback is over when it returns (Linux): for a timer
+ * about to be freed. Not from its callback, nor with a lock that it takes.
+ */
+int del_timer_sync(struct timer_list *timer);
 
 int timer_pending(const struct timer_list *timer);
 

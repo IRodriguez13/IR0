@@ -45,7 +45,7 @@ void ir0_clock_wait_arm(process_t *proc, uint64_t deadline_ms)
 void ir0_clock_wait_disarm(process_t *proc)
 {
 	if (proc)
-		(void)del_timer(&proc->sleep_timer);
+		(void)del_timer_sync(&proc->sleep_timer);
 }
 
 int ir0_clock_wait_armed(const process_t *proc)
