@@ -12,6 +12,7 @@
 #include "conf.h"
 
 #include <sys/file.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 
@@ -1045,6 +1046,82 @@ static int flock_sum_round(int worker, int round)
 int smp_flock_excludes(void)
 {
 	return storm_run(flock_sum_round);
+}
+
+/*
+ * Every CPU grows, cuts, maps, reads and writes one memfd. The bytes are all
+ * 'm': a page that was given back while in use would show something else.
+ */
+static long g_memfd;
+
+static int memfd_round(int worker, int round)
+{
+	static const char fill[64] = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+				     "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm";
+	char buf[64];
+	long page = (worker * 7 + round) % 16;
+	long r;
+	long i;
+
+	if (S4(SYS_pwrite64, g_memfd, fill, 63, page * PG) != 63)
+		return 80;
+	r = S4(SYS_pread64, g_memfd, buf, 63, page * PG);
+	if (r < 0)
+		return 81;
+	for (i = 0; i < r; i++)
+	{
+		/* A page cut off and grown again reads as zeros. */
+		if (buf[i] != 'm' && buf[i] != 0)
+			return 82;
+	}
+	r = S6(SYS_mmap, 0, PG, PROT_READ, MAP_SHARED, g_memfd, 0);
+	if (r < 0 && r > -4096)
+		return 83;
+	i = *(volatile char *)r;
+	if (i != 'm' && i != 0)
+		return 84;
+	if (S2(SYS_munmap, r, PG) != 0)
+		return 85;
+	return S2(SYS_ftruncate, g_memfd, (1 + round % 8) * PG) == 0 ? 0 : 86;
+}
+
+int smp_memfd_storm(void)
+{
+	OK(g_memfd, S2(SYS_memfd_create, "storm", 0));
+	EXPECT(S2(SYS_ftruncate, g_memfd, PG), 0);
+	return storm_run(memfd_round);
+}
+
+/* Threads on every CPU make, attach, use and remove segments of their own. */
+static int shm_round(int worker, int round)
+{
+	int tag = worker * MAP_ROUNDS + round + 1;
+	volatile int *p;
+	long id = S3(SYS_shmget, IPC_PRIVATE, PG, 0600);
+	long at;
+	int ret = 0;
+
+	if (id < 0)
+		return 90;
+	at = S3(SYS_shmat, id, 0, 0);
+	if (at < 0 && at > -4096)
+		return 91;
+	p = (volatile int *)at;
+	if (p[0] != 0)
+		ret = 92;
+	p[0] = tag;
+	if (S3(SYS_shmctl, id, IPC_RMID, 0) != 0)
+		return 93;
+	if (p[0] != tag)
+		ret = 94;
+	if (S1(SYS_shmdt, at) != 0)
+		return 95;
+	return ret;
+}
+
+int smp_shm_storm(void)
+{
+	return storm_run(shm_round);
 }
 
 /* Processes that fork, exit and change CPU at the same time. */

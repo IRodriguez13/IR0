@@ -1901,6 +1901,49 @@ int fd_lowest_free_anonymous(void)
 	return CONF_PASS;
 }
 
+/* A private mapping of a memfd keeps its writes to itself. */
+int fd_memfd_private_map(void)
+{
+	volatile char *priv;
+	volatile char *shared;
+	char c = 'a';
+	long fd;
+	long p;
+
+	OK(fd, S2(SYS_memfd_create, "priv", 0));
+	EXPECT(S2(SYS_ftruncate, fd, 4096), 0);
+	EXPECT(S4(SYS_pwrite64, fd, &c, 1, 0), 1);
+	OK(p, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0));
+	priv = (volatile char *)p;
+	OK(p, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	shared = (volatile char *)p;
+	CHECK(priv[0] == 'a');
+	priv[0] = 'p';
+	CHECK(shared[0] == 'a');
+	shared[0] = 's';
+	CHECK(priv[0] == 'p');
+	EXPECT(S4(SYS_pread64, fd, &c, 1, 0), 1);
+	EXPECT(c, 's');
+	return CONF_PASS;
+}
+
+/* A mount(2) or umount2(2) that fails says so in its result and nowhere else. */
+int fs_mount_failure_is_silent(void)
+{
+	char buf[64];
+	long saved;
+	int p[2];
+
+	EXPECT(S2(SYS_pipe2, p, O_NONBLOCK), 0);
+	OK(saved, S1(SYS_dup, 2));
+	EXPECT(S3(SYS_dup3, p[1], 2, 0), 2);
+	(void)S5(SYS_mount, "none", "no-such-dir", "tmpfs", 0, 0);
+	(void)S2(SYS_umount2, "no-such-dir", 0);
+	EXPECT(S3(SYS_dup3, saved, 2, 0), 2);
+	EXPECT_ERR(S3(SYS_read, p[0], buf, sizeof(buf)), EAGAIN);
+	return CONF_PASS;
+}
+
 /* memfd_create(2): read(2), write(2), pread(2) and lseek(2) like any file. */
 int fd_memfd_read_write(void)
 {
