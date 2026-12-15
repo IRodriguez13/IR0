@@ -14,6 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <config.h>
 #include <ir0/cpu.h>
 #include <ir0/io.h>
 #include "gic_v2.h"
@@ -36,6 +37,37 @@ static uint64_t g_gicd_base;
 static uint64_t g_gicc_base;
 /* SGIs/PPIs enabled on the boot CPU; each AP enables them on its bank. */
 static uint32_t g_banked_enabled;
+/* GIC CPU interface of each logical CPU, one bit (Linux gic_cpu_map). */
+static uint8_t g_cpu_map[NR_CPUS];
+
+/*
+ * Linux gic_get_cpumask(): the banked target registers of the private
+ * interrupts read back the interface of the CPU that reads them.
+ */
+static void gic_map_this_cpu(void)
+{
+	unsigned int i;
+	uint8_t mask = 0;
+
+	for (i = 0; i < 32U && mask == 0; i++)
+		mask = GICD_REG8_PTR(0x800UL)[i];
+	g_cpu_map[cpu_id()] = mask ? mask : 1U;
+}
+
+void arm64_gic_v2_send_sgi(uint64_t cpus, uint32_t sgi)
+{
+	uint32_t targets = 0;
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		if (cpus & ((uint64_t)1 << cpu))
+			targets |= g_cpu_map[cpu];
+	}
+	/* What the SGI announces is visible before it is raised. */
+	mb();
+	GICD_REG32(0xF00UL) = (targets << 16) | (sgi & 0xfU);
+}
 
 int arm64_gic_v2_configure(uint64_t distributor_base, uint64_t distributor_size,
 			   uint64_t cpu_base, uint64_t cpu_size)
@@ -73,6 +105,7 @@ int arm64_gic_v2_init(void)
 	GICC_REG32(0x000UL) = GICC_CTLR_ENABLE;
 	GICD_REG32(0x000UL) = GICD_CTLR_ENABLE;
 
+	gic_map_this_cpu();
 	mb();
 	cpu_sync();
 	g_gic_inited = 1;
@@ -142,6 +175,7 @@ int arm64_gic_v2_cpu_init(void)
 		return -1;
 	GICC_REG32(0x004UL) = 0xffU;
 	GICC_REG32(0x000UL) = GICC_CTLR_ENABLE;
+	gic_map_this_cpu();
 	for (irq = 0; irq < 32U; irq++)
 	{
 		if (!(g_banked_enabled & (1U << irq)))

@@ -12,6 +12,10 @@ uint32_t apic_read_id(void);
 void apic_eoi(void);
 /* Linux wakeup_secondary_cpu_via_init(): INIT, then SIPI twice. */
 int apic_wakeup_secondary(uint32_t apicid, uintptr_t start_phys);
+/* This CPU: software-enable its APIC, which IPIs need. */
+void apic_enable(void);
+/* Raise @vector on the CPU with that APIC id. */
+void apic_send_vector(uint32_t apicid, uint8_t vector);
 /* Boot CPU, IRQs on: measure the APIC timer against the system clock. */
 int apic_timer_calibrate(void);
 /* This CPU: enable its APIC and a periodic LOCAL_TIMER_VECTOR tick. */

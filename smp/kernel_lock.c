@@ -14,6 +14,7 @@
 #include <ir0/atomic.h>
 #include <ir0/cpu.h>
 #include <ir0/problems.h>
+#include <ir0/smp.h>
 #include <ir0/smp_lock.h>
 #include <ir0/spinlock.h>
 #include <config.h>
@@ -26,6 +27,18 @@ int kernel_locked(void)
 	return atomic_read(&kernel_lock_owner) == (int)cpu_id() + 1;
 }
 
+/*
+ * Spin for the ticket, serving the cross-CPU calls aimed at this CPU: it may
+ * spin with IRQs masked while the holder waits for it to answer one.
+ */
+static void kernel_lock_wait(void)
+{
+	int ticket = atomic_fetch_add(1, &kernel_lock.next);
+
+	(void)atomic_cond_read_acquire(&kernel_lock.owner,
+		VAL == ticket || (flush_smp_call_function_queue(), 0));
+}
+
 void lock_kernel(void)
 {
 	if (kernel_locked())
@@ -33,7 +46,7 @@ void lock_kernel(void)
 	if (DEBUG_LOCK_ORDER)
 		BUG_ON(ir0_spin_held() != 0);
 	if (CONFIG_SMP)
-		ticket_spin_lock(&kernel_lock);
+		kernel_lock_wait();
 	/* One holder: a second CPU here means the lock let two in. */
 	BUG_ON(atomic_read(&kernel_lock_owner) != 0);
 	atomic_set(&kernel_lock_owner, (int)cpu_id() + 1);

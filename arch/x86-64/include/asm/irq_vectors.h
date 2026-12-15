@@ -7,4 +7,6 @@
  * the CPU that owns the timer.
  */
 #define LOCAL_TIMER_VECTOR	0xec
+#define CALL_FUNCTION_VECTOR	0xfc
+#define RESCHEDULE_VECTOR	0xfd
 #define SPURIOUS_APIC_VECTOR	0xff

@@ -58,6 +58,35 @@ unsigned int irq_count_cpu(uint32_t irq, unsigned int cpu)
 	return g_count[cpu][irq];
 }
 
+int irq_show_cpu_row(char *buf, size_t count, const char *label,
+		     size_t offset, const char *desc)
+{
+	size_t off;
+	unsigned int cpu;
+	int n;
+
+	n = snprintf(buf, count, "%s:", label);
+	if (n < 0 || (size_t)n >= count)
+		return 0;
+	off = (size_t)n;
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		const char *area = (const char *)cpu_local_by_id(cpu);
+
+		if (!cpu_is_online(cpu))
+			continue;
+		n = snprintf(buf + off, count - off, " %10llu",
+			     *(const unsigned long long *)(const void *)(area + offset));
+		if (n < 0 || (size_t)n >= count - off)
+			return 0;
+		off += (size_t)n;
+	}
+	n = snprintf(buf + off, count - off, "  %s\n", desc);
+	if (n < 0 || (size_t)n >= count - off)
+		return 0;
+	return (int)(off + (size_t)n);
+}
+
 /* Install the ISA vector table, then bring up the interrupt controller. */
 void irq_init(void)
 {

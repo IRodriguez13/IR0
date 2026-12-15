@@ -53,7 +53,7 @@ def smp_bringup_failed(log: Path, cpus: int) -> bool:
     if cpus <= 1:
         return False
     text = safety.read_log_text(log)
-    for want in (f"Brought up {cpus} CPUs", "SMP_AP_TIMER_OK"):
+    for want in (f"Brought up {cpus} CPUs", "SMP_IPI_OK", "SMP_AP_TIMER_OK"):
         if want not in text:
             print(f"ir0-conformance: --smp {cpus}: {want!r} not in {log}",
                   file=sys.stderr)

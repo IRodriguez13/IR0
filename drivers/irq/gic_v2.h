@@ -35,6 +35,9 @@ int arm64_gic_v2_init(void);
  */
 int arm64_gic_v2_enable(uint32_t irq);
 
+/** Raise software interrupt @sgi (0-15) on the logical CPUs of @cpus. */
+void arm64_gic_v2_send_sgi(uint64_t cpus, uint32_t sgi);
+
 /** Write GICC_EOIR after handling @irq. */
 void arm64_gic_v2_eoi(uint32_t irq);
 

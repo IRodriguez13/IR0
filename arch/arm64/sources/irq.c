@@ -12,7 +12,10 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <config.h>
 #include <ir0/irq.h>
+#include <ir0/percpu.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "exc_early.h"
@@ -38,10 +41,18 @@ const char *irq_chip_name(void)
 	return "GICv2";
 }
 
-/* The arch timer is a line of the table (its PPI): no rows of its own. */
+/* The arch timer is a line of the table (its PPI): only the IPIs here. */
 int irq_show_cpu_rows(char *buf, size_t count)
 {
-	(void)buf;
-	(void)count;
-	return 0;
+	size_t off;
+
+	if (!CONFIG_SMP)
+		return 0;
+	off = (size_t)irq_show_cpu_row(buf, count, "IPI0",
+				       offsetof(struct ir0_cpu_local, resched_ipis),
+				       "Rescheduling interrupts");
+	off += (size_t)irq_show_cpu_row(buf + off, count - off, "IPI1",
+					offsetof(struct ir0_cpu_local, call_function_ipis),
+					"Function call interrupts");
+	return (int)off;
 }

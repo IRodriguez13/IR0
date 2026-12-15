@@ -259,6 +259,18 @@ static void isr_handler64_dispatch(uint64_t vector, uint64_t *stack)
 		(void)cpu_local_set_irq_frame(prev_frame);
 		return;
 	}
+	if (vector == CALL_FUNCTION_VECTOR)
+	{
+		apic_eoi();
+		generic_smp_call_function_interrupt();
+		return;
+	}
+	if (vector == RESCHEDULE_VECTOR)
+	{
+		apic_eoi();
+		scheduler_ipi();
+		return;
+	}
 	if (vector >= X86_FIRST_PIC_VECTOR && vector <= X86_LAST_PIC_VECTOR)
 	{
 		uint8_t irq = (uint8_t)(vector - X86_FIRST_PIC_VECTOR);

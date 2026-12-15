@@ -10,6 +10,7 @@
  * rq lock; it takes the big lock (S3) only as an idle loop does.
  */
 
+#include <ir0/atomic.h>
 #include <ir0/clock.h>
 #include <ir0/cpu.h>
 #include <ir0/cpu_info.h>
@@ -109,6 +110,33 @@ static void smp_check_local_timers(void)
 	klog_smoke(ok ? "SMP_AP_TIMER_OK" : "SMP_AP_TIMER_FAIL");
 }
 
+static void smp_note_call(void *info)
+{
+	atomic_add(1, &((atomic_t *)info)[cpu_id()]);
+}
+
+/*
+ * Every online AP must answer a cross-CPU call, once, and have taken the
+ * reschedule interrupt smp_init() sent before the timer check.
+ */
+static void smp_check_ipis(void)
+{
+	static atomic_t answered[NR_CPUS];
+	unsigned int cpu;
+	int ok = 1;
+
+	smp_call_function_many(cpu_online_mask(), smp_note_call, answered, 1);
+	for (cpu = 1; cpu < NR_CPUS; cpu++)
+	{
+		if (!cpu_is_online(cpu))
+			continue;
+		if (atomic_read(&answered[cpu]) != 1 ||
+		    cpu_local_by_id(cpu)->resched_ipis == 0)
+			ok = 0;
+	}
+	klog_smoke(ok ? "SMP_IPI_OK" : "SMP_IPI_FAIL");
+}
+
 void smp_init(void)
 {
 	unsigned int cpu;
@@ -135,5 +163,10 @@ void smp_init(void)
 	}
 	klog_info_fmt("SMP", "Brought up %u CPUs", cpu_online_count());
 	if (cpu_online_count() > 1)
+	{
+		for (cpu = 1; cpu < NR_CPUS; cpu++)
+			smp_send_reschedule(cpu);
 		smp_check_local_timers();
+		smp_check_ipis();
+	}
 }

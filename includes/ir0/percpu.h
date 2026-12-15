@@ -36,6 +36,9 @@ struct ir0_cpu_local
 	struct process *idle;
 	/* Local timer interrupts taken on this CPU (Linux irq_stat LOC). */
 	uint64_t local_timer_ticks;
+	/* IPIs taken on this CPU (Linux irq_stat RES and CAL). */
+	uint64_t resched_ipis;
+	uint64_t call_function_ipis;
 	uintptr_t kernel_stack_top;
 	unsigned int irq_depth;
 	uint64_t context_switches;

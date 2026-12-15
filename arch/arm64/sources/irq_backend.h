@@ -16,3 +16,16 @@ uint32_t arm64_irq_backend_ack(void);
 void arm64_irq_backend_eoi(uint32_t token);
 int arm64_irq_backend_cpu_init(void);
 
+/* Linux enum ipi_msg_type; on the GIC these are the SGI numbers. */
+enum arm64_ipi
+{
+	ARM64_IPI_RESCHEDULE,
+	ARM64_IPI_CALL_FUNC,
+	ARM64_NR_IPI,
+};
+
+int arm64_irq_backend_ipi_init(void);
+void arm64_irq_backend_send_ipi(uint64_t cpus, uint32_t ipi);
+/* Linux do_handle_IPI(): @irq was acknowledged; 0 if it is not an IPI. */
+int arm64_handle_ipi(uint32_t irq);
+

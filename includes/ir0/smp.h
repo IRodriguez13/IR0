@@ -37,3 +37,29 @@ void secondary_start_kernel(void) __attribute__((noreturn));
 void smp_prepare_cpus(void);
 int __cpu_up(unsigned int cpu, struct process *idle);
 void cpu_local_timer_init(void);
+
+/*
+ * Cross-CPU calls (smp/call_function.c, Linux <linux/smp.h>). @func runs on
+ * each online CPU of @mask but this one, with IRQs masked, without the big
+ * lock and maybe while that CPU spins for it: it takes no locks and does
+ * not sleep. With @wait the call returns once every @func has. Not from an
+ * interrupt handler, and not with a spinlock held.
+ */
+typedef void (*smp_call_func_t)(void *info);
+
+void smp_call_function_many(uint64_t mask, smp_call_func_t func, void *info,
+			    int wait);
+/* Same on one CPU, this one included; -ENXIO when it is offline. */
+int smp_call_function_single(unsigned int cpu, smp_call_func_t func,
+			     void *info, int wait);
+/* Make @cpu pass through its return-from-interrupt path. */
+void smp_send_reschedule(unsigned int cpu);
+/* Run the calls queued for this CPU; also from loops that spin for a CPU. */
+void flush_smp_call_function_queue(void);
+
+/* What the ISA's IPI handlers run. */
+void generic_smp_call_function_interrupt(void);
+void scheduler_ipi(void);
+/* ISA hooks: raise the interrupt, do not wait for it. */
+void send_reschedule_ipi(unsigned int cpu);
+void send_call_function_ipi_mask(uint64_t mask);

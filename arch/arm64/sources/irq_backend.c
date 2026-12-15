@@ -13,6 +13,7 @@ struct arm64_irq_ops
 	uint32_t (*ack)(void);
 	void (*eoi)(uint32_t token);
 	int (*cpu_init)(void);
+	void (*send_ipi)(uint64_t cpus, uint32_t ipi);
 };
 
 static const struct arm64_irq_ops g_gic_v2_ops = {
@@ -21,12 +22,14 @@ static const struct arm64_irq_ops g_gic_v2_ops = {
 	arm64_gic_v2_ack,
 	arm64_gic_v2_eoi,
 	arm64_gic_v2_cpu_init,
+	arm64_gic_v2_send_sgi,
 };
 static const struct arm64_irq_ops g_bcm2836_ops = {
 	arm64_bcm2836_irq_init,
 	arm64_bcm2836_irq_enable,
 	arm64_bcm2836_irq_ack,
 	arm64_bcm2836_irq_eoi,
+	NULL,
 	NULL,
 };
 static const struct arm64_irq_ops *g_ops;
@@ -82,4 +85,24 @@ void arm64_irq_backend_eoi(uint32_t token)
 int arm64_irq_backend_cpu_init(void)
 {
 	return (g_ops && g_ops->cpu_init) ? g_ops->cpu_init() : -1;
+}
+
+/* Open the IPIs on the boot CPU; -1 when the controller cannot send any. */
+int arm64_irq_backend_ipi_init(void)
+{
+	uint32_t ipi;
+
+	if (!g_ops || !g_ops->send_ipi)
+		return -1;
+	for (ipi = 0; ipi < ARM64_NR_IPI; ipi++)
+	{
+		if (g_ops->enable(ipi) != 0)
+			return -1;
+	}
+	return 0;
+}
+
+void arm64_irq_backend_send_ipi(uint64_t cpus, uint32_t ipi)
+{
+	g_ops->send_ipi(cpus, ipi);
 }

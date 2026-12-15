@@ -19,7 +19,7 @@
 #include <ir0/errno.h>
 #include <ir0/cpu.h>
 #include <ir0/percpu.h>
-#include <string.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -51,32 +51,23 @@ const char *irq_chip_name(void)
 	return "XT-PIC";
 }
 
-/* Linux x86 irq_show_cpu_rows(): the local APIC timer row (LOC). */
+/* Linux x86 arch_show_interrupts(): LOC and, with SMP, the IPIs. */
 int irq_show_cpu_rows(char *buf, size_t count)
 {
-	uint64_t online = cpu_online_mask();
 	size_t off;
-	unsigned int cpu;
-	int n;
 
-	n = snprintf(buf, count, "LOC:");
-	if (n < 0 || (size_t)n >= count)
-		return 0;
-	off = (size_t)n;
-	for (cpu = 0; cpu < NR_CPUS; cpu++)
-	{
-		if (!(online & ((uint64_t)1 << cpu)))
-			continue;
-		n = snprintf(buf + off, count - off, " %10llu",
-			     (unsigned long long)cpu_local_by_id(cpu)->local_timer_ticks);
-		if (n < 0 || (size_t)n >= count - off)
-			return 0;
-		off += (size_t)n;
-	}
-	n = snprintf(buf + off, count - off, "  Local timer interrupts\n");
-	if (n < 0 || (size_t)n >= count - off)
-		return 0;
-	return (int)(off + (size_t)n);
+	off = (size_t)irq_show_cpu_row(buf, count, "LOC",
+				       offsetof(struct ir0_cpu_local, local_timer_ticks),
+				       "Local timer interrupts");
+	if (!CONFIG_SMP)
+		return (int)off;
+	off += (size_t)irq_show_cpu_row(buf + off, count - off, "RES",
+					offsetof(struct ir0_cpu_local, resched_ipis),
+					"Rescheduling interrupts");
+	off += (size_t)irq_show_cpu_row(buf + off, count - off, "CAL",
+					offsetof(struct ir0_cpu_local, call_function_ipis),
+					"Function call interrupts");
+	return (int)off;
 }
 
 /* irq_request() backend: the handler is installed, open its PIC line. */

@@ -9,6 +9,7 @@
 #include <asm/irq_vectors.h>
 #include <asm/msr.h>
 #include <ir0/clock.h>
+#include <ir0/cpu.h>
 #include <ir0/delay.h>
 #include <ir0/errno.h>
 #include <ir0/io.h>
@@ -97,6 +98,26 @@ static int apic_send_ipi(uint32_t apicid, uint32_t low)
 	return apic_icr_wait();
 }
 
+void apic_enable(void)
+{
+	apic_write(APIC_SPIV, APIC_SPIV_ENABLE | SPURIOUS_APIC_VECTOR);
+}
+
+/*
+ * Linux __default_send_IPI_dest_field(): fixed delivery, physical
+ * destination. The two ICR writes are one request: an interrupt between
+ * them that sent its own IPI would redirect this one.
+ */
+void apic_send_vector(uint32_t apicid, uint8_t vector)
+{
+	unsigned long flags = irq_save();
+
+	(void)apic_icr_wait();
+	apic_write(APIC_ICR2, apicid << 24);
+	apic_write(APIC_ICR, vector);
+	irq_restore(flags);
+}
+
 int apic_wakeup_secondary(uint32_t apicid, uintptr_t start_phys)
 {
 	uint32_t vector = (uint32_t)(start_phys >> 12) & 0xFFU;
@@ -162,7 +183,7 @@ int apic_setup_local_timer(void)
 {
 	if (apic_map() != 0 || apic_timer_period == 0)
 		return -ENODEV;
-	apic_write(APIC_SPIV, APIC_SPIV_ENABLE | SPURIOUS_APIC_VECTOR);
+	apic_enable();
 	apic_write(APIC_TDCR, APIC_TDCR_DIV_16);
 	apic_write(APIC_LVTT, APIC_LVTT_PERIODIC | LOCAL_TIMER_VECTOR);
 	apic_write(APIC_TMICT, apic_timer_period);

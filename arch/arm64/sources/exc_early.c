@@ -170,7 +170,8 @@ void arm64_exc_irq_el1(uint64_t *frame)
 		arm64_save_user_tls();
 	cpu_local_irq_enter();
 	prev_frame = cpu_local_set_irq_frame(frame);
-	(void)irq_dispatch(irq);
+	if (!arm64_handle_ipi(irq))
+		(void)irq_dispatch(irq);
 	(void)cpu_local_set_irq_frame(prev_frame);
 	if (irq < 1020U)
 		arm64_irq_backend_eoi(iar);

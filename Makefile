@@ -484,6 +484,7 @@ KERNEL_OBJS = \
 	smp/percpu.o \
 	smp/smpboot.o \
 	smp/kernel_lock.o \
+	smp/call_function.o \
     kernel/process/credentials.o \
     kernel/process/capability.o \
     kernel/power/power_manag.o \
@@ -608,6 +609,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_swap.o \
 	tests/ktest/test_fork_rollback.o \
 	tests/ktest/test_lock_order.o \
+	tests/ktest/test_smp.o \
 	ktm/ktm_invariant.o \
 	ktm/ktm_sched_gate.o
 

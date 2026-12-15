@@ -155,12 +155,18 @@ void idt_init64(void)
     idt_set_gate64(45, (uint64_t)isr45_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
     idt_set_gate64(46, (uint64_t)isr46_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
     idt_set_gate64(47, (uint64_t)isr47_64, 0x08, IDT_TYPE_INTERRUPT_GATE, 0);
-    /* Local APIC: the AP timer and the spurious vector (asm/irq_vectors.h). */
+    /* Local APIC: the timer, the IPIs and the spurious vector (asm/irq_vectors.h). */
     {
         extern void isr236_64(void);
+        extern void isr252_64(void);
+        extern void isr253_64(void);
         extern void isr255_64(void);
 
         idt_set_gate64(LOCAL_TIMER_VECTOR, (uint64_t)isr236_64, 0x08,
+                       IDT_TYPE_INTERRUPT_GATE, 0);
+        idt_set_gate64(CALL_FUNCTION_VECTOR, (uint64_t)isr252_64, 0x08,
+                       IDT_TYPE_INTERRUPT_GATE, 0);
+        idt_set_gate64(RESCHEDULE_VECTOR, (uint64_t)isr253_64, 0x08,
                        IDT_TYPE_INTERRUPT_GATE, 0);
         idt_set_gate64(SPURIOUS_APIC_VECTOR, (uint64_t)isr255_64, 0x08,
                        IDT_TYPE_INTERRUPT_GATE, 0);

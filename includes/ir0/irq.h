@@ -40,3 +40,11 @@ const char *irq_chip_name(void);
  * to @buf; returns how many.
  */
 int irq_show_cpu_rows(char *buf, size_t count);
+
+/*
+ * One such row: @label, the counter at @offset in each online CPU's
+ * struct ir0_cpu_local, @desc. Returns the bytes written, 0 if it does not
+ * fit.
+ */
+int irq_show_cpu_row(char *buf, size_t count, const char *label,
+		     size_t offset, const char *desc);

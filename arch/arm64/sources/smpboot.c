@@ -73,6 +73,11 @@ void smp_prepare_cpus(void)
 		klog_warn("SMP", "no PSCI firmware: one CPU");
 		return;
 	}
+	if (arm64_irq_backend_ipi_init() != 0)
+	{
+		klog_warn("SMP", "interrupt controller without IPIs: one CPU");
+		return;
+	}
 	klog_info_fmt("SMP", "PSCIv%u.%u detected; %u CPUs in the device tree",
 		      (unsigned)((uint64_t)version >> 16),
 		      (unsigned)((uint64_t)version & 0xffffU),
@@ -158,4 +163,27 @@ void cpu_local_timer_init(void)
 		return;
 	}
 	arch_timer_periodic_arm();
+}
+
+void send_reschedule_ipi(unsigned int cpu)
+{
+	arm64_irq_backend_send_ipi((uint64_t)1 << cpu, ARM64_IPI_RESCHEDULE);
+}
+
+void send_call_function_ipi_mask(uint64_t mask)
+{
+	arm64_irq_backend_send_ipi(mask, ARM64_IPI_CALL_FUNC);
+}
+
+int arm64_handle_ipi(uint32_t irq)
+{
+	if (!CONFIG_SMP)
+		return 0;
+	if (irq == ARM64_IPI_RESCHEDULE)
+		scheduler_ipi();
+	else if (irq == ARM64_IPI_CALL_FUNC)
+		generic_smp_call_function_interrupt();
+	else
+		return 0;
+	return 1;
 }

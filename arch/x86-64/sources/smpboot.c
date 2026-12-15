@@ -10,6 +10,7 @@
 #include "gdt.h"
 #include "tss.h"
 #include <asm/apic.h>
+#include <asm/irq_vectors.h>
 #include <asm/setup.h>
 #include <interrupt/idt.h>
 #include <ir0/acpi_pm.h>
@@ -130,7 +131,11 @@ void smp_prepare_cpus(void)
 		}
 		p += p[1];
 	}
-	if (next > 1 && apic_timer_calibrate() != 0)
+	if (next == 1)
+		return;
+	/* The PIT may be ticking the boot CPU, whose APIC is then still off. */
+	apic_enable();
+	if (apic_timer_calibrate() != 0)
 		klog_warn("SMP", "APIC timer calibration failed");
 }
 
@@ -177,4 +182,20 @@ void cpu_local_timer_init(void)
 {
 	if (apic_setup_local_timer() != 0)
 		klog_warn("SMP", "AP local APIC timer not started");
+}
+
+void send_reschedule_ipi(unsigned int cpu)
+{
+	apic_send_vector(cpu_apicid[cpu], RESCHEDULE_VECTOR);
+}
+
+void send_call_function_ipi_mask(uint64_t mask)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		if (mask & ((uint64_t)1 << cpu))
+			apic_send_vector(cpu_apicid[cpu], CALL_FUNCTION_VECTOR);
+	}
 }
