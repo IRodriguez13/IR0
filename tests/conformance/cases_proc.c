@@ -580,6 +580,58 @@ int sig_kill_stop_uncatchable(void)
 	return CONF_PASS;
 }
 
+/* prepare_signal(): SIGCONT drops the pending stop signals, and they it. */
+int sig_cont_and_stop_cancel(void)
+{
+	unsigned long set = SIGBIT(SIGTSTP) | SIGBIT(SIGTTIN) | SIGBIT(SIGCONT);
+	unsigned long pending = 0;
+	long self = S0(SYS_getpid);
+
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, 8), 0);
+	EXPECT(S2(SYS_kill, self, SIGTSTP), 0);
+	EXPECT(S2(SYS_kill, self, SIGTTIN), 0);
+	EXPECT(S2(SYS_kill, self, SIGCONT), 0);
+	EXPECT(S2(SYS_rt_sigpending, &pending, 8), 0);
+	EXPECT(pending & set, SIGBIT(SIGCONT));
+	EXPECT(S2(SYS_kill, self, SIGTSTP), 0);
+	EXPECT(S2(SYS_rt_sigpending, &pending, 8), 0);
+	EXPECT(pending & set, SIGBIT(SIGTSTP));
+	EXPECT(S2(SYS_kill, self, SIGCONT), 0);
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_UNBLOCK, &set, 0, 8), 0);
+	return CONF_PASS;
+}
+
+static int g_order[2];
+static volatile int g_order_n;
+
+static void on_ordered_signal(int sig)
+{
+	if (g_order_n < 2)
+		g_order[g_order_n] = sig;
+	g_order_n++;
+}
+
+/*
+ * Signals that become deliverable together all get their frame before user
+ * code runs: lowest number first, so the last one's handler runs first.
+ */
+int sig_handlers_nest(void)
+{
+	unsigned long set = SIGBIT(SIGUSR1) | SIGBIT(SIGUSR2);
+	long r;
+
+	OK(r, rt_sigaction(SIGUSR1, on_ordered_signal, 0, 0));
+	OK(r, rt_sigaction(SIGUSR2, on_ordered_signal, 0, 0));
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, 8), 0);
+	EXPECT(S2(SYS_kill, S0(SYS_getpid), SIGUSR1), 0);
+	EXPECT(S2(SYS_kill, S0(SYS_getpid), SIGUSR2), 0);
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_UNBLOCK, &set, 0, 8), 0);
+	EXPECT(g_order_n, 2);
+	EXPECT(g_order[0], SIGUSR2);
+	EXPECT(g_order[1], SIGUSR1);
+	return CONF_PASS;
+}
+
 int sig_invalid_signum(void)
 {
 	EXPECT_ERR(rt_sigaction(0, on_signal, 0, 0), EINVAL);
