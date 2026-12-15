@@ -528,12 +528,11 @@ off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence)
             return -EOVERFLOW;
         break;
     case SEEK_END: {
-        struct vfs_ops *ops = vfs_ops_for_path(f->path);
-        if (!ops || !ops->stat)
-            return -ENOSYS;
         stat_t st;
-        if (vfs_ops_stat(ops, f->path, &st) != 0)
-            return -EIO;
+        int ret = vfs_fstat(f, &st);
+
+        if (ret != 0)
+            return ret;
         if (ir0_add_overflow(st.st_size, offset, &new_pos))
             return -EOVERFLOW;
         break;
