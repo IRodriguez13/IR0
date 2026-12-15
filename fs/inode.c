@@ -97,6 +97,7 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 	fresh->i_ino = st->st_ino;
 	fresh->i_mode = st->st_mode & S_IFMT;
 	fresh->i_count = 1;
+	mutex_init(&fresh->i_mutex);
 	if (st->st_ino == 0)
 	{
 		/* No number, no identity: the inode lives for its references. */

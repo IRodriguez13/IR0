@@ -29,6 +29,7 @@ struct file *file_alloc(const struct file_operations *op, void *private_data,
 	memset(f, 0, sizeof(*f));
 	refcount_set(&f->refs, 1);
 	f->op = op;
+	mutex_init(&f->f_pos_lock);
 	f->private_data = private_data;
 	f->flags = flags & ~O_CLOEXEC;
 	if (len)

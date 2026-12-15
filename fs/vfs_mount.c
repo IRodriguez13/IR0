@@ -118,6 +118,7 @@ struct super_block *vfs_sb_for_path(const char *path)
 
 int vfs_mount_is_readonly(const char *path)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m = vfs_find_mount(path);
 
     return m && (m->flags & IR0_MS_RDONLY);
@@ -130,6 +131,7 @@ int vfs_mount_is_readonly(const char *path)
  */
 int vfs_path_allows_setid(const char *path)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m;
 
     if (!path)
@@ -477,6 +479,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
 
 int vfs_remount(const char *path, unsigned long flags)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!mount_path)
         return -ENOMEM;
@@ -652,6 +655,7 @@ static int vfs_pivot_mount_path(const struct vfs_mount *m,
 
 int vfs_pivot_root(const char *new_root, const char *put_old)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *new_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!new_path)
         return -ENOMEM;
@@ -777,6 +781,7 @@ int vfs_init_root(void)
 
 int vfs_statfs(const char *path, struct ir0_statfs *buf)
 {
+	vfs_op_t op __free(vfs_op) = vfs_op_begin();
 	struct vfs_mount *m;
 	int ret;
 
@@ -793,10 +798,7 @@ int vfs_statfs(const char *path, struct ir0_statfs *buf)
 	memset(buf, 0, sizeof(*buf));
 	if (m->fs->statfs)
 	{
-		vfs_fs_op_acquire();
-		ret = m->fs->statfs(path, buf);
-		vfs_fs_op_release();
-		return ret;
+		return m->fs->statfs(path, buf);
 	}
 
 	/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */

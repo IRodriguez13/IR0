@@ -17,11 +17,25 @@
 #pragma once
 
 #include <stddef.h>
+#include <ir0/cleanup.h>
 #include "vfs.h"
 
 /* One fs_ops critical section at a time; recursive for the owner (vfs.c). */
 void vfs_fs_op_acquire(void);
 void vfs_fs_op_release(void);
+
+/*
+ * "vfs_op_t op __free(vfs_op) = vfs_op_begin();" holds that section to the
+ * end of the scope: a public call looks up, checks and acts as one step.
+ */
+typedef int vfs_op_t;
+DEFINE_FREE(vfs_op, vfs_op_t, if (_T) vfs_fs_op_release())
+
+static inline vfs_op_t vfs_op_begin(void)
+{
+	vfs_fs_op_acquire();
+	return 1;
+}
 
 /* Path of @path inside the filesystem that owns it (vfs.c). */
 int vfs_backend_path(struct vfs_ops *ops, const char *path,

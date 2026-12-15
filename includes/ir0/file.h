@@ -16,6 +16,7 @@
 
 #include <ir0/cleanup.h>
 #include <ir0/fcntl.h>
+#include <ir0/mutex.h>
 #include <ir0/refcount.h>
 #include <ir0/smp_lock.h>
 #include <ir0/types.h>
@@ -76,6 +77,7 @@ struct file
 	const struct file_operations *op;
 	void *private_data;
 	uint64_t offset;	/* FILE_VFS keeps it in its vfs_file */
+	struct mutex f_pos_lock; /* one read, write, lseek or getdents at a time */
 	int32_t async_owner;	/* F_SETOWN, for O_ASYNC */
 	struct devfs_node *dev_node; /* FILE_DEVFS */
 	char path[];		/* its name; see file_path() */

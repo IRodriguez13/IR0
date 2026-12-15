@@ -310,7 +310,9 @@ static int64_t sys_getdents_common(int fd, void *dirent, size_t count, int legac
   scr = kmalloc(sizeof(*scr));
   if (!scr)
     return -ENOMEM;
+  mutex_lock(&f->f_pos_lock);
   rc = getdents_scratch(f, dirent, count, legacy_layout, scr);
+  mutex_unlock(&f->f_pos_lock);
   kfree(scr);
   return rc;
 }

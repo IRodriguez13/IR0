@@ -449,6 +449,7 @@ int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz)
 
 int vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
 
@@ -467,6 +468,7 @@ int vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
 
 int vfs_follow_symlinks(char *path, size_t size)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
 
@@ -508,6 +510,7 @@ void vfs_dcache_invalidate(const char *path)
 
 int vfs_stat(const char *path, stat_t *buf)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret;
 
@@ -555,6 +558,7 @@ int vfs_lookup_inode(const char *path, struct inode **out)
 int vfs_permission(const char *path, int access,
                    const struct ir0_task_cred *cred)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     stat_t st;
     int ret;
 
@@ -568,6 +572,7 @@ int vfs_permission(const char *path, int access,
 
 int may_create(const char *path)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     const struct ir0_task_cred *cred = ir0_current_cred();
     char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!parent)
@@ -595,6 +600,7 @@ int may_create(const char *path)
 
 int vfs_mkdir(const char *path, int mode)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -645,6 +651,7 @@ int vfs_mkdir(const char *path, int mode)
  */
 int may_delete(const char *path, const stat_t *victim, bool isdir)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     const struct ir0_task_cred *cred = ir0_current_cred();
     char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!parent)
@@ -677,6 +684,7 @@ int may_delete(const char *path, const stat_t *victim, bool isdir)
 
 int vfs_unlink(const char *path)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -709,6 +717,7 @@ int vfs_unlink(const char *path)
 
 int vfs_link(const char *oldpath, const char *newpath)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rold __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rold)
         return -ENOMEM;
@@ -799,6 +808,7 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
 
 int vfs_symlink(const char *target, const char *linkpath)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -828,6 +838,7 @@ int vfs_symlink(const char *target, const char *linkpath)
 
 int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -928,6 +939,7 @@ int vfs_kern_unlink(const char *path)
 
 int vfs_readlink(const char *path, char *buf, size_t buflen)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -997,6 +1009,7 @@ static int vfs_dir_has_entries(const char *path)
  */
 int vfs_rename(const char *oldpath, const char *newpath)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rold __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rold)
         return -ENOMEM;
@@ -1100,6 +1113,7 @@ int vfs_rename(const char *oldpath, const char *newpath)
 
 int vfs_rmdir(const char *path)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -1136,6 +1150,7 @@ int vfs_rmdir(const char *path)
 
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -1166,6 +1181,7 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 
 int vfs_chown(const char *path, uid_t owner, gid_t group)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -1218,6 +1234,7 @@ int vfs_chown(const char *path, uid_t owner, gid_t group)
 
 int vfs_chmod(const char *path, mode_t mode)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -1248,6 +1265,7 @@ int vfs_chmod(const char *path, mode_t mode)
 
 int vfs_truncate(const char *path, size_t length)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -1286,6 +1304,7 @@ int vfs_truncate(const char *path, size_t length)
 
 int vfs_utimens(const char *path, const struct timespec times[2])
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;

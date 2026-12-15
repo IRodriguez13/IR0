@@ -11,6 +11,7 @@
 #pragma once
 
 #include <ir0/stat.h>
+#include <ir0/mutex.h>
 #include <ir0/types.h>
 #include <ir0/vfs_backend.h>
 #include <ir0/vfs_file.h>
@@ -63,6 +64,11 @@ struct inode
 	void *i_private; /* backend per-file state (iops->open_inode) */
 	struct pipe *i_pipe; /* FIFO: the pipe while it is open (pipe_lock) */
 	struct inode *i_next;
+	/*
+	 * Linux i_rwsem: one write(2) or truncate at a time, whole. Taken
+	 * before mmap_lock and the fs-op lock.
+	 */
+	struct mutex i_mutex;
 };
 
 /*
@@ -76,6 +82,20 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st);
 /* The cached inode of @path with one more reference, or NULL. */
 struct inode *ilookup(struct super_block *sb, const char *path);
 void ihold(struct inode *inode);
+
+/* i_mutex of @inode, which may be NULL: a file that has no inode. */
+static inline void inode_lock(struct inode *inode)
+{
+	if (inode)
+		mutex_lock(&inode->i_mutex);
+}
+
+static inline void inode_unlock(struct inode *inode)
+{
+	if (inode)
+		mutex_unlock(&inode->i_mutex);
+}
+
 void iput(struct inode *inode);
 
 /*

@@ -8,6 +8,7 @@
  */
 
 #include "fs_syscalls_internal.h"
+#include <ir0/inode.h>
 #include <ir0/file.h>
 #include <ir0/memfd.h>
 #include <ir0/poll.h>
@@ -272,6 +273,7 @@ int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
   kbuf = kmalloc(PAGE_SIZE_4KB);
   if (!kbuf)
     return -ENOMEM;
+  inode_lock(f->inode);
   while (total < count)
   {
     size_t chunk = count - total;
@@ -294,6 +296,7 @@ int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
     if ((size_t)n < chunk)
       break;
   }
+  inode_unlock(f->inode);
   kfree(kbuf);
   if (total > 0)
     ret = (int64_t)total;

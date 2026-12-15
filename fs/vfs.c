@@ -575,6 +575,7 @@ struct vfs_ops *vfs_ops_for_path(const char *path)
  */
 int vfs_check_dir_traverse(const char *path)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret;
 

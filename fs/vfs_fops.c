@@ -18,11 +18,12 @@
 #include <ir0/file.h>
 #include <ir0/paging.h>
 #include <ir0/file_lock.h>
+#include <ir0/inode.h>
 #include <ir0/vfs.h>
 #include <ir0/vfs_file.h>
 #include <config.h>
 
-static int64_t vfs_fops_read(struct file *f, void *buf, size_t count)
+static int64_t vfs_read_user(struct file *f, void *buf, size_t count)
 {
 	struct vfs_file *vf = f->private_data;
 	char kbuf[PAGE_SIZE_4KB];
@@ -57,7 +58,7 @@ static int64_t vfs_fops_read(struct file *f, void *buf, size_t count)
 	return (int64_t)total;
 }
 
-static int64_t vfs_fops_write(struct file *f, const void *buf, size_t count)
+static int64_t vfs_write_user(struct file *f, const void *buf, size_t count)
 {
 	struct vfs_file *vf = f->private_data;
 	char kbuf[PAGE_SIZE_4KB];
@@ -84,9 +85,37 @@ static int64_t vfs_fops_write(struct file *f, const void *buf, size_t count)
 	return (int64_t)total;
 }
 
+static int64_t vfs_fops_read(struct file *f, void *buf, size_t count)
+{
+	int64_t ret;
+
+	mutex_lock(&f->f_pos_lock);
+	ret = vfs_read_user(f, buf, count);
+	mutex_unlock(&f->f_pos_lock);
+	return ret;
+}
+
+static int64_t vfs_fops_write(struct file *f, const void *buf, size_t count)
+{
+	struct vfs_file *vf = f->private_data;
+	int64_t ret;
+
+	mutex_lock(&f->f_pos_lock);
+	inode_lock(vf->inode);
+	ret = vfs_write_user(f, buf, count);
+	inode_unlock(vf->inode);
+	mutex_unlock(&f->f_pos_lock);
+	return ret;
+}
+
 static int64_t vfs_fops_llseek(struct file *f, off_t offset, int whence)
 {
-	return vfs_lseek(f->private_data, offset, whence);
+	int64_t ret;
+
+	mutex_lock(&f->f_pos_lock);
+	ret = vfs_lseek(f->private_data, offset, whence);
+	mutex_unlock(&f->f_pos_lock);
+	return ret;
 }
 
 /* POSIX: any close of a file drops the process's record locks on it. */
@@ -102,6 +131,7 @@ static void vfs_fops_release(struct file *f)
 
 static const struct file_operations vfs_fops = {
 	.type = FILE_VFS,
+	.unlocked = true,
 	.name = "file",
 	.read = vfs_fops_read,
 	.write = vfs_fops_write,

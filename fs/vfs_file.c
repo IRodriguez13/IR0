@@ -25,6 +25,7 @@
 #include <ir0/overflow.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
+#include <ir0/smp_lock.h>
 #include <ir0/swap.h>
 #include <string.h>
 #include "vfs_internal.h"
@@ -194,6 +195,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
 
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rpath)
         return -ENOMEM;
@@ -345,6 +347,8 @@ static int vfs_file_io_read(struct vfs_file *f, void *buf, size_t count,
 
     if (f->inode)
         return inode_read(f->inode, buf, count, done, offset);
+    /* proc, sys and dev report state that others change under it. */
+    lock_kernel();
     ops = vfs_ops_for_path(f->path);
     if (!ops || !ops->read)
         return -ENOSYS;
@@ -363,6 +367,7 @@ static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
             return -ETXTBSY;
         return inode_write(f->inode, buf, count, done, offset);
     }
+    lock_kernel();
     ops = vfs_ops_for_path(f->path);
     if (!ops || !ops->write)
         return -ENOSYS;
@@ -371,6 +376,7 @@ static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
 
 int vfs_fstat(struct vfs_file *f, stat_t *st)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     if (!f || !st)
         return -EINVAL;
     if (f->inode)
@@ -380,17 +386,23 @@ int vfs_fstat(struct vfs_file *f, stat_t *st)
 
 int vfs_ftruncate(struct vfs_file *f, size_t length)
 {
+    int ret;
+
     if (!f)
         return -EBADF;
     if (!f->inode)
         return vfs_truncate(f->path, length);
     if (ir0_swap_path_busy(f->path))
         return -ETXTBSY;
-    return inode_truncate(f->inode, length);
+    inode_lock(f->inode);
+    ret = inode_truncate(f->inode, length);
+    inode_unlock(f->inode);
+    return ret;
 }
 
 int vfs_read(struct vfs_file *f, char *buf, size_t count)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     off_t new_pos;
     if (!f)   return -EBADF;
     if (count == 0) return 0;
@@ -416,6 +428,7 @@ int vfs_read(struct vfs_file *f, char *buf, size_t count)
 
 int vfs_write(struct vfs_file *f, const char *buf, size_t count)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     off_t new_pos;
     if (!f)   return -EBADF;
     if (count == 0) return 0;
@@ -449,6 +462,7 @@ int vfs_write(struct vfs_file *f, const char *buf, size_t count)
 
 int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     if (!f)
         return -EBADF;
     if (count == 0)
@@ -470,6 +484,7 @@ int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset)
 
 int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     if (!f)
         return -EBADF;
     if (count == 0)
@@ -515,6 +530,7 @@ int vfs_close(struct vfs_file *f)
 
 off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     if (!f)
         return -EBADF;
 
