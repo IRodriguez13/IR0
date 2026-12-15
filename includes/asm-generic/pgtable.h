@@ -119,6 +119,16 @@ static inline int pte_protnone(uint64_t e)
 	       (mm_pte_mapping_flags(e) & IR0_MM_MAP_PROTNONE) != 0;
 }
 
+/*
+ * A page of the process: accessible to it, or PROT_NONE. The x86_64 low
+ * user window also holds supervisor identity leaves of kernel memory; for
+ * a process those are holes, and nobody may act on their frame for it.
+ */
+static inline int pte_user_page(uint64_t e)
+{
+	return pte_user(e) || pte_protnone(e);
+}
+
 uint64_t mm_make_table_pte(uintptr_t phys, int user);
 uint64_t mm_make_leaf_pte(uintptr_t phys, uint64_t flags12, int exec);
 void mm_pte_set_user(uint64_t *e);

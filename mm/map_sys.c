@@ -1185,7 +1185,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
 
     pte = paging_get_pte(root, page);
     /* A page not faulted in yet takes the VMA protection at its fault. */
-    if (!pte || !pte_present(*pte))
+    if (!pte || !pte_user_page(*pte))
       continue;
 
     /*

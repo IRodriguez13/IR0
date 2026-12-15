@@ -850,3 +850,86 @@ int mm_shared_anon_noreserve_fork(void)
 	CHECK(p[PG] == 1);
 	return CONF_PASS;
 }
+
+/*
+ * An x86_64 process has supervisor leaves of kernel memory under this part
+ * of its window. They must behave as the hole Linux has there.
+ */
+#define LOW_VA 0x600000L
+
+static long map_low(long pages, int prot)
+{
+	return S6(SYS_mmap, LOW_VA, pages * PG, prot,
+		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+}
+
+/*
+ * mprotect(2) of a page nobody touched gives zeros private to the process:
+ * a store by one process is not seen by another at the same address.
+ */
+int mm_low_mprotect_private(void)
+{
+	volatile char *p = (volatile char *)LOW_VA;
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (map_low(2, PROT_NONE) != LOW_VA ||
+		    S3(SYS_mprotect, LOW_VA, PG, PROT_READ | PROT_WRITE) != 0)
+			rt_exit(2);
+		p[0] = 1;
+		if (S3(SYS_mprotect, LOW_VA + PG, PG, PROT_READ | PROT_WRITE) != 0)
+			rt_exit(3);
+		p[PG] = 0x5a;
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(status == 0);
+	EXPECT(map_low(2, PROT_NONE), LOW_VA);
+	EXPECT(S3(SYS_mprotect, LOW_VA, PG, PROT_READ | PROT_WRITE), 0);
+	p[0] = 1;
+	EXPECT(S3(SYS_mprotect, LOW_VA + PG, PG, PROT_READ | PROT_WRITE), 0);
+	CHECK(p[PG] == 0);
+	return CONF_PASS;
+}
+
+/* read(2) into a page nobody touched, next to one that is in use. */
+int mm_low_uaccess(void)
+{
+	volatile char *p = (volatile char *)LOW_VA;
+	int fds[2];
+
+	EXPECT(map_low(2, PROT_READ | PROT_WRITE), LOW_VA);
+	p[0] = 1;
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	EXPECT(S3(SYS_write, fds[1], "z", 1), 1);
+	EXPECT(S3(SYS_read, fds[0], LOW_VA + PG, 1), 1);
+	CHECK(p[PG] == 'z' && p[PG + 1] == 0);
+	return CONF_PASS;
+}
+
+/* The protection of the mapping holds there too. */
+int mm_low_protection(void)
+{
+	volatile char *p = (volatile char *)LOW_VA;
+
+	EXPECT(map_low(1, PROT_READ | PROT_WRITE), LOW_VA);
+	p[0] = 1;
+	EXPECT(S6(SYS_mmap, LOW_VA + PG, PG, PROT_NONE,
+		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0), LOW_VA + PG);
+	EXPECT(child_touch(&p[PG], 0), SIGSEGV);
+	EXPECT(S3(SYS_mprotect, LOW_VA + PG, PG, PROT_READ), 0);
+	EXPECT(child_touch(&p[PG], 0), 0);
+	EXPECT(child_touch(&p[PG], 1), SIGSEGV);
+	return CONF_PASS;
+}
+
+/* Memory nobody mapped is SIGSEGV, not a page of zeros. */
+int mm_low_unmapped_segv(void)
+{
+	EXPECT(child_touch((volatile char *)LOW_VA, 0), SIGSEGV);
+	EXPECT(child_touch((volatile char *)LOW_VA, 1), SIGSEGV);
+	return CONF_PASS;
+}

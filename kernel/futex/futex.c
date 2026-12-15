@@ -102,7 +102,7 @@ static int futex_key_get(process_t *proc, int *uaddr, unsigned int flags,
 		return 0;
 
 	pte = paging_get_pte(process_pgd(proc), addr & ~FUTEX_PAGE_MASK);
-	if (pte && pte_present(*pte))
+	if (pte && pte_user_page(*pte))
 	{
 		key->space = &futex_shared_space;
 		key->word = mm_pte_phys(*pte) + (addr & FUTEX_PAGE_MASK);

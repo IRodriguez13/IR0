@@ -107,7 +107,7 @@ static void madvise_refile(process_t *p, struct mmap_region *vma,
 		uintptr_t phys;
 		uint64_t idx = vma->pgoff + (va - (uintptr_t)vma->addr) / PAGE_SIZE_4KB;
 
-		if (!pte || !pte_present(*pte))
+		if (!pte || !pte_user_page(*pte))
 			continue;
 		/* The new reference keeps the cache alive across the unmap. */
 		if (filemap_get_page(vma->file_id, idx, &phys) != 0)
@@ -137,7 +137,7 @@ static void madvise_zero_present(process_t *p, uintptr_t start, uintptr_t end)
 	{
 		uint64_t *pte = paging_get_pte(root, va);
 
-		if (pte && pte_present(*pte))
+		if (pte && pte_user_page(*pte))
 			memset(phys_to_virt(mm_pte_phys(*pte)), 0, PAGE_SIZE_4KB);
 	}
 }

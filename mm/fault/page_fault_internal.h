@@ -19,18 +19,9 @@
 #include <ir0/page_fault.h>
 #include <ir0/process.h>
 
-/* Supervisor 2 MiB identity under each process address-space root. */
-#define PF_IDENTITY_USER_FLOOR 0x00600000UL
-
-/* VMA lookups and anonymous page provisioning (page_fault_user.c). */
+/* The heap and the stack of @p (page_fault_user.c). */
 int pf_addr_in_heap(process_t *p, uint64_t fa);
 int pf_addr_in_stack(process_t *p, uint64_t fa);
-int pf_addr_may_promote_identity(process_t *p, uint64_t fa);
-void pf_demand_zero_page(process_t *current, uint64_t fault_addr,
-			 uint64_t map_flags, uint64_t *stack,
-			 const struct page_fault_info *info);
-int pf_identity_to_anon_zero(process_t *current, uint64_t vaddr_aligned,
-			     uint64_t map_flags);
 /* Fault in a not-present anonymous page for a user copy (0 = mapped). */
 int pf_fault_in_user(process_t *p, uintptr_t addr, int write);
 

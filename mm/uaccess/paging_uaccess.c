@@ -97,7 +97,7 @@ static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 	 * or a heap or stack hole.
 	 */
 	cur = process_get_current();
-	if ((!pte || !mm_pte_present(*pte)) && cur &&
+	if ((!pte || !pte_user_page(*pte)) && cur &&
 	    root == process_pgd(cur) &&
 	    pf_fault_in_user(cur, page, write) == 0)
 		pte = paging_get_pte(root, page);

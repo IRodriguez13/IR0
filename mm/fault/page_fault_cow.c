@@ -25,8 +25,6 @@ void pf_user_write_present(const struct page_fault_info *info,
 			   uint64_t *stack, uint64_t fault_addr)
 {
 	process_t *current;
-	int insn_fetch = info->exec;
-
 	uint64_t *pte;
 	uint64_t entry;
 	uintptr_t old_phys;
@@ -47,67 +45,17 @@ void pf_user_write_present(const struct page_fault_info *info,
 	 * memcpy.
 	 */
 	irq_flags = irq_save();
-	/*
-	 * Write into an unsplit 2 MiB block: paging_get_pte returns NULL
-	 * (logged as pte=0). Split first; COW still requires USER|COW.
-	 */
-	if (paging_ensure_4k_leaf(process_pgd(current),
-				  vaddr_aligned) != 0)
-	{
-		irq_restore(irq_flags);
-		klog_info_fmt("PF",
-				"[PF] write-fault no-COW pid=%x addr=%llx pte=0\n",
-				(unsigned)((uint32_t)current->task.pid),
-				(unsigned long long)fault_addr);
-		pf_user_segv(current, stack, fault_addr, info);
-		return;
-	}
 	pte = paging_get_pte(process_pgd(current), vaddr_aligned);
-	/*
-	 * After a 2 MiB block split, slots are pte_none (Linux). Demand-zero
-	 * inside heap/stack/mmap — same as !present path above.
-	 */
-	if (!pte || !pte_present(*pte))
+	/* No leaf, or a supervisor one: a hole, decided from the VMA. */
+	if (!pte || !pte_user_page(*pte))
 	{
 		irq_restore(irq_flags);
-		if (pf_addr_may_promote_identity(current, fault_addr))
-		{
-			uint64_t map_flags = PAGE_USER | PAGE_RW;
-
-			if (insn_fetch)
-				map_flags |= PAGE_EXEC;
-			pf_demand_zero_page(current, fault_addr, map_flags,
-					    stack, info);
-			return;
-		}
-		klog_info_fmt("PF",
-				"[PF] write-fault no-COW pid=%x addr=%llx pte=0\n",
-				(unsigned)((uint32_t)current->task.pid),
-				(unsigned long long)fault_addr);
-		pf_user_segv(current, stack, fault_addr, info);
+		pf_user_not_present(info, stack, fault_addr);
 		return;
 	}
-	/*
-	 * present+!USER identity leftover: install anon zero
-	 * (do_anonymous_page), never memcpy PMM.
-	 */
-	if (pte && pte_present(*pte) && !pte_user(*pte) &&
-	    pf_addr_may_promote_identity(current, fault_addr))
+	if (!pte_user(*pte) || !pte_cow(*pte) || pte_write(*pte))
 	{
-		if (pf_identity_to_anon_zero(current, vaddr_aligned,
-					     PAGE_USER | PAGE_RW) != 0)
-		{
-			irq_restore(irq_flags);
-			pf_user_segv(current, stack, fault_addr, info);
-			return;
-		}
-		irq_restore(irq_flags);
-		return;
-	}
-	if (!pte || !pte_present(*pte) || !pte_user(*pte) ||
-	    !pte_cow(*pte) || pte_write(*pte))
-	{
-		uint64_t pte_val = pte ? *pte : 0;
+		uint64_t pte_val = *pte;
 
 		irq_restore(irq_flags);
 		klog_info_fmt("PF",

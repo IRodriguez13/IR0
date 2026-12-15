@@ -205,7 +205,9 @@ uint64_t mm_count_resident_range(const mm_struct_t *mm, uint64_t start,
 		return 0;
 	for (va = start & ~(page - 1); va < end; va += page)
 	{
-		if (is_page_mapped_in_directory(mm->page_directory, va, NULL) == 1)
+		uint64_t *pte = paging_get_pte(mm->page_directory, va);
+
+		if (pte && pte_user_page(*pte))
 			count++;
 	}
 	return count;

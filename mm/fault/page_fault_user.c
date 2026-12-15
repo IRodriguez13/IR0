@@ -68,31 +68,6 @@ int pf_addr_in_stack(process_t *p, uint64_t fa)
 }
 
 /*
- * Linux do_anonymous_page only inside a VMA. IR0 also sees present+!USER
- * identity leaves after a 2 MiB block split (sibling slots stay PA==VA).
- */
-int pf_addr_may_promote_identity(process_t *p, uint64_t fa)
-{
-	uint64_t heap_hi;
-
-	if (!p)
-		return 0;
-	if (pf_addr_in_heap(p, fa) || pf_addr_in_stack(p, fa) ||
-	    find_vma(p, fa) != NULL)
-		return 1;
-	/*
-	 * Brk cursor may lag heap_start bookkeeping; identity below heap_end
-	 * in the supervisor window is still a heap hole (Linux pte_none).
-	 */
-	heap_hi = (uint64_t)process_heap_end(p);
-	if (heap_hi > PF_IDENTITY_USER_FLOOR &&
-	    fa >= PF_IDENTITY_USER_FLOOR && fa < heap_hi &&
-	    fa < (uint64_t)USER_MMAP_START)
-		return 1;
-	return 0;
-}
-
-/*
  * Map a zeroed private frame at the page of @addr in @p. Returns 0, or -1
  * when no frame or no page-table slot could be had.
  */
@@ -109,6 +84,7 @@ static int pf_map_zero_page(process_t *p, uint64_t addr, uint64_t map_flags)
 		pmm_free_frame(phys_addr);
 		return -1;
 	}
+	mm_tlb_sync_page(process_pgd(p), addr & ~0xFFFUL);
 	return 0;
 }
 
@@ -116,7 +92,7 @@ static int pf_map_zero_page(process_t *p, uint64_t addr, uint64_t map_flags)
  * Linux do_anonymous_page (mm/memory.c): install a private zeroed USER leaf.
  * Heap, stack, and anonymous mmap VMAs share this path for !present faults.
  */
-void pf_demand_zero_page(process_t *current, uint64_t fault_addr,
+static void pf_demand_zero_page(process_t *current, uint64_t fault_addr,
 				uint64_t map_flags, uint64_t *stack,
 				const struct page_fault_info *info)
 {
@@ -180,7 +156,7 @@ int pf_fault_in_user(process_t *p, uintptr_t addr, int write)
 	if (!p || !process_pgd(p) || !mm_user_va_ok(addr, 1))
 		return -1;
 	pte = paging_get_pte(process_pgd(p), addr & ~0xFFFUL);
-	if (pte && (mm_pte_present(*pte) || mm_pte_is_swap(*pte)))
+	if (pte && (pte_user_page(*pte) || mm_pte_is_swap(*pte)))
 		return -1;
 	mr = find_vma(p, addr);
 	if (mr && mr->file_id != 0)
@@ -189,41 +165,6 @@ int pf_fault_in_user(process_t *p, uintptr_t addr, int write)
 	if (map_flags == 0)
 		return -1;
 	return pf_map_zero_page(p, addr, map_flags);
-}
-
-/*
- * IR0 artifact: the process address-space root keeps a supervisor 2 MiB
- * identity map for PMM access.
- * After fork, heap/stack holes remain present+!USER (Linux would be pte_none).
- * Treat as do_anonymous_page — never memcpy identity (PMM garbage would reach userspace).
- * Refs: Linux do_anonymous_page; Gorman ch.4 demand paging.
- *
- * Returns 0 on success, -1 on OOM / map failure (caller delivers SEGV).
- */
-int pf_identity_to_anon_zero(process_t *current, uint64_t vaddr_aligned,
-				    uint64_t map_flags)
-{
-	uintptr_t new_phys;
-
-	new_phys = mm_alloc_frame(MM_ALLOC_ATOMIC);
-	if (!new_phys)
-	{
-		/* Same retry contract as do_anonymous_page. */
-		if (oom_handle_alloc_failure(current, "identity-promote") != 0)
-			return -1;
-		new_phys = mm_alloc_frame(MM_ALLOC_ATOMIC);
-		if (!new_phys)
-			return -1;
-	}
-	paging_zero_phys_page(new_phys);
-	if (map_page_in_directory(process_pgd(current), vaddr_aligned, new_phys,
-				  map_flags) != 0)
-	{
-		pmm_free_frame(new_phys);
-		return -1;
-	}
-	mm_tlb_sync_page(process_pgd(current), (uintptr_t)vaddr_aligned);
-	return 0;
 }
 
 /*
@@ -336,58 +277,21 @@ void pf_user_not_present(const struct page_fault_info *info, uint64_t *stack,
 }
 
 /*
- * Read fault on present supervisor leaf in a user VMA — same as write:
- * Linux do_anonymous_page (zero), not memcpy of identity PMM.
+ * Read fault on a present leaf. A supervisor leaf is a hole of the process:
+ * the not-present path decides from the VMA. 0 when the page is the
+ * process's own, so the access broke its protection.
  */
 int pf_user_read_present(const struct page_fault_info *info, uint64_t *stack,
 			 uint64_t fault_addr)
 {
-	process_t *current;
-
+	process_t *current = process_get_current();
 	uint64_t *pte;
-	uint64_t vaddr_aligned;
-	unsigned long irq_flags;
 
-	current = process_get_current();
 	if (!current || !process_pgd(current))
 		return 1;
-
-	vaddr_aligned = fault_addr & ~0xFFFUL;
-	irq_flags = irq_save();
-	if (paging_ensure_4k_leaf(process_pgd(current),
-				  vaddr_aligned) != 0)
-	{
-		irq_restore(irq_flags);
-		pf_user_segv(current, stack, fault_addr, info);
-		return 1;
-	}
-	pte = paging_get_pte(process_pgd(current), vaddr_aligned);
-	if (!pte || !pte_present(*pte))
-	{
-		irq_restore(irq_flags);
-		if (pf_addr_may_promote_identity(current, fault_addr))
-		{
-			pf_demand_zero_page(current, fault_addr,
-					    PAGE_USER | PAGE_RW, stack,
-					    info);
-			return 1;
-		}
-		pf_user_segv(current, stack, fault_addr, info);
-		return 1;
-	}
-	if (pte && pte_present(*pte) && !pte_user(*pte) &&
-	    pf_addr_may_promote_identity(current, fault_addr))
-	{
-		if (pf_identity_to_anon_zero(current, vaddr_aligned,
-					     PAGE_USER | PAGE_RW) != 0)
-		{
-			irq_restore(irq_flags);
-			pf_user_segv(current, stack, fault_addr, info);
-			return 1;
-		}
-		irq_restore(irq_flags);
-		return 1;
-	}
-	irq_restore(irq_flags);
-	return 0;
+	pte = paging_get_pte(process_pgd(current), fault_addr & ~0xFFFUL);
+	if (pte && pte_user_page(*pte))
+		return 0;
+	pf_user_not_present(info, stack, fault_addr);
+	return 1;
 }
