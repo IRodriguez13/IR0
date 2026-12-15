@@ -45,21 +45,39 @@ static void release_task(process_t *p)
 	put_task_struct(p);
 }
 
+/* An execve(2) that waits for the threads of @dying's group to end. */
+static void process_wake_group_exec(const process_t *dying)
+{
+	uint64_t flags = process_registry_lock();
+	process_t *t;
+
+	for (t = process_list; t; t = t->next)
+	{
+		if (t->tgid == dying->tgid && t->signal &&
+		    t->signal->group_exec_task == t)
+			wake_up_process(t);
+	}
+	process_registry_unlock(flags);
+}
+
 void process_exit_notify(process_t *dying)
 {
 	process_t *leader;
 
 	if (!dying)
 		return;
+	process_reparent_children(dying);
 	if (dying->task.pid != dying->tgid)
 	{
 		release_task(dying);
+		process_wake_group_exec(dying);
 		/* The last thread out lets wait(2) report the exited leader. */
 		leader = process_find_by_pid(dying->tgid);
 		if (leader && process_lifecycle_exit_reportable(leader))
 			process_notify_parent_of_exit(leader);
 		return;
 	}
+	process_wake_group_exec(dying);
 	/* Linux delay_group_leader(): the parent hears when the group is gone. */
 	if (process_lifecycle_exit_reportable(dying))
 		process_notify_parent_of_exit(dying);
@@ -92,7 +110,7 @@ void process_reap_zombies(process_t *parent)
 		next = child->next;
 		
 		/* Check if this is a zombie child of the parent */
-		if (child->ppid == parent->task.pid &&
+		if (child->ppid == parent->tgid &&
 		    process_lifecycle_exit_reportable(child))
 		{
 #if DEBUG_PROCESS
@@ -121,7 +139,7 @@ int process_wait_child_matches_blocked_target(const process_t *parent,
 		return 0;
 
 	child = process_find_by_pid(child_pid);
-	if (!child || child->ppid != parent->task.pid)
+	if (!child || child->ppid != parent->tgid)
 		return 0;
 	return process_wait_pid_matches_child(process_wait_target_pid(parent), parent,
 					      child);
@@ -149,13 +167,16 @@ static int process_wait_prepare_child_wake(const process_t *parent,
 
 void process_wait_wake_blocked_parent(process_t *parent, process_t *child)
 {
+	process_t *t;
 	int status_val;
 
-	if (process_wait_prepare_child_wake(parent, child, &status_val) != 0)
-		return;
-
-	/* The woken wait4 reaps @child itself on its own stack. */
-	wake_up_process(parent);
+	/* Any thread of the parent may sleep in wait4, which reaps @child. */
+	for (t = process_list; t; t = t->next)
+	{
+		if (t->tgid == parent->tgid &&
+		    process_wait_prepare_child_wake(t, child, &status_val) == 0)
+			wake_up_process(t);
+	}
 }
 
 /* A stopped child that a wait with @options reports (Linux wait_task_stopped()). */
@@ -173,7 +194,7 @@ static process_t *wait_find_matching_stop(process_t *parent, pid_t pid,
 
 	for (p = process_list; p; p = p->next)
 	{
-		if (p->ppid != parent->task.pid)
+		if (p->ppid != parent->tgid)
 			continue;
 		if (!process_wait_pid_matches_child(pid, parent, p))
 			continue;
@@ -212,7 +233,7 @@ static process_t *wait_find_matching_zombie(process_t *parent, pid_t pid)
 
 	for (p = process_list; p; p = p->next)
 	{
-		if (p->ppid != parent->task.pid)
+		if (p->ppid != parent->tgid)
 			continue;
 		if (!process_wait_pid_matches_child(pid, parent, p))
 			continue;
@@ -258,7 +279,7 @@ int process_wait(pid_t pid, int *status, int options)
 		irq_flags = process_registry_lock();
 
 		for (p = process_list; p; p = p->next) {
-			if (p->ppid != process_get_current()->task.pid)
+			if (p->ppid != process_get_current()->tgid)
 				continue;
 			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
@@ -349,7 +370,7 @@ int process_wait(pid_t pid, int *status, int options)
 		zombie = NULL;
 		for (p = process_list; p; p = p->next)
 		{
-			if (p->ppid != process_get_current()->task.pid)
+			if (p->ppid != process_get_current()->tgid)
 				continue;
 			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;

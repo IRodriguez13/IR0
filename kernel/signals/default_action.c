@@ -24,7 +24,7 @@
  * hold a lock or a buffer in the syscall it sleeps in. A leader that ended
  * before its group reports the group's end. Registry lock held.
  */
-static void signal_zap_other_threads(process_t *p)
+void signal_zap_other_threads(process_t *p)
 {
 	process_t *t;
 
@@ -65,9 +65,14 @@ static void signal_group_exit_current(int sig, int code)
 {
 	process_t *self = process_get_current();
 	uint64_t flags = process_registry_lock();
+	const process_t *exec = self->signal->group_exec_task;
 
-	signal_group_exit_set(self->signal, sig, code);
-	signal_zap_other_threads(self);
+	/* Ended by a thread's execve(2): only this thread goes. */
+	if (!exec || exec == self || self->signal->group_exit)
+	{
+		signal_group_exit_set(self->signal, sig, code);
+		signal_zap_other_threads(self);
+	}
 	process_registry_unlock(flags);
 }
 

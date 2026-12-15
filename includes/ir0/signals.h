@@ -340,6 +340,9 @@ void make_task_dead(int sig) __attribute__((noreturn));
  * its way back to user mode. Registry lock held.
  */
 void signal_group_kill(process_t *p, int sig);
+
+/* Every thread of @p's group but @p gets SIGKILL. Registry lock held. */
+void signal_zap_other_threads(process_t *p);
 /* The current task dies here if SIGKILL is pending; its group's end counts. */
 void exit_if_killed(void);
 /* SIGKILL pending on @t alone, awake to notice it. */

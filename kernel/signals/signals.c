@@ -751,6 +751,19 @@ static process_t *signal_pick_thread(process_t *t, int sig)
 	return NULL;
 }
 
+/* A thread of @t's group that has not ended, or NULL. */
+static process_t *signal_live_thread(const process_t *t)
+{
+	process_t *scan;
+
+	for (scan = process_list; scan; scan = scan->next)
+	{
+		if (scan->tgid == t->tgid && !process_is_zombie(scan))
+			return scan;
+	}
+	return NULL;
+}
+
 /*
  * Linux __send_signal_locked() and complete_signal(). Registry lock held: it
  * keeps @t and its thread group in place, also for an interrupt handler
@@ -770,8 +783,13 @@ static int __send_sig_info(int sig, const siginfo_t *info, process_t *t,
 
 	if (!t || !valid_signal(sig) || !info)
 		return -EINVAL;
-	/* A zombie takes the signal as a no-op (Linux). */
-	if (!t->sighand || !t->signal || process_is_zombie(t))
+	/*
+	 * An ended leader keeps the process's pid while other threads run: one
+	 * of them takes the signal. A dead group takes it as a no-op (Linux).
+	 */
+	if (group && process_is_zombie(t))
+		t = signal_live_thread(t);
+	if (!t || !t->sighand || !t->signal || process_is_zombie(t))
 		return 0;
 	bit = SIGNAL_MASK(sig);
 

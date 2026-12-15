@@ -26,8 +26,10 @@ static void process_send_pdeathsig(process_t *dying)
 	{
 		int sig;
 
-		if (child == dying || child->ppid != dying->task.pid)
+		if (child == dying || child->parent_tid != dying->task.pid)
 			continue;
+		/* Its pid is free for another thread from now on. */
+		child->parent_tid = child->ppid;
 		if (!process_is_alive(child))
 			continue;
 		sig = child->pdeathsig;
@@ -46,9 +48,8 @@ static void process_notify_parent(process_t *parent, process_t *child)
 	const struct process_exit_services *ops = process_exit_services();
 
 	if (ops && ops->notify_signal)
-		(void)ops->notify_signal(parent->task.pid, SIGCHLD);
-	if (parent->state == PROCESS_BLOCKED || process_wait_blocked(parent))
-		process_wait_wake_blocked_parent(parent, child);
+		(void)ops->notify_signal(parent->tgid, SIGCHLD);
+	process_wait_wake_blocked_parent(parent, child);
 }
 
 /*
@@ -64,7 +65,7 @@ static process_t *process_find_child_subreaper(const process_t *dying)
 	{
 		process_t *p = process_find_by_pid(ppid);
 
-		if (!p || p == dying)
+		if (!p || p->tgid == dying->tgid)
 			return NULL;
 		if (p->is_child_subreaper && process_is_alive(p))
 			return p;
@@ -84,9 +85,10 @@ static void process_reparent_to_subreaper(process_t *dying, process_t *reaper)
 	for (child = process_list; child; child = child->next)
 	{
 		if (child == dying || child == reaper ||
-		    child->ppid != dying->task.pid)
+		    child->ppid != dying->tgid)
 			continue;
-		child->ppid = reaper->task.pid;
+		child->ppid = reaper->tgid;
+		child->parent_tid = reaper->tgid;
 		if (process_lifecycle_exit_reportable(child))
 			process_notify_parent(reaper, child);
 	}
@@ -101,6 +103,8 @@ void process_reparent_children(process_t *dying_parent)
 		return;
 
 	process_send_pdeathsig(dying_parent);
+	if (!process_group_dead(dying_parent))
+		return;
 
 	reaper = process_find_child_subreaper(dying_parent);
 	if (reaper)
@@ -112,7 +116,7 @@ void process_reparent_children(process_t *dying_parent)
 	/* Init adopts the live children; the zombies are reaped here. */
 	process_reap_zombies(dying_parent);
 	init = process_find_by_pid(1);
-	if (!init || init == dying_parent || !process_is_alive(init))
+	if (!init || init->tgid == dying_parent->tgid || !process_is_alive(init))
 		init = NULL;
 
 	/* No suitable init (including PID 1 exit): detach instead. */
@@ -131,7 +135,7 @@ void process_notify_parent_of_exit(process_t *dying)
 		parent = process_find_by_pid(dying->ppid);
 		if (parent)
 			parent_state_before = parent->state;
-		if (parent && parent->state != PROCESS_ZOMBIE)
+		if (parent && !process_group_dead(parent))
 		{
 			process_notify_parent(parent, dying);
 		}

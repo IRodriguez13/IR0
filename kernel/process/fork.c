@@ -692,7 +692,8 @@ pid_t clone_thread(unsigned long flags, void *stack, int *parent_tid,
 	}
 	process_set_mm_root(child, process_mm_root(parent));
 	child->tgid = parent->tgid;
-	child->ppid = parent->task.pid;
+	child->ppid = parent->ppid;
+	child->parent_tid = 0;
 
 	if (process_kernel_stack_alloc(child) != 0)
 	{

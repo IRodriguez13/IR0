@@ -106,6 +106,13 @@ int process_mm_share(struct process *child, struct process *parent);
  */
 int exec_detach_shared_mm(struct process *proc);
 
+/*
+ * Linux de_thread(): end every other thread of @self's group, wait until
+ * they are gone and make @self the leader, with the pid of the process.
+ * -EAGAIN when the group is exiting or another thread is in execve(2).
+ */
+int de_thread(struct process *self);
+
 /* Set mmap_list head on process->mm. */
 void process_mm_set_mmap_list(struct process *p, struct mmap_region *list);
 

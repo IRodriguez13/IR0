@@ -2087,6 +2087,19 @@ static int exec_replace_current_depth(const char *path, char *const argv[],
         memcpy(exe_name, path, strlen(path) + 1);
     }
 
+    /* Linux begin_new_exec(): the image replaces the process, not a thread. */
+    {
+        int threads_rc = de_thread(proc);
+
+        if (threads_rc < 0)
+        {
+            if (exe_name != name)
+                kfree(exe_name);
+            kfree(file_data);
+            return threads_rc;
+        }
+    }
+
     if (proc->mm && mm_users(proc->mm) > 1)
     {
         int detach_rc = exec_detach_shared_mm(proc);

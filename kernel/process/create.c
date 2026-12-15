@@ -76,7 +76,9 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	proc->tgid = proc->task.pid;
 	proc->sid = proc->task.pid;
 	proc->pgid = proc->task.pid;
-	proc->ppid = process_get_current() ? process_get_current()->task.pid : 0;
+	proc->ppid = process_get_current() ? process_get_current()->tgid : 0;
+	proc->parent_tid = process_get_current() ?
+			   process_get_current()->task.pid : 0;
 	proc->start_boottime = ktime_get_ns();
 	sched_fork(proc);
 	proc->sched_prio = IR0_SCHED_PRIO_DEFAULT;

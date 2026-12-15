@@ -37,24 +37,27 @@ int process_lifecycle_wait_status(const process_t *child)
 	return (child->exit_code & 0xff) << 8;
 }
 
-int process_lifecycle_exit_reportable(const process_t *child)
+int process_group_dead(const process_t *p)
 {
 	const process_t *t;
 
-	if (!child || !process_is_zombie(child))
-		return 0;
 	for (t = process_list; t; t = t->next)
 	{
-		if (t != child && t->tgid == child->tgid && !process_is_zombie(t))
+		if (t->tgid == p->tgid && !process_is_zombie(t))
 			return 0;
 	}
 	return 1;
 }
 
+int process_lifecycle_exit_reportable(const process_t *child)
+{
+	return child && process_is_zombie(child) && process_group_dead(child);
+}
+
 int process_lifecycle_child_matches(const process_t *parent,
 				    const process_t *child, pid_t wait_pid)
 {
-	if (!parent || !child || child->ppid != parent->task.pid)
+	if (!parent || !child || child->ppid != parent->tgid)
 		return 0;
 	/* Threads are never children (Linux: only group leaders are). */
 	if (child->task.pid != child->tgid)
@@ -95,13 +98,14 @@ size_t process_lifecycle_reparent(process_t *head, process_t *dying,
 		return 0;
 	if (adopter == dying)
 		adopter = NULL;
-	new_parent = adopter ? adopter->task.pid : 0;
+	new_parent = adopter ? adopter->tgid : 0;
 
 	for (child = head; child; child = child->next) {
 		if (child == dying || child == adopter ||
-		    child->ppid != dying->task.pid)
+		    child->ppid != dying->tgid)
 			continue;
 		child->ppid = new_parent;
+		child->parent_tid = new_parent;
 		reparented++;
 	}
 	return reparented;

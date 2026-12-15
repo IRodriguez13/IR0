@@ -334,6 +334,14 @@ static int probe(int argc, char **argv)
 		return argc == 5 && rt_streq(argv[4], "last") ? 0 : 1;
 	if (rt_streq(argv[2], "argc"))
 		return argc == v && rt_streq(argv[argc - 1], "last") ? 0 : 1;
+	if (rt_streq(argv[2], "leader"))
+	{
+		/* pid and tid are v, and the thread argv[4] is gone. */
+		if (S0(SYS_getpid) != v || S0(SYS_gettid) != v)
+			return 1;
+		return argc == 5 &&
+		       S2(SYS_tkill, rt_atol(argv[4]), 0) == -ESRCH ? 0 : 2;
+	}
 	if (rt_streq(argv[2], "itimer"))
 	{
 		/* ITIMER_REAL still runs: 0 < it_value <= v seconds. */

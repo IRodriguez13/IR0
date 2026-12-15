@@ -28,6 +28,8 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/mm_port.h>
 #include <ir0/path_user.h>
+#include <ir0/sched.h>
+#include <ir0/signals.h>
 #include <string.h>
 
 /*
@@ -50,6 +52,86 @@ struct exec_args
 	char **envp;
 	long used;
 };
+
+/* Threads of @self's group that have not ended, the leader's zombie apart. */
+static int exec_other_threads(const process_t *self)
+{
+	const process_t *t;
+
+	for (t = process_list; t; t = t->next)
+	{
+		if (t != self && t->tgid == self->tgid &&
+		    (t->task.pid != t->tgid || !process_is_zombie(t)))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * @self, not the leader, takes the place of the ended one: its pid, which
+ * the parent waits for, and its age. The leader leaves with the tid that
+ * nobody needs any more. Registry lock held.
+ */
+static process_t *exec_take_leader_pid(process_t *self)
+{
+	process_t *leader;
+	pid_t tid = self->task.pid;
+	process_t *t;
+
+	for (leader = process_list; leader; leader = leader->next)
+	{
+		if (leader->task.pid == self->tgid)
+			break;
+	}
+	if (!leader || leader == self)
+		return NULL;
+	leader->task.pid = tid;
+	self->task.pid = self->tgid;
+	self->start_boottime = leader->start_boottime;
+	for (t = process_list; t; t = t->next)
+	{
+		if (t->parent_tid == tid)
+			t->parent_tid = self->tgid;
+	}
+	return leader;
+}
+
+int de_thread(process_t *self)
+{
+	struct signal_struct *signal = self->signal;
+	uint64_t flags = process_registry_lock();
+	process_t *leader;
+
+	if (signal->group_exit || signal->group_exec_task)
+	{
+		process_registry_unlock(flags);
+		return -EAGAIN;
+	}
+	signal->group_exec_task = self;
+	signal_zap_other_threads(self);
+	for (;;)
+	{
+		/* Blocked before the test: the last thread's end wakes it. */
+		set_current_state(PROCESS_BLOCKED);
+		if (!exec_other_threads(self) || signal->group_exit)
+			break;
+		process_registry_unlock(flags);
+		schedule();
+		flags = process_registry_lock();
+	}
+	__set_current_state(PROCESS_RUNNING);
+	signal->group_exec_task = NULL;
+	if (signal->group_exit)
+	{
+		process_registry_unlock(flags);
+		return -EAGAIN;
+	}
+	leader = exec_take_leader_pid(self);
+	process_registry_unlock(flags);
+	if (leader)
+		process_reap_zombie_child(leader);
+	return 0;
+}
 
 int exec_detach_shared_mm(process_t *proc)
 {
@@ -145,7 +227,7 @@ static int exec_path_is_proc_self_exe(const char *path)
 	if (strncmp(p, "/exe", 4) != 0 || p[4] != '\0')
 		return 0;
 
-	return process_get_current() && pid == process_get_current()->task.pid;
+	return process_get_current() && pid == process_get_current()->tgid;
 }
 
 /* Length of the user string @u, or @max when it has no NUL within @max. */

@@ -79,6 +79,11 @@ struct signal_struct
 	int group_exit;
 	int group_exit_sig;
 	int group_exit_code;
+	/*
+	 * The thread in execve(2) that waits for the others to end (Linux
+	 * group_exec_task). They end alone: no group exit follows from it.
+	 */
+	struct process *group_exec_task;
 };
 
 
@@ -165,7 +170,13 @@ typedef struct process
 		uint64_t fs_base;
 		arch_thread_state_t arch_thread;
 	};
+	/*
+	 * The thread group of the parent: a child belongs to the process, and
+	 * any thread of it waits for the child. A thread has its leader's.
+	 */
 	pid_t ppid;
+	/* The thread that forked this task: its end sends pdeathsig. */
+	pid_t parent_tid;
 	/*
 	 * Address space: process->mm owns page_directory (SoT) plus
 	 * mmap/heap/stack. process_mm_root()/process_pgd() read that root.
@@ -848,6 +859,8 @@ int process_lifecycle_wait_status(const process_t *child);
  * delay_group_leader()).
  */
 int process_lifecycle_exit_reportable(const process_t *child);
+/* 1 when every thread of @p's group is a zombie or gone. */
+int process_group_dead(const process_t *p);
 int process_lifecycle_child_matches(const process_t *parent,
 				    const process_t *child, pid_t wait_pid);
 void process_lifecycle_publish_reaped(process_t *process);
@@ -855,9 +868,10 @@ int process_lifecycle_prepare_reap(const process_t *process);
 size_t process_lifecycle_reparent(process_t *head, process_t *dying,
 				  process_t *adopter);
 /*
- * Linux forget_original_parent(): the nearest child subreaper ancestor
- * adopts the children of @dying_parent, zombies included; otherwise init
- * adopts the live ones and the zombies are reaped.
+ * Linux forget_original_parent(), for a zombie: a child that @dying_parent
+ * forked gets its pdeathsig. The other threads keep the children; with the
+ * last one gone the nearest child subreaper ancestor adopts them, zombies
+ * included, otherwise init adopts the live ones and the zombies are reaped.
  */
 void process_reparent_children(process_t *dying_parent);
 

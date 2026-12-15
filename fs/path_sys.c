@@ -466,7 +466,7 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
   {
     /* Linux proc_fd_link(): the magic link is the open file. */
     if (proc_fd_link_parse(old_resolved, &pid, &fd) == 0 &&
-        (pid <= 0 || pid == process_get_current()->task.pid))
+        (pid <= 0 || pid == process_get_current()->tgid))
     {
       rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
                                VFS_PATH_MAX);

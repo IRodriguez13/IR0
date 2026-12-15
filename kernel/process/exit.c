@@ -19,8 +19,8 @@
  * Teardown ownership policy
  * -------------------------
  * process_exit():
- *   - reparent children, release FDs and the mm, mark PROCESS_ZOMBIE
- *     (dead for the scheduler)
+ *   - release FDs and the mm, mark PROCESS_ZOMBIE (dead for the scheduler)
+ *   - process_exit_notify(): reparent children, tell the parent
  *   - does NOT free the stacks or process_t
  * finish_task_switch() after the last switch-out:
  *   - frees the stacks, drops the scheduler reference
@@ -35,7 +35,6 @@ void process_pre_zombie_teardown(process_t *dying)
 	if (!dying)
 		return;
 
-	process_reparent_children(dying);
 	process_resources_release_on_exit(dying);
 }
 

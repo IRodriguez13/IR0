@@ -141,7 +141,7 @@ int ir0_console_ioctl_set_ctty(void)
 	if (!process_get_current())
 		return -ESRCH;
 
-	if (process_get_current()->sid != (pid_t)process_get_current()->task.pid)
+	if (process_get_current()->sid != process_get_current()->tgid)
 		return -EPERM;
 
 	if (console_ctty_sid != 0 &&

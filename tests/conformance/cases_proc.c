@@ -12,6 +12,8 @@
 
 #include "conf.h"
 
+#include <sys/mman.h>
+
 #include <poll.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -741,6 +743,244 @@ int sig_exit_group_after_leader(void)
 	}
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, 7 << 8);
+	return CONF_PASS;
+}
+
+/* What a thread of a thread-group case is given to do. */
+struct group_job
+{
+	volatile int *ticks; /* shared page */
+	volatile long child;
+	long ticker;	     /* its thread id */
+};
+
+static struct group_job g_job;
+
+static int tick_forever(void *arg)
+{
+	struct group_job *job = arg;
+
+	for (;;)
+	{
+		__atomic_fetch_add(job->ticks, 1, __ATOMIC_RELAXED);
+		rt_sleep_ms(1);
+	}
+	return 0;
+}
+
+static int exec_tgid_probe(void *arg)
+{
+	struct group_job *job = arg;
+	char num[24];
+	char tid[24];
+	char *argv[6];
+
+	num[0] = '\0';
+	rt_catn(num, sizeof(num), S0(SYS_getpid));
+	tid[0] = '\0';
+	rt_catn(tid, sizeof(tid), job->ticker);
+	argv[0] = (char *)conf_self;
+	argv[1] = (char *)"--probe";
+	argv[2] = (char *)"leader";
+	argv[3] = num;
+	argv[4] = tid;
+	argv[5] = 0;
+	(void)S3(SYS_execve, conf_self, argv, 0);
+	S1(SYS_exit_group, 121);
+	return 0;
+}
+
+/*
+ * execve(2) ends every other thread and the caller becomes the leader: the
+ * new image has the pid of the process as its pid and tid, and finds the
+ * thread that counted in a shared page gone. @from_thread: a thread that is
+ * not the leader calls it; the parent still waits for the same pid.
+ */
+static int exec_ends_threads(int from_thread)
+{
+	static char stacks[2][16384] __attribute__((aligned(16)));
+	volatile int *ticks;
+	int status = 0;
+	int before;
+	long pid;
+
+	ticks = (volatile int *)S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE,
+				   MAP_SHARED | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+	CHECK((long)ticks > 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		g_job.ticks = ticks;
+		g_job.ticker = rt_clone_fn(THREAD_FLAGS,
+					   stacks[0] + sizeof(stacks[0]),
+					   tick_forever, &g_job);
+		if (g_job.ticker < 0)
+			rt_exit(122);
+		while (!*ticks)
+			rt_sleep_ms(1);
+		if (!from_thread)
+			exec_tgid_probe(&g_job);
+		if (rt_clone_fn(THREAD_FLAGS, stacks[1] + sizeof(stacks[1]),
+				exec_tgid_probe, &g_job) < 0)
+			rt_exit(122);
+		for (;;)
+			rt_sleep_ms(1000);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	before = *ticks;
+	rt_sleep_ms(50);
+	EXPECT(*ticks, before);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+int proc_exec_ends_other_threads(void)
+{
+	return exec_ends_threads(0);
+}
+
+int proc_exec_from_thread(void)
+{
+	return exec_ends_threads(1);
+}
+
+static int sleep_forever(void *arg)
+{
+	(void)arg;
+	for (;;)
+		rt_sleep_ms(1000);
+	return 0;
+}
+
+/* kill(2) names the process: it still ends after its leader has. */
+int sig_kill_after_leader_exit(void)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack),
+				sleep_forever, 0) < 0)
+			rt_exit(122);
+		S1(SYS_exit, 0);
+	}
+	rt_sleep_ms(100);
+	EXPECT(S2(SYS_kill, pid, SIGTERM), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, SIGTERM);
+	return CONF_PASS;
+}
+
+static int fork_and_exit(void *arg)
+{
+	struct group_job *job = arg;
+	long leader = S0(SYS_getpid);
+	long pid = rt_fork();
+
+	if (pid == 0)
+	{
+		/* Outlive the thread, then name the parent. */
+		rt_sleep_ms(50);
+		rt_exit(S0(SYS_getppid) == leader ? 11 : 12);
+	}
+	job->child = pid;
+	return 0;
+}
+
+/*
+ * A child belongs to the process, not to the thread that forked it: the
+ * leader waits for it, also after that thread has ended.
+ */
+int proc_child_of_ended_thread(void)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	int status = 0;
+	long pid;
+
+	g_job.child = 0;
+	OK(pid, rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack), fork_and_exit,
+			    &g_job));
+	while (!g_job.child)
+		rt_sleep_ms(1);
+	CHECK(g_job.child > 0);
+	EXPECT(conf_child_status(g_job.child, &status, WAIT_MS), g_job.child);
+	EXPECT(status, 11 << 8);
+	return CONF_PASS;
+}
+
+static int wait_child(void *arg)
+{
+	struct group_job *job = arg;
+	int status = 0;
+	long r = S4(SYS_wait4, job->child, &status, 0, 0);
+
+	S1(SYS_exit_group, r == job->child && status == 9 << 8 ? 5 : 6);
+	return 0;
+}
+
+/* Any thread waits for a child, and the exit wakes the one that sleeps. */
+int proc_thread_waits_for_child(void)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		g_job.child = rt_fork();
+		if (g_job.child == 0)
+		{
+			rt_sleep_ms(100);
+			rt_exit(9);
+		}
+		if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack), wait_child,
+				&g_job) < 0)
+			rt_exit(122);
+		for (;;)
+			rt_sleep_ms(1000);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 5 << 8);
+	return CONF_PASS;
+}
+
+/* setpgid(2) and setsid(2) from a thread act on the process. */
+static int thread_setsid(void *arg)
+{
+	struct group_job *job = arg;
+
+	job->child = S0(SYS_setsid);
+	return 0;
+}
+
+int proc_setsid_from_thread(void)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		g_job.child = 0;
+		if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack),
+				thread_setsid, &g_job) < 0)
+			rt_exit(122);
+		while (!g_job.child)
+			rt_sleep_ms(1);
+		pid = S0(SYS_getpid);
+		if (g_job.child != pid)
+			rt_exit(2);
+		if (S1(SYS_getsid, 0) != pid)
+			rt_exit(3);
+		rt_exit(S1(SYS_getpgid, 0) == pid ? 0 : 4);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }
 

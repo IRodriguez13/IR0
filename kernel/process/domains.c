@@ -245,7 +245,8 @@ int process_rel_init_child(process_t *child, const process_t *parent,
 
 	child->task.pid = child_pid;
 	child->tgid = child_pid;
-	child->ppid = parent->task.pid;
+	child->ppid = parent->tgid;
+	child->parent_tid = parent->task.pid;
 	child->sid = parent->sid;
 	child->pgid = parent->pgid;
 	sched_fork(child);

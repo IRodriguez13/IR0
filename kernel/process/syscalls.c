@@ -274,18 +274,24 @@ int64_t sys_getresgid(gid_t *rgid, gid_t *egid, gid_t *sgid)
 
 int64_t sys_setsid(void)
 {
+	process_t *t;
 	pid_t pid;
 
 	if (!process_get_current())
 		return -ESRCH;
 
-	pid = process_get_current()->task.pid;
+	pid = process_get_current()->tgid;
 	/* Already a session leader. */
 	if (process_get_current()->sid == pid)
 		return -EPERM;
 
-	process_get_current()->sid = pid;
-	process_get_current()->pgid = pid;
+	for (t = process_list; t; t = t->next)
+	{
+		if (t->tgid != pid)
+			continue;
+		t->sid = pid;
+		t->pgid = pid;
+	}
 	return (int64_t)pid;
 }
 
@@ -545,12 +551,13 @@ int64_t sys_getpgid(pid_t pid)
 int64_t sys_setpgid(pid_t pid, pid_t pgid)
 {
 	process_t *target;
+	process_t *t;
 	pid_t self;
 
 	if (!process_get_current())
 		return -ESRCH;
 
-	self = process_get_current()->task.pid;
+	self = process_get_current()->tgid;
 	if (pid == 0)
 		pid = self;
 	if (pgid < 0)
@@ -560,8 +567,11 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 	if (!target)
 		return -ESRCH;
 
+	if (target->task.pid != target->tgid)
+		return -EINVAL;
+
 	/* Only self or a direct child in the same session. */
-	if (target != process_get_current())
+	if (target->tgid != self)
 	{
 		if (target->ppid != self)
 			return -ESRCH;
@@ -596,7 +606,11 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 			return -EPERM;
 	}
 
-	target->pgid = pgid;
+	for (t = process_list; t; t = t->next)
+	{
+		if (t->tgid == target->tgid)
+			t->pgid = pgid;
+	}
 	return 0;
 }
 
@@ -718,17 +732,6 @@ int64_t sys_getppid(void)
 {
   if (!process_get_current())
     return -ESRCH;
-  /*
-   * A thread's parent is its group's (Linux real_parent of the group);
-   * the leader holds it.
-   */
-  if (process_get_current()->tgid != process_pid(process_get_current()))
-  {
-    process_t *leader = process_find_by_pid(process_get_current()->tgid);
-
-    if (leader)
-      return (int64_t)leader->ppid;
-  }
   return (int64_t)process_get_current()->ppid;
 }
 
@@ -909,7 +912,11 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 			child->set_tid_ptr = child_tid;
 		/* CLONE_PARENT: the child is the caller's sibling. */
 		if (flags & CLONE_PARENT)
+		{
 			child->ppid = process_get_current()->ppid;
+			child->parent_tid =
+				process_get_current()->parent_tid;
+		}
 		put_task_struct(child);
 		return pid;
 	}
