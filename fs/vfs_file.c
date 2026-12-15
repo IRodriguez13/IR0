@@ -25,7 +25,6 @@
 #include <ir0/overflow.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
-#include <ir0/smp_lock.h>
 #include <ir0/swap.h>
 #include <string.h>
 #include "vfs_internal.h"
@@ -347,8 +346,6 @@ static int vfs_file_io_read(struct vfs_file *f, void *buf, size_t count,
 
     if (f->inode)
         return inode_read(f->inode, buf, count, done, offset);
-    /* proc, sys and dev report state that others change under it. */
-    lock_kernel();
     ops = vfs_ops_for_path(f->path);
     if (!ops || !ops->read)
         return -ENOSYS;
@@ -367,7 +364,6 @@ static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
             return -ETXTBSY;
         return inode_write(f->inode, buf, count, done, offset);
     }
-    lock_kernel();
     ops = vfs_ops_for_path(f->path);
     if (!ops || !ops->write)
         return -ENOSYS;

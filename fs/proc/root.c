@@ -219,7 +219,8 @@ static int procfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype proc_fs_type = {
 	.name = "proc",
-	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
+	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE |
+		    FS_KERNEL_LOCK,
 	.ops = &procfs_ops,
 	.mount = procfs_mount,
 	.umount = procfs_umount,

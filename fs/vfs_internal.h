@@ -18,6 +18,7 @@
 
 #include <stddef.h>
 #include <ir0/cleanup.h>
+#include <ir0/smp_lock.h>
 #include "vfs.h"
 
 /* One fs_ops critical section at a time; recursive for the owner (vfs.c). */
@@ -35,6 +36,13 @@ static inline vfs_op_t vfs_op_begin(void)
 {
 	vfs_fs_op_acquire();
 	return 1;
+}
+
+/* A path enters @m, by name or by the walk: before any call to its type. */
+static inline void vfs_mount_enter(const struct vfs_mount *m)
+{
+	if (m->fs && (m->fs->fs_flags & FS_KERNEL_LOCK))
+		lock_kernel();
 }
 
 /* Path of @path inside the filesystem that owns it (vfs.c). */

@@ -323,6 +323,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
                 ret = -ENODEV;
                 goto out;
             }
+            vfs_mount_enter(m);
             child = dget(m->mnt_root);
         }
         else

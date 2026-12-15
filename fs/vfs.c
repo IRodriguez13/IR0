@@ -561,9 +561,10 @@ int vfs_backend_path(struct vfs_ops *ops, const char *path,
 struct vfs_ops *vfs_ops_for_path(const char *path)
 {
     struct vfs_mount *m = vfs_find_mount(path);
-    if (m && m->fs && m->fs->ops)
-        return m->fs->ops;
-    return NULL;
+    if (!m || !m->fs)
+        return NULL;
+    vfs_mount_enter(m);
+    return m->fs->ops;
 }
 
 /**

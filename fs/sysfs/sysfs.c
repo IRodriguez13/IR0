@@ -862,7 +862,8 @@ static int sysfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype sysfs_fs_type = {
     .name = "sysfs",
-    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
+    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE |
+             FS_KERNEL_LOCK,
     .ops = &sysfs_ops,
     .mount = sysfs_mount,
     .umount = sysfs_umount,
