@@ -266,6 +266,23 @@ int fs_rw_after_unlink(void)
 	return CONF_PASS;
 }
 
+/* SEEK_END asks the open file for its size, whatever its name became. */
+int fs_seek_end_without_name(void)
+{
+	long fd;
+	long fd2;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "f", O_CREAT | O_RDWR, 0644));
+	EXPECT(S3(SYS_write, fd, hello, HELLO_LEN), HELLO_LEN);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "f", AT_FDCWD, "g"), 0);
+	OK(fd2, S4(SYS_openat, AT_FDCWD, "f", O_CREAT | O_RDWR, 0644));
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_END), HELLO_LEN);
+	EXPECT(S3(SYS_lseek, fd2, 0, SEEK_END), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "g", 0), 0);
+	EXPECT(S3(SYS_lseek, fd, 1, SEEK_END), HELLO_LEN + 1);
+	return CONF_PASS;
+}
+
 /* A rename over an open file takes its name, not its data (Linux iput). */
 int fs_rename_over_open_file(void)
 {

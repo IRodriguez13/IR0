@@ -855,6 +855,100 @@ int smp_stop_then_cont(void)
 	return CONF_PASS;
 }
 
+/*
+ * Threads write records of more than a page to one open file. Each write(2)
+ * goes where the last one ended and no other lands inside it: with O_APPEND
+ * (inode lock) and without (the position of the shared open file).
+ */
+#define RECORD 5000
+#define RECORD_ROUNDS 15 /* each worker: 300 KB fit the test disk */
+
+static long g_record_fd;
+
+static int record_round(int worker, int round)
+{
+	char rec[RECORD];
+	int i;
+
+	if (round >= RECORD_ROUNDS)
+		return 0;
+	for (i = 0; i < RECORD; i++)
+		rec[i] = (char)('a' + worker);
+	return S3(SYS_write, g_record_fd, rec, RECORD) == RECORD ? 0 : 52;
+}
+
+static int records_whole(int flags)
+{
+	char rec[RECORD];
+	int ret;
+	int n;
+	int i;
+
+	OK(g_record_fd, S4(SYS_openat, AT_FDCWD, "records",
+			   O_CREAT | O_RDWR | flags, 0644));
+	ret = storm_run(record_round);
+	if (ret != CONF_PASS)
+		return ret;
+	EXPECT(S3(SYS_lseek, g_record_fd, 0, SEEK_END),
+	       (long)MAP_WORKERS * RECORD_ROUNDS * RECORD);
+	for (n = 0; n < MAP_WORKERS * RECORD_ROUNDS; n++)
+	{
+		EXPECT(S4(SYS_pread64, g_record_fd, rec, RECORD,
+			  (long)n * RECORD), RECORD);
+		for (i = 1; i < RECORD; i++)
+		{
+			if (rec[i] != rec[0])
+				break;
+		}
+		EXPECT(i, RECORD);
+	}
+	return CONF_PASS;
+}
+
+int smp_append_whole_records(void)
+{
+	return records_whole(O_APPEND);
+}
+
+int smp_shared_position(void)
+{
+	return records_whole(0);
+}
+
+/* O_CREAT | O_EXCL from every CPU: one of them makes each name. */
+static volatile int *g_made;
+
+static int excl_round(int worker, int round)
+{
+	char name[] = "x000";
+	long fd;
+
+	(void)worker;
+	name[1] = (char)('0' + round / 100);
+	name[2] = (char)('0' + round / 10 % 10);
+	name[3] = (char)('0' + round % 10);
+	fd = S4(SYS_openat, AT_FDCWD, name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	if (fd < 0)
+		return fd == -EEXIST ? 0 : 53;
+	__atomic_fetch_add(&g_made[round], 1, __ATOMIC_ACQ_REL);
+	return S1(SYS_close, fd) == 0 ? 0 : 54;
+}
+
+int smp_create_exclusive(void)
+{
+	int ret;
+	int i;
+
+	g_made = shared_page();
+	CHECK(g_made != 0);
+	ret = storm_run(excl_round);
+	if (ret != CONF_PASS)
+		return ret;
+	for (i = 0; i < MAP_ROUNDS; i++)
+		EXPECT(g_made[i], 1);
+	return CONF_PASS;
+}
+
 /* Processes that fork, exit and change CPU at the same time. */
 #define STORM_WORKERS 6
 #define STORM_ROUNDS 40

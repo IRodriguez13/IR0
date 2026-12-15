@@ -15,3 +15,6 @@ smp_futex_between_cpus TCONF 1cpu  # needs two CPUs
 smp_kill_between_cpus TCONF 1cpu  # needs two CPUs
 smp_group_signal_taken_once TCONF 1cpu  # needs two CPUs
 smp_stop_then_cont TCONF 1cpu  # needs two CPUs
+smp_append_whole_records TCONF 1cpu  # needs two CPUs
+smp_shared_position TCONF 1cpu  # needs two CPUs
+smp_create_exclusive TCONF 1cpu  # needs two CPUs
