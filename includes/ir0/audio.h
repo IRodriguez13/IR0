@@ -70,3 +70,7 @@ void audio_set_master_volume(uint8_t volume);
 uint8_t audio_get_master_volume(void);
 void audio_set_speaker(bool on);
 void audio_post_irq_selftest(void);
+
+/* /dev/audio. */
+struct file_operations;
+extern const struct file_operations audio_fops;

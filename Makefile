@@ -775,6 +775,7 @@ FS_OBJS = \
     fs/devfs_char.o \
     fs/devfs_console.o \
     fs/devfs_audio.o \
+    sound/audio_chrdev.o \
     fs/devfs_fb.o \
     fs/devfs_tty.o \
     fs/devfs_bluetooth.o \

@@ -12,7 +12,7 @@
 | **Ring non-consumptive** | N/A | Copy from ring without dequeue | `0` at end of current view | May see new lines |
 | **Stream / events** | N/A | Block or `EAGAIN`; consume | Usually never (or disconnect) | Continues |
 
-## Snapshot per-open — Implemented (`/dev/net`, `/dev/kmsg`)
+## Snapshot per-open — Implemented (`/dev/net`)
 
 ```text
 open  → devfs_text_snap_capture(device_id) → vfs_file = snap (refs=1)
@@ -24,7 +24,7 @@ fork  → snap acquire; child inherits offset
 
 - No global offset between processes.
 - Two `open()` calls get independent buffers and offsets.
-- Ops fallback (`dev_net_read` / `dev_kmsg_read`) uses bounce+slice if no snap.
+- Ops fallback (`dev_net_read`) uses bounce+slice if no snap.
 
 Tests: `ktest_dev_net_contract` (full / 1-byte / EOF / two opens).
 
