@@ -23,7 +23,6 @@
 #include <ir0/fcntl.h>
 #include <ir0/files_struct.h>
 #include <ir0/futex.h>
-#include <ir0/ipc.h>
 #include <ir0/kmem.h>
 #include <ir0/mm_port.h>
 #include <ir0/mman.h>
@@ -547,100 +546,6 @@ void ktest_futex_pending_signal_skips_sleep(void)
 	KASSERT_EQ(futex_presleep_calls, 0);
 	KASSERT_EQ(ir0_futex_wake(process_get_current(), &futex_word, 0, 1,
 				  FUTEX_BITSET_MATCH_ANY), 0);
-	KTEST_END();
-}
-
-static void ipc_fill_on_sleep(ipc_channel_t *channel)
-{
-	char byte = 'Z';
-
-	(void)ring_buffer_write(&channel->rb, &byte, 1);
-}
-
-void ktest_ipc_read_rechecks_after_enqueue(void)
-{
-	ipc_channel_t *channel;
-	char got = 0;
-	ssize_t n;
-
-	KTEST_BEGIN("ipc_read_rechecks_after_enqueue");
-	KASSERT(process_get_current() != NULL);
-	if (!process_get_current())
-	{
-		KTEST_END();
-		return;
-	}
-
-	channel = ipc_channel_create(0x4b544553u);
-	KASSERT(channel != NULL);
-	if (!channel)
-	{
-		KTEST_END();
-		return;
-	}
-
-	channel->writers = 1;
-	ipc_sleep_recheck_probe = ipc_fill_on_sleep;
-	n = ipc_channel_read(channel, &got, 1);
-	ipc_sleep_recheck_probe = NULL;
-	KASSERT_EQ(n, (ssize_t)1);
-	KASSERT(got == 'Z');
-	KASSERT_EQ((unsigned)process_get_current()->state, (unsigned)PROCESS_RUNNING);
-	ipc_channel_destroy(channel);
-	KTEST_END();
-}
-
-void ktest_ipc_wait_queue_tail_survives_exit_purge(void)
-{
-	ipc_channel_t *channel;
-	process_t exiting;
-	process_t newcomer;
-	uint32_t id = 0x4b54514eu; /* "KTQN" */
-
-	KTEST_BEGIN("ipc_wait_queue_tail_survives_exit_purge");
-	KASSERT(process_get_current() != NULL);
-	if (!process_get_current())
-	{
-		KTEST_END();
-		return;
-	}
-	memset(&exiting, 0, sizeof(exiting));
-	memset(&newcomer, 0, sizeof(newcomer));
-	channel = ipc_channel_get_or_create(id);
-	KASSERT(channel != NULL);
-	if (!channel)
-	{
-		KTEST_END();
-		return;
-	}
-	ipc_channel_ref(channel);
-	wait_queue_add(&channel->read_queue, process_get_current());
-	wait_queue_add(&channel->read_queue, &exiting);
-	ipc_purge_waiters_for_process(&exiting);
-	wait_queue_add(&channel->read_queue, &newcomer);
-	KASSERT(channel->read_queue.head != NULL);
-	KASSERT(channel->read_queue.tail != NULL);
-	KASSERT(channel->read_queue.head->process == process_get_current());
-	KASSERT(channel->read_queue.tail->process == &newcomer);
-	KASSERT(channel->read_queue.head->next == channel->read_queue.tail);
-	/* Purge both nodes before dropping the only channel reference, so teardown
-	 * does not schedule synthetic test processes. */
-	ipc_purge_waiters_for_process(&newcomer);
-	ipc_purge_waiters_for_process(process_get_current());
-	wake_up_process(process_get_current());
-	ipc_channel_unref(channel);
-	KTEST_END();
-}
-
-void ktest_ipc_ring_buffer_oom_is_recoverable(void)
-{
-	ring_buffer_t rb;
-
-	KTEST_BEGIN("ipc_ring_buffer_oom_is_recoverable");
-	memset(&rb, 0, sizeof(rb));
-	KASSERT_EQ(ktm_fault_configure("kmem.alloc", KTM_FAULT_ONCE, 0), 0);
-	KASSERT_EQ(ring_buffer_init(&rb, 64), -1);
-	KASSERT(rb.buffer == NULL);
 	KTEST_END();
 }
 

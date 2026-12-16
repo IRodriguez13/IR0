@@ -457,3 +457,8 @@ pseudo_fs_read_fd pseudo_fs_acquire_path() and pseudo_fs_ops_read()
 pseudo_fs_open_path pseudo_fs_acquire_path()
 pseudo_fs_close_fd pseudo_fs_release_ops()
 FS_KERNEL_LOCK (nothing)
+# /dev/ipc was no Linux device, and its ioctl trusted user pointers.
+ipc_channel_read (nothing)
+ipc_channel_write (nothing)
+ipc_purge_waiters_for_process (nothing)
+wait_queue_wake_all wake_up()

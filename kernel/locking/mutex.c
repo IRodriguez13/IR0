@@ -76,3 +76,8 @@ int mutex_is_locked(const struct mutex *lock)
 {
 	return atomic64_read(&lock->owner) != 0;
 }
+
+int mutex_is_held(const struct mutex *lock)
+{
+	return atomic64_read(&lock->owner) == mutex_self();
+}

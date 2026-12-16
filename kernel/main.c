@@ -59,7 +59,6 @@ void kmain(uintptr_t firmware_handle)
 
 	/* Processes, IPC, scheduler, system calls. */
 	boot_process_init();
-	boot_ipc_init();
 	boot_sched_init();
 	boot_syscalls_init();
 

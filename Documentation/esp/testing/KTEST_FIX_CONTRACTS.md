@@ -4,7 +4,7 @@
 > **Fuente de verdad:** `tests/ktest/test_fix_contracts.c`,
 > `tests/ktest/test_mm_contracts.c`, `tests/ktest/test_debug_contracts.c`,
 > `tests/ktest/test_runner.c`,
-> `includes/ir0/futex.h`, `includes/ir0/ipc.h`, `includes/ir0/arch_mm.h`,
+> `includes/ir0/futex.h`, `includes/ir0/arch_mm.h`,
 > `kernel/futex/futex.c`, `ipc/ipc.c`, `mm/fault/page_fault.c`, `mm/paging/paging.c`,
 > `arch/x86-64/sources/mm.c`, `arch/arm64/sources/mm.c`
 
@@ -45,7 +45,6 @@ bytes NUL; buscarlo con `rg -a`.
 | `rt_sigsuspend_consumes_pending` | Con `SIGUSR1` pendiente y un handler que no es `SIG_DFL`, ni `SIG_IGN`, ni una dirección de usuario, `sys_rt_sigsuspend` devuelve `-EINTR`, limpia ese bit pendiente, restaura la máscara anterior y deja `signal_mask_saved_valid` en cero. |
 | `futex_interrupted_wait_frees_slot` | Un wait marcado como interrumpido antes de dormir devuelve `-EINTR`. Un `ir0_futex_wake` posterior de esa palabra devuelve `0` (el slot está libre). |
 | `futex_exit_drop_frees_slot` | `ir0_futex_drop_process` durante el wait libera el slot. El wake hecho desde el gancho devuelve `0`, y un wake después del wait también devuelve `0`. |
-| `ipc_read_rechecks_after_enqueue` | Un canal con un escritor y el ring vacío entrega un byte escrito después de encolar al waiter. La tarea queda en `PROCESS_READY`. |
 | `unmap_splits_2mb_leaf` | En un directorio de páginas privado (no el CR3 vivo), desmapear la base de una hoja de identidad de 2 MiB limpia esa página de 4 KiB y deja mapeada la página de 4 KiB siguiente. |
 | `map_replaced_frame_is_released` | Reemplazar un PTE con otro frame baja el refcount del frame viejo a 0. Reescribir el mismo frame deja el refcount en 1. El unmap lo baja a 0. |
 | `map_fixed_aborts_when_unmap_fails` | `MAP_FIXED` sobre dos páginas anónimas devuelve `-ENOMEM` cuando el backend de unmap rechaza la segunda. La primera deja de estar mapeada. El valor del PTE de la segunda no cambia. |
@@ -78,7 +77,6 @@ caminos de producción no pasan por un gancho distinto de `NULL`.
 | Símbolo | Dónde corre | Contrato |
 |---------|-------------|----------|
 | `ir0_futex_before_sleep` | Al empezar un `ir0_futex_wait` bloqueado, antes de `schedule` | Puede marcar la tarea `PROCESS_READY`. No debe llamar a `ir0_futex_wait`. |
-| `ipc_sleep_recheck_probe` | Después de `wait_queue_add`, antes de volver a mirar el ring | No debe dormir ni planificar. |
 | `paging_unmap_test_hook` | Lo primero en `unmap_page_in_directory` (`mm/paging/paging.c`), ambas ISAs | Devolver `-EOPNOTSUPP` para caer al walker de tablas. Cualquier otro valor es el resultado del unmap y el walker no corre. |
 
 El caso `MAP_FIXED` devuelve `-EIO` para una dirección y `-EOPNOTSUPP` para

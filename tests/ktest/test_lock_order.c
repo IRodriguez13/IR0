@@ -13,7 +13,6 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
-#include <ir0/ipc.h>
 #include <ir0/pmm.h>
 #include <ir0/sock_icmp.h>
 #include <ir0/spinlock.h>
@@ -96,33 +95,6 @@ void ktest_lock_order_reverse_panics(void)
 	ktest_expect_one_violation(before);
 
 	KASSERT_EQ(ir0_spin_held(), 0U);
-	KTEST_END();
-}
-
-void ktest_ipc_purge_takes_ipc_lock_once(void)
-{
-	ipc_channel_t *channel;
-	process_t exiting;
-	unsigned long before;
-	uint32_t id = 0x4b544c4fu; /* "KTLO" */
-
-	KTEST_BEGIN("ipc_purge_takes_ipc_lock_once");
-	memset(&exiting, 0, sizeof(exiting));
-	channel = ipc_channel_get_or_create(id);
-	KASSERT(channel != NULL);
-	if (!channel)
-	{
-		KTEST_END();
-		return;
-	}
-	ipc_channel_ref(channel);
-	wait_queue_add(&channel->read_queue, &exiting);
-	before = ir0_spin_violations;
-	ipc_purge_waiters_for_process(&exiting);
-	KASSERT_EQ(ir0_spin_violations - before, 0UL);
-	KASSERT(channel->read_queue.head == NULL);
-	KASSERT(channel->read_queue.tail == NULL);
-	ipc_channel_unref(channel);
 	KTEST_END();
 }
 

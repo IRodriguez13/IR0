@@ -25,7 +25,6 @@
 #include <ir0/signals.h>
 #include <ir0/klog.h>
 #include <ir0/serial_io.h>
-#include <ir0/ipc.h>
 #include <ir0/bluetooth.h>
 #include <ir0/copy_user.h>
 #include <ir0/input.h>
@@ -299,8 +298,6 @@ int devfs_init(void)
     if (devfs_register_node_checked(&dev_ptmx) != 0)
         return -1;
     devfs_pty_register_nodes();
-    if (devfs_register_node_checked(&dev_ipc) != 0)
-        return -1;
 #if CONFIG_ENABLE_BLUETOOTH
     if (devfs_register_node_checked(&dev_bluetooth_hci0) != 0)
         return -1;

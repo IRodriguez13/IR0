@@ -37,3 +37,5 @@ int mutex_trylock(struct mutex *lock);
 
 void mutex_unlock(struct mutex *lock);
 int mutex_is_locked(const struct mutex *lock);
+/* The running task holds it. */
+int mutex_is_held(const struct mutex *lock);

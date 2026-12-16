@@ -521,7 +521,6 @@ KERNEL_OBJS = \
     fs/binfmt_elf.o \
     drivers/core/driver_registry.o \
     drivers/core/resource_registry.o \
-    ipc/ipc.o \
     kernel/futex/futex.o \
     kernel/futex/syscalls.o \
     kernel/printk/klog.o \
@@ -772,7 +771,7 @@ FS_OBJS = \
     fs/devfs_audio.o \
     fs/devfs_fb.o \
     fs/devfs_tty.o \
-    fs/devfs_ipc.o \
+    fs/devfs_bluetooth.o \
     fs/devfs_pty.o \
     fs/devfs_net.o \
     fs/devfs_block.o \

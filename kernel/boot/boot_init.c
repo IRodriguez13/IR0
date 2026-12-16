@@ -45,7 +45,6 @@
 #include <ir0/init_handoff.h>
 #include <ir0/vfs.h>
 #include <ir0/swap.h>
-#include <ir0/ipc.h>
 #include <kernel/entry/syscalls.h>
 #include <ir0/sched.h>
 #include <ir0/process.h>
@@ -232,12 +231,6 @@ void boot_process_init(void)
 	ir0_swap_init();
 	process_exit_bind_product();
 	klog_info("PROCESSES", "Registered and Initialized OK");
-}
-
-void boot_ipc_init(void)
-{
-	ipc_init();
-	klog_info("IPC", "Registered and Initialized OK");
 }
 
 void boot_clock_init(void)

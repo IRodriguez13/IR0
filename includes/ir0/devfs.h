@@ -167,10 +167,6 @@ struct audio_format {
 #define DISK_WRITE_SECTOR   0x4002
 #define DISK_GET_GEOMETRY   0x4003
 
-#define IPC_CREATE_CHANNEL  0x5001
-#define IPC_DESTROY_CHANNEL 0x5002
-#define IPC_GET_CHANNEL_ID  0x5003
-
 /* Framebuffer (OSDev /dev/fb0, Linux-compatible ioctl) */
 /* Framebuffer uapi (FBIO*, fb_var/fix_screeninfo): <ir0/fb.h>. */
 #include <ir0/fb.h>

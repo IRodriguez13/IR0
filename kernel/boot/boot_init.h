@@ -44,7 +44,6 @@ void boot_rootfs_init(void);
 void boot_process_init(void);
 
 /* Kernel IPC channels. */
-void boot_ipc_init(void);
 
 /* Clock sources, the tick and the wall clock; before any file is made. */
 void boot_clock_init(void);

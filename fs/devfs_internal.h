@@ -28,7 +28,6 @@
 #include <ir0/cpu.h>
 #include <ir0/klog.h>
 #include <ir0/serial_io.h>
-#include <ir0/ipc.h>
 #include <ir0/bluetooth.h>
 #include <ir0/copy_user.h>
 #include <ir0/input.h>
@@ -90,7 +89,6 @@ extern devfs_node_t dev_urandom;
 extern devfs_node_t dev_full;
 extern devfs_node_t dev_fb0;
 extern devfs_node_t dev_serial;
-extern devfs_node_t dev_ipc;
 #if CONFIG_ENABLE_BLUETOOTH
 extern devfs_node_t dev_bluetooth_hci0;
 #endif

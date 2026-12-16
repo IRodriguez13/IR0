@@ -58,11 +58,6 @@ static void product_purge_wait_queues(process_t *dying)
 	wait_queue_purge_task(dying);
 }
 
-static void product_purge_ipc(process_t *dying)
-{
-	ipc_purge_waiters_for_process(dying);
-}
-
 static void product_clear_console_session(process_t *dying)
 {
 	if (dying->pgid > 1)
@@ -102,7 +97,6 @@ void process_exit_bind_product(void)
 		.clear_child_tid = product_clear_child_tid,
 		.purge_console_waiters = product_purge_console,
 		.purge_wait_queues = product_purge_wait_queues,
-		.purge_ipc_waiters = product_purge_ipc,
 		.clear_console_session = product_clear_console_session,
 		.disarm_clock_wait = product_disarm_clock,
 		.tcp_on_exit = product_tcp_on_exit,

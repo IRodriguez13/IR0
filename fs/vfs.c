@@ -20,85 +20,32 @@
 #include <ir0/dcache.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
-#include <ir0/ipc.h>
 #include <ir0/kmem.h>
+#include <ir0/mutex.h>
 #include <ir0/problems.h>
-#include <ir0/sched.h>
 #include <ir0/process.h>
 #include <string.h>
 #include "vfs_internal.h"
 
 /*
- * One fs_ops critical section at a time: a sleeping lock (Linux mutex).
- * A contender queues itself BLOCKED and sleeps in schedule(); release
- * wakes the queue. IRQs stay enabled so ATA PIO still uses its own
- * irq_save per command.
- *
- * Recursive: vfs_open -> vfs_truncate, vfs_utimens -> vfs_stat, same task.
- *
- * Before the first task exists there is a single boot context, which is
- * the owner of any busy lock; contention without a current task means the
- * holder can never run again, so it is a bug, not a wait.
+ * One fs_ops critical section at a time. Recursive: vfs_open() ->
+ * vfs_truncate(), vfs_utimens() -> vfs_stat(), by the same task. The depth
+ * is the holder's; the boot context, before the first task, has no task.
  */
-static ir0_spinlock_t vfs_fs_op_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
-static int vfs_fs_op_busy;
+static DEFINE_MUTEX(vfs_fs_op_lock);
 static int vfs_fs_op_depth;
-static const void *vfs_fs_op_owner;
-static wait_queue_t vfs_fs_op_waiters;
-
-static const void *vfs_fs_op_self(void)
-{
-	if (process_get_current())
-		return process_get_current();
-	return &vfs_fs_op_busy;
-}
 
 void vfs_fs_op_acquire(void)
 {
-	const void *me = vfs_fs_op_self();
-
-	for (;;)
-	{
-		unsigned long flags = ir0_spin_lock_irqsave(&vfs_fs_op_lock);
-
-		if (vfs_fs_op_busy && vfs_fs_op_owner == me)
-		{
-			vfs_fs_op_depth++;
-			ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
-			return;
-		}
-		if (!vfs_fs_op_busy)
-		{
-			vfs_fs_op_busy = 1;
-			vfs_fs_op_owner = me;
-			vfs_fs_op_depth = 1;
-			ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
-			return;
-		}
-		BUG_ON(!process_get_current());
-		/* Queued and BLOCKED under the lock: release cannot slip by. */
-		wait_queue_add(&vfs_fs_op_waiters, process_get_current());
-		ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
-		if (process_get_current()->state == PROCESS_BLOCKED)
-			schedule();
-	}
+	if (!mutex_is_held(&vfs_fs_op_lock))
+		mutex_lock(&vfs_fs_op_lock);
+	vfs_fs_op_depth++;
 }
 
 void vfs_fs_op_release(void)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&vfs_fs_op_lock);
-
-	if (vfs_fs_op_depth > 1)
-	{
-		vfs_fs_op_depth--;
-		ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
-		return;
-	}
-	vfs_fs_op_busy = 0;
-	vfs_fs_op_owner = NULL;
-	vfs_fs_op_depth = 0;
-	ir0_spin_unlock_irqrestore(&vfs_fs_op_lock, flags);
-	wait_queue_wake_all(&vfs_fs_op_waiters);
+	if (--vfs_fs_op_depth == 0)
+		mutex_unlock(&vfs_fs_op_lock);
 }
 
 /*

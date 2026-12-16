@@ -48,7 +48,6 @@
 #include <kernel/process/process_syscalls.h>
 #include <fs/epoll_syscalls.h>
 #include <fs/io_syscalls.h>
-#include <ir0/ipc.h>
 
 /* lifetime.c */
 /*

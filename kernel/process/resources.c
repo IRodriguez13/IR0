@@ -25,7 +25,6 @@ void process_exit_bind_services(const struct process_exit_services *ops)
 		g_exit_ops.clear_child_tid = 0;
 		g_exit_ops.purge_console_waiters = 0;
 		g_exit_ops.purge_wait_queues = 0;
-		g_exit_ops.purge_ipc_waiters = 0;
 		g_exit_ops.clear_console_session = 0;
 		g_exit_ops.disarm_clock_wait = 0;
 		g_exit_ops.tcp_on_exit = 0;
@@ -54,8 +53,6 @@ void process_resources_release_on_exit(process_t *dying)
 		g_exit_ops.purge_console_waiters(dying);
 	if (g_exit_ops.purge_wait_queues)
 		g_exit_ops.purge_wait_queues(dying);
-	if (g_exit_ops.purge_ipc_waiters)
-		g_exit_ops.purge_ipc_waiters(dying);
 	ir0_futex_drop_process(dying);
 	if (dying->fork_pending_child)
 		process_fork_abort_pending_on_exit(dying);
