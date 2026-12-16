@@ -18,7 +18,11 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <netinet/in.h>
+#include <stddef.h>
 #include <termios.h>
 
 #define WAIT_MS 20000L
@@ -1949,4 +1953,140 @@ static int pty_round(int worker, int round)
 int smp_pty_come_and_go(void)
 {
 	return storm_run(pty_round);
+}
+
+#define CHAT_PORT 21000
+#define CHAT_LEN  32
+
+static unsigned int chat_name(struct sockaddr_un *a, int worker)
+{
+	rt_fill(a, 0, sizeof(*a));
+	a->sun_family = AF_UNIX;
+	rt_copy(a->sun_path, "\0chat0", 6);
+	a->sun_path[5] = (char)('0' + worker % MAP_WORKERS);
+	return (unsigned int)offsetof(struct sockaddr_un, sun_path) + 6;
+}
+
+/* One byte and @fd for the listener of @worker, if it is there. */
+static int chat_pass_fd(int worker, long fd)
+{
+	union
+	{
+		char buf[CMSG_SPACE(sizeof(int))];
+		struct cmsghdr align;
+	} ctl;
+	struct sockaddr_un name;
+	struct iovec iov = { "x", 1 };
+	struct msghdr m;
+	unsigned int len = chat_name(&name, worker);
+	long s = S3(SYS_socket, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	long r;
+
+	if (s < 0)
+		return 80;
+	r = S3(SYS_connect, s, &name, len);
+	if (r != 0)
+	{
+		S1(SYS_close, s);
+		return r == -ECONNREFUSED || r == -EAGAIN ? 0 : 81;
+	}
+	rt_fill(&m, 0, sizeof(m));
+	rt_fill(&ctl, 0, sizeof(ctl));
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = ctl.buf;
+	m.msg_controllen = sizeof(ctl.buf);
+	ctl.align.cmsg_level = SOL_SOCKET;
+	ctl.align.cmsg_type = SCM_RIGHTS;
+	ctl.align.cmsg_len = CMSG_LEN(sizeof(int));
+	rt_copy(CMSG_DATA(&ctl.align), &fd, sizeof(int));
+	r = S3(SYS_sendmsg, s, &m, MSG_NOSIGNAL);
+	S1(SYS_close, s);
+	return r == 1 || r == -EPIPE || r == -ECONNRESET ? 0 : 82;
+}
+
+/* Every datagram for the port of @worker is whole, whoever sent it. */
+static int chat_udp(int worker, int round)
+{
+	struct sockaddr_in a;
+	char got[CHAT_LEN * 2];
+	char sent[CHAT_LEN];
+	long s;
+	long r;
+	int i;
+
+	rt_fill(&a, 0, sizeof(a));
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = __builtin_bswap32(0x7F000001U);
+	a.sin_port = __builtin_bswap16((unsigned short)(CHAT_PORT + worker));
+	s = S3(SYS_socket, AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+	if (s < 0 || S3(SYS_bind, s, &a, sizeof(a)) != 0)
+		return 84;
+	rt_fill(sent, 'a' + (worker + round) % 26, sizeof(sent));
+	for (i = 1; i < MAP_WORKERS; i++)
+	{
+		a.sin_port = __builtin_bswap16((unsigned short)
+			(CHAT_PORT + (worker + i) % MAP_WORKERS));
+		if (S6(SYS_sendto, s, sent, sizeof(sent), 0, &a, sizeof(a)) !=
+		    sizeof(sent))
+			return 85;
+	}
+	while ((r = S3(SYS_read, s, got, sizeof(got))) != -EAGAIN)
+	{
+		if (r != CHAT_LEN)
+			return 86;
+		for (i = 1; i < CHAT_LEN; i++)
+		{
+			if (got[i] != got[0])
+				return 87;
+		}
+	}
+	return S1(SYS_close, s) == 0 ? 0 : 88;
+}
+
+/*
+ * Each worker listens, gives its neighbour the write end of a pipe, and
+ * closes with what came accepted or not: the pipe ends for its reader when
+ * the neighbour has, so no descriptor stays in a socket that is gone.
+ */
+static int chat_round(int worker, int round)
+{
+	struct sockaddr_un name;
+	unsigned int len = chat_name(&name, worker);
+	char c;
+	int fds[2];
+	int ret;
+	long lst;
+	long s;
+
+	lst = S3(SYS_socket, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	if (lst < 0 || S3(SYS_bind, lst, &name, len) != 0 ||
+	    S2(SYS_listen, lst, 2) != 0)
+		return 70;
+	if (S2(SYS_pipe2, fds, 0) != 0)
+		return 71;
+	ret = chat_pass_fd(worker + 1, fds[1]);
+	if (ret == 0)
+		ret = chat_udp(worker, round);
+	if (ret != 0)
+		return ret;
+	S1(SYS_close, fds[1]);
+	if (round % 2)
+	{
+		s = S4(SYS_accept4, lst, 0, 0, 0);
+		if (s >= 0)
+			S1(SYS_close, s);
+		else if (s != -EAGAIN)
+			return 72;
+	}
+	if (S1(SYS_close, lst) != 0)
+		return 73;
+	if (S3(SYS_read, fds[0], &c, 1) != 0)
+		return 74;
+	return S1(SYS_close, fds[0]) == 0 ? 0 : 75;
+}
+
+int smp_sockets_come_and_go(void)
+{
+	return storm_run(chat_round);
 }

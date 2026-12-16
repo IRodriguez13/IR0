@@ -393,3 +393,519 @@ int net_tcp_echo_over_nic(void)
 	}
 	return CONF_PASS;
 }
+
+/* An IPv4 address, without the libc headers for it. */
+struct in_addr4
+{
+	unsigned short family;
+	unsigned short port;
+	unsigned int addr;
+	char zero[8];
+};
+
+static struct in_addr4 loopback(int port)
+{
+	struct in_addr4 a = { AF_INET,
+			      __builtin_bswap16((unsigned short)port),
+			      __builtin_bswap32(0x7F000001U), { 0 } };
+
+	return a;
+}
+
+/*
+ * A stream whose receiver does not read: a nonblocking send takes what fits
+ * and is then EAGAIN, never 0. What was sent arrives whole, and makes room.
+ */
+int sock_stream_full_queue(void)
+{
+	static unsigned char buf[8192];
+	long sent = 0;
+	long got = 0;
+	long want;
+	int sv[2];
+	long r;
+	long i;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sv), 0);
+	for (;;)
+	{
+		for (i = 0; i < (long)sizeof(buf); i++)
+			buf[i] = (unsigned char)((sent + i) * 7 + ((sent + i) >> 8));
+		r = S6(SYS_sendto, sv[0], buf, sizeof(buf), 0, 0, 0);
+		if (r < 0)
+			break;
+		CHECK(r > 0 && sent < 64L << 20);
+		sent += r;
+	}
+	EXPECT(r, -EAGAIN);
+	EXPECT(S3(SYS_write, sv[0], buf, 1), -EAGAIN);
+	CHECK(sent >= 65536);
+	/* MSG_PEEK reads and leaves. */
+	want = sent;
+	EXPECT(S6(SYS_recvfrom, sv[1], buf, 100, MSG_PEEK, 0, 0), 100);
+	while (got < want)
+	{
+		OK(r, S3(SYS_read, sv[1], buf, 5000));
+		CHECK(r > 0);
+		for (i = 0; i < r; i++)
+			CHECK(buf[i] == (unsigned char)((got + i) * 7 +
+							((got + i) >> 8)));
+		got += r;
+	}
+	EXPECT(S3(SYS_read, sv[1], buf, 1), -EAGAIN);
+	EXPECT(S3(SYS_write, sv[0], buf, 1), 1);
+	return CONF_PASS;
+}
+
+static volatile int sock_signals;
+
+static void on_sock_signal(int sig)
+{
+	sock_signals |= 1 << sig;
+}
+
+/* With the reader gone a send is EPIPE and SIGPIPE, or only EPIPE. */
+int sock_stream_sigpipe(void)
+{
+	int sv[2];
+
+	sock_signals = 0;
+	EXPECT(rt_sigaction(SIGPIPE, on_sock_signal, 0, 0), 0);
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S1(SYS_close, sv[1]), 0);
+	EXPECT_ERR(S6(SYS_sendto, sv[0], "y", 1, MSG_NOSIGNAL, 0, 0), EPIPE);
+	CHECK(sock_signals == 0);
+	EXPECT_ERR(S3(SYS_write, sv[0], "y", 1), EPIPE);
+	CHECK(sock_signals == 1 << SIGPIPE);
+	EXPECT(rt_sigaction(SIGPIPE, SIG_DFL, 0, 0), 0);
+	return CONF_PASS;
+}
+
+/* A peer that closes without reading what it got: ECONNRESET, then the end. */
+int sock_stream_unread_reset(void)
+{
+	char c;
+	int sv[2];
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S3(SYS_write, sv[0], "lost", 4), 4);
+	EXPECT(S1(SYS_close, sv[1]), 0);
+	EXPECT_ERR(S3(SYS_read, sv[0], &c, 1), ECONNRESET);
+	EXPECT(S3(SYS_read, sv[0], &c, 1), 0);
+	return CONF_PASS;
+}
+
+#define PASS_FDS 10
+
+union fd_cmsg
+{
+	struct cmsghdr hdr;
+	char buf[CMSG_SPACE(PASS_FDS * sizeof(int))];
+};
+
+/* Send @len bytes of @data and @count times the descriptor @fd. */
+static long send_fds(int sock, long fd, int count, const char *data, long len)
+{
+	union fd_cmsg ctl = { .buf = { 0 } };
+	struct iovec iov = { .iov_base = (void *)data, .iov_len = (size_t)len };
+	struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+			      .msg_control = ctl.buf,
+			      .msg_controllen =
+				      CMSG_SPACE((size_t)count * sizeof(int)) };
+	int i;
+
+	ctl.hdr.cmsg_len = CMSG_LEN((size_t)count * sizeof(int));
+	ctl.hdr.cmsg_level = SOL_SOCKET;
+	ctl.hdr.cmsg_type = SCM_RIGHTS;
+	for (i = 0; i < count; i++)
+		((int *)CMSG_DATA(&ctl.hdr))[i] = (int)fd;
+	return S3(SYS_sendmsg, sock, &msg, MSG_DONTWAIT);
+}
+
+/* recvmsg(2) with room for @room descriptors; how many came in *@count. */
+static long recv_fds(int sock, char *data, long len, int room, int *fds,
+		     int *count, int *flags)
+{
+	union fd_cmsg ctl = { .buf = { 0 } };
+	struct iovec iov = { .iov_base = data, .iov_len = (size_t)len };
+	struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+			      .msg_control = room ? ctl.buf : 0,
+			      .msg_controllen = room ?
+				      CMSG_LEN((size_t)room * sizeof(int)) : 0 };
+	long r = S3(SYS_recvmsg, sock, &msg, *flags);
+	int i;
+
+	*count = 0;
+	*flags = msg.msg_flags;
+	if (r < 0 || msg.msg_controllen < sizeof(struct cmsghdr))
+		return r;
+	*count = (int)((ctl.hdr.cmsg_len - CMSG_LEN(0)) / sizeof(int));
+	for (i = 0; i < *count; i++)
+		fds[i] = ((int *)CMSG_DATA(&ctl.hdr))[i];
+	return r;
+}
+
+/*
+ * Descriptors travel with the bytes they were sent with: many in a message,
+ * a receive that ends at the message that brought some, MSG_CTRUNC and a
+ * close for those without room, and all of them dropped by read(2).
+ */
+int sock_scm_rights_messages(void)
+{
+	int fds[PASS_FDS];
+	char buf[16];
+	int count;
+	int flags;
+	int sv[2];
+	int p[2];
+	long r;
+	int i;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT(send_fds(sv[0], p[1], PASS_FDS, "many", 4), 4);
+	flags = MSG_CMSG_CLOEXEC;
+	EXPECT(recv_fds(sv[1], buf, sizeof(buf), PASS_FDS, fds, &count, &flags), 4);
+	EXPECT(count, PASS_FDS);
+	CHECK((flags & MSG_CTRUNC) == 0);
+	for (i = 0; i < count; i++)
+	{
+		EXPECT(S3(SYS_fcntl, fds[i], F_GETFD, 0), FD_CLOEXEC);
+		EXPECT(S1(SYS_close, fds[i]), 0);
+	}
+
+	EXPECT(S3(SYS_write, sv[0], "ab", 2), 2);
+	EXPECT(send_fds(sv[0], p[1], 1, "cd", 2), 2);
+	EXPECT(S3(SYS_write, sv[0], "ef", 2), 2);
+	flags = 0;
+	EXPECT(recv_fds(sv[1], buf, sizeof(buf), 2, fds, &count, &flags), 4);
+	CHECK(count == 1 && rt_memeq(buf, "abcd", 4));
+	EXPECT(S1(SYS_close, fds[0]), 0);
+	EXPECT(S3(SYS_read, sv[1], buf, sizeof(buf)), 2);
+
+	EXPECT(send_fds(sv[0], p[1], 3, "t", 1), 1);
+	flags = 0;
+	EXPECT(recv_fds(sv[1], buf, sizeof(buf), 1, fds, &count, &flags), 1);
+	CHECK(count == 1 && (flags & MSG_CTRUNC) != 0);
+	EXPECT(S1(SYS_close, fds[0]), 0);
+
+	for (i = 0; i < 2 * PASS_FDS; i++)
+	{
+		EXPECT(send_fds(sv[0], p[1], PASS_FDS, "r", 1), 1);
+		EXPECT(S3(SYS_read, sv[1], buf, sizeof(buf)), 1);
+	}
+	/* Nobody holds the write end any more. */
+	EXPECT(S1(SYS_close, p[1]), 0);
+	OK(r, S3(SYS_read, p[0], buf, 1));
+	EXPECT(r, 0);
+	return CONF_PASS;
+}
+
+/* A datagram carries descriptors too. */
+int sock_scm_rights_dgram(void)
+{
+	int fds[PASS_FDS];
+	char buf[4];
+	int count;
+	int flags = 0;
+	int sv[2];
+	int p[2];
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_DGRAM, 0, sv), 0);
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT(send_fds(sv[0], p[1], 2, "dgram", 5), 5);
+	EXPECT(recv_fds(sv[1], buf, sizeof(buf), 2, fds, &count, &flags), 4);
+	CHECK(count == 2 && (flags & MSG_TRUNC) != 0);
+	EXPECT(S3(SYS_write, fds[1], "x", 1), 1);
+	EXPECT(S3(SYS_read, p[0], buf, 1), 1);
+	return CONF_PASS;
+}
+
+/*
+ * listen(2) with a backlog of 1 holds two connections. The next one is
+ * EAGAIN without blocking, and otherwise waits until one is accepted. They
+ * are accepted in order.
+ */
+int sock_backlog_waits(void)
+{
+	struct sockaddr_un addr;
+	unsigned int len = unix_addr(&addr, "backlog");
+	int status = 0;
+	char c = 0;
+	long lst;
+	long pid;
+	long fd;
+	long s;
+	int i;
+
+	OK(lst, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, len), 0);
+	EXPECT(S2(SYS_listen, lst, 1), 0);
+	for (i = 0; i < 2; i++)
+	{
+		OK(s, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+		EXPECT(S3(SYS_connect, s, &addr, len), 0);
+		EXPECT(S3(SYS_write, s, i ? "b" : "a", 1), 1);
+	}
+	OK(s, S3(SYS_socket, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0));
+	EXPECT_ERR(S3(SYS_connect, s, &addr, len), EAGAIN);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		fd = S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0);
+		if (S3(SYS_connect, fd, &addr, len) != 0)
+			rt_exit(2);
+		rt_exit(S3(SYS_write, fd, "c", 1) == 1 ? 0 : 3);
+	}
+	rt_sleep_ms(100);
+	EXPECT(S4(SYS_wait4, pid, &status, WNOHANG, 0), 0);
+	for (i = 0; i < 3; i++)
+	{
+		OK(fd, S4(SYS_accept4, lst, 0, 0, 0));
+		EXPECT(S3(SYS_read, fd, &c, 1), 1);
+		CHECK(c == "abc"[i]);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/* SO_PEERCRED: who connected, who listens, and who made the pair. */
+int sock_peercred(void)
+{
+	struct sockaddr_un addr;
+	unsigned int len = unix_addr(&addr, "cred");
+	unsigned int clen;
+	int cred[3];
+	int status = 0;
+	int sv[2];
+	long self = S0(SYS_getpid);
+	long lst;
+	long pid;
+	long fd;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	clen = sizeof(cred);
+	EXPECT(S5(SYS_getsockopt, sv[0], SOL_SOCKET, SO_PEERCRED, cred, &clen), 0);
+	CHECK(clen == sizeof(cred) && cred[0] == self &&
+	      cred[1] == S0(SYS_geteuid) && cred[2] == S0(SYS_getegid));
+	OK(lst, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, len), 0);
+	EXPECT(S2(SYS_listen, lst, 1), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		fd = S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0);
+		if (S3(SYS_connect, fd, &addr, len) != 0 ||
+		    S5(SYS_getsockopt, fd, SOL_SOCKET, SO_PEERCRED, cred,
+		       &clen) != 0)
+			rt_exit(2);
+		rt_exit(cred[0] == self ? 0 : 3);
+	}
+	OK(fd, S4(SYS_accept4, lst, 0, 0, 0));
+	EXPECT(S5(SYS_getsockopt, fd, SOL_SOCKET, SO_PEERCRED, cred, &clen), 0);
+	EXPECT(cred[0], pid);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/* bind(2) with only the family picks an abstract name; FIONREAD; WAITALL. */
+int sock_unix_details(void)
+{
+	struct sockaddr_un addr = { .sun_family = AF_UNIX };
+	unsigned int len = sizeof(addr);
+	char buf[8];
+	int status = 0;
+	int n = 0;
+	int sv[2];
+	long pid;
+	long s;
+
+	OK(s, S3(SYS_socket, AF_UNIX, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, s, &addr, 2), 0);
+	EXPECT(S3(SYS_getsockname, s, &addr, &len), 0);
+	CHECK(len == 8 && addr.sun_path[0] == 0 && addr.sun_path[1] != 0);
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S3(SYS_write, sv[0], "abc", 3), 3);
+	EXPECT(S3(SYS_ioctl, sv[1], 0x541B, &n), 0);
+	EXPECT(n, 3);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		rt_sleep_ms(50);
+		rt_exit(S3(SYS_write, sv[0], "defgh", 5) == 5 ? 0 : 2);
+	}
+	EXPECT(S6(SYS_recvfrom, sv[1], buf, sizeof(buf), MSG_WAITALL, 0, 0), 8);
+	CHECK(rt_memeq(buf, "abcdefgh", 8));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/*
+ * A blocking recvfrom(2) on UDP sleeps until a datagram comes, or as long as
+ * SO_RCVTIMEO says; poll(2) does not call an empty socket readable.
+ */
+int sock_udp_blocking_recv(void)
+{
+	struct in_addr4 addr = loopback(0);
+	struct in_addr4 from;
+	unsigned int len = sizeof(addr);
+	struct pollfd_
+	{
+		int fd;
+		short events;
+		short revents;
+	} pfd = { .events = 1 };
+	long tv[2] = { 0, 100000 };
+	long ts[2] = { 0, 0 };
+	int status = 0;
+	char buf[8];
+	long t0;
+	long pid;
+	long s;
+	long c;
+
+	OK(s, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	/* Port 0: the kernel picks one, and getsockname(2) tells it. */
+	EXPECT(S3(SYS_bind, s, &addr, len), 0);
+	EXPECT(S3(SYS_getsockname, s, &addr, &len), 0);
+	CHECK(len == sizeof(addr) && addr.port != 0);
+	pfd.fd = (int)s;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, ts, 0, 8), 0);
+	EXPECT(S5(SYS_setsockopt, s, SOL_SOCKET, SO_RCVTIMEO, tv, sizeof(tv)), 0);
+	t0 = rt_now_ms();
+	EXPECT_ERR(S6(SYS_recvfrom, s, buf, sizeof(buf), 0, 0, 0), EAGAIN);
+	t0 = rt_now_ms() - t0;
+	CHECK(t0 >= 90 && t0 < 2000);
+	tv[1] = 0;
+	EXPECT(S5(SYS_setsockopt, s, SOL_SOCKET, SO_RCVTIMEO, tv, sizeof(tv)), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		c = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+		rt_sleep_ms(100);
+		rt_exit(S6(SYS_sendto, c, "late", 4, 0, &addr, sizeof(addr)) == 4 ?
+				0 : 2);
+	}
+	EXPECT(S6(SYS_recvfrom, s, buf, sizeof(buf), 0, &from, &len), 4);
+	CHECK(rt_memeq(buf, "late", 4) && from.addr == loopback(0).addr);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/* sendmsg(2), recvmsg(2) and the names of IPv4 sockets, over loopback. */
+int sock_inet_names(void)
+{
+	struct in_addr4 addr = loopback(40131);
+	struct in_addr4 got;
+	struct in_addr4 from = { 0 };
+	unsigned int len;
+	char buf[8];
+	struct iovec iov = { .iov_base = "hello", .iov_len = 5 };
+	struct msghdr msg = { .msg_name = &addr, .msg_namelen = sizeof(addr),
+			      .msg_iov = &iov, .msg_iovlen = 1 };
+	long lst;
+	long fd;
+	long s;
+	long c;
+
+	OK(s, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	OK(c, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, s, &addr, sizeof(addr)), 0);
+	EXPECT(S3(SYS_sendmsg, c, &msg, 0), 5);
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	msg.msg_name = &from;
+	msg.msg_namelen = sizeof(from);
+	EXPECT(S3(SYS_recvmsg, s, &msg, 0), 5);
+	CHECK(msg.msg_namelen == sizeof(from) && from.port != 0 &&
+	      from.addr == addr.addr);
+	EXPECT(S3(SYS_connect, c, &addr, sizeof(addr)), 0);
+	len = sizeof(got);
+	EXPECT(S3(SYS_getpeername, c, &got, &len), 0);
+	CHECK(got.port == addr.port && got.addr == addr.addr);
+	EXPECT(S3(SYS_getpeername, s, &got, &len), -ENOTCONN);
+
+	OK(lst, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, sizeof(addr)), 0);
+	EXPECT(S2(SYS_listen, lst, 1), 0);
+	OK(c, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_connect, c, &addr, sizeof(addr)), 0);
+	len = sizeof(from);
+	OK(fd, S4(SYS_accept4, lst, &from, &len, 0));
+	EXPECT(S3(SYS_getsockname, c, &got, &len), 0);
+	CHECK(got.port == from.port && got.addr == from.addr && got.port != 0);
+	EXPECT(S3(SYS_getpeername, c, &got, &len), 0);
+	CHECK(got.port == addr.port && got.addr == addr.addr);
+	EXPECT(S3(SYS_write, c, "tcp", 3), 3);
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 3);
+	EXPECT(S1(SYS_close, c), 0);
+	EXPECT(S3(SYS_read, fd, buf, sizeof(buf)), 0);
+	return CONF_PASS;
+}
+
+static int net_unprivileged(void)
+{
+	struct in_addr4 low = loopback(80);
+	char ifr[40] = "lo";
+	long s;
+
+	if (S0(SYS_geteuid) == 0 &&
+	    (S1(SYS_setgid, 1000) != 0 || S1(SYS_setuid, 1000) != 0))
+		return 2;
+	if (S3(SYS_socket, AF_INET, SOCK_RAW, 1) != -EPERM)
+		return 3;
+	s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		return 4;
+	if (S3(SYS_bind, s, &low, sizeof(low)) != -EACCES)
+		return 5;
+	/* SIOCSIFMTU and SIOCSIFADDR, for whatever device there is. */
+	if (S3(SYS_ioctl, s, 0x8922, ifr) != -EPERM ||
+	    S3(SYS_ioctl, s, 0x8916, ifr) != -EPERM)
+		return 6;
+	return 0;
+}
+
+/* Raw sockets, low ports and the interfaces are for the privileged. */
+int sock_net_needs_privilege(void)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(net_unprivileged());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/*
+ * A socket in flight on a socket that is in flight on the next, and so on:
+ * closing the last descriptor takes the whole chain down.
+ */
+int sock_scm_rights_chain(void)
+{
+	long prev = -1;
+	int sv[2];
+	int i;
+
+	for (i = 0; i < 2000; i++)
+	{
+		EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+		if (prev >= 0)
+		{
+			EXPECT(send_fds(sv[0], prev, 1, "c", 1), 1);
+			EXPECT(S1(SYS_close, prev), 0);
+		}
+		EXPECT(S1(SYS_close, sv[0]), 0);
+		prev = sv[1];
+	}
+	EXPECT(S1(SYS_close, prev), 0);
+	return CONF_PASS;
+}
