@@ -95,7 +95,7 @@ static int map_supervisor_2mb(address_space_root_t root, uint64_t start,
         entry = mm_make_leaf_pte((uintptr_t)va,
                                  flags | PAGE_SIZE_2MB_FLAG, exec);
         level2_table[idx[2]] = entry;
-        ir0_mm_leaf_created++;
+        atomic64_add(1, &ir0_mm_leaf_created);
     }
 
     return 0;
@@ -181,15 +181,15 @@ void paging_reclaim_user_tables(address_space_root_t root)
                     level3_table[i1] = 0;
 
                 level2_table[i2] = 0;
-                ir0_mm_free_table_frame(paging_entry_pfn(level2_entry), 3);
+                ir0_mm_free_table_frame(paging_entry_pfn(level2_entry));
             }
 
             level1_table[i3] = 0;
-            ir0_mm_free_table_frame(paging_entry_pfn(level1_entry), 2);
+            ir0_mm_free_table_frame(paging_entry_pfn(level1_entry));
         }
 
         root[i4] = 0;
-        ir0_mm_free_table_frame(paging_entry_pfn(root_entry), 1);
+        ir0_mm_free_table_frame(paging_entry_pfn(root_entry));
     }
 }
 

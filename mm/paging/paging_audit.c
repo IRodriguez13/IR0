@@ -19,28 +19,20 @@
 #include <ir0/pmm.h>
 #include "paging_internal.h"
 
-uint64_t ir0_mm_root_created;
-uint64_t ir0_mm_root_freed;
-uint64_t ir0_mm_level1_created;
-uint64_t ir0_mm_level1_freed;
-uint64_t ir0_mm_level2_created;
-uint64_t ir0_mm_level2_freed;
-uint64_t ir0_mm_level3_created;
-uint64_t ir0_mm_level3_freed;
-uint64_t ir0_mm_leaf_created;
-uint64_t ir0_mm_leaf_freed;
+atomic64_t ir0_mm_leaf_created;
+atomic64_t ir0_mm_leaf_freed;
 
-uint64_t ir0_mm_frame_user_alloc;
-uint64_t ir0_mm_frame_user_free;
-uint64_t ir0_mm_frame_pt_alloc;
-uint64_t ir0_mm_frame_pt_free;
-uint64_t ir0_mm_frame_kernel_alloc;
-uint64_t ir0_mm_frame_kernel_free;
+atomic64_t ir0_mm_frame_user_alloc;
+atomic64_t ir0_mm_frame_user_free;
+atomic64_t ir0_mm_frame_pt_alloc;
+atomic64_t ir0_mm_frame_pt_free;
+atomic64_t ir0_mm_frame_kernel_alloc;
+atomic64_t ir0_mm_frame_kernel_free;
 
 static uint8_t *ir0_mm_frame_type_map;
 static size_t ir0_mm_frame_type_map_frames;
 #if IR0_DEBUG_PROC
-static uint32_t ir0_mm_frame_log_events;
+static atomic_t ir0_mm_frame_log_events;
 #endif
 
 static uint64_t paging_oom_boot_fatal;
@@ -164,26 +156,24 @@ void ir0_mm_log_frame_type(const char *kind, uint64_t frame, ir0_mm_frame_type_t
     (void)t;
     return;
 #else
-    if (ir0_mm_frame_log_events >= 2048U)
+    if (atomic_read(&ir0_mm_frame_log_events) >= 2048)
         return;
 
-    ir0_mm_frame_log_events++;
+    atomic_add(1, &ir0_mm_frame_log_events);
 #endif
 }
 
 void paging_ir0_mm_note_root_created(uintptr_t root_phys)
 {
-    ir0_mm_root_created++;
     ir0_mm_set_frame_type(root_phys, IR0_MM_FRAME_PT);
-    ir0_mm_frame_pt_alloc++;
+    atomic64_add(1, &ir0_mm_frame_pt_alloc);
     ir0_mm_log_frame_type("ALLOC", root_phys, IR0_MM_FRAME_PT);
 }
 
 void paging_ir0_mm_note_root_freed(uintptr_t root_phys)
 {
-    ir0_mm_root_freed++;
     ir0_mm_set_frame_type(root_phys, IR0_MM_FRAME_UNKNOWN);
-    ir0_mm_frame_pt_free++;
+    atomic64_add(1, &ir0_mm_frame_pt_free);
     ir0_mm_log_frame_type("FREE", root_phys, IR0_MM_FRAME_PT);
 }
 
@@ -203,17 +193,17 @@ void paging_ir0_mm_category_stats(uint64_t *user_alloc, uint64_t *user_free,
                                   uint64_t *kernel_alloc, uint64_t *kernel_free)
 {
     if (user_alloc)
-        *user_alloc = ir0_mm_frame_user_alloc;
+        *user_alloc = (uint64_t)atomic64_read(&ir0_mm_frame_user_alloc);
     if (user_free)
-        *user_free = ir0_mm_frame_user_free;
+        *user_free = (uint64_t)atomic64_read(&ir0_mm_frame_user_free);
     if (pt_alloc)
-        *pt_alloc = ir0_mm_frame_pt_alloc;
+        *pt_alloc = (uint64_t)atomic64_read(&ir0_mm_frame_pt_alloc);
     if (pt_free)
-        *pt_free = ir0_mm_frame_pt_free;
+        *pt_free = (uint64_t)atomic64_read(&ir0_mm_frame_pt_free);
     if (kernel_alloc)
-        *kernel_alloc = ir0_mm_frame_kernel_alloc;
+        *kernel_alloc = (uint64_t)atomic64_read(&ir0_mm_frame_kernel_alloc);
     if (kernel_free)
-        *kernel_free = ir0_mm_frame_kernel_free;
+        *kernel_free = (uint64_t)atomic64_read(&ir0_mm_frame_kernel_free);
 }
 
 static ir0_mm_frame_type_t paging_frame_type(uintptr_t phys)
@@ -235,11 +225,11 @@ void paging_steady_state_audit(const char *tag, uint64_t frames_baseline,
     uint64_t alive_vma_meta = 0;
     uint64_t alive_file_cache = 0;
     uint64_t alive_unknown = 0;
-    uint64_t leaf_alive;
     uint64_t mm_alive;
     uint64_t orphan_frames = 0;
     uint64_t double_free = 0;
     uint64_t alive_owner_missing = 0;
+    int64_t leaf_freed;
     int inv_leaf;
     int inv_mm;
     int inv_frames;
@@ -280,12 +270,12 @@ void paging_steady_state_audit(const char *tag, uint64_t frames_baseline,
             alive_unknown++;
     }
 
-    leaf_alive = (ir0_mm_leaf_created >= ir0_mm_leaf_freed) ?
-                 (ir0_mm_leaf_created - ir0_mm_leaf_freed) : 0;
     mm_alive = (mm_created >= mm_destroyed) ?
                (mm_created - mm_destroyed) : 0;
 
-    inv_leaf = (ir0_mm_leaf_created == ir0_mm_leaf_freed + leaf_alive);
+    /* Freed first: one made in between is no mismatch. */
+    leaf_freed = atomic64_read(&ir0_mm_leaf_freed);
+    inv_leaf = atomic64_read(&ir0_mm_leaf_created) >= leaf_freed;
     inv_mm = (mm_created == mm_destroyed + mm_alive);
     inv_frames = (frames_baseline == 0 ||
                   (uint64_t)used_frames <= (frames_baseline * 110ULL / 100ULL));
@@ -303,8 +293,7 @@ void paging_steady_state_audit(const char *tag, uint64_t frames_baseline,
     (void)tag;
 
     class_accounting = (!inv_leaf || !inv_mm);
-    class_leak = (orphan_frames > 0 || alive_owner_missing > 0 ||
-                  (!inv_leaf && leaf_alive > alive_user_leaf + alive_page_table));
+    class_leak = (orphan_frames > 0 || alive_owner_missing > 0);
     class_steady = (inv_leaf && inv_mm && inv_frames && !class_leak);
     class_resident = (!inv_frames && inv_leaf && inv_mm && !class_leak);
 

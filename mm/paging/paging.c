@@ -67,23 +67,16 @@ void paging_test_poison_freed_tables(int enable)
     paging_test_poison_freed = !!enable;
 }
 
-void ir0_mm_free_table_frame(uint64_t frame, int level)
+void ir0_mm_free_table_frame(uint64_t frame)
 {
     if (!frame)
         return;
-
-    if (level == 1)
-        ir0_mm_level1_freed++;
-    else if (level == 2)
-        ir0_mm_level2_freed++;
-    else if (level == 3)
-        ir0_mm_level3_freed++;
 
     if (paging_test_poison_freed)
         memset(phys_to_virt(frame), PAGING_TEST_POISON_BYTE, PAGE_SIZE_4KB);
 
     ir0_mm_set_frame_type(frame, IR0_MM_FRAME_UNKNOWN);
-    ir0_mm_frame_pt_free++;
+    atomic64_add(1, &ir0_mm_frame_pt_free);
     ir0_mm_log_frame_type("FREE", frame, IR0_MM_FRAME_PT);
     page_table_frame_free((uintptr_t)frame);
 }
@@ -264,7 +257,7 @@ uint64_t *paging_existing_table(uint64_t *table, size_t index)
  * Allocate a new page table if it doesn't exist
  * Returns physical address of the table, or 0 on failure
  */
-static uint64_t alloc_page_table(int level)
+static uint64_t alloc_page_table(void)
 {
     uintptr_t frame = page_table_frame_alloc(MM_ALLOC_ATOMIC);
     paging_oom_class_t oom_cls;
@@ -279,22 +272,8 @@ static uint64_t alloc_page_table(int level)
     /* Zero out the page */
     memset(phys_to_virt(frame), 0, PAGE_SIZE_4KB);
 
-    switch (level)
-    {
-    case 1:
-        ir0_mm_level1_created++;
-        break;
-    case 2:
-        ir0_mm_level2_created++;
-        break;
-    case 3:
-        ir0_mm_level3_created++;
-        break;
-    default:
-        break;
-    }
     ir0_mm_set_frame_type((uint64_t)frame, IR0_MM_FRAME_PT);
-    ir0_mm_frame_pt_alloc++;
+    atomic64_add(1, &ir0_mm_frame_pt_alloc);
     ir0_mm_log_frame_type("ALLOC", (uint64_t)frame, IR0_MM_FRAME_PT);
 
     return (uint64_t)frame;
@@ -324,7 +303,7 @@ static int paging_split_large_level2_leaf(address_space_root_t root,
 	if (!mm_pte_present(level2_entry) || !paging_entry_large(level2_entry))
 		return -1;
 
-	pt_phys = alloc_page_table(3);
+	pt_phys = alloc_page_table();
 	if (pt_phys == 0)
 		return -1;
 	level3_table = phys_to_virt((uintptr_t)pt_phys);
@@ -400,7 +379,7 @@ uint64_t *paging_get_or_create_table(address_space_root_t root,
 		if (!create)
 			return NULL;
 
-		phys_addr = alloc_page_table(level);
+		phys_addr = alloc_page_table();
 		if (phys_addr == 0)
 			return NULL;
 
@@ -498,18 +477,18 @@ int map_page_in_directory(address_space_root_t root, uint64_t virt_addr,
 		    old_phys >= pmm_get_start() && old_phys < pmm_get_end())
 			pmm_frame_put(old_phys);
 		if (!had_leaf)
-			ir0_mm_leaf_created++;
+			atomic64_add(1, &ir0_mm_leaf_created);
 
 		if (flags & PAGE_USER)
 		{
 			ir0_mm_set_frame_type(phys_addr, IR0_MM_FRAME_USER);
-			ir0_mm_frame_user_alloc++;
+			atomic64_add(1, &ir0_mm_frame_user_alloc);
 			ir0_mm_log_frame_type("ALLOC", phys_addr, IR0_MM_FRAME_USER);
 		}
 		else
 		{
 			ir0_mm_set_frame_type(phys_addr, IR0_MM_FRAME_KERNEL);
-			ir0_mm_frame_kernel_alloc++;
+			atomic64_add(1, &ir0_mm_frame_kernel_alloc);
 			ir0_mm_log_frame_type("ALLOC", phys_addr, IR0_MM_FRAME_KERNEL);
 		}
 	}
@@ -702,7 +681,7 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 
 	phys_frame = paging_entry_pfn(level3_table[idx[3]]);
 	level3_table[idx[3]] = 0;
-    ir0_mm_leaf_freed++;
+    atomic64_add(1, &ir0_mm_leaf_freed);
 
     mm_tlb_sync_page(root, (uintptr_t)virt_addr);
 
@@ -717,11 +696,11 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 		{
 			freed_type = ir0_mm_get_frame_type(phys_frame);
 			if (freed_type == IR0_MM_FRAME_USER)
-				ir0_mm_frame_user_free++;
+				atomic64_add(1, &ir0_mm_frame_user_free);
 			else if (freed_type == IR0_MM_FRAME_KERNEL)
-				ir0_mm_frame_kernel_free++;
+				atomic64_add(1, &ir0_mm_frame_kernel_free);
 			else if (freed_type == IR0_MM_FRAME_PT)
-				ir0_mm_frame_pt_free++;
+				atomic64_add(1, &ir0_mm_frame_pt_free);
 			ir0_mm_set_frame_type(phys_frame, IR0_MM_FRAME_UNKNOWN);
 			ir0_mm_log_frame_type("FREE", phys_frame, freed_type);
 		}
@@ -739,21 +718,21 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 	{
 		pt_frame = paging_entry_pfn(level2_table[idx[2]]);
 		level2_table[idx[2]] = 0;
-		ir0_mm_free_table_frame(pt_frame, 3);
+		ir0_mm_free_table_frame(pt_frame);
 	}
 
 	if (page_table_is_empty(level2_table))
 	{
 		pd_frame = paging_entry_pfn(level1_table[idx[1]]);
 		level1_table[idx[1]] = 0;
-		ir0_mm_free_table_frame(pd_frame, 2);
+		ir0_mm_free_table_frame(pd_frame);
 	}
 
 	if (page_table_is_empty(level1_table))
 	{
 		level1_frame = paging_entry_pfn(root[idx[0]]);
 		root[idx[0]] = 0;
-		ir0_mm_free_table_frame(level1_frame, 1);
+		ir0_mm_free_table_frame(level1_frame);
 	}
 
 	return 0;

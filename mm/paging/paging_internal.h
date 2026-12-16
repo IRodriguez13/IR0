@@ -19,8 +19,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <asm/pgtable.h>
+#include <ir0/atomic.h>
 #include <ir0/page.h>
+#include <asm/pgtable.h>
 
 typedef enum
 {
@@ -31,29 +32,21 @@ typedef enum
 } ir0_mm_frame_type_t;
 
 /* Page-table and frame accounting (paging_audit.c). */
-extern uint64_t ir0_mm_root_created;
-extern uint64_t ir0_mm_root_freed;
-extern uint64_t ir0_mm_level1_created;
-extern uint64_t ir0_mm_level1_freed;
-extern uint64_t ir0_mm_level2_created;
-extern uint64_t ir0_mm_level2_freed;
-extern uint64_t ir0_mm_level3_created;
-extern uint64_t ir0_mm_level3_freed;
-extern uint64_t ir0_mm_leaf_created;
-extern uint64_t ir0_mm_leaf_freed;
-extern uint64_t ir0_mm_frame_user_alloc;
-extern uint64_t ir0_mm_frame_user_free;
-extern uint64_t ir0_mm_frame_pt_alloc;
-extern uint64_t ir0_mm_frame_pt_free;
-extern uint64_t ir0_mm_frame_kernel_alloc;
-extern uint64_t ir0_mm_frame_kernel_free;
+extern atomic64_t ir0_mm_leaf_created;
+extern atomic64_t ir0_mm_leaf_freed;
+extern atomic64_t ir0_mm_frame_user_alloc;
+extern atomic64_t ir0_mm_frame_user_free;
+extern atomic64_t ir0_mm_frame_pt_alloc;
+extern atomic64_t ir0_mm_frame_pt_free;
+extern atomic64_t ir0_mm_frame_kernel_alloc;
+extern atomic64_t ir0_mm_frame_kernel_free;
 
 ir0_mm_frame_type_t ir0_mm_get_frame_type(uint64_t phys_addr);
 void ir0_mm_set_frame_type(uint64_t phys_addr, ir0_mm_frame_type_t t);
 void ir0_mm_log_frame_type(const char *kind, uint64_t frame,
 			   ir0_mm_frame_type_t t);
 /* Page-table core (paging.c). */
-void ir0_mm_free_table_frame(uint64_t frame, int level);
+void ir0_mm_free_table_frame(uint64_t frame);
 uint64_t *paging_existing_table(uint64_t *table, size_t index);
 uint64_t *paging_get_or_create_table(address_space_root_t root,
 				      uint64_t *parent, size_t index,
