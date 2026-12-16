@@ -43,47 +43,6 @@ static int64_t pseudo_read_wrap_int(void *ctx, char *buf, size_t count, off_t *o
 }
 
 
-#if CONFIG_ENABLE_BLUETOOTH
-static int64_t pseudo_write_cstr(void *ctx, const char *buf, size_t count)
-{
-    int (*fn)(const char *);
-
-    fn = (int (*)(const char *))ctx;
-    if (!fn || !buf)
-        return -EINVAL;
-
-    {
-        char cmd_buf[64];
-        size_t copy_len = (count < sizeof(cmd_buf) - 1) ? count : (sizeof(cmd_buf) - 1);
-
-        memcpy(cmd_buf, buf, copy_len);
-        cmd_buf[copy_len] = '\0';
-        while (copy_len > 0 && (cmd_buf[copy_len - 1] == '\n' ||
-                                cmd_buf[copy_len - 1] == '\r' ||
-                                cmd_buf[copy_len - 1] == ' '))
-        {
-            copy_len--;
-            cmd_buf[copy_len] = '\0';
-        }
-
-        {
-            int result = fn(cmd_buf);
-            if (result < 0)
-                return result;
-        }
-    }
-
-    return (int64_t)count;
-}
-
-static int64_t pseudo_bt_scan_open(void *ctx, int flags)
-{
-    (void)ctx;
-    (void)flags;
-    return ir0_bt_hci_open();
-}
-#endif
-
 static int pseudo_default_stat(void *ctx, stat_t *st)
 {
     (void)ctx;
@@ -170,18 +129,10 @@ static const struct proc_sysctl proc_sys_kernel_pid_max = {
 };
 
 #if CONFIG_ENABLE_BLUETOOTH
-static const pseudo_fs_ops_t proc_bt_devices_ops = {
+static const pseudo_fs_ops_t proc_bt_ops = {
     .read = pseudo_read_wrap_int,
     .stat = pseudo_default_stat,
 };
-
-static const pseudo_fs_ops_t proc_bt_scan_ops = {
-    .read = pseudo_read_wrap_int,
-    .write = pseudo_write_cstr,
-    .open = pseudo_bt_scan_open,
-    .stat = pseudo_default_stat,
-};
-
 #endif
 
 
@@ -479,9 +430,9 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_net_unix_read);
 
 #if CONFIG_ENABLE_BLUETOOTH
-    pseudo_fs_register("/proc", "bluetooth/devices", &proc_bt_devices_ops,
+    pseudo_fs_register("/proc", "bluetooth/devices", &proc_bt_ops,
                        (void *)(uintptr_t)ir0_bt_proc_devices_read);
-    pseudo_fs_register("/proc", "bluetooth/scan", &proc_bt_scan_ops,
+    pseudo_fs_register("/proc", "bluetooth/scan", &proc_bt_ops,
                        (void *)(uintptr_t)ir0_bt_proc_scan_read);
 #endif
 

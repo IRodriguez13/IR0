@@ -569,6 +569,11 @@ int hci_get_discovered_devices(struct bluetooth_device *devices, int max_devices
     return count;
 }
 
+int hci_discovered_count(void)
+{
+    return num_discovered_devices;
+}
+
 /**
  * hci_get_device - Get HCI device instance
  */

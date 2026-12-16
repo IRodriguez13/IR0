@@ -113,8 +113,6 @@ int bt_sysfs_topology_neighbors_read(char *buf, size_t count)
 static int bt_sysfs_neighbors_fill(char *buf, size_t count,
                                    struct bluetooth_device *devices)
 {
-    hci_process_events();
-
     int num = hci_get_discovered_devices(devices, 32);
     if (num < 0)
         num = 0;

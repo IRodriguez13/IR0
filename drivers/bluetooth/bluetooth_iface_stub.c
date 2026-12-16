@@ -14,6 +14,7 @@
 
 #include <ir0/bluetooth.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 
 int ir0_bluetooth_register_driver(void)
 {
@@ -62,37 +63,20 @@ int ir0_bt_sysfs_sessions_read(char *buf, size_t count)
 	return -ENOSYS;
 }
 
-int ir0_bt_hci_open(void)
-{
-	return -ENOSYS;
-}
-
-int ir0_bt_hci_close(void)
-{
-	return -ENOSYS;
-}
-
-int ir0_bt_hci_read(char *buffer, size_t count)
-{
-	(void)buffer;
-	(void)count;
-	return -ENOSYS;
-}
-
-int ir0_bt_hci_write(const char *buffer, size_t count)
-{
-	(void)buffer;
-	(void)count;
-	return -ENOSYS;
-}
-
-int ir0_bt_hci_ioctl(unsigned int cmd, unsigned long arg)
-{
-	(void)cmd;
-	(void)arg;
-	return -ENOSYS;
-}
-
 void ir0_bluetooth_poll(void)
 {
 }
+
+/* No controller on this platform: the node answers ENXIO. */
+static int hci_chr_open(struct file *f)
+{
+	(void)f;
+	return -ENXIO;
+}
+
+const struct file_operations hci_fops = {
+	.type = FILE_DEVFS,
+	.unlocked = true,
+	.name = "hci",
+	.open = hci_chr_open,
+};

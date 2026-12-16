@@ -85,7 +85,9 @@ bool bt_hci_is_open(void);
 int bt_hci_close(void);
 int bt_hci_read(char *buffer, size_t count);
 int bt_hci_write(const char *buffer, size_t count);
-int bt_hci_ioctl(unsigned int cmd, unsigned long arg);
+int bt_hci_read_addr(uint8_t addr[6]);
+int bt_hci_start_inquiry(const struct bt_inquiry_params *params);
+int bt_hci_command(unsigned int cmd);
 
 /* Proc filesystem operations */
 int bt_proc_devices_read(char *buffer, size_t count);

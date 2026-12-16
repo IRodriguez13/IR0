@@ -2261,3 +2261,31 @@ int fd_pty_slave_hangup(void)
 	EXPECT(S1(SYS_close, master), 0);
 	return CONF_PASS;
 }
+
+/*
+ * The HCI node takes addresses from the caller: one it may not write is
+ * EFAULT, and what it answers goes where it was asked.
+ */
+int fs_dev_hci_user_addresses(void)
+{
+	int count = -1;
+	char text[128];
+	char byte;
+	long fd;
+	long n;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/bluetooth/hci0", O_RDWR, 0);
+	if (fd == -ENOENT || fd == -ENXIO || fd == -ENOSYS)
+		return CONF_TCONF;
+	EXPECT(fd >= 0, 1);
+	EXPECT(S3(SYS_ioctl, fd, 0x1005, &count), 0);
+	EXPECT(count, 0);
+	EXPECT(S3(SYS_ioctl, fd, 0x1005, -4096L), -EFAULT);
+	EXPECT(S3(SYS_ioctl, fd, 0x1002, 8), -EFAULT);
+	EXPECT(S3(SYS_ioctl, fd, 0x1fff, 0), -ENOTTY);
+	OK(n, S3(SYS_read, fd, text, sizeof(text)));
+	EXPECT(n > 0, 1);
+	EXPECT(S3(SYS_read, fd, &byte, 1), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

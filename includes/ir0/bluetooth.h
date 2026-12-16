@@ -26,11 +26,8 @@ int ir0_bt_sysfs_hci0_state_read(char *buf, size_t count);
 int ir0_bt_sysfs_topology_neighbors_read(char *buf, size_t count);
 int ir0_bt_sysfs_sessions_read(char *buf, size_t count);
 
-int ir0_bt_hci_open(void);
-int ir0_bt_hci_close(void);
-int ir0_bt_hci_read(char *buffer, size_t count);
-int ir0_bt_hci_write(const char *buffer, size_t count);
-int ir0_bt_hci_ioctl(unsigned int cmd, unsigned long arg);
+/* /dev/bluetooth/hci0. */
+extern const struct file_operations hci_fops;
 
 /*
  * ir0_bluetooth_poll - Process pending HCI events from the main idle loop.

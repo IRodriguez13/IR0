@@ -136,6 +136,7 @@ int hci_inquiry_cancel(void);
  * Returns: Number of discovered devices, negative error on failure
  */
 int hci_get_discovered_devices(struct bluetooth_device *devices, int max_devices);
+int hci_discovered_count(void);
 
 /**
  * hci_get_device - Get HCI device instance

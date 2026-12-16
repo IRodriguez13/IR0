@@ -38,7 +38,7 @@ static uint32_t bt_get_uptime_ms(void)
 static struct bt_device_manager *bt_manager = NULL;
 
 /* Open/close state */
-static bool bt_hci_opened = false;
+static int bt_hci_opens;
 
 /**
  * bt_device_init - Initialize Bluetooth device management
@@ -64,8 +64,6 @@ int bt_device_init(void)
     bt_manager->scan_active = 0;
     bt_manager->scan_start_time = 0;
     
-    bt_hci_opened = false;
-    
     return 0;
 }
 
@@ -82,8 +80,6 @@ void bt_device_cleanup(void)
         kfree(bt_manager);
         bt_manager = NULL;
     }
-    
-    bt_hci_opened = false;
 }
 
 /**
@@ -116,10 +112,8 @@ int bt_hci_open(void)
             return ret;
     }
     
-    if (bt_hci_opened)
+    if (bt_hci_opens++ > 0)
         return 0;  /* Already open */
-    
-    bt_hci_opened = true;
     
     /* Initialize HCI if not already done */
     if (!bt_manager->hci_dev || !bt_manager->hci_dev->initialized)
@@ -132,7 +126,7 @@ int bt_hci_open(void)
 
 bool bt_hci_is_open(void)
 {
-    return bt_hci_opened;
+    return bt_hci_opens > 0;
 }
 
 /**
@@ -140,7 +134,7 @@ bool bt_hci_is_open(void)
  */
 int bt_hci_close(void)
 {
-    if (!bt_hci_opened)
+    if (--bt_hci_opens > 0)
         return 0;
     
     /* Cancel any active scan */
@@ -150,9 +144,14 @@ int bt_hci_close(void)
         bt_manager->scan_active = 0;
     }
     
-    bt_hci_opened = false;
-    
     return 0;
+}
+
+/* Events of an attached controller only: the UART may be the console's. */
+static void bt_process_events(void)
+{
+    if (bt_hci_is_open())
+        hci_process_events();
 }
 
 /**
@@ -160,11 +159,11 @@ int bt_hci_close(void)
  */
 int bt_hci_read(char *buffer, size_t count)
 {
-    if (!bt_hci_opened || !buffer || count == 0)
+    if (!buffer || count == 0)
         return -EINVAL;
     
     /* Process pending events */
-    hci_process_events();
+    bt_process_events();
     
     /* Return HCI event status and scan information */
     if (count < 64)
@@ -186,13 +185,9 @@ int bt_hci_read(char *buffer, size_t count)
         }
         
         /* Add device count */
-        struct bluetooth_device devices[32];
-        int num_devices = hci_get_discovered_devices(devices, 32);
-        if (num_devices >= 0)
-        {
-            off += (size_t)snprintf(buffer + off, count - off, 
-                                   "Discovered devices: %d\n", num_devices);
-        }
+        off += (size_t)snprintf(buffer + off, count - off,
+                               "Discovered devices: %d\n",
+                               hci_discovered_count());
     }
     else
     {
@@ -202,12 +197,14 @@ int bt_hci_read(char *buffer, size_t count)
     return (int)off;
 }
 
+static int bt_hci_stop_inquiry(void);
+
 /**
  * bt_hci_write - Write HCI commands (raw)
  */
 int bt_hci_write(const char *buffer, size_t count)
 {
-    if (!bt_hci_opened || !buffer || count == 0)
+    if (!buffer || count == 0)
         return -EINVAL;
     
     /* For minimal implementation, just process simple text commands */
@@ -223,104 +220,75 @@ int bt_hci_write(const char *buffer, size_t count)
     }
     else if (strncmp(cmd_buf, "scan", 4) == 0)
     {
-        if (!bt_manager)
-            return -ENODEV;
-        
-        if (bt_manager->scan_active)
-            return -EBUSY;
-        
-        int ret = hci_inquiry(8, 0);  /* 10.24 seconds, unlimited responses */
-        if (ret == 0)
-        {
-            bt_manager->scan_active = 1;
-            bt_manager->scan_start_time = bt_get_uptime_ms();
-        }
-        return ret;
+        /* 10.24 seconds, unlimited responses */
+        const struct bt_inquiry_params params = { .duration = 8 };
+
+        return bt_hci_start_inquiry(&params);
     }
     else if (strncmp(cmd_buf, "stop", 4) == 0)
     {
-        if (!bt_manager)
-            return -ENODEV;
-        
-        if (!bt_manager->scan_active)
-            return 0;
-        
-        int ret = hci_inquiry_cancel();
-        if (ret == 0)
-            bt_manager->scan_active = 0;
-        return ret;
+        return bt_hci_stop_inquiry();
     }
     
     /* Unknown command */
     return -EINVAL;
 }
 
-/**
- * bt_hci_ioctl - IOCTL control interface
- */
-int bt_hci_ioctl(unsigned int cmd, unsigned long arg)
+int bt_hci_read_addr(uint8_t addr[6])
 {
-    if (!bt_hci_opened)
+    return hci_read_bd_addr(addr);
+}
+
+int bt_hci_start_inquiry(const struct bt_inquiry_params *params)
+{
+    int ret;
+
+    if (!bt_manager)
         return -ENODEV;
-    
+    if (bt_manager->scan_active)
+        return -EBUSY;
+    ret = hci_inquiry(params->duration, params->max_responses);
+    if (ret == 0)
+    {
+        bt_manager->scan_active = 1;
+        bt_manager->scan_start_time = bt_get_uptime_ms();
+    }
+    return ret;
+}
+
+static int bt_hci_stop_inquiry(void)
+{
+    int ret;
+
+    if (!bt_manager || !bt_manager->scan_active)
+        return 0;
+    ret = hci_inquiry_cancel();
+    if (ret == 0)
+        bt_manager->scan_active = 0;
+    return ret;
+}
+
+/**
+ * bt_hci_command - the BT_IOCTL_* requests without an argument
+ */
+int bt_hci_command(unsigned int cmd)
+{
     switch (cmd)
     {
         case BT_IOCTL_RESET:
             return hci_reset();
-        
-        case BT_IOCTL_READ_BD_ADDR:
-            if (!arg)
-                return -EINVAL;
-            return hci_read_bd_addr((uint8_t *)arg);
-        
-        case BT_IOCTL_START_INQUIRY:
-            if (!bt_manager)
-                return -ENODEV;
-            
-            if (bt_manager->scan_active)
-                return -EBUSY;
-            
-            {
-                struct bt_inquiry_params *params = (struct bt_inquiry_params *)arg;
-                uint8_t duration = params ? params->duration : 8;
-                uint8_t max_resp = params ? params->max_responses : 0;
-                
-                int ret = hci_inquiry(duration, max_resp);
-                if (ret == 0)
-                {
-                    bt_manager->scan_active = 1;
-                    bt_manager->scan_start_time = bt_get_uptime_ms();
-                }
-                return ret;
-            }
-        
+
         case BT_IOCTL_STOP_INQUIRY:
-            if (!bt_manager || !bt_manager->scan_active)
-                return 0;
-            
-            {
-                int ret = hci_inquiry_cancel();
-                if (ret == 0)
-                    bt_manager->scan_active = 0;
-                return ret;
-            }
-        
+            return bt_hci_stop_inquiry();
+
         case BT_IOCTL_CLEAR_DEVICES:
             return hci_clear_discovered_devices();
-        
+
         case BT_IOCTL_GET_DEVICE_COUNT:
-            {
-                struct bluetooth_device devices[32];
-                int count = hci_get_discovered_devices(devices, 32);
-                if (count < 0)
-                    return count;
-                if (arg)
-                    *(int *)arg = count;
-                return count;
-            }
-        
+            return hci_discovered_count();
+
         default:
-            return -EINVAL;
+            return -ENOTTY;
     }
 }
 
@@ -357,7 +325,7 @@ static int bt_proc_devices_fill(char *buffer, size_t count,
                                 struct bluetooth_device *devices)
 {
     /* Process pending events to update device list */
-    hci_process_events();
+    bt_process_events();
     
     int num_devices = hci_get_discovered_devices(devices, 32);
     if (num_devices < 0)
@@ -430,7 +398,7 @@ int bt_proc_scan_read(char *buffer, size_t count)
         return -EINVAL;
     
     /* Process pending events */
-    hci_process_events();
+    bt_process_events();
     bt_scan_state_sync();
     
     if (!bt_manager)

@@ -8,6 +8,7 @@ fs_ext2_inode_lifetime TCONF  # the arm64 guest has no second (ext2 scratch) dis
 fs_fat_unlink_open_file TCONF  # the arm64 guest has no FAT16 scratch disk
 fs_9p_unlink_open_file TCONF  # the arm64 guest has no virtio-9p share
 fs_dev_block TCONF  # the arm64 guest has no second disk
+fs_dev_hci_user_addresses TCONF  # no HCI controller on virt
 fs_fifo_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
 fs_mknod_chr_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
 fs_symlink_ext2_remount TCONF  # the arm64 guest has no second (ext2 scratch) disk
