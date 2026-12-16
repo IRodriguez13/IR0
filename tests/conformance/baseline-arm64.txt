@@ -36,4 +36,6 @@ smp_fork_against_killpg TCONF 1cpu  # needs two CPUs
 smp_credentials_are_private TCONF 1cpu  # needs two CPUs
 smp_exec_from_every_thread TCONF 1cpu  # needs two CPUs
 smp_exec_setid_swap TCONF 1cpu  # needs two CPUs
+smp_core_dump_with_threads TCONF 1cpu  # needs two CPUs
+smp_out_of_memory TCONF 1cpu  # needs two CPUs
 net_tcp_echo_over_nic TCONF  # the arm64 guest has no NIC

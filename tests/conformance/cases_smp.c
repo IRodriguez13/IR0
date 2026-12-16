@@ -16,6 +16,7 @@
 #include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 
 #define WAIT_MS 20000L
@@ -35,6 +36,10 @@
 #define CRED_UID 1000
 #define CRED_MS 3000
 #define CRED_PIPES 20
+#define CORE_LIMIT 65536UL
+#define CORE_ROUNDS 12
+#define HOG_WORKERS 4
+#define HOG_BYTES (1UL << 30)
 #define RECORD 5000
 #define RECORD_ROUNDS 15 /* each worker: 300 KB fit the test disk */
 
@@ -1379,6 +1384,107 @@ int smp_exec_from_every_thread(void)
 		}
 		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 		EXPECT(status, 7 << 8);
+	}
+	return CONF_PASS;
+}
+
+static int map_forever(void *arg)
+{
+	long p;
+
+	(void)arg;
+	for (;;)
+	{
+		p = S6(SYS_mmap, 0, 4 * PG, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (p > 0)
+		{
+			*(volatile char *)p = 1;
+			S2(SYS_munmap, p, 4 * PG);
+		}
+	}
+	return 0;
+}
+
+/*
+ * A process dumps core while its other threads map and unmap on every CPU:
+ * the dump sees an address space at rest.
+ */
+int smp_core_dump_with_threads(void)
+{
+	struct rlimit lim = { CORE_LIMIT, CORE_LIMIT };
+	int status = 0;
+	struct stat st;
+	int round;
+	long pid;
+	int a;
+	int b;
+	int i;
+
+	if (!conf_guest || !two_cpus(&a, &b))
+		return CONF_TCONF;
+	for (round = 0; round < CORE_ROUNDS; round++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			S4(SYS_prlimit64, 0, RLIMIT_CORE, &lim, 0);
+			for (i = 0; i < RACE_THREADS; i++)
+			{
+				if (rt_clone_fn(THREAD_FLAGS,
+						g_race_stacks[i] + 4096,
+						map_forever, 0) < 0)
+					rt_exit(2);
+			}
+			rt_sleep_ms(1 + round % 4);
+			S2(SYS_kill, S0(SYS_getpid), SIGSEGV);
+			rt_sleep_ms(WAIT_MS);
+		}
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		EXPECT(status, SIGSEGV | 0x80);
+		EXPECT(S4(SYS_newfstatat, AT_FDCWD, "core", &st, 0), 0);
+		CHECK(st.st_size > 0);
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, "core", 0), 0);
+	}
+	return CONF_PASS;
+}
+
+/*
+ * Processes on every CPU run out of memory together. Each ends by SIGKILL,
+ * chosen by the OOM killer, or goes on: no access fails.
+ */
+int smp_out_of_memory(void)
+{
+	long pid[HOG_WORKERS];
+	unsigned long at;
+	int status = 0;
+	long p;
+	int a;
+	int b;
+	int i;
+
+	if (!conf_guest || !two_cpus(&a, &b))
+		return CONF_TCONF;
+	for (i = 0; i < HOG_WORKERS; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] != 0)
+			continue;
+		/* The runner stops at the kill of any other name. */
+		S2(SYS_prctl, PR_SET_NAME, "conf-oom");
+		p = S6(SYS_mmap, 0, HOG_BYTES, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (p < 0 && p > -4096)
+			rt_exit(2);
+		for (at = 0; at < HOG_BYTES; at += PG)
+			((volatile char *)p)[at] = 1;
+		rt_exit(0);
+	}
+	for (i = 0; i < HOG_WORKERS; i++)
+	{
+		EXPECT(conf_child_status(pid[i], &status, 3 * WAIT_MS), pid[i]);
+		rt_diag("status", status);
+		CHECK(status == 0 || status == SIGKILL);
 	}
 	return CONF_PASS;
 }

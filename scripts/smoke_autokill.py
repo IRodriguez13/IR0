@@ -56,7 +56,8 @@ DEFAULT_FAIL_RES: list[str] = [
     r"GPF_IN_USERSPACE|General protection fault",
     # Bare "\bOOM\b" false-positives when QEMU serial splits DOOMGENERIC as "D\\nOOM\\n…".
     # Prefer explicit OOM markers; keep [OOM_CLASS] and USER_RECOVERABLE.
-    r"\[OOM\]|\[OOM_CLASS\]|\bOOM_KILL\b|\bout of memory\b|\bOut of memory\b|\bUSER_RECOVERABLE\b",
+    # A victim named conf-oom is one the conformance case made on purpose.
+    r"\[OOM\](?! \[OOM\] kill pid=\d+ comm=conf-oom )(?! kill pid=\d+ comm=conf-oom )|\[OOM_CLASS\]|\bOOM_KILL\b|\bout of memory\b|\bOut of memory\b|\bUSER_RECOVERABLE\b",
     r"FORK_STATE.*FAILED|fork failed|FORK.*FAIL",
     r"\bASSERT\b|assertion failed",
     r"WAIT_.*_INVALID",
