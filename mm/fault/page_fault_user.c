@@ -92,13 +92,6 @@ static enum pf_result pf_map_zero_page(process_t *p, uint64_t addr,
 	return PF_DONE;
 }
 
-/* Leaf flags of a private page of @vma that the process owns alone. */
-static uint64_t pf_vma_leaf_flags(const struct mmap_region *vma)
-{
-	return PAGE_USER | ((vma->prot & PROT_WRITE) ? PAGE_RW : 0) |
-	       ((vma->prot & PROT_EXEC) ? PAGE_EXEC : 0);
-}
-
 /*
  * Leaf flags of a page of the object of @vma. A private one is copied at the
  * first write. A shared one whose object wants to hear of that write first
@@ -106,7 +99,7 @@ static uint64_t pf_vma_leaf_flags(const struct mmap_region *vma)
  */
 static uint64_t pf_object_leaf_flags(const struct mmap_region *vma, int told)
 {
-	uint64_t flags = pf_vma_leaf_flags(vma);
+	uint64_t flags = prot_leaf_flags(vma->prot);
 
 	if (!(flags & PAGE_RW))
 		return flags;
@@ -183,7 +176,7 @@ static enum pf_result pf_object_page(process_t *p, struct mmap_region *vma,
 		if (copy)
 			paging_copy_phys_page(copy, phys);
 		pmm_frame_put(phys);
-		return copy ? pf_map_frame(p, page, copy, pf_vma_leaf_flags(vma)) :
+		return copy ? pf_map_frame(p, page, copy, prot_leaf_flags(vma->prot)) :
 			      PF_OOM;
 	}
 	if (write && vma->vm_ops->page_mkwrite &&
@@ -202,10 +195,17 @@ static enum pf_result pf_object_page(process_t *p, struct mmap_region *vma,
 static enum pf_result pf_swap_page(process_t *p, const struct mmap_region *vma,
 				   uintptr_t page)
 {
-	return ir0_swap_in_page(p->mm, page,
-				vma ? pf_vma_leaf_flags(vma) :
-				      PAGE_USER | PAGE_RW) == 0 ?
-		       PF_DONE : PF_SIGBUS;
+	switch (ir0_swap_in_page(p->mm, page,
+				 vma ? prot_leaf_flags(vma->prot) :
+				       PAGE_USER | PAGE_RW))
+	{
+	case 0:
+		return PF_DONE;
+	case -ENOMEM:
+		return PF_OOM;
+	default:
+		return PF_SIGBUS;
+	}
 }
 
 /* A write to a mapped page whose entry does not allow it (Linux do_wp_page()). */
@@ -270,7 +270,7 @@ enum pf_result handle_mm_fault(process_t *p, uintptr_t addr, unsigned int access
 		return pf_object_page(p, vma, page, access);
 	flags = PAGE_USER | PAGE_RW;
 	if (vma)
-		flags = pf_vma_leaf_flags(vma);
+		flags = prot_leaf_flags(vma->prot);
 	else if (access & PF_ACCESS_EXEC)
 		flags |= PAGE_EXEC;
 	return pf_map_zero_page(p, page, flags);

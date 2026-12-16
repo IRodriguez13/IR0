@@ -19,6 +19,7 @@
 #include <ir0/mm_struct.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>
+#include <ir0/swap.h>
 #include <ir0/vma.h>
 
 /* Linux asm-generic/mman-common.h advice values. */
@@ -127,10 +128,14 @@ static int madvise_vma(process_t *p, struct mmap_region *vma, uintptr_t start,
 			return -EOPNOTSUPP;
 		return vma->vm_ops->punch(vma, vma_pgoff(vma, start),
 					  (end - start) / PAGE_SIZE_4KB);
+	case MADV_PAGEOUT:
+		if (vma_is_anonymous(vma))
+			(void)ir0_swap_out_range(p->mm, start, end, UINT64_MAX);
+		return 0;
 	default:
 		/*
-		 * MADV_WILLNEED, MADV_COLD, MADV_PAGEOUT: hints about pages
-		 * that are resident already or reclaimed by memory pressure.
+		 * MADV_WILLNEED, MADV_COLD: hints about pages that are resident
+		 * already or reclaimed by memory pressure.
 		 */
 		return 0;
 	}
@@ -159,7 +164,10 @@ static int madvise_other(process_t *p, uintptr_t start, uintptr_t end,
 	case MADV_SEQUENTIAL:
 	case MADV_WILLNEED:
 	case MADV_COLD:
+		return 0;
 	case MADV_PAGEOUT:
+		if (anon)
+			(void)ir0_swap_out_range(p->mm, start, end, UINT64_MAX);
 		return 0;
 	case MADV_DONTNEED:
 	case MADV_FREE:

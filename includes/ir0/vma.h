@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <ir0/mman.h>
 #include <ir0/paging.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -75,6 +76,14 @@ struct mmap_region
 	void *vm_private_data;
 	struct mmap_region *next;
 };
+
+/* Flags of a present leaf for PROT_* @prot: no access at all without any. */
+static inline uint64_t prot_leaf_flags(int prot)
+{
+	return PAGE_USER | ((prot & PROT_WRITE) ? PAGE_RW : 0) |
+	       ((prot & PROT_EXEC) ? PAGE_EXEC : 0) |
+	       (prot == PROT_NONE ? PAGE_PROTNONE : 0);
+}
 
 static inline int vma_is_anonymous(const struct mmap_region *vma)
 {

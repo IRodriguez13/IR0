@@ -410,14 +410,8 @@ int mm_mprotect(void *addr, size_t len, int prot)
     return -ENOMEM;
 
   root = process_pgd(p);
-  map_flags = PAGE_USER;
-  if (prot & PROT_WRITE)
-    map_flags |= PAGE_RW;
-  if (prot & PROT_EXEC)
-    map_flags |= PAGE_EXEC;
-  /* Keep the frame, deny every user access (Linux PAGE_NONE). */
-  if (prot == PROT_NONE)
-    map_flags |= PAGE_PROTNONE;
+  /* PROT_NONE keeps the frame and denies every access (Linux PAGE_NONE). */
+  map_flags = prot_leaf_flags(prot);
 
   for (uintptr_t page = range_start; page < range_end; page += PAGE_SIZE_4KB)
   {

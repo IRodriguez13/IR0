@@ -80,8 +80,14 @@ int ir0_swap_slot_busy(unsigned type);
 int ir0_swap_read_page(unsigned type, uint64_t offset, void *buf);
 int ir0_swap_write_page(unsigned type, uint64_t offset, const void *buf);
 
-/* Bring the page of @va back from swap; the mmap_lock of @mm is held. */
+/*
+ * Bring the page at @va back from swap; the mmap_lock of @mm is held.
+ * -ENOENT when it is not there, -ENOMEM, or the error of the disk.
+ */
 int ir0_swap_in_page(struct mm_struct *mm, uintptr_t va, uint64_t map_flags);
+/* Page out up to @target private pages of [start, end), likewise. How many. */
+uint64_t ir0_swap_out_range(struct mm_struct *mm, uintptr_t start, uintptr_t end,
+			    uint64_t target);
 int ir0_swap_dup_pte(uint64_t pte);
 int ir0_swap_drop_pte(uint64_t pte);
 int ir0_swap_drain_area(unsigned type);

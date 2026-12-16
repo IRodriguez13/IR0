@@ -14,11 +14,14 @@
 #include "conf.h"
 
 #include <sys/mman.h>
+#include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <time.h>
 
 #define WAIT_MS 5000L
 #define PG RT_PAGE
+#define SWAP_DEV "/dev/hdb"
+#define SWAP_PAGES 64
 
 static long map_anon(long pages, int prot)
 {
@@ -952,4 +955,112 @@ int mm_low_unmapped_segv(void)
 	EXPECT(child_touch((volatile char *)LOW_VA, 0), SIGSEGV);
 	EXPECT(child_touch((volatile char *)LOW_VA, 1), SIGSEGV);
 	return CONF_PASS;
+}
+
+static long swap_free_kb(void)
+{
+	struct sysinfo si;
+
+	return S1(SYS_sysinfo, &si) == 0 ?
+		       (long)(si.freeswap * si.mem_unit / 1024) : -1;
+}
+
+/* Pages @from to @from + @count of @p hold what swap_paging_out() put there. */
+static int swap_pages_ok(const volatile unsigned char *p, long from, long count)
+{
+	long i;
+
+	for (i = from; i < from + count; i++)
+	{
+		if (p[i * PG] != (unsigned char)(i + 1) ||
+		    p[i * PG + PG - 1] != (unsigned char)(i + 1))
+			return 0;
+	}
+	return 1;
+}
+
+/* With the swap area on: every way a page leaves and comes back. */
+static int swap_paging_out(void)
+{
+	long total = swap_free_kb();
+	long kb = PG / 1024;
+	volatile unsigned char *p;
+	int fds[2];
+	long a;
+	long i;
+
+	CHECK(total > 0);
+	OK(a, map_anon(SWAP_PAGES, PROT_READ | PROT_WRITE));
+	p = (volatile unsigned char *)a;
+	for (i = 0; i < SWAP_PAGES; i++)
+		p[i * PG] = p[i * PG + PG - 1] = (unsigned char)(i + 1);
+	EXPECT(S3(SYS_mprotect, a + PG, PG, PROT_READ), 0);
+	EXPECT(S3(SYS_madvise, a, SWAP_PAGES * PG, MADV_PAGEOUT), 0);
+	EXPECT(swap_free_kb(), total - SWAP_PAGES * kb);
+
+	/* A fault brings one back, and frees its slot. */
+	CHECK(swap_pages_ok(p, 0, 1));
+	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 1) * kb);
+	/* So does the kernel, for a system call. */
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	EXPECT(S3(SYS_write, fds[1], a + 2 * PG, 16), 16);
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	/* A child reads its own copy; the parent's stays out. */
+	EXPECT(child_reads((volatile char *)(a + 3 * PG), 4), 0);
+	CHECK(swap_pages_ok(p, 3, 1));
+	/* What is unmapped needs no slot. */
+	EXPECT(S2(SYS_munmap, a + 4 * PG, 4 * PG), 0);
+	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 7) * kb);
+	/* Taken from before the area goes; the rest comes back with it. */
+	EXPECT(S3(SYS_mprotect, a + 8 * PG, PG, PROT_NONE), 0);
+	EXPECT(S1(SYS_swapoff, SWAP_DEV), 0);
+	EXPECT(swap_free_kb(), 0);
+	CHECK(swap_pages_ok(p, 9, SWAP_PAGES - 9));
+	CHECK(swap_pages_ok(p, 1, 1));
+	EXPECT(child_touch((volatile char *)(a + PG), 1), SIGSEGV);
+	EXPECT(child_touch((volatile char *)(a + 8 * PG), 0), SIGSEGV);
+	EXPECT(S3(SYS_mprotect, a + 8 * PG, PG, PROT_READ), 0);
+	CHECK(swap_pages_ok(p, 8, 1));
+	EXPECT(S2(SYS_munmap, a, SWAP_PAGES * PG), 0);
+	return CONF_PASS;
+}
+
+/* Pages go to a swap area and come back as they were, protection included. */
+int mm_swap_pageout(void)
+{
+	long size = (SWAP_PAGES + 1) * PG;
+	unsigned int *info;
+	char *page;
+	long saved;
+	long dev;
+	long ret;
+	int result;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	dev = S4(SYS_openat, AT_FDCWD, SWAP_DEV, O_RDWR, 0);
+	if (dev < 0)
+		return CONF_TCONF;
+	/* The disk has a filesystem other cases use: put it back after. */
+	OK(saved, map_anon(SWAP_PAGES + 1, PROT_READ | PROT_WRITE));
+	EXPECT(S4(SYS_pread64, dev, saved, size, 0), size);
+	OK(ret, map_anon(1, PROT_READ | PROT_WRITE));
+	page = (char *)ret;
+	info = (unsigned int *)(page + 1024);
+	info[0] = 1;
+	info[1] = SWAP_PAGES;
+	for (i = 0; i < 10; i++)
+		page[PG - 10 + i] = "SWAPSPACE2"[i];
+	EXPECT(S4(SYS_pwrite64, dev, page, PG, 0), PG);
+	EXPECT(S2(SYS_swapon, SWAP_DEV, 0), 0);
+	result = swap_paging_out();
+	S1(SYS_swapoff, SWAP_DEV);
+	EXPECT(S4(SYS_pwrite64, dev, saved, size, 0), size);
+	EXPECT(S1(SYS_fsync, dev), 0);
+	EXPECT(S1(SYS_close, dev), 0);
+	EXPECT(S2(SYS_munmap, saved, size), 0);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return result;
 }
