@@ -22,6 +22,7 @@
 #include "conf.h"
 
 #include <dirent.h>
+#include <elf.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 
@@ -49,6 +50,9 @@ static const struct conf_entry g_cases[] = {
 #include CONF_CASE_LIST
 };
 #define NCASES (sizeof(g_cases) / sizeof(g_cases[0]))
+
+/* This image's ELF header in memory (the linker defines it). */
+extern const unsigned char __ehdr_start[];
 
 const char *conf_self = "/sbin/init";
 int conf_guest;
@@ -318,6 +322,53 @@ static void run_ltp(const char *name, unsigned int idx)
 }
 
 /* Re-exec helper for the exec cases: exit status is the verdict. */
+/* @path ran: what the kernel calls this process and its file. */
+static int probe_names(const char *path, char **envp)
+{
+	static char exe[256];
+	static char want[256];
+	const char *base = path;
+	const char *c;
+	unsigned long *aux;
+	char comm[32];
+	long fd;
+	long n;
+
+	for (c = path; *c; c++)
+	{
+		if (*c == '/')
+			base = c + 1;
+	}
+	fd = S4(SYS_openat, AT_FDCWD, "/proc/self/comm", O_RDONLY, 0);
+	n = fd < 0 ? fd : S3(SYS_read, fd, comm, sizeof(comm) - 1);
+	if (n <= 0)
+		return 1;
+	comm[n - 1] = '\0';
+	if (!rt_streq(comm, base))
+		return 2;
+	while (*envp)
+		envp++;
+	for (aux = (unsigned long *)(envp + 1); aux[0] != AT_NULL; aux += 2)
+	{
+		if (aux[0] == AT_EXECFN)
+			break;
+	}
+	if (aux[0] != AT_EXECFN)
+		return 3;
+	if (!rt_streq((const char *)aux[1], path))
+		return 4;
+	/* /proc/self/exe is the file, not the symlink that led to it. */
+	n = S4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n <= 0)
+		return 5;
+	exe[n] = '\0';
+	n = S2(SYS_getcwd, want, sizeof(want) - 8);
+	if (n <= 0)
+		return 6;
+	rt_cat(want, sizeof(want), "/target");
+	return rt_streq(exe, want) ? 0 : 7;
+}
+
 static int probe(int argc, char **argv)
 {
 	long v = argc > 3 ? rt_atol(argv[3]) : 0;
@@ -351,6 +402,51 @@ static int probe(int argc, char **argv)
 			return 2;
 		return it.it_value.tv_sec * 1000000L + it.it_value.tv_usec > 0 &&
 		       it.it_value.tv_sec <= v ? 0 : 1;
+	}
+	if (rt_streq(argv[2], "signals"))
+	{
+		/*
+		 * The caller ignores SIGUSR1, caught SIGUSR2 and left SIGTERM
+		 * blocked and pending.
+		 */
+		struct ksigaction old;
+		unsigned long set = 0;
+
+		if (S4(SYS_rt_sigaction, SIGUSR1, 0, &old, 8) != 0 ||
+		    old.handler != (void *)SIG_IGN)
+			return 1;
+		if (S4(SYS_rt_sigaction, SIGUSR2, 0, &old, 8) != 0 ||
+		    old.handler != (void *)SIG_DFL || old.flags != 0)
+			return 2;
+		if (S2(SYS_rt_sigpending, &set, 8) != 0 ||
+		    !(set & (1UL << (SIGTERM - 1))))
+			return 3;
+		if (S4(SYS_rt_sigprocmask, SIG_BLOCK, 0, &set, 8) != 0 ||
+		    set != 1UL << (SIGTERM - 1))
+			return 4;
+		return S2(SYS_kill, S0(SYS_getpid), SIGUSR1) == 0 ? 0 : 5;
+	}
+	if (rt_streq(argv[2], "noenv"))
+	{
+		/* v images to go: the last one gets a NULL envp. */
+		char *left[] = { argv[0], argv[1], argv[2], (char *)"0", 0 };
+
+		if (v == 0)
+			return argv[argc + 1] ? 1 : 0;
+		if (!argv[argc + 1])
+			return 2;
+		S3(SYS_execve, conf_self, left, 0);
+		return 3;
+	}
+	if (rt_streq(argv[2], "names") && argc == 5)
+		return probe_names(argv[4], argv + argc + 1);
+	if (rt_streq(argv[2], "setid"))
+	{
+		/* Root if this image is the marked one, else the caller. */
+		const unsigned char *ehdr = __ehdr_start;
+
+		return (S0(SYS_geteuid) == 0) == (ehdr[EI_NIDENT - 1] == 'S')
+			       ? 0 : 1;
 	}
 	if (rt_streq(argv[2], "sleep"))
 	{

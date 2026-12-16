@@ -11,6 +11,7 @@
 
 #include "conf.h"
 
+#include <elf.h>
 #include <sys/file.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
@@ -1328,6 +1329,151 @@ int smp_credentials_are_private(void)
 		EXPECT(conf_child_status(pid[i], &status, WAIT_MS) >= 0, 1);
 		EXPECT(status, 0);
 	}
+	return CONF_PASS;
+}
+
+static int race_exec(void *arg)
+{
+	char *argv[] = { (char *)conf_self, (char *)"--probe", (char *)"exit",
+			 (char *)"7", 0 };
+
+	spin_until(arg, 1, WAIT_MS);
+	S3(SYS_execve, conf_self, argv, 0);
+	rt_sleep_ms(WAIT_MS);
+	return 0;
+}
+
+/*
+ * Every thread calls execve(2) at once: one image runs, and it is the only
+ * thread of the process that wait(2) reports.
+ */
+int smp_exec_from_every_thread(void)
+{
+	volatile int *go;
+	int status = 0;
+	int round;
+	long pid;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	go = shared_page();
+	EXPECT(go != 0, 1);
+	for (round = 0; round < RACE_ROUNDS; round++)
+	{
+		*go = 0;
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			for (i = 0; i < RACE_THREADS; i++)
+			{
+				if (rt_clone_fn(THREAD_FLAGS,
+						g_race_stacks[i] + 4096,
+						race_exec, (void *)go) < 0)
+					rt_exit(2);
+			}
+			*go = 1;
+			race_exec((void *)go);
+		}
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		EXPECT(status, 7 << 8);
+	}
+	return CONF_PASS;
+}
+
+/* A copy of this image, marked @mark in the padding of its ELF header. */
+static int marked_copy(const char *name, char mark, unsigned int mode)
+{
+	static char buf[65536];
+	long in = S4(SYS_openat, AT_FDCWD, conf_self, O_RDONLY, 0);
+	long out = S4(SYS_openat, AT_FDCWD, name, O_CREAT | O_WRONLY, 0755);
+	long at = 0;
+	long n;
+
+	if (in < 0 || out < 0)
+		return 1;
+	while ((n = S3(SYS_read, in, buf, sizeof(buf))) > 0)
+	{
+		if (at == 0)
+			buf[EI_NIDENT - 1] = mark;
+		if (S3(SYS_write, out, buf, n) != n)
+			return 2;
+		at += n;
+	}
+	S1(SYS_close, in);
+	S1(SYS_close, out);
+	return n != 0 || S3(SYS_fchmodat, AT_FDCWD, name, mode) != 0 ? 3 : 0;
+}
+
+/* Run "cmd" as a user until @stop; each image says whether it may be root. */
+static int setid_runner(int cpu, volatile int *stop)
+{
+	char *argv[] = { (char *)"cmd", (char *)"--probe", (char *)"setid", 0 };
+	int status;
+	long pid;
+
+	if (pin(cpu) != 0 || S3(SYS_setresuid, CRED_UID, CRED_UID, CRED_UID))
+		return 2;
+	while (!*stop)
+	{
+		pid = rt_fork();
+		if (pid < 0)
+			return 3;
+		if (pid == 0)
+		{
+			S3(SYS_execve, "cmd", argv, 0);
+			rt_exit(9);
+		}
+		status = -1;
+		if (S4(SYS_wait4, pid, &status, 0, 0) != pid)
+			return 4;
+		if (status != 0)
+			return RT_EXITED(status) ? 10 + RT_EXITCODE(status) : 5;
+	}
+	return 0;
+}
+
+/*
+ * execve(2) of a name that changes between a set-user-ID file of root and a
+ * plain one: the image that runs gets the IDs of its own file.
+ */
+int smp_exec_setid_swap(void)
+{
+	static const char *const file[2] = { "plain", "setid" };
+	volatile int *stop;
+	long start;
+	int status = 0;
+	long pid;
+	int a;
+	int b;
+	int i;
+
+	if (S0(SYS_geteuid) != 0 || !two_cpus(&a, &b))
+		return CONF_TCONF;
+	stop = shared_page();
+	EXPECT(stop != 0, 1);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, ".", 0755), 0);
+	EXPECT(marked_copy("plain", 'P', 0755), 0);
+	EXPECT(marked_copy("setid", 'S', 04755), 0);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "plain", AT_FDCWD, "cmd", 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(setid_runner(b, stop));
+	start = rt_now_ms();
+	for (i = 1; rt_now_ms() - start < CRED_MS; i = !i)
+	{
+		EXPECT(S5(SYS_linkat, AT_FDCWD, file[i], AT_FDCWD, "next", 0),
+		       0);
+		EXPECT(S4(SYS_renameat, AT_FDCWD, "next", AT_FDCWD, "cmd"), 0);
+		if (S4(SYS_wait4, pid, &status, WNOHANG, 0) == pid)
+			break;
+	}
+	*stop = 1;
+	if (rt_now_ms() - start >= CRED_MS)
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }
 

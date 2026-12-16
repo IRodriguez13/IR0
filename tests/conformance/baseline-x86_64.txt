@@ -25,3 +25,5 @@ smp_shm_storm TCONF 1cpu  # needs two CPUs
 smp_clone_against_exit_group TCONF 1cpu  # needs two CPUs
 smp_fork_against_killpg TCONF 1cpu  # needs two CPUs
 smp_credentials_are_private TCONF 1cpu  # needs two CPUs
+smp_exec_from_every_thread TCONF 1cpu  # needs two CPUs
+smp_exec_setid_swap TCONF 1cpu  # needs two CPUs

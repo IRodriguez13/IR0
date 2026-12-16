@@ -361,7 +361,8 @@ int proc_exec_enotdir(void)
 	return ret;
 }
 
-static long exec_probe(const char *mode, long arg, const char *extra)
+static long exec_probe_signal(const char *mode, long arg, const char *extra,
+			      int sig)
 {
 	char num[24];
 	char *argv[6];
@@ -382,6 +383,8 @@ static long exec_probe(const char *mode, long arg, const char *extra)
 		return pid;
 	if (pid == 0)
 	{
+		if (sig)
+			S2(SYS_kill, S0(SYS_getpid), sig);
 		ret = S3(SYS_execve, conf_self, argv, 0);
 		rt_exit(ret == -ENOSYS ? 120 : 121);
 	}
@@ -391,6 +394,72 @@ static long exec_probe(const char *mode, long arg, const char *extra)
 	if (!RT_EXITED(status))
 		return -1000 - RT_TERMSIG(status);
 	return RT_EXITCODE(status);
+}
+
+static long exec_probe(const char *mode, long arg, const char *extra)
+{
+	return exec_probe_signal(mode, arg, extra, 0);
+}
+
+/*
+ * execve(2): an ignored signal stays ignored (nohup(1)), a caught one is back
+ * to its default, the mask and the pending signals are kept.
+ */
+int proc_exec_keeps_signals(void)
+{
+	unsigned long set = 1UL << (SIGTERM - 1);
+	long r;
+
+	OK(r, rt_sigaction(SIGUSR1, SIG_IGN, 0, 0));
+	OK(r, rt_sigaction(SIGUSR2, on_signal, SA_RESTART, 0));
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_SETMASK, &set, 0, 8), 0);
+	EXPECT(exec_probe_signal("signals", 0, 0, SIGTERM), 0);
+	return CONF_PASS;
+}
+
+/* execve(2) on Linux: a NULL envp is an empty environment. */
+int proc_exec_null_env(void)
+{
+	char *argv[] = { (char *)conf_self, (char *)"--probe",
+			 (char *)"noenv", (char *)"1", 0 };
+	char *envp[] = { (char *)"KEPT=no", 0 };
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S3(SYS_execve, conf_self, argv, envp);
+		rt_exit(121);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/*
+ * The command name is the last component of the name execve(2) ran, not of
+ * argv[0]; AT_EXECFN is that name whole, and /proc/self/exe the file.
+ */
+int proc_exec_names(void)
+{
+	char *argv[] = { (char *)"other/zero", (char *)"--probe",
+			 (char *)"names", (char *)"0", (char *)"./alias", 0 };
+	int status = 0;
+	long pid;
+
+	EXPECT(S5(SYS_linkat, AT_FDCWD, conf_self, AT_FDCWD, "target", 0), 0);
+	EXPECT(S3(SYS_symlinkat, "target", AT_FDCWD, "alias"), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S3(SYS_execve, "./alias", argv, 0);
+		rt_exit(121);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "target", 0), 0);
+	return CONF_PASS;
 }
 
 /*
