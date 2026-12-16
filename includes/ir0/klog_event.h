@@ -62,6 +62,7 @@ typedef struct klog_record
 	uint8_t clock_state;
 	uint8_t boot_phase;
 	uint8_t cpu_id;
+	uint16_t prio;		/* syslog(3): facility << 3 | level */
 	char component[24];
 	char message[96];
 } klog_record_t;
@@ -72,4 +73,24 @@ void klog_event(uint32_t event_id, uint16_t subsystem, uint8_t severity,
 
 /* Promote the 256-record early ring after the heap is online. */
 int klog_promote_normal_ring(void);
+/* The ring as serial shows it, oldest record first: the length written. */
 int klog_read_records(char *buf, size_t size);
+
+/*
+ * The record numbered @seq or, if it was overwritten, the oldest one left:
+ * 1 with a copy in @rec, 0 when @seq is not written yet. Numbers start at 1.
+ */
+int klog_get_record(uint64_t seq, klog_record_t *rec);
+/* The oldest record of the ring, and the number the next one will get. */
+uint64_t klog_first_sequence(void);
+uint64_t klog_next_sequence(void);
+
+/* A record from userspace, with its syslog(3) priority. Never filtered. */
+void klog_user(unsigned int prio, const char *message);
+
+/*
+ * The tick: wake who waits for records written since the last one. A
+ * record may come from under any lock, so it cannot wake them itself
+ * (Linux printk_tick()).
+ */
+void printk_tick(void);

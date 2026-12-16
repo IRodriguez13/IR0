@@ -535,7 +535,7 @@ static size_t dev_net_build_text(char *out, size_t out_len)
 
 int devfs_node_wants_text_snap(uint32_t device_id)
 {
-	return device_id == DEVFS_ID_NET || device_id == DEVFS_ID_KMSG;
+	return device_id == DEVFS_ID_NET;
 }
 
 int64_t devfs_text_snap_read(const devfs_text_snap_t *snap, void *buf,
@@ -572,20 +572,11 @@ devfs_text_snap_t *devfs_text_snap_capture(uint32_t device_id)
 	char tmp[2048];
 	size_t len = 0;
 
-	if (device_id == DEVFS_ID_KMSG)
-	{
-		int n = klog_read_records(tmp, sizeof(tmp));
-
-		if (n < 0)
-			return NULL;
-		len = (size_t)n;
-	}
-#if CONFIG_ENABLE_NETWORKING
-	else if (device_id == DEVFS_ID_NET)
-		len = dev_net_build_text(tmp, sizeof(tmp));
-#endif
-	else
+	if (device_id != DEVFS_ID_NET)
 		return NULL;
+#if CONFIG_ENABLE_NETWORKING
+	len = dev_net_build_text(tmp, sizeof(tmp));
+#endif
 
 	snap = (devfs_text_snap_t *)kmalloc(sizeof(*snap));
 	if (!snap)

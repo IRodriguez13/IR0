@@ -38,8 +38,8 @@ Tests: `ktest_dev_net_contract` (full / 1-byte / EOF / two opens).
 | Path | Class | Notes |
 |------|-------|-------|
 | `/dev/net` | Snapshot per-open | Text; reopen for fresh iface/ping view |
-| `/dev/kmsg` | Snapshot per-open | Captures `klog_read_records` at open |
-| `/proc/kmsg` | Bounce + ring non-consumptive | Same ring as klog; **does not dequeue**; distinct from `/dev/kmsg` open snap |
+| `/dev/kmsg` | Stream / records | One record per read; each open has its own position |
+| `/proc/kmsg` | Bounce + ring non-consumptive | Same ring as klog; **does not dequeue**; distinct from `/dev/kmsg` |
 | `/proc/cpuinfo` | Bounce snapshot | EOF after one logical view |
 | `/proc/version` | Bounce snapshot | Human line (`IR0 version …`) |
 | `/proc/drivers` | Bounce snapshot | |
@@ -52,10 +52,10 @@ Tests: `ktest_dev_net_contract` (full / 1-byte / EOF / two opens).
 
 | | `/dev/kmsg` | `/proc/kmsg` |
 |--|-------------|--------------|
-| Open | Per-open text snap | Pseudo bind; bounce read |
-| Consume ring? | No (`klog_read_records` copies) | No |
-| Blocking | No (finite snap) | No (finite bounce) |
-| Multi-reader | Independent snaps / independent offsets | Independent offsets; shared ring |
+| Read | One record, Linux format | The ring in serial format |
+| Consume ring? | No | No |
+| Blocking | Yes at the end; `O_NONBLOCK` gives `EAGAIN` | No (finite text) |
+| Multi-reader | A position per open; `EPIPE` when overrun | Independent offsets; shared ring |
 
 BusyBox `dmesg` typically uses `syslog`/`klogctl`, not these paths.
 

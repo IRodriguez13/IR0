@@ -18,6 +18,7 @@
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
 #include <ir0/delay.h>
+#include <ir0/klog_event.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/loadavg.h>
 #include <ir0/percpu.h>
@@ -229,6 +230,7 @@ void tick_handle_periodic(void)
 		calc_global_load_tick((unsigned long)ticks);
 		/* Sleeps, ITIMER_REAL and every other kernel timer now due. */
 		run_timers(ktime_get_ns());
+		printk_tick();
 	}
 	else
 		ticks = tick_elapsed(cpu);

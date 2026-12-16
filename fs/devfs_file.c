@@ -205,6 +205,9 @@ int devfs_file_open(const char *path, devfs_node_t *node, int flags,
 	f->dev_node = node;
 	if (node->file_ops)
 	{
+		ret = f->op->open ? f->op->open(f) : 0;
+		if (ret < 0)
+			goto fail;
 		*out = f;
 		return 0;
 	}

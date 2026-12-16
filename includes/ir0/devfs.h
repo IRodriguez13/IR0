@@ -84,7 +84,7 @@ typedef struct devfs_node
 } devfs_node_t;
 
 /*
- * Finite text snapshots for /dev/net and /dev/kmsg (one per open file).
+ * Finite text snapshot for /dev/net (one per open file).
  * Captured at open; read honors offset and returns 0 at EOF.
  */
 typedef struct devfs_text_snap
@@ -93,7 +93,6 @@ typedef struct devfs_text_snap
 	size_t len;
 } devfs_text_snap_t;
 
-#define DEVFS_ID_KMSG 5u
 #define DEVFS_ID_NET  8u
 
 /*

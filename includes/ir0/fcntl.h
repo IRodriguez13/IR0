@@ -75,5 +75,6 @@
 #define SEEK_SET    0       /* Set file offset to offset */
 #define SEEK_CUR    1       /* Set file offset to current plus offset */
 #define SEEK_END    2       /* Set file offset to EOF plus offset */
+#define SEEK_DATA   3       /* The next data at or after offset */
 
 #endif /* _IR0_FCNTL_H */

@@ -525,6 +525,7 @@ KERNEL_OBJS = \
     kernel/futex/syscalls.o \
     kernel/printk/klog.o \
     kernel/printk/syslog.o \
+    kernel/printk/kmsg.o \
     kernel/printk/console.o \
 	sched/core.o \
     sched/idle.o \

@@ -57,6 +57,7 @@ struct file_operations
 	bool unlocked; /* its state has locks of its own: no big lock */
 	bool mmap_anon; /* mmap(2) is anonymous memory (Linux mmap_zero()) */
 	const char *name;
+	int (*open)(struct file *f); /* of a device node: set private_data */
 	int64_t (*read)(struct file *f, void *buf, size_t count);
 	int64_t (*write)(struct file *f, const void *buf, size_t count);
 	unsigned int (*poll)(struct file *f);

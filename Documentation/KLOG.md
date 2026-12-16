@@ -87,7 +87,8 @@ Human line:
 | Serial | Always (after `klog_boot_hold(0)`) |
 | Console (VGA/FB) | Rate-limited: NOTICE+ and BOOT/INIT/CLOCK/DRIVERS/PLATFORM/HYPERVISOR |
 | `/proc/kmsg` | `klog_read_records()` |
-| `/dev/kmsg` | Same read backend; writes become `klog_info("USER", …)` |
+| `/dev/kmsg` | Linux dev-kmsg: one record per read (`prio,seq,usec,-;text`), a position per open, blocking, `EPIPE` after an overrun; `<N>text` writes |
+| `syslog(2)` | `<N>[sec.usec] COMPONENT: text`, newest lines that fit; `READ` consumes, `CLEAR` hides |
 | Hostshare | Opt-in `CONFIG_BOOT_LOG_HOSTSHARE=y` + 9p share tagged `ir0share` (`IR0_QEMU_EXTRA`); writes `ir0-boot.log` only |
 | KTM protocol | Optional mirror via `klog_set_protocol_mirror` when `CONFIG_KTM=y` |
 

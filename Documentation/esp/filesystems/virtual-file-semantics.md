@@ -13,7 +13,7 @@
 | **Ring no consumptivo** | N/A | Copia sin dequeue | `0` al fin de la vista | Puede ver líneas nuevas |
 | **Stream / events** | N/A | Block o `EAGAIN` | Casi nunca | Continúa |
 
-## Snapshot por open — Implemented (`/dev/net`, `/dev/kmsg`)
+## Snapshot por open — Implemented (`/dev/net`)
 
 ```text
 open  → capturar snap → vfs_file = snap (refs=1)
@@ -37,7 +37,7 @@ Tests: `ktest_dev_net_contract`.
 | Path | Clase | Notas |
 |------|-------|-------|
 | `/dev/net` | Snapshot por open | Texto; reopen para vista fresca |
-| `/dev/kmsg` | Snapshot por open | Captura `klog_read_records` al open |
+| `/dev/kmsg` | Stream / registros | Un registro por read; cada open tiene su posición |
 | `/proc/kmsg` | Bounce + ring no consumptivo | **No** hace dequeue; distinto de `/dev/kmsg` |
 | `/proc/cpuinfo` | Bounce snapshot | |
 | `/proc/version` | Bounce snapshot | |
@@ -48,8 +48,8 @@ Tests: `ktest_dev_net_contract`.
 
 ## `/dev/kmsg` vs `/proc/kmsg`
 
-Son nodos distintos. Ambos no consumen el ring; `/dev/kmsg` usa snap por open;
-`/proc/kmsg` usa bounce + offset.
+Son nodos distintos. Ambos no consumen el ring; `/dev/kmsg` da un
+registro por read (formato Linux) y bloquea al final; `/proc/kmsg` usa bounce + offset.
 
 ## dup / fork — Implemented
 

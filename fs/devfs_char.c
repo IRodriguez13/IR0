@@ -4,11 +4,12 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: devfs_char.c
- * Description: null, zero, random and full device nodes
+ * Description: null, zero, full, random, urandom and kmsg device nodes
  */
 
 #include "devfs_internal.h"
 #include <ir0/memdev.h>
+#include <ir0/printk.h>
 #include <ir0/random.h>
 
 devfs_node_t dev_null = {
@@ -39,4 +40,10 @@ devfs_node_t dev_urandom = {
 	.entry = { .name = "urandom", .mode = 0666, .device_id = 11,
 		   .rdev = IR0_MKDEV(1, 9) },
 	.file_ops = &random_fops,
+};
+
+devfs_node_t dev_kmsg = {
+	.entry = { .name = "kmsg", .mode = 0644, .device_id = 5,
+		   .rdev = IR0_MKDEV(1, 11) },
+	.file_ops = &kmsg_fops,
 };

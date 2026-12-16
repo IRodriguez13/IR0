@@ -301,51 +301,6 @@ int dev_console_is_graphics(void)
     return console_display_mode == KD_GRAPHICS;
 }
 
-static int64_t dev_kmsg_write(devfs_entry_t *entry, const void *buf, size_t count, off_t offset)
-{
-    char message[97];
-    size_t n;
-
-    (void)entry;
-    (void)offset;
-    if (!buf)
-        return -EINVAL;
-    n = count < sizeof(message) - 1 ? count : sizeof(message) - 1;
-    memcpy(message, buf, n);
-    message[n] = '\0';
-    while (n > 0 && (message[n - 1] == '\n' || message[n - 1] == '\r'))
-        message[--n] = '\0';
-    klog_info("USER", message);
-    return (int64_t)count;
-}
-
-static int64_t dev_kmsg_read(devfs_entry_t *entry, void *buf, size_t count, off_t offset)
-{
-	/*
-	 * Legacy ops path — preferred open path uses per-open text snap.
-	 * Keep bounce+slice here so a direct ops->read still reaches EOF.
-	 */
-	char full[4096];
-	int64_t n;
-
-	(void)entry;
-	n = (int64_t)klog_read_records(full, sizeof(full));
-	if (n < 0)
-		return n;
-	if (offset < 0)
-		return -EINVAL;
-	if ((uint64_t)offset >= (uint64_t)n)
-		return 0;
-	{
-		size_t avail = (size_t)n - (size_t)offset;
-		size_t to_copy = avail < count ? avail : count;
-
-		if (!buf)
-			return -EFAULT;
-		memcpy(buf, full + (size_t)offset, to_copy);
-		return (int64_t)to_copy;
-	}
-}
 static const devfs_ops_t console_ops = {
     .read = dev_console_read,
     .write = dev_console_write,
@@ -354,10 +309,6 @@ static const devfs_ops_t console_ops = {
     .can_read = devfs_console_can_read,
 };
 
-static const devfs_ops_t kmsg_ops = {
-    .read = dev_kmsg_read,
-    .write = dev_kmsg_write,
-};
 devfs_node_t dev_console = {
     .entry = { .name = "console", .mode = 0620, .device_id = 3, .rdev = IR0_MKDEV(5, 1) },
     .ops = &console_ops,
@@ -376,10 +327,3 @@ devfs_node_t dev_tty1 = {
     .ops = &console_ops,
     .ref_count = 0
 };
-
-devfs_node_t dev_kmsg = {
-    .entry = { .name = "kmsg", .mode = 0600, .device_id = 5, .rdev = IR0_MKDEV(1, 11) },
-    .ops = &kmsg_ops,
-    .ref_count = 0
-};
-

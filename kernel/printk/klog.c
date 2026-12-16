@@ -16,13 +16,17 @@
 #include <stddef.h>
 #include <string.h>
 #include <ir0/atomic.h>
+#include <ir0/cpu.h>
 #include <ir0/early_clock.h>
 #include <ir0/clock.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/klog_event.h>
 #include <ir0/kmem.h>
+#include <ir0/poll.h>
+#include <ir0/printk.h>
 #include <ir0/printk_console.h>
 #include <ir0/spinlock.h>
+#include <ir0/timekeeping.h>
 #include <ir0/version.h>
 
 static klog_level_t g_klog_level = KLOG_LEVEL_INFO;
@@ -37,9 +41,16 @@ static int g_boot_hold = 1;
 static klog_record_t g_records[KLOG_EARLY_RECORDS];
 static klog_record_t *g_record_ring = g_records;
 static size_t g_record_capacity = KLOG_EARLY_RECORDS;
-static atomic64_t g_record_sequence;
-static atomic64_t g_record_head;
-static atomic64_t g_record_count;
+/*
+ * Records written: the last one's number. Record N is in slot
+ * (N - 1) % capacity, and the ring keeps the last g_record_count.
+ * klog_console_lock.
+ */
+static uint64_t g_record_sequence;
+static size_t g_record_count;
+/* Records were written since the last tick: their readers wait. */
+static atomic_t g_wake_readers;
+wait_queue_head_t klog_wait = WAIT_QUEUE_HEAD_INIT;
 static klog_boot_phase_t g_boot_phase = KLOG_BOOT_EARLY_ARCH;
 
 void klog_boot_banner(void)
@@ -309,29 +320,76 @@ void klog_set_protocol_mirror(klog_protocol_mirror_fn fn)
 	g_protocol_mirror = fn;
 }
 
+/*
+ * The ring and the serial line: one lock (Linux logbuf_lock / console_lock) so a record is
+ * numbered, rendered and written whole. Without it an interrupt or another
+ * CPU logging in the middle of a line split it ("CPU0: ... 0x[#000068] ...").
+ * Innermost lock level: any path, holding any lock, may log.
+ */
+static ir0_spinlock_t klog_console_lock = IR0_SPINLOCK_INIT(IR0_LOCK_CONSOLE);
+static int g_console_busted;
+
+/* Unlocked once a panic took the console: the holder may never run again. */
+static int klog_lock(unsigned long *flags)
+{
+	if (g_console_busted)
+		return 0;
+	*flags = ir0_spin_lock_irqsave(&klog_console_lock);
+	return 1;
+}
+
+static void klog_unlock(int locked, unsigned long flags)
+{
+	if (locked)
+		ir0_spin_unlock_irqrestore(&klog_console_lock, flags);
+}
+
+static klog_record_t *klog_slot(uint64_t seq)
+{
+	return &g_record_ring[(seq - 1) % g_record_capacity];
+}
+
+static unsigned int klog_syslog_level(klog_level_t level)
+{
+	switch (level)
+	{
+	case KLOG_LEVEL_TRACE:
+	case KLOG_LEVEL_DEBUG:
+		return 7; /* LOG_DEBUG */
+	case KLOG_LEVEL_INFO:
+		return 6;
+	case KLOG_LEVEL_NOTICE:
+		return 5;
+	case KLOG_LEVEL_WARN:
+		return 4;
+	case KLOG_LEVEL_ERROR:
+		return 3;
+	default:
+		return 0; /* LOG_EMERG */
+	}
+}
+
+/* klog_console_lock held. */
 static klog_record_t *klog_capture_record(klog_level_t level,
 					  uint32_t event_id,
 					  uint16_t subsystem,
 					  const char *component,
 					  const char *message)
 {
-	klog_record_t *record;
-	size_t slot;
+	klog_record_t *record = klog_slot(++g_record_sequence);
 
-	slot = (size_t)atomic64_fetch_add(1, &g_record_head);
-	record = &g_record_ring[slot % g_record_capacity];
 	memset(record, 0, sizeof(*record));
-	record->sequence = (uint64_t)atomic64_add_return(1, &g_record_sequence);
+	record->sequence = g_record_sequence;
 	record->event_id = event_id;
 	record->subsystem = subsystem;
 	record->severity = (uint8_t)level;
+	record->prio = (uint16_t)klog_syslog_level(level);
 	record->boot_phase = (uint8_t)g_boot_phase;
-	record->cpu_id = 0;
+	record->cpu_id = (uint8_t)cpu_id();
 	if (clock_is_ready())
 	{
 		record->clock_state = KLOG_CLOCK_MONOTONIC;
-		record->timestamp_ns =
-			clock_get_uptime_milliseconds() * 1000000ULL;
+		record->timestamp_ns = ktime_get_ns();
 	}
 	else if (early_clock_available())
 	{
@@ -344,76 +402,109 @@ static klog_record_t *klog_capture_record(klog_level_t level,
 	}
 	strncpy(record->component, component, sizeof(record->component) - 1);
 	strncpy(record->message, message, sizeof(record->message) - 1);
-	if ((size_t)atomic64_read(&g_record_count) < g_record_capacity)
-		atomic64_add(1, &g_record_count);
+	if (g_record_count < g_record_capacity)
+		g_record_count++;
+	atomic_set(&g_wake_readers, 1);
 	return record;
 }
 
 int klog_promote_normal_ring(void)
 {
+	klog_record_t *early = g_record_ring;
 	klog_record_t *normal;
-	size_t count;
-	size_t head;
-	size_t start;
-	size_t i;
+	unsigned long flags = 0;
+	uint64_t seq;
+	int locked;
 
 	if (g_record_capacity != KLOG_EARLY_RECORDS)
 		return 0;
 	normal = kcalloc(KLOG_NORMAL_RECORDS, sizeof(*normal));
 	if (!normal)
 		return -1;
-	memset(normal, 0, sizeof(*normal) * KLOG_NORMAL_RECORDS);
-	count = (size_t)atomic64_read(&g_record_count);
-	head = (size_t)atomic64_read(&g_record_head);
-	start = head > count ? head - count : 0;
-	for (i = 0; i < count; i++)
-		normal[i] = g_record_ring[(start + i) % g_record_capacity];
+	locked = klog_lock(&flags);
+	for (seq = g_record_sequence - g_record_count + 1;
+	     seq <= g_record_sequence; seq++)
+		normal[(seq - 1) % KLOG_NORMAL_RECORDS] =
+			early[(seq - 1) % KLOG_EARLY_RECORDS];
 	g_record_ring = normal;
 	g_record_capacity = KLOG_NORMAL_RECORDS;
-	atomic64_set(&g_record_head, (int64_t)count);
+	klog_unlock(locked, flags);
 	return 0;
+}
+
+int klog_get_record(uint64_t seq, klog_record_t *rec)
+{
+	unsigned long flags = 0;
+	int locked = klog_lock(&flags);
+	uint64_t first = g_record_sequence - g_record_count + 1;
+	int found = 0;
+
+	if (seq < first)
+		seq = first;
+	if (seq <= g_record_sequence)
+	{
+		*rec = *klog_slot(seq);
+		found = 1;
+	}
+	klog_unlock(locked, flags);
+	return found;
+}
+
+uint64_t klog_first_sequence(void)
+{
+	unsigned long flags = 0;
+	int locked = klog_lock(&flags);
+	uint64_t first = g_record_sequence - g_record_count + 1;
+
+	klog_unlock(locked, flags);
+	return first;
+}
+
+uint64_t klog_next_sequence(void)
+{
+	unsigned long flags = 0;
+	int locked = klog_lock(&flags);
+	uint64_t next = g_record_sequence + 1;
+
+	klog_unlock(locked, flags);
+	return next;
+}
+
+void printk_tick(void)
+{
+	if (atomic_read(&g_wake_readers) &&
+	    atomic_cmpxchg(&g_wake_readers, 1, 0) == 1)
+	{
+		wake_up(&klog_wait);
+		poll_wake_check();
+	}
 }
 
 int klog_read_records(char *buf, size_t size)
 {
-	size_t count;
-	size_t head;
-	size_t start;
+	uint64_t end = klog_next_sequence();
+	klog_record_t rec;
+	uint64_t seq;
 	size_t off = 0;
-	size_t i;
 
 	if (!buf || size == 0)
 		return -1;
-	count = (size_t)atomic64_read(&g_record_count);
-	head = (size_t)atomic64_read(&g_record_head);
-	start = head > count ? head - count : 0;
-	for (i = 0; i < count && off + 1 < size; i++)
+	/* What is written meanwhile waits for the next call. */
+	for (seq = 0; off + 1 < size && klog_get_record(seq, &rec) &&
+		      rec.sequence < end;
+	     seq = rec.sequence + 1)
 	{
 		char line[256];
-		size_t line_len;
-		size_t copy_len;
-		klog_record_t snapshot;
+		size_t len = klog_render_record(&rec, line, sizeof(line));
 
-		snapshot = g_record_ring[(start + i) % g_record_capacity];
-		line_len = klog_render_record(&snapshot, line, sizeof(line));
-		copy_len = line_len;
-		if (copy_len > size - off - 1)
-			copy_len = size - off - 1;
-		memcpy(buf + off, line, copy_len);
-		off += copy_len;
+		if (len > size - off - 1)
+			len = size - off - 1;
+		memcpy(buf + off, line, len);
+		off += len;
 	}
 	buf[off] = '\0';
 	return (int)off;
 }
-
-/*
- * Serial records: one lock (Linux logbuf_lock / console_lock) so a record is
- * numbered, rendered and written whole. Without it an interrupt or another
- * CPU logging in the middle of a line split it ("CPU0: ... 0x[#000068] ...").
- * Innermost lock level: any path, holding any lock, may log.
- */
-static ir0_spinlock_t klog_console_lock = IR0_SPINLOCK_INIT(IR0_LOCK_CONSOLE);
-static int g_console_busted;
 
 void klog_bust_console(void)
 {
@@ -423,39 +514,53 @@ void klog_bust_console(void)
 void klog_write_line(const char *line)
 {
 	unsigned long flags = 0;
-	int locked = !g_console_busted;
+	int locked = klog_lock(&flags);
 
-	if (locked)
-		flags = ir0_spin_lock_irqsave(&klog_console_lock);
 	console_write(CON_RECORDS, line);
-	if (locked)
-		ir0_spin_unlock_irqrestore(&klog_console_lock, flags);
+	klog_unlock(locked, flags);
 }
 
-static klog_record_t *klog_output(klog_level_t level, uint32_t event_id,
-				  uint16_t subsystem, const char *component,
-				  const char *message, char *line, size_t size)
+/* Store and print a record; @record gets a copy of it. */
+static void klog_output(klog_level_t level, uint32_t event_id,
+			uint16_t subsystem, const char *component,
+			const char *message, char *line, size_t size,
+			klog_record_t *record)
 {
-	klog_record_t *record;
 	unsigned long flags = 0;
-	int locked = !g_console_busted;
+	int locked = klog_lock(&flags);
 
-	if (locked)
-		flags = ir0_spin_lock_irqsave(&klog_console_lock);
-	record = klog_capture_record(level, event_id, subsystem, component,
-				     message);
+	*record = *klog_capture_record(level, event_id, subsystem, component,
+				       message);
 	(void)klog_render_record(record, line, size);
 	klog_write_raw(line);
-	if (locked)
-		ir0_spin_unlock_irqrestore(&klog_console_lock, flags);
-	return record;
+	klog_unlock(locked, flags);
+}
+
+void klog_user(unsigned int prio, const char *message)
+{
+	static const uint8_t levels[8] = {
+		KLOG_LEVEL_FATAL, KLOG_LEVEL_FATAL, KLOG_LEVEL_FATAL,
+		KLOG_LEVEL_ERROR, KLOG_LEVEL_WARN, KLOG_LEVEL_NOTICE,
+		KLOG_LEVEL_INFO, KLOG_LEVEL_DEBUG,
+	};
+	unsigned long flags = 0;
+	klog_record_t *record;
+	char line[256];
+	int locked = klog_lock(&flags);
+
+	record = klog_capture_record((klog_level_t)levels[prio & 7U],
+				     KLOG_EVENT_GENERIC, 0, "USER", message);
+	record->prio = (uint16_t)prio;
+	(void)klog_render_record(record, line, sizeof(line));
+	klog_write_raw(line);
+	klog_unlock(locked, flags);
 }
 
 void klog_event(uint32_t event_id, uint16_t subsystem, uint8_t severity,
 		const char *component, const char *message)
 {
 	char line[256];
-	klog_record_t *record;
+	klog_record_t record;
 	klog_level_t level = (klog_level_t)severity;
 
 	if (level > KLOG_LEVEL_FATAL)
@@ -467,9 +572,9 @@ void klog_event(uint32_t event_id, uint16_t subsystem, uint8_t severity,
 	if (!message)
 		message = "";
 
-	record = klog_output(level, event_id, subsystem, component, message,
-			     line, sizeof(line));
-	if (!g_boot_hold && klog_should_mirror_screen(record))
+	klog_output(level, event_id, subsystem, component, message, line,
+		    sizeof(line), &record);
+	if (!g_boot_hold && klog_should_mirror_screen(&record))
 		console_write(CON_MIRROR, line);
 
 	if (g_protocol_mirror)
@@ -518,6 +623,7 @@ void klog_fatal(const char *component, const char *message)
 
 void klog_smoke(const char *tag)
 {
+	klog_record_t record;
 	char line[256];
 
 	/*
@@ -526,8 +632,8 @@ void klog_smoke(const char *tag)
 	 */
 	if (!tag)
 		tag = "?";
-	(void)klog_output(KLOG_LEVEL_INFO, 0, 0, "SMOKE", tag, line,
-			  sizeof(line));
+	klog_output(KLOG_LEVEL_INFO, 0, 0, "SMOKE", tag, line, sizeof(line),
+		    &record);
 	if (g_protocol_mirror)
 		g_protocol_mirror(KLOG_LEVEL_INFO, "SMOKE", tag);
 }

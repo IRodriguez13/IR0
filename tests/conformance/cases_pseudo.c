@@ -17,14 +17,20 @@
 #include "conf.h"
 
 #include <dirent.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 
 #define TMPFS_MAGIC 0x01021994L
+
+#ifndef SEEK_DATA
+#define SEEK_DATA 3
+#endif
 
 static const char hello[] = "hello world";
 
@@ -570,6 +576,157 @@ int proc_getrandom(void)
 		for (j = 0; j < i; j++)
 			CHECK(word[i] != word[j]);
 	}
+	return CONF_PASS;
+}
+
+/* @text is in the @len bytes at @buf. */
+static int buf_has(const unsigned char *buf, long len, const char *text)
+{
+	long n = 0;
+	long i;
+
+	while (text[n])
+		n++;
+	for (i = 0; i + n <= len; i++)
+	{
+		if (rt_memeq(buf + i, text, (size_t)n))
+			return 1;
+	}
+	return 0;
+}
+
+/* The record of /dev/kmsg with @text, reading from the position of @fd. */
+static long kmsg_find(long fd, const char *text, long tries)
+{
+	while (tries-- > 0)
+	{
+		long n = S3(SYS_read, fd, dev_buf, sizeof(dev_buf));
+
+		if (n < 0 && n != -EPIPE)
+			return n;
+		if (n > 0 && buf_has(dev_buf, n, text))
+			return n;
+	}
+	return -ETIMEDOUT;
+}
+
+/* dev-kmsg: a record per read, a position per open. */
+int fs_dev_kmsg(void)
+{
+	struct pollfd pfd = { .events = POLLIN };
+	const struct timespec no_wait = { 0 };
+	int status;
+	long other;
+	long pid;
+	long fd;
+	long n;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	if (S3(SYS_openat, AT_FDCWD, "/dev/kmsg", O_RDWR) == -EACCES)
+		return CONF_TCONF;
+	OK(fd, S3(SYS_openat, AT_FDCWD, "/dev/kmsg", O_RDWR | O_NONBLOCK));
+	OK(other, S3(SYS_openat, AT_FDCWD, "/dev/kmsg", O_RDWR));
+	/* The log starts with what the kernel said at boot: "pri,seq,..." */
+	OK(n, S3(SYS_read, fd, dev_buf, sizeof(dev_buf)));
+	CHECK(dev_buf[0] >= '0' && dev_buf[0] <= '9');
+	CHECK(buf_has(dev_buf, n, ";") && dev_buf[n - 1] == '\n');
+	EXPECT_ERR(S3(SYS_lseek, fd, 1, SEEK_SET), ESPIPE);
+	EXPECT_ERR(S3(SYS_lseek, fd, 0, SEEK_CUR), EINVAL);
+
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_END), 0);
+	EXPECT(S3(SYS_lseek, other, 0, SEEK_END), 0);
+	EXPECT(S3(SYS_write, fd, "<30>conf-kmsg one\n", 18), 18);
+	EXPECT_ERR(S3(SYS_read, other, dev_buf, 4), EINVAL);
+	OK(n, kmsg_find(fd, "-;conf-kmsg one\n", 50));
+	CHECK(rt_memeq(dev_buf, "30,", 3));
+	/* The other open has not moved. Facility 0 is the kernel's. */
+	OK(n, kmsg_find(other, "-;conf-kmsg one\n", 50));
+	EXPECT(S3(SYS_write, fd, "<5>conf-kmsg two", 16), 16);
+	OK(n, kmsg_find(other, "-;conf-kmsg two\n", 50));
+	CHECK(rt_memeq(dev_buf, "13,", 3));
+
+	/* A reader at the end sleeps until the next record. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		(void)S3(SYS_lseek, other, 0, SEEK_END);
+		(void)S3(SYS_write, fd, "conf-kmsg ready", 15);
+		rt_exit(kmsg_find(other, "conf-kmsg wake", 1000) > 0 ? 0 : 1);
+	}
+	OK(n, S3(SYS_lseek, fd, 0, SEEK_DATA));
+	for (n = 0; n < 500 && S3(SYS_wait4, pid, &status, WNOHANG) == 0; n++)
+	{
+		rt_sleep_ms(10);
+		EXPECT(S3(SYS_write, fd, "conf-kmsg wake", 14), 14);
+	}
+	CHECK(n < 500);
+	EXPECT(status, 0);
+	pfd.fd = (int)fd;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &no_wait, 0, 8), 1);
+	CHECK(pfd.revents & POLLIN);
+	EXPECT(S1(SYS_close, other), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* syslog(2): levels, clear, the destructive read and who may use it. */
+int proc_syslog(void)
+{
+	int status;
+	long size;
+	long pid;
+	long fd;
+	long n;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	fd = S3(SYS_openat, AT_FDCWD, "/dev/kmsg", O_WRONLY);
+	if (fd == -EACCES)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	OK(size, S3(SYS_syslog, 10, 0, 0));
+	CHECK(size > 0);
+	EXPECT_ERR(S3(SYS_syslog, 11, 0, 0), EINVAL);
+	EXPECT_ERR(S3(SYS_syslog, 3, 0, 16), EINVAL);
+	EXPECT_ERR(S3(SYS_syslog, 3, dev_buf, -1), EINVAL);
+	EXPECT_ERR(S3(SYS_syslog, 8, 0, 9), EINVAL);
+
+	/* The newest lines are the ones that fit. */
+	EXPECT(S3(SYS_write, fd, "<30>conf-syslog one", 19), 19);
+	OK(n, S3(SYS_syslog, 3, dev_buf, sizeof(dev_buf)));
+	CHECK(dev_buf[0] == '<' && buf_has(dev_buf, n, "<30>["));
+	CHECK(buf_has(dev_buf, n, "] conf-syslog one\n"));
+	OK(n, S3(SYS_syslog, 3, dev_buf, 200));
+	CHECK(n <= 200 && buf_has(dev_buf, n, "conf-syslog one\n"));
+
+	/* CLEAR hides what came before from READ_ALL. */
+	EXPECT(S3(SYS_syslog, 5, 0, 0), 0);
+	OK(n, S3(SYS_syslog, 3, dev_buf, sizeof(dev_buf)));
+	CHECK(!buf_has(dev_buf, n, "conf-syslog one"));
+
+	/* READ takes every line once, and tells how much is left. */
+	EXPECT(S3(SYS_write, fd, "conf-syslog two", 15), 15);
+	OK(n, S3(SYS_syslog, 9, 0, 0));
+	CHECK(n > 0);
+	for (size = 0; S3(SYS_syslog, 9, 0, 0) > 0 && size < 4096; size++)
+	{
+		OK(n, S3(SYS_syslog, 2, dev_buf, 700));
+		CHECK(n > 0 && n <= 700);
+	}
+	CHECK(size < 4096);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, 1000, 1000, 1000) != 0)
+			rt_exit(1);
+		rt_exit(S3(SYS_syslog, 5, 0, 0) == -EPERM &&
+			S3(SYS_syslog, 2, dev_buf, 16) == -EPERM ? 0 : 2);
+	}
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	EXPECT(status, 0);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
 

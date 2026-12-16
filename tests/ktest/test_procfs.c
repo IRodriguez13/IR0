@@ -404,7 +404,7 @@ void ktest_path_permission(void)
 	KASSERT_EQ((unsigned)(st.st_mode & 0777), 0600U);
 	process_get_current()->euid = 1000;
 	process_get_current()->egid = 1000;
-	KASSERT_EQ(sys_open("/dev/kmsg", O_RDONLY, 0), -EACCES);
+	KASSERT_EQ(sys_open("/dev/kmsg", O_WRONLY, 0), -EACCES);
 	KASSERT_EQ(sys_open(fifo_path, O_RDONLY | O_NONBLOCK, 0), -EACCES);
 
 	fd = sys_open("/proc/self/environ", O_RDONLY, 0);

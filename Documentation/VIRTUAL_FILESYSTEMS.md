@@ -209,7 +209,7 @@ listed.
 
 - `/dev/null`, `/dev/zero`
 - `/dev/console`, `/dev/tty`
-- `/dev/kmsg` — same event backend as `/proc/kmsg` on read; writes → `klog_info("USER", …)`
+- `/dev/kmsg` — one record per read, as Linux (see [`KLOG.md`](KLOG.md)); writes add a record with their `<N>` priority
 - `/dev/disk`
 - `/dev/net`
 - `/dev/audio`
