@@ -1232,6 +1232,67 @@ int smp_open_against_mknod(void)
 }
 
 /*
+ * Input devices are created and destroyed while others open, read and ask
+ * their event nodes: an open finds the device, the next one, or none.
+ */
+static int input_round(int worker, int round)
+{
+	struct { unsigned short id[4]; char name[80]; unsigned int ff; } setup;
+	struct { long sec, usec; unsigned short type, code; int value; } ev[2];
+	char path[] = "/dev/input/event0";
+	char name[80];
+	long fd;
+	long r;
+
+	rt_fill(&setup, 0, sizeof(setup));
+	rt_fill(ev, 0, sizeof(ev));
+	if (worker % 2 == 0)
+	{
+		rt_copy(setup.name, "storm button", sizeof("storm button"));
+		ev[0].type = 1;
+		ev[0].code = 0x100;
+		ev[0].value = 1;
+		fd = S3(SYS_openat, AT_FDCWD, "/dev/uinput", O_RDWR);
+		if (fd < 0)
+			return 70;
+		if (S3(SYS_ioctl, fd, 0x40045564UL, 1) != 0 ||
+		    S3(SYS_ioctl, fd, 0x40045565UL, 0x100) != 0 ||
+		    S3(SYS_ioctl, fd, 0x405c5503UL, &setup) != 0 ||
+		    S3(SYS_ioctl, fd, 0x5501UL, 0) != 0)
+			return 71;
+		if (S3(SYS_write, fd, ev, sizeof(ev)) != sizeof(ev))
+			return 72;
+		return S1(SYS_close, fd) == 0 ? 0 : 73;
+	}
+	path[sizeof(path) - 2] = (char)('0' + (round + worker) % 8);
+	fd = S3(SYS_openat, AT_FDCWD, path, O_RDWR | O_NONBLOCK);
+	if (fd == -ENOENT || fd == -ENODEV || fd == -ENXIO)
+		return 0;
+	if (fd < 0)
+		return 74;
+	r = S3(SYS_ioctl, fd, 0x80504506UL, name);
+	if (r < 0 && r != -ENODEV)
+		return 75;
+	r = S3(SYS_read, fd, ev, sizeof(ev));
+	if (r < 0 && r != -ENODEV && r != -EAGAIN)
+		return 76;
+	return S1(SYS_close, fd) == 0 ? 0 : 77;
+}
+
+int smp_input_devices_come_and_go(void)
+{
+	long fd;
+
+	(void)S3(SYS_mkdirat, AT_FDCWD, "/dev", 0755);
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	fd = S3(SYS_openat, AT_FDCWD, "/dev/uinput", O_RDWR);
+	if (fd < 0)
+		return CONF_TCONF;
+	EXPECT(S1(SYS_close, fd), 0);
+	return storm_run(input_round);
+}
+
+/*
  * Some threads map a file and others read what /proc shows of that same
  * address space. The mapping reads the file, the report reads the mappings:
  * neither may wait for the other.

@@ -22,10 +22,12 @@
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/io_async.h>
 #include <ir0/kbd.h>
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
+#include <ir0/sched.h>
 #include <ir0/spinlock.h>
 #include <ir0/types.h>
 #include <config.h>
@@ -40,6 +42,8 @@
 #define EVDEV_EVENTS0_ID	16u
 /* EVDEV_MIN_BUFFER_SIZE: a power of two. */
 #define EVDEV_BUFFER_SIZE	64u
+/* Events a read copies out at a time. */
+#define EVDEV_BATCH	16
 
 #define EVDEV_CLK_REAL	0
 #define EVDEV_CLK_MONO	1
@@ -72,8 +76,6 @@ struct evdev_client
 
 struct evdev
 {
-	devfs_node_t node;
-	char name[16];
 	struct input_handle handle;
 	struct evdev_client *clients;
 	struct evdev_client *grab;
@@ -93,6 +95,13 @@ struct evdev
 static ir0_spinlock_t evdev_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct evdev *evdev_table[EVDEV_MINORS];
 static struct evdev evdev_mux;
+/*
+ * The nodes outlive the devices: an open() that found one just before its
+ * device left looks evdev_table up, and finds nobody or the next device.
+ */
+static devfs_node_t evdev_nodes[EVDEV_MINORS];
+static char evdev_names[EVDEV_MINORS][16];
+static devfs_node_t evdev_mux_node;
 static int events0_readers;
 /*
  * Packets queued since the last evdev_wake(): one bit per minor, and the
@@ -100,8 +109,6 @@ static int events0_readers;
  */
 static uint32_t evdev_notify_minors;
 static int evdev_notify_mux;
-
-static const struct devfs_file_ops evdev_fops;
 
 static void evdev_put(struct evdev *evdev)
 {
@@ -258,7 +265,7 @@ static void evdev_event(struct input_handle *handle, unsigned int type,
 }
 
 /*
- * Input core deferred(): the core lock is dropped, interrupts masked.
+ * Input core deferred(): the core lock is dropped.
  * evdev_pass_values() on SYN_REPORT: wake pollers and send SIGIO
  * (kill_fasync), which takes the process registry, an outer lock of the
  * input core's.
@@ -307,6 +314,7 @@ static int evdev_connect(struct input_handler *handler, struct input_dev *dev)
 	{
 		return -ENOMEM;
 	}
+	evdev->refs = 1;
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	for (minor = 0; minor < EVDEV_MINORS; minor++)
 	{
@@ -323,33 +331,31 @@ static int evdev_connect(struct input_handler *handler, struct input_dev *dev)
 		return -ENFILE;
 	}
 
+	/* Nobody uses the entry until it exists. */
 	evdev->minor = minor;
-	evdev->exist = 1;
-	evdev->refs = 1;
-	snprintf(evdev->name, sizeof(evdev->name), "input/event%d", minor);
-	evdev->node.entry.name = evdev->name;
-	evdev->node.entry.mode = 0660;
-	evdev->node.entry.device_id = EVDEV_DEVICE_ID_BASE + (uint32_t)minor;
-	evdev->node.entry.rdev = IR0_MKDEV(EVDEV_INPUT_MAJOR,
-					   EVDEV_MINOR_BASE + minor);
-	evdev->node.entry.driver_data = evdev;
-	evdev->node.fops = &evdev_fops;
 	evdev->handle.private = evdev;
-	evdev->handle.name = evdev->name;
+	evdev->handle.name = evdev_names[minor];
 	evdev->handle.dev = dev;
 	evdev->handle.handler = handler;
-
-	if (input_register_handle(&evdev->handle) != 0 ||
-	    devfs_register_node(&evdev->node) != 0)
+	if (input_register_handle(&evdev->handle) != 0)
 	{
-		input_unregister_handle(&evdev->handle);
-		flags = ir0_spin_lock_irqsave(&evdev_lock);
-		evdev_table[minor] = NULL;
-		ir0_spin_unlock_irqrestore(&evdev_lock, flags);
-		kfree(evdev);
-		return -ENOMEM;
+		goto fail;
 	}
-	return 0;
+	flags = ir0_spin_lock_irqsave(&evdev_lock);
+	evdev->exist = 1;
+	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
+	if (devfs_register_node(&evdev_nodes[minor]) == 0)
+	{
+		return 0;
+	}
+	input_unregister_handle(&evdev->handle);
+fail:
+	flags = ir0_spin_lock_irqsave(&evdev_lock);
+	evdev->exist = 0;
+	evdev_table[minor] = NULL;
+	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
+	evdev_put(evdev);
+	return -ENOMEM;
 }
 
 static void evdev_disconnect(struct input_handle *handle)
@@ -357,7 +363,7 @@ static void evdev_disconnect(struct input_handle *handle)
 	struct evdev *evdev = handle->private;
 	unsigned long flags;
 
-	devfs_unregister_node(&evdev->node);
+	devfs_unregister_node(&evdev_nodes[evdev->minor]);
 	input_unregister_handle(handle);
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	evdev->exist = 0;
@@ -377,32 +383,29 @@ static struct input_handler evdev_handler = {
 	.deferred = evdev_wake,
 };
 
-static int evdev_open(devfs_node_t *node, int flags, void **priv)
+static int evdev_open(struct file *f)
 {
-	struct evdev *evdev = node->entry.driver_data;
-	struct evdev_client *c;
-	unsigned long irq_flags;
+	struct evdev_client *c = kmalloc(sizeof(*c));
+	struct evdev *evdev;
+	unsigned long flags;
 	int ret = 0;
 
-	(void)flags;
-	if (!evdev)
-	{
-		return -ENODEV;
-	}
-	c = kmalloc(sizeof(*c));
 	if (!c)
 	{
 		return -ENOMEM;
 	}
-	c->evdev = evdev;
 	c->clk_type = EVDEV_CLK_REAL;
-	irq_flags = ir0_spin_lock_irqsave(&evdev_lock);
-	if (!evdev->exist)
+	flags = ir0_spin_lock_irqsave(&evdev_lock);
+	evdev = f->dev_node == &evdev_mux_node
+			? &evdev_mux
+			: evdev_table[f->dev_node - evdev_nodes];
+	if (!evdev || !evdev->exist)
 	{
 		ret = -ENODEV;
 	}
 	else
 	{
+		c->evdev = evdev;
 		c->next = evdev->clients;
 		evdev->clients = c;
 		evdev->refs++;
@@ -411,13 +414,13 @@ static int evdev_open(devfs_node_t *node, int flags, void **priv)
 			events0_readers++;
 		}
 	}
-	ir0_spin_unlock_irqrestore(&evdev_lock, irq_flags);
+	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	if (ret)
 	{
 		kfree(c);
 		return ret;
 	}
-	*priv = c;
+	f->private_data = c;
 	return 0;
 }
 
@@ -478,19 +481,14 @@ static int evdev_grab(struct evdev_client *c)
 	return ret;
 }
 
-static void evdev_release(void *priv)
+static void evdev_release(struct file *f)
 {
-	struct evdev_client *c = priv;
-	struct evdev *evdev;
+	struct evdev_client *c = f->private_data;
+	struct evdev *evdev = c->evdev;
 	struct evdev_client **pp;
 	unsigned long flags;
 	int mux_idle = 0;
 
-	if (!c)
-	{
-		return;
-	}
-	evdev = c->evdev;
 	(void)evdev_ungrab(c);
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	for (pp = &evdev->clients; *pp; pp = &(*pp)->next)
@@ -519,90 +517,131 @@ static void evdev_release(void *priv)
 	evdev_put(evdev);
 }
 
-static int evdev_poll(void *priv)
+/* evdev_poll(): a device that left is a hangup. */
+static unsigned int evdev_poll(struct file *f)
 {
-	struct evdev_client *c = priv;
+	struct evdev_client *c = f->private_data;
 	unsigned long flags;
-	int ready;
+	unsigned int mask;
 
-	if (!c)
-	{
-		return 0;
-	}
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
-	ready = !c->evdev->exist || c->revoked || c->packet_head != c->tail;
+	mask = c->evdev->exist && !c->revoked ? POLL_WRITABLE
+					      : POLLHUP | POLLERR;
+	if (c->packet_head != c->tail)
+	{
+		mask |= POLL_READABLE;
+	}
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
-	return ready;
+	return mask;
 }
 
-/* evdev_read(): whole events of complete packets only. */
-static int64_t evdev_read(void *priv, void *buf, size_t count, int nonblock)
+/* At most @max events of complete packets; -ENODEV when the device left. */
+static int client_fetch(struct evdev_client *c, struct input_event *out,
+			size_t max)
 {
-	struct evdev_client *c = priv;
-	struct input_event *out = buf;
 	unsigned long flags;
-	size_t n = 0;
-	size_t max = count / sizeof(struct input_event);
-	int64_t ret;
+	int n = 0;
 
-	if (!c)
-	{
-		return -EBADF;
-	}
-	if (count != 0 && count < sizeof(struct input_event))
-	{
-		return -EINVAL;
-	}
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	if (!c->evdev->exist || c->revoked)
 	{
-		ret = -ENODEV;
+		n = -ENODEV;
 	}
-	else if (c->packet_head == c->tail)
+	while (n >= 0 && (size_t)n < max && c->packet_head != c->tail)
 	{
-		ret = (count == 0 && !nonblock) ? 0 : -EAGAIN;
-	}
-	else
-	{
-		while (n < max && c->packet_head != c->tail)
-		{
-			out[n++] = c->buffer[c->tail];
-			c->tail = (c->tail + 1u) & (EVDEV_BUFFER_SIZE - 1u);
-		}
-		ret = (int64_t)(n * sizeof(struct input_event));
+		out[n++] = c->buffer[c->tail];
+		c->tail = (c->tail + 1u) & (EVDEV_BUFFER_SIZE - 1u);
 	}
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
-	return ret;
+	return n;
+}
+
+/* evdev_read(): whole events of complete packets only. */
+static int64_t evdev_read(struct file *f, void *buf, size_t count)
+{
+	struct evdev_client *c = f->private_data;
+	struct input_event ev[EVDEV_BATCH];
+	size_t left = count / sizeof(ev[0]);
+	size_t done = 0;
+	int64_t ret;
+	int n;
+
+	if (count != 0 && count < sizeof(ev[0]))
+	{
+		return -EINVAL;
+	}
+	for (;;)
+	{
+		n = client_fetch(c, ev, left < EVDEV_BATCH ? left : EVDEV_BATCH);
+		if (n < 0)
+		{
+			return done ? (int64_t)done : n;
+		}
+		if (n > 0)
+		{
+			if (copy_to_user((char *)buf + done, ev,
+					 (size_t)n * sizeof(ev[0])) != 0)
+			{
+				return -EFAULT;
+			}
+			done += (size_t)n * sizeof(ev[0]);
+			left -= (size_t)n;
+			if (left && n == EVDEV_BATCH)
+			{
+				continue;
+			}
+		}
+		if (done)
+		{
+			return (int64_t)done;
+		}
+		if (file_nonblock(f) && !(evdev_poll(f) & POLLIN))
+		{
+			return -EAGAIN;
+		}
+		if (count == 0)
+		{
+			return 0;
+		}
+		ret = file_wait_event(f, POLLIN | POLLHUP, 0);
+		if (ret < 0)
+		{
+			return ret;
+		}
+	}
 }
 
 /* The device behind the mux that can take @type: first registered match. */
 static struct evdev *mux_target(unsigned int type);
 
 /* evdev_write(): each whole event is injected into the device. */
-static int64_t evdev_write(void *priv, const void *buf, size_t count)
+static int64_t evdev_write(struct file *f, const void *buf, size_t count)
 {
-	struct evdev_client *c = priv;
+	struct evdev_client *c = f->private_data;
 	const struct input_event *in = buf;
-	size_t i;
+	struct input_event ev;
+	size_t done = 0;
 
-	if (!c)
-	{
-		return -EBADF;
-	}
-	if (count != 0 && count < sizeof(struct input_event))
+	if (c->evdev->is_mux || (count != 0 && count < sizeof(ev)))
 	{
 		return -EINVAL;
 	}
-	if (!c->evdev->exist || c->revoked || c->evdev->is_mux)
+	if (evdev_poll(f) & POLLHUP)
 	{
-		return c->evdev->is_mux ? -EINVAL : -ENODEV;
+		return -ENODEV;
 	}
-	for (i = 0; i < count / sizeof(struct input_event); i++)
+	while (done + sizeof(ev) <= count)
 	{
-		input_inject_event(&c->evdev->handle, in[i].type, in[i].code,
-				   in[i].value);
+		if (copy_from_user(&ev, in++, sizeof(ev)) != 0)
+		{
+			return done ? (int64_t)done : -EFAULT;
+		}
+		input_inject_event(&c->evdev->handle, ev.type, ev.code,
+				   ev.value);
+		done += sizeof(ev);
+		cond_resched();
 	}
-	return (int64_t)(i * sizeof(struct input_event));
+	return (int64_t)done;
 }
 
 /* A copy of what one ioctl needs, taken under the input lock. */
@@ -1063,21 +1102,17 @@ static int64_t evdev_legacy_ioctl(struct evdev_client *c, uint64_t request,
 #define EVIOC_MASK_SIZE(nr) ((nr) & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT))
 
 /* evdev_do_ioctl(): anything it does not know is -EINVAL. */
-static int64_t evdev_ioctl(void *priv, uint64_t request, void *arg)
+static int64_t evdev_ioctl(struct file *f, uint32_t request, void *arg)
 {
-	struct evdev_client *c = priv;
+	struct evdev_client *c = f->private_data;
 	struct evdev_query q;
-	unsigned int cmd = (unsigned int)request;
+	unsigned int cmd = request;
 	unsigned int size = _IOC_SIZE(cmd);
 	unsigned int nr = _IOC_NR(cmd);
 	int value;
 	int64_t ret;
 
-	if (!c)
-	{
-		return -EBADF;
-	}
-	if (!c->evdev->exist || c->revoked)
+	if (evdev_poll(f) & POLLHUP)
 	{
 		return -ENODEV;
 	}
@@ -1237,13 +1272,16 @@ static int64_t evdev_ioctl(void *priv, uint64_t request, void *arg)
 	return -EINVAL;
 }
 
-static const struct devfs_file_ops evdev_fops = {
+static const struct file_operations evdev_fops = {
+	.type = FILE_DEVFS,
+	.unlocked = true,
+	.name = "evdev",
 	.open = evdev_open,
-	.release = evdev_release,
 	.read = evdev_read,
 	.write = evdev_write,
-	.ioctl = evdev_ioctl,
 	.poll = evdev_poll,
+	.ioctl = evdev_ioctl,
+	.release = evdev_release,
 };
 
 int input_events_readers_active(void)
@@ -1253,15 +1291,29 @@ int input_events_readers_active(void)
 
 int evdev_init(void)
 {
+	int i;
+
+	for (i = 0; i < EVDEV_MINORS; i++)
+	{
+		devfs_node_t *node = &evdev_nodes[i];
+
+		snprintf(evdev_names[i], sizeof(evdev_names[i]),
+			 "input/event%d", i);
+		node->entry.name = evdev_names[i];
+		node->entry.mode = 0660;
+		node->entry.device_id = EVDEV_DEVICE_ID_BASE + (uint32_t)i;
+		node->entry.rdev = IR0_MKDEV(EVDEV_INPUT_MAJOR,
+					     EVDEV_MINOR_BASE + i);
+		node->file_ops = &evdev_fops;
+	}
 	evdev_mux.is_mux = 1;
 	evdev_mux.exist = 1;
 	evdev_mux.refs = 1;
-	evdev_mux.node.entry.name = "events0";
-	evdev_mux.node.entry.mode = 0660;
-	evdev_mux.node.entry.device_id = EVDEV_EVENTS0_ID;
-	evdev_mux.node.entry.driver_data = &evdev_mux;
-	evdev_mux.node.fops = &evdev_fops;
-	if (devfs_register_node(&evdev_mux.node) != 0)
+	evdev_mux_node.entry.name = "events0";
+	evdev_mux_node.entry.mode = 0660;
+	evdev_mux_node.entry.device_id = EVDEV_EVENTS0_ID;
+	evdev_mux_node.file_ops = &evdev_fops;
+	if (devfs_register_node(&evdev_mux_node) != 0)
 	{
 		return -ENOMEM;
 	}

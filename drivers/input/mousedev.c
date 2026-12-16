@@ -16,8 +16,10 @@
  */
 
 #include <ir0/input.h>
+#include <ir0/copy_user.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/io_async.h>
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
@@ -136,7 +138,7 @@ static void mousedev_event(struct input_handle *handle, unsigned int type,
 }
 
 /*
- * Input core deferred(): the core lock is dropped, interrupts masked.
+ * Input core deferred(): the core lock is dropped.
  * mousedev_notify_readers(): wake pollers and send SIGIO (kill_fasync),
  * which takes the process registry, an outer lock of the input core's.
  */
@@ -195,27 +197,24 @@ static struct input_handler mousedev_handler = {
 	.deferred = mousedev_wake,
 };
 
-static int mousedev_open(devfs_node_t *node, int flags, void **priv)
+static int mousedev_open(struct file *f)
 {
-	struct mousedev_client *c;
-	unsigned long irq_flags;
+	struct mousedev_client *c = kmalloc(sizeof(*c));
+	unsigned long flags;
 
-	(void)node;
-	(void)flags;
-	c = kmalloc(sizeof(*c));
 	if (!c)
 		return -ENOMEM;
-	irq_flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	f->private_data = c;
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
 	c->next = mousedev_clients;
 	mousedev_clients = c;
-	ir0_spin_unlock_irqrestore(&mousedev_lock, irq_flags);
-	*priv = c;
+	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
 	return 0;
 }
 
-static void mousedev_release(void *priv)
+static void mousedev_release(struct file *f)
 {
-	struct mousedev_client *c = priv;
+	struct mousedev_client *c = f->private_data;
 	struct mousedev_client **pp;
 	unsigned long flags;
 
@@ -248,21 +247,33 @@ static void mousedev_next_packet(struct mousedev_client *c)
 	c->tail = (c->tail + 1u) % MOUSEDEV_PACKETS;
 }
 
-static int64_t mousedev_read(void *priv, void *buf, size_t count, int nonblock)
+/* What is left of the packet being read, and of one packet at most. */
+static int64_t mousedev_read(struct file *f, void *buf, size_t count)
 {
-	struct mousedev_client *c = priv;
-	uint8_t *out = buf;
+	struct mousedev_client *c = f->private_data;
+	uint8_t out[sizeof(c->ps2)];
 	unsigned long flags;
 	size_t n = 0;
+	int64_t ret;
 
-	(void)nonblock;
-	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	if (c->pos == c->bufsiz && c->head != c->tail)
-		mousedev_next_packet(c);
-	while (n < count && c->pos < c->bufsiz)
-		out[n++] = c->ps2[c->pos++];
-	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
-	return n ? (int64_t)n : -EAGAIN;
+	if (count == 0)
+		return 0;
+	for (;;)
+	{
+		flags = ir0_spin_lock_irqsave(&mousedev_lock);
+		if (c->pos == c->bufsiz && c->head != c->tail)
+			mousedev_next_packet(c);
+		while (n < count && c->pos < c->bufsiz)
+			out[n++] = c->ps2[c->pos++];
+		ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+		if (n)
+			return copy_to_user(buf, out, n) ? -EFAULT : (int64_t)n;
+		if (file_nonblock(f))
+			return -EAGAIN;
+		ret = file_wait_event(f, POLLIN, 0);
+		if (ret < 0)
+			return ret;
+	}
 }
 
 /*
@@ -270,44 +281,48 @@ static int64_t mousedev_read(void *priv, void *buf, size_t count, int nonblock)
  * reading packets. The handlers own the devices; the commands are taken
  * and nothing is forwarded, so no ACK/ID bytes enter the packet stream.
  */
-static int64_t mousedev_write(void *priv, const void *buf, size_t count)
+static int64_t mousedev_write(struct file *f, const void *buf, size_t count)
 {
-	(void)priv;
+	(void)f;
 	(void)buf;
 	return (int64_t)count;
 }
 
-static int mousedev_poll(void *priv)
+static unsigned int mousedev_poll(struct file *f)
 {
-	struct mousedev_client *c = priv;
+	struct mousedev_client *c = f->private_data;
 	unsigned long flags;
 	int ready;
 
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
 	ready = c->pos < c->bufsiz || c->head != c->tail;
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
-	return ready;
+	return POLL_WRITABLE | (ready ? POLL_READABLE : 0);
 }
 
-static const struct devfs_file_ops mousedev_fops = {
+static const struct file_operations mousedev_fops = {
+	.type = FILE_DEVFS,
+	.unlocked = true,
+	.name = "mousedev",
 	.open = mousedev_open,
-	.release = mousedev_release,
 	.read = mousedev_read,
 	.write = mousedev_write,
 	.poll = mousedev_poll,
+	.llseek = noop_llseek,
+	.release = mousedev_release,
 };
 
 static devfs_node_t mousedev_node = {
 	.entry = { .name = "input/mice", .mode = 0660,
 		   .device_id = MOUSEDEV_DEVICE_ID,
 		   .rdev = IR0_MKDEV(MOUSEDEV_MAJOR, MOUSEDEV_MIX) },
-	.fops = &mousedev_fops,
+	.file_ops = &mousedev_fops,
 };
 
 static devfs_node_t mousedev_legacy_node = {
 	.entry = { .name = "mouse", .mode = 0660,
 		   .device_id = MOUSEDEV_LEGACY_ID },
-	.fops = &mousedev_fops,
+	.file_ops = &mousedev_fops,
 };
 
 int mousedev_init(void)

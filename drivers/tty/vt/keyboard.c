@@ -30,6 +30,7 @@
 #include <linux/kd.h>
 
 #define KBD_RING_SIZE 256
+#define KBD_FLIP_SIZE 64
 
 /* The raw queue between the receive interrupt and read(2) on any CPU. */
 static ir0_spinlock_t kbd_ring_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
@@ -44,10 +45,10 @@ static volatile int kbd_tail;
  * and VQUIT signal (send_signal_pgrp takes process_registry, an outer
  * lock). kbd_lock guards it.
  */
-#define KBD_FLIP_SIZE 64
 static char kbd_flip[KBD_FLIP_SIZE];
 static unsigned int kbd_flip_head;
 static unsigned int kbd_flip_tail;
+static int kbd_pushing;	/* kbd_push() runs on some CPU */
 
 /* Guards kbd_mods and kbd_mode. Taken inside the input core lock. */
 static ir0_spinlock_t kbd_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
@@ -99,6 +100,7 @@ static void kbd_flip_put(char c)
 	kbd_flip_head = next;
 }
 
+/* The next byte for kbd_push(), or the end of its turn. */
 static int kbd_flip_get(char *c)
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&kbd_lock);
@@ -109,16 +111,31 @@ static int kbd_flip_get(char *c)
 		*c = kbd_flip[kbd_flip_tail];
 		kbd_flip_tail = (kbd_flip_tail + 1) % KBD_FLIP_SIZE;
 	}
+	else
+	{
+		kbd_pushing = 0;
+	}
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
 	return some;
 }
 
-/* Input core deferred(): the core lock is dropped, interrupts masked. */
+/*
+ * Input core deferred(): the core lock is dropped. One CPU pushes at a time,
+ * so the bytes arrive in order; it also takes what others add meanwhile.
+ */
 static void kbd_push(struct input_handler *handler)
 {
+	unsigned long flags;
+	int busy;
 	char c;
 
 	(void)handler;
+	flags = ir0_spin_lock_irqsave(&kbd_lock);
+	busy = kbd_pushing;
+	kbd_pushing = 1;
+	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
+	if (busy)
+		return;
 	while (kbd_flip_get(&c))
 		kbd_queue(c);
 }
@@ -135,12 +152,14 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	unsigned long flags;
 	size_t n = 0;
 	size_t i;
+	int raw;
 
 	(void)handle;
 	if (type != EV_KEY)
 		return;
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
-	if (kbd_mode == K_MEDIUMRAW)
+	raw = kbd_mode == K_MEDIUMRAW;
+	if (raw)
 	{
 		/* K_MEDIUMRAW: one byte, the keycode with bit 7 on release. */
 		if (code < 128)
@@ -157,7 +176,7 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	 * Legacy /dev/events0 contract: while it has readers translated keys
 	 * reach them only, not the console as well.
 	 */
-	if (kbd_mode != K_MEDIUMRAW && input_events_readers_active())
+	if (!raw && input_events_readers_active())
 	{
 		static unsigned int suppressed;
 

@@ -598,6 +598,78 @@ int fs_dev_block(void)
 	return CONF_PASS;
 }
 
+/*
+ * A uinput device with one button: what is written to it is read from its
+ * event node, and once it is destroyed the node's reader is hung up.
+ */
+int fs_dev_input(void)
+{
+	struct { unsigned short id[4]; char name[80]; unsigned int ff; } setup;
+	struct { long sec, usec; unsigned short type, code; int value; } ev[2];
+	struct timespec now = { 0, 0 };
+	struct pollfd pfd;
+	char path[] = "/dev/input/event0";
+	char name[80];
+	long ui;
+	long fd = -1;
+	int i;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	ui = S3(SYS_openat, AT_FDCWD, "/dev/uinput", O_RDWR | O_NONBLOCK);
+	if (ui == -ENOENT || ui == -EACCES)
+		return CONF_TCONF;
+	CHECK(ui >= 0);
+	rt_fill(&setup, 0, sizeof(setup));
+	rt_fill(ev, 0, sizeof(ev));
+	rt_copy(setup.name, "conf button", sizeof("conf button"));
+	EXPECT_ERR(S3(SYS_write, ui, ev, sizeof(ev)), EINVAL);
+	EXPECT(S3(SYS_ioctl, ui, 0x40045564UL, 1), 0);	/* UI_SET_EVBIT */
+	EXPECT(S3(SYS_ioctl, ui, 0x40045565UL, 0x100), 0); /* BTN_0 */
+	EXPECT(S3(SYS_ioctl, ui, 0x405c5503UL, &setup), 0); /* UI_DEV_SETUP */
+	EXPECT(S3(SYS_ioctl, ui, 0x5501UL, 0), 0);	/* UI_DEV_CREATE */
+	for (i = 0; i < 10 && fd < 0; i++)
+	{
+		path[sizeof(path) - 2] = (char)('0' + i);
+		fd = S3(SYS_openat, AT_FDCWD, path, O_RDWR | O_NONBLOCK);
+		if (fd < 0)
+			continue;
+		rt_fill(name, 0, sizeof(name));
+		(void)S3(SYS_ioctl, fd, 0x80504506UL, name); /* EVIOCGNAME */
+		if (rt_memeq(name, "conf button", 12))
+			break;
+		S1(SYS_close, fd);
+		fd = -1;
+	}
+	CHECK(fd >= 0);
+	pfd.fd = (int)fd;
+	pfd.events = POLLIN | POLLOUT;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &now, 0, 0), 1);
+	EXPECT(pfd.revents, POLLOUT);
+	EXPECT_ERR(S3(SYS_read, fd, ev, sizeof(ev)), EAGAIN);
+	EXPECT_ERR(S3(SYS_read, fd, ev, 8), EINVAL);
+	ev[0].type = 1;
+	ev[0].code = 0x100;
+	ev[0].value = 1;
+	EXPECT(S3(SYS_write, ui, ev, sizeof(ev)), sizeof(ev));
+	rt_fill(ev, 0, sizeof(ev));
+	EXPECT(S3(SYS_read, fd, ev, sizeof(ev)), sizeof(ev));
+	EXPECT(ev[0].code, 0x100);
+	EXPECT(ev[0].value, 1);
+	CHECK(ev[0].sec > 0 || ev[0].usec > 0);
+	EXPECT_ERR(S3(SYS_lseek, fd, 0, SEEK_SET), ESPIPE);
+
+	EXPECT(S3(SYS_ioctl, ui, 0x5502UL, 0), 0);	/* UI_DEV_DESTROY */
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &now, 0, 0), 1);
+	EXPECT(pfd.revents, POLLHUP | POLLERR);
+	EXPECT_ERR(S3(SYS_read, fd, ev, sizeof(ev)), ENODEV);
+	EXPECT_ERR(S3(SYS_write, fd, ev, sizeof(ev)), ENODEV);
+	EXPECT_ERR(S3(SYS_openat, AT_FDCWD, path, O_RDONLY), ENOENT);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, ui), 0);
+	return CONF_PASS;
+}
+
 /* /dev/ipc took user pointers without a check, on a node of mode 0666. */
 int fs_dev_only_linux_devices(void)
 {

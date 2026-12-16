@@ -18,6 +18,7 @@
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/mutex.h>
 #include <ir0/spinlock.h>
 #include <string.h>
 
@@ -29,6 +30,11 @@
 static ir0_spinlock_t input_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 static struct input_dev *input_dev_list;
 static struct input_handler *input_handler_list;
+/*
+ * One registration at a time (Linux input_mutex): connect() and
+ * disconnect() may sleep, and walk lists that only this lock changes.
+ */
+static DEFINE_MUTEX(input_mutex);
 
 /* Handlers with deferred work, at most (kbd, mousedev, evdev today). */
 #define INPUT_DEFERRED_MAX 4
@@ -195,19 +201,12 @@ static size_t take_deferred(struct input_handler **run)
 /* No input lock held: the deferred work may take outer locks. */
 static void run_deferred(struct input_handler **run, size_t n)
 {
-	unsigned long flags;
 	size_t i;
 
-	if (n == 0)
-	{
-		return;
-	}
-	flags = irq_save();
 	for (i = 0; i < n; i++)
 	{
 		run[i]->deferred(run[i]);
 	}
-	irq_restore(flags);
 }
 
 void input_event(struct input_dev *dev, unsigned int type,
@@ -380,6 +379,7 @@ int input_register_device(struct input_dev *dev)
 	__set_bit(EV_SYN, dev->evbit);
 	__clear_bit(KEY_RESERVED, dev->keybit);
 
+	mutex_lock(&input_mutex);
 	flags = ir0_spin_lock_irqsave(&input_lock);
 	dev->registered = 1;
 	dev->next = input_dev_list;
@@ -390,6 +390,7 @@ int input_register_device(struct input_dev *dev)
 	{
 		(void)handler->connect(handler, dev);
 	}
+	mutex_unlock(&input_mutex);
 	return 0;
 }
 
@@ -402,6 +403,7 @@ void input_unregister_device(struct input_dev *dev)
 	{
 		return;
 	}
+	mutex_lock(&input_mutex);
 	flags = ir0_spin_lock_irqsave(&input_lock);
 	dev->registered = 0;
 	dev->grab = NULL;
@@ -426,6 +428,7 @@ void input_unregister_device(struct input_dev *dev)
 			input_unregister_handle(h);
 		}
 	}
+	mutex_unlock(&input_mutex);
 	kfree(dev->absinfo);
 	kfree(dev);
 }
@@ -440,6 +443,7 @@ int input_register_handler(struct input_handler *handler)
 	{
 		return -EINVAL;
 	}
+	mutex_lock(&input_mutex);
 	flags = ir0_spin_lock_irqsave(&input_lock);
 	handler->deferred_pending = 0;
 	handler->next = input_handler_list;
@@ -450,5 +454,6 @@ int input_register_handler(struct input_handler *handler)
 	{
 		(void)handler->connect(handler, dev);
 	}
+	mutex_unlock(&input_mutex);
 	return 0;
 }

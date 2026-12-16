@@ -18,8 +18,11 @@
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
-#include <ir0/spinlock.h>
+#include <ir0/mutex.h>
+#include <ir0/poll.h>
+#include <ir0/sched.h>
 #include <ir0/types.h>
 #include <linux/uinput.h>
 #include <string.h>
@@ -38,30 +41,28 @@ enum uinput_state
 
 struct uinput_device
 {
+	struct mutex lock;	/* everything below */
 	struct input_dev *dev;
 	enum uinput_state state;
 	char name[UINPUT_MAX_NAME_SIZE];
 	char phys[UINPUT_PHYS_MAX];
 };
 
-/* Guards the refcount of every uinput_device. */
-
-static int uinput_open(devfs_node_t *node, int flags, void **priv)
+static int uinput_open(struct file *f)
 {
-	struct uinput_device *udev;
+	struct uinput_device *udev = kmalloc(sizeof(*udev));
 
-	(void)node;
-	(void)flags;
-	udev = kmalloc(sizeof(*udev));
 	if (!udev)
 	{
 		return -ENOMEM;
 	}
+	mutex_init(&udev->lock);
 	udev->state = UIST_NEW_DEVICE;
-	*priv = udev;
+	f->private_data = udev;
 	return 0;
 }
 
+/* udev->lock held, or the last user of @udev. */
 static void uinput_destroy_device(struct uinput_device *udev)
 {
 	if (udev->dev && udev->state == UIST_CREATED)
@@ -77,62 +78,88 @@ static void uinput_destroy_device(struct uinput_device *udev)
 	udev->state = UIST_NEW_DEVICE;
 }
 
-static void uinput_release(void *priv)
+static void uinput_release(struct file *f)
 {
-	struct uinput_device *udev = priv;
+	struct uinput_device *udev = f->private_data;
 
 	uinput_destroy_device(udev);
 	kfree(udev);
 }
 
 /* No device output (LEDs, force feedback) is forwarded: nothing to read. */
-static int64_t uinput_read(void *priv, void *buf, size_t count, int nonblock)
+static int64_t uinput_read(struct file *f, void *buf, size_t count)
 {
-	struct uinput_device *udev = priv;
+	struct uinput_device *udev = f->private_data;
+	int64_t ret;
+	int created;
 
 	(void)buf;
-	(void)nonblock;
-	if (udev->state != UIST_CREATED)
-	{
-		return -ENODEV;
-	}
 	if (count != 0 && count < sizeof(struct input_event))
 	{
 		return -EINVAL;
 	}
-	return -EAGAIN;
+	for (;;)
+	{
+		mutex_lock(&udev->lock);
+		created = udev->state == UIST_CREATED;
+		mutex_unlock(&udev->lock);
+		if (!created)
+		{
+			return -ENODEV;
+		}
+		if (file_nonblock(f))
+		{
+			return -EAGAIN;
+		}
+		if (count == 0)
+		{
+			return 0;
+		}
+		ret = file_wait_event(f, POLLIN, 0);
+		if (ret < 0)
+		{
+			return ret;
+		}
+	}
 }
 
-static int uinput_poll(void *priv)
+static unsigned int uinput_poll(struct file *f)
 {
-	(void)priv;
-	return 0;
+	(void)f;
+	return POLL_WRITABLE;
 }
 
 /* uinput_inject_events(); the legacy uinput_user_dev setup is not kept. */
-static int64_t uinput_write(void *priv, const void *buf, size_t count)
+static int64_t uinput_write(struct file *f, const void *buf, size_t count)
 {
-	struct uinput_device *udev = priv;
+	struct uinput_device *udev = f->private_data;
 	const struct input_event *in = buf;
-	size_t i;
+	struct input_event ev;
+	size_t done = 0;
+	int64_t ret = 0;
 
 	if (count == 0)
 	{
 		return 0;
 	}
-	if (udev->state != UIST_CREATED)
+	mutex_lock(&udev->lock);
+	if (udev->state != UIST_CREATED || count < sizeof(ev))
 	{
-		return -EINVAL;
+		ret = -EINVAL;
 	}
-	if (count < sizeof(struct input_event))
+	while (ret == 0 && done + sizeof(ev) <= count)
 	{
-		return -EINVAL;
+		if (copy_from_user(&ev, in++, sizeof(ev)) != 0)
+		{
+			ret = -EFAULT;
+			break;
+		}
+		input_event(udev->dev, ev.type, ev.code, ev.value);
+		done += sizeof(ev);
+		cond_resched();
 	}
-	for (i = 0; i < count / sizeof(struct input_event); i++)
-	{
-		input_event(udev->dev, in[i].type, in[i].code, in[i].value);
-	}
-	return (int64_t)(i * sizeof(struct input_event));
+	mutex_unlock(&udev->lock);
+	return done ? (int64_t)done : ret;
 }
 
 static int uinput_create_device(struct uinput_device *udev)
@@ -197,9 +224,10 @@ static int uinput_set_bit(struct uinput_device *udev, unsigned long *bits,
 	return 0;
 }
 
-static int64_t uinput_ioctl(void *priv, uint64_t request, void *arg)
+/* udev->lock held. */
+static int64_t uinput_do_ioctl(struct uinput_device *udev, uint32_t request,
+			       void *arg)
 {
-	struct uinput_device *udev = priv;
 	struct input_dev *dev;
 	uint64_t bit = (uint64_t)(uintptr_t)arg;
 	unsigned int version = UINPUT_VERSION;
@@ -214,7 +242,7 @@ static int64_t uinput_ioctl(void *priv, uint64_t request, void *arg)
 	}
 	dev = udev->dev;
 
-	switch ((unsigned int)request)
+	switch (request)
 	{
 	case UI_GET_VERSION:
 		return copy_to_user(arg, &version, sizeof(version)) ? -EFAULT : 0;
@@ -266,20 +294,34 @@ static int64_t uinput_ioctl(void *priv, uint64_t request, void *arg)
 	}
 }
 
-static const struct devfs_file_ops uinput_fops = {
+static int64_t uinput_ioctl(struct file *f, uint32_t request, void *arg)
+{
+	struct uinput_device *udev = f->private_data;
+	int64_t ret;
+
+	mutex_lock(&udev->lock);
+	ret = uinput_do_ioctl(udev, request, arg);
+	mutex_unlock(&udev->lock);
+	return ret;
+}
+
+static const struct file_operations uinput_fops = {
+	.type = FILE_DEVFS,
+	.unlocked = true,
+	.name = "uinput",
 	.open = uinput_open,
-	.release = uinput_release,
 	.read = uinput_read,
 	.write = uinput_write,
-	.ioctl = uinput_ioctl,
 	.poll = uinput_poll,
+	.ioctl = uinput_ioctl,
+	.release = uinput_release,
 };
 
 static devfs_node_t uinput_node = {
 	.entry = { .name = "uinput", .mode = 0600,
 		   .device_id = UINPUT_DEVICE_ID,
 		   .rdev = IR0_MKDEV(UINPUT_MISC_MAJOR, UINPUT_MINOR) },
-	.fops = &uinput_fops,
+	.file_ops = &uinput_fops,
 };
 
 int uinput_init(void)
