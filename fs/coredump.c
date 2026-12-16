@@ -30,6 +30,7 @@
 #include <ir0/mman.h>
 #include <ir0/mm_struct.h>
 #include <ir0/open_flags.h>
+#include <ir0/spinlock.h>
 #include <ir0/utimens.h>
 #include <ir0/errno.h>
 #include <fs/vfs.h>
@@ -70,6 +71,7 @@
 
 /* Linux core_pattern default; core_uses_pid stays 0. */
 static char core_pattern[CORENAME_MAX] = "core";
+static ir0_spinlock_t core_pattern_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /* One mapping of the dying task. @file: -1 anonymous, else the image's. */
 struct core_vma
@@ -99,13 +101,23 @@ int sig_kernel_coredump(int sig)
 	       sig == SIGSYS;
 }
 
+static void core_pattern_copy(char *out)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&core_pattern_lock);
+
+	memcpy(out, core_pattern, CORENAME_MAX);
+	ir0_spin_unlock_irqrestore(&core_pattern_lock, flags);
+}
+
 int proc_sys_kernel_core_pattern_read(char *buf, size_t count)
 {
+	char pattern[CORENAME_MAX];
 	int n;
 
 	if (!buf || count == 0)
 		return -EINVAL;
-	n = snprintf(buf, count, "%s\n", core_pattern);
+	core_pattern_copy(pattern);
+	n = snprintf(buf, count, "%s\n", pattern);
 	return (n < 0 || (size_t)n >= count) ? (int)count - 1 : n;
 }
 
@@ -116,6 +128,7 @@ int proc_sys_kernel_core_pattern_read(char *buf, size_t count)
  */
 int proc_sys_kernel_core_pattern_write(const char *buf, size_t count)
 {
+	unsigned long flags;
 	size_t len = 0;
 
 	if (!buf)
@@ -126,17 +139,21 @@ int proc_sys_kernel_core_pattern_write(const char *buf, size_t count)
 		return -EINVAL;
 	if (len > 0 && buf[0] == '|')
 		return -EINVAL;
+	flags = ir0_spin_lock_irqsave(&core_pattern_lock);
 	memcpy(core_pattern, buf, len);
 	core_pattern[len] = '\0';
+	ir0_spin_unlock_irqrestore(&core_pattern_lock, flags);
 	return (int)count;
 }
 
 /* Linux format_corename() for %% %p %P %i %I %u %g %s %t %e. */
 static int core_format_name(char *out, size_t size, const process_t *p, int sig)
 {
-	const char *pat = core_pattern;
+	char pattern[CORENAME_MAX];
+	const char *pat = pattern;
 	size_t len = 0;
 
+	core_pattern_copy(pattern);
 	for (; *pat && len + 1 < size; pat++)
 	{
 		char num[24];

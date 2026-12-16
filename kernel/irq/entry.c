@@ -58,7 +58,13 @@ void irqentry_exit_to_user_mode(void *frame)
 	signal_fill_sigcontext_from_irq_frame(&interrupted, frame);
 	task_load_sigcontext(&p->task, &interrupted);
 	signal_fill_syscall_frame_from_sigcontext(&p->syscall_frame, &interrupted);
+	/*
+	 * A signal may end the task, which frees its address space: this CPU
+	 * has to answer the TLB shootdowns of the others meanwhile.
+	 */
+	enable_interrupts();
 	do_signal(p, &interrupted);
+	disable_interrupts();
 	process_apply_syscall_frame_to_task(&p->task, &p->syscall_frame,
 					    syscall_frame_return(&p->syscall_frame));
 	process_restore_user_task_segments(p);
@@ -77,17 +83,6 @@ void tls_restore_current(void)
 
 	if (p)
 		tls_set_base(process_tls_get(p));
-}
-
-void user_exception_enter(void)
-{
-	lock_kernel();
-}
-
-void user_exception_exit(void *frame)
-{
-	irqentry_exit_to_user_mode(frame);
-	unlock_kernel();
 }
 
 void ret_from_fork_to_user(void)

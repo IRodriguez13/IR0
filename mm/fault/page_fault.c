@@ -14,7 +14,6 @@
 
 #include <ir0/cpu.h>
 #include <ir0/oom.h>
-#include <ir0/smp_lock.h>
 #include <ir0/oops.h>
 #include <ir0/fault.h>
 #include <ir0/signals.h>
@@ -129,8 +128,6 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	 * Linux __alloc_pages_slowpath: reclaim, then at most one kill. 0 means
 	 * a page was freed or another task was chosen: the access runs again.
 	 */
-	if (result != PF_DONE)
-		lock_kernel();
 	if (result == PF_OOM)
 		result = oom_handle_alloc_failure(current, "page fault") == 0 ?
 				 PF_DONE : PF_SEGV;

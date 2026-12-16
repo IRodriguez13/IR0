@@ -449,3 +449,6 @@ vfs_exec_audit_is_active (nothing)
 exec_read_trace_vfs_read_file (nothing)
 exec_read_trace_device_read (nothing)
 process_sighand_note_ignore process_sighand_flush(); SIG_IGN is only in the handler table
+# A user exception is the task's own work: no big lock around its handler.
+user_exception_enter (nothing)
+user_exception_exit irqentry_exit_to_user_mode()

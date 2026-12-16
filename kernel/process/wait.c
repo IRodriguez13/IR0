@@ -50,7 +50,30 @@ static void process_put_released(process_t *list)
 	}
 }
 
-/* An execve(2) that waits for the threads of @dying's group to end. */
+int process_wait_for_threads(process_t *self, uint64_t *flags)
+{
+	const process_t *t;
+
+	/* Blocked before the test: the last thread's end wakes it. */
+	set_current_state(PROCESS_BLOCKED);
+	for (t = process_list; t; t = t->next)
+	{
+		if (t != self && t->tgid == self->tgid &&
+		    (t->task.pid != t->tgid || !process_is_zombie(t)))
+			break;
+	}
+	if (!t)
+	{
+		__set_current_state(PROCESS_RUNNING);
+		return 0;
+	}
+	process_registry_unlock(*flags);
+	schedule();
+	*flags = process_registry_lock();
+	return 1;
+}
+
+/* The execve(2) or core dump that waits for @dying's group to end. */
 static void process_wake_group_exec(const process_t *dying)
 {
 	process_t *t;

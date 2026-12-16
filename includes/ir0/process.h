@@ -89,8 +89,9 @@ struct signal_struct
 	int group_exit_sig;
 	int group_exit_code;
 	/*
-	 * The thread in execve(2) that waits for the others to end (Linux
-	 * group_exec_task). They end alone: no group exit follows from it.
+	 * The thread that waits for the others to end, in execve(2) (Linux
+	 * group_exec_task) or before a core dump. For the first they end
+	 * alone: no group exit follows from it.
 	 */
 	struct process *group_exec_task;
 };
@@ -777,6 +778,14 @@ static inline void task_unlock(process_t *p, unsigned long flags)
 mm_struct_t *get_task_mm(process_t *p);
 files_struct_t *get_files_struct(process_t *p);
 
+/*
+ * Sleep once while other threads of @self's group have not ended (a zombie
+ * leader has); returns whether there were any. signal->group_exec_task is
+ * @self, whom their ends wake. The registry lock, with its @flags, is held
+ * but for the sleep.
+ */
+int process_wait_for_threads(process_t *self, uint64_t *flags);
+
 /* Linux find_get_task_by_vpid(): the task with @pid, referenced, or NULL. */
 process_t *find_get_task_by_vpid(pid_t pid);
 /* The live or dead task with the lowest pid above @pid, referenced, or NULL. */
@@ -1018,7 +1027,7 @@ int process_remove_from_list(process_t *target);
  * walk; 2 MiB huge leaves count as 512 pages each.
  */
 
-/* Page-table walk; @mm must be held alive (mm_get) for the duration of the call. */
+/* Page-table walk; the caller has a reference to @mm and its mmap_lock. */
 uint64_t mm_count_resident_user_pages(const mm_struct_t *mm);
 
 /*

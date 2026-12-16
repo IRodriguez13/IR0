@@ -56,20 +56,6 @@ struct exec_args
 	long used;
 };
 
-/* Threads of @self's group that have not ended, the leader's zombie apart. */
-static int exec_other_threads(const process_t *self)
-{
-	const process_t *t;
-
-	for (t = process_list; t; t = t->next)
-	{
-		if (t != self && t->tgid == self->tgid &&
-		    (t->task.pid != t->tgid || !process_is_zombie(t)))
-			return 1;
-	}
-	return 0;
-}
-
 /*
  * @self, not the leader, takes the place of the ended one: its pid, which
  * the parent waits for, and its age. The leader leaves with the tid that
@@ -112,17 +98,8 @@ int de_thread(process_t *self)
 	}
 	signal->group_exec_task = self;
 	signal_zap_other_threads(self);
-	for (;;)
-	{
-		/* Blocked before the test: the last thread's end wakes it. */
-		set_current_state(PROCESS_BLOCKED);
-		if (!exec_other_threads(self) || signal->group_exit)
-			break;
-		process_registry_unlock(flags);
-		schedule();
-		flags = process_registry_lock();
-	}
-	__set_current_state(PROCESS_RUNNING);
+	while (!signal->group_exit && process_wait_for_threads(self, &flags))
+		;
 	signal->group_exec_task = NULL;
 	if (signal->group_exit)
 	{

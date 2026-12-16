@@ -293,14 +293,10 @@ static void isr_handler64_dispatch(uint64_t vector, uint64_t *stack)
  * interrupted chain already spent, which is how a #DF landed with RSP inside
  * the guard page during heavy 9p traffic. The wrapper measures both: how
  * deep the interrupted code was, and how many interrupts are stacked on top.
- *
- * Interrupt handlers run without the big lock; an exception from user mode
- * is kernel work for the task and takes it.
  */
 void isr_handler64(uint64_t vector, uint64_t *stack)
 {
 	int from_user = is_user_frame(stack);
-	int user_exception;
 
 	/* Spurious, and every vector nothing installed (idt.c): no EOI. */
 	if (vector == SPURIOUS_APIC_VECTOR)
@@ -316,10 +312,6 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 		return;
 	}
 
-	user_exception = from_user && vector < X86_NR_EXCEPTIONS;
-	/* A page fault takes the big lock itself where it needs it. */
-	if (user_exception && vector != X86_TRAP_PF)
-		user_exception_enter();
 	ktm_stack_watch((uint64_t)(uintptr_t)&vector);
 	if (vector < X86_NR_EXCEPTIONS)
 	{
@@ -338,8 +330,6 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 		ktm_irq_nest_exit();
 		(void)cpu_local_irq_leave();
 	}
-	if (user_exception)
-		user_exception_exit(stack);
-	else if (from_user)
+	if (from_user)
 		irqentry_exit_to_user_mode(stack);
 }

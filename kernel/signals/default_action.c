@@ -15,7 +15,6 @@
 #include <ir0/coredump.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
-#include <ir0/smp_lock.h>
 #include <ir0/signals.h>
 
 /*
@@ -61,20 +60,26 @@ void signal_group_kill(process_t *p, int sig)
 	signal_kill_thread(p);
 }
 
-/* The current task ends its group: by @sig, or with @code when it is 0. */
-static void signal_group_exit_current(int sig, int code)
+/*
+ * The current task ends its group: by @sig, or with @code when it is 0.
+ * Returns whether it was the first to.
+ */
+static int signal_group_exit_current(int sig, int code)
 {
 	process_t *self = process_get_current();
 	uint64_t flags = process_registry_lock();
 	const process_t *exec = self->signal->group_exec_task;
+	int first = 0;
 
 	/* Ended by a thread's execve(2): only this thread goes. */
 	if (!exec || exec == self || self->signal->group_exit)
 	{
+		first = !self->signal->group_exit;
 		signal_group_exit_set(self->signal, sig, code);
 		signal_zap_other_threads(self);
 	}
 	process_registry_unlock(flags);
+	return first;
 }
 
 void do_group_exit(int code)
@@ -90,19 +95,32 @@ void make_task_dead(int sig)
 }
 
 /*
- * Linux get_signal() -> do_coredump() -> do_group_exit(): the other threads
- * are zapped first, then a Core-action signal writes the core in the dying
- * task's own context; WCOREDUMP follows only when a core was started.
+ * Linux get_signal() -> do_coredump() -> do_group_exit(): the thread whose
+ * Core-action signal ends the group writes the core in its own context, when
+ * the other threads have ended and the address space is at rest. WCOREDUMP
+ * follows only when a core was started.
  */
 void signal_exit_current(int sig)
 {
 	process_t *self = process_get_current();
+	process_t *leader;
+	uint64_t flags;
+	int dumped;
 
-	signal_group_exit_current(sig, 0);
-	if (self->signal->group_exit_sig == sig && sig_kernel_coredump(sig))
+	if (signal_group_exit_current(sig, 0) && sig_kernel_coredump(sig))
 	{
-		lock_kernel();
-		self->core_dumped = (uint8_t)do_coredump(sig);
+		flags = process_registry_lock();
+		self->signal->group_exec_task = self;
+		while (process_wait_for_threads(self, &flags))
+			;
+		self->signal->group_exec_task = NULL;
+		process_registry_unlock(flags);
+		dumped = do_coredump(sig);
+		/* The leader, ended or not, is whom wait(2) reports. */
+		flags = process_registry_lock();
+		leader = find_task_by_vpid(self->tgid);
+		leader->core_dumped = (uint8_t)dumped;
+		process_registry_unlock(flags);
 	}
 	process_exit(0);
 }
