@@ -52,6 +52,8 @@ struct ir0_cpu_local
 	uint64_t interrupts;
 	/* Ticks charged by mode (Linux kcpustat_cpu()); see account_process_tick(). */
 	uint64_t cpustat[NR_STATS];
+	/* ktime up to which its ticks are counted; see tick_elapsed(). */
+	uint64_t tick_counted_ns;
 	/* Ticks into the running task's quantum. */
 	unsigned int quantum_ticks;
 	void *irq_frame;	/* opaque ISA frame of the IRQ being handled */

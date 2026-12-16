@@ -213,9 +213,10 @@ void ktest_sched_idle_pending_wakeup(void)
 		start = timer_read();
 		while (timer_read() - start < 3 * period)
 			;
-		before = clock_get_tick_count();
+		/* Interrupts, not jiffies: a late one counts for several. */
+		before = cpu_local()->local_timer_ticks;
 		cpu_idle();
-		after = clock_get_tick_count();
+		after = cpu_local()->local_timer_ticks;
 		enable_interrupts();
 		if (after - before == 1)
 			break;

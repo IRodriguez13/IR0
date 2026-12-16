@@ -157,31 +157,53 @@ void clock_get_stats(clock_stats_t *stats)
 }
 
 /*
- * Linux account_process_tick(): charge this tick to whoever runs now, by the
+ * Linux account_process_tick(): charge @ticks to whoever runs now, by the
  * mode the interrupt came from. A tick that lands in a syscall or any other
  * kernel code run for @p is system time; one that interrupts userspace is
  * user time. Do not infer busy from other READY tasks: that made /proc/stat
  * idle read 0% on a quiet desktop while the idle task was actually running.
  */
 static void account_process_tick(struct ir0_cpu_local *cpu, process_t *p,
-				 int user_tick)
+				 int user_tick, uint64_t ticks)
 {
 	if (!p || is_idle_task(p))
 	{
-		cpu->cpustat[CPUTIME_IDLE]++;
+		cpu->cpustat[CPUTIME_IDLE] += ticks;
 		return;
 	}
 	if (user_tick)
 	{
-		p->utime++;
-		cpu->cpustat[CPUTIME_USER]++;
+		p->utime += ticks;
+		cpu->cpustat[CPUTIME_USER] += ticks;
 	}
 	else
 	{
-		p->stime++;
-		cpu->cpustat[CPUTIME_SYSTEM]++;
+		p->stime += ticks;
+		cpu->cpustat[CPUTIME_SYSTEM] += ticks;
 	}
-	process_itimer_cpu_tick(p, user_tick);
+	process_itimer_cpu_tick(p, user_tick, ticks);
+}
+
+/*
+ * The periods since this CPU's last tick. An interrupt that came late, with
+ * interrupts off or the virtual CPU not running, stands for all it missed
+ * (Linux tick_do_update_jiffies64()); one a little early for none.
+ */
+static uint64_t tick_elapsed(struct ir0_cpu_local *cpu)
+{
+	uint64_t now = ktime_get_ns();
+	uint64_t ticks;
+
+	if (cpu->tick_counted_ns == 0)
+	{
+		cpu->tick_counted_ns = now;
+		return 1;
+	}
+	if (now < cpu->tick_counted_ns)
+		return 0;
+	ticks = (now - cpu->tick_counted_ns) / TICK_NSEC;
+	cpu->tick_counted_ns += ticks * TICK_NSEC;
+	return ticks;
 }
 
 /*
@@ -194,21 +216,26 @@ void tick_handle_periodic(void)
 {
 	struct ir0_cpu_local *cpu = cpu_local();
 	process_t *curr;
+	uint64_t ticks;
 
 	cpu->local_timer_ticks++;
 	if (!clock_ready)
 		return;
 	if (cpu_id() == tick_do_timer_cpu)
 	{
-		atomic64_add(1, &jiffies_64);
 		timekeeping_tick();
-		calc_global_load_tick();
+		ticks = tick_elapsed(cpu);
+		atomic64_add((int64_t)ticks, &jiffies_64);
+		calc_global_load_tick((unsigned long)ticks);
 		/* Sleeps, ITIMER_REAL and every other kernel timer now due. */
 		run_timers(ktime_get_ns());
 	}
+	else
+		ticks = tick_elapsed(cpu);
 	curr = process_get_current();
 	account_process_tick(cpu, curr,
-			     exception_frame_is_user(cpu_local_irq_frame()));
+			     exception_frame_is_user(cpu_local_irq_frame()),
+			     ticks);
 
 	/* The quantum ran out: preempt on the way out of the interrupt. */
 	if (curr && !is_idle_task(curr) &&

@@ -69,14 +69,15 @@ static unsigned long calc_load(unsigned long load, unsigned long exp,
 }
 
 /*
- * Called on every tick. IR0 has no uninterruptible sleep, so the active
+ * Called on every tick, with the periods since the last. IR0 has no uninterruptible sleep, so the active
  * count is nr_running() alone (Linux adds nr_uninterruptible).
  */
-void calc_global_load_tick(void)
+void calc_global_load_tick(unsigned long ticks)
 {
 	unsigned long active;
 
-	if (++calc_load_ticks < LOAD_FREQ)
+	calc_load_ticks += ticks;
+	if (calc_load_ticks < LOAD_FREQ)
 		return;
 	calc_load_ticks = 0;
 	active = (unsigned long)nr_running() * FIXED_1;

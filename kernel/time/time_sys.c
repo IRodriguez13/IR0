@@ -138,15 +138,15 @@ void itimer_real_set(process_t *p, uint64_t value, uint64_t interval)
 }
 
 static void itimer_cpu_charge(process_t *p, uint64_t *value,
-			      uint64_t interval, int sig)
+			      uint64_t interval, int sig, uint64_t ticks)
 {
-	const uint64_t tick_ms = TICK_NSEC / NSEC_PER_MSEC;
+	const uint64_t spent = ticks * (TICK_NSEC / NSEC_PER_MSEC);
 
 	if (*value == 0)
 		return;
-	if (*value > tick_ms)
+	if (*value > spent)
 	{
-		*value -= tick_ms;
+		*value -= spent;
 		return;
 	}
 	*value = interval;
@@ -155,19 +155,19 @@ static void itimer_cpu_charge(process_t *p, uint64_t *value,
 }
 
 /*
- * process_itimer_cpu_tick - Charge one tick of @p's CPU time to its
+ * process_itimer_cpu_tick - Charge @ticks of @p's CPU time to its
  * ITIMER_PROF, and to its ITIMER_VIRTUAL when @user_tick says the tick
  * interrupted userspace (Linux account_process_tick()).
  */
-void process_itimer_cpu_tick(process_t *p, int user_tick)
+void process_itimer_cpu_tick(process_t *p, int user_tick, uint64_t ticks)
 {
 	if (!p)
 		return;
 	if (user_tick)
 		itimer_cpu_charge(p, &p->it_virt_value_ms,
-				  p->it_virt_interval_ms, SIGVTALRM);
+				  p->it_virt_interval_ms, SIGVTALRM, ticks);
 	itimer_cpu_charge(p, &p->it_prof_value_ms, p->it_prof_interval_ms,
-			  SIGPROF);
+			  SIGPROF, ticks);
 }
 
 int64_t sys_gettimeofday(struct timeval *tv, void *tz)

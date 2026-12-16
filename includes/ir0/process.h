@@ -986,7 +986,7 @@ process_t *process_get_current(void);
 void process_save_user_exception_frame(void *frame);
 /* Arm @p's ITIMER_REAL @value ns from now (0 disarms), then every @interval ns. */
 void itimer_real_set(process_t *p, uint64_t value, uint64_t interval);
-void process_itimer_cpu_tick(process_t *p, int user_tick);
+void process_itimer_cpu_tick(process_t *p, int user_tick, uint64_t ticks);
 /*
  * Linux <linux/threads.h>: pids are below pid_max (/proc/sys/kernel/pid_max,
  * PID_MAX_DEFAULT at boot, RESERVED_PIDS + 1 .. PID_MAX_LIMIT on 64-bit).

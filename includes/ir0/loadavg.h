@@ -12,7 +12,7 @@
 #define LOAD_FRAC(x) LOAD_INT(((x) & (FIXED_1 - 1)) * 100)
 
 /* Fold the run count into the averages every LOAD_FREQ; once per tick. */
-void calc_global_load_tick(void);
+void calc_global_load_tick(unsigned long ticks);
 /* The three averages in FSHIFT fixed point, plus @offset, << @shift. */
 void get_avenrun(unsigned long *loads, unsigned long offset, int shift);
 /* Runnable tasks (on a CPU or waiting for one), the idle task excluded. */
