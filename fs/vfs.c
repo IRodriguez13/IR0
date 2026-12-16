@@ -393,7 +393,8 @@ int vfs_ops_chmod(struct vfs_ops *ops, const char *path, mode_t mode)
 	return ret;
 }
 
-int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length)
+int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
+		     struct inode **cached)
 {
 	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
 	if (!backend)
@@ -404,13 +405,12 @@ int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length)
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
+	*cached = NULL;
 	ret = ops->truncate(backend, length);
 	if (ret == 0)
 	{
-		struct inode *inode = vfs_cached_inode(path, backend);
-
-		filemap_sync_truncate(inode, length);
-		iput(inode);
+		*cached = vfs_cached_inode(path, backend);
+		filemap_sync_truncate(*cached, length);
 	}
 	vfs_fs_op_release();
 	return ret;

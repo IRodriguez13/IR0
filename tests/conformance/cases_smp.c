@@ -1375,6 +1375,65 @@ int smp_shm_storm(void)
 }
 
 /*
+ * A memfd and a file, both mapped, shrink and grow while other threads write
+ * to them and have read(2) store into the mappings: every store lands in a
+ * page of the object or is EFAULT, none in a page it dropped.
+ */
+static long g_trunc_fd[2];
+static long g_trunc_map[2];
+static long g_trunc_src;
+
+static int trunc_round(int worker, int round)
+{
+	int which = round % 2;
+	long fd = g_trunc_fd[which];
+	long r;
+
+	if (worker == 0)
+		return S2(SYS_ftruncate, fd, round % 4 < 2 ? PG : 4 * PG) == 0 ?
+			       0 : 100;
+	if (worker == 1)
+		return S4(SYS_pwrite64, fd, "w", 1, 2 * PG) == 1 ? 0 : 101;
+	r = S4(SYS_pread64, g_trunc_src, g_trunc_map[which] + (round % 4) * PG,
+	       PG, 0);
+	/* Part of the page when it goes in the middle of the copy. */
+	return (r > 0 && r <= PG) || r == -EFAULT ? 0 : 102;
+}
+
+int smp_truncate_against_faults(void)
+{
+	static char page[PG];
+	int i;
+	int ret;
+
+	for (i = 0; i < PG; i++)
+		page[i] = 's';
+	OK(g_trunc_src, S4(SYS_openat, AT_FDCWD, "src", O_CREAT | O_RDWR, 0644));
+	EXPECT(S3(SYS_write, g_trunc_src, page, PG), PG);
+	OK(g_trunc_fd[0], S2(SYS_memfd_create, "t", 0));
+	OK(g_trunc_fd[1], S4(SYS_openat, AT_FDCWD, "dst", O_CREAT | O_RDWR, 0644));
+	for (i = 0; i < 2; i++)
+		OK(g_trunc_map[i], S6(SYS_mmap, 0, 4 * PG, PROT_READ | PROT_WRITE,
+				      MAP_SHARED, g_trunc_fd[i], 0));
+	ret = storm_run(trunc_round);
+	if (ret != CONF_PASS)
+		return ret;
+	for (i = 0; i < 2; i++)
+	{
+		volatile char *p = (volatile char *)g_trunc_map[i];
+
+		EXPECT(S2(SYS_ftruncate, g_trunc_fd[i], 4 * PG), 0);
+		p[3 * PG] = 'e';
+		EXPECT(S4(SYS_pread64, g_trunc_fd[i], page, 1, 3 * PG), 1);
+		CHECK(page[0] == 'e');
+		EXPECT(S2(SYS_munmap, p, 4 * PG), 0);
+		EXPECT(S1(SYS_close, g_trunc_fd[i]), 0);
+	}
+	EXPECT(S1(SYS_close, g_trunc_src), 0);
+	return CONF_PASS;
+}
+
+/*
  * Threads make threads while another ends the process. No thread made at
  * that moment is left behind: wait(2) reports a process once all are gone.
  */

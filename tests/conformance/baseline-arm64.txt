@@ -34,6 +34,7 @@ smp_name_storm TCONF 1cpu  # needs two CPUs
 smp_flock_excludes TCONF 1cpu  # needs two CPUs
 smp_memfd_storm TCONF 1cpu  # needs two CPUs
 smp_shm_storm TCONF 1cpu  # needs two CPUs
+smp_truncate_against_faults TCONF 1cpu  # needs two CPUs
 smp_proc_readers TCONF 1cpu  # needs two CPUs
 smp_proc_maps_against_mmap TCONF 1cpu  # needs two CPUs
 smp_getrandom_never_repeats TCONF 1cpu  # needs two CPUs

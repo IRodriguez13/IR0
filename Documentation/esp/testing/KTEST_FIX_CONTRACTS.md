@@ -47,7 +47,7 @@ bytes NUL; buscarlo con `rg -a`.
 | `futex_exit_drop_frees_slot` | `ir0_futex_drop_process` durante el wait libera el slot. El wake hecho desde el gancho devuelve `0`, y un wake después del wait también devuelve `0`. |
 | `unmap_splits_2mb_leaf` | En un directorio de páginas privado (no el CR3 vivo), desmapear la base de una hoja de identidad de 2 MiB limpia esa página de 4 KiB y deja mapeada la página de 4 KiB siguiente. |
 | `map_replaced_frame_is_released` | Reemplazar un PTE con otro frame baja el refcount del frame viejo a 0. Reescribir el mismo frame deja el refcount en 1. El unmap lo baja a 0. |
-| `map_fixed_aborts_when_unmap_fails` | `MAP_FIXED` sobre dos páginas anónimas devuelve `-ENOMEM` cuando el backend de unmap rechaza la segunda. La primera deja de estar mapeada. El valor del PTE de la segunda no cambia. |
+| `map_fixed_aborts_when_split_fails` | `MAP_FIXED` sobre la página del medio de una región de tres devuelve `-ENOMEM` cuando no hay memoria para partirla. La región y sus tres PTE no cambian. |
 | `shmget_metadata_oom_returns_enomem` | Con `kmem.alloc` armado para fallar una vez, `sys_shmget` de un segmento privado de 4 KiB devuelve `-ENOMEM` en vez de publicar un segmento a medio inicializar. |
 
 Los casos de COW son nuevos y viven en `tests/ktest/test_mm_contracts.c`:
@@ -69,19 +69,13 @@ así que una regresión falla todo el run de `make kernel-tests`.
 
 ## Ganchos de test
 
-La tarea de boot es la única ejecutable. Un sleep real cuelga la suite, y
-plantar una hoja enorme en el CR3 vivo no es un fixture seguro. Tres
-punteros a función quedan en `NULL` salvo que un test los instale. Los
-caminos de producción no pasan por un gancho distinto de `NULL`.
+La tarea de boot es la única ejecutable. Un sleep real cuelga la suite,
+así que un puntero a función queda en `NULL` salvo que un test lo instale.
+Los caminos de producción no pasan por un gancho distinto de `NULL`.
 
 | Símbolo | Dónde corre | Contrato |
 |---------|-------------|----------|
 | `ir0_futex_before_sleep` | Al empezar un `ir0_futex_wait` bloqueado, antes de `schedule` | Puede marcar la tarea `PROCESS_READY`. No debe llamar a `ir0_futex_wait`. |
-| `paging_unmap_test_hook` | Lo primero en `unmap_page_in_directory` (`mm/paging/paging.c`), ambas ISAs | Devolver `-EOPNOTSUPP` para caer al walker de tablas. Cualquier otro valor es el resultado del unmap y el walker no corre. |
-
-El caso `MAP_FIXED` devuelve `-EIO` para una dirección y `-EOPNOTSUPP` para
-el resto. `is_page_mapped_in_directory` no consulta el gancho, así que la
-página sigue pareciendo mapeada y `mm_prepare_map_fixed` registra el fallo.
 
 No hay backend privado de mapeo de usuario por ISA: los roots de usuario de
 x86-64 y ARM64 pasan por el walker común.

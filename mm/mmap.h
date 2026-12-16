@@ -17,9 +17,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-int mm_detach_vma_range(uintptr_t start, uintptr_t end);
+struct mmap_region;
+
+/*
+ * Take the regions of [start, end) off the caller's list, splitting those
+ * that stick out, into @detached. 0 or -ENOMEM, list unchanged.
+ */
+int mm_detach_vma_range(uintptr_t start, uintptr_t end,
+			struct mmap_region **detached);
 int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot);
-int mm_prepare_map_fixed(uintptr_t start, size_t length);
 /*
  * Set @set and clear @clear in the vm_flags of the VMAs in [start, end),
  * splitting and merging them (madvise(2)). 0 or -ENOMEM, list unchanged.
@@ -27,9 +33,3 @@ int mm_prepare_map_fixed(uintptr_t start, size_t length);
 int mm_vma_set_flags(uintptr_t start, uintptr_t end, unsigned int set,
 		     unsigned int clear);
 
-/*
- * Linux __vm_enough_memory(), OVERCOMMIT_GUESS: 0 for a request larger than
- * all RAM and swap together. Memory is given out at first access, so a
- * smaller request succeeds whatever is free now.
- */
-int mm_enough_memory(uint64_t pages);

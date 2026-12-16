@@ -501,7 +501,9 @@ KERNEL_OBJS = \
     fs/epoll_sys.o \
     kernel/entry/syscall_dispatch.o \
     ipc/sysv_shm.o \
+    mm/shmem/shmem.o \
     mm/shmem/memfd.o \
+    mm/page_tree.o \
     fs/eventfd.o \
     fs/timerfd.o \
     drivers/input/evdev.o \
@@ -648,7 +650,6 @@ MEMORY_OBJS = \
 	mm/alloc/kmem.o \
 	mm/fault/page_fault.o \
 	mm/fault/page_fault_user.o \
-	mm/fault/page_fault_cow.o \
 	mm/fault/page_fault_kernel.o \
 	mm/diag.o \
 	mm/swap/swap_header.o \

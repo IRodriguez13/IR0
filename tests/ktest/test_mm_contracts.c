@@ -124,7 +124,7 @@ static void ktest_mm_drop_vmas(uintptr_t start, uintptr_t end)
 			continue;
 		}
 		*link = region->next;
-		kfree(region);
+		vma_free(region);
 	}
 }
 

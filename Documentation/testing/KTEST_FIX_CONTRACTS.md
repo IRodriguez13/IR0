@@ -47,7 +47,7 @@ bytes; search it with `rg -a`.
 | `futex_exit_drop_frees_slot` | `ir0_futex_drop_process` during the wait frees the slot. The wake issued from the hook returns `0`, and a wake after the wait also returns `0`. |
 | `unmap_splits_2mb_leaf` | On a private page directory (not the live CR3), unmapping the base of a 2 MiB identity leaf clears that 4 KiB page and leaves the next 4 KiB page mapped. |
 | `map_replaced_frame_is_released` | Replacing a PTE with a different frame drops the old frame's refcount to 0. Rewriting the same frame leaves the refcount at 1. Unmap drops it to 0. |
-| `map_fixed_aborts_when_unmap_fails` | `MAP_FIXED` over two anonymous pages returns `-ENOMEM` when the unmap backend refuses the second page. The first page is no longer mapped. The second page's PTE value is unchanged. |
+| `map_fixed_aborts_when_split_fails` | `MAP_FIXED` over the middle page of a three page region returns `-ENOMEM` when there is no memory to split it. The region and its three PTEs are unchanged. |
 | `shmget_metadata_oom_returns_enomem` | With `kmem.alloc` armed to fail once, `sys_shmget` of a private 4 KiB segment returns `-ENOMEM` instead of publishing a half-initialized segment. |
 
 The COW cases are new and live in `tests/ktest/test_mm_contracts.c`:
@@ -70,18 +70,12 @@ regression fails the whole `make kernel-tests` run.
 ## Test hooks
 
 The boot task is the only runnable task. A real sleep would hang the suite,
-and planting a huge leaf in the live CR3 is not a safe fixture. Three
-function pointers stay `NULL` unless a test sets them. Production paths do
-not call through a non-NULL hook.
+so one function pointer stays `NULL` unless a test sets it. Production paths
+do not call through a non-NULL hook.
 
 | Symbol | Where it runs | Contract |
 |--------|---------------|----------|
 | `ir0_futex_before_sleep` | Start of a blocked `ir0_futex_wait`, before `schedule` | May mark the task `PROCESS_READY`. Must not call `ir0_futex_wait`. |
-| `paging_unmap_test_hook` | First thing in `unmap_page_in_directory` (`mm/paging/paging.c`), both ISAs | Return `-EOPNOTSUPP` to fall through to the table walker. Any other value is the unmap result and the walker does not run. |
-
-The `MAP_FIXED` case returns `-EIO` for one address and `-EOPNOTSUPP` for
-the rest. `is_page_mapped_in_directory` does not consult the hook, so the
-page still looks mapped and `mm_prepare_map_fixed` records the failure.
 
 There is no ISA-private user mapping backend: x86-64 and ARM64 user roots
 both go through the common walker.

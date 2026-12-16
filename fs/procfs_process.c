@@ -573,7 +573,7 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 							(uint64_t)r->length);
 		if (r->flags & MAP_SHARED)
 		{
-			if (r->file_id)
+			if (!file_is(r->file, FILE_SHMEM))
 				m->rss_file += pages * kb;
 			else
 				m->rss_shmem += pages * kb;

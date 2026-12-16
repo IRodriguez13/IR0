@@ -351,44 +351,27 @@ void process_unmap_user_address_space(process_t *p)
 }
 
 
-struct mmap_region *process_clone_mmap_list(struct mmap_region *parent_list)
+int process_clone_mmap_list(const struct mmap_region *list,
+			    struct mmap_region **clone)
 {
-	struct mmap_region *head = NULL;
-	struct mmap_region *tail = NULL;
-	struct mmap_region *walk;
+	struct mmap_region **tail = clone;
 
-	for (walk = parent_list; walk; walk = walk->next)
+	*clone = NULL;
+	for (; list; list = list->next)
 	{
-		struct mmap_region *node;
-
 		/* MADV_DONTFORK: the child does not get the mapping at all. */
-		if (walk->vm_flags & VMA_DONTCOPY)
+		if (list->vm_flags & VMA_DONTCOPY)
 			continue;
-		node = kmalloc(sizeof(*node));
-
-		if (!node)
+		*tail = vma_dup(list);
+		if (!*tail)
 		{
-			while (head)
-			{
-				struct mmap_region *next = head->next;
-
-				kfree(head);
-				head = next;
-			}
-			return NULL;
+			vma_free_list(*clone);
+			*clone = NULL;
+			return -ENOMEM;
 		}
-
-		memcpy(node, walk, sizeof(*node));
-		node->next = NULL;
-
-		if (!head)
-			head = node;
-		else
-			tail->next = node;
-		tail = node;
+		tail = &(*tail)->next;
 	}
-
-	return head;
+	return 0;
 }
 
 void process_fork_destroy_child_mm(process_t *child)
@@ -401,24 +384,6 @@ void process_fork_destroy_child_mm(process_t *child)
 		mm_put(child->mm);
 		child->mm = NULL;
 	}
-}
-
-void process_fork_free_mmap_list(process_t *child)
-{
-	struct mmap_region *r;
-	struct mmap_region *next;
-
-	if (!child)
-		return;
-
-	r = process_mmap_list(child);
-	while (r)
-	{
-		next = r->next;
-		kfree(r);
-		r = next;
-	}
-	process_mm_set_mmap_list(child, NULL);
 }
 
 address_space_root_t process_mm_create_root(void)

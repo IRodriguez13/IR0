@@ -22,6 +22,7 @@
 #include <ir0/clock.h>
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
+#include <ir0/filemap.h>
 #include <ir0/fs_struct.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
@@ -1263,7 +1264,7 @@ int vfs_chmod(const char *path, mode_t mode)
     return vfs_ops_chmod(ops, path, mode);
 }
 
-int vfs_truncate(const char *path, size_t length)
+int vfs_truncate_file(const char *path, size_t length, struct inode **cached)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
@@ -1299,7 +1300,18 @@ int vfs_truncate(const char *path, size_t length)
     struct vfs_ops *ops = vfs_ops_for_path(path);
     if (!ops || !ops->truncate)
         return -ENOSYS;
-    return vfs_ops_truncate(ops, path, length);
+    return vfs_ops_truncate(ops, path, length, cached);
+}
+
+int vfs_truncate(const char *path, size_t length)
+{
+    struct inode *inode = NULL;
+    int ret = vfs_truncate_file(path, length, &inode);
+
+    if (ret == 0)
+        filemap_unmap_truncated(inode, length);
+    iput(inode);
+    return ret;
 }
 
 int vfs_utimens(const char *path, const struct timespec times[2])

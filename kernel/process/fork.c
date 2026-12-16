@@ -26,7 +26,6 @@
 #include <ir0/ktm/checkpoint.h>
 #include <ir0/ktm/fault.h>
 #include <ir0/syscall_frame.h>
-#include <ir0/sysv_shm.h>
 #include <string.h>
 #include <ir0/spinlock.h>
 
@@ -47,10 +46,7 @@ static void fork_child_destroy(process_t *child)
 
 	exit_files(child);
 	exit_fs(child);
-	/* Drop slots before the mm. Shared-mm children have none. */
-	sysv_shm_detach_process(child);
 	process_fork_destroy_child_mm(child);
-	process_fork_free_mmap_list(child);
 	process_kernel_stack_free(child);
 	process_signals_drop(child);
 	process_saved_environ_clear(child);
@@ -183,15 +179,11 @@ static int fork_dup_mmap(process_t *child, process_t *parent)
 	if (KTM_FAULT_HIT("process.fork_cow") ||
 	    copy_process_memory(parent, child) != 0)
 		return -ENOMEM;
-	/* Shm pages stay on the segment frames instead of COW. */
-	ret = sysv_shm_fork(parent, child);
-	if (ret < 0)
-		return ret;
 	if (KTM_FAULT_HIT("process.fork_mmap_clone"))
 		return -ENOMEM;
-	mmap_list = process_clone_mmap_list(process_mmap_list(parent));
-	if (process_mmap_list(parent) && !mmap_list)
-		return -ENOMEM;
+	ret = process_clone_mmap_list(process_mmap_list(parent), &mmap_list);
+	if (ret != 0)
+		return ret;
 	process_mm_set_mmap_list(child, mmap_list);
 	return 0;
 }
@@ -330,7 +322,6 @@ static void fork_rollback(process_t *child, pid_t child_pid, int enqueued)
 
 		(void)process_remove_from_list(child);
 		/* Someone may still hold it from the list: the last put frees it. */
-		sysv_shm_detach_process(child);
 		put_task_struct(child);
 		put_task_struct(child);
 		return;

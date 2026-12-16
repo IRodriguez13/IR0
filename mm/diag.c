@@ -66,14 +66,12 @@ static void pf_diag_audit(const struct page_fault_info *info)
 				     (uintptr_t)(fault_addr & ~0xFFFULL));
 	}
 
-	in_vma = pf_addr_in_heap(current, fault_addr) ||
-		 pf_addr_in_stack(current, fault_addr) ||
-		 (find_vma(current, fault_addr) != NULL);
+	in_vma = process_user_va_range_overlaps(current, (uintptr_t)fault_addr, 1);
 	in_userspace_range = mm_user_va_ok((uintptr_t)fault_addr, 1);
 
 	klog_debug_fmt("PF", "[PF_AUDIT][FAULT] addr=%llx present=%llx write=%llx user=%llx reserved=%llx insn_fetch=%llx rip=%llx cs=%llx rsp=%llx mode=%s pid=%x comm=%s", (unsigned long long)(fault_addr), (unsigned long long)(info->present ? 1 : 0), (unsigned long long)(info->write ? 1 : 0), (unsigned long long)(info->user ? 1 : 0), (unsigned long long)(info->reserved ? 1 : 0), (unsigned long long)(info->exec ? 1 : 0), (unsigned long long)(fault_ip), (unsigned long long)(fault_code_seg), (unsigned long long)(fault_sp), info->user ? "user" : "kernel", (unsigned)(current ? (uint32_t)current->task.pid : 0), current ? current->comm : "(none)");
 
-	klog_debug_fmt("PF", "[PF_AUDIT][VMA] in_allowed_vma=%llx in_heap=%llx in_stack=%llx in_mmap=%llx pte_present=%llx pte_user=%llx pte_rw=%llx pte_nx=%llx", (unsigned long long)(in_vma ? 1 : 0), (unsigned long long)(pf_addr_in_heap(current, fault_addr) ? 1 : 0), (unsigned long long)(pf_addr_in_stack(current, fault_addr) ? 1 : 0), (unsigned long long)(find_vma(current, fault_addr) != NULL ? 1 : 0), (unsigned long long)((mapped > 0 && pte && mm_pte_present(*pte)) ? 1 : 0), (unsigned long long)(pte_flags & PAGE_USER ? 1 : 0), (unsigned long long)(pte_flags & PAGE_RW ? 1 : 0), (unsigned long long)(pte && !mm_pte_executable(*pte) ? 1 : 0));
+	klog_debug_fmt("PF", "[PF_AUDIT][VMA] in_allowed_vma=%llx in_mmap=%llx pte_present=%llx pte_user=%llx pte_rw=%llx pte_nx=%llx", (unsigned long long)(in_vma ? 1 : 0), (unsigned long long)(find_vma(current, fault_addr) != NULL ? 1 : 0), (unsigned long long)((mapped > 0 && pte && mm_pte_present(*pte)) ? 1 : 0), (unsigned long long)(pte_flags & PAGE_USER ? 1 : 0), (unsigned long long)(pte_flags & PAGE_RW ? 1 : 0), (unsigned long long)(pte && !mm_pte_executable(*pte) ? 1 : 0));
 
 	if (!info->user && in_userspace_range)
 		klog_debug("PF", "CLASSIFY KERNEL_DEREF_USERPTR addr_in_userspace=1");
@@ -238,12 +236,14 @@ void pf_diag_user_segv(process_t *p, uint64_t fault_addr,
 		 * past the eighth, which silently corrupted the tail fields.
 		 */
 		klog_info_fmt("PF",
-				"[PF] segv vma pid=%x addr=%llx heap=[%llx,%llx) stack=%llx\n",
+				"[PF] segv vma pid=%x addr=%llx heap=[%llx,%llx) stack=[%llx,%llx)\n",
 				(unsigned)((uint32_t)p->task.pid),
 				(unsigned long long)fault_addr,
 				(unsigned long long)(uint64_t)process_heap_start(p),
 				(unsigned long long)(uint64_t)process_heap_end(p),
-				(unsigned long long)(pf_addr_in_stack(p, fault_addr) ? 1ULL : 0ULL));
+				(unsigned long long)process_stack_start(p),
+				(unsigned long long)(process_stack_start(p) +
+						     process_stack_size(p)));
 		if (mr)
 			klog_info_fmt("PF",
 					"[PF] segv vma rgn pid=%x vma=%llx len=%llx prot=%llx flags=%llx hint=%llx\n",

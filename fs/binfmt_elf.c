@@ -41,7 +41,6 @@
 #include <ir0/chmod.h>
 #include <ir0/capability.h>
 #include <ir0/cred.h>
-#include <ir0/sysv_shm.h>
 #include <config.h>
 #include <ir0/ktm/fault.h>
 #include <ir0/vdso.h>
@@ -1629,18 +1628,13 @@ static int exec_unshare(process_t *proc)
 /* Empty the address space: no mapping, no heap, a fresh stack. */
 static int exec_flush_mm(process_t *proc)
 {
-	struct mmap_region *region;
 	int ret;
 
-	sysv_shm_detach_process(proc);
 	/* A reader of /proc on another CPU may have a reference to this mm. */
 	mmap_write_lock(proc->mm);
 	process_unmap_user_address_space(proc);
-	while ((region = process_mmap_list(proc)) != NULL)
-	{
-		process_mm_set_mmap_list(proc, region->next);
-		kfree(region);
-	}
+	vma_free_list(process_mmap_list(proc));
+	process_mm_set_mmap_list(proc, NULL);
 	process_set_heap_start(proc, 0);
 	process_set_heap_end(proc, 0);
 	process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,

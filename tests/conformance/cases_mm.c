@@ -498,7 +498,7 @@ int mm_madvise_advice(void)
 	CHECK(p[0] == 0 || p[0] == 'a');
 	EXPECT(S2(SYS_munmap, a + 2 * PG, PG), 0);
 	EXPECT_ERR(S3(SYS_madvise, a, 4 * PG, MADV_WILLNEED), ENOMEM);
-	EXPECT_ERR(S3(SYS_madvise, a, PG, MADV_REMOVE), EACCES);
+	EXPECT_ERR(S3(SYS_madvise, a, PG, MADV_REMOVE), EINVAL);
 
 	OK(fd, conf_creat("f", "filedata"));
 	OK(a, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));

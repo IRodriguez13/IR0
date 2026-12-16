@@ -67,7 +67,14 @@ int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
 int vfs_ops_chown(struct vfs_ops *ops, const char *path, uid_t owner,
 		  gid_t group);
 int vfs_ops_chmod(struct vfs_ops *ops, const char *path, mode_t mode);
-int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length);
+/* @cached: the inode, with a reference, when its file is mapped; else NULL. */
+int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
+		     struct inode **cached);
+/*
+ * vfs_truncate() without its last step, which wants no fs-op lock: the caller
+ * passes @cached to filemap_unmap_truncated() and drops it.
+ */
+int vfs_truncate_file(const char *path, size_t length, struct inode **cached);
 int vfs_ops_utimens(struct vfs_ops *ops, const char *path,
 		    const struct timespec times[2]);
 

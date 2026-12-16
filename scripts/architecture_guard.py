@@ -2455,6 +2455,7 @@ def check_common_address_space_contracts():
     contracts = (
         "includes/ir0/memfd.h",
         "includes/ir0/ktm/user_canary.h",
+        "mm/shmem/shmem.c",
         "mm/shmem/memfd.c",
         "ipc/sysv_shm.c",
         "fs/exec_vdso.c",

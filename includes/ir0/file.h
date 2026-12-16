@@ -27,6 +27,7 @@ struct devfs_node;
 struct file;
 struct files_struct;
 struct iov_iter;
+struct mmap_region;
 struct process;
 struct vfs_file;
 
@@ -38,7 +39,7 @@ enum file_type
 	FILE_PIPE,	/* pipe_t */
 	FILE_SOCKET,	/* net/socket_sys.c */
 	FILE_EPOLL,
-	FILE_MEMFD,
+	FILE_SHMEM,
 	FILE_EVENTFD,
 	FILE_TIMERFD,
 };
@@ -53,7 +54,6 @@ enum file_type
 struct file_operations
 {
 	enum file_type type;
-	bool mmap_anon; /* mmap(2) is anonymous memory (Linux mmap_zero()) */
 	const char *name;
 	int (*open)(struct file *f); /* of a device node: set private_data */
 	/*
@@ -69,6 +69,12 @@ struct file_operations
 	int64_t (*pread)(struct file *f, void *buf, size_t count, uint64_t pos);
 	int64_t (*pwrite)(struct file *f, const void *buf, size_t count,
 			  uint64_t pos);
+	/*
+	 * Set @vma up, a region whose place, length and protection are chosen:
+	 * vm_ops and what they use. mmap_lock is held. One that leaves vm_ops
+	 * alone maps private anonymous memory. Missing, mmap(2) is ENODEV.
+	 */
+	int (*mmap)(struct file *f, struct mmap_region *vma);
 	unsigned int (*poll)(struct file *f);
 	int64_t (*ioctl)(struct file *f, uint32_t request, void *arg);
 	int64_t (*llseek)(struct file *f, off_t offset, int whence);

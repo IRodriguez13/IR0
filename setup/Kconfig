@@ -454,27 +454,6 @@ menu "Debugging"
         help
           The registers of a page fault next to the stack. Off by default.
 
-    config DEBUG_MMAP_AUDIT
-        bool "MMAP audit serial noise ([MMAP_AUDIT]/[FASE39] tags)"
-        default n
-
-    config LAZY_ANON_MMAP
-        bool "Lazy anonymous mmap (VMA reserve, demand-fill on #PF)"
-        default y
-        help
-          When enabled, MAP_ANON mmap inserts a VMA without eager PTE mapping;
-          page faults demand-fill via arch/x86-64/sources/fault.c. Disable to
-          revert to eager map_user_region_in_directory() for bisect.
-
-    config LAZY_BRK_HEAP
-        bool "Lazy brk heap (extend heap_end only, demand-fill on #PF)"
-        default y
-        depends on LAZY_ANON_MMAP
-        help
-          When enabled, brk(2) expansion only advances heap_end without eager
-          PTE mapping; the first touch faults in and demand-fills like lazy mmap.
-          Disable to revert to eager map_user_region_in_directory() on brk grow.
-
     config DEBUG_PROCESS
         bool "Process creation/destruction debug"
         default n

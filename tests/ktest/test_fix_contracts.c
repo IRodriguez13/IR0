@@ -36,6 +36,7 @@
 #include <ir0/ktm/fault.h>
 #include <ir0/vfs.h>
 #include <config.h>
+#include <linux/ipc.h>
 #include <string.h>
 
 static int ktest_mount_rw(const char *path)
@@ -662,67 +663,49 @@ void ktest_map_replaced_frame_is_released(void)
 	KTEST_END();
 }
 
-static uintptr_t map_fixed_fail_va;
-
-static int map_fixed_unmap_fails_one_page(address_space_root_t root, uintptr_t va)
+/*
+ * MAP_FIXED over the middle of a region needs memory to split it. Without,
+ * it is -ENOMEM and what was mapped there stays, pages and all.
+ */
+void ktest_map_fixed_aborts_when_split_fails(void)
 {
-	(void)root;
-	if (va == map_fixed_fail_va)
-		return -EIO;
-	return -EOPNOTSUPP;
-}
-
-void ktest_map_fixed_aborts_when_unmap_fails(void)
-{
-	void *region;
-	void *fixed;
-	uintptr_t base;
-	uint64_t *kept;
-	uint64_t kept_pte;
 	const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE;
 	const int prot = PROT_READ | PROT_WRITE;
+	address_space_root_t root = process_pgd(process_get_current());
+	uint64_t before[3];
+	uintptr_t base;
+	void *region;
+	void *fixed;
+	int i;
 
-	KTEST_BEGIN("map_fixed_aborts_when_unmap_fails");
-	KASSERT(process_get_current() != NULL);
-	if (!process_get_current())
-	{
-		KTEST_END();
-		return;
-	}
-
-	region = sys_mmap(NULL, 2 * PAGE_SIZE_4KB, prot, flags, -1, 0);
-	KASSERT(region != NULL && region != (void *)(intptr_t)-1);
-	if (region == NULL || region == (void *)(intptr_t)-1)
-	{
-		KTEST_END();
-		return;
-	}
-
+	KTEST_BEGIN("map_fixed_aborts_when_split_fails");
+	region = sys_mmap(NULL, 3 * PAGE_SIZE_4KB, prot, flags, -1, 0);
 	base = (uintptr_t)region;
-	map_fixed_fail_va = base + PAGE_SIZE_4KB;
-	kept = paging_get_pte(process_pgd(process_get_current()), map_fixed_fail_va);
-	KASSERT(kept != NULL);
-	if (!kept)
+	KASSERT(find_vma(process_get_current(), base) != NULL);
+	for (i = 0; i < 3; i++)
 	{
-		(void)sys_munmap(region, 2 * PAGE_SIZE_4KB);
-		KTEST_END();
-		return;
-	}
-	kept_pte = *kept;
+		const uint64_t *pte = paging_get_pte(root, base + i * PAGE_SIZE_4KB);
 
-	paging_unmap_test_hook = map_fixed_unmap_fails_one_page;
-	fixed = sys_mmap(region, 2 * PAGE_SIZE_4KB, prot, flags | MAP_FIXED, -1, 0);
-	paging_unmap_test_hook = NULL;
+		before[i] = pte ? *pte : 0;
+		KASSERT(before[i] != 0);
+	}
+
+	/* The first allocation is the new region, the second the split. */
+	KASSERT_EQ(ktm_fault_configure("kmem.alloc", KTM_FAULT_EVERY_N, 2), 0);
+	fixed = sys_mmap((void *)(base + PAGE_SIZE_4KB), PAGE_SIZE_4KB, prot,
+			 flags | MAP_FIXED, -1, 0);
+	(void)ktm_fault_configure("kmem.alloc", KTM_FAULT_EVERY_N, 0);
 
 	KASSERT(fixed == (void *)(intptr_t)(-ENOMEM));
-	KASSERT(is_page_mapped_in_directory(process_pgd(process_get_current()), base,
-					    NULL) != 1);
-	kept = paging_get_pte(process_pgd(process_get_current()), map_fixed_fail_va);
-	KASSERT(kept != NULL);
-	if (kept)
-		KASSERT_EQ(*kept, kept_pte);
+	for (i = 0; i < 3; i++)
+	{
+		uintptr_t va = base + i * PAGE_SIZE_4KB;
+		const uint64_t *pte = paging_get_pte(root, va);
 
-	(void)sys_munmap((void *)map_fixed_fail_va, PAGE_SIZE_4KB);
+		KASSERT_EQ(pte ? *pte : 0, before[i]);
+		KASSERT(find_vma(process_get_current(), va) != NULL);
+	}
+	(void)sys_munmap(region, 3 * PAGE_SIZE_4KB);
 	KTEST_END();
 }
 
@@ -732,7 +715,7 @@ void ktest_shmget_metadata_oom_returns_enomem(void)
 
 	KTEST_BEGIN("shmget_metadata_oom_returns_enomem");
 	KASSERT_EQ(ktm_fault_configure("kmem.alloc", KTM_FAULT_ONCE, 0), 0);
-	ret = sys_shmget(IR0_IPC_PRIVATE, 4096u, 0);
+	ret = sys_shmget(IPC_PRIVATE, 4096u, 0);
 	KASSERT_EQ(ret, (int64_t)-ENOMEM);
 	KTEST_END();
 }

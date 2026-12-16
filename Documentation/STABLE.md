@@ -126,7 +126,7 @@ AHCI NCQ (F2) and DSDT `_S5_` typed poweroff (F3) remain as previously landed Fu
 | **BusyBox ash + applets** | **Stable (product)** | Manifest `ISD/packages/busybox/required_applets.txt`; rootfs inject via `busybox_inject_manifest.sh`; ship smoke: `make ktm-userdev-busybox-manifest-run` (alias `smoke-busybox-manifest`) → `BUSYBOX_MANIFEST_OK` + `KTM_USERDEV_OK`. Extended probe: `smoke-fase58l-busybox-coreutils` |
 | **TinyCC in-guest** | **Merge-critical** | `ktm-userdev-tcc-power-halt-run` / `smoke-tcc-power-halt` — requires `POWER_TCC_KTM_OK` — **blocker for `master`** |
 | **COW fork** | **Stable** | `make smoke-mm-cow-lazy` (FASE40 A–F) |
-| **Lazy allocation** | **Stable** | `CONFIG_LAZY_ANON_MMAP`, `CONFIG_LAZY_BRK_HEAP`; same smoke |
+| **Lazy allocation** | **Stable** | anonymous, file and shared memory, on first touch; same smoke |
 | **T1 POSIX slice** | **Stable** | tier1 + musl manifests; cred/pthread/setuid smokes |
 | **Privilege model + doas** | **Stable** | set-id exec + `AT_SECURE` + `no_new_privs`; `smoke-setuid-exec`, `smoke-passwd`, `smoke-doas` (grant / env / **persist** / deny) |
 | **Product profiles** | **Stable** | `/etc/ir0-profile`: `development` (root autologin + warning), `desktop` (`hostname login:` + `/etc/ir0-noroot`), `appliance` (`CONSOLE_NO_LOGIN`) |
@@ -176,8 +176,8 @@ These items were tracked as partial, WIP, or hardening backlog. They are **close
 |------|-------|-------|
 | PMM frame refcount | `mm/alloc/pmm.c` (`pmm_frame_get`/`put`) | FASE40 + ktests |
 | Fork COW (share + WP break) | `mm/paging/paging.c`, `arch/x86-64/sources/fault.c` | `smoke-mm-cow-lazy` (real since `62cc512`) |
-| Lazy anon `mmap` | `CONFIG_LAZY_ANON_MMAP` | same smoke |
-| Lazy `brk` | `CONFIG_LAZY_BRK_HEAP` | same smoke |
+| Lazy `mmap` | always | same smoke |
+| Lazy `brk` | always | same smoke |
 | ELF PT_LOAD VMA metadata | `fs/binfmt_elf.c`, `process_user_vma_prot()` | exec + mmap ktests |
 
 **Not required for 0.0.1:** 2 MiB huge-page COW, file-backed COW, optional stack COW (see ROADMAP P2/PERF-2).

@@ -59,14 +59,13 @@ PML4s for user processes.
 **`sys_mmap`:**
 
 ```text
-  sys_mmap
-     ├─ MAP_ANONYMOUS → map pages + mmap_list VMA
-     ├─ file-backed → vfs read path + map
-     └─ /dev/fb0 (devfs id 15, CONFIG_ENABLE_VBE)
-            → ir0_fb_get_info()
-            → map physical FB pages PAGE_USER|PAGE_RW
-            → mmap_list entry
+  sys_mmap → mm_mmap_region: struct mmap_region + get_file
+     ├─ private anonymous      → no vm_ops; zeros on touch
+     ├─ shared anonymous       → shmem object
+     └─ file->op->mmap(vma)    → filemap, shmem, /dev/zero, /dev/fb0
 ```
+
+- pages come at the first access (`handle_mm_fault()`); whose `mmap` operation fills the region.
 
 **Fork (`copy_process_memory`):** share-on-fork for present `PAGE_USER` 4 KiB leaves.
 Writable pages lose `PAGE_RW` and gain software `PAGE_COW` (PTE bit 9) in parent and
@@ -122,7 +121,7 @@ Unmap/exit drop refs via `pmm_free_frame` → `pmm_frame_put`. Proof: `make smok
 
 ## 9. Debugging tips
 
-Tags: `[PMM]`, `[FASE43][OOM_CLASS]`, `SERIAL: ELF: Mapping segment`, `FB_MMAP_*`.
+Tags: `[PMM]`, `[FASE43][OOM_CLASS]`, `SERIAL: ELF: Mapping segment`.
 
 - `/proc/meminfo` — runtime memory stats (procfs generated text).
 - Page fault loops: check unmapped mmap or heap overrun.
@@ -131,6 +130,5 @@ Tags: `[PMM]`, `[FASE43][OOM_CLASS]`, `SERIAL: ELF: Mapping segment`, `FB_MMAP_*
 ## 10. Future roadmap
 
 - Huge-page (2 MiB) COW and file-backed COW — not implemented.
-- Demand paging for anonymous mmap — partial (`CONFIG_LAZY_*`); fault handler covers heap/stack/lazy anon.
 - Higher-half kernel VA — not planned in current tree.
 - Larger PMM pool / dynamic physical memory discovery beyond Multiboot mem map debt.

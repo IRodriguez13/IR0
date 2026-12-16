@@ -19,11 +19,9 @@
 #include <ir0/page_fault.h>
 #include <ir0/process.h>
 
-/* The heap and the stack of @p (page_fault_user.c). */
-int pf_addr_in_heap(process_t *p, uint64_t fa);
-int pf_addr_in_stack(process_t *p, uint64_t fa);
-/* Fault in a not-present anonymous page for a user copy (0 = mapped). */
-int pf_fault_in_user(process_t *p, uintptr_t addr, int write);
+/* handle_mm_fault(): what the access does; a read otherwise. */
+#define PF_ACCESS_WRITE 0x1U
+#define PF_ACCESS_EXEC	0x2U
 
 /*
  * What became of a user fault (Linux vm_fault_t). The fault classes run under
@@ -34,7 +32,7 @@ enum pf_result
 {
 	PF_DONE,	/* the access runs again */
 	PF_SEGV,
-	PF_SIGBUS,	/* past the end of a mapped file */
+	PF_SIGBUS,	/* past the end of a mapped object, or no way to read it */
 	PF_OOM,
 };
 
@@ -51,11 +49,12 @@ void pf_diag_kernel_uaccess(const struct ir0_fault *fault, unsigned int pid,
 void pf_diag_kernel_fault(const struct ir0_fault *fault,
 			  const struct page_fault_info *info, unsigned int pid);
 
-/* Fault classes of a user access by @p, called by mm_page_fault_handle(). */
-enum pf_result pf_user_not_present(const struct page_fault_info *info,
-				   process_t *p, uint64_t fault_addr);
-enum pf_result pf_user_read_present(const struct page_fault_info *info,
-				    process_t *p, uint64_t fault_addr);
-enum pf_result pf_user_write_present(const struct page_fault_info *info,
-				     process_t *p, uint64_t fault_addr);
+/*
+ * Make the page of @addr in @p allow the access, as its mapping says (Linux
+ * handle_mm_fault()): zeros, a page of a file or of swap, or a private copy.
+ * mmap_lock held; may sleep. The copies to and from user space, the fault
+ * handler and MAP_POPULATE come through here.
+ */
+enum pf_result handle_mm_fault(process_t *p, uintptr_t addr,
+			       unsigned int access);
 void pf_kernel_fault(const struct page_fault_info *info, uint64_t fault_addr);

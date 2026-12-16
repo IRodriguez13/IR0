@@ -81,11 +81,9 @@ static enum pf_result pf_user_resolve(const struct page_fault_info *info,
 {
 	if (pf_user_spurious(info, p, fault_addr))
 		return PF_DONE;
-	if (!info->present)
-		return pf_user_not_present(info, p, fault_addr);
-	if (info->write)
-		return pf_user_write_present(info, p, fault_addr);
-	return pf_user_read_present(info, p, fault_addr);
+	return handle_mm_fault(p, (uintptr_t)fault_addr,
+			       (info->write ? PF_ACCESS_WRITE : 0) |
+				       (info->exec ? PF_ACCESS_EXEC : 0));
 }
 
 void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)

@@ -21,7 +21,7 @@ llamadas, sus errores y sus límites son los de Linux.
 |-----------|---------|-----|
 | Tuberías | `fs/pipe.c` | `pipe_create`, `pipe_read/write`, refcounts |
 | AF_UNIX stream y datagrama | `net/sock_unix.c`, `net/socket_sys.c` | socket/socketpair/bind/connect/send/recv, `SCM_RIGHTS`, `SO_PEERCRED` |
-| Memoria compartida SysV | `ipc/sysv_shm.c` | shmget/shmat/shmdt/shmctl |
+| Memoria compartida SysV | `ipc/sysv_shm.c` | shmget/shmat/shmdt/shmctl; un segmento es un objeto shmem, un enlace una región |
 | Syscalls | `fs/io_sys.c` / `net/socket_sys.c` | `sys_pipe`, `sys_pipe2`, familia socket |
 
 

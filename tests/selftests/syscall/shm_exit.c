@@ -18,6 +18,7 @@
 #endif
 
 #include "ir0/ksft.h"
+#include "ir0/shmid.h"
 
 #ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
@@ -26,24 +27,10 @@
 #include <unistd.h>
 #endif
 
-/* Matches includes/ir0/sysv_shm.h. */
+/* <linux/ipc.h>. */
 #define SHM_CREAT 01000
 #define SHM_RMID 0
-#define SHM_STAT 2
-
-struct shm_info
-{
-	size_t shm_segsz;
-	int shm_nattch;
-	int shm_perm_mode;
-	int shm_cpid;
-	int shm_lpid;
-	long shm_atime;
-	long shm_dtime;
-	long shm_ctime;
-	int shm_uid;
-	int shm_gid;
-};
+#define IPC_STAT 2
 
 static int shm_inval(void)
 {
@@ -56,13 +43,13 @@ static int shm_inval(void)
 
 static int shm_nattch(long id, int *out)
 {
-	struct shm_info st;
+	struct shmid st;
 	long rc;
 
-	rc = syscall(SYS_shmctl, id, SHM_STAT, (long)&st);
+	rc = syscall(SYS_shmctl, id, IPC_STAT, (long)&st);
 	if (rc < 0)
 		return -1;
-	*out = st.shm_nattch;
+	*out = (int)st.nattch;
 	return 0;
 }
 
@@ -128,7 +115,7 @@ int main(void)
 		goto out;
 
 	errno = 0;
-	if (syscall(SYS_shmctl, id, SHM_STAT, 0) < 0 && shm_inval())
+	if (syscall(SYS_shmctl, id, IPC_STAT, 0) < 0 && shm_inval())
 		pass = 1;
 out:
 	ksft_test_result(pass, "shm_exit");

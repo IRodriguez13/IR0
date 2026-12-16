@@ -19,27 +19,14 @@
 #endif
 
 #include "ir0/ksft.h"
+#include "ir0/shmid.h"
 
 #define SHM_CREAT 01000
-#define SHM_STAT 2
-
-struct shm_info
-{
-	size_t shm_segsz;
-	int shm_nattch;
-	int shm_perm_mode;
-	int shm_cpid;
-	int shm_lpid;
-	long shm_atime;
-	long shm_dtime;
-	long shm_ctime;
-	int shm_uid;
-	int shm_gid;
-};
+#define IPC_STAT 2
 
 int main(void)
 {
-	struct shm_info st;
+	struct shmid st;
 	volatile unsigned char *zero;
 	unsigned int i;
 	long id;
@@ -57,8 +44,8 @@ int main(void)
 		ksft_test_result(0, "shm_cpid");
 		return ksft_exit();
 	}
-	rc = syscall(SYS_shmctl, id, SHM_STAT, (long)&st);
-	pass = rc == 0 && st.shm_cpid == getpid() && st.shm_cpid != 0;
+	rc = syscall(SYS_shmctl, id, IPC_STAT, (long)&st);
+	pass = rc == 0 && st.cpid == getpid() && st.cpid != 0;
 	ksft_test_result(pass, "shm_cpid");
 	return ksft_exit();
 }

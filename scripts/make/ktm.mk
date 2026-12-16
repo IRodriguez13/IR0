@@ -232,10 +232,6 @@ build-matrix-run:
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set ARCH_X86_64=n ARCH_ARM64=y DRV_NIC_RTL8139=n DRV_NIC_E1000=n >/dev/null; \
 	$(MAKE) -s arch-config-check >/dev/null; \
-	echo "  MATRIX  lazy MM disabled (eager mmap/brk bisect)"; \
-	$(MAKE) defconfig >/dev/null; \
-	python3 scripts/kconfig/menuconfig.py --set LAZY_ANON_MMAP=n LAZY_BRK_HEAP=n >/dev/null; \
-	$(MAKE) -s -j$(MATRIX_JOBS) ARCH=x86_64 kernel-x64.bin >/dev/null; \
 	echo "  MATRIX  KTM hardware backend mocks"; \
 	$(MAKE) defconfig >/dev/null; \
 	python3 scripts/kconfig/menuconfig.py --set KTM_CONSOLE_MOCK=y KTM_VIDEO_MOCK=y KTM_AUDIO_MOCK=y KTM_MM_PORT_MOCK=y KTM_PLATFORM_MOCK=y KTM_BLOCK_FAKE=y >/dev/null; \

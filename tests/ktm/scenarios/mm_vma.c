@@ -23,17 +23,6 @@ static unsigned vma_count(struct mmap_region *head)
 	return n;
 }
 
-static void vma_free_list(struct mmap_region *head)
-{
-	while (head)
-	{
-		struct mmap_region *next = head->next;
-
-		kfree(head);
-		head = next;
-	}
-}
-
 static struct mmap_region *vma_push(struct mmap_region *head, void *addr,
 				    size_t length)
 {
@@ -57,8 +46,6 @@ static int scenario_mm_vma_run(ktm_context_t *ctx)
 	ktm_system_snapshot_t after;
 	struct mmap_region *list = NULL;
 	struct mmap_region *cloned = NULL;
-	struct mmap_region *walk;
-	struct mmap_region *tail = NULL;
 
 	(void)ctx;
 	KTM_REQUIRE(ktm_snapshot_take(&before) == 0);
@@ -70,20 +57,7 @@ static int scenario_mm_vma_run(ktm_context_t *ctx)
 	KTM_REQUIRE(list != NULL);
 	KTM_V1_ASSERT_TRUE(vma_count(list) == 2);
 
-	/* Shallow clone of the list (fork mmap_list intent). */
-	for (walk = list; walk; walk = walk->next)
-	{
-		struct mmap_region *node = kmalloc(sizeof(*node));
-
-		KTM_REQUIRE(node != NULL);
-		*node = *walk;
-		node->next = NULL;
-		if (!cloned)
-			cloned = node;
-		else
-			tail->next = node;
-		tail = node;
-	}
+	KTM_REQUIRE(process_clone_mmap_list(list, &cloned) == 0);
 	KTM_V1_ASSERT_TRUE(vma_count(cloned) == 2);
 	KTM_V1_ASSERT_TRUE(cloned != list);
 	KTM_V1_ASSERT_TRUE(cloned->addr == list->addr);

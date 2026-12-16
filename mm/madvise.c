@@ -14,15 +14,12 @@
 
 #include <mm/map_sys.h>
 #include <mm/mmap.h>
-#include <ir0/filemap.h>
 #include <ir0/mm.h>
 #include <ir0/mman.h>
 #include <ir0/mm_struct.h>
 #include <ir0/paging.h>
-#include <ir0/pmm.h>
 #include <ir0/process.h>
-#include <ir0/tlb_sync.h>
-#include <string.h>
+#include <ir0/vma.h>
 
 /* Linux asm-generic/mman-common.h advice values. */
 #define MADV_NORMAL	0
@@ -72,74 +69,10 @@ static int madvise_valid(int advice)
 	}
 }
 
-static int vma_is_private_anon(const struct mmap_region *vma)
-{
-	return (vma->flags & MAP_ANONYMOUS) && (vma->flags & MAP_TYPE) == MAP_PRIVATE;
-}
-
-/* Drop the pages of [start, end): the next access faults in zeros. */
+/* Drop the pages of [start, end): the next access faults them in afresh. */
 static void madvise_zap(process_t *p, uintptr_t start, uintptr_t end)
 {
 	unmap_user_region_in_directory(process_pgd(p), start, end);
-}
-
-/*
- * MADV_DONTNEED on a private file mapping: the private copies go and each
- * page maps the file again (Linux zaps; the next fault reads the file).
- * A page past the end of the file is left unmapped (SIGBUS on access).
- */
-static void madvise_refile(process_t *p, struct mmap_region *vma,
-			   uintptr_t start, uintptr_t end)
-{
-	address_space_root_t root = process_pgd(p);
-	uint64_t flags = PAGE_USER;
-	uintptr_t va;
-
-	if (vma->prot & PROT_WRITE)
-		flags |= PAGE_COW;
-	if (vma->prot & PROT_EXEC)
-		flags |= PAGE_EXEC;
-	if (vma->prot == PROT_NONE)
-		flags |= PAGE_PROTNONE;
-	for (va = start; va < end; va += PAGE_SIZE_4KB)
-	{
-		uint64_t *pte = paging_get_pte(root, va);
-		uintptr_t phys;
-		uint64_t idx = vma->pgoff + (va - (uintptr_t)vma->addr) / PAGE_SIZE_4KB;
-
-		if (!pte || !pte_user_page(*pte))
-			continue;
-		/* The new reference keeps the cache alive across the unmap. */
-		if (filemap_get_page(vma->file_id, idx, &phys) != 0)
-		{
-			(void)unmap_page_in_directory(root, va);
-			continue;
-		}
-		if (mm_pte_phys(*pte) == phys)
-		{
-			pmm_frame_put(phys);
-			continue;
-		}
-		(void)unmap_page_in_directory(root, va);
-		if (map_page_in_directory(root, va, phys, flags) != 0)
-			pmm_frame_put(phys);
-		mm_tlb_sync_page(root, va);
-	}
-}
-
-/* Zero the resident pages of a shared mapping in place (MADV_REMOVE). */
-static void madvise_zero_present(process_t *p, uintptr_t start, uintptr_t end)
-{
-	address_space_root_t root = process_pgd(p);
-	uintptr_t va;
-
-	for (va = start; va < end; va += PAGE_SIZE_4KB)
-	{
-		uint64_t *pte = paging_get_pte(root, va);
-
-		if (pte && pte_user_page(*pte))
-			memset(phys_to_virt(mm_pte_phys(*pte)), 0, PAGE_SIZE_4KB);
-	}
 }
 
 /* Apply @advice to [start, end), all inside @vma. 0 or -errno. */
@@ -167,39 +100,33 @@ static int madvise_vma(process_t *p, struct mmap_region *vma, uintptr_t start,
 	case MADV_WIPEONFORK:
 	case MADV_KEEPONFORK:
 		/* Linux: private anonymous memory only. */
-		if (!vma_is_private_anon(vma))
+		if (!vma_is_anonymous(vma))
 			return -EINVAL;
 		return advice == MADV_WIPEONFORK ?
 			mm_vma_set_flags(start, end, VMA_WIPEONFORK, 0) :
 			mm_vma_set_flags(start, end, 0, VMA_WIPEONFORK);
 	case MADV_FREE:
 		/* Linux madvise_free_single_vma(): anonymous only. */
-		if (!(vma->flags & MAP_ANONYMOUS))
+		if (!vma_is_anonymous(vma))
 			return -EINVAL;
 		/* Freeing now is a valid MADV_FREE outcome. */
 		return madvise_vma(p, vma, start, end, MADV_DONTNEED);
 	case MADV_DONTNEED:
-		/*
-		 * Private anonymous pages go and fault back as zeros. A
-		 * private file page maps the file again. Shared pages keep
-		 * their contents, which a Linux refault reads back as well.
-		 */
-		if (vma_is_private_anon(vma))
-			madvise_zap(p, start, end);
-		else if (!shared && vma->file_id)
-			madvise_refile(p, vma, start, end);
+		/* Zeros again, or the pages of the object without the copies. */
+		if (vma->vm_flags & VMA_PFNMAP)
+			return -EINVAL;
+		madvise_zap(p, start, end);
 		return 0;
 	case MADV_REMOVE:
 		/* Linux madvise_remove(): a writable shared mapping only. */
+		if (vma_is_anonymous(vma))
+			return -EINVAL;
 		if (!shared || (vma->vm_flags & VMA_NOMAYWRITE))
 			return -EACCES;
-		if (vma->file_id)
-			return filemap_punch(vma->file_id,
-					     vma->pgoff + (start - (uintptr_t)vma->addr) /
-							  PAGE_SIZE_4KB,
-					     (end - start) / PAGE_SIZE_4KB);
-		madvise_zero_present(p, start, end);
-		return 0;
+		if (!vma->vm_ops->punch)
+			return -EOPNOTSUPP;
+		return vma->vm_ops->punch(vma, vma_pgoff(vma, start),
+					  (end - start) / PAGE_SIZE_4KB);
 	default:
 		/*
 		 * MADV_WILLNEED, MADV_COLD, MADV_PAGEOUT: hints about pages

@@ -165,6 +165,7 @@ typedef struct
 /* mm/process_mm.c: address-space teardown and fork copy. */
 void process_unmap_user_pages_all(address_space_root_t root,
 				  process_reclaim_stats_t *stats);
-struct mmap_region *process_clone_mmap_list(struct mmap_region *parent_list);
+/* A copy of @list in @clone for fork(2), less what MADV_DONTFORK leaves out. */
+int process_clone_mmap_list(const struct mmap_region *list,
+			    struct mmap_region **clone);
 void process_fork_destroy_child_mm(struct process *child);
-void process_fork_free_mmap_list(struct process *child);

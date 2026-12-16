@@ -37,6 +37,7 @@ struct scm_rights;
 #include <ir0/mm_struct.h>
 #include <ir0/refcount.h>
 #include <ir0/spinlock.h>
+#include <ir0/vma.h>
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
 #include <linux/wait.h>
@@ -126,33 +127,6 @@ typedef enum
 	PROCESS_LIFECYCLE_ZOMBIE,
 	PROCESS_LIFECYCLE_DEAD
 } process_lifecycle_t;
-
-/* Tracked anonymous/file mmap regions for demand paging and munmap */
-/*
- * One user mapping (Linux vm_area_struct). A MAP_SHARED file mapping names
- * its page cache by @file_id (0 for every other mapping) and maps file
- * page @pgoff at @addr (Linux vm_pgoff). @vm_flags holds the VMA_* bits
- * below (Linux vm_flags).
- */
-#define VMA_NOMAYWRITE	0x01u /* shared map of a read-only fd: no PROT_WRITE */
-#define VMA_DONTCOPY	0x02u /* MADV_DONTFORK: fork(2) leaves it out */
-#define VMA_WIPEONFORK	0x04u /* MADV_WIPEONFORK: the child gets it empty */
-#define VMA_DONTDUMP	0x08u /* MADV_DONTDUMP: no core dump contents */
-#define VMA_SEQ_READ	0x10u /* MADV_SEQUENTIAL */
-#define VMA_RAND_READ	0x20u /* MADV_RANDOM */
-
-struct mmap_region
-{
-	void *addr;
-	void *hint_addr;
-	size_t length;
-	int prot;
-	int flags;
-	unsigned int vm_flags;
-	uint64_t file_id;
-	uint64_t pgoff;
-	struct mmap_region *next;
-};
 
 /*
  * ISA-owned thread TLS state. The compatibility alias preserves the assembly

@@ -21,4 +21,3 @@
 #include <mm/mmap.h>
 
 #define SYSCALL_PTR_ERR(err) ((void *)(intptr_t)(-(err)))
-#define MMAP_AUDIT_FAILED ((void *)(intptr_t)-1)

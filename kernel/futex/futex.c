@@ -19,11 +19,13 @@
 #include <ir0/futex.h>
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
+#include <ir0/mman.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/spinlock.h>
+#include <ir0/vma.h>
 
 #define FUTEX_HASH_SIZE 64U
 #define FUTEX_PAGE_MASK 0xfffUL
@@ -64,8 +66,6 @@ struct futex_q
 static ir0_spinlock_t futex_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct futex_q *futex_queues[FUTEX_HASH_SIZE];
 
-/* Key space of MAP_SHARED words; only its address is used. */
-static const char futex_shared_space;
 
 void (*ir0_futex_before_sleep)(process_t *proc);
 
@@ -86,14 +86,15 @@ static int futex_key_eq(const struct futex_key *a, const struct futex_key *b)
 /*
  * futex_key_get - Key of @uaddr in @proc. A misaligned word is EINVAL and
  * a user process's word outside its VA window EFAULT. A shared futex
- * (IR0_FUTEX_SHARED) on a MAP_SHARED page that is mapped keys by physical
- * address; everything else keys by (mm, address).
+ * (IR0_FUTEX_SHARED) on a MAP_SHARED mapping keys by (object, offset), the
+ * same in every process and whether its page is resident or not; everything
+ * else keys by (mm, address).
  */
 static int futex_key_get(process_t *proc, int *uaddr, unsigned int flags,
 			 struct futex_key *key)
 {
 	uintptr_t addr = (uintptr_t)uaddr;
-	uint64_t *pte;
+	struct mmap_region *vma;
 
 	if (addr & (sizeof(int) - 1))
 		return -EINVAL;
@@ -107,11 +108,12 @@ static int futex_key_get(process_t *proc, int *uaddr, unsigned int flags,
 		return 0;
 
 	mmap_write_lock(proc->mm);
-	pte = !vma_is_shared(proc, addr) ? NULL : paging_get_pte(process_pgd(proc), addr & ~FUTEX_PAGE_MASK);
-	if (pte && pte_user_page(*pte))
+	vma = find_vma(proc, addr);
+	if (vma && (vma->flags & MAP_SHARED) && vma->mapping)
 	{
-		key->space = &futex_shared_space;
-		key->word = mm_pte_phys(*pte) + (addr & FUTEX_PAGE_MASK);
+		key->space = vma->mapping;
+		key->word = vma_pgoff(vma, addr) * PAGE_SIZE_4KB +
+			    (addr & FUTEX_PAGE_MASK);
 	}
 	mmap_write_unlock(proc->mm);
 	return 0;

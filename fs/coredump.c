@@ -33,6 +33,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/utimens.h>
 #include <ir0/errno.h>
+#include <ir0/vma.h>
 #include <fs/vfs.h>
 #include <string.h>
 
@@ -442,7 +443,10 @@ static int core_collect(struct core_vma *v, const process_t *p)
 	{
 		uint64_t start = (uint64_t)(uintptr_t)r->addr;
 		uint64_t end = start + ((r->length + CORE_PAGE - 1) & ~(CORE_PAGE - 1));
-		int anon = r->file_id == 0;
+		/* Linux: a shared object without a name counts as anonymous. */
+		int anon = vma_is_anonymous(r) ||
+			   ((r->flags & MAP_SHARED) &&
+			    file_is(r->file, FILE_SHMEM));
 
 		/* MADV_DONTDUMP: the segment is listed, its contents are not. */
 		nr = core_add(v, nr, start, end, core_prot_flags(r->prot), -1, 0,

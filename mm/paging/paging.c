@@ -604,8 +604,6 @@ void paging_sync_icache_user(address_space_root_t root, uintptr_t start,
 	}
 }
 
-paging_unmap_test_hook_fn paging_unmap_test_hook;
-
 /**
  * Unmap a single 4KB page in the page directory rooted at @root.
  * Safe when address-space root points at a different address space than @root.
@@ -626,13 +624,6 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 	if (!root)
 		return -1;
 	split = 0;
-	if (paging_unmap_test_hook)
-	{
-		int hook_result = paging_unmap_test_hook(root, virt_addr);
-
-		if (hook_result != -EOPNOTSUPP)
-			return hook_result;
-	}
 
 	mm_va_indices(virt_addr, idx);
 

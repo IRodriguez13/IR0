@@ -32,7 +32,7 @@
 #include <ir0/vfs.h>
 #include <ir0/statfs.h>
 #include <ir0/syscall.h>
-#include <ir0/memfd.h>
+#include <ir0/shmem.h>
 #include <ir0/kmem.h>
 #include <stddef.h>
 #include <string.h>
@@ -805,10 +805,8 @@ int64_t sys_ftruncate(int fd, off_t length)
    */
   if (!file_writable(f))
     return -EINVAL;
-  if (file_is(f, FILE_MEMFD))
-  {
-    return ir0_memfd_ftruncate(f->private_data, (size_t)length);
-  }
+  if (file_is(f, FILE_SHMEM))
+    return shmem_truncate(f, (uint64_t)length);
   if (!file_vfs(f) || vfs_fstat(file_vfs(f), &st) != 0 || !S_ISREG(st.st_mode))
     return -EINVAL;
   return vfs_ftruncate(file_vfs(f), (size_t)length);

@@ -12,10 +12,13 @@
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/memdev.h>
+#include <ir0/mman.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
+#include <ir0/shmem.h>
 #include <ir0/signals.h>
+#include <ir0/vma.h>
 
 static int64_t read_null(struct file *f, void *buf, size_t count)
 {
@@ -93,14 +96,21 @@ const struct file_operations null_fops = {
 	.llseek = null_lseek,
 };
 
+/* Linux mmap_zero(): a private mapping is plain anonymous memory. */
+static int mmap_zero(struct file *f, struct mmap_region *vma)
+{
+	(void)f;
+	return (vma->flags & MAP_SHARED) ? shmem_zero_setup(vma) : 0;
+}
+
 const struct file_operations zero_fops = {
 	.type = FILE_DEVFS,
-	.mmap_anon = true,
 	.name = "zero",
 	.read = read_zero,
 	.write = write_null,
 	.pread = pread_null,
 	.pwrite = pwrite_null,
+	.mmap = mmap_zero,
 	.llseek = null_lseek,
 };
 

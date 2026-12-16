@@ -23,7 +23,7 @@
 #include <unistd.h>
 #endif
 
-/* Matches includes/ir0/sysv_shm.h IR0_IPC_CREAT. */
+/* IPC_CREAT of <linux/ipc.h>. */
 #define SHM_CREAT 01000
 
 static int wait_child(int pid, int *status)

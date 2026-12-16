@@ -109,13 +109,6 @@
 #define DEBUG_FORK 0
 #endif
 
-/* mmap/VMA audit serial noise ([MMAP_AUDIT] tags) */
-#if defined(CONFIG_DEBUG_MMAP_AUDIT) && CONFIG_DEBUG_MMAP_AUDIT
-#define DEBUG_MMAP_AUDIT 1
-#else
-#define DEBUG_MMAP_AUDIT 0
-#endif
-
 /* Trap Flag / #DB — off by default; enable only for deliberate tracing. */
 #ifndef IR0_ENABLE_SINGLE_STEP
 #define IR0_ENABLE_SINGLE_STEP 0

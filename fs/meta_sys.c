@@ -8,6 +8,8 @@
  */
 
 #include "fs_syscalls_internal.h"
+#include <ir0/file.h>
+#include <ir0/shmem.h>
 
 static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
                              size_t bufsiz)
@@ -103,6 +105,14 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
       kst.st_mode = S_IFIFO | perm;
       kst.st_nlink = 1;
     }
+  }
+  else if (file_is(f, FILE_SHMEM))
+  {
+    memset(&kst, 0, sizeof(kst));
+    kst.st_mode = S_IFREG | 0777;
+    kst.st_size = (off_t)shmem_size(f);
+    kst.st_blksize = PAGE_SIZE_4KB;
+    kst.st_blocks = (blkcnt_t)(shmem_resident_pages(f) * (PAGE_SIZE_4KB / 512));
   }
   else if (file_vfs(f))
   {

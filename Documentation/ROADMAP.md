@@ -153,15 +153,15 @@ Deferred: **IR0-system** (release manifest pinning kernel + userspace + desktop 
 | FASE40 A/B/C/D | **Pass** | `make smoke-mm-cow-lazy` / legacy `smoke-userspace-fork-mem` |
 | **`wait4(pid, NULL, …)` POSIX** | Fixed | `process_wait_wake_blocked_parent` |
 | **ELF PT_LOAD VMA metadata** | Done | `process_exec_vma_*`, `process_user_vma_prot()` |
-| **Lazy anon `mmap`** | Done (default on) | `CONFIG_LAZY_ANON_MMAP` |
-| **Lazy `brk` heap** | Done | `CONFIG_LAZY_BRK_HEAP`, demand-fill in `fault.c` |
+| **Lazy anon `mmap`** | Done | always; `mm/fault/page_fault_user.c` `handle_mm_fault()` |
+| **Lazy `brk` heap** | Done | always; same handler |
 
 ### Debug log hygiene (P0)
 
 | Item | Status | Kconfig |
 |------|--------|---------|
 | `[PF_AUDIT]` gated | Done | `CONFIG_DEBUG_PAGE_FAULTS` |
-| `[MMAP_AUDIT]` / `[FASE39]` gated | Done | `CONFIG_DEBUG_MMAP_AUDIT` |
+| `[MMAP_AUDIT]` / `[FASE39]` | Removed | — |
 | `[FASE45][FORK_AUDIT]` gated | Done | `CONFIG_DEBUG_FORK` |
 | **Dialect → klog** (VFS/NET/IDT/ATA/…) | Done (2026-07-21) | Prefer `klog_*`; no `[COMP][CLASSIFY]` |
 

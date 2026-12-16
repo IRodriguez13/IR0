@@ -159,15 +159,6 @@ void unmap_user_region_in_directory(address_space_root_t root, uintptr_t start,
 				    uintptr_t end);
 
 /*
- * Test double consulted first by unmap_page_in_directory(). NULL in
- * production. Return -EOPNOTSUPP to fall through to the table walker; any
- * other value is the unmap result and the walker does not run.
- */
-typedef int (*paging_unmap_test_hook_fn)(address_space_root_t root,
-					 uintptr_t virt_addr);
-extern paging_unmap_test_hook_fn paging_unmap_test_hook;
-
-/*
  * ktest-only: poison a page table just before it is freed, so a walk that
  * keeps reading through a stale pointer is detected. Off by default.
  */

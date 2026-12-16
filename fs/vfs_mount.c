@@ -217,6 +217,8 @@ struct vfs_mount *vfs_get_mounts(void)
 
 int vfs_sync(void)
 {
+    /* What shared mappings stored, then the devices. */
+    filemap_writeback_all();
     /*
      * Best-effort: flush every registered block device. Per-FS sync hooks
      * can be added to vfs_ops later; MINIX already writes through on mutate.
@@ -576,7 +578,6 @@ static int vfs_umount_locked(const char *path)
     if (victim->sb && victim->sb->s_count == 1)
     {
         d_prune_sb(victim->sb);
-        filemap_reclaim();
         if (victim->sb->s_inodes > (victim->mnt_root ? 1 : 0))
             return -EBUSY;
     }

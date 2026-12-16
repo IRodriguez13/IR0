@@ -17,6 +17,7 @@
 #include <ir0/file.h>
 #include <ir0/paging.h>
 #include <ir0/file_lock.h>
+#include <ir0/filemap.h>
 #include <ir0/inode.h>
 #include <ir0/uio.h>
 #include <ir0/vfs.h>
@@ -143,6 +144,7 @@ static const struct file_operations vfs_fops = {
 	.read_iter = vfs_fops_read,
 	.write_iter = vfs_fops_write,
 	.llseek = vfs_fops_llseek,
+	.mmap = generic_file_mmap,
 	.fsync = vfs_fops_fsync,
 	.flush = vfs_fops_flush,
 	.release = vfs_fops_release,

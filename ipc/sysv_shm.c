@@ -1,345 +1,272 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
 /**
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: sysv_shm.c
- * Description: SysV shmget/shmat/shmdt/shmctl MVP for MIT-SHM prep.
+ * Description: System V shared memory: shmget, shmat, shmdt and shmctl.
  */
 
-/* SPDX-License-Identifier: GPL-3.0-only */
-
 #include <ir0/sysv_shm.h>
-#include <ir0/errno.h>
-#include <ir0/kmem.h>
-#include <ir0/process.h>
-#include <ir0/copy_user.h>
-#include <ir0/paging.h>
-#include <ir0/tlb_sync.h>
-#include <ir0/pmm.h>
-#include <asm/pgtable.h>
+#include <ir0/capability.h>
 #include <ir0/clock.h>
+#include <ir0/copy_user.h>
+#include <ir0/cred.h>
+#include <ir0/errno.h>
+#include <ir0/fcntl.h>
+#include <ir0/file.h>
+#include <ir0/kmem.h>
+#include <ir0/mm_struct.h>
+#include <ir0/mman.h>
+#include <ir0/mutex.h>
+#include <ir0/paging.h>
+#include <ir0/process.h>
+#include <ir0/shmem.h>
+#include <ir0/vma.h>
+#include <linux/shm.h>
 #include <string.h>
 
-#define SHM_MAX 8
-#define SHM_MAX_PAGES 1024
-#define SHM_ATTACH_MAX 16
-#define PAGE_SZ 4096u
+/* An id is the slot of the segment plus a generation (Linux ipc_buildid()). */
+#define SHM_SLOT_BITS	15
+#define SHM_SLOT_MASK	((1 << SHM_SLOT_BITS) - 1)
+#define SHM_GEN_MAX	(INT32_MAX >> SHM_SLOT_BITS)
 
-struct shm_attach
-{
-	int used;
-	process_t *proc;
-	uintptr_t va;
-	size_t len;
-	/* PAGE_USER, or PAGE_USER|PAGE_RW when the attach is writable. */
-	uint64_t prot;
-};
+/* shm_perm.mode: the permissions, and what Linux <linux/shm.h> adds. */
+#define SHM_PERM_MASK	0777
+#define SHM_DEST	01000 /* goes with its last attach */
+#define SHM_LOCKED	02000
 
-struct shm_seg
+#define SHMLBA		PAGE_SIZE_4KB
+
+/* SHMMAX and SHMALL of <linux/shm.h>, which want a <limits.h>. */
+#define SHM_LIMIT	(UINT64_MAX - (1UL << 24))
+
+/* What shmat(2) asks of ipc_perm_check(), in the bits of shm_perm.mode. */
+#define SHM_WANT_READ	0444
+#define SHM_WANT_WRITE	0222
+#define SHM_WANT_EXEC	0111
+
+/* "/SYSV" and eight digits, as /proc/pid/maps shows an attach. */
+#define SHM_NAME_FMT	"/SYSV%08x (deleted)"
+#define SHM_NAME_MAX	32
+
+struct shm_segment
 {
-	int in_use;
-	int key;
+	struct shmid64_ds ds;
 	int id;
-	int marked_rmid;
-	size_t npages;
-	uintptr_t *frames;
-	int nattch;
-	int cpid;
-	int lpid;
-	int mode;
-	time_t atime;
-	time_t dtime;
-	time_t ctime;
-	int uid;
-	int gid;
-	struct shm_attach attaches[SHM_ATTACH_MAX];
+	struct file *memory; /* shmem object, all its pages */
+	struct shm_segment *next;
 };
 
-static struct shm_seg g_shm[SHM_MAX];
-static int g_next_id = 1;
-/* The segments and their attach slots; taken inside an mmap_lock. */
+/*
+ * The segments by slot, and everything in them. Taken inside an mmap_lock:
+ * no copy to or from user memory while it is held.
+ */
 static DEFINE_MUTEX(shm_lock);
+static struct shm_segment *shm_segments;
+static int shm_generation;
 
-
-static struct shm_seg *shm_by_id(int shmid)
+static int shm_slot(const struct shm_segment *seg)
 {
-	int i;
+	return seg->id & SHM_SLOT_MASK;
+}
 
-	for (i = 0; i < SHM_MAX; i++)
+/* The segment @shmid names, or with @by_slot the one in its slot. */
+static struct shm_segment *shm_find(int shmid, int by_slot)
+{
+	struct shm_segment *seg;
+
+	for (seg = shm_segments; seg; seg = seg->next)
 	{
-		if (g_shm[i].in_use && g_shm[i].id == shmid)
-			return &g_shm[i];
+		if (by_slot ? shm_slot(seg) == shmid : seg->id == shmid)
+			return seg;
 	}
 	return NULL;
 }
 
-static void shm_free_frames(struct shm_seg *s)
+/* Linux ipcperms(): the caller may access @seg in the ways @want asks for. */
+static int shm_permission(const struct shm_segment *seg, int want)
 {
-	size_t i;
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	const struct ipc64_perm *perm = &seg->ds.shm_perm;
+	unsigned int granted = perm->mode;
 
-	if (!s || !s->frames)
-		return;
-	for (i = 0; i < s->npages; i++)
-	{
-		if (s->frames[i])
-			pmm_free_frame(s->frames[i]);
-	}
-	kfree(s->frames);
-	s->frames = NULL;
-	s->npages = 0;
+	want = (want >> 6) | (want >> 3) | want;
+	if (cred->euid == perm->cuid || cred->euid == perm->uid)
+		granted >>= 6;
+	else if (cred_in_group(cred, perm->cgid) || cred_in_group(cred, perm->gid))
+		granted >>= 3;
+	return !((unsigned int)want & ~granted & 07) || capable(CAP_IPC_OWNER) ?
+		       0 : -EACCES;
 }
 
-static void shm_try_destroy(struct shm_seg *s)
+/* Linux ipcctl_obtain_check(): the caller may change or remove @seg. */
+static int shm_owner(const struct shm_segment *seg)
 {
-	if (!s || !s->marked_rmid || s->nattch > 0)
-		return;
-	shm_free_frames(s);
-	memset(s, 0, sizeof(*s));
+	uid_t euid = ir0_current_cred()->euid;
+
+	return euid == seg->ds.shm_perm.cuid || euid == seg->ds.shm_perm.uid ||
+	       capable(CAP_SYS_ADMIN) ? 0 : -EPERM;
 }
 
-/*
- * One slot per task. sysv_shm_fork copies the parent's slots onto a
- * child with its own page tables; exit and shmdt drop that task's slots
- * once. nattch 0 without IPC_RMID leaves the segment in place.
- */
-static void shm_detach_at(struct shm_seg *s, int ai)
+static void shm_destroy(struct shm_segment *seg)
 {
-	struct shm_attach *a;
-	address_space_root_t root;
-	size_t off;
+	struct shm_segment **link = &shm_segments;
 
-	a = &s->attaches[ai];
-	root = a->proc ? process_pgd(a->proc) : NULL;
-	if (root)
-	{
-		for (off = 0; off < a->len; off += PAGE_SZ)
-			unmap_page_in_directory(root, a->va + off);
-	}
-	a->used = 0;
-	a->proc = NULL;
-	a->va = 0;
-	a->len = 0;
-	a->prot = 0;
-	if (s->nattch > 0)
-		s->nattch--;
-	shm_try_destroy(s);
+	while (*link != seg)
+		link = &(*link)->next;
+	*link = seg->next;
+	fput(seg->memory);
+	kfree(seg);
 }
 
-static void shm_detach_locked(struct process *proc)
+static void shm_vma_open(struct mmap_region *vma)
 {
-	int i;
-	int ai;
+	struct shm_segment *seg = vma->vm_private_data;
 
-	for (i = 0; i < SHM_MAX; i++)
-	{
-		struct shm_seg *s = &g_shm[i];
-
-		if (!s->in_use)
-			continue;
-		for (ai = 0; ai < SHM_ATTACH_MAX; ai++)
-		{
-			if (!s->in_use)
-				break;
-			if (!s->attaches[ai].used || s->attaches[ai].proc != proc)
-				continue;
-			shm_detach_at(s, ai);
-		}
-	}
-}
-
-void sysv_shm_detach_process(struct process *proc)
-{
-	mm_struct_t *mm = proc ? proc->mm : NULL;
-
-	if (!proc)
-		return;
-	if (mm)
-		mmap_write_lock(mm);
+	shmem_vm_ops.open(vma);
 	mutex_lock(&shm_lock);
-	shm_detach_locked(proc);
+	seg->ds.shm_nattch++;
+	seg->ds.shm_atime = clock_get_current_time();
+	seg->ds.shm_lpid = process_pid(process_get_current());
 	mutex_unlock(&shm_lock);
-	if (mm)
-		mmap_write_unlock(mm);
 }
+
+static void shm_vma_close(struct mmap_region *vma)
+{
+	struct shm_segment *seg = vma->vm_private_data;
+
+	shmem_vm_ops.close(vma);
+	mutex_lock(&shm_lock);
+	seg->ds.shm_nattch--;
+	seg->ds.shm_dtime = clock_get_current_time();
+	seg->ds.shm_lpid = process_pid(process_get_current());
+	if (!seg->ds.shm_nattch && (seg->ds.shm_perm.mode & SHM_DEST))
+		shm_destroy(seg);
+	mutex_unlock(&shm_lock);
+}
+
+static int shm_vma_fault(struct mmap_region *vma, uint64_t pgoff,
+			 unsigned int flags, uintptr_t *phys)
+{
+	return shmem_vm_ops.fault(vma, pgoff, flags, phys);
+}
+
+static int shm_vma_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
+{
+	return shmem_vm_ops.punch(vma, pgoff, npages);
+}
+
+static const struct vm_operations shm_vm_ops = {
+	.open = shm_vma_open,
+	.close = shm_vma_close,
+	.fault = shm_vma_fault,
+	.punch = shm_vma_punch,
+};
 
 /*
- * Point one address space at the segment frames with @prot, without
- * taking or dropping a reference and without allocating a frame.
- * copy_process_memory already holds the child's reference on these
- * pages; the parent still holds the reference from shmat.
+ * The file of one shmat(2) carries its access mode. The region keeps the
+ * object of the segment instead, and counts as an attach.
  */
-static int shm_rewire_shared(address_space_root_t root, struct shm_seg *s,
-			     uintptr_t va, size_t len, uint64_t prot,
-			     int sync_tlb)
+static int shm_attach_mmap(struct file *f, struct mmap_region *vma)
 {
-	size_t off;
-
-	if (!root || !s || !s->frames)
-		return -EINVAL;
-	for (off = 0; off < len; off += PAGE_SZ)
-	{
-		size_t pi = off / PAGE_SZ;
-		uintptr_t page = va + off;
-		uint64_t pte;
-
-		if (pi >= s->npages || !s->frames[pi])
-			return -EINVAL;
-		pte = mm_make_leaf_pte(s->frames[pi], prot, 0);
-		if (paging_install_pte(root, page, pte) != 0)
-			return -ENOMEM;
-		if (sync_tlb)
-			mm_tlb_sync_page(root, page);
-	}
-	return 0;
-}
-
-static int shm_fork_one(struct shm_seg *s, const struct shm_attach *src,
-			struct process *child)
-{
-	int ai;
-	uintptr_t va;
-	size_t len;
-	int rc;
-
-	va = src->va;
-	len = src->len;
-	for (ai = 0; ai < SHM_ATTACH_MAX; ai++)
-	{
-		if (!s->attaches[ai].used)
-			break;
-	}
-	if (ai == SHM_ATTACH_MAX)
-		return -ENOSPC;
-
-	rc = shm_rewire_shared(process_pgd(child), s, va, len, src->prot, 0);
-	if (rc < 0)
-		return rc;
-	/* Parent TLB still has the COW entry installed by the copy. */
-	rc = shm_rewire_shared(process_pgd(src->proc), s, va, len,
-			        src->prot, 1);
-	if (rc < 0)
-		return rc;
-
-	s->attaches[ai].used = 1;
-	s->attaches[ai].proc = child;
-	s->attaches[ai].va = va;
-	s->attaches[ai].len = len;
-	s->attaches[ai].prot = src->prot;
-	s->nattch++;
-	return 0;
-}
-
-static int do_shm_fork(struct process *parent, struct process *child)
-{
-	int i;
-	int ai;
-
-	if (!parent || !child)
-		return -EINVAL;
-	if (!process_pgd(parent) || !process_pgd(child))
-		return -ENOMEM;
-	if (process_pgd(parent) == process_pgd(child))
-		return 0;
-
-	for (i = 0; i < SHM_MAX; i++)
-	{
-		struct shm_seg *s = &g_shm[i];
-
-		if (!s->in_use)
-			continue;
-		for (ai = 0; ai < SHM_ATTACH_MAX; ai++)
-		{
-			int rc;
-
-			if (!s->attaches[ai].used ||
-			    s->attaches[ai].proc != parent)
-				continue;
-			rc = shm_fork_one(s, &s->attaches[ai], child);
-			if (rc < 0)
-			{
-				shm_detach_locked(child);
-				return rc;
-			}
-		}
-	}
-	return 0;
-}
-
-int sysv_shm_fork(struct process *parent, struct process *child)
-{
+	struct shm_segment *seg = f->private_data;
 	int ret;
 
-	mutex_lock(&shm_lock);
-	ret = do_shm_fork(parent, child);
-	mutex_unlock(&shm_lock);
-	return ret;
+	fput(vma->file);
+	vma->file = get_file(seg->memory);
+	ret = seg->memory->op->mmap(seg->memory, vma);
+	if (ret != 0)
+		return ret;
+	/* It counted the region; shm_vma_open() does it again. */
+	shmem_vm_ops.close(vma);
+	vma->vm_ops = &shm_vm_ops;
+	vma->vm_private_data = seg;
+	shm_vma_open(vma);
+	return 0;
 }
 
-static int64_t do_shmget(int key, size_t size, int shmflg)
+static const struct file_operations shm_attach_fops = {
+	.type = FILE_SHMEM,
+	.name = "SYSV",
+	.mmap = shm_attach_mmap,
+};
+
+/* The lowest free slot, and where its segment goes in the list. */
+static int shm_free_slot(struct shm_segment ***link)
 {
-	int i;
-	struct shm_seg *free_slot = NULL;
-	size_t npages;
-	size_t p;
+	int slot = 0;
 
-	if (size == 0 || size > (size_t)SHM_MAX_PAGES * PAGE_SZ)
+	*link = &shm_segments;
+	while (**link && shm_slot(**link) == slot)
+	{
+		*link = &(**link)->next;
+		slot++;
+	}
+	return slot < SHMMNI ? slot : -ENOSPC;
+}
+
+static int64_t shm_create(int key, size_t size, int shmflg)
+{
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	struct shm_segment **link;
+	struct shm_segment *seg;
+	char name[SHM_NAME_MAX];
+	int slot;
+
+	if (size < SHMMIN || size > SHM_LIMIT || (shmflg & SHM_HUGETLB))
 		return -EINVAL;
-	npages = (size + PAGE_SZ - 1) / PAGE_SZ;
-
-	if (key != IR0_IPC_PRIVATE)
-	{
-		for (i = 0; i < SHM_MAX; i++)
-		{
-			if (g_shm[i].in_use && g_shm[i].key == key)
-			{
-				if ((shmflg & IR0_IPC_CREAT) && (shmflg & IR0_IPC_EXCL))
-					return -EEXIST;
-				return g_shm[i].id;
-			}
-		}
-		if (!(shmflg & IR0_IPC_CREAT))
-			return -ENOENT;
-	}
-
-	for (i = 0; i < SHM_MAX; i++)
-	{
-		if (!g_shm[i].in_use)
-		{
-			free_slot = &g_shm[i];
-			break;
-		}
-	}
-	if (!free_slot)
-		return -ENOSPC;
-
-	memset(free_slot, 0, sizeof(*free_slot));
-	/* shmget reports ENOMEM; it must not panic merely allocating metadata. */
-	free_slot->frames = kcalloc(npages, sizeof(uintptr_t));
-	if (!free_slot->frames)
+	slot = shm_free_slot(&link);
+	if (slot < 0)
+		return slot;
+	if (!(shmflg & SHM_NORESERVE) &&
+	    !mm_enough_memory((size + PAGE_SIZE_4KB - 1) / PAGE_SIZE_4KB))
 		return -ENOMEM;
-	memset(free_slot->frames, 0, npages * sizeof(uintptr_t));
-	for (p = 0; p < npages; p++)
+	seg = kcalloc(1, sizeof(*seg));
+	if (!seg)
+		return -ENOMEM;
+	snprintf(name, sizeof(name), SHM_NAME_FMT, (unsigned int)key);
+	seg->memory = shmem_file_setup(name, size, 0);
+	if (!seg->memory)
 	{
-		uintptr_t phys = pmm_alloc_frame();
-
-		if (!phys)
-		{
-			shm_free_frames(free_slot);
-			return -ENOMEM;
-		}
-		free_slot->frames[p] = phys;
-		paging_zero_phys_page(phys);
+		kfree(seg);
+		return -ENOMEM;
 	}
-	free_slot->in_use = 1;
-	free_slot->key = key;
-	free_slot->id = g_next_id++;
-	free_slot->npages = npages;
-	free_slot->cpid = (int)process_pid(process_get_current());
-	free_slot->mode = (int)(shmflg & 0777);
-	free_slot->ctime = clock_get_current_time();
-	free_slot->uid = process_get_current() ? (int)process_get_current()->euid : 0;
-	free_slot->gid = process_get_current() ? (int)process_get_current()->egid : 0;
-	return free_slot->id;
+	seg->id = (shm_generation << SHM_SLOT_BITS) | slot;
+	shm_generation = shm_generation == SHM_GEN_MAX ? 0 : shm_generation + 1;
+	seg->ds.shm_perm.key = key;
+	seg->ds.shm_perm.uid = cred->euid;
+	seg->ds.shm_perm.cuid = cred->euid;
+	seg->ds.shm_perm.gid = cred->egid;
+	seg->ds.shm_perm.cgid = cred->egid;
+	seg->ds.shm_perm.mode = shmflg & SHM_PERM_MASK;
+	seg->ds.shm_perm.seq = (unsigned short)(seg->id >> SHM_SLOT_BITS);
+	seg->ds.shm_segsz = size;
+	seg->ds.shm_cpid = process_pid(process_get_current());
+	seg->ds.shm_ctime = clock_get_current_time();
+	seg->next = *link;
+	*link = seg;
+	return seg->id;
+}
+
+static int64_t shm_get(int key, size_t size, int shmflg)
+{
+	struct shm_segment *seg = shm_segments;
+	int ret;
+
+	if (key == IPC_PRIVATE)
+		return shm_create(key, size, shmflg);
+	while (seg && seg->ds.shm_perm.key != key)
+		seg = seg->next;
+	if (!seg)
+		return (shmflg & IPC_CREAT) ? shm_create(key, size, shmflg) :
+					      -ENOENT;
+	if ((shmflg & IPC_CREAT) && (shmflg & IPC_EXCL))
+		return -EEXIST;
+	if (size > seg->ds.shm_segsz)
+		return -EINVAL;
+	ret = shm_permission(seg, shmflg);
+	return ret ? ret : seg->id;
 }
 
 int64_t sys_shmget(int key, size_t size, int shmflg)
@@ -347,172 +274,255 @@ int64_t sys_shmget(int key, size_t size, int shmflg)
 	int64_t ret;
 
 	mutex_lock(&shm_lock);
-	ret = do_shmget(key, size, shmflg);
+	ret = shm_get(key, size, shmflg);
 	mutex_unlock(&shm_lock);
 	return ret;
 }
 
-static int64_t do_shmat(int shmid, const void *shmaddr, int shmflg)
+/* Where @shmaddr and @shmflg say to attach, with the mmap(2) flags. */
+static int shm_attach_place(uintptr_t *addr, int shmflg, int *flags)
 {
-	struct shm_seg *s;
-	uintptr_t va;
-	size_t p;
-	int ai;
-	address_space_root_t root;
-	size_t len;
-	uint64_t prot;
-
-	if (!process_get_current())
-		return -ESRCH;
-	/* SHM_RND and a chosen address are not implemented. */
-	if (shmaddr != NULL || (shmflg & ~IR0_SHM_RDONLY) != 0)
-		return -EINVAL;
-	prot = PAGE_USER;
-	if ((shmflg & IR0_SHM_RDONLY) == 0)
-		prot |= PAGE_RW;
-	s = shm_by_id(shmid);
-	if (!s || !s->frames)
-		return -EINVAL;
-
-	root = process_pgd(process_get_current());
-	len = s->npages * PAGE_SZ;
-	va = 0x70000000UL + (uintptr_t)((unsigned)shmid * 0x01000000UL) +
-	     (uintptr_t)((unsigned)s->nattch * 0x00100000UL);
-	for (p = 0; p < s->npages; p++)
+	*flags = MAP_SHARED;
+	if (*addr == 0)
+		return (shmflg & SHM_REMAP) ? -EINVAL : 0;
+	if (*addr & (SHMLBA - 1))
 	{
-		pmm_frame_get(s->frames[p]);
-		if (map_page_in_directory(root, va + p * PAGE_SZ, s->frames[p],
-					  prot) != 0)
-		{
-			pmm_frame_put(s->frames[p]);
-			while (p > 0)
-			{
-				p--;
-				unmap_page_in_directory(root, va + p * PAGE_SZ);
-			}
-			return -ENOMEM;
-		}
+		if (!(shmflg & SHM_RND))
+			return -EINVAL;
+		*addr &= ~(uintptr_t)(SHMLBA - 1);
+		if (*addr == 0 && (shmflg & SHM_REMAP))
+			return -EINVAL;
 	}
-	for (ai = 0; ai < SHM_ATTACH_MAX; ai++)
+	*flags |= (shmflg & SHM_REMAP) ? MAP_FIXED : MAP_FIXED_NOREPLACE;
+	return 0;
+}
+
+/*
+ * Attach segment @shmid. mmap_lock held; it also keeps the segment from
+ * shm_lock on, because only its last region can take it away after that.
+ */
+static int64_t shm_attach(int shmid, uintptr_t addr, int shmflg)
+{
+	int write = !(shmflg & SHM_RDONLY);
+	int prot = PROT_READ | (write ? PROT_WRITE : 0) |
+		   ((shmflg & SHM_EXEC) ? PROT_EXEC : 0);
+	int want = SHM_WANT_READ | (write ? SHM_WANT_WRITE : 0) |
+		   ((shmflg & SHM_EXEC) ? SHM_WANT_EXEC : 0);
+	struct shm_segment *seg;
+	struct file *f = NULL;
+	size_t len = 0;
+	int64_t ret;
+	int flags;
+
+	ret = shm_attach_place(&addr, shmflg, &flags);
+	if (ret != 0)
+		return ret;
+	mutex_lock(&shm_lock);
+	seg = shmid < 0 ? NULL : shm_find(shmid, 0);
+	ret = seg ? shm_permission(seg, want) : -EINVAL;
+	if (ret == 0)
 	{
-		if (!s->attaches[ai].used)
-		{
-			s->attaches[ai].used = 1;
-			s->attaches[ai].proc = process_get_current();
-			s->attaches[ai].va = va;
-			s->attaches[ai].len = len;
-			s->attaches[ai].prot = prot;
-			s->nattch++;
-			s->lpid = (int)process_pid(process_get_current());
-			s->atime = clock_get_current_time();
-			return (int64_t)va;
-		}
+		len = (seg->ds.shm_segsz + PAGE_SIZE_4KB - 1) &
+		      ~(size_t)(PAGE_SIZE_4KB - 1);
+		f = file_alloc(&shm_attach_fops, seg, write ? O_RDWR : O_RDONLY,
+			       NULL);
+		ret = f ? 0 : -ENOMEM;
+		/* Counted until the region is, so that IPC_RMID waits. */
+		if (f)
+			seg->ds.shm_nattch++;
 	}
-	for (p = 0; p < s->npages; p++)
-		unmap_page_in_directory(root, va + p * PAGE_SZ);
-	return -ENOSPC;
+	mutex_unlock(&shm_lock);
+	if (ret != 0)
+		return ret;
+	ret = mm_mmap_region(f, addr, len, prot, flags, 0);
+	fput(f);
+	mutex_lock(&shm_lock);
+	seg->ds.shm_nattch--;
+	if (!seg->ds.shm_nattch && (seg->ds.shm_perm.mode & SHM_DEST))
+		shm_destroy(seg);
+	mutex_unlock(&shm_lock);
+	return ret == -EEXIST ? -EINVAL : ret;
 }
 
 int64_t sys_shmat(int shmid, const void *shmaddr, int shmflg)
 {
-	process_t *p = process_get_current();
+	mm_struct_t *mm = process_get_current()->mm;
 	int64_t ret;
 
-	if (!p || !p->mm)
-		return -ESRCH;
-	mmap_write_lock(p->mm);
-	mutex_lock(&shm_lock);
-	ret = do_shmat(shmid, shmaddr, shmflg);
-	mutex_unlock(&shm_lock);
-	mmap_write_unlock(p->mm);
+	mmap_write_lock(mm);
+	ret = shm_attach(shmid, (uintptr_t)shmaddr, shmflg);
+	mmap_write_unlock(mm);
 	return ret;
 }
 
-static int64_t do_shmdt(const void *shmaddr)
+/*
+ * A region of the attach that starts at @addr, of segment @seg unless NULL:
+ * mprotect(2) and munmap(2) may have left several, or not the first page.
+ */
+static struct mmap_region *shm_attached(uintptr_t addr,
+					const struct shm_segment *seg)
 {
-	uintptr_t va = (uintptr_t)shmaddr;
-	int i;
-	int ai;
+	struct mmap_region *vma = process_mmap_list(process_get_current());
 
-	if (!process_get_current() || !shmaddr)
-		return -EINVAL;
-	for (i = 0; i < SHM_MAX; i++)
+	for (; vma; vma = vma->next)
 	{
-		struct shm_seg *s = &g_shm[i];
-
-		if (!s->in_use)
-			continue;
-		for (ai = 0; ai < SHM_ATTACH_MAX; ai++)
-		{
-			if (!s->attaches[ai].used ||
-			    s->attaches[ai].proc != process_get_current() ||
-			    s->attaches[ai].va != va)
-				continue;
-			shm_detach_at(s, ai);
-			s->lpid = (int)process_pid(process_get_current());
-			s->dtime = clock_get_current_time();
-			return 0;
-		}
+		if (vma->vm_ops == &shm_vm_ops &&
+		    (uintptr_t)vma->addr - vma->pgoff * PAGE_SIZE_4KB == addr &&
+		    (!seg || vma->vm_private_data == seg))
+			return vma;
 	}
-	return -EINVAL;
+	return NULL;
 }
 
 int64_t sys_shmdt(const void *shmaddr)
 {
-	process_t *p = process_get_current();
-	int64_t ret;
+	mm_struct_t *mm = process_get_current()->mm;
+	uintptr_t addr = (uintptr_t)shmaddr;
+	const struct shm_segment *seg;
+	struct mmap_region *vma;
+	int64_t ret = -EINVAL;
 
-	if (!p || !p->mm)
-		return -ESRCH;
-	mmap_write_lock(p->mm);
-	mutex_lock(&shm_lock);
-	ret = do_shmdt(shmaddr);
-	mutex_unlock(&shm_lock);
-	mmap_write_unlock(p->mm);
+	if (addr & (PAGE_SIZE_4KB - 1))
+		return -EINVAL;
+	mmap_write_lock(mm);
+	vma = shm_attached(addr, NULL);
+	seg = vma ? vma->vm_private_data : NULL;
+	while (vma)
+	{
+		ret = mm_unmap_range((uintptr_t)vma->addr,
+				     (uintptr_t)vma->addr + vma->length);
+		vma = ret == 0 ? shm_attached(addr, seg) : NULL;
+	}
+	mmap_write_unlock(mm);
 	return ret;
 }
 
-/* shmctl(2) with shm_lock held; IPC_STAT fills @st. */
-static int64_t do_shmctl(int shmid, int cmd, struct ir0_shmid_ds *st)
+/* IPC_INFO and SHM_INFO: the highest slot in use, for a SHM_STAT loop. */
+static int shm_info(int cmd, void *buf)
 {
-	struct shm_seg *s = shm_by_id(shmid);
+	const struct shminfo64 limits = {
+		.shmmax = SHM_LIMIT,
+		.shmmin = SHMMIN,
+		.shmmni = SHMMNI,
+		.shmseg = SHMSEG,
+		.shmall = SHM_LIMIT,
+	};
+	struct shm_info info;
+	struct shm_segment *seg;
+	int last = 0;
 
-	if (!s)
-		return -EINVAL;
-	if (cmd == IR0_IPC_RMID)
+	memset(&info, 0, sizeof(info));
+	mutex_lock(&shm_lock);
+	for (seg = shm_segments; seg; seg = seg->next)
 	{
-		s->marked_rmid = 1;
-		shm_try_destroy(s);
-		return 0;
+		info.used_ids++;
+		info.shm_tot += (seg->ds.shm_segsz + PAGE_SIZE_4KB - 1) /
+				PAGE_SIZE_4KB;
+		info.shm_rss += shmem_resident_pages(seg->memory);
+		last = shm_slot(seg);
 	}
-	if (cmd == IR0_IPC_STAT)
+	mutex_unlock(&shm_lock);
+	if (cmd == IPC_INFO ? copy_to_user(buf, &limits, sizeof(limits)) :
+			      copy_to_user(buf, &info, sizeof(info)))
+		return -EFAULT;
+	return last;
+}
+
+static int shm_stat(int shmid, int cmd, void *buf)
+{
+	struct shm_segment *seg;
+	struct shmid64_ds ds;
+	int ret = -EINVAL;
+
+	mutex_lock(&shm_lock);
+	seg = shm_find(shmid, cmd != IPC_STAT);
+	if (seg)
+		ret = cmd == SHM_STAT_ANY ? 0 : shm_permission(seg, SHM_WANT_READ);
+	if (ret == 0)
 	{
-		memset(st, 0, sizeof(*st));
-		st->shm_segsz = s->npages * PAGE_SZ;
-		st->shm_nattch = s->nattch;
-		st->shm_perm_mode = s->mode;
-		st->shm_cpid = s->cpid;
-		st->shm_lpid = s->lpid;
-		st->shm_atime = s->atime;
-		st->shm_dtime = s->dtime;
-		st->shm_ctime = s->ctime;
-		st->shm_uid = s->uid;
-		st->shm_gid = s->gid;
-		return 0;
+		ds = seg->ds;
+		ret = cmd == IPC_STAT ? 0 : seg->id;
 	}
-	return -EINVAL;
+	mutex_unlock(&shm_lock);
+	if (ret >= 0 && copy_to_user(buf, &ds, sizeof(ds)) != 0)
+		return -EFAULT;
+	return ret;
+}
+
+/* IPC_SET with the owner and mode of @perm, SHM_LOCK or SHM_UNLOCK. */
+static void shm_update(struct shm_segment *seg, int cmd,
+		       const struct ipc64_perm *perm)
+{
+	struct ipc64_perm *own = &seg->ds.shm_perm;
+
+	if (cmd == IPC_SET)
+	{
+		own->uid = perm->uid;
+		own->gid = perm->gid;
+		own->mode = (own->mode & ~SHM_PERM_MASK) |
+			    (perm->mode & SHM_PERM_MASK);
+		seg->ds.shm_ctime = clock_get_current_time();
+	}
+	else if (cmd == SHM_LOCK)
+	{
+		/* These pages never go to swap: there is nothing else to do. */
+		own->mode |= SHM_LOCKED;
+	}
+	else
+	{
+		own->mode &= ~SHM_LOCKED;
+	}
+}
+
+static int shm_change(int shmid, int cmd, const void *buf)
+{
+	struct shm_segment *seg;
+	struct shmid64_ds ds;
+	int ret = -EINVAL;
+
+	if (cmd == IPC_SET && copy_from_user(&ds, buf, sizeof(ds)) != 0)
+		return -EFAULT;
+	mutex_lock(&shm_lock);
+	seg = shm_find(shmid, 0);
+	if (seg)
+		ret = shm_owner(seg);
+	if (ret == 0 && cmd != IPC_RMID)
+	{
+		shm_update(seg, cmd, &ds.shm_perm);
+	}
+	else if (ret == 0 && seg->ds.shm_nattch)
+	{
+		/* No shmget(2) finds it any more; the last detach frees it. */
+		seg->ds.shm_perm.mode |= SHM_DEST;
+		seg->ds.shm_perm.key = IPC_PRIVATE;
+	}
+	else if (ret == 0)
+	{
+		shm_destroy(seg);
+	}
+	mutex_unlock(&shm_lock);
+	return ret;
 }
 
 int64_t sys_shmctl(int shmid, int cmd, void *buf)
 {
-	struct ir0_shmid_ds st;
-	int64_t ret;
-
-	mutex_lock(&shm_lock);
-	ret = do_shmctl(shmid, cmd, &st);
-	mutex_unlock(&shm_lock);
-	if (ret == 0 && cmd == IR0_IPC_STAT &&
-	    (!buf || copy_to_user(buf, &st, sizeof(st)) != 0))
-		return -EFAULT;
-	return ret;
+	if (shmid < 0 || cmd < 0)
+		return -EINVAL;
+	switch (cmd)
+	{
+	case IPC_INFO:
+	case SHM_INFO:
+		return shm_info(cmd, buf);
+	case IPC_STAT:
+	case SHM_STAT:
+	case SHM_STAT_ANY:
+		return shm_stat(shmid, cmd, buf);
+	case IPC_SET:
+	case IPC_RMID:
+	case SHM_LOCK:
+	case SHM_UNLOCK:
+		return shm_change(shmid, cmd, buf);
+	default:
+		return -EINVAL;
+	}
 }

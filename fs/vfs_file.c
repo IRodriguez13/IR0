@@ -19,6 +19,7 @@
 #include <ir0/file_lock.h>
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
+#include <ir0/filemap.h>
 #include <ir0/klog.h>
 #include <ir0/overflow.h>
 #include <ir0/inode.h>
@@ -153,7 +154,9 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     return 0;
 }
 
-int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
+/* vfs_open() under the fs-op lock. *@truncated: a mapped file it emptied. */
+static int vfs_open_file(const char *path, int flags, mode_t mode,
+                         struct vfs_file **out, struct inode **truncated)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
@@ -248,7 +251,7 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
             return -EISDIR;
         if (S_ISREG(st.st_mode))
         {
-            ret = vfs_truncate(path, 0);
+            ret = vfs_truncate_file(path, 0, truncated);
             if (ret != 0)
                 return ret;
             if (DEBUG_VFS)
@@ -275,6 +278,16 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
 
     *out = f;
     return 0;
+}
+
+int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
+{
+    struct inode *truncated = NULL;
+    int ret = vfs_open_file(path, flags, mode, out, &truncated);
+
+    filemap_unmap_truncated(truncated, 0);
+    iput(truncated);
+    return ret;
 }
 
 int vfs_open_exec(const char *path, struct vfs_file **out)
@@ -368,6 +381,8 @@ int vfs_ftruncate(struct vfs_file *f, size_t length)
         return -ETXTBSY;
     inode_lock(f->inode);
     ret = inode_truncate(f->inode, length);
+    if (ret == 0)
+        filemap_unmap_truncated(f->inode, length);
     inode_unlock(f->inode);
     return ret;
 }

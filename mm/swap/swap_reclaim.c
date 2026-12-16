@@ -14,6 +14,7 @@
 #include <ir0/pmm.h>
 #include <ir0/process.h>
 #include <ir0/swap.h>
+#include <ir0/vma.h>
 #include <ir0/tlb_sync.h>
 
 #ifndef TEST_HOST
@@ -256,7 +257,7 @@ static int walk_mm(mm_struct_t *mm, int swap_in, unsigned want_type,
 		return 1;
 	for (r = mm->mmap_list; r; r = r->next)
 	{
-		if ((r->flags & IR0_MAP_ANONYMOUS) == 0)
+		if (!vma_is_anonymous(r))
 			continue;
 		if (try_range(mm, (uintptr_t)r->addr,
 			      (uintptr_t)r->addr + r->length, swap_in, want_type,

@@ -100,43 +100,45 @@ static void uaccess_unlock(mm_struct_t *mm)
 		mmap_write_unlock(mm);
 }
 
+/*
+ * Whether @pte maps a page the process itself could access this way. Only
+ * user-accessible leaves count: the low user VA window also holds supervisor
+ * identity pages, and a syscall must not touch them on behalf of userspace.
+ */
+static int uaccess_pte_ok(const uint64_t *pte, int write)
+{
+	return pte && pte_user(*pte) && !pte_protnone(*pte) &&
+	       (!write || pte_write(*pte));
+}
+
+/*
+ * The frame of @page in @phys_out for a copy. A page the caller may access but
+ * that is not there yet, or is shared copy-on-write, is faulted in as its own
+ * access would (Linux fixup_user_fault()); that may wait for I/O.
+ */
 static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 				     int write, uintptr_t *phys_out)
 {
-	process_t *cur;
+	process_t *cur = process_get_current();
 	uint64_t *pte;
 
 	if (!root || !phys_out)
 		return -1;
 	pte = paging_get_pte(root, page);
-	/*
-	 * A page of current's that nothing touched yet is faulted in as the
-	 * user access would (Linux uaccess fixup): a lazy anonymous VMA page
-	 * or a heap or stack hole.
-	 */
-	cur = process_get_current();
-	if ((!pte || !pte_user_page(*pte)) && cur &&
-	    root == process_pgd(cur) &&
-	    pf_fault_in_user(cur, page, write) == 0)
-		pte = paging_get_pte(root, page);
-	/*
-	 * Only user-accessible leaves count: the low user VA window also holds
-	 * supervisor identity pages (x86_64 keyboard ring), and a syscall must
-	 * not read or write them on behalf of userspace.
-	 */
-	if (!pte || !pte_user(*pte) || pte_protnone(*pte))
-		return -1;
-	/*
-	 * A write needs a page the process could write itself: writable, or
-	 * COW (broken here like a write fault). Read-only pages, including
-	 * image pages a fork shares without COW, fail like Linux uaccess.
-	 */
-	if (write && !pte_write(*pte))
+	if (!uaccess_pte_ok(pte, write))
 	{
-		if (paging_cow_unshare(root, page, 1) != 0)
+		if (cur && root == process_pgd(cur))
+		{
+			if (handle_mm_fault(cur, page,
+					    write ? PF_ACCESS_WRITE : 0) != PF_DONE)
+				return -1;
+		}
+		else if (!write || paging_cow_unshare(root, page, 1) != 0)
+		{
 			return -1;
+		}
 		pte = paging_get_pte(root, page);
-		if (!pte || !mm_pte_present(*pte) || !pte_write(*pte))
+		if (!uaccess_pte_ok(pte, write))
 			return -1;
 	}
 	*phys_out = paging_entry_pfn(*pte);

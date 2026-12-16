@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: vma.h
+ * Description: One user mapping and the operations of what it maps.
+ */
+
+#pragma once
+
+#include <ir0/paging.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct file;
+struct mmap_region;
+
+/* mmap_region.vm_flags (Linux vm_flags). */
+#define VMA_NOMAYWRITE	0x01u /* shared map of a read-only fd: no PROT_WRITE */
+#define VMA_DONTCOPY	0x02u /* MADV_DONTFORK: fork(2) leaves it out */
+#define VMA_WIPEONFORK	0x04u /* MADV_WIPEONFORK: the child gets it empty */
+#define VMA_DONTDUMP	0x08u /* MADV_DONTDUMP: no core dump contents */
+#define VMA_SEQ_READ	0x10u /* MADV_SEQUENTIAL */
+#define VMA_RAND_READ	0x20u /* MADV_RANDOM */
+#define VMA_PFNMAP	0x40u /* device memory, mapped whole at mmap(2) */
+
+/* vm_operations.fault: only a page that is there already, without sleeping. */
+#define VMA_FAULT_CACHED 0x1u
+
+/*
+ * What a mapping does (Linux struct vm_operations_struct). All run with
+ * mmap_lock held and may sleep, but not take an inode's lock: write(2) takes
+ * mmap_lock inside it. @pgoff is the page of the object, not of the mapping.
+ */
+struct vm_operations
+{
+	/* One region more maps the object (split, fork), or one fewer. */
+	void (*open)(struct mmap_region *vma);
+	void (*close)(struct mmap_region *vma);
+	/*
+	 * The frame of page @pgoff, with a reference for the page table entry:
+	 * 0, -ENOMEM, -EAGAIN when VMA_FAULT_CACHED found none, or another
+	 * error for SIGBUS (past the end of the object).
+	 */
+	int (*fault)(struct mmap_region *vma, uint64_t pgoff, unsigned int flags,
+		     uintptr_t *phys);
+	/*
+	 * A shared page is about to be written for the first time through this
+	 * entry. Without it shared pages are writable from the start.
+	 */
+	int (*page_mkwrite)(struct mmap_region *vma, uint64_t pgoff);
+	/* madvise(MADV_REMOVE): the pages read as zeros from now on. */
+	int (*punch)(struct mmap_region *vma, uint64_t pgoff, size_t npages);
+};
+
+/*
+ * One user mapping (Linux struct vm_area_struct). The mmap operation of @file
+ * sets vm_ops; a mapping without them is private anonymous memory. @pgoff is
+ * the page of the object at @addr. @mapping names the object whatever file it
+ * was mapped through: shared futexes and truncation go by it.
+ */
+struct mmap_region
+{
+	void *addr;
+	void *hint_addr;
+	size_t length;
+	int prot;
+	int flags;
+	unsigned int vm_flags;
+	uint64_t pgoff;
+	struct file *file;
+	const struct vm_operations *vm_ops;
+	const void *mapping;
+	void *vm_private_data;
+	struct mmap_region *next;
+};
+
+static inline int vma_is_anonymous(const struct mmap_region *vma)
+{
+	return !vma->vm_ops;
+}
+
+/* Page of the object at @va of @vma. */
+static inline uint64_t vma_pgoff(const struct mmap_region *vma, uintptr_t va)
+{
+	return vma->pgoff + (va - (uintptr_t)vma->addr) / PAGE_SIZE_4KB;
+}
+
+/* A copy of @src on no list, with its own hold of the object, or NULL. */
+struct mmap_region *vma_dup(const struct mmap_region *src);
+/* Drop a mapping whose pages are unmapped, and its hold of the object. */
+void vma_free(struct mmap_region *vma);
+void vma_free_list(struct mmap_region *list);
+
+/*
+ * From the mmap operation of a device: map [@phys, @phys + length of @vma)
+ * with the PAGE_* bits @prot more (Linux remap_pfn_range()). 0 or -ENOMEM.
+ */
+int remap_pfn_range(struct mmap_region *vma, uintptr_t phys, uint64_t prot);
+
+/*
+ * Every process unmaps the pages of @mapping from page @first on, so the next
+ * access looks at the object again (Linux unmap_mapping_range()). The caller
+ * holds no mmap_lock and no lock that is taken inside one.
+ */
+void unmap_mapping_range(const void *mapping, uint64_t first);
+
+/*
+ * Map @len bytes, whole pages, of @file from page @pgoff on, or anonymous
+ * memory without one, in the caller's address space (Linux do_mmap()).
+ * mmap_lock held. The address, or -errno.
+ */
+long mm_mmap_region(struct file *file, uintptr_t addr, size_t len, int prot,
+		    int flags, uint64_t pgoff);
+/* Unmap [start, end): regions, pages, and the regions' hold of their files. */
+int mm_unmap_range(uintptr_t start, uintptr_t end);
+/*
+ * Linux __vm_enough_memory(), OVERCOMMIT_GUESS: 0 for a request larger than
+ * all RAM and swap together. Memory is given out at first access, so a
+ * smaller request succeeds whatever is free now.
+ */
+int mm_enough_memory(uint64_t pages);

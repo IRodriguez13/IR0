@@ -16,6 +16,7 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
+#include <ir0/vma.h>
 #include <string.h>
 
 int64_t fb_ioctl(struct fb_info *info, uint64_t cmd, void *arg)
@@ -176,6 +177,20 @@ static int64_t fb_chr_llseek(struct file *f, off_t offset, int whence)
 	return ret;
 }
 
+/* Linux fb_mmap(): the screen from its offset on, mapped write-combining. */
+static int fb_chr_mmap(struct file *f, struct mmap_region *vma)
+{
+	const struct fb_info *info = f->private_data;
+	uint64_t pages = (info->screen_size + PAGE_SIZE_4KB - 1) / PAGE_SIZE_4KB;
+
+	if (!info->screen_phys)
+		return -ENODEV;
+	if (vma->pgoff > pages || vma->length / PAGE_SIZE_4KB > pages - vma->pgoff)
+		return -EINVAL;
+	return remap_pfn_range(vma, info->screen_phys + vma->pgoff * PAGE_SIZE_4KB,
+			       PAGE_WRITECOMBINE);
+}
+
 const struct file_operations fb_fops = {
 	.type = FILE_DEVFS,
 	.name = "fb",
@@ -186,4 +201,5 @@ const struct file_operations fb_fops = {
 	.pwrite = fb_chr_pwrite,
 	.ioctl = fb_chr_ioctl,
 	.llseek = fb_chr_llseek,
+	.mmap = fb_chr_mmap,
 };

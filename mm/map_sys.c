@@ -14,221 +14,41 @@
 
 #include <mm/map_sys.h>
 #include <mm/va_search.h>
+#include <mm/fault/page_fault_internal.h>
 #include <mm/mm_syscalls_internal.h>
 #include <config.h>
-#include <ir0/copy_user.h>
-#include <ir0/devfs.h>
-#include <ir0/filemap.h>
-#include <ir0/fb.h>
+#include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/checkpoint.h>
-#include <ir0/ktm/klog.h>
-#include <ir0/file.h>
-#include <ir0/memfd.h>
-#include <ir0/mm.h>
 #include <ir0/mman.h>
 #include <ir0/mm_struct.h>
 #include <ir0/open_flags.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
+#include <ir0/shmem.h>
 #include <ir0/tlb_sync.h>
-#include <ir0/vfs.h>
+#include <ir0/vma.h>
 #include <string.h>
 
-static int mm_mmap_verify_ptes(address_space_root_t root, uintptr_t virt_addr,
-			       size_t len)
+/*
+ * Whether [@start, @start + @len) holds a region, the heap, the stack or a
+ * page mapped outside all of them (the exec image, the vDSO).
+ */
+static int mm_range_in_use(uintptr_t start, size_t len)
 {
-	size_t i;
+	process_t *p = process_get_current();
+	uintptr_t va;
 
-	if (!root || len == 0)
-		return -EINVAL;
-
-	for (i = 0; i < len; i += PAGE_SIZE_4KB)
+	if (process_user_va_range_overlaps(p, start, len))
+		return 1;
+	for (va = start; va < start + len; va += PAGE_SIZE_4KB)
 	{
-		if (is_page_mapped_in_directory(root, virt_addr + i, NULL) != 1)
-			return -ENOMEM;
+		if (is_page_mapped_in_directory(process_pgd(p), va, NULL) == 1)
+			return 1;
 	}
 	return 0;
-}
-
-static int mmap_audit_ptr_err(void *ret)
-{
-  return ((intptr_t)ret < 0);
-}
-
-static int mmap_audit_errno_from_ret(void *ret)
-{
-  if (!mmap_audit_ptr_err(ret))
-    return 0;
-  return -(int)(intptr_t)ret;
-}
-
-static void mmap_audit_log_pte(const char *tag, address_space_root_t root,
-                               uintptr_t va)
-{
-  uint64_t pte_flags = 0;
-  uint64_t *pte;
-  int mapped;
-
-  if (!DEBUG_MMAP_AUDIT)
-    return;
-  if (!root)
-    return;
-
-  mapped = is_page_mapped_in_directory(root, va, &pte_flags);
-  pte = paging_get_pte(root, va);
-
-  if (pte && pte_present(*pte))
-  {
-    klog_debug_fmt("MMAP", "PTE tag=%s va=%llx mapped=%llx present=%llx "
-                   "user=%llx rw=%llx nx=%llx pfn=%llx",
-                   tag ? tag : "(null)", (unsigned long long)((uint64_t)va),
-                   (unsigned long long)((uint64_t)(mapped > 0 ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte && pte_present(*pte) ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte_flags & PAGE_USER ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte_flags & PAGE_RW ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte && !mm_pte_executable(*pte) ? 1 : 0)),
-                   (unsigned long long)((uint64_t)mm_pte_phys(*pte)));
-  }
-  else
-  {
-    klog_debug_fmt("MMAP", "PTE tag=%s va=%llx mapped=%llx present=%llx "
-                   "user=%llx rw=%llx nx=%llx",
-                   tag ? tag : "(null)", (unsigned long long)((uint64_t)va),
-                   (unsigned long long)((uint64_t)(mapped > 0 ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte && pte_present(*pte) ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte_flags & PAGE_USER ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte_flags & PAGE_RW ? 1 : 0)),
-                   (unsigned long long)((uint64_t)(pte && !mm_pte_executable(*pte) ? 1 : 0)));
-  }
-}
-
-static void mmap_audit_log_args(void *addr, size_t length, int prot, int flags,
-                                int fd, off_t offset)
-{
-  if (!DEBUG_MMAP_AUDIT)
-    return;
-  if (process_get_current())
-  {
-    klog_debug_fmt("MMAP", "ARGS classify=MMAP_ARGS_DECODED pid=%x comm=%s "
-                   "addr=%llx length=%llx prot=%llx flags=%llx fd=%llx offset=%llx "
-                   "caller_rip=%llx caller_rsp=%llx",
-                   (unsigned)(process_get_current()
-                              ? (uint32_t)process_get_current()->task.pid : 0),
-                   process_get_current() ? process_get_current()->comm : "(none)",
-                   (unsigned long long)((uint64_t)(uintptr_t)addr),
-                   (unsigned long long)((uint64_t)length),
-                   (unsigned long long)((uint64_t)(unsigned int)prot),
-                   (unsigned long long)((uint64_t)(unsigned int)flags),
-                   (unsigned long long)((uint64_t)(unsigned int)fd),
-                   (unsigned long long)((uint64_t)offset),
-                   (unsigned long long)(process_syscall_ip(process_get_current())),
-                   (unsigned long long)(process_syscall_sp(process_get_current())));
-  }
-  else
-  {
-    klog_debug_fmt("MMAP", "ARGS classify=MMAP_ARGS_DECODED pid=%x comm=%s "
-                   "addr=%llx length=%llx prot=%llx flags=%llx fd=%llx offset=%llx",
-                   (unsigned)(process_get_current()
-                              ? (uint32_t)process_get_current()->task.pid : 0),
-                   process_get_current() ? process_get_current()->comm : "(none)",
-                   (unsigned long long)((uint64_t)(uintptr_t)addr),
-                   (unsigned long long)((uint64_t)length),
-                   (unsigned long long)((uint64_t)(unsigned int)prot),
-                   (unsigned long long)((uint64_t)(unsigned int)flags),
-                   (unsigned long long)((uint64_t)(unsigned int)fd),
-                   (unsigned long long)((uint64_t)offset));
-  }
-
-  if ((flags & MAP_SHARED) != 0 && (flags & MAP_PRIVATE) != 0)
-  {
-    klog_debug("MMAP", "CLASSIFY MMAP_UNSUPPORTED_FLAGS reason=MAP_SHARED_and_MAP_PRIVATE");
-  }
-  if (!(flags & MAP_ANONYMOUS) && fd < 0)
-  {
-    klog_debug("MMAP", "CLASSIFY MMAP_UNSUPPORTED_FLAGS reason=file_map_without_fd");
-  }
-}
-
-static void mmap_audit_log_return(const char *stage, void *ret, uintptr_t virt_addr,
-                                  size_t length, int vma_inserted,
-                                  address_space_root_t root)
-{
-  size_t pages = (length + PAGE_SIZE_4KB - 1) / PAGE_SIZE_4KB;
-  size_t mapped_pages = 0;
-  size_t i;
-
-  if (!DEBUG_MMAP_AUDIT)
-    return;
-
-  klog_debug_fmt("MMAP", "RET stage=%s ret=%llx", stage ? stage : "(null)", (unsigned long long)((uint64_t)(uintptr_t)ret));
-  if (mmap_audit_ptr_err(ret))
-  {
-    klog_debug_fmt("KERN", " errno=%llx", (unsigned long long)((uint64_t)(unsigned int)mmap_audit_errno_from_ret(ret)));
-  }
-  else
-  {
-    klog_debug_fmt("KERN", " range=[%llx,%llx) pages=%llx", (unsigned long long)((uint64_t)virt_addr), (unsigned long long)((uint64_t)(virt_addr + length)), (unsigned long long)((uint64_t)pages));
-  }
-  klog_debug_fmt("KERN", " vma_inserted=%llx", (unsigned long long)((uint64_t)(unsigned int)vma_inserted));
-
-  if (mmap_audit_ptr_err(ret) || !root || virt_addr == 0 || length == 0)
-    return;
-
-  for (i = 0; i < pages; i++)
-  {
-    uintptr_t va = virt_addr + i * PAGE_SIZE_4KB;
-    if (is_page_mapped_in_directory(root, va, NULL) == 1)
-      mapped_pages++;
-  }
-
-  klog_debug_fmt("MMAP", "RET pte_mapped_pages=%llx pte_expected_pages=%llx", (unsigned long long)((uint64_t)mapped_pages), (unsigned long long)((uint64_t)pages));
-
-  if (mapped_pages == 0)
-  {
-    klog_debug("MMAP", "CLASSIFY MMAP_VMA_WITHOUT_PTES");
-  }
-  else if (mapped_pages < pages)
-  {
-    klog_debug("MMAP", "CLASSIFY MMAP_RET_UNMAPPED_RANGE");
-  }
-
-  mmap_audit_log_pte("first", root, virt_addr);
-  if (pages > 1)
-    mmap_audit_log_pte("last", root, virt_addr + (pages - 1) * PAGE_SIZE_4KB);
-
-  if (root)
-  {
-    uint64_t flags_low = 0;
-
-    if (is_page_mapped_in_directory(root, virt_addr, &flags_low) == 1)
-    {
-      if (!(flags_low & PAGE_USER))
-      {
-        klog_debug("MMAP", "CLASSIFY MMAP_PTE_PERMISSION_BAD reason=missing_PAGE_USER");
-      }
-      if (!(flags_low & PAGE_RW))
-      {
-        klog_debug("MMAP", "CLASSIFY MMAP_PTE_PERMISSION_BAD reason=missing_PAGE_RW");
-      }
-    }
-  }
-}
-
-/*
- * Whether an anonymous mapping starts with no page: each one is zero-filled
- * by its first access (Linux do_anonymous_page()). MAP_POPULATE and
- * MAP_LOCKED ask for the pages now. A shared mapping also gets them now:
- * nothing but the page tables records its pages, so one first touched after
- * fork() would be a different page in each process.
- */
-static int mm_anon_is_lazy(int prot, int flags)
-{
-	if (prot == PROT_NONE)
-		return 1;
-	return (flags & MAP_TYPE) == MAP_PRIVATE &&
-	       (flags & (MAP_POPULATE | MAP_LOCKED)) == 0;
 }
 
 /*
@@ -240,35 +60,26 @@ static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
 {
 	uintptr_t hint = (uintptr_t)addr;
 
-	if (flags & MAP_FIXED)
+	if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE))
 	{
 		if (!addr || (hint & (PAGE_SIZE_4KB - 1)) != 0)
 			return -EINVAL;
 		if (!mm_user_range_mappable(hint, len))
 			return -ENOMEM;
-		if (mm_prepare_map_fixed(hint, len) != 0)
+		if ((flags & MAP_FIXED_NOREPLACE) && mm_range_in_use(hint, len))
+			return -EEXIST;
+		if (mm_unmap_range(hint, hint + len) != 0)
 			return -ENOMEM;
 		*out = hint;
 		return 0;
 	}
-	if (addr && (hint & (PAGE_SIZE_4KB - 1)) == 0 && hint >= USER_MMAP_START &&
+	hint = (hint + PAGE_SIZE_4KB - 1) & ~(uintptr_t)(PAGE_SIZE_4KB - 1);
+	if (addr && hint >= USER_MMAP_START &&
 	    hint + len >= hint && hint + len <= USER_MMAP_END &&
-	    mm_user_range_mappable(hint, len) &&
-	    !process_user_va_range_overlaps(process_get_current(), hint, len))
+	    mm_user_range_mappable(hint, len) && !mm_range_in_use(hint, len))
 	{
-		uintptr_t va;
-
-		for (va = hint; va < hint + len; va += PAGE_SIZE_4KB)
-		{
-			if (is_page_mapped_in_directory(process_pgd(process_get_current()), va,
-							NULL) == 1)
-				break;
-		}
-		if (va == hint + len)
-		{
-			*out = hint;
-			return 0;
-		}
+		*out = hint;
+		return 0;
 	}
 	*out = mm_pick_free_va_topdown(process_get_current(),
 				       process_pgd(process_get_current()), len);
@@ -276,118 +87,142 @@ static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
 }
 
 /*
- * mmap() of a regular file (Linux do_mmap + filemap_fault). The mapping
- * maps the file's page cache, the pages every mapping of it and
- * read()/write() share. MAP_SHARED stores go to those pages. MAP_PRIVATE
- * pages are copy-on-write: the first store takes a private copy that never
- * reaches the file and that later file writes do not change. Pages inside
- * the file are mapped now (the last one zero past EOF); pages past its end
- * stay empty and raise SIGBUS. PROT_NONE pages are mapped inaccessible so
- * mprotect() can open them later.
+ * What the access mode of @file allows (Linux do_mmap()): read access always,
+ * write access for a shared PROT_WRITE mapping, which a shared mapping of a
+ * read-only file cannot become later either. 0 with the flags in @vm_flags,
+ * or -errno.
  */
-static void *mm_mmap_file(void *addr, size_t length, int prot, int flags,
-			  const struct file *file, off_t offset)
+static int mm_mmap_access(const struct file *file, int prot, int flags,
+			  unsigned int *vm_flags)
 {
-	address_space_root_t root = process_pgd(process_get_current());
-	struct vfs_file *vf;
-	struct mmap_region *region;
-	stat_t st;
-	uint64_t id = 0;
-	uint64_t pte_flags = PAGE_USER;
+	int acc = file->flags & IR0_O_ACCMODE;
+
+	if ((flags & MAP_TYPE) != MAP_PRIVATE && acc != IR0_O_RDWR)
+	{
+		if ((prot & PROT_WRITE) && acc != IR0_O_WRONLY)
+			return -EACCES;
+		*vm_flags |= VMA_NOMAYWRITE;
+	}
+	if (acc == IR0_O_WRONLY)
+		return -EACCES;
+	return file->op->mmap ? 0 : -ENODEV;
+}
+
+/* Fault in what MAP_POPULATE and MAP_LOCKED ask for, as far as it goes. */
+static void mm_populate(uintptr_t start, size_t len, int prot, int flags)
+{
+	int write = (prot & PROT_WRITE) && (flags & MAP_TYPE) == MAP_PRIVATE;
+	uintptr_t va;
+
+	for (va = start; va < start + len; va += PAGE_SIZE_4KB)
+	{
+		if (handle_mm_fault(process_get_current(), va,
+				    write ? PF_ACCESS_WRITE : 0) != PF_DONE)
+			return;
+	}
+}
+
+long mm_mmap_region(struct file *file, uintptr_t addr, size_t len, int prot,
+		    int flags, uint64_t pgoff)
+{
+	process_t *p = process_get_current();
+	struct mmap_region *vma;
+	unsigned int vm_flags = 0;
 	uintptr_t va = 0;
-	size_t len;
-	size_t npages;
-	size_t i;
-	int shared;
-	int acc;
 	int ret;
 
-	if (offset < 0)
-		return SYSCALL_PTR_ERR(EINVAL);
-	vf = file_vfs(file);
-	if (!vf || !vf->inode || vfs_fstat(vf, &st) != 0 || !S_ISREG(st.st_mode))
-		return SYSCALL_PTR_ERR(ENODEV);
-	/*
-	 * Linux do_mmap(): read access always; a shared mapping needs write
-	 * access for PROT_WRITE, a private one never writes the file.
-	 */
-	shared = (flags & MAP_TYPE) != MAP_PRIVATE;
-	acc = vf->flags & IR0_O_ACCMODE;
-	if (acc == IR0_O_WRONLY)
-		return SYSCALL_PTR_ERR(EACCES);
-	if (shared && (prot & PROT_WRITE) &&
-	    (acc != IR0_O_RDWR || (vf->flags & IR0_O_APPEND)))
-		return SYSCALL_PTR_ERR(EACCES);
-
-	len = (length + PAGE_SIZE_4KB - 1) & ~(size_t)(PAGE_SIZE_4KB - 1);
-	npages = len / PAGE_SIZE_4KB;
-	if ((prot & PROT_WRITE) && shared)
-		pte_flags |= PAGE_RW;
-	else if (prot & PROT_WRITE)
-		pte_flags |= PAGE_COW; /* writable once copied */
-	if (prot & PROT_EXEC)
-		pte_flags |= PAGE_EXEC;
-	if (prot == PROT_NONE)
-		pte_flags |= PAGE_PROTNONE;
-
-	region = kcalloc(1, sizeof(*region));
-	if (!region)
-		return SYSCALL_PTR_ERR(ENOMEM);
-
-	/* No reclaim may drop the cache between filling and mapping it. */
-	vfs_pagecache_lock();
-	ret = filemap_map_file(vf->inode, (uint64_t)offset / PAGE_SIZE_4KB, npages,
-			       shared && (prot & PROT_WRITE), &id);
-	if (ret == 0)
-		ret = mm_mmap_place(addr, len, flags, &va);
-	for (i = 0; ret == 0 && i < npages; i++)
+	if (file)
 	{
-		uintptr_t phys;
-
-		if (filemap_get_page(id, (uint64_t)offset / PAGE_SIZE_4KB + i,
-				     &phys) != 0)
-			break; /* past the end of the file */
-		if (map_page_in_directory(root, va + i * PAGE_SIZE_4KB, phys,
-					  pte_flags) != 0)
-		{
-			pmm_frame_put(phys);
-			ret = -ENOMEM;
-		}
+		ret = mm_mmap_access(file, prot, flags, &vm_flags);
+		if (ret != 0)
+			return ret;
+	}
+	/* Linux accountable_mapping(), shmem_acct_size(). */
+	if (((flags & MAP_TYPE) == MAP_PRIVATE ? (prot & PROT_WRITE) : !file) &&
+	    !(flags & MAP_NORESERVE) && !mm_enough_memory(len / PAGE_SIZE_4KB))
+		return -ENOMEM;
+	vma = kcalloc(1, sizeof(*vma));
+	if (!vma)
+		return -ENOMEM;
+	ret = mm_mmap_place((void *)addr, len, flags, &va);
+	if (ret != 0)
+	{
+		kfree(vma);
+		return ret;
+	}
+	vma->addr = (void *)va;
+	vma->hint_addr = (void *)addr;
+	vma->length = len;
+	vma->prot = prot;
+	vma->flags = flags;
+	vma->vm_flags = vm_flags;
+	vma->pgoff = pgoff;
+	if (file)
+	{
+		vma->file = get_file(file);
+		ret = file->op->mmap(file, vma);
+	}
+	else if ((flags & MAP_TYPE) != MAP_PRIVATE)
+	{
+		ret = shmem_zero_setup(vma);
 	}
 	if (ret != 0)
 	{
-		if (va)
-			unmap_user_region_in_directory(root, va, va + i * PAGE_SIZE_4KB);
-		vfs_pagecache_unlock();
-		kfree(region);
-		filemap_reclaim();
-		return SYSCALL_PTR_ERR(-ret);
+		if (vma->file)
+			fput(vma->file);
+		kfree(vma);
+		return ret;
 	}
-	/* File code mapped executable (ld.so loading a DSO). */
-	if (prot & PROT_EXEC)
-		paging_sync_icache_user(root, va, len);
-
-	region->addr = (void *)va;
-	region->hint_addr = addr;
-	region->length = len;
-	region->prot = prot;
-	region->flags = flags;
-	/* Linux do_mmap(): a shared map of a read-only file loses VM_MAYWRITE. */
-	if (shared && acc != IR0_O_RDWR)
-		region->vm_flags |= VMA_NOMAYWRITE;
-	region->file_id = id;
-	region->pgoff = (uint64_t)offset / PAGE_SIZE_4KB;
-	region->next = process_mmap_list(process_get_current());
-	process_mm_set_mmap_list(process_get_current(), region);
-	vfs_pagecache_unlock();
+	vma->next = process_mmap_list(p);
+	process_mm_set_mmap_list(p, vma);
 	KTM_CHECKPOINT(KTM_CP_MM_MAP);
-	return (void *)va;
+	if ((flags & (MAP_POPULATE | MAP_LOCKED)) && prot != PROT_NONE)
+		mm_populate(va, len, prot, flags);
+	return (long)va;
+}
+
+void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
+{
+	struct file *file __free(fput) = NULL;
+	int type = flags & MAP_TYPE;
+	size_t len;
+
+	if (!process_get_current())
+		return SYSCALL_PTR_ERR(ESRCH);
+	/*
+	 * Linux sys_mmap() checks the offset alignment, then ksys_mmap_pgoff()
+	 * looks the fd up: both come before do_mmap() checks length and flags.
+	 */
+	if (offset % PAGE_SIZE_4KB != 0)
+		return SYSCALL_PTR_ERR(EINVAL);
+	if (!(flags & MAP_ANONYMOUS))
+	{
+		/* An O_PATH descriptor maps nothing (Linux: EBADF). */
+		file = fget(fd);
+		if (!file || (file->flags & IR0_O_PATH))
+			return SYSCALL_PTR_ERR(EBADF);
+	}
+	if (length == 0)
+		return SYSCALL_PTR_ERR(EINVAL);
+	/* A length the address space cannot hold is ENOMEM. */
+	if (length > USER_MMAP_END - USER_MMAP_START)
+		return SYSCALL_PTR_ERR(ENOMEM);
+	len = (length + PAGE_SIZE_4KB - 1) & ~(size_t)(PAGE_SIZE_4KB - 1);
+	if (type != MAP_PRIVATE && type != MAP_SHARED &&
+	    (type != MAP_SHARED_VALIDATE || !file))
+		return SYSCALL_PTR_ERR(EINVAL);
+	if ((uint64_t)offset / PAGE_SIZE_4KB + len / PAGE_SIZE_4KB >
+	    UINT64_MAX / PAGE_SIZE_4KB)
+		return SYSCALL_PTR_ERR(EOVERFLOW);
+	prot &= PROT_READ | PROT_WRITE | PROT_EXEC;
+	return (void *)mm_mmap_region(file, (uintptr_t)addr, len, prot, flags,
+				      file ? (uint64_t)offset / PAGE_SIZE_4KB : 0);
 }
 
 /*
  * msync(2) (Linux mm/msync.c): write back the shared file mappings in
- * [addr, addr + len). MS_ASYNC writes back too; there is no deferred
- * writeback to schedule. A range with unmapped pages is ENOMEM.
+ * [addr, addr + len) for MS_SYNC. The pages are the file for every reader, so
+ * MS_ASYNC has nothing to do. A range with unmapped pages is ENOMEM.
  */
 int mm_msync(void *addr, size_t len, int flags)
 {
@@ -395,6 +230,7 @@ int mm_msync(void *addr, size_t len, int flags)
 	uintptr_t end;
 	uintptr_t va;
 	int unmapped = 0;
+	int ret = 0;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -429,568 +265,14 @@ int mm_msync(void *addr, size_t len, int flags)
 			va += PAGE_SIZE_4KB;
 			continue;
 		}
-		if (mr->file_id && (mr->flags & MAP_SHARED))
-			(void)filemap_writeback(mr->file_id);
+		if ((flags & MS_SYNC) && (mr->flags & MAP_SHARED) && mr->file &&
+		    mr->file->op->fsync)
+			ret = mr->file->op->fsync(mr->file);
+		if (ret != 0)
+			return ret;
 		va = (uintptr_t)mr->addr + mr->length;
 	}
 	return unmapped ? -ENOMEM : 0;
-}
-
-/*
- * mmap(2) of a device whose node maps anonymous memory (/dev/zero, Linux
- * mmap_zero()): 1 when @file is one, with the VMA flags in @vm_flags; 0 when
- * it is not; -errno when the fd's access mode forbids the mapping
- * (Linux do_mmap(): read access always, write access for a shared
- * PROT_WRITE map; a shared map of a read-only fd loses VM_MAYWRITE).
- */
-static int mm_mmap_dev_anon(const struct file *file, int prot, int flags,
-			    unsigned int *vm_flags)
-{
-	int acc;
-
-	if (!file || !file->op->mmap_anon)
-		return 0;
-	acc = file->flags & IR0_O_ACCMODE;
-	if (acc == IR0_O_WRONLY)
-		return -EACCES;
-	if ((flags & MAP_TYPE) != MAP_PRIVATE && acc != IR0_O_RDWR)
-	{
-		if (prot & PROT_WRITE)
-			return -EACCES;
-		*vm_flags |= VMA_NOMAYWRITE;
-	}
-	return 1;
-}
-
-void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
-{
-  struct file *file __free(fput) = NULL;
-  void *ret;
-  uintptr_t virt_addr_out = 0;
-  size_t aligned_len = 0;
-  int vma_inserted = 0;
-  unsigned int anon_vm_flags = 0;
-
-  mmap_audit_log_args(addr, length, prot, flags, fd, offset);
-
-  if (!process_get_current())
-  {
-    klog_debug("KERN", "no current process");
-    ret = (void *)(intptr_t)-ESRCH;
-    mmap_audit_log_return("no-process", ret, 0, 0, 0, NULL);
-    return ret;
-  }
-
-  /*
-   * Linux sys_mmap() checks the offset alignment, then ksys_mmap_pgoff()
-   * looks the fd up: both come before do_mmap() checks length and flags.
-   */
-  if (!(flags & MAP_ANONYMOUS))
-  {
-    if (offset % PAGE_SIZE_4KB != 0)
-      return SYSCALL_PTR_ERR(EINVAL);
-    /* An O_PATH descriptor maps nothing (Linux: EBADF). */
-    file = fget(fd);
-    if (!file || (file->flags & IR0_O_PATH))
-    {
-      ret = SYSCALL_PTR_ERR(EBADF);
-      mmap_audit_log_return("bad-fd", ret, 0, 0, 0,
-                            process_pgd(process_get_current()));
-      return ret;
-    }
-  }
-
-  if (length == 0)
-  {
-    klog_debug("KERN", "zero length");
-    ret = SYSCALL_PTR_ERR(EINVAL);
-    mmap_audit_log_return("zero-length", ret, 0, 0, 0, process_pgd(process_get_current()));
-    return ret;
-  }
-
-  /* Linux: a length the address space cannot hold is ENOMEM. */
-  if (length > (USER_MMAP_END - USER_MMAP_START))
-  {
-    klog_debug("KERN", "length exceeds user mmap arena");
-    ret = SYSCALL_PTR_ERR(ENOMEM);
-    mmap_audit_log_return("length-too-large", ret, 0, 0, 0,
-                          process_pgd(process_get_current()));
-    return ret;
-  }
-
-  /* Validate protection flags */
-  if ((prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0)
-  {
-    klog_debug("KERN", "invalid protection flags");
-    ret = SYSCALL_PTR_ERR(EINVAL);
-    mmap_audit_log_return("bad-prot", ret, 0, 0, 0, process_pgd(process_get_current()));
-    return ret;
-  }
-
-  /* Linux do_mmap(): the mapping type is MAP_SHARED or MAP_PRIVATE. */
-  switch (flags & MAP_TYPE)
-  {
-  case MAP_SHARED:
-  case MAP_PRIVATE:
-  case MAP_SHARED_VALIDATE:
-    break;
-  default:
-    ret = SYSCALL_PTR_ERR(EINVAL);
-    mmap_audit_log_return("bad-map-type", ret, 0, 0, 0,
-                          process_pgd(process_get_current()));
-    return ret;
-  }
-
-  if (!(flags & MAP_ANONYMOUS))
-  {
-    int dev_anon = mm_mmap_dev_anon(file, prot, flags, &anon_vm_flags);
-
-    if (dev_anon < 0)
-      return SYSCALL_PTR_ERR(-dev_anon);
-    if (dev_anon > 0)
-      flags |= MAP_ANONYMOUS;
-  }
-
-  if (!(flags & MAP_ANONYMOUS))
-  {
-    /*
-     * mmap of /dev/fb0 — device 15.
-     * Maps framebuffer physical memory into userspace for efficient access.
-     */
-    {
-#if CONFIG_ENABLE_VBE
-      if (file_is(file, FILE_DEVFS) && file->dev_node->entry.device_id == 15U)
-      {
-        struct fb_info *fb_info = fb_open(0);
-        uint64_t fb_phys;
-        uint64_t fb_size;
-
-        if (!fb_info)
-          return SYSCALL_PTR_ERR(ENODEV);
-
-        fb_phys = fb_info->screen_phys;
-        fb_size = fb_info->screen_size;
-        if (fb_phys == 0 || fb_size == 0)
-          return SYSCALL_PTR_ERR(ENODEV);
-
-        if (offset < 0 || (uint64_t)offset >= fb_size)
-          return SYSCALL_PTR_ERR(EINVAL);
-
-        uint64_t off_u = (uint64_t)offset;
-        uint64_t rem = fb_size - off_u;
-        size_t map_len = length;
-
-        if ((uint64_t)map_len > rem)
-          map_len = (size_t)rem;
-        map_len = (map_len + PAGE_SIZE_4KB - 1) & ~(PAGE_SIZE_4KB - 1);
-        if (map_len == 0)
-          return SYSCALL_PTR_ERR(EINVAL);
-
-        uintptr_t virt_addr = 0;
-        if (addr != NULL)
-        {
-          uintptr_t hint_addr = (uintptr_t)addr;
-          if ((hint_addr & (PAGE_SIZE_4KB - 1)) != 0)
-            return SYSCALL_PTR_ERR(EINVAL);
-          if (!mm_user_range_mappable(hint_addr, map_len))
-            return SYSCALL_PTR_ERR(EFAULT);
-          int mapped = is_page_mapped_in_directory(process_pgd(process_get_current()),
-                                                   hint_addr, NULL);
-          if (mapped == 1)
-            return SYSCALL_PTR_ERR(EINVAL);
-          virt_addr = hint_addr;
-        }
-        else
-        {
-          uintptr_t search_start = USER_MMAP_START;
-          uintptr_t search_end = USER_MMAP_END;
-          uintptr_t candidate = search_start;
-          bool found = false;
-          while (candidate + map_len < search_end && !found)
-          {
-            bool all_unmapped = true;
-            for (uintptr_t check = candidate; check < candidate + map_len; check += PAGE_SIZE_4KB)
-            {
-              int m = is_page_mapped_in_directory(process_pgd(process_get_current()), check, NULL);
-              if (m == 1)
-              {
-                all_unmapped = false;
-                candidate = ((check + PAGE_SIZE_4KB) + PAGE_SIZE_4KB - 1) & ~(PAGE_SIZE_4KB - 1);
-                break;
-              }
-            }
-            if (all_unmapped)
-            {
-              virt_addr = candidate;
-              found = true;
-            }
-          }
-          if (!found)
-            return SYSCALL_PTR_ERR(ENOMEM);
-        }
-        
-        /* Linux fb_mmap(): scanout memory is mapped write-combining. */
-        uint64_t page_flags = PAGE_USER | PAGE_RW | PAGE_WRITECOMBINE;
-        for (size_t off = 0; off < map_len; off += PAGE_SIZE_4KB)
-        {
-          uintptr_t v = virt_addr + off;
-          uint64_t p = fb_phys + off_u + off;
-          if (map_page_in_directory(process_pgd(process_get_current()), v, p, page_flags) != 0)
-          {
-            /* Rollback: unmap already mapped pages */
-            for (size_t r = 0; r < off; r += PAGE_SIZE_4KB)
-              unmap_page_in_directory(process_pgd(process_get_current()), virt_addr + r);
-            return SYSCALL_PTR_ERR(ENOMEM);
-          }
-        }
-        
-        struct mmap_region *region = kcalloc(1, sizeof(struct mmap_region));
-        if (!region)
-        {
-          for (size_t off = 0; off < map_len; off += PAGE_SIZE_4KB)
-            unmap_page_in_directory(process_pgd(process_get_current()), virt_addr + off);
-          return SYSCALL_PTR_ERR(ENOMEM);
-        }
-        region->addr = (void *)virt_addr;
-        region->hint_addr = addr;
-        region->length = map_len;
-        region->prot = prot;
-        region->flags = flags;
-        region->next = process_mmap_list(process_get_current());
-        process_mm_set_mmap_list(process_get_current(), region);
-        KTM_CHECKPOINT(KTM_CP_MM_MAP);
-        {
-          static int s_fb_mmap_devfs_tag;
-          static int s_fb_mmap_ok_tag;
-
-          if (!s_fb_mmap_devfs_tag)
-          {
-            s_fb_mmap_devfs_tag = 1;
-            klog_smoke("FB_MMAP_DEVFS_FD_OK");
-            klog_smoke("DEVFB0_MMAP_REAL_FD_OK");
-          }
-          if (!s_fb_mmap_ok_tag)
-          {
-            s_fb_mmap_ok_tag = 1;
-            klog_smoke("FB_MMAP_OK");
-          }
-          if ((flags & MAP_SHARED) != 0)
-          {
-            static int s_fb_map_shared_tag;
-
-            if (!s_fb_map_shared_tag)
-            {
-              s_fb_map_shared_tag = 1;
-              klog_smoke("FB_MAP_SHARED_OK");
-            }
-          }
-        }
-        return (void *)virt_addr;
-      }
-#endif
-    }
-
-    /* memfd_create fd: MAP_PRIVATE copies a page on its first write. */
-    {
-      if (file_is(file, FILE_MEMFD))
-      {
-	struct ir0_memfd *m = file->private_data;
-	size_t map_len;
-	uintptr_t virt_addr = 0;
-	uint64_t page_flags;
-	int mapped_len;
-	struct mmap_region *region;
-
-	if ((flags & MAP_SHARED) == 0 && (flags & MAP_PRIVATE) == 0)
-	  return SYSCALL_PTR_ERR(EINVAL);
-	if (ir0_memfd_size(m) == 0)
-	  return SYSCALL_PTR_ERR(EINVAL);
-
-	map_len = length;
-	map_len = (map_len + PAGE_SIZE_4KB - 1) & ~(PAGE_SIZE_4KB - 1);
-	if (map_len == 0)
-	  return SYSCALL_PTR_ERR(EINVAL);
-
-	if (addr != NULL)
-	{
-	  uintptr_t hint_addr = (uintptr_t)addr;
-
-	  if ((hint_addr & (PAGE_SIZE_4KB - 1)) != 0)
-	    return SYSCALL_PTR_ERR(EINVAL);
-	  if (!mm_user_range_mappable(hint_addr, map_len))
-	    return SYSCALL_PTR_ERR(EFAULT);
-	  if (is_page_mapped_in_directory(process_pgd(process_get_current()),
-					  hint_addr, NULL) == 1)
-	    return SYSCALL_PTR_ERR(EINVAL);
-	  virt_addr = hint_addr;
-	}
-	else
-	{
-	  virt_addr = mm_pick_free_va_topdown(process_get_current(),
-					      process_pgd(process_get_current()),
-					      map_len);
-	  if (virt_addr == 0)
-	    return SYSCALL_PTR_ERR(ENOMEM);
-	}
-
-	page_flags = PAGE_USER;
-	if (prot & PROT_WRITE)
-	  page_flags |= (flags & MAP_SHARED) ? PAGE_RW : PAGE_COW;
-	mapped_len = ir0_memfd_mmap(m, process_pgd(process_get_current()), virt_addr,
-				    map_len, offset, page_flags);
-	if (mapped_len < 0)
-	  return SYSCALL_PTR_ERR(-mapped_len);
-	map_len = (size_t)mapped_len;
-
-	region = kcalloc(1, sizeof(struct mmap_region));
-	if (!region)
-	{
-	  for (size_t off = 0; off < map_len; off += PAGE_SIZE_4KB)
-	    unmap_page_in_directory(process_pgd(process_get_current()),
-				    virt_addr + off);
-	  return SYSCALL_PTR_ERR(ENOMEM);
-	}
-	region->addr = (void *)virt_addr;
-	region->hint_addr = addr;
-	region->length = map_len;
-	region->prot = prot;
-	region->flags = flags;
-	region->next = process_mmap_list(process_get_current());
-	process_mm_set_mmap_list(process_get_current(), region);
-	{
-	  static int s_memfd_map_ok;
-
-	  if (!s_memfd_map_ok)
-	  {
-	    s_memfd_map_ok = 1;
-	    klog_smoke("MEMFD_MAP_SHARED_OK");
-	  }
-	}
-	return (void *)virt_addr;
-      }
-    }
-
-    return mm_mmap_file(addr, length, prot, flags, file, offset);
-  }
-
-  /* Align length to page boundary */
-  length = (length + PAGE_SIZE_4KB - 1) & ~(PAGE_SIZE_4KB - 1);
-  aligned_len = length;
-
-  /* Linux accountable_mapping(): private, writable, not MAP_NORESERVE. */
-  if ((flags & MAP_TYPE) == MAP_PRIVATE && (prot & PROT_WRITE) &&
-      !(flags & MAP_NORESERVE) && !mm_enough_memory(length / PAGE_SIZE_4KB))
-    return SYSCALL_PTR_ERR(ENOMEM);
-
-  /* Address hint support:
-   * - If addr is NULL: Kernel chooses address
-   * - If addr is provided: Try to use it if valid and page-aligned
-   * - If MAP_FIXED is set (future): Must use exact address
-   */
-  uintptr_t virt_addr = 0;
-  uintptr_t hint_addr = (uintptr_t)addr;
-  bool use_hint = false;
-
-  if ((flags & MAP_FIXED) != 0)
-  {
-    if (addr == NULL || (hint_addr & (PAGE_SIZE_4KB - 1)) != 0)
-    {
-      ret = SYSCALL_PTR_ERR(EINVAL);
-      mmap_audit_log_return("map-fixed-bad-addr", ret, 0, 0, 0,
-                            process_pgd(process_get_current()));
-      return ret;
-    }
-    /* Linux: a fixed range outside the user address space is ENOMEM. */
-    if (!mm_user_range_mappable(hint_addr, length))
-    {
-      ret = SYSCALL_PTR_ERR(ENOMEM);
-      mmap_audit_log_return("map-fixed-kernel-range", ret, hint_addr, length,
-			    0, process_pgd(process_get_current()));
-      return ret;
-    }
-
-    /*
-     * MAP_FIXED landing inside the live brk heap: the VMA then shadows
-     * pages the break already owns, and a later heap access hits the VMA
-     * protection instead of the heap. Narrow condition, logged to show
-     * pid and ordering against the break.
-     */
-    if (hint_addr < (uintptr_t)process_heap_end(process_get_current()) &&
-        hint_addr + length > (uintptr_t)process_heap_start(process_get_current()))
-      klog_debug_fmt("MMAP",
-		      "map-fixed inside brk pid=%x addr=%llx len=%llx prot=%llx heap_end=%llx rip=%llx",
-		      (unsigned)((uint32_t)process_get_current()->task.pid),
-		      (unsigned long long)hint_addr,
-		      (unsigned long long)(uint64_t)length,
-		      (unsigned long long)(uint64_t)prot,
-		      (unsigned long long)(uint64_t)process_heap_end(process_get_current()),
-		      (unsigned long long)process_syscall_ip(process_get_current()));
-
-    if (mm_prepare_map_fixed(hint_addr, length) != 0)
-    {
-      ret = SYSCALL_PTR_ERR(ENOMEM);
-      mmap_audit_log_return("map-fixed-vma-split-failed", ret, hint_addr,
-			    length, 0, process_pgd(process_get_current()));
-      return ret;
-    }
-    virt_addr = hint_addr;
-    use_hint = true;
-  }
-  /*
-   * Non-MAP_FIXED: addr is only an advisory hint. If unusable (misaligned,
-   * out of range, or already mapped) pick another address — do not EINVAL.
-   */
-  else if (addr != NULL &&
-           (hint_addr & (PAGE_SIZE_4KB - 1)) == 0 &&
-           hint_addr >= USER_MMAP_START &&
-           hint_addr + length <= USER_MMAP_END &&
-           hint_addr + length >= hint_addr &&
-           mm_user_range_mappable(hint_addr, length))
-  {
-    bool collision = false;
-
-    /*
-     * A reserved VMA may have no PTEs yet (PROT_NONE, MAP_NORESERVE).
-     * Overlap is a collision even when the page tables are empty.
-     */
-    if (process_user_va_range_overlaps(process_get_current(), hint_addr, length))
-      collision = true;
-
-    for (uintptr_t check = hint_addr; check < hint_addr + length;
-         check += PAGE_SIZE_4KB)
-    {
-      if (is_page_mapped_in_directory(process_pgd(process_get_current()), check,
-                                      NULL) == 1)
-      {
-        collision = true;
-        break;
-      }
-    }
-
-    if (!collision)
-    {
-      virt_addr = hint_addr;
-      use_hint = true;
-    }
-  }
-
-  if (!use_hint)
-  {
-    virt_addr = mm_pick_free_va_topdown(process_get_current(),
-                                        process_pgd(process_get_current()),
-                                        length);
-    if (virt_addr == 0)
-      return SYSCALL_PTR_ERR(ENOMEM);
-  }
-
-  if ((flags & MAP_FIXED) == 0 &&
-      (virt_addr < USER_MMAP_START ||
-       virt_addr + aligned_len > USER_MMAP_END ||
-       virt_addr + aligned_len < virt_addr))
-  {
-    klog_debug_fmt("MMAP",
-		    "reject va=%llx len=%llx outside mmap arena",
-		    (unsigned long long)virt_addr,
-		    (unsigned long long)aligned_len);
-    return SYSCALL_PTR_ERR(ENOMEM);
-  }
-
-  /* Determine page flags from protection flags */
-  uint64_t page_flags = PAGE_USER;  /* Always user mode */
-  if (prot & PROT_READ)
-    page_flags |= 0;  /* Read is default */
-  if (prot & PROT_WRITE)
-    page_flags |= PAGE_RW;
-  if (prot & PROT_EXEC)
-    page_flags |= PAGE_EXEC;
-
-  if (!mm_anon_is_lazy(prot, flags))
-  {
-    if (map_user_region_in_directory(process_pgd(process_get_current()), virt_addr, length,
-                                     page_flags) != 0)
-    {
-      klog_debug("KERN", "failed to map pages");
-      ret = SYSCALL_PTR_ERR(ENOMEM);
-      mmap_audit_log_return("map-failed", ret, virt_addr, aligned_len, 0,
-                            process_pgd(process_get_current()));
-      return ret;
-    }
-
-    if (mm_mmap_verify_ptes(process_pgd(process_get_current()), virt_addr,
-                            aligned_len) != 0)
-    {
-      for (uintptr_t page = virt_addr; page < virt_addr + aligned_len;
-           page += PAGE_SIZE_4KB)
-        unmap_page_in_directory(process_pgd(process_get_current()), page);
-      ret = SYSCALL_PTR_ERR(ENOMEM);
-      mmap_audit_log_return("pte-verify-fail", ret, virt_addr, aligned_len, 0,
-                            process_pgd(process_get_current()));
-      return ret;
-    }
-
-    virt_addr_out = virt_addr;
-    mmap_audit_log_pte("post-map", process_pgd(process_get_current()), virt_addr);
-  }
-  else if (DEBUG_MMAP_AUDIT)
-  {
-    klog_debug_fmt("MMAP", "RESERVE stage=vma-only prot_none anon len=%llx", (unsigned long long)((uint64_t)aligned_len));
-  }
-
-  /*
-   * Anonymous zero-fill: map_user_region_in_directory() clears each
-   * physical frame via the identity map before installing final PTEs.
-   * Do not memset() through the user VA while PTEs lack PAGE_RW — that
-   * faults in kernel mode on PROT_NONE / read-only mappings.
-   */
-  if (DEBUG_MMAP_AUDIT)
-  {
-    if (prot == PROT_NONE)
-    {
-      klog_debug("MMAP", "ZERO stage=skipped reason=prot_none");
-    }
-    else if (prot & PROT_WRITE)
-    {
-      klog_debug("MMAP", "ZERO stage=phys-prezeroed-in-map_user_region");
-    }
-    else
-    {
-      klog_debug("MMAP", "ZERO stage=skipped reason=no_prot_write");
-    }
-  }
-
-  /* Create mapping entry */
-  struct mmap_region *region = kcalloc(1, sizeof(struct mmap_region));
-  if (!region)
-  {
-      /* Failed to allocate region entry - unmap pages */
-      if (!mm_anon_is_lazy(prot, flags))
-      {
-        for (uintptr_t page = virt_addr; page < virt_addr + length; page += PAGE_SIZE_4KB)
-        {
-          unmap_page_in_directory(process_pgd(process_get_current()), page);
-        }
-      }
-    return SYSCALL_PTR_ERR(ENOMEM);
-  }
-
-  region->addr = (void *)virt_addr;
-  region->hint_addr = addr;  /* Store hint for future reference */
-  region->length = length;
-  region->prot = prot;  /* Store protection flags for mprotect */
-  region->flags = flags;
-  region->vm_flags = anon_vm_flags;
-  region->next = process_mmap_list(process_get_current());
-  process_mm_set_mmap_list(process_get_current(), region);
-  vma_inserted = 1;
-  virt_addr_out = virt_addr;
-  KTM_CHECKPOINT(KTM_CP_MM_MAP);
-
-  ret = (void *)virt_addr;
-  mmap_audit_log_return("ok", ret, virt_addr_out, aligned_len, vma_inserted,
-                        process_pgd(process_get_current()));
-  if (DEBUG_MMAP_AUDIT)
-    klog_debug("MMAP", "CLASSIFY MMAP_RETURN_OK stage=mmap-return-ok");
-  return ret;
 }
 
 int mm_munmap(void *addr, size_t length)
@@ -998,7 +280,6 @@ int mm_munmap(void *addr, size_t length)
   uintptr_t start_page;
   uintptr_t end_page;
   size_t aligned_length;
-  int detached;
 
   if (!process_get_current())
     return -ESRCH;
@@ -1023,24 +304,12 @@ int mm_munmap(void *addr, size_t length)
   paging_ir0_mm_checkpoint("munmap-before", (int32_t)process_get_pid());
 
   /*
-   * Drop only the requested range. A partial munmap must split the VMA:
-   * freeing the whole record left the surviving PTEs untracked, so their
-   * frames could never be released through munmap again.
-   */
-  detached = mm_detach_vma_range(start_page, end_page);
-  if (detached < 0)
-    return detached;
-
-  /*
    * Linux munmap(2): any page of the user range goes, VMA or not (ELF
    * image pages are not in the mmap list), and a range with no mapping
-   * at all is not an error.
+   * at all is not an error. A region that sticks out is split.
    */
-  unmap_user_region_in_directory(process_pgd(process_get_current()), start_page,
-                                 end_page);
-
-  /* A page cache no mapping uses any more goes back to its file. */
-  filemap_reclaim();
+  if (mm_unmap_range(start_page, end_page) != 0)
+    return -ENOMEM;
 
   KTM_CHECKPOINT(KTM_CP_MM_UNMAP);
   paging_ir0_mm_checkpoint("munmap-after",
@@ -1155,42 +424,41 @@ int mm_mprotect(void *addr, size_t len, int prot)
     uint64_t *pte;
     uint64_t phys;
     uint64_t page_flags = map_flags;
+    struct mmap_region *vma;
 
     pte = paging_get_pte(root, page);
     /* A page not faulted in yet takes the VMA protection at its fault. */
     if (!pte || !pte_user_page(*pte))
       continue;
 
-    /*
-     * PAGE_COW means "writable once copied": without PROT_WRITE a store
-     * must fault and uaccess must fail, not copy the page. Take the private
-     * copy now so the page stays exclusive if PROT_WRITE comes back.
-     */
-    if (!(prot & PROT_WRITE) && pte_cow(*pte))
-    {
-      if (paging_cow_unshare(root, page, 0) != 0)
-        return -ENOMEM;
-      pte = paging_get_pte(root, page);
-      if (!pte || !pte_present(*pte))
-        return -ENOMEM;
-    }
     phys = mm_pte_phys(*pte);
     /*
      * Keep the software COW bit and the hardware access bits. A shared
      * frame must stay read-only even when mprotect asks for PROT_WRITE;
      * clearing PAGE_COW here would make the next store write through the
-     * parent's frame instead of copying it.
+     * parent's frame instead of copying it. Without PROT_WRITE the bit goes:
+     * a store must fault and uaccess must fail, not copy the page.
      */
-    page_flags |= mm_pte_mapping_flags(*pte) & (PAGE_COW | PAGE_DIRTY | PAGE_ACCESSED);
+    page_flags |= mm_pte_mapping_flags(*pte) & (PAGE_DIRTY | PAGE_ACCESSED);
+    if (prot & PROT_WRITE)
+      page_flags |= mm_pte_mapping_flags(*pte) & PAGE_COW;
     /*
      * A frame fork() shares read-only (image text, RELRO, .rodata) still
      * belongs to the other process too: PROT_WRITE makes it copy-on-write,
      * never writable in place (Linux do_wp_page). MAP_SHARED pages are
      * shared on purpose and stay writable.
      */
-    if ((page_flags & PAGE_RW) && pmm_frame_refcount(phys) > 1 &&
-        !vma_is_shared(p, page))
-      page_flags |= PAGE_COW;
+    vma = find_vma(p, page);
+    if (!vma || !(vma->flags & MAP_SHARED))
+    {
+      if ((page_flags & PAGE_RW) && pmm_frame_refcount(phys) > 1)
+        page_flags |= PAGE_COW;
+    }
+    else if (vma->vm_ops && vma->vm_ops->page_mkwrite && !pte_write(*pte))
+    {
+      /* The first store tells the file (Linux vma_wants_writenotify()). */
+      page_flags &= ~PAGE_RW;
+    }
     if ((page_flags & PAGE_COW) && (page_flags & PAGE_RW))
       page_flags &= ~PAGE_RW;
     if (map_page_in_directory(root, page, phys, page_flags) != 0)

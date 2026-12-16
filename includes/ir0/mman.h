@@ -28,6 +28,8 @@
 /* Both fault the whole mapping in at mmap(2) time. */
 #define MAP_LOCKED    0x2000
 #define MAP_POPULATE  0x8000
+/* MAP_FIXED, but EEXIST where something is mapped. */
+#define MAP_FIXED_NOREPLACE 0x100000
 
 /* msync(2) flags (Linux asm-generic/mman-common.h). */
 #define MS_ASYNC      1

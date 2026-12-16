@@ -59,14 +59,13 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 **`sys_mmap`:**
 
 ```text
-  sys_mmap
-     ├─ MAP_ANONYMOUS → map pages + mmap_list VMA
-     ├─ respaldado por fichero → ruta read VFS + map
-     └─ /dev/fb0 (devfs id 15, CONFIG_ENABLE_VBE)
-            → ir0_fb_get_info()
-            → map physical FB pages PAGE_USER|PAGE_RW
-            → entrada mmap_list
+  sys_mmap → mm_mmap_region: struct mmap_region + get_file
+     ├─ private anonymous      → no vm_ops; zeros on touch
+     ├─ shared anonymous       → shmem object
+     └─ file->op->mmap(vma)    → filemap, shmem, /dev/zero, /dev/fb0
 ```
+
+- las páginas llegan en el primer acceso (`handle_mm_fault()`); cuya operación `mmap` completa la región.
 
 **Page fault (`arch/x86-64/sources/fault.c`):** valida contra rangos de heap user y VMA mmap;
 también rompe COW en write fault (`PAGE_COW` + !`PAGE_RW`).
@@ -122,7 +121,7 @@ Fuera de alcance: COW huge-page / file-backed.
 
 ## 9. Consejos de depuración
 
-Tags: `[PMM]`, `[FASE43][OOM_CLASS]`, `SERIAL: ELF: Mapping segment`, `FB_MMAP_*`.
+Tags: `[PMM]`, `[FASE43][OOM_CLASS]`, `SERIAL: ELF: Mapping segment`.
 
 - `/proc/meminfo` — estadísticas de memoria en runtime (texto generado procfs).
 - Bucles de page fault: comprobar mmap no mapeado o desbordamiento de heap.
@@ -131,6 +130,5 @@ Tags: `[PMM]`, `[FASE43][OOM_CLASS]`, `SERIAL: ELF: Mapping segment`, `FB_MMAP_*
 ## 10. Hoja de ruta futura
 
 - COW de huge-page (2 MiB) y file-backed — no implementado.
-- Demand paging para mmap anónimo — parcial (`CONFIG_LAZY_*`).
 - VA higher-half del kernel — no planificada en el árbol actual.
 - Pool PMM mayor / descubrimiento dinámico de memoria física más allá de deuda del mapa mem Multiboot.

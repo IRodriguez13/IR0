@@ -23,7 +23,7 @@
 #include <unistd.h>
 #endif
 
-/* Matches includes/ir0/sysv_shm.h IR0_IPC_CREAT and IR0_SHM_RDONLY. */
+/* IPC_CREAT of <linux/ipc.h>, SHM_RDONLY of <linux/shm.h>. */
 #define SHM_CREAT 01000
 #define SHM_RDONLY 010000
 
