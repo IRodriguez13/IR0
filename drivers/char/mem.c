@@ -85,7 +85,6 @@ static int64_t null_lseek(struct file *f, off_t offset, int whence)
 
 const struct file_operations null_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "null",
 	.read = read_null,
 	.write = write_null,
@@ -96,7 +95,6 @@ const struct file_operations null_fops = {
 
 const struct file_operations zero_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.mmap_anon = true,
 	.name = "zero",
 	.read = read_zero,
@@ -108,7 +106,6 @@ const struct file_operations zero_fops = {
 
 const struct file_operations full_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "full",
 	.read = read_zero,
 	.write = write_full,

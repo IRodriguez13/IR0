@@ -657,7 +657,6 @@ int64_t sys_ioctl(int fd, uint64_t request, void *arg)
   /* Linux ioctl cmd is 32-bit; the register may arrive sign-extended. */
   if (!f->op->ioctl)
     return -ENOTTY;
-  file_lock_kernel(f);
   return f->op->ioctl(f, (uint32_t)request, arg);
 }
 
@@ -729,7 +728,6 @@ int64_t sys_lseek(int fd, off_t offset, int whence)
     return -EINVAL;
   if (!f->op->llseek)
     return -ESPIPE;
-  file_lock_kernel(f);
   return f->op->llseek(f, offset, whence);
 }
 

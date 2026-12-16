@@ -11,7 +11,6 @@
 
 #include "tcp.h"
 #include "net_internal.h"
-#include <ir0/smp_lock.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>

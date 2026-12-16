@@ -21,7 +21,6 @@
 #include <ir0/signal_irq.h>
 #include <ir0/task_ops.h>
 #include <ir0/tls.h>
-#include <ir0/smp_lock.h>
 #include <ir0/process.h>
 
 void irqentry_exit_to_user_mode(void *frame)
@@ -45,10 +44,7 @@ void irqentry_exit_to_user_mode(void *frame)
 		disable_interrupts();
 	}
 	if (!signal_pending(p))
-	{
-		unlock_kernel();
 		return;
-	}
 
 	/*
 	 * Same path as rt_sigreturn: the interrupted state becomes the task's

@@ -43,7 +43,6 @@
 #include <ir0/kmem.h>
 #include <ir0/klog.h>
 #include <ir0/process.h>
-#include <ir0/smp_lock.h>
 #include <string.h>
 
 /* Registered protocol handlers. Protocols register themselves when their

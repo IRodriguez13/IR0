@@ -292,7 +292,6 @@ static int64_t bdev_ioctl(struct file *f, uint32_t request, void *arg)
 
 const struct file_operations bdev_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "block",
 	.open = bdev_open,
 	.read = file_pos_read,

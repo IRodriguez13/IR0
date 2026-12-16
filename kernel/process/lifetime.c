@@ -32,7 +32,6 @@ process_t *alloc_task_struct(void)
 	memset(p, 0, sizeof(*p));
 	p->alloc_lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 	refcount_set(&p->usage, 1);
-	p->task.big_lock = 1;
 	return p;
 }
 

@@ -128,7 +128,6 @@ static int64_t audio_chr_ioctl(struct file *f, uint32_t request, void *arg)
 /* Playback only: without read(), read(2) is EINVAL. */
 const struct file_operations audio_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "audio",
 	.open = audio_chr_open,
 	.write = audio_chr_write,

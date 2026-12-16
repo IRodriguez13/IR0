@@ -20,7 +20,6 @@
 #include <ir0/open_flags.h>
 #include <ir0/power_manag.h>
 #include <ir0/pseudo_fs.h>
-#include <ir0/smp_lock.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
 #include <string.h>
@@ -684,8 +683,6 @@ static int sysfs_power_write(const struct sysfs_power *control, const char *buf,
             buf[i] != ' ' && buf[i] != '\t')
             return -EINVAL;
     }
-    /* As reboot(2) does: the drivers it stops are under the big lock. */
-    lock_kernel();
     kernel_system_shutdown(control->action);
 }
 

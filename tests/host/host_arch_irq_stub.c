@@ -72,11 +72,6 @@ struct ir0_cpu_local *cpu_local(void)
 	return host_cpu_area;
 }
 
-/* smp/kernel_lock.c: one host thread, nothing to exclude. */
-void lock_kernel(void)
-{
-}
-
 void add_interrupt_randomness(uint32_t irq)
 {
 	(void)irq;

@@ -211,7 +211,7 @@ Decision (Linux `task_struct::usage`, `get_task_struct()` /
 - This also unblocks `zombie-until-init`: a thread can release itself at exit
   because its stack is freed by the next task, not by a reaper.
 
-### D7. Idle tasks, AP bring-up, big lock first
+### D7. Idle tasks, AP bring-up
 
 - **Idle per CPU.** `rq->idle` (Linux `init_idle()`, `idle_sched_class`) is
   never queued; `pick_next_task()` returns it when the policy has nothing.
@@ -237,18 +237,11 @@ Decision (Linux `task_struct::usage`, `get_task_struct()` /
     `TPIDR_EL1`, its GIC CPU interface and its timer. QEMU `virt` uses HVC,
     Raspberry Pi 5 TF-A uses SMC.
   - Both end in `set_cpu_online(cpu)` and the AP's idle loop.
-- **Big lock first.** The first SMP stage serializes all kernel execution
-  with one global lock (historical Linux BKL, `lock_kernel()`): taken at
-  kernel entry from user mode (syscall, exception, IRQ from EL0/ring 3) and
-  when an idle loop with work to run leaves `cpu_idle()`, released at return
-  to user and before `cpu_idle()`. An AP with nothing to run (until S4) never
-  takes it: grabbing it on every tick starved the CPU in the kernel (three
-  spinning APs made PIO disk waits time out under `-smp 4`). `schedule()` drops it before `switch_to()` and the resumed
-  task takes it back (Linux `release_kernel_lock()` / `reacquire_kernel_lock()`); it is not on the order checker's held-lock stack. Hardware IRQs taken in kernel mode do not take it; their
-  handlers already use `ir0_spin_lock_irqsave`. IPI handlers (reschedule, TLB
-  flush) never take it. Fine-grained locks then replace it subsystem by
-  subsystem (scheduler first, then mm, fs, net, drivers), each with a stress
-  test, until no path needs it and it is deleted.
+- **Big lock first, then none.** From S3 to S6 one global lock serialized the
+  kernel, as the BKL did in Linux. Each subsystem got locks of its own and
+  left it, and the lock was then deleted. Kernel code of two tasks runs at
+  once on two CPUs; there is no lock to fall back on, so shared state names
+  the lock that guards it.
 
 ### D8. Lock order
 
@@ -256,7 +249,7 @@ Outermost first. A path may skip levels, never go back up.
 
 | Level | Locks | Note |
 |---|---|---|
-| 0 | big kernel lock | S3 only; deleted at the end of S6 |
+| 0 | (none) | was the big kernel lock, deleted in S6 |
 | 1 | `process_registry_lock()` | Linux `tasklist_lock` |
 | 2 | subsystem object locks: `named_fifo_lock` → `pipe_lock`; `dns_lock` → `udp_lock`; `input_lock` → `evdev_lock` / `mousedev_lock` / `kbd_lock`; `ipc_lock`, `tty_lock`, `tcp_lock`, the other net and fs locks | nests from smp-invariants |
 | 3 | wait-queue lock (per `wait_queue_t`, Linux `wait_queue_head::lock`) | today the global `ipc_lock` |
@@ -358,7 +351,7 @@ QEMU `-smp 2` and `-smp 4` on x86_64 and arm64 `virt`.
 | P8 preemptible syscalls | D10 steps 1–5 | IRQs are on in syscalls; `stime` is charged | selftest: `getrusage(RUSAGE_SELF).ru_stime > 0` after a syscall-heavy loop (red today); LTP `getrusage*` on both ISAs | yes |
 | S1 SMP backends | `CONFIG_SMP`: ticket/queued spinlock in `smp/` + `<ir0/atomic.h>`; per-CPU areas (x86 `GS_BASE`, arm64 `TPIDR_EL1`); `cpu_id()`; `rq_lock(rq)` on a real lock | the lock owner is a CPU; `cpu_local()` is per CPU | host test of the spinlock; `CONFIG_SMP=y` boots on `-smp 1` both ISAs | no |
 | S2 AP bring-up | `smp/` `cpu_up()`; x86 MADT + INIT-SIPI-SIPI; arm64 DT + PSCI `CPU_ON`; `fork_idle()`; per-CPU timer | every AP reaches its idle loop; APs run no tasks | selftest reads `/sys/devices/system/cpu/online` = `0-N`; `-smp N` boot gate | no |
-| S3 big lock | `lock_kernel()`/`unlock_kernel()` (`smp/kernel_lock.c`): taken at syscall entry, user exceptions, IRQ exit work from user mode, `schedule_tail()`, the idle loops on leaving `cpu_idle()` and by the boot thread from `smp_init()`; released by `switch_to_user*()`, the syscall and exception returns, `schedule()` before the switch (retaken on resume) and before `cpu_idle()`; device registration on the boot CPU before `cpu_up()`; user tasks stay on the boot CPU (D9) | at most one CPU runs kernel code outside IRQ handlers | every `lock_kernel()` checks it is the only holder: with the ticket lock removed it fires at boot under `-smp 4` (red), with it QA ktests and conformance pass on both ISAs under `-smp 4`; conformance `proc_fork_exit_wait_loop` (fork/exit/wait ×1000) | no |
+| S3 big lock | a global lock around kernel code, so that APs could run tasks before each subsystem had its locks; deleted in S6 | at most one CPU ran kernel code outside IRQ handlers | conformance `proc_fork_exit_wait_loop` (fork/exit/wait ×1000) under `-smp 4` | no |
 | S4 IPIs + TLB | `smp_send_reschedule()`, `smp_call_function_*()`; `mm_cpumask`; SMP backend of `mm_tlb_sync_*`; user tasks unpinned | no CPU uses a stale translation after `munmap`/`mprotect` returns | selftest: thread on CPU 1 touches a page that a thread on CPU 0 unmapped, gets `SIGSEGV`; LTP `mmap*`, `mprotect*` under `-smp N`; N CPU-bound tasks land on different CPUs (`/proc/self/stat` field 39) | no |
 | S5 per-CPU rq | rq lock replaces the big lock in `sched/`; remote `try_to_wake_up()`; `double_rq_lock()`; `sched_setaffinity`; simple pull balancing; later `ttwu_queue_wakelist` | D4: a task is on one rq and runs on one CPU | futex ping-pong across CPUs ×10⁶ without a lost wakeup; LTP `sched_setaffinity01`, `sched_getaffinity01` | no |
 | S6 fine-grained | per-subsystem locks replace the big lock: mm, fs, net, drivers; then delete it | D8 with no level 0 | per subsystem stress under `-smp 4`; full LTP subset on both ISAs | no |
@@ -378,35 +371,23 @@ S4 status: landed (`smp/smp.c`, `mm/paging/tlb_sync.c`).
 S5 status: `sched/core.c` has one `struct rq` per CPU and user tasks run on
 every CPU. Differences from the plan above: no `double_rq_lock()` (a moving
 task is off both queues in between, so two rq locks are never held) and no
-`ttwu_queue_wakelist`. The idle loop and an exit to user mode with no work
-pending do not take the big lock; syscalls still do, so kernel code of two
-tasks does not run at once until S6. Proof: the `smp_*` conformance cases
+`ttwu_queue_wakelist`. Proof: the `smp_*` conformance cases
 (`tests/conformance/cases_smp.c`) under `QEMU_SMP=4`.
 
-S6 status: in progress. The big lock is optional per entry: `schedule()`
-takes it back only for a task that held it (`task_t::big_lock`). Without it
-run the page faults on anonymous memory and the calls listed in
-`syscall_runs_unlocked()` (`kernel/entry/syscall_dispatch.c`); a call joins
-the list when everything it reaches has a lock of its own. Locks in place:
-the registry lock for exit, reaping and calls that name another task,
-`task_lock()`, `mmap_lock`, `futex_lock`, the epoll mutex, `vfs_fs_op_lock`.
-Still under the big lock: file descriptors and open files, pipes, the page
-cache, swap, reclaim, signal delivery, net and the drivers.
+S6 status: done. No path takes a global lock: `smp/kernel_lock.c` is gone.
+Every object has a lock of its own, listed in `smp-invariants.md`, and each
+subsystem has `smp_*` conformance cases that stress it from several CPUs.
 
-Descriptors (next step). Today `fd_entry_t` is the open file: every dup and
-fork copies its type, flags and offset, so no lock can guard them and
-`F_SETFL` is not seen through a dup (`fs_dup_shares_status_flags`). Target,
-as Linux:
+An open file is a `struct file` with a reference count, as in Linux: a call
+takes a reference with `fget()`, works on the file without the table's lock
+and drops it with `fput()`, so a close on another CPU cannot free it.
 
-- `struct file`: refcount, status flags, position with its own mutex, the
-  operations of its class and the object behind it. dup, fork and
-  `SCM_RIGHTS` take one reference; the last put releases the object.
-- `fd_entry_t`: a `struct file *` and `FD_CLOEXEC`, nothing else.
-- `files->file_lock` guards the table. A call takes a reference with
-  `fget()` under it, works on the file without it and drops it with `fput()`,
-  so a close on another CPU cannot free a file in use.
-- Then read, write, poll, dup, close and fcntl leave the big lock for the
-  classes whose object has a lock: pipe, eventfd, timerfd, epoll.
+`smp_send_stop()` (`smp/call_function.c`) stops the other CPUs for a panic or
+a shutdown. Of two CPUs that panic at once, one reports and the other halts.
+
+Known limits, none of them a race: one lock for all AF_UNIX sockets, one for
+all TCP sockets, one for all pipes, and one operation at a time on each file
+system that did not set `unlocked_read`.
 
 ## 4. Readiness rows
 

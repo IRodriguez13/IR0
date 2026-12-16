@@ -22,7 +22,6 @@
 #include <ir0/process.h>
 #include <ir0/problems.h>
 #include <ir0/smp.h>
-#include <ir0/smp_lock.h>
 #include <ir0/spinlock.h>
 #include <ir0/task_access.h>
 #include <ir0/tlb_sync.h>
@@ -279,7 +278,7 @@ static void prepare_task_switch(task_t *prev, task_t *next)
  * that ran here before; its registers are saved, so its on_cpu clears with a
  * release store and from then on it may run elsewhere or be freed. Releases
  * the rq lock with IRQs on, as every path into schedule() has them
- * (PREEMPT_NONE, D10), and takes the big lock back.
+ * (PREEMPT_NONE, D10).
  */
 static void finish_task_switch(task_t *prev)
 {
@@ -300,8 +299,6 @@ static void finish_task_switch(task_t *prev)
 		activate_task(rq, push);
 	}
 	rq_unlock_irq(rq);
-	if (process_get_current()->task.big_lock)
-		lock_kernel();
 	/*
 	 * Linux put_task_stack() + put_task_struct() on a TASK_DEAD prev: every
 	 * dead task off every CPU, prev included, loses its stacks and its
@@ -312,9 +309,8 @@ static void finish_task_switch(task_t *prev)
 
 /*
  * Linux schedule_tail(): what a new task finds of the switch that started it.
- * It runs its thread or its way back to userspace with interrupts enabled and
- * the big lock held, like a syscall body; the ISA user return masks them and
- * a user task drops the lock on its way to user mode.
+ * It runs its thread or its way back to userspace with interrupts enabled,
+ * like a syscall body; the ISA user return masks them.
  */
 void schedule_tail(task_t *prev)
 {
@@ -580,23 +576,15 @@ void schedule(void)
 	process_t *prev;
 	process_t *next;
 	struct rq *rq;
-	int locked;
 
 	/*
 	 * Linux schedule_debug(): the IRQ enable on the way out would open a
-	 * held spinlock's section even when no switch happens. The big lock
-	 * is not held across the switch: it is dropped here and a task that
-	 * held it takes it back when it resumes (Linux release_kernel_lock()
-	 * and reacquire_kernel_lock()).
+	 * held spinlock's section even when no switch happens.
 	 */
-	locked = kernel_locked();
-	unlock_kernel();
 	ir0_spin_assert_none_held();
 	rq = this_rq();
 	(void)rq_lock(rq);
 	prev = rq_curr(rq);
-	if (prev)
-		prev->task.big_lock = (uint8_t)locked;
 	if (prev && prev->task.on_rq)
 	{
 		if (prev->state == PROCESS_BLOCKED)
@@ -622,8 +610,6 @@ void schedule(void)
 		next->task.need_resched = 0;
 	}
 	rq_unlock_irq(rq);
-	if (locked)
-		lock_kernel();
 }
 
 void resched_curr(void)

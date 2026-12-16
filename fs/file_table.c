@@ -50,7 +50,6 @@ void fput(struct file *f)
 		return;
 	if (f->op->release)
 	{
-		file_lock_kernel(f);
 		f->op->release(f);
 	}
 	kfree(f);
@@ -67,6 +66,5 @@ unsigned int file_poll(struct file *f)
 {
 	if (!f->op->poll)
 		return POLL_READABLE | POLL_WRITABLE;
-	file_lock_kernel(f);
 	return f->op->poll(f);
 }

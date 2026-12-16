@@ -19,7 +19,6 @@
 #include <config.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
-#include <ir0/smp_lock.h>
 #include <ir0/stat.h>
 #include <string.h>
 #include "procfs_internal.h"
@@ -59,18 +58,6 @@ static int pseudo_default_stat(void *ctx, stat_t *st)
 
 static const pseudo_fs_ops_t proc_mounts_ops = {
     .read = pseudo_read_wrap_int,
-    .stat = pseudo_default_stat,
-};
-
-/* The tables of net/ change under the big lock, which the sockets take. */
-static int64_t proc_net_read(void *ctx, char *buf, size_t count, off_t *offset)
-{
-    lock_kernel();
-    return pseudo_read_wrap_int(ctx, buf, count, offset);
-}
-
-static const pseudo_fs_ops_t proc_net_ops = {
-    .read = proc_net_read,
     .stat = pseudo_default_stat,
 };
 
@@ -360,7 +347,7 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_cpuinfo_read);
     pseudo_fs_register("/proc", "blockdevices", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_blockdevices_read);
-    pseudo_fs_register("/proc", "netinfo", &proc_net_ops,
+    pseudo_fs_register("/proc", "netinfo", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_netinfo_read);
     pseudo_fs_register("/proc", "version", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_version_read);
@@ -416,17 +403,17 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_fs_pipe[1]);
     pseudo_fs_register("/proc", "sys/fs/pipe-user-pages-hard", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_pipe[2]);
-    pseudo_fs_register("/proc", "net/dev", &proc_net_ops,
+    pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_dev_read);
-    pseudo_fs_register("/proc", "net/route", &proc_net_ops,
+    pseudo_fs_register("/proc", "net/route", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_route_read);
-    pseudo_fs_register("/proc", "net/tcp", &proc_net_ops,
+    pseudo_fs_register("/proc", "net/tcp", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_tcp_read);
-    pseudo_fs_register("/proc", "net/udp", &proc_net_ops,
+    pseudo_fs_register("/proc", "net/udp", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_udp_read);
-    pseudo_fs_register("/proc", "net/raw", &proc_net_ops,
+    pseudo_fs_register("/proc", "net/raw", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_raw_read);
-    pseudo_fs_register("/proc", "net/unix", &proc_net_ops,
+    pseudo_fs_register("/proc", "net/unix", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_unix_read);
 
 #if CONFIG_ENABLE_BLUETOOTH

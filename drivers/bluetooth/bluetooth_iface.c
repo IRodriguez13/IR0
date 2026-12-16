@@ -174,7 +174,6 @@ static int64_t hci_chr_ioctl(struct file *f, uint32_t request, void *arg)
 
 const struct file_operations hci_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "hci",
 	.open = hci_chr_open,
 	.read = file_pos_read,

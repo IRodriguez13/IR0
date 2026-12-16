@@ -173,7 +173,6 @@ static int64_t serial_read(struct file *f, void *buf, size_t count)
 
 static const struct file_operations serial_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "serial",
 	.read = serial_read,
 	.write = serial_write,

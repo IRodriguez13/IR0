@@ -4,10 +4,8 @@
  * stage S2; Linux kernel/cpu.c bringup_cpu() and kernel/smpboot.c). The
  * ISA half enumerates the CPUs and starts each one (<ir0/smp.h>).
  *
- * An AP runs no tasks until S5 gives each CPU its runqueue: it installs
- * its idle task as current, starts its local timer, marks itself online
- * and waits for interrupts. It never calls schedule() and never takes the
- * rq lock; it takes the big lock (S3) only as an idle loop does.
+ * An AP installs its idle task as current, starts its local timer, marks
+ * itself online and enters the idle loop, which runs what its runqueue gets.
  */
 
 #include <ir0/atomic.h>
@@ -21,7 +19,6 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/smp.h>
-#include <ir0/smp_lock.h>
 #include <ir0/tlb.h>
 #include <ir0/tlb_sync.h>
 #include <config.h>
@@ -51,7 +48,7 @@ void secondary_start_kernel(void)
 	mm_tlb_note_root(mm_current_root());
 	smp_store_cpu_info();
 	cpu_local_timer_init();
-	set_cpu_online(cpu->logical_id);
+	set_cpu_online(cpu->logical_id, 1);
 	kernel_idle_loop();
 }
 
@@ -138,11 +135,6 @@ void smp_init(void)
 	int ret;
 
 	smp_store_cpu_info();
-	/*
-	 * The boot thread holds the big lock from here to its first schedule()
-	 * (Linux start_kernel()): a task the APs take waits for it.
-	 */
-	lock_kernel();
 	if (!CONFIG_SMP)
 		return;
 	smp_prepare_cpus();

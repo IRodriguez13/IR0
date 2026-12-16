@@ -178,7 +178,6 @@ static int64_t fb_chr_llseek(struct file *f, off_t offset, int whence)
 
 const struct file_operations fb_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "fb",
 	.open = fb_chr_open,
 	.read = file_pos_read,

@@ -337,7 +337,6 @@ static int64_t ptmx_ioctl(struct file *f, uint32_t request, void *arg)
 
 static const struct file_operations ptmx_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "ptmx",
 	.open = ptmx_open,
 	.read = ptmx_read,

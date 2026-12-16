@@ -79,11 +79,6 @@ typedef struct task
 
 	void *stack_base;
 	uint32_t stack_size;
-	/*
-	 * The task held the big lock when it called schedule(), which takes it
-	 * back for it. 1 for a new task.
-	 */
-	uint8_t big_lock;
 	void (*entry)(void *);
 	void *entry_arg;
 

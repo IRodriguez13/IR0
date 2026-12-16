@@ -76,7 +76,6 @@ static int hci_chr_open(struct file *f)
 
 const struct file_operations hci_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "hci",
 	.open = hci_chr_open,
 };

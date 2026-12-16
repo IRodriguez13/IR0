@@ -15,10 +15,15 @@
 #include "power_manag.h"
 
 #include <ir0/cpu.h>
+#include <ir0/mutex.h>
 #include <ir0/oops.h>
 #include <ir0/platform_ops.h>
+#include <ir0/smp.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/vfs.h>
+
+/* Linux system_transition_mutex: the first reboot(2) is the one that counts. */
+static DEFINE_MUTEX(system_transition_mutex);
 
 /* Set once at boot by the ISA early init or the board descriptor. */
 static const struct ir0_platform_ops *platform_ops;
@@ -50,6 +55,7 @@ void kernel_system_shutdown(enum ir0_system_action action)
 {
 	const struct ir0_platform_ops *ops;
 
+	mutex_lock(&system_transition_mutex);
 	switch (action)
 	{
 	case IR0_SYSTEM_REBOOT:
@@ -73,6 +79,7 @@ void kernel_system_shutdown(enum ir0_system_action action)
 	 * Reach platform power ops before driver teardown: some .shutdown hooks
 	 * (e.g. input) can fault and would skip ACPI/QEMU poweroff entirely.
 	 */
+	smp_send_stop();
 	disable_interrupts();
 
 	/* Every platform registers its ops at boot: none is a broken kernel. */

@@ -8,7 +8,6 @@
  */
 
 #include "process_internal.h"
-#include <ir0/smp_lock.h>
 #include <ir0/wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>

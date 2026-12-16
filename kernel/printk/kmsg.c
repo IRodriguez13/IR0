@@ -212,7 +212,6 @@ static void kmsg_release(struct file *f)
 
 const struct file_operations kmsg_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "kmsg",
 	.open = kmsg_open,
 	.read = kmsg_read,

@@ -11,6 +11,8 @@
 #include <ktm_internal.h>
 #include <ktm.h>
 #include <config.h>
+#include <ir0/atomic.h>
+#include <ir0/cpu.h>
 #include <ir0/process_introspect.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/ktm/deferred.h>
@@ -32,9 +34,13 @@ static ktm_event_t g_ring[KTM_EVENT_RING_CAP];
 /* Static, not on the stack: dumps run from crash paths with little headroom. */
 static uint8_t g_dump_selected[KTM_EVENT_RING_CAP / 8];
 static uint16_t g_dump_type_count[KTM_DUMP_TYPE_MAX];
-static uint32_t g_head; /* next write index (monotonic) */
-static uint32_t g_tail; /* next read index for consumers */
-static uint64_t g_seq;
+/*
+ * Next write index. Events come from any context, some with a runqueue
+ * locked, so a writer claims its slot with the increment and takes no lock: a
+ * reader may see the newest ones half written.
+ */
+static atomic_t g_head;
+static uint32_t g_tail; /* next read index, for the one reader */
 static ktm_context_t *g_ctx;
 
 ktm_context_t *ktm_current_context(void)
@@ -56,7 +62,7 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 		     uint64_t arg0, uint64_t arg1, uint64_t arg2, uint64_t arg3)
 {
 	ktm_event_t *slot;
-	uint32_t idx;
+	uint32_t head;
 
 #if !(defined(CONFIG_KTM_EVENTS) && CONFIG_KTM_EVENTS)
 	(void)type;
@@ -67,18 +73,11 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 	(void)arg3;
 	return;
 #else
-	g_seq++;
-	idx = g_head % KTM_EVENT_RING_CAP;
-	slot = &g_ring[idx];
-	g_head++;
-
-	/* Drop oldest unread if ring full. */
-	if ((uint32_t)(g_head - g_tail) > KTM_EVENT_RING_CAP)
-		g_tail = g_head - KTM_EVENT_RING_CAP;
-
-	slot->sequence = g_seq;
-	slot->timestamp = g_seq;
-	slot->cpu = 0;
+	head = (uint32_t)atomic_fetch_add(1, &g_head);
+	slot = &g_ring[head % KTM_EVENT_RING_CAP];
+	slot->sequence = (uint64_t)head + 1U;
+	slot->timestamp = (uint64_t)head + 1U;
+	slot->cpu = cpu_id();
 	slot->pid = ktm_current_pid();
 	slot->type = type;
 	slot->subsystem = subsystem;
@@ -90,14 +89,13 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 	KTM_FLIGHT((uint16_t)type, (uint32_t)arg0, (uint32_t)arg1,
 		   (uint32_t)arg2, (uint32_t)arg3);
 
-	(void)slot;
 #endif
 }
 
 int ktm_event_pending(void)
 {
 #if defined(CONFIG_KTM_EVENTS) && CONFIG_KTM_EVENTS
-	return (g_head != g_tail) ? 1 : 0;
+	return (uint32_t)atomic_read(&g_head) != g_tail;
 #else
 	return 0;
 #endif
@@ -105,7 +103,7 @@ int ktm_event_pending(void)
 
 void ktm_event_ring_reset_cursor(void)
 {
-	g_tail = g_head;
+	g_tail = (uint32_t)atomic_read(&g_head);
 }
 
 void ktm_event_ring_dump(size_t max_events, uint32_t subsys_mask)
@@ -135,8 +133,9 @@ void ktm_event_ring_dump(size_t max_events, uint32_t subsys_mask)
 	 * blocks, a pipe end released while a reader waits — are invisible in
 	 * interleaved printf logs but obvious in sequence order here.
 	 */
-	stored = (g_head < KTM_EVENT_RING_CAP) ? g_head : KTM_EVENT_RING_CAP;
-	first = g_head - stored;
+	first = (uint32_t)atomic_read(&g_head);
+	stored = first < KTM_EVENT_RING_CAP ? first : KTM_EVENT_RING_CAP;
+	first -= stored;
 
 	for (i = 0; i < stored; i++)
 	{
@@ -229,7 +228,13 @@ int ktm_event_copy_out(ktm_event_t *dst, size_t max_events)
 	(void)max_events;
 	return 0;
 #else
-	while (n < max_events && g_tail != g_head)
+	uint32_t head;
+
+	head = (uint32_t)atomic_read(&g_head);
+	/* The oldest ones were written over. */
+	if (head - g_tail > KTM_EVENT_RING_CAP)
+		g_tail = head - KTM_EVENT_RING_CAP;
+	while (n < max_events && g_tail != head)
 	{
 		dst[n++] = g_ring[g_tail % KTM_EVENT_RING_CAP];
 		g_tail++;

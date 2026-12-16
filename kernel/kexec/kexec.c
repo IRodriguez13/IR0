@@ -18,6 +18,7 @@
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/cred.h>
+#include <ir0/mutex.h>
 #include <ir0/oops.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -31,16 +32,22 @@ static size_t g_image_len;
 static unsigned long g_entry;
 static int g_loaded;
 
-static void kexec_clear(void)
+/* The loaded image. Linux kexec_lock: kexec_load(2) and its execution. */
+static DEFINE_MUTEX(kexec_mutex);
+
+/* Put @image, or none, in the place of the loaded one. */
+static void kexec_install(uint8_t *image, size_t len, unsigned long entry)
 {
-	if (g_image)
-	{
-		kfree(g_image);
-		g_image = NULL;
-	}
-	g_image_len = 0;
-	g_entry = 0;
-	g_loaded = 0;
+	uint8_t *old;
+
+	mutex_lock(&kexec_mutex);
+	old = g_image;
+	g_image = image;
+	g_image_len = len;
+	g_entry = entry;
+	g_loaded = image != NULL;
+	mutex_unlock(&kexec_mutex);
+	kfree(old);
 }
 
 int ir0_kexec_image_loaded(void)
@@ -73,7 +80,7 @@ int64_t sys_kexec_load(unsigned long entry, unsigned long nr_segments,
 	if (nr_segments == 0)
 	{
 		if (!(flags & KEXEC_ON_CRASH))
-			kexec_clear();
+			kexec_install(NULL, 0, 0);
 		return 0;
 	}
 
@@ -106,7 +113,6 @@ int64_t sys_kexec_load(unsigned long entry, unsigned long nr_segments,
 			return -ENOMEM;
 	}
 
-	kexec_clear();
 	dst = (uint8_t *)kmalloc(total);
 	if (!dst)
 		return -ENOMEM;
@@ -133,11 +139,9 @@ int64_t sys_kexec_load(unsigned long entry, unsigned long nr_segments,
 		off += ksegs[i].memsz;
 	}
 
-	g_image = dst;
-	g_image_len = total;
 	/* entry 0 → start of kernel-held image (smoke / default). */
-	g_entry = entry ? entry : (unsigned long)(uintptr_t)dst;
-	g_loaded = 1;
+	kexec_install(dst, total,
+		      entry ? entry : (unsigned long)(uintptr_t)dst);
 	klog_smoke("KEXEC_LOAD_OK");
 	return 0;
 }

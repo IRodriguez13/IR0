@@ -16,6 +16,7 @@
 #include <ir0/file.h>
 #include <ir0/ktm/uapi.h>
 #include <ir0/ktm/userdev.h>
+#include <ir0/mutex.h>
 #include <ir0/paging.h>
 #include <ir0/poll.h>
 #include <ir0/serial_io.h>
@@ -25,6 +26,19 @@
 #if defined(CONFIG_KTM_USERDEV) && CONFIG_KTM_USERDEV
 
 static int g_registered;
+
+/* A scenario, a check, the reader of the ring: one at a time. */
+static DEFINE_MUTEX(ktm_dev_mutex);
+
+static int ktm_dev_take(ktm_event_t *events, size_t max)
+{
+	int n;
+
+	mutex_lock(&ktm_dev_mutex);
+	n = ktm_event_copy_out(events, max);
+	mutex_unlock(&ktm_dev_mutex);
+	return n;
+}
 
 /* Whole events; -EAGAIN or a wait while there is none. */
 static int64_t ktm_dev_read(struct file *f, void *buf, size_t count)
@@ -38,7 +52,7 @@ static int64_t ktm_dev_read(struct file *f, void *buf, size_t count)
 		return -EINVAL;
 	if (max > sizeof(local) / sizeof(local[0]))
 		max = sizeof(local) / sizeof(local[0]);
-	while ((n = ktm_event_copy_out(local, max)) <= 0)
+	while ((n = ktm_dev_take(local, max)) <= 0)
 	{
 		if (file_nonblock(f))
 			return -EAGAIN;
@@ -219,9 +233,8 @@ static int64_t ktm_ioc_user_event(void *arg)
 	return 0;
 }
 
-static int64_t ktm_dev_ioctl(struct file *f, uint32_t request, void *arg)
+static int64_t ktm_dev_ioctl_locked(uint32_t request, void *arg)
 {
-	(void)f;
 	switch (request)
 	{
 	case KTM_IOC_RUN_SCENARIO:
@@ -255,7 +268,17 @@ static int64_t ktm_dev_ioctl(struct file *f, uint32_t request, void *arg)
 	}
 }
 
-/* Not .unlocked: a scenario drives the kernel as it finds it. */
+static int64_t ktm_dev_ioctl(struct file *f, uint32_t request, void *arg)
+{
+	int64_t ret;
+
+	(void)f;
+	mutex_lock(&ktm_dev_mutex);
+	ret = ktm_dev_ioctl_locked(request, arg);
+	mutex_unlock(&ktm_dev_mutex);
+	return ret;
+}
+
 static const struct file_operations ktm_fops = {
 	.type = FILE_DEVFS,
 	.name = "ktm",

@@ -10,8 +10,7 @@
  * present AP: fork_idle(cpu), __cpu_up(cpu, idle), wait for the AP to mark
  * itself online. AP: the ISA entry sets up the CPU and calls
  * secondary_start_kernel(), which installs the idle task as current,
- * starts the local timer, marks the CPU online and idles. Until the big
- * lock (S3) APs run no tasks and take no locks but their own.
+ * starts the local timer, marks the CPU online and idles.
  */
 
 #include <stdint.h>
@@ -40,9 +39,8 @@ void cpu_local_timer_init(void);
 
 /*
  * Cross-CPU calls (smp/call_function.c, Linux <linux/smp.h>). @func runs on
- * each online CPU of @mask but this one, with IRQs masked, without the big
- * lock and maybe while that CPU spins for it: it takes no locks and does
- * not sleep. With @wait the call returns once every @func has. Not from an
+ * each online CPU of @mask but this one, with IRQs masked, maybe while
+ * that CPU waits for another: it takes no locks and does not sleep. With @wait the call returns once every @func has. Not from an
  * interrupt handler, and not with a spinlock held.
  */
 typedef void (*smp_call_func_t)(void *info);
@@ -52,6 +50,11 @@ void smp_call_function_many(uint64_t mask, smp_call_func_t func, void *info,
 /* Same on one CPU, this one included; -ENXIO when it is offline. */
 int smp_call_function_single(unsigned int cpu, smp_call_func_t func,
 			     void *info, int wait);
+/*
+ * Stop every other CPU for good, to halt, power off or panic. Waits a second
+ * at most for those that have interrupts masked.
+ */
+void smp_send_stop(void);
 /* Make @cpu pass through its return-from-interrupt path. */
 void smp_send_reschedule(unsigned int cpu);
 /* Run the calls queued for this CPU; also from loops that spin for a CPU. */

@@ -8,7 +8,6 @@
  */
 
 #include "fs_syscalls_internal.h"
-#include <ir0/smp_lock.h>
 #include <ir0/cpu.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
@@ -164,9 +163,6 @@ static int64_t open_devfs_node_fd(const char *path, devfs_node_t *node,
   int fd;
   int ret;
 
-  /* Drivers without operations of their own still open under the big lock. */
-  if (!node->file_ops)
-    lock_kernel();
   ret = devfs_file_open(path, node, ir0_flags, &f);
   if (ret < 0)
     return ret;

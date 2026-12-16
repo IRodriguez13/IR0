@@ -307,7 +307,6 @@ static int64_t uinput_ioctl(struct file *f, uint32_t request, void *arg)
 
 static const struct file_operations uinput_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "uinput",
 	.open = uinput_open,
 	.read = uinput_read,

@@ -460,7 +460,7 @@ vfs_exec_audit_is_active (nothing)
 exec_read_trace_vfs_read_file (nothing)
 exec_read_trace_device_read (nothing)
 process_sighand_note_ignore process_sighand_flush(); SIG_IGN is only in the handler table
-# A user exception is the task's own work: no big lock around its handler.
+# A user exception is the task's own work: no lock around its handler.
 user_exception_enter (nothing)
 user_exception_exit irqentry_exit_to_user_mode()
 # /proc files are read by path and open file, never by a virtual descriptor.
@@ -507,3 +507,9 @@ devfs_ops_t struct file_operations
 devfs_file_ops struct file_operations
 devfs_open_node devfs_file_open()
 devfs_close_node fput()
+# There is no big kernel lock: each object has a lock of its own.
+lock_kernel (nothing; name the lock that guards the object)
+unlock_kernel (nothing)
+kernel_locked (nothing)
+file_lock_kernel (nothing)
+syscall_runs_unlocked (nothing)

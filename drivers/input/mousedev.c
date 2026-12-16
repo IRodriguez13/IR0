@@ -302,7 +302,6 @@ static unsigned int mousedev_poll(struct file *f)
 
 static const struct file_operations mousedev_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "mousedev",
 	.open = mousedev_open,
 	.read = mousedev_read,

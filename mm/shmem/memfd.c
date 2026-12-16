@@ -336,7 +336,6 @@ static void memfd_release(struct file *f)
 static const struct file_operations memfd_fops = {
 	.type = FILE_MEMFD,
 	.name = "memfd",
-	.unlocked = true,
 	.read = file_pos_read,
 	.write = memfd_write,
 	.pread = memfd_pread,

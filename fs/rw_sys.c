@@ -47,7 +47,6 @@ static int64_t file_read(struct file *f, void *buf, size_t count)
     return -EFAULT;
   if (!f->op->read)
     return -EINVAL;
-  file_lock_kernel(f);
   return f->op->read(f, buf, count);
 }
 
@@ -57,7 +56,6 @@ static int64_t file_write(struct file *f, const void *buf, size_t count)
     return -EFAULT;
   if (!f->op->write)
     return -EINVAL;
-  file_lock_kernel(f);
   return f->op->write(f, buf, count);
 }
 

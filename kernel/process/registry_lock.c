@@ -7,8 +7,8 @@
 
 /*
  * Linux tasklist_lock: level 1 of the lock order (smp-scheduler-design.md
- * D8). Only the big kernel lock may be held when it is taken; the
- * lock-order checker enforces it.
+ * D8). No other spinlock may be held when it is taken; the lock-order
+ * checker enforces it.
  */
 static ir0_spinlock_t process_registry = IR0_SPINLOCK_INIT(IR0_LOCK_REGISTRY);
 

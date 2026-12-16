@@ -49,7 +49,7 @@ CFS vruntime order (round robin has nothing to check and returns 0);
 
 Each CPU has its own `struct rq` with its own spinlock and policy queue; a
 task is queued on one at most, the one `task.cpu` names. The scheduler needs
-no other lock, the big kernel lock included.
+no other lock.
 
 - The rq lock is held across `switch_to()`; the task that resumes on that CPU
   releases it in `finish_task_switch()`, after it cleared the previous task's

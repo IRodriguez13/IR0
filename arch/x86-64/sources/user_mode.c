@@ -27,7 +27,6 @@
 #include <asm/context.h>
 #include <ir0/context_backend.h>
 #include <ir0/fpu_backend.h>
-#include <ir0/smp_lock.h>
 
 #define USER_CANON_MIN 0x00400000ULL
 #define USER_CANON_MAX 0x00007FFFFFFFFFFFULL
@@ -83,7 +82,6 @@ void switch_to_user(uintptr_t entry, uintptr_t stack_top)
     uintptr_t ursp = (uintptr_t)stack_top;
     uint64_t fsbase = process_get_current() ? process_tls_get(process_get_current()) : 0;
 
-    unlock_kernel();
     /*
      * exec/vfork may have rebound mm after the last context switch.
      * first_switch_to() already activates; this path must too.
@@ -146,7 +144,6 @@ void switch_to_user_task(const task_t *task)
 #else
     if (!task)
         panic("switch_to_user_task: null task");
-    unlock_kernel();
 
     if (process_get_current() && process_mm_root(process_get_current()))
 	    paging_activate_address_space(

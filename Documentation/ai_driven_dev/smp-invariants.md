@@ -62,7 +62,7 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 - `udp_lock` (`net/udp.c`, 2b) — UDP port-handler list.
 - `icmp_lock` (`net/icmp.c`, 2b) — pending ICMP echo requests and replies.
 
-The socket calls run without the big lock. These mutexes sleep, so no spinlock is held when one is taken:
+These mutexes sleep, so no spinlock is held when one is taken:
 
 - `unix_lock` (`net/sock_unix.c`) — every AF_UNIX socket, its name, peer and queues. Held while bytes are copied to user memory; never while a file is dropped, since that may be a socket too.
 - `tcp_sock_lock` (`net/sock_tcp.c`) — every AF_INET stream socket. Not held across `tcp_wire_connect`, `_connect_poll`, `_send` or `_close`, which may sleep for the address of the next hop. `tcp_progress_lock`, outside it, lets one task finish a `connect(2)` that did not wait.
@@ -72,7 +72,7 @@ The socket calls run without the big lock. These mutexes sleep, so no spinlock i
 ### kernel/process
 
 - `fork_link_lock` (`kernel/process/fork.c`, 2b) — vfork parent/child table and `fork_pending_child`.
-- `process_registry` (`kernel/process/registry_lock.c`, 1) — PID registry and process list, taken only through `process_registry_lock()` / `process_registry_unlock()`. Only the big kernel lock (level 0, not built yet) may be held when it is taken.
+- `process_registry` (`kernel/process/registry_lock.c`, 1) — PID registry and process list, taken only through `process_registry_lock()` / `process_registry_unlock()`. No other spinlock may be held when it is taken.
 
 ### kernel/signals
 

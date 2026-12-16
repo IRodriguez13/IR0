@@ -17,7 +17,6 @@
 #include <ir0/task.h>
 
 #include <stdint.h>
-#include <ir0/smp_lock.h>
 
 /*
  * Saved Program Status at exception return to AArch64 EL0 (EL0t).
@@ -103,7 +102,6 @@ void switch_to_user(uintptr_t entry, uintptr_t stack_top)
 {
 	static const uint64_t zero_gprs[31];
 
-	unlock_kernel();
 	arm64_eret_to_user((uint64_t)(uintptr_t)entry,
 			   (uint64_t)(uintptr_t)stack_top, zero_gprs);
 }
@@ -115,7 +113,6 @@ void switch_to_user_task(const task_t *task)
 
 	if (!task)
 		panic("switch_to_user_task: null task");
-	unlock_kernel();
 
 	p = task_to_process_const(task);
 	if (!p)

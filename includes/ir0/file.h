@@ -18,7 +18,6 @@
 #include <ir0/fcntl.h>
 #include <ir0/mutex.h>
 #include <ir0/refcount.h>
-#include <ir0/smp_lock.h>
 #include <ir0/types.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -53,7 +52,6 @@ enum file_type
 struct file_operations
 {
 	enum file_type type;
-	bool unlocked; /* its state has locks of its own: no big lock */
 	bool mmap_anon; /* mmap(2) is anonymous memory (Linux mmap_zero()) */
 	const char *name;
 	int (*open)(struct file *f); /* of a device node: set private_data */
@@ -88,13 +86,6 @@ struct file
 	struct devfs_node *dev_node; /* FILE_DEVFS */
 	char path[];		/* its name; see file_path() */
 };
-
-/* Before an operation of @f: the big lock, for a class that still needs it. */
-static inline void file_lock_kernel(const struct file *f)
-{
-	if (!f->op->unlocked)
-		lock_kernel();
-}
 
 /*
  * A new open file with one reference, or NULL. @path names the files that

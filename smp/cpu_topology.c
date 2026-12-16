@@ -51,9 +51,20 @@ void set_cpu_present(unsigned int cpu)
 	cpu_mask_set(&present_mask, cpu);
 }
 
-void set_cpu_online(unsigned int cpu)
+/* A CPU leaves only to stop for good (smp_send_stop()). */
+void set_cpu_online(unsigned int cpu, int online)
 {
-	cpu_mask_set(&online_mask, cpu);
+	int64_t old;
+
+	if (online)
+	{
+		cpu_mask_set(&online_mask, cpu);
+		return;
+	}
+	do
+		old = atomic64_read(&online_mask);
+	while (atomic64_cmpxchg(&online_mask, old,
+				old & ~(int64_t)(UINT64_C(1) << cpu)) != old);
 }
 
 uint64_t cpu_possible_mask(void)

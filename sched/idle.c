@@ -17,7 +17,6 @@
 #include <ir0/smp.h>
 #include <ir0/idle.h>
 #include <ir0/sched.h>
-#include <ir0/smp_lock.h>
 
 #define KERNEL_IDLE_POLLS 8
 
@@ -62,13 +61,12 @@ static void run_idle_polls(void)
 		idle_polls[i]();
 }
 
-/* Every CPU's idle task (Linux do_idle()). It holds no big lock. */
+/* Every CPU's idle task (Linux do_idle()). */
 void kernel_idle_loop(void)
 {
 	for (;;)
 	{
 		enable_interrupts();
-		unlock_kernel();
 		run_idle_polls();
 		/*
 		 * Check with IRQs masked, then cpu_idle() sleeps and unmasks them

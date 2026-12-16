@@ -36,7 +36,7 @@
  */
 enum ir0_lock_level
 {
-	IR0_LOCK_BIG = 0,		/* 0: big kernel lock (smp/kernel_lock.c) */
+	/* 0 is a lock without IR0_SPINLOCK_INIT() */
 	IR0_LOCK_REGISTRY = 10,		/* 1: process_registry */
 	IR0_LOCK_SUBSYS_OUTER = 20,	/* 2a: holds another level-2 lock */
 	IR0_LOCK_SUBSYS = 21,		/* 2b: subsystem object locks */

@@ -779,7 +779,6 @@ static void sock_file_release(struct file *f)
 static const struct file_operations sock_fops = {
 	.type = FILE_SOCKET,
 	.name = "socket",
-	.unlocked = true,
 	.read = sock_file_read,
 	.write = sock_file_write,
 	.poll = sock_file_poll,

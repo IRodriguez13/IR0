@@ -9,16 +9,16 @@
  * target runs it and frees it. No lock is taken on either side, so a
  * request can be served from a CPU that is spinning for a lock.
  *
- * A CPU that waits here, or for the big lock, serves the requests aimed at
- * it while it waits. Otherwise two CPUs calling each other, or a lock
- * holder calling a CPU that spins for that lock with IRQs masked, would
- * wait for ever.
+ * A CPU that waits here serves the requests aimed at it while it waits.
+ * Otherwise two CPUs calling each other with IRQs masked would wait for ever.
  */
 
 #include <ir0/atomic.h>
 #include <ir0/cpu.h>
+#include <ir0/delay.h>
 #include <ir0/errno.h>
 #include <ir0/percpu.h>
+#include <ir0/power_manag.h>
 #include <ir0/problems.h>
 #include <ir0/smp.h>
 #include <ir0/spinlock.h>
@@ -38,6 +38,13 @@ struct call_single_data
 	smp_call_func_t func;
 	void *info;
 };
+
+/* How long smp_send_stop() waits (Linux: one second). */
+#define STOP_WAIT_STEPS 1000
+#define STOP_WAIT_US    1000
+
+/* Every CPU that takes a call from here on stops. */
+static atomic_t smp_stopping;
 
 /* [target][sender]: the target only reads its own row. */
 static struct call_single_data cfd_data[NR_CPUS][NR_CPUS];
@@ -126,6 +133,21 @@ int smp_call_function_single(unsigned int cpu, smp_call_func_t func,
 	return 0;
 }
 
+void smp_send_stop(void)
+{
+	uint64_t others = ~((uint64_t)1 << cpu_id());
+	int i;
+
+	atomic_set(&smp_stopping, 1);
+	smp_mb();
+	others &= cpu_online_mask();
+	if (!others)
+		return;
+	send_call_function_ipi_mask(others);
+	for (i = 0; i < STOP_WAIT_STEPS && (cpu_online_mask() & others); i++)
+		udelay(STOP_WAIT_US);
+}
+
 void smp_send_reschedule(unsigned int cpu)
 {
 	if (cpu != cpu_id() && cpu_is_online(cpu))
@@ -136,6 +158,12 @@ void generic_smp_call_function_interrupt(void)
 {
 	cpu_local()->call_function_ipis++;
 	flush_smp_call_function_queue();
+	if (atomic_read(&smp_stopping))
+	{
+		/* Out of the mask first: nobody waits for an answer of this one. */
+		set_cpu_online(cpu_id(), 0);
+		machine_halt();
+	}
 }
 
 void scheduler_ipi(void)

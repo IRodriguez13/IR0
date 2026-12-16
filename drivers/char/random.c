@@ -348,7 +348,6 @@ static int64_t random_ioctl(struct file *f, uint32_t request, void *arg)
 
 const struct file_operations random_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "random",
 	.read = random_read,
 	.write = random_write,

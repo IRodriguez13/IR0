@@ -22,13 +22,15 @@
 #include <ir0/oops_port.h>
 #include <ir0/fault.h>
 #include <ir0/paging.h>
+#include <ir0/power_manag.h>
+#include <ir0/smp.h>
 
 /*
  * Set by panicex(). Private to this file: a fault taken while it is set must
  * still reach panicex(), whose nested branch keeps the primary frame and
  * halts; callers never test it themselves.
  */
-static volatile int in_panic = 0;
+static atomic_t panic_cpu; /* the CPU that panics, plus one */
 static volatile int panicex_tag_done;
 
 /* Fault captured before panicex (CPU fault site, not the reporter). */
@@ -67,7 +69,7 @@ void panic_note_fault(const struct ir0_fault *fault, unsigned int pid,
 	if (panic_exc_frame.valid)
 	{
 		/* Name the nested exception; panicex() halts on its nested branch. */
-		if (in_panic)
+		if (atomic_read(&panic_cpu))
 		{
 			klog_print("\nCLASSIFY NESTED_CPU_EXCEPTION_DURING_PANIC kind=");
 			klog_print(ir0_fault_kind_name(fault->kind));
@@ -354,7 +356,13 @@ void panicex(const char *message, panic_level_t level, const char *file, int lin
      * This typically indicates a bug in the panic handler itself or memory corruption
      * so severe that even basic operations fail.
      */
-    if (in_panic)
+    int self = (int)cpu_id() + 1;
+    int owner = atomic_cmpxchg(&panic_cpu, 0, self);
+
+    /* Another CPU panicked first, and its report is the one to read. */
+    if (owner != 0 && owner != self)
+        machine_halt();
+    if (owner == self)
     {
         disable_interrupts();
         /*
@@ -369,8 +377,9 @@ void panicex(const char *message, panic_level_t level, const char *file, int lin
         panic_stop();
     }
 
-    in_panic = 1;
     klog_bust_console();
+    /* Linux panic(): the other CPUs neither run on nor write over this. */
+    smp_send_stop();
 
     if (!panicex_tag_done)
     {

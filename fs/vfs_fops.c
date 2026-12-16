@@ -137,7 +137,6 @@ static int vfs_fops_fsync(struct file *f)
 
 static const struct file_operations vfs_fops = {
 	.type = FILE_VFS,
-	.unlocked = true,
 	.name = "file",
 	.read = vfs_fops_read,
 	.write = vfs_fops_write,

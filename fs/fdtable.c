@@ -152,7 +152,6 @@ static void filp_close(struct file *f, files_struct_t *files)
 {
 	if (f->op->flush)
 	{
-		file_lock_kernel(f);
 		f->op->flush(f, files);
 	}
 	fput(f);

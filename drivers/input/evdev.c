@@ -1269,7 +1269,6 @@ static int64_t evdev_ioctl(struct file *f, uint32_t request, void *arg)
 
 static const struct file_operations evdev_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "evdev",
 	.open = evdev_open,
 	.read = evdev_read,

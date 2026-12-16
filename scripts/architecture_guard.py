@@ -2023,8 +2023,8 @@ def check_sched_ready_owner():
 
 
 # Every lock carries its D8 level (smp-scheduler-design.md, P7): a lock
-# defined without IR0_SPINLOCK_INIT() gets level 0, the big kernel lock, and
-# the lock-order checker would accept it under any other lock.
+# defined without IR0_SPINLOCK_INIT() gets level 0, below every other, and
+# the lock-order checker would not let it be taken under any lock.
 # File-scope definitions only: a struct member (indented) takes its level
 # from the struct's initializer, as wait_queue_head's from WAIT_QUEUE_HEAD_INIT.
 SPINLOCK_LEVEL_RE = re.compile(

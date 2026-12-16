@@ -477,7 +477,6 @@ static int64_t tty_ioctl(struct file *f, uint32_t request, void *arg)
 
 const struct file_operations tty_fops = {
 	.type = FILE_DEVFS,
-	.unlocked = true,
 	.name = "tty",
 	.open = tty_open,
 	.read = tty_read,
