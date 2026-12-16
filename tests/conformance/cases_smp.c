@@ -1102,6 +1102,96 @@ int smp_memfd_storm(void)
 	return storm_run(memfd_round);
 }
 
+/* Every CPU reads another file of /proc or /sys: each gets its own text. */
+static int proc_round(int worker, int round)
+{
+	static const char *const files[][2] = {
+		{ "/proc/version", "Linux version " },
+		{ "/proc/meminfo", "MemTotal:" },
+		{ "/proc/stat", "cpu  " },
+		{ "/proc/self/status", "Name:" },
+		{ "/proc/self/limits", "Limit " },
+		{ "/proc/loadavg", "" },
+		{ "/proc/cpuinfo", "processor" },
+		{ "/sys/devices/system/cpu/online", "0" },
+		{ "/proc/filesystems", "nodev" },
+	};
+	const char *const *f = files[(worker * 5 + round) %
+				     (sizeof(files) / sizeof(files[0]))];
+	char buf[512];
+	long fd = S4(SYS_openat, AT_FDCWD, f[0], O_RDONLY, 0);
+	long n;
+	long i;
+
+	if (fd == -ENOENT)
+		return 0;
+	if (fd < 0)
+		return 70;
+	n = S3(SYS_read, fd, buf, sizeof(buf));
+	S1(SYS_close, fd);
+	if (n <= 0)
+		return 71;
+	for (i = 0; f[1][i]; i++)
+	{
+		if (i >= n || buf[i] != f[1][i])
+			return 72;
+	}
+	return 0;
+}
+
+int smp_proc_readers(void)
+{
+	if (S3(SYS_faccessat, AT_FDCWD, "/proc/stat", R_OK) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	}
+	return storm_run(proc_round);
+}
+
+/*
+ * Some threads map a file and others read what /proc shows of that same
+ * address space. The mapping reads the file, the report reads the mappings:
+ * neither may wait for the other.
+ */
+static int maps_round(int worker, int round)
+{
+	char buf[256];
+	long fd;
+	long n;
+	long r;
+
+	if (worker % 2 == 0)
+	{
+		r = S6(SYS_mmap, 0, 4 * PG, PROT_READ, MAP_PRIVATE, g_memfd, 0);
+		if (r < 0 && r > -4096)
+			return 60;
+		if (*(volatile char *)r != 'm')
+			return 61;
+		return S2(SYS_munmap, r, 4 * PG) == 0 ? 0 : 62;
+	}
+	fd = S4(SYS_openat, AT_FDCWD, round % 2 ? "/proc/self/maps" :
+		"/proc/self/status", O_RDONLY, 0);
+	if (fd < 0)
+		return 63;
+	n = S3(SYS_read, fd, buf, sizeof(buf));
+	S1(SYS_close, fd);
+	return n > 0 ? 0 : 64;
+}
+
+int smp_proc_maps_against_mmap(void)
+{
+	char page[PG];
+	int i;
+
+	for (i = 0; i < PG; i++)
+		page[i] = 'm';
+	OK(g_memfd, S4(SYS_openat, AT_FDCWD, "mapped", O_CREAT | O_RDWR, 0644));
+	for (i = 0; i < 4; i++)
+		EXPECT(S3(SYS_write, g_memfd, page, PG), PG);
+	return storm_run(maps_round);
+}
+
 /* Threads on every CPU make, attach, use and remove segments of their own. */
 static int shm_round(int worker, int round)
 {

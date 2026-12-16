@@ -25,6 +25,8 @@
 
 /* USER_HZ: the unit of every clock_t in /proc and times(2) on Linux. */
 #define USER_HZ 100L
+/* Mappings that make /proc/self/maps much longer than a page. */
+#define MANY_MAPS 400
 
 static char g_buf[8192];
 
@@ -778,5 +780,47 @@ int procfs_pid1_is_init(void)
 	ensure_proc();
 	OK(len, slurp("/proc/1/cmdline"));
 	CHECK(len > 0);
+	return CONF_PASS;
+}
+
+/* /proc/<pid>/maps shows every mapping, however long that makes it. */
+int procfs_maps_whole(void)
+{
+	static char maps[MANY_MAPS * 128];
+	unsigned long base;
+	unsigned long at;
+	long len = 0;
+	long seen = 0;
+	long i;
+	long n;
+	long fd;
+	long p;
+
+	ensure_proc();
+	OK(p, S6(SYS_mmap, 0, MANY_MAPS * 4096L, PROT_READ,
+		 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	base = (unsigned long)p;
+	for (i = 1; i < MANY_MAPS; i += 2)
+		EXPECT(S3(SYS_mprotect, base + i * 4096, 4096,
+			  PROT_READ | PROT_WRITE), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY, 0));
+	while ((n = S3(SYS_read, fd, maps + len,
+		       (long)sizeof(maps) - 1 - len)) > 0)
+		len += n;
+	S1(SYS_close, fd);
+	EXPECT(n, 0);
+	for (i = 0; i < len; i++)
+	{
+		if (i != 0 && maps[i - 1] != '\n')
+			continue;
+		at = 0;
+		for (n = i; maps[n] != '-' && maps[n]; n++)
+			at = at * 16 + (unsigned long)(is_digit(maps[n]) ?
+				       maps[n] - '0' : maps[n] - 'a' + 10);
+		if (at >= base && at < base + MANY_MAPS * 4096UL)
+			seen++;
+	}
+	EXPECT(S2(SYS_munmap, base, MANY_MAPS * 4096L), 0);
+	EXPECT(seen, MANY_MAPS);
 	return CONF_PASS;
 }
