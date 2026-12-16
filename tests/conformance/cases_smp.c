@@ -35,6 +35,7 @@
 
 #define STORM_FD 60
 #define PIPE_TURNS 2000
+#define WRITEV_RECORDS 2000
 #define PIPE_STREAM (2 * 1024 * 1024)
 #define GROUP_SIGNAL 40
 #define STOP_ROUNDS 2000
@@ -2089,4 +2090,66 @@ static int chat_round(int worker, int round)
 int smp_sockets_come_and_go(void)
 {
 	return storm_run(chat_round);
+}
+
+/*
+ * Two CPUs append records of two buffers with writev(2) to one file: each
+ * record stays whole.
+ */
+static int writev_records(int fd, char tag)
+{
+	struct iovec iov[2];
+	char head[3];
+	char tail[5];
+	int i;
+
+	for (i = 0; i < (int)sizeof(head); i++)
+		head[i] = tag;
+	for (i = 0; i < (int)sizeof(tail); i++)
+		tail[i] = tag;
+	iov[0].iov_base = head;
+	iov[0].iov_len = sizeof(head);
+	iov[1].iov_base = tail;
+	iov[1].iov_len = sizeof(tail);
+	for (i = 0; i < WRITEV_RECORDS; i++)
+	{
+		if (S3(SYS_writev, fd, iov, 2) != 8)
+			return 3;
+	}
+	return 0;
+}
+
+int smp_writev_records(void)
+{
+	char rec[8];
+	int status = 0;
+	int cpu[2];
+	long pid[2];
+	long fd;
+	long n = 0;
+	int i;
+
+	if (!two_cpus(&cpu[0], &cpu[1]))
+		return CONF_TCONF;
+	OK(fd, S4(SYS_openat, AT_FDCWD, "v", O_RDWR | O_CREAT | O_APPEND, 0600));
+	for (i = 0; i < 2; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] == 0)
+			rt_exit(pin(cpu[i]) ? 2 : writev_records(fd, 'a' + i));
+	}
+	for (i = 0; i < 2; i++)
+	{
+		EXPECT(conf_child_status(pid[i], &status, WAIT_MS), pid[i]);
+		EXPECT(status, 0);
+	}
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_SET), 0);
+	while (S3(SYS_read, fd, rec, sizeof(rec)) == sizeof(rec))
+	{
+		for (i = 1; i < 8; i++)
+			CHECK(rec[i] == rec[0]);
+		n++;
+	}
+	EXPECT(n, 2 * WRITEV_RECORDS);
+	return CONF_PASS;
 }

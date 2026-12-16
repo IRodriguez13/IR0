@@ -727,26 +727,22 @@ int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
  * with no address and no flags. Reading nothing is 0; writing nothing sends
  * an empty datagram.
  */
-static int64_t sock_file_read(struct file *f, void *buf, size_t count)
+static int64_t sock_file_read(struct file *f, struct iov_iter *to)
 {
-	struct sock_msg msg = { .flags = 0 };
-	struct iovec iov;
+	struct sock_msg msg = { .iter = *to };
 	ssize_t n;
 
-	if (count == 0)
+	if (iov_iter_count(to) == 0)
 		return 0;
-	iov_iter_init_one(&msg.iter, &iov, buf, count);
 	n = sock_recvmsg(f, &msg);
 	scm_rights_put(msg.rights);
 	return n;
 }
 
-static int64_t sock_file_write(struct file *f, const void *buf, size_t count)
+static int64_t sock_file_write(struct file *f, struct iov_iter *from)
 {
-	struct sock_msg msg = { .flags = 0 };
-	struct iovec iov;
+	struct sock_msg msg = { .iter = *from };
 
-	iov_iter_init_one(&msg.iter, &iov, (void *)buf, count);
 	return sock_sendmsg(f, &msg);
 }
 
@@ -779,8 +775,8 @@ static void sock_file_release(struct file *f)
 static const struct file_operations sock_fops = {
 	.type = FILE_SOCKET,
 	.name = "socket",
-	.read = sock_file_read,
-	.write = sock_file_write,
+	.read_iter = sock_file_read,
+	.write_iter = sock_file_write,
 	.poll = sock_file_poll,
 	.ioctl = sock_file_ioctl,
 	.release = sock_file_release,

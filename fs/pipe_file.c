@@ -26,6 +26,7 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
+#include <ir0/uio.h>
 #include <ir0/wait.h>
 #include <config.h>
 
@@ -87,12 +88,13 @@ void pipe_wake_all(pipe_t *pipe)
 }
 
 /*
- * Linux pipe_read(): take what is queued, up to @count, and block only while
- * nothing was read. A packet pipe returns one packet.
+ * Linux pipe_read(): take what is queued, up to the room in @to, and block only
+ * while nothing was read. A packet pipe returns one packet.
  */
-static int64_t pipe_file_read(struct file *f, void *buf, size_t count)
+static int64_t pipe_file_read(struct file *f, struct iov_iter *to)
 {
 	pipe_t *pipe = f->private_data;
+	size_t count = iov_iter_count(to);
 	char kbuf[PAGE_SIZE_4KB];
 	size_t total = 0;
 	int ret;
@@ -109,8 +111,7 @@ static int64_t pipe_file_read(struct file *f, void *buf, size_t count)
 		if (ret > 0)
 		{
 			pipe_wake_all(pipe);
-			if (copy_to_user((char *)buf + total, kbuf,
-					 (size_t)ret) != 0)
+			if (copy_to_iter(kbuf, (size_t)ret, to) != (size_t)ret)
 			{
 				/*
 				 * The bytes left the ring before the copy:
@@ -154,9 +155,10 @@ static int64_t pipe_write_broken(size_t total)
  * Linux pipe(7): a blocking write completes the whole count, atomically up
  * to PIPE_BUF bytes; a non-blocking one may stop after any progress.
  */
-static int64_t pipe_file_write(struct file *f, const void *buf, size_t count)
+static int64_t pipe_file_write(struct file *f, struct iov_iter *from)
 {
 	pipe_t *pipe = f->private_data;
+	size_t count = iov_iter_count(from);
 	char kbuf[PAGE_SIZE_4KB];
 	size_t total = 0;
 	int ret;
@@ -168,7 +170,7 @@ static int64_t pipe_file_write(struct file *f, const void *buf, size_t count)
 
 		if (chunk > sizeof(kbuf))
 			chunk = sizeof(kbuf);
-		if (copy_from_user(kbuf, (const char *)buf + total, chunk) != 0)
+		if (copy_from_iter(kbuf, chunk, from) != chunk)
 			return total > 0 ? (int64_t)total : -EFAULT;
 		while (off < chunk)
 		{
@@ -259,8 +261,8 @@ static void pipe_file_release(struct file *f)
 static const struct file_operations pipe_fops = {
 	.type = FILE_PIPE,
 	.name = "pipe",
-	.read = pipe_file_read,
-	.write = pipe_file_write,
+	.read_iter = pipe_file_read,
+	.write_iter = pipe_file_write,
 	.poll = pipe_file_poll,
 	.ioctl = pipe_file_ioctl,
 	.release = pipe_file_release,

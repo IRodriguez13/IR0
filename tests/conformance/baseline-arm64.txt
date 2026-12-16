@@ -22,6 +22,7 @@ smp_first_touch_race TCONF 1cpu  # needs two CPUs
 smp_mmap_storm TCONF 1cpu  # needs two CPUs
 smp_fd_storm TCONF 1cpu  # needs two CPUs
 smp_pipe_between_cpus TCONF 1cpu  # needs two CPUs
+smp_writev_records TCONF 1cpu  # needs two CPUs
 smp_futex_between_cpus TCONF 1cpu  # needs two CPUs
 smp_kill_between_cpus TCONF 1cpu  # needs two CPUs
 smp_group_signal_taken_once TCONF 1cpu  # needs two CPUs

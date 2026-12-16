@@ -26,6 +26,7 @@
 struct devfs_node;
 struct file;
 struct files_struct;
+struct iov_iter;
 struct process;
 struct vfs_file;
 
@@ -55,6 +56,13 @@ struct file_operations
 	bool mmap_anon; /* mmap(2) is anonymous memory (Linux mmap_zero()) */
 	const char *name;
 	int (*open)(struct file *f); /* of a device node: set private_data */
+	/*
+	 * A file has read or read_iter, and write or write_iter. With the
+	 * second, readv(2) or writev(2) is one operation; with the first, one
+	 * for each buffer.
+	 */
+	int64_t (*read_iter)(struct file *f, struct iov_iter *to);
+	int64_t (*write_iter)(struct file *f, struct iov_iter *from);
 	int64_t (*read)(struct file *f, void *buf, size_t count);
 	int64_t (*write)(struct file *f, const void *buf, size_t count);
 	/* At @pos, whatever the file position is; missing, pread is ESPIPE. */

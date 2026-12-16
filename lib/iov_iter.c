@@ -52,14 +52,14 @@ int import_iovec(const struct iovec *uvec, size_t nr_segs,
 		err = -EFAULT;
 	for (seg = 0; seg < nr_segs && !err; seg++)
 	{
-		if ((ssize_t)iov[seg].iov_len < 0 ||
-		    iov[seg].iov_len > SIZE_MAX / 2 - total)
+		if ((ssize_t)iov[seg].iov_len < 0)
 			err = -EINVAL;
 		else if (iov[seg].iov_len &&
 			 !access_ok(iov[seg].iov_base, iov[seg].iov_len))
 			err = -EFAULT;
-		else
-			total += iov[seg].iov_len;
+		else if (iov[seg].iov_len > MAX_RW_COUNT - total)
+			iov[seg].iov_len = MAX_RW_COUNT - total;
+		total += iov[seg].iov_len;
 	}
 	if (err)
 	{

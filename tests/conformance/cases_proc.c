@@ -160,6 +160,32 @@ int pipe_capacity_then_eagain(void)
 	return CONF_PASS;
 }
 
+/* A writev(2) is one write: one packet, and all or nothing to PIPE_BUF. */
+int pipe_writev_is_one_write(void)
+{
+	static char fill[4096];
+	struct iovec iov[2];
+	char buf[8];
+	int p[2];
+
+	iov[0].iov_base = "abc";
+	iov[0].iov_len = 3;
+	iov[1].iov_base = "def";
+	iov[1].iov_len = 3;
+	EXPECT(S2(SYS_pipe2, p, O_DIRECT | O_NONBLOCK), 0);
+	EXPECT(S3(SYS_writev, p[1], iov, 2), 6);
+	EXPECT(S3(SYS_read, p[0], buf, sizeof(buf)), 6);
+	CHECK(rt_memeq(buf, "abcdef", 6));
+
+	/* Room for the first buffer, not for both. */
+	EXPECT(S2(SYS_pipe2, p, O_NONBLOCK), 0);
+	EXPECT(S3(SYS_fcntl, p[1], F_SETPIPE_SZ, 4096), 4096);
+	EXPECT(S3(SYS_write, p[1], fill, 4092), 4092);
+	EXPECT_ERR(S3(SYS_writev, p[1], iov, 2), EAGAIN);
+	EXPECT(S3(SYS_read, p[0], fill, sizeof(fill)), 4092);
+	return CONF_PASS;
+}
+
 int proc_fork_exit_status(void)
 {
 	int status = 0;

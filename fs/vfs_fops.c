@@ -12,20 +12,21 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
 #include <ir0/paging.h>
 #include <ir0/file_lock.h>
 #include <ir0/inode.h>
+#include <ir0/uio.h>
 #include <ir0/vfs.h>
 #include <ir0/vfs_file.h>
 #include <config.h>
 
-static int64_t vfs_read_user(struct file *f, void *buf, size_t count)
+static int64_t vfs_read_user(struct file *f, struct iov_iter *to)
 {
 	struct vfs_file *vf = f->private_data;
+	size_t count = iov_iter_count(to);
 	char kbuf[PAGE_SIZE_4KB];
 	size_t total = 0;
 	off_t pos;
@@ -39,14 +40,14 @@ static int64_t vfs_read_user(struct file *f, void *buf, size_t count)
 
 		if (chunk > sizeof(kbuf))
 			chunk = sizeof(kbuf);
-		/* What did not reach @buf was not read: the position goes back. */
+		/* What did not reach @to was not read: the position goes back. */
 		pos = vf->pos;
 		ret = vfs_read(vf, kbuf, chunk);
 		if (ret < 0)
 			return total > 0 ? (int64_t)total : ret;
 		if (ret == 0)
 			break;
-		if (copy_to_user((char *)buf + total, kbuf, (size_t)ret) != 0)
+		if (copy_to_iter(kbuf, (size_t)ret, to) != (size_t)ret)
 		{
 			vf->pos = pos;
 			return total > 0 ? (int64_t)total : -EFAULT;
@@ -58,9 +59,10 @@ static int64_t vfs_read_user(struct file *f, void *buf, size_t count)
 	return (int64_t)total;
 }
 
-static int64_t vfs_write_user(struct file *f, const void *buf, size_t count)
+static int64_t vfs_write_user(struct file *f, struct iov_iter *from)
 {
 	struct vfs_file *vf = f->private_data;
+	size_t count = iov_iter_count(from);
 	char kbuf[PAGE_SIZE_4KB];
 	size_t total = 0;
 	int ret;
@@ -71,7 +73,7 @@ static int64_t vfs_write_user(struct file *f, const void *buf, size_t count)
 
 		if (chunk > sizeof(kbuf))
 			chunk = sizeof(kbuf);
-		if (copy_from_user(kbuf, (const char *)buf + total, chunk) != 0)
+		if (copy_from_iter(kbuf, chunk, from) != chunk)
 			return total > 0 ? (int64_t)total : -EFAULT;
 		ret = vfs_write(vf, kbuf, chunk);
 		if (ret < 0)
@@ -85,24 +87,24 @@ static int64_t vfs_write_user(struct file *f, const void *buf, size_t count)
 	return (int64_t)total;
 }
 
-static int64_t vfs_fops_read(struct file *f, void *buf, size_t count)
+static int64_t vfs_fops_read(struct file *f, struct iov_iter *to)
 {
 	int64_t ret;
 
 	mutex_lock(&f->f_pos_lock);
-	ret = vfs_read_user(f, buf, count);
+	ret = vfs_read_user(f, to);
 	mutex_unlock(&f->f_pos_lock);
 	return ret;
 }
 
-static int64_t vfs_fops_write(struct file *f, const void *buf, size_t count)
+static int64_t vfs_fops_write(struct file *f, struct iov_iter *from)
 {
 	struct vfs_file *vf = f->private_data;
 	int64_t ret;
 
 	mutex_lock(&f->f_pos_lock);
 	inode_lock(vf->inode);
-	ret = vfs_write_user(f, buf, count);
+	ret = vfs_write_user(f, from);
 	inode_unlock(vf->inode);
 	mutex_unlock(&f->f_pos_lock);
 	return ret;
@@ -138,8 +140,8 @@ static int vfs_fops_fsync(struct file *f)
 static const struct file_operations vfs_fops = {
 	.type = FILE_VFS,
 	.name = "file",
-	.read = vfs_fops_read,
-	.write = vfs_fops_write,
+	.read_iter = vfs_fops_read,
+	.write_iter = vfs_fops_write,
 	.llseek = vfs_fops_llseek,
 	.fsync = vfs_fops_fsync,
 	.flush = vfs_fops_flush,

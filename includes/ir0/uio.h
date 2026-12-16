@@ -16,6 +16,9 @@ struct iovec
 
 #define IR0_UIO_MAXIOV 1024
 
+/* The most one read or write moves (Linux MAX_RW_COUNT). */
+#define MAX_RW_COUNT 0x7ffff000UL
+
 /* As many iovecs fit on the stack of a call; more are allocated. */
 #define UIO_FASTIOV 8
 
@@ -33,7 +36,8 @@ void iov_iter_init_one(struct iov_iter *i, struct iovec *iov, void *ubuf,
 		       size_t len);
 /*
  * Copy in the array @uvec of @nr_segs and check it: EINVAL for a length that
- * is negative as ssize_t, EFAULT for a buffer outside user space. *@iovp
+ * is negative as ssize_t, EFAULT for a buffer outside user space. What goes
+ * past MAX_RW_COUNT is left out. *@iovp
  * names an array of UIO_FASTIOV, used when it is enough; on return it is
  * NULL, or an allocated array to kfree().
  */

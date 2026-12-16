@@ -909,3 +909,27 @@ int sock_scm_rights_chain(void)
 	EXPECT(S1(SYS_close, prev), 0);
 	return CONF_PASS;
 }
+
+/* writev(2) sends one datagram, readv(2) receives one. */
+int sock_dgram_vectored(void)
+{
+	struct iovec iov[2];
+	char a[2];
+	char b[6];
+	int sv[2];
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, sv), 0);
+	iov[0].iov_base = "abc";
+	iov[0].iov_len = 3;
+	iov[1].iov_base = "def";
+	iov[1].iov_len = 3;
+	EXPECT(S3(SYS_writev, sv[0], iov, 2), 6);
+	iov[0].iov_base = a;
+	iov[0].iov_len = sizeof(a);
+	iov[1].iov_base = b;
+	iov[1].iov_len = sizeof(b);
+	EXPECT(S3(SYS_readv, sv[1], iov, 2), 6);
+	CHECK(rt_memeq(a, "ab", 2) && rt_memeq(b, "cdef", 4));
+	EXPECT_ERR(S3(SYS_readv, sv[1], iov, 2), EAGAIN);
+	return CONF_PASS;
+}

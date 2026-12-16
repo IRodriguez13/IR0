@@ -20,6 +20,7 @@
 #include <ir0/cpu.h>
 #include <ir0/mutex.h>
 #include <ir0/overflow.h>
+#include <ir0/uio.h>
 #include <string.h>
 
 #define MEMFD_MAX_PAGES 1024
@@ -220,10 +221,10 @@ int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
 	return ret;
 }
 
-static int64_t memfd_pread(struct file *f, void *buf, size_t count,
-			   uint64_t pos)
+static int64_t memfd_read_at(struct ir0_memfd *m, struct iov_iter *to,
+			     uint64_t pos)
 {
-	struct ir0_memfd *m = f->private_data;
+	size_t count = iov_iter_count(to);
 	size_t total = 0;
 	uintptr_t phys;
 	size_t n;
@@ -232,9 +233,8 @@ static int64_t memfd_pread(struct file *f, void *buf, size_t count,
 	while (total < count &&
 	       (n = memfd_get_page(m, pos, count - total, &phys)) != 0)
 	{
-		bad = copy_to_user((char *)buf + total,
-				   (const char *)phys_to_virt(phys) +
-					   pos % PAGE_SZ, n);
+		bad = copy_to_iter((const char *)phys_to_virt(phys) +
+					   pos % PAGE_SZ, n, to) != n;
 		pmm_frame_put(phys);
 		if (bad)
 			return total ? (int64_t)total : -EFAULT;
@@ -244,15 +244,39 @@ static int64_t memfd_pread(struct file *f, void *buf, size_t count,
 	return (int64_t)total;
 }
 
-/* Body of memfd_pwrite(). m->write held. */
-static int64_t memfd_write_at(struct ir0_memfd *m, const void *buf,
-			      size_t count, uint64_t pos)
+static int64_t memfd_pread(struct file *f, void *buf, size_t count,
+			   uint64_t pos)
+{
+	struct iov_iter to;
+	struct iovec iov;
+
+	iov_iter_init_one(&to, &iov, buf, count);
+	return memfd_read_at(f->private_data, &to, pos);
+}
+
+static int64_t memfd_read(struct file *f, struct iov_iter *to)
+{
+	int64_t ret;
+
+	mutex_lock(&f->f_pos_lock);
+	ret = memfd_read_at(f->private_data, to, f->offset);
+	if (ret > 0)
+		f->offset += (uint64_t)ret;
+	mutex_unlock(&f->f_pos_lock);
+	return ret;
+}
+
+/* Write @from at @pos. m->write held. */
+static int64_t memfd_write_at(struct ir0_memfd *m, struct iov_iter *from,
+			      uint64_t pos)
 {
 	const uint64_t limit = (uint64_t)MEMFD_MAX_PAGES * PAGE_SZ;
+	size_t count = iov_iter_count(from);
 	size_t total = 0;
 	uintptr_t phys;
 	size_t n;
 	int ret = 0;
+	int bad;
 
 	if (count == 0)
 		return 0;
@@ -269,10 +293,10 @@ static int64_t memfd_write_at(struct ir0_memfd *m, const void *buf,
 	while (total < count &&
 	       (n = memfd_get_page(m, pos, count - total, &phys)) != 0)
 	{
-		ret = copy_from_user((char *)phys_to_virt(phys) + pos % PAGE_SZ,
-				     (const char *)buf + total, n);
+		bad = copy_from_iter((char *)phys_to_virt(phys) + pos % PAGE_SZ,
+				     n, from) != n;
 		pmm_frame_put(phys);
-		if (ret != 0)
+		if (bad)
 			return total ? (int64_t)total : -EFAULT;
 		total += n;
 		pos += n;
@@ -284,15 +308,18 @@ static int64_t memfd_pwrite(struct file *f, const void *buf, size_t count,
 			    uint64_t pos)
 {
 	struct ir0_memfd *m = f->private_data;
+	struct iov_iter from;
+	struct iovec iov;
 	int64_t ret;
 
+	iov_iter_init_one(&from, &iov, (void *)buf, count);
 	mutex_lock(&m->write);
-	ret = memfd_write_at(m, buf, count, pos);
+	ret = memfd_write_at(m, &from, pos);
 	mutex_unlock(&m->write);
 	return ret;
 }
 
-static int64_t memfd_write(struct file *f, const void *buf, size_t count)
+static int64_t memfd_write(struct file *f, struct iov_iter *from)
 {
 	struct ir0_memfd *m = f->private_data;
 	int64_t ret;
@@ -301,7 +328,7 @@ static int64_t memfd_write(struct file *f, const void *buf, size_t count)
 	mutex_lock(&m->write);
 	if (f->flags & O_APPEND)
 		f->offset = m->size;
-	ret = memfd_write_at(m, buf, count, f->offset);
+	ret = memfd_write_at(m, from, f->offset);
 	if (ret > 0)
 		f->offset += (uint64_t)ret;
 	mutex_unlock(&m->write);
@@ -336,8 +363,8 @@ static void memfd_release(struct file *f)
 static const struct file_operations memfd_fops = {
 	.type = FILE_MEMFD,
 	.name = "memfd",
-	.read = file_pos_read,
-	.write = memfd_write,
+	.read_iter = memfd_read,
+	.write_iter = memfd_write,
 	.pread = memfd_pread,
 	.pwrite = memfd_pwrite,
 	.fsync = memfd_fsync,
