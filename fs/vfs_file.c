@@ -220,6 +220,9 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
             return -EEXIST;
         if ((flags & IR0_O_DIRECTORY) && !S_ISDIR(st.st_mode))
             return -ENOTDIR;
+        /* The caller looked before, and the name was not special then. */
+        if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+            return -ESTALE;
 
         if (accmode == IR0_O_RDONLY || accmode == IR0_O_RDWR)
             acc |= ACCESS_READ;

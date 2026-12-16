@@ -1194,6 +1194,44 @@ int smp_getrandom_never_repeats(void)
 }
 
 /*
+ * A name that becomes a FIFO while it is being opened opens as a FIFO, never
+ * as a file with positions, and O_EXCL never opens what was already there.
+ */
+static int mknod_round(int worker, int round)
+{
+	long fd;
+	long r;
+
+	(void)round;
+	if (worker % 2 == 0)
+	{
+		(void)S4(SYS_mknodat, AT_FDCWD, "becomes", S_IFIFO | 0600, 0);
+		(void)S3(SYS_unlinkat, AT_FDCWD, "becomes", 0);
+		return 0;
+	}
+	fd = S4(SYS_openat, AT_FDCWD, "becomes", O_RDONLY | O_NONBLOCK, 0);
+	if (fd == -ENOENT)
+		return 0;
+	if (fd < 0)
+		return 80;
+	r = S3(SYS_lseek, fd, 0, SEEK_CUR);
+	S1(SYS_close, fd);
+	return r == -ESPIPE ? 0 : 81;
+}
+
+int smp_open_against_mknod(void)
+{
+	long fd;
+
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "fifo", S_IFIFO | 0600, 0), 0);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "fifo",
+		      O_CREAT | O_EXCL | O_RDWR, 0600), EEXIST);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "fifo", O_CREAT | O_RDWR, 0600));
+	EXPECT(S1(SYS_close, fd), 0);
+	return storm_run(mknod_round);
+}
+
+/*
  * Some threads map a file and others read what /proc shows of that same
  * address space. The mapping reads the file, the report reads the mappings:
  * neither may wait for the other.

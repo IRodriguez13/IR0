@@ -179,6 +179,11 @@ int vfs_pagecache_size(struct inode *inode, size_t *size);
 int vfs_sync(void);
 
 /* File operations — @flags must be IR0_O_* (see includes/ir0/open_flags.h) */
+/*
+ * A regular file or a directory. Symlinks, FIFOs, sockets and devices are
+ * the caller's, who looks the name up first: one that became special since
+ * is ESTALE, and the caller looks again (Linux do_filp_open()).
+ */
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out);
 /*
  * open(2) O_TMPFILE (Linux do_tmpfile()): an unnamed regular file with

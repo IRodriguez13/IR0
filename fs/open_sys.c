@@ -336,9 +336,9 @@ static int64_t open_tmpfile_fd(const char *dir, int ir0_flags, mode_t mode)
   return open_vfs_install(fd, ret, vfs_file, ir0_flags);
 }
 
-static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
-                                     int linux_open_flags, mode_t mode,
-                                     int dirfd_dbg)
+/* One walk of @path_to_use; ESTALE when the name changed type meanwhile. */
+static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
+                                  mode_t mode)
 {
   int flags;
   int64_t open_ret;
@@ -346,9 +346,6 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   int fd;
   struct vfs_file *vfs_file = NULL;
   int ret;
-
-  (void)linux_open_flags;
-  (void)dirfd_dbg;
 
   if (!path_to_use || path_to_use[0] != '/')
     return -EINVAL;
@@ -396,6 +393,8 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
        */
       if (drc == 0 && (ir0_flags & IR0_O_DIRECTORY))
         drc = -ENOTDIR;
+      if (drc == 0 && (ir0_flags & IR0_O_CREAT) && (ir0_flags & IR0_O_EXCL))
+        drc = -EEXIST;
       if (drc == 0 && S_ISSOCK(sst.st_mode))
         drc = -ENXIO;
       if (drc == 0)
@@ -432,6 +431,18 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   return open_vfs_install(fd, ret, vfs_file, flags);
 }
 
+static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
+                                     mode_t mode)
+{
+  int64_t ret;
+  int tries = 0;
+
+  do
+    ret = open_resolved_once(path_to_use, ir0_flags, mode);
+  while (ret == -ESTALE && ++tries < VFS_MAXSYMLINKS);
+  return ret;
+}
+
 /* Open file and return file descriptor */
 int64_t sys_open(const char *pathname, int flags, mode_t mode)
 {
@@ -442,7 +453,6 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
   if (!resolved_path)
     return -ENOMEM;
   int ir0_flags;
-  int linux_open_flags = flags;
   long len;
   int path_rc;
 
@@ -471,8 +481,7 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
   if (path_rc != 0)
     return path_rc;
 
-  return sys_open_vfs_resolved(resolved_path, ir0_flags, linux_open_flags,
-                                  mode, IR0_AT_FDCWD);
+  return sys_open_vfs_resolved(resolved_path, ir0_flags, mode);
 }
 
 /*
@@ -508,7 +517,7 @@ int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
     return -EINVAL;
   }
 
-  return sys_open_vfs_resolved(resolved, ir0_flags, flags, mode, dirfd);
+  return sys_open_vfs_resolved(resolved, ir0_flags, mode);
 }
 
 /*

@@ -25,6 +25,7 @@ smp_shm_storm TCONF 1cpu  # needs two CPUs
 smp_proc_readers TCONF 1cpu  # needs two CPUs
 smp_proc_maps_against_mmap TCONF 1cpu  # needs two CPUs
 smp_getrandom_never_repeats TCONF 1cpu  # needs two CPUs
+smp_open_against_mknod TCONF 1cpu  # needs two CPUs
 smp_clone_against_exit_group TCONF 1cpu  # needs two CPUs
 smp_fork_against_killpg TCONF 1cpu  # needs two CPUs
 smp_credentials_are_private TCONF 1cpu  # needs two CPUs
