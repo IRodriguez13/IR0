@@ -58,7 +58,7 @@ fd table, credentials, cwd, signal state, and mmap list. Creation paths include
 **spawn / kexecve:**
 
 ```text
-  vfs_read_file(path) → validate ELF64
+  vfs_open_exec(path), vfs_read_all() → validate ELF64
        → spawn_user → new PML4
        → elf_load_segments (map + copy under kernel CR3)
        → elf_setup_stack (argc/argv/envp)
@@ -139,7 +139,6 @@ Lifecycle:
 
 ## 9. Debugging tips
 
-- `[EXEC_AUDIT][VFS]` during ELF load when audit active.
 - wait4 on zombie: ensure parent reaps or init adopts orphans.
 - Segfault after exec: check PT_LOAD mapping and stack setup.
 - musl init: `make build-init-musl`, then `make load-init`.

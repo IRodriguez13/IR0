@@ -87,7 +87,7 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 |--------|-------------|
 | Boot | Mapa identidad en `boot_x64.asm`; rango init PMM desde `kmain` |
 | Process | `page_directory`, `mmap_list`, `owns_page_directory` |
-| VFS | ELF `vfs_read_file`; I/O mmap respaldado por fichero |
+| VFS | ELF `vfs_open_exec` / `vfs_read_all`; I/O mmap respaldado por fichero |
 | Devfs | Mmap framebuffer vía id dispositivo fb0 |
 | Syscalls | brk/mmap/mprotect/munmap |
 

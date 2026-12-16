@@ -49,9 +49,10 @@
 #include <ir0/errno.h>
 #include <ir0/elf64_image.h>
 #include <ir0/overflow.h>
+#include <ir0/path_user.h>
 #include <errno.h>
 
-#define EXEC_SHEBANG_MAX_DEPTH 4
+#define EXEC_SHEBANG_MAX_DEPTH 5 /* Linux exec_binprm() */
 #define EXEC_SHEBANG_LINE_MAX  127
 
 /* Compiler optimization hints */
@@ -156,10 +157,11 @@ typedef struct
 #define AT_SECURE 23
 #define AT_FLAGS  24
 #define AT_RANDOM 25
+#define AT_EXECFN 31
 #define AT_SYSINFO_EHDR 33
 #define PT_PHDR   6
 
-#define ELF_AUXV_PAIRS 16
+#define ELF_AUXV_PAIRS 17
 #define ELF_AT_RANDOM_BYTES 16
 
 static int elf_stack_add_size(size_t *total, size_t add)
@@ -167,27 +169,6 @@ static int elf_stack_add_size(size_t *total, size_t add)
     if (!total || ir0_add_overflow(*total, add, total))
         return -E2BIG;
     return 0;
-}
-
-static void elf_trace_argv_contract(process_t *proc, const char *image_path,
-                                    const char *stage)
-{
-    (void)proc;
-    (void)image_path;
-    (void)stage;
-    return;
-}
-
-static void elf_trace_entry_stack_layout(process_t *proc, const elf64_header_t *header,
-                                         uint64_t at_phdr, uint64_t at_base,
-                                         const char *stage)
-{
-    (void)proc;
-    (void)header;
-    (void)at_phdr;
-    (void)at_base;
-    (void)stage;
-    return;
 }
 
 static int elf_image_machine_supported(void *context, uint16_t machine)
@@ -654,6 +635,39 @@ static int elf_apply_local_relocs(elf64_header_t *header, uint8_t *file_data,
 /* Load ELF segments into memory at correct virtual addresses */
 #define ELF_LOAD_PLAN_MAX ELF_MAX_PHNUM
 
+/*
+ * Set-user-ID / set-group-ID on exec. Taken from the open file the image is
+ * read from, committed once the old image is gone: from there every failure
+ * ends the task, so a failed exec returns with no raised credentials.
+ */
+struct exec_setid
+{
+	int raise_uid;
+	int raise_gid;
+	uint32_t new_euid;
+	uint32_t new_egid;
+};
+
+/* One file execve(2) read whole. */
+struct exec_file
+{
+	char *path; /* the file itself, no symlink */
+	uint8_t *data;
+	size_t size;
+};
+
+/* What is about to run, complete before the old image is touched. */
+struct exec_program
+{
+	struct exec_file main;
+	struct exec_file interp; /* its PT_INTERP; no data without one */
+	struct exec_setid setid;
+	char **argv; /* a script's; NULL: the caller's */
+	uint64_t at_phdr;
+	uint64_t at_base;
+	uint64_t entry;
+};
+
 struct elf_load_segment
 {
 	uintptr_t start;
@@ -670,6 +684,7 @@ struct elf_load_plan
 
 struct elf_process_load_context
 {
+	mm_struct_t *mm;
 	address_space_root_t address_space_root;
 	uint64_t load_bias;
 	struct elf_load_plan *plan;
@@ -733,6 +748,7 @@ static int elf_process_map_segment(void *opaque, uint64_t vaddr, uint64_t memsz,
 	uintptr_t aligned;
 	size_t size;
 	uint64_t page_flags = PAGE_USER | PAGE_RW;
+	int ret;
 
 	if (biased < vaddr || biased + memsz < biased || biased + memsz + 0xFFF < biased)
 		return -1;
@@ -742,8 +758,11 @@ static int elf_process_map_segment(void *opaque, uint64_t vaddr, uint64_t memsz,
 	size = (size_t)(((biased + memsz + 0xFFFULL) & ~0xFFFULL) - aligned);
 	if (elf_load_plan_add(context->plan, aligned, size, segment_flags) != 0)
 		return -1;
-	return map_user_region_in_directory(context->address_space_root, aligned, size,
-				    page_flags);
+	mmap_write_lock(context->mm);
+	ret = map_user_region_in_directory(context->address_space_root, aligned,
+					   size, page_flags);
+	mmap_write_unlock(context->mm);
+	return ret;
 }
 
 static int elf_process_copy_segment(void *opaque, uint64_t vaddr,
@@ -808,6 +827,7 @@ static int elf_load_segments(elf64_header_t *header, uint8_t *file_data, size_t 
 			     struct elf_load_plan *plan, uint32_t interp)
 {
 	struct elf_process_load_context context = {
+		.mm = process->mm,
 		.address_space_root = process_pgd(process),
 		.load_bias = load_bias,
 		.plan = plan,
@@ -840,151 +860,73 @@ static int elf_load_segments(elf64_header_t *header, uint8_t *file_data, size_t 
 	return 0;
 }
 
-static int elf_try_load_interp(process_t *process, const char *path,
-                               uint64_t *at_base, uint64_t *interp_entry,
-			       struct elf_load_plan *plan)
+static int elf_map_interp(process_t *process, struct exec_program *prog,
+			  struct elf_load_plan *plan)
 {
-    void *idata = NULL;
-    size_t isize = 0;
-    elf64_header_t *ih;
-    uint64_t min_vaddr;
-    uint64_t load_bias;
-    int rc;
+	elf64_header_t *header = (elf64_header_t *)prog->interp.data;
+	uint64_t min_vaddr = elf_compute_load_base(header, prog->interp.data);
+	uint64_t load_bias = 0;
 
-    if (!process || !path || !path[0] || !at_base || !interp_entry || !plan)
-        return 1;
+	if (header->e_type == ET_DYN)
+	{
+		/* Linux load_elf_interp(): where mmap(NULL) would put it. */
+		uint64_t first = min_vaddr & ~0xFFFULL;
+		uint64_t end = elf_compute_initial_brk(header,
+						       prog->interp.data);
+		uintptr_t va = 0;
 
-    rc = vfs_read_file(path, &idata, &isize);
-    if (rc != 0 || !idata)
-        return 1;
-
-    if (!validate_elf_header((elf64_header_t *)idata, isize))
-    {
-        kfree(idata);
-        return -ENOEXEC;
-    }
-
-    ih = (elf64_header_t *)idata;
-    min_vaddr = elf_compute_load_base(ih, (uint8_t *)idata);
-    load_bias = 0;
-    if (ih->e_type == ET_DYN)
-    {
-        /* Linux load_elf_interp(): the interpreter goes where mmap(NULL) would. */
-        uint64_t first = min_vaddr & ~0xFFFULL;
-        uint64_t end = elf_compute_initial_brk(ih, (uint8_t *)idata);
-        uintptr_t va = end > first ?
-            mm_pick_free_va_topdown(process, process_pgd(process),
-                                    (size_t)(end - first)) : 0;
-
-        if (!va)
-        {
-            kfree(idata);
-            return -ENOEXEC;
-        }
-        load_bias = (uint64_t)va - first;
-    }
-    memset(plan, 0, sizeof(*plan));
-    plan->root = process_pgd(process);
-    if (elf_load_segments(ih, (uint8_t *)idata, isize, process, load_bias, 0,
-			  plan, 1) != 0)
-    {
-        kfree(idata);
-        return -ENOEXEC;
-    }
-
-    (void)ir0_elf64_interp_at_base(min_vaddr, load_bias, at_base);
-    (void)ir0_elf64_interp_entry(ih->e_type, ih->e_entry, load_bias, interp_entry);
-    klog_debug_fmt("ELF", "PT_INTERP loaded %s at_base=0x%x entry=0x%x",
-                   path, (unsigned)(uint32_t)*at_base,
-                   (unsigned)(uint32_t)*interp_entry);
-    kfree(idata);
-    return 0;
+		if (end > first)
+			va = mm_pick_free_va_topdown(process,
+						     process_pgd(process),
+						     (size_t)(end - first));
+		if (!va)
+			return -ENOMEM;
+		load_bias = (uint64_t)va - first;
+	}
+	memset(plan, 0, sizeof(*plan));
+	plan->root = process_pgd(process);
+	if (elf_load_segments(header, prog->interp.data, prog->interp.size,
+			      process, load_bias, 0, plan, 1) != 0)
+		return -ENOEXEC;
+	(void)ir0_elf64_interp_at_base(min_vaddr, load_bias, &prog->at_base);
+	(void)ir0_elf64_interp_entry(header->e_type, header->e_entry, load_bias,
+				     &prog->entry);
+	return 0;
 }
 
 /*
- * Linux binfmt_elf open_exec(): a PT_INTERP path that is not on the
- * filesystem is -ENOENT. No PT_INTERP returns 1. An existing file returns
- * 0. A malformed path returns -1.
+ * Map the program and its interpreter into @process, then set the final page
+ * permissions. prog->entry becomes the first user instruction; AT_ENTRY is
+ * elf_main_entry() all the same.
  */
-static int elf_interp_on_fs(const uint8_t *file_data, size_t file_size,
-                            char *ipath, size_t ipath_sz)
+static int elf_map_program(process_t *process, struct exec_program *prog)
 {
-    stat_t st;
-    int pr;
-
-    if (!file_data || !ipath || ipath_sz < 2)
-        return -1;
-
-    memset(ipath, 0, ipath_sz);
-    pr = ir0_elf64_read_interp_path(file_data, file_size, ipath, ipath_sz);
-    if (pr != 0)
-        return pr;
-    if (vfs_stat(ipath, &st) != 0)
-        return -ENOENT;
-    return 0;
-}
-
-/*
- * Map the main image, then PT_INTERP when the interpreter file exists.
- * A missing interpreter returns -ENOENT and does not seal or run e_entry.
- * No PT_INTERP still runs the main image.
- * *at_base starts as the main load VA and becomes the interp load address.
- * *user_ip is the first user RIP (interp entry, or main e_entry).
- * AT_ENTRY stays the main e_entry: set task IP to that before elf_setup_stack.
- */
-static int elf_load_image_and_interp(elf64_header_t *header, uint8_t *file_data,
-                                     size_t file_size, process_t *process,
-                                     uint64_t *at_base, uint64_t *user_ip)
-{
-    char ipath[IR0_ELF_INTERP_PATH_MAX + 1];
-    int pr;
-    int have_interp_file = 0;
-    uint64_t interp_entry = 0;
-    int irc;
-	struct elf_load_plan main_plan;
+	elf64_header_t *header = (elf64_header_t *)prog->main.data;
+	int has_interp = prog->interp.data != NULL;
 	struct elf_load_plan interp_plan;
+	struct elf_load_plan main_plan;
+	struct mm_exec_image *image = &process->mm->image;
 
-    if (!header || !file_data || !process || !at_base || !user_ip)
-        return -1;
-
-    pr = elf_interp_on_fs(file_data, file_size, ipath, sizeof(ipath));
-    /* Missing interpreter: stop before seal and before e_entry is published. */
-    if (pr == -ENOENT)
-        return -ENOENT;
-    if (pr < 0)
-        return -1;
-
-    *user_ip = elf_main_entry(header);
-    if (pr == 0)
-        have_interp_file = 1;
-
-    if (process->mm)
-        memset(&process->mm->image, 0, sizeof(process->mm->image));
-    memset(&main_plan, 0, sizeof(main_plan));
-    main_plan.root = process_pgd(process);
-    if (elf_load_segments(header, file_data, file_size, process,
-                          elf_main_bias(header), have_interp_file ? 0 : 1,
-                          &main_plan, 0) != 0)
-        return -1;
-    if (have_interp_file && process->mm)
-        strncpy(process->mm->image.interp_path, ipath,
-                sizeof(process->mm->image.interp_path) - 1);
-
-    if (!have_interp_file)
-    {
-        return elf_load_plan_seal(&main_plan);
-    }
-
-    irc = elf_try_load_interp(process, ipath, at_base, &interp_entry,
-                              &interp_plan);
-    if (irc != 0)
-        return -1;
-    if (elf_load_plan_seal(&main_plan) != 0 ||
-        elf_load_plan_seal(&interp_plan) != 0)
-        return -1;
-    *user_ip = interp_entry;
-    klog_debug("ELF", "PT_INTERP_OK");
-    return 0;
+	memset(image, 0, sizeof(*image));
+	memset(&main_plan, 0, sizeof(main_plan));
+	main_plan.root = process_pgd(process);
+	if (elf_load_segments(header, prog->main.data, prog->main.size, process,
+			      elf_main_bias(header), !has_interp, &main_plan,
+			      0) != 0)
+		return -ENOEXEC;
+	if (has_interp)
+	{
+		strncpy(image->interp_path, prog->interp.path,
+			sizeof(image->interp_path) - 1);
+		if (elf_map_interp(process, prog, &interp_plan) != 0 ||
+		    elf_load_plan_seal(&interp_plan) != 0)
+			return -ENOEXEC;
+	}
+	if (elf_load_plan_seal(&main_plan) != 0)
+		return -ENOEXEC;
+	if (has_interp)
+		klog_debug("ELF", "PT_INTERP_OK");
+	return 0;
 }
 
 /* Dummy entry: spawn() needs a function pointer; ELF overwrites the IP. */
@@ -997,8 +939,6 @@ static void elf_dummy_entry(void)
 /* Create a new process for the ELF program */
 static process_t *elf_create_process(elf64_header_t *header, const char *path)
 {
-    const char *full_path = path;
-
     klog_debug_fmt("ELF", "Creating process for %s with entry point 0x%x", path, (unsigned)((uint32_t)header->e_entry));
 
     /* Extract basename for process name */
@@ -1021,9 +961,6 @@ static process_t *elf_create_process(elf64_header_t *header, const char *path)
         klog_debug("ELF", "Failed to create process");
         return NULL;
     }
-    /* The task only carries the basename; /proc/<pid>/exe needs the path. */
-    (void)process_set_exe_path(process, full_path);
-
     /* Set up user mode execution */
     /* spawn() already set up the process structure correctly */
     /* We just need to set the entry point (will be done after loading segments) */
@@ -1044,35 +981,12 @@ static process_t *elf_create_process(elf64_header_t *header, const char *path)
     return process;
 }
 
-static void exec_set_comm(process_t *proc, const char *path, char *const argv[])
+/* Linux begin_new_exec(): the last component of the name execve(2) ran. */
+static void exec_set_comm(process_t *proc, const char *filename)
 {
-	const char *name;
-	const char *walk;
-	const char *last_slash;
+	const char *name = strrchr(filename, '/');
 
-	if (!proc)
-		return;
-
-	if (argv && argv[0] && argv[0][0])
-	{
-		name = strrchr(argv[0], '/');
-		name = name ? name + 1 : argv[0];
-	}
-	else if (path)
-	{
-		last_slash = path;
-		for (walk = path; *walk; walk++)
-		{
-			if (*walk == '/')
-				last_slash = walk + 1;
-		}
-		name = last_slash;
-	}
-	else
-	{
-		name = "(none)";
-	}
-
+	name = name ? name + 1 : filename;
 	strncpy(proc->comm, name, sizeof(proc->comm) - 1);
 	proc->comm[sizeof(proc->comm) - 1] = '\0';
 }
@@ -1082,14 +996,14 @@ static void exec_set_comm(process_t *proc, const char *path, char *const argv[])
  * @process: Process to set up stack for
  * @argv: Command line arguments (NULL-terminated)
  * @envp: Environment variables (NULL-terminated)
+ * @filename: The name execve(2) ran, AT_EXECFN
  *
  * Stack: argc, argv[], envp[], auxv, strings.
  * Entry registers (task_set_arg0/1/2): argc, argv, envp.
  */
 static int elf_setup_stack(process_t *process, char *const argv[], char *const envp[],
                            const elf64_header_t *header, uint64_t at_phdr,
-                           uint64_t at_base, const char *builder_tag,
-                           const char *image_path)
+                           uint64_t at_base, const char *filename)
 {
     int vdso_ok;
 
@@ -1104,8 +1018,6 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     /* -ENOSYS: the ISA requires SA_RESTORER (x86-64), nothing to map. */
     if (sigtramp_map(process) < 0 && sigtramp_addr() != 0)
         klog_debug("ELF", "sigreturn trampoline map failed");
-
-    (void)builder_tag;
 
     /* Count arguments; sys_exec() bounded them by the argument space. */
     int argc = 0;
@@ -1165,6 +1077,9 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
         }
     }
     
+    if (elf_stack_add_size(&strings_size, strlen(filename) + 1) != 0)
+        return -E2BIG;
+
     /* Total size: argc slot + argv[] + envp[] + auxv[] + strings + alignment */
     stack_size = sizeof(uint64_t);
     if (elf_stack_add_size(&stack_size,
@@ -1267,6 +1182,14 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             envp_ptrs[i] = current_string_ptr;
             current_string_ptr += len;
         }
+    }
+
+    if (copy_to_user_mm(root, current_string_ptr, filename,
+                        strlen(filename) + 1) != 0)
+    {
+        kfree(argv_ptrs);
+        kfree(envp_ptrs);
+        return -1;
     }
 
     /* argc at [RSP+0] per SysV ABI process entry stack contract. */
@@ -1375,6 +1298,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             { AT_BASE, at_base },
             { AT_ENTRY, task_get_ip(&process->task) },
             { AT_SYSINFO_EHDR, at_vdso },
+            { AT_EXECFN, current_string_ptr },
             { AT_NULL, 0 },
         };
         size_t i;
@@ -1422,8 +1346,6 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     kfree(envp_ptrs);
     
     klog_debug_fmt("ELF", "Stack initialized: argc=%x, argv=%x, envp=%x", (unsigned)(argc), (unsigned)((uint32_t)argv_array), (unsigned)((uint32_t)envp_array));
-    elf_trace_argv_contract(process, image_path, "stack-builder-final");
-    elf_trace_entry_stack_layout(process, header, at_phdr, at_base, "elf_setup_stack-final");
 
     {
         int env_rc = process_saved_environ_set(process, envp);
@@ -1439,368 +1361,24 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             return cmd_rc;
     }
 
-    process->utime = 0;
-    process->stime = 0;
-
     return 0;
 }
 
-/**
- * kexecve - Load and execute ELF binary (kernel-level exec)
- * @path: Path to ELF executable file
- * @argv: Command line arguments (NULL-terminated, can be NULL)
- * @envp: Environment variables (NULL-terminated, can be NULL)
- *
- * This function loads an ELF binary from the filesystem, creates a process,
- * maps the segments into memory, and schedules the process for execution.
- * This is the kernel-level equivalent of execve() syscall.
- *
- * Algorithm:
- * 1. Read ELF file from filesystem via VFS
- * 2. Validate ELF header (magic, architecture, type)
- * 3. Create process structure with proper page directory
- * 4. Load ELF segments into memory at virtual addresses
- * 5. Set up entry point, stack with argc/argv/envp, and registers
- * 6. Free the in-kernel ELF buffer and enqueue the process for execution
- *
- * Returns: Process PID on success, -ENOENT if PT_INTERP is missing, -1 on error
- *
- * Thread safety: NOT thread-safe - should be called from process context
- */
-static int kexecve_depth(const char *path, char *const argv[], char *const envp[],
-                         int shebang_depth)
+static void exec_setid_collect(struct vfs_file *f, struct exec_setid *out)
 {
-    /* Step 1: Read the ELF file from filesystem */
-    void *file_data = NULL;
-    size_t file_size = 0;
-    int result;
-    process_t *process;
-    elf64_header_t *header;
-    uint64_t at_phdr;
-    uint64_t at_base;
-    uint64_t user_ip;
-    int load_rc;
-
-    result = vfs_read_file(path, &file_data, &file_size);
-    if (result != 0 || !file_data)
-    {
-        klog_error_fmt("ELF", "kexecve vfs_read_file %s ret=%d size=%x",
-                       path ? path : "(null)", result, (unsigned)file_size);
-        return -1;
-    }
-
-    klog_debug_fmt("ELF", "File loaded successfully, size: %x bytes", (unsigned)(file_size));
-
-    if (!exec_buffer_is_elf(file_data, file_size))
-    {
-        char interp[256];
-        char iarg[128];
-        int sh_rc;
-
-        sh_rc = exec_parse_shebang_line(file_data, file_size, interp,
-                                        sizeof(interp), iarg, sizeof(iarg));
-        kfree(file_data);
-        file_data = NULL;
-
-        if (sh_rc == 0)
-            return -ENOEXEC;
-        if (sh_rc < 0)
-            return sh_rc;
-        if (shebang_depth >= EXEC_SHEBANG_MAX_DEPTH)
-            return -ENOEXEC;
-        {
-            char **new_argv = exec_build_shebang_argv(interp,
-                                                      iarg[0] ? iarg : NULL,
-                                                      path, argv);
-            int rc;
-
-            if (!new_argv)
-                return -ENOMEM;
-            rc = kexecve_depth(interp, new_argv, envp, shebang_depth + 1);
-            exec_release_string_vector(new_argv);
-            kfree(new_argv);
-            return rc;
-        }
-    }
-
-    /* Step 2: Validate ELF header */
-    if (!validate_elf_header((elf64_header_t *)file_data, file_size))
-    {
-        klog_debug("ELF", "ERROR - Invalid ELF header");
-        kfree(file_data);
-        return -ENOEXEC;
-    }
-
-    header = (elf64_header_t *)file_data;
-    klog_debug("ELF", "Header validation passed");
-
-    {
-        char ipath[IR0_ELF_INTERP_PATH_MAX + 1];
-        int ipr;
-
-        ipr = elf_interp_on_fs((const uint8_t *)file_data, file_size,
-                               ipath, sizeof(ipath));
-        if (ipr == -ENOENT)
-        {
-            kfree(file_data);
-            return -ENOENT;
-        }
-    }
-
-    /* Step 3: Create process first */
-    process = elf_create_process(header, path);
-    if (!process)
-    {
-        klog_debug("ELF", "ERROR - Failed to create process");
-        kfree(file_data);
-        return -1;
-    }
-
-    /* Step 4: Load segments (+ PT_INTERP when the interpreter file exists) */
-    at_phdr = elf_compute_at_phdr(header, (uint8_t *)file_data) +
-              elf_main_bias(header);
-    at_base = elf_compute_load_base(header, (uint8_t *)file_data) +
-              elf_main_bias(header);
-    user_ip = elf_main_entry(header);
-    load_rc = elf_load_image_and_interp(header, (uint8_t *)file_data, file_size,
-                                        process, &at_base, &user_ip);
-    if (load_rc != 0)
-    {
-        klog_debug("ELF", "ERROR - Failed to load segments");
-        /* It never started: nothing else refers to it. */
-        (void)process_remove_from_list(process);
-        process_destroy(process);
-        kfree(process);
-        kfree(file_data);
-        return load_rc;
-    }
-
-    /* AT_ENTRY is the main e_entry; RIP becomes interp after auxv is written. */
-    task_set_ip(&process->task, elf_main_entry(header));
-
-    /* Step 5: Set up stack with argc/argv/envp */
-    if (elf_setup_stack(process, argv, envp, header, at_phdr, at_base,
-                        "kexecve", path) != 0)
-    {
-        klog_debug("ELF", "WARNING - Failed to set up stack arguments, continuing anyway");
-        /* Continue even if stack setup fails - some binaries don't need args */
-    }
-    task_set_ip(&process->task, user_ip);
-
-    wake_up_new_task(process);
-
-    /* Step 6: Clean up file data */
-    kfree(file_data);
-
-    klog_debug_fmt("ELF", "SUCCESS - Program loaded and scheduled for execution\nSERIAL: ELF: PID: %x Entry: 0x%x", (unsigned)(process->task.pid), (unsigned)((uint32_t)task_get_ip(&process->task)));
-    klog_debug("ELF", "========================================");
-
-    return process->task.pid;
-}
-
-int kexecve(const char *path, char *const argv[], char *const envp[])
-{
-    return kexecve_depth(path, argv, envp, 0);
-}
-
-/*
- * exec_commit_ctx - per-exec_replace_current commit audit (single-threaded kernel).
- */
-static struct
-{
-	uint64_t mm_entry;
-	uint64_t task_root_entry;
-	uint64_t active_root_entry;
-	uint64_t entry_ip;
-	uint64_t task_ip_final;
-	uint64_t task_sp_final;
-	int unmapped;
-	int segments_loaded;
-	int stack_ready;
-	const char *fail_point;
-} exec_commit_ctx;
-
-static void exec_commit_emit(const char *point, int64_t errno_val,
-                             process_t *proc, const char *classify)
-{
-	klog_debug_fmt("EXEC",
-		       "[EXEC_COMMIT] point=%s classify=%s errno=%llx pid=%x "
-		       "mm_entry=%llx mm_now=%llx mm_same=%s task_cr3_entry=%llx "
-		       "task_cr3_now=%llx active_cr3=%llx cr3_activate=%s "
-		       "entry_rip=%llx task_rip=%llx task_rsp=%llx unmapped=%s "
-		       "loaded=%s stack=%s",
-		       point ? point : "(null)", classify ? classify : "(null)",
-		       (unsigned long long)((uint64_t)errno_val),
-		       (unsigned)(proc ? (uint32_t)proc->task.pid : 0),
-		       (unsigned long long)(exec_commit_ctx.mm_entry),
-		       (unsigned long long)(proc ? (uint64_t)(uintptr_t)process_pgd(proc) : 0),
-		       (proc && (uint64_t)(uintptr_t)process_pgd(proc) ==
-				exec_commit_ctx.mm_entry)
-			   ? "1"
-			   : "0",
-		       (unsigned long long)(exec_commit_ctx.task_root_entry),
-		       (unsigned long long)(proc ? process_mm_root(proc) : 0),
-		       (unsigned long long)paging_current_address_space(),
-		       (point && strcmp(point, "before-userswitch") == 0)
-			   ? "switch_to_user_asm"
-			   : "not_yet",
-		       (unsigned long long)(exec_commit_ctx.entry_ip),
-		       (unsigned long long)(proc ? task_get_ip(&proc->task)
-						 : exec_commit_ctx.task_ip_final),
-		       (unsigned long long)(proc ? task_get_sp(&proc->task)
-						 : exec_commit_ctx.task_sp_final),
-		       exec_commit_ctx.unmapped ? "1" : "0",
-		       exec_commit_ctx.segments_loaded ? "1" : "0",
-		       exec_commit_ctx.stack_ready ? "1" : "0");
-	klog_debug_fmt("EXEC", "CLASSIFY %s",
-		       classify ? classify : "(null)");
-}
-
-static const char *exec_audit_classify_vfs(int vfs_ret, size_t file_size,
-                                           void *file_data, const char *path)
-{
-	if (!path)
-		return "EXEC_PATH_COPY_BAD";
-
-	if (vfs_ret == -EFAULT)
-		return "EXEC_PATH_COPY_BAD";
-
-	if (vfs_ret == -ENOENT || vfs_ret == -ENOSYS)
-		return "EXEC_LOOKUP_FAIL";
-
-	if (vfs_ret == -EINVAL)
-		return "EXEC_OPEN_FAIL";
-
-	if (vfs_ret != 0)
-		return "EXEC_VFS_READ_ERR";
-
-	if (file_size == 0 || !file_data)
-		return "EXEC_VFS_READ_ZERO";
-
-	return NULL;
-}
-
-static const char *exec_audit_classify_elf(const elf64_header_t *header,
-                                           size_t file_size)
-{
-	if (!header || file_size < sizeof(elf64_header_t))
-		return "EXEC_VFS_READ_SHORT";
-
-	if (header->e_ident[0] != ELF_MAGIC_0 ||
-	    header->e_ident[1] != ELF_MAGIC_1 ||
-	    header->e_ident[2] != ELF_MAGIC_2 ||
-	    header->e_ident[3] != ELF_MAGIC_3)
-		return "EXEC_ELF_MAGIC_BAD";
-
-	return NULL;
-}
-
-static void exec_audit_emit_elf_header(const uint8_t *file_data, size_t file_size)
-{
-	size_t i;
-	const elf64_header_t *header;
-
-	if (!file_data || file_size < 4)
-	{
-		klog_debug("EXEC", "[EXEC_AUDIT][ELF] stage=header_read bytes=0 magic=(none)");
-		return;
-	}
-
-	header = (const elf64_header_t *)file_data;
-	klog_debug_fmt("EXEC", "[EXEC_AUDIT][ELF] stage=header_read expect=%llx got=%llx magic=", (unsigned long long)((uint64_t)sizeof(elf64_header_t)), (unsigned long long)((uint64_t)file_size));
-	for (i = 0; i < 4; i++)
-	{
-		if (i > 0)
-			klog_debug_fmt("KERN", " %llx", (unsigned long long)((uint64_t)file_data[i]));
-	}
-	klog_debug_fmt("KERN", " e_type=%llx e_machine=%llx", (unsigned long long)((uint64_t)header->e_type), (unsigned long long)((uint64_t)header->e_machine));
-}
-
-/**
- * exec_replace_current - Replace the current user process image in-place.
- * @path: Path to ELF executable
- * @argv: Command line arguments (NULL-terminated, may be NULL)
- * @envp: Environment variables (NULL-terminated, may be NULL)
- *
- * Unmaps the current user address space, reloads ELF segments into the same
- * process (same PID), sets up a fresh stack/auxv, and jumps to user mode.
- * Does not return on success.
- */
-/*
- * Set-user-ID / set-group-ID on exec (Linux execve(2)).
- *
- * The decision is taken from the on-disk inode before the image is replaced,
- * and only committed once the old image is gone: from that point every failure
- * kills the task (exec_fail_kill), so a failed exec can never return to the
- * caller with raised credentials.
- */
-struct exec_setid
-{
-	int raise_uid;
-	int raise_gid;
-	uint32_t new_euid;
-	uint32_t new_egid;
-};
-
-/*
- * Linux do_open_execat(): the path walk decides first, so its error is
- * exec's error (ENOENT, ENOTDIR, ELOOP, EACCES on a directory on the way);
- * vfs_read_file() goes to the backend by name and would answer ENOENT for
- * "<file>/x" on some filesystems. Then DAC: vfs_read_file() enforces
- * nothing, so without this an unprivileged task could load (and with
- * set-user-ID bits, gain the identity of) a binary it has no execute
- * permission on. As in Linux generic_permission(), root bypasses the
- * owner/group/other split but still needs at least one execute bit, and
- * only a regular file can be executed. Returns 0 or a negative errno.
- */
-static int exec_may_open(const process_t *proc, const char *path)
-{
-	stat_t st;
-	int ret;
-
-	if (!proc)
-		return 0;
-	ret = vfs_stat(path, &st);
-	if (ret != 0)
-		return ret;
-	if (!S_ISREG(st.st_mode))
-		return -EACCES;
-	if (generic_permission(ir0_current_cred(), &st, ACCESS_EXEC) != 0)
-		return -EACCES;
-	return 0;
-}
-
-static void exec_setid_collect(const process_t *proc, const char *path,
-			       struct exec_setid *out)
-{
+	const process_t *proc = process_get_current();
 	stat_t st;
 
 	memset(out, 0, sizeof(*out));
-
-	if (!proc || !path)
+	if (vfs_fstat(f, &st) != 0 || !(st.st_mode & (S_ISUID | S_ISGID)))
 		return;
-	if (vfs_stat(path, &st) != 0)
-		return;
-	if (!S_ISREG(st.st_mode))
-		return;
-	if (!(st.st_mode & (S_ISUID | S_ISGID)))
-		return;
-
-	if (proc->no_new_privs)
+	if (proc->no_new_privs || !vfs_path_allows_setid(f->path))
 	{
-		klog_notice_fmt("EXEC",
-				"no_new_privs: ignoring set-id bits on %s", path);
+		klog_notice_fmt("EXEC", "%s: ignoring set-id bits on %s",
+				proc->no_new_privs ? "no_new_privs"
+						   : "nosuid mount", f->path);
 		return;
 	}
-
-	if (!vfs_path_allows_setid(path))
-	{
-		klog_notice_fmt("EXEC",
-				"nosuid mount: ignoring set-id bits on %s (mode=0%o)",
-				path, (unsigned)(st.st_mode & 07777));
-		return;
-	}
-
 	if (st.st_mode & S_ISUID)
 	{
 		out->raise_uid = 1;
@@ -1811,23 +1389,12 @@ static void exec_setid_collect(const process_t *proc, const char *path,
 		out->raise_gid = 1;
 		out->new_egid = (uint32_t)st.st_gid;
 	}
-
-	if ((st.st_mode & S_ISUID) && out->raise_uid && out->new_euid != ROOT_UID)
-	{
-		klog_notice_fmt("EXEC",
-				"setuid on %s owner uid=%u (mode=0%o)",
-				path, (unsigned)st.st_uid,
-				(unsigned)(st.st_mode & 07777));
-	}
 }
 
 static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 {
 	uint32_t old_euid;
 	uint32_t old_egid;
-
-	if (!proc || !setid)
-		return;
 
 	old_euid = proc->euid;
 	old_egid = proc->egid;
@@ -1851,451 +1418,305 @@ static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 				(unsigned)proc->egid);
 }
 
-static void exec_fail_kill(process_t *proc, int code, const char *point)
+static void exec_file_release(struct exec_file *file)
 {
-	exec_commit_ctx.fail_point = point;
-	exec_commit_emit(point ? point : "exec_fail_kill", (int64_t)code, proc,
-	                 "EXEC_LOADER_FAIL");
-	process_exit(code);
+	kfree(file->path);
+	kfree(file->data);
+	memset(file, 0, sizeof(*file));
 }
 
-static int exec_replace_current_depth(const char *path, char *const argv[],
-                                      char *const envp[], int shebang_depth,
-                                      char *name);
-
-int exec_replace_current(char *path, char *const argv[], char *const envp[])
+/* Open @path once and take all exec needs of it: name, bytes and IDs. */
+static int exec_file_read(const char *path, struct exec_file *file,
+			  struct exec_setid *setid)
 {
-    return exec_replace_current_depth(path, argv, envp, 0, path);
+	struct vfs_file *f;
+	void *data = NULL;
+	int ret = vfs_open_exec(path, &f);
+
+	if (ret != 0)
+		return ret;
+	ret = vfs_read_all(f, &data, &file->size);
+	if (ret == 0)
+	{
+		file->data = data;
+		file->path = exec_strdup_kern(f->path);
+		if (!file->path)
+			ret = -ENOMEM;
+		if (setid)
+			exec_setid_collect(f, setid);
+	}
+	vfs_close(f);
+	if (ret != 0)
+		exec_file_release(file);
+	return ret;
+}
+
+/* The same of a file the program names: from the caller's root and cwd. */
+static int exec_file_read_named(const char *name, struct exec_file *file,
+				struct exec_setid *setid)
+{
+	char *path __free(kfree) = kmalloc(IR0_VFS_PATH_MAX);
+	int ret;
+
+	if (!path)
+		return -ENOMEM;
+	ret = ir0_resolve_kpath_at(NULL, name, path, IR0_VFS_PATH_MAX);
+	return ret != 0 ? ret : exec_file_read(path, file, setid);
+}
+
+static void exec_program_release(struct exec_program *prog)
+{
+	exec_file_release(&prog->main);
+	exec_file_release(&prog->interp);
+	exec_release_string_vector(prog->argv);
+	kfree(prog->argv);
+	prog->argv = NULL;
 }
 
 /*
- * @name is the caller's heap name (exec_replace_current()); @path is it,
- * or a script's interpreter at @shebang_depth > 0.
+ * prog->main holds a script: read its interpreter in its place and put the
+ * interpreter, its argument and @name in front of the arguments. *@name is a
+ * heap string, replaced by the interpreter's.
  */
-static int exec_replace_current_depth(const char *path, char *const argv[],
-                                      char *const envp[], int shebang_depth,
-                                      char *name)
+static int exec_script_step(struct exec_program *prog, char **name,
+			    char *const argv[])
 {
-    process_t *proc = process_get_current();
-    void *file_data = NULL;
-    size_t file_size = 0;
-    elf64_header_t *header;
-    uint64_t at_phdr;
-    uint64_t at_base;
-    uint64_t user_ip;
-    size_t total_frames_before = 0;
-    size_t used_frames_before = 0;
-    size_t total_frames_after = 0;
-    size_t used_frames_after = 0;
-    struct exec_setid setid;
-    int map_rc;
+	char interp[EXEC_SHEBANG_LINE_MAX + 1];
+	char iarg[EXEC_SHEBANG_LINE_MAX + 1];
+	char **next;
+	char *next_name;
+	int ret = exec_parse_shebang_line(prog->main.data, prog->main.size,
+					  interp, sizeof(interp), iarg,
+					  sizeof(iarg));
 
-    if (!proc || proc->mode != USER_MODE || !path)
-    {
-        exec_commit_emit("return-entry-invalid", -1, proc,
-                         "EXEC_ABORT_BEFORE_COMMIT");
-        return -1;
-    }
-
-    memset(&exec_commit_ctx, 0, sizeof(exec_commit_ctx));
-    exec_commit_ctx.mm_entry = (uint64_t)(uintptr_t)process_pgd(proc);
-    exec_commit_ctx.task_root_entry = process_mm_root(proc);
-    exec_commit_ctx.active_root_entry = paging_current_address_space();
-
-    paging_ir0_mm_checkpoint("exec-before", (int32_t)proc->task.pid);
-    pmm_stats(&total_frames_before, &used_frames_before, NULL);
-
-    klog_debug_fmt("ELF", "exec_replace_current: %s", path);
-
-    if (argv)
-    {
-        int ai;
-
-        klog_debug_fmt("EXEC", "[EXEC_AUDIT][LOADER] path=%s argv=", path ? path : "(null)");
-        for (ai = 0; ai < 4 && argv[ai]; ai++)
-        {
-            if (ai > 0)
-                klog_debug_fmt("KERN", ",%s", argv[ai]);
-            else
-                klog_debug_fmt("KERN", "%s", argv[ai]);
-        }
-    }
-
-    {
-        int may = exec_may_open(proc, path);
-
-        if (may != 0)
-        {
-            exec_commit_emit("return-may-open", may, proc,
-                             "EXEC_ABORT_BEFORE_COMMIT");
-            return may;
-        }
-    }
-
-    /*
-     * Image read is the largest single kernel allocation in the system (the
-     * whole binary; ~1.8 MiB for a large multi-call binary), so it is the
-     * first thing to fail when the heap fragments. That failure mode shipped undetected
-     * once already — exec started returning -ENOMEM after a few hundred
-     * spawns — because nothing exercised this branch.
-     */
-    if (KTM_FAULT_HIT("exec.read_file"))
-    {
-        exec_commit_emit("return-read-fault", -ENOMEM, proc,
-                         "EXEC_ABORT_BEFORE_COMMIT");
-        return -ENOMEM;
-    }
-
-    vfs_exec_audit_begin(path);
-    {
-        int vfs_ret = vfs_read_file(path, &file_data, &file_size);
-        const char *vfs_class;
-
-        vfs_exec_audit_end();
-        vfs_class = exec_audit_classify_vfs(vfs_ret, file_size, file_data, path);
-        if (vfs_ret != 0 || !file_data)
-        {
-            klog_debug_fmt("EXEC", "CLASSIFY %s vfs_ret=%llx", vfs_class ? vfs_class : "EXEC_VFS_READ_ERR", (unsigned long long)((uint64_t)(int64_t)vfs_ret));
-            klog_debug_fmt("EXEC", "[EXEC_ONLY][LOADER] vfs_read_fail path=%s errno=%llx", path ? path : "(null)", (unsigned long long)((uint64_t)(int64_t)vfs_ret));
-            exec_commit_emit("return-vfs_read_fail", (int64_t)vfs_ret, proc,
-                             vfs_class ? vfs_class : "EXEC_ABORT_BEFORE_COMMIT");
-            /* An empty image reads no data: Linux finds no binfmt (ENOEXEC). */
-            return vfs_ret < 0 ? vfs_ret : -ENOEXEC;
-        }
-    }
-
-    exec_audit_emit_elf_header((const uint8_t *)file_data, file_size);
-    if (!exec_buffer_is_elf(file_data, file_size))
-    {
-        char interp[256];
-        char iarg[128];
-        int sh_rc;
-
-        sh_rc = exec_parse_shebang_line(file_data, file_size, interp,
-                                        sizeof(interp), iarg, sizeof(iarg));
-        kfree(file_data);
-        file_data = NULL;
-
-        if (sh_rc == 0)
-        {
-            exec_commit_emit("return-validate_elf_fail", -ENOEXEC, proc,
-                             "EXEC_ENOEXEC");
-            return -ENOEXEC;
-        }
-        if (sh_rc < 0)
-        {
-            exec_commit_emit("return-validate_elf_fail", sh_rc, proc,
-                             "EXEC_SHEBANG_BAD");
-            return sh_rc;
-        }
-        if (shebang_depth >= EXEC_SHEBANG_MAX_DEPTH)
-        {
-            exec_commit_emit("return-validate_elf_fail", -ENOEXEC, proc,
-                             "EXEC_SHEBANG_DEPTH");
-            return -ENOEXEC;
-        }
-        sh_rc = exec_may_open(proc, interp);
-        if (sh_rc != 0)
-        {
-            exec_commit_emit("return-may-open", sh_rc, proc,
-                             "EXEC_ABORT_BEFORE_COMMIT");
-            return sh_rc;
-        }
-        {
-            char **new_argv = exec_build_shebang_argv(interp,
-                                                      iarg[0] ? iarg : NULL,
-                                                      path, argv);
-            int rc;
-
-            if (!new_argv)
-            {
-                exec_commit_emit("return-read-fault", -ENOMEM, proc,
-                                 "EXEC_ABORT_BEFORE_COMMIT");
-                return -ENOMEM;
-            }
-            rc = exec_replace_current_depth(interp, new_argv, envp,
-                                            shebang_depth + 1, name);
-            exec_release_string_vector(new_argv);
-            kfree(new_argv);
-            return rc;
-        }
-    }
-    {
-        const char *elf_class =
-            exec_audit_classify_elf((elf64_header_t *)file_data, file_size);
-
-        if (elf_class)
-        {
-            klog_debug_fmt("EXEC", "CLASSIFY %s", elf_class);
-            kfree(file_data);
-            exec_commit_emit("return-validate_elf_fail", -ENOEXEC, proc,
-                             elf_class);
-            return -ENOEXEC;
-        }
-    }
-
-    if (!validate_elf_header((elf64_header_t *)file_data, file_size))
-    {
-        kfree(file_data);
-        exec_commit_emit("return-validate_elf_fail", -ENOEXEC, proc,
-                         "EXEC_ELF_MAGIC_BAD");
-        return -ENOEXEC;
-    }
-
-    header = (elf64_header_t *)file_data;
-    {
-        char ipath[IR0_ELF_INTERP_PATH_MAX + 1];
-        int ipr;
-
-        /*
-         * Return before the old image is unmapped. After that point
-         * exec_fail_kill() does not give execve an errno.
-         */
-        ipr = elf_interp_on_fs((const uint8_t *)file_data, file_size,
-                               ipath, sizeof(ipath));
-        if (ipr == -ENOENT)
-        {
-            kfree(file_data);
-            exec_commit_emit("return-interp-enoent", -ENOENT, proc,
-                             "EXEC_INTERP_ENOENT");
-            return -ENOENT;
-        }
-    }
-    at_phdr = elf_compute_at_phdr(header, (uint8_t *)file_data) +
-              elf_main_bias(header);
-    at_base = elf_compute_load_base(header, (uint8_t *)file_data) +
-              elf_main_bias(header);
-
-    /* Decided on the old image; committed below, past the point of no return. */
-    exec_setid_collect(proc, path, &setid);
-
-    /*
-     * /proc/<pid>/exe names the image that runs, a script's interpreter
-     * included; the copy is the last allocation that may fail.
-     */
-    char *exe_name = name;
-
-    if (shebang_depth > 0)
-    {
-        exe_name = kmalloc(strlen(path) + 1);
-        if (!exe_name)
-        {
-            kfree(file_data);
-            exec_commit_emit("return-exe-name", -ENOMEM, proc,
-                             "EXEC_ABORT_BEFORE_COMMIT");
-            return -ENOMEM;
-        }
-        memcpy(exe_name, path, strlen(path) + 1);
-    }
-
-    /* Linux begin_new_exec(): the image replaces the process, not a thread. */
-    {
-        int threads_rc = de_thread(proc);
-
-        if (threads_rc < 0)
-        {
-            if (exe_name != name)
-                kfree(exe_name);
-            kfree(file_data);
-            return threads_rc;
-        }
-    }
-
-    if (proc->mm && mm_users(proc->mm) > 1)
-    {
-        int detach_rc = exec_detach_shared_mm(proc);
-
-        if (detach_rc < 0)
-        {
-            if (exe_name != name)
-                kfree(exe_name);
-            kfree(file_data);
-            exec_commit_emit("return-shared-mm", detach_rc, proc,
-                             "EXEC_MM_SHARED");
-            return detach_rc;
-        }
-    }
-
-    /*
-     * Linux execve does not keep a shared handler or descriptor table.
-     * Fail before the old image is destroyed so the other task keeps both.
-     */
-    {
-        int sighand_rc = process_signals_unshare(proc);
-
-        if (sighand_rc == 0)
-            sighand_rc = unshare_files(proc);
-
-        if (sighand_rc < 0)
-        {
-            if (exe_name != name)
-                kfree(exe_name);
-            kfree(file_data);
-            exec_commit_emit("return-sighand", sighand_rc, proc,
-                             "EXEC_SIGHAND");
-            return sighand_rc;
-        }
-    }
-
-    do_close_on_exec(proc->files);
-
-    /*
-     * Old image is still mapped. Drop this task's shm attaches before
-     * the address space is discarded. A failed exec returns above this.
-     */
-    sysv_shm_detach_process(proc);
-    /* A reader of /proc on another CPU may have a reference to this mm. */
-    mmap_write_lock(proc->mm);
-
-    {
-        size_t used_after_unmap = 0;
-
-        process_unmap_user_address_space(proc);
-        pmm_stats(NULL, &used_after_unmap, NULL);
-        exec_commit_ctx.unmapped = 1;
-    }
-
-    /* Past the point of no return: the task owns the new name. */
-    process_exe_path_replace(proc, exe_name);
-    if (exe_name != name)
-        kfree(name);
-
-    {
-        unsigned freed = 0;
-
-        while (process_mmap_list(proc))
-        {
-            struct mmap_region *next = process_mmap_list(proc)->next;
-
-            kfree(process_mmap_list(proc));
-            process_mm_set_mmap_list(proc, next);
-            freed++;
-        }
-        klog_debug_fmt("EXEC", "vma teardown pid=%x freed=%x",
-                       (unsigned)((uint32_t)proc->task.pid), freed);
-    }
-
-    process_set_heap_start(proc, 0);
-    process_set_heap_end(proc, 0);
-    /*
-     * Linux clears TLS across execve. Stale tls_base from the pre-exec image
-     * (or fork parent) must not be restored on the next context switch —
-     * that leaves TLS pointing at unmapped VA while the libc still expects
-     * to install a new base during CRT startup (x86: arch_prctl; ARM: TPIDR).
-     */
-    process_tls_set(proc, 0);
-    /*
-     * Hardware TLS is per-CPU. Only clobber it when this image is the one
-     * currently running — otherwise a concurrent parent keeps a live FS/TPIDR
-     * while the child's process_t already says 0.
-     */
-    if (proc == process_get_current())
-	    set_tls(0);
-    /* Linux flush_thread(): the new image starts with clean FP/SIMD state. */
-    fpu_flush_thread(&proc->task);
-    process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
-			     USER_STACK_SIZE);
-
-    map_rc = map_user_region_in_directory(process_pgd(proc),
-                                      process_stack_start(proc),
-                                      process_stack_size(proc), PAGE_RW);
-    mmap_write_unlock(proc->mm);
-    if (map_rc != 0)
-    {
-        kfree(file_data);
-        exec_fail_kill(proc, 127, "map_stack_fail");
-    }
-
-    user_ip = elf_main_entry(header);
-    if (elf_load_image_and_interp(header, (uint8_t *)file_data, file_size, proc,
-                                 &at_base, &user_ip) != 0)
-    {
-        kfree(file_data);
-        exec_fail_kill(proc, 127, "elf_load_segments_fail");
-    }
-
-    {
-	uint64_t brk0 = elf_compute_initial_brk(header, (uint8_t *)file_data);
-
-	if (brk0 != 0)
-		brk0 += elf_main_bias(header);
-
-	if (brk0 != 0)
+	if (ret <= 0)
+		return ret < 0 ? ret : -ENOEXEC;
+	next = exec_build_shebang_argv(interp, iarg[0] ? iarg : NULL, *name,
+				       prog->argv ? prog->argv : argv);
+	next_name = exec_strdup_kern(interp);
+	exec_release_string_vector(prog->argv);
+	kfree(prog->argv);
+	prog->argv = next;
+	if (!next || !next_name)
 	{
-		process_set_heap_start(proc, brk0);
-		process_set_heap_end(proc, brk0);
+		kfree(next_name);
+		return -ENOMEM;
 	}
-    }
-    exec_commit_ctx.segments_loaded = 1;
+	kfree(*name);
+	*name = next_name;
+	exec_file_release(&prog->main);
+	return exec_file_read_named(interp, &prog->main, &prog->setid);
+}
 
-    /* Old image is gone: raise credentials before auxv (AT_SECURE/AT_EUID). */
-    exec_setid_commit(proc, &setid);
-    exec_set_comm(proc, path, argv);
-    /* Linux clears PF_FORKNOEXEC here: setpgid(2) now refuses it. */
-    proc->did_exec = 1;
+static int exec_load_interp(struct exec_program *prog)
+{
+	char path[IR0_ELF_INTERP_PATH_MAX + 1];
+	int ret = ir0_elf64_read_interp_path(prog->main.data, prog->main.size,
+					     path, sizeof(path));
 
-    task_set_ip(&proc->task, elf_main_entry(header));
-    exec_commit_ctx.entry_ip = elf_main_entry(header);
-    task_set_user_segments(&proc->task);
-    task_set_flags(&proc->task, task_initial_user_status());
+	if (ret != 0)
+		return ret > 0 ? 0 : -ENOEXEC;
+	ret = exec_file_read_named(path, &prog->interp, NULL);
+	if (ret == 0 &&
+	    !validate_elf_header((elf64_header_t *)prog->interp.data,
+				 prog->interp.size))
+		ret = -ELIBBAD;
+	return ret;
+}
 
-    /*
-     * Past the point of no return: the old image is already gone, so this
-     * exercises the kill path rather than a rollback. What must hold is that
-     * the dead process leaves no frames, no VMAs and no fd behind.
-     */
-    if (KTM_FAULT_HIT("exec.setup_stack") ||
-        elf_setup_stack(proc, argv, envp, header, at_phdr, at_base,
-                        "exec_replace_current", path) != 0)
-    {
-        kfree(file_data);
-        exec_fail_kill(proc, 127, "elf_setup_stack_fail");
-    }
-    task_set_ip(&proc->task, user_ip);
-    exec_commit_ctx.stack_ready = 1;
-    exec_commit_ctx.task_ip_final = task_get_ip(&proc->task);
-    exec_commit_ctx.task_sp_final = task_get_sp(&proc->task);
-    elf_trace_entry_stack_layout(proc, header, at_phdr, at_base, "after-setup-stack");
+/*
+ * Read the program at @path, which the caller named @filename: scripts are
+ * followed to their interpreter. Every error an execve(2) returns over its
+ * files is found here. exec_program_release() frees @prog either way.
+ */
+static int exec_program_load(struct exec_program *prog, const char *path,
+			     const char *filename, char *const argv[])
+{
+	elf64_header_t *header;
+	char *name;
+	int depth;
+	int ret;
 
-    kfree(file_data);
-    pmm_stats(&total_frames_after, &used_frames_after, NULL);
-    paging_ir0_mm_checkpoint("exec-after", (int32_t)proc->task.pid);
+	memset(prog, 0, sizeof(*prog));
+	/*
+	 * The image is the largest single kernel allocation there is, so the
+	 * first one to fail when the heap fragments.
+	 */
+	if (KTM_FAULT_HIT("exec.read_file"))
+		return -ENOMEM;
+	name = exec_strdup_kern(filename);
+	if (!name)
+		return -ENOMEM;
+	ret = exec_file_read(path, &prog->main, &prog->setid);
+	for (depth = 0; ret == 0 && !exec_buffer_is_elf(prog->main.data,
+							prog->main.size);
+	     depth++)
+		ret = depth < EXEC_SHEBANG_MAX_DEPTH ?
+			exec_script_step(prog, &name, argv) : -ELOOP;
+	kfree(name);
+	if (ret != 0)
+		return ret;
+	header = (elf64_header_t *)prog->main.data;
+	if (!validate_elf_header(header, prog->main.size))
+		return -ENOEXEC;
+	prog->entry = elf_main_entry(header);
+	prog->at_phdr = elf_compute_at_phdr(header, prog->main.data) +
+			elf_main_bias(header);
+	prog->at_base = elf_compute_load_base(header, prog->main.data) +
+			elf_main_bias(header);
+	return exec_load_interp(prog);
+}
 
-    klog_debug_fmt("ELF", "exec_replace success PID %x", (unsigned)((uint32_t)proc->task.pid));
-    klog_debug_fmt("ELF", "exec root active=%llx task_root=%llx mm_root=%llx", (unsigned long long)paging_current_address_space(), (unsigned long long)(process_mm_root(proc)), (unsigned long long)((uint64_t)(uintptr_t)process_pgd(proc)));
-    /*
-     * Linux clears pending catchable signals across execve. IR0 had
-     * signals_reset_on_exec() but never called it — fork PF leftovers
-     * (SIGSEGV pending) then made accept/poll return -EINTR immediately.
-     */
-    signals_reset_on_exec(proc);
-    elf_trace_argv_contract(proc, path, "before-iret");
-    elf_trace_entry_stack_layout(proc, header, at_phdr, at_base, "before-userswitch");
+/* Map @prog and build its stack: the task is ready for its first instruction. */
+static int exec_program_setup(process_t *proc, struct exec_program *prog,
+			      const char *filename, char *const argv[],
+			      char *const envp[])
+{
+	elf64_header_t *header = (elf64_header_t *)prog->main.data;
+	int ret = elf_map_program(proc, prog);
 
-    /*
-     * Point of no return. switch_to_user() never comes back, so the caller's
-     * own cleanup after exec_replace_current() only runs when exec fails: on
-     * success every argv/envp copy leaked. Each was a few hundred bytes, five
-     * or so per execve, scattered across the heap — after ~277 execs the
-     * 24 MiB heap was 90% free but its largest hole was under 2 MiB and exec
-     * itself started failing with -ENOMEM. The strings have already been
-     * written to the new user stack here. Linux frees the bprm the same way
-     * before entering the image (fs/exec.c).
-     */
-    exec_release_string_vector(argv);
-    exec_release_string_vector(envp);
-    /* The vectors themselves are heap arrays too (sys_exec(), shebang). */
-    kfree((void *)(uintptr_t)argv);
-    kfree((void *)(uintptr_t)envp);
+	if (ret != 0)
+		return ret;
+	/* AT_ENTRY is the program's even when its interpreter runs first. */
+	task_set_ip(&proc->task, elf_main_entry(header));
+	ret = elf_setup_stack(proc, prog->argv ? prog->argv : argv, envp,
+			      header, prog->at_phdr, prog->at_base, filename);
+	task_set_ip(&proc->task, prog->entry);
+	return ret;
+}
 
-    exec_commit_emit("before-userswitch", 0, proc, "EXEC_COMMIT_OK");
-    /*
-     * Belt: switch_to_user() activates the current mm root. After vfork
-     * detach, keep the hardware root aligned before the first user entry.
-     */
-    if (proc == process_get_current() && process_mm_root(proc))
-	    paging_activate_address_space((uintptr_t)process_mm_root(proc));
-    switch_to_user((uintptr_t)task_get_ip(&proc->task), (uintptr_t)task_get_sp(&proc->task));
-    exec_commit_emit("return-after-userswitch", -1, proc, "EXEC_COMMIT_RETURNED");
-    return -1;
+/**
+ * kexecve - Run the program @path in a new process
+ *
+ * Returns its PID or -errno; @argv and @envp may be NULL.
+ */
+int kexecve(const char *path, char *const argv[], char *const envp[])
+{
+	struct exec_program prog;
+	process_t *process = NULL;
+	int ret = exec_program_load(&prog, path, path, argv);
+
+	if (ret == 0)
+	{
+		process = elf_create_process((elf64_header_t *)prog.main.data,
+					     path);
+		if (!process)
+			ret = -ENOMEM;
+	}
+	if (ret == 0)
+		ret = process_set_exe_path(process, prog.main.path);
+	if (ret == 0)
+		ret = exec_program_setup(process, &prog, path, argv, envp);
+	exec_program_release(&prog);
+	if (ret != 0)
+	{
+		klog_error_fmt("ELF", "kexecve %s: error %d", path, ret);
+		if (process)
+		{
+			/* It never started: nothing else refers to it. */
+			(void)process_remove_from_list(process);
+			process_destroy(process);
+			kfree(process);
+		}
+		return ret;
+	}
+	wake_up_new_task(process);
+	return process->task.pid;
+}
+
+/*
+ * Nothing of the caller is shared any more when this returns 0 (Linux
+ * begin_new_exec()): no other thread, its own mm, handlers and descriptors.
+ */
+static int exec_unshare(process_t *proc)
+{
+	int ret = de_thread(proc);
+
+	if (ret == 0 && mm_users(proc->mm) > 1)
+		ret = exec_detach_shared_mm(proc);
+	if (ret == 0)
+		ret = process_signals_unshare(proc);
+	if (ret == 0)
+		ret = unshare_files(proc);
+	return ret;
+}
+
+/* Empty the address space: no mapping, no heap, a fresh stack. */
+static int exec_flush_mm(process_t *proc)
+{
+	struct mmap_region *region;
+	int ret;
+
+	sysv_shm_detach_process(proc);
+	/* A reader of /proc on another CPU may have a reference to this mm. */
+	mmap_write_lock(proc->mm);
+	process_unmap_user_address_space(proc);
+	while ((region = process_mmap_list(proc)) != NULL)
+	{
+		process_mm_set_mmap_list(proc, region->next);
+		kfree(region);
+	}
+	process_set_heap_start(proc, 0);
+	process_set_heap_end(proc, 0);
+	process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
+				 USER_STACK_SIZE);
+	ret = map_user_region_in_directory(process_pgd(proc),
+					   process_stack_start(proc),
+					   process_stack_size(proc), PAGE_RW);
+	mmap_write_unlock(proc->mm);
+	return ret;
+}
+
+/* What a new image does not inherit (Linux flush_thread() and friends). */
+static void exec_flush_thread(process_t *proc)
+{
+	process_tls_set(proc, 0);
+	set_tls(0);
+	fpu_flush_thread(&proc->task);
+	task_set_user_segments(&proc->task);
+	task_set_flags(&proc->task, task_initial_user_status());
+	signals_reset_on_exec(proc);
+}
+
+int exec_replace_current(const char *path, const char *filename,
+			 char *const argv[], char *const envp[])
+{
+	process_t *proc = process_get_current();
+	struct exec_program prog;
+	uint64_t brk;
+	int ret = exec_program_load(&prog, path, filename, argv);
+
+	if (ret == 0)
+		ret = exec_unshare(proc);
+	if (ret != 0)
+	{
+		exec_program_release(&prog);
+		return ret;
+	}
+
+	/* The point of no return: a failure from here ends the task. */
+	do_close_on_exec(proc->files);
+	process_exe_path_replace(proc, prog.main.path);
+	prog.main.path = NULL;
+	ret = exec_flush_mm(proc);
+	exec_flush_thread(proc);
+	if (ret == 0)
+	{
+		brk = elf_compute_initial_brk((elf64_header_t *)prog.main.data,
+					      prog.main.data);
+		if (brk != 0)
+			brk += elf_main_bias((elf64_header_t *)prog.main.data);
+		process_set_heap_start(proc, brk);
+		process_set_heap_end(proc, brk);
+		/* Before the stack: AT_EUID and AT_SECURE say what it runs as. */
+		exec_setid_commit(proc, &prog.setid);
+		exec_set_comm(proc, filename);
+		/* Linux clears PF_FORKNOEXEC here: setpgid(2) refuses it now. */
+		proc->did_exec = 1;
+		ret = exec_program_setup(proc, &prog, filename, argv, envp);
+	}
+	if (KTM_FAULT_HIT("exec.setup_stack"))
+		ret = -ENOMEM;
+	exec_program_release(&prog);
+	return ret == 0 ? 0 : 1;
 }

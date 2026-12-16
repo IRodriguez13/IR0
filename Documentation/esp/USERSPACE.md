@@ -124,7 +124,7 @@ No adjuntes un **`x86_64`** `disk.img` a un boot ARM64.
 
 `execve` / `exec_replace_current` en `fs/binfmt_elf.c` reconocen una línea
 `#!` antes de validar ELF: ruta del intérprete, argumento opcional y luego la
-ruta del script agregada a `argv`. La recursión está limitada a 4; archivos no
+ruta del script agregada a `argv`. Como en Linux, el sexto intérprete de una cadena es `-ELOOP`; archivos no
 ELF sin shebang válido devuelven `-ENOEXEC`.
 
 ### Login / getty

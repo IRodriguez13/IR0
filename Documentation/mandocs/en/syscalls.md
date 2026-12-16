@@ -126,7 +126,7 @@ Canonical contract: [`Documentation/uaccess.md`](../../uaccess.md).
 
 ## 9. Debugging tips
 
-Tags: `[FASE50C][OPEN]`, `[EXEC_AUDIT]`, flag translation logs from `ir0_open_flags_log_translation`.
+Tags: `[FASE50C][OPEN]`, flag translation logs from `ir0_open_flags_log_translation`.
 
 - `-ENOSYS`: check `init_syscall_table` wiring vs musl `__NR_*`.
 - `-EFAULT`: copy_user range or unmapped user page.

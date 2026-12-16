@@ -87,7 +87,7 @@ PML4s for user processes.
 |----------|---------------|
 | Boot | Identity map in `boot_x64.asm`; PMM init range from `kmain` |
 | Process | `page_directory`, `mmap_list`, `owns_page_directory` |
-| VFS | ELF `vfs_read_file`; mmap file-backed I/O |
+| VFS | ELF `vfs_open_exec` / `vfs_read_all`; mmap file-backed I/O |
 | Devfs | Framebuffer mmap via fb0 device id |
 | Syscalls | brk/mmap/mprotect/munmap |
 

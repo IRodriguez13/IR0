@@ -17,11 +17,12 @@ struct process;
 
 int kexecve(const char *path, char *const argv[], char *const envp[]);
 /*
- * Replace the calling task's image with the file @path names. @path is a
- * heap name the loader takes over (Linux bprm->filename): it becomes the
- * task's /proc/<pid>/exe on success; a failed exec leaves it to the caller.
+ * Replace the calling task's image with the file at @path, which the caller
+ * named @filename. 0: the new image is ready to enter. -errno: the old one is
+ * intact. 1: it is gone and the new one cannot run, so the task must end.
  */
-int exec_replace_current(char *path, char *const argv[], char *const envp[]);
+int exec_replace_current(const char *path, const char *filename,
+			 char *const argv[], char *const envp[]);
 int64_t sys_exec(const char *pathname, char *const argv[], char *const envp[]);
 int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],
 		     char *const envp[], int flags);

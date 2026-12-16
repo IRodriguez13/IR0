@@ -190,7 +190,7 @@ diagnóstico — aceptable en T0, no ideal a largo plazo.
 | Vecino | Interacción |
 |--------|-------------|
 | Syscalls | `fs/open_sys.c` y los archivos de cada dueño; dispatch en `kernel/entry/syscall_dispatch.c` |
-| MM | `kmalloc` para montajes y `vfs_file`; ELF usa `vfs_read_file` |
+| MM | `kmalloc` para montajes y `vfs_file`; ELF usa `vfs_open_exec` / `vfs_read_all` |
 | Proceso | `cwd` por proceso; tabla fd; contexto `/proc/[pid]/` |
 | Drivers | ops devfs → block, net, fb, input vía facades |
 | Config | `CONFIG_ENABLE_FS_*` (objetos y registro en `scripts/make/fs/`), `CONFIG_ROOT_*` |
@@ -244,7 +244,6 @@ Tags serial (grep en log):
 
 - `[ts] [INFO] [VFS] CLASSIFY VFS_FS_CONTRACT_ACTIVE` (`klog_info`)
 - `[ts] [INFO] [VFS] CLASSIFY VFS_LINUX_RAW_FLAGS_REJECTED`
-- `[EXEC_AUDIT][VFS]` — auditoría de carga ELF
 
 Introspección en runtime:
 

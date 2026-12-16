@@ -45,7 +45,7 @@ POSIX musl depende de fork/execve y wait4.
 **spawn / kexecve:**
 
 ```text
-  vfs_read_file(path) → validar ELF64
+  vfs_open_exec(path), vfs_read_all() → validar ELF64
        → spawn_user → nuevo PML4
        → elf_load_segments (map + copy bajo CR3 kernel)
        → elf_setup_stack (argc/argv/envp)
@@ -126,7 +126,6 @@ Ciclo de vida:
 
 ## 9. Consejos de depuración
 
-- `[EXEC_AUDIT][VFS]` durante carga ELF cuando auditoría activa.
 - wait4 sobre zombie: asegurar que parent hace reap o init adopta huérfanos.
 - Segfault tras exec: comprobar mapeo PT_LOAD y setup de pila.
 - Init musl: `make build-init-musl`, luego `make load-init`.

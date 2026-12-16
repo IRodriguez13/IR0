@@ -624,6 +624,8 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_EVENTFD2:
   case IR0_SYSCALL_EXIT:
   case IR0_SYSCALL_EXIT_GROUP:
+  case IR0_SYSCALL_EXECVE:
+  case IR0_SYSCALL_EXECVEAT:
   case IR0_SYSCALL_FACCESSAT:
   case IR0_SYSCALL_FACCESSAT2:
   case IR0_SYSCALL_FCHDIR:

@@ -20,7 +20,6 @@
 #include <config.h>
 #include <ir0/kmem.h>
 #include <ir0/cred.h>
-#include <ir0/exec_read_trace.h>
 #include <ir0/inode.h>
 #include <string.h>
 

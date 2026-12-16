@@ -34,8 +34,7 @@
  * wakes the queue. IRQs stay enabled so ATA PIO still uses its own
  * irq_save per command.
  *
- * Recursive: vfs_open -> vfs_truncate, vfs_utimens -> vfs_stat,
- * vfs_read_file -> ops->stat/read, same task.
+ * Recursive: vfs_open -> vfs_truncate, vfs_utimens -> vfs_stat, same task.
  *
  * Before the first task exists there is a single boot context, which is
  * the owner of any busy lock; contention without a current task means the

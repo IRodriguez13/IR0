@@ -127,7 +127,7 @@ Contrato canónico: [`Documentation/esp/uaccess.md`](../../esp/uaccess.md)
 
 ## 9. Consejos de depuración
 
-Tags: `[FASE50C][OPEN]`, `[EXEC_AUDIT]`, logs de traducción de flags desde `ir0_open_flags_log_translation`.
+Tags: `[FASE50C][OPEN]`, logs de traducción de flags desde `ir0_open_flags_log_translation`.
 
 - `-ENOSYS`: comprobar cableado `init_syscall_table` vs musl `__NR_*`.
 - `-EFAULT`: rango copy_user o página user no mapeada.

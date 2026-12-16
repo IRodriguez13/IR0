@@ -698,7 +698,6 @@ LIB_OBJS = \
     drivers/input/input.o \
     drivers/input/keymap.o \
     fs/utimens.o \
-    fs/exec_read_trace.o \
     fs/mount_prefix.o \
     block/blockdev.o \
     fs/elf64_image.o \

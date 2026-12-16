@@ -298,13 +298,14 @@ int vfs_permission(const char *path, int access,
  */
 int may_delete(const char *path, const stat_t *victim, bool isdir);
 
-/* Bulk read helper (ELF loader, etc.) */
-int vfs_read_file(const char *path, void **data, size_t *size);
+/*
+ * Open the program @path for execve(2) (Linux do_open_execat()): a regular
+ * file the caller may execute, else -EACCES. What it names is settled here,
+ * once; (*out)->path is the file itself, no symlink.
+ */
+int vfs_open_exec(const char *path, struct vfs_file **out);
+/* All of @f in a new heap block the caller frees; NULL when it is empty. */
+int vfs_read_all(struct vfs_file *f, void **data, size_t *size);
 
 /* Non-zero when the mount holding @path may raise privileges on exec. */
 int vfs_path_allows_setid(const char *path);
-
-/* Exec-loader observational audit (single-threaded). */
-void vfs_exec_audit_begin(const char *path);
-void vfs_exec_audit_end(void);
-int vfs_exec_audit_is_active(void);

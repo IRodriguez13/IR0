@@ -69,7 +69,7 @@ Criterio del mantenedor para todo el kernel. Complementa
   Linux): hoy `lib/strerror.c` con su header `<ir0/strerror.h>`.
   Lo multi-CPU vive en `smp/` (nivel superior); las tablas de fds y
   `struct file` en `fs/`; `execve(2)` y la carga de ELF también en `fs/`
-  (`exec.c`, `binfmt_elf.c`, `elf64_image.c`, `exec_read_trace.c`,
+  (`exec.c`, `binfmt_elf.c`, `elf64_image.c`,
   `exec_environ.c` y `exec_vdso.c`, decisión Q6; las páginas del vDSO de
   cada ISA siguen en `arch/<isa>/` detrás de `<ir0/vdso.h>`); `mm_struct` y el espacio de direcciones del proceso en `mm/`; los
   registros de drivers en `drivers/core/`.

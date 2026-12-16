@@ -440,3 +440,12 @@ current_process process_get_current()
 # reschedule request is the running task's need_resched.
 clock_request_sched_resched resched_curr(), or wake_up_process() for a wake
 clock_take_sched_resched_pending sched_take_resched()
+
+# exec opens its file once (Linux do_open_execat()); the exec audit never ran.
+vfs_read_file vfs_open_exec() and vfs_read_all()
+vfs_exec_audit_begin (nothing)
+vfs_exec_audit_end (nothing)
+vfs_exec_audit_is_active (nothing)
+exec_read_trace_vfs_read_file (nothing)
+exec_read_trace_device_read (nothing)
+process_sighand_note_ignore process_sighand_flush(); SIG_IGN is only in the handler table

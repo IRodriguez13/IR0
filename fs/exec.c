@@ -19,7 +19,6 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/vfs.h>
-#include "fs_syscalls_internal.h"
 #include <ir0/sysv_shm.h>
 #include <ir0/copy_user.h>
 #include <ir0/elf_loader.h>
@@ -31,7 +30,10 @@
 #include <ir0/path_user.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
+#include <ir0/context.h>
+#include <ir0/oops.h>
 #include <string.h>
+#include "fs_syscalls_internal.h"
 
 /*
  * Linux fs/exec.c copy_strings(): one string, NUL included, may be
@@ -178,35 +180,6 @@ int exec_detach_shared_mm(process_t *proc)
 	return 0;
 }
 
-/*
- * True for /proc/self/exe and for /proc/<pid>/exe naming the caller. Other
- * PIDs are deliberately not accepted: execing another process's image by
- * path is not what the standalone-shell re-exec needs, and honouring it here
- * would bypass the permission check that ran against the literal path.
- */
-static int exec_path_is_proc_self_exe(const char *path)
-{
-	const char *p;
-	pid_t pid = 0;
-
-	if (!path || strncmp(path, "/proc/", 6) != 0)
-		return 0;
-
-	p = path + 6;
-	if (strncmp(p, "self/exe", 8) == 0 && p[8] == '\0')
-		return 1;
-
-	if (*p < '0' || *p > '9')
-		return 0;
-	while (*p >= '0' && *p <= '9')
-		pid = pid * 10 + (*p++ - '0');
-
-	if (strncmp(p, "/exe", 4) != 0 || p[4] != '\0')
-		return 0;
-
-	return process_get_current() && pid == process_get_current()->tgid;
-}
-
 /* Length of the user string @u, or @max when it has no NUL within @max. */
 static long exec_strnlen_user(const char *u, long max)
 {
@@ -301,6 +274,9 @@ static long exec_count_user(char *const *uvec)
 	long max = EXEC_ARG_SPACE / (long)sizeof(char *);
 	long i;
 
+	/* Linux: a NULL vector is an empty one. */
+	if (!uvec)
+		return 0;
 	for (i = 0; i < max; i++)
 	{
 		const char *uptr;
@@ -358,196 +334,84 @@ static int exec_copy_strings(struct exec_args *args, char *const *uvec,
 }
 
 /*
- * Linux execve(2): envp == NULL → inherit the caller's environment.
- * IR0 stores the post-exec blob in saved_environ; rebuild a kernel vector.
+ * Run the file at @path, which the caller named @filename, with the argument
+ * vectors of user space (Linux: a NULL one is empty). Returns only on error.
  */
-static int exec_env_from_saved(const process_t *proc, struct exec_args *args)
+static int64_t do_execve(const char *path, const char *filename,
+			 char *const argv[], char *const envp[])
 {
-	const char *walk = proc->saved_environ;
-	size_t rem = walk ? proc->saved_environ_len : 0;
-	long count = 0;
-	size_t k;
-	int i;
-	int rc;
-
-	for (k = 0; k < rem; k++)
-	{
-		if (walk[k] == '\0')
-			count++;
-	}
-	rc = exec_vector_alloc(args, count, &args->envp);
-	if (rc < 0)
-		return rc;
-	for (i = 0; i < count && rem > 0; i++)
-	{
-		size_t len = 0;
-
-		while (len < rem && walk[len] != '\0')
-			len++;
-		if (len >= rem)
-			break;
-		if ((long)len >= EXEC_ARG_SPACE - args->used)
-			return -E2BIG;
-		args->envp[i] = exec_args_store(args, walk, (long)len, 0);
-		if (!args->envp[i])
-			return -ENOMEM;
-		walk += len + 1;
-		rem -= len + 1;
-	}
-	return i;
-}
-
-/* execve / execveat. */
-
-int64_t sys_exec(const char *pathname,
-		 char *const argv[],
-		 char *const envp[])
-{
-	if (!process_get_current() || !pathname)
-	{
-		return -EFAULT;
-	}
-
-	/*
-	 * Unix-style: resolve relative against cwd; absolute under chroot.
-	 * The name goes to the loader in a block sized to it, which the loader
-	 * keeps as /proc/<pid>/exe: a successful exec never returns here.
-	 */
-	char *resolved = kmalloc(IR0_VFS_PATH_MAX);
-	const char *src;
-	char *name;
-	int path_rc;
-
-	if (!resolved)
-		return -ENOMEM;
-	path_rc = ir0_resolve_user_path(pathname, resolved, IR0_VFS_PATH_MAX);
-	if (path_rc != 0)
-	{
-		kfree(resolved);
-		return path_rc;
-	}
-	src = resolved;
-
-	/*
-	 * /proc/<pid>/exe is a symlink in Linux, resolved by the path walk before
-	 * the binary is ever opened. The ELF loader only reads through
-	 * vfs_read_file, so the substitution happens here instead — the one
-	 * place that still knows it is handling a path.
-	 * execve("/proc/self/exe") runs the caller's own image again (proc(5)).
-	 */
-	if (exec_path_is_proc_self_exe(resolved))
-	{
-		if (!process_get_current()->exe_path)
-		{
-			kfree(resolved);
-			return -ENOENT;
-		}
-		src = process_get_current()->exe_path;
-	}
-	name = kmalloc(strlen(src) + 1);
-	if (name)
-		memcpy(name, src, strlen(src) + 1);
-	kfree(resolved);
-	if (!name)
-		return -ENOMEM;
-
-
+	process_t *p = process_get_current();
 	struct exec_args args;
-	int64_t result;
+	int64_t ret;
 
 	memset(&args, 0, sizeof(args));
-	result = argv ? exec_copy_strings(&args, argv, &args.argv) : 0;
-	if (result >= 0)
-		result = envp ? exec_copy_strings(&args, envp, &args.envp) :
-				exec_env_from_saved(process_get_current(), &args);
-	if (result < 0)
-	{
-		exec_args_release(&args);
-		kfree(name);
-		return result;
-	}
-
-	if (process_get_current()->mode == USER_MODE)
+	ret = exec_copy_strings(&args, argv, &args.argv);
+	if (ret >= 0)
+		ret = exec_copy_strings(&args, envp, &args.envp);
+	if (ret >= 0)
 	{
 		KTM_CHECKPOINT(KTM_CP_PROCESS_EXEC);
-		result = exec_replace_current(name, argv ? args.argv : NULL,
-					      args.envp);
+		ret = exec_replace_current(path, filename, args.argv, args.envp);
 	}
-	else
-	{
-		result = kexecve(name, argv ? args.argv : NULL, args.envp);
-	}
-	/*
-	 * A successful exec_replace_current() does not return: the loader freed
-	 * the strings and the task keeps @name. Anything that returns here left
-	 * them to us.
-	 */
 	exec_args_release(&args);
+	if (ret < 0 && ret != -ENOENT)
+		klog_notice_fmt("EXEC", "exec refused pid=%d err=%d path=%s\n",
+				(int)p->task.pid, (int)-ret, path);
+	return ret;
+}
 
+/* Enter the image do_execve() made, or end the task when it has none. */
+static void exec_enter(int64_t ret) __attribute__((noreturn));
+static void exec_enter(int64_t ret)
+{
+	process_t *p = process_get_current();
 
-	/*
-	 * A refused exec used to return to ring 3 with nothing in the log, so a
-	 * child that failed here was indistinguishable from one whose program
-	 * exited 127 on its own. Record the errno.
-	 */
-	if (result < 0)
-	{
-		size_t heap_total = 0, heap_used = 0, heap_allocs = 0;
-
-		/*
-		 * Heap census on refusal: exec loads the whole image with
-		 * kmalloc(), so -ENOMEM means either the heap is genuinely full
-		 * (a leak) or no contiguous block that size is left (fragmentation).
-		 * The used figure separates the two.
-		 */
-		ir0_mm_alloc_stats(&heap_total, &heap_used, &heap_allocs);
-
-		/* -ENOENT is the shell walking PATH; only real refusals are notable. */
-		if (result == -ENOENT)
-			klog_debug_fmt("EXEC", "exec enoent pid=%x\n",
-				       (unsigned)((uint32_t)process_get_current()->task.pid));
-		else
-			klog_notice_fmt("EXEC", "exec refused pid=%x err=%x path=%s heap_used=%x heap_total=%x\n",
-					(unsigned)((uint32_t)process_get_current()->task.pid),
-					(unsigned)(-result),
-					name,
-					(unsigned)heap_used,
-					(unsigned)heap_total);
-	}
-
-	kfree(name);
-	return result;
+	if (ret != 0)
+		signal_exit_current(SIGSEGV);
+	exit_if_killed();
+	paging_activate_address_space((uintptr_t)process_mm_root(p));
+	switch_to_user((uintptr_t)task_get_ip(&p->task),
+		       (uintptr_t)task_get_sp(&p->task));
+	panic("exec: switch_to_user returned");
 }
 
 int64_t sys_execveat(int dirfd, const char *pathname, char *const argv[],
 		     char *const envp[], int flags)
 {
-	char *name;
-	char first;
+	char *filename;
+	char *path;
 	int64_t ret;
 
-	if (!process_get_current() || !pathname)
-		return -EFAULT;
 	if (flags & ~IR0_AT_EMPTY_PATH)
 		return -EINVAL;
-	if (copy_from_user(&first, pathname, sizeof(first)) != 0)
-		return -EFAULT;
-
-	if (first != '\0')
-	{
-		if (dirfd != IR0_AT_FDCWD)
-			return -EOPNOTSUPP;
-		return sys_exec(pathname, argv, envp);
-	}
-	if (!(flags & IR0_AT_EMPTY_PATH))
-		return -ENOENT;
-	/* A copy: exec may replace the table @dirfd is in. */
-	name = kmalloc(VFS_PATH_MAX);
-	if (!name)
-		return -ENOMEM;
-	ret = fs_resolve_at_empty(dirfd, name, VFS_PATH_MAX);
+	filename = kmalloc(IR0_VFS_PATH_MAX);
+	path = kmalloc(IR0_VFS_PATH_MAX);
+	ret = filename && path ? 0 : -ENOMEM;
 	if (ret == 0)
-		ret = sys_exec(name, argv, envp);
-	kfree(name);
+		ret = copy_path_from_user(filename, pathname, IR0_PATH_MAX);
+	if (ret >= 0 && filename[0] == '\0')
+	{
+		/* fexecve(3): the file @dirfd is. */
+		ret = flags & IR0_AT_EMPTY_PATH ?
+			fs_resolve_at_empty(dirfd, path, IR0_VFS_PATH_MAX) :
+			-ENOENT;
+		snprintf(filename, IR0_VFS_PATH_MAX, "/dev/fd/%d", dirfd);
+	}
+	else if (ret >= 0)
+	{
+		ret = ir0_resolve_path_at(dirfd, pathname, path,
+					  IR0_VFS_PATH_MAX);
+	}
+	if (ret >= 0)
+		ret = do_execve(path, filename, argv, envp);
+	kfree(filename);
+	kfree(path);
+	if (ret >= 0)
+		exec_enter(ret);
 	return ret;
+}
+
+int64_t sys_exec(const char *pathname, char *const argv[], char *const envp[])
+{
+	return sys_execveat(IR0_AT_FDCWD, pathname, argv, envp, 0);
 }

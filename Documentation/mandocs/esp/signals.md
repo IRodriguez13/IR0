@@ -29,7 +29,7 @@ entrada al handler a través del frame de la syscall.
 ```text
   signal_pending (bitmask uint32_t)
   signal_handlers[_NSIG]  (_NSIG = 32)
-  signal_mask, signal_ignored
+  signal_mask
 ```
 
 | Función | Rol |

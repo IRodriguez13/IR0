@@ -191,7 +191,7 @@ diagnostics — acceptable for T0 but not ideal long term.
 | Neighbor | Interaction |
 |----------|-------------|
 | Syscalls | `fs/open_sys.c` and owner syscall files; `kernel/entry/syscall_dispatch.c` holds the dispatch table |
-| MM | `kmalloc` for mounts and `vfs_file`; ELF loader uses `vfs_read_file` |
+| MM | `kmalloc` for mounts and `vfs_file`; ELF loader uses `vfs_open_exec` / `vfs_read_all` |
 | Process | Per-process `cwd`; fd table; proc-specific `/proc/[pid]/` context |
 | Drivers | devfs ops → block, net, fb, input via facades |
 | Config | `CONFIG_ENABLE_FS_*` (objects and registry in `scripts/make/fs/`), `CONFIG_ROOT_FILESYSTEM`, `CONFIG_ROOT_BLOCK_DEVICE` |
@@ -245,7 +245,6 @@ Serial classify tags (grep serial log):
 
 - `[ts] [INFO] [VFS] CLASSIFY VFS_FS_CONTRACT_ACTIVE` — init succeeded (`klog_info`)
 - `[ts] [INFO] [VFS] CLASSIFY VFS_LINUX_RAW_FLAGS_REJECTED` — flag translation bug
-- `[EXEC_AUDIT][VFS]` — ELF load path auditing when `vfs_exec_audit_begin` active
 
 Runtime introspection:
 

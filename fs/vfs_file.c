@@ -17,7 +17,6 @@
 #include <ir0/kmem.h>
 #include <ir0/fcntl.h>
 #include <ir0/file_lock.h>
-#include <ir0/exec_read_trace.h>
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
 #include <ir0/klog.h>
@@ -45,43 +44,6 @@ struct vfs_file *vfs_file_alloc(const char *path, int flags)
 	f->path[len - 1] = '\0';
 	f->flags = flags;
 	return f;
-}
-
-static int vfs_exec_audit_active;
-static const char *vfs_exec_audit_path;
-
-void vfs_exec_audit_begin(const char *path)
-{
-    /* Exec ATA dump retired; KTM covers validation. */
-    (void)path;
-    vfs_exec_audit_active = 0;
-    vfs_exec_audit_path = NULL;
-}
-
-void vfs_exec_audit_end(void)
-{
-    vfs_exec_audit_active = 0;
-    vfs_exec_audit_path = NULL;
-}
-
-int vfs_exec_audit_is_active(void)
-{
-    return vfs_exec_audit_active;
-}
-
-static void vfs_exec_audit_log(const char *stage, const char *path, int ret,
-                               off_t offset, size_t req, size_t got,
-                               uint64_t st_ino, int64_t st_size)
-{
-    if (!vfs_exec_audit_active)
-        return;
-
-    klog_info_fmt("EXEC_AUDIT",
-                  "VFS stage=%s path=%s ret=%d offset=0x%llx req=0x%llx got=0x%llx st_ino=0x%llx st_size=0x%llx",
-                  stage ? stage : "?", path ? path : "(null)", ret,
-                  (unsigned long long)offset, (unsigned long long)req,
-                  (unsigned long long)got, (unsigned long long)st_ino,
-                  (unsigned long long)st_size);
 }
 
 /* ------------------------------------------------------------------ */
@@ -312,6 +274,40 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
     return 0;
 }
 
+int vfs_open_exec(const char *path, struct vfs_file **out)
+{
+	vfs_op_t op __free(vfs_op) = vfs_op_begin();
+	struct vfs_file *f = NULL;
+	struct nameidata nd;
+	stat_t st;
+	int ret = vfs_validate_path(path);
+
+	if (ret != 0)
+		return ret;
+	ret = vfs_path_walk(path, LOOKUP_FOLLOW | LOOKUP_PERM, &nd);
+	if (ret == 0)
+		ret = inode_stat(nd.dentry->d_inode, &st);
+	if (ret == 0 &&
+	    (!S_ISREG(st.st_mode) ||
+	     generic_permission(ir0_current_cred(), &st, ACCESS_EXEC) != 0))
+		ret = -EACCES;
+	if (ret == 0)
+	{
+		f = vfs_file_alloc(nd.path, IR0_O_RDONLY);
+		if (!f)
+			ret = -ENOMEM;
+	}
+	if (ret == 0 && nd.dentry->d_sb->s_op->iops->read)
+	{
+		f->inode = nd.dentry->d_inode;
+		ihold(f->inode);
+	}
+	vfs_path_release(&nd);
+	if (ret == 0)
+		*out = f;
+	return ret;
+}
+
 /*
  * Backend I/O of an open file: through its inode when it has one, else
  * through its name.
@@ -385,10 +381,6 @@ int vfs_read(struct vfs_file *f, char *buf, size_t count)
 
     size_t done = 0;
     int ret = vfs_file_io_read(f, buf, count, &done, f->pos);
-    if (vfs_exec_audit_active)
-    {
-        vfs_exec_audit_log("vfs_read", f->path, ret, f->pos, count, done, 0, -1);
-    }
     if (ret != 0)
         return ret;
     if (done > count)
@@ -535,147 +527,37 @@ off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence)
     return new_pos;
 }
 
-int vfs_read_file(const char *path, void **data, size_t *size)
+int vfs_read_all(struct vfs_file *f, void **data, size_t *size)
 {
-    struct vfs_ops *ops;
-    char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!backend)
-        return -ENOMEM;
-    stat_t st;
-    int ret;
-    size_t fsize;
-    void *buf;
-    size_t total;
+	uint8_t *buf;
+	size_t total = 0;
+	stat_t st;
+	int ret = vfs_fstat(f, &st);
 
-    if (!path || !data || !size || path[0] != '/')
-    {
-        if (vfs_exec_audit_active)
-            vfs_exec_audit_log("read_file_bad_path", path, -EINVAL, 0, 0, 0, 0, -1);
-        return -EINVAL;
-    }
-
-    ops = vfs_ops_for_path(path);
-    if (!ops || !ops->read || !ops->stat)
-    {
-        if (vfs_exec_audit_active)
-        {
-            klog_info_fmt("EXEC_AUDIT", "VFS stage=lookup_no_ops path=%s ops=%p",
-                          path, (const void *)ops);
-            vfs_exec_audit_log("lookup_fail", path, -ENOSYS, 0, 0, 0, 0, -1);
-        }
-        return -ENOSYS;
-    }
-
-    if (vfs_exec_audit_active)
-    {
-        klog_info_fmt("EXEC_AUDIT", "VFS stage=lookup_ok path=%s ops=%p", path,
-                      (const void *)ops);
-    }
-
-    ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-    if (ret != 0)
-        return ret;
-    vfs_fs_op_acquire();
-
-    ret = ops->stat(backend, &st);
-    if (ret != 0)
-    {
-        vfs_exec_audit_log("stat_fail", path, ret, 0, 0, 0, 0, -1);
-        vfs_fs_op_release();
-        return ret;
-    }
-
-    if (st.st_size < 0)
-    {
-        vfs_exec_audit_log("stat_bad_size", path, -EIO, 0, 0, 0,
-                           (uint64_t)st.st_ino, st.st_size);
-        vfs_fs_op_release();
-        return -EIO;
-    }
-
-    fsize = (size_t)st.st_size;
-    vfs_exec_audit_log("stat_ok", path, 0, 0, 0, 0,
-                       (uint64_t)st.st_ino, st.st_size);
-
-    if (fsize > VFS_READ_FILE_MAX_BYTES)
-    {
-        vfs_exec_audit_log("file_too_large", path, -EFBIG, 0, fsize, 0,
-                           (uint64_t)st.st_ino, st.st_size);
-        vfs_fs_op_release();
-        return -EFBIG;
-    }
-    if (fsize == 0)
-    {
-        *data = NULL;
-        *size = 0;
-        vfs_exec_audit_log("file_size_zero", path, 0, 0, 0, 0,
-                           (uint64_t)st.st_ino, 0);
-        vfs_fs_op_release();
-        return 0;
-    }
-
-    buf = kmalloc(fsize);
-    if (!buf)
-    {
-        /* Audit is usually off; this path decides whether an -ENOMEM from
-         * exec is the image buffer or something further down. */
-        klog_notice_fmt("VFS", "read_file no mem size=%x\n",
-                        (unsigned)fsize);
-        vfs_exec_audit_log("kmalloc_fail", path, -ENOMEM, 0, fsize, 0,
-                           (uint64_t)st.st_ino, st.st_size);
-        vfs_fs_op_release();
-        return -ENOMEM;
-    }
-
-    total = 0;
-
-    while (total < fsize)
-    {
-        size_t chunk = 0;
-
-        ret = ops->read(backend, (uint8_t *)buf + total, fsize - total,
-                        &chunk, (off_t)total);
-        if (ret != 0)
-        {
-            vfs_exec_audit_log("read_err", path, ret, (off_t)total,
-                               fsize - total, total,
-                               (uint64_t)st.st_ino, st.st_size);
-            exec_read_trace_vfs_read_file(path, (uint64_t)st.st_ino,
-                                          st.st_size, (off_t)total,
-                                          fsize - total, ret);
-            kfree(buf);
-            vfs_fs_op_release();
-            return ret;
-        }
-        if (chunk == 0)
-        {
-            vfs_exec_audit_log("read_zero", path, -EIO, (off_t)total,
-                               fsize - total, total,
-                               (uint64_t)st.st_ino, st.st_size);
-            kfree(buf);
-            vfs_fs_op_release();
-            return -EIO;
-        }
-        vfs_exec_audit_log("read_chunk", path, 0, (off_t)total,
-                           fsize - total, chunk,
-                           (uint64_t)st.st_ino, st.st_size);
-        total += chunk;
-    }
-
-    if (total < fsize)
-    {
-        vfs_exec_audit_log("read_short", path, -EIO, (off_t)total,
-                           fsize, total,
-                           (uint64_t)st.st_ino, st.st_size);
-        kfree(buf);
-        vfs_fs_op_release();
-        return -EIO;
-    }
-
-    *data = buf;
-    *size = total;
-    vfs_exec_audit_log("read_ok", path, 0, 0, fsize, total,
-                       (uint64_t)st.st_ino, st.st_size);
-    vfs_fs_op_release();
-    return 0;
+	if (ret != 0)
+		return ret;
+	if (st.st_size < 0)
+		return -EIO;
+	if ((uint64_t)st.st_size > VFS_READ_FILE_MAX_BYTES)
+		return -EFBIG;
+	*data = NULL;
+	*size = (size_t)st.st_size;
+	if (*size == 0)
+		return 0;
+	buf = kmalloc(*size);
+	if (!buf)
+		return -ENOMEM;
+	while (total < *size)
+	{
+		ret = vfs_pread(f, (char *)buf + total, *size - total,
+				(off_t)total);
+		if (ret <= 0)
+		{
+			kfree(buf);
+			return ret < 0 ? ret : -EIO;
+		}
+		total += (size_t)ret;
+	}
+	*data = buf;
+	return 0;
 }

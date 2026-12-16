@@ -899,7 +899,6 @@ int minix_fs_read_file_wrapper(const char *path, void *buf, size_t count, size_t
 	ret = minix_ino_of(path, &ino);
 	if (ret == 0)
 		ret = minix_read_ino(ino, buf, count, &got, offset);
-	exec_read_trace_vfs_read_file(path, 0, (int64_t)got, offset, count, ret);
 	if (ret != 0)
 		return ret;
 	if (read_count)

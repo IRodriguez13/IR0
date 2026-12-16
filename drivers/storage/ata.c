@@ -19,7 +19,6 @@
 #include <ir0/cpu.h>
 #include <ir0/resource_registry.h>
 #include <stdint.h>
-#include <fs/vfs.h>
 #include <asm/io.h>
 #include <ir0/delay.h>
 #include <ir0/mutex.h>
@@ -59,11 +58,6 @@ static int ata_single_sector_announced;
 static int ata_multi_sector_warned;
 static int ata_buffer_align_warned;
 
-static int ata_trace_on(void)
-{
-	return vfs_exec_audit_is_active();
-}
-
 static void ata_emit_classify(const char *tag)
 {
 	if (!tag)
@@ -95,11 +89,6 @@ static uint16_t ata_get_error_port(uint8_t drive)
 	return (drive < 2) ? ATA_PRIMARY_ERROR : ATA_SECONDARY_ERROR;
 }
 
-static const char *ata_channel_name(uint8_t drive)
-{
-	return (drive < 2) ? "primary" : "secondary";
-}
-
 static void ata_io_delay(uint8_t drive)
 {
 	uint16_t status_port = ata_get_status_port(drive);
@@ -108,20 +97,6 @@ static void ata_io_delay(uint8_t drive)
 	(void)inb(status_port);
 	(void)inb(status_port);
 	(void)inb(status_port);
-}
-
-static void ata_trace_status(const char *when, uint8_t drive, uint8_t status)
-{
-	if (!ata_trace_on())
-		return;
-
-	klog_info_fmt("ATA",
-		      "when=%s drive=0x%x ch=%s status=0x%x BSY=%s DRQ=%s ERR=%s DF=%s",
-		      when ? when : "?", (unsigned)drive, ata_channel_name(drive),
-		      (unsigned)status, (status & ATA_STATUS_BSY) ? "1" : "0",
-		      (status & ATA_STATUS_DRQ) ? "1" : "0",
-		      (status & ATA_STATUS_ERR) ? "1" : "0",
-		      (status & ATA_STATUS_DF) ? "1" : "0");
 }
 
 static void ata_trace_wait_fail(const char *fn, ata_poll_result_t res,
@@ -539,7 +514,7 @@ static bool ata_wait_drq_probe(uint8_t drive)
 }
 
 static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
-				    uint8_t sector_idx, uint8_t cmd_sectors)
+				    uint8_t cmd_sectors)
 {
 	uint16_t drive_head_port = ata_get_drive_head_port(drive);
 	uint16_t sector_count_port = ata_get_sector_count_port(drive);
@@ -564,7 +539,6 @@ static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
 		outb(drive_head_port, drive_select | 0x40);
 		ata_io_delay(drive);
 		status = inb(ata_get_status_port(drive));
-		ata_trace_status("after_select", drive, status);
 
 		poll_res = ata_poll_not_busy(drive, &waited_us, &status);
 		if (poll_res != ATA_POLL_OK)
@@ -581,23 +555,10 @@ static bool ata_read_one_sector_pio(uint8_t drive, uint32_t lba, void *buffer,
 		outb(drive_head_port, drive_select | 0x40 | ((lba >> 24) & 0x0F));
 		ata_io_delay(drive);
 		status = inb(ata_get_status_port(drive));
-		ata_trace_status("after_lba", drive, status);
 
 		outb(command_port, ATA_CMD_READ_SECTORS);
 		ata_io_delay(drive);
 		status = inb(ata_get_status_port(drive));
-		ata_trace_status("after_cmd", drive, status);
-
-		if (ata_trace_on())
-		{
-			klog_info_fmt("ATA",
-				      "read drive=0x%x lba=0x%x sector_idx=0x%x cmd_sectors=0x%x attempt=0x%x buf=0x%llx align=0x%x",
-				      (unsigned)drive, (unsigned)lba,
-				      (unsigned)sector_idx, (unsigned)cmd_sectors,
-				      (unsigned)attempt,
-				      (unsigned long long)(uintptr_t)buffer,
-				      (unsigned)((uintptr_t)buffer & 0xFU));
-		}
 
 		poll_res = ata_poll_drq(drive, &waited_us, &status);
 		if (poll_res != ATA_POLL_OK)
@@ -721,14 +682,14 @@ bool ata_read_sectors(uint8_t drive, uint32_t lba, uint8_t num_sectors, void *bu
 		{
 			uint8_t bounce[ATA_SECTOR_SIZE] __attribute__((aligned(2)));
 
-			if (!ata_read_one_sector_pio(drive, sector_lba, bounce, s, 1))
+			if (!ata_read_one_sector_pio(drive, sector_lba, bounce, 1))
 			{
 				failed = 1;
 				break;
 			}
 			memcpy(dest, bounce, ATA_SECTOR_SIZE);
 		}
-		else if (!ata_read_one_sector_pio(drive, sector_lba, dest, s, 1))
+		else if (!ata_read_one_sector_pio(drive, sector_lba, dest, 1))
 		{
 			failed = 1;
 			break;

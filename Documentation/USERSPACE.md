@@ -129,7 +129,7 @@ pull the binary.
 
 `execve` / `exec_replace_current` in `fs/binfmt_elf.c` recognize a leading
 `#!` line before ELF validation: interpreter path, optional argument, then the
-script path is appended to `argv`. Recursion depth is capped at 4; non-ELF files
+script path is appended to `argv`. As in Linux, the sixth interpreter in a chain is `-ELOOP`; non-ELF files
 without a valid shebang return `-ENOEXEC`. Example: `./script.sh` with
 `#!/bin/sh` runs the interpreter on the script path.
 

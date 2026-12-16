@@ -360,8 +360,6 @@ fs/vfs.c	vfs_fs_op_depth	45
 fs/vfs.c	vfs_fs_op_owner	46
 fs/vfs.c	vfs_fs_op_waiters	47
 fs/vfs_dispatch.c	g_ops	16
-fs/vfs_file.c	vfs_exec_audit_active	33
-fs/vfs_file.c	vfs_exec_audit_path	34
 fs/vfs_mount.c	fs_types	34
 fs/vfs_mount.c	mounts	35
 ipc/ipc.c	ipc_lock	31

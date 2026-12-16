@@ -128,8 +128,6 @@ int minix_read_block(uint32_t block_num, void *buffer)
 		return -ENODEV;
 
 	ret = ir0_block_read(dev, lba, num_sectors, buffer);
-	exec_read_trace_device_read(lba, num_sectors, ret == 0 ? 1 : 0, buffer);
-
 	if (ret != 0)
 		return -EIO;
 
