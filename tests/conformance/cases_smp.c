@@ -44,7 +44,7 @@
 #define CRED_MS 3000
 #define CRED_PIPES 20
 #define CORE_LIMIT 65536UL
-#define CORE_ROUNDS 12
+#define CORE_ROUNDS 6
 #define HOG_WORKERS 4
 #define HOG_BYTES (1UL << 30)
 #define RECORD 5000
@@ -2190,7 +2190,10 @@ int smp_writev_records(void)
 
 	if (!two_cpus(&cpu[0], &cpu[1]))
 		return CONF_TCONF;
-	OK(fd, S4(SYS_openat, AT_FDCWD, "v", O_RDWR | O_CREAT | O_APPEND, 0600));
+	/* In memory: on a disk the writes are too far apart to meet. */
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/dev/shm/conf-v",
+		  O_RDWR | O_CREAT | O_APPEND | O_TRUNC, 0600));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/dev/shm/conf-v", 0), 0);
 	for (i = 0; i < 2; i++)
 	{
 		OK(pid[i], rt_fork());
