@@ -220,9 +220,10 @@ int ir0_memfd_mmap(struct ir0_memfd *m, address_space_root_t root, uintptr_t va,
 	return ret;
 }
 
-int64_t ir0_memfd_pread(struct ir0_memfd *m, void *buf, size_t count,
-			uint64_t pos)
+static int64_t memfd_pread(struct file *f, void *buf, size_t count,
+			   uint64_t pos)
 {
+	struct ir0_memfd *m = f->private_data;
 	size_t total = 0;
 	uintptr_t phys;
 	size_t n;
@@ -243,7 +244,7 @@ int64_t ir0_memfd_pread(struct ir0_memfd *m, void *buf, size_t count,
 	return (int64_t)total;
 }
 
-/* Body of ir0_memfd_pwrite(). m->write held. */
+/* Body of memfd_pwrite(). m->write held. */
 static int64_t memfd_write_at(struct ir0_memfd *m, const void *buf,
 			      size_t count, uint64_t pos)
 {
@@ -279,26 +280,15 @@ static int64_t memfd_write_at(struct ir0_memfd *m, const void *buf,
 	return (int64_t)total;
 }
 
-int64_t ir0_memfd_pwrite(struct ir0_memfd *m, const void *buf, size_t count,
-			 uint64_t pos)
+static int64_t memfd_pwrite(struct file *f, const void *buf, size_t count,
+			    uint64_t pos)
 {
+	struct ir0_memfd *m = f->private_data;
 	int64_t ret;
 
 	mutex_lock(&m->write);
 	ret = memfd_write_at(m, buf, count, pos);
 	mutex_unlock(&m->write);
-	return ret;
-}
-
-static int64_t memfd_read(struct file *f, void *buf, size_t count)
-{
-	int64_t ret;
-
-	mutex_lock(&f->f_pos_lock);
-	ret = ir0_memfd_pread(f->private_data, buf, count, f->offset);
-	if (ret > 0)
-		f->offset += (uint64_t)ret;
-	mutex_unlock(&f->f_pos_lock);
 	return ret;
 }
 
@@ -330,6 +320,13 @@ static int64_t memfd_llseek(struct file *f, off_t offset, int whence)
 	return ret;
 }
 
+/* Memory: there is nothing to write back (Linux noop_fsync()). */
+static int memfd_fsync(struct file *f)
+{
+	(void)f;
+	return 0;
+}
+
 static void memfd_release(struct file *f)
 {
 	memfd_free_frames(f->private_data);
@@ -340,8 +337,11 @@ static const struct file_operations memfd_fops = {
 	.type = FILE_MEMFD,
 	.name = "memfd",
 	.unlocked = true,
-	.read = memfd_read,
+	.read = file_pos_read,
 	.write = memfd_write,
+	.pread = memfd_pread,
+	.pwrite = memfd_pwrite,
+	.fsync = memfd_fsync,
 	.llseek = memfd_llseek,
 	.release = memfd_release,
 };

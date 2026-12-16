@@ -62,7 +62,7 @@ The block-device case lives in `tests/ktest/test_debug_contracts.c`:
 | KTAP name | What a pass means |
 |-----------|-------------------|
 | `devfs_disk_unaligned_contract` | `/dev/hd*` keeps the byte offset inside a sector. A read at offset 1 returns bytes 1..512; a 4-byte write at offset 3 changes only those bytes; a 600-byte write at offset 500 changes only that range. Reads clamp to the device extent. |
-| `devfs_disk_ioctl_bounds_contract` | Legacy `DISK_*` ioctls on a partition reject sector numbers past the partition extent, never truncate the absolute LBA into the disk start, fail closed when the partition entry cannot be resolved, and saturate geometry bytes instead of wrapping. |
+| `devfs_disk_partition_bounds` | A partition opens as its own extent: reads, writes and seeks stop at its end and never reach the next one, one that does not resolve does not open, and a size that `off_t` cannot hold saturates. |
 
 A double free panics the guest before the suite prints its verdict, so a
 regression fails the whole `make kernel-tests` run.

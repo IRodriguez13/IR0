@@ -136,9 +136,6 @@ void devfs_set_read_nonblock(int nonblock);
 int dev_console_is_graphics(void);
 
 // Disk device operations (also driven by the in-kernel contract tests)
-int64_t dev_disk_read(devfs_entry_t *entry, void *buf, size_t count, off_t offset);
-int64_t dev_disk_write(devfs_entry_t *entry, const void *buf, size_t count, off_t offset);
-int64_t dev_disk_ioctl(devfs_entry_t *entry, uint64_t request, void *arg);
 
 // IOCTL requests for different devices
 #define AUDIO_SET_VOLUME    0x1001
@@ -160,9 +157,6 @@ struct audio_format {
 #define NET_SET_CONFIG      0x3003
 #define NET_GET_ECHO_RESULT 0x3004
 
-#define DISK_READ_SECTOR    0x4001
-#define DISK_WRITE_SECTOR   0x4002
-#define DISK_GET_GEOMETRY   0x4003
 
 /* Framebuffer (OSDev /dev/fb0, Linux-compatible ioctl) */
 /* Framebuffer uapi (FBIO*, fb_var/fix_screeninfo): <ir0/fb.h>. */

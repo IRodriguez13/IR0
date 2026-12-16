@@ -253,16 +253,7 @@ int64_t sys_fsync(int fd)
 
   if (!f)
     return -EBADF;
-  switch (file_type(f))
-  {
-  case FILE_VFS:
-    return vfs_sync();
-  case FILE_DEVFS:
-  case FILE_MEMFD:
-    return 0;
-  default:
-    return -EINVAL;
-  }
+  return f->op->fsync ? f->op->fsync(f) : -EINVAL;
 }
 
 int64_t sys_fdatasync(int fd)

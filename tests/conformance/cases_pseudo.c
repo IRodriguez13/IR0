@@ -548,6 +548,56 @@ int fs_dev_random(void)
 	return CONF_PASS;
 }
 
+/* A disk is bytes at any position: the write goes where the file is. */
+int fs_dev_block(void)
+{
+	unsigned char *old = dev_buf + 4096;
+	unsigned char *now = dev_buf + 8192;
+	unsigned long size = 0;
+	long at;
+	long fd;
+	int ro = 1;
+	int i;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	fd = S3(SYS_openat, AT_FDCWD, "/dev/hdb", O_RDWR);
+	if (fd == -ENOENT || fd == -EACCES)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	EXPECT(S3(SYS_ioctl, fd, 0x80081272UL, &size), 0); /* BLKGETSIZE64 */
+	CHECK(size >= 8192 && size % 512 == 0);
+	EXPECT(S3(SYS_ioctl, fd, 0x125eUL, &ro), 0); /* BLKROGET */
+	EXPECT(ro, 0);
+	EXPECT_ERR(S3(SYS_ioctl, fd, 0x80081272UL, 8), EFAULT);
+	EXPECT_ERR(S3(SYS_ioctl, fd, 0x4002UL, dev_buf), ENOTTY);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_END), (long)size);
+	EXPECT(S3(SYS_read, fd, dev_buf, 16), 0);
+	EXPECT_ERR(S3(SYS_write, fd, dev_buf, 16), ENOSPC);
+	EXPECT_ERR(S3(SYS_lseek, fd, (long)size + 1, SEEK_SET), EINVAL);
+
+	/* 1000 bytes across three sectors near the end. */
+	at = (long)size - 4096;
+	EXPECT(S4(SYS_pread64, fd, dev_buf, 512, 0), 512);
+	EXPECT(S4(SYS_pread64, fd, old, 4096, at), 4096);
+	for (i = 0; i < 1000; i++)
+		now[i] = (unsigned char)(old[500 + i] ^ 0xa5);
+	EXPECT(S3(SYS_lseek, fd, at + 500, SEEK_SET), at + 500);
+	EXPECT(S3(SYS_write, fd, now, 1000), 1000);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_CUR), at + 1500);
+	EXPECT(S4(SYS_pread64, fd, now + 4096, 4096, at), 4096);
+	EXPECT(S4(SYS_pwrite64, fd, old, 4096, at), 4096);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	CHECK(rt_memeq(now + 4096, old, 500));
+	CHECK(rt_memeq(now + 4096 + 500, now, 1000));
+	CHECK(rt_memeq(now + 4096 + 1500, old + 1500, 4096 - 1500));
+	/* The start of the disk is what it was. */
+	EXPECT(S4(SYS_pread64, fd, now, 512, 0), 512);
+	CHECK(rt_memeq(now, dev_buf, 512));
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* /dev/ipc took user pointers without a check, on a node of mode 0666. */
 int fs_dev_only_linux_devices(void)
 {

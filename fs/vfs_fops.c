@@ -129,6 +129,12 @@ static void vfs_fops_release(struct file *f)
 	vfs_close(f->private_data);
 }
 
+static int vfs_fops_fsync(struct file *f)
+{
+	(void)f;
+	return vfs_sync();
+}
+
 static const struct file_operations vfs_fops = {
 	.type = FILE_VFS,
 	.unlocked = true,
@@ -136,6 +142,7 @@ static const struct file_operations vfs_fops = {
 	.read = vfs_fops_read,
 	.write = vfs_fops_write,
 	.llseek = vfs_fops_llseek,
+	.fsync = vfs_fops_fsync,
 	.flush = vfs_fops_flush,
 	.release = vfs_fops_release,
 };

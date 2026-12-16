@@ -61,6 +61,20 @@ static int64_t write_full(struct file *f, const void *buf, size_t count)
 	return -ENOSPC;
 }
 
+/* These devices have no positions: any one will do. */
+static int64_t pread_null(struct file *f, void *buf, size_t count, uint64_t pos)
+{
+	(void)pos;
+	return f->op->read(f, buf, count);
+}
+
+static int64_t pwrite_null(struct file *f, const void *buf, size_t count,
+			   uint64_t pos)
+{
+	(void)pos;
+	return f->op->write(f, buf, count);
+}
+
 static int64_t null_lseek(struct file *f, off_t offset, int whence)
 {
 	(void)offset;
@@ -75,6 +89,8 @@ const struct file_operations null_fops = {
 	.name = "null",
 	.read = read_null,
 	.write = write_null,
+	.pread = pread_null,
+	.pwrite = pwrite_null,
 	.llseek = null_lseek,
 };
 
@@ -85,6 +101,8 @@ const struct file_operations zero_fops = {
 	.name = "zero",
 	.read = read_zero,
 	.write = write_null,
+	.pread = pread_null,
+	.pwrite = pwrite_null,
 	.llseek = null_lseek,
 };
 
@@ -94,5 +112,7 @@ const struct file_operations full_fops = {
 	.name = "full",
 	.read = read_zero,
 	.write = write_full,
+	.pread = pread_null,
+	.pwrite = pwrite_null,
 	.llseek = null_lseek,
 };

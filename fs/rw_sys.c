@@ -204,13 +204,16 @@ int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset)
     return -EBADF;
   f = file_vfs(file);
   /* Linux: no FMODE_PREAD is ESPIPE, before the access mode. */
-  if (!f && !file_is(file, FILE_MEMFD))
+  if (!f && !file->op->pread)
     return -ESPIPE;
   if (!file_readable(file))
     return -EBADF;
-  file_lock_kernel(file);
-  if (file_is(file, FILE_MEMFD))
-    return ir0_memfd_pread(file->private_data, buf, count, (uint64_t)offset);
+  if (!f)
+  {
+    if (count && !access_ok(buf, count))
+      return -EFAULT;
+    return file->op->pread(file, buf, count, (uint64_t)offset);
+  }
   if (count == 0)
     return 0;
 
@@ -260,13 +263,16 @@ int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
     return -EBADF;
   f = file_vfs(file);
   /* Linux: no FMODE_PREAD is ESPIPE, before the access mode. */
-  if (!f && !file_is(file, FILE_MEMFD))
+  if (!f && !file->op->pwrite)
     return -ESPIPE;
   if (!file_writable(file))
     return -EBADF;
-  file_lock_kernel(file);
-  if (file_is(file, FILE_MEMFD))
-    return ir0_memfd_pwrite(file->private_data, buf, count, (uint64_t)offset);
+  if (!f)
+  {
+    if (count && !access_ok(buf, count))
+      return -EFAULT;
+    return file->op->pwrite(file, buf, count, (uint64_t)offset);
+  }
   if (count == 0)
     return 0;
 

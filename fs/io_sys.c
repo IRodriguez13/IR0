@@ -668,6 +668,30 @@ int64_t sys_ioctl(int fd, uint64_t request, void *arg)
   return f->op->ioctl(f, (uint32_t)request, arg);
 }
 
+int64_t file_pos_read(struct file *f, void *buf, size_t count)
+{
+  int64_t ret;
+
+  mutex_lock(&f->f_pos_lock);
+  ret = f->op->pread(f, buf, count, f->offset);
+  if (ret > 0)
+    f->offset += (uint64_t)ret;
+  mutex_unlock(&f->f_pos_lock);
+  return ret;
+}
+
+int64_t file_pos_write(struct file *f, const void *buf, size_t count)
+{
+  int64_t ret;
+
+  mutex_lock(&f->f_pos_lock);
+  ret = f->op->pwrite(f, buf, count, f->offset);
+  if (ret > 0)
+    f->offset += (uint64_t)ret;
+  mutex_unlock(&f->f_pos_lock);
+  return ret;
+}
+
 int64_t file_seek(struct file *f, off_t size, off_t offset, int whence)
 {
   off_t base;

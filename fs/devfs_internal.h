@@ -81,7 +81,6 @@ extern devfs_node_t dev_console;
 extern devfs_node_t dev_tty;
 extern devfs_node_t dev_kmsg;
 extern devfs_node_t dev_audio;
-extern devfs_node_t dev_disk;
 extern devfs_node_t dev_tty0;
 extern devfs_node_t dev_tty1;
 extern devfs_node_t dev_random;
@@ -117,12 +116,4 @@ void devfs_pty_register_nodes(void);
 
 extern devfs_node_t dev_ptmx;
 
-#define DEVFS_DISK_AGGREGATE_ID  9
 #define DEVFS_DISK_BASE_ID       20
-
-/* Per-node context for whole-disk and partition /dev/hd* handlers. */
-typedef struct devfs_disk_ctx {
-    uint8_t disk_id;
-    uint8_t is_whole;
-    uint8_t partition_number;
-} devfs_disk_ctx_t;

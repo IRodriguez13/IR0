@@ -19,12 +19,14 @@
 #include "../../fs/devfs_internal.h"
 #include "../../fs/tmpfs/tmpfs.h"
 #include <config.h>
+#include <linux/fs.h>
 #include <ir0/acpi_pm.h>
 #include <ir0/acpi_rsdp.h>
 #include <ir0/blockdev.h>
 #include <ir0/boot_memory.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
+#include <ir0/file.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
 #include <ir0/process_limits.h>
@@ -1122,15 +1124,35 @@ static const char *ktest_disk_register(uint8_t *disk_id_out,
 	return NULL;
 }
 
+/* An open file of the disk or partition @ctx, without a name in /dev. */
+static struct file *ktest_bdev_open(devfs_node_t *node, struct bdev_node *ctx)
+{
+	struct file *f = file_alloc(&bdev_fops, NULL, O_RDWR, NULL);
+
+	if (!f)
+		return NULL;
+	memset(node, 0, sizeof(*node));
+	node->entry.driver_data = ctx;
+	f->dev_node = node;
+	if (f->op->open(f) != 0)
+	{
+		f->private_data = NULL;
+		fput(f);
+		return NULL;
+	}
+	return f;
+}
+
 /*
  * /dev/hd* I/O is byte-addressed. The backend is sector-addressed, so the
- * devfs layer must preserve the intra-sector offset and perform
+ * open file must preserve the intra-sector offset and perform
  * read-modify-write for short writes instead of touching whole sectors.
  */
 void ktest_devfs_disk_unaligned_contract(void)
 {
-	devfs_disk_ctx_t ctx;
-	devfs_entry_t entry;
+	struct bdev_node ctx;
+	devfs_node_t node;
+	struct file *f;
 	uint8_t before[sizeof(ktest_disk_data)];
 	uint8_t pattern[600];
 	uint8_t out[700];
@@ -1155,32 +1177,36 @@ void ktest_devfs_disk_unaligned_contract(void)
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.disk_id = disk_id;
 	ctx.is_whole = 1;
-	memset(&entry, 0, sizeof(entry));
-	entry.device_id = DEVFS_DISK_BASE_ID + disk_id;
-	entry.driver_data = &ctx;
+	f = ktest_bdev_open(&node, &ctx);
+	KASSERT(f != NULL);
+	if (!f)
+	{
+		KTEST_END();
+		return;
+	}
 
 	memset(out, 0, sizeof(out));
-	n = dev_disk_read(&entry, out, 4, 0);
+	n = f->op->pread(f, out, 4, 0);
 	KASSERT_EQ(n, 4);
 	KASSERT_EQ(memcmp(out, ktest_disk_data, 4), 0);
 
 	/* Offset 1 starts at byte 1, not at the beginning of sector 0. */
 	memset(out, 0, sizeof(out));
-	n = dev_disk_read(&entry, out, 512, 1);
+	n = f->op->pread(f, out, 512, 1);
 	KASSERT_EQ(n, 512);
 	KASSERT_EQ(memcmp(out, ktest_disk_data + 1, 511), 0);
 	KASSERT_EQ(out[511], ktest_disk_data[512]);
 
 	/* A range crossing a sector boundary keeps the same byte offset. */
 	memset(out, 0, sizeof(out));
-	n = dev_disk_read(&entry, out, 600, 500);
+	n = f->op->pread(f, out, 600, 500);
 	KASSERT_EQ(n, 600);
 	KASSERT_EQ(memcmp(out, ktest_disk_data + 500, 600), 0);
 
 	/* A short write at offset 3 preserves bytes before and after it. */
 	memcpy(before, ktest_disk_data, sizeof(before));
 	memset(pattern, 0xA5, sizeof(pattern));
-	n = dev_disk_write(&entry, pattern, 4, 3);
+	n = f->op->pwrite(f, pattern, 4, 3);
 	KASSERT_EQ(n, 4);
 	KASSERT_EQ(memcmp(ktest_disk_data, before, 3), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data + 3, pattern, 4), 0);
@@ -1189,7 +1215,7 @@ void ktest_devfs_disk_unaligned_contract(void)
 
 	/* A write crossing sectors updates only the requested bytes. */
 	memcpy(before, ktest_disk_data, sizeof(before));
-	n = dev_disk_write(&entry, pattern, 600, 500);
+	n = f->op->pwrite(f, pattern, 600, 500);
 	KASSERT_EQ(n, 600);
 	KASSERT_EQ(memcmp(ktest_disk_data + 500, pattern, 600), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data, before, 500), 0);
@@ -1198,11 +1224,22 @@ void ktest_devfs_disk_unaligned_contract(void)
 
 	/* Reads are clamped to the device extent. */
 	memset(out, 0, sizeof(out));
-	n = dev_disk_read(&entry, out, 16, KTEST_DISK_SECTORS * 512 - 4);
+	n = f->op->pread(f, out, 16, KTEST_DISK_SECTORS * 512 - 4);
 	KASSERT_EQ(n, 4);
 	memset(out, 0, sizeof(out));
-	n = dev_disk_read(&entry, out, 16, KTEST_DISK_SECTORS * 512);
+	n = f->op->pread(f, out, 16, KTEST_DISK_SECTORS * 512);
 	KASSERT_EQ(n, 0);
+	n = f->op->pwrite(f, out, 16, KTEST_DISK_SECTORS * 512);
+	KASSERT_EQ(n, (int64_t)-ENOSPC);
+
+	/* write(2) goes where the position is, and moves it. */
+	memcpy(before, ktest_disk_data, sizeof(before));
+	KASSERT_EQ(f->op->llseek(f, 1030, SEEK_SET), (int64_t)1030);
+	KASSERT_EQ(f->op->write(f, pattern, 10), (int64_t)10);
+	KASSERT_EQ(f->offset, (uint64_t)1040);
+	KASSERT_EQ(memcmp(ktest_disk_data, before, 1030), 0);
+	KASSERT_EQ(memcmp(ktest_disk_data + 1030, pattern, 10), 0);
+	fput(f);
 
 	KTEST_END();
 }
@@ -1210,44 +1247,23 @@ void ktest_devfs_disk_unaligned_contract(void)
 #define KTEST_DISK_HUGE_SECTORS \
 	((UINT64_MAX / KTEST_DISK_SECTOR_SIZE) + 1u)
 
-struct ktest_disk_sector_req {
-	uint8_t drive;
-	uint32_t lba;
-	void *buffer;
-};
-
-struct ktest_disk_geometry_req {
-	uint8_t drive;
-	uint64_t *size_sectors;
-	uint64_t *size_bytes;
-};
-
 /*
- * The legacy DISK_* ioctls address sectors relative to the opened node.
- * A partition node must never reach the sectors of the next partition, and
- * the ATA backend truncates LBAs to 32 bits, so a partition that starts
- * above that window must be rejected instead of wrapping to disk sector 0.
+ * A partition is an extent: what is past it belongs to the next one, and
+ * one that no longer resolves does not open as the whole disk.
  */
-void ktest_devfs_disk_ioctl_bounds_contract(void)
+void ktest_devfs_disk_partition_bounds(void)
 {
-	devfs_disk_ctx_t part_ctx;
-	devfs_disk_ctx_t whole_ctx;
-	devfs_disk_ctx_t bogus_ctx;
-	devfs_entry_t part_entry;
-	devfs_entry_t whole_entry;
-	devfs_entry_t bogus_entry;
-	partition_info_t pinfo;
-	struct ktest_disk_sector_req req;
-	struct ktest_disk_geometry_req geom;
+	struct bdev_node ctx;
+	devfs_node_t node;
+	struct file *f;
 	uint8_t sector[KTEST_DISK_SECTOR_SIZE];
 	uint8_t pattern[KTEST_DISK_SECTOR_SIZE];
 	uint8_t disk_id = 0;
 	const char *name;
-	uint64_t sectors = 0;
 	uint64_t bytes = 0;
 	mbr_t *mbr;
 
-	KTEST_BEGIN("devfs_disk_ioctl_bounds_contract");
+	KTEST_BEGIN("devfs_disk_partition_bounds");
 
 	name = ktest_disk_register(&disk_id, KTEST_DISK_HUGE_SECTORS, 2);
 	KASSERT(name != NULL);
@@ -1265,95 +1281,47 @@ void ktest_devfs_disk_ioctl_bounds_contract(void)
 	mbr->partitions[0].system_id = 0x83;
 	mbr->partitions[0].start_lba = 1;
 	mbr->partitions[0].total_sectors = 2;
-	mbr->partitions[1].system_id = 0x83;
-	mbr->partitions[1].start_lba = 0xFFFFFFFFu;
-	mbr->partitions[1].total_sectors = 2;
 	mbr->signature = 0xAA55;
-
 	KASSERT_EQ(read_partition_table(disk_id), 0);
-	memset(&pinfo, 0, sizeof(pinfo));
-	KASSERT_EQ(get_partition_info(disk_id, 0, &pinfo), 0);
-	KASSERT_EQ(pinfo.start_lba, (uint64_t)1);
-	KASSERT_EQ(pinfo.total_sectors, (uint64_t)2);
 
-	memset(&part_ctx, 0, sizeof(part_ctx));
-	part_ctx.disk_id = disk_id;
-	part_ctx.partition_number = 0;
-	memset(&part_entry, 0, sizeof(part_entry));
-	part_entry.device_id = DEVFS_DISK_BASE_ID + disk_id;
-	part_entry.driver_data = &part_ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.disk_id = disk_id;
+	f = ktest_bdev_open(&node, &ctx);
+	KASSERT(f != NULL);
+	if (f)
+	{
+		/* Sector 0 of the partition is sector 1 of the disk. */
+		KASSERT_EQ(f->op->pread(f, sector, 512, 0), (int64_t)512);
+		KASSERT_EQ(memcmp(sector, ktest_disk_data + 512, 512), 0);
+		KASSERT_EQ(f->op->ioctl(f, BLKGETSIZE64, &bytes), (int64_t)0);
+		KASSERT_EQ(bytes, (uint64_t)(2 * KTEST_DISK_SECTOR_SIZE));
 
-	/* Partition LBA 0 maps to disk LBA 1, not disk LBA 0. */
-	memset(sector, 0, sizeof(sector));
-	req.drive = 0;
-	req.lba = 0;
-	req.buffer = sector;
-	KASSERT_EQ(dev_disk_ioctl(&part_entry, DISK_READ_SECTOR, &req),
-		   (int64_t)512);
-	KASSERT_EQ(memcmp(sector, ktest_disk_data + 512, 512), 0);
+		/* A write over its end stops there: sector 3 is not its own. */
+		memset(pattern, 0x77, sizeof(pattern));
+		memcpy(sector, ktest_disk_data + 3 * 512, 512);
+		KASSERT_EQ(f->op->pwrite(f, pattern, 512, 768), (int64_t)256);
+		KASSERT_EQ(f->op->pwrite(f, pattern, 512, 1024),
+			   (int64_t)-ENOSPC);
+		KASSERT_EQ(memcmp(ktest_disk_data + 3 * 512, sector, 512), 0);
+		KASSERT_EQ(f->op->llseek(f, 1025, SEEK_SET), (int64_t)-EINVAL);
+		fput(f);
+	}
 
-	/* One sector past the partition must not reach disk sector 3. */
-	req.lba = 2;
-	KASSERT_EQ(dev_disk_ioctl(&part_entry, DISK_READ_SECTOR, &req),
-		   (int64_t)-1);
+	ctx.partition_number = 7;
+	KASSERT(ktest_bdev_open(&node, &ctx) == NULL);
 
-	/* The write variant must fail before touching the neighbour sector. */
-	memset(pattern, 0x77, sizeof(pattern));
-	memcpy(sector, ktest_disk_data + 3 * 512, 512);
-	req.buffer = pattern;
-	KASSERT_EQ(dev_disk_ioctl(&part_entry, DISK_WRITE_SECTOR, &req),
-		   (int64_t)-1);
-	KASSERT_EQ(memcmp(ktest_disk_data + 3 * 512, sector, 512), 0);
-
-	/* A partition above the 32-bit window must not wrap to sector 0. */
-	memset(&pinfo, 0, sizeof(pinfo));
-	KASSERT_EQ(get_partition_info(disk_id, 1, &pinfo), 0);
-	part_ctx.partition_number = 1;
-	memset(sector, 0, sizeof(sector));
-	req.lba = 1;
-	req.buffer = sector;
-	KASSERT_EQ(dev_disk_ioctl(&part_entry, DISK_READ_SECTOR, &req),
-		   (int64_t)-1);
-
-	/* A partition entry that no longer resolves must fail closed. */
-	memset(&bogus_ctx, 0, sizeof(bogus_ctx));
-	bogus_ctx.disk_id = disk_id;
-	bogus_ctx.partition_number = 7;
-	memset(&bogus_entry, 0, sizeof(bogus_entry));
-	bogus_entry.device_id = DEVFS_DISK_BASE_ID + disk_id;
-	bogus_entry.driver_data = &bogus_ctx;
-	req.drive = disk_id;
-	req.lba = 0;
-	req.buffer = sector;
-	KASSERT_EQ(dev_disk_ioctl(&bogus_entry, DISK_READ_SECTOR, &req),
-		   (int64_t)-1);
-
-	/* Partition geometry reports the partition extent. */
-	memset(&part_ctx, 0, sizeof(part_ctx));
-	part_ctx.disk_id = disk_id;
-	part_ctx.partition_number = 0;
-	part_entry.driver_data = &part_ctx;
-	geom.drive = 0;
-	geom.size_sectors = &sectors;
-	geom.size_bytes = &bytes;
-	KASSERT_EQ(dev_disk_ioctl(&part_entry, DISK_GET_GEOMETRY, &geom),
-		   (int64_t)0);
-	KASSERT_EQ(sectors, (uint64_t)2);
-	KASSERT_EQ(bytes, (uint64_t)(2 * KTEST_DISK_SECTOR_SIZE));
-
-	/* Byte geometry saturates instead of wrapping past UINT64_MAX. */
-	memset(&whole_ctx, 0, sizeof(whole_ctx));
-	whole_ctx.disk_id = disk_id;
-	whole_ctx.is_whole = 1;
-	memset(&whole_entry, 0, sizeof(whole_entry));
-	whole_entry.device_id = DEVFS_DISK_BASE_ID + disk_id;
-	whole_entry.driver_data = &whole_ctx;
-	sectors = 0;
-	bytes = 0;
-	KASSERT_EQ(dev_disk_ioctl(&whole_entry, DISK_GET_GEOMETRY, &geom),
-		   (int64_t)0);
-	KASSERT_EQ(sectors, KTEST_DISK_HUGE_SECTORS);
-	KASSERT_EQ(bytes, UINT64_MAX);
+	/* A size in bytes that off_t cannot hold saturates. */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.disk_id = disk_id;
+	ctx.is_whole = 1;
+	f = ktest_bdev_open(&node, &ctx);
+	KASSERT(f != NULL);
+	if (f)
+	{
+		KASSERT_EQ(f->op->ioctl(f, BLKGETSIZE64, &bytes), (int64_t)0);
+		KASSERT_EQ(bytes, (uint64_t)INT64_MAX & ~511ULL);
+		fput(f);
+	}
 
 	KTEST_END();
 }

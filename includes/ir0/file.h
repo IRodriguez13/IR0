@@ -60,9 +60,14 @@ struct file_operations
 	int (*open)(struct file *f); /* of a device node: set private_data */
 	int64_t (*read)(struct file *f, void *buf, size_t count);
 	int64_t (*write)(struct file *f, const void *buf, size_t count);
+	/* At @pos, whatever the file position is; missing, pread is ESPIPE. */
+	int64_t (*pread)(struct file *f, void *buf, size_t count, uint64_t pos);
+	int64_t (*pwrite)(struct file *f, const void *buf, size_t count,
+			  uint64_t pos);
 	unsigned int (*poll)(struct file *f);
 	int64_t (*ioctl)(struct file *f, uint32_t request, void *arg);
 	int64_t (*llseek)(struct file *f, off_t offset, int whence);
+	int (*fsync)(struct file *f); /* missing: EINVAL */
 	void (*flush)(struct file *f, struct files_struct *files);
 	void (*release)(struct file *f);
 };
@@ -170,6 +175,10 @@ const char *file_path(const struct file *f);
  */
 int64_t file_seek(struct file *f, off_t size, off_t offset, int whence);
 int64_t noop_llseek(struct file *f, off_t offset, int whence);
+
+/* read() and write() of a class with pread and pwrite: at f->offset. */
+int64_t file_pos_read(struct file *f, void *buf, size_t count);
+int64_t file_pos_write(struct file *f, const void *buf, size_t count);
 
 /* The poll(2) events @f has now (Linux vfs_poll()). */
 unsigned int file_poll(struct file *f);

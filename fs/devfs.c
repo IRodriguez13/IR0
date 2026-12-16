@@ -162,21 +162,9 @@ static const devfs_ops_t net_ops = {
 #endif
 };
 
-static const devfs_ops_t disk_ops = {
-    .read = dev_disk_read,
-    .write = dev_disk_write,
-    .ioctl = dev_disk_ioctl,
-};
-
 static devfs_node_t dev_net = {
     .entry = { .name = "net", .mode = 0660, .device_id = 8 },
     .ops = &net_ops,
-    .ref_count = 0
-};
-
-devfs_node_t dev_disk = {
-    .entry = { .name = "disk", .mode = 0660, .device_id = 9 },
-    .ops = &disk_ops,
     .ref_count = 0
 };
 
@@ -282,8 +270,6 @@ int devfs_init(void)
     if (devfs_register_node_checked(&dev_audio) != 0)
         return -1;
     if (devfs_register_node_checked(&dev_net) != 0)
-        return -1;
-    if (devfs_register_node_checked(&dev_disk) != 0)
         return -1;
     devfs_register_disk_topology();
     if (devfs_register_node_checked(&dev_random) != 0)

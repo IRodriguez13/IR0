@@ -41,7 +41,6 @@ typedef int syscall_num_t;
 #define DEV_AUDIO          "/dev/audio"
 #define DEV_MOUSE          "/dev/mouse"
 #define DEV_NET            "/dev/net"
-#define DEV_DISK           "/dev/disk"
 #define DEV_KMSG           "/dev/kmsg"
 #define DEV_FB0            "/dev/fb0"
 #define DEV_EVENTS0        "/dev/events0"

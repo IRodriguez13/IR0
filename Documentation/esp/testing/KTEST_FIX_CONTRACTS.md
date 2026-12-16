@@ -62,7 +62,7 @@ El caso de dispositivo de bloque vive en `tests/ktest/test_debug_contracts.c`:
 | Nombre KTAP | Qué significa un pass |
 |-------------|------------------------|
 | `devfs_disk_unaligned_contract` | `/dev/hd*` conserva el offset de byte dentro del sector. Una lectura en offset 1 devuelve los bytes 1..512; una escritura de 4 bytes en offset 3 cambia solo esos bytes; una escritura de 600 bytes en offset 500 cambia solo ese rango. Las lecturas se recortan al tamaño del dispositivo. |
-| `devfs_disk_ioctl_bounds_contract` | Los ioctls legacy `DISK_*` sobre una partición rechazan sectores fuera de su extent, nunca truncan el LBA absoluto hacia el inicio del disco, fallan cerrado cuando la entrada de partición no se resuelve y saturan los bytes de geometría en lugar de desbordar. |
+| `devfs_disk_partition_bounds` | Una partición se abre como su propio rango: lecturas, escrituras y seeks paran en su fin y nunca llegan a la siguiente, una que no se resuelve no abre, y un tamaño que `off_t` no puede representar satura. |
 
 Un double free paniquea el guest antes de que la suite imprima su veredicto,
 así que una regresión falla todo el run de `make kernel-tests`.

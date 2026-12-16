@@ -65,6 +65,20 @@ const char *ir0_block_legacy_name(uint8_t disk_id);
  */
 dev_t ir0_block_legacy_rdev(uint8_t disk_id, unsigned int partition);
 
+/*
+ * A disk of /dev, or a partition of it: driver_data of its node. bdev_fops
+ * are the operations of its open files (block/bdev_file.c).
+ */
+struct bdev_node
+{
+	uint8_t disk_id;
+	uint8_t is_whole;
+	uint8_t partition_number;
+};
+
+struct file_operations;
+extern const struct file_operations bdev_fops;
+
 #ifdef TEST_HOST
 /* Host-only: clear registry between unit tests. */
 void ir0_block_reset_for_test(void);

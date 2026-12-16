@@ -704,6 +704,7 @@ LIB_OBJS = \
     fs/utimens.o \
     fs/mount_prefix.o \
     block/blockdev.o \
+    block/bdev_file.o \
     fs/elf64_image.o \
     $(MM_PORT_OBJ) \
     ktm/process_introspect.o \
