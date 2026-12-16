@@ -48,12 +48,6 @@ void ir0_mm_log_frame_type(const char *kind, uint64_t frame,
 /* Page-table core (paging.c). */
 void ir0_mm_free_table_frame(uint64_t frame);
 uint64_t *paging_existing_table(uint64_t *table, size_t index);
-uint64_t *paging_get_or_create_table(address_space_root_t root,
-				      uint64_t *parent, size_t index,
-				      int create, uint64_t map_flags,
-				      int level);
-
-
 
 /*
  * Linux mm/x86: pte_pfn(), pud_page() — extract the physical pointer from a

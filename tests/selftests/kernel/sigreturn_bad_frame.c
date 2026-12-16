@@ -27,12 +27,12 @@
 
 /*
  * IR0 sigcontext slots for the resume IP and SP, and a supervisor-only
- * address inside the low user VA window (see uaccess_kernel_addr.c).
+ * address below the user VA window (see uaccess_kernel_addr.c).
  */
 #if defined(__x86_64__)
 #define CTX_IP_SLOT 16
 #define CTX_SP_SLOT 19
-#define KERNEL_ADDR 0x500000UL
+#define KERNEL_ADDR 0x200000UL
 #elif defined(__aarch64__)
 #define CTX_IP_SLOT 33
 #define CTX_SP_SLOT 32

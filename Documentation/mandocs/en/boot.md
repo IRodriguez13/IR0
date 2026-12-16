@@ -105,10 +105,10 @@ Mermaid source: `Documentation/mandocs/diagrams/boot.mmd`
 ## 8. Important invariants
 
 1. Multiboot magic must be `0x2BADB002` or boot halts with `"MN"` on VGA.
-2. PMM pool (`0x2000000`–`0x3000000`) must not overlap kernel heap (`0x800000`–`0x2000000`).
+2. The PMM must not hand out the RAM of the kernel heap (physical 8–32 MiB).
 3. `sti` runs only after IDT/PIC and syscall tables are initialized.
 4. If `schedule` returns after init handoff, `kmain` panics.
-5. No separate kernel higher-half VA; boot identity map serves kernel and early user.
+5. The x86-64 kernel image runs at its physical address; heap, stacks and devices are in the kernel half.
 6. Framed klog starts with the BOOT banner; every record carries `#sequence` and
    boot phase; timestamps stay `[    ?.???]` until monotonic clock
    ([`KLOG.md`](../../KLOG.md)).

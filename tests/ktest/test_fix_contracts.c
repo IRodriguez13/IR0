@@ -550,17 +550,13 @@ void ktest_futex_pending_signal_skips_sleep(void)
 	KTEST_END();
 }
 
-void ktest_user_root_identity_maps_pmm(void)
+/* Of the kernel, a process root holds no address a program may map. */
+void ktest_user_root_holds_no_kernel_page(void)
 {
 	address_space_root_t root;
-	uintptr_t pmm_last;
+	uintptr_t heap = virt_to_phys((void *)mm_kernel_heap_start());
 
-	KTEST_BEGIN("user_root_identity_maps_pmm");
-	if (!mm_large_identity_supported())
-	{
-		KTEST_END();
-		return;
-	}
+	KTEST_BEGIN("user_root_holds_no_kernel_page");
 	root = mm_create_user_root();
 	KASSERT(root != NULL);
 	if (!root)
@@ -568,10 +564,11 @@ void ktest_user_root_identity_maps_pmm(void)
 		KTEST_END();
 		return;
 	}
-	pmm_last = (uintptr_t)PMM_PHYS_BASE + (uintptr_t)PMM_PHYS_SIZE -
-		   (uintptr_t)PAGE_SIZE_2MB;
-	KASSERT_EQ(is_page_mapped_in_directory(root, PMM_PHYS_BASE, NULL), 1);
-	KASSERT_EQ(is_page_mapped_in_directory(root, pmm_last, NULL), 1);
+	KASSERT_EQ(is_page_mapped_in_directory(root, mm_user_va_start(), NULL), 0);
+	KASSERT_EQ(is_page_mapped_in_directory(root, heap, NULL), 0);
+	KASSERT_EQ(is_page_mapped_in_directory(root, heap + mm_kernel_heap_size(),
+					       NULL), 0);
+	KASSERT(mm_kernel_heap_start() > mm_user_va_end());
 	mm_destroy_user_root(root);
 	KTEST_END();
 }
@@ -581,36 +578,6 @@ static void scratch_root_release(address_space_root_t root)
 {
 	paging_reclaim_user_tables(root);
 	kfree_aligned(root);
-}
-
-void ktest_unmap_splits_2mb_leaf(void)
-{
-	address_space_root_t root;
-	const uintptr_t base = 0x200000UL;
-	size_t allocs_before;
-	size_t allocs_after;
-
-	KTEST_BEGIN("unmap_splits_2mb_leaf");
-	ir0_mm_alloc_stats(NULL, NULL, &allocs_before);
-	root = kmalloc_aligned(PAGE_SIZE_4KB, PAGE_SIZE_4KB);
-	KASSERT(root != NULL);
-	if (!root)
-	{
-		KTEST_END();
-		return;
-	}
-	memset(root, 0, PAGE_SIZE_4KB);
-	KASSERT_EQ(map_supervisor_identity_2mb(root, base, base + PAGE_SIZE_2MB), 0);
-	KASSERT_EQ(is_page_mapped_in_directory(root, base, NULL), 1);
-	KASSERT(paging_get_pte(root, base) == NULL);
-	KASSERT_EQ(unmap_page_in_directory(root, base), 0);
-	KASSERT_EQ(is_page_mapped_in_directory(root, base, NULL), 0);
-	KASSERT_EQ(is_page_mapped_in_directory(root, base + PAGE_SIZE_4KB, NULL), 1);
-	KASSERT(paging_get_pte(root, base + PAGE_SIZE_4KB) != NULL);
-	scratch_root_release(root);
-	ir0_mm_alloc_stats(NULL, NULL, &allocs_after);
-	KASSERT_EQ(allocs_after, allocs_before);
-	KTEST_END();
 }
 
 void ktest_map_replaced_frame_is_released(void)

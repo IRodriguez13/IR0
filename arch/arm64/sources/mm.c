@@ -52,12 +52,6 @@ uintptr_t mm_user_va_end(void)
 	return 0x0000FFFFFFFFFFFFUL;
 }
 
-int mm_large_identity_supported(void)
-{
-	/* L2 block descriptors map the DRAM window and Device MMIO. */
-	return 1;
-}
-
 /* 4 KiB granule: level-1 block descriptors map 1 GiB. */
 int mm_pud_leaf_supported(void)
 {
@@ -80,13 +74,6 @@ void mm_copy_kernel_half(uint64_t *dst_root, const uint64_t *src_root)
 	(void)dst_root;
 	(void)src_root;
 	/* The kernel half is TTBR1 (swapper_pg_dir), shared by every root. */
-}
-
-/* TTBR0 holds nothing but user mappings: the whole lower half is usable. */
-int mm_user_range_mappable(uintptr_t addr, size_t size)
-{
-	return mm_user_range_ok(addr, size, mm_user_va_start(),
-				mm_user_va_end());
 }
 
 address_space_root_t mm_create_user_root(void)

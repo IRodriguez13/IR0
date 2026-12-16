@@ -74,7 +74,7 @@
 static char core_pattern[CORENAME_MAX] = "core";
 static ir0_spinlock_t core_pattern_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
-/* One mapping of the dying task. @file: -1 anonymous, else the image's. */
+/* One mapping of the dying task. @file: NULL for memory without a name. */
 struct core_vma
 {
 	uint64_t start;
@@ -82,7 +82,7 @@ struct core_vma
 	uint64_t dump;
 	uint64_t pgoff;
 	uint32_t flags;
-	int file;
+	const struct file *file;
 };
 
 struct core_dump
@@ -310,30 +310,28 @@ static void core_prpsinfo(uint8_t *ps, const process_t *p)
 		ps[56 + --i] = 0;
 }
 
-static size_t core_auxv_len(const struct mm_exec_image *img)
+static size_t core_auxv_len(const mm_struct_t *mm)
 {
 	size_t i;
 
 	for (i = 0; i < MM_SAVED_AUXV_PAIRS; i++)
 	{
-		if (img->saved_auxv[2 * i] == 0)
+		if (mm->saved_auxv[2 * i] == 0)
 			return (i + 1) * 16;
 	}
-	return sizeof(img->saved_auxv);
+	return sizeof(mm->saved_auxv);
 }
 
 /* NT_FILE: the file-backed mappings and their paths (Linux fill_files_note()). */
 static size_t core_files(uint8_t *out, size_t cap, const struct core_vma *v,
-			 int nr, const process_t *p)
+			 int nr)
 {
-	const char *names[2] = { p->exe_path ? p->exe_path : "",
-				 p->mm->image.interp_path };
 	uint64_t count = 0;
 	size_t off;
 	int i;
 
 	for (i = 0; i < nr; i++)
-		count += v[i].file >= 0;
+		count += v[i].file != NULL;
 	if (16 + count * 24 > cap)
 		return 0;
 	put64(out, count);
@@ -341,7 +339,7 @@ static size_t core_files(uint8_t *out, size_t cap, const struct core_vma *v,
 	off = 16;
 	for (i = 0; i < nr; i++)
 	{
-		if (v[i].file < 0)
+		if (!v[i].file)
 			continue;
 		put64(out + off, v[i].start);
 		put64(out + off + 8, v[i].end);
@@ -352,12 +350,12 @@ static size_t core_files(uint8_t *out, size_t cap, const struct core_vma *v,
 	{
 		size_t len;
 
-		if (v[i].file < 0)
+		if (!v[i].file)
 			continue;
-		len = strlen(names[v[i].file]) + 1;
+		len = strlen(file_path(v[i].file)) + 1;
 		if (off + len > cap)
 			return 0;
-		memcpy(out + off, names[v[i].file], len);
+		memcpy(out + off, file_path(v[i].file), len);
 		off += len;
 	}
 	return off;
@@ -394,25 +392,6 @@ static uint64_t core_dump_size(address_space_root_t root, uint64_t start,
 	return 0;
 }
 
-static int core_add(struct core_vma *v, int nr, uint64_t start, uint64_t end,
-		    uint32_t flags, int file, uint64_t pgoff, uint64_t dump)
-{
-	int i;
-
-	if (nr >= CORE_MAX_VMAS || end <= start)
-		return nr;
-	/* Keep the table sorted by address, as Linux walks the VMAs. */
-	for (i = nr; i > 0 && v[i - 1].start > start; i--)
-		v[i] = v[i - 1];
-	v[i].start = start;
-	v[i].end = end;
-	v[i].flags = flags;
-	v[i].file = file;
-	v[i].pgoff = pgoff;
-	v[i].dump = dump;
-	return nr + 1;
-}
-
 static uint32_t core_prot_flags(int prot)
 {
 	return ((prot & PROT_READ) ? PF_R : 0) | ((prot & PROT_WRITE) ? PF_W : 0) |
@@ -421,57 +400,27 @@ static uint32_t core_prot_flags(int prot)
 
 static int core_collect(struct core_vma *v, const process_t *p)
 {
-	const mm_struct_t *mm = p->mm;
-	address_space_root_t root = process_pgd(p);
 	const struct mmap_region *r;
-	unsigned int i;
 	int nr = 0;
 
-	for (i = 0; i < mm->image.nr_segs; i++)
+	for (r = p->mm->mmap_list; r && nr < CORE_MAX_VMAS; r = r->next)
 	{
-		const struct mm_image_seg *s = &mm->image.segs[i];
-
-		nr = core_add(v, nr, s->start, s->end, s->flags,
-			      (int)s->interp, s->pgoff,
-			      core_dump_size(root, s->start, s->end, 0, 0,
-					     (s->flags & PF_W) != 0, s->pgoff));
-	}
-	if (mm->heap_end > mm->heap_start)
-		nr = core_add(v, nr, mm->heap_start, mm->heap_end, PF_R | PF_W,
-			      -1, 0, mm->heap_end - mm->heap_start);
-	for (r = mm->mmap_list; r; r = r->next)
-	{
-		uint64_t start = (uint64_t)(uintptr_t)r->addr;
-		uint64_t end = start + ((r->length + CORE_PAGE - 1) & ~(CORE_PAGE - 1));
+		int shared = (r->flags & MAP_SHARED) != 0;
 		/* Linux: a shared object without a name counts as anonymous. */
 		int anon = vma_is_anonymous(r) ||
-			   ((r->flags & MAP_SHARED) &&
-			    file_is(r->file, FILE_SHMEM));
+			   (shared && file_is(r->file, FILE_SHMEM));
 
+		v[nr].start = (uint64_t)(uintptr_t)r->addr;
+		v[nr].end = vma_end(r);
+		v[nr].flags = core_prot_flags(r->prot);
+		v[nr].file = r->file;
+		v[nr].pgoff = r->pgoff;
 		/* MADV_DONTDUMP: the segment is listed, its contents are not. */
-		nr = core_add(v, nr, start, end, core_prot_flags(r->prot), -1, 0,
-			      (r->vm_flags & VMA_DONTDUMP) ? 0 :
-			      core_dump_size(root, start, end, anon,
-					     (r->flags & MAP_SHARED) != 0,
-					     (r->prot & PROT_WRITE) != 0, r->pgoff));
-	}
-	if (mm->stack_size)
-		nr = core_add(v, nr, mm->stack_start,
-			      mm->stack_start + mm->stack_size, PF_R | PF_W, -1, 0,
-			      mm->stack_size);
-	/* Two PT_LOADs of one image may share a page: never dump it twice. */
-	for (i = 1; i < (unsigned int)nr; i++)
-	{
-		if (v[i].start < v[i - 1].end)
-		{
-			uint64_t cut = v[i - 1].end - v[i].start;
-
-			v[i].start = v[i - 1].end;
-			v[i].dump = v[i].dump > cut ? v[i].dump - cut : 0;
-			v[i].pgoff += cut / CORE_PAGE;
-			if (v[i].end < v[i].start)
-				v[i].end = v[i].start;
-		}
+		v[nr].dump = (r->vm_flags & VMA_DONTDUMP) ? 0 :
+			     core_dump_size(process_pgd(p), v[nr].start,
+					    v[nr].end, anon, shared,
+					    (r->prot & PROT_WRITE) != 0, r->pgoff);
+		nr++;
 	}
 	return nr;
 }
@@ -479,7 +428,6 @@ static int core_collect(struct core_vma *v, const process_t *p)
 static size_t core_build_notes(uint8_t *notes, const process_t *p, int sig,
 			       const struct core_vma *v, int nr)
 {
-	const struct mm_exec_image *img = &p->mm->image;
 	struct sigcontext *ctx;
 	uint8_t *desc;
 	size_t off = 0;
@@ -504,8 +452,9 @@ static size_t core_build_notes(uint8_t *notes, const process_t *p, int sig,
 	core_note(notes, &off, NT_PRSTATUS, desc, n);
 	core_prpsinfo(desc, p);
 	core_note(notes, &off, NT_PRPSINFO, desc, PRPSINFO_SIZE);
-	core_note(notes, &off, NT_AUXV, img->saved_auxv, core_auxv_len(img));
-	n = core_files(desc, CORE_NOTES_MAX / 2, v, nr, p);
+	core_note(notes, &off, NT_AUXV, p->mm->saved_auxv,
+		  core_auxv_len(p->mm));
+	n = core_files(desc, CORE_NOTES_MAX / 2, v, nr);
 	if (n)
 		core_note(notes, &off, NT_FILE, desc, n);
 	n = elf_core_fpregs(ctx, desc);

@@ -108,6 +108,6 @@ grep -E 'D1\.14|PF_AUDIT|SYS_READ|ASH_COMMAND' /tmp/runit-ash-smoke.log
 
 - Orchestrator: `scripts/linux_abi_audit.py`
 - Compare/parser: `scripts/linux_abi/compare.py`, `parse_trace.py`
-- mmap gap policy: `USER_STACK_MMAP_GAP` in `config.h` / `includes/ir0/abi/mmap_contract.h`
-- brk policy: `includes/ir0/abi/brk_contract.h`
+- mmap gap policy: `USER_STACK_MMAP_GAP` in `config.h` / `mm/va_search.c`
+- brk policy: `mm/brk.c`
 - Forensics: `CONFIG_KTM_MALLOC_FORENSICS`, `ktm/d1_13_malloc_pf_diag.c` (`[D1.14]` tags)

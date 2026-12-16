@@ -18,7 +18,6 @@
 #include <ir0/paging.h>
 #include <ir0/process.h>
 #include <ir0/ktm/klog.h>
-#include <ir0/abi/mmap_contract.h>
 
 #if DEBUG_D1_DIAG
 
@@ -98,7 +97,7 @@ void pf_debug_stack_adjacent(uint64_t *frame, uint64_t fault_addr,
 		       (unsigned long long)(rsi & ~0xFFFULL),
 		       (unsigned long long)(rdi & ~0xFFFULL));
 
-	klog_debug_fmt("KERN", "[D1.10][STACK] base=%llx top=%llx guard_below=%llx pages=%llx rsp_free_to_base=%llx heap_end=%llx mmap_base=%llx", (unsigned long long)((uint64_t)stack_lo), (unsigned long long)((uint64_t)stack_hi), (unsigned long long)((uint64_t)guard_lo), (unsigned long long)((uint64_t)(process_stack_size(p) / PAGE_SIZE_4KB)), (unsigned long long)(rsp > stack_lo ? rsp - stack_lo : 0), (unsigned long long)(process_heap_end(p)), (unsigned long long)(process_mmap_base(p)));
+	klog_debug_fmt("KERN", "[D1.10][STACK] base=%llx top=%llx guard_below=%llx pages=%llx rsp_free_to_base=%llx heap_end=%llx", (unsigned long long)((uint64_t)stack_lo), (unsigned long long)((uint64_t)stack_hi), (unsigned long long)((uint64_t)guard_lo), (unsigned long long)((uint64_t)(process_stack_size(p) / PAGE_SIZE_4KB)), (unsigned long long)(rsp > stack_lo ? rsp - stack_lo : 0), (unsigned long long)(process_heap_end(p)));
 
 	klog_debug_fmt("KERN", "[D1.10][VMA] stack=[%llx,%llx)\n", (unsigned long long)((uint64_t)stack_lo), (unsigned long long)((uint64_t)stack_hi));
 

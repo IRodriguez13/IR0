@@ -22,8 +22,8 @@ the existing x86 and ARM runtime gates remain green.
   each ISA's `asm/syscall_frame.h`, and each ISA implements frame transfer.
 - Address translation: `includes/ir0/arch_mm.h`; common MM consumes semantic
   mapping flags and opaque address-space roots.
-- ELF image loading: `includes/ir0/elf64_image.h`; common code validates and
-  sequences segments, while the backend maps/copies/zeros the target image.
+- ELF image loading: `fs/binfmt_elf.c`, the same for every ISA; each PT_LOAD is a
+  private mapping of the file.
 - Init handoff: `includes/ir0/init_handoff.h`; common code owns ordering and
   error propagation, while the current ARM early provider supplies mechanisms.
 - Debug state: `includes/ir0/arch_debug.h`; common process code calls the

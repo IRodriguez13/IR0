@@ -8,7 +8,6 @@
  */
 
 #include "swap_internal.h"
-#include <ir0/abi/mmap_contract.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/page.h>
 #include <ir0/paging.h>
@@ -147,14 +146,10 @@ static uint64_t swap_out_mm(mm_struct_t *mm, uint64_t target)
 	{
 		if (vma_is_anonymous(r))
 			done += ir0_swap_out_range(mm, (uintptr_t)r->addr,
-						   (uintptr_t)r->addr + r->length,
+						   vma_end(r),
 						   target - done);
 	}
-	done += ir0_swap_out_range(mm, mm->heap_start, mm->heap_end,
-				   target - done);
-	return done + ir0_swap_out_range(mm, mm->stack_start,
-					 mm->stack_start + mm->stack_size,
-					 target - done);
+	return done;
 }
 
 /* Bring the pages of [start, end) that area @type holds back. */
@@ -191,16 +186,9 @@ static int swap_in_mm(mm_struct_t *mm, unsigned type)
 	{
 		if (vma_is_anonymous(r))
 			rc = swap_in_range(mm, (uintptr_t)r->addr,
-					   (uintptr_t)r->addr + r->length, type,
+					   vma_end(r), type,
 					   prot_leaf_flags(r->prot));
 	}
-	if (rc == 0)
-		rc = swap_in_range(mm, mm->heap_start, mm->heap_end, type,
-				   PAGE_USER | PAGE_RW);
-	if (rc == 0)
-		rc = swap_in_range(mm, mm->stack_start,
-				   mm->stack_start + mm->stack_size, type,
-				   PAGE_USER | PAGE_RW);
 	return rc;
 }
 

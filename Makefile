@@ -699,7 +699,6 @@ LIB_OBJS = \
     block/blockdev.o \
     block/buffer.o \
     block/bdev_file.o \
-    fs/elf64_image.o \
     $(MM_PORT_OBJ) \
     ktm/process_introspect.o \
     drivers/rtc/rtc_calendar.o \

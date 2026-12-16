@@ -580,17 +580,6 @@ static inline struct mmap_region **process_mmap_list_p(process_t *p)
 	return (p && p->mm) ? &p->mm->mmap_list : NULL;
 }
 
-static inline uint64_t process_mmap_base(const process_t *p)
-{
-	return (p && p->mm) ? p->mm->mmap_base : 0;
-}
-
-static inline void process_set_mmap_base(process_t *p, uint64_t base)
-{
-	if (p && p->mm)
-		p->mm->mmap_base = base;
-}
-
 static inline uint64_t process_heap_start(const process_t *p)
 {
 	return (p && p->mm) ? p->mm->heap_start : 0;

@@ -15,6 +15,7 @@
 #include <ir0/boot_memory.h>
 #include <ir0/errno.h>
 #include <ir0/multiboot.h>
+#include <ir0/page.h>
 #include <ir0/pmm.h>
 #include <ir0/serial_io.h>
 
@@ -23,6 +24,9 @@
 #include <stdint.h>
 
 #define X86_BOOT_IDENTITY_LIMIT 0x20000000ULL
+/* RAM assumed when the loader gives no memory map. */
+#define X86_FALLBACK_RAM_BASE   0x02000000ULL
+#define X86_FALLBACK_RAM_SIZE   0x1E000000ULL
 #define X86_PHYS_LIMIT          (1ULL << 52)
 #define X86_MULTIBOOT_MMAP_MAX  (1024U * 1024U)
 #define X86_MULTIBOOT_MODULE_MAX 32U
@@ -263,8 +267,8 @@ int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
 	}
 	else
 	{
-		if (x86_snapshot_add_usable(snapshot, PMM_PHYS_BASE,
-					    PMM_PHYS_SIZE) != 0)
+		if (x86_snapshot_add_usable(snapshot, X86_FALLBACK_RAM_BASE,
+					    X86_FALLBACK_RAM_SIZE) != 0)
 			return -EINVAL;
 		snapshot->memory_map = IR0_BOOT_MEMORY_MAP_BUILTIN;
 	}
@@ -312,7 +316,7 @@ int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
 	 * direct map reaches it, so the PMM no longer stops at 512 MiB.
 	 */
 	if (x86_snapshot_add_reserved(snapshot, 0,
-				      (uint64_t)mm_kernel_heap_start() +
+				      virt_to_phys((void *)mm_kernel_heap_start()) +
 				      mm_kernel_heap_size()) != 0)
 		return -EINVAL;
 	snapshot->acpi_rsdp = x86_acpi_rsdp_legacy_bios();

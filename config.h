@@ -198,7 +198,6 @@
 
 /* MEMORY CONFIGURATION */
 #define DEFAULT_STACK_SIZE (4 * 1024)    // 4KB stack per process
-#define KERNEL_HEAP_SIZE (16 * 1024 * 1024) // 16MB kernel heap
 #define USER_HEAP_MAX_SIZE (256 * 1024 * 1024) // 256MB max per process
 /*
  * Per-process kernel stack (Linux thread-stack model). Used for both the
@@ -240,14 +239,6 @@
  */
 #define USER_STACK_MMAP_GAP (1UL << 20)  /* 1 MiB */
 #define USER_MMAP_END       (USER_STACK_GUARD - USER_STACK_MMAP_GAP)
-#define INIT_DEBUG_STACK_BASE 0x1000000UL
-
-/*
- * Shared keyboard ring (kernel IRQ fills; userspace/debug may consume).
- * Layout: KEYBOARD_BUFFER_SIZE bytes data, then int write position.
- */
-#define KEYBOARD_BUFFER_ADDR    0x500000UL
-#define KEYBOARD_BUFFER_SIZE    4096
 
 #define KERNEL_CODE_SEL     0x08
 #define KERNEL_DATA_SEL     0x10
@@ -255,14 +246,6 @@
 #define USER_DATA_SEL       0x23
 
 #define RFLAGS_IF           0x202
-/*
- * PMM frame pool: physical [32 MiB, 512 MiB). Must stay below USER_MMAP_START
- * (0x20000000): process CR3 identity-maps PMM as PA==VA for COW; covering the
- * mmap arena makes user mmap hit supervisor 2 MiB pages (SEGV). Boot map 0–512 MiB.
- */
-#define PMM_PHYS_BASE       0x2000000
-#define PMM_PHYS_SIZE       0x1E000000
-
 /* PROCESS LIMITS */
 #define MAX_PROCESSES 256
 #define MAX_NICE 19

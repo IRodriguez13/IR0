@@ -76,9 +76,9 @@ flowchart TB
    (`uaccess_kernel()`) hace que `access_ok()` y las
    copias los acepten. El modo se fija en spawn, se hereda en fork y exec
    exige `USER_MODE`: ningún puntero ring-3 pasa por esa regla.
-6. El walk toca solo hojas **accesibles a user** (`pte_user`). La ventana VA
-   user también contiene páginas identity supervisor (anillo de teclado x86-64
-   en `0x500000`); un puntero de syscall ahí es `-EFAULT`
+6. El walk toca solo hojas **accesibles a user** (`pte_user`). Del
+   kernel, la raíz de un proceso x86-64 solo tiene la imagen, debajo de la
+   ventana VA user; un puntero de syscall ahí es `-EFAULT`
    (`make ir0-selftest-uaccess-x86` / `-arm64`).
 
 Comentario de contrato: [`includes/ir0/copy_user.h`](../../includes/ir0/copy_user.h).

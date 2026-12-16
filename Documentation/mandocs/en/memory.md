@@ -27,32 +27,33 @@ PML4s for user processes.
 | OOM policy | `mm/reclaim/oom.c` | Pure badness/eligibility and deterministic victim ordering |
 | OOM killer | `mm/reclaim/oom_kill.c` | Registry walk, `SIGKILL`, retry hook (`oom_handle_alloc_failure`) |
 | Syscalls | `mm/mm_sys.c`, `mm_brk.c` | `sys_mmap`, `sys_brk`, `sys_munmap` |
-| ELF | `fs/binfmt_elf.c` | PT_LOAD via `map_user_region_in_directory` |
+| ELF | `fs/binfmt_elf.c` | PT_LOAD as private file mappings (`mm_mmap_region`) |
 
 **Fixed layout (`config.h` / boot):**
 
 ```text
-  0 ─────────────── 48 MiB   identity map (boot)
-  0x800000 ─────── 0x2000000  kernel heap (24 MiB)
-  0x2000000 ────── 0x3000000  PMM pool (16 MiB)
-  USER_HEAP_BASE   0x2000000  brk start
-  USER_MMAP_START  0x8000000  mmap arena
-  user stack top   ~0x7FFFF000
+  x86-64, process address space
+  0 ─────────────── 4 MiB     kernel image (supervisor, 1 MiB up)
+  4 MiB …                     program: ELF image, then its heap (brk)
+  USER_MMAP_START  0x20000000  mmap arena, filled from the top down
+  user stack top   0x7FFFF000
+  0xffff8880_00000000          direct map of all RAM; the kernel heap is
+                               physical 8–32 MiB, used through it
 ```
 
 ## 3. Data flow
 
-**Kernel allocation:** `kmalloc` → `alloc()` on `[0x800000, 0x2000000)`.
+**Kernel allocation:** `kmalloc` → `alloc()` on physical 8–32 MiB, through the direct map.
 
 **User process bring-up (ELF):**
 
-1. `spawn_user` → new `page_directory` (isolated PML4).
-2. Phase 1: map all PT_LOAD with `map_user_region_in_directory` under **kernel CR3**.
-3. Phase 2: copy segment bytes / zero BSS via physical frame access.
-4. `elf_setup_stack` — argc/argv/envp on user stack.
-5. `sched_add`.
+1. `exec_program_load` opens the program and its interpreter and checks both.
+2. `exec_flush_mm` drops the old address space; from here on there is no way back.
+3. `elf_map_segment`: each PT_LOAD is a private mapping of the file, read page by
+   page on first access; the BSS, the heap and the stack are anonymous regions.
+4. `elf_setup_stack` — argc/argv/envp/auxv on the user stack.
 
-**`sys_brk`:** extends from `USER_HEAP_BASE` up to `USER_HEAP_MAX_SIZE` (256 MiB cap).
+**`sys_brk`:** extends from the end of the program image up to `USER_HEAP_MAX_SIZE` (256 MiB cap).
 
 **`sys_mmap`:**
 
@@ -87,27 +88,17 @@ PML4s for user processes.
 |----------|---------------|
 | Boot | Identity map in `boot_x64.asm`; PMM init range from `kmain` |
 | Process | `page_directory`, `mmap_list`, `owns_page_directory` |
-| VFS | ELF `vfs_open_exec` / `vfs_read_all`; mmap file-backed I/O |
+| VFS | ELF `vfs_open_exec`; mmap file-backed I/O |
 | Devfs | Framebuffer mmap via fb0 device id |
 | Syscalls | brk/mmap/mprotect/munmap |
 
 ## 7. Visual maps
 
-```text
-  Physical RAM
-  ┌────────────────────────────────────┐
-  │ 0–48M identity (boot/kernel access) │
-  │ heap 8–32M   PMM frames 32–48M     │
-  └────────────────────────────────────┘
-           ▲                    ▲
-           │ kmalloc            │ pmm_alloc_frame
-           │                    │
-  Per-process PML4 ──map_user_region──► user PT_LOAD / mmap / stack
-```
+See the layout in section 2.
 
 ## 8. Important invariants
 
-1. PMM manages only `PMM_PHYS_BASE`..`PMM_PHYS_SIZE` (default 32–48 MiB).
+1. The PMM manages all RAM the firmware reports as usable, less what the kernel reserves.
 2. Kernel heap is bounded; no grow into PMM at runtime.
 3. User/kernel isolation via separate PML4 per process (except idle shares kernel CR3).
 4. OOM policy: candidates must be user tasks, alive, have an `mm`, `pid > 1`
@@ -134,7 +125,7 @@ Tags: `[PMM]`, `[PF] COW OOM`, `[OOM] kill`, `SERIAL: ELF: Mapping segment`, `FB
 
 - Copy-on-write fork — **not implemented** (full copy today).
 - Demand paging for anonymous mmap — partial; fault handler covers some cases.
-- OOM killer — implemented for user demand-zero/COW/identity-promote failures;
+- OOM killer — implemented for user demand-zero/COW/allocation failures;
   kernel allocations still return `NULL` for the caller to handle.
 - Higher-half kernel VA — not planned in current tree.
 - Larger PMM pool / dynamic physical memory discovery beyond Multiboot mem map debt.

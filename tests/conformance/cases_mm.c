@@ -793,6 +793,28 @@ int mm_brk_demand_paged(void)
 	return check_lazy(start, pages, before);
 }
 
+/*
+ * Tens of megabytes of heap are all the program's, from where execve(2) put
+ * the break: right after an image at a low address.
+ */
+int mm_brk_large(void)
+{
+	char *argv[] = { (char *)conf_self, (char *)"--probe", (char *)"heap", 0 };
+	int status = 0;
+	long pid = rt_fork();
+
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		S3(SYS_execve, conf_self, argv, 0);
+		rt_exit(121);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
 /* The break's last page is usable to its end; the next one is not. */
 int mm_brk_tail_page(void)
 {

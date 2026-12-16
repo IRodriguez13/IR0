@@ -13,7 +13,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <mm/map_sys.h>
-#include <mm/va_search.h>
 #include <mm/fault/page_fault_internal.h>
 #include <mm/mm_syscalls_internal.h>
 #include <config.h>
@@ -33,32 +32,14 @@
 #include <string.h>
 
 /*
- * Whether [@start, @start + @len) holds a region, the heap, the stack or a
- * page mapped outside all of them (the exec image, the vDSO).
- */
-static int mm_range_in_use(uintptr_t start, size_t len)
-{
-	process_t *p = process_get_current();
-	uintptr_t va;
-
-	if (process_user_va_range_overlaps(p, start, len))
-		return 1;
-	for (va = start; va < start + len; va += PAGE_SIZE_4KB)
-	{
-		if (is_page_mapped_in_directory(process_pgd(p), va, NULL) == 1)
-			return 1;
-	}
-	return 0;
-}
-
-/*
  * Pick the address of a new mapping of @len bytes: MAP_FIXED takes @addr
  * (replacing what is there), a usable hint is honoured, else the top-down
  * search decides. 0 and the address in @out, or -errno.
  */
-static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
+static int mm_mmap_place(process_t *p, uintptr_t addr, size_t len, int flags,
+			 uintptr_t *out)
 {
-	uintptr_t hint = (uintptr_t)addr;
+	uintptr_t hint = addr;
 
 	if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE))
 	{
@@ -66,9 +47,10 @@ static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
 			return -EINVAL;
 		if (!mm_user_range_mappable(hint, len))
 			return -ENOMEM;
-		if ((flags & MAP_FIXED_NOREPLACE) && mm_range_in_use(hint, len))
+		if ((flags & MAP_FIXED_NOREPLACE) &&
+		    process_user_va_range_overlaps(p, hint, len))
 			return -EEXIST;
-		if (mm_unmap_range(hint, hint + len) != 0)
+		if (mm_unmap_range(p, hint, hint + len) != 0)
 			return -ENOMEM;
 		*out = hint;
 		return 0;
@@ -76,13 +58,13 @@ static int mm_mmap_place(void *addr, size_t len, int flags, uintptr_t *out)
 	hint = (hint + PAGE_SIZE_4KB - 1) & ~(uintptr_t)(PAGE_SIZE_4KB - 1);
 	if (addr && hint >= USER_MMAP_START &&
 	    hint + len >= hint && hint + len <= USER_MMAP_END &&
-	    mm_user_range_mappable(hint, len) && !mm_range_in_use(hint, len))
+	    mm_user_range_mappable(hint, len) &&
+	    !process_user_va_range_overlaps(p, hint, len))
 	{
 		*out = hint;
 		return 0;
 	}
-	*out = mm_pick_free_va_topdown(process_get_current(),
-				       process_pgd(process_get_current()), len);
+	*out = mm_pick_free_va_topdown(p, len);
 	return *out ? 0 : -ENOMEM;
 }
 
@@ -108,24 +90,26 @@ static int mm_mmap_access(const struct file *file, int prot, int flags,
 	return file->op->mmap ? 0 : -ENODEV;
 }
 
-/* Fault in what MAP_POPULATE and MAP_LOCKED ask for, as far as it goes. */
-static void mm_populate(uintptr_t start, size_t len, int prot, int flags)
+int mm_populate(process_t *p, uintptr_t start, uintptr_t end, int write)
 {
-	int write = (prot & PROT_WRITE) && (flags & MAP_TYPE) == MAP_PRIVATE;
 	uintptr_t va;
 
-	for (va = start; va < start + len; va += PAGE_SIZE_4KB)
+	for (va = start; va < end; va += PAGE_SIZE_4KB)
 	{
-		if (handle_mm_fault(process_get_current(), va,
-				    write ? PF_ACCESS_WRITE : 0) != PF_DONE)
-			return;
+		const uint64_t *pte = paging_get_pte(process_pgd(p), va);
+
+		/* One mapped around an earlier one, say. */
+		if (pte && pte_user_page(*pte) && (!write || pte_write(*pte)))
+			continue;
+		if (handle_mm_fault(p, va, write ? PF_ACCESS_WRITE : 0) != PF_DONE)
+			return -EFAULT;
 	}
+	return 0;
 }
 
-long mm_mmap_region(struct file *file, uintptr_t addr, size_t len, int prot,
-		    int flags, uint64_t pgoff)
+long mm_mmap_region(process_t *p, struct file *file, uintptr_t addr, size_t len,
+		    int prot, int flags, uint64_t pgoff)
 {
-	process_t *p = process_get_current();
 	struct mmap_region *vma;
 	unsigned int vm_flags = 0;
 	uintptr_t va = 0;
@@ -144,17 +128,16 @@ long mm_mmap_region(struct file *file, uintptr_t addr, size_t len, int prot,
 	vma = kcalloc(1, sizeof(*vma));
 	if (!vma)
 		return -ENOMEM;
-	ret = mm_mmap_place((void *)addr, len, flags, &va);
+	ret = mm_mmap_place(p, addr, len, flags, &va);
 	if (ret != 0)
 	{
 		kfree(vma);
 		return ret;
 	}
 	vma->addr = (void *)va;
-	vma->hint_addr = (void *)addr;
 	vma->length = len;
 	vma->prot = prot;
-	vma->flags = flags;
+	vma->flags = flags & (MAP_TYPE | MAP_ANONYMOUS);
 	vma->vm_flags = vm_flags;
 	vma->pgoff = pgoff;
 	if (file)
@@ -173,11 +156,12 @@ long mm_mmap_region(struct file *file, uintptr_t addr, size_t len, int prot,
 		kfree(vma);
 		return ret;
 	}
-	vma->next = process_mmap_list(p);
-	process_mm_set_mmap_list(p, vma);
+	vma_link(p->mm, vma);
+	vma_merge(p->mm, va, va + len);
 	KTM_CHECKPOINT(KTM_CP_MM_MAP);
 	if ((flags & (MAP_POPULATE | MAP_LOCKED)) && prot != PROT_NONE)
-		mm_populate(va, len, prot, flags);
+		(void)mm_populate(p, va, va + len, (prot & PROT_WRITE) &&
+				  (flags & MAP_TYPE) == MAP_PRIVATE);
 	return (long)va;
 }
 
@@ -215,7 +199,8 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 	    UINT64_MAX / PAGE_SIZE_4KB)
 		return SYSCALL_PTR_ERR(EOVERFLOW);
 	prot &= PROT_READ | PROT_WRITE | PROT_EXEC;
-	return (void *)mm_mmap_region(file, (uintptr_t)addr, len, prot, flags,
+	return (void *)mm_mmap_region(process_get_current(), file,
+				      (uintptr_t)addr, len, prot, flags,
 				      file ? (uint64_t)offset / PAGE_SIZE_4KB : 0);
 }
 
@@ -257,11 +242,7 @@ int mm_msync(void *addr, size_t len, int flags)
 
 		if (!mr)
 		{
-			if (!process_user_va_range_overlaps(process_get_current(), va,
-							    PAGE_SIZE_4KB) &&
-			    is_page_mapped_in_directory(process_pgd(process_get_current()),
-							va, NULL) != 1)
-				unmapped = 1;
+			unmapped = 1;
 			va += PAGE_SIZE_4KB;
 			continue;
 		}
@@ -304,57 +285,16 @@ int mm_munmap(void *addr, size_t length)
   paging_ir0_mm_checkpoint("munmap-before", (int32_t)process_get_pid());
 
   /*
-   * Linux munmap(2): any page of the user range goes, VMA or not (ELF
-   * image pages are not in the mmap list), and a range with no mapping
-   * at all is not an error. A region that sticks out is split.
+   * A range with no mapping at all is not an error (Linux munmap(2)). A
+   * region that sticks out is split.
    */
-  if (mm_unmap_range(start_page, end_page) != 0)
+  if (mm_unmap_range(process_get_current(), start_page, end_page) != 0)
     return -ENOMEM;
 
   KTM_CHECKPOINT(KTM_CP_MM_UNMAP);
   paging_ir0_mm_checkpoint("munmap-after",
 			   (int32_t)process_get_current()->task.pid);
   return 0;
-}
-
-/*
- * End of the mapping of @p that holds @va: a VMA (returned in @vma), an
- * exec image segment, the heap, the stack, or a page mapped outside all of
- * them (the vDSO). 0 when @va lies in a hole.
- */
-uintptr_t mm_mapping_end(process_t *p, uintptr_t va, struct mmap_region **vma)
-{
-	struct mmap_region *mr = find_vma(p, va);
-	uintptr_t lo;
-	uintptr_t hi;
-	unsigned int i;
-
-	*vma = mr;
-	if (mr)
-		return (uintptr_t)mr->addr +
-		       ((mr->length + PAGE_SIZE_4KB - 1) & PAGE_FRAME_MASK);
-	if (p->mm)
-	{
-		for (i = 0; i < p->mm->image.nr_segs; i++)
-		{
-			lo = (uintptr_t)p->mm->image.segs[i].start & PAGE_FRAME_MASK;
-			hi = ((uintptr_t)p->mm->image.segs[i].end + PAGE_SIZE_4KB - 1) &
-			     PAGE_FRAME_MASK;
-			if (va >= lo && va < hi)
-				return hi;
-		}
-	}
-	lo = (uintptr_t)process_heap_start(p) & PAGE_FRAME_MASK;
-	hi = ((uintptr_t)process_heap_end(p) + PAGE_SIZE_4KB - 1) & PAGE_FRAME_MASK;
-	if (va >= lo && va < hi)
-		return hi;
-	lo = (uintptr_t)process_stack_start(p);
-	hi = lo + (uintptr_t)process_stack_size(p);
-	if (va >= lo && va < hi)
-		return hi;
-	if (is_page_mapped_in_directory(process_pgd(p), va, NULL) == 1)
-		return va + PAGE_SIZE_4KB;
-	return 0;
 }
 
 /*
@@ -396,17 +336,16 @@ int mm_mprotect(void *addr, size_t len, int prot)
 
   for (va = range_start; va < range_end;)
   {
-    struct mmap_region *vma;
-    uintptr_t next = mm_mapping_end(p, va, &vma);
+    struct mmap_region *vma = find_vma(p, va);
 
-    if (next == 0)
+    if (!vma)
       return -ENOMEM;
-    if (vma && (vma->vm_flags & VMA_NOMAYWRITE) && (prot & PROT_WRITE))
+    if ((vma->vm_flags & VMA_NOMAYWRITE) && (prot & PROT_WRITE))
       return -EACCES;
-    va = next;
+    va = vma_end(vma);
   }
 
-  if (mm_apply_vma_prot(range_start, range_end, prot) != 0)
+  if (mm_apply_vma_prot(p, range_start, range_end, prot) != 0)
     return -ENOMEM;
 
   root = process_pgd(p);
@@ -443,7 +382,7 @@ int mm_mprotect(void *addr, size_t len, int prot)
      * shared on purpose and stay writable.
      */
     vma = find_vma(p, page);
-    if (!vma || !(vma->flags & MAP_SHARED))
+    if (!(vma->flags & MAP_SHARED))
     {
       if ((page_flags & PAGE_RW) && pmm_frame_refcount(phys) > 1)
         page_flags |= PAGE_COW;

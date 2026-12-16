@@ -328,3 +328,47 @@ int shm_get_by_key(void)
 	EXPECT_ERR(S3(SYS_shmctl, id, 99, 0), EINVAL);
 	return CONF_PASS;
 }
+
+/*
+ * Address space munmap(2) gave back is used again: a program may map and
+ * unmap far more than it has over time.
+ */
+int map_holes_are_reused(void)
+{
+	long step = 1L << 30;
+	long len = 64L << 20;
+	long a;
+	long i;
+
+	/* Twice the whole user address space of the smallest ISA. */
+	for (i = 0; i < 4 * step / len; i++)
+	{
+		OK(a, S6(SYS_mmap, 0, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS,
+			 -1, 0));
+		EXPECT(S2(SYS_munmap, a, len), 0);
+	}
+	return CONF_PASS;
+}
+
+/* The program itself is a mapping of its file: read, unmap, protect it. */
+static int own_text(void)
+{
+	unsigned long page = (unsigned long)&own_text & ~(PG - 1UL);
+	volatile unsigned char *text = (volatile unsigned char *)page;
+	unsigned char first = text[0];
+
+	EXPECT(S3(SYS_mprotect, page, PG, RW | PROT_EXEC), 0);
+	text[0] = (unsigned char)(first + 1);
+	CHECK(text[0] == (unsigned char)(first + 1));
+	/* Its own copy goes, the page of the file comes back. */
+	EXPECT(S3(SYS_madvise, page, PG, MADV_DONTNEED), 0);
+	CHECK(text[0] == first);
+	EXPECT(S3(SYS_mprotect, page, PG, PROT_READ | PROT_EXEC), 0);
+	EXPECT(child_touch((volatile char *)page, 1), SIGSEGV);
+	return CONF_PASS;
+}
+
+int map_program_text(void)
+{
+	return own_text();
+}

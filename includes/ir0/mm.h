@@ -45,9 +45,8 @@ void mm_copy_kernel_half(address_space_root_t dst_root,
 			 const uint64_t *src_root);
 
 /*
- * Nonzero when userspace may map, unmap or reprotect [addr, addr + size):
- * inside the user window and clear of the kernel pages the ISA keeps in
- * every process root (Linux: below TASK_SIZE). mmap(2), munmap(2) and
+ * Nonzero when userspace may map, unmap or reprotect [addr, addr + size)
+ * (Linux: above mmap_min_addr and below TASK_SIZE). mmap(2), munmap(2) and
  * mprotect(2) use this; a user pointer is checked with access_ok().
  */
 int mm_user_range_mappable(uintptr_t addr, size_t size);
@@ -57,7 +56,6 @@ struct process;
 /*
  * Linux get_unmapped_area(): top-down placement of @length bytes for
  * mmap(NULL), non-fixed hints and the ELF interpreter. 0 when nothing
- * fits. Updates process_mmap_base(proc) to the chosen start.
+ * fits.
  */
-uintptr_t mm_pick_free_va_topdown(struct process *proc,
-				  address_space_root_t root, size_t length);
+uintptr_t mm_pick_free_va_topdown(struct process *proc, size_t length);

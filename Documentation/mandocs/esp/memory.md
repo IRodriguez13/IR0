@@ -27,32 +27,33 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 | Política OOM | `mm/reclaim/oom.c` | Badness/eligibilidad pura y orden determinista de víctimas |
 | Killer OOM | `mm/reclaim/oom_kill.c` | Recorrido del registro, `SIGKILL`, hook de reintento (`oom_handle_alloc_failure`) |
 | Syscalls | `mm/mm_sys.c`, `mm_brk.c` | `sys_mmap`, `sys_brk`, `sys_munmap` |
-| ELF | `fs/binfmt_elf.c` | PT_LOAD vía `map_user_region_in_directory` |
+| ELF | `fs/binfmt_elf.c` | PT_LOAD como mapeos privados del archivo (`mm_mmap_region`) |
 
 **Layout fijo (`config.h` / boot):**
 
 ```text
-  0 ─────────────── 48 MiB   mapa identidad (boot)
-  0x800000 ─────── 0x2000000  heap kernel (24 MiB)
-  0x2000000 ────── 0x3000000  pool PMM (16 MiB)
-  USER_HEAP_BASE   0x2000000  inicio brk
-  USER_MMAP_START  0x8000000  arena mmap
-  tope pila user   ~0x7FFFF000
+  x86-64, espacio de direcciones de un proceso
+  0 ─────────────── 4 MiB     imagen del kernel (supervisor, desde 1 MiB)
+  4 MiB …                     programa: imagen ELF y después su heap (brk)
+  USER_MMAP_START  0x20000000  arena mmap, se llena de arriba hacia abajo
+  tope pila user   0x7FFFF000
+  0xffff8880_00000000          mapa directo de toda la RAM; el heap del kernel
+                               es la RAM física 8–32 MiB, usada por ahí
 ```
 
 ## 3. Flujo de datos
 
-**Asignación kernel:** `kmalloc` → `alloc()` en `[0x800000, 0x2000000)`.
+**Asignación kernel:** `kmalloc` → `alloc()` en los 8–32 MiB físicos, por el mapa directo.
 
 **Puesta en marcha de proceso user (ELF):**
 
-1. `spawn_user` → nuevo `page_directory` (PML4 aislado).
-2. Fase 1: mapear todo PT_LOAD con `map_user_region_in_directory` bajo **CR3 kernel**.
-3. Fase 2: copiar bytes de segmento / zero BSS vía acceso a frame físico.
-4. `elf_setup_stack` — argc/argv/envp en pila de usuario.
-5. `sched_add`.
+1. `exec_program_load` abre el programa y su intérprete y verifica los dos.
+2. `exec_flush_mm` suelta el espacio de direcciones viejo; desde acá no hay vuelta.
+3. `elf_map_segment`: cada PT_LOAD es un mapeo privado del archivo, leído página a
+   página al primer acceso; BSS, heap y pila son regiones anónimas.
+4. `elf_setup_stack` — argc/argv/envp/auxv en la pila de usuario.
 
-**`sys_brk`:** extiende desde `USER_HEAP_BASE` hasta `USER_HEAP_MAX_SIZE` (tope 256 MiB).
+**`sys_brk`:** extiende desde el final de la imagen del programa hasta `USER_HEAP_MAX_SIZE` (tope 256 MiB).
 
 **`sys_mmap`:**
 
@@ -87,27 +88,17 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 |--------|-------------|
 | Boot | Mapa identidad en `boot_x64.asm`; rango init PMM desde `kmain` |
 | Process | `page_directory`, `mmap_list`, `owns_page_directory` |
-| VFS | ELF `vfs_open_exec` / `vfs_read_all`; I/O mmap respaldado por fichero |
+| VFS | ELF `vfs_open_exec`; I/O mmap respaldado por fichero |
 | Devfs | Mmap framebuffer vía id dispositivo fb0 |
 | Syscalls | brk/mmap/mprotect/munmap |
 
 ## 7. Mapas visuales
 
-```text
-  RAM física
-  ┌────────────────────────────────────┐
-  │ 0–48M identidad (acceso boot/kernel)│
-  │ heap 8–32M   frames PMM 32–48M     │
-  └────────────────────────────────────┘
-           ▲                    ▲
-           │ kmalloc            │ pmm_alloc_frame
-           │                    │
-  PML4 por proceso ──map_user_region──► user PT_LOAD / mmap / stack
-```
+Ver el layout en la sección 2.
 
 ## 8. Invariantes importantes
 
-1. PMM gestiona solo `PMM_PHYS_BASE`..`PMM_PHYS_SIZE` (predeterminado 32–48 MiB).
+1. El PMM gestiona toda la RAM que el firmware informa como usable, menos lo que reserva el kernel.
 2. El heap del kernel está acotado; no crece hacia PMM en runtime.
 3. Aislamiento user/kernel vía PML4 separado por proceso (excepto idle comparte CR3 kernel).
 4. Política OOM: las candidatas deben ser tareas user, vivas, con `mm`,
@@ -134,7 +125,7 @@ Tags: `[PMM]`, `[PF] COW OOM`, `[OOM] kill`, `SERIAL: ELF: Mapping segment`, `FB
 
 - Fork copy-on-write — **no implementado** (copia completa hoy).
 - Demand paging para mmap anónimo — parcial; el manejador de fault cubre algunos casos.
-- Killer OOM — implementado para fallos user de demand-zero/COW/identity-promote;
+- Killer OOM — implementado para fallos user de demand-zero/COW;
   las asignaciones kernel siguen devolviendo `NULL` para que el llamador decida.
 - VA higher-half del kernel — no planificada en el árbol actual.
 - Pool PMM mayor / descubrimiento dinámico de memoria física más allá de deuda del mapa mem Multiboot.

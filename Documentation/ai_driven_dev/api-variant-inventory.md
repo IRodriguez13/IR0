@@ -213,7 +213,7 @@ Header `includes/ir0/clock.h` (`drivers/timer/clock_system.c`).
 | `protect_user_region_in_directory` | 4 | KEEP |
 | `is_page_mapped_in_directory` / `paging_get_pte` | 30 / 21 | Two lookups for one walk: KEEP `paging_get_pte`, MERGE the predicate as an inline over it |
 | `paging_install_pte`, `paging_ensure_4k_leaf` | 1 / 3 | PRIVATE to mm |
-| `map_supervisor_identity_low` / `_2mb` / `map_supervisor_device_2mb` | 3 / 3 / 1 | KEEP (boot) |
+| `map_supervisor_identity_low` | 1 | KEEP (boot) |
 | `paging_activate_address_space(root)` | 12 | KEEP as the one activation API (Linux `switch_mm`) |
 | `mm_activate(root)` (`ir0/tlb.h`, arch) | 6 | PRIVATE: arch hook behind the above; three arm64 callers and one x86 caller bypass the `mm_prepare_root_activation` step (`arch/arm64/sources/switch_early.c:19`, `first_switch.c:41`, `boot_common.c:202`, `arch/x86-64/sources/mm_ops.c:76`) — review that each bypass is intentional |
 | `paging_current_address_space()` vs `mm_current_root()` | 17 / 5 | MERGE: the first is a pure alias of the second |

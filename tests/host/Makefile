@@ -27,9 +27,9 @@ TEST_SRCS  = test_runner.c test_example.c \
 	test_path_resolve_at.c \
 	test_path_chroot.c \
 	test_ktm_sched_contract.c test_musl_cred_abi.c \
-	test_credential_saved_ids.c test_musl_mmap_contract.c \
-	test_signal_rt_sigaction_abi.c test_syscall_restart_abi.c test_mmap_null_placement.c \
-	test_elf_initial_brk_abi.c test_elf_local_reloc_abi.c test_elf_interp_abi.c test_blockdev_facade.c \
+	test_credential_saved_ids.c \
+	test_signal_rt_sigaction_abi.c test_syscall_restart_abi.c \
+	test_elf_machine_abi.c test_blockdev_facade.c \
 	test_arch_irq_facade.c test_arch_mm_pte_facade.c \
 	test_open_flags_abi.c test_fcntl_abi.c test_ktm_panic_inventory.c test_ktm_facade_contract.c \
 	test_ps2_set1_modifiers.c \
@@ -42,7 +42,6 @@ TEST_SRCS  = test_runner.c test_example.c \
 	test_netdev_contract.c \
 	test_block_backend_contract.c \
 	test_usercopy_contract.c \
-	test_elf64_image.c \
 	test_procfs_linux_abi.c \
 	test_pseudo_fs_honesty.c \
 	test_matrix_capture.c \
@@ -87,7 +86,6 @@ KERNEL_HOST_OBJS += host_pmm.o host_pmm_stubs.o host_boot_memory.o \
 	host_alloc_policy.o host_no_mmu.o
 KERNEL_HOST_OBJS += host_oom.o
 KERNEL_HOST_OBJS += host_reclaim.o
-KERNEL_HOST_OBJS += host_elf64_image.o
 KERNEL_HOST_OBJS += host_arm64_boot_info.o host_arm64_fdt_reader.o \
 	host_arm64_boot_info_platform.o host_arm64_boot_info_devices.o \
 	host_arm64_syscall_decode.o \
@@ -294,15 +292,11 @@ host_ktm_platform_mock.o: $(KERNEL_ROOT)/ktm/mocks/platform/ktm_platform_mock.c
 host_arm64_elf_policy.o: $(KERNEL_ROOT)/arch/arm64/sources/elf_policy.c
 	$(CC) $(KERNEL_CFLAGS) \
 		-Delf_machine_supported=arm64_test_elf_machine_supported \
-		-Delf_reloc_is_relative=arm64_test_elf_reloc_is_relative \
-		-Delf_local_reloc_value=arm64_test_elf_local_reloc_value \
 		-c -o $@ $<
 
 host_x86_elf_policy.o: $(KERNEL_ROOT)/arch/x86-64/sources/elf_policy.c
 	$(CC) $(KERNEL_CFLAGS) \
 		-Delf_machine_supported=x86_test_elf_machine_supported \
-		-Delf_reloc_is_relative=x86_test_elf_reloc_is_relative \
-		-Delf_local_reloc_value=x86_test_elf_local_reloc_value \
 		-c -o $@ $<
 
 host_fault.o: $(KERNEL_ROOT)/kernel/panic/fault.c $(KERNEL_ROOT)/includes/ir0/fault.h
@@ -331,9 +325,6 @@ host_pipe.o: $(KERNEL_ROOT)/fs/pipe.c
 
 host_blockdev.o: $(KERNEL_ROOT)/block/blockdev.c
 	$(CC) $(KERNEL_CFLAGS) -DTEST_HOST -c -o $@ $<
-
-host_elf64_image.o: $(KERNEL_ROOT)/fs/elf64_image.c
-	$(KERNEL_CC)
 
 host_arch_irq_stub.o: host_arch_irq_stub.c
 	$(CC) $(BASE_CFLAGS) -c -o $@ $<

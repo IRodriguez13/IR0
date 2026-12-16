@@ -53,6 +53,14 @@ atomic instructions live under `arch/<isa>/` behind `<ir0/arch_mm.h>`,
   heap/stack/anon mmap in process context. File-backed/shared swap, zswap, and
   hibernation are out of scope. Non-MINIX swapfiles return `-EOPNOTSUPP`.
 
+## Program image, heap and stack (2026-12-16)
+
+- `execve` maps each PT_LOAD as a private mapping of the file; a page is read on
+  the first access. BSS, heap, stack and vDSO are ordinary regions of
+  `mm->mmap_list`, which is sorted by address. A fault without a region is SIGSEGV.
+- A process root holds no kernel page above 4 MiB on x86-64: the kernel heap is
+  used through the direct map. Devices get addresses from `virt_to_phys()`.
+
 ## Page-fault policy notes (2026-09-01)
 
 - **Soft-grow removed:** heap/stack VMAs are no longer extended implicitly on a fault one page past `heap_end` or stack top. Out-of-VMA faults deliver SIGSEGV (Linux expects explicit `brk`/`mmap` growth).

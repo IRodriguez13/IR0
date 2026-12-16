@@ -15,43 +15,20 @@
 #include <ir0/process.h>
 #include <ir0/kmem.h>
 #include <ir0/mm_struct.h>
+#include <ir0/mman.h>
 #include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
+#include <ir0/vma.h>
 #include <string.h>
-#include <ir0/mman.h>
-
-static bool process_va_ranges_overlap(uintptr_t a_start, size_t a_len,
-				      uintptr_t b_start, size_t b_len)
-{
-	uintptr_t a_end;
-	uintptr_t b_end;
-
-	if (a_len == 0 || b_len == 0)
-		return false;
-	/* An unrepresentable half-open range must never become a free hole. */
-	if (a_len > UINTPTR_MAX - a_start || b_len > UINTPTR_MAX - b_start)
-		return true;
-
-	a_end = a_start + a_len;
-	b_end = b_start + b_len;
-	return a_start < b_end && b_start < a_end;
-}
 
 struct mmap_region *find_vma(process_t *proc, uintptr_t addr)
 {
-	struct mmap_region *r;
+	struct mmap_region *vma = process_mmap_list(proc);
 
-	if (!proc)
-		return NULL;
-	for (r = process_mmap_list(proc); r != NULL; r = r->next)
-	{
-		uintptr_t base = (uintptr_t)r->addr;
-
-		if (addr >= base && addr - base < r->length)
-			return r;
-	}
-	return NULL;
+	while (vma && vma_end(vma) <= addr)
+		vma = vma->next;
+	return vma && (uintptr_t)vma->addr <= addr ? vma : NULL;
 }
 
 int vma_is_shared(process_t *proc, uintptr_t addr)
@@ -70,29 +47,11 @@ int vma_fork_copies_pages(process_t *proc, uintptr_t addr)
 
 bool process_user_va_range_overlaps(process_t *proc, uintptr_t addr, size_t length)
 {
-	struct mmap_region *r;
+	struct mmap_region *vma = process_mmap_list(proc);
 
-	if (!proc || length == 0)
-		return false;
-
-	if (process_heap_end(proc) > process_heap_start(proc) &&
-	    process_va_ranges_overlap(addr, length, process_heap_start(proc),
-				      (size_t)(process_heap_end(proc) - process_heap_start(proc))))
-		return true;
-
-	if (process_stack_size(proc) > 0 &&
-	    process_va_ranges_overlap(addr, length, process_stack_start(proc),
-				      (size_t)process_stack_size(proc)))
-		return true;
-
-	for (r = process_mmap_list(proc); r; r = r->next)
-	{
-		if (process_va_ranges_overlap(addr, length, (uintptr_t)r->addr,
-					      r->length))
-			return true;
-	}
-
-	return false;
+	while (vma && vma_end(vma) <= addr)
+		vma = vma->next;
+	return vma && (uintptr_t)vma->addr < addr + length;
 }
 
 static uint64_t *process_pt_child(uint64_t *table, size_t index)

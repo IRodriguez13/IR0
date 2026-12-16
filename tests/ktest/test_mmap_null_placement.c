@@ -15,13 +15,15 @@
 #include <tests/ktest/ktest_harness.h>
 #include <kernel/entry/syscalls.h>
 #include <config.h>
-#include <ir0/abi/mmap_contract.h>
-#include <ir0/clock.h>
 #include <ir0/copy_user.h>
 #include <ir0/mm.h>
+#include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>
 #include <stdint.h>
+
+/* A window larger than any other mapping of the test process. */
+#define KTEST_PLACE_LEN (32UL << 20)
 
 #define KTEST_MAP_PRIVATE   0x02
 #define KTEST_MAP_ANONYMOUS 0x20
@@ -29,6 +31,14 @@
 #define KTEST_PROT_RW       0x3
 
 #define KTEST_INITIAL_BRK 0x453000UL
+
+/* mmap(NULL) leaves a gap under the stack guard page (Linux mmap_base()). */
+static int ktest_clear_of_stack(uintptr_t start, size_t len, uintptr_t stack)
+{
+	uintptr_t guard = (stack ? stack : USER_STACK_BASE) - PAGE_SIZE_4KB;
+
+	return start + len + USER_STACK_MMAP_GAP <= guard;
+}
 
 static int ktest_pte_state(uintptr_t va, uint64_t *flags)
 {
@@ -84,11 +94,8 @@ static void ktest_unmap_all(void **maps, size_t n)
 }
 
 /*
- * Pick a free page below the top-down allocations. Searching upward from
- * IR0_MMAP_NULL_MIN_VA was wrong: 0x60000000 sits inside the 1 GiB identity
- * leaf, which map_page_in_directory() cannot split. Stay in the high arena
- * where the tables are already 4 KiB-granular, and check both the VMA list
- * and the PTE so a MAP_FIXED does not silently replace another slot.
+ * A free page below the top-down allocations: no region and no page there,
+ * so a MAP_FIXED does not replace another slot.
  */
 static uintptr_t ktest_find_free_page_below(uintptr_t high)
 {
@@ -100,7 +107,7 @@ static uintptr_t ktest_find_free_page_below(uintptr_t high)
 		    !process_user_va_range_overlaps(process_get_current(), va,
 						    PAGE_SIZE_4KB) &&
 		    !ktest_pte_present(va) &&
-		    ir0_mmap_respects_stack_gap(va, PAGE_SIZE_4KB,
+		    ktest_clear_of_stack(va, PAGE_SIZE_4KB,
 						USER_STACK_BASE))
 			return va;
 		if (va < PAGE_SIZE_4KB)
@@ -117,7 +124,6 @@ void ktest_mmap_null_placement(void)
 	uintptr_t addrs[4];
 	uint64_t saved_heap_start;
 	uint64_t saved_heap_end;
-	uint64_t saved_mmap_base;
 	uintptr_t fixed_addr;
 	size_t i;
 
@@ -125,11 +131,9 @@ void ktest_mmap_null_placement(void)
 
 	saved_heap_start = process_heap_start(process_get_current());
 	saved_heap_end = process_heap_end(process_get_current());
-	saved_mmap_base = process_mmap_base(process_get_current());
 
 	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
 	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
-	process_set_mmap_base(process_get_current(), 0);
 
 	for (i = 0; i < 4; i++)
 	{
@@ -138,9 +142,9 @@ void ktest_mmap_null_placement(void)
 					  NULL);
 		KASSERT(slot[i] != (void *)(intptr_t)-1);
 		addrs[i] = (uintptr_t)slot[i];
-		KASSERT(addrs[i] >= IR0_MMAP_NULL_MIN_VA);
+		KASSERT(addrs[i] >= USER_MMAP_START);
 		KASSERT(addrs[i] != USER_MMAP_START);
-		KASSERT(ir0_mmap_respects_stack_gap(addrs[i], 0x1000,
+		KASSERT(ktest_clear_of_stack(addrs[i], 0x1000,
 						    USER_STACK_BASE));
 		KASSERT(ktest_demand_paged(addrs[i]));
 	}
@@ -196,35 +200,26 @@ void ktest_mmap_null_placement(void)
 	}
 
 	{
-		uint64_t id_flags = 0;
-		void *split;
-		void *heap_fixed;
+		uintptr_t heap = virt_to_phys((void *)mm_kernel_heap_start());
+		void *low;
 		void *anon;
 
+		/* Where the kernel heap is in RAM is an address like any other. */
 		KASSERT(is_page_mapped_in_directory(process_pgd(process_get_current()),
-						    0x800000UL, &id_flags) == 1);
-		KASSERT((id_flags & PAGE_USER) == 0);
-
-		split = ktest_mmap_anon(0x1000, KTEST_PROT_RW,
-					KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS |
-						KTEST_MAP_FIXED,
-					(void *)0x600000UL);
-		KASSERT(split == (void *)0x600000UL);
-		KASSERT(ktest_demand_paged(0x600000UL));
-		KASSERT(sys_munmap(split, 0x1000) == 0);
-
-		heap_fixed = ktest_mmap_anon(0x1000, KTEST_PROT_RW,
-					     KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS |
-						     KTEST_MAP_FIXED,
-					     (void *)0x800000UL);
-		KASSERT((intptr_t)heap_fixed < 0);
+						    heap, NULL) == 0);
+		low = ktest_mmap_anon(0x1000, KTEST_PROT_RW,
+				      KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS |
+					      KTEST_MAP_FIXED,
+				      (void *)heap);
+		KASSERT(low == (void *)heap);
+		KASSERT(ktest_demand_paged(heap));
+		KASSERT(sys_munmap(low, 0x1000) == 0);
 
 		anon = ktest_mmap_anon(0x4000, KTEST_PROT_RW,
 				       KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS,
 				       NULL);
 		KASSERT(anon != (void *)(intptr_t)-1);
 		KASSERT((uintptr_t)anon >= USER_MMAP_START);
-		KASSERT((uintptr_t)anon >= IR0_MMAP_NULL_MIN_VA);
 		KASSERT(ktest_demand_paged((uintptr_t)anon));
 		KASSERT(ktest_demand_paged((uintptr_t)anon + 0x3000UL));
 		KASSERT(sys_munmap(anon, 0x4000) == 0);
@@ -236,66 +231,38 @@ void ktest_mmap_null_placement(void)
 
 	process_set_heap_start(process_get_current(), saved_heap_start);
 	process_set_heap_end(process_get_current(), saved_heap_end);
-	process_set_mmap_base(process_get_current(), saved_mmap_base);
 
 	KTEST_END();
 }
 
-/*
- * Linux vm_unmapped_area(): placing a mapping costs one step per mapping
- * in the way, not one per page. A page mapped at the bottom of the first
- * candidate window (no VMA, like ELF image or identity pages) made the
- * page-by-page search rescan up to it from every lower page: about
- * (L / 4 KiB)^2 / 2 page-table probes for a window of L bytes.
- */
-#define KTEST_PLACE_LEN (32UL << 20)
-#define KTEST_PLACE_MS_MAX 200U
-
+/* Linux vm_unmapped_area(): the highest hole that is large enough. */
 void ktest_mmap_place_skips_blockers(void)
 {
-	address_space_root_t root;
-	uint64_t saved_mmap_base;
+	process_t *self = process_get_current();
 	uintptr_t top;
 	uintptr_t blocker;
-	uintptr_t got;
-	uint64_t t0;
-	uint64_t ms;
 
 	KTEST_BEGIN("mmap_place_skips_blockers");
-	KASSERT(process_get_current() && process_pgd(process_get_current()));
-	if (!process_get_current() || !process_pgd(process_get_current()))
+	KASSERT(self && process_pgd(self));
+	if (!self || !process_pgd(self))
 	{
 		KTEST_END();
 		return;
 	}
-	root = process_pgd(process_get_current());
-	saved_mmap_base = process_mmap_base(process_get_current());
 
 	/* The first top-down window [top - L, top) and the one below it. */
-	process_set_mmap_base(process_get_current(), 0);
-	top = mm_pick_free_va_topdown(process_get_current(), root, PAGE_SIZE_4KB) +
-	      PAGE_SIZE_4KB;
-	process_set_mmap_base(process_get_current(), top);
+	top = mm_pick_free_va_topdown(self, PAGE_SIZE_4KB) + PAGE_SIZE_4KB;
 	KASSERT(top > 2 * KTEST_PLACE_LEN + USER_MMAP_START);
-	KASSERT(!process_user_va_range_overlaps(process_get_current(),
-						top - 2 * KTEST_PLACE_LEN,
+	KASSERT(!process_user_va_range_overlaps(self, top - 2 * KTEST_PLACE_LEN,
 						2 * KTEST_PLACE_LEN));
 	blocker = top - KTEST_PLACE_LEN;
-	KASSERT(map_user_region_in_directory(root, blocker, PAGE_SIZE_4KB,
-					     PAGE_USER | PAGE_RW) == 0);
-
-	t0 = clock_get_uptime_milliseconds();
-	got = mm_pick_free_va_topdown(process_get_current(), root, KTEST_PLACE_LEN);
-	ms = clock_get_uptime_milliseconds() - t0;
-	klog_info_fmt("KTEST", "[KTEST] mmap_place_skips_blockers ms=%u",
-		      (unsigned)ms);
-
-	/* Highest window that ends at the blocker; found in a few steps. */
-	KASSERT(got == blocker - KTEST_PLACE_LEN);
-	KASSERT(ms < KTEST_PLACE_MS_MAX);
-
-	unmap_user_region_in_directory(root, blocker, blocker + PAGE_SIZE_4KB);
-	process_set_mmap_base(process_get_current(), saved_mmap_base);
+	KASSERT_EQ((uintptr_t)sys_mmap((void *)blocker, PAGE_SIZE_4KB, PROT_READ,
+				       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+				       -1, 0), blocker);
+	KASSERT_EQ(mm_pick_free_va_topdown(self, KTEST_PLACE_LEN),
+		   blocker - KTEST_PLACE_LEN);
+	KASSERT_EQ(mm_pick_free_va_topdown(self, PAGE_SIZE_4KB),
+		   top - PAGE_SIZE_4KB);
+	KASSERT_EQ(sys_munmap((void *)blocker, PAGE_SIZE_4KB), 0);
 	KTEST_END();
 }
-

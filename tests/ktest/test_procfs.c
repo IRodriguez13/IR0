@@ -20,7 +20,6 @@
 #include <kernel/entry/syscalls.h>
 #include <ir0/process.h>
 #include <fs/fs_syscalls.h>
-#include <ir0/abi/mmap_contract.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/mman.h>
@@ -165,7 +164,7 @@ void ktest_procfs_pid_maps(void)
 	 * then require that exact range (and its permissions) in the output.
 	 * A maps file that omits tracked mmap regions must not pass.
 	 */
-	mapped = sys_mmap(NULL, IR0_PAGE_SIZE, PROT_READ | PROT_WRITE,
+	mapped = sys_mmap(NULL, PAGE_SIZE_4KB, PROT_READ | PROT_WRITE,
 			  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	KASSERT(mapped != NULL && mapped != (void *)(intptr_t)-1);
 	if (mapped == NULL || mapped == (void *)(intptr_t)-1)
@@ -174,7 +173,7 @@ void ktest_procfs_pid_maps(void)
 		return;
 	}
 	map_start = (uintptr_t)mapped;
-	map_end = map_start + IR0_PAGE_SIZE;
+	map_end = map_start + PAGE_SIZE_4KB;
 
 	fd = sys_open("/proc/self/maps", 0, 0);
 	KASSERT_GT(fd, 0);
@@ -212,7 +211,7 @@ void ktest_procfs_pid_maps(void)
 		}
 	}
 	KASSERT(found);
-	KASSERT_EQ(sys_munmap(mapped, IR0_PAGE_SIZE), 0);
+	KASSERT_EQ(sys_munmap(mapped, PAGE_SIZE_4KB), 0);
 
 	/* /proc/self/statm: 7 space-separated page counts; first is a digit. */
 	fd = sys_open("/proc/self/statm", 0, 0);

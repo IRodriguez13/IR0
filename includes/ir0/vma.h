@@ -15,7 +15,9 @@
 #include <stdint.h>
 
 struct file;
+struct mm_struct;
 struct mmap_region;
+struct process;
 
 /* mmap_region.vm_flags (Linux vm_flags). */
 #define VMA_NOMAYWRITE	0x01u /* shared map of a read-only fd: no PROT_WRITE */
@@ -56,7 +58,8 @@ struct vm_operations
 };
 
 /*
- * One user mapping (Linux struct vm_area_struct). The mmap operation of @file
+ * One user mapping (Linux struct vm_area_struct), whole pages long: the parts
+ * of the program, its heap and stack and what mmap(2) made. The mmap operation of @file
  * sets vm_ops; a mapping without them is private anonymous memory. @pgoff is
  * the page of the object at @addr. @mapping names the object whatever file it
  * was mapped through: shared futexes and truncation go by it.
@@ -64,7 +67,6 @@ struct vm_operations
 struct mmap_region
 {
 	void *addr;
-	void *hint_addr;
 	size_t length;
 	int prot;
 	int flags;
@@ -90,6 +92,12 @@ static inline int vma_is_anonymous(const struct mmap_region *vma)
 	return !vma->vm_ops;
 }
 
+/* First address after @vma. */
+static inline uintptr_t vma_end(const struct mmap_region *vma)
+{
+	return (uintptr_t)vma->addr + vma->length;
+}
+
 /* Page of the object at @va of @vma. */
 static inline uint64_t vma_pgoff(const struct mmap_region *vma, uintptr_t va)
 {
@@ -101,6 +109,11 @@ struct mmap_region *vma_dup(const struct mmap_region *src);
 /* Drop a mapping whose pages are unmapped, and its hold of the object. */
 void vma_free(struct mmap_region *vma);
 void vma_free_list(struct mmap_region *list);
+
+/* Put @vma in the list of @mm, which is in the order of the addresses. */
+void vma_link(struct mm_struct *mm, struct mmap_region *vma);
+/* Join the regions of and next to [start, end) that can be one. */
+void vma_merge(struct mm_struct *mm, uintptr_t start, uintptr_t end);
 
 /*
  * From the mmap operation of a device: map [@phys, @phys + length of @vma)
@@ -116,14 +129,29 @@ int remap_pfn_range(struct mmap_region *vma, uintptr_t phys, uint64_t prot);
 void unmap_mapping_range(const void *mapping, uint64_t first);
 
 /*
- * Map @len bytes, whole pages, of @file from page @pgoff on, or anonymous
- * memory without one, in the caller's address space (Linux do_mmap()).
- * mmap_lock held. The address, or -errno.
+ * The rest works on the address space of @p, the caller or one that has not
+ * run yet, with its mmap_lock held.
  */
-long mm_mmap_region(struct file *file, uintptr_t addr, size_t len, int prot,
-		    int flags, uint64_t pgoff);
+
+/*
+ * Map @len bytes, whole pages, of @file from page @pgoff on, or anonymous
+ * memory without one (Linux do_mmap()). The address, or -errno.
+ */
+long mm_mmap_region(struct process *p, struct file *file, uintptr_t addr,
+		    size_t len, int prot, int flags, uint64_t pgoff);
+/*
+ * Fault [start, end) in, for writing if @write (Linux populate_vma_page_range()).
+ * 0, or -EFAULT at the first page that does not come.
+ */
+int mm_populate(struct process *p, uintptr_t start, uintptr_t end, int write);
 /* Unmap [start, end): regions, pages, and the regions' hold of their files. */
-int mm_unmap_range(uintptr_t start, uintptr_t end);
+int mm_unmap_range(struct process *p, uintptr_t start, uintptr_t end);
+/*
+ * Map a copy of the kernel's @data, code for the process, at @start. Takes
+ * mmap_lock itself. 0 or -errno.
+ */
+int install_special_mapping(struct process *p, uintptr_t start,
+			    const void *data, size_t len);
 /*
  * Linux __vm_enough_memory(), OVERCOMMIT_GUESS: 0 for a request larger than
  * all RAM and swap together. Memory is given out at first access, so a

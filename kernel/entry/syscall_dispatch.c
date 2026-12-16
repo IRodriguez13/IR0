@@ -29,7 +29,6 @@
 #include <ir0/kexec.h>
 #include <ir0/random.h>
 #include <ir0/sched.h>
-#include <ir0/abi/mmap_contract.h>
 #include <ir0/cpu.h>
 #include <ir0/sysv_shm.h>
 #include <ir0/memfd.h>
@@ -65,11 +64,8 @@
 static int64_t wrap_sys_mmap(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
 			     uint64_t a5, uint64_t a6)
 {
-	uintptr_t ret;
-
-	ret = (uintptr_t)sys_mmap((void *)a1, (size_t)a2, (int)a3, (int)a4,
-				  (int)a5, (off_t)a6);
-	return ir0_mmap_syscall_ret(ret);
+	return (int64_t)(uintptr_t)sys_mmap((void *)a1, (size_t)a2, (int)a3,
+					    (int)a4, (int)a5, (off_t)a6);
 }
 
 #if CONFIG_ENABLE_NETWORKING

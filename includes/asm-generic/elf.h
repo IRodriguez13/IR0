@@ -18,11 +18,3 @@
 
 /** Return non-zero when @machine belongs to the selected ISA backend. */
 int elf_machine_supported(uint16_t machine);
-
-/** Return non-zero when @type is the backend's base-relative relocation. */
-int elf_reloc_is_relative(uint32_t type);
-
-/** Resolve a local ELF64 relocation according to the selected ISA ABI. */
-int elf_local_reloc_value(uint32_t type, uint64_t load_bias,
-			  uint64_t sym_value, int64_t addend,
-			  uint64_t *out);

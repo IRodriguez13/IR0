@@ -28,8 +28,6 @@
 #include <string.h>
 #include "vfs_internal.h"
 
-#define VFS_READ_FILE_MAX_BYTES (64U * 1024U * 1024U)
-
 struct vfs_file *vfs_file_alloc(const char *path, int flags)
 {
 	size_t len = strlen(path) + 1;
@@ -541,39 +539,4 @@ off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence)
         return -EINVAL;
     f->pos = new_pos;
     return new_pos;
-}
-
-int vfs_read_all(struct vfs_file *f, void **data, size_t *size)
-{
-	uint8_t *buf;
-	size_t total = 0;
-	stat_t st;
-	int ret = vfs_fstat(f, &st);
-
-	if (ret != 0)
-		return ret;
-	if (st.st_size < 0)
-		return -EIO;
-	if ((uint64_t)st.st_size > VFS_READ_FILE_MAX_BYTES)
-		return -EFBIG;
-	*data = NULL;
-	*size = (size_t)st.st_size;
-	if (*size == 0)
-		return 0;
-	buf = kmalloc(*size);
-	if (!buf)
-		return -ENOMEM;
-	while (total < *size)
-	{
-		ret = vfs_pread(f, (char *)buf + total, *size - total,
-				(off_t)total);
-		if (ret <= 0)
-		{
-			kfree(buf);
-			return ret < 0 ? ret : -EIO;
-		}
-		total += (size_t)ret;
-	}
-	*data = buf;
-	return 0;
 }

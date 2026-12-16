@@ -45,121 +45,25 @@
 #include <ir0/ktm/fault.h>
 #include <ir0/vdso.h>
 #include <ir0/sigtramp.h>
-#include <ir0/abi/elf_interp_contract.h>
 #include <ir0/errno.h>
-#include <ir0/elf64_image.h>
+#include <ir0/elf_loader.h>
+#include <ir0/file.h>
+#include <ir0/mman.h>
 #include <ir0/overflow.h>
 #include <ir0/path_user.h>
+#include <ir0/vma.h>
+#include <linux/auxvec.h>
+#include <linux/elf.h>
 #include <errno.h>
 
 #define EXEC_SHEBANG_MAX_DEPTH 5 /* Linux exec_binprm() */
 #define EXEC_SHEBANG_LINE_MAX  127
 
-/* Compiler optimization hints */
-#define likely(x) __builtin_expect(!!(x), 1)
-#define unlikely(x) __builtin_expect(!!(x), 0)
+/* The start of a file that says what it is (Linux BINPRM_BUF_SIZE). */
+#define EXEC_HEAD_SIZE 256
 
-/* Use external strstr from string.h */
-
-/* Minimal ELF structures */
-typedef struct
-{
-    unsigned char e_ident[16];
-    uint16_t e_type;
-    uint16_t e_machine;
-    uint32_t e_version;
-    uint64_t e_entry;
-    uint64_t e_phoff;
-    uint64_t e_shoff;
-    uint32_t e_flags;
-    uint16_t e_ehsize;
-    uint16_t e_phentsize;
-    uint16_t e_phnum;
-    uint16_t e_shentsize;
-    uint16_t e_shnum;
-    uint16_t e_shstrndx;
-} elf64_header_t;
-
-typedef struct
-{
-    uint32_t p_type;
-    uint32_t p_flags;
-    uint64_t p_offset;
-    uint64_t p_vaddr;
-    uint64_t p_paddr;
-    uint64_t p_filesz;
-    uint64_t p_memsz;
-    uint64_t p_align;
-} elf64_phdr_t;
-
-/* ELF constants */
-#define ELF_MAGIC_0 0x7f
-#define ELF_MAGIC_1 'E'
-#define ELF_MAGIC_2 'L'
-#define ELF_MAGIC_3 'F'
-#define ELFCLASS64 2
-#define ET_EXEC 2
-#define ET_DYN  3
-#define PT_LOAD 1
-#define PT_DYNAMIC 2
-#define PT_INTERP IR0_PT_INTERP
-
-#define DT_NULL     0
-#define DT_PLTRELSZ 2
-#define DT_SYMTAB   6
-#define DT_RELA     7
-#define DT_RELASZ   8
-#define DT_SYMENT   11
-#define DT_JMPREL   23
-
-#define ELF_MAX_RELOCS 1024U
-
-typedef struct
-{
-    int64_t d_tag;
-    uint64_t d_un;
-} elf64_dyn_t;
-
-typedef struct
-{
-    uint64_t r_offset;
-    uint64_t r_info;
-    int64_t r_addend;
-} elf64_rela_t;
-
-typedef struct
-{
-    uint32_t st_name;
-    uint8_t st_info;
-    uint8_t st_other;
-    uint16_t st_shndx;
-    uint64_t st_value;
-    uint64_t st_size;
-} elf64_sym_t;
-
-/* Maximum program headers processed per executable (bounds cost and table size) */
-#define ELF_MAX_PHNUM 64
-
-/* Cap argv/envp enumeration so hostile or buggy user stacks cannot unbounded-scan */
-
-#define AT_NULL   0
-#define AT_PHDR   3
-#define AT_PHENT  4
-#define AT_PHNUM  5
-#define AT_BASE   7
-#define AT_PAGESZ 6
-#define AT_ENTRY  9
-#define AT_UID    11
-#define AT_EUID   12
-#define AT_GID    13
-#define AT_EGID   14
-#define AT_CLKTCK 17
-#define AT_SECURE 23
-#define AT_FLAGS  24
-#define AT_RANDOM 25
-#define AT_EXECFN 31
-#define AT_SYSINFO_EHDR 33
-#define PT_PHDR   6
+/* Linux load_elf_phdrs(): the table is at most this long. */
+#define ELF_PHDRS_MAX 65536U
 
 #define ELF_AUXV_PAIRS 17
 #define ELF_AT_RANDOM_BYTES 16
@@ -171,27 +75,57 @@ static int elf_stack_add_size(size_t *total, size_t add)
     return 0;
 }
 
-static int elf_image_machine_supported(void *context, uint16_t machine)
+/*
+ * Set-user-ID / set-group-ID on exec. Taken from the open file the image is
+ * read from, committed once the old image is gone: from there every failure
+ * ends the task, so a failed exec returns with no raised credentials.
+ */
+struct exec_setid
 {
-	(void)context;
-	return elf_machine_supported(machine);
-}
+	int raise_uid;
+	int raise_gid;
+	uint32_t new_euid;
+	uint32_t new_egid;
+};
 
-static int elf_image_type_supported(void *context, uint16_t type)
+/* An ELF file to map, and what its headers say. */
+struct exec_image
 {
-	(void)context;
-	return type == IR0_ELF64_ET_EXEC || type == IR0_ELF64_ET_DYN;
-}
+	struct file *file;
+	struct elf64_hdr hdr;
+	struct elf64_phdr *phdrs;
+};
 
-static int validate_elf_header(const elf64_header_t *header, size_t file_size)
+/* What is about to run, complete before the old image is touched. */
+struct exec_program
 {
-	struct ir0_elf64_image image;
-	static const struct ir0_elf64_image_ops ops = {
-		.machine_supported = elf_image_machine_supported,
-		.type_supported = elf_image_type_supported,
-	};
+	struct exec_image main;
+	struct exec_image interp; /* its PT_INTERP; no file without one */
+	struct exec_setid setid;
+	char *path;  /* of the program, no symlink */
+	char **argv; /* a script's; NULL: the caller's */
+	/* Set when it is mapped. */
+	uint64_t at_phdr;
+	uint64_t at_base;
+	uint64_t at_entry;
+	uint64_t entry;
+};
 
-	return ir0_elf64_image_inspect(header, file_size, &ops, NULL, &image) == 0;
+/* Linux elf_read(): all of it, or an error. */
+static int exec_read(struct file *file, void *buf, size_t size, uint64_t off)
+{
+	size_t done = 0;
+
+	while (done < size)
+	{
+		int n = vfs_pread(file_vfs(file), (char *)buf + done, size - done,
+				  (off_t)(off + done));
+
+		if (n <= 0)
+			return n < 0 ? n : -EIO;
+		done += (size_t)n;
+	}
+	return 0;
 }
 
 static int exec_buffer_is_elf(const void *data, size_t size)
@@ -345,572 +279,191 @@ fail:
     return NULL;
 }
 
-/* Load bias of the program image: ET_DYN (PIE) at ELF_ET_DYN_BASE. */
-static uint64_t elf_main_bias(const elf64_header_t *header)
+/* Read the headers of @image. -ENOEXEC when it is nothing this CPU runs. */
+static int elf_read_headers(struct exec_image *image)
 {
-    return header->e_type == ET_DYN ? IR0_ELF_ET_DYN_BASE : 0;
+	struct elf64_hdr *hdr = &image->hdr;
+	size_t size;
+	int ret = exec_read(image->file, hdr, sizeof(*hdr), 0);
+
+	if (ret != 0)
+		return ret;
+	if (memcmp(hdr->e_ident, ELFMAG, SELFMAG) != 0 ||
+	    hdr->e_ident[EI_CLASS] != ELFCLASS64 ||
+	    (hdr->e_type != ET_EXEC && hdr->e_type != ET_DYN) ||
+	    !elf_machine_supported(hdr->e_machine) ||
+	    hdr->e_phentsize != sizeof(struct elf64_phdr))
+		return -ENOEXEC;
+	size = (size_t)hdr->e_phnum * sizeof(struct elf64_phdr);
+	if (size == 0 || size > ELF_PHDRS_MAX)
+		return -ENOEXEC;
+	image->phdrs = kmalloc(size);
+	if (!image->phdrs)
+		return -ENOMEM;
+	return exec_read(image->file, image->phdrs, size, hdr->e_phoff) == 0 ?
+		       0 : -ENOEXEC;
 }
 
-/* First instruction of the program image, AT_ENTRY. */
-static uint64_t elf_main_entry(const elf64_header_t *header)
+static uint64_t elf_page_down(uint64_t va)
 {
-    return header->e_entry + elf_main_bias(header);
+	return va & ~(uint64_t)(PAGE_SIZE_4KB - 1);
 }
 
-static uint64_t elf_compute_load_base(const elf64_header_t *header, const uint8_t *file_data)
+static uint64_t elf_page_up(uint64_t va)
 {
-    uint16_t phnum = header->e_phnum;
-    uint64_t base = (uint64_t)-1;
-    elf64_phdr_t *phdr;
-    int i;
-
-    if (phnum > ELF_MAX_PHNUM)
-        phnum = ELF_MAX_PHNUM;
-
-    if (header->e_phoff > (uint64_t)-1 || !file_data)
-        return 0;
-
-    phdr = (elf64_phdr_t *)(file_data + header->e_phoff);
-
-    for (i = 0; i < (int)phnum; i++)
-    {
-        if (phdr[i].p_type != PT_LOAD)
-            continue;
-        if (phdr[i].p_vaddr < base)
-            base = phdr[i].p_vaddr;
-    }
-
-    return (base == (uint64_t)-1) ? 0 : base;
+	return elf_page_down(va + PAGE_SIZE_4KB - 1);
 }
 
-/* Page-aligned end of last PT_LOAD — Linux-style initial program break. */
-static uint64_t elf_compute_initial_brk(const elf64_header_t *header, const uint8_t *file_data)
+/* Zero the page that holds @va from there on: the file's bytes end there. */
+static int elf_pad_zero(process_t *p, uint64_t va)
 {
-	uint16_t phnum = header->e_phnum;
-	elf64_phdr_t *phdr;
-	uint64_t brk = 0;
-	int i;
+	uint64_t page = elf_page_down(va);
 
-	if (phnum > ELF_MAX_PHNUM)
-		phnum = ELF_MAX_PHNUM;
-	if (!file_data)
+	if (va == page)
 		return 0;
-	phdr = (elf64_phdr_t *)(file_data + header->e_phoff);
-	for (i = 0; i < (int)phnum; i++)
-	{
-		uint64_t end;
+	if (mm_populate(p, page, page + PAGE_SIZE_4KB, 1) != 0)
+		return -EFAULT;
+	memset((char *)phys_to_virt(mm_pte_phys(*paging_get_pte(process_pgd(p),
+								page))) +
+		       (va - page),
+	       0, PAGE_SIZE_4KB - (va - page));
+	return 0;
+}
 
-		if (phdr[i].p_type != PT_LOAD)
+/*
+ * Map one PT_LOAD at its address plus @bias (Linux elf_load()): the pages of
+ * the file, then zeros for what is longer in memory.
+ */
+static int elf_map_segment(process_t *p, struct file *file,
+			   const struct elf64_phdr *ph, uint64_t bias)
+{
+	uint64_t va = ph->p_vaddr + bias;
+	uint64_t page = elf_page_down(va);
+	uint64_t file_end = va + ph->p_filesz;
+	uint64_t mem_end = va + ph->p_memsz;
+	uint64_t mapped = ph->p_filesz ? elf_page_up(file_end) : page;
+	int prot = ((ph->p_flags & PF_R) ? PROT_READ : 0) |
+		   ((ph->p_flags & PF_W) ? PROT_WRITE : 0) |
+		   ((ph->p_flags & PF_X) ? PROT_EXEC : 0);
+	long ret;
+
+	if (ph->p_filesz > ph->p_memsz || mem_end < va ||
+	    elf_page_up(mem_end) < mem_end ||
+	    (ph->p_offset - va) % PAGE_SIZE_4KB != 0)
+		return -EINVAL;
+	if (ph->p_filesz)
+	{
+		ret = mm_mmap_region(p, file, page, mapped - page, prot,
+				     MAP_PRIVATE | MAP_FIXED,
+				     ph->p_offset / PAGE_SIZE_4KB);
+		if (ret < 0)
+			return (int)ret;
+	}
+	if (elf_page_up(mem_end) > mapped)
+	{
+		ret = mm_mmap_region(p, NULL, mapped,
+				     elf_page_up(mem_end) - mapped, prot,
+				     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0);
+		if (ret < 0)
+			return (int)ret;
+	}
+	if (ph->p_filesz && mem_end > file_end && (prot & PROT_WRITE))
+		return elf_pad_zero(p, file_end);
+	return 0;
+}
+
+/* The pages @image takes in memory, before its bias. */
+static void elf_extent(const struct exec_image *image, uint64_t *start,
+		       uint64_t *end)
+{
+	unsigned int i;
+
+	*start = UINT64_MAX;
+	*end = 0;
+	for (i = 0; i < image->hdr.e_phnum; i++)
+	{
+		const struct elf64_phdr *ph = &image->phdrs[i];
+
+		if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
 			continue;
-		end = phdr[i].p_vaddr + phdr[i].p_memsz;
-		end = (end + 0xFFFULL) & ~0xFFFULL;
-		if (end > brk)
-			brk = end;
+		if (elf_page_down(ph->p_vaddr) < *start)
+			*start = elf_page_down(ph->p_vaddr);
+		if (elf_page_up(ph->p_vaddr + ph->p_memsz) > *end)
+			*end = elf_page_up(ph->p_vaddr + ph->p_memsz);
 	}
-	/*
-	 * Initial break is the first page after the last PT_LOAD (Linux).
-	 * Do not jump to USER_HEAP_BASE: that leaves a multi‑hundred‑MiB hole
-	 * between &_end and the break which a libc may touch as heap
-	 * without a brk/mmap (present=1 SEGV on supervisor identity, e.g.
-	 * addr=0x1020000). Growth through the identity window
-	 * is handled by map_page split_huge + COW (see page_fault).
-	 */
-	return brk;
 }
 
-static uint64_t elf_compute_at_phdr(const elf64_header_t *header, const uint8_t *file_data)
+static int elf_map_image(process_t *p, const struct exec_image *image,
+			 uint64_t bias)
 {
-    uint16_t phnum = header->e_phnum;
-    elf64_phdr_t *phdr;
-    int i;
+	unsigned int i;
+	int ret = 0;
 
-    if (phnum > ELF_MAX_PHNUM)
-        phnum = ELF_MAX_PHNUM;
-
-    if (header->e_phoff > (uint64_t)-1 || !file_data)
-        return 0;
-
-    phdr = (elf64_phdr_t *)(file_data + header->e_phoff);
-
-    for (i = 0; i < (int)phnum; i++)
-    {
-        if (phdr[i].p_type == PT_PHDR)
-            return phdr[i].p_vaddr;
-    }
-
-    for (i = 0; i < (int)phnum; i++)
-    {
-        if (phdr[i].p_type != PT_LOAD)
-            continue;
-        if (header->e_phoff >= phdr[i].p_offset &&
-            header->e_phoff < phdr[i].p_offset + phdr[i].p_filesz)
-            return phdr[i].p_vaddr + (header->e_phoff - phdr[i].p_offset);
-    }
-
-    return 0;
-}
-
-static int elf_file_off_for_vaddr(const elf64_phdr_t *phdr, uint16_t phnum,
-                                  uint64_t vaddr, size_t file_size,
-                                  uint64_t *off, uint64_t *avail)
-{
-    uint16_t i;
-
-    if (!phdr || !off || !avail)
-        return -1;
-
-    for (i = 0; i < phnum; i++)
-    {
-        uint64_t start;
-        uint64_t end;
-
-        if (phdr[i].p_type != PT_LOAD || phdr[i].p_filesz == 0)
-            continue;
-        start = phdr[i].p_vaddr;
-        end = start + phdr[i].p_filesz;
-        if (vaddr < start || vaddr >= end)
-            continue;
-        *off = phdr[i].p_offset + (vaddr - start);
-        *avail = end - vaddr;
-        if (*off >= (uint64_t)file_size)
-            return -1;
-        if (*avail > (uint64_t)file_size - *off)
-            *avail = (uint64_t)file_size - *off;
-        return 0;
-    }
-    return -1;
-}
-
-/*
- * An ET_EXEC with no PT_INTERP may still carry DT_RELA (GLOB_DAT). Apply
- * those local relocations here. A named PT_INTERP that is not on the
- * filesystem is -ENOENT and never reaches this path.
- */
-static int elf_apply_local_relocs(elf64_header_t *header, uint8_t *file_data,
-                                  size_t file_size, address_space_root_t root)
-{
-    uint16_t phnum;
-    elf64_phdr_t *phdr;
-    uint64_t rela_va = 0;
-    uint64_t rela_sz = 0;
-    uint64_t jmprel_va = 0;
-    uint64_t pltrel_sz = 0;
-    uint64_t symtab_va = 0;
-    uint64_t syment = sizeof(elf64_sym_t);
-    uint64_t dyn_off = 0;
-    uint64_t dyn_avail = 0;
-    size_t di;
-    unsigned applied = 0;
-
-    if (!header || !file_data || !root)
-        return 0;
-    if (header->e_type != ET_EXEC)
-        return 0;
-
-    phnum = header->e_phnum;
-    if (phnum > ELF_MAX_PHNUM)
-        phnum = ELF_MAX_PHNUM;
-    phdr = (elf64_phdr_t *)(file_data + header->e_phoff);
-
-    for (di = 0; di < phnum; di++)
-    {
-        if (phdr[di].p_type != PT_DYNAMIC)
-            continue;
-        if (phdr[di].p_offset >= file_size ||
-            phdr[di].p_filesz > (uint64_t)file_size - phdr[di].p_offset)
-            return -1;
-        dyn_off = phdr[di].p_offset;
-        dyn_avail = phdr[di].p_filesz;
-        break;
-    }
-    if (dyn_avail < sizeof(elf64_dyn_t))
-        return 0;
-
-    for (di = 0; (di + 1) * sizeof(elf64_dyn_t) <= dyn_avail; di++)
-    {
-        elf64_dyn_t *d = (elf64_dyn_t *)(file_data + dyn_off + di * sizeof(elf64_dyn_t));
-
-        if (d->d_tag == DT_NULL)
-            break;
-        if (d->d_tag == DT_RELA)
-            rela_va = d->d_un;
-        else if (d->d_tag == DT_RELASZ)
-            rela_sz = d->d_un;
-        else if (d->d_tag == DT_JMPREL)
-            jmprel_va = d->d_un;
-        else if (d->d_tag == DT_PLTRELSZ)
-            pltrel_sz = d->d_un;
-        else if (d->d_tag == DT_SYMTAB)
-            symtab_va = d->d_un;
-        else if (d->d_tag == DT_SYMENT && d->d_un != 0)
-            syment = d->d_un;
-    }
-
-    if (syment < sizeof(elf64_sym_t))
-        return -1;
-
-    {
-        uint64_t tables[2][2] = {
-            { rela_va, rela_sz },
-            { jmprel_va, pltrel_sz },
-        };
-        size_t t;
-
-        for (t = 0; t < 2; t++)
-        {
-            uint64_t va = tables[t][0];
-            uint64_t sz = tables[t][1];
-            uint64_t off = 0;
-            uint64_t avail = 0;
-            uint64_t n;
-            uint64_t i;
-
-            if (va == 0 || sz < sizeof(elf64_rela_t))
-                continue;
-            if (elf_file_off_for_vaddr(phdr, phnum, va, file_size, &off, &avail) != 0)
-                return -1;
-            if (sz > avail)
-                sz = avail;
-            n = sz / sizeof(elf64_rela_t);
-            if (n > ELF_MAX_RELOCS)
-                n = ELF_MAX_RELOCS;
-            for (i = 0; i < n; i++)
-            {
-                elf64_rela_t *r = (elf64_rela_t *)(file_data + off + i * sizeof(elf64_rela_t));
-                uint32_t type = (uint32_t)(r->r_info & 0xffffffffULL);
-                uint32_t symi = (uint32_t)(r->r_info >> 32);
-                uint64_t sym_value = 0;
-                uint64_t value = 0;
-
-                if (!elf_reloc_is_relative(type))
-                {
-                    uint64_t sym_va;
-                    uint64_t sym_off = 0;
-                    uint64_t sym_avail = 0;
-                    elf64_sym_t *sym;
-
-                    if (symtab_va == 0)
-                        continue;
-                    sym_va = symtab_va + (uint64_t)symi * syment;
-                    if (elf_file_off_for_vaddr(phdr, phnum, sym_va, file_size,
-                                               &sym_off, &sym_avail) != 0)
-                        return -1;
-                    if (sym_avail < sizeof(elf64_sym_t))
-                        return -1;
-                    sym = (elf64_sym_t *)(file_data + sym_off);
-                    sym_value = sym->st_value;
-                }
-                if (elf_local_reloc_value(type, 0, sym_value, r->r_addend,
-                                          &value) != 0)
-                    continue;
-                if (copy_to_user_mm(root, (uintptr_t)r->r_offset, &value,
-                                    sizeof(value)) != 0)
-                    return -1;
-                applied++;
-            }
-        }
-    }
-
-    if (applied > 0)
-        klog_debug_fmt("ELF", "applied %x local relocs", applied);
-    return 0;
-}
-
-/* Load ELF segments into memory at correct virtual addresses */
-#define ELF_LOAD_PLAN_MAX ELF_MAX_PHNUM
-
-/*
- * Set-user-ID / set-group-ID on exec. Taken from the open file the image is
- * read from, committed once the old image is gone: from there every failure
- * ends the task, so a failed exec returns with no raised credentials.
- */
-struct exec_setid
-{
-	int raise_uid;
-	int raise_gid;
-	uint32_t new_euid;
-	uint32_t new_egid;
-};
-
-/* One file execve(2) read whole. */
-struct exec_file
-{
-	char *path; /* the file itself, no symlink */
-	uint8_t *data;
-	size_t size;
-};
-
-/* What is about to run, complete before the old image is touched. */
-struct exec_program
-{
-	struct exec_file main;
-	struct exec_file interp; /* its PT_INTERP; no data without one */
-	struct exec_setid setid;
-	char **argv; /* a script's; NULL: the caller's */
-	uint64_t at_phdr;
-	uint64_t at_base;
-	uint64_t entry;
-};
-
-struct elf_load_segment
-{
-	uintptr_t start;
-	uintptr_t end;
-	uint32_t flags;
-};
-
-struct elf_load_plan
-{
-	address_space_root_t root;
-	unsigned count;
-	struct elf_load_segment segments[ELF_LOAD_PLAN_MAX];
-};
-
-struct elf_process_load_context
-{
-	mm_struct_t *mm;
-	address_space_root_t address_space_root;
-	uint64_t load_bias;
-	struct elf_load_plan *plan;
-};
-
-static int elf_load_plan_add(struct elf_load_plan *plan, uintptr_t start,
-			     size_t length, uint32_t flags)
-{
-	if (!plan || length == 0 || plan->count >= ELF_LOAD_PLAN_MAX ||
-	    start > UINTPTR_MAX - length)
-		return -1;
-	plan->segments[plan->count].start = start;
-	plan->segments[plan->count].end = start + length;
-	plan->segments[plan->count].flags = flags;
-	plan->count++;
-	return 0;
-}
-
-static int elf_load_plan_seal(const struct elf_load_plan *plan)
-{
-	unsigned i;
-
-	if (!plan || !plan->root)
-		return -1;
-	for (i = 0; i < plan->count; i++)
+	for (i = 0; i < image->hdr.e_phnum && ret == 0; i++)
 	{
-		uintptr_t page;
-
-		for (page = plan->segments[i].start;
-		     page < plan->segments[i].end; page += PAGE_SIZE_4KB)
-		{
-			uint64_t final_flags = PAGE_USER;
-			unsigned j;
-
-			for (j = 0; j < plan->count; j++)
-			{
-				if (page < plan->segments[j].start ||
-				    page >= plan->segments[j].end)
-					continue;
-				if (plan->segments[j].flags & IR0_ELF64_PF_W)
-					final_flags |= PAGE_RW;
-				if (plan->segments[j].flags & IR0_ELF64_PF_X)
-					final_flags |= PAGE_EXEC;
-			}
-			if (protect_user_region_in_directory(plan->root, page,
-							     PAGE_SIZE_4KB,
-							     final_flags) != 0)
-				return -1;
-			if (page > UINTPTR_MAX - PAGE_SIZE_4KB)
-				return -1;
-		}
+		if (image->phdrs[i].p_type == PT_LOAD && image->phdrs[i].p_memsz)
+			ret = elf_map_segment(p, image->file, &image->phdrs[i],
+					      bias);
 	}
-	return 0;
-}
-
-static int elf_process_map_segment(void *opaque, uint64_t vaddr, uint64_t memsz,
-				   uint32_t segment_flags)
-{
-	struct elf_process_load_context *context = opaque;
-	uintptr_t biased = vaddr + context->load_bias;
-	uintptr_t aligned;
-	size_t size;
-	uint64_t page_flags = PAGE_USER | PAGE_RW;
-	int ret;
-
-	if (biased < vaddr || biased + memsz < biased || biased + memsz + 0xFFF < biased)
-		return -1;
-	if (memsz == 0)
-		return 0;
-	aligned = biased & ~0xFFFULL;
-	size = (size_t)(((biased + memsz + 0xFFFULL) & ~0xFFFULL) - aligned);
-	if (elf_load_plan_add(context->plan, aligned, size, segment_flags) != 0)
-		return -1;
-	mmap_write_lock(context->mm);
-	ret = map_user_region_in_directory(context->address_space_root, aligned,
-					   size, page_flags);
-	mmap_write_unlock(context->mm);
 	return ret;
 }
 
-static int elf_process_copy_segment(void *opaque, uint64_t vaddr,
-				    const void *source, uint64_t length)
+/* Where the program headers of @image are in memory, or 0. */
+static uint64_t elf_phdr_address(const struct exec_image *image, uint64_t bias)
 {
-	struct elf_process_load_context *context = opaque;
-	uint64_t biased = vaddr + context->load_bias;
+	uint64_t phoff = image->hdr.e_phoff;
+	unsigned int i;
 
-	if (biased < vaddr || length > (uint64_t)(size_t)-1)
-		return -1;
-	return copy_to_user_mm(context->address_space_root, biased, source,
-			       (size_t)length);
-}
-
-static int elf_process_zero_segment(void *opaque, uint64_t vaddr, uint64_t length)
-{
-	struct elf_process_load_context *context = opaque;
-	uint64_t biased = vaddr + context->load_bias;
-
-	if (biased < vaddr || length > (uint64_t)(size_t)-1)
-		return -1;
-	return clear_user_mm(context->address_space_root, biased, (size_t)length);
-}
-
-/*
- * Remember the PT_LOADs just mapped (Linux: the exec VMAs a core dump walks
- * and names in NT_FILE). @interp says they come from the interpreter.
- */
-static void elf_image_record(process_t *process, const elf64_header_t *header,
-			     const uint8_t *file_data, uint64_t load_bias,
-			     uint32_t interp)
-{
-	struct mm_exec_image *img;
-	const elf64_phdr_t *phdr;
-	uint16_t phnum = header->e_phnum;
-	uint16_t i;
-
-	if (!process->mm)
-		return;
-	img = &process->mm->image;
-	if (phnum > ELF_MAX_PHNUM)
-		phnum = ELF_MAX_PHNUM;
-	phdr = (const elf64_phdr_t *)(file_data + header->e_phoff);
-	for (i = 0; i < phnum && img->nr_segs < MM_IMAGE_SEGS; i++)
+	for (i = 0; i < image->hdr.e_phnum; i++)
 	{
-		struct mm_image_seg *seg = &img->segs[img->nr_segs];
-		uint64_t va = phdr[i].p_vaddr + load_bias;
+		const struct elf64_phdr *ph = &image->phdrs[i];
 
-		if (phdr[i].p_type != PT_LOAD || phdr[i].p_memsz == 0)
-			continue;
-		seg->start = va & ~0xFFFULL;
-		seg->end = (va + phdr[i].p_memsz + 0xFFFULL) & ~0xFFFULL;
-		seg->pgoff = phdr[i].p_offset / PAGE_SIZE_4KB;
-		seg->flags = phdr[i].p_flags;
-		seg->interp = interp;
-		img->nr_segs++;
+		if (ph->p_type == PT_LOAD && ph->p_offset <= phoff &&
+		    phoff < ph->p_offset + ph->p_filesz)
+			return phoff - ph->p_offset + ph->p_vaddr + bias;
 	}
-}
-
-static int elf_load_segments(elf64_header_t *header, uint8_t *file_data, size_t file_size,
-			     process_t *process, uint64_t load_bias, int apply_local_relocs,
-			     struct elf_load_plan *plan, uint32_t interp)
-{
-	struct elf_process_load_context context = {
-		.mm = process->mm,
-		.address_space_root = process_pgd(process),
-		.load_bias = load_bias,
-		.plan = plan,
-	};
-	struct ir0_elf64_image image;
-	static const struct ir0_elf64_image_ops ops = {
-		.machine_supported = elf_image_machine_supported,
-		.type_supported = elf_image_type_supported,
-		.map_segment = elf_process_map_segment,
-		.copy_segment = elf_process_copy_segment,
-		.zero_segment = elf_process_zero_segment,
-	};
-
-	if (!context.address_space_root || !plan ||
-	    ir0_elf64_image_load(file_data, file_size, &ops, &context, &image) != 0)
-	{
-		klog_debug("ELF", "common image load failed");
-		return -1;
-	}
-
-	if (apply_local_relocs &&
-	    elf_apply_local_relocs(header, file_data, file_size,
-				  context.address_space_root) != 0)
-	{
-		klog_debug("ELF", "local reloc apply failed");
-		return -1;
-	}
-
-	elf_image_record(process, header, file_data, load_bias, interp);
 	return 0;
 }
 
-static int elf_map_interp(process_t *process, struct exec_program *prog,
-			  struct elf_load_plan *plan)
+/*
+ * Map the program and its interpreter into the empty address space of @p,
+ * with mmap_lock held. The heap starts after the program.
+ */
+static int elf_map_program(process_t *p, struct exec_program *prog)
 {
-	elf64_header_t *header = (elf64_header_t *)prog->interp.data;
-	uint64_t min_vaddr = elf_compute_load_base(header, prog->interp.data);
-	uint64_t load_bias = 0;
+	const struct exec_image *image = &prog->main;
+	uint64_t bias = image->hdr.e_type == ET_DYN ? IR0_ARCH_ELF_ET_DYN_BASE : 0;
+	uint64_t start;
+	uint64_t end;
+	int ret = elf_map_image(p, image, bias);
 
-	if (header->e_type == ET_DYN)
+	if (ret != 0)
+		return ret;
+	elf_extent(image, &start, &end);
+	process_set_heap_start(p, end + bias);
+	process_set_heap_end(p, end + bias);
+	prog->at_phdr = elf_phdr_address(image, bias);
+	prog->at_entry = image->hdr.e_entry + bias;
+	prog->entry = prog->at_entry;
+	image = &prog->interp;
+	if (!image->file)
+		return 0;
+	bias = 0;
+	elf_extent(image, &start, &end);
+	if (image->hdr.e_type == ET_DYN && end > start)
 	{
 		/* Linux load_elf_interp(): where mmap(NULL) would put it. */
-		uint64_t first = min_vaddr & ~0xFFFULL;
-		uint64_t end = elf_compute_initial_brk(header,
-						       prog->interp.data);
-		uintptr_t va = 0;
-
-		if (end > first)
-			va = mm_pick_free_va_topdown(process,
-						     process_pgd(process),
-						     (size_t)(end - first));
-		if (!va)
+		bias = mm_pick_free_va_topdown(p, end - start);
+		if (!bias)
 			return -ENOMEM;
-		load_bias = (uint64_t)va - first;
+		bias -= start;
 	}
-	memset(plan, 0, sizeof(*plan));
-	plan->root = process_pgd(process);
-	if (elf_load_segments(header, prog->interp.data, prog->interp.size,
-			      process, load_bias, 0, plan, 1) != 0)
-		return -ENOEXEC;
-	(void)ir0_elf64_interp_at_base(min_vaddr, load_bias, &prog->at_base);
-	(void)ir0_elf64_interp_entry(header->e_type, header->e_entry, load_bias,
-				     &prog->entry);
-	return 0;
-}
-
-/*
- * Map the program and its interpreter into @process, then set the final page
- * permissions. prog->entry becomes the first user instruction; AT_ENTRY is
- * elf_main_entry() all the same.
- */
-static int elf_map_program(process_t *process, struct exec_program *prog)
-{
-	elf64_header_t *header = (elf64_header_t *)prog->main.data;
-	int has_interp = prog->interp.data != NULL;
-	struct elf_load_plan interp_plan;
-	struct elf_load_plan main_plan;
-	struct mm_exec_image *image = &process->mm->image;
-
-	memset(image, 0, sizeof(*image));
-	memset(&main_plan, 0, sizeof(main_plan));
-	main_plan.root = process_pgd(process);
-	if (elf_load_segments(header, prog->main.data, prog->main.size, process,
-			      elf_main_bias(header), !has_interp, &main_plan,
-			      0) != 0)
-		return -ENOEXEC;
-	if (has_interp)
-	{
-		strncpy(image->interp_path, prog->interp.path,
-			sizeof(image->interp_path) - 1);
-		if (elf_map_interp(process, prog, &interp_plan) != 0 ||
-		    elf_load_plan_seal(&interp_plan) != 0)
-			return -ENOEXEC;
-	}
-	if (elf_load_plan_seal(&main_plan) != 0)
-		return -ENOEXEC;
-	if (has_interp)
+	ret = elf_map_image(p, image, bias);
+	prog->at_base = bias;
+	prog->entry = image->hdr.e_entry + bias;
+	if (ret == 0)
 		klog_debug("ELF", "PT_INTERP_OK");
-	return 0;
+	return ret;
 }
 
 /* Dummy entry: spawn() needs a function pointer; ELF overwrites the IP. */
@@ -920,52 +473,20 @@ static void elf_dummy_entry(void)
     panic("ELF dummy entry should never be called :)");
 }
 
-/* Create a new process for the ELF program */
-static process_t *elf_create_process(elf64_header_t *header, const char *path)
+/* A user task that has not started: its program is mapped and entered later. */
+static process_t *elf_create_process(const char *path)
 {
-    klog_debug_fmt("ELF", "Creating process for %s with entry point 0x%x", path, (unsigned)((uint32_t)header->e_entry));
+	const char *name = strrchr(path, '/');
+	process_t *process = create_task(elf_dummy_entry, name ? name + 1 : path,
+					 USER_MODE);
 
-    /* Extract basename for process name */
-    const char *basename = path;
-    const char *last_slash = path;
-    while (*path) {
-        if (*path == '/') last_slash = path + 1;
-        path++;
-    }
-    basename = last_slash;
-
-    /*
-     * A user task with its own page directory, not started yet: another CPU
-     * would run it before its segments and stack exist. The entry point is
-     * the image's, set by the caller.
-     */
-    process_t *process = create_task(elf_dummy_entry, basename, USER_MODE);
-    if (!process)
-    {
-        klog_debug("ELF", "Failed to create process");
-        return NULL;
-    }
-    /* Set up user mode execution */
-    /* spawn() already set up the process structure correctly */
-    /* We just need to set the entry point (will be done after loading segments) */
-    
-    /* Set entry point (will be adjusted after segments are loaded) */
-    task_set_ip(&process->task, elf_main_entry(header));
-    task_set_user_segments(&process->task);
-
-    /* Stack window is USER_STACK_TOP (spawn_user / process_set_stack_layout). */
-
-    /* Enable interrupts in user mode */
-    task_set_flags(&process->task, task_initial_user_status());
-
-    klog_debug_fmt("ELF", "Process created with PID %x", (unsigned)(process->task.pid));
-    klog_debug_fmt("ELF", "Entry point: 0x%x", (unsigned)((uint32_t)task_get_ip(&process->task)));
-    klog_debug_fmt("ELF", "Stack: 0x%x", (unsigned)((uint32_t)task_get_sp(&process->task)));
-
-    return process;
+	if (!process)
+		return NULL;
+	task_set_user_segments(&process->task);
+	task_set_flags(&process->task, task_initial_user_status());
+	return process;
 }
 
-/* Linux begin_new_exec(): the last component of the name execve(2) ran. */
 static void exec_set_comm(process_t *proc, const char *filename)
 {
 	const char *name = strrchr(filename, '/');
@@ -986,8 +507,7 @@ static void exec_set_comm(process_t *proc, const char *filename)
  * Entry registers (task_set_arg0/1/2): argc, argv, envp.
  */
 static int elf_setup_stack(process_t *process, char *const argv[], char *const envp[],
-                           const elf64_header_t *header, uint64_t at_phdr,
-                           uint64_t at_base, const char *filename)
+                           const struct exec_program *prog, const char *filename)
 {
     int vdso_ok;
 
@@ -1121,6 +641,17 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     address_space_root_t root = process_pgd(process);
 
     stack_base &= ~0xFULL;
+
+    /* The copies below reach a task that has not run only in mapped pages. */
+    mmap_write_lock(process->mm);
+    if (mm_populate(process, elf_page_down(stack_base), stack_top, 1) != 0)
+    {
+        mmap_write_unlock(process->mm);
+        kfree(argv_ptrs);
+        kfree(envp_ptrs);
+        return -ENOMEM;
+    }
+    mmap_write_unlock(process->mm);
 
     argc_slot = stack_base;
     argv_array = argc_slot + sizeof(uint64_t);
@@ -1267,9 +798,9 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             uint64_t a_type;
             uint64_t a_val;
         } auxv[ELF_AUXV_PAIRS] = {
-            { AT_PHDR, at_phdr },
-            { AT_PHENT, header ? header->e_phentsize : 0 },
-            { AT_PHNUM, header ? header->e_phnum : 0 },
+            { AT_PHDR, prog->at_phdr },
+            { AT_PHENT, sizeof(struct elf64_phdr) },
+            { AT_PHNUM, prog->main.hdr.e_phnum },
             { AT_UID, process->uid },
             { AT_EUID, process->euid },
             { AT_GID, process->gid },
@@ -1279,8 +810,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             { AT_FLAGS, 0 },
             { AT_RANDOM, random_base },
             { AT_PAGESZ, 4096 },
-            { AT_BASE, at_base },
-            { AT_ENTRY, task_get_ip(&process->task) },
+            { AT_BASE, prog->at_base },
+            { AT_ENTRY, prog->at_entry },
             { AT_SYSINFO_EHDR, at_vdso },
             { AT_EXECFN, current_string_ptr },
             { AT_NULL, 0 },
@@ -1291,7 +822,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
         _Static_assert(ELF_AUXV_PAIRS <= MM_SAVED_AUXV_PAIRS,
                        "saved_auxv holds the whole auxv");
         if (process->mm)
-            memcpy(process->mm->image.saved_auxv, auxv, sizeof(auxv));
+            memcpy(process->mm->saved_auxv, auxv, sizeof(auxv));
         for (i = 0; i < ELF_AUXV_PAIRS; i++)
         {
             uint64_t off = i * 2 * sizeof(uint64_t);
@@ -1402,42 +933,38 @@ static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 				(unsigned)proc->egid);
 }
 
-static void exec_file_release(struct exec_file *file)
+static void exec_image_release(struct exec_image *image)
 {
-	kfree(file->path);
-	kfree(file->data);
-	memset(file, 0, sizeof(*file));
+	if (image->file)
+		fput(image->file);
+	kfree(image->phdrs);
+	memset(image, 0, sizeof(*image));
 }
 
-/* Open @path once and take all exec needs of it: name, bytes and IDs. */
-static int exec_file_read(const char *path, struct exec_file *file,
-			  struct exec_setid *setid)
+static void exec_program_release(struct exec_program *prog)
 {
-	struct vfs_file *f;
-	void *data = NULL;
-	int ret = vfs_open_exec(path, &f);
+	exec_image_release(&prog->main);
+	exec_image_release(&prog->interp);
+	exec_release_string_vector(prog->argv);
+	kfree(prog->argv);
+	kfree(prog->path);
+	prog->argv = NULL;
+	prog->path = NULL;
+}
+
+static int exec_open(const char *path, struct file **file)
+{
+	struct vfs_file *vf;
+	int ret = vfs_open_exec(path, &vf);
 
 	if (ret != 0)
 		return ret;
-	ret = vfs_read_all(f, &data, &file->size);
-	if (ret == 0)
-	{
-		file->data = data;
-		file->path = exec_strdup_kern(f->path);
-		if (!file->path)
-			ret = -ENOMEM;
-		if (setid)
-			exec_setid_collect(f, setid);
-	}
-	vfs_close(f);
-	if (ret != 0)
-		exec_file_release(file);
-	return ret;
+	*file = file_from_vfs(vf, IR0_O_RDONLY);
+	return *file ? 0 : -ENOMEM;
 }
 
 /* The same of a file the program names: from the caller's root and cwd. */
-static int exec_file_read_named(const char *name, struct exec_file *file,
-				struct exec_setid *setid)
+static int exec_open_named(const char *name, struct file **file)
 {
 	char *path __free(kfree) = kmalloc(IR0_VFS_PATH_MAX);
 	int ret;
@@ -1445,33 +972,24 @@ static int exec_file_read_named(const char *name, struct exec_file *file,
 	if (!path)
 		return -ENOMEM;
 	ret = ir0_resolve_kpath_at(NULL, name, path, IR0_VFS_PATH_MAX);
-	return ret != 0 ? ret : exec_file_read(path, file, setid);
-}
-
-static void exec_program_release(struct exec_program *prog)
-{
-	exec_file_release(&prog->main);
-	exec_file_release(&prog->interp);
-	exec_release_string_vector(prog->argv);
-	kfree(prog->argv);
-	prog->argv = NULL;
+	return ret != 0 ? ret : exec_open(path, file);
 }
 
 /*
- * prog->main holds a script: read its interpreter in its place and put the
- * interpreter, its argument and @name in front of the arguments. *@name is a
- * heap string, replaced by the interpreter's.
+ * prog->main is a script that starts with the @size bytes of @head: open its
+ * interpreter in its place and put the interpreter, its argument and *@name in
+ * front of the arguments. *@name is a heap string, replaced by the
+ * interpreter's.
  */
-static int exec_script_step(struct exec_program *prog, char **name,
-			    char *const argv[])
+static int exec_script_step(struct exec_program *prog, const char *head,
+			    size_t size, char **name, char *const argv[])
 {
 	char interp[EXEC_SHEBANG_LINE_MAX + 1];
 	char iarg[EXEC_SHEBANG_LINE_MAX + 1];
 	char **next;
 	char *next_name;
-	int ret = exec_parse_shebang_line(prog->main.data, prog->main.size,
-					  interp, sizeof(interp), iarg,
-					  sizeof(iarg));
+	int ret = exec_parse_shebang_line(head, size, interp, sizeof(interp),
+					  iarg, sizeof(iarg));
 
 	if (ret <= 0)
 		return ret < 0 ? ret : -ENOEXEC;
@@ -1488,67 +1006,109 @@ static int exec_script_step(struct exec_program *prog, char **name,
 	}
 	kfree(*name);
 	*name = next_name;
-	exec_file_release(&prog->main);
-	return exec_file_read_named(interp, &prog->main, &prog->setid);
+	exec_image_release(&prog->main);
+	return exec_open_named(interp, &prog->main.file);
 }
 
-static int exec_load_interp(struct exec_program *prog)
+/* Open the program at @path, or the interpreter it leads to as a script. */
+static int exec_open_program(struct exec_program *prog, const char *path,
+			     const char *filename, char *const argv[])
 {
-	char path[IR0_ELF_INTERP_PATH_MAX + 1];
-	int ret = ir0_elf64_read_interp_path(prog->main.data, prog->main.size,
-					     path, sizeof(path));
+	char head[EXEC_HEAD_SIZE];
+	char *name = exec_strdup_kern(filename);
+	int depth = 0;
+	int ret = name ? exec_open(path, &prog->main.file) : -ENOMEM;
 
-	if (ret != 0)
-		return ret > 0 ? 0 : -ENOEXEC;
-	ret = exec_file_read_named(path, &prog->interp, NULL);
-	if (ret == 0 &&
-	    !validate_elf_header((elf64_header_t *)prog->interp.data,
-				 prog->interp.size))
-		ret = -ELIBBAD;
+	while (ret == 0)
+	{
+		int n = vfs_pread(file_vfs(prog->main.file), head, sizeof(head), 0);
+
+		if (n < 0)
+			ret = n;
+		if (n < 0 || exec_buffer_is_elf(head, (size_t)n))
+			break;
+		ret = depth++ < EXEC_SHEBANG_MAX_DEPTH ?
+			exec_script_step(prog, head, (size_t)n, &name, argv) :
+			-ELOOP;
+	}
+	kfree(name);
 	return ret;
 }
 
+/* Open the interpreter that PT_INTERP of the program names, if it does. */
+static int exec_open_interp(struct exec_program *prog)
+{
+	const struct elf64_phdr *ph = prog->main.phdrs;
+	const struct elf64_phdr *end = ph + prog->main.hdr.e_phnum;
+	char *path __free(kfree) = NULL;
+	int ret;
+
+	while (ph < end && ph->p_type != PT_INTERP)
+		ph++;
+	if (ph == end)
+		return 0;
+	if (ph->p_filesz < 2 || ph->p_filesz > IR0_VFS_PATH_MAX)
+		return -ENOEXEC;
+	path = kmalloc((size_t)ph->p_filesz);
+	if (!path)
+		return -ENOMEM;
+	ret = exec_read(prog->main.file, path, (size_t)ph->p_filesz,
+			ph->p_offset);
+	if (ret != 0)
+		return ret;
+	if (path[ph->p_filesz - 1] != '\0')
+		return -ENOEXEC;
+	ret = exec_open_named(path, &prog->interp.file);
+	if (ret != 0)
+		return ret;
+	ret = elf_read_headers(&prog->interp);
+	return ret == -ENOEXEC ? -ELIBBAD : ret;
+}
+
 /*
- * Read the program at @path, which the caller named @filename: scripts are
- * followed to their interpreter. Every error an execve(2) returns over its
- * files is found here. exec_program_release() frees @prog either way.
+ * Open the program at @path, which the caller named @filename, with all it
+ * needs. Every error an execve(2) returns over its files is found here.
+ * exec_program_release() frees @prog either way.
  */
 static int exec_program_load(struct exec_program *prog, const char *path,
 			     const char *filename, char *const argv[])
 {
-	elf64_header_t *header;
-	char *name;
-	int depth;
 	int ret;
 
 	memset(prog, 0, sizeof(*prog));
-	/*
-	 * The image is the largest single kernel allocation there is, so the
-	 * first one to fail when the heap fragments.
-	 */
 	if (KTM_FAULT_HIT("exec.read_file"))
 		return -ENOMEM;
-	name = exec_strdup_kern(filename);
-	if (!name)
-		return -ENOMEM;
-	ret = exec_file_read(path, &prog->main, &prog->setid);
-	for (depth = 0; ret == 0 && !exec_buffer_is_elf(prog->main.data,
-							prog->main.size);
-	     depth++)
-		ret = depth < EXEC_SHEBANG_MAX_DEPTH ?
-			exec_script_step(prog, &name, argv) : -ELOOP;
-	kfree(name);
+	ret = exec_open_program(prog, path, filename, argv);
+	if (ret == 0)
+		ret = elf_read_headers(&prog->main);
+	if (ret == 0)
+		ret = exec_open_interp(prog);
 	if (ret != 0)
 		return ret;
-	header = (elf64_header_t *)prog->main.data;
-	if (!validate_elf_header(header, prog->main.size))
-		return -ENOEXEC;
-	prog->entry = elf_main_entry(header);
-	prog->at_phdr = elf_compute_at_phdr(header, prog->main.data) +
-			elf_main_bias(header);
-	prog->at_base = elf_compute_load_base(header, prog->main.data) +
-			elf_main_bias(header);
-	return exec_load_interp(prog);
+	exec_setid_collect(file_vfs(prog->main.file), &prog->setid);
+	prog->path = exec_strdup_kern(file_path(prog->main.file));
+	return prog->path ? 0 : -ENOMEM;
+}
+
+/* Empty the address space: no mapping, no heap, a fresh stack. */
+static int exec_flush_mm(process_t *proc)
+{
+	long ret;
+
+	/* A reader of /proc on another CPU may have a reference to this mm. */
+	mmap_write_lock(proc->mm);
+	process_unmap_user_address_space(proc);
+	vma_free_list(process_mmap_list(proc));
+	process_mm_set_mmap_list(proc, NULL);
+	process_set_heap_start(proc, 0);
+	process_set_heap_end(proc, 0);
+	process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
+				 USER_STACK_SIZE);
+	ret = mm_mmap_region(proc, NULL, process_stack_start(proc),
+			     process_stack_size(proc), PROT_READ | PROT_WRITE,
+			     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0);
+	mmap_write_unlock(proc->mm);
+	return ret < 0 ? (int)ret : 0;
 }
 
 /* Map @prog and build its stack: the task is ready for its first instruction. */
@@ -1556,17 +1116,16 @@ static int exec_program_setup(process_t *proc, struct exec_program *prog,
 			      const char *filename, char *const argv[],
 			      char *const envp[])
 {
-	elf64_header_t *header = (elf64_header_t *)prog->main.data;
-	int ret = elf_map_program(proc, prog);
+	int ret;
 
+	mmap_write_lock(proc->mm);
+	ret = elf_map_program(proc, prog);
+	mmap_write_unlock(proc->mm);
 	if (ret != 0)
 		return ret;
-	/* AT_ENTRY is the program's even when its interpreter runs first. */
-	task_set_ip(&proc->task, elf_main_entry(header));
-	ret = elf_setup_stack(proc, prog->argv ? prog->argv : argv, envp,
-			      header, prog->at_phdr, prog->at_base, filename);
 	task_set_ip(&proc->task, prog->entry);
-	return ret;
+	return elf_setup_stack(proc, prog->argv ? prog->argv : argv, envp, prog,
+			       filename);
 }
 
 /**
@@ -1582,13 +1141,14 @@ int kexecve(const char *path, char *const argv[], char *const envp[])
 
 	if (ret == 0)
 	{
-		process = elf_create_process((elf64_header_t *)prog.main.data,
-					     path);
+		process = elf_create_process(path);
 		if (!process)
 			ret = -ENOMEM;
 	}
 	if (ret == 0)
-		ret = process_set_exe_path(process, prog.main.path);
+		ret = process_set_exe_path(process, prog.path);
+	if (ret == 0)
+		ret = exec_flush_mm(process);
 	if (ret == 0)
 		ret = exec_program_setup(process, &prog, path, argv, envp);
 	exec_program_release(&prog);
@@ -1625,27 +1185,6 @@ static int exec_unshare(process_t *proc)
 	return ret;
 }
 
-/* Empty the address space: no mapping, no heap, a fresh stack. */
-static int exec_flush_mm(process_t *proc)
-{
-	int ret;
-
-	/* A reader of /proc on another CPU may have a reference to this mm. */
-	mmap_write_lock(proc->mm);
-	process_unmap_user_address_space(proc);
-	vma_free_list(process_mmap_list(proc));
-	process_mm_set_mmap_list(proc, NULL);
-	process_set_heap_start(proc, 0);
-	process_set_heap_end(proc, 0);
-	process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
-				 USER_STACK_SIZE);
-	ret = map_user_region_in_directory(process_pgd(proc),
-					   process_stack_start(proc),
-					   process_stack_size(proc), PAGE_RW);
-	mmap_write_unlock(proc->mm);
-	return ret;
-}
-
 /* What a new image does not inherit (Linux flush_thread() and friends). */
 static void exec_flush_thread(process_t *proc)
 {
@@ -1662,7 +1201,6 @@ int exec_replace_current(const char *path, const char *filename,
 {
 	process_t *proc = process_get_current();
 	struct exec_program prog;
-	uint64_t brk;
 	int ret = exec_program_load(&prog, path, filename, argv);
 
 	if (ret == 0)
@@ -1675,18 +1213,12 @@ int exec_replace_current(const char *path, const char *filename,
 
 	/* The point of no return: a failure from here ends the task. */
 	do_close_on_exec(proc->files);
-	process_exe_path_replace(proc, prog.main.path);
-	prog.main.path = NULL;
+	process_exe_path_replace(proc, prog.path);
+	prog.path = NULL;
 	ret = exec_flush_mm(proc);
 	exec_flush_thread(proc);
 	if (ret == 0)
 	{
-		brk = elf_compute_initial_brk((elf64_header_t *)prog.main.data,
-					      prog.main.data);
-		if (brk != 0)
-			brk += elf_main_bias((elf64_header_t *)prog.main.data);
-		process_set_heap_start(proc, brk);
-		process_set_heap_end(proc, brk);
 		/* Before the stack: AT_EUID and AT_SECURE say what it runs as. */
 		exec_setid_commit(proc, &prog.setid);
 		exec_set_comm(proc, filename);

@@ -90,13 +90,13 @@ struct ksigaction
 /*
  * Addresses user code must never reach through a syscall: the Linux kernel
  * half, and the supervisor-only pages IR0 maps into every process root
- * (x86_64 keyboard ring at 0x500000; arm64 identity-mapped heap).
+ * (x86_64: the kernel image; arm64 had its heap there).
  */
 #if defined(__x86_64__)
 #define RT_MACHINE "x86_64"
 #define RT_KERNEL_ADDR_A 0xffff800000000000UL
 #define RT_KERNEL_ADDR_B 0xffffffff80100000UL
-#define RT_SUPERVISOR_ADDR 0x500000UL
+#define RT_SUPERVISOR_ADDR 0x200000UL
 #else
 #define RT_MACHINE "aarch64"
 #define RT_KERNEL_ADDR_A 0xffff000000000000UL

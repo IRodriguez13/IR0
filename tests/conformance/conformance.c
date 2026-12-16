@@ -369,6 +369,33 @@ static int probe_names(const char *path, char **envp)
 	return rt_streq(exe, want) ? 0 : 7;
 }
 
+/* The program of mm_brk_large: its exit status. */
+static int large_heap(void)
+{
+	const long page = RT_PAGE;
+	const long pages = 8192;
+	long start;
+	long cur;
+	long i;
+
+	cur = S1(SYS_brk, 0);
+	start = (cur + page - 1) & ~(page - 1);
+	if (S1(SYS_brk, start + pages * page) != start + pages * page)
+		return 2;
+	for (i = 0; i < pages; i++)
+	{
+		if (*(volatile long *)(start + i * page) != 0)
+			return 3;
+		*(volatile long *)(start + i * page) = i;
+	}
+	for (i = 0; i < pages; i++)
+	{
+		if (*(volatile long *)(start + i * page) != i)
+			return 4;
+	}
+	return S1(SYS_brk, cur) == cur ? 0 : 5;
+}
+
 static int probe(int argc, char **argv)
 {
 	long v = argc > 3 ? rt_atol(argv[3]) : 0;
@@ -393,6 +420,8 @@ static int probe(int argc, char **argv)
 		return argc == 5 &&
 		       S2(SYS_tkill, rt_atol(argv[4]), 0) == -ESRCH ? 0 : 2;
 	}
+	if (rt_streq(argv[2], "heap"))
+		return large_heap();
 	if (rt_streq(argv[2], "itimer"))
 	{
 		/* ITIMER_REAL still runs: 0 < it_value <= v seconds. */

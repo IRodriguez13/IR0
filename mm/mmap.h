@@ -17,19 +17,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-struct mmap_region;
+struct process;
 
 /*
- * Take the regions of [start, end) off the caller's list, splitting those
- * that stick out, into @detached. 0 or -ENOMEM, list unchanged.
+ * Give the regions of [start, end) protection @prot, splitting those that
+ * stick out and joining what is alike afterwards. The caller updates the page
+ * tables. 0 or -ENOMEM, with nothing changed.
  */
-int mm_detach_vma_range(uintptr_t start, uintptr_t end,
-			struct mmap_region **detached);
-int mm_apply_vma_prot(uintptr_t start, uintptr_t end, int prot);
-/*
- * Set @set and clear @clear in the vm_flags of the VMAs in [start, end),
- * splitting and merging them (madvise(2)). 0 or -ENOMEM, list unchanged.
- */
-int mm_vma_set_flags(uintptr_t start, uintptr_t end, unsigned int set,
-		     unsigned int clear);
-
+int mm_apply_vma_prot(struct process *p, uintptr_t start, uintptr_t end,
+		      int prot);
+/* The same for their vm_flags: set @set and clear @clear (madvise(2)). */
+int mm_vma_set_flags(struct process *p, uintptr_t start, uintptr_t end,
+		     unsigned int set, unsigned int clear);

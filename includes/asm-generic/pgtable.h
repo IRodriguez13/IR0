@@ -52,9 +52,6 @@ size_t mm_kernel_heap_size(void);
 uintptr_t mm_user_va_start(void);
 uintptr_t mm_user_va_end(void);
 
-/* Whether the backend can encode the common large identity-map leaf. */
-int mm_large_identity_supported(void);
-
 /* Whether a level-1 (1 GiB) leaf can map the direct map (Linux gbpages). */
 int mm_pud_leaf_supported(void);
 

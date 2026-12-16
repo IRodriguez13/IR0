@@ -16,14 +16,6 @@
 #include <ir0/paging.h>
 #include "paging_internal.h"
 
-/*
- * map_supervisor_identity_low - 4 KiB identity map for kernel low memory
- *
- * Boot uses 2 MiB huge pages in address-space root[0]; inheriting that tree blocks user
- * ELF at 0x400000. Each process instead gets fresh 4 KiB supervisor mappings
- * for the low identity range so IRQ and syscall entry (kernel stack) can
- * run with process address-space root loaded (Linux/BSD: kernel always reachable from user mm).
- */
 int map_supervisor_identity_low(address_space_root_t root, uint64_t start,
 				uint64_t end)
 {
@@ -47,77 +39,6 @@ int map_supervisor_identity_low(address_space_root_t root, uint64_t start,
     }
 
     return 0;
-}
-
-/*
- * map_supervisor_identity_2mb - 2 MiB supervisor identity (level-2 block entry)
- *
- * Cheaper than 4 KiB walks for the kernel heap and PMM frame pool. Callers must
- * not overlap [0x400000, 0x600000): a 2 MiB slot there would block user ELF.
- */
-static int map_supervisor_2mb(address_space_root_t root, uint64_t start,
-			      uint64_t end, uint64_t flags, int exec)
-{
-    uint64_t va;
-
-    if (!root || end <= start)
-        return -1;
-
-    start = (start + PAGE_SIZE_2MB - 1) & ~((uint64_t)PAGE_SIZE_2MB - 1);
-    end &= ~((uint64_t)PAGE_SIZE_2MB - 1);
-    if (end <= start)
-        return 0;
-
-    for (va = start; va < end; va += PAGE_SIZE_2MB)
-    {
-        size_t idx[4];
-        uint64_t *level1_table;
-        uint64_t *level2_table;
-        uint64_t entry;
-
-        mm_va_indices((uintptr_t)va, idx);
-
-        level1_table = paging_get_or_create_table(root, root, idx[0], 1, 0, 1);
-        if (!level1_table)
-            return -1;
-
-        level2_table = paging_get_or_create_table(root, level1_table, idx[1], 1, 0, 2);
-        if (!level2_table)
-            return -1;
-
-        if (mm_pte_present(level2_table[idx[2]]))
-        {
-            if (paging_entry_large(level2_table[idx[2]]))
-                continue;
-            return -1;
-        }
-
-        entry = mm_make_leaf_pte((uintptr_t)va,
-                                 flags | PAGE_SIZE_2MB_FLAG, exec);
-        level2_table[idx[2]] = entry;
-        atomic64_add(1, &ir0_mm_leaf_created);
-    }
-
-    return 0;
-}
-
-int map_supervisor_identity_2mb(address_space_root_t root, uint64_t start,
-				uint64_t end)
-{
-    if (!mm_large_identity_supported())
-        return map_supervisor_identity_low(root, start, end);
-    return map_supervisor_2mb(root, start, end, PAGE_RW, 1);
-}
-
-/*
- * map_supervisor_device_2mb - 2 MiB uncached, non-executable supervisor
- * identity for MMIO windows (Device memory on ARM64).
- */
-int map_supervisor_device_2mb(address_space_root_t root, uint64_t start,
-			      uint64_t end)
-{
-    return map_supervisor_2mb(root, start, end,
-                              PAGE_RW | IR0_MM_MAP_NOCACHE, 0);
 }
 
 void paging_reclaim_user_tables(address_space_root_t root)

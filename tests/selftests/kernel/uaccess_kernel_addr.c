@@ -27,12 +27,11 @@
 #define PROBE_BYTES 16
 
 /*
- * Supervisor-only memory the kernel really uses: x86_64 maps the keyboard
- * ring at 0x500000 with 4 KiB supervisor pages inside the low user VA
- * window; arm64 keeps its heap in TTBR1, at KIMAGE_VADDR + 8 MiB.
+ * Supervisor-only memory the kernel really uses: x86_64 has its image at
+ * 1 MiB, below the user VA window, in every root; arm64 keeps its heap in TTBR1, at KIMAGE_VADDR + 8 MiB.
  */
 #if defined(__x86_64__)
-#define KERNEL_ADDR 0x500000UL
+#define KERNEL_ADDR 0x200000UL
 #ifndef SYS_clock_gettime
 #define SYS_clock_gettime 228
 #endif

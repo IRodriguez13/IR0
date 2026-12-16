@@ -16,7 +16,6 @@
 #include <ir0/process.h>
 #include "process/process_internal.h"
 #include <kernel/entry/syscalls.h>
-#include <ir0/abi/mmap_contract.h>
 #include <ir0/copy_user.h>
 #include <ir0/kmem.h>
 #include <ir0/paging.h>
@@ -147,7 +146,6 @@ void ktest_munmap_partial_preserves_vma(void)
 	uintptr_t base;
 	uint64_t saved_heap_start;
 	uint64_t saved_heap_end;
-	uint64_t saved_mmap_base;
 	size_t i;
 	int rc;
 
@@ -156,10 +154,8 @@ void ktest_munmap_partial_preserves_vma(void)
 
 	saved_heap_start = process_heap_start(process_get_current());
 	saved_heap_end = process_heap_end(process_get_current());
-	saved_mmap_base = process_mmap_base(process_get_current());
 	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
 	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
-	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(4 * PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
@@ -168,7 +164,6 @@ void ktest_munmap_partial_preserves_vma(void)
 	{
 		process_set_heap_start(process_get_current(), saved_heap_start);
 		process_set_heap_end(process_get_current(), saved_heap_end);
-		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
@@ -200,7 +195,6 @@ void ktest_munmap_partial_preserves_vma(void)
 
 	process_set_heap_start(process_get_current(), saved_heap_start);
 	process_set_heap_end(process_get_current(), saved_heap_end);
-	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 
@@ -211,7 +205,6 @@ void ktest_mmap_fixed_partial_overlap_preserves_vma(void)
 	uintptr_t base;
 	uint64_t saved_heap_start;
 	uint64_t saved_heap_end;
-	uint64_t saved_mmap_base;
 	size_t i;
 	int rc;
 
@@ -220,10 +213,8 @@ void ktest_mmap_fixed_partial_overlap_preserves_vma(void)
 
 	saved_heap_start = process_heap_start(process_get_current());
 	saved_heap_end = process_heap_end(process_get_current());
-	saved_mmap_base = process_mmap_base(process_get_current());
 	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
 	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
-	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(4 * PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
@@ -232,7 +223,6 @@ void ktest_mmap_fixed_partial_overlap_preserves_vma(void)
 	{
 		process_set_heap_start(process_get_current(), saved_heap_start);
 		process_set_heap_end(process_get_current(), saved_heap_end);
-		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
@@ -273,7 +263,6 @@ void ktest_mmap_fixed_partial_overlap_preserves_vma(void)
 
 	process_set_heap_start(process_get_current(), saved_heap_start);
 	process_set_heap_end(process_get_current(), saved_heap_end);
-	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 
@@ -439,7 +428,6 @@ void ktest_mprotect_updates_maps(void)
 	uintptr_t base;
 	uint64_t saved_heap_start;
 	uint64_t saved_heap_end;
-	uint64_t saved_mmap_base;
 	char perms[5];
 	int rc;
 
@@ -448,10 +436,8 @@ void ktest_mprotect_updates_maps(void)
 
 	saved_heap_start = process_heap_start(process_get_current());
 	saved_heap_end = process_heap_end(process_get_current());
-	saved_mmap_base = process_mmap_base(process_get_current());
 	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
 	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
-	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(3 * PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
@@ -460,7 +446,6 @@ void ktest_mprotect_updates_maps(void)
 	{
 		process_set_heap_start(process_get_current(), saved_heap_start);
 		process_set_heap_end(process_get_current(), saved_heap_end);
-		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
@@ -508,7 +493,6 @@ void ktest_mprotect_updates_maps(void)
 
 	process_set_heap_start(process_get_current(), saved_heap_start);
 	process_set_heap_end(process_get_current(), saved_heap_end);
-	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 
@@ -520,7 +504,6 @@ void ktest_mprotect_preserves_cow(void)
 	uint64_t flags = 0;
 	uint64_t saved_heap_start;
 	uint64_t saved_heap_end;
-	uint64_t saved_mmap_base;
 	int rc;
 
 	KTEST_BEGIN("mprotect_preserves_cow");
@@ -528,10 +511,8 @@ void ktest_mprotect_preserves_cow(void)
 
 	saved_heap_start = process_heap_start(process_get_current());
 	saved_heap_end = process_heap_end(process_get_current());
-	saved_mmap_base = process_mmap_base(process_get_current());
 	process_set_heap_start(process_get_current(), KTEST_INITIAL_BRK);
 	process_set_heap_end(process_get_current(), KTEST_INITIAL_BRK);
-	process_set_mmap_base(process_get_current(), 0);
 
 	region = ktest_mm_mmap_anon(PAGE_SIZE_4KB, KTEST_PROT_RW,
 				    KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS);
@@ -540,7 +521,6 @@ void ktest_mprotect_preserves_cow(void)
 	{
 		process_set_heap_start(process_get_current(), saved_heap_start);
 		process_set_heap_end(process_get_current(), saved_heap_end);
-		process_set_mmap_base(process_get_current(), saved_mmap_base);
 		KTEST_END();
 		return;
 	}
@@ -575,7 +555,6 @@ void ktest_mprotect_preserves_cow(void)
 
 	process_set_heap_start(process_get_current(), saved_heap_start);
 	process_set_heap_end(process_get_current(), saved_heap_end);
-	process_set_mmap_base(process_get_current(), saved_mmap_base);
 	KTEST_END();
 }
 

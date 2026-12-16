@@ -144,7 +144,7 @@ replay), runs as `/sbin/init`.
   - **fds**: pooled files, directories, pipes and sockets, plus -1, -100,
     `INT_MIN`, stale numbers. Never 0–2.
   - **Pointers**: NULL, 1, the kernel half, IR0 supervisor pages (x86_64
-    `0x500000`, arm64 `0x40800000`), non-canonical addresses, -1, a
+    `0x200000`, arm64 `0x40800000`), non-canonical addresses, -1, a
     read-only page, a buffer straddling an unmapped hole.
   - **Lengths and offsets**: 0, page edges, 2^30, 2^40, `SIZE_MAX`, negative.
   - **Other**: fuzzed flags, modes, signals, clock ids, sockaddrs, iovecs,

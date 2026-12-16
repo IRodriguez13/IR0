@@ -279,105 +279,15 @@ static uint64_t alloc_page_table(void)
     return (uint64_t)frame;
 }
 
-/*
- * Split a 2 MiB block entry to 512×4 KiB leaves so a USER PTE can be installed.
- *
- * Linux huge-break: untouched slots are pte_none. Below PMM_PHYS_BASE keep
- * supervisor identity (kmalloc). In the PMM window use pte_none — kstacks
- * no longer live there (IR0_KSTACK_VA_BASE). Phys COW/zero: boot address-space root.
- */
-static int paging_split_large_level2_leaf(address_space_root_t root,
-					  uint64_t *level2_table, size_t index)
-{
-	uint64_t level2_entry;
-	uint64_t phys_base;
-	uint64_t pt_phys;
-	uint64_t *level3_table;
-	uint64_t leaf_flags;
-	int exec;
-	size_t i;
-
-	if (!level2_table)
-		return -1;
-	level2_entry = level2_table[index];
-	if (!mm_pte_present(level2_entry) || !paging_entry_large(level2_entry))
-		return -1;
-
-	pt_phys = alloc_page_table();
-	if (pt_phys == 0)
-		return -1;
-	level3_table = phys_to_virt((uintptr_t)pt_phys);
-	phys_base = paging_entry_pfn(level2_entry);
-	leaf_flags = PAGE_RW;
-	exec = mm_pte_executable(level2_entry);
-
-	for (i = 0; i < mm_table_entries(); i++)
-	{
-		uintptr_t pa = phys_base + (i * PAGE_SIZE_4KB);
-
-		if (pa >= (uintptr_t)PMM_PHYS_BASE)
-			level3_table[i] = 0;
-		else
-			level3_table[i] = mm_make_leaf_pte(pa, leaf_flags, exec);
-	}
-
-	level2_table[index] = mm_make_table_pte((uintptr_t)pt_phys, 0);
-	mm_tlb_sync_all(root);
-	return 0;
-}
-
-/*
- * Ensure @vaddr is addressable via a 4KiB PTE (split a PD-level 2MiB leaf if
- * needed). Does not allocate a missing leaf or change an existing 4KiB PTE.
- * Returns 0 if paging_get_pte can proceed, -1 on failure.
- */
-int paging_ensure_4k_leaf(address_space_root_t root, uintptr_t vaddr)
-{
-	size_t idx[4];
-	uint64_t *level1_table;
-	uint64_t *level2_table;
-
-	if (!root)
-		return -1;
-
-	mm_va_indices(vaddr, idx);
-
-	if (!mm_pte_present(root[idx[0]]) || paging_entry_large(root[idx[0]]))
-		return -1;
-	level1_table = paging_entry_table(root[idx[0]]);
-	if (!level1_table || !mm_pte_present(level1_table[idx[1]]) ||
-	    paging_entry_large(level1_table[idx[1]]))
-		return -1;
-	level2_table = paging_entry_table(level1_table[idx[1]]);
-	if (!level2_table || !mm_pte_present(level2_table[idx[2]]))
-		return -1;
-	if (paging_entry_large(level2_table[idx[2]]))
-	{
-		if (paging_split_large_level2_leaf(root, level2_table, idx[2]) != 0)
-			return -1;
-	}
-	return 0;
-}
-
-/**
- * Get or create a page table at the specified level
- * @root: address-space root table address
- * @index: Index into the table
- * @create: If 1, create the table if it doesn't exist
- * Returns: Virtual address of the table (NULL if not present and create=0)
- */
-uint64_t *paging_get_or_create_table(address_space_root_t root,
-				     uint64_t *parent, size_t index, int create,
-                                     uint64_t map_flags, int level)
+/* The table @parent[@index] points at, made when there is none (Linux p?d_alloc()). */
+static uint64_t *paging_table_alloc(uint64_t *parent, size_t index,
+				    uint64_t map_flags)
 {
 	int user = !!(map_flags & PAGE_USER);
 
 	if (!mm_pte_present(parent[index]))
 	{
 		uint64_t phys_addr;
-
-		if (!create)
-			return NULL;
 
 		phys_addr = alloc_page_table();
 		if (phys_addr == 0)
@@ -392,12 +302,7 @@ uint64_t *paging_get_or_create_table(address_space_root_t root,
 	}
 
 	if (paging_entry_large(parent[index]))
-	{
-		if (!create || level != 3)
-			return NULL;
-		if (paging_split_large_level2_leaf(root, parent, index) != 0)
-			return NULL;
-	}
+		return NULL;
 
 	/*
 	 * Propagate PAGE_USER onto existing table levels (e.g. supervisor identity
@@ -428,22 +333,17 @@ int map_page_in_directory(address_space_root_t root, uint64_t virt_addr,
 	if (!root)
 		return -1;
 
-	/*
-	 * USER maps over the supervisor identity window are allowed: brk growth
-	 * and ELF BSS split 2MiB leaves via paging_split_large_level2_leaf.
-	 */
-
 	mm_va_indices((uintptr_t)virt_addr, idx);
 
-	level1_table = paging_get_or_create_table(root, root, idx[0], 1, flags, 1);
+	level1_table = paging_table_alloc(root, idx[0], flags);
 	if (!level1_table)
 		return -1;
 
-	level2_table = paging_get_or_create_table(root, level1_table, idx[1], 1, flags, 2);
+	level2_table = paging_table_alloc(level1_table, idx[1], flags);
 	if (!level2_table)
 		return -1;
 
-	level3_table = paging_get_or_create_table(root, level2_table, idx[2], 1, flags, 3);
+	level3_table = paging_table_alloc(level2_table, idx[2], flags);
 	if (!level3_table)
 		return -1;
 
@@ -512,13 +412,13 @@ int paging_install_pte(address_space_root_t root, uintptr_t virt_addr, uint64_t 
 	if (!root)
 		return -1;
 	mm_va_indices(virt_addr, idx);
-	level1_table = paging_get_or_create_table(root, root, idx[0], 1, flags, 1);
+	level1_table = paging_table_alloc(root, idx[0], flags);
 	if (!level1_table)
 		return -1;
-	level2_table = paging_get_or_create_table(root, level1_table, idx[1], 1, flags, 2);
+	level2_table = paging_table_alloc(level1_table, idx[1], flags);
 	if (!level2_table)
 		return -1;
-	level3_table = paging_get_or_create_table(root, level2_table, idx[2], 1, flags, 3);
+	level3_table = paging_table_alloc(level2_table, idx[2], flags);
 	if (!level3_table)
 		return -1;
 	level3_table[idx[3]] = pte;
@@ -619,11 +519,9 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 	uint64_t pd_frame;
 	uint64_t level1_frame;
 	ir0_mm_frame_type_t freed_type;
-	int split;
 
 	if (!root)
 		return -1;
-	split = 0;
 
 	mm_va_indices(virt_addr, idx);
 
@@ -640,19 +538,7 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 	if (!level2_table || !mm_pte_present(level2_table[idx[2]]))
 		return -1;
 	if (paging_entry_large(level2_table[idx[2]]))
-	{
-		/*
-		 * A 2 MiB leaf covers this 4 KiB address. Split it, then drop
-		 * only the requested page. munmap and MAP_FIXED used to ignore
-		 * the failure and leave the huge leaf in place.
-		 */
-		if (paging_ensure_4k_leaf(root, virt_addr) != 0)
-			return -1;
-		split = 1;
-		level2_table = paging_entry_table(level1_table[idx[1]]);
-		if (!level2_table || paging_entry_large(level2_table[idx[2]]))
-			return -1;
-	}
+		return -1;
 	level3_table = paging_entry_table(level2_table[idx[2]]);
 	if (!level3_table)
 		return -1;
@@ -666,8 +552,7 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 			mm_tlb_sync_page(root, (uintptr_t)virt_addr);
 			return 0;
 		}
-		/* The 2 MiB split already dropped this slot. A hole stays -1. */
-		return split ? 0 : -1;
+		return -1;
 	}
 
 	phys_frame = paging_entry_pfn(level3_table[idx[3]]);

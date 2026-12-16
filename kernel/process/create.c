@@ -175,26 +175,9 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	strncpy(proc->comm, name, sizeof(proc->comm) - 1);
 	proc->comm[sizeof(proc->comm) - 1] = '\0';
 
-	/* Create user stack in userspace (only for USER_MODE processes) */
+	/* A program gives a user task its stack (exec_flush_mm()). */
 	if (proc->mode == USER_MODE)
 	{
-		/* User stack: [USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_TOP) */
-		process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
-					 USER_STACK_SIZE);
-
-		/*
-		 * Map under the kernel address-space root: map_user_region_in_directory()
-		 * allocates translation tables from the kernel heap and must not run with
-		 * the child root active.
-		 */
-		if (map_user_region_in_directory(process_pgd(proc), process_stack_start(proc), process_stack_size(proc), PAGE_RW) != 0)
-		{
-			klog_debug("KERN", "spawn: stack map failed");
-			process_unmap_user_pages_all(process_pgd(proc), NULL);
-			goto fail_proc;
-		}
-		klog_debug("KERN", "spawn: stack mapped");
-
 		/* Setup stack pointer just below USER_STACK_TOP (stack grows down) */
 		task_set_sp(&proc->task, USER_STACK_TOP - 16);
 		task_set_frame_pointer(&proc->task, task_get_sp(&proc->task));

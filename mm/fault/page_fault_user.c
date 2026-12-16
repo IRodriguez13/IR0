@@ -27,52 +27,9 @@
 /* Pages mapped at a read fault when they are there (Linux fault_around_bytes). */
 #define PF_AROUND_PAGES 16U
 
-static int pf_addr_in_heap(process_t *p, uint64_t fa)
-{
-	uint64_t heap_lo;
-	uint64_t heap_hi;
-
-	if (!p)
-		return 0;
-
-	heap_lo = (uint64_t)process_heap_start(p);
-	heap_hi = (uint64_t)process_heap_end(p);
-	if (heap_hi <= heap_lo)
-		return 0;
-	/*
-	 * heap_start==0 with a live brk end: do NOT snap to USER_HEAP_BASE
-	 * (0x20000000) — that excluded the low brk image and skipped identity
-	 * promote (write-fault no-COW pte=…063 !USER at ~0x9fb000).
-	 */
-	if (heap_lo == 0)
-		heap_lo = mm_user_va_start();
-
-	/* The page that holds the break is heap to its end, as in Linux. */
-	heap_hi = (heap_hi + PAGE_SIZE_4KB - 1U) & ~(uint64_t)(PAGE_SIZE_4KB - 1U);
-	return (fa >= heap_lo && fa < heap_hi);
-}
-
-static int pf_addr_in_stack(process_t *p, uint64_t fa)
-{
-	uint64_t lo;
-	uint64_t hi;
-
-	if (!p)
-		return 0;
-
-	lo = (uint64_t)process_stack_start(p);
-	hi = lo + (uint64_t)process_stack_size(p);
-	if (lo == 0 || hi <= lo)
-	{
-		lo = (uint64_t)USER_STACK_TOP - (uint64_t)USER_STACK_SIZE;
-		hi = (uint64_t)USER_STACK_TOP;
-	}
-	return (fa >= lo && fa < hi);
-}
-
 /*
  * Linux do_anonymous_page (mm/memory.c): map a zeroed private frame at the
- * page of @addr in @p, for the heap, the stack and anonymous VMAs.
+ * page of @addr in @p.
  */
 static enum pf_result pf_map_zero_page(process_t *p, uint64_t addr,
 				       uint64_t map_flags)
@@ -196,8 +153,7 @@ static enum pf_result pf_swap_page(process_t *p, const struct mmap_region *vma,
 				   uintptr_t page)
 {
 	switch (ir0_swap_in_page(p->mm, page,
-				 vma ? prot_leaf_flags(vma->prot) :
-				       PAGE_USER | PAGE_RW))
+				 prot_leaf_flags(vma->prot)))
 	{
 	case 0:
 		return PF_DONE;
@@ -217,7 +173,7 @@ static enum pf_result pf_write_page(process_t *p, struct mmap_region *vma,
 	if (pte_cow(*pte))
 		return paging_cow_unshare(process_pgd(p), page, 1) == 0 ?
 			       PF_DONE : PF_OOM;
-	if (!vma || !(vma->flags & MAP_SHARED) || !vma->vm_ops ||
+	if (!(vma->flags & MAP_SHARED) || !vma->vm_ops ||
 	    !vma->vm_ops->page_mkwrite)
 		return PF_SEGV;
 	if (vma->vm_ops->page_mkwrite(vma, vma_pgoff(vma, page)) != 0)
@@ -229,49 +185,29 @@ static enum pf_result pf_write_page(process_t *p, struct mmap_region *vma,
 	return PF_DONE;
 }
 
-/* The region of @addr, the heap or the stack allows the access. */
-static int pf_access_ok(process_t *p, const struct mmap_region *vma,
-			uintptr_t addr, unsigned int access, int mapped)
+static int pf_access_ok(const struct mmap_region *vma, unsigned int access)
 {
-	if (vma)
-		return vma->prot != PROT_NONE &&
-		       (!(access & PF_ACCESS_WRITE) || (vma->prot & PROT_WRITE)) &&
-		       (!(access & PF_ACCESS_EXEC) || (vma->prot & PROT_EXEC));
-	/* The heap is never executable (Linux VM_DATA_DEFAULT_FLAGS). */
-	if (pf_addr_in_heap(p, addr))
-		return !(access & PF_ACCESS_EXEC);
-	/* The exec image has no region: its entries say what they allow. */
-	return mapped || pf_addr_in_stack(p, addr);
+	return vma->prot != PROT_NONE &&
+	       (!(access & PF_ACCESS_WRITE) || (vma->prot & PROT_WRITE)) &&
+	       (!(access & PF_ACCESS_EXEC) || (vma->prot & PROT_EXEC));
 }
 
 enum pf_result handle_mm_fault(process_t *p, uintptr_t addr, unsigned int access)
 {
 	uintptr_t page = addr & ~(uintptr_t)(PAGE_SIZE_4KB - 1U);
-	struct mmap_region *vma;
-	uint64_t flags;
+	struct mmap_region *vma = find_vma(p, addr);
 	uint64_t *pte;
-	int mapped;
 
-	if (!mm_user_va_ok(addr, 1))
+	if (!vma || !mm_user_va_ok(addr, 1) || !pf_access_ok(vma, access))
 		return PF_SEGV;
 	pte = paging_get_pte(process_pgd(p), page);
 	/* A supervisor leaf is a hole of the process. */
-	mapped = pte && pte_user_page(*pte);
-	vma = find_vma(p, addr);
-	if (!pf_access_ok(p, vma, addr, access,
-			  mapped || (pte && mm_pte_is_swap(*pte))))
-		return PF_SEGV;
-	if (mapped)
+	if (pte && pte_user_page(*pte))
 		return (access & PF_ACCESS_WRITE) ?
 			       pf_write_page(p, vma, page, pte) : PF_SEGV;
 	if (pte && mm_pte_is_swap(*pte))
 		return pf_swap_page(p, vma, page);
-	if (vma && vma->vm_ops)
+	if (vma->vm_ops)
 		return pf_object_page(p, vma, page, access);
-	flags = PAGE_USER | PAGE_RW;
-	if (vma)
-		flags = prot_leaf_flags(vma->prot);
-	else if (access & PF_ACCESS_EXEC)
-		flags |= PAGE_EXEC;
-	return pf_map_zero_page(p, page, flags);
+	return pf_map_zero_page(p, page, prot_leaf_flags(vma->prot));
 }

@@ -85,27 +85,27 @@ static int madvise_vma(process_t *p, struct mmap_region *vma, uintptr_t start,
 	switch (advice)
 	{
 	case MADV_NORMAL:
-		return mm_vma_set_flags(start, end, 0, VMA_SEQ_READ | VMA_RAND_READ);
+		return mm_vma_set_flags(p, start, end, 0, VMA_SEQ_READ | VMA_RAND_READ);
 	case MADV_RANDOM:
-		return mm_vma_set_flags(start, end, VMA_RAND_READ, VMA_SEQ_READ);
+		return mm_vma_set_flags(p, start, end, VMA_RAND_READ, VMA_SEQ_READ);
 	case MADV_SEQUENTIAL:
-		return mm_vma_set_flags(start, end, VMA_SEQ_READ, VMA_RAND_READ);
+		return mm_vma_set_flags(p, start, end, VMA_SEQ_READ, VMA_RAND_READ);
 	case MADV_DONTFORK:
-		return mm_vma_set_flags(start, end, VMA_DONTCOPY, 0);
+		return mm_vma_set_flags(p, start, end, VMA_DONTCOPY, 0);
 	case MADV_DOFORK:
-		return mm_vma_set_flags(start, end, 0, VMA_DONTCOPY);
+		return mm_vma_set_flags(p, start, end, 0, VMA_DONTCOPY);
 	case MADV_DONTDUMP:
-		return mm_vma_set_flags(start, end, VMA_DONTDUMP, 0);
+		return mm_vma_set_flags(p, start, end, VMA_DONTDUMP, 0);
 	case MADV_DODUMP:
-		return mm_vma_set_flags(start, end, 0, VMA_DONTDUMP);
+		return mm_vma_set_flags(p, start, end, 0, VMA_DONTDUMP);
 	case MADV_WIPEONFORK:
 	case MADV_KEEPONFORK:
 		/* Linux: private anonymous memory only. */
 		if (!vma_is_anonymous(vma))
 			return -EINVAL;
 		return advice == MADV_WIPEONFORK ?
-			mm_vma_set_flags(start, end, VMA_WIPEONFORK, 0) :
-			mm_vma_set_flags(start, end, 0, VMA_WIPEONFORK);
+			mm_vma_set_flags(p, start, end, VMA_WIPEONFORK, 0) :
+			mm_vma_set_flags(p, start, end, 0, VMA_WIPEONFORK);
 	case MADV_FREE:
 		/* Linux madvise_free_single_vma(): anonymous only. */
 		if (!vma_is_anonymous(vma))
@@ -141,81 +141,15 @@ static int madvise_vma(process_t *p, struct mmap_region *vma, uintptr_t start,
 	}
 }
 
-/*
- * A range mapped outside the VMA list (exec image, heap, stack). Only the
- * hints apply, and MADV_DONTNEED / MADV_FREE drop heap and stack pages,
- * which fault back as zeros.
- */
-static int madvise_other(process_t *p, uintptr_t start, uintptr_t end,
-			 int advice)
-{
-	uintptr_t heap_lo = (uintptr_t)process_heap_start(p);
-	uintptr_t heap_hi = (uintptr_t)process_heap_end(p);
-	uintptr_t stack_lo = (uintptr_t)process_stack_start(p);
-	uintptr_t stack_hi = stack_lo + (uintptr_t)process_stack_size(p);
-	int anon = (start >= heap_lo && end <= ((heap_hi + PAGE_SIZE_4KB - 1) &
-						PAGE_FRAME_MASK)) ||
-		   (start >= stack_lo && end <= stack_hi);
-
-	switch (advice)
-	{
-	case MADV_NORMAL:
-	case MADV_RANDOM:
-	case MADV_SEQUENTIAL:
-	case MADV_WILLNEED:
-	case MADV_COLD:
-		return 0;
-	case MADV_PAGEOUT:
-		if (anon)
-			(void)ir0_swap_out_range(p->mm, start, end, UINT64_MAX);
-		return 0;
-	case MADV_DONTNEED:
-	case MADV_FREE:
-		if (anon)
-			madvise_zap(p, start, end);
-		return 0;
-	default:
-		/* IR0 keeps no VMA here to carry the flag. */
-		return -EINVAL;
-	}
-}
-
-static void madvise_lower(uintptr_t *best, uintptr_t va, uintptr_t lo,
-			  uintptr_t hi)
-{
-	if (hi > lo && lo > va && lo < *best)
-		*best = lo;
-}
-
-/*
- * Start of the first mapping above the hole at @va, or @end: the walk
- * skips a hole in one step instead of page by page over a range that may
- * span the whole address space.
- */
+/* Start of the first region above the hole at @va, or @end. */
 static uintptr_t madvise_next_mapping(process_t *p, uintptr_t va,
 				      uintptr_t end)
 {
-	struct mmap_region *r;
-	uintptr_t best = end;
-	unsigned int i;
+	const struct mmap_region *vma = process_mmap_list(p);
 
-	for (r = process_mmap_list(p); r; r = r->next)
-		madvise_lower(&best, va, (uintptr_t)r->addr,
-			      (uintptr_t)r->addr + r->length);
-	if (p->mm)
-	{
-		for (i = 0; i < p->mm->image.nr_segs; i++)
-			madvise_lower(&best, va,
-				      (uintptr_t)p->mm->image.segs[i].start &
-					      PAGE_FRAME_MASK,
-				      (uintptr_t)p->mm->image.segs[i].end);
-	}
-	madvise_lower(&best, va, (uintptr_t)process_heap_start(p) & PAGE_FRAME_MASK,
-		      (uintptr_t)process_heap_end(p));
-	madvise_lower(&best, va, (uintptr_t)process_stack_start(p),
-		      (uintptr_t)process_stack_start(p) +
-			      (uintptr_t)process_stack_size(p));
-	return best;
+	while (vma && (uintptr_t)vma->addr < va)
+		vma = vma->next;
+	return vma && (uintptr_t)vma->addr < end ? (uintptr_t)vma->addr : end;
 }
 
 int mm_madvise(void *addr, size_t len, int advice)
@@ -247,20 +181,18 @@ int mm_madvise(void *addr, size_t len, int advice)
 	/* Mapped parts take the advice; a hole makes the result ENOMEM. */
 	for (va = start; va < end;)
 	{
-		struct mmap_region *vma;
-		uintptr_t next = mm_mapping_end(p, va, &vma);
+		struct mmap_region *vma = find_vma(p, va);
+		uintptr_t next;
 		int ret;
 
-		if (next == 0)
+		if (!vma)
 		{
 			unmapped = 1;
 			va = madvise_next_mapping(p, va, end);
 			continue;
 		}
-		if (next > end)
-			next = end;
-		ret = vma ? madvise_vma(p, vma, va, next, advice) :
-			    madvise_other(p, va, next, advice);
+		next = vma_end(vma) < end ? vma_end(vma) : end;
+		ret = madvise_vma(p, vma, va, next, advice);
 		if (ret != 0)
 			return ret;
 		va = next;

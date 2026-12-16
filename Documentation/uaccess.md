@@ -79,9 +79,9 @@ flowchart TB
    `access_ok()` and the copies accept them. A process
    mode is fixed at spawn, inherited by fork, and exec requires `USER_MODE`,
    so no ring-3 pointer is ever checked under it.
-6. The page walk touches only **user-accessible** leaves (`pte_user`). The
-   user VA window also holds supervisor identity pages (x86-64 keyboard ring
-   at `0x500000`); a syscall pointer into them is `-EFAULT`
+6. The page walk touches only **user-accessible** leaves (`pte_user`). Of
+   the kernel, an x86-64 process root holds only the image, below the user VA
+   window; a syscall pointer into it is `-EFAULT`
    (`make ir0-selftest-uaccess-x86` / `-arm64`).
 
 Header contract comment: [`includes/ir0/copy_user.h`](../includes/ir0/copy_user.h).

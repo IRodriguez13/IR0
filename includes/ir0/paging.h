@@ -139,12 +139,6 @@ int is_page_mapped_in_directory(address_space_root_t root, uint64_t virt_addr, u
  */
 uint64_t *paging_get_pte(address_space_root_t root, uintptr_t vaddr);
 
-/*
- * Split a PD-level 2MiB leaf covering @vaddr into 512×4KiB supervisor leaves
- * so paging_get_pte / COW can see a PTE. No-op if already 4KiB.
- */
-int paging_ensure_4k_leaf(address_space_root_t root, uintptr_t vaddr);
-
 /**
  * Unmap a 4KB page in an explicit page directory (address-space root root).
  * Does not assume current address-space root matches @root.
@@ -177,21 +171,10 @@ int map_user_page(uintptr_t virtual_addr, uintptr_t physical_addr, uint64_t flag
 int map_user_region_in_directory(address_space_root_t root, uintptr_t virtual_start, size_t size, uint64_t flags);
 
 /*
- * Map a supervisor-only identity region with 4 KiB pages (not boot 2 MiB huge
- * pages). User mappings added later override overlapping VAs (e.g. ELF at
- * 0x400000). Required so IRQ/syscall handlers and TSS RSP0 work under
- * process address-space root while the kernel image lives in low canonical memory.
+ * Supervisor-only identity map of [start, end), executable: the kernel image,
+ * which IRQ and syscall entry run with a process root loaded.
  */
 int map_supervisor_identity_low(address_space_root_t root, uint64_t start, uint64_t end);
-
-/*
- * Supervisor-only 2 MiB identity map (PD-level PS). Use for heap/PMM ranges that
- * do not overlap the user ELF load window (0x400000); COW break uses memcpy via
- * physical VA under process address-space root.
- */
-int map_supervisor_identity_2mb(address_space_root_t root, uint64_t start, uint64_t end);
-/* Supervisor-only 2 MiB uncached, non-executable identity for MMIO windows. */
-int map_supervisor_device_2mb(address_space_root_t root, uint64_t start, uint64_t end);
 
 /*
  * Change final permissions of already mapped user pages without remapping.

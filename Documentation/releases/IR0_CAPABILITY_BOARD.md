@@ -146,7 +146,7 @@ via session smokes (`smoke-session-chaos`).
 | mprotect | VERIFIED | `linux-abi-audit-mprotect` (RO/RW toggle; unaligned → EINVAL) |
 | lazy allocation | LINUX-LIKE | `CONFIG_LAZY_*`, `smoke-mm-cow-lazy` |
 | COW | LINUX-LIKE | FASE40 smoke + ktests |
-| stack | LINUX-LIKE | gap policy in `mmap_contract.h`; not Linux ASLR |
+| stack | LINUX-LIKE | gap policy in `mm/va_search.c`; not Linux ASLR |
 | heap | LINUX-LIKE | brk delta OK; absolute VA may differ |
 
 **Impact for userspace:** musl malloc/brk, anon mmap, RELRO-class mprotect on exec

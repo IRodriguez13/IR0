@@ -32,7 +32,6 @@ static struct mmap_region *vma_push(struct mmap_region *head, void *addr,
 		return NULL;
 	memset(r, 0, sizeof(*r));
 	r->addr = addr;
-	r->hint_addr = addr;
 	r->length = length;
 	r->prot = 0x3; /* PROT_READ|PROT_WRITE */
 	r->flags = 0x20; /* MAP_ANONYMOUS-ish */

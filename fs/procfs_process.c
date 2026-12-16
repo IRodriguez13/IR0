@@ -12,6 +12,12 @@
 #include <ir0/tty.h>
 #include <ir0/file.h>
 #include <ir0/fs_struct.h>
+#include <ir0/inode.h>
+#include <ir0/vdso.h>
+#include <ir0/vma.h>
+
+/* Where the name starts in a line of maps (Linux seq_pad()). */
+#define PROC_MAPS_NAME_COLUMN 73
 
 
 /*
@@ -533,8 +539,8 @@ int proc_is_virtual_subdir(const char *path)
  * The Vm and Rss figures of status, in kB. A MAP_SHARED file mapping is
  * file memory, a MAP_SHARED anonymous one shmem and the rest anonymous;
  * a private file page counts as anonymous (IR0 does not tell a clean
- * private file page from a copied one). VmData is the heap plus the
- * private writable mappings, as Linux's data_vm.
+ * private file page from a copied one). VmData is the private writable
+ * mappings but the stack, as Linux's data_vm.
  */
 struct proc_mem_kb
 {
@@ -551,21 +557,17 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 {
 	const uint64_t kb = (uint64_t)IR0_MM_PAGE_SIZE / 1024ULL;
 	const struct mmap_region *r;
-	uint64_t heap = 0;
 	uint64_t resident = 0;
 	uint64_t tables = 0;
 
 	memset(m, 0, sizeof(*m));
-	if (snap->heap_end > snap->heap_start)
-		heap = snap->heap_end - snap->heap_start;
-	m->size = heap + snap->stack_size;
-	m->data = heap;
 	for (r = snap->mmap_list; r; r = r->next)
 	{
 		uint64_t pages = 0;
 
 		m->size += (uint64_t)r->length;
-		if (!(r->flags & MAP_SHARED) && (r->prot & PROT_WRITE))
+		if (!(r->flags & MAP_SHARED) && (r->prot & PROT_WRITE) &&
+		    (uint64_t)(uintptr_t)r->addr != snap->stack_start)
 			m->data += (uint64_t)r->length;
 		if ((r->flags & MAP_SHARED) && snap->mm)
 			pages = mm_count_resident_range(snap->mm,
@@ -814,9 +816,6 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 	}
 
 	tty_session_info(snap.sid, &tty_nr, &tpgid);
-	if (snap.heap_end > snap.heap_start)
-		vsize = snap.heap_end - snap.heap_start;
-	vsize += snap.stack_size;
 	{
 		const struct mmap_region *r;
 
@@ -875,15 +874,23 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 	return len;
 }
 
-/*
- * /proc/[pid]/maps — Linux proc(5) layout:
- *   <start>-<end> <perms> <offset> <dev> <inode>    <pathname>
- *
- * IR0 emits the regions it actually tracks in mm_struct: the brk heap, the
- * demand-paged mmap regions (with their real prot/shared bits), and the user
- * stack. offset/dev/inode are 0/00:00/0 because user mappings are not backed
- * by on-disk inodes yet; nothing here is fabricated.
- */
+/* What memory without a file is for (Linux arch_vma_name(), vma_is_*()). */
+static const char *proc_vma_name(const proc_fs_snap_t *snap,
+				 const struct mmap_region *r)
+{
+	uint64_t start = (uint64_t)(uintptr_t)r->addr;
+
+	if (start < snap->heap_end && vma_end(r) > snap->heap_start)
+		return "[heap]";
+	if (start < snap->stack_start + snap->stack_size &&
+	    vma_end(r) > snap->stack_start)
+		return "[stack]";
+	if (vdso_have() && start == vdso_user_base())
+		return "[vdso]";
+	return NULL;
+}
+
+/* /proc/[pid]/maps: Linux show_map_vma(). */
 int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 {
 	proc_fs_snap_t snap;
@@ -897,39 +904,33 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 	if (proc_fs_snap_acquire(pid, &snap) != 0)
 		return -ENOENT;
 
-	if (snap.heap_end > snap.heap_start)
-		(void)proc_append(buf, count, &off,
-				  "%08llx-%08llx rw-p 00000000 00:00 0          [heap]\n",
-				  (unsigned long long)snap.heap_start,
-				  (unsigned long long)snap.heap_end);
-
 	for (r = snap.mmap_list; r; r = r->next)
 	{
-		uint64_t start = (uint64_t)(uintptr_t)r->addr;
-		uint64_t end = start + (uint64_t)r->length;
-		char perms[5];
+		const struct vfs_file *vf = r->file ? file_vfs(r->file) : NULL;
+		const char *name = r->file ? file_path(r->file) :
+					     proc_vma_name(&snap, r);
+		stat_t st;
+		size_t line = off;
+		size_t pad;
 
-		perms[0] = (r->prot & PROT_READ) ? 'r' : '-';
-		perms[1] = (r->prot & PROT_WRITE) ? 'w' : '-';
-		perms[2] = (r->prot & PROT_EXEC) ? 'x' : '-';
-		perms[3] = (r->flags & MAP_SHARED) ? 's' : 'p';
-		perms[4] = '\0';
-
+		memset(&st, 0, sizeof(st));
+		if (vf && vf->inode)
+			(void)inode_stat(vf->inode, &st);
 		(void)proc_append(buf, count, &off,
-				  "%08llx-%08llx %s 00000000 00:00 0\n",
-				  (unsigned long long)start,
-				  (unsigned long long)end, perms);
-	}
-
-	if (snap.stack_size > 0)
-	{
-		uint64_t sstart = snap.stack_start;
-		uint64_t send = sstart + snap.stack_size;
-
-		(void)proc_append(buf, count, &off,
-				  "%08llx-%08llx rw-p 00000000 00:00 0          [stack]\n",
-				  (unsigned long long)sstart,
-				  (unsigned long long)send);
+			 "%08llx-%08llx %c%c%c%c %08llx %02x:%02x %llu ",
+			 (unsigned long long)(uintptr_t)r->addr,
+			 (unsigned long long)vma_end(r),
+			 (r->prot & PROT_READ) ? 'r' : '-',
+			 (r->prot & PROT_WRITE) ? 'w' : '-',
+			 (r->prot & PROT_EXEC) ? 'x' : '-',
+			 (r->flags & MAP_SHARED) ? 's' : 'p',
+			 (unsigned long long)r->pgoff * PAGE_SIZE_4KB,
+			 IR0_MAJOR(st.st_dev), IR0_MINOR(st.st_dev),
+			 (unsigned long long)st.st_ino);
+		for (pad = line + PROC_MAPS_NAME_COLUMN - off;
+		     name && pad > 0 && pad <= PROC_MAPS_NAME_COLUMN; pad--)
+			(void)proc_append(buf, count, &off, " ");
+		(void)proc_append(buf, count, &off, "%s\n", name ? name : "");
 	}
 
 	proc_fs_snap_release(&snap);
@@ -956,9 +957,6 @@ int proc_pid_statm_read(char *buf, size_t count, pid_t pid)
 	if (proc_fs_snap_acquire(pid, &snap) != 0)
 		return -ENOENT;
 
-	if (snap.heap_end > snap.heap_start)
-		vsize = snap.heap_end - snap.heap_start;
-	vsize += snap.stack_size;
 	{
 		const struct mmap_region *r;
 

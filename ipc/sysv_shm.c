@@ -334,7 +334,7 @@ static int64_t shm_attach(int shmid, uintptr_t addr, int shmflg)
 	mutex_unlock(&shm_lock);
 	if (ret != 0)
 		return ret;
-	ret = mm_mmap_region(f, addr, len, prot, flags, 0);
+	ret = mm_mmap_region(process_get_current(), f, addr, len, prot, flags, 0);
 	fput(f);
 	mutex_lock(&shm_lock);
 	seg->ds.shm_nattch--;
@@ -389,8 +389,8 @@ int64_t sys_shmdt(const void *shmaddr)
 	seg = vma ? vma->vm_private_data : NULL;
 	while (vma)
 	{
-		ret = mm_unmap_range((uintptr_t)vma->addr,
-				     (uintptr_t)vma->addr + vma->length);
+		ret = mm_unmap_range(process_get_current(),
+				     (uintptr_t)vma->addr, vma_end(vma));
 		vma = ret == 0 ? shm_attached(addr, seg) : NULL;
 	}
 	mmap_write_unlock(mm);

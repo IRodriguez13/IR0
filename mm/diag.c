@@ -246,13 +246,12 @@ void pf_diag_user_segv(process_t *p, uint64_t fault_addr,
 						     process_stack_size(p)));
 		if (mr)
 			klog_info_fmt("PF",
-					"[PF] segv vma rgn pid=%x vma=%llx len=%llx prot=%llx flags=%llx hint=%llx\n",
+					"[PF] segv vma rgn pid=%x vma=%llx len=%llx prot=%llx flags=%llx\n",
 					(unsigned)((uint32_t)p->task.pid),
 					(unsigned long long)(uint64_t)(uintptr_t)mr->addr,
 					(unsigned long long)(uint64_t)mr->length,
 					(unsigned long long)(uint64_t)mr->prot,
-					(unsigned long long)(uint64_t)mr->flags,
-					(unsigned long long)(uint64_t)(uintptr_t)mr->hint_addr);
+					(unsigned long long)(uint64_t)mr->flags);
 		mmap_write_unlock(p->mm);
 	}
 }

@@ -147,12 +147,12 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 	if (parent->mm)
 	{
 		mmap_write_lock(parent->mm);
-		mm->mmap_base = parent->mm->mmap_base;
 		mm->heap_start = parent->mm->heap_start;
 		mm->heap_end = parent->mm->heap_end;
 		mm->stack_start = parent->mm->stack_start;
 		mm->stack_size = parent->mm->stack_size;
-		mm->image = parent->mm->image;
+		memcpy(mm->saved_auxv, parent->mm->saved_auxv,
+		       sizeof(mm->saved_auxv));
 		mmap_write_unlock(parent->mm);
 	}
 	process_mm_bind(child, mm);

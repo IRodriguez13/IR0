@@ -307,8 +307,6 @@ int may_delete(const char *path, const stat_t *victim, bool isdir);
  * once; (*out)->path is the file itself, no symlink.
  */
 int vfs_open_exec(const char *path, struct vfs_file **out);
-/* All of @f in a new heap block the caller frees; NULL when it is empty. */
-int vfs_read_all(struct vfs_file *f, void **data, size_t *size);
 
 /* Non-zero when the mount holding @path may raise privileges on exec. */
 int vfs_path_allows_setid(const char *path);
