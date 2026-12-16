@@ -39,10 +39,6 @@
 
 static void keyboard_feed_scancode(uint8_t scancode);
 
-volatile char *shared_keyboard_buffer = (volatile char *)KEYBOARD_BUFFER_ADDR;
-volatile int *shared_keyboard_buffer_pos =
-    (volatile int *)(KEYBOARD_BUFFER_ADDR + KEYBOARD_BUFFER_SIZE);
-
 static int system_in_idle_mode = 0;
 /* The port-2 (AUX) device driver, if one bound it. */
 static void (*i8042_aux_feed)(uint8_t data);

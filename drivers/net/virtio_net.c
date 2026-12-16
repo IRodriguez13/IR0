@@ -19,6 +19,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/page.h>
 #include <ir0/netdevice.h>
 #include <string.h>
 #include <asm/io.h>
@@ -202,7 +203,7 @@ static int setup_queue(struct vn_queue *q, uint16_t qsel)
 	q->used_idx = q->used_flags + 1;
 	q->used_ring = (struct vring_used_elem *)(q->used_idx + 1);
 
-	vp_outl(VIRTIO_PCI_QUEUE_PFN, (uint32_t)(base >> 12));
+	vp_outl(VIRTIO_PCI_QUEUE_PFN, (uint32_t)(virt_to_phys(q->mem) >> 12));
 	return 0;
 }
 
@@ -211,7 +212,7 @@ static void rx_post(uint16_t slot)
 	uint16_t avail;
 	uint8_t *buf = g_rx_bufs[slot];
 
-	g_rx.desc[slot].addr = (uint64_t)(uintptr_t)buf;
+	g_rx.desc[slot].addr = (uint64_t)virt_to_phys(buf);
 	g_rx.desc[slot].len = VN_HDR_LEN + VN_PKT_MAX;
 	g_rx.desc[slot].flags = VRING_DESC_F_WRITE;
 	g_rx.desc[slot].next = 0;
@@ -274,12 +275,12 @@ static int virtio_net_send(struct net_device *dev, const void *data, size_t len)
 	memset(g_tx_hdr, 0, VN_HDR_LEN);
 	memcpy(g_tx_pkt, data, len);
 
-	g_tx.desc[d0].addr = (uint64_t)(uintptr_t)g_tx_hdr;
+	g_tx.desc[d0].addr = (uint64_t)virt_to_phys(g_tx_hdr);
 	g_tx.desc[d0].len = VN_HDR_LEN;
 	g_tx.desc[d0].flags = VRING_DESC_F_NEXT;
 	g_tx.desc[d0].next = d1;
 
-	g_tx.desc[d1].addr = (uint64_t)(uintptr_t)g_tx_pkt;
+	g_tx.desc[d1].addr = (uint64_t)virt_to_phys(g_tx_pkt);
 	g_tx.desc[d1].len = (uint32_t)len;
 	g_tx.desc[d1].flags = 0;
 	g_tx.desc[d1].next = 0;

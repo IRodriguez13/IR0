@@ -17,6 +17,7 @@
 #include "net_drivers.h"
 #include <stdbool.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/page.h>
 #include <ir0/kmem.h>
 #include <string.h>
 #include <ir0/driver.h>
@@ -27,13 +28,6 @@
 #include <ir0/clock.h>
 #include <config.h>
 #include <asm/io.h>
-
-/*
- * Bus/DMA address for RTL8139 register writes. The kernel identity-maps
- * low memory, so kernel virtual addresses match physical addresses for
- * these buffers. Do not use for highmem or non-identity mappings.
- */
-#define KVA_TO_PHYS(ptr) ((uint32_t)(uintptr_t)(ptr))
 
 /* Global driver state */
 static uint16_t rtl8139_io_base = 0;
@@ -116,8 +110,8 @@ static int rtl8139_recover_tx_path(void)
     {
         if (rtl8139_tx_buffers[i])
         {
-            uint32_t phys_addr = KVA_TO_PHYS(rtl8139_tx_buffers[i]);
-            outl(rtl8139_io_base + RTL8139_REG_TSAD0 + (i * 4), phys_addr);
+            uint32_t phys_addr = (uint32_t)virt_to_phys(rtl8139_tx_buffers[i]);
+            outl(rtl8139_io_base + RTL8139_REG_TSAD0 + (i * 4), (uint32_t)phys_addr);
         }
         outl(rtl8139_io_base + RTL8139_REG_TSD0 + (i * 4), RTL8139_TSD_OWN);
         rtl8139_tx_descriptor_own_state[i] = 1;
@@ -282,7 +276,7 @@ static int32_t rtl8139_hw_init(void)
         return -1;
     }
     memset(rtl8139_rx_buffer, 0, RTL8139_RX_BUF_SIZE + RTL8139_RX_BUF_PADDING);
-    outl(rtl8139_io_base + RTL8139_REG_RBSTART, KVA_TO_PHYS(rtl8139_rx_buffer));
+    outl(rtl8139_io_base + RTL8139_REG_RBSTART, (uint32_t)virt_to_phys(rtl8139_rx_buffer));
     rtl8139_rx_read_offset = 0; /* Initialize read offset */
 
     /* Initialize TX buffers (one per descriptor) */
@@ -310,10 +304,10 @@ static int32_t rtl8139_hw_init(void)
         }
         
         /* Verify physical address is within 32-bit range (first 4GB) */
-        uint32_t phys_addr = KVA_TO_PHYS(rtl8139_tx_buffers[i]);
+        uintptr_t phys_addr = virt_to_phys(rtl8139_tx_buffers[i]);
         if (phys_addr > 0xFFFFFFFF)
         {
-            klog_error_fmt("RTL8139", "TX buffer %d physical address > 4GB: 0x%x", i, phys_addr);
+            klog_error_fmt("RTL8139", "TX buffer %d physical address > 4GB: 0x%lx", i, (unsigned long)phys_addr);
             goto init_fail;
         }
         

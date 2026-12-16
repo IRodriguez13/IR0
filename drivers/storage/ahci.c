@@ -20,6 +20,7 @@
 #include <ir0/blockdev.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/page.h>
 #include <ir0/io.h>
 #include <ir0/paging.h>
 #include <string.h>
@@ -256,9 +257,9 @@ static int ahci_port_rebase(struct ahci_slot *slot)
 	port = slot->port;
 	ahci_stop_cmd(port);
 
-	port->clb = (uint32_t)(uintptr_t)slot->clb;
+	port->clb = (uint32_t)virt_to_phys(slot->clb);
 	port->clbu = 0;
-	port->fb = (uint32_t)(uintptr_t)slot->fb;
+	port->fb = (uint32_t)virt_to_phys(slot->fb);
 	port->fbu = 0;
 	memset(slot->clb, 0, sizeof(slot->clb));
 	memset(slot->fb, 0, sizeof(slot->fb));
@@ -271,7 +272,7 @@ static int ahci_port_rebase(struct ahci_slot *slot)
 	hdr = (struct hba_cmd_header *)slot->clb;
 	for (i = 0; i < nslots; i++)
 	{
-		hdr[i].ctba = (uint32_t)(uintptr_t)slot->ctba[i];
+		hdr[i].ctba = (uint32_t)virt_to_phys(slot->ctba[i]);
 		hdr[i].ctbau = 0;
 		hdr[i].prdtl = 1;
 	}
@@ -318,7 +319,7 @@ static int ahci_issue_rw(struct ahci_slot *slot, uint64_t lba, uint32_t count,
 		return -EINVAL;
 
 	port = slot->port;
-	phys = (uintptr_t)buf;
+	phys = virt_to_phys(buf);
 	port->is = (uint32_t)-1;
 
 	spin = 0;
@@ -418,7 +419,7 @@ static int ahci_identify(struct ahci_slot *slot)
 
 	tbl = (struct hba_cmd_tbl *)slot->ctba[0];
 	memset(tbl, 0, sizeof(*tbl));
-	tbl->prdt_entry[0].dba = (uint32_t)(uintptr_t)slot->ident;
+	tbl->prdt_entry[0].dba = (uint32_t)virt_to_phys(slot->ident);
 	tbl->prdt_entry[0].dbau = 0;
 	tbl->prdt_entry[0].dbc = AHCI_SECTOR_SIZE - 1;
 	tbl->prdt_entry[0].i = 1;

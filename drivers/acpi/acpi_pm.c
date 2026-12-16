@@ -24,10 +24,9 @@
 #include <ir0/acpi_rsdp.h>
 #include <ir0/boot_memory.h>
 #include <ir0/errno.h>
+#include <ir0/io.h>
 #include <ir0/ktm/klog.h>
-#include <ir0/page.h>
 #include <ir0/paging.h>
-#include <ir0/tlb.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -35,9 +34,7 @@
 
 #define ACPI_SLP_EN            (1u << 13)
 /* Early boot identity map covers 0..48MiB; above that we map on demand. */
-#define ACPI_SAFE_PHYS_MAX     0x03000000ull
 /* Refuse absurd table addresses (QEMU ACPI lives well below 4GiB). */
-#define ACPI_MAP_PHYS_CAP      0x100000000ull
 #define ACPI_MAP_MAX_BYTES     (256u * 1024u)
 
 typedef struct
@@ -93,59 +90,24 @@ static int acpi_checksum_ok(const void *p, size_t n)
 	return sum == 0;
 }
 
-static int phys_in_early_map(uint64_t p, size_t need)
-{
-	if (p < 0x1000ull)
-		return 0;
-	if (p + (uint64_t)need < p)
-		return 0;
-	if (p + (uint64_t)need > ACPI_SAFE_PHYS_MAX)
-		return 0;
-	return 1;
-}
-
 /*
- * Map [phys, phys+need) identity into the *current* CR3 (kernel or process).
- * Used only for ACPI SDT windows above the early 48MiB identity map — does
- * not expand boot hugepage identity.
+ * The table at @phys, header first to learn its length (Linux
+ * acpi_os_map_memory()); NULL when there is none. Tables stay mapped.
  */
-static int acpi_map_phys_window(uint64_t phys, size_t need)
+static const acpi_sdt_header_t *acpi_map_table(uint64_t phys, const char *sig)
 {
-	uint64_t cr3;
-	uint64_t *pml4;
-	uint64_t start;
-	uint64_t end;
-	uint64_t va;
+	const acpi_sdt_header_t *hdr;
+	uint32_t len;
 
-	if (need == 0 || need > ACPI_MAP_MAX_BYTES)
-		return -1;
-	if (phys < 0x1000ull || phys + (uint64_t)need < phys)
-		return -1;
-	if (phys + (uint64_t)need > ACPI_MAP_PHYS_CAP)
-		return -1;
-
-	cr3 = (uint64_t)mm_current_root();
-	pml4 = phys_to_virt((uintptr_t)(cr3 & ~0xFFFULL));
-	if (!pml4)
-		return -1;
-
-	start = phys & ~0xFFFULL;
-	end = (phys + (uint64_t)need + 0xFFFULL) & ~0xFFFULL;
-	for (va = start; va < end; va += 0x1000ull)
-	{
-		if (map_page_in_directory(pml4, va, va, PAGE_PRESENT | PAGE_RW) != 0)
-			return -1;
-	}
-	return 0;
-}
-
-static int phys_safe(uint64_t p, size_t need)
-{
-	if (phys_in_early_map(p, need))
-		return 1;
-	if (acpi_map_phys_window(p, need) == 0)
-		return 1;
-	return 0;
+	if (phys < PAGE_SIZE_4KB)
+		return NULL;
+	hdr = ioremap((uintptr_t)phys, sizeof(*hdr));
+	if (!hdr || memcmp(hdr->signature, sig, sizeof(hdr->signature)) != 0)
+		return NULL;
+	len = hdr->length;
+	if (len < sizeof(*hdr) || len > ACPI_MAP_MAX_BYTES)
+		return NULL;
+	return ioremap((uintptr_t)phys, len);
 }
 
 static void outw_port(uint16_t port, uint16_t val)
@@ -161,7 +123,7 @@ static void outw_port(uint16_t port, uint16_t val)
 static int acpi_parse_sx_from_dsdt(uint32_t dsdt_phys, char digit,
 				   uint8_t *out_a, uint8_t *out_b)
 {
-	acpi_sdt_header_t *hdr;
+	const acpi_sdt_header_t *hdr;
 	const uint8_t *aml;
 	uint32_t len;
 	uint32_t i;
@@ -171,20 +133,11 @@ static int acpi_parse_sx_from_dsdt(uint32_t dsdt_phys, char digit,
 	*out_a = 0;
 	*out_b = 0;
 
-	if (dsdt_phys == 0)
-		return -1;
-	if (!phys_safe(dsdt_phys, sizeof(*hdr)))
-		return -1;
-	hdr = (acpi_sdt_header_t *)(uintptr_t)dsdt_phys;
-	if (memcmp(hdr->signature, "DSDT", 4) != 0)
+	hdr = acpi_map_table(dsdt_phys, "DSDT");
+	if (!hdr || hdr->length < sizeof(*hdr) + 8)
 		return -1;
 	len = hdr->length;
-	if (len < sizeof(*hdr) + 8 || len > ACPI_MAP_MAX_BYTES)
-		return -1;
-	if (!phys_safe(dsdt_phys, len))
-		return -1;
-
-	aml = (const uint8_t *)(uintptr_t)dsdt_phys;
+	aml = (const uint8_t *)hdr;
 	for (i = sizeof(*hdr); i + 8 < len; i++)
 	{
 		const uint8_t *sx;
@@ -259,18 +212,9 @@ static int acpi_parse_s3_from_dsdt(uint32_t dsdt_phys)
 	return -1;
 }
 
-static int fadt_accept(uint64_t phys)
+static int fadt_accept(const acpi_fadt_t *fadt)
 {
-	acpi_fadt_t *fadt;
-
-	if (!phys_safe(phys, sizeof(*fadt)))
-		return -1;
-	fadt = (acpi_fadt_t *)(uintptr_t)phys;
-	if (memcmp(fadt->header.signature, "FACP", 4) != 0)
-		return -1;
 	if (fadt->header.length < sizeof(*fadt))
-		return -1;
-	if (!phys_safe(phys, fadt->header.length))
 		return -1;
 	if (!acpi_checksum_ok(fadt, fadt->header.length) &&
 	    (fadt->pm1a_cnt_blk < 0x400u || fadt->pm1a_cnt_blk > 0xFFFu))
@@ -283,53 +227,40 @@ static int fadt_accept(uint64_t phys)
 	if (fadt->pm1b_cnt_blk != 0 && fadt->pm1b_cnt_blk <= 0xFFFFu)
 		g_pm1b_cnt = (uint16_t)fadt->pm1b_cnt_blk;
 	g_acpi_pm_ready = 1;
-	if (phys >= ACPI_SAFE_PHYS_MAX)
-		klog_smoke("ACPI_FADT_MAPPED");
+	klog_smoke("ACPI_FADT_MAPPED");
 	(void)acpi_parse_s5_from_dsdt(fadt->dsdt);
 	(void)acpi_parse_s3_from_dsdt(fadt->dsdt);
 	return 0;
 }
 
 /*
- * Physical address of the first table with @sig listed in the root table
- * at @root_phys (@wide: XSDT, 64-bit entries; else RSDT), whole length
- * mapped; 0 when none.
+ * The first table with @sig listed in the root table at @root_phys (@wide:
+ * XSDT, 64-bit entries; else RSDT); NULL when none.
  */
-static uint64_t acpi_scan_root(uint64_t root_phys, int wide, const char *sig)
+static const void *acpi_scan_root(uint64_t root_phys, int wide, const char *sig)
 {
-	acpi_sdt_header_t *root;
+	const acpi_sdt_header_t *root;
 	const uint8_t *ptrs;
 	size_t entry_size = wide ? 8U : 4U;
-	int entries;
-	int i;
+	size_t entries;
+	size_t i;
 
-	if (!phys_safe(root_phys, sizeof(*root)))
-		return 0;
-	root = (acpi_sdt_header_t *)(uintptr_t)root_phys;
-	if (memcmp(root->signature, wide ? "XSDT" : "RSDT", 4) != 0)
-		return 0;
-	if (root->length < sizeof(*root) + entry_size)
-		return 0;
-	if (!phys_safe(root_phys, root->length))
-		return 0;
-	entries = (int)((root->length - sizeof(*root)) / entry_size);
-	if (entries <= 0 || entries > 64)
-		return 0;
+	root = acpi_map_table(root_phys, wide ? "XSDT" : "RSDT");
+	if (!root)
+		return NULL;
+	entries = (root->length - sizeof(*root)) / entry_size;
 	ptrs = (const uint8_t *)root + sizeof(*root);
 	for (i = 0; i < entries; i++)
 	{
 		uint64_t phys = 0;
-		const acpi_sdt_header_t *hdr;
+		const void *table;
 
-		memcpy(&phys, ptrs + (size_t)i * entry_size, entry_size);
-		if (!phys_safe(phys, sizeof(*hdr)))
-			continue;
-		hdr = (const acpi_sdt_header_t *)(uintptr_t)phys;
-		if (memcmp(hdr->signature, sig, 4) == 0 &&
-		    hdr->length >= sizeof(*hdr) && phys_safe(phys, hdr->length))
-			return phys;
+		memcpy(&phys, ptrs + i * entry_size, entry_size);
+		table = acpi_map_table(phys, sig);
+		if (table)
+			return table;
 	}
-	return 0;
+	return NULL;
 }
 
 /* The RSDP the boot protocol (or its arch fallback) located, or NULL. */
@@ -338,40 +269,39 @@ static const struct acpi_rsdp *acpi_rsdp_get(void)
 	const struct ir0_boot_snapshot *snapshot = boot_memory_snapshot();
 	const struct acpi_rsdp *rsdp;
 
-	if (!snapshot || snapshot->acpi_rsdp == 0 ||
-	    !phys_safe(snapshot->acpi_rsdp, sizeof(*rsdp)))
+	if (!snapshot || snapshot->acpi_rsdp == 0)
 		return NULL;
-	rsdp = (const struct acpi_rsdp *)(uintptr_t)snapshot->acpi_rsdp;
-	return acpi_rsdp_valid(rsdp) ? rsdp : NULL;
+	rsdp = ioremap((uintptr_t)snapshot->acpi_rsdp, sizeof(*rsdp));
+	return rsdp && acpi_rsdp_valid(rsdp) ? rsdp : NULL;
 }
 
 /* Linux acpi_get_table(): the XSDT when the RSDP has one, else the RSDT. */
 const void *acpi_table_find(const char *sig)
 {
 	const struct acpi_rsdp *rsdp = acpi_rsdp_get();
-	uint64_t phys = 0;
+	const void *table = NULL;
 
 	if (!rsdp || !sig)
 		return NULL;
 	if (rsdp->revision >= 2 && rsdp->length >= 33 &&
 	    rsdp->length <= sizeof(*rsdp) &&
 	    acpi_checksum_ok(rsdp, rsdp->length))
-		phys = acpi_scan_root(rsdp->xsdt_address, 1, sig);
-	if (phys == 0)
-		phys = acpi_scan_root(rsdp->rsdt_address, 0, sig);
-	return phys ? (const void *)(uintptr_t)phys : NULL;
+		table = acpi_scan_root(rsdp->xsdt_address, 1, sig);
+	if (!table)
+		table = acpi_scan_root(rsdp->rsdt_address, 0, sig);
+	return table;
 }
 
 int ir0_acpi_pm_init(void)
 {
-	const void *fadt;
+	const acpi_fadt_t *fadt;
 
 	if (g_acpi_pm_ready)
 		return 0;
 	fadt = acpi_table_find("FACP");
 	if (!fadt)
 		return -1;
-	return fadt_accept((uint64_t)(uintptr_t)fadt);
+	return fadt_accept(fadt);
 }
 
 

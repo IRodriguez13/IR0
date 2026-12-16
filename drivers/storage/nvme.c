@@ -15,7 +15,9 @@
 
 #include <ir0/blockdev.h>
 #include <ir0/errno.h>
+#include <ir0/io.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/page.h>
 #include <ir0/paging.h>
 #include <string.h>
 #include <stdint.h>
@@ -278,7 +280,7 @@ static int nvme_identify(struct nvme_ctrl *c, uint32_t nsid, uint32_t cns)
 	memset(c->ident, 0, sizeof(c->ident));
 	cmd.cdw0 = NVME_ADMIN_IDENTIFY;
 	cmd.nsid = nsid;
-	cmd.prp1 = (uint64_t)(uintptr_t)c->ident;
+	cmd.prp1 = (uint64_t)virt_to_phys(c->ident);
 	cmd.cdw10 = cns;
 	return nvme_submit_admin(c, &cmd);
 }
@@ -290,7 +292,7 @@ static int nvme_create_io_queues(struct nvme_ctrl *c)
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.cdw0 = NVME_ADMIN_CREATE_CQ;
-	cmd.prp1 = (uint64_t)(uintptr_t)nvme_iocq(c);
+	cmd.prp1 = (uint64_t)virt_to_phys(nvme_iocq(c));
 	cmd.cdw10 = ((NVME_Q_DEPTH - 1u) << 16) | 1u; /* qid=1 */
 	cmd.cdw11 = 1u; /* physically contiguous */
 	ret = nvme_submit_admin(c, &cmd);
@@ -299,7 +301,7 @@ static int nvme_create_io_queues(struct nvme_ctrl *c)
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.cdw0 = NVME_ADMIN_CREATE_SQ;
-	cmd.prp1 = (uint64_t)(uintptr_t)nvme_iosq(c);
+	cmd.prp1 = (uint64_t)virt_to_phys(nvme_iosq(c));
 	cmd.cdw10 = ((NVME_Q_DEPTH - 1u) << 16) | 1u;
 	cmd.cdw11 = (1u << 16) | 1u; /* cqid=1, PC */
 	return nvme_submit_admin(c, &cmd);
@@ -326,7 +328,7 @@ static int nvme_rw(struct nvme_ctrl *c, uint64_t lba, uint32_t nlb, void *buf,
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.cdw0 = write ? NVME_IO_WRITE : NVME_IO_READ;
 	cmd.nsid = 1;
-	cmd.prp1 = (uint64_t)(uintptr_t)c->io_buf;
+	cmd.prp1 = (uint64_t)virt_to_phys(c->io_buf);
 	cmd.cdw10 = (uint32_t)(lba & 0xFFFFFFFFu);
 	cmd.cdw11 = (uint32_t)(lba >> 32);
 	cmd.cdw12 = nlb - 1u;
@@ -437,8 +439,8 @@ static int nvme_controller_init(struct nvme_ctrl *c)
 
 	aqa = ((NVME_Q_DEPTH - 1u) << 16) | (NVME_Q_DEPTH - 1u);
 	nvme_wr32(c->bar, NVME_REG_AQA, aqa);
-	nvme_wr64(c->bar, NVME_REG_ASQ, (uint64_t)(uintptr_t)c->asq_mem);
-	nvme_wr64(c->bar, NVME_REG_ACQ, (uint64_t)(uintptr_t)c->acq_mem);
+	nvme_wr64(c->bar, NVME_REG_ASQ, (uint64_t)virt_to_phys(c->asq_mem));
+	nvme_wr64(c->bar, NVME_REG_ACQ, (uint64_t)virt_to_phys(c->acq_mem));
 
 	cc = NVME_CC_IOSQES | NVME_CC_IOCQES | NVME_CC_EN;
 	nvme_wr32(c->bar, NVME_REG_CC, cc);
@@ -492,7 +494,6 @@ void nvme_probe(void)
 {
 	uint8_t bus, slot, func;
 	uint32_t bar0, cmd;
-	uint32_t off;
 
 	memset(&g_nvme, 0, sizeof(g_nvme));
 
@@ -539,22 +540,14 @@ void nvme_probe(void)
 					return;
 				}
 
-				for (off = 0; off < NVME_BAR_PAGES * PAGE_SIZE_4KB;
-				     off += PAGE_SIZE_4KB)
+				g_nvme.bar = ioremap(g_nvme.bar_phys,
+						     NVME_BAR_PAGES *
+							     PAGE_SIZE_4KB);
+				if (!g_nvme.bar)
 				{
-					uint64_t p = (uint64_t)g_nvme.bar_phys + off;
-
-					if (map_page(p, p,
-						     PAGE_PRESENT | PAGE_RW |
-							     PAGE_CACHE_DISABLE) !=
-					    0)
-					{
-						klog_smoke("NVME_MAP_FAIL");
-						return;
-					}
+					klog_smoke("NVME_MAP_FAIL");
+					return;
 				}
-
-				g_nvme.bar = (volatile uint8_t *)g_nvme.bar_phys;
 				if (nvme_controller_init(&g_nvme) != 0)
 				{
 					klog_smoke("NVME_INIT_FAIL");

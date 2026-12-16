@@ -22,6 +22,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/page.h>
 #include <string.h>
 #include <stddef.h>
 
@@ -193,12 +194,12 @@ static int v9p_exchange(uint32_t req_len, uint32_t *resp_len)
 	if (!g_ready || !g_desc || !g_qsz)
 		return -ENODEV;
 
-	g_desc[0].addr = (uint64_t)(uintptr_t)g_req;
+	g_desc[0].addr = (uint64_t)virt_to_phys(g_req);
 	g_desc[0].len = req_len;
 	g_desc[0].flags = VRING_DESC_F_NEXT;
 	g_desc[0].next = 1;
 
-	g_desc[1].addr = (uint64_t)(uintptr_t)g_resp;
+	g_desc[1].addr = (uint64_t)virt_to_phys(g_resp);
 	g_desc[1].len = V9P_BUF_SIZE;
 	g_desc[1].flags = VRING_DESC_F_WRITE;
 	g_desc[1].next = 0;
@@ -1286,8 +1287,7 @@ int virtio_9p_setup_queue(uint16_t qsz, uintptr_t *pfn)
 		return -ENOMEM;
 	memset(g_req, 0, V9P_BUF_SIZE);
 	memset(g_resp, 0, V9P_BUF_SIZE);
-	/* Queue PFN: physical page of descriptor table (identity map). */
-	*pfn = (uintptr_t)g_desc >> 12;
+	*pfn = virt_to_phys(g_desc) >> 12;
 	return 0;
 }
 
