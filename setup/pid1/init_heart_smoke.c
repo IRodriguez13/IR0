@@ -148,17 +148,17 @@ int main(void)
 	}
 	write_str("HEART_SRC_OK\n");
 
-	fd = open("/heart/src/includes/ir0/sock_stream.h", O_RDONLY);
+	fd = open("/heart/src/includes/ir0/sock_proc.h", O_RDONLY);
 	if (fd < 0)
 	{
-		heart_fail("heart_src_sock_stream", "open");
+		heart_fail("heart_src_sock_proc", "open");
 		return 1;
 	}
 	nb = read_all(fd, src, sizeof(src));
 	close(fd);
-	if (nb < 16 || strstr(src, "sock_stream") == NULL)
+	if (nb < 16 || strstr(src, "sock_proc") == NULL)
 	{
-		heart_fail("heart_src_sock_stream", "content");
+		heart_fail("heart_src_sock_proc", "content");
 		return 1;
 	}
 	write_str("HEART_SRC_EXPAND_OK\n");

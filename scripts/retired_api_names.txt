@@ -140,10 +140,10 @@ named_fifo_irq_restore ir0_spin_unlock_irqrestore(&named_fifo_lock)
 named_fifo_irq_save ir0_spin_lock_irqsave(&named_fifo_lock)
 rtl8139_irq_restore ir0_spin_unlock_irqrestore(&rtl8139_lock)
 rtl8139_irq_save ir0_spin_lock_irqsave(&rtl8139_lock)
-sock_icmp_irq_restore ir0_spin_unlock_irqrestore(&sock_icmp_lock)
-sock_icmp_irq_save ir0_spin_lock_irqsave(&sock_icmp_lock)
-sock_irq_restore ir0_spin_unlock_irqrestore(&sock_udp_lock)
-sock_irq_save ir0_spin_lock_irqsave(&sock_udp_lock)
+sock_icmp_irq_restore ir0_spin_unlock_irqrestore(&raw_sock_lock)
+sock_icmp_irq_save ir0_spin_lock_irqsave(&raw_sock_lock)
+sock_irq_restore ir0_spin_unlock_irqrestore(&udp_sock_lock)
+sock_irq_save ir0_spin_lock_irqsave(&udp_sock_lock)
 tcp_irq_restore ir0_spin_unlock_irqrestore(&tcp_lock)
 tcp_irq_save ir0_spin_lock_irqsave(&tcp_lock)
 tty_irq_restore ir0_spin_unlock_irqrestore(&tty_lock)
@@ -207,9 +207,20 @@ make_ip4_addr ip_make_addr() (net/ip.h)
 net_stack_get_stats the per-device net_device.stats counters
 net_unregister_protocol (nothing; protocols are registered once at boot)
 rtl8139_get_mac (nothing; the MAC lives in net_device.dev_addr)
-sock_stream_connect_inet sock_stream_connect_inet_flags()
+# Sockets (net/sock.h): each family fills struct proto_ops, and only
+# net/socket_sys.c copies user memory, waits, and knows of files.
+ip_gateway ip_get_config()
+ip_local_addr ip_get_config()
+ip_netmask ip_get_config()
+sock_icmp_create raw_sock_create()
+sock_icmp_rx_deliver raw_sock_deliver()
+sock_stream_connect_inet the connect op of struct proto_ops
+sock_stream_create unix_create() or tcp_sock_create()
 sock_stream_is_recv_shutdown (nothing; it had no callers)
-sock_stream_rights_push_batch sock_stream_rights_push()
+sock_stream_rights_push_batch scm_rights_get()
+sock_udp_create udp_sock_create()
+tcp_wire_on_process_exit (nothing; connect(2) waits for a mutex)
+udp_unregister_handler udp_sock_deliver(); only DHCP registers a port
 # NIC class API (includes/ir0/netdevice.h): every driver fills one
 # struct net_device and its net_device_ops; callers never see a driver.
 net_get_devices first_net_device() / for_each_netdev() / dev_get_by_name()

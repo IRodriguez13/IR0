@@ -21,6 +21,7 @@
 #define _IR0_POLL_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #define POLLIN     0x0001
 #define POLLPRI    0x0002

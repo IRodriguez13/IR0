@@ -42,9 +42,6 @@
 #include <ir0/copy_user.h>
 #include <ir0/fcntl.h>
 #include <ir0/pmm.h>
-#include <ir0/sock_udp.h>
-#include <ir0/sock_stream.h>
-#include <ir0/sock_icmp.h>
 #include <kernel/process/process_syscalls.h>
 #include <fs/epoll_syscalls.h>
 #include <fs/io_syscalls.h>

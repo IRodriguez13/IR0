@@ -56,6 +56,9 @@ int ip_send(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
 int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
 		const void *payload, size_t len, uint8_t ttl);
 
+/* The address on the link for a packet to @dest_ip: a gateway, or itself. */
+ip4_addr_t ip_next_hop(ip4_addr_t dest_ip);
+
 /* Route table changes (SIOCADDRT/SIOCDELRT and the boot seed). */
 int ip_route_add(ip4_addr_t dest_network, ip4_addr_t netmask, ip4_addr_t gateway);
 int ip_route_del(ip4_addr_t dest_network, ip4_addr_t netmask);

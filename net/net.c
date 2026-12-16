@@ -227,11 +227,10 @@ void netif_rx(struct net_device *dev, const void *data, size_t len)
         /* Drop multicast IPv6 and non-ARP multicast IPv4 silently */
         dev->stats.rx_dropped++;
         /* Log only occasionally to avoid spam (every 100th packet) */
-        static int multicast_drop_count = 0;
-        multicast_drop_count++;
-        if ((multicast_drop_count % 100) == 0)
+        if ((dev->stats.rx_dropped % 100) == 0)
         {
-            klog_debug_fmt("NET", "Dropped %d multicast packets (mDNS/SSDP/IPv6 ND)", multicast_drop_count);
+            klog_debug_fmt("NET", "%s: dropped %lu packets", dev->name,
+                           (unsigned long)dev->stats.rx_dropped);
         }
         return;
     }
@@ -515,10 +514,7 @@ int init_net_stack(void)
 
 static void ip_auto_config_task(void)
 {
-	/* The tables of net/ change under the big lock. */
-	lock_kernel();
 	(void)dhcp_init();
-	unlock_kernel();
 	process_exit(0);
 }
 

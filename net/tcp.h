@@ -44,8 +44,9 @@ int tcp_wire_connect_start(ip4_addr_t peer_ip, uint16_t peer_port,
 int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
 			  uint16_t local_port, uint32_t *seq_out,
 			  uint32_t *ack_out);
-/* Drop connect lock if @pid owned it (process_exit / SEGV mid-connect). */
-void tcp_wire_on_process_exit(uint32_t pid);
+/* The bytes tcp_wire_recv() has for the connection. */
+int tcp_wire_readable_bytes(ip4_addr_t peer_ip, uint16_t peer_port,
+			    uint16_t local_port);
 int tcp_wire_poll_readable(ip4_addr_t peer_ip, uint16_t peer_port,
 			   uint16_t local_port);
 int tcp_wire_poll_writable(ip4_addr_t peer_ip, uint16_t peer_port,
@@ -61,6 +62,8 @@ void tcp_wire_close(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 /* Host→guest listen path (QEMU user-net hostfwd). */
 int tcp_wire_listen_register(uint16_t port);
 void tcp_wire_listen_unregister(uint16_t port);
+/* A connection for @listen_port that tcp_wire_accept_take() would take. */
+int tcp_wire_accept_ready(uint16_t listen_port);
 int tcp_wire_accept_take(uint16_t listen_port, ip4_addr_t *peer_ip,
 			 uint16_t *peer_port, uint16_t *local_port,
 			 uint32_t *seq_out, uint32_t *ack_out);
@@ -69,6 +72,9 @@ int tcp_wire_recv(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 /** Latest peer_ack for an inbound wire conn (0 if none). */
 uint32_t tcp_wire_peer_ack(ip4_addr_t peer_ip, uint16_t peer_port,
 			   uint16_t local_port);
+
+/* The next port of the ephemeral range, whoever has it. */
+uint16_t tcp_pick_ephemeral(void);
 
 void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
 			 void *priv);

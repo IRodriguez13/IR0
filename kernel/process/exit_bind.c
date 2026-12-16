@@ -65,15 +65,6 @@ static void product_disarm_clock(process_t *dying)
 	itimer_real_set(dying, 0, 0);
 }
 
-static void product_tcp_on_exit(process_t *dying)
-{
-#if CONFIG_ENABLE_NETWORKING
-	tcp_wire_on_process_exit((uint32_t)dying->task.pid);
-#else
-	(void)dying;
-#endif
-}
-
 void process_exit_bind_product(void)
 {
 	static const struct process_exit_services ops = {
@@ -82,7 +73,6 @@ void process_exit_bind_product(void)
 		.purge_wait_queues = product_purge_wait_queues,
 		.leave_terminal = product_leave_terminal,
 		.disarm_clock_wait = product_disarm_clock,
-		.tcp_on_exit = product_tcp_on_exit,
 	};
 
 	process_exit_bind_services(&ops);

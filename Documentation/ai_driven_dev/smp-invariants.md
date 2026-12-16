@@ -54,12 +54,20 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 ### net
 
 - `dhcp_lock` (`net/dhcp.c`, 2b) — `dhcp_state` (xid, offer, ack, nak) and the handler-registered flag.
-- `sock_udp_lock` (`net/sock_udp.c`, 2a) — bound UDP sockets and per-socket RX queues.
+- `udp_sock_lock` (`net/sock_udp.c`, 2b) — every UDP socket: its name, peer and receive queue. `udp_sock_deliver` queues under it, so a socket that `release` took off the list gets no more.
+- `raw_sock_lock` (`net/sock_raw.c`, 2b) — the same for the raw ICMP sockets.
+- `ip_lock` (`net/ip.c`, 2c, leaf) — the IPv4 configuration, the routes and the packet identifier.
 - `arp_lock` (`net/arp.c`, 2b) — ARP cache and per-interface IP list.
 - `tcp_lock` (`net/tcp.c`, 2b, extern in `net/tcp_internal.h`) — `tcp_wire_*` connection state. Also taken from `net/tcp_cc.c`, `net/tcp_input.c`, and `net/tcp_listen.c`.
 - `udp_lock` (`net/udp.c`, 2b) — UDP port-handler list.
-- `sock_icmp_lock` (`net/sock_icmp.c`, 2b) — open ICMP sockets and per-socket RX queues.
 - `icmp_lock` (`net/icmp.c`, 2b) — pending ICMP echo requests and replies.
+
+The socket calls run without the big lock. These mutexes sleep, so no spinlock is held when one is taken:
+
+- `unix_lock` (`net/sock_unix.c`) — every AF_UNIX socket, its name, peer and queues. Held while bytes are copied to user memory; never while a file is dropped, since that may be a socket too.
+- `tcp_sock_lock` (`net/sock_tcp.c`) — every AF_INET stream socket. Not held across `tcp_wire_connect`, `_connect_poll`, `_send` or `_close`, which may sleep for the address of the next hop. `tcp_progress_lock`, outside it, lets one task finish a `connect(2)` that did not wait.
+- `tcp_connect_lock`, then `tcp_tx_lock` (`net/tcp.c`) — the one outbound connection being made; a segment and the sequence number it uses.
+- `rtnl_mutex` (`net/dev.c`, `rtnl_lock()`) — the configuration of the interfaces: the `SIOC*` ioctls and a DHCP lease. Outside `ip_lock` and `arp_lock`.
 
 ### kernel/process
 
@@ -86,7 +94,6 @@ No function calls `ir0_spin_lock_irqsave` on two different objects in its own bo
 
 Two different `ir0_spinlock_t` objects:
 
-- `sock_udp_install_port_handler` and `sock_udp_unbind_locked` run under `sock_udp_lock` and call `udp_register_handler` / `udp_unregister_handler`, which take `udp_lock`. `udp_lock` is dropped before a handler runs, so the reverse never happens.
 - `input_lock` is held while handlers run, so `evdev_lock`, `mousedev_lock` and `kbd_lock` nest inside it.
 - `kbd_event` holds `kbd_lock` (under `input_lock`) across `kbd_translate`, which calls `keymap_get_entry`; that takes `keymap_lock`. `keymap_lock` calls nothing that locks, so the reverse never happens.
 
@@ -98,6 +105,6 @@ No path takes the same object twice, and `pmm_owner_audit` looks owner pids up a
 
 - `ir0_swap_area_install` (`swap_area_lock`): `kmalloc` and `kcalloc`.
 - `sched_remove` in `sched/rr.c` and `sched/prio.c` (`rq_lock`): `kfree`.
-- `sock_udp_rx_enqueue` (`sock_udp_lock`): `kfree`.
+- `raw_sock_deliver` (`raw_sock_lock`): `kmalloc`, one copy for each socket.
 - `arp_lookup_mac` (`arp_lock`): `kfree`. `arp_cache_add` (`arp_lock`): `kfree` in `arp_cache_remove_oldest`; its `kmalloc` runs before the lock, as in `arp_set_interface_ip`.
-- `udp_unregister_handler` (`udp_lock`): `kfree`. `udp_register_handler` allocates before `udp_lock`.
+- `udp_register_handler` allocates before `udp_lock`.

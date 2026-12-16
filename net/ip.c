@@ -17,55 +17,70 @@
 #include "net_internal.h"
 #include <ir0/kmem.h>
 #include <ir0/errno.h>
+#include <ir0/spinlock.h>
 #include <ir0/klog.h>
 #include <ir0/clock.h>
 #include <string.h>
 #include <ir0/netdevice.h>
 
-/* IP Configuration (default values) */
-ip4_addr_t ip_local_addr = 0;  /* Will be set during initialization */
-ip4_addr_t ip_netmask = 0;
-ip4_addr_t ip_gateway = 0;     /* Default gateway (for backward compatibility) */
+#define MAX_ROUTES 16
+
+struct ip_route_entry
+{
+	ip4_addr_t dest_network;
+	ip4_addr_t netmask;
+	ip4_addr_t gateway; /* 0: direct */
+	struct ip_route_entry *next;
+};
+
+/*
+ * The addresses, the routes and the packet identifier. The receive interrupt
+ * reads them too.
+ */
+static ir0_spinlock_t ip_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
+static struct ip_config ip_conf;
+static struct ip_route_entry *ip_routes;
+static int ip_route_count;
+static uint16_t ip_next_id = 1;
 
 void ip_get_config(struct ip_config *cfg)
 {
-	if (!cfg)
-		return;
-	cfg->addr = ip_local_addr;
-	cfg->netmask = ip_netmask;
-	cfg->gateway = ip_gateway;
+	uint64_t flags = ir0_spin_lock_irqsave(&ip_lock);
+
+	*cfg = ip_conf;
+	ir0_spin_unlock_irqrestore(&ip_lock, flags);
 }
 
 void ip_set_config(const struct ip_config *cfg)
 {
-	if (!cfg)
-		return;
-	ip_local_addr = cfg->addr;
-	ip_netmask = cfg->netmask;
-	ip_gateway = cfg->gateway;
+	uint64_t flags = ir0_spin_lock_irqsave(&ip_lock);
+
+	ip_conf = *cfg;
+	ir0_spin_unlock_irqrestore(&ip_lock, flags);
 }
 
-/* Simple routing table entry */
-struct ip_route_entry {
-    ip4_addr_t dest_network;
-    ip4_addr_t netmask;
-    ip4_addr_t gateway;        /* 0 means direct (no gateway) */
-    struct ip_route_entry *next;
-};
+static ip4_addr_t ip_local(void)
+{
+	struct ip_config cfg;
 
-/* Routing table: linked list of routes */
-#define MAX_ROUTES 16
-static struct ip_route_entry *ip_routes = NULL;
-static int ip_route_count = 0;
+	ip_get_config(&cfg);
+	return cfg.addr;
+}
+
+static uint16_t ip_new_id(void)
+{
+	uint64_t flags = ir0_spin_lock_irqsave(&ip_lock);
+	uint16_t id = ip_next_id++;
+
+	ir0_spin_unlock_irqrestore(&ip_lock, flags);
+	return id;
+}
 
 /* IP Protocol registration */
 static struct net_protocol ip_proto;
 
 /* Broadcast IP address */
 static const ip4_addr_t broadcast_ip = 0xFFFFFFFF; /* 255.255.255.255 */
-
-/* IP Fragmentation: Simple fragmentation counter for unique fragment IDs */
-static uint16_t ip_frag_id_counter = 1;
 
 /*
  * Fragmentation policy contract:
@@ -229,7 +244,7 @@ static void ip_receive_handler(struct net_device *dev, const void *data,
     ip4_addr_t src_ip = ip->src_addr;
     
     /* Check interface-specific IPs too */
-    bool is_for_us = (dest_ip == ip_local_addr || dest_ip == broadcast_ip);
+    bool is_for_us = (dest_ip == ip_local() || dest_ip == broadcast_ip);
     if (!is_for_us)
     {
         ip4_addr_t interface_ip;
@@ -266,13 +281,13 @@ static void ip_receive_handler(struct net_device *dev, const void *data,
             if (is_icmp_reply)
             {
                 klog_warn_fmt("IP", "DROPPING ICMP Echo Reply: dest=" IP4_FMT " != local=" IP4_FMT " (interface=" IP4_FMT ") - echo replies from other hosts will not arrive",
-                               IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(ip_local_addr)), 
+                               IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(ip_local())), 
                                IP4_ARGS(ntohl(interface_ip)));
             }
             else
             {
                 klog_debug_fmt("IP", "Dropping packet: dest=" IP4_FMT " != local=" IP4_FMT " (interface=" IP4_FMT ")",
-                             IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(ip_local_addr)), 
+                             IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(ip_local())), 
                              IP4_ARGS(ntohl(interface_ip)));
             }
         }
@@ -282,7 +297,7 @@ static void ip_receive_handler(struct net_device *dev, const void *data,
     
     /* Log that we accepted the packet for debugging */
     klog_debug_fmt("IP", "Packet accepted: dest=" IP4_FMT " matches local=" IP4_FMT,
-                   IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(ip_local_addr)));
+                   IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(ip_local())));
 
     /* Check if packet is fragmented */
     uint16_t frag_offset = IP_FRAG_OFFSET(ip);
@@ -415,7 +430,7 @@ static int ip_send_fragment(struct net_device *dev, ip4_addr_t dest_ip,
     ip->protocol = protocol;
     ip->checksum = 0;
     /* Source IP: use interface-specific IP if available, else default */
-    ip4_addr_t src_ip = ip_local_addr;
+    ip4_addr_t src_ip = ip_local();
     ip4_addr_t interface_ip;
     if (arp_get_interface_ip(dev, &interface_ip) == 0)
     {
@@ -449,6 +464,35 @@ int ip_send(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
 	return ip_send_ttl(dev, dest_ip, protocol, payload, len, 64);
 }
 
+/* Where to send what is for @dest_ip: the route with the longest prefix. */
+ip4_addr_t ip_next_hop(ip4_addr_t dest_ip)
+{
+	const struct ip_route_entry *best = NULL;
+	const struct ip_route_entry *r;
+	ip4_addr_t hop = dest_ip;
+	uint64_t flags;
+	int best_bits = -1;
+
+	flags = ir0_spin_lock_irqsave(&ip_lock);
+	for (r = ip_routes; r; r = r->next)
+	{
+		int bits = ip_count_bits(r->netmask);
+
+		if ((dest_ip & r->netmask) == r->dest_network && bits > best_bits)
+		{
+			best_bits = bits;
+			best = r;
+		}
+	}
+	if (best && best->gateway)
+		hop = best->gateway;
+	else if (!best && ip_conf.netmask && ip_conf.gateway &&
+		 ((dest_ip ^ ip_conf.addr) & ip_conf.netmask))
+		hop = ip_conf.gateway;
+	ir0_spin_unlock_irqrestore(&ip_lock, flags);
+	return hop;
+}
+
 int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
 		const void *payload, size_t len, uint8_t ttl)
 {
@@ -474,79 +518,22 @@ int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
     size_t total_len = ip_header_len + len;
     
     /* Don't send packets to our own IP - this shouldn't happen, but if it does, drop */
-    ip4_addr_t src_ip = ip_local_addr;
+    ip4_addr_t src_ip = ip_local();
     ip4_addr_t interface_ip;
     if (arp_get_interface_ip(dev, &interface_ip) == 0)
     {
         src_ip = interface_ip;
     }
     
-    if (dest_ip == src_ip || dest_ip == ip_local_addr)
+    if (dest_ip == src_ip || dest_ip == ip_local())
     {
         klog_warn_fmt("IP", "Attempted to send packet to our own IP " IP4_FMT ", dropping",
                        IP4_ARGS(ntohl(dest_ip)));
         return -1;
     }
     
-    /* Routing: Look up route in routing table */
-    ip4_addr_t next_hop_ip = dest_ip;
-    
-    /* Search routing table for matching route (longest prefix match) */
-    struct ip_route_entry *best_route = NULL;
-    int best_match_bits = -1;
-    
-    struct ip_route_entry *route = ip_routes;
-    while (route)
-    {
-        ip4_addr_t route_network = dest_ip & route->netmask;
-        if (route_network == route->dest_network)
-        {
-            /* Count matching bits (longest prefix match) */
-            int match_bits = 0;
-            ip4_addr_t mask = route->netmask;
-            while (mask & 0x80000000)
-            {
-                match_bits++;
-                mask <<= 1;
-            }
-            
-            if (match_bits > best_match_bits)
-            {
-                best_match_bits = match_bits;
-                best_route = route;
-            }
-        }
-        route = route->next;
-    }
-    
-    /* If route found, use it; otherwise use default gateway or direct */
-    if (best_route)
-    {
-        if (best_route->gateway != 0)
-        {
-            next_hop_ip = best_route->gateway;
-            klog_info_fmt("IP", "Routing to " IP4_FMT " via route gateway " IP4_FMT,
-                        IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(best_route->gateway)));
-        }
-        /* else: gateway is 0, means direct route, use dest_ip */
-    }
-    else
-    {
-        /* No route found, fall back to default gateway logic */
-        if (ip_netmask != 0)
-        {
-            ip4_addr_t local_network = ip_local_addr & ip_netmask;
-            ip4_addr_t dest_network = dest_ip & ip_netmask;
-            
-            if (local_network != dest_network && ip_gateway != 0)
-            {
-                next_hop_ip = ip_gateway;
-                klog_info_fmt("IP", "Routing to " IP4_FMT " via default gateway " IP4_FMT,
-                            IP4_ARGS(ntohl(dest_ip)), IP4_ARGS(ntohl(ip_gateway)));
-            }
-        }
-    }
-    
+    ip4_addr_t next_hop_ip = ip_next_hop(dest_ip);
+
     /* If packet fits in one fragment, send normally */
     if (total_len <= dev->mtu - sizeof(struct eth_header))
     {
@@ -564,14 +551,14 @@ int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
         ip->version_ihl = (4 << 4) | 5;  /* Version 4, IHL 5 (20 bytes) */
         ip->tos = 0;                     /* Type of Service: 0 (normal precedence) */
         ip->total_len = htons(total_len); /* Total packet length (header + payload) */
-        uint16_t frag_id = ip_frag_id_counter++;
+        uint16_t frag_id = ip_new_id();
         ip->id = htons(frag_id);  /* Unique fragment ID */
         ip->flags_frag_off = 0;         /* No fragmentation flags (unfragmented packet) */
         ip->ttl = ttl ? ttl : 64;            /* Time To Live */
         ip->protocol = protocol;         /* Upper-layer protocol (ICMP, UDP) */
         ip->checksum = 0;                /* Zero for checksum calculation */
         /* Source IP: use interface-specific IP if available, else default */
-        ip4_addr_t src_ip = ip_local_addr;
+        ip4_addr_t src_ip = ip_local();
         ip4_addr_t interface_ip;
         if (arp_get_interface_ip(dev, &interface_ip) == 0)
         {
@@ -623,7 +610,7 @@ int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
     klog_info_fmt("IP", "Fragmenting packet: total_len=%d, max_payload=%d",
                   (int)total_len, (int)max_payload);
     
-    uint16_t frag_id = ip_frag_id_counter++;
+    uint16_t frag_id = ip_new_id();
     size_t offset = 0;
     const uint8_t *payload_ptr = (const uint8_t *)payload;
     
@@ -668,7 +655,8 @@ int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
  */
 int ip_init(void)
 {
-    
+    struct ip_config cfg;
+
     /* Set default IP configuration based on network mode.
      * 
      * Auto-detection: If IR0_TAP_NETWORKING is defined at compile time (via
@@ -686,34 +674,36 @@ int ip_init(void)
      */
 #ifdef IR0_TAP_NETWORKING
     /* TAP networking mode: Auto-configure for TAP */
-    ip_local_addr = ip_make_addr(192, 168, 100, 2);
-    ip_netmask = ip_make_addr(255, 255, 255, 0);
-    ip_gateway = ip_make_addr(192, 168, 100, 1);
+    cfg.addr = ip_make_addr(192, 168, 100, 2);
+    cfg.netmask = ip_make_addr(255, 255, 255, 0);
+    cfg.gateway = ip_make_addr(192, 168, 100, 1);
     klog_info("IP", "TAP networking mode: Auto-configured IP 192.168.100.2");
 #else
     /* User-mode networking (QEMU default) */
-    ip_local_addr = ip_make_addr(10, 0, 2, 15);
-    ip_netmask = ip_make_addr(255, 255, 255, 0);
-    ip_gateway = ip_make_addr(10, 0, 2, 2);
+    cfg.addr = ip_make_addr(10, 0, 2, 15);
+    cfg.netmask = ip_make_addr(255, 255, 255, 0);
+    cfg.gateway = ip_make_addr(10, 0, 2, 2);
     klog_info("IP", "User-mode networking: Using QEMU defaults (10.0.2.15)");
 #endif
     
+    ip_set_config(&cfg);
+
     /* Synchronize ARP's IP address */
-    arp_set_my_ip(ip_local_addr);
+    arp_set_my_ip(cfg.addr);
     
     /* Configure interface IP for all registered network devices */
     struct net_device *dev;
 
     for_each_netdev(dev)
     {
-        if (arp_set_interface_ip(dev, ip_local_addr) == 0)
+        if (arp_set_interface_ip(dev, cfg.addr) == 0)
         {
             klog_info_fmt("IP", "Configured interface IP " IP4_FMT " for device %s",
-                        IP4_ARGS(ntohl(ip_local_addr)), dev->name);
+                        IP4_ARGS(ntohl(cfg.addr)), dev->name);
         }
     }
 
-    klog_info_fmt("IP", "Initializing IPv4 with address " IP4_FMT, IP4_ARGS(ntohl(ip_local_addr)));
+    klog_info_fmt("IP", "Initializing IPv4 with address " IP4_FMT, IP4_ARGS(ntohl(cfg.addr)));
 
     /* Soft FIB mirrors globals so /proc/net/route is not synthesis-only. */
     (void)ip_routes_seed_from_globals();
@@ -736,140 +726,102 @@ int ip_init(void)
     return 0;
 }
 
-/**
- * ip_routes_seed_from_globals - Install connected + default into soft FIB.
- *
- * Called from ip_init / DHCP / NET_SET_CONFIG so /proc/net/route and LPM
- * share the same table (ip_route_add updates duplicates in place).
+/*
+ * The connected route and the default one, from the configuration. After a
+ * change of it the routes it already had are updated in place.
  */
 int ip_routes_seed_from_globals(void)
 {
-	ip4_addr_t connected;
+	struct ip_config cfg;
 	int ret = 0;
 
-	if (ip_local_addr == 0 || ip_netmask == 0)
+	ip_get_config(&cfg);
+	if (cfg.addr == 0 || cfg.netmask == 0)
 		return -EINVAL;
-
-	connected = ip_local_addr & ip_netmask;
-	if (ip_route_add(connected, ip_netmask, 0) != 0)
+	if (ip_route_add(cfg.addr & cfg.netmask, cfg.netmask, 0) != 0)
 		ret = -1;
-	if (ip_gateway != 0 && ip_route_add(0, 0, ip_gateway) != 0)
+	if (cfg.gateway != 0 && ip_route_add(0, 0, cfg.gateway) != 0)
 		ret = -1;
 	return ret;
 }
 
-/**
- * ip_route_add - Add a route to the routing table
- * @dest_network: Destination network address
- * @netmask: Network mask for the route
- * @gateway: Gateway address (0 for direct route)
- * @return: 0 on success, -1 on error
- */
+/* Add a route, or change the gateway of the one there is. */
 int ip_route_add(ip4_addr_t dest_network, ip4_addr_t netmask, ip4_addr_t gateway)
 {
-    if (ip_route_count >= MAX_ROUTES)
-    {
-        klog_error("IP", "Routing table full");
-        return -1;
-    }
-    
-    /* Check for duplicate route */
-    struct ip_route_entry *route = ip_routes;
-    while (route)
-    {
-        if (route->dest_network == dest_network && route->netmask == netmask)
-        {
-            /* Update existing route */
-            route->gateway = gateway;
-            klog_info_fmt("IP", "Updated route: " IP4_FMT "/%d -> " IP4_FMT,
-                        IP4_ARGS(ntohl(dest_network)),
-                        ip_count_bits(ntohl(netmask)),
-                        IP4_ARGS(ntohl(gateway)));
-            return 0;
-        }
-        route = route->next;
-    }
-    
-    /* Create new route entry */
-    route = kmalloc(sizeof(struct ip_route_entry));
-    if (!route)
-        return -1;
-    
-    route->dest_network = dest_network & netmask; /* Ensure network address */
-    route->netmask = netmask;
-    route->gateway = gateway;
-    route->next = ip_routes;
-    ip_routes = route;
-    ip_route_count++;
-    
-    if (gateway)
-    {
-        klog_info_fmt("IP", "Added route: " IP4_FMT "/%d -> gateway " IP4_FMT,
-                    IP4_ARGS(ntohl(route->dest_network)),
-                    ip_count_bits(ntohl(netmask)),
-                    IP4_ARGS(ntohl(gateway)));
-    }
-    else
-    {
-        klog_info_fmt("IP", "Added route: " IP4_FMT "/%d -> direct " IP4_FMT,
-                    IP4_ARGS(ntohl(route->dest_network)),
-                    ip_count_bits(ntohl(netmask)),
-                    IP4_ARGS(ntohl(dest_network)));
-    }
-    return 0;
+	struct ip_route_entry *new = kmalloc(sizeof(*new));
+	struct ip_route_entry *r;
+	uint64_t flags;
+	int ret = 0;
+
+	if (!new)
+		return -ENOMEM;
+	dest_network &= netmask;
+	new->dest_network = dest_network;
+	new->netmask = netmask;
+	new->gateway = gateway;
+
+	flags = ir0_spin_lock_irqsave(&ip_lock);
+	for (r = ip_routes; r; r = r->next)
+	{
+		if (r->dest_network == dest_network && r->netmask == netmask)
+			break;
+	}
+	if (r)
+		r->gateway = gateway;
+	else if (ip_route_count >= MAX_ROUTES)
+		ret = -ENOMEM;
+	else
+	{
+		new->next = ip_routes;
+		ip_routes = new;
+		ip_route_count++;
+		new = NULL;
+	}
+	ir0_spin_unlock_irqrestore(&ip_lock, flags);
+	kfree(new);
+	if (ret == 0)
+		klog_info_fmt("IP", "Route " IP4_FMT "/%d via " IP4_FMT,
+			      IP4_ARGS(ntohl(dest_network)),
+			      ip_count_bits(netmask), IP4_ARGS(ntohl(gateway)));
+	return ret;
 }
 
-/**
- * ip_route_del - Remove a route from the routing table
- * @dest_network: Destination network address
- * @netmask: Network mask
- * @return: 0 on success, -1 if route not found
- */
 int ip_route_del(ip4_addr_t dest_network, ip4_addr_t netmask)
 {
-    struct ip_route_entry *route = ip_routes;
-    struct ip_route_entry *prev = NULL;
-    
-    while (route)
-    {
-        if (route->dest_network == (dest_network & netmask) && route->netmask == netmask)
-        {
-            if (prev)
-                prev->next = route->next;
-            else
-                ip_routes = route->next;
-            
-            klog_info_fmt("IP", "Deleted route: " IP4_FMT "/%d",
-                        IP4_ARGS(ntohl(route->dest_network)),
-                        ip_count_bits(ntohl(route->netmask)));
-            kfree(route);
-            ip_route_count--;
-            return 0;
-        }
-        prev = route;
-        route = route->next;
-    }
-    
-    return -1;
+	struct ip_route_entry **link;
+	struct ip_route_entry *gone;
+	uint64_t flags;
+
+	flags = ir0_spin_lock_irqsave(&ip_lock);
+	for (link = &ip_routes; (gone = *link) != NULL; link = &gone->next)
+	{
+		if (gone->dest_network == (dest_network & netmask) &&
+		    gone->netmask == netmask)
+		{
+			*link = gone->next;
+			ip_route_count--;
+			break;
+		}
+	}
+	ir0_spin_unlock_irqrestore(&ip_lock, flags);
+	if (!gone)
+		return -ESRCH;
+	kfree(gone);
+	return 0;
 }
 
-/**
- * ip_route_walk - Invoke @cb for each entry in the software route list.
- * Does not synthesize the connected/default routes from globals (caller does).
- */
+/* Call @cb for each route until it returns nonzero. @cb may not sleep. */
 int ip_route_walk(int (*cb)(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gw,
-			     void *ctx),
+			    void *ctx),
 		  void *ctx)
 {
-	struct ip_route_entry *route;
+	const struct ip_route_entry *r;
+	uint64_t flags;
+	int ret = 0;
 
-	if (!cb)
-		return -EINVAL;
-
-	for (route = ip_routes; route; route = route->next)
-	{
-		if (cb(route->dest_network, route->netmask, route->gateway, ctx) != 0)
-			return -1;
-	}
-	return 0;
+	flags = ir0_spin_lock_irqsave(&ip_lock);
+	for (r = ip_routes; r && ret == 0; r = r->next)
+		ret = cb(r->dest_network, r->netmask, r->gateway, ctx) ? -1 : 0;
+	ir0_spin_unlock_irqrestore(&ip_lock, flags);
+	return ret;
 }

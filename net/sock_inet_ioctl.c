@@ -15,11 +15,13 @@
 
 #include <ir0/sock_inet_ioctl.h>
 #include <config.h>
+#include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
 #include "ip.h"
+#include "net_internal.h"
 #include <string.h>
 
 #define IR0_IFNAMSIZ 16
@@ -76,8 +78,6 @@ struct ir0_rtentry
 	unsigned long rt_window;
 	unsigned short rt_irtt;
 };
-
-#if CONFIG_ENABLE_NETWORKING
 
 static ip4_addr_t g_ip_broadcast;
 static int g_ip_broadcast_set;
@@ -423,17 +423,17 @@ static int sock_sioc_rt(uint64_t request, void *arg)
 			ip_set_config(&cfg);
 		}
 		ret = ip_route_add(dst, mask, gw);
-		return (ret == 0) ? 0 : -ENOMEM;
+		return ret;
 	}
 	if (request == IR0_SIOCDELRT)
 	{
 		ret = ip_route_del(dst, mask);
-		return (ret == 0) ? 0 : -ESRCH;
+		return ret;
 	}
 	return -ENOTTY;
 }
 
-int64_t sock_inet_ioctl(uint64_t request, void *arg)
+static int64_t sock_inet_ioctl_locked(uint64_t request, void *arg)
 {
 	switch (request)
 	{
@@ -469,13 +469,36 @@ int64_t sock_inet_ioctl(uint64_t request, void *arg)
 	}
 }
 
-#else /* !CONFIG_ENABLE_NETWORKING */
+/* Linux devinet_ioctl(), dev_ioctl() and ip_rt_ioctl(): who may change it. */
+static int sock_ioctl_changes(uint64_t request)
+{
+	switch (request)
+	{
+	case IR0_SIOCSIFFLAGS:
+	case IR0_SIOCSIFADDR:
+	case IR0_SIOCSIFDSTADDR:
+	case IR0_SIOCSIFBRDADDR:
+	case IR0_SIOCSIFNETMASK:
+	case IR0_SIOCSIFMTU:
+	case IR0_SIOCSIFHWADDR:
+	case IR0_SIOCSIFMETRIC:
+	case IR0_SIOCSIFTXQLEN:
+	case IR0_SIOCADDRT:
+	case IR0_SIOCDELRT:
+		return 1;
+	default:
+		return 0;
+	}
+}
 
 int64_t sock_inet_ioctl(uint64_t request, void *arg)
 {
-	(void)request;
-	(void)arg;
-	return -ENOTTY;
-}
+	int64_t ret;
 
-#endif
+	if (sock_ioctl_changes(request) && !capable(CAP_NET_ADMIN))
+		return -EPERM;
+	rtnl_lock();
+	ret = sock_inet_ioctl_locked(request, arg);
+	rtnl_unlock();
+	return ret;
+}

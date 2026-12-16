@@ -99,15 +99,6 @@ struct ip_config
 void ip_get_config(struct ip_config *cfg);
 void ip_set_config(const struct ip_config *cfg);
 
-/*
- * The storage behind ip_get_config()/ip_set_config(). Only
- * fs/procfs_net.c still touches it directly; it moves to the accessors
- * with FS-3, and then these become static to net/ip.c.
- */
-extern ip4_addr_t ip_local_addr;
-extern ip4_addr_t ip_netmask;
-extern ip4_addr_t ip_gateway;
-
 /* Soft route table walk (feeds /proc/net/route, proc(5)). */
 int ip_route_walk(int (*cb)(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gw,
 			     void *ctx),

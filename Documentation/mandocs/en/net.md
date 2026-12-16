@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | drivers, interrupts, syscalls |
 | Man page | IR0-net (section 7) |
-| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp}.c`, `net/sock_stream.c`, `drivers/net/rtl8139.c` |
+| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp}.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Overview
 
@@ -15,7 +15,7 @@ IR0 implements an in-kernel IPv4 stack (Ethernet → ARP → IP → ICMP/UDP/TCP
 on NIC drivers that plug into one device class API, `<ir0/netdevice.h>`
 (RTL8139 and virtio-net on x86-64, BCM2711 GENET on arm64). Programs configure
 it with the Linux socket ioctls, and `/proc/net` shows it. In addition, **AF_INET `SOCK_STREAM`** is wired through
-`net/sock_stream.c` onto a minimal **TCP wire** path in `net/tcp.c`
+`net/sock_tcp.c` onto a minimal **TCP wire** path in `net/tcp.c`
 (`tcp_wire_connect` / listen / accept / send / recv / close).
 
 This is **not** a full TCP / Internet stack. Lab paths include limited recovery
@@ -35,7 +35,10 @@ and no claim of arbitrary Internet reachability. Wire teardown is honest FIN/ACK
 | ICMP | `net/icmp.c` | Echo reply, errors; the rest goes to the raw sockets |
 | UDP | `net/udp.c` | Port handlers for DHCP and sockets |
 | TCP wire | `net/tcp.c` | SYN/ACK handshake, payload, FIN/ACK teardown, inbound listeners |
-| Stream sockets | `net/sock_stream.c` | AF_INET SOCK_STREAM → `tcp_wire_*` |
+| Socket calls | `net/socket_sys.c` | The syscalls and the file of a socket: user memory, waiting, options, SIGPIPE |
+| Families | `net/sock_inet.c`, `net/sock_unix.c` | What `socket(2)` makes for a type and protocol |
+| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | One `struct proto_ops` each (`net/sock.h`); TCP uses `tcp_wire_*` |
+| Descriptors in flight | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, sealed to the bytes they came with |
 | DHCP | `net/dhcp.c` | Client; asks for a lease with `ip=dhcp` on the command line |
 | NIC drivers | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Hardware probe, TX/RX rings, `net_device_ops` |
 | Driver table | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` walks the configured `struct net_driver` entries |
@@ -97,7 +100,7 @@ uses it.
 
 ```text
   sendto() on a SOCK_RAW IPPROTO_ICMP socket
-       → sock_icmp
+       → net/sock_raw.c (CAP_NET_RAW)
        → ip_send → arp_resolve → net_send (Ethernet hdr)
        → dev->netdev_ops->ndo_start_xmit
 ```
@@ -106,7 +109,7 @@ uses it.
 
 ```text
   socket/connect/send/recv/close
-       → sock_stream_* → tcp_wire_connect / send / recv / close
+       → net/sock_tcp.c → tcp_wire_connect / send / recv / close
        → IP/Ethernet → ndo_start_xmit
   Peer FIN → inbound.peer_fin → tcp_wire_recv returns 0 (EOF)
   Empty RX without FIN → -EAGAIN
@@ -134,7 +137,7 @@ uses it.
 ASCII:
 
 ```text
-  app ──► sock_stream / sock_icmp ─► TCP/ICMP/UDP ──► IP ──► ARP ──► net_send
+  app ──► socket_sys ──► proto_ops ─► TCP/ICMP/UDP ──► IP ──► ARP ──► net_send
                                                                     │
   NIC IRQ / poll ◄──────────────────────────────── ndo_start_xmit ◄┘
        │
@@ -147,7 +150,9 @@ ASCII:
   count into `dev->stats`; the core owns the device list, `IFF_UP`/`IFF_RUNNING`
   and the answers for missing ops.
 - Protocols register handlers; `netif_rx` demultiplexes.
-- `sock_stream` owns listen/accept/connect state; `tcp_wire_*` owns segments.
+- `net/socket_sys.c` copies user memory and sleeps; an op of `struct proto_ops` never
+  waits for its event, it answers `-EAGAIN`. `sock_tcp.c` owns the listen/accept/connect
+  state; `tcp_wire_*` owns segments.
 - userspace (BusyBox) (`ping`, `ifconfig`, `route`, `netstat`) use syscalls only.
 
 ### Adding a NIC
@@ -170,7 +175,7 @@ ASCII:
 
 - `net/` uses `includes/ir0/*`; no direct `#include <drivers/...>` from portable trees.
 - TCP wire is a **lab** path for smokes and AF_INET STREAM — not BSD sockets parity.
-  AF_UNIX streams share `sock_stream` (see `IR0-ipc`).
+  AF_UNIX is `net/sock_unix.c` (see `IR0-ipc`).
 - Device/protocol lists assume registration before interrupts enabled (no locks).
 
 ## 6. Relations to other subsystems
@@ -179,7 +184,7 @@ ASCII:
 |----------|---------------|
 | Drivers | `net_stack_probe_drivers()` (bootstrap stage NETWORK) walks the driver table |
 | Interrupts | NICs request lines with `irq_request()`; the x86 ISR calls `net_stack_handle_irq()`, which dispatches them and polls IRQ-less devices |
-| Syscalls | socket/bind/listen/accept/connect/send/recv → sock_stream |
+| Syscalls | socket/bind/listen/accept/connect/send/recv → `net/socket_sys.c`, without the big kernel lock |
 | procfs | `/proc/netinfo`, `/proc/net/dev` |
 | userspace (BusyBox) | `cmd_ping.c`, `cmd_ifconfig.c`, etc. |
 
@@ -187,8 +192,8 @@ ASCII:
 
 ```text
   ┌──────────────┐     ┌──────────┐     ┌─────────┐
-  │ sock_stream  │────►│ TCP wire │────►│ netdev  │
-  │ sock_icmp    │     │ IP/ICMP  │     │ ops/NIC │
+  │ socket_sys   │────►│ TCP wire │────►│ netdev  │
+  │ proto_ops    │     │ IP/ICMP  │     │ ops/NIC │
   │ userspace (BusyBox)   │     │ ARP/UDP  │     └─────────┘
   └──────────────┘     └──────────┘
          │                  ▲

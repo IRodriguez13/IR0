@@ -16,4 +16,39 @@ struct iovec
 
 #define IR0_UIO_MAXIOV 1024
 
+/* As many iovecs fit on the stack of a call; more are allocated. */
+#define UIO_FASTIOV 8
+
+/* Linux struct iov_iter: what is left of an array of user buffers. */
+struct iov_iter
+{
+	const struct iovec *iov; /* kernel copy of the array */
+	size_t nr_segs;
+	size_t iov_offset; /* done of iov[0] */
+	size_t count;      /* bytes left in all of them */
+};
+
+/* One buffer, described by the caller's *@iov. */
+void iov_iter_init_one(struct iov_iter *i, struct iovec *iov, void *ubuf,
+		       size_t len);
+/*
+ * Copy in the array @uvec of @nr_segs and check it: EINVAL for a length that
+ * is negative as ssize_t, EFAULT for a buffer outside user space. *@iovp
+ * names an array of UIO_FASTIOV, used when it is enough; on return it is
+ * NULL, or an allocated array to kfree().
+ */
+int import_iovec(const struct iovec *uvec, size_t nr_segs,
+		 struct iovec **iovp, struct iov_iter *i);
+
+static inline size_t iov_iter_count(const struct iov_iter *i)
+{
+	return i->count;
+}
+
+/* Skip @len bytes. */
+void iov_iter_advance(struct iov_iter *i, size_t len);
+/* Copy up to @len bytes and advance. Short of it only at a fault. */
+size_t copy_from_iter(void *dst, size_t len, struct iov_iter *i);
+size_t copy_to_iter(const void *src, size_t len, struct iov_iter *i);
+
 #endif /* _IR0_UIO_H */

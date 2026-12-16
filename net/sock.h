@@ -1,0 +1,115 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: sock.h
+ * Description: Private interface between the socket calls and the families
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+#pragma once
+
+#include <ir0/poll.h>
+#include <ir0/socket.h>
+#include <ir0/types.h>
+#include <ir0/uio.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct file;
+struct scm_rights;
+struct socket;
+
+/* Linux struct sockaddr_storage: the largest address a call copies in. */
+union sock_kaddr
+{
+	struct sockaddr sa;
+	struct sockaddr_in sin;
+	struct sockaddr_un sun;
+	uint8_t raw[128];
+};
+
+/* Linux struct msghdr: what sendmsg(2) and recvmsg(2) move. */
+struct sock_msg
+{
+	union sock_kaddr name; /* destination, or where it came from */
+	socklen_t namelen;     /* 0: no name */
+	struct iov_iter iter;
+	int flags;             /* MSG_*; MSG_DONTWAIT on a nonblocking file */
+	int out_flags;         /* recvmsg: MSG_TRUNC */
+	/*
+	 * The descriptors that go with the data. sendmsg() takes them, and
+	 * clears this, once the data they go with is queued.
+	 */
+	struct scm_rights *rights;
+};
+
+/*
+ * Linux struct proto_ops: what a family does. The addresses are in kernel
+ * memory and at least two bytes long. -EAGAIN says that the call would wait:
+ * net/socket_sys.c then waits for POLLIN or POLLOUT and calls again. Only
+ * connect(), and a send whose receiver is not this socket's peer, wait in
+ * here, since no event of this socket tells the end. A NULL function is
+ * -EOPNOTSUPP.
+ */
+struct proto_ops
+{
+	int family;
+	void (*release)(struct socket *sock);
+	int (*bind)(struct socket *sock, const union sock_kaddr *addr,
+		    socklen_t len);
+	int (*connect)(struct socket *sock, const union sock_kaddr *addr,
+		       socklen_t len, int nonblock);
+	int (*listen)(struct socket *sock, int backlog);
+	int (*accept)(struct socket *sock, struct socket **newsock);
+	int (*socketpair)(struct socket *a, struct socket *b);
+	/* The length of this end's name, or of the peer's, in *@addr. */
+	int (*getname)(struct socket *sock, union sock_kaddr *addr, int peer);
+	int (*shutdown)(struct socket *sock, int how);
+	/*
+	 * A stream moves what it can, a datagram all or nothing. What was
+	 * moved is off @msg->iter, and nothing is after an error.
+	 */
+	ssize_t (*sendmsg)(struct socket *sock, struct sock_msg *msg);
+	ssize_t (*recvmsg)(struct socket *sock, struct sock_msg *msg);
+	unsigned int (*poll)(struct socket *sock);
+	/* Take the pending error: 0 or a positive errno. */
+	int (*take_error)(struct socket *sock);
+	/* The bytes a read would get. */
+	int (*readable)(struct socket *sock);
+	/* Options of the family. @val is in kernel memory, *@len its size. */
+	int (*setsockopt)(struct socket *sock, int level, int name,
+			  const void *val, socklen_t len);
+	int (*getsockopt)(struct socket *sock, int level, int name, void *val,
+			  socklen_t *len);
+};
+
+/* The first member of the socket of every family. */
+struct socket
+{
+	const struct proto_ops *ops;
+	int type;     /* SOCK_* */
+	int protocol;
+	int reuseaddr;
+	uint64_t rcvtimeo_ms; /* 0: no limit */
+	uint64_t sndtimeo_ms;
+};
+
+/* socket(2) of each family: 0 and a new socket, or -errno. */
+int unix_create(int type, int protocol, struct socket **res);
+int inet_create(int type, int protocol, struct socket **res);
+
+/*
+ * Wait until @ready, @deadline (of sock_deadline()) or a signal: 0, -EAGAIN,
+ * or -EINTR, or -ERESTARTSYS when the wait had no limit.
+ */
+int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline);
+/* Uptime in ms @timeo_ms from now; 0, for 0, is never. */
+uint64_t sock_deadline(uint64_t timeo_ms);
+
+/* Largest option value a family takes or gives. */
+#define SOCK_OPTVAL_MAX 64

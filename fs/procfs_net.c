@@ -197,119 +197,41 @@ static int proc_sock_append(struct proc_sock_fmt_ctx *c, const char *line)
 	return proc_append(c->buf, c->count, &c->off, "%s", line);
 }
 
-#if CONFIG_ENABLE_NETWORKING
-static int proc_inet_row_cb(const struct sock_stream_inet_snap *s, void *ctx)
+static int proc_inet_row_cb(const struct sock_inet_snap *s, void *ctx)
 {
 	struct proc_sock_fmt_ctx *c = ctx;
 	char line[192];
-	int n;
 
-	n = snprintf(line, sizeof(line),
-		     "%4d: %08X:%04X %08X:%04X %02X %08X:%08X %02X:%08X %08X %5u %8d %lu %d\n",
-		     c->sl++,
-		     (unsigned)s->local_ip, (unsigned)s->local_port,
-		     (unsigned)s->rem_ip, (unsigned)s->rem_port,
-		     (unsigned)s->st,
-		     0u, 0u, 0u, 0u, 0u, 0u, 0, (unsigned long)s->inode, 1);
-	if (n < 0)
-		return -1;
+	snprintf(line, sizeof(line),
+		 "%4d: %08X:%04X %08X:%04X %02X %08X:%08X %02X:%08X %08X %5u %8d %lu %d\n",
+		 c->sl++,
+		 (unsigned)s->local_ip, (unsigned)s->local_port,
+		 (unsigned)s->rem_ip, (unsigned)s->rem_port,
+		 (unsigned)s->st,
+		 0u, 0u, 0u, 0u, 0u, 0u, 0, s->inode, 1);
 	return proc_sock_append(c, line);
 }
 
-static int proc_udp_row_cb(const struct sock_udp_snap *s, void *ctx)
+/* Linux unix_seq_show(). __SO_ACCEPTCON is the flag of a listener. */
+static int proc_unix_row_cb(const struct sock_unix_snap *s, void *ctx)
 {
 	struct proc_sock_fmt_ctx *c = ctx;
-	char line[192];
-	int n;
+	char path[sizeof(s->path) + 2];
+	size_t n = 0;
 
-	n = snprintf(line, sizeof(line),
-		     "%4d: %08X:%04X %08X:%04X %02X %08X:%08X %02X:%08X %08X %5u %8d %lu %d\n",
-		     c->sl++,
-		     (unsigned)s->local_ip, (unsigned)s->local_port,
-		     (unsigned)s->rem_ip, (unsigned)s->rem_port,
-		     (unsigned)s->st,
-		     0u, 0u, 0u, 0u, 0u, 0u, 0, (unsigned long)s->inode, 1);
-	if (n < 0)
-		return -1;
-	return proc_sock_append(c, line);
-}
-
-static int proc_raw_row_cb(const struct sock_icmp_snap *s, void *ctx)
-{
-	struct proc_sock_fmt_ctx *c = ctx;
-	char line[192];
-	int n;
-
-	n = snprintf(line, sizeof(line),
-		     "%4d: %08X:%04X %08X:%04X %02X %08X:%08X %02X:%08X %08X %5u %8d %lu %d\n",
-		     c->sl++,
-		     0u, (unsigned)s->proto,
-		     0u, 0u,
-		     0x07u,
-		     0u, 0u, 0u, 0u, 0u, 0u, 0, (unsigned long)s->inode, 1);
-	if (n < 0)
-		return -1;
-	return proc_sock_append(c, line);
-}
-#endif
-
-static int proc_unix_row_cb(const struct sock_stream_unix_snap *s, void *ctx)
-{
-	struct proc_sock_fmt_ctx *c = ctx;
-	char line[256];
-	char path[128];
-	int n;
-
-	path[0] = '\0';
-	if (s->path_len > 0)
+	if (s->path_len)
 	{
+		path[n++] = ' ';
 		if (s->is_abstract)
-		{
-			path[0] = '@';
-			if (s->path_len < sizeof(path) - 1)
-			{
-				memcpy(path + 1, s->path, s->path_len);
-				path[s->path_len + 1] = '\0';
-			}
-		}
-		else if (s->path_len < sizeof(path))
-		{
-			memcpy(path, s->path, s->path_len);
-			path[s->path_len] = '\0';
-		}
+			path[n++] = '@';
+		memcpy(path + n, s->path, s->path_len);
+		n += s->path_len;
 	}
-
-	n = snprintf(line, sizeof(line),
-		     "%08lX: %08X %08X %08X %04X %02X %5lu",
-		     (unsigned long)s->inode,
-		     (unsigned)s->refcnt,
-		     0u, 0u,
-		     (unsigned)s->type,
-		     (unsigned)s->st,
-		     (unsigned long)s->inode);
-	if (n < 0)
-		return -1;
-	if (path[0])
-	{
-		size_t used = (size_t)n;
-
-		if (used + 2 < sizeof(line))
-		{
-			line[used++] = ' ';
-			strncpy(line + used, path, sizeof(line) - used - 2);
-			line[sizeof(line) - 2] = '\0';
-		}
-	}
-	{
-		size_t L = strlen(line);
-
-		if (L + 1 < sizeof(line))
-		{
-			line[L] = '\n';
-			line[L + 1] = '\0';
-		}
-	}
-	return proc_sock_append(c, line);
+	path[n < sizeof(path) ? n : sizeof(path) - 1] = '\0';
+	return proc_append(c->buf, c->count, &c->off,
+			   "%08lX: %08X %08X %08X %04X %02X %5lu%s\n",
+			   s->inode, s->refcnt, 0u, s->listening ? 0x10000u : 0u,
+			   (unsigned)s->type, (unsigned)s->st, s->inode, path);
 }
 
 static int proc_net_socktable_start(char *buf, size_t count, const char *header,
@@ -346,9 +268,7 @@ int proc_net_tcp_read(char *buf, size_t count)
 
 	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
 		return -1;
-#if CONFIG_ENABLE_NETWORKING
-	(void)sock_stream_inet_walk(proc_inet_row_cb, &c);
-#endif
+	(void)sock_tcp_walk(proc_inet_row_cb, &c);
 	return (int)c.off;
 }
 
@@ -360,9 +280,7 @@ int proc_net_udp_read(char *buf, size_t count)
 
 	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
 		return -1;
-#if CONFIG_ENABLE_NETWORKING
-	(void)sock_udp_walk(proc_udp_row_cb, &c);
-#endif
+	(void)sock_udp_walk(proc_inet_row_cb, &c);
 	return (int)c.off;
 }
 
@@ -374,9 +292,7 @@ int proc_net_raw_read(char *buf, size_t count)
 
 	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
 		return -1;
-#if CONFIG_ENABLE_NETWORKING
-	(void)sock_icmp_walk(proc_raw_row_cb, &c);
-#endif
+	(void)sock_raw_walk(proc_inet_row_cb, &c);
 	return (int)c.off;
 }
 
@@ -388,7 +304,7 @@ int proc_net_unix_read(char *buf, size_t count)
 
 	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
 		return -1;
-	(void)sock_stream_unix_walk(proc_unix_row_cb, &c);
+	(void)sock_unix_walk(proc_unix_row_cb, &c);
 	return (int)c.off;
 }
 
@@ -398,9 +314,7 @@ int proc_net_route_read(char *buf, size_t count)
 	struct proc_route_fmt_ctx ctx;
 	struct net_device *dev;
 	const char *ifname = "eth0";
-	ip4_addr_t connected;
 	int n;
-	int walked = 0;
 
 	if (!buf || count == 0)
 		return -1;
@@ -426,38 +340,7 @@ int proc_net_route_read(char *buf, size_t count)
 	ctx.ifname = ifname;
 	ctx.err = 0;
 
-	/* Explicit routes first (if any). */
 	(void)ip_route_walk(proc_route_walk_cb, &ctx);
-	if (ctx.err)
-		return (int)ctx.off;
-
-	/*
-	 * Count whether walk emitted anything by comparing off — if still
-	 * header-only, synthesize connected + default from globals (QEMU).
-	 */
-	walked = (ctx.off > (size_t)n);
-	if (!walked && ip_local_addr != 0 && ip_netmask != 0)
-	{
-		connected = ip_local_addr & ip_netmask;
-		if (proc_route_emit_row(buf, count, &ctx.off, ifname,
-					(uint32_t)connected, 0, IR0_RTF_UP,
-					(uint32_t)ip_netmask) != 0)
-			return (int)ctx.off;
-		if (ip_gateway != 0)
-		{
-			if (proc_route_emit_row(buf, count, &ctx.off, ifname,
-						0, (uint32_t)ip_gateway,
-						IR0_RTF_UP | IR0_RTF_GATEWAY,
-						0) != 0)
-				return (int)ctx.off;
-		}
-	}
-	else if (walked && ip_gateway != 0)
-	{
-		/* List present but may omit the default route; Linux lists it. */
-		/* Skip duplicate default if already in list: best-effort emit. */
-	}
-
 	return (int)ctx.off;
 #else
 	if (!buf || count == 0)

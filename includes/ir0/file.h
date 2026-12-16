@@ -36,7 +36,7 @@ enum file_type
 	FILE_VFS,	/* struct vfs_file: a name in a file system */
 	FILE_DEVFS,	/* the state a device keeps per open, may be NULL */
 	FILE_PIPE,	/* pipe_t */
-	FILE_SOCKET,	/* sock_stream, sock_udp or sock_icmp */
+	FILE_SOCKET,	/* net/socket_sys.c */
 	FILE_EPOLL,
 	FILE_MEMFD,
 	FILE_EVENTFD,

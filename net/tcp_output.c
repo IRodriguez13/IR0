@@ -14,6 +14,11 @@
 #include <string.h>
 #include "tcp_internal.h"
 
+#define TCP_EPHEMERAL_FIRST 32768
+#define TCP_EPHEMERAL_LAST  60999
+
+static uint16_t tcp_next_ephemeral = 40001; /* tcp_lock */
+
 uint16_t tcp_checksum(const void *tcp_pkt, size_t len, ip4_addr_t src_ip,
 		      ip4_addr_t dest_ip)
 {
@@ -103,12 +108,13 @@ int tcp_send_raw(struct net_device *dev, ip4_addr_t dest_ip,
 
 uint16_t tcp_pick_ephemeral(void)
 {
-	static uint16_t next = 40000;
+	uint64_t f = ir0_spin_lock_irqsave(&tcp_lock);
+	uint16_t port = tcp_next_ephemeral++;
 
-	next++;
-	if (next < 32768 || next > 60999)
-		next = 32768;
-	return next;
+	if (tcp_next_ephemeral > TCP_EPHEMERAL_LAST)
+		tcp_next_ephemeral = TCP_EPHEMERAL_FIRST;
+	ir0_spin_unlock_irqrestore(&tcp_lock, f);
+	return port;
 }
 
 int tcp_build_header(struct tcp_header *hdr, uint16_t src_port,

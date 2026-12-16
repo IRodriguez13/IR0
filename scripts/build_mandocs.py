@@ -173,8 +173,8 @@ MANDOC_CHAPTERS: list[MandocChapter] = [
         "net",
         "net.md",
         "IR0-net",
-        "IPv4 stack, RTL8139, AF_INET sock_stream TCP wire",
-        "Stack IPv4, RTL8139, AF_INET sock_stream TCP wire",
+        "IPv4 stack, NIC drivers, AF_INET sockets, TCP wire",
+        "Stack IPv4, drivers de NIC, sockets AF_INET, TCP wire",
     ),
     MandocChapter(
         "interrupts",

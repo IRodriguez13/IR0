@@ -497,15 +497,10 @@ KERNEL_OBJS = \
     mm/mm_sys.o \
     mm/brk_sys.o \
     mm/swap/swap_sys.o \
-    net/socket_sys.o \
     kernel/process/syscalls.o \
     fs/io_sys.o \
     fs/epoll_sys.o \
     kernel/entry/syscall_dispatch.o \
-    net/sock_udp.o \
-    net/sock_icmp.o \
-    net/sock_stream.o \
-    net/sock_inet_ioctl.o \
     ipc/sysv_shm.o \
     mm/shmem/memfd.o \
     fs/eventfd.o \
@@ -594,7 +589,6 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_path.o \
 	tests/ktest/test_string.o \
 	tests/ktest/test_logging.o \
-	tests/ktest/test_sock_stream.o \
 	tests/ktest/test_mmap_null_placement.o \
 	tests/ktest/test_mm_contracts.o \
 	tests/ktest/test_signal_segv_deliver.o \
@@ -708,6 +702,7 @@ LIB_OBJS = \
     ktm/process_introspect.o \
     drivers/rtc/rtc_calendar.o \
     $(AUDIO_BACKEND_OBJ) \
+    lib/iov_iter.o \
     lib/string.o
 
 INTERRUPT_OBJS_X86_64 = \
@@ -744,7 +739,7 @@ $(HEART_SRC_BLOB): \
 		$(KERNEL_ROOT)/includes/ir0/pseudo_fs.h \
 		$(KERNEL_ROOT)/fs/heartfs/heartfs.c \
 		$(KERNEL_ROOT)/includes/ir0/version.h \
-		$(KERNEL_ROOT)/includes/ir0/sock_stream.h \
+		$(KERNEL_ROOT)/includes/ir0/sock_proc.h \
 		$(KERNEL_ROOT)/kernel/entry/syscall_dispatch.c
 	@python3 $(KERNEL_ROOT)/scripts/gen_heart_src_blob.py \
 		--root $(KERNEL_ROOT) --out $(HEART_SRC_BLOB)
@@ -806,7 +801,16 @@ NET_OBJS = \
     net/tcp_cc.o \
     net/tcp_listen.o \
     net/tcp_input.o \
-    net/dhcp.o
+    net/dhcp.o \
+    net/socket_sys.o \
+    net/scm.o \
+    net/stream_buf.o \
+    net/sock_unix.o \
+    net/sock_inet.o \
+    net/sock_tcp.o \
+    net/sock_udp.o \
+    net/sock_raw.o \
+    net/sock_inet_ioctl.o
 NET_DRIVER_OBJS = \
     drivers/net/net_drivers.o
 else

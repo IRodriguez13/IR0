@@ -12,10 +12,10 @@
 #include "tcp.h"
 #include "net_internal.h"
 #include <ir0/smp_lock.h>
-#include <ir0/atomic.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
+#include <ir0/mutex.h>
 #include <ir0/process.h>
 #include <ir0/poll.h>
 #include <ir0/random.h>
@@ -28,27 +28,13 @@ static struct net_protocol tcp_proto;
 ir0_spinlock_t tcp_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 struct tcp_pending_conn tcp_wire_pending;
 /*
- * Serialize outbound connect: single tcp_wire_pending/tcp_wire_out
- * (concurrent connect(2) calls otherwise failed with EINVAL).
+ * One connect(2) that waits at a time, since there is one tcp_wire_pending
+ * and one tcp_wire_out. tcp_tx_lock is for a segment and what follows it: the
+ * unacknowledged data of tcp_wire_out, and the sequence number of a socket.
+ * Both are held while this sleeps for the address of the next hop.
  */
-static unsigned long g_tcp_connect_busy;
-static uint32_t g_tcp_connect_owner;
-
-static int tcp_consume_connect_sigalrm(void)
-{
-	uint64_t pend;
-
-	if (!process_get_current())
-		return 0;
-	pend = signal_pending_set(process_get_current());
-	if ((pend & SIGNAL_MASK(SIGALRM)) == 0)
-		return 0;
-	if ((pend & ~(SIGNAL_MASK(SIGALRM) | SIGNAL_MASK(SIGCHLD))) != 0)
-		return 0;
-	signal_flush(process_get_current(), SIGNAL_MASK(SIGALRM));
-	itimer_real_set(process_get_current(), 0, 0);
-	return 1;
-}
+static DEFINE_MUTEX(tcp_connect_lock);
+static DEFINE_MUTEX(tcp_tx_lock);
 
 struct tcp_wire_outbound tcp_wire_out;
 
@@ -58,17 +44,6 @@ static void tcp_pending_clear(void)
 
 	memset(&tcp_wire_pending, 0, sizeof(tcp_wire_pending));
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
-}
-
-void tcp_wire_on_process_exit(uint32_t pid)
-{
-	if (!test_bit(0, &g_tcp_connect_busy) || g_tcp_connect_owner != pid)
-		return;
-	/* Sockets still run under the big lock. */
-	lock_kernel();
-	tcp_pending_clear();
-	g_tcp_connect_owner = 0;
-	clear_bit_unlock(0, &g_tcp_connect_busy);
 }
 
 static void tcp_pending_set(ip4_addr_t peer_ip, uint16_t peer_port,
@@ -222,7 +197,7 @@ int tcp_wire_connect_start(ip4_addr_t peer_ip, uint16_t peer_port,
 	return 0;
 }
 
-int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
+static int tcp_connect_poll_locked(ip4_addr_t peer_ip, uint16_t peer_port,
 			  uint16_t local_port, uint32_t *seq_out,
 			  uint32_t *ack_out)
 {
@@ -242,15 +217,16 @@ int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
 	if (!tcp_wire_pending.active || tcp_wire_pending.local_port != local_port ||
 	    tcp_wire_pending.peer_port != peer_port || tcp_wire_pending.peer_ip != peer_ip)
 	{
-		ir0_spin_unlock_irqrestore(&tcp_lock, f);
+		ret = -EINVAL;
 		if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
 		    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
 		{
 			*seq_out = tcp_wire_out.snd_nxt;
 			*ack_out = tcp_wire_out.rcv.nxt;
-			return 0;
+			ret = 0;
 		}
-		return -EINVAL;
+		ir0_spin_unlock_irqrestore(&tcp_lock, f);
+		return ret;
 	}
 	seen = tcp_wire_pending.synack_seen;
 	isn = tcp_wire_pending.local_seq;
@@ -280,6 +256,36 @@ int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
 	return 0;
 }
 
+int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
+			  uint16_t local_port, uint32_t *seq_out,
+			  uint32_t *ack_out)
+{
+	int ret;
+
+	mutex_lock(&tcp_tx_lock);
+	ret = tcp_connect_poll_locked(peer_ip, peer_port, local_port, seq_out,
+				      ack_out);
+	mutex_unlock(&tcp_tx_lock);
+	return ret;
+}
+
+int tcp_wire_readable_bytes(ip4_addr_t peer_ip, uint16_t peer_port,
+			    uint16_t local_port)
+{
+	uint64_t f = ir0_spin_lock_irqsave(&tcp_lock);
+	struct tcp_wire_inbound *c = tcp_inbound_find(peer_ip, peer_port,
+						      local_port);
+	int n = 0;
+
+	if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
+	    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
+		n = (int)(tcp_wire_out.rcv.len - tcp_wire_out.rcv.off);
+	else if (c)
+		n = (int)(c->rcv.len - c->rcv.off);
+	ir0_spin_unlock_irqrestore(&tcp_lock, f);
+	return n;
+}
+
 int tcp_wire_poll_readable(ip4_addr_t peer_ip, uint16_t peer_port,
 			   uint16_t local_port)
 {
@@ -306,19 +312,15 @@ int tcp_wire_poll_readable(ip4_addr_t peer_ip, uint16_t peer_port,
 int tcp_wire_poll_writable(ip4_addr_t peer_ip, uint16_t peer_port,
 			   uint16_t local_port)
 {
-	uint64_t f;
-	int ready = 0;
+	uint64_t f = ir0_spin_lock_irqsave(&tcp_lock);
+	struct tcp_wire_inbound *c = tcp_inbound_find(peer_ip, peer_port,
+						      local_port);
+	/* Established either way; the window is the business of a send. */
+	int ready = (tcp_wire_out.active &&
+		     tcp_wire_out.local_port == local_port &&
+		     tcp_wire_out.peer_port == peer_port &&
+		     tcp_wire_out.peer_ip == peer_ip) || (c && c->taken);
 
-	f = ir0_spin_lock_irqsave(&tcp_lock);
-	if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
-	    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
-	{
-		/* ESTABLISHED: allow send (window check is best-effort). */
-		if (tcp_wire_out.peer_window > 0)
-			ready = 1;
-		else
-			ready = 1;
-	}
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
 	return ready;
 }
@@ -344,97 +346,41 @@ int tcp_wire_peer_fin(ip4_addr_t peer_ip, uint16_t peer_port,
 int tcp_wire_connect(ip4_addr_t peer_ip, uint16_t peer_port,
 		     uint16_t *local_port_out, uint32_t *seq_out, uint32_t *ack_out)
 {
-	uint16_t lport;
 	uint64_t deadline;
 	int ret;
-	uint64_t wait_deadline;
-	uint32_t my_pid;
 
-	if (!local_port_out || !seq_out || !ack_out || peer_port == 0)
-		return -EINVAL;
-
-	my_pid = process_get_current() ? (uint32_t)process_get_current()->task.pid : 0;
-
-	/*
-	 * One outbound association at a time. Concurrent connect(2) calls
-	 * used to overwrite tcp_wire_pending → -EINVAL.
-	 * Owner pid + tcp_wire_on_process_exit: SEGV mid-connect must not
-	 * leave the lock wedged for later connects.
-	 */
-	wait_deadline = clock_get_uptime_milliseconds() + TCP_WIRE_TIMEOUT_MS;
-	while (test_and_set_bit_lock(0, &g_tcp_connect_busy))
-	{
-		if (tcp_consume_connect_sigalrm())
-		{
-			return -ETIMEDOUT;
-		}
-		if (clock_get_uptime_milliseconds() >= wait_deadline)
-		{
-			return -ETIMEDOUT;
-		}
-		(void)ir0_clock_wait_block_until(
-			clock_get_uptime_milliseconds() + TCP_WIRE_POLL_MS);
-	}
-	g_tcp_connect_owner = my_pid;
-
-	ret = tcp_wire_connect_start(peer_ip, peer_port, &lport);
-	if (ret < 0)
-	{
-		g_tcp_connect_owner = 0;
-		clear_bit_unlock(0, &g_tcp_connect_busy);
-		return ret;
-	}
-	*local_port_out = lport;
-
+	if (mutex_lock_interruptible(&tcp_connect_lock) != 0)
+		return -EINTR;
+	ret = tcp_wire_connect_start(peer_ip, peer_port, local_port_out);
 	deadline = clock_get_uptime_milliseconds() + TCP_WIRE_TIMEOUT_MS;
-	for (;;)
+	while (ret == 0)
 	{
-		uint64_t now;
 		uint64_t slice;
 
-		ret = tcp_wire_connect_poll(peer_ip, peer_port, lport, seq_out,
-					    ack_out);
+		ret = tcp_wire_connect_poll(peer_ip, peer_port, *local_port_out,
+					    seq_out, ack_out);
 		if (ret != -EAGAIN)
-		{
-			g_tcp_connect_owner = 0;
-			clear_bit_unlock(0, &g_tcp_connect_busy);
-			return ret;
-		}
-
-		now = clock_get_uptime_milliseconds();
-		if (now >= deadline)
-		{
-			tcp_pending_clear();
-			g_tcp_connect_owner = 0;
-			clear_bit_unlock(0, &g_tcp_connect_busy);
-			return -ETIMEDOUT;
-		}
-
-		if (tcp_consume_connect_sigalrm())
+			break;
+		ret = 0;
+		slice = clock_get_uptime_milliseconds();
+		if (slice >= deadline)
+			ret = -ETIMEDOUT;
+		else if (signal_pending(process_get_current()))
+			ret = -EINTR;
+		if (ret != 0)
 		{
 			tcp_pending_clear();
-			g_tcp_connect_owner = 0;
-			clear_bit_unlock(0, &g_tcp_connect_busy);
-			return -ETIMEDOUT;
+			break;
 		}
-
-		if (process_get_current() &&
-		    signal_pending(process_get_current()))
-		{
-			tcp_pending_clear();
-			g_tcp_connect_owner = 0;
-			clear_bit_unlock(0, &g_tcp_connect_busy);
-			return -EINTR;
-		}
-
-		slice = now + TCP_WIRE_POLL_MS;
-		if (slice > deadline)
-			slice = deadline;
-		(void)ir0_clock_wait_block_until(slice);
+		slice += TCP_WIRE_POLL_MS;
+		(void)ir0_clock_wait_block_until(slice < deadline ? slice :
+								    deadline);
 	}
+	mutex_unlock(&tcp_connect_lock);
+	return ret;
 }
 
-int tcp_wire_send(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
+static int tcp_send_locked(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 		  uint32_t *seq_io, uint32_t ack_peer, const void *data, size_t len)
 {
 	struct net_device *dev;
@@ -631,6 +577,18 @@ int tcp_wire_send(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 	return (int)send_len;
 }
 
+int tcp_wire_send(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
+		  uint32_t *seq_io, uint32_t ack_peer, const void *data, size_t len)
+{
+	int ret;
+
+	mutex_lock(&tcp_tx_lock);
+	ret = tcp_send_locked(peer_ip, peer_port, local_port, seq_io, ack_peer,
+			      data, len);
+	mutex_unlock(&tcp_tx_lock);
+	return ret;
+}
+
 void tcp_wire_close(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 		    uint32_t seq, uint32_t ack_peer)
 {
@@ -651,6 +609,10 @@ void tcp_wire_close(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 	}
 
 	f = ir0_spin_lock_irqsave(&tcp_lock);
+	if (tcp_wire_pending.active && tcp_wire_pending.local_port == local_port &&
+	    tcp_wire_pending.peer_port == peer_port &&
+	    tcp_wire_pending.peer_ip == peer_ip)
+		memset(&tcp_wire_pending, 0, sizeof(tcp_wire_pending));
 	if (tcp_wire_out.active && tcp_wire_out.local_port == local_port &&
 	    tcp_wire_out.peer_port == peer_port && tcp_wire_out.peer_ip == peer_ip)
 		tcp_out_clear();

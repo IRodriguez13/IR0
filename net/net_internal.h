@@ -38,6 +38,13 @@ struct net_protocol
     struct net_protocol *next;
 };
 
+/*
+ * Linux rtnl_lock(): the configuration of the interfaces changes, and is read
+ * as a whole, by one task at a time. It is a mutex: not from an interrupt.
+ */
+void rtnl_lock(void);
+void rtnl_unlock(void);
+
 /* Protocol Registration API */
 int net_register_protocol(struct net_protocol *proto);
 struct net_protocol *net_find_protocol_by_ipproto(uint8_t ipproto);

@@ -18,9 +18,11 @@
  * Fallbacks linked instead of net/dev.c when networking is disabled.
  */
 
+#include "socket_syscalls.h"
 #include <ir0/errno.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
+#include <ir0/sock_proc.h>
 
 void net_stack_poll(void)
 {
@@ -67,4 +69,176 @@ int dev_set_mac_address(struct net_device *dev, const uint8_t *addr)
     (void)dev;
     (void)addr;
     return -ENODEV;
+}
+
+/* Linux without CONFIG_NET: the socket calls are sys_ni_syscall. */
+int64_t sys_socket(int domain, int type, int protocol)
+{
+	(void)domain;
+	(void)type;
+	(void)protocol;
+	return -ENOSYS;
+}
+
+int64_t sys_socketpair(int domain, int type, int protocol, int *sv)
+{
+	(void)domain;
+	(void)type;
+	(void)protocol;
+	(void)sv;
+	return -ENOSYS;
+}
+
+int64_t sys_bind(int fd, const struct sockaddr *addr, socklen_t addrlen)
+{
+	(void)fd;
+	(void)addr;
+	(void)addrlen;
+	return -ENOSYS;
+}
+
+int64_t sys_connect(int fd, const struct sockaddr *addr, socklen_t addrlen)
+{
+	(void)fd;
+	(void)addr;
+	(void)addrlen;
+	return -ENOSYS;
+}
+
+int64_t sys_listen(int fd, int backlog)
+{
+	(void)fd;
+	(void)backlog;
+	return -ENOSYS;
+}
+
+int64_t sys_accept(int fd, struct sockaddr *addr, socklen_t *addrlen)
+{
+	return sys_accept4(fd, addr, addrlen, 0);
+}
+
+int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags)
+{
+	(void)fd;
+	(void)addr;
+	(void)addrlen;
+	(void)flags;
+	return -ENOSYS;
+}
+
+int64_t sys_getsockname(int fd, struct sockaddr *addr, socklen_t *addrlen)
+{
+	(void)fd;
+	(void)addr;
+	(void)addrlen;
+	return -ENOSYS;
+}
+
+int64_t sys_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen)
+{
+	(void)fd;
+	(void)addr;
+	(void)addrlen;
+	return -ENOSYS;
+}
+
+int64_t sys_shutdown(int fd, int how)
+{
+	(void)fd;
+	(void)how;
+	return -ENOSYS;
+}
+
+ssize_t sys_sendto(int fd, const void *buf, size_t len, int flags,
+		   const struct sockaddr *dest_addr, socklen_t addrlen)
+{
+	(void)fd;
+	(void)buf;
+	(void)len;
+	(void)flags;
+	(void)dest_addr;
+	(void)addrlen;
+	return -ENOSYS;
+}
+
+ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
+		     struct sockaddr *src_addr, socklen_t *addrlen)
+{
+	(void)fd;
+	(void)buf;
+	(void)len;
+	(void)flags;
+	(void)src_addr;
+	(void)addrlen;
+	return -ENOSYS;
+}
+
+ssize_t sys_sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+	(void)fd;
+	(void)msg;
+	(void)flags;
+	return -ENOSYS;
+}
+
+ssize_t sys_recvmsg(int fd, struct msghdr *msg, int flags)
+{
+	(void)fd;
+	(void)msg;
+	(void)flags;
+	return -ENOSYS;
+}
+
+int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
+		       socklen_t optlen)
+{
+	(void)fd;
+	(void)level;
+	(void)optname;
+	(void)optval;
+	(void)optlen;
+	return -ENOSYS;
+}
+
+int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
+		       socklen_t *optlen)
+{
+	(void)fd;
+	(void)level;
+	(void)optname;
+	(void)optval;
+	(void)optlen;
+	return -ENOSYS;
+}
+
+int sock_unix_walk(int (*cb)(const struct sock_unix_snap *s, void *ctx),
+		   void *ctx)
+{
+	(void)cb;
+	(void)ctx;
+	return 0;
+}
+
+int sock_tcp_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
+		  void *ctx)
+{
+	(void)cb;
+	(void)ctx;
+	return 0;
+}
+
+int sock_udp_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
+		  void *ctx)
+{
+	(void)cb;
+	(void)ctx;
+	return 0;
+}
+
+int sock_raw_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
+		  void *ctx)
+{
+	(void)cb;
+	(void)ctx;
+	return 0;
 }

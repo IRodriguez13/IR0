@@ -26,7 +26,6 @@ void process_exit_bind_services(const struct process_exit_services *ops)
 		g_exit_ops.purge_wait_queues = 0;
 		g_exit_ops.leave_terminal = 0;
 		g_exit_ops.disarm_clock_wait = 0;
-		g_exit_ops.tcp_on_exit = 0;
 		return;
 	}
 	g_exit_ops = *ops;
@@ -42,8 +41,6 @@ void process_resources_release_on_exit(process_t *dying)
 	if (!dying)
 		return;
 
-	if (g_exit_ops.tcp_on_exit)
-		g_exit_ops.tcp_on_exit(dying);
 	if (g_exit_ops.exit_robust_list)
 		g_exit_ops.exit_robust_list(dying);
 	if (g_exit_ops.clear_child_tid)

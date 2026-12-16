@@ -25,7 +25,6 @@ struct process_exit_services
 	void (*purge_wait_queues)(process_t *dying);
 	void (*leave_terminal)(process_t *dying);
 	void (*disarm_clock_wait)(process_t *dying);
-	void (*tcp_on_exit)(process_t *dying);
 };
 
 void process_exit_bind_services(const struct process_exit_services *ops);

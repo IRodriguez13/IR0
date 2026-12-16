@@ -14,7 +14,6 @@
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
 #include <ir0/pmm.h>
-#include <ir0/sock_icmp.h>
 #include <ir0/spinlock.h>
 #include <config.h>
 #include <string.h>
@@ -95,25 +94,6 @@ void ktest_lock_order_reverse_panics(void)
 	ktest_expect_one_violation(before);
 
 	KASSERT_EQ(ir0_spin_held(), 0U);
-	KTEST_END();
-}
-
-void ktest_sock_icmp_release_takes_lock_once(void)
-{
-	struct sock_icmp *sock;
-	unsigned long before;
-
-	KTEST_BEGIN("sock_icmp_release_takes_lock_once");
-	sock = sock_icmp_create();
-	KASSERT(sock != NULL);
-	if (!sock)
-	{
-		KTEST_END();
-		return;
-	}
-	before = ir0_spin_violations;
-	sock_icmp_release(sock);
-	KASSERT_EQ(ir0_spin_violations - before, 0UL);
 	KTEST_END();
 }
 

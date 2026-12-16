@@ -504,6 +504,7 @@ static void dhcp_apply_config(struct dhcp_offer_data *offer)
         return;
     }
 
+    rtnl_lock();
     ip_get_config(&cfg);
     cfg.addr = offer->yiaddr;
     if (offer->subnet_mask != 0)
@@ -526,6 +527,7 @@ static void dhcp_apply_config(struct dhcp_offer_data *offer)
     }
 
     (void)ip_routes_seed_from_globals();
+    rtnl_unlock();
 
     klog_info_fmt("DHCP", "Lease applied: ip=" IP4_FMT ", mask=" IP4_FMT ", gw=" IP4_FMT ", dns=" IP4_FMT ", lease_s=%d",
                   IP4_ARGS(ntohl(cfg.addr)),

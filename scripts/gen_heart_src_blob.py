@@ -14,7 +14,7 @@ DEFAULT_FILES = [
     "includes/ir0/pseudo_fs.h",
     "fs/heartfs/heartfs.c",
     "includes/ir0/version.h",
-    "includes/ir0/sock_stream.h",
+    "includes/ir0/sock_proc.h",
     "kernel/entry/syscall_dispatch.c",
 ]
 

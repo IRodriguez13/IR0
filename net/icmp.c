@@ -14,7 +14,7 @@
 #include "icmp.h"
 #include "ip.h"
 #include "net_internal.h"
-#include <ir0/sock_icmp.h>
+#include "sock_raw.h"
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/clock.h>
@@ -140,9 +140,8 @@ static void icmp_receive_handler(struct net_device *dev, const void *data,
      * requests: the kernel auto-replies and userspace did not send them.
      */
     if (type != ICMP_TYPE_ECHO_REQUEST)
-        sock_icmp_rx_deliver((uint32_t)src_ip,
-                             (uint32_t)(rx_ctx ? rx_ctx->dest_addr : 0),
-                             rx_ttl, data, len);
+        raw_sock_deliver(src_ip, rx_ctx ? rx_ctx->dest_addr : 0, rx_ttl,
+                         data, len);
 
     switch (type)
     {

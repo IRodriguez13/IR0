@@ -146,7 +146,6 @@ uint16_t tcp_checksum(const void *tcp_pkt, size_t len, ip4_addr_t src_ip,
 int tcp_send_raw(struct net_device *dev, ip4_addr_t dest_ip,
 		 const struct tcp_header *hdr, const void *payload,
 		 size_t payload_len);
-uint16_t tcp_pick_ephemeral(void);
 int tcp_build_header(struct tcp_header *hdr, uint16_t src_port,
 		     uint16_t dest_port, uint32_t seq, uint32_t ack,
 		     uint8_t flags);

@@ -1,0 +1,1092 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: sock_unix.c
+ * Description: AF_UNIX stream and datagram sockets
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#include "scm.h"
+#include "sock.h"
+#include "stream_buf.h"
+#include <ir0/cred.h>
+#include <ir0/errno.h>
+#include <ir0/inode.h>
+#include <ir0/kmem.h>
+#include <ir0/mutex.h>
+#include <ir0/path_user.h>
+#include <ir0/poll.h>
+#include <ir0/process.h>
+#include <ir0/sock_proc.h>
+#include <ir0/stat.h>
+#include <ir0/vfs.h>
+#include <string.h>
+
+/*
+ * A datagram may not exceed the default send buffer less its overhead
+ * (EMSGSIZE), and a receiver holds at most UNIX_DGRAM_QLEN of them, and
+ * UNIX_DGRAM_BYTES, before its senders wait (EAGAIN).
+ */
+#define UNIX_DGRAM_MAX   (212992U - 32U)
+#define UNIX_DGRAM_QLEN  64U
+#define UNIX_DGRAM_BYTES (1024U * 1024U)
+/* What a stream sends in one step; a fault inside of it sends none of it. */
+#define UNIX_STREAM_STEP 32768U
+/* Linux net.core.somaxconn. */
+#define UNIX_SOMAXCONN   4096
+
+/* Linux RCV_SHUTDOWN, SEND_SHUTDOWN. */
+#define SHUT_RCV  1
+#define SHUT_SEND 2
+#define SHUT_BOTH (SHUT_RCV | SHUT_SEND)
+
+#define UNIX_PATH_OFFSET offsetof(struct sockaddr_un, sun_path)
+#define UNIX_PATH_LEN    sizeof(((struct sockaddr_un *)0)->sun_path)
+
+enum unix_state
+{
+	UNIX_CLOSE = 0,
+	UNIX_LISTEN,
+	UNIX_CONNECTED,
+};
+
+/*
+ * The name of a socket. An abstract one is its bytes. One in the file system
+ * is the socket inode, as in Linux unix_find_bsd(): @path is only how it was
+ * given, and @inode a reference.
+ */
+struct unix_name
+{
+	char path[UNIX_PATH_LEN];
+	size_t path_len; /* with the NUL of a path; 0: no name */
+	int is_abstract;
+	struct inode *inode;
+};
+
+struct unix_dgram
+{
+	struct unix_dgram *next;
+	struct unix_name from; /* without a reference to the inode */
+	struct scm_rights *rights;
+	size_t len;
+	char data[];
+};
+
+struct unix_sock
+{
+	struct socket sock; /* first: every family starts with it */
+	struct unix_sock *next;
+	enum unix_state state;
+	struct unix_name name;
+	int bound; /* @name finds it; an accepted one only shows it */
+	struct unix_sock *peer;
+	int peer_gone; /* the datagram peer closed: the next send says so */
+	int shutdown;
+	int error;
+	struct ucred cred; /* of the listener, when it called listen(2) */
+	struct ucred peer_cred;
+	struct stream_buf rx;
+	struct unix_dgram *dg_head;
+	struct unix_dgram *dg_tail;
+	unsigned int dg_count;
+	size_t dg_bytes;
+	/* A listener's connections that were not accepted, in order. */
+	struct unix_sock *accept_head;
+	struct unix_sock *accept_tail;
+	struct unix_sock *accept_next; /* in the queue of a listener */
+	unsigned int accept_count;
+	unsigned int backlog;
+};
+
+/* Whom a connect or a datagram waits for. */
+struct unix_wait
+{
+	struct unix_sock *u;
+	const struct unix_name *name; /* NULL: the peer of @u */
+};
+
+static const struct proto_ops unix_stream_ops;
+static const struct proto_ops unix_dgram_ops;
+
+/*
+ * Every AF_UNIX socket, and all that is in them. The name of a socket, its
+ * peer and its queues change under this mutex, which is held while bytes are
+ * copied to user space and never while a file is dropped: that may be another
+ * socket. A socket out of unix_sockets belongs to the task that took it out.
+ */
+static DEFINE_MUTEX(unix_lock);
+static struct unix_sock *unix_sockets;
+static unsigned int unix_autobind_next;
+
+static struct unix_sock *unix_sk(struct socket *sock)
+{
+	return (struct unix_sock *)sock;
+}
+
+static int unix_is_stream(const struct unix_sock *u)
+{
+	return u->sock.type == SOCK_STREAM;
+}
+
+static struct unix_sock *unix_alloc(int type)
+{
+	struct unix_sock *u = kmalloc(sizeof(*u));
+
+	if (!u)
+		return NULL;
+	memset(u, 0, sizeof(*u));
+	u->sock.ops = type == SOCK_STREAM ? &unix_stream_ops : &unix_dgram_ops;
+	u->sock.type = type;
+	return u;
+}
+
+static void unix_list_add(struct unix_sock *u)
+{
+	u->next = unix_sockets;
+	unix_sockets = u;
+}
+
+static void unix_list_del(struct unix_sock *u)
+{
+	struct unix_sock **link;
+
+	for (link = &unix_sockets; *link; link = &(*link)->next)
+	{
+		if (*link == u)
+		{
+			*link = u->next;
+			return;
+		}
+	}
+}
+
+int unix_create(int type, int protocol, struct socket **res)
+{
+	struct unix_sock *u;
+
+	if (protocol != 0 && protocol != AF_UNIX)
+		return -EPROTONOSUPPORT;
+	if (type != SOCK_STREAM && type != SOCK_DGRAM)
+		return -ESOCKTNOSUPPORT;
+	u = unix_alloc(type);
+	if (!u)
+		return -ENOMEM;
+	mutex_lock(&unix_lock);
+	unix_list_add(u);
+	mutex_unlock(&unix_lock);
+	*res = &u->sock;
+	return 0;
+}
+
+static struct ucred unix_current_cred(void)
+{
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	struct ucred uc = { 0, 0, 0 };
+
+	uc.pid = process_get_current()->tgid;
+	uc.uid = cred->euid;
+	uc.gid = cred->egid;
+	return uc;
+}
+
+/* The stream at the other end of @u is alone. unix_lock held. */
+static void unix_orphan_peer(struct unix_sock *u, int reset)
+{
+	struct unix_sock *peer = u->peer;
+
+	if (!peer)
+		return;
+	u->peer = NULL;
+	peer->peer = NULL;
+	peer->shutdown = SHUT_BOTH;
+	if (reset)
+		peer->error = ECONNRESET;
+}
+
+static void unix_dgram_free(struct unix_dgram *dg)
+{
+	scm_rights_put(dg->rights);
+	kfree(dg);
+}
+
+/* Free @u, which nothing reaches. unix_lock not held. */
+static void unix_destroy(struct unix_sock *u)
+{
+	struct unix_dgram *dg = u->dg_head;
+
+	stream_buf_purge(&u->rx);
+	while (dg)
+	{
+		struct unix_dgram *next = dg->next;
+
+		unix_dgram_free(dg);
+		dg = next;
+	}
+	/* The name stays on disk; the inode goes with its last user. */
+	iput(u->name.inode);
+	kfree(u);
+}
+
+static void unix_release(struct socket *sock)
+{
+	struct unix_sock *u = unix_sk(sock);
+	struct unix_sock *o;
+
+	mutex_lock(&unix_lock);
+	unix_list_del(u);
+	if (unix_is_stream(u))
+		unix_orphan_peer(u, u->rx.bytes != 0);
+	else
+	{
+		for (o = unix_sockets; o; o = o->next)
+		{
+			if (o->peer == u)
+			{
+				o->peer = NULL;
+				o->peer_gone = 1;
+			}
+		}
+	}
+	for (o = u->accept_head; o; o = o->accept_next)
+	{
+		unix_list_del(o);
+		unix_orphan_peer(o, 1);
+	}
+	mutex_unlock(&unix_lock);
+	o = u->accept_head;
+	while (o)
+	{
+		struct unix_sock *next = o->accept_next;
+
+		unix_destroy(o);
+		o = next;
+	}
+	unix_destroy(u);
+	poll_wake_check();
+}
+
+/* Linux unix_validate_addr(), and the name in it without its inode. */
+static int unix_name_parse(const union sock_kaddr *addr, socklen_t len,
+			   struct unix_name *name)
+{
+	size_t n;
+
+	memset(name, 0, sizeof(*name));
+	if (len <= UNIX_PATH_OFFSET || len > sizeof(struct sockaddr_un) ||
+	    addr->sun.sun_family != AF_UNIX)
+		return -EINVAL;
+	name->path_len = len - UNIX_PATH_OFFSET;
+	memcpy(name->path, addr->sun.sun_path, name->path_len);
+	name->is_abstract = name->path[0] == '\0';
+	if (name->is_abstract)
+		return 0;
+	for (n = 0; n < name->path_len && name->path[n]; n++)
+		;
+	/* sun_path may be full, without a NUL. */
+	name->path_len = n < UNIX_PATH_LEN ? n + 1 : n;
+	memset(name->path + n, 0, UNIX_PATH_LEN - n);
+	return 0;
+}
+
+/* @name against the cwd and the root of the caller. */
+static int unix_name_resolve(const struct unix_name *name, char *resolved,
+			     size_t size)
+{
+	char path[UNIX_PATH_LEN + 1] = { 0 };
+
+	memcpy(path, name->path, name->path_len);
+	return ir0_resolve_kpath_at(NULL, path, resolved, size);
+}
+
+/*
+ * The first half of Linux unix_find_bsd(): a path must exist (ENOENT), be a
+ * socket (ECONNREFUSED) and be writable (EACCES). Its inode stays referenced
+ * in @name until unix_name_put().
+ */
+static int unix_name_lookup(struct unix_name *name)
+{
+	struct inode *inode = NULL;
+	char path[256];
+	stat_t st;
+	int err;
+
+	if (name->is_abstract)
+		return 0;
+	err = unix_name_resolve(name, path, sizeof(path));
+	if (err == 0)
+		err = vfs_follow_symlinks(path, sizeof(path));
+	if (err == 0)
+		err = vfs_lookup_inode(path, &inode);
+	if (err != 0)
+		return err;
+	if (!inode)
+		return -ECONNREFUSED;
+	err = inode_stat(inode, &st);
+	if (err == 0 && !S_ISSOCK(st.st_mode))
+		err = -ECONNREFUSED;
+	if (err == 0 && generic_permission(ir0_current_cred(), &st, ACCESS_WRITE))
+		err = -EACCES;
+	if (err != 0)
+	{
+		iput(inode);
+		return err;
+	}
+	name->inode = inode;
+	return 0;
+}
+
+static void unix_name_put(struct unix_name *name)
+{
+	iput(name->inode);
+	name->inode = NULL;
+}
+
+/* The socket bound to @name, or NULL. unix_lock held. */
+static struct unix_sock *unix_find(const struct unix_name *name)
+{
+	struct unix_sock *u;
+
+	for (u = unix_sockets; u; u = u->next)
+	{
+		if (!u->bound || u->name.is_abstract != name->is_abstract)
+			continue;
+		if (!name->is_abstract ? u->name.inode == name->inode :
+		    u->name.path_len == name->path_len &&
+		    memcmp(u->name.path, name->path, name->path_len) == 0)
+			return u;
+	}
+	return NULL;
+}
+
+/* Take @name, with its inode. unix_lock held. */
+static int unix_bind_locked(struct unix_sock *u, const struct unix_name *name)
+{
+	if (u->bound)
+		return -EINVAL;
+	if (unix_find(name))
+		return -EADDRINUSE;
+	u->name = *name;
+	u->bound = 1;
+	return 0;
+}
+
+/* Linux unix_autobind(): a free abstract name of five digits. */
+static int unix_autobind(struct unix_sock *u)
+{
+	struct unix_name name;
+	int err = 0;
+	int i;
+
+	mutex_lock(&unix_lock);
+	if (!u->bound)
+	{
+		do
+		{
+			unsigned int n = unix_autobind_next++ & 0xFFFFF;
+
+			memset(&name, 0, sizeof(name));
+			name.is_abstract = 1;
+			name.path_len = 6;
+			for (i = 5; i > 0; i--, n >>= 4)
+				name.path[i] = "0123456789abcdef"[n & 0xF];
+			err = unix_bind_locked(u, &name);
+		} while (err == -EADDRINUSE);
+	}
+	mutex_unlock(&unix_lock);
+	return err;
+}
+
+/* Linux unix_bind_bsd(): make the socket inode, 0777 less the umask. */
+static int unix_bind_path(struct unix_sock *u, struct unix_name *name)
+{
+	char path[256];
+	int bound;
+	int err = unix_name_resolve(name, path, sizeof(path));
+
+	if (err != 0)
+		return err;
+	mutex_lock(&unix_lock);
+	bound = u->bound;
+	mutex_unlock(&unix_lock);
+	if (bound)
+		return -EINVAL;
+	err = vfs_mknod(path, S_IFSOCK | (0777 & ~ir0_current_cred()->umask), 0);
+	if (err != 0)
+		return err == -EEXIST ? -EADDRINUSE : err;
+	err = vfs_lookup_inode(path, &name->inode);
+	if (err == 0 && !name->inode)
+		err = -ENOENT;
+	if (err == 0)
+	{
+		mutex_lock(&unix_lock);
+		err = unix_bind_locked(u, name);
+		mutex_unlock(&unix_lock);
+	}
+	if (err != 0)
+	{
+		unix_name_put(name);
+		(void)vfs_unlink(path);
+	}
+	return err;
+}
+
+static int unix_bind(struct socket *sock, const union sock_kaddr *addr,
+		     socklen_t len)
+{
+	struct unix_sock *u = unix_sk(sock);
+	struct unix_name name;
+	int err;
+
+	if (len == UNIX_PATH_OFFSET && addr->sun.sun_family == AF_UNIX)
+		return unix_autobind(u);
+	err = unix_name_parse(addr, len, &name);
+	if (err != 0)
+		return err;
+	if (!name.is_abstract)
+		return unix_bind_path(u, &name);
+	mutex_lock(&unix_lock);
+	err = unix_bind_locked(u, &name);
+	mutex_unlock(&unix_lock);
+	return err;
+}
+
+static int unix_listen(struct socket *sock, int backlog)
+{
+	struct unix_sock *u = unix_sk(sock);
+	int err = 0;
+
+	mutex_lock(&unix_lock);
+	if (!u->bound || u->state == UNIX_CONNECTED)
+		err = -EINVAL;
+	else
+	{
+		/* As unsigned: a negative one is the most. */
+		u->backlog = (unsigned int)backlog > UNIX_SOMAXCONN ?
+			UNIX_SOMAXCONN : (unsigned int)backlog;
+		u->state = UNIX_LISTEN;
+		u->cred = unix_current_cred();
+	}
+	mutex_unlock(&unix_lock);
+	/* A larger backlog lets those that wait in. */
+	poll_wake_check();
+	return err;
+}
+
+static int unix_backlog_full(const struct unix_sock *lst)
+{
+	return lst->accept_count > lst->backlog;
+}
+
+/* The listener of @arg has room, or is none any more. */
+static int unix_connect_ready(void *arg, int *busy)
+{
+	const struct unix_wait *w = arg;
+	struct unix_sock *lst;
+	int ready;
+
+	(void)busy;
+	mutex_lock(&unix_lock);
+	lst = unix_find(w->name);
+	ready = !lst || lst->state != UNIX_LISTEN || !unix_backlog_full(lst);
+	mutex_unlock(&unix_lock);
+	return ready;
+}
+
+/* Join @u and @child, which its listener has not accepted. unix_lock held. */
+static int unix_connect_locked(struct unix_sock *u, struct unix_sock *child,
+			       const struct unix_name *name)
+{
+	struct unix_sock *lst;
+
+	if (u->state != UNIX_CLOSE)
+		return u->state == UNIX_CONNECTED ? -EISCONN : -EINVAL;
+	lst = unix_find(name);
+	if (!lst)
+		return -ECONNREFUSED;
+	if (lst->sock.type != u->sock.type)
+		return -EPROTOTYPE;
+	if (lst->state != UNIX_LISTEN || (lst->shutdown & SHUT_RCV))
+		return -ECONNREFUSED;
+	if (unix_backlog_full(lst))
+		return -EAGAIN;
+	/* It shows the name of the listener, but only that one answers to it. */
+	child->name = lst->name;
+	child->name.inode = NULL;
+	child->state = UNIX_CONNECTED;
+	child->peer = u;
+	child->peer_cred = unix_current_cred();
+	u->state = UNIX_CONNECTED;
+	u->peer = child;
+	u->peer_cred = lst->cred;
+	if (lst->accept_tail)
+		lst->accept_tail->accept_next = child;
+	else
+		lst->accept_head = child;
+	lst->accept_tail = child;
+	lst->accept_count++;
+	unix_list_add(child);
+	return 0;
+}
+
+static int unix_stream_connect(struct socket *sock, const union sock_kaddr *addr,
+			       socklen_t len, int nonblock)
+{
+	uint64_t deadline = sock_deadline(sock->sndtimeo_ms);
+	struct unix_sock *u = unix_sk(sock);
+	struct unix_sock *child;
+	struct unix_name name;
+	struct unix_wait w = { u, &name };
+	int err;
+
+	err = unix_name_parse(addr, len, &name);
+	if (err != 0)
+		return err;
+	err = unix_name_lookup(&name);
+	if (err != 0)
+		return err;
+	child = unix_alloc(SOCK_STREAM);
+	if (!child)
+	{
+		unix_name_put(&name);
+		return -ENOMEM;
+	}
+	for (;;)
+	{
+		mutex_lock(&unix_lock);
+		err = unix_connect_locked(u, child, &name);
+		mutex_unlock(&unix_lock);
+		if (err != -EAGAIN || nonblock)
+			break;
+		err = sock_wait(unix_connect_ready, &w, deadline);
+		if (err != 0)
+			break;
+	}
+	unix_name_put(&name);
+	if (err != 0)
+		kfree(child);
+	else
+		poll_wake_check();
+	return err;
+}
+
+/* Linux unix_dgram_connect(): only this side records the peer. */
+static int unix_dgram_connect(struct socket *sock, const union sock_kaddr *addr,
+			      socklen_t len, int nonblock)
+{
+	struct unix_sock *u = unix_sk(sock);
+	struct unix_sock *other = NULL;
+	struct unix_name name;
+	int err = 0;
+
+	(void)nonblock;
+	memset(&name, 0, sizeof(name));
+	if (addr->sa.sa_family != AF_UNSPEC)
+	{
+		err = unix_name_parse(addr, len, &name);
+		if (err == 0)
+			err = unix_name_lookup(&name);
+		if (err != 0)
+			return err;
+	}
+	mutex_lock(&unix_lock);
+	if (addr->sa.sa_family != AF_UNSPEC)
+	{
+		other = unix_find(&name);
+		if (!other)
+			err = -ECONNREFUSED;
+		else if (other->sock.type != u->sock.type)
+			err = -EPROTOTYPE;
+		else if (other->peer && other->peer != u)
+			err = -EPERM;
+	}
+	if (err == 0)
+	{
+		u->peer = other;
+		u->peer_gone = 0;
+		u->state = other ? UNIX_CONNECTED : UNIX_CLOSE;
+	}
+	mutex_unlock(&unix_lock);
+	unix_name_put(&name);
+	return err;
+}
+
+static int unix_socketpair(struct socket *a, struct socket *b)
+{
+	struct unix_sock *ua = unix_sk(a);
+	struct unix_sock *ub = unix_sk(b);
+
+	mutex_lock(&unix_lock);
+	ua->peer = ub;
+	ub->peer = ua;
+	ua->peer_cred = ub->peer_cred = unix_current_cred();
+	ua->state = ub->state = UNIX_CONNECTED;
+	mutex_unlock(&unix_lock);
+	return 0;
+}
+
+static int unix_accept(struct socket *sock, struct socket **newsock)
+{
+	struct unix_sock *u = unix_sk(sock);
+	struct unix_sock *child;
+	int err = 0;
+
+	mutex_lock(&unix_lock);
+	child = u->accept_head;
+	if (u->state != UNIX_LISTEN)
+		err = -EINVAL;
+	else if (!child)
+		err = (u->shutdown & SHUT_RCV) ? -EINVAL : -EAGAIN;
+	else
+	{
+		u->accept_head = child->accept_next;
+		if (!u->accept_head)
+			u->accept_tail = NULL;
+		child->accept_next = NULL;
+		u->accept_count--;
+	}
+	mutex_unlock(&unix_lock);
+	if (err != 0)
+		return err;
+	*newsock = &child->sock;
+	poll_wake_check();
+	return 0;
+}
+
+/* Linux unix_copy_addr(): the family alone without a name. */
+static int unix_name_fill(const struct unix_name *name, union sock_kaddr *addr)
+{
+	memset(addr, 0, sizeof(*addr));
+	addr->sun.sun_family = AF_UNIX;
+	memcpy(addr->sun.sun_path, name->path, name->path_len);
+	return (int)(UNIX_PATH_OFFSET + name->path_len);
+}
+
+static int unix_getname(struct socket *sock, union sock_kaddr *addr, int peer)
+{
+	struct unix_sock *u = unix_sk(sock);
+	int len = -ENOTCONN;
+
+	mutex_lock(&unix_lock);
+	if (peer)
+		u = u->peer;
+	if (u)
+		len = unix_name_fill(&u->name, addr);
+	mutex_unlock(&unix_lock);
+	return len;
+}
+
+static int unix_shutdown(struct socket *sock, int how)
+{
+	struct unix_sock *u = unix_sk(sock);
+	int mask = how + 1; /* SHUT_RD, SHUT_WR, SHUT_RDWR */
+
+	mutex_lock(&unix_lock);
+	u->shutdown |= mask;
+	if (unix_is_stream(u) && u->peer)
+	{
+		if (mask & SHUT_RCV)
+			u->peer->shutdown |= SHUT_SEND;
+		if (mask & SHUT_SEND)
+			u->peer->shutdown |= SHUT_RCV;
+	}
+	mutex_unlock(&unix_lock);
+	poll_wake_check();
+	return 0;
+}
+
+/* Why @u cannot send, or 0. unix_lock held. */
+static int unix_stream_send_check(const struct unix_sock *u)
+{
+	if (u->state != UNIX_CONNECTED)
+		return -ENOTCONN;
+	if (!u->peer || (u->shutdown & SHUT_SEND) ||
+	    (u->peer->shutdown & SHUT_RCV))
+		return -EPIPE;
+	return 0;
+}
+
+static ssize_t unix_stream_sendmsg(struct socket *sock, struct sock_msg *msg)
+{
+	struct unix_sock *u = unix_sk(sock);
+	struct iov_iter next = msg->iter;
+	size_t len = iov_iter_count(&next);
+	char *kbuf;
+	ssize_t n;
+
+	mutex_lock(&unix_lock);
+	n = unix_stream_send_check(u);
+	if (msg->namelen && n != -ENOTCONN)
+		n = -EISCONN;
+	mutex_unlock(&unix_lock);
+	if (msg->namelen && n == -ENOTCONN)
+		return -EOPNOTSUPP;
+	if (n < 0 || len == 0)
+		return n;
+	if (len > UNIX_STREAM_STEP)
+		len = UNIX_STREAM_STEP;
+	kbuf = kmalloc(len);
+	if (!kbuf)
+		return -ENOBUFS;
+	if (copy_from_iter(kbuf, len, &next) != len)
+	{
+		kfree(kbuf);
+		return -EFAULT;
+	}
+	mutex_lock(&unix_lock);
+	n = unix_stream_send_check(u);
+	if (n == 0)
+	{
+		n = stream_buf_write(&u->peer->rx, kbuf, len, &msg->rights);
+		if (n == 0)
+			n = -EAGAIN;
+	}
+	mutex_unlock(&unix_lock);
+	kfree(kbuf);
+	if (n > 0)
+	{
+		iov_iter_advance(&msg->iter, (size_t)n);
+		poll_wake_check();
+	}
+	return n;
+}
+
+static ssize_t unix_stream_recvmsg(struct socket *sock, struct sock_msg *msg)
+{
+	struct unix_sock *u = unix_sk(sock);
+	ssize_t n;
+
+	mutex_lock(&unix_lock);
+	if (u->state != UNIX_CONNECTED)
+	{
+		mutex_unlock(&unix_lock);
+		return -EINVAL;
+	}
+	n = stream_buf_read(&u->rx, &msg->iter, msg->flags & MSG_PEEK,
+			    &msg->rights);
+	if (n == 0 && u->rx.bytes == 0)
+	{
+		if (u->error)
+		{
+			n = -u->error;
+			u->error = 0;
+		}
+		else if (!(u->shutdown & SHUT_RCV))
+			n = -EAGAIN;
+	}
+	if (n > 0 && u->peer && u->peer->name.path_len)
+		msg->namelen = (socklen_t)unix_name_fill(&u->peer->name,
+							 &msg->name);
+	mutex_unlock(&unix_lock);
+	if (n > 0 && !(msg->flags & MSG_PEEK))
+		poll_wake_check();
+	return n;
+}
+
+static int unix_dgram_full(const struct unix_sock *u)
+{
+	return u->dg_count >= UNIX_DGRAM_QLEN || u->dg_bytes >= UNIX_DGRAM_BYTES;
+}
+
+static int unix_dgram_ready(void *arg, int *busy)
+{
+	const struct unix_wait *w = arg;
+	struct unix_sock *other;
+	int ready;
+
+	(void)busy;
+	mutex_lock(&unix_lock);
+	other = w->name ? unix_find(w->name) : w->u->peer;
+	ready = !other || !unix_dgram_full(other);
+	mutex_unlock(&unix_lock);
+	return ready;
+}
+
+/* Queue @dg at @name, or at the peer without one. unix_lock held. */
+static int unix_dgram_queue(struct unix_sock *u, const struct unix_name *name,
+			    struct unix_dgram *dg)
+{
+	struct unix_sock *other = u->peer;
+
+	if (u->shutdown & SHUT_SEND)
+		return -EPIPE;
+	if (name)
+	{
+		other = unix_find(name);
+		if (!other)
+			return -ECONNREFUSED;
+		if (other->sock.type != u->sock.type)
+			return -EPROTOTYPE;
+		/* unix_may_send(): connected to another, it refuses us. */
+		if (other->peer && other->peer != u)
+			return -EPERM;
+	}
+	if (!other)
+	{
+		if (!u->peer_gone)
+			return -ENOTCONN;
+		u->peer_gone = 0;
+		return -ECONNREFUSED;
+	}
+	if (other->shutdown & SHUT_RCV)
+		return -EPIPE;
+	if (unix_dgram_full(other))
+		return -EAGAIN;
+	dg->from = u->name;
+	dg->from.inode = NULL;
+	if (other->dg_tail)
+		other->dg_tail->next = dg;
+	else
+		other->dg_head = dg;
+	other->dg_tail = dg;
+	other->dg_count++;
+	other->dg_bytes += dg->len;
+	return 0;
+}
+
+static ssize_t unix_dgram_sendmsg(struct socket *sock, struct sock_msg *msg)
+{
+	uint64_t deadline = sock_deadline(sock->sndtimeo_ms);
+	struct unix_sock *u = unix_sk(sock);
+	size_t len = iov_iter_count(&msg->iter);
+	struct unix_name name;
+	struct unix_wait w = { u, msg->namelen ? &name : NULL };
+	struct unix_dgram *dg;
+	int err = 0;
+
+	memset(&name, 0, sizeof(name));
+	if (msg->namelen)
+		err = unix_name_parse(&msg->name, msg->namelen, &name);
+	if (err != 0)
+		return err;
+	if (len > UNIX_DGRAM_MAX)
+		return -EMSGSIZE;
+	dg = kmalloc(sizeof(*dg) + len);
+	if (!dg)
+		return -ENOBUFS;
+	memset(dg, 0, sizeof(*dg));
+	dg->len = len;
+	if (copy_from_iter(dg->data, len, &msg->iter) != len)
+		err = -EFAULT;
+	if (err == 0 && msg->namelen)
+		err = unix_name_lookup(&name);
+	dg->rights = msg->rights;
+	while (err == 0)
+	{
+		mutex_lock(&unix_lock);
+		err = unix_dgram_queue(u, w.name, dg);
+		mutex_unlock(&unix_lock);
+		if (err != -EAGAIN || (msg->flags & MSG_DONTWAIT))
+			break;
+		err = sock_wait(unix_dgram_ready, &w, deadline);
+	}
+	unix_name_put(&name);
+	if (err != 0)
+	{
+		kfree(dg); /* its descriptors are still of @msg */
+		return err;
+	}
+	msg->rights = NULL;
+	poll_wake_check();
+	return (ssize_t)len;
+}
+
+/* Take the next datagram; a short buffer cuts it and the rest is lost. */
+static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
+{
+	struct unix_sock *u = unix_sk(sock);
+	int peek = msg->flags & MSG_PEEK;
+	struct unix_dgram *dg;
+	ssize_t n;
+	size_t take;
+
+	mutex_lock(&unix_lock);
+	dg = u->dg_head;
+	if (!dg)
+	{
+		/* Linux: the end only for a receiver that would wait. */
+		n = (u->shutdown & SHUT_RCV) && !(msg->flags & MSG_DONTWAIT) ?
+			0 : -EAGAIN;
+		mutex_unlock(&unix_lock);
+		return n;
+	}
+	if (!peek)
+	{
+		u->dg_head = dg->next;
+		if (!u->dg_head)
+			u->dg_tail = NULL;
+		u->dg_count--;
+		u->dg_bytes -= dg->len;
+	}
+	take = dg->len < iov_iter_count(&msg->iter) ?
+		dg->len : iov_iter_count(&msg->iter);
+	n = (ssize_t)((msg->flags & MSG_TRUNC) ? dg->len : take);
+	if (copy_to_iter(dg->data, take, &msg->iter) != take)
+		n = -EFAULT;
+	if (take < dg->len)
+		msg->out_flags |= MSG_TRUNC;
+	if (dg->from.path_len)
+		msg->namelen = (socklen_t)unix_name_fill(&dg->from, &msg->name);
+	if (n >= 0 && dg->rights)
+	{
+		msg->rights = peek ? scm_rights_dup(dg->rights) : dg->rights;
+		if (!peek)
+			dg->rights = NULL;
+	}
+	mutex_unlock(&unix_lock);
+	if (!peek)
+	{
+		unix_dgram_free(dg);
+		poll_wake_check();
+	}
+	return n;
+}
+
+/* Linux unix_poll() and unix_dgram_poll(). */
+static unsigned int unix_poll(struct socket *sock)
+{
+	struct unix_sock *u = unix_sk(sock);
+	unsigned int mask = 0;
+	int writable = 1;
+
+	mutex_lock(&unix_lock);
+	if (u->error)
+		mask |= POLLERR;
+	if (u->shutdown == SHUT_BOTH)
+		mask |= POLLHUP;
+	if (u->shutdown & SHUT_RCV)
+		mask |= POLLRDHUP | POLL_READABLE;
+	if (u->rx.bytes || u->dg_head || u->accept_head)
+		mask |= POLL_READABLE;
+	if (unix_is_stream(u))
+	{
+		if (u->state == UNIX_CLOSE)
+			mask |= POLLHUP;
+		if (u->state == UNIX_LISTEN)
+			writable = 0;
+		else if (u->peer && !(u->shutdown & SHUT_SEND))
+			writable = stream_buf_writable(&u->peer->rx);
+	}
+	else if (u->peer)
+		writable = !unix_dgram_full(u->peer);
+	mutex_unlock(&unix_lock);
+	return mask | (writable ? POLL_WRITABLE : 0);
+}
+
+static int unix_take_error(struct socket *sock)
+{
+	struct unix_sock *u = unix_sk(sock);
+	int err;
+
+	mutex_lock(&unix_lock);
+	err = u->error;
+	u->error = 0;
+	mutex_unlock(&unix_lock);
+	return err;
+}
+
+static int unix_readable(struct socket *sock)
+{
+	struct unix_sock *u = unix_sk(sock);
+	size_t n;
+
+	mutex_lock(&unix_lock);
+	if (unix_is_stream(u))
+		n = u->rx.bytes;
+	else
+		n = u->dg_head ? u->dg_head->len : 0;
+	mutex_unlock(&unix_lock);
+	return (int)n;
+}
+
+static int unix_getsockopt(struct socket *sock, int level, int name, void *val,
+			   socklen_t *len)
+{
+	struct unix_sock *u = unix_sk(sock);
+	struct ucred uc;
+
+	if (level != SOL_SOCKET)
+		return -EOPNOTSUPP;
+	if (name != SO_PEERCRED)
+		return -ENOPROTOOPT;
+	mutex_lock(&unix_lock);
+	uc = u->peer_cred;
+	mutex_unlock(&unix_lock);
+	if (uc.pid == 0)
+	{
+		uc.uid = (uint32_t)-1;
+		uc.gid = (uint32_t)-1;
+	}
+	if (*len > sizeof(uc))
+		*len = sizeof(uc);
+	memcpy(val, &uc, *len);
+	return 0;
+}
+
+int sock_unix_walk(int (*cb)(const struct sock_unix_snap *s, void *ctx),
+		   void *ctx)
+{
+	struct sock_unix_snap snap;
+	const struct unix_sock *u;
+	int err = 0;
+
+	mutex_lock(&unix_lock);
+	for (u = unix_sockets; u && !err; u = u->next)
+	{
+		memset(&snap, 0, sizeof(snap));
+		snap.inode = (unsigned long)(uintptr_t)u;
+		snap.refcnt = 2; /* its file, and this table */
+		snap.type = (uint8_t)u->sock.type;
+		snap.listening = u->state == UNIX_LISTEN;
+		/* Linux socket_state: SS_UNCONNECTED, SS_CONNECTED. */
+		snap.st = u->state == UNIX_CONNECTED ? 3 : 1;
+		snap.path_len = u->name.path_len;
+		if (snap.path_len && !u->name.is_abstract &&
+		    u->name.path[snap.path_len - 1] == '\0')
+			snap.path_len--;
+		snap.is_abstract = u->name.is_abstract;
+		memcpy(snap.path, u->name.path, snap.path_len);
+		err = cb(&snap, ctx);
+	}
+	mutex_unlock(&unix_lock);
+	return err;
+}
+
+static const struct proto_ops unix_stream_ops = {
+	.family = AF_UNIX,
+	.release = unix_release,
+	.bind = unix_bind,
+	.connect = unix_stream_connect,
+	.listen = unix_listen,
+	.accept = unix_accept,
+	.socketpair = unix_socketpair,
+	.getname = unix_getname,
+	.shutdown = unix_shutdown,
+	.sendmsg = unix_stream_sendmsg,
+	.recvmsg = unix_stream_recvmsg,
+	.poll = unix_poll,
+	.take_error = unix_take_error,
+	.readable = unix_readable,
+	.getsockopt = unix_getsockopt,
+};
+
+static const struct proto_ops unix_dgram_ops = {
+	.family = AF_UNIX,
+	.release = unix_release,
+	.bind = unix_bind,
+	.connect = unix_dgram_connect,
+	.socketpair = unix_socketpair,
+	.getname = unix_getname,
+	.shutdown = unix_shutdown,
+	.sendmsg = unix_dgram_sendmsg,
+	.recvmsg = unix_dgram_recvmsg,
+	.poll = unix_poll,
+	.take_error = unix_take_error,
+	.readable = unix_readable,
+	.getsockopt = unix_getsockopt,
+};

@@ -46,9 +46,7 @@
 #include <ir0/pseudo_fs.h>
 #include <ir0/fd_types.h>
 #include <ir0/files_struct.h>
-#include <ir0/sock_stream.h>
-#include <ir0/sock_udp.h>
-#include <ir0/sock_icmp.h>
+#include <ir0/sock_proc.h>
 
 #define PROC_BUFFER_SIZE           4096
 #define PROC_LINE_MAX_LEN          256

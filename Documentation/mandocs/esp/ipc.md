@@ -7,23 +7,22 @@
 | Estado | stable |
 | Depende de | process, syscalls, scheduler |
 | Página man | IR0-ipc (sección 7) |
-| Fuentes principales | `includes/ir0/pipe.c`, `fs/io_sys.c`, `fs/devfs.c` |
+| Fuentes principales | `fs/pipe.c`, `net/sock_unix.c`, `ipc/sysv_shm.c` |
 
 ## 1. Visión general
 
-IR0 ofrece tres familias IPC en bring-up: **canales de mensajes en kernel** vía
-stream **AF_UNIX** (`socket` / `socketpair` / `bind` / `connect` / `send`/`recv`)
-en `net/sock_stream.c` + `socket_syscalls.c`. Las tuberías siguen siendo el
-path POSIX principal para redirección de shell. El IPC por canales es
-experimental con limitaciones de wake documentadas abajo.
+IR0 tiene **tuberías** en memoria (`pipe` / `pipe2`), sockets **AF_UNIX** de
+flujo y de datagramas con paso de descriptores, y memoria compartida SysV. Las
+llamadas, sus errores y sus límites son los de Linux.
 
 ## 2. Arquitectura interna
 
 | Mecanismo | Archivo | API |
 |-----------|---------|-----|
-| Tuberías | `includes/ir0/pipe.c` | `pipe_create`, `pipe_read/write`, refcounts |
-| AF_UNIX stream | `net/sock_stream.c`, `socket_syscalls.c` | socket/socketpair/bind/connect/send/recv |
-| Syscalls | `io_syscalls.c` / `socket_syscalls.c` | `sys_pipe`, `sys_pipe2`, familia socket |
+| Tuberías | `fs/pipe.c` | `pipe_create`, `pipe_read/write`, refcounts |
+| AF_UNIX stream y datagrama | `net/sock_unix.c`, `net/socket_sys.c` | socket/socketpair/bind/connect/send/recv, `SCM_RIGHTS`, `SO_PEERCRED` |
+| Memoria compartida SysV | `ipc/sysv_shm.c` | shmget/shmat/shmdt/shmctl |
+| Syscalls | `fs/io_sys.c` / `net/socket_sys.c` | `sys_pipe`, `sys_pipe2`, familia socket |
 
 
 ## 3. Flujo de datos
@@ -57,7 +56,7 @@ Mapa ASCII:
 ## 5. Límites del subsistema
 
 - Las tuberías son objetos fd, no un nodo VFS real `/dev/pipe` (solo cadena de path).
-- Sin syscalls SysV shm/msg/sem.
+- Sin syscalls SysV msg/sem.
 
 ## 6. Relación con otros subsistemas
 
@@ -93,6 +92,7 @@ Mapa ASCII:
 
 ## 10. Roadmap futuro
 
-- AF_UNIX: profundizar credenciales/`SCM_RIGHTS`; datagram aún ausente.
+- AF_UNIX: `SOCK_SEQPACKET`, `SO_PASSCRED` y un recolector para sockets que solo se
+  referencian entre sí en vuelo (Linux `net/unix/garbage.c`).
 
 Ver también: `IR0-process`, `IR0-syscalls`, `IR0-net`.

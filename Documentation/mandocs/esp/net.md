@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | drivers, interrupts, syscalls |
 | Página man | IR0-net (sección 7) |
-| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp}.c`, `net/sock_stream.c`, `drivers/net/rtl8139.c` |
+| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp}.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Visión general
 
@@ -16,7 +16,7 @@ wire) sobre drivers de NIC que se conectan a una única API de clase de
 dispositivo, `<ir0/netdevice.h>` (RTL8139 y virtio-net en x86-64, BCM2711
 GENET en arm64). Los programas la
 configuran con los ioctl de socket de Linux, y `/proc/net` la muestra. Además, **AF_INET `SOCK_STREAM`** está cableado vía
-`net/sock_stream.c` a un camino mínimo **TCP wire** en `net/tcp.c`
+`net/sock_tcp.c` a un camino mínimo **TCP wire** en `net/tcp.c`
 (`tcp_wire_connect` / listen / accept / send / recv / close).
 
 No es una pila TCP / Internet completa. Hay caminos de laboratorio con
@@ -36,7 +36,10 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | ICMP | `net/icmp.c` | Echo reply y errores; el resto va a los sockets raw |
 | UDP | `net/udp.c` | Handlers de puerto para DHCP y sockets |
 | TCP wire | `net/tcp.c` | Handshake SYN/ACK, payload, teardown FIN/ACK, listeners inbound |
-| Stream sockets | `net/sock_stream.c` | AF_INET SOCK_STREAM → `tcp_wire_*` |
+| Llamadas de socket | `net/socket_sys.c` | Las syscalls y el archivo de un socket: memoria de usuario, espera, opciones, SIGPIPE |
+| Familias | `net/sock_inet.c`, `net/sock_unix.c` | Qué crea `socket(2)` para un tipo y protocolo |
+| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | Un `struct proto_ops` cada uno (`net/sock.h`); TCP usa `tcp_wire_*` |
+| Descriptores en vuelo | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, unidos a los bytes con los que llegaron |
 | DHCP | `net/dhcp.c` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
 | Drivers de NIC | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Probe del hardware, anillos TX/RX, `net_device_ops` |
 | Tabla de drivers | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` recorre las entradas `struct net_driver` configuradas |
@@ -96,7 +99,7 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 
 ```text
   sendto() en un socket SOCK_RAW IPPROTO_ICMP
-       → sock_icmp
+       → net/sock_raw.c (CAP_NET_RAW)
        → ip_send → arp_resolve → net_send (Ethernet hdr)
        → dev->netdev_ops->ndo_start_xmit
 ```
@@ -105,7 +108,7 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 
 ```text
   socket/connect/send/recv/close
-       → sock_stream_* → tcp_wire_connect / send / recv / close
+       → net/sock_tcp.c → tcp_wire_connect / send / recv / close
        → IP/Ethernet → ndo_start_xmit
   Peer FIN → inbound.peer_fin → tcp_wire_recv retorna 0 (EOF)
   RX vacío sin FIN → -EAGAIN
@@ -133,7 +136,7 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 ASCII:
 
 ```text
-  app ──► sock_stream / sock_icmp ─► TCP/ICMP/UDP ──► IP ──► ARP ──► net_send
+  app ──► socket_sys ──► proto_ops ─► TCP/ICMP/UDP ──► IP ──► ARP ──► net_send
                                                                     │
   IRQ / poll NIC ◄──────────────────────────────── ndo_start_xmit ◄┘
        │
@@ -146,7 +149,9 @@ ASCII:
   portadora y cuentan en `dev->stats`; el núcleo es dueño de la lista de
   dispositivos, de `IFF_UP`/`IFF_RUNNING` y de las respuestas a las ops ausentes.
 - Los protocolos registran handlers; `netif_rx` demultiplexa.
-- `sock_stream` posee estado listen/accept/connect; `tcp_wire_*` los segmentos.
+- `net/socket_sys.c` copia memoria de usuario y duerme; una op de `struct proto_ops` nunca
+  espera su evento, responde `-EAGAIN`. `sock_tcp.c` posee el estado listen/accept/connect;
+  `tcp_wire_*` los segmentos.
 - Userspace BusyBox (`ping`, `ifconfig`, `route`, `netstat`) usa solo syscalls.
 
 ### Agregar una NIC
@@ -169,7 +174,7 @@ ASCII:
 
 - `net/` usa `includes/ir0/*`; sin `#include <drivers/...>` directo desde árboles portables.
 - TCP wire es un camino de **laboratorio** para smokes y AF_INET STREAM — no
-  paridad BSD. AF_UNIX stream comparte `sock_stream` (ver `IR0-ipc`).
+  paridad BSD. AF_UNIX es `net/sock_unix.c` (ver `IR0-ipc`).
 - Listas device/protocol asumen registro antes de habilitar IRQs (sin locks).
 
 ## 6. Relaciones con otros subsistemas
@@ -178,7 +183,7 @@ ASCII:
 |--------|-------------|
 | Drivers | `net_stack_probe_drivers()` (etapa NETWORK del bootstrap) recorre la tabla de drivers |
 | Interrupts | Las NIC piden su línea con `irq_request()`; el ISR x86 llama a `net_stack_handle_irq()`, que las despacha y hace poll de los dispositivos sin IRQ |
-| Syscalls | socket/bind/listen/accept/connect/send/recv → sock_stream |
+| Syscalls | socket/bind/listen/accept/connect/send/recv → `net/socket_sys.c`, sin el big kernel lock |
 | procfs | `/proc/netinfo`, `/proc/net/dev` |
 | ISD | applets BusyBox / smokes de red |
 
@@ -186,8 +191,8 @@ ASCII:
 
 ```text
   ┌──────────────┐     ┌──────────┐     ┌─────────┐
-  │ sock_stream  │────►│ TCP wire │────►│ netdev  │
-  │ sock_icmp    │     │ IP/ICMP  │     │ ops/NIC │
+  │ socket_sys   │────►│ TCP wire │────►│ netdev  │
+  │ proto_ops    │     │ IP/ICMP  │     │ ops/NIC │
   │ userspace    │     │ ARP/UDP  │     └─────────┘
   └──────────────┘     └──────────┘
          │                  ▲

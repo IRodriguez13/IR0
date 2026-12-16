@@ -172,7 +172,12 @@ static void udp_receive_handler(struct net_device *dev, const void *data, size_t
     klog_info_fmt("UDP", "Received UDP packet: src=" IP4_FMT ":%d, dest=%d, len=%d",
                   IP4_ARGS(ntohl(src_ip)), (int)src_port, (int)dest_port, (int)packet_len);
     
-    /* Look up handler for destination port */
+    if (udp_sock_deliver(src_ip, src_port, dest_port,
+                         (const uint8_t *)data + sizeof(struct udp_header),
+                         packet_len - sizeof(struct udp_header)))
+        return;
+
+    /* No socket has the port: the kernel's own clients (DHCP). */
     struct udp_port_handler *handler = NULL;
     void (*handler_fn)(struct net_device *, ip4_addr_t, uint16_t, const void *, size_t, void *) = NULL;
     void *handler_priv = NULL;
@@ -312,28 +317,6 @@ void udp_register_handler(uint16_t port, void (*handler)(struct net_device *dev,
     udp_handlers = new_handler;
     ir0_spin_unlock_irqrestore(&udp_lock, irq_flags);
     klog_info_fmt("UDP", "Registered handler for UDP port %d", (int)port);
-}
-
-void udp_unregister_handler(uint16_t port)
-{
-    struct udp_port_handler **pp;
-    uint64_t irq_flags = ir0_spin_lock_irqsave(&udp_lock);
-
-    for (pp = &udp_handlers; *pp; pp = &(*pp)->next)
-    {
-        if ((*pp)->port == port)
-        {
-            struct udp_port_handler *dead = *pp;
-
-            *pp = dead->next;
-            kfree(dead);
-            ir0_spin_unlock_irqrestore(&udp_lock, irq_flags);
-            klog_info_fmt("UDP", "Unregistered handler for port %d", (int)port);
-            return;
-        }
-    }
-
-    ir0_spin_unlock_irqrestore(&udp_lock, irq_flags);
 }
 
 /**

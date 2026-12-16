@@ -37,15 +37,23 @@
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
 #define SO_BINDTODEVICE 25
+#define SO_PEERCRED 17
+#define SO_PROTOCOL 38
+#define SO_DOMAIN   39
 #define SCM_RIGHTS  1
+#define SCM_CREDENTIALS 2
 
 #define IPPROTO_IP  0
 #define IP_TTL      2
 #define IP_MULTICAST_IF 32
 
 #define MSG_PEEK     0x2
+#define MSG_CTRUNC   0x8
 #define MSG_TRUNC    0x20
 #define MSG_DONTWAIT 0x40
+#define MSG_WAITALL  0x100
+#define MSG_NOSIGNAL 0x4000
+#define MSG_CMSG_CLOEXEC 0x40000000
 
 #define SHUT_RD   0
 #define SHUT_WR   1
@@ -69,6 +77,14 @@ struct sockaddr_un
 {
 	uint16_t sun_family;
 	char sun_path[108];
+};
+
+/* SO_PEERCRED and SCM_CREDENTIALS. */
+struct ucred
+{
+	int32_t pid;
+	uint32_t uid;
+	uint32_t gid;
 };
 
 struct msghdr

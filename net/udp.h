@@ -33,7 +33,12 @@ int udp_send(struct net_device *dev, ip4_addr_t dest_ip, uint16_t src_port,
 void udp_register_handler(uint16_t port, void (*handler)(struct net_device *dev, ip4_addr_t src_ip,
                                                           uint16_t src_port, const void *data, size_t len,
                                                           void *priv), void *priv);
-void udp_unregister_handler(uint16_t port);
+/*
+ * A datagram for the sockets bound to @dest_port. Addresses in network order.
+ * Returns whether one has that port. Called from the receive interrupt too.
+ */
+int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
+                     const void *data, size_t len);
 
 /* UDP Checksum Calculation */
 uint16_t udp_checksum(const void *data, size_t len, ip4_addr_t src_ip, ip4_addr_t dest_ip);

@@ -18,6 +18,7 @@
 #include "../../drivers/storage/partition.h"
 #include "../../fs/devfs_internal.h"
 #include "../../fs/tmpfs/tmpfs.h"
+#include "../../net/ip.h"
 #include <config.h>
 #include <linux/fs.h>
 #include <ir0/acpi_pm.h>
@@ -312,6 +313,37 @@ static const struct net_device_ops ktest_netdev_ops = {
 	.ndo_start_xmit = ktest_netdev_xmit,
 };
 #endif
+
+/*
+ * The route with the longest prefix, in whichever order they came. The
+ * addresses are of 198.18.0.0/15, which is for tests (RFC 2544).
+ */
+void ktest_ip_route_longest_prefix(void)
+{
+	KTEST_BEGIN("ip_route_longest_prefix");
+#if CONFIG_ENABLE_NETWORKING
+	const ip4_addr_t wide = htonl(0xC6120000U);   /* 198.18.0.0/15 */
+	const ip4_addr_t narrow = htonl(0xC6120500U); /* 198.18.5.0/24 */
+	const ip4_addr_t mask15 = htonl(0xFFFE0000U);
+	const ip4_addr_t mask24 = htonl(0xFFFFFF00U);
+	const ip4_addr_t gw = htonl(0x0A000201U);
+	const ip4_addr_t in_both = htonl(0xC6120507U);
+	const ip4_addr_t in_wide = htonl(0xC6120607U);
+
+	KASSERT_EQ(ip_route_add(narrow, mask24, 0), 0);
+	KASSERT_EQ(ip_route_add(wide, mask15, gw), 0);
+	KASSERT_EQ(ip_next_hop(in_both), in_both);
+	KASSERT_EQ(ip_next_hop(in_wide), gw);
+	KASSERT_EQ(ip_route_del(narrow, mask24), 0);
+	KASSERT_EQ(ip_next_hop(in_both), gw);
+	KASSERT_EQ(ip_route_add(narrow, mask24, 0), 0);
+	KASSERT_EQ(ip_next_hop(in_both), in_both);
+	KASSERT_EQ(ip_route_del(narrow, mask24), 0);
+	KASSERT_EQ(ip_route_del(wide, mask15), 0);
+	KASSERT_EQ(ip_route_del(wide, mask15), -ESRCH);
+#endif
+	KTEST_END();
+}
 
 void ktest_proc_netinfo_contract(void)
 {

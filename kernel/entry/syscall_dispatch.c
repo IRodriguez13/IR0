@@ -584,9 +584,12 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
 {
   switch (id)
   {
+  case IR0_SYSCALL_ACCEPT:
+  case IR0_SYSCALL_ACCEPT4:
   case IR0_SYSCALL_ACCESS:
   case IR0_SYSCALL_ALARM:
   case IR0_SYSCALL_ARCH_PRCTL:
+  case IR0_SYSCALL_BIND:
   case IR0_SYSCALL_BRK:
   case IR0_SYSCALL_CAPGET:
   case IR0_SYSCALL_CAPSET:
@@ -601,6 +604,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_CLOCK_SETTIME:
   case IR0_SYSCALL_CLONE:
   case IR0_SYSCALL_CLOSE:
+  case IR0_SYSCALL_CONNECT:
   case IR0_SYSCALL_DUP:
   case IR0_SYSCALL_DUP2:
   case IR0_SYSCALL_DUP3:
@@ -610,10 +614,10 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_EPOLL_PWAIT:
   case IR0_SYSCALL_EPOLL_WAIT:
   case IR0_SYSCALL_EVENTFD2:
-  case IR0_SYSCALL_EXIT:
-  case IR0_SYSCALL_EXIT_GROUP:
   case IR0_SYSCALL_EXECVE:
   case IR0_SYSCALL_EXECVEAT:
+  case IR0_SYSCALL_EXIT:
+  case IR0_SYSCALL_EXIT_GROUP:
   case IR0_SYSCALL_FACCESSAT:
   case IR0_SYSCALL_FACCESSAT2:
   case IR0_SYSCALL_FCHDIR:
@@ -640,6 +644,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_GETGID:
   case IR0_SYSCALL_GETGROUPS:
   case IR0_SYSCALL_GETITIMER:
+  case IR0_SYSCALL_GETPEERNAME:
   case IR0_SYSCALL_GETPGID:
   case IR0_SYSCALL_GETPID:
   case IR0_SYSCALL_GETPPID:
@@ -650,6 +655,8 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_GETRLIMIT:
   case IR0_SYSCALL_GETRUSAGE:
   case IR0_SYSCALL_GETSID:
+  case IR0_SYSCALL_GETSOCKNAME:
+  case IR0_SYSCALL_GETSOCKOPT:
   case IR0_SYSCALL_GETTID:
   case IR0_SYSCALL_GETTIMEOFDAY:
   case IR0_SYSCALL_GETUID:
@@ -658,6 +665,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_KILL:
   case IR0_SYSCALL_LINK:
   case IR0_SYSCALL_LINKAT:
+  case IR0_SYSCALL_LISTEN:
   case IR0_SYSCALL_LSEEK:
   case IR0_SYSCALL_LSTAT:
   case IR0_SYSCALL_MADVISE:
@@ -690,6 +698,8 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_READLINK:
   case IR0_SYSCALL_READLINKAT:
   case IR0_SYSCALL_READV:
+  case IR0_SYSCALL_RECVFROM:
+  case IR0_SYSCALL_RECVMSG:
   case IR0_SYSCALL_RENAME:
   case IR0_SYSCALL_RENAMEAT:
   case IR0_SYSCALL_RMDIR:
@@ -705,6 +715,8 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_SCHED_SETAFFINITY:
   case IR0_SYSCALL_SCHED_YIELD:
   case IR0_SYSCALL_SELECT:
+  case IR0_SYSCALL_SENDMSG:
+  case IR0_SYSCALL_SENDTO:
   case IR0_SYSCALL_SETGID:
   case IR0_SYSCALL_SETGROUPS:
   case IR0_SYSCALL_SETITIMER:
@@ -715,6 +727,7 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_SETRESUID:
   case IR0_SYSCALL_SETREUID:
   case IR0_SYSCALL_SETSID:
+  case IR0_SYSCALL_SETSOCKOPT:
   case IR0_SYSCALL_SETTIMEOFDAY:
   case IR0_SYSCALL_SETUID:
   case IR0_SYSCALL_SET_ROBUST_LIST:
@@ -723,7 +736,10 @@ static int syscall_runs_unlocked(enum ir0_syscall_id id)
   case IR0_SYSCALL_SHMCTL:
   case IR0_SYSCALL_SHMDT:
   case IR0_SYSCALL_SHMGET:
+  case IR0_SYSCALL_SHUTDOWN:
   case IR0_SYSCALL_SIGALTSTACK:
+  case IR0_SYSCALL_SOCKET:
+  case IR0_SYSCALL_SOCKETPAIR:
   case IR0_SYSCALL_STAT:
   case IR0_SYSCALL_STATFS:
   case IR0_SYSCALL_STATX:

@@ -32,6 +32,8 @@
 #include <ir0/fd_types.h>
 #include <ir0/files_struct.h>
 #include <ir0/errno.h>
+
+struct scm_rights;
 #include <ir0/mm_struct.h>
 #include <ir0/refcount.h>
 #include <ir0/spinlock.h>
@@ -195,6 +197,8 @@ typedef struct process
 	 */
 	struct mm_struct *mm;
 	struct files_struct *files;
+	/* The files in flight left to close, while this task closes some. */
+	struct scm_rights **scm_dying;
 	process_state_t state; /* sched mirror — use process_set_sched_state() */
 	process_lifecycle_t lifecycle; /* ALIVE / ZOMBIE / DEAD */
 	process_mode_t mode;  /* Execution mode (kernel vs user) */

@@ -9,6 +9,7 @@
  */
 
 #include "tcp.h"
+#include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/random.h>
 #include <string.h>
@@ -114,6 +115,24 @@ void tcp_wire_listen_unregister(uint16_t port)
 			tcp_inbound_free(&tcp_wire_inbound_conns[i]);
 	}
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
+}
+
+int tcp_wire_accept_ready(uint16_t listen_port)
+{
+	uint64_t f = ir0_spin_lock_irqsave(&tcp_lock);
+	int ready = 0;
+	int i;
+
+	for (i = 0; i < TCP_WIRE_CONN_MAX; i++)
+	{
+		const struct tcp_wire_inbound *c = &tcp_wire_inbound_conns[i];
+
+		if (c->active && c->established && !c->taken &&
+		    c->local_port == listen_port)
+			ready = 1;
+	}
+	ir0_spin_unlock_irqrestore(&tcp_lock, f);
+	return ready;
 }
 
 int tcp_wire_accept_take(uint16_t listen_port, ip4_addr_t *peer_ip,
@@ -242,6 +261,7 @@ void tcp_handle_inbound(struct net_device *dev, ip4_addr_t src_ip,
 	local_seq = c->local_seq;
 	ir0_spin_unlock_irqrestore(&tcp_lock, f);
 
+	poll_wake_check();
 	if (need_ack)
 	{
 		tcp_build_header(&hdr, dest_port, src_port, local_seq, next_ack,

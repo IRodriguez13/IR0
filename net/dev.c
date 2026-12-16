@@ -17,8 +17,10 @@
 #include <ir0/errno.h>
 #include <ir0/klog.h>
 #include <ir0/kmem.h>
+#include <ir0/mutex.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
+#include "net_internal.h"
 #include <string.h>
 
 /* Private area alignment after struct net_device (Linux NETDEV_ALIGN). */
@@ -35,6 +37,18 @@
  * interrupts are enabled, so the list has no lock.
  */
 static struct net_device *devices;
+
+static DEFINE_MUTEX(rtnl_mutex);
+
+void rtnl_lock(void)
+{
+	mutex_lock(&rtnl_mutex);
+}
+
+void rtnl_unlock(void)
+{
+	mutex_unlock(&rtnl_mutex);
+}
 
 /**
  * alloc_etherdev - allocate an Ethernet device with @sizeof_priv driver bytes
