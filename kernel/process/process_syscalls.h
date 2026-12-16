@@ -94,7 +94,6 @@ int64_t sys_arch_prctl(int code, unsigned long addr);
 int64_t sys_set_tid_address(int *tidptr);
 int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 		  int *uaddr2, int val3);
-int64_t sys_getrandom(void *buf, size_t buflen, unsigned int flags);
 int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
 		      void *old_limit);
 int64_t sys_getrlimit(unsigned int resource, void *rlim);

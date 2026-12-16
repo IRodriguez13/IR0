@@ -114,6 +114,8 @@ extern void test_kernel_string_memcpy(void);
 extern void test_kernel_string_memmove(void);
 extern void test_kernel_string_memcmp(void);
 extern void test_kernel_string_copy_pad(void);
+extern void test_chacha20_vectors(void);
+extern void test_blake2s_vectors(void);
 extern void test_bcmgenet_register_contract(void);
 extern void test_dma_irq_contract(void);
 extern void test_arm64_boot_info_genet_fdt(void);
@@ -217,6 +219,8 @@ static void (*test_functions[])(void) = {
 	test_kernel_string_memmove,
 	test_kernel_string_memcmp,
 	test_kernel_string_copy_pad,
+	test_chacha20_vectors,
+	test_blake2s_vectors,
 	test_bcmgenet_register_contract,
 	test_dma_irq_contract,
 	NULL

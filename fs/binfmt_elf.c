@@ -29,6 +29,7 @@
 #include <ir0/mm_struct.h>
 #include <ir0/oops.h>
 #include <ir0/process_domains.h>
+#include <ir0/random.h>
 #include <ir0/cpu.h>
 #include <ir0/signals.h>
 #include <ir0/ktm/user_canary.h>
@@ -448,22 +449,6 @@ static uint64_t elf_compute_at_phdr(const elf64_header_t *header, const uint8_t 
     }
 
     return 0;
-}
-
-static void elf_fill_random_bytes(uint8_t *buf, size_t len)
-{
-    uint64_t tsc;
-    size_t i;
-
-    tsc = timer_read();
-    if (tsc == 0)
-        tsc = 0x5851f42d4c957f2dULL;
-
-    for (i = 0; i < len; i++)
-    {
-        tsc = tsc * 6364136223846793005ULL + 1ULL;
-        buf[i] = (uint8_t)(tsc >> 33);
-    }
 }
 
 static int elf_file_off_for_vaddr(const elf64_phdr_t *phdr, uint16_t phnum,
@@ -1263,7 +1248,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     {
         uint8_t random_seed[ELF_AT_RANDOM_BYTES];
 
-        elf_fill_random_bytes(random_seed, sizeof(random_seed));
+        get_random_bytes(random_seed, sizeof(random_seed));
         if (copy_to_user_mm(root, random_base, random_seed,
                                              sizeof(random_seed)) != 0)
         {

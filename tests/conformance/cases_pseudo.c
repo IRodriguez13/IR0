@@ -466,6 +466,113 @@ int fs_dev_canonical_numbers(void)
 	return CONF_PASS;
 }
 
+static unsigned char dev_buf[65536];
+
+/* mem(4), null(4) and full(4): whole requests, and no use of the buffer. */
+int fs_dev_memory_devices(void)
+{
+	struct stat st;
+	unsigned long i;
+	long fd;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	OK(fd, S3(SYS_openat, AT_FDCWD, "/dev/zero", O_RDWR));
+	for (i = 0; i < sizeof(dev_buf); i++)
+		dev_buf[i] = 0x5a;
+	EXPECT(S3(SYS_read, fd, dev_buf, sizeof(dev_buf)), sizeof(dev_buf));
+	for (i = 0; i < sizeof(dev_buf) && dev_buf[i] == 0; i++)
+		;
+	EXPECT(i, sizeof(dev_buf));
+	EXPECT_ERR(S3(SYS_read, fd, 8, 16), EFAULT);
+	EXPECT(S3(SYS_write, fd, dev_buf, sizeof(dev_buf)), sizeof(dev_buf));
+	EXPECT(S3(SYS_lseek, fd, 4096, SEEK_SET), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(fd, S3(SYS_openat, AT_FDCWD, "/dev/null", O_RDWR));
+	EXPECT(S3(SYS_read, fd, dev_buf, 16), 0);
+	EXPECT(S3(SYS_write, fd, dev_buf, sizeof(dev_buf)), sizeof(dev_buf));
+	EXPECT(S3(SYS_lseek, fd, 4096, SEEK_SET), 0);
+	EXPECT_ERR(S3(SYS_ioctl, fd, 0x1234, 0), ENOTTY);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(fd, S3(SYS_openat, AT_FDCWD, "/dev/full", O_RDWR));
+	EXPECT_ERR(S3(SYS_write, fd, dev_buf, 1), ENOSPC);
+	EXPECT(S3(SYS_read, fd, dev_buf, sizeof(dev_buf)), sizeof(dev_buf));
+	EXPECT(S1(SYS_close, fd), 0);
+
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/urandom", &st, 0), 0);
+	EXPECT(st.st_mode & 0777, 0666);
+	return CONF_PASS;
+}
+
+/* random(4): whole requests, no short cycle, entropy ioctls. */
+int fs_dev_random(void)
+{
+	static const char *const names[] = { "/dev/urandom", "/dev/random" };
+	unsigned long same;
+	unsigned long i;
+	int bits = 0;
+	int n;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	for (n = 0; n < 2; n++)
+	{
+		long fd;
+
+		OK(fd, S3(SYS_openat, AT_FDCWD, names[n], O_RDWR));
+		EXPECT(S3(SYS_read, fd, dev_buf, sizeof(dev_buf)),
+		       sizeof(dev_buf));
+		/*
+		 * The low byte of a power-of-two congruential generator
+		 * comes back every 256 bytes; of random data, 1 in 256 does.
+		 */
+		same = 0;
+		for (i = 0; i + 256 < sizeof(dev_buf); i++)
+			same += dev_buf[i] == dev_buf[i + 256];
+		CHECK(same > 128 && same < 512);
+		EXPECT(S3(SYS_write, fd, dev_buf, 100), 100);
+		EXPECT_ERR(S3(SYS_read, fd, 8, 16), EFAULT);
+		EXPECT(S3(SYS_ioctl, fd, 0x80045200UL, &bits), 0);
+		EXPECT(bits, 256);
+		EXPECT_ERR(S3(SYS_ioctl, fd, 0x80045200UL, 8), EFAULT);
+		EXPECT(S1(SYS_close, fd), 0);
+	}
+	return CONF_PASS;
+}
+
+/* /dev/ipc took user pointers without a check, on a node of mode 0666. */
+int fs_dev_only_linux_devices(void)
+{
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	EXPECT_ERR(S3(SYS_openat, AT_FDCWD, "/dev/ipc", O_RDWR), ENOENT);
+	return CONF_PASS;
+}
+
+/* getrandom(2): flags, faults, and no value twice. */
+int proc_getrandom(void)
+{
+	unsigned long word[64];
+	unsigned long i;
+	unsigned long j;
+
+	EXPECT_ERR(S3(SYS_getrandom, word, 8, 0x8), EINVAL);
+	EXPECT_ERR(S3(SYS_getrandom, word, 8, 0x2 | 0x4), EINVAL);
+	EXPECT_ERR(S3(SYS_getrandom, 8, 8, 0), EFAULT);
+	EXPECT(S3(SYS_getrandom, word, 0, 0), 0);
+	EXPECT(S3(SYS_getrandom, dev_buf, sizeof(dev_buf), 0x1),
+	       sizeof(dev_buf));
+	for (i = 0; i < 64; i++)
+	{
+		EXPECT(S3(SYS_getrandom, &word[i], sizeof(word[i]), i % 3), 8);
+		for (j = 0; j < i; j++)
+			CHECK(word[i] != word[j]);
+	}
+	return CONF_PASS;
+}
+
 /* tmpfs keeps the three times of inode(7). */
 int fs_tmpfs_times(void)
 {

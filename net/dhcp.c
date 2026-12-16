@@ -19,6 +19,7 @@
 #include "net_internal.h"
 #include <ir0/ktm/klog.h>
 #include <ir0/clock.h>
+#include <ir0/random.h>
 #include <string.h>
 #include <ir0/spinlock.h>
 #include <ir0/netdevice.h>
@@ -561,7 +562,7 @@ int dhcp_init(void)
      */
     for (int attempt = 0; attempt < DHCP_MAX_HANDSHAKE_TRIES; attempt++)
     {
-        uint32_t xid = (uint32_t)clock_get_tick_count() ^ (uint32_t)((attempt + 1) * 0x12345u);
+        uint32_t xid = get_random_u32();
         dhcp_state_reset_for_xid(xid);
 
         if (dhcp_send_message(dev, xid, DHCP_MSG_DISCOVER, 0, 0) != 0)

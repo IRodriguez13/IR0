@@ -12,6 +12,7 @@
 #include <ir0/irq.h>
 #include <ir0/percpu.h>
 #include <ir0/cpu.h>
+#include <ir0/random.h>
 #include <string.h>
 
 static ir0_irq_fn g_fn[IR0_NR_IRQS];
@@ -43,6 +44,7 @@ int irq_dispatch(uint32_t irq)
 		return -ENOENT;
 	g_count[cpu_id()][irq]++;
 	g_fn[irq](irq, g_data[irq]);
+	add_interrupt_randomness(irq);
 	return 0;
 }
 

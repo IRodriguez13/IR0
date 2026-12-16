@@ -9,8 +9,8 @@
  */
 
 #include "tcp.h"
-#include <ir0/clock.h>
 #include <ir0/process.h>
+#include <ir0/random.h>
 #include <string.h>
 #include "tcp_internal.h"
 
@@ -190,7 +190,7 @@ void tcp_handle_listen_syn(struct net_device *dev, ip4_addr_t src_ip,
 		ir0_spin_unlock_irqrestore(&tcp_lock, f);
 		return;
 	}
-	isn = (uint32_t)(clock_get_uptime_milliseconds() * 2654435761u) | 1u;
+	isn = get_random_u32() | 1u;
 	c->local_port = dest_port;
 	c->peer_ip = src_ip;
 	c->peer_port = src_port;

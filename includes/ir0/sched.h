@@ -45,6 +45,11 @@ void resched_curr(void);
  * schedule().
  */
 int sched_take_resched(void);
+/*
+ * Let another task run if this one was asked to: for long loops in a system
+ * call, with no spinlock held. Returns 1 if it did.
+ */
+int cond_resched(void);
 
 /*
  * Sleeping and waking (Linux kernel/sched/core.c). A sleeper publishes

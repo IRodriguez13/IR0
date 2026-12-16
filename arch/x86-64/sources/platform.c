@@ -28,6 +28,12 @@
 #include <string.h>
 #include <asm/io.h>
 
+/* CPUID.7.0:EBX and CPUID.1:ECX (Intel SDM volume 2A). */
+#define CPUID_7_EBX_RDSEED (1U << 18)
+#define CPUID_1_ECX_RDRAND (1U << 30)
+/* Intel's advice: a working RDRAND does not fail ten times in a row. */
+#define RDRAND_RETRIES 10
+
 #if defined(__MINGW32__) || defined(__MINGW64__) || defined(_WIN32)
 #define MINGW_BUILD 1
 #else
@@ -57,6 +63,38 @@ static inline void cpuid_count(uint32_t leaf, uint32_t subleaf,
                     : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
                     : "a"(leaf), "c"(subleaf));
     #endif
+}
+
+int cpu_random_seed(uint64_t *word)
+{
+	uint32_t eax, ebx, ecx, edx;
+	uint32_t max_leaf;
+	uint8_t ok;
+	int i;
+
+	cpuid_count(0, 0, &max_leaf, &ebx, &ecx, &edx);
+	if (max_leaf >= 7)
+	{
+		cpuid_count(7, 0, &eax, &ebx, &ecx, &edx);
+		if (ebx & CPUID_7_EBX_RDSEED)
+		{
+			__asm__ volatile("rdseed %0; setc %1"
+					 : "=r"(*word), "=qm"(ok) : : "cc");
+			if (ok)
+				return 1;
+		}
+	}
+	cpuid_count(1, 0, &eax, &ebx, &ecx, &edx);
+	if (!(ecx & CPUID_1_ECX_RDRAND))
+		return 0;
+	for (i = 0; i < RDRAND_RETRIES; i++)
+	{
+		__asm__ volatile("rdrand %0; setc %1"
+				 : "=r"(*word), "=qm"(ok) : : "cc");
+		if (ok)
+			return 1;
+	}
+	return 0;
 }
 
 /**

@@ -28,6 +28,9 @@
 #define ARM64_SMCCC_KVM_UID_2 0x564bcaa9u
 #define ARM64_SMCCC_KVM_UID_3 0x743a004du
 
+/* ID_AA64ISAR0_EL1.RNDR, the top field (Arm ARM D19.2.61). */
+#define ID_AA64ISAR0_RNDR_SHIFT 60
+
 uint32_t get_cpu_id(void)
 {
 	return 0;
@@ -324,6 +327,20 @@ uint64_t cpuinfo_store_cpu(void)
 	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(c->isar0));
 	c->valid = 1;
 	return c->mpidr & 0xff00ffffffUL;
+}
+
+int cpu_random_seed(uint64_t *word)
+{
+	uint64_t isar0;
+	uint64_t failed;
+
+	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+	if (isar0 >> ID_AA64ISAR0_RNDR_SHIFT == 0)
+		return 0;
+	/* RNDRRS, reseeded for this read; Z says that it had nothing. */
+	__asm__ volatile("mrs %0, s3_3_c2_c4_1\n\tcset %1, eq"
+			 : "=r"(*word), "=r"(failed) : : "cc");
+	return !failed;
 }
 
 int show_cpuinfo(unsigned int cpu, char *buf, size_t count)

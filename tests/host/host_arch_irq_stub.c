@@ -76,3 +76,8 @@ struct ir0_cpu_local *cpu_local(void)
 void lock_kernel(void)
 {
 }
+
+void add_interrupt_randomness(uint32_t irq)
+{
+	(void)irq;
+}

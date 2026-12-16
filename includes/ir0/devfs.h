@@ -50,14 +50,10 @@ typedef struct {
     int64_t (*close)(devfs_entry_t *entry);
     int (*can_read)(devfs_entry_t *entry, pid_t pid);
     int (*can_write)(devfs_entry_t *entry, pid_t pid);
-    /* DEVFS_MMAP_* feature flags: what mmap(2) of the node maps. */
-    unsigned int mmap_caps;
 } devfs_ops_t;
 
-/* mmap(2) of the node is an anonymous mapping (Linux mmap_zero()). */
-#define DEVFS_MMAP_ANON 0x1u
-
 struct devfs_node;
+struct file_operations;
 
 /*
  * Per-open file operations (Linux struct file_operations with
@@ -82,6 +78,8 @@ typedef struct devfs_node
 	devfs_entry_t entry;
 	const devfs_ops_t *ops;
 	const struct devfs_file_ops *fops;
+	/* The driver's own operations: the open file uses them directly. */
+	const struct file_operations *file_ops;
 	uint64_t ref_count;
 } devfs_node_t;
 
@@ -171,5 +169,3 @@ struct audio_format {
 /* Framebuffer uapi (FBIO*, fb_var/fix_screeninfo): <ir0/fb.h>. */
 #include <ir0/fb.h>
 
-/* Mount /dev on first use (fs/io_sys.c). */
-void ensure_devfs_init(void);

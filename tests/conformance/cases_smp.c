@@ -1150,6 +1150,50 @@ int smp_proc_readers(void)
 }
 
 /*
+ * Every thread draws numbers of 64 bits: the generator never gives the same
+ * one to two callers, nor twice to one.
+ */
+#define DRAW_WORDS 8
+#define DRAW_SLOTS 16384
+
+static unsigned long drawn[DRAW_SLOTS];
+
+static int draw_round(int worker, int round)
+{
+	unsigned long word[DRAW_WORDS];
+	int i;
+
+	(void)worker;
+	(void)round;
+	if (S3(SYS_getrandom, word, sizeof(word), 0) != sizeof(word))
+		return 20;
+	for (i = 0; i < DRAW_WORDS; i++)
+	{
+		unsigned long at = word[i] % DRAW_SLOTS;
+
+		for (;;)
+		{
+			unsigned long seen = 0;
+
+			if (__atomic_compare_exchange_n(&drawn[at], &seen,
+							word[i], 0,
+							__ATOMIC_ACQ_REL,
+							__ATOMIC_ACQUIRE))
+				break;
+			if (seen == word[i])
+				return 21;
+			at = (at + 1) % DRAW_SLOTS;
+		}
+	}
+	return 0;
+}
+
+int smp_getrandom_never_repeats(void)
+{
+	return storm_run(draw_round);
+}
+
+/*
  * Some threads map a file and others read what /proc shows of that same
  * address space. The mapping reads the file, the report reads the mappings:
  * neither may wait for the other.

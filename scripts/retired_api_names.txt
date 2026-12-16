@@ -462,3 +462,6 @@ ipc_channel_read (nothing)
 ipc_channel_write (nothing)
 ipc_purge_waiters_for_process (nothing)
 wait_queue_wake_all wake_up()
+# One generator, drivers/char/random.c; devices that bring their own file_operations.
+elf_fill_random_bytes get_random_bytes()
+ensure_devfs_init (nothing, devtmpfs_mount() registers them)

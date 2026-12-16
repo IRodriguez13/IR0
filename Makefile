@@ -668,6 +668,10 @@ MEMORY_OBJS = \
 
 LIB_OBJS = \
     drivers/char/vga.o \
+    drivers/char/mem.o \
+    drivers/char/random.o \
+    lib/crypto/blake2s.o \
+    lib/crypto/chacha20.o \
     kernel/boot/boot_log_hostshare.o \
     kernel/panic/oops.o \
     kernel/panic/problems.o \

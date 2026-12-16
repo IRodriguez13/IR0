@@ -659,3 +659,11 @@ int sched_take_resched(void)
 	rq_unlock(rq, flags);
 	return take;
 }
+
+int cond_resched(void)
+{
+	if (!sched_take_resched())
+		return 0;
+	schedule();
+	return 1;
+}

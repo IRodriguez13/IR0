@@ -76,4 +76,11 @@ void set_cpu_online(unsigned int cpu);
 
 uint64_t timer_read(void);
 
+/*
+ * A word from the CPU's random number instruction (Linux
+ * arch_get_random_seed_longs()): 1, or 0 when there is none or it has
+ * nothing to give now.
+ */
+int cpu_random_seed(uint64_t *word);
+
 

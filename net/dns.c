@@ -26,6 +26,7 @@
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/clock.h>
+#include <ir0/random.h>
 #include <stdbool.h>
 #include <string.h>
 #include <ir0/spinlock.h>
@@ -68,7 +69,6 @@ struct dns_query_state {
 };
 
 static struct dns_query_state *pending_queries = NULL;
-static uint16_t dns_query_id_counter = 1;
 static struct net_device *dns_net_dev = NULL;
 static uint16_t dns_client_port = 5353;  /* Ephemeral port for DNS queries */
 static bool dns_handler_registered = false;
@@ -392,12 +392,8 @@ ip4_addr_t dns_resolve(const char *domain_name, ip4_addr_t dns_server_ip)
     
     /* DNS Header */
     struct dns_header *header = (struct dns_header *)query_buf;
-    uint16_t query_id;
-    {
-        uint64_t flags = ir0_spin_lock_irqsave(&dns_lock);
-        query_id = dns_query_id_counter++;
-        ir0_spin_unlock_irqrestore(&dns_lock, flags);
-    }
+    /* Not guessable: the reply is matched by this number alone. */
+    uint16_t query_id = (uint16_t)get_random_u32();
     header->id = htons(query_id);
     header->flags = htons(DNS_FLAG_RD);  /* Recursion Desired */
     header->qdcount = htons(1);          /* One question */

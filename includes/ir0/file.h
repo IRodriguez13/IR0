@@ -47,14 +47,15 @@ enum file_type
 /*
  * What a class of open file does (Linux struct file_operations). The buffers
  * are user pointers. A missing read or write is EINVAL, a missing ioctl
- * ENOTTY, a missing llseek ESPIPE; a class without poll is always ready. release() runs once, with the last reference, and may
- * sleep. flush() runs at every close of a descriptor: @files is the table
- * that lost it.
+ * ENOTTY, a missing llseek ESPIPE; a class without poll is always ready.
+ * release() runs once, with the last reference, and may sleep. flush() runs
+ * at every close of a descriptor: @files is the table that lost it.
  */
 struct file_operations
 {
 	enum file_type type;
 	bool unlocked; /* its state has locks of its own: no big lock */
+	bool mmap_anon; /* mmap(2) is anonymous memory (Linux mmap_zero()) */
 	const char *name;
 	int64_t (*read)(struct file *f, void *buf, size_t count);
 	int64_t (*write)(struct file *f, const void *buf, size_t count);

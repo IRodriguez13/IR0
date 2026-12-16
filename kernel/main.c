@@ -19,6 +19,7 @@
 #include <ir0/driver.h>
 #include <ir0/kernel.h>
 #include <ir0/percpu.h>
+#include <ir0/random.h>
 #include <ir0/smp.h>
 #include <kernel/boot/boot_init.h>
 
@@ -55,6 +56,7 @@ void kmain(uintptr_t firmware_handle)
 	/* Drivers, the clock that dates new files, the root filesystem. */
 	boot_drivers_init();
 	boot_clock_init();
+	random_init();
 	boot_rootfs_init();
 
 	/* Processes, IPC, scheduler, system calls. */

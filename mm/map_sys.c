@@ -446,13 +446,9 @@ int mm_msync(void *addr, size_t len, int flags)
 static int mm_mmap_dev_anon(const struct file *file, int prot, int flags,
 			    unsigned int *vm_flags)
 {
-	devfs_node_t *node;
 	int acc;
 
-	if (!file_is(file, FILE_DEVFS))
-		return 0;
-	node = file->dev_node;
-	if (!node || !node->ops || !(node->ops->mmap_caps & DEVFS_MMAP_ANON))
+	if (!file || !file->op->mmap_anon)
 		return 0;
 	acc = file->flags & IR0_O_ACCMODE;
 	if (acc == IR0_O_WRONLY)

@@ -22,7 +22,6 @@ static int scenario_input_events0_run(ktm_context_t *ctx)
 	(void)ctx;
 	KTM_REQUIRE(ktm_snapshot_take(&before) == 0);
 
-	ensure_devfs_init();
 	node = devfs_find_node("/dev/events0");
 	KTM_REQUIRE(node != NULL);
 

@@ -1265,48 +1265,7 @@ int64_t sys_set_tid_address(int *tidptr)
   process_get_current()->set_tid_ptr = tidptr;
   return (int64_t)process_get_current()->task.pid;
 }
-/*
- * sys_getrandom - Non-cryptographic entropy (getrandom(2) subset).
- */
-int64_t sys_getrandom(void *buf, size_t buflen, unsigned int flags)
-{
-  uint64_t seed;
 
-  (void)flags;
-
-  if (!process_get_current() || !buf)
-    return -EFAULT;
-
-  if (buflen == 0)
-    return 0;
-
-  seed = clock_get_uptime_milliseconds() ^
-         ((uint64_t)process_get_current()->task.pid << 32);
-
-  {
-    uint8_t kchunk[256];
-    size_t done = 0;
-
-    while (done < buflen)
-    {
-      size_t chunk = buflen - done;
-      size_t j;
-
-      if (chunk > sizeof(kchunk))
-        chunk = sizeof(kchunk);
-      for (j = 0; j < chunk; j++)
-      {
-        seed = seed * 6364136223846793005ULL + 1;
-        kchunk[j] = (uint8_t)(seed >> 33);
-      }
-      if (copy_to_user((uint8_t *)buf + done, kchunk, chunk) != 0)
-        return -EFAULT;
-      done += chunk;
-    }
-  }
-
-  return (int64_t)buflen;
-}
 int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
                       void *old_limit)
 {

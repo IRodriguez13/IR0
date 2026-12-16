@@ -27,6 +27,7 @@
 #include <ir0/syscall_table.h>
 #include <ir0/elf_loader.h>
 #include <ir0/kexec.h>
+#include <ir0/random.h>
 #include <ir0/sched.h>
 #include <ir0/abi/mmap_contract.h>
 #include <ir0/cpu.h>

@@ -18,6 +18,7 @@
 #include <ir0/clock_wait.h>
 #include <ir0/process.h>
 #include <ir0/poll.h>
+#include <ir0/random.h>
 #include <string.h>
 #include "tcp_internal.h"
 #include <ir0/netdevice.h>
@@ -207,7 +208,7 @@ int tcp_wire_connect_start(ip4_addr_t peer_ip, uint16_t peer_port,
 		return -ENETUNREACH;
 
 	lport = tcp_pick_ephemeral();
-	isn = (uint32_t)(clock_get_uptime_milliseconds() * 2654435761u) | 1u;
+	isn = get_random_u32() | 1u;
 	tcp_pending_set(peer_ip, peer_port, lport, isn);
 
 	tcp_build_header(&hdr, lport, peer_port, isn, 0, TCP_FLAG_SYN);

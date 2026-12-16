@@ -58,6 +58,22 @@ int copy_to_user(void *dst, const void *src, size_t n)
 	return copy_to_user_mm(process_pgd(current), (uintptr_t)dst, src, n);
 }
 
+int clear_user(void *dst, size_t n)
+{
+	process_t *current = process_get_current();
+
+	if (n == 0)
+		return 0;
+	if (uaccess_kernel(current))
+	{
+		memset(dst, 0, n);
+		return 0;
+	}
+	if (!current || !process_pgd(current))
+		return -EFAULT;
+	return clear_user_mm(process_pgd(current), (uintptr_t)dst, n);
+}
+
 int copy_from_user(void *dst, const void *src, size_t n)
 {
 	process_t *current = process_get_current();

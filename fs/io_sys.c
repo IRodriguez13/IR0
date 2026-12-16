@@ -36,7 +36,6 @@
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
 #define LSEEK_WHENCE_MAX 4
 
-static int devfs_initialized;
 
 /* poll(2): wait for events on fds; blocks until one is ready or the timeout. */
 
@@ -653,15 +652,6 @@ void io_async_notify_device(uint32_t device_id)
     if (owner)
       (void)send_signal(owner, SIGIO);
   } while (owner);
-}
-
-void ensure_devfs_init(void)
-{
-  if (!devfs_initialized)
-  {
-    devfs_init();
-    devfs_initialized = 1;
-  }
 }
 
 int64_t sys_ioctl(int fd, uint64_t request, void *arg)

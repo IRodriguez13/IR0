@@ -196,12 +196,18 @@ static const struct file_operations devfs_fops = {
 int devfs_file_open(const char *path, devfs_node_t *node, int flags,
 		    struct file **out)
 {
-	struct file *f = file_alloc(&devfs_fops, NULL, flags, path);
+	struct file *f = file_alloc(node->file_ops ? node->file_ops : &devfs_fops,
+				    NULL, flags, path);
 	int ret;
 
 	if (!f)
 		return -ENOMEM;
 	f->dev_node = node;
+	if (node->file_ops)
+	{
+		*out = f;
+		return 0;
+	}
 	ret = (int)devfs_open_node(node, flags);
 	if (ret < 0)
 		goto fail;
