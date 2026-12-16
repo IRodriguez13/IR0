@@ -944,6 +944,9 @@ static void exec_image_release(struct exec_image *image)
 static void exec_program_release(struct exec_program *prog)
 {
 	exec_image_release(&prog->main);
+	/* Only the program itself stays closed to writers, as on Linux. */
+	if (prog->interp.file)
+		vfs_allow_write(file_vfs(prog->interp.file));
 	exec_image_release(&prog->interp);
 	exec_release_string_vector(prog->argv);
 	kfree(prog->argv);
@@ -1090,9 +1093,10 @@ static int exec_program_load(struct exec_program *prog, const char *path,
 	return prog->path ? 0 : -ENOMEM;
 }
 
-/* Empty the address space: no mapping, no heap, a fresh stack. */
-static int exec_flush_mm(process_t *proc)
+/* Empty the address space for @exe: no mapping, no heap, a fresh stack. */
+static int exec_flush_mm(process_t *proc, struct file *exe)
 {
+	struct file *old;
 	long ret;
 
 	/* A reader of /proc on another CPU may have a reference to this mm. */
@@ -1100,6 +1104,8 @@ static int exec_flush_mm(process_t *proc)
 	process_unmap_user_address_space(proc);
 	vma_free_list(process_mmap_list(proc));
 	process_mm_set_mmap_list(proc, NULL);
+	old = proc->mm->exe_file;
+	proc->mm->exe_file = get_file(exe);
 	process_set_heap_start(proc, 0);
 	process_set_heap_end(proc, 0);
 	process_set_stack_layout(proc, USER_STACK_TOP - USER_STACK_SIZE,
@@ -1108,6 +1114,8 @@ static int exec_flush_mm(process_t *proc)
 			     process_stack_size(proc), PROT_READ | PROT_WRITE,
 			     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0);
 	mmap_write_unlock(proc->mm);
+	if (old)
+		fput(old);
 	return ret < 0 ? (int)ret : 0;
 }
 
@@ -1148,7 +1156,7 @@ int kexecve(const char *path, char *const argv[], char *const envp[])
 	if (ret == 0)
 		ret = process_set_exe_path(process, prog.path);
 	if (ret == 0)
-		ret = exec_flush_mm(process);
+		ret = exec_flush_mm(process, prog.main.file);
 	if (ret == 0)
 		ret = exec_program_setup(process, &prog, path, argv, envp);
 	exec_program_release(&prog);
@@ -1215,7 +1223,7 @@ int exec_replace_current(const char *path, const char *filename,
 	do_close_on_exec(proc->files);
 	process_exe_path_replace(proc, prog.path);
 	prog.path = NULL;
-	ret = exec_flush_mm(proc);
+	ret = exec_flush_mm(proc, prog.main.file);
 	exec_flush_thread(proc);
 	if (ret == 0)
 	{

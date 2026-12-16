@@ -571,6 +571,32 @@ int proc_deep_exe_cwd_links(void)
 }
 
 
+/*
+ * A running program is not opened to write nor truncated, and a file that
+ * is open to write does not run (Linux deny_write_access()).
+ */
+int proc_exec_text_busy(void)
+{
+	char *argv[] = { (char *)"w", 0 };
+	long fd;
+	long size;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, conf_self, O_RDONLY, 0));
+	OK(size, S3(SYS_lseek, fd, 0, SEEK_END));
+	S1(SYS_close, fd);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, conf_self, O_WRONLY, 0), ETXTBSY);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, conf_self, O_RDWR, 0), ETXTBSY);
+	EXPECT_ERR(S2(SYS_truncate, conf_self, size), ETXTBSY);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "w", O_CREAT | O_WRONLY, 0755));
+	EXPECT_ERR(S3(SYS_execve, "w", argv, 0), ETXTBSY);
+	S1(SYS_close, fd);
+	EXPECT_ERR(S3(SYS_execve, "w", argv, 0), ENOEXEC);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "w", O_WRONLY, 0));
+	S1(SYS_close, fd);
+	return CONF_PASS;
+}
+
 int proc_exec_exit_status(void)
 {
 	long r = exec_probe("exit", 7, 0);

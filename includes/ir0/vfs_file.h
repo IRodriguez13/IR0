@@ -38,6 +38,7 @@ struct vfs_file
 	off_t pos;
 	int flags;
 	struct inode *inode;
+	int write_access; /* 1: it writes @inode, -1: it runs it, 0: neither */
 	/* The name it was opened by, sized to it (at most IR0_VFS_PATH_MAX). */
 	char path[];
 };

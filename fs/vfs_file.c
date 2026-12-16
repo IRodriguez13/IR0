@@ -49,6 +49,22 @@ struct vfs_file *vfs_file_alloc(const char *path, int flags)
 /*  File operations                                                    */
 /* ------------------------------------------------------------------ */
 
+/* @f writes its file (@who 1) or runs it (-1) until vfs_close(). */
+static int vfs_file_claim(struct vfs_file *f, int who)
+{
+	int ret = inode_write_access(f->inode, who);
+
+	if (ret == 0)
+		f->write_access = who;
+	return ret;
+}
+
+void vfs_allow_write(struct vfs_file *f)
+{
+	inode_write_access_put(f->inode, f->write_access);
+	f->write_access = 0;
+}
+
 /*
  * Pin the inode of the regular file @path opens (Linux do_dentry_open()
  * takes the inode from the dentry). The walk and the reference share one
@@ -67,6 +83,8 @@ static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
     {
         f->inode = nd.dentry->d_inode;
         ihold(f->inode);
+        if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
+            ret = vfs_file_claim(f, 1);
     }
     vfs_path_release(&nd);
     vfs_fs_op_release();
@@ -148,6 +166,8 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
         return -ENOMEM;
     }
     f->inode = inode;
+    if ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
+        (void)vfs_file_claim(f, 1); /* nobody runs a new file */
     *out = f;
     return 0;
 }
@@ -315,10 +335,13 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 	{
 		f->inode = nd.dentry->d_inode;
 		ihold(f->inode);
+		ret = vfs_file_claim(f, -1);
 	}
 	vfs_path_release(&nd);
 	if (ret == 0)
 		*out = f;
+	else if (f)
+		(void)vfs_close(f);
 	return ret;
 }
 
@@ -501,6 +524,7 @@ int vfs_close(struct vfs_file *f)
 	if (!f)
 		return -EBADF;
 	locks_remove_file(f);
+	vfs_allow_write(f);
 	iput(f->inode);
 	kfree(f);
 	return 0;

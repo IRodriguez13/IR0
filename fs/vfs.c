@@ -405,13 +405,11 @@ int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
 	if (ret != 0)
 		return ret;
 	vfs_fs_op_acquire();
-	*cached = NULL;
-	ret = ops->truncate(backend, length);
+	*cached = vfs_cached_inode(path, backend);
+	ret = inode_text_busy(*cached) ? -ETXTBSY :
+					 ops->truncate(backend, length);
 	if (ret == 0)
-	{
-		*cached = vfs_cached_inode(path, backend);
 		filemap_sync_truncate(*cached, length);
-	}
 	vfs_fs_op_release();
 	return ret;
 }

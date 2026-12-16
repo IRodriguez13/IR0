@@ -26,6 +26,7 @@
 #include <ir0/refcount.h>
 #include <ir0/types.h>
 
+struct file;
 struct mmap_region;
 struct process;
 
@@ -42,7 +43,8 @@ typedef struct mm_struct
 	uint64_t heap_end;
 	uint64_t stack_start;
 	uint64_t stack_size;
-	/* The auxv of the program, for core dumps. */
+	struct file *exe_file; /* the program; NULL before the first exec */
+	/* Its auxv, for core dumps. */
 	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];
 } mm_struct_t;
 

@@ -212,6 +212,46 @@ void iput(struct inode *inode)
 	kfree(inode);
 }
 
+int inode_write_access(struct inode *inode, int who)
+{
+	unsigned long flags;
+	int ret = 0;
+
+	if (!inode)
+		return 0;
+	flags = ir0_spin_lock_irqsave(&icache_lock);
+	if (who > 0 ? inode->i_writecount < 0 : inode->i_writecount > 0)
+		ret = -ETXTBSY;
+	else
+		inode->i_writecount += who;
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	return ret;
+}
+
+void inode_write_access_put(struct inode *inode, int who)
+{
+	unsigned long flags;
+
+	if (!inode)
+		return;
+	flags = ir0_spin_lock_irqsave(&icache_lock);
+	inode->i_writecount -= who;
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+}
+
+int inode_text_busy(struct inode *inode)
+{
+	unsigned long flags;
+	int busy;
+
+	if (!inode)
+		return 0;
+	flags = ir0_spin_lock_irqsave(&icache_lock);
+	busy = inode->i_writecount < 0;
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	return busy;
+}
+
 struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 {
 	struct inode *inode;

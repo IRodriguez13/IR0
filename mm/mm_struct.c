@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/file.h>
 #include <ir0/process.h>
 #include <asm/pgtable.h>
 #include <ir0/vma.h>
@@ -69,6 +70,8 @@ void mm_put(mm_struct_t *mm)
 	}
 	/* After the pages: the last mapping of a file writes them back. */
 	vma_free_list(mm->mmap_list);
+	if (mm->exe_file)
+		fput(mm->exe_file);
 	kfree(mm);
 }
 

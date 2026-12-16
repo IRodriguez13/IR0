@@ -153,6 +153,8 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 		mm->stack_size = parent->mm->stack_size;
 		memcpy(mm->saved_auxv, parent->mm->saved_auxv,
 		       sizeof(mm->saved_auxv));
+		if (parent->mm->exe_file)
+			mm->exe_file = get_file(parent->mm->exe_file);
 		mmap_write_unlock(parent->mm);
 	}
 	process_mm_bind(child, mm);

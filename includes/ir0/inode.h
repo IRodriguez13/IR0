@@ -59,6 +59,7 @@ struct inode
 	ino_t i_ino;
 	mode_t i_mode; /* file type, fixed for the inode's life */
 	int i_count;
+	int i_writecount; /* > 0: open for writing; < 0: running (icache_lock) */
 	unsigned int i_state;
 	struct filemap *i_mapping;
 	void *i_private; /* backend per-file state (iops->open_inode) */
@@ -97,6 +98,16 @@ static inline void inode_unlock(struct inode *inode)
 }
 
 void iput(struct inode *inode);
+
+/*
+ * A file is written or run, not both (Linux get_write_access() and
+ * deny_write_access()). @who is 1 for a writer and -1 for a program: one more
+ * of them, or -ETXTBSY while there is one of the others. @inode may be NULL.
+ */
+int inode_write_access(struct inode *inode, int who);
+void inode_write_access_put(struct inode *inode, int who);
+/* Whether @inode is a program that is running. */
+int inode_text_busy(struct inode *inode);
 
 /*
  * Backend unlink: the link count of file @ino of @sb reached 0. Returns the

@@ -304,9 +304,12 @@ int may_delete(const char *path, const stat_t *victim, bool isdir);
 /*
  * Open the program @path for execve(2) (Linux do_open_execat()): a regular
  * file the caller may execute, else -EACCES. What it names is settled here,
- * once; (*out)->path is the file itself, no symlink.
+ * once; (*out)->path is the file itself, no symlink. Until vfs_close() nobody
+ * opens the file to write; -ETXTBSY when someone has.
  */
 int vfs_open_exec(const char *path, struct vfs_file **out);
+/* @f no longer keeps others from writing its file (or from running it). */
+void vfs_allow_write(struct vfs_file *f);
 
 /* Non-zero when the mount holding @path may raise privileges on exec. */
 int vfs_path_allows_setid(const char *path);
