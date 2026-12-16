@@ -18,6 +18,9 @@
 #include <ir0/kmem.h>
 #include <string.h>
 
+/* The first buffer a reader is given; it doubles until the text fits. */
+#define PSEUDO_FS_TEXT_SIZE 4096
+
 static pseudo_fs_entry_t g_proc_entries[PSEUDO_FS_MAX_ENTRIES];
 static int g_proc_count;
 
@@ -29,17 +32,8 @@ typedef struct pseudo_fs_dynamic_reg
     int in_use;
 } pseudo_fs_dynamic_reg_t;
 
-typedef struct pseudo_fs_dynamic_open
-{
-    int in_use;
-    int fd;
-    const pseudo_fs_ops_t *ops;
-    void *ctx;
-} pseudo_fs_dynamic_open_t;
-
 static pseudo_fs_dynamic_reg_t g_dyn_regs[PSEUDO_FS_MAX_DYNAMIC];
 static int g_dyn_reg_count;
-static pseudo_fs_dynamic_open_t g_dyn_opens[PSEUDO_FS_MAX_DYNAMIC];
 
 static int pseudo_fs_normalize(const char *in, char *out, size_t out_sz)
 {
@@ -105,7 +99,7 @@ static int pseudo_fs_build_full_path(const char *mount_prefix, const char *rel_p
     return 0;
 }
 
-static int pseudo_fs_register_table(pseudo_fs_entry_t *table, int *count, int fd_base,
+static int pseudo_fs_register_table(pseudo_fs_entry_t *table, int *count,
                                     const char *mount_prefix, const char *rel_path,
                                     const pseudo_fs_ops_t *ops, void *ctx)
 {
@@ -135,7 +129,6 @@ static int pseudo_fs_register_table(pseudo_fs_entry_t *table, int *count, int fd
     slot->full_path[sizeof(slot->full_path) - 1] = '\0';
     slot->ops = ops;
     slot->ctx = ctx;
-    slot->fd = fd_base + *count;
     slot->in_use = 1;
     (*count)++;
     return 0;
@@ -191,25 +184,13 @@ static int pseudo_fs_entry_is_exact(const pseudo_fs_entry_t *entry,
 	return strcmp(entry->full_path, norm) == 0;
 }
 
-static const pseudo_fs_entry_t *pseudo_fs_find_by_fd_table(const pseudo_fs_entry_t *table,
-                                                           int count, int fd)
-{
-    for (int i = 0; i < count; i++)
-    {
-        if (table[i].in_use && table[i].fd == fd)
-            return &table[i];
-    }
-
-    return NULL;
-}
-
 int pseudo_fs_register(const char *mount_prefix, const char *rel_path,
                        const pseudo_fs_ops_t *ops, void *ctx)
 {
     if (!mount_prefix || !rel_path)
         return -EINVAL;
 
-    return pseudo_fs_register_table(g_proc_entries, &g_proc_count, PSEUDO_FS_PROC_FD_BASE,
+    return pseudo_fs_register_table(g_proc_entries, &g_proc_count,
                                     mount_prefix, rel_path, ops, ctx);
 }
 
@@ -250,17 +231,6 @@ int pseudo_fs_register_dynamic(const char *mount_prefix,
     slot->in_use = 1;
     g_dyn_reg_count++;
     return 0;
-}
-
-static const pseudo_fs_dynamic_open_t *pseudo_fs_find_dynamic_by_fd(int fd)
-{
-    for (int i = 0; i < PSEUDO_FS_MAX_DYNAMIC; i++)
-    {
-        if (g_dyn_opens[i].in_use && g_dyn_opens[i].fd == fd)
-            return &g_dyn_opens[i];
-    }
-
-    return NULL;
 }
 
 static int pseudo_fs_dynamic_try_match(const char *full_path, void **out_ctx,
@@ -320,78 +290,10 @@ const pseudo_fs_entry_t *pseudo_fs_lookup(const char *full_path)
 
 void pseudo_fs_reset(void)
 {
-    for (int i = 0; i < PSEUDO_FS_MAX_DYNAMIC; i++)
-    {
-        if (g_dyn_opens[i].in_use && g_dyn_opens[i].ops && g_dyn_opens[i].ops->close)
-            g_dyn_opens[i].ops->close(g_dyn_opens[i].ctx);
-        else if (g_dyn_opens[i].in_use && g_dyn_opens[i].ctx)
-            kfree(g_dyn_opens[i].ctx);
-
-        memset(&g_dyn_opens[i], 0, sizeof(g_dyn_opens[i]));
-    }
-
     memset(g_proc_entries, 0, sizeof(g_proc_entries));
     memset(g_dyn_regs, 0, sizeof(g_dyn_regs));
     g_proc_count = 0;
     g_dyn_reg_count = 0;
-}
-
-int64_t pseudo_fs_read_fd(int fd, char *buf, size_t count, off_t offset)
-{
-    static char full_buf[4096];
-    const pseudo_fs_entry_t *entry;
-    const pseudo_fs_dynamic_open_t *dyn;
-    off_t inner = 0;
-    int64_t full;
-    size_t to_copy;
-
-    if (!buf || count == 0)
-        return 0;
-    if (offset < 0)
-        return -EINVAL;
-
-    dyn = pseudo_fs_find_dynamic_by_fd(fd);
-    if (dyn)
-    {
-        if (!dyn->ops || !dyn->ops->read)
-            return -EBADF;
-
-        full = dyn->ops->read(dyn->ctx, full_buf, sizeof(full_buf), &inner);
-        if (full < 0)
-            return full;
-        if ((uint64_t)full > sizeof(full_buf))
-            return -EIO;
-
-        if (offset >= full)
-            return 0;
-
-        to_copy = (size_t)full - (size_t)offset;
-        if (to_copy > count)
-            to_copy = count;
-
-        memcpy(buf, full_buf + (size_t)offset, to_copy);
-        return (int64_t)to_copy;
-    }
-
-    entry = pseudo_fs_find_by_fd_table(g_proc_entries, g_proc_count, fd);
-    if (!entry || !entry->ops || !entry->ops->read)
-        return -EBADF;
-
-    full = entry->ops->read(entry->ctx, full_buf, sizeof(full_buf), &inner);
-    if (full < 0)
-        return full;
-    if ((uint64_t)full > sizeof(full_buf))
-        return -EIO;
-
-    if (offset >= full)
-        return 0;
-
-    to_copy = (size_t)full - (size_t)offset;
-    if (to_copy > count)
-        to_copy = count;
-
-    memcpy(buf, full_buf + (size_t)offset, to_copy);
-    return (int64_t)to_copy;
 }
 
 void pseudo_fs_stat_now(stat_t *st)
@@ -521,10 +423,11 @@ int64_t pseudo_fs_release_ops(const pseudo_fs_ops_t *ops, void *ctx, int dynamic
 int64_t pseudo_fs_ops_read(const pseudo_fs_ops_t *ops, void *ctx, char *buf,
 			   size_t count, off_t *offset)
 {
-	static char full_buf[4096];
-	off_t gen_off = 0;
+	size_t size = PSEUDO_FS_TEXT_SIZE;
+	char *text;
+	off_t gen_off;
 	int64_t full;
-	size_t to_copy;
+	size_t to_copy = 0;
 
 	if (!ops || !ops->read || !buf || !offset)
 		return -EINVAL;
@@ -532,26 +435,37 @@ int64_t pseudo_fs_ops_read(const pseudo_fs_ops_t *ops, void *ctx, char *buf,
 		return -EINVAL;
 
 	/*
-	 * Always regenerate from offset 0 into a bounce buffer, then slice.
-	 * Many backends ignore *offset; a reader looping read(2) until EOF
-	 * would otherwise get the same payload again and again (a cmdline
-	 * repeated without end) instead of 0 at the end of the file.
+	 * The whole text is made anew for each read, then sliced: many
+	 * backends ignore the offset, and a reader looping read(2) until EOF
+	 * would otherwise never see it. One that fills its buffer had no room
+	 * for all of it: make it again in a larger one (Linux traverse()).
 	 */
-	full = ops->read(ctx, full_buf, sizeof(full_buf), &gen_off);
-	if (full < 0)
-		return full;
-	if ((uint64_t)full > sizeof(full_buf))
-		return -EIO;
-
-	if (*offset >= full)
-		return 0;
-
-	to_copy = (size_t)full - (size_t)*offset;
-	if (to_copy > count)
-		to_copy = count;
-
-	memcpy(buf, full_buf + (size_t)*offset, to_copy);
-	*offset += (off_t)to_copy;
+	for (;;)
+	{
+		text = kmalloc(size);
+		if (!text)
+			return -ENOMEM;
+		gen_off = 0;
+		full = ops->read(ctx, text, size, &gen_off);
+		if (full < 0 || (uint64_t)full > size)
+		{
+			kfree(text);
+			return full < 0 ? full : -EIO;
+		}
+		if ((size_t)full < size - 1)
+			break;
+		kfree(text);
+		size *= 2;
+	}
+	if (*offset < full)
+	{
+		to_copy = (size_t)full - (size_t)*offset;
+		if (to_copy > count)
+			to_copy = count;
+		memcpy(buf, text + (size_t)*offset, to_copy);
+		*offset += (off_t)to_copy;
+	}
+	kfree(text);
 	return (int64_t)to_copy;
 }
 
@@ -568,110 +482,6 @@ int pseudo_fs_ops_stat(const pseudo_fs_ops_t *ops, void *ctx, stat_t *st)
 	if (!ops || !ops->stat || !st)
 		return -EINVAL;
 	return ops->stat(ctx, st);
-}
-
-/*
- * Legacy: assign a global PSEUDO_FS_*_FD_BASE virtual fd (host tests / old callers).
- * Kernel syscall open must use pseudo_fs_acquire_path + process fd_table instead.
- */
-int64_t pseudo_fs_open_path(const char *full_path, int flags, int *out_fd)
-{
-	const pseudo_fs_entry_t *entry;
-	int64_t rc;
-
-	if (!full_path || !out_fd)
-		return -EINVAL;
-
-	entry = pseudo_fs_lookup(full_path);
-	if (entry && pseudo_fs_entry_is_exact(entry, full_path))
-	{
-		if (entry->ops && entry->ops->open)
-		{
-			rc = entry->ops->open(entry->ctx, flags);
-			if (rc < 0)
-				return rc;
-		}
-
-		*out_fd = entry->fd;
-		return 0;
-	}
-
-	{
-		void *ctx = NULL;
-		const pseudo_fs_ops_t *ops = NULL;
-		pseudo_fs_dynamic_open_t *slot = NULL;
-
-		rc = pseudo_fs_dynamic_try_match(full_path, &ctx, &ops);
-		if (rc != 0)
-			return rc;
-
-		for (int i = 0; i < PSEUDO_FS_MAX_DYNAMIC; i++)
-		{
-			if (!g_dyn_opens[i].in_use)
-			{
-				slot = &g_dyn_opens[i];
-				break;
-			}
-		}
-
-		if (!slot)
-		{
-			if (ops->close)
-				ops->close(ctx);
-			else
-				kfree(ctx);
-			return -ENFILE;
-		}
-
-		if (ops->open)
-		{
-			rc = ops->open(ctx, flags);
-			if (rc < 0)
-			{
-				if (ops->close)
-					ops->close(ctx);
-				else
-					kfree(ctx);
-				return rc;
-			}
-		}
-
-		slot->in_use = 1;
-		slot->fd = PSEUDO_FS_DYN_FD_BASE + (int)(slot - g_dyn_opens);
-		slot->ops = ops;
-		slot->ctx = ctx;
-		*out_fd = slot->fd;
-		return 0;
-	}
-}
-
-int64_t pseudo_fs_close_fd(int fd)
-{
-    const pseudo_fs_entry_t *entry;
-    pseudo_fs_dynamic_open_t *dyn;
-
-    dyn = (pseudo_fs_dynamic_open_t *)pseudo_fs_find_dynamic_by_fd(fd);
-    if (dyn)
-    {
-        int64_t rc = 0;
-
-        if (dyn->ops && dyn->ops->close)
-            rc = dyn->ops->close(dyn->ctx);
-        else if (dyn->ctx)
-            kfree(dyn->ctx);
-
-        memset(dyn, 0, sizeof(*dyn));
-        return rc;
-    }
-
-    entry = pseudo_fs_find_by_fd_table(g_proc_entries, g_proc_count, fd);
-    if (!entry)
-        return -EBADF;
-
-    if (entry->ops && entry->ops->close)
-        return entry->ops->close(entry->ctx);
-
-    return 0;
 }
 
 static int pseudo_fs_table_has_children(const pseudo_fs_entry_t *table, int count,

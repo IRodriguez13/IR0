@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <ir0/stat.h>
 #include <ir0/swap.h>
 #include <ir0/time.h>
@@ -80,6 +81,12 @@ extern const struct vfs_inode_ops simple_name_iops;
  */
 
 struct vfs_ops {
+	/*
+	 * @read takes the locks it needs: it reports what others own, the
+	 * mappings of a process for one, whose mmap_lock comes before the
+	 * lock the VFS holds over the other calls.
+	 */
+	bool unlocked_read;
 	int (*stat)(const char *path, stat_t *buf);
 	int (*mkdir)(const char *path, mode_t mode);
 	int (*create)(const char *path, mode_t mode);

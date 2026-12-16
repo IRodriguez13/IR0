@@ -18,6 +18,8 @@
 #include <ir0/fd_types.h>
 #include <config.h>
 #include <ir0/errno.h>
+#include <ir0/kmem.h>
+#include <ir0/smp_lock.h>
 #include <ir0/stat.h>
 #include <string.h>
 #include "procfs_internal.h"
@@ -101,6 +103,18 @@ static const pseudo_fs_ops_t proc_mounts_ops = {
     .stat = pseudo_default_stat,
 };
 
+/* The tables of net/ change under the big lock, which the sockets take. */
+static int64_t proc_net_read(void *ctx, char *buf, size_t count, off_t *offset)
+{
+    lock_kernel();
+    return pseudo_read_wrap_int(ctx, buf, count, offset);
+}
+
+static const pseudo_fs_ops_t proc_net_ops = {
+    .read = proc_net_read,
+    .stat = pseudo_default_stat,
+};
+
 static const pseudo_fs_ops_t proc_static_read_ops = {
     .read = pseudo_read_wrap_int,
     .stat = pseudo_default_stat,
@@ -176,7 +190,6 @@ typedef struct proc_pid_file_ctx
     pid_t pid;
     int kind;
     int fd_num;
-    int in_use;
 } proc_pid_file_ctx_t;
 
 #define PROC_PID_FILE_STATUS  0
@@ -190,22 +203,6 @@ typedef struct proc_pid_file_ctx
 #define PROC_PID_FILE_OOM_SCORE 8
 #define PROC_PID_FILE_COMM  9
 #define PROC_PID_FILE_TIMERSLACK 10
-#define PROC_PID_CTX_MAX      32
-
-static proc_pid_file_ctx_t g_proc_pid_ctx[PROC_PID_CTX_MAX];
-
-static proc_pid_file_ctx_t *proc_pid_file_ctx_alloc(void)
-{
-    int i;
-
-    for (i = 0; i < PROC_PID_CTX_MAX; i++)
-    {
-        if (!g_proc_pid_ctx[i].in_use)
-            return &g_proc_pid_ctx[i];
-    }
-
-    return NULL;
-}
 
 static int proc_pid_file_parse_fd_link(const char *path, pid_t *pid_out, int *fd_out)
 {
@@ -244,14 +241,13 @@ static int proc_pid_file_match(const char *path, void **out_ctx)
         if (pid > 0 && !process_find_by_pid(pid))
             return -ENOENT;
 
-        ctx = proc_pid_file_ctx_alloc();
+        ctx = kmalloc(sizeof(*ctx));
         if (!ctx)
-            return -ENFILE;
+            return -ENOMEM;
 
         ctx->pid = pid;
         ctx->kind = PROC_PID_FILE_FD_LINK;
         ctx->fd_num = fd_num;
-        ctx->in_use = 1;
         *out_ctx = ctx;
         return 0;
     }
@@ -273,9 +269,9 @@ static int proc_pid_file_match(const char *path, void **out_ctx)
     if (pid > 0 && !process_find_by_pid(pid))
         return -ENOENT;
 
-    ctx = proc_pid_file_ctx_alloc();
+    ctx = kmalloc(sizeof(*ctx));
     if (!ctx)
-        return -ENFILE;
+        return -ENOMEM;
 
     ctx->pid = pid;
     ctx->fd_num = -1;
@@ -299,7 +295,6 @@ static int proc_pid_file_match(const char *path, void **out_ctx)
         ctx->kind = PROC_PID_FILE_TIMERSLACK;
     else
         ctx->kind = PROC_PID_FILE_STATUS;
-    ctx->in_use = 1;
     *out_ctx = ctx;
     return 0;
 }
@@ -350,15 +345,6 @@ static int64_t proc_pid_file_write(void *ctx, const char *buf, size_t count)
     return proc_pid_oom_score_adj_write(file->pid, buf, count);
 }
 
-static int64_t proc_pid_file_close(void *ctx)
-{
-    proc_pid_file_ctx_t *file = ctx;
-
-    if (file)
-        file->in_use = 0;
-    return 0;
-}
-
 static int proc_pid_file_stat(void *ctx, stat_t *st)
 {
     proc_pid_file_ctx_t *file = ctx;
@@ -394,7 +380,6 @@ static int proc_pid_file_stat(void *ctx, stat_t *st)
 static const pseudo_fs_ops_t proc_pid_file_ops = {
     .read = proc_pid_file_read,
     .write = proc_pid_file_write,
-    .close = proc_pid_file_close,
     .stat = proc_pid_file_stat,
 };
 
@@ -424,7 +409,7 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_cpuinfo_read);
     pseudo_fs_register("/proc", "blockdevices", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_blockdevices_read);
-    pseudo_fs_register("/proc", "netinfo", &proc_static_read_ops,
+    pseudo_fs_register("/proc", "netinfo", &proc_net_ops,
                        (void *)(uintptr_t)proc_netinfo_read);
     pseudo_fs_register("/proc", "version", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_version_read);
@@ -480,17 +465,17 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_fs_pipe[1]);
     pseudo_fs_register("/proc", "sys/fs/pipe-user-pages-hard", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_pipe[2]);
-    pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
+    pseudo_fs_register("/proc", "net/dev", &proc_net_ops,
                        (void *)(uintptr_t)proc_net_dev_read);
-    pseudo_fs_register("/proc", "net/route", &proc_static_read_ops,
+    pseudo_fs_register("/proc", "net/route", &proc_net_ops,
                        (void *)(uintptr_t)proc_net_route_read);
-    pseudo_fs_register("/proc", "net/tcp", &proc_static_read_ops,
+    pseudo_fs_register("/proc", "net/tcp", &proc_net_ops,
                        (void *)(uintptr_t)proc_net_tcp_read);
-    pseudo_fs_register("/proc", "net/udp", &proc_static_read_ops,
+    pseudo_fs_register("/proc", "net/udp", &proc_net_ops,
                        (void *)(uintptr_t)proc_net_udp_read);
-    pseudo_fs_register("/proc", "net/raw", &proc_static_read_ops,
+    pseudo_fs_register("/proc", "net/raw", &proc_net_ops,
                        (void *)(uintptr_t)proc_net_raw_read);
-    pseudo_fs_register("/proc", "net/unix", &proc_static_read_ops,
+    pseudo_fs_register("/proc", "net/unix", &proc_net_ops,
                        (void *)(uintptr_t)proc_net_unix_read);
 
 #if CONFIG_ENABLE_BLUETOOTH

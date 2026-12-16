@@ -16,6 +16,9 @@
 #include <ir0/errno.h>
 #include <string.h>
 
+/* Longer than the first buffer a reader is given. */
+#define LONG_TEXT 10000
+
 static int64_t mock_read(void *ctx, char *buf, size_t count, off_t *off)
 {
 	const char *s;
@@ -58,11 +61,22 @@ static const pseudo_fs_ops_t oversized_ops = {
 	.read = oversized_read,
 };
 
+static int64_t long_read(void *ctx, char *buf, size_t count, off_t *offset)
+{
+	(void)ctx;
+	(void)offset;
+	memset(buf, 'x', count < LONG_TEXT ? count : LONG_TEXT);
+	return count < LONG_TEXT ? (int64_t)count : LONG_TEXT;
+}
+
+static const pseudo_fs_ops_t long_ops = {
+	.read = long_read,
+};
+
 void test_pseudo_fs_register_lookup_read(void)
 {
 	const pseudo_fs_entry_t *e;
 	int rc;
-	int fd;
 	char out[64];
 	char overlong[300];
 	int64_t n;
@@ -95,18 +109,23 @@ void test_pseudo_fs_register_lookup_read(void)
 	ASSERT_EQ(rc, -ENAMETOOLONG);
 	ASSERT(pseudo_fs_lookup(overlong) == NULL);
 
-	rc = pseudo_fs_open_path("/sys/kernel/metrics/detail", 0, &fd);
-	ASSERT_EQ(rc, 0);
+	{
+		const pseudo_fs_ops_t *ops;
+		void *ctx;
+		off_t offset = 0;
+		int dynamic;
 
-	memset(out, 0, sizeof(out));
-	n = pseudo_fs_read_fd(fd, out, sizeof(out) - 1, 0);
-	ASSERT_EQ(n, 5);
-	ASSERT_STR_EQ(out, "inner");
-
-	memset(out, 0, sizeof(out));
-	n = pseudo_fs_read_fd(fd, out, sizeof(out) - 1, 5);
-	ASSERT_EQ(n, 0);
-	ASSERT_EQ(pseudo_fs_read_fd(fd, out, sizeof(out), -1), -EINVAL);
+		rc = (int)pseudo_fs_acquire_path("/sys/kernel/metrics/detail", 0,
+						 &ops, &ctx, &dynamic);
+		ASSERT_EQ(rc, 0);
+		memset(out, 0, sizeof(out));
+		n = pseudo_fs_ops_read(ops, ctx, out, sizeof(out) - 1, &offset);
+		ASSERT_EQ(n, 5);
+		ASSERT_STR_EQ(out, "inner");
+		ASSERT_EQ(offset, 5);
+		ASSERT_EQ(pseudo_fs_ops_read(ops, ctx, out, sizeof(out), &offset), 0);
+		pseudo_fs_release_ops(ops, ctx, dynamic);
+	}
 
 	{
 		off_t offset = 0;
@@ -116,6 +135,15 @@ void test_pseudo_fs_register_lookup_read(void)
 		offset = -1;
 		ASSERT_EQ(pseudo_fs_ops_read(&mock_ops, "x", out, sizeof(out), &offset),
 		          -EINVAL);
+	}
+
+	{
+		static char whole[LONG_TEXT + 1];
+		off_t offset = 0;
+
+		n = pseudo_fs_ops_read(&long_ops, NULL, whole, sizeof(whole), &offset);
+		ASSERT_EQ(n, LONG_TEXT);
+		ASSERT_EQ(whole[LONG_TEXT - 1], 'x');
 	}
 
 	pseudo_fs_reset();

@@ -101,6 +101,7 @@ int proc_sys_fs_pipe_user_pages_soft_write(const char *buf, size_t count);
 int proc_sys_fs_pipe_user_pages_hard_read(char *buf, size_t count);
 int proc_sys_fs_pipe_user_pages_hard_write(const char *buf, size_t count);
 int proc_vmstat_read(char *buf, size_t count);
+int proc_append(char *buf, size_t count, size_t *off, const char *fmt, ...);
 int proc_filesystems_read(char *buf, size_t count);
 int proc_partitions_read(char *buf, size_t count);
 int proc_interrupts_read(char *buf, size_t count);

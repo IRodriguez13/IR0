@@ -452,3 +452,8 @@ process_sighand_note_ignore process_sighand_flush(); SIG_IGN is only in the hand
 # A user exception is the task's own work: no big lock around its handler.
 user_exception_enter (nothing)
 user_exception_exit irqentry_exit_to_user_mode()
+# /proc files are read by path and open file, never by a virtual descriptor.
+pseudo_fs_read_fd pseudo_fs_acquire_path() and pseudo_fs_ops_read()
+pseudo_fs_open_path pseudo_fs_acquire_path()
+pseudo_fs_close_fd pseudo_fs_release_ops()
+FS_KERNEL_LOCK (nothing)

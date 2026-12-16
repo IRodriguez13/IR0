@@ -104,8 +104,6 @@ static const struct
 
 static void heart_fill_meta_buffers(void)
 {
-    if (g_heart_version_buf[0] != '\0')
-        return;
     snprintf(g_heart_version_buf, sizeof(g_heart_version_buf), "%s\n",
              IR0_VERSION_STRING);
     snprintf(g_heart_build_buf, sizeof(g_heart_build_buf),
@@ -175,7 +173,6 @@ static int heart_file_data(const char *rel, const char **data, size_t *size)
 {
     const heart_src_file_t *src;
 
-    heart_fill_meta_buffers();
     for (size_t i = 0; i < HEART_TEXT_FILE_COUNT; i++)
     {
         if (strcmp(heart_text_files[i].rel, rel) == 0)
@@ -492,6 +489,7 @@ static int heart_create(const char *path, mode_t mode)
 }
 
 static struct vfs_ops heartfs_ops = {
+    .unlocked_read = true,
     .stat = heart_stat,
     .create = heart_create,
     .readdir = heart_readdir,
@@ -517,6 +515,7 @@ static int heartfs_mount(const char *dev, const char *dir)
     ret = vfs_bind_mount(HEART_DENNIS, HEART_DENNIS);
     if (ret != 0 && ret != -EBUSY)
         return ret;
+    heart_fill_meta_buffers();
     return 0;
 }
 
@@ -538,8 +537,7 @@ static int heartfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype heartfs_fs_type = {
     .name = "heartfs",
-    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE |
-             FS_KERNEL_LOCK,
+    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
     .ops = &heartfs_ops,
     .mount = heartfs_mount,
     .umount = heartfs_umount,

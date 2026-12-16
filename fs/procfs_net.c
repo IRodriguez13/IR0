@@ -118,10 +118,7 @@ int proc_net_dev_read(char *buf, size_t count)
         if (n < 0)
             return -1;
         if ((size_t)n >= count - off)
-        {
-            buf[count - 1] = '\0';
-            return (int)(count - 1);
-        }
+            return (int)count;
         off += (size_t)n;
         dev = next_net_device(dev);
     }
@@ -157,25 +154,10 @@ static int proc_route_emit_row(char *buf, size_t count, size_t *off,
 			       const char *ifname, uint32_t dest, uint32_t gw,
 			       unsigned flags, uint32_t mask)
 {
-	int n;
-
-	if (*off >= count)
-		return -1;
-	n = snprintf(buf + *off, count - *off,
-		     "%s\t%08X\t%08X\t%04X\t%d\t%u\t%u\t%08X\t%d\t%u\t%u\n",
-		     ifname ? ifname : "*",
-		     (unsigned)dest, (unsigned)gw, flags,
-		     0, 0u, 0u, (unsigned)mask, 0, 0u, 0u);
-	if (n < 0)
-		return -1;
-	if ((size_t)n >= count - *off)
-	{
-		buf[count - 1] = '\0';
-		*off = count - 1;
-		return -1;
-	}
-	*off += (size_t)n;
-	return 0;
+	return proc_append(buf, count, off,
+			   "%s\t%08X\t%08X\t%04X\t%d\t%u\t%u\t%08X\t%d\t%u\t%u\n",
+			   ifname ? ifname : "*", (unsigned)dest, (unsigned)gw,
+			   flags, 0, 0u, 0u, (unsigned)mask, 0, 0u, 0u);
 }
 
 static int proc_route_walk_cb(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gw,
@@ -208,29 +190,11 @@ struct proc_sock_fmt_ctx
 	size_t count;
 	size_t off;
 	int sl;
-	int err;
 };
 
 static int proc_sock_append(struct proc_sock_fmt_ctx *c, const char *line)
 {
-	size_t n;
-	size_t avail;
-
-	if (!c || !line || c->err)
-		return -1;
-	n = strlen(line);
-	avail = (c->off < c->count) ? (c->count - c->off) : 0;
-	if (avail <= 1)
-	{
-		c->err = 1;
-		return -1;
-	}
-	if (n >= avail)
-		n = avail - 1;
-	memcpy(c->buf + c->off, line, n);
-	c->off += n;
-	c->buf[c->off] = '\0';
-	return 0;
+	return proc_append(c->buf, c->count, &c->off, "%s", line);
 }
 
 #if CONFIG_ENABLE_NETWORKING

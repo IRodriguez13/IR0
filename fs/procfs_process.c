@@ -298,8 +298,7 @@ int proc_ps_read(char *buf, size_t count)
 			break;
 		if (n >= (int)(count - off))
 		{
-			n = (int)(count - off) - 1;
-			off += (size_t)n;
+			off = count;
 			break;
 		}
 		off += (size_t)n;
@@ -888,8 +887,7 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 {
 	proc_fs_snap_t snap;
 	const struct mmap_region *r;
-	int len = 0;
-	int n;
+	size_t off = 0;
 
 	if (!buf || count == 0)
 		return -1;
@@ -899,14 +897,10 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 		return -ENOENT;
 
 	if (snap.heap_end > snap.heap_start)
-	{
-		n = snprintf(buf + len, count - (size_t)len,
-			     "%08llx-%08llx rw-p 00000000 00:00 0          [heap]\n",
-			     (unsigned long long)snap.heap_start,
-			     (unsigned long long)snap.heap_end);
-		if (n > 0 && n < (int)(count - (size_t)len))
-			len += n;
-	}
+		(void)proc_append(buf, count, &off,
+				  "%08llx-%08llx rw-p 00000000 00:00 0          [heap]\n",
+				  (unsigned long long)snap.heap_start,
+				  (unsigned long long)snap.heap_end);
 
 	for (r = snap.mmap_list; r; r = r->next)
 	{
@@ -920,14 +914,10 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 		perms[3] = (r->flags & MAP_SHARED) ? 's' : 'p';
 		perms[4] = '\0';
 
-		n = snprintf(buf + len, count - (size_t)len,
-			     "%08llx-%08llx %s 00000000 00:00 0\n",
-			     (unsigned long long)start,
-			     (unsigned long long)end, perms);
-		if (n > 0 && n < (int)(count - (size_t)len))
-			len += n;
-		else
-			break;
+		(void)proc_append(buf, count, &off,
+				  "%08llx-%08llx %s 00000000 00:00 0\n",
+				  (unsigned long long)start,
+				  (unsigned long long)end, perms);
 	}
 
 	if (snap.stack_size > 0)
@@ -935,17 +925,14 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 		uint64_t sstart = snap.stack_start;
 		uint64_t send = sstart + snap.stack_size;
 
-		n = snprintf(buf + len, count - (size_t)len,
-			     "%08llx-%08llx rw-p 00000000 00:00 0          [stack]\n",
-			     (unsigned long long)sstart,
-			     (unsigned long long)send);
-		if (n > 0 && n < (int)(count - (size_t)len))
-			len += n;
+		(void)proc_append(buf, count, &off,
+				  "%08llx-%08llx rw-p 00000000 00:00 0          [stack]\n",
+				  (unsigned long long)sstart,
+				  (unsigned long long)send);
 	}
 
 	proc_fs_snap_release(&snap);
-	buf[count - 1] = '\0';
-	return len;
+	return (int)off;
 }
 
 /*

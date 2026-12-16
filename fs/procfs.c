@@ -142,9 +142,7 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
 
     if (strcmp(path, "/proc") == 0 || strcmp(path, "/proc/") == 0)
     {
-        pseudo_fs_nodes_register_all();
-        n = 0;
-        n = proc_readdir_fill_live_pids(entries, max_entries, n, 1);
+        n = proc_readdir_fill_live_pids(entries, max_entries, 0, 1);
         n = proc_readdir_add(entries, max_entries, n, "self", DT_LNK);
         if (n < max_entries)
         {
@@ -296,8 +294,6 @@ int proc_stat(const char *path, stat_t *st)
             return 0;
         }
     }
-
-    pseudo_fs_nodes_register_all();
 
     {
         const pseudo_fs_entry_t *pf;

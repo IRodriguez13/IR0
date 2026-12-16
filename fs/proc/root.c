@@ -51,7 +51,6 @@ static int procfs_readdir(const char *path, struct vfs_dirent *entries,
 	n = proc_readdir(path, entries, max);
 	if (n != -ENOTDIR && n != -ENOENT)
 		return n;
-	pseudo_fs_nodes_register_all();
 	if (pseudo_fs_path_has_children(path))
 		return pseudo_fs_collect_registry_children(path, entries, max, 0);
 	return proc_stat(path, &(stat_t){ 0 }) == 0 ? -ENOTDIR : -ENOENT;
@@ -81,7 +80,6 @@ static int procfs_acquire(const char *path, int flags,
 {
 	if (proc_is_dir(path))
 		return -EISDIR;
-	pseudo_fs_nodes_register_all();
 	return (int)pseudo_fs_acquire_path(path, flags, ops, ctx, dynamic);
 }
 
@@ -182,6 +180,7 @@ static int procfs_create(const char *path, mode_t mode)
 }
 
 static struct vfs_ops procfs_ops = {
+	.unlocked_read = true,
 	.stat = procfs_stat,
 	.create = procfs_create,
 	.readdir = procfs_readdir,
@@ -198,6 +197,7 @@ static int procfs_mount(const char *dev, const char *dir)
 	(void)dev;
 	if (!dir || strcmp(dir, PROC_ROOT) != 0)
 		return -EINVAL;
+	pseudo_fs_nodes_register_all();
 	return 0;
 }
 
@@ -219,8 +219,7 @@ static int procfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype proc_fs_type = {
 	.name = "proc",
-	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE |
-		    FS_KERNEL_LOCK,
+	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
 	.ops = &procfs_ops,
 	.mount = procfs_mount,
 	.umount = procfs_umount,

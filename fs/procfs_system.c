@@ -9,6 +9,7 @@
 
 #include <config.h>
 #include "procfs_internal.h"
+#include "vfs_internal.h"
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
 #include <ir0/irq.h>
@@ -16,6 +17,29 @@
 #include <ir0/cpu.h>
 #include <stdarg.h>
 
+
+/*
+ * Append to the text of @count bytes at *@off. Without room for it, returns
+ * -1 and *@off is @count, which a reader returns to be given a larger buffer.
+ */
+int proc_append(char *buf, size_t count, size_t *off, const char *fmt, ...)
+{
+	va_list ap;
+	int n;
+
+	if (*off >= count)
+		return -1;
+	va_start(ap, fmt);
+	n = vsnprintf(buf + *off, count - *off, fmt, ap);
+	va_end(ap);
+	if (n < 0 || (size_t)n >= count - *off)
+	{
+		*off = count;
+		return -1;
+	}
+	*off += (size_t)n;
+	return 0;
+}
 
 int proc_drivers_read(char *buf, size_t count)
 {
@@ -129,23 +153,6 @@ int proc_uptime_read(char *buf, size_t count)
  * prints them: readers parse the aggregate line and each cpuN the same way.
  * Source: man7.org/linux/man-pages/man5/proc_stat.5.html
  */
-/* Append to @buf at *@off; returns -1 once the buffer is full. */
-static int proc_append(char *buf, size_t count, size_t *off, const char *fmt, ...)
-{
-    va_list ap;
-    int n;
-
-    if (*off >= count)
-        return -1;
-    va_start(ap, fmt);
-    n = vsnprintf(buf + *off, count - *off, fmt, ap);
-    va_end(ap);
-    if (n < 0 || (size_t)n >= count - *off)
-        return -1;
-    *off += (size_t)n;
-    return 0;
-}
-
 static int proc_stat_cpu_line(char *buf, size_t count, const char *label,
 			      uint64_t user, uint64_t system, uint64_t idle)
 {
@@ -497,7 +504,7 @@ int proc_blockdevices_read(char *buf, size_t count)
                          name_buf, (unsigned)i, 0u, sectors_str,
                          size_human, model, serial);
         if (n < 0) return -1;
-        if (n >= (int)(count - off)) n = (int)(count - off) - 1;
+        if (n >= (int)(count - off)) return (int)count;
         off += (size_t)n;
         int part_count = get_partition_count(i);
         for (int part_idx = 0; part_idx < part_count && off < count; part_idx++)
@@ -518,7 +525,7 @@ int proc_blockdevices_read(char *buf, size_t count)
                          part_name, (unsigned)i, (unsigned)(part_info.partition_number + 1),
                          part_sectors_str, part_size_human);
             if (n < 0) break;
-            if (n >= (int)(count - off)) n = (int)(count - off) - 1;
+            if (n >= (int)(count - off)) return (int)count;
             off += (size_t)n;
         }
     }
@@ -533,13 +540,8 @@ int proc_blockdevices_read(char *buf, size_t count)
 static int proc_filesystems_line(char *buf, size_t count, size_t *off,
 				 const struct vfs_fstype *t, const char *name)
 {
-    int n = snprintf(buf + *off, count - *off, "%s\t%s\n",
-                     (t->fs_flags & FS_REQUIRES_DEV) ? "" : "nodev", name);
-
-    if (n < 0 || (size_t)n >= count - *off)
-        return -1;
-    *off += (size_t)n;
-    return 0;
+    return proc_append(buf, count, off, "%s\t%s\n",
+                       (t->fs_flags & FS_REQUIRES_DEV) ? "" : "nodev", name);
 }
 
 int proc_filesystems_read(char *buf, size_t count)
@@ -587,7 +589,7 @@ int proc_partitions_read(char *buf, size_t count)
                          (unsigned)(ir0_block_legacy_rdev(disk_id, 0) & 0xFFu),
                          disk_blocks_str, name_buf);
         if (n < 0) break;
-        if (n >= (int)(count - off)) n = (int)(count - off) - 1;
+        if (n >= (int)(count - off)) return (int)count;
         off += (size_t)n;
         int part_count = get_partition_count(disk_id);
         for (int part_idx = 0; part_idx < part_count; part_idx++)
@@ -607,7 +609,7 @@ int proc_partitions_read(char *buf, size_t count)
                          (unsigned)(part_rdev >> 8), (unsigned)(part_rdev & 0xFFu),
                          part_blocks_str, name_buf);
             if (n < 0) break;
-            if (n >= (int)(count - off)) n = (int)(count - off) - 1;
+            if (n >= (int)(count - off)) return (int)count;
             off += (size_t)n;
         }
     }
@@ -618,25 +620,19 @@ int proc_partitions_read(char *buf, size_t count)
 /* /proc/mounts: one line per VFS mount — device path fstype ro|rw 0 0 */
 int proc_mounts_read(char *buf, size_t count)
 {
-    if (!buf || count == 0)
-        return -1;
-    memset(buf, 0, count);
-    size_t off = 0;
+	const struct vfs_mount *m;
+	size_t off = 0;
 
-    for (struct vfs_mount *m = vfs_get_mounts(); m && off < count; m = m->next) {
-        const char *dev = (m->dev[0] != '\0') ? m->dev : "none";
-        const char *fst = (m->fs && m->fs->name) ? m->fs->name : "unknown";
-        const char *opts = (m->flags & IR0_MS_RDONLY) ? "ro" : "rw";
-        int n = snprintf(buf + off, (off < count) ? (count - off) : 0,
-                         "%s %s %s %s 0 0\n",
-                         dev, m->path, fst, opts);
-        if (n <= 0 || (size_t)n >= count - off)
-            break;
-        off += (size_t)n;
-    }
-    if (off < count)
-        buf[off] = '\0';
-    return (int)off;
+	if (!buf || count == 0)
+		return -1;
+	memset(buf, 0, count);
+	vfs_op_t op __free(vfs_op) = vfs_op_begin();
+	for (m = vfs_get_mounts(); m; m = m->next)
+		(void)proc_append(buf, count, &off, "%s %s %s %s 0 0\n",
+				  m->dev[0] ? m->dev : "none", m->path,
+				  m->fs && m->fs->name ? m->fs->name : "unknown",
+				  (m->flags & IR0_MS_RDONLY) ? "ro" : "rw");
+	return (int)off;
 }
 
 /*
@@ -699,19 +695,11 @@ struct iomem_ctx {
 static int iomem_mmio_cb(uint64_t start, uint64_t end, const char *name, void *ctx)
 {
 	struct iomem_ctx *c = (struct iomem_ctx *)ctx;
-	int n;
 
 	/* Registry stores inclusive end (see resource_register_mmio callers). */
-	n = snprintf(c->buf + c->off, (c->off < c->count) ? (c->count - c->off) : 0,
-		     "%016llx-%016llx : %s\n",
-		     (unsigned long long)start, (unsigned long long)end,
-		     name ? name : "MMIO");
-	if (n > 0 && (size_t)n < c->count - c->off)
-	{
-		c->off += (size_t)n;
-		return 0;
-	}
-	return 1;
+	return proc_append(c->buf, c->count, &c->off, "%016llx-%016llx : %s\n",
+			   (unsigned long long)start, (unsigned long long)end,
+			   name ? name : "MMIO") != 0;
 }
 
 /*
@@ -976,10 +964,9 @@ struct ioport_ctx {
 static int ioport_cb(uint16_t start, uint16_t end, const char *name, void *ctx)
 {
     struct ioport_ctx *c = (struct ioport_ctx *)ctx;
-    int n = snprintf(c->buf + c->off, (c->off < c->count) ? (c->count - c->off) : 0,
-                     "%u\t%u\t%s\n", (unsigned)start, (unsigned)end, name);
-    if (n > 0 && (size_t)n < c->count - c->off) { c->off += (size_t)n; return 0; }
-    return 1;
+
+    return proc_append(c->buf, c->count, &c->off, "%u\t%u\t%s\n",
+                       (unsigned)start, (unsigned)end, name) != 0;
 }
 
 int proc_ioports_read(char *buf, size_t count)

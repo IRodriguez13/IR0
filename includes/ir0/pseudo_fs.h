@@ -20,22 +20,16 @@
 #include <ir0/types.h>
 #include <ir0/vfs.h>
 
-/*
- * FD routing policy (C1-A / ir0-userspace-monolith-debt):
- * - Syscall open of /proc|/sys installs a process fd_table slot via
- *   pseudo_fs_acquire_path + pseudo_bind_file_fd (real index < ir0_fd_span()).
- * - PSEUDO_FS_*_FD_BASE values are LEGACY compat for host unit tests and
- *   pseudo_fs_open_path / find_by_fd only. Do NOT add new global bases.
- * - New mounts must use acquire + process fd_table, never a new FD_*_BASE.
- */
-#define PSEUDO_FS_PROC_FD_BASE 1500
-#define PSEUDO_FS_SYS_FD_BASE  3500
-#define PSEUDO_FS_DYN_FD_BASE  1700
 #define PSEUDO_FS_MAX_ENTRIES  96
 #define PSEUDO_FS_MAX_DYNAMIC  16
 
 typedef int (*pseudo_fs_dynamic_match_fn)(const char *full_path, void **out_ctx);
 
+/*
+ * @read makes the whole text in a buffer of @count bytes. It returns the
+ * length, or @count when the text did not fit: it is then called again with
+ * a larger buffer.
+ */
 typedef struct pseudo_fs_ops
 {
     int64_t (*read)(void *ctx, char *buf, size_t count, off_t *offset);
@@ -50,7 +44,6 @@ typedef struct pseudo_fs_entry
     char full_path[256];
     const pseudo_fs_ops_t *ops;
     void *ctx;
-    int fd;
     int in_use;
 } pseudo_fs_entry_t;
 
@@ -63,9 +56,6 @@ const pseudo_fs_entry_t *pseudo_fs_lookup(const char *full_path);
 void pseudo_fs_reset(void);
 void pseudo_fs_nodes_register_all(void);
 
-int64_t pseudo_fs_read_fd(int fd, char *buf, size_t count, off_t offset);
-int64_t pseudo_fs_open_path(const char *full_path, int flags, int *out_fd);
-int64_t pseudo_fs_close_fd(int fd);
 int pseudo_fs_stat_path(const char *full_path, stat_t *st);
 
 /*
@@ -75,10 +65,7 @@ int pseudo_fs_stat_path(const char *full_path, stat_t *st);
  */
 void pseudo_fs_stat_now(stat_t *st);
 
-/*
- * Acquire ops/ctx for a path without assigning a global virtual fd.
- * Caller owns the handle until pseudo_fs_release_ops (or process fd close).
- */
+/* Ops and ctx of a path; the caller owns them until pseudo_fs_release_ops(). */
 int64_t pseudo_fs_acquire_path(const char *full_path, int flags,
 			       const pseudo_fs_ops_t **out_ops, void **out_ctx,
 			       int *out_dynamic);

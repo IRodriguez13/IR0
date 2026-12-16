@@ -137,6 +137,8 @@ int vfs_ops_read(struct vfs_ops *ops, const char *path, void *buf,
 	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
+	if (ops->unlocked_read)
+		return ops->read(backend, buf, count, done, offset);
 	vfs_fs_op_acquire();
 	ret = ops->read(backend, buf, count, done, offset);
 	if (ret == 0 && done)
@@ -559,10 +561,11 @@ int vfs_backend_path(struct vfs_ops *ops, const char *path,
  */
 struct vfs_ops *vfs_ops_for_path(const char *path)
 {
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m = vfs_find_mount(path);
+
     if (!m || !m->fs)
         return NULL;
-    vfs_mount_enter(m);
     return m->fs->ops;
 }
 

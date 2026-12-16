@@ -16,9 +16,11 @@
 #include <fs/vfs.h>
 #include <ir0/cpu_info.h>
 #include <ir0/errno.h>
+#include <ir0/kmem.h>
 #include <ir0/open_flags.h>
 #include <ir0/power_manag.h>
 #include <ir0/pseudo_fs.h>
+#include <ir0/smp_lock.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
 #include <string.h>
@@ -132,16 +134,12 @@ static const struct sysfs_spec sysfs_static[] = {
 
 static struct sysfs_cpu_node g_cpu_nodes[SYS_CPU_MAX * 2];
 static unsigned g_cpu_node_count;
-static int g_nodes_ready;
-static char g_bounce[SYS_BOUNCE];
 
-static void sysfs_ensure_nodes(void)
+static void sysfs_add_cpu_nodes(void)
 {
     uint32_t cpus;
     unsigned i;
 
-    if (g_nodes_ready)
-        return;
     cpus = sys_devices_cpu_count();
     if (cpus > SYS_CPU_MAX)
         cpus = SYS_CPU_MAX;
@@ -159,7 +157,6 @@ static void sysfs_ensure_nodes(void)
         on->online = 1;
         on->cpu = i;
     }
-    g_nodes_ready = 1;
 }
 
 /* Path below /sys, trailing slashes stripped. "" is /sys itself. */
@@ -320,7 +317,6 @@ static int sysfs_lookup_exact(const char *path, struct sysfs_hit *hit)
     int ret;
 
     memset(hit, 0, sizeof(*hit));
-    sysfs_ensure_nodes();
     ret = sysfs_rel(path, rel, sizeof(rel));
     if (ret != 0)
         return ret;
@@ -434,7 +430,6 @@ static int sysfs_stat(const char *path, stat_t *st)
     ret = sysfs_rel(path, rel, sizeof(rel));
     if (ret != 0)
         return ret;
-    sysfs_ensure_nodes();
     /* A node with children is a directory, as every sysfs kobject is. */
     if (rel[0] == '\0' || sysfs_has_children(rel))
     {
@@ -534,14 +529,14 @@ static int sysfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 }
 
 static int sysfs_slice(char *dst, size_t count, size_t *done, off_t offset,
-                       int64_t full)
+                       const char *text, int64_t full)
 {
     size_t n;
 
     *done = 0;
     if (full < 0)
         return (int)full;
-    if ((uint64_t)full > sizeof(g_bounce))
+    if ((uint64_t)full > SYS_BOUNCE)
         return -EIO;
     if (offset < 0)
         return -EINVAL;
@@ -551,7 +546,7 @@ static int sysfs_slice(char *dst, size_t count, size_t *done, off_t offset,
     if (n > count)
         n = count;
     if (n > 0)
-        memcpy(dst, g_bounce + (size_t)offset, n);
+        memcpy(dst, text + (size_t)offset, n);
     *done = n;
     return 0;
 }
@@ -572,7 +567,8 @@ static int64_t sysfs_power_text(const struct sysfs_power *control, char *buf,
     return len;
 }
 
-static int64_t sysfs_generate(const struct sysfs_hit *hit)
+/* The text of @hit, in the SYS_BOUNCE bytes at @text. */
+static int64_t sysfs_generate(const struct sysfs_hit *hit, char *text)
 {
     int (*ro)(char *, size_t);
     int kind;
@@ -581,46 +577,52 @@ static int64_t sysfs_generate(const struct sysfs_hit *hit)
     {
         if (hit->net_attr == (unsigned)SYS_NET_ATTR_DIR)
             return -EISDIR;
-        return sys_class_net_attr_read_named(g_bounce, sizeof(g_bounce),
+        return sys_class_net_attr_read_named(text, SYS_BOUNCE,
                                              hit->ifname, hit->net_attr);
     }
     if (hit->kind == HIT_CPU)
     {
         if (hit->cpu->online)
-            return sys_devices_cpu_online_read_reg(g_bounce, sizeof(g_bounce),
+            return sys_devices_cpu_online_read_reg(text, SYS_BOUNCE,
                                                    hit->cpu->cpu);
-        return sys_devices_cpu_read_reg(g_bounce, sizeof(g_bounce),
+        return sys_devices_cpu_read_reg(text, SYS_BOUNCE,
                                         hit->cpu->cpu);
     }
     kind = hit->spec->kind;
     switch (kind)
     {
     case SYS_HOSTNAME:
-        return sys_kernel_hostname_read_reg(g_bounce, sizeof(g_bounce));
+        return sys_kernel_hostname_read_reg(text, SYS_BOUNCE);
     case SYS_MAXPROC:
-        return sys_kernel_max_processes_read_reg(g_bounce, sizeof(g_bounce));
+        return sys_kernel_max_processes_read_reg(text, SYS_BOUNCE);
     case SYS_PANIC:
-        return sys_kernel_panic_read_reg(g_bounce, sizeof(g_bounce));
+        return sys_kernel_panic_read_reg(text, SYS_BOUNCE);
     case SYS_POWER:
         return sysfs_power_text((const struct sysfs_power *)hit->spec->ctx,
-                                g_bounce, sizeof(g_bounce));
+                                text, SYS_BOUNCE);
     default:
         ro = (int (*)(char *, size_t))hit->spec->ctx;
         if (!ro)
             return -EINVAL;
-        return ro(g_bounce, sizeof(g_bounce));
+        return ro(text, SYS_BOUNCE);
     }
 }
 
 static int sysfs_read_hit(const struct sysfs_hit *hit, void *buf, size_t count,
                           size_t *done, off_t offset)
 {
+    char *text __free(kfree) = NULL;
+
     if (hit->kind == HIT_NET && hit->net_attr == (unsigned)SYS_NET_ATTR_DIR)
     {
         *done = 0;
         return -EISDIR;
     }
-    return sysfs_slice(buf, count, done, offset, sysfs_generate(hit));
+    text = kmalloc(SYS_BOUNCE);
+    if (!text)
+        return -ENOMEM;
+    return sysfs_slice(buf, count, done, offset, text,
+                       sysfs_generate(hit, text));
 }
 
 int sysfs_exact_read(const char *path, void *buf, size_t count,
@@ -682,6 +684,8 @@ static int sysfs_power_write(const struct sysfs_power *control, const char *buf,
             buf[i] != ' ' && buf[i] != '\t')
             return -EINVAL;
     }
+    /* As reboot(2) does: the drivers it stops are under the big lock. */
+    lock_kernel();
     kernel_system_shutdown(control->action);
 }
 
@@ -826,6 +830,7 @@ static int sysfs_create(const char *path, mode_t mode)
 }
 
 static struct vfs_ops sysfs_ops = {
+    .unlocked_read = true,
     .stat = sysfs_stat,
     .create = sysfs_create,
     .readdir = sysfs_readdir,
@@ -841,6 +846,7 @@ static int sysfs_mount(const char *dev, const char *dir)
     (void)dev;
     if (!dir || strcmp(dir, SYS_ROOT) != 0)
         return -EINVAL;
+    sysfs_add_cpu_nodes();
     return 0;
 }
 
@@ -862,8 +868,7 @@ static int sysfs_statfs(const char *path, struct ir0_statfs *buf)
 
 struct vfs_fstype sysfs_fs_type = {
     .name = "sysfs",
-    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE |
-             FS_KERNEL_LOCK,
+    .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
     .ops = &sysfs_ops,
     .mount = sysfs_mount,
     .umount = sysfs_umount,

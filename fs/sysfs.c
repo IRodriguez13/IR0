@@ -53,6 +53,7 @@
 #include <ir0/ktm/stack_watch.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
+#include <ir0/spinlock.h>
 
 #define SYS_BUFFER_SIZE 4096
 #define SYS_FD_BASE 3000  /* sysfs uses FD range 3000-3999 */
@@ -60,6 +61,7 @@
 #define SYS_MAX_CPUS 16
 
 static char sys_kernel_hostname[64] = "unix";
+static ir0_spinlock_t hostname_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /**
  * Offset tracking for /sys files
@@ -117,9 +119,14 @@ int sys_kernel_hostname_read_reg(char *buf, size_t count)
     if (!buf || count == 0)
         return -EINVAL;
     
+    char name[sizeof(sys_kernel_hostname)];
+    unsigned long flags = ir0_spin_lock_irqsave(&hostname_lock);
+
+    memcpy(name, sys_kernel_hostname, sizeof(name));
+    ir0_spin_unlock_irqrestore(&hostname_lock, flags);
     memset(buf, 0, count);
-    
-    int len = snprintf(buf, count, "%s\n", sys_kernel_hostname);
+
+    int len = snprintf(buf, count, "%s\n", name);
     
     if (len < 0)
         return -1;
@@ -140,23 +147,21 @@ int sys_kernel_hostname_write_reg(const char *buf, size_t count)
     if (!buf || count == 0)
         return 0;
 
-    size_t copy_len = (count < sizeof(sys_kernel_hostname) - 1) ? count : (sizeof(sys_kernel_hostname) - 1);
-    memcpy(sys_kernel_hostname, buf, copy_len);
-    sys_kernel_hostname[copy_len] = '\0';
+    char name[sizeof(sys_kernel_hostname)] = "";
+    size_t copy_len = (count < sizeof(name) - 1) ? count : (sizeof(name) - 1);
+    unsigned long flags;
 
+    memcpy(name, buf, copy_len);
     while (copy_len > 0 &&
-           (sys_kernel_hostname[copy_len - 1] == '\n' ||
-            sys_kernel_hostname[copy_len - 1] == '\r' ||
-            sys_kernel_hostname[copy_len - 1] == ' ' ||
-            sys_kernel_hostname[copy_len - 1] == '\t'))
-    {
-        copy_len--;
-        sys_kernel_hostname[copy_len] = '\0';
-    }
-
+           (name[copy_len - 1] == '\n' || name[copy_len - 1] == '\r' ||
+            name[copy_len - 1] == ' ' || name[copy_len - 1] == '\t'))
+        name[--copy_len] = '\0';
     if (copy_len == 0)
         return -EINVAL;
 
+    flags = ir0_spin_lock_irqsave(&hostname_lock);
+    memcpy(sys_kernel_hostname, name, sizeof(name));
+    ir0_spin_unlock_irqrestore(&hostname_lock, flags);
     return (int)count;
 }
 
