@@ -146,10 +146,7 @@ static int64_t pipe_file_read(struct file *f, void *buf, size_t count)
 /* Linux pipe_write() with no reader left: SIGPIPE and EPIPE. */
 static int64_t pipe_write_broken(size_t total)
 {
-	process_t *p = process_get_current();
-
-	if (!(p->signal_ignored & SIGNAL_MASK(SIGPIPE)))
-		send_signal(p->task.pid, SIGPIPE);
+	send_signal(process_get_current()->task.pid, SIGPIPE);
 	return total > 0 ? (int64_t)total : -EPIPE;
 }
 

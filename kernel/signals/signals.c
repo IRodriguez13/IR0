@@ -180,8 +180,6 @@ int signals_has_user_handler(process_t *p, int sig)
 
 	if (!p || !valid_signal(sig))
 		return 0;
-	if (p->signal_ignored & SIGNAL_MASK(sig))
-		return 0;
 	if (p->signal_mask & SIGNAL_MASK(sig))
 		return 0;
 	handler = p->sighand->action[sig].handler;
@@ -304,28 +302,32 @@ void force_sig_fault(int sig, const struct ir0_fault *fault, void *irq_frame)
 	signal_exit_current(sig);
 }
 
+/*
+ * Linux flush_signal_handlers(): an ignored signal stays ignored, a caught one
+ * goes back to its default. The mask and what is pending are the new image's.
+ */
 void signals_reset_on_exec(process_t *p)
 {
+	struct k_sigaction *ka;
 	uint64_t flags;
+	int sig;
 
-	if (!p)
-		return;
-	signal_flush(p, ~0ULL);
-	p->signal_ignored = 0;
 	p->signal_mask_saved = 0;
 	p->signal_mask_saved_valid = 0;
 	p->signal_frame_sp = 0;
 	p->sas_ss_sp = 0;
 	p->sas_ss_size = 0;
 	p->sas_ss_flags = SS_DISABLE;
-	/*
-	 * Linux execve does not keep a shared handler table. Reset only the
-	 * private copy so another task keeps the handlers it installed.
-	 */
-	if (process_signals_unshare(p) < 0 || !p->sighand)
-		return;
 	flags = process_registry_lock();
-	memset(p->sighand->action, 0, sizeof(p->sighand->action));
+	for (sig = 1; sig <= _NSIG; sig++)
+	{
+		ka = &p->sighand->action[sig];
+		if (ka->handler != SIG_IGN)
+			ka->handler = SIG_DFL;
+		ka->flags = 0;
+		ka->restorer = NULL;
+		ka->mask = 0;
+	}
 	process_registry_unlock(flags);
 }
 
@@ -653,7 +655,7 @@ int signal_pending(process_t *p)
 	if (pending == 0)
 		return 0;
 
-	deliverable = pending & ~p->signal_mask & ~p->signal_ignored;
+	deliverable = pending & ~p->signal_mask;
 	for (sig = 1; sig <= _NSIG && deliverable; sig++)
 	{
 		void (*handler)(int) = p->sighand->action[sig].handler;
@@ -661,7 +663,8 @@ int signal_pending(process_t *p)
 
 		if (!(deliverable & SIGNAL_MASK(sig)))
 			continue;
-		if (!caught && signal_default_ignored(sig))
+		if (handler == SIG_IGN ||
+		    (!caught && signal_default_ignored(sig)))
 			deliverable &= ~SIGNAL_MASK(sig);
 	}
 	return deliverable != 0;
@@ -722,7 +725,6 @@ static int sig_fatal(const process_t *t, int sig)
 		return 1;
 	return handler == SIG_DFL && !signal_default_ignored(sig) &&
 	       !signal_default_stops(sig) && !sig_kernel_coredump(sig) &&
-	       !(t->signal_ignored & SIGNAL_MASK(sig)) &&
 	       !(t->real_blocked & SIGNAL_MASK(sig)) && !t->jobctl_stopped;
 }
 
@@ -1337,12 +1339,8 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 		sig = signal_default_terminate[i];
 		if (!(signal_pending_set(p) & SIGNAL_MASK(sig)))
 			continue;
-		if (p->signal_ignored & SIGNAL_MASK(sig))
-		{
-			signal_flush(p, SIGNAL_MASK(sig));
-			continue;
-		}
 		if ((p->signal_mask & SIGNAL_MASK(sig)) ||
+		    p->sighand->action[sig].handler == SIG_IGN ||
 		    signals_has_user_handler(p, sig))
 			continue;
 		if (sig == SIGSEGV)
@@ -1364,11 +1362,6 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 			continue;
 		current_sigaction(sig, ka);
 		handler = ka->handler;
-		if (p->signal_ignored & bit)
-		{
-			signal_flush(p, bit);
-			continue;
-		}
 		if (p->signal_mask & bit)
 			continue;
 		if (handler == SIG_IGN || (handler == SIG_DFL &&
@@ -1542,7 +1535,9 @@ int do_sigaction(int sig, const struct k_sigaction *act,
 	if (act)
 	{
 		*cur = *act;
-		process_sighand_note_ignore(self, sig, act->handler == SIG_IGN);
+		if (act->handler == SIG_IGN ||
+		    (act->handler == SIG_DFL && signal_default_ignored(sig)))
+			process_sighand_flush(self, sig);
 	}
 	process_registry_unlock(flags);
 	return 0;

@@ -31,8 +31,8 @@ Unix credential semantics.
   `sighand_struct`. `clone(CLONE_SIGHAND)` shares it; without the flag the
   child gets a copy. Linux rejects `CLONE_SIGHAND` without `CLONE_VM`
   (`-EINVAL` in `sys_clone`). Pending signals and the blocked mask stay
-  per task. `SIG_IGN` updates the ignored bit on every task that holds the
-  table (`process_sighand_note_ignore`). `exec` calls
+  per task. Ignoring a signal drops it from every task that holds the table
+  (`process_sighand_flush`). `exec` keeps `SIG_IGN` and calls
   `process_signals_unshare()` and copies the table when more than one task
   still uses it.
 - The interrupted user context is not kept in the kernel. Delivery writes a

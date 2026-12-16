@@ -376,7 +376,6 @@ void ktest_rt_sigsuspend_consumes_pending(void)
 	void (*saved_handler)(int);
 	uint64_t saved_pending;
 	uint64_t saved_mask;
-	uint64_t saved_ignored;
 	uint64_t zero_mask = 0;
 	arch_syscall_frame_t saved_regs;
 	int64_t rc;
@@ -393,7 +392,6 @@ void ktest_rt_sigsuspend_consumes_pending(void)
 	saved_handler = p->sighand->action[SIGUSR1].handler;
 	saved_pending = p->signal_pending;
 	saved_mask = p->signal_mask;
-	saved_ignored = p->signal_ignored;
 
 	/*
 	 * A pending SIGUSR1 ends the suspend at once with the temporary mask
@@ -405,7 +403,6 @@ void ktest_rt_sigsuspend_consumes_pending(void)
 	 */
 	saved_regs = p->syscall_frame;
 	p->sighand->action[SIGUSR1].handler = (void (*)(int))(uintptr_t)2;
-	p->signal_ignored &= ~SIGNAL_MASK(SIGUSR1);
 	p->signal_pending = SIGNAL_MASK(SIGUSR1);
 	rc = sys_rt_sigsuspend((const sigset_t *)&zero_mask, sizeof(zero_mask));
 	KASSERT_EQ(rc, (int64_t)-ERESTARTNOHAND);
@@ -423,7 +420,6 @@ void ktest_rt_sigsuspend_consumes_pending(void)
 	p->sighand->action[SIGUSR1].handler = saved_handler;
 	p->signal_pending = saved_pending;
 	p->signal_mask = saved_mask;
-	p->signal_ignored = saved_ignored;
 	KTEST_END();
 }
 

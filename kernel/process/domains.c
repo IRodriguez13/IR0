@@ -73,7 +73,6 @@ int process_signals_init(process_t *p)
 	if (!p)
 		return -EINVAL;
 	p->signal_mask = 0;
-	p->signal_ignored = 0;
 	p->signal_mask_saved = 0;
 	p->signal_mask_saved_valid = 0;
 	p->saved_sigmask = 0;
@@ -160,7 +159,6 @@ int process_signals_clone(process_t *dst, const process_t *src,
 		return -EINVAL;
 
 	dst->signal_mask = src->signal_mask;
-	dst->signal_ignored = src->signal_ignored;
 	dst->signal_mask_saved = 0;
 	dst->signal_mask_saved_valid = 0;
 	dst->signal_frame_sp = 0;
@@ -213,22 +211,14 @@ int process_signals_clone(process_t *dst, const process_t *src,
 	return 0;
 }
 
-void process_sighand_note_ignore(process_t *owner, int sig, int ignored)
+void process_sighand_flush(process_t *owner, int sig)
 {
 	process_t *p;
-	uint64_t bit = SIGNAL_MASK(sig);
 
 	for (p = process_list; p; p = p->next)
 	{
-		if (p->sighand != owner->sighand)
-			continue;
-		if (ignored)
-		{
-			p->signal_ignored |= bit;
-			signal_flush(p, bit);
-		}
-		else
-			p->signal_ignored &= ~bit;
+		if (p->sighand == owner->sighand)
+			signal_flush(p, SIGNAL_MASK(sig));
 	}
 }
 

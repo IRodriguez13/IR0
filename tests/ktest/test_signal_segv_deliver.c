@@ -89,7 +89,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	uint32_t saved_sa_flags;
 	uint64_t saved_sa_mask;
 	uint64_t saved_mask;
-	uint64_t saved_ignored;
 	uint64_t saved_pending;
 	uint64_t saved_mask_saved;
 	uint8_t saved_mask_saved_valid;
@@ -118,7 +117,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	saved_sa_flags = p->sighand->action[SIGSEGV].flags;
 	saved_sa_mask = p->sighand->action[SIGSEGV].mask;
 	saved_mask = p->signal_mask;
-	saved_ignored = p->signal_ignored;
 	saved_pending = p->signal_pending;
 	saved_mask_saved = p->signal_mask_saved;
 	saved_mask_saved_valid = p->signal_mask_saved_valid;
@@ -135,7 +133,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	/* x86-64 has no kernel trampoline: Linux needs SA_RESTORER. */
 	p->sighand->action[SIGSEGV].restorer = (void (*)(void))restorer;
 	p->signal_mask = 0;
-	p->signal_ignored = 0;
 	p->signal_pending = 0;
 	p->signal_mask_saved = 0;
 	p->signal_mask_saved_valid = 0;
@@ -191,7 +188,6 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	p->sighand->action[SIGSEGV].flags = saved_sa_flags;
 	p->sighand->action[SIGSEGV].mask = saved_sa_mask;
 	p->signal_mask = saved_mask;
-	p->signal_ignored = saved_ignored;
 	p->signal_pending = saved_pending;
 	p->signal_mask_saved = saved_mask_saved;
 	p->signal_mask_saved_valid = saved_mask_saved_valid;

@@ -367,7 +367,6 @@ typedef struct process
 	 */
 	struct sighand_struct *sighand;
 	uint64_t signal_mask;  /* Mask of signals to block */
-	uint64_t signal_ignored;  /* Mask of signals to ignore (SIG_IGN) */
 	/*
 	 * signal_mask snapshotted when a userspace handler is armed; restored
 	 * on rt_sigreturn (Linux-like sa_mask / !SA_NODEFER blocking).
