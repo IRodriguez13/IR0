@@ -374,6 +374,34 @@ int procfs_meminfo_vs_sysinfo(void)
 	return CONF_PASS;
 }
 
+static long meminfo(const char *key)
+{
+	long n = slurp("/proc/meminfo");
+
+	return n < 0 ? n : key_num(g_buf, key);
+}
+
+/* What write(2) leaves in memory reaches the disk without a sync(2). */
+int procfs_meminfo_dirty_goes(void)
+{
+	long buffers;
+	long fd;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(fd, conf_creat("dirty", "to be written back"));
+	EXPECT(S1(SYS_close, fd), 0);
+	CHECK(meminfo("Dirty:") > 0);
+	for (i = 0; i < 60 && meminfo("Dirty:") != 0; i++)
+		rt_sleep_ms(200);
+	EXPECT(meminfo("Dirty:"), 0);
+	OK(buffers, meminfo("Buffers:"));
+	CHECK(buffers > 0);
+	CHECK(meminfo("MemAvailable:") >= meminfo("MemFree:"));
+	return CONF_PASS;
+}
+
 /* SwapTotal/SwapFree agree with sysinfo(2) and with /proc/swaps. */
 int procfs_swap_consistent(void)
 {

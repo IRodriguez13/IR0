@@ -15,6 +15,7 @@
 #include "fat16_disk.h"
 #include <fs/vfs.h>
 #include <ir0/blockdev.h>
+#include <ir0/buffer.h>
 #include <ir0/kmem.h>
 #include <ir0/errno.h>
 #include <ir0/inode.h>
@@ -150,7 +151,7 @@ static int fat16_read_sectors(struct fat16_vol *v, uint32_t rel_lba, uint8_t cou
 {
 	if (!v || !buf || count == 0)
 		return -EINVAL;
-	if (ir0_block_read(v->dev, v->base_lba + rel_lba, count, buf))
+	if (bdev_read(v->dev, v->base_lba + rel_lba, count, buf))
 		return -EIO;
 	return 0;
 }
@@ -160,7 +161,7 @@ static int fat16_write_sectors(struct fat16_vol *v, uint32_t rel_lba, uint8_t co
 {
 	if (!v || !buf || count == 0)
 		return -EINVAL;
-	if (ir0_block_write(v->dev, v->base_lba + rel_lba, count, buf))
+	if (bdev_write(v->dev, v->base_lba + rel_lba, count, buf))
 		return -EIO;
 	return 0;
 }
@@ -272,7 +273,7 @@ static int fat16_find_fat16_partition(dev_t dev, uint32_t *lba_out)
 	uint8_t mbr[512];
 	int i;
 
-	if (ir0_block_read(dev, 0, 1, mbr))
+	if (bdev_read(dev, 0, 1, mbr))
 		return -EIO;
 	if (mbr[510] != 0x55 || mbr[511] != 0xAA)
 		return -ENOENT;
@@ -1142,7 +1143,7 @@ int fat16_disk_mount(const char *dev, const char *mount_dir)
 	/* A whole disk with no BPB: use its first FAT partition. */
 	if (part_lba == 0)
 	{
-		if (ir0_block_read(disk, 0, 1, boot))
+		if (bdev_read(disk, 0, 1, boot))
 			return -EIO;
 		if (fat16_disk_probe_bpb(boot, NULL) != 0 &&
 		    fat16_find_fat16_partition(disk, &part_lba) != 0)
@@ -1153,7 +1154,7 @@ int fat16_disk_mount(const char *dev, const char *mount_dir)
 	slot->dev = disk;
 	slot->base_lba = part_lba;
 
-	if (ir0_block_read(disk, part_lba, 1, boot))
+	if (bdev_read(disk, part_lba, 1, boot))
 		return -EIO;
 	ret = fat16_load_bpb(slot, boot);
 	if (ret != 0)

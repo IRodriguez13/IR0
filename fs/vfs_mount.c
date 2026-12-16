@@ -17,6 +17,7 @@
 #include <ir0/kmem.h>
 #include <ir0/cred.h>
 #include <ir0/blockdev.h>
+#include <ir0/buffer.h>
 #include <ir0/cmdline.h>
 #include <ir0/dcache.h>
 #include <ir0/filemap.h>
@@ -219,11 +220,7 @@ int vfs_sync(void)
 {
     /* What shared mappings stored, then the devices. */
     filemap_writeback_all();
-    /*
-     * Best-effort: flush every registered block device. Per-FS sync hooks
-     * can be added to vfs_ops later; MINIX already writes through on mutate.
-     */
-    ir0_block_flush_all();
+    sync_bdevs();
     return 0;
 }
 
@@ -519,6 +516,9 @@ int vfs_umount(const char *path)
     vfs_fs_op_acquire();
     ret = vfs_umount_locked(path);
     vfs_fs_op_release();
+    /* Linux: the disk is complete when umount(2) returns. */
+    if (ret == 0)
+        sync_bdevs();
     return ret;
 }
 

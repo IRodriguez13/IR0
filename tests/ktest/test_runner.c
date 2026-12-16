@@ -118,6 +118,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_block_hda_read_contract, "block_hda_read_contract", 1 },
 	{ ktest_devfs_disk_unaligned_contract,
 	  "devfs_disk_unaligned_contract", 1 },
+	{ ktest_buffer_cache_contract, "buffer_cache_contract", 1 },
 	{ ktest_devfs_disk_partition_bounds,
 	  "devfs_disk_partition_bounds", 1 },
 	{ ktest_gpt_partition_table, "gpt_partition_table", 1 },

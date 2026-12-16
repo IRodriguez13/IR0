@@ -580,6 +580,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_syscall.o \
 	tests/ktest/test_procfs.o \
 	tests/ktest/test_debug_contracts.o \
+	tests/ktest/test_buffer.o \
 	tests/ktest/test_fat16_contracts.o \
 	tests/ktest/test_process.o \
 	tests/ktest/test_sched.o \
@@ -696,6 +697,7 @@ LIB_OBJS = \
     fs/utimens.o \
     fs/mount_prefix.o \
     block/blockdev.o \
+    block/buffer.o \
     block/bdev_file.o \
     fs/elf64_image.o \
     $(MM_PORT_OBJ) \

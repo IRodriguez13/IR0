@@ -50,7 +50,7 @@ fn read_sector(disk_id: u8, lba: u64, sector: &mut [u8; 512]) -> bool {
     if !block::is_present(dev) {
         return false;
     }
-    block::read(dev, lba, 1, sector) == 0
+    block::read(dev, lba, sector) == 0
 }
 
 fn le16(b: &[u8], off: usize) -> u16 {

@@ -18,6 +18,7 @@
 #include <ir0/path_user.h>
 #include <ir0/cred.h>
 #include <ir0/blockdev.h>
+#include <ir0/buffer.h>
 #include <ir0/vfs_dispatch.h>
 #include <string.h>
 
@@ -27,6 +28,10 @@ static int swap_header_from_lba(dev_t dev, uint64_t lba,
 	unsigned char page[IR0_SWAP_PAGE_SIZE];
 	int rc;
 
+	/* From here on the pages of the area go past the cache. */
+	rc = invalidate_bdev(dev);
+	if (rc < 0)
+		return rc;
 	rc = ir0_block_read(dev, lba, 8, page);
 	if (rc < 0)
 		return rc;

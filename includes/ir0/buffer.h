@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: buffer.h
+ * Description: Cached access to block devices (Linux fs/buffer.c).
+ */
+
+#pragma once
+
+#include <ir0/types.h>
+#include <stdint.h>
+
+/*
+ * Filesystems and the files of /dev reach a disk through these, so all see
+ * the same contents. A write is in memory when it returns; it goes to the
+ * disk within seconds, at sync_blockdev(), or when too much is waiting. They
+ * may sleep. ir0_block_read() and ir0_block_write() go past the cache: swap.
+ */
+int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf);
+int bdev_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf);
+
+/*
+ * Everything written to @dev is on the medium when it returns 0. Otherwise
+ * the error of this call, or of a write since the last one.
+ */
+int sync_blockdev(dev_t dev);
+void sync_bdevs(void);
+
+/* sync_blockdev() and forget: the disk is about to change behind the cache. */
+int invalidate_bdev(dev_t dev);
+
+/*
+ * Pages the cache holds, those of them the disk does not have yet, and those
+ * it can give back at once.
+ */
+uint64_t nr_buffer_pages(void);
+uint64_t nr_dirty_buffer_pages(void);
+uint64_t nr_clean_buffer_pages(void);
+
+/* Register with reclaim, and start the thread that writes back. */
+void buffer_init(void);

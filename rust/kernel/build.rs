@@ -19,7 +19,7 @@ fn main() {
         .arg("core::ffi")
         .arg("--no-layout-tests")
         .arg("--allowlist-function")
-        .arg("ir0_block_.*|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|klog_info|klog_error|klog_smoke|kmalloc|kcalloc|ir0_register_driver|kernel_idle_poll_register")
+        .arg("ir0_block_.*|bdev_read|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|klog_info|klog_error|klog_smoke|kmalloc|kcalloc|ir0_register_driver|kernel_idle_poll_register")
         .arg("--allowlist-type")
         .arg("dev_t|ir0_driver_.*")
         .arg("--allowlist-var")

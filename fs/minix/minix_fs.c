@@ -8,6 +8,7 @@
  */
 
 #include "minix_fs_internal.h"
+#include <ir0/buffer.h>
 #include <ir0/cmdline.h>
 
 minix_fs_info_t minix_fs;
@@ -127,7 +128,7 @@ int minix_read_block(uint32_t block_num, void *buffer)
 	if (dev == 0)
 		return -ENODEV;
 
-	ret = ir0_block_read(dev, lba, num_sectors, buffer);
+	ret = bdev_read(dev, lba, num_sectors, buffer);
 	if (ret != 0)
 		return -EIO;
 
@@ -146,7 +147,7 @@ int minix_write_block(uint32_t block_num, const void *buffer)
 	if (dev == 0)
 		return -ENODEV;
 
-	ret = ir0_block_write(dev, lba, num_sectors, buffer);
+	ret = bdev_write(dev, lba, num_sectors, buffer);
 	if (ret != 0)
 		return -EIO;
 

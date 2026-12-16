@@ -14,6 +14,7 @@
 
 #include "mm_syscalls.h"
 #include <mm/map_sys.h>
+#include <ir0/buffer.h>
 #include <ir0/clock.h>
 #include <ir0/loadavg.h>
 #include <ir0/copy_user.h>
@@ -155,6 +156,7 @@ int64_t sys_sysinfo(void *user_info)
   info.mem_unit = (uint32_t)IR0_MM_PAGE_SIZE;
   info.totalram = (uint64_t)total_frames;
   info.freeram = (uint64_t)free_frames;
+  info.bufferram = nr_buffer_pages();
 
   {
     struct ir0_swap_stats st;

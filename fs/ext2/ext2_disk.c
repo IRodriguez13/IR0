@@ -14,6 +14,7 @@
 
 #include <fs/vfs.h>
 #include <ir0/blockdev.h>
+#include <ir0/buffer.h>
 #include <ir0/clock.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
@@ -152,7 +153,7 @@ static int ext2_read_block(struct ext2_vol *v, uint32_t block, void *buf)
 
 	if (block >= v->blocks_count)
 		return -EIO;
-	if (ir0_block_read(v->dev, lba, sectors, buf))
+	if (bdev_read(v->dev, lba, sectors, buf))
 		return -EIO;
 	return 0;
 }
@@ -164,7 +165,7 @@ static int ext2_write_block(struct ext2_vol *v, uint32_t block, const void *buf)
 
 	if (block >= v->blocks_count)
 		return -EIO;
-	if (ir0_block_write(v->dev, lba, sectors, buf))
+	if (bdev_write(v->dev, lba, sectors, buf))
 		return -EIO;
 	return 0;
 }
@@ -175,10 +176,10 @@ static int ext2_write_metadata(struct ext2_vol *v)
 	uint8_t *buf;
 	int ret;
 
-	if (ir0_block_read(v->dev, 2, 2, sector))
+	if (bdev_read(v->dev, 2, 2, sector))
 		return -EIO;
 	memcpy(sector, &v->super, sizeof(v->super));
-	if (ir0_block_write(v->dev, 2, 2, sector))
+	if (bdev_write(v->dev, 2, 2, sector))
 		return -EIO;
 	buf = kmalloc(v->block_size);
 	if (!buf)
@@ -1809,7 +1810,7 @@ static int ext2_disk_mount(const char *dev, const char *mount_dir)
 		return -ENXIO;
 
 	/* Superblock at byte 1024 → LBA 2 for 512-byte sectors. */
-	if (ir0_block_read(id, 2, 2, sector))
+	if (bdev_read(id, 2, 2, sector))
 		return -EIO;
 	sb = (struct ext2_super *)sector;
 	if (sb->s_magic != EXT2_MAGIC)
@@ -1852,7 +1853,7 @@ static int ext2_disk_mount(const char *dev, const char *mount_dir)
 			uint32_t sectors = slot->block_size / 512;
 			uint32_t lba = gd_block * sectors;
 
-			if (ir0_block_read(id, lba, sectors, gbuf))
+			if (bdev_read(id, lba, sectors, gbuf))
 				ret = -EIO;
 		}
 		if (ret != 0)

@@ -24,6 +24,7 @@
 #include <ir0/acpi_pm.h>
 #include <ir0/acpi_rsdp.h>
 #include <ir0/blockdev.h>
+#include <ir0/buffer.h>
 #include <ir0/socket.h>
 #include <ir0/usb_host.h>
 #include <net/socket_syscalls.h>
@@ -1185,6 +1186,7 @@ void ktest_devfs_disk_unaligned_contract(void)
 	memset(pattern, 0xA5, sizeof(pattern));
 	n = f->op->pwrite(f, pattern, 4, 3);
 	KASSERT_EQ(n, 4);
+	KASSERT_EQ(f->op->fsync(f), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data, before, 3), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data + 3, pattern, 4), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data + 7, before + 7,
@@ -1194,6 +1196,7 @@ void ktest_devfs_disk_unaligned_contract(void)
 	memcpy(before, ktest_disk_data, sizeof(before));
 	n = f->op->pwrite(f, pattern, 600, 500);
 	KASSERT_EQ(n, 600);
+	KASSERT_EQ(f->op->fsync(f), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data + 500, pattern, 600), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data, before, 500), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data + 1100, before + 1100,
@@ -1213,6 +1216,7 @@ void ktest_devfs_disk_unaligned_contract(void)
 	memcpy(before, ktest_disk_data, sizeof(before));
 	KASSERT_EQ(f->op->llseek(f, 1030, SEEK_SET), (int64_t)1030);
 	KASSERT_EQ(f->op->write(f, pattern, 10), (int64_t)10);
+	KASSERT_EQ(f->op->fsync(f), 0);
 	KASSERT_EQ(f->offset, (uint64_t)1040);
 	KASSERT_EQ(memcmp(ktest_disk_data, before, 1030), 0);
 	KASSERT_EQ(memcmp(ktest_disk_data + 1030, pattern, 10), 0);
@@ -1342,6 +1346,8 @@ void ktest_gpt_partition_table(void)
 	ent->unique_guid[0] = 0x22;
 	ent->first_lba = 3;
 	ent->last_lba = 3;
+	/* The medium changes behind the cache, here and below. */
+	KASSERT_EQ(invalidate_bdev(ir0_block_lookup_by_name(name)), 0);
 
 	before = get_partition_count(disk_id);
 	KASSERT_EQ(read_partition_table(disk_id), 0);
@@ -1354,6 +1360,7 @@ void ktest_gpt_partition_table(void)
 	KASSERT_EQ(info.type_guid[0], 0x11);
 
 	hdr->size_of_partition_entry = 100;
+	KASSERT_EQ(invalidate_bdev(ir0_block_lookup_by_name(name)), 0);
 	before = get_partition_count(disk_id);
 	KASSERT_EQ(read_partition_table(disk_id), 0);
 	KASSERT_EQ(get_partition_count(disk_id), before);

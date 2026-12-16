@@ -11,6 +11,7 @@
 #include <linux/fs.h>
 #include <linux/hdreg.h>
 #include <ir0/blockdev.h>
+#include <ir0/buffer.h>
 #include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
@@ -122,7 +123,7 @@ static int64_t bdev_pread(struct file *f, void *buf, size_t count, uint64_t pos)
 		uint32_t sectors;
 		size_t n = bdev_chunk(at, count - done, &sectors);
 
-		if (ir0_block_read(b->dev, b->start + (at >> SECTOR_SHIFT),
+		if (bdev_read(b->dev, b->start + (at >> SECTOR_SHIFT),
 				   sectors, kbuf) != 0)
 		{
 			ret = -EIO;
@@ -157,15 +158,15 @@ static int bdev_write_chunk(const struct bdev_file *b, uint8_t *kbuf,
 
 	mutex_lock(&bdev_write_lock[b->disk_id]);
 	if (skip || n < SECTOR_SIZE)
-		ret = ir0_block_read(b->dev, lba, 1, kbuf);
+		ret = bdev_read(b->dev, lba, 1, kbuf);
 	if (ret == 0 && last && (skip + n) % SECTOR_SIZE)
-		ret = ir0_block_read(b->dev, lba + last, 1,
+		ret = bdev_read(b->dev, lba + last, 1,
 				     kbuf + last * SECTOR_SIZE);
 	if (ret != 0)
 		ret = -EIO;
 	else if (copy_from_user(kbuf + skip, user, n) != 0)
 		ret = -EFAULT;
-	else if (ir0_block_write(b->dev, lba, sectors, kbuf) != 0)
+	else if (bdev_write(b->dev, lba, sectors, kbuf) != 0)
 		ret = -EIO;
 	mutex_unlock(&bdev_write_lock[b->disk_id]);
 	return ret;
@@ -234,7 +235,7 @@ static int bdev_fsync(struct file *f)
 {
 	const struct bdev_file *b = f->private_data;
 
-	return ir0_block_flush(b->dev) == 0 ? 0 : -EIO;
+	return sync_blockdev(b->dev) == 0 ? 0 : -EIO;
 }
 
 static int64_t bdev_put(void *arg, const void *value, size_t size)

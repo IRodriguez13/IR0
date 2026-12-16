@@ -10,6 +10,7 @@
 #include <config.h>
 #include "procfs_internal.h"
 #include "vfs_internal.h"
+#include <ir0/buffer.h>
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
 #include <ir0/irq.h>
@@ -72,26 +73,30 @@ int proc_meminfo_read(char *buf, size_t count)
 	ir0_swap_get_stats(&swap);
 
 	/*
-	 * Linux field order (proc(5)). IR0 has no reclaimable page cache, so
-	 * everything free is available and Buffers and Cached are genuinely
-	 * zero. Slab is the kernel heap, Linux's field for kernel data.
+	 * Linux field order (proc(5)). Buffers is the cache of the disks, files
+	 * included: what of it is clean counts as available. Slab is the kernel
+	 * heap, Linux's field for kernel data.
 	 */
 	len = snprintf(buf, count,
 		       "MemTotal:       %llu kB\n"
 		       "MemFree:        %llu kB\n"
 		       "MemAvailable:   %llu kB\n"
-		       "Buffers:        0 kB\n"
+		       "Buffers:        %llu kB\n"
 		       "Cached:         0 kB\n"
 		       "SwapCached:     0 kB\n"
 		       "SwapTotal:      %llu kB\n"
 		       "SwapFree:       %llu kB\n"
+		       "Dirty:          %llu kB\n"
 		       "Shmem:          0 kB\n"
 		       "Slab:           %llu kB\n",
 		       (unsigned long long)(total_frames * page_kb),
 		       (unsigned long long)(free_frames * page_kb),
-		       (unsigned long long)(free_frames * page_kb),
+		       (unsigned long long)((free_frames + nr_clean_buffer_pages()) *
+					    page_kb),
+		       (unsigned long long)(nr_buffer_pages() * page_kb),
 		       (unsigned long long)(swap.totalswap_pages * page_kb),
 		       (unsigned long long)(swap.freeswap_pages * page_kb),
+		       (unsigned long long)(nr_dirty_buffer_pages() * page_kb),
 		       (unsigned long long)((uint64_t)heap_used / BYTES_PER_KB));
 	if (len < 0)
 		return -1;

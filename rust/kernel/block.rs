@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Block facade. Each call trusts the C return documented in `<ir0/blockdev.h>`.
+//! Block facade. Each call trusts the C return documented in `<ir0/blockdev.h>`
+//! and `<ir0/buffer.h>`.
 
 use crate::bindings;
 use crate::dev_t;
+
+const SECTOR_SIZE: usize = 512;
 
 pub fn legacy_name(disk_id: u8) -> *const core::ffi::c_char {
     // SAFETY: C returns a static name or NULL; the caller treats NULL as absent.
@@ -24,8 +27,11 @@ pub fn is_present(dev: dev_t) -> bool {
     unsafe { bindings::ir0_block_is_present(dev) }
 }
 
-pub fn read(dev: dev_t, lba: u64, count: u32, buf: &mut [u8]) -> i32 {
-    // SAFETY: buf is a live kernel slice; C writes at most count sectors
-    // and returns 0 or a negative error.
-    unsafe { bindings::ir0_block_read(dev, lba, count, buf.as_mut_ptr() as *mut _) }
+/// Fill `buf`, whole sectors, from sector `lba` of `dev`, through the disk cache.
+pub fn read(dev: dev_t, lba: u64, buf: &mut [u8]) -> i32 {
+    let count = (buf.len() / SECTOR_SIZE) as u32;
+
+    // SAFETY: buf is a live kernel slice of at least `count` sectors, which
+    // is all that C writes.
+    unsafe { bindings::bdev_read(dev, lba, count, buf.as_mut_ptr() as *mut _) }
 }

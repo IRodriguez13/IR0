@@ -73,6 +73,8 @@ int ir0_block_register(struct ir0_block_device *dev)
 
 	slot = &ir0_block_slots[free_slot];
 	slot->dev = *dev;
+	if (!dev->ops->write)
+		slot->dev.info.flags |= IR0_BLOCK_FLAG_READONLY;
 	mutex_init(&slot->io);
 	if (slot->dev.id == 0)
 	{
