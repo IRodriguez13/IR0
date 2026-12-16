@@ -78,7 +78,7 @@ rule in [DOCS_POLICY.md](DOCS_POLICY.md).
 - `input/ps2-routing.md`: i8042 demux (AUXDATA), set-1 modifiers, mouse packets
   (Spanish: `esp/input/ps2-routing.md`).
 - `filesystems/virtual-file-semantics.md`: snapshot / bounce / ring / stream read
-  contracts for `/dev/net`, `/dev/kmsg`, `/proc/*` (Spanish: `esp/filesystems/…`).
+  contracts for `/dev/kmsg`, `/proc/*` (Spanish: `esp/filesystems/…`).
 - `tty/terminal-contract.md`: TIOCGWINSZ, termios, TERM=linux, nano, panic on
   screen (Spanish: `esp/tty/terminal-contract.md`).
 - `debts/tty-canon-block-wake.md`: boot ktest hang — correct late-gate home.

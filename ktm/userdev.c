@@ -13,8 +13,11 @@
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/ktm/uapi.h>
 #include <ir0/ktm/userdev.h>
+#include <ir0/paging.h>
+#include <ir0/poll.h>
 #include <ir0/serial_io.h>
 #include <string.h>
 #include <ir0/ktm/klog.h>
@@ -23,32 +26,36 @@
 
 static int g_registered;
 
-static int64_t ktm_dev_read(devfs_entry_t *entry, void *buf, size_t count,
-			    off_t offset)
+/* Whole events; -EAGAIN or a wait while there is none. */
+static int64_t ktm_dev_read(struct file *f, void *buf, size_t count)
 {
 	ktm_event_t local[16];
-	size_t max_ev;
+	size_t max = count / sizeof(local[0]);
+	int ret;
 	int n;
 
-	(void)entry;
-	(void)offset;
-	if (!buf || count < sizeof(ktm_event_t))
-		return 0;
-	max_ev = count / sizeof(ktm_event_t);
-	if (max_ev > 16)
-		max_ev = 16;
-	n = ktm_event_copy_out(local, max_ev);
-	if (n <= 0)
-		return 0;
-	memcpy(buf, local, (size_t)n * sizeof(ktm_event_t));
-	return (int64_t)((size_t)n * sizeof(ktm_event_t));
+	if (max == 0)
+		return -EINVAL;
+	if (max > sizeof(local) / sizeof(local[0]))
+		max = sizeof(local) / sizeof(local[0]);
+	while ((n = ktm_event_copy_out(local, max)) <= 0)
+	{
+		if (file_nonblock(f))
+			return -EAGAIN;
+		ret = file_wait_event(f, POLLIN, 0);
+		if (ret < 0)
+			return ret;
+	}
+	if (copy_to_user(buf, local, (size_t)n * sizeof(local[0])) != 0)
+		return -EFAULT;
+	return (int64_t)((size_t)n * sizeof(local[0]));
 }
 
-static int ktm_dev_can_read(devfs_entry_t *entry, pid_t pid)
+/* An event is emitted from any context and wakes nobody: look each tick. */
+static unsigned int ktm_dev_poll(struct file *f)
 {
-	(void)entry;
-	(void)pid;
-	return ktm_event_pending();
+	(void)f;
+	return POLL_BUSY_LOOP | (ktm_event_pending() ? POLL_READABLE : 0);
 }
 
 static int64_t ktm_ioc_run_scenario(void *arg)
@@ -212,11 +219,9 @@ static int64_t ktm_ioc_user_event(void *arg)
 	return 0;
 }
 
-static int64_t ktm_dev_ioctl(devfs_entry_t *entry, uint64_t request, void *arg)
+static int64_t ktm_dev_ioctl(struct file *f, uint32_t request, void *arg)
 {
-	(void)entry;
-	request = (uint32_t)request;
-
+	(void)f;
 	switch (request)
 	{
 	case KTM_IOC_RUN_SCENARIO:
@@ -250,20 +255,18 @@ static int64_t ktm_dev_ioctl(devfs_entry_t *entry, uint64_t request, void *arg)
 	}
 }
 
-static const devfs_ops_t ktm_ops = {
+/* Not .unlocked: a scenario drives the kernel as it finds it. */
+static const struct file_operations ktm_fops = {
+	.type = FILE_DEVFS,
+	.name = "ktm",
 	.read = ktm_dev_read,
-	.write = NULL,
+	.poll = ktm_dev_poll,
 	.ioctl = ktm_dev_ioctl,
-	.open = NULL,
-	.close = NULL,
-	.can_read = ktm_dev_can_read,
-	.can_write = NULL,
 };
 
 static devfs_node_t dev_ktm = {
 	.entry = { .name = "ktm", .mode = 0600, .device_id = DEVFS_KTM_DEVICE_ID },
-	.ops = &ktm_ops,
-	.ref_count = 0,
+	.file_ops = &ktm_fops,
 };
 
 void ktm_userdev_register(void)

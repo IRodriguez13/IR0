@@ -213,7 +213,7 @@ int dev_close(struct net_device *dev)
 }
 
 /**
- * dev_change_flags - apply interface flags from SIOCSIFFLAGS or /dev/net
+ * dev_change_flags - apply interface flags from SIOCSIFFLAGS
  *
  * IFF_UP opens or closes the device; IFF_RUNNING is the core's and is
  * ignored from the caller; every other bit is stored as given.

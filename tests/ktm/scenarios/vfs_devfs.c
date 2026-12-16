@@ -10,6 +10,7 @@
 
 #include <ktm_internal.h>
 #include <ir0/devfs.h>
+#include <ir0/file.h>
 #include "scenarios.h"
 
 static int scenario_vfs_devfs_run(ktm_context_t *ctx)
@@ -17,7 +18,7 @@ static int scenario_vfs_devfs_run(ktm_context_t *ctx)
 	ktm_system_snapshot_t before;
 	ktm_system_snapshot_t after;
 	devfs_node_t *node;
-	int64_t ret;
+	struct file *f;
 
 	(void)ctx;
 	KTM_REQUIRE(ktm_snapshot_take(&before) == 0);
@@ -25,10 +26,8 @@ static int scenario_vfs_devfs_run(ktm_context_t *ctx)
 	KTM_CHECKPOINT(KTM_CP_VFS_MOUNT);
 	node = devfs_find_node("/dev/null");
 	KTM_REQUIRE(node != NULL);
-	ret = devfs_open_node(node, 0);
-	KTM_V1_ASSERT_TRUE(ret == 0);
-	ret = devfs_close_node(node);
-	KTM_V1_ASSERT_TRUE(ret == 0);
+	KTM_REQUIRE(devfs_file_open("/dev/null", node, 0, &f) == 0);
+	fput(f);
 	KTM_CHECKPOINT(KTM_CP_VFS_UMOUNT);
 
 	KTM_REQUIRE(ktm_snapshot_take(&after) == 0);

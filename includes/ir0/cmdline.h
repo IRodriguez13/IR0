@@ -23,5 +23,8 @@ void ir0_cmdline_apply_log_profile(void);
  */
 const char *ir0_cmdline_root_device(void);
 
+/* ip=dhcp (Linux Documentation/admin-guide/nfs/nfsroot.rst). */
+int ir0_cmdline_ip_dhcp(void);
+
 /* Non-zero when Multiboot cmdline contains ir0.tty_smoke=1 (QEMU smokes only). */
 int ir0_cmdline_tty_smoke_enabled(void);

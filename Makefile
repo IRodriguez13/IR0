@@ -461,7 +461,6 @@ KERNEL_OBJS = \
     kernel/process/exit_bind.o \
     fs/file_table.o \
     fs/pipe_file.o \
-    fs/devfs_file.o \
     fs/vfs_fops.o \
     kernel/process/exit.o \
     kernel/process/lifetime.o \
@@ -776,7 +775,6 @@ FS_OBJS = \
     sound/audio_chrdev.o \
     fs/devfs_fb.o \
     fs/devfs_bluetooth.o \
-    fs/devfs_net.o \
     fs/devfs_block.o \
     fs/sysfs.o \
     fs/filesystems.o
@@ -808,8 +806,7 @@ NET_OBJS = \
     net/tcp_cc.o \
     net/tcp_listen.o \
     net/tcp_input.o \
-    net/dhcp.o \
-    net/dns.o
+    net/dhcp.o
 NET_DRIVER_OBJS = \
     drivers/net/net_drivers.o
 else

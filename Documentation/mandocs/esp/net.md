@@ -7,14 +7,15 @@
 | Estado | stable |
 | Depende de | drivers, interrupts, syscalls |
 | Página man | IR0-net (sección 7) |
-| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp,dns}.c`, `net/sock_stream.c`, `drivers/net/rtl8139.c`, `fs/devfs.c` |
+| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp}.c`, `net/sock_stream.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Visión general
 
 IR0 implementa una pila IPv4 en el kernel (Ethernet → ARP → IP → ICMP/UDP/TCP
 wire) sobre drivers de NIC que se conectan a una única API de clase de
 dispositivo, `<ir0/netdevice.h>` (RTL8139 y virtio-net en x86-64, BCM2711
-GENET en arm64). Control y depuración siguen usando `/dev/net` y nodos proc. Además, **AF_INET `SOCK_STREAM`** está cableado vía
+GENET en arm64). Los programas la
+configuran con los ioctl de socket de Linux, y `/proc/net` la muestra. Además, **AF_INET `SOCK_STREAM`** está cableado vía
 `net/sock_stream.c` a un camino mínimo **TCP wire** en `net/tcp.c`
 (`tcp_wire_connect` / listen / accept / send / recv / close).
 
@@ -32,18 +33,16 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | Núcleo | `net/net.c` | Lista de protocolos, `net_send`, `netif_rx`, `init_net_stack` |
 | Resolución L2 | `net/arp.c` | Caché ARP (64 entradas, timeout 5 min) |
 | L3 | `net/ip.c` | TX/RX IPv4, tabla de rutas (16 rutas), fragmentación TX |
-| ICMP | `net/icmp.c` | Echo request/reply, lista pendiente de ping |
-| UDP | `net/udp.c` | Handlers de puerto para DHCP/DNS |
+| ICMP | `net/icmp.c` | Echo reply y errores; el resto va a los sockets raw |
+| UDP | `net/udp.c` | Handlers de puerto para DHCP y sockets |
 | TCP wire | `net/tcp.c` | Handshake SYN/ACK, payload, teardown FIN/ACK, listeners inbound |
 | Stream sockets | `net/sock_stream.c` | AF_INET SOCK_STREAM → `tcp_wire_*` |
-| DHCP/DNS | `net/dhcp.c`, `net/dns.c` | Cliente DHCP únicamente; resolvedor DNS registro A |
+| DHCP | `net/dhcp.c` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
 | Drivers de NIC | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Probe del hardware, anillos TX/RX, `net_device_ops` |
 | Tabla de drivers | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` recorre las entradas `struct net_driver` configuradas |
-| Control | `fs/devfs.c` | `/dev/net` device_id 8, ioctl 0x3001–0x3004 |
 
 Fachadas: `includes/ir0/netdevice.h` (la API de clase de NIC, abajo) e
-`includes/ir0/net.h` (hooks de arranque, IRQ y poll, la configuración IPv4 vía `ip_get_config()` / `ip_set_config()` y los helpers de
-`/dev/net`) y `net/tcp.h`. Los demás headers `net/*.h`, incluido
+`includes/ir0/net.h` (hooks de arranque, IRQ y poll, la configuración IPv4 vía `ip_get_config()` / `ip_set_config()`) y `net/tcp.h`. Los demás headers `net/*.h`, incluido
 `net/net_internal.h` (registro de protocolos y `net_send`), son privados de
 `net/`. Con `CONFIG_ENABLE_NETWORKING=0`, `net/net_compat.c` proporciona stubs
 débiles para los hooks que se llaman desde fuera del stack.
@@ -88,16 +87,16 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
        → net_stack_probe_drivers(): el probe de cada net_driver
          → alloc_etherdev + register_netdev (+ irq_request)
        → dev_open() en cada dispositivo registrado
-       → arp_init → ip_init → icmp_init → udp_init → dns_init
+       → arp_init → ip_init → icmp_init → udp_init
        → ip_init fija IPv4 estática (QEMU user: 10.0.2.15/24, gw 10.0.2.2)
-  sti → DHCP no automático; requiere write "dhcp" a /dev/net o hook devfs post-IRQ
+  init cargado → ip_auto_config(): con ip=dhcp, una tarea pide la concesión
 ```
 
 **TX (ejemplo ping):**
 
 ```text
-  write /dev/net "ping host"
-       → dev_net_write → icmp_send_echo_request
+  sendto() en un socket SOCK_RAW IPPROTO_ICMP
+       → sock_icmp
        → ip_send → arp_resolve → net_send (Ethernet hdr)
        → dev->netdev_ops->ndo_start_xmit
 ```
@@ -134,7 +133,7 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 ASCII:
 
 ```text
-  app ──► sock_stream / /dev/net ──► TCP/ICMP/DNS ──► IP ──► ARP ──► net_send
+  app ──► sock_stream / sock_icmp ─► TCP/ICMP/UDP ──► IP ──► ARP ──► net_send
                                                                     │
   IRQ / poll NIC ◄──────────────────────────────── ndo_start_xmit ◄┘
        │
@@ -147,7 +146,6 @@ ASCII:
   portadora y cuentan en `dev->stats`; el núcleo es dueño de la lista de
   dispositivos, de `IFF_UP`/`IFF_RUNNING` y de las respuestas a las ops ausentes.
 - Los protocolos registran handlers; `netif_rx` demultiplexa.
-- `/dev/net` parsea comandos de texto (ping, dhcp, ifconfig) e ioctl.
 - `sock_stream` posee estado listen/accept/connect; `tcp_wire_*` los segmentos.
 - Userspace BusyBox (`ping`, `ifconfig`, `route`, `netstat`) usa solo syscalls.
 
@@ -181,7 +179,6 @@ ASCII:
 | Drivers | `net_stack_probe_drivers()` (etapa NETWORK del bootstrap) recorre la tabla de drivers |
 | Interrupts | Las NIC piden su línea con `irq_request()`; el ISR x86 llama a `net_stack_handle_irq()`, que las despacha y hace poll de los dispositivos sin IRQ |
 | Syscalls | socket/bind/listen/accept/connect/send/recv → sock_stream |
-| devfs | ops y poll de `/dev/net` |
 | procfs | `/proc/netinfo`, `/proc/net/dev` |
 | ISD | applets BusyBox / smokes de red |
 
@@ -190,11 +187,11 @@ ASCII:
 ```text
   ┌──────────────┐     ┌──────────┐     ┌─────────┐
   │ sock_stream  │────►│ TCP wire │────►│ netdev  │
-  │ /dev/net     │     │ IP/ICMP  │     │ ops/NIC │
+  │ sock_icmp    │     │ IP/ICMP  │     │ ops/NIC │
   │ userspace    │     │ ARP/UDP  │     └─────────┘
   └──────────────┘     └──────────┘
          │                  ▲
-         └──── lectura snapshot/proc ────┘
+         └──── lectura /proc/net ── ────┘
 ```
 
 ## 8. Invariantes importantes
@@ -202,7 +199,7 @@ ASCII:
 1. `net_send` rechaza `len > dev->mtu`; tope de sanity 2000 bytes.
 2. Sin reensamblado de fragmentos IP inbound (`IP_RX_REASSEMBLY_SUPPORTED 0`).
 3. Frames multicast no-ARP se descartan temprano en `netif_rx`.
-4. Identidad de ping usa `(pid & 0xFFFF)` para matching ICMP echo.
+4. El kernel responde los echo request y no envía ninguno: las respuestas van a los sockets raw.
 5. x86-64 hace probe de virtio-net y después RTL8139; arm64 de GENET con
    `CONFIG_DRV_NIC_BCMGENET=y`; E1000 definido pero no cableado.
 6. `tcp_wire_recv`: drenado + `peer_fin` → 0; drenado + !fin → `-EAGAIN`.
@@ -216,9 +213,8 @@ ASCII:
 - Tags: `NET:`, `LOG_*("IP")`, `RTL8139`, `[BOOT]` desenmascarado IRQ red.
 - Smoke listen: `F8_TCP_LISTEN_BOUND_OK`, `ACCEPT_OK`, `EOF_OK`, `F8_TCP_LISTEN_OK`.
 - Smokes cliente: `smoke-tcp-wire` / `smoke-tcp-guest` (evidencia hostfwd; batería `smoke-f8-net`).
-- NIC reach: `NIC_PING_REPLY_OK` obligatorio antes de `F8_NIC_REACH_OK`.
 - Helpers host: `scripts/tcp_wire_host_connector.py`, `scripts/tcp_wire_host_listener.py`.
-- `ndev` / lectura de `/dev/net` para snapshot.
+- `ip=dhcp`: la concesión aparece en el log como `DHCP: Lease applied`.
 - Compilar con `CONFIG_ENABLE_NETWORKING=y`; QEMU `-device rtl8139`.
 
 ## 10. Roadmap futuro

@@ -20,7 +20,7 @@ en SVC. `kernel-arm64-product.bin` / `kernel-arm64.bin` enlaza **`$(ALL_OBJS)`**
 - **Facades:** Las capas superiores (`fs/` y rutas de syscalls) deben usar `includes/ir0/*`
   antes que incluir directamente `drivers/*` o `arch/*`.
 - **Callbacks / tablas de operaciones:** Los drivers exponen comportamiento mediante punteros
-  a función (`ir0_driver_ops_t`, `ir0_block_ops`, `vfs_ops`, `devfs_ops_t`, bootstrap).
+  a función (`ir0_driver_ops_t`, `ir0_block_ops`, `vfs_ops`, `struct file_operations`, bootstrap).
 - **Configuración:** Subsistemas opcionales mediante `CONFIG_*` en `setup/Kconfig`, `.config`,
   `Makefile` y `scripts/kconfig/menuconfig.py`.
 
@@ -43,7 +43,7 @@ recursos (`resource_registry`), tabla pseudo-fs (`pseudo_fs.h`), credenciales, p
 - **Registro de drivers:** `ir0_register_driver` + `ir0_driver_ops_t`.
 - **Bloque:** `ir0_block_register` / `ir0_block_*`.
 - **Sistemas de archivos:** `vfs_ops` / `vfs_fstype`.
-- **Carácter (/dev):** `devfs_ops_t`.
+- **Carácter (/dev):** `struct file_operations`.
 - **Arranque:** `init_all_drivers()` vía `includes/ir0/init_drv.h`.
 - **Timer → scheduler:** `includes/ir0/sched.h` desde `drivers/` (no headers internos de `sched/`).
 - **Recursos IRQ/puertos:** `includes/ir0/resource_registry.h`.
@@ -99,7 +99,7 @@ drivers. Las reglas ejecutadas por `scripts/architecture_guard.py` están tabula
 |------|----------------|
 | Driver opcional en boot | `driver_boot_init_fn` + `CONFIG_INIT_*` |
 | Almacenamiento en bloque | `ir0_block_ops` registrado con `ir0_block_register()` |
-| Nodo `/dev` | `devfs_ops_t` por nodo |
+| Nodo `/dev` | `file_ops` del nodo |
 | Filesystem montable | `struct vfs_ops` + fstype |
 | NIC de red | `struct net_device` + `const struct net_device_ops` en `ir0/netdevice.h`; los drivers sólo exportan una entrada `struct net_driver` |
 | Bluetooth hacia VFS | funciones `ir0_bt_*` |
@@ -111,7 +111,7 @@ Las rutas `/proc` y `/sys` basadas en la tabla FD pueden registrarse vía [`incl
 
 **/dev contrato open/close**
 
-Los nodos `/dev` usan `devfs_ops_t`; `open`/`close` en el registro son opcionales pero obligatorios semánticamente para dispositivos con estado/refcount (`bluetooth/hci0`, consolas con sesión, NIC). Un `close` omitido ante hook presente cuenta como incoherencia de ABI POSIX-like.
+Los nodos `/dev` usan `struct file_operations`; `open`/`close` en el registro son opcionales pero obligatorios semánticamente para dispositivos con estado/refcount (`bluetooth/hci0`, consolas con sesión, NIC). Un `close` omitido ante hook presente cuenta como incoherencia de ABI POSIX-like.
 
 Los drivers registran IRQ/puertos vía [`includes/ir0/resource_registry.h`](../../includes/ir0/resource_registry.h).
 

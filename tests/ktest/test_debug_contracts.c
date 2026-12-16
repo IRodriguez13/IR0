@@ -408,65 +408,6 @@ void ktest_proc_netinfo_contract(void)
 	KTEST_END();
 }
 
-void ktest_dev_net_contract(void)
-{
-	KTEST_BEGIN("dev_net_contract");
-
-	int64_t fd = sys_open("/dev/net", O_RDONLY, 0);
-#if CONFIG_ENABLE_NETWORKING
-	KASSERT_GT(fd, 0);
-	if (fd > 0)
-	{
-		char buf[2048];
-		char one;
-		size_t total = 0;
-		int64_t n;
-		int64_t n2;
-		int64_t fd2;
-		char buf2[64];
-
-		memset(buf, 0, sizeof(buf));
-		/* Full read then persistent EOF. */
-		n = sys_read((int)fd, buf, sizeof(buf) - 1);
-		KASSERT_GT(n, 0);
-		KASSERT(contains_text(buf, "type="));
-		n2 = sys_read((int)fd, buf, sizeof(buf) - 1);
-		KASSERT_EQ(n2, 0);
-		sys_close((int)fd);
-
-		/* Byte-at-a-time read reaches EOF. */
-		fd = sys_open("/dev/net", O_RDONLY, 0);
-		KASSERT_GT(fd, 0);
-		total = 0;
-		for (;;)
-		{
-			n = sys_read((int)fd, &one, 1);
-			if (n == 0)
-				break;
-			KASSERT_EQ(n, 1);
-			total++;
-			KASSERT(total < sizeof(buf));
-		}
-		KASSERT_GT((int64_t)total, 0);
-		n2 = sys_read((int)fd, &one, 1);
-		KASSERT_EQ(n2, 0);
-
-		/* Independent opens: second open has its own offset. */
-		fd2 = sys_open("/dev/net", O_RDONLY, 0);
-		KASSERT_GT(fd2, 0);
-		memset(buf2, 0, sizeof(buf2));
-		n = sys_read((int)fd2, buf2, sizeof(buf2) - 1);
-		KASSERT_GT(n, 0);
-		sys_close((int)fd2);
-		sys_close((int)fd);
-	}
-#else
-	KASSERT(fd < 0);
-#endif
-
-	KTEST_END();
-}
-
 /*
  * /proc/filesystems lists the registered filesystem types, in registration
  * order, "nodev" unless the type mounts a block device (Linux

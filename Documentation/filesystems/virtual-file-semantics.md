@@ -12,22 +12,6 @@
 | **Ring non-consumptive** | N/A | Copy from ring without dequeue | `0` at end of current view | May see new lines |
 | **Stream / events** | N/A | Block or `EAGAIN`; consume | Usually never (or disconnect) | Continues |
 
-## Snapshot per-open — Implemented (`/dev/net`)
-
-```text
-open  → devfs_text_snap_capture(device_id) → vfs_file = snap (refs=1)
-read  → devfs_text_snap_read(snap, buf, count, offset); advance fd offset
-close → devfs_text_snap_release (refs--)
-dup   → snap acquire; shared offset (same open file description)
-fork  → snap acquire; child inherits offset
-```
-
-- No global offset between processes.
-- Two `open()` calls get independent buffers and offsets.
-- Ops fallback (`dev_net_read`) uses bounce+slice if no snap.
-
-Tests: `ktest_dev_net_contract` (full / 1-byte / EOF / two opens).
-
 ## `/proc` via pseudo_fs — Implemented (bounce snapshot)
 
 `pseudo_fs_ops_read` regenerates from offset 0 into a bounce buffer, then copies
@@ -37,7 +21,6 @@ Tests: `ktest_dev_net_contract` (full / 1-byte / EOF / two opens).
 
 | Path | Class | Notes |
 |------|-------|-------|
-| `/dev/net` | Snapshot per-open | Text; reopen for fresh iface/ping view |
 | `/dev/kmsg` | Stream / records | One record per read; each open has its own position |
 | `/proc/kmsg` | Bounce + ring non-consumptive | Same ring as klog; **does not dequeue**; distinct from `/dev/kmsg` |
 | `/proc/cpuinfo` | Bounce snapshot | EOF after one logical view |

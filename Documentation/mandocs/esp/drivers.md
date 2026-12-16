@@ -69,7 +69,7 @@ El acceso visible para usuario suele ser vía nodos devfs o fachadas en
 
 | Vecino | Interacción |
 |--------|-------------|
-| devfs | `/dev/disk`, `/dev/fb0`, `/dev/net`, … |
+| devfs | `/dev/vda`, `/dev/fb0`, `/dev/input/event0`, … |
 | procfs | `/proc/drivers`, interrupts, blockdevices |
 | VFS | minix vía block_dev |
 | Timer | PIT en `clock_system.c`; código LAPIC presente |

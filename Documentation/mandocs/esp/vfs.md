@@ -82,7 +82,7 @@ Tablas longest-prefix para nodos `/proc` y `/sys`, registrados al init desde
 Toda ruta se resuelve contra `cwd` (o la raíz del proceso) con
 `ir0_resolve_kpath_at()`, cuyo `..` resuelve el recorrido de rutas, y luego
 `vfs_open()`. Un nodo de dispositivo (`/dev/*` es devtmpfs) abre el nodo
-devfs dueño de su `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
+devfs dueño de su `st_rdev` (`devfs_file_open()`).
 
 ## 3. Flujo de datos
 
@@ -111,7 +111,7 @@ devfs dueño de su `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
 
 1. El recorrido encuentra el nodo de caracteres en devtmpfs (lo creó
    `devtmpfs_mount()` para el dispositivo registrado).
-2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_open_node()`.
+2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_file_open()`.
 3. `devfs_bind_fd_slot()` — ops TTY/consola vía facades `console_backend`.
 
 ### Ruta D — montaje root en boot

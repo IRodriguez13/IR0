@@ -14,6 +14,7 @@
 #include "devfs_internal.h"
 
 #include <ir0/console.h>
+#include <ir0/file.h>
 #include <ir0/audio.h>
 #include <ir0/net.h>
 #include <ir0/blockdev.h>
@@ -145,29 +146,6 @@ int devtmpfs_mount(void)
     return 0;
 }
 
-#if CONFIG_ENABLE_NETWORKING
-static int devfs_net_can_read(devfs_entry_t *entry, pid_t pid)
-{
-    (void)entry;
-    return dev_net_pid_has_echo_result(pid);
-}
-#endif
-
-static const devfs_ops_t net_ops = {
-    .read = dev_net_read,
-    .write = dev_net_write,
-    .ioctl = dev_net_ioctl,
-#if CONFIG_ENABLE_NETWORKING
-    .can_read = devfs_net_can_read,
-#endif
-};
-
-static devfs_node_t dev_net = {
-    .entry = { .name = "net", .mode = 0660, .device_id = 8 },
-    .ops = &net_ops,
-    .ref_count = 0
-};
-
 /* The node of @device_id, or NULL. Caller holds devfs_lock. */
 static devfs_node_t *devfs_lookup_id(uint32_t device_id)
 {
@@ -261,8 +239,6 @@ int devfs_init(void)
         return -1;
     if (devfs_register_node_checked(&dev_audio) != 0)
         return -1;
-    if (devfs_register_node_checked(&dev_net) != 0)
-        return -1;
     devfs_register_disk_topology();
     if (devfs_register_node_checked(&dev_random) != 0)
         return -1;
@@ -281,58 +257,6 @@ int devfs_init(void)
     ktm_userdev_register();
 
     return 0;
-}
-
-int64_t devfs_open_node(devfs_node_t *node, int flags)
-{
-    unsigned long irq_flags;
-    int64_t rc;
-
-    if (!node)
-        return -EINVAL;
-
-    if (node->ops && node->ops->open)
-    {
-        rc = node->ops->open(&node->entry, flags);
-        if (rc < 0)
-            return rc;
-    }
-
-    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
-    node->ref_count++;
-    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
-    return 0;
-}
-
-int64_t devfs_close_node(devfs_node_t *node)
-{
-    int64_t rc;
-    unsigned long irq_flags;
-    int ref_after;
-
-    if (!node)
-        return -EINVAL;
-
-    irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
-    if (node->ref_count == 0)
-    {
-        ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
-        return -EBADF;
-    }
-
-    node->ref_count--;
-    ref_after = node->ref_count;
-    ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
-
-    rc = 0;
-    if (node->ops && node->ops->close)
-    {
-        /* Last-close teardown only; per-open state uses fops->release. */
-        if (ref_after == 0)
-            rc = node->ops->close(&node->entry);
-    }
-
-    return rc;
 }
 
 devfs_node_t *devfs_find_node(const char *path)
@@ -380,3 +304,22 @@ devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev)
     return found;
 }
 
+int devfs_file_open(const char *path, devfs_node_t *node, int flags,
+		    struct file **out)
+{
+	struct file *f = file_alloc(node->file_ops, NULL, flags, path);
+	int ret;
+
+	if (!f)
+		return -ENOMEM;
+	f->dev_node = node;
+	ret = f->op->open ? f->op->open(f) : 0;
+	if (ret < 0)
+	{
+		/* Not open: nothing to release but the file. */
+		kfree(f);
+		return ret;
+	}
+	*out = f;
+	return 0;
+}

@@ -200,7 +200,7 @@ sysfs_write pseudo_fs_ops_write()
 net_stack <ir0/net.h> (net/ files include the net/*.h header they use)
 arp_lookup (nothing; arp_resolve() checks the cache)
 bcmgenet_mdio_write_cmd (nothing; the driver only reads the PHY)
-icmp_get_echo_result icmp_get_next_echo_result()
+icmp_get_echo_result (nothing; an ICMP raw socket)
 IP_HEADER_LEN IP_IHL() * 4
 ip_format_addr IP4_FMT and IP4_ARGS() with snprintf()
 make_ip4_addr ip_make_addr() (net/ip.h)
@@ -484,3 +484,15 @@ ir0_console_get_fg_pgid tty_session_info()
 dev_console_is_graphics vt_is_graphics()
 devfs_set_read_nonblock (nothing; a file knows its O_NONBLOCK)
 FILE_CONSOLE (nothing; stdio is an open /dev/console)
+
+# /dev/net and the kernel's own ping and resolver: programs use sockets, and
+# ip=dhcp on the command line asks for a lease.
+dns_resolve (nothing; getaddrinfo(3) over a UDP socket)
+icmp_send_echo_request (nothing; an ICMP raw socket)
+icmp_get_next_echo_result (nothing; an ICMP raw socket)
+net_stack_post_irq_init ip_auto_config()
+# One way to be a device: the node's struct file_operations.
+devfs_ops_t struct file_operations
+devfs_file_ops struct file_operations
+devfs_open_node devfs_file_open()
+devfs_close_node fput()

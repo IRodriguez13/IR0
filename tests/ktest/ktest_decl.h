@@ -67,7 +67,6 @@ void ktest_sysfs_firmware_ir0_contract(void);
 void ktest_boot_snapshot_acpi_rsdp_contract(void);
 void ktest_sysfs_max_processes_contract(void);
 void ktest_proc_netinfo_contract(void);
-void ktest_dev_net_contract(void);
 void ktest_proc_filesystems_contract(void);
 void ktest_mount_proc_contract(void);
 void ktest_mount_tmpfs_contract(void);

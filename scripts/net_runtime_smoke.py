@@ -31,8 +31,6 @@ def parse_args() -> argparse.Namespace:
                         help="Minimum DHCP progress markers required")
     parser.add_argument("--max-tx-recoveries", type=int, default=6,
                         help="Maximum accepted RTL8139 TX recovery warnings")
-    parser.add_argument("--require-dns-init", action="store_true",
-                        help="Fail when DNS init marker is missing")
     return parser.parse_args()
 
 
@@ -110,10 +108,6 @@ def main() -> int:
     dhcp_events = sum(len(re.findall(pat, output)) for pat in dhcp_markers)
     if dhcp_events < args.min_dhcp_events:
         print(f"[RUNTIME-NET] DHCP markers too low: {dhcp_events} < {args.min_dhcp_events}")
-        return 1
-
-    if args.require_dns_init and not re.search(r"Initialized DNS client", output):
-        print("[RUNTIME-NET] missing DNS initialization marker")
         return 1
 
     tx_recoveries = len(re.findall(r"TX path recovered", output))

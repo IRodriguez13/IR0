@@ -51,20 +51,15 @@ void kernel_idle_poll_register(void (*poll)(void))
 	idle_poll_count++;
 }
 
-/*
- * The boot CPU polls: one poller is enough for a device, and the others would
- * only queue for the big lock.
- */
+/* The boot CPU polls: one poller is enough for a device. */
 static void run_idle_polls(void)
 {
 	int i;
 
 	if (cpu_id() != 0 || idle_poll_count == 0)
 		return;
-	lock_kernel();
 	for (i = 0; i < idle_poll_count; i++)
 		idle_polls[i]();
-	unlock_kernel();
 }
 
 /* Every CPU's idle task (Linux do_idle()). It holds no big lock. */

@@ -83,7 +83,7 @@ Longest-prefix tables for `/proc` and `/sys` nodes registered at init from
 Every path resolves against `cwd` (or the process root) via
 `ir0_resolve_kpath_at()`, whose `..` the path walk resolves, then
 `vfs_open()`. A device node (`/dev/*` is devtmpfs) opens the devfs node
-owning its `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
+owning its `st_rdev` (`devfs_file_open()`).
 
 ## 3. Data flow
 
@@ -112,7 +112,7 @@ owning its `st_rdev` (`devfs_open_node()`, `devfs_bind_fd_slot()`).
 
 1. The walk finds the character node in devtmpfs (`devtmpfs_mount()`
    made it for the registered device).
-2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_open_node()`.
+2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_file_open()`.
 3. `devfs_bind_fd_slot()` — TTY/console ops may reach `console_backend` facades.
 
 ### Path D — root mount at boot

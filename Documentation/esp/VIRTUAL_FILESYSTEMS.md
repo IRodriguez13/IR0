@@ -56,7 +56,6 @@ Los dirents numéricos (PID) van **antes** que el registry estático porque
 - `/dev/console`, `/dev/tty`
 - `/dev/kmsg`
 - `/dev/disk`
-- `/dev/net`
 - `/dev/audio`
 - `/dev/mouse`
 

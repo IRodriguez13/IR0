@@ -58,7 +58,6 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 - `arp_lock` (`net/arp.c`, 2b) — ARP cache and per-interface IP list.
 - `tcp_lock` (`net/tcp.c`, 2b, extern in `net/tcp_internal.h`) — `tcp_wire_*` connection state. Also taken from `net/tcp_cc.c`, `net/tcp_input.c`, and `net/tcp_listen.c`.
 - `udp_lock` (`net/udp.c`, 2b) — UDP port-handler list.
-- `dns_lock` (`net/dns.c`, 2a) — pending DNS queries, the handler-registered flag, and the default server.
 - `sock_icmp_lock` (`net/sock_icmp.c`, 2b) — open ICMP sockets and per-socket RX queues.
 - `icmp_lock` (`net/icmp.c`, 2b) — pending ICMP echo requests and replies.
 
@@ -87,7 +86,6 @@ No function calls `ir0_spin_lock_irqsave` on two different objects in its own bo
 
 Two different `ir0_spinlock_t` objects:
 
-- `dns_resolve` holds `dns_lock` and calls `udp_register_handler`, which takes `udp_lock`.
 - `sock_udp_install_port_handler` and `sock_udp_unbind_locked` run under `sock_udp_lock` and call `udp_register_handler` / `udp_unregister_handler`, which take `udp_lock`. `udp_lock` is dropped before a handler runs, so the reverse never happens.
 - `input_lock` is held while handlers run, so `evdev_lock`, `mousedev_lock` and `kbd_lock` nest inside it.
 - `kbd_event` holds `kbd_lock` (under `input_lock`) across `kbd_translate`, which calls `keymap_get_entry`; that takes `keymap_lock`. `keymap_lock` calls nothing that locks, so the reverse never happens.
@@ -102,4 +100,4 @@ No path takes the same object twice, and `pmm_owner_audit` looks owner pids up a
 - `sched_remove` in `sched/rr.c` and `sched/prio.c` (`rq_lock`): `kfree`.
 - `sock_udp_rx_enqueue` (`sock_udp_lock`): `kfree`.
 - `arp_lookup_mac` (`arp_lock`): `kfree`. `arp_cache_add` (`arp_lock`): `kfree` in `arp_cache_remove_oldest`; its `kmalloc` runs before the lock, as in `arp_set_interface_ip`.
-- `udp_unregister_handler` (`udp_lock`): `kfree`. `udp_register_handler` allocates before `udp_lock`, but `dns_resolve` still holds `dns_lock` across that call, so its `kmalloc` runs under `dns_lock`.
+- `udp_unregister_handler` (`udp_lock`): `kfree`. `udp_register_handler` allocates before `udp_lock`.

@@ -40,71 +40,21 @@ typedef struct {
     void *driver_data;    // Driver-specific data
 } devfs_entry_t;
 
-// Device operations - polymorphic interface
-typedef struct {
-    int64_t (*read)(devfs_entry_t *entry, void *buf, size_t count, off_t offset);
-    int64_t (*write)(devfs_entry_t *entry, const void *buf, size_t count, off_t offset);
-    int64_t (*ioctl)(devfs_entry_t *entry, uint64_t request, void *arg);
-    int64_t (*open)(devfs_entry_t *entry, int flags);
-    int64_t (*close)(devfs_entry_t *entry);
-    int (*can_read)(devfs_entry_t *entry, pid_t pid);
-    int (*can_write)(devfs_entry_t *entry, pid_t pid);
-} devfs_ops_t;
-
-struct devfs_node;
 struct file_operations;
-
-/*
- * Per-open file operations (Linux struct file_operations with
- * file->private_data). A node with fops gets its own state for every
- * open: open() returns it, the open file keeps it and passes it back to
- * every call, and release() ends it. Each call validates its own arguments and returns -errno.
- */
-struct devfs_file_ops
-{
-	int (*open)(struct devfs_node *node, int flags, void **priv);
-	void (*release)(void *priv);
-	int64_t (*read)(void *priv, void *buf, size_t count, int nonblock);
-	int64_t (*write)(void *priv, const void *buf, size_t count);
-	int64_t (*ioctl)(void *priv, uint64_t request, void *arg);
-	/* Readable now: 1, or 0. */
-	int (*poll)(void *priv);
-};
 
 // Device node structure
 typedef struct devfs_node
 {
 	devfs_entry_t entry;
-	const devfs_ops_t *ops;
-	const struct devfs_file_ops *fops;
-	/* The driver's own operations: the open file uses them directly. */
+	/* The driver's: the open file uses them directly. */
 	const struct file_operations *file_ops;
-	uint64_t ref_count;
 } devfs_node_t;
-
-/*
- * Finite text snapshot for /dev/net (one per open file).
- * Captured at open; read honors offset and returns 0 at EOF.
- */
-typedef struct devfs_text_snap
-{
-	char *buf;
-	size_t len;
-} devfs_text_snap_t;
-
-#define DEVFS_ID_NET  8u
 
 /*
  * /dev/ktm (CONFIG_KTM_USERDEV). Must sit after the pty slaves
  * (PTS0_DEVICE_ID in drivers/tty/pty.c).
  */
 #define DEVFS_KTM_DEVICE_ID 56u
-
-int devfs_node_wants_text_snap(uint32_t device_id);
-devfs_text_snap_t *devfs_text_snap_capture(uint32_t device_id);
-void devfs_text_snap_release(devfs_text_snap_t *snap);
-int64_t devfs_text_snap_read(const devfs_text_snap_t *snap, void *buf,
-			     size_t count, off_t offset);
 
 /* Device filesystem management */
 int devfs_init(void);
@@ -127,9 +77,11 @@ devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev);
 int devfs_register_node(devfs_node_t *node);
 void devfs_unregister_node(devfs_node_t *node);
 
-int64_t devfs_open_node(devfs_node_t *node, int flags);
-int64_t devfs_close_node(devfs_node_t *node);
-/* Per-syscall: O_NONBLOCK for shared console/tty read ops. */
+struct file;
+/* open(2) of @node as @path: 0 and the file in *@out, or -errno. */
+int devfs_file_open(const char *path, devfs_node_t *node, int flags,
+		    struct file **out);
+
 
 
 // Disk device operations (also driven by the in-kernel contract tests)
@@ -149,10 +101,6 @@ struct audio_format {
     uint8_t bits_per_sample; /* 8 or 16 */
 };
 
-#define NET_SEND_ECHO       0x3001
-#define NET_GET_CONFIG      0x3002
-#define NET_SET_CONFIG      0x3003
-#define NET_GET_ECHO_RESULT 0x3004
 
 
 /* Framebuffer (OSDev /dev/fb0, Linux-compatible ioctl) */

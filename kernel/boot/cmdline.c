@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 static int g_tty_smoke_cmdline;
+static int g_ip_dhcp_cmdline;
 
 static int cmdline_token_eq(const char *s, const char *key)
 {
@@ -120,6 +121,11 @@ const char *ir0_cmdline_root_device(void)
 	return CONFIG_ROOT_BLOCK_DEVICE;
 }
 
+int ir0_cmdline_ip_dhcp(void)
+{
+	return g_ip_dhcp_cmdline;
+}
+
 int ir0_cmdline_tty_smoke_enabled(void)
 {
 	return g_tty_smoke_cmdline;
@@ -151,6 +157,10 @@ void ir0_cmdline_apply_log_profile(void)
 		else if (cmdline_token_eq(p, "ir0.tty_smoke=1"))
 		{
 			g_tty_smoke_cmdline = 1;
+		}
+		else if (cmdline_token_eq(p, "ip=dhcp"))
+		{
+			g_ip_dhcp_cmdline = 1;
 		}
 		else
 		{

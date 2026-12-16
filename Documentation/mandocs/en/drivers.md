@@ -69,7 +69,7 @@ portable kernel code.
 
 | Neighbor | Interaction |
 |----------|---------------|
-| devfs | `/dev/disk`, `/dev/fb0`, `/dev/net`, … |
+| devfs | `/dev/vda`, `/dev/fb0`, `/dev/input/event0`, … |
 | procfs | `/proc/drivers`, interrupts, blockdevices |
 | VFS | minix via block_dev |
 | Timer | PIT in `clock_system.c`; LAPIC code present |

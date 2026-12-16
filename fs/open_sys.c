@@ -12,7 +12,6 @@
 #include <ir0/cpu.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
-#include "devfs_file.h"
 #include "pipe_file.h"
 
 

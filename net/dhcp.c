@@ -13,7 +13,6 @@
 
 #include "dhcp.h"
 #include "arp.h"
-#include "dns.h"
 #include "ip.h"
 #include "udp.h"
 #include "net_internal.h"
@@ -527,11 +526,6 @@ static void dhcp_apply_config(struct dhcp_offer_data *offer)
     }
 
     (void)ip_routes_seed_from_globals();
-
-    if (offer->dns_server != 0)
-    {
-        dns_set_default_server(offer->dns_server);
-    }
 
     klog_info_fmt("DHCP", "Lease applied: ip=" IP4_FMT ", mask=" IP4_FMT ", gw=" IP4_FMT ", dns=" IP4_FMT ", lease_s=%d",
                   IP4_ARGS(ntohl(cfg.addr)),

@@ -149,7 +149,7 @@ void netif_carrier_off(struct net_device *dev);
 bool netif_carrier_ok(const struct net_device *dev);
 bool netif_running(const struct net_device *dev);
 
-/* Administrative control (SIOCSIF*, /dev/net, in-kernel autoconfiguration). */
+/* Administrative control (SIOCSIF*, in-kernel autoconfiguration). */
 int dev_open(struct net_device *dev);
 int dev_close(struct net_device *dev);
 int dev_change_flags(struct net_device *dev, unsigned int flags);

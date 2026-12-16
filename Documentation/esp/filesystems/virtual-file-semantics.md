@@ -13,21 +13,6 @@
 | **Ring no consumptivo** | N/A | Copia sin dequeue | `0` al fin de la vista | Puede ver líneas nuevas |
 | **Stream / events** | N/A | Block o `EAGAIN` | Casi nunca | Continúa |
 
-## Snapshot por open — Implemented (`/dev/net`)
-
-```text
-open  → capturar snap → vfs_file = snap (refs=1)
-read  → leer desde snap + avanzar offset del fd
-close → release
-dup   → acquire; offset compartido
-fork  → acquire; el hijo hereda el offset
-```
-
-- Sin offset global entre procesos.
-- Dos `open()` → buffers y offsets independientes.
-
-Tests: `ktest_dev_net_contract`.
-
 ## `/proc` vía pseudo_fs — Implemented (bounce)
 
 `pseudo_fs_ops_read` regenera, corta por offset y hace EOF.
@@ -36,7 +21,6 @@ Tests: `ktest_dev_net_contract`.
 
 | Path | Clase | Notas |
 |------|-------|-------|
-| `/dev/net` | Snapshot por open | Texto; reopen para vista fresca |
 | `/dev/kmsg` | Stream / registros | Un registro por read; cada open tiene su posición |
 | `/proc/kmsg` | Bounce + ring no consumptivo | **No** hace dequeue; distinto de `/dev/kmsg` |
 | `/proc/cpuinfo` | Bounce snapshot | |

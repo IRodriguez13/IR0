@@ -55,10 +55,6 @@ extern devfs_node_t dev_bluetooth_hci0;
 #endif
 
 /* Cross-file helpers for the split /dev backend. */
-int64_t dev_net_read(devfs_entry_t *entry, void *buf, size_t count, off_t offset);
-int64_t dev_net_write(devfs_entry_t *entry, const void *buf, size_t count, off_t offset);
-int64_t dev_net_ioctl(devfs_entry_t *entry, uint64_t request, void *arg);
-int dev_net_pid_has_echo_result(pid_t pid);
 void devfs_register_disk_topology(void);
 
 pid_t devfs_current_pid(void);

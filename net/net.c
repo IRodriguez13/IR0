@@ -17,7 +17,7 @@
  *   Layer 1 (Physical): NIC drivers behind <ir0/netdevice.h> (net/dev.c)
  *   Layer 2 (Data Link): Ethernet frames, MAC addressing
  *   Layer 3 (Network): IP protocol (IPv4)
- *   Layer 4+ (Transport/Application): ICMP, UDP (DNS client over UDP)
+ *   Layer 4+ (Transport/Application): ICMP, UDP
  *
  * The abstraction provides:
  * - Protocol registration: Protocols (ARP, IP, ICMP) register handlers
@@ -35,14 +35,15 @@
 #include "udp.h"
 #include "tcp.h"
 #include "dhcp.h"
-#include "dns.h"
 #include "net_internal.h"
+#include <ir0/cmdline.h>
 #include <ir0/cpu.h>
-#include <ir0/idle.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
 #include <ir0/kmem.h>
 #include <ir0/klog.h>
+#include <ir0/process.h>
+#include <ir0/smp_lock.h>
 #include <string.h>
 
 /* Registered protocol handlers. Protocols register themselves when their
@@ -442,7 +443,6 @@ struct net_protocol *net_find_protocol_by_ipproto(uint8_t ipproto)
  *   2. ARP protocol: Must initialize before IP (IP needs ARP for MAC resolution)
  *   3. IP protocol: Must initialize before ICMP (ICMP is carried over IP)
  *   4. ICMP protocol: Depends on IP for packet delivery
- *   5. DNS defaults: must be available even if DHCP is deferred
  *
  * If any step fails, the function returns an error and the stack is considered
  * uninitialized. Subsequent network operations may fail or panic.
@@ -509,29 +509,26 @@ int init_net_stack(void)
         return -1;
     }
 
-    if (dns_init() != 0)
-    {
-        klog_error("NET", "Failed to initialize DNS client");
-        return -1;
-    }
-    
     klog_info("NET", "Network stack initialized successfully");
     return 0;
 }
 
-int net_stack_post_irq_init(void)
+static void ip_auto_config_task(void)
 {
-    /*
-     * DHCP waits rely on uptime progression. Run this only after clock/IRQ
-     * plumbing is active (kmain calls us right after global sti).
-     */
-    kernel_idle_poll_register(net_stack_poll);
+	/* The tables of net/ change under the big lock. */
+	lock_kernel();
+	(void)dhcp_init();
+	unlock_kernel();
+	process_exit(0);
+}
 
-    if (dhcp_init() != 0)
-    {
-        klog_warn("NET", "DHCP post-IRQ init failed, keeping static network configuration");
-        return -1;
-    }
-
-    return 0;
+/*
+ * Linux ip_auto_config() (net/ipv4/ipconfig.c), but in a task: the boot goes
+ * on with the static address until the lease arrives, if it does.
+ */
+void ip_auto_config(void)
+{
+	if (ir0_cmdline_ip_dhcp() &&
+	    spawn_kernel(ip_auto_config_task, "ipconfig") < 0)
+		klog_warn("NET", "ip=dhcp: no task for the DHCP client");
 }

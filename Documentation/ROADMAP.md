@@ -109,7 +109,7 @@ T3 kernel prerequisites (verify with grep before coding): stable T1 boot, T2 fb+
 
 | Item | Status | Paths |
 |------|--------|-------|
-| IPv4 stack (UDP/ICMP/ARP, `/dev/net`) | Done | `net/`, `Documentation/mandocs/en/net.md` |
+| IPv4 stack (UDP/ICMP/ARP) | Done | `net/`, `Documentation/mandocs/en/net.md` |
 | **`socket` / `bind` / `sendto` / `recvfrom`** (AF_INET SOCK_DGRAM) | Done | `net/sock_udp.c`, `net/socket_sys.c` |
 | **`connect` / `accept`** (UDP) | Done | `net/socket_sys.c` — `accept` → `-EOPNOTSUPP` (SOCK_DGRAM) |
 | TCP stream ABI | Pending | Stack pieces may exist; no libc-facing TCP syscalls |

@@ -211,7 +211,6 @@ listed.
 - `/dev/console`, `/dev/tty`
 - `/dev/kmsg` — one record per read, as Linux (see [`KLOG.md`](KLOG.md)); writes add a record with their `<N>` priority
 - `/dev/disk`
-- `/dev/net`
 - `/dev/audio`
 - `/dev/mouse`
 

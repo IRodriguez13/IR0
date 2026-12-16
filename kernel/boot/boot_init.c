@@ -36,6 +36,7 @@
 #include <ir0/fb.h>
 #include <ir0/console_backend.h>
 #include <ir0/console.h>
+#include <ir0/net.h>
 #include <ir0/ktm/ktm.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/boot_arch.h>
@@ -347,6 +348,9 @@ static void handoff_init_loaded(void *context, long init_pid)
 	klog_info_fmt("INIT", "/sbin/init loaded (PID %d), scheduling",
 		      (int)init_pid);
 	klog_smoke("INIT_EXEC_LOADED_OK");
+#if CONFIG_ENABLE_NETWORKING
+	ip_auto_config();
+#endif
 }
 
 static void handoff_attach_console(void *context)
