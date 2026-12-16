@@ -18,17 +18,16 @@
 #include <ir0/input.h>
 #include <ir0/clock.h>
 #include <ir0/timekeeping.h>
-#include <ir0/console.h>
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/io_async.h>
-#include <ir0/kbd.h>
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
 #include <ir0/sched.h>
 #include <ir0/spinlock.h>
+#include <ir0/tty.h>
 #include <ir0/types.h>
 #include <config.h>
 #include <string.h>
@@ -507,12 +506,8 @@ static void evdev_release(struct file *f)
 	kfree(c);
 	if (mux_idle)
 	{
-		/*
-		 * Last /dev/events0 reader: drop cooked LD state and any raw
-		 * ASCII that may have landed while divert was ending.
-		 */
-		ir0_console_flush_input();
-		kbd_flush();
+		/* Last /dev/events0 reader: nothing typed for it is left over. */
+		tty_flush_input(&console_tty);
 	}
 	evdev_put(evdev);
 }

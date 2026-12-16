@@ -136,7 +136,6 @@ SKIP_DIR_NAMES = frozenset(
 # its owner subsystem (decision Q2); only entry and dispatch stay in
 # kernel/entry/. The syscall checks below cover these files and kernel/entry/.
 SYSCALL_SOURCES = tuple(ROOT / rel for rel in (
-    "drivers/tty/console_stdin.c",
     "fs/dirent_sys.c",
     "fs/epoll_sys.c",
     "fs/io_sys.c",
@@ -778,7 +777,7 @@ def check_bluetooth_subdir_include_policy():
 
 def check_devfs_usercopy_contract():
     errors = []
-    devfs_paths = [ROOT / "fs" / "devfs.c", ROOT / "fs" / "devfs_pty.c"]
+    devfs_paths = [ROOT / "fs" / "devfs.c"]
     current_fn = None
     fn_re = re.compile(
         r'^\s*(?:static\s+)?(?:inline\s+)?[A-Za-z_][A-Za-z0-9_\s\*]*\s+'
@@ -1572,10 +1571,7 @@ SYSCALL_FRAME_PTR_FIELD_RE = re.compile(
     rf"\bsf->({_SYSCALL_FRAME_FIELD_NAMES})\b"
 )
 
-SYSCALL_FRAME_ALLOWLIST = {
-    ROOT / "ktm" / "d1_12_read_diag.c",
-    ROOT / "ktm" / "d1_16_tty_read_diag.c",
-}
+SYSCALL_FRAME_ALLOWLIST = set()
 
 
 def check_syscall_frame_accessor():
@@ -2562,14 +2558,14 @@ def check_sysv_shm_is_network_independent():
 
 
 def _parse_devfs_pty_id_block():
-    """Return (pts0, pty_max) from includes/ir0/pty_devfs.h."""
-    pty_h = ROOT / "includes" / "ir0" / "pty_devfs.h"
+    """Return (pts0, pty_max) from drivers/tty/pty.c."""
+    pty_h = ROOT / "drivers" / "tty" / "pty.c"
     pts0, pty_max = 48, 8
     if not pty_h.is_file():
         return pts0, pty_max
     text = pty_h.read_text(encoding="utf-8", errors="replace")
-    m0 = re.search(r"#define\s+DEVFS_PTS0_DEVICE_ID\s+(\d+)u?", text)
-    m1 = re.search(r"#define\s+DEVFS_PTY_MAX\s+(\d+)", text)
+    m0 = re.search(r"#define\s+PTS0_DEVICE_ID\s+(\d+)U?", text)
+    m1 = re.search(r"#define\s+PTY_COUNT\s+(\d+)", text)
     if m0:
         pts0 = int(m0.group(1))
     if m1:
@@ -2583,7 +2579,8 @@ def check_devfs_unique_device_ids():
     unique dev_t). Duplicate device_id values break fd routing (PTY incident).
     """
     errors = []
-    devfs_paths = (ROOT / "fs" / "devfs.c", ROOT / "fs" / "devfs_pty.c")
+    devfs_paths = sorted((ROOT / "fs").glob("devfs*.c")) + sorted(
+        (ROOT / "drivers").rglob("*.c"))
     pts0, pty_max = _parse_devfs_pty_id_block()
     pty_end = pts0 + pty_max
     disk_base = 20
@@ -2635,7 +2632,7 @@ def check_devfs_unique_device_ids():
             m_name = name_re.search(line)
             label = m_name.group(1) if m_name else f"line-{idx}"
             slot = in_reserved(dev_id)
-            if slot and not label.startswith("pts/") and "DEVFS_PTS0" not in line:
+            if slot and not label.startswith("pts/") and "PTS0_DEVICE_ID" not in line:
                 rel = rel_to_root(devfs_path)
                 errors.append(
                     f"[devfs-unique-device-id] static id={dev_id} ({label}:{idx} {rel}) "
@@ -2653,14 +2650,12 @@ def check_devfs_unique_device_ids():
 def check_devfs_no_find_by_id_outside_devfs():
     """
     fd_table stores dev_node at open; re-resolving by device_id in syscalls was
-    a first-match footgun (PTY vs evdev collision). Allow only fs/devfs.c,
-    fs/devfs_pty.c, and
+    a first-match footgun (PTY vs evdev collision). Allow only fs/devfs.c and
     the documented fallback in includes/ir0/devfs.h.
     """
     errors = []
     allow_files = {
         ROOT / "fs" / "devfs.c",
-        ROOT / "fs" / "devfs_pty.c",
         ROOT / "includes" / "ir0" / "devfs.h",
     }
     scan_roots = [ROOT / "kernel", ROOT / "fs", ROOT / "mm", ROOT / "net"]

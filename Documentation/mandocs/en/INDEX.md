@@ -12,7 +12,7 @@
 Bilingual, code-faithful kernel documentation under `Documentation/mandocs/`.
 Start here: `man ir0 onboarding`. Study subsystems via `man ir0 vfs`, etc.
 
-**Oleada note (0.5):** `IR0-tty` documents PTY multiplex (`pty_devfs.h`, audit gate);
+**Oleada note (0.5):** `IR0-tty` documents PTY multiplex (`drivers/tty/pty.c`, audit gate);
 `ISD` documents the ISD boundary. **`IR0-kmang`** is historical: the persistent
 catalog and its `make kmang` / `poweron` targets were removed (2026-10-29).
 

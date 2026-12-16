@@ -59,4 +59,16 @@ struct pollfd {
  */
 void poll_wake_check(void);
 
+/*
+ * What a task waits for. Returns how many of @arg are ready, and sets
+ * *@busy when one changes without a wake (POLL_BUSY_LOOP: its producer is
+ * polled, not interrupt driven), to look again on the next tick.
+ */
+typedef int (*poll_ready_t)(void *arg, int *busy);
+/*
+ * Sleep until @ready, the uptime @expire in milliseconds (-1: never) or a
+ * signal: the ready count, 0, or -EINTR. poll_wake_check() makes it look.
+ */
+int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire);
+
 #endif

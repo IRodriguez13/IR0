@@ -15,6 +15,7 @@
 #include <ir0/poll.h>
 #include <ir0/process_exit.h>
 #include <ir0/signals.h>
+#include <ir0/tty.h>
 #include <net/tcp.h>
 
 #if CONFIG_ENABLE_NETWORKING
@@ -48,31 +49,14 @@ static void product_clear_child_tid(process_t *dying)
 	}
 }
 
-static void product_purge_console(process_t *dying)
-{
-	ir0_console_purge_waiters_for_process(dying);
-}
-
 static void product_purge_wait_queues(process_t *dying)
 {
 	wait_queue_purge_task(dying);
 }
 
-static void product_clear_console_session(process_t *dying)
+static void product_leave_terminal(process_t *dying)
 {
-	if (dying->pgid > 1)
-		ir0_console_clear_fg_pgid((int32_t)dying->pgid,
-					 (int32_t)dying->task.pid);
-	if ((pid_t)dying->task.pid == dying->sid)
-	{
-		if (ir0_console_has_ctty_for_sid((int32_t)dying->sid))
-		{
-			lock_kernel();
-			ir0_console_flush_input_session();
-			ir0_console_reset_cooked_echo();
-		}
-		ir0_console_clear_ctty_session((int32_t)dying->sid);
-	}
+	tty_task_exit(dying);
 }
 
 static void product_disarm_clock(process_t *dying)
@@ -95,9 +79,8 @@ void process_exit_bind_product(void)
 	static const struct process_exit_services ops = {
 		.exit_robust_list = product_exit_robust_list,
 		.clear_child_tid = product_clear_child_tid,
-		.purge_console_waiters = product_purge_console,
 		.purge_wait_queues = product_purge_wait_queues,
-		.clear_console_session = product_clear_console_session,
+		.leave_terminal = product_leave_terminal,
 		.disarm_clock_wait = product_disarm_clock,
 		.tcp_on_exit = product_tcp_on_exit,
 	};

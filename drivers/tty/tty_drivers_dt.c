@@ -7,13 +7,11 @@
  * Description: tty drivers of the device-tree platform (ARM64).
  */
 
-#include "tty_drivers.h"
+#include "tty_internal.h"
 
 #include <stddef.h>
 
 struct tty_driver *const tty_drivers[] = {
-	&console_tty_driver,
 	&pl011_tty_driver,
-	&pty_tty_driver,
 	NULL,
 };

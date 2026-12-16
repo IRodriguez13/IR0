@@ -33,7 +33,6 @@ struct vfs_file;
 /* What file->private_data is, for the few calls that only one class takes. */
 enum file_type
 {
-	FILE_CONSOLE,	/* the boot console: no object */
 	FILE_VFS,	/* struct vfs_file: a name in a file system */
 	FILE_DEVFS,	/* the state a device keeps per open, may be NULL */
 	FILE_PIPE,	/* pipe_t */

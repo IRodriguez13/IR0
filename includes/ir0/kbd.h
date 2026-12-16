@@ -69,13 +69,6 @@ int kbd_get_mode(void);
 #define KBD_LAYOUT_US		0
 #define KBD_LAYOUT_LATAM	1
 
-/* The raw (!ICANON) console queue the handler fills. */
-char kbd_getc(void);
-int kbd_has_data(void);
-void kbd_flush(void);
-/* Forget held modifiers (session end, TCSETSF, overflow). */
+/* Forget held modifiers (session end, TCFLSH, TCSETSF). */
 void kbd_reset(void);
-/* Take @c as if it had been typed (TIOCSTI). */
-void kbd_receive(char c);
-
 int kbd_init(void);

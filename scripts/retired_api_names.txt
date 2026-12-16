@@ -62,9 +62,9 @@ devfs_register_device devfs_register_node()
 devfs_unregister_device (nothing; devfs nodes are static)
 drivers_init init_all_drivers()
 ir0_console_drain_echo (nothing; echo is synchronous)
-ir0_console_fill_termios tty_ioctl_termios_kernel(TCGETS)
+ir0_console_fill_termios tty_ioctl_common(TCGETS)
 ir0_console_isatty (nothing; the console is always a tty)
-ir0_console_set_termios tty_ioctl_termios_kernel(TCSETSW)
+ir0_console_set_termios tty_ioctl_common(TCSETSW)
 ir0_driver_get_state ir0_driver_boot_counts()
 ir0_driver_shutdown_all the driver's ops.shutdown from the power path
 ir0_find_driver ir0_register_driver() handle
@@ -312,10 +312,10 @@ ep_g_euid current_process credentials (includes/ir0/cred.h)
 
 # Input (includes/ir0/input.h, kbd.h): the Linux input class replaced the
 # keyboard_*/input_kbd_*/input_mouse_* facades and the single i8042 device.
-keyboard_buffer_get kbd_getc()
-keyboard_buffer_has_data kbd_has_data()
-stdin_wake_check ir0_console_wake_readers() and clock_request_sched_resched()
-keyboard_buffer_clear kbd_flush()
+keyboard_buffer_get read(2) of the console tty
+keyboard_buffer_has_data poll(2) of the console tty
+stdin_wake_check tty_receive_buf()
+keyboard_buffer_clear tty_flush_input()
 keyboard_all_keys_up kbd_reset()
 keyboard_set_layout ioctl(KDSKBENT) on the console tty
 keyboard_get_layout ioctl(KDGKBENT) on the console tty
@@ -328,9 +328,9 @@ input_register_keyboard input_register_device()
 input_register_mouse input_register_device()
 input_keyboard_ops struct input_dev
 input_mouse_ops struct input_dev
-input_kbd_get kbd_getc()
-input_kbd_has_data kbd_has_data()
-input_kbd_clear kbd_flush()
+input_kbd_get read(2) of the console tty
+input_kbd_has_data poll(2) of the console tty
+input_kbd_clear tty_flush_input()
 input_kbd_resync_modifiers kbd_reset()
 input_kbd_poll_ps2 (nothing; the i8042 driver drains itself)
 input_kbd_set_layout ioctl(KDSKBENT) on the console tty
@@ -338,7 +338,7 @@ input_kbd_get_layout ioctl(KDGKBENT) on the console tty
 input_kbd_get_layout_name (nothing; layouts are numbers)
 input_kbd_set_console_mode kbd_set_mode()
 input_kbd_get_console_mode kbd_get_mode()
-input_kbd_receive kbd_receive()
+input_kbd_receive tty_receive_buf()
 input_kbd_wake_readers (nothing; the handler wakes poll)
 input_mouse_feed_byte i8042_register_aux()
 input_mouse_handle_interrupt (nothing; IRQ12 drains the i8042)
@@ -465,3 +465,22 @@ wait_queue_wake_all wake_up()
 # One generator, drivers/char/random.c; devices that bring their own file_operations.
 elf_fill_random_bytes get_random_bytes()
 ensure_devfs_init (nothing, devtmpfs_mount() registers them)
+
+# One terminal class (includes/ir0/tty.h): console, ptys and /dev/tty are
+# struct tty_struct behind tty_fops, with one line discipline.
+tty_ioctl_termios_kernel tty_ioctl_common()
+tty_driver_write tty_serial_write()
+tty_find_driver tty_serial_write()
+kbd_getc read(2) of the console tty
+kbd_has_data poll(2) of the console tty
+kbd_flush tty_flush_input()
+kbd_receive tty_receive_buf()
+ir0_console_write tty_kernel_write()
+ir0_console_wake_readers tty_receive_buf()
+ir0_console_flush_input_session tty_flush_input()
+ir0_console_clear_ctty_session tty_task_exit()
+ir0_console_clear_fg_pgid tty_task_exit()
+ir0_console_get_fg_pgid tty_session_info()
+dev_console_is_graphics vt_is_graphics()
+devfs_set_read_nonblock (nothing; a file knows its O_NONBLOCK)
+FILE_CONSOLE (nothing; stdio is an open /dev/console)

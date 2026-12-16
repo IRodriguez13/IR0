@@ -3,9 +3,15 @@
  * IR0 Kernel — Core system software
  * Copyright (C) 2026  Iván Rodriguez
  *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
  * File: tty.h
- * Description: tty class (struct tty_driver + struct tty_operations, as
- * in Linux) and the line discipline's output processing.
+ * Description: Terminals (Linux struct tty_struct): the console and the pty
+ *              slaves are the same class, with one line discipline, one set
+ *              of ioctls and one kind of open file. Serial ports copy what
+ *              the console shows and type into it.
  */
 
 #pragma once
@@ -13,175 +19,164 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ir0/console.h>
+#include <ir0/mutex.h>
 #include <ir0/spinlock.h>
+#include <ir0/types.h>
+
+#define N_TTY_BUF_SIZE	4096U	/* a power of two */
+/* Bytes of output processed under the tty lock at a time. */
+#define TTY_OUTPUT_CHUNK 64U
+
+struct file;
+struct process;
+struct tty_struct;
 
 /*
- * Where n_tty_output() sends processed bytes: one byte, or a CR NL pair
- * that must be taken whole. Returns 0 when it took them; anything else
- * stops the output (a full pty ring).
- */
-typedef int (*tty_emit_fn)(void *ctx, const char *buf, size_t len);
-
-/*
- * The one output-processing policy (Linux n_tty do_output_char()): with
- * OPOST|ONLCR a NL leaves as CR NL, otherwise bytes leave as written.
- * Every tty write (console, /dev/console, stdio, echo, pty slave) goes
- * through it, and drivers below it never add a CR. Returns the number of
- * input bytes consumed.
- */
-size_t n_tty_output(const struct ir0_termios *termios, const char *buf,
-		    size_t len, tty_emit_fn emit, void *ctx);
-
-#define N_TTY_LINE_MAX  256	/* longest canonical line being edited */
-#define N_TTY_BUF_SIZE  1024	/* bytes of completed lines a tty holds */
-#define N_TTY_MAX_LINES 32	/* completed lines a tty holds */
-
-struct n_tty_data;
-
-#define N_TTY_LOCK_INIT IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER)
-
-/*
- * What a line discipline needs from the terminal it serves (the console,
- * a pty slave). echo is required; the others are optional.
- */
-struct n_tty_ops
-{
-	/* Echo sink: n_tty_output() hands it the processed echo bytes. */
-	tty_emit_fn echo;
-	/*
-	 * ISIG: VINTR/VQUIT signal the foreground process group. Runs with
-	 * the discipline unlocked, because it takes the registry lock.
-	 */
-	void (*signal)(struct n_tty_data *ldata, int sig);
-	/* Discard the bytes queued by receive_raw. */
-	void (*flush_raw)(struct n_tty_data *ldata);
-	/*
-	 * Queue one non-canonical byte: 0 when taken, -ENOSPC when full.
-	 * Without it the terminal queues its raw input itself.
-	 */
-	int (*receive_raw)(struct n_tty_data *ldata, char c);
-	/* A canonical line (or a VEOF) is queued: wake the readers. */
-	void (*line_done)(struct n_tty_data *ldata, const char *line,
-			  size_t len);
-};
-
-/*
- * Line discipline input state (Linux struct n_tty_data). Bytes enter
- * through n_tty_receive_char(); completed canonical lines queue in
- * read_buf until read(2) takes them, one line per read; a line of length
- * 0 is a VEOF typed on an empty line. @lock guards all of it and the
- * termios: the receiver may be an interrupt on another CPU.
- */
-struct n_tty_data
-{
-	ir0_spinlock_t lock;
-	struct ir0_termios *termios;
-	const struct n_tty_ops *ops;
-	char line[N_TTY_LINE_MAX];		/* canonical line being edited */
-	size_t line_len;
-	char read_buf[N_TTY_BUF_SIZE];
-	size_t read_head;			/* end of the queued bytes */
-	size_t read_tail;			/* next byte read(2) returns */
-	size_t line_end[N_TTY_MAX_LINES];	/* end of each queued line */
-	unsigned int lines;
-};
-
-/* Bind @ldata to @termios and @ops with no input pending. */
-void n_tty_init(struct n_tty_data *ldata, struct ir0_termios *termios,
-		const struct n_tty_ops *ops);
-/*
- * The one receive path (Linux n_tty_receive_char()): input mapping
- * (IGNCR, ICRNL, INLCR), ISIG, canonical editing with echo, or raw
- * delivery. Returns 0 when the byte was taken (or dropped as the termios
- * says), -ENOSPC when the terminal has no room for it yet.
- */
-int n_tty_receive_char(struct n_tty_data *ldata, char c);
-/* Input mapping of n_tty_receive_char(); 0 for a dropped byte. */
-char n_tty_map_input(const struct ir0_termios *termios, char c);
-/* Discard all pending input: the edited line, queued lines, raw bytes. */
-void n_tty_flush(struct n_tty_data *ldata);
-/* Replace the termios between two received bytes (Linux termios_rwsem). */
-void n_tty_set_termios(struct n_tty_data *ldata, const struct ir0_termios *new);
-/*
- * Copy up to @count bytes of the oldest completed line (Linux
- * canon_copy_from_read_buf()): > 0 bytes, 0 for a VEOF on an empty line,
- * -EAGAIN when no line is complete.
- */
-int64_t n_tty_read_line(struct n_tty_data *ldata, char *buf, size_t count);
-/* Bytes of completed lines not yet read (TIOCINQ in canonical mode). */
-size_t n_tty_readable(struct n_tty_data *ldata);
-/*
- * A line or a VEOF waits for read(2) (Linux input_available_p()). Takes no
- * lock, so a sleeper may test it under its own.
- */
-int n_tty_input_available(const struct n_tty_data *ldata);
-
-/* tty_driver.type */
-#define TTY_DRIVER_TYPE_CONSOLE 1	/* the VT the console line discipline drives */
-#define TTY_DRIVER_TYPE_SERIAL  2	/* 8250, PL011 */
-#define TTY_DRIVER_TYPE_PTY     3
-
-/* tty_driver.flags: feature flags. */
-#define TTY_DRIVER_COLOR 0x1u	/* write() honours the display attribute */
-
-struct tty_driver;
-
-/*
- * Driver operations. Bytes reach write() already processed by the line
- * discipline: a driver sends them as given and never adds a CR. @index is
- * the device within the driver (pty pair, port); @attr is a display
- * attribute only TTY_DRIVER_COLOR drivers use. Every op but write is
- * optional.
+ * What a terminal does its own way. Every op but write is optional.
+ * write, write_room, flush_output and get_winsize run with tty->lock held
+ * and interrupts masked; the others in process context, without it.
  */
 struct tty_operations
 {
-	int (*open)(struct tty_driver *drv, int index);
-	void (*close)(struct tty_driver *drv, int index);
-	/* Returns the bytes taken (all, or a prefix when room ran out). */
-	int (*write)(struct tty_driver *drv, int index, const char *buf,
-		     size_t len, uint8_t attr);
-	unsigned int (*write_room)(struct tty_driver *drv, int index);
-	void (*set_termios)(struct tty_driver *drv, int index,
-			    const struct ir0_termios *old);
-	int (*ioctl)(struct tty_driver *drv, int index, unsigned int cmd,
-		     void *arg);
-	/*
-	 * The line discipline of device @index, for drivers whose devices
-	 * have their own (pty). Without it the device feeds the console's.
-	 */
-	struct n_tty_data *(*ldisc)(struct tty_driver *drv, int index);
+	/* Takes bytes already processed; returns how many had room. */
+	size_t (*write)(struct tty_struct *tty, const char *buf, size_t len);
+	size_t (*write_room)(struct tty_struct *tty);
+	void (*flush_output)(struct tty_struct *tty);
+	/* The size while nobody set one. */
+	void (*get_winsize)(struct tty_struct *tty, struct ir0_winsize *ws);
+	/* Pending input was dropped (TCFLSH, TCSETSF, end of the session). */
+	void (*input_flushed)(struct tty_struct *tty);
+	/* The leader of the session it belonged to exited. */
+	void (*session_ended)(struct tty_struct *tty);
+	int (*open)(struct tty_struct *tty);
+	void (*close)(struct tty_struct *tty);
+	/* Requests the tty class does not know; -ENOTTY when neither does it. */
+	int64_t (*ioctl)(struct tty_struct *tty, uint32_t request, void *arg);
 };
 
+/*
+ * Input of the line discipline (Linux struct n_tty_data). The indexes grow
+ * without wrapping. Bytes before canon_head belong to complete lines, whose
+ * last byte has its bit in read_flags; a '\0' there is a VEOF, which ends
+ * the line and is not part of it.
+ */
+struct n_tty_data
+{
+	size_t read_tail;
+	size_t canon_head;
+	size_t read_head;
+	uint8_t read_flags[N_TTY_BUF_SIZE / 8];
+	char read_buf[N_TTY_BUF_SIZE];
+};
+
+struct tty_struct
+{
+	/*
+	 * Guards everything below but write_lock. Taken by the receive
+	 * interrupt; signals and wakeups of other tasks happen outside.
+	 */
+	ir0_spinlock_t lock;
+	struct mutex write_lock;	/* one write(2) at a time */
+	const struct tty_operations *ops;
+	struct tty_struct *next;	/* all terminals, since boot */
+	dev_t dev;			/* /proc/<pid>/stat tty_nr */
+	int hung_up;			/* the other side left for good */
+	struct ir0_termios termios;
+	struct ir0_winsize winsize;
+	pid_t session;			/* whose controlling terminal it is */
+	pid_t pgrp;			/* its foreground process group */
+	struct n_tty_data ldata;
+};
+
+/* Linux tty_std_termios. */
+#define TTY_TERMIOS_INIT						\
+	{								\
+		.c_iflag = IR0_CONSOLE_IFLAG_DEFAULT,			\
+		.c_oflag = IR0_CONSOLE_OFLAG_DEFAULT,			\
+		.c_cflag = IR0_CONSOLE_CFLAG_DEFAULT,			\
+		.c_lflag = IR0_CONSOLE_LFLAG_DEFAULT,			\
+		.c_cc = {						\
+			[IR0_CC_VINTR] = 3, [IR0_CC_VQUIT] = 28,	\
+			[IR0_CC_VERASE] = 127, [IR0_CC_VEOF] = 4,	\
+			[IR0_CC_VMIN] = 1,				\
+		},							\
+	}
+
+/* The console terminal: /dev/console, /dev/tty0, /dev/tty1. */
+extern struct tty_struct console_tty;
+
+/* Boot: the console, the ptys and their nodes. */
+int tty_init(void);
+
+/*
+ * The line discipline (drivers/tty/n_tty.c). All with tty->lock held.
+ *
+ * n_tty_receive_char(): one byte typed or sent by the other side. 0 when it
+ * was taken, or dropped as the termios says, -ENOSPC when there is no room
+ * yet. *@sig is the signal it stands for, or 0.
+ */
+int n_tty_receive_char(struct tty_struct *tty, char c, int *sig);
+/*
+ * Output processing (OPOST, ONLCR) of @len bytes up to the first NL, and
+ * out. Returns how many bytes were consumed: 0 when there is no room.
+ */
+size_t n_tty_output(struct tty_struct *tty, const char *buf, size_t len);
+/*
+ * Copy up to @count bytes of input: raw bytes, or at most one line, with
+ * *@end set when that finished it. 0 is a VEOF on an empty line, -EAGAIN no
+ * input.
+ */
+int64_t n_tty_copy_input(struct tty_struct *tty, char *buf, size_t count,
+			 int *end);
+/* Bytes read(2) could take now (TIOCINQ). */
+size_t n_tty_readable(const struct tty_struct *tty);
+/* There is input: a line or a VEOF, or at least @min raw bytes. */
+int n_tty_input_available(const struct tty_struct *tty, size_t min);
+/* n_tty_receive_char() takes another byte, whichever it is. */
+int n_tty_has_room(const struct tty_struct *tty);
+void n_tty_flush_input(struct tty_struct *tty);
+void n_tty_set_termios(struct tty_struct *tty, const struct ir0_termios *new);
+
+/*
+ * Bytes received from the keyboard, a serial port or a pty master: they
+ * echo, signal and wake readers. Returns how many had room. Safe from
+ * interrupt context; never schedules.
+ */
+size_t tty_receive_buf(struct tty_struct *tty, const char *buf, size_t len);
+/* Kernel text for a terminal; stops when it has no room. */
+size_t tty_kernel_write(struct tty_struct *tty, const char *buf, size_t len);
+/* Drop the input nobody read. */
+void tty_flush_input(struct tty_struct *tty);
+/* The other side left: readers get end of file, writers EIO. */
+void tty_hangup(struct tty_struct *tty);
+
+/* An open file of @tty (the pty master forwards what it does not know). */
+int64_t tty_ioctl_common(struct tty_struct *tty, uint32_t request, void *arg);
+/* An open /dev/console that needs no /dev, or NULL without memory. */
+struct file *console_file_open(void);
+
+/* The controlling terminal of session @sid, or NULL. */
+struct tty_struct *tty_of_session(pid_t sid);
+/*
+ * /proc/<pid>/stat of a task of session @sid: the number of its terminal
+ * and that one's foreground group; 0 and -1 without one.
+ */
+void tty_session_info(pid_t sid, uint32_t *tty_nr, int32_t *tpgid);
+/* @task exits: its session or its process group may leave a terminal. */
+void tty_task_exit(struct process *task);
+
+/* A serial port under the console, with one path for every driver. */
 struct tty_driver
 {
-	const char *name;	/* "tty", "ttyS", "ttyAMA", "pts" */
-	short type;		/* TTY_DRIVER_TYPE_* */
-	unsigned int flags;	/* TTY_DRIVER_* */
-	int num;		/* devices behind this driver */
-	const struct tty_operations *ops;
+	const char *name;	/* "ttyS", "ttyAMA" */
+	/* Bytes as given: the line discipline already added the CRs. */
+	void (*write)(const char *buf, size_t len);
 	struct tty_driver *next;
 };
 
-/* Registration (one path for every driver). -EINVAL without name or write. */
+/* -EINVAL without a name or write. */
 int tty_register_driver(struct tty_driver *drv);
-/* First registered driver of @type, or NULL. */
-struct tty_driver *tty_find_driver(short type);
-/* Boot: register the platform's tty driver table. */
+/* Boot: register the platform's table. */
 int tty_register_drivers(void);
-
-/* Send processed bytes to a driver; 0 when @drv is NULL. */
-int tty_driver_write(struct tty_driver *drv, int index, const char *buf,
-		     size_t len, uint8_t attr);
-
-/*
- * A driver hands the bytes it received to the line discipline (Linux
- * tty_insert_flip_string + tty_flip_buffer_push); a serial port calls it
- * from its interrupt handler, the pty master from write(2). The console
- * and the serial ports share the console line discipline (the serial port
- * mirrors the console), so their input lands where /dev/console readers
- * wait, exactly like a typed key; a driver with an ldisc op feeds its
- * device's own. Returns the bytes taken: all of them, or the prefix that
- * fit before the line discipline ran out of room.
- */
-size_t tty_receive_buf(struct tty_driver *drv, int index, const char *buf,
-		       size_t len);
+/* Send bytes to the first port, if there is one. */
+void tty_serial_write(const char *buf, size_t len);

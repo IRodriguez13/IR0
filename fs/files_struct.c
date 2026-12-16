@@ -18,9 +18,9 @@
 #include <ir0/files_struct.h>
 #include <ir0/kmem.h>
 #include <ir0/process.h>
+#include <ir0/tty.h>
 #include <asm/pgtable.h>
 #include <string.h>
-#include "console_file.h"
 
 int files_struct_live(const files_struct_t *f)
 {
@@ -161,12 +161,12 @@ void process_init_fd_table(process_t *p)
 	f = files_create();
 	if (!f)
 		return;
-	console = console_file_open(0);
+	console = console_file_open();
 	if (console)
 	{
 		f->fd_table[0].file = console;
 		f->fd_table[1].file = get_file(console);
-		f->fd_table[2].file = console_file_open(1);
+		f->fd_table[2].file = get_file(console);
 	}
 	process_files_bind(p, f);
 }

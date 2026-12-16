@@ -114,12 +114,12 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
   else
   {
     rc = vfs_stat(file_path(f), &kst);
-    if (rc != 0 && file_is(f, FILE_CONSOLE))
+    if (rc != 0 && f->dev_node)
     {
-      /* The boot console of a root that has no /dev yet. */
+      /* The boot console before /dev exists, or a device that left. */
       memset(&kst, 0, sizeof(kst));
-      kst.st_mode = S_IFCHR | S_IRUSR | S_IWUSR;
-      kst.st_rdev = IR0_MKDEV(5, 1);
+      kst.st_mode = S_IFCHR | (f->dev_node->entry.mode & 07777);
+      kst.st_rdev = f->dev_node->entry.rdev;
       kst.st_nlink = 1;
       rc = 0;
     }

@@ -21,10 +21,9 @@ Who calls whom after steps 1–7, file by file.
 
 | Caller | Calls | Notes |
 |--------|-------|-------|
-| `fs/devfs_console.c` (`/dev/console`, `/dev/tty`) | `ir0_console_read/write` | tty entry points |
-| `fs/rw_sys.c` (fd 1/2 not redirected) | `ir0_console_write`, `ir0_console_write_serial` | Same n_tty output processing as tty writes. Graphical console: serial only |
-| `arch/x86-64/.../keyboard.c` | `ir0_console_keypress` | Input into the line discipline |
-| `drivers/tty/console.c` (tty: termios, canon, ISIG, fg pgrp, waiters) | `console_backend_write` (echo, output), `console_get_width/height/geometry` (TIOCGWINSZ), `console_backend_userspace_handoff` | tty reaches into the video console for window size |
+| `drivers/tty/tty_io.c` (`tty_fops`: every terminal's file) | `n_tty_*`, `tty->ops` | read, write, poll, ioctl of the console and of the pty slaves |
+| `drivers/tty/vt/keyboard.c`, `drivers/serial/serial.c`, `drivers/tty/pl011.c` | `tty_receive_buf(&console_tty)` | Input into the line discipline |
+| `drivers/tty/console.c` (the console's `tty_operations`) | `console_backend_write` or, in KD_GRAPHICS, `console_backend_write_serial`; `console_get_width/height/geometry` (TIOCGWINSZ) | tty reaches into the video console for window size |
 | `drivers/tty/console_backend.c` (facade) | `vt_*`, `tty_serial_mirror_*` | Public entry points only. Does not own the screen gate or the mirror |
 | `drivers/tty/tty_mirror.c` | `serial_putchar` | TTY serial mirror, raw bytes (CR NL comes from `n_tty_output`). Off after handoff when `CONFIG_CONSOLE_SERIAL_MIRROR` is off |
 | `kernel/printk/klog.c` | `console_write(CON_RECORDS / CON_MIRROR / CON_DUMP)` | Knows no driver |
@@ -54,7 +53,7 @@ handoff ready line on the framebuffer).
 
 | Layer | Files (target) | Interface it exports | Calls down into |
 |-------|----------------|----------------------|-----------------|
-| tty | `drivers/tty/console.c` (later `tty.c`) | `ir0_console_read/write/ioctl_*`, `ir0_console_keypress` | `vt_putchar`, `console_get_geometry`, serial console for the mirror |
+| tty | `drivers/tty/tty_io.c`, `n_tty.c`, `tty_jobctrl.c`, `console.c`, `pty.c` | `<ir0/tty.h>`: `tty_fops`, `tty_receive_buf`, `tty_kernel_write` | `console_backend_write`, `console_get_geometry`, serial console for the mirror |
 | console: printk | `kernel/printk/console.c` | `struct console`, `register_console()`, `console_write()` | serial console, VT console |
 | console: VT | `drivers/tty/vt/vt.c` + `drivers/video/console.c` | `<ir0/vt.h>`, `console_get_geometry` | `struct console_video_ops` |
 | video driver | `fbcon.c`, `textcon.c`; fb class `vbe.c`, `textfb.c` | `struct console_video_ops`, `struct fb_info` | hardware |
@@ -124,10 +123,8 @@ hold). `CON_MIRROR`: records `klog_should_mirror_screen()` accepts.
    points and the same call order. Serial bytes unchanged.
 6. **Done.** One ONLCR policy: `n_tty_output()` (`drivers/tty/n_tty.c`,
    `<ir0/tty.h>`, Linux `do_output_char()`) processes every tty byte:
-   `/dev/console` and `/dev/tty` writes, unredirected fd 1/2 (`fs_rw.c` calls
-   `ir0_console_write()`, or `ir0_console_write_serial()` while a
-   KD_GRAPHICS client owns the screen), echo and ECHONL, and pty slave
-   writes. The serial mirror writes raw bytes. Serial change: a console NL
+   console and pty slave writes (only the serial side while a KD_GRAPHICS
+   client owns the screen), echo and ECHONL. The serial mirror writes raw bytes. Serial change: a console NL
    leaves as CR NL once (was CR CR NL on tty writes) and as a bare NL with
    ONLCR clear (fd 1/2 used to ignore termios). Proof:
    `tty_console_onlcr_once` + `scripts/tty_serial_onlcr.py` in

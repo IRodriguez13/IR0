@@ -23,9 +23,8 @@ void process_exit_bind_services(const struct process_exit_services *ops)
 	{
 		g_exit_ops.exit_robust_list = 0;
 		g_exit_ops.clear_child_tid = 0;
-		g_exit_ops.purge_console_waiters = 0;
 		g_exit_ops.purge_wait_queues = 0;
-		g_exit_ops.clear_console_session = 0;
+		g_exit_ops.leave_terminal = 0;
 		g_exit_ops.disarm_clock_wait = 0;
 		g_exit_ops.tcp_on_exit = 0;
 		return;
@@ -49,8 +48,6 @@ void process_resources_release_on_exit(process_t *dying)
 		g_exit_ops.exit_robust_list(dying);
 	if (g_exit_ops.clear_child_tid)
 		g_exit_ops.clear_child_tid(dying);
-	if (g_exit_ops.purge_console_waiters)
-		g_exit_ops.purge_console_waiters(dying);
 	if (g_exit_ops.purge_wait_queues)
 		g_exit_ops.purge_wait_queues(dying);
 	ir0_futex_drop_process(dying);
@@ -59,8 +56,8 @@ void process_resources_release_on_exit(process_t *dying)
 	/* Page tables are still this task's. mm_put unmaps whatever remains. */
 	sysv_shm_detach_process(dying);
 	process_mm_release_on_exit(dying);
-	if (g_exit_ops.clear_console_session)
-		g_exit_ops.clear_console_session(dying);
+	if (g_exit_ops.leave_terminal)
+		g_exit_ops.leave_terminal(dying);
 	exit_files(dying);
 	/* Linux exit_fs(): a zombie keeps no cwd, so it never busies a mount. */
 	exit_fs(dying);
@@ -74,8 +71,6 @@ void process_destroy(process_t *process)
 		return;
 
 	process_mm_release_on_exit(process);
-	if (g_exit_ops.purge_console_waiters)
-		g_exit_ops.purge_console_waiters(process);
 	if (g_exit_ops.purge_wait_queues)
 		g_exit_ops.purge_wait_queues(process);
 	if (g_exit_ops.disarm_clock_wait)

@@ -31,6 +31,8 @@ void mutex_init(struct mutex *lock);
 
 /* Sleep, ignoring signals, until the mutex is ours. */
 void mutex_lock(struct mutex *lock);
+/* The same, or -EINTR when a signal comes first. */
+int mutex_lock_interruptible(struct mutex *lock);
 
 /* 1 when the mutex was free and is now ours, 0 otherwise; never sleeps. */
 int mutex_trylock(struct mutex *lock);

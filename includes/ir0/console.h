@@ -1,10 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * IR0 console / TTY facade — keyboard input, text output, minimal termios.
- *
- * Syscall/devfs copy user buffers; TTY operates on kernel buffers only.
- * devfs_console_ioctl copies struct ir0_termios once, then calls
- * tty_ioctl_termios_kernel() with a kernel struct.
+ * Terminal ioctls, struct termios and struct winsize, and the console as the
+ * kernel sees it. Terminals themselves are in <ir0/tty.h>.
  */
 
 #pragma once
@@ -17,6 +14,9 @@
 #define IR0_CONSOLE_TCSETSW 0x5403u
 #define IR0_CONSOLE_TCSETSF 0x5404u
 #define IR0_CONSOLE_TCFLSH  0x540Bu
+#define IR0_TCIFLUSH        0u
+#define IR0_TCOFLUSH        1u
+#define IR0_TCIOFLUSH       2u
 #define IR0_CONSOLE_TIOCGWINSZ 0x5413u
 #define IR0_CONSOLE_TIOCSWINSZ 0x5414u
 /* Linux FIONREAD / TIOCINQ — bytes available to read */
@@ -30,6 +30,8 @@
 /* Linux TIOCGPGRP / TIOCSPGRP — foreground process group */
 #define IR0_TIOCGPGRP 0x540Fu
 #define IR0_TIOCSPGRP 0x5410u
+/* Linux TIOCGSID — the session a terminal belongs to */
+#define IR0_TIOCGSID 0x5429u
 /* Linux TIOCSTI — insert one byte into the input queue */
 #define IR0_TIOCSTI 0x5412u
 
@@ -88,47 +90,11 @@ struct ir0_termios
 #define IR0_CC_VTIME              5
 #define IR0_CC_VMIN               6
 
-/* TTY line discipline (kernel buffers only) */
-int tty_ioctl_termios_kernel(uint64_t request, struct ir0_termios *ktermios);
-int tty_input_bytes_available(void);
-
-int ir0_console_wake_readers(void);
-int ir0_console_poll(void);
-int ir0_console_has_blocked_reader(void);
-struct process;
-void ir0_console_purge_waiters_for_process(struct process *p);
-
-void ir0_console_input_enqueue(char c);
-void ir0_console_keypress(char c);
-int ir0_console_input_ready(void);
-int ir0_console_store_key_in_ring(void);
+/* The first program starts: the kernel's text leaves the screen to it. */
 void ir0_console_on_userspace_attach(void);
 int ir0_console_in_userspace(void);
-
-int64_t ir0_console_read(void *kbuf, size_t count, int nonblock);
-int64_t ir0_console_write(const void *kbuf, size_t count, uint8_t color);
-int64_t ir0_console_write_serial(const void *kbuf, size_t count);
-int ir0_console_ioctl_winsize(void *user_arg);
-int ir0_console_ioctl_winsize_set(void *user_arg);
-void ir0_console_reset_cooked_echo(void);
-void ir0_console_flush_input(void);
-/* Userspace TCFLSH: drop pending LD input and resync the PS/2 decoder so a
- * session ended mid-modifier (SEGV/logout) does not leak Shift/Ctrl/E0. */
-void ir0_console_flush_input_session(void);
-int ir0_console_set_fg_pgid(int32_t pgid);
-void ir0_console_clear_fg_pgid(int32_t pgid, int32_t exiting_pid);
-/* TIOCSCTTY on the console: session-leader check + foreground pgrp bind. */
-int ir0_console_ioctl_set_ctty(void);
-/* TIOCSTI on the console: one byte in, as if typed (Linux tiocsti()). */
-int ir0_console_ioctl_sti(const void *user_arg);
-int ir0_console_has_ctty_for_sid(int32_t sid);
-void ir0_console_clear_ctty_session(int32_t sid);
-int32_t ir0_console_get_fg_pgid(void);
 
 /* Copy TTY output to the serial port, translating LF to CR LF. */
 void tty_serial_mirror_set(int on);
 void tty_serial_mirror_handoff(void);
 void tty_serial_mirror_bytes(const char *str, size_t len);
-
-/* Unredirected stdin read path (keyboard wait + copy to user). */
-int64_t syscalls_read_stdio_stdin(void *buf, size_t count);

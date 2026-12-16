@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | vfs, process, memory |
 | Página man | IR0-syscalls (sección 7) |
-| Fuentes principales | `kernel/entry/syscall_dispatch.c`, `fs/{open,rw,meta,dirent,path,io,epoll}_sys.c`, `net/socket_sys.c`, `drivers/tty/console_stdin.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `mm/uaccess/paging_uaccess.c` |
+| Fuentes principales | `kernel/entry/syscall_dispatch.c`, `fs/{open,rw,meta,dirent,path,io,epoll}_sys.c`, `net/socket_sys.c`, `drivers/tty/tty_io.c`, `arch/x86-64/asm/syscall_*.asm`, `includes/ir0/syscall*.h`, `mm/uaccess/paging_uaccess.c` |
 
 ## 1. Visión general
 

@@ -13,7 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "pl011.h"
-#include "tty_drivers.h"
+#include "tty_internal.h"
 
 #include <arm64_board.h>
 #include <ir0/errno.h>
@@ -117,7 +117,7 @@ static void pl011_irq(uint32_t irq, void *data)
 	*pl011_reg(PL011_ICR) = PL011_INT_RX | PL011_INT_RT;
 	while (n < sizeof(buf) && !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
 		buf[n++] = (char)(*pl011_reg(PL011_DR) & 0xFFu);
-	(void)tty_receive_buf(&pl011_tty_driver, 0, buf, n);
+	(void)tty_receive_buf(&console_tty, buf, n);
 }
 
 /*
@@ -147,26 +147,15 @@ int pl011_irq_init(void)
 }
 
 /* The PL011 tty driver: raw bytes, the line discipline already did ONLCR. */
-static int pl011_tty_write(struct tty_driver *drv, int index, const char *buf,
-			   size_t len, uint8_t attr)
+static void pl011_tty_write(const char *buf, size_t len)
 {
 	size_t i;
 
-	(void)drv;
-	(void)index;
-	(void)attr;
 	for (i = 0; i < len; i++)
 		pl011_putc(buf[i]);
-	return (int)len;
 }
-
-static const struct tty_operations pl011_tty_ops = {
-	.write = pl011_tty_write,
-};
 
 struct tty_driver pl011_tty_driver = {
 	.name = "ttyAMA",
-	.type = TTY_DRIVER_TYPE_SERIAL,
-	.num = 1,
-	.ops = &pl011_tty_ops,
+	.write = pl011_tty_write,
 };

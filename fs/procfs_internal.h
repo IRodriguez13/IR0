@@ -54,7 +54,6 @@
 #define PROC_LINE_MAX_LEN          256
 #define PROC_ESTIMATED_ENTRY_SIZE  256
 #define PROC_DEFAULT_FILE_SIZE     1024
-#define IR0_PROC_CONSOLE_TTY_NR    3
 #define BYTES_PER_KB               1024
 #define BYTES_PER_SECTOR           512
 #define SECTORS_PER_MB             (2 * 1024)

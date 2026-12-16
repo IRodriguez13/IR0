@@ -13,11 +13,13 @@
 
 #include <elf.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <termios.h>
 
 #define WAIT_MS 20000L
 #define PG 4096L
@@ -1870,4 +1872,81 @@ int smp_fork_affinity_storm(void)
 		EXPECT(status, 0);
 	}
 	return CONF_PASS;
+}
+
+/*
+ * Each worker drives a pty of its own, whose echo and output cross, while
+ * the others open and leave theirs and look at slaves by name: the number
+ * goes from one master to the next, and no byte with it.
+ */
+static int pty_round(int worker, int round)
+{
+	char path[] = "/dev/pts/0";
+	char sent[64];
+	char got[64];
+	struct termios t;
+	unsigned int n;
+	int unlock = 0;
+	long master;
+	long slave;
+	long other;
+	long done = 0;
+	long r;
+
+	master = S3(SYS_openat, AT_FDCWD, "/dev/ptmx", O_RDWR | O_NOCTTY);
+	if (master == -ENOSPC)
+		return 0;
+	if (master < 0)
+		return 80;
+	if (S3(SYS_ioctl, master, TIOCGPTN, &n) != 0 || n > 9 ||
+	    S3(SYS_ioctl, master, TIOCSPTLCK, &unlock) != 0)
+		return 81;
+	path[sizeof(path) - 2] = (char)('0' + n);
+	slave = S3(SYS_openat, AT_FDCWD, path, O_RDWR | O_NOCTTY);
+	if (slave < 0)
+		return 82;
+	if (S3(SYS_ioctl, slave, TCGETS, &t) != 0)
+		return 83;
+	t.c_lflag &= ~(unsigned int)(ICANON | ECHO | ISIG);
+	t.c_oflag = 0;
+	t.c_cc[VMIN] = 1;
+	t.c_cc[VTIME] = 0;
+	if (S3(SYS_ioctl, slave, TCSETS, &t) != 0)
+		return 84;
+
+	rt_fill(sent, 'a' + (worker + round) % 26, sizeof(sent));
+	if (S3(SYS_write, slave, sent, sizeof(sent)) != sizeof(sent) ||
+	    S3(SYS_write, master, sent, sizeof(sent)) != sizeof(sent))
+		return 85;
+	if (S3(SYS_read, master, got, sizeof(got)) != sizeof(got) ||
+	    !rt_memeq(got, sent, sizeof(got)))
+		return 86;
+	while (done < (long)sizeof(got))
+	{
+		r = S3(SYS_read, slave, got + done, sizeof(got) - (size_t)done);
+		if (r <= 0)
+			return 87;
+		done += r;
+	}
+	if (!rt_memeq(got, sent, sizeof(got)))
+		return 88;
+
+	path[sizeof(path) - 2] = (char)('0' + (n + 1) % 8);
+	other = S3(SYS_openat, AT_FDCWD, path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+	if (other >= 0)
+		S1(SYS_close, other);
+	else if (other != -ENOENT && other != -EIO && other != -ENXIO)
+		return 89;
+
+	if (S1(SYS_close, round % 2 ? master : slave) != 0)
+		return 90;
+	r = S3(SYS_read, round % 2 ? slave : master, got, sizeof(got));
+	if (r != (round % 2 ? 0 : -EIO))
+		return 91;
+	return S1(SYS_close, round % 2 ? slave : master) == 0 ? 0 : 92;
+}
+
+int smp_pty_come_and_go(void)
+{
+	return storm_run(pty_round);
 }

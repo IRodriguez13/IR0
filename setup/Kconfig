@@ -289,8 +289,7 @@ menu "Graphics"
         default y
         help
           When disabled, console_backend_write stops echoing glyphs to COM1
-          after userspace attach (cleaner make run). Smoke markers still use
-          /dev/serial via ir0_smoke_tag. Enable for host-side serial capture
+          after userspace attach (cleaner make run). Enable for host-side serial capture
           and CI greps of ash banners on the serial log.
 
 endmenu
@@ -450,11 +449,10 @@ menu "Debugging"
         default n
 
     config DEBUG_D1_DIAG
-        bool "D1 bring-up serial diagnostics ([D1.10]/[D1.12]/[D1.16] tags)"
+        bool "Stack-adjacent page fault diagnostics ([D1.10] tag)"
         default n
         help
-          Temporary read/TTY/PF forensics used during musl ash bring-up (D1.10–D1.16).
-          Off by default for release builds; enable only when bisecting TTY/read paths.
+          The registers of a page fault next to the stack. Off by default.
 
     config DEBUG_MMAP_AUDIT
         bool "MMAP audit serial noise ([MMAP_AUDIT]/[FASE39] tags)"

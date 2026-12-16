@@ -40,6 +40,8 @@
 #define IR0_O_NOATIME   0x4000000
 /* O_TMPFILE: an unnamed regular file in the directory the path names. */
 #define IR0_O_TMPFILE   0x8000000
+/* O_NOCTTY: for open() of a terminal; F_GETFL does not report it. */
+#define IR0_O_NOCTTY    0x10000000
 
 /*
  * Linux open(2) status flag bits (uapi). Must not appear in flags passed

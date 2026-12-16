@@ -181,8 +181,7 @@ static int64_t open_devfs_node_fd(const char *path, devfs_node_t *node,
  * open(2) of /proc/<pid>/fd/<n> (Linux proc_fd_link(), a magic link): the
  * open file itself, not the name its link shows. A pipe or FIFO gets a new
  * end of the same pipe (fifo_open() on the pipe inode), a device a new open
- * of the same driver, the console stdio slots the console; a socket or
- * another anonymous file is ENXIO. A file with a name returns 1: the
+ * of the same driver; a socket or another anonymous file is ENXIO. A file with a name returns 1: the
  * caller follows the name, which reaches the same inode. Who may use
  * another task's links is proc_access_path()'s (owner or root), as for
  * readlink.
@@ -227,9 +226,6 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     return fd;
   case FILE_DEVFS:
     node = target->dev_node;
-    break;
-  case FILE_CONSOLE:
-    node = devfs_find_node_by_rdev(IR0_MKDEV(5, 1));
     break;
   default:
     return -ENXIO;

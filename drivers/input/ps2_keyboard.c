@@ -124,12 +124,6 @@ void keyboard_poll_ps2(void)
 		}
 		keyboard_feed_scancode(data);
 	}
-	/*
-	 * Producer side of the tty wait, as tty_receive_buf() does for a
-	 * serial port: wake the readers of new input and let the interrupt
-	 * return reschedule; never schedule from here.
-	 */
-	(void)ir0_console_wake_readers();
 }
 
 static void keyboard_irq(uint32_t irq, void *data)

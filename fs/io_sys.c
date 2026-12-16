@@ -120,15 +120,8 @@ static int poll_check_ready(struct pollfd *fds, unsigned int nfds, int epoll,
   return count;
 }
 
-/*
- * What a poll waits for. ready() returns how many of @arg have an event, and
- * sets *@busy when one changes without a wake (POLL_BUSY_LOOP: its producer
- * is polled, not interrupt driven), to look again on the next tick.
- */
-typedef int (*poll_ready_t)(void *arg, int *busy);
-
 /* Linux do_poll(): the ready count, 0 at @expire, or -EINTR. */
-static int poll_wait(poll_ready_t ready, void *arg, uint64_t expire)
+int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire)
 {
   process_t *self = process_get_current();
   struct wait_queue_entry we;
@@ -182,7 +175,7 @@ int poll_wait_fds(struct pollfd *fds, unsigned int nfds, uint64_t expire,
 {
   struct poll_fds arg = { .fds = fds, .nfds = nfds, .epoll = epoll };
 
-  return poll_wait(poll_fds_ready, &arg, expire);
+  return poll_wait_until(poll_fds_ready, &arg, expire);
 }
 
 struct poll_file
@@ -216,7 +209,7 @@ int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire)
     if (expire > tick)
       expire = tick;
   }
-  return poll_wait(poll_file_ready, &arg, expire) < 0 ? -ERESTARTSYS : 0;
+  return poll_wait_until(poll_file_ready, &arg, expire) < 0 ? -ERESTARTSYS : 0;
 }
 
 int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)

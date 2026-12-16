@@ -39,67 +39,22 @@
 #include <linux/keyboard.h>
 #include <linux/vt.h>
 #include "vfs.h"
-#include <ir0/pty_devfs.h>
 #include <ir0/devfs.h>
-
-#define PTY_BUF_SIZE 1024
-#define DEVFS_PTY_VFS_TAG 0x50545900u
-
-struct pty_ring
-{
-	char buf[PTY_BUF_SIZE];
-	unsigned int head;
-	unsigned int tail;
-	unsigned int count;
-};
-
-struct pty_pair
-{
-	struct pty_ring m2s;
-	struct pty_ring s2m;
-	int master_open;
-	int slave_closed; /* Linux TTY_OTHER_CLOSED: opened, then closed */
-	int slave_refs;
-	int locked;
-	int ctty_set;
-	pid_t fg_pgid;
-	pid_t session_sid;
-	struct ir0_winsize winsz;
-	struct ir0_termios termios;
-	int termios_ready;
-	/* Slave input: the shared n_tty receive path; m2s is its raw queue. */
-	struct n_tty_data ldata;
-};
-
-extern struct pty_pair g_ptys[DEVFS_PTY_MAX];
-extern devfs_node_t dev_pts_nodes[DEVFS_PTY_MAX];
 
 /* Device nodes owned by the split /dev backend files. */
 extern devfs_node_t dev_null;
 extern devfs_node_t dev_zero;
-extern devfs_node_t dev_console;
-extern devfs_node_t dev_tty;
 extern devfs_node_t dev_kmsg;
 extern devfs_node_t dev_audio;
-extern devfs_node_t dev_tty0;
-extern devfs_node_t dev_tty1;
 extern devfs_node_t dev_random;
 extern devfs_node_t dev_urandom;
 extern devfs_node_t dev_full;
 extern devfs_node_t dev_fb0;
-extern devfs_node_t dev_serial;
 #if CONFIG_ENABLE_BLUETOOTH
 extern devfs_node_t dev_bluetooth_hci0;
 #endif
 
 /* Cross-file helpers for the split /dev backend. */
-int devfs_console_can_read(devfs_entry_t *entry, pid_t pid);
-/* O_NONBLOCK of the sys_read that is calling a node's read op. */
-int devfs_read_nonblock(void);
-int64_t dev_console_read(devfs_entry_t *entry, void *buf, size_t count, off_t offset);
-int64_t dev_console_write(devfs_entry_t *entry, const void *buf, size_t count, off_t offset);
-int64_t dev_console_ioctl(devfs_entry_t *entry, uint64_t request, void *arg);
-
 int64_t dev_net_read(devfs_entry_t *entry, void *buf, size_t count, off_t offset);
 int64_t dev_net_write(devfs_entry_t *entry, const void *buf, size_t count, off_t offset);
 int64_t dev_net_ioctl(devfs_entry_t *entry, uint64_t request, void *arg);
@@ -107,13 +62,5 @@ int dev_net_pid_has_echo_result(pid_t pid);
 void devfs_register_disk_topology(void);
 
 pid_t devfs_current_pid(void);
-
-int pty_ring_pop(struct pty_ring *r, char *dst, size_t n);
-int64_t dev_pts_write(devfs_entry_t *entry, const void *buf, size_t count, off_t offset);
-int64_t pty_master_ioctl_pair(struct pty_pair *p, int slot, uint64_t request, void *arg);
-
-void devfs_pty_register_nodes(void);
-
-extern devfs_node_t dev_ptmx;
 
 #define DEVFS_DISK_BASE_ID       20

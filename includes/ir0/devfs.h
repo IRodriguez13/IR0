@@ -18,7 +18,6 @@
 
 #include <ir0/types.h>
 #include <ir0/stat.h>
-#include <ir0/pty_devfs.h>
 
 // Virtual Device Filesystem - /dev
 // Implements Unix "everything is a file" for devices
@@ -96,8 +95,8 @@ typedef struct devfs_text_snap
 #define DEVFS_ID_NET  8u
 
 /*
- * /dev/ktm (CONFIG_KTM_USERDEV). Must sit after the fixed PTY slave block
- * (DEVFS_PTS0_DEVICE_ID .. DEVFS_PTY_ID_END-1 in pty_devfs.h).
+ * /dev/ktm (CONFIG_KTM_USERDEV). Must sit after the pty slaves
+ * (PTS0_DEVICE_ID in drivers/tty/pty.c).
  */
 #define DEVFS_KTM_DEVICE_ID 56u
 
@@ -131,9 +130,7 @@ void devfs_unregister_node(devfs_node_t *node);
 int64_t devfs_open_node(devfs_node_t *node, int flags);
 int64_t devfs_close_node(devfs_node_t *node);
 /* Per-syscall: O_NONBLOCK for shared console/tty read ops. */
-void devfs_set_read_nonblock(int nonblock);
 
-int dev_console_is_graphics(void);
 
 // Disk device operations (also driven by the in-kernel contract tests)
 

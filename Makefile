@@ -460,7 +460,6 @@ KERNEL_OBJS = \
     kernel/process/resources.o \
     kernel/process/exit_bind.o \
     fs/file_table.o \
-    fs/console_file.o \
     fs/pipe_file.o \
     fs/devfs_file.o \
     fs/vfs_fops.o \
@@ -491,7 +490,6 @@ KERNEL_OBJS = \
     kernel/process/capability.o \
     kernel/power/power_manag.o \
     kernel/kexec/kexec.o \
-    drivers/tty/console_stdin.o \
     fs/open_sys.o \
     fs/rw_sys.o \
     fs/meta_sys.o \
@@ -569,8 +567,7 @@ KERNEL_OBJS += \
     ktm/userdev.o \
     ktm/ktm_flight.o \
     ktm/ktm_panic_class.o \
-    ktm/ktm_ctx_snapshot.o \
-    $(KTM_D1_DIAG_OBJS)
+    ktm/ktm_ctx_snapshot.o
 ifeq ($(CONFIG_KTM_PLATFORM_MOCK),y)
 KERNEL_OBJS += ktm/mocks/platform/ktm_platform_mock.o
 endif
@@ -695,7 +692,9 @@ LIB_OBJS = \
     drivers/tty/tty_mirror.o \
     drivers/tty/n_tty.o \
     drivers/tty/tty_io.o \
-    drivers/tty/console_tty.o \
+    drivers/tty/tty_jobctrl.o \
+    drivers/tty/pty.o \
+    drivers/tty/vt/vt_ioctl.o \
     drivers/tty/tty_smoke.o \
     drivers/video/fbmem.o \
     drivers/video/fb_chrdev.o \
@@ -773,13 +772,10 @@ FS_OBJS = \
     fs/procfs_system.o \
     fs/devfs.o \
     fs/devfs_char.o \
-    fs/devfs_console.o \
     fs/devfs_audio.o \
     sound/audio_chrdev.o \
     fs/devfs_fb.o \
-    fs/devfs_tty.o \
     fs/devfs_bluetooth.o \
-    fs/devfs_pty.o \
     fs/devfs_net.o \
     fs/devfs_block.o \
     fs/sysfs.o \
@@ -827,13 +823,6 @@ VBE_OBJS = $(FB_DRIVERS_OBJ) drivers/video/vbe.o drivers/video/textfb.o \
 	drivers/video/fbcon.o
 else
 VBE_OBJS =
-endif
-
-# D1 read diagnostics are extra objects, linked only when .config enables them.
-ifeq ($(CONFIG_DEBUG_D1_DIAG),y)
-KTM_D1_DIAG_OBJS := ktm/d1_12_read_diag.o ktm/d1_16_tty_read_diag.o
-else
-KTM_D1_DIAG_OBJS :=
 endif
 
 # Architecture source inventories.

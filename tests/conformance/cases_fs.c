@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <termios.h>
 
 static const char hello[] = "hello world";
 #define HELLO_LEN 11L
@@ -1993,6 +1994,237 @@ int fd_udp_read_write(void)
 	EXPECT(S3(SYS_read, fd, &c, 1), -EAGAIN);
 	EXPECT(S3(SYS_write, fd, &c, 1), -EDESTADDRREQ);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* A new master in @fd, unlocked; its slave's path goes to @name. */
+static int pty_master(long *fd, char name[32])
+{
+	int unlock = 0;
+	unsigned int n;
+
+	OK(*fd, S4(SYS_openat, AT_FDCWD, "/dev/ptmx", O_RDWR | O_NOCTTY, 0));
+	EXPECT(S3(SYS_ioctl, *fd, TIOCGPTN, &n), 0);
+	EXPECT(S3(SYS_ioctl, *fd, TIOCSPTLCK, &unlock), 0);
+	rt_copy(name, "/dev/pts/", 9);
+	if (n >= 10)
+		name[9] = (char)('0' + n / 10 % 10);
+	name[n >= 10 ? 10 : 9] = (char)('0' + n % 10);
+	name[n >= 10 ? 11 : 10] = '\0';
+	return 0;
+}
+
+/* Raw input on @fd that a read takes by @vmin bytes or @vtime tenths. */
+static int pty_set_raw(long fd, int vmin, int vtime)
+{
+	struct termios t = {0};
+
+	EXPECT(S3(SYS_ioctl, fd, TCGETS, &t), 0);
+	t.c_lflag &= ~(unsigned int)(ICANON | ECHO | ISIG);
+	t.c_oflag = 0;
+	t.c_cc[VMIN] = (unsigned char)vmin;
+	t.c_cc[VTIME] = (unsigned char)vtime;
+	EXPECT(S3(SYS_ioctl, fd, TCSETS, &t), 0);
+	return 0;
+}
+
+/* poll(2) of @fd right now. */
+static long pty_events(long fd, short events)
+{
+	const struct timespec now = {0, 0};
+	struct pollfd pfd = { .fd = (int)fd, .events = events };
+	long n = S5(SYS_ppoll, &pfd, 1, &now, 0, 8);
+
+	return n < 0 ? n : pfd.revents;
+}
+
+/* termios(3), noncanonical mode: the four cases of VMIN and VTIME. */
+int fd_pty_vmin_vtime(void)
+{
+	char name[32];
+	char buf[8];
+	long master;
+	long slave;
+
+	EXPECT(pty_master(&master, name), 0);
+	OK(slave, S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0));
+
+	/* Neither: what there is, at once. */
+	EXPECT(pty_set_raw(slave, 0, 0), 0);
+	EXPECT(S3(SYS_read, slave, buf, 8), 0);
+	EXPECT(S3(SYS_write, master, "ab", 2), 2);
+	EXPECT(S3(SYS_read, slave, buf, 8), 2);
+
+	/* VTIME alone: a wait with an end. */
+	EXPECT(pty_set_raw(slave, 0, 1), 0);
+	EXPECT(S3(SYS_read, slave, buf, 8), 0);
+
+	/* VMIN alone: poll(2) counts bytes too. */
+	EXPECT(pty_set_raw(slave, 3, 0), 0);
+	EXPECT(S3(SYS_write, master, "ab", 2), 2);
+	EXPECT(pty_events(slave, POLLIN), 0);
+	EXPECT(S3(SYS_write, master, "c", 1), 1);
+	EXPECT(pty_events(slave, POLLIN), POLLIN);
+	EXPECT(S3(SYS_read, slave, buf, 8), 3);
+	EXPECT(rt_memeq(buf, "abc", 3), 1);
+
+	/* Both: the time runs from the last byte. */
+	EXPECT(pty_set_raw(slave, 5, 1), 0);
+	EXPECT(S3(SYS_write, master, "xy", 2), 2);
+	EXPECT(S3(SYS_read, slave, buf, 8), 2);
+
+	EXPECT(S1(SYS_close, slave), 0);
+	EXPECT(S1(SYS_close, master), 0);
+	return CONF_PASS;
+}
+
+/* Nobody reads the slave's output: it stops, and a flush lets it go on. */
+int fd_pty_output_stops(void)
+{
+	static char block[512];
+	char name[32];
+	long master;
+	long slave;
+	long n;
+	long total = 0;
+	int queued;
+
+	EXPECT(pty_master(&master, name), 0);
+	OK(slave, S4(SYS_openat, AT_FDCWD, name,
+		     O_RDWR | O_NOCTTY | O_NONBLOCK, 0));
+	EXPECT(pty_set_raw(slave, 1, 0), 0);
+	rt_fill(block, 'x', sizeof(block));
+	while ((n = S3(SYS_write, slave, block, sizeof(block))) > 0 &&
+	       total < 1 << 20)
+		total += n;
+	EXPECT(n, -EAGAIN);
+	EXPECT(pty_events(slave, POLLOUT), 0);
+	EXPECT(S3(SYS_ioctl, master, FIONREAD, &queued), 0);
+	EXPECT(queued > 0, 1);
+	EXPECT(S3(SYS_ioctl, master, TCFLSH, 9), -EINVAL);
+	EXPECT(S3(SYS_ioctl, slave, TCFLSH, TCOFLUSH), 0);
+	EXPECT(pty_events(slave, POLLOUT), POLLOUT);
+	EXPECT(S3(SYS_write, slave, "y", 1), 1);
+	EXPECT(S1(SYS_close, slave), 0);
+	EXPECT(S1(SYS_close, master), 0);
+	return CONF_PASS;
+}
+
+/* The slave's name lives as long as its master, and a locked one waits. */
+int fd_pty_slave_name(void)
+{
+	char name[32];
+	int lock = 1;
+	long master;
+	long slave;
+	char c;
+
+	EXPECT(pty_master(&master, name), 0);
+	EXPECT(S3(SYS_ioctl, master, TIOCSPTLCK, &lock), 0);
+	EXPECT(S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0), -EIO);
+	lock = 0;
+	EXPECT(S3(SYS_ioctl, master, TIOCSPTLCK, &lock), 0);
+	OK(slave, S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0));
+	EXPECT(S1(SYS_close, master), 0);
+	EXPECT(S3(SYS_read, slave, &c, 1), 0);
+	EXPECT(S3(SYS_write, slave, "x", 1), -EIO);
+	EXPECT(pty_events(slave, POLLIN) & POLLHUP, POLLHUP);
+	EXPECT(S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0), -ENOENT);
+	EXPECT(S1(SYS_close, slave), 0);
+	return CONF_PASS;
+}
+
+/* In a session of its own, which @name's terminal comes to control. */
+static int ctty_session(long master, const char *name)
+{
+	int self = (int)S0(SYS_getpid);
+	int pgrp = 0;
+	long other;
+	long slave;
+	long tty;
+
+	EXPECT(S0(SYS_setsid), self);
+	EXPECT(S4(SYS_openat, AT_FDCWD, "/dev/tty", O_RDWR, 0), -ENXIO);
+	OK(slave, S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0));
+	EXPECT(S4(SYS_openat, AT_FDCWD, "/dev/tty", O_RDWR, 0), -ENXIO);
+	EXPECT(S3(SYS_ioctl, slave, TIOCGPGRP, &pgrp), -ENOTTY);
+	EXPECT(S3(SYS_ioctl, slave, TIOCSPGRP, &self), -ENOTTY);
+
+	/* Without O_NOCTTY the open is enough. */
+	OK(other, S4(SYS_openat, AT_FDCWD, name, O_RDWR, 0));
+	OK(tty, S4(SYS_openat, AT_FDCWD, "/dev/tty", O_RDWR, 0));
+	EXPECT(S3(SYS_ioctl, tty, TIOCGPGRP, &pgrp), 0);
+	EXPECT(pgrp, self);
+	EXPECT(S3(SYS_ioctl, tty, TIOCGSID, &pgrp), 0);
+	EXPECT(pgrp, self);
+	EXPECT(S3(SYS_ioctl, master, TIOCGPGRP, &pgrp), 0);
+	EXPECT(pgrp, self);
+	EXPECT(S3(SYS_ioctl, slave, TIOCSCTTY, 0), 0);
+
+	/* Only a group of this session goes to the foreground. */
+	pgrp = -1;
+	EXPECT(S3(SYS_ioctl, tty, TIOCSPGRP, &pgrp), -EINVAL);
+	pgrp = 0x3ffffff;
+	EXPECT(S3(SYS_ioctl, tty, TIOCSPGRP, &pgrp), -ESRCH);
+	pgrp = (int)S1(SYS_getpgid, S0(SYS_getppid));
+	EXPECT(S3(SYS_ioctl, tty, TIOCSPGRP, &pgrp), -EPERM);
+	return 0;
+}
+
+/* tty_ioctl(4): who may take a terminal, and whose signals it sends. */
+int fd_pty_controlling(void)
+{
+	char name[32];
+	int status = 0;
+	int pgrp = -1;
+	long master;
+	long keep;
+	long pid;
+
+	EXPECT(pty_master(&master, name), 0);
+	OK(keep, S4(SYS_openat, AT_FDCWD, name, O_RDWR | O_NOCTTY, 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(ctty_session(master, name) ? 1 : 0);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	EXPECT(status, 0);
+	/* The leader is gone, and the terminal is nobody's again. */
+	EXPECT(S3(SYS_ioctl, master, TIOCGPGRP, &pgrp), 0);
+	EXPECT(pgrp, 0);
+	EXPECT(S1(SYS_close, keep), 0);
+	EXPECT(S1(SYS_close, master), 0);
+	return CONF_PASS;
+}
+
+/* A session whose terminal goes away gets SIGHUP. */
+int fd_pty_master_close_hangs_up(void)
+{
+	char name[32];
+	int ready[2];
+	int status = 0;
+	long master;
+	long pid;
+	char c;
+
+	EXPECT(pty_master(&master, name), 0);
+	EXPECT(S2(SYS_pipe2, ready, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S1(SYS_close, master);
+		if (S0(SYS_setsid) < 0 ||
+		    S4(SYS_openat, AT_FDCWD, name, O_RDWR, 0) < 0)
+			rt_exit(1);
+		S3(SYS_write, ready[1], "r", 1);
+		for (;;)
+			rt_sleep_ms(1000);
+	}
+	EXPECT(S1(SYS_close, ready[1]), 0);
+	EXPECT(S3(SYS_read, ready[0], &c, 1), 1);
+	EXPECT(S1(SYS_close, master), 0);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	EXPECT(status & 0x7f, SIGHUP);
+	EXPECT(S1(SYS_close, ready[0]), 0);
 	return CONF_PASS;
 }
 

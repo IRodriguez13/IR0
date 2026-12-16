@@ -74,7 +74,7 @@
 #define DEBUG_PAGE_FAULTS 0
 #endif
 #if defined(CONFIG_DEBUG_D1_DIAG) && CONFIG_DEBUG_D1_DIAG
-#define DEBUG_D1_DIAG 1               /* D1.10/D1.12/D1.16 bring-up serial */
+#define DEBUG_D1_DIAG 1               /* stack-adjacent page faults */
 #else
 #define DEBUG_D1_DIAG 0
 #endif

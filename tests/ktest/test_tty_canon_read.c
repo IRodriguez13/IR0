@@ -14,21 +14,52 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
-#include <ir0/console.h>
-#include <ir0/kbd.h>
+#include <ir0/errno.h>
+#include <ir0/fcntl.h>
+#include <ir0/file.h>
+#include <ir0/poll.h>
 #include <ir0/sched.h>
+#include <ir0/tty.h>
 #include <string.h>
 
 static volatile int tty_ktest_done;
 static volatile int64_t tty_ktest_result;
 static char tty_ktest_buf[32];
 
-static void tty_ktest_inject_line(const char *line)
+/* One read of @count bytes from a console opened with @flags. */
+static int64_t tty_ktest_read(char *buf, size_t count, int flags)
 {
-	size_t i;
+	struct file *f = console_file_open();
+	int64_t n;
 
-	for (i = 0; line[i]; i++)
-		ir0_console_input_enqueue(line[i]);
+	if (!f)
+		return -ENOMEM;
+	f->flags |= flags;
+	n = f->op->read(f, buf, count);
+	fput(f);
+	return n;
+}
+
+static void tty_ktest_type(const char *line)
+{
+	(void)tty_receive_buf(&console_tty, line, strlen(line));
+}
+
+static int64_t tty_ktest_ioctl(uint32_t request, void *arg)
+{
+	return tty_ioctl_common(&console_tty, request, arg);
+}
+
+static unsigned int tty_ktest_poll(void)
+{
+	struct file *f = console_file_open();
+	unsigned int mask;
+
+	if (!f)
+		return 0;
+	mask = f->op->poll(f);
+	fput(f);
+	return mask;
 }
 
 static void ktest_tty_read_child(void)
@@ -36,7 +67,7 @@ static void ktest_tty_read_child(void)
 	char kbuf[32];
 	int64_t n;
 
-	n = ir0_console_read(kbuf, sizeof(kbuf), 0);
+	n = tty_ktest_read(kbuf, sizeof(kbuf), 0);
 	tty_ktest_result = n;
 	if (n > 0 && (size_t)n <= sizeof(tty_ktest_buf))
 		memcpy(tty_ktest_buf, kbuf, (size_t)n);
@@ -51,10 +82,10 @@ void ktest_tty_canon_read_immediate(void)
 
 	KTEST_BEGIN("tty_canon_read_immediate");
 
-	ir0_console_flush_input();
-	tty_ktest_inject_line("echo hi\n");
+	tty_flush_input(&console_tty);
+	tty_ktest_type("echo hi\n");
 
-	n = ir0_console_read(kbuf, sizeof(kbuf), 0);
+	n = tty_ktest_read(kbuf, sizeof(kbuf), 0);
 	KASSERT_EQ(n, 8);
 	KASSERT(memcmp(kbuf, "echo hi\n", 8) == 0);
 
@@ -63,12 +94,13 @@ void ktest_tty_canon_read_immediate(void)
 
 void ktest_tty_canon_block_wake(void)
 {
+	process_t *reader;
 	pid_t pid;
 	int i;
 
 	KTEST_BEGIN("tty_canon_block_wake");
 
-	ir0_console_flush_input();
+	tty_flush_input(&console_tty);
 	tty_ktest_done = 0;
 	tty_ktest_result = -1;
 	memset(tty_ktest_buf, 0, sizeof(tty_ktest_buf));
@@ -76,14 +108,17 @@ void ktest_tty_canon_block_wake(void)
 	pid = spawn_kernel(ktest_tty_read_child, "tty_read");
 	KASSERT_GT(pid, 0);
 
-	for (i = 0; i < 50000 && !ir0_console_has_blocked_reader(); i++)
+	reader = find_get_task_by_vpid(pid);
+	KASSERT(reader != NULL);
+	for (i = 0; reader && i < 50000 && reader->state != PROCESS_BLOCKED; i++)
 		schedule();
+	KASSERT(reader && reader->state == PROCESS_BLOCKED);
+	if (reader)
+		put_task_struct(reader);
 
-	KASSERT(ir0_console_has_blocked_reader());
+	tty_ktest_type("echo hi\n");
 
-	tty_ktest_inject_line("echo hi\n");
-
-	/* The injected line wakes the reader; scheduling lets it run. */
+	/* The typed line wakes the reader; scheduling lets it run. */
 	for (i = 0; i < 200000 && !tty_ktest_done; i++)
 		schedule();
 
@@ -96,8 +131,7 @@ void ktest_tty_canon_block_wake(void)
 
 /*
  * Linux n_tty_receive_char_special(): ICRNL maps CR to NL in raw mode as
- * well as in canonical mode. The byte enters through the keyboard path,
- * as a typed key or TIOCSTI does.
+ * well as in canonical mode.
  */
 void ktest_tty_raw_icrnl_maps_cr(void)
 {
@@ -108,18 +142,16 @@ void ktest_tty_raw_icrnl_maps_cr(void)
 
 	KTEST_BEGIN("tty_raw_icrnl_maps_cr");
 
-	KASSERT_EQ(tty_ioctl_termios_kernel(IR0_CONSOLE_TCGETS, &saved), 0);
+	KASSERT_EQ(tty_ktest_ioctl(IR0_CONSOLE_TCGETS, &saved), 0);
 	raw = saved;
 	raw.c_lflag &= ~(IR0_LFLAG_ICANON | IR0_LFLAG_ECHO | IR0_LFLAG_ISIG);
 	raw.c_iflag |= IR0_IFLAG_ICRNL;
 	raw.c_cc[IR0_CC_VMIN] = 1;
 	raw.c_cc[IR0_CC_VTIME] = 0;
-	KASSERT_EQ(tty_ioctl_termios_kernel(IR0_CONSOLE_TCSETS, &raw), 0);
-	ir0_console_flush_input();
-	kbd_receive('\r');
-	n = ir0_console_read(&c, 1, 1);
-	ir0_console_flush_input();
-	(void)tty_ioctl_termios_kernel(IR0_CONSOLE_TCSETS, &saved);
+	KASSERT_EQ(tty_ktest_ioctl(IR0_CONSOLE_TCSETSF, &raw), 0);
+	tty_ktest_type("\r");
+	n = tty_ktest_read(&c, 1, O_NONBLOCK);
+	(void)tty_ktest_ioctl(IR0_CONSOLE_TCSETSF, &saved);
 
 	KASSERT_EQ(n, 1);
 	KASSERT_EQ(c, '\n');
@@ -137,12 +169,12 @@ void ktest_tty_eof_is_input(void)
 
 	KTEST_BEGIN("tty_eof_is_input");
 
-	ir0_console_flush_input();
-	KASSERT(!ir0_console_input_ready());
-	ir0_console_input_enqueue(4);
-	KASSERT(ir0_console_input_ready());
-	KASSERT_EQ(ir0_console_read(&c, 1, 1), 0);
-	KASSERT(!ir0_console_input_ready());
+	tty_flush_input(&console_tty);
+	KASSERT(!(tty_ktest_poll() & POLLIN));
+	tty_ktest_type("\4");
+	KASSERT(tty_ktest_poll() & POLLIN);
+	KASSERT_EQ(tty_ktest_read(&c, 1, O_NONBLOCK), 0);
+	KASSERT(!(tty_ktest_poll() & POLLIN));
 
 	KTEST_END();
 }

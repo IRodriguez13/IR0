@@ -6,14 +6,14 @@
 
 ## Geometría — Implemented
 
-`TIOCGWINSZ` / `TIOCSWINSZ` vía `ir0_console_ioctl_winsize*`.
+`TIOCGWINSZ` / `TIOCSWINSZ` en `tty_ioctl_common()`, igual para la consola y las ptys.
 `console_get_geometry()` siempre está enlazado (VGA y framebuffer); no debe
 vivir solo bajo `#if CONFIG_ENABLE_VBE`.
 
 ## Termios — Partial
 
 ICANON, ECHO, ISIG, VMIN/VTIME y caracteres de control básicos.
-No es un driver TTY Linux completo.
+Lo que falta está en `Documentation/mandocs/esp/tty.md`, sección 5.
 
 ## Entrada de control — Implemented
 

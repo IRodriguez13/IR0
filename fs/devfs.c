@@ -257,14 +257,6 @@ int devfs_init(void)
         return -1;
     if (devfs_register_node_checked(&dev_zero) != 0)
         return -1;
-    if (devfs_register_node_checked(&dev_console) != 0)
-        return -1;
-    if (devfs_register_node_checked(&dev_tty) != 0)
-        return -1;
-    if (devfs_register_node_checked(&dev_tty0) != 0)
-        return -1;
-    if (devfs_register_node_checked(&dev_tty1) != 0)
-        return -1;
     if (devfs_register_node_checked(&dev_kmsg) != 0)
         return -1;
     if (devfs_register_node_checked(&dev_audio) != 0)
@@ -280,11 +272,8 @@ int devfs_init(void)
         return -1;
     if (devfs_register_node_checked(&dev_fb0) != 0)
         return -1;
-    if (devfs_register_node_checked(&dev_serial) != 0)
+    if (tty_init() != 0)
         return -1;
-    if (devfs_register_node_checked(&dev_ptmx) != 0)
-        return -1;
-    devfs_pty_register_nodes();
 #if CONFIG_ENABLE_BLUETOOTH
     if (devfs_register_node_checked(&dev_bluetooth_hci0) != 0)
         return -1;

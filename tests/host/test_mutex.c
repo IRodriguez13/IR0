@@ -11,9 +11,11 @@
 #include "test_harness_ir0.h"
 
 #include <string.h>
+#include <ir0/errno.h>
 #include <ir0/mutex.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
+#include <ir0/signals.h>
 
 static DEFINE_MUTEX(g_lock);
 static process_t g_holder;
@@ -23,6 +25,7 @@ static unsigned int g_spurious;
 static unsigned int g_wakes;
 static int g_slept_not_blocked;
 static int g_held_while_waiting;
+static unsigned int g_signal_after;	/* sleeps until a signal; 0 = never */
 
 void set_current_state(unsigned int state)
 {
@@ -39,6 +42,12 @@ int wake_up_process(process_t *p)
 	(void)p;
 	g_wakes++;
 	return 1;
+}
+
+int signal_pending(process_t *p)
+{
+	(void)p;
+	return g_signal_after && g_sleeps >= g_signal_after;
 }
 
 /* The waiter sleeps: after g_spurious stray wakes, the holder unlocks. */
@@ -94,6 +103,25 @@ void test_mutex_contract(void)
 	mutex_unlock(&g_lock);
 	ASSERT_EQ(g_wakes, 1U);
 	ASSERT_EQ(mutex_is_locked(&g_lock), 0);
+
+	/* A signal ends an interruptible wait, and the holder keeps it. */
+	process_set_current(&g_holder);
+	mutex_lock(&g_lock);
+	process_set_current(&g_waiter);
+	g_sleeps = 0;
+	g_signal_after = 1;
+	ASSERT_EQ(mutex_lock_interruptible(&g_lock), -EINTR);
+	ASSERT_EQ(g_sleeps, 1U);
+	ASSERT_EQ(g_waiter.state, PROCESS_RUNNING);
+	ASSERT(g_lock.wait.head == NULL);
+	ASSERT_EQ(mutex_is_locked(&g_lock), 1);
+
+	/* Free, a pending signal does not matter. */
+	process_set_current(&g_holder);
+	mutex_unlock(&g_lock);
+	process_set_current(&g_waiter);
+	ASSERT_EQ(mutex_lock_interruptible(&g_lock), 0);
+	mutex_unlock(&g_lock);
 
 	process_set_current(saved);
 	TEST_END();

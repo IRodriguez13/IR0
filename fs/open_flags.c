@@ -42,6 +42,8 @@ int linux_open_flags_to_ir0(int linux_flags)
         ir0 |= IR0_O_NOATIME;
     if (linux_flags & (int)LINUX___O_TMPFILE)
         ir0 |= IR0_O_TMPFILE;
+    if (linux_flags & (int)LINUX_O_NOCTTY)
+        ir0 |= IR0_O_NOCTTY;
 
     return ir0;
 }

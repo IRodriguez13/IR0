@@ -7,11 +7,13 @@
  * Description: Sleeping mutexes over wait queues.
  */
 
+#include <ir0/errno.h>
 #include <ir0/mutex.h>
 #include <ir0/oops.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
+#include <ir0/signals.h>
 
 /* The owner while the boot CPU runs before the first task exists. */
 #define MUTEX_OWNER_BOOT 1
@@ -36,19 +38,19 @@ int mutex_trylock(struct mutex *lock)
 	return atomic64_cmpxchg(&lock->owner, 0, mutex_self()) == 0;
 }
 
-void mutex_lock(struct mutex *lock)
+/* 0 with the mutex ours, or -EINTR for a signal when @interruptible. */
+static int mutex_lock_slow(struct mutex *lock, int interruptible)
 {
 	struct wait_queue_entry entry;
+	int ret = 0;
 
-	if (mutex_trylock(lock))
-		return;
 	if (atomic64_read(&lock->owner) == mutex_self())
 		panic("mutex: recursive lock");
 
 	/*
 	 * Queued and BLOCKED before each try, so an unlock that lands after
-	 * the try wakes us instead of being lost. Any other wake, a signal
-	 * included, only tries again.
+	 * the try wakes us instead of being lost. Any other wake only tries
+	 * again.
 	 */
 	init_waitqueue_entry(&entry, process_get_current());
 	add_wait_queue(&lock->wait, &entry);
@@ -57,10 +59,27 @@ void mutex_lock(struct mutex *lock)
 		set_current_state(PROCESS_BLOCKED);
 		if (mutex_trylock(lock))
 			break;
+		if (interruptible && signal_pending(process_get_current()))
+		{
+			ret = -EINTR;
+			break;
+		}
 		schedule();
 	}
 	__set_current_state(PROCESS_RUNNING);
 	remove_wait_queue(&lock->wait, &entry);
+	return ret;
+}
+
+void mutex_lock(struct mutex *lock)
+{
+	if (!mutex_trylock(lock))
+		(void)mutex_lock_slow(lock, 0);
+}
+
+int mutex_lock_interruptible(struct mutex *lock)
+{
+	return mutex_trylock(lock) ? 0 : mutex_lock_slow(lock, 1);
 }
 
 void mutex_unlock(struct mutex *lock)

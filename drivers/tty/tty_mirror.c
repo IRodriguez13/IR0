@@ -46,6 +46,5 @@ void tty_serial_mirror_bytes(const char *str, size_t len)
 	if (!str || !tty_serial_mirror)
 		return;
 	/* Raw bytes: CR NL comes from the line discipline (n_tty_output). */
-	(void)tty_driver_write(tty_find_driver(TTY_DRIVER_TYPE_SERIAL), 0, str,
-			       len, 0);
+	tty_serial_write(str, len);
 }

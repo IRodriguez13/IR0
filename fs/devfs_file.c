@@ -23,11 +23,9 @@
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
 #include <ir0/process.h>
-#include <ir0/pty_devfs.h>
 #include <ir0/signals.h>
 #include <ir0/vfs.h>
 #include <config.h>
-#include <d1_12_read_diag.h>
 
 static uint32_t file_device_id(const struct file *f)
 {
@@ -43,8 +41,6 @@ static int64_t devfs_file_try_read(struct file *f, void *kbuf, size_t n)
 	devfs_node_t *node = f->dev_node;
 	int64_t ret;
 
-	if (devfs_is_ptmx_device(file_device_id(f)))
-		return devfs_pty_master_read(f->private_data, kbuf, n);
 	if (f->private_data && devfs_node_wants_text_snap(file_device_id(f)))
 		return devfs_text_snap_read(f->private_data, kbuf, n,
 					    (off_t)f->offset);
@@ -55,9 +51,7 @@ static int64_t devfs_file_try_read(struct file *f, void *kbuf, size_t n)
 			: -EINVAL;
 	if (!node->ops || !node->ops->read)
 		return -EINVAL;
-	devfs_set_read_nonblock(file_nonblock(f));
 	ret = node->ops->read(&node->entry, kbuf, n, (off_t)f->offset);
-	devfs_set_read_nonblock(0);
 	if (ret == 0 && node->ops->can_read &&
 	    !node->ops->can_read(&node->entry, process_get_current()->task.pid))
 		return -EAGAIN;
@@ -85,7 +79,6 @@ static int64_t devfs_file_read(struct file *f, void *buf, size_t count)
 	}
 	if (ret <= 0)
 		return ret;
-	d1_12_read_diag_kcopy(ret, count, kbuf, (size_t)ret);
 	if (copy_to_user(buf, kbuf, (size_t)ret) != 0)
 		return -EFAULT;
 	f->offset += (uint64_t)ret;
@@ -106,8 +99,6 @@ static int64_t devfs_file_write(struct file *f, const void *buf, size_t count)
 		return -EFAULT;
 	if (node->fops)
 		return node->fops->write(f->private_data, kbuf, n);
-	if (devfs_is_ptmx_device(file_device_id(f)))
-		return devfs_pty_master_write(f->private_data, kbuf, n);
 	return node->ops->write(&node->entry, kbuf, n, 0);
 }
 
@@ -116,8 +107,6 @@ static unsigned int devfs_file_poll(struct file *f)
 	devfs_node_t *node = f->dev_node;
 	unsigned int mask = 0;
 
-	if (devfs_is_ptmx_device(file_device_id(f)))
-		return devfs_pty_master_poll(f->private_data);
 	if (node->fops && node->fops->poll)
 	{
 		if (node->fops->poll(f->private_data))
@@ -142,8 +131,6 @@ static int64_t devfs_file_ioctl(struct file *f, uint32_t request, void *arg)
 {
 	devfs_node_t *node = f->dev_node;
 
-	if (devfs_is_ptmx_device(file_device_id(f)))
-		return devfs_pty_master_ioctl(f->private_data, request, arg);
 	if (node->fops)
 		return node->fops->ioctl
 			? node->fops->ioctl(f->private_data, request, arg)
@@ -159,8 +146,7 @@ static int64_t devfs_file_llseek(struct file *f, off_t offset, int whence)
 	uint32_t id = file_device_id(f);
 	stat_t st;
 
-	if (f->dev_node->fops || devfs_is_ptmx_device(id) ||
-	    devfs_is_pts_device(id))
+	if (f->dev_node->fops)
 		return -ESPIPE;
 	if (devfs_node_wants_text_snap(id))
 		return file_seek(f, snap ? (off_t)snap->len : 0, offset, whence);
@@ -173,9 +159,7 @@ static void devfs_file_release(struct file *f)
 {
 	devfs_node_t *node = f->dev_node;
 
-	if (devfs_is_ptmx_device(file_device_id(f)))
-		devfs_pty_master_release(f->private_data);
-	else if (devfs_node_wants_text_snap(file_device_id(f)))
+	if (devfs_node_wants_text_snap(file_device_id(f)))
 		devfs_text_snap_release(f->private_data);
 	else if (node->fops && node->fops->release)
 		node->fops->release(f->private_data);
@@ -214,14 +198,7 @@ int devfs_file_open(const char *path, devfs_node_t *node, int flags,
 	ret = (int)devfs_open_node(node, flags);
 	if (ret < 0)
 		goto fail;
-	if (devfs_is_ptmx_device(file_device_id(f)))
-	{
-		int slot = devfs_pty_take_pending_master_slot();
-
-		ret = slot < 0 ? -EIO : 0;
-		f->private_data = devfs_pty_vfs_mark(slot);
-	}
-	else if (devfs_node_wants_text_snap(file_device_id(f)))
+	if (devfs_node_wants_text_snap(file_device_id(f)))
 		/* Text made at open: a reader gets one whole version of it. */
 		f->private_data = devfs_text_snap_capture(file_device_id(f));
 	else if (node->fops && node->fops->open)

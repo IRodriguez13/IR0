@@ -1,12 +1,12 @@
 > **Última verificación:** 2026-07-25
-> **Fuente de verdad:** `includes/ir0/console.c`, `drivers/video/console.c`, `fs/io_sys.c`, `scripts/smoke_desktop_nano_mnt.py`
+> **Fuente de verdad:** `drivers/tty/tty_io.c`, `drivers/tty/console.c`, `drivers/video/console.c`, `scripts/smoke_desktop_nano_mnt.py`
 
 # Terminal / TTY contract
 
 ## Geometry — Implemented
 
-`TIOCGWINSZ` / `TIOCSWINSZ` (`IR0_CONSOLE_TIOCGWINSZ` = `0x5413`) via
-`ir0_console_ioctl_winsize*`.
+`TIOCGWINSZ` / `TIOCSWINSZ` (`IR0_CONSOLE_TIOCGWINSZ` = `0x5413`) in
+`tty_ioctl_common()`, the same for the console and the ptys.
 
 `console_get_geometry()` is always linked (VGA text and framebuffer). It must
 **not** live inside `#if CONFIG_ENABLE_VBE` — tiny/matrix builds without VBE
@@ -19,10 +19,10 @@ still need winsize for nano and BusyBox.
 
 ## Termios — Partial
 
-Supported for console stdio: ICANON, ECHO, ISIG, VMIN/VTIME (raw path), basic
+Supported on every terminal: ICANON, ECHO, ISIG, VMIN/VTIME (raw path), basic
 control characters (Ctrl-C → SIGINT when ISIG, Ctrl-D EOF in canon, etc.).
 
-Not a full Linux tty driver (no PTY line discipline parity for all ioctls).
+What is missing is listed in `Documentation/mandocs/en/tty.md`, section 5.
 
 ## Control input — Implemented
 

@@ -27,16 +27,10 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/poll.h>
 #include <ir0/spinlock.h>
+#include <ir0/tty.h>
 #include <linux/kd.h>
 
-#define KBD_RING_SIZE 256
 #define KBD_FLIP_SIZE 64
-
-/* The raw queue between the receive interrupt and read(2) on any CPU. */
-static ir0_spinlock_t kbd_ring_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
-static char kbd_ring[KBD_RING_SIZE];
-static volatile int kbd_head;
-static volatile int kbd_tail;
 
 /*
  * The flip buffer (Linux tty_insert_flip_char): kbd_event() stores the
@@ -55,38 +49,14 @@ static ir0_spinlock_t kbd_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct keyboard_modifiers kbd_mods;
 static int kbd_mode = K_XLATE;
 
-static void kbd_queue(char c)
+static void kbd_smoke_ascii(char c)
 {
-	static int ascii_tag;
-	unsigned long flags;
-	int full;
-	int next;
+	static int tagged;
 
-	ir0_console_keypress(c);
-	if (!ir0_console_store_key_in_ring())
+	if (tagged || (unsigned char)c < ' ' || !ir0_cmdline_tty_smoke_enabled())
 		return;
-	flags = ir0_spin_lock_irqsave(&kbd_ring_lock);
-	next = (kbd_head + 1) % KBD_RING_SIZE;
-	full = next == kbd_tail;
-	if (!full)
-	{
-		kbd_ring[kbd_head] = c;
-		kbd_head = next;
-	}
-	ir0_spin_unlock_irqrestore(&kbd_ring_lock, flags);
-	if (full)
-	{
-		/* Overflow: resync the momentary modifiers. */
-		kbd_reset();
-		return;
-	}
-	poll_wake_check();
-	if (ir0_cmdline_tty_smoke_enabled() && !ascii_tag &&
-	    (unsigned char)c >= ' ')
-	{
-		ascii_tag = 1;
-		klog_smoke("KBD_ASCII_OK");
-	}
+	tagged = 1;
+	klog_smoke("KBD_ASCII_OK");
 }
 
 /* kbd_lock held. */
@@ -137,7 +107,10 @@ static void kbd_push(struct input_handler *handler)
 	if (busy)
 		return;
 	while (kbd_flip_get(&c))
-		kbd_queue(c);
+	{
+		(void)tty_receive_buf(&console_tty, &c, 1);
+		kbd_smoke_ascii(c);
+	}
 }
 
 /*
@@ -235,33 +208,6 @@ static struct input_handler kbd_handler = {
 	.deferred = kbd_push,
 };
 
-char kbd_getc(void)
-{
-	unsigned long flags = ir0_spin_lock_irqsave(&kbd_ring_lock);
-	char c = 0;
-
-	if (kbd_head != kbd_tail)
-	{
-		c = kbd_ring[kbd_tail];
-		kbd_tail = (kbd_tail + 1) % KBD_RING_SIZE;
-	}
-	ir0_spin_unlock_irqrestore(&kbd_ring_lock, flags);
-	return c;
-}
-
-int kbd_has_data(void)
-{
-	return kbd_head != kbd_tail;
-}
-
-void kbd_flush(void)
-{
-	unsigned long flags = ir0_spin_lock_irqsave(&kbd_ring_lock);
-
-	kbd_tail = kbd_head;
-	ir0_spin_unlock_irqrestore(&kbd_ring_lock, flags);
-}
-
 void kbd_reset(void)
 {
 	unsigned long flags;
@@ -269,12 +215,6 @@ void kbd_reset(void)
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
 	kbd_mods_release(&kbd_mods);
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
-}
-
-void kbd_receive(char c)
-{
-	/* Same path as a typed byte. */
-	kbd_queue(c);
 }
 
 int kbd_set_mode(int mode)
@@ -287,7 +227,7 @@ int kbd_set_mode(int mode)
 	kbd_mode = mode;
 	kbd_mods_release(&kbd_mods);
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
-	kbd_flush();
+	tty_flush_input(&console_tty);
 	return 0;
 }
 

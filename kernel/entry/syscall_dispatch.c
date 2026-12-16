@@ -37,7 +37,6 @@
 #include <ir0/timerfd.h>
 #include <ir0/ktm/klog.h>
 #include <ktm.h>
-#include <d1_12_read_diag.h>
 #include <config.h>
 #include <ir0/smp_lock.h>
 
@@ -556,15 +555,6 @@ static int64_t syscall_run(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
   }
 
   KTM_TRACE_SYSCALL_ENTER((uint32_t)syscall_num);
-  if (process_get_current() && process_get_current()->mode == USER_MODE)
-  {
-    if (syscall_id == IR0_SYSCALL_READ)
-    {
-      d1_12_read_diag_syscall_pre(process_get_current(), (int)arg1,
-				  (uintptr_t)arg2, (size_t)arg3,
-				  process_syscall_ip(process_get_current()));
-    }
-  }
   r = syscall_handler_invoke(&native_syscall_handlers, syscall_id,
 			     arg1, arg2, arg3, arg4, arg5, arg6);
   KTM_TRACE_SYSCALL_RET((uint32_t)syscall_num, (uint32_t)r);
@@ -577,9 +567,6 @@ static int64_t syscall_run(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
     ktm_user_canary_poll(process_pgd(process_get_current()),
 			 (uint64_t)USER_STACK_TOP,
 			 (uint32_t)process_get_current()->task.pid);
-  if (process_get_current() && process_get_current()->mode == USER_MODE &&
-      syscall_id == IR0_SYSCALL_READ)
-    d1_12_read_diag_syscall_post(process_get_current(), r);
 
   if (process_get_current() && process_get_current()->mode == USER_MODE)
     r = exit_to_user_mode(process_get_current(), syscall_id, r);

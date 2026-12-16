@@ -2,168 +2,93 @@
 
 | Field | Value |
 |-------|-------|
-| Version | 0.2 |
+| Version | 0.3 |
 | IR0 phase | T1–T2 |
 | Status | stable |
 | Depends on | drivers, syscalls, devfs |
 | Man page | IR0-tty (section 7) |
-| Primary sources | `includes/ir0/console.c`, `includes/ir0/pty_devfs.h`, `drivers/tty/console_backend.c`, `fs/devfs.c`, `drivers/input/ps2_keyboard.c`, `drivers/tty/vt/vt.c` |
+| Primary sources | `includes/ir0/tty.h`, `drivers/tty/{tty_io,n_tty,tty_jobctrl,console,pty}.c`, `drivers/tty/vt/{keyboard,vt,vt_ioctl}.c` |
 
-> **Last verified:** 2026-09-18
+> **Last verified:** 2026-12-16
 
 ## 1. Overview
 
-The TTY layer provides line discipline, echo, and blocking read for `/dev/console`
-and `/dev/tty`. A **UNIX98 PTY multiplex** (`/dev/ptmx` + `/dev/pts/N`) lives in
-the same devfs module for xterm, dual-console smokes, and the `pty_multiplex`
-Linux ABI contract (`python3 scripts/linux_abi_audit.py --contract pty_multiplex`).
-Input arrives from the PS/2 keyboard path; output goes through
-`console_backend` to serial and VGA/framebuffer typewriter rendering. BusyBox
-`ash` on `/dev/console` is the primary interactive userspace consumer.
+A terminal is a `struct tty_struct`: its termios, window size, input buffer,
+session and foreground process group, behind one lock. There are nine: the
+console and eight pseudo-terminal slaves. All are read, written, polled and
+controlled through one `struct file_operations`, `tty_fops`, and one line
+discipline, `n_tty.c`. What differs between them is `struct tty_operations`.
 
-## 2. Internal architecture
+## 2. Files
 
-| Layer | File | Role |
-|-------|------|------|
-| Line discipline | `includes/ir0/console.c` | canonical buffer, echo, termios |
-| Backend | `drivers/tty/console_backend.c` | serial + typewriter dispatch |
-| devfs | `fs/devfs.c` | `/dev/console` (id 3), `/dev/tty` (4), PTY multiplex, stdio aliases |
-| PTY facade | `includes/ir0/pty_devfs.h` | `/dev/ptmx` (43), `/dev/pts/0..7` (48–55), `DEVFS_PTY_MAX=8` |
-| Keyboard | `drivers/input/ps2_keyboard.c` | scancode → ASCII + input events |
-| Renderer | `drivers/tty/vt/vt.c` | 80×25 cells, CSI/SGR, FB scale |
-| Syscalls | `drivers/tty/console_stdin.c` | unredirected stdin read (`ir0_console_read`), keyboard wake of stdin/tty readers |
+| File | Role | Linux |
+|------|------|-------|
+| `drivers/tty/tty_io.c` | `tty_fops`, termios and winsize ioctls, serial ports | `tty_io.c`, `tty_ioctl.c` |
+| `drivers/tty/n_tty.c` | Line discipline: canonical and raw input, echo, ONLCR | `n_tty.c` |
+| `drivers/tty/tty_jobctrl.c` | Controlling terminal, foreground group, hangup | `tty_jobctrl.c` |
+| `drivers/tty/console.c` | The console terminal and its nodes | `vt/vt.c` (tty half) |
+| `drivers/tty/pty.c` | `/dev/ptmx` and `/dev/pts/N` | `pty.c` |
+| `drivers/tty/vt/vt_ioctl.c` | `VT_*` and `KD*` (console_ioctl(2)) | `vt/vt_ioctl.c` |
+| `drivers/tty/vt/keyboard.c` | Key events to bytes | `vt/keyboard.c` |
 
-**Default termios:** ICANON | ECHO | ECHOE | ISIG, ICRNL, OPOST|ONLCR, VMIN=1, VTIME=0.
-
-**PTY multiplex (Linux-like):** opening `/dev/ptmx` reserves a slot; the slave path
-is `/dev/pts/N` with `TIOCGPTN` / `TIOCSPTLCK`. Master/slave rings are 1024 bytes;
-`TIOCGWINSZ` / `TIOCSWINSZ` update `winsize` and deliver `SIGWINCH` to the slave
-foreground group when configured. Masters are `locked=1` on open (grantpt spirit).
-Portable code must use `includes/ir0/pty_devfs.h` — not raw device ids outside
-`fs/devfs.c` (`architecture_guard.py` enforces unique ids and bans
-`devfs_find_node_by_id` in syscall hot paths; use `fd_entry.dev_node` binding).
-
-```text
-  open(/dev/ptmx) → reserve slot N → open(/dev/pts/N) pairs master/slave
-        │
-        ▼
-  read/write/ioctl on either end → ring buffer + poll wake
-        │
-        ▼
-  TIOCSWINSZ → SIGWINCH to slave readers (xterm resize smoke)
-```
-
-Contract: `python3 scripts/linux_abi_audit.py --contract pty_multiplex`.
-Host Linux compare uses `unshare` + fresh devpts (`run_linux_pty_multiplex.sh`).
-Contract **VERIFIED** as of 2026-09-18 (audit PASS).
+| Node | Device | Terminal |
+|------|--------|----------|
+| `/dev/console` | 5,1 | the console |
+| `/dev/tty0`, `/dev/tty1` | 4,0 and 4,1 | the console |
+| `/dev/tty` | 5,0 | the caller's controlling terminal, or `ENXIO` |
+| `/dev/ptmx` | 5,2 | a new master at each open |
+| `/dev/pts/0..7` | 136,N | the slave of master N, while it is open |
+| `/dev/serial` | none | IR0 only: raw serial output for test markers |
 
 ## 3. Data flow
 
 ```text
-  IRQ1 / keyboard_poll_ps2()
-        │
-        ▼
-  keyboard_feed_scancode → ir0_console_keypress(c)
-        │
-        ├─ ICANON: edit canon_line → canon_readq (max 256)
-        └─ raw: keyboard ring (256) if store_key_in_ring allowed
-        │
-        ▼
-  read(/dev/console) → dev_console_read → ir0_console_read → tty_read_kernel
-        │
-        ▼
-  blocked? tty_sleep_for_input → PROCESS_BLOCKED → stdin_wake_check on IRQ
-
-  write(/dev/console) → ir0_console_write → ONLCR → console_backend_write
-        │
-        ▼
-  serial + typewriter_vga_print → console_renderer / FB
+  keyboard, serial RX, master write, TIOCSTI
+        |
+        v
+  tty_receive_buf --> n_tty_receive_char: signals, echo, line editing
+        |                                        | echo
+        v                                        v
+  ldata.read_buf (4096) --> read(2)      n_tty_output --> ops->write
+                                                 ^
+  write(2) --------------------------------------+
+                console: console_backend (screen + serial mirror)
+                pty:     ring of 4096 bytes --> master read(2)
 ```
 
-**poll/readiness:** `devfs_console_can_read` → `ir0_console_poll()` → canonical queue or keyboard ring (raw mode).
+## 4. Invariants
 
-## 4. Responsibilities
+1. `tty->lock` guards every field of the terminal and, for a pty, of the pair.
+   It is never held across a signal, a user copy or a sleep. `n_tty_*`
+   functions run with it held.
+2. `tty->write_lock` (a mutex) keeps one `write(2)` whole; it is taken first.
+3. A byte is consumed or refused, never dropped in silence, when its writer
+   can wait: a master's write blocks or returns `EAGAIN` while the slave's
+   input is full, and a slave's write does while its output is.
+4. `poll(2)` in raw mode counts bytes against VMIN when VTIME is 0.
+5. A pty number is free again only when its master and every open of its slave
+   are closed. The slave's node exists from the open of the master to its
+   close.
+6. Closing a master hangs the slave up: reads return 0, writes `EIO`, and the
+   session leader and the foreground group get SIGHUP and SIGCONT.
+7. A session leader that exits gives its terminal back, with SIGHUP and
+   SIGCONT to the foreground group. The console also goes back to its default
+   termios.
 
-- TTY layer: no direct user pointer access; devfs copies termios/ioctl buffers.
-- Keyboard: always feed console; ring append only when non-canonical or policy allows.
-- Backend: after userspace attach, printk-to-screen may defer to typewriter FAST mode.
+## 5. Not implemented
 
-## 5. Subsystem boundaries
+SIGTTIN and SIGTTOU for background groups, VSUSP, VKILL and VWERASE, ECHOCTL,
+TIOCNOTTY, TIOCPKT, and devpts as a filesystem of its own (`/dev/pts` is part
+of devtmpfs, with eight slaves).
 
-- Console must not bypass devfs for userspace I/O (ash and smokes use syscalls).
-- Keyboard scancode tables under `#ifdef __x86_64__` in `keyboard.c`.
-- User ioctl copies only in whitelisted devfs handlers (`architecture_guard.py`).
+## 6. Debugging tips
 
-## 6. Relations to other subsystems
-
-| Neighbor | Interaction |
-|----------|---------------|
-| devfs | console_ops on nodes 3, 4, 17, 40, 41; PTY ops via `pty_devfs.h` |
-| Process | `SIGWINCH`, session/process group for PTY slave |
-| Input | `/dev/events0` parallel evdev-style queue |
-| Video | VBE framebuffer, `console_get_fb_scale` for winsize |
-| Scheduler | blocked readers woken from idle poll |
-| Syscalls | `__NR_console_scroll/clear`, keymap get/set |
-
-## 7. Visual maps
-
-```text
-  PS/2 IRQ ──► keyboard.c ──► console.c (line disc.)
-                                    │
-                    read/write ◄────┤
-                                    ▼
-                              console_backend
-                                    │
-                         ┌──────────┴──────────┐
-                         ▼                     ▼
-                      serial              typewriter/FB
-```
-
-Canonical vs raw:
-
-```text
-  ICANON=1:  keys → line buffer → read returns full line
-  ICANON=0:  keys → ring buffer → read honors VMIN/VTIME
-```
-
-## 8. Important invariants
-
-1. `IR0_TTY_MAX_READ_WAITERS = 8`; `IR0_TTY_CANON_MAX = 256`.
-2. stdin device id 17 (not 16 — collision with events0 documented in devfs).
-3. ioctl: TCGETS/TCSETS/TCSETSW/TCSETSF, TIOCGWINSZ; other requests `-ENOTTY`.
-4. `/dev/console` open triggers `ir0_console_on_userspace_attach()` once.
-5. TTY does not touch user pointers — devfs/syscall layer copies.
-6. PTY device ids 43 (ptmx) and 48–55 (pts) must not collide with evdev (46) or
-   other static nodes — see `includes/ir0/pty_devfs.h`.
-7. Keyboard drain is shared with the input subsystem — see IR0-input invariant
-   on atomic i8042 claim. Duplicated characters on the line are almost always
-   that race, not a TTY echo bug.
-
-## 9. Debugging tips
-
+- Conformance: the `fd_pty_*` and `smp_pty_*` cases of `tests/conformance`,
+  which also run on a Linux host.
+- Console contract: `make ir0-selftest-tty-abi-x86` and `-arm64`.
+- `python3 scripts/linux_abi_audit.py --contract pty_multiplex`.
 - Interactive ash: `Documentation/fase58e-ash-interactive-console.md`.
 - Session soak with relogin: `python3 scripts/smoke_session_soak.py --relogin-every 3`
-  (needs an ISD-built disk). Login must
-  sample the getty prompt baseline *before* typing `exit`, and settle ~1.5 s
-  after the username prompt; typing too early makes getty respawn without
-  printing `Password:`.
-- PTY: `python3 scripts/linux_abi_audit.py --contract pty_multiplex`; winsize
-  coverage is tracked in `scripts/linux_abi/contracts.json`.
-- Dual xterm desktop: build the X11 rootfs with ISD, then `make run DISK=…`.
-- Serial: keyboard layout via `CONFIG_KEYBOARD_LAYOUT`; syscall keymap get/set.
-- Blank echo but serial OK: check ICANON/ECHO termios; verify backend attach.
-- poll blocked: ensure `stdin_wake_check` runs from idle loop.
-- Relogin prints `Enter your Unix username:` but accepts no input: open P0 —
-  getty after `CONSOLE_SESSION_REPROMPT` does not reattach stdin to the
-  keyboard ring. Distinct from the i8042 duplication race (fixed).
-
-Build/run: `make ir0 && make run DISK=…` (ISD-built rootfs; see SETUP.md).
-
-## 10. Future roadmap
-
-- Full devpts dynamic mknod — fixed `/dev/pts/0..7` only (`DEVFS_PTY_MAX=8`).
-- Job control (tty foreground group) — **partial** (PTY SIGWINCH path exists).
-- Full termios flag parity with Linux — subset only.
-- USB keyboard — PS/2 primary path today.
-- Multiple virtual terminals — single console focus.
-- Fix getty dead-input after session end / `CONSOLE_SESSION_REPROMPT`.
+  (needs an ISD-built disk).
+- Characters that repeat on a line come from the i8042 path, not from echo: see
+  IR0-input.

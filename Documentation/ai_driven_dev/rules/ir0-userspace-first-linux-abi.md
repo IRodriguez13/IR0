@@ -45,7 +45,7 @@ kernel still returns wrong errno, corrupts syscall GPRs on `sigreturn`, or spuri
 | TTY / console | VINTR, cooked/raw, `TCFLSH`, no sticky PS/2 mods | `kernel/lib/console.c`, `keyboard.c` |
 | Abandoned sigframe | `longjmp` out of a handler — no `rt_sigreturn`; the handler mask stays (signal(7)) | `signals_try_abandon_sigframe` drops kernel bookkeeping only; no TTY action |
 | SIGCHLD + lineedit | `-EINTR` or restart — **not** stdin EOF / logout | Same as read+signal; no `read=0` race |
-| PTY multiplex | `/dev/ptmx` + `/dev/pts/N`, `TIOCGPTN`, dual xterm | `fs/devfs.c` + `includes/ir0/pty_devfs.h` |
+| PTY multiplex | `/dev/ptmx` + `/dev/pts/N`, `TIOCGPTN`, dual xterm | `drivers/tty/pty.c` |
 
 Reference anchors: Linux `kernel/signal/`, `drivers/tty/pty.c`, `drivers/tty/n_tty.c`,
 man7 `signal(7)`, `pty(7)`, `termios(3)`, musl `src/signal/`, BusyBox `shell/ash.c`

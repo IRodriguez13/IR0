@@ -9,7 +9,7 @@
 
 #include "procfs_internal.h"
 #include <ir0/signals.h>
-#include <ir0/console.h>
+#include <ir0/tty.h>
 #include <ir0/file.h>
 #include <ir0/fs_struct.h>
 
@@ -785,15 +785,15 @@ int proc_comm_read(char *buf, size_t count, pid_t pid)
  * /proc/[pid]/stat — the 52 fields of proc(5), in order. Times are clock_t
  * (USER_HZ). Counters IR0 does not keep (page faults, guest time, the code
  * and argument bounds) are 0, as Linux prints them for a task it may not
- * inspect. Field 7 (tty_nr) is the /dev/console device id: IR0 exposes a
- * single console today, so every process on it shares that terminal, and
- * tpgid (8) is its foreground process group.
+ * inspect. Fields 7 and 8 are the session's terminal and its foreground
+ * process group.
  */
 int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 {
 	proc_fs_snap_t snap;
 	const char *state_str = "?";
-	int tty_nr = IR0_PROC_CONSOLE_TTY_NR;
+	uint32_t tty_nr;
+	int32_t tpgid;
 	uint64_t vsize = 0;
 	uint64_t rss = 0;
 	int len;
@@ -813,6 +813,7 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 		case PROCESS_ZOMBIE:  state_str = "Z"; break;
 	}
 
+	tty_session_info(snap.sid, &tty_nr, &tpgid);
 	if (snap.heap_end > snap.heap_start)
 		vsize = snap.heap_end - snap.heap_start;
 	vsize += snap.stack_size;
@@ -840,8 +841,8 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 		       (int)snap.ppid,
 		       (int)snap.pgid,
 		       (int)snap.sid,
-		       tty_nr,
-		       (int)ir0_console_get_fg_pgid(),
+		       (int)tty_nr,
+		       (int)tpgid,
 		       snap.kernel_thread ? IR0_PF_KTHREAD : 0u,
 		       (unsigned long long)jiffies_to_clock_t(snap.utime),
 		       (unsigned long long)jiffies_to_clock_t(snap.stime),

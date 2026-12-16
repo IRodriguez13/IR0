@@ -17,7 +17,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "serial.h"
-#include <drivers/tty/tty_drivers.h>
 #include <ir0/driver.h>
 #include <ir0/ktm/klog.h>
 #include <string.h>
@@ -215,7 +214,7 @@ static void serial8250_irq(uint32_t irq, void *data)
     (void)data;
     while (n < sizeof(buf) && (ch = serial_try_read_char()) >= 0)
         buf[n++] = (char)ch;
-    tty_receive_buf(&serial8250_tty_driver, 0, buf, n);
+    (void)tty_receive_buf(&console_tty, buf, n);
 }
 
 int serial8250_irq_init(void)
@@ -235,26 +234,15 @@ int serial8250_irq_init(void)
 }
 
 /* The 8250 tty driver: raw bytes, the line discipline already did ONLCR. */
-static int serial8250_tty_write(struct tty_driver *drv, int index,
-                                const char *buf, size_t len, uint8_t attr)
+static void serial8250_tty_write(const char *buf, size_t len)
 {
     size_t i;
 
-    (void)drv;
-    (void)index;
-    (void)attr;
     for (i = 0; i < len; i++)
         serial_putchar(buf[i]);
-    return (int)len;
 }
-
-static const struct tty_operations serial8250_tty_ops = {
-    .write = serial8250_tty_write,
-};
 
 struct tty_driver serial8250_tty_driver = {
     .name = "ttyS",
-    .type = TTY_DRIVER_TYPE_SERIAL,
-    .num = 1,
-    .ops = &serial8250_tty_ops,
+    .write = serial8250_tty_write,
 };
