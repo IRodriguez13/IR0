@@ -1,135 +1,92 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! H4 receive reassembly. Bytes come from the serial facade.
+//! HCI events over the serial port (H4): one at a time, from bytes that
+//! arrive when they want.
 
-use crate::mem;
+use crate::errno::{Result, EINVAL};
 use crate::serial;
-use crate::errno;
 
-const ASM_MAX: usize = 260;
-const EVENT: u8 = 0x04;
-const COMMAND: u8 = 0x01;
+const PACKET_COMMAND: u8 = 0x01;
+const PACKET_EVENT: u8 = 0x04;
 
-struct Uart {
-    initialized: bool,
-    asm: [u8; ASM_MAX],
-    asm_len: usize,
-    asm_need: usize,
+const HEADER: usize = 2;
+const COMMAND_MAX: usize = 32;
+
+/// Code, length and parameters: what an event can be at most.
+const EVENT_MAX: usize = HEADER + u8::MAX as usize;
+
+#[derive(Clone, Copy)]
+pub struct Event {
+    buf: [u8; EVENT_MAX],
+    len: usize,
 }
 
-static UART: crate::raw::Slot<*mut Uart> = crate::raw::Slot::new(core::ptr::null_mut());
+impl Event {
+    const EMPTY: Self = Self {
+        buf: [0; EVENT_MAX],
+        len: 0,
+    };
 
-fn uart() -> Option<&'static mut Uart> {
-    crate::raw::obj_mut(*UART.get())
+    pub fn code(&self) -> u8 {
+        self.buf[0]
+    }
+
+    pub fn params(&self) -> &[u8] {
+        self.buf[..self.len].get(HEADER..).unwrap_or(&[])
+    }
+
+    fn complete(&self) -> bool {
+        self.len >= HEADER && self.len == HEADER + self.buf[1] as usize
+    }
 }
 
-fn reset(u: &mut Uart) {
-    u.asm_len = 0;
-    u.asm_need = 0;
+pub struct Uart {
+    event: Event,
+    in_event: bool,
 }
 
-fn pump(u: &mut Uart) -> i32 {
-    while u.asm_len < u.asm_need || u.asm_need == 0 {
-        let Some(byte) = serial::try_read() else {
-            break;
-        };
-        if u.asm_need == 0 {
-            if byte != EVENT {
+impl Uart {
+    pub const fn new() -> Self {
+        Self {
+            event: Event::EMPTY,
+            in_event: false,
+        }
+    }
+
+    pub fn send(&self, opcode: u16, params: &[u8]) -> Result {
+        if params.len() > COMMAND_MAX {
+            return Err(EINVAL);
+        }
+        let [low, high] = opcode.to_le_bytes();
+
+        for byte in [PACKET_COMMAND, low, high, params.len() as u8] {
+            serial::putchar(byte);
+        }
+        for byte in params {
+            serial::putchar(*byte);
+        }
+        Ok(())
+    }
+
+    /// An event began and its end has not arrived.
+    pub fn in_event(&self) -> bool {
+        self.in_event
+    }
+
+    /// Take what has arrived, up to the end of an event.
+    pub fn receive(&mut self) -> Option<Event> {
+        while let Some(byte) = serial::try_read() {
+            if !self.in_event {
+                self.in_event = byte == PACKET_EVENT;
+                self.event.len = 0;
                 continue;
             }
-            u.asm_len = 0;
-            u.asm_need = 2;
-            continue;
-        }
-        if u.asm_len >= ASM_MAX {
-            reset(u);
-            return -errno::EINVAL;
-        }
-        u.asm[u.asm_len] = byte;
-        u.asm_len += 1;
-        if u.asm_len == 2 {
-            let total = 2 + u.asm[1] as usize;
-            if total > ASM_MAX {
-                reset(u);
-                return -errno::EINVAL;
+            self.event.buf[self.event.len] = byte;
+            self.event.len += 1;
+            if self.event.complete() {
+                self.in_event = false;
+                return Some(self.event);
             }
-            u.asm_need = total;
         }
+        None
     }
-    if u.asm_need > 0 && u.asm_len >= u.asm_need {
-        1
-    } else {
-        0
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn hci_uart_init(_uart_base: u16) -> i32 {
-    if uart().is_some() {
-        return 0;
-    }
-    let p = mem::kmalloc(core::mem::size_of::<Uart>()) as *mut Uart;
-    if p.is_null() {
-        return -errno::ENOMEM;
-    }
-    crate::raw::zero(p);
-    if let Some(u) = crate::raw::obj_mut(p) {
-        u.initialized = true;
-    }
-    *UART.get_mut() = p;
-    0
-}
-
-#[no_mangle]
-pub extern "C" fn hci_uart_send_command(cmd: *const u8, len: usize) -> i32 {
-    let Some(u) = uart() else {
-        return -errno::ENODEV;
-    };
-    if !u.initialized || cmd.is_null() || len == 0 {
-        return if cmd.is_null() || len == 0 {
-            -errno::EINVAL
-        } else {
-            -errno::ENODEV
-        };
-    }
-    serial::putchar(COMMAND);
-    let bytes = crate::raw::bytes(cmd, len);
-    for b in bytes {
-        serial::putchar(*b);
-    }
-    len as i32
-}
-
-#[no_mangle]
-pub extern "C" fn hci_uart_receive_event(event: *mut u8, max_len: usize) -> i32 {
-    let Some(u) = uart() else {
-        return -errno::ENODEV;
-    };
-    if !u.initialized || event.is_null() || max_len == 0 {
-        return -errno::EINVAL;
-    }
-    let pumped = pump(u);
-    if pumped <= 0 {
-        return pumped;
-    }
-    let mut n = u.asm_len;
-    if n > max_len {
-        n = max_len;
-    }
-    crate::raw::copy_to(event, &u.asm[..n]);
-    reset(u);
-    n as i32
-}
-
-#[no_mangle]
-pub extern "C" fn hci_uart_is_data_available() -> bool {
-    let Some(u) = uart() else {
-        return false;
-    };
-    if !u.initialized {
-        return false;
-    }
-    if u.asm_need > 0 && u.asm_len < u.asm_need {
-        return true;
-    }
-    serial::rx_ready()
 }

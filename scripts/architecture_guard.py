@@ -4911,10 +4911,10 @@ DEBT_LEDGER_SETS = {
 }
 
 
-RUST_DRIVER_TREES = (
-    "drivers/usb",
-    "drivers/bluetooth",
-    "drivers/storage",
+RUST_KERNEL_TREE = "rust/kernel"
+# Every subsystem that may have Rust of its own.
+RUST_SUBSYSTEM_TREES = (
+    "arch", "block", "drivers", "fs", "ipc", "kernel", "mm", "net", "sched",
 )
 
 
@@ -4933,32 +4933,61 @@ def rust_boundary_violations(rel: str, text: str) -> list[tuple[int, str]]:
             found.append((lineno, "asm"))
         if "unsafe" in line:
             found.append((lineno, "unsafe"))
+        if "no_mangle" in line or "export_name" in line:
+            found.append((lineno, "export outside the c_*! macros"))
         if re.search(r"return\s+-(?:[2-9]|[1-9][0-9]+)\b", line):
             found.append((lineno, "numeric errno"))
     return found
 
 
+def rust_abstraction_violations(text: str) -> list[tuple[int, str]]:
+    """rust/kernel: unsafe says why it holds, and no safe function takes or
+    returns a raw pointer (the caller could not make it valid)."""
+    found: list[tuple[int, str]] = []
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        code = line.split("//")[0]
+        if re.search(r"\bunsafe\s*(\{|impl\b)", code):
+            above = lines[max(0, index - 5):index + 1]
+            if not any("SAFETY:" in other for other in above):
+                found.append((index + 1, "unsafe without SAFETY"))
+    for match in re.finditer(r"\bpub (?:const )?fn [^{;]*", text):
+        if re.search(r"\*(?:mut|const)\b", match.group(0)):
+            lineno = text.count("\n", 0, match.start()) + 1
+            found.append((lineno, "raw pointer in a safe public function"))
+    return found
+
+
 def check_rust_driver_boundary():
     errors = []
-    for tree in RUST_DRIVER_TREES:
-        base = ROOT / tree
-        if not base.is_dir():
-            continue
-        for path in base.rglob("*.rs"):
-            rel = str(path.relative_to(ROOT)).replace("\\", "/")
-            for lineno, kind in rust_boundary_violations(rel, path.read_text(errors="replace")):
+
+    def check(tree, violations_of):
+        for path in sorted((ROOT / tree).rglob("*.rs")):
+            rel = path.relative_to(ROOT).as_posix()
+            for lineno, kind in violations_of(rel, path.read_text(errors="replace")):
                 errors.append(f"[rust-c-boundary] {rel}:{lineno}: {kind}")
+
+    for tree in RUST_SUBSYSTEM_TREES:
+        check(tree, rust_boundary_violations)
+    check(RUST_KERNEL_TREE, lambda rel, text:
+          [] if rel.endswith("/build.rs") else rust_abstraction_violations(text))
     return errors
 
 
 def _rust_boundary_self_test():
     bad = 'use crate::bindings;\nextern "C" { fn kmalloc(); }\nasm!("nop");\nunsafe { }\nreturn -19;\n'
-    good = 'use crate::block;\nuse crate::errno;\nextern "C" fn open() {}\nreturn -errno::ENODEV;\n'
+    good = 'use crate::block;\nuse crate::errno;\nextern "C" fn open() {}\nreturn errno::ENODEV.to_c();\n'
     failures = []
     if not rust_boundary_violations("drivers/usb/bad.rs", bad):
         failures.append("[rust-c-boundary] self-test missed a bad driver")
     if rust_boundary_violations("drivers/usb/good.rs", good):
         failures.append("[rust-c-boundary] self-test rejected a clean driver")
+    leaky = "pub fn obj(p: *mut u8) -> u8 {\n    unsafe { *p }\n}\n"
+    sound = "// SAFETY: p is ours.\nunsafe { f(p) }\npub fn len(&self) -> usize {}\n"
+    if len(rust_abstraction_violations(leaky)) != 2:
+        failures.append("[rust-c-boundary] self-test missed a leaky abstraction")
+    if rust_abstraction_violations(sound):
+        failures.append("[rust-c-boundary] self-test rejected a sound abstraction")
     return failures
 
 

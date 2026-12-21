@@ -789,7 +789,13 @@ DISK_OBJS = \
     rust/helpers/page.o \
     build/rust/$(ARCH)/libir0_kernel.a
 
-build/rust/$(ARCH)/libir0_kernel.a: .config $(wildcard drivers/storage/partition.rs drivers/usb/usb_host.rs drivers/bluetooth/*.rs rust/kernel/*.rs rust/kernel/Cargo.toml rust/bindings/bindings_helper.h)
+# The bindings hold the layout of C types: a header that changes rebuilds them.
+RUST_KERNEL_SRC = $(wildcard drivers/storage/*.rs drivers/usb/*.rs \
+	drivers/bluetooth/*.rs rust/kernel/*.rs rust/kernel/Cargo.toml \
+	rust/bindings/*.h rust/*.json includes/errno.h includes/ir0/*.h \
+	arch/$(ARCH)/include/asm/*.h) scripts/rust_kernel_build.sh
+
+build/rust/$(ARCH)/libir0_kernel.a: .config $(RUST_KERNEL_SRC) | $(AUTOCONF_HDR)
 	@ARCH=$(ARCH) CONFIG_ENABLE_USB_HOST=$(CONFIG_ENABLE_USB_HOST) CONFIG_ENABLE_BLUETOOTH=$(CONFIG_ENABLE_BLUETOOTH) $(KERNEL_ROOT)/scripts/rust_kernel_build.sh
 
 # ============================================

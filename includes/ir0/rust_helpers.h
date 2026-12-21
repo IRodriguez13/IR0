@@ -17,8 +17,4 @@ void ir0_rust_panic(const char *msg);
 void ir0_rust_klog_info(const char *component, const char *msg);
 void ir0_rust_klog_error(const char *component, const char *msg);
 void ir0_rust_klog_smoke(const char *tag);
-int ir0_rust_snprintf_u(char *buf, size_t len, const char *fmt,
-			unsigned long a, unsigned long b, unsigned long c,
-			unsigned long d, unsigned long e, unsigned long f,
-			unsigned long g);
 uintptr_t ir0_rust_virt_to_phys(const void *addr);

@@ -3,35 +3,38 @@
 //! and `<ir0/buffer.h>`.
 
 use crate::bindings;
-use crate::dev_t;
+use crate::errno::{from_c, Result, ENODEV};
 
-const SECTOR_SIZE: usize = 512;
+pub const SECTOR_SIZE: usize = 512;
 
-pub fn legacy_name(disk_id: u8) -> *const core::ffi::c_char {
-    // SAFETY: C returns a static name or NULL; the caller treats NULL as absent.
-    unsafe { bindings::ir0_block_legacy_name(disk_id) }
+/// A disk that is there.
+pub struct Disk {
+    dev: bindings::dev_t,
 }
 
-pub fn disk_name(disk_id: u8) -> *const core::ffi::c_char {
-    // SAFETY: C returns the name a process opens for this slot, or NULL.
-    unsafe { bindings::ir0_block_disk_name(disk_id) }
-}
+impl Disk {
+    /// The disk in slot `disk_id`.
+    pub fn open(disk_id: u8) -> Result<Self> {
+        // SAFETY: C returns a static name, or NULL for an empty slot.
+        let name = unsafe { bindings::ir0_block_disk_name(disk_id) };
 
-pub fn lookup_by_name(name: *const core::ffi::c_char) -> dev_t {
-    // SAFETY: name is the pointer legacy_name returned.
-    unsafe { bindings::ir0_block_lookup_by_name(name) }
-}
+        if name.is_null() {
+            return Err(ENODEV);
+        }
+        // SAFETY: name is the string C just returned; both take any device.
+        let (dev, present) = unsafe {
+            let dev = bindings::ir0_block_lookup_by_name(name);
+            (dev, bindings::ir0_block_is_present(dev))
+        };
+        present.then_some(Self { dev }).ok_or(ENODEV)
+    }
 
-pub fn is_present(dev: dev_t) -> bool {
-    // SAFETY: dev came from lookup_by_name.
-    unsafe { bindings::ir0_block_is_present(dev) }
-}
+    /// Sector `lba`, through the disk cache.
+    pub fn read_sector(&self, lba: u64) -> Result<[u8; SECTOR_SIZE]> {
+        let mut sector = [0; SECTOR_SIZE];
 
-/// Fill `buf`, whole sectors, from sector `lba` of `dev`, through the disk cache.
-pub fn read(dev: dev_t, lba: u64, buf: &mut [u8]) -> i32 {
-    let count = (buf.len() / SECTOR_SIZE) as u32;
-
-    // SAFETY: buf is a live kernel slice of at least `count` sectors, which
-    // is all that C writes.
-    unsafe { bindings::bdev_read(dev, lba, count, buf.as_mut_ptr() as *mut _) }
+        // SAFETY: C writes one sector, the size of the array.
+        from_c(unsafe { bindings::bdev_read(self.dev, lba, 1, sector.as_mut_ptr().cast()) })?;
+        Ok(sector)
+    }
 }

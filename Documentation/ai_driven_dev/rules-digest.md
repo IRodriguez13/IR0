@@ -110,6 +110,8 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 **When it applies:** writing or reviewing Rust that calls kernel C.
 - Drivers call only `rust/kernel` abstractions; C APIs are black boxes and are not reimplemented.
 - `unsafe`, bindings and `extern "C"` imports stay in `rust/kernel` and `rust/bindings`.
+- Safe functions of `rust/kernel` never take or return raw pointers; shared state lives in `sync::Mutex<T>`, C entry points come from `c_fn!`/`c_show!`/`c_read!`/`c_store!`, DMA from `DmaBuf`, registers from `mmio::Regs`.
+- Rust uses no floating point registers (softfloat targets, checked at build); drivers get a simulated device in `tests/host/rust_drivers.c`.
 - Public C signatures stay stable; a missing facade is added in C first.
 → rules/ir0-rust-c-boundary.md
 

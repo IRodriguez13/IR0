@@ -1,28 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! MBR and GPT partition tables. Disk I/O goes through the block facade.
+//! MBR and GPT partition tables. Everything read from the disk is data that
+//! somebody else wrote: it is checked before it is used.
 
-use crate::block;
+use crate::block::{Disk, SECTOR_SIZE};
+use crate::errno::{Result, EINVAL};
 use crate::klog;
-use crate::raw::Slot;
+use crate::partition_info_t;
+use crate::sync::Mutex;
 
 const MAX_DISKS: usize = 8;
 const MAX_PER_DISK: usize = 128;
 const MAX_TOTAL: usize = MAX_DISKS * MAX_PER_DISK;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct partition_info_t {
-    pub disk_id: u8,
-    pub partition_number: u8,
-    pub is_gpt: u8,
-    pub system_id: u8,
-    pub start_lba: u64,
-    pub end_lba: u64,
-    pub total_sectors: u64,
-    pub type_guid: [u8; 16],
-    pub unique_guid: [u8; 16],
-    pub bootable: u8,
+const MBR_ENTRIES: usize = 446;
+const MBR_ENTRY_SIZE: usize = 16;
+const MBR_ACTIVE: u8 = 0x80;
+const MBR_TYPE_GPT: u8 = 0xee;
+
+const GPT_HEADER_LBA: u64 = 1;
+const GPT_ENTRY_SIZE_MIN: usize = 128;
+
+type Sector = [u8; SECTOR_SIZE];
+
+/// The partitions of every disk, in the order they were found.
+struct Table {
+    list: [partition_info_t; MAX_TOTAL],
+    count: usize,
 }
+
+static TABLE: Mutex<Table> = Mutex::new(Table {
+    list: [EMPTY; MAX_TOTAL],
+    count: 0,
+});
 
 const EMPTY: partition_info_t = partition_info_t {
     disk_id: 0,
@@ -37,248 +46,187 @@ const EMPTY: partition_info_t = partition_info_t {
     bootable: 0,
 };
 
-static PARTITIONS: Slot<[partition_info_t; MAX_TOTAL]> = Slot::new([EMPTY; MAX_TOTAL]);
-static PARTITION_COUNT: Slot<u32> = Slot::new(0);
-static COUNTS_PER_DISK: Slot<[u32; MAX_DISKS]> = Slot::new([0; MAX_DISKS]);
+impl Table {
+    fn of_disk(&self, disk_id: u8) -> impl Iterator<Item = &partition_info_t> {
+        self.list[..self.count]
+            .iter()
+            .filter(move |p| p.disk_id == disk_id)
+    }
 
-fn read_sector(disk_id: u8, lba: u64, sector: &mut [u8; 512]) -> bool {
-    let name = block::disk_name(disk_id);
-    if name.is_null() {
-        return false;
+    fn add(&mut self, info: partition_info_t) {
+        if let Some(slot) = self.list.get_mut(self.count) {
+            *slot = info;
+            self.count += 1;
+        }
     }
-    let dev = block::lookup_by_name(name);
-    if !block::is_present(dev) {
-        return false;
+
+    fn forget_disk(&mut self, disk_id: u8) {
+        let mut kept = 0;
+
+        for i in 0..self.count {
+            if self.list[i].disk_id != disk_id {
+                self.list[kept] = self.list[i];
+                kept += 1;
+            }
+        }
+        self.count = kept;
     }
-    block::read(dev, lba, sector) == 0
 }
 
-fn le16(b: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes([b[off], b[off + 1]])
+fn bytes<const N: usize>(b: &[u8], off: usize) -> [u8; N] {
+    let mut out = [0; N];
+
+    out.copy_from_slice(&b[off..off + N]);
+    out
 }
 
 fn le32(b: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    u32::from_le_bytes(bytes(b, off))
 }
 
 fn le64(b: &[u8], off: usize) -> u64 {
-    let mut v = [0u8; 8];
-    v.copy_from_slice(&b[off..off + 8]);
-    u64::from_le_bytes(v)
+    u64::from_le_bytes(bytes(b, off))
 }
 
-fn vbr(sector: &[u8; 512]) -> bool {
-    if sector[510] != 0x55 || sector[511] != 0xaa {
-        return false;
-    }
-    if sector[0] != 0xeb && sector[0] != 0xe9 {
-        return false;
-    }
-    let bps = le16(sector, 0x0b);
-    if bps < 512 || bps > 4096 || (bps & (bps - 1)) != 0 {
-        return false;
-    }
-    &sector[0x36..0x3e] == b"FAT12   "
-        || &sector[0x36..0x3e] == b"FAT16   "
-        || &sector[0x52..0x5a] == b"FAT32   "
-        || &sector[0x03..0x0b] == b"NTFS    "
+/// A filesystem that starts at sector 0: the disk has no table.
+fn is_volume(sector: &Sector) -> bool {
+    let bytes_per_sector = u16::from_le_bytes(bytes(sector, 0x0b));
+
+    matches!(sector[0], 0xeb | 0xe9)
+        && (512..=4096).contains(&bytes_per_sector)
+        && bytes_per_sector.is_power_of_two()
+        && (&sector[0x36..0x3e] == b"FAT12   "
+            || &sector[0x36..0x3e] == b"FAT16   "
+            || &sector[0x52..0x5a] == b"FAT32   "
+            || &sector[0x03..0x0b] == b"NTFS    ")
 }
 
-fn mbr_plausible(sector: &[u8; 512], index: usize) -> bool {
-    let off = 446 + index * 16;
-    let boot = sector[off];
-    let system = sector[off + 4];
-    let total = le32(sector, off + 12);
-    if system == 0 {
-        return false;
-    }
-    if boot != 0x00 && boot != 0x80 {
-        return false;
-    }
-    total != 0
-}
+fn read_mbr(table: &mut Table, disk_id: u8, sector: &Sector) {
+    let entries = sector[MBR_ENTRIES..].chunks_exact(MBR_ENTRY_SIZE);
 
-fn add(info: partition_info_t) -> bool {
-    let count = *PARTITION_COUNT.get();
-    if count as usize >= MAX_TOTAL || info.disk_id as usize >= MAX_DISKS {
-        return false;
-    }
-    partition_count_set(count);
-    PARTITIONS.get_mut()[count as usize] = info;
-    COUNTS_PER_DISK.get_mut()[info.disk_id as usize] += 1;
-    true
-}
+    for (number, entry) in (0u8..4).zip(entries) {
+        let start = le32(entry, 8) as u64;
+        let total = le32(entry, 12) as u64;
 
-fn partition_count_set(count: u32) {
-    *PARTITION_COUNT.get_mut() = count + 1;
-}
-
-fn read_gpt(disk_id: u8) -> i32 {
-    let mut header = [0u8; 512];
-    if !read_sector(disk_id, 1, &mut header) {
-        return -1;
-    }
-    if &header[0..8] != b"EFI PART" {
-        return -1;
-    }
-    let entry_lba = le64(&header, 72);
-    let num = le32(&header, 80);
-    let entry_size = le32(&header, 84);
-    if entry_size < 128 || entry_size as usize > 512 || 512 % entry_size != 0 {
-        return -1;
-    }
-    let per = 512 / entry_size;
-    let sectors = (num + per - 1) / per;
-    let mut i = 0u32;
-    while i < sectors {
-        let mut buf = [0u8; 512];
-        if !read_sector(disk_id, entry_lba + i as u64, &mut buf) {
-            return -1;
+        if entry[4] == 0 || !matches!(entry[0], 0 | MBR_ACTIVE) || total == 0 {
+            continue;
         }
-        let mut this = per;
-        if i == sectors - 1 {
-            this = num % per;
-            if this == 0 {
-                this = per;
-            }
+        table.add(partition_info_t {
+            disk_id,
+            partition_number: number,
+            system_id: entry[4],
+            start_lba: start,
+            end_lba: start + total - 1,
+            total_sectors: total,
+            bootable: (entry[0] == MBR_ACTIVE) as u8,
+            ..EMPTY
+        });
+    }
+}
+
+fn read_gpt(table: &mut Table, disk: &Disk, disk_id: u8) -> Result {
+    let header = disk.read_sector(GPT_HEADER_LBA)?;
+    let first_lba = le64(&header, 72);
+    let count = (le32(&header, 80) as usize).min(MAX_PER_DISK);
+    let size = le32(&header, 84) as usize;
+
+    if &header[..8] != b"EFI PART"
+        || !(GPT_ENTRY_SIZE_MIN..=SECTOR_SIZE).contains(&size)
+        || !size.is_power_of_two()
+    {
+        return Err(EINVAL);
+    }
+    let per_sector = SECTOR_SIZE / size;
+    let mut sector = [0; SECTOR_SIZE];
+
+    for i in 0..count {
+        if i % per_sector == 0 {
+            let lba = first_lba.checked_add((i / per_sector) as u64);
+            sector = disk.read_sector(lba.ok_or(EINVAL)?)?;
         }
-        let mut j = 0u32;
-        while j < this {
-            let off = (j * entry_size) as usize;
-            let mut zero = true;
-            let mut k = 0;
-            while k < 16 {
-                if buf[off + k] != 0 {
-                    zero = false;
-                }
-                k += 1;
-            }
-            if !zero {
-                let first = le64(&buf, off + 32);
-                let last = le64(&buf, off + 40);
-                if !(first == 0 && last == 0) && first <= last {
-                    let mut info = partition_info_t {
-                        disk_id,
-                        partition_number: (i * per + j) as u8,
-                        is_gpt: 1,
-                        system_id: 0,
-                        start_lba: first,
-                        end_lba: last,
-                        total_sectors: last - first + 1,
-                        type_guid: [0; 16],
-                        unique_guid: [0; 16],
-                        bootable: 0,
-                    };
-                    info.type_guid.copy_from_slice(&buf[off..off + 16]);
-                    info.unique_guid.copy_from_slice(&buf[off + 16..off + 32]);
-                    add(info);
-                }
-            }
-            j += 1;
+        let entry = &sector[i % per_sector * size..][..size];
+        let type_guid: [u8; 16] = bytes(entry, 0);
+        let start = le64(entry, 32);
+        let end = le64(entry, 40);
+
+        // Sector 0 is the MBR: no partition starts there.
+        if type_guid == [0; 16] || start == 0 || start > end {
+            continue;
         }
-        i += 1;
+        table.add(partition_info_t {
+            disk_id,
+            partition_number: i as u8,
+            is_gpt: 1,
+            start_lba: start,
+            end_lba: end,
+            total_sectors: end - start + 1,
+            type_guid,
+            unique_guid: bytes(entry, 16),
+            ..EMPTY
+        });
     }
     klog::smoke(c"GPT_PARTITION_OK");
-    0
+    Ok(())
 }
 
-#[no_mangle]
-pub extern "C" fn read_partition_table(disk_id: u8) -> i32 {
-    let mut sector = [0u8; 512];
-    if !read_sector(disk_id, 0, &mut sector) {
-        return -1;
-    }
-    if le16(&sector, 510) != 0xaa55 {
-        return -1;
-    }
-    if sector[446 + 4] == 0xee && read_gpt(disk_id) == 0 {
-        return 0;
-    }
-    if vbr(&sector) {
-        return 0;
-    }
-    let mut i = 0usize;
-    while i < 4 {
-        if mbr_plausible(&sector, i) {
-            let off = 446 + i * 16;
-            let start = le32(&sector, off + 8) as u64;
-            let total = le32(&sector, off + 12) as u64;
-            add(partition_info_t {
-                disk_id,
-                partition_number: i as u8,
-                is_gpt: 0,
-                system_id: sector[off + 4],
-                start_lba: start,
-                end_lba: start + total - 1,
-                total_sectors: total,
-                type_guid: [0; 16],
-                unique_guid: [0; 16],
-                bootable: (sector[off] == 0x80) as u8,
-            });
-        }
-        i += 1;
-    }
-    0
-}
-
-#[no_mangle]
-pub extern "C" fn get_partition_count(disk_id: u8) -> i32 {
+fn read_table(disk_id: u8) -> Result {
     if disk_id as usize >= MAX_DISKS {
-        return -1;
+        return Err(EINVAL);
     }
-    COUNTS_PER_DISK.get()[disk_id as usize] as i32
+    let disk = Disk::open(disk_id)?;
+    let sector = disk.read_sector(0)?;
+    let mut table = TABLE.lock();
+
+    table.forget_disk(disk_id);
+    if sector[510..] != [0x55, 0xaa] {
+        return Err(EINVAL);
+    }
+    if sector[MBR_ENTRIES + 4] == MBR_TYPE_GPT {
+        // The MBR of a GPT disk covers it whole: that is not a partition,
+        // even when the GPT does not hold (Linux msdos_partition()).
+        if read_gpt(&mut table, &disk, disk_id).is_err() {
+            table.forget_disk(disk_id);
+        }
+    } else if !is_volume(&sector) {
+        read_mbr(&mut table, disk_id, &sector);
+    }
+    Ok(())
 }
 
-#[no_mangle]
-pub extern "C" fn get_partition_info(
-    disk_id: u8,
-    partition_num: u8,
-    info: *mut partition_info_t,
-) -> i32 {
-    if info.is_null() || disk_id as usize >= MAX_DISKS {
-        return -1;
-    }
-    let Some(out) = crate::raw::obj_mut(info) else {
-        return -1;
-    };
-    let count = *PARTITION_COUNT.get();
-    let mut i = 0u32;
-    while i < count {
-        let p = PARTITIONS.get()[i as usize];
-        if p.disk_id == disk_id && p.partition_number == partition_num {
-            *out = p;
-            return 0;
+fn copy_out(found: Option<&partition_info_t>, info: Option<&mut partition_info_t>) -> i32 {
+    match (found, info) {
+        (Some(p), Some(out)) => {
+            *out = *p;
+            0
         }
-        i += 1;
+        _ => -1,
     }
-    -1
 }
 
-#[no_mangle]
-pub extern "C" fn partition_nth_on_disk(
-    disk_id: u8,
-    ordinal: u32,
-    info: *mut partition_info_t,
-) -> i32 {
-    if info.is_null() || disk_id as usize >= MAX_DISKS {
-        return -1;
+c_fn! {
+    /// Learn the partitions of a disk again: 0, or -1 when it has no table.
+    fn read_partition_table(disk_id: u8) -> i32 {
+        if read_table(disk_id).is_ok() { 0 } else { -1 }
     }
-    let Some(out) = crate::raw::obj_mut(info) else {
-        return -1;
-    };
-    let count = *PARTITION_COUNT.get();
-    let mut seen = 0u32;
-    let mut i = 0u32;
-    while i < count {
-        let p = PARTITIONS.get()[i as usize];
-        if p.disk_id == disk_id {
-            if seen == ordinal {
-                *out = p;
-                return 0;
-            }
-            seen += 1;
+
+    fn get_partition_count(disk_id: u8) -> i32 {
+        if disk_id as usize >= MAX_DISKS {
+            return -1;
         }
-        i += 1;
+        TABLE.lock().of_disk(disk_id).count() as i32
     }
-    -1
+
+    fn get_partition_info(disk_id: u8, number: u8, info: Option<&mut partition_info_t>) -> i32 {
+        let table = TABLE.lock();
+        let found = table.of_disk(disk_id).find(|p| p.partition_number == number);
+
+        copy_out(found, info)
+    }
+
+    fn partition_nth_on_disk(disk_id: u8, ordinal: u32, info: Option<&mut partition_info_t>) -> i32 {
+        let table = TABLE.lock();
+        let found = table.of_disk(disk_id).nth(ordinal as usize);
+
+        copy_out(found, info)
+    }
 }

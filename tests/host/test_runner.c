@@ -29,7 +29,6 @@ extern void test_pseudo_fs_path_has_children_and_collect(void);
 extern void test_heartfs_vfs(void);
 extern void test_sysfs_vfs(void);
 extern void test_usb_host_disabled_controller_count(void);
-extern void test_bt_scan_sync_stub(void);
 extern void test_vfs_backend_contract(void);
 extern void test_stat_user_abi(void);
 extern void test_path_resolve_at(void);
@@ -125,7 +124,6 @@ static void (*test_functions[])(void) = {
 	test_heartfs_vfs,
 	test_sysfs_vfs,
 	test_usb_host_disabled_controller_count,
-	test_bt_scan_sync_stub,
 	test_vfs_backend_contract,
 	test_stat_user_abi,
 	test_path_resolve_at,

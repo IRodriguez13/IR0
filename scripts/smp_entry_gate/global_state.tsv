@@ -264,8 +264,6 @@ fs/devfs_usb.c	usb_node	39
 fs/ext2/ext2_disk.c	g_vols	145
 fs/ext2/ext2_disk.c	ext2_ops	1753
 fs/ext2/ext2_disk.c	ext2_fs_type	1993
-fs/ext2/super.c	ext2_vols	28
-fs/ext2/super.c	ext2_fs_type	350
 fs/fat16/fat16_disk.c	g_vols	53
 fs/fat16/fat16_fs.c	fat16_ops	17
 fs/fat16/fat16_fs.c	fat16_fs_type	33

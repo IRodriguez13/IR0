@@ -20,14 +20,6 @@ int ir0_usb_host_controller_count(void)
 	return 0;
 }
 
-int ir0_usb_host_describe(int idx, char *buf, size_t len)
-{
-	(void)idx;
-	(void)buf;
-	(void)len;
-	return -ENODEV;
-}
-
 int ir0_usb_device_enumerated(void)
 {
 	return 0;

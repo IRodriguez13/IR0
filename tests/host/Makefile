@@ -22,7 +22,7 @@ LDFLAGS    = -pthread
 TEST_SRCS  = test_runner.c test_example.c \
 	test_pseudo_fs_registry.c test_pseudo_fs_proc_registry.c \
 	test_pseudo_fs_children.c test_heartfs_vfs.c test_sysfs_vfs.c \
-	test_usb_pci_scan.c test_bt_scan_sync.c \
+	test_usb_pci_scan.c \
 	test_vfs_backend_contract.c 	test_stat_user_abi.c \
 	test_path_resolve_at.c \
 	test_path_chroot.c \
@@ -375,9 +375,6 @@ test_arch_mm_pte_facade.o: test_arch_mm_pte_facade.c
 	$(CC) $(BASE_CFLAGS) -c -o $@ $<
 
 test_example.o: test_example.c
-	$(CC) $(BASE_CFLAGS) -c -o $@ $<
-
-test_bt_scan_sync.o: test_bt_scan_sync.c
 	$(CC) $(BASE_CFLAGS) -c -o $@ $<
 
 test_stat_user_abi.o: test_stat_user_abi.c

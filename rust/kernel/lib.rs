@@ -2,10 +2,12 @@
 //! IR0 kernel abstractions. Subsystem `.rs` files call this crate only.
 //!
 //! C functions are black boxes: the wrapper returns what C returned and
-//! does not reimplement the C algorithm.
+//! does not reimplement the C algorithm. The subsystem modules at the end
+//! are compiled with `unsafe` denied: what they need of it is here.
 
 #![no_std]
 #![allow(non_camel_case_types)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 #[allow(
     dead_code,
@@ -19,71 +21,60 @@ mod bindings {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+#[macro_use]
+pub mod export;
 pub mod block;
-pub mod raw;
 pub mod clock;
+pub mod dma;
+pub mod driver;
 pub mod errno;
 pub mod klog;
-pub mod mem;
 pub mod mmio;
 pub mod pci;
 pub mod serial;
+pub mod sync;
+pub mod text;
 
-pub use bindings::{dev_t, ir0_driver_info_t, ir0_driver_ops_t};
-
-/// Register a driver. The info and ops tables stay owned by the caller.
-pub fn register_driver(info: &ir0_driver_info_t, ops: &ir0_driver_ops_t) -> bool {
-    // SAFETY: info and ops are 'static tables built by the driver; C copies
-    // what it needs during registration and returns NULL on failure.
-    let handle = unsafe { bindings::ir0_register_driver(info, ops) };
-    !handle.is_null()
-}
-
-/// Ask the idle loop to call `poll`.
-pub fn idle_poll_register(poll: extern "C" fn()) {
-    // SAFETY: poll is a 'static function with the C ABI the idle loop calls.
-    unsafe { bindings::kernel_idle_poll_register(Some(poll)) }
-}
-
-/// The Bluetooth facade's poll takes the subsystem mutex. Init registers it.
-pub extern "C" fn bluetooth_facade_poll() {
-    extern "C" {
-        fn ir0_bluetooth_poll();
-    }
-    // SAFETY: ir0_bluetooth_poll is the public facade; it takes no arguments.
-    unsafe { ir0_bluetooth_poll() }
-}
+pub use bindings::partition_info_t;
 
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    // SAFETY: the helper enters the kernel panic path and does not return.
-    unsafe { bindings::ir0_rust_panic(c"rust panic".as_ptr()) }
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    use core::fmt::Write;
+
+    let mut buf = [0u8; 256];
+    let mut text = text::Text::new(&mut buf);
+    let _ = write!(text, "{info}");
+    // SAFETY: text is NUL-terminated; the helper enters the kernel panic
+    // path and does not return.
+    unsafe { bindings::ir0_rust_panic(text.as_cstr().as_ptr()) }
     loop {}
 }
 
 #[cfg(ir0_usb)]
+#[deny(unsafe_code)]
 #[path = "../../drivers/usb/usb_host.rs"]
 mod usb_host;
 
+#[cfg(ir0_usb)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/usb/xhci.rs"]
+mod xhci;
+
 #[cfg(ir0_bluetooth)]
+#[deny(unsafe_code)]
 #[path = "../../drivers/bluetooth/hci_uart.rs"]
 mod hci_uart;
 
 #[cfg(ir0_bluetooth)]
+#[deny(unsafe_code)]
 #[path = "../../drivers/bluetooth/hci_core.rs"]
 mod hci_core;
 
 #[cfg(ir0_bluetooth)]
-#[path = "../../drivers/bluetooth/bt_device.rs"]
-mod bt_device;
+#[deny(unsafe_code)]
+#[path = "../../drivers/bluetooth/bluetooth.rs"]
+mod bluetooth;
 
-#[cfg(ir0_bluetooth)]
-#[path = "../../drivers/bluetooth/bt_sysfs.rs"]
-mod bt_sysfs;
-
-#[cfg(ir0_bluetooth)]
-#[path = "../../drivers/bluetooth/bluetooth_init.rs"]
-mod bluetooth_init;
-
+#[deny(unsafe_code)]
 #[path = "../../drivers/storage/partition.rs"]
 mod partition;

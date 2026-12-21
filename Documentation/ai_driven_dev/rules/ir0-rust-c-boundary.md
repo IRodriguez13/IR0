@@ -30,6 +30,9 @@ Complementa `ir0-api-public-private.md` y `ir0-source-layout.md`.
   `includes/ir0/bluetooth.h`). La envuelve.
 - `unsafe` vive solo en `rust/kernel/` y `rust/bindings/`, con el
   invariante escrito al lado de cada bloque.
+- `rust/kernel/` no ofrece una función segura que tome o devuelva un puntero
+  crudo: quien la llama no podría probar que es válido. Los drivers se
+  compilan con `unsafe` denegado.
 - Los `.rs` de un subsistema no declaran `extern "C"` propio y no hacen
   `use` de `rust/bindings`.
 - Si Rust necesita algo que todavía no es API pública, primero se agrega
@@ -40,7 +43,36 @@ Complementa `ir0-api-public-private.md` y `ir0-source-layout.md`.
 
 Las firmas y la semántica de las fachadas públicas no cambian para
 acomodar a Rust. `fs/`, `block/` y el arranque siguen llamando los mismos
-símbolos C. El `.rs` los exporta con `#[no_mangle] extern "C"`.
+símbolos C. El `.rs` los exporta con las macros de `rust/kernel/export.rs`.
+
+## Qué usar
+
+| Necesidad | Abstracción |
+|-----------|-------------|
+| Estado compartido (`static`) | `sync::Mutex<T>`: el dato solo se alcanza con el guard. No hay `static mut` ni celdas sin lock: el kernel es SMP. |
+| Función que llama C | `c_fn!`; con un buffer: `c_show!` (texto), `c_read!` (bytes), `c_store!` (entrada). |
+| Errores | `errno::Result` y `?`; el número negativo aparece solo al volver a C. |
+| Texto para C | `text::Text` con `write!`: corta al tamaño del buffer y termina en NUL. |
+| Registros de un dispositivo | `mmio::Regs`: cada acceso se verifica contra el mapeo; un offset que da el dispositivo pasa por `sub()`. |
+| Memoria que usa un dispositivo | `dma::DmaBuf`: alineada, contigua, con límites, y se libera sola. El dispositivo tiene que estar detenido antes. |
+| Esperar | `clock::sleep_ms()` dentro de un plazo. Nada de vueltas sin dormir. |
+
+Lo que llega del disco, del bus o del aire es dato ajeno: se valida antes de
+usarlo como índice, tamaño u offset.
+
+## Punto flotante
+
+El código del kernel no usa registros de punto flotante: solo se guardan al
+cambiar de tarea, así que tocarlos corrompe al proceso. En C lo asegura
+`-mno-sse` / `-mgeneral-regs-only`; en Rust, el ABI `softfloat` de
+`rust/*.json`. `scripts/rust_kernel_build.sh` desensambla el archivo y falla
+si aparece alguno.
+
+## Pruebas
+
+`tests/host/rust_drivers.c` enlaza el mismo `libir0_kernel.a` del kernel con
+dispositivos simulados, que responden bien, mal o no responden. Un driver
+nuevo agrega ahí el suyo. Corre en `make test-fast`.
 
 ## Anti-patrones
 

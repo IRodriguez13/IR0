@@ -1309,7 +1309,8 @@ void ktest_devfs_disk_partition_bounds(void)
 
 /*
  * A protective MBR plus one GPT entry is one partition. An entry size that
- * does not divide the sector is rejected and adds nothing.
+ * does not divide the sector is rejected and leaves the disk without any.
+ * Reading the table again does not repeat what it has.
  */
 void ktest_gpt_partition_table(void)
 {
@@ -1318,7 +1319,6 @@ void ktest_gpt_partition_table(void)
 	gpt_header_t *hdr;
 	gpt_partition_entry_t *ent;
 	partition_info_t info;
-	int before;
 
 	KTEST_BEGIN("gpt_partition_table");
 
@@ -1349,9 +1349,9 @@ void ktest_gpt_partition_table(void)
 	/* The medium changes behind the cache, here and below. */
 	KASSERT_EQ(invalidate_bdev(ir0_block_lookup_by_name(name)), 0);
 
-	before = get_partition_count(disk_id);
 	KASSERT_EQ(read_partition_table(disk_id), 0);
-	KASSERT_EQ(get_partition_count(disk_id), before + 1);
+	KASSERT_EQ(read_partition_table(disk_id), 0);
+	KASSERT_EQ(get_partition_count(disk_id), 1);
 	KASSERT_EQ(get_partition_info(disk_id, 0, &info), 0);
 	KASSERT_EQ(info.is_gpt, 1);
 	KASSERT_EQ(info.start_lba, 3);
@@ -1361,9 +1361,8 @@ void ktest_gpt_partition_table(void)
 
 	hdr->size_of_partition_entry = 100;
 	KASSERT_EQ(invalidate_bdev(ir0_block_lookup_by_name(name)), 0);
-	before = get_partition_count(disk_id);
 	KASSERT_EQ(read_partition_table(disk_id), 0);
-	KASSERT_EQ(get_partition_count(disk_id), before);
+	KASSERT_EQ(get_partition_count(disk_id), 0);
 
 	KTEST_END();
 }

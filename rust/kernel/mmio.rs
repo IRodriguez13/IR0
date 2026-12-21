@@ -1,34 +1,68 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Device memory through the public ioremap facade.
+//! Device registers through the public ioremap facade.
 
 use crate::bindings;
+use crate::errno::{Result, ENOMEM};
 
-pub fn map(phys: u64, size: usize) -> *mut u8 {
-    // SAFETY: ioremap returns NULL or a kernel mapping of `size` bytes.
-    unsafe { bindings::ioremap(phys as usize, size) as *mut u8 }
+/// Registers of a device. An access outside them, or unaligned, does what
+/// the bus does where nobody answers: reads give all ones, writes are lost.
+#[derive(Clone, Copy)]
+pub struct Regs {
+    base: *mut u8,
+    len: usize,
 }
 
-pub fn virt_to_phys(ptr: *const u8) -> u64 {
-    // SAFETY: ptr is a direct-map or heap pointer the helper accepts.
-    unsafe { bindings::ir0_rust_virt_to_phys(ptr as *const _) as u64 }
-}
+impl Regs {
+    pub fn map(phys: u64, len: usize) -> Result<Self> {
+        // SAFETY: ioremap returns NULL or a kernel mapping of len bytes, which
+        // is never unmapped.
+        let base = unsafe { bindings::ioremap(phys as usize, len) } as *mut u8;
 
-pub fn read8(base: *mut u8, off: usize) -> u8 {
-    // SAFETY: base is an ioremap mapping and off is inside that mapping.
-    unsafe { core::ptr::read_volatile(base.add(off)) }
-}
+        if base.is_null() {
+            return Err(ENOMEM);
+        }
+        Ok(Self { base, len })
+    }
 
-pub fn read32(base: *mut u8, off: usize) -> u32 {
-    // SAFETY: base is an ioremap mapping and off is inside that mapping.
-    unsafe { core::ptr::read_volatile(base.add(off) as *const u32) }
-}
+    /// The registers from `off` on, for an offset that the device gave: None
+    /// when `len` of them are not there.
+    pub fn sub(&self, off: usize, len: usize) -> Option<Self> {
+        if off > self.len || len > self.len - off {
+            return None;
+        }
+        Some(Self {
+            base: self.base.wrapping_add(off),
+            len,
+        })
+    }
 
-pub fn write32(base: *mut u8, off: usize, value: u32) {
-    // SAFETY: base is an ioremap mapping and off is inside that mapping.
-    unsafe { core::ptr::write_volatile(base.add(off) as *mut u32, value) }
-}
+    fn at(&self, off: usize, size: usize) -> Option<*mut u8> {
+        let ptr = self.base.wrapping_add(off);
+        let inside = off < self.len && size <= self.len - off;
 
-pub fn write64(base: *mut u8, off: usize, value: u64) {
-    write32(base, off, value as u32);
-    write32(base, off + 4, (value >> 32) as u32);
+        (inside && ptr as usize % size == 0).then_some(ptr)
+    }
+
+    pub fn read8(&self, off: usize) -> u8 {
+        // SAFETY: at() gives a pointer into the mapping.
+        self.at(off, 1).map_or(!0, |p| unsafe { p.read_volatile() })
+    }
+
+    pub fn read32(&self, off: usize) -> u32 {
+        self.at(off, 4)
+            // SAFETY: at() gives an aligned pointer into the mapping.
+            .map_or(!0, |p| unsafe { (p as *const u32).read_volatile() })
+    }
+
+    pub fn write32(&self, off: usize, value: u32) {
+        if let Some(p) = self.at(off, 4) {
+            // SAFETY: at() gives an aligned pointer into the mapping.
+            unsafe { (p as *mut u32).write_volatile(value) }
+        }
+    }
+
+    pub fn write64(&self, off: usize, value: u64) {
+        self.write32(off, value as u32);
+        self.write32(off + 4, (value >> 32) as u32);
+    }
 }

@@ -8,9 +8,16 @@ use std::process::Command;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(ir0_usb)");
     println!("cargo::rustc-check-cfg=cfg(ir0_bluetooth)");
+    println!("cargo:rerun-if-env-changed=ARCH");
     let root = PathBuf::from(env::var("IR0_ROOT").expect("IR0_ROOT"));
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
     let helper = root.join("rust/bindings/bindings_helper.h");
+
+    let arch = env::var("ARCH").expect("ARCH");
+    let clang_target = match arch.as_str() {
+        "arm64" => "aarch64-unknown-none",
+        _ => "x86_64-unknown-none",
+    };
 
     let status = Command::new("bindgen")
         .arg(&helper)
@@ -18,29 +25,35 @@ fn main() {
         .arg("--ctypes-prefix")
         .arg("core::ffi")
         .arg("--no-layout-tests")
+        .arg("--with-derive-default")
         .arg("--allowlist-function")
-        .arg("ir0_block_.*|bdev_read|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|klog_info|klog_error|klog_smoke|kmalloc|kcalloc|ir0_register_driver|kernel_idle_poll_register")
+        .arg("ir0_block_.*|bdev_read|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|clock_sleep|kcalloc|mutex_lock|mutex_trylock|mutex_unlock|ir0_register_driver|kernel_idle_poll_register")
         .arg("--allowlist-type")
-        .arg("dev_t|ir0_driver_.*")
+        .arg("dev_t|ir0_driver_.*|mutex|partition_info_t")
         .arg("--allowlist-var")
         .arg("E[A-Z0-9]+")
         .arg("-o")
         .arg(&out)
         .arg("--")
+        .arg(format!("-I{}", root.display()))
         .arg(format!("-I{}", root.join("includes").display()))
         .arg(format!("-I{}", root.join("includes/ir0").display()))
-        .arg(format!("-I{}", root.join("ktm/include").display()))
+        .arg(format!("-I{}", root.join("arch").join(&arch).join("include").display()))
+        .arg(format!("--target={clang_target}"))
+        .arg("-ffreestanding")
         .arg("-I/usr/lib/gcc/x86_64-linux-gnu/13/include")
         .status()
         .expect("spawn bindgen");
     if !status.success() {
         panic!("bindgen failed");
     }
+    // The headers that the helper includes change the bindings too.
     println!("cargo:rerun-if-changed={}", helper.display());
+    println!("cargo:rerun-if-changed={}", root.join("includes").display());
     write_errno_names(&root, &PathBuf::from(env::var("OUT_DIR").unwrap()));
 }
 
-/// Re-export every errno macro as an i32. Drivers name the code; the number stays in C.
+/// Name every errno macro as an Errno. Drivers name the code; the number stays in C.
 fn write_errno_names(root: &PathBuf, out_dir: &PathBuf) {
     let header = root.join("includes/errno.h");
     let text = std::fs::read_to_string(&header).expect("read errno.h");
@@ -61,7 +74,7 @@ fn write_errno_names(root: &PathBuf, out_dir: &PathBuf) {
     let mut body = String::from("// Generated from includes/errno.h. Do not edit.\n");
     for name in names {
         body.push_str(&format!(
-            "pub const {name}: i32 = crate::bindings::{name} as i32;\n"
+            "pub const {name}: Errno = Errno(crate::bindings::{name} as i32);\n"
         ));
     }
     std::fs::write(out_dir.join("errno_names.rs"), body).expect("write errno names");

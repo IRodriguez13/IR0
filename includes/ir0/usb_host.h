@@ -10,7 +10,6 @@
 
 int ir0_usb_host_init(void);
 int ir0_usb_host_controller_count(void);
-int ir0_usb_host_describe(int idx, char *buf, size_t len);
 
 /* 1 after a device descriptor was read. 0 otherwise. */
 int ir0_usb_device_enumerated(void);
