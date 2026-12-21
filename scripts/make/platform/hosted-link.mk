@@ -13,7 +13,8 @@ $(HOSTED_BUILD)/arch/hosted/host/%.o: arch/hosted/host/%.c arch/hosted/host.h
 	@mkdir -p $(@D)
 	@echo "  HOSTCC  $<"
 	@$(HOSTCC) -std=gnu11 -g -O2 -Wall -Wextra -fno-omit-frame-pointer \
-		-fno-pie $(if $(filter address,$(HOSTED_SAN)),-DIR0_KASAN=1) \
+		-fno-pie -DHOSTED_ISA='"$(ARCH)"' \
+		$(if $(filter address,$(HOSTED_SAN)),-DIR0_KASAN=1) \
 		-MMD -MP -c $< -o $@
 
 # The heap reads its headers, which are red zones to everybody else.

@@ -1037,20 +1037,28 @@ kernel-arm64-product.bin: $(ALL_OBJS) arch/arm64/linker.ld
 	@echo "  OBJCOPY kernel-arm64-product.img (Linux Image; QEMU sets x0 to the DTB)"
 	@aarch64-linux-gnu-objcopy -O binary $@ kernel-arm64-product.img
 
-# IR0 as a program of this machine (scripts/make/platform/hosted.mk).
-.PHONY: hosted
+# IR0 as a program of this machine (scripts/make/platform/hosted.mk), for
+# the ISA of the machine that builds it. `make hosted-run ARGS="mem=512M
+# disk=FILE ktm=SOCKET"` builds it and runs it; it needs no root.
+HOSTED_ARCH := $(shell uname -m)
+.PHONY: hosted hosted-run
 hosted:
-	@$(MAKE) PLATFORM=hosted build/hosted/ir0
+	@$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) build/hosted/ir0
+
+hosted-run: hosted
+	@build/hosted/ir0 $(ARGS)
 
 # The in-kernel suite (kernel-tests) without a virtual machine, as it is and
 # with each sanitizer.
 HOSTED_SANITIZERS := undefined address
 .PHONY: hosted-tests
 hosted-tests:
-	@$(MAKE) PLATFORM=hosted HOSTED_TESTS=1 build/hosted-test/ir0
+	@$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) HOSTED_TESTS=1 \
+		build/hosted-test/ir0
 	@python3 scripts/hosted_tests.py build/hosted-test/ir0
 	@set -e; for san in $(HOSTED_SANITIZERS); do \
-		$(MAKE) PLATFORM=hosted HOSTED_TESTS=1 HOSTED_SAN=$$san \
+		$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) HOSTED_TESTS=1 \
+			HOSTED_SAN=$$san \
 			build/hosted-test-$$san/ir0; \
 		python3 scripts/hosted_tests.py build/hosted-test-$$san/ir0; \
 	done

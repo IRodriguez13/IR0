@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/random.h>
 #include <unistd.h>
 
@@ -27,6 +28,14 @@
 #define RAM_ALIGN (2UL << 20)
 
 static char cmdline[1024];
+
+/*
+ * What the host's ps and top show for this process: the kernel and its ISA.
+ * The command line (ps -ef, htop) has room for all of it; the task name
+ * (plain ps, top) has 15 characters.
+ */
+static const char proc_title[] = "IR0 kernel (" HOSTED_ISA ")";
+static const char proc_comm[] = "IR0 kernel";
 
 static size_t parse_size(const char *text)
 {
@@ -69,6 +78,17 @@ int main(int argc, char **argv)
 	size_t ram = RAM_DEFAULT;
 	size_t len = 0;
 	int i;
+
+	/*
+	 * argv[0] is the first word of /proc/self/cmdline: run this program
+	 * again under that name. If the exec fails, the old name stays.
+	 */
+	if (strcmp(argv[0], proc_title) != 0)
+	{
+		argv[0] = (char *)proc_title;
+		execv("/proc/self/exe", argv);
+	}
+	(void)prctl(PR_SET_NAME, proc_comm, 0, 0, 0);
 
 	for (i = 1; i < argc; i++)
 	{

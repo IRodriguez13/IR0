@@ -6,6 +6,11 @@
 # selects this platform. Objects go to build/hosted/, so the trees of the
 # bare-metal kernel and of this one do not mix.
 
+# A port is the ISA's context switch and registers under arch/hosted.
+ifeq ($(wildcard $(KERNEL_ROOT)/arch/hosted/switch_$(ARCH).S),)
+$(error IR0 hosted does not run on $(ARCH) yet: no arch/hosted/switch_$(ARCH).S)
+endif
+
 HOSTCC ?= gcc
 OBJCOPY ?= objcopy
 # HOSTED_TESTS=1: the kernel with the in-kernel test suite.
