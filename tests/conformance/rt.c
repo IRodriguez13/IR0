@@ -14,7 +14,7 @@
 #include <dirent.h>
 #include <time.h>
 
-/* Like musl: every handler returns through an rt_sigreturn trampoline. */
+/* Every handler returns through an rt_sigreturn trampoline (SA_RESTORER). */
 void rt_restore(void);
 #if defined(__x86_64__)
 __asm__(".text\n"

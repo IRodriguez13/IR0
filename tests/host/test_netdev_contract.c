@@ -172,8 +172,8 @@ void test_netdev_contract(void)
 	TEST_END();
 
 	TEST_BEGIN("netdev_down_is_not_running");
-	/* BusyBox "ifconfig eth0 down": SIOCSIFFLAGS with the read flags
-	 * minus IFF_UP, so IFF_RUNNING comes back from userspace. */
+	/* Taking a link down: SIOCSIFFLAGS with the flags it read minus
+	 * IFF_UP, so IFF_RUNNING comes back from userspace. */
 	a = alloc_etherdev(0);
 	ASSERT(a != NULL);
 	a->name = "fake2";

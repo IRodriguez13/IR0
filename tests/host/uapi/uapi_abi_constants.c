@@ -7,8 +7,8 @@
  * Description: Compile-time Linux ABI values of the exported UAPI headers.
  *
  * Built by scripts/uapi_check.py against the `make headers_install` tree of
- * every ISA.  Each value is the Linux UAPI value an unmodified program (here
- * BusyBox 1.36.1 console-tools and miscutils) compiles into its binary.
+ * every ISA.  Each value is the Linux UAPI value an unmodified program
+ * compiles into its binary.
  */
 
 #include <stddef.h>

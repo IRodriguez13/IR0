@@ -3,14 +3,14 @@
 # against the installed tree only (no host /usr/include/linux).  Add a header
 # here when an unmodified Linux userspace package needs it.
 #
-# Exported before the BusyBox 1.36.1 probe (ISD ir0_full.config):
+# The console, framebuffer and terminal ABI:
 linux/apm_bios.h
 linux/fb.h
 linux/kd.h
 linux/keyboard.h
 linux/types.h
 linux/vt.h
-# Needed by BusyBox 1.36.1 (ISD ir0_full.config):
+# Per-ISA types and syscall numbers; files, devices, input, networking:
 asm/types.h
 asm/unistd.h
 linux/capability.h
@@ -32,7 +32,7 @@ linux/version.h
 linux/watchdog.h
 mtd/mtd-user.h
 mtd/ubi-user.h
-# Found by the ISD BusyBox build once the headers above existed:
+# Floppy, loop, RAID, bonding, MII, rtnetlink and wireless:
 linux/fd.h
 linux/if_bonding.h
 linux/loop.h

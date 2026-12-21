@@ -30,7 +30,7 @@
 #include <tests/ktest/test_runner.h>
 
 /*
- * In-kernel ktest open flags — sys_open() translates Linux/musl ABI via
+ * In-kernel ktest open flags — sys_open() translates the Linux ABI via
  * linux_open_flags_to_ir0(); do not pass IR0_O_* here.
  */
 #define KTEST_O_RDONLY  0

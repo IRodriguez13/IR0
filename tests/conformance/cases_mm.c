@@ -259,7 +259,7 @@ struct conf_stack
 
 /*
  * Map @pages anonymous pages nothing has touched yet: PROT_NONE, then
- * read-write, the way musl allocates a thread stack and its guard.
+ * read-write: a thread stack below its guard page.
  */
 static long map_lazy(long pages)
 {

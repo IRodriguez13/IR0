@@ -629,7 +629,7 @@ int procfs_task_dir(void)
 	return CONF_PASS;
 }
 
-/* /proc/sys/kernel and /proc/vmstat, as procps and glibc read them. */
+/* /proc/sys/kernel and /proc/vmstat, in the formats of Linux. */
 int procfs_sys_kernel_vmstat(void)
 {
 	struct utsname u;
