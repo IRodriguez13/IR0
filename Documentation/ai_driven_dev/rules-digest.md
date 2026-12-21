@@ -106,6 +106,13 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 - Domains are isolated (fs members never reference each other); platform via `scripts/make/platform/<p>.mk`.
 → rules/ir0-source-layout.md
 
+### ir0-rust-c-boundary.md
+**When it applies:** writing or reviewing Rust that calls kernel C.
+- Drivers call only `rust/kernel` abstractions; C APIs are black boxes and are not reimplemented.
+- `unsafe`, bindings and `extern "C"` imports stay in `rust/kernel` and `rust/bindings`.
+- Public C signatures stay stable; a missing facade is added in C first.
+→ rules/ir0-rust-c-boundary.md
+
 ### ir0-scale-within-patterns.md
 **When it applies:** adding a subsystem, driver, syscall or ISA.
 - Order: common core in the right model, ISA-abstracted, then growth.

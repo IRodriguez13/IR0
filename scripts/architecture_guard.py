@@ -4912,6 +4912,57 @@ DEBT_LEDGER_SETS = {
 }
 
 
+RUST_DRIVER_TREES = (
+    "drivers/usb",
+    "drivers/bluetooth",
+    "drivers/storage",
+)
+
+
+def rust_boundary_violations(rel: str, text: str) -> list[tuple[int, str]]:
+    """Driver .rs files call rust/kernel only: no bindings, no local extern C, no asm."""
+    found: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("//"):
+            continue
+        if "bindings::" in line or "use crate::bindings" in line:
+            found.append((lineno, "bindings"))
+        if "extern \"C\"" in line and "extern \"C\" fn" not in line:
+            found.append((lineno, "extern"))
+        if "asm!" in line or "core::arch" in line:
+            found.append((lineno, "asm"))
+        if "unsafe" in line:
+            found.append((lineno, "unsafe"))
+        if re.search(r"return\s+-(?:[2-9]|[1-9][0-9]+)\b", line):
+            found.append((lineno, "numeric errno"))
+    return found
+
+
+def check_rust_driver_boundary():
+    errors = []
+    for tree in RUST_DRIVER_TREES:
+        base = ROOT / tree
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*.rs"):
+            rel = str(path.relative_to(ROOT)).replace("\\", "/")
+            for lineno, kind in rust_boundary_violations(rel, path.read_text(errors="replace")):
+                errors.append(f"[rust-c-boundary] {rel}:{lineno}: {kind}")
+    return errors
+
+
+def _rust_boundary_self_test():
+    bad = 'use crate::bindings;\nextern "C" { fn kmalloc(); }\nasm!("nop");\nunsafe { }\nreturn -19;\n'
+    good = 'use crate::block;\nuse crate::errno;\nextern "C" fn open() {}\nreturn -errno::ENODEV;\n'
+    failures = []
+    if not rust_boundary_violations("drivers/usb/bad.rs", bad):
+        failures.append("[rust-c-boundary] self-test missed a bad driver")
+    if rust_boundary_violations("drivers/usb/good.rs", good):
+        failures.append("[rust-c-boundary] self-test rejected a clean driver")
+    return failures
+
+
 def main():
     if "--self-test" in sys.argv[1:]:
         failures = (self_test_include_layout() + _busy_wait_self_test() +
@@ -4924,7 +4975,8 @@ def main():
                     _config_include_self_test() +
                     _rules_digest_self_test() +
                     _userspace_agnostic_self_test() +
-                    _sched_policy_self_test() + _spdx_self_test())
+                    _sched_policy_self_test() + _spdx_self_test() +
+                    _rust_boundary_self_test())
         if failures:
             print("[arch-guard] self-test FAILED")
             for failure in failures:
@@ -4936,7 +4988,7 @@ def main():
               "legacy-pc-io, "
               "domain-isolation, kernel-loose-files, config-guarded-include, "
               "rules-digest, "
-              "userspace-agnostic, sched-policy, spdx)")
+              "userspace-agnostic, sched-policy, spdx, rust-c-boundary)")
         return 0
 
     errors = []
@@ -4965,6 +5017,7 @@ def main():
     errors.extend(check_ktm_mock_boundaries())
     errors.extend(check_hardware_backends_do_not_self_test_log())
     # Keep assembly limited to reviewed, narrow C mechanism callbacks.
+    errors.extend(check_rust_driver_boundary())
     errors.extend(check_asm_c_boundary())
     errors.extend(check_usercopy_no_raw_user_touch())
     errors.extend(check_ktm_core_no_fase())

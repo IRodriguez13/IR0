@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMON_TREES = ("kernel", "mm", "fs", "net", "ipc", "security", "lib", "include")
-SOURCE_SUFFIXES = {".c", ".h", ".S", ".s"}
+SOURCE_SUFFIXES = {".c", ".h", ".S", ".s", ".rs"}
 
 ARCH_INCLUDE = re.compile(r"^\s*#\s*include\s*[<\"](?:\.\./)*arch/", re.MULTILINE)
 INLINE_ASM = re.compile(r"\b(?:__asm__|__asm|asm)\s*(?:volatile\s*)?\(")

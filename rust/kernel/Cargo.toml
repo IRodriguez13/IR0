@@ -1,0 +1,15 @@
+[package]
+name = "ir0-kernel"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "ir0_kernel"
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1

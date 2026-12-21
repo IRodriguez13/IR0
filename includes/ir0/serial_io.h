@@ -24,5 +24,7 @@ void serial_print_hex32(uint32_t num);
 void serial_print_hex64(uint64_t num);
 char serial_read_char(void);
 int serial_try_read_char(void);
+/* 1 when the receiver holds a byte, 0 otherwise. Does not consume it. */
+int serial_rx_ready(void);
 
 #endif /* IR0_SERIAL_IO_H */

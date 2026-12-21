@@ -180,6 +180,11 @@ static int serial_is_receive_ready(void)
  * 
  * Returns: Character read from serial port
  */
+int serial_rx_ready(void)
+{
+    return serial_is_receive_ready() != 0;
+}
+
 int serial_try_read_char(void)
 {
     if (serial_is_receive_ready() == 0)

@@ -771,6 +771,7 @@ FS_OBJS = \
     fs/devfs_fb.o \
     fs/devfs_bluetooth.o \
     fs/devfs_block.o \
+    fs/devfs_usb.o \
     fs/sysfs.o \
     fs/filesystems.o
 
@@ -778,8 +779,17 @@ FS_OBJS = \
 include scripts/make/fs.mk
 FS_OBJS += $(fs-obj-y)
 
+# Partition parsing is Rust. The archive is built once per ARCH and linked
+# like any other object list. Helpers are C because kfree and panic are macros.
 DISK_OBJS = \
-    drivers/storage/partition.o
+    rust/helpers/kfree.o \
+    rust/helpers/panic.o \
+    rust/helpers/klog.o \
+    rust/helpers/page.o \
+    build/rust/$(ARCH)/libir0_kernel.a
+
+build/rust/$(ARCH)/libir0_kernel.a: .config $(wildcard drivers/storage/partition.rs drivers/usb/usb_host.rs drivers/bluetooth/*.rs rust/kernel/*.rs rust/kernel/Cargo.toml rust/bindings/bindings_helper.h)
+	@ARCH=$(ARCH) CONFIG_ENABLE_USB_HOST=$(CONFIG_ENABLE_USB_HOST) CONFIG_ENABLE_BLUETOOTH=$(CONFIG_ENABLE_BLUETOOTH) $(KERNEL_ROOT)/scripts/rust_kernel_build.sh
 
 # ============================================
 # CONDITIONAL SUBSYSTEM OBJECTS
@@ -806,6 +816,7 @@ NET_OBJS = \
     net/scm.o \
     net/stream_buf.o \
     net/sock_unix.o \
+    net/sock_hci.o \
     net/sock_inet.o \
     net/sock_tcp.o \
     net/sock_udp.o \
@@ -1481,4 +1492,4 @@ $(IR0_ARCH_GOALS) $(IR0_BOARD_GOALS):
 # Include dependency files. The wildcard keeps make from searching its
 # implicit rule database for every missing .d on the first build, which costs
 # more than parsing this Makefile.
--include $(wildcard $(ALL_OBJS:.o=.d))
+-include $(wildcard $(patsubst %.o,%.d,$(filter %.o,$(ALL_OBJS))))

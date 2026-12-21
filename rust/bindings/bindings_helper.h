@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/*
+ * Headers bindgen turns into rust/bindings. Only public facades and the
+ * Rust helper entry points. Driver-private headers stay out.
+ */
+#include <errno.h>
+#include <ir0/blockdev.h>
+#include <ir0/io.h>
+#include <ir0/clock.h>
+#include <ir0/driver.h>
+#include <ir0/idle.h>
+#include <ir0/kmem.h>
+#include <ir0/pci.h>
+#include <ir0/rust_helpers.h>
+#include <ir0/serial_io.h>
+
+#include <klog.h>
