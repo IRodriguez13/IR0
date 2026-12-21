@@ -73,7 +73,7 @@ uint64_t nsec_to_clock_t(uint64_t ns);
 
 /*
  * Sleep at least @milliseconds; 0, or -EINTR when a signal ended it.
- * Without a current task (early boot) it is a bounded udelay().
+ * Before the scheduler of this CPU runs (boot) it is a bounded udelay().
  */
 int clock_sleep(uint32_t milliseconds);
 

@@ -135,12 +135,13 @@ uint32_t clock_get_timer_frequency(void)
  * clock_sleep - Sleep at least @milliseconds (Linux msleep_interruptible).
  *
  * A task sleeps in the clock wait until the timer wakes it; a pending
- * signal ends the sleep early with -EINTR. Before the first task exists
- * there is nothing to sleep in, so it is a bounded udelay().
+ * signal ends the sleep early with -EINTR. Until the scheduler of this CPU
+ * runs its first task there is nothing to switch to, whatever current says
+ * (boot gives the boot stack a task to act for): it is a bounded udelay().
  */
 int clock_sleep(uint32_t milliseconds)
 {
-	if (!process_get_current())
+	if (!cpu_local()->sched_has_running_context)
 	{
 		udelay((unsigned long)milliseconds * 1000UL);
 		return 0;
