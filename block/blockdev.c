@@ -8,7 +8,6 @@
 #include <ir0/mutex.h>
 #include <string.h>
 
-#define IR0_BLOCKDEV_MAX 8
 #define IR0_BLOCKDEV_ID_BASE 0x00000100u
 
 struct ir0_block_slot

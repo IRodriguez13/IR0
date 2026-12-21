@@ -70,8 +70,9 @@ enum virtio_mmio_probe_result
 /** Map the virtio-mmio window and distinguish absence from probe failure. */
 int virtio_mmio_probe(void);
 
-/** First discovered device of @device_id, or NULL. */
-struct virtio_mmio_dev *virtio_mmio_find(uint32_t device_id);
+/** The device of @device_id after @prev, the first one when NULL; or NULL. */
+struct virtio_mmio_dev *virtio_mmio_find(uint32_t device_id,
+					 const struct virtio_mmio_dev *prev);
 
 uint32_t virtio_mmio_read(struct virtio_mmio_dev *d, uint32_t off);
 void virtio_mmio_write(struct virtio_mmio_dev *d, uint32_t off, uint32_t val);

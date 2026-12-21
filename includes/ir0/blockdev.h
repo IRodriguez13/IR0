@@ -18,6 +18,7 @@
 #define IR0_BLOCK_FLAG_REMOVABLE    (1u << 2)
 #define IR0_BLOCK_FLAG_READONLY     (1u << 3)
 
+#define IR0_BLOCKDEV_MAX 8 /* disks in the system */
 #define IR0_BLOCKDEV_NAME_MAX 16
 
 struct ir0_block_ops

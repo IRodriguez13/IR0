@@ -202,12 +202,16 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 #if DEBUG_BOOT
 			klog_smoke("ARM64_VIRTIO_MMIO_OK");
 #endif
-			if (virtio_mmio_find(VIRTIO_ID_BLOCK))
+			if (virtio_mmio_find(VIRTIO_ID_BLOCK, NULL))
 			{
 				if (virtio_blk_init() == 0)
 				{
+					int disk;
+
+					for (disk = 0; disk < ir0_block_count(); disk++)
 					{
-						int id = ir0_block_disk_id("vda");
+						int id = ir0_block_disk_id(
+							ir0_block_name_at(disk));
 
 						if (id >= 0)
 							read_partition_table((uint8_t)id);

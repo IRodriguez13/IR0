@@ -39,11 +39,12 @@ uint32_t virtio_mmio_get_status(struct virtio_mmio_dev *d)
 	return virtio_mmio_read(d, VIRTIO_MMIO_REG_STATUS);
 }
 
-struct virtio_mmio_dev *virtio_mmio_find(uint32_t device_id)
+struct virtio_mmio_dev *virtio_mmio_find(uint32_t device_id,
+					 const struct virtio_mmio_dev *prev)
 {
 	unsigned i;
 
-	for (i = 0; i < g_ndevs; i++)
+	for (i = prev ? (unsigned)(prev - g_devs) + 1U : 0U; i < g_ndevs; i++)
 	{
 		if (g_devs[i].device_id == device_id)
 			return &g_devs[i];

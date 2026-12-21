@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: virtio_blk.c
- * Description: Virtio-blk over virtio-mmio, registered as block device vda.
+ * Description: Virtio-blk over virtio-mmio: every disk, vda, vdb, ... by address.
  */
 
 #include <ir0/virtio_blk.h>
@@ -37,6 +37,7 @@
 #define BLK_POLL_US      10U
 #define BLK_TIMEOUT_US   30000000U
 #define BLK_SECTOR     512U
+#define BLK_MAX_SECTORS 128U
 
 struct virtq_desc
 {
@@ -75,14 +76,23 @@ struct virtio_blk_req
 	uint64_t sector;
 } __attribute__((packed));
 
-static struct virtq_desc g_desc[BLK_QUEUE_SIZE] __attribute__((aligned(16)));
-static struct virtq_avail g_avail __attribute__((aligned(2)));
-static struct virtq_used g_used __attribute__((aligned(4)));
-static struct virtio_blk_req g_req;
-static uint8_t g_status;
-static struct virtio_mmio_dev *g_blk_dev;
-static uint64_t g_capacity;
-static int g_ready;
+/*
+ * A disk and what its device reads and writes by physical address. Requests
+ * go one at a time: the block layer holds the lock of the disk.
+ */
+struct virtio_blk_disk
+{
+	struct virtq_desc desc[BLK_QUEUE_SIZE] __attribute__((aligned(16)));
+	struct virtq_avail avail __attribute__((aligned(2)));
+	struct virtq_used used __attribute__((aligned(4)));
+	struct virtio_blk_req req;
+	uint8_t status;
+	struct virtio_mmio_dev *mmio;
+	uint64_t capacity;
+};
+
+/* Not from the heap: the disks come up before it does. */
+static struct virtio_blk_disk virtio_blk_disks[IR0_BLOCKDEV_MAX];
 
 static void zero_bytes(void *p, size_t n)
 {
@@ -92,8 +102,18 @@ static void zero_bytes(void *p, size_t n)
 		*b++ = 0;
 }
 
-static int blk_setup_queue(struct virtio_mmio_dev *d)
+static void blk_write_phys(struct virtio_mmio_dev *d, uint32_t reg_low,
+			   uint32_t reg_high, const void *p)
 {
+	uint64_t phys = (uint64_t)virt_to_phys(p);
+
+	virtio_mmio_write(d, reg_low, (uint32_t)phys);
+	virtio_mmio_write(d, reg_high, (uint32_t)(phys >> 32));
+}
+
+static int blk_setup_queue(struct virtio_blk_disk *disk)
+{
+	struct virtio_mmio_dev *d = disk->mmio;
 	uint32_t qmax;
 	uint32_t qnum;
 	uint32_t ready;
@@ -116,22 +136,16 @@ static int blk_setup_queue(struct virtio_mmio_dev *d)
 
 	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_NUM, qnum);
 
-	zero_bytes(g_desc, sizeof(g_desc));
-	zero_bytes(&g_avail, sizeof(g_avail));
-	zero_bytes(&g_used, sizeof(g_used));
+	zero_bytes(disk->desc, sizeof(disk->desc));
+	zero_bytes(&disk->avail, sizeof(disk->avail));
+	zero_bytes(&disk->used, sizeof(disk->used));
 
-	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_DESC_LOW,
-			  (uint32_t)virt_to_phys(g_desc));
-	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_DESC_HIGH,
-			  (uint32_t)((uint64_t)virt_to_phys(g_desc) >> 32));
-	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_DRIVER_LOW,
-			  (uint32_t)virt_to_phys(&g_avail));
-	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_DRIVER_HIGH,
-			  (uint32_t)((uint64_t)virt_to_phys(&g_avail) >> 32));
-	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_DEVICE_LOW,
-			  (uint32_t)virt_to_phys(&g_used));
-	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_DEVICE_HIGH,
-			  (uint32_t)((uint64_t)virt_to_phys(&g_used) >> 32));
+	blk_write_phys(d, VIRTIO_MMIO_REG_QUEUE_DESC_LOW,
+		       VIRTIO_MMIO_REG_QUEUE_DESC_HIGH, disk->desc);
+	blk_write_phys(d, VIRTIO_MMIO_REG_QUEUE_DRIVER_LOW,
+		       VIRTIO_MMIO_REG_QUEUE_DRIVER_HIGH, &disk->avail);
+	blk_write_phys(d, VIRTIO_MMIO_REG_QUEUE_DEVICE_LOW,
+		       VIRTIO_MMIO_REG_QUEUE_DEVICE_HIGH, &disk->used);
 
 	mb();
 	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_READY, 1);
@@ -141,108 +155,77 @@ static int blk_setup_queue(struct virtio_mmio_dev *d)
 	return 0;
 }
 
-static int blk_xfer_buf(struct virtio_mmio_dev *d, uint32_t type, uint64_t sector,
-			void *data)
+/* One request. @data is contiguous: the kernel has no other memory. */
+static int blk_xfer(struct virtio_blk_disk *disk, uint32_t type, uint64_t lba,
+		    uint32_t count, void *data)
 {
 	uint16_t last_used;
 	unsigned waited_us;
 	uint16_t aidx;
 
-	if (!d || !data)
+	if (!disk || !data || count == 0 || count > BLK_MAX_SECTORS)
+		return -EINVAL;
+	if (lba >= disk->capacity || count > disk->capacity - lba)
 		return -EINVAL;
 
-	g_req.type = type;
-	g_req.reserved = 0;
-	g_req.sector = sector;
-	g_status = 0xff;
+	disk->req.type = type;
+	disk->req.reserved = 0;
+	disk->req.sector = lba;
+	disk->status = 0xff;
 
 	/*
 	 * The device reads guest-physical addresses. @data may be a direct-map
 	 * pointer (a page cache frame), which is not identity mapped.
 	 */
-	g_desc[0].addr = (uint64_t)virt_to_phys(&g_req);
-	g_desc[0].len = sizeof(g_req);
-	g_desc[0].flags = VIRTQ_DESC_F_NEXT;
-	g_desc[0].next = 1;
+	disk->desc[0].addr = (uint64_t)virt_to_phys(&disk->req);
+	disk->desc[0].len = sizeof(disk->req);
+	disk->desc[0].flags = VIRTQ_DESC_F_NEXT;
+	disk->desc[0].next = 1;
 
-	g_desc[1].addr = (uint64_t)virt_to_phys(data);
-	g_desc[1].len = BLK_SECTOR;
-	g_desc[1].flags = VIRTQ_DESC_F_NEXT |
+	disk->desc[1].addr = (uint64_t)virt_to_phys(data);
+	disk->desc[1].len = count * BLK_SECTOR;
+	disk->desc[1].flags = VIRTQ_DESC_F_NEXT |
 			   (type == VIRTIO_BLK_T_IN ? VIRTQ_DESC_F_WRITE : 0U);
-	g_desc[1].next = 2;
+	disk->desc[1].next = 2;
 
-	g_desc[2].addr = (uint64_t)virt_to_phys(&g_status);
-	g_desc[2].len = 1;
-	g_desc[2].flags = VIRTQ_DESC_F_WRITE;
-	g_desc[2].next = 0;
+	disk->desc[2].addr = (uint64_t)virt_to_phys(&disk->status);
+	disk->desc[2].len = 1;
+	disk->desc[2].flags = VIRTQ_DESC_F_WRITE;
+	disk->desc[2].next = 0;
 
-	last_used = g_used.idx;
-	aidx = g_avail.idx;
-	g_avail.ring[aidx % BLK_QUEUE_SIZE] = 0;
+	last_used = disk->used.idx;
+	aidx = disk->avail.idx;
+	disk->avail.ring[aidx % BLK_QUEUE_SIZE] = 0;
 	smp_mb();
-	g_avail.idx = (uint16_t)(aidx + 1U);
+	disk->avail.idx = (uint16_t)(aidx + 1U);
 	smp_mb();
 
-	virtio_mmio_write(d, VIRTIO_MMIO_REG_QUEUE_NOTIFY, 0);
+	virtio_mmio_write(disk->mmio, VIRTIO_MMIO_REG_QUEUE_NOTIFY, 0);
 
 	for (waited_us = 0; waited_us < BLK_TIMEOUT_US; waited_us += BLK_POLL_US)
 	{
 		smp_mb();
-		if (g_used.idx != last_used)
+		if (disk->used.idx != last_used)
 			break;
 		udelay(BLK_POLL_US);
 	}
 	smp_mb();
-	if (g_used.idx == last_used)
+	if (disk->used.idx == last_used)
 		return -EIO;
-	if (g_status != 0)
+	if (disk->status != 0)
 		return -EIO;
 	return 0;
 }
 
 static int virtio_blk_ops_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
 {
-	struct virtio_mmio_dev *d = ctx;
-	uint32_t i;
-	uint8_t *p = buf;
-
-	if (!g_ready || !d || !buf || count == 0)
-		return -EINVAL;
-	if (lba + count > g_capacity)
-		return -EINVAL;
-
-	for (i = 0; i < count; i++)
-	{
-		int ret = blk_xfer_buf(d, VIRTIO_BLK_T_IN, lba + i,
-				       p + (size_t)i * BLK_SECTOR);
-
-		if (ret != 0)
-			return ret;
-	}
-	return 0;
+	return blk_xfer(ctx, VIRTIO_BLK_T_IN, lba, count, buf);
 }
 
 static int virtio_blk_ops_write(void *ctx, uint64_t lba, uint32_t count,
 				const void *buf)
 {
-	struct virtio_mmio_dev *d = ctx;
-	uint32_t i;
-	const uint8_t *p = buf;
-
-	if (!g_ready || !d || !buf || count == 0)
-		return -EINVAL;
-	if (lba + count > g_capacity)
-		return -EINVAL;
-
-	for (i = 0; i < count; i++)
-	{
-		int ret = blk_xfer_buf(d, VIRTIO_BLK_T_OUT, lba + i,
-				       (void *)(p + (size_t)i * BLK_SECTOR));
-
-		if (ret != 0)
-			return ret;
-	}
-	return 0;
+	return blk_xfer(ctx, VIRTIO_BLK_T_OUT, lba, count, (void *)buf);
 }
 
 static int virtio_blk_ops_flush(void *ctx)
@@ -257,8 +240,9 @@ static const struct ir0_block_ops g_virtio_blk_ops = {
 	.flush = virtio_blk_ops_flush,
 };
 
-static int virtio_blk_bringup(struct virtio_mmio_dev *d)
+static int virtio_blk_bringup(struct virtio_blk_disk *disk)
 {
+	struct virtio_mmio_dev *d = disk->mmio;
 	uint32_t status;
 	uint64_t capacity;
 
@@ -292,7 +276,7 @@ static int virtio_blk_bringup(struct virtio_mmio_dev *d)
 	if (capacity == 0)
 		return -1;
 
-	if (blk_setup_queue(d) != 0)
+	if (blk_setup_queue(disk) != 0)
 		return -1;
 
 	virtio_mmio_set_status(d,
@@ -300,42 +284,45 @@ static int virtio_blk_bringup(struct virtio_mmio_dev *d)
 				       VIRTIO_STATUS_FEATURES_OK |
 				       VIRTIO_STATUS_DRIVER_OK);
 
-	g_blk_dev = d;
-	g_capacity = capacity;
-	g_ready = 1;
+	disk->capacity = capacity;
 	return 0;
+}
+
+static int virtio_blk_register(struct virtio_blk_disk *disk, unsigned int index)
+{
+	struct ir0_block_device bdev;
+
+	zero_bytes(&bdev, sizeof(bdev));
+	bdev.ctx = disk;
+	bdev.ops = &g_virtio_blk_ops;
+	bdev.info.sector_size = BLK_SECTOR;
+	bdev.info.max_sectors_per_io = BLK_MAX_SECTORS;
+	bdev.info.sector_count = disk->capacity;
+	bdev.info.flags = IR0_BLOCK_FLAG_DMA_CAPABLE;
+	bdev.info.name[0] = 'v';
+	bdev.info.name[1] = 'd';
+	bdev.info.name[2] = (char)('a' + index);
+	bdev.info.name[3] = '\0';
+	return ir0_block_register(&bdev);
 }
 
 int virtio_blk_init(void)
 {
-	struct virtio_mmio_dev *d;
-	struct ir0_block_device bdev;
-	int rc;
+	struct virtio_mmio_dev *d = NULL;
+	unsigned int found = 0;
 
-	d = virtio_mmio_find(VIRTIO_ID_BLOCK);
-	if (!d)
-		return -1;
+	while (found < IR0_BLOCKDEV_MAX &&
+	       (d = virtio_mmio_find(VIRTIO_ID_BLOCK, d)) != NULL)
+	{
+		struct virtio_blk_disk *disk = &virtio_blk_disks[found];
 
-	if (virtio_blk_bringup(d) != 0)
-		return -1;
-
-	zero_bytes(&bdev, sizeof(bdev));
-	bdev.ctx = d;
-	bdev.ops = &g_virtio_blk_ops;
-	bdev.info.sector_size = BLK_SECTOR;
-	bdev.info.max_sectors_per_io = 1;
-	bdev.info.sector_count = g_capacity;
-	bdev.info.flags = IR0_BLOCK_FLAG_DMA_CAPABLE;
-	/* name "vda" — same portable registry as ATA/AHCI on x64. */
-	bdev.info.name[0] = 'v';
-	bdev.info.name[1] = 'd';
-	bdev.info.name[2] = 'a';
-	bdev.info.name[3] = '\0';
-
-	rc = ir0_block_register(&bdev);
-	if (rc != 0)
-		return rc;
-	return 0;
+		disk->mmio = d;
+		if (virtio_blk_bringup(disk) != 0 ||
+		    virtio_blk_register(disk, found) != 0)
+			continue;
+		found++;
+	}
+	return found ? 0 : -ENODEV;
 }
 
 int virtio_blk_facade_probe(void)

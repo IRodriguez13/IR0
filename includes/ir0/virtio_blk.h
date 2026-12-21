@@ -2,13 +2,13 @@
 /**
  * IR0 Kernel — virtio-blk
  *
- * Registers the first virtio-mmio block device as the portable block
- * device "vda". The transport probe lives in virtio_mmio.h.
+ * Registers the virtio-mmio block devices as the portable block
+ * devices "vda", "vdb", ... by address. The transport probe lives in virtio_mmio.h.
  */
 
 #pragma once
 
-/** Bring the device up and register it. 0 on success, -1 or -errno. */
+/** Bring the disks up and register them. -ENODEV when none works. */
 int virtio_blk_init(void);
 
 /**
