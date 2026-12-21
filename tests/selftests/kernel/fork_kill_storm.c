@@ -13,16 +13,10 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SYS_setpgid 154
-#define WNOHANG 1
-#else
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -38,11 +32,7 @@ static void storm_sleep_ms(long ms)
 
 static int storm_setpgid(int pid, int pgid)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return (int)syscall(SYS_setpgid, pid, pgid);
-#else
 	return setpgid(pid, pgid);
-#endif
 }
 
 /* The group leader: fork, let the child exit, reap it, forever. */

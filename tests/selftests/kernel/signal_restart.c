@@ -12,23 +12,15 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
-/* errno(3) EINTR and sigaction(2) SA_RESTART; nolibc has neither header. */
-#define LINUX_EINTR 4
-#define LINUX_SA_RESTART 0x10000000
 #define SIGNAL_DELAY_NS 50000000L
 #define CHILD_EXIT_CODE 5
 #define LONG_SLEEP_S 2L
@@ -103,7 +95,7 @@ static int read_restarts_with_sa_restart(void)
 	int err;
 	int pid;
 
-	if (!catch_sigusr1(LINUX_SA_RESTART) || pipe2(fds, 0) != 0)
+	if (!catch_sigusr1(SA_RESTART) || pipe2(fds, 0) != 0)
 		return 0;
 	pid = fork_signaller(getpid(), fds[1]);
 	if (pid < 0)
@@ -138,7 +130,7 @@ static int wait4_eintr_without_sa_restart(void)
 		return 0;
 	ret = wait4(pid, &status, 0, 0);
 	err = errno;
-	if (ret != -1 || err != LINUX_EINTR || g_handler_runs != 1)
+	if (ret != -1 || err != EINTR || g_handler_runs != 1)
 	{
 		ksft_print_num("wait4_ret", ret);
 		ksft_print_num("wait4_errno", err);
@@ -159,7 +151,7 @@ static int wait4_restarts_with_sa_restart(void)
 	int err;
 	int pid;
 
-	if (!catch_sigusr1(LINUX_SA_RESTART))
+	if (!catch_sigusr1(SA_RESTART))
 		return 0;
 	pid = fork_signaller(getpid(), -1);
 	if (pid < 0)
@@ -193,7 +185,7 @@ static int nanosleep_eintr_reports_remaining(void)
 	int err;
 	int pid;
 
-	if (!catch_sigusr1(LINUX_SA_RESTART))
+	if (!catch_sigusr1(SA_RESTART))
 		return 0;
 	pid = fork_signaller(getpid(), -1);
 	if (pid < 0)
@@ -201,7 +193,7 @@ static int nanosleep_eintr_reports_remaining(void)
 	ret = nanosleep(&req, &rem);
 	err = errno;
 	left = rem.tv_sec * 1000000000L + rem.tv_nsec;
-	if (ret != -1 || err != LINUX_EINTR || g_handler_runs != 1 ||
+	if (ret != -1 || err != EINTR || g_handler_runs != 1 ||
 	    rem.tv_nsec < 0 || rem.tv_nsec >= 1000000000L || left <= 0 ||
 	    left >= LONG_SLEEP_S * 1000000000L)
 	{

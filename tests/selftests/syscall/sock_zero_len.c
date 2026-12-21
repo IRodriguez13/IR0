@@ -12,19 +12,14 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
-/* struct sockaddr_in; nolibc has no <netinet/in.h>. */
+/* struct sockaddr_in, as the kernel reads it. */
 struct probe_sockaddr_in
 {
 	unsigned short family;
@@ -36,8 +31,6 @@ struct probe_sockaddr_in
 /* 127.0.0.1:9 (discard), both in network byte order on little endian. */
 #define PROBE_LOOPBACK_BE 0x0100007FU
 #define PROBE_PORT9_BE 0x0900U
-/* errno(3) EAGAIN; nolibc has no <errno.h>. */
-#define LINUX_EAGAIN 11
 /* 127.0.0.1:7777, the port of the receiving datagram socket. */
 #define PROBE_PORT7777_BE 0x611EU
 
@@ -135,7 +128,7 @@ int main(void)
 	if (ret == 0)
 	{
 		ret = recv(udp_rx, buf, sizeof(buf), MSG_DONTWAIT);
-		if (ret == -1 && errno == LINUX_EAGAIN)
+		if (ret == -1 && errno == EAGAIN)
 			ret = 0;
 	}
 	ksft_test_result(ok_ret(ret, 0), "dgram_recv_zero_len_consumes");

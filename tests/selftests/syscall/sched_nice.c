@@ -9,24 +9,15 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
-#ifdef IR0_SELFTEST_NOLIBC
-/* arch/arm64/include/uapi/asm/unistd.h: __NR_setpriority is 140. */
-#define SYS_setpriority 140
-#define PRIO_PROCESS 0
-#endif
 
 /*
  * proc(5): utime is field 14 of /proc/<pid>/stat, after flags, minflt,
@@ -50,20 +41,12 @@ static void spin_forever(void)
 
 static int set_nice(int pid, int nice)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return (int)syscall(SYS_setpriority, PRIO_PROCESS, pid, nice);
-#else
 	return setpriority(PRIO_PROCESS, pid, nice);
-#endif
 }
 
 static int wait_child(int pid, int *status)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return wait4(pid, status, 0, 0);
-#else
 	return waitpid(pid, status, 0);
-#endif
 }
 
 static void kill_and_reap(int pid)

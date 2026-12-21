@@ -143,8 +143,7 @@ ir0-selftest-ucontext: ir0-selftest-ucontext-x86 ir0-selftest-ucontext-arm64
 $(IR0_SELFTEST_X86_FAULT): tests/selftests/mm/fault.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=x86_64 fault
 
-$(IR0_SELFTEST_ARM64_FAULT): tests/selftests/mm/fault.c tests/selftests/ir0/ksft.h \
-		tests/selftests/ir0/nolibc.h
+$(IR0_SELFTEST_ARM64_FAULT): tests/selftests/mm/fault.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 fault
 
 ir0-selftest-fault-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FAULT)
@@ -178,7 +177,7 @@ $(IR0_SELFTEST_X86_PANIC_NESTED): tests/selftests/kernel/panic_nested.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 panic_nested
 
 $(IR0_SELFTEST_ARM64_PANIC_NESTED): tests/selftests/kernel/panic_nested.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 panic_nested
 
 # A fault taken while panicking must end in panicex's nested branch.
@@ -211,7 +210,7 @@ $(IR0_SELFTEST_X86_INIT_EXIT): tests/selftests/kernel/init_exit.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 init_exit
 
 $(IR0_SELFTEST_ARM64_INIT_EXIT): tests/selftests/kernel/init_exit.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 init_exit
 
 # The death of PID 1 panics with the wait status of its exit, as on Linux.
@@ -246,7 +245,7 @@ $(IR0_SELFTEST_X86_FAULT_SIGNALS): tests/selftests/kernel/fault_signals.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 fault_signals
 
 $(IR0_SELFTEST_ARM64_FAULT_SIGNALS): tests/selftests/kernel/fault_signals.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 fault_signals
 
 ir0-selftest-fault-signals-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FAULT_SIGNALS)
@@ -278,7 +277,7 @@ $(IR0_SELFTEST_X86_SIGNAL_SEMANTICS): tests/selftests/kernel/signal_semantics.c 
 	@$(MAKE) -C tests/selftests ARCH=x86_64 signal_semantics
 
 $(IR0_SELFTEST_ARM64_SIGNAL_SEMANTICS): tests/selftests/kernel/signal_semantics.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 signal_semantics
 
 ir0-selftest-signal-semantics-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGNAL_SEMANTICS)
@@ -309,7 +308,7 @@ $(IR0_SELFTEST_X86_UACCESS_KERNEL_ADDR): tests/selftests/kernel/uaccess_kernel_a
 	@$(MAKE) -C tests/selftests ARCH=x86_64 uaccess_kernel_addr
 
 $(IR0_SELFTEST_ARM64_UACCESS_KERNEL_ADDR): tests/selftests/kernel/uaccess_kernel_addr.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 uaccess_kernel_addr
 
 ir0-selftest-uaccess-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_UACCESS_KERNEL_ADDR)
@@ -341,7 +340,7 @@ $(IR0_SELFTEST_X86_SIGNAL_RETURN): tests/selftests/kernel/signal_return.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 signal_return
 
 $(IR0_SELFTEST_ARM64_SIGNAL_RETURN): tests/selftests/kernel/signal_return.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 signal_return
 
 # A handler that returns resumes the interrupted code (rt_sigreturn).
@@ -373,7 +372,7 @@ $(IR0_SELFTEST_X86_SOCK_ZERO_LEN): tests/selftests/syscall/sock_zero_len.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sock_zero_len
 
 $(IR0_SELFTEST_ARM64_SOCK_ZERO_LEN): tests/selftests/syscall/sock_zero_len.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sock_zero_len
 
 # A zero-length send/recv is a no-op that succeeds, not -ENOMEM.
@@ -405,7 +404,7 @@ $(IR0_SELFTEST_X86_PATH_TOO_LONG): tests/selftests/syscall/path_too_long.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 path_too_long
 
 $(IR0_SELFTEST_ARM64_PATH_TOO_LONG): tests/selftests/syscall/path_too_long.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 path_too_long
 
 # A path longer than PATH_MAX fails with ENAMETOOLONG, not EFAULT; mount(2)
@@ -438,7 +437,7 @@ $(IR0_SELFTEST_X86_UACCESS_READONLY): tests/selftests/kernel/uaccess_readonly.c 
 	@$(MAKE) -C tests/selftests ARCH=x86_64 uaccess_readonly
 
 $(IR0_SELFTEST_ARM64_UACCESS_READONLY): tests/selftests/kernel/uaccess_readonly.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 uaccess_readonly
 
 # A syscall result is never written into a read-only user page.
@@ -471,7 +470,7 @@ $(IR0_SELFTEST_X86_UACCESS_KEEPS_DATA): tests/selftests/kernel/uaccess_efault_ke
 	@$(MAKE) -C tests/selftests ARCH=x86_64 uaccess_efault_keeps_data
 
 $(IR0_SELFTEST_ARM64_UACCESS_KEEPS_DATA): tests/selftests/kernel/uaccess_efault_keeps_data.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 uaccess_efault_keeps_data
 
 # A read that fails with EFAULT consumes nothing (copy before dequeue).
@@ -504,7 +503,7 @@ $(IR0_SELFTEST_X86_BLOCKING_SLEEP): tests/selftests/kernel/blocking_sleep.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 blocking_sleep
 
 $(IR0_SELFTEST_ARM64_BLOCKING_SLEEP): tests/selftests/kernel/blocking_sleep.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 blocking_sleep
 
 # Blocking syscalls sleep in the kernel and continue when woken (pipe read,
@@ -538,7 +537,7 @@ $(IR0_SELFTEST_X86_SLEEP_YIELDS): tests/selftests/kernel/sleep_yields.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sleep_yields
 
 $(IR0_SELFTEST_ARM64_SLEEP_YIELDS): tests/selftests/kernel/sleep_yields.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sleep_yields
 
 # A task sleeping in the kernel gives the CPU away: timed sleeps (nanosleep,
@@ -573,7 +572,7 @@ $(IR0_SELFTEST_X86_FUTEX): tests/selftests/kernel/futex.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 futex
 
 $(IR0_SELFTEST_ARM64_FUTEX): tests/selftests/kernel/futex.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 futex
 
 # futex(2) wait/wake as on Linux, including a thread woken by its sibling and
@@ -607,7 +606,7 @@ $(IR0_SELFTEST_X86_COW_MPROTECT): tests/selftests/mm/cow_mprotect.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 cow_mprotect
 
 $(IR0_SELFTEST_ARM64_COW_MPROTECT): tests/selftests/mm/cow_mprotect.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 cow_mprotect
 
 # mprotect(PROT_READ) on a copy-on-write page after fork denies writes.
@@ -640,7 +639,7 @@ $(IR0_SELFTEST_X86_SETGROUPS_EFAULT): tests/selftests/syscall/setgroups_efault.c
 	@$(MAKE) -C tests/selftests ARCH=x86_64 setgroups_efault
 
 $(IR0_SELFTEST_ARM64_SETGROUPS_EFAULT): tests/selftests/syscall/setgroups_efault.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 setgroups_efault
 
 # A setgroups list that faults part-way changes no group.
@@ -673,7 +672,7 @@ $(IR0_SELFTEST_X86_SIGNAL_RESTART): tests/selftests/kernel/signal_restart.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 signal_restart
 
 $(IR0_SELFTEST_ARM64_SIGNAL_RESTART): tests/selftests/kernel/signal_restart.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 signal_restart
 
 # A caught signal ends a blocked syscall as on Linux: read and wait4 restart
@@ -708,7 +707,7 @@ $(IR0_SELFTEST_X86_SIGRETURN_BAD_FRAME): tests/selftests/kernel/sigreturn_bad_fr
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sigreturn_bad_frame
 
 $(IR0_SELFTEST_ARM64_SIGRETURN_BAD_FRAME): tests/selftests/kernel/sigreturn_bad_frame.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sigreturn_bad_frame
 
 # rt_sigreturn copies its frame from the user stack pointer only; a frame
@@ -741,7 +740,7 @@ $(IR0_SELFTEST_X86_FPSIMD): tests/selftests/kernel/fpsimd.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 fpsimd
 
 $(IR0_SELFTEST_ARM64_FPSIMD): tests/selftests/kernel/fpsimd.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 fpsimd
 
 # FP/SIMD registers are per-task: they survive context switches, a fork
@@ -843,8 +842,7 @@ IR0_SELFTEST_ARM64_SIGHAND := $(KERNEL_ROOT)/build/selftests/arm64/sighand
 $(IR0_SELFTEST_X86_SIGHAND): tests/selftests/syscall/sighand.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sighand
 
-$(IR0_SELFTEST_ARM64_SIGHAND): tests/selftests/syscall/sighand.c tests/selftests/ir0/ksft.h \
-		tests/selftests/ir0/nolibc.h
+$(IR0_SELFTEST_ARM64_SIGHAND): tests/selftests/syscall/sighand.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sighand
 
 ir0-selftest-sighand-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGHAND)
@@ -934,8 +932,7 @@ IR0_SELFTEST_ARM64_RT_SIG := $(KERNEL_ROOT)/build/selftests/arm64/rt_sig
 $(IR0_SELFTEST_X86_RT_SIG): tests/selftests/syscall/rt_sig.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=x86_64 rt_sig
 
-$(IR0_SELFTEST_ARM64_RT_SIG): tests/selftests/syscall/rt_sig.c tests/selftests/ir0/ksft.h \
-		tests/selftests/ir0/nolibc.h
+$(IR0_SELFTEST_ARM64_RT_SIG): tests/selftests/syscall/rt_sig.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 rt_sig
 
 # Signal 34 is a real-time signal: rt_sigaction installs a handler and both
@@ -967,8 +964,7 @@ IR0_SELFTEST_ARM64_SYSFS_CPU := $(KERNEL_ROOT)/build/selftests/arm64/sysfs_cpu
 $(IR0_SELFTEST_X86_SYSFS_CPU): tests/selftests/syscall/sysfs_cpu.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sysfs_cpu
 
-$(IR0_SELFTEST_ARM64_SYSFS_CPU): tests/selftests/syscall/sysfs_cpu.c tests/selftests/ir0/ksft.h \
-		tests/selftests/ir0/nolibc.h
+$(IR0_SELFTEST_ARM64_SYSFS_CPU): tests/selftests/syscall/sysfs_cpu.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sysfs_cpu
 
 ir0-selftest-sysfs-cpu-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SYSFS_CPU)
@@ -1003,7 +999,7 @@ $(IR0_SELFTEST_X86_SIGALTSTACK): tests/selftests/syscall/sigaltstack.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sigaltstack
 
 $(IR0_SELFTEST_ARM64_SIGALTSTACK): tests/selftests/syscall/sigaltstack.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sigaltstack
 
 ir0-selftest-sigaltstack-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGALTSTACK)
@@ -1033,8 +1029,7 @@ IR0_SELFTEST_ARM64_SHM_EXIT := $(KERNEL_ROOT)/build/selftests/arm64/shm_exit
 $(IR0_SELFTEST_X86_SHM_EXIT): tests/selftests/syscall/shm_exit.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_exit
 
-$(IR0_SELFTEST_ARM64_SHM_EXIT): tests/selftests/syscall/shm_exit.c tests/selftests/ir0/ksft.h \
-		tests/selftests/ir0/nolibc.h
+$(IR0_SELFTEST_ARM64_SHM_EXIT): tests/selftests/syscall/shm_exit.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_exit
 
 ir0-selftest-shm-exit-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_EXIT)
@@ -1066,8 +1061,7 @@ IR0_SELFTEST_ARM64_SHM_FORK := $(KERNEL_ROOT)/build/selftests/arm64/shm_fork
 $(IR0_SELFTEST_X86_SHM_FORK): tests/selftests/syscall/shm_fork.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_fork
 
-$(IR0_SELFTEST_ARM64_SHM_FORK): tests/selftests/syscall/shm_fork.c tests/selftests/ir0/ksft.h \
-		tests/selftests/ir0/nolibc.h
+$(IR0_SELFTEST_ARM64_SHM_FORK): tests/selftests/syscall/shm_fork.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_fork
 
 ir0-selftest-shm-fork-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_FORK)
@@ -1100,7 +1094,7 @@ $(IR0_SELFTEST_X86_PRCTL_TASK): tests/selftests/syscall/prctl_task.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 prctl_task
 
 $(IR0_SELFTEST_ARM64_PRCTL_TASK): tests/selftests/syscall/prctl_task.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 prctl_task
 
 ir0-selftest-prctl-task-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRCTL_TASK)
@@ -1127,7 +1121,7 @@ IR0_SELFTEST_ARM64_USER_VA_LOW_HALF := $(KERNEL_ROOT)/build/selftests/arm64/user
 .PHONY: ir0-selftest-user-va-low-half-arm64
 
 $(IR0_SELFTEST_ARM64_USER_VA_LOW_HALF): tests/selftests/syscall/user_va_low_half.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 user_va_low_half
 
 ir0-selftest-user-va-low-half-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_USER_VA_LOW_HALF)
@@ -1150,7 +1144,7 @@ $(IR0_SELFTEST_X86_SEGV_ACCERR): tests/selftests/syscall/segv_accerr.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 segv_accerr
 
 $(IR0_SELFTEST_ARM64_SEGV_ACCERR): tests/selftests/syscall/segv_accerr.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 segv_accerr
 
 ir0-selftest-segv-accerr-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SEGV_ACCERR)
@@ -1183,7 +1177,7 @@ $(IR0_SELFTEST_X86_COREDUMP): tests/selftests/syscall/coredump.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 coredump
 
 $(IR0_SELFTEST_ARM64_COREDUMP): tests/selftests/syscall/coredump.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 coredump
 
 ir0-selftest-coredump-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_COREDUMP)
@@ -1216,7 +1210,7 @@ $(IR0_SELFTEST_X86_THREAD_REAP): tests/selftests/syscall/thread_reap.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 thread_reap
 
 $(IR0_SELFTEST_ARM64_THREAD_REAP): tests/selftests/syscall/thread_reap.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 thread_reap
 
 ir0-selftest-thread-reap-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_THREAD_REAP)
@@ -1249,7 +1243,7 @@ $(IR0_SELFTEST_X86_THREAD_WAIT): tests/selftests/syscall/thread_wait.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 thread_wait
 
 $(IR0_SELFTEST_ARM64_THREAD_WAIT): tests/selftests/syscall/thread_wait.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 thread_wait
 
 ir0-selftest-thread-wait-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_THREAD_WAIT)
@@ -1282,7 +1276,7 @@ $(IR0_SELFTEST_X86_PROC_STATUS): tests/selftests/syscall/proc_status.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 proc_status
 
 $(IR0_SELFTEST_ARM64_PROC_STATUS): tests/selftests/syscall/proc_status.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_status
 
 ir0-selftest-proc-status-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_STATUS)
@@ -1315,7 +1309,7 @@ $(IR0_SELFTEST_X86_SHM_CPID): tests/selftests/syscall/shm_cpid.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_cpid
 
 $(IR0_SELFTEST_ARM64_SHM_CPID): tests/selftests/syscall/shm_cpid.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_cpid
 
 ir0-selftest-shm-cpid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_CPID)
@@ -1348,7 +1342,7 @@ $(IR0_SELFTEST_X86_PRCTL_DUMPABLE): tests/selftests/syscall/prctl_dumpable.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 prctl_dumpable
 
 $(IR0_SELFTEST_ARM64_PRCTL_DUMPABLE): tests/selftests/syscall/prctl_dumpable.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 prctl_dumpable
 
 ir0-selftest-prctl-dumpable-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRCTL_DUMPABLE)
@@ -1381,7 +1375,7 @@ $(IR0_SELFTEST_X86_SHM_LPID): tests/selftests/syscall/shm_lpid.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_lpid
 
 $(IR0_SELFTEST_ARM64_SHM_LPID): tests/selftests/syscall/shm_lpid.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_lpid
 
 ir0-selftest-shm-lpid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_LPID)
@@ -1414,7 +1408,7 @@ $(IR0_SELFTEST_X86_PRCTL_KEEPCAPS): tests/selftests/syscall/prctl_keepcaps.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 prctl_keepcaps
 
 $(IR0_SELFTEST_ARM64_PRCTL_KEEPCAPS): tests/selftests/syscall/prctl_keepcaps.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 prctl_keepcaps
 
 ir0-selftest-prctl-keepcaps-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRCTL_KEEPCAPS)
@@ -1447,7 +1441,7 @@ $(IR0_SELFTEST_X86_SHM_TIMES): tests/selftests/syscall/shm_times.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_times
 
 $(IR0_SELFTEST_ARM64_SHM_TIMES): tests/selftests/syscall/shm_times.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_times
 
 ir0-selftest-shm-times-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_TIMES)
@@ -1480,7 +1474,7 @@ $(IR0_SELFTEST_X86_SHM_OWNER): tests/selftests/syscall/shm_owner.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_owner
 
 $(IR0_SELFTEST_ARM64_SHM_OWNER): tests/selftests/syscall/shm_owner.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_owner
 
 ir0-selftest-shm-owner-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_OWNER)
@@ -1513,7 +1507,7 @@ $(IR0_SELFTEST_X86_PROC_UMASK): tests/selftests/syscall/proc_umask.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 proc_umask
 
 $(IR0_SELFTEST_ARM64_PROC_UMASK): tests/selftests/syscall/proc_umask.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_umask
 
 ir0-selftest-proc-umask-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_UMASK)
@@ -1546,7 +1540,7 @@ $(IR0_SELFTEST_X86_SHM_MODE): tests/selftests/syscall/shm_mode.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_mode
 
 $(IR0_SELFTEST_ARM64_SHM_MODE): tests/selftests/syscall/shm_mode.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_mode
 
 ir0-selftest-shm-mode-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_MODE)
@@ -1579,7 +1573,7 @@ $(IR0_SELFTEST_X86_PROC_SIGSET): tests/selftests/syscall/proc_sigset.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 proc_sigset
 
 $(IR0_SELFTEST_ARM64_PROC_SIGSET): tests/selftests/syscall/proc_sigset.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_sigset
 
 ir0-selftest-proc-sigset-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_SIGSET)
@@ -1612,7 +1606,7 @@ $(IR0_SELFTEST_X86_ILL_CODE): tests/selftests/syscall/ill_code.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 ill_code
 
 $(IR0_SELFTEST_ARM64_ILL_CODE): tests/selftests/syscall/ill_code.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 ill_code
 
 ir0-selftest-ill-code-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ILL_CODE)
@@ -1645,7 +1639,7 @@ $(IR0_SELFTEST_X86_PROC_SIGACT): tests/selftests/syscall/proc_sigact.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 proc_sigact
 
 $(IR0_SELFTEST_ARM64_PROC_SIGACT): tests/selftests/syscall/proc_sigact.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_sigact
 
 ir0-selftest-proc-sigact-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_SIGACT)
@@ -1678,7 +1672,7 @@ $(IR0_SELFTEST_X86_PROC_GROUPS): tests/selftests/syscall/proc_groups.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 proc_groups
 
 $(IR0_SELFTEST_ARM64_PROC_GROUPS): tests/selftests/syscall/proc_groups.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_groups
 
 ir0-selftest-proc-groups-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_GROUPS)
@@ -1708,8 +1702,7 @@ IR0_SELFTEST_ARM64_PIPE_SZ := $(KERNEL_ROOT)/build/selftests/arm64/pipe_sz
 $(IR0_SELFTEST_X86_PIPE_SZ): tests/selftests/syscall/pipe_sz.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=x86_64 pipe_sz
 
-$(IR0_SELFTEST_ARM64_PIPE_SZ): tests/selftests/syscall/pipe_sz.c tests/selftests/ir0/ksft.h \
-		tests/selftests/ir0/nolibc.h
+$(IR0_SELFTEST_ARM64_PIPE_SZ): tests/selftests/syscall/pipe_sz.c tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 pipe_sz
 
 ir0-selftest-pipe-sz-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PIPE_SZ)
@@ -1742,7 +1735,7 @@ $(IR0_SELFTEST_X86_WAITID): tests/selftests/syscall/waitid.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 waitid
 
 $(IR0_SELFTEST_ARM64_WAITID): tests/selftests/syscall/waitid.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 waitid
 
 ir0-selftest-waitid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_WAITID)
@@ -1775,7 +1768,7 @@ $(IR0_SELFTEST_X86_KD_KEYMAP): tests/selftests/syscall/kd_keymap.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 kd_keymap
 
 $(IR0_SELFTEST_ARM64_KD_KEYMAP): tests/selftests/syscall/kd_keymap.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 kd_keymap
 
 ir0-selftest-kd-keymap-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_KD_KEYMAP)
@@ -1808,7 +1801,7 @@ $(IR0_SELFTEST_X86_PROC_COMM): tests/selftests/syscall/proc_comm.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 proc_comm
 
 $(IR0_SELFTEST_ARM64_PROC_COMM): tests/selftests/syscall/proc_comm.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_comm
 
 ir0-selftest-proc-comm-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_COMM)
@@ -1841,7 +1834,7 @@ $(IR0_SELFTEST_X86_SHM_RDONLY): tests/selftests/syscall/shm_rdonly.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 shm_rdonly
 
 $(IR0_SELFTEST_ARM64_SHM_RDONLY): tests/selftests/syscall/shm_rdonly.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_rdonly
 
 ir0-selftest-shm-rdonly-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_RDONLY)
@@ -1874,7 +1867,7 @@ $(IR0_SELFTEST_X86_ELF_INTERP): tests/selftests/syscall/elf_interp.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 elf_interp
 
 $(IR0_SELFTEST_ARM64_ELF_INTERP): tests/selftests/syscall/elf_interp.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 elf_interp
 
 ir0-selftest-elf-interp-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ELF_INTERP)
@@ -1945,7 +1938,7 @@ $(IR0_SELFTEST_X86_EXEC_SIGMASK): tests/selftests/syscall/exec_sigmask.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 exec_sigmask
 
 $(IR0_SELFTEST_ARM64_EXEC_SIGMASK): tests/selftests/syscall/exec_sigmask.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 exec_sigmask
 
 ir0-selftest-exec-sigmask-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_EXEC_SIGMASK)
@@ -1978,7 +1971,7 @@ $(IR0_SELFTEST_X86_GETDENTS_LAYOUT): tests/selftests/syscall/getdents_layout.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 getdents_layout
 
 $(IR0_SELFTEST_ARM64_GETDENTS_LAYOUT): tests/selftests/syscall/getdents_layout.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 getdents_layout
 
 ir0-selftest-getdents-layout-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_GETDENTS_LAYOUT)
@@ -2011,7 +2004,7 @@ $(IR0_SELFTEST_X86_NAMEI_SEARCH): tests/selftests/syscall/namei_search.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 namei_search
 
 $(IR0_SELFTEST_ARM64_NAMEI_SEARCH): tests/selftests/syscall/namei_search.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 namei_search
 
 ir0-selftest-namei-search-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_NAMEI_SEARCH)
@@ -2044,7 +2037,7 @@ $(IR0_SELFTEST_X86_BIGMEM): tests/selftests/mm/bigmem.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 bigmem
 
 $(IR0_SELFTEST_ARM64_BIGMEM): tests/selftests/mm/bigmem.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 bigmem
 
 ir0-selftest-bigmem-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_BIGMEM)
@@ -2085,7 +2078,7 @@ $(IR0_SELFTEST_X86_SCHED_NICE): tests/selftests/syscall/sched_nice.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sched_nice
 
 $(IR0_SELFTEST_ARM64_SCHED_NICE): tests/selftests/syscall/sched_nice.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sched_nice
 
 ir0-selftest-sched-nice-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_NICE)
@@ -2124,7 +2117,7 @@ $(IR0_SELFTEST_X86_SCHED_IDLE_NAME): tests/selftests/syscall/sched_idle_name.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sched_idle_name
 
 $(IR0_SELFTEST_ARM64_SCHED_IDLE_NAME): tests/selftests/syscall/sched_idle_name.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sched_idle_name
 
 ir0-selftest-sched-idle-name-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_IDLE_NAME)
@@ -2163,7 +2156,7 @@ $(IR0_SELFTEST_X86_SCHED_LAT): tests/selftests/syscall/sched_lat.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 sched_lat
 
 $(IR0_SELFTEST_ARM64_SCHED_LAT): tests/selftests/syscall/sched_lat.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 sched_lat
 
 ir0-selftest-sched-lat-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_LAT)
@@ -2196,7 +2189,7 @@ $(IR0_SELFTEST_X86_FORK_KILL_STORM): tests/selftests/kernel/fork_kill_storm.c \
 	@$(MAKE) -C tests/selftests ARCH=x86_64 fork_kill_storm
 
 $(IR0_SELFTEST_ARM64_FORK_KILL_STORM): tests/selftests/kernel/fork_kill_storm.c \
-		tests/selftests/ir0/ksft.h tests/selftests/ir0/nolibc.h
+		tests/selftests/ir0/ksft.h
 	@$(MAKE) -C tests/selftests ARCH=arm64 fork_kill_storm
 
 ir0-selftest-fork-kill-storm-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FORK_KILL_STORM)

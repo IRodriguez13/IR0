@@ -8,16 +8,17 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-/* ARM64 undefined instruction is ILL_ILLOPC. */
-#define ILL_EXPECT 1
-#else
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(__aarch64__)
+/* An undefined instruction is ILL_ILLOPC. */
+#define ILL_EXPECT 1
+#define ILLEGAL_INSN() __asm__ volatile(".inst 0x00000000")
+#else
 /* x86 #UD (ud2) is ILL_ILLOPN. */
 #define ILL_EXPECT 2
+#define ILLEGAL_INSN() __asm__ volatile("ud2")
 #endif
 
 #include "ir0/ksft.h"
@@ -35,26 +36,15 @@ int main(void)
 	struct sigaction sa;
 
 	ksft_set_plan(1);
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = (void (*)(int))on_ill;
-	sa.sa_flags = SA_SIGINFO;
-	sa.sa_restorer = 0;
-	sa.sa_mask = 0;
-#else
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_sigaction = on_ill;
 	sa.sa_flags = SA_SIGINFO;
-#endif
 	if (sigaction(SIGILL, &sa, 0) != 0)
 	{
 		ksft_test_result(0, "ill_code");
 		return ksft_exit();
 	}
-#ifdef IR0_SELFTEST_NOLIBC
-	__asm__ volatile(".inst 0x00000000");
-#else
-	__asm__ volatile("ud2");
-#endif
+	ILLEGAL_INSN();
 	ksft_test_result(0, "ill_code");
 	return ksft_exit();
 }

@@ -8,13 +8,9 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <fcntl.h>
 #include <sys/prctl.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -47,12 +43,7 @@ int main(void)
 	int pass;
 
 	ksft_set_plan(1);
-#ifdef IR0_SELFTEST_NOLIBC
-	/* arch/arm64/include/uapi/asm/unistd.h: __NR_prctl is 167. */
-	if (syscall(167, 15, (long)"ir0comm", 0L, 0L) != 0)
-#else
 	if (prctl(PR_SET_NAME, "ir0comm") != 0)
-#endif
 	{
 		ksft_test_result(0, "proc_comm");
 		return ksft_exit();

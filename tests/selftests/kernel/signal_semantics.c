@@ -10,18 +10,13 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #define HANDLER_EXIT_CODE 42
 #define SURVIVED_EXIT_CODE 7

@@ -8,20 +8,13 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SYS_shmget 194
-#define SYS_shmat 196
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <signal.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
 /* IPC_CREAT of <linux/ipc.h>, SHM_RDONLY of <linux/shm.h>. */
 #define SHM_CREAT 01000
@@ -52,15 +45,8 @@ int main(void)
 	if (addr < 0)
 		goto out;
 
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = on_segv;
-	sa.sa_flags = 0;
-	sa.sa_restorer = 0;
-	sa.sa_mask = 0;
-#else
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_segv;
-#endif
 	if (sigaction(SIGSEGV, &sa, 0) != 0)
 		goto out;
 

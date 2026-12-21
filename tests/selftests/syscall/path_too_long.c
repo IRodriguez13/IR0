@@ -13,19 +13,14 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
 #ifndef SYS_newfstatat
 #if defined(__x86_64__)
@@ -36,10 +31,6 @@
 #endif
 
 #define PROBE_PATH_MAX 4096
-/* errno(3) ENAMETOOLONG; nolibc has no <errno.h>. */
-#define LINUX_ENAMETOOLONG 36
-#define LINUX_EINVAL 22
-#define LINUX_ENODEV 19
 
 /* PATH_MAX characters plus the NUL: one byte past what getname() accepts. */
 static char long_path[PROBE_PATH_MAX + 1];
@@ -57,7 +48,7 @@ static int failed_with(long ret, int want)
 
 int main(void)
 {
-	/* volatile: a plain fill loop becomes memset(), which nolibc lacks. */
+	/* volatile: the fill writes each byte itself. */
 	volatile char *p = long_path;
 	long ret;
 	int i;
@@ -71,34 +62,34 @@ int main(void)
 
 	errno = 0;
 	ret = (long)syscall(SYS_openat, AT_FDCWD, (long)long_path, O_RDONLY, 0);
-	ksft_test_result(failed_with(ret, LINUX_ENAMETOOLONG),
+	ksft_test_result(failed_with(ret, ENAMETOOLONG),
 			 "openat_path_max_enametoolong");
 
 	errno = 0;
 	ret = (long)syscall(SYS_newfstatat, AT_FDCWD, (long)long_path,
 			    (long)stat_buf, 0);
-	ksft_test_result(failed_with(ret, LINUX_ENAMETOOLONG),
+	ksft_test_result(failed_with(ret, ENAMETOOLONG),
 			 "newfstatat_path_max_enametoolong");
 
 	errno = 0;
 	ret = mount("none", "/", long_path, 0, 0);
-	ksft_test_result(failed_with(ret, LINUX_EINVAL),
+	ksft_test_result(failed_with(ret, EINVAL),
 			 "mount_fstype_path_max_einval");
 
 	errno = 0;
 	ret = mount(long_path, "/", "tmpfs", 0, 0);
-	ksft_test_result(failed_with(ret, LINUX_EINVAL),
+	ksft_test_result(failed_with(ret, EINVAL),
 			 "mount_source_path_max_einval");
 
 	errno = 0;
 	ret = mount("none", long_path, "tmpfs", 0, 0);
-	ksft_test_result(failed_with(ret, LINUX_ENAMETOOLONG),
+	ksft_test_result(failed_with(ret, ENAMETOOLONG),
 			 "mount_target_path_max_enametoolong");
 
 	/* Longer than any filesystem name, far shorter than PATH_MAX. */
 	errno = 0;
 	ret = mount("none", "/", "ir0_selftest_no_such_filesystem_type_x", 0, 0);
-	ksft_test_result(failed_with(ret, LINUX_ENODEV),
+	ksft_test_result(failed_with(ret, ENODEV),
 			 "mount_fstype_unknown_enodev");
 	return ksft_exit();
 }

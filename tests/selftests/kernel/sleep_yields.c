@@ -13,23 +13,16 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifndef IR0_SELFTEST_NOLIBC
 #define _GNU_SOURCE
-#endif
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
 #define SLEEPS 200
 #define SLEEP_NS 5000000L

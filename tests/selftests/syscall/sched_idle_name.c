@@ -10,16 +10,12 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -45,30 +41,17 @@ static void spin_forever(void)
 
 static int name_self_idle(void)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	/* arch/arm64/include/uapi/asm/unistd.h: __NR_prctl is 167. */
-	return (int)syscall(167, 15, (long)"idle", 0L, 0L);
-#else
 	return prctl(PR_SET_NAME, "idle");
-#endif
 }
 
 static int make_pipe(int fds[2])
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return pipe2(fds, 0);
-#else
 	return pipe(fds);
-#endif
 }
 
 static int wait_child(int pid, int *status)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return wait4(pid, status, 0, 0);
-#else
 	return waitpid(pid, status, 0);
-#endif
 }
 
 static void kill_and_reap(int pid)

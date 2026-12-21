@@ -8,14 +8,9 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SYS_umask 166
-#else
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/syscall.h>
-#endif
 
 #include "ir0/ksft.h"
 

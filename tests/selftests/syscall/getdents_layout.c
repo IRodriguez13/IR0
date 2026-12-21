@@ -9,20 +9,11 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <fcntl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
-
-#ifdef IR0_SELFTEST_NOLIBC
-#include "../../../arch/arm64/include/uapi/asm/unistd.h"
-#else
-#include "../../../arch/x86-64/include/uapi/asm/unistd.h"
-#endif
 
 #ifndef O_CREAT
 #define O_CREAT 0100
@@ -187,7 +178,7 @@ int main(void)
 
 	pass = fill_dir(buf, (int)sizeof(buf), 0);
 #ifdef __NR_getdents
-	/* arch/x86-64/include/uapi/asm/unistd.h defines __NR_getdents. */
+	/* The legacy getdents(2) exists on x86_64, not on arm64. */
 	pass = fill_dir(buf, (int)sizeof(buf), 1) && pass;
 #endif
 	ksft_test_result(pass, "getdents_layout");

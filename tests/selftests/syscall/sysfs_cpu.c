@@ -8,16 +8,11 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 #define SYSFS_CPU0_ONLINE "/sys/devices/system/cpu/cpu0/online"
 

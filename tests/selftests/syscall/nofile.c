@@ -8,20 +8,13 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
-/* errno(3) EMFILE; nolibc has no <errno.h>. */
-#define LINUX_EMFILE 24
 
 #define RLIMIT_NOFILE 7
 
@@ -91,7 +84,7 @@ int main(void)
 	lowered = rl;
 	lowered.rlim_cur = (unsigned long)high + 1UL;
 	pass = ir0_prlimit(&lowered, 0) == 0 && ir0_dup(1) < 0 &&
-	       errno == LINUX_EMFILE;
+	       errno == EMFILE;
 	ksft_test_result(pass, "emfile_at_soft");
 	return ksft_exit();
 }

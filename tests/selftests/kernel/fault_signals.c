@@ -12,19 +12,14 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #define HANDLER_EXIT_CODE 42
 #define RESUMED_EXIT_CODE 0
@@ -118,11 +113,7 @@ static void store_to_readonly_page(void)
 	/* Fault the page in read-only so the store is a permission fault. */
 	if (segv_page[0] != 0)
 		_exit(SETUP_EXIT_CODE);
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = (void (*)(int))unprotect_and_return;
-#else
 	sa.sa_sigaction = unprotect_and_return;
-#endif
 	sa.sa_flags = SA_SIGINFO;
 	if (sigaction(SIGSEGV, &sa, 0) != 0)
 		_exit(SETUP_EXIT_CODE);

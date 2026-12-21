@@ -9,30 +9,19 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SYS_shmget 194
-#define SYS_shmat 196
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 /* IPC_CREAT of <linux/ipc.h>. */
 #define SHM_CREAT 01000
 
 static int wait_child(int pid, int *status)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return wait4(pid, status, 0, 0);
-#else
 	return waitpid(pid, status, 0);
-#endif
 }
 
 int main(void)

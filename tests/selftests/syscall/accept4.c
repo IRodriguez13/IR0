@@ -8,14 +8,6 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define A_SOCKET	198
-#define A_BIND		200
-#define A_LISTEN	201
-#define A_CONNECT	203
-#define A_ACCEPT4	242
-#else
 #include <sys/syscall.h>
 #include <unistd.h>
 #define A_SOCKET	SYS_socket
@@ -23,7 +15,6 @@
 #define A_LISTEN	SYS_listen
 #define A_CONNECT	SYS_connect
 #define A_ACCEPT4	SYS_accept4
-#endif
 
 #include "ir0/ksft.h"
 

@@ -8,19 +8,11 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-/* arch/arm64/include/uapi/asm/unistd.h: __NR_execve 221, __NR_unlinkat 35. */
-#define SYS_execve 221
-#define SYS_unlinkat 35
-#define O_CREAT 0100
-#else
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -32,8 +24,8 @@
 #define SIGUSR1_LINUX_BIT (1UL << (SIGUSR1 - 1))
 
 /*
- * The nolibc entry does not pass argv, so the re-executed image learns it is
- * the child from a marker file the parent creates before execve.
+ * The re-executed image learns it is the child from a marker file the
+ * parent creates before execve.
  */
 #define CHILD_MARKER "/es_child"
 
@@ -93,11 +85,7 @@ static int reap(int pid)
 	if (pid <= 0)
 		return 1;
 	status = 0;
-#ifdef IR0_SELFTEST_NOLIBC
-	wr = wait4(pid, &status, 0, 0);
-#else
 	wr = waitpid(pid, &status, 0);
-#endif
 	if (wr < 0 || !WIFEXITED(status))
 		return 1;
 	return WEXITSTATUS(status);

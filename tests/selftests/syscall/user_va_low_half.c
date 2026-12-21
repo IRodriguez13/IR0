@@ -12,14 +12,10 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <signal.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -70,16 +66,9 @@ int main(void)
 	if (anon != MAP_FAILED)
 		(void)munmap(anon, 4096);
 
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = (void (*)(int))on_segv;
-	sa.sa_flags = SA_SIGINFO;
-	sa.sa_restorer = 0;
-	sa.sa_mask = 0;
-#else
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_sigaction = on_segv;
 	sa.sa_flags = SA_SIGINFO;
-#endif
 	if (sigaction(SIGSEGV, &sa, 0) != 0)
 	{
 		ksft_test_result(0, "former_kernel_image_read_segv");

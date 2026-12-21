@@ -8,23 +8,6 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-
-#ifndef SYS_ioctl
-#define SYS_ioctl		29
-#endif
-
-static int kd_ioctl(int fd, unsigned long req, void *arg)
-{
-	return (int)syscall(SYS_ioctl, fd, (long)req, (long)arg, 0);
-}
-
-static int kd_errno_is_einval(void)
-{
-	return errno == 22;
-}
-#else
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -39,7 +22,6 @@ static int kd_errno_is_einval(void)
 {
 	return errno == EINVAL;
 }
-#endif
 
 #include "ir0/ksft.h"
 

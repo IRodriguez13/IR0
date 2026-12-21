@@ -76,12 +76,8 @@ ARM64_CC ?= $(shell \
 
 ifeq ($(ARCH),arm64)
 CC := $(ARM64_CC)
-CFLAGS := -static -fno-pie -no-pie -nostdlib -fno-stack-protector \
-	-fno-asynchronous-unwind-tables \
-	-Os -Wl,-Ttext-segment=0x60000000 -Wl,-e,_start \
-	-Wl,-z,max-page-size=4096 \
-	$(KSFT_INC) -DIR0_SELFTEST_NOLIBC \
-	-DOPEN_EXISTING_PATH=\"/proc/uptime\"
+CFLAGS := -static -fno-pie -no-pie -Os \
+	$(KSFT_INC) -DOPEN_EXISTING_PATH=\"/proc/uptime\"
 else
 CC := $(X86_CC)
 CFLAGS := -static -fno-pie -no-pie -Os \
@@ -106,7 +102,7 @@ $(BUILD_DIR):
 
 openat: $(OPENAT_BIN)
 
-$(OPENAT_BIN): $(OPENAT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(OPENAT_BIN): $(OPENAT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -122,7 +118,7 @@ vm_commit: $(VMCOMMIT_BIN)
 ucontext: $(UCONTEXT_BIN)
 accept4: $(ACCEPT4_BIN)
 
-$(NOFILE_BIN): $(NOFILE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(NOFILE_BIN): $(NOFILE_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -132,7 +128,7 @@ $(NOFILE_BIN): $(NOFILE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
-$(VMCOMMIT_BIN): $(VMCOMMIT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(VMCOMMIT_BIN): $(VMCOMMIT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -142,7 +138,7 @@ $(VMCOMMIT_BIN): $(VMCOMMIT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
-$(UCONTEXT_BIN): $(UCONTEXT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(UCONTEXT_BIN): $(UCONTEXT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -152,7 +148,7 @@ $(UCONTEXT_BIN): $(UCONTEXT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
-$(ACCEPT4_BIN): $(ACCEPT4_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(ACCEPT4_BIN): $(ACCEPT4_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -162,7 +158,7 @@ $(ACCEPT4_BIN): $(ACCEPT4_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
-$(IDENTITY_BIN): $(IDENTITY_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(IDENTITY_BIN): $(IDENTITY_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -174,7 +170,7 @@ $(IDENTITY_BIN): $(IDENTITY_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 swapon: $(SWAPON_BIN)
 
-$(SWAPON_BIN): $(SWAPON_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SWAPON_BIN): $(SWAPON_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -186,7 +182,7 @@ $(SWAPON_BIN): $(SWAPON_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 signal_semantics: $(SIGNAL_SEMANTICS_BIN)
 
-$(SIGNAL_SEMANTICS_BIN): $(SIGNAL_SEMANTICS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SIGNAL_SEMANTICS_BIN): $(SIGNAL_SEMANTICS_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -198,7 +194,7 @@ $(SIGNAL_SEMANTICS_BIN): $(SIGNAL_SEMANTICS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUI
 
 uaccess_kernel_addr: $(UACCESS_KERNEL_ADDR_BIN)
 
-$(UACCESS_KERNEL_ADDR_BIN): $(UACCESS_KERNEL_ADDR_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(UACCESS_KERNEL_ADDR_BIN): $(UACCESS_KERNEL_ADDR_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -210,7 +206,7 @@ $(UACCESS_KERNEL_ADDR_BIN): $(UACCESS_KERNEL_ADDR_SRC) ir0/ksft.h ir0/nolibc.h |
 
 uaccess_readonly: $(UACCESS_READONLY_BIN)
 
-$(UACCESS_READONLY_BIN): $(UACCESS_READONLY_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(UACCESS_READONLY_BIN): $(UACCESS_READONLY_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -222,7 +218,7 @@ $(UACCESS_READONLY_BIN): $(UACCESS_READONLY_SRC) ir0/ksft.h ir0/nolibc.h | $(BUI
 
 uaccess_efault_keeps_data: $(UACCESS_KEEPS_DATA_BIN)
 
-$(UACCESS_KEEPS_DATA_BIN): $(UACCESS_KEEPS_DATA_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(UACCESS_KEEPS_DATA_BIN): $(UACCESS_KEEPS_DATA_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -234,7 +230,7 @@ $(UACCESS_KEEPS_DATA_BIN): $(UACCESS_KEEPS_DATA_SRC) ir0/ksft.h ir0/nolibc.h | $
 
 signal_return: $(SIGNAL_RETURN_BIN)
 
-$(SIGNAL_RETURN_BIN): $(SIGNAL_RETURN_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SIGNAL_RETURN_BIN): $(SIGNAL_RETURN_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -246,7 +242,7 @@ $(SIGNAL_RETURN_BIN): $(SIGNAL_RETURN_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR
 
 fault_signals: $(FAULT_SIGNALS_BIN)
 
-$(FAULT_SIGNALS_BIN): $(FAULT_SIGNALS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(FAULT_SIGNALS_BIN): $(FAULT_SIGNALS_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -258,7 +254,7 @@ $(FAULT_SIGNALS_BIN): $(FAULT_SIGNALS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR
 
 init_exit: $(INIT_EXIT_BIN)
 
-$(INIT_EXIT_BIN): $(INIT_EXIT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(INIT_EXIT_BIN): $(INIT_EXIT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -270,7 +266,7 @@ $(INIT_EXIT_BIN): $(INIT_EXIT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 panic_nested: $(PANIC_NESTED_BIN)
 
-$(PANIC_NESTED_BIN): $(PANIC_NESTED_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PANIC_NESTED_BIN): $(PANIC_NESTED_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -282,7 +278,7 @@ $(PANIC_NESTED_BIN): $(PANIC_NESTED_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 fault: $(FAULT_BIN)
 
-$(FAULT_BIN): $(FAULT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(FAULT_BIN): $(FAULT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -294,7 +290,7 @@ $(FAULT_BIN): $(FAULT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 sock_zero_len: $(SOCK_ZERO_LEN_BIN)
 
-$(SOCK_ZERO_LEN_BIN): $(SOCK_ZERO_LEN_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SOCK_ZERO_LEN_BIN): $(SOCK_ZERO_LEN_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -306,7 +302,7 @@ $(SOCK_ZERO_LEN_BIN): $(SOCK_ZERO_LEN_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR
 
 path_too_long: $(PATH_TOO_LONG_BIN)
 
-$(PATH_TOO_LONG_BIN): $(PATH_TOO_LONG_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PATH_TOO_LONG_BIN): $(PATH_TOO_LONG_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -318,7 +314,7 @@ $(PATH_TOO_LONG_BIN): $(PATH_TOO_LONG_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR
 
 blocking_sleep: $(BLOCKING_SLEEP_BIN)
 
-$(BLOCKING_SLEEP_BIN): $(BLOCKING_SLEEP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(BLOCKING_SLEEP_BIN): $(BLOCKING_SLEEP_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -330,7 +326,7 @@ $(BLOCKING_SLEEP_BIN): $(BLOCKING_SLEEP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_D
 
 sleep_yields: $(SLEEP_YIELDS_BIN)
 
-$(SLEEP_YIELDS_BIN): $(SLEEP_YIELDS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SLEEP_YIELDS_BIN): $(SLEEP_YIELDS_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -342,7 +338,7 @@ $(SLEEP_YIELDS_BIN): $(SLEEP_YIELDS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 futex: $(FUTEX_BIN)
 
-$(FUTEX_BIN): $(FUTEX_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(FUTEX_BIN): $(FUTEX_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -354,7 +350,7 @@ $(FUTEX_BIN): $(FUTEX_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 cow_mprotect: $(COW_MPROTECT_BIN)
 
-$(COW_MPROTECT_BIN): $(COW_MPROTECT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(COW_MPROTECT_BIN): $(COW_MPROTECT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -366,7 +362,7 @@ $(COW_MPROTECT_BIN): $(COW_MPROTECT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 setgroups_efault: $(SETGROUPS_EFAULT_BIN)
 
-$(SETGROUPS_EFAULT_BIN): $(SETGROUPS_EFAULT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SETGROUPS_EFAULT_BIN): $(SETGROUPS_EFAULT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -378,7 +374,7 @@ $(SETGROUPS_EFAULT_BIN): $(SETGROUPS_EFAULT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUI
 
 signal_restart: $(SIGNAL_RESTART_BIN)
 
-$(SIGNAL_RESTART_BIN): $(SIGNAL_RESTART_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SIGNAL_RESTART_BIN): $(SIGNAL_RESTART_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -390,7 +386,7 @@ $(SIGNAL_RESTART_BIN): $(SIGNAL_RESTART_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_D
 
 sigreturn_bad_frame: $(SIGRETURN_BAD_FRAME_BIN)
 
-$(SIGRETURN_BAD_FRAME_BIN): $(SIGRETURN_BAD_FRAME_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SIGRETURN_BAD_FRAME_BIN): $(SIGRETURN_BAD_FRAME_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -402,7 +398,7 @@ $(SIGRETURN_BAD_FRAME_BIN): $(SIGRETURN_BAD_FRAME_SRC) ir0/ksft.h ir0/nolibc.h |
 
 fpsimd: $(FPSIMD_BIN)
 
-$(FPSIMD_BIN): $(FPSIMD_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(FPSIMD_BIN): $(FPSIMD_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -414,7 +410,7 @@ $(FPSIMD_BIN): $(FPSIMD_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 
 hypervisor_kind: $(HV_KIND_BIN)
 
-$(HV_KIND_BIN): $(HV_KIND_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(HV_KIND_BIN): $(HV_KIND_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -435,7 +431,7 @@ SIGHAND_BIN := $(BUILD_DIR)/sighand
 
 sighand: $(SIGHAND_BIN)
 
-$(SIGHAND_BIN): $(SIGHAND_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SIGHAND_BIN): $(SIGHAND_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -453,7 +449,7 @@ RT_SIG_BIN := $(BUILD_DIR)/rt_sig
 
 rt_sig: $(RT_SIG_BIN)
 
-$(RT_SIG_BIN): $(RT_SIG_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(RT_SIG_BIN): $(RT_SIG_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -471,7 +467,7 @@ SYSFS_CPU_BIN := $(BUILD_DIR)/sysfs_cpu
 
 sysfs_cpu: $(SYSFS_CPU_BIN)
 
-$(SYSFS_CPU_BIN): $(SYSFS_CPU_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SYSFS_CPU_BIN): $(SYSFS_CPU_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -489,7 +485,7 @@ SIGALTSTACK_BIN := $(BUILD_DIR)/sigaltstack
 
 sigaltstack: $(SIGALTSTACK_BIN)
 
-$(SIGALTSTACK_BIN): $(SIGALTSTACK_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SIGALTSTACK_BIN): $(SIGALTSTACK_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -507,7 +503,7 @@ SHM_EXIT_BIN := $(BUILD_DIR)/shm_exit
 
 shm_exit: $(SHM_EXIT_BIN)
 
-$(SHM_EXIT_BIN): $(SHM_EXIT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_EXIT_BIN): $(SHM_EXIT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -525,7 +521,7 @@ SHM_FORK_BIN := $(BUILD_DIR)/shm_fork
 
 shm_fork: $(SHM_FORK_BIN)
 
-$(SHM_FORK_BIN): $(SHM_FORK_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_FORK_BIN): $(SHM_FORK_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -543,7 +539,7 @@ PRCTL_TASK_BIN := $(BUILD_DIR)/prctl_task
 
 prctl_task: $(PRCTL_TASK_BIN)
 
-$(PRCTL_TASK_BIN): $(PRCTL_TASK_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PRCTL_TASK_BIN): $(PRCTL_TASK_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -561,7 +557,7 @@ USER_VA_LOW_HALF_BIN := $(BUILD_DIR)/user_va_low_half
 
 user_va_low_half: $(USER_VA_LOW_HALF_BIN)
 
-$(USER_VA_LOW_HALF_BIN): $(USER_VA_LOW_HALF_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(USER_VA_LOW_HALF_BIN): $(USER_VA_LOW_HALF_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -579,7 +575,7 @@ SEGV_ACCERR_BIN := $(BUILD_DIR)/segv_accerr
 
 segv_accerr: $(SEGV_ACCERR_BIN)
 
-$(SEGV_ACCERR_BIN): $(SEGV_ACCERR_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SEGV_ACCERR_BIN): $(SEGV_ACCERR_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -597,7 +593,7 @@ COREDUMP_BIN := $(BUILD_DIR)/coredump
 
 coredump: $(COREDUMP_BIN)
 
-$(COREDUMP_BIN): $(COREDUMP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(COREDUMP_BIN): $(COREDUMP_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -615,7 +611,7 @@ THREAD_REAP_BIN := $(BUILD_DIR)/thread_reap
 
 thread_reap: $(THREAD_REAP_BIN)
 
-$(THREAD_REAP_BIN): $(THREAD_REAP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(THREAD_REAP_BIN): $(THREAD_REAP_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -633,7 +629,7 @@ THREAD_WAIT_BIN := $(BUILD_DIR)/thread_wait
 
 thread_wait: $(THREAD_WAIT_BIN)
 
-$(THREAD_WAIT_BIN): $(THREAD_WAIT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(THREAD_WAIT_BIN): $(THREAD_WAIT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -651,7 +647,7 @@ PROC_STATUS_BIN := $(BUILD_DIR)/proc_status
 
 proc_status: $(PROC_STATUS_BIN)
 
-$(PROC_STATUS_BIN): $(PROC_STATUS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PROC_STATUS_BIN): $(PROC_STATUS_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -669,7 +665,7 @@ SHM_CPID_BIN := $(BUILD_DIR)/shm_cpid
 
 shm_cpid: $(SHM_CPID_BIN)
 
-$(SHM_CPID_BIN): $(SHM_CPID_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_CPID_BIN): $(SHM_CPID_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -687,7 +683,7 @@ PRCTL_DUMPABLE_BIN := $(BUILD_DIR)/prctl_dumpable
 
 prctl_dumpable: $(PRCTL_DUMPABLE_BIN)
 
-$(PRCTL_DUMPABLE_BIN): $(PRCTL_DUMPABLE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PRCTL_DUMPABLE_BIN): $(PRCTL_DUMPABLE_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -706,7 +702,7 @@ SHM_LPID_BIN := $(BUILD_DIR)/shm_lpid
 
 shm_lpid: $(SHM_LPID_BIN)
 
-$(SHM_LPID_BIN): $(SHM_LPID_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_LPID_BIN): $(SHM_LPID_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -724,7 +720,7 @@ PRCTL_KEEPCAPS_BIN := $(BUILD_DIR)/prctl_keepcaps
 
 prctl_keepcaps: $(PRCTL_KEEPCAPS_BIN)
 
-$(PRCTL_KEEPCAPS_BIN): $(PRCTL_KEEPCAPS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PRCTL_KEEPCAPS_BIN): $(PRCTL_KEEPCAPS_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -742,7 +738,7 @@ SHM_TIMES_BIN := $(BUILD_DIR)/shm_times
 
 shm_times: $(SHM_TIMES_BIN)
 
-$(SHM_TIMES_BIN): $(SHM_TIMES_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_TIMES_BIN): $(SHM_TIMES_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -760,7 +756,7 @@ SHM_OWNER_BIN := $(BUILD_DIR)/shm_owner
 
 shm_owner: $(SHM_OWNER_BIN)
 
-$(SHM_OWNER_BIN): $(SHM_OWNER_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_OWNER_BIN): $(SHM_OWNER_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -778,7 +774,7 @@ PROC_UMASK_BIN := $(BUILD_DIR)/proc_umask
 
 proc_umask: $(PROC_UMASK_BIN)
 
-$(PROC_UMASK_BIN): $(PROC_UMASK_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PROC_UMASK_BIN): $(PROC_UMASK_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -796,7 +792,7 @@ SHM_MODE_BIN := $(BUILD_DIR)/shm_mode
 
 shm_mode: $(SHM_MODE_BIN)
 
-$(SHM_MODE_BIN): $(SHM_MODE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_MODE_BIN): $(SHM_MODE_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -814,7 +810,7 @@ PROC_SIGSET_BIN := $(BUILD_DIR)/proc_sigset
 
 proc_sigset: $(PROC_SIGSET_BIN)
 
-$(PROC_SIGSET_BIN): $(PROC_SIGSET_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PROC_SIGSET_BIN): $(PROC_SIGSET_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -832,7 +828,7 @@ ILL_CODE_BIN := $(BUILD_DIR)/ill_code
 
 ill_code: $(ILL_CODE_BIN)
 
-$(ILL_CODE_BIN): $(ILL_CODE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(ILL_CODE_BIN): $(ILL_CODE_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -850,7 +846,7 @@ PROC_SIGACT_BIN := $(BUILD_DIR)/proc_sigact
 
 proc_sigact: $(PROC_SIGACT_BIN)
 
-$(PROC_SIGACT_BIN): $(PROC_SIGACT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PROC_SIGACT_BIN): $(PROC_SIGACT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -868,7 +864,7 @@ PROC_GROUPS_BIN := $(BUILD_DIR)/proc_groups
 
 proc_groups: $(PROC_GROUPS_BIN)
 
-$(PROC_GROUPS_BIN): $(PROC_GROUPS_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PROC_GROUPS_BIN): $(PROC_GROUPS_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -886,7 +882,7 @@ PIPE_SZ_BIN := $(BUILD_DIR)/pipe_sz
 
 pipe_sz: $(PIPE_SZ_BIN)
 
-$(PIPE_SZ_BIN): $(PIPE_SZ_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PIPE_SZ_BIN): $(PIPE_SZ_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -904,7 +900,7 @@ WAITID_BIN := $(BUILD_DIR)/waitid
 
 waitid: $(WAITID_BIN)
 
-$(WAITID_BIN): $(WAITID_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(WAITID_BIN): $(WAITID_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -922,7 +918,7 @@ KD_KEYMAP_BIN := $(BUILD_DIR)/kd_keymap
 
 kd_keymap: $(KD_KEYMAP_BIN)
 
-$(KD_KEYMAP_BIN): $(KD_KEYMAP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(KD_KEYMAP_BIN): $(KD_KEYMAP_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -940,7 +936,7 @@ PROC_COMM_BIN := $(BUILD_DIR)/proc_comm
 
 proc_comm: $(PROC_COMM_BIN)
 
-$(PROC_COMM_BIN): $(PROC_COMM_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(PROC_COMM_BIN): $(PROC_COMM_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -958,7 +954,7 @@ SHM_RDONLY_BIN := $(BUILD_DIR)/shm_rdonly
 
 shm_rdonly: $(SHM_RDONLY_BIN)
 
-$(SHM_RDONLY_BIN): $(SHM_RDONLY_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SHM_RDONLY_BIN): $(SHM_RDONLY_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -994,7 +990,7 @@ DYN_LDSO := $(BUILD_DIR)/$(DYN_LDSO_NAME)
 
 dyn_hello: $(DYN_HELLO_STAGE_BIN) $(DYN_HELLO_BIN) $(DYN_HELLO_LIB) $(DYN_LDSO)
 
-$(DYN_HELLO_STAGE_BIN): $(DYN_HELLO_STAGE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(DYN_HELLO_STAGE_BIN): $(DYN_HELLO_STAGE_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1022,7 +1018,7 @@ ELF_INTERP_BIN := $(BUILD_DIR)/elf_interp
 
 elf_interp: $(ELF_INTERP_BIN)
 
-$(ELF_INTERP_BIN): $(ELF_INTERP_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(ELF_INTERP_BIN): $(ELF_INTERP_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1040,7 +1036,7 @@ EXEC_SIGMASK_BIN := $(BUILD_DIR)/exec_sigmask
 
 exec_sigmask: $(EXEC_SIGMASK_BIN)
 
-$(EXEC_SIGMASK_BIN): $(EXEC_SIGMASK_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(EXEC_SIGMASK_BIN): $(EXEC_SIGMASK_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1058,7 +1054,7 @@ GETDENTS_LAYOUT_BIN := $(BUILD_DIR)/getdents_layout
 
 getdents_layout: $(GETDENTS_LAYOUT_BIN)
 
-$(GETDENTS_LAYOUT_BIN): $(GETDENTS_LAYOUT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(GETDENTS_LAYOUT_BIN): $(GETDENTS_LAYOUT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1076,7 +1072,7 @@ NAMEI_SEARCH_BIN := $(BUILD_DIR)/namei_search
 
 namei_search: $(NAMEI_SEARCH_BIN)
 
-$(NAMEI_SEARCH_BIN): $(NAMEI_SEARCH_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(NAMEI_SEARCH_BIN): $(NAMEI_SEARCH_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1094,7 +1090,7 @@ BIGMEM_BIN := $(BUILD_DIR)/bigmem
 
 bigmem: $(BIGMEM_BIN)
 
-$(BIGMEM_BIN): $(BIGMEM_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(BIGMEM_BIN): $(BIGMEM_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1112,7 +1108,7 @@ SCHED_NICE_BIN := $(BUILD_DIR)/sched_nice
 
 sched_nice: $(SCHED_NICE_BIN)
 
-$(SCHED_NICE_BIN): $(SCHED_NICE_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SCHED_NICE_BIN): $(SCHED_NICE_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1130,7 +1126,7 @@ SCHED_IDLE_NAME_BIN := $(BUILD_DIR)/sched_idle_name
 
 sched_idle_name: $(SCHED_IDLE_NAME_BIN)
 
-$(SCHED_IDLE_NAME_BIN): $(SCHED_IDLE_NAME_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SCHED_IDLE_NAME_BIN): $(SCHED_IDLE_NAME_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1165,7 +1161,7 @@ $(USB_BT_BIN): $(USB_BT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@file $@ | grep -qi 'statically linked'
 	@test -x $@
 
-$(SCHED_LAT_BIN): $(SCHED_LAT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(SCHED_LAT_BIN): $(SCHED_LAT_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \
@@ -1183,7 +1179,7 @@ FORK_KILL_STORM_BIN := $(BUILD_DIR)/fork_kill_storm
 
 fork_kill_storm: $(FORK_KILL_STORM_BIN)
 
-$(FORK_KILL_STORM_BIN): $(FORK_KILL_STORM_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
+$(FORK_KILL_STORM_BIN): $(FORK_KILL_STORM_SRC) ir0/ksft.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
 		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
 		exit 1; \

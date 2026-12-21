@@ -11,21 +11,14 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-/* arch/arm64/include/uapi/asm/unistd.h __NR_fcntl */
-#define SYS_fcntl 25
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
-/* Linux fcntl.h: absent from nolibc. Do not redefine musl's copies. */
+/* Linux fcntl.h; older libc headers lack them. */
 #ifndef F_SETPIPE_SZ
 #define F_SETPIPE_SZ 1031
 #endif
@@ -35,21 +28,13 @@
 
 static int open_pipe(int fds[2])
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return pipe2(fds, 0);
-#else
 	return pipe(fds);
-#endif
 }
 
-/* musl fcntl(2) on x86. nolibc syscall() returns -1 and sets errno. */
+/* fcntl(2): -1 and errno on failure. */
 static long fcntl_cmd(int fd, int cmd, long arg)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return syscall(SYS_fcntl, fd, cmd, arg);
-#else
 	return fcntl(fd, cmd, arg);
-#endif
 }
 
 int main(void)

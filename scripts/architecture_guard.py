@@ -3451,7 +3451,7 @@ def check_no_isa_named_headers():
 
 
 # Userspace enters the kernel through libc syscall() or its own stubs
-# (tests/selftests/ir0/nolibc.h, tests/conformance/rt.h, setup/pid1/*).
+# (tests/conformance/rt.h, setup/pid1/*).
 # The kernel, includes/ and host tooling never carry a syscall-trap
 # wrapper: inline asm that issues syscall, sysenter, int $0x80 or svc #0 is
 # rejected outside arch/ and the userspace trees below.
@@ -3514,7 +3514,7 @@ def _syscall_stub_self_test() -> list[str]:
                               '\t/* asm volatile("syscall"); */\n'
                               '\t__asm__ volatile("hlt");\n'
                               '\tsyscall_entry();\n', []),
-        "tests/selftests/ir0/nolibc.h": (
+        "tests/conformance/rt.c": (
             '\t__asm__ volatile("syscall" : "=a"(r) : "a"(n));\n', []),
     }
     failures = []
@@ -3544,7 +3544,7 @@ def check_no_syscall_stubs():
                 errors.append(
                     f"[no-syscall-stubs] {rel}:{lineno}: '{insn}' trap in "
                     "inline asm outside arch/ and userspace; userspace uses "
-                    "libc syscall() or its own nolibc stubs")
+                    "libc syscall() or its own stubs")
     return errors
 
 

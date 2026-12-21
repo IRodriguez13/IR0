@@ -10,9 +10,6 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -20,7 +17,6 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -46,26 +42,15 @@ static void handler_new(int sig)
 
 static long ir0_clone(unsigned long flags)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return syscall(SYS_clone, (long)(flags | SIGCHLD), 0, 0, 0);
-#else
 	return syscall(SYS_clone, flags | SIGCHLD, 0, 0, 0, 0);
-#endif
 }
 
 static int install(void (*handler)(int))
 {
 	struct sigaction sa;
 
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = handler;
-	sa.sa_flags = 0;
-	sa.sa_restorer = 0;
-	sa.sa_mask = 0;
-#else
 	__builtin_memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = handler;
-#endif
 	return sigaction(SIGUSR1, &sa, 0);
 }
 
@@ -81,11 +66,7 @@ static int read_handler(void (**out)(int))
 
 static int reap(int pid, int *status)
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return wait4(pid, status, 0, 0);
-#else
 	return waitpid(pid, status, 0);
-#endif
 }
 
 /*
@@ -203,11 +184,7 @@ static int run_shared(void)
 	void (*got)(int) = 0;
 	void *map;
 
-#ifdef IR0_SELFTEST_NOLIBC
 	map = mmap(0, 16384, 3, 0x22, -1, 0);
-#else
-	map = mmap(0, 16384, 3, 0x22, -1, 0);
-#endif
 	if (map == (void *)-1)
 		return 0;
 	sp = (unsigned long *)((char *)map + 16384);
@@ -251,11 +228,7 @@ static int sighand_without_vm_is_einval(void)
 		(void)reap((int)pid, &status);
 		return 0;
 	}
-#ifdef IR0_SELFTEST_NOLIBC
-	return errno == 22;
-#else
 	return errno == EINVAL;
-#endif
 }
 
 int main(void)

@@ -9,10 +9,6 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SIGALTSTACK_NR 132L
-#else
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -20,7 +16,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #define SIGALTSTACK_NR SYS_sigaltstack
-#endif
 
 #include "ir0/ksft.h"
 
@@ -76,16 +71,9 @@ static int handler_on_alt(void)
 		return 0;
 	}
 
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = on_usr1;
-	sa.sa_flags = SA_ONSTACK;
-	sa.sa_restorer = 0;
-	sa.sa_mask = 0;
-#else
 	__builtin_memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_usr1;
 	sa.sa_flags = SA_ONSTACK;
-#endif
 	if (sigaction(SIGUSR1, &sa, 0) != 0)
 	{
 		ksft_print_num("sigaction_errno", errno);

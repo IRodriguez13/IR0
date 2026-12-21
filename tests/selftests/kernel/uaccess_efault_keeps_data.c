@@ -11,25 +11,18 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#endif
 
 #define RO_PAGE_SIZE 4096UL
 #define MSG_BYTES 4
 
-/* errno(3) EFAULT; nolibc has no <errno.h>. */
-#define LINUX_EFAULT 14
 
 static const char msg[MSG_BYTES] = { 'a', 'b', 'c', 'd' };
 
@@ -56,7 +49,7 @@ static char *readonly_page(void)
 
 static int is_efault(long ret)
 {
-	if (ret == -1 && errno == LINUX_EFAULT)
+	if (ret == -1 && errno == EFAULT)
 		return 1;
 	ksft_print_num("bad_read_ret", ret);
 	ksft_print_num("bad_read_errno", errno);

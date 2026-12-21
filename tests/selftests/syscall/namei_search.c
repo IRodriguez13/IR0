@@ -10,14 +10,10 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -29,19 +25,7 @@
 #endif
 #endif
 
-#ifdef IR0_SELFTEST_NOLIBC
-/* arch/arm64/include/uapi/asm/unistd.h */
-#define SYS_mkdirat 34
-#define SYS_fchmodat 53
-#define SYS_setuid 146
-#ifndef O_CREAT
-#define O_CREAT 0100
-#endif
-#endif
 
-/* errno(3) values. nolibc has no <errno.h>; not the kernel header. */
-#define NAMEI_EACCES 13
-#define NAMEI_ENOENT 2
 
 static int stat_at(const char *path)
 {
@@ -108,10 +92,10 @@ int main(void)
 		ksft_test_result(0, "namei_search");
 		return ksft_exit();
 	}
-	pass = stat_at("/namei_ns/visible") == NAMEI_EACCES &&
-	       stat_at("/namei_ns/missing") == NAMEI_EACCES &&
+	pass = stat_at("/namei_ns/visible") == EACCES &&
+	       stat_at("/namei_ns/missing") == EACCES &&
 	       stat_at("/namei_ok") == 0 &&
-	       stat_at("/namei_missing") == NAMEI_ENOENT;
+	       stat_at("/namei_missing") == ENOENT;
 	ksft_test_result(pass, "namei_search");
 	return ksft_exit();
 }

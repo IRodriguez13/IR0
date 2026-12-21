@@ -11,17 +11,12 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
 #define CLOCK_MONOTONIC_ID 1
 #define PROBE_BYTES 16
@@ -44,8 +39,6 @@
 #error "uaccess_kernel_addr: unsupported ISA"
 #endif
 
-/* errno(3) EFAULT; nolibc has no <errno.h>. */
-#define LINUX_EFAULT 14
 
 struct probe_timespec
 {
@@ -55,7 +48,7 @@ struct probe_timespec
 
 static int failed_with_efault(long ret)
 {
-	if (ret == -1 && errno == LINUX_EFAULT)
+	if (ret == -1 && errno == EFAULT)
 		return 1;
 	ksft_print_num("ret", ret);
 	ksft_print_num("errno", errno);

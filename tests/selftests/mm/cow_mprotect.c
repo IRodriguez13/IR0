@@ -12,20 +12,15 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #ifndef OPEN_EXISTING_PATH
 #define OPEN_EXISTING_PATH "/proc/uptime"
@@ -36,8 +31,6 @@
 #define FILL_BYTE 0x5a
 #define CHILD_WROTE 3
 
-/* errno(3) EFAULT; nolibc has no <errno.h>. */
-#define LINUX_EFAULT 14
 
 static int page_holds(const char *page, char byte)
 {
@@ -69,7 +62,7 @@ static char *cow_page(void)
 		ksft_print_num("mmap_errno", errno);
 		return 0;
 	}
-	/* volatile: keep the fill out of a libc memset (nolibc has none). */
+	/* volatile: the fill writes each byte of the page itself. */
 	fill = p;
 	for (i = 0; i < COW_PAGE_SIZE; i++)
 		fill[i] = FILL_BYTE;
@@ -135,7 +128,7 @@ static void child_read_after_prot_read(char *p)
 	errno = 0;
 	ret = (long)read(fd, p, PROBE_BYTES);
 	close(fd);
-	if (ret != -1 || errno != LINUX_EFAULT)
+	if (ret != -1 || errno != EFAULT)
 	{
 		ksft_print_num("ret", ret);
 		ksft_print_num("errno", errno);

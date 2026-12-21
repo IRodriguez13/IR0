@@ -8,16 +8,10 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SIGUSR2 12
-#define SIG_IGN ((void (*)(int))1)
-#else
 #include <fcntl.h>
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -78,15 +72,8 @@ int main(void)
 	int pass;
 
 	ksft_set_plan(1);
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = SIG_IGN;
-	sa.sa_flags = 0;
-	sa.sa_mask = 0;
-	sa.sa_restorer = 0;
-#else
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = SIG_IGN;
-#endif
 	if (sigaction(SIGUSR1, &sa, 0) != 0)
 	{
 		ksft_test_result(0, "proc_sigact");

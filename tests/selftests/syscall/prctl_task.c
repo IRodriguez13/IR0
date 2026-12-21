@@ -9,23 +9,12 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#if defined(__aarch64__)
-#define SYS_prctl 167
-#define SYS_nanosleep 101
-#else
-#define SYS_prctl 157
-#define SYS_nanosleep 35
-#endif
-#else
 #define _GNU_SOURCE
 #include <signal.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -102,15 +91,8 @@ static int pdeathsig_from_parent(void)
 		{
 			struct sigaction sa;
 
-#ifdef IR0_SELFTEST_NOLIBC
-			sa.sa_handler = on_usr1;
-			sa.sa_flags = 0;
-			sa.sa_restorer = 0;
-			sa.sa_mask = 0;
-#else
 			memset(&sa, 0, sizeof(sa));
 			sa.sa_handler = on_usr1;
-#endif
 			if (sigaction(SIGUSR1, &sa, 0) != 0)
 				_exit(1);
 			if (syscall(SYS_prctl, PR_SET_PDEATHSIG, SIGUSR1,

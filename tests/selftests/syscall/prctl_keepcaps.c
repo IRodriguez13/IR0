@@ -8,17 +8,8 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#if defined(__aarch64__)
-#define SYS_prctl 167
-#else
-#define SYS_prctl 157
-#endif
-#else
 #include <sys/syscall.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 

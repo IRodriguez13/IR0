@@ -8,13 +8,9 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
-#endif
 
 #include <stdint.h>
 
@@ -178,19 +174,8 @@ int main(void)
 		return fail();
 	}
 
-#ifdef IR0_SELFTEST_NOLIBC
-	/* arch/arm64/include/uapi/asm/unistd.h: __NR_unlinkat is 35. */
-	(void)syscall(35, AT_FDCWD, (long)image_path, 0);
-	/*
-	 * asm-generic/fcntl.h: O_WRONLY is 1, O_CREAT is 0100, O_TRUNC is 01000.
-	 * Mode 0755 keeps an execute bit so execve reaches the interpreter.
-	 */
-	fd = (int)syscall(SYS_openat, AT_FDCWD, (long)image_path,
-			  1 | 0100 | 01000, 0755);
-#else
 	(void)unlink(image_path);
 	fd = open(image_path, O_CREAT | O_TRUNC | O_WRONLY, 0755);
-#endif
 	if (fd < 0)
 	{
 		return fail();
@@ -210,15 +195,8 @@ int main(void)
 
 	av[0] = (char *)image_path;
 	av[1] = 0;
-#ifdef IR0_SELFTEST_NOLIBC
-	/* arch/arm64/include/uapi/asm/unistd.h: __NR_execve is 221. */
-	rc = (int)syscall(221, (long)image_path, (long)av, 0);
-	/* Linux errno-base.h: ENOENT is 2. */
-	pass = rc < 0 && errno == 2;
-#else
 	rc = execve(image_path, av, 0);
 	pass = rc < 0 && errno == ENOENT;
-#endif
 	ksft_test_result(pass, "elf_interp");
 	return ksft_exit();
 }

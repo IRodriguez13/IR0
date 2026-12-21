@@ -9,17 +9,12 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
-#endif
 
 /*
  * Byte offset of the resumed instruction pointer inside the ucontext
@@ -52,16 +47,9 @@ int main(void)
 	struct sigaction sa;
 
 	ksft_set_plan(1);
-#ifdef IR0_SELFTEST_NOLIBC
-	sa.sa_handler = (void (*)(int))on_usr1;
-	sa.sa_flags = SA_SIGINFO;
-	sa.sa_restorer = 0;
-	sa.sa_mask = 0;
-#else
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_sigaction = (void (*)(int, siginfo_t *, void *))on_usr1;
 	sa.sa_flags = SA_SIGINFO;
-#endif
 	if (sigaction(SIGUSR1, &sa, 0) != 0)
 	{
 		ksft_test_result(0, "ucontext_sets_ip");

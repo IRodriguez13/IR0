@@ -10,26 +10,19 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
-#endif
 
 #define GROUPS_PAGE_SIZE 4096UL
 #define NR_GROUPS 4
 #define MAPPED_GROUPS 2
 
-/* errno(3) EFAULT; nolibc has no <errno.h>. */
-#define LINUX_EFAULT 14
 
 static const unsigned int initial[NR_GROUPS] = { 100, 101, 102, 103 };
 
@@ -87,7 +80,7 @@ static int setgroups_crossing_unmapped_page_efault(void)
 		((volatile unsigned int *)list)[i] = 200 + i;
 	errno = 0;
 	ret = (long)syscall(SYS_setgroups, NR_GROUPS, (long)list);
-	if (ret != -1 || errno != LINUX_EFAULT)
+	if (ret != -1 || errno != EFAULT)
 	{
 		ksft_print_num("ret", ret);
 		ksft_print_num("errno", errno);

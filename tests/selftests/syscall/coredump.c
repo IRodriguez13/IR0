@@ -9,20 +9,11 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SYS_prlimit64	261
-#define SYS_chdir	49
-#define SYS_unlinkat	35
-#define SYS_lseek	62
-#define SIGQUIT		3
-#else
 #include <signal.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <time.h>
-#endif
 
 #include "ir0/ksft.h"
 

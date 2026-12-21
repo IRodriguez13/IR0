@@ -11,26 +11,19 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
-/* futex(2), errno(3) and clone(2) values; nolibc has no headers. */
+/* futex(2) and clone(2) values of the Linux UAPI. */
 #define LINUX_FUTEX_WAIT 0
 #define LINUX_FUTEX_WAKE 1
-#define LINUX_EAGAIN 11
-#define LINUX_EINTR 4
 #define THREAD_FLAGS 0x10f00UL /* CLONE_VM|FS|FILES|SIGHAND|THREAD */
 #define DELAY_NS 50000000L
 #define THREAD_STACK 16384
@@ -126,7 +119,7 @@ static int wait_value_mismatch_eagain(void)
 
 	g_word = 7;
 	ret = futex(&g_word, LINUX_FUTEX_WAIT, 6);
-	if (ret != -1 || errno != LINUX_EAGAIN)
+	if (ret != -1 || errno != EAGAIN)
 	{
 		ksft_print_num("futex_ret", ret);
 		ksft_print_num("futex_errno", errno);
@@ -203,7 +196,7 @@ static int signal_interrupts_wait(void)
 	err = errno;
 	if (wait4(pid, &status, 0, 0) != pid)
 		return 0;
-	if (ret != -1 || err != LINUX_EINTR || !g_sigusr1_seen)
+	if (ret != -1 || err != EINTR || !g_sigusr1_seen)
 	{
 		ksft_print_num("futex_ret", ret);
 		ksft_print_num("futex_errno", err);

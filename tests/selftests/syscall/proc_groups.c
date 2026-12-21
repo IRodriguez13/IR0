@@ -8,11 +8,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#else
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -61,12 +57,7 @@ int main(void)
 
 	ksft_set_plan(1);
 	gid = 7;
-#ifdef IR0_SELFTEST_NOLIBC
-	/* arch/arm64/include/uapi/asm/unistd.h: __NR_setgroups is 159. */
-	if (syscall(SYS_setgroups, 1, (long)&gid) != 0)
-#else
 	if (setgroups(1, (const gid_t *)&gid) != 0)
-#endif
 	{
 		ksft_test_result(0, "proc_groups");
 		return ksft_exit();

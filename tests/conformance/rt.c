@@ -85,9 +85,8 @@ __asm__(".text\n"
 
 #if defined(__aarch64__)
 /*
- * No libc on arm64: the program brings its own entry and an in-image stack
- * (like tests/selftests/ir0/nolibc.h). x0 keeps the initial sp so argc and
- * argv still reach rt_main.
+ * No libc on arm64: the program brings its own entry and an in-image stack.
+ * x0 keeps the initial sp so argc and argv still reach rt_main.
  */
 unsigned char rt_stack[16384] __attribute__((aligned(16)));
 

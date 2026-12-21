@@ -8,16 +8,11 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-typedef unsigned long long uint64_t;
-#else
 #include <signal.h>
 #include <stdint.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
 #include "ir0/ksft.h"
 
@@ -93,11 +88,7 @@ static int write_full(int fd, const void *buf, int n)
 
 static int open_pipe(int fds[2])
 {
-#ifdef IR0_SELFTEST_NOLIBC
-	return pipe2(fds, 0);
-#else
 	return pipe(fds);
-#endif
 }
 
 /* The child blocks in read. The parent wakes it, then stays runnable or blocks. */
@@ -235,11 +226,7 @@ reap:
 	{
 		int status;
 
-#ifdef IR0_SELFTEST_NOLIBC
-		(void)wait4(child, &status, 0, 0);
-#else
 		(void)waitpid(child, &status, 0);
-#endif
 	}
 done:
 	ksft_test_result(pass, "sched_lat");

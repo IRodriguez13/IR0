@@ -8,13 +8,9 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -23,7 +19,6 @@
 #endif
 #ifndef SYS_swapoff
 #define SYS_swapoff __NR_swapoff
-#endif
 #endif
 
 int main(void)

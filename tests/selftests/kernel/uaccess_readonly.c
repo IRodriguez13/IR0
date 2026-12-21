@@ -12,19 +12,14 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #ifndef OPEN_EXISTING_PATH
 #define OPEN_EXISTING_PATH "/proc/uptime"
@@ -34,8 +29,6 @@
 #define PROBE_BYTES 16
 #define FILL_BYTE 0x5a
 
-/* errno(3) EFAULT; nolibc has no <errno.h>. */
-#define LINUX_EFAULT 14
 
 /* Read-only data of the program image; the two probes use one each. */
 static const char ro_self[64] __attribute__((aligned(64))) =
@@ -78,7 +71,7 @@ static int read_fails_with_efault(void *dst)
 	errno = 0;
 	ret = (long)read(fd, dst, PROBE_BYTES);
 	close(fd);
-	if (ret == -1 && errno == LINUX_EFAULT)
+	if (ret == -1 && errno == EFAULT)
 		return 1;
 	ksft_print_num("ret", ret);
 	ksft_print_num("errno", errno);
@@ -100,7 +93,7 @@ static int read_into_prot_read_mapping(void)
 		ksft_print_num("mmap_errno", errno);
 		return 0;
 	}
-	/* volatile: keep the fills out of a libc memset (nolibc has none). */
+	/* volatile: the fills write each byte themselves. */
 	fill = p;
 	for (i = 0; i < RO_PAGE_SIZE; i++)
 		fill[i] = FILL_BYTE;

@@ -12,22 +12,15 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#endif
 
 #include "ir0/ksft.h"
 
-#ifndef IR0_SELFTEST_NOLIBC
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#endif
 
-/* errno(3) EINTR; nolibc has no <errno.h>. */
-#define LINUX_EINTR 4
 #define CHILD_DELAY_NS 50000000L
 #define SLEEP_NS 20000000L
 #define CHILD_EXIT_CODE 5
@@ -168,7 +161,7 @@ static int signal_interrupts_read(void)
 	err = errno;
 	close(fds[0]);
 	close(fds[1]);
-	if (n != -1 || err != LINUX_EINTR || !g_sigusr1_seen)
+	if (n != -1 || err != EINTR || !g_sigusr1_seen)
 	{
 		ksft_print_num("read_ret", (long)n);
 		ksft_print_num("read_errno", err);

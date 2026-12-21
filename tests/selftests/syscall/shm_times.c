@@ -8,14 +8,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#ifdef IR0_SELFTEST_NOLIBC
-#include "ir0/nolibc.h"
-#define SYS_shmget 194
-#define SYS_shmctl 195
-#define SYS_shmat 196
-#else
 #include <sys/syscall.h>
-#endif
 
 #include "ir0/ksft.h"
 #include "ir0/shmid.h"
