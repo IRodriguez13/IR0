@@ -90,7 +90,8 @@ class Serial:
 
 
 def qemu_argv(args: argparse.Namespace, disk: Path, sock: Path) -> list[str]:
-    serial = ["-chardev", f"socket,id=ser0,path={sock},server=on,wait=off",
+    # Not before the reader is there: what the guest prints until then is lost.
+    serial = ["-chardev", f"socket,id=ser0,path={sock},server=on,wait=on",
               "-serial", "chardev:ser0"]
     if args.arch == "x86_64":
         return ["qemu-system-x86_64", "-cdrom", str(args.iso),
