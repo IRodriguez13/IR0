@@ -30,6 +30,7 @@ static int64_t usb_pread(struct file *f, void *buf, size_t count, uint64_t pos)
 static const struct file_operations usb_fops = {
 	.type = FILE_DEVFS,
 	.name = "usbfs",
+	.read = file_pos_read,
 	.pread = usb_pread,
 };
 
