@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(ir0_usb)");
+    println!("cargo::rustc-check-cfg=cfg(ir0_bluetooth)");
     let root = PathBuf::from(env::var("IR0_ROOT").expect("IR0_ROOT"));
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
     let helper = root.join("rust/bindings/bindings_helper.h");

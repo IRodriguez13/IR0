@@ -103,13 +103,13 @@ fn add(info: partition_info_t) -> bool {
     if count as usize >= MAX_TOTAL || info.disk_id as usize >= MAX_DISKS {
         return false;
     }
-    PARTITION_COUNT_SET(count);
+    partition_count_set(count);
     PARTITIONS.get_mut()[count as usize] = info;
     COUNTS_PER_DISK.get_mut()[info.disk_id as usize] += 1;
     true
 }
 
-fn PARTITION_COUNT_SET(count: u32) {
+fn partition_count_set(count: u32) {
     *PARTITION_COUNT.get_mut() = count + 1;
 }
 
