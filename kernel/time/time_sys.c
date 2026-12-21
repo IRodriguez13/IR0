@@ -257,7 +257,9 @@ static int cpu_clock_ns(int clock_id, uint64_t *ns)
 	return ret;
 }
 
-/* CPU time of the thread group and of its reaped children, in ticks. */
+/*
+ * What the thread group used, and its reaped children; times in ticks.
+ */
 struct group_cputime
 {
 	uint64_t utime;
@@ -266,6 +268,10 @@ struct group_cputime
 	uint64_t cstime;
 	uint64_t nvcsw;
 	uint64_t nivcsw;
+	uint64_t min_flt;
+	uint64_t maj_flt;
+	uint64_t cmin_flt;
+	uint64_t cmaj_flt;
 };
 
 static void group_cputime(const process_t *self, struct group_cputime *t)
@@ -285,6 +291,10 @@ static void group_cputime(const process_t *self, struct group_cputime *t)
 		t->cstime += p->cstime;
 		t->nvcsw += p->nvcsw;
 		t->nivcsw += p->nivcsw;
+		t->min_flt += p->min_flt;
+		t->maj_flt += p->maj_flt;
+		t->cmin_flt += p->cmin_flt;
+		t->cmaj_flt += p->cmaj_flt;
 	}
 	process_registry_unlock(flags);
 }
@@ -319,7 +329,7 @@ static void ticks_to_timeval(uint64_t ticks, struct __kernel_old_timeval *tv)
 }
 
 /*
- * getrusage(2): CPU times and context switches. The memory, fault and
+ * getrusage(2): CPU times, faults and context switches. The memory and
  * block I/O fields are not tracked and read 0.
  */
 int64_t sys_getrusage(int who, struct rusage *ru)
@@ -338,16 +348,22 @@ int64_t sys_getrusage(int who, struct rusage *ru)
 		ticks_to_timeval(t.stime, &kr.ru_stime);
 		kr.ru_nvcsw = (long)t.nvcsw;
 		kr.ru_nivcsw = (long)t.nivcsw;
+		kr.ru_minflt = (long)t.min_flt;
+		kr.ru_majflt = (long)t.maj_flt;
 		break;
 	case RUSAGE_THREAD:
 		ticks_to_timeval(process_get_current()->utime, &kr.ru_utime);
 		ticks_to_timeval(process_get_current()->stime, &kr.ru_stime);
 		kr.ru_nvcsw = (long)process_get_current()->nvcsw;
 		kr.ru_nivcsw = (long)process_get_current()->nivcsw;
+		kr.ru_minflt = (long)process_get_current()->min_flt;
+		kr.ru_majflt = (long)process_get_current()->maj_flt;
 		break;
 	case RUSAGE_CHILDREN:
 		ticks_to_timeval(t.cutime, &kr.ru_utime);
 		ticks_to_timeval(t.cstime, &kr.ru_stime);
+		kr.ru_minflt = (long)t.cmin_flt;
+		kr.ru_majflt = (long)t.cmaj_flt;
 		break;
 	default:
 		return -EINVAL;

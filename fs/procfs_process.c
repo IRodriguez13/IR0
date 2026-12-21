@@ -38,6 +38,12 @@ typedef struct proc_fs_snap
 	int kernel_thread;
 	uint64_t rsslim;
 	int threads;
+	/* Of the whole group; the plain ones are of the one task. */
+	uint64_t group_utime;
+	uint64_t group_stime;
+	uint64_t group_min_flt;
+	uint64_t group_maj_flt;
+	uint64_t cpus_allowed;
 	int no_new_privs;
 	/* CapInh, CapPrm, CapEff, CapBnd, CapAmb. */
 	uint64_t caps[5];
@@ -55,7 +61,12 @@ typedef struct proc_fs_snap
 	uint64_t cstime;
 	uint64_t nvcsw;
 	uint64_t nivcsw;
+	uint64_t min_flt;
+	uint64_t maj_flt;
+	uint64_t cmin_flt;
+	uint64_t cmaj_flt;
 	int state;
+	int stopped;
 	uid_t uid;
 	gid_t gid;
 	uint32_t euid;
@@ -121,7 +132,13 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->cstime = proc->cstime;
 	snap->nvcsw = proc->nvcsw;
 	snap->nivcsw = proc->nivcsw;
+	snap->min_flt = proc->min_flt;
+	snap->maj_flt = proc->maj_flt;
+	snap->cmin_flt = proc->cmin_flt;
+	snap->cmaj_flt = proc->cmaj_flt;
+	snap->cpus_allowed = proc->cpu_affinity;
 	snap->state = (int)proc->state;
+	snap->stopped = proc->jobctl_stopped;
 	snap->no_new_privs = (int)proc->no_new_privs;
 	snap->caps[0] = proc->cap_inheritable;
 	snap->caps[1] = proc->cap_permitted;
@@ -157,8 +174,14 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 
 		for (scan = process_list; scan; scan = scan->next)
 		{
-			if (scan->tgid == proc->tgid && process_is_alive(scan))
+			if (scan->tgid != proc->tgid)
+				continue;
+			if (process_is_alive(scan))
 				snap->threads++;
+			snap->group_utime += scan->utime;
+			snap->group_stime += scan->stime;
+			snap->group_min_flt += scan->min_flt;
+			snap->group_maj_flt += scan->maj_flt;
 		}
 	}
 	if (snap->threads == 0)
@@ -226,92 +249,39 @@ static void proc_fs_snap_release(proc_fs_snap_t *snap)
 	snap->mm = NULL;
 }
 
+/* The state in stat and status (Linux task_state_array). */
+static const char *proc_state(int state, int stopped)
+{
+	if (state == PROCESS_ZOMBIE)
+		return "Z (zombie)";
+	if (stopped)
+		return "T (stopped)";
+	return state == PROCESS_BLOCKED ? "S (sleeping)" : "R (running)";
+}
+
 /*
  * /proc/ps: one line header then one line per process, tab-separated.
  * Header: PID\tPPID\tS\tUID\tCMD
- * State: R=runnable/running, S=sleeping(blocked), Z=zombie (§8).
+ * The states are those of stat.
  */
 int proc_ps_read(char *buf, size_t count)
 {
-	typedef struct
-	{
-		pid_t pid;
-		pid_t ppid;
-		uid_t uid;
-		char comm[16];
-		int state;
-	} proc_ps_row_t;
-
-	proc_ps_row_t rows[64];
-	int row_count = 0;
 	process_t *p;
 	uint64_t irqf;
 	size_t off = 0;
-	int n;
-	int i;
 
 	if (!buf || count == 0)
 		return -1;
-	memset(buf, 0, count);
 
-	n = snprintf(buf, count, "PID\tPPID\tS\tUID\tCMD\n");
-	if (n < 0)
-		return -1;
-	if (n >= (int)count)
-	{
-		buf[count - 1] = '\0';
-		return (int)(count - 1);
-	}
-	off += (size_t)n;
-
+	(void)proc_append(buf, count, &off, "PID\tPPID\tS\tUID\tCMD\n");
 	irqf = process_registry_lock();
-	for (p = process_list; p && row_count < (int)(sizeof(rows) / sizeof(rows[0]));
-	     p = p->next)
-	{
-		rows[row_count].pid = p->task.pid;
-		rows[row_count].ppid = p->ppid;
-		rows[row_count].uid = p->uid;
-		rows[row_count].state = (int)p->state;
-		strncpy(rows[row_count].comm, p->comm, sizeof(rows[row_count].comm) - 1);
-		rows[row_count].comm[sizeof(rows[row_count].comm) - 1] = '\0';
-		row_count++;
-	}
+	for (p = process_list; p; p = p->next)
+		(void)proc_append(buf, count, &off, "%d\t%d\t%c\t%u\t%s\n",
+				  (int)p->task.pid, (int)p->ppid,
+				  proc_state((int)p->state, p->jobctl_stopped)[0],
+				  (unsigned)p->uid,
+				  p->comm[0] ? p->comm : "(none)");
 	process_registry_unlock(irqf);
-
-	for (i = 0; i < row_count && off < count - 1; i++)
-	{
-		const char *state_str = "?";
-		const char *name = rows[i].comm[0] ? rows[i].comm : "(none)";
-
-		if (rows[i].state == PROCESS_ZOMBIE)
-			state_str = "Z";
-		else
-		{
-			switch (rows[i].state)
-			{
-			case PROCESS_READY:   state_str = "R"; break;
-			case PROCESS_RUNNING: state_str = "R"; break;
-			case PROCESS_BLOCKED: state_str = "S"; break;
-			default:              state_str = "?"; break;
-			}
-		}
-
-		n = snprintf(buf + off, count - off,
-			     "%d\t%d\t%s\t%u\t%s\n",
-			     (int)rows[i].pid, (int)rows[i].ppid, state_str,
-			     (unsigned)rows[i].uid, name);
-		if (n < 0)
-			break;
-		if (n >= (int)(count - off))
-		{
-			off = count;
-			break;
-		}
-		off += (size_t)n;
-	}
-
-	if (off < count)
-		buf[off] = '\0';
 	return (int)off;
 }
 
@@ -321,37 +291,56 @@ int proc_ps_read(char *buf, size_t count)
  * listing, modes and handlers all come from here.
  */
 static const struct proc_pid_entry proc_pid_entries[] = {
-	{ .name = "status", .kind = "status", .type = DT_REG, .mode = 0444,
+	{ .name = "status", .kind = "status", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444,
 	  .read = proc_status_read },
-	{ .name = "comm", .kind = "comm", .type = DT_REG, .mode = 0444,
+	{ .name = "comm", .kind = "comm", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444,
 	  .read = proc_comm_read },
-	{ .name = "cmdline", .kind = "cmdline", .type = DT_REG, .mode = 0444,
+	{ .name = "cmdline", .kind = "cmdline", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444,
 	  .read = proc_cmdline_read },
-	{ .name = "stat", .kind = "stat", .type = DT_REG, .mode = 0444,
+	{ .name = "stat", .kind = "stat", .in = PROC_IN_PID,
+	  .type = DT_REG, .mode = 0444,
 	  .read = proc_pid_stat_read },
-	{ .name = "maps", .kind = "maps", .type = DT_REG, .mode = 0444,
+	{ .name = "stat", .kind = "task_stat", .in = PROC_IN_TASK,
+	  .type = DT_REG, .mode = 0444, .read = proc_task_stat_read },
+	{ .name = "maps", .kind = "maps", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444,
 	  .ptrace_read = 1, .read = proc_pid_maps_read },
-	{ .name = "statm", .kind = "statm", .type = DT_REG, .mode = 0444,
+	{ .name = "statm", .kind = "statm", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444,
 	  .read = proc_pid_statm_read },
-	{ .name = "oom_score_adj", .kind = "oom_score_adj", .type = DT_REG,
-	  .mode = 0644, .read = proc_pid_oom_score_adj_read,
+	{ .name = "limits", .kind = "limits", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444, .read = proc_pid_limits_read },
+	{ .name = "mountinfo", .kind = "mountinfo", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444, .read = proc_pid_mountinfo_read },
+	{ .name = "mounts", .kind = "mounts", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444, .read = proc_pid_mounts_read },
+	{ .name = "oom_score_adj", .kind = "oom_score_adj", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0644, .read = proc_pid_oom_score_adj_read,
 	  .write = proc_pid_oom_score_adj_write },
-	{ .name = "oom_score", .kind = "oom_score", .type = DT_REG,
-	  .mode = 0444, .read = proc_pid_oom_score_read },
-	{ .name = "timerslack_ns", .kind = "timerslack_ns", .type = DT_REG,
-	  .mode = 0644, .read = proc_pid_timerslack_read,
+	{ .name = "oom_score", .kind = "oom_score", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444, .read = proc_pid_oom_score_read },
+	{ .name = "timerslack_ns", .kind = "timerslack_ns", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0644, .read = proc_pid_timerslack_read,
 	  .write = proc_pid_timerslack_write },
-	{ .name = "environ", .kind = "environ", .type = DT_REG, .mode = 0400,
+	{ .name = "environ", .kind = "environ", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0400,
 	  .ptrace_read = 1, .read = proc_pid_environ_read },
-	{ .name = "fd", .kind = "fd_dir", .type = DT_DIR, .mode = 0555,
+	{ .name = "fd", .kind = "fd_dir", .in = PROC_IN_BOTH,
+	  .type = DT_DIR, .mode = 0555,
 	  .ptrace_read = 1 },
-	{ .name = "task", .kind = "task_dir", .type = DT_DIR, .mode = 0555,
-	  .leader_only = 1 },
-	{ .name = "exe", .kind = "exe_link", .type = DT_LNK, .mode = 0777,
+	{ .name = "task", .kind = "task_dir", .in = PROC_IN_PID,
+	  .type = DT_DIR, .mode = 0555 },
+	{ .name = "exe", .kind = "exe_link", .in = PROC_IN_BOTH,
+	  .type = DT_LNK, .mode = 0777,
 	  .ptrace_read = 1 },
-	{ .name = "cwd", .kind = "cwd_link", .type = DT_LNK, .mode = 0777,
+	{ .name = "cwd", .kind = "cwd_link", .in = PROC_IN_BOTH,
+	  .type = DT_LNK, .mode = 0777,
 	  .ptrace_read = 1 },
-	{ .name = "root", .kind = "root_link", .type = DT_LNK, .mode = 0777,
+	{ .name = "root", .kind = "root_link", .in = PROC_IN_BOTH,
+	  .type = DT_LNK, .mode = 0777,
 	  .ptrace_read = 1 },
 };
 
@@ -439,7 +428,8 @@ static const char *proc_parse_pid_rest(const char *rest, pid_t *pid_out,
 	for (i = 0; i < PROC_PID_ENTRIES; i++)
 	{
 		if (strcmp(rest, proc_pid_entries[i].name) == 0 &&
-		    !(in_task && proc_pid_entries[i].leader_only))
+		    (proc_pid_entries[i].in &
+		     (in_task ? PROC_IN_TASK : PROC_IN_PID)))
 			return proc_pid_entries[i].kind;
 	}
 	if (strncmp(rest, "fd/", 3) == 0 && proc_is_number(rest + 3, strlen(rest + 3)))
@@ -584,7 +574,20 @@ struct proc_mem_kb
 	uint64_t data;
 	uint64_t stk;
 	uint64_t pte;
+	uint64_t text; /* code of the program */
+	uint64_t lib;  /* code of anything else */
 };
+
+/* @r maps the program itself. */
+static int proc_vma_is_exe(const proc_fs_snap_t *snap,
+			   const struct mmap_region *r)
+{
+	const struct vfs_file *a = r->file ? file_vfs(r->file) : NULL;
+	const struct vfs_file *b = snap->mm && snap->mm->exe_file ?
+					   file_vfs(snap->mm->exe_file) : NULL;
+
+	return a && b && a->inode && a->inode == b->inode;
+}
 
 static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 {
@@ -599,6 +602,9 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 		uint64_t pages = 0;
 
 		m->size += (uint64_t)r->length;
+		if ((r->prot & PROT_EXEC) && !(r->prot & PROT_WRITE))
+			*(proc_vma_is_exe(snap, r) ? &m->text : &m->lib) +=
+				(uint64_t)r->length;
 		if (!(r->flags & MAP_SHARED) && (r->prot & PROT_WRITE) &&
 		    (uint64_t)(uintptr_t)r->addr != snap->stack_start)
 			m->data += (uint64_t)r->length;
@@ -618,6 +624,8 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 		mm_count_user_pages(snap->mm, &resident, &tables);
 	m->size /= 1024ULL;
 	m->data /= 1024ULL;
+	m->text /= 1024ULL;
+	m->lib /= 1024ULL;
 	m->stk = snap->stack_size / 1024ULL;
 	m->rss = resident * kb;
 	m->pte = tables * kb;
@@ -627,8 +635,6 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 int proc_status_read(char *buf, size_t count, pid_t pid)
 {
 	proc_fs_snap_t snap;
-	const char *state_str = "?";
-	const char *state_paren = "unknown";
 	struct proc_mem_kb mem;
 	uint64_t anon_kb;
 	char groups_line[sizeof("Groups:\t") + IR0_NGROUPS_MAX * 11 + 1];
@@ -642,23 +648,6 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 
 	if (proc_fs_snap_acquire(pid, &snap) != 0)
 		return -ENOENT;
-
-	switch (snap.state)
-	{
-		case PROCESS_READY:
-		case PROCESS_RUNNING:
-			state_str = "R";
-			state_paren = "running";
-			break;
-		case PROCESS_BLOCKED:
-			state_str = "S";
-			state_paren = "sleeping";
-			break;
-		case PROCESS_ZOMBIE:
-			state_str = "Z";
-			state_paren = "zombie";
-			break;
-	}
 
 	proc_mem_kb(&snap, &mem);
 	anon_kb = mem.rss - mem.rss_file - mem.rss_shmem;
@@ -703,7 +692,7 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 	len = snprintf(buf, count,
 		       "Name:\t%s\n"
 		       "Umask:\t%04o\n"
-		       "State:\t%s (%s)\n"
+		       "State:\t%s\n"
 		       "Tgid:\t%d\n"
 		       "Pid:\t%d\n"
 		       "PPid:\t%d\n"
@@ -719,6 +708,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       "RssShmem:\t%8llu kB\n"
 		       "VmData:\t%8llu kB\n"
 		       "VmStk:\t%8llu kB\n"
+		       "VmExe:\t%8llu kB\n"
+		       "VmLib:\t%8llu kB\n"
 		       "VmPTE:\t%8llu kB\n"
 		       "Threads:\t%d\n"
 		       "SigPnd:\t%016llx\n"
@@ -731,11 +722,12 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       "CapBnd:\t%016llx\n"
 		       "CapAmb:\t%016llx\n"
 		       "NoNewPrivs:\t%d\n"
+		       "Cpus_allowed:\t%llx\n"
 		       "voluntary_ctxt_switches:\t%llu\n"
 		       "nonvoluntary_ctxt_switches:\t%llu\n",
 		       snap.comm[0] ? snap.comm : "(none)",
 		       snap.umask,
-		       state_str, state_paren,
+		       proc_state(snap.state, snap.stopped),
 		       (int)snap.tgid,
 		       (int)snap.pid, (int)snap.ppid,
 		       (int)snap.uid, (int)snap.euid, (int)snap.suid,
@@ -751,6 +743,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       (unsigned long long)mem.rss_shmem,
 		       (unsigned long long)mem.data,
 		       (unsigned long long)mem.stk,
+		       (unsigned long long)mem.text,
+		       (unsigned long long)mem.lib,
 		       (unsigned long long)mem.pte,
 		       snap.threads,
 		       (unsigned long long)snap.sig_pending,
@@ -763,6 +757,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       (unsigned long long)snap.caps[3],
 		       (unsigned long long)snap.caps[4],
 		       snap.no_new_privs,
+		       (unsigned long long)(snap.cpus_allowed &
+					    cpu_online_mask()),
 		       (unsigned long long)snap.nvcsw,
 		       (unsigned long long)snap.nivcsw);
 	proc_fs_snap_release(&snap);
@@ -823,10 +819,10 @@ int proc_comm_read(char *buf, size_t count, pid_t pid)
  * inspect. Fields 7 and 8 are the session's terminal and its foreground
  * process group.
  */
-int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
+/* stat of the task, or with the usage of its whole group (Linux do_task_stat()). */
+static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 {
 	proc_fs_snap_t snap;
-	const char *state_str = "?";
 	uint32_t tty_nr;
 	int32_t tpgid;
 	uint64_t vsize = 0;
@@ -840,14 +836,6 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 	if (proc_fs_snap_acquire(pid, &snap) != 0)
 		return -ENOENT;
 
-	switch (snap.state)
-	{
-		case PROCESS_READY:   state_str = "R"; break;
-		case PROCESS_RUNNING: state_str = "R"; break;
-		case PROCESS_BLOCKED: state_str = "S"; break;
-		case PROCESS_ZOMBIE:  state_str = "Z"; break;
-	}
-
 	tty_session_info(snap.sid, &tty_nr, &tpgid);
 	{
 		const struct mmap_region *r;
@@ -860,8 +848,9 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 		rss = mm_count_resident_user_pages(snap.mm);
 
 	len = snprintf(buf, count,
-		       "%d (%s) %s %d %d %d %d %d "            /*  1-8  */
-		       "%u 0 0 0 0 %llu %llu %llu %llu %d %d %d " /*  9-20 */
+		       "%d (%s) %c %d %d %d %d %d "            /*  1-8  */
+		       "%u %llu %llu %llu %llu "                /*  9-13 */
+		       "%llu %llu %llu %llu %d %d %d "          /* 14-20 */
 		       "0 %llu %llu %llu %llu "                 /* 21-25 */
 		       "0 0 0 0 0 "                             /* 26-30 */
 		       "%llu %llu %llu %llu "                   /* 31-34 */
@@ -869,15 +858,23 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 		       "0 0 %llu 0 0 0 0 0\n",                  /* 45-52 */
 		       (int)snap.pid,
 		       snap.comm[0] ? snap.comm : "none",
-		       state_str,
+		       proc_state(snap.state, snap.stopped)[0],
 		       (int)snap.ppid,
 		       (int)snap.pgid,
 		       (int)snap.sid,
 		       (int)tty_nr,
 		       (int)tpgid,
 		       snap.kernel_thread ? IR0_PF_KTHREAD : 0u,
-		       (unsigned long long)jiffies_to_clock_t(snap.utime),
-		       (unsigned long long)jiffies_to_clock_t(snap.stime),
+		       (unsigned long long)(whole ? snap.group_min_flt :
+						    snap.min_flt),
+		       (unsigned long long)snap.cmin_flt,
+		       (unsigned long long)(whole ? snap.group_maj_flt :
+						    snap.maj_flt),
+		       (unsigned long long)snap.cmaj_flt,
+		       (unsigned long long)jiffies_to_clock_t(
+			       whole ? snap.group_utime : snap.utime),
+		       (unsigned long long)jiffies_to_clock_t(
+			       whole ? snap.group_stime : snap.stime),
 		       (unsigned long long)jiffies_to_clock_t(snap.cutime),
 		       (unsigned long long)jiffies_to_clock_t(snap.cstime),
 		       20 + snap.nice,                 /* 18: priority */
@@ -905,6 +902,73 @@ int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
 	}
 	buf[len] = '\0';
 	return len;
+}
+
+int proc_pid_stat_read(char *buf, size_t count, pid_t pid)
+{
+	return proc_do_task_stat(buf, count, pid, 1);
+}
+
+int proc_task_stat_read(char *buf, size_t count, pid_t pid)
+{
+	return proc_do_task_stat(buf, count, pid, 0);
+}
+
+/* /proc/[pid]/limits: getrlimit(2) of the task (Linux proc_pid_limits()). */
+int proc_pid_limits_read(char *buf, size_t count, pid_t pid)
+{
+	static const struct
+	{
+		const char *name;
+		const char *unit;
+	} names[IR0_RLIM_NLIMITS] = {
+		{ "Max cpu time", "seconds" },
+		{ "Max file size", "bytes" },
+		{ "Max data size", "bytes" },
+		{ "Max stack size", "bytes" },
+		{ "Max core file size", "bytes" },
+		{ "Max resident set", "bytes" },
+		{ "Max processes", "processes" },
+		{ "Max open files", "files" },
+		{ "Max locked memory", "bytes" },
+		{ "Max address space", "bytes" },
+		{ "Max file locks", "locks" },
+		{ "Max pending signals", "signals" },
+		{ "Max msgqueue size", "bytes" },
+		{ "Max nice priority", "" },
+		{ "Max realtime priority", "" },
+		{ "Max realtime timeout", "us" },
+	};
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	size_t off = 0;
+	int i;
+
+	if (!proc)
+		return -ENOENT;
+	(void)proc_append(buf, count, &off, "%-25s %-20s %-20s %-10s\n",
+			  "Limit", "Soft Limit", "Hard Limit", "Units");
+	for (i = 0; i < IR0_RLIM_NLIMITS; i++)
+	{
+		uint64_t v[2] = { proc->rlimits[i].rlim_cur,
+				  proc->rlimits[i].rlim_max };
+		char text[2][24];
+		int j;
+
+		for (j = 0; j < 2; j++)
+		{
+			if (v[j] == (uint64_t)-1)
+				strncpy(text[j], "unlimited", sizeof(text[j]));
+			else
+				snprintf(text[j], sizeof(text[j]), "%llu",
+					 (unsigned long long)v[j]);
+		}
+		(void)proc_append(buf, count, &off, "%-25s %-20s %-20s ",
+				  names[i].name, text[0], text[1]);
+		(void)proc_append(buf, count, &off,
+				  names[i].unit[0] ? "%-10s\n" : "%s\n",
+				  names[i].unit);
+	}
+	return (int)off;
 }
 
 /* What memory without a file is for (Linux arch_vma_name(), vma_is_*()). */
@@ -971,49 +1035,28 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
 }
 
 /*
- * /proc/[pid]/statm — Linux proc(5): size resident shared text lib data dt
- * (units are pages). IR0 reports real total virtual size and resident pages
- * from mm_struct; shared/text/lib/data/dt are 0 (no per-segment accounting).
+ * /proc/[pid]/statm: size resident shared text lib data dt, in pages. lib and
+ * dt are 0 since Linux 2.6; data is the writable private memory and the stack.
  */
 int proc_pid_statm_read(char *buf, size_t count, pid_t pid)
 {
+	const uint64_t page_kb = (uint64_t)IR0_MM_PAGE_SIZE / BYTES_PER_KB;
+	struct proc_mem_kb mem;
 	proc_fs_snap_t snap;
-	uint64_t vsize = 0;
-	uint64_t size_pages;
-	uint64_t rss = 0;
-	int len;
-
-	if (!buf || count == 0)
-		return -1;
-	memset(buf, 0, count);
+	size_t off = 0;
 
 	if (proc_fs_snap_acquire(pid, &snap) != 0)
 		return -ENOENT;
-
-	{
-		const struct mmap_region *r;
-
-		for (r = snap.mmap_list; r; r = r->next)
-			vsize += (uint64_t)r->length;
-	}
-	if (snap.mm)
-		rss = mm_count_resident_user_pages(snap.mm);
-
-	size_pages = vsize / (uint64_t)IR0_MM_PAGE_SIZE;
-
-	len = snprintf(buf, count, "%llu %llu 0 0 0 0 0\n",
-		       (unsigned long long)size_pages,
-		       (unsigned long long)rss);
+	proc_mem_kb(&snap, &mem);
 	proc_fs_snap_release(&snap);
-	if (len < 0)
-		return -1;
-	if (len >= (int)count)
-	{
-		buf[count - 1] = '\0';
-		return (int)(count - 1);
-	}
-	buf[len] = '\0';
-	return len;
+	(void)proc_append(buf, count, &off, "%llu %llu %llu %llu 0 %llu 0\n",
+			  (unsigned long long)(mem.size / page_kb),
+			  (unsigned long long)(mem.rss / page_kb),
+			  (unsigned long long)((mem.rss_file + mem.rss_shmem) /
+					       page_kb),
+			  (unsigned long long)(mem.text / page_kb),
+			  (unsigned long long)((mem.data + mem.stk) / page_kb));
+	return (int)off;
 }
 
 /*

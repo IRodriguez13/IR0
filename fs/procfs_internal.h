@@ -60,6 +60,11 @@
 struct process *proc_get_task(pid_t pid);
 const char *proc_parse_path(const char *path, pid_t *pid_out);
 
+/* The directories a proc_pid_entry is in. */
+#define PROC_IN_PID  1 /* /proc/<pid>: the process */
+#define PROC_IN_TASK 2 /* /proc/<pid>/task/<tid>: the thread */
+#define PROC_IN_BOTH (PROC_IN_PID | PROC_IN_TASK)
+
 /* A file, link or directory of /proc/<pid>. */
 struct proc_pid_entry
 {
@@ -68,7 +73,7 @@ struct proc_pid_entry
 	uint8_t type;     /* DT_* */
 	uint16_t mode;    /* permission bits */
 	uint8_t ptrace_read; /* only for its owner and root */
-	uint8_t leader_only; /* not in task/<tid> */
+	uint8_t in;          /* PROC_IN_* */
 	int (*read)(char *buf, size_t count, pid_t pid);
 	int (*write)(pid_t pid, const char *buf, size_t count);
 };
@@ -86,6 +91,10 @@ int proc_status_read(char *buf, size_t count, pid_t pid);
 int proc_comm_read(char *buf, size_t count, pid_t pid);
 int proc_cmdline_read(char *buf, size_t count, pid_t pid);
 int proc_pid_stat_read(char *buf, size_t count, pid_t pid);
+int proc_task_stat_read(char *buf, size_t count, pid_t pid);
+int proc_pid_limits_read(char *buf, size_t count, pid_t pid);
+int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid);
+int proc_pid_mounts_read(char *buf, size_t count, pid_t pid);
 int proc_pid_maps_read(char *buf, size_t count, pid_t pid);
 int proc_pid_statm_read(char *buf, size_t count, pid_t pid);
 int proc_pid_oom_score_adj_read(char *buf, size_t count, pid_t pid);
@@ -109,6 +118,13 @@ int proc_sys_kernel_ostype_read(char *buf, size_t count);
 int proc_sys_kernel_pid_max_read(char *buf, size_t count);
 int proc_sys_kernel_pid_max_write(const char *buf, size_t count);
 int proc_sys_kernel_tainted_read(char *buf, size_t count);
+int proc_sys_kernel_hostname_read(char *buf, size_t count);
+int proc_sys_kernel_cap_last_cap_read(char *buf, size_t count);
+int proc_sys_kernel_ngroups_max_read(char *buf, size_t count);
+int proc_sys_kernel_threads_max_read(char *buf, size_t count);
+int proc_sys_kernel_random_boot_id_read(char *buf, size_t count);
+int proc_sys_kernel_random_uuid_read(char *buf, size_t count);
+int proc_sys_fs_nr_open_read(char *buf, size_t count);
 int proc_sys_fs_pipe_max_size_read(char *buf, size_t count);
 int proc_sys_fs_pipe_max_size_write(const char *buf, size_t count);
 int proc_sys_fs_pipe_user_pages_soft_read(char *buf, size_t count);

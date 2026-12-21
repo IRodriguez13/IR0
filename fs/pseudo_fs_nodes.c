@@ -294,6 +294,20 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_kernel_core_pattern);
     pseudo_fs_register("/proc", "sys/kernel/tainted", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_tainted_read);
+    pseudo_fs_register("/proc", "sys/kernel/hostname", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_hostname_read);
+    pseudo_fs_register("/proc", "sys/kernel/cap_last_cap", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_cap_last_cap_read);
+    pseudo_fs_register("/proc", "sys/kernel/ngroups_max", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_ngroups_max_read);
+    pseudo_fs_register("/proc", "sys/kernel/threads-max", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_threads_max_read);
+    pseudo_fs_register("/proc", "sys/kernel/random/boot_id", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_random_boot_id_read);
+    pseudo_fs_register("/proc", "sys/kernel/random/uuid", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_kernel_random_uuid_read);
+    pseudo_fs_register("/proc", "sys/fs/nr_open", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_sys_fs_nr_open_read);
     pseudo_fs_register("/proc", "sys/fs/pipe-max-size", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_pipe[0]);
     pseudo_fs_register("/proc", "sys/fs/pipe-user-pages-soft", &proc_sysctl_ops,

@@ -11,6 +11,11 @@
 #include "procfs_internal.h"
 #include "vfs_internal.h"
 #include <ir0/buffer.h>
+#include <ir0/capability.h>
+#include <ir0/inode.h>
+#include <ir0/mutex.h>
+#include <ir0/random.h>
+#include <ir0/sysfs.h>
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
 #include <ir0/irq.h>
@@ -622,22 +627,123 @@ int proc_partitions_read(char *buf, size_t count)
     return (int)off;
 }
 
-/* /proc/mounts: one line per VFS mount — device path fstype ro|rw 0 0 */
+/* A name that may hold what separates the fields: that is \ooo (Linux mangle()). */
+static void proc_append_name(char *buf, size_t count, size_t *off,
+			     const char *name)
+{
+	for (; *name; name++)
+	{
+		int apart = *name == ' ' || *name == '\t' || *name == '\n' ||
+			    *name == '\\';
+
+		(void)proc_append(buf, count, off, apart ? "\\%03o" : "%c",
+				  (unsigned char)*name);
+	}
+}
+
+static const char *proc_mount_type(const struct vfs_mount *m)
+{
+	return m->fs && m->fs->name ? m->fs->name : "unknown";
+}
+
+static const char *proc_mount_options(const struct vfs_mount *m)
+{
+	if (m->flags & IR0_MS_NOSUID)
+		return (m->flags & IR0_MS_RDONLY) ? "ro,nosuid" : "rw,nosuid";
+	return (m->flags & IR0_MS_RDONLY) ? "ro" : "rw";
+}
+
+/* /proc/mounts: "SOURCE POINT TYPE OPTIONS 0 0" per mount. */
 int proc_mounts_read(char *buf, size_t count)
 {
 	const struct vfs_mount *m;
 	size_t off = 0;
 
-	if (!buf || count == 0)
-		return -1;
-	memset(buf, 0, count);
 	vfs_op_t op __free(vfs_op) = vfs_op_begin();
 	for (m = vfs_get_mounts(); m; m = m->next)
-		(void)proc_append(buf, count, &off, "%s %s %s %s 0 0\n",
-				  m->dev[0] ? m->dev : "none", m->path,
-				  m->fs && m->fs->name ? m->fs->name : "unknown",
-				  (m->flags & IR0_MS_RDONLY) ? "ro" : "rw");
+	{
+		proc_append_name(buf, count, &off, m->dev[0] ? m->dev : "none");
+		(void)proc_append(buf, count, &off, " ");
+		proc_append_name(buf, count, &off, m->path);
+		(void)proc_append(buf, count, &off, " %s %s 0 0\n",
+				  proc_mount_type(m), proc_mount_options(m));
+	}
 	return (int)off;
+}
+
+/* The mount @m is on: the deepest one above its mount point. */
+static int proc_mount_parent(const struct vfs_mount *m)
+{
+	const struct vfs_mount *p;
+	size_t best = 0;
+	int id = 1;
+
+	for (p = vfs_get_mounts(); p; p = p->next)
+	{
+		size_t len = strlen(p->path);
+
+		if (p == m || len < best || strncmp(p->path, m->path, len) != 0 ||
+		    (len > 1 && m->path[len] != '/'))
+			continue;
+		best = len;
+		id = p->mnt_id;
+	}
+	return id;
+}
+
+/* What of its filesystem @m shows: "/", but for a bind mount. */
+static const char *proc_mount_root(const struct vfs_mount *m)
+{
+	const struct vfs_mount *whole;
+	size_t len;
+
+	if (!(m->flags & IR0_MS_BIND))
+		return "/";
+	for (whole = vfs_get_mounts(); whole; whole = whole->next)
+	{
+		if (whole->sb != m->sb || (whole->flags & IR0_MS_BIND))
+			continue;
+		len = strlen(whole->path);
+		if (len > 1 && strncmp(m->backend_path, whole->path, len) == 0)
+			return m->backend_path[len] ? m->backend_path + len : "/";
+	}
+	return m->backend_path;
+}
+
+/*
+ * /proc/[pid]/mountinfo (Linux show_mountinfo()). Every task has the same:
+ * there are no mount namespaces.
+ */
+int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
+{
+	const struct vfs_mount *m;
+	size_t off = 0;
+
+	(void)pid;
+	vfs_op_t op __free(vfs_op) = vfs_op_begin();
+	for (m = vfs_get_mounts(); m; m = m->next)
+	{
+		dev_t dev = m->sb ? m->sb->s_dev : 0;
+
+		(void)proc_append(buf, count, &off, "%d %d %u:%u ", m->mnt_id,
+				  proc_mount_parent(m), IR0_MAJOR(dev),
+				  IR0_MINOR(dev));
+		proc_append_name(buf, count, &off, proc_mount_root(m));
+		(void)proc_append(buf, count, &off, " ");
+		proc_append_name(buf, count, &off, m->path);
+		(void)proc_append(buf, count, &off, " %s - %s ",
+				  proc_mount_options(m), proc_mount_type(m));
+		proc_append_name(buf, count, &off, m->dev[0] ? m->dev : "none");
+		(void)proc_append(buf, count, &off, " %s\n",
+				  (m->flags & IR0_MS_RDONLY) ? "ro" : "rw");
+	}
+	return (int)off;
+}
+
+int proc_pid_mounts_read(char *buf, size_t count, pid_t pid)
+{
+	(void)pid;
+	return proc_mounts_read(buf, count);
 }
 
 /*
@@ -807,6 +913,15 @@ int proc_sys_kernel_version_read(char *buf, size_t count)
 	return len >= (int)count ? (int)count - 1 : len;
 }
 
+static int proc_sys_print_ulong(char *buf, size_t count, unsigned long v)
+{
+	int len = snprintf(buf, count, "%lu\n", v);
+
+	if (len < 0)
+		return -EIO;
+	return len >= (int)count ? (int)count - 1 : len;
+}
+
 /*
  * /proc/sys/kernel/tainted: the Linux taint bitmask. IR0 has no module
  * loading, forced unloads or proprietary code, so nothing ever taints it.
@@ -820,13 +935,72 @@ int proc_sys_kernel_tainted_read(char *buf, size_t count)
 	return len >= (int)count ? (int)count - 1 : len;
 }
 
-static int proc_sys_print_ulong(char *buf, size_t count, unsigned long v)
+int proc_sys_kernel_hostname_read(char *buf, size_t count)
 {
-	int len = snprintf(buf, count, "%lu\n", v);
+	return sys_kernel_hostname_read_reg(buf, count);
+}
 
-	if (len < 0)
-		return -EIO;
-	return len >= (int)count ? (int)count - 1 : len;
+int proc_sys_kernel_cap_last_cap_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, CAP_LAST_CAP);
+}
+
+int proc_sys_kernel_ngroups_max_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, IR0_NGROUPS_MAX);
+}
+
+/* A task needs a kernel stack, and there are these many. */
+int proc_sys_kernel_threads_max_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, IR0_KSTACK_MAX_SLOTS);
+}
+
+int proc_sys_fs_nr_open_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, IR0_NOFILE_CEILING);
+}
+
+/* RFC 4122 version 4, as text. */
+static int proc_print_uuid(char *buf, size_t count, const uint8_t id[16])
+{
+	size_t off = 0;
+	int i;
+
+	for (i = 0; i < 16; i++)
+		(void)proc_append(buf, count, &off, "%s%02x",
+				  i == 4 || i == 6 || i == 8 || i == 10 ? "-" : "",
+				  id[i]);
+	(void)proc_append(buf, count, &off, "\n");
+	return (int)off;
+}
+
+static void proc_new_uuid(uint8_t id[16])
+{
+	get_random_bytes(id, 16);
+	id[6] = (uint8_t)((id[6] & 0x0f) | 0x40);
+	id[8] = (uint8_t)((id[8] & 0x3f) | 0x80);
+}
+
+int proc_sys_kernel_random_uuid_read(char *buf, size_t count)
+{
+	uint8_t id[16];
+
+	proc_new_uuid(id);
+	return proc_print_uuid(buf, count, id);
+}
+
+/* One for this boot, made when it is first asked for. */
+int proc_sys_kernel_random_boot_id_read(char *buf, size_t count)
+{
+	static struct mutex lock = MUTEX_INIT;
+	static uint8_t boot_id[16];
+
+	mutex_lock(&lock);
+	if (boot_id[8] == 0)
+		proc_new_uuid(boot_id);
+	mutex_unlock(&lock);
+	return proc_print_uuid(buf, count, boot_id);
 }
 
 /*

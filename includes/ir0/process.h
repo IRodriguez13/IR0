@@ -476,6 +476,14 @@ typedef struct process
 	/* Switches away while blocked / while still runnable (Linux nvcsw). */
 	uint64_t nvcsw;
 	uint64_t nivcsw;
+	/*
+	 * Page faults that did not wait for a disk, and that did (Linux
+	 * min_flt, maj_flt); of the reaped children in the other two.
+	 */
+	uint64_t min_flt;
+	uint64_t maj_flt;
+	uint64_t cmin_flt;
+	uint64_t cmaj_flt;
 } process_t;
 
 /* 1 when @sp lies inside the task's alternate signal stack. */

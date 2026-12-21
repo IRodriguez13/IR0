@@ -40,7 +40,7 @@ static int proc_readdir_fill_pid_subdir(struct vfs_dirent *entries, int max_entr
 	int n = 0;
 
 	for (i = 0; (e = proc_pid_entry_at(i)) != NULL; i++)
-		if (!(in_task && e->leader_only))
+		if (e->in & (in_task ? PROC_IN_TASK : PROC_IN_PID))
 			n = proc_readdir_add(entries, max_entries, n, e->name,
 					     e->type);
 	return n;
@@ -68,50 +68,24 @@ static int proc_readdir_fill_tasks(struct vfs_dirent *entries, int max_entries,
     return n;
 }
 
-/*
- * Snapshot live PIDs under the registry lock, then fill entries — same pattern as
- * proc_ps_read. Avoids UAF if a concurrent exit unlinks process_list while
- * ls/getdents walks /proc (session soak: ls /proc | head → shell SIGSEGV).
- */
-static int proc_readdir_fill_live_pids(struct vfs_dirent *entries, int max_entries,
-                                       int n, int skip_zombies)
+/* One directory per process; its threads are in its task/, as on Linux. */
+static int proc_readdir_fill_pids(struct vfs_dirent *entries, int max_entries)
 {
-    pid_t snap[64];
-    int snap_count = 0;
-    process_t *p;
-    uint64_t flags;
-    int i;
+	uint64_t flags = process_registry_lock();
+	process_t *p;
+	int n = 0;
 
-    if (!entries || max_entries <= 0 || n < 0)
-        return n;
+	for (p = process_list; p && n < max_entries; p = p->next)
+	{
+		char pid[16];
 
-    flags = process_registry_lock();
-    for (p = process_list;
-         p && snap_count < (int)(sizeof(snap) / sizeof(snap[0])) &&
-         n + snap_count < max_entries;
-         p = p->next)
-    {
-        if (skip_zombies && p->state == PROCESS_ZOMBIE)
-            continue;
-        /* Threads are under their leader's task/, as on Linux. */
-        if (p->task.pid != p->tgid)
-            continue;
-        snap[snap_count++] = p->task.pid;
-    }
-    process_registry_unlock(flags);
-
-    for (i = 0; i < snap_count && n < max_entries; i++)
-    {
-        char pid_str[16];
-        int len;
-
-        len = snprintf(pid_str, sizeof(pid_str), "%d", (int)snap[i]);
-        if (len <= 0 || len >= (int)sizeof(pid_str))
-            break;
-        n = proc_readdir_add(entries, max_entries, n, pid_str, DT_DIR);
-    }
-
-    return n;
+		if (p->task.pid != p->tgid)
+			continue;
+		snprintf(pid, sizeof(pid), "%d", (int)p->task.pid);
+		n = proc_readdir_add(entries, max_entries, n, pid, DT_DIR);
+	}
+	process_registry_unlock(flags);
+	return n;
 }
 
 /*
@@ -135,7 +109,7 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
 
     if (strcmp(path, "/proc") == 0 || strcmp(path, "/proc/") == 0)
     {
-        n = proc_readdir_fill_live_pids(entries, max_entries, 0, 1);
+        n = proc_readdir_fill_pids(entries, max_entries);
         n = proc_readdir_add(entries, max_entries, n, "self", DT_LNK);
         if (n < max_entries)
         {

@@ -17,8 +17,11 @@
 #include <sys/mman.h>
 #include "conf.h"
 
+#include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/sysinfo.h>
 #include <sys/times.h>
 #include <sys/utsname.h>
@@ -850,5 +853,301 @@ int procfs_maps_whole(void)
 	}
 	EXPECT(S2(SYS_munmap, base, MANY_MAPS * 4096L), 0);
 	EXPECT(seen, MANY_MAPS);
+	return CONF_PASS;
+}
+
+static long dev_of(const char *path)
+{
+	struct stat st;
+	long ret = S4(SYS_newfstatat, AT_FDCWD, path, &st, 0);
+
+	return ret != 0 ? ret : (long)st.st_dev;
+}
+
+/* Every mount has a number, which all of its files and no others have. */
+int fs_st_dev_of_mounts(void)
+{
+	struct stat st;
+	long here;
+	long there;
+	long fd;
+
+	ensure_proc();
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "m", 0755), 0);
+	OK(here, dev_of("."));
+	EXPECT(dev_of("m"), here);
+	EXPECT(S5(SYS_mount, "none", "m", "tmpfs", 0, 0), 0);
+	OK(there, dev_of("m"));
+	CHECK(here != 0 && there != 0 && there != here);
+	OK(fd, conf_creat("m/f", "x"));
+	EXPECT(dev_of("m/f"), there);
+	EXPECT(S4(SYS_newfstatat, fd, "", &st, AT_EMPTY_PATH), 0);
+	EXPECT((long)st.st_dev, there);
+	EXPECT(S1(SYS_close, fd), 0);
+	CHECK(dev_of("/proc/stat") != here && dev_of("/proc/stat") != there);
+	EXPECT(dev_of("/proc/self/stat"), dev_of("/proc"));
+	EXPECT(S2(SYS_umount2, "m", 0), 0);
+	return CONF_PASS;
+}
+
+/* The line of /proc/self/mountinfo for mount point @dir, or NULL. */
+static const char *mountinfo_line(const char *dir)
+{
+	const char *line = g_buf;
+	size_t len = rt_strlen(dir);
+
+	while (*line)
+	{
+		const char *p = line;
+		int field;
+
+		for (field = 0; field < 4; field++)
+			while (*p && *p++ != ' ')
+				;
+		if (rt_memeq(p, dir, len) && p[len] == ' ')
+			return line;
+		while (*line && *line++ != '\n')
+			;
+	}
+	return NULL;
+}
+
+/* "ID PARENT MAJ:MIN ROOT POINT OPTIONS - TYPE SOURCE SUPER" per mount. */
+int procfs_mountinfo(void)
+{
+	char dir[256];
+	const char *p;
+	const char *q;
+	long id;
+	long dev;
+	long root_id;
+
+	ensure_proc();
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "a b", 0755), 0);
+	EXPECT(S5(SYS_mount, "src", "a b", "tmpfs", MS_NOSUID, 0), 0);
+	OK(dev, dev_of("a b"));
+	CHECK(S2(SYS_getcwd, dir, sizeof(dir)) > 0);
+	/* A space in a name is \\040. */
+	rt_cat(dir, sizeof(dir), "/a\\040b");
+	CHECK(slurp("/proc/self/mountinfo") > 0);
+	CHECK((p = mountinfo_line("/")) != NULL);
+	root_id = parse_num(p, &q);
+	CHECK(root_id > 0 && parse_num(q, &q) > 0);
+	CHECK((p = mountinfo_line(dir)) != NULL);
+	id = parse_num(p, &q);
+	CHECK(id > 0 && id != root_id);
+	CHECK(parse_num(q, &q) > 0);
+	EXPECT(parse_num(q, &q), (long)major(dev));
+	CHECK(*q == ':');
+	EXPECT(parse_num(q + 1, &q), (long)minor(dev));
+	CHECK(rt_memeq(q, " / /", 4));
+	q += 3 + rt_strlen(dir);
+	CHECK(rt_memeq(q, " rw,nosuid", 10));
+	while (*q && !rt_memeq(q, " - ", 3))
+		q++;
+	CHECK(rt_memeq(q, " - tmpfs src rw", 15));
+	EXPECT(S2(SYS_umount2, "a b", 0), 0);
+	CHECK(slurp("/proc/self/mountinfo") > 0);
+	CHECK(mountinfo_line(dir) == NULL);
+	return CONF_PASS;
+}
+
+/* statm in pages, and the faults of stat and getrusage(2) as pages come in. */
+int procfs_statm_and_faults(void)
+{
+	enum { PAGES = 64 };
+	struct rusage before;
+	struct rusage after;
+	const char *q;
+	long was[7];
+	long now[7];
+	long minflt;
+	char *priv;
+	char *shared;
+	long i;
+
+	ensure_proc();
+	OK(i, S6(SYS_mmap, 0, PAGES * RT_PAGE, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	priv = (char *)i;
+	OK(i, S6(SYS_mmap, 0, PAGES * RT_PAGE, PROT_READ | PROT_WRITE,
+		 MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	shared = (char *)i;
+	CHECK(slurp("/proc/self/stat") > 0);
+	minflt = stat_field(g_buf, 10);
+	EXPECT(S2(SYS_getrusage, RUSAGE_SELF, &before), 0);
+	CHECK(slurp("/proc/self/statm") > 0);
+	for (q = g_buf, i = 0; i < 7; i++)
+		was[i] = parse_num(q, &q);
+	for (i = 0; i < PAGES; i++)
+	{
+		priv[i * RT_PAGE] = 1;
+		shared[i * RT_PAGE] = 1;
+	}
+	CHECK(slurp("/proc/self/statm") > 0);
+	for (q = g_buf, i = 0; i < 7; i++)
+		now[i] = parse_num(q, &q);
+	/* size resident shared text lib data dt */
+	EXPECT(now[0], was[0]);
+	CHECK(now[1] >= was[1] + 2 * PAGES);
+	CHECK(now[2] >= was[2] + PAGES && now[2] < was[2] + 2 * PAGES);
+	CHECK(now[3] > 0 && now[3] < now[0]);
+	EXPECT(now[4], 0);
+	CHECK(now[5] >= PAGES && now[5] <= now[0]);
+	EXPECT(now[6], 0);
+	EXPECT(S2(SYS_getrusage, RUSAGE_SELF, &after), 0);
+	CHECK(after.ru_minflt - before.ru_minflt >= 2);
+	CHECK(slurp("/proc/self/stat") > 0);
+	CHECK(stat_field(g_buf, 10) - minflt >= 2);
+	CHECK(stat_field(g_buf, 10) >= after.ru_minflt);
+	return CONF_PASS;
+}
+
+/* A stopped task is T, in stat and in status. */
+int procfs_stopped_state(void)
+{
+	char path[64];
+	const char *p;
+	siginfo_t info;
+	long pid;
+
+	ensure_proc();
+	OK(pid, rt_fork());
+	if (pid == 0)
+		for (;;)
+			rt_sleep_ms(1000);
+	EXPECT(S2(SYS_kill, pid, SIGSTOP), 0);
+	EXPECT(S5(SYS_waitid, P_PID, pid, &info, WSTOPPED, 0), 0);
+	pid_path(path, sizeof(path), pid, "/status");
+	CHECK(slurp(path) > 0);
+	CHECK((p = find_line(g_buf, "State:\t")) != NULL);
+	CHECK(rt_memeq(p, "T (stopped)\n", 12));
+	pid_path(path, sizeof(path), pid, "/stat");
+	CHECK(slurp(path) > 0);
+	for (p = g_buf; *p && *p != ')'; p++)
+		;
+	CHECK(rt_memeq(p, ") T ", 4));
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(rt_wait(pid, NULL, 0), pid);
+	return CONF_PASS;
+}
+
+/* limits shows what setrlimit(2) set, in the columns of Linux. */
+int procfs_limits(void)
+{
+	struct rlimit rl;
+	const char *p;
+	const char *q;
+
+	ensure_proc();
+	EXPECT(S4(SYS_prlimit64, 0, RLIMIT_NOFILE, 0, &rl), 0);
+	rl.rlim_cur = 77;
+	EXPECT(S4(SYS_prlimit64, 0, RLIMIT_NOFILE, &rl, 0), 0);
+	CHECK(slurp("/proc/self/limits") > 0);
+	CHECK(rt_memeq(g_buf, "Limit                     Soft Limit           "
+			      "Hard Limit           Units     \n", 79));
+	CHECK((p = find_line(g_buf, "Max open files            ")) != NULL);
+	EXPECT(parse_num(p, &q), 77);
+	EXPECT(q - p, 2);
+	EXPECT(parse_num(p + 21, &q), (long)rl.rlim_max);
+	CHECK(rt_memeq(p + 42, "files     \n", 11));
+	CHECK(find_line(g_buf, "Max stack size            ") != NULL);
+	CHECK(find_line(g_buf, "Max realtime timeout      ") != NULL);
+	return CONF_PASS;
+}
+
+static int is_uuid(const char *s, long len)
+{
+	long i;
+
+	if (len != 37 || s[36] != '\n' || s[14] != '4')
+		return 0;
+	for (i = 0; i < 36; i++)
+	{
+		int dash = i == 8 || i == 13 || i == 18 || i == 23;
+
+		if (dash ? s[i] != '-' :
+			   !(is_digit(s[i]) || (s[i] >= 'a' && s[i] <= 'f')))
+			return 0;
+	}
+	return 1;
+}
+
+/* What libraries read of /proc/sys at start. */
+int procfs_sys_values(void)
+{
+	char first[40];
+
+	ensure_proc();
+	CHECK(is_uuid(g_buf, slurp("/proc/sys/kernel/random/boot_id")));
+	rt_copy(first, g_buf, 36);
+	CHECK(slurp("/proc/sys/kernel/random/boot_id") > 0);
+	CHECK(rt_memeq(first, g_buf, 36));
+	CHECK(is_uuid(g_buf, slurp("/proc/sys/kernel/random/uuid")));
+	rt_copy(first, g_buf, 36);
+	CHECK(slurp("/proc/sys/kernel/random/uuid") > 0);
+	CHECK(!rt_memeq(first, g_buf, 36));
+	CHECK(slurp("/proc/sys/kernel/cap_last_cap") > 0);
+	EXPECT(parse_num(g_buf, NULL), 40);
+	CHECK(slurp("/proc/sys/kernel/ngroups_max") > 0);
+	CHECK(parse_num(g_buf, NULL) > 0);
+	CHECK(slurp("/proc/sys/kernel/threads-max") > 0);
+	CHECK(parse_num(g_buf, NULL) > 0);
+	CHECK(slurp("/proc/sys/kernel/hostname") > 0);
+	CHECK(slurp("/proc/sys/fs/nr_open") > 0);
+	CHECK(parse_num(g_buf, NULL) >= 1024);
+	return CONF_PASS;
+}
+
+/* ps(1) sees every process: more than fit in one look at the list. */
+int procfs_lists_every_pid(void)
+{
+	enum { CHILDREN = 80 };
+	static char seen[CHILDREN];
+	long pids[CHILDREN];
+	char buf[1024];
+	long fd;
+	long n;
+	long found = 0;
+	int i;
+
+	ensure_proc();
+	for (i = 0; i < CHILDREN; i++)
+	{
+		pids[i] = rt_fork();
+		if (pids[i] == 0)
+			for (;;)
+				rt_sleep_ms(1000);
+		if (pids[i] < 0)
+			break;
+	}
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc", O_RDONLY | O_DIRECTORY, 0));
+	while ((n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
+	{
+		long off;
+
+		/* d_ino 8, d_off 8, d_reclen 2, d_type 1, d_name */
+		for (off = 0; off < n; off += *(unsigned short *)(buf + off + 16))
+		{
+			long pid = parse_num(buf + off + 19, NULL);
+
+			for (i = 0; i < CHILDREN; i++)
+				if (pids[i] > 0 && pids[i] == pid && !seen[i])
+				{
+					seen[i] = 1;
+					found++;
+				}
+		}
+	}
+	(void)S1(SYS_close, fd);
+	for (i = 0; i < CHILDREN; i++)
+	{
+		if (pids[i] <= 0)
+			break;
+		(void)S2(SYS_kill, pids[i], SIGKILL);
+		(void)rt_wait(pids[i], NULL, 0);
+	}
+	EXPECT(i, CHILDREN);
+	EXPECT(found, CHILDREN);
 	return CONF_PASS;
 }

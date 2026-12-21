@@ -124,7 +124,14 @@ static enum pf_result pf_object_page(process_t *p, struct mmap_region *vma,
 
 	if (!vma->vm_ops->fault)
 		return PF_SIGBUS;
-	ret = vma->vm_ops->fault(vma, pgoff, 0, &phys);
+	ret = vma->vm_ops->fault(vma, pgoff, VMA_FAULT_CACHED, &phys);
+	if (ret != 0)
+	{
+		ret = vma->vm_ops->fault(vma, pgoff, 0, &phys);
+		/* A new page of shmem is only zeros. */
+		if (ret == 0 && !file_is(vma->file, FILE_SHMEM))
+			p->maj_flt++;
+	}
 	if (ret != 0)
 		return ret == -ENOMEM ? PF_OOM : PF_SIGBUS;
 	if (write && !(vma->flags & MAP_SHARED))
@@ -156,6 +163,7 @@ static enum pf_result pf_swap_page(process_t *p, const struct mmap_region *vma,
 				 prot_leaf_flags(vma->prot)))
 	{
 	case 0:
+		p->maj_flt++;
 		return PF_DONE;
 	case -ENOMEM:
 		return PF_OOM;
@@ -192,7 +200,8 @@ static int pf_access_ok(const struct mmap_region *vma, unsigned int access)
 	       (!(access & PF_ACCESS_EXEC) || (vma->prot & PROT_EXEC));
 }
 
-enum pf_result handle_mm_fault(process_t *p, uintptr_t addr, unsigned int access)
+static enum pf_result do_handle_mm_fault(process_t *p, uintptr_t addr,
+					 unsigned int access)
 {
 	uintptr_t page = addr & ~(uintptr_t)(PAGE_SIZE_4KB - 1U);
 	struct mmap_region *vma = find_vma(p, addr);
@@ -210,4 +219,14 @@ enum pf_result handle_mm_fault(process_t *p, uintptr_t addr, unsigned int access
 	if (vma->vm_ops)
 		return pf_object_page(p, vma, page, access);
 	return pf_map_zero_page(p, page, prot_leaf_flags(vma->prot));
+}
+
+enum pf_result handle_mm_fault(process_t *p, uintptr_t addr, unsigned int access)
+{
+	uint64_t major = p->maj_flt;
+	enum pf_result result = do_handle_mm_fault(p, addr, access);
+
+	if (result == PF_DONE && p->maj_flt == major)
+		p->min_flt++;
+	return result;
 }

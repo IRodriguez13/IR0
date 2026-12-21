@@ -333,9 +333,11 @@ int process_wait(pid_t pid, int *status, int options)
 				process_wait_state_clear(process_get_current());
 				return reaped_pid;
 			}
-			/* Linux wait_task_zombie(): the reaper inherits the CPU time. */
+			/* Linux wait_task_zombie(): the reaper inherits the usage. */
 			process_get_current()->cutime += zombie->utime + zombie->cutime;
 			process_get_current()->cstime += zombie->stime + zombie->cstime;
+			process_get_current()->cmin_flt += zombie->min_flt + zombie->cmin_flt;
+			process_get_current()->cmaj_flt += zombie->maj_flt + zombie->cmaj_flt;
 			/* Off the list before anyone else can reap it. */
 			(void)process_release_locked(zombie);
 			process_registry_unlock(irq_flags);
