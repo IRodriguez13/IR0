@@ -25,7 +25,7 @@ struct ir0_swap_area
 	uint8_t *bitmap;
 	uint16_t *refs;
 	uint8_t *state;
-	struct ir0_swap_extent extents[IR0_SWAP_MAX_EXTENTS];
+	struct ir0_swap_extent *extents;
 	size_t nextent;
 };
 

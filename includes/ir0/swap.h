@@ -22,7 +22,6 @@ struct mm_struct;
 
 #define IR0_SWAP_PAGE_SIZE 4096U
 #define IR0_SWAP_MAX_AREAS 8U
-#define IR0_SWAP_MAX_EXTENTS 128U
 #define IR0_SWAP_MAX_PAGES (1U << 16)
 #define IR0_SWAP_MAGIC "SWAPSPACE2"
 
@@ -37,11 +36,31 @@ enum ir0_swap_kind
 	IR0_SWAP_KIND_FILE
 };
 
+/* @nr_pages pages of an area, from @file_page on, together on the disk. */
 struct ir0_swap_extent
 {
 	uint64_t file_page;
 	uint64_t phys_lba;
 	uint32_t nr_pages;
+};
+
+/* All of them, in order and with no page missing. */
+struct ir0_swap_extents
+{
+	struct ir0_swap_extent *list;
+	size_t count;
+	size_t room;
+	uint64_t pages;
+};
+
+/* What a filesystem says of a file that is to be a swap area. */
+struct ir0_swap_file
+{
+	/* Sector of the disk where @block of the file starts; 0 is a hole. */
+	int (*lba)(void *ctx, uint64_t block, uint64_t *lba);
+	void *ctx;
+	uint64_t blocks;	/* whole blocks in the file */
+	uint32_t block_sectors; /* 512-byte sectors in one, 8 at most */
 };
 
 struct ir0_swap_header_info
@@ -66,6 +85,12 @@ void ir0_swap_init(void);
 int ir0_swap_parse_header(const void *page, size_t page_size,
 			  struct ir0_swap_header_info *out);
 
+/* -EINVAL when the file has a hole. The caller frees @out after success. */
+int ir0_swap_extents_build(struct ir0_swap_extents *out,
+			   const struct ir0_swap_file *file);
+void ir0_swap_extents_free(struct ir0_swap_extents *extents);
+
+/* Copies @extents, that say where pages 0 to @last_page are. */
 int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 			  const struct ir0_swap_extent *extents, size_t nextent,
 			  uint32_t last_page);

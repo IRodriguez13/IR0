@@ -21,6 +21,8 @@
 #include <ir0/errno.h>
 #include <ir0/inode.h>
 #include <ir0/statfs.h>
+#include <ir0/swap.h>
+#include <string.h>
 
 #define SECTOR 512
 
@@ -180,4 +182,41 @@ int e2_write(const char *path, const void *buf, size_t count, size_t *done,
 int e2_truncate(const char *path, size_t length)
 {
 	return ext2_fs_type.ops->truncate(path, length);
+}
+
+int e2_swap_pages(const char *path)
+{
+	struct ir0_swap_extents extents;
+	uint8_t want[4096];
+	uint8_t have[4096];
+	dev_t dev = 0;
+	long at = 0;
+	int ret = ext2_fs_type.ops->map_swap_extents(path, &extents, &dev);
+
+	if (ret != 0)
+		return ret;
+	for (size_t i = 0; ret == 0 && i < extents.count; i++)
+	{
+		const struct ir0_swap_extent *e = &extents.list[i];
+
+		for (uint32_t page = 0; ret == 0 && page < e->nr_pages; page++)
+		{
+			size_t done = 0;
+
+			ret = bdev_read(dev, e->phys_lba + page * 8ULL, 8, want);
+			do
+			{
+				if (ext2_fs_type.ops->read(path, (char *)have, sizeof(have),
+					      &done, at) != 0 ||
+				    done != sizeof(have))
+					ret = -EIO;
+				at += 1024;
+			} while (ret == 0 && memcmp(have, want, sizeof(want)));
+			at += 3072;
+		}
+	}
+	if (ret == 0)
+		ret = (int)extents.pages;
+	ir0_swap_extents_free(&extents);
+	return ret;
 }

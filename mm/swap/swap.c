@@ -65,27 +65,32 @@ unsigned ir0_swap_area_count(void)
 int ir0_swap_map_lba(const struct ir0_swap_area *area, uint64_t page,
 		     uint64_t *lba_out)
 {
-	size_t i;
+	const struct ir0_swap_extent *e;
+	size_t low = 0;
+	size_t high;
 
 	if (!area || !lba_out || page == 0 || page > area->last_page)
 		return -EINVAL;
-	for (i = 0; i < area->nextent; i++)
+	high = area->nextent;
+	/* The last extent that starts at @page or before. */
+	while (high - low > 1)
 	{
-		const struct ir0_swap_extent *e = &area->extents[i];
-		uint64_t last;
+		size_t middle = low + (high - low) / 2;
 
-		if (e->nr_pages == 0)
-			continue;
-		last = e->file_page + e->nr_pages - 1U;
-		if (page >= e->file_page && page <= last)
-		{
-			uint64_t delta = page - e->file_page;
+		if (area->extents[middle].file_page <= page)
+			low = middle;
+		else
+			high = middle;
+	}
+	e = &area->extents[low];
+	if (page >= e->file_page && page - e->file_page < e->nr_pages)
+	{
+		uint64_t delta = page - e->file_page;
 
-			if (e->phys_lba > UINT64_MAX - delta * 8ULL)
-				return -EFBIG;
-			*lba_out = e->phys_lba + delta * 8ULL;
-			return 0;
-		}
+		if (e->phys_lba > UINT64_MAX - delta * 8ULL)
+			return -EFBIG;
+		*lba_out = e->phys_lba + delta * 8ULL;
+		return 0;
 	}
 	return -ENOENT;
 }
@@ -98,6 +103,8 @@ static void area_free_meta(struct ir0_swap_area *a)
 		kfree(a->refs);
 	if (a->state)
 		kfree(a->state);
+	if (a->extents)
+		kfree(a->extents);
 	memset(a, 0, sizeof(*a));
 }
 
@@ -111,8 +118,7 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	unsigned i;
 	int prio = prio_from_flags(flags);
 
-	if (!path || path[0] == '\0' || !extents || nextent == 0 ||
-	    nextent > IR0_SWAP_MAX_EXTENTS)
+	if (!path || path[0] == '\0' || !extents || nextent == 0)
 		return -EINVAL;
 	if (kind != IR0_SWAP_KIND_BLOCK && kind != IR0_SWAP_KIND_FILE)
 		return -EINVAL;
@@ -149,7 +155,8 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	slot->bitmap = kmalloc(bitmap_bytes);
 	slot->refs = kcalloc((size_t)last_page + 1U, sizeof(uint16_t));
 	slot->state = kmalloc((size_t)last_page + 1U);
-	if (!slot->bitmap || !slot->refs || !slot->state)
+	slot->extents = kmalloc(nextent * sizeof(*extents));
+	if (!slot->bitmap || !slot->refs || !slot->state || !slot->extents)
 	{
 		area_free_meta(slot);
 		ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);

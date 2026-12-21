@@ -654,6 +654,7 @@ MEMORY_OBJS = \
 	mm/fault/page_fault_kernel.o \
 	mm/diag.o \
 	mm/swap/swap_header.o \
+	mm/swap/swap_extents.o \
 	mm/swap/swap.o \
 	mm/swap/swap_io.o \
 	mm/swap/swap_reclaim.o
@@ -754,7 +755,6 @@ FS_OBJS = \
     fs/inode.o \
     fs/dcache.o \
     fs/vfs_namei.o \
-    fs/vfs_dispatch.o \
     fs/path.o \
     fs/chmod.o \
     fs/permissions.o \

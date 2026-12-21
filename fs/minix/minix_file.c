@@ -1007,60 +1007,35 @@ int minix_truncate_ino(ino_t ino, size_t length)
   return 0;
 }
 
-int minix_map_swap_extents(const char *path, struct ir0_swap_extent *out,
-			   size_t max, size_t *count, dev_t *dev)
+struct minix_swap_file
 {
 	minix_inode_t inode;
 	uint16_t ino;
-	size_t pages;
-	size_t page;
-	size_t n = 0;
+};
 
-	if (!path || !out || !count || max == 0)
-		return -EINVAL;
-	*count = 0;
-	if (dev)
-		*dev = minix_backing_dev();
-	if (minix_lookup(path, &inode, &ino) != 0)
+static int minix_swap_lba(void *ctx, uint64_t index, uint64_t *lba)
+{
+	struct minix_swap_file *file = ctx;
+	uint32_t zone = 0;
+	int ret = minix_inode_zone_at(&file->inode, file->ino, index, 0, &zone);
+
+	*lba = (uint64_t)zone * 2ULL;
+	return ret;
+}
+
+int minix_map_swap_extents(const char *path, struct ir0_swap_extents *out,
+			   dev_t *dev)
+{
+	struct minix_swap_file file;
+	struct ir0_swap_file map = {
+		.lba = minix_swap_lba, .ctx = &file, .block_sectors = 2
+	};
+
+	if (minix_lookup(path, &file.inode, &file.ino) != 0)
 		return -ENOENT;
-	if ((inode.i_mode & MINIX_IFMT) != MINIX_IFREG)
+	if ((file.inode.i_mode & MINIX_IFMT) != MINIX_IFREG)
 		return -EINVAL;
-	if (inode.i_size < (2U * IR0_SWAP_PAGE_SIZE))
-		return -EINVAL;
-	pages = inode.i_size / IR0_SWAP_PAGE_SIZE;
-	for (page = 0; page < pages; page++)
-	{
-		uint32_t zone[4];
-		size_t zi;
-		uint64_t lba;
-
-		for (zi = 0; zi < 4U; zi++)
-		{
-			if (minix_inode_zone_at(&inode, ino, page * 4U + zi, 0,
-						&zone[zi]) != 0 ||
-			    zone[zi] == 0)
-				return -EINVAL;
-		}
-		if (zone[1] != zone[0] + 1U || zone[2] != zone[0] + 2U ||
-		    zone[3] != zone[0] + 3U)
-			return -EINVAL;
-		lba = (uint64_t)zone[0] * 2ULL;
-		if (n > 0 &&
-		    out[n - 1U].file_page + out[n - 1U].nr_pages == page &&
-		    out[n - 1U].phys_lba +
-			    (uint64_t)out[n - 1U].nr_pages * 8ULL ==
-			lba)
-		{
-			out[n - 1U].nr_pages++;
-			continue;
-		}
-		if (n >= max)
-			return -ENOSPC;
-		out[n].file_page = page;
-		out[n].phys_lba = lba;
-		out[n].nr_pages = 1;
-		n++;
-	}
-	*count = n;
-	return n > 0 ? 0 : -EINVAL;
+	*dev = minix_backing_dev();
+	map.blocks = file.inode.i_size / MINIX_BLOCK_SIZE;
+	return ir0_swap_extents_build(out, &map);
 }

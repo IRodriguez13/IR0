@@ -243,7 +243,31 @@ static void one_op(const char *dir)
 		break;
 	}
 	if (access(host, F_OK) == 0)
+	{
 		same_file(path, host);
+		ret = e2_swap_pages(path);
+		CHECK(ret >= 0 || ret == -EINVAL);
+	}
+}
+
+/* Two files that grow by turns: some of their pages are in pieces. */
+static void swap_file(void)
+{
+	static uint8_t data[7168];
+	const long total = 40 * (long)sizeof(data);
+	size_t done;
+
+	CHECK(e2_create("/swap", 0600) == 0 && e2_create("/other", 0600) == 0);
+	for (long at = 0; at < total; at += (long)sizeof(data))
+	{
+		for (size_t i = 0; i < sizeof(data); i++)
+			data[i] = (uint8_t)rand();
+		CHECK(e2_write("/swap", data, sizeof(data), &done, at) == 0);
+		CHECK(e2_write("/other", data, 1024, &done, at / 7) == 0);
+	}
+	CHECK(e2_swap_pages("/swap") > 30 &&
+	      e2_swap_pages("/swap") <= total / 4096);
+	CHECK(e2_unlink("/swap") == 0 && e2_unlink("/other") == 0);
 }
 
 static void run(const char *dir, int count)
@@ -251,6 +275,7 @@ static void run(const char *dir, int count)
 	char path[64], host[600];
 	char target[200];
 
+	swap_file();
 	for (int i = 1; i < DIRS; i++)
 	{
 		snprintf(path, sizeof(path), "/d%d", i);

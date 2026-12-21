@@ -492,8 +492,8 @@ static int ext2_truncate(const char *path, size_t length)
 	return ret == 0 ? ext2_file_truncate(v, ino, length) : ret;
 }
 
-static int ext2_map_swap_extents(const char *path, struct ir0_swap_extent *out,
-				 size_t max, size_t *count, dev_t *dev)
+static int ext2_map_swap_extents(const char *path, struct ir0_swap_extents *out,
+				 dev_t *dev)
 {
 	struct ext2_vol *v;
 	uint32_t ino;
@@ -501,9 +501,8 @@ static int ext2_map_swap_extents(const char *path, struct ir0_swap_extent *out,
 
 	if (ret != 0)
 		return ret;
-	if (dev)
-		*dev = v->dev;
-	return ext2_swap_extents(v, ino, out, max, count);
+	*dev = v->dev;
+	return ext2_swap_extents(v, ino, out);
 }
 
 static struct ext2_vol *ext2_vol_of(const struct inode *inode)

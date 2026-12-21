@@ -46,6 +46,8 @@ struct vfs_dirent;
 /* Names can change behind the VFS: no dentry is kept (super_block SB_NOCACHE). */
 #define FS_NO_DCACHE 8
 
+struct ir0_swap_extents;
+
 /*
  * Filesystem type descriptor — one per FS driver (Linux file_system_type).
  * @alias:  second type name mount(2) accepts for the same driver, or NULL.
@@ -274,6 +276,13 @@ int vfs_chown(const char *path, uid_t owner, gid_t group);
 int vfs_chmod(const char *path, mode_t mode);
 int vfs_truncate(const char *path, size_t length);
 int vfs_utimens(const char *path, const struct timespec times[2]);
+/*
+ * swapon(2): the disk of the file @path, a name with no symlinks, and where
+ * its pages are on it. -EINVAL when its filesystem has no swap files. The
+ * caller frees @out after success.
+ */
+int vfs_map_swap_extents(const char *path, struct ir0_swap_extents *out,
+			 dev_t *dev);
 
 /*
  * Linux may_create(): may the current task add the name @path? 0, -EACCES

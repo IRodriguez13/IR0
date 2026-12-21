@@ -44,7 +44,8 @@ def build(tmp: Path) -> Path:
     sources = [(HERE / "ext2_stress.c", []), (HERE / "ext2_shim.c", KERNEL),
                (HERE / "host_kmem_stub.c", KERNEL),
                (HERE / "host_klog_stub.c", KERNEL),
-               (ROOT / "fs/mount_prefix.c", KERNEL)]
+               (ROOT / "fs/mount_prefix.c", KERNEL),
+               (ROOT / "mm/swap/swap_extents.c", KERNEL)]
     sources += [(src, KERNEL) for src in sorted((ROOT / "fs/ext2").glob("*.c"))]
 
     def one(item: tuple[Path, list[str]]) -> str:

@@ -1,7 +1,7 @@
 block/bdev_file.c	bdev_write_lock	50
-block/blockdev.c	ir0_block_slots	21
-block/blockdev.c	ir0_block_slot_count	22
-block/blockdev.c	ir0_block_next_id	23
+block/blockdev.c	ir0_block_slots	20
+block/blockdev.c	ir0_block_slot_count	21
+block/blockdev.c	ir0_block_next_id	22
 block/buffer.c	buffer_lock	76
 block/buffer.c	buffer_devs	77
 block/buffer.c	newest	78
@@ -220,14 +220,7 @@ drivers/virtio/virtio_9p.c	g_resp	125
 drivers/virtio/virtio_9p.c	g_vring_mem	126
 drivers/virtio/virtio_9p.c	g_open_fid_used	1333
 drivers/virtio/virtio_9p_pci.c	g_iobase	41
-drivers/virtio/virtio_blk.c	g_desc	78
-drivers/virtio/virtio_blk.c	g_avail	79
-drivers/virtio/virtio_blk.c	g_used	80
-drivers/virtio/virtio_blk.c	g_req	81
-drivers/virtio/virtio_blk.c	g_status	82
-drivers/virtio/virtio_blk.c	g_blk_dev	83
-drivers/virtio/virtio_blk.c	g_capacity	84
-drivers/virtio/virtio_blk.c	g_ready	85
+drivers/virtio/virtio_blk.c	virtio_blk_disks	95
 drivers/virtio/virtio_mmio.c	g_devs	19
 drivers/virtio/virtio_mmio.c	g_ndevs	20
 fs/9p/hostshare_9p.c	g_mount_point	18
@@ -261,7 +254,7 @@ fs/devfs_char.c	dev_kmsg	45
 fs/devfs_fb.c	dev_fb0	13
 fs/devfs_usb.c	usb_node_name	37
 fs/devfs_usb.c	usb_node	39
-fs/ext2/namei.c	ext2_ops	588
+fs/ext2/namei.c	ext2_ops	587
 fs/ext2/super.c	ext2_vols	28
 fs/ext2/super.c	ext2_fs_type	350
 fs/fat16/fat16_disk.c	g_vols	53
@@ -287,9 +280,9 @@ fs/minix/minix_fs.c	minix_root_dev	15
 fs/minix/minix_fs.c	minix_blockdev_classified	16
 fs/minix/minix_fs.c	minix_zmap_dirty	17
 fs/minix/minix_fs.c	minix_zmap_search_start	18
-fs/minix/minix_fs.c	minix_sb	609
-fs/minix/minix_fs.c	minix_fs_ops	672
-fs/minix/minix_fs.c	minix_fs_type	709
+fs/minix/minix_fs.c	minix_sb	469
+fs/minix/minix_fs.c	minix_fs_ops	532
+fs/minix/minix_fs.c	minix_fs_type	569
 fs/minix/minix_inode.c	cached_root_inode	63
 fs/minix/minix_inode.c	cached_result_inode	64
 fs/minix/minix_inode.c	root_inode_cached	65
@@ -329,7 +322,6 @@ fs/tmpfs/tmpfs.c	tmpfs_fs_ops	586
 fs/tmpfs/tmpfs.c	tmpfs_fs_type	608
 fs/tmpfs/tmpfs.c	devtmpfs_fs_type	625
 fs/vfs.c	vfs_fs_op_depth	36
-fs/vfs_dispatch.c	g_ops	16
 fs/vfs_mount.c	fs_types	35
 fs/vfs_mount.c	mounts	36
 ipc/sysv_shm.c	shm_segments	66
@@ -540,8 +532,8 @@ mm/reclaim/reclaim.c	reclaim_active	22
 mm/swap/swap.c	g_areas	18
 mm/swap/swap.c	swap_area_lock	20
 mm/swap/swap.c	g_inited	21
-mm/swap/swap.c	swap_pswpin	332
-mm/swap/swap.c	swap_pswpout	333
+mm/swap/swap.c	swap_pswpin	339
+mm/swap/swap.c	swap_pswpout	340
 net/arp.c	arp_cache	56
 net/arp.c	interface_ips	68
 net/arp.c	my_ip	69

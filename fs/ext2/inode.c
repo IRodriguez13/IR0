@@ -606,66 +606,38 @@ void ext2_delete_inode(struct ext2_vol *v, uint32_t ino,
 	ext2_free_inode(v, ino, directory);
 }
 
-/* The block of the medium with block @index of a file with no hole there. */
-static int ext2_swap_block(struct ext2_vol *v, uint32_t ino,
-			   struct ext2_inode *inode, uint64_t index,
-			   uint32_t *block)
+/* A file whose blocks swapon(2) asks for. */
+struct ext2_swap_file
 {
-	int ret = ext2_bmap(v, ino, inode, index, 0, block, NULL);
+	struct ext2_vol *v;
+	uint32_t ino;
+	struct ext2_inode inode;
+};
 
-	return ret == 0 && *block == 0 ? -EINVAL : ret;
+static int ext2_swap_lba(void *ctx, uint64_t index, uint64_t *lba)
+{
+	struct ext2_swap_file *file = ctx;
+	uint32_t block = 0;
+	int ret = ext2_bmap(file->v, file->ino, &file->inode, index, 0, &block,
+			    NULL);
+
+	if (ret == 0)
+		*lba = block ? ext2_block_pos(file->v, block) / EXT2_SECTOR_SIZE : 0;
+	return ret;
 }
 
 int ext2_swap_extents(struct ext2_vol *v, uint32_t ino,
-		      struct ir0_swap_extent *out, size_t max, size_t *count)
+		      struct ir0_swap_extents *out)
 {
-	const uint32_t per_page = IR0_SWAP_PAGE_SIZE / v->block_size;
-	const uint32_t page_sectors = IR0_SWAP_PAGE_SIZE / EXT2_SECTOR_SIZE;
-	struct ext2_inode inode;
-	uint64_t pages;
-	uint64_t page;
-	size_t n = 0;
-	int ret = ext2_read_inode(v, ino, &inode);
+	struct ext2_swap_file file = { .v = v, .ino = ino };
+	struct ir0_swap_file map = { .lba = ext2_swap_lba, .ctx = &file };
+	int ret = ext2_read_inode(v, ino, &file.inode);
 
-	*count = 0;
 	if (ret != 0)
 		return ret;
-	pages = ext2_inode_size(&inode) / IR0_SWAP_PAGE_SIZE;
-	if (!S_ISREG(inode.i_mode) || pages < 2)
+	if (!S_ISREG(file.inode.i_mode))
 		return -EINVAL;
-	for (page = 0; page < pages; page++)
-	{
-		struct ir0_swap_extent *last = n > 0 ? &out[n - 1] : NULL;
-		uint32_t first;
-		uint64_t lba;
-		uint32_t i;
-
-		ret = ext2_swap_block(v, ino, &inode, page * per_page, &first);
-		for (i = 1; ret == 0 && i < per_page; i++)
-		{
-			uint32_t block;
-
-			ret = ext2_swap_block(v, ino, &inode, page * per_page + i,
-					      &block);
-			if (ret == 0 && block != first + i)
-				ret = -EINVAL;
-		}
-		if (ret != 0)
-			return ret;
-		lba = ext2_block_pos(v, first) / EXT2_SECTOR_SIZE;
-		if (last && last->phys_lba +
-				    (uint64_t)last->nr_pages * page_sectors == lba)
-		{
-			last->nr_pages++;
-			continue;
-		}
-		if (n >= max)
-			return -ENOSPC;
-		out[n].file_page = page;
-		out[n].phys_lba = lba;
-		out[n].nr_pages = 1;
-		n++;
-	}
-	*count = n;
-	return 0;
+	map.blocks = ext2_inode_size(&file.inode) / v->block_size;
+	map.block_sectors = v->block_size / EXT2_SECTOR_SIZE;
+	return ir0_swap_extents_build(out, &map);
 }

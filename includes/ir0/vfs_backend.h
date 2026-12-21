@@ -151,11 +151,11 @@ struct vfs_ops {
 	 */
 	int (*utimens)(const char *path, const struct timespec times[2]);
 	/*
-	 * Pin a preallocated, non-sparse file as swap backing. Backends that
-	 * cannot map stable physical extents leave this NULL (swapon → -EOPNOTSUPP).
+	 * swapon(2) of a file: its disk, and where on it the blocks of the file
+	 * are, with ir0_swap_extents_build(). NULL: no file is a swap area.
 	 */
-	int (*map_swap_extents)(const char *path, struct ir0_swap_extent *out,
-				size_t max, size_t *count, dev_t *dev);
+	int (*map_swap_extents)(const char *path, struct ir0_swap_extents *out,
+				dev_t *dev);
 	/* Inode-addressed operations, or NULL (files are named by path). */
 	const struct vfs_inode_ops *iops;
 };

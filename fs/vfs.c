@@ -621,3 +621,19 @@ int vfs_lookup_parent(const char *path, char *out, size_t out_sz)
     vfs_path_release(&nd);
     return ret;
 }
+
+int vfs_map_swap_extents(const char *path, struct ir0_swap_extents *out,
+			 dev_t *dev)
+{
+	vfs_op_t op __free(vfs_op) = vfs_op_begin();
+	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	struct vfs_ops *ops = vfs_ops_for_path(path);
+	int ret;
+
+	if (!backend)
+		return -ENOMEM;
+	if (!ops || !ops->map_swap_extents)
+		return -EINVAL;
+	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
+	return ret == 0 ? ops->map_swap_extents(backend, out, dev) : ret;
+}

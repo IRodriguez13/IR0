@@ -194,7 +194,7 @@ int ext2_file_truncate(struct ext2_vol *v, uint32_t ino, uint64_t length);
 int ext2_stat_inode(struct ext2_vol *v, uint32_t ino, stat_t *st);
 /* Where on the disk a file with no holes is, for swapon(2). */
 int ext2_swap_extents(struct ext2_vol *v, uint32_t ino,
-		      struct ir0_swap_extent *out, size_t max, size_t *count);
+		      struct ir0_swap_extents *out);
 /* Free the file @ino, which has no link and no user, with its blocks. */
 void ext2_delete_inode(struct ext2_vol *v, uint32_t ino,
 		       struct ext2_inode *inode);

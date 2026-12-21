@@ -47,3 +47,9 @@ int e2_read(const char *path, void *buf, size_t count, size_t *done, long at);
 int e2_write(const char *path, const void *buf, size_t count, size_t *done,
 	     long at);
 int e2_truncate(const char *path, size_t length);
+/*
+ * Every page swapon(2) of @path would use has, on the medium, 4096 bytes of
+ * the file, in the order of the file. How many, or the error of the map
+ * (-EINVAL for a hole), or -EIO when a page is something else.
+ */
+int e2_swap_pages(const char *path);
