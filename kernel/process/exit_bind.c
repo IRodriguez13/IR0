@@ -61,7 +61,6 @@ static void product_leave_terminal(process_t *dying)
 static void product_disarm_clock(process_t *dying)
 {
 	ir0_clock_wait_disarm(dying);
-	itimer_real_set(dying, 0, 0);
 }
 
 void process_exit_bind_product(void)

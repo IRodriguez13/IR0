@@ -72,6 +72,13 @@ struct sighand_struct
 	struct k_sigaction action[_NSIG + 1]; /* registry lock */
 };
 
+/* ITIMER_VIRTUAL or ITIMER_PROF: CPU time left and the reload, in ns. */
+struct cpu_itimer
+{
+	uint64_t value;
+	uint64_t interval;
+};
+
 /*
  * What a thread group shares (Linux signal_struct subset). clone
  * (CLONE_THREAD) shares it; the last task frees it. shared_pending holds
@@ -97,6 +104,17 @@ struct signal_struct
 	 * alone: no group exit follows from it.
 	 */
 	struct process *group_exec_task;
+	/*
+	 * The interval timers of the process (Linux real_timer and it[]):
+	 * ITIMER_REAL on CLOCK_MONOTONIC, signalling @itimer_tgid, and
+	 * ITIMER_VIRTUAL and ITIMER_PROF, charged with the CPU time of every
+	 * thread (kernel/time/time_sys.c). Kept across execve(2), not given
+	 * to a fork(2) child.
+	 */
+	pid_t itimer_tgid;
+	struct timer_list real_timer;
+	uint64_t it_real_interval_ns;
+	struct cpu_itimer it[2];
 };
 
 /* What a task used, as getrusage(2) tells it. */
@@ -330,22 +348,6 @@ typedef struct process
 
 	/* Wakes the task at the deadline of a timed wait (clock_wait.h). */
 	struct timer_list sleep_timer;
-
-	/*
-	 * ITIMER_REAL (setitimer/alarm): pending while armed, expiring on
-	 * CLOCK_MONOTONIC; interval_ms 0 = one-shot. Not inherited by a fork
-	 * child; kept across execve.
-	 */
-	struct timer_list it_real_timer;
-	uint64_t it_real_interval_ns;
-	/*
-	 * ITIMER_VIRTUAL and ITIMER_PROF: CPU time left before the signal
-	 * and the reload, in ticks (1 ms) charged to this task.
-	 */
-	uint64_t it_virt_value_ms;
-	uint64_t it_virt_interval_ms;
-	uint64_t it_prof_value_ms;
-	uint64_t it_prof_interval_ms;
 
 	/* Signal management. Pending and masks stay on the task. */
 	/* Sent to this thread (tkill, faults); signal N is bit N-1. */
@@ -979,7 +981,6 @@ pid_t process_get_ppid(void);
 process_t *process_get_current(void);
 void process_save_user_exception_frame(void *frame);
 /* Arm @p's ITIMER_REAL @value ns from now (0 disarms), then every @interval ns. */
-void itimer_real_set(process_t *p, uint64_t value, uint64_t interval);
 void process_itimer_cpu_tick(process_t *p, int user_tick, uint64_t ticks);
 /*
  * Linux <linux/threads.h>: pids are below pid_max (/proc/sys/kernel/pid_max,

@@ -1,0 +1,191 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: cases_timers.c
+ * Description: Timers: sleeps shorter than a tick, POSIX timers
+ *              (timer_create(2)) and the process-wide CPU itimers.
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#include "conf.h"
+
+#include <sys/time.h>
+#include <time.h>
+
+#define WAIT_MS 5000L
+#define THREAD_FLAGS 0x00010f00UL
+
+/* Linux struct sigevent: 64 bytes, the notification first. */
+struct ksigevent
+{
+	long value;
+	int signo;
+	int notify;
+	int tid;
+	char pad[64 - 20];
+};
+
+#define KSIGEV_SIGNAL 0
+
+struct kitimerspec
+{
+	struct timespec interval;
+	struct timespec value;
+};
+
+static volatile long g_timer_sigs;
+static volatile int g_prof_seen;
+static volatile int g_spin_stop;
+
+static void on_timer_sig(int sig)
+{
+	(void)sig;
+	g_timer_sigs++;
+}
+
+static void on_prof(int sig)
+{
+	(void)sig;
+	g_prof_seen = 1;
+}
+
+static long set_blocked(int how, int sig)
+{
+	unsigned long set = 1UL << (sig - 1);
+
+	return S4(SYS_rt_sigprocmask, how, &set, 0, sizeof(set));
+}
+
+/*
+ * Linux hrtimers: a sleep shorter than the tick ends close to the time
+ * asked, not at the next tick. Fifty sleeps of 100 us take a few ms, far
+ * from the 50 ms or more of sleeps that each wait for a 1 ms tick.
+ */
+int time_short_sleep_precision(void)
+{
+	struct timespec req = { 0, 100000L };
+	long t0;
+	long t1;
+	int i;
+
+	OK(t0, rt_now_ms());
+	for (i = 0; i < 50; i++)
+		EXPECT(S4(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &req, 0), 0);
+	OK(t1, rt_now_ms());
+	rt_diag("fifty_100us_sleeps_ms", t1 - t0);
+	CHECK(t1 - t0 >= 5);
+	CHECK(t1 - t0 < 40);
+	return CONF_PASS;
+}
+
+/* Wait up to @ms for @n timer signals; how many came. */
+static long wait_timer_sigs(long n, long ms)
+{
+	long end = rt_now_ms() + ms;
+
+	while (g_timer_sigs < n && rt_now_ms() < end)
+		rt_sleep_ms(2);
+	return g_timer_sigs;
+}
+
+/*
+ * timer_create(2) with SIGEV_SIGNAL: a one-shot timer signals once and
+ * reads 0 after; a periodic one whose signal is blocked counts the
+ * expiries it could not signal (timer_getoverrun(2)); a deleted timer is
+ * gone.
+ */
+int time_posix_timer(void)
+{
+	struct ksigevent ev;
+	struct kitimerspec its;
+	struct kitimerspec cur;
+	int id = -1;
+	long overrun;
+
+	rt_fill(&ev, 0, sizeof(ev));
+	ev.signo = SIGUSR1;
+	ev.notify = KSIGEV_SIGNAL;
+	ev.value = 77;
+	g_timer_sigs = 0;
+	CHECK(rt_sigaction(SIGUSR1, on_timer_sig, 0, 0) == 0);
+	EXPECT_ERR(S3(SYS_timer_create, 77, &ev, &id), EINVAL);
+	EXPECT(S3(SYS_timer_create, CLOCK_MONOTONIC, &ev, &id), 0);
+	CHECK(id >= 0);
+
+	rt_fill(&its, 0, sizeof(its));
+	its.value.tv_nsec = 30000000L;
+	EXPECT(S4(SYS_timer_settime, id, 0, &its, 0), 0);
+	EXPECT(S2(SYS_timer_gettime, id, &cur), 0);
+	CHECK(cur.value.tv_sec == 0 && cur.value.tv_nsec > 0 &&
+	      cur.value.tv_nsec <= 30000000L);
+	EXPECT(wait_timer_sigs(1, 1000), 1);
+	EXPECT(S2(SYS_timer_gettime, id, &cur), 0);
+	CHECK(cur.value.tv_sec == 0 && cur.value.tv_nsec == 0);
+
+	/* Every 2 ms for 60 ms, the signal blocked: one signal, overruns. */
+	CHECK(set_blocked(SIG_BLOCK, SIGUSR1) == 0);
+	its.interval.tv_nsec = 2000000L;
+	its.value.tv_nsec = 2000000L;
+	EXPECT(S4(SYS_timer_settime, id, 0, &its, 0), 0);
+	rt_sleep_ms(60);
+	/* Delivered at the unblock; re-arming first would drop it (Linux). */
+	CHECK(set_blocked(SIG_UNBLOCK, SIGUSR1) == 0);
+	OK(overrun, S1(SYS_timer_getoverrun, id));
+	rt_fill(&its, 0, sizeof(its));
+	EXPECT(S4(SYS_timer_settime, id, 0, &its, 0), 0);
+	CHECK(g_timer_sigs >= 2);
+	rt_diag("overrun", overrun);
+	CHECK(overrun >= 5);
+
+	EXPECT(S1(SYS_timer_delete, id), 0);
+	EXPECT_ERR(S2(SYS_timer_gettime, id, &cur), EINVAL);
+	EXPECT_ERR(S1(SYS_timer_delete, id), EINVAL);
+	return CONF_PASS;
+}
+
+static int spin_until_stopped(void *arg)
+{
+	(void)arg;
+	while (!g_spin_stop)
+		;
+	return 0;
+}
+
+/*
+ * ITIMER_PROF counts the CPU time of the whole process (Linux keeps the
+ * CPU itimers in signal_struct): a thread that spins while the one that
+ * armed the timer sleeps still makes it fire.
+ */
+int time_itimer_prof_process(void)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	struct itimerval it = { { 0, 0 }, { 0, 20000 } };
+	int status = 0;
+	long pid;
+	long end;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_sigaction(SIGPROF, on_prof, 0, 0) != 0 ||
+		    S3(SYS_setitimer, ITIMER_PROF, &it, 0) != 0)
+			rt_exit(2);
+		if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack),
+				spin_until_stopped, 0) < 0)
+			rt_exit(3);
+		end = rt_now_ms() + 2000;
+		while (!g_prof_seen && rt_now_ms() < end)
+			rt_sleep_ms(10);
+		g_spin_stop = 1;
+		S1(SYS_exit_group, g_prof_seen ? 0 : 1);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}

@@ -549,6 +549,8 @@ void signals_task_release(process_t *p)
 	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
 	if (!last)
 		return;
+	/* ITIMER_REAL signals the group: it ends with the group. */
+	(void)del_timer_sync(&sig->real_timer);
 	sigqueue_free(sig->shared_queue);
 	kfree(sig);
 }

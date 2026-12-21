@@ -21,6 +21,7 @@
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/signals.h>
+#include <ir0/spinlock.h>
 #include <ir0/time.h>
 #include <ir0/timekeeping.h>
 #include <ir0/capability.h>
@@ -31,44 +32,11 @@
 
 extern process_t *process_list;
 
-static uint64_t timeval_to_ms(const struct timeval *tv)
-{
-	uint64_t ms;
-
-	if (!tv || (tv->tv_sec == 0 && tv->tv_usec == 0))
-		return 0;
-	if (tv->tv_sec < 0 || tv->tv_usec < 0)
-		return 0;
-	ms = (uint64_t)tv->tv_sec * 1000UL;
-	ms += (uint64_t)tv->tv_usec / 1000UL;
-	if (ms == 0 && (tv->tv_sec > 0 || tv->tv_usec > 0))
-		ms = 1; /* sub-ms → one tick */
-	return ms;
-}
-
-static void ms_to_timeval(uint64_t ms, struct timeval *tv)
-{
-	if (!tv)
-		return;
-	tv->tv_sec = (time_t)(ms / 1000UL);
-	tv->tv_usec = (suseconds_t)((ms % 1000UL) * 1000UL);
-}
-
-/* The CPU-time timer @which selects (ITIMER_VIRTUAL or ITIMER_PROF). */
-static void itimer_cpu_slots(process_t *p, int which, uint64_t **value,
-			     uint64_t **interval)
-{
-	if (which == ITIMER_VIRTUAL)
-	{
-		*value = &p->it_virt_value_ms;
-		*interval = &p->it_virt_interval_ms;
-	}
-	else
-	{
-		*value = &p->it_prof_value_ms;
-		*interval = &p->it_prof_interval_ms;
-	}
-}
+/*
+ * The CPU itimers of every process: the tick of any CPU charges a thread's
+ * time to its group. A leaf; signals are sent with it dropped.
+ */
+static ir0_spinlock_t itimer_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_INNER);
 
 static uint64_t timeval_to_ns(const struct timeval *tv)
 {
@@ -84,30 +52,51 @@ static void ns_to_timeval(uint64_t ns, struct timeval *tv)
 	tv->tv_usec = (suseconds_t)(ns % NSEC_PER_SEC / NSEC_PER_USEC);
 }
 
-static void itimer_fill_old(process_t *p, struct itimerval *old)
+/* ITIMER_VIRTUAL or ITIMER_PROF of @p's process (Linux it[]). */
+static struct cpu_itimer *itimer_cpu(process_t *p, int which)
 {
-	uint64_t now = ktime_get_ns();
-	uint64_t rem = 0;
+	return &p->signal->it[which - ITIMER_VIRTUAL];
+}
 
-	memset(old, 0, sizeof(*old));
-	if (timer_pending(&p->it_real_timer))
-		rem = p->it_real_timer.expires > now ?
-		      p->it_real_timer.expires - now : 1;
-	ns_to_timeval(rem, &old->it_value);
-	ns_to_timeval(p->it_real_interval_ns, &old->it_interval);
+/* What @which of @p's process has left and reloads with. */
+static void itimer_get(process_t *p, int which, struct itimerval *out)
+{
+	struct signal_struct *sig = p->signal;
+	uint64_t value = 0;
+	uint64_t interval;
+
+	memset(out, 0, sizeof(*out));
+	if (which == ITIMER_REAL)
+	{
+		uint64_t now = ktime_get_ns();
+
+		if (timer_pending(&sig->real_timer))
+			value = sig->real_timer.expires > now ?
+				sig->real_timer.expires - now : 1;
+		interval = sig->it_real_interval_ns;
+	}
+	else
+	{
+		unsigned long flags = ir0_spin_lock_irqsave(&itimer_lock);
+
+		value = itimer_cpu(p, which)->value;
+		interval = itimer_cpu(p, which)->interval;
+		ir0_spin_unlock_irqrestore(&itimer_lock, flags);
+	}
+	ns_to_timeval(value, &out->it_value);
+	ns_to_timeval(interval, &out->it_interval);
 }
 
 /*
- * ITIMER_REAL expired (Linux it_real_fn()): SIGALRM, and a periodic timer
- * re-arms one interval after its last expiry, skipping intervals already
- * past. Standard signals coalesce: one pending SIGALRM stands for every
- * expiry until it is delivered; a running handler blocks it (unless
- * SA_NODEFER), so the next one waits for rt_sigreturn.
+ * ITIMER_REAL expired (Linux it_real_fn()): SIGALRM to the process, and a
+ * periodic timer re-arms one interval after its last expiry, skipping
+ * intervals already past. A pending SIGALRM stands for every expiry until
+ * it is delivered (standard signals coalesce).
  */
 static void itimer_real_fire(struct timer_list *timer)
 {
-	process_t *p = from_timer(p, timer, it_real_timer);
-	uint64_t interval = p->it_real_interval_ns;
+	struct signal_struct *sig = from_timer(sig, timer, real_timer);
+	uint64_t interval = sig->it_real_interval_ns;
 
 	if (interval != 0)
 	{
@@ -118,56 +107,65 @@ static void itimer_real_fire(struct timer_list *timer)
 			next += ((now - next) / interval + 1) * interval;
 		mod_timer(timer, next);
 	}
-	if (!(signal_pending_set(p) & SIGNAL_MASK(SIGALRM)))
-		(void)send_signal((int)p->task.pid, SIGALRM);
+	(void)send_signal((int)sig->itimer_tgid, SIGALRM);
 }
 
-/* Arm ITIMER_REAL of @p @value ns from now, or disarm it for 0. */
-void itimer_real_set(process_t *p, uint64_t value, uint64_t interval)
+/* Arm ITIMER_REAL of @p's process @value ns from now, or disarm it for 0. */
+static void itimer_real_set(process_t *p, uint64_t value, uint64_t interval)
 {
+	struct signal_struct *sig = p->signal;
+
 	if (value == 0)
 	{
-		(void)del_timer_sync(&p->it_real_timer);
-		p->it_real_interval_ns = 0;
+		(void)del_timer_sync(&sig->real_timer);
+		sig->it_real_interval_ns = 0;
 		return;
 	}
-	if (!timer_pending(&p->it_real_timer))
-		timer_setup(&p->it_real_timer, itimer_real_fire);
-	p->it_real_interval_ns = interval;
-	mod_timer(&p->it_real_timer, ktime_get_ns() + value);
+	if (!timer_pending(&sig->real_timer))
+		timer_setup(&sig->real_timer, itimer_real_fire);
+	sig->itimer_tgid = p->tgid;
+	sig->it_real_interval_ns = interval;
+	mod_timer(&sig->real_timer, ktime_get_ns() + value);
 }
 
-static void itimer_cpu_charge(process_t *p, uint64_t *value,
-			      uint64_t interval, int sig, uint64_t ticks)
+/* Charge @spent ns to @it; 1 when it ran out (and reloaded). */
+static int itimer_cpu_charge(struct cpu_itimer *it, uint64_t spent)
 {
-	const uint64_t spent = ticks * (TICK_NSEC / NSEC_PER_MSEC);
-
-	if (*value == 0)
-		return;
-	if (*value > spent)
+	if (it->value == 0)
+		return 0;
+	if (it->value > spent)
 	{
-		*value -= spent;
-		return;
+		it->value -= spent;
+		return 0;
 	}
-	*value = interval;
-	if (!(signal_pending_set(p) & SIGNAL_MASK(sig)))
-		(void)send_signal((int)p->task.pid, sig);
+	it->value = it->interval;
+	return 1;
 }
 
 /*
- * process_itimer_cpu_tick - Charge @ticks of @p's CPU time to its
- * ITIMER_PROF, and to its ITIMER_VIRTUAL when @user_tick says the tick
- * interrupted userspace (Linux account_process_tick()).
+ * process_itimer_cpu_tick - Charge @ticks of @p's CPU time to the
+ * ITIMER_PROF of its process, and to its ITIMER_VIRTUAL when @user_tick
+ * says the tick interrupted userspace (Linux account_group_*_time()).
+ * Every thread's time counts; the signal goes to the process.
  */
 void process_itimer_cpu_tick(process_t *p, int user_tick, uint64_t ticks)
 {
-	if (!p)
+	const uint64_t spent = ticks * TICK_NSEC;
+	unsigned long flags;
+	int virt = 0;
+	int prof;
+
+	if (!p || !p->signal)
 		return;
+	flags = ir0_spin_lock_irqsave(&itimer_lock);
 	if (user_tick)
-		itimer_cpu_charge(p, &p->it_virt_value_ms,
-				  p->it_virt_interval_ms, SIGVTALRM, ticks);
-	itimer_cpu_charge(p, &p->it_prof_value_ms, p->it_prof_interval_ms,
-			  SIGPROF, ticks);
+		virt = itimer_cpu_charge(itimer_cpu(p, ITIMER_VIRTUAL), spent);
+	prof = itimer_cpu_charge(itimer_cpu(p, ITIMER_PROF), spent);
+	ir0_spin_unlock_irqrestore(&itimer_lock, flags);
+	if (virt)
+		(void)send_signal((int)p->tgid, SIGVTALRM);
+	if (prof)
+		(void)send_signal((int)p->tgid, SIGPROF);
 }
 
 int64_t sys_gettimeofday(struct timeval *tv, void *tz)
@@ -504,25 +502,14 @@ int64_t sys_nanosleep(const struct timespec *req, struct timespec *rem)
 
 int64_t sys_getitimer(int which, struct itimerval *curr_value)
 {
+	process_t *self = process_get_current();
 	struct itimerval old;
 
-	if (!process_get_current())
+	if (!self)
 		return -ESRCH;
 	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
-	if (!curr_value)
-		return -EFAULT;
-
-	itimer_fill_old(process_get_current(), &old);
-	if (which != ITIMER_REAL)
-	{
-		uint64_t *value;
-		uint64_t *interval;
-
-		itimer_cpu_slots(process_get_current(), which, &value, &interval);
-		ms_to_timeval(*value, &old.it_value);
-		ms_to_timeval(*interval, &old.it_interval);
-	}
+	itimer_get(self, which, &old);
 	if (copy_to_user(curr_value, &old, sizeof(old)) != 0)
 		return -EFAULT;
 	return 0;
@@ -531,61 +518,41 @@ int64_t sys_getitimer(int which, struct itimerval *curr_value)
 int64_t sys_setitimer(int which, const struct itimerval *new_value,
 		      struct itimerval *old_value)
 {
+	process_t *self = process_get_current();
 	struct itimerval kval;
 	struct itimerval old;
-	uint64_t value_ms;
-	uint64_t interval_ms;
+	uint64_t value;
+	uint64_t interval;
+	unsigned long flags;
 
-	if (!process_get_current())
+	if (!self)
 		return -ESRCH;
 	if (which < ITIMER_REAL || which > ITIMER_PROF)
 		return -EINVAL;
-
-	itimer_fill_old(process_get_current(), &old);
-	if (which != ITIMER_REAL)
-	{
-		uint64_t *value;
-		uint64_t *interval;
-
-		itimer_cpu_slots(process_get_current(), which, &value, &interval);
-		ms_to_timeval(*value, &old.it_value);
-		ms_to_timeval(*interval, &old.it_interval);
-	}
-
-	if (old_value)
-	{
-		if (copy_to_user(old_value, &old, sizeof(old)) != 0)
-			return -EFAULT;
-	}
-
+	itimer_get(self, which, &old);
+	if (old_value && copy_to_user(old_value, &old, sizeof(old)) != 0)
+		return -EFAULT;
 	if (!new_value)
 		return 0;
-
 	if (copy_from_user(&kval, new_value, sizeof(kval)) != 0)
 		return -EFAULT;
-
 	if (kval.it_value.tv_usec >= 1000000 || kval.it_value.tv_usec < 0 ||
 	    kval.it_interval.tv_usec >= 1000000 || kval.it_interval.tv_usec < 0 ||
 	    kval.it_value.tv_sec < 0 || kval.it_interval.tv_sec < 0)
 		return -EINVAL;
 
-	value_ms = timeval_to_ms(&kval.it_value);
-	interval_ms = timeval_to_ms(&kval.it_interval);
-
-	if (which != ITIMER_REAL)
+	value = timeval_to_ns(&kval.it_value);
+	interval = timeval_to_ns(&kval.it_interval);
+	if (which == ITIMER_REAL)
 	{
-		uint64_t *value;
-		uint64_t *interval;
-
-		itimer_cpu_slots(process_get_current(), which, &value, &interval);
-		/* The tick reads the interval when the value runs out. */
-		*interval = value_ms ? interval_ms : 0;
-		*value = value_ms;
+		itimer_real_set(self, value, interval);
 		return 0;
 	}
-
-	itimer_real_set(process_get_current(), timeval_to_ns(&kval.it_value),
-			timeval_to_ns(&kval.it_interval));
+	flags = ir0_spin_lock_irqsave(&itimer_lock);
+	/* The tick reads the interval when the value runs out. */
+	itimer_cpu(self, which)->interval = value ? interval : 0;
+	itimer_cpu(self, which)->value = value;
+	ir0_spin_unlock_irqrestore(&itimer_lock, flags);
 	return 0;
 }
 
@@ -596,15 +563,16 @@ int64_t sys_setitimer(int which, const struct itimerval *new_value,
  */
 int64_t sys_alarm(unsigned int seconds)
 {
+	process_t *self = process_get_current();
 	struct itimerval old;
 	unsigned int prev;
 
-	if (!process_get_current())
+	if (!self)
 		return -ESRCH;
-	itimer_fill_old(process_get_current(), &old);
+	itimer_get(self, ITIMER_REAL, &old);
 	prev = (unsigned int)old.it_value.tv_sec;
 	if ((prev == 0 && old.it_value.tv_usec) || old.it_value.tv_usec >= 500000)
 		prev++;
-	itimer_real_set(process_get_current(), (uint64_t)seconds * NSEC_PER_SEC, 0);
+	itimer_real_set(self, (uint64_t)seconds * NSEC_PER_SEC, 0);
 	return (int64_t)prev;
 }
