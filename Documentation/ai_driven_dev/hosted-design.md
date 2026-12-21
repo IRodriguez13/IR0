@@ -1,7 +1,7 @@
 # IR0 hosted: the kernel as a Linux process
 
-> **Status:** H0 and H1 done; of H2, the kernel tests and UBSan are a gate
-> (`hosted-tests`) and ASan is missing. x86-64 hosts.
+> **Status:** H0 to H2 done: the kernel tests, plain, with UBSan and with
+> ASan, are a gate (`hosted-tests`). x86-64 hosts. H3 on is not decided.
 > **Inputs:** `arch/template/port.h`, [`ktm.md`](ktm.md),
 > [`rules/ir0-source-layout.md`](rules/ir0-source-layout.md)
 
@@ -19,7 +19,7 @@ build/hosted/ir0 mem=512M disk=root.img root=/dev/vda
 gdb -ex 'handle SIGALRM nostop noprint pass' --args build/hosted/ir0
 build/hosted/ir0 ktm=/tmp/ir0.sock &
 python3 scripts/ktm_link.py /tmp/ir0.sock run mm.vma -- snapshot -- events
-make hosted-tests                            # the kernel-tests suite, plain and with UBSan
+make hosted-tests                            # the kernel-tests suite, plain, with UBSan and with ASan
 ```
 
 `mem=` and `disk=` (up to eight, `/dev/vda` on) are the machine; every other
@@ -27,6 +27,12 @@ argument is the command line of the kernel. With `ktm=` the kernel answers that 
 before init, until the client leaves (Linux `kgdbwait`). There are no guests yet: a root
 with an init ends in a panic that says so. A panic shows its callers with file
 and line (`addr2line`) and ends the program with status 1; power off, with 0.
+
+`HOSTED_SAN=address` or `undefined` after `make PLATFORM=hosted` builds with
+that sanitizer. The marks are `<ir0/kasan.h>`: of the heap only what a caller
+asked for is clean, and a free page frame is not. ASan does not see a frame
+or a block after it is given out again, there is no quarantine, nor the Rust
+code, which is not instrumented.
 
 ## What we take, and from whom
 

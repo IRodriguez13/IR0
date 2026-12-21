@@ -14,7 +14,9 @@
 
 #include <ir0/pmm.h>
 #include <ir0/boot_memory.h>
+#include <ir0/kasan.h>
 #include <ir0/kmem.h>
+#include <ir0/page.h>
 #include <ir0/process.h>
 #include <ir0/oops.h>
 #include <ir0/spinlock.h>
@@ -326,6 +328,8 @@ uintptr_t pmm_alloc_frame(void)
 						pmm_diag_events++;
 
 					ret = pmm_frame_phys_locked(i);
+					kasan_unpoison_range(phys_to_virt(ret),
+							     PMM_FRAME_SIZE);
 					break;
 				}
 			}
@@ -417,6 +421,8 @@ void pmm_frame_put(uintptr_t phys_addr)
 		pmm_frame_refs[frame_index] = 0;
 	}
 
+	kasan_poison_range(phys_to_virt(pmm_frame_phys_locked(frame_index)),
+			   PMM_FRAME_SIZE);
 	bitmap_clear(frame_index);
 	pmm.used_frames--;
 	pmm_owner_clear_locked(frame_index);

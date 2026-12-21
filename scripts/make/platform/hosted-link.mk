@@ -13,12 +13,16 @@ $(HOSTED_BUILD)/arch/hosted/host/%.o: arch/hosted/host/%.c arch/hosted/host.h
 	@mkdir -p $(@D)
 	@echo "  HOSTCC  $<"
 	@$(HOSTCC) -std=gnu11 -g -O2 -Wall -Wextra -fno-omit-frame-pointer \
-		-fno-pie -MMD -MP -c $< -o $@
+		-fno-pie $(if $(filter address,$(HOSTED_SAN)),-DIR0_KASAN=1) \
+		-MMD -MP -c $< -o $@
+
+# The heap reads its headers, which are red zones to everybody else.
+$(HOSTED_BUILD)/mm/alloc/allocator.o: HOSTED_CFLAGS += -fno-sanitize=address
 
 $(HOSTED_BUILD)/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC      $< (hosted)"
-	@$(CC) $(CFLAGS) $(IR0_BUILD_DEFINES) -c $< -o $@
+	@$(CC) $(CFLAGS) $(HOSTED_CFLAGS) $(IR0_BUILD_DEFINES) -c $< -o $@
 
 $(HOSTED_BUILD)/%.o: %.cpp
 	@mkdir -p $(@D)

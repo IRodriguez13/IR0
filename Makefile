@@ -1042,14 +1042,17 @@ hosted:
 	@$(MAKE) PLATFORM=hosted build/hosted/ir0
 
 # The in-kernel suite (kernel-tests) without a virtual machine, as it is and
-# with the undefined behaviour sanitizer.
+# with each sanitizer.
+HOSTED_SANITIZERS := undefined address
 .PHONY: hosted-tests
 hosted-tests:
 	@$(MAKE) PLATFORM=hosted HOSTED_TESTS=1 build/hosted-test/ir0
 	@python3 scripts/hosted_tests.py build/hosted-test/ir0
-	@$(MAKE) PLATFORM=hosted HOSTED_TESTS=1 HOSTED_SAN=undefined \
-		build/hosted-test-undefined/ir0
-	@python3 scripts/hosted_tests.py build/hosted-test-undefined/ir0
+	@set -e; for san in $(HOSTED_SANITIZERS); do \
+		$(MAKE) PLATFORM=hosted HOSTED_TESTS=1 HOSTED_SAN=$$san \
+			build/hosted-test-$$san/ir0; \
+		python3 scripts/hosted_tests.py build/hosted-test-$$san/ir0; \
+	done
 
 # Create ISO
 kernel-x64.iso: kernel-x64.bin arch/x86-64/grub.cfg

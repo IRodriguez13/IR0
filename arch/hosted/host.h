@@ -78,6 +78,16 @@ int host_link_present(void);
 int host_link_receive(void *buf, size_t len);
 int host_link_send(const void *buf, size_t len);
 
+/*
+ * The address sanitizer, in a build with it: these bytes are not to be
+ * touched, or are again; the stack in use is about to be another, and has
+ * just changed from the one it returns.
+ */
+void host_poison(const void *addr, size_t size);
+void host_unpoison(const void *addr, size_t size);
+void host_stack_switch(const void *bottom, size_t size);
+void host_stack_switched(const void **bottom_old, size_t *size_old);
+
 /* The calls that led to @ip, whose frame is @fp, on the console. */
 void host_backtrace(uintptr_t ip, uintptr_t fp);
 void host_exit(int status) __attribute__((noreturn));

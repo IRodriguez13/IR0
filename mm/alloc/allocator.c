@@ -13,6 +13,7 @@
  */
 
 #include "allocator.h"
+#include <ir0/kasan.h>
 #include <ir0/kmem.h>
 #include <ir0/overflow.h>
 #include <ir0/spinlock.h>
@@ -169,6 +170,8 @@ void heap_init(void)
 	set_block(allocator.free_list, allocator.heap_size, 1);
 	allocator.free_list->next = NULL;
 	allocator.free_list->prev = NULL;
+	/* Only what a caller asked for is ever clean: headers are red zones. */
+	kasan_poison_range(allocator.heap_start, allocator.heap_size);
 
 	allocator.initialized = 1;
 
@@ -353,6 +356,7 @@ void *heap_alloc(size_t size)
 			 * the header/footer directly - this is enforced by the API.
 			 */
 			void *ptr = (char *)current + sizeof(block_header_t);
+			kasan_unpoison_range(ptr, size);
 
 			ir0_spin_unlock_irqrestore(&heap_lock, irq_flags);
 
@@ -444,6 +448,8 @@ static int heap_free_locked(void *ptr)
 	check = heap_block_check_locked(ptr, &block);
 	if (check != HEAP_BLOCK_OK)
 		return check;
+
+	kasan_poison_range(ptr, block->size - sizeof(block_header_t));
 
 	/* Mark as free */
 	block->is_free = 1;

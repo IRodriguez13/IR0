@@ -24,6 +24,7 @@
  * Description: Standard C library string manipulation functions
  */
 
+#include "../includes/ir0/kasan.h"
 #include "../includes/string.h"
 
 /* Compiler optimization hints */
@@ -60,7 +61,7 @@ static inline int word_has_zero(word_t word)
  *
  * Returns length of string excluding null terminator.
  */
-size_t strlen(const char *str)
+size_t __no_sanitize_address strlen(const char *str)
 {
     const char *p = str;
 

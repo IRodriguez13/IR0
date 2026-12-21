@@ -19,7 +19,8 @@ TIMEOUT_S = 60
 DISK_BYTES = 16 << 20
 DONE = "TEST_END|kernel.ktest|PASS"
 BAD = re.compile(r"^not ok |Some tests FAILED|# SKIP need process|"
-                 r"TEST_END\|.*\|FAIL|fault_ip=|runtime error:", re.M)
+                 r"TEST_END\|.*\|FAIL|fault_ip=|runtime error:|"
+                 r"AddressSanitizer", re.M)
 
 
 def check_link(kernel: str, scratch: str) -> str:

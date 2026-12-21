@@ -19,6 +19,7 @@
 #include <ir0/entry.h>
 #include <ir0/errno.h>
 #include <ir0/fpu_backend.h>
+#include <ir0/kasan.h>
 #include <ir0/oops.h>
 #include <ir0/page.h>
 #include <ir0/process.h>
@@ -78,6 +79,8 @@ int process_kernel_stack_alloc(process_t *p)
 		kstack_slot_release(slot);
 		return -ENOMEM;
 	}
+	/* The last task of the slot left its frames marked. */
+	kasan_unpoison_range((void *)va, IR0_PROC_KSTACK_SIZE);
 	__builtin_memset((void *)va, IR0_KSTACK_POISON, IR0_PROC_KSTACK_SIZE);
 	p->kstack_base = (void *)va;
 	p->kstack_top = va + IR0_PROC_KSTACK_SIZE;
@@ -105,6 +108,7 @@ void set_current_kernel_stack(struct process *p)
 
 void ret_from_fork(task_t *last, void (*fn)(void))
 {
+	hosted_kasan_switched();
 	schedule_tail(last);
 	if (fn)
 	{
@@ -150,8 +154,11 @@ task_t *__switch_to(task_t *prev, task_t *next)
 	fpu_switch(prev, next);
 	if (prev)
 		prev->arch.kctx_valid = 1;
-	return hosted_switch(prev, prev ? &prev->arch.rsp : &boot_sp,
+	hosted_kasan_switch(next->arch.rsp);
+	prev = hosted_switch(prev, prev ? &prev->arch.rsp : &boot_sp,
 			     next->arch.rsp);
+	hosted_kasan_switched();
+	return prev;
 }
 
 void first_switch_to(struct process *next)

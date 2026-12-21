@@ -9,14 +9,15 @@
 HOSTCC ?= gcc
 OBJCOPY ?= objcopy
 # HOSTED_TESTS=1: the kernel with the in-kernel test suite.
-# HOSTED_SAN=undefined: with a sanitizer of the compiler, in the C code.
+# HOSTED_SAN=undefined, or address: with that sanitizer, in the C code.
 HOSTED_BUILD := build/hosted$(if $(HOSTED_TESTS),-test)$(if $(HOSTED_SAN),-$(HOSTED_SAN))
 HOSTED_BIN := $(HOSTED_BUILD)/ir0
 
 # Ahead of the ISA's headers, to replace the address space ones.
 CFLAGS := -I$(KERNEL_ROOT)/arch/hosted/include $(CFLAGS) \
 	$(if $(HOSTED_TESTS),-DIR0_KERNEL_TESTS=1) \
-	$(if $(HOSTED_SAN),-fsanitize=$(HOSTED_SAN))
+	$(if $(HOSTED_SAN),-fsanitize=$(HOSTED_SAN)) \
+	$(if $(filter address,$(HOSTED_SAN)),-DIR0_KASAN=1)
 
 PLATFORM_OBJS = \
 	arch/hosted/console.o \
@@ -38,6 +39,7 @@ ARCH_OBJS := \
 	arch/hosted/disk.o \
 	arch/hosted/fault.o \
 	arch/hosted/irq.o \
+	arch/hosted/kasan.o \
 	arch/hosted/mm.o \
 	arch/hosted/platform.o \
 	arch/hosted/switch_$(ARCH).o \
