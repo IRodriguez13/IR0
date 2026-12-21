@@ -31,6 +31,7 @@
 #endif
 
 #include <ir0/bluetooth.h>
+#include <ir0/usb_host.h>
 
 #define SYS_ROOT "/sys"
 #define SYS_ROOT_LEN (sizeof(SYS_ROOT) - 1)
@@ -193,10 +194,23 @@ static int sysfs_full(const char *rel, char *out, size_t out_sz)
     return 0;
 }
 
+static int sysfs_usb_hidden(const char *rel)
+{
+#if CONFIG_ENABLE_USB_HOST
+    if (strncmp(rel, "bus/usb", 7) == 0 && !ir0_usb_device_enumerated())
+        return 1;
+#else
+    (void)rel;
+#endif
+    return 0;
+}
+
 static const struct sysfs_spec *sysfs_spec_exact(const char *rel)
 {
     size_t i;
 
+    if (sysfs_usb_hidden(rel))
+        return NULL;
     for (i = 0; i < SYS_STATIC_COUNT; i++)
     {
         if (strcmp(sysfs_static[i].rel, rel) == 0)
@@ -226,6 +240,8 @@ static int sysfs_table_has_child(const char *rel)
         return SYS_STATIC_COUNT > 0 || g_cpu_node_count > 0;
     for (i = 0; i < SYS_STATIC_COUNT; i++)
     {
+        if (sysfs_usb_hidden(sysfs_static[i].rel))
+            continue;
         if (strncmp(sysfs_static[i].rel, rel, len) == 0 &&
             sysfs_static[i].rel[len] == '/')
             return 1;
@@ -245,6 +261,23 @@ static int sysfs_has_children(const char *rel)
 
     if (sysfs_table_has_child(rel))
         return 1;
+#if CONFIG_ENABLE_USB_HOST
+    if (ir0_usb_device_enumerated())
+    {
+        char topo[16];
+        char dir[40];
+
+        if (ir0_usb_topology_name(topo, sizeof(topo)) > 0)
+        {
+            if (strcmp(rel, "bus") == 0 || strcmp(rel, "bus/usb") == 0 ||
+                strcmp(rel, "bus/usb/devices") == 0)
+                return 1;
+            snprintf(dir, sizeof(dir), "bus/usb/devices/%s", topo);
+            if (strcmp(rel, dir) == 0)
+                return 1;
+        }
+    }
+#endif
     if (sysfs_full(rel, full, sizeof(full)) != 0)
         return 0;
     return sys_class_net_path_has_children(full);
@@ -297,7 +330,8 @@ enum
     HIT_NONE = 0,
     HIT_SPEC,
     HIT_CPU,
-    HIT_NET
+    HIT_NET,
+    HIT_USB
 };
 
 struct sysfs_hit
@@ -307,6 +341,7 @@ struct sysfs_hit
     const struct sysfs_cpu_node *cpu;
     unsigned net_attr;
     char ifname[16];
+    int usb_attr; /* 0 idVendor, 1 idProduct, 2 busnum, 3 devnum */
 };
 
 /* Exact node or a net interface path. Intermediate directories are misses. */
@@ -333,6 +368,35 @@ static int sysfs_lookup_exact(const char *path, struct sysfs_hit *hit)
         hit->kind = HIT_CPU;
         return 0;
     }
+#if CONFIG_ENABLE_USB_HOST
+    if (ir0_usb_device_enumerated())
+    {
+        char topo[16];
+        char prefix[40];
+        const char *attr;
+
+        if (ir0_usb_topology_name(topo, sizeof(topo)) > 0)
+        {
+            snprintf(prefix, sizeof(prefix), "bus/usb/devices/%s/", topo);
+            if (strncmp(rel, prefix, strlen(prefix)) == 0)
+            {
+                attr = rel + strlen(prefix);
+                if (strcmp(attr, "idVendor") == 0)
+                    hit->usb_attr = 0;
+                else if (strcmp(attr, "idProduct") == 0)
+                    hit->usb_attr = 1;
+                else if (strcmp(attr, "busnum") == 0)
+                    hit->usb_attr = 2;
+                else if (strcmp(attr, "devnum") == 0)
+                    hit->usb_attr = 3;
+                else
+                    return -ENOENT;
+                hit->kind = HIT_USB;
+                return 0;
+            }
+        }
+    }
+#endif
 #if CONFIG_ENABLE_NETWORKING
     {
         char full[256];
@@ -385,6 +449,8 @@ static int sysfs_hit_stat(const struct sysfs_hit *hit, stat_t *st)
         kind = hit->cpu->online ? SYS_CPU_ONLINE : SYS_CPU;
     else if (hit->kind == HIT_SPEC)
         kind = hit->spec->kind;
+    else if (hit->kind == HIT_USB)
+        kind = SYS_RO;
     else
         return -ENOENT;
 
@@ -518,13 +584,48 @@ static int sysfs_readdir(const char *path, struct vfs_dirent *entries, int max)
         return ret;
     len = strlen(rel);
     for (i = 0; i < SYS_STATIC_COUNT; i++)
+    {
+        if (sysfs_usb_hidden(sysfs_static[i].rel))
+            continue;
         n = sysfs_add_below(entries, max, n, sysfs_static[i].rel, rel, len);
+    }
     for (i = 0; i < g_cpu_node_count; i++)
         n = sysfs_add_below(entries, max, n, g_cpu_nodes[i].rel, rel, len);
     ret = sysfs_full(rel, full, sizeof(full));
     if (ret != 0)
         return ret;
-    return sys_class_net_collect_children(full, entries, max, n);
+    n = sys_class_net_collect_children(full, entries, max, n);
+#if CONFIG_ENABLE_USB_HOST
+    if (ir0_usb_device_enumerated())
+    {
+        char topo[16];
+        static const char *const attrs[] = {
+            "idVendor", "idProduct", "busnum", "devnum"
+        };
+        unsigned a;
+
+        if (strcmp(rel, "bus") == 0)
+            n = sysfs_add_dirent(entries, max, n, "usb", 3, DT_DIR);
+        else if (strcmp(rel, "bus/usb") == 0)
+            n = sysfs_add_dirent(entries, max, n, "devices", 7, DT_DIR);
+        else if (strcmp(rel, "bus/usb/devices") == 0 &&
+                 ir0_usb_topology_name(topo, sizeof(topo)) > 0)
+            n = sysfs_add_dirent(entries, max, n, topo, strlen(topo), DT_DIR);
+        else if (ir0_usb_topology_name(topo, sizeof(topo)) > 0)
+        {
+            char dir[40];
+
+            snprintf(dir, sizeof(dir), "bus/usb/devices/%s", topo);
+            if (strcmp(rel, dir) == 0)
+            {
+                for (a = 0; a < 4; a++)
+                    n = sysfs_add_dirent(entries, max, n, attrs[a],
+                                         strlen(attrs[a]), DT_REG);
+            }
+        }
+    }
+#endif
+    return n;
 }
 
 static int sysfs_slice(char *dst, size_t count, size_t *done, off_t offset,
@@ -572,6 +673,16 @@ static int64_t sysfs_generate(const struct sysfs_hit *hit, char *text)
     int (*ro)(char *, size_t);
     int kind;
 
+    if (hit->kind == HIT_USB)
+    {
+        if (hit->usb_attr == 0)
+            return ir0_usb_sysfs_id_vendor(text, SYS_BOUNCE);
+        if (hit->usb_attr == 1)
+            return ir0_usb_sysfs_id_product(text, SYS_BOUNCE);
+        if (hit->usb_attr == 2)
+            return ir0_usb_sysfs_busnum(text, SYS_BOUNCE);
+        return ir0_usb_sysfs_devnum(text, SYS_BOUNCE);
+    }
     if (hit->kind == HIT_NET)
     {
         if (hit->net_attr == (unsigned)SYS_NET_ATTR_DIR)
@@ -693,7 +804,7 @@ static int sysfs_write_hit(const struct sysfs_hit *hit, const void *buf,
     int r;
 
     *done = 0;
-    if (hit->kind == HIT_NET)
+    if (hit->kind == HIT_NET || hit->kind == HIT_USB)
         return -EINVAL;
     if (hit->kind == HIT_CPU)
     {

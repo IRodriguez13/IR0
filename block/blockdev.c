@@ -252,6 +252,105 @@ dev_t ir0_block_legacy_rdev(uint8_t disk_id, unsigned int partition)
 	return IR0_MKDEV(disk_id < 2 ? 3 : 22, (disk_id & 1u) * 64u + partition);
 }
 
+static int ir0_block_hd_index(const char *name)
+{
+	if (!name || name[0] != 'h' || name[1] != 'd' ||
+	    name[2] < 'a' || name[2] > 'd' || name[3] != '\0')
+		return -1;
+	return name[2] - 'a';
+}
+
+int ir0_block_disk_id(const char *name)
+{
+	int hd = ir0_block_hd_index(name);
+	int i;
+	int extra = 0;
+	dev_t dev;
+
+	if (!name)
+		return -1;
+	dev = ir0_block_lookup_by_name(name);
+	if (!ir0_block_is_present(dev))
+		return -1;
+	if (hd >= 0)
+		return hd;
+	for (i = 0; i < IR0_BLOCKDEV_MAX; i++)
+	{
+		const char *other = ir0_block_name_at(i);
+
+		if (!other || ir0_block_hd_index(other) >= 0)
+			continue;
+		if (strcmp(other, name) == 0)
+			return 4 + extra;
+		extra++;
+	}
+	return -1;
+}
+
+const char *ir0_block_disk_name(uint8_t disk_id)
+{
+	int i;
+	int extra = 0;
+
+	if (disk_id < 4)
+	{
+		const char *legacy = ir0_block_legacy_name(disk_id);
+		dev_t id = legacy ? ir0_block_lookup_by_name(legacy) : 0;
+
+		if (legacy && ir0_block_is_present(id))
+			return legacy;
+		return NULL;
+	}
+	for (i = 0; i < IR0_BLOCKDEV_MAX; i++)
+	{
+		const char *other = ir0_block_name_at(i);
+
+		if (!other || ir0_block_hd_index(other) >= 0)
+			continue;
+		if (4 + extra == disk_id)
+			return other;
+		extra++;
+	}
+	return NULL;
+}
+
+dev_t ir0_block_disk_rdev(uint8_t disk_id, unsigned int partition)
+{
+	const char *name = ir0_block_disk_name(disk_id);
+	int vd = 0;
+	int i;
+
+	if (name && name[0] == 'v' && name[1] == 'd')
+	{
+		for (i = 4; i < disk_id; i++)
+		{
+			const char *other = ir0_block_disk_name((uint8_t)i);
+
+			if (other && other[0] == 'v' && other[1] == 'd')
+				vd++;
+		}
+		return IR0_MKDEV(253, (unsigned int)vd * 16u + partition);
+	}
+	if (disk_id < 4)
+		return ir0_block_legacy_rdev(disk_id, partition);
+	return IR0_MKDEV(240, partition);
+}
+
+int ir0_block_partition_name(char *buf, size_t len, const char *disk,
+			     unsigned int partition)
+{
+	size_t n;
+
+	if (!buf || len == 0 || !disk || partition == 0)
+		return -1;
+	n = strlen(disk);
+	if (n == 0)
+		return -1;
+	if (disk[n - 1] >= '0' && disk[n - 1] <= '9')
+		return snprintf(buf, len, "%sp%u", disk, partition);
+	return snprintf(buf, len, "%s%u", disk, partition);
+}
+
 #ifdef TEST_HOST
 void ir0_block_reset_for_test(void)
 {

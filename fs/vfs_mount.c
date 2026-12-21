@@ -235,7 +235,7 @@ static int lookup_partition(const char *disk, unsigned long partno,
 
     /* The partition table is indexed by the legacy disk slot (Q12). */
     for (uint8_t d = 0; d < MAX_DISKS; d++) {
-        const char *name = ir0_block_legacy_name(d);
+        const char *name = ir0_block_disk_name(d);
 
         if (!name || strcmp(name, disk) != 0)
             continue;

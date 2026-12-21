@@ -60,7 +60,7 @@ static uint64_t bdev_size(const struct bdev_file *b)
 static int bdev_open(struct file *f)
 {
 	const struct bdev_node *node = f->dev_node->entry.driver_data;
-	const char *name = ir0_block_legacy_name(node->disk_id);
+	const char *name = ir0_block_disk_name(node->disk_id);
 	dev_t dev = name ? ir0_block_lookup_by_name(name) : 0;
 	struct ir0_block_info info;
 	partition_info_t part;

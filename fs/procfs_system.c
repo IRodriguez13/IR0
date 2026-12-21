@@ -482,9 +482,9 @@ int proc_blockdevices_read(char *buf, size_t count)
 	}
 	off = (size_t)nh;
     }
-    for (uint8_t i = 0; i < 4; i++)
+    for (uint8_t i = 0; i < MAX_DISKS; i++)
     {
-        const char *disk_name = ir0_block_legacy_name(i);
+        const char *disk_name = ir0_block_disk_name(i);
         dev_t dev = disk_name ? ir0_block_lookup_by_name(disk_name) : 0;
 
         if (!disk_name || !ir0_block_is_present(dev))
@@ -496,7 +496,7 @@ int proc_blockdevices_read(char *buf, size_t count)
         char size_human[16];
         int sh_len;
         proc_format_size(size, size_human, sizeof(size_human), &sh_len);
-        snprintf(name_buf, sizeof(name_buf), "hd%c", 'a' + (int)i);
+        snprintf(name_buf, sizeof(name_buf), "%s", disk_name);
         char sectors_str[24];
         proc_u64_to_dec(size, sectors_str, sizeof(sectors_str));
         int n = snprintf(buf + off, (off < count) ? (count - off) : 0,
@@ -516,8 +516,8 @@ int proc_blockdevices_read(char *buf, size_t count)
             char part_size_human[16];
             int psh_len;
             proc_format_size(part_info.total_sectors, part_size_human, sizeof(part_size_human), &psh_len);
-            snprintf(part_name, sizeof(part_name), "hd%c%d", 'a' + (int)i,
-                     (int)part_info.partition_number + 1);
+            ir0_block_partition_name(part_name, sizeof(part_name), disk_name,
+                                     (unsigned)part_info.partition_number + 1u);
             char part_sectors_str[24];
             proc_u64_to_dec(part_info.total_sectors, part_sectors_str, sizeof(part_sectors_str));
             n = snprintf(buf + off, (off < count) ? (count - off) : 0,
@@ -573,20 +573,20 @@ int proc_partitions_read(char *buf, size_t count)
         return (int)count - 1;
     for (uint8_t disk_id = 0; disk_id < MAX_DISKS; disk_id++)
     {
-        const char *disk_name = ir0_block_legacy_name(disk_id);
+        const char *disk_name = ir0_block_disk_name(disk_id);
         dev_t dev = disk_name ? ir0_block_lookup_by_name(disk_name) : 0;
 
         if (!disk_name || !ir0_block_is_present(dev))
             continue;
         uint64_t disk_blocks_1k = proc_block_sectors(dev) / 2;
         char name_buf[16];
-        snprintf(name_buf, sizeof(name_buf), "hd%c", 'a' + disk_id);
+        snprintf(name_buf, sizeof(name_buf), "%s", disk_name);
         char disk_blocks_str[24];
         proc_u64_to_dec(disk_blocks_1k, disk_blocks_str, sizeof(disk_blocks_str));
         int n = snprintf(buf + off, (off < count) ? (count - off) : 0,
                          "%4u  %7u %10s %s\n",
-                         (unsigned)(ir0_block_legacy_rdev(disk_id, 0) >> 8),
-                         (unsigned)(ir0_block_legacy_rdev(disk_id, 0) & 0xFFu),
+                         (unsigned)(ir0_block_disk_rdev(disk_id, 0) >> 8),
+                         (unsigned)(ir0_block_disk_rdev(disk_id, 0) & 0xFFu),
                          disk_blocks_str, name_buf);
         if (n < 0) break;
         if (n >= (int)(count - off)) return (int)count;
@@ -597,11 +597,11 @@ int proc_partitions_read(char *buf, size_t count)
             partition_info_t part_info;
             if (partition_nth_on_disk(disk_id, (unsigned)part_idx, &part_info) != 0)
                 continue;
-            dev_t part_rdev = ir0_block_legacy_rdev(
+            dev_t part_rdev = ir0_block_disk_rdev(
                 disk_id, (unsigned)part_info.partition_number + 1u);
             uint64_t part_blocks_1k = part_info.total_sectors / 2;
-            snprintf(name_buf, sizeof(name_buf), "hd%c%d", 'a' + disk_id,
-                     (int)part_info.partition_number + 1);
+            ir0_block_partition_name(name_buf, sizeof(name_buf), disk_name,
+                                     (unsigned)part_info.partition_number + 1u);
             char part_blocks_str[24];
             proc_u64_to_dec(part_blocks_1k, part_blocks_str, sizeof(part_blocks_str));
             n = snprintf(buf + off, (off < count) ? (count - off) : 0,

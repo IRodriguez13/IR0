@@ -17,6 +17,8 @@
 #include <drivers/irq/gic_v2.h>
 #include "irq_backend.h"
 #include <ir0/virtio_blk.h>
+#include <ir0/partition.h>
+#include <ir0/blockdev.h>
 
 #include <ir0/tlb.h>
 #include <arm64_board.h>
@@ -204,6 +206,12 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 			{
 				if (virtio_blk_init() == 0)
 				{
+					{
+						int id = ir0_block_disk_id("vda");
+
+						if (id >= 0)
+							read_partition_table((uint8_t)id);
+					}
 #if DEBUG_BOOT
 					klog_smoke("ARM64_VIRTIO_BLK_OK");
 					if (virtio_blk_facade_probe() == 0)

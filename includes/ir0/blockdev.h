@@ -10,6 +10,7 @@
 
 #include <ir0/types.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define IR0_BLOCK_FLAG_PIO_ONLY     (1u << 0)
@@ -58,6 +59,29 @@ dev_t ir0_block_dev_at(int index);
 
 /** Map legacy ATA-style disk_id 0..3 → "hda"/"hdb"/"hdc"/"hdd". */
 const char *ir0_block_legacy_name(uint8_t disk_id);
+
+/*
+ * Disk id of a registered name. IDE keeps the Linux hd position: hda is 0.
+ * Any other registered disk, virtio-blk among them, takes the next id from 4.
+ * Returns -1 when that name is not a present disk.
+ */
+int ir0_block_disk_id(const char *name);
+
+/*
+ * Name the driver registered for @disk_id, or NULL when that id is absent.
+ * The name is the one a process opens; it is not rewritten.
+ */
+const char *ir0_block_disk_name(uint8_t disk_id);
+
+/* Device number for that disk. IDE keeps majors 3 and 22. virtio-blk uses 253. */
+dev_t ir0_block_disk_rdev(uint8_t disk_id, unsigned int partition);
+
+/*
+ * Linux partition name: "vda1", or "nvme0n1p1" when the disk name ends in a digit.
+ * Returns the length written, or -1.
+ */
+int ir0_block_partition_name(char *buf, size_t len, const char *disk,
+			     unsigned int partition);
 
 /*
  * The (major, minor) of @partition of that disk, 0 the whole disk (Linux

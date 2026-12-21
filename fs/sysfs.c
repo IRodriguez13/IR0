@@ -528,9 +528,9 @@ int sys_devices_block_read_reg(char *buf, size_t count)
         return -EINVAL;
     memset(buf, 0, count);
     size_t off = 0;
-    for (uint8_t i = 0; i < 4; i++)
+    for (uint8_t i = 0; i < MAX_DISKS; i++)
     {
-        const char *disk_name = ir0_block_legacy_name(i);
+        const char *disk_name = ir0_block_disk_name(i);
         dev_t dev = disk_name ? ir0_block_lookup_by_name(disk_name) : 0;
 
         if (!disk_name || !ir0_block_is_present(dev))
@@ -546,8 +546,14 @@ int sys_devices_block_read_reg(char *buf, size_t count)
             partition_info_t pinfo;
             if (partition_nth_on_disk(i, (unsigned)p, &pinfo) != 0)
                 continue;
-            n = snprintf(buf + off, (off < count) ? (count - off) : 0,
-                         "hd%c%d\n", 'a' + (int)i, (int)pinfo.partition_number + 1);
+            {
+                char part_name[16];
+
+                ir0_block_partition_name(part_name, sizeof(part_name), disk_name,
+                                         (unsigned)pinfo.partition_number + 1u);
+                n = snprintf(buf + off, (off < count) ? (count - off) : 0,
+                             "%s\n", part_name);
+            }
             if (n <= 0 || n >= (int)(count - off))
                 break;
             off += (size_t)n;
