@@ -895,6 +895,36 @@ ir0-selftest-accept4-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_ACCEPT
 
 ir0-selftest-accept4: ir0-selftest-accept4-x86 ir0-selftest-accept4-arm64
 
+# USB_BT-SELFTEST
+# The same static binary runs on the host and as IR0 init. QEMU 8.2 on this
+# tree has no Bluetooth device, so the IR0 bind case observes ENODEV.
+IR0_SELFTEST_X86_USB_BT := $(KERNEL_ROOT)/build/selftests/x86_64/usb_bt
+
+.PHONY: ir0-selftest-usb-bt-host ir0-selftest-usb-bt-x86 ir0-selftest-usb-bt
+
+$(IR0_SELFTEST_X86_USB_BT): tests/selftests/syscall/usb_bt.c tests/selftests/ir0/ksft.h
+	@$(MAKE) -C tests/selftests ARCH=x86_64 usb_bt
+
+ir0-selftest-usb-bt-host: $(IR0_SELFTEST_X86_USB_BT)
+	@$(IR0_SELFTEST_X86_USB_BT) > $(HOST_TMP)/host-selftest-usb-bt.log; \
+	rc=$$?; cat $(HOST_TMP)/host-selftest-usb-bt.log; \
+	test $$rc -eq 0
+	@echo "✓ ir0-selftest-usb-bt-host"
+
+ir0-selftest-usb-bt-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_USB_BT)
+	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+		--arch x86_64 \
+		--binary $(IR0_SELFTEST_X86_USB_BT) \
+		--done "ok 4 usb_node_matches_sysfs" \
+		--log $(HOST_TMP)/ir0-selftest-x86-usb-bt.log
+	@echo "✓ ir0-selftest-usb-bt-x86"
+	@echo "--- host ---"
+	@cat $(HOST_TMP)/host-selftest-usb-bt.log 2>/dev/null || true
+	@echo "--- ir0 ---"
+	@grep -a -E '^(ok |not ok |# )' $(HOST_TMP)/ir0-selftest-x86-usb-bt.log || true
+
+ir0-selftest-usb-bt: ir0-selftest-usb-bt-host ir0-selftest-usb-bt-x86
+
 # RT-SIG-SELFTEST
 IR0_SELFTEST_X86_RT_SIG := $(KERNEL_ROOT)/build/selftests/x86_64/rt_sig
 IR0_SELFTEST_ARM64_RT_SIG := $(KERNEL_ROOT)/build/selftests/arm64/rt_sig

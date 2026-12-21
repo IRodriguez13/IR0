@@ -84,6 +84,12 @@ def main() -> int:
         default=[],
         help="Substring the serial log must contain (repeatable)",
     )
+    parser.add_argument(
+        "--qemu-arg",
+        action="append",
+        default=[],
+        help="Extra argument passed to QEMU (repeatable)",
+    )
     args = parser.parse_args()
 
     binary = Path(args.binary)
@@ -167,6 +173,7 @@ def main() -> int:
                     "-no-reboot",
                     "-net",
                     "none",
+                    *args.qemu_arg,
                 ],
                 timeout=args.timeout + 30,
             )

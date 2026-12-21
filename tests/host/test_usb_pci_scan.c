@@ -12,11 +12,14 @@
  */
 
 #include "test_harness.h"
+#include <errno.h>
 #include <ir0/usb_host.h>
 
 void test_usb_host_disabled_controller_count(void)
 {
 	int c;
+	char buf[16];
+	unsigned char desc[18];
 
 	TEST_BEGIN("usb_host_disabled_controller_count");
 
@@ -25,6 +28,9 @@ void test_usb_host_disabled_controller_count(void)
 	ASSERT_EQ(ir0_usb_host_init(), 0);
 	c = ir0_usb_host_controller_count();
 	ASSERT_EQ(c, 0);
+	ASSERT_EQ(ir0_usb_device_enumerated(), 0);
+	ASSERT_EQ(ir0_usb_topology_name(buf, sizeof(buf)), -ENODEV);
+	ASSERT_EQ(ir0_usb_device_descriptor(desc, sizeof(desc)), -ENODEV);
 
 	TEST_END();
 }

@@ -94,7 +94,7 @@ endif
 .PHONY: all openat identity nofile vm_commit ucontext accept4 swapon fault panic_nested fault_signals signal_semantics \
 	uaccess_kernel_addr uaccess_readonly uaccess_efault_keeps_data signal_return \
 	sock_zero_len path_too_long blocking_sleep sleep_yields futex cow_mprotect setgroups_efault init_exit signal_restart sigreturn_bad_frame \
-	fpsimd hypervisor_kind clean
+	fpsimd hypervisor_kind usb_bt clean
 
 all: openat identity swapon fault panic_nested fault_signals signal_semantics \
 	uaccess_kernel_addr uaccess_readonly uaccess_efault_keeps_data signal_return \
@@ -1147,6 +1147,23 @@ SCHED_LAT_BIN := $(BUILD_DIR)/sched_lat
 .PHONY: sched_lat
 
 sched_lat: $(SCHED_LAT_BIN)
+
+USB_BT_SRC := syscall/usb_bt.c
+USB_BT_BIN := $(BUILD_DIR)/usb_bt
+
+.PHONY: usb_bt
+
+usb_bt: $(USB_BT_BIN)
+
+$(USB_BT_BIN): $(USB_BT_SRC) ir0/ksft.h | $(BUILD_DIR)
+	@if [ -z "$(CC)" ]; then \
+		echo "tests/selftests: missing compiler for ARCH=$(ARCH)" >&2; \
+		exit 1; \
+	fi
+	@echo "  CC      $(ARCH) selftest usb_bt"
+	@$(CC) $(CFLAGS) -o $@ $(USB_BT_SRC) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+	@test -x $@
 
 $(SCHED_LAT_BIN): $(SCHED_LAT_SRC) ir0/ksft.h ir0/nolibc.h | $(BUILD_DIR)
 	@if [ -z "$(CC)" ]; then \
