@@ -355,16 +355,17 @@ static int minix_fs_ensure_root_inode(void)
   return 0;
 }
 
+/*
+ * A disk that is not MINIX, or is damaged, does not mount and stays as it is:
+ * only mkfs writes a filesystem.
+ */
 static int minix_fs_init(void)
 {
-  /* FORCE REAL DISK USAGE - In QEMU, disk is always available */
-
   /* Read superblock from disk (block-sized buffer to avoid overflow) */
   uint8_t block_buffer[MINIX_BLOCK_SIZE];
   if (minix_read_block(1, block_buffer) != 0)
   {
-    klog_debug_fmt("MINIX", "superblock read failed, formatting");
-    return minix_fs_format();
+    return -EIO;
   }
   memcpy(&minix_fs.superblock, block_buffer, sizeof(minix_superblock_t));
   klog_info_fmt("MINIX", "superblock read OK magic=0x%x", minix_fs.superblock.s_magic);
@@ -372,8 +373,7 @@ static int minix_fs_init(void)
   /* Check magic number */
   if (minix_fs.superblock.s_magic != MINIX_SUPER_MAGIC)
   {
-    // Invalid - format disk
-    return minix_fs_format();
+    return -EINVAL;
   }
 
   /*
@@ -386,10 +386,10 @@ static int minix_fs_init(void)
       minix_fs.superblock.s_zmap_blocks > 256 ||
       minix_fs.superblock.s_imap_blocks > 16)
   {
-    klog_warn_fmt("MINIX", "corrupt geometry imap=%u zmap=%u, formatting",
+    klog_warn_fmt("MINIX", "corrupt geometry imap=%u zmap=%u",
                   minix_fs.superblock.s_imap_blocks,
                   minix_fs.superblock.s_zmap_blocks);
-    return minix_fs_format();
+    return -EINVAL;
   }
 
   // Read bitmaps
@@ -403,7 +403,7 @@ static int minix_fs_init(void)
   {
     minix_fs.inode_bitmap = kmalloc(MINIX_BLOCK_SIZE);
     if (!minix_fs.inode_bitmap)
-      return -1;
+      return -ENOMEM;
   }
 
   zmap_bytes = minix_zmap_bytes();
@@ -414,11 +414,11 @@ static int minix_fs_init(void)
   }
   minix_fs.zone_bitmap = kmalloc(zmap_bytes);
   if (!minix_fs.zone_bitmap)
-    return -1;
+    return -ENOMEM;
 
   if (minix_read_block(imap_block, minix_fs.inode_bitmap) != 0)
   {
-    return minix_fs_format();
+    return -EIO;
   }
 
   for (zb = 0; zb < minix_fs.superblock.s_zmap_blocks; zb++)
@@ -427,7 +427,7 @@ static int minix_fs_init(void)
                          minix_fs.zone_bitmap +
                              (size_t)zb * MINIX_BLOCK_SIZE) != 0)
     {
-      return minix_fs_format();
+      return -EIO;
     }
   }
   minix_zmap_dirty = 0;
@@ -438,21 +438,21 @@ static int minix_fs_init(void)
   minix_fs.initialized = true; // Temporary set to allow read_inode to work
   if (minix_read_inode(MINIX_ROOT_INODE, &root_inode_check) != 0 || root_inode_check.i_mode == 0)
   {
-    klog_warn_fmt("MINIX", "root inode corrupt (mode=0x%x), forcing format", root_inode_check.i_mode);
+    klog_warn_fmt("MINIX", "root inode corrupt (mode=0x%x)", root_inode_check.i_mode);
     minix_fs.initialized = false;
-    return minix_fs_format();
+    return -EINVAL;
   }
 
   if (minix_fs_ensure_root_inode() != 0)
   {
     minix_fs.initialized = false;
-    return minix_fs_format();
+    return -EINVAL;
   }
 
   if (minix_read_inode(MINIX_ROOT_INODE, &root_inode_check) != 0)
   {
     minix_fs.initialized = false;
-    return minix_fs_format();
+    return -EINVAL;
   }
 
   klog_info_fmt("MINIX", "root inode OK mode=0x%x (dir=%d)", root_inode_check.i_mode,
@@ -464,146 +464,6 @@ static int minix_fs_init(void)
   return 0;
 }
 
-int minix_fs_format(void)
-{
-  // REAL MINIX FILESYSTEM CREATION
-
-  // Initialize superblock
-  memset(&minix_fs.superblock, 0, sizeof(minix_superblock_t));
-  minix_fs.superblock.s_magic = MINIX_SUPER_MAGIC;
-  minix_fs.superblock.s_ninodes = 64;    // Small but real
-  minix_fs.superblock.s_nzones = 1024;   // 1MB of data
-  minix_fs.superblock.s_imap_blocks = 1; // 1 block for inode bitmap
-  minix_fs.superblock.s_zmap_blocks = 1; // 1 block for zone bitmap
-  minix_fs.superblock.s_firstdatazone =
-      5; // Block layout: 0=boot, 1=super, 2=imap, 3=zmap, 4=inodes, 5+=data
-  minix_fs.superblock.s_log_zone_size = 0;
-  minix_fs.superblock.s_max_size = 1048576; /* 1MB max file size */
-
-  /* Write superblock (block-sized to match on-disk layout) */
-  uint8_t sb_block[MINIX_BLOCK_SIZE];
-  memset(sb_block, 0, sizeof(sb_block));
-  memcpy(sb_block, &minix_fs.superblock, sizeof(minix_superblock_t));
-  if (minix_write_block(1, sb_block) != 0)
-  {
-    return -1;
-  }
-
-  // Inicializar bitmaps
-  if (!minix_fs.inode_bitmap)
-  {
-    minix_fs.inode_bitmap = kmalloc(MINIX_BLOCK_SIZE);
-    if (!minix_fs.inode_bitmap)
-      return -1;
-  }
-  if (!minix_fs.zone_bitmap)
-  {
-    minix_fs.zone_bitmap = kmalloc(MINIX_BLOCK_SIZE);
-    if (!minix_fs.zone_bitmap)
-      return -1;
-  }
-
-  memset(minix_fs.inode_bitmap, 0, MINIX_BLOCK_SIZE);
-  
-  // CRITICAL: Initialize zone bitmap with 0xFF (all bits = 1 = all zones FREE)
-  // In MINIX: bit=0 means USED, bit=1 means FREE
-  memset(minix_fs.zone_bitmap, 0xFF, MINIX_BLOCK_SIZE);
-
-  // Mark inode 1 as used (root directory)
-  // In MINIX bitmap: bit 1 is inode 1, bit 0 is unused or reserved
-  minix_fs.inode_bitmap[0] = 0x02; // Bit 1 = inode 1
-
-  /* Calculate block offsets for bitmaps and inode table */
-  uint32_t imap_block = 2;
-  uint32_t zmap_block = 2 + minix_fs.superblock.s_imap_blocks;
-  uint32_t inode_table_block = zmap_block + minix_fs.superblock.s_zmap_blocks;
-  (void)inode_table_block;  /* Reserved for inode table writes */
-
-  /* Write bitmaps to disk */
-  if (minix_write_block(imap_block, minix_fs.inode_bitmap) != 0)
-  {
-    return -1;
-  }
-
-  if (minix_write_block(zmap_block, minix_fs.zone_bitmap) != 0)
-  {
-    return -1;
-  }
-
-
-  // Create root inode
-  minix_inode_t root_inode;
-  memset(&root_inode, 0, sizeof(minix_inode_t));
-  root_inode.i_mode = MINIX_IFDIR | MINIX_IRWXU | MINIX_IRGRP | MINIX_IXGRP |
-                     MINIX_IROTH | MINIX_IXOTH; /* 0755, as mkfs.minix */
-  root_inode.i_uid = 0;
-  root_inode.i_size = 2 * sizeof(minix_dir_entry_t); // . and .. entries
-  root_inode.i_time = 0;
-  root_inode.i_gid = 0;
-  root_inode.i_nlinks = 2;                                    // . and .. links
-  root_inode.i_zone[0] = minix_fs.superblock.s_firstdatazone; // First data zone
-
-  klog_debug_fmt("MINIX", "format: root inode mode=0%o zone[0]=%u",
-                 (unsigned)root_inode.i_mode, (unsigned)root_inode.i_zone[0]);
-
-  // Write root inode using proper function
-  if (minix_fs_write_inode(MINIX_ROOT_INODE, &root_inode) != 0)
-  {
-    klog_error("MINIX", "format: cannot write the root inode");
-    return -1;
-  }
-
-  // Create root directory with . and .. entries
-  uint8_t root_dir_block[MINIX_BLOCK_SIZE];
-  memset(root_dir_block, 0, MINIX_BLOCK_SIZE);
-
-  minix_dir_entry_t *entries = (minix_dir_entry_t *)root_dir_block;
-
-  // Entry "."
-  entries[0].inode = 1; // Root inode
-  strncpy(entries[0].name, ".", MINIX_NAME_LEN);
-
-  // Entry ".."
-  entries[1].inode = 1; // Root inode (parent of root is root)
-  strncpy(entries[1].name, "..", MINIX_NAME_LEN);
-
-  // Write root directory
-  if (minix_write_block(minix_fs.superblock.s_firstdatazone, root_dir_block) !=
-      0)
-  {
-    klog_error("MINIX", "format: cannot write the root directory block");
-    return -1;
-  }
-
-  // Mark only inode 1 as used in bitmap
-  minix_fs.inode_bitmap[0] |= 0x02; // Bit 1 = inode 1
-
-  // CRITICAL: Mark root directory zone as used in zone bitmap
-  // In MINIX: bit=0 means USED, bit=1 means FREE
-  // Root directory uses s_firstdatazone (zone 5), so clear bit 5
-  minix_fs.zone_bitmap[0] &= ~(1 << 5); // Mark zone 5 as USED (clear bit)
-
-  // Write inode bitmap
-  if (minix_write_block(imap_block, minix_fs.inode_bitmap) != 0)
-  {
-    klog_error("MINIX", "format: cannot write the inode bitmap");
-    return -1;
-  }
-
-  // Write zone bitmap
-  if (minix_write_block(zmap_block, minix_fs.zone_bitmap) != 0)
-  {
-    klog_error("MINIX", "format: cannot write the zone bitmap");
-    return -1;
-  }
-
-  klog_info("MINIX", "format: filesystem formatted");
-
-  minix_fs.initialized = true;
-  root_inode_cached = false; // Reset cache
-
-  return 0;
-}
 
 /* The mount of the one MINIX instance (fill_super). */
 struct super_block *minix_sb;

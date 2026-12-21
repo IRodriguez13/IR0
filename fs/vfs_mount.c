@@ -747,6 +747,28 @@ static int vfs_mount_fallback_root(const char *why)
     return 0;
 }
 
+/*
+ * Mount the root disk with the configured type, or with whichever says that
+ * the disk is its own: -EINVAL is "not mine", and a mount writes nothing then
+ * (Linux mount_root_generic()).
+ */
+static int vfs_mount_root_disk(const char *dev, const char *fstype)
+{
+    const struct vfs_fstype *ft;
+    int ret = vfs_mount(dev, "/", fstype);
+
+    for (ft = vfs_get_fstypes(); ret == -EINVAL && ft; ft = ft->next)
+    {
+        if (!(ft->fs_flags & FS_REQUIRES_DEV) || strcmp(ft->name, fstype) == 0)
+            continue;
+        ret = vfs_mount(dev, "/", ft->name);
+        if (ret == 0)
+            klog_info_fmt("VFS", "root is %s, not the configured %s",
+                          ft->name, fstype);
+    }
+    return ret;
+}
+
 int vfs_init_root(void)
 {
     const char *root_blk = ir0_cmdline_root_device();
@@ -773,7 +795,7 @@ int vfs_init_root(void)
     }
 
     klog_info("VFS", "Mounting root filesystem...");
-    ret = vfs_mount(root_dev_path, "/", root_fs);
+    ret = vfs_mount_root_disk(root_dev_path, root_fs);
     if (ret != 0)
         return vfs_mount_fallback_root("configured root mount failed, falling back to tmpfs root");
     klog_info("VFS", "vfs_mount OK (configured root)");

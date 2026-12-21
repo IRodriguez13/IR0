@@ -100,7 +100,6 @@ static inline bool minix_is_reg(const minix_inode_t *inode)
  * inicializar los builtins).
  */
 
-int minix_fs_format(void);
 int minix_fs_mkdir(const char *path, mode_t mode);
 int minix_fs_touch(const char *path, mode_t mode);
 int minix_fs_rm(const char *path);
