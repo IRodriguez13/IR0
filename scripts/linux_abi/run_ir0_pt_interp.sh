@@ -48,11 +48,11 @@ fi
 
 DISK="$(mktemp /tmp/ir0-pt-interp.XXXXXX.img)"
 truncate -s 200M "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" --format-large "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$PROBE" sbin/init
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$DMAIN" sbin/dmain
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$LDSO" lib/ld64.so.1
-python3 "$ROOT/scripts/verify_minix_rootfs.py" "$DISK" /sbin/init /sbin/dmain /lib/ld64.so.1
+python3 "$ROOT/scripts/rootfs/image.py" --format-large "$DISK"
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$PROBE" sbin/init
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$DMAIN" sbin/dmain
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$LDSO" lib/ld64.so.1
+python3 "$ROOT/scripts/rootfs/image.py" --verify "$DISK" /sbin/init /sbin/dmain /lib/ld64.so.1
 
 rm -f "$LOG"
 echo "  QEMU  PT_INTERP (interp present)"
@@ -81,9 +81,9 @@ fi
 # Missing interpreter: jump to main e_entry (tcc hello local-reloc belt).
 DISK="$(mktemp /tmp/ir0-pt-interp-fb.XXXXXX.img)"
 truncate -s 200M "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" --format-large "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$DMAIN" sbin/init
-python3 "$ROOT/scripts/verify_minix_rootfs.py" "$DISK" /sbin/init
+python3 "$ROOT/scripts/rootfs/image.py" --format-large "$DISK"
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$DMAIN" sbin/init
+python3 "$ROOT/scripts/rootfs/image.py" --verify "$DISK" /sbin/init
 FBLOG="$OUT/qemu_fallback.log"
 rm -f "$FBLOG"
 echo "  QEMU  PT_INTERP (interp missing → main fallback)"

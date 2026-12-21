@@ -210,8 +210,10 @@ ifeq ($(CONFIG_TOOL_DEFAULT_DISK_FS),1)
 TOOL_DEFAULT_DISK_FS_NAME := fat32
 else ifeq ($(CONFIG_TOOL_DEFAULT_DISK_FS),2)
 TOOL_DEFAULT_DISK_FS_NAME := ext4
-else
+else ifeq ($(CONFIG_TOOL_DEFAULT_DISK_FS),3)
 TOOL_DEFAULT_DISK_FS_NAME := minix
+else
+TOOL_DEFAULT_DISK_FS_NAME := ext2
 endif
 
 # COMPILER CONFIGURATION (x86-64)
@@ -305,24 +307,19 @@ ir0-minix-inject-path:
 ir0-verify-minix-path:
 	@printf '%s\n' "$(KERNEL_ROOT)/scripts/verify_minix_rootfs.py"
 
-# Standalone filesystem-verification entry points for automation.  They are
-# intentionally explicit about format and image path, so a caller cannot
-# accidentally validate a MINIX image with the EXT2 verifier (or vice versa).
+# Standalone filesystem-verification entry points for automation. The image
+# says what it is; IR0_ROOTFS_FORMAT asks that it be that one.
 IR0_ROOTFS_DISK ?=
 IR0_ROOTFS_PATHS ?= sbin/init bin/busybox etc/passwd var/lib/ir0
-IR0_ROOTFS_FORMAT ?= minix
+IR0_ROOTFS_FORMAT ?=
 
 verify-ext2-rootfs:
 	@test -n "$(IR0_ROOTFS_DISK)" || { echo "usage: make verify-ext2-rootfs IR0_ROOTFS_DISK=IMAGE.ext2 [IR0_ROOTFS_PATHS='…']" >&2; exit 2; }
 	@$(KERNEL_ROOT)/scripts/verify_ext2_rootfs.sh "$(IR0_ROOTFS_DISK)" $(IR0_ROOTFS_PATHS)
 
 verify-rootfs:
-	@test -n "$(IR0_ROOTFS_DISK)" || { echo "usage: make verify-rootfs IR0_ROOTFS_DISK=IMAGE IR0_ROOTFS_FORMAT=minix|ext2 [IR0_ROOTFS_PATHS='…']" >&2; exit 2; }
-	@case "$(IR0_ROOTFS_FORMAT)" in \
-		minix) python3 "$(KERNEL_ROOT)/scripts/verify_minix_rootfs.py" "$(IR0_ROOTFS_DISK)" $(IR0_ROOTFS_PATHS) ;; \
-		ext2) $(KERNEL_ROOT)/scripts/verify_ext2_rootfs.sh "$(IR0_ROOTFS_DISK)" $(IR0_ROOTFS_PATHS) ;; \
-		*) echo "✗ unknown IR0_ROOTFS_FORMAT=$(IR0_ROOTFS_FORMAT) (expected minix or ext2)" >&2; exit 2 ;; \
-	esac
+	@test -n "$(IR0_ROOTFS_DISK)" || { echo "usage: make verify-rootfs IR0_ROOTFS_DISK=IMAGE [IR0_ROOTFS_FORMAT=ext2|minix] [IR0_ROOTFS_PATHS='…']" >&2; exit 2; }
+	@python3 "$(KERNEL_ROOT)/scripts/rootfs/image.py" --verify $(if $(IR0_ROOTFS_FORMAT),--fs "$(IR0_ROOTFS_FORMAT)") "$(IR0_ROOTFS_DISK)" $(IR0_ROOTFS_PATHS)
 
 menuconfig:
 	@python3 $(KERNEL_ROOT)/scripts/kconfig/menuconfig.py $(if $(MENUCONFIG_LANG),--lang $(MENUCONFIG_LANG),)
@@ -1090,8 +1087,8 @@ kernel-x64-test.iso: kernel-x64-test.bin arch/x86-64/grub.cfg
 # Create a raw disk image used by QEMU. If you want a persistent filesystem
 # you can format and populate this image separately. This target will
 # create a raw disk image if it doesn't already exist.
-# Supports filesystem selection via FS=minix|fat16|fat32|ext4 and size via SIZE=MB (legacy)
-# For new usage, use: make create-disk FS=minix SIZE=200
+# Supports filesystem selection via FS=ext2|minix|fat16|fat32|ext4 and size via SIZE=MB (legacy)
+# For new usage, use: make create-disk FS=ext2 SIZE=200
 disk.img:
 	@if [ -f $@ ]; then \
 		echo "  DISK    $@ already exists"; \
@@ -1234,7 +1231,7 @@ smoke-isd-serial-login: kernel-x64.iso
 gui console debug fullscreen gdb: run
 
 # Create disk image (wrapper for scripts/create_disk.sh)
-# Usage: make create-disk [FS=minix] [SIZE=200]
+# Usage: make create-disk [FS=ext2] [SIZE=200]
 create-disk:
 	@./scripts/create_disk.sh "$(or $(FS),$(TOOL_DEFAULT_DISK_FS_NAME))" \
 		"$(or $(SIZE),$(CONFIG_TOOL_DEFAULT_DISK_SIZE_MB))"
@@ -1424,7 +1421,7 @@ help:
 	@echo "  make stack-usage             Rebuild with -fstack-usage (keeps ISO and disk)"
 	@echo "  make unibuild FILE=fs/tmpfs/tmpfs.c"
 	@echo "  make headers_install [arm64] Export the UAPI to DESTDIR (default: build/uapi-install)"
-	@echo "  make create-disk [FS=minix] [SIZE=200]"
+	@echo "  make create-disk [FS=ext2] [SIZE=200]"
 	@echo "  make delete-disk | disk-reset | load-init"
 	@echo ""
 	@echo "Debug flags (rebuild after change): IR0_DEBUG_PMM=1 IR0_DEBUG_WAIT=1 IR0_DEBUG_PROC=1"

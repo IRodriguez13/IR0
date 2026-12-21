@@ -16,7 +16,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DISK="${1:-${ROOT}/disk.img}"
-INJECT="${ROOT}/scripts/inject_init_minix.py"
+INJECT="${ROOT}/scripts/rootfs/image.py"
 BIN="${IR0_KEN_DOOM_BIN:-${ROOT}/setup/pid1/ktm_doom_interactive}"
 WAD="${REAL_WAD_PATH:-}"
 

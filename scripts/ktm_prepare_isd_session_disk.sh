@@ -89,7 +89,7 @@ if [ ! -f "$DISK" ]; then
 	exit 1
 fi
 
-"$PYTHON" "$ROOT/scripts/verify_minix_rootfs.py" --gate "$DISK" \
+"$PYTHON" "$ROOT/scripts/rootfs/image.py" --verify "$DISK" \
 	/bin/busybox /bin/echo /bin/cat /bin/true /bin/sh /bin/ls /bin/uname >&2
 
 echo "$DISK"

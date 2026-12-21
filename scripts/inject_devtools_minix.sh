@@ -11,7 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DISK="${1:?usage: inject_devtools_minix.sh DISK_IMAGE}"
-INJECT="python3 ${ROOT}/scripts/inject_init_minix.py"
+INJECT="python3 ${ROOT}/scripts/rootfs/image.py"
 TCC_STAGE="${ROOT}/setup/pid1/fase52_staging"
 DEV_STAGE="${ROOT}/setup/pid1/devtools_staging"
 
@@ -66,7 +66,7 @@ if [ -f "${DEV_STAGE}/usr/share/ir0-devtools/hello.c" ]; then
 	${INJECT} "${DISK}" "${DEV_STAGE}/usr/share/ir0-devtools/Makefile" root/Makefile
 fi
 
-python3 "${ROOT}/scripts/verify_minix_rootfs.py" "${DISK}" \
+python3 "${ROOT}/scripts/rootfs/image.py" --verify "${DISK}" \
 	/bin/tcc /bin/cc /bin/make /usr/bin/make \
 	/lib/tcc/libtcc1.a /lib/tcc/libc.a /lib/tcc/crt1.o \
 	/usr/share/ir0-devtools/hello.c /root/hello.c \

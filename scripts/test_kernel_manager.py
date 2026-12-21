@@ -526,9 +526,9 @@ class KernelManagerTest(unittest.TestCase):
         disk = self.machine / "disk.img"
         disk.parent.mkdir(parents=True, exist_ok=True)
         disk.touch()
-        inject = ROOT / "scripts/inject_init_minix.py"
+        inject = ROOT / "scripts/rootfs/image.py"
         subprocess.run(
-            [sys.executable, str(inject), "--format", str(disk)],
+            [sys.executable, str(inject), "--format", "--fs", "minix", str(disk)],
             capture_output=True, check=True,
         )
         store = KM.KernelStore(
@@ -552,8 +552,8 @@ class KernelManagerTest(unittest.TestCase):
         disk.parent.mkdir(parents=True, exist_ok=True)
         disk.touch()
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts/inject_init_minix.py"),
-             "--format", str(disk)],
+            [sys.executable, str(ROOT / "scripts/rootfs/image.py"),
+             "--format", "--fs", "minix", str(disk)],
             capture_output=True,
             check=True,
         )

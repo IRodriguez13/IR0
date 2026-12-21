@@ -77,7 +77,7 @@ def attempt(iso: Path, src: Path, port: int) -> int:
         subprocess.run(["cp", "-f", str(src), str(disk)], check=True)
         seed.write_text(seed_body, encoding="utf-8")
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "inject_init_minix.py"),
+            [sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py"),
              str(disk), str(seed), "etc/firstboot.seed"],
             check=True)
 

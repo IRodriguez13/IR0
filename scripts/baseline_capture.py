@@ -265,7 +265,7 @@ def run_qemu_capture(timeout: int, port: int) -> tuple[bool, str]:
         subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts" / "inject_init_minix.py"),
+                str(ROOT / "scripts" / "rootfs" / "image.py"),
                 str(disk),
                 str(seed_path),
                 "etc/firstboot.seed",

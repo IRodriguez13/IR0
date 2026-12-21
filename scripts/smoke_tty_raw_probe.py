@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from smoke_desktop_cmd_matrix import Monitor, cleanup_port  # noqa: E402
 import ktm_host_safety as safety
 
-INJECT = ROOT / "scripts" / "inject_init_minix.py"
+INJECT = ROOT / "scripts" / "rootfs" / "image.py"
 PROBE_SRC = ROOT / "setup" / "pid1" / "tty_raw_probe.c"
 PROBE_BIN = ROOT / "setup" / "pid1" / "tty_raw_probe"
 

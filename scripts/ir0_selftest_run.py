@@ -38,7 +38,7 @@ def inject_extra(disk: Path, extra: list[str]) -> int:
         if run(
             [
                 sys.executable,
-                str(ROOT / "scripts" / "inject_init_minix.py"),
+                str(ROOT / "scripts" / "rootfs" / "image.py"),
                 "--mode",
                 "755",
                 str(disk),
@@ -126,7 +126,7 @@ def main() -> int:
             if run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts" / "inject_init_minix.py"),
+                    str(ROOT / "scripts" / "rootfs" / "image.py"),
                     "--format",
                     str(disk),
                 ],
@@ -136,7 +136,7 @@ def main() -> int:
             if run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts" / "inject_init_minix.py"),
+                    str(ROOT / "scripts" / "rootfs" / "image.py"),
                     str(disk),
                     str(binary),
                     "sbin/init",
@@ -195,7 +195,7 @@ def main() -> int:
             if run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts" / "inject_init_minix.py"),
+                    str(ROOT / "scripts" / "rootfs" / "image.py"),
                     "--format",
                     str(disk),
                 ],
@@ -205,7 +205,7 @@ def main() -> int:
             if run(
                 [
                     sys.executable,
-                    str(ROOT / "scripts" / "inject_init_minix.py"),
+                    str(ROOT / "scripts" / "rootfs" / "image.py"),
                     str(disk),
                     str(binary),
                     "sbin/init",

@@ -3,7 +3,7 @@
 # load_init.sh - Load Init binary into virtual disk image
 # Usage: load_init.sh [filesystem] [disk_image] [init_binary]
 # Defaults: filesystem=auto-detect, disk_image=disk.img, init_binary=setup/pid1/init
-# Supported filesystems: minix, fat32, ext4
+# Supported filesystems: ext2, minix, fat32, ext4
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KERNEL_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -44,7 +44,7 @@ if [ "$1" = "-h" ] || [ "$1" = "--help" ] || [ "$1" = "help" ]; then
     echo "Load Init binary into virtual disk image for IR0 kernel."
     echo ""
     echo "Positional arguments:"
-    echo "  FILESYSTEM             Filesystem type (minix, fat32, ext4) [default: auto-detect from filename]"
+    echo "  FILESYSTEM             Filesystem type (ext2, minix, fat32, ext4) [default: auto-detect from filename]"
     echo "  DISK_IMAGE             Disk image filename [default: disk.img]"
     echo "  INIT_BINARY            Path to Init binary [default: setup/pid1/init]"
     echo ""
@@ -53,7 +53,8 @@ if [ "$1" = "-h" ] || [ "$1" = "--help" ] || [ "$1" = "help" ]; then
     echo "  -h, --help             Show this help message"
     echo ""
     echo "Supported filesystems:"
-    echo "  minix                  MINIX filesystem (default for disk.img)"
+    echo "  ext2                   ext2 filesystem (default for disk.img)"
+    echo "  minix                  MINIX filesystem"
     echo "  fat32                  FAT32 filesystem (uses vfat mount type)"
     echo "  ext4                   ext4 filesystem"
     echo ""
@@ -128,7 +129,7 @@ if [ -z "$FS_TYPE" ]; then
     if [ -z "$FS_TYPE" ]; then
         echo "❌ Error: Cannot auto-detect filesystem from filename: $DISK_IMAGE"
         echo "   Please specify filesystem explicitly: load_init.sh <filesystem> $DISK_IMAGE"
-        echo "   Supported filesystems: minix, fat32, ext4"
+        echo "   Supported filesystems: ext2, minix, fat32, ext4"
         exit 1
     fi
 fi
@@ -164,17 +165,10 @@ if [ ! -x "$INIT_BINARY" ]; then
     }
 fi
 
-# MINIX inject path: no mount, no root (works when minix module is unavailable)
-if [ "$USE_INJECT" = "1" ]; then
-    if [ -z "$FS_TYPE" ]; then
-        FS_TYPE=$(detect_filesystem_from_filename "$DISK_IMAGE")
-    fi
-    if [ "$FS_TYPE" != "minix" ]; then
-        echo "❌ Error: --inject only supports MINIX (detected: ${FS_TYPE:-unknown})"
-        exit 1
-    fi
-    echo "📦 Injecting Init into MINIX image (no mount)..."
-    python3 "$SCRIPT_DIR/inject_init_minix.py" "$DISK_IMAGE" "$INIT_BINARY" || exit 1
+# The types that can be a root need no mount and no privileges.
+if [ "$USE_INJECT" = "1" ] || [ "$FS_TYPE" = "ext2" ] || [ "$FS_TYPE" = "minix" ]; then
+    echo "📦 Injecting Init into the image (no mount)..."
+    python3 "$SCRIPT_DIR/rootfs/image.py" "$DISK_IMAGE" "$INIT_BINARY" || exit 1
     exit 0
 fi
 
@@ -187,11 +181,6 @@ fi
 
 # Check filesystem support
 if ! check_filesystem_support "$FS_TYPE"; then
-    if [ "$FS_TYPE" = "minix" ]; then
-        echo "⚠️  Falling back to MINIX inject (no mount)..."
-        python3 "$SCRIPT_DIR/inject_init_minix.py" "$DISK_IMAGE" "$INIT_BINARY" || exit 1
-        exit 0
-    fi
     exit 1
 fi
 

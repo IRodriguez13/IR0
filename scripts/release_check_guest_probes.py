@@ -154,7 +154,7 @@ def inject_firstboot_seed(disk: Path) -> None:
             "recovery=1\n",
             encoding="utf-8",
         )
-        inject = ROOT / "scripts" / "inject_init_minix.py"
+        inject = ROOT / "scripts" / "rootfs" / "image.py"
         subprocess.run(
             [sys.executable, str(inject), str(disk), str(seed_path), "etc/firstboot.seed"],
             check=True,

@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ktm_host_safety as safety  # noqa: E402
-from ir0_conformance import minix_disk  # noqa: E402
+from ir0_conformance import root_disk  # noqa: E402
 from smoke_serial_login import Serial, qemu_argv  # noqa: E402
 
 READY = re.compile(r"IR0_SERIAL_INPUT_READY")
@@ -45,7 +45,7 @@ def main() -> int:
     disk = safety.make_temp_path(prefix="ir0-serial-input.", suffix=".img")
     sock = safety.make_temp_path(prefix="ir0-serial-input.", suffix=".sock")
     sock.unlink(missing_ok=True)
-    if minix_disk(args.binary.resolve(), disk, None) != 0:
+    if root_disk(args.binary.resolve(), disk, None) != 0:
         disk.unlink(missing_ok=True)
         return 2
     args.log.parent.mkdir(parents=True, exist_ok=True)

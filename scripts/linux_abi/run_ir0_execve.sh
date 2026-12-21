@@ -32,10 +32,10 @@ fi
 
 DISK="$(mktemp /tmp/ir0-linux-abi-execve.XXXXXX.img)"
 truncate -s 200M "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" --format-large "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$PROBE" sbin/init
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$HELPER" sbin/exec_helper
-python3 "$ROOT/scripts/verify_minix_rootfs.py" "$DISK" /sbin/init /sbin/exec_helper
+python3 "$ROOT/scripts/rootfs/image.py" --format-large "$DISK"
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$PROBE" sbin/init
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$HELPER" sbin/exec_helper
+python3 "$ROOT/scripts/rootfs/image.py" --verify "$DISK" /sbin/init /sbin/exec_helper
 
 rm -f "$LOG"
 echo "  LINUX_ABI  QEMU execve_probe (IR0 workload)"

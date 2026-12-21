@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ktm_host_safety as safety  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+# Slots of the virt machine by address: the disks get their names in this order.
+VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(3)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 RESULT_RE = re.compile(
@@ -112,13 +114,13 @@ def fat16_disk(out: Path) -> bool:
     return res.returncode == 0
 
 
-def minix_disk(init: Path, out: Path, ltp_dir: Path | None) -> int:
-    # The large layout (2048 inodes, 64 MiB of zones) leaves room for cases
-    # that fill a directory; the default one has 64 inodes in all.
+def root_disk(init: Path, out: Path, ltp_dir: Path | None,
+              fs: str | None = None) -> int:
     with out.open("wb") as fp:
         fp.truncate(64 * 1024 * 1024)
-    inject = [sys.executable, str(ROOT / "scripts" / "inject_init_minix.py")]
-    if run_cmd([*inject, "--format-large", str(out)], 60) != 0:
+    inject = [sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py")]
+    if run_cmd([*inject, "--format-large", *(["--fs", fs] if fs else []),
+                str(out)], 60) != 0:
         return 1
     if run_cmd([*inject, str(out), str(init), "sbin/init"], 60) != 0:
         return 1
@@ -173,7 +175,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
         try:
             ltp = Path(args.ltp_dir) if args.ltp_dir else None
-            if minix_disk(binary, disk, ltp) != 0:
+            if root_disk(binary, disk, ltp, args.root_fs) != 0:
                 return 1
             argv = [*smoke, "--done", done, "--",
                     "qemu-system-x86_64", "-cdrom", str(iso),
@@ -212,9 +214,11 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     fd, name = tempfile.mkstemp(prefix="ir0-conf-arm64.", suffix=".img", dir=tmpdir)
     os.close(fd)
     disk = Path(name)
+    scratch = disk.with_suffix(".ext2")
+    fat = disk.with_suffix(".fat16")
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
-        if minix_disk(binary, disk, ltp) != 0:
+        if root_disk(binary, disk, ltp, args.root_fs) != 0:
             return 1
         # The ELF (not the flat .img) resolves the stall dump addresses.
         symbols = ROOT / "kernel-arm64-product.bin"
@@ -227,11 +231,19 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                 "-kernel", str(product), "-append", "root=/dev/vda",
                 "-nographic", "-serial", "mon:stdio",
                 "-drive", f"file={disk},format=raw,if=none,id=conf{args.drive_opts}",
-                "-device", "virtio-blk-device,drive=conf",
+                "-device", f"virtio-blk-device,drive=conf,bus={VIRTIO_BUS[0]}",
                 "-display", "none", "-no-reboot", *smp_args(args)]
+        # vdb and vdc: the ext2 and FAT16 scratch disks.
+        for bus, made, image in ((VIRTIO_BUS[1], ext2_disk(scratch), scratch),
+                                 (VIRTIO_BUS[2], fat16_disk(fat), fat)):
+            if made:
+                argv += ["-drive", f"file={image},format=raw,if=none,id={bus}",
+                         "-device", f"virtio-blk-device,drive={bus},bus={bus}"]
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)
+        scratch.unlink(missing_ok=True)
+        fat.unlink(missing_ok=True)
 
 
 # --- judging ---------------------------------------------------------------
@@ -523,9 +535,10 @@ def main() -> int:
             p.add_argument("--binary", required=True)
             p.add_argument("--timeout", type=int, default=900)
             p.add_argument("--stale-sec", type=int, default=40)
+            p.add_argument("--root-fs",
+                           help="filesystem of the root disk "
+                                "(default: the one of .config)")
             p.add_argument("--ltp-dir", default="")
-            # Extra QEMU -drive options for the root disk, e.g.
-            # ",throttling.iops-total=10" to emulate a slow host disk.
             p.add_argument("--drive-opts", default="")
             # QEMU CPUs (-smp N); the kernel needs CONFIG_SMP=y to use them.
             p.add_argument("--smp", type=int, default=1)

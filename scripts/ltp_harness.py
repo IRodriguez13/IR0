@@ -322,7 +322,7 @@ def disk_names(files: dict[str, Path]) -> dict[str, str]:
 
 
 def inject(disk: Path, src: Path, dest: str) -> None:
-    sh([sys.executable, str(ROOT / "scripts" / "inject_init_minix.py"),
+    sh([sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py"),
         str(disk), str(src), dest], stdout=subprocess.DEVNULL, timeout=60)
 
 
@@ -338,7 +338,7 @@ def inject_text(disk: Path, text: str, dest: str) -> None:
 def make_disk(disk: Path, runner: Path, tests, files, timeout: int) -> None:
     with disk.open("wb") as fp:
         fp.truncate(DISK_BYTES)
-    sh([sys.executable, str(ROOT / "scripts" / "inject_init_minix.py"),
+    sh([sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py"),
         "--format-large", str(disk)], stdout=subprocess.DEVNULL, timeout=60)
     inject(disk, runner, "sbin/init")
     names = disk_names(files)

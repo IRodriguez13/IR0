@@ -3,7 +3,7 @@
 # Guest MM/fork pilots on the x86-64 rescue ISO.
 #
 # Every run goes through scripts/ktm_userdev_runner.py, which owns the work
-# disk (a MINIX copy of disk.img), the virtio-9p share, the QEMU memory cap
+# disk (a copy of disk.img), the virtio-9p share, the QEMU memory cap
 # and the autokill timeout (scripts/smoke_qemu_run.sh). The caller's disk.img
 # is never modified. Logs land in $(HOST_TMP).
 #

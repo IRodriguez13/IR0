@@ -34,10 +34,10 @@ echo "  BUILD   IR0 process_lifecycle_probe (EXEC_HELPER_PATH=/sbin/exec_helper)
 
 DISK="$(mktemp /tmp/ir0-linux-abi-pl.XXXXXX.img)"
 truncate -s 200M "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" --format-large "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$PROBE" sbin/init
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$HELPER" sbin/exec_helper
-python3 "$ROOT/scripts/verify_minix_rootfs.py" --gate "$DISK" /sbin /sbin/init /sbin/exec_helper
+python3 "$ROOT/scripts/rootfs/image.py" --format-large "$DISK"
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$PROBE" sbin/init
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$HELPER" sbin/exec_helper
+python3 "$ROOT/scripts/rootfs/image.py" --verify "$DISK" /sbin /sbin/init /sbin/exec_helper
 
 rm -f "$LOG"
 echo "  LINUX_ABI  QEMU process_lifecycle_probe (IR0 workload, PID1 reparent)"

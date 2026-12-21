@@ -242,24 +242,24 @@ smoke-arm64-simplefb: kernel-arm64-product.bin
 		echo "✓ smoke-arm64-simplefb (CONSOLE_FB_BACKEND_ENABLED)"; \
 	fi
 
-# Handoff + first EL0 syscall via syscall_dispatch: MINIX root on virtio-blk
+# Handoff + first EL0 syscall via syscall_dispatch: ext2 root on virtio-blk
 # vda, mounted by vfs_init_root() (root=/dev/vda), /sbin/init exec'd by the
 # common handoff. ARM64_USERMODE_DRIVE_OPTS appends QEMU -drive options.
 ARM64_USERMODE_DRIVE_OPTS ?=
 ARM64_USERMODE_TIMEOUT ?= 60
 ARM64_USERMODE_STALE ?= 20
 .PHONY: smoke-arm64-product-usermode-log
-smoke-arm64-product-usermode-log: kernel-arm64-product.bin $(MUSL_AARCH64_HELLO) scripts/inject_init_minix.py
+smoke-arm64-product-usermode-log: kernel-arm64-product.bin $(MUSL_AARCH64_HELLO) scripts/rootfs/image.py
 	@if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then \
 		echo "⊘ smoke-arm64-product-usermode-log SKIP (qemu-system-aarch64 not in PATH)"; \
 	else \
 		disk=$$(mktemp "$${TMPDIR:-/tmp}/ir0-arm64-usermode.XXXXXX"); \
 		trap 'rm -f "$$disk"' EXIT HUP INT TERM; \
 		truncate -s 32M "$$disk" && \
-		python3 scripts/inject_init_minix.py --format "$$disk" >/dev/null && \
-		python3 scripts/inject_init_minix.py "$$disk" \
+		python3 scripts/rootfs/image.py --format "$$disk" >/dev/null && \
+		python3 scripts/rootfs/image.py "$$disk" \
 			$(MUSL_AARCH64_HELLO) sbin/init >/dev/null || exit 1; \
-		echo "  SMOKE   ARM64 product handoff + EL0 syscall (MINIX root on vda)..."; \
+		echo "  SMOKE   ARM64 product handoff + EL0 syscall (ext2 root on vda)..."; \
 		rm -f $(HOST_TMP)/arm64-product-usermode-smoke.log; \
 		$(SMOKE_QEMU_RUN) --log $(HOST_TMP)/arm64-product-usermode-smoke.log \
 			--timeout $(ARM64_USERMODE_TIMEOUT) --stale-sec $(ARM64_USERMODE_STALE) --mem 256M \
@@ -278,7 +278,7 @@ smoke-arm64-product-usermode-log: kernel-arm64-product.bin $(MUSL_AARCH64_HELLO)
 		grep -q 'ARM64_PRODUCT_BOOT_HANDOFF' $(HOST_TMP)/arm64-product-usermode-smoke.log && \
 		grep -q 'INIT_EXEC_LOADED_OK' $(HOST_TMP)/arm64-product-usermode-smoke.log && \
 		grep -q 'ARM64_PRODUCT_EL0_SYSCALL_OK' $(HOST_TMP)/arm64-product-usermode-smoke.log && \
-		echo "✓ smoke-arm64-product-usermode-log (MINIX root on vda, EL0 via syscall_dispatch)"; \
+		echo "✓ smoke-arm64-product-usermode-log (ext2 root on vda, EL0 via syscall_dispatch)"; \
 	fi
 
 # A slow disk must not fail the boot: virtio-blk completions arrive whenever

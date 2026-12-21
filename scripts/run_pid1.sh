@@ -14,7 +14,7 @@ QEMU_EXTRA="${IR0_QEMU_ARGS:-}"
 FRESH_DISK="${IR0_FRESH_DISK:-0}"
 DEBUG="${IR0_DEBUG:-0}"
 WORK_DISK=""
-INJECT="${ROOT}/scripts/inject_init_minix.py"
+INJECT="${ROOT}/scripts/rootfs/image.py"
 
 resolve_init() {
 	local candidate

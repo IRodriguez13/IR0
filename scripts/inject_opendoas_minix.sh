@@ -16,7 +16,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DISK="${1:-${ROOT}/disk.img}"
 ISD="$(bash "$ROOT/scripts/resolve_isd_root.sh" "$ROOT")"
 ARCH="${ISD_ARCH:-x86_64}"
-INJECT="${ROOT}/scripts/inject_init_minix.py"
+INJECT="${ROOT}/scripts/rootfs/image.py"
 DOAS_BIN="${ISD}/out/${ARCH}/product/stage-bin/doas"
 DOAS_CONF="${ISD}/rootfs/base/etc/doas.conf"
 
@@ -46,5 +46,5 @@ fi
 echo "  DOAS    /usr/bin/doas ← ${DOAS_BIN}"
 python3 "${INJECT}" --setuid "${DISK}" "${DOAS_BIN}" usr/bin/doas
 python3 "${INJECT}" --mode 0440 "${DISK}" "${DOAS_CONF}" etc/doas.conf
-python3 "${ROOT}/scripts/verify_minix_rootfs.py" "${DISK}" /usr/bin/doas /etc/doas.conf
+python3 "${ROOT}/scripts/rootfs/image.py" --verify "${DISK}" /usr/bin/doas /etc/doas.conf
 echo "✓ inject_opendoas_minix OK"

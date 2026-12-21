@@ -377,7 +377,7 @@ def main() -> int:
     try:
         subprocess.run(["cp", "-f", str(src), str(disk)], check=True)
         verify = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "verify_minix_rootfs.py"),
+            [sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py"), "--verify",
              str(disk), "/usr/bin/doas", "/etc/doas.conf"],
             capture_output=True, text=True)
         if verify.returncode != 0:
@@ -388,7 +388,7 @@ def main() -> int:
             return 1
         seed_path.write_text(seed_body, encoding="utf-8")
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "inject_init_minix.py"),
+            [sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py"),
              str(disk), str(seed_path), "etc/firstboot.seed"],
             check=True,
         )

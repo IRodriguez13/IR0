@@ -13,7 +13,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DISK="${1:-${ROOT}/disk.img}"
-INJECT="${ROOT}/scripts/inject_init_minix.py"
+INJECT="${ROOT}/scripts/rootfs/image.py"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/ir0-dennis.XXXXXX")"
 trap 'rm -rf "${STAGE}"' EXIT
 

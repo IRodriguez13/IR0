@@ -27,6 +27,6 @@ if [ ! -f "$SH_BINARY" ]; then
 fi
 
 echo "📦 Injecting userspace rootfs into MINIX image (no mount)..."
-python3 "$SCRIPT_DIR/inject_init_minix.py" "$DISK_IMAGE" "$INIT_BINARY" sbin/init
-python3 "$SCRIPT_DIR/inject_init_minix.py" "$DISK_IMAGE" "$SH_BINARY" bin/sh
+python3 "$SCRIPT_DIR/rootfs/image.py" "$DISK_IMAGE" "$INIT_BINARY" sbin/init
+python3 "$SCRIPT_DIR/rootfs/image.py" "$DISK_IMAGE" "$SH_BINARY" bin/sh
 echo "✅ Userspace rootfs ready: /sbin/init + /bin/sh"

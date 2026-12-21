@@ -117,7 +117,7 @@ class KernelStore:
             )
         if self.kernel_root is None:
             raise ValueError("kernel root is not configured for login-session inject")
-        inject = self.kernel_root / "scripts" / "inject_init_minix.py"
+        inject = self.kernel_root / "scripts" / "rootfs" / "image.py"
         if not inject.is_file():
             raise ValueError(f"missing inject tool: {inject}")
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as stream:

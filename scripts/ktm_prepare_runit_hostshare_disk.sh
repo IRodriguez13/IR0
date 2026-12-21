@@ -42,7 +42,7 @@ if [ ! -x "$US_ROOT/scripts/install-to-disk.sh" ]; then
 fi
 
 dd if=/dev/zero of="$DISK_OUT" bs=1048576 count=200 2>/dev/null
-"$PYTHON" scripts/inject_init_minix.py --format-large "$DISK_OUT"
+"$PYTHON" scripts/rootfs/image.py --format-large "$DISK_OUT"
 FASE50_BUSYBOX_BIN="${BUSYBOX_REAL_BIN:-${FASE50_BUSYBOX_BIN:-setup/pid1/busybox_real}}" \
 	BUSYBOX_REAL_BIN="${BUSYBOX_REAL_BIN:-$FASE50_BUSYBOX_BIN}" \
 	IR0_ROOT="$ROOT" "$US_ROOT/scripts/install-to-disk.sh" "$DISK_OUT"
@@ -54,11 +54,11 @@ if [ "$QUIET" = 1 ]; then
 		echo "✗ missing runit_pause_run — run make build-runit" >&2
 		exit 1
 	fi
-	"$PYTHON" scripts/inject_init_minix.py "$DISK_OUT" \
+	"$PYTHON" scripts/rootfs/image.py "$DISK_OUT" \
 		"$US_PAUSE_STAGE/runit_pause_run" etc/runit/sv/console/run
-	"$PYTHON" scripts/inject_init_minix.py "$DISK_OUT" \
+	"$PYTHON" scripts/rootfs/image.py "$DISK_OUT" \
 		"$US_PAUSE_STAGE/runit_pause_run" etc/runit/sv/logger/run
 fi
 
-"$PYTHON" scripts/verify_minix_rootfs.py "$DISK_OUT" /sbin/init /etc/runit/sv/ktm/run
+"$PYTHON" scripts/rootfs/image.py --verify "$DISK_OUT" /sbin/init /etc/runit/sv/ktm/run
 echo "$DISK_OUT"

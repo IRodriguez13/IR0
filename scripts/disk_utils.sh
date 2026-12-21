@@ -5,6 +5,7 @@
 
 # Filesystem-specific defaults for disk sizes
 declare -A FS_DEFAULTS
+FS_DEFAULTS["ext2"]="200"
 FS_DEFAULTS["minix"]="200"
 FS_DEFAULTS["fat16"]="128"
 FS_DEFAULTS["fat32"]="500"
@@ -12,12 +13,12 @@ FS_DEFAULTS["ext4"]="1000"
 
 # Get default disk filename for a filesystem
 # Usage: get_disk_filename [filesystem]
-# Returns: filename (e.g., "disk.img" for minix, "fat32.img" for fat32)
+# Returns: filename (e.g., "disk.img" for a root disk, "fat32.img" for fat32)
 get_disk_filename() {
-    local fs_type="${1:-minix}"
+    local fs_type="${1:-ext2}"
     
-    # Default is disk.img for minix (backward compatibility)
-    if [ "$fs_type" = "minix" ]; then
+    # What can be the root filesystem is disk.img.
+    if [ "$fs_type" = "ext2" ] || [ "$fs_type" = "minix" ]; then
         echo "disk.img"
     else
         # For other filesystems, use filesystem.img
@@ -46,8 +47,7 @@ detect_filesystem_from_filename() {
         echo "minix"
         return 0
     elif [[ "$basename" == disk.img ]]; then
-        # Default is minix for backward compatibility
-        echo "minix"
+        echo "ext2"
         return 0
     fi
     

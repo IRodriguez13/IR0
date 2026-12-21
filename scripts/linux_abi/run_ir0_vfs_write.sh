@@ -27,8 +27,8 @@ fi
 
 DISK="$(mktemp /tmp/ir0-linux-abi-vfs-write.XXXXXX.img)"
 truncate -s 200M "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" --format-large "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$PROBE" sbin/init
+python3 "$ROOT/scripts/rootfs/image.py" --format-large "$DISK"
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$PROBE" sbin/init
 
 rm -f "$LOG"
 echo "  LINUX_ABI  QEMU vfs_write_probe (IR0 workload)"

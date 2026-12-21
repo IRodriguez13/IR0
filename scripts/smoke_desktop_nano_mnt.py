@@ -38,7 +38,7 @@ DEFAULT_NANO = Path(
         str(ROOT.parent / "ISD" / "out" / "stage-bin" / "nano"),
     )
 )
-INJECT = ROOT / "scripts" / "inject_init_minix.py"
+INJECT = ROOT / "scripts" / "rootfs" / "image.py"
 
 
 def expect_nano_saved(new: str) -> bool:

@@ -78,7 +78,7 @@ def inject(disk: Path, content: str, dest: str) -> None:
         subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts" / "inject_init_minix.py"),
+                str(ROOT / "scripts" / "rootfs" / "image.py"),
                 str(disk),
                 str(tmp),
                 dest,

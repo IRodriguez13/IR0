@@ -31,7 +31,7 @@ fi
 
 DISK="$(mktemp /tmp/ir0-linux-abi-kill-sigterm.XXXXXX.img)"
 cp -f "$ROOT/disk.img" "$DISK"
-python3 "$ROOT/scripts/inject_init_minix.py" "$DISK" "$PROBE" sbin/init
+python3 "$ROOT/scripts/rootfs/image.py" "$DISK" "$PROBE" sbin/init
 
 rm -f "$LOG"
 echo "  LINUX_ABI  QEMU kill_sigterm_probe (IR0 workload)"

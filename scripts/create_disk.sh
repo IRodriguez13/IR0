@@ -3,7 +3,7 @@
 # create_disk.sh - Create virtual disk for IR0 filesystems
 # Usage: create_disk.sh [OPTIONS]
 # Options:
-#   -f, --filesystem FS    Filesystem type (minix, fat16, fat32, ext4, etc.) [default: minix]
+#   -f, --filesystem FS    Filesystem type (ext2, minix, fat16, fat32, ext4) [default: ext2]
 #   -s, --size SIZE        Disk size in MB [default: 200]
 #   -o, --output FILE      Output disk image filename [default: disk.img]
 #   -h, --help             Show this help message
@@ -16,7 +16,7 @@ source "$SCRIPT_DIR/disk_utils.sh" 2>/dev/null || {
 }
 
 # Default values
-FS_TYPE="minix"
+FS_TYPE="ext2"
 DISK_SIZE_MB=200
 DISK_FILE=""
 
@@ -44,7 +44,7 @@ while [[ $# -gt 0 ]]; do
             echo "Create a virtual disk image for IR0 kernel filesystems."
             echo ""
             echo "Positional arguments:"
-            echo "  FILESYSTEM             Filesystem type (minix, fat16, fat32, ext4, etc.) [default: minix]"
+            echo "  FILESYSTEM             Filesystem type (ext2, minix, fat16, fat32, ext4) [default: ext2]"
             echo "  SIZE                   Disk size in MB [default: 200, or FS-specific default]"
             echo ""
             echo "Options:"
@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
             echo "  -h, --help             Show this help message"
             echo ""
             echo "Examples:"
-            echo "  ./scripts/create_disk.sh                          # Create 200MB MINIX disk (default)"
+            echo "  ./scripts/create_disk.sh                          # Create the default ext2 disk"
             echo "  ./scripts/create_disk.sh minix 500                # Create 500MB MINIX disk"
             echo "  ./scripts/create_disk.sh fat16                    # Create FAT16 disk (default size)"
             echo "  ./scripts/create_disk.sh fat32                    # Create FAT32 disk (default size)"
@@ -122,8 +122,15 @@ fi
 if [ $? -eq 0 ] && [ -f "$DISK_FILE" ]; then
     ACTUAL_SIZE=$(du -h "$DISK_FILE" | cut -f1)
     echo "✅ Virtual disk created: $DISK_FILE (${DISK_SIZE_MB}MB, ${ACTUAL_SIZE})"
-    echo "📝 Filesystem: $FS_TYPE"
-    echo "   Note: The kernel will automatically format this as $FS_TYPE filesystem on first boot"
+    # The kernel never formats a disk. The types that can be a root are made
+    # here; the others are left blank for mkfs.
+    if [ -f "$SCRIPT_DIR/rootfs/$FS_TYPE.py" ]; then
+        python3 "$SCRIPT_DIR/rootfs/image.py" --format-large \
+            --fs "$FS_TYPE" "$DISK_FILE" || exit 1
+        echo "📝 Filesystem: $FS_TYPE"
+    else
+        echo "📝 Blank: format it as $FS_TYPE before use"
+    fi
     echo ""
     echo "🚀 Ready to run: make run"
 else

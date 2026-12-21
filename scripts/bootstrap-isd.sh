@@ -9,7 +9,7 @@
 #
 # Env:
 #   PROFILE / IR0_PRODUCT_PROFILE   minimal|development|desktop|appliance
-#   ROOT_FS                         minix|ext2 (default from ISD profile / minix)
+#   ROOT_FS                         ext2|minix (default ext2)
 #   IR0_ISD_ROOT / IR0_ISD_URL      sibling path and clone URL
 #   IR0_USERSPACE_*                 deprecated aliases of IR0_ISD_*
 #   IR0_DEPS_INSTALL                ask (default) | yes | never
@@ -37,7 +37,7 @@ ISD_ROOT="${IR0_ISD_ROOT:-${ROOT}/../ISD}"
 ISD_URL="${IR0_ISD_URL:-https://github.com/IRodriguez13/ISD.git}"
 ARCH="${ISD_ARCH:-x86_64}"
 PROFILE="${PROFILE:-${IR0_PRODUCT_PROFILE:-minimal}}"
-ROOT_FS="${ROOT_FS:-minix}"
+ROOT_FS="${ROOT_FS:-ext2}"
 
 case "${ROOT_FS}" in
 minix|ext2) ;;

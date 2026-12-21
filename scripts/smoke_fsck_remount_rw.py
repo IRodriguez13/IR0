@@ -75,7 +75,7 @@ def main() -> int:
     marker.write_text("1\n", encoding="utf-8")
     profile = profile_with_recovery_hook()
     disk = safety.make_temp_path(prefix="ir0-fsck-remount.", suffix=".img")
-    inject = ROOT / "scripts" / "inject_init_minix.py"
+    inject = ROOT / "scripts" / "rootfs" / "image.py"
     proc = None
     try:
         subprocess.run(["cp", "-f", str(src), str(disk)], check=True)

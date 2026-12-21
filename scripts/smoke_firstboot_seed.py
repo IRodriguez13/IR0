@@ -92,7 +92,7 @@ def main() -> int:
     try:
         subprocess.run(["cp", "-f", str(src), str(disk)], check=True)
         seed_path.write_text(seed_body, encoding="utf-8")
-        inject = ROOT / "scripts" / "inject_init_minix.py"
+        inject = ROOT / "scripts" / "rootfs" / "image.py"
         subprocess.run(
             [
                 sys.executable,
