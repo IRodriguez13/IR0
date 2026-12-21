@@ -59,6 +59,24 @@
 /* The task /proc/<pid> names, referenced; -1 is the caller. */
 struct process *proc_get_task(pid_t pid);
 const char *proc_parse_path(const char *path, pid_t *pid_out);
+
+/* A file, link or directory of /proc/<pid>. */
+struct proc_pid_entry
+{
+	const char *name;
+	const char *kind; /* what proc_parse_path() returns for it */
+	uint8_t type;     /* DT_* */
+	uint16_t mode;    /* permission bits */
+	uint8_t ptrace_read; /* only for its owner and root */
+	uint8_t leader_only; /* not in task/<tid> */
+	int (*read)(char *buf, size_t count, pid_t pid);
+	int (*write)(pid_t pid, const char *buf, size_t count);
+};
+
+/* Entry number @i, NULL after the last. */
+const struct proc_pid_entry *proc_pid_entry_at(size_t i);
+/* What @path names and of which task; NULL when it is not of a task. */
+const struct proc_pid_entry *proc_pid_entry_of(const char *path, pid_t *pid_out);
 void proc_u64_to_dec(uint64_t value, char *out, size_t out_len);
 
 /* /proc file readers, bound to their paths by pseudo_fs_nodes.c. */

@@ -33,23 +33,16 @@ static int proc_readdir_add(struct vfs_dirent *entries, int max_entries, int n,
 }
 
 static int proc_readdir_fill_pid_subdir(struct vfs_dirent *entries, int max_entries,
-                                        int n)
+					int in_task)
 {
-	n = proc_readdir_add(entries, max_entries, n, "status", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "comm", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "cmdline", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "stat", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "maps", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "statm", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "oom_score_adj", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "oom_score", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "timerslack_ns", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "fd", DT_DIR);
-	n = proc_readdir_add(entries, max_entries, n, "task", DT_DIR);
-	n = proc_readdir_add(entries, max_entries, n, "environ", DT_REG);
-	n = proc_readdir_add(entries, max_entries, n, "exe", DT_LNK);
-	n = proc_readdir_add(entries, max_entries, n, "cwd", DT_LNK);
-	n = proc_readdir_add(entries, max_entries, n, "root", DT_LNK);
+	const struct proc_pid_entry *e;
+	size_t i;
+	int n = 0;
+
+	for (i = 0; (e = proc_pid_entry_at(i)) != NULL; i++)
+		if (!(in_task && e->leader_only))
+			n = proc_readdir_add(entries, max_entries, n, e->name,
+					     e->type);
 	return n;
 }
 
@@ -164,8 +157,7 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
         pid = process_get_current()->task.pid;
         if (!process_find_by_pid(pid))
             return -ENOENT;
-        n = 0;
-        return proc_readdir_fill_pid_subdir(entries, max_entries, n);
+        return proc_readdir_fill_pid_subdir(entries, max_entries, 0);
     }
 
     filename = proc_resolve_path(path, &pid);
@@ -183,8 +175,8 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
     {
         if (!process_find_by_pid(pid))
             return -ENOENT;
-        n = 0;
-        return proc_readdir_fill_pid_subdir(entries, max_entries, n);
+        return proc_readdir_fill_pid_subdir(entries, max_entries,
+                                            strstr(path, "/task/") != NULL);
     }
 
     if (strcmp(filename, "fd_dir") == 0)
@@ -217,6 +209,7 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
 /* Get stat for /proc file */
 int proc_stat(const char *path, stat_t *st)
 {
+    const struct proc_pid_entry *entry;
     pid_t pid;
     const char *filename;
     uid_t owner_uid;
@@ -236,63 +229,26 @@ int proc_stat(const char *path, stat_t *st)
     }
 
     filename = proc_parse_path(path, &pid);
-    if (filename)
+    entry = filename ? proc_pid_entry_of(path, &pid) : NULL;
+    if (entry || (filename && pid > 0))
     {
-        if (strcmp(filename, "task_dir") == 0 ||
-            strcmp(filename, "pid_subdir") == 0 ||
-            strcmp(filename, "fd_dir") == 0 ||
-            strcmp(filename, "self_link") == 0)
-        {
-            owner_uid = ROOT_UID;
-            owner_gid = ROOT_GID;
-            owner_rc = proc_pid_get_owner(pid, &owner_uid, &owner_gid);
-            if (owner_rc != 0)
-                return owner_rc;
-            memset(st, 0, sizeof(stat_t));
-            if (strcmp(filename, "self_link") == 0)
-                st->st_mode = S_IFLNK | 0777;
-            else
-                st->st_mode = S_IFDIR | 0555;
-            st->st_nlink = (strcmp(filename, "self_link") == 0) ? 1 : 2;
-            st->st_uid = owner_uid;
-            st->st_gid = owner_gid;
-            st->st_size = 0;
-            pseudo_fs_stat_now(st);
-            return 0;
-        }
+        /* Not of the table: the directory of the task, and /proc/self. */
+        mode_t mode = strcmp(filename, "self_link") == 0 ? S_IFLNK | 0777
+                                                         : S_IFDIR | 0555;
 
-        if (strcmp(filename, "fd_link") == 0 ||
-            strcmp(filename, "exe_link") == 0 ||
-            strcmp(filename, "cwd_link") == 0 ||
-            strcmp(filename, "root_link") == 0)
-        {
-            owner_rc = proc_pid_get_owner(pid, &owner_uid, &owner_gid);
-            if (owner_rc != 0)
-                return owner_rc;
-            memset(st, 0, sizeof(stat_t));
-            st->st_mode = S_IFLNK | 0777;
-            st->st_nlink = 1;
-            st->st_uid = owner_uid;
-            st->st_gid = owner_gid;
-            st->st_size = 0;
-            pseudo_fs_stat_now(st);
-            return 0;
-        }
-
-        if (strcmp(filename, "environ") == 0 && pid > 0)
-        {
-            owner_rc = proc_pid_get_owner(pid, &owner_uid, &owner_gid);
-            if (owner_rc != 0)
-                return owner_rc;
-            memset(st, 0, sizeof(stat_t));
-            st->st_mode = S_IFREG | 0400;
-            st->st_nlink = 1;
-            st->st_uid = owner_uid;
-            st->st_gid = owner_gid;
-            st->st_size = 0;
-            pseudo_fs_stat_now(st);
-            return 0;
-        }
+        if (entry)
+            mode = entry->mode | (entry->type == DT_DIR ? S_IFDIR :
+                                  entry->type == DT_LNK ? S_IFLNK : S_IFREG);
+        owner_rc = proc_pid_get_owner(pid, &owner_uid, &owner_gid);
+        if (owner_rc != 0)
+            return owner_rc;
+        memset(st, 0, sizeof(stat_t));
+        st->st_mode = mode;
+        st->st_nlink = S_ISDIR(mode) ? 2 : 1;
+        st->st_uid = owner_uid;
+        st->st_gid = owner_gid;
+        pseudo_fs_stat_now(st);
+        return 0;
     }
 
     {

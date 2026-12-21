@@ -125,194 +125,91 @@ static const pseudo_fs_ops_t proc_bt_ops = {
 
 typedef struct proc_pid_file_ctx
 {
-    pid_t pid;
-    int kind;
-    int fd_num;
+	pid_t pid;
+	const struct proc_pid_entry *entry;
+	int fd_num; /* of a link in fd/ */
 } proc_pid_file_ctx_t;
-
-#define PROC_PID_FILE_STATUS  0
-#define PROC_PID_FILE_CMDLINE 1
-#define PROC_PID_FILE_STAT    2
-#define PROC_PID_FILE_MAPS    3
-#define PROC_PID_FILE_STATM   4
-#define PROC_PID_FILE_ENVIRON 5
-#define PROC_PID_FILE_FD_LINK 6
-#define PROC_PID_FILE_OOM_SCORE_ADJ 7
-#define PROC_PID_FILE_OOM_SCORE 8
-#define PROC_PID_FILE_COMM  9
-#define PROC_PID_FILE_TIMERSLACK 10
-
-static int proc_pid_file_parse_fd_link(const char *path, pid_t *pid_out, int *fd_out)
-{
-    const char *name;
-    const char *fd_slash;
-    int fd;
-
-    name = proc_resolve_path(path, pid_out);
-    if (!name || strcmp(name, "fd_link") != 0)
-        return -ENOENT;
-
-    fd_slash = strstr(path, "/fd/");
-    if (!fd_slash)
-        return -ENOENT;
-
-    fd = atoi(fd_slash + 4);
-    if (fd < 0 || fd >= IR0_NOFILE_CEILING)
-        return -EINVAL;
-
-    *fd_out = fd;
-    return 0;
-}
 
 static int proc_pid_file_match(const char *path, void **out_ctx)
 {
-    pid_t pid;
-    const char *name;
-    proc_pid_file_ctx_t *ctx;
-    int fd_num;
+	const struct proc_pid_entry *entry;
+	proc_pid_file_ctx_t *ctx;
+	pid_t pid;
+	int fd_num = -1;
 
-    if (!out_ctx)
-        return -EINVAL;
+	if (!out_ctx)
+		return -EINVAL;
 
-    if (proc_pid_file_parse_fd_link(path, &pid, &fd_num) == 0)
-    {
-        if (pid > 0 && !process_find_by_pid(pid))
-            return -ENOENT;
+	entry = proc_pid_entry_of(path, &pid);
+	if (!entry)
+		return -ENOENT;
+	if (strcmp(entry->kind, "fd_link") == 0)
+	{
+		if (proc_fd_link_parse(path, &pid, &fd_num) != 0)
+			return -ENOENT;
+	}
+	else if (!entry->read)
+	{
+		return -ENOENT;
+	}
+	if (pid > 0 && !process_find_by_pid(pid))
+		return -ENOENT;
 
-        ctx = kmalloc(sizeof(*ctx));
-        if (!ctx)
-            return -ENOMEM;
-
-        ctx->pid = pid;
-        ctx->kind = PROC_PID_FILE_FD_LINK;
-        ctx->fd_num = fd_num;
-        *out_ctx = ctx;
-        return 0;
-    }
-
-    name = proc_resolve_path(path, &pid);
-    if (!name)
-        return -ENOENT;
-
-    if (strcmp(name, "status") != 0 && strcmp(name, "cmdline") != 0 &&
-        strcmp(name, "maps") != 0 && strcmp(name, "statm") != 0 &&
-        strcmp(name, "environ") != 0 &&
-        strcmp(name, "oom_score_adj") != 0 &&
-        strcmp(name, "oom_score") != 0 &&
-        strcmp(name, "timerslack_ns") != 0 &&
-        strcmp(name, "comm") != 0 &&
-        !(strcmp(name, "stat") == 0 && pid > 0))
-        return -ENOENT;
-
-    if (pid > 0 && !process_find_by_pid(pid))
-        return -ENOENT;
-
-    ctx = kmalloc(sizeof(*ctx));
-    if (!ctx)
-        return -ENOMEM;
-
-    ctx->pid = pid;
-    ctx->fd_num = -1;
-    if (strcmp(name, "cmdline") == 0)
-        ctx->kind = PROC_PID_FILE_CMDLINE;
-    else if (strcmp(name, "stat") == 0)
-        ctx->kind = PROC_PID_FILE_STAT;
-    else if (strcmp(name, "maps") == 0)
-        ctx->kind = PROC_PID_FILE_MAPS;
-    else if (strcmp(name, "statm") == 0)
-        ctx->kind = PROC_PID_FILE_STATM;
-    else if (strcmp(name, "environ") == 0)
-        ctx->kind = PROC_PID_FILE_ENVIRON;
-    else if (strcmp(name, "oom_score_adj") == 0)
-        ctx->kind = PROC_PID_FILE_OOM_SCORE_ADJ;
-    else if (strcmp(name, "oom_score") == 0)
-        ctx->kind = PROC_PID_FILE_OOM_SCORE;
-    else if (strcmp(name, "comm") == 0)
-        ctx->kind = PROC_PID_FILE_COMM;
-    else if (strcmp(name, "timerslack_ns") == 0)
-        ctx->kind = PROC_PID_FILE_TIMERSLACK;
-    else
-        ctx->kind = PROC_PID_FILE_STATUS;
-    *out_ctx = ctx;
-    return 0;
+	ctx = kmalloc(sizeof(*ctx));
+	if (!ctx)
+		return -ENOMEM;
+	ctx->pid = pid;
+	ctx->entry = entry;
+	ctx->fd_num = fd_num;
+	*out_ctx = ctx;
+	return 0;
 }
 
 static int64_t proc_pid_file_read(void *ctx, char *buf, size_t count, off_t *offset)
 {
-    proc_pid_file_ctx_t *file = ctx;
+	proc_pid_file_ctx_t *file = ctx;
 
-    (void)offset;
-    if (!file || !buf)
-        return -EINVAL;
-
-    if (file->kind == PROC_PID_FILE_CMDLINE)
-        return proc_cmdline_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_STAT)
-        return proc_pid_stat_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_MAPS)
-        return proc_pid_maps_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_STATM)
-        return proc_pid_statm_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_ENVIRON)
-        return proc_pid_environ_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_OOM_SCORE_ADJ)
-        return proc_pid_oom_score_adj_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_OOM_SCORE)
-        return proc_pid_oom_score_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_FD_LINK)
-        return proc_pid_fd_link_target_read(buf, count, file->pid, file->fd_num);
-    if (file->kind == PROC_PID_FILE_COMM)
-        return proc_comm_read(buf, count, file->pid);
-    if (file->kind == PROC_PID_FILE_TIMERSLACK)
-        return proc_pid_timerslack_read(buf, count, file->pid);
-
-    return proc_status_read(buf, count, file->pid);
+	(void)offset;
+	if (!file || !buf)
+		return -EINVAL;
+	if (file->fd_num >= 0)
+		return proc_pid_fd_link_target_read(buf, count, file->pid,
+						    file->fd_num);
+	return file->entry->read(buf, count, file->pid);
 }
 
 static int64_t proc_pid_file_write(void *ctx, const char *buf, size_t count)
 {
-    proc_pid_file_ctx_t *file = ctx;
+	proc_pid_file_ctx_t *file = ctx;
 
-    if (!file || !buf)
-        return -EINVAL;
-    if (file->kind == PROC_PID_FILE_TIMERSLACK)
-        return proc_pid_timerslack_write(file->pid, buf, count);
-    if (file->kind != PROC_PID_FILE_OOM_SCORE_ADJ)
-        return -EACCES;
-
-    return proc_pid_oom_score_adj_write(file->pid, buf, count);
+	if (!file || !buf)
+		return -EINVAL;
+	if (!file->entry->write)
+		return -EACCES;
+	return file->entry->write(file->pid, buf, count);
 }
 
 static int proc_pid_file_stat(void *ctx, stat_t *st)
 {
-    proc_pid_file_ctx_t *file = ctx;
-    uid_t uid;
-    gid_t gid;
-    int rc;
+	proc_pid_file_ctx_t *file = ctx;
+	uid_t uid;
+	gid_t gid;
+	int rc;
 
-    if (!file || !st)
-        return -EINVAL;
+	if (!file || !st)
+		return -EINVAL;
+	rc = proc_pid_get_owner(file->pid, &uid, &gid);
+	if (rc != 0)
+		return rc;
 
-    rc = proc_pid_get_owner(file->pid, &uid, &gid);
-    if (rc != 0)
-        return rc;
-
-    memset(st, 0, sizeof(*st));
-    if (file->kind == PROC_PID_FILE_FD_LINK)
-        st->st_mode = S_IFLNK | 0777;
-    else if (file->kind == PROC_PID_FILE_ENVIRON)
-        st->st_mode = S_IFREG | 0400;
-    else if (file->kind == PROC_PID_FILE_OOM_SCORE_ADJ ||
-             file->kind == PROC_PID_FILE_TIMERSLACK)
-        st->st_mode = S_IFREG | 0644;
-    else
-        st->st_mode = S_IFREG | 0444;
-    st->st_nlink = 1;
-    st->st_uid = uid;
-    st->st_gid = gid;
-    st->st_size = 0;
-    pseudo_fs_stat_now(st);
-    return 0;
+	memset(st, 0, sizeof(*st));
+	st->st_mode = file->entry->mode |
+		      (file->entry->type == DT_LNK ? S_IFLNK : S_IFREG);
+	st->st_nlink = 1;
+	st->st_uid = uid;
+	st->st_gid = gid;
+	pseudo_fs_stat_now(st);
+	return 0;
 }
 
 static const pseudo_fs_ops_t proc_pid_file_ops = {

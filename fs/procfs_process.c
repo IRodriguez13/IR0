@@ -316,31 +316,76 @@ int proc_ps_read(char *buf, size_t count)
 }
 
 /*
- * The entries of /proc/<pid> and of /proc/<pid>/task/<tid> (Linux
- * tid_base_stuff), and the kind proc_parse_path() returns for each.
+ * What is in /proc/<pid> and in /proc/<pid>/task/<tid> (Linux
+ * tgid_base_stuff, tid_base_stuff), and the only list of it: names, lookup,
+ * listing, modes and handlers all come from here.
  */
-static const struct
-{
-	const char *name;
-	const char *kind;
-} proc_pid_entries[] = {
-	{ "status", "status" },
-	{ "comm", "comm" },
-	{ "cmdline", "cmdline" },
-	{ "stat", "stat" },
-	{ "maps", "maps" },
-	{ "statm", "statm" },
-	{ "oom_score_adj", "oom_score_adj" },
-	{ "oom_score", "oom_score" },
-	{ "timerslack_ns", "timerslack_ns" },
-	{ "fd", "fd_dir" },
-	{ "environ", "environ" },
-	{ "exe", "exe_link" },
-	{ "cwd", "cwd_link" },
-	{ "root", "root_link" },
+static const struct proc_pid_entry proc_pid_entries[] = {
+	{ .name = "status", .kind = "status", .type = DT_REG, .mode = 0444,
+	  .read = proc_status_read },
+	{ .name = "comm", .kind = "comm", .type = DT_REG, .mode = 0444,
+	  .read = proc_comm_read },
+	{ .name = "cmdline", .kind = "cmdline", .type = DT_REG, .mode = 0444,
+	  .read = proc_cmdline_read },
+	{ .name = "stat", .kind = "stat", .type = DT_REG, .mode = 0444,
+	  .read = proc_pid_stat_read },
+	{ .name = "maps", .kind = "maps", .type = DT_REG, .mode = 0444,
+	  .ptrace_read = 1, .read = proc_pid_maps_read },
+	{ .name = "statm", .kind = "statm", .type = DT_REG, .mode = 0444,
+	  .read = proc_pid_statm_read },
+	{ .name = "oom_score_adj", .kind = "oom_score_adj", .type = DT_REG,
+	  .mode = 0644, .read = proc_pid_oom_score_adj_read,
+	  .write = proc_pid_oom_score_adj_write },
+	{ .name = "oom_score", .kind = "oom_score", .type = DT_REG,
+	  .mode = 0444, .read = proc_pid_oom_score_read },
+	{ .name = "timerslack_ns", .kind = "timerslack_ns", .type = DT_REG,
+	  .mode = 0644, .read = proc_pid_timerslack_read,
+	  .write = proc_pid_timerslack_write },
+	{ .name = "environ", .kind = "environ", .type = DT_REG, .mode = 0400,
+	  .ptrace_read = 1, .read = proc_pid_environ_read },
+	{ .name = "fd", .kind = "fd_dir", .type = DT_DIR, .mode = 0555,
+	  .ptrace_read = 1 },
+	{ .name = "task", .kind = "task_dir", .type = DT_DIR, .mode = 0555,
+	  .leader_only = 1 },
+	{ .name = "exe", .kind = "exe_link", .type = DT_LNK, .mode = 0777,
+	  .ptrace_read = 1 },
+	{ .name = "cwd", .kind = "cwd_link", .type = DT_LNK, .mode = 0777,
+	  .ptrace_read = 1 },
+	{ .name = "root", .kind = "root_link", .type = DT_LNK, .mode = 0777,
+	  .ptrace_read = 1 },
+};
+
+/* The links in fd/, which have a number for a name. */
+static const struct proc_pid_entry proc_fd_link_entry = {
+	.name = "", .kind = "fd_link", .type = DT_LNK, .mode = 0777,
+	.ptrace_read = 1,
 };
 
 #define PROC_PID_ENTRIES (sizeof(proc_pid_entries) / sizeof(proc_pid_entries[0]))
+
+const struct proc_pid_entry *proc_pid_entry_at(size_t i)
+{
+	return i < PROC_PID_ENTRIES ? &proc_pid_entries[i] : NULL;
+}
+
+const struct proc_pid_entry *proc_pid_entry_of(const char *path, pid_t *pid_out)
+{
+	const char *kind = proc_parse_path(path, pid_out);
+	size_t i;
+
+	if (!kind)
+		return NULL;
+	/* Of /proc itself, only the two shorthands for the caller are its. */
+	if (*pid_out == -1 && strcmp(kind, "status") != 0 &&
+	    strcmp(kind, "comm") != 0)
+		return NULL;
+	if (strcmp(kind, proc_fd_link_entry.kind) == 0)
+		return &proc_fd_link_entry;
+	for (i = 0; i < PROC_PID_ENTRIES; i++)
+		if (strcmp(kind, proc_pid_entries[i].kind) == 0)
+			return &proc_pid_entries[i];
+	return NULL;
+}
 
 /* The @len bytes at @s are a decimal number (an fd or a pid). */
 static int proc_is_number(const char *s, size_t len)
@@ -393,16 +438,13 @@ static const char *proc_parse_pid_rest(const char *rest, pid_t *pid_out,
 		return "pid_subdir";
 	for (i = 0; i < PROC_PID_ENTRIES; i++)
 	{
-		if (strcmp(rest, proc_pid_entries[i].name) == 0)
+		if (strcmp(rest, proc_pid_entries[i].name) == 0 &&
+		    !(in_task && proc_pid_entries[i].leader_only))
 			return proc_pid_entries[i].kind;
 	}
 	if (strncmp(rest, "fd/", 3) == 0 && proc_is_number(rest + 3, strlen(rest + 3)))
 		return "fd_link";
-	if (in_task || strncmp(rest, "task", 4) != 0)
-		return NULL;
-	if (rest[4] == '\0')
-		return "task_dir";
-	if (rest[4] != '/')
+	if (in_task || strncmp(rest, "task/", 5) != 0)
 		return NULL;
 	rest += 5;
 	slash = strchr(rest, '/');
@@ -484,39 +526,30 @@ int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid)
 
 int proc_access_path(const char *path, uid_t euid)
 {
+	const struct proc_pid_entry *entry;
 	pid_t pid;
-	const char *filename;
 	uid_t target_euid;
 	gid_t target_egid;
 	int rc;
 
-	filename = proc_resolve_path(path, &pid);
-	if (!filename)
+	if (!proc_parse_path(path, &pid))
 		return -ENOENT;
-
-	if (pid == -1 && strcmp(filename, "status") != 0)
+	entry = proc_pid_entry_of(path, &pid);
+	if (!entry && pid == -1)
 		return 0;
 
 	rc = proc_pid_get_owner(pid, &target_euid, &target_egid);
 	if (rc != 0)
 		return rc;
-	(void)target_egid;
 
 	/*
 	 * Linux protects these files with PTRACE_MODE_READ_FSCREDS. IR0 does
 	 * not yet model the complete ptrace/capability/namespace decision;
 	 * approximate it with root-or-same-effective-UID.
 	 */
-	if ((strcmp(filename, "environ") == 0 ||
-	     strcmp(filename, "maps") == 0 ||
-	     strcmp(filename, "fd_dir") == 0 ||
-	     strcmp(filename, "fd_link") == 0 ||
-	     strcmp(filename, "exe_link") == 0 ||
-	     strcmp(filename, "cwd_link") == 0 ||
-	     strcmp(filename, "root_link") == 0) &&
-	    euid != ROOT_UID && euid != target_euid)
+	if (entry && entry->ptrace_read && euid != ROOT_UID &&
+	    euid != target_euid)
 		return -EACCES;
-
 	return 0;
 }
 
