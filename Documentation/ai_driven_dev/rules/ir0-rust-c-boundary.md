@@ -4,9 +4,21 @@
 
 # IR0 — frontera Rust / C
 
-El kernel sigue siendo C en el núcleo. Rust entra en piezas concretas
-(USB, Bluetooth, parseo de particiones) y **llama** las APIs públicas de C.
-No las reescribe.
+El kernel es C y Rust. Rust entra por subsistema y **llama** las APIs
+públicas de C. No las reescribe.
+
+## Qué va en Rust
+
+Decisión del maintainer (2026-12-21):
+
+- Un subsistema va en Rust, sea del core o un driver, cuando se beneficia del
+  modelo del lenguaje: vida y dueño de los objetos, límites de buffers,
+  estado compartido, datos ajenos (disco, red, bus).
+- No hay reescrituras masivas: lo que funciona en C se queda en C mientras
+  los objetivos de la carrera no lo pidan. Lo nuevo y lo que se rehace por
+  otro motivo es el momento de elegir.
+- El commit dice qué clase de error evita. Pasar código a Rust sin eso no es
+  un motivo.
 
 Complementa `ir0-api-public-private.md` y `ir0-source-layout.md`.
 

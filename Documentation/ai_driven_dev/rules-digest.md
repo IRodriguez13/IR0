@@ -108,6 +108,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 
 ### ir0-rust-c-boundary.md
 **When it applies:** writing or reviewing Rust that calls kernel C.
+- Rust is for subsystems, core or drivers, that gain from its model (ownership, bounds, shared state, foreign data); no mass rewrites, and the commit names the class of bug it avoids.
 - Drivers call only `rust/kernel` abstractions; C APIs are black boxes and are not reimplemented.
 - `unsafe`, bindings and `extern "C"` imports stay in `rust/kernel` and `rust/bindings`.
 - Safe functions of `rust/kernel` never take or return raw pointers; shared state lives in `sync::Mutex<T>`, C entry points come from `c_fn!`/`c_show!`/`c_read!`/`c_store!`, DMA from `DmaBuf`, registers from `mmio::Regs`.
