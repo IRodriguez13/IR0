@@ -31,7 +31,6 @@ fi
 COMMON=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not in a git repository"
 MAIN=$(dirname "$COMMON")
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-TSV=$REPO/scripts/integrate/gates.tsv
 
 case "$BRANCH" in
 master|stable|origin/*|mirror/*) die "refusing to integrate '$BRANCH'" ;;
@@ -67,6 +66,8 @@ SAFE=$(echo "$BRANCH" | tr '/' '_')
 OUT=$HOME/.cache/ir0-gates/integrate/$SAFE
 HT=$OUT/tmp
 WT=$OUT/wt
+# The list of the branch, which may add a gate for what it adds.
+TSV=$WT/scripts/integrate/gates.tsv
 SUMMARY=$OUT/summary.txt
 PASSED=$OUT/passed.tsv
 mkdir -p "$OUT" "$HT"
