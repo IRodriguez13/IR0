@@ -115,6 +115,9 @@ struct signal_struct
 	struct timer_list real_timer;
 	uint64_t it_real_interval_ns;
 	struct cpu_itimer it[2];
+	/* timer_create(2) timers (kernel/time/posix_timers.c) and the next id. */
+	struct k_itimer *posix_timers;
+	int posix_timer_next_id;
 };
 
 /* What a task used, as getrusage(2) tells it. */

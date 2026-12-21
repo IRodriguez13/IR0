@@ -186,6 +186,11 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_tgkill: return IR0_SYSCALL_TGKILL;
 	case __NR_times: return IR0_SYSCALL_TIMES;
 	case __NR_timerfd_create: return IR0_SYSCALL_TIMERFD_CREATE;
+	case __NR_timer_create: return IR0_SYSCALL_TIMER_CREATE;
+	case __NR_timer_settime: return IR0_SYSCALL_TIMER_SETTIME;
+	case __NR_timer_gettime: return IR0_SYSCALL_TIMER_GETTIME;
+	case __NR_timer_getoverrun: return IR0_SYSCALL_TIMER_GETOVERRUN;
+	case __NR_timer_delete: return IR0_SYSCALL_TIMER_DELETE;
 	case __NR_timerfd_gettime: return IR0_SYSCALL_TIMERFD_GETTIME;
 	case __NR_timerfd_settime: return IR0_SYSCALL_TIMERFD_SETTIME;
 	case __NR_tkill: return IR0_SYSCALL_TKILL;

@@ -478,6 +478,7 @@ KERNEL_OBJS = \
 	kernel/time/timekeeping.o \
 	kernel/time/timer.o \
 	kernel/time/time_sys.o \
+	kernel/time/posix_timers.o \
 	smp/cpu_topology.o \
 	smp/percpu.o \
 	smp/smpboot.o \

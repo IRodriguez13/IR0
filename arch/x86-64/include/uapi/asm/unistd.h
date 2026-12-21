@@ -150,6 +150,11 @@
 #define __NR_epoll_create    213
 #define __NR_getdents64      217
 #define __NR_set_tid_address 218
+#define __NR_timer_create    222
+#define __NR_timer_settime   223
+#define __NR_timer_gettime   224
+#define __NR_timer_getoverrun 225
+#define __NR_timer_delete    226
 #define __NR_clock_settime   227
 #define __NR_clock_gettime   228
 #define __NR_clock_getres    229

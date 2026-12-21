@@ -147,12 +147,13 @@ _Static_assert(offsetof(struct sigaltstack, ss_size) == 16, "ss_size");
 #define SI_USER       0
 #define SI_KERNEL     0x80
 #define SI_QUEUE      (-1)
+#define SI_TIMER      (-2)
 #define SI_TKILL      (-6)
 
 /*
  * siginfo_t — Linux layout: 128 bytes, the union starts at offset 16
  * (__ARCH_SI_PREAMBLE_SIZE on 64-bit): _kill for kill/tkill, _rt for
- * sigqueue, _sigfault for the synchronous faults.
+ * sigqueue, _timer for POSIX timers, _sigfault for the synchronous faults.
  */
 typedef struct
 {
@@ -173,6 +174,13 @@ typedef struct
 			uint32_t si_uid;
 			uint64_t si_value;
 		} _rt;
+		struct
+		{
+			int32_t si_tid; /* the timer id */
+			int32_t si_overrun;
+			uint64_t si_value;
+			int32_t si_sys_private;
+		} _timer;
 		struct
 		{
 			void *si_addr;

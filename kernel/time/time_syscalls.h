@@ -33,3 +33,12 @@ struct tms;
 struct rusage;
 int64_t sys_times(struct tms *buf);
 int64_t sys_getrusage(int who, struct rusage *ru);
+
+/* POSIX timers (posix_timers.c). */
+int64_t sys_timer_create(int clockid, const void *sevp, int *timer_id);
+int64_t sys_timer_settime(int timer_id, int flags,
+			  const struct itimerspec *new_value,
+			  struct itimerspec *old_value);
+int64_t sys_timer_gettime(int timer_id, struct itimerspec *curr_value);
+int64_t sys_timer_getoverrun(int timer_id);
+int64_t sys_timer_delete(int timer_id);

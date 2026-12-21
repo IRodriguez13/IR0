@@ -100,6 +100,11 @@
 #define __NR_getitimer               102
 #define __NR_setitimer               103
 #define __NR_kexec_load              104
+#define __NR_timer_create            107
+#define __NR_timer_gettime           108
+#define __NR_timer_getoverrun        109
+#define __NR_timer_settime           110
+#define __NR_timer_delete            111
 #define __NR_clock_settime           112
 #define __NR_clock_gettime           113
 #define __NR_clock_getres            114

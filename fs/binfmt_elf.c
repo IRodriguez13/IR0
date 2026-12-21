@@ -34,6 +34,7 @@
 #include <ir0/signals.h>
 #include <ir0/ktm/user_canary.h>
 #include <ir0/paging.h>
+#include <ir0/posix_timers.h>
 #include <ir0/mm.h>
 #include <ir0/tls.h>
 #include <ir0/fpu.h>
@@ -1188,6 +1189,9 @@ static int exec_unshare(process_t *proc)
 		ret = exec_detach_shared_mm(proc);
 	if (ret == 0)
 		ret = process_signals_unshare(proc);
+	/* Linux begin_new_exec(): the POSIX timers go; the itimers stay. */
+	if (ret == 0)
+		posix_timers_exit(proc->signal);
 	if (ret == 0)
 		ret = unshare_files(proc);
 	return ret;

@@ -139,6 +139,11 @@ void test_arm64_syscall_decode_contract(void)
 	ASSERT(syscall_decode_number(268) == IR0_SYSCALL_SETNS);
 	ASSERT(syscall_decode_number(448) == IR0_SYSCALL_PROCESS_MRELEASE);
 	ASSERT(syscall_decode_number(137) == IR0_SYSCALL_RT_SIGTIMEDWAIT);
-	ASSERT(decoded == 249);
+	ASSERT(syscall_decode_number(107) == IR0_SYSCALL_TIMER_CREATE);
+	ASSERT(syscall_decode_number(108) == IR0_SYSCALL_TIMER_GETTIME);
+	ASSERT(syscall_decode_number(109) == IR0_SYSCALL_TIMER_GETOVERRUN);
+	ASSERT(syscall_decode_number(110) == IR0_SYSCALL_TIMER_SETTIME);
+	ASSERT(syscall_decode_number(111) == IR0_SYSCALL_TIMER_DELETE);
+	ASSERT(decoded == 254);
 	TEST_END();
 }

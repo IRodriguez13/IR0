@@ -91,6 +91,12 @@ WRAP3(sys_shmctl, int, int, void *)
 WRAP2(sys_memfd_create, const char *, unsigned int)
 WRAP2(sys_eventfd2, unsigned int, int)
 WRAP2(sys_timerfd_create, int, int)
+WRAP3(sys_timer_create, int, const void *, int *)
+WRAP4(sys_timer_settime, int, int, const struct itimerspec *,
+      struct itimerspec *)
+WRAP2(sys_timer_gettime, int, struct itimerspec *)
+WRAP1(sys_timer_getoverrun, int)
+WRAP1(sys_timer_delete, int)
 WRAP4(sys_timerfd_settime, int, int, const struct itimerspec *, struct itimerspec *)
 WRAP2(sys_timerfd_gettime, int, struct itimerspec *)
 #if CONFIG_ENABLE_NETWORKING
@@ -439,6 +445,11 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_RT_SIGQUEUEINFO] = wrap_sys_rt_sigqueueinfo;
   syscall_semantic_table[IR0_SYSCALL_RT_TGSIGQUEUEINFO] = wrap_sys_rt_tgsigqueueinfo;
   syscall_semantic_table[IR0_SYSCALL_TIMERFD_CREATE] = wrap_sys_timerfd_create;
+  syscall_semantic_table[IR0_SYSCALL_TIMER_CREATE] = wrap_sys_timer_create;
+  syscall_semantic_table[IR0_SYSCALL_TIMER_SETTIME] = wrap_sys_timer_settime;
+  syscall_semantic_table[IR0_SYSCALL_TIMER_GETTIME] = wrap_sys_timer_gettime;
+  syscall_semantic_table[IR0_SYSCALL_TIMER_GETOVERRUN] = wrap_sys_timer_getoverrun;
+  syscall_semantic_table[IR0_SYSCALL_TIMER_DELETE] = wrap_sys_timer_delete;
   syscall_semantic_table[IR0_SYSCALL_TIMERFD_GETTIME] = wrap_sys_timerfd_gettime;
   syscall_semantic_table[IR0_SYSCALL_TIMERFD_SETTIME] = wrap_sys_timerfd_settime;
   syscall_semantic_table[IR0_SYSCALL_TKILL] = wrap_sys_tkill;

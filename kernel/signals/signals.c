@@ -21,6 +21,7 @@
 #include <ir0/sigtramp.h>
 #include <ir0/fault.h>
 #include <ir0/oops.h>
+#include <ir0/posix_timers.h>
 #include <ir0/process.h>
 #include <ir0/process_domains.h>
 #include <ir0/clone.h>
@@ -549,8 +550,9 @@ void signals_task_release(process_t *p)
 	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
 	if (!last)
 		return;
-	/* ITIMER_REAL signals the group: it ends with the group. */
+	/* The timers signal the group: they end with the group. */
 	(void)del_timer_sync(&sig->real_timer);
+	posix_timers_exit(sig);
 	sigqueue_free(sig->shared_queue);
 	kfree(sig);
 }
@@ -611,6 +613,8 @@ static int dequeue_signal(process_t *p, int sig, siginfo_t *info)
 		*info = q->info;
 		q->next = NULL;
 		sigqueue_free(q);
+		/* A timer's signal reports its overruns; the timer may queue again. */
+		posix_timer_signal_taken(p, info);
 		return 1;
 	}
 	memset(info, 0, sizeof(*info));
