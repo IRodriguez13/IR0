@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel - What IR0 as a program asks of the host
+ *
+ * Copyright (C) 2026 Iván Rodriguez
+ *
+ * File: host.h
+ * Description: The only header both halves of the port include: the kernel
+ *              half, built with the headers of IR0, and arch/hosted/host/,
+ *              built with those of the host's libc. Integers and pointers
+ *              only: the two define the same types differently.
+ */
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* --- the kernel half, for the host ------------------------------------- */
+
+/* A signal the kernel did not ask for: an exception of the CPU. */
+struct host_fault
+{
+	int signal;
+	int write;	/* of a memory access */
+	uintptr_t addr; /* what it touched, for SIGSEGV and SIGBUS */
+	uintptr_t ip;
+	uintptr_t sp;
+	uintptr_t fp;
+};
+
+/* Boot with @cmdline on @ram_size bytes of memory. Never returns. */
+void hosted_start(const char *cmdline, size_t ram_size) __attribute__((noreturn));
+/* The timer of the CPU went off; runs in a signal handler. */
+void hosted_timer_signal(void);
+/* Runs on a stack of its own, as the fault may be the end of the stack. */
+void hosted_fault(const struct host_fault *fault);
+
+/* --- the host, for the kernel half ------------------------------------- */
+
+/* All of RAM at @va, shared with the processes that will run the guests. */
+int host_ram_map(uintptr_t va, size_t size);
+/* Zeroed memory of the kernel alone at @va. */
+int host_memory_map(uintptr_t va, size_t size);
+void host_memory_unmap(uintptr_t va, size_t size);
+
+/* Nanoseconds since some fixed time, and since 1970. */
+uint64_t host_clock_ns(void);
+uint64_t host_realtime_ns(void);
+void host_delay_ns(uint64_t ns);
+
+/* hosted_timer_signal() every @period_ns. */
+int host_timer_start(uint64_t period_ns);
+/*
+ * Sleep until a signal, unless *@pending: the check and the sleep are one
+ * step, so a signal between them is not lost.
+ */
+void host_wait_signal(const volatile int *pending);
+
+int host_random(void *buf, size_t len);
+
+void host_console_write(const char *buf, size_t len);
+/* The next byte typed, or -1. */
+int host_console_read(void);
+
+/* The disks of the command line, in its order: the bytes of one, 0 if none. */
+uint64_t host_disk_size(unsigned int disk);
+int host_disk_read(unsigned int disk, uint64_t offset, void *buf, size_t len);
+int host_disk_write(unsigned int disk, uint64_t offset, const void *buf,
+		    size_t len);
+int host_disk_flush(unsigned int disk);
+
+/* The calls that led to @ip, whose frame is @fp, on the console. */
+void host_backtrace(uintptr_t ip, uintptr_t fp);
+void host_exit(int status) __attribute__((noreturn));

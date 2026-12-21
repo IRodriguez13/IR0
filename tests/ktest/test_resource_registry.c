@@ -188,8 +188,9 @@ static int ktest_proc_contains(const char *path, const char *needle)
 	memset(buf, 0, sizeof(buf));
 	n = sys_read((int)fd, buf, sizeof(buf) - 1);
 	sys_close((int)fd);
-	if (n <= 0)
+	if (n < 0)
 		return -1;
+	/* No resources left, on a machine without ports: an empty file. */
 	return strstr(buf, needle) != NULL;
 }
 

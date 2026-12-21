@@ -23,6 +23,7 @@ enum ir0_boot_protocol
 	IR0_BOOT_PROTOCOL_UNKNOWN = 0,
 	IR0_BOOT_PROTOCOL_MULTIBOOT1,
 	IR0_BOOT_PROTOCOL_FDT,
+	IR0_BOOT_PROTOCOL_HOSTED,	/* a program of another system */
 };
 
 struct ir0_boot_params

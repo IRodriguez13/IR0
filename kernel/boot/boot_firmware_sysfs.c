@@ -24,6 +24,8 @@ static const char *boot_protocol_name(enum ir0_boot_protocol protocol)
 	{
 	case IR0_BOOT_PROTOCOL_MULTIBOOT1:
 		return "multiboot1";
+	case IR0_BOOT_PROTOCOL_HOSTED:
+		return "hosted";
 	case IR0_BOOT_PROTOCOL_FDT:
 		return "fdt";
 	case IR0_BOOT_PROTOCOL_UNKNOWN:

@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel - Hosted: tasks
+ *
+ * Copyright (C) 2026 Iván Rodriguez
+ *
+ * File: task.c
+ * Description: Kernel stacks from the host and the switch between them. The
+ *              registers of the kernel stay on the stack of the task.
+ */
+
+#include "host.h"
+#include "hosted.h"
+
+#include <asm/memory.h>
+#include <config.h>
+#include <ir0/context.h>
+#include <ir0/context_backend.h>
+#include <ir0/entry.h>
+#include <ir0/errno.h>
+#include <ir0/fpu_backend.h>
+#include <ir0/oops.h>
+#include <ir0/page.h>
+#include <ir0/process.h>
+#include <ir0/sched.h>
+#include <ir0/spinlock.h>
+#include <stdint.h>
+
+#define KSTACK_MAP_WORDS ((IR0_KSTACK_MAX_SLOTS + 63U) / 64U)
+
+static uint64_t kstack_slots[KSTACK_MAP_WORDS];
+static ir0_spinlock_t kstack_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+
+static int kstack_slot_take(uint32_t *out)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&kstack_lock);
+	uint32_t slot;
+
+	for (slot = 0; slot < IR0_KSTACK_MAX_SLOTS; slot++)
+	{
+		uint64_t bit = 1ULL << (slot % 64U);
+
+		if (kstack_slots[slot / 64U] & bit)
+			continue;
+		kstack_slots[slot / 64U] |= bit;
+		ir0_spin_unlock_irqrestore(&kstack_lock, flags);
+		*out = slot;
+		return 0;
+	}
+	ir0_spin_unlock_irqrestore(&kstack_lock, flags);
+	return -ENOMEM;
+}
+
+static void kstack_slot_release(uint32_t slot)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&kstack_lock);
+
+	kstack_slots[slot / 64U] &= ~(1ULL << (slot % 64U));
+	ir0_spin_unlock_irqrestore(&kstack_lock, flags);
+}
+
+/* The page under the stack, first of its slot, is never mapped. */
+int process_kernel_stack_alloc(process_t *p)
+{
+	uint32_t slot;
+	uintptr_t va;
+
+	if (!p)
+		return -EINVAL;
+	if (p->kstack_base)
+		return 0;
+	if (kstack_slot_take(&slot) != 0)
+		return -ENOMEM;
+	va = (uintptr_t)IR0_KSTACK_VA_BASE +
+	     (uintptr_t)slot * IR0_KSTACK_SLOT_SIZE + PAGE_SIZE_4KB;
+	if (host_memory_map(va, IR0_PROC_KSTACK_SIZE) != 0)
+	{
+		kstack_slot_release(slot);
+		return -ENOMEM;
+	}
+	__builtin_memset((void *)va, IR0_KSTACK_POISON, IR0_PROC_KSTACK_SIZE);
+	p->kstack_base = (void *)va;
+	p->kstack_top = va + IR0_PROC_KSTACK_SIZE;
+	return 0;
+}
+
+void process_kernel_stack_free(process_t *p)
+{
+	uintptr_t va;
+
+	if (!p || !p->kstack_base)
+		return;
+	va = (uintptr_t)p->kstack_base;
+	host_memory_unmap(va, IR0_PROC_KSTACK_SIZE);
+	kstack_slot_release((uint32_t)((va - IR0_KSTACK_VA_BASE) /
+				       IR0_KSTACK_SLOT_SIZE));
+	p->kstack_base = NULL;
+	p->kstack_top = 0;
+}
+
+void set_current_kernel_stack(struct process *p)
+{
+	(void)p;
+}
+
+void ret_from_fork(task_t *last, void (*fn)(void))
+{
+	schedule_tail(last);
+	if (fn)
+	{
+		fn();
+		panic("ret_from_fork: kernel thread returned");
+	}
+	ret_from_fork_to_user();
+	switch_to_user_task(&process_get_current()->task);
+}
+
+/*
+ * The stack of a task that has never run, as hosted_switch() leaves one:
+ * six registers, of which rbx is the first pushed, and where to return.
+ */
+static void prepare_first_run(task_t *next)
+{
+	int user = (next->arch.cs & 3) != 0;
+	process_t *p = task_to_process(next);
+	uintptr_t top = user || p->kstack_top ? p->kstack_top : next->arch.rsp;
+	uint64_t *sp;
+
+	if (!top)
+		panic("__switch_to: task without kernel stack");
+	sp = (uint64_t *)(top & ~(uintptr_t)15);
+	*--sp = 0;	/* a backtrace ends here */
+	*--sp = (uint64_t)(uintptr_t)ret_from_fork_asm;
+	*--sp = 0;	/* rbp */
+	*--sp = user ? 0 : next->arch.rip;	/* rbx */
+	*--sp = 0;
+	*--sp = 0;
+	*--sp = 0;
+	*--sp = 0;
+	next->arch.rsp = (uint64_t)(uintptr_t)sp;
+	next->arch.kctx_valid = 1;
+}
+
+task_t *__switch_to(task_t *prev, task_t *next)
+{
+	static uint64_t boot_sp;
+
+	if (!next->arch.kctx_valid)
+		prepare_first_run(next);
+	fpu_switch(prev, next);
+	if (prev)
+		prev->arch.kctx_valid = 1;
+	return hosted_switch(prev, prev ? &prev->arch.rsp : &boot_sp,
+			     next->arch.rsp);
+}
+
+void first_switch_to(struct process *next)
+{
+	(void)__switch_to(NULL, &next->task);
+	panic("first_switch_to: the boot stack ran again");
+}
+
+/* Guests are processes of the host that the kernel traces: a later stage. */
+void switch_to_user_task(const task_t *task)
+{
+	(void)task;
+	panic("hosted: guests cannot run yet");
+}
+
+void switch_to_user(uintptr_t entry, uintptr_t stack_top)
+{
+	(void)entry;
+	(void)stack_top;
+	panic("hosted: guests cannot run yet");
+}
+
+void tls_set_base(uint64_t base)
+{
+	(void)base;
+}

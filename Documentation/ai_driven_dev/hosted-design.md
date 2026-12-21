@@ -1,7 +1,7 @@
 # IR0 hosted: the kernel as a Linux process
 
-> **Status:** design, nothing in it is implemented
-> **Tree:** `feat/ktm-publish`
+> **Status:** H0 done; of H1, all but the KTM socket; of H2, the kernel
+> tests and UBSan. x86-64 hosts.
 > **Inputs:** `arch/template/port.h`, [`ktm.md`](ktm.md),
 > [`rules/ir0-source-layout.md`](rules/ir0-source-layout.md)
 
@@ -10,6 +10,20 @@ hardware; what changes is who provides the CPU, the MMU, the timer and the
 devices. The purpose is to debug and test the kernel with the tools of the
 host, on every ISA. QEMU and hardware stay the reference for interrupts, DMA,
 firmware, real page tables and memory ordering.
+
+## Use
+
+```bash
+make hosted                                  # build/hosted/ir0
+build/hosted/ir0 mem=512M disk=root.img root=/dev/vda
+gdb -ex 'handle SIGALRM nostop noprint pass' --args build/hosted/ir0
+make hosted-tests                            # the kernel-tests suite, plain and with UBSan
+```
+
+`mem=` and `disk=` (up to eight, `/dev/vda` on) are the machine; every other
+argument is the command line of the kernel. There are no guests yet: a root
+with an init ends in a panic that says so. A panic shows its callers with file
+and line (`addr2line`) and ends the program with status 1; power off, with 0.
 
 ## What we take, and from whom
 

@@ -1,0 +1,265 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel - Hosted: the machine
+ *
+ * Copyright (C) 2026 Iván Rodriguez
+ *
+ * File: platform.c
+ * Description: Boot, the CPU and the power switch of a machine that
+ *              is a process.
+ */
+
+#include "host.h"
+#include "hosted.h"
+
+#include <asm/page.h>
+#include <asm/setup.h>
+#include <config.h>
+#include <drivers/net/net_drivers.h>
+#include <ir0/boot_arch.h>
+#include <ir0/boot_firmware_sysfs.h>
+#include <ir0/boot_memory.h>
+#include <ir0/boot_params.h>
+#include <ir0/boot_port.h>
+#include <ir0/cpu.h>
+#include <ir0/cpu_info.h>
+#include <ir0/driver_bootstrap.h>
+#include <ir0/errno.h>
+#include <ir0/fpu_backend.h>
+#include <ir0/io.h>
+#include <ir0/kernel.h>
+#include <ir0/percpu.h>
+#include <ir0/platform_ops.h>
+#include <ir0/smp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+/* RAM below this is the kernel's: its root page, then its heap. */
+#define HOSTED_RAM_KERNEL_END 0x02000000UL
+
+static const char *boot_cmdline;
+static size_t boot_ram_size;
+static struct ir0_cpu_local *this_cpu;
+
+/* --- entry --- */
+
+void hosted_start(const char *cmdline, size_t ram_size)
+{
+	static const char no_ram[] = "hosted: the host gives no RAM\n";
+
+	boot_cmdline = cmdline;
+	boot_ram_size = ram_size;
+	if (host_ram_map(IR0_ARCH_PAGE_OFFSET, ram_size) != 0)
+	{
+		host_console_write(no_ram, sizeof(no_ram) - 1);
+		host_exit(2);
+	}
+	kmain(0);
+	host_exit(1);
+}
+
+void ir0_boot_port_params(uintptr_t firmware_handle,
+			  struct ir0_boot_params *params)
+{
+	(void)firmware_handle;
+	params->protocol = IR0_BOOT_PROTOCOL_HOSTED;
+	params->info = 0;
+}
+
+int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
+				struct ir0_boot_snapshot *snapshot)
+{
+	(void)params;
+	snapshot->usable[0].base = 0;
+	snapshot->usable[0].size = boot_ram_size;
+	snapshot->usable_count = 1;
+	snapshot->reserved[0].base = 0;
+	snapshot->reserved[0].size = HOSTED_RAM_KERNEL_END;
+	snapshot->reserved_count = 1;
+	snapshot->memory_map = IR0_BOOT_MEMORY_MAP_FIRMWARE_SIZE;
+	strncpy(snapshot->cmdline, boot_cmdline, sizeof(snapshot->cmdline) - 1);
+	snapshot->valid = 1;
+	return 0;
+}
+
+void ir0_boot_arch_firmware_early(const struct ir0_boot_params *params)
+{
+	(void)params;
+}
+
+void ir0_boot_arch_userspace_handoff_smoke(void)
+{
+}
+
+void ir0_boot_firmware_sysfs_fill_from_arch(struct ir0_boot_firmware_sysfs_snapshot *snap)
+{
+	snprintf(snap->boot_detail, sizeof(snap->boot_detail),
+		 "hosted_ram_bytes=%llu\n",
+		 (unsigned long long)boot_ram_size);
+}
+
+const char *boot_entry_name(void)
+{
+	return "hosted entry";
+}
+
+void early_init(void)
+{
+	fpu_init();
+	hosted_platform_register();
+}
+
+void syscall_init(void)
+{
+}
+
+/* --- the CPU --- */
+
+struct ir0_cpu_local *cpu_local(void)
+{
+	return this_cpu;
+}
+
+void cpu_local_install(struct ir0_cpu_local *cpu)
+{
+	this_cpu = cpu;
+}
+
+const char *get_arch_name(void)
+{
+	return "x86-64 (hosted)";
+}
+
+const char *get_arch_uname_machine(void)
+{
+	return "x86_64";
+}
+
+void smp_mb(void)
+{
+	__sync_synchronize();
+}
+
+void mb(void)
+{
+	__sync_synchronize();
+}
+
+void cpu_sync(void)
+{
+	__asm__ volatile("" ::: "memory");
+}
+
+int cpu_random_seed(uint64_t *word)
+{
+	return host_random(word, sizeof(*word)) == 0;
+}
+
+int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
+{
+	uint32_t reg[4];
+	char vendor[13];
+
+	if (!buf || count == 0 || cpu != 0)
+		return -EINVAL;
+	/* The host's CPU runs this code: ask it. */
+	__asm__ volatile("cpuid"
+			 : "=a"(reg[0]), "=b"(reg[1]), "=d"(reg[2]), "=c"(reg[3])
+			 : "0"(0), "3"(0));
+	memcpy(vendor, &reg[1], 12);
+	vendor[12] = '\0';
+	return snprintf(buf, count,
+			"processor\t: 0\nvendor_id\t: %s\nmodel name\t: IR0 hosted\n",
+			vendor);
+}
+
+/* The host is not a hypervisor: no instruction is trapped or translated. */
+int hypervisor_kind(enum ir0_hv_kind *kind)
+{
+	(void)kind;
+	return -ENODEV;
+}
+
+/* One CPU: a thread of the host per CPU is for later. */
+void smp_prepare_cpus(void)
+{
+}
+
+int __cpu_up(unsigned int cpu, struct process *idle)
+{
+	(void)cpu;
+	(void)idle;
+	return -ENODEV;
+}
+
+void cpu_local_timer_init(void)
+{
+}
+
+void send_reschedule_ipi(unsigned int cpu)
+{
+	(void)cpu;
+}
+
+void send_call_function_ipi_mask(uint64_t mask)
+{
+	(void)mask;
+}
+
+uint64_t cpuinfo_store_cpu(void)
+{
+	return 0;
+}
+
+/* --- devices: there is no bus --- */
+
+void *ioremap(uintptr_t phys, size_t size)
+{
+	(void)phys;
+	(void)size;
+	return NULL;
+}
+
+void *ioremap_wc(uintptr_t phys, size_t size)
+{
+	return ioremap(phys, size);
+}
+
+/* Standard output works from the first instruction. */
+void ir0_boot_port_serial_before_logging(void)
+{
+}
+
+void ir0_boot_port_serial_after_driver_registry(void)
+{
+}
+
+/* --- drivers and power --- */
+
+const struct net_driver *const net_drivers[] = {
+	NULL,
+};
+
+static const struct driver_boot_entry hosted_boot_drivers[] = {
+	{ "hosted_disk", hosted_disks_init, DRIVER_BOOT_STAGE_STORAGE, 1 },
+};
+
+const struct driver_boot_table ir0_boot_arch_driver_table =
+	DRIVER_BOOT_TABLE(hosted_boot_drivers);
+
+static void hosted_power_off(void)
+{
+	host_exit(0);
+}
+
+static const struct ir0_platform_ops hosted_platform_ops = {
+	.halt = hosted_power_off,
+	.reboot = hosted_power_off,
+	.poweroff = hosted_power_off,
+};
+
+void hosted_platform_register(void)
+{
+	ir0_platform_ops_set(&hosted_platform_ops);
+}

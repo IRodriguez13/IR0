@@ -968,6 +968,7 @@ def check_klog_serial_print_allowlist():
         "includes/ir0/serial_io.h",
         "includes/ir0/printk_console.h",
         "drivers/tty/arm_serial.c",
+        "arch/hosted/console.c",
         "drivers/tty/pl011.c",
         "drivers/tty/pl011.h",
         "drivers/char/vga.c",
@@ -988,6 +989,7 @@ def check_klog_serial_print_allowlist():
         "arch/x86-64/sources/oops_port.c",
         "arch/x86-64/sources/debug_dump.c",
         "arch/arm64/sources/oops_port.c",
+        "arch/hosted/fault.c",
     }
     scan_roots = [
         ROOT / "kernel",
@@ -1702,6 +1704,7 @@ CONTEXT_BACKEND_INCLUDE_ALLOW = {
     "arch/arm64/sources/context.c",
     "arch/arm64/sources/first_switch.c",
     "arch/arm64/sources/switch.c",
+    "arch/hosted/task.c",
 }
 
 PORTABLE_NO_ARCH_CALL_TREES = [

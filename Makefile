@@ -957,16 +957,22 @@ $(VDSO_EMBED): $(VDSO_SO)
 		--set-section-flags .note.GNU-stack=noload,readonly \
 		vdso.so vdso_blob_embed.o
 
+IR0_BUILD_DEFINES = \
+	-DIR0_BUILD_DATE_STRING="\"$(IR0_BUILD_DATE)\"" \
+	-DIR0_BUILD_TIME_STRING="\"$(IR0_BUILD_TIME)\"" \
+	-DIR0_BUILD_USER_STRING="\"$(IR0_BUILD_USER)\"" \
+	-DIR0_BUILD_HOST_STRING="\"$(IR0_BUILD_HOST)\"" \
+	-DIR0_BUILD_CC_STRING="\"$(IR0_BUILD_CC)\"" \
+	-DIR0_BUILD_NUMBER_STRING="\"$(IR0_BUILD_NUMBER)\""
+
+# A platform that is not linked like the bare-metal kernels says how here.
+-include scripts/make/platform/$(PLATFORM)-link.mk
+
 # Compile C files
 %.o: %.c
 	@echo "  CC      $<"
 	@$(CC) $(CFLAGS) \
-		-DIR0_BUILD_DATE_STRING="\"$(IR0_BUILD_DATE)\"" \
-		-DIR0_BUILD_TIME_STRING="\"$(IR0_BUILD_TIME)\"" \
-		-DIR0_BUILD_USER_STRING="\"$(IR0_BUILD_USER)\"" \
-		-DIR0_BUILD_HOST_STRING="\"$(IR0_BUILD_HOST)\"" \
-		-DIR0_BUILD_CC_STRING="\"$(IR0_BUILD_CC)\"" \
-		-DIR0_BUILD_NUMBER_STRING="\"$(IR0_BUILD_NUMBER)\"" \
+		$(IR0_BUILD_DEFINES) \
 		-c $< -o $@
 
 # Compile C++ files
@@ -1029,6 +1035,21 @@ kernel-arm64-product.bin: $(ALL_OBJS) arch/arm64/linker.ld
 	@echo "  OBJCOPY kernel-arm64-product.img (Linux Image; QEMU sets x0 to the DTB)"
 	@aarch64-linux-gnu-objcopy -O binary $@ kernel-arm64-product.img
 
+# IR0 as a program of this machine (scripts/make/platform/hosted.mk).
+.PHONY: hosted
+hosted:
+	@$(MAKE) PLATFORM=hosted build/hosted/ir0
+
+# The in-kernel suite (kernel-tests) without a virtual machine, as it is and
+# with the undefined behaviour sanitizer.
+.PHONY: hosted-tests
+hosted-tests:
+	@$(MAKE) PLATFORM=hosted HOSTED_TESTS=1 build/hosted-test/ir0
+	@python3 scripts/hosted_tests.py build/hosted-test/ir0
+	@$(MAKE) PLATFORM=hosted HOSTED_TESTS=1 HOSTED_SAN=undefined \
+		build/hosted-test-undefined/ir0
+	@python3 scripts/hosted_tests.py build/hosted-test-undefined/ir0
+
 # Create ISO
 kernel-x64.iso: kernel-x64.bin arch/x86-64/grub.cfg
 	@echo "  ISO     $@"
@@ -1065,12 +1086,7 @@ build/test/%.o: %.c
 	@mkdir -p $(@D)
 	@echo "  CC      $< (test variant)"
 	@$(CC) $(CFLAGS) -DIR0_KERNEL_TESTS=1 \
-		-DIR0_BUILD_DATE_STRING="\"$(IR0_BUILD_DATE)\"" \
-		-DIR0_BUILD_TIME_STRING="\"$(IR0_BUILD_TIME)\"" \
-		-DIR0_BUILD_USER_STRING="\"$(IR0_BUILD_USER)\"" \
-		-DIR0_BUILD_HOST_STRING="\"$(IR0_BUILD_HOST)\"" \
-		-DIR0_BUILD_CC_STRING="\"$(IR0_BUILD_CC)\"" \
-		-DIR0_BUILD_NUMBER_STRING="\"$(IR0_BUILD_NUMBER)\"" \
+		$(IR0_BUILD_DEFINES) \
 		-c $< -o $@
 
 kernel-x64-test.iso: kernel-x64-test.bin arch/x86-64/grub.cfg

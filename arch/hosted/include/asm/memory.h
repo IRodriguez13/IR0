@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#pragma once
+
+/* Guests are processes of the host, with the address space it gives them. */
+#define IR0_ARCH_USER_STACK_TOP 0x7FFFF000UL
+
+/* An address nothing maps, that the panic self-test writes to. */
+#define IR0_ARCH_UNMAPPED_KERNEL_VA 0x500000000000ULL
+/* Kernel stacks: slots with a guard, as on the ISAs. */
+#define IR0_KSTACK_VA_BASE 0x510000000000ULL

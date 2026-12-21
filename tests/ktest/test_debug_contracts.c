@@ -218,7 +218,8 @@ void ktest_sysfs_firmware_ir0_contract(void)
 
 	/* Every ISA entry hands a typed protocol; none boots as unknown. */
 	KASSERT_GT(sys_firmware_ir0_protocol_read_reg(pbuf, sizeof(pbuf)), 0);
-	KASSERT(strcmp(pbuf, "multiboot1\n") == 0 || strcmp(pbuf, "fdt\n") == 0);
+	KASSERT(strcmp(pbuf, "multiboot1\n") == 0 ||
+		strcmp(pbuf, "fdt\n") == 0 || strcmp(pbuf, "hosted\n") == 0);
 
 	KASSERT_GT(sys_firmware_ir0_memory_map_read_reg(pbuf, sizeof(pbuf)), 0);
 	KASSERT(strcmp(pbuf, "firmware\n") == 0 ||
@@ -244,7 +245,8 @@ void ktest_sysfs_firmware_ir0_contract(void)
 
 	KASSERT_GT(sys_firmware_ir0_boot_detail_read_reg(dbuf, sizeof(dbuf)), 0);
 	KASSERT(contains_text(dbuf, "multiboot_valid") ||
-		contains_text(dbuf, "fdt_valid"));
+		contains_text(dbuf, "fdt_valid") ||
+		contains_text(dbuf, "hosted_ram_bytes"));
 
 	KTEST_END();
 }
@@ -1398,13 +1400,8 @@ void ktest_disk_linux_name_contract(void)
 
 	KTEST_BEGIN("disk_linux_name_contract");
 
-	name = NULL;
-	for (uint8_t id = 0; id < MAX_DISKS; id++)
-	{
-		name = ir0_block_disk_name(id);
-		if (name)
-			break;
-	}
+	/* The machine's own disk: other cases leave theirs registered after it. */
+	name = ir0_block_name_at(0);
 	dev = name ? ir0_block_lookup_by_name(name) : 0;
 	KASSERT(name != NULL);
 	KASSERT(ir0_block_is_present(dev));
