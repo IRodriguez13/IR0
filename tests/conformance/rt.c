@@ -83,57 +83,10 @@ __asm__(".text\n"
 	"1:	ret\n");
 #endif
 
-#if defined(__aarch64__)
-/*
- * No libc on arm64: the program brings its own entry and an in-image stack.
- * x0 keeps the initial sp so argc and argv still reach rt_main.
- */
-unsigned char rt_stack[16384] __attribute__((aligned(16)));
-
-void rt_start(long *sp) __attribute__((noreturn, used));
-
-__asm__(".text\n"
-	".global _start\n"
-	".type _start, %function\n"
-	"_start:\n"
-	"	mov	x0, sp\n"
-	"	adrp	x1, rt_stack\n"
-	"	add	x1, x1, :lo12:rt_stack\n"
-	"	add	sp, x1, #16384\n"
-	"	bl	rt_start\n");
-
-void rt_start(long *sp)
-{
-	long argc = sp ? sp[0] : 0;
-	char **argv = (char **)(sp + 1);
-
-	/*
-	 * An exec that hands over no argument vector still runs the default.
-	 * A real one is bounded by the exec argument space (a pointer each).
-	 */
-	if (argc < 0 || argc > 0x100000)
-		argc = 0;
-	rt_exit(rt_main((int)argc, argc ? argv : 0));
-}
-
-/* The compiler may emit these for struct copies and initializers. */
-void *memset(void *p, int byte, size_t n)
-{
-	rt_fill(p, byte, n);
-	return p;
-}
-
-void *memcpy(void *dst, const void *src, size_t n)
-{
-	rt_copy(dst, src, n);
-	return dst;
-}
-#else
 int main(int argc, char **argv)
 {
 	return rt_main(argc, argv);
 }
-#endif
 
 size_t rt_strlen(const char *s)
 {

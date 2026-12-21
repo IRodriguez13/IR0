@@ -49,15 +49,8 @@ int conf_check_cond(int cond, const char *what, int line);
 			return conf_r_;                                      \
 	} while (0)
 
-/*
- * The arm64 image must fit one IR0 tmpfs file (64 KiB), so it reports the
- * source line only; x86_64 also prints the failing expression.
- */
-#ifdef CONF_TERSE
-#define CONF_TEXT(x) ""
-#else
+/* A failure prints its source line and the failing expression. */
 #define CONF_TEXT(x) #x
-#endif
 
 #define EXPECT(call, want) CONF_EXPECT_(call, want, CONF_TEXT(call))
 #define EXPECT_ERR(call, err) CONF_EXPECT_(call, -(long)(err), CONF_TEXT(call))

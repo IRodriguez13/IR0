@@ -108,7 +108,7 @@ See IR0-vfs for the two-stage router diagram.
 
 ## 8. Important invariants
 
-1. tmpfs: **128 files/instance**, **64 KiB/file**, **32 mount instances**.
+1. tmpfs: pages and inodes bounded by half of RAM per instance (Linux shmem defaults), **32 mount instances**.
 2. `ramfs` fstype aliases to tmpfs at `vfs_mount`.
 3. proc pseudo fds 1000–1999 with per-owner PID map; sysfs offsets 3000–3999.
 4. ext2 is the default root (`CONFIG_ROOT_FILESYSTEM="ext2"`); a disk of another built-in type is mounted as what it is, and no mount formats a disk.
@@ -122,7 +122,7 @@ See IR0-vfs for the two-stage router diagram.
 - Hostshare tree smoke: `make smoke-hostshare-tree` — tags include
   `HOSTSHARE_SYMLINK_OK` (guest) and host `test -L` on probe path.
 - devfs open fails `-ENOENT`: node not registered in `devfs_register_node`.
-- tmpfs `-ENOSPC`: file count or 64 KiB cap hit.
+- tmpfs `-ENOSPC`: the instance's pages or inodes (half of RAM) are used up.
 - No filesystem on the root disk → tmpfs fallback (serial from `vfs_init_root`).
 
 ## 10. Future roadmap

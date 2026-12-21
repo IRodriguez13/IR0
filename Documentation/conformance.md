@@ -104,9 +104,8 @@ d=$(mktemp -d); build/conformance/x86_64/conformance "$d"   # must print pass=N 
 Cases with system-wide effects, such as `kill(-1, ...)`, must check
 `conf_guest` and report TCONF outside the guest.
 
-The arm64 image must fit one IR0 tmpfs file (64 KiB, `fs/tmpfs/tmpfs.c`), so arm64
-builds with `-DCONF_TERSE`: diagnostics name the source line, not the
-expression. The CPIO carries a stub `/init`, because the early rootfs binds a
+Both ISAs link musl statically: x86_64 the host's, arm64 the toolchain's.
+Diagnostics name the source line and the failing expression. The CPIO carries a stub `/init`, because the early rootfs binds a
 CPIO only when `/init` is an ELF image, and the runner as `/sbin/init`.
 
 ### LTP
@@ -132,8 +131,7 @@ Status: the guest side was checked on x86_64 with stand-in binaries (exit 0,
 1, 2, 32 and a SIGSEGV gave PASS, FAIL, BROK, TCONF, BROK). The build step
 is untested because no LTP checkout exists on the development machine.
 LTP needs `/dev/shm` for its result page and musl may lack pieces it expects,
-so expect BROK until those exist. arm64 runs IR0 cases only: the arm64
-early rootfs holds 128 KiB and tmpfs files are capped at 64 KiB.
+so expect BROK until those exist. arm64 runs IR0 cases only.
 
 ## Bounded syscall fuzzer
 
@@ -204,9 +202,9 @@ Other observations, not kernel bugs on their own:
   `ftruncate`/`pwrite` offsets filled the x86_64 root (`ENOSPC`). IR0's
   filesystem does not keep sparse files sparse the way Linux tmpfs and minix
   do.
-- **Smaller resource limits**: `RLIMIT_NOFILE` is 64 (Linux 1024), the pipe
-  capacity is 4096 bytes (Linux 65536), and tmpfs files are capped at 64 KiB
-  (`fs/tmpfs/tmpfs.c` `TMPFS_MAX_FILE_SIZE`).
+- **Resource limits** are Linux's defaults now: `RLIMIT_NOFILE` 1024, pipes
+  of 64 KiB, and tmpfs bounded by half of RAM (`fs/tmpfs/tmpfs.c`
+  `tmpfs_default_limits()`).
 
 ## Kernel bugs found
 

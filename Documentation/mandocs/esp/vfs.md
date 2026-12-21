@@ -165,7 +165,7 @@ Fuente Mermaid: `Documentation/mandocs/diagrams/vfs-routing.mmd`
 **Backends deben:**
 
 - Implementar solo su namespace.
-- Respetar límites propios (tmpfs 64 KiB/fichero, 128 ficheros, etc.).
+- Respetar límites propios (páginas e inodos de tmpfs, etc.).
 
 **Los callers no deben:**
 

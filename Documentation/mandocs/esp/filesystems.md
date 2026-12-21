@@ -109,7 +109,7 @@ Ver IR0-vfs para el diagrama del router en dos etapas.
 
 ## 8. Invariantes importantes
 
-1. tmpfs: **128 ficheros/instancia**, **64 KiB/fichero**, **32 instancias de montaje**.
+1. tmpfs: páginas e inodos acotados por la mitad de la RAM por instancia (valores por defecto de shmem en Linux), **32 instancias de montaje**.
 2. El fstype `ramfs` es alias de tmpfs en `vfs_mount`.
 3. Fds pseudo proc 1000–1999 con mapa PID por owner; sysfs offsets 3000–3999.
 4. ext2 es la raíz por defecto (`CONFIG_ROOT_FILESYSTEM="ext2"`); un disco de otro tipo incluido se monta como lo que es, y ningún montaje formatea un disco.
@@ -123,7 +123,7 @@ Ver IR0-vfs para el diagrama del router en dos etapas.
 - Smoke árbol hostshare: `make smoke-hostshare-tree` — tags incluyen
   `HOSTSHARE_SYMLINK_OK` (guest) y `test -L` en host sobre la sonda.
 - open devfs falla `-ENOENT`: nodo no registrado en `devfs_register_node`.
-- tmpfs `-ENOSPC`: tope de conteo de ficheros o cap 64 KiB alcanzado.
+- tmpfs `-ENOSPC`: se agotaron las páginas o los inodos de la instancia (la mitad de la RAM).
 - Disco raíz sin filesystem → fallback tmpfs (serial desde `vfs_init_root`).
 
 ## 10. Hoja de ruta futura

@@ -166,7 +166,7 @@ Mermaid source (richer map): `Documentation/mandocs/diagrams/vfs-routing.mmd`
 **Backends must:**
 
 - Implement only their namespace (no cross-FS path logic).
-- Enforce backend-specific limits (tmpfs 64 KiB/file, 128 files, etc.).
+- Enforce backend-specific limits (tmpfs pages and inodes, etc.).
 
 **Callers must not:**
 

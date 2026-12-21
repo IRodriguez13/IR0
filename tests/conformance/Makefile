@@ -2,7 +2,7 @@
 #
 # IR0 syscall conformance runner and bounded syscall fuzzer. Both are static
 # ET_EXEC programs injected as /sbin/init under the bounded QEMU runner
-# (scripts/ir0_conformance.py). x86_64 links musl; arm64 links no libc.
+# (scripts/ir0_conformance.py). Both ISAs link musl statically.
 #
 #   make -C tests/conformance ARCH=x86_64|arm64 conformance
 #   make -C tests/conformance ARCH=x86_64|arm64 fuzz SEED=1 COUNT=2000
@@ -40,10 +40,8 @@ COMMON_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter \
 
 ifeq ($(ARCH),arm64)
 CC := $(ARM64_CC)
-# musl headers give the aarch64 constants and layouts; nothing links libc.
-CFLAGS := $(COMMON_CFLAGS) -static -fno-pie -no-pie -nostdlib -Os -DCONF_TERSE \
-	-ffunction-sections -fdata-sections -Wl,--gc-sections \
-	-Wl,-Ttext-segment=0x60000000 -Wl,-e,_start -Wl,-z,max-page-size=4096 -s
+# The toolchain's musl, linked statically, as x86 links its musl.
+CFLAGS := $(COMMON_CFLAGS) -static -fno-pie -no-pie -Os
 LDLIBS := -lgcc
 else
 CC := $(X86_CC)
