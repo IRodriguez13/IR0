@@ -28,6 +28,7 @@
 #include <ir0/fpu_backend.h>
 #include <ir0/io.h>
 #include <ir0/kernel.h>
+#include <ir0/ktm/control.h>
 #include <ir0/percpu.h>
 #include <ir0/platform_ops.h>
 #include <ir0/smp.h>
@@ -241,7 +242,19 @@ const struct net_driver *const net_drivers[] = {
 	NULL,
 };
 
+static const struct ktm_link hosted_ktm_link = {
+	.name = "the ktm= socket",
+	.receive = host_link_receive,
+	.send = host_link_send,
+};
+
+static int hosted_ktm_init(void)
+{
+	return host_link_present() ? ktm_link_register(&hosted_ktm_link) : 0;
+}
+
 static const struct driver_boot_entry hosted_boot_drivers[] = {
+	{ "ktm_link", hosted_ktm_init, DRIVER_BOOT_STAGE_PLATFORM, CONFIG_KTM },
 	{ "hosted_disk", hosted_disks_init, DRIVER_BOOT_STAGE_STORAGE, 1 },
 };
 

@@ -254,7 +254,7 @@ fs/devfs_char.c	dev_kmsg	45
 fs/devfs_fb.c	dev_fb0	13
 fs/devfs_usb.c	usb_node_name	37
 fs/devfs_usb.c	usb_node	39
-fs/ext2/namei.c	ext2_ops	587
+fs/ext2/namei.c	ext2_ops	592
 fs/ext2/super.c	ext2_vols	28
 fs/ext2/super.c	ext2_fs_type	350
 fs/fat16/fat16_disk.c	g_vols	53
@@ -397,6 +397,7 @@ ktm/assert.c	g_assert_batch_name	18
 ktm/assert.c	g_assert_batch_n	19
 ktm/assert.c	g_assert_batch_pass	20
 ktm/assert.c	g_assert_batch_fail	21
+ktm/control.c	control_link	27
 ktm/deferred.c	ktm_deferred_rows	31
 ktm/deferred.c	ktm_deferred_head	32
 ktm/deferred.c	ktm_deferred_stored	33
@@ -484,7 +485,7 @@ ktm/transport_serial.c	g_tx_seq	19
 ktm/user_canary.c	ktm_canary_poll_tick	30
 ktm/user_canary.c	ktm_canary_reported_pid	31
 ktm/userdev.c	g_registered	28
-ktm/userdev.c	dev_ktm	290
+ktm/userdev.c	dev_ktm	109
 mm/alloc/allocator.c	allocator	46
 mm/alloc/allocator.c	heap_lock	49
 mm/alloc/pmm.c	pmm	41

@@ -70,6 +70,14 @@ int host_disk_write(unsigned int disk, uint64_t offset, const void *buf,
 		    size_t len);
 int host_disk_flush(unsigned int disk);
 
+/*
+ * The socket of ktm=PATH: is there one, and all of @len to or from whoever
+ * connects to it, waited for the first time. 0, or -errno when they left.
+ */
+int host_link_present(void);
+int host_link_receive(void *buf, size_t len);
+int host_link_send(const void *buf, size_t len);
+
 /* The calls that led to @ip, whose frame is @fp, on the console. */
 void host_backtrace(uintptr_t ip, uintptr_t fp);
 void host_exit(int status) __attribute__((noreturn));

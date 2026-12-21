@@ -7,7 +7,7 @@
  * File: main.c
  * Description: main() of IR0 as a process of the host: its arguments are the
  *              command line of the kernel, but for mem=, the size of RAM,
- *              and each disk=, a file that is a disk.
+ *              each disk=, a file that is a disk, and ktm=, a socket.
  */
 
 #define _GNU_SOURCE
@@ -60,6 +60,7 @@ int host_random(void *buf, size_t len)
 void host_exit(int status)
 {
 	host_console_restore();
+	host_link_close();
 	_exit(status);
 }
 
@@ -92,6 +93,18 @@ int main(int argc, char **argv)
 			{
 				fprintf(stderr, "%s: %s: %s\n", argv[0],
 					argv[i] + 5, strerror(-err));
+				return 2;
+			}
+			continue;
+		}
+		if (strncmp(argv[i], "ktm=", 4) == 0)
+		{
+			int err = host_link_listen(argv[i] + 4);
+
+			if (err != 0)
+			{
+				fprintf(stderr, "%s: %s: %s\n", argv[0],
+					argv[i] + 4, strerror(-err));
 				return 2;
 			}
 			continue;

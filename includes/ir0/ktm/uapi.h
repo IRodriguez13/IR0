@@ -34,6 +34,26 @@
 
 #define KTM_UAPI_VERSION       1u
 
+/*
+ * Over a link (a socket of a hosted kernel): a request, its structure, and
+ * back a reply and the structure again. The number is a KTM_IOC_* above, but
+ * for the dump, or KTM_LINK_READ_EVENTS, what read(2) is to /dev/ktm: no
+ * structure goes, and the reply has as many events as its result.
+ */
+#define KTM_LINK_READ_EVENTS   0u
+
+struct ktm_link_request
+{
+	uint32_t request;
+	uint32_t length;
+};
+
+struct ktm_link_reply
+{
+	int32_t result;
+	uint32_t length;
+};
+
 #define KTM_CAP_EVENTS         (1u << 0)
 #define KTM_CAP_TEST           (1u << 1)
 #define KTM_CAP_FAULT          (1u << 2)

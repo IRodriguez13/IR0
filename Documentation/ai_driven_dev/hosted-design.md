@@ -1,7 +1,7 @@
 # IR0 hosted: the kernel as a Linux process
 
-> **Status:** H0 done; of H1, all but the KTM socket; of H2, the kernel
-> tests and UBSan. x86-64 hosts.
+> **Status:** H0 and H1 done; of H2, the kernel tests and UBSan are a gate
+> (`hosted-tests`) and ASan is missing. x86-64 hosts.
 > **Inputs:** `arch/template/port.h`, [`ktm.md`](ktm.md),
 > [`rules/ir0-source-layout.md`](rules/ir0-source-layout.md)
 
@@ -17,11 +17,14 @@ firmware, real page tables and memory ordering.
 make hosted                                  # build/hosted/ir0
 build/hosted/ir0 mem=512M disk=root.img root=/dev/vda
 gdb -ex 'handle SIGALRM nostop noprint pass' --args build/hosted/ir0
+build/hosted/ir0 ktm=/tmp/ir0.sock &
+python3 scripts/ktm_link.py /tmp/ir0.sock run mm.vma -- snapshot -- events
 make hosted-tests                            # the kernel-tests suite, plain and with UBSan
 ```
 
 `mem=` and `disk=` (up to eight, `/dev/vda` on) are the machine; every other
-argument is the command line of the kernel. There are no guests yet: a root
+argument is the command line of the kernel. With `ktm=` the kernel answers that socket
+before init, until the client leaves (Linux `kgdbwait`). There are no guests yet: a root
 with an init ends in a panic that says so. A panic shows its callers with file
 and line (`addr2line`) and ends the program with status 1; power off, with 0.
 
@@ -89,16 +92,16 @@ it, and no DMA, cache or firmware bug at all.
 
 ## KTM
 
-KTM is the instrument on every platform; hosted adds a transport, not a
-second KTM. Before it:
+KTM is the instrument on every platform; hosted adds a link, not a second
+KTM:
 
 - done: events carry the monotonic time and the CPU, and are published slot by
   slot, so a reader never takes one half written (`tests/host/test_ktm_ring.py`);
   the flight recorder does the same.
-- `transport_serial.c` is the only sink: make the transport a class with
-  registration, like consoles.
-- one control protocol for `/dev/ktm` and the socket: the structures of
-  `<ir0/ktm/uapi.h>`, not a second format.
+- done: one control protocol. `ktm/control.c` answers the requests of
+  `<ir0/ktm/uapi.h>`; `/dev/ktm` brings them from a guest and a registered
+  `struct ktm_link` from outside of the machine. The socket of hosted is the
+  first link. The `KTM|` lines stay on the console, for the log.
 
 The host tests of the ext2 driver and of the Rust drivers already do this for
 one subsystem, each with its own stand-in kernel. With H2 they move onto it.

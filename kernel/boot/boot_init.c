@@ -37,6 +37,7 @@
 #include <ir0/console_backend.h>
 #include <ir0/console.h>
 #include <ir0/net.h>
+#include <ir0/ktm/control.h>
 #include <ir0/ktm/ktm.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/boot_arch.h>
@@ -283,6 +284,7 @@ void boot_diagnostics(void)
 	ktm_scenarios_run_boot();
 #endif
 	klog_notice("BOOT", "KTM validation complete");
+	ktm_link_serve();
 #endif
 
 	(void)ir0_boot_log_hostshare_try();

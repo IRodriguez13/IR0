@@ -9,6 +9,9 @@
 void host_signals_init(void);
 /* One more disk: 0, or -errno. */
 int host_disk_add(const char *path);
+/* Listen on a Unix socket at @path: 0, or -errno. */
+int host_link_listen(const char *path);
+void host_link_close(void);
 void host_console_init(void);
 void host_console_restore(void);
 
