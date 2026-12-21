@@ -71,7 +71,6 @@ extern void test_block_backend_contract(void);
 extern void test_usercopy_no_raw_user_touch(void);
 extern void test_procfs_linux_abi(void);
 extern void test_pseudo_fs_honesty(void);
-extern void test_matrix_capture_suite(void);
 extern void test_mount_prefix_boundary(void);
 extern void test_arm64_boot_info_fdt_contract(void);
 extern void test_arm64_syscall_decode_contract(void);
@@ -166,7 +165,6 @@ static void (*test_functions[])(void) = {
 	test_usercopy_no_raw_user_touch,
 	test_procfs_linux_abi,
 	test_pseudo_fs_honesty,
-	test_matrix_capture_suite,
 	test_mount_prefix_boundary,
 	test_arm64_boot_info_fdt_contract,
 	test_arm64_boot_info_genet_fdt,

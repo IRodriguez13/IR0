@@ -97,9 +97,9 @@ as `output`.
 
 ## Host regressions
 
-`tests/host/test_matrix_capture.c` covers split needles, truncate+match,
-drain-to-EOF after writer exit, POLLHUP with pending data, empty EOF, no
-newline.
+ISD's `tests/host/test_matrix_capture.c` (`make -C tests/host run` in ISD)
+covers split needles, truncate+match, drain-to-EOF after writer exit,
+POLLHUP with pending data, empty EOF, no newline.
 
 ## Stress
 
