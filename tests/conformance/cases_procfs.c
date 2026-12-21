@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include "conf.h"
 
+#include <sched.h>
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -1149,5 +1150,49 @@ int procfs_lists_every_pid(void)
 	}
 	EXPECT(i, CHILDREN);
 	EXPECT(found, CHILDREN);
+	return CONF_PASS;
+}
+
+/* Uses CPU for as long as the sum of it needs to be seen, then ends. */
+static int burn_and_leave(void *arg)
+{
+	(void)arg;
+	spin_ms(300);
+	S1(SYS_exit, 0);
+	return 0;
+}
+
+static long rusage_ms(const struct rusage *ru)
+{
+	return (long)(ru->ru_utime.tv_sec + ru->ru_stime.tv_sec) * 1000 +
+	       (long)(ru->ru_utime.tv_usec + ru->ru_stime.tv_usec) / 1000;
+}
+
+/* The time of a thread stays with its process when it ends, and with wait4. */
+int procfs_ended_thread_usage(void)
+{
+	static char stack[8192] __attribute__((aligned(16)));
+	struct rusage ru;
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (rt_clone_fn(CLONE_VM | CLONE_FS | CLONE_FILES |
+				CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM,
+				stack + sizeof(stack), burn_and_leave, 0) < 0)
+			rt_exit(8);
+		rt_sleep_ms(800);
+		if (S2(SYS_getrusage, RUSAGE_SELF, &ru) != 0)
+			rt_exit(9);
+		rt_exit(rusage_ms(&ru) >= 200 ? 0 : 1);
+	}
+	rt_fill(&ru, 0xff, sizeof(ru));
+	EXPECT(S4(SYS_wait4, pid, &status, 0, &ru), pid);
+	EXPECT(status, 0);
+	CHECK(rusage_ms(&ru) >= 200 && rusage_ms(&ru) < 5000);
+	EXPECT(S2(SYS_getrusage, RUSAGE_CHILDREN, &ru), 0);
+	CHECK(rusage_ms(&ru) >= 200 && rusage_ms(&ru) < 5000);
 	return CONF_PASS;
 }

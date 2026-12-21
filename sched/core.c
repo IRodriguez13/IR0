@@ -327,9 +327,9 @@ static void context_switch(struct rq *rq, process_t *next)
 	{
 		/* Linux nivcsw: switched away while still runnable. */
 		if (prev->state == PROCESS_RUNNING)
-			prev->nivcsw++;
+			prev->used.nivcsw++;
 		else
-			prev->nvcsw++;
+			prev->used.nvcsw++;
 		if (prev->state == PROCESS_RUNNING)
 			process_set_sched_state(prev, PROCESS_READY);
 		/* Linux clear_tsk_need_resched(prev): the request is served. */

@@ -119,7 +119,7 @@ void ktest_sched_finish_switch(void)
 
 	process_lifecycle_publish_exit(child, 0);
 	sched_remove(child);
-	KASSERT_EQ(process_wait(pid, &status, 0), pid);
+	KASSERT_EQ(process_wait(pid, &status, 0, NULL), pid);
 	KTEST_END();
 }
 
@@ -153,7 +153,7 @@ void ktest_sched_wake_before_schedule(void)
 	saved_running = cpu->sched_has_running_context;
 	cpu->sched_has_running_context = 1;
 	atomic_set(&self->task.on_cpu, 1);
-	switches = self->nvcsw + self->nivcsw;
+	switches = self->used.nvcsw + self->used.nivcsw;
 
 	set_current_state(PROCESS_BLOCKED);
 	woke = wake_up_process(self);
@@ -167,7 +167,7 @@ void ktest_sched_wake_before_schedule(void)
 	KASSERT_EQ(woke, 1);
 	KASSERT_EQ((int)state, (int)PROCESS_RUNNING);
 	KASSERT_EQ(on_rq, 1);
-	KASSERT_EQ((long)(self->nvcsw + self->nivcsw), (long)switches);
+	KASSERT_EQ((long)(self->used.nvcsw + self->used.nivcsw), (long)switches);
 	KTEST_END();
 }
 

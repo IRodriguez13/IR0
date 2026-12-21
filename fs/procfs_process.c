@@ -39,10 +39,9 @@ typedef struct proc_fs_snap
 	uint64_t rsslim;
 	int threads;
 	/* Of the whole group; the plain ones are of the one task. */
-	uint64_t group_utime;
-	uint64_t group_stime;
-	uint64_t group_min_flt;
-	uint64_t group_maj_flt;
+	struct task_usage group_usage;
+	struct task_usage children_usage;
+	struct task_usage usage;
 	uint64_t cpus_allowed;
 	int no_new_privs;
 	/* CapInh, CapPrm, CapEff, CapBnd, CapAmb. */
@@ -55,16 +54,6 @@ typedef struct proc_fs_snap
 	uint64_t sig_caught;
 	uint64_t start_boottime;
 	unsigned int cpu;
-	uint64_t utime;
-	uint64_t stime;
-	uint64_t cutime;
-	uint64_t cstime;
-	uint64_t nvcsw;
-	uint64_t nivcsw;
-	uint64_t min_flt;
-	uint64_t maj_flt;
-	uint64_t cmin_flt;
-	uint64_t cmaj_flt;
 	int state;
 	int stopped;
 	uid_t uid;
@@ -126,16 +115,8 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->rsslim = proc->rlimits[IR0_RLIMIT_RSS].rlim_cur;
 	snap->start_boottime = proc->start_boottime;
 	snap->cpu = proc->task.cpu;
-	snap->utime = proc->utime;
-	snap->stime = proc->stime;
-	snap->cutime = proc->cutime;
-	snap->cstime = proc->cstime;
-	snap->nvcsw = proc->nvcsw;
-	snap->nivcsw = proc->nivcsw;
-	snap->min_flt = proc->min_flt;
-	snap->maj_flt = proc->maj_flt;
-	snap->cmin_flt = proc->cmin_flt;
-	snap->cmaj_flt = proc->cmaj_flt;
+	snap->usage = proc->used;
+	process_group_usage(proc, &snap->group_usage, &snap->children_usage);
 	snap->cpus_allowed = proc->cpu_affinity;
 	snap->state = (int)proc->state;
 	snap->stopped = proc->jobctl_stopped;
@@ -174,14 +155,8 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 
 		for (scan = process_list; scan; scan = scan->next)
 		{
-			if (scan->tgid != proc->tgid)
-				continue;
-			if (process_is_alive(scan))
+			if (scan->tgid == proc->tgid && process_is_alive(scan))
 				snap->threads++;
-			snap->group_utime += scan->utime;
-			snap->group_stime += scan->stime;
-			snap->group_min_flt += scan->min_flt;
-			snap->group_maj_flt += scan->maj_flt;
 		}
 	}
 	if (snap->threads == 0)
@@ -759,8 +734,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       snap.no_new_privs,
 		       (unsigned long long)(snap.cpus_allowed &
 					    cpu_online_mask()),
-		       (unsigned long long)snap.nvcsw,
-		       (unsigned long long)snap.nivcsw);
+		       (unsigned long long)snap.usage.nvcsw,
+		       (unsigned long long)snap.usage.nivcsw);
 	proc_fs_snap_release(&snap);
 	if (len < 0)
 		return -1;
@@ -823,6 +798,7 @@ int proc_comm_read(char *buf, size_t count, pid_t pid)
 static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 {
 	proc_fs_snap_t snap;
+	const struct task_usage *used = whole ? &snap.group_usage : &snap.usage;
 	uint32_t tty_nr;
 	int32_t tpgid;
 	uint64_t vsize = 0;
@@ -865,18 +841,16 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 		       (int)tty_nr,
 		       (int)tpgid,
 		       snap.kernel_thread ? IR0_PF_KTHREAD : 0u,
-		       (unsigned long long)(whole ? snap.group_min_flt :
-						    snap.min_flt),
-		       (unsigned long long)snap.cmin_flt,
-		       (unsigned long long)(whole ? snap.group_maj_flt :
-						    snap.maj_flt),
-		       (unsigned long long)snap.cmaj_flt,
+		       (unsigned long long)used->min_flt,
+		       (unsigned long long)snap.children_usage.min_flt,
+		       (unsigned long long)used->maj_flt,
+		       (unsigned long long)snap.children_usage.maj_flt,
+		       (unsigned long long)jiffies_to_clock_t(used->utime),
+		       (unsigned long long)jiffies_to_clock_t(used->stime),
 		       (unsigned long long)jiffies_to_clock_t(
-			       whole ? snap.group_utime : snap.utime),
+			       snap.children_usage.utime),
 		       (unsigned long long)jiffies_to_clock_t(
-			       whole ? snap.group_stime : snap.stime),
-		       (unsigned long long)jiffies_to_clock_t(snap.cutime),
-		       (unsigned long long)jiffies_to_clock_t(snap.cstime),
+			       snap.children_usage.stime),
 		       20 + snap.nice,                 /* 18: priority */
 		       snap.nice,                      /* 19: nice */
 		       snap.threads,                   /* 20: num_threads */

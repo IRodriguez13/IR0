@@ -77,7 +77,7 @@ void ktest_wait4_status(void)
 	process_lifecycle_publish_exit(child, 42);
 	sched_remove(child);
 
-	waited = process_wait(pid, &status, 0);
+	waited = process_wait(pid, &status, 0, NULL);
 	KASSERT_EQ(waited, pid);
 	KASSERT_EQ(status, (42 & 0xFF) << 8);
 	KTEST_END();
@@ -85,7 +85,7 @@ void ktest_wait4_status(void)
 
 /*
  * Body of wait4_specific_reaps_requested_child.  It arms the wait contract
- * on the current process and calls process_wait(), which clears that contract on
+ * on the current process and calls process_wait(, NULL), which clears that contract on
  * reap, so snapshot and restore every wait field the body can touch.
  */
 static void ktest_wait4_specific_scenario(void)
@@ -122,14 +122,14 @@ static void ktest_wait4_specific_scenario(void)
 
 	KASSERT(process_find_by_pid(pid_b) != NULL);
 	status = -1;
-	KASSERT_EQ(process_wait(pid_a, &status, 0), pid_a);
+	KASSERT_EQ(process_wait(pid_a, &status, 0, NULL), pid_a);
 	KASSERT_EQ(status, (10 & 0xFF) << 8);
 	KASSERT(process_find_by_pid(pid_a) == NULL);
-	KASSERT_EQ(process_wait(pid_b, &status, 0), pid_b);
+	KASSERT_EQ(process_wait(pid_b, &status, 0, NULL), pid_b);
 	KASSERT_EQ(status, (20 & 0xFF) << 8);
 	KASSERT(process_find_by_pid(pid_b) == NULL);
 
-	/* process_wait() cleared the contract; put the caller's state back. */
+	/* process_wait(, NULL) cleared the contract; put the caller's state back. */
 	if (saved_wait_blocked)
 		process_wait_blocked_set(process_get_current());
 	else
@@ -195,7 +195,7 @@ void ktest_wait4_minus_one_reaps_any_child(void)
 	sched_remove(child_b);
 
 	status = -1;
-	KASSERT_EQ(process_wait((pid_t)-1, &status, 0), pid_b);
+	KASSERT_EQ(process_wait((pid_t)-1, &status, 0, NULL), pid_b);
 	KASSERT_EQ(status, (20 & 0xFF) << 8);
 	KASSERT(process_find_by_pid(pid_b) == NULL);
 
@@ -208,7 +208,7 @@ void ktest_wait4_minus_one_reaps_any_child(void)
 		{
 			process_lifecycle_publish_exit(child_a, 10);
 			sched_remove(child_a);
-			KASSERT_EQ(process_wait(pid_a, NULL, 0), pid_a);
+			KASSERT_EQ(process_wait(pid_a, NULL, 0, NULL), pid_a);
 		}
 	}
 	KTEST_END();
@@ -228,7 +228,7 @@ void ktest_wait4_specific_no_leak_after_destroy(void)
 	process_lifecycle_publish_exit(child, 7);
 	sched_remove(child);
 
-	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
+	KASSERT_EQ(process_wait(pid, NULL, 0, NULL), pid);
 	KASSERT(process_find_by_pid(pid) == NULL);
 	KTEST_END();
 }
@@ -246,13 +246,13 @@ void ktest_wait4_wnohang_specific(void)
 	KASSERT(child != NULL);
 	KASSERT_EQ((int)child->state, (int)PROCESS_READY);
 
-	KASSERT_EQ(process_wait(pid, NULL, WNOHANG), 0);
+	KASSERT_EQ(process_wait(pid, NULL, WNOHANG, NULL), 0);
 	KASSERT(process_find_by_pid(pid) != NULL);
 
 	/* WNOHANG must leave the child alive, but the test must reap it. */
 	process_lifecycle_publish_exit(child, 10);
 	sched_remove(child);
-	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
+	KASSERT_EQ(process_wait(pid, NULL, 0, NULL), pid);
 	KASSERT(process_find_by_pid(pid) == NULL);
 	KTEST_END();
 }
@@ -271,9 +271,9 @@ void ktest_wait4_wnohang_echild_after_reap(void)
 	process_lifecycle_publish_exit(child, 5);
 	sched_remove(child);
 
-	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
+	KASSERT_EQ(process_wait(pid, NULL, 0, NULL), pid);
 	KASSERT(process_find_by_pid(pid) == NULL);
-	KASSERT_EQ(process_wait(pid, NULL, WNOHANG), -ECHILD);
+	KASSERT_EQ(process_wait(pid, NULL, WNOHANG, NULL), -ECHILD);
 	KTEST_END();
 }
 
@@ -295,7 +295,7 @@ void ktest_kill_sigterm_wait_status(void)
 	process_lifecycle_publish_exit(child, 0);
 	sched_remove(child);
 
-	waited = process_wait(pid, &status, 0);
+	waited = process_wait(pid, &status, 0, NULL);
 	KASSERT_EQ(waited, pid);
 	KASSERT_EQ(status, 0x000f);
 	KASSERT(WIFSIGNALED(status));
@@ -320,7 +320,7 @@ void ktest_kill_sigterm_wait_status(void)
 	KASSERT(signal_pending_set(child) & SIGNAL_MASK(SIGKILL));
 	process_lifecycle_publish_exit(child, 0);
 	sched_remove(child);
-	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
+	KASSERT_EQ(process_wait(pid, NULL, 0, NULL), pid);
 	KTEST_END();
 }
 
@@ -369,13 +369,13 @@ void ktest_wait4_pgrp(void)
 	sched_remove(child_other);
 
 	status = -1;
-	KASSERT_EQ(process_wait(0, &status, 0), pid_same);
+	KASSERT_EQ(process_wait(0, &status, 0, NULL), pid_same);
 	KASSERT_EQ(status, (10 & 0xFF) << 8);
 	KASSERT(process_find_by_pid(pid_same) == NULL);
 	KASSERT(process_find_by_pid(pid_other) != NULL);
 
 	status = -1;
-	KASSERT_EQ(process_wait((pid_t)(-pid_other), &status, 0), pid_other);
+	KASSERT_EQ(process_wait((pid_t)(-pid_other), &status, 0, NULL), pid_other);
 	KASSERT_EQ(status, (20 & 0xFF) << 8);
 	KASSERT(process_find_by_pid(pid_other) == NULL);
 	KTEST_END();

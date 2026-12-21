@@ -339,7 +339,7 @@ void ktest_reclaim_freed_page_tables_safely(void)
 
 	process_lifecycle_publish_exit(child, 0);
 	sched_remove(child);
-	KASSERT_EQ(process_wait(pid, NULL, 0), pid);
+	KASSERT_EQ(process_wait(pid, NULL, 0, NULL), pid);
 	KTEST_END();
 }
 

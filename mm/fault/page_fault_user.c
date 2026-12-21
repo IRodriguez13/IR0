@@ -130,7 +130,7 @@ static enum pf_result pf_object_page(process_t *p, struct mmap_region *vma,
 		ret = vma->vm_ops->fault(vma, pgoff, 0, &phys);
 		/* A new page of shmem is only zeros. */
 		if (ret == 0 && !file_is(vma->file, FILE_SHMEM))
-			p->maj_flt++;
+			p->used.maj_flt++;
 	}
 	if (ret != 0)
 		return ret == -ENOMEM ? PF_OOM : PF_SIGBUS;
@@ -163,7 +163,7 @@ static enum pf_result pf_swap_page(process_t *p, const struct mmap_region *vma,
 				 prot_leaf_flags(vma->prot)))
 	{
 	case 0:
-		p->maj_flt++;
+		p->used.maj_flt++;
 		return PF_DONE;
 	case -ENOMEM:
 		return PF_OOM;
@@ -223,10 +223,10 @@ static enum pf_result do_handle_mm_fault(process_t *p, uintptr_t addr,
 
 enum pf_result handle_mm_fault(process_t *p, uintptr_t addr, unsigned int access)
 {
-	uint64_t major = p->maj_flt;
+	uint64_t major = p->used.maj_flt;
 	enum pf_result result = do_handle_mm_fault(p, addr, access);
 
-	if (result == PF_DONE && p->maj_flt == major)
-		p->min_flt++;
+	if (result == PF_DONE && p->used.maj_flt == major)
+		p->used.min_flt++;
 	return result;
 }

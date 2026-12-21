@@ -99,6 +99,16 @@ struct signal_struct
 	struct process *group_exec_task;
 };
 
+/* What a task used, as getrusage(2) tells it. */
+struct task_usage
+{
+	uint64_t utime; /* ticks */
+	uint64_t stime;
+	uint64_t nvcsw; /* switches away while blocked */
+	uint64_t nivcsw; /* and while still runnable */
+	uint64_t min_flt; /* page faults that did not wait for a disk */
+	uint64_t maj_flt; /* and that did */
+};
 
 /* Process execution mode */
 typedef enum
@@ -467,23 +477,14 @@ typedef struct process
 	struct sigqueue *sigqueue;
 	struct signal_struct *signal;
 
+	struct task_usage used;
 	/*
-	 * Ticks of the reaped children (Linux signal->cutime/cstime): a
-	 * successful wait adds the child's own time and its children's.
+	 * In the leader of the group, under the registry lock: of the threads
+	 * that ended, and of the children waited for with theirs (Linux
+	 * signal->utime, signal->cutime).
 	 */
-	uint64_t cutime;
-	uint64_t cstime;
-	/* Switches away while blocked / while still runnable (Linux nvcsw). */
-	uint64_t nvcsw;
-	uint64_t nivcsw;
-	/*
-	 * Page faults that did not wait for a disk, and that did (Linux
-	 * min_flt, maj_flt); of the reaped children in the other two.
-	 */
-	uint64_t min_flt;
-	uint64_t maj_flt;
-	uint64_t cmin_flt;
-	uint64_t cmaj_flt;
+	struct task_usage ended_usage;
+	struct task_usage children_usage;
 } process_t;
 
 /* 1 when @sp lies inside the task's alternate signal stack. */
@@ -776,7 +777,25 @@ DEFINE_FREE(put_task, process_t *, if (_T) put_task_struct(_T))
  */
 void process_free_released(void);
 void process_resources_release_on_exit(process_t *dying);
-int process_wait(pid_t pid, int *status, int options);
+
+/*
+ * wait4(2). Of the child that is reported, *@usage, if not NULL, gets what it
+ * and the children it waited for used.
+ */
+int process_wait(pid_t pid, int *status, int options, struct task_usage *usage);
+
+struct rusage;
+void task_usage_add(struct task_usage *sum, const struct task_usage *more);
+void task_usage_to_rusage(const struct task_usage *usage, struct rusage *ru);
+
+/*
+ * What the whole group of @p used, threads that ended included, and its
+ * reaped children; either can be NULL. Registry lock held.
+ */
+void process_group_usage(const process_t *p, struct task_usage *self,
+			 struct task_usage *children);
+/* @dying, not a leader, leaves its usage to its group. Registry lock held. */
+void process_thread_usage_keep(const process_t *dying);
 
 /*
  * Single writers for sched vs lifecycle (§4A). Prefer these over raw

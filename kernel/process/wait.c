@@ -94,6 +94,7 @@ static process_t *process_exit_notify_locked(process_t *dying)
 
 	if (dying->task.pid != dying->tgid)
 	{
+		process_thread_usage_keep(dying);
 		if (process_release_locked(dying) == 0)
 		{
 			dying->next = released;
@@ -243,6 +244,15 @@ static process_t *wait_find_jobctl(process_t *parent, pid_t pid,
 	return NULL;
 }
 
+/* All that @child used, with its children. Registry lock held. */
+static void wait_child_usage(const process_t *child, struct task_usage *usage)
+{
+	struct task_usage children;
+
+	process_group_usage(child, usage, &children);
+	task_usage_add(usage, &children);
+}
+
 /*
  * Report the stop or continue of @child to the waiting parent once; the
  * child stays. Called with the registry lock held, drops it.
@@ -267,7 +277,7 @@ static int wait_report_jobctl(process_t *child, int *status, int options,
 	return pid;
 }
 
-int process_wait(pid_t pid, int *status, int options)
+int process_wait(pid_t pid, int *status, int options, struct task_usage *usage)
 {
 	process_t *p;
 	int found_child;
@@ -320,11 +330,16 @@ int process_wait(pid_t pid, int *status, int options)
 		}
 
 		if (zombie) {
+			struct task_usage used;
+			process_t *parent;
 			int status_val;
 			pid_t reaped_pid;
 
 			status_val = process_child_wait_status_word(zombie);
 			reaped_pid = zombie->task.pid;
+			wait_child_usage(zombie, &used);
+			if (usage)
+				*usage = used;
 			if (active_opts & WNOWAIT)
 			{
 				process_registry_unlock(irq_flags);
@@ -334,10 +349,9 @@ int process_wait(pid_t pid, int *status, int options)
 				return reaped_pid;
 			}
 			/* Linux wait_task_zombie(): the reaper inherits the usage. */
-			process_get_current()->cutime += zombie->utime + zombie->cutime;
-			process_get_current()->cstime += zombie->stime + zombie->cstime;
-			process_get_current()->cmin_flt += zombie->min_flt + zombie->cmin_flt;
-			process_get_current()->cmaj_flt += zombie->maj_flt + zombie->cmaj_flt;
+			parent = find_task_by_vpid(process_get_current()->tgid);
+			if (parent)
+				task_usage_add(&parent->children_usage, &used);
 			/* Off the list before anyone else can reap it. */
 			(void)process_release_locked(zombie);
 			process_registry_unlock(irq_flags);
@@ -357,9 +371,13 @@ int process_wait(pid_t pid, int *status, int options)
 				process_get_current(), pid, active_opts);
 
 			if (stopped)
+			{
+				if (usage)
+					wait_child_usage(stopped, usage);
 				return wait_report_jobctl(stopped, status,
 							  active_opts,
 							  irq_flags);
+			}
 		}
 
 		if (!found_child)

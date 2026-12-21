@@ -135,7 +135,7 @@ void ktest_task_reap_before_finish(void)
 
 	life_end_off_cpu(victim, SIGKILL);
 	KTM_CHECKPOINT(KTM_CP_PROCESS_EXIT);
-	KASSERT_EQ(process_wait(victim_pid, &status, 0), victim_pid);
+	KASSERT_EQ(process_wait(victim_pid, &status, 0, NULL), victim_pid);
 	KASSERT(WIFSIGNALED(status));
 	KASSERT(process_find_by_pid(victim_pid) == NULL);
 
@@ -156,7 +156,7 @@ void ktest_task_reap_before_finish(void)
 	/* That switch released the victim and the exiter's stacks. */
 	KASSERT(life_next_kernel_stack() == victim_stack);
 	KASSERT(exiter->kstack_base == NULL);
-	KASSERT_EQ(process_wait(exiter_pid, &status, 0), exiter_pid);
+	KASSERT_EQ(process_wait(exiter_pid, &status, 0, NULL), exiter_pid);
 	KASSERT(WIFEXITED(status));
 	KTEST_END();
 }
@@ -181,7 +181,7 @@ static int life_spawn_exit_wait(void)
 	/* finish_task_switch() dropped the scheduler reference and the stacks. */
 	ok = ok && refcount_read(&child->usage) == 2 && !child->kstack_base &&
 	     !child->stack && process_is_zombie(child);
-	ok = ok && process_wait(pid, &status, 0) == pid && WIFEXITED(status);
+	ok = ok && process_wait(pid, &status, 0, NULL) == pid && WIFEXITED(status);
 	/* The reap dropped the registry reference; ours is the last. */
 	ok = ok && refcount_read(&child->usage) == 1 &&
 	     process_find_by_pid(pid) == NULL;
@@ -277,7 +277,7 @@ static void life_killed_pending_child_dies_when_run(int abort)
 	sched_promote(holder);
 	life_run_until_exit(child);
 	KASSERT(process_is_zombie(child));
-	KASSERT_EQ(process_wait(pid, &status, 0), pid);
+	KASSERT_EQ(process_wait(pid, &status, 0, NULL), pid);
 	KASSERT(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
 }
 

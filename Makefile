@@ -462,6 +462,7 @@ KERNEL_OBJS = \
     kernel/process/exit.o \
     kernel/process/lifetime.o \
     kernel/process/wait.o \
+    kernel/process/usage.o \
     kernel/process/wait_audit.o \
     kernel/process/wait_state.o \
     fs/exec_environ.o \

@@ -175,12 +175,12 @@ static void account_process_tick(struct ir0_cpu_local *cpu, process_t *p,
 	}
 	if (user_tick)
 	{
-		p->utime += ticks;
+		p->used.utime += ticks;
 		cpu->cpustat[CPUTIME_USER] += ticks;
 	}
 	else
 	{
-		p->stime += ticks;
+		p->used.stime += ticks;
 		cpu->cpustat[CPUTIME_SYSTEM] += ticks;
 	}
 	process_itimer_cpu_tick(p, user_tick, ticks);

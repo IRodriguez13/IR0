@@ -280,10 +280,10 @@ static size_t core_prstatus(uint8_t *pr, const process_t *p, int sig,
 	put32(pr + 36, (uint32_t)p->ppid);
 	put32(pr + 40, (uint32_t)p->pgid);
 	put32(pr + 44, (uint32_t)p->sid);
-	core_timeval(pr + 48, p->utime);
-	core_timeval(pr + 64, p->stime);
-	core_timeval(pr + 80, p->cutime);
-	core_timeval(pr + 96, p->cstime);
+	core_timeval(pr + 48, p->used.utime);
+	core_timeval(pr + 64, p->used.stime);
+	core_timeval(pr + 80, p->children_usage.utime);
+	core_timeval(pr + 96, p->children_usage.stime);
 	n = elf_core_gregs(ctx, process_tls_get(p), pr + PRSTATUS_COMMON_SIZE);
 	put32(pr + PRSTATUS_COMMON_SIZE + n, 1); /* pr_fpvalid */
 	return PRSTATUS_COMMON_SIZE + n + 8;

@@ -20,6 +20,7 @@
 #include <ir0/clock.h>
 #include <ir0/clone.h>
 #include <ir0/copy_user.h>
+#include <linux/resource.h>
 #include <ir0/cpu.h>
 #include <ir0/cred.h>
 #include <ir0/kexec.h>
@@ -953,7 +954,8 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 
 
 /* Body of sys_wait4 once pid and options are already the wait4 ABI. */
-static int64_t wait4_reap(pid_t pid, int *status, int options)
+static int64_t wait4_reap(pid_t pid, int *status, int options,
+			  struct task_usage *usage)
 {
   /* -INT_MIN is not a process group (kernel_wait4()). */
   if (pid == INT32_MIN)
@@ -968,7 +970,7 @@ static int64_t wait4_reap(pid_t pid, int *status, int options)
   }
 
   {
-    int64_t ret = process_wait(pid, status, options);
+    int64_t ret = process_wait(pid, status, options, usage);
 
     if (IR0_DEBUG_WAIT)
     {
@@ -979,12 +981,22 @@ static int64_t wait4_reap(pid_t pid, int *status, int options)
   }
 }
 
+/* The @ru of wait4(2) and waitid(2): what the child used. 0 or -EFAULT. */
+static int wait_put_rusage(void *ru, const struct task_usage *usage)
+{
+  struct rusage kr;
+
+  if (!ru)
+    return 0;
+  task_usage_to_rusage(usage, &kr);
+  return copy_to_user(ru, &kr, sizeof(kr)) != 0 ? -EFAULT : 0;
+}
+
 int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
 {
+  struct task_usage usage;
   int64_t ret;
   int word = 0;
-
-  (void)rusage;
 
   if (!process_get_current())
     return -ESRCH;
@@ -999,20 +1011,15 @@ int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
   /* Linux kernel_wait4(): unknown option bits fail before any lookup. */
   if ((unsigned int)options & ~(unsigned int)WAIT4_VALID_OPTIONS)
     return -EINVAL;
-  ret = wait4_reap(pid, &word, options);
-  if (ret <= 0 || !status)
+  ret = wait4_reap(pid, &word, options, &usage);
+  if (ret <= 0)
     return ret;
-  /* The child is reaped first: a bad status pointer is then EFAULT. */
-  if (process_get_current()->mode == KERNEL_MODE)
+  /* The child is reaped first: a bad pointer is then EFAULT. */
+  if (status && process_get_current()->mode == KERNEL_MODE)
     *status = word;
-  else if (copy_to_user(status, &word, sizeof(word)) != 0)
+  else if (status && copy_to_user(status, &word, sizeof(word)) != 0)
     return -EFAULT;
-  return ret;
-}
-
-int64_t sys_waitpid(pid_t pid, int *status, int options)
-{
-  return sys_wait4(pid, status, options, NULL);
+  return wait_put_rusage(rusage, &usage) != 0 ? -EFAULT : ret;
 }
 
 /*
@@ -1031,8 +1038,8 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	int child_status;
 	int64_t ret;
 	siginfo_t info;
+	struct task_usage usage;
 
-	(void)ru;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -1077,7 +1084,9 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	wait_opts = options & ~WEXITED;
 	if (!(options & WEXITED))
 		wait_opts |= __WNOEXIT;
-	ret = wait4_reap(wait_pid, &raw, wait_opts);
+	ret = wait4_reap(wait_pid, &raw, wait_opts, &usage);
+	if (ret > 0 && wait_put_rusage(ru, &usage) != 0)
+		return -EFAULT;
 	if (ret < 0 || !infop)
 		return ret < 0 ? ret : 0;
 

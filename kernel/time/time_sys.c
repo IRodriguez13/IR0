@@ -199,17 +199,11 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
  */
 static uint64_t cputime_ns(const process_t *self, int whole_group, int user_only)
 {
-	const process_t *p;
-	uint64_t ticks = 0;
+	struct task_usage used = self->used;
 
-	if (!whole_group)
-		return jiffies_to_nsecs(self->utime + (user_only ? 0 : self->stime));
-	for (p = process_list; p; p = p->next)
-	{
-		if (p->tgid == self->tgid)
-			ticks += p->utime + (user_only ? 0 : p->stime);
-	}
-	return jiffies_to_nsecs(ticks);
+	if (whole_group)
+		process_group_usage(self, &used, NULL);
+	return jiffies_to_nsecs(used.utime + (user_only ? 0 : used.stime));
 }
 
 /* Linux CPU-time clockids (include/linux/posix-timers_types.h). */
@@ -257,117 +251,49 @@ static int cpu_clock_ns(int clock_id, uint64_t *ns)
 	return ret;
 }
 
-/*
- * What the thread group used, and its reaped children; times in ticks.
- */
-struct group_cputime
-{
-	uint64_t utime;
-	uint64_t stime;
-	uint64_t cutime;
-	uint64_t cstime;
-	uint64_t nvcsw;
-	uint64_t nivcsw;
-	uint64_t min_flt;
-	uint64_t maj_flt;
-	uint64_t cmin_flt;
-	uint64_t cmaj_flt;
-};
-
-static void group_cputime(const process_t *self, struct group_cputime *t)
-{
-	const process_t *p;
-	uint64_t flags;
-
-	memset(t, 0, sizeof(*t));
-	flags = process_registry_lock();
-	for (p = process_list; p; p = p->next)
-	{
-		if (p->tgid != self->tgid)
-			continue;
-		t->utime += p->utime;
-		t->stime += p->stime;
-		t->cutime += p->cutime;
-		t->cstime += p->cstime;
-		t->nvcsw += p->nvcsw;
-		t->nivcsw += p->nivcsw;
-		t->min_flt += p->min_flt;
-		t->maj_flt += p->maj_flt;
-		t->cmin_flt += p->cmin_flt;
-		t->cmaj_flt += p->cmaj_flt;
-	}
-	process_registry_unlock(flags);
-}
-
 /* times(2): clock_t in USER_HZ; returns clock ticks since boot. */
 int64_t sys_times(struct tms *buf)
 {
-	struct group_cputime t;
+	struct task_usage self;
+	struct task_usage children;
 	struct tms kt;
+	uint64_t flags;
 
 	if (!process_get_current())
 		return -ESRCH;
 	if (buf)
 	{
-		group_cputime(process_get_current(), &t);
-		kt.tms_utime = (long)jiffies_to_clock_t(t.utime);
-		kt.tms_stime = (long)jiffies_to_clock_t(t.stime);
-		kt.tms_cutime = (long)jiffies_to_clock_t(t.cutime);
-		kt.tms_cstime = (long)jiffies_to_clock_t(t.cstime);
+		flags = process_registry_lock();
+		process_group_usage(process_get_current(), &self, &children);
+		process_registry_unlock(flags);
+		kt.tms_utime = (long)jiffies_to_clock_t(self.utime);
+		kt.tms_stime = (long)jiffies_to_clock_t(self.stime);
+		kt.tms_cutime = (long)jiffies_to_clock_t(children.utime);
+		kt.tms_cstime = (long)jiffies_to_clock_t(children.stime);
 		if (copy_to_user(buf, &kt, sizeof(kt)) != 0)
 			return -EFAULT;
 	}
 	return (int64_t)jiffies_to_clock_t(clock_get_tick_count());
 }
 
-static void ticks_to_timeval(uint64_t ticks, struct __kernel_old_timeval *tv)
-{
-	uint64_t us = jiffies_to_usecs(ticks);
-
-	tv->tv_sec = (long)(us / 1000000ULL);
-	tv->tv_usec = (long)(us % 1000000ULL);
-}
-
-/*
- * getrusage(2): CPU times, faults and context switches. The memory and
- * block I/O fields are not tracked and read 0.
- */
 int64_t sys_getrusage(int who, struct rusage *ru)
 {
-	struct group_cputime t;
+	struct task_usage usage;
 	struct rusage kr;
+	uint64_t flags;
 
 	if (!process_get_current())
 		return -ESRCH;
-	memset(&kr, 0, sizeof(kr));
-	group_cputime(process_get_current(), &t);
-	switch (who)
-	{
-	case RUSAGE_SELF:
-		ticks_to_timeval(t.utime, &kr.ru_utime);
-		ticks_to_timeval(t.stime, &kr.ru_stime);
-		kr.ru_nvcsw = (long)t.nvcsw;
-		kr.ru_nivcsw = (long)t.nivcsw;
-		kr.ru_minflt = (long)t.min_flt;
-		kr.ru_majflt = (long)t.maj_flt;
-		break;
-	case RUSAGE_THREAD:
-		ticks_to_timeval(process_get_current()->utime, &kr.ru_utime);
-		ticks_to_timeval(process_get_current()->stime, &kr.ru_stime);
-		kr.ru_nvcsw = (long)process_get_current()->nvcsw;
-		kr.ru_nivcsw = (long)process_get_current()->nivcsw;
-		kr.ru_minflt = (long)process_get_current()->min_flt;
-		kr.ru_majflt = (long)process_get_current()->maj_flt;
-		break;
-	case RUSAGE_CHILDREN:
-		ticks_to_timeval(t.cutime, &kr.ru_utime);
-		ticks_to_timeval(t.cstime, &kr.ru_stime);
-		kr.ru_minflt = (long)t.cmin_flt;
-		kr.ru_majflt = (long)t.cmaj_flt;
-		break;
-	default:
+	if (who != RUSAGE_SELF && who != RUSAGE_THREAD && who != RUSAGE_CHILDREN)
 		return -EINVAL;
-	}
+	usage = process_get_current()->used;
+	flags = process_registry_lock();
+	if (who == RUSAGE_SELF)
+		process_group_usage(process_get_current(), &usage, NULL);
+	else if (who == RUSAGE_CHILDREN)
+		process_group_usage(process_get_current(), NULL, &usage);
+	process_registry_unlock(flags);
+	task_usage_to_rusage(&usage, &kr);
 	if (copy_to_user(ru, &kr, sizeof(kr)) != 0)
 		return -EFAULT;
 	return 0;
