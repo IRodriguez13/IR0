@@ -503,10 +503,8 @@ void panicex(const char *message, panic_level_t level, const char *file, int lin
     /* Dump CPU state - registers and control registers (serial only). */
     dump_registers();
 
+    /* The callers, where the ISA can walk a broken stack without faulting. */
     ir0_oops_dump_arch_extra();
-
-    /* Never unwind during panic — see dump_stack_trace() stub rationale. */
-    klog_print("STACK TRACE skipped (panic-safe)\n");
 
     /* Dump process context - what process was running when panic occurred */
     dump_process_context();

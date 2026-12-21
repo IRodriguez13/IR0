@@ -74,6 +74,11 @@ uint64_t *mm_kernel_map_root(void)
 	return (uint64_t *)(mm_current_root() & ~(uintptr_t)(PAGE_SIZE_4KB - 1U));
 }
 
+uint64_t *mm_early_table(uintptr_t phys)
+{
+	return (uint64_t *)phys;
+}
+
 void mm_kernel_map_enable(void)
 {
 	tlb_invalidate_all();

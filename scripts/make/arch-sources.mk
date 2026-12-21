@@ -36,6 +36,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/debug_dump.o \
 	arch/x86-64/sources/pf_debug.o \
 	arch/x86-64/sources/mm_ops.o \
+	arch/x86-64/sources/pte.o \
 	arch/x86-64/sources/dma.o \
 	arch/x86-64/vdso/blob.o \
 	arch/x86-64/vdso/vdso_blob_embed.o \
@@ -105,7 +106,7 @@ ARM64_PROCESS_BACKEND_OBJS = \
 	arch/arm64/sources/pf_debug.o \
 	arch/arm64/sources/oops_port.o \
 	arch/arm64/sources/user_mode.o \
-	arch/arm64/sources/acpi_pm_stub.o
+	drivers/acpi/acpi_pm_none.o
 
 # Product needs the cooperative switch asm + mm helper (historical “early” names).
 ARM64_PRODUCT_SWITCH_OBJS = \

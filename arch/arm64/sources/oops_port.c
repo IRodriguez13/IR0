@@ -18,8 +18,10 @@
 
 #include <stdint.h>
 
+/* No unwinding: a fault on the way would hide the first one. */
 void ir0_oops_dump_arch_extra(void)
 {
+	klog_print("STACK TRACE skipped (panic-safe)\n");
 }
 
 void ir0_oops_show_fault_regs(const struct ir0_fault *fault)

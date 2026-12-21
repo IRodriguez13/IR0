@@ -61,6 +61,11 @@ int mm_pud_leaf_supported(void);
  * TTBR1 root). mm_kernel_map_enable() makes the CPU walk it.
  */
 uint64_t *mm_kernel_map_root(void);
+/*
+ * Where the kernel reaches the page at @phys while the direct map is being
+ * built: the boot identity on bare metal.
+ */
+uint64_t *mm_early_table(uintptr_t phys);
 void mm_kernel_map_enable(void);
 
 /*

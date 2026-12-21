@@ -25,16 +25,7 @@
 /* Kernel-only, never executable, global: the map is the same in every mm. */
 #define DIRECT_MAP_FLAGS (PAGE_PRESENT | PAGE_RW | IR0_MM_MAP_GLOBAL)
 
-/*
- * The tables come from boot_memory_early_page() inside the boot identity
- * map. They are written through that identity because the direct map that
- * would reach them is what this file is building.
- */
-static uint64_t *early_table(uintptr_t phys)
-{
-	return (uint64_t *)phys;
-}
-
+/* The tables come from boot_memory_early_page(): RAM the kernel can reach. */
 static uint64_t *next_table(uint64_t *table, size_t index)
 {
 	uintptr_t phys;
@@ -44,12 +35,12 @@ static uint64_t *next_table(uint64_t *table, size_t index)
 	{
 		if (mm_pte_large(table[index]))
 			return NULL;
-		return early_table(mm_pte_phys(table[index]));
+		return mm_early_table(mm_pte_phys(table[index]));
 	}
 	phys = boot_memory_early_page();
 	if (!phys)
 		return NULL;
-	next = early_table(phys);
+	next = mm_early_table(phys);
 	memset(next, 0, PAGE_SIZE_4KB);
 	table[index] = mm_make_table_pte(phys, 0);
 	return next;

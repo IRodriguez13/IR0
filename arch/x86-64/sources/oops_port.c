@@ -86,6 +86,8 @@ const char *ir0_oops_user_fault_extra(const struct ir0_fault *fault,
 	return classify;
 }
 
+/* No unwinding: a fault on the way would hide the first one. */
 void ir0_oops_dump_arch_extra(void)
 {
+	klog_print("STACK TRACE skipped (panic-safe)\n");
 }

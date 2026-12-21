@@ -152,7 +152,7 @@ are deleted.
 | Timer | `drivers/timer/{pit,hpet,lapic}` | `arch/arm64/sources/timer.c` |
 | IRQ controller | `arch/x86-64/sources/interrupt/pic.c` | `arch/arm64/sources/{gic_v2,bcm2836_irq,irq_backend}.c` |
 | Keyboard | `arch/x86-64/sources/interrupt/keyboard.c` | `drivers/input/input_backend.c` |
-| Power-off (`acpi_pm.h`) | `drivers/timer/acpi/acpi_pm.c` | `arch/arm64/sources/acpi_pm_stub.c` |
+| Power-off (`acpi_pm.h`) | `drivers/timer/acpi/acpi_pm.c` | `drivers/acpi/acpi_pm_none.c` |
 | Block (virtio) | `drivers/virtio/virtio_blk.c` | same driver; MMIO window is the QEMU virt bank |
 | Firmware tables | `drivers/timer/hpet/find_hpet.c` (ACPI) | `arch/arm64/sources/fdt_reader.c` |
 

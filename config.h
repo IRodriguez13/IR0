@@ -211,8 +211,8 @@
  * Linux-like: per-task kernel stacks live in a dedicated supervisor VA range
  * outside the low identity / user-brk window (see process_kernel_stack_alloc).
  * Slot = guard page + IR0_PROC_KSTACK_SIZE; grows down from kstack_top.
+ * IR0_KSTACK_VA_BASE, where the slots start, is in <asm/memory.h>.
  */
-#define IR0_KSTACK_VA_BASE    0xFFFFFE8000000000ULL
 #define IR0_KSTACK_SLOT_SIZE  (64UL * 1024UL) /* 4K guard + 32K stack + slack */
 #define IR0_KSTACK_MAX_SLOTS  8192U
 /* Fill byte for unused kernel stack; see ktm_stack_peak_used(). */

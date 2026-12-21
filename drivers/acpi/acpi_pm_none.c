@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
- * File: acpi_pm_stub.c
- * Description: ACPI PM facades are x86/legacy-table specific; ARM64 returns honest errno.
+ * File: acpi_pm_none.c
+ * Description: Power management of a machine without ACPI (devicetree boards,
+ *              hosted): every request says there is none.
  */
 
 #include <ir0/acpi_pm.h>
