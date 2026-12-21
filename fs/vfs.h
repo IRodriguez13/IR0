@@ -72,6 +72,7 @@ struct vfs_fstype {
 
 /* Mount table entry */
 struct vfs_mount {
+    int mnt_id; /* unique; 1 is above the root, and nobody's */
     char path[VFS_PATH_MAX];
     char backend_path[VFS_PATH_MAX];
     char dev[64];
@@ -147,6 +148,7 @@ int vfs_init_root(void);
 struct vfs_bdev {
     char disk[16];
     uint64_t start;
+    dev_t rdev; /* st_rdev of its node */
 };
 
 /*

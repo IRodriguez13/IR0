@@ -65,6 +65,18 @@ static int mount_copy_string(const char *ustr, char **out)
   return 0;
 }
 
+/* An unknown type too: vfs_mount() refuses it. */
+static int mount_type_has_disk(const char *fstype)
+{
+  const struct vfs_fstype *t;
+
+  for (t = vfs_get_fstypes(); t; t = t->next)
+    if (strcmp(t->name, fstype) == 0 ||
+        (t->alias && strcmp(t->alias, fstype) == 0))
+      return (t->fs_flags & FS_REQUIRES_DEV) != 0;
+  return 1;
+}
+
 /* sys_mount() after the source and type strings reached the kernel. */
 static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
                              const char *fstype, unsigned long flags)
@@ -98,23 +110,9 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
 
   mount_fstype = fstype && fstype[0] ? fstype : CONFIG_ROOT_FILESYSTEM;
 
-  /* tmpfs / 9p accept pseudo device strings (none, mount_tag, …). */
-  if (strcmp(mount_fstype, "tmpfs") == 0 &&
-      (strcmp(dev_copy, "none") == 0 || strcmp(dev_copy, "tmpfs") == 0))
+  /* Without a disk the source is any string, not a path (Linux). */
+  if (!mount_type_has_disk(mount_fstype))
   {
-    dev_is_pseudo = 1;
-    dev_path = dev_copy;
-  }
-  else if (strcmp(mount_fstype, "9p") == 0 &&
-           dev_copy[0] != '\0' && strchr(dev_copy, '/') == NULL)
-  {
-    /* QEMU virtio-9p mount_tag (e.g. ir0share, dennis). */
-    dev_is_pseudo = 1;
-    dev_path = dev_copy;
-  }
-  else if (strcmp(mount_fstype, "proc") == 0 && dev_copy[0] != '\0')
-  {
-    /* Linux: mount("proc", "/proc", "proc", …) — source string is not a path. */
     dev_is_pseudo = 1;
     dev_path = dev_copy;
   }
@@ -161,9 +159,9 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   if (rc < 0)
     return rc;
 
-  if (flags & IR0_MS_RDONLY)
+  if (flags & (IR0_MS_RDONLY | IR0_MS_NOSUID))
   {
-    rc = vfs_remount(mount_path, IR0_MS_REMOUNT | IR0_MS_RDONLY);
+    rc = vfs_remount(mount_path, IR0_MS_REMOUNT | flags);
     if (rc < 0)
       return rc;
   }

@@ -71,7 +71,6 @@ static int minix_fill_stat(uint16_t inode_num, const minix_inode_t *inode,
     return -ENOENT;
 
   memset(buf, 0, sizeof(*buf));
-  buf->st_dev = 0;
   buf->st_ino = inode_num;
   buf->st_nlink = inode->i_nlinks;
   buf->st_uid = inode->i_uid;

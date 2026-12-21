@@ -59,6 +59,7 @@ static struct inode *vfs_cached_inode(const char *path, const char *backend)
 
 int vfs_ops_stat(struct vfs_ops *ops, const char *path, stat_t *st)
 {
+	struct super_block *sb;
 	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
 	if (!backend)
 		return -ENOMEM;
@@ -69,6 +70,8 @@ int vfs_ops_stat(struct vfs_ops *ops, const char *path, stat_t *st)
 		return ret;
 	vfs_fs_op_acquire();
 	ret = ops->stat(backend, st);
+	if (ret == 0 && (sb = vfs_sb_for_path(path)) != NULL)
+		st->st_dev = sb->s_dev;
 	vfs_fs_op_release();
 	return ret;
 }

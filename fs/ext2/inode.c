@@ -552,7 +552,6 @@ int ext2_stat_inode(struct ext2_vol *v, uint32_t ino, stat_t *st)
 	if (ret != 0)
 		return ret;
 	memset(st, 0, sizeof(*st));
-	st->st_dev = v->dev;
 	st->st_ino = ino;
 	st->st_mode = inode.i_mode;
 	st->st_nlink = inode.i_links_count;

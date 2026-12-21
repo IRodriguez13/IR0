@@ -148,6 +148,28 @@ int vfs_path_allows_setid(const char *path)
     return 1;
 }
 
+/*
+ * The number the files of a new mount have for st_dev: that of its disk, or
+ * one of its own (Linux get_anon_bdev()).
+ */
+static dev_t vfs_new_sb_dev(const struct vfs_fstype *ft, const char *dev)
+{
+    static unsigned int next_anon; /* fs-op lock */
+    struct vfs_bdev bdev;
+
+    if ((ft->fs_flags & FS_REQUIRES_DEV) && lookup_bdev(dev, &bdev) == 0 &&
+        bdev.rdev != 0)
+        return bdev.rdev;
+    return IR0_MKDEV(0, 1 + next_anon++ % 255);
+}
+
+static int vfs_new_mount_id(void)
+{
+    static int last_id = 1; /* fs-op lock */
+
+    return ++last_id;
+}
+
 static unsigned long vfs_default_mount_flags(const struct vfs_fstype *ft)
 {
     return (ft->fs_flags & FS_NOSUID_DEFAULT) ? IR0_MS_NOSUID : 0;
@@ -226,7 +248,7 @@ int vfs_sync(void)
 
 /* Partition @partno (1-based) of the registered disk @disk. */
 static int lookup_partition(const char *disk, unsigned long partno,
-                            uint64_t *start)
+                            struct vfs_bdev *bdev)
 {
     partition_info_t pi;
 
@@ -239,7 +261,8 @@ static int lookup_partition(const char *disk, unsigned long partno,
         if (partno == 0 || partno > MAX_PARTITIONS_PER_DISK ||
             get_partition_info(d, (uint8_t)(partno - 1), &pi) != 0)
             return -ENODEV;
-        *start = pi.start_lba;
+        bdev->start = pi.start_lba;
+        bdev->rdev = ir0_block_disk_rdev(d, (unsigned)partno);
         return 0;
     }
     return -ENODEV;
@@ -263,7 +286,11 @@ int lookup_bdev(const char *source, struct vfs_bdev *bdev)
 
     dev = ir0_block_lookup_by_name(name);
     if (len < sizeof(bdev->disk) && ir0_block_is_present(dev)) {
+        int disk_id = ir0_block_disk_id(name);
+
         memcpy(bdev->disk, name, len + 1);
+        if (disk_id >= 0)
+            bdev->rdev = ir0_block_disk_rdev((uint8_t)disk_id, 0);
         return 0;
     }
 
@@ -280,7 +307,7 @@ int lookup_bdev(const char *source, struct vfs_bdev *bdev)
         if (ir0_block_is_present(dev)) {
             for (size_t i = base; i < len && partno <= MAX_PARTITIONS_PER_DISK; i++)
                 partno = partno * 10 + (unsigned long)(name[i] - '0');
-            return lookup_partition(bdev->disk, partno, &bdev->start);
+            return lookup_partition(bdev->disk, partno, bdev);
         }
         bdev->disk[0] = '\0';
     }
@@ -369,6 +396,8 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->sb->s_op = ft->ops;
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
+    m->sb->s_dev = vfs_new_sb_dev(ft, dev);
+    m->mnt_id = vfs_new_mount_id();
     m->mnt_root = NULL;
     refcount_set(&m->mnt_count, 0);
 
@@ -464,6 +493,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
     if (b->sb)
         b->sb->s_count++;
     b->flags = src->flags | IR0_MS_BIND;
+    b->mnt_id = vfs_new_mount_id();
     /* The bind shows the source directory's dentry: one tree per sb. */
     b->mnt_root = NULL;
     refcount_set(&b->mnt_count, 0);
@@ -499,11 +529,10 @@ int vfs_remount(const char *path, unsigned long flags)
     if (!m)
         return -EINVAL;
 
-    /* Only RO bit is toggled today; other MS_* bits are ignored honestly. */
-    if (flags & IR0_MS_RDONLY)
-        m->flags |= IR0_MS_RDONLY;
-    else
-        m->flags &= ~IR0_MS_RDONLY;
+    /* The bits IR0 acts on; what the type starts with stays. */
+    m->flags &= ~(unsigned long)(IR0_MS_RDONLY | IR0_MS_NOSUID);
+    m->flags |= (flags & (IR0_MS_RDONLY | IR0_MS_NOSUID)) |
+                vfs_default_mount_flags(m->fs);
     return 0;
 }
 

@@ -305,10 +305,14 @@ static int inode_raw_write(struct inode *inode, const void *buf, size_t count,
 static int inode_raw_stat(struct inode *inode, stat_t *st)
 {
 	struct vfs_ops *fs = inode->i_sb->s_op;
+	int ret;
 
 	if (!fs->iops->stat)
 		return -ENOSYS;
-	return fs->iops->stat(inode, st);
+	ret = fs->iops->stat(inode, st);
+	if (ret == 0)
+		st->st_dev = inode->i_sb->s_dev;
+	return ret;
 }
 
 int inode_stat(struct inode *inode, stat_t *st)

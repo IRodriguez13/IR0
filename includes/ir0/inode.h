@@ -30,6 +30,7 @@ struct super_block
 	struct vfs_ops *s_op;
 	void *s_fs_info;
 	unsigned int s_flags;
+	dev_t s_dev;  /* st_dev of its files: the disk's, or 0:N without one */
 	int s_count;  /* mount entries using it */
 	int s_inodes; /* cached inodes: umount is EBUSY while any is held */
 };
