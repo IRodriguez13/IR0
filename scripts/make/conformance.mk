@@ -24,7 +24,8 @@ TRACE ?= 0
 LTP_SRC ?=
 LTP_CC_X86 ?= x86_64-linux-musl-gcc
 
-.PHONY: ir0-conformance-x86 ir0-conformance-arm64 ir0-conformance \
+.PHONY: ir0-conformance-x86 ir0-conformance-x86-minix-root \
+	ir0-conformance-arm64 ir0-conformance \
 	ir0-fuzz-x86 ir0-fuzz-arm64 ir0-conformance-host-check \
 	smoke-x86-ata-slow-device
 
@@ -54,6 +55,17 @@ ir0-conformance-x86: kernel-x64-userspace.iso \
 		--summary $(HOST_TMP)/ir0-conformance-x86.json --smp $(QEMU_SMP) \
 		$${ltp:+--ltp-dir "$$ltp"}
 	@echo "✓ ir0-conformance-x86 (no regressions against the baseline)"
+
+# A MINIX disk still boots, with the kernel that looks for ext2 first.
+ir0-conformance-x86-minix-root: kernel-x64-userspace.iso \
+		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
+	@$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
+		--root-fs minix \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
+		--log $(HOST_TMP)/ir0-conformance-x86-minix-root.log \
+		--summary $(HOST_TMP)/ir0-conformance-x86-minix-root.json
+	@echo "✓ ir0-conformance-x86-minix-root (the same results on a MINIX root)"
 
 ir0-conformance-arm64: kernel-arm64-product.bin \
 		$(KERNEL_ROOT)/build/conformance/arm64/conformance ir0-conformance-host-check

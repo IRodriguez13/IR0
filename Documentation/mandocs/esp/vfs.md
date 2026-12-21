@@ -62,10 +62,10 @@ dispositivo son inodos del filesystem que los guarda.
 `scripts/make/fs.mk`:
 
 - `tmpfs` — árbol en RAM (`fs/tmpfs/`, alias `ramfs`)
-- `minix` — root en disco (`fs/minix/`, predeterminado en defconfig)
+- `minix` — MINIX v1, solo en el disco raíz (`fs/minix/`, legacy)
 - `simplefs` — almacén plano en RAM (`fs/simplefs/`)
 - `fat16` — FAT16 en un dispositivo de bloque o partición (`fs/fat16/`)
-- `ext2` — ext2 en un dispositivo de bloque (`fs/ext2/`)
+- `ext2` — ext2 en un dispositivo de bloque (`fs/ext2/`), la raíz por defecto
 - `9p` — virtio-9p hostshare (`fs/9p/hostshare_9p.c`)
 
 Los árboles pseudo (`procfs`, `devfs`, `sysfs`) **no** son montajes `vfs_fstype`

@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <termios.h>
 
 static const char hello[] = "hello world";
@@ -478,19 +479,30 @@ int fs_umount_busy(void)
 }
 
 /*
- * Mount a scratch disk of the runner on "t": IR0 names it @ir0_dev with
- * type @ir0_type, Linux @linux_dev with @linux_type (devtmpfs on /dev when
- * nothing mounted it). 0, or CONF_TCONF without the disk.
+ * The scratch disks of the runner and their types, by the names they have on
+ * IDE, on virtio and on Linux.
  */
-static int conf_mount_scratch(const char *ir0_dev, const char *ir0_type,
-			      const char *linux_dev, const char *linux_type)
+static const char *const ext2_scratch[] = { "/dev/hdb", "/dev/vdb", "/dev/sda",
+					    0 };
+static const char *const fat_scratch[] = { "/dev/hdd", "/dev/hdc", "/dev/vdc",
+					   "/dev/sdb", 0 };
+
+/*
+ * Mount on "t" the first of @disks that has @type or, for Linux, @linux_type
+ * (devtmpfs on /dev when nothing mounted it). 0, or CONF_TCONF without one.
+ */
+static int conf_mount_scratch(const char *const *disks, const char *type,
+			      const char *linux_type)
 {
 	(void)S3(SYS_mkdirat, AT_FDCWD, "/dev", 0755);
 	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
 	(void)S3(SYS_mkdirat, AT_FDCWD, "t", 0755);
-	if (S5(SYS_mount, ir0_dev, "t", ir0_type, 0, 0) == 0 ||
-	    S5(SYS_mount, linux_dev, "t", linux_type, 0, 0) == 0)
-		return 0;
+	for (; *disks; disks++)
+	{
+		if (S5(SYS_mount, *disks, "t", type, 0, 0) == 0 ||
+		    S5(SYS_mount, *disks, "t", linux_type, 0, 0) == 0)
+			return 0;
+	}
 	return CONF_TCONF;
 }
 
@@ -506,7 +518,7 @@ int fs_ext2_inode_lifetime(void)
 	long va;
 	int r;
 
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	if (r != 0)
 		return r;
 	OK(fd, conf_creat("t/f", hello));
@@ -573,9 +585,7 @@ int fs_fat_unlink_open_file(void)
 	int r;
 
 	/* hdc is the CD-ROM on the x86 guest, so the disk may be hdd. */
-	r = conf_mount_scratch("/dev/hdd", "fat16", "/dev/sdb", "vfat");
-	if (r == CONF_TCONF)
-		r = conf_mount_scratch("/dev/hdc", "fat16", "/dev/sdb", "vfat");
+	r = conf_mount_scratch(fat_scratch, "fat16", "vfat");
 	if (r != 0)
 		return r;
 	OK(fd, conf_creat("t/f", hello));
@@ -1335,7 +1345,8 @@ int fs_o_tmpfile(void)
 		(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
 		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
 	}
-	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, ".", O_TMPFILE | O_RDWR, 0600),
+	/* A filesystem that has none; the root may have them. */
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "/proc", O_TMPFILE | O_RDWR, 0600),
 		   EOPNOTSUPP);
 	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, ".", O_TMPFILE | O_RDONLY, 0600),
 		   EINVAL);
@@ -1554,12 +1565,12 @@ int fs_fifo_ext2(void)
 	struct stat st;
 	int r;
 
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	if (r != 0)
 		return r;
 	EXPECT(S4(SYS_mknodat, AT_FDCWD, "t/p", S_IFIFO | 0644, 0), 0);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	EXPECT(r, 0);
 	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t/p", &st, 0), 0);
 	CHECK(S_ISFIFO(st.st_mode));
@@ -1635,13 +1646,13 @@ int fs_mknod_chr_ext2(void)
 	long fd;
 	int r;
 
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	if (r != 0)
 		return r;
 	/* (1, 3) is /dev/null. */
 	EXPECT(S4(SYS_mknodat, AT_FDCWD, "t/null", S_IFCHR | 0666, 0x103), 0);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	EXPECT(r, 0);
 	/* The node is the inode, not its name. */
 	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/null", AT_FDCWD, "t/nul2"), 0);
@@ -1667,7 +1678,7 @@ int fs_symlink_ext2_remount(void)
 	long fd;
 	int r;
 
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	if (r != 0)
 		return r;
 	OK(fd, conf_creat("t/target", hello));
@@ -1675,7 +1686,7 @@ int fs_symlink_ext2_remount(void)
 	EXPECT(S3(SYS_symlinkat, "target", AT_FDCWD, "t/fast"), 0);
 	EXPECT(S3(SYS_symlinkat, slow, AT_FDCWD, "t/slow"), 0);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	EXPECT(r, 0);
 	EXPECT(S4(SYS_readlinkat, AT_FDCWD, "t/fast", buf, sizeof(buf)), 6);
 	CHECK(rt_memeq(buf, "target", 6));
@@ -1694,6 +1705,114 @@ int fs_symlink_ext2_remount(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/fast", 0), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/slow2", 0), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/target", 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/* A file reaches every level of block tables; its holes take no blocks. */
+int fs_ext2_large_file(void)
+{
+	static const long at[] = { 0, 20000, 300000, 70L << 20, 5L << 30 };
+	const int n = sizeof(at) / sizeof(at[0]);
+	struct statfs before;
+	struct statfs after;
+	struct stat st;
+	char buf[16];
+	long fd;
+	int i;
+	int r;
+
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
+	if (r != 0)
+		return r;
+	EXPECT(S2(SYS_statfs, "t", &before), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/big", O_CREAT | O_RDWR, 0600));
+	for (i = 0; i < n; i++)
+		EXPECT(S4(SYS_pwrite64, fd, hello, HELLO_LEN, at[i]), HELLO_LEN);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(conf_mount_scratch(ext2_scratch, "ext2", "ext2"), 0);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/big", O_RDWR, 0));
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT(st.st_size, at[n - 1] + HELLO_LEN);
+	CHECK(st.st_blocks > 0 && st.st_blocks < 256);
+	for (i = 0; i < n; i++)
+	{
+		EXPECT(S4(SYS_pread64, fd, buf, HELLO_LEN, at[i]), HELLO_LEN);
+		CHECK(rt_memeq(buf, hello, HELLO_LEN));
+	}
+	EXPECT(S4(SYS_pread64, fd, buf, 4, 1L << 30), 4);
+	CHECK(buf[0] == 0 && buf[1] == 0 && buf[2] == 0 && buf[3] == 0);
+
+	EXPECT(S2(SYS_ftruncate, fd, 3), 0);
+	EXPECT(S2(SYS_ftruncate, fd, 3L << 30), 0);
+	EXPECT(S4(SYS_pread64, fd, buf, 8, 0), 8);
+	CHECK(rt_memeq(buf, hello, 3) && buf[3] == 0 && buf[7] == 0);
+	EXPECT(S4(SYS_pread64, fd, buf, 4, 20000), 4);
+	CHECK(buf[0] == 0 && buf[3] == 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/big", 0), 0);
+	EXPECT(S2(SYS_statfs, "t", &after), 0);
+	EXPECT(after.f_bfree, before.f_bfree);
+	EXPECT(after.f_ffree, before.f_ffree);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+#define LONG_NAMES 100
+#define LONG_NAME_LEN 250
+
+/* t/d/<number, then the letter x to LONG_NAME_LEN characters> */
+static const char *long_name(char *buf, int number)
+{
+	int i;
+
+	buf[0] = 't';
+	buf[1] = '/';
+	buf[2] = 'd';
+	buf[3] = '/';
+	for (i = 0; i < LONG_NAME_LEN; i++)
+		buf[4 + i] = 'x';
+	buf[4] = (char)('0' + number / 100);
+	buf[5] = (char)('0' + number / 10 % 10);
+	buf[6] = (char)('0' + number % 10);
+	buf[4 + LONG_NAME_LEN] = 0;
+	return buf;
+}
+
+/* Long names, a directory of many blocks, and 32-bit owners stay. */
+int fs_ext2_names_and_owners(void)
+{
+	char path[4 + LONG_NAME_LEN + 1];
+	struct stat st;
+	long fd;
+	int i;
+	int r;
+
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
+	if (r != 0)
+		return r;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/d", 0755), 0);
+	for (i = 0; i < LONG_NAMES; i++)
+	{
+		OK(fd, S4(SYS_openat, AT_FDCWD, long_name(path, i),
+			  O_CREAT | O_EXCL | O_WRONLY, 0600));
+		EXPECT(S3(SYS_fchown, fd, 100000 + i, 200000 + i), 0);
+		EXPECT(S1(SYS_close, fd), 0);
+	}
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(conf_mount_scratch(ext2_scratch, "ext2", "ext2"), 0);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "t/d", AT_REMOVEDIR), ENOTEMPTY);
+	for (i = 0; i < LONG_NAMES; i++)
+	{
+		EXPECT(S4(SYS_newfstatat, AT_FDCWD, long_name(path, i), &st, 0),
+		       0);
+		EXPECT(st.st_uid, 100000 + i);
+		EXPECT(st.st_gid, 200000 + i);
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, path, 0), 0);
+	}
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/d", AT_REMOVEDIR), 0);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
 	return CONF_PASS;
 }
@@ -1799,7 +1918,7 @@ int fs_rename_dir_ext2(void)
 {
 	int r;
 
-	r = conf_mount_scratch("/dev/hdb", "ext2", "/dev/sda", "ext2");
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
 	if (r != 0)
 		return r;
 	/* The scratch disk is shared by the ext2 cases: names of its own. */
@@ -1816,9 +1935,7 @@ int fs_fat_mknod_eperm(void)
 {
 	int r;
 
-	r = conf_mount_scratch("/dev/hdd", "fat16", "/dev/sdb", "vfat");
-	if (r == CONF_TCONF)
-		r = conf_mount_scratch("/dev/hdc", "fat16", "/dev/sdb", "vfat");
+	r = conf_mount_scratch(fat_scratch, "fat16", "vfat");
 	if (r != 0)
 		return r;
 	EXPECT_ERR(S4(SYS_mknodat, AT_FDCWD, "t/p", S_IFIFO | 0644, 0), EPERM);

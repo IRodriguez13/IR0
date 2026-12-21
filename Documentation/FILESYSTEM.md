@@ -94,7 +94,15 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
 
 ## Current Filesystem Set
 
-- Root filesystem: selected by config through `vfs_init_root()` (typically MINIX).
+- Root filesystem: `vfs_init_root()` mounts the root disk as
+  `CONFIG_ROOT_FILESYSTEM` (ext2) or, when that type says the disk is not its
+  own, as the built-in type that takes it, so a MINIX disk still boots. A mount
+  never formats: with no filesystem on the disk the root is an empty tmpfs.
+- Images are made on the host with `scripts/rootfs/image.py` (`--format`, put a
+  file, `--hardlink`, `--chown`, `--verify`). Each filesystem is a module in
+  that directory; an existing image says which one it has.
+- Swap files (`swapon FILE`) work on ext2 and MINIX; a file with holes is
+  `EINVAL`, and a page in pieces on the disk is left out, as on Linux.
 - `procfs` / `sysfs`: pseudo mounts with named inodes, served from the
   pseudo-fs registry.
 - `devtmpfs` on `/dev`: a tmpfs the kernel fills with one node per

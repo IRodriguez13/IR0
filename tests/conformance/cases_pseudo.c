@@ -562,6 +562,8 @@ int fs_dev_block(void)
 	conf_mounts();
 	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
 	fd = S3(SYS_openat, AT_FDCWD, "/dev/hdb", O_RDWR);
+	if (fd == -ENOENT)
+		fd = S3(SYS_openat, AT_FDCWD, "/dev/vdb", O_RDWR);
 	if (fd == -ENOENT || fd == -EACCES)
 		return CONF_TCONF;
 	CHECK(fd >= 0);

@@ -22,6 +22,16 @@ Notes: [`releases/IR0_0.0.1_RC4.md`](releases/IR0_0.0.1_RC4.md), [`releases/NETW
 
 ## [Unreleased]
 
+### ext2 is the default root (2026-12-21)
+
+- `CONFIG_ROOT_FILESYSTEM` is `ext2` on x86_64 and arm64. The root disk is
+  mounted as what it is: MINIX disks still boot. A MINIX mount no longer
+  formats a disk it does not know.
+- `make create-disk` makes an ext2 `disk.img`; `scripts/rootfs/image.py` makes
+  and fills ext2 and MINIX images and replaces the direct uses of
+  `scripts/inject_init_minix.py`.
+- `swapon` works on files. virtio-blk drives every disk of the machine.
+
 ### ARM64 board -min images retired (2026-11-12)
 
 - Removed the freestanding board images (`kernel-arm64-rpi{3,4,5}-min.bin`,

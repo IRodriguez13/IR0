@@ -27,7 +27,7 @@ claiming Linux LTP parity.
 |------------|-------|
 | Static musl / TinyCC | `tcc -B/lib/tcc -static -Os …` |
 | BusyBox ash + applets | See `busybox --list` |
-| Files | MINIX v1 root; **names ≤14 characters** |
+| Files | ext2 root; names up to 255 characters (14 on a MINIX disk) |
 | Editor | `vi` / `nano` (if injected) |
 | Kernel sources | `/heart/dennis/src` via virtio-9p (`make run`) |
 | Manuals | `man ir0 <topic>` under `/usr/share/man/cat7/` |
@@ -91,7 +91,7 @@ kernel tree (`scripts/linux_abi/`) rather than guessing errno.
 1. Builds with `tcc -B/lib/tcc -static` (or musl-gcc on the host, then inject).
 2. Runs under ash without SEGV; ash prints signal names on fatal faults.
 3. Does not require glibc-only APIs or `/proc` layouts IR0 lacks.
-4. Paths fit MINIX if stored on the root disk (or live under 9p).
+4. Paths are at most 14 characters a name if it must run from a MINIX disk.
 5. Documented with a one-line smoke or `man` note if it becomes product.
 
 ## 8. See also

@@ -63,10 +63,10 @@ nodes are inodes of the filesystem that holds them.
 `scripts/make/fs.mk`:
 
 - `tmpfs` — in-memory tree (`fs/tmpfs/`, alias `ramfs`)
-- `minix` — disk-backed root (`fs/minix/`, default in defconfig)
+- `minix` — MINIX v1 on the root disk only (`fs/minix/`, legacy)
 - `simplefs` — in-memory flat store (`fs/simplefs/`)
 - `fat16` — FAT16 on a block device or partition (`fs/fat16/`)
-- `ext2` — ext2 on a block device (`fs/ext2/`)
+- `ext2` — ext2 on a block device (`fs/ext2/`), the default root
 - `9p` — virtio-9p hostshare (`fs/9p/hostshare_9p.c`)
 
 Pseudo trees (`procfs`, `devfs`, `sysfs`) are **not** full `vfs_fstype` mounts in
@@ -195,7 +195,7 @@ diagnostics — acceptable for T0 but not ideal long term.
 | Process | Per-process `cwd`; fd table; proc-specific `/proc/[pid]/` context |
 | Drivers | devfs ops → block, net, fb, input via facades |
 | Config | `CONFIG_ENABLE_FS_*` (objects and registry in `scripts/make/fs/`), `CONFIG_ROOT_FILESYSTEM`, `CONFIG_ROOT_BLOCK_DEVICE` |
-| Root layout | `kernel/boot/rootfs_base.c` creates `/dev`, `/proc`, … dirs on MINIX via `vfs_mkdir` |
+| Root layout | `kernel/boot/rootfs_base.c` creates `/dev`, `/proc`, … dirs on the root via `vfs_mkdir` |
 
 ## 7. Visual maps
 

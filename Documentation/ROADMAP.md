@@ -170,7 +170,7 @@ Deferred: **IR0-system** (release manifest pinning kernel + userspace + desktop 
 | Item | Status | Evidence |
 |------|--------|----------|
 | ATA PIO + `block_dev` registration (`hda`–`hdd`) | Done | `drivers/storage/ata_block.c`, `fs/devfs.c` |
-| MINIX root from `disk.img` | Done | `CONFIG_ROOT_BLOCK_DEVICE=hda`, boot path |
+| ext2 root from `disk.img` (MINIX disks still boot) | Done | `CONFIG_ROOT_BLOCK_DEVICE=hda`, boot path |
 | VFS mount contracts (proc/tmpfs/multi-fs) | Done | ktests + `runtime-mount-check` |
 | **`block_hda_read_contract`** (512-byte read) | Done | `tests/ktest/test_debug_contracts.c`; MBR `0x55AA` optional on raw MINIX `disk.img` |
 | **`/dev/hda` read at offset 0 (QEMU)** | Fixed | `ata_get_size()` + `dev_disk_read`; ktest 512-byte contract |
@@ -552,7 +552,7 @@ flowchart TB
 | **Post-hito optimization sprints as project rule** | `ir0-optimization-arch-sprints.md` + Sprints section |
 | **Full BusyBox ash + applets** | P2-T1 / BUSY-* milestones |
 | **Dynamic loader + modprobe** | P2 / MOD-* milestones |
-| **EXT2 product root (STO-*)** | **Closed lab (rc7)** — dual-run MINIX+EXT2; default pack still MINIX (STO-5) |
+| **EXT2 product root (STO-*)** | **Closed lab (rc7)** — ext2 is the default root of the kernel since 2026-12; the ISD profiles still pack MINIX (STO-5) |
 | **Rust/C++ driver ABI + fast build + reference driver** | P2 / DRV-* + BUILD-1 |
 | **Everything else in roadmap** | P1-storage, P1-T1, P3, Evolution milestones |
 | **Astral-class desktop north star** (panel, workspaces, audio, GL, irssi, JVM) | Future product arcs → **AST-*** / **F16** |

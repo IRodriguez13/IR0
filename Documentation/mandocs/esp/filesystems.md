@@ -112,9 +112,9 @@ Ver IR0-vfs para el diagrama del router en dos etapas.
 1. tmpfs: **128 ficheros/instancia**, **64 KiB/fichero**, **32 instancias de montaje**.
 2. El fstype `ramfs` es alias de tmpfs en `vfs_mount`.
 3. Fds pseudo proc 1000–1999 con mapa PID por owner; sysfs offsets 3000–3999.
-4. minix es raíz por defecto (`CONFIG_ROOT_FILESYSTEM="minix"`).
+4. ext2 es la raíz por defecto (`CONFIG_ROOT_FILESYSTEM="ext2"`); un disco de otro tipo incluido se monta como lo que es, y ningún montaje formatea un disco.
 5. errno negativo en todos los backends.
-6. Symlink 9p requiere `vfs_ops.symlink` / `readlink` (ver IR0-vfs).6. Symlink 9p requiere `vfs_ops.symlink` / `readlink` (ver IR0-vfs).
+6. Symlink 9p requiere `vfs_ops.symlink` / `readlink` (ver IR0-vfs).
 7. El `statfs` de 9p consulta al host y degrada en vez de fallar: `virtio_9p_statfs()` emite `Tstatfs` (opcode 8) contra el fid raíz, y `vfs_statfs()` conserva sus valores en cero si el servidor no responde.
 
 ## 9. Consejos de depuración
@@ -124,12 +124,12 @@ Ver IR0-vfs para el diagrama del router en dos etapas.
   `HOSTSHARE_SYMLINK_OK` (guest) y `test -L` en host sobre la sonda.
 - open devfs falla `-ENOENT`: nodo no registrado en `devfs_register_node`.
 - tmpfs `-ENOSPC`: tope de conteo de ficheros o cap 64 KiB alcanzado.
-- Fallo raíz MINIX → fallback tmpfs (serial desde `vfs_init_root`).
+- Disco raíz sin filesystem → fallback tmpfs (serial desde `vfs_init_root`).
 
 ## 10. Hoja de ruta futura
 
 - Registro VFS unificado para proc/dev/sys (hoy: deuda de router dual).
-- FAT16 (RO + write audit), EXT2 RO, GPT, AHCI(+NCQ) con smokes QEMU; NVMe es Future F6.
+- FAT16 (RO + write audit), ext2 (RW), GPT, AHCI(+NCQ) con smokes QEMU; NVMe es Future F6.
 - Modelo de permisos más rico en nodos pseudo (semántica chmod futura).
 - Namespaces de montaje por proceso — **no implementado**.
 - 9p: más ops 9P2000.L (xattr, flock) — **no implementado**.

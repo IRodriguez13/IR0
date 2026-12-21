@@ -111,7 +111,7 @@ See IR0-vfs for the two-stage router diagram.
 1. tmpfs: **128 files/instance**, **64 KiB/file**, **32 mount instances**.
 2. `ramfs` fstype aliases to tmpfs at `vfs_mount`.
 3. proc pseudo fds 1000–1999 with per-owner PID map; sysfs offsets 3000–3999.
-4. minix is default root (`CONFIG_ROOT_FILESYSTEM="minix"`).
+4. ext2 is the default root (`CONFIG_ROOT_FILESYSTEM="ext2"`); a disk of another built-in type is mounted as what it is, and no mount formats a disk.
 5. Negative errno throughout all backends.
 6. 9p symlink requires backend `vfs_ops.symlink` / `readlink` (see IR0-vfs).
 7. 9p `statfs` asks the host and degrades instead of failing: `virtio_9p_statfs()` issues `Tstatfs` (opcode 8) against the root fid, and `vfs_statfs()` keeps its zeroed defaults if the server does not answer.
@@ -123,12 +123,12 @@ See IR0-vfs for the two-stage router diagram.
   `HOSTSHARE_SYMLINK_OK` (guest) and host `test -L` on probe path.
 - devfs open fails `-ENOENT`: node not registered in `devfs_register_node`.
 - tmpfs `-ENOSPC`: file count or 64 KiB cap hit.
-- MINIX root fail → tmpfs fallback (serial from `vfs_init_root`).
+- No filesystem on the root disk → tmpfs fallback (serial from `vfs_init_root`).
 
 ## 10. Future roadmap
 
 - Unified VFS registration for proc/dev/sys (today: dual router debt).
-- FAT16 (RO + write audit), EXT2 RO, GPT, AHCI(+NCQ) have QEMU smokes; NVMe is Future F6.
+- FAT16 (RO + write audit), ext2 (RW), GPT, AHCI(+NCQ) have QEMU smokes; NVMe is Future F6.
 - Richer permission model on pseudo nodes (future chmod semantics).
 - Process-local mount namespaces — **not implemented**.
 - 9p: more 9P2000.L ops (xattr, flock) — **not implemented**. `Tstatfs` (8) is

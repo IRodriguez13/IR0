@@ -119,8 +119,8 @@ Ver tabla completa en [`../HARDENING.md`](../HARDENING.md). Resumen: split sysca
 
 ### Storage
 
-- ATA, MINIX root, lectura `/dev/hda` — **estable**
-- FAT16 RO + write audit, EXT2 RO, GPT, AHCI(+NCQ) — **estable para prueba**; NVMe — Closed F6
+- ATA, raíz ext2, `/dev/hda` — **estable**; raíz MINIX — legacy, sigue arrancando
+- FAT16 RO + write audit, ext2 (RW), GPT, AHCI(+NCQ) — **estable para prueba**; NVMe — Closed F6
 
 ---
 

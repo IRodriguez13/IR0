@@ -58,5 +58,5 @@ ARM64 used to read the first 128 KiB of `vda` into a buffer, unpack a newc
 CPIO into a RAM table (`fs/ramtab.c`), fold it into tmpfs through `bpath`
 and switch the root with `bpivot`. ARM64 now mounts `vda` like x86 mounts
 `hda`: `root=/dev/vda` on the kernel command line selects the block device
-and `vfs_init_root()` mounts it. The QEMU harnesses build a MINIX image with
-`scripts/inject_init_minix.py` for both ISAs.
+and `vfs_init_root()` mounts it. The QEMU harnesses build an ext2 image with
+`scripts/rootfs/image.py` for both ISAs.

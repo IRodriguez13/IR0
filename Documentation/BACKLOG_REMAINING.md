@@ -467,7 +467,7 @@ inject/link-shard complexity. Kernel EXT2 backend is **ahead** of MINIX for POSI
 
 **Oleada closed (2026-09-21, pre-rc7):** STO-0..STO-4 lab path green (`root-fs-smoke-matrix`,
 `smoke-ext2-root-boot`, `make first-boot PROFILE=development ROOT_FS=ext2`, `ci-local-docker`).
-Product default remains MINIX until maintainer flips profiles (STO-5).
+The kernel default is ext2 since 2026-12-21; the ISD profiles still say MINIX (STO-5).
 
 | ID | Oleada | Scope | Proof gate | Status |
 |----|--------|-------|------------|--------|

@@ -308,7 +308,7 @@
 #endif
 
 #ifndef CONFIG_ROOT_FILESYSTEM
-#define CONFIG_ROOT_FILESYSTEM "minix"
+#define CONFIG_ROOT_FILESYSTEM "ext2"
 #endif
 
 #ifndef CONFIG_ENABLE_NETWORKING

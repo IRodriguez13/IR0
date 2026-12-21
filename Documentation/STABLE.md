@@ -227,10 +227,11 @@ Details: [`mandocs/en/mm.md`](mandocs/en/mm.md), [`MEMORY.md`](MEMORY.md).
 | Item | Status | Notes |
 |------|--------|-------|
 | ATA + `/dev/hda` read | **Stable** | `block_hda_read_contract` ktest |
-| MINIX root on `disk.img` | **Stable** | **Ship root FS** — default boot layout |
+| ext2 root on `disk.img` | **Stable** | Default root on x86_64 and arm64; gates `conformance-x86`, `conformance-arm64` |
+| MINIX root | **Legacy** | Still boots; gate `conformance-x86-minix-root` |
 | VFS mount contracts | **Stable** | `runtime-mount-check`, mount ktests |
 | FAT16 on `block_dev` | **Stable (secondary)** | Montable on `/dev/hdb`; `smoke-fat16-mount` in release gate; write audit `linux-abi-audit-vfs-write-fat`; **not** FAT-as-root in 0.0.1 |
-| EXT2 read-only | **Stable for test** | `smoke-ext2-mount` |
+| ext2 read/write on another disk | **Stable** | `smoke-ext2-mount` |
 | GPT probe | **Stable for test** | `smoke-gpt-partition` |
 | AHCI detect/read/multi + NCQ | **Stable for test** | `smoke-ahci-read` (`AHCI_NCQ_OK` / `UNSUPPORTED`) |
 | NVMe detect+read | **Stable for test** | `smoke-nvme-read` |

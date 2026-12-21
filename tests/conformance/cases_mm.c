@@ -14,13 +14,13 @@
 #include "conf.h"
 
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <time.h>
 
 #define WAIT_MS 5000L
 #define PG RT_PAGE
-#define SWAP_DEV "/dev/hdb"
 #define SWAP_PAGES 64
 
 static long map_anon(long pages, int prot)
@@ -1001,8 +1001,8 @@ static int swap_pages_ok(const volatile unsigned char *p, long from, long count)
 	return 1;
 }
 
-/* With the swap area on: every way a page leaves and comes back. */
-static int swap_paging_out(void)
+/* With the swap area @area on: every way a page leaves and comes back. */
+static int swap_paging_out(const char *area)
 {
 	long total = swap_free_kb();
 	long kb = PG / 1024;
@@ -1036,7 +1036,7 @@ static int swap_paging_out(void)
 	EXPECT(swap_free_kb(), total - (SWAP_PAGES - 7) * kb);
 	/* Taken from before the area goes; the rest comes back with it. */
 	EXPECT(S3(SYS_mprotect, a + 8 * PG, PG, PROT_NONE), 0);
-	EXPECT(S1(SYS_swapoff, SWAP_DEV), 0);
+	EXPECT(S1(SYS_swapoff, area), 0);
 	EXPECT(swap_free_kb(), 0);
 	CHECK(swap_pages_ok(p, 9, SWAP_PAGES - 9));
 	CHECK(swap_pages_ok(p, 1, 1));
@@ -1048,41 +1048,95 @@ static int swap_paging_out(void)
 	return CONF_PASS;
 }
 
+/* mkswap(8) on @fd, for @pages pages; @page is a zeroed page. */
+static int swap_make(long fd, char *page, unsigned int pages)
+{
+	unsigned int *info = (unsigned int *)(page + 1024);
+	int i;
+
+	info[0] = 1;
+	info[1] = pages;
+	for (i = 0; i < 10; i++)
+		page[PG - 10 + i] = "SWAPSPACE2"[i];
+	EXPECT(S4(SYS_pwrite64, fd, page, PG, 0), PG);
+	return CONF_PASS;
+}
+
 /* Pages go to a swap area and come back as they were, protection included. */
 int mm_swap_pageout(void)
 {
+	static const char *const disks[] = { "/dev/hdb", "/dev/vdb" };
 	long size = (SWAP_PAGES + 1) * PG;
-	unsigned int *info;
-	char *page;
+	const char *area;
 	long saved;
+	long page;
 	long dev;
-	long ret;
 	int result;
-	int i;
 
 	if (!conf_guest)
 		return CONF_TCONF;
-	dev = S4(SYS_openat, AT_FDCWD, SWAP_DEV, O_RDWR, 0);
+	area = disks[0];
+	dev = S4(SYS_openat, AT_FDCWD, area, O_RDWR, 0);
+	if (dev < 0)
+	{
+		area = disks[1];
+		dev = S4(SYS_openat, AT_FDCWD, area, O_RDWR, 0);
+	}
 	if (dev < 0)
 		return CONF_TCONF;
 	/* The disk has a filesystem other cases use: put it back after. */
 	OK(saved, map_anon(SWAP_PAGES + 1, PROT_READ | PROT_WRITE));
 	EXPECT(S4(SYS_pread64, dev, saved, size, 0), size);
-	OK(ret, map_anon(1, PROT_READ | PROT_WRITE));
-	page = (char *)ret;
-	info = (unsigned int *)(page + 1024);
-	info[0] = 1;
-	info[1] = SWAP_PAGES;
-	for (i = 0; i < 10; i++)
-		page[PG - 10 + i] = "SWAPSPACE2"[i];
-	EXPECT(S4(SYS_pwrite64, dev, page, PG, 0), PG);
-	EXPECT(S2(SYS_swapon, SWAP_DEV, 0), 0);
-	result = swap_paging_out();
-	S1(SYS_swapoff, SWAP_DEV);
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	EXPECT(swap_make(dev, (char *)page, SWAP_PAGES), CONF_PASS);
+	EXPECT(S2(SYS_swapon, area, 0), 0);
+	result = swap_paging_out(area);
+	S1(SYS_swapoff, area);
 	EXPECT(S4(SYS_pwrite64, dev, saved, size, 0), size);
 	EXPECT(S1(SYS_fsync, dev), 0);
 	EXPECT(S1(SYS_close, dev), 0);
 	EXPECT(S2(SYS_munmap, saved, size), 0);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return result;
+}
+
+/* The same on a file of the root filesystem; one with holes is no area. */
+int mm_swap_file(void)
+{
+	/* Pages that are in pieces on the disk are left out: some to spare. */
+	const int pages = SWAP_PAGES + 8;
+	struct stat st;
+	long page;
+	long fd;
+	int result;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	/* Nor is a file of a filesystem without blocks. */
+	(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	EXPECT_ERR(S2(SYS_swapon, "/proc/version", 0), EINVAL);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/swap-holes", O_CREAT | O_RDWR, 0600));
+	EXPECT(swap_make(fd, (char *)page, pages), CONF_PASS);
+	EXPECT(S2(SYS_ftruncate, fd, (pages + 1) * PG), 0);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	/* MINIX fills what ftruncate(2) adds. */
+	if (st.st_blocks * 512 < st.st_size)
+		EXPECT_ERR(S2(SYS_swapon, "/swap-holes", 0), EINVAL);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-holes", 0), 0);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/swap-area", O_CREAT | O_RDWR, 0600));
+	for (i = 1; i <= pages; i++)
+		EXPECT(S4(SYS_pwrite64, fd, page, PG, i * PG), PG);
+	EXPECT(swap_make(fd, (char *)page, pages), CONF_PASS);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_swapon, "/swap-area", 0), 0);
+	result = swap_paging_out("/swap-area");
+	S1(SYS_swapoff, "/swap-area");
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-area", 0), 0);
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	return result;
 }

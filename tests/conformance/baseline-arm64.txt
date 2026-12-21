@@ -4,17 +4,8 @@
 # A case that starts passing is reported as FIXED: remove its line.
 # See Documentation/conformance.md.
 
-mm_swap_pageout TCONF  # no second disk in this guest
-fs_ext2_inode_lifetime TCONF  # the arm64 guest has no second (ext2 scratch) disk
-fs_fat_unlink_open_file TCONF  # the arm64 guest has no FAT16 scratch disk
 fs_9p_unlink_open_file TCONF  # the arm64 guest has no virtio-9p share
-fs_dev_block TCONF  # the arm64 guest has no second disk
 fs_dev_hci_user_addresses TCONF  # no HCI controller on virt
-fs_fifo_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
-fs_mknod_chr_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
-fs_symlink_ext2_remount TCONF  # the arm64 guest has no second (ext2 scratch) disk
-fs_fat_mknod_eperm TCONF  # the arm64 guest has no FAT16 scratch disk
-fs_rename_dir_ext2 TCONF  # the arm64 guest has no second (ext2 scratch) disk
 sig_fpe_si_code TCONF  # arm64 traps FP exceptions only optionally; QEMU cortex-a57 does not (FPCR trap enables RAZ)
 smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs
 smp_munmap_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
