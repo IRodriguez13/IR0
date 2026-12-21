@@ -26,6 +26,7 @@
 #include <ir0/sched.h>
 #include <ir0/signal_irq.h>
 #include <ir0/task_ops.h>
+#include <ir0/timekeeping.h>
 #include <ir0/tls.h>
 
 static uint64_t rt_sigaction_mask_from_sigset(const sigset_t *set, size_t sigsetsize)
@@ -295,7 +296,7 @@ int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
 	{
 		if (copy_from_user(&kts, uts, sizeof(kts)) != 0)
 			return -EFAULT;
-		ret = ir0_clock_deadline_ms(&kts, 0, 0, &deadline);
+		ret = ir0_clock_deadline_ns(&kts, 0, 0, &deadline);
 		if (ret)
 			return ret;
 		ret = -EAGAIN;
@@ -320,7 +321,7 @@ int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
 				ret = -EINTR;
 				break;
 			}
-			if (uts && clock_get_uptime_milliseconds() >= deadline)
+			if (uts && ktime_get_ns() >= deadline)
 				break;
 			if (uts && !ir0_clock_wait_armed(p))
 				ir0_clock_wait_arm(p, deadline);

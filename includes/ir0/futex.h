@@ -43,12 +43,12 @@ struct process;
 /*
  * ir0_futex_wait - Sleep on @uaddr while it holds @val (Linux futex_wait()).
  * @proc is current. Ends on a wake whose bitset meets @bitset (0), at the
- * monotonic @deadline_ms (-ETIMEDOUT), or on a signal (-ERESTARTSYS, or
+ * monotonic @deadline_ns (-ETIMEDOUT), or on a signal (-ERESTARTSYS, or
  * -ERESTARTNOHAND for a timed wait). -EAGAIN when the word is not @val,
  * -EINVAL for a zero bitset or a misaligned word, -EFAULT for a bad one.
  */
 int ir0_futex_wait(struct process *proc, int *uaddr, int val,
-		   unsigned int flags, uint32_t bitset, uint64_t deadline_ms);
+		   unsigned int flags, uint32_t bitset, uint64_t deadline_ns);
 
 /*
  * ir0_futex_wake - Wake up to @nr_wake (at least one) waiters on @uaddr

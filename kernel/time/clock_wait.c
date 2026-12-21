@@ -31,15 +31,13 @@ static void clock_wait_timeout(struct timer_list *timer)
 	wake_up_process(proc);
 }
 
-void ir0_clock_wait_arm(process_t *proc, uint64_t deadline_ms)
+void ir0_clock_wait_arm(process_t *proc, uint64_t deadline_ns)
 {
 	if (!proc)
 		return;
 	if (!timer_pending(&proc->sleep_timer))
 		timer_setup(&proc->sleep_timer, clock_wait_timeout);
-	/* A deadline past the ns range (an infinite wait) saturates. */
-	mod_timer(&proc->sleep_timer, deadline_ms < UINT64_MAX / NSEC_PER_MSEC ?
-				      deadline_ms * NSEC_PER_MSEC : UINT64_MAX);
+	mod_timer(&proc->sleep_timer, deadline_ns);
 }
 
 void ir0_clock_wait_disarm(process_t *proc)
@@ -53,8 +51,8 @@ int ir0_clock_wait_armed(const process_t *proc)
 	return timer_pending(&proc->sleep_timer);
 }
 
-int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
-			  int realtime, uint64_t *deadline_ms)
+int ir0_clock_deadline_ns(const struct timespec *ts, int absolute,
+			  int realtime, uint64_t *deadline_ns)
 {
 	uint64_t now = ktime_get_ns();
 	uint64_t req;
@@ -64,7 +62,7 @@ int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 		return -EINVAL;
 	if ((uint64_t)ts->tv_sec >= CLOCK_DEADLINE_MAX_SEC)
 	{
-		*deadline_ms = IR0_CLOCK_WAIT_DISARMED - 1;
+		*deadline_ns = IR0_CLOCK_WAIT_DISARMED - 1;
 		return 0;
 	}
 	req = (uint64_t)ts->tv_sec * NSEC_PER_SEC + (uint64_t)ts->tv_nsec;
@@ -73,16 +71,11 @@ int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
 		base = realtime ? ktime_get_real_ns() : now;
 		req = req > base ? req - base : 0;
 	}
-	/*
-	 * Linux sleeps at least the time asked for: the deadline is the
-	 * first whole millisecond at or after now + @ts, in nanoseconds, so
-	 * the millisecond the wait starts in is not counted as a whole one.
-	 */
-	*deadline_ms = (now + req + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
+	*deadline_ns = now + req;
 	return 0;
 }
 
-int ir0_clock_wait_block_until(uint64_t deadline_ms)
+int ir0_clock_wait_block_until(uint64_t deadline_ns)
 {
 	process_t *proc;
 	int ret = 0;
@@ -91,7 +84,7 @@ int ir0_clock_wait_block_until(uint64_t deadline_ms)
 	if (!proc)
 		return -ESRCH;
 
-	ir0_clock_wait_arm(proc, deadline_ms);
+	ir0_clock_wait_arm(proc, deadline_ns);
 	for (;;)
 	{
 		/*
@@ -101,7 +94,7 @@ int ir0_clock_wait_block_until(uint64_t deadline_ms)
 		 * goes back to sleep.
 		 */
 		set_current_state(PROCESS_BLOCKED);
-		if (clock_get_uptime_milliseconds() >= deadline_ms)
+		if (ktime_get_ns() >= deadline_ns)
 			break;
 		if (signal_pending(proc))
 		{
@@ -109,7 +102,7 @@ int ir0_clock_wait_block_until(uint64_t deadline_ms)
 			break;
 		}
 		if (!ir0_clock_wait_armed(proc))
-			ir0_clock_wait_arm(proc, deadline_ms);
+			ir0_clock_wait_arm(proc, deadline_ns);
 
 		/* The sleep timer wakes us. */
 		schedule();

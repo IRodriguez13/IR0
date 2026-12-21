@@ -88,6 +88,33 @@ void arch_timer_oneshot_disarm(void)
 	__asm__ volatile("isb" ::: "memory");
 }
 
+/*
+ * One-shot on the EL1 physical timer (Linux arch_timer_set_next_event()):
+ * the compare value for the time left to @expires_ns, or a tick for 0.
+ * The tick bounds the wait, so a second is the most it is asked for.
+ */
+void clockevent_program(uint64_t expires_ns)
+{
+	uint64_t freq = cntfrq();
+	uint64_t ticks;
+
+	if (freq == 0)
+		return;
+	ticks = freq / CONFIG_TICK_RATE_HZ;
+	if (expires_ns)
+	{
+		uint64_t now = ktime_get_ns();
+		uint64_t left = expires_ns > now ? expires_ns - now : 0;
+
+		if (left > NSEC_PER_SEC)
+			left = NSEC_PER_SEC;
+		ticks = left * freq / NSEC_PER_SEC;
+		if (ticks == 0)
+			ticks = 1;
+	}
+	cntp_write(timer_read() + ticks, CNTP_CTL_ENABLE);
+}
+
 static void arch_timer_irq(uint32_t irq, void *data)
 {
 	(void)irq;
@@ -100,8 +127,8 @@ static void arch_timer_irq(uint32_t irq, void *data)
 	 */
 	if (cpu_id() != 0)
 	{
+		/* The tick sets the next event (clockevent_program()). */
 		tick_handle_periodic();
-		arch_timer_periodic_arm();
 		return;
 	}
 	if (!g_timer_irq_seen)
@@ -115,7 +142,6 @@ static void arch_timer_irq(uint32_t irq, void *data)
 		return;
 	}
 	tick_handle_periodic();
-	arch_timer_periodic_arm();
 }
 
 /* Platform setup: take the timer PPI; the tick starts at IRQ unmask. */

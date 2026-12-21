@@ -25,6 +25,7 @@
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/spinlock.h>
+#include <ir0/timekeeping.h>
 #include <ir0/vma.h>
 
 #define FUTEX_HASH_SIZE 64U
@@ -171,10 +172,10 @@ static int futex_get_value(int *uaddr, int *val)
 }
 
 int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
-		   uint32_t bitset, uint64_t deadline_ms)
+		   uint32_t bitset, uint64_t deadline_ns)
 {
 	struct futex_q q;
-	int timed = deadline_ms != IR0_FUTEX_NO_TIMEOUT;
+	int timed = deadline_ns != IR0_FUTEX_NO_TIMEOUT;
 	int cur = 0;
 	int ret;
 	unsigned long irq_flags;
@@ -207,7 +208,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 		return futex_q_leave(&q) ? 0 : ret;
 
 	if (timed)
-		ir0_clock_wait_arm(proc, deadline_ms);
+		ir0_clock_wait_arm(proc, deadline_ns);
 	for (;;)
 	{
 		/*
@@ -221,7 +222,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 			ret = 0;
 			break;
 		}
-		if (timed && clock_get_uptime_milliseconds() >= deadline_ms)
+		if (timed && ktime_get_ns() >= deadline_ns)
 		{
 			ret = -ETIMEDOUT;
 			break;
@@ -238,7 +239,7 @@ int ir0_futex_wait(process_t *proc, int *uaddr, int val, unsigned int flags,
 			break;
 		}
 		if (timed && !ir0_clock_wait_armed(proc))
-			ir0_clock_wait_arm(proc, deadline_ms);
+			ir0_clock_wait_arm(proc, deadline_ns);
 		if (ir0_futex_before_sleep)
 			ir0_futex_before_sleep(proc);
 		/* A wake since the tests already made us READY: test again. */

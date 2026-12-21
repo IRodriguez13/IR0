@@ -23,25 +23,25 @@ struct timespec;
 
 /*
  * Arm @proc's sleep timer: it makes @proc READY once the monotonic clock
- * reaches @deadline_ms. Disarm it when the wait ends; armed tells whether
+ * reaches @deadline_ns. Disarm it when the wait ends; armed tells whether
  * it is still pending (a fired timer re-arms for the next sleep).
  */
-void ir0_clock_wait_arm(struct process *proc, uint64_t deadline_ms);
+void ir0_clock_wait_arm(struct process *proc, uint64_t deadline_ns);
 void ir0_clock_wait_disarm(struct process *proc);
 int ir0_clock_wait_armed(const struct process *proc);
 
 /*
- * Block current task until @deadline_ms (monotonic ms) or a signal.
+ * Block current task until @deadline_ns (monotonic ns) or a signal.
  * Returns 0 at the deadline, -EINTR when signal_pending(), -ESRCH without
  * a current process.
  */
-int ir0_clock_wait_block_until(uint64_t deadline_ms);
+int ir0_clock_wait_block_until(uint64_t deadline_ns);
 
 /*
- * ir0_clock_deadline_ms - Monotonic deadline in ms for @ts: an interval
+ * ir0_clock_deadline_ns - Monotonic deadline in ns for @ts: an interval
  * from now, or with @absolute a time on CLOCK_REALTIME (@realtime) or
- * CLOCK_MONOTONIC. Rounded up, so a wait never ends early; a time already
- * past is now. Returns 0, or -EINVAL for a malformed timespec.
+ * CLOCK_MONOTONIC. A time already past is now. Returns 0, or -EINVAL for
+ * a malformed timespec.
  */
-int ir0_clock_deadline_ms(const struct timespec *ts, int absolute,
-			  int realtime, uint64_t *deadline_ms);
+int ir0_clock_deadline_ns(const struct timespec *ts, int absolute,
+			  int realtime, uint64_t *deadline_ns);

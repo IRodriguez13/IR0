@@ -27,6 +27,7 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
+#include <ir0/timekeeping.h>
 #include <string.h>
 
 #define TTY_BOUNCE 256
@@ -206,7 +207,7 @@ static int64_t tty_read(struct file *f, void *buf, size_t count)
 	if (minimum == 0)
 	{
 		minimum = 1;
-		expire = clock_get_uptime_milliseconds() + between;
+		expire = ktime_get_ns() + between * NSEC_PER_MSEC;
 		between = 0;
 	}
 	if (minimum > count)
@@ -232,15 +233,15 @@ static int64_t tty_read(struct file *f, void *buf, size_t count)
 			if (end || done == count)
 				return (int64_t)done;
 			if (between)
-				expire = clock_get_uptime_milliseconds() +
-					 between;
+				expire = ktime_get_ns() +
+					 between * NSEC_PER_MSEC;
 			/* Take what else there is before any wait. */
 			if (canon || n == (int64_t)sizeof(kbuf))
 				continue;
 		}
 		if (done >= minimum || hung ||
 		    (expire != (uint64_t)-1 &&
-		     clock_get_uptime_milliseconds() >= expire))
+		     ktime_get_ns() >= expire))
 			return (int64_t)done;
 		if (file_nonblock(f))
 			return done ? (int64_t)done : -EAGAIN;

@@ -470,7 +470,7 @@ int64_t sys_clock_nanosleep(int clock_id, int flags,
 		return ret;
 	if (copy_from_user(&kreq, req, sizeof(kreq)) != 0)
 		return -EFAULT;
-	ret = ir0_clock_deadline_ms(&kreq, absolute, realtime, &deadline);
+	ret = ir0_clock_deadline_ns(&kreq, absolute, realtime, &deadline);
 	if (ret)
 		return ret;
 
@@ -481,10 +481,10 @@ int64_t sys_clock_nanosleep(int clock_id, int flags,
 		return -ERESTARTNOHAND;
 	if (rem)
 	{
-		now = clock_get_uptime_milliseconds();
+		now = ktime_get_ns();
 		now = deadline > now ? deadline - now : 0;
-		krem.tv_sec = (time_t)(now / 1000);
-		krem.tv_nsec = (long)(now % 1000) * 1000000L;
+		krem.tv_sec = (time_t)(now / NSEC_PER_SEC);
+		krem.tv_nsec = (long)(now % NSEC_PER_SEC);
 		if (copy_to_user(rem, &krem, sizeof(krem)) != 0)
 			return -EFAULT;
 	}

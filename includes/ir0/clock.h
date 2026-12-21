@@ -86,6 +86,21 @@ void clock_get_stats(clock_stats_t *stats);
  */
 void tick_handle_periodic(void);
 
+/*
+ * clockevent_program - Set this CPU's local timer to interrupt at
+ * @expires_ns of ktime, or one tick from now for 0 (Linux
+ * clockevent_device set_next_event, one-shot). Each architecture
+ * implements it; the tick calls it with interrupts off.
+ */
+void clockevent_program(uint64_t expires_ns);
+
+/*
+ * A timer was queued first, to expire at @expires_ns: the timekeeping CPU
+ * sets its local timer sooner when that comes before its next event
+ * (Linux hrtimer_reprogram()). From mod_timer().
+ */
+void tick_timer_queued(uint64_t expires_ns);
+
 /* CLOCK_REALTIME at boot, in seconds (/proc/stat btime). */
 uint64_t clock_get_boot_time(void);
 

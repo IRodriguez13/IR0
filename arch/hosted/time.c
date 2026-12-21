@@ -37,6 +37,20 @@ void time_init(void)
 		panic("hosted: the host gives no timer");
 }
 
+/* One-shot on the host timer: the time left to @expires_ns, or a tick. */
+void clockevent_program(uint64_t expires_ns)
+{
+	uint64_t delay = TICK_NSEC;
+
+	if (expires_ns)
+	{
+		uint64_t now = ktime_get_ns();
+
+		delay = expires_ns > now ? expires_ns - now : 1;
+	}
+	(void)host_timer_set(delay);
+}
+
 void udelay(unsigned long us)
 {
 	host_delay_ns((uint64_t)us * NSEC_PER_USEC);

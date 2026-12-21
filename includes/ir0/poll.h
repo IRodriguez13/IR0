@@ -67,7 +67,7 @@ void poll_wake_check(void);
  */
 typedef int (*poll_ready_t)(void *arg, int *busy);
 /*
- * Sleep until @ready, the uptime @expire in milliseconds (-1: never) or a
+ * Sleep until @ready, the monotonic @expire in ns (-1: never) or a
  * signal: the ready count, 0, or -EINTR. poll_wake_check() makes it look.
  */
 int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire);

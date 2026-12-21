@@ -15,6 +15,7 @@
 #include <ir0/io.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
+#include <ir0/timekeeping.h>
 #include <config.h>
 
 #define MSR_IA32_APIC_BASE	0x1BU
@@ -36,7 +37,6 @@
 #define APIC_ICR_STARTUP	0x00000600U
 #define APIC_ICR_LEVEL_ASSERT	0x00004000U
 #define APIC_LVT_MASKED		(1U << 16)
-#define APIC_LVTT_PERIODIC	(1U << 17)
 #define APIC_TDCR_DIV_16	0x3U
 
 #define APIC_CALIBRATE_MS	10U
@@ -44,6 +44,8 @@
 static volatile uint32_t *apic_regs;
 /* Timer counts per scheduler tick at divide-by-16, from the boot CPU. */
 static uint32_t apic_timer_period;
+/* The CPUs whose local timer runs one-shot under clockevent_program(). */
+static uint8_t apic_timer_oneshot[NR_CPUS];
 
 static int apic_map(void)
 {
@@ -179,13 +181,42 @@ void apic_timer_interrupt(void)
 	apic_eoi();
 }
 
+/*
+ * One-shot (Linux lapic_next_event()): the count for the time left to
+ * @expires_ns, at least one; 0 is one tick. A CPU that ticks from the PIT
+ * keeps it: its local timer is not running.
+ */
+void clockevent_program(uint64_t expires_ns)
+{
+	uint64_t count = apic_timer_period;
+	unsigned int cpu = cpu_id();
+
+	if (cpu >= NR_CPUS || !apic_timer_oneshot[cpu])
+		return;
+	if (expires_ns)
+	{
+		uint64_t now = ktime_get_ns();
+		uint64_t left = expires_ns > now ? expires_ns - now : 0;
+
+		count = left * apic_timer_period / TICK_NSEC;
+		if (count == 0)
+			count = 1;
+		if (count > 0xFFFFFFFFU)
+			count = 0xFFFFFFFFU;
+	}
+	apic_write(APIC_TMICT, (uint32_t)count);
+}
+
 int apic_setup_local_timer(void)
 {
-	if (apic_map() != 0 || apic_timer_period == 0)
+	unsigned int cpu = cpu_id();
+
+	if (apic_map() != 0 || apic_timer_period == 0 || cpu >= NR_CPUS)
 		return -ENODEV;
 	apic_enable();
 	apic_write(APIC_TDCR, APIC_TDCR_DIV_16);
-	apic_write(APIC_LVTT, APIC_LVTT_PERIODIC | LOCAL_TIMER_VECTOR);
+	apic_write(APIC_LVTT, LOCAL_TIMER_VECTOR);
+	apic_timer_oneshot[cpu] = 1;
 	apic_write(APIC_TMICT, apic_timer_period);
 	return 0;
 }

@@ -14,6 +14,7 @@
 
 #include <ir0/timer.h>
 #include <ir0/atomic.h>
+#include <ir0/clock.h>
 #include <ir0/spinlock.h>
 
 /*
@@ -72,6 +73,18 @@ void mod_timer(struct timer_list *timer, uint64_t expires)
 		(*link)->pprev = &timer->next;
 	*link = timer;
 	ir0_spin_unlock_irqrestore(&timer_lock, flags);
+	/* The first timer now: the local timer may have to fire sooner. */
+	if (link == &timer_queue)
+		tick_timer_queued(expires);
+}
+
+uint64_t timer_next_expiry(void)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&timer_lock);
+	uint64_t next = timer_queue ? timer_queue->expires : UINT64_MAX;
+
+	ir0_spin_unlock_irqrestore(&timer_lock, flags);
+	return next;
 }
 
 int del_timer(struct timer_list *timer)

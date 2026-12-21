@@ -18,6 +18,7 @@
 #include <ir0/process.h>
 #include <ir0/poll.h>
 #include <ir0/random.h>
+#include <ir0/timekeeping.h>
 #include <string.h>
 #include "tcp_internal.h"
 #include <ir0/netdevice.h>
@@ -372,8 +373,8 @@ int tcp_wire_connect(ip4_addr_t peer_ip, uint16_t peer_port,
 			break;
 		}
 		slice += TCP_WIRE_POLL_MS;
-		(void)ir0_clock_wait_block_until(slice < deadline ? slice :
-								    deadline);
+		(void)ir0_clock_wait_block_until((slice < deadline ? slice :
+						  deadline) * NSEC_PER_MSEC);
 	}
 	mutex_unlock(&tcp_connect_lock);
 	return ret;

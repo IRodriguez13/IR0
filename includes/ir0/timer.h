@@ -50,5 +50,8 @@ int del_timer_sync(struct timer_list *timer);
 
 int timer_pending(const struct timer_list *timer);
 
+/* When the first pending timer expires (ns), UINT64_MAX with none. */
+uint64_t timer_next_expiry(void);
+
 /* Run the callbacks of every timer due by @now ns; the tick calls it. */
 void run_timers(uint64_t now);

@@ -32,6 +32,7 @@
 #include <ir0/overflow.h>
 #include <ir0/atomic.h>
 #include <ir0/spinlock.h>
+#include <ir0/timekeeping.h>
 
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
 #define LSEEK_WHENCE_MAX 4
@@ -66,8 +67,8 @@ int64_t syscall_sleep_ms_locked(uint64_t ms)
 	if (ms == 0)
 		return 0;
 
-	now = clock_get_uptime_milliseconds();
-	ret = ir0_clock_wait_block_until(now + ms);
+	now = ktime_get_ns();
+	ret = ir0_clock_wait_block_until(now + ms * NSEC_PER_MSEC);
 	if (ret == -EINTR)
 		return -ERESTARTSYS;
 	if (ret < 0)
@@ -138,11 +139,13 @@ int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire)
     count = ready(arg, &busy);
     if (count > 0 || signal_pending(self))
       break;
-    now = clock_get_uptime_milliseconds();
+    now = ktime_get_ns();
     if (expire != (uint64_t)-1 && now >= expire)
       break;
+    /* A busy source is looked at again a tick later. */
     if (busy)
-      ir0_clock_wait_arm(self, expire < now + 1 ? expire : now + 1);
+      ir0_clock_wait_arm(self, expire - now < NSEC_PER_MSEC ? expire
+                                                             : now + NSEC_PER_MSEC);
     else if (expire != (uint64_t)-1)
       ir0_clock_wait_arm(self, expire);
     schedule();
@@ -204,7 +207,7 @@ int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire)
    */
   if (file_poll(f) & POLL_BUSY_LOOP)
   {
-    uint64_t tick = clock_get_uptime_milliseconds() + 1;
+    uint64_t tick = ktime_get_ns() + NSEC_PER_MSEC;
 
     if (expire > tick)
       expire = tick;
@@ -267,8 +270,9 @@ int64_t sys_poll(struct pollfd *user_fds, unsigned int nfds, int timeout_ms)
     return ready;
   }
 
-  uint64_t now = clock_get_uptime_milliseconds();
-  uint64_t expire = (timeout_ms < 0) ? (uint64_t)-1 : (now + (uint64_t)timeout_ms);
+  uint64_t now = ktime_get_ns();
+  uint64_t expire = (timeout_ms < 0) ? (uint64_t)-1
+                                     : now + (uint64_t)timeout_ms * NSEC_PER_MSEC;
 
   ready = poll_wait_fds(kfds, nfds, expire, 0);
   if (ready >= 0 &&
@@ -494,7 +498,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
   }
 
   expire = (timeout_ms < 0) ? (uint64_t)-1
-                            : (clock_get_uptime_milliseconds() + (uint64_t)timeout_ms);
+                            : ktime_get_ns() + (uint64_t)timeout_ms * NSEC_PER_MSEC;
   ready = 0;
   for (;;)
   {
@@ -502,7 +506,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     if (ready > 0 || timeout_ms == 0)
       break;
     if (timeout_ms >= 0 && expire != (uint64_t)-1 &&
-        clock_get_uptime_milliseconds() >= expire)
+        ktime_get_ns() >= expire)
       break;
     if (signal_pending(process_get_current()))
       return -EINTR;

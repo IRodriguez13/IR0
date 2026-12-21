@@ -25,6 +25,7 @@
 #include <ir0/kmem.h>
 #include <ir0/time.h>
 #include <ir0/clock.h>
+#include <ir0/timekeeping.h>
 #include <string.h>
 
 #define EPOLL_CTL_ADD 1
@@ -258,7 +259,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	if (rc != 0)
 		return rc;
 	expire = (timeout < 0) ? (uint64_t)-1
-			       : (clock_get_uptime_milliseconds() + (uint64_t)timeout);
+			       : ktime_get_ns() + (uint64_t)timeout * NSEC_PER_MSEC;
 
 	ready = epoll_check_ready(pfds, nfds);
 	if (ready == 0 && timeout != 0)

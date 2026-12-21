@@ -193,7 +193,7 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 		{
 			if (copy_from_user(&ts, timeout, sizeof(ts)) != 0)
 				return -EFAULT;
-			ret = ir0_clock_deadline_ms(
+			ret = ir0_clock_deadline_ns(
 				&ts, cmd == FUTEX_WAIT_BITSET,
 				(op & FUTEX_CLOCK_REALTIME) != 0, &deadline);
 			if (ret)

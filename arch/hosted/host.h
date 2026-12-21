@@ -49,8 +49,10 @@ uint64_t host_clock_ns(void);
 uint64_t host_realtime_ns(void);
 void host_delay_ns(uint64_t ns);
 
-/* hosted_timer_signal() every @period_ns. */
-int host_timer_start(uint64_t period_ns);
+/* hosted_timer_signal() once, @first_ns from now; host_timer_set() again. */
+int host_timer_start(uint64_t first_ns);
+/* hosted_timer_signal() once, @delay_ns from now (at least 1 ns). */
+int host_timer_set(uint64_t delay_ns);
 /*
  * Sleep until a signal, unless *@pending: the check and the sleep are one
  * step, so a signal between them is not lost.

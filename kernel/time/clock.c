@@ -146,7 +146,7 @@ int clock_sleep(uint32_t milliseconds)
 		udelay((unsigned long)milliseconds * 1000UL);
 		return 0;
 	}
-	return ir0_clock_wait_block_until(clock_get_uptime_milliseconds() +
+	return ir0_clock_wait_block_until(ktime_get_ns() + NSEC_PER_MSEC *
 					  milliseconds);
 }
 
@@ -209,6 +209,40 @@ static uint64_t tick_elapsed(struct ir0_cpu_local *cpu)
 }
 
 /*
+ * This CPU's next event: its next tick, or, on the timekeeping CPU, the
+ * first timer due sooner (Linux tick_sched as an hrtimer). The local timer
+ * is one-shot: each interrupt sets the next one.
+ */
+static void tick_program(struct ir0_cpu_local *cpu)
+{
+	uint64_t next = cpu->tick_counted_ns + TICK_NSEC;
+
+	if (cpu_id() == tick_do_timer_cpu)
+	{
+		uint64_t first = timer_next_expiry();
+
+		if (first < next)
+			next = first;
+	}
+	cpu->next_event_ns = next;
+	clockevent_program(next);
+}
+
+void tick_timer_queued(uint64_t expires_ns)
+{
+	struct ir0_cpu_local *cpu;
+	unsigned long flags;
+
+	if (!clock_ready)
+		return;
+	flags = irq_save();
+	cpu = cpu_local();
+	if (cpu_id() == tick_do_timer_cpu && expires_ns < cpu->next_event_ns)
+		tick_program(cpu);
+	irq_restore(flags);
+}
+
+/*
  * Linux tick_handle_periodic(): the periodic local timer interrupt of
  * every CPU. The timekeeping CPU advances time, the load average and the
  * timer queue (tick_periodic()); each CPU then charges the tick to the
@@ -222,7 +256,10 @@ void tick_handle_periodic(void)
 
 	cpu->local_timer_ticks++;
 	if (!clock_ready)
+	{
+		clockevent_program(0);
 		return;
+	}
 	if (cpu_id() == tick_do_timer_cpu)
 	{
 		timekeeping_tick();
@@ -240,11 +277,15 @@ void tick_handle_periodic(void)
 			     exception_frame_is_user(cpu_local_irq_frame()),
 			     ticks);
 
-	/* The quantum ran out: preempt on the way out of the interrupt. */
-	if (curr && !is_idle_task(curr) &&
-	    ++cpu->quantum_ticks >= CLOCK_QUANTUM_TICKS)
+	/*
+	 * The quantum ran out: preempt on the way out of the interrupt. An
+	 * interrupt for a timer between ticks counts no tick.
+	 */
+	if (curr && !is_idle_task(curr) && ticks &&
+	    (cpu->quantum_ticks += (unsigned int)ticks) >= CLOCK_QUANTUM_TICKS)
 	{
 		cpu->quantum_ticks = 0;
 		resched_curr();
 	}
+	tick_program(cpu);
 }

@@ -28,6 +28,7 @@
 #include <ir0/signals.h>
 #include <ir0/sock_inet_ioctl.h>
 #include <ir0/time.h>
+#include <ir0/timekeeping.h>
 #include <string.h>
 
 /* Linux net.core.optmem_max: the most control data of a sendmsg(2). */
@@ -54,12 +55,12 @@ static int sock_fget(int fd, struct file **file)
 
 uint64_t sock_deadline(uint64_t timeo_ms)
 {
-	return timeo_ms ? clock_get_uptime_milliseconds() + timeo_ms : 0;
+	return timeo_ms ? ktime_get_ns() + timeo_ms * NSEC_PER_MSEC : 0;
 }
 
 int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline)
 {
-	if (deadline && clock_get_uptime_milliseconds() >= deadline)
+	if (deadline && ktime_get_ns() >= deadline)
 		return -EAGAIN;
 	if (poll_wait_until(ready, arg, deadline ? deadline : (uint64_t)-1) < 0)
 		return deadline ? -EINTR : -ERESTARTSYS;
@@ -72,7 +73,7 @@ static int sock_wait_event(struct file *f, unsigned int events,
 {
 	int64_t err;
 
-	if (deadline && clock_get_uptime_milliseconds() >= deadline)
+	if (deadline && ktime_get_ns() >= deadline)
 		return -EAGAIN;
 	err = file_wait_event(f, events, deadline);
 	if (err == -ERESTARTSYS && deadline)

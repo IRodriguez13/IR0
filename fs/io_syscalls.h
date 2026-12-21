@@ -44,7 +44,7 @@ unsigned int fd_poll_mask(int fd);
 
 /*
  * poll_wait_fds - Linux do_poll(): sleep until one of @fds has revents,
- * @expire (uptime ms, (uint64_t)-1 for none) passes or a signal arrives.
+ * @expire (monotonic ns, (uint64_t)-1 for none) passes or a signal arrives.
  * @epoll drops closed fds instead of reporting POLLNVAL. Returns the ready
  * count, 0 at the deadline, or -EINTR.
  */

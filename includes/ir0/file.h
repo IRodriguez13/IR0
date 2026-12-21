@@ -188,7 +188,7 @@ int64_t file_pos_write(struct file *f, const void *buf, size_t count);
 unsigned int file_poll(struct file *f);
 /*
  * Sleep until @f has one of @events, POLLERR or POLLHUP, or until @expire
- * (uptime ms, 0 for none). Returns 0 (the caller retries its operation) or
+ * (monotonic ns, 0 for none). Returns 0 (the caller retries its operation) or
  * -ERESTARTSYS for a signal.
  */
 int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire);

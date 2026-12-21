@@ -71,12 +71,25 @@ void host_signals_init(void)
 	}
 }
 
-int host_timer_start(uint64_t period_ns)
+/* The timer of the one CPU: one-shot, set again by every interrupt. */
+static timer_t host_timer;
+
+int host_timer_set(uint64_t delay_ns)
+{
+	struct itimerspec its;
+
+	memset(&its, 0, sizeof(its));
+	if (delay_ns == 0)
+		delay_ns = 1;
+	its.it_value.tv_sec = (time_t)(delay_ns / NSEC_PER_SEC);
+	its.it_value.tv_nsec = (long)(delay_ns % NSEC_PER_SEC);
+	return timer_settime(host_timer, 0, &its, NULL) == 0 ? 0 : -errno;
+}
+
+int host_timer_start(uint64_t first_ns)
 {
 	struct sigaction sa;
 	struct sigevent ev;
-	struct itimerspec its;
-	timer_t timer;
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_timer;
@@ -91,12 +104,9 @@ int host_timer_start(uint64_t period_ns)
 	memset(&ev, 0, sizeof(ev));
 	ev.sigev_notify = SIGEV_SIGNAL;
 	ev.sigev_signo = SIGALRM;
-	if (timer_create(CLOCK_MONOTONIC, &ev, &timer) != 0)
+	if (timer_create(CLOCK_MONOTONIC, &ev, &host_timer) != 0)
 		return -errno;
-	its.it_interval.tv_sec = (time_t)(period_ns / NSEC_PER_SEC);
-	its.it_interval.tv_nsec = (long)(period_ns % NSEC_PER_SEC);
-	its.it_value = its.it_interval;
-	return timer_settime(timer, 0, &its, NULL) == 0 ? 0 : -errno;
+	return host_timer_set(first_ns);
 }
 
 void host_wait_signal(const volatile int *pending)
