@@ -31,6 +31,9 @@
 /* Widest event type + slack; the last slot absorbs anything beyond it. */
 #define KTM_DUMP_TYPE_MAX 64
 
+#define KTM_SLOT_BUSY 1U
+#define KTM_SLOT_TAG(index) (((uint32_t)(index) + 1U) << 1)
+
 static ktm_event_t g_ring[KTM_EVENT_RING_CAP];
 /* Static, not on the stack: dumps run from crash paths with little headroom. */
 static uint8_t g_dump_selected[KTM_EVENT_RING_CAP / 8];
@@ -41,10 +44,13 @@ static uint16_t g_dump_type_count[KTM_DUMP_TYPE_MAX];
  */
 static atomic_t g_head;
 /*
- * What each slot holds: the index of its event plus one, or 0 while it is
- * written. A reader copies the event and looks again: the same value before
- * and after means that the copy is whole and is the event it wanted. Only a
- * writer that is overtaken by a whole turn of the ring escapes this.
+ * What each slot holds, as KTM_SLOT_TAG(index) of its event: the index plus
+ * one, shifted, with KTM_SLOT_BUSY set while a writer fills it. A writer
+ * takes the slot only from an older event that nobody writes; a writer the
+ * ring has overtaken by a whole turn drops its event, as the ring would have
+ * written over it anyway. A reader copies the event and looks again: the
+ * same tag, not busy, before and after means the copy is whole and is the
+ * event it wanted (a seqcount per slot).
  */
 static atomic_t g_published[KTM_EVENT_RING_CAP];
 static uint32_t g_tail; /* next read index, for the one reader */
@@ -62,7 +68,7 @@ void ktm_set_current_context(ktm_context_t *ctx)
 
 #if defined(CONFIG_KTM_EVENTS) && CONFIG_KTM_EVENTS
 
-/* What is in the slot of event @index: @index + 1 when it is that event. */
+/* The tag of the slot of event @index, busy bit included. */
 static uint32_t ktm_slot_published(uint32_t index)
 {
 	return (uint32_t)atomic_read_acquire(
@@ -72,11 +78,36 @@ static uint32_t ktm_slot_published(uint32_t index)
 /* Copy event @index to @dst. False: not written yet, or written over. */
 static bool ktm_event_get(uint32_t index, ktm_event_t *dst)
 {
-	if (ktm_slot_published(index) != index + 1U)
+	if (ktm_slot_published(index) != KTM_SLOT_TAG(index))
 		return false;
 	*dst = g_ring[index % KTM_EVENT_RING_CAP];
 	smp_rmb();
-	return ktm_slot_published(index) == index + 1U;
+	return ktm_slot_published(index) == KTM_SLOT_TAG(index);
+}
+
+/*
+ * Mark the slot of event @head busy. False when another writer fills it or
+ * it already holds a newer event: this one is lost to the ring.
+ */
+static bool ktm_slot_claim(atomic_t *published, uint32_t head)
+{
+	uint32_t want = KTM_SLOT_TAG(head);
+	uint32_t old = (uint32_t)atomic_read(published);
+
+	for (;;)
+	{
+		uint32_t seen;
+
+		if (old & KTM_SLOT_BUSY)
+			return false;
+		if (old != 0 && (int32_t)(want - old) <= 0)
+			return false;
+		seen = (uint32_t)atomic_cmpxchg(published, (int)old,
+						(int)(want | KTM_SLOT_BUSY));
+		if (seen == old)
+			return true;
+		old = seen;
+	}
 }
 
 #endif
@@ -104,10 +135,14 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 	(void)published;
 	(void)head;
 #else
+	/* The flight recorder keeps every event, even one the ring loses. */
+	KTM_FLIGHT((uint16_t)type, (uint32_t)arg0, (uint32_t)arg1,
+		   (uint32_t)arg2, (uint32_t)arg3);
 	head = (uint32_t)atomic_fetch_add(1, &g_head);
 	slot = &g_ring[head % KTM_EVENT_RING_CAP];
 	published = &g_published[head % KTM_EVENT_RING_CAP];
-	atomic_set(published, 0);
+	if (!ktm_slot_claim(published, head))
+		return;
 	smp_wmb();
 	slot->sequence = (uint64_t)head + 1U;
 	slot->timestamp = ktime_get_ns();
@@ -119,12 +154,7 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 	slot->arg1 = arg1;
 	slot->arg2 = arg2;
 	slot->arg3 = arg3;
-	smp_wmb();
-	atomic_set(published, (int)(head + 1U));
-
-	KTM_FLIGHT((uint16_t)type, (uint32_t)arg0, (uint32_t)arg1,
-		   (uint32_t)arg2, (uint32_t)arg3);
-
+	atomic_set_release(published, (int)KTM_SLOT_TAG(head));
 #endif
 }
 
