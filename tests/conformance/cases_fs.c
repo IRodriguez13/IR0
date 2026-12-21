@@ -1799,6 +1799,9 @@ int fs_ext2_names_and_owners(void)
 		OK(fd, S4(SYS_openat, AT_FDCWD, long_name(path, i),
 			  O_CREAT | O_EXCL | O_WRONLY, 0600));
 		EXPECT(S3(SYS_fchown, fd, 100000 + i, 200000 + i), 0);
+		/* chown(2): -1 leaves that owner as it is. */
+		EXPECT(S3(SYS_fchown, fd, -1, 200000 + i), 0);
+		EXPECT(S3(SYS_fchown, fd, 100000 + i, -1), 0);
 		EXPECT(S1(SYS_close, fd), 0);
 	}
 	EXPECT(S2(SYS_umount2, "t", 0), 0);

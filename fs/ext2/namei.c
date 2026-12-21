@@ -403,6 +403,11 @@ static int ext2_chown(const char *path, uid_t owner, gid_t group)
 
 	if (ret != 0)
 		return ret;
+	/* chown(2): -1 leaves that owner as it is. */
+	if (owner == (uid_t)-1)
+		owner = inode.i_uid | (uid_t)inode.i_uid_high << 16;
+	if (group == (gid_t)-1)
+		group = inode.i_gid | (gid_t)inode.i_gid_high << 16;
 	ext2_set_owner(&inode, owner, group);
 	inode.i_ctime = ext2_now();
 	return ext2_write_inode(v, ino, &inode);
