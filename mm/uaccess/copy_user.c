@@ -102,6 +102,18 @@ long strncpy_from_user(char *dst, const char *src, long count)
 	if (!dst || !src)
 		return -EFAULT;
 
+	/* A string of the kernel ends at its NUL: what follows is not ours. */
+	if (uaccess_kernel(process_get_current()))
+	{
+		for (done = 0; done < count; done++)
+		{
+			dst[done] = src[done];
+			if (dst[done] == '\0')
+				return done;
+		}
+		return count;
+	}
+
 	/*
 	 * Copy at most to the end of each source page, so a string that ends
 	 * just before an unmapped page never touches it.
