@@ -6,6 +6,7 @@
 
 # No Bluetooth transport on these boards yet: the interface reports -ENOSYS.
 PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \
+	drivers/usb/usb_host.o \
 	drivers/tty/tty_drivers_dt.o
 
 ifneq ($(CONFIG_ENABLE_NETWORKING),n)

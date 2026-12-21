@@ -67,6 +67,16 @@ void ir0_bluetooth_poll(void)
 {
 }
 
+int ir0_bt_hci_controller_open(void)
+{
+	return -ENODEV;
+}
+
+int ir0_bt_hci_inquiry_start(void)
+{
+	return -ENODEV;
+}
+
 /* No controller on this platform: the node answers ENXIO. */
 static int hci_chr_open(struct file *f)
 {

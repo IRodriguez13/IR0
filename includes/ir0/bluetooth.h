@@ -30,6 +30,15 @@ int ir0_bt_sysfs_sessions_read(char *buf, size_t count);
 extern const struct file_operations hci_fops;
 
 /*
+ * Bring the controller up for an HCI socket. 0 when it answered reset,
+ * -ENODEV when there is no controller.
+ */
+int ir0_bt_hci_controller_open(void);
+
+/* Start inquiry on a controller that is already up. */
+int ir0_bt_hci_inquiry_start(void);
+
+/*
  * ir0_bluetooth_poll - Process pending HCI events from the main idle loop.
  */
 void ir0_bluetooth_poll(void);

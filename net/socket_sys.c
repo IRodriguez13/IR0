@@ -122,12 +122,14 @@ static int sock_create(int family, int type, int protocol, struct socket **res)
 
 	if (type & ~(SOCK_TYPE_MASK | SOCK_CLOEXEC | SOCK_NONBLOCK))
 		return -EINVAL;
-	if (family != AF_UNIX && family != AF_INET)
+	if (family != AF_UNIX && family != AF_INET && family != AF_BLUETOOTH)
 		return -EAFNOSUPPORT;
 	if (base >= SOCK_MAX)
 		return -EINVAL;
 	if (KTM_FAULT_HIT("sock.create"))
 		return -ENOMEM;
+	if (family == AF_BLUETOOTH)
+		return hci_sock_create(base, protocol, res);
 	return family == AF_UNIX ? unix_create(base, protocol, res) :
 				   inet_create(base, protocol, res);
 }
@@ -759,6 +761,8 @@ static int64_t sock_file_ioctl(struct file *f, uint32_t request, void *arg)
 	struct socket *sock = sock_of(f);
 	int n;
 
+	if (sock->ops->family == AF_BLUETOOTH)
+		return hci_sock_ioctl(sock, request, arg);
 	if (request != IR0_CONSOLE_FIONREAD || !sock->ops->readable)
 		return sock_inet_ioctl(request, arg);
 	n = sock->ops->readable(sock);

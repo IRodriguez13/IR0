@@ -1,14 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /**
- * IR0 Kernel — Core system software
- * Copyright (C) 2026  Iván Rodriguez
- *
- * This file is part of the IR0 Operating System.
- * Distributed under the terms of the GNU General Public License v3.0.
- * See the LICENSE file in the project root for full license information.
- *
- * File: usb_host.h
- * Description: USB host facade for staged driver bootstrap.
+ * IR0 Kernel — USB host facade.
  */
 
 #pragma once
@@ -16,22 +8,27 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/*
- * ir0_usb_host_init - PCI scan and host-controller scaffold init.
- *
- * Returns: 0 on success, negative errno on failure.
- */
 int ir0_usb_host_init(void);
-
-/*
- * ir0_usb_host_controller_count - Controllers found on last PCI scan.
- */
 int ir0_usb_host_controller_count(void);
+int ir0_usb_host_describe(int idx, char *buf, size_t len);
+
+/* 1 after a device descriptor was read. 0 otherwise. */
+int ir0_usb_device_enumerated(void);
 
 /*
- * ir0_usb_host_describe - One-line summary for controller @idx from last PCI scan.
- *
- * Writes BDF, vendor:device, PCI programming interface, and BAR0 raw dword.
- *
- * Returns: 0 on success, negative errno on failure.
+ * Linux topology name of the enumerated device, "bus-port" (for example "1-1").
+ * Returns the length, or -ENODEV.
  */
+int ir0_usb_topology_name(char *buf, size_t count);
+
+/* Linux sysfs text for the enumerated device. -ENODEV when none. */
+int ir0_usb_sysfs_id_vendor(char *buf, size_t count);
+int ir0_usb_sysfs_id_product(char *buf, size_t count);
+int ir0_usb_sysfs_busnum(char *buf, size_t count);
+int ir0_usb_sysfs_devnum(char *buf, size_t count);
+
+/* The 18-byte device descriptor. -ENODEV when none. */
+int ir0_usb_device_descriptor(uint8_t *buf, size_t len);
+
+/* Register /dev/bus/usb/001/001 when a descriptor was read. */
+void ir0_usb_publish_node(void);

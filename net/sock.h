@@ -102,6 +102,8 @@ struct socket
 /* socket(2) of each family: 0 and a new socket, or -errno. */
 int unix_create(int type, int protocol, struct socket **res);
 int inet_create(int type, int protocol, struct socket **res);
+int hci_sock_create(int type, int protocol, struct socket **res);
+int64_t hci_sock_ioctl(struct socket *sock, uint32_t request, void *arg);
 
 /*
  * Wait until @ready, @deadline (of sock_deadline()) or a signal: 0, -EAGAIN,

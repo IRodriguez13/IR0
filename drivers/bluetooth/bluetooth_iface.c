@@ -15,6 +15,7 @@
 #include "bluetooth_init.h"
 #include "bt_device.h"
 #include "bt_sysfs.h"
+#include "hci_core.h"
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
@@ -75,6 +76,30 @@ int ir0_bt_sysfs_topology_neighbors_read(char *buf, size_t count)
 int ir0_bt_sysfs_sessions_read(char *buf, size_t count)
 {
 	return bt_show_locked(bt_sysfs_sessions_read, buf, count);
+}
+
+int ir0_bt_hci_controller_open(void)
+{
+	struct hci_device *dev;
+	int ret;
+
+	mutex_lock(&bt_lock);
+	ret = bt_hci_open();
+	dev = hci_get_device();
+	if (ret == 0 && (!dev || !dev->initialized))
+		ret = -ENODEV;
+	mutex_unlock(&bt_lock);
+	return ret;
+}
+
+int ir0_bt_hci_inquiry_start(void)
+{
+	int ret;
+
+	mutex_lock(&bt_lock);
+	ret = hci_inquiry(8, 0);
+	mutex_unlock(&bt_lock);
+	return ret;
 }
 
 /* The idle task must not sleep: whoever holds the lock polls anyway. */
