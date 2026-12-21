@@ -1,0 +1,220 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: ext2.h
+ * Description: ext2 on-disk format and the interface between its parts
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#pragma once
+
+#include <fs/vfs.h>
+#include <ir0/inode.h>
+#include <ir0/stat.h>
+#include <ir0/types.h>
+#include <ir0/vfs_backend.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define EXT2_SUPER_MAGIC  0xEF53
+#define EXT2_SUPER_OFFSET 1024U
+#define EXT2_ROOT_INO     2U
+#define EXT2_GOOD_OLD_FIRST_INO  11U
+#define EXT2_GOOD_OLD_INODE_SIZE 128U
+#define EXT2_LINK_MAX     32000U
+#define EXT2_NAME_MAX     255U
+
+#define EXT2_VALID_FS 0x0001 /* s_state: unmounted cleanly */
+
+#define EXT2_FEATURE_INCOMPAT_FILETYPE      0x0002U
+#define EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER 0x0001U
+#define EXT2_FEATURE_RO_COMPAT_LARGE_FILE   0x0002U
+
+#define EXT2_INDEX_FL 0x00001000U /* i_flags: a hashed directory */
+
+/* i_block: direct blocks, then one, two and three levels of tables. */
+#define EXT2_NDIR_BLOCKS 12U
+#define EXT2_N_BLOCKS    15U
+/* A shorter symlink target is in i_block itself. */
+#define EXT2_FAST_SYMLINK_MAX (EXT2_N_BLOCKS * 4U)
+
+#define EXT2_SECTOR_SIZE 512U
+
+struct ext2_super
+{
+	uint32_t s_inodes_count;
+	uint32_t s_blocks_count;
+	uint32_t s_r_blocks_count;
+	uint32_t s_free_blocks_count;
+	uint32_t s_free_inodes_count;
+	uint32_t s_first_data_block;
+	uint32_t s_log_block_size;
+	uint32_t s_log_frag_size;
+	uint32_t s_blocks_per_group;
+	uint32_t s_frags_per_group;
+	uint32_t s_inodes_per_group;
+	uint32_t s_mtime;
+	uint32_t s_wtime;
+	uint16_t s_mnt_count;
+	uint16_t s_max_mnt_count;
+	uint16_t s_magic;
+	uint16_t s_state;
+	uint16_t s_errors;
+	uint16_t s_minor_rev_level;
+	uint32_t s_lastcheck;
+	uint32_t s_checkinterval;
+	uint32_t s_creator_os;
+	uint32_t s_rev_level;
+	uint16_t s_def_resuid;
+	uint16_t s_def_resgid;
+	uint32_t s_first_ino;
+	uint16_t s_inode_size;
+	uint16_t s_block_group_nr;
+	uint32_t s_feature_compat;
+	uint32_t s_feature_incompat;
+	uint32_t s_feature_ro_compat;
+} __attribute__((packed));
+
+struct ext2_group
+{
+	uint32_t bg_block_bitmap;
+	uint32_t bg_inode_bitmap;
+	uint32_t bg_inode_table;
+	uint16_t bg_free_blocks_count;
+	uint16_t bg_free_inodes_count;
+	uint16_t bg_used_dirs_count;
+	uint16_t bg_pad;
+	uint32_t bg_reserved[3];
+};
+
+struct ext2_inode
+{
+	uint16_t i_mode;
+	uint16_t i_uid;
+	uint32_t i_size;
+	uint32_t i_atime;
+	uint32_t i_ctime;
+	uint32_t i_mtime;
+	uint32_t i_dtime;
+	uint16_t i_gid;
+	uint16_t i_links_count;
+	uint32_t i_blocks; /* in sectors, tables included */
+	uint32_t i_flags;
+	uint32_t i_osd1;
+	uint32_t i_block[EXT2_N_BLOCKS];
+	uint32_t i_generation;
+	uint32_t i_file_acl;
+	uint32_t i_size_high; /* regular files; i_dir_acl of a directory */
+	uint32_t i_faddr;
+	uint32_t i_osd2_frag;
+	uint16_t i_uid_high;
+	uint16_t i_gid_high;
+	uint32_t i_osd2_reserved;
+};
+
+_Static_assert(sizeof(struct ext2_inode) == 128, "ext2 inode is 128 bytes");
+_Static_assert(sizeof(struct ext2_group) == 32, "ext2 group is 32 bytes");
+
+struct ext2_dirent
+{
+	uint32_t inode; /* 0: free room */
+	uint16_t rec_len;
+	uint8_t name_len;
+	uint8_t file_type;
+	char name[];
+} __attribute__((packed));
+
+/* A mounted volume. Every operation on it runs under the fs-op lock. */
+struct ext2_vol
+{
+	struct ext2_vol *next;
+	dev_t dev;
+	uint32_t block_size;
+	uint32_t ptrs;	      /* block numbers in a block */
+	uint32_t inode_size;
+	uint32_t groups;
+	uint32_t overhead;    /* blocks that never hold files */
+	int dirtied;	      /* the medium says it is mounted */
+	uint16_t clean_state; /* s_state to leave at umount */
+	struct ext2_super super;
+	struct ext2_group *group;
+	struct super_block *sb; /* the VFS mount */
+	char mount_path[];
+};
+
+/* super.c */
+/* Copy @len bytes from or to byte @pos of the volume. 0, -EIO or -ENOMEM. */
+int ext2_dev_read(struct ext2_vol *v, uint64_t pos, void *buf, size_t len);
+int ext2_dev_write(struct ext2_vol *v, uint64_t pos, const void *buf,
+		   size_t len);
+int ext2_zero_block(struct ext2_vol *v, uint32_t block);
+/* The superblock, and the descriptor of @group, to the medium. */
+int ext2_write_super(struct ext2_vol *v, uint32_t group);
+uint32_t ext2_now(void);
+
+static inline uint64_t ext2_block_pos(const struct ext2_vol *v, uint32_t block)
+{
+	return (uint64_t)block * v->block_size;
+}
+
+/* balloc.c */
+/* A free block, the nearest after @goal there is; its contents are stale. */
+int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, uint32_t *block);
+void ext2_free_blocks(struct ext2_vol *v, uint32_t block, uint32_t count);
+int ext2_alloc_inode(struct ext2_vol *v, uint32_t parent, int directory,
+		     uint32_t *ino);
+void ext2_free_inode(struct ext2_vol *v, uint32_t ino, int directory);
+
+/* inode.c */
+int ext2_read_inode(struct ext2_vol *v, uint32_t ino, struct ext2_inode *out);
+int ext2_write_inode(struct ext2_vol *v, uint32_t ino,
+		     const struct ext2_inode *in);
+/* ext2_write_inode() of a new inode: clears what a large one has after it. */
+int ext2_init_inode(struct ext2_vol *v, uint32_t ino,
+		    const struct ext2_inode *in);
+uint64_t ext2_inode_size(const struct ext2_inode *inode);
+/*
+ * The block of @inode, number @ino, that holds its block @index; 0: a hole.
+ * With @create a hole gets a block: *@fresh says that its contents are stale.
+ * @inode changes in memory only.
+ */
+int ext2_bmap(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,
+	      uint64_t index, int create, uint32_t *block, int *fresh);
+int ext2_file_read(struct ext2_vol *v, uint32_t ino, void *buf, size_t count,
+		   size_t *done, off_t offset);
+int ext2_file_write(struct ext2_vol *v, uint32_t ino, const void *buf,
+		    size_t count, size_t *done, off_t offset);
+int ext2_file_truncate(struct ext2_vol *v, uint32_t ino, uint64_t length);
+int ext2_stat_inode(struct ext2_vol *v, uint32_t ino, stat_t *st);
+/* Where on the disk a file with no holes is, for swapon(2). */
+int ext2_swap_extents(struct ext2_vol *v, uint32_t ino,
+		      struct ir0_swap_extent *out, size_t max, size_t *count);
+/* Free the file @ino, which has no link and no user, with its blocks. */
+void ext2_delete_inode(struct ext2_vol *v, uint32_t ino,
+		       struct ext2_inode *inode);
+
+/* dir.c */
+int ext2_dir_find(struct ext2_vol *v, uint32_t dir, const char *name,
+		  size_t len, uint32_t *ino);
+int ext2_dir_add(struct ext2_vol *v, uint32_t dir, const char *name,
+		 uint32_t child, mode_t mode);
+int ext2_dir_remove(struct ext2_vol *v, uint32_t dir, const char *name);
+/* Write the first block of directory @dir, @inode in memory: "." and "..". */
+int ext2_dir_init(struct ext2_vol *v, uint32_t dir, struct ext2_inode *inode,
+		  uint32_t parent);
+int ext2_dir_set_parent(struct ext2_vol *v, uint32_t dir, uint32_t parent);
+/* 0 when @dir holds only "." and "..", else -ENOTEMPTY or an I/O error. */
+int ext2_dir_empty(struct ext2_vol *v, uint32_t dir);
+int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
+		  int max);
+
+/* namei.c */
+extern struct vfs_ops ext2_ops;
+/* The volume that holds @path, and what follows its mount point. */
+struct ext2_vol *ext2_vol_of_path(const char *path, const char **rel);
