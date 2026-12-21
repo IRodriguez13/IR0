@@ -75,12 +75,70 @@ static int read_text(const char *path, char *buf, size_t len)
 	return (int)n;
 }
 
+/*
+ * read(2) with a known value in every SSE register: the ABI says that a
+ * system call keeps them, so the driver behind @path must not use them.
+ * Returns the number of registers that changed, or -1 without the file.
+ */
+static int sse_changed_by_read(const char *path)
+{
+	static uint8_t want[16][16] __attribute__((aligned(16)));
+	static uint8_t got[16][16] __attribute__((aligned(16)));
+	char buf[256];
+	int fd = open(path, O_RDONLY);
+	int changed = 0;
+	long ret = 0;
+
+	if (fd < 0)
+		return -1;
+	for (int i = 0; i < 16; i++)
+		memset(want[i], 0xa0 + i, sizeof(want[i]));
+#define REGS(op) \
+	op(0) op(1) op(2) op(3) op(4) op(5) op(6) op(7) \
+	op(8) op(9) op(10) op(11) op(12) op(13) op(14) op(15)
+#define LOAD(n) "movaps " #n "*16(%[want]), %%xmm" #n "\n\t"
+#define STORE(n) "movaps %%xmm" #n ", " #n "*16(%[got])\n\t"
+	__asm__ volatile(REGS(LOAD) "syscall\n\t" REGS(STORE)
+			 : "+a"(ret)
+			 : "D"((long)fd), "S"(buf), "d"(sizeof(buf)),
+			   [want] "r"(want), [got] "r"(got)
+			 : "rcx", "r11", "memory", "xmm0", "xmm1", "xmm2",
+			   "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
+			   "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14",
+			   "xmm15");
+	close(fd);
+	for (int i = 0; i < 16; i++)
+		changed += memcmp(want[i], got[i], sizeof(want[i])) != 0;
+	return changed;
+}
+
+static void test_sse_registers_kept(void)
+{
+	static const char *const paths[] = {
+		"/proc/self/stat",
+		"/proc/bluetooth/scan",
+		"/proc/bluetooth/devices",
+		"/sys/class/bluetooth/hci0/address",
+	};
+	int changed = 0;
+
+	for (unsigned int i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+	{
+		int n = sse_changed_by_read(paths[i]);
+
+		if (n > 0)
+			changed += n;
+	}
+	ksft_print_num("sse_registers_changed", changed);
+	ksft_test_result(changed == 0, "sse_registers_kept");
+}
+
 int main(void)
 {
 	struct sockaddr_hci addr;
 	int pass;
 
-	ksft_set_plan(4);
+	ksft_set_plan(5);
 
 	g_hci_fd = socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI);
 	pass = g_hci_fd >= 0 || errno == EAFNOSUPPORT;
@@ -190,5 +248,6 @@ int main(void)
 		ksft_test_result(pass, "usb_node_matches_sysfs");
 	}
 
+	test_sse_registers_kept();
 	return ksft_exit();
 }

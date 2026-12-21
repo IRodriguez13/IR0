@@ -11,9 +11,9 @@ arm64) TARGET="$ROOT/rust/aarch64-ir0-kernel.json" ;;
 *) echo "rust_kernel_build: unsupported ARCH=$ARCH" >&2; exit 2 ;;
 esac
 
-OUT="$ROOT/build/rust/$ARCH"
+OUT="${IR0_RUST_OUT:-$ROOT/build/rust/$ARCH}"
 mkdir -p "$OUT"
-export IR0_ROOT="$ROOT"
+export IR0_ROOT="$ROOT" ARCH
 
 cfg=
 if [ "${CONFIG_ENABLE_USB_HOST:-n}" != n ] && [ "$ARCH" = x86-64 ]; then
@@ -38,5 +38,22 @@ if [ -z "$lib" ]; then
 	echo "rust_kernel_build: libir0_kernel.a missing" >&2
 	exit 1
 fi
+
+# The kernel keeps the user's floating point registers only when it switches
+# tasks: its own code must not touch them, as -mno-sse and
+# -mgeneral-regs-only ensure for C.
+case "$ARCH" in
+x86-64) dump=objdump; fp='%[xyz]mm[0-9]' ;;
+arm64) dump=aarch64-linux-gnu-objdump; fp='[[:space:],{[][vqdshb][0-9]+[],.[:space:]]' ;;
+esac
+# Branch targets are hexadecimal numbers that look like register names.
+"$dump" -d --no-show-raw-insn "$lib" |
+	sed 's/[0-9a-f]* <[^>]*>//g' > "$OUT/libir0_kernel.dis"
+if grep -m 3 -E "^ +[0-9a-f]+:.*$fp" "$OUT/libir0_kernel.dis" >&2; then
+	echo "rust_kernel_build: Rust code uses floating point registers" >&2
+	exit 1
+fi
+rm -f "$OUT/libir0_kernel.dis"
+
 cp "$lib" "$OUT/libir0_kernel.a"
 echo "  RUST    $OUT/libir0_kernel.a"

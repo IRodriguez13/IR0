@@ -915,7 +915,7 @@ ir0-selftest-usb-bt-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_USB_BT)
 	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_USB_BT) \
-		--done "ok 4 usb_node_matches_sysfs" \
+		--done "ok 5 sse_registers_kept" \
 		--log $(HOST_TMP)/ir0-selftest-x86-usb-bt.log
 	@echo "✓ ir0-selftest-usb-bt-x86"
 	@echo "--- host ---"

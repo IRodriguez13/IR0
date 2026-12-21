@@ -11,7 +11,8 @@
     "linker": "rust-lld",
     "panic-strategy": "abort",
     "disable-redzone": true,
-    "features": "-mmx",
+    "features": "-mmx,-sse,-sse2,-sse3,-ssse3,-sse4.1,-sse4.2,-avx,-avx2,+soft-float",
     "code-model": "kernel",
-    "relocation-model": "static"
+    "relocation-model": "static",
+    "rustc-abi": "softfloat"
 }
