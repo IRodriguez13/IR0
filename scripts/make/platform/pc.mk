@@ -19,6 +19,7 @@ PLATFORM_OBJS = \
 	drivers/serial/serial.o \
 	drivers/tty/tty_drivers_pc.o \
 	drivers/rtc/rtc_cmos.o \
+	arch/x86-64/sources/pci_config.o \
 	drivers/storage/ahci.o \
 	drivers/storage/nvme.o \
 	drivers/virtio/virtio_9p_pci.o
@@ -49,18 +50,16 @@ endif
 
 # Bluetooth: the HCI stack reaches its controller over a COM port.
 ifneq ($(CONFIG_ENABLE_BLUETOOTH),n)
-PLATFORM_OBJS += \
-	drivers/bluetooth/hci_uart.o \
-	drivers/bluetooth/hci_core.o \
-	drivers/bluetooth/bluetooth_iface.o \
-	drivers/bluetooth/bt_device.o \
-	drivers/bluetooth/bt_sysfs.o \
-	drivers/bluetooth/bluetooth_init.o
+# HCI, device, sysfs and init are Rust, inside libir0_kernel.a.
+# bluetooth_iface.c keeps the public facade and hci_fops.
+PLATFORM_OBJS += drivers/bluetooth/bluetooth_iface.o
 else
 PLATFORM_OBJS += drivers/bluetooth/bluetooth_iface_stub.o
 endif
 
 ifneq ($(CONFIG_ENABLE_USB_HOST),n)
+# Enabled USB host is usb_host.rs inside libir0_kernel.a.
+else
 PLATFORM_OBJS += drivers/usb/usb_host.o
 endif
 

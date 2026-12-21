@@ -257,7 +257,7 @@
       "architectures": ["x86-64", "arm32"],
       "files": {
         "x86-64": [
-          "drivers/storage/partition.c"
+          "drivers/storage/partition.rs"
         ],
         "arm32": []
       },

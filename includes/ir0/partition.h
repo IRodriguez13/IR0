@@ -31,7 +31,7 @@ typedef struct
 } partition_info_t;
 
 #define MAX_PARTITIONS_PER_DISK 128
-#define MAX_DISKS 4
+#define MAX_DISKS 8
 #define MAX_TOTAL_PARTITIONS (MAX_PARTITIONS_PER_DISK * MAX_DISKS)
 
 int read_partition_table(uint8_t disk_id);

@@ -24,6 +24,10 @@
 #include <ir0/acpi_pm.h>
 #include <ir0/acpi_rsdp.h>
 #include <ir0/blockdev.h>
+#include <ir0/socket.h>
+#include <ir0/usb_host.h>
+#include <net/socket_syscalls.h>
+#include <fs/io_syscalls.h>
 #include <ir0/boot_memory.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
@@ -1299,6 +1303,64 @@ void ktest_devfs_disk_partition_bounds(void)
 	KTEST_END();
 }
 
+/*
+ * A protective MBR plus one GPT entry is one partition. An entry size that
+ * does not divide the sector is rejected and adds nothing.
+ */
+void ktest_gpt_partition_table(void)
+{
+	uint8_t disk_id = 0;
+	const char *name;
+	gpt_header_t *hdr;
+	gpt_partition_entry_t *ent;
+	partition_info_t info;
+	int before;
+
+	KTEST_BEGIN("gpt_partition_table");
+
+	name = ktest_disk_register(&disk_id, KTEST_DISK_SECTORS, 1);
+	KASSERT(name != NULL);
+	if (!name)
+	{
+		KTEST_END();
+		return;
+	}
+
+	memset(ktest_disk_data, 0, sizeof(ktest_disk_data));
+	ktest_disk_data[450] = 0xEE;
+	ktest_disk_data[510] = 0x55;
+	ktest_disk_data[511] = 0xAA;
+
+	hdr = (gpt_header_t *)(ktest_disk_data + 512);
+	memcpy(hdr->signature, "EFI PART", 8);
+	hdr->partition_entry_lba = 2;
+	hdr->num_partition_entries = 1;
+	hdr->size_of_partition_entry = 128;
+
+	ent = (gpt_partition_entry_t *)(ktest_disk_data + 1024);
+	ent->type_guid[0] = 0x11;
+	ent->unique_guid[0] = 0x22;
+	ent->first_lba = 3;
+	ent->last_lba = 3;
+
+	before = get_partition_count(disk_id);
+	KASSERT_EQ(read_partition_table(disk_id), 0);
+	KASSERT_EQ(get_partition_count(disk_id), before + 1);
+	KASSERT_EQ(get_partition_info(disk_id, 0, &info), 0);
+	KASSERT_EQ(info.is_gpt, 1);
+	KASSERT_EQ(info.start_lba, 3);
+	KASSERT_EQ(info.end_lba, 3);
+	KASSERT_EQ(info.total_sectors, 1);
+	KASSERT_EQ(info.type_guid[0], 0x11);
+
+	hdr->size_of_partition_entry = 100;
+	before = get_partition_count(disk_id);
+	KASSERT_EQ(read_partition_table(disk_id), 0);
+	KASSERT_EQ(get_partition_count(disk_id), before);
+
+	KTEST_END();
+}
+
 void ktest_devfs_hci_open_contract(void)
 {
 	KTEST_BEGIN("devfs_hci_open_contract");
@@ -1316,6 +1378,120 @@ void ktest_devfs_hci_open_contract(void)
 		KASSERT(fd < 0);
 	}
 #endif
+
+	KTEST_END();
+}
+
+void ktest_disk_linux_name_contract(void)
+{
+	char buf[512];
+	int64_t fd;
+	int64_t n;
+	const char *name;
+	dev_t dev;
+
+	KTEST_BEGIN("disk_linux_name_contract");
+
+	name = NULL;
+	for (uint8_t id = 0; id < MAX_DISKS; id++)
+	{
+		name = ir0_block_disk_name(id);
+		if (name)
+			break;
+	}
+	dev = name ? ir0_block_lookup_by_name(name) : 0;
+	KASSERT(name != NULL);
+	KASSERT(ir0_block_is_present(dev));
+	KASSERT_EQ(ir0_block_disk_id(name), (int)(name && name[0] == 'h' ? name[2] - 'a' : 4));
+	if (name && name[0] == 'h')
+		KASSERT_EQ((int)(ir0_block_disk_rdev((uint8_t)ir0_block_disk_id(name), 0) >> 8), 3);
+	else
+		KASSERT_EQ((int)(ir0_block_disk_rdev((uint8_t)ir0_block_disk_id(name), 0) >> 8), 253);
+
+	fd = sys_open("/proc/partitions", O_RDONLY, 0);
+	KASSERT_GT(fd, 0);
+	memset(buf, 0, sizeof(buf));
+	n = fd > 0 ? sys_read((int)fd, buf, sizeof(buf) - 1) : -1;
+	if (fd > 0)
+		sys_close((int)fd);
+	KASSERT_GT(n, 0);
+	if (name)
+		KASSERT(contains_text(buf, name));
+
+	if (name)
+	{
+		char path[16];
+
+		snprintf(path, sizeof(path), "/dev/%s", name);
+		fd = sys_open(path, O_RDONLY, 0);
+		KASSERT_GT(fd, 0);
+		if (fd > 0)
+			sys_close((int)fd);
+	}
+
+	KTEST_END();
+}
+
+void ktest_hci_socket_contract(void)
+{
+	int64_t fd;
+	struct sockaddr addr;
+	uint8_t *raw = (uint8_t *)&addr;
+
+	KTEST_BEGIN("hci_socket_contract");
+
+	fd = sys_socket(AF_BLUETOOTH, SOCK_RAW, 1);
+	KASSERT_GT(fd, 0);
+	if (fd > 0)
+	{
+		int64_t br;
+
+		memset(&addr, 0, sizeof(addr));
+		raw[0] = AF_BLUETOOTH;
+		raw[2] = 0;
+		br = sys_bind((int)fd, &addr, 6);
+		/* No controller in the test guest: bind fails with ENODEV. */
+		KASSERT_EQ(br, (int64_t)-ENODEV);
+		sys_close((int)fd);
+	}
+
+	KTEST_END();
+}
+
+void ktest_usb_node_after_descriptor(void)
+{
+	int64_t fd;
+
+	KTEST_BEGIN("usb_node_after_descriptor");
+
+	if (!ir0_usb_device_enumerated())
+	{
+		fd = sys_open("/sys/bus/usb/devices/1-1/idVendor", O_RDONLY, 0);
+		KASSERT(fd < 0);
+		fd = sys_open("/dev/bus/usb/001/001", O_RDONLY, 0);
+		KASSERT(fd < 0);
+	}
+	else
+	{
+		char buf[16];
+		char topo[16];
+		char path[48];
+
+		KASSERT_GT(ir0_usb_topology_name(topo, sizeof(topo)), 0);
+		snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/idVendor", topo);
+		fd = sys_open(path, O_RDONLY, 0);
+		KASSERT_GT(fd, 0);
+		if (fd > 0)
+		{
+			memset(buf, 0, sizeof(buf));
+			KASSERT_GT(sys_read((int)fd, buf, sizeof(buf) - 1), 0);
+			sys_close((int)fd);
+		}
+		fd = sys_open("/dev/bus/usb/001/001", O_RDONLY, 0);
+		KASSERT_GT(fd, 0);
+		if (fd > 0)
+			sys_close((int)fd);
+	}
 
 	KTEST_END();
 }
