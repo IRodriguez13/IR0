@@ -14,6 +14,7 @@
 #include <ir0/atomic.h>
 #include <ir0/cpu.h>
 #include <ir0/process_introspect.h>
+#include <ir0/timekeeping.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/ktm/deferred.h>
 #include <string.h>
@@ -36,10 +37,16 @@ static uint8_t g_dump_selected[KTM_EVENT_RING_CAP / 8];
 static uint16_t g_dump_type_count[KTM_DUMP_TYPE_MAX];
 /*
  * Next write index. Events come from any context, some with a runqueue
- * locked, so a writer claims its slot with the increment and takes no lock: a
- * reader may see the newest ones half written.
+ * locked, so a writer claims its slot with the increment and takes no lock.
  */
 static atomic_t g_head;
+/*
+ * What each slot holds: the index of its event plus one, or 0 while it is
+ * written. A reader copies the event and looks again: the same value before
+ * and after means that the copy is whole and is the event it wanted. Only a
+ * writer that is overtaken by a whole turn of the ring escapes this.
+ */
+static atomic_t g_published[KTM_EVENT_RING_CAP];
 static uint32_t g_tail; /* next read index, for the one reader */
 static ktm_context_t *g_ctx;
 
@@ -53,6 +60,27 @@ void ktm_set_current_context(ktm_context_t *ctx)
 	g_ctx = ctx;
 }
 
+#if defined(CONFIG_KTM_EVENTS) && CONFIG_KTM_EVENTS
+
+/* What is in the slot of event @index: @index + 1 when it is that event. */
+static uint32_t ktm_slot_published(uint32_t index)
+{
+	return (uint32_t)atomic_read_acquire(
+		&g_published[index % KTM_EVENT_RING_CAP]);
+}
+
+/* Copy event @index to @dst. False: not written yet, or written over. */
+static bool ktm_event_get(uint32_t index, ktm_event_t *dst)
+{
+	if (ktm_slot_published(index) != index + 1U)
+		return false;
+	*dst = g_ring[index % KTM_EVENT_RING_CAP];
+	smp_rmb();
+	return ktm_slot_published(index) == index + 1U;
+}
+
+#endif
+
 static int32_t ktm_current_pid(void)
 {
 	return ir0_proc_current_pid();
@@ -62,6 +90,7 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 		     uint64_t arg0, uint64_t arg1, uint64_t arg2, uint64_t arg3)
 {
 	ktm_event_t *slot;
+	atomic_t *published;
 	uint32_t head;
 
 #if !(defined(CONFIG_KTM_EVENTS) && CONFIG_KTM_EVENTS)
@@ -71,12 +100,17 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 	(void)arg1;
 	(void)arg2;
 	(void)arg3;
-	return;
+	(void)slot;
+	(void)published;
+	(void)head;
 #else
 	head = (uint32_t)atomic_fetch_add(1, &g_head);
 	slot = &g_ring[head % KTM_EVENT_RING_CAP];
+	published = &g_published[head % KTM_EVENT_RING_CAP];
+	atomic_set(published, 0);
+	smp_wmb();
 	slot->sequence = (uint64_t)head + 1U;
-	slot->timestamp = (uint64_t)head + 1U;
+	slot->timestamp = ktime_get_ns();
 	slot->cpu = cpu_id();
 	slot->pid = ktm_current_pid();
 	slot->type = type;
@@ -85,6 +119,8 @@ void ktm_event_emit4(uint16_t type, uint16_t subsystem,
 	slot->arg1 = arg1;
 	slot->arg2 = arg2;
 	slot->arg3 = arg3;
+	smp_wmb();
+	atomic_set(published, (int)(head + 1U));
 
 	KTM_FLIGHT((uint16_t)type, (uint32_t)arg0, (uint32_t)arg1,
 		   (uint32_t)arg2, (uint32_t)arg3);
@@ -118,6 +154,8 @@ void ktm_event_ring_dump(size_t max_events, uint32_t subsys_mask)
 	uint32_t matched = 0;
 	uint32_t selected = 0;
 	uint32_t quota;
+	ktm_event_t ev;
+	const ktm_event_t *e = &ev;
 
 	/*
 	 * Turn rows recorded from paths too hot to emit into real events
@@ -139,8 +177,8 @@ void ktm_event_ring_dump(size_t max_events, uint32_t subsys_mask)
 
 	for (i = 0; i < stored; i++)
 	{
-		const ktm_event_t *e = &g_ring[(first + i) % KTM_EVENT_RING_CAP];
-
+		if (!ktm_event_get(first + i, &ev))
+			continue;
 		if (!subsys_mask || (subsys_mask & (1u << e->subsystem)))
 			matched++;
 	}
@@ -167,9 +205,11 @@ void ktm_event_ring_dump(size_t max_events, uint32_t subsys_mask)
 
 	for (i = stored; i-- > 0 && selected < max_events;)
 	{
-		const ktm_event_t *e = &g_ring[(first + i) % KTM_EVENT_RING_CAP];
-		uint16_t t = e->type;
+		uint16_t t;
 
+		if (!ktm_event_get(first + i, &ev))
+			continue;
+		t = e->type;
 		if (subsys_mask && !(subsys_mask & (1u << e->subsystem)))
 			continue;
 		if (t >= KTM_DUMP_TYPE_MAX)
@@ -183,8 +223,8 @@ void ktm_event_ring_dump(size_t max_events, uint32_t subsys_mask)
 
 	for (i = stored; i-- > 0 && selected < max_events;)
 	{
-		const ktm_event_t *e = &g_ring[(first + i) % KTM_EVENT_RING_CAP];
-
+		if (!ktm_event_get(first + i, &ev))
+			continue;
 		if (subsys_mask && !(subsys_mask & (1u << e->subsystem)))
 			continue;
 		if (g_dump_selected[i >> 3] & (1u << (i & 7)))
@@ -199,14 +239,15 @@ void ktm_event_ring_dump(size_t max_events, uint32_t subsys_mask)
 			(unsigned)selected, (unsigned)subsys_mask);
 	for (i = 0; i < stored; i++)
 	{
-		const ktm_event_t *e = &g_ring[(first + i) % KTM_EVENT_RING_CAP];
-
-		if (!(g_dump_selected[i >> 3] & (1u << (i & 7))))
+		if (!(g_dump_selected[i >> 3] & (1u << (i & 7))) ||
+		    !ktm_event_get(first + i, &ev))
 			continue;
 
 		klog_notice_fmt("KTM",
-			       "KTM_EV seq=%x pid=%x t=%x sub=%x a0=%llx a1=%llx a2=%llx a3=%llx\n",
-			       (unsigned)e->sequence, (unsigned)e->pid,
+			       "KTM_EV seq=%x ns=%llx cpu=%x pid=%x t=%x sub=%x a0=%llx a1=%llx a2=%llx a3=%llx\n",
+			       (unsigned)e->sequence,
+			       (unsigned long long)e->timestamp,
+			       (unsigned)e->cpu, (unsigned)e->pid,
 			       (unsigned)e->type, (unsigned)e->subsystem,
 			       (unsigned long long)e->arg0,
 			       (unsigned long long)e->arg1,
@@ -236,7 +277,11 @@ int ktm_event_copy_out(ktm_event_t *dst, size_t max_events)
 		g_tail = head - KTM_EVENT_RING_CAP;
 	while (n < max_events && g_tail != head)
 	{
-		dst[n++] = g_ring[g_tail % KTM_EVENT_RING_CAP];
+		if (ktm_event_get(g_tail, &dst[n]))
+			n++;
+		else if ((uint32_t)atomic_read(&g_head) - g_tail <=
+			 KTM_EVENT_RING_CAP)
+			break; /* Its writer has not finished: next time. */
 		g_tail++;
 	}
 	return (int)n;

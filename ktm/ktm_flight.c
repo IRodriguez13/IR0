@@ -14,6 +14,8 @@
 
 #include <ktm.h>
 #include <config.h>
+#include <ir0/atomic.h>
+#include <ir0/cpu.h>
 #include <ir0/process_introspect.h>
 #include <ir0/ktm/klog.h>
 #include <stdint.h>
@@ -35,8 +37,8 @@ struct ktm_flight_entry
 };
 
 static struct ktm_flight_entry ktm_flight_ring[KTM_FLIGHT_CAP];
-static uint32_t ktm_flight_head;
-static uint32_t ktm_flight_seq;
+/* Next write index: a writer on any CPU claims its slot with the increment. */
+static atomic_t ktm_flight_head;
 
 static const char *ktm_flight_type_name(uint16_t type)
 {
@@ -69,51 +71,53 @@ void ktm_flight_record(uint16_t type, uint32_t a0, uint32_t a1,
 	struct ktm_flight_entry *slot;
 	uint32_t idx;
 
-	idx = ktm_flight_head % KTM_FLIGHT_CAP;
-	slot = &ktm_flight_ring[idx];
-	ktm_flight_head++;
-	ktm_flight_seq++;
+	idx = (uint32_t)atomic_fetch_add(1, &ktm_flight_head);
+	slot = &ktm_flight_ring[idx % KTM_FLIGHT_CAP];
 
-	slot->seq = ktm_flight_seq;
+	/* The dump shows a slot only when its number is the one it expects. */
+	slot->seq = 0;
+	smp_wmb();
 	slot->type = type;
-	slot->cpu = 0;
+	slot->cpu = (uint16_t)cpu_id();
 	slot->pid = (uint32_t)ir0_proc_current_pid();
 	slot->a0 = a0;
 	slot->a1 = a1;
 	slot->a2 = a2;
 	slot->a3 = a3;
+	smp_wmb();
+	slot->seq = idx + 1U;
 }
 
 void ktm_flight_dump_last(uint32_t max_events)
 {
+	uint32_t head = (uint32_t)atomic_read(&ktm_flight_head);
 	uint32_t count;
-	uint32_t start_seq;
 	uint32_t i;
 
-	if (ktm_flight_head == 0)
+	if (head == 0)
 		return;
 
-	count = ktm_flight_head;
+	count = head;
 	if (count > KTM_FLIGHT_CAP)
 		count = KTM_FLIGHT_CAP;
 
 	if (max_events > 0 && max_events < count)
 		count = max_events;
 
-	start_seq = ktm_flight_seq - count + 1;
-
 	klog_debug_fmt("KTM", "--- KTM FLIGHT RECORDER (last %x events%s) ---",
 		       (unsigned)count, max_events > 0 ? ", capped" : "");
 
 	for (i = 0; i < count; i++)
 	{
-		uint32_t seq = start_seq + i;
-		uint32_t idx = (ktm_flight_head - count + i) % KTM_FLIGHT_CAP;
-		const struct ktm_flight_entry *e = &ktm_flight_ring[idx];
+		uint32_t idx = head - count + i;
+		const struct ktm_flight_entry *e =
+			&ktm_flight_ring[idx % KTM_FLIGHT_CAP];
 
+		if (e->seq != idx + 1U)
+			continue;
 		klog_debug_fmt("KTM",
 			       "[%x] cpu%x pid=%x %s a0=%x a1=%x a2=%x a3=%x",
-			       (unsigned)seq, (unsigned)(uint32_t)e->cpu,
+			       (unsigned)e->seq, (unsigned)e->cpu,
 			       (unsigned)e->pid, ktm_flight_type_name(e->type),
 			       (unsigned)e->a0, (unsigned)e->a1, (unsigned)e->a2,
 			       (unsigned)e->a3);

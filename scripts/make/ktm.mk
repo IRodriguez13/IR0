@@ -54,6 +54,7 @@ test-fast: kernel-x64.bin arch-guard
 	@python3 $(KERNEL_ROOT)/tests/host/test_doc_source_refs.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_docs_mirror.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_rust_drivers.py
+	@python3 $(KERNEL_ROOT)/tests/host/test_ktm_ring.py
 	@bash $(KERNEL_ROOT)/scripts/test_ir0_man_completion.sh
 	@$(MAKE) -s sync-menuconfig-defconfig-check
 	@python3 scripts/ktm_classify_selftest.py
