@@ -174,6 +174,14 @@
 #define __NR_getegid                 177
 #define __NR_gettid                  178
 #define __NR_sysinfo                 179
+#define __NR_msgget                  186
+#define __NR_msgctl                  187
+#define __NR_msgrcv                  188
+#define __NR_msgsnd                  189
+#define __NR_semget                  190
+#define __NR_semctl                  191
+#define __NR_semtimedop              192
+#define __NR_semop                   193
 #define __NR_shmget                  194
 #define __NR_shmctl                  195
 #define __NR_shmat                   196

@@ -13,6 +13,7 @@
 #include <ir0/futex.h>
 #include <ir0/process_domains.h>
 #include <ir0/process_exit.h>
+#include <ir0/sysv_sem.h>
 
 static struct process_exit_services g_exit_ops;
 
@@ -47,6 +48,8 @@ void process_resources_release_on_exit(process_t *dying)
 	if (g_exit_ops.purge_wait_queues)
 		g_exit_ops.purge_wait_queues(dying);
 	ir0_futex_drop_process(dying);
+	/* Linux do_exit(): exit_sem() before the mm goes. */
+	exit_sem(dying);
 	if (dying->fork_pending_child)
 		process_fork_abort_pending_on_exit(dying);
 	process_mm_release_on_exit(dying);
@@ -70,6 +73,7 @@ void process_destroy(process_t *process)
 	if (g_exit_ops.disarm_clock_wait)
 		g_exit_ops.disarm_clock_wait(process);
 
+	exit_sem(process);
 	exit_files(process);
 	exit_fs(process);
 	process_signals_drop(process);

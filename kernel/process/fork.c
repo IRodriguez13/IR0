@@ -16,6 +16,7 @@
 #include <ir0/clock.h>
 #include <ir0/timekeeping.h>
 #include <ir0/clone.h>
+#include <ir0/sysv_sem.h>
 #include <ir0/fork.h>
 #include <ir0/fs_struct.h>
 #include <ir0/process_limits.h>
@@ -44,6 +45,7 @@ static void fork_child_destroy(process_t *child)
 	if (!child)
 		return;
 
+	exit_sem(child);
 	exit_files(child);
 	exit_fs(child);
 	process_fork_destroy_child_mm(child);
@@ -106,6 +108,7 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	    KTM_FAULT_HIT("process.fork_session_attrs") ||
 	    process_fs_clone(child, parent, clone_flags) < 0 ||
 	    process_signals_clone(child, parent, clone_flags) < 0 ||
+	    copy_semundo(child, parent, clone_flags) < 0 ||
 	    KTM_FAULT_HIT("process.fork_signals") ||
 	    process_mm_cursor_clone(child, parent) < 0 ||
 	    KTM_FAULT_HIT("process.fork_mm_cursor"))

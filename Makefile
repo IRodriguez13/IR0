@@ -499,7 +499,10 @@ KERNEL_OBJS = \
     fs/io_sys.o \
     fs/epoll_sys.o \
     kernel/entry/syscall_dispatch.o \
+    ipc/util.o \
     ipc/sysv_shm.o \
+    ipc/sem.o \
+    ipc/msg.o \
     mm/shmem/shmem.o \
     mm/shmem/memfd.o \
     mm/page_tree.o \

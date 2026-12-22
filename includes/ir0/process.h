@@ -51,6 +51,7 @@ struct scm_rights;
 
 struct robust_list_head;
 struct fs_struct;
+struct sem_undo_list;
 
 /*
  * One handler table (Linux sighand_struct). refcount is the number of tasks
@@ -302,6 +303,8 @@ typedef struct process
 	
 	/* Root and current directory (Linux fs_struct), shared under CLONE_FS. */
 	struct fs_struct *fs;
+	/* SEM_UNDO adjustments; shared by CLONE_SYSVSEM (Linux sysvsem). */
+	struct sem_undo_list *sysvsem;
 	
 	/* Process command name (for ps) */
 	char comm[16]; /* Process command name (max 15 chars + null) */

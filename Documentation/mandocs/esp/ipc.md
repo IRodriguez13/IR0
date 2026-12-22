@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | process, syscalls, scheduler |
 | Página man | IR0-ipc (sección 7) |
-| Fuentes principales | `fs/pipe.c`, `net/sock_unix.c`, `ipc/sysv_shm.c` |
+| Fuentes principales | `fs/pipe.c`, `net/sock_unix.c`, `ipc/sysv_shm.c`, `ipc/sem.c`, `ipc/msg.c` |
 
 ## 1. Visión general
 
@@ -22,6 +22,9 @@ llamadas, sus errores y sus límites son los de Linux.
 | Tuberías | `fs/pipe.c` | `pipe_create`, `pipe_read/write`, refcounts |
 | AF_UNIX stream y datagrama | `net/sock_unix.c`, `net/socket_sys.c` | socket/socketpair/bind/connect/send/recv, `SCM_RIGHTS`, `SO_PEERCRED` |
 | Memoria compartida SysV | `ipc/sysv_shm.c` | shmget/shmat/shmdt/shmctl; un segmento es un objeto shmem, un enlace una región |
+| Semáforos SysV | `ipc/sem.c` | semget/semop/semtimedop/semctl; SEM_UNDO compartido por CLONE_SYSVSEM, lo aplica la última tarea que sale |
+| Colas de mensajes SysV | `ipc/msg.c` | msgget/msgsnd/msgrcv/msgctl; MSG_EXCEPT, MSG_NOERROR, MSG_COPY |
+| Ids, claves y permisos SysV | `ipc/util.c` | lo que comparten los tres (Linux `ipc/util.c`) |
 | Syscalls | `fs/io_sys.c` / `net/socket_sys.c` | `sys_pipe`, `sys_pipe2`, familia socket |
 
 
@@ -56,7 +59,7 @@ Mapa ASCII:
 ## 5. Límites del subsistema
 
 - Las tuberías son objetos fd, no un nodo VFS real `/dev/pipe` (solo cadena de path).
-- Sin syscalls SysV msg/sem.
+- Sin namespaces de IPC: un solo conjunto de ids SysV en el sistema.
 
 ## 6. Relación con otros subsistemas
 

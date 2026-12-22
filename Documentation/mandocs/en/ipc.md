@@ -7,12 +7,15 @@
 | Status | stable |
 | Depends on | process, syscalls, scheduler |
 | Man page | IR0-ipc (section 7) |
-| Primary sources | `fs/pipe.c`, `net/sock_unix.c`, `ipc/sysv_shm.c` |
+| Primary sources | `fs/pipe.c`, `net/sock_unix.c`, `ipc/sysv_shm.c`, `ipc/sem.c`, `ipc/msg.c` |
 
 ## 1. Overview
 
 IR0 has in-memory **pipes** (`pipe` / `pipe2`), **AF_UNIX** stream and
 datagram sockets with descriptor passing, and SysV shared memory. The calls,
+| SysV semaphores | `ipc/sem.c` | semget/semop/semtimedop/semctl; SEM_UNDO shared by CLONE_SYSVSEM, applied by the last task that exits |
+| SysV message queues | `ipc/msg.c` | msgget/msgsnd/msgrcv/msgctl; MSG_EXCEPT, MSG_NOERROR, MSG_COPY |
+| SysV ids, keys, permissions | `ipc/util.c` | what the three share (Linux `ipc/util.c`) |
 their errors and their limits are those of Linux.
 
 ## 2. Internal architecture
@@ -59,7 +62,7 @@ ASCII:
 ## 5. Subsystem boundaries
 
 - Pipes are fd objects, not a real `/dev/pipe` VFS node (path string only).
-- No SysV msg/sem syscalls.
+- No IPC namespaces: one set of SysV ids for the system.
 
 ## 6. Relations to other subsystems
 

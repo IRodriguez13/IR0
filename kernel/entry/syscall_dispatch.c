@@ -30,6 +30,8 @@
 #include <ir0/random.h>
 #include <ir0/sched.h>
 #include <ir0/cpu.h>
+#include <ir0/sysv_msg.h>
+#include <ir0/sysv_sem.h>
 #include <ir0/sysv_shm.h>
 #include <ir0/memfd.h>
 #include <ir0/eventfd.h>
@@ -90,6 +92,14 @@ WRAP3(sys_shmget, int, size_t, int)
 WRAP3(sys_shmat, int, const void *, int)
 WRAP1(sys_shmdt, const void *)
 WRAP3(sys_shmctl, int, int, void *)
+WRAP3(sys_semget, int, int, int)
+WRAP3(sys_semop, int, struct sembuf *, size_t)
+WRAP4(sys_semtimedop, int, struct sembuf *, size_t, const struct timespec *)
+WRAP4(sys_semctl, int, int, int, unsigned long)
+WRAP2(sys_msgget, int, int)
+WRAP4(sys_msgsnd, int, const void *, size_t, int)
+WRAP5(sys_msgrcv, int, void *, size_t, long, int)
+WRAP3(sys_msgctl, int, int, void *)
 WRAP2(sys_memfd_create, const char *, unsigned int)
 WRAP2(sys_eventfd2, unsigned int, int)
 WRAP2(sys_timerfd_create, int, int)
@@ -522,6 +532,14 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_SHMCTL] = wrap_sys_shmctl;
   syscall_semantic_table[IR0_SYSCALL_SHMDT] = wrap_sys_shmdt;
   syscall_semantic_table[IR0_SYSCALL_SHMGET] = wrap_sys_shmget;
+  syscall_semantic_table[IR0_SYSCALL_SEMGET] = wrap_sys_semget;
+  syscall_semantic_table[IR0_SYSCALL_SEMOP] = wrap_sys_semop;
+  syscall_semantic_table[IR0_SYSCALL_SEMTIMEDOP] = wrap_sys_semtimedop;
+  syscall_semantic_table[IR0_SYSCALL_SEMCTL] = wrap_sys_semctl;
+  syscall_semantic_table[IR0_SYSCALL_MSGGET] = wrap_sys_msgget;
+  syscall_semantic_table[IR0_SYSCALL_MSGSND] = wrap_sys_msgsnd;
+  syscall_semantic_table[IR0_SYSCALL_MSGRCV] = wrap_sys_msgrcv;
+  syscall_semantic_table[IR0_SYSCALL_MSGCTL] = wrap_sys_msgctl;
 }
 
 void syscalls_init(void)

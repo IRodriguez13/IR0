@@ -179,6 +179,14 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_shmat: return IR0_SYSCALL_SHMAT;
 	case __NR_shmctl: return IR0_SYSCALL_SHMCTL;
 	case __NR_shmdt: return IR0_SYSCALL_SHMDT;
+	case __NR_semget: return IR0_SYSCALL_SEMGET;
+	case __NR_semop: return IR0_SYSCALL_SEMOP;
+	case __NR_semtimedop: return IR0_SYSCALL_SEMTIMEDOP;
+	case __NR_semctl: return IR0_SYSCALL_SEMCTL;
+	case __NR_msgget: return IR0_SYSCALL_MSGGET;
+	case __NR_msgsnd: return IR0_SYSCALL_MSGSND;
+	case __NR_msgrcv: return IR0_SYSCALL_MSGRCV;
+	case __NR_msgctl: return IR0_SYSCALL_MSGCTL;
 	case __NR_shmget: return IR0_SYSCALL_SHMGET;
 	case __NR_shutdown: return IR0_SYSCALL_SHUTDOWN;
 	case __NR_socket: return IR0_SYSCALL_SOCKET;
