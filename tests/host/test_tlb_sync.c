@@ -24,6 +24,31 @@ void tlb_invalidate_all(void)
 	full_invalidations++;
 }
 
+/*
+ * An SMP build links the shootdown path too. The host runs on one CPU, so
+ * no other CPU holds a root and no shootdown may be sent.
+ */
+static unsigned int shootdowns;
+
+uintptr_t mm_user_va_end(void)
+{
+	return (uintptr_t)0x00007fffffffffffULL;
+}
+
+void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va)
+{
+	(void)cpus;
+	(void)root;
+	(void)va;
+	shootdowns++;
+}
+
+void tlb_shootdown_all(uint64_t cpus)
+{
+	(void)cpus;
+	shootdowns++;
+}
+
 void test_tlb_sync_up_contract(void)
 {
 	address_space_root_t local = (address_space_root_t)(uintptr_t)0x1000;
@@ -47,5 +72,6 @@ void test_tlb_sync_up_contract(void)
 	ASSERT_EQ(full_invalidations, 1);
 	mm_tlb_sync_all(NULL);
 	ASSERT_EQ(full_invalidations, 2);
+	ASSERT_EQ(shootdowns, 0);
 	TEST_END();
 }
