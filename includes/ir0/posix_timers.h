@@ -28,3 +28,5 @@ void posix_timer_signal_taken(process_t *p, siginfo_t *info);
 /* Delete every timer of @sig's process: execve(2) and the group's end. */
 void posix_timers_exit(struct signal_struct *sig);
 void itimer_signal_init(struct signal_struct *sig);
+/* SIGALRM was dequeued: a periodic ITIMER_REAL runs again (Linux). */
+void itimer_real_signal_taken(process_t *p);

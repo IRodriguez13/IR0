@@ -621,6 +621,8 @@ static int dequeue_signal(process_t *p, int sig, siginfo_t *info)
 		*set &= ~SIGNAL_MASK(sig);
 	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
 
+	if (sig == SIGALRM)
+		itimer_real_signal_taken(p);
 	if (q)
 	{
 		*info = q->info;

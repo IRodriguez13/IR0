@@ -88,26 +88,39 @@ static void itimer_get(process_t *p, int which, struct itimerval *out)
 }
 
 /*
- * ITIMER_REAL expired (Linux it_real_fn()): SIGALRM to the process, and a
- * periodic timer re-arms one interval after its last expiry, skipping
- * intervals already past. A pending SIGALRM stands for every expiry until
- * it is delivered (standard signals coalesce).
+ * ITIMER_REAL expired (Linux it_real_fn()): SIGALRM to the process. A
+ * periodic timer runs again only once that signal is taken, so an ignored
+ * or long-pending SIGALRM leaves it stopped.
  */
 static void itimer_real_fire(struct timer_list *timer)
 {
 	struct signal_struct *sig = from_timer(sig, timer, real_timer);
-	uint64_t interval = sig->it_real_interval_ns;
 
-	if (interval != 0)
-	{
-		uint64_t now = ktime_get_ns();
-		uint64_t next = timer->expires + interval;
-
-		if (next <= now)
-			next += ((now - next) / interval + 1) * interval;
-		mod_timer(timer, next);
-	}
 	(void)send_signal((int)sig->itimer_tgid, SIGALRM);
+}
+
+/*
+ * itimer_real_signal_taken - @p's process took a SIGALRM (Linux
+ * dequeue_signal()): a periodic ITIMER_REAL that is not queued runs again
+ * one interval after its last expiry, skipping intervals already past.
+ */
+void itimer_real_signal_taken(process_t *p)
+{
+	struct signal_struct *sig;
+	uint64_t interval;
+	uint64_t next;
+	uint64_t now;
+
+	if (!p || !(sig = p->signal))
+		return;
+	interval = sig->it_real_interval_ns;
+	if (interval == 0 || timer_pending(&sig->real_timer))
+		return;
+	now = ktime_get_ns();
+	next = sig->real_timer.expires + interval;
+	if (next <= now)
+		next += ((now - next) / interval + 1) * interval;
+	mod_timer(&sig->real_timer, next);
 }
 
 /*

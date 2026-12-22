@@ -279,3 +279,45 @@ int time_itimer_real_rearm_exit(void)
 	EXPECT(status, 0);
 	return CONF_PASS;
 }
+
+/*
+ * A periodic ITIMER_REAL runs again only once its SIGALRM is taken (Linux
+ * it_real_fn() and dequeue_signal()): while the signal is blocked and
+ * pending the timer is stopped, and getitimer(2) says 0 left; taking the
+ * signal arms it one interval on. An ignored SIGALRM is never taken, so the
+ * timer fires once and costs nothing more.
+ */
+int time_itimer_real_runs_on_dequeue(void)
+{
+	struct itimerval every = { { 0, 10000 }, { 0, 10000 } };
+	struct itimerval off = { { 0, 0 }, { 0, 0 } };
+	struct itimerval left;
+	struct timespec ts = { 1, 0 };
+	unsigned long mask = SIGBIT(SIGALRM);
+	siginfo_t info;
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S4(SYS_rt_sigprocmask, SIG_BLOCK, &mask, 0, 8) != 0 ||
+		    S3(SYS_setitimer, ITIMER_REAL, &every, 0) != 0)
+			rt_exit(2);
+		rt_sleep_ms(60);
+		if (S2(SYS_getitimer, ITIMER_REAL, &left) != 0 ||
+		    left.it_value.tv_sec != 0 || left.it_value.tv_usec != 0 ||
+		    left.it_interval.tv_usec != 10000)
+			rt_exit(3);
+		if (S4(SYS_rt_sigtimedwait, &mask, &info, &ts, 8) != SIGALRM)
+			rt_exit(4);
+		if (S2(SYS_getitimer, ITIMER_REAL, &left) != 0 ||
+		    left.it_value.tv_usec == 0)
+			rt_exit(5);
+		(void)S3(SYS_setitimer, ITIMER_REAL, &off, 0);
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
