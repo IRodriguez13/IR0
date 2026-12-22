@@ -19,6 +19,7 @@
 #include <ir0/signals.h>
 #include <ir0/fpu_backend.h>
 #include <string.h>
+#include "fault.h"
 
 /* FNINIT control word and the power-on MXCSR (all exceptions masked). */
 #define FPU_INIT_CWD 0x037fU
@@ -121,4 +122,31 @@ void fpu_load_sigcontext(task_t *task, const struct sigcontext *ctx)
 	task->arch.fpu_valid = 1;
 	if (task_is_current(task))
 		fxrstor(&task->arch.fpu);
+}
+
+/*
+ * The exceptions of an x87 (#MF) or SSE (#XF) trap that are both raised and
+ * unmasked, in the status the FPU still holds.
+ */
+unsigned int fpu_exception_status(uint64_t vector)
+{
+	unsigned int err;
+
+	if (vector == X86_TRAP_MF)
+	{
+		uint16_t swd;
+		uint16_t cwd;
+
+		__asm__ volatile("fnstsw %0" : "=m"(swd));
+		__asm__ volatile("fnstcw %0" : "=m"(cwd));
+		err = swd & ~cwd;
+	}
+	else
+	{
+		uint32_t mxcsr;
+
+		__asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+		err = ~(mxcsr >> 7) & mxcsr;
+	}
+	return err;
 }

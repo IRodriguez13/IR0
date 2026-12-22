@@ -14,6 +14,7 @@
 
 #include <ir0/page_fault.h>
 #include <ir0/errno.h>
+#include <asm-generic/processor.h>
 
 int page_fault_decode(struct page_fault_info *out, uint64_t errcode,
 			   void *irq_frame)
@@ -24,7 +25,7 @@ int page_fault_decode(struct page_fault_info *out, uint64_t errcode,
 	if (!out)
 		return -EINVAL;
 
-	asm volatile("mov %%cr2, %0" : "=r"(fault_addr));
+	fault_addr = read_fault_address();
 
 	out->address = (uintptr_t)fault_addr;
 	out->ip = frame ? (uintptr_t)frame[2] : 0;

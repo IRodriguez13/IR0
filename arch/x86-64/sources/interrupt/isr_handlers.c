@@ -34,30 +34,9 @@
 #include <arch/x86-64/sources/fault.h>
 #include <ir0/net.h>
 
-/* Architectural exception vectors (Intel SDM vol. 3 table 6-1). */
-enum x86_trap
+/* Vectors after the exceptions of the CPU (fault.h). */
+enum
 {
-	X86_TRAP_DE = 0,	/* divide error */
-	X86_TRAP_DB = 1,	/* debug */
-	X86_TRAP_NMI = 2,	/* non-maskable interrupt: not an exception */
-	X86_TRAP_BP = 3,	/* int3 */
-	X86_TRAP_OF = 4,	/* into overflow */
-	X86_TRAP_BR = 5,	/* bound range */
-	X86_TRAP_UD = 6,	/* invalid opcode */
-	X86_TRAP_NM = 7,	/* device not available */
-	X86_TRAP_DF = 8,	/* double fault */
-	X86_TRAP_OLD_MF = 9,	/* coprocessor segment overrun (pre-486) */
-	X86_TRAP_TS = 10,	/* invalid TSS */
-	X86_TRAP_NP = 11,	/* segment not present */
-	X86_TRAP_SS = 12,	/* stack segment */
-	X86_TRAP_GP = 13,	/* general protection */
-	X86_TRAP_PF = 14,	/* page fault */
-	X86_TRAP_MF = 16,	/* x87 floating point */
-	X86_TRAP_AC = 17,	/* alignment check */
-	X86_TRAP_MC = 18,	/* machine check */
-	X86_TRAP_XF = 19,	/* SIMD floating point */
-	X86_TRAP_CP = 21,	/* control protection (CET) */
-	X86_NR_EXCEPTIONS = 32,
 	X86_FIRST_PIC_VECTOR = 32,
 	X86_LAST_PIC_VECTOR = 47,
 };
@@ -68,186 +47,12 @@ static int is_user_frame(const uint64_t *stack)
 	return stack && (stack[3] & 0x3U) == 0x3U;
 }
 
-/*
- * The SIGFPE code of an x87 (#MF) or SSE (#XF) exception from the status
- * the FPU still holds (Linux fpu__exception_code()): the first exception
- * that is both raised and unmasked. 0 means none is, and the trap was
- * spurious.
- */
-static int x86_fpu_exception_code(uint64_t vector)
-{
-	unsigned int err;
-
-	if (vector == X86_TRAP_MF)
-	{
-		uint16_t swd;
-		uint16_t cwd;
-
-		__asm__ volatile("fnstsw %0" : "=m"(swd));
-		__asm__ volatile("fnstcw %0" : "=m"(cwd));
-		err = swd & ~cwd;
-	}
-	else
-	{
-		uint32_t mxcsr;
-
-		__asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
-		err = ~(mxcsr >> 7) & mxcsr;
-	}
-	if (err & 0x001)
-		return FPE_FLTINV;
-	if (err & 0x004)
-		return FPE_FLTDIV;
-	if (err & 0x008)
-		return FPE_FLTOVF;
-	if (err & 0x012)
-		return FPE_FLTUND;
-	if (err & 0x020)
-		return FPE_FLTRES;
-	return 0;
-}
-
-/*
- * Decode an exception frame into the portable fault description. Classes
- * and codes follow Linux arch/x86/kernel/traps.c; fault_signal() maps the
- * class to the signal, and a code left 0 is delivered as SI_KERNEL, as
- * Linux does for #GP, #TS, #NP, #SS, #OF and #BR.
- */
-static void x86_fault_from_frame(struct ir0_fault *fault, uint64_t vector,
-				 const uint64_t *stack)
-{
-	memset(fault, 0, sizeof(*fault));
-	fault->hw_code = (unsigned int)vector;
-	fault->syndrome = stack[1];
-	fault->ip = (uintptr_t)stack[2];
-	fault->code_seg = stack[3];
-	fault->status = stack[4];
-	fault->sp = (uintptr_t)stack[5];
-	fault->stack_seg = stack[6];
-	switch (vector)
-	{
-	case X86_TRAP_DE:
-		fault->kind = IR0_FAULT_ARITHMETIC;
-		fault->si_code = FPE_INTDIV;
-		break;
-	case X86_TRAP_MF:
-	case X86_TRAP_XF:
-		fault->kind = IR0_FAULT_ARITHMETIC;
-		fault->si_code = x86_fpu_exception_code(vector);
-		break;
-	case X86_TRAP_OLD_MF:
-		fault->kind = IR0_FAULT_ARITHMETIC;
-		fault->si_code = FPE_FLTINV;
-		break;
-	case X86_TRAP_DB:	/* not consumed by the debug-trap backend */
-		fault->kind = IR0_FAULT_BREAKPOINT;
-		fault->si_code = TRAP_TRACE;
-		break;
-	case X86_TRAP_BP:
-		fault->kind = IR0_FAULT_BREAKPOINT;
-		fault->si_code = TRAP_BRKPT;
-		break;
-	case X86_TRAP_UD:
-		fault->kind = IR0_FAULT_ILLEGAL_INSN;
-		fault->si_code = ILL_ILLOPN;
-		break;
-	case X86_TRAP_DF:
-		fault->kind = IR0_FAULT_DOUBLE;
-		break;
-	case X86_TRAP_MC:
-		fault->kind = IR0_FAULT_MACHINE_CHECK;
-		break;
-	case X86_TRAP_OF:
-	case X86_TRAP_BR:
-	case X86_TRAP_TS:
-	case X86_TRAP_GP:
-		fault->kind = IR0_FAULT_PROTECTION;
-		break;
-	case X86_TRAP_CP:
-		fault->kind = IR0_FAULT_PROTECTION;
-		fault->si_code = SEGV_CPERR;
-		break;
-	case X86_TRAP_NP:
-		fault->kind = IR0_FAULT_SEGMENT_NOT_PRESENT;
-		break;
-	case X86_TRAP_SS:
-		fault->kind = IR0_FAULT_STACK_SEGMENT;
-		break;
-	case X86_TRAP_PF:
-		fault->kind = IR0_FAULT_PAGE;
-		fault->addr = read_fault_address();
-		break;
-	case X86_TRAP_AC:
-		fault->kind = IR0_FAULT_ALIGNMENT;
-		fault->si_code = BUS_ADRALN;
-		break;
-	default:
-		/*
-		 * #NM (the FPU is never lazily disabled), the confidential
-		 * computing traps (#VE, #HV, #VC, #SX) IR0 does not enable, and
-		 * the reserved vectors: none can happen, so a kernel one is a bug.
-		 */
-		fault->kind = IR0_FAULT_OTHER;
-		break;
-	}
-}
-
-/*
- * A CPU exception the vector handlers did not consume. From user mode it
- * becomes a signal delivered on this frame; replaying the instruction
- * before the handler ran would fault again. Anything else is fatal.
- */
-static void x86_exception(uint64_t vector, uint64_t *stack)
-{
-	process_t *current = process_get_current();
-	struct ir0_fault fault;
-	int sig;
-	int stack_overflow;
-	panic_level_t level = PANIC_KERNEL_BUG;
-
-	x86_fault_from_frame(&fault, vector, stack);
-	sig = fault_signal(&fault);
-	if (is_user_frame(stack) && current && sig != 0)
-	{
-		/* Linux math_error(): no unmasked exception raised, no signal. */
-		if (fault.kind == IR0_FAULT_ARITHMETIC && fault.si_code == 0)
-			return;
-		force_sig_fault(sig, &fault, stack);
-		return;
-	}
-
-	/* RSP in a kernel stack's guard page: overflow, or #DF delivering it. */
-	stack_overflow = ir0_fault_sp_in_kstack_guard(fault.sp);
-	if (stack_overflow)
-		level = PANIC_STACK_OVERFLOW;
-	else if (vector == X86_TRAP_DF || vector == X86_TRAP_MC)
-		level = PANIC_HARDWARE_FAULT;
-	panic_note_fault(&fault, current ? (unsigned int)current->task.pid : 0,
-			 current ? current->comm : "(none)");
-	panicex("CPU exception: see FAULT FRAME; the panic site is the reporter",
-		level, __FILE__, __LINE__, "exception_frame");
-}
 
 static void isr_handler64_dispatch(uint64_t vector, uint64_t *stack)
 {
-	if (vector == X86_TRAP_DB)
-	{
-		if (!is_user_frame(stack))
-		{
-			ir0_debug_handle_kernel_db(stack);
-			return;
-		}
-		if (ir0_debug_handle_user_db(stack))
-			return;
-	}
-	if (vector == X86_TRAP_PF)
-	{
-		page_fault_handler_x64(stack);
-		return;
-	}
 	if (vector < X86_NR_EXCEPTIONS)
 	{
-		x86_exception(vector, stack);
+		x86_exception_handle(vector, stack);
 		return;
 	}
 	/* The local APIC timer: every CPU's periodic tick. */
