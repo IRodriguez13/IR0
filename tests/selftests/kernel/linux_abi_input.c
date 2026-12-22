@@ -61,8 +61,11 @@
 #define T_TIOCSCTTY 0x540E
 #define T_KDGKBMODE 0x4B44
 #define T_KDSKBMODE 0x4B45
+#define T_K_RAW 0x00
 #define T_K_XLATE 0x01
 #define T_K_MEDIUMRAW 0x02
+#define T_K_UNICODE 0x03
+#define T_K_OFF 0x04
 
 #define T_EV_SYN 0x00
 #define T_EV_KEY 0x01
@@ -1019,6 +1022,74 @@ static int kbmode_values(long tty)
 	EXPECT(S3(SYS_ioctl, tty, T_KDGKBMODE, &mode), 0);
 	EXPECT(mode, T_K_XLATE);
 	return CONF_PASS;
+}
+
+/* Sets @mode, reads it back, types KEY_A; returns the bytes the tty got. */
+static int kbmode_tap(long tty, long u, int mode, char *buf, int len)
+{
+	int got = -1;
+	int n = -1;
+
+	if (S3(SYS_ioctl, tty, T_KDSKBMODE, mode) != 0 ||
+	    S3(SYS_ioctl, tty, T_KDGKBMODE, &got) != 0 || got != mode ||
+	    S3(SYS_ioctl, tty, T_TCFLSH, T_TCIFLUSH) != 0 ||
+	    key_tap(u, T_KEY_A) != 0 ||
+	    S3(SYS_ioctl, tty, T_FIONREAD, &n) != 0)
+		return -1;
+	if (n > len)
+		return -1;
+	return n == 0 ? 0 : (int)S3(SYS_read, tty, buf, n);
+}
+
+static int kbmode_bytes(long tty, long u, const struct t_kterm *saved)
+{
+	struct t_kterm t;
+	char buf[8];
+
+	t = *saved;
+	t.c_iflag = 0;
+	t.c_lflag = 0;
+	EXPECT(S3(SYS_ioctl, tty, T_TCSETS, &t), 0);
+	/* K_OFF: the console takes no keys (the X server reads evdev). */
+	EXPECT(kbmode_tap(tty, u, T_K_OFF, buf, sizeof(buf)), 0);
+	/* K_RAW: KEY_A is scan code 0x1e, 0x9e on release. */
+	EXPECT(kbmode_tap(tty, u, T_K_RAW, buf, sizeof(buf)), 2);
+	EXPECT((unsigned char)buf[0], 0x1e);
+	EXPECT((unsigned char)buf[1], 0x9e);
+	/* K_UNICODE: UTF-8 text; 'a' is one byte. */
+	EXPECT(kbmode_tap(tty, u, T_K_UNICODE, buf, sizeof(buf)), 1);
+	EXPECT(buf[0], 'a');
+	EXPECT_ERR(S3(SYS_ioctl, tty, T_KDSKBMODE, 5), EINVAL);
+	return CONF_PASS;
+}
+
+/*
+ * vt/keyboard.c kbd_keycode(): every linux/kd.h mode is a console
+ * keyboard mode. K_OFF drops keys (an X server reading evdev sets it,
+ * falling back to K_RAW), K_RAW gives scan codes, K_UNICODE UTF-8 text;
+ * another value is EINVAL.
+ */
+int input_console_kbmode_off_raw_unicode(void)
+{
+	struct t_kterm saved;
+	long tty;
+	long u;
+	int verdict;
+
+	dev_mount();
+	tty = S4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDWR | O_NONBLOCK, 0);
+	CHECK(tty >= 0);
+	u = uinput_keyboard("ir0 input kbmode");
+	CHECK(u >= 0);
+	EXPECT(S3(SYS_ioctl, tty, T_TCGETS, &saved), 0);
+	verdict = kbmode_bytes(tty, u, &saved);
+	(void)S3(SYS_ioctl, tty, T_KDSKBMODE, T_K_XLATE);
+	(void)S3(SYS_ioctl, tty, T_TCFLSH, T_TCIFLUSH);
+	(void)S3(SYS_ioctl, tty, T_TCSETS, &saved);
+	(void)S2(SYS_ioctl, u, T_UI_DEV_DESTROY);
+	(void)S1(SYS_close, u);
+	(void)S1(SYS_close, tty);
+	return verdict;
 }
 
 /*

@@ -114,6 +114,26 @@ static void kbd_push(struct input_handler *handler)
 }
 
 /*
+ * K_MEDIUMRAW: the keycode with bit 7 on release; one above 127 is three
+ * bytes, 0 (or 0x80 on release) then its high and low seven bits with bit 7
+ * set, as Linux's kbd_keycode().
+ */
+static size_t kbd_mediumraw(unsigned int code, int value, uint8_t out[8])
+{
+	uint8_t up = value ? 0 : 0x80;
+
+	if (code < 128)
+	{
+		out[0] = (uint8_t)code | up;
+		return 1;
+	}
+	out[0] = up;
+	out[1] = (uint8_t)((code >> 7) | 0x80);
+	out[2] = (uint8_t)(code | 0x80);
+	return 3;
+}
+
+/*
  * The bytes go to the line discipline from kbd_push(), after kbd_lock and
  * the input core lock are dropped: the discipline may signal and resync
  * the keyboard (kbd_reset) on its own.
@@ -131,15 +151,27 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	if (type != EV_KEY)
 		return;
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
-	raw = kbd_mode == K_MEDIUMRAW;
-	if (raw)
+	raw = kbd_mode == K_MEDIUMRAW || kbd_mode == K_RAW;
+	if (kbd_mode == K_OFF)
 	{
-		/* K_MEDIUMRAW: one byte, the keycode with bit 7 on release. */
+		/* K_OFF: the console takes no keys (an X server reads evdev). */
+	}
+	else if (kbd_mode == K_MEDIUMRAW)
+	{
+		n = kbd_mediumraw(code, value, out);
+	}
+	else if (kbd_mode == K_RAW)
+	{
+		/*
+		 * K_RAW, as Linux's emulate_raw() without a scan code table:
+		 * keycodes below 128 are the AT set 1 codes of their keys.
+		 */
 		if (code < 128)
 			out[n++] = (uint8_t)code | (value ? 0 : 0x80);
 	}
 	else
 	{
+		/* K_XLATE and K_UNICODE: the keymap is ASCII, the same bytes. */
 		n = kbd_translate(&kbd_mods, code, value, out);
 	}
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
@@ -221,7 +253,8 @@ int kbd_set_mode(int mode)
 {
 	unsigned long flags;
 
-	if (mode != K_XLATE && mode != K_MEDIUMRAW)
+	if (mode != K_RAW && mode != K_XLATE && mode != K_MEDIUMRAW &&
+	    mode != K_UNICODE && mode != K_OFF)
 		return -EINVAL;
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
 	kbd_mode = mode;
