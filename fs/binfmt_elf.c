@@ -31,6 +31,7 @@
 #include <ir0/process_domains.h>
 #include <ir0/random.h>
 #include <ir0/cpu.h>
+#include <ir0/cpu_info.h>
 #include <ir0/signals.h>
 #include <ir0/ktm/user_canary.h>
 #include <ir0/paging.h>
@@ -66,7 +67,7 @@
 /* Linux load_elf_phdrs(): the table is at most this long. */
 #define ELF_PHDRS_MAX 65536U
 
-#define ELF_AUXV_PAIRS 18
+#define ELF_AUXV_PAIRS 20
 #define ELF_AT_RANDOM_BYTES 16
 
 static int elf_stack_add_size(size_t *total, size_t add)
@@ -816,6 +817,8 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             { AT_SYSINFO_EHDR, at_vdso },
             { AT_EXECFN, current_string_ptr },
             { AT_MINSIGSTKSZ, signal_min_stack() },
+            { AT_HWCAP, elf_hwcap() },
+            { AT_HWCAP2, elf_hwcap2() },
             { AT_NULL, 0 },
         };
         size_t i;

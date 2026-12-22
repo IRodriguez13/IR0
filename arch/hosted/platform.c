@@ -183,6 +183,21 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	return n + (int)cpuinfo_flags_line(words, buf + n, count - (size_t)n);
 }
 
+/* x86's: the CPUID.1 EDX of the host's CPU, which runs the guest. */
+unsigned long elf_hwcap(void)
+{
+	uint32_t words[CPUINFO_WORDS];
+
+	cpuinfo_read_words(words);
+	return words[CPUINFO_1_EDX];
+}
+
+/* Nothing of HWCAP2 (ring-3 MWAIT, FSGSBASE) is the guest's to use. */
+unsigned long elf_hwcap2(void)
+{
+	return 0;
+}
+
 /* The host is not a hypervisor: no instruction is trapped or translated. */
 int hypervisor_kind(enum ir0_hv_kind *kind)
 {

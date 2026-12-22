@@ -508,6 +508,21 @@ uint64_t cpuinfo_store_cpu(void)
 	return c->apicid;
 }
 
+/* Linux ELF_HWCAP: the boot CPU's CPUID.1 EDX. */
+unsigned long elf_hwcap(void)
+{
+	return cpu_data[0].valid ? cpu_data[0].words[CPUINFO_1_EDX] : 0;
+}
+
+/*
+ * Linux ELF_HWCAP2: HWCAP2_RING3MWAIT and HWCAP2_FSGSBASE, neither of
+ * which IR0 enables (CR4.FSGSBASE stays clear).
+ */
+unsigned long elf_hwcap2(void)
+{
+	return 0;
+}
+
 /* x86 show_cpuinfo(): identification and features from @cpu's CPUID. */
 int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 {

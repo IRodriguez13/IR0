@@ -282,6 +282,62 @@ const struct ir0_platform_ops arm64_rpi_platform_ops = {
 	.poweroff = arm64_rpi_poweroff,
 };
 
+/* The ID registers the user-visible features come from. */
+enum arm64_id_reg
+{
+	ARM64_PFR0,	/* ID_AA64PFR0_EL1 */
+	ARM64_ISAR0,	/* ID_AA64ISAR0_EL1 */
+	ARM64_ISAR1,	/* ID_AA64ISAR1_EL1 */
+	ARM64_ID_REGS,
+};
+
+/*
+ * Linux arm64_elf_hwcaps: a feature is there when its 4-bit field is at
+ * least @min (fields marked @sign are signed: 0xf is "not implemented").
+ * Word 0 is AT_HWCAP, word 1 AT_HWCAP2; in Linux's cpuinfo order. Only
+ * what EL0 can use without more kernel support (no SVE, no pointer
+ * authentication, no MRS emulation).
+ */
+static const struct
+{
+	uint8_t reg;
+	uint8_t shift;
+	uint8_t min;
+	uint8_t sign;
+	uint8_t word;
+	uint8_t bit;
+	const char *name;
+} arm64_hwcaps[] = {
+	{ ARM64_PFR0, 16, 0, 1, 0, 0, "fp" },
+	{ ARM64_PFR0, 20, 0, 1, 0, 1, "asimd" },
+	{ ARM64_ISAR0, 4, 1, 0, 0, 3, "aes" },
+	{ ARM64_ISAR0, 4, 2, 0, 0, 4, "pmull" },
+	{ ARM64_ISAR0, 8, 1, 0, 0, 5, "sha1" },
+	{ ARM64_ISAR0, 12, 1, 0, 0, 6, "sha2" },
+	{ ARM64_ISAR0, 16, 1, 0, 0, 7, "crc32" },
+	{ ARM64_ISAR0, 20, 2, 0, 0, 8, "atomics" },
+	{ ARM64_PFR0, 16, 1, 1, 0, 9, "fphp" },
+	{ ARM64_PFR0, 20, 1, 1, 0, 10, "asimdhp" },
+	{ ARM64_ISAR0, 28, 1, 0, 0, 12, "asimdrdm" },
+	{ ARM64_ISAR1, 12, 1, 0, 0, 13, "jscvt" },
+	{ ARM64_ISAR1, 16, 1, 0, 0, 14, "fcma" },
+	{ ARM64_ISAR1, 20, 1, 0, 0, 15, "lrcpc" },
+	{ ARM64_ISAR0, 32, 1, 0, 0, 17, "sha3" },
+	{ ARM64_ISAR0, 36, 1, 0, 0, 18, "sm3" },
+	{ ARM64_ISAR0, 40, 1, 0, 0, 19, "sm4" },
+	{ ARM64_ISAR0, 44, 1, 0, 0, 20, "asimddp" },
+	{ ARM64_ISAR0, 12, 2, 0, 0, 21, "sha512" },
+	{ ARM64_ISAR0, 48, 1, 0, 0, 23, "asimdfhm" },
+	{ ARM64_ISAR1, 20, 2, 0, 0, 26, "ilrcpc" },
+	{ ARM64_ISAR0, 52, 1, 0, 0, 27, "flagm" },
+	{ ARM64_ISAR1, 36, 1, 0, 0, 29, "sb" },
+	{ ARM64_ISAR0, 52, 2, 0, 1, 7, "flagm2" },
+	{ ARM64_ISAR1, 32, 1, 0, 1, 8, "frint" },
+	{ ARM64_ISAR1, 52, 1, 0, 1, 13, "i8mm" },
+	{ ARM64_ISAR1, 44, 1, 0, 1, 14, "bf16" },
+	{ ARM64_ISAR0, 60, 1, 0, 1, 16, "rng" },
+};
+
 /* A 4-bit ID register field. */
 static unsigned int cpuinfo_field(uint64_t reg, unsigned int shift)
 {
@@ -298,7 +354,7 @@ static size_t cpuinfo_cat(char *buf, size_t count, size_t off, const char *s)
 
 /*
  * arm64 show_cpuinfo() (Linux arch/arm64/kernel/cpuinfo.c): Features from
- * ID_AA64PFR0/ISAR0, then the MIDR_EL1 identification. BogoMIPS is left
+ * the ID registers (arm64_hwcaps), then the MIDR_EL1 identification. BogoMIPS is left
  * out: IR0 does not calibrate a delay loop.
  */
 /*
@@ -311,8 +367,7 @@ struct arm64_cpuinfo
 	int valid;
 	uint64_t midr;
 	uint64_t mpidr;
-	uint64_t pfr0;
-	uint64_t isar0;
+	uint64_t id[ARM64_ID_REGS];	/* see arm64_id_reg */
 };
 
 static struct arm64_cpuinfo cpu_data[NR_CPUS];
@@ -323,10 +378,61 @@ uint64_t cpuinfo_store_cpu(void)
 
 	__asm__ volatile("mrs %0, midr_el1" : "=r"(c->midr));
 	__asm__ volatile("mrs %0, mpidr_el1" : "=r"(c->mpidr));
-	__asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(c->pfr0));
-	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(c->isar0));
+	__asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(c->id[ARM64_PFR0]));
+	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(c->id[ARM64_ISAR0]));
+	__asm__ volatile("mrs %0, id_aa64isar1_el1" : "=r"(c->id[ARM64_ISAR1]));
 	c->valid = 1;
 	return c->mpidr & 0xff00ffffffUL;
+}
+
+/* Has @c the feature of arm64_hwcaps[@i]? */
+static int arm64_has_cap(const struct arm64_cpuinfo *c, size_t i)
+{
+	unsigned int v = cpuinfo_field(c->id[arm64_hwcaps[i].reg],
+				       arm64_hwcaps[i].shift);
+
+	if (arm64_hwcaps[i].sign && v == 0xf)
+		return 0;
+	return v >= arm64_hwcaps[i].min;
+}
+
+/*
+ * AT_HWCAP (@word 0) or AT_HWCAP2 (1): the features every CPU online has
+ * (Linux's system-wide view, the safe one on big.LITTLE parts).
+ */
+static unsigned long arm64_hwcap_word(unsigned int word)
+{
+	unsigned long caps = 0;
+	unsigned int cpu;
+	size_t i;
+	int any = 0;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		unsigned long mine = 0;
+
+		if (!cpu_data[cpu].valid)
+			continue;
+		for (i = 0; i < sizeof(arm64_hwcaps) / sizeof(arm64_hwcaps[0]); i++)
+		{
+			if (arm64_hwcaps[i].word == word &&
+			    arm64_has_cap(&cpu_data[cpu], i))
+				mine |= 1UL << arm64_hwcaps[i].bit;
+		}
+		caps = any ? (caps & mine) : mine;
+		any = 1;
+	}
+	return caps;
+}
+
+unsigned long elf_hwcap(void)
+{
+	return arm64_hwcap_word(0);
+}
+
+unsigned long elf_hwcap2(void)
+{
+	return arm64_hwcap_word(1);
 }
 
 int cpu_random_seed(uint64_t *word)
@@ -346,8 +452,9 @@ int cpu_random_seed(uint64_t *word)
 int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 {
 	const struct arm64_cpuinfo *c;
-	uint64_t midr, pfr0, isar0;
+	uint64_t midr;
 	char line[160];
+	size_t i;
 	size_t off = 0;
 	int n;
 
@@ -356,30 +463,18 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	buf[0] = '\0';
 	c = &cpu_data[cpu];
 	midr = c->midr;
-	pfr0 = c->pfr0;
-	isar0 = c->isar0;
 
 	n = snprintf(line, sizeof(line), "processor\t: %u\nFeatures\t:", cpu);
 	if (n < 0)
 		return -EIO;
 	off = cpuinfo_cat(buf, count, off, line);
-	/* PFR0.FP/AdvSIMD: 0xf is "not implemented". */
-	if (cpuinfo_field(pfr0, 16) != 0xf)
-		off = cpuinfo_cat(buf, count, off, " fp");
-	if (cpuinfo_field(pfr0, 20) != 0xf)
-		off = cpuinfo_cat(buf, count, off, " asimd");
-	if (cpuinfo_field(isar0, 4) >= 1)
-		off = cpuinfo_cat(buf, count, off, " aes");
-	if (cpuinfo_field(isar0, 4) >= 2)
-		off = cpuinfo_cat(buf, count, off, " pmull");
-	if (cpuinfo_field(isar0, 8) >= 1)
-		off = cpuinfo_cat(buf, count, off, " sha1");
-	if (cpuinfo_field(isar0, 12) >= 1)
-		off = cpuinfo_cat(buf, count, off, " sha2");
-	if (cpuinfo_field(isar0, 16) >= 1)
-		off = cpuinfo_cat(buf, count, off, " crc32");
-	if (cpuinfo_field(isar0, 20) >= 2)
-		off = cpuinfo_cat(buf, count, off, " atomics");
+	for (i = 0; i < sizeof(arm64_hwcaps) / sizeof(arm64_hwcaps[0]); i++)
+	{
+		if (!arm64_has_cap(c, i))
+			continue;
+		off = cpuinfo_cat(buf, count, off, " ");
+		off = cpuinfo_cat(buf, count, off, arm64_hwcaps[i].name);
+	}
 	n = snprintf(line, sizeof(line),
 		     "\nCPU implementer\t: 0x%02x\n"
 		     "CPU architecture: 8\n"

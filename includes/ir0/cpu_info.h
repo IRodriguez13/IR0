@@ -25,6 +25,13 @@ int get_cpuid_max_leaf(uint32_t *max_leaf);
 int get_cpu_brand_string(char *buf, size_t size);
 int get_cpu_feature_bits(uint32_t *out_edx, uint32_t *out_ecx);
 int hypervisor_vendor(char *buf, size_t n);
+/*
+ * Linux ELF_HWCAP / ELF_HWCAP2: the CPU features of this ISA that
+ * programs may use, for AT_HWCAP and AT_HWCAP2 (x86: CPUID.1 EDX;
+ * arm64: the HWCAP_* bits).
+ */
+unsigned long elf_hwcap(void);
+unsigned long elf_hwcap2(void);
 
 enum ir0_hv_kind
 {

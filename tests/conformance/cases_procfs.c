@@ -29,6 +29,9 @@
 #include <sys/utsname.h>
 
 /* USER_HZ: the unit of every clock_t in /proc and times(2) on Linux. */
+/* getauxval(3) types (Linux uapi/linux/auxvec.h). */
+#define AT_HWCAP_TYPE 16
+#define AT_HWCAP2_TYPE 26
 #define USER_HZ 100L
 /* Mappings that make /proc/self/maps much longer than a page. */
 #define MANY_MAPS 400
@@ -671,14 +674,6 @@ int procfs_cpuinfo_format(void)
 	return CONF_PASS;
 }
 
-#if defined(__x86_64__)
-/* Flags whose instructions need the AVX state in XCR0 (Linux xstate). */
-static const char *const avx_state_flags[] = {
-	"avx", "avx2", "fma", "fma4", "f16c", "xop", "avx512f", "avx512dq",
-	"avx512cd", "avx512bw", "avx512vl", "avx512ifma", "avx512vbmi",
-	"vaes", "vpclmulqdq", "amx_tile",
-};
-
 /* Is @word one of the space-separated words of the line at @line? */
 static int line_has_word(const char *line, const char *word)
 {
@@ -694,6 +689,14 @@ static int line_has_word(const char *line, const char *word)
 	}
 	return 0;
 }
+#if defined(__x86_64__)
+/* Flags whose instructions need the AVX state in XCR0 (Linux xstate). */
+static const char *const avx_state_flags[] = {
+	"avx", "avx2", "fma", "fma4", "f16c", "xop", "avx512f", "avx512dq",
+	"avx512cd", "avx512bw", "avx512vl", "avx512ifma", "avx512vbmi",
+	"vaes", "vpclmulqdq", "amx_tile",
+};
+
 #endif
 
 /*
@@ -746,6 +749,80 @@ int procfs_cpuinfo_flags_usable(void)
 #else
 	line = find_line(g_buf, "Features\t:");
 	CHECK(line != 0);
+#endif
+	return CONF_PASS;
+}
+
+#if !defined(__x86_64__)
+/* Linux arm64 hwcap_str: Features name, AT_HWCAP word and bit. */
+static const struct
+{
+	const char *name;
+	int word;
+	int bit;
+} arm64_hwcap_names[] = {
+	{ "fp", 0, 0 }, { "asimd", 0, 1 }, { "aes", 0, 3 }, { "pmull", 0, 4 },
+	{ "sha1", 0, 5 }, { "sha2", 0, 6 }, { "crc32", 0, 7 },
+	{ "atomics", 0, 8 }, { "fphp", 0, 9 }, { "asimdhp", 0, 10 },
+	{ "asimdrdm", 0, 12 }, { "jscvt", 0, 13 }, { "fcma", 0, 14 },
+	{ "lrcpc", 0, 15 }, { "sha3", 0, 17 }, { "sm3", 0, 18 },
+	{ "sm4", 0, 19 }, { "asimddp", 0, 20 }, { "sha512", 0, 21 },
+	{ "asimdfhm", 0, 23 }, { "ilrcpc", 0, 26 }, { "flagm", 0, 27 },
+	{ "sb", 0, 29 }, { "flagm2", 1, 7 }, { "frint", 1, 8 },
+	{ "i8mm", 1, 13 }, { "bf16", 1, 14 }, { "rng", 1, 16 },
+};
+#endif
+
+/*
+ * AT_HWCAP and AT_HWCAP2 name the CPU features programs may use (glibc
+ * picks string routines by them; HotSpot on arm64 reads them): CPUID.1
+ * EDX on x86, and on arm64 the same features /proc/cpuinfo lists.
+ */
+int procfs_auxv_hwcap(void)
+{
+	unsigned long hw = rt_getauxval(AT_HWCAP_TYPE);
+	unsigned long hw2 = rt_getauxval(AT_HWCAP2_TYPE);
+	long n;
+
+	rt_diag("hwcap=", (long)hw);
+	rt_diag("hwcap2=", (long)hw2);
+#if defined(__x86_64__)
+	{
+		unsigned int a, b, c, d;
+
+		__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+				 : "a"(1), "c"(0));
+		(void)a;
+		(void)b;
+		(void)c;
+		EXPECT((long)hw, (long)d);
+		(void)n;
+	}
+#else
+	{
+		const char *line;
+		size_t i;
+
+		ensure_proc();
+		OK(n, slurp("/proc/cpuinfo"));
+		line = find_line(g_buf, "Features\t");
+		CHECK(line != 0);
+		while (*line == '\t')
+			line++;
+		CHECK(*line == ':');
+		CHECK(hw & 3UL);	/* fp, asimd */
+		for (i = 0; i < sizeof(arm64_hwcap_names) / sizeof(arm64_hwcap_names[0]); i++)
+		{
+			unsigned long w = arm64_hwcap_names[i].word ? hw2 : hw;
+			int bit = (w >> arm64_hwcap_names[i].bit) & 1;
+
+			if (bit != line_has_word(line, arm64_hwcap_names[i].name))
+			{
+				rt_diag("hwcap_mismatch_index=", (long)i);
+				return CONF_FAIL;
+			}
+		}
+	}
 #endif
 	return CONF_PASS;
 }
