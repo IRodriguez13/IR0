@@ -16,6 +16,8 @@
 #define SYSCALL_STOPS_MAX 40
 #define PEEK_WORD 0x1234L
 #define POKE_WORD 42L
+#define ALARM_COUNT 30
+#define ALARM_STOPS_MAX 200000
 
 /* <linux/ptrace.h> values, not in every libc. */
 #define PT_TRACEME 0
@@ -227,6 +229,27 @@ static void read_go_exit_seven(void)
 
 	(void)S3(SYS_read, g_go[0], &c, 1);
 	rt_exit(7);
+}
+
+static volatile int g_alarms;
+
+static void on_alarm(int sig)
+{
+	(void)sig;
+	g_alarms++;
+}
+
+/* Calls getppid(2) under a fast SIGALRM until ALARM_COUNT came, exit 0. */
+static void calls_under_alarms(void)
+{
+	struct itimerval every = { { 0, 2000 }, { 0, 2000 } };
+
+	if (rt_sigaction(SIGALRM, on_alarm, SA_RESTART, 0) != 0 ||
+	    S3(SYS_setitimer, ITIMER_REAL, &every, 0) != 0)
+		rt_exit(120);
+	while (g_alarms < ALARM_COUNT)
+		(void)S0(SYS_getppid);
+	rt_exit(0);
 }
 
 static void sleep_forever(void)
@@ -726,5 +749,53 @@ int ptrace_listen_group_stop(void)
 	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
 	EXPECT(run_to_exit(pid, &status), 0);
 	CHECK(RT_SIGNALED(status));
+	return CONF_PASS;
+}
+
+/*
+ * Under PTRACE_SYSCALL a call's entry stop is followed by its exit stop:
+ * a signal that comes meanwhile waits for the exit (Linux delivers it on
+ * the way back to user mode). A tracer keeps track of where its tracee is
+ * by that alternation alone.
+ */
+int ptrace_syscall_stops_with_signals(void)
+{
+	struct pt_syscall_info info;
+	int in_call = 0;
+	int signals = 0;
+	int status = 0;
+	int sig = 0;
+	long pid = traced_child(calls_under_alarms);
+	int i;
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACESYSGOOD), 0);
+	for (i = 0; i < ALARM_STOPS_MAX; i++)
+	{
+		EXPECT(pt(PT_SYSCALL, pid, 0, sig), 0);
+		sig = 0;
+		/* Blocking: thousands of stops; the case's timeout bounds it. */
+		EXPECT(rt_wait(pid, &status, 0), pid);
+		if (!PT_STOPPED(status))
+			break;
+		if (PT_STOPSIG(status) != (SIGTRAP | 0x80))
+		{
+			/* A signal-delivery stop: never inside a call. */
+			EXPECT(PT_STOPSIG(status), SIGALRM);
+			EXPECT(in_call, 0);
+			sig = SIGALRM;
+			signals++;
+			continue;
+		}
+		CHECK(pt(PT_GET_SYSCALL_INFO, pid, sizeof(info),
+			 (long)&info) > 0);
+		EXPECT(info.op, in_call ? PT_INFO_EXIT : PT_INFO_ENTRY);
+		in_call = !in_call;
+	}
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	rt_diag("signals", signals);
+	CHECK(signals > 0);
 	return CONF_PASS;
 }

@@ -23,6 +23,7 @@
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
+#include <ir0/ptrace.h>
 #include <ir0/sched.h>
 #include <ir0/signal_irq.h>
 #include <ir0/task_ops.h>
@@ -670,6 +671,12 @@ int64_t sys_sigreturn(void)
 	task_load_sigcontext(&process_get_current()->task, restore_ctx);
 	signal_fill_syscall_frame_from_sigcontext(&process_get_current()->syscall_frame,
 						  restore_ctx);
+	/*
+	 * Linux syscall_exit_work(): the tracer sees this call's exit too, the
+	 * restored registers in its frame. It does not return by the dispatcher.
+	 */
+	if (process_get_current()->ptrace)
+		ptrace_report_syscall_exit(process_get_current());
 	/*
 	 * Linux exit_to_user_mode() after rt_sigreturn: a signal the restored
 	 * mask unblocks runs now, saving the restored context in its frame.
