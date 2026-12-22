@@ -39,6 +39,9 @@ IR0_GOAL_ARCH := $(firstword $(filter $(IR0_ARCH_GOALS),$(MAKECMDGOALS)))
 IR0_GOAL_BOARD := $(firstword $(filter $(IR0_BOARD_GOALS),$(MAKECMDGOALS)))
 IR0_RUN_MODE := $(firstword $(filter $(IR0_RUN_MODES),$(MAKECMDGOALS)))
 IR0_GOAL_CPU := $(firstword $(filter $(IR0_CPU_GOALS),$(MAKECMDGOALS)))
+# `make ir0 hosted` builds IR0 as a program of this machine; `make run`
+# (or `make run hosted`) then runs it instead of booting QEMU.
+IR0_GOAL_HOSTED := $(and $(filter hosted,$(MAKECMDGOALS)),$(filter ir0 run,$(MAKECMDGOALS)))
 # Building any ARM64 goal needs scripts/make/arm64.mk (.config may still default
 # CONFIG_ARCH_X86_64=y — without forcing ARCH=arm64, arm64-* prerequisites are
 # undefined and fail opaquely).
@@ -1063,12 +1066,23 @@ kernel-arm64-product.bin: $(ALL_OBJS) arch/arm64/linker.ld
 # disk=FILE ktm=SOCKET"` builds it and runs it; it needs no root. Without
 # disk= it boots the root disk `make run` would (scripts/root_disk.sh).
 HOSTED_ARCH := $(shell uname -m)
-.PHONY: hosted hosted-run
-hosted:
+.PHONY: hosted hosted-build hosted-run
+hosted-build:
 	@$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) build/hosted/ir0
 
-hosted-run: hosted
-	@args='$(ARGS)'; \
+# Next to ir0 or run, hosted is a word of theirs (see IR0_GOAL_HOSTED).
+ifeq ($(IR0_GOAL_HOSTED),)
+hosted: hosted-build
+else
+hosted:
+	@:
+endif
+
+hosted-run: hosted-build
+	@$(HOSTED_RUN)
+
+define HOSTED_RUN
+args='$(ARGS)'; \
 	case " $$args" in \
 	*" disk="*) ;; \
 	*) disk=$$(ARCH=$(HOSTED_ARCH) IR0_ISD_ROOT="$(IR0_ISD_ROOT)" \
@@ -1078,6 +1092,7 @@ hosted-run: hosted
 	args="$$args disk=$$disk root=/dev/vda" ;; \
 	esac; \
 	exec build/hosted/ir0 $$args
+endef
 
 # The in-kernel suite (kernel-tests) without a virtual machine, as it is and
 # with each sanitizer.
@@ -1228,9 +1243,14 @@ else
 IR0_PRECHECK_TARGETS :=
 endif
 
+ifeq ($(IR0_GOAL_HOSTED),)
 ir0: $(IR0_PRECHECK_TARGETS) $(DEFAULT_BUILD_TARGET)
 	@mkdir -p build
 	@printf 'ARCH=%s\nBOARD=%s\nSMP=%s\n' '$(ARCH)' '$(BOARD)' '$(CONFIG_SMP)' > build/last-product.env
+else
+ir0: $(IR0_PRECHECK_TARGETS) hosted-build
+	@printf 'PLATFORM=hosted\nSMP=%s\n' '$(CONFIG_SMP)' > build/last-product.env
+endif
 
 # ============================================
 # RUN
@@ -1253,6 +1273,14 @@ RUN_MODE := $(or $(IR0_RUN_MODE),gui)
 # CPUs `make run` gives an SMP kernel (QEMU_SMP=N overrides).
 IR0_RUN_SMP_CPUS ?= 4
 
+# The last product, or the hosted word, picks IR0 hosted: it runs here.
+IR0_RUN_HOSTED := $(or $(IR0_GOAL_HOSTED),$(if $(IR0_GOAL_ARCH)$(IR0_GOAL_BOARD),,$(shell grep -qx 'PLATFORM=hosted' build/last-product.env 2>/dev/null && echo y)))
+
+ifneq ($(IR0_RUN_HOSTED),)
+run:
+	@[ -x build/hosted/ir0 ] || { echo "✗ run: no hosted build; make ir0 hosted" >&2; exit 1; }
+	@$(HOSTED_RUN)
+else
 run:
 	@arch='$(ARCH)'; board='$(BOARD)'; smp='$(CONFIG_SMP)'; \
 	goal_arch='$(IR0_GOAL_ARCH)'; goal_board='$(IR0_GOAL_BOARD)'; \
@@ -1279,6 +1307,7 @@ run:
 		ISD_PROFILE="$${ISD_PROFILE:-$${PROFILE:-$(IR0_ISD_PROFILE)}}" \
 		ISD_CONFIG="$${ISD_CONFIG:-$(IR0_ISD_CONFIG)}" \
 		./scripts/run_qemu.sh $(RUN_MODE)
+endif
 
 # Serial console input: the firstboot wizard, the login and one command on
 # an ISD image, typed on COM1 only (no QEMU sendkey). The ISD image is never
