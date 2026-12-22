@@ -1748,6 +1748,85 @@ int smp_core_dump_with_threads(void)
 	return CONF_PASS;
 }
 
+static long g_crash_fd;
+
+/* A thread of a crashing process: maps and unmaps a file until it ends. */
+static int map_file_forever(void *arg)
+{
+	long p;
+
+	(void)arg;
+	for (;;)
+	{
+		p = S6(SYS_mmap, 0, PG, PROT_READ, MAP_SHARED, g_crash_fd, 0);
+		if (p >= 0)
+		{
+			(void)*(volatile char *)p;
+			S2(SYS_munmap, p, PG);
+		}
+	}
+	return 0;
+}
+
+/*
+ * A process with threads on every CPU and file mappings dies of SIGSEGV
+ * while its parent waits for it and exits, or exits at once and leaves it
+ * to the subreaper. Every task is reaped once: nothing is freed twice.
+ */
+int smp_crash_with_threads_parent_exits(void)
+{
+	struct rlimit lim = { 0, 0 };
+	long start;
+	long pid;
+	long r;
+	int status;
+	int round;
+	int a;
+	int b;
+	int i;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	OK(g_crash_fd, conf_creat("crashmap", "contents"));
+	EXPECT(S5(SYS_prctl, PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0), 0);
+	for (round = 0; round < 4 * RACE_ROUNDS; round++)
+	{
+		OK(pid, rt_fork());
+		if (pid == 0)
+		{
+			long child = rt_fork();
+
+			if (child == 0)
+			{
+				S4(SYS_prlimit64, 0, RLIMIT_CORE, &lim, 0);
+				for (i = 0; i < RACE_THREADS; i++)
+				{
+					if (rt_clone_fn(THREAD_FLAGS,
+							g_race_stacks[i] + 4096,
+							map_file_forever, 0) < 0)
+						rt_exit(2);
+				}
+				rt_sleep_ms(1 + round % 3);
+				S2(SYS_kill, S0(SYS_getpid), SIGSEGV);
+				rt_sleep_ms(WAIT_MS);
+			}
+			if (child > 0 && round % 2 == 0)
+				(void)S4(SYS_wait4, child, 0, 0, 0);
+			rt_exit(0);
+		}
+		start = rt_now_ms();
+		while ((r = S4(SYS_wait4, -1, &status, WNOHANG, 0)) != -ECHILD)
+		{
+			if (rt_now_ms() - start > WAIT_MS)
+				EXPECT(r, -ECHILD);
+			if (r == 0)
+				rt_sleep_ms(1);
+		}
+	}
+	EXPECT(S1(SYS_close, g_crash_fd), 0);
+	return CONF_PASS;
+}
+
 /*
  * Processes on every CPU run out of memory together. Each ends by SIGKILL,
  * chosen by the OOM killer, or goes on: no access fails.
