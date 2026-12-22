@@ -531,6 +531,7 @@ int signals_task_init(process_t *p, const process_t *parent,
 		return -ENOMEM;
 	memset(p->signal, 0, sizeof(*p->signal));
 	p->signal->refcount = 1;
+	itimer_signal_init(p->signal);
 	return 0;
 }
 

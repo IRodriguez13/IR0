@@ -20,6 +20,8 @@
 
 #define WAIT_MS 5000L
 #define THREAD_FLAGS 0x00010f00UL
+#define REARM_PROCS 4
+#define REARM_ROUNDS 20000
 
 /* Linux struct sigevent: 64 bytes, the notification first. */
 struct ksigevent
@@ -227,6 +229,53 @@ int time_itimer_prof_process(void)
 		S1(SYS_exit_group, g_prof_seen ? 0 : 1);
 	}
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/*
+ * setitimer(2) re-arms ITIMER_REAL while the timer fires on another CPU,
+ * over and over, and the process then ends: the kernel's timer stays in
+ * one piece and nothing fires for a process that is gone. Several
+ * processes at once, so their timers share the queue.
+ */
+int time_itimer_real_rearm_exit(void)
+{
+	struct itimerval fast = { { 0, 50 }, { 0, 50 } };
+	struct itimerval off = { { 0, 0 }, { 0, 0 } };
+	long pids[REARM_PROCS];
+	int status = 0;
+	int i;
+	int n;
+
+	for (i = 0; i < REARM_PROCS; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			if (rt_sigaction(SIGALRM, SIG_IGN, 0, 0) != 0)
+				rt_exit(2);
+			for (n = 0; n < REARM_ROUNDS; n++)
+			{
+				if (S3(SYS_setitimer, ITIMER_REAL,
+				       (n % 16) ? &fast : &off, 0) != 0)
+					rt_exit(3);
+			}
+			/* Ends with the timer armed: exit stops it. */
+			rt_exit(0);
+		}
+	}
+	for (i = 0; i < REARM_PROCS; i++)
+	{
+		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(status, 0);
+	}
+	/* Time for a stale timer to fire into a freed process. */
+	rt_sleep_ms(100);
+	OK(pids[0], rt_fork());
+	if (pids[0] == 0)
+		rt_exit(0);
+	EXPECT(conf_child_status(pids[0], &status, WAIT_MS), pids[0]);
 	EXPECT(status, 0);
 	return CONF_PASS;
 }

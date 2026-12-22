@@ -31,12 +31,16 @@ static void clock_wait_timeout(struct timer_list *timer)
 	wake_up_process(proc);
 }
 
+/* A task's sleep timer, set up once with the task (Linux: on its stack). */
+void ir0_clock_wait_init(process_t *proc)
+{
+	timer_setup(&proc->sleep_timer, clock_wait_timeout);
+}
+
 void ir0_clock_wait_arm(process_t *proc, uint64_t deadline_ns)
 {
 	if (!proc)
 		return;
-	if (!timer_pending(&proc->sleep_timer))
-		timer_setup(&proc->sleep_timer, clock_wait_timeout);
 	mod_timer(&proc->sleep_timer, deadline_ns);
 }
 

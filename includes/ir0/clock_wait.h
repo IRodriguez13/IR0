@@ -26,6 +26,7 @@ struct timespec;
  * reaches @deadline_ns. Disarm it when the wait ends; armed tells whether
  * it is still pending (a fired timer re-arms for the next sleep).
  */
+void ir0_clock_wait_init(struct process *proc);
 void ir0_clock_wait_arm(struct process *proc, uint64_t deadline_ns);
 void ir0_clock_wait_disarm(struct process *proc);
 int ir0_clock_wait_armed(const struct process *proc);

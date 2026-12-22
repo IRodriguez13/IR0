@@ -384,7 +384,7 @@ kernel/printk/syslog.c	syslog_partial	55
 kernel/printk/syslog.c	syslog_clear_seq	56
 kernel/process/fork.c	fork_link_lock	34
 kernel/process/fork.c	vfork_links	497
-kernel/process/lifetime.c	dead_tasks	24
+kernel/process/lifetime.c	dead_tasks	25
 kernel/process/limits.c	max_processes	8
 kernel/process/registry.c	process_list	7
 kernel/process/registry.c	pid_max	14

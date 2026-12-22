@@ -110,6 +110,16 @@ static void itimer_real_fire(struct timer_list *timer)
 	(void)send_signal((int)sig->itimer_tgid, SIGALRM);
 }
 
+/*
+ * A new process's ITIMER_REAL (Linux copy_signal()): set up once, with the
+ * signal_struct. A timer is never set up again while it may be queued or
+ * running: that would cut it out of the timer queue behind its back.
+ */
+void itimer_signal_init(struct signal_struct *sig)
+{
+	timer_setup(&sig->real_timer, itimer_real_fire);
+}
+
 /* Arm ITIMER_REAL of @p's process @value ns from now, or disarm it for 0. */
 static void itimer_real_set(process_t *p, uint64_t value, uint64_t interval)
 {
@@ -121,8 +131,6 @@ static void itimer_real_set(process_t *p, uint64_t value, uint64_t interval)
 		sig->it_real_interval_ns = 0;
 		return;
 	}
-	if (!timer_pending(&sig->real_timer))
-		timer_setup(&sig->real_timer, itimer_real_fire);
 	sig->itimer_tgid = p->tgid;
 	sig->it_real_interval_ns = interval;
 	mod_timer(&sig->real_timer, ktime_get_ns() + value);
