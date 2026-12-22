@@ -15,6 +15,7 @@
 #include <ir0/inode.h>
 #include <ir0/vdso.h>
 #include <ir0/vma.h>
+#include <ir0/ptrace.h>
 
 /* Where the name starts in a line of maps (Linux seq_pad()). */
 #define PROC_MAPS_NAME_COLUMN 73
@@ -44,6 +45,7 @@ typedef struct proc_fs_snap
 	struct task_usage usage;
 	uint64_t cpus_allowed;
 	int no_new_privs;
+	pid_t tracer;		/* TracerPid */
 	/* CapInh, CapPrm, CapEff, CapBnd, CapAmb. */
 	uint64_t caps[5];
 	int fd_size;
@@ -86,6 +88,14 @@ process_t *proc_get_task(pid_t pid)
 	return p;
 }
 
+/* 1: stopped by a signal; 2: held by its tracer. Registry lock held. */
+static int proc_stop_kind(const process_t *p)
+{
+	if (ptrace_in_stop(p))
+		return 2;
+	return p->jobctl_stopped ? 1 : 0;
+}
+
 static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 {
 	process_t *proc __free(put_task) = NULL;
@@ -119,7 +129,8 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	process_group_usage(proc, &snap->group_usage, &snap->children_usage);
 	snap->cpus_allowed = proc->cpu_affinity;
 	snap->state = (int)proc->state;
-	snap->stopped = proc->jobctl_stopped;
+	snap->stopped = proc_stop_kind(proc);
+	snap->tracer = ptrace_tracer(proc);
 	snap->no_new_privs = (int)proc->no_new_privs;
 	snap->caps[0] = proc->cap_inheritable;
 	snap->caps[1] = proc->cap_permitted;
@@ -229,6 +240,8 @@ static const char *proc_state(int state, int stopped)
 {
 	if (state == PROCESS_ZOMBIE)
 		return "Z (zombie)";
+	if (stopped == 2)
+		return "t (tracing stop)";
 	if (stopped)
 		return "T (stopped)";
 	return state == PROCESS_BLOCKED ? "S (sleeping)" : "R (running)";
@@ -253,7 +266,7 @@ int proc_ps_read(char *buf, size_t count)
 	for (p = process_list; p; p = p->next)
 		(void)proc_append(buf, count, &off, "%d\t%d\t%c\t%u\t%s\n",
 				  (int)p->task.pid, (int)p->ppid,
-				  proc_state((int)p->state, p->jobctl_stopped)[0],
+				  proc_state((int)p->state, proc_stop_kind(p))[0],
 				  (unsigned)p->uid,
 				  p->comm[0] ? p->comm : "(none)");
 	process_registry_unlock(irqf);
@@ -678,7 +691,7 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		}
 	}
 
-	/* Linux proc(5) order. TracerPid stays 0: there is no ptrace attach. */
+	/* Linux proc(5) order. */
 	len = snprintf(buf, count,
 		       "Name:\t%s\n"
 		       "Umask:\t%04o\n"
@@ -686,7 +699,7 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       "Tgid:\t%d\n"
 		       "Pid:\t%d\n"
 		       "PPid:\t%d\n"
-		       "TracerPid:\t0\n"
+		       "TracerPid:\t%d\n"
 		       "Uid:\t%d\t%d\t%d\t%d\n"
 		       "Gid:\t%d\t%d\t%d\t%d\n"
 		       "FDSize:\t%d\n"
@@ -723,7 +736,7 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       snap.umask,
 		       proc_state(snap.state, snap.stopped),
 		       (int)snap.tgid,
-		       (int)snap.pid, (int)snap.ppid,
+		       (int)snap.pid, (int)snap.ppid, (int)snap.tracer,
 		       (int)snap.uid, (int)snap.euid, (int)snap.suid,
 		       (int)snap.uid,
 		       (int)snap.gid, (int)snap.egid, (int)snap.sgid,

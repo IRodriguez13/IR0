@@ -1434,3 +1434,44 @@ int mlock_all_future(void)
 	EXPECT(RT_EXITCODE(status), 0);
 	return CONF_PASS;
 }
+
+/*
+ * A tracee in a ptrace stop shows its tracer in TracerPid and the state
+ * "t (tracing stop)"; let go, TracerPid is 0 again.
+ */
+int procfs_status_tracer(void)
+{
+	char path[64];
+	const char *state;
+	int status = 0;
+	long pid;
+
+	ensure_proc();
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		if (S4(SYS_ptrace, 0, 0, 0, 0) != 0)
+			rt_exit(120);
+		(void)S2(SYS_kill, S0(SYS_getpid), SIGSTOP);
+		for (;;)
+			(void)S0(SYS_sched_yield);
+	}
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK((status & 0xff) == 0x7f);
+	pid_path(path, sizeof(path), pid, "/status");
+	CHECK(slurp(path) > 0);
+	EXPECT(key_num(g_buf, "TracerPid:"), S0(SYS_getpid));
+	state = find_line(g_buf, "State:");
+	CHECK(state != 0);
+	while (*state == ' ' || *state == '\t')
+		state++;
+	CHECK(rt_memeq(state, "t (tracing stop)", 16));
+	EXPECT(S4(SYS_ptrace, 17, pid, 0, 0), 0);
+	rt_sleep_ms(20);
+	CHECK(slurp(path) > 0);
+	EXPECT(key_num(g_buf, "TracerPid:"), 0);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	return CONF_PASS;
+}

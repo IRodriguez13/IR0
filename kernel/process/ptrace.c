@@ -47,6 +47,20 @@ int ptrace_traced_by(const process_t *child, pid_t tracer_tgid)
 	       child->ptrace->tracer == tracer_tgid;
 }
 
+pid_t ptrace_tracer(const process_t *p)
+{
+	const struct ptrace_state *ps = ptrace_of(p);
+
+	return ps ? ps->tracer : 0;
+}
+
+int ptrace_in_stop(const process_t *p)
+{
+	const struct ptrace_state *ps = ptrace_of(p);
+
+	return ps && ps->stopped;
+}
+
 int ptrace_stop_reportable(const process_t *child)
 {
 	const struct ptrace_state *ps = ptrace_of(child);

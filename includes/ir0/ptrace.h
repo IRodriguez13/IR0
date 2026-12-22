@@ -85,6 +85,10 @@ void ptrace_report_clone(process_t *p, pid_t child);
 /* PTRACE_EVENT_VFORK_DONE: the vfork @child released the memory. */
 void ptrace_report_vfork_done(process_t *p, pid_t child);
 
+/* /proc: the tgid tracing @p (0: none), and whether @p is in a ptrace stop. */
+pid_t ptrace_tracer(const process_t *p);
+int ptrace_in_stop(const process_t *p);
+
 /*
  * Exit: @p stops being traced, and when it is the last task of its group
  * its tracees are let go (killed under PTRACE_O_EXITKILL).
