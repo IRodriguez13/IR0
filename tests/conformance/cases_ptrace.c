@@ -17,6 +17,7 @@
 #define PEEK_WORD 0x1234L
 #define POKE_WORD 42L
 #define ALARM_COUNT 30
+#define WAKE_COUNT 200
 #define ALARM_STOPS_MAX 200000
 
 /* <linux/ptrace.h> values, not in every libc. */
@@ -249,6 +250,31 @@ static void calls_under_alarms(void)
 		rt_exit(120);
 	while (g_alarms < ALARM_COUNT)
 		(void)S0(SYS_getppid);
+	rt_exit(0);
+}
+
+/* struct pollfd. */
+struct pt_pollfd
+{
+	int fd;
+	short events;
+	short revents;
+};
+
+/* Waits in ppoll(2) for each of WAKE_COUNT bytes on g_go, then exit 0. */
+static void poll_wakes(void)
+{
+	struct pt_pollfd pfd = { 0, 1 /* POLLIN */, 0 };
+	char c;
+	int i;
+
+	pfd.fd = g_go[0];
+	for (i = 0; i < WAKE_COUNT; i++)
+	{
+		if (S5(SYS_ppoll, &pfd, 1, 0, 0, 8) != 1 ||
+		    S3(SYS_read, g_go[0], &c, 1) != 1)
+			rt_exit(121);
+	}
 	rt_exit(0);
 }
 
@@ -797,5 +823,57 @@ int ptrace_syscall_stops_with_signals(void)
 	EXPECT(RT_EXITCODE(status), 0);
 	rt_diag("signals", signals);
 	CHECK(signals > 0);
+	return CONF_PASS;
+}
+
+/*
+ * The same alternation when another process ends the wait: each ppoll(2)
+ * a write to its pipe wakes stops at its exit before the next call's
+ * entry.
+ */
+int ptrace_syscall_stops_woken(void)
+{
+	struct pt_syscall_info info;
+	int in_call = 0;
+	int status = 0;
+	long writer;
+	long pid;
+	int i;
+
+	EXPECT(S2(SYS_pipe2, g_go, 0), 0);
+	pid = traced_child(poll_wakes);
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	writer = rt_fork();
+	CHECK(writer >= 0);
+	if (writer == 0)
+	{
+		for (i = 0; i < WAKE_COUNT; i++)
+		{
+			rt_sleep_ms(1);
+			if (S3(SYS_write, g_go[1], "w", 1) != 1)
+				rt_exit(1);
+		}
+		rt_exit(0);
+	}
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACESYSGOOD), 0);
+	for (i = 0; i < ALARM_STOPS_MAX; i++)
+	{
+		EXPECT(pt(PT_SYSCALL, pid, 0, 0), 0);
+		/* Blocking: thousands of stops; the case's timeout bounds it. */
+		EXPECT(rt_wait(pid, &status, 0), pid);
+		if (!PT_STOPPED(status))
+			break;
+		EXPECT(PT_STOPSIG(status), SIGTRAP | 0x80);
+		CHECK(pt(PT_GET_SYSCALL_INFO, pid, sizeof(info),
+			 (long)&info) > 0);
+		EXPECT(info.op, in_call ? PT_INFO_EXIT : PT_INFO_ENTRY);
+		in_call = !in_call;
+	}
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(conf_child_status(writer, &status, WAIT_MS), writer);
+	(void)S1(SYS_close, g_go[0]);
+	(void)S1(SYS_close, g_go[1]);
 	return CONF_PASS;
 }
