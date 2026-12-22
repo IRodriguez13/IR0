@@ -18,6 +18,7 @@
 #include <stddef.h>
 
 struct scm_rights;
+struct ucred;
 struct stream_chunk;
 
 /*
@@ -34,18 +35,22 @@ struct stream_buf
 
 /*
  * Append up to @len bytes of @data, with *@rights if not NULL, which is then
- * taken and cleared. Returns how many, 0 when the buffer is full, or -ENOMEM
- * when not even the first fitted in memory.
+ * taken and cleared, from the writer @cred (NULL: nobody in particular).
+ * Returns how many, 0 when the buffer is full, or -ENOMEM when not even the
+ * first fitted in memory.
  */
 ssize_t stream_buf_write(struct stream_buf *b, const void *data, size_t len,
-			 struct scm_rights **rights);
+			 struct scm_rights **rights, const struct ucred *cred);
 /*
  * Move bytes to @iter: a byte is gone once it is there, and with @peek none
  * is. Stops after the message that brought descriptors, left in *@rights.
- * Returns how many, or -EFAULT when the first one could not be copied.
+ * With @cred, the writer of the first byte goes there and bytes of another
+ * writer wait for the next read (Linux: never glue messages from different
+ * writers). Returns how many, or -EFAULT when the first one could not be
+ * copied.
  */
 ssize_t stream_buf_read(struct stream_buf *b, struct iov_iter *iter, int peek,
-			struct scm_rights **rights);
+			struct scm_rights **rights, struct ucred *cred);
 /* A write would take something, whatever comes with it. */
 int stream_buf_writable(const struct stream_buf *b);
 /* Free the bytes and drop the descriptors. May sleep; not under a lock. */

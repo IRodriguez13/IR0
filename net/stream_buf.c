@@ -32,12 +32,21 @@ struct stream_chunk
 	int sealed;       /* nothing is appended: descriptors came with it */
 	int message_end;  /* the last chunk of the message that brought them */
 	struct scm_rights *rights;
+	struct ucred cred; /* who wrote it */
 	char data[STREAM_CHUNK_SIZE];
 };
 
-static int stream_chunk_room(const struct stream_chunk *c)
+static int stream_cred_eq(const struct ucred *a, const struct ucred *b)
 {
-	return c && !c->sealed && c->end < STREAM_CHUNK_SIZE;
+	return a->pid == b->pid && a->uid == b->uid && a->gid == b->gid;
+}
+
+/* Bytes of @cred may go at the end of @c. */
+static int stream_chunk_room(const struct stream_chunk *c,
+			     const struct ucred *cred)
+{
+	return c && !c->sealed && c->end < STREAM_CHUNK_SIZE &&
+	       stream_cred_eq(&c->cred, cred);
 }
 
 int stream_buf_writable(const struct stream_buf *b)
@@ -65,18 +74,25 @@ static struct stream_chunk *stream_chunk_add(struct stream_buf *b)
 }
 
 ssize_t stream_buf_write(struct stream_buf *b, const void *data, size_t len,
-			 struct scm_rights **rights)
+			 struct scm_rights **rights, const struct ucred *cred)
 {
+	static const struct ucred nobody;
 	struct scm_rights *fds = rights ? *rights : NULL;
 	size_t done = 0;
 
+	if (!cred)
+		cred = &nobody;
 	while (done < len)
 	{
 		struct stream_chunk *c = b->tail;
 		size_t take = len - done;
 
-		if (!stream_chunk_room(c) || (fds && done == 0))
+		if (!stream_chunk_room(c, cred) || (fds && done == 0))
+		{
 			c = stream_chunk_add(b);
+			if (c)
+				c->cred = *cred;
+		}
 		if (!c)
 			break;
 		if (fds && done == 0)
@@ -102,12 +118,14 @@ ssize_t stream_buf_write(struct stream_buf *b, const void *data, size_t len,
 }
 
 ssize_t stream_buf_read(struct stream_buf *b, struct iov_iter *iter, int peek,
-			struct scm_rights **rights)
+			struct scm_rights **rights, struct ucred *cred)
 {
 	struct stream_chunk *c = b->head;
 	size_t done = 0;
 
 	*rights = NULL;
+	if (cred && c)
+		*cred = c->cred;
 	while (c && iov_iter_count(iter))
 	{
 		struct stream_chunk *next = c->next;
@@ -118,6 +136,8 @@ ssize_t stream_buf_read(struct stream_buf *b, struct iov_iter *iter, int peek,
 
 		/* One set of descriptors in a receive. */
 		if (c->rights && *rights)
+			break;
+		if (cred && !stream_cred_eq(&c->cred, cred))
 			break;
 		if (take > iov_iter_count(iter))
 			take = iov_iter_count(iter);

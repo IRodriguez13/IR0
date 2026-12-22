@@ -43,21 +43,47 @@ static int scm_fp_copy(const struct cmsghdr *cmsg, struct scm_rights *rights)
 }
 
 /* Linux scm_check_creds(), for a process that says who it is. */
-static int scm_creds_check(const struct cmsghdr *cmsg)
+/* Linux scm_check_creds(): the sender may only name itself, unless root. */
+static int scm_creds_check(const struct cmsghdr *cmsg, struct ucred *out)
 {
 	const struct ucred *uc = (const struct ucred *)IR0_CMSG_DATA(cmsg);
 	const struct ir0_task_cred *cred = ir0_current_cred();
 
 	if (cmsg->cmsg_len != IR0_CMSG_LEN(sizeof(*uc)))
 		return -EINVAL;
-	if (cred->euid == 0)
-		return 0;
-	return uc->pid == process_get_current()->tgid &&
-	       (uc->uid == cred->uid || uc->uid == cred->euid) &&
-	       (uc->gid == cred->gid || uc->gid == cred->egid) ? 0 : -EPERM;
+	if (cred->euid != 0 &&
+	    !(uc->pid == process_get_current()->tgid &&
+	      (uc->uid == cred->uid || uc->uid == cred->euid) &&
+	      (uc->gid == cred->gid || uc->gid == cred->egid)))
+		return -EPERM;
+	if (out)
+		memcpy(out, uc, sizeof(*out));
+	return 0;
 }
 
-int scm_rights_get(const void *ctl, size_t len, struct scm_rights **res)
+int scm_creds_put(const struct ucred *cred, struct msghdr *msg)
+{
+	char *ctl = msg->msg_control;
+	struct cmsghdr cmsg;
+	size_t space = IR0_CMSG_SPACE(sizeof(*cred));
+
+	if (!ctl || msg->msg_controllen < IR0_CMSG_LEN(sizeof(*cred)))
+		return MSG_CTRUNC;
+	cmsg.cmsg_len = IR0_CMSG_LEN(sizeof(*cred));
+	cmsg.cmsg_level = SOL_SOCKET;
+	cmsg.cmsg_type = SCM_CREDENTIALS;
+	if (copy_to_user(ctl, &cmsg, sizeof(cmsg)) != 0 ||
+	    copy_to_user(ctl + IR0_CMSG_LEN(0), cred, sizeof(*cred)) != 0)
+		return MSG_CTRUNC;
+	if (space > msg->msg_controllen)
+		space = msg->msg_controllen;
+	msg->msg_control = ctl + space;
+	msg->msg_controllen -= space;
+	return 0;
+}
+
+int scm_rights_get(const void *ctl, size_t len, struct scm_rights **res,
+		   struct ucred *cred)
 {
 	struct scm_rights *rights;
 	size_t off = 0;
@@ -85,7 +111,7 @@ int scm_rights_get(const void *ctl, size_t len, struct scm_rights **res)
 		else if (cmsg->cmsg_type == SCM_RIGHTS)
 			err = scm_fp_copy(cmsg, rights);
 		else if (cmsg->cmsg_type == SCM_CREDENTIALS)
-			err = scm_creds_check(cmsg);
+			err = scm_creds_check(cmsg, cred);
 		else
 			err = -EINVAL;
 		off += IR0_CMSG_ALIGN(cmsg->cmsg_len);

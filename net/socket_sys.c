@@ -387,6 +387,17 @@ int64_t sys_shutdown(int fd, int how)
  * says how much once some is gone; without a reader it also is SIGPIPE,
  * unless MSG_NOSIGNAL.
  */
+/* The caller as Linux scm_send() sees it: tgid, real uid and gid. */
+static void sock_current_cred(struct ucred *uc)
+{
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	process_t *p = process_get_current();
+
+	uc->pid = p ? p->tgid : 0;
+	uc->uid = cred ? cred->uid : 0;
+	uc->gid = cred ? cred->gid : 0;
+}
+
 static ssize_t sock_sendmsg(struct file *f, struct sock_msg *msg)
 {
 	struct socket *sock = sock_of(f);
@@ -396,6 +407,10 @@ static ssize_t sock_sendmsg(struct file *f, struct sock_msg *msg)
 
 	if (file_nonblock(f))
 		msg->flags |= MSG_DONTWAIT;
+	/* Linux scm_send(): the sender, unless SCM_CREDENTIALS named it. */
+	if (!msg->has_cred)
+		sock_current_cred(&msg->cred);
+	msg->has_cred = 0;
 	for (;;)
 	{
 		n = sock->ops->sendmsg(sock, msg);
@@ -501,13 +516,16 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 	return n;
 }
 
-/* The control data of @umsg: the descriptors it names. */
-static int sock_msg_control(const struct msghdr *umsg, struct scm_rights **res)
+/* The control data of @umsg: the descriptors and credentials it names. */
+static int sock_msg_control(const struct msghdr *umsg, struct sock_msg *msg)
 {
+	struct scm_rights **res = &msg->rights;
 	void *ctl;
 	int err = -EFAULT;
 
 	*res = NULL;
+	sock_current_cred(&msg->cred);
+	msg->has_cred = 1;
 	if (umsg->msg_controllen == 0)
 		return 0;
 	if (umsg->msg_controllen > SOCK_OPTMEM_MAX)
@@ -516,7 +534,7 @@ static int sock_msg_control(const struct msghdr *umsg, struct scm_rights **res)
 	if (!ctl)
 		return -ENOBUFS;
 	if (copy_from_user(ctl, umsg->msg_control, umsg->msg_controllen) == 0)
-		err = scm_rights_get(ctl, umsg->msg_controllen, res);
+		err = scm_rights_get(ctl, umsg->msg_controllen, res, &msg->cred);
 	kfree(ctl);
 	return err;
 }
@@ -546,7 +564,7 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 		err = import_iovec(m.msg_iov, m.msg_iovlen, &iov, &msg.iter);
 	if (err != 0)
 		return err;
-	err = sock_msg_control(&m, &msg.rights);
+	err = sock_msg_control(&m, &msg);
 	n = err ? err : sock_sendmsg(f, &msg);
 	scm_rights_put(msg.rights);
 	kfree(iov);
@@ -578,6 +596,9 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	if (n < 0)
 		return n;
 	ctl_len = m.msg_controllen;
+	/* Linux scm_recv(): credentials first, then the descriptors. */
+	if (sock_of(f)->passcred && msg.has_cred)
+		msg.out_flags |= scm_creds_put(&msg.cred, &m);
 	if (msg.rights)
 	{
 		msg.out_flags |= scm_rights_install(msg.rights, &m,
@@ -639,6 +660,11 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 				return -EINVAL;
 			sock->reuseaddr = *(int *)val != 0;
 			return 0;
+		case SO_PASSCRED:
+			if (optlen < sizeof(int))
+				return -EINVAL;
+			sock->passcred = *(int *)val != 0;
+			return 0;
 		case SO_RCVTIMEO:
 			return sock_set_timeout(&sock->rcvtimeo_ms, val, optlen);
 		case SO_SNDTIMEO:
@@ -673,6 +699,9 @@ static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 		break;
 	case SO_REUSEADDR:
 		v = sock->reuseaddr;
+		break;
+	case SO_PASSCRED:
+		v = sock->passcred;
 		break;
 	case SO_ERROR:
 		v = sock->ops->take_error ? sock->ops->take_error(sock) : 0;

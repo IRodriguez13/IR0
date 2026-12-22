@@ -627,7 +627,7 @@ static ssize_t tcp_sock_sendmsg(struct socket *sock, struct sock_msg *msg)
 	wire = t->wire;
 	if (n == 0 && len && !wire)
 	{
-		n = stream_buf_write(&t->peer->rx, kbuf, len, NULL);
+		n = stream_buf_write(&t->peer->rx, kbuf, len, NULL, NULL);
 		if (n == 0)
 			n = -EAGAIN;
 	}
@@ -698,7 +698,7 @@ static ssize_t tcp_sock_recvmsg(struct socket *sock, struct sock_msg *msg)
 	else
 	{
 		n = stream_buf_read(&t->rx, &msg->iter, msg->flags & MSG_PEEK,
-				    &none);
+				    &none, NULL);
 		if (n == 0 && t->rx.bytes == 0 && !(t->shutdown & SHUT_RCV))
 			n = -EAGAIN;
 	}

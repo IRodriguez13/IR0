@@ -74,6 +74,7 @@ struct unix_dgram
 	struct unix_dgram *next;
 	struct unix_name from; /* without a reference to the inode */
 	struct scm_rights *rights;
+	struct ucred cred;     /* the sender's */
 	size_t len;
 	char data[];
 };
@@ -742,7 +743,8 @@ static ssize_t unix_stream_sendmsg(struct socket *sock, struct sock_msg *msg)
 	n = unix_stream_send_check(u);
 	if (n == 0)
 	{
-		n = stream_buf_write(&u->peer->rx, kbuf, len, &msg->rights);
+		n = stream_buf_write(&u->peer->rx, kbuf, len, &msg->rights,
+				     &msg->cred);
 		if (n == 0)
 			n = -EAGAIN;
 	}
@@ -768,7 +770,9 @@ static ssize_t unix_stream_recvmsg(struct socket *sock, struct sock_msg *msg)
 		return -EINVAL;
 	}
 	n = stream_buf_read(&u->rx, &msg->iter, msg->flags & MSG_PEEK,
-			    &msg->rights);
+			    &msg->rights, sock->passcred ? &msg->cred : NULL);
+	if (n > 0 && sock->passcred)
+		msg->has_cred = 1;
 	if (n == 0 && u->rx.bytes == 0)
 	{
 		if (u->error)
@@ -876,6 +880,7 @@ static ssize_t unix_dgram_sendmsg(struct socket *sock, struct sock_msg *msg)
 	if (err == 0 && msg->namelen)
 		err = unix_name_lookup(&name);
 	dg->rights = msg->rights;
+	dg->cred = msg->cred;
 	while (err == 0)
 	{
 		mutex_lock(&unix_lock);
@@ -932,6 +937,8 @@ static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
 		msg->out_flags |= MSG_TRUNC;
 	if (dg->from.path_len)
 		msg->namelen = (socklen_t)unix_name_fill(&dg->from, &msg->name);
+	msg->cred = dg->cred;
+	msg->has_cred = 1;
 	if (n >= 0 && dg->rights)
 	{
 		msg->rights = peek ? scm_rights_dup(dg->rights) : dg->rights;

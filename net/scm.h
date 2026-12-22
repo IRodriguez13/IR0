@@ -35,7 +35,13 @@ struct scm_rights
  * NULL without any. EINVAL for a malformed message, EBADF for a descriptor
  * that is not open.
  */
-int scm_rights_get(const void *ctl, size_t len, struct scm_rights **res);
+int scm_rights_get(const void *ctl, size_t len, struct scm_rights **res,
+		   struct ucred *cred);
+/*
+ * Write an SCM_CREDENTIALS message of @cred at @msg's control buffer and
+ * move past it (Linux put_cmsg()): 0, or MSG_CTRUNC when it did not fit.
+ */
+int scm_creds_put(const struct ucred *cred, struct msghdr *msg);
 /* Another reference to every file, or NULL without memory. */
 struct scm_rights *scm_rights_dup(const struct scm_rights *rights);
 /* Drop the files. NULL is nothing. May sleep; hold no lock of a socket. */

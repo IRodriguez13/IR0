@@ -46,6 +46,12 @@ struct sock_msg
 	 * clears this, once the data they go with is queued.
 	 */
 	struct scm_rights *rights;
+	/*
+	 * Who sent the data (Linux scm_cookie creds): the sender's own, or
+	 * the SCM_CREDENTIALS it gave; a receive fills it when it can.
+	 */
+	struct ucred cred;
+	int has_cred;
 };
 
 /*
@@ -95,6 +101,7 @@ struct socket
 	int type;     /* SOCK_* */
 	int protocol;
 	int reuseaddr;
+	int passcred;         /* SO_PASSCRED: receives bring SCM_CREDENTIALS */
 	uint64_t rcvtimeo_ms; /* 0: no limit */
 	uint64_t sndtimeo_ms;
 };

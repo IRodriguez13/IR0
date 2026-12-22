@@ -38,6 +38,7 @@
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
 #define SO_BINDTODEVICE 25
+#define SO_PASSCRED 16
 #define SO_PEERCRED 17
 #define SO_PROTOCOL 38
 #define SO_DOMAIN   39

@@ -14,6 +14,7 @@
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <string.h>
 
 #define WAIT_MS 5000L
 
@@ -933,3 +934,142 @@ int sock_dgram_vectored(void)
 	EXPECT_ERR(S3(SYS_readv, sv[1], iov, 2), EAGAIN);
 	return CONF_PASS;
 }
+
+/* recvmsg(2) into @buf; the SCM_CREDENTIALS that came with it in @uc. */
+static long recv_creds(long fd, char *buf, long len, struct ucred *uc,
+		       int *got)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(16)];
+	} ctl;
+	struct iovec iov = { buf, (size_t)len };
+	struct msghdr m;
+	struct cmsghdr *c;
+	long n;
+
+	memset(&m, 0, sizeof(m));
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = &ctl;
+	m.msg_controllen = sizeof(ctl);
+	n = S3(SYS_recvmsg, fd, &m, 0);
+	*got = 0;
+	for (c = n >= 0 ? CMSG_FIRSTHDR(&m) : 0; c; c = CMSG_NXTHDR(&m, c))
+	{
+		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS)
+		{
+			memcpy(uc, CMSG_DATA(c), sizeof(*uc));
+			*got = 1;
+		}
+	}
+	return n;
+}
+
+/*
+ * SO_PASSCRED: each receive brings the sender's credentials, and data of
+ * two writers never comes in one read (Linux unix_stream_read_generic()).
+ */
+int sock_passcred(void)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(sizeof(struct ucred))];
+	} ctl;
+	struct iovec iov = { "c", 1 };
+	struct msghdr m;
+	struct ucred uc;
+	struct ucred mine;
+	char buf[8];
+	socklen_t vl = sizeof(int);
+	long self = S0(SYS_getpid);
+	int one = 1;
+	int status = 0;
+	int got = 0;
+	int sv[2];
+	int v = -1;
+	long pid;
+
+	mine.pid = (int)self;
+	mine.uid = (unsigned)S0(SYS_getuid);
+	mine.gid = (unsigned)S0(SYS_getgid);
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S5(SYS_getsockopt, sv[1], SOL_SOCKET, SO_PASSCRED, &v, &vl), 0);
+	CHECK(v == 0);
+	EXPECT(S5(SYS_setsockopt, sv[1], SOL_SOCKET, SO_PASSCRED, &one,
+		  sizeof(one)), 0);
+	EXPECT(S5(SYS_getsockopt, sv[1], SOL_SOCKET, SO_PASSCRED, &v, &vl), 0);
+	CHECK(v == 1);
+	EXPECT(S3(SYS_write, sv[0], "a", 1), 1);
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S3(SYS_write, sv[0], "b", 1) == 1 ? 0 : 1);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(status == 0);
+	EXPECT(recv_creds(sv[1], buf, sizeof(buf), &uc, &got), 1);
+	CHECK(got && buf[0] == 'a' && uc.pid == mine.pid);
+	CHECK(uc.uid == mine.uid && uc.gid == mine.gid);
+	EXPECT(recv_creds(sv[1], buf, sizeof(buf), &uc, &got), 1);
+	CHECK(got && buf[0] == 'b' && uc.pid == (int)pid);
+	/* Credentials the sender names: its own pass the check. */
+	memset(&m, 0, sizeof(m));
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = &ctl;
+	m.msg_controllen = sizeof(ctl);
+	CMSG_FIRSTHDR(&m)->cmsg_len = CMSG_LEN(sizeof(mine));
+	CMSG_FIRSTHDR(&m)->cmsg_level = SOL_SOCKET;
+	CMSG_FIRSTHDR(&m)->cmsg_type = SCM_CREDENTIALS;
+	memcpy(CMSG_DATA(CMSG_FIRSTHDR(&m)), &mine, sizeof(mine));
+	EXPECT(S3(SYS_sendmsg, sv[0], &m, 0), 1);
+	EXPECT(recv_creds(sv[1], buf, sizeof(buf), &uc, &got), 1);
+	CHECK(got && buf[0] == 'c' && uc.pid == mine.pid);
+	(void)S1(SYS_close, sv[0]);
+	(void)S1(SYS_close, sv[1]);
+	/* A datagram brings them too. */
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_DGRAM, 0, sv), 0);
+	EXPECT(S5(SYS_setsockopt, sv[1], SOL_SOCKET, SO_PASSCRED, &one,
+		  sizeof(one)), 0);
+	EXPECT(S3(SYS_write, sv[0], "dd", 2), 2);
+	EXPECT(recv_creds(sv[1], buf, sizeof(buf), &uc, &got), 2);
+	CHECK(got && uc.pid == mine.pid && uc.uid == mine.uid);
+	(void)S1(SYS_close, sv[0]);
+	(void)S1(SYS_close, sv[1]);
+	return CONF_PASS;
+}
+
+/* An abstract name of one's choice: bound, reached, freed on close. */
+int sock_unix_abstract(void)
+{
+	static const char name[] = "\0ir0-conformance-abstract";
+	struct sockaddr_un a;
+	struct sockaddr_un peer;
+	socklen_t len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) +
+				    sizeof(name) - 1);
+	socklen_t plen = sizeof(peer);
+	long lst;
+	long c;
+	long s;
+
+	memset(&a, 0, sizeof(a));
+	a.sun_family = AF_UNIX;
+	memcpy(a.sun_path, name, sizeof(name) - 1);
+	OK(lst, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &a, len), 0);
+	EXPECT(S2(SYS_listen, lst, 1), 0);
+	OK(c, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_connect, c, &a, len), 0);
+	OK(s, S3(SYS_accept4, lst, 0, 0));
+	EXPECT(S3(SYS_getpeername, c, &peer, &plen), 0);
+	CHECK(plen == len && memcmp(peer.sun_path, name, sizeof(name) - 1) == 0);
+	OK(s, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT_ERR(S3(SYS_bind, s, &a, len), EADDRINUSE);
+	EXPECT(S1(SYS_close, lst), 0);
+	EXPECT_ERR(S3(SYS_connect, s, &a, len), ECONNREFUSED);
+	(void)S1(SYS_close, s);
+	(void)S1(SYS_close, c);
+	return CONF_PASS;
+}
+
