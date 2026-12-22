@@ -9,6 +9,12 @@ HOSTED_LIST = $(if $(HOSTED_TESTS),$(patsubst build/test/%,%,$(ALL_OBJS_TEST)),$
 HOSTED_KERNEL_OBJS = $(patsubst %.o,$(HOSTED_BUILD)/%.o,$(filter %.o,$(HOSTED_LIST)))
 HOSTED_KERNEL_LIBS = $(filter %.a,$(HOSTED_LIST))
 
+# config.h takes CONFIG_* from autoconf.h: after `make clean` it must be made
+# from .config before any object, as for the kernel's own objects.
+ifneq ($(wildcard $(KERNEL_ROOT)/.config),)
+$(HOSTED_KERNEL_OBJS): $(AUTOCONF_HDR)
+endif
+
 # The stub runs in a guest with nothing of libc and no TLS of its own: no
 # canary, no calls out of its section, no vector registers.
 $(HOSTED_BUILD)/arch/hosted/host/stub_%.o: HOSTED_HOST_CFLAGS = -ffreestanding \
