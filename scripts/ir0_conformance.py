@@ -148,6 +148,36 @@ def read_manifest(path: Path) -> list[str]:
     return names
 
 
+def boot_hosted(args: argparse.Namespace, binary: Path, smoke: list[str],
+                done: str, tmpdir: str | None) -> int:
+    """The suite as init of IR0 hosted; its disks are vda (root), vdb and vdc."""
+    ir0 = ROOT / "build" / "hosted" / "ir0"
+    if not ir0.is_file():
+        raise SystemExit("ir0-conformance: missing build/hosted/ir0 (make hosted)")
+    fd, name = tempfile.mkstemp(prefix="ir0-conf-hosted.", suffix=".img", dir=tmpdir)
+    os.close(fd)
+    disk = Path(name)
+    scratch = disk.with_suffix(".ext2")
+    fat = disk.with_suffix(".fat16")
+    try:
+        ltp = Path(args.ltp_dir) if args.ltp_dir else None
+        if root_disk(binary, disk, ltp, args.root_fs) != 0:
+            return 1
+        argv = [*smoke, "--done", done, "--", str(ir0), "mem=512M",
+                f"disk={disk}"]
+        # vdb and vdc: the ext2 and FAT16 scratch disks, as on arm64.
+        for made, image in ((ext2_disk(scratch), scratch),
+                            (fat16_disk(fat), fat)):
+            if made:
+                argv.append(f"disk={image}")
+        argv.append("root=/dev/vda")
+        return run_cmd(argv, args.timeout + 30)
+    finally:
+        disk.unlink(missing_ok=True)
+        scratch.unlink(missing_ok=True)
+        fat.unlink(missing_ok=True)
+
+
 def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     binary = Path(args.binary).resolve()
     log = Path(args.log)
@@ -162,6 +192,8 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     for tag in fail_tags:
         smoke += ["--fail-regex", tag]
     tmpdir = os.environ.get("TMPDIR") or None
+    if args.platform == "hosted":
+        return boot_hosted(args, binary, smoke, done, tmpdir)
     if args.arch == "x86_64":
         iso = ROOT / "kernel-x64-userspace.iso"
         if not iso.exists():
@@ -542,6 +574,10 @@ def main() -> int:
             p.add_argument("--drive-opts", default="")
             # QEMU CPUs (-smp N); the kernel needs CONFIG_SMP=y to use them.
             p.add_argument("--smp", type=int, default=1)
+            # hosted: IR0 as a program of this machine (build/hosted/ir0)
+            # instead of QEMU; x86_64 hosts only, one CPU.
+            p.add_argument("--platform", choices=("qemu", "hosted"),
+                           default="qemu")
             # Smoke mode: pass once REGEX is logged, fail on the first
             # 'not ok' case or kernel panic before it; no baseline judging.
             p.add_argument("--done", default="",

@@ -24,7 +24,7 @@ TRACE ?= 0
 LTP_SRC ?=
 LTP_CC_X86 ?= x86_64-linux-musl-gcc
 
-.PHONY: ir0-conformance-x86 ir0-conformance-x86-minix-root \
+.PHONY: ir0-conformance-x86 ir0-conformance-hosted ir0-conformance-x86-minix-root \
 	ir0-conformance-arm64 ir0-conformance \
 	ir0-fuzz-x86 ir0-fuzz-arm64 ir0-conformance-host-check \
 	smoke-x86-ata-slow-device
@@ -55,6 +55,17 @@ ir0-conformance-x86: kernel-x64-userspace.iso \
 		--summary $(HOST_TMP)/ir0-conformance-x86.json --smp $(QEMU_SMP) \
 		$${ltp:+--ltp-dir "$$ltp"}
 	@echo "✓ ir0-conformance-x86 (no regressions against the baseline)"
+
+# The same suite in IR0 hosted (hosted-design.md), as init of an x86-64
+# host's build/hosted/ir0: no QEMU, one CPU, no NIC and no 9p.
+ir0-conformance-hosted: $(KERNEL_ROOT)/build/conformance/x86_64/conformance
+	@$(MAKE) -s -C $(KERNEL_ROOT) hosted
+	@$(CONFORMANCE_RUN) run --arch x86_64 --platform hosted --mode conformance \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--baseline $(CONFORMANCE_DIR)/baseline-hosted-x86_64.txt \
+		--log $(HOST_TMP)/ir0-conformance-hosted.log \
+		--summary $(HOST_TMP)/ir0-conformance-hosted.json
+	@echo "✓ ir0-conformance-hosted (no regressions against the baseline)"
 
 # A MINIX disk still boots, with the kernel that looks for ext2 first.
 ir0-conformance-x86-minix-root: kernel-x64-userspace.iso \

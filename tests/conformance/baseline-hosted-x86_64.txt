@@ -1,0 +1,44 @@
+# Known non-PASS conformance cases of IR0 hosted on an x86_64 host
+# (make ir0-conformance-hosted): those of baseline-x86_64.txt, and the
+# devices hosted does not have yet.
+# Format: <case> <PASS|FAIL|TCONF|BROK> [1cpu]  # why. Unlisted cases must
+# PASS; a 1cpu line only holds for a guest with one CPU.
+# A case that starts passing is reported as FIXED: remove its line.
+# See Documentation/conformance.md and Documentation/ai_driven_dev/hosted-design.md.
+
+fs_9p_unlink_open_file TCONF  # hosted has no 9p transport
+net_tcp_echo_over_nic TCONF  # hosted has no NIC
+smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs
+smp_munmap_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
+smp_mprotect_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
+smp_first_touch_race TCONF 1cpu  # needs two CPUs
+smp_mmap_storm TCONF 1cpu  # needs two CPUs
+smp_fd_storm TCONF 1cpu  # needs two CPUs
+smp_pipe_between_cpus TCONF 1cpu  # needs two CPUs
+smp_writev_records TCONF 1cpu  # needs two CPUs
+smp_futex_between_cpus TCONF 1cpu  # needs two CPUs
+smp_kill_between_cpus TCONF 1cpu  # needs two CPUs
+smp_group_signal_taken_once TCONF 1cpu  # needs two CPUs
+smp_stop_then_cont TCONF 1cpu  # needs two CPUs
+smp_append_whole_records TCONF 1cpu  # needs two CPUs
+smp_shared_position TCONF 1cpu  # needs two CPUs
+smp_create_exclusive TCONF 1cpu  # needs two CPUs
+smp_name_storm TCONF 1cpu  # needs two CPUs
+smp_flock_excludes TCONF 1cpu  # needs two CPUs
+smp_memfd_storm TCONF 1cpu  # needs two CPUs
+smp_shm_storm TCONF 1cpu  # needs two CPUs
+smp_truncate_against_faults TCONF 1cpu  # needs two CPUs
+smp_proc_readers TCONF 1cpu  # needs two CPUs
+smp_proc_maps_against_mmap TCONF 1cpu  # needs two CPUs
+smp_getrandom_never_repeats TCONF 1cpu  # needs two CPUs
+smp_input_devices_come_and_go TCONF 1cpu  # needs two CPUs
+smp_pty_come_and_go TCONF 1cpu  # needs two CPUs
+smp_open_against_mknod TCONF 1cpu  # needs two CPUs
+smp_clone_against_exit_group TCONF 1cpu  # needs two CPUs
+smp_fork_against_killpg TCONF 1cpu  # needs two CPUs
+smp_credentials_are_private TCONF 1cpu  # needs two CPUs
+smp_exec_from_every_thread TCONF 1cpu  # needs two CPUs
+smp_exec_setid_swap TCONF 1cpu  # needs two CPUs
+smp_core_dump_with_threads TCONF 1cpu  # needs two CPUs
+smp_out_of_memory TCONF 1cpu  # needs two CPUs
+smp_sockets_come_and_go TCONF 1cpu  # needs two CPUs

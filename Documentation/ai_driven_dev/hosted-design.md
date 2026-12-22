@@ -2,7 +2,8 @@
 
 > **Status:** H0 to H3 done: the kernel tests, plain, with UBSan and with
 > ASan, are a gate (`hosted-tests`), and user processes run: the conformance
-> suite as init, and an OpenRC root to its login. x86-64 hosts. H4 is next.
+> suite as init (`make ir0-conformance-hosted`, a full gate), and an OpenRC
+> root to its login. x86-64 hosts.
 > **Inputs:** `arch/template/port.h`, [`ktm.md`](ktm.md),
 > [`rules/ir0-source-layout.md`](rules/ir0-source-layout.md)
 
@@ -91,7 +92,7 @@ they are; the rest is what a port writes.
 | H1 | RAM, heap, timer, console, block file. KTM over a Unix socket next to the serial transport. |
 | H2 | The KTM scenarios and kernel tests run without QEMU, those that need a guest report TCONF. A gate, with UBSan; then ASan, which needs marks in `kmalloc` and the page allocator. |
 | H3 | Guest processes: address spaces, faults, system calls, signals. Done. |
-| H4 | The conformance suite and BusyBox. The same baselines as in QEMU. |
+| H4 | The conformance suite and BusyBox. The same baselines as in QEMU. The suite is done: the x86-64 baseline less 9p and the NIC, which hosted lacks. |
 | H5 | Several CPUs, one thread each. |
 
 H0 to H2 pay for themselves and risk little. H3 was the hard part. The first

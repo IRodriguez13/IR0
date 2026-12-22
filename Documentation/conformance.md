@@ -18,6 +18,7 @@ Neither tool is part of `make test-fast` or `make ctr`.
 make ir0-conformance-x86          # boots kernel-x64-userspace.iso
 make clean
 make ir0-conformance-arm64        # boots kernel-arm64-product.bin
+make ir0-conformance-hosted       # IR0 hosted on an x86-64 host, no QEMU (baseline-hosted-x86_64.txt)
 
 make ir0-fuzz-x86 SEED=1 COUNT=2000
 make ir0-fuzz-arm64 SEED=7 COUNT=5000
