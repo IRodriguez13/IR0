@@ -285,6 +285,12 @@ struct sigframe {
 
 _Static_assert((sizeof(struct sigframe) % 16) == 0,
 	       "sigframe size must be 16-byte multiple for handler RSP ABI");
+
+/*
+ * Linux AT_MINSIGSTKSZ: the stack one signal delivery takes (the frame,
+ * its return slot, the frame's 16-byte alignment).
+ */
+unsigned long signal_min_stack(void);
 #ifdef IR0_SIGFRAME_CTX_IS_MCONTEXT
 _Static_assert(offsetof(struct sigframe, ctx) ==
 		       offsetof(struct sigframe, ucontext) +

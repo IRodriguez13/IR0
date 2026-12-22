@@ -66,7 +66,7 @@
 /* Linux load_elf_phdrs(): the table is at most this long. */
 #define ELF_PHDRS_MAX 65536U
 
-#define ELF_AUXV_PAIRS 17
+#define ELF_AUXV_PAIRS 18
 #define ELF_AT_RANDOM_BYTES 16
 
 static int elf_stack_add_size(size_t *total, size_t add)
@@ -815,6 +815,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             { AT_ENTRY, prog->at_entry },
             { AT_SYSINFO_EHDR, at_vdso },
             { AT_EXECFN, current_string_ptr },
+            { AT_MINSIGSTKSZ, signal_min_stack() },
             { AT_NULL, 0 },
         };
         size_t i;

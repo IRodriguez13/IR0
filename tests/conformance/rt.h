@@ -115,6 +115,8 @@ void rt_diag(const char *label, long value);
 size_t rt_strlen(const char *s);
 int rt_streq(const char *a, const char *b);
 int rt_memeq(const void *a, const void *b, size_t n);
+/* The auxv entry @type of this process (getauxval(3)), 0 when absent. */
+unsigned long rt_getauxval(unsigned long type);
 void rt_fill(void *p, int byte, size_t n);
 void rt_copy(void *dst, const void *src, size_t n);
 char *rt_cat(char *dst, size_t cap, const char *s);

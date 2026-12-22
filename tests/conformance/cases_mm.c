@@ -22,6 +22,13 @@
 #define WAIT_MS 5000L
 #define PG RT_PAGE
 #define SWAP_PAGES 64
+/* getauxval(AT_MINSIGSTKSZ), and the Linux MINSIGSTKSZ floor. */
+#define AT_MINSIGSTKSZ 51
+#if defined(__x86_64__)
+#define CONF_MINSIGSTKSZ 2048UL
+#else
+#define CONF_MINSIGSTKSZ 5120UL
+#endif
 
 static long map_anon(long pages, int prot)
 {
@@ -435,6 +442,49 @@ static long map_lazy(long pages)
 	if (S3(SYS_mprotect, a, pages * PG, PROT_READ | PROT_WRITE) != 0)
 		return -EFAULT;
 	return a;
+}
+
+/*
+ * A handler runs on an alternate stack of the smallest size a program
+ * gets from sysconf(_SC_MINSIGSTKSZ) (AT_MINSIGSTKSZ, at least
+ * MINSIGSTKSZ): the whole frame fits above
+ * the stack's base, where a guard page would catch an overflow.
+ */
+int mm_sigaltstack_min_size(void)
+{
+	struct conf_stack ss;
+	unsigned long min = rt_getauxval(AT_MINSIGSTKSZ);
+	int status = 0;
+	long pid;
+	long a;
+
+	/* glibc sysconf(_SC_MINSIGSTKSZ): never below the constant. */
+	if (min < CONF_MINSIGSTKSZ)
+		min = CONF_MINSIGSTKSZ;
+	rt_diag("minsigstksz=", (long)min);
+	CHECK(min < 4 * PG);
+	OK(a, map_anon(5, PROT_NONE));
+	EXPECT(S3(SYS_mprotect, a + PG, 4 * PG, PROT_READ | PROT_WRITE), 0);
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		ss.sp = (void *)(a + PG);
+		ss.flags = 0;
+		ss.size = min;
+		g_lazy_hits = 0;
+		if (S2(SYS_sigaltstack, &ss, 0) != 0 ||
+		    rt_sigaction(SIGUSR1, on_lazy_signal, SA_ONSTACK, 0) != 0)
+			rt_exit(2);
+		(void)S2(SYS_kill, S0(SYS_getpid), SIGUSR1);
+		rt_exit(g_lazy_hits == 1 ? 0 : 1);
+	}
+	CHECK(pid > 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	if (RT_SIGNALED(status))
+		rt_diag("child killed by signal ", status & 0x7f);
+	CHECK(RT_EXITED(status) && ((status >> 8) & 0xff) == 0);
+	EXPECT(S2(SYS_munmap, a, 5 * PG), 0);
+	return CONF_PASS;
 }
 
 /*

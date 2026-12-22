@@ -83,9 +83,33 @@ __asm__(".text\n"
 	"1:	ret\n");
 #endif
 
+/* The initial stack's argv: envp and then auxv follow it. */
+static char **g_rt_argv;
+
 int main(int argc, char **argv)
 {
+	g_rt_argv = argv;
 	return rt_main(argc, argv);
+}
+
+unsigned long rt_getauxval(unsigned long type)
+{
+	char **p = g_rt_argv;
+	const unsigned long *av;
+
+	if (!p)
+		return 0;
+	while (*p)
+		p++;
+	p++;
+	while (*p)
+		p++;
+	for (av = (const unsigned long *)(p + 1); av[0] != 0; av += 2)
+	{
+		if (av[0] == type)
+			return av[1];
+	}
+	return 0;
 }
 
 size_t rt_strlen(const char *s)

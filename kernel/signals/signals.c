@@ -1021,6 +1021,16 @@ int send_signal_pgrp(int32_t pgid, int signal)
 	return n;
 }
 
+/* Programs sized for the classic MINSIGSTKSZ still fit. */
+_Static_assert(sizeof(struct sigframe) + SIGFRAME_RETURN_SLOT + 16UL <=
+		       MINSIGSTKSZ,
+	       "a signal frame fits the smallest alternate stack");
+
+unsigned long signal_min_stack(void)
+{
+	return sizeof(struct sigframe) + SIGFRAME_RETURN_SLOT + 16UL;
+}
+
 /*
  * Linux get_sigframe() (arch/x86/kernel/signal.c, arch/arm64/kernel/
  * signal.c). SA_ONSTACK with an enabled alternate stack, and the
