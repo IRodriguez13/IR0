@@ -43,6 +43,9 @@ INTERRUPT_OBJS :=
 ARCH_OBJS := \
 	arch/hosted/disk.o \
 	arch/hosted/fault.o \
+	arch/hosted/fpu_$(ARCH).o \
+	arch/hosted/guest.o \
+	arch/hosted/guest_$(ARCH).o \
 	arch/hosted/irq.o \
 	arch/hosted/kasan.o \
 	arch/hosted/mm.o \
@@ -53,8 +56,8 @@ ARCH_OBJS := \
 	arch/x86-64/sources/debug_trap.o \
 	arch/x86-64/sources/elf_core.o \
 	arch/x86-64/sources/elf_policy.o \
+	arch/x86-64/sources/fault.o \
 	arch/x86-64/sources/fork.o \
-	arch/x86-64/sources/fpu.o \
 	arch/x86-64/sources/page_fault.o \
 	arch/x86-64/sources/pf_debug.o \
 	arch/x86-64/sources/pte.o \

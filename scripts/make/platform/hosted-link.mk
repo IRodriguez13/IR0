@@ -3,16 +3,23 @@
 # How `make hosted` compiles and links. Read once ALL_OBJS is complete.
 
 # The half that is a program of the host, with the host's libc and flags.
-HOSTED_HOST_OBJS = $(patsubst %.c,$(HOSTED_BUILD)/%.o,$(filter-out arch/hosted/host/registers_%,$(wildcard arch/hosted/host/*.c)) \
-	arch/hosted/host/registers_$(ARCH).c)
+HOSTED_HOST_OBJS = $(patsubst %.c,$(HOSTED_BUILD)/%.o,$(filter-out arch/hosted/host/registers_% arch/hosted/host/stub_%,$(wildcard arch/hosted/host/*.c)) \
+	arch/hosted/host/registers_$(ARCH).c arch/hosted/host/stub_$(ARCH).c)
 HOSTED_LIST = $(if $(HOSTED_TESTS),$(patsubst build/test/%,%,$(ALL_OBJS_TEST)),$(ALL_OBJS))
 HOSTED_KERNEL_OBJS = $(patsubst %.o,$(HOSTED_BUILD)/%.o,$(filter %.o,$(HOSTED_LIST)))
 HOSTED_KERNEL_LIBS = $(filter %.a,$(HOSTED_LIST))
+
+# The stub runs in a guest with nothing of libc and no TLS of its own: no
+# canary, no calls out of its section, no vector registers.
+$(HOSTED_BUILD)/arch/hosted/host/stub_%.o: HOSTED_HOST_CFLAGS = -ffreestanding \
+	-fno-stack-protector -fno-builtin -fno-jump-tables \
+	-fno-tree-loop-distribute-patterns -mgeneral-regs-only -U_FORTIFY_SOURCE
 
 $(HOSTED_BUILD)/arch/hosted/host/%.o: arch/hosted/host/%.c arch/hosted/host.h
 	@mkdir -p $(@D)
 	@echo "  HOSTCC  $<"
 	@$(HOSTCC) -std=gnu11 -g -O2 -Wall -Wextra -fno-omit-frame-pointer \
+		$(HOSTED_HOST_CFLAGS) \
 		-fno-pie -DHOSTED_ISA='"$(ARCH)"' \
 		$(if $(filter address,$(HOSTED_SAN)),-DIR0_KASAN=1) \
 		-MMD -MP -c $< -o $@

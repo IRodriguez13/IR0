@@ -1043,14 +1043,24 @@ kernel-arm64-product.bin: $(ALL_OBJS) arch/arm64/linker.ld
 
 # IR0 as a program of this machine (scripts/make/platform/hosted.mk), for
 # the ISA of the machine that builds it. `make hosted-run ARGS="mem=512M
-# disk=FILE ktm=SOCKET"` builds it and runs it; it needs no root.
+# disk=FILE ktm=SOCKET"` builds it and runs it; it needs no root. Without
+# disk= it boots the root disk `make run` would (scripts/root_disk.sh).
 HOSTED_ARCH := $(shell uname -m)
 .PHONY: hosted hosted-run
 hosted:
 	@$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) build/hosted/ir0
 
 hosted-run: hosted
-	@build/hosted/ir0 $(ARGS)
+	@args='$(ARGS)'; \
+	case " $$args" in \
+	*" disk="*) ;; \
+	*) disk=$$(ARCH=$(HOSTED_ARCH) IR0_ISD_ROOT="$(IR0_ISD_ROOT)" \
+		scripts/root_disk.sh) || { \
+		echo "✗ hosted-run: no root disk; pass ARGS=\"disk=IMAGE root=/dev/vda\"" >&2; \
+		exit 1; }; \
+	args="$$args disk=$$disk root=/dev/vda" ;; \
+	esac; \
+	exec build/hosted/ir0 $$args
 
 # The in-kernel suite (kernel-tests) without a virtual machine, as it is and
 # with each sanitizer.

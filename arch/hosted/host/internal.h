@@ -7,6 +7,8 @@
 /* What the files of the libc half share. */
 
 void host_signals_init(void);
+/* The memfd of RAM, that guests map their pages from. */
+int host_ram_fd(void);
 /* One more disk: 0, or -errno. */
 int host_disk_add(const char *path);
 /* Listen on a Unix socket at @path: 0, or -errno. */

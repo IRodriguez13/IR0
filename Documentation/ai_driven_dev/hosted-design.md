@@ -1,7 +1,8 @@
 # IR0 hosted: the kernel as a Linux process
 
-> **Status:** H0 to H2 done: the kernel tests, plain, with UBSan and with
-> ASan, are a gate (`hosted-tests`). x86-64 hosts. H3 on is not decided.
+> **Status:** H0 to H3 done: the kernel tests, plain, with UBSan and with
+> ASan, are a gate (`hosted-tests`), and user processes run: the conformance
+> suite as init, and an OpenRC root to its login. x86-64 hosts. H4 is next.
 > **Inputs:** `arch/template/port.h`, [`ktm.md`](ktm.md),
 > [`rules/ir0-source-layout.md`](rules/ir0-source-layout.md)
 
@@ -20,13 +21,16 @@ gdb -ex 'handle SIGALRM nostop noprint pass' --args build/hosted/ir0
 build/hosted/ir0 ktm=/tmp/ir0.sock &
 python3 scripts/ktm_link.py /tmp/ir0.sock run mm.vma -- snapshot -- events
 make hosted-tests                            # the kernel-tests suite, plain, with UBSan and with ASan
+make hosted-run PROFILE=custom               # the root disk `make run` boots (scripts/root_disk.sh)
 ```
 
 `mem=` and `disk=` (up to eight, `/dev/vda` on) are the machine; every other
 argument is the command line of the kernel. With `ktm=` the kernel answers that socket
-before init, until the client leaves (Linux `kgdbwait`). There are no guests yet: a root
-with an init ends in a panic that says so. A panic shows its callers with file
+before init, until the client leaves (Linux `kgdbwait`). Without a root that
+has an init, the boot ends in the panic that says so. A panic shows its callers with file
 and line (`addr2line`) and ends the program with status 1; power off, with 0.
+`hosted-run` writes to the disk it boots, as `make run` does: give it a copy
+to keep the image as it was.
 
 `HOSTED_SAN=address` or `undefined` after `make PLATFORM=hosted` builds with
 that sanitizer. The marks are `<ir0/kasan.h>`: of the heap only what a caller
@@ -73,8 +77,10 @@ they are; the rest is what a port writes.
 | CPU | a host thread; an IPI is a signal to it |
 | `cpu_local()` | thread-local pointer |
 | `__switch_to` | the switch of the ISA on kernel stacks: it is not privileged |
-| guest address space | a host process that shares nothing but the `memfd`. The page tables are still written; `tlb_invalidate_*` applies the difference with `mmap` and `munmap` |
-| guest system call, fault | SIGSYS and SIGSEGV in that process, passed on through a shared page and a futex |
+| user mode | one host process for each CPU, the guest, which runs each task's code in turn (`guest.c`, `host/guest.c`) |
+| guest address space | the guest maps a page of the `memfd` when the task touches it and IR0's tables allow it, as a TLB filled by faults; `tlb_invalidate_*` unmap, a switch of root starts it empty |
+| guest system call, fault | SIGSYS (seccomp) and SIGSEGV in the guest; its stub passes the registers through a shared page and a futex, and the entries of the ISA run on the frame they would have had |
+| timer during user code | a SIGALRM sent to the guest, that stops it as an interrupt |
 | console, disk | a terminal or a socket; a file through the block class |
 
 ## Stages
@@ -84,13 +90,43 @@ they are; the rest is what a port writes.
 | H0 | `make hosted` links the generic kernel, which boots to the idle task and panics with a backtrace. No guest. |
 | H1 | RAM, heap, timer, console, block file. KTM over a Unix socket next to the serial transport. |
 | H2 | The KTM scenarios and kernel tests run without QEMU, those that need a guest report TCONF. A gate, with UBSan; then ASan, which needs marks in `kmalloc` and the page allocator. |
-| H3 | Guest processes: address spaces, faults, system calls, signals. |
+| H3 | Guest processes: address spaces, faults, system calls, signals. Done. |
 | H4 | The conformance suite and BusyBox. The same baselines as in QEMU. |
 | H5 | Several CPUs, one thread each. |
 
-H0 to H2 pay for themselves and risk little. H3 is the hard part and is
-decided again with H2 in hand. The first host is x86-64; arm64 follows with
-its own system call entry and `ucontext`, nothing more in `arch/hosted`.
+H0 to H2 pay for themselves and risk little. H3 was the hard part. The first
+host is x86-64; arm64 follows with its own `guest_<isa>.c`, `stub_<isa>.c`
+and `ucontext`, nothing more in `arch/hosted`.
+
+### The guest
+
+A guest is a copy of this program, forked from the kernel, that unmaps
+everything but the stub: a few pages of code copied from the section
+`ir0_stub` (no libc, no TLS, no calls out of it), the page it shares with the
+kernel and its signal stack, all at `0x500000000000`, above IR0's user
+addresses. A seccomp filter lets only the stub's code make system calls; any
+other is SIGSYS. Every signal of user code runs the stub's handler: it copies
+the registers and the vector state (XSAVE) to the shared page, wakes the
+kernel and waits on a futex until the kernel gives it registers back, with
+the changes of memory to make first.
+
+The kernel builds the frame that `syscall_64.asm` or `isr_stubs_64.asm`
+would have on the stack and runs the same C code on it. `switch_to_user_task`
+starts the loop again on an empty kernel stack, as an `iretq` leaves it.
+
+What it costs and what it leaves out, for now:
+
+- Each switch of address space starts the guest with no memory: every page
+  a task touches after it is one more stop. Tagging the guest by root (one
+  guest for each address space, as UML) needs the common TLB code to tell
+  the ISA about roots that are not active; it is a later step.
+- The upper halves of the AVX registers are the task's own across stops,
+  but IR0's signal frames hold the FXSAVE image only, as on hardware where
+  IR0 does not turn AVX on.
+- User code that jumps into the stub can make system calls of the host. The
+  guest is a debugging platform, not a sandbox.
+- A host keeps at most `vm.max_map_count` mappings in the guest; past it the
+  stub drops them all and the pages fault in again.
 
 What hosted does not show: a missing TLB invalidation is seen only when it
 leaves a stale host mapping, a missing barrier only as the host CPU allows

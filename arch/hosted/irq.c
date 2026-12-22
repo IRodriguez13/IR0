@@ -10,12 +10,13 @@
  *              another flag, as User Mode Linux does.
  */
 
-#include "host.h"
+#include "hosted.h"
 
 #include <config.h>
 #include <ir0/atomic.h>
 #include <ir0/clock.h>
 #include <ir0/cpu.h>
+#include <ir0/entry.h>
 #include <ir0/errno.h>
 #include <ir0/irq.h>
 #include <ir0/percpu.h>
@@ -28,31 +29,52 @@
 
 /* The one CPU: a signal handler of this thread is all that runs beside it. */
 static volatile int irqs_on;
-static volatile int timer_pending;
+static volatile int tick_pending;
 
-/* With interrupts on: take the timer as the ISAs do, with them off. */
-static void run_timer(void)
+/* The timer, as the ISAs take it: with interrupts off, on @frame. */
+static void timer_tick(void *frame)
 {
 	void *prev_frame;
 
-	irqs_on = 0;
-	barrier();
-	timer_pending = 0;
+	tick_pending = 0;
 	cpu_local_irq_enter();
-	/* No frame: hosted interrupts the kernel only, until there are guests. */
-	prev_frame = cpu_local_set_irq_frame(NULL);
+	prev_frame = cpu_local_set_irq_frame(frame);
 	tick_handle_periodic();
 	(void)cpu_local_set_irq_frame(prev_frame);
 	(void)cpu_local_irq_leave();
+}
+
+/* With interrupts on: the kernel was interrupted, it has no frame. */
+static void run_timer(void)
+{
+	irqs_on = 0;
+	barrier();
+	timer_tick(NULL);
 	barrier();
 	irqs_on = 1;
 }
 
+/* With them off, a guest that runs stops for the timer. */
 void hosted_timer_signal(void)
 {
-	timer_pending = 1;
-	while (irqs_on && timer_pending)
+	tick_pending = 1;
+	if (!irqs_on)
+		host_guest_interrupt();
+	while (irqs_on && tick_pending)
 		run_timer();
+}
+
+const volatile int *hosted_timer_pending(void)
+{
+	return &tick_pending;
+}
+
+/* Interrupts are off; the exit to user mode may schedule. */
+void hosted_irq_from_user(void *frame)
+{
+	if (tick_pending)
+		timer_tick(frame);
+	irqentry_exit_to_user_mode(frame);
 }
 
 void enable_interrupts(void)
@@ -60,7 +82,7 @@ void enable_interrupts(void)
 	barrier();
 	irqs_on = 1;
 	barrier();
-	while (irqs_on && timer_pending)
+	while (irqs_on && tick_pending)
 		run_timer();
 }
 
@@ -91,12 +113,12 @@ void cpu_sleep(void)
 {
 	if (!irqs_on)
 		host_exit(HOSTED_EXIT_STOPPED);
-	host_wait_signal(&timer_pending);
+	host_wait_signal(&tick_pending);
 }
 
 void cpu_idle(void)
 {
-	host_wait_signal(&timer_pending);
+	host_wait_signal(&tick_pending);
 	enable_interrupts();
 }
 

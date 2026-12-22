@@ -38,4 +38,18 @@ ret_from_fork_asm:
 	ud2
 	.size ret_from_fork_asm, . - ret_from_fork_asm
 
+/*
+ * void hosted_user_enter(uintptr_t top): hosted_user_loop() on the stack
+ * that ends at top, as a call from there; nothing returns to the caller.
+ */
+	.globl hosted_user_enter
+	.type hosted_user_enter, @function
+hosted_user_enter:
+	andq	$-16, %rdi
+	movq	%rdi, %rsp
+	xorl	%ebp, %ebp
+	call	hosted_user_loop
+	ud2
+	.size hosted_user_enter, . - hosted_user_enter
+
 	.section .note.GNU-stack, "", @progbits

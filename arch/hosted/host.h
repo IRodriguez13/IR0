@@ -16,6 +16,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The ISA's registers of a guest, ordered as arch/hosted/guest_regs_<ISA>.h. */
+#define HOST_GUEST_REGS 32
+/* Its vector state, as the ISA saves it for a signal handler. */
+#define HOST_GUEST_VECTOR 4096
+
+/* Why a guest stopped. */
+#define HOST_GUEST_SYSCALL 1
+#define HOST_GUEST_FAULT 2
+#define HOST_GUEST_INTERRUPT 3
+
+/* What a page of the guest allows. */
+#define HOST_GUEST_READ 1
+#define HOST_GUEST_WRITE 2
+#define HOST_GUEST_EXEC 4
+
 /* --- the kernel half, for the host ------------------------------------- */
 
 /* A signal the kernel did not ask for: an exception of the CPU. */
@@ -93,3 +108,40 @@ void host_stack_switched(const void **bottom_old, size_t *size_old);
 /* The calls that led to @ip, whose frame is @fp, on the console. */
 void host_backtrace(uintptr_t ip, uintptr_t fp);
 void host_exit(int status) __attribute__((noreturn));
+
+/*
+ * --- guests -----------------------------------------------------------------
+ *
+ * User code runs in a process of the host, the guest of the CPU: its system
+ * calls, faults and the interrupts of the CPU stop it and come back here.
+ * Its memory is the pages of RAM that the kernel half maps in it, which it
+ * may drop at any time: a page the guest touches and does not have is a
+ * fault, that the kernel half answers with host_guest_map().
+ */
+
+struct host_guest_regs
+{
+	uint64_t reg[HOST_GUEST_REGS];
+	uint64_t tls;
+	uint8_t vector[HOST_GUEST_VECTOR] __attribute__((aligned(64)));
+};
+
+struct host_guest_stop
+{
+	int why;
+	int signal;	/* of the host, for a fault: Linux numbers */
+	int code;	/* its si_code */
+	uintptr_t addr; /* what it touched */
+};
+
+/* Runs @regs until they stop, or *@pending is set: an interrupt. */
+void host_guest_run(struct host_guest_regs *regs,
+		    struct host_guest_stop *stop, const volatile int *pending);
+/* From the timer: the guest of this CPU, if one runs, stops. */
+void host_guest_interrupt(void);
+/* Before the guest runs again: the page at @va is @phys of RAM. */
+void host_guest_map(uintptr_t va, uint64_t phys, int prot);
+/* Before the guest runs again: it has nothing of @size bytes at @va. */
+void host_guest_unmap(uintptr_t va, size_t size);
+/* Before the guest runs again: it has no memory at all. */
+void host_guest_unmap_all(void);

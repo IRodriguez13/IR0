@@ -12,6 +12,7 @@
 #define _GNU_SOURCE
 
 #include "../host.h"
+#include "internal.h"
 
 #include <errno.h>
 #include <sys/mman.h>
@@ -52,6 +53,11 @@ int host_ram_map(uintptr_t va, size_t size)
 		ram_fd = -1;
 	}
 	return ret;
+}
+
+int host_ram_fd(void)
+{
+	return ram_fd;
 }
 
 int host_memory_map(uintptr_t va, size_t size)

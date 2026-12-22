@@ -130,48 +130,8 @@ case "$DISK" in
 none | -) DISK=""; NO_DISK=1 ;;
 esac
 
-resolve_isd_root_disk() {
-	isd_root=${IR0_ISD_ROOT:-$ROOT/../ISD}
-	profile=${PROFILE:-${ISD_PROFILE:-minimal}}
-	manifest=$isd_root/scripts/print-artifacts.sh
-	command -v bash >/dev/null 2>&1 || return 1
-	[ -f "$manifest" ] || return 1
-	# ISD layout is per-tuple (e.g. out/aarch64/images/... vs out/x86_64/...).
-	isd_manifest_arch=x86_64
-	case "$ARCH" in
-	arm64) isd_manifest_arch=aarch64 ;;
-	esac
-	# print-artifacts.sh is bash. Its paths are the profile's packed images.
-	root_disk=
-	root_ext2=
-	root_fs=minix
-	while IFS= read -r line; do
-		case $line in
-		ROOT_DISK=*) root_disk=${line#ROOT_DISK=} ;;
-		ROOT_DISK_EXT2=*) root_ext2=${line#ROOT_DISK_EXT2=} ;;
-		ROOT_FS=*) root_fs=${line#ROOT_FS=} ;;
-		esac
-	done <<EOF
-$(ARCH="$isd_manifest_arch" PROFILE="$profile" IR0_ROOT="$ROOT" bash "$manifest")
-EOF
-	case "$root_fs" in
-	ext2)
-		[ -n "$root_ext2" ] && [ -f "$root_ext2" ] || return 1
-		DISK=$root_ext2
-		;;
-	*)
-		[ -n "$root_disk" ] && [ -f "$root_disk" ] || return 1
-		DISK=$root_disk
-		;;
-	esac
-	return 0
-}
-
 if [ -z "$DISK" ] && [ "$NO_DISK" = 0 ] && [ "$ARCH" = x86-64 ]; then
-	resolve_isd_root_disk || true
-	if [ -z "$DISK" ] && [ -f "$ROOT/disk.img" ]; then
-		DISK=$ROOT/disk.img
-	fi
+	DISK=$(ARCH="$ARCH" "$ROOT/scripts/root_disk.sh" || true)
 	if [ -z "$DISK" ]; then
 		echo "✗ run: no userspace disk for x86-64" >&2
 		echo "  build one: make -C \"\${IR0_ISD_ROOT:-../ISD}\" image-minix PROFILE=minimal" >&2
@@ -181,10 +141,7 @@ if [ -z "$DISK" ] && [ "$NO_DISK" = 0 ] && [ "$ARCH" = x86-64 ]; then
 fi
 # ARM64 qemu-virt: optional virtio-blk root (the kernel mounts vda with root=/dev/vda).
 if [ -z "$DISK" ] && [ "$NO_DISK" = 0 ] && [ "$ARCH" = arm64 ]; then
-	resolve_isd_root_disk || true
-	if [ -z "$DISK" ] && [ -f "$ROOT/disk.img" ]; then
-		DISK=$ROOT/disk.img
-	fi
+	DISK=$(ARCH="$ARCH" "$ROOT/scripts/root_disk.sh" || true)
 fi
 if [ -n "$DISK" ] && [ ! -f "$DISK" ]; then
 	echo "✗ run: disk image not found: $DISK" >&2

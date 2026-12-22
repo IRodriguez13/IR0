@@ -6,7 +6,7 @@
  *
  * File: mm.c
  * Description: The kernel runs on the mappings of the host. The page tables are
- *              still built, in RAM, and describe what the guests will see.
+ *              still built, in RAM, and say what the guest may be given.
  */
 
 #include "host.h"
@@ -31,8 +31,15 @@
 
 static uintptr_t current_root = HOSTED_KERNEL_ROOT_PHYS;
 
+/*
+ * The guest keeps what it was given only while its CPU stays in one address
+ * space, as a TLB with no tags: a switch, or a root made again from a frame
+ * the current one had, starts it empty.
+ */
 void mm_activate(uintptr_t root)
 {
+	if (root != current_root)
+		host_guest_unmap_all();
 	current_root = root;
 }
 
@@ -41,26 +48,30 @@ uintptr_t mm_current_root(void)
 	return current_root;
 }
 
-/* Nothing translates through the tables, so nothing holds old entries. */
 void tlb_invalidate_page(uintptr_t va)
 {
-	(void)va;
+	if (va <= mm_user_va_end())
+		host_guest_unmap(va & ~(uintptr_t)(PAGE_SIZE_4KB - 1),
+				 PAGE_SIZE_4KB);
 }
 
 void tlb_invalidate_all(void)
 {
+	host_guest_unmap_all();
 }
 
+/* One CPU: nobody else has a guest. */
 void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va)
 {
 	(void)cpus;
-	(void)root;
-	(void)va;
+	if (root == current_root)
+		tlb_invalidate_page(va);
 }
 
 void tlb_shootdown_all(uint64_t cpus)
 {
 	(void)cpus;
+	host_guest_unmap_all();
 }
 
 uintptr_t mm_kernel_heap_start(void)
@@ -131,6 +142,8 @@ address_space_root_t mm_create_user_root(void)
 				paging_oom_classify_current());
 		return NULL;
 	}
+	if (phys == current_root)
+		host_guest_unmap_all();
 	root = phys_to_virt(phys);
 	memset(root, 0, PAGE_SIZE_4KB);
 	paging_ir0_mm_note_root_created(phys);

@@ -9,7 +9,6 @@
  *              registers of the kernel stay on the stack of the task.
  */
 
-#include "host.h"
 #include "hosted.h"
 
 #include <asm/memory.h>
@@ -22,12 +21,22 @@
 #include <ir0/kasan.h>
 #include <ir0/oops.h>
 #include <ir0/page.h>
+#include <ir0/paging.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/spinlock.h>
+#include <ir0/task_access.h>
 #include <stdint.h>
 
 #define KSTACK_MAP_WORDS ((IR0_KSTACK_MAX_SLOTS + 63U) / 64U)
+/* Above the stack of a task: its area (hosted.h), in whole pages. */
+#define TASK_AREA_SIZE                                                     \
+	((sizeof(struct hosted_task_area) + PAGE_SIZE_4KB - 1) &          \
+	 ~(PAGE_SIZE_4KB - 1))
+#define KSTACK_MAP_SIZE (IR0_PROC_KSTACK_SIZE + TASK_AREA_SIZE)
+
+_Static_assert(PAGE_SIZE_4KB + KSTACK_MAP_SIZE <= IR0_KSTACK_SLOT_SIZE,
+	       "a kernel stack slot holds the guard, the stack and the area");
 
 static uint64_t kstack_slots[KSTACK_MAP_WORDS];
 static ir0_spinlock_t kstack_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
@@ -74,13 +83,13 @@ int process_kernel_stack_alloc(process_t *p)
 		return -ENOMEM;
 	va = (uintptr_t)IR0_KSTACK_VA_BASE +
 	     (uintptr_t)slot * IR0_KSTACK_SLOT_SIZE + PAGE_SIZE_4KB;
-	if (host_memory_map(va, IR0_PROC_KSTACK_SIZE) != 0)
+	if (host_memory_map(va, KSTACK_MAP_SIZE) != 0)
 	{
 		kstack_slot_release(slot);
 		return -ENOMEM;
 	}
 	/* The last task of the slot left its frames marked. */
-	kasan_unpoison_range((void *)va, IR0_PROC_KSTACK_SIZE);
+	kasan_unpoison_range((void *)va, KSTACK_MAP_SIZE);
 	__builtin_memset((void *)va, IR0_KSTACK_POISON, IR0_PROC_KSTACK_SIZE);
 	p->kstack_base = (void *)va;
 	p->kstack_top = va + IR0_PROC_KSTACK_SIZE;
@@ -94,7 +103,7 @@ void process_kernel_stack_free(process_t *p)
 	if (!p || !p->kstack_base)
 		return;
 	va = (uintptr_t)p->kstack_base;
-	host_memory_unmap(va, IR0_PROC_KSTACK_SIZE);
+	host_memory_unmap(va, KSTACK_MAP_SIZE);
 	kstack_slot_release((uint32_t)((va - IR0_KSTACK_VA_BASE) /
 				       IR0_KSTACK_SLOT_SIZE));
 	p->kstack_base = NULL;
@@ -116,6 +125,8 @@ void ret_from_fork(task_t *last, void (*fn)(void))
 		panic("ret_from_fork: kernel thread returned");
 	}
 	ret_from_fork_to_user();
+	process_get_current()->task.arch.rsp =
+		hosted_task_area(process_get_current())->first_user_sp;
 	switch_to_user_task(&process_get_current()->task);
 }
 
@@ -134,6 +145,9 @@ static void prepare_first_run(task_t *next)
 
 	if (!top)
 		panic("__switch_to: task without kernel stack");
+	/* Its stack pointer is about to hold the kernel's. */
+	if (user)
+		hosted_task_area(p)->first_user_sp = next->arch.rsp;
 	sp = (uint64_t *)(top & ~(uintptr_t)15);
 	*--sp = 0;	/* a backtrace ends here */
 	*--sp = 0;
@@ -152,11 +166,22 @@ task_t *__switch_to(task_t *prev, task_t *next)
 {
 	static uint64_t boot_sp;
 
-	if (!next->arch.kctx_valid)
+	/*
+	 * As switch_x64.asm: a user code segment says the context holds user
+	 * registers to start from (a fork child's are its parent's copy), and
+	 * a task that leaves keeps a kernel continuation.
+	 */
+	if (!next->arch.kctx_valid || (next->arch.cs & 3))
 		prepare_first_run(next);
+	/* As the ISAs' switch loads CR3 or TTBR0: the guest's TLB follows. */
+	if (task_mm_root(next))
+		paging_activate_address_space((uintptr_t)task_mm_root(next));
 	fpu_switch(prev, next);
 	if (prev)
+	{
 		prev->arch.kctx_valid = 1;
+		prev->arch.cs = KERNEL_CODE_SEL;
+	}
 	hosted_kasan_switch(next->arch.rsp);
 	prev = hosted_switch(prev, prev ? &prev->arch.rsp : &boot_sp,
 			     next->arch.rsp);
@@ -170,20 +195,25 @@ void first_switch_to(struct process *next)
 	panic("first_switch_to: the boot stack ran again");
 }
 
-/* Guests are processes of the host that the kernel traces: a later stage. */
+/*
+ * The task's user state is in task->arch. What the kernel had on this
+ * stack is over, as after an iretq: the guest runs on an empty one.
+ */
 void switch_to_user_task(const task_t *task)
 {
-	(void)task;
-	panic("hosted: guests cannot run yet");
+	process_t *p = process_get_current();
+
+	if (!p || task != &p->task)
+		panic("switch_to_user_task: not the current task");
+	if (process_mm_root(p))
+		paging_activate_address_space((uintptr_t)process_mm_root(p));
+	disable_interrupts();
+	/* The frames left on the stack will never return to unpoison it. */
+	kasan_unpoison_range(p->kstack_base, IR0_PROC_KSTACK_SIZE);
+	hosted_user_enter(p->kstack_top);
 }
 
-void switch_to_user(uintptr_t entry, uintptr_t stack_top)
-{
-	(void)entry;
-	(void)stack_top;
-	panic("hosted: guests cannot run yet");
-}
-
+/* The guest has the TLS of the task each time it runs (guest.c). */
 void tls_set_base(uint64_t base)
 {
 	(void)base;
