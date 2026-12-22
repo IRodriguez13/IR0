@@ -150,8 +150,10 @@ void test_arm64_syscall_decode_contract(void)
 	ASSERT(syscall_decode_number(188) == IR0_SYSCALL_MSGRCV);
 	ASSERT(syscall_decode_number(187) == IR0_SYSCALL_MSGCTL);
 	ASSERT(syscall_decode_number(117) == IR0_SYSCALL_PTRACE);
+	ASSERT(syscall_decode_number(235) == IR0_SYSCALL_MBIND);
+	ASSERT(syscall_decode_number(239) == IR0_SYSCALL_MOVE_PAGES);
 	ASSERT(syscall_decode_number(74) == IR0_SYSCALL_SIGNALFD4);
 	ASSERT(syscall_decode_number(26) == IR0_SYSCALL_INOTIFY_INIT1);
-	ASSERT(decoded == 268);
+	ASSERT(decoded == 273);
 	TEST_END();
 }

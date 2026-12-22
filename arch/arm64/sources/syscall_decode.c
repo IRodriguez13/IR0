@@ -223,6 +223,11 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_munlockall: return IR0_SYSCALL_MUNLOCKALL;
 	case __NR_mincore: return IR0_SYSCALL_MINCORE;
 	case __NR_madvise: return IR0_SYSCALL_MADVISE;
+	case __NR_mbind: return IR0_SYSCALL_MBIND;
+	case __NR_set_mempolicy: return IR0_SYSCALL_SET_MEMPOLICY;
+	case __NR_get_mempolicy: return IR0_SYSCALL_GET_MEMPOLICY;
+	case __NR_migrate_pages: return IR0_SYSCALL_MIGRATE_PAGES;
+	case __NR_move_pages: return IR0_SYSCALL_MOVE_PAGES;
 	case __NR_accept4: return IR0_SYSCALL_ACCEPT4;
 	case __NR_recvmmsg: return IR0_SYSCALL_RECVMMSG;
 	case __NR_wait4: return IR0_SYSCALL_WAIT4;

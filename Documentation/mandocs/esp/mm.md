@@ -30,6 +30,7 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 | Fault | `arch/x86-64/sources/fault.c` | Lazy heap/stack; break-COW en write fault |
 | Syscalls | `mm/mm_sys.c` | `sys_mmap`, `sys_brk`, `sys_munmap` |
 | ELF | `fs/binfmt_elf.c` | PT_LOAD como mapeos privados del archivo (`mm_mmap_region`) |
+| NUMA | `mm/mempolicy.c` | `set_mempolicy`/`get_mempolicy`/`mbind` guardan políticas por tarea y por mapping; un solo nodo (0): `migrate_pages` no tiene nada que mover y `move_pages` informa nodo 0, `-ENOENT` o `-EFAULT` por página |
 
 **Layout fijo (`config.h` / boot):**
 

@@ -30,6 +30,7 @@ PML4s for user processes.
 | Fault | `arch/x86-64/sources/fault.c` | Lazy heap/stack fill; write-fault COW break |
 | Syscalls | `mm/mm_sys.c` | `sys_mmap`, `sys_brk`, `sys_munmap`, `sys_mprotect` |
 | ELF | `fs/binfmt_elf.c` | PT_LOAD as private file mappings (`mm_mmap_region`) |
+| NUMA | `mm/mempolicy.c` | `set_mempolicy`/`get_mempolicy`/`mbind` keep per-task and per-mapping policies; one node (0), so `migrate_pages` has nothing to move and `move_pages` reports node 0, `-ENOENT` or `-EFAULT` per page |
 
 **Fixed layout (`config.h` / boot):**
 

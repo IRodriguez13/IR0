@@ -25,6 +25,7 @@
 #include <ir0/task.h>
 #include <ir0/syscall_frame.h>
 #include <ir0/signals.h>
+#include <ir0/mempolicy.h>
 #include <ir0/types.h>
 #include <ir0/timer.h>
 #include <ir0/mm.h>
@@ -308,6 +309,8 @@ typedef struct process
 	struct sem_undo_list *sysvsem;
 	/* ptrace(2): set while a tracer holds this task. */
 	struct ptrace_state *ptrace;
+	/* set_mempolicy(2); clone(2) copies it, execve(2) keeps it. */
+	struct mempolicy_spec mempolicy;
 	
 	/* Process command name (for ps) */
 	char comm[16]; /* Process command name (max 15 chars + null) */

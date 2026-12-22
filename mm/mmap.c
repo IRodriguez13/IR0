@@ -92,6 +92,9 @@ static int vma_mergeable(const struct mmap_region *a, const struct mmap_region *
 	       a->flags == b->flags && a->vm_flags == b->vm_flags &&
 	       a->file == b->file && a->vm_ops == b->vm_ops &&
 	       a->vm_private_data == b->vm_private_data &&
+	       a->policy.mode == b->policy.mode &&
+	       a->policy.flags == b->policy.flags &&
+	       a->policy.nodes == b->policy.nodes &&
 	       (!a->vm_ops || b->pgoff == vma_pgoff(a, (uintptr_t)b->addr));
 }
 
@@ -255,6 +258,22 @@ int mm_vma_set_flags(process_t *p, uintptr_t start, uintptr_t end,
 	{
 		if ((uintptr_t)vma->addr >= start && (uintptr_t)vma->addr < end)
 			vma->vm_flags = (vma->vm_flags & ~clear) | set;
+	}
+	vma_merge(p->mm, start, end);
+	return 0;
+}
+
+int mm_vma_set_policy(process_t *p, uintptr_t start, uintptr_t end,
+		      const struct mempolicy_spec *policy)
+{
+	struct mmap_region *vma;
+
+	if (vma_split_range(p, start, end) != 0)
+		return -ENOMEM;
+	for (vma = process_mmap_list(p); vma; vma = vma->next)
+	{
+		if ((uintptr_t)vma->addr >= start && (uintptr_t)vma->addr < end)
+			vma->policy = *policy;
 	}
 	vma_merge(p->mm, start, end);
 	return 0;

@@ -112,6 +112,11 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_msync: return IR0_SYSCALL_MSYNC;
 	case __NR_mremap: return IR0_SYSCALL_MREMAP;
 	case __NR_madvise: return IR0_SYSCALL_MADVISE;
+	case __NR_mbind: return IR0_SYSCALL_MBIND;
+	case __NR_set_mempolicy: return IR0_SYSCALL_SET_MEMPOLICY;
+	case __NR_get_mempolicy: return IR0_SYSCALL_GET_MEMPOLICY;
+	case __NR_migrate_pages: return IR0_SYSCALL_MIGRATE_PAGES;
+	case __NR_move_pages: return IR0_SYSCALL_MOVE_PAGES;
 	case __NR_nanosleep: return IR0_SYSCALL_NANOSLEEP;
 	case __NR_newfstatat: return IR0_SYSCALL_NEWFSTATAT;
 	case __NR_open: return IR0_SYSCALL_OPEN;

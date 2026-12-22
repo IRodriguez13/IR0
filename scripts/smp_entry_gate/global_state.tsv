@@ -341,7 +341,7 @@ kernel/boot/boot_log_hostshare.c	g_boot_log_dump	31
 kernel/boot/boot_params.c	g_boot_params	13
 kernel/boot/cmdline.c	g_tty_smoke_cmdline	18
 kernel/boot/cmdline.c	g_ip_dhcp_cmdline	19
-kernel/entry/syscall_dispatch.c	native_syscall_handlers	320
+kernel/entry/syscall_dispatch.c	native_syscall_handlers	330
 kernel/futex/futex.c	futex_lock	67
 kernel/futex/futex.c	futex_queues	68
 kernel/futex/futex.c	ir0_futex_before_sleep	71
@@ -382,7 +382,7 @@ kernel/printk/syslog.c	syslog_seq	54
 kernel/printk/syslog.c	syslog_partial	55
 kernel/printk/syslog.c	syslog_clear_seq	56
 kernel/process/fork.c	fork_link_lock	33
-kernel/process/fork.c	vfork_links	487
+kernel/process/fork.c	vfork_links	488
 kernel/process/lifetime.c	dead_tasks	24
 kernel/process/limits.c	max_processes	8
 kernel/process/registry.c	process_list	7

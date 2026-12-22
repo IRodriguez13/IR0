@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 struct process;
+struct mempolicy_spec;
 
 /*
  * Give the regions of [start, end) protection @prot, splitting those that
@@ -29,3 +30,6 @@ int mm_apply_vma_prot(struct process *p, uintptr_t start, uintptr_t end,
 /* The same for their vm_flags: set @set and clear @clear (madvise(2)). */
 int mm_vma_set_flags(struct process *p, uintptr_t start, uintptr_t end,
 		     unsigned int set, unsigned int clear);
+/* The same for their memory policy (mbind(2)). */
+int mm_vma_set_policy(struct process *p, uintptr_t start, uintptr_t end,
+		      const struct mempolicy_spec *policy);

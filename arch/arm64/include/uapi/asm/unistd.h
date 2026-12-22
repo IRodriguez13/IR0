@@ -220,6 +220,11 @@
 #define __NR_munlockall              231
 #define __NR_mincore                 232
 #define __NR_madvise                 233
+#define __NR_mbind                   235
+#define __NR_get_mempolicy           236
+#define __NR_set_mempolicy           237
+#define __NR_migrate_pages           238
+#define __NR_move_pages              239
 #define __NR_rt_tgsigqueueinfo       240
 #define __NR_accept4                 242
 #define __NR_recvmmsg                243

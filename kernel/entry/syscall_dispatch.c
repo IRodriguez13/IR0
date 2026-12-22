@@ -33,6 +33,7 @@
 #include <ir0/sysv_msg.h>
 #include <ir0/sysv_sem.h>
 #include <ir0/ptrace.h>
+#include <ir0/mempolicy.h>
 #include <ir0/sysv_shm.h>
 #include <ir0/memfd.h>
 #include <ir0/eventfd.h>
@@ -102,6 +103,15 @@ WRAP4(sys_msgsnd, int, const void *, size_t, int)
 WRAP5(sys_msgrcv, int, void *, size_t, long, int)
 WRAP3(sys_msgctl, int, int, void *)
 WRAP4(sys_ptrace, long, pid_t, uint64_t, uint64_t)
+WRAP6(sys_mbind, unsigned long, unsigned long, unsigned long,
+      const unsigned long *, unsigned long, unsigned int)
+WRAP3(sys_set_mempolicy, int, const unsigned long *, unsigned long)
+WRAP5(sys_get_mempolicy, int *, unsigned long *, unsigned long, unsigned long,
+      unsigned long)
+WRAP4(sys_migrate_pages, pid_t, unsigned long, const unsigned long *,
+      const unsigned long *)
+WRAP6(sys_move_pages, pid_t, unsigned long, const void **, const int *, int *,
+      int)
 WRAP2(sys_memfd_create, const char *, unsigned int)
 WRAP2(sys_eventfd2, unsigned int, int)
 WRAP2(sys_timerfd_create, int, int)
@@ -543,6 +553,11 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_MSGRCV] = wrap_sys_msgrcv;
   syscall_semantic_table[IR0_SYSCALL_MSGCTL] = wrap_sys_msgctl;
   syscall_semantic_table[IR0_SYSCALL_PTRACE] = wrap_sys_ptrace;
+  syscall_semantic_table[IR0_SYSCALL_MBIND] = wrap_sys_mbind;
+  syscall_semantic_table[IR0_SYSCALL_SET_MEMPOLICY] = wrap_sys_set_mempolicy;
+  syscall_semantic_table[IR0_SYSCALL_GET_MEMPOLICY] = wrap_sys_get_mempolicy;
+  syscall_semantic_table[IR0_SYSCALL_MIGRATE_PAGES] = wrap_sys_migrate_pages;
+  syscall_semantic_table[IR0_SYSCALL_MOVE_PAGES] = wrap_sys_move_pages;
 }
 
 void syscalls_init(void)

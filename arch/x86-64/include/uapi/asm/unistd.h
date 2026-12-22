@@ -174,8 +174,12 @@
 #define __NR_epoll_wait      232
 #define __NR_epoll_ctl       233
 #define __NR_tgkill          234
+#define __NR_mbind           237
+#define __NR_set_mempolicy   238
+#define __NR_get_mempolicy   239
 #define __NR_kexec_load      246
 #define __NR_waitid          247
+#define __NR_migrate_pages   256
 #define __NR_openat          257
 #define __NR_mkdirat         258
 #define __NR_mknodat         259
@@ -195,6 +199,7 @@
 #define __NR_splice          275
 #define __NR_tee             276
 #define __NR_vmsplice        278
+#define __NR_move_pages      279
 #define __NR_utimensat       280
 #define __NR_epoll_pwait     281
 #define __NR_inotify_init    253

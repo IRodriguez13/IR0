@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <ir0/mempolicy.h>
 #include <ir0/mman.h>
 #include <ir0/paging.h>
 #include <stddef.h>
@@ -76,6 +77,7 @@ struct mmap_region
 	const struct vm_operations *vm_ops;
 	const void *mapping;
 	void *vm_private_data;
+	struct mempolicy_spec policy;	/* mbind(2); zero: the task's */
 	struct mmap_region *next;
 };
 
