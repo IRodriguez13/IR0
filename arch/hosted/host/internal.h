@@ -6,7 +6,13 @@
 
 /* What the files of the libc half share. */
 
+/* The signal that carries an IPI to the thread of a CPU. */
+#define HOST_IPI_SIGNAL SIGUSR1
+
 void host_signals_init(void);
+void host_signals_thread_init(void);
+int host_cpu_set_count(unsigned int count);
+void host_cpu_boot(void);
 /* The memfd of RAM, that guests map their pages from. */
 int host_ram_fd(void);
 /* One more disk: 0, or -errno. */

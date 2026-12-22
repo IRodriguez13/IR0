@@ -1074,8 +1074,10 @@ kernel-arm64-product.bin: $(ALL_OBJS) arch/arm64/linker.ld
 # disk= it boots the root disk `make run` would (scripts/root_disk.sh).
 HOSTED_ARCH := $(shell uname -m)
 .PHONY: hosted hosted-build hosted-run
+# HOSTED_SAN=address or undefined: build/hosted-<sanitizer>/ir0 instead.
 hosted-build:
-	@$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) build/hosted/ir0
+	@$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) \
+		build/hosted$(if $(HOSTED_SAN),-$(HOSTED_SAN))/ir0
 
 # Next to ir0 or run, hosted is a word of theirs (see IR0_GOAL_HOSTED).
 ifeq ($(IR0_GOAL_HOSTED),)

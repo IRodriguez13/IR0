@@ -153,9 +153,9 @@ def read_manifest(path: Path) -> list[str]:
 def boot_hosted(args: argparse.Namespace, binary: Path, smoke: list[str],
                 done: str, tmpdir: str | None) -> int:
     """The suite as init of IR0 hosted; its disks are vda (root), vdb and vdc."""
-    ir0 = ROOT / "build" / "hosted" / "ir0"
+    ir0 = Path(args.hosted_ir0) if args.hosted_ir0 else ROOT / "build" / "hosted" / "ir0"
     if not ir0.is_file():
-        raise SystemExit("ir0-conformance: missing build/hosted/ir0 (make hosted)")
+        raise SystemExit(f"ir0-conformance: missing {ir0} (make hosted)")
     fd, name = tempfile.mkstemp(prefix="ir0-conf-hosted.", suffix=".img", dir=tmpdir)
     os.close(fd)
     disk = Path(name)
@@ -166,7 +166,7 @@ def boot_hosted(args: argparse.Namespace, binary: Path, smoke: list[str],
         if root_disk(binary, disk, ltp, args.root_fs) != 0:
             return 1
         argv = [*smoke, "--done", done, "--", str(ir0), "mem=512M",
-                f"disk={disk}"]
+                f"smp={args.smp}", f"disk={disk}"]
         # vdb and vdc: the ext2 and FAT16 scratch disks, as on arm64.
         for made, image in ((ext2_disk(scratch), scratch),
                             (fat16_disk(fat), fat)):
@@ -591,6 +591,8 @@ def main() -> int:
             p.add_argument("--cpu", default="")
             # hosted: IR0 as a program of this machine (build/hosted/ir0)
             # instead of QEMU; x86_64 hosts only, one CPU.
+            p.add_argument("--hosted-ir0", default="",
+                           help="hosted: the ir0 program (a sanitizer build)")
             p.add_argument("--platform", choices=("qemu", "hosted"),
                            default="qemu")
             # Smoke mode: pass once REGEX is logged, fail on the first

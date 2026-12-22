@@ -57,14 +57,16 @@ ir0-conformance-x86: kernel-x64-userspace.iso \
 	@echo "✓ ir0-conformance-x86 (no regressions against the baseline)"
 
 # The same suite in IR0 hosted (hosted-design.md), as init of an x86-64
-# host's build/hosted/ir0: no QEMU, one CPU, no NIC and no 9p.
+# host's build/hosted/ir0 (HOSTED_SAN=address: the ASan build): no QEMU,
+# QEMU_SMP CPUs (threads of the host), no NIC and no 9p.
 ir0-conformance-hosted: $(KERNEL_ROOT)/build/conformance/x86_64/conformance
 	@$(MAKE) -s -C $(KERNEL_ROOT) hosted
 	@$(CONFORMANCE_RUN) run --arch x86_64 --platform hosted --mode conformance \
+		--hosted-ir0 $(KERNEL_ROOT)/build/hosted$(if $(HOSTED_SAN),-$(HOSTED_SAN))/ir0 \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-hosted-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-hosted.log \
-		--summary $(HOST_TMP)/ir0-conformance-hosted.json
+		--summary $(HOST_TMP)/ir0-conformance-hosted.json --smp $(QEMU_SMP)
 	@echo "✓ ir0-conformance-hosted (no regressions against the baseline)"
 
 # A MINIX disk still boots, with the kernel that looks for ext2 first.

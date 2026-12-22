@@ -48,6 +48,7 @@ struct host_fault
 void hosted_start(const char *cmdline, size_t ram_size) __attribute__((noreturn));
 /* The timer of the CPU went off; runs in a signal handler. */
 void hosted_timer_signal(void);
+void hosted_ipi_signal(void);
 /* Runs on a stack of its own, as the fault may be the end of the stack. */
 void hosted_fault(const struct host_fault *fault);
 
@@ -65,6 +66,18 @@ uint64_t host_realtime_ns(void);
 void host_delay_ns(uint64_t ns);
 
 /* hosted_timer_signal() once, @first_ns from now; host_timer_set() again. */
+/*
+ * The CPUs: a thread of the host each. host_cpu_start() runs @entry on a
+ * new thread for @cpu; host_cpu_kick() sends that thread an IPI.
+ */
+unsigned int host_cpu_count(void);
+unsigned int host_cpu_self(void);
+int host_cpu_start(unsigned int cpu,
+		   void (*entry)(unsigned int cpu, uintptr_t stack_top),
+		   uintptr_t stack_top);
+void host_cpu_kick(unsigned int cpu);
+void host_cpu_park(void) __attribute__((noreturn));
+
 int host_timer_start(uint64_t first_ns);
 /* hosted_timer_signal() once, @delay_ns from now (at least 1 ns). */
 int host_timer_set(uint64_t delay_ns);

@@ -7,7 +7,7 @@
 
 SMP_GATE_CPUS ?= 4
 
-.PHONY: smp-config-x86 smp-config-arm64
+.PHONY: smp-config-x86 smp-config-arm64 smp-config-hosted
 
 smp-config-x86:
 	@sh $(KERNEL_ROOT)/scripts/smp_config_check.sh \
@@ -17,3 +17,8 @@ smp-config-x86:
 smp-config-arm64:
 	@sh $(KERNEL_ROOT)/scripts/smp_config_check.sh \
 		ir0-conformance-arm64 QEMU_SMP=$(SMP_GATE_CPUS)
+
+# IR0 hosted: SMP_GATE_CPUS threads of the host (hosted-design.md, H5).
+smp-config-hosted:
+	@sh $(KERNEL_ROOT)/scripts/smp_config_check.sh \
+		ir0-conformance-hosted QEMU_SMP=$(SMP_GATE_CPUS)

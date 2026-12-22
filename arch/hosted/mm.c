@@ -18,6 +18,7 @@
 #include <ir0/page_table_pool.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
+#include <ir0/smp.h>
 #include <ir0/tlb.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,23 +30,48 @@
 #define HOSTED_HEAP_SIZE 0x01800000UL
 #define HOSTED_ROOT_SLOTS 512U
 
-static uintptr_t current_root = HOSTED_KERNEL_ROOT_PHYS;
+/* The root each CPU has loaded: each CPU's guest is its TLB. */
+static uintptr_t current_root[NR_CPUS];
+
+static uintptr_t *this_root(void)
+{
+	uintptr_t *root = &current_root[host_cpu_self()];
+
+	if (!*root)
+		*root = HOSTED_KERNEL_ROOT_PHYS;
+	return root;
+}
 
 /*
  * The guest keeps what it was given only while its CPU stays in one address
  * space, as a TLB with no tags: a switch, or a root made again from a frame
  * the current one had, starts it empty.
  */
+/*
+ * A new root at @phys: a CPU whose guest still holds pages of the root that
+ * had that frame starts it empty when it loads this one (no root is 1).
+ */
+static void forget_root(uintptr_t phys)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		if (current_root[cpu] == phys)
+			current_root[cpu] = 1;
+	}
+}
+
 void mm_activate(uintptr_t root)
 {
-	if (root != current_root)
+	if (root != *this_root())
 		host_guest_unmap_all();
-	current_root = root;
+	*this_root() = root;
 }
 
 uintptr_t mm_current_root(void)
 {
-	return current_root;
+	return *this_root();
 }
 
 void tlb_invalidate_page(uintptr_t va)
@@ -60,18 +86,38 @@ void tlb_invalidate_all(void)
 	host_guest_unmap_all();
 }
 
-/* One CPU: nobody else has a guest. */
+struct flush_tlb_info
+{
+	uintptr_t root;
+	uintptr_t va;
+};
+
+static void flush_tlb_page_func(void *data)
+{
+	const struct flush_tlb_info *info = data;
+
+	/* Loading another root has emptied that CPU's guest already. */
+	if (mm_current_root() == info->root)
+		tlb_invalidate_page(info->va);
+}
+
+static void flush_tlb_all_func(void *data)
+{
+	(void)data;
+	tlb_invalidate_all();
+}
+
+/* Each CPU of @cpus drops the page from its own guest, as x86 does its TLB. */
 void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va)
 {
-	(void)cpus;
-	if (root == current_root)
-		tlb_invalidate_page(va);
+	struct flush_tlb_info info = { .root = root, .va = va };
+
+	smp_call_function_many(cpus, flush_tlb_page_func, &info, 1);
 }
 
 void tlb_shootdown_all(uint64_t cpus)
 {
-	(void)cpus;
-	host_guest_unmap_all();
+	smp_call_function_many(cpus, flush_tlb_all_func, 0, 1);
 }
 
 uintptr_t mm_kernel_heap_start(void)
@@ -142,8 +188,7 @@ address_space_root_t mm_create_user_root(void)
 				paging_oom_classify_current());
 		return NULL;
 	}
-	if (phys == current_root)
-		host_guest_unmap_all();
+	forget_root(phys);
 	root = phys_to_virt(phys);
 	memset(root, 0, PAGE_SIZE_4KB);
 	paging_ir0_mm_note_root_created(phys);

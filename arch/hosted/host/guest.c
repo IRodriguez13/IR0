@@ -51,9 +51,14 @@ struct guest_sigaction
 	uint64_t mask;
 };
 
-static struct stub_data *stub;
-static pid_t stub_pid;
-static volatile int stub_running;
+/*
+ * The guest of this thread's CPU. The kernel enters the guest with its
+ * interrupts off, so no task switch moves a call of this file to another
+ * thread halfway.
+ */
+static __thread struct stub_data *stub;
+static __thread pid_t stub_pid;
+static __thread volatile int stub_running;
 
 static const int guest_signals[] = {
 	SIGSYS, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGALRM,
@@ -126,6 +131,13 @@ static void __attribute__((noreturn)) child(pid_t parent)
 	rseq_unregister();
 	if (code > STUB_CODE_SIZE)
 		child_fail("stub too large");
+	/*
+	 * Whatever this copy of the program had at the stub's addresses goes:
+	 * the sanitizers reserve some there (ASan's allocator), and nothing of
+	 * the program is left once the stub runs.
+	 */
+	if (munmap((void *)STUB_BASE, STUB_END - STUB_BASE) != 0)
+		child_fail("munmap");
 	memcpy(map_fixed(STUB_BASE, STUB_CODE_SIZE), __start_ir0_stub, code);
 	if (mprotect((void *)STUB_BASE, STUB_CODE_SIZE, PROT_READ | PROT_EXEC))
 		child_fail("mprotect");

@@ -58,6 +58,8 @@ static inline struct hosted_task_area *hosted_task_area(const process_t *p)
 
 /* switch_<isa>.S: hosted_user_loop() on an empty stack, that ends at @top. */
 void hosted_user_enter(uintptr_t top) __attribute__((noreturn));
+void hosted_cpu_enter(uintptr_t top, void (*fn)(unsigned int cpu),
+		      unsigned int cpu) __attribute__((noreturn));
 /* guest.c: the current task runs in user mode, until it leaves it for good. */
 void hosted_user_loop(void) __attribute__((noreturn));
 /* guest.c: the guest touched @addr, that its tables allow: give it the page. */

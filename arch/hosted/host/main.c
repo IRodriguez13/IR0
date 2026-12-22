@@ -105,6 +105,16 @@ int main(int argc, char **argv)
 			}
 			continue;
 		}
+		if (strncmp(argv[i], "smp=", 4) == 0)
+		{
+			if (host_cpu_set_count((unsigned int)atoi(argv[i] + 4)) != 0)
+			{
+				fprintf(stderr, "%s: smp= takes 1 to 64 CPUs\n",
+					argv[0]);
+				return 2;
+			}
+			continue;
+		}
 		if (strncmp(argv[i], "disk=", 5) == 0)
 		{
 			int err = host_disk_add(argv[i] + 5);

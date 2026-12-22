@@ -31,7 +31,9 @@
 #include <ir0/ktm/control.h>
 #include <ir0/percpu.h>
 #include <ir0/platform_ops.h>
+#include <ir0/process.h>
 #include <ir0/smp.h>
+#include <ir0/timekeeping.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -43,7 +45,12 @@
 
 static const char *boot_cmdline;
 static size_t boot_ram_size;
-static struct ir0_cpu_local *this_cpu;
+/*
+ * Each CPU is a thread of the host: its area is thread-local. cpu_local()
+ * reads it at every call, so a task that goes on on another CPU finds that
+ * one's.
+ */
+static __thread struct ir0_cpu_local *this_cpu;
 
 /* --- entry --- */
 
@@ -119,7 +126,7 @@ void syscall_init(void)
 
 /* --- the CPU --- */
 
-struct ir0_cpu_local *cpu_local(void)
+__attribute__((noinline)) struct ir0_cpu_local *cpu_local(void)
 {
 	return this_cpu;
 }
@@ -166,7 +173,7 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	char vendor[13];
 	int n;
 
-	if (!buf || count == 0 || cpu != 0)
+	if (!buf || count == 0 || cpu >= host_cpu_count())
 		return -EINVAL;
 	/* The host's CPU runs this code: ask it. */
 	__asm__ volatile("cpuid"
@@ -176,8 +183,8 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	vendor[12] = '\0';
 	cpuinfo_read_words(words);
 	n = snprintf(buf, count,
-		     "processor\t: 0\nvendor_id\t: %s\nmodel name\t: IR0 hosted\n",
-		     vendor);
+		     "processor\t: %u\nvendor_id\t: %s\nmodel name\t: IR0 hosted\n",
+		     cpu, vendor);
 	if (n < 0 || (size_t)n >= count)
 		return n;
 	return n + (int)cpuinfo_flags_line(words, buf + n, count - (size_t)n);
@@ -205,30 +212,46 @@ int hypervisor_kind(enum ir0_hv_kind *kind)
 	return -ENODEV;
 }
 
-/* One CPU: a thread of the host per CPU is for later. */
+/* The CPUs the host was given (smp=), each a thread. */
 void smp_prepare_cpus(void)
 {
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < host_cpu_count() && cpu < NR_CPUS; cpu++)
+	{
+		set_cpu_possible(cpu);
+		set_cpu_present(cpu);
+	}
+}
+
+/* The thread of @cpu, on its idle task's stack: as an AP's first C code. */
+static void __attribute__((noreturn)) hosted_secondary_start(unsigned int cpu)
+{
+	hosted_kasan_switched();
+	percpu_init_secondary(cpu);
+	fpu_init();
+	secondary_start_kernel();
+}
+
+static void hosted_cpu_thread(unsigned int cpu, uintptr_t stack_top)
+{
+	hosted_kasan_switch(stack_top - 16);
+	hosted_cpu_enter(stack_top, hosted_secondary_start, cpu);
 }
 
 int __cpu_up(unsigned int cpu, struct process *idle)
 {
-	(void)cpu;
-	(void)idle;
-	return -ENODEV;
+	if (cpu == 0 || cpu >= NR_CPUS || !idle || !idle->kstack_top)
+		return -EINVAL;
+	return host_cpu_start(cpu, hosted_cpu_thread, idle->kstack_top) == 0 ?
+		       0 : -EIO;
 }
 
+/* Each CPU's thread has a timer of its own. */
 void cpu_local_timer_init(void)
 {
-}
-
-void send_reschedule_ipi(unsigned int cpu)
-{
-	(void)cpu;
-}
-
-void send_call_function_ipi_mask(uint64_t mask)
-{
-	(void)mask;
+	if (host_timer_start(TICK_NSEC) != 0)
+		panic("hosted: the host gives this CPU no timer");
 }
 
 uint64_t cpuinfo_store_cpu(void)

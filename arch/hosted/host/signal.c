@@ -18,10 +18,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #define NSEC_PER_SEC 1000000000ULL
 
-static char fault_stack[256 * 1024] __attribute__((aligned(16)));
+/* Each CPU's thread handles its faults on a stack of its own. */
+#define FAULT_STACK_SIZE (256 * 1024)
+
+static char boot_fault_stack[FAULT_STACK_SIZE] __attribute__((aligned(16)));
 
 static void on_timer(int sig)
 {
@@ -29,6 +35,15 @@ static void on_timer(int sig)
 
 	(void)sig;
 	hosted_timer_signal();
+	errno = saved;
+}
+
+static void on_ipi(int sig)
+{
+	int saved = errno;
+
+	(void)sig;
+	hosted_ipi_signal();
 	errno = saved;
 }
 
@@ -52,10 +67,11 @@ void host_signals_init(void)
 	size_t i;
 
 	memset(&stack, 0, sizeof(stack));
-	stack.ss_sp = fault_stack;
-	stack.ss_size = sizeof(fault_stack);
+	stack.ss_sp = boot_fault_stack;
+	stack.ss_size = sizeof(boot_fault_stack);
 	if (sigaltstack(&stack, NULL) != 0)
 		abort();
+	host_cpu_boot();
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_sigaction = on_fault;
@@ -69,10 +85,29 @@ void host_signals_init(void)
 		if (sigaction(faults[i], &sa, NULL) != 0)
 			abort();
 	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_ipi;
+	/* As the timer's: the handler may switch tasks (host_timer_start()). */
+	sa.sa_flags = SA_RESTART | SA_NODEFER;
+	if (sigaction(HOST_IPI_SIGNAL, &sa, NULL) != 0)
+		abort();
 }
 
-/* The timer of the one CPU: one-shot, set again by every interrupt. */
-static timer_t host_timer;
+/* A CPU's thread, before it runs the kernel: the handlers are the process's. */
+void host_signals_thread_init(void)
+{
+	stack_t stack;
+
+	memset(&stack, 0, sizeof(stack));
+	stack.ss_sp = mmap(NULL, FAULT_STACK_SIZE, PROT_READ | PROT_WRITE,
+			   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	stack.ss_size = FAULT_STACK_SIZE;
+	if (stack.ss_sp == MAP_FAILED || sigaltstack(&stack, NULL) != 0)
+		abort();
+}
+
+/* The timer of this thread's CPU: one-shot, set again by every interrupt. */
+static __thread timer_t host_timer;
 
 int host_timer_set(uint64_t delay_ns)
 {
@@ -102,8 +137,10 @@ int host_timer_start(uint64_t first_ns)
 		return -errno;
 
 	memset(&ev, 0, sizeof(ev));
-	ev.sigev_notify = SIGEV_SIGNAL;
+	/* To the thread of the CPU that starts it, not to any thread. */
+	ev.sigev_notify = SIGEV_THREAD_ID;
 	ev.sigev_signo = SIGALRM;
+	ev._sigev_un._tid = (pid_t)syscall(SYS_gettid);
 	if (timer_create(CLOCK_MONOTONIC, &ev, &host_timer) != 0)
 		return -errno;
 	return host_timer_set(first_ns);
@@ -116,8 +153,9 @@ void host_wait_signal(const volatile int *pending)
 
 	sigemptyset(&alarm);
 	sigaddset(&alarm, SIGALRM);
-	sigprocmask(SIG_BLOCK, &alarm, &old);
+	sigaddset(&alarm, HOST_IPI_SIGNAL);
+	pthread_sigmask(SIG_BLOCK, &alarm, &old);
 	if (!*pending)
 		sigsuspend(&old);
-	sigprocmask(SIG_SETMASK, &old, NULL);
+	pthread_sigmask(SIG_SETMASK, &old, NULL);
 }

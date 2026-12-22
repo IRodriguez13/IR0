@@ -52,4 +52,16 @@ hosted_user_enter:
 	ud2
 	.size hosted_user_enter, . - hosted_user_enter
 
+	/* hosted_cpu_enter(top, fn, cpu): fn(cpu) on the stack that ends at top. */
+	.globl hosted_cpu_enter
+	.type hosted_cpu_enter, @function
+hosted_cpu_enter:
+	andq	$-16, %rdi
+	movq	%rdi, %rsp
+	xorl	%ebp, %ebp
+	movq	%rdx, %rdi
+	call	*%rsi
+	ud2
+	.size hosted_cpu_enter, . - hosted_cpu_enter
+
 	.section .note.GNU-stack, "", @progbits

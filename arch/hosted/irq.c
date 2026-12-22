@@ -27,16 +27,39 @@
 /* The exit status of a kernel that stopped for good: a panic. */
 #define HOSTED_EXIT_STOPPED 1
 
-/* The one CPU: a signal handler of this thread is all that runs beside it. */
-static volatile int irqs_on;
-static volatile int tick_pending;
+/* What an IPI asks a CPU, bits of struct hosted_cpu.ipi. */
+#define HOSTED_IPI_RESCHEDULE 1
+#define HOSTED_IPI_CALL_FUNCTION 2
+
+/*
+ * One CPU, the state its thread's signal handlers share with it. Only the
+ * thread of the CPU writes irqs_on and tick; any CPU may add to ipi. @any is
+ * set with each of them: the guest and an idle CPU wait on it.
+ *
+ * A task may stop on one CPU and go on on another, in the middle of a
+ * function: each access finds the CPU again (this_hcpu()), none keeps it
+ * across what may switch tasks.
+ */
+struct hosted_cpu
+{
+	volatile int irqs_on;
+	volatile int tick;
+	volatile int ipi;
+	volatile int any;
+};
+
+static struct hosted_cpu hcpu[NR_CPUS];
+
+static struct hosted_cpu *this_hcpu(void)
+{
+	return &hcpu[host_cpu_self()];
+}
 
 /* The timer, as the ISAs take it: with interrupts off, on @frame. */
 static void timer_tick(void *frame)
 {
 	void *prev_frame;
 
-	tick_pending = 0;
 	cpu_local_irq_enter();
 	prev_frame = cpu_local_set_irq_frame(frame);
 	tick_handle_periodic();
@@ -44,57 +67,125 @@ static void timer_tick(void *frame)
 	(void)cpu_local_irq_leave();
 }
 
-/* With interrupts on: the kernel was interrupted, it has no frame. */
-static void run_timer(void)
+/* The IPIs of @bits, as the ISAs' vectors run them. */
+static void ipi_run(int bits)
 {
-	irqs_on = 0;
-	barrier();
-	timer_tick(NULL);
-	barrier();
-	irqs_on = 1;
+	cpu_local_irq_enter();
+	if (bits & HOSTED_IPI_CALL_FUNCTION)
+		generic_smp_call_function_interrupt();
+	if (bits & HOSTED_IPI_RESCHEDULE)
+		scheduler_ipi();
+	(void)cpu_local_irq_leave();
 }
 
-/* With them off, a guest that runs stops for the timer. */
+/* Interrupts off: what is pending, on @frame (NULL: the kernel's). */
+static void run_pending(void *frame)
+{
+	struct hosted_cpu *c = this_hcpu();
+	int bits;
+
+	c->any = 0;
+	barrier();
+	bits = __atomic_exchange_n(&c->ipi, 0, __ATOMIC_ACQ_REL);
+	if (bits)
+		ipi_run(bits);
+	c = this_hcpu();
+	if (c->tick)
+	{
+		c->tick = 0;
+		timer_tick(frame);
+	}
+}
+
+/* With interrupts on: the kernel was interrupted, it has no frame. */
+static void run_interrupts(void)
+{
+	while (this_hcpu()->irqs_on && this_hcpu()->any)
+	{
+		this_hcpu()->irqs_on = 0;
+		barrier();
+		run_pending(NULL);
+		barrier();
+		this_hcpu()->irqs_on = 1;
+	}
+}
+
+/* A signal of this CPU's thread: with interrupts off it waits. */
+static void interrupt_signal(void)
+{
+	if (!this_hcpu()->irqs_on)
+		host_guest_interrupt();
+	run_interrupts();
+}
+
 void hosted_timer_signal(void)
 {
-	tick_pending = 1;
-	if (!irqs_on)
-		host_guest_interrupt();
-	while (irqs_on && tick_pending)
-		run_timer();
+	this_hcpu()->tick = 1;
+	this_hcpu()->any = 1;
+	interrupt_signal();
+}
+
+void hosted_ipi_signal(void)
+{
+	interrupt_signal();
+}
+
+/* From any CPU: @bits for @cpu, and its thread hears of it. */
+static void ipi_send(unsigned int cpu, int bits)
+{
+	struct hosted_cpu *c = &hcpu[cpu];
+
+	__atomic_fetch_or(&c->ipi, bits, __ATOMIC_ACQ_REL);
+	__atomic_store_n(&c->any, 1, __ATOMIC_RELEASE);
+	host_cpu_kick(cpu);
+}
+
+void send_reschedule_ipi(unsigned int cpu)
+{
+	ipi_send(cpu, HOSTED_IPI_RESCHEDULE);
+}
+
+void send_call_function_ipi_mask(uint64_t mask)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		if (mask & ((uint64_t)1 << cpu))
+			ipi_send(cpu, HOSTED_IPI_CALL_FUNCTION);
+	}
 }
 
 const volatile int *hosted_timer_pending(void)
 {
-	return &tick_pending;
+	return &this_hcpu()->any;
 }
 
 /* Interrupts are off; the exit to user mode may schedule. */
 void hosted_irq_from_user(void *frame)
 {
-	if (tick_pending)
-		timer_tick(frame);
+	if (this_hcpu()->any)
+		run_pending(frame);
 	irqentry_exit_to_user_mode(frame);
 }
 
 void enable_interrupts(void)
 {
 	barrier();
-	irqs_on = 1;
+	this_hcpu()->irqs_on = 1;
 	barrier();
-	while (irqs_on && tick_pending)
-		run_timer();
+	run_interrupts();
 }
 
 void disable_interrupts(void)
 {
-	irqs_on = 0;
+	this_hcpu()->irqs_on = 0;
 	barrier();
 }
 
 unsigned long irq_save(void)
 {
-	unsigned long flags = (unsigned long)irqs_on;
+	unsigned long flags = (unsigned long)this_hcpu()->irqs_on;
 
 	disable_interrupts();
 	return flags;
@@ -108,17 +199,25 @@ void irq_restore(unsigned long flags)
 		disable_interrupts();
 }
 
-/* Asleep with interrupts off nothing wakes a CPU: the program is over. */
+/*
+ * Asleep with interrupts off nothing wakes a CPU. One that smp_send_stop()
+ * took offline waits for the end; the one that stops the machine ends the
+ * program.
+ */
 void cpu_sleep(void)
 {
-	if (!irqs_on)
+	if (!this_hcpu()->irqs_on)
+	{
+		if (!cpu_is_online(host_cpu_self()))
+			host_cpu_park();
 		host_exit(HOSTED_EXIT_STOPPED);
-	host_wait_signal(&tick_pending);
+	}
+	host_wait_signal(&this_hcpu()->any);
 }
 
 void cpu_idle(void)
 {
-	host_wait_signal(&tick_pending);
+	host_wait_signal(&this_hcpu()->any);
 	enable_interrupts();
 }
 
