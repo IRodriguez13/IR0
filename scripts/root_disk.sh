@@ -3,7 +3,8 @@
 #
 # root_disk.sh — print the userspace root disk that `make run` boots for
 # $ARCH (x86-64 or arm64): the ISD profile's packed image when there is one
-# ($IR0_ISD_ROOT, $PROFILE or $ISD_PROFILE), else the repository's disk.img.
+# ($IR0_ISD_ROOT, $PROFILE or $ISD_PROFILE; with neither set, minimal or else
+# a profile that is built), else the repository's disk.img.
 # Exits 1, printing nothing, when there is neither.
 
 set -eu
@@ -49,6 +50,17 @@ EOF
 }
 
 resolve_isd_root_disk && exit 0
+# No profile asked for and the default one is not built: a profile that is.
+if [ -z "${PROFILE:-}${ISD_PROFILE:-}" ]; then
+	isd_arch=x86_64
+	case "$ARCH" in
+	arm64 | aarch64) isd_arch=aarch64 ;;
+	esac
+	for dir in "${IR0_ISD_ROOT:-$ROOT/../ISD}/out/$isd_arch/images"/*/; do
+		[ -d "$dir" ] || continue
+		PROFILE=$(basename "$dir") resolve_isd_root_disk && exit 0
+	done
+fi
 if [ -f "$ROOT/disk.img" ]; then
 	echo "$ROOT/disk.img"
 	exit 0
