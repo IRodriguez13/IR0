@@ -219,8 +219,8 @@ int proc_stat_read(char *buf, size_t count)
 	}
 
 	/*
-	 * intr: every interrupt taken, then each line's count (Linux prints
-	 * one per IRQ number; up to the highest requested line here). The
+	 * intr: every interrupt taken, then each line's count, one per IRQ
+	 * number as Linux prints nr_irqs of them, requested or not. The
 	 * lines are read before the total: irq_enter() counts the total
 	 * before irq_dispatch() counts the line, so the total read last is
 	 * never below their sum.
@@ -228,11 +228,8 @@ int proc_stat_read(char *buf, size_t count)
 	{
 		uint32_t lines[IR0_NR_IRQS];
 		uint32_t irq;
-		uint32_t top = 0;
+		uint32_t top = IR0_NR_IRQS;
 
-		for (irq = 0; irq < IR0_NR_IRQS; irq++)
-			if (irq_name(irq))
-				top = irq + 1;
 		for (irq = 0; irq < top; irq++)
 		{
 			lines[irq] = 0;

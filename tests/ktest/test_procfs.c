@@ -671,7 +671,8 @@ void ktest_procfs_oom_score(void)
 
 void ktest_procfs_stat(void)
 {
-	char buf[512];
+	/* The intr line has a count for every IRQ number, as on Linux. */
+	static char buf[4096];
 	char *line;
 	int64_t fd;
 	int64_t n;
