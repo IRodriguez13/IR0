@@ -290,50 +290,76 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 	return 0;
 }
 
-uintptr_t pmm_alloc_frame(void)
+/*
+ * Whether frames [@first, @first + @count) are free and one physical run:
+ * banks may leave holes between neighbouring indices.
+ */
+static int pmm_run_free_locked(size_t first, size_t count)
+{
+	uintptr_t base;
+	size_t k;
+
+	if (bitmap_test(first))
+		return 0;
+	base = pmm_frame_phys_locked(first);
+	for (k = 1; k < count; k++)
+	{
+		if (bitmap_test(first + k) ||
+		    pmm_frame_phys_locked(first + k) != base + k * PMM_FRAME_SIZE)
+			return 0;
+	}
+	return 1;
+}
+
+uintptr_t pmm_alloc_frames(size_t count)
 {
 	unsigned long irq_flags;
 	uintptr_t ret = 0;
+	size_t found = 0;
+	size_t pass;
+	size_t start;
+	size_t k;
 
-	if (!pmm.initialized)
+	if (!pmm.initialized || count == 0 || count > pmm.total_frames)
 		return 0;
 
 	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
 
-	/* First-fit from search hint, then wrap [0, hint) */
+	/* First-fit from the search hint, then wrap to [0, hint). */
+	start = (size_t)pmm_search_hint;
+	if (start >= pmm.total_frames)
+		start = 0;
+	for (pass = 0; pass < 2 && ret == 0; pass++)
 	{
-		size_t start = (size_t)pmm_search_hint;
-		size_t pass;
+		size_t i = (pass == 0) ? start : 0;
+		size_t end = (pass == 0) ? pmm.total_frames : start + count - 1;
 
-		if (start >= pmm.total_frames)
-			start = 0;
-
-		for (pass = 0; pass < 2 && ret == 0; pass++)
+		if (end > pmm.total_frames)
+			end = pmm.total_frames;
+		for (; i + count <= end; i++)
 		{
-			size_t i = (pass == 0) ? start : 0;
-			size_t end = (pass == 0) ? pmm.total_frames : start;
-
-			for (; i < end; i++)
+			if (pmm_run_free_locked(i, count))
 			{
-				if (!bitmap_test(i))
-				{
-					bitmap_set(i);
-					pmm.used_frames++;
-					pmm_search_hint = (uint32_t)((i + 1) %
-					                             pmm.total_frames);
-					if (pmm_frame_refs)
-						pmm_frame_refs[i] = 1;
-					pmm_owner_on_alloc_locked(i);
-					if (pmm_diag_events < 2048U && IR0_DEBUG_PMM)
-						pmm_diag_events++;
-
-					ret = pmm_frame_phys_locked(i);
-					kasan_unpoison_range(phys_to_virt(ret),
-							     PMM_FRAME_SIZE);
-					break;
-				}
+				found = i;
+				ret = pmm_frame_phys_locked(i);
+				break;
 			}
 		}
+	}
+	for (k = 0; ret != 0 && k < count; k++)
+	{
+		bitmap_set(found + k);
+		pmm.used_frames++;
+		if (pmm_frame_refs)
+			pmm_frame_refs[found + k] = 1;
+		pmm_owner_on_alloc_locked(found + k);
+		if (pmm_diag_events < 2048U && IR0_DEBUG_PMM)
+			pmm_diag_events++;
+	}
+	if (ret != 0)
+	{
+		pmm_search_hint = (uint32_t)((found + count) % pmm.total_frames);
+		kasan_unpoison_range(phys_to_virt(ret), count * PMM_FRAME_SIZE);
 	}
 
 	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
@@ -346,6 +372,11 @@ uintptr_t pmm_alloc_frame(void)
 	}
 
 	return ret;
+}
+
+uintptr_t pmm_alloc_frame(void)
+{
+	return pmm_alloc_frames(1);
 }
 
 void pmm_frame_get(uintptr_t phys_addr)

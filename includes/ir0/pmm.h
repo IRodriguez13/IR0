@@ -62,6 +62,13 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count);
  */
 uintptr_t pmm_alloc_frame(void);
 
+/*
+ * pmm_alloc_frames - @count physically contiguous frames, each with its own
+ * reference (pmm_free_frame() each). Returns the first one's physical
+ * address, or 0 when no such run is free.
+ */
+uintptr_t pmm_alloc_frames(size_t count);
+
 /**
  * pmm_free_frame - Drop one reference to a physical frame
  * @phys_addr: Physical address of frame to free

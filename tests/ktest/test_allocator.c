@@ -259,3 +259,45 @@ void ktest_heap_block_check(void)
 
 	KTEST_END();
 }
+
+/*
+ * A large kmalloc() comes from the page allocator: it does not depend on
+ * the fixed heap, which small objects fragment. A block bigger than the
+ * whole heap works, comes zeroed, and kfree() gives its frames back.
+ */
+void ktest_kmalloc_large(void)
+{
+	size_t total;
+	size_t used;
+	size_t free_before;
+	size_t free_after;
+	size_t size = SIMPLE_HEAP_SIZE + PMM_FRAME_SIZE;
+	uint8_t *big;
+	uint8_t *mid;
+
+	KTEST_BEGIN("kmalloc_large");
+	pmm_stats(&total, &used, &free_before);
+	big = kmalloc(size);
+	KASSERT(big != NULL);
+	if (big)
+	{
+		KASSERT_EQ(big[0], 0);
+		KASSERT_EQ(big[size / 2], 0);
+		KASSERT_EQ(big[size - 1], 0);
+		big[0] = 1;
+		big[size - 1] = 2;
+		KASSERT_EQ(heap_block_check(big), HEAP_BLOCK_BAD);
+		kfree(big);
+	}
+	pmm_stats(&total, &used, &free_after);
+	KASSERT_EQ(free_after, free_before);
+
+	mid = kcalloc(16, 4096);
+	KASSERT(mid != NULL);
+	if (mid)
+	{
+		KASSERT_EQ(mid[65535], 0);
+		kfree(mid);
+	}
+	KTEST_END();
+}

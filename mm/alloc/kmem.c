@@ -12,10 +12,27 @@
  */
 
 #include <ir0/kmem.h>
+#include <ir0/pmm.h>
+#include <string.h>
 #include <mm/alloc/allocator.h>
 #include <ir0/oops.h>
 #include <ir0/mm_diag.h>
 #include <ir0/overflow.h>
+
+/*
+ * Above this a block comes from the page allocator, not the heap: a few
+ * large buffers among many small objects would cut the fixed heap into
+ * pieces no large request fits (Linux kmalloc_large()).
+ */
+#define KMALLOC_MAX_HEAP	(2U * PMM_FRAME_SIZE)
+#define KMALLOC_LARGE_MAGIC	0x4b4c415247453031ULL /* "KLARGE01" */
+
+/* Ahead of a large block: its frames, for kfree(). 16 bytes, as heap blocks. */
+struct kmalloc_large
+{
+	uint64_t magic;
+	uint64_t frames;
+};
 
 static int kmem_ptr_in_heap(const void *ptr)
 {
@@ -23,11 +40,75 @@ static int kmem_ptr_in_heap(const void *ptr)
 	       (uintptr_t)ptr < SIMPLE_HEAP_END;
 }
 
+/* Physically contiguous frames through the direct map; NULL if none. */
+static void *kmalloc_large(size_t size)
+{
+	size_t bytes = size + sizeof(struct kmalloc_large);
+	size_t frames = (bytes + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+	struct kmalloc_large *head;
+	uintptr_t phys;
+	size_t k;
+
+	if (bytes < size)
+		return NULL;
+	phys = pmm_alloc_frames(frames);
+	if (!phys)
+		return NULL;
+	/* Kernel data, whoever's syscall asked for it. */
+	for (k = 0; k < frames; k++)
+		pmm_frame_set_owner_class(phys + k * PMM_FRAME_SIZE,
+					  PMM_OWNER_KERNEL, -1);
+	head = phys_to_virt(phys);
+	/* Zeroed, as every kmalloc() block (kcalloc() relies on it). */
+	memset(head, 0, frames * PMM_FRAME_SIZE);
+	head->magic = KMALLOC_LARGE_MAGIC;
+	head->frames = frames;
+	return head + 1;
+}
+
+/* The header of a kmalloc_large() block at @ptr, or NULL if it is not one. */
+static struct kmalloc_large *kmalloc_large_head(const void *ptr)
+{
+	struct kmalloc_large *head;
+	uintptr_t phys;
+
+	if (((uintptr_t)ptr & (PMM_FRAME_SIZE - 1)) != sizeof(*head))
+		return NULL;
+	head = (struct kmalloc_large *)ptr - 1;
+	phys = virt_to_phys(head);
+	if (phys < pmm_get_start() || phys >= pmm_get_end() ||
+	    pmm_frame_owner_class(phys) != PMM_OWNER_KERNEL ||
+	    head->magic != KMALLOC_LARGE_MAGIC)
+		return NULL;
+	return head;
+}
+
+static void kfree_large(struct kmalloc_large *head)
+{
+	uintptr_t phys = virt_to_phys(head);
+	size_t frames = head->frames;
+	size_t k;
+
+	head->magic = 0;
+	for (k = 0; k < frames; k++)
+		pmm_free_frame(phys + k * PMM_FRAME_SIZE);
+}
+
 void *kmalloc(size_t size)
 {
-	if (unlikely(size == 0 || size > SIMPLE_HEAP_SIZE))
+	void *ptr;
+
+	if (unlikely(size == 0))
 		return NULL;
 	if (mm_diag_fault_hit("kmem.alloc"))
+		return NULL;
+	if (size > KMALLOC_MAX_HEAP)
+	{
+		ptr = kmalloc_large(size);
+		if (ptr)
+			return ptr;
+	}
+	if (unlikely(size > SIMPLE_HEAP_SIZE))
 		return NULL;
 	return heap_alloc(size);
 }
@@ -88,10 +169,19 @@ static void kmem_free_or_panic(void *raw, const char *file, int line,
 
 void __kfree_checked(void *ptr, const char *file, int line, const char *caller)
 {
+	struct kmalloc_large *head;
+
 	if (unlikely(!ptr))
 		return;
-	if (unlikely(!kmem_ptr_in_heap(ptr)))
-		panicex("kfree: pointer out of heap range", PANIC_MEM, file, line, caller);
+	if (!kmem_ptr_in_heap(ptr))
+	{
+		head = kmalloc_large_head(ptr);
+		if (unlikely(!head))
+			panicex("kfree: pointer out of heap range", PANIC_MEM, file,
+				line, caller);
+		kfree_large(head);
+		return;
+	}
 	kmem_free_or_panic(ptr, file, line, caller);
 }
 
