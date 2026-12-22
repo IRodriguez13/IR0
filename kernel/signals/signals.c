@@ -697,20 +697,23 @@ static int sig_ignored(const process_t *t, int sig)
 /*
  * Make @t run its signal work: a task asleep in an interruptible wait
  * that does not block @sig wakes up (Linux signal_wake_up()). SIGKILL and
- * SIGCONT always wake, SIGCONT also a stopped task.
+ * SIGCONT always wake, SIGCONT also a stopped task; any other running task
+ * is kicked into the kernel.
+ *
+ * The wakeup decides by the state, never a look at it first: a task about
+ * to sleep sets its state and then tests what the caller just changed,
+ * and only try_to_wake_up()'s barrier, paired with set_current_state()'s,
+ * keeps both sides from missing each other.
  */
 static void signal_wake(process_t *t, int sig)
 {
-	if (t->state != PROCESS_BLOCKED)
+	if ((sig == SIGKILL || sig == SIGCONT ||
+	     !(t->signal_mask & SIGNAL_MASK(sig))) && wake_up_process(t))
 	{
-		kick_process(t);
+		signal_trace(SIGNAL_TRACE_WAKE, t, sig, 0, 0, 0);
 		return;
 	}
-	if (sig != SIGKILL && sig != SIGCONT &&
-	    (t->signal_mask & SIGNAL_MASK(sig)))
-		return;
-	wake_up_process(t);
-	signal_trace(SIGNAL_TRACE_WAKE, t, sig, 0, 0, 0);
+	kick_process(t);
 }
 
 void signal_kill_thread(process_t *t)

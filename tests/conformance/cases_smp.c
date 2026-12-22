@@ -836,6 +836,32 @@ static int moves_on(volatile int *word, long limit_ms)
 	return 1;
 }
 
+/* What /proc says of @pid: its state and the call it is in, for the log. */
+static void show_task(long pid, const char *file)
+{
+	char path[64] = "/proc/";
+	char buf[160];
+	long fd;
+	long n;
+
+	rt_catn(path, sizeof(path), pid);
+	rt_cat(path, sizeof(path), file);
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0)
+		return;
+	n = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	S1(SYS_close, fd);
+	if (n <= 0)
+		return;
+	buf[n] = '\0';
+	rt_puts("# ");
+	rt_puts(path);
+	rt_puts(": ");
+	rt_puts(buf);
+	if (buf[n - 1] != '\n')
+		rt_puts("\n");
+}
+
 /* A SIGCONT sent right after a SIGSTOP always leaves the process running. */
 int smp_stop_then_cont(void)
 {
@@ -868,7 +894,11 @@ int smp_stop_then_cont(void)
 		    S2(SYS_kill, pid, SIGCONT) != 0)
 			break;
 		if (!moves_on(word, 2000))
+		{
+			show_task(pid, "/stat");
+			show_task(pid, "/syscall");
 			break;
+		}
 	}
 	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
