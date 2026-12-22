@@ -183,6 +183,9 @@
 #define __NR_ppoll           271
 #define __NR_set_robust_list 273
 #define __NR_get_robust_list 274
+#define __NR_splice          275
+#define __NR_tee             276
+#define __NR_vmsplice        278
 #define __NR_utimensat       280
 #define __NR_epoll_pwait     281
 #define __NR_inotify_init    253

@@ -4,8 +4,8 @@
  *
  * File: cases_copy.c
  * Description: Vectored positional I/O and the in-kernel copies:
- *              preadv(2), pwritev(2), their v2 forms, sendfile(2) and
- *              copy_file_range(2).
+ *              preadv(2), pwritev(2), their v2 forms, sendfile(2),
+ *              copy_file_range(2), splice(2), tee(2) and vmsplice(2).
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -19,6 +19,7 @@
 #define RWF_HIPRI_ 0x1
 #define RWF_SYNC_ 0x4
 #define RWF_UNKNOWN_ 0x40000000
+#define SPLICE_F_NONBLOCK_ 0x2
 
 static char g_src[COPY_LEN];
 static char g_got[COPY_LEN];
@@ -177,3 +178,110 @@ int copy_file_range_files(void)
 	(void)S1(SYS_close, in);
 	return CONF_PASS;
 }
+
+/*
+ * splice(2) moves bytes between a pipe and a file, a socket or another
+ * pipe. An offset is for the end that is not a pipe (ESPIPE on a pipe);
+ * neither end a pipe is EINVAL; an empty pipe is EAGAIN with
+ * SPLICE_F_NONBLOCK and end of file once its writers are gone.
+ */
+int copy_splice(void)
+{
+	long off = 5;
+	long in;
+	long out;
+	int sv[2];
+	int p[2];
+
+	OK(in, patterned("src"));
+	OK(out, conf_creat("dst", 0));
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT(S6(SYS_splice, in, &off, p[1], 0, 100, 0), 100);
+	EXPECT(off, 105);
+	EXPECT(S3(SYS_lseek, in, 0, SEEK_CUR), 0);
+	EXPECT(S3(SYS_read, p[0], g_got, COPY_LEN), 100);
+	CHECK(rt_memeq(g_got, g_src + 5, 100));
+	/* Without an offset the file position moves. */
+	EXPECT(S6(SYS_splice, in, 0, p[1], 0, 10, 0), 10);
+	EXPECT(S3(SYS_lseek, in, 0, SEEK_CUR), 10);
+	off = 0;
+	EXPECT(S6(SYS_splice, p[0], 0, out, &off, 1000, 0), 10);
+	EXPECT(off, 10);
+	EXPECT(S4(SYS_pread64, out, g_got, 10, 0), 10);
+	CHECK(rt_memeq(g_got, g_src, 10));
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S3(SYS_write, p[1], "socket", 6), 6);
+	EXPECT(S6(SYS_splice, p[0], 0, sv[0], 0, 100, 0), 6);
+	EXPECT(S3(SYS_read, sv[1], g_got, COPY_LEN), 6);
+	CHECK(rt_memeq(g_got, "socket", 6));
+	off = 0;
+	EXPECT_ERR(S6(SYS_splice, p[0], &off, out, 0, 10, 0), ESPIPE);
+	EXPECT_ERR(S6(SYS_splice, in, 0, out, 0, 10, 0), EINVAL);
+	EXPECT_ERR(S6(SYS_splice, p[0], 0, out, 0, 10, SPLICE_F_NONBLOCK_),
+		   EAGAIN);
+	(void)S1(SYS_close, p[1]);
+	EXPECT(S6(SYS_splice, p[0], 0, out, 0, 10, 0), 0);
+	(void)S1(SYS_close, p[0]);
+	(void)S1(SYS_close, sv[0]);
+	(void)S1(SYS_close, sv[1]);
+	(void)S1(SYS_close, out);
+	(void)S1(SYS_close, in);
+	return CONF_PASS;
+}
+
+/* tee(2) copies between two pipes and leaves the bytes in the first. */
+int copy_tee(void)
+{
+	char buf[16];
+	int a[2];
+	int b[2];
+	long fd;
+
+	EXPECT(S2(SYS_pipe2, a, 0), 0);
+	EXPECT(S2(SYS_pipe2, b, 0), 0);
+	EXPECT(S3(SYS_write, a[1], "hello", 5), 5);
+	EXPECT(S4(SYS_tee, a[0], b[1], 100, 0), 5);
+	EXPECT(S3(SYS_read, b[0], buf, sizeof(buf)), 5);
+	CHECK(rt_memeq(buf, "hello", 5));
+	EXPECT(S3(SYS_read, a[0], buf, sizeof(buf)), 5);
+	CHECK(rt_memeq(buf, "hello", 5));
+	EXPECT_ERR(S4(SYS_tee, a[0], b[1], 10, SPLICE_F_NONBLOCK_), EAGAIN);
+	EXPECT_ERR(S4(SYS_tee, a[0], a[1], 10, 0), EINVAL);
+	OK(fd, conf_creat("f", "x"));
+	EXPECT_ERR(S4(SYS_tee, fd, b[1], 10, 0), EINVAL);
+	(void)S1(SYS_close, fd);
+	(void)S1(SYS_close, a[0]);
+	(void)S1(SYS_close, a[1]);
+	(void)S1(SYS_close, b[0]);
+	(void)S1(SYS_close, b[1]);
+	return CONF_PASS;
+}
+
+/*
+ * vmsplice(2): user buffers into a pipe's write end, or out of its read
+ * end; a file that is not a pipe is EBADF.
+ */
+int copy_vmsplice(void)
+{
+	char in[3] = "abc";
+	char out[3];
+	struct iovec iv = { in, sizeof(in) };
+	struct iovec ov = { out, sizeof(out) };
+	int p[2];
+	long fd;
+
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT(S4(SYS_vmsplice, p[1], &iv, 1, 0), 3);
+	EXPECT(S3(SYS_read, p[0], out, sizeof(out)), 3);
+	CHECK(rt_memeq(out, "abc", 3));
+	EXPECT(S3(SYS_write, p[1], "xyz", 3), 3);
+	EXPECT(S4(SYS_vmsplice, p[0], &ov, 1, 0), 3);
+	CHECK(rt_memeq(out, "xyz", 3));
+	OK(fd, conf_creat("f", "x"));
+	EXPECT_ERR(S4(SYS_vmsplice, fd, &iv, 1, 0), EBADF);
+	(void)S1(SYS_close, fd);
+	(void)S1(SYS_close, p[0]);
+	(void)S1(SYS_close, p[1]);
+	return CONF_PASS;
+}
+

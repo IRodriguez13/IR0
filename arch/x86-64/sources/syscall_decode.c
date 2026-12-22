@@ -130,6 +130,9 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_pwritev2: return IR0_SYSCALL_PWRITEV2;
 	case __NR_sendfile: return IR0_SYSCALL_SENDFILE;
 	case __NR_copy_file_range: return IR0_SYSCALL_COPY_FILE_RANGE;
+	case __NR_splice: return IR0_SYSCALL_SPLICE;
+	case __NR_tee: return IR0_SYSCALL_TEE;
+	case __NR_vmsplice: return IR0_SYSCALL_VMSPLICE;
 	case __NR_prlimit64: return IR0_SYSCALL_PRLIMIT64;
 	case __NR_pselect6: return IR0_SYSCALL_PSELECT6;
 	case __NR_pwrite64: return IR0_SYSCALL_PWRITE64;

@@ -504,6 +504,7 @@ KERNEL_OBJS = \
     mm/shmem/memfd.o \
     mm/page_tree.o \
     fs/eventfd.o \
+    fs/splice.o \
     fs/timerfd.o \
     fs/signalfd.o \
     fs/notify.o \
