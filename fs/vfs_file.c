@@ -20,6 +20,7 @@
 #include <ir0/cred.h>
 #include <ir0/dcache.h>
 #include <ir0/filemap.h>
+#include <ir0/fsnotify.h>
 #include <ir0/klog.h>
 #include <ir0/overflow.h>
 #include <ir0/inode.h>
@@ -168,6 +169,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     f->inode = inode;
     if ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
         (void)vfs_file_claim(f, 1); /* nobody runs a new file */
+    fsnotify_change(f->path, f->inode, IN_OPEN);
     *out = f;
     return 0;
 }
@@ -426,6 +428,8 @@ int vfs_read(struct vfs_file *f, char *buf, size_t count)
     if (ir0_off_add_size_overflow(f->pos, done, &new_pos))
         return -EOVERFLOW;
     f->pos = new_pos;
+    if (done)
+        fsnotify_change(f->path, f->inode, IN_ACCESS);
     return (int)done;
 }
 
@@ -460,6 +464,8 @@ int vfs_write(struct vfs_file *f, const char *buf, size_t count)
     if (ir0_off_add_size_overflow(f->pos, done, &new_pos))
         return -EOVERFLOW;
     f->pos = new_pos;
+    if (done)
+        fsnotify_change(f->path, f->inode, IN_MODIFY);
     return (int)done;
 }
 
@@ -481,6 +487,8 @@ int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset)
 
     if (ret != 0)
         return ret;
+    if (done)
+        fsnotify_change(f->path, f->inode, IN_ACCESS);
     return (int)done;
 }
 
@@ -516,6 +524,8 @@ int vfs_pwrite(struct vfs_file *f, const char *buf, size_t count, off_t offset)
 
     if (ret != 0)
         return ret;
+    if (done)
+        fsnotify_change(f->path, f->inode, IN_MODIFY);
     return (int)done;
 }
 
@@ -523,6 +533,11 @@ int vfs_close(struct vfs_file *f)
 {
 	if (!f)
 		return -EBADF;
+	if (f->inode)
+		fsnotify_change(f->path, f->inode,
+				(f->flags & IR0_O_ACCMODE) == IR0_O_RDONLY ?
+					IN_CLOSE_NOWRITE :
+					IN_CLOSE_WRITE);
 	locks_remove_file(f);
 	vfs_allow_write(f);
 	iput(f->inode);

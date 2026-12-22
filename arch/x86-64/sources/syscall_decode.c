@@ -189,6 +189,10 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_timerfd_create: return IR0_SYSCALL_TIMERFD_CREATE;
 	case __NR_signalfd: return IR0_SYSCALL_SIGNALFD;
 	case __NR_signalfd4: return IR0_SYSCALL_SIGNALFD4;
+	case __NR_inotify_init: return IR0_SYSCALL_INOTIFY_INIT;
+	case __NR_inotify_init1: return IR0_SYSCALL_INOTIFY_INIT1;
+	case __NR_inotify_add_watch: return IR0_SYSCALL_INOTIFY_ADD_WATCH;
+	case __NR_inotify_rm_watch: return IR0_SYSCALL_INOTIFY_RM_WATCH;
 	case __NR_timer_create: return IR0_SYSCALL_TIMER_CREATE;
 	case __NR_timer_settime: return IR0_SYSCALL_TIMER_SETTIME;
 	case __NR_timer_gettime: return IR0_SYSCALL_TIMER_GETTIME;

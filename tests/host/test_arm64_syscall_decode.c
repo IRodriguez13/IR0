@@ -146,6 +146,7 @@ void test_arm64_syscall_decode_contract(void)
 	ASSERT(syscall_decode_number(111) == IR0_SYSCALL_TIMER_DELETE);
 	ASSERT(syscall_decode_number(216) == IR0_SYSCALL_MREMAP);
 	ASSERT(syscall_decode_number(74) == IR0_SYSCALL_SIGNALFD4);
-	ASSERT(decoded == 256);
+	ASSERT(syscall_decode_number(26) == IR0_SYSCALL_INOTIFY_INIT1);
+	ASSERT(decoded == 259);
 	TEST_END();
 }

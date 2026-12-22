@@ -43,6 +43,7 @@ enum file_type
 	FILE_EVENTFD,
 	FILE_TIMERFD,
 	FILE_SIGNALFD,
+	FILE_INOTIFY,
 };
 
 /*

@@ -19,6 +19,7 @@
 #include <ir0/cpu.h>
 #include <ir0/dcache.h>
 #include <ir0/filemap.h>
+#include <ir0/fsnotify.h>
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
@@ -143,6 +144,8 @@ int vfs_ops_create(struct vfs_ops *ops, const char *path, mode_t mode)
 		vfs_dcache_invalidate(path);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_create(path);
 	return ret;
 }
 
@@ -163,6 +166,8 @@ int vfs_ops_mkdir(struct vfs_ops *ops, const char *path, mode_t mode)
 		vfs_dcache_invalidate(path);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_create(path);
 	return ret;
 }
 
@@ -171,11 +176,13 @@ int vfs_ops_unlink(struct vfs_ops *ops, const char *path)
 	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
 	if (!backend)
 		return -ENOMEM;
+	struct fsnotify_obj obj;
 	int ret;
 
 	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
+	fsnotify_prepare(path, &obj);
 	vfs_fs_op_acquire();
 	ret = ops->unlink(backend);
 	if (ret == 0)
@@ -183,6 +190,8 @@ int vfs_ops_unlink(struct vfs_ops *ops, const char *path)
 		vfs_dcache_invalidate(path);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_remove(path, &obj);
 	return ret;
 }
 
@@ -191,11 +200,13 @@ int vfs_ops_rmdir(struct vfs_ops *ops, const char *path)
 	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
 	if (!backend)
 		return -ENOMEM;
+	struct fsnotify_obj obj;
 	int ret;
 
 	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
+	fsnotify_prepare(path, &obj);
 	vfs_fs_op_acquire();
 	ret = ops->rmdir(backend);
 	if (ret == 0)
@@ -203,6 +214,8 @@ int vfs_ops_rmdir(struct vfs_ops *ops, const char *path)
 		vfs_dcache_invalidate(path);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_remove(path, &obj);
 	return ret;
 }
 
@@ -263,6 +276,11 @@ int vfs_ops_link(struct vfs_ops *ops, const char *oldpath,
 		vfs_dcache_invalidate(newpath);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+	{
+		fsnotify_change(oldpath, NULL, IN_ATTRIB);
+		fsnotify_create(newpath);
+	}
 	return ret;
 }
 
@@ -284,6 +302,8 @@ int vfs_ops_mknod(struct vfs_ops *ops, const char *path, mode_t mode,
 		vfs_dcache_invalidate(path);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_create(path);
 	return ret;
 }
 
@@ -305,6 +325,8 @@ int vfs_ops_symlink(struct vfs_ops *ops, const char *target,
 		vfs_dcache_invalidate(linkpath);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_create(linkpath);
 	return ret;
 }
 
@@ -334,6 +356,8 @@ int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
 	char *new_backend __free(kfree) = kmalloc(VFS_PATH_MAX);
 	if (!new_backend)
 		return -ENOMEM;
+	struct fsnotify_obj obj;
+	struct fsnotify_obj old;
 	int ret;
 
 	ret = vfs_backend_path(ops, oldpath, old_backend, VFS_PATH_MAX);
@@ -342,6 +366,8 @@ int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
 	ret = vfs_backend_path(ops, newpath, new_backend, VFS_PATH_MAX);
 	if (ret != 0)
 		return ret;
+	fsnotify_prepare(oldpath, &obj);
+	fsnotify_prepare(newpath, &old);
 	vfs_fs_op_acquire();
 	ret = ops->rename(old_backend, new_backend);
 	if (ret == 0)
@@ -350,6 +376,8 @@ int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
 		vfs_dcache_invalidate(newpath);
 	}
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_move(oldpath, newpath, &obj, &old);
 	return ret;
 }
 
@@ -377,6 +405,8 @@ int vfs_ops_chown(struct vfs_ops *ops, const char *path, uid_t owner,
 	vfs_fs_op_acquire();
 	ret = ops->chown(backend, owner, group);
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_change(path, NULL, IN_ATTRIB);
 	return ret;
 }
 
@@ -393,6 +423,8 @@ int vfs_ops_chmod(struct vfs_ops *ops, const char *path, mode_t mode)
 	vfs_fs_op_acquire();
 	ret = ops->chmod(backend, mode);
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_change(path, NULL, IN_ATTRIB);
 	return ret;
 }
 
@@ -414,6 +446,8 @@ int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
 	if (ret == 0)
 		filemap_sync_truncate(*cached, length);
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_change(path, *cached, IN_MODIFY);
 	return ret;
 }
 
@@ -431,6 +465,8 @@ int vfs_ops_utimens(struct vfs_ops *ops, const char *path,
 	vfs_fs_op_acquire();
 	ret = ops->utimens(backend, times);
 	vfs_fs_op_release();
+	if (ret == 0)
+		fsnotify_change(path, NULL, IN_ATTRIB);
 	return ret;
 }
 

@@ -287,6 +287,10 @@ fs/minix/minix_inode.c	cached_root_inode	63
 fs/minix/minix_inode.c	cached_result_inode	64
 fs/minix/minix_inode.c	root_inode_cached	65
 fs/minix/minix_inode.c	minix_last_resolved_ino	66
+fs/notify.c	inotify_lock	71
+fs/notify.c	inotify_watches	72
+fs/notify.c	inotify_nr_watches	74
+fs/notify.c	inotify_cookie	75
 fs/pipe.c	pipe_lock	23
 fs/pipe.c	pipe_stats_created	25
 fs/pipe.c	pipe_stats_destroyed	26
@@ -322,7 +326,7 @@ fs/tmpfs/tmpfs.c	tmpfs_dirs	137
 fs/tmpfs/tmpfs.c	tmpfs_fs_ops	586
 fs/tmpfs/tmpfs.c	tmpfs_fs_type	608
 fs/tmpfs/tmpfs.c	devtmpfs_fs_type	625
-fs/vfs.c	vfs_fs_op_depth	36
+fs/vfs.c	vfs_fs_op_depth	37
 fs/vfs_mount.c	fs_types	35
 fs/vfs_mount.c	mounts	36
 ipc/sysv_shm.c	shm_segments	66
@@ -333,7 +337,7 @@ kernel/boot/boot_log_hostshare.c	g_boot_log_dump	31
 kernel/boot/boot_params.c	g_boot_params	13
 kernel/boot/cmdline.c	g_tty_smoke_cmdline	18
 kernel/boot/cmdline.c	g_ip_dhcp_cmdline	19
-kernel/entry/syscall_dispatch.c	native_syscall_handlers	294
+kernel/entry/syscall_dispatch.c	native_syscall_handlers	299
 kernel/futex/futex.c	futex_lock	67
 kernel/futex/futex.c	futex_queues	68
 kernel/futex/futex.c	ir0_futex_before_sleep	71

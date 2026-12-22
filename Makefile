@@ -506,6 +506,7 @@ KERNEL_OBJS = \
     fs/eventfd.o \
     fs/timerfd.o \
     fs/signalfd.o \
+    fs/notify.o \
     drivers/input/evdev.o \
     drivers/input/uinput.o \
     drivers/input/mousedev.o \

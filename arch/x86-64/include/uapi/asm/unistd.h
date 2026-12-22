@@ -184,7 +184,11 @@
 #define __NR_get_robust_list 274
 #define __NR_utimensat       280
 #define __NR_epoll_pwait     281
+#define __NR_inotify_init    253
+#define __NR_inotify_add_watch 254
+#define __NR_inotify_rm_watch 255
 #define __NR_signalfd        282
+#define __NR_inotify_init1   294
 #define __NR_timerfd_create  283
 #define __NR_signalfd4       289
 #define __NR_timerfd_settime 286
