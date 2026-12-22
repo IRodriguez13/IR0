@@ -376,6 +376,7 @@ void signal_zap_other_threads(process_t *p);
 void exit_if_killed(void);
 /* SIGKILL pending on @t alone, awake to notice it. */
 void signal_kill_thread(process_t *t);
+void ptrace_signal_wake_up(process_t *t);
 /* exit_group(2): the current task's group ends with @code (Linux). */
 void do_group_exit(int code) __attribute__((noreturn));
 

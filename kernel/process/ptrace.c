@@ -27,7 +27,7 @@
 #define PTRACE_O_SUPPORTED                                                  \
 	(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | \
 	 PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |                         \
-	 PTRACE_O_TRACEVFORKDONE | PTRACE_O_EXITKILL)
+	 PTRACE_O_TRACEVFORKDONE | PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL)
 
 /* AUDIT_ARCH_* of a 64-bit little-endian ISA: its ELF machine | these. */
 #define PTRACE_AUDIT_ARCH_64LE 0xC0000000U
@@ -139,13 +139,122 @@ static int ptrace_stop(process_t *p, int code, enum ptrace_stop_kind kind)
 		set_current_state(PROCESS_BLOCKED);
 		if (!ps->stopped || ptrace_fatal_pending(p))
 			break;
+		/*
+		 * Linux JOBCTL_TRAP_NOTIFY: a listening tracee whose group stop
+		 * ended leaves the stop to report it in a new one.
+		 */
+		if (ps->listening && !p->jobctl_stopped)
+		{
+			flags = process_registry_lock();
+			ps->listening = 0;
+			ps->trap_stop = 1;
+			process_registry_unlock(flags);
+			break;
+		}
 		schedule();
 	}
 	__set_current_state(PROCESS_RUNNING);
 	flags = process_registry_lock();
 	ps->stopped = 0;
+	ps->listening = 0;
 	process_registry_unlock(flags);
 	return 1;
+}
+
+/*
+ * The siginfo of a stop that is not a signal's (Linux ptrace_do_notify()):
+ * @sig and the stop's code, from @p.
+ */
+static void ptrace_notify_info(struct ptrace_state *ps, const process_t *p,
+			       int sig, int code)
+{
+	memset(&ps->siginfo, 0, sizeof(ps->siginfo));
+	ps->siginfo.si_signo = sig;
+	ps->siginfo.si_code = code;
+	ps->siginfo._sifields._kill.si_pid = (int32_t)p->task.pid;
+	ps->siginfo._sifields._kill.si_uid = (uint32_t)p->uid;
+	ps->has_siginfo = 1;
+}
+
+/*
+ * A stop of a seized tracee's job control (Linux do_jobctl_trap()): the
+ * group stop's signal, or SIGTRAP outside one, with PTRACE_EVENT_STOP.
+ * Returns 0 when @p did not stop.
+ */
+static int ptrace_event_stop(process_t *p, struct ptrace_state *ps, int sig)
+{
+	int code = sig | (PTRACE_EVENT_STOP << 8);
+	int stopped;
+
+	ptrace_notify_info(ps, p, sig, code);
+	stopped = ptrace_stop(p, code, PTRACE_STOP_EVENT);
+	ps->has_siginfo = 0;
+	return stopped;
+}
+
+void ptrace_jobctl_trap(process_t *p)
+{
+	struct ptrace_state *ps;
+
+	/* A trap left due by a change while listening asks for another. */
+	while ((ps = ptrace_of(p)) && ps->trap_stop)
+	{
+		ps->trap_stop = 0;
+		if (!ptrace_event_stop(p, ps, SIGTRAP))
+			break;
+	}
+	ptrace_release(p);
+}
+
+/*
+ * A traced task in its group's stop stops for its tracer instead (Linux
+ * do_signal_stop() -> do_jobctl_trap()): a seized one in a
+ * PTRACE_EVENT_STOP, a legacy one in a stop that reports @sig. The tracer
+ * resumes it, or keeps it with PTRACE_LISTEN until SIGCONT. Returns 0 when
+ * @p is not traced.
+ */
+int ptrace_group_stop(process_t *p, int sig)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+	int stopped;
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return 0;
+	}
+	if (ps->seized)
+		stopped = ptrace_event_stop(p, ps, sig);
+	else
+	{
+		ptrace_notify_info(ps, p, sig, SI_USER);
+		stopped = ptrace_stop(p, sig, PTRACE_STOP_SIGNAL);
+		ps->has_siginfo = 0;
+	}
+	ptrace_release(p);
+	return stopped;
+}
+
+/*
+ * PTRACE_O_TRACEEXIT (Linux ptrace_event(PTRACE_EVENT_EXIT) in do_exit()):
+ * the tracer sees the task before it lets anything go, with the status
+ * wait(2) will report in GETEVENTMSG.
+ */
+void ptrace_report_exit(process_t *p, int status)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return;
+	}
+	if (!(ps->options & PTRACE_O_TRACEEXIT))
+		return;
+	ps->message = (unsigned long)(unsigned int)status;
+	(void)ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_EXIT << 8),
+			  PTRACE_STOP_EVENT);
+	ptrace_release(p);
 }
 
 int ptrace_signal(process_t *p, int sig, siginfo_t *info)
@@ -535,7 +644,7 @@ static process_t *ptrace_get_tracee(process_t *self, pid_t pid, int any_state,
 
 	t = find_task_by_vpid(pid);
 	if (!t || !ptrace_traced_by(t, self->tgid) ||
-	    (!any_state && !t->ptrace->stopped))
+	    (!any_state && (!t->ptrace->stopped || t->ptrace->listening)))
 	{
 		process_registry_unlock(flags);
 		*err = -ESRCH;
@@ -715,6 +824,52 @@ static int64_t ptrace_poke(process_t *t, uint64_t addr, uint64_t data)
 		       0 : -EIO;
 }
 
+/*
+ * PTRACE_INTERRUPT (Linux): a seized tracee stops in a PTRACE_EVENT_STOP
+ * at its next chance. One stopped already takes it once resumed, unless it
+ * is listening: then it reports now.
+ */
+static int64_t ptrace_interrupt(process_t *t)
+{
+	struct ptrace_state *ps = t->ptrace;
+	uint64_t flags;
+
+	if (!ps->seized)
+		return -EIO;
+	flags = process_registry_lock();
+	ps->trap_stop = 1;
+	if (ps->listening)
+	{
+		ps->listening = 0;
+		ps->stopped = 0;
+	}
+	if (!ps->stopped)
+		ptrace_signal_wake_up(t);
+	process_registry_unlock(flags);
+	return 0;
+}
+
+/*
+ * PTRACE_LISTEN (Linux): a seized tracee in a PTRACE_EVENT_STOP stays
+ * stopped, and a wait reports it again when its group stop ends.
+ */
+static int64_t ptrace_listen(process_t *t)
+{
+	struct ptrace_state *ps = t->ptrace;
+	uint64_t flags;
+
+	if (!ps->seized || ps->stop_kind != PTRACE_STOP_EVENT ||
+	    (ps->exit_code >> 8) != PTRACE_EVENT_STOP)
+		return -EIO;
+	flags = process_registry_lock();
+	ps->listening = 1;
+	/* The group stop is over already: report that now. */
+	if (!t->jobctl_stopped)
+		wake_up_process(t);
+	process_registry_unlock(flags);
+	return 0;
+}
+
 static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
 			      uint64_t data)
 {
@@ -734,6 +889,8 @@ static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
 	case PTRACE_SYSCALL:
 	case PTRACE_DETACH:
 		return ptrace_resume(t, request, data);
+	case PTRACE_LISTEN:
+		return ptrace_listen(t);
 	case PTRACE_SETOPTIONS:
 		if (data & ~(uint64_t)PTRACE_O_SUPPORTED)
 			return -EINVAL;
@@ -768,9 +925,14 @@ int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data)
 	if (request == PTRACE_ATTACH || request == PTRACE_SEIZE)
 		return ptrace_attach(self, pid, request == PTRACE_SEIZE, addr,
 				     data);
-	t = ptrace_get_tracee(self, pid, request == PTRACE_KILL, &err);
+	t = ptrace_get_tracee(self, pid,
+			      request == PTRACE_KILL ||
+				      request == PTRACE_INTERRUPT,
+			      &err);
 	if (!t)
 		return err;
+	if (request == PTRACE_INTERRUPT)
+		return ptrace_interrupt(t);
 	if (request == PTRACE_KILL)
 		return send_sig_info(SIGKILL, NULL, t, 1) < 0 ? -ESRCH : 0;
 	return ptrace_request(t, request, addr, data);

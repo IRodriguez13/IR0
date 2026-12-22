@@ -32,6 +32,8 @@
 #define PT_GETSIGINFO 0x4202
 #define PT_GETREGSET 0x4204
 #define PT_SEIZE 0x4206
+#define PT_INTERRUPT 0x4207
+#define PT_LISTEN 0x4208
 #define PT_GET_SYSCALL_INFO 0x420e
 #define PT_O_TRACESYSGOOD 0x01
 #define PT_O_TRACEFORK 0x02
@@ -39,6 +41,7 @@
 #define PT_O_TRACECLONE 0x08
 #define PT_O_TRACEEXEC 0x10
 #define PT_O_TRACEVFORKDONE 0x20
+#define PT_O_TRACEEXIT 0x40
 /* No PTRACE_O_* has this bit. */
 #define PT_O_INVALID 0x1000000
 #define PT_EVENT_FORK 1
@@ -46,6 +49,7 @@
 #define PT_EVENT_CLONE 3
 #define PT_EVENT_EXEC 4
 #define PT_EVENT_VFORK_DONE 5
+#define PT_EVENT_EXIT 6
 #define PT_EVENT_STOP 128
 /* <linux/sched.h> and <linux/wait.h>. */
 #define PT_CLONE_VM 0x100
@@ -214,6 +218,15 @@ static void exec_exit_five(void)
 
 	(void)S3(SYS_execve, conf_self, argv, 0);
 	rt_exit(121);
+}
+
+/* Exit 7 once the parent writes to g_go: until then asleep in read(2). */
+static void read_go_exit_seven(void)
+{
+	char c;
+
+	(void)S3(SYS_read, g_go[0], &c, 1);
+	rt_exit(7);
 }
 
 static void sleep_forever(void)
@@ -598,5 +611,120 @@ int ptrace_poke_text(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(RT_EXITED(status));
 	EXPECT(RT_EXITCODE(status), POKE_WORD);
+	return CONF_PASS;
+}
+
+/* The first words of a siginfo_t (64-bit): signal, code, sender. */
+struct pt_siginfo
+{
+	int signo;
+	int err;
+	int code;
+	int pad;
+	int pid;
+	unsigned int uid;
+	char rest[104];
+};
+
+/*
+ * PTRACE_INTERRUPT stops a seized tracee, even one asleep in read(2), in a
+ * PTRACE_EVENT_STOP with SIGTRAP; the read goes on once it is resumed. One
+ * sent to a stopped tracee is due at its next chance.
+ * PTRACE_O_TRACEEXIT stops it again on its way out, the event message
+ * being the status wait(2) reports next.
+ */
+int ptrace_interrupt_and_exit(void)
+{
+	struct pt_siginfo si;
+	unsigned long msg = 0;
+	int status = 0;
+	long pid;
+
+	EXPECT(S2(SYS_pipe2, g_go, 0), 0);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+		read_go_exit_seven();
+	EXPECT(pt(PT_SEIZE, pid, 0, PT_O_TRACEEXIT), 0);
+	rt_sleep_ms(20);
+	EXPECT(pt(PT_INTERRUPT, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(PT_STOPPED(status));
+	EXPECT(PT_EVENT(status), SIGTRAP | (PT_EVENT_STOP << 8));
+	EXPECT(pt(PT_GETSIGINFO, pid, 0, (long)&si), 0);
+	EXPECT(si.signo, SIGTRAP);
+	EXPECT(si.code, SIGTRAP | (PT_EVENT_STOP << 8));
+	/* Stopped already: another interrupt stops it again once resumed. */
+	EXPECT(pt(PT_INTERRUPT, pid, 0, 0), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(PT_STOPPED(status));
+	EXPECT(PT_EVENT(status), SIGTRAP | (PT_EVENT_STOP << 8));
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	rt_sleep_ms(20);
+	EXPECT(rt_wait(pid, &status, WNOHANG), 0);
+	EXPECT(S3(SYS_write, g_go[1], "g", 1), 1);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(PT_STOPPED(status));
+	EXPECT(PT_EVENT(status), SIGTRAP | (PT_EVENT_EXIT << 8));
+	EXPECT(pt(PT_GETEVENTMSG, pid, 0, (long)&msg), 0);
+	EXPECT((long)msg, 7 << 8);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 7);
+	(void)S1(SYS_close, g_go[0]);
+	(void)S1(SYS_close, g_go[1]);
+	return CONF_PASS;
+}
+
+/*
+ * A seized tracee in its group stop reports a PTRACE_EVENT_STOP with the
+ * stop signal; PTRACE_LISTEN keeps it stopped, out of other requests' and
+ * wait's reach, until SIGCONT, which it reports in a new event stop before
+ * the SIGCONT itself. PTRACE_INTERRUPT is for seized tracees only, and
+ * PTRACE_LISTEN for event stops only.
+ */
+int ptrace_listen_group_stop(void)
+{
+	int status = 0;
+	long word = 0;
+	long pid = rt_fork();
+
+	CHECK(pid >= 0);
+	if (pid == 0)
+		sleep_forever();
+	EXPECT(pt(PT_SEIZE, pid, 0, 0), 0);
+	EXPECT(S2(SYS_kill, pid, SIGSTOP), 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(PT_EVENT(status), SIGSTOP);
+	EXPECT_ERR(pt(PT_LISTEN, pid, 0, 0), EIO);
+	EXPECT(pt(PT_CONT, pid, 0, SIGSTOP), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(PT_STOPPED(status));
+	EXPECT(PT_EVENT(status), SIGSTOP | (PT_EVENT_STOP << 8));
+	EXPECT(pt(PT_LISTEN, pid, 0, 0), 0);
+	EXPECT_ERR(pt(PT_PEEKDATA, pid, (long)&word, 0), ESRCH);
+	rt_sleep_ms(20);
+	EXPECT(rt_wait(pid, &status, WNOHANG), 0);
+	EXPECT(S2(SYS_kill, pid, SIGCONT), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(PT_STOPPED(status));
+	EXPECT(PT_EVENT(status), SIGTRAP | (PT_EVENT_STOP << 8));
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(next_stop(pid, &status), SIGCONT);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_SIGNALED(status));
+
+	/* A legacy tracee: no interrupt. */
+	pid = traced_child(sleep_forever);
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT_ERR(pt(PT_INTERRUPT, pid, 0, 0), EIO);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(run_to_exit(pid, &status), 0);
+	CHECK(RT_SIGNALED(status));
 	return CONF_PASS;
 }

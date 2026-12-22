@@ -648,7 +648,8 @@ int signal_dequeue_set(process_t *p, uint64_t set, siginfo_t *info)
  * signal_pending - @p has a signal that must end an interruptible sleep
  * (Linux signal_pending()): pending and not blocked, or SIGKILL. Ignored
  * signals do not count, nor do those whose default action is to ignore
- * them (SIGCHLD, SIGWINCH, SIGCONT, SIGURG) while they have no handler.
+ * them (SIGCHLD, SIGWINCH, SIGCONT, SIGURG) while they have no handler,
+ * unless the task is traced.
  */
 int signal_pending(process_t *p)
 {
@@ -658,12 +659,16 @@ int signal_pending(process_t *p)
 
 	if (!p)
 		return 0;
-	if (p->jobctl_stop_pending || (pending & SIGNAL_MASK(SIGKILL)))
+	if (p->jobctl_stop_pending || (pending & SIGNAL_MASK(SIGKILL)) ||
+	    (p->ptrace && p->ptrace->trap_stop))
 		return 1;
 	if (pending == 0)
 		return 0;
 
 	deliverable = pending & ~p->signal_mask;
+	/* Linux sig_ignored(): a tracer sees even the signals ignored. */
+	if (deliverable && p->ptrace && p->ptrace->tracer)
+		return 1;
 	for (sig = 1; sig <= _NSIG && deliverable; sig++)
 	{
 		void (*handler)(int) = p->sighand->action[sig].handler;
@@ -690,6 +695,9 @@ static int sig_ignored(const process_t *t, int sig)
 		return 0;
 	if ((t->signal_mask | t->real_blocked) & SIGNAL_MASK(sig))
 		return 0;
+	/* Linux: a tracer may want to know of an ignored signal too. */
+	if (t->ptrace && t->ptrace->tracer)
+		return 0;
 	return handler == SIG_IGN ||
 	       (handler == SIG_DFL && signal_default_ignored(sig));
 }
@@ -714,6 +722,13 @@ static void signal_wake(process_t *t, int sig)
 		return;
 	}
 	kick_process(t);
+}
+
+/* Linux ptrace_signal_wake_up(): @t, asleep or running, sees its trap. */
+void ptrace_signal_wake_up(process_t *t)
+{
+	if (!wake_up_process(t))
+		kick_process(t);
 }
 
 void signal_kill_thread(process_t *t)
@@ -1254,7 +1269,12 @@ static void signal_group_stop(process_t *p, int sig)
 static void do_signal_stop(process_t *p)
 {
 	uint64_t flags = process_registry_lock();
+	process_t *leader = find_task_by_vpid(p->tgid);
+	int sig = 0;
 
+	if (leader)
+		sig = leader->jobctl_group_stop ? leader->jobctl_group_stop :
+						 leader->jobctl_stop_sig;
 	if (p->jobctl_stop_pending)
 	{
 		p->jobctl_stop_pending = 0;
@@ -1262,6 +1282,16 @@ static void do_signal_stop(process_t *p)
 		signal_group_stop_check(p);
 	}
 	process_registry_unlock(flags);
+
+	/*
+	 * A traced task stops for its tracer instead, which resumes it even
+	 * while the group stays stopped (Linux do_signal_stop()).
+	 */
+	if (p->ptrace && sig && ptrace_group_stop(p, sig))
+	{
+		p->jobctl_stopped = 0;
+		return;
+	}
 
 	for (;;)
 	{
@@ -1387,12 +1417,23 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 	int sig;
 
 	exit_if_killed();
+	if (p->ptrace)
+		ptrace_jobctl_trap(p);
 	ptrace_pass_signals(p, &passed);
 
 	if (signal_pending_set(p) & SIGNAL_MASK(SIGSTOP))
 		signal_group_stop(p, SIGSTOP);
 	if (p->jobctl_stop_pending)
+	{
 		do_signal_stop(p);
+		/*
+		 * Linux "goto relock": a tracee starts over, its tracer sees the
+		 * trap and the signals that came meanwhile before anything is
+		 * taken or dropped. do_signal() calls again while any is pending.
+		 */
+		if (p->ptrace)
+			return 0;
+	}
 
 	for (i = 0; i < sizeof(signal_default_terminate) /
 			    sizeof(signal_default_terminate[0]); i++)

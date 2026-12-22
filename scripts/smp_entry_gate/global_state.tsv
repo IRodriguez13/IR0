@@ -575,8 +575,10 @@ net/sock_tcp.c	tcp_socks	81
 net/sock_udp.c	udp_sock_lock	57
 net/sock_udp.c	udp_socks	58
 net/sock_udp.c	udp_next_ephemeral	59
-net/sock_unix.c	unix_sockets	125
-net/sock_unix.c	unix_autobind_next	126
+net/sock_unix.c	unix_sockets	152
+net/sock_unix.c	unix_autobind_next	153
+net/sock_unix.c	unix_tot_inflight	154
+net/sock_unix.c	unix_gc_running	155
 net/tcp.c	tcp_proto	26
 net/tcp.c	tcp_lock	28
 net/tcp.c	tcp_wire_pending	29

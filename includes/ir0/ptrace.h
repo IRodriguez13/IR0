@@ -47,6 +47,8 @@ struct ptrace_state
 	int has_siginfo;
 	int clone_event;	/* PTRACE_EVENT_* that created it, to report */
 	int new_task;		/* the stop before its first user instruction */
+	int trap_stop;		/* PTRACE_INTERRUPT: a PTRACE_EVENT_STOP is due */
+	int listening;		/* PTRACE_LISTEN: stopped, until a change */
 };
 
 int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data);
@@ -84,6 +86,9 @@ void ptrace_report_new_task(process_t *p);
 void ptrace_report_clone(process_t *p, pid_t child);
 /* PTRACE_EVENT_VFORK_DONE: the vfork @child released the memory. */
 void ptrace_report_vfork_done(process_t *p, pid_t child);
+void ptrace_report_exit(process_t *p, int status);
+void ptrace_jobctl_trap(process_t *p);
+int ptrace_group_stop(process_t *p, int sig);
 
 /* /proc: the tgid tracing @p (0: none), and whether @p is in a ptrace stop. */
 pid_t ptrace_tracer(const process_t *p);
