@@ -59,6 +59,7 @@ struct guest_sigaction
 static __thread struct stub_data *stub;
 static __thread pid_t stub_pid;
 static __thread volatile int stub_running;
+static __thread volatile int stub_kicked; /* SIGALRM sent in this run */
 
 static const int guest_signals[] = {
 	SIGSYS, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGALRM,
@@ -242,6 +243,7 @@ void host_guest_run(struct host_guest_regs *regs, struct host_guest_stop *stop,
 		stub_start();
 	memcpy(&stub->regs, regs, sizeof(*regs));
 	/* The timer sees the guest run from here (host_guest_interrupt()). */
+	stub_kicked = 0;
 	__atomic_store_n(&stub_running, 1, __ATOMIC_SEQ_CST);
 	if (*pending)
 	{
@@ -263,8 +265,12 @@ void host_guest_interrupt(void)
 {
 	int saved = errno;
 
-	if (__atomic_load_n(&stub_running, __ATOMIC_SEQ_CST))
+	/* Once a run: handlers that nest on this one need not ask again. */
+	if (__atomic_load_n(&stub_running, __ATOMIC_SEQ_CST) && !stub_kicked)
+	{
+		stub_kicked = 1;
 		kill(stub_pid, SIGALRM);
+	}
 	errno = saved;
 }
 

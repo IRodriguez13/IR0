@@ -136,8 +136,13 @@ static void ipi_send(unsigned int cpu, int bits)
 	struct hosted_cpu *c = &hcpu[cpu];
 
 	__atomic_fetch_or(&c->ipi, bits, __ATOMIC_ACQ_REL);
-	__atomic_store_n(&c->any, 1, __ATOMIC_RELEASE);
-	host_cpu_kick(cpu);
+	/*
+	 * Only the sender that finds nothing pending signals the thread: it
+	 * clears @any before it takes the bits, so later bits find it clear.
+	 * A signal for each IPI nests handlers faster than they return.
+	 */
+	if (!__atomic_exchange_n(&c->any, 1, __ATOMIC_ACQ_REL))
+		host_cpu_kick(cpu);
 }
 
 void send_reschedule_ipi(unsigned int cpu)
