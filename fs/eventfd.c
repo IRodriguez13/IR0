@@ -155,7 +155,7 @@ static void eventfd_release(struct file *f)
 
 static const struct file_operations eventfd_fops = {
 	.type = FILE_EVENTFD,
-	.name = "eventfd",
+	.name = "[eventfd]",
 	.read = eventfd_read,
 	.write = eventfd_write,
 	.poll = eventfd_poll,

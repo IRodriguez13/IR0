@@ -102,6 +102,9 @@ struct socket
 	int protocol;
 	int reuseaddr;
 	int passcred;         /* SO_PASSCRED: receives bring SCM_CREDENTIALS */
+	ino_t ino;            /* its inode number in Linux sockfs */
+	uint32_t uid;         /* its creator's euid and egid (Linux fsuid) */
+	uint32_t gid;
 	uint64_t rcvtimeo_ms; /* 0: no limit */
 	uint64_t sndtimeo_ms;
 };

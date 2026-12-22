@@ -129,6 +129,11 @@ struct task_usage
 	uint64_t nivcsw; /* and while still runnable */
 	uint64_t min_flt; /* page faults that did not wait for a disk */
 	uint64_t maj_flt; /* and that did */
+	/* Linux task_io_accounting: bytes and calls of read and write. */
+	uint64_t rchar;
+	uint64_t wchar;
+	uint64_t syscr;
+	uint64_t syscw;
 };
 
 /* Process execution mode */
@@ -791,6 +796,11 @@ int process_wait(pid_t pid, int *status, int options, struct task_usage *usage);
 
 struct rusage;
 void task_usage_add(struct task_usage *sum, const struct task_usage *more);
+/*
+ * A read (@write 0) or write call of the current task that returned @ret,
+ * which it returns (Linux add_rchar() and inc_syscr() in vfs_read()).
+ */
+int64_t task_io_account(int64_t ret, int write);
 void task_usage_to_rusage(const struct task_usage *usage, struct rusage *ru);
 
 /*

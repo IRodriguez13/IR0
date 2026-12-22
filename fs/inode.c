@@ -8,6 +8,7 @@
  *              fs/inode.c iget_locked/iput/evict).
  */
 
+#include <ir0/atomic.h>
 #include <ir0/errno.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
@@ -466,3 +467,10 @@ const struct vfs_inode_ops simple_name_iops = {
 	.stat = name_stat,
 	.release = name_release,
 };
+
+static atomic64_t last_ino = ATOMIC_INIT(ANON_INODE_INO);
+
+ino_t get_next_ino(void)
+{
+	return (ino_t)atomic64_add_return(1, &last_ino);
+}

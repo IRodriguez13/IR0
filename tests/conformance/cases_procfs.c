@@ -21,6 +21,7 @@
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/sysinfo.h>
@@ -1194,5 +1195,143 @@ int procfs_ended_thread_usage(void)
 	CHECK(rusage_ms(&ru) >= 200 && rusage_ms(&ru) < 5000);
 	EXPECT(S2(SYS_getrusage, RUSAGE_CHILDREN, &ru), 0);
 	CHECK(rusage_ms(&ru) >= 200 && rusage_ms(&ru) < 5000);
+	return CONF_PASS;
+}
+
+/* readlink(2) of /proc/self/fd/@fd, terminated, into @out. */
+static long fd_link(long fd, char *out, size_t cap)
+{
+	char path[48];
+	long n;
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/self/fd/");
+	rt_catn(path, sizeof(path), fd);
+	n = S4(SYS_readlinkat, AT_FDCWD, path, out, cap - 1);
+	out[n > 0 ? n : 0] = '\0';
+	return n;
+}
+
+/* "@kind:[ino]" with the inode fstat(2) gives for @fd. */
+static int fd_link_is(long fd, const char *kind)
+{
+	struct stat st;
+	char want[64];
+	char got[64];
+
+	if (S2(SYS_fstat, fd, &st) != 0 || fd_link(fd, got, sizeof(got)) <= 0)
+		return 0;
+	want[0] = '\0';
+	rt_cat(want, sizeof(want), kind);
+	rt_cat(want, sizeof(want), ":[");
+	rt_catn(want, sizeof(want), (long)st.st_ino);
+	rt_cat(want, sizeof(want), "]");
+	return rt_streq(got, want);
+}
+
+/*
+ * Objects without a path: each pipe and each socket is an inode of its
+ * own, and their fd links read as Linux d_path() names them:
+ * "pipe:[ino]", "socket:[ino]", and "anon_inode:[eventfd]".
+ */
+int procfs_fd_link_names(void)
+{
+	struct stat a;
+	struct stat b;
+	char got[64];
+	int p[2];
+	int sv[2];
+	long efd;
+
+	ensure_proc();
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	OK(efd, S2(SYS_eventfd2, 0, 0));
+	/* One pipe is one inode; another pipe or socket is another. */
+	EXPECT(S2(SYS_fstat, p[0], &a), 0);
+	EXPECT(S2(SYS_fstat, p[1], &b), 0);
+	CHECK(S_ISFIFO(a.st_mode) && a.st_ino != 0 && a.st_ino == b.st_ino);
+	EXPECT(S2(SYS_fstat, sv[0], &b), 0);
+	CHECK(S_ISSOCK(b.st_mode) && b.st_ino != 0 && b.st_ino != a.st_ino);
+	EXPECT(S2(SYS_fstat, sv[1], &a), 0);
+	CHECK(S_ISSOCK(a.st_mode) && a.st_ino != b.st_ino);
+	CHECK(fd_link_is(p[0], "pipe"));
+	CHECK(fd_link_is(p[1], "pipe"));
+	CHECK(fd_link_is(sv[0], "socket"));
+	CHECK(fd_link(efd, got, sizeof(got)) > 0);
+	CHECK(rt_streq(got, "anon_inode:[eventfd]"));
+	/* An anonymous inode: 0600 and no file type. */
+	EXPECT(S2(SYS_fstat, efd, &a), 0);
+	EXPECT((long)a.st_mode, (long)(S_IRUSR | S_IWUSR));
+	(void)S1(SYS_close, p[0]);
+	(void)S1(SYS_close, p[1]);
+	(void)S1(SYS_close, sv[0]);
+	(void)S1(SYS_close, sv[1]);
+	(void)S1(SYS_close, efd);
+	return CONF_PASS;
+}
+
+/*
+ * status keeps the peaks: VmPeak does not fall when memory is given back
+ * (Linux hiwater_vm); VmHWM is never below VmRSS (Linux updates
+ * hiwater_rss lazily, so it may fall back to VmRSS after munmap).
+ */
+int procfs_status_peaks(void)
+{
+	const unsigned long len = 8UL << 20;
+	long rss;
+	long n;
+	char *m;
+	unsigned long i;
+
+	ensure_proc();
+	m = (char *)S6(SYS_mmap, 0, len, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK((long)m > 0);
+	for (i = 0; i < len; i += 4096)
+		m[i] = 1;
+	OK(n, slurp("/proc/self/status"));
+	rss = key_num(g_buf, "VmRSS:");
+	CHECK(key_num(g_buf, "VmPeak:") >= key_num(g_buf, "VmSize:"));
+	CHECK(key_num(g_buf, "VmHWM:") >= rss);
+	EXPECT(S2(SYS_munmap, m, len), 0);
+	OK(n, slurp("/proc/self/status"));
+	CHECK(key_num(g_buf, "VmHWM:") >= key_num(g_buf, "VmRSS:"));
+	CHECK(key_num(g_buf, "VmPeak:") >=
+	      key_num(g_buf, "VmSize:") + (long)(len >> 10));
+	return CONF_PASS;
+}
+
+/* /proc/self/io counts the bytes and calls of read and write. */
+int procfs_pid_io(void)
+{
+	char data[1000];
+	long rchar;
+	long wchar;
+	long syscw;
+	long n;
+	int p[2];
+
+	ensure_proc();
+	rt_fill(data, 'x', sizeof(data));
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	OK(n, slurp("/proc/self/io"));
+	rchar = key_num(g_buf, "rchar:");
+	wchar = key_num(g_buf, "wchar:");
+	syscw = key_num(g_buf, "syscw:");
+	CHECK(rchar >= 0 && wchar >= 0 && syscw >= 0);
+	CHECK(key_num(g_buf, "syscr:") >= 0);
+	CHECK(key_num(g_buf, "read_bytes:") >= 0);
+	CHECK(key_num(g_buf, "write_bytes:") >= 0);
+	CHECK(key_num(g_buf, "cancelled_write_bytes:") >= 0);
+	EXPECT(S3(SYS_write, p[1], data, sizeof(data)), (long)sizeof(data));
+	EXPECT(S3(SYS_read, p[0], data, sizeof(data)), (long)sizeof(data));
+	OK(n, slurp("/proc/self/io"));
+	CHECK(key_num(g_buf, "wchar:") >= wchar + (long)sizeof(data));
+	CHECK(key_num(g_buf, "syscw:") >= syscw + 1);
+	/* The read of the file itself counts too. */
+	CHECK(key_num(g_buf, "rchar:") >= rchar + (long)sizeof(data));
+	(void)S1(SYS_close, p[0]);
+	(void)S1(SYS_close, p[1]);
 	return CONF_PASS;
 }

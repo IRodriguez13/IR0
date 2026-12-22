@@ -56,7 +56,7 @@ typedef struct pipe
 	size_t read_pos;
 	size_t write_pos;
 	size_t count;
-	uint64_t pipe_id;
+	uint64_t pipe_id;	/* its inode number when it has no FIFO inode */
 	int fd_refs;
 	/* An open in progress pins the object until pipe_wait_leave(). */
 	int wait_refs;

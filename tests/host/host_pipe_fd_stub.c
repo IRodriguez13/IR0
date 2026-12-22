@@ -58,3 +58,11 @@ int ir0_cred_is_root(void)
 {
 	return 1;
 }
+
+/* fs/inode.c numbers pipes; the host test only needs distinct ones. */
+uint32_t get_next_ino(void)
+{
+	static uint32_t last = 1;
+
+	return ++last;
+}

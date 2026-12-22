@@ -153,6 +153,7 @@ int mm_unmap_range(process_t *p, uintptr_t start, uintptr_t end)
 {
 	struct mmap_region **link = process_mmap_list_p(p);
 	struct mmap_region *gone = NULL;
+	uint64_t total = 0;
 
 	if (vma_split_range(p, start, end) != 0)
 		return -ENOMEM;
@@ -160,6 +161,7 @@ int mm_unmap_range(process_t *p, uintptr_t start, uintptr_t end)
 	{
 		struct mmap_region *vma = *link;
 
+		total += (uint64_t)vma->length;
 		if ((uintptr_t)vma->addr < start || (uintptr_t)vma->addr >= end)
 		{
 			link = &vma->next;
@@ -169,6 +171,9 @@ int mm_unmap_range(process_t *p, uintptr_t start, uintptr_t end)
 		vma->next = gone;
 		gone = vma;
 	}
+	/* Linux update_hiwater_vm(): what was mapped before this goes. */
+	if (gone && p->mm && total > p->mm->hiwater_vm)
+		p->mm->hiwater_vm = total;
 	unmap_user_region_in_directory(process_pgd(p), start, end);
 	/* After the pages: the last mapping of a file writes them back. */
 	vma_free_list(gone);

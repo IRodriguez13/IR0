@@ -125,7 +125,7 @@ static void timerfd_release(struct file *f)
 
 static const struct file_operations timerfd_fops = {
 	.type = FILE_TIMERFD,
-	.name = "timerfd",
+	.name = "[timerfd]",
 	.read = timerfd_read,
 	.poll = timerfd_poll,
 	.llseek = noop_llseek,

@@ -44,6 +44,8 @@ typedef struct mm_struct
 	uint64_t stack_start;
 	uint64_t stack_size;
 	struct file *exe_file; /* the program; NULL before the first exec */
+	/* Bytes mapped before the largest unmap (Linux hiwater_vm). */
+	uint64_t hiwater_vm;
 	/* Its auxv, for core dumps. */
 	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];
 } mm_struct_t;

@@ -21,6 +21,7 @@
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
+#include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/fault.h>
 #include <ir0/poll.h>
@@ -139,8 +140,13 @@ static int sock_create(int family, int type, int protocol, struct socket **res)
 static struct file *sock_alloc_file(struct socket *sock, int type_flags)
 {
 	int flags = O_RDWR | ((type_flags & SOCK_NONBLOCK) ? O_NONBLOCK : 0);
-	struct file *f = file_alloc(&sock_fops, sock, flags, NULL);
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	struct file *f;
 
+	sock->ino = get_next_ino();
+	sock->uid = cred ? cred->euid : 0;
+	sock->gid = cred ? cred->egid : 0;
+	f = file_alloc(&sock_fops, sock, flags, NULL);
 	if (!f)
 		sock->ops->release(sock);
 	return f;
@@ -806,6 +812,27 @@ static void sock_file_release(struct file *f)
 	sock->ops->release(sock);
 }
 
+/* Linux sock_alloc(): an inode of sockfs, S_IFSOCK 0777, of its owner. */
+static int sock_file_getattr(struct file *f, stat_t *st)
+{
+	struct socket *sock = sock_of(f);
+
+	memset(st, 0, sizeof(*st));
+	st->st_mode = S_IFSOCK | 0777;
+	st->st_nlink = 1;
+	st->st_ino = sock->ino;
+	st->st_uid = sock->uid;
+	st->st_gid = sock->gid;
+	st->st_blksize = PAGE_SIZE_4KB;
+	return 0;
+}
+
+static int sock_file_dname(struct file *f, char *buf, size_t count)
+{
+	return snprintf(buf, count, "socket:[%llu]",
+			(unsigned long long)sock_of(f)->ino);
+}
+
 static const struct file_operations sock_fops = {
 	.type = FILE_SOCKET,
 	.name = "socket",
@@ -814,4 +841,6 @@ static const struct file_operations sock_fops = {
 	.poll = sock_file_poll,
 	.ioctl = sock_file_ioctl,
 	.release = sock_file_release,
+	.getattr = sock_file_getattr,
+	.dname = sock_file_dname,
 };

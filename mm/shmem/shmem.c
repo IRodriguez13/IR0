@@ -19,6 +19,7 @@
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
 #include <ir0/shmem.h>
+#include <ir0/stat.h>
 #include <ir0/uio.h>
 #include <ir0/vma.h>
 #include <string.h>
@@ -350,6 +351,17 @@ static void shmem_release(struct file *f)
 	kfree(m);
 }
 
+static int shmem_getattr(struct file *f, stat_t *st)
+{
+	memset(st, 0, sizeof(*st));
+	st->st_mode = S_IFREG | 0777;
+	st->st_size = (off_t)shmem_size(f);
+	st->st_blksize = PAGE_SIZE_4KB;
+	st->st_blocks = (blkcnt_t)(shmem_resident_pages(f) *
+				   (PAGE_SIZE_4KB / 512));
+	return 0;
+}
+
 static const struct file_operations shmem_fops = {
 	.type = FILE_SHMEM,
 	.name = "memfd",
@@ -361,6 +373,7 @@ static const struct file_operations shmem_fops = {
 	.llseek = shmem_llseek,
 	.mmap = shmem_mmap,
 	.release = shmem_release,
+	.getattr = shmem_getattr,
 };
 
 struct file *shmem_file_setup(const char *name, uint64_t size, int flags)

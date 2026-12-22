@@ -24,7 +24,6 @@ static ir0_spinlock_t pipe_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 static uint64_t pipe_stats_created;
 static uint64_t pipe_stats_destroyed;
-static uint64_t pipe_next_id = 1;
 
 unsigned int pipe_max_size = PIPE_MAX_SIZE;
 /* Linux: PIPE_DEF_BUFFERS * INR_OPEN_CUR, 1024 default-size pipes. */
@@ -260,6 +259,7 @@ pipe_t *pipe_create(void)
 	init_waitqueue_head(&pipe->rd_wait);
 	init_waitqueue_head(&pipe->wr_wait);
 	pipe->user = cred ? cred->uid : 0;
+	pipe->pipe_id = get_next_ino();
 	if (bufs * PIPE_SLOT_SIZE > pipe_max_size && unprivileged)
 		bufs = pipe_max_size / PIPE_SLOT_SIZE;
 
@@ -279,7 +279,6 @@ pipe_t *pipe_create(void)
 		return NULL;
 	}
 	pipe->nr_accounted = bufs;
-	pipe->pipe_id = pipe_next_id++;
 	pipe_stats_created++;
 	ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 

@@ -27,6 +27,7 @@ struct devfs_node;
 struct file;
 struct files_struct;
 struct iov_iter;
+struct stat;
 struct mmap_region;
 struct process;
 struct vfs_file;
@@ -52,6 +53,11 @@ enum file_type
  * ENOTTY, a missing llseek ESPIPE; a class without poll is always ready.
  * release() runs once, with the last reference, and may sleep. flush() runs
  * at every close of a descriptor: @files is the table that lost it.
+ *
+ * A class whose files have no path in a filesystem says what fstat(2)
+ * reports with getattr() and what /proc/<pid>/fd names with dname() (Linux
+ * pipefs, sockfs: "pipe:[ino]"). Without them such a file is one of
+ * Linux's anonymous inodes: mode 0600 and "anon_inode:<name>".
  */
 struct file_operations
 {
@@ -83,6 +89,8 @@ struct file_operations
 	int (*fsync)(struct file *f); /* missing: EINVAL */
 	void (*flush)(struct file *f, struct files_struct *files);
 	void (*release)(struct file *f);
+	int (*getattr)(struct file *f, struct stat *st);
+	int (*dname)(struct file *f, char *buf, size_t count);
 };
 
 /*

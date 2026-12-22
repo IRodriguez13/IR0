@@ -17,6 +17,9 @@
 #include <ir0/vfs_file.h>
 #include <stddef.h>
 
+/* The one inode of Linux anon_inodefs: eventfd, epoll, timerfd... */
+#define ANON_INODE_INO 1
+
 struct filemap;
 struct pipe;
 
@@ -127,6 +130,11 @@ void inode_state_change(struct inode *inode, unsigned int set,
  * page cache coherent the way the path operations do.
  */
 int inode_stat(struct inode *inode, stat_t *st);
+/*
+ * Linux get_next_ino(): an inode number for an object of no filesystem (a
+ * pipe, a socket), never 0 or ANON_INODE_INO.
+ */
+ino_t get_next_ino(void);
 int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 	       off_t offset);
 int inode_write(struct inode *inode, const void *buf, size_t count,

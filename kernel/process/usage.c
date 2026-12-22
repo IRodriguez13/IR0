@@ -22,6 +22,31 @@ void task_usage_add(struct task_usage *sum, const struct task_usage *more)
 	sum->nivcsw += more->nivcsw;
 	sum->min_flt += more->min_flt;
 	sum->maj_flt += more->maj_flt;
+	sum->rchar += more->rchar;
+	sum->wchar += more->wchar;
+	sum->syscr += more->syscr;
+	sum->syscw += more->syscw;
+}
+
+int64_t task_io_account(int64_t ret, int write)
+{
+	process_t *p = process_get_current();
+
+	if (!p)
+		return ret;
+	if (write)
+	{
+		p->used.syscw++;
+		if (ret > 0)
+			p->used.wchar += (uint64_t)ret;
+	}
+	else
+	{
+		p->used.syscr++;
+		if (ret > 0)
+			p->used.rchar += (uint64_t)ret;
+	}
+	return ret;
 }
 
 static void ticks_to_timeval(uint64_t ticks, struct __kernel_old_timeval *tv)

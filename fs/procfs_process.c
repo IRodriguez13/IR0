@@ -283,6 +283,12 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "maps", .kind = "maps", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0444,
 	  .ptrace_read = 1, .read = proc_pid_maps_read },
+	{ .name = "io", .kind = "io", .in = PROC_IN_PID,
+	  .type = DT_REG, .mode = 0400,
+	  .ptrace_read = 1, .read = proc_pid_io_read },
+	{ .name = "io", .kind = "task_io", .in = PROC_IN_TASK,
+	  .type = DT_REG, .mode = 0400,
+	  .ptrace_read = 1, .read = proc_task_io_read },
 	{ .name = "statm", .kind = "statm", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0444,
 	  .read = proc_pid_statm_read },
@@ -543,6 +549,7 @@ int proc_is_virtual_subdir(const char *path)
 struct proc_mem_kb
 {
 	uint64_t size;
+	uint64_t peak; /* Linux VmPeak: hiwater_vm or size */
 	uint64_t rss;
 	uint64_t rss_file;
 	uint64_t rss_shmem;
@@ -597,7 +604,11 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 	}
 	if (snap->mm)
 		mm_count_user_pages(snap->mm, &resident, &tables);
+	m->peak = snap->mm ? snap->mm->hiwater_vm : 0;
+	if (m->peak < m->size)
+		m->peak = m->size;
 	m->size /= 1024ULL;
+	m->peak /= 1024ULL;
 	m->data /= 1024ULL;
 	m->text /= 1024ULL;
 	m->lib /= 1024ULL;
@@ -676,7 +687,9 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       "Gid:\t%d\t%d\t%d\t%d\n"
 		       "FDSize:\t%d\n"
 		       "%s"
+		       "VmPeak:\t%8llu kB\n"
 		       "VmSize:\t%8llu kB\n"
+		       "VmHWM:\t%8llu kB\n"
 		       "VmRSS:\t%8llu kB\n"
 		       "RssAnon:\t%8llu kB\n"
 		       "RssFile:\t%8llu kB\n"
@@ -711,7 +724,10 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       (int)snap.gid,
 		       snap.fd_size,
 		       groups_line,
+		       (unsigned long long)mem.peak,
 		       (unsigned long long)mem.size,
+		       /* No RSS peak is kept: VmHWM reads VmRSS. */
+		       (unsigned long long)mem.rss,
 		       (unsigned long long)mem.rss,
 		       (unsigned long long)anon_kb,
 		       (unsigned long long)mem.rss_file,
@@ -1012,6 +1028,44 @@ int proc_pid_maps_read(char *buf, size_t count, pid_t pid)
  * /proc/[pid]/statm: size resident shared text lib data dt, in pages. lib and
  * dt are 0 since Linux 2.6; data is the writable private memory and the stack.
  */
+/* Linux do_io_accounting(); no block I/O is counted, so those read 0. */
+static int proc_io_read(char *buf, size_t count, pid_t pid, int whole)
+{
+	struct task_usage io;
+	proc_fs_snap_t snap;
+	size_t off = 0;
+
+	if (proc_fs_snap_acquire(pid, &snap) != 0)
+		return -ENOENT;
+	io = snap.usage;
+	if (whole)
+	{
+		/* The group's, with its reaped children's (Linux sig->ioac). */
+		io = snap.group_usage;
+		task_usage_add(&io, &snap.children_usage);
+	}
+	proc_fs_snap_release(&snap);
+	(void)proc_append(buf, count, &off,
+			  "rchar: %llu\nwchar: %llu\nsyscr: %llu\n"
+			  "syscw: %llu\nread_bytes: 0\nwrite_bytes: 0\n"
+			  "cancelled_write_bytes: 0\n",
+			  (unsigned long long)io.rchar,
+			  (unsigned long long)io.wchar,
+			  (unsigned long long)io.syscr,
+			  (unsigned long long)io.syscw);
+	return (int)off;
+}
+
+int proc_pid_io_read(char *buf, size_t count, pid_t pid)
+{
+	return proc_io_read(buf, count, pid, 1);
+}
+
+int proc_task_io_read(char *buf, size_t count, pid_t pid)
+{
+	return proc_io_read(buf, count, pid, 0);
+}
+
 int proc_pid_statm_read(char *buf, size_t count, pid_t pid)
 {
 	const uint64_t page_kb = (uint64_t)IR0_MM_PAGE_SIZE / BYTES_PER_KB;
@@ -1250,10 +1304,11 @@ int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
 	if (!f)
 		return -ENOENT;
 
-	if (file_path(f)[0] != '\0')
+	len = f->op->dname ? f->op->dname(f, buf, count) : -ENOENT;
+	if (len < 0 && file_path(f)[0] != '\0')
 		len = snprintf(buf, count, "%s", file_path(f));
-	else
-		len = snprintf(buf, count, "[%s]", f->op->name);
+	else if (len < 0)
+		len = snprintf(buf, count, "anon_inode:%s", f->op->name);
 	if (len >= 0 && (size_t)len >= count)
 		len = (int)(count - 1);
 	return len;

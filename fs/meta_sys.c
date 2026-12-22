@@ -9,6 +9,7 @@
 
 #include "fs_syscalls_internal.h"
 #include <ir0/file.h>
+#include <ir0/inode.h>
 #include <ir0/shmem.h>
 
 static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
@@ -91,28 +92,11 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
   if (!f)
     return -EBADF;
 
-  if (file_is(f, FILE_PIPE))
+  if (f->op->getattr)
   {
-    pipe_t *pipe = f->private_data;
-
-    /* A FIFO answers for its inode (Linux pipefs only for pipe(2)). */
-    rc = pipe->inode ? inode_stat(pipe->inode, &kst) : -ENOENT;
-    if (rc != 0 || !S_ISFIFO(kst.st_mode))
-    {
-      mode_t perm = rc == 0 ? kst.st_mode & 07777 : 0600;
-
-      memset(&kst, 0, sizeof(kst));
-      kst.st_mode = S_IFIFO | perm;
-      kst.st_nlink = 1;
-    }
-  }
-  else if (file_is(f, FILE_SHMEM))
-  {
-    memset(&kst, 0, sizeof(kst));
-    kst.st_mode = S_IFREG | 0777;
-    kst.st_size = (off_t)shmem_size(f);
-    kst.st_blksize = PAGE_SIZE_4KB;
-    kst.st_blocks = (blkcnt_t)(shmem_resident_pages(f) * (PAGE_SIZE_4KB / 512));
+    rc = f->op->getattr(f, &kst);
+    if (rc != 0)
+      return rc;
   }
   else if (file_vfs(f))
   {
@@ -120,6 +104,15 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
     rc = vfs_fstat(file_vfs(f), &kst);
     if (rc != 0)
       return rc;
+  }
+  else if (file_path(f)[0] == '\0')
+  {
+    /* Linux anon_inode_mkinode(): one inode, 0600, no file type. */
+    memset(&kst, 0, sizeof(kst));
+    kst.st_mode = S_IRUSR | S_IWUSR;
+    kst.st_nlink = 1;
+    kst.st_ino = ANON_INODE_INO;
+    kst.st_blksize = PAGE_SIZE_4KB;
   }
   else
   {

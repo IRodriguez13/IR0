@@ -83,7 +83,7 @@ int64_t sys_read(int fd, void *buf, size_t count)
 
   if (!f)
     return -EBADF;
-  ret = file_read(f, buf, count);
+  ret = task_io_account(file_read(f, buf, count), 0);
   ir0_tty_smoke_read_return(fd, ret);
   return ret;
 }
@@ -92,7 +92,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
 {
   struct file *f __free(fput) = fget_write(fd);
 
-  return f ? file_write(f, buf, count) : -EBADF;
+  return f ? task_io_account(file_write(f, buf, count), 1) : -EBADF;
 }
 
 /*
@@ -149,7 +149,7 @@ int64_t sys_writev(int fd, const struct iovec *uvec, int iovcnt)
   else
     ret = file_rw_loop(f, &from, 1);
   kfree(iov);
-  return ret;
+  return task_io_account(ret, 1);
 }
 
 int64_t sys_readv(int fd, const struct iovec *uvec, int iovcnt)
@@ -172,11 +172,11 @@ int64_t sys_readv(int fd, const struct iovec *uvec, int iovcnt)
   else
     ret = file_rw_loop(f, &to, 0);
   kfree(iov);
-  return ret;
+  return task_io_account(ret, 0);
 }
 
 /* pread64(2): read at @offset without moving the file position. */
-int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset)
+static int64_t file_pread64(int fd, void *buf, size_t count, off_t offset)
 {
   struct file *file __free(fput) = fget(fd);
   char *kbuf;
@@ -234,8 +234,14 @@ int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset)
   return ret;
 }
 
+int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset)
+{
+  return task_io_account(file_pread64(fd, buf, count, offset), 0);
+}
+
 /* pwrite64(2): write at @offset without moving the file position. */
-int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
+static int64_t file_pwrite64(int fd, const void *buf, size_t count,
+                             off_t offset)
 {
   struct file *file __free(fput) = fget(fd);
   char *kbuf;
@@ -293,4 +299,9 @@ int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
   if (total > 0)
     ret = (int64_t)total;
   return ret;
+}
+
+int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset)
+{
+  return task_io_account(file_pwrite64(fd, buf, count, offset), 1);
 }

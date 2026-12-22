@@ -266,8 +266,9 @@ fs/heartfs/heartfs.c	g_heart_build_buf	71
 fs/heartfs/heartfs.c	g_heart_features_buf	72
 fs/heartfs/heartfs.c	heartfs_ops	491
 fs/heartfs/heartfs.c	heartfs_fs_type	538
-fs/inode.c	icache	25
-fs/inode.c	icache_lock	26
+fs/inode.c	icache	26
+fs/inode.c	icache_lock	27
+fs/inode.c	last_ino	471
 fs/io_sys.c	poll_wq	51
 fs/io_sys.c	io_async_used	610
 fs/locks/locks.c	file_lock_lock	91
@@ -294,11 +295,10 @@ fs/notify.c	inotify_cookie	75
 fs/pipe.c	pipe_lock	23
 fs/pipe.c	pipe_stats_created	25
 fs/pipe.c	pipe_stats_destroyed	26
-fs/pipe.c	pipe_next_id	27
-fs/pipe.c	pipe_max_size	29
-fs/pipe.c	pipe_user_pages_soft	31
-fs/pipe.c	pipe_user_pages_hard	32
-fs/pipe.c	pipe_users	44
+fs/pipe.c	pipe_max_size	28
+fs/pipe.c	pipe_user_pages_soft	30
+fs/pipe.c	pipe_user_pages_hard	31
+fs/pipe.c	pipe_users	43
 fs/proc/root.c	procfs_ops	182
 fs/proc/root.c	proc_fs_type	220
 fs/pseudo_fs_nodes.c	g_pseudo_fs_nodes_ready	30
