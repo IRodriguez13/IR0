@@ -107,6 +107,9 @@ struct socket
 	uint32_t gid;
 	uint64_t rcvtimeo_ms; /* 0: no limit */
 	uint64_t sndtimeo_ms;
+	/* Its file, without a reference (it holds the socket); none yet for a
+	 * connection its listener did not accept. */
+	struct file *file;
 };
 
 /* socket(2) of each family: 0 and a new socket, or -errno. */

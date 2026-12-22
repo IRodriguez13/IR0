@@ -149,6 +149,8 @@ static struct file *sock_alloc_file(struct socket *sock, int type_flags)
 	f = file_alloc(&sock_fops, sock, flags, NULL);
 	if (!f)
 		sock->ops->release(sock);
+	else
+		sock->file = f;
 	return f;
 }
 

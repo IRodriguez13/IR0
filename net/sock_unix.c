@@ -17,6 +17,7 @@
 #include "stream_buf.h"
 #include <ir0/cred.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
@@ -103,6 +104,20 @@ struct unix_sock
 	struct unix_sock *accept_next; /* in the queue of a listener */
 	unsigned int accept_count;
 	unsigned int backlog;
+	/* References to its file queued in sockets (Linux unix_inflight()). */
+	unsigned long inflight;
+	/* unix_gc() scratch. */
+	int gc_state;
+	unsigned long gc_refs;
+	struct unix_sock *gc_next;
+};
+
+/* What unix_gc() found a socket to be. */
+enum unix_gc_state
+{
+	UNIX_GC_NONE,
+	UNIX_GC_CANDIDATE, /* every reference to it in flight */
+	UNIX_GC_ALIVE,     /* reached from outside the candidates */
 };
 
 /* Whom a connect or a datagram waits for. */
@@ -136,6 +151,8 @@ static const struct
 static DEFINE_MUTEX(unix_lock);
 static struct unix_sock *unix_sockets;
 static unsigned int unix_autobind_next;
+static unsigned long unix_tot_inflight; /* sum of every inflight */
+static int unix_gc_running;
 
 static struct unix_sock *unix_sk(struct socket *sock)
 {
@@ -194,6 +211,57 @@ static void unix_list_del(struct unix_sock *u)
 			*link = u->next;
 			return;
 		}
+	}
+}
+
+/* The AF_UNIX socket of @f, or NULL. */
+static struct unix_sock *unix_of_file(const struct file *f)
+{
+	struct socket *sock;
+
+	if (!file_is(f, FILE_SOCKET))
+		return NULL;
+	sock = f->private_data;
+	return sock->ops->family == AF_UNIX ? unix_sk(sock) : NULL;
+}
+
+/* @r went into a queue (+1) or out of one (-1). unix_lock held. */
+static void unix_rights_count(const struct scm_rights *r, int delta)
+{
+	size_t i;
+
+	if (!r)
+		return;
+	for (i = 0; i < r->count; i++)
+	{
+		struct unix_sock *s = unix_of_file(r->fp[i]);
+
+		if (!s)
+			continue;
+		s->inflight += (unsigned long)(long)delta;
+		unix_tot_inflight += (unsigned long)(long)delta;
+	}
+}
+
+static void unix_rights_out(const struct scm_rights *r, void *arg)
+{
+	(void)arg;
+	unix_rights_count(r, -1);
+}
+
+/* @fn on each set of descriptors queued in @u. unix_lock held. */
+static void unix_for_each_queued(const struct unix_sock *u,
+				 void (*fn)(const struct scm_rights *r,
+					    void *arg),
+				 void *arg)
+{
+	const struct unix_dgram *dg;
+
+	stream_buf_for_each_rights(&u->rx, fn, arg);
+	for (dg = u->dg_head; dg; dg = dg->next)
+	{
+		if (dg->rights)
+			fn(dg->rights, arg);
 	}
 }
 
@@ -264,6 +332,141 @@ static void unix_destroy(struct unix_sock *u)
 	kfree(u);
 }
 
+static void unix_gc_unref(const struct scm_rights *r, void *arg)
+{
+	size_t i;
+
+	(void)arg;
+	for (i = 0; i < r->count; i++)
+	{
+		struct unix_sock *s = unix_of_file(r->fp[i]);
+
+		if (s && s->gc_state == UNIX_GC_CANDIDATE)
+			s->gc_refs--;
+	}
+}
+
+static void unix_gc_reach(const struct scm_rights *r, void *arg)
+{
+	struct unix_sock **work = arg;
+	size_t i;
+
+	for (i = 0; i < r->count; i++)
+	{
+		struct unix_sock *s = unix_of_file(r->fp[i]);
+
+		if (!s || s->gc_state != UNIX_GC_CANDIDATE)
+			continue;
+		s->gc_state = UNIX_GC_ALIVE;
+		s->gc_next = *work;
+		*work = s;
+	}
+}
+
+/* What @u holds in flight, its unaccepted connections' with it. */
+static void unix_gc_scan(const struct unix_sock *u,
+			 void (*fn)(const struct scm_rights *r, void *arg),
+			 void *arg)
+{
+	const struct unix_sock *o;
+
+	unix_for_each_queued(u, fn, arg);
+	for (o = u->accept_head; o; o = o->accept_next)
+		unix_for_each_queued(o, fn, arg);
+}
+
+/* Take the descriptors queued in @u onto *@list. unix_lock held. */
+static void unix_gc_take(struct unix_sock *u, struct scm_rights **list)
+{
+	struct unix_dgram *dg;
+
+	unix_for_each_queued(u, unix_rights_out, NULL);
+	stream_buf_take_rights(&u->rx, list);
+	for (dg = u->dg_head; dg; dg = dg->next)
+	{
+		if (!dg->rights)
+			continue;
+		dg->rights->next = *list;
+		*list = dg->rights;
+		dg->rights = NULL;
+	}
+}
+
+/*
+ * unix_gc - Free the sockets that only descriptors in flight reach (Linux
+ * net/unix/garbage.c): a socket all of whose references are queued in
+ * sockets is a candidate; one also referenced from outside the candidates
+ * lives, with all it reaches; the descriptors queued in the rest are
+ * dropped, which closes them. A candidate's references cannot change under
+ * unix_lock: no descriptor names it, and a queue changes only under the
+ * lock.
+ */
+static void unix_gc(void)
+{
+	struct scm_rights *hit = NULL;
+	struct unix_sock *work = NULL;
+	struct unix_sock *u;
+
+	mutex_lock(&unix_lock);
+	if (unix_gc_running || unix_tot_inflight == 0)
+	{
+		mutex_unlock(&unix_lock);
+		return;
+	}
+	unix_gc_running = 1;
+	for (u = unix_sockets; u; u = u->next)
+	{
+		u->gc_state = UNIX_GC_NONE;
+		if (u->inflight && u->sock.file &&
+		    (unsigned long)refcount_read(&u->sock.file->refs) ==
+			    u->inflight)
+		{
+			u->gc_state = UNIX_GC_CANDIDATE;
+			u->gc_refs = u->inflight;
+		}
+	}
+	for (u = unix_sockets; u; u = u->next)
+	{
+		if (u->gc_state == UNIX_GC_CANDIDATE)
+			unix_gc_scan(u, unix_gc_unref, NULL);
+	}
+	for (u = unix_sockets; u; u = u->next)
+	{
+		if (u->gc_state != UNIX_GC_CANDIDATE || u->gc_refs == 0)
+			continue;
+		u->gc_state = UNIX_GC_ALIVE;
+		u->gc_next = work;
+		work = u;
+	}
+	while (work)
+	{
+		u = work;
+		work = u->gc_next;
+		unix_gc_scan(u, unix_gc_reach, &work);
+	}
+	for (u = unix_sockets; u; u = u->next)
+	{
+		struct unix_sock *o;
+
+		if (u->gc_state != UNIX_GC_CANDIDATE)
+			continue;
+		unix_gc_take(u, &hit);
+		for (o = u->accept_head; o; o = o->accept_next)
+			unix_gc_take(o, &hit);
+	}
+	mutex_unlock(&unix_lock);
+	while (hit)
+	{
+		struct scm_rights *next = hit->next;
+
+		scm_rights_put(hit);
+		hit = next;
+	}
+	mutex_lock(&unix_lock);
+	unix_gc_running = 0;
+	mutex_unlock(&unix_lock);
+}
+
 static void unix_release(struct socket *sock)
 {
 	struct unix_sock *u = unix_sk(sock);
@@ -271,6 +474,7 @@ static void unix_release(struct socket *sock)
 
 	mutex_lock(&unix_lock);
 	unix_list_del(u);
+	unix_for_each_queued(u, unix_rights_out, NULL);
 	if (unix_is_connection(u))
 		unix_orphan_peer(u, u->rx.bytes != 0);
 	else
@@ -287,6 +491,7 @@ static void unix_release(struct socket *sock)
 	for (o = u->accept_head; o; o = o->accept_next)
 	{
 		unix_list_del(o);
+		unix_for_each_queued(o, unix_rights_out, NULL);
 		unix_orphan_peer(o, 1);
 	}
 	mutex_unlock(&unix_lock);
@@ -299,6 +504,7 @@ static void unix_release(struct socket *sock)
 		o = next;
 	}
 	unix_destroy(u);
+	unix_gc();
 	poll_wake_check();
 }
 
@@ -773,8 +979,12 @@ static ssize_t unix_stream_sendmsg(struct socket *sock, struct sock_msg *msg)
 	n = unix_stream_send_check(u);
 	if (n == 0)
 	{
+		struct scm_rights *rights = msg->rights;
+
 		n = stream_buf_write(&u->peer->rx, kbuf, len, &msg->rights,
 				     &msg->cred);
+		if (rights && !msg->rights)
+			unix_rights_count(rights, 1);
 		if (n == 0)
 			n = -EAGAIN;
 	}
@@ -801,6 +1011,8 @@ static ssize_t unix_stream_recvmsg(struct socket *sock, struct sock_msg *msg)
 	}
 	n = stream_buf_read(&u->rx, &msg->iter, msg->flags & MSG_PEEK,
 			    &msg->rights, sock->passcred ? &msg->cred : NULL);
+	if (!(msg->flags & MSG_PEEK))
+		unix_rights_count(msg->rights, -1);
 	if (n > 0 && sock->passcred)
 		msg->has_cred = 1;
 	if (n == 0 && u->rx.bytes == 0)
@@ -880,6 +1092,7 @@ static int unix_dgram_queue(struct unix_sock *u, const struct unix_name *name,
 	other->dg_tail = dg;
 	other->dg_count++;
 	other->dg_bytes += dg->len;
+	unix_rights_count(dg->rights, 1);
 	return 0;
 }
 
@@ -961,6 +1174,7 @@ static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
 			u->dg_tail = NULL;
 		u->dg_count--;
 		u->dg_bytes -= dg->len;
+		unix_rights_count(dg->rights, -1);
 	}
 	take = dg->len < iov_iter_count(&msg->iter) ?
 		dg->len : iov_iter_count(&msg->iter);

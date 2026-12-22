@@ -1170,3 +1170,84 @@ int sock_seqpacket_listen_accept(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "seq", 0), 0);
 	return CONF_PASS;
 }
+
+/* The reader of @fd sees the end within @ms: its last writer is closed. */
+static int pipe_ends_within(int fd, long ms)
+{
+	struct
+	{
+		int fd;
+		short events;
+		short revents;
+	} pfd = { .fd = fd, .events = 1 /* POLLIN */ };
+	long ts[2] = { ms / 1000, ms % 1000 * 1000000 };
+	char c;
+
+	if (S5(SYS_ppoll, &pfd, 1, ts, 0, 8) != 1)
+		return 0;
+	return S3(SYS_read, fd, &c, 1) == 0;
+}
+
+/*
+ * Sockets that only descriptors in flight reach are freed (Linux unix
+ * garbage collection, run when a socket is released), and what was queued
+ * in them is closed: a pipe's writer queued in a socket that holds itself.
+ * A cycle still named by a descriptor stays, and gives its descriptors back.
+ */
+int sock_unix_gc_cycles(void)
+{
+	int fds[1];
+	char buf[8];
+	int count;
+	int flags;
+	int sv[2];
+	int p[2];
+	long keep;
+
+	EXPECT(S2(SYS_pipe2, p, O_CLOEXEC), 0);
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(send_fds(sv[1], p[1], 1, "w", 1), 1);
+	EXPECT(send_fds(sv[1], sv[0], 1, "s", 1), 1);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	EXPECT(S1(SYS_close, sv[0]), 0);
+	EXPECT(S1(SYS_close, sv[1]), 0);
+	CHECK(pipe_ends_within(p[0], WAIT_MS));
+	EXPECT(S1(SYS_close, p[0]), 0);
+
+	/* The same cycle in datagrams, between two sockets. */
+	EXPECT(S2(SYS_pipe2, p, O_CLOEXEC), 0);
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_DGRAM, 0, sv), 0);
+	EXPECT(send_fds(sv[0], p[1], 1, "w", 1), 1);
+	EXPECT(send_fds(sv[0], sv[0], 1, "a", 1), 1);
+	EXPECT(send_fds(sv[1], sv[1], 1, "b", 1), 1);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	EXPECT(S1(SYS_close, sv[0]), 0);
+	EXPECT(S1(SYS_close, sv[1]), 0);
+	/* Both in flight, no close released one: the next release collects. */
+	OK(keep, S3(SYS_socket, AF_UNIX, SOCK_DGRAM, 0));
+	EXPECT(S1(SYS_close, keep), 0);
+	CHECK(pipe_ends_within(p[0], WAIT_MS));
+	EXPECT(S1(SYS_close, p[0]), 0);
+
+	/* Named by a descriptor: nothing goes. */
+	EXPECT(S2(SYS_pipe2, p, O_CLOEXEC), 0);
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	OK(keep, S1(SYS_dup, sv[0]));
+	EXPECT(send_fds(sv[1], p[1], 1, "w", 1), 1);
+	EXPECT(send_fds(sv[1], sv[0], 1, "s", 1), 1);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	EXPECT(S1(SYS_close, sv[0]), 0);
+	EXPECT(S1(SYS_close, sv[1]), 0);
+	CHECK(!pipe_ends_within(p[0], 200));
+	flags = 0;
+	EXPECT(recv_fds((int)keep, buf, 1, 1, fds, &count, &flags), 1);
+	EXPECT(count, 1);
+	EXPECT(S3(SYS_write, fds[0], "x", 1), 1);
+	EXPECT(S3(SYS_read, p[0], buf, 1), 1);
+	CHECK(buf[0] == 'x');
+	EXPECT(S1(SYS_close, fds[0]), 0);
+	EXPECT(S1(SYS_close, keep), 0);
+	CHECK(pipe_ends_within(p[0], WAIT_MS));
+	EXPECT(S1(SYS_close, p[0]), 0);
+	return CONF_PASS;
+}

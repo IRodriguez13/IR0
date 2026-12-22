@@ -172,6 +172,33 @@ ssize_t stream_buf_read(struct stream_buf *b, struct iov_iter *iter, int peek,
 	return (ssize_t)done;
 }
 
+void stream_buf_for_each_rights(const struct stream_buf *b,
+				void (*fn)(const struct scm_rights *r, void *arg),
+				void *arg)
+{
+	const struct stream_chunk *c;
+
+	for (c = b->head; c; c = c->next)
+	{
+		if (c->rights)
+			fn(c->rights, arg);
+	}
+}
+
+void stream_buf_take_rights(struct stream_buf *b, struct scm_rights **list)
+{
+	struct stream_chunk *c;
+
+	for (c = b->head; c; c = c->next)
+	{
+		if (!c->rights)
+			continue;
+		c->rights->next = *list;
+		*list = c->rights;
+		c->rights = NULL;
+	}
+}
+
 void stream_buf_purge(struct stream_buf *b)
 {
 	struct stream_chunk *c = b->head;

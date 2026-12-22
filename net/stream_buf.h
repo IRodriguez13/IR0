@@ -53,5 +53,14 @@ ssize_t stream_buf_read(struct stream_buf *b, struct iov_iter *iter, int peek,
 			struct scm_rights **rights, struct ucred *cred);
 /* A write would take something, whatever comes with it. */
 int stream_buf_writable(const struct stream_buf *b);
+/* @fn on each set of descriptors queued in @b. */
+void stream_buf_for_each_rights(const struct stream_buf *b,
+				void (*fn)(const struct scm_rights *r, void *arg),
+				void *arg);
+/*
+ * Take every set of descriptors out of @b, the bytes left as they are, and
+ * chain them on *@list (by their next). Under the buffer's lock: no fput.
+ */
+void stream_buf_take_rights(struct stream_buf *b, struct scm_rights **list);
 /* Free the bytes and drop the descriptors. May sleep; not under a lock. */
 void stream_buf_purge(struct stream_buf *b);
