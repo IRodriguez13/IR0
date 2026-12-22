@@ -535,25 +535,35 @@ int signals_task_init(process_t *p, const process_t *parent,
 	return 0;
 }
 
-void signals_task_release(process_t *p)
+struct signal_struct *signals_task_release(process_t *p)
 {
 	struct signal_struct *sig;
 	unsigned long flags;
 	int last = 0;
 
 	if (!p)
-		return;
+		return NULL;
 	signal_flush_sets(p, ~0ULL, 0);
 	sig = p->signal;
 	p->signal = NULL;
 	if (!sig)
-		return;
+		return NULL;
 	flags = ir0_spin_lock_irqsave(&sigqueue_lock);
 	last = --sig->refcount == 0;
 	ir0_spin_unlock_irqrestore(&sigqueue_lock, flags);
-	if (!last)
+	return last ? sig : NULL;
+}
+
+/*
+ * The group's signal_struct, unreachable now. Its timers end with it, and
+ * waiting for a callback that is running takes no lock: the callbacks send
+ * signals, which take the registry lock (Linux cancels real_timer in
+ * do_exit() without siglock).
+ */
+void signal_struct_free(struct signal_struct *sig)
+{
+	if (!sig)
 		return;
-	/* The timers signal the group: they end with the group. */
 	(void)del_timer_sync(&sig->real_timer);
 	posix_timers_exit(sig);
 	sigqueue_free(sig->shared_queue);

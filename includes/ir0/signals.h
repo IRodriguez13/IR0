@@ -329,11 +329,14 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group);
 /*
  * Signal state of a new task: nothing pending; with CLONE_THREAD it joins
  * @parent's thread group, otherwise (or with no @parent) it starts one.
- * signals_task_release() undoes it when the task exits.
+ * signals_task_release() undoes it when the task exits, registry lock held:
+ * it returns the group's signal_struct once its last task let go, for
+ * signal_struct_free() after the lock is dropped.
  */
 int signals_task_init(process_t *p, const process_t *parent,
 		      unsigned long clone_flags);
-void signals_task_release(process_t *p);
+struct signal_struct *signals_task_release(process_t *p);
+void signal_struct_free(struct signal_struct *sig);
 
 /* Every signal pending for @p, blocked or not (Linux sigpending set). */
 uint64_t signal_pending_set(const process_t *p);
