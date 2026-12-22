@@ -59,6 +59,21 @@ int sys_class_net_attr_read_named(char *buf, size_t count, const char *ifname,
 int sys_class_net_parse_attr(const char *attr_name);
 int sys_class_net_find_name(const char *ifname);
 
+/* A class device path (class_dev.c): a link target or an attribute. */
+struct sysfs_class_hit
+{
+	int link;
+	size_t len;
+	char text[192];
+};
+
+int sysfs_class_lookup(const char *rel, struct sysfs_class_hit *hit);
+int sysfs_class_has_children(const char *rel);
+int sysfs_class_collect(const char *rel, struct vfs_dirent *entries, int max,
+			int n);
+int sysfs_add_dirent(struct vfs_dirent *entries, int max, int n,
+		     const char *name, size_t len, unsigned char type);
+
 /* Exact node or net path. Intermediate directories are -ENOENT. */
 int sysfs_exact_stat(const char *path, stat_t *st);
 int sysfs_exact_read(const char *path, void *buf, size_t count,

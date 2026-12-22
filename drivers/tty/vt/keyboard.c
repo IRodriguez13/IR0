@@ -154,7 +154,7 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	raw = kbd_mode == K_MEDIUMRAW || kbd_mode == K_RAW;
 	if (kbd_mode == K_OFF)
 	{
-		/* K_OFF: the console takes no keys (an X server reads evdev). */
+		/* K_OFF: the console takes no keys; userspace reads evdev. */
 	}
 	else if (kbd_mode == K_MEDIUMRAW)
 	{

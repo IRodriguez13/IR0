@@ -11,7 +11,10 @@
 #include <ir0/fb.h>
 #include <ir0/errno.h>
 #include <ir0/paging.h>
+#include <ir0/sysfs.h>
 #include <string.h>
+
+#define FB_MAJOR 29
 
 /*
  * Scanout memory is shared with the display engine: never map it cacheable
@@ -19,6 +22,36 @@
  */
 
 static struct fb_info *registered_fbs[FB_MAX];
+
+/*
+ * Linux's device_create(fb_class): /sys/class/graphics/fbN for a node /dev
+ * serves: userspace finds the screen's device through that link.
+ */
+static void fb_sysfs_add(struct fb_info *info)
+{
+	char name[8];
+	struct sysfs_class_device dev = {
+		.cls = "graphics",
+		.name = name,
+		.bus = info->bus,
+		.parent = info->device,
+		.major = FB_MAJOR,
+		.minor = (unsigned int)info->node,
+	};
+
+	if (fb_open(info->node) != info)
+		return;
+	snprintf(name, sizeof(name), "fb%d", info->node);
+	(void)sysfs_class_device_add(&dev);
+}
+
+static void fb_sysfs_remove(int node)
+{
+	char name[8];
+
+	snprintf(name, sizeof(name), "fb%d", node);
+	sysfs_class_device_remove("graphics", name);
+}
 
 int register_framebuffer(struct fb_info *info)
 {
@@ -37,6 +70,7 @@ int register_framebuffer(struct fb_info *info)
 		{
 			info->node = i;
 			registered_fbs[i] = info;
+			fb_sysfs_add(info);
 			return 0;
 		}
 	}
@@ -50,7 +84,10 @@ void unregister_framebuffer(struct fb_info *info)
 	for (i = 0; i < FB_MAX; i++)
 	{
 		if (info && registered_fbs[i] == info)
+		{
+			fb_sysfs_remove(i);
 			registered_fbs[i] = NULL;
+		}
 	}
 }
 

@@ -153,7 +153,7 @@ drivers/tty/vt/keyboard.c	kbd_pushing	45
 drivers/tty/vt/keyboard.c	kbd_lock	48
 drivers/tty/vt/keyboard.c	kbd_mods	49
 drivers/tty/vt/keyboard.c	kbd_mode	50
-drivers/tty/vt/keyboard.c	kbd_handler	203
+drivers/tty/vt/keyboard.c	kbd_handler	235
 drivers/tty/vt/vt.c	cursor_pos	27
 drivers/tty/vt/vt.c	render_color	29
 drivers/tty/vt/vt.c	render_cursor_visible	30
@@ -197,11 +197,11 @@ drivers/video/fbcon.c	fb_cell_h	26
 drivers/video/fbcon.c	fb_origin_x	27
 drivers/video/fbcon.c	fb_origin_y	28
 drivers/video/fbcon.c	fbcon_info	43
-drivers/video/fbmem.c	registered_fbs	21
+drivers/video/fbmem.c	registered_fbs	24
 drivers/video/textcon.c	text_screen	20
 drivers/video/textfb.c	textfb	21
 drivers/video/vbe.c	vbe_layout	48
-drivers/video/vbe.c	vbe_fb	58
+drivers/video/vbe.c	vbe_fb	62
 drivers/virtio/virtio_9p.c	g_transport	110
 drivers/virtio/virtio_9p.c	g_ready	111
 drivers/virtio/virtio_9p.c	g_qsz	112
@@ -314,10 +314,11 @@ fs/simplefs/simplefs.c	simplefs_ops	893
 fs/simplefs/simplefs.c	simplefs_fs_type	908
 fs/sysfs.c	sys_kernel_hostname	63
 fs/sysfs.c	hostname_lock	64
+fs/sysfs/class_dev.c	class_devs	57
 fs/sysfs/sysfs.c	g_cpu_nodes	135
 fs/sysfs/sysfs.c	g_cpu_node_count	136
-fs/sysfs/sysfs.c	sysfs_ops	940
-fs/sysfs/sysfs.c	sysfs_fs_type	977
+fs/sysfs/sysfs.c	sysfs_ops	984
+fs/sysfs/sysfs.c	sysfs_fs_type	1022
 fs/tmpfs/tmpfs.c	tmpfs_instances	124
 fs/tmpfs/tmpfs.c	num_tmpfs_instances	125
 fs/tmpfs/tmpfs.c	tmpfs_last_ino	134

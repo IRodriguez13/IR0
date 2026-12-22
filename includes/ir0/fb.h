@@ -124,6 +124,13 @@ struct fb_info
 	uint64_t screen_size;		/* bytes, page aligned */
 	uint32_t pseudo_palette[16];	/* console colours, see fb_setcolreg */
 	const struct fb_ops *fbops;
+	/*
+	 * The screen's device, Linux's fb_info->device: its bus ("platform")
+	 * and path below /sys/devices ("platform/simple-framebuffer.0").
+	 * A NULL bus is a virtual screen.
+	 */
+	const char *bus;
+	const char *device;
 };
 
 /* Registration. Registering the same info again keeps its node. */

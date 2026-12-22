@@ -472,6 +472,91 @@ int fs_dev_canonical_numbers(void)
 	return CONF_PASS;
 }
 
+/* Whether @s (@n bytes) holds @word. */
+static int has_text(const char *s, long n, const char *word)
+{
+	long w = (long)rt_strlen(word);
+	long i;
+
+	for (i = 0; i + w <= n; i++)
+	{
+		if (rt_memeq(s + i, word, (size_t)w))
+			return 1;
+	}
+	return 0;
+}
+
+/* Reads @path into @buf (NUL-terminated); its length or -errno. */
+static long read_text(const char *path, char *buf, long cap)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, cap - 1);
+	(void)S1(SYS_close, fd);
+	if (n >= 0)
+		buf[n] = '\0';
+	return n;
+}
+
+/*
+ * drivers/base/core.c device_add(): a class device is a directory under
+ * /sys/devices (its parent's, or virtual/), /sys/class/<class>/<name> and
+ * /sys/dev/char/<major>:<minor> are links to it, and it holds dev, uevent
+ * and a subsystem link to its class. Xorg's fbdev reads the class link;
+ * libudev the dev/char one.
+ */
+int fs_sys_class_device_links(void)
+{
+	char link[256];
+	char text[256];
+	long fd;
+	long n;
+
+	conf_mounts();
+	/*
+	 * A machine need not have a framebuffer: without one /dev/fb0 is
+	 * missing or does not open (ENODEV, ENXIO); EACCES is a screen this
+	 * user may not open.
+	 */
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/fb0", O_RDONLY, 0);
+	if (fd == -ENOENT || fd == -ENODEV || fd == -ENXIO)
+		return CONF_TCONF;
+	if (fd >= 0)
+		(void)S1(SYS_close, fd);
+	EXPECT(dev_is("/dev/fb0", S_IFCHR, 29, 0), 0);
+	EXPECT(dir_type("/sys/class/graphics", "fb0"), DT_LNK);
+	n = S4(SYS_readlinkat, AT_FDCWD, "/sys/class/graphics/fb0", link,
+	       sizeof(link));
+	CHECK(n > 13 && n < (long)sizeof(link));
+	CHECK(rt_memeq(link, "../../devices/", 14));
+	CHECK(rt_memeq(link + n - 13, "/graphics/fb0", 13));
+	EXPECT(read_text("/sys/class/graphics/fb0/dev", text, sizeof(text)), 5);
+	CHECK(rt_memeq(text, "29:0\n", 5));
+	CHECK(same_file("/sys/class/graphics/fb0", "/sys/dev/char/29:0"));
+	n = read_text("/sys/dev/char/29:0/uevent", text, sizeof(text));
+	CHECK(n > 0);
+	CHECK(has_text(text, n, "MAJOR=29\n"));
+	CHECK(has_text(text, n, "MINOR=0\n"));
+	CHECK(has_text(text, n, "DEVNAME=fb0\n"));
+	n = S4(SYS_readlinkat, AT_FDCWD, "/sys/class/graphics/fb0/subsystem",
+	       link, sizeof(link));
+	CHECK(n > 15);
+	CHECK(rt_memeq(link + n - 15, "/class/graphics", 15));
+	/* A screen on a bus: its device's subsystem link names the bus. */
+	n = S4(SYS_readlinkat, AT_FDCWD,
+	       "/sys/class/graphics/fb0/device/subsystem", link, sizeof(link));
+	CHECK(n > 7 && n < (long)sizeof(link));
+	link[n] = '\0';
+	CHECK(has_text(link, n, "../bus/"));
+	CHECK(same_file("/sys/class/graphics/fb0/device/subsystem/devices",
+			"/sys/bus/platform/devices") ||
+	      !has_text(link, n, "/bus/platform"));
+	return CONF_PASS;
+}
+
 static unsigned char dev_buf[65536];
 
 /* mem(4), null(4) and full(4): whole requests, and no use of the buffer. */

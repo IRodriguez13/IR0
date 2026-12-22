@@ -71,6 +71,7 @@ TEST_SRCS += test_fault_signal.c
 TEST_SRCS += test_kernel_string.c
 TEST_SRCS += test_crypto.c
 KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_heartfs.o host_sysfs.o \
+	host_sysfs_class_dev.o \
 	host_usb_host_disabled.o \
 	host_kernel_string.o \
 	host_rtc_calendar.o \
@@ -142,6 +143,10 @@ host_heartfs.o: $(KERNEL_ROOT)/fs/heartfs/heartfs.c $(HEART_SRC_BLOB)
 host_sysfs.o: $(KERNEL_ROOT)/fs/sysfs/sysfs.c
 	$(CC) $(KERNEL_CFLAGS) -I$(KERNEL_ROOT)/fs -include stdio.h -DTEST_HOST \
 		-DCONFIG_ENABLE_NETWORKING=0 -DCONFIG_ENABLE_BLUETOOTH=0 -c -o $@ $<
+
+host_sysfs_class_dev.o: $(KERNEL_ROOT)/fs/sysfs/class_dev.c
+	$(CC) $(KERNEL_CFLAGS) -I$(KERNEL_ROOT)/fs -include stdio.h -DTEST_HOST \
+		-c -o $@ $<
 
 host_sysfs_attr_stub.o: host_sysfs_attr_stub.c
 	$(CC) $(KERNEL_CFLAGS) -include stdio.h -c -o $@ $<

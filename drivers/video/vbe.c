@@ -55,8 +55,14 @@ static const struct fb_ops vbe_fb_ops = {
     .fb_setcolreg = vbe_setcolreg,
 };
 
+/*
+ * The firmware's linear screen is the platform device Linux's sysfb makes
+ * of it on every architecture (simplefb, simpledrm).
+ */
 static struct fb_info vbe_fb = {
     .fbops = &vbe_fb_ops,
+    .bus = "platform",
+    .device = "platform/simple-framebuffer.0",
 };
 
 /*

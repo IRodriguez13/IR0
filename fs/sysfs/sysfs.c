@@ -259,7 +259,7 @@ static int sysfs_has_children(const char *rel)
 {
     char full[256];
 
-    if (sysfs_table_has_child(rel))
+    if (sysfs_table_has_child(rel) || sysfs_class_has_children(rel))
         return 1;
 #if CONFIG_ENABLE_USB_HOST
     if (ir0_usb_device_enumerated())
@@ -331,7 +331,8 @@ enum
     HIT_SPEC,
     HIT_CPU,
     HIT_NET,
-    HIT_USB
+    HIT_USB,
+    HIT_CLASS
 };
 
 struct sysfs_hit
@@ -342,6 +343,7 @@ struct sysfs_hit
     unsigned net_attr;
     char ifname[16];
     int usb_attr; /* 0 idVendor, 1 idProduct, 2 busnum, 3 devnum */
+    struct sysfs_class_hit cls;
 };
 
 /* Exact node or a net interface path. Intermediate directories are misses. */
@@ -366,6 +368,11 @@ static int sysfs_lookup_exact(const char *path, struct sysfs_hit *hit)
     if (hit->cpu)
     {
         hit->kind = HIT_CPU;
+        return 0;
+    }
+    if (sysfs_class_lookup(rel, &hit->cls) == 0)
+    {
+        hit->kind = HIT_CLASS;
         return 0;
     }
 #if CONFIG_ENABLE_USB_HOST
@@ -445,6 +452,16 @@ static int sysfs_hit_stat(const struct sysfs_hit *hit, stat_t *st)
             sysfs_fill_reg(st, 0444, 4096);
         return 0;
     }
+    if (hit->kind == HIT_CLASS)
+    {
+        sysfs_fill_reg(st, 0444, 4096);
+        if (hit->cls.link)
+        {
+            st->st_mode = S_IFLNK | 0777;
+            st->st_size = (off_t)hit->cls.len;
+        }
+        return 0;
+    }
     if (hit->kind == HIT_CPU)
         kind = hit->cpu->online ? SYS_CPU_ONLINE : SYS_CPU;
     else if (hit->kind == HIT_SPEC)
@@ -504,8 +521,8 @@ static int sysfs_stat(const char *path, stat_t *st)
     return sysfs_exact_stat(path, st);
 }
 
-static int sysfs_add_dirent(struct vfs_dirent *entries, int max, int n,
-                            const char *name, size_t len, unsigned char type)
+int sysfs_add_dirent(struct vfs_dirent *entries, int max, int n,
+                     const char *name, size_t len, unsigned char type)
 {
     int i;
 
@@ -595,6 +612,7 @@ static int sysfs_readdir(const char *path, struct vfs_dirent *entries, int max)
     if (ret != 0)
         return ret;
     n = sys_class_net_collect_children(full, entries, max, n);
+    n = sysfs_class_collect(rel, entries, max, n);
 #if CONFIG_ENABLE_USB_HOST
     if (ir0_usb_device_enumerated())
     {
@@ -682,6 +700,11 @@ static int64_t sysfs_generate(const struct sysfs_hit *hit, char *text)
         if (hit->usb_attr == 2)
             return ir0_usb_sysfs_busnum(text, SYS_BOUNCE);
         return ir0_usb_sysfs_devnum(text, SYS_BOUNCE);
+    }
+    if (hit->kind == HIT_CLASS)
+    {
+        memcpy(text, hit->cls.text, hit->cls.len);
+        return (int64_t)hit->cls.len;
     }
     if (hit->kind == HIT_NET)
     {
@@ -929,6 +952,27 @@ static int sysfs_truncate(const char *path, size_t length)
     return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
+/* Class device links (class_dev.c) are the only sysfs symlinks. */
+static int sysfs_readlink(const char *path, char *buf, size_t buflen)
+{
+    struct sysfs_hit hit;
+    size_t len;
+    int ret;
+
+    ret = sysfs_lookup_exact(path, &hit);
+    if (ret != 0)
+        return ret;
+    if (hit.kind != HIT_CLASS || !hit.cls.link)
+        return -EINVAL;
+    if (buflen == 0)
+        return -EINVAL;
+    /* NUL-terminated, truncated to @buflen; the full length returns. */
+    len = hit.cls.len < buflen - 1 ? hit.cls.len : buflen - 1;
+    memcpy(buf, hit.cls.text, len);
+    buf[len] = '\0';
+    return (int)hit.cls.len;
+}
+
 /* Missing sysfs paths stay ENOENT, including open(O_CREAT). */
 static int sysfs_create(const char *path, mode_t mode)
 {
@@ -942,6 +986,7 @@ static struct vfs_ops sysfs_ops = {
     .stat = sysfs_stat,
     .create = sysfs_create,
     .readdir = sysfs_readdir,
+    .readlink = sysfs_readlink,
     .open = sysfs_file_open,
     .read = sysfs_file_read,
     .write = sysfs_file_write,
