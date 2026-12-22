@@ -1143,7 +1143,11 @@ static int signal_setup_frame(process_t *p, int sig,
 
 	user_sp = signal_pick_handler_sp(p, ka, sigcontext_sp(ctx), &frame_addr);
 	if (user_sp == 0)
+	{
+		signal_trace(SIGNAL_TRACE_BAD_FRAME, p, sig, sigcontext_sp(ctx),
+			     sigcontext_ip(ctx), 0);
 		return SIGFRAME_BAD_SP;
+	}
 	restorer = signal_handler_restorer(ka);
 	if (restorer == 0)
 		return SIGFRAME_NO_RESTORER;
@@ -1171,7 +1175,11 @@ static int signal_setup_frame(process_t *p, int sig,
 	    (SIGFRAME_RETURN_SLOT != 0 &&
 	     copy_to_user_mm(process_pgd(p), user_sp, &restorer,
 			     SIGFRAME_RETURN_SLOT) != 0))
+	{
+		signal_trace(SIGNAL_TRACE_BAD_FRAME, p, sig, sigcontext_sp(ctx),
+			     sigcontext_ip(ctx), frame_addr);
 		return SIGFRAME_COPY;
+	}
 
 	out->sp = user_sp;
 	out->restorer = restorer;

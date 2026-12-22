@@ -77,6 +77,15 @@ void signal_trace(enum signal_trace_event ev, const process_t *p, int sig,
 			      (unsigned long long)b,
 			      (unsigned)(p->signal_mask_saved_valid ? 1U : 0U));
 		break;
+	case SIGNAL_TRACE_BAD_FRAME:
+		/* Linux x86 signal_fault(): rare, and why a task dies. */
+		klog_warn_fmt("SIGNAL",
+			      "%s[%u] bad frame for signal %d: sp=%llx ip=%llx "
+			      "frame=%llx",
+			      p->comm, (unsigned)p->task.pid, sig,
+			      (unsigned long long)a, (unsigned long long)b,
+			      (unsigned long long)c);
+		break;
 	case SIGNAL_TRACE_KILL_SEGV:
 		/*
 		 * Pending-bit kill without a live fault frame (kill(2) from

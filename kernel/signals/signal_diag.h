@@ -19,7 +19,8 @@ enum signal_trace_event
 	SIGNAL_TRACE_SEND,         /* @sig queued on @p */
 	SIGNAL_TRACE_WAKE,         /* a blocked @p woken by @sig */
 	SIGNAL_TRACE_DELIVER_FAULT, /* @sig handler entered from a fault: a=addr b=ip c=handler */
-	SIGNAL_TRACE_ABANDON,      /* handler frame dropped after longjmp: a=user sp b=frame sp */
+	SIGNAL_TRACE_ABANDON,
+	SIGNAL_TRACE_BAD_FRAME,      /* handler frame dropped after longjmp: a=user sp b=frame sp */
 	SIGNAL_TRACE_KILL_SEGV,    /* pending SIGSEGV without a handler ends @p */
 };
 
