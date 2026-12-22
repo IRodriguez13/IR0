@@ -27,6 +27,17 @@ int64_t sys_readv(int fd, const struct iovec *iov, int iovcnt);
 int64_t sys_writev(int fd, const struct iovec *iov, int iovcnt);
 int64_t sys_pread64(int fd, void *buf, size_t count, off_t offset);
 int64_t sys_pwrite64(int fd, const void *buf, size_t count, off_t offset);
+int64_t sys_preadv(int fd, const struct iovec *uvec, int iovcnt,
+                   unsigned long pos_l, unsigned long pos_h);
+int64_t sys_pwritev(int fd, const struct iovec *uvec, int iovcnt,
+                    unsigned long pos_l, unsigned long pos_h);
+int64_t sys_preadv2(int fd, const struct iovec *uvec, int iovcnt,
+                    unsigned long pos_l, unsigned long pos_h, int flags);
+int64_t sys_pwritev2(int fd, const struct iovec *uvec, int iovcnt,
+                     unsigned long pos_l, unsigned long pos_h, int flags);
+int64_t sys_sendfile(int out_fd, int in_fd, off_t *offset, size_t count);
+int64_t sys_copy_file_range(int fd_in, off_t *off_in, int fd_out,
+                            off_t *off_out, size_t len, unsigned int flags);
 int64_t sys_open(const char *pathname, int flags, mode_t mode);
 int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode);
 int64_t sys_stat(const char *pathname, stat_t *buf);

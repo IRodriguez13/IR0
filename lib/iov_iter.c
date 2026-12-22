@@ -16,6 +16,7 @@
 #include <ir0/kmem.h>
 #include <ir0/types.h>
 #include <ir0/uio.h>
+#include <string.h>
 
 void iov_iter_init_one(struct iov_iter *i, struct iovec *iov, void *ubuf,
 		       size_t len)
@@ -26,6 +27,14 @@ void iov_iter_init_one(struct iov_iter *i, struct iovec *iov, void *ubuf,
 	i->nr_segs = 1;
 	i->iov_offset = 0;
 	i->count = len;
+	i->kernel = 0;
+}
+
+void iov_iter_kvec(struct iov_iter *i, struct iovec *iov, void *kbuf,
+		   size_t len)
+{
+	iov_iter_init_one(i, iov, kbuf, len);
+	i->kernel = 1;
 }
 
 int import_iovec(const struct iovec *uvec, size_t nr_segs,
@@ -70,6 +79,7 @@ int import_iovec(const struct iovec *uvec, size_t nr_segs,
 	i->nr_segs = nr_segs;
 	i->iov_offset = 0;
 	i->count = total;
+	i->kernel = 0;
 	*iovp = heap;
 	return 0;
 }
@@ -113,7 +123,9 @@ size_t copy_from_iter(void *dst, size_t len, struct iov_iter *i)
 
 	while (done < len && (n = iov_iter_span(i, len - done, &ubuf)) != 0)
 	{
-		if (copy_from_user((char *)dst + done, ubuf, n) != 0)
+		if (i->kernel)
+			memcpy((char *)dst + done, ubuf, n);
+		else if (copy_from_user((char *)dst + done, ubuf, n) != 0)
 			break;
 		iov_iter_advance(i, n);
 		done += n;
@@ -129,7 +141,9 @@ size_t copy_to_iter(const void *src, size_t len, struct iov_iter *i)
 
 	while (done < len && (n = iov_iter_span(i, len - done, &ubuf)) != 0)
 	{
-		if (copy_to_user(ubuf, (const char *)src + done, n) != 0)
+		if (i->kernel)
+			memcpy(ubuf, (const char *)src + done, n);
+		else if (copy_to_user(ubuf, (const char *)src + done, n) != 0)
 			break;
 		iov_iter_advance(i, n);
 		done += n;

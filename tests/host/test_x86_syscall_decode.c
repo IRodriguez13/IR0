@@ -38,6 +38,12 @@ void test_x86_syscall_decode_contract(void)
 	       IR0_SYSCALL_PREAD64);
 	ASSERT(x86_test_syscall_decode_number(__NR_pwrite64) ==
 	       IR0_SYSCALL_PWRITE64);
+	ASSERT(x86_test_syscall_decode_number(__NR_sendfile) ==
+	       IR0_SYSCALL_SENDFILE);
+	ASSERT(x86_test_syscall_decode_number(__NR_preadv2) ==
+	       IR0_SYSCALL_PREADV2);
+	ASSERT(x86_test_syscall_decode_number(__NR_copy_file_range) ==
+	       IR0_SYSCALL_COPY_FILE_RANGE);
 	ASSERT(x86_test_syscall_decode_number(__NR_linkat) == IR0_SYSCALL_LINKAT);
 	ASSERT(x86_test_syscall_decode_number(__NR_statx) == IR0_SYSCALL_STATX);
 	ASSERT(x86_test_syscall_decode_number(__NR_madvise) ==
@@ -55,6 +61,6 @@ void test_x86_syscall_decode_contract(void)
 		decoded++;
 	}
 	/* Keep the native ABI catalog and its regression test in lockstep. */
-	ASSERT(decoded == 198);
+	ASSERT(decoded == 204);
 	TEST_END();
 }

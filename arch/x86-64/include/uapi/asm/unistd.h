@@ -49,6 +49,7 @@
 #define __NR_alarm           37
 #define __NR_setitimer       38
 #define __NR_getpid          39
+#define __NR_sendfile        40
 #define __NR_socket          41
 #define __NR_connect         42
 #define __NR_accept          43
@@ -198,12 +199,17 @@
 #define __NR_epoll_create1   291
 #define __NR_dup3            292
 #define __NR_pipe2           293
+#define __NR_preadv          295
+#define __NR_pwritev         296
 #define __NR_rt_tgsigqueueinfo 297
 #define __NR_prlimit64       302
 #define __NR_getcpu          309
 #define __NR_getrandom       318
 #define __NR_memfd_create    319
 #define __NR_execveat        322
+#define __NR_copy_file_range 326
+#define __NR_preadv2         327
+#define __NR_pwritev2        328
 #define __NR_statx           332
 #define __NR_faccessat2      439
 #define __NR_fchmodat2       452

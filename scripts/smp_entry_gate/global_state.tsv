@@ -337,7 +337,7 @@ kernel/boot/boot_log_hostshare.c	g_boot_log_dump	31
 kernel/boot/boot_params.c	g_boot_params	13
 kernel/boot/cmdline.c	g_tty_smoke_cmdline	18
 kernel/boot/cmdline.c	g_ip_dhcp_cmdline	19
-kernel/entry/syscall_dispatch.c	native_syscall_handlers	299
+kernel/entry/syscall_dispatch.c	native_syscall_handlers	305
 kernel/futex/futex.c	futex_lock	67
 kernel/futex/futex.c	futex_queues	68
 kernel/futex/futex.c	ir0_futex_before_sleep	71

@@ -22,18 +22,25 @@ struct iovec
 /* As many iovecs fit on the stack of a call; more are allocated. */
 #define UIO_FASTIOV 8
 
-/* Linux struct iov_iter: what is left of an array of user buffers. */
+/*
+ * Linux struct iov_iter: what is left of an array of user buffers, or of
+ * kernel ones (ITER_KVEC) when the kernel moves data between files.
+ */
 struct iov_iter
 {
 	const struct iovec *iov; /* kernel copy of the array */
 	size_t nr_segs;
 	size_t iov_offset; /* done of iov[0] */
 	size_t count;      /* bytes left in all of them */
+	int kernel;        /* the buffers are kernel memory */
 };
 
 /* One buffer, described by the caller's *@iov. */
 void iov_iter_init_one(struct iov_iter *i, struct iovec *iov, void *ubuf,
 		       size_t len);
+/* One kernel buffer (Linux iov_iter_kvec()). */
+void iov_iter_kvec(struct iov_iter *i, struct iovec *iov, void *kbuf,
+		   size_t len);
 /*
  * Copy in the array @uvec of @nr_segs and check it: EINVAL for a length that
  * is negative as ssize_t, EFAULT for a buffer outside user space. What goes

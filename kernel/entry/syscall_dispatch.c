@@ -119,6 +119,12 @@ WRAP3(sys_write, int, const void *, size_t)
 WRAP3(sys_readv, int, const struct iovec *, int)
 WRAP3(sys_writev, int, const struct iovec *, int)
 WRAP4(sys_pread64, int, void *, size_t, off_t)
+WRAP5(sys_preadv, int, const struct iovec *, int, unsigned long, unsigned long)
+WRAP5(sys_pwritev, int, const struct iovec *, int, unsigned long, unsigned long)
+WRAP6(sys_preadv2, int, const struct iovec *, int, unsigned long, unsigned long, int)
+WRAP6(sys_pwritev2, int, const struct iovec *, int, unsigned long, unsigned long, int)
+WRAP4(sys_sendfile, int, int, off_t *, size_t)
+WRAP6(sys_copy_file_range, int, off_t *, int, off_t *, size_t, unsigned int)
 WRAP4(sys_pwrite64, int, const void *, size_t, off_t)
 WRAP3(sys_open, const char *, int, mode_t)
 WRAP1(sys_close, int)
@@ -411,6 +417,12 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_PPOLL] = wrap_sys_ppoll;
   syscall_semantic_table[IR0_SYSCALL_PRCTL] = wrap_sys_prctl;
   syscall_semantic_table[IR0_SYSCALL_PREAD64] = wrap_sys_pread64;
+  syscall_semantic_table[IR0_SYSCALL_PREADV] = wrap_sys_preadv;
+  syscall_semantic_table[IR0_SYSCALL_PWRITEV] = wrap_sys_pwritev;
+  syscall_semantic_table[IR0_SYSCALL_PREADV2] = wrap_sys_preadv2;
+  syscall_semantic_table[IR0_SYSCALL_PWRITEV2] = wrap_sys_pwritev2;
+  syscall_semantic_table[IR0_SYSCALL_SENDFILE] = wrap_sys_sendfile;
+  syscall_semantic_table[IR0_SYSCALL_COPY_FILE_RANGE] = wrap_sys_copy_file_range;
   syscall_semantic_table[IR0_SYSCALL_PRLIMIT64] = wrap_sys_prlimit64;
   syscall_semantic_table[IR0_SYSCALL_PSELECT6] = wrap_sys_pselect6;
   syscall_semantic_table[IR0_SYSCALL_PWRITE64] = wrap_sys_pwrite64;
