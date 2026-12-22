@@ -121,6 +121,11 @@ long mm_mmap_region(process_t *p, struct file *file, uintptr_t addr, size_t len,
 		if (ret != 0)
 			return ret;
 	}
+	/* Linux do_mmap(): mlockall(MCL_FUTURE) and MAP_LOCKED lock it. */
+	if (p->mm)
+		vm_flags |= p->mm->def_flags;
+	if (flags & MAP_LOCKED)
+		vm_flags |= VMA_LOCKED;
 	/* Linux accountable_mapping(), shmem_acct_size(). */
 	if (((flags & MAP_TYPE) == MAP_PRIVATE ? (prot & PROT_WRITE) : !file) &&
 	    !(flags & MAP_NORESERVE) && !mm_enough_memory(len / PAGE_SIZE_4KB))
@@ -159,7 +164,9 @@ long mm_mmap_region(process_t *p, struct file *file, uintptr_t addr, size_t len,
 	vma_link(p->mm, vma);
 	vma_merge(p->mm, va, va + len);
 	KTM_CHECKPOINT(KTM_CP_MM_MAP);
-	if ((flags & (MAP_POPULATE | MAP_LOCKED)) && prot != PROT_NONE)
+	if (((flags & MAP_POPULATE) || ((vm_flags & VMA_LOCKED) &&
+					  !(vm_flags & VMA_LOCKONFAULT))) &&
+	    prot != PROT_NONE)
 		(void)mm_populate(p, va, va + len, (prot & PROT_WRITE) &&
 				  (flags & MAP_TYPE) == MAP_PRIVATE);
 	return (long)va;

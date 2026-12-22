@@ -46,6 +46,8 @@ typedef struct mm_struct
 	struct file *exe_file; /* the program; NULL before the first exec */
 	/* Bytes mapped before the largest unmap (Linux hiwater_vm). */
 	uint64_t hiwater_vm;
+	/* VMA_* every new mapping gets (Linux def_flags: mlockall MCL_FUTURE). */
+	unsigned int def_flags;
 	/* Its auxv, for core dumps. */
 	uint64_t saved_auxv[2 * MM_SAVED_AUXV_PAIRS];
 } mm_struct_t;

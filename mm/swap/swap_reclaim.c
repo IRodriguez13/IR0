@@ -144,7 +144,7 @@ static uint64_t swap_out_mm(mm_struct_t *mm, uint64_t target)
 		return 0;
 	for (r = mm->mmap_list; r && done < target; r = r->next)
 	{
-		if (vma_is_anonymous(r))
+		if (vma_is_anonymous(r) && !(r->vm_flags & VMA_LOCKED))
 			done += ir0_swap_out_range(mm, (uintptr_t)r->addr,
 						   vma_end(r),
 						   target - done);

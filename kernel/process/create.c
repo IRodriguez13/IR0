@@ -59,6 +59,9 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	/* RLIMIT_STACK soft 8 MiB (Linux-like default). */
 	proc->rlimits[3].rlim_cur = 8ULL * 1024ULL * 1024ULL;
 	proc->rlimits[3].rlim_max = (uint64_t)-1;
+	/* RLIMIT_MEMLOCK: Linux MLOCK_LIMIT, 8 MiB soft and hard. */
+	proc->rlimits[8].rlim_cur = 8ULL * 1024ULL * 1024ULL;
+	proc->rlimits[8].rlim_max = 8ULL * 1024ULL * 1024ULL;
 	/* RLIMIT_CORE soft 0 (no dump by default). */
 	proc->rlimits[4].rlim_cur = 0;
 	proc->rlimits[4].rlim_max = (uint64_t)-1;

@@ -36,6 +36,7 @@
 #define __NR_select          23
 #define __NR_sched_yield     24
 #define __NR_msync           26
+#define __NR_mincore         27
 #define __NR_mremap          25
 #define __NR_madvise         28
 #define __NR_shmget          29
@@ -142,6 +143,10 @@
 #define __NR_fstatfs         138
 #define __NR_getpriority     140
 #define __NR_setpriority     141
+#define __NR_mlock           149
+#define __NR_munlock         150
+#define __NR_mlockall        151
+#define __NR_munlockall      152
 #define __NR_prctl           157
 #define __NR_arch_prctl      158
 #define __NR_chroot          161
@@ -224,6 +229,7 @@
 #define __NR_getrandom       318
 #define __NR_memfd_create    319
 #define __NR_execveat        322
+#define __NR_mlock2          325
 #define __NR_copy_file_range 326
 #define __NR_preadv2         327
 #define __NR_pwritev2        328

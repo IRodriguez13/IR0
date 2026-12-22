@@ -16,9 +16,6 @@
 #ifndef _ASM_X86_UNISTD_IR0_H
 #define _ASM_X86_UNISTD_IR0_H
 
-/* Linux x86-64 number not dispatched yet; the KTM probe still names it. */
-#define __NR_mincore       27
-
 /*
  * Linux time64 syscalls (a libc built against recent kernel headers may call
  * these even on x86_64).

@@ -328,6 +328,8 @@ int process_clone_mmap_list(const struct mmap_region *list,
 			*clone = NULL;
 			return -ENOMEM;
 		}
+		/* Linux dup_mmap(): memory locks are not inherited. */
+		(*tail)->vm_flags &= ~(VMA_LOCKED | VMA_LOCKONFAULT);
 		tail = &(*tail)->next;
 	}
 	return 0;

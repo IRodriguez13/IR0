@@ -558,6 +558,7 @@ struct proc_mem_kb
 	uint64_t pte;
 	uint64_t text; /* code of the program */
 	uint64_t lib;  /* code of anything else */
+	uint64_t lck;  /* mlock(2)ed mappings (Linux locked_vm) */
 };
 
 /* @r maps the program itself. */
@@ -584,6 +585,8 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 		uint64_t pages = 0;
 
 		m->size += (uint64_t)r->length;
+		if (r->vm_flags & VMA_LOCKED)
+			m->lck += (uint64_t)r->length;
 		if ((r->prot & PROT_EXEC) && !(r->prot & PROT_WRITE))
 			*(proc_vma_is_exe(snap, r) ? &m->text : &m->lib) +=
 				(uint64_t)r->length;
@@ -612,6 +615,7 @@ static void proc_mem_kb(const proc_fs_snap_t *snap, struct proc_mem_kb *m)
 	m->data /= 1024ULL;
 	m->text /= 1024ULL;
 	m->lib /= 1024ULL;
+	m->lck /= 1024ULL;
 	m->stk = snap->stack_size / 1024ULL;
 	m->rss = resident * kb;
 	m->pte = tables * kb;
@@ -689,6 +693,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       "%s"
 		       "VmPeak:\t%8llu kB\n"
 		       "VmSize:\t%8llu kB\n"
+		       "VmLck:\t%8llu kB\n"
+		       "VmPin:\t%8llu kB\n"
 		       "VmHWM:\t%8llu kB\n"
 		       "VmRSS:\t%8llu kB\n"
 		       "RssAnon:\t%8llu kB\n"
@@ -726,6 +732,8 @@ int proc_status_read(char *buf, size_t count, pid_t pid)
 		       groups_line,
 		       (unsigned long long)mem.peak,
 		       (unsigned long long)mem.size,
+		       (unsigned long long)mem.lck,
+		       0ULL,
 		       /* No RSS peak is kept: VmHWM reads VmRSS. */
 		       (unsigned long long)mem.rss,
 		       (unsigned long long)mem.rss,

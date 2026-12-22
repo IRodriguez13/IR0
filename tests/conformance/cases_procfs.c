@@ -1335,3 +1335,102 @@ int procfs_pid_io(void)
 	(void)S1(SYS_close, p[1]);
 	return CONF_PASS;
 }
+
+/* VmLck of this process, in kB. */
+static long locked_kb(void)
+{
+	if (slurp("/proc/self/status") <= 0)
+		return -1;
+	return key_num(g_buf, "VmLck:");
+}
+
+/* How many of the @pages pages at @addr are in memory. */
+static long resident_pages(long addr, long pages)
+{
+	unsigned char vec[16];
+	long i;
+	long n = 0;
+
+	if (pages > (long)sizeof(vec) ||
+	    S3(SYS_mincore, addr, pages * RT_PAGE, vec) != 0)
+		return -1;
+	for (i = 0; i < pages; i++)
+		n += vec[i] & 1;
+	return n;
+}
+
+/*
+ * mlock(2) locks the pages the range touches, faulted in; VmLck counts
+ * them, a fork(2) child does not inherit them, and munlock(2) undoes it.
+ * MLOCK_ONFAULT locks without faulting in. A hole in the range is ENOMEM.
+ */
+int mlock_range_locked(void)
+{
+	long before, a, pid;
+	int status = 0;
+
+	ensure_proc();
+	OK(before, locked_kb());
+	OK(a, S6(SYS_mmap, 0, 4 * RT_PAGE, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	EXPECT(resident_pages(a, 4), 0);
+	EXPECT(S2(SYS_mlock, a + 100, 2 * RT_PAGE), 0);
+	EXPECT(locked_kb(), before + 12);
+	EXPECT(resident_pages(a, 4), 3);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+		rt_exit(locked_kb() == 0 ? 0 : 1);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	EXPECT(S2(SYS_munlock, a, 4 * RT_PAGE), 0);
+	EXPECT(locked_kb(), before);
+	EXPECT(S3(SYS_mlock2, a + 3 * RT_PAGE, RT_PAGE, MLOCK_ONFAULT), 0);
+	EXPECT(locked_kb(), before + 4);
+	EXPECT(resident_pages(a + 3 * RT_PAGE, 1), 0);
+	EXPECT_ERR(S3(SYS_mlock2, a, RT_PAGE, 8), EINVAL);
+	EXPECT(S2(SYS_munmap, a + RT_PAGE, RT_PAGE), 0);
+	EXPECT_ERR(S2(SYS_mlock, a, 3 * RT_PAGE), ENOMEM);
+	EXPECT_ERR(S2(SYS_munlock, a, 3 * RT_PAGE), ENOMEM);
+	EXPECT(S2(SYS_munmap, a, 4 * RT_PAGE), 0);
+	EXPECT(locked_kb(), before);
+	return CONF_PASS;
+}
+
+/*
+ * mlockall(MCL_FUTURE) locks, faulted in, what is mapped from then on;
+ * munlockall(2) lets everything go. A child does it, to keep this
+ * process unlocked.
+ */
+int mlock_all_future(void)
+{
+	int status = 0;
+	long pid;
+
+	ensure_proc();
+	EXPECT_ERR(S1(SYS_mlockall, 0), EINVAL);
+	EXPECT_ERR(S1(SYS_mlockall, MCL_ONFAULT), EINVAL);
+	EXPECT_ERR(S1(SYS_mlockall, 8), EINVAL);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		long a;
+
+		if (S1(SYS_mlockall, MCL_FUTURE) != 0)
+			rt_exit(1);
+		a = S6(SYS_mmap, 0, 2 * RT_PAGE, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (a < 0 || locked_kb() != 8)
+			rt_exit(2);
+		if (resident_pages(a, 2) != 2)
+			rt_exit(3);
+		if (S0(SYS_munlockall) != 0 || locked_kb() != 0)
+			rt_exit(4);
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}

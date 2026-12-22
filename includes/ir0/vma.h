@@ -28,6 +28,8 @@ struct process;
 #define VMA_SEQ_READ	0x10u /* MADV_SEQUENTIAL */
 #define VMA_RAND_READ	0x20u /* MADV_RANDOM */
 #define VMA_PFNMAP	0x40u /* device memory, mapped whole at mmap(2) */
+#define VMA_LOCKED	0x80u /* mlock(2): its pages stay in memory */
+#define VMA_LOCKONFAULT	0x100u /* MLOCK_ONFAULT: locked as they come */
 
 /* vm_operations.fault: only a page that is there already, without sleeping. */
 #define VMA_FAULT_CACHED 0x1u

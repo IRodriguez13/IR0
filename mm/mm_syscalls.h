@@ -26,6 +26,12 @@ int sys_msync(void *addr, size_t len, int flags);
 long sys_mremap(void *addr, size_t old_len, size_t new_len, int flags,
 		void *new_addr);
 int sys_madvise(void *addr, size_t len, int advice);
+int sys_mlock(const void *addr, size_t len);
+int sys_mlock2(const void *addr, size_t len, int flags);
+int sys_munlock(const void *addr, size_t len);
+int sys_mlockall(int flags);
+int sys_munlockall(void);
+int sys_mincore(void *addr, size_t len, unsigned char *vec);
 
 /* sysinfo(2): memory, load averages, uptime and process count. */
 int64_t sys_sysinfo(void *user_info);

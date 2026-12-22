@@ -211,6 +211,12 @@ WRAP2(sys_munmap, void *, size_t)
 WRAP3(sys_msync, void *, size_t, int)
 WRAP5(sys_mremap, void *, size_t, size_t, int, void *)
 WRAP3(sys_madvise, void *, size_t, int)
+WRAP2(sys_mlock, const void *, size_t)
+WRAP3(sys_mlock2, const void *, size_t, int)
+WRAP2(sys_munlock, const void *, size_t)
+WRAP1(sys_mlockall, int)
+WRAP0(sys_munlockall)
+WRAP3(sys_mincore, void *, size_t, unsigned char *)
 WRAP3(sys_mprotect, void *, size_t, int)
 WRAP2(sys_kill, pid_t, int)
 WRAP4(sys_rt_sigaction, int, const struct sigaction *, struct sigaction *, size_t)
@@ -414,6 +420,12 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_LSTAT] = wrap_sys_lstat;
   syscall_semantic_table[IR0_SYSCALL_MEMFD_CREATE] = wrap_sys_memfd_create;
   syscall_semantic_table[IR0_SYSCALL_MADVISE] = wrap_sys_madvise;
+  syscall_semantic_table[IR0_SYSCALL_MLOCK] = wrap_sys_mlock;
+  syscall_semantic_table[IR0_SYSCALL_MLOCK2] = wrap_sys_mlock2;
+  syscall_semantic_table[IR0_SYSCALL_MUNLOCK] = wrap_sys_munlock;
+  syscall_semantic_table[IR0_SYSCALL_MLOCKALL] = wrap_sys_mlockall;
+  syscall_semantic_table[IR0_SYSCALL_MUNLOCKALL] = wrap_sys_munlockall;
+  syscall_semantic_table[IR0_SYSCALL_MINCORE] = wrap_sys_mincore;
   syscall_semantic_table[IR0_SYSCALL_MKDIR] = wrap_sys_mkdir;
   syscall_semantic_table[IR0_SYSCALL_MKDIRAT] = wrap_sys_mkdirat;
   syscall_semantic_table[IR0_SYSCALL_MKNOD] = wrap_sys_mknod;
