@@ -19,6 +19,13 @@ static int scenario_mm_steady_state_run(ktm_context_t *ctx)
 	uint64_t frames_baseline;
 
 	(void)ctx;
+	/*
+	 * The first audit builds the per-frame type table, kept for later
+	 * ones: a one-time table, not growth. Measure from after it.
+	 */
+	KTM_REQUIRE(ktm_snapshot_take(&before) == 0);
+	paging_steady_state_audit("ktm.mm.steady_state.warmup",
+				  before.used_frames, 0, 0);
 	KTM_REQUIRE(ktm_snapshot_take(&before) == 0);
 	frames_baseline = before.used_frames;
 
