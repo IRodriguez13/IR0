@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ktm_host_safety as safety  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+# x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
+X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
 # Slots of the virt machine by address: the disks get their names in this order.
 VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(3)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
@@ -178,6 +180,14 @@ def boot_hosted(args: argparse.Namespace, binary: Path, smoke: list[str],
         fat.unlink(missing_ok=True)
 
 
+def x64_root_drive(bus: str, disk: Path, opts: str) -> list[str]:
+    """QEMU arguments attaching the x86 root disk on the given bus."""
+    if bus == "nvme":
+        return ["-drive", f"file={disk},format=raw,if=none,id=root{opts}",
+                "-device", "nvme,drive=root,serial=ir0root"]
+    return ["-drive", f"file={disk},format=raw,if=ide,index=0{opts}"]
+
+
 def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     binary = Path(args.binary).resolve()
     log = Path(args.log)
@@ -195,10 +205,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     if args.platform == "hosted":
         return boot_hosted(args, binary, smoke, done, tmpdir)
     if args.arch == "x86_64":
-        iso = ROOT / "kernel-x64-userspace.iso"
+        # The ISO variant's GRUB config names the root disk (root=).
+        iso = ROOT / f"kernel-x64-{X64_ROOT_ISO[args.root_bus]}.iso"
         if not iso.exists():
-            raise SystemExit("ir0-conformance: missing kernel-x64-userspace.iso "
-                             "(make kernel-x64-userspace.iso)")
+            raise SystemExit(f"ir0-conformance: missing {iso.name} (make {iso.name})")
         fd, name = tempfile.mkstemp(prefix="ir0-conf-x86.", suffix=".img", dir=tmpdir)
         os.close(fd)
         disk = Path(name)
@@ -211,7 +221,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                 return 1
             argv = [*smoke, "--done", done, "--",
                     "qemu-system-x86_64", "-cdrom", str(iso),
-                    "-drive", f"file={disk},format=raw,if=ide,index=0{args.drive_opts}",
+                    *x64_root_drive(args.root_bus, disk, args.drive_opts),
                     "-serial", "stdio", "-display", "none", "-no-reboot",
                     # One NIC on a closed user network: 10.0.2.100 port 7 echoes.
                     "-netdev", "user,id=conf,restrict=on,"
@@ -573,6 +583,8 @@ def main() -> int:
                                 "(default: the one of .config)")
             p.add_argument("--ltp-dir", default="")
             p.add_argument("--drive-opts", default="")
+            p.add_argument("--root-bus", choices=tuple(X64_ROOT_ISO), default="ide",
+                           help="x86 root disk controller (IDE or NVMe)")
             # QEMU CPUs (-smp N); the kernel needs CONFIG_SMP=y to use them.
             p.add_argument("--smp", type=int, default=1)
             # QEMU -cpu model (x86 guests); empty: QEMU's default.

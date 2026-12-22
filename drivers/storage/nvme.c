@@ -109,9 +109,10 @@ static struct nvme_cmd *nvme_asq(struct nvme_ctrl *c)
 	return (struct nvme_cmd *)c->asq_mem;
 }
 
-static struct nvme_cqe *nvme_acq(struct nvme_ctrl *c)
+/* The controller writes completions behind the CPU's back: always reload. */
+static volatile struct nvme_cqe *nvme_acq(struct nvme_ctrl *c)
 {
-	return (struct nvme_cqe *)c->acq_mem;
+	return (volatile struct nvme_cqe *)c->acq_mem;
 }
 
 static struct nvme_cmd *nvme_iosq(struct nvme_ctrl *c)
@@ -119,9 +120,10 @@ static struct nvme_cmd *nvme_iosq(struct nvme_ctrl *c)
 	return (struct nvme_cmd *)c->iosq_mem;
 }
 
-static struct nvme_cqe *nvme_iocq(struct nvme_ctrl *c)
+/* The controller writes completions behind the CPU's back: always reload. */
+static volatile struct nvme_cqe *nvme_iocq(struct nvme_ctrl *c)
 {
-	return (struct nvme_cqe *)c->iocq_mem;
+	return (volatile struct nvme_cqe *)c->iocq_mem;
 }
 
 static uint32_t nvme_pci_read(uint8_t bus, uint8_t slot, uint8_t func,
@@ -213,11 +215,12 @@ static int nvme_submit_admin(struct nvme_ctrl *c, struct nvme_cmd *cmd)
 	cmd->cdw0 = (cmd->cdw0 & 0xFFFFu) | ((uint32_t)cid << 16);
 	nvme_asq(c)[tail] = *cmd;
 	c->admin_sq_tail = (uint16_t)((tail + 1u) & NVME_Q_MASK);
+	mb(); /* the command is in memory before the doorbell rings */
 	*nvme_sq_doorbell(c, 0) = c->admin_sq_tail;
 
 	for (spin = 0; spin < 2000000u; spin++)
 	{
-		struct nvme_cqe *cqe = &nvme_acq(c)[c->admin_cq_head];
+		volatile struct nvme_cqe *cqe = &nvme_acq(c)[c->admin_cq_head];
 		uint16_t phase = (uint16_t)((cqe->dw3 >> 16) & 1u);
 		uint16_t status;
 
@@ -247,11 +250,12 @@ static int nvme_submit_io(struct nvme_ctrl *c, struct nvme_cmd *cmd)
 	cmd->cdw0 = (cmd->cdw0 & 0xFFFFu) | ((uint32_t)cid << 16);
 	nvme_iosq(c)[tail] = *cmd;
 	c->io_sq_tail = (uint16_t)((tail + 1u) & NVME_Q_MASK);
+	mb(); /* the command is in memory before the doorbell rings */
 	*nvme_sq_doorbell(c, 1) = c->io_sq_tail;
 
 	for (spin = 0; spin < 2000000u; spin++)
 	{
-		struct nvme_cqe *cqe = &nvme_iocq(c)[c->io_cq_head];
+		volatile struct nvme_cqe *cqe = &nvme_iocq(c)[c->io_cq_head];
 		uint16_t phase = (uint16_t)((cqe->dw3 >> 16) & 1u);
 		uint16_t status;
 

@@ -12,6 +12,7 @@ ctr	x86	quick,full	qemu,link	ctr
 conformance-x86	x86	quick,full	qemu	ir0-conformance-x86
 conformance-x86-minix-root	x86	full	qemu	ir0-conformance-x86-minix-root
 smoke-x86-ata-slow-device	x86	full	qemu	smoke-x86-ata-slow-device
+smoke-x86-nvme-root	x86	full	qemu	smoke-x86-nvme-root
 ir0-selftest-x86	x86	full	qemu	ir0-selftest-x86
 ir0-selftest-accept4-x86	x86	full	qemu	ir0-selftest-accept4-x86
 ir0-selftest-bigmem-x86	x86	full	qemu,bigmem	ir0-selftest-bigmem-x86

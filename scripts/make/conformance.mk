@@ -27,7 +27,7 @@ LTP_CC_X86 ?= x86_64-linux-musl-gcc
 .PHONY: ir0-conformance-x86 ir0-conformance-hosted ir0-conformance-x86-minix-root \
 	ir0-conformance-arm64 ir0-conformance \
 	ir0-fuzz-x86 ir0-fuzz-arm64 ir0-conformance-host-check \
-	smoke-x86-ata-slow-device
+	smoke-x86-ata-slow-device smoke-x86-nvme-root
 
 ir0-conformance-host-check:
 	@python3 $(KERNEL_ROOT)/tests/host/test_conformance_judge.py
@@ -101,6 +101,17 @@ smoke-x86-ata-slow-device: kernel-x64-userspace.iso \
 		--drive-opts ,throttling.iops-total=20 \
 		--done "ok 5 fs_pread_pwrite" --timeout 600 --stale-sec 120
 	@echo "✓ smoke-x86-ata-slow-device (init and file I/O on a throttled IDE root)"
+
+# An NVMe root disk: the driver polls completion entries the controller
+# writes behind the CPU's back, then init runs the first file-system cases.
+.PHONY: smoke-x86-nvme-root
+smoke-x86-nvme-root: kernel-x64-nvme.iso \
+		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
+	@$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--log $(HOST_TMP)/smoke-x86-nvme-root.log --root-bus nvme \
+		--done "ok 5 fs_pread_pwrite" --timeout 300 --stale-sec 60
+	@echo "✓ smoke-x86-nvme-root (init and file I/O on an NVMe root)"
 
 # The fuzz binary bakes SEED/COUNT/BATCH/TRACE in, so a rerun with the same
 # values replays the same syscall sequence.

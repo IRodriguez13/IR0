@@ -1130,15 +1130,22 @@ kernel-x64.iso: kernel-x64.bin arch/x86-64/grub.cfg
 # The automated runs (selftests, conformance, smokes) boot this one: the
 # product ISO plus boot/grub/test.cfg, so GRUB boots at once instead of
 # showing the 5 s menu kernel-x64.iso keeps for people.
-kernel-x64-userspace.iso: kernel-x64.bin arch/x86-64/grub.cfg
+# Automated-run ISOs: no GRUB menu wait. Each variant's test.cfg appends its
+# kernel arguments (ISO_CMDLINE_<variant>) to every boot entry.
+ISO_CMDLINE_userspace :=
+ISO_CMDLINE_nvme := root=/dev/nvme0
+X64_TEST_ISOS := kernel-x64-userspace.iso kernel-x64-nvme.iso
+
+$(X64_TEST_ISOS): kernel-x64-%.iso: kernel-x64.bin arch/x86-64/grub.cfg
 	@echo "  ISO     $@ (no GRUB menu wait)"
-	@rm -rf iso_auto
-	@mkdir -p iso_auto/boot/grub
-	@cp arch/x86-64/grub.cfg iso_auto/boot/grub/
-	@echo "set timeout=0" > iso_auto/boot/grub/test.cfg
-	@cp kernel-x64.bin iso_auto/boot/
-	@grub-mkrescue -o $@ iso_auto 2>/dev/null
-	@rm -rf iso_auto
+	@rm -rf iso_auto_$*
+	@mkdir -p iso_auto_$*/boot/grub
+	@cp arch/x86-64/grub.cfg iso_auto_$*/boot/grub/
+	@printf 'set timeout=0\nset ir0_cmdline="%s"\n' '$(ISO_CMDLINE_$*)' \
+		> iso_auto_$*/boot/grub/test.cfg
+	@cp kernel-x64.bin iso_auto_$*/boot/
+	@grub-mkrescue -o $@ iso_auto_$* 2>/dev/null
+	@rm -rf iso_auto_$*
 
 # Kernel con tests in-kernel (solo al hacer make tests / kernel-tests)
 # config.h documents IR0_KERNEL_TESTS; Makefile ensures it for this target.
