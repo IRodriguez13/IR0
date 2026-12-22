@@ -41,6 +41,7 @@ RESULT_RE = re.compile(
 PANIC_RE = re.compile(r"KERNEL PANIC|DOUBLE PANIC|panicex\(|\bpanic\(")
 CONF_DONE = "IR0_CONFORMANCE_DONE"
 FUZZ_DONE = "IR0_FUZZ_DONE"
+WL_DONE = "IR0_WORKLOAD_DONE"
 FUZZ_LOST = "IR0_FUZZ_HEALTH_LOST"
 FUZZ_SETUP = "IR0_FUZZ_SETUP_BROKEN"
 TAIL_LINES = 30
@@ -48,7 +49,8 @@ TAIL_LINES = 30
 
 def smp_args(args) -> list[str]:
     """QEMU -smp for --smp N above one CPU."""
-    return ["-smp", str(args.smp)] if args.smp > 1 else []
+    accel = ["-accel", args.accel] if getattr(args, "accel", "") else []
+    return accel + (["-smp", str(args.smp)] if args.smp > 1 else [])
 
 
 def smp_bringup_failed(log: Path, cpus: int) -> bool:
@@ -509,6 +511,45 @@ def judge_fuzz(log: Path, arch: str, summary_path: Path | None) -> int:
     return 0 if healthy and not oracles else 1
 
 
+def judge_workload(log: Path, arch: str, summary_path: Path | None) -> int:
+    """The workload's verdict line, its metrics, and no panic before it."""
+    verdict = ""
+    metrics: list[str] = []
+    findings: list[str] = []
+    panic: list[str] = []
+    tail: list[str] = []
+    for raw in safety.iter_log_lines(log):
+        line = raw.strip()
+        tail.append(line)
+        if len(tail) > TAIL_LINES:
+            tail.pop(0)
+        if line.startswith(WL_DONE):
+            verdict = line
+        elif line.startswith(("# IR0_WORKLOAD", "# frames=", "# spike=")):
+            metrics.append(line[2:])
+        elif line.startswith("# verify") and len(findings) < 50:
+            findings.append(line[2:])
+        if PANIC_RE.search(line) and len(panic) < 5 and not verdict:
+            panic.append(line)
+    passed = verdict.endswith("result=PASS") and not panic \
+        and not lock_order_reported(log)
+    if summary_path:
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(json.dumps(
+            {"arch": arch, "log": str(log), "passed": passed, "verdict": verdict,
+             "metrics": metrics, "findings": findings, "kernel_panic": panic},
+            indent=2, sort_keys=True) + "\n")
+    print(f"ir0-workload[{arch}]: {'PASS' if passed else 'FAIL'} {verdict}")
+    for line in metrics:
+        print(f"  {line}")
+    if not passed:
+        for line in findings + panic:
+            print(f"  {line}", file=sys.stderr)
+        for line in tail[-12:]:
+            print(f"  tail: {line}", file=sys.stderr)
+    return 0 if passed else 1
+
+
 # --- LTP -------------------------------------------------------------------
 
 
@@ -566,7 +607,8 @@ def main() -> int:
     for name in ("run", "judge"):
         p = sub.add_parser(name)
         p.add_argument("--arch", choices=("x86_64", "arm64"), required=True)
-        p.add_argument("--mode", choices=("conformance", "fuzz"), required=True)
+        p.add_argument("--mode", choices=("conformance", "fuzz", "workload"),
+                       required=True)
         p.add_argument("--log", required=True)
         p.add_argument("--baseline")
         p.add_argument("--summary")
@@ -587,6 +629,8 @@ def main() -> int:
                            help="x86 root disk controller (IDE or NVMe)")
             # QEMU CPUs (-smp N); the kernel needs CONFIG_SMP=y to use them.
             p.add_argument("--smp", type=int, default=1)
+            # QEMU -accel (kvm for real timing); empty: QEMU's default.
+            p.add_argument("--accel", default="")
             # QEMU -cpu model (x86 guests); empty: QEMU's default.
             p.add_argument("--cpu", default="")
             # hosted: IR0 as a program of this machine (build/hosted/ir0)
@@ -619,6 +663,8 @@ def main() -> int:
     if args.cmd == "run":
         if args.mode == "conformance":
             rc = boot(args, CONF_DONE, [])
+        elif args.mode == "workload":
+            rc = boot(args, WL_DONE, [])
         else:
             rc = boot(args, FUZZ_DONE, [FUZZ_LOST, FUZZ_SETUP])
         if rc != 0:
@@ -629,6 +675,8 @@ def main() -> int:
             return 1
     if args.mode == "fuzz":
         return judge_fuzz(log, args.arch, summary)
+    if args.mode == "workload":
+        return judge_workload(log, args.arch, summary)
     baseline = Path(args.baseline) if args.baseline else None
     return judge_conformance(log, baseline, args.arch, summary, args.strict,
                              Path(args.cases), args.smp)

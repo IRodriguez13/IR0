@@ -6,6 +6,7 @@
 #
 #   make -C tests/conformance ARCH=x86_64|arm64 conformance
 #   make -C tests/conformance ARCH=x86_64|arm64 fuzz SEED=1 COUNT=2000
+#   make -C tests/conformance ARCH=x86_64|arm64 workload SEED=1 SEC=30
 
 KERNEL_ROOT ?= $(abspath $(CURDIR)/../..)
 ARCH ?= x86_64
@@ -22,6 +23,8 @@ CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cas
 CONF_HDRS := conf.h cases.h $(RT_HDRS)
 CONF_BIN := $(BUILD_DIR)/conformance
 FUZZ_BIN := $(BUILD_DIR)/fuzz-s$(SEED)-n$(COUNT)-b$(BATCH)-t$(TRACE)
+SEC ?= 30
+WL_BIN := $(BUILD_DIR)/workload-s$(SEED)-t$(SEC)
 
 X86_CC ?= gcc
 X86_MUSL_LIB ?= /usr/lib/x86_64-linux-musl
@@ -60,7 +63,7 @@ RED ?= linux_abi_fs
 RED_DIR := $(KERNEL_ROOT)/tests/selftests/kernel
 RED_BIN := $(KERNEL_ROOT)/build/selftests/$(ARCH)/$(RED)
 
-.PHONY: all conformance fuzz red print-fuzz-bin clean
+.PHONY: all conformance fuzz workload red print-fuzz-bin clean
 
 all: conformance fuzz
 
@@ -92,6 +95,15 @@ $(FUZZ_BIN): fuzz.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) fuzz seed=$(SEED) count=$(COUNT)"
 	@$(CC) $(CFLAGS) $(FUZZ_DEFS) -o $@ fuzz.c $(RT_SRCS) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+
+workload: $(WL_BIN)
+
+$(WL_BIN): workload.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
+	$(need_cc)
+	@echo "  CC      $(ARCH) workload seed=$(SEED) sec=$(SEC)"
+	@$(CC) $(CFLAGS) -DWL_SEED=$(SEED)UL -DWL_SEC=$(SEC)L -o $@ workload.c \
+		$(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 red: $(RED_BIN)
