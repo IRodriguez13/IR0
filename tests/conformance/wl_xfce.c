@@ -12,7 +12,9 @@
  *              back. Meanwhile each client dups and closes descriptors,
  *              forks and execs from a threaded process, shuts down sockets
  *              under a blocked reader, closes sockets with descriptors
- *              still queued (cycles too), renames files under inotify, and
+ *              still queued (cycles too), renames files under inotify,
+ *              maps files shared and private (moved by mremap(2), kept
+ *              after the file is unlinked, inherited by fork(2)), and
  *              takes real-time signals on an alternate stack. The parent
  *              SIGKILLs a client every two seconds and starts another.
  *
@@ -44,6 +46,9 @@
 #define EXEC_EVERY 64
 #define KILL_EVERY_MS 2000
 #define SERVER_FD_EXIT 5
+#define THREADS (SENDERS + 2) /* senders, the churner, the mapper */
+#define MAP_PAGES 32
+#define MAPS 6
 
 struct xmsg
 {
@@ -79,6 +84,9 @@ struct xstats
 	volatile long renames;
 	volatile long blocked_shutdowns;
 	volatile long queued_closes;
+	volatile long file_maps;
+	volatile long unlinked_maps;
+	volatile long map_forks;
 	volatile long server_fds_start;
 	volatile long server_fds_end;
 };
@@ -100,7 +108,7 @@ static int g_client;
 static long g_pid;
 static int g_inotify = -1;
 static volatile int g_running;
-static struct thread g_th[SENDERS + 1];
+static struct thread g_th[THREADS];
 static unsigned char g_helper_stack[THREAD_STACK] __attribute__((aligned(16)));
 
 static unsigned long tag_of(unsigned long seq, unsigned int i)
@@ -630,6 +638,181 @@ static int churner(void *arg)
 	return 0;
 }
 
+
+/* --- file mappings ------------------------------------------------------- */
+
+struct fmap
+{
+	unsigned char *p;
+	unsigned long pages;
+	unsigned long gen;
+	int shared;
+};
+
+static unsigned long map_tag(unsigned long gen, unsigned long page)
+{
+	return (gen * 0x9e3779b97f4a7c15UL) ^ (page + 1) ^ WL_SEED ^
+	       ((unsigned long)g_client << 48);
+}
+
+/* A file of MAP_PAGES pages, each starting with its tag of @gen. */
+static long map_file(unsigned long gen, const char *name)
+{
+	unsigned long page[PG / sizeof(unsigned long)];
+	unsigned long i;
+	long dir = S4(SYS_openat, AT_FDCWD, g_dir,
+		      O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+	long fd;
+
+	if (dir < 0)
+		return dir;
+	fd = S4(SYS_openat, dir, name, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+		0644);
+	S1(SYS_close, dir);
+	if (fd < 0)
+		return fd;
+	rt_fill(page, 0, sizeof(page));
+	for (i = 0; i < MAP_PAGES; i++)
+	{
+		page[0] = map_tag(gen, i);
+		if (S3(SYS_write, fd, page, sizeof(page)) != sizeof(page))
+		{
+			S1(SYS_close, fd);
+			return -1;
+		}
+	}
+	return fd;
+}
+
+static void map_check(const struct fmap *m, unsigned long page)
+{
+	unsigned long got = *(volatile unsigned long *)(m->p + page * PG);
+
+	if (got != map_tag(m->gen, page))
+		wrong(m->shared ? "shared file map" : "private file map", got,
+		      map_tag(m->gen, page));
+}
+
+/* A child that reads what it inherited and writes its private copies. */
+static void map_fork(struct fmap *maps)
+{
+	int status = 0;
+	long pid = rt_fork();
+	int i;
+
+	if (pid == 0)
+	{
+		for (i = 0; i < MAPS; i++)
+		{
+			if (!maps[i].p)
+				continue;
+			map_check(&maps[i], maps[i].pages - 1);
+			if (!maps[i].shared)
+				*(volatile unsigned long *)maps[i].p ^= 1;
+		}
+		rt_exit(0);
+	}
+	if (pid > 0 && rt_wait(pid, &status, 0) == pid && status == 0)
+		bump(&st->map_forks);
+	else
+		wrong("map fork", (unsigned long)status, 0);
+}
+
+static void unlink_map(void)
+{
+	char path[220] = "";
+
+	rt_cat(path, sizeof(path), g_dir);
+	rt_cat(path, sizeof(path), "/map");
+	S3(SYS_unlinkat, AT_FDCWD, path, 0);
+}
+
+static int mapper(void *arg)
+{
+	struct thread *t = arg;
+	struct fmap maps[MAPS];
+	unsigned long gen = 1;
+	long fd;
+	int i;
+
+	t->tid = (int)S0(SYS_gettid);
+	set_altstack(t);
+	rt_fill(maps, 0, sizeof(maps));
+	fd = map_file(gen, "map");
+	while (!stopping() && fd >= 0)
+	{
+		struct fmap *m = &maps[next_rand(&t->rng) % MAPS];
+		unsigned long pick = next_rand(&t->rng) % 8;
+		long r;
+
+		if (m->p && pick < 3)
+		{
+			map_check(m, next_rand(&t->rng) % m->pages);
+			if (m->shared)
+				*(volatile unsigned long *)m->p = map_tag(m->gen, 0);
+		}
+		else if (m->p && pick == 3)
+		{
+			/* Smaller, then back where it may land elsewhere. */
+			r = S5(SYS_mremap, m->p, m->pages * PG, PG, 0, 0);
+			if (!is_err(r))
+				r = S5(SYS_mremap, m->p, PG, m->pages * PG,
+				       MREMAP_MAYMOVE, 0);
+			if (is_err(r))
+			{
+				wrong("mremap", (unsigned long)-r, 0);
+				m->p = 0;
+				continue;
+			}
+			m->p = (unsigned char *)r;
+			map_check(m, m->pages - 1);
+		}
+		else if (m->p && pick == 4)
+		{
+			S2(SYS_munmap, m->p, m->pages * PG);
+			m->p = 0;
+		}
+		else if (pick == 5)
+		{
+			/* The file goes; its mappings keep the old one. */
+			S1(SYS_close, fd);
+			unlink_map();
+			fd = map_file(++gen, "map");
+			bump(&st->unlinked_maps);
+		}
+		else if (pick == 6)
+		{
+			map_fork(maps);
+		}
+		else if (!m->p)
+		{
+			m->shared = next_rand(&t->rng) & 1;
+			r = S6(SYS_mmap, 0, MAP_PAGES * PG, PROT_READ | PROT_WRITE,
+			       m->shared ? MAP_SHARED : MAP_PRIVATE, fd, 0);
+			if (is_err(r))
+			{
+				wrong("file mmap", (unsigned long)-r, 0);
+				continue;
+			}
+			m->p = (unsigned char *)r;
+			m->pages = MAP_PAGES;
+			m->gen = gen;
+			map_check(m, 0);
+			bump(&st->file_maps);
+		}
+	}
+	for (i = 0; i < MAPS; i++)
+	{
+		if (maps[i].p)
+			S2(SYS_munmap, maps[i].p, maps[i].pages * PG);
+	}
+	if (fd >= 0)
+		S1(SYS_close, fd);
+	unlink_map();
+	__atomic_sub_fetch(&g_running, 1, __ATOMIC_ACQ_REL);
+	return 0;
+}
+
 static void client(int k)
 {
 	static char evbuf[4096];
@@ -648,20 +831,21 @@ static void client(int k)
 		S3(SYS_inotify_add_watch, g_inotify, g_dir,
 		   IN_CREATE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE);
 	rt_sigaction(SIG_RT, on_rt, SA_ONSTACK | SA_RESTART, 0);
-	g_running = SENDERS + 1;
-	for (i = 0; i <= SENDERS; i++)
+	g_running = THREADS;
+	for (i = 0; i < THREADS; i++)
 	{
 		g_th[i].index = k * 8 + i;
 		g_th[i].rng = WL_SEED * 0x2545f4914f6cdd1dUL +
 			      (unsigned long)(g_pid * 16 + i);
 		if (rt_clone_fn(THREAD_FLAGS, g_th[i].stack + sizeof(g_th[i].stack),
-				i < SENDERS ? sender : churner, &g_th[i]) < 0)
+				i < SENDERS ? sender :
+				i == SENDERS ? churner : mapper, &g_th[i]) < 0)
 			rt_exit(3);
 	}
 	/* This thread signals the others and drains inotify. */
 	while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE) > 0)
 	{
-		int tid = g_th[next_rand(&rng) % (SENDERS + 1)].tid;
+		int tid = g_th[next_rand(&rng) % THREADS].tid;
 
 		if (tid > 0 && S3(SYS_tgkill, g_pid, tid, SIG_RT) == 0)
 			bump(&st->signals);
@@ -748,7 +932,7 @@ const char *wl_run(const struct wl_env *env)
 		return "setup";
 	rt_fill(st, 0, sizeof(*st));
 	put_n("# setup clients=", clients);
-	put_n(" threads_each=", SENDERS + 2);
+	put_n(" threads_each=", THREADS + 1);
 	rt_puts("\n");
 
 	server_pid = rt_fork();
@@ -828,6 +1012,9 @@ const char *wl_run(const struct wl_env *env)
 	put_n(" renames=", st->renames);
 	put_n(" blocked_shutdowns=", st->blocked_shutdowns);
 	put_n(" queued_closes=", st->queued_closes);
+	put_n(" file_maps=", st->file_maps);
+	put_n(" unlinked_maps=", st->unlinked_maps);
+	put_n(" map_forks=", st->map_forks);
 	put_n(" server_fds=", st->server_fds_start);
 	put_n("/", st->server_fds_end);
 	put_n(" io_errors=", st->io_errors);
