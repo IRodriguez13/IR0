@@ -75,6 +75,12 @@ typedef struct proc_fs_snap
 	uint64_t stack_size;
 	struct mmap_region *mmap_list;
 	mm_struct_t *mm;
+	/* /proc/[pid]/syscall: the call a blocked task is in, if any. */
+	int in_syscall;
+	uint64_t sc_nr;
+	uint64_t sc_args[6];
+	uint64_t sc_sp;
+	uint64_t sc_ip;
 } proc_fs_snap_t;
 
 process_t *proc_get_task(pid_t pid)
@@ -101,6 +107,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	process_t *proc __free(put_task) = NULL;
 	files_struct_t *files;
 	uint64_t irqf;
+	unsigned int i;
 
 	if (!snap)
 		return -EINVAL;
@@ -131,6 +138,12 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->state = (int)proc->state;
 	snap->stopped = proc_stop_kind(proc);
 	snap->tracer = ptrace_tracer(proc);
+	snap->in_syscall = proc->in_syscall;
+	snap->sc_nr = syscall_frame_nr(&proc->syscall_frame);
+	for (i = 0; i < 6; i++)
+		snap->sc_args[i] = syscall_frame_arg(&proc->syscall_frame, i);
+	snap->sc_sp = syscall_frame_sp(&proc->syscall_frame);
+	snap->sc_ip = syscall_frame_ip(&proc->syscall_frame);
 	snap->no_new_privs = (int)proc->no_new_privs;
 	snap->caps[0] = proc->cap_inheritable;
 	snap->caps[1] = proc->cap_permitted;
@@ -296,6 +309,9 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "maps", .kind = "maps", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0444,
 	  .ptrace_read = 1, .read = proc_pid_maps_read },
+	{ .name = "syscall", .kind = "syscall", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0400,
+	  .ptrace_read = 1, .read = proc_pid_syscall_read },
 	{ .name = "io", .kind = "io", .in = PROC_IN_PID,
 	  .type = DT_REG, .mode = 0400,
 	  .ptrace_read = 1, .read = proc_pid_io_read },
@@ -1085,6 +1101,43 @@ int proc_pid_io_read(char *buf, size_t count, pid_t pid)
 int proc_task_io_read(char *buf, size_t count, pid_t pid)
 {
 	return proc_io_read(buf, count, pid, 0);
+}
+
+/*
+ * /proc/[pid]/syscall (Linux proc(5)): "running" for a task on a CPU or
+ * ready for one; a blocked task shows its call number, six arguments, stack
+ * pointer and program counter, or -1 and the two pointers outside a call.
+ */
+int proc_pid_syscall_read(char *buf, size_t count, pid_t pid)
+{
+	proc_fs_snap_t snap;
+	size_t off = 0;
+	unsigned int i;
+
+	if (proc_fs_snap_acquire(pid, &snap) != 0)
+		return -ENOENT;
+	proc_fs_snap_release(&snap);
+	if (snap.state != PROCESS_BLOCKED && !snap.stopped)
+	{
+		(void)proc_append(buf, count, &off, "running\n");
+		return (int)off;
+	}
+	if (!snap.in_syscall)
+	{
+		(void)proc_append(buf, count, &off, "-1 0x%llx 0x%llx\n",
+				  (unsigned long long)snap.sc_sp,
+				  (unsigned long long)snap.sc_ip);
+		return (int)off;
+	}
+	(void)proc_append(buf, count, &off, "%llu",
+			  (unsigned long long)snap.sc_nr);
+	for (i = 0; i < 6; i++)
+		(void)proc_append(buf, count, &off, " 0x%llx",
+				  (unsigned long long)snap.sc_args[i]);
+	(void)proc_append(buf, count, &off, " 0x%llx 0x%llx\n",
+			  (unsigned long long)snap.sc_sp,
+			  (unsigned long long)snap.sc_ip);
+	return (int)off;
 }
 
 int proc_pid_statm_read(char *buf, size_t count, pid_t pid)

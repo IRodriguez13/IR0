@@ -1631,3 +1631,64 @@ int procfs_status_tracer(void)
 	EXPECT(conf_child_status(pid, &status, 5000), pid);
 	return CONF_PASS;
 }
+
+/* The next "0x..." number in @s; advances @s past it, -1 if none. */
+static long next_hex(const char **s)
+{
+	const char *p = *s;
+	long v = 0;
+
+	while (*p == ' ')
+		p++;
+	if (p[0] != '0' || p[1] != 'x')
+		return -1;
+	for (p += 2; is_digit(*p) || (*p >= 'a' && *p <= 'f'); p++)
+		v = v * 16 + (is_digit(*p) ? *p - '0' : *p - 'a' + 10);
+	*s = p;
+	return v;
+}
+
+/*
+ * /proc/[pid]/syscall of a task blocked in read(2): the call number, its
+ * six arguments in hex (the first is the fd), then the stack and program
+ * counters. A child that has exited is gone from /proc.
+ */
+int procfs_pid_syscall_blocked(void)
+{
+	char path[64];
+	const char *s;
+	int pipefd[2];
+	int status = 0;
+	long pid, n, i;
+	char c;
+
+	ensure_proc();
+	OK(n, S2(SYS_pipe2, pipefd, 0));
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		(void)S3(SYS_read, pipefd[0], &c, 1);
+		rt_exit(0);
+	}
+	rt_sleep_ms(100);
+	pid_path(path, sizeof(path), pid, "/syscall");
+	OK(n, slurp(path));
+	s = g_buf;
+	n = 0;
+	while (is_digit(*s))
+		n = n * 10 + (*s++ - '0');
+	EXPECT(n, SYS_read);
+	EXPECT(next_hex(&s), pipefd[0]);
+	for (i = 1; i < 6; i++)
+		CHECK(next_hex(&s) >= 0);
+	CHECK(next_hex(&s) > 0);	/* stack pointer */
+	CHECK(next_hex(&s) > 0);	/* program counter */
+	CHECK(*s == '\n');
+	EXPECT(S3(SYS_write, pipefd[1], "x", 1), 1);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(status == 0);
+	(void)S1(SYS_close, pipefd[0]);
+	(void)S1(SYS_close, pipefd[1]);
+	return CONF_PASS;
+}

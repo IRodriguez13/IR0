@@ -407,6 +407,8 @@ typedef struct process
 	 * a signal handler.
 	 */
 	arch_syscall_frame_t syscall_frame;
+	/* Inside a syscall: its frame above names the call (/proc/[pid]/syscall). */
+	int in_syscall;
 	/*
 	 * wait4 blocked-syscall contract (D1.17): while blocked in wait4,
 	 * wait_target_pid holds the pid argument:

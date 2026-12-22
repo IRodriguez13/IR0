@@ -588,6 +588,7 @@ void syscalls_init(void)
 static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
 				 int64_t r)
 {
+  p->in_syscall = 0;
   syscall_frame_set_return(&p->syscall_frame, (uint64_t)r);
   /* vfork reports its child in vfork_process(), before waiting for it. */
   if (p->ptrace && r > 0 &&
@@ -672,6 +673,8 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
       return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
   }
 
+  if (process_get_current() && process_get_current()->mode == USER_MODE)
+    process_get_current()->in_syscall = 1;
   KTM_TRACE_SYSCALL_ENTER((uint32_t)syscall_num);
   r = syscall_handler_invoke(&native_syscall_handlers, syscall_id,
 			     arg1, arg2, arg3, arg4, arg5, arg6);

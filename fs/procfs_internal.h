@@ -97,6 +97,7 @@ int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid);
 int proc_pid_mounts_read(char *buf, size_t count, pid_t pid);
 int proc_pid_maps_read(char *buf, size_t count, pid_t pid);
 int proc_pid_statm_read(char *buf, size_t count, pid_t pid);
+int proc_pid_syscall_read(char *buf, size_t count, pid_t pid);
 int proc_pid_io_read(char *buf, size_t count, pid_t pid);
 int proc_task_io_read(char *buf, size_t count, pid_t pid);
 int proc_pid_oom_score_adj_read(char *buf, size_t count, pid_t pid);
