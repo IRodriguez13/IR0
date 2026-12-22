@@ -426,23 +426,130 @@ void x86_platform_register(void)
 }
 
 
-/* CPUID.1 EDX/ECX feature names, in Linux /proc/cpuinfo spelling. */
+/*
+ * The CPUID registers /proc/cpuinfo flags come from, in the order of
+ * Linux's capability words (0, 1, 4, 6, 9, 16, 18).
+ */
+enum cpuinfo_word
+{
+	CPUINFO_1_EDX,	/* leaf 1 */
+	CPUINFO_E1_EDX,	/* leaf 0x80000001 */
+	CPUINFO_1_ECX,
+	CPUINFO_E1_ECX,
+	CPUINFO_7_EBX,	/* leaf 7, subleaf 0 */
+	CPUINFO_7_ECX,
+	CPUINFO_7_EDX,
+	CPUINFO_WORDS,
+};
+
+/* Feature names, in Linux /proc/cpuinfo spelling. */
 static const struct
 {
+	uint8_t word;
 	uint8_t bit;
 	const char *name;
-} cpuinfo_edx_flags[] = {
-	{ 0, "fpu" }, { 1, "vme" }, { 2, "de" }, { 3, "pse" }, { 4, "tsc" },
-	{ 5, "msr" }, { 6, "pae" }, { 7, "mce" }, { 8, "cx8" }, { 9, "apic" },
-	{ 11, "sep" }, { 12, "mtrr" }, { 13, "pge" }, { 14, "mca" },
-	{ 15, "cmov" }, { 16, "pat" }, { 17, "pse36" }, { 19, "clflush" },
-	{ 23, "mmx" }, { 24, "fxsr" }, { 25, "sse" }, { 26, "sse2" },
-	{ 28, "ht" },
-}, cpuinfo_ecx_flags[] = {
-	{ 0, "pni" }, { 1, "pclmulqdq" }, { 9, "ssse3" }, { 12, "fma" },
-	{ 13, "cx16" }, { 19, "sse4_1" }, { 20, "sse4_2" }, { 21, "x2apic" },
-	{ 22, "movbe" }, { 23, "popcnt" }, { 25, "aes" }, { 26, "xsave" },
-	{ 28, "avx" }, { 29, "f16c" }, { 30, "rdrand" }, { 31, "hypervisor" },
+} cpuinfo_flags[] = {
+	{ CPUINFO_1_EDX, 0, "fpu" }, { CPUINFO_1_EDX, 1, "vme" },
+	{ CPUINFO_1_EDX, 2, "de" }, { CPUINFO_1_EDX, 3, "pse" },
+	{ CPUINFO_1_EDX, 4, "tsc" }, { CPUINFO_1_EDX, 5, "msr" },
+	{ CPUINFO_1_EDX, 6, "pae" }, { CPUINFO_1_EDX, 7, "mce" },
+	{ CPUINFO_1_EDX, 8, "cx8" }, { CPUINFO_1_EDX, 9, "apic" },
+	{ CPUINFO_1_EDX, 11, "sep" }, { CPUINFO_1_EDX, 12, "mtrr" },
+	{ CPUINFO_1_EDX, 13, "pge" }, { CPUINFO_1_EDX, 14, "mca" },
+	{ CPUINFO_1_EDX, 15, "cmov" }, { CPUINFO_1_EDX, 16, "pat" },
+	{ CPUINFO_1_EDX, 17, "pse36" }, { CPUINFO_1_EDX, 18, "pn" },
+	{ CPUINFO_1_EDX, 19, "clflush" }, { CPUINFO_1_EDX, 21, "dts" },
+	{ CPUINFO_1_EDX, 22, "acpi" }, { CPUINFO_1_EDX, 23, "mmx" },
+	{ CPUINFO_1_EDX, 24, "fxsr" }, { CPUINFO_1_EDX, 25, "sse" },
+	{ CPUINFO_1_EDX, 26, "sse2" }, { CPUINFO_1_EDX, 27, "ss" },
+	{ CPUINFO_1_EDX, 28, "ht" }, { CPUINFO_1_EDX, 29, "tm" },
+	{ CPUINFO_1_EDX, 30, "ia64" }, { CPUINFO_1_EDX, 31, "pbe" },
+	{ CPUINFO_E1_EDX, 11, "syscall" }, { CPUINFO_E1_EDX, 19, "mp" },
+	{ CPUINFO_E1_EDX, 20, "nx" }, { CPUINFO_E1_EDX, 22, "mmxext" },
+	{ CPUINFO_E1_EDX, 25, "fxsr_opt" }, { CPUINFO_E1_EDX, 26, "pdpe1gb" },
+	{ CPUINFO_E1_EDX, 27, "rdtscp" }, { CPUINFO_E1_EDX, 29, "lm" },
+	{ CPUINFO_E1_EDX, 30, "3dnowext" }, { CPUINFO_E1_EDX, 31, "3dnow" },
+	{ CPUINFO_1_ECX, 0, "pni" }, { CPUINFO_1_ECX, 1, "pclmulqdq" },
+	{ CPUINFO_1_ECX, 2, "dtes64" }, { CPUINFO_1_ECX, 3, "monitor" },
+	{ CPUINFO_1_ECX, 4, "ds_cpl" }, { CPUINFO_1_ECX, 5, "vmx" },
+	{ CPUINFO_1_ECX, 6, "smx" }, { CPUINFO_1_ECX, 7, "est" },
+	{ CPUINFO_1_ECX, 8, "tm2" }, { CPUINFO_1_ECX, 9, "ssse3" },
+	{ CPUINFO_1_ECX, 10, "cid" }, { CPUINFO_1_ECX, 11, "sdbg" },
+	{ CPUINFO_1_ECX, 12, "fma" }, { CPUINFO_1_ECX, 13, "cx16" },
+	{ CPUINFO_1_ECX, 14, "xtpr" }, { CPUINFO_1_ECX, 15, "pdcm" },
+	{ CPUINFO_1_ECX, 17, "pcid" }, { CPUINFO_1_ECX, 18, "dca" },
+	{ CPUINFO_1_ECX, 19, "sse4_1" }, { CPUINFO_1_ECX, 20, "sse4_2" },
+	{ CPUINFO_1_ECX, 21, "x2apic" }, { CPUINFO_1_ECX, 22, "movbe" },
+	{ CPUINFO_1_ECX, 23, "popcnt" },
+	{ CPUINFO_1_ECX, 24, "tsc_deadline_timer" },
+	{ CPUINFO_1_ECX, 25, "aes" }, { CPUINFO_1_ECX, 26, "xsave" },
+	{ CPUINFO_1_ECX, 28, "avx" }, { CPUINFO_1_ECX, 29, "f16c" },
+	{ CPUINFO_1_ECX, 30, "rdrand" }, { CPUINFO_1_ECX, 31, "hypervisor" },
+	{ CPUINFO_E1_ECX, 0, "lahf_lm" }, { CPUINFO_E1_ECX, 1, "cmp_legacy" },
+	{ CPUINFO_E1_ECX, 2, "svm" }, { CPUINFO_E1_ECX, 3, "extapic" },
+	{ CPUINFO_E1_ECX, 4, "cr8_legacy" }, { CPUINFO_E1_ECX, 5, "abm" },
+	{ CPUINFO_E1_ECX, 6, "sse4a" }, { CPUINFO_E1_ECX, 7, "misalignsse" },
+	{ CPUINFO_E1_ECX, 8, "3dnowprefetch" }, { CPUINFO_E1_ECX, 9, "osvw" },
+	{ CPUINFO_E1_ECX, 10, "ibs" }, { CPUINFO_E1_ECX, 11, "xop" },
+	{ CPUINFO_E1_ECX, 12, "skinit" }, { CPUINFO_E1_ECX, 13, "wdt" },
+	{ CPUINFO_E1_ECX, 15, "lwp" }, { CPUINFO_E1_ECX, 16, "fma4" },
+	{ CPUINFO_E1_ECX, 17, "tce" }, { CPUINFO_E1_ECX, 19, "nodeid_msr" },
+	{ CPUINFO_E1_ECX, 21, "tbm" }, { CPUINFO_E1_ECX, 22, "topoext" },
+	{ CPUINFO_E1_ECX, 23, "perfctr_core" },
+	{ CPUINFO_E1_ECX, 24, "perfctr_nb" }, { CPUINFO_E1_ECX, 26, "bpext" },
+	{ CPUINFO_E1_ECX, 27, "ptsc" }, { CPUINFO_E1_ECX, 28, "perfctr_llc" },
+	{ CPUINFO_E1_ECX, 29, "mwaitx" },
+	{ CPUINFO_7_EBX, 0, "fsgsbase" }, { CPUINFO_7_EBX, 1, "tsc_adjust" },
+	{ CPUINFO_7_EBX, 2, "sgx" }, { CPUINFO_7_EBX, 3, "bmi1" },
+	{ CPUINFO_7_EBX, 4, "hle" }, { CPUINFO_7_EBX, 5, "avx2" },
+	{ CPUINFO_7_EBX, 7, "smep" }, { CPUINFO_7_EBX, 8, "bmi2" },
+	{ CPUINFO_7_EBX, 9, "erms" }, { CPUINFO_7_EBX, 10, "invpcid" },
+	{ CPUINFO_7_EBX, 11, "rtm" }, { CPUINFO_7_EBX, 12, "cqm" },
+	{ CPUINFO_7_EBX, 14, "mpx" }, { CPUINFO_7_EBX, 15, "rdt_a" },
+	{ CPUINFO_7_EBX, 16, "avx512f" }, { CPUINFO_7_EBX, 17, "avx512dq" },
+	{ CPUINFO_7_EBX, 18, "rdseed" }, { CPUINFO_7_EBX, 19, "adx" },
+	{ CPUINFO_7_EBX, 20, "smap" }, { CPUINFO_7_EBX, 21, "avx512ifma" },
+	{ CPUINFO_7_EBX, 23, "clflushopt" }, { CPUINFO_7_EBX, 24, "clwb" },
+	{ CPUINFO_7_EBX, 25, "intel_pt" }, { CPUINFO_7_EBX, 26, "avx512pf" },
+	{ CPUINFO_7_EBX, 27, "avx512er" }, { CPUINFO_7_EBX, 28, "avx512cd" },
+	{ CPUINFO_7_EBX, 29, "sha_ni" }, { CPUINFO_7_EBX, 30, "avx512bw" },
+	{ CPUINFO_7_EBX, 31, "avx512vl" },
+	{ CPUINFO_7_ECX, 1, "avx512vbmi" }, { CPUINFO_7_ECX, 2, "umip" },
+	{ CPUINFO_7_ECX, 3, "pku" }, { CPUINFO_7_ECX, 4, "ospke" },
+	{ CPUINFO_7_ECX, 5, "waitpkg" }, { CPUINFO_7_ECX, 6, "avx512_vbmi2" },
+	{ CPUINFO_7_ECX, 8, "gfni" }, { CPUINFO_7_ECX, 9, "vaes" },
+	{ CPUINFO_7_ECX, 10, "vpclmulqdq" }, { CPUINFO_7_ECX, 11, "avx512_vnni" },
+	{ CPUINFO_7_ECX, 12, "avx512_bitalg" }, { CPUINFO_7_ECX, 13, "tme" },
+	{ CPUINFO_7_ECX, 14, "avx512_vpopcntdq" }, { CPUINFO_7_ECX, 16, "la57" },
+	{ CPUINFO_7_ECX, 22, "rdpid" }, { CPUINFO_7_ECX, 24, "bus_lock_detect" },
+	{ CPUINFO_7_ECX, 25, "cldemote" }, { CPUINFO_7_ECX, 27, "movdiri" },
+	{ CPUINFO_7_ECX, 28, "movdir64b" }, { CPUINFO_7_ECX, 29, "enqcmd" },
+	{ CPUINFO_7_ECX, 30, "sgx_lc" },
+	{ CPUINFO_7_EDX, 2, "avx512_4vnniw" }, { CPUINFO_7_EDX, 3, "avx512_4fmaps" },
+	{ CPUINFO_7_EDX, 4, "fsrm" }, { CPUINFO_7_EDX, 8, "avx512_vp2intersect" },
+	{ CPUINFO_7_EDX, 10, "md_clear" }, { CPUINFO_7_EDX, 14, "serialize" },
+	{ CPUINFO_7_EDX, 16, "tsxldtrk" }, { CPUINFO_7_EDX, 18, "pconfig" },
+	{ CPUINFO_7_EDX, 19, "arch_lbr" }, { CPUINFO_7_EDX, 20, "ibt" },
+	{ CPUINFO_7_EDX, 22, "amx_bf16" }, { CPUINFO_7_EDX, 23, "avx512_fp16" },
+	{ CPUINFO_7_EDX, 24, "amx_tile" }, { CPUINFO_7_EDX, 25, "amx_int8" },
+	{ CPUINFO_7_EDX, 28, "flush_l1d" }, { CPUINFO_7_EDX, 29, "arch_capabilities" },
+};
+
+/*
+ * What the CPU has but a program here cannot use, so not shown (Linux
+ * clears these the same way when it does not manage their state). The FP
+ * state is saved with FXSAVE, not XSAVE: no AVX state, so nothing VEX or
+ * EVEX encoded and no AMX; no protection keys; paging has four levels.
+ */
+static const uint32_t cpuinfo_unusable[CPUINFO_WORDS] = {
+	[CPUINFO_1_ECX] = 1U << 12 | 1U << 26 | 1U << 27 | 1U << 28 | 1U << 29,
+	[CPUINFO_E1_ECX] = 1U << 11 | 1U << 16 | 1U << 21,
+	[CPUINFO_7_EBX] = 1U << 5 | 1U << 16 | 1U << 17 | 1U << 21 | 1U << 26 |
+			  1U << 27 | 1U << 28 | 1U << 30 | 1U << 31,
+	[CPUINFO_7_ECX] = 1U << 1 | 1U << 3 | 1U << 4 | 1U << 6 | 1U << 9 |
+			  1U << 10 | 1U << 11 | 1U << 12 | 1U << 14 | 1U << 16,
+	[CPUINFO_7_EDX] = 1U << 2 | 1U << 3 | 1U << 8 | 1U << 22 | 1U << 23 |
+			  1U << 24 | 1U << 25,
 };
 
 struct cpuinfo_out
@@ -463,7 +570,7 @@ static void cpuinfo_line(struct cpuinfo_out *o, const char *key,
 			 const char *value)
 {
 	cpuinfo_puts(o, key);
-	cpuinfo_puts(o, "\t: ");
+	cpuinfo_puts(o, strlen(key) < 8 ? "\t\t: " : "\t: ");
 	cpuinfo_puts(o, value);
 	cpuinfo_puts(o, "\n");
 }
@@ -490,8 +597,7 @@ struct x86_cpuinfo
 	uint32_t model;
 	uint32_t stepping;
 	uint32_t max_leaf;
-	uint32_t edx;
-	uint32_t ecx;
+	uint32_t words[CPUINFO_WORDS];	/* CPUID registers, see cpuinfo_word */
 	uint32_t clflush;
 	uint32_t apicid;
 	uint32_t initial_apicid;
@@ -511,13 +617,29 @@ uint64_t cpuinfo_store_cpu(void)
 	if (get_cpu_brand_string(c->model_name, sizeof(c->model_name)) < 0)
 		strncpy(c->model_name, "unknown", sizeof(c->model_name) - 1);
 	get_cpuid_max_leaf(&c->max_leaf);
-	get_cpu_feature_bits(&c->edx, &c->ecx);
+	get_cpu_feature_bits(&c->words[CPUINFO_1_EDX], &c->words[CPUINFO_1_ECX]);
+	if (c->max_leaf >= 7)
+	{
+		cpuid_count(7, 0, &eax, &ebx, &ecx, &edx);
+		c->words[CPUINFO_7_EBX] = ebx;
+		c->words[CPUINFO_7_ECX] = ecx;
+		c->words[CPUINFO_7_EDX] = edx;
+	}
 	c->clflush = get_cpu_clflush_size() ? get_cpu_clflush_size() : 64;
 	cpuid_count(1, 0, &eax, &ebx, &ecx, &edx);
 	c->initial_apicid = ebx >> 24;
 	c->apicid = apic_read_id();
 	c->addr_sizes = 0;
 	cpuid_count(0x80000000u, 0, &eax, &ebx, &ecx, &edx);
+	if (eax >= 0x80000001u)
+	{
+		uint32_t top = eax;
+
+		cpuid_count(0x80000001u, 0, &eax, &ebx, &ecx, &edx);
+		c->words[CPUINFO_E1_EDX] = edx;
+		c->words[CPUINFO_E1_ECX] = ecx;
+		eax = top;
+	}
 	if (eax >= 0x80000008u)
 	{
 		cpuid_count(0x80000008u, 0, &eax, &ebx, &ecx, &edx);
@@ -549,21 +671,16 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	cpuinfo_uint(&o, "apicid", c->apicid);
 	cpuinfo_uint(&o, "initial apicid", c->initial_apicid);
 	cpuinfo_uint(&o, "cpuid level", c->max_leaf);
-	cpuinfo_puts(&o, "flags\t:");
-	for (i = 0; i < sizeof(cpuinfo_edx_flags) / sizeof(cpuinfo_edx_flags[0]); i++)
+	cpuinfo_puts(&o, "flags\t\t:");
+	for (i = 0; i < sizeof(cpuinfo_flags) / sizeof(cpuinfo_flags[0]); i++)
 	{
-		if (c->edx & (1U << cpuinfo_edx_flags[i].bit))
+		uint8_t w = cpuinfo_flags[i].word;
+		uint32_t bit = 1U << cpuinfo_flags[i].bit;
+
+		if ((c->words[w] & bit) && !(cpuinfo_unusable[w] & bit))
 		{
 			cpuinfo_puts(&o, " ");
-			cpuinfo_puts(&o, cpuinfo_edx_flags[i].name);
-		}
-	}
-	for (i = 0; i < sizeof(cpuinfo_ecx_flags) / sizeof(cpuinfo_ecx_flags[0]); i++)
-	{
-		if (c->ecx & (1U << cpuinfo_ecx_flags[i].bit))
-		{
-			cpuinfo_puts(&o, " ");
-			cpuinfo_puts(&o, cpuinfo_ecx_flags[i].name);
+			cpuinfo_puts(&o, cpuinfo_flags[i].name);
 		}
 	}
 	cpuinfo_puts(&o, "\n");

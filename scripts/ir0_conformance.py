@@ -216,7 +216,8 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                     # One NIC on a closed user network: 10.0.2.100 port 7 echoes.
                     "-netdev", "user,id=conf,restrict=on,"
                     "guestfwd=tcp:10.0.2.100:7-cmd:cat",
-                    "-device", "rtl8139,netdev=conf", *smp_args(args)]
+                    "-device", "rtl8139,netdev=conf", *smp_args(args),
+                    *(["-cpu", args.cpu] if args.cpu else [])]
             # Second IDE disk (hdb): ext2 scratch for the ext2 cases.
             if ext2_disk(scratch):
                 argv += ["-drive", f"file={scratch},format=raw,if=ide,index=1"]
@@ -574,6 +575,8 @@ def main() -> int:
             p.add_argument("--drive-opts", default="")
             # QEMU CPUs (-smp N); the kernel needs CONFIG_SMP=y to use them.
             p.add_argument("--smp", type=int, default=1)
+            # QEMU -cpu model (x86 guests); empty: QEMU's default.
+            p.add_argument("--cpu", default="")
             # hosted: IR0 as a program of this machine (build/hosted/ir0)
             # instead of QEMU; x86_64 hosts only, one CPU.
             p.add_argument("--platform", choices=("qemu", "hosted"),

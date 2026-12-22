@@ -53,7 +53,7 @@ ir0-conformance-x86: kernel-x64-userspace.iso \
 		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-x86.log \
 		--summary $(HOST_TMP)/ir0-conformance-x86.json --smp $(QEMU_SMP) \
-		$${ltp:+--ltp-dir "$$ltp"}
+		--cpu "$(QEMU_CPU)" $${ltp:+--ltp-dir "$$ltp"}
 	@echo "✓ ir0-conformance-x86 (no regressions against the baseline)"
 
 # The same suite in IR0 hosted (hosted-design.md), as init of an x86-64

@@ -435,6 +435,9 @@ QEMU_64_CMD ?= qemu-system-x86_64
 # QEMU CPUs for the kernel-tests and conformance guests (-smp); above one
 # only means something with CONFIG_SMP=y (scripts/make/smp.mk).
 QEMU_SMP ?= 1
+# QEMU -cpu model of the x86 conformance guest; empty: QEMU's default.
+# QEMU_CPU=max puts the newest CPU features in front of the kernel.
+QEMU_CPU ?=
 
 SMOKE_QEMU_RUN ?= bash scripts/smoke_qemu_run.sh
 IR0_DISK ?= disk.img

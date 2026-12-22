@@ -671,6 +671,85 @@ int procfs_cpuinfo_format(void)
 	return CONF_PASS;
 }
 
+#if defined(__x86_64__)
+/* Flags whose instructions need the AVX state in XCR0 (Linux xstate). */
+static const char *const avx_state_flags[] = {
+	"avx", "avx2", "fma", "fma4", "f16c", "xop", "avx512f", "avx512dq",
+	"avx512cd", "avx512bw", "avx512vl", "avx512ifma", "avx512vbmi",
+	"vaes", "vpclmulqdq", "amx_tile",
+};
+
+/* Is @word one of the space-separated words of the line at @line? */
+static int line_has_word(const char *line, const char *word)
+{
+	size_t n = rt_strlen(word);
+	const char *p = line;
+
+	while (*p && *p != '\n')
+	{
+		if ((p == line || p[-1] == ' ' || p[-1] == ':') &&
+		    rt_memeq(p, word, n) && (p[n] == ' ' || p[n] == '\n' || !p[n]))
+			return 1;
+		p++;
+	}
+	return 0;
+}
+#endif
+
+/*
+ * cpuinfo shows a feature only when programs can use it: on x86 an AVX
+ * flag means the kernel enabled that state (CPUID.1:ECX.OSXSAVE and XCR0
+ * bits 1-2), as Linux clears the flags of state it does not manage.
+ * Elsewhere: the CPU block has its feature line.
+ */
+int procfs_cpuinfo_flags_usable(void)
+{
+	long n;
+	const char *line;
+
+	ensure_proc();
+	OK(n, slurp("/proc/cpuinfo"));
+#if defined(__x86_64__)
+	{
+		unsigned int a, b, c, d, lo, hi;
+		int ymm = 0;
+		size_t i;
+
+		line = find_line(g_buf, "flags\t");
+		CHECK(line != 0);
+		while (*line == '\t')
+			line++;
+		CHECK(*line == ':');
+		__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+				 : "a"(1), "c"(0));
+		if (c & (1U << 27))
+		{
+			__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+			ymm = (lo & 6U) == 6U;
+		}
+		rt_diag("ymm_state=", ymm);
+		for (i = 0; i < sizeof(avx_state_flags) / sizeof(avx_state_flags[0]); i++)
+		{
+			if (!ymm && line_has_word(line, avx_state_flags[i]))
+			{
+				rt_diag("unusable_flag_index=", (long)i);
+				return CONF_FAIL;
+			}
+		}
+		CHECK(line_has_word(line, "lm"));
+		CHECK(line_has_word(line, "syscall"));
+		(void)a;
+		(void)b;
+		(void)d;
+		(void)hi;
+	}
+#else
+	line = find_line(g_buf, "Features\t:");
+	CHECK(line != 0);
+#endif
+	return CONF_PASS;
+}
+
 /*
  * /proc/interrupts sums: on each row after the "CPUn" header, the counts
  * of every CPU column (Linux show_interrupts()). *@rows gets how many rows
