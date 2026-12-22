@@ -17,6 +17,7 @@
 #include "hosted.h"
 
 #include <arch/x86-64/sources/fault.h>
+#include <arch/x86-64/sources/fpu_xstate.h>
 #include <ir0/fpu_backend.h>
 #include <ir0/process.h>
 #include <ir0/signals.h>
@@ -28,21 +29,56 @@
 #define FPU_INIT_MXCSR 0x1f80U
 /* Every bit of MXCSR but DAZ, as the CPUs without it report. */
 #define FPU_MXCSR_MASK 0xffbfU
-/* After FXSAVE's 512 bytes: the XSAVE header, then the AVX state. */
-#define FPU_XSAVE_HEADER 64U
+/* XCR0 bits of x87 and SSE; the AVX state ends at byte 832 of the image. */
+#define FPU_XFEATURES_LEGACY 0x3ULL
+#define FPU_XSTATE_AVX_END 832U
+/* struct _fpx_sw_bytes: the last 48 bytes of the FXSAVE area. */
+#define GUEST_FP_SW_BYTES 464U
 
-static const struct _fpstate_64 fpu_init_state = {
-	.cwd = FPU_INIT_CWD,
-	.mxcsr = FPU_INIT_MXCSR,
+/* With XSTATE_BV 0 the guest gets every component's initial state. */
+static const struct fpu_xstate fpu_init_state = {
+	.legacy = {
+		.cwd = FPU_INIT_CWD,
+		.mxcsr = FPU_INIT_MXCSR,
+	},
 };
 
-static const struct _fpstate_64 *task_fpu(const task_t *task)
+/*
+ * The state a task keeps: what the host's XCR0 gives the guest, up to the
+ * AVX state (the host's signal frame may hold more, e.g. PKRU, which IR0
+ * does not manage). 0 features: FXSAVE only.
+ */
+static uint64_t fpu_xfeatures;
+static uint32_t fpu_xstate_size = GUEST_FXSAVE_SIZE;
+
+static const struct fpu_xstate *task_fpu(const task_t *task)
 {
 	return task->arch.fpu_valid ? &task->arch.fpu : &fpu_init_state;
 }
 
 void fpu_init(void)
 {
+	uint32_t a, b, c, d, lo, hi;
+
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+			 : "a"(1), "c"(0));
+	if (!(c & (1U << 27)))
+		return;
+	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+	(void)a;
+	(void)b;
+	(void)d;
+	(void)hi;
+	fpu_xfeatures = lo & (FPU_XFEATURES_LEGACY | FPU_XFEATURE_YMM);
+	fpu_xstate_size = (fpu_xfeatures & FPU_XFEATURE_YMM)
+		? FPU_XSTATE_AVX_END : GUEST_FXSAVE_SIZE + 64U;
+}
+
+uint64_t fpu_xstate_features(uint32_t *size)
+{
+	if (size)
+		*size = fpu_xstate_size;
+	return fpu_xfeatures;
 }
 
 /* Nothing is live: each task keeps its own. */
@@ -72,8 +108,10 @@ void fpu_save_sigcontext(struct sigcontext *ctx)
 {
 	process_t *p = process_get_current();
 
-	if (ctx && p)
-		ctx->fpstate = *task_fpu(&p->task);
+	if (!ctx || !p)
+		return;
+	ctx->fpstate = *task_fpu(&p->task);
+	fpu_xstate_mark(&ctx->fpstate, fpu_xfeatures, fpu_xstate_size);
 }
 
 void fpu_signal_enter(void)
@@ -88,7 +126,10 @@ int fpu_sanitize_sigcontext(struct sigcontext *ctx)
 {
 	if (!ctx)
 		return 0;
-	ctx->fpstate.mxcsr &= FPU_MXCSR_MASK;
+	ctx->fpstate.legacy.mxcsr &= FPU_MXCSR_MASK;
+	ctx->fpstate.xstate_bv &= fpu_xfeatures;
+	ctx->fpstate.xcomp_bv = 0;
+	memset(ctx->fpstate.hdr_reserved, 0, sizeof(ctx->fpstate.hdr_reserved));
 	return 1;
 }
 
@@ -109,7 +150,7 @@ unsigned int fpu_exception_status(uint64_t vector)
 
 	if (!p)
 		return 0;
-	fp = task_fpu(&p->task);
+	fp = &task_fpu(&p->task)->legacy;
 	if (vector == X86_TRAP_MF)
 		err = (unsigned int)(fp->swd & ~fp->cwd);
 	else
@@ -123,13 +164,19 @@ unsigned int fpu_exception_status(uint64_t vector)
  */
 void hosted_guest_fpu_out(struct host_guest_regs *regs, const task_t *task)
 {
-	memcpy(regs->vector, task_fpu(task), GUEST_FXSAVE_SIZE);
-	if (!task->arch.fpu_valid)
-		memset(regs->vector + GUEST_FXSAVE_SIZE, 0, FPU_XSAVE_HEADER);
+	/*
+	 * Not the software bytes of the FXSAVE area: they describe the host's
+	 * frame (its XSAVE size), and with another size the host restores the
+	 * FXSAVE area alone.
+	 */
+	memcpy(regs->vector, task_fpu(task), GUEST_FP_SW_BYTES);
+	memcpy(regs->vector + GUEST_FXSAVE_SIZE,
+	       (const uint8_t *)task_fpu(task) + GUEST_FXSAVE_SIZE,
+	       fpu_xstate_size - GUEST_FXSAVE_SIZE);
 }
 
 void hosted_guest_fpu_in(const struct host_guest_regs *regs, task_t *task)
 {
-	memcpy(&task->arch.fpu, regs->vector, GUEST_FXSAVE_SIZE);
+	memcpy(&task->arch.fpu, regs->vector, fpu_xstate_size);
 	task->arch.fpu_valid = 1;
 }

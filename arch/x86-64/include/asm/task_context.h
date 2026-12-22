@@ -63,7 +63,7 @@ typedef struct arch_task_context
 	 * starts with the FNINIT control word and the default MXCSR.
 	 */
 	uint64_t fpu_valid;
-	struct _fpstate_64 fpu;
+	struct fpu_xstate fpu;
 } arch_task_context_t;
 
 _Static_assert(offsetof(arch_task_context_t, rip) == 0x80,

@@ -48,6 +48,6 @@ void elf_core_set_gregs(struct sigcontext *ctx, uint64_t *tls, const void *in)
 
 size_t elf_core_fpregs(const struct sigcontext *ctx, void *out)
 {
-	memcpy(out, &ctx->fpstate, sizeof(ctx->fpstate));
-	return sizeof(ctx->fpstate);
+	memcpy(out, &ctx->fpstate.legacy, sizeof(ctx->fpstate.legacy));
+	return sizeof(ctx->fpstate.legacy);
 }

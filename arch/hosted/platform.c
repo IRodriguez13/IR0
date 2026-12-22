@@ -36,6 +36,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <arch/x86-64/sources/cpu_flags.h>
+
 /* RAM below this is the kernel's: its root page, then its heap. */
 #define HOSTED_RAM_KERNEL_END 0x02000000UL
 
@@ -159,8 +161,10 @@ int cpu_random_seed(uint64_t *word)
 
 int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 {
+	uint32_t words[CPUINFO_WORDS];
 	uint32_t reg[4];
 	char vendor[13];
+	int n;
 
 	if (!buf || count == 0 || cpu != 0)
 		return -EINVAL;
@@ -170,9 +174,13 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 			 : "0"(0), "3"(0));
 	memcpy(vendor, &reg[1], 12);
 	vendor[12] = '\0';
-	return snprintf(buf, count,
-			"processor\t: 0\nvendor_id\t: %s\nmodel name\t: IR0 hosted\n",
-			vendor);
+	cpuinfo_read_words(words);
+	n = snprintf(buf, count,
+		     "processor\t: 0\nvendor_id\t: %s\nmodel name\t: IR0 hosted\n",
+		     vendor);
+	if (n < 0 || (size_t)n >= count)
+		return n;
+	return n + (int)cpuinfo_flags_line(words, buf + n, count - (size_t)n);
 }
 
 /* The host is not a hypervisor: no instruction is trapped or translated. */

@@ -121,9 +121,9 @@ What it costs and what it leaves out, for now:
   a task touches after it is one more stop. Tagging the guest by root (one
   guest for each address space, as UML) needs the common TLB code to tell
   the ISA about roots that are not active; it is a later step.
-- The upper halves of the AVX registers are the task's own across stops,
-  but IR0's signal frames hold the FXSAVE image only, as on hardware where
-  IR0 does not turn AVX on.
+- Each task keeps the XSAVE state up to AVX (what the host's XCR0 gives
+  the guest, at most 832 bytes); larger host state (PKRU, AVX-512) is the
+  stub's, not the task's.
 - User code that jumps into the stub can make system calls of the host. The
   guest is a debugging platform, not a sandbox.
 - A host keeps at most `vm.max_map_count` mappings in the guest; past it the

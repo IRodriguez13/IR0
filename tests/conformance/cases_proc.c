@@ -26,6 +26,17 @@
 #define THREAD_FLAGS 0x00010f00UL
 /* VM, VFORK. */
 #define VFORK_FLAGS 0x00004100UL
+/*
+ * SIMD register v15 of the ISA, as wide as the kernel lets user code use
+ * it: ymm15 with the AVX state enabled, else xmm15; q15 on arm64.
+ */
+#define SIMD_MAX 32
+/* Linux x86-64 ucontext: uc_mcontext.fpregs, and in the image the xmm and
+ * YMM-high areas and _fpx_sw_bytes.magic1. */
+#define UC_FPREGS_OFF 224
+#define FX_XMM_OFF 160
+#define XS_YMMH_OFF 576
+#define FX_SW_MAGIC_OFF 464
 
 static volatile int g_hits;
 static volatile int g_last_sig;
@@ -1498,5 +1509,162 @@ int sig_ill_si_code(void)
 #else
 	EXPECT(RT_EXITCODE(status), 1);	/* ILL_ILLOPC */
 #endif
+	return CONF_PASS;
+}
+
+
+static int simd_width(void)
+{
+#if defined(__x86_64__)
+	unsigned int a, b, c, d, lo, hi;
+
+	__asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+			 : "a"(1), "c"(0));
+	(void)a;
+	(void)b;
+	(void)d;
+	/* A CPU with XSAVE and AVX: Linux always lets programs use AVX. */
+	if ((c & (1U << 26)) && (c & (1U << 28)) && !(c & (1U << 27)))
+		return 0;
+	if (!(c & (1U << 27)) || !(c & (1U << 28)))
+		return 16;
+	__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+	(void)hi;
+	return (lo & 6U) == 6U ? 32 : 16;
+#else
+	return 16;
+#endif
+}
+
+static void simd_set(const unsigned char *v, int width)
+{
+#if defined(__x86_64__)
+	if (width == 32)
+		__asm__ volatile("vmovdqu (%0), %%ymm15" : : "r"(v) : "memory");
+	else
+		__asm__ volatile("movdqu (%0), %%xmm15" : : "r"(v) : "memory");
+#else
+	(void)width;
+	__asm__ volatile("ldr q15, [%0]" : : "r"(v) : "memory", "v15");
+#endif
+}
+
+static void simd_get(unsigned char *v, int width)
+{
+#if defined(__x86_64__)
+	if (width == 32)
+		__asm__ volatile("vmovdqu %%ymm15, (%0)" : : "r"(v) : "memory");
+	else
+		__asm__ volatile("movdqu %%xmm15, (%0)" : : "r"(v) : "memory");
+#else
+	(void)width;
+	__asm__ volatile("str q15, [%0]" : : "r"(v) : "memory");
+#endif
+}
+
+static void simd_fill(unsigned char *v, unsigned char seed)
+{
+	int i;
+
+	for (i = 0; i < SIMD_MAX; i++)
+		v[i] = (unsigned char)(seed + i * 7);
+}
+
+static volatile int g_simd_width;
+static volatile int g_simd_xstate;	/* the frame said XSAVE state */
+
+/*
+ * Clobber the register, then write a new value into the frame: on
+ * rt_sigreturn the interrupted code gets the frame's value (Linux
+ * restore_sigcontext()).
+ */
+static void simd_handler(int sig, siginfo_t *info, void *uctx)
+{
+	unsigned char v[SIMD_MAX];
+
+	(void)sig;
+	(void)info;
+	simd_fill(v, 0x55);
+	simd_set(v, g_simd_width);
+#if defined(__x86_64__)
+	{
+		unsigned char *fp;
+		unsigned int magic;
+		int i;
+
+		__builtin_memcpy(&fp, (unsigned char *)uctx + UC_FPREGS_OFF, sizeof(fp));
+		__builtin_memcpy(&magic, fp + FX_SW_MAGIC_OFF, sizeof(magic));
+		g_simd_xstate = magic == 0x46505853U;
+		simd_fill(v, 0x90);
+		for (i = 0; i < 16; i++)
+			fp[FX_XMM_OFF + 15 * 16 + i] = v[i];
+		if (g_simd_width == 32 && g_simd_xstate)
+		{
+			for (i = 0; i < 16; i++)
+				fp[XS_YMMH_OFF + 15 * 16 + i] = v[16 + i];
+		}
+	}
+#else
+	(void)uctx;
+#endif
+}
+
+/*
+ * The SIMD registers are the task's own: a context switch to a process
+ * that sets them, and a handler that clobbers them, leave them intact;
+ * a handler that edits the frame sets what the code resumes with. With
+ * the AVX state enabled the frame is XSAVE state (FP_XSTATE_MAGIC1) and
+ * the upper halves of ymm survive too.
+ */
+int proc_simd_state_preserved(void)
+{
+	struct ksigaction old;
+	unsigned char want[SIMD_MAX], got[SIMD_MAX];
+	int width = simd_width();
+	int status = 0, i;
+	long pid;
+
+	g_simd_width = width;
+	rt_diag("simd_width=", width);
+	CHECK(width != 0);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		simd_fill(want, 0x33);
+		for (;;)
+		{
+			simd_set(want, width);
+			(void)S0(SYS_sched_yield);
+		}
+	}
+	simd_fill(want, 0x11);
+	simd_set(want, width);
+	for (i = 0; i < 50; i++)
+		(void)S0(SYS_sched_yield);
+	for (i = 0; i < SIMD_MAX; i++)
+		got[i] = 0;
+	simd_get(got, width);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(conf_child_status(pid, &status, 5000), pid);
+	CHECK(rt_memeq(got, want, (size_t)width));
+
+	EXPECT(rt_sigaction(SIGUSR1,
+			    (void (*)(int))(void (*)(void))simd_handler,
+			    SA_SIGINFO, &old), 0);
+	g_simd_xstate = 0;
+	simd_set(want, width);
+	EXPECT(S2(SYS_kill, S0(SYS_getpid), SIGUSR1), 0);
+	for (i = 0; i < SIMD_MAX; i++)
+		got[i] = 0;
+	simd_get(got, width);
+	EXPECT(S4(SYS_rt_sigaction, SIGUSR1, &old, 0, 8), 0);
+	rt_diag("frame_xstate=", g_simd_xstate);
+#if defined(__x86_64__)
+	simd_fill(want, 0x90);
+	if (width == 32)
+		CHECK(g_simd_xstate);
+#endif
+	CHECK(rt_memeq(got, want, (size_t)width));
 	return CONF_PASS;
 }

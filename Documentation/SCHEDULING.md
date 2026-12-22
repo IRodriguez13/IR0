@@ -140,8 +140,10 @@ caller.
   (eager switching, `arch/<isa>/sources/fpu.c` behind
   `<ir0/fpu_backend.h>`). A fork child starts with its parent's registers,
   `execve` resets them (`fpu_flush_thread()`), and the signal frame keeps
-  the interrupted registers for `rt_sigreturn` (x86-64: the FXSAVE image;
-  arm64: an `fpsimd_context` record).
+  the interrupted registers for `rt_sigreturn` (x86-64: the XSAVE image
+  with x87, SSE and AVX, marked with `FP_XSTATE_MAGIC1/2` as Linux does,
+  or the FXSAVE image on CPUs without XSAVE; arm64: an `fpsimd_context`
+  record).
 
 ## Strengths
 

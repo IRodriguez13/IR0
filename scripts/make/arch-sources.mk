@@ -13,6 +13,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/interface.o \
 	arch/x86-64/sources/percpu.o \
 	arch/x86-64/sources/platform.o \
+	arch/x86-64/sources/cpu_flags.o \
 	arch/x86-64/sources/gdt.o \
 	arch/x86-64/sources/tss.o \
 	arch/x86-64/sources/early.o \

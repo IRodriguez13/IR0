@@ -38,6 +38,25 @@ struct _fpstate_64
 
 _Static_assert(sizeof(struct _fpstate_64) == 512, "FXSAVE image is 512 bytes");
 
+/* Largest XSAVE image IR0 keeps: x87, SSE and AVX take 832 bytes. */
+#define FPU_XSTATE_MAX 1024u
+
+/*
+ * The XSAVE image in the standard format (Linux struct xregs_state): the
+ * FXSAVE area, the XSAVE header, then the extended components at their
+ * CPUID 0xD offsets. Without XSAVE only the FXSAVE area is used.
+ */
+struct fpu_xstate
+{
+	struct _fpstate_64 legacy;
+	uint64_t xstate_bv;
+	uint64_t xcomp_bv;
+	uint64_t hdr_reserved[6];
+	unsigned char ext[FPU_XSTATE_MAX - 576];
+};
+
+_Static_assert(sizeof(struct fpu_xstate) == FPU_XSTATE_MAX, "XSAVE image size");
+
 /*
  * Portable code must not open these fields — use arch_task_load/store_sigcontext
  * and arch_signal_* helpers only.
@@ -69,8 +88,8 @@ struct sigcontext
 	 * FP/SIMD state of the interrupted code. Linux points uc_mcontext.fpstate
 	 * at a separate area; IR0's frame carries the image inline.
 	 */
-	struct _fpstate_64 fpstate;
+	struct fpu_xstate fpstate;
 };
 
-/* Linux x86-64 ucontext_t, including the FP save area. */
-#define IR0_UCONTEXT_BYTES 936u
+/* Linux x86-64 ucontext: flags, link, stack, mcontext gregs, fpregs, sigmask. */
+#define IR0_UCONTEXT_BYTES 424u

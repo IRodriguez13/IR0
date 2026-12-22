@@ -54,6 +54,7 @@ ARCH_OBJS := \
 	arch/hosted/task.o \
 	arch/hosted/time.o \
 	arch/x86-64/sources/debug_trap.o \
+	arch/x86-64/sources/cpu_flags.o \
 	arch/x86-64/sources/elf_core.o \
 	arch/x86-64/sources/ptrace.o \
 	arch/x86-64/sources/elf_policy.o \
