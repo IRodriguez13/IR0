@@ -19,11 +19,13 @@
 #include <sys/epoll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/signalfd.h>
 #include <sys/timerfd.h>
 #include <string.h>
 #include <time.h>
 
 #define WAIT_MS 5000L
+#define SIGBIT(sig) (1UL << ((sig) - 1))
 
 /* ppoll(2) over @n entries, @ms milliseconds (-1 waits forever). */
 static long poll_ms(struct pollfd *fds, unsigned long n, long ms)
@@ -498,3 +500,146 @@ int poll_eventfd_semaphore(void)
 	EXPECT_ERR(S3(SYS_read, fd, &got, sizeof(got)), EAGAIN);
 	return CONF_PASS;
 }
+
+/* Send @sig to @pid from a child after 50 ms; the child's pid. */
+static long delayed_kill(long pid, int sig)
+{
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 50000000L };
+	long child = rt_fork();
+
+	if (child != 0)
+		return child;
+	(void)S2(SYS_nanosleep, &ts, 0);
+	rt_exit(S2(SYS_kill, pid, sig) == 0 ? 0 : 1);
+}
+
+/*
+ * signalfd(2): a blocked signal in the mask reads as a signalfd_siginfo and
+ * leaves the pending set; one outside stays pending. Linux fs/signalfd.c.
+ */
+int poll_signalfd_read(void)
+{
+	struct signalfd_siginfo si[2];
+	unsigned long mask = SIGBIT(SIGUSR1);
+	unsigned long both = SIGBIT(SIGUSR1) | SIGBIT(SIGUSR2);
+	unsigned long old = 0;
+	unsigned long pend = 0;
+	struct pollfd p;
+	long self = S0(SYS_getpid);
+	long fd;
+	long r;
+
+	OK(r, S4(SYS_rt_sigprocmask, SIG_BLOCK, &both, &old, 8));
+	OK(fd, S4(SYS_signalfd4, -1, &mask, 8, SFD_NONBLOCK | SFD_CLOEXEC));
+	EXPECT(S3(SYS_fcntl, fd, F_GETFD, 0), FD_CLOEXEC);
+	EXPECT_ERR(S3(SYS_read, fd, si, sizeof(si[0])), EAGAIN);
+	p.fd = (int)fd;
+	p.events = POLLIN;
+	p.revents = 0;
+	EXPECT(poll_ms(&p, 1, 0), 0);
+	OK(r, S2(SYS_kill, self, SIGUSR1));
+	EXPECT(poll_ms(&p, 1, 0), 1);
+	CHECK(p.revents == POLLIN);
+	EXPECT_ERR(S3(SYS_read, fd, si, sizeof(si[0]) - 1), EINVAL);
+	EXPECT(S3(SYS_read, fd, si, sizeof(si)), sizeof(si[0]));
+	CHECK(si[0].ssi_signo == SIGUSR1 && si[0].ssi_code == SI_USER);
+	CHECK(si[0].ssi_pid == (unsigned)self);
+	CHECK(si[0].ssi_uid == (unsigned)S0(SYS_getuid));
+	EXPECT_ERR(S3(SYS_read, fd, si, sizeof(si[0])), EAGAIN);
+	/* A new mask for the same descriptor; SIGUSR1 then stays pending. */
+	mask = SIGBIT(SIGUSR2);
+	EXPECT(S4(SYS_signalfd4, fd, &mask, 8, 0), fd);
+	OK(r, S2(SYS_kill, self, SIGUSR1));
+	OK(r, S2(SYS_kill, self, SIGUSR2));
+	EXPECT(S3(SYS_read, fd, si, sizeof(si)), sizeof(si[0]));
+	CHECK(si[0].ssi_signo == SIGUSR2);
+	OK(r, S2(SYS_rt_sigpending, &pend, 8));
+	CHECK(pend & SIGBIT(SIGUSR1));
+	mask = SIGBIT(SIGUSR1);
+	EXPECT(S4(SYS_signalfd4, fd, &mask, 8, 0), fd);
+	EXPECT(S3(SYS_read, fd, si, sizeof(si)), sizeof(si[0]));
+	CHECK(si[0].ssi_signo == SIGUSR1);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(r, S4(SYS_rt_sigprocmask, SIG_SETMASK, &old, 0, 8));
+	return CONF_PASS;
+}
+
+/* Queued real-time signals carry their value; a read takes several. */
+int poll_signalfd_queue(void)
+{
+	struct signalfd_siginfo si[3];
+	unsigned long mask = SIGBIT(SIGRTMIN + 1);
+	unsigned long old = 0;
+	siginfo_t info;
+	long self = S0(SYS_getpid);
+	long fd;
+	long r;
+
+	OK(r, S4(SYS_rt_sigprocmask, SIG_BLOCK, &mask, &old, 8));
+	OK(fd, S4(SYS_signalfd4, -1, &mask, 8, SFD_NONBLOCK));
+	memset(&info, 0, sizeof(info));
+	info.si_signo = SIGRTMIN + 1;
+	info.si_code = SI_QUEUE;
+	info.si_pid = (int)self;
+	info.si_uid = (unsigned)S0(SYS_getuid);
+	info.si_value.sival_int = 41;
+	OK(r, S3(SYS_rt_sigqueueinfo, self, SIGRTMIN + 1, &info));
+	info.si_value.sival_int = 42;
+	OK(r, S3(SYS_rt_sigqueueinfo, self, SIGRTMIN + 1, &info));
+	EXPECT(S3(SYS_read, fd, si, sizeof(si)), 2 * sizeof(si[0]));
+	CHECK(si[0].ssi_code == SI_QUEUE && si[0].ssi_int == 41);
+	CHECK(si[1].ssi_int == 42 && si[1].ssi_pid == (unsigned)self);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(r, S4(SYS_rt_sigprocmask, SIG_SETMASK, &old, 0, 8));
+	return CONF_PASS;
+}
+
+/* A blocking read and a poll wait for a signal sent later. */
+int poll_signalfd_wait(void)
+{
+	struct signalfd_siginfo si;
+	unsigned long mask = SIGBIT(SIGUSR1);
+	unsigned long old = 0;
+	struct pollfd p;
+	long self = S0(SYS_getpid);
+	int status = 0;
+	long fd;
+	long pid;
+	long r;
+
+	OK(r, S4(SYS_rt_sigprocmask, SIG_BLOCK, &mask, &old, 8));
+	OK(fd, S4(SYS_signalfd4, -1, &mask, 8, 0));
+	OK(pid, delayed_kill(self, SIGUSR1));
+	EXPECT(S3(SYS_read, fd, &si, sizeof(si)), sizeof(si));
+	CHECK(si.ssi_signo == SIGUSR1 && si.ssi_pid == (unsigned)pid);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	OK(pid, delayed_kill(self, SIGUSR1));
+	p.fd = (int)fd;
+	p.events = POLLIN;
+	p.revents = 0;
+	EXPECT(poll_ms(&p, 1, WAIT_MS), 1);
+	EXPECT(S3(SYS_read, fd, &si, sizeof(si)), sizeof(si));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(r, S4(SYS_rt_sigprocmask, SIG_SETMASK, &old, 0, 8));
+	return CONF_PASS;
+}
+
+/* signalfd4(2) errors: Linux do_signalfd4(). */
+int poll_signalfd_errors(void)
+{
+	unsigned long mask = SIGBIT(SIGUSR1);
+	int fds[2];
+	long r;
+
+	EXPECT_ERR(S4(SYS_signalfd4, -1, &mask, 4, 0), EINVAL);
+	EXPECT_ERR(S4(SYS_signalfd4, -1, &mask, 8, 0x40), EINVAL);
+	EXPECT_ERR(S4(SYS_signalfd4, 999, &mask, 8, 0), EBADF);
+	OK(r, S2(SYS_pipe2, fds, 0));
+	EXPECT_ERR(S4(SYS_signalfd4, fds[0], &mask, 8, 0), EINVAL);
+	EXPECT_ERR(S4(SYS_signalfd4, -1, 1, 8, 0), EFAULT);
+	(void)S1(SYS_close, fds[0]);
+	(void)S1(SYS_close, fds[1]);
+	return CONF_PASS;
+}
+

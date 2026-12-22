@@ -81,6 +81,7 @@
 #define __NR_fsync                   82
 #define __NR_fdatasync               83
 #define __NR_sync_file_range         84
+#define __NR_signalfd4               74
 #define __NR_timerfd_create          85
 #define __NR_timerfd_settime         86
 #define __NR_timerfd_gettime         87

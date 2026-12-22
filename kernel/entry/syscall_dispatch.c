@@ -34,6 +34,7 @@
 #include <ir0/memfd.h>
 #include <ir0/eventfd.h>
 #include <ir0/timerfd.h>
+#include <ir0/signalfd.h>
 #include <ir0/ktm/klog.h>
 #include <ktm.h>
 #include <config.h>
@@ -91,6 +92,8 @@ WRAP3(sys_shmctl, int, int, void *)
 WRAP2(sys_memfd_create, const char *, unsigned int)
 WRAP2(sys_eventfd2, unsigned int, int)
 WRAP2(sys_timerfd_create, int, int)
+WRAP3(sys_signalfd, int, const uint64_t *, size_t)
+WRAP4(sys_signalfd4, int, const uint64_t *, size_t, int)
 WRAP3(sys_timer_create, int, const void *, int *)
 WRAP4(sys_timer_settime, int, int, const struct itimerspec *,
       struct itimerspec *)
@@ -385,6 +388,8 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_MUNMAP] = wrap_sys_munmap;
   syscall_semantic_table[IR0_SYSCALL_MSYNC] = wrap_sys_msync;
   syscall_semantic_table[IR0_SYSCALL_MREMAP] = wrap_sys_mremap;
+  syscall_semantic_table[IR0_SYSCALL_SIGNALFD] = wrap_sys_signalfd;
+  syscall_semantic_table[IR0_SYSCALL_SIGNALFD4] = wrap_sys_signalfd4;
   syscall_semantic_table[IR0_SYSCALL_NANOSLEEP] = wrap_sys_nanosleep;
   syscall_semantic_table[IR0_SYSCALL_NEWFSTATAT] = wrap_sys_newfstatat;
   syscall_semantic_table[IR0_SYSCALL_OPEN] = wrap_sys_open;

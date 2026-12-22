@@ -185,6 +185,19 @@ typedef struct
 		{
 			void *si_addr;
 		} _sigfault;
+		struct
+		{
+			int32_t si_pid;
+			uint32_t si_uid;
+			int32_t si_status;
+			int64_t si_utime;
+			int64_t si_stime;
+		} _sigchld;
+		struct
+		{
+			int64_t si_band;
+			int32_t si_fd;
+		} _sigpoll;
 	} _sifields;
 } siginfo_t;
 

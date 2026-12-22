@@ -22,6 +22,7 @@
 #include <ir0/fault.h>
 #include <ir0/oops.h>
 #include <ir0/posix_timers.h>
+#include <ir0/signalfd.h>
 #include <ir0/process.h>
 #include <ir0/process_domains.h>
 #include <ir0/clone.h>
@@ -901,6 +902,7 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 		kfree(q);
 	if (spare)
 		kfree(spare);
+	signalfd_notify();
 
 	if (group || (t->signal_mask & bit))
 		t = signal_pick_thread(t, sig);

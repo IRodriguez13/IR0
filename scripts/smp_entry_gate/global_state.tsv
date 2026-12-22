@@ -303,6 +303,7 @@ fs/pseudo_fs_registry.c	g_proc_entries	24
 fs/pseudo_fs_registry.c	g_proc_count	25
 fs/pseudo_fs_registry.c	g_dyn_regs	35
 fs/pseudo_fs_registry.c	g_dyn_reg_count	36
+fs/signalfd.c	signalfd_files	34
 fs/simplefs/simplefs.c	g_stores	64
 fs/simplefs/simplefs.c	g_mounts	65
 fs/simplefs/simplefs.c	simplefs_ops	893
@@ -332,7 +333,7 @@ kernel/boot/boot_log_hostshare.c	g_boot_log_dump	31
 kernel/boot/boot_params.c	g_boot_params	13
 kernel/boot/cmdline.c	g_tty_smoke_cmdline	18
 kernel/boot/cmdline.c	g_ip_dhcp_cmdline	19
-kernel/entry/syscall_dispatch.c	native_syscall_handlers	291
+kernel/entry/syscall_dispatch.c	native_syscall_handlers	294
 kernel/futex/futex.c	futex_lock	67
 kernel/futex/futex.c	futex_queues	68
 kernel/futex/futex.c	ir0_futex_before_sleep	71
@@ -382,8 +383,8 @@ kernel/process/registry.c	last_pid	15
 kernel/process/registry.c	total_forks	33
 kernel/process/registry_lock.c	process_registry	13
 kernel/process/resources.c	g_exit_ops	17
-kernel/signals/signals.c	sigqueue_lock	74
-kernel/signals/signals.c	sigpending_users	89
+kernel/signals/signals.c	sigqueue_lock	75
+kernel/signals/signals.c	sigpending_users	90
 kernel/time/clock.c	clock_ready	37
 kernel/time/clock.c	jiffies_64	40
 kernel/time/posix_timers.c	posix_timers_lock	67

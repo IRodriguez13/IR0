@@ -42,6 +42,7 @@ enum file_type
 	FILE_SHMEM,
 	FILE_EVENTFD,
 	FILE_TIMERFD,
+	FILE_SIGNALFD,
 };
 
 /*
