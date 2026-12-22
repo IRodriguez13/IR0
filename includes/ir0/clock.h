@@ -97,7 +97,8 @@ void clockevent_program(uint64_t expires_ns);
 /*
  * A timer was queued first, to expire at @expires_ns: the timekeeping CPU
  * sets its local timer sooner when that comes before its next event
- * (Linux hrtimer_reprogram()). From mod_timer().
+ * (Linux hrtimer_reprogram()); another CPU interrupts it to do so. From
+ * mod_timer(), and from the reschedule interrupt with the first expiry.
  */
 void tick_timer_queued(uint64_t expires_ns);
 

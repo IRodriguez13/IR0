@@ -14,6 +14,7 @@
  */
 
 #include <ir0/atomic.h>
+#include <ir0/clock.h>
 #include <ir0/cpu.h>
 #include <ir0/delay.h>
 #include <ir0/errno.h>
@@ -22,6 +23,7 @@
 #include <ir0/problems.h>
 #include <ir0/smp.h>
 #include <ir0/spinlock.h>
+#include <ir0/timer.h>
 #include <config.h>
 
 enum csd_state
@@ -169,4 +171,6 @@ void generic_smp_call_function_interrupt(void)
 void scheduler_ipi(void)
 {
 	cpu_local()->resched_ipis++;
+	/* Maybe a timer queued elsewhere for the CPU that runs the queue. */
+	tick_timer_queued(timer_next_expiry());
 }

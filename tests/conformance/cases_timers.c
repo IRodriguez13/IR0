@@ -84,6 +84,47 @@ int time_short_sleep_precision(void)
 	return CONF_PASS;
 }
 
+/*
+ * The same on every CPU: a timer queued on a CPU that does not run the
+ * timer queue still ends its sleep close to the time asked (Linux arms
+ * the hrtimer on the sleeping CPU; a kernel with one queue must tell the
+ * CPU that runs it). A hundred sleeps of 100 us that each wait for a 1 ms
+ * tick take 80 ms or more.
+ */
+int time_short_sleep_every_cpu(void)
+{
+	struct timespec req = { 0, 100000L };
+	unsigned long all[16] = { 0 };
+	unsigned long one[16];
+	long worst = 0;
+	int cpu;
+
+	EXPECT(S3(SYS_sched_getaffinity, 0, sizeof(all), all) > 0, 1);
+	for (cpu = 0; cpu < 64; cpu++)
+	{
+		long t0;
+		long t1;
+		int i;
+
+		if (!(all[0] & (1UL << cpu)))
+			continue;
+		rt_fill(one, 0, sizeof(one));
+		one[0] = 1UL << cpu;
+		EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(one), one), 0);
+		OK(t0, rt_now_ms());
+		for (i = 0; i < 100; i++)
+			EXPECT(S4(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &req,
+				  0), 0);
+		OK(t1, rt_now_ms());
+		if (t1 - t0 > worst)
+			worst = t1 - t0;
+	}
+	EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(all), all), 0);
+	rt_diag("worst_hundred_100us_sleeps_ms", worst);
+	CHECK(worst < 50);
+	return CONF_PASS;
+}
+
 /* Wait up to @ms for @n timer signals; how many came. */
 static long wait_timer_sigs(long n, long ms)
 {

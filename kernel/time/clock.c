@@ -26,6 +26,7 @@
 #include <ir0/process.h>
 #include <ir0/rtc.h>
 #include <ir0/sched.h>
+#include <ir0/smp.h>
 #include <ir0/syscall_frame.h>
 #include <ir0/timekeeping.h>
 #include <ir0/timer.h>
@@ -224,7 +225,7 @@ static void tick_program(struct ir0_cpu_local *cpu)
 		if (first < next)
 			next = first;
 	}
-	cpu->next_event_ns = next;
+	atomic64_set(&cpu->next_event_ns, (int64_t)next);
 	clockevent_program(next);
 }
 
@@ -237,8 +238,20 @@ void tick_timer_queued(uint64_t expires_ns)
 		return;
 	flags = irq_save();
 	cpu = cpu_local();
-	if (cpu_id() == tick_do_timer_cpu && expires_ns < cpu->next_event_ns)
-		tick_program(cpu);
+	if (cpu_id() == tick_do_timer_cpu)
+	{
+		if (expires_ns < (uint64_t)atomic64_read(&cpu->next_event_ns))
+			tick_program(cpu);
+	}
+	else if (expires_ns < (uint64_t)atomic64_read(
+			 &cpu_local_by_id(tick_do_timer_cpu)->next_event_ns))
+	{
+		/*
+		 * Racing its tick_program() this may miss: then the timer is
+		 * at most one tick late, as before.
+		 */
+		smp_send_reschedule(tick_do_timer_cpu);
+	}
 	irq_restore(flags);
 }
 

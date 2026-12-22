@@ -56,8 +56,11 @@ struct ir0_cpu_local
 	uint64_t tick_counted_ns;
 	/* Ticks into the running task's quantum. */
 	unsigned int quantum_ticks;
-	/* ktime the local timer is set for; see tick_program(). */
-	uint64_t next_event_ns;
+	/*
+	 * ktime the local timer is set for; see tick_program(). Other CPUs
+	 * read it to know whether to interrupt this one.
+	 */
+	atomic64_t next_event_ns;
 	void *irq_frame;	/* opaque ISA frame of the IRQ being handled */
 	/* Set by the first switch_to() on this CPU, which leaves the boot stack. */
 	int sched_has_running_context;

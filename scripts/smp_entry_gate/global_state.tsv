@@ -389,8 +389,8 @@ kernel/process/registry_lock.c	process_registry	13
 kernel/process/resources.c	g_exit_ops	17
 kernel/signals/signals.c	sigqueue_lock	75
 kernel/signals/signals.c	sigpending_users	90
-kernel/time/clock.c	clock_ready	37
-kernel/time/clock.c	jiffies_64	40
+kernel/time/clock.c	clock_ready	38
+kernel/time/clock.c	jiffies_64	41
 kernel/time/posix_timers.c	posix_timers_lock	67
 kernel/time/time_sys.c	itimer_lock	39
 kernel/time/timekeeping.c	tk	35
@@ -587,8 +587,8 @@ sched/idle.c	idle_polls	30
 sched/idle.c	idle_poll_count	31
 sched/loadavg.c	avenrun	28
 sched/loadavg.c	calc_load_ticks	29
-smp/call_function.c	smp_stopping	47
-smp/call_function.c	cfd_data	50
+smp/call_function.c	smp_stopping	49
+smp/call_function.c	cfd_data	52
 smp/cpu_topology.c	possible_mask	28
 smp/cpu_topology.c	present_mask	29
 smp/cpu_topology.c	online_mask	30
