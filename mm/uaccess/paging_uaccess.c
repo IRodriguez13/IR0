@@ -16,6 +16,10 @@
 #include <ir0/mm_alloc.h>
 #include <ir0/tlb_sync.h>
 #include <ir0/pmm.h>
+#include <ir0/mman.h>
+#include <ir0/mm_struct.h>
+#include <ir0/process.h>
+#include <ir0/vma.h>
 #include <string.h>
 #include <ir0/paging.h>
 #include <mm/paging/paging_internal.h>
@@ -29,12 +33,14 @@
  */
 
 /*
- * Give the COW page at @vaddr a private copy of its shared frame, mapped
- * writable or read-only. Kernel writes via PA identity must not touch a
- * RO+COW shared frame (that bypasses hardware WP and corrupts the sibling
- * mm), and mprotect without PROT_WRITE must stop a later write from copying.
+ * Give the page at @vaddr a private copy of its frame, mapped writable or
+ * read-only; unless @any, only a COW page. Kernel writes via PA identity
+ * must not touch a RO+COW shared frame (that bypasses hardware WP and
+ * corrupts the sibling mm), and mprotect without PROT_WRITE must stop a
+ * later write from copying.
  */
-int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
+static int paging_unshare(address_space_root_t root, uintptr_t vaddr,
+			  int writable, int any)
 {
 	uintptr_t page = vaddr & (uintptr_t)PAGE_FRAME_MASK;
 	uint64_t *pte;
@@ -46,7 +52,8 @@ int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
 	if (!root)
 		return -1;
 	pte = paging_get_pte(root, page);
-	if (!pte || !pte_present(*pte) || !pte_cow(*pte) || !pte_user(*pte))
+	if (!pte || !pte_present(*pte) || (!any && !pte_cow(*pte)) ||
+	    !pte_user(*pte))
 	{
 		return -1;
 	}
@@ -77,6 +84,11 @@ int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
 	if (map_flags & PAGE_EXEC)
 		paging_sync_icache_user(root, page, PAGE_SIZE_4KB);
 	return 0;
+}
+
+int paging_cow_unshare(address_space_root_t root, uintptr_t vaddr, int writable)
+{
+	return paging_unshare(root, vaddr, writable, 0);
 }
 
 /*
@@ -258,3 +270,90 @@ int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n)
     return 0;
 }
 
+
+/*
+ * Whether @vma allows the access (Linux check_vma_flags()). FOLL_FORCE
+ * writes a private mapping without PROT_WRITE and reads one without
+ * PROT_READ, as a debugger does.
+ */
+static int access_vma_ok(const struct mmap_region *vma, unsigned int gup_flags)
+{
+	if (gup_flags & FOLL_WRITE)
+		return (vma->prot & PROT_WRITE) ||
+		       ((gup_flags & FOLL_FORCE) && !(vma->flags & MAP_SHARED));
+	return vma->prot != PROT_NONE || (gup_flags & FOLL_FORCE);
+}
+
+/*
+ * The frame of @page in @t for the access (Linux __get_user_pages()):
+ * faulted in as @t's own access would be, and a forced write gets a private
+ * copy that stays read-only. mmap_lock of @t held.
+ */
+static int access_resolve_page(process_t *t, const struct mmap_region *vma,
+			       uintptr_t page, int write, uintptr_t *phys)
+{
+	address_space_root_t root = process_pgd(t);
+	int writable = (vma->prot & PROT_WRITE) != 0;
+	uint64_t *pte = paging_get_pte(root, page);
+
+	if (!pte || !pte_user_page(*pte) || pte_protnone(*pte))
+	{
+		if (handle_mm_fault(t, page, write && writable ?
+					     PF_ACCESS_WRITE : 0) != PF_DONE)
+			return -1;
+		pte = paging_get_pte(root, page);
+	}
+	if (write && pte && !pte_write(*pte))
+	{
+		if (writable ? handle_mm_fault(t, page, PF_ACCESS_WRITE) != PF_DONE
+			     : paging_unshare(root, page, 0, 1) != 0)
+			return -1;
+		pte = paging_get_pte(root, page);
+	}
+	if (!pte || !pte_user_page(*pte))
+		return -1;
+	*phys = paging_entry_pfn(*pte);
+	return 0;
+}
+
+int access_process_vm(process_t *t, uintptr_t addr, void *buf, size_t len,
+		      unsigned int gup_flags)
+{
+	int write = (gup_flags & FOLL_WRITE) != 0;
+	uint8_t *b = buf;
+	size_t done = 0;
+
+	if (!t || !t->mm || !buf || len == 0 || len > INT32_MAX ||
+	    !mm_user_va_ok(addr, len))
+		return 0;
+	mmap_write_lock(t->mm);
+	while (done < len)
+	{
+		uintptr_t va = addr + done;
+		uintptr_t page = va & (uintptr_t)PAGE_FRAME_MASK;
+		size_t off = va & (uintptr_t)PAGE_OFFSET_MASK;
+		size_t chunk = PAGE_SIZE_4KB - off;
+		struct mmap_region *vma = find_vma(t, va);
+		uintptr_t phys;
+		char *kva;
+
+		if (chunk > len - done)
+			chunk = len - done;
+		if (!vma || !access_vma_ok(vma, gup_flags) ||
+		    access_resolve_page(t, vma, page, write, &phys) != 0)
+			break;
+		kva = (char *)phys_to_virt(phys) + off;
+		if (write)
+		{
+			memcpy(kva, b + done, chunk);
+			/* A breakpoint in code: the CPU must fetch it. */
+			if (vma->prot & PROT_EXEC)
+				paging_sync_icache_user(process_pgd(t), va, chunk);
+		}
+		else
+			memcpy(b + done, kva, chunk);
+		done += chunk;
+	}
+	mmap_write_unlock(t->mm);
+	return (int)done;
+}

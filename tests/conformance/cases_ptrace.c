@@ -19,7 +19,9 @@
 
 /* <linux/ptrace.h> values, not in every libc. */
 #define PT_TRACEME 0
+#define PT_PEEKTEXT 1
 #define PT_PEEKDATA 2
+#define PT_POKETEXT 4
 #define PT_POKEDATA 5
 #define PT_CONT 7
 #define PT_ATTACH 16
@@ -87,6 +89,9 @@ struct pt_iovec
 };
 
 static volatile long g_word = PEEK_WORD;
+/* Read-only data, and pages of it that nothing reads before the test. */
+static const volatile long g_ro_word = PEEK_WORD;
+static const long g_cold[1024] __attribute__((aligned(4096))) = { 77 };
 /* The read end a seized child waits on until the tracer holds it. */
 static int g_go[2];
 
@@ -195,6 +200,11 @@ static void clone_reap_nine(void)
 	if (child < 0 || rt_wait(child, &status, PT_WALL) != child)
 		rt_exit(100);
 	rt_exit(RT_EXITED(status) && RT_EXITCODE(status) == 9 ? 6 : 101);
+}
+
+static void exit_ro_word(void)
+{
+	rt_exit((int)g_ro_word);
 }
 
 static void exec_exit_five(void)
@@ -554,5 +564,39 @@ int ptrace_clone_event(void)
 	EXPECT(run_to_exit(pid, &status), 0);
 	CHECK(RT_EXITED(status));
 	EXPECT(RT_EXITCODE(status), 6);
+	return CONF_PASS;
+}
+
+/*
+ * The tracer reaches what the tracee may not write, as a debugger does:
+ * a word of its code (a breakpoint's place) and read-only data. The
+ * tracee gets its own copy; the tracer's code stays as it was. Pages
+ * neither touched yet are read in.
+ */
+int ptrace_poke_text(void)
+{
+	long text = (long)exit_ro_word;
+	long orig = *(const volatile long *)text;
+	int status = 0;
+	long word = 0;
+	long pid = traced_child(exit_ro_word);
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_PEEKDATA, pid, (long)&g_cold[512], (long)&word), 0);
+	EXPECT(word, 0);
+	EXPECT(pt(PT_PEEKDATA, pid, (long)&g_cold[0], (long)&word), 0);
+	EXPECT(word, 77);
+	EXPECT(pt(PT_POKETEXT, pid, text, ~orig), 0);
+	EXPECT(pt(PT_PEEKTEXT, pid, text, (long)&word), 0);
+	EXPECT(word, ~orig);
+	EXPECT(*(const volatile long *)text, orig);
+	EXPECT(pt(PT_POKETEXT, pid, text, orig), 0);
+	EXPECT(pt(PT_POKEDATA, pid, (long)&g_ro_word, POKE_WORD), 0);
+	EXPECT(g_ro_word, PEEK_WORD);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), POKE_WORD);
 	return CONF_PASS;
 }

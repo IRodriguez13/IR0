@@ -688,15 +688,17 @@ static int64_t ptrace_peek(process_t *t, uint64_t addr, uint64_t data)
 {
 	uint64_t word;
 
-	if (copy_from_user_mm(process_pgd(t), addr, &word, sizeof(word)))
+	if (access_process_vm(t, addr, &word, sizeof(word), FOLL_FORCE) !=
+	    sizeof(word))
 		return -EIO;
 	return copy_to_user((void *)data, &word, sizeof(word)) ? -EFAULT : 0;
 }
 
 static int64_t ptrace_poke(process_t *t, uint64_t addr, uint64_t data)
 {
-	return copy_to_user_mm(process_pgd(t), addr, &data, sizeof(data)) ?
-	       -EIO : 0;
+	return access_process_vm(t, addr, &data, sizeof(data),
+				 FOLL_WRITE | FOLL_FORCE) == sizeof(data) ?
+		       0 : -EIO;
 }
 
 static int64_t ptrace_request(process_t *t, long request, uint64_t addr,

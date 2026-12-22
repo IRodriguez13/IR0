@@ -25,6 +25,12 @@
 #include <ir0/mm.h>
 #include <ir0/errno.h>
 
+/* access_process_vm() @gup_flags (Linux FOLL_*). */
+#define FOLL_WRITE 0x01
+#define FOLL_FORCE 0x10
+
+struct process;
+
 /**
  * copy_to_user - Copy data from kernel to user space
  * @dst: Destination address in user space
@@ -95,5 +101,14 @@ int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
 int copy_from_user_mm(address_space_root_t root, uintptr_t src, void *dst,
 		      size_t n);
 int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n);
+
+/*
+ * Read or, with FOLL_WRITE, write @len bytes of @t at @addr (Linux
+ * access_process_vm()), faulting pages in as @t would. FOLL_FORCE reaches
+ * private mappings the protection forbids: a write there goes to a private
+ * copy, which stays read-only (ptrace breakpoints). Returns the bytes done.
+ */
+int access_process_vm(struct process *t, uintptr_t addr, void *buf, size_t len,
+		      unsigned int gup_flags);
 
 #endif /* _IR0_COPY_USER_H */

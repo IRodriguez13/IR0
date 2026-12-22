@@ -57,12 +57,13 @@ tracer.
 wait toma a un tracee como hijo de su tracer y reporta sus paradas sin
 `WUNTRACED`. Los registros salen del syscall frame de la tarea
 (`PTRACE_GETREGSET` `NT_PRSTATUS`, en x86 `PTRACE_GETREGS`); la memoria
-pasa por `copy_{from,to}_user_mm()`. Un hijo queda trazado también cuando
+pasa por `access_process_vm()` con `FOLL_FORCE`: las páginas se cargan
+como las cargaría el tracee, y escribir código o datos de solo lectura va a
+una copia privada (breakpoints). Un hijo queda trazado también cuando
 el tracer del padre sigue su tipo (señal de salida `SIGCHLD`: fork; otra:
 clone) o lo pide `CLONE_PTRACE`; `CLONE_UNTRACED` lo impide. Falta:
-`PTRACE_SINGLESTEP`, regsets de FP, `PTRACE_INTERRUPT`/`LISTEN`, escribir
-texto de solo lectura (breakpoints) y el wait del tracer sobre un no-hijo
-que termina.
+`PTRACE_SINGLESTEP`, regsets de FP, `PTRACE_INTERRUPT`/`LISTEN` y el
+wait del tracer sobre un no-hijo que termina.
 
 ## 3. Flujo de datos
 

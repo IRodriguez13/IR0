@@ -69,12 +69,13 @@ fd table, credentials, cwd, signal state, and mmap list. Creation paths include
 wait matches a tracee as a child of its tracer and reports its stops
 without `WUNTRACED`. Registers come from the task's syscall frame
 (`PTRACE_GETREGSET` `NT_PRSTATUS`, x86 `PTRACE_GETREGS`); memory goes
-through `copy_{from,to}_user_mm()`. A child is traced too when its
+through `access_process_vm()` with `FOLL_FORCE`: pages are faulted in as
+the tracee would, and a write to read-only code or data goes to a private
+copy (breakpoints). A child is traced too when its
 parent's tracer follows its kind (exit signal `SIGCHLD`: fork; another:
 clone) or `CLONE_PTRACE` asks; `CLONE_UNTRACED` stops it. Not yet:
-`PTRACE_SINGLESTEP`, FP regsets, `PTRACE_INTERRUPT`/`LISTEN`, writes to
-read-only text (breakpoints) and the tracer's wait on a non-child that
-exits.
+`PTRACE_SINGLESTEP`, FP regsets, `PTRACE_INTERRUPT`/`LISTEN` and the
+tracer's wait on a non-child that exits.
 
 ## 3. Data flow
 
