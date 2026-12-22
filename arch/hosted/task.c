@@ -122,6 +122,8 @@ void ret_from_fork(task_t *last, void (*fn)(void))
 /*
  * The stack of a task that has never run, as hosted_switch() leaves one:
  * six registers, of which rbx is the first pushed, and where to return.
+ * ret_from_fork_asm calls with the stack as that return leaves it, which
+ * must be 16-byte aligned (SysV ABI): two zero slots above the address.
  */
 static void prepare_first_run(task_t *next)
 {
@@ -134,6 +136,7 @@ static void prepare_first_run(task_t *next)
 		panic("__switch_to: task without kernel stack");
 	sp = (uint64_t *)(top & ~(uintptr_t)15);
 	*--sp = 0;	/* a backtrace ends here */
+	*--sp = 0;
 	*--sp = (uint64_t)(uintptr_t)ret_from_fork_asm;
 	*--sp = 0;	/* rbp */
 	*--sp = user ? 0 : next->arch.rip;	/* rbx */
