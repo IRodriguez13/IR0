@@ -62,12 +62,16 @@ fd table, credentials, cwd, signal state, and mmap list. Creation paths include
 |------|-------|-----------------------------|
 | signal delivery | `get_signal()` takes each signal first; the tracer's resume signal is queued again | `sig << 8 \| 0x7f` |
 | syscall entry / exit (`PTRACE_SYSCALL`) | `syscall_dispatch()` / `exit_to_user_mode()`; number and arguments are read again after the entry stop | `SIGTRAP` (`\| 0x80` with `PTRACE_O_TRACESYSGOOD`) |
-| exec | `exit_to_user_mode()` after a successful execve | `PTRACE_EVENT_EXEC` with `PTRACE_O_TRACEEXEC`, else `SIGTRAP` |
+| exec | `exec_enter()` (`fs/exec.c`) after a successful execve | `PTRACE_EVENT_EXEC` with `PTRACE_O_TRACEEXEC`, else `SIGTRAP` |
+| fork / vfork / clone | `exit_to_user_mode()`; vfork in `vfork_process()`, then `PTRACE_EVENT_VFORK_DONE` | `PTRACE_EVENT_FORK`/`VFORK`/`CLONE` with `PTRACE_O_TRACEFORK`/`VFORK`/`CLONE`; message: the child's pid |
+| new traced child | `ret_from_fork_to_user()`, before its first instruction | `SIGSTOP`; `PTRACE_EVENT_STOP` when seized |
 
 wait matches a tracee as a child of its tracer and reports its stops
 without `WUNTRACED`. Registers come from the task's syscall frame
 (`PTRACE_GETREGSET` `NT_PRSTATUS`, x86 `PTRACE_GETREGS`); memory goes
-through `copy_{from,to}_user_mm()`. Not yet: fork/clone events,
+through `copy_{from,to}_user_mm()`. A child is traced too when its
+parent's tracer follows its kind (exit signal `SIGCHLD`: fork; another:
+clone) or `CLONE_PTRACE` asks; `CLONE_UNTRACED` stops it. Not yet:
 `PTRACE_SINGLESTEP`, FP regsets, `PTRACE_INTERRUPT`/`LISTEN`, writes to
 read-only text (breakpoints) and the tracer's wait on a non-child that
 exits.

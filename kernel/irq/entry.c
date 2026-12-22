@@ -22,6 +22,7 @@
 #include <ir0/task_ops.h>
 #include <ir0/tls.h>
 #include <ir0/process.h>
+#include <ir0/ptrace.h>
 
 void irqentry_exit_to_user_mode(void *frame)
 {
@@ -83,5 +84,9 @@ void tls_restore_current(void)
 
 void ret_from_fork_to_user(void)
 {
+	process_t *p = process_get_current();
+
+	if (p && p->ptrace)
+		ptrace_report_new_task(p);
 	exit_if_killed();
 }

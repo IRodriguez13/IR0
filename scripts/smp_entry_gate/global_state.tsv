@@ -381,8 +381,8 @@ kernel/printk/klog.c	g_console_busted	330
 kernel/printk/syslog.c	syslog_seq	54
 kernel/printk/syslog.c	syslog_partial	55
 kernel/printk/syslog.c	syslog_clear_seq	56
-kernel/process/fork.c	fork_link_lock	33
-kernel/process/fork.c	vfork_links	488
+kernel/process/fork.c	fork_link_lock	34
+kernel/process/fork.c	vfork_links	497
 kernel/process/lifetime.c	dead_tasks	24
 kernel/process/limits.c	max_processes	8
 kernel/process/registry.c	process_list	7

@@ -20,6 +20,7 @@
 #include <ir0/fork.h>
 #include <ir0/fs_struct.h>
 #include <ir0/process_limits.h>
+#include <ir0/ptrace.h>
 #include <ir0/task_access.h>
 #include <ir0/process_domains.h>
 #include <ir0/mm_struct.h>
@@ -45,6 +46,7 @@ static void fork_child_destroy(process_t *child)
 	if (!child)
 		return;
 
+	exit_ptrace(child);
 	exit_sem(child);
 	exit_files(child);
 	exit_fs(child);
@@ -113,6 +115,13 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	    KTM_FAULT_HIT("process.fork_signals") ||
 	    process_mm_cursor_clone(child, parent) < 0 ||
 	    KTM_FAULT_HIT("process.fork_mm_cursor"))
+	{
+		fork_child_destroy(child);
+		return NULL;
+	}
+
+	/* Last: nothing after it fails, so the tracer only sees real tasks. */
+	if (ptrace_init_task(child, parent, clone_flags) < 0)
 	{
 		fork_child_destroy(child);
 		return NULL;
@@ -366,7 +375,7 @@ static void fork_child_set_user_stack(process_t *child, void *stack)
  */
 pid_t fork(void)
 {
-	return fork_with_stack(NULL, 0);
+	return fork_with_stack(NULL, SIGCHLD);
 }
 
 pid_t fork_with_stack(void *child_stack, unsigned long clone_flags)
@@ -633,7 +642,7 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 	if (!parent->mm)
 		return -ENOMEM;
 
-	/* vfork(2) passes 0. clone(CLONE_VFORK|CLONE_SIGHAND) shares the table. */
+	/* vfork(2) passes CLONE_VFORK|CLONE_VM; CLONE_SIGHAND shares the table. */
 	child = fork_process_create(parent, &child_pid, clone_flags);
 	if (!child)
 		return -ENOMEM;
@@ -692,6 +701,8 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 	}
 
 	wake_up_new_task(child);
+	if (parent->ptrace)
+		ptrace_report_clone(parent, child_pid);
 	/*
 	 * Linux wait_for_vfork_done(): the child uses this memory, so only a
 	 * fatal signal ends the wait. Any other one is taken afterwards.
@@ -706,6 +717,8 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 		schedule();
 	}
 	__set_current_state(PROCESS_RUNNING);
+	if (parent->ptrace)
+		ptrace_report_vfork_done(parent, child_pid);
 
 	KTM_CHECKPOINT(KTM_CP_PROCESS_FORK);
 	return child_pid;

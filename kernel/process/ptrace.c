@@ -20,11 +20,14 @@
 #include <ir0/signals.h>
 #include <ir0/task_access.h>
 #include <linux/ptrace.h>
+#include <linux/sched.h>
 #include <string.h>
 
-/* The PTRACE_O_* implemented; fork and clone events come later. */
-#define PTRACE_O_SUPPORTED \
-	(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL)
+/* The PTRACE_O_* implemented. */
+#define PTRACE_O_SUPPORTED                                                  \
+	(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | \
+	 PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |                         \
+	 PTRACE_O_TRACEVFORKDONE | PTRACE_O_EXITKILL)
 
 /* AUDIT_ARCH_* of a 64-bit little-endian ISA: its ELF machine | these. */
 #define PTRACE_AUDIT_ARCH_64LE 0xC0000000U
@@ -99,17 +102,21 @@ static int ptrace_stop(process_t *p, int code, enum ptrace_stop_kind kind)
 		process_registry_unlock(flags);
 		return 0;
 	}
+	/* A tracer that left before this new task was listed lets it go. */
+	tracer = find_task_by_vpid(ps->tracer);
+	if (!tracer)
+	{
+		ps->tracer = 0;
+		process_registry_unlock(flags);
+		return 0;
+	}
 	ps->exit_code = code;
 	ps->stop_kind = kind;
 	ps->reported = 0;
 	ps->resume_sig = 0;
 	ps->stopped = 1;
-	tracer = find_task_by_vpid(ps->tracer);
-	if (tracer)
-	{
-		(void)send_signal_locked(SIGCHLD, NULL, tracer, 1);
-		process_wait_wake_blocked_parent(tracer, p);
-	}
+	(void)send_signal_locked(SIGCHLD, NULL, tracer, 1);
+	process_wait_wake_blocked_parent(tracer, p);
 	process_registry_unlock(flags);
 
 	for (;;)
@@ -239,6 +246,136 @@ void ptrace_report_exec(process_t *p)
 	sig = ptrace_signal(p, SIGTRAP, &info);
 	if (sig)
 		(void)send_sig_info(sig, &info, p, 0);
+}
+
+/* Linux kernel_clone(): the event a clone with @flags reports. */
+static int ptrace_clone_event(unsigned long flags)
+{
+	if (flags & CLONE_VFORK)
+		return PTRACE_EVENT_VFORK;
+	if ((flags & CSIGNAL) != SIGCHLD)
+		return PTRACE_EVENT_CLONE;
+	return PTRACE_EVENT_FORK;
+}
+
+int ptrace_init_task(process_t *child, process_t *parent,
+		     unsigned long clone_flags)
+{
+	int event = ptrace_clone_event(clone_flags);
+	struct ptrace_state *ps;
+	struct ptrace_state *pps;
+	uint64_t flags;
+
+	if (!parent->ptrace || (clone_flags & CLONE_UNTRACED))
+		return 0;
+	ps = kmalloc(sizeof(*ps));
+	if (!ps)
+		return -ENOMEM;
+	memset(ps, 0, sizeof(*ps));
+	flags = process_registry_lock();
+	pps = ptrace_of(parent);
+	if (pps && ((clone_flags & CLONE_PTRACE) ||
+		    (pps->options & (1UL << event))))
+	{
+		ps->tracer = pps->tracer;
+		ps->seized = pps->seized;
+		ps->options = pps->options;
+		ps->resume = PTRACE_RESUME_CONT;
+		ps->clone_event = (pps->options & (1UL << event)) ? event : 0;
+		ps->new_task = 1;
+		child->ptrace = ps;
+		ps = NULL;
+	}
+	process_registry_unlock(flags);
+	if (ps)
+		kfree(ps);
+	return 0;
+}
+
+void ptrace_report_new_task(process_t *p)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+	siginfo_t info;
+	int stopped;
+	int sig;
+
+	if (!ps || !ps->new_task)
+	{
+		ptrace_release(p);
+		return;
+	}
+	ps->new_task = 0;
+	/* The registers the tracer sees: the clone call returning 0. */
+	syscall_frame_set_return(&p->syscall_frame, 0);
+	if (ps->seized)
+		stopped = ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_STOP << 8),
+				      PTRACE_STOP_EVENT);
+	else
+	{
+		/* Linux: a legacy auto-attached child starts with SIGSTOP. */
+		memset(&info, 0, sizeof(info));
+		info.si_signo = SIGSTOP;
+		info.si_code = SI_USER;
+		sig = ptrace_signal(p, SIGSTOP, &info);
+		if (sig)
+			(void)send_sig_info(sig, &info, p, 0);
+		stopped = 1;
+	}
+	/*
+	 * The stop switched away in the kernel: the user registers, maybe
+	 * changed by the tracer, are in the frame.
+	 */
+	if (stopped)
+		process_apply_syscall_frame_to_task(
+			&p->task, &p->syscall_frame,
+			syscall_frame_return(&p->syscall_frame));
+	ptrace_release(p);
+}
+
+void ptrace_report_clone(process_t *p, pid_t child)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+	process_t *c;
+	uint64_t flags;
+	int event = 0;
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return;
+	}
+	flags = process_registry_lock();
+	c = find_task_by_vpid(child);
+	if (c && c->ptrace && c->ptrace->tracer == ps->tracer)
+	{
+		event = c->ptrace->clone_event;
+		c->ptrace->clone_event = 0;
+	}
+	process_registry_unlock(flags);
+	if (!event)
+		return;
+	/* Linux wakes the child before this stop. */
+	process_fork_wake_pending(p);
+	ps->message = (unsigned long)child;
+	(void)ptrace_stop(p, SIGTRAP | (event << 8), PTRACE_STOP_EVENT);
+	ptrace_release(p);
+}
+
+void ptrace_report_vfork_done(process_t *p, pid_t child)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return;
+	}
+	if (!(ps->options & PTRACE_O_TRACEVFORKDONE))
+		return;
+	ps->message = (unsigned long)child;
+	(void)ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_VFORK_DONE << 8),
+			  PTRACE_STOP_EVENT);
+	ptrace_release(p);
 }
 
 /* Is @t the last live task of its thread group? Registry lock held. */

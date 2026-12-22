@@ -577,6 +577,10 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
 				 int64_t r)
 {
   syscall_frame_set_return(&p->syscall_frame, (uint64_t)r);
+  /* vfork reports its child in vfork_process(), before waiting for it. */
+  if (p->ptrace && r > 0 &&
+      (id == IR0_SYSCALL_FORK || id == IR0_SYSCALL_CLONE))
+    ptrace_report_clone(p, (pid_t)r);
   if (p->ptrace)
     ptrace_report_syscall_exit(p);
   if (sched_take_resched())

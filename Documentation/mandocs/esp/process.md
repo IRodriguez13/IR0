@@ -50,12 +50,16 @@ tracer.
 |--------|-------|--------------------------------------|
 | entrega de señal | `get_signal()` toma cada señal antes; la señal con que el tracer reanuda vuelve a la cola | `sig << 8 \| 0x7f` |
 | entrada / salida de syscall (`PTRACE_SYSCALL`) | `syscall_dispatch()` / `exit_to_user_mode()`; número y argumentos se releen tras la parada de entrada | `SIGTRAP` (`\| 0x80` con `PTRACE_O_TRACESYSGOOD`) |
-| exec | `exit_to_user_mode()` tras un execve exitoso | `PTRACE_EVENT_EXEC` con `PTRACE_O_TRACEEXEC`, si no `SIGTRAP` |
+| exec | `exec_enter()` (`fs/exec.c`) tras un execve exitoso | `PTRACE_EVENT_EXEC` con `PTRACE_O_TRACEEXEC`, si no `SIGTRAP` |
+| fork / vfork / clone | `exit_to_user_mode()`; vfork en `vfork_process()`, y luego `PTRACE_EVENT_VFORK_DONE` | `PTRACE_EVENT_FORK`/`VFORK`/`CLONE` con `PTRACE_O_TRACEFORK`/`VFORK`/`CLONE`; mensaje: el pid del hijo |
+| hijo nuevo trazado | `ret_from_fork_to_user()`, antes de su primera instrucción | `SIGSTOP`; `PTRACE_EVENT_STOP` si es seized |
 
 wait toma a un tracee como hijo de su tracer y reporta sus paradas sin
 `WUNTRACED`. Los registros salen del syscall frame de la tarea
 (`PTRACE_GETREGSET` `NT_PRSTATUS`, en x86 `PTRACE_GETREGS`); la memoria
-pasa por `copy_{from,to}_user_mm()`. Falta: eventos de fork/clone,
+pasa por `copy_{from,to}_user_mm()`. Un hijo queda trazado también cuando
+el tracer del padre sigue su tipo (señal de salida `SIGCHLD`: fork; otra:
+clone) o lo pide `CLONE_PTRACE`; `CLONE_UNTRACED` lo impide. Falta:
 `PTRACE_SINGLESTEP`, regsets de FP, `PTRACE_INTERRUPT`/`LISTEN`, escribir
 texto de solo lectura (breakpoints) y el wait del tracer sobre un no-hijo
 que termina.

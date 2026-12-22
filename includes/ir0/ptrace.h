@@ -45,6 +45,8 @@ struct ptrace_state
 	unsigned long message;	/* PTRACE_GETEVENTMSG */
 	siginfo_t siginfo;	/* signal of a signal-delivery stop */
 	int has_siginfo;
+	int clone_event;	/* PTRACE_EVENT_* that created it, to report */
+	int new_task;		/* the stop before its first user instruction */
 };
 
 int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data);
@@ -65,6 +67,23 @@ void ptrace_report_syscall_exit(process_t *p);
 
 /* A successful execve of a traced task. */
 void ptrace_report_exec(process_t *p);
+
+/*
+ * fork, vfork and clone (Linux ptrace_init_task()): when the tracer of
+ * @parent follows this kind of child, or CLONE_PTRACE asks for it, @child
+ * is traced by it too. 0 or -ENOMEM.
+ */
+int ptrace_init_task(process_t *child, process_t *parent,
+		     unsigned long clone_flags);
+/* A traced new task stops before its first user instruction. */
+void ptrace_report_new_task(process_t *p);
+/*
+ * The PTRACE_EVENT_FORK, VFORK or CLONE stop of @p for its new @child,
+ * once; the child runs from here on.
+ */
+void ptrace_report_clone(process_t *p, pid_t child);
+/* PTRACE_EVENT_VFORK_DONE: the vfork @child released the memory. */
+void ptrace_report_vfork_done(process_t *p, pid_t child);
 
 /*
  * Exit: @p stops being traced, and when it is the last task of its group

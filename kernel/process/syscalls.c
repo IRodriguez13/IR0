@@ -875,7 +875,7 @@ int64_t sys_vfork(void)
 {
 	if (!process_get_current())
 		return -ESRCH;
-	return (int64_t)vfork_process(NULL, 0);
+	return (int64_t)vfork_process(NULL, CLONE_VFORK | CLONE_VM | SIGCHLD);
 }
 
 /*

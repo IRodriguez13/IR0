@@ -32,10 +32,23 @@
 #define PT_SEIZE 0x4206
 #define PT_GET_SYSCALL_INFO 0x420e
 #define PT_O_TRACESYSGOOD 0x01
+#define PT_O_TRACEFORK 0x02
+#define PT_O_TRACEVFORK 0x04
+#define PT_O_TRACECLONE 0x08
 #define PT_O_TRACEEXEC 0x10
+#define PT_O_TRACEVFORKDONE 0x20
 /* No PTRACE_O_* has this bit. */
 #define PT_O_INVALID 0x1000000
+#define PT_EVENT_FORK 1
+#define PT_EVENT_VFORK 2
+#define PT_EVENT_CLONE 3
 #define PT_EVENT_EXEC 4
+#define PT_EVENT_VFORK_DONE 5
+#define PT_EVENT_STOP 128
+/* <linux/sched.h> and <linux/wait.h>. */
+#define PT_CLONE_VM 0x100
+#define PT_CLONE_VFORK 0x4000
+#define PT_WALL 0x40000000
 #define PT_INFO_ENTRY 1
 #define PT_INFO_EXIT 2
 #define PT_NT_PRSTATUS 1
@@ -74,6 +87,8 @@ struct pt_iovec
 };
 
 static volatile long g_word = PEEK_WORD;
+/* The read end a seized child waits on until the tracer holds it. */
+static int g_go[2];
 
 static long pt(long request, long pid, long addr, long data)
 {
@@ -128,6 +143,58 @@ static void call_getppid(void)
 static void exit_word(void)
 {
 	rt_exit((int)g_word);
+}
+
+/* fork(2) a child that exits 9; exit 6 once it is reaped with that code. */
+static void fork_reap_nine(void)
+{
+	int status = 0;
+	long child = rt_fork();
+
+	if (child == 0)
+		rt_exit(9);
+	if (child < 0 || rt_wait(child, &status, 0) != child)
+		rt_exit(100);
+	rt_exit(RT_EXITED(status) && RT_EXITCODE(status) == 9 ? 6 : 101);
+}
+
+/* As fork_reap_nine, once the tracer writes to g_go. */
+static void wait_go_fork(void)
+{
+	char c;
+
+	(void)S3(SYS_read, g_go[0], &c, 1);
+	fork_reap_nine();
+}
+
+/*
+ * vfork(2) a child that exits 4 at once: nothing but inline syscalls runs
+ * on the shared stack. Exit with the child's code.
+ */
+static void vfork_exit_four(void)
+{
+	int status = 0;
+	long child = S5(SYS_clone, PT_CLONE_VM | PT_CLONE_VFORK | SIGCHLD, 0,
+			0, 0, 0);
+
+	if (child == 0)
+		(void)S1(SYS_exit, 4);
+	if (child < 0 || rt_wait(child, &status, 0) != child)
+		rt_exit(100);
+	rt_exit(RT_EXITED(status) ? RT_EXITCODE(status) : 101);
+}
+
+/* clone(2) with no exit signal: a CLONE event; __WALL reaps it. */
+static void clone_reap_nine(void)
+{
+	int status = 0;
+	long child = S5(SYS_clone, 0, 0, 0, 0, 0);
+
+	if (child == 0)
+		rt_exit(9);
+	if (child < 0 || rt_wait(child, &status, PT_WALL) != child)
+		rt_exit(100);
+	rt_exit(RT_EXITED(status) && RT_EXITCODE(status) == 9 ? 6 : 101);
 }
 
 static void exec_exit_five(void)
@@ -343,5 +410,149 @@ int ptrace_exec_sigtrap(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(RT_EXITED(status));
 	EXPECT(RT_EXITCODE(status), 5);
+	return CONF_PASS;
+}
+
+/*
+ * Run @pid to its end, passing on the signals it stops for (the SIGCHLD of
+ * its own child). 0 with its exit status, or -1.
+ */
+static int run_to_exit(long pid, int *status)
+{
+	int i;
+
+	for (i = 0; i < 8; i++)
+	{
+		if (conf_child_status(pid, status, WAIT_MS) != pid)
+			return -1;
+		if (!PT_STOPPED(*status))
+			return 0;
+		if (pt(PT_CONT, pid, 0, PT_STOPSIG(*status)) != 0)
+			return -1;
+	}
+	return -1;
+}
+
+/*
+ * The event stop of @pid for its new child, which this returns: stopped
+ * by @code too (SIGSTOP, or PTRACE_EVENT_STOP when seized).
+ */
+static long new_child_stops(long pid, int event, int code)
+{
+	unsigned long msg = 0;
+	int status = 0;
+
+	if (conf_child_status(pid, &status, WAIT_MS) != pid ||
+	    !PT_STOPPED(status) ||
+	    PT_EVENT(status) != (SIGTRAP | (event << 8)) ||
+	    pt(PT_GETEVENTMSG, pid, 0, (long)&msg) != 0 || msg == 0)
+		return -1;
+	if (conf_child_status((long)msg, &status, WAIT_MS) != (long)msg ||
+	    !PT_STOPPED(status) || PT_EVENT(status) != code)
+		return -1;
+	return (long)msg;
+}
+
+/*
+ * PTRACE_O_TRACEFORK: the tracee stops with PTRACE_EVENT_FORK, its child
+ * is traced too and starts stopped by SIGSTOP. Let go, it runs as usual.
+ */
+int ptrace_fork_event(void)
+{
+	int status = 0;
+	long pid = traced_child(fork_reap_nine);
+	long child;
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACEFORK), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	OK(child, new_child_stops(pid, PT_EVENT_FORK, SIGSTOP));
+	EXPECT(pt(PT_DETACH, child, 0, 0), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(run_to_exit(pid, &status), 0);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 6);
+	return CONF_PASS;
+}
+
+/* A seized tracee's new child starts in a PTRACE_EVENT_STOP. */
+int ptrace_seize_fork(void)
+{
+	int status = 0;
+	long child;
+	long pid;
+
+	EXPECT(S2(SYS_pipe2, g_go, 0), 0);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+		wait_go_fork();
+	EXPECT(pt(PT_SEIZE, pid, 0, PT_O_TRACEFORK), 0);
+	EXPECT(S3(SYS_write, g_go[1], "g", 1), 1);
+	OK(child, new_child_stops(pid, PT_EVENT_FORK,
+				  SIGTRAP | (PT_EVENT_STOP << 8)));
+	EXPECT(pt(PT_DETACH, child, 0, 0), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(run_to_exit(pid, &status), 0);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 6);
+	(void)S1(SYS_close, g_go[0]);
+	(void)S1(SYS_close, g_go[1]);
+	return CONF_PASS;
+}
+
+/*
+ * PTRACE_O_TRACEVFORK and PTRACE_O_TRACEVFORKDONE: a stop when the vfork
+ * child is made and another when it has let the memory go.
+ */
+int ptrace_vfork_events(void)
+{
+	unsigned long msg = 0;
+	int status = 0;
+	long pid = traced_child(vfork_exit_four);
+	long child;
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0,
+		  PT_O_TRACEVFORK | PT_O_TRACEVFORKDONE), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	OK(child, new_child_stops(pid, PT_EVENT_VFORK, SIGSTOP));
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(pt(PT_DETACH, child, 0, 0), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(PT_STOPPED(status));
+	EXPECT(PT_EVENT(status), SIGTRAP | (PT_EVENT_VFORK_DONE << 8));
+	EXPECT(pt(PT_GETEVENTMSG, pid, 0, (long)&msg), 0);
+	EXPECT((long)msg, child);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(run_to_exit(pid, &status), 0);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 4);
+	return CONF_PASS;
+}
+
+/*
+ * A clone(2) whose exit signal is not SIGCHLD is a PTRACE_EVENT_CLONE;
+ * PTRACE_O_TRACEFORK does not follow it.
+ */
+int ptrace_clone_event(void)
+{
+	int status = 0;
+	long pid = traced_child(clone_reap_nine);
+	long child;
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACEFORK | PT_O_TRACECLONE),
+	       0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	OK(child, new_child_stops(pid, PT_EVENT_CLONE, SIGSTOP));
+	EXPECT(pt(PT_DETACH, child, 0, 0), 0);
+	EXPECT(pt(PT_CONT, pid, 0, 0), 0);
+	EXPECT(run_to_exit(pid, &status), 0);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 6);
 	return CONF_PASS;
 }
