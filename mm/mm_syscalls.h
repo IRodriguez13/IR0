@@ -23,6 +23,8 @@ void *sys_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t off
 int sys_munmap(void *addr, size_t length);
 int sys_mprotect(void *addr, size_t len, int prot);
 int sys_msync(void *addr, size_t len, int flags);
+long sys_mremap(void *addr, size_t old_len, size_t new_len, int flags,
+		void *new_addr);
 int sys_madvise(void *addr, size_t len, int advice);
 
 /* sysinfo(2): memory, load averages, uptime and process count. */

@@ -147,6 +147,13 @@ int mm_populate(struct process *p, uintptr_t start, uintptr_t end, int write);
 /* Unmap [start, end): regions, pages, and the regions' hold of their files. */
 int mm_unmap_range(struct process *p, uintptr_t start, uintptr_t end);
 /*
+ * Move the pages and the region of [@from, @from + @len), inside one
+ * region, to the unmapped @to (Linux move_vma()). With @keep_old the old
+ * range stays mapped, empty (MREMAP_DONTUNMAP). 0 or -ENOMEM.
+ */
+int mm_move_range(struct process *p, uintptr_t from, size_t len, uintptr_t to,
+		  int keep_old);
+/*
  * Map a copy of the kernel's @data, code for the process, at @start. Takes
  * mmap_lock itself. 0 or -errno.
  */

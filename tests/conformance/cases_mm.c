@@ -87,6 +87,122 @@ int mm_mmap_einval(void)
 	return CONF_PASS;
 }
 
+/* mremap(2): errors of Linux mm/mremap.c, then shrink and grow in place. */
+int mm_mremap_errors_inplace(void)
+{
+	long a;
+	long b;
+
+	OK(a, map_anon(4, PROT_READ | PROT_WRITE));
+	EXPECT_ERR(S5(SYS_mremap, a + 1, PG, 2 * PG, MREMAP_MAYMOVE, 0), EINVAL);
+	EXPECT_ERR(S5(SYS_mremap, a, PG, 2 * PG, 8, 0), EINVAL);
+	EXPECT_ERR(S5(SYS_mremap, a, PG, 0, MREMAP_MAYMOVE, 0), EINVAL);
+	EXPECT_ERR(S5(SYS_mremap, a, PG, 2 * PG, MREMAP_FIXED, a + 8 * PG),
+		   EINVAL);
+	/* The old range must lie inside one mapping. */
+	OK(b, S2(SYS_munmap, a + 3 * PG, PG));
+	EXPECT_ERR(S5(SYS_mremap, a + 3 * PG, PG, 2 * PG, MREMAP_MAYMOVE, 0),
+		   EFAULT);
+	EXPECT_ERR(S5(SYS_mremap, a, 4 * PG, 8 * PG, MREMAP_MAYMOVE, 0), EFAULT);
+	((volatile char *)a)[0] = 'x';
+	/* Shrink: the tail goes, the head stays where it was. */
+	EXPECT(S5(SYS_mremap, a, 3 * PG, PG, 0, 0), a);
+	OK(b, S6(SYS_mmap, a + PG, PG, PROT_READ,
+		 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0));
+	CHECK(b == a + (long)PG);
+	/* Growing over a mapping does not happen without MREMAP_MAYMOVE. */
+	EXPECT_ERR(S5(SYS_mremap, a, PG, 2 * PG, 0, 0), ENOMEM);
+	OK(b, S2(SYS_munmap, a + PG, PG));
+	/* With room after it, it grows in place and keeps its data. */
+	EXPECT(S5(SYS_mremap, a, PG, 3 * PG, 0, 0), a);
+	CHECK(((volatile char *)a)[0] == 'x');
+	((volatile char *)a)[2 * PG] = 'y';
+	CHECK(((volatile char *)a)[PG] == 0);
+	OK(b, S2(SYS_munmap, a, 3 * PG));
+	return CONF_PASS;
+}
+
+/* mremap(2) moving: the pages go along, the old range is gone. */
+int mm_mremap_move(void)
+{
+	volatile char *p;
+	long a;
+	long b;
+	long c;
+	long i;
+
+	/* A reserve of ours: its third page keeps a from growing in place. */
+	OK(a, map_anon(3, PROT_NONE));
+	OK(b, map_anon(2, PROT_NONE));
+	OK(c, S6(SYS_mmap, a, 2 * PG, PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+	p = (volatile char *)a;
+	for (i = 0; i < 2 * (long)PG; i += 512)
+		p[i] = (char)(i / 512 + 1);
+	OK(c, S5(SYS_mremap, a, 2 * PG, 64 * PG, MREMAP_MAYMOVE, 0));
+	CHECK(c != a);
+	p = (volatile char *)c;
+	for (i = 0; i < 2 * (long)PG; i += 512)
+		CHECK(p[i] == (char)(i / 512 + 1));
+	CHECK(p[63 * PG] == 0);
+	p[63 * PG] = 'z';
+	/* The old address is free again. */
+	EXPECT(S6(SYS_mmap, a, PG, PROT_READ,
+		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0), a);
+	/* MREMAP_FIXED puts it where asked, replacing what is there. */
+	EXPECT(S5(SYS_mremap, c, 64 * PG, 2 * PG, MREMAP_MAYMOVE | MREMAP_FIXED,
+		  b), b);
+	p = (volatile char *)b;
+	CHECK(p[0] == 1 && p[PG + 512] == (char)(PG / 512 + 2));
+	/* MREMAP_DONTUNMAP leaves the old range mapped and empty. */
+	OK(c, S5(SYS_mremap, b, 2 * PG, 2 * PG,
+		 MREMAP_MAYMOVE | MREMAP_DONTUNMAP, 0));
+	CHECK(c != b && ((volatile char *)c)[0] == 1);
+	CHECK(((volatile char *)b)[0] == 0);
+	OK(i, S2(SYS_munmap, b, 2 * PG));
+	OK(i, S2(SYS_munmap, c, 2 * PG));
+	OK(i, S2(SYS_munmap, a, 3 * PG));
+	return CONF_PASS;
+}
+
+/* mremap(2) of shared memory and of a file: both see the same pages. */
+int mm_mremap_shared_file(void)
+{
+	char buf[8];
+	volatile char *p;
+	long fd;
+	long a;
+	long b;
+	long c;
+
+	/* In a reserve of ours whose second page keeps it from growing. */
+	OK(a, map_anon(2, PROT_NONE));
+	OK(c, S6(SYS_mmap, a, PG, PROT_READ | PROT_WRITE,
+		 MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+	((volatile char *)a)[10] = 's';
+	OK(b, S5(SYS_mremap, a, PG, 4 * PG, MREMAP_MAYMOVE, 0));
+	/* Past the object's size is SIGBUS on Linux: only its page is read. */
+	CHECK(((volatile char *)b)[10] == 's');
+	OK(c, S2(SYS_munmap, b, 4 * PG));
+	OK(c, S2(SYS_munmap, a + PG, PG));
+
+	OK(fd, conf_creat("mremap", "0123456789"));
+	OK(c, S2(SYS_ftruncate, fd, 2 * PG));
+	OK(a, map_anon(2, PROT_NONE));
+	OK(c, S6(SYS_mmap, a, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+		 fd, 0));
+	OK(b, S5(SYS_mremap, a, PG, 2 * PG, MREMAP_MAYMOVE, 0));
+	p = (volatile char *)b;
+	CHECK(p[0] == '0' && p[9] == '9' && p[PG] == 0);
+	p[PG + 1] = 'w';
+	OK(c, S4(SYS_pread64, fd, (long)buf, 2, PG));
+	CHECK(c == 2 && buf[1] == 'w');
+	OK(c, S2(SYS_munmap, b, 2 * PG));
+	OK(c, S2(SYS_munmap, a + PG, PG));
+	OK(c, S1(SYS_close, fd));
+	return CONF_PASS;
+}
+
 int mm_mmap_huge_enomem(void)
 {
 	/* 1 TiB of private anonymous memory exceeds any guest commit limit. */

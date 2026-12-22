@@ -200,6 +200,7 @@
 #define __NR_swapoff                 225
 #define __NR_mprotect                226
 #define __NR_msync                   227
+#define __NR_mremap                  216
 #define __NR_mlock                   228
 #define __NR_munlock                 229
 #define __NR_mlockall                230

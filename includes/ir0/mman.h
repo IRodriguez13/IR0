@@ -31,6 +31,11 @@
 /* MAP_FIXED, but EEXIST where something is mapped. */
 #define MAP_FIXED_NOREPLACE 0x100000
 
+/* mremap(2) flags */
+#define MREMAP_MAYMOVE   1
+#define MREMAP_FIXED     2
+#define MREMAP_DONTUNMAP 4
+
 /* msync(2) flags (Linux asm-generic/mman-common.h). */
 #define MS_ASYNC      1
 #define MS_INVALIDATE 2

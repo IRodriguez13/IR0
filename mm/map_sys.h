@@ -21,4 +21,11 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 int mm_munmap(void *addr, size_t length);
 int mm_mprotect(void *addr, size_t len, int prot);
 int mm_msync(void *addr, size_t len, int flags);
+/*
+ * mremap(2), Linux mm/mremap.c: shrink in place, grow in place when the
+ * space after is free, else move with MREMAP_MAYMOVE. The new address or
+ * -errno.
+ */
+long mm_mremap(uintptr_t addr, size_t old_len, size_t new_len, int flags,
+	       uintptr_t new_addr);
 int mm_madvise(void *addr, size_t len, int advice);

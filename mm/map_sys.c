@@ -204,6 +204,111 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 				      file ? (uint64_t)offset / PAGE_SIZE_4KB : 0);
 }
 
+/* Is [@start, @start + @len) free mmap space of @p? */
+static int mm_va_free(process_t *p, uintptr_t start, size_t len)
+{
+	return start >= USER_MMAP_START && start + len >= start &&
+	       start + len <= USER_MMAP_END && mm_user_range_mappable(start, len) &&
+	       !process_user_va_range_overlaps(p, start, len);
+}
+
+/* Grow the region that ends at @end by @delta bytes after it. */
+static void mm_vma_grow(process_t *p, uintptr_t end, size_t delta)
+{
+	struct mmap_region *vma = find_vma(p, end - 1);
+
+	vma->length += delta;
+	vma_merge(p->mm, end, end + delta);
+}
+
+long mm_mremap(uintptr_t addr, size_t old_len, size_t new_len, int flags,
+	       uintptr_t new_addr)
+{
+	process_t *p = process_get_current();
+	struct mmap_region *vma;
+	int ret;
+
+	if (!p)
+		return -ESRCH;
+	if ((flags & ~(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP)) ||
+	    (addr & (PAGE_SIZE_4KB - 1)))
+		return -EINVAL;
+	if ((flags & (MREMAP_FIXED | MREMAP_DONTUNMAP)) &&
+	    !(flags & MREMAP_MAYMOVE))
+		return -EINVAL;
+	if ((flags & MREMAP_DONTUNMAP) && old_len != new_len)
+		return -EINVAL;
+	if (old_len > USER_MMAP_END || new_len > USER_MMAP_END)
+		return -EINVAL;
+	old_len = (old_len + PAGE_SIZE_4KB - 1) & ~(size_t)(PAGE_SIZE_4KB - 1);
+	new_len = (new_len + PAGE_SIZE_4KB - 1) & ~(size_t)(PAGE_SIZE_4KB - 1);
+	/* An old_len of 0 copies a shared mapping on Linux: not supported. */
+	if (!new_len || !old_len)
+		return -EINVAL;
+	if (flags & MREMAP_FIXED)
+	{
+		if ((new_addr & (PAGE_SIZE_4KB - 1)) ||
+		    !mm_user_range_mappable(new_addr, new_len) ||
+		    (new_addr < addr + old_len && addr < new_addr + new_len))
+			return -EINVAL;
+	}
+	vma = mm_user_range_mappable(addr, old_len) ? find_vma(p, addr) : NULL;
+	if (!vma || addr + old_len > vma_end(vma))
+		return -EFAULT;
+	if (new_len > old_len)
+	{
+		if (vma->vm_flags & VMA_PFNMAP)
+			return -EFAULT;
+		/* Linux vma_to_resize(): the growth is charged like mmap(2). */
+		if ((vma->flags & MAP_TYPE) == MAP_PRIVATE &&
+		    (vma->prot & PROT_WRITE) &&
+		    !mm_enough_memory((new_len - old_len) / PAGE_SIZE_4KB))
+			return -ENOMEM;
+	}
+	if (!(flags & (MREMAP_FIXED | MREMAP_DONTUNMAP)))
+	{
+		if (new_len <= old_len)
+		{
+			ret = mm_unmap_range(p, addr + new_len, addr + old_len);
+			return ret ? ret : (long)addr;
+		}
+		if (addr + old_len == vma_end(vma) &&
+		    mm_va_free(p, addr + old_len, new_len - old_len))
+		{
+			mm_vma_grow(p, addr + old_len, new_len - old_len);
+			return (long)addr;
+		}
+		if (!(flags & MREMAP_MAYMOVE))
+			return -ENOMEM;
+	}
+	/* Only MREMAP_FIXED says where; otherwise a free place is found. */
+	if (flags & MREMAP_FIXED)
+	{
+		if (mm_unmap_range(p, new_addr, new_addr + new_len) != 0)
+			return -ENOMEM;
+	}
+	else
+	{
+		new_addr = mm_pick_free_va_topdown(p, new_len);
+		if (!new_addr)
+			return -ENOMEM;
+	}
+	if (new_len < old_len)
+	{
+		ret = mm_unmap_range(p, addr + new_len, addr + old_len);
+		if (ret)
+			return ret;
+		old_len = new_len;
+	}
+	ret = mm_move_range(p, addr, old_len, new_addr,
+			    (flags & MREMAP_DONTUNMAP) != 0);
+	if (ret)
+		return ret;
+	if (new_len > old_len)
+		mm_vma_grow(p, new_addr + old_len, new_len - old_len);
+	return (long)new_addr;
+}
+
 /*
  * msync(2) (Linux mm/msync.c): write back the shared file mappings in
  * [addr, addr + len) for MS_SYNC. The pages are the file for every reader, so

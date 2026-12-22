@@ -170,6 +170,7 @@ WRAP3(sys_mknod, const char *, unsigned int, unsigned int)
 WRAP1(sys_brk, void *)
 WRAP2(sys_munmap, void *, size_t)
 WRAP3(sys_msync, void *, size_t, int)
+WRAP5(sys_mremap, void *, size_t, size_t, int, void *)
 WRAP3(sys_madvise, void *, size_t, int)
 WRAP3(sys_mprotect, void *, size_t, int)
 WRAP2(sys_kill, pid_t, int)
@@ -383,6 +384,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_MPROTECT] = wrap_sys_mprotect;
   syscall_semantic_table[IR0_SYSCALL_MUNMAP] = wrap_sys_munmap;
   syscall_semantic_table[IR0_SYSCALL_MSYNC] = wrap_sys_msync;
+  syscall_semantic_table[IR0_SYSCALL_MREMAP] = wrap_sys_mremap;
   syscall_semantic_table[IR0_SYSCALL_NANOSLEEP] = wrap_sys_nanosleep;
   syscall_semantic_table[IR0_SYSCALL_NEWFSTATAT] = wrap_sys_newfstatat;
   syscall_semantic_table[IR0_SYSCALL_OPEN] = wrap_sys_open;

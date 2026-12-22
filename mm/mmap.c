@@ -23,6 +23,7 @@
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
 #include <ir0/swap.h>
+#include <ir0/tlb_sync.h>
 #include <ir0/vma.h>
 
 int mm_enough_memory(uint64_t pages)
@@ -172,6 +173,55 @@ int mm_unmap_range(process_t *p, uintptr_t start, uintptr_t end)
 	/* After the pages: the last mapping of a file writes them back. */
 	vma_free_list(gone);
 	return 0;
+}
+
+int mm_move_range(process_t *p, uintptr_t from, size_t len, uintptr_t to,
+		  int keep_old)
+{
+	address_space_root_t root = process_pgd(p);
+	struct mmap_region **link = process_mmap_list_p(p);
+	struct mmap_region *old = NULL;
+	struct mmap_region *vma;
+	uintptr_t off;
+
+	if (vma_split_range(p, from, from + len) != 0)
+		return -ENOMEM;
+	vma = find_vma(p, from);
+	/* Tables for the new place first: nothing fails once pages move. */
+	for (off = 0; off < len; off += PAGE_SIZE_4KB)
+	{
+		if (paging_install_pte(root, to + off, 0) != 0)
+			goto fail;
+	}
+	if (keep_old && !(old = vma_dup(vma)))
+		goto fail;
+	while (*link != vma)
+		link = &(*link)->next;
+	*link = vma->next;
+	for (off = 0; off < len; off += PAGE_SIZE_4KB)
+	{
+		uint64_t *pte = paging_get_pte(root, from + off);
+
+		if (!pte || !*pte)
+			continue;
+		(void)paging_install_pte(root, to + off, *pte);
+		*pte = 0;
+	}
+	mm_tlb_sync_all(root);
+	if (vma->prot & PROT_EXEC)
+		paging_sync_icache_user(root, to, len);
+	vma->addr = (void *)to;
+	vma_link(p->mm, vma);
+	vma_merge(p->mm, to, to + len);
+	if (old)
+	{
+		vma_link(p->mm, old);
+		vma_merge(p->mm, from, from + len);
+	}
+	return 0;
+fail:
+	vma_merge(p->mm, from, from + len);
+	return -ENOMEM;
 }
 
 int mm_apply_vma_prot(process_t *p, uintptr_t start, uintptr_t end, int prot)

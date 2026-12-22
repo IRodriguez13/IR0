@@ -71,6 +71,17 @@ int sys_mprotect(void *addr, size_t len, int prot)
 	return ret;
 }
 
+long sys_mremap(void *addr, size_t old_len, size_t new_len, int flags,
+		void *new_addr)
+{
+	mm_struct_t *mm = lock_current_mm();
+	long ret = mm_mremap((uintptr_t)addr, old_len, new_len, flags,
+			     (uintptr_t)new_addr);
+
+	unlock_mm(mm);
+	return ret;
+}
+
 int sys_msync(void *addr, size_t len, int flags)
 {
 	mm_struct_t *mm = lock_current_mm();

@@ -144,6 +144,7 @@ void test_arm64_syscall_decode_contract(void)
 	ASSERT(syscall_decode_number(109) == IR0_SYSCALL_TIMER_GETOVERRUN);
 	ASSERT(syscall_decode_number(110) == IR0_SYSCALL_TIMER_SETTIME);
 	ASSERT(syscall_decode_number(111) == IR0_SYSCALL_TIMER_DELETE);
-	ASSERT(decoded == 254);
+	ASSERT(syscall_decode_number(216) == IR0_SYSCALL_MREMAP);
+	ASSERT(decoded == 255);
 	TEST_END();
 }
