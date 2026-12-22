@@ -425,9 +425,20 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
 static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
                                      mode_t mode)
 {
+  size_t len = strlen(path_to_use);
+  stat_t st;
   int64_t ret;
   int tries = 0;
 
+  /* "name/" opens a directory: ENOTDIR for anything else, EISDIR to create. */
+  if (len > 1 && path_to_use[len - 1] == '/')
+  {
+    if (ir0_flags & IR0_O_CREAT)
+      return -EISDIR;
+    ret = vfs_stat(path_to_use, &st);
+    if (ret != 0)
+      return ret;
+  }
   do
     ret = open_resolved_once(path_to_use, ir0_flags, mode);
   while (ret == -ESTALE && ++tries < VFS_MAXSYMLINKS);

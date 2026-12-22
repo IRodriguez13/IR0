@@ -1410,6 +1410,47 @@ int fs_o_tmpfile(void)
  * A symlink is resolved by walking its target: every directory on the
  * way needs search permission, the target's included (may_lookup()).
  */
+/*
+ * A trailing slash names a directory: path resolution follows a symlink
+ * in the last component even for lstat, and a non-directory is ENOTDIR.
+ */
+int fs_trailing_slash_follows_links(void)
+{
+	struct stat st;
+	char buf[16];
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	OK(fd, conf_creat("f", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "d", AT_FDCWD, "ld"), 0);
+	EXPECT(S3(SYS_symlinkat, "f", AT_FDCWD, "lf"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ld", &st, AT_SYMLINK_NOFOLLOW), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ld/", &st, AT_SYMLINK_NOFOLLOW),
+	       0);
+	CHECK(S_ISDIR(st.st_mode));
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "lf/", &st,
+		      AT_SYMLINK_NOFOLLOW), ENOTDIR);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "f/", &st, 0), ENOTDIR);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "f/", O_RDONLY, 0), ENOTDIR);
+	EXPECT_ERR(S4(SYS_readlinkat, AT_FDCWD, "ld/", buf, sizeof(buf)),
+		   EINVAL);
+	/* Calls that create or remove the last name take "name/" too. */
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "f/", 0), ENOTDIR);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "e/", 0755), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "e", &st, 0), 0);
+	CHECK(S_ISDIR(st.st_mode));
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "e/", AT_FDCWD, "g/"), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "g/", AT_REMOVEDIR), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "g", &st, 0), ENOENT);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "ld", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "lf", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "f", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "d", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
 int fs_symlink_search_permission(void)
 {
 	struct stat st;

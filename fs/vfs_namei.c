@@ -198,16 +198,19 @@ static int nd_splice(struct nameidata *nd, const char *rest)
     size_t olen = root ? strlen(root) : 0;
     size_t tlen = strlen(target);
     size_t rlen = strlen(rest);
-    size_t len = olen + tlen + 1 + rlen;
+    /* A separator only before a rest: "target/" would name a directory. */
+    size_t sep = rlen ? 1 : 0;
+    size_t len = olen + tlen + sep + rlen;
 
     if (tlen == 0)
         return -ENOENT;
     if (len >= VFS_PATH_MAX)
         return -ENAMETOOLONG;
-    memmove(todo + olen + tlen + 1, rest, rlen + 1);
+    memmove(todo + olen + tlen + sep, rest, rlen + 1);
     memcpy(todo, root ? root : "", olen);
     memcpy(todo + olen, target, tlen);
-    todo[olen + tlen] = '/';
+    if (sep)
+        todo[olen + tlen] = '/';
     if (target[0] == '/')
     {
         while (nd->depth > 1)
@@ -264,6 +267,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         const char *end;
         size_t len;
         int is_last;
+        int slash;
         struct dentry *child;
         struct inode *inode;
 
@@ -288,6 +292,8 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         while (*p == '/')
             p++;
         is_last = *p == '\0';
+        /* "name/" must be a directory, so a symlink there is followed. */
+        slash = is_last && *end == '/' && !(flags & LOOKUP_PARENT);
 
         /* An existing directory can be the last one before a name. */
         ret = nd_may_lookup(nd);
@@ -335,7 +341,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
 
         inode = child->d_inode;
         if (inode && S_ISLNK(inode->i_mode) &&
-            (!is_last || (flags & LOOKUP_FOLLOW)))
+            (!is_last || slash || (flags & LOOKUP_FOLLOW)))
         {
             struct vfs_ops *ops = child->d_sb->s_op;
 
@@ -355,8 +361,9 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
                 ret = 0;
             dput(child);
             nd->path[nd->w->plen[nd->depth - 1]] = '\0';
+            /* The target keeps the trailing slash: it too is a directory. */
             if (ret == 0)
-                ret = nd_splice(nd, p);
+                ret = nd_splice(nd, slash ? end : p);
             if (ret != 0)
                 goto out;
             p = todo;
@@ -367,6 +374,8 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
             nd->dentry = child;
             if (!inode)
                 ret = -ENOENT;
+            else if (slash && !S_ISDIR(inode->i_mode))
+                ret = -ENOTDIR;
             break;
         }
         if (!inode)
@@ -453,6 +462,7 @@ int vfs_resolve_dirs(const char *path, char *out, size_t out_sz)
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct nameidata nd;
     int ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
+
 
     if (ret == 0)
         ret = vfs_path_join_last(&nd, out, out_sz);
@@ -691,6 +701,14 @@ int vfs_unlink(const char *path)
         return -ENOMEM;
     int ret = vfs_validate_path(path);
     if (ret != 0) return ret;
+    /* "name/" is a directory or ENOTDIR; unlink never removes one. */
+    if (path[1] != '\0' && path[strlen(path) - 1] == '/')
+    {
+        stat_t dir;
+
+        ret = vfs_stat(path, &dir);
+        return ret ? ret : -EISDIR;
+    }
     vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     if (!ir0_current_cred())
@@ -952,6 +970,15 @@ int vfs_readlink(const char *path, char *buf, size_t buflen)
     ret = vfs_validate_path(path);
     if (ret != 0)
         return ret;
+    /* "link/" resolves through the link to a directory: not a symlink. */
+    if (path[1] != '\0' && path[strlen(path) - 1] == '/')
+    {
+        struct nameidata nd;
+
+        ret = vfs_path_walk(path, LOOKUP_FOLLOW, &nd);
+        vfs_path_release(&nd);
+        return ret ? ret : -EINVAL;
+    }
     /* The walk to the link's directory reports ELOOP, ENOENT, ENOTDIR. */
     {
         struct nameidata nd;

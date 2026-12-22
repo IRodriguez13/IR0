@@ -49,6 +49,23 @@ static int path_concat(const char *base, const char *rel, char *out,
     return 0;
 }
 
+/*
+ * "name/" names a directory: the walk follows a symlink there and wants a
+ * directory (Linux LOOKUP_DIRECTORY), so the resolved name keeps the slash.
+ */
+static int keep_trailing_slash(const char *path, char *resolved,
+                               size_t resolved_sz)
+{
+    size_t len = strlen(resolved);
+
+    if (path[strlen(path) - 1] != '/' || len <= 1 || resolved[len - 1] == '/')
+        return 0;
+    if (len + 2 > resolved_sz)
+        return -ENAMETOOLONG;
+    memcpy(resolved + len, "/", 2);
+    return 0;
+}
+
 int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
                          size_t resolved_sz)
 {
@@ -85,7 +102,10 @@ int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
         return -ENAMETOOLONG;
 
     /* ".." and symlinks are resolved by the path walk (Linux follow_dotdot()). */
-    return vfs_resolve_dirs(joined, resolved, resolved_sz);
+    rc = vfs_resolve_dirs(joined, resolved, resolved_sz);
+    if (rc != 0)
+        return rc;
+    return keep_trailing_slash(path, resolved, resolved_sz);
 }
 
 /*
