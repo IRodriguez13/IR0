@@ -12,6 +12,8 @@
 #include <ir0/errno.h>
 #include <ir0/percpu.h>
 #include <ir0/smp.h>
+#include <ir0/utsname.h>
+#include <string.h>
 #include <config.h>
 
 #define SMP_CALL_ROUNDS		1000
@@ -83,5 +85,20 @@ void ktest_smp_call_function(void)
 		KASSERT_EQ(atomic_read(&calls_on[cpu]), 1 + 2 * SMP_CALL_ROUNDS);
 		KASSERT(resched_ipi_arrives(cpu));
 	}
+	KTEST_END();
+}
+
+/*
+ * uname -v says how the kernel was built, as Linux's UTS_VERSION: "SMP" in
+ * a CONFIG_SMP kernel whatever number of CPUs this boot brought up.
+ */
+void ktest_uname_build_mode(void)
+{
+	char version[128];
+
+	KTEST_BEGIN("uname_build_mode");
+	ir0_utsname_fill_version(version, sizeof(version));
+	KASSERT(strstr(version, CONFIG_SMP ? " SMP " : " UP ") != NULL);
+	KASSERT(strstr(version, CONFIG_SMP ? " UP " : " SMP ") == NULL);
 	KTEST_END();
 }

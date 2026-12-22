@@ -32,10 +32,13 @@ ARCH ?=
 IR0_ARCH_GOALS := x86-64 x86_64 amd64 arm64 aarch64
 IR0_BOARD_GOALS := qemu-virt rpi3 rpi4 rpi5
 IR0_RUN_MODES := gui console debug fullscreen gdb
+# `make ir0 x86-64` builds an SMP kernel; `make ir0 x86-64 up` a UP one.
+IR0_CPU_GOALS := smp up
 
 IR0_GOAL_ARCH := $(firstword $(filter $(IR0_ARCH_GOALS),$(MAKECMDGOALS)))
 IR0_GOAL_BOARD := $(firstword $(filter $(IR0_BOARD_GOALS),$(MAKECMDGOALS)))
 IR0_RUN_MODE := $(firstword $(filter $(IR0_RUN_MODES),$(MAKECMDGOALS)))
+IR0_GOAL_CPU := $(firstword $(filter $(IR0_CPU_GOALS),$(MAKECMDGOALS)))
 # Building any ARM64 goal needs scripts/make/arm64.mk (.config may still default
 # CONFIG_ARCH_X86_64=y — without forcing ARCH=arm64, arm64-* prerequisites are
 # undefined and fail opaquely).
@@ -118,6 +121,17 @@ endif
 endif
 
 -include .config
+
+# `make ir0` writes the CPU mode of its word (smp unless `up`) into .config,
+# the only source of CONFIG_*, before anything is compiled.
+ifneq ($(filter ir0,$(MAKECMDGOALS)),)
+IR0_WANT_SMP := $(if $(filter up,$(IR0_GOAL_CPU)),n,y)
+ifneq ($(CONFIG_SMP),$(IR0_WANT_SMP))
+$(info   CONFIG  SMP=$(IR0_WANT_SMP))
+$(shell python3 $(KERNEL_ROOT)/scripts/kconfig/menuconfig.py --set SMP=$(IR0_WANT_SMP) >/dev/null)
+-include .config
+endif
+endif
 
 # Goals that compile or link need a complete .config. One written before
 # CONFIG_SCHEDULER existed is merged with the Kconfig defaults, the way a
@@ -1216,7 +1230,7 @@ endif
 
 ir0: $(IR0_PRECHECK_TARGETS) $(DEFAULT_BUILD_TARGET)
 	@mkdir -p build
-	@printf 'ARCH=%s\nBOARD=%s\n' '$(ARCH)' '$(BOARD)' > build/last-product.env
+	@printf 'ARCH=%s\nBOARD=%s\nSMP=%s\n' '$(ARCH)' '$(BOARD)' '$(CONFIG_SMP)' > build/last-product.env
 
 # ============================================
 # RUN
@@ -1236,9 +1250,11 @@ ir0: $(IR0_PRECHECK_TARGETS) $(DEFAULT_BUILD_TARGET)
 #   make run gdb             wait for GDB on localhost:1234
 #   make run x86-64          force x86 even after an ARM build
 RUN_MODE := $(or $(IR0_RUN_MODE),gui)
+# CPUs `make run` gives an SMP kernel (QEMU_SMP=N overrides).
+IR0_RUN_SMP_CPUS ?= 4
 
 run:
-	@arch='$(ARCH)'; board='$(BOARD)'; \
+	@arch='$(ARCH)'; board='$(BOARD)'; smp='$(CONFIG_SMP)'; \
 	goal_arch='$(IR0_GOAL_ARCH)'; goal_board='$(IR0_GOAL_BOARD)'; \
 	if [ -n "$$goal_board" ] && [ -z "$$goal_arch" ]; then \
 		arch=arm64; board=$$goal_board; \
@@ -1249,6 +1265,7 @@ run:
 				arch=$${line#ARCH=} ;; \
 			BOARD=|BOARD=qemu-virt|BOARD=rpi3|BOARD=rpi4|BOARD=rpi5) \
 				board=$${line#BOARD=} ;; \
+			SMP=y|SMP=n) smp=$${line#SMP=} ;; \
 			esac; \
 		done < build/last-product.env; \
 	fi; \
@@ -1256,7 +1273,8 @@ run:
 	x86_64|amd64) arch=x86-64 ;; \
 	aarch64) arch=arm64 ;; \
 	esac; \
-	ARCH="$$arch" BOARD="$$board" \
+	cpus=1; [ "$$smp" = y ] && cpus=$(IR0_RUN_SMP_CPUS); \
+	ARCH="$$arch" BOARD="$$board" QEMU_SMP="$${QEMU_SMP:-$$cpus}" \
 		IR0_ISD_ROOT="$(IR0_ISD_ROOT)" \
 		ISD_PROFILE="$${ISD_PROFILE:-$${PROFILE:-$(IR0_ISD_PROFILE)}}" \
 		ISD_CONFIG="$${ISD_CONFIG:-$(IR0_ISD_CONFIG)}" \
@@ -1535,8 +1553,8 @@ make-interface-check:
 
 # Positional modifiers are accepted as goals and intentionally do nothing on
 # their own: `make ir0 arm64` and `make run arm64 console` carry the action.
-.PHONY: $(IR0_ARCH_GOALS) $(IR0_BOARD_GOALS)
-$(IR0_ARCH_GOALS) $(IR0_BOARD_GOALS):
+.PHONY: $(IR0_ARCH_GOALS) $(IR0_BOARD_GOALS) $(IR0_CPU_GOALS)
+$(IR0_ARCH_GOALS) $(IR0_BOARD_GOALS) $(IR0_CPU_GOALS):
 	@:
 
 # Include dependency files. The wildcard keeps make from searching its

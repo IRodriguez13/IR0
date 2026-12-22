@@ -32,20 +32,15 @@ void ir0_utsname_fill_version(char *dst, size_t n)
 	const char *cpu_mode;
 	const char *sched_name;
 	const char *sched_label;
-	int online;
 
 	if (!dst || n == 0)
 		return;
 
-	online = sys_devices_cpu_online_count();
 	/*
-	 * Honest runtime: SMP only when the kernel was built with SMP hooks
-	 * and more than one CPU is marked online. Topology alone is not enough.
+	 * Linux UTS_VERSION: "SMP" says how the kernel was built, whatever
+	 * number of CPUs this boot found.
 	 */
-	if (CONFIG_SMP && online > 1)
-		cpu_mode = "SMP";
-	else
-		cpu_mode = "UP";
+	cpu_mode = CONFIG_SMP ? "SMP" : "UP";
 
 	/*
 	 * Label the scheduler that is actually linked. Unknown names pass

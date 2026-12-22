@@ -54,8 +54,8 @@ for the subsystem map.
 
 | Command | Purpose |
 |---|---|
-| `make ir0 [arm64]` | Build the kernel artifact |
-| `make run [arm64]` | Boot an existing artifact in QEMU |
+| `make ir0 [arm64] [up]` | Build the kernel artifact: SMP, or UP with `up` |
+| `make run [arm64]` | Boot an existing artifact in QEMU (4 CPUs for an SMP kernel; `QEMU_SMP=N`) |
 | `make menuconfig` | Configure the kernel |
 | `make test-fast` | Fast host/architecture validation |
 | `make ctr` | Merge gate: build matrix plus 98 host contracts |

@@ -177,7 +177,7 @@ if [ "$ARCH" = arm64 ]; then
 	fi
 fi
 
-set -- -m "$MEM"
+set -- -m "$MEM" -smp "${QEMU_SMP:-1}"
 
 if [ "$ARCH" = arm64 ]; then
 	set -- "$@" -M "$MACHINE" -kernel "$PRODUCT" -no-reboot
