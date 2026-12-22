@@ -13,6 +13,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/ptrace.h>
 #include <ir0/process.h>
 #include <ir0/mm_struct.h>
 #include <ir0/paging.h>
@@ -336,13 +337,28 @@ static void exec_enter(int64_t ret) __attribute__((noreturn));
 static void exec_enter(int64_t ret)
 {
 	process_t *p = process_get_current();
+	uintptr_t ip;
+	uintptr_t sp;
 
 	if (ret != 0)
 		signal_exit_current(SIGSEGV);
 	exit_if_killed();
+	ip = (uintptr_t)task_get_ip(&p->task);
+	sp = (uintptr_t)task_get_sp(&p->task);
+	/*
+	 * A tracer sees the new image before its first instruction, in the
+	 * syscall frame: a stop switches away, which reuses the task's
+	 * ip/sp, so the entry comes back from the frame the tracer may edit.
+	 */
+	if (p->ptrace)
+	{
+		ptrace_report_exec(p);
+		exit_if_killed();
+		ip = (uintptr_t)syscall_frame_ip(&p->syscall_frame);
+		sp = (uintptr_t)syscall_frame_sp(&p->syscall_frame);
+	}
 	paging_activate_address_space((uintptr_t)process_mm_root(p));
-	switch_to_user((uintptr_t)task_get_ip(&p->task),
-		       (uintptr_t)task_get_sp(&p->task));
+	switch_to_user(ip, sp);
 	panic("exec: switch_to_user returned");
 }
 

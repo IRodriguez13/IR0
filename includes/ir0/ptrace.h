@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/*
+ * ptrace(2): a tracer process stops, inspects and resumes its tracees
+ * (Linux kernel/ptrace.c). A traced task has a struct ptrace_state; the
+ * stops it enters are reported to the tracer's wait as stopped children.
+ */
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+#include <ir0/signals.h>
+
+typedef struct process process_t;
+
+/* What a traced task is told to do when it leaves a stop. */
+enum ptrace_resume
+{
+	PTRACE_RESUME_CONT,	/* run until the next signal */
+	PTRACE_RESUME_SYSCALL,	/* also stop at each syscall entry and exit */
+};
+
+/* Where a traced task stopped (PTRACE_GET_SYSCALL_INFO tells them apart). */
+enum ptrace_stop_kind
+{
+	PTRACE_STOP_SIGNAL,
+	PTRACE_STOP_SYSCALL_ENTRY,
+	PTRACE_STOP_SYSCALL_EXIT,
+	PTRACE_STOP_EVENT,
+};
+
+struct ptrace_state
+{
+	pid_t tracer;		/* tgid of the tracing process */
+	int seized;		/* PTRACE_SEIZE: no SIGSTOP on attach */
+	unsigned long options;	/* PTRACE_O_* */
+	enum ptrace_resume resume;
+	int in_syscall;		/* between the entry and the exit stop */
+	int stopped;		/* in a ptrace stop now */
+	enum ptrace_stop_kind stop_kind;
+	int exit_code;		/* signal | event << 8 the stop reports */
+	int reported;		/* a wait has collected the stop */
+	int resume_sig;		/* signal the tracer passed on resume */
+	unsigned long message;	/* PTRACE_GETEVENTMSG */
+	siginfo_t siginfo;	/* signal of a signal-delivery stop */
+	int has_siginfo;
+};
+
+int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data);
+
+/*
+ * Signal-delivery stop: @sig, dequeued with @info, is shown to the tracer
+ * of @p first. Returns the signal to deliver instead (0 to drop it); the
+ * caller queues one that differs from @sig.
+ */
+int ptrace_signal(process_t *p, int sig, siginfo_t *info);
+
+/*
+ * Syscall stops of PTRACE_SYSCALL. The entry stop returns nonzero when the
+ * tracer turned the call into one that must not run (number -1).
+ */
+int ptrace_report_syscall_entry(process_t *p);
+void ptrace_report_syscall_exit(process_t *p);
+
+/* A successful execve of a traced task. */
+void ptrace_report_exec(process_t *p);
+
+/*
+ * Exit: @p stops being traced, and when it is the last task of its group
+ * its tracees are let go (killed under PTRACE_O_EXITKILL).
+ */
+void exit_ptrace(process_t *p);
+
+/*
+ * The requests of one ISA (x86 PTRACE_GETREGS, ...) for stopped @t;
+ * -EIO for one it does not have.
+ */
+int64_t ptrace_isa_request(process_t *t, long request, uint64_t addr,
+			   uint64_t data);
+
+/* The general registers of stopped @t to or from a user elf_gregset_t. */
+int64_t ptrace_getregs(process_t *t, void *ubuf);
+int64_t ptrace_setregs(process_t *t, const void *ubuf);
+
+/* @child is traced by the process @tracer_tgid. */
+int ptrace_traced_by(const process_t *child, pid_t tracer_tgid);
+
+/* A ptrace stop of @child not yet collected by a wait, and its status. */
+int ptrace_stop_reportable(const process_t *child);
+int ptrace_stop_status(const process_t *child);
+/* The wait collected it (not with WNOWAIT). Registry lock held. */
+void ptrace_stop_collected(process_t *child);

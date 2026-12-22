@@ -40,6 +40,26 @@ POSIX musl depende de fork/execve y wait4.
 | `exec_replace_current` | elf_loader.c | execve in-place |
 | `kexecve` | elf_loader.c | Carga iniciada por kernel |
 
+### ptrace
+
+`kernel/process/ptrace.c` (Linux `kernel/ptrace.c`). Una tarea trazada
+tiene un `struct ptrace_state` (`includes/ir0/ptrace.h`) con el tgid de su
+tracer.
+
+| Parada | Dónde | Estado que recibe el wait del tracer |
+|--------|-------|--------------------------------------|
+| entrega de señal | `get_signal()` toma cada señal antes; la señal con que el tracer reanuda vuelve a la cola | `sig << 8 \| 0x7f` |
+| entrada / salida de syscall (`PTRACE_SYSCALL`) | `syscall_dispatch()` / `exit_to_user_mode()`; número y argumentos se releen tras la parada de entrada | `SIGTRAP` (`\| 0x80` con `PTRACE_O_TRACESYSGOOD`) |
+| exec | `exit_to_user_mode()` tras un execve exitoso | `PTRACE_EVENT_EXEC` con `PTRACE_O_TRACEEXEC`, si no `SIGTRAP` |
+
+wait toma a un tracee como hijo de su tracer y reporta sus paradas sin
+`WUNTRACED`. Los registros salen del syscall frame de la tarea
+(`PTRACE_GETREGSET` `NT_PRSTATUS`, en x86 `PTRACE_GETREGS`); la memoria
+pasa por `copy_{from,to}_user_mm()`. Falta: eventos de fork/clone,
+`PTRACE_SINGLESTEP`, regsets de FP, `PTRACE_INTERRUPT`/`LISTEN`, escribir
+texto de solo lectura (breakpoints) y el wait del tracer sobre un no-hijo
+que termina.
+
 ## 3. Flujo de datos
 
 **spawn / kexecve:**

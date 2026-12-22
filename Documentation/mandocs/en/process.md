@@ -53,6 +53,25 @@ fd table, credentials, cwd, signal state, and mmap list. Creation paths include
 | `process_destroy` | reaper | FDs (idempotent), user pages, page tables, mmap_list, kstack, PML4 |
 | after destroy | reaper | `kfree(process_t)` via `process_reap_zombie_child` |
 
+### ptrace
+
+`kernel/process/ptrace.c` (Linux `kernel/ptrace.c`). A traced task has a
+`struct ptrace_state` (`includes/ir0/ptrace.h`) naming its tracer's tgid.
+
+| Stop | Where | Status a tracer's wait gets |
+|------|-------|-----------------------------|
+| signal delivery | `get_signal()` takes each signal first; the tracer's resume signal is queued again | `sig << 8 \| 0x7f` |
+| syscall entry / exit (`PTRACE_SYSCALL`) | `syscall_dispatch()` / `exit_to_user_mode()`; number and arguments are read again after the entry stop | `SIGTRAP` (`\| 0x80` with `PTRACE_O_TRACESYSGOOD`) |
+| exec | `exit_to_user_mode()` after a successful execve | `PTRACE_EVENT_EXEC` with `PTRACE_O_TRACEEXEC`, else `SIGTRAP` |
+
+wait matches a tracee as a child of its tracer and reports its stops
+without `WUNTRACED`. Registers come from the task's syscall frame
+(`PTRACE_GETREGSET` `NT_PRSTATUS`, x86 `PTRACE_GETREGS`); memory goes
+through `copy_{from,to}_user_mm()`. Not yet: fork/clone events,
+`PTRACE_SINGLESTEP`, FP regsets, `PTRACE_INTERRUPT`/`LISTEN`, writes to
+read-only text (breakpoints) and the tracer's wait on a non-child that
+exits.
+
 ## 3. Data flow
 
 **spawn / kexecve:**

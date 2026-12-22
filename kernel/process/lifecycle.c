@@ -2,6 +2,7 @@
 /** IR0 Kernel — ISA-neutral process lifecycle transitions. */
 
 #include "process_internal.h"
+#include <ir0/ptrace.h>
 
 /* The wait status of @p when it ends with @code (exit << 8, or WTERMSIG). */
 static int wait_status_word(const process_t *p, int code)
@@ -77,10 +78,14 @@ int process_lifecycle_exit_reportable(const process_t *child)
 int process_lifecycle_child_matches(const process_t *parent,
 				    const process_t *child, pid_t wait_pid)
 {
-	if (!parent || !child || child->ppid != parent->tgid)
+	if (!parent || !child)
 		return 0;
-	/* Threads are never children (Linux: only group leaders are). */
-	if (child->task.pid != child->tgid)
+	/*
+	 * Threads are never children (Linux: only group leaders are); a
+	 * tracee, thread or not, is waited for by its tracer.
+	 */
+	if (!ptrace_traced_by(child, parent->tgid) &&
+	    (child->ppid != parent->tgid || child->task.pid != child->tgid))
 		return 0;
 	if (wait_pid == (pid_t)-1)
 		return 1;

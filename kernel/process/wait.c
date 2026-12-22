@@ -14,6 +14,7 @@
 
 #include "process_internal.h"
 #include <ir0/wait_status.h>
+#include <ir0/ptrace.h>
 #include <ir0/ktm/checkpoint.h>
 
 /*
@@ -175,20 +176,33 @@ static int wait_reports_exit(const process_t *child, int options)
 	       process_lifecycle_exit_reportable(child);
 }
 
+/* A ptrace stop of @child that @waiter, its tracer, has to collect. */
+static int wait_ptrace_stop(const process_t *waiter, const process_t *child)
+{
+	return ptrace_traced_by(child, waiter->tgid) &&
+	       ptrace_stop_reportable(child);
+}
+
 /*
- * The stop or continue of @child that a wait with @options reports (Linux
- * wait_task_stopped(), wait_task_continued()).
+ * The stop or continue of @child that a wait of @waiter with @options
+ * reports (Linux wait_task_stopped(), wait_task_continued()). A ptrace
+ * stop goes to the tracer, WUNTRACED or not.
  */
-static int wait_reports_jobctl(const process_t *child, int options)
+static int wait_reports_jobctl(const process_t *waiter, const process_t *child,
+			       int options)
 {
 	if (process_lifecycle_exit_reportable(child))
 		return 0;
+	if (ptrace_traced_by(child, waiter->tgid))
+		return wait_ptrace_stop(waiter, child);
 	return ((options & WUNTRACED) && child->jobctl_stop_sig) ||
 	       ((options & WCONTINUED) && child->jobctl_continued);
 }
 
-static int wait_jobctl_status(const process_t *child)
+static int wait_jobctl_status(const process_t *waiter, const process_t *child)
 {
+	if (wait_ptrace_stop(waiter, child))
+		return ptrace_stop_status(child);
 	return child->jobctl_stop_sig ? (child->jobctl_stop_sig << 8) | 0x7f
 				      : WSTATUS_CONTINUED;
 }
@@ -205,8 +219,8 @@ static int process_wait_prepare_child_wake(const process_t *parent,
 	options = process_wait_options(parent);
 	if (wait_reports_exit(child, options))
 		*status_word = process_child_wait_status_word(child);
-	else if (wait_reports_jobctl(child, options))
-		*status_word = wait_jobctl_status(child);
+	else if (wait_reports_jobctl(parent, child, options))
+		*status_word = wait_jobctl_status(parent, child);
 	else
 		return -EAGAIN;
 	return 0;
@@ -234,11 +248,9 @@ static process_t *wait_find_jobctl(process_t *parent, pid_t pid,
 
 	for (p = process_list; p; p = p->next)
 	{
-		if (p->ppid != parent->tgid)
-			continue;
 		if (!process_wait_pid_matches_child(pid, parent, p))
 			continue;
-		if (wait_reports_jobctl(p, options))
+		if (wait_reports_jobctl(parent, p, options))
 			return p;
 	}
 	return NULL;
@@ -260,12 +272,14 @@ static void wait_child_usage(const process_t *child, struct task_usage *usage)
 static int wait_report_jobctl(process_t *child, int *status, int options,
 			      uint64_t irq_flags)
 {
-	int status_val = wait_jobctl_status(child);
+	int status_val = wait_jobctl_status(process_get_current(), child);
 	pid_t pid = child->task.pid;
 
 	if (!(options & WNOWAIT))
 	{
-		if (child->jobctl_stop_sig)
+		if (wait_ptrace_stop(process_get_current(), child))
+			ptrace_stop_collected(child);
+		else if (child->jobctl_stop_sig)
 			child->jobctl_stop_sig = 0;
 		else
 			child->jobctl_continued = 0;
@@ -313,8 +327,6 @@ int process_wait(pid_t pid, int *status, int options, struct task_usage *usage)
 		irq_flags = process_registry_lock();
 
 		for (p = process_list; p; p = p->next) {
-			if (p->ppid != process_get_current()->tgid)
-				continue;
 			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
 
@@ -419,8 +431,6 @@ int process_wait(pid_t pid, int *status, int options, struct task_usage *usage)
 		zombie = NULL;
 		for (p = process_list; p; p = p->next)
 		{
-			if (p->ppid != process_get_current()->tgid)
-				continue;
 			if (!process_wait_pid_matches_child(pid, process_get_current(), p))
 				continue;
 			if (wait_reports_exit(p, active_opts))

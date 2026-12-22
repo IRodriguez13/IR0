@@ -16,18 +16,11 @@
 
 #include <stddef.h>
 #include <stdint.h>
-
 /*
- * Linux struct user_fpsimd_state: v0..v31, FPSR and FPCR. All zero is the
- * initial state (round to nearest, no exception traps).
+ * Linux struct user_fpsimd_state (uapi): v0..v31, FPSR and FPCR. All zero
+ * is the initial state (round to nearest, no exception traps).
  */
-struct user_fpsimd_state
-{
-	__uint128_t vregs[32];
-	uint32_t fpsr;
-	uint32_t fpcr;
-	uint32_t __reserved[2];
-};
+#include <asm/ptrace.h>
 
 typedef struct arch_task_context
 {

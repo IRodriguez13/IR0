@@ -178,3 +178,20 @@ static inline void syscall_frame_restart(arch_syscall_frame_t *sf)
 	sf->elr -= 4;
 	sf->x0 = sf->orig_x0;
 }
+
+/* The syscall number of the call in @sf (x8, Linux pt_regs syscallno). */
+static inline uint64_t syscall_frame_nr(const arch_syscall_frame_t *sf)
+{
+	return sf->x8;
+}
+
+static inline void syscall_frame_set_nr(arch_syscall_frame_t *sf, uint64_t nr)
+{
+	sf->x8 = nr;
+}
+
+/* arm64 keeps x0 as the first argument at a traced syscall entry. */
+static inline void syscall_frame_trace_entry(arch_syscall_frame_t *sf)
+{
+	(void)sf;
+}

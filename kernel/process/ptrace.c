@@ -1,0 +1,624 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: ptrace.c
+ * Description: ptrace(2) (Linux kernel/ptrace.c): attaching, the stops a
+ * tracee reports to its tracer's wait, and access to its memory and
+ * registers while it is stopped.
+ */
+
+#include <ir0/ptrace.h>
+#include <ir0/copy_user.h>
+#include <ir0/elf_core.h>
+#include <ir0/errno.h>
+#include <ir0/kmem.h>
+#include <ir0/process.h>
+#include <ir0/sched.h>
+#include <ir0/signal_irq.h>
+#include <ir0/signals.h>
+#include <ir0/task_access.h>
+#include <linux/ptrace.h>
+#include <string.h>
+
+/* The PTRACE_O_* implemented; fork and clone events come later. */
+#define PTRACE_O_SUPPORTED \
+	(PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL)
+
+/* AUDIT_ARCH_* of a 64-bit little-endian ISA: its ELF machine | these. */
+#define PTRACE_AUDIT_ARCH_64LE 0xC0000000U
+
+/* NT_PRSTATUS: the general registers regset. */
+#define PTRACE_NT_PRSTATUS 1
+
+/* The state of @p while a tracer holds it, or NULL. */
+static struct ptrace_state *ptrace_of(const process_t *p)
+{
+	return p->ptrace && p->ptrace->tracer ? p->ptrace : NULL;
+}
+
+int ptrace_traced_by(const process_t *child, pid_t tracer_tgid)
+{
+	return child->ptrace && child->ptrace->tracer &&
+	       child->ptrace->tracer == tracer_tgid;
+}
+
+int ptrace_stop_reportable(const process_t *child)
+{
+	const struct ptrace_state *ps = ptrace_of(child);
+
+	return ps && ps->stopped && !ps->reported;
+}
+
+int ptrace_stop_status(const process_t *child)
+{
+	return (child->ptrace->exit_code << 8) | 0x7f;
+}
+
+void ptrace_stop_collected(process_t *child)
+{
+	child->ptrace->reported = 1;
+}
+
+/* Free the state of current @p once no tracer holds it. */
+static void ptrace_release(process_t *p)
+{
+	struct ptrace_state *ps = NULL;
+	uint64_t flags = process_registry_lock();
+
+	if (p->ptrace && !p->ptrace->tracer)
+	{
+		ps = p->ptrace;
+		p->ptrace = NULL;
+	}
+	process_registry_unlock(flags);
+	if (ps)
+		kfree(ps);
+}
+
+static int ptrace_fatal_pending(const process_t *p)
+{
+	return (signal_pending_set(p) & SIGNAL_MASK(SIGKILL)) != 0;
+}
+
+/*
+ * ptrace_stop - Hold current @p in a stop that reports @code to the tracer
+ * (Linux ptrace_stop()) until the tracer resumes or leaves it, or SIGKILL.
+ * The tracer gets SIGCHLD and a wait asleep on @p wakes. Returns 0 when @p
+ * did not stop: no tracer, or it is being killed.
+ */
+static int ptrace_stop(process_t *p, int code, enum ptrace_stop_kind kind)
+{
+	struct ptrace_state *ps = p->ptrace;
+	process_t *tracer;
+	uint64_t flags = process_registry_lock();
+
+	if (!ps || !ps->tracer || ptrace_fatal_pending(p))
+	{
+		process_registry_unlock(flags);
+		return 0;
+	}
+	ps->exit_code = code;
+	ps->stop_kind = kind;
+	ps->reported = 0;
+	ps->resume_sig = 0;
+	ps->stopped = 1;
+	tracer = find_task_by_vpid(ps->tracer);
+	if (tracer)
+	{
+		(void)send_signal_locked(SIGCHLD, NULL, tracer, 1);
+		process_wait_wake_blocked_parent(tracer, p);
+	}
+	process_registry_unlock(flags);
+
+	for (;;)
+	{
+		/* Blocked before the test: a resume in between wakes it. */
+		set_current_state(PROCESS_BLOCKED);
+		if (!ps->stopped || ptrace_fatal_pending(p))
+			break;
+		schedule();
+	}
+	__set_current_state(PROCESS_RUNNING);
+	flags = process_registry_lock();
+	ps->stopped = 0;
+	process_registry_unlock(flags);
+	return 1;
+}
+
+int ptrace_signal(process_t *p, int sig, siginfo_t *info)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+	int resume_sig;
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return sig;
+	}
+	ps->siginfo = *info;
+	ps->has_siginfo = 1;
+	if (!ptrace_stop(p, sig, PTRACE_STOP_SIGNAL))
+	{
+		ps->has_siginfo = 0;
+		return sig;
+	}
+	ps->has_siginfo = 0;
+	resume_sig = ps->resume_sig;
+	if (resume_sig == sig)
+		*info = ps->siginfo;
+	else if (resume_sig)
+	{
+		/* Linux ptrace_signal(): another signal comes from the tracer. */
+		memset(info, 0, sizeof(*info));
+		info->si_signo = resume_sig;
+		info->si_code = SI_USER;
+		info->_sifields._kill.si_pid = (int32_t)ps->tracer;
+	}
+	ptrace_release(p);
+	return resume_sig;
+}
+
+static int ptrace_syscall_stop_code(const struct ptrace_state *ps)
+{
+	return SIGTRAP | ((ps->options & PTRACE_O_TRACESYSGOOD) ? 0x80 : 0);
+}
+
+int ptrace_report_syscall_entry(process_t *p)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return 0;
+	}
+	if (ps->resume != PTRACE_RESUME_SYSCALL)
+		return 0;
+	ps->in_syscall = 1;
+	syscall_frame_trace_entry(&p->syscall_frame);
+	(void)ptrace_stop(p, ptrace_syscall_stop_code(ps),
+			  PTRACE_STOP_SYSCALL_ENTRY);
+	ptrace_release(p);
+	return syscall_frame_nr(&p->syscall_frame) == (uint64_t)-1;
+}
+
+void ptrace_report_syscall_exit(process_t *p)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return;
+	}
+	if (!ps->in_syscall)
+		return;
+	ps->in_syscall = 0;
+	if (ps->resume != PTRACE_RESUME_SYSCALL)
+		return;
+	(void)ptrace_stop(p, ptrace_syscall_stop_code(ps),
+			  PTRACE_STOP_SYSCALL_EXIT);
+	ptrace_release(p);
+}
+
+/*
+ * A successful execve enters the new image without the syscall return
+ * path: its stops are here, the frame showing the new image entry with
+ * the call's result 0 (Linux: the exec event, then the syscall exit).
+ */
+void ptrace_report_exec(process_t *p)
+{
+	struct ptrace_state *ps = ptrace_of(p);
+	siginfo_t info;
+	int sig;
+
+	if (!ps)
+	{
+		ptrace_release(p);
+		return;
+	}
+	syscall_frame_set_ip(&p->syscall_frame, task_get_ip(&p->task));
+	syscall_frame_set_sp(&p->syscall_frame, task_get_sp(&p->task));
+	syscall_frame_set_return(&p->syscall_frame, 0);
+	if (ps->options & PTRACE_O_TRACEEXEC)
+	{
+		ps->message = (unsigned long)p->task.pid;
+		(void)ptrace_stop(p, SIGTRAP | (PTRACE_EVENT_EXEC << 8),
+				  PTRACE_STOP_EVENT);
+	}
+	ptrace_report_syscall_exit(p);
+	ps = ptrace_of(p);
+	if (!ps || ps->seized || (ps->options & PTRACE_O_TRACEEXEC))
+		return;
+	/* Linux: a legacy tracee stops with SIGTRAP after a successful exec. */
+	memset(&info, 0, sizeof(info));
+	info.si_signo = SIGTRAP;
+	info.si_code = SI_USER;
+	sig = ptrace_signal(p, SIGTRAP, &info);
+	if (sig)
+		(void)send_sig_info(sig, &info, p, 0);
+}
+
+/* Is @t the last live task of its thread group? Registry lock held. */
+static int ptrace_last_of_group(const process_t *t)
+{
+	const process_t *scan;
+
+	for (scan = process_list; scan; scan = scan->next)
+	{
+		if (scan != t && scan->tgid == t->tgid &&
+		    !process_is_zombie(scan))
+			return 0;
+	}
+	return 1;
+}
+
+/* Let @t go, stopped or not, and wake it. Registry lock held. */
+static void ptrace_unlink(process_t *t, int sig)
+{
+	struct ptrace_state *ps = t->ptrace;
+
+	ps->tracer = 0;
+	ps->resume_sig = sig;
+	ps->resume = PTRACE_RESUME_CONT;
+	ps->stopped = 0;
+	wake_up_process(t);
+}
+
+void exit_ptrace(process_t *p)
+{
+	struct ptrace_state *own;
+	process_t *t;
+	uint64_t flags = process_registry_lock();
+
+	own = p->ptrace;
+	p->ptrace = NULL;
+	if (ptrace_last_of_group(p))
+	{
+		for (t = process_list; t; t = t->next)
+		{
+			if (!ptrace_traced_by(t, p->tgid))
+				continue;
+			if (t->ptrace->options & PTRACE_O_EXITKILL)
+				(void)send_signal_locked(SIGKILL, NULL, t, 1);
+			ptrace_unlink(t, 0);
+		}
+	}
+	process_registry_unlock(flags);
+	if (own)
+		kfree(own);
+}
+
+/* Linux ptrace_may_access(), uid subset: as kill(2). */
+static int ptrace_may_access(const process_t *self, const process_t *t)
+{
+	return self->euid == 0 ||
+	       (self->euid == t->uid && self->euid == t->suid);
+}
+
+/*
+ * Start tracing @t for @tracer. A state left by a former tracer is reused.
+ * Registry lock held.
+ */
+static int ptrace_link(process_t *t, pid_t tracer, int seized,
+		       unsigned long options, struct ptrace_state **spare)
+{
+	struct ptrace_state *ps = t->ptrace;
+
+	if (ps && ps->tracer)
+		return -EPERM;
+	if (!ps)
+	{
+		ps = *spare;
+		*spare = NULL;
+		t->ptrace = ps;
+	}
+	memset(ps, 0, sizeof(*ps));
+	ps->tracer = tracer;
+	ps->seized = seized;
+	ps->options = options;
+	ps->resume = PTRACE_RESUME_CONT;
+	return 0;
+}
+
+static int64_t ptrace_traceme(process_t *self)
+{
+	struct ptrace_state *spare = kmalloc(sizeof(*spare));
+	uint64_t flags;
+	int ret;
+
+	if (!spare)
+		return -ENOMEM;
+	flags = process_registry_lock();
+	ret = self->ppid > 0 ? ptrace_link(self, self->ppid, 0, 0, &spare)
+			     : -EPERM;
+	process_registry_unlock(flags);
+	if (spare)
+		kfree(spare);
+	return ret;
+}
+
+static int64_t ptrace_attach(process_t *self, pid_t pid, int seize,
+			     uint64_t addr, uint64_t data)
+{
+	struct ptrace_state *spare;
+	process_t *t;
+	uint64_t flags;
+	int ret;
+
+	if (seize && (addr != 0 || (data & ~(uint64_t)PTRACE_O_SUPPORTED)))
+		return -EIO;
+	spare = kmalloc(sizeof(*spare));
+	if (!spare)
+		return -ENOMEM;
+	flags = process_registry_lock();
+	t = find_task_by_vpid(pid);
+	if (!t || process_is_zombie(t))
+		ret = -ESRCH;
+	else if (t->tgid == self->tgid || t->mode != USER_MODE ||
+		 !ptrace_may_access(self, t))
+		ret = -EPERM;
+	else
+		ret = ptrace_link(t, self->tgid, seize,
+				  seize ? (unsigned long)data : 0, &spare);
+	/* Linux ptrace_attach(): the tracee stops with SIGSTOP. */
+	if (ret == 0 && !seize)
+		(void)send_signal_locked(SIGSTOP, NULL, t, 0);
+	process_registry_unlock(flags);
+	if (spare)
+		kfree(spare);
+	return ret;
+}
+
+/*
+ * The tracee @pid of @self, with a reference. Unless @any_state it must be
+ * in a ptrace stop (Linux ptrace_check_attach()).
+ */
+static process_t *ptrace_get_tracee(process_t *self, pid_t pid, int any_state,
+				    int *err)
+{
+	process_t *t;
+	uint64_t flags = process_registry_lock();
+
+	t = find_task_by_vpid(pid);
+	if (!t || !ptrace_traced_by(t, self->tgid) ||
+	    (!any_state && !t->ptrace->stopped))
+	{
+		process_registry_unlock(flags);
+		*err = -ESRCH;
+		return NULL;
+	}
+	get_task_struct(t);
+	process_registry_unlock(flags);
+	return t;
+}
+
+static int64_t ptrace_resume(process_t *t, long request, uint64_t data)
+{
+	uint64_t flags;
+
+	if (data > _NSIG)
+		return -EIO;
+	flags = process_registry_lock();
+	if (request == PTRACE_DETACH)
+		ptrace_unlink(t, (int)data);
+	else
+	{
+		t->ptrace->resume = request == PTRACE_SYSCALL ?
+				    PTRACE_RESUME_SYSCALL :
+				    PTRACE_RESUME_CONT;
+		t->ptrace->resume_sig = (int)data;
+		t->ptrace->stopped = 0;
+		wake_up_process(t);
+	}
+	process_registry_unlock(flags);
+	return 0;
+}
+
+/* elf_gregset_t of stopped @t into @out; its size in bytes. */
+static size_t ptrace_get_gregs(const process_t *t, void *out)
+{
+	struct sigcontext ctx;
+
+	signal_fill_sigcontext_from_syscall_frame(
+		&ctx, &t->syscall_frame, syscall_frame_return(&t->syscall_frame));
+	return elf_core_gregs(&ctx, process_tls_get(t), out);
+}
+
+static int ptrace_set_gregs(process_t *t, const void *in)
+{
+	struct sigcontext ctx;
+	uint64_t tls = process_tls_get(t);
+
+	signal_fill_sigcontext_from_syscall_frame(
+		&ctx, &t->syscall_frame, syscall_frame_return(&t->syscall_frame));
+	elf_core_set_gregs(&ctx, &tls, in);
+	if (!signal_sigcontext_validate_and_sanitize(&ctx))
+		return -EIO;
+	signal_fill_syscall_frame_from_sigcontext(&t->syscall_frame, &ctx);
+	if (tls != process_tls_get(t))
+		process_tls_set(t, tls);
+	return 0;
+}
+
+int64_t ptrace_getregs(process_t *t, void *ubuf)
+{
+	uint8_t regs[ELF_CORE_REGS_MAX];
+	size_t n = ptrace_get_gregs(t, regs);
+
+	return copy_to_user(ubuf, regs, n) ? -EFAULT : 0;
+}
+
+int64_t ptrace_setregs(process_t *t, const void *ubuf)
+{
+	uint8_t regs[ELF_CORE_REGS_MAX];
+	size_t n = ptrace_get_gregs(t, regs);
+
+	if (copy_from_user(regs, ubuf, n))
+		return -EFAULT;
+	return ptrace_set_gregs(t, regs);
+}
+
+/* PTRACE_GETREGSET / SETREGSET of NT_PRSTATUS through a struct iovec. */
+static int64_t ptrace_regset(process_t *t, int set, uint64_t type,
+			     uint64_t uiov)
+{
+	uint8_t regs[ELF_CORE_REGS_MAX];
+	struct
+	{
+		uint64_t base;
+		uint64_t len;
+	} iov;
+	size_t n;
+
+	if (type != PTRACE_NT_PRSTATUS)
+		return -EINVAL;
+	if (copy_from_user(&iov, (const void *)uiov, sizeof(iov)))
+		return -EFAULT;
+	n = ptrace_get_gregs(t, regs);
+	if (iov.len < n)
+		n = iov.len;
+	if (set)
+	{
+		if (copy_from_user(regs, (const void *)iov.base, n))
+			return -EFAULT;
+		return ptrace_set_gregs(t, regs);
+	}
+	if (copy_to_user((void *)iov.base, regs, n))
+		return -EFAULT;
+	iov.len = n;
+	return copy_to_user((void *)uiov, &iov, sizeof(iov)) ? -EFAULT : 0;
+}
+
+/* PTRACE_PEEKUSER: a word of the general registers, 0 past them. */
+static int64_t ptrace_peekuser(process_t *t, uint64_t addr, uint64_t data)
+{
+	uint8_t regs[ELF_CORE_REGS_MAX];
+	size_t n = ptrace_get_gregs(t, regs);
+	uint64_t word = 0;
+
+	if (addr & 7)
+		return -EIO;
+	if (addr + sizeof(word) <= n)
+		memcpy(&word, regs + addr, sizeof(word));
+	return copy_to_user((void *)data, &word, sizeof(word)) ? -EFAULT : 0;
+}
+
+/* PTRACE_GET_SYSCALL_INFO for the stop @t is in. */
+static int64_t ptrace_syscall_info(process_t *t, uint64_t size, uint64_t udst)
+{
+	const arch_syscall_frame_t *sf = &t->syscall_frame;
+	struct ptrace_syscall_info info;
+	size_t n = offsetof(struct ptrace_syscall_info, entry);
+	unsigned i;
+
+	memset(&info, 0, sizeof(info));
+	info.arch = elf_core_machine() | PTRACE_AUDIT_ARCH_64LE;
+	info.instruction_pointer = syscall_frame_ip(sf);
+	info.stack_pointer = syscall_frame_sp(sf);
+	switch (t->ptrace->stop_kind)
+	{
+	case PTRACE_STOP_SYSCALL_ENTRY:
+		info.op = PTRACE_SYSCALL_INFO_ENTRY;
+		info.entry.nr = syscall_frame_nr(sf);
+		for (i = 0; i < 6; i++)
+			info.entry.args[i] = syscall_frame_arg(sf, i);
+		n = offsetof(struct ptrace_syscall_info, entry.args) +
+		    sizeof(info.entry.args);
+		break;
+	case PTRACE_STOP_SYSCALL_EXIT:
+		info.op = PTRACE_SYSCALL_INFO_EXIT;
+		info.exit.rval = (int64_t)syscall_frame_return(sf);
+		info.exit.is_error = info.exit.rval < 0 &&
+				     info.exit.rval >= -4095;
+		n = offsetof(struct ptrace_syscall_info, exit.is_error) +
+		    sizeof(info.exit.is_error);
+		break;
+	default:
+		info.op = PTRACE_SYSCALL_INFO_NONE;
+		break;
+	}
+	if (size > n)
+		size = n;
+	if (copy_to_user((void *)udst, &info, size))
+		return -EFAULT;
+	return (int64_t)n;
+}
+
+static int64_t ptrace_peek(process_t *t, uint64_t addr, uint64_t data)
+{
+	uint64_t word;
+
+	if (copy_from_user_mm(process_pgd(t), addr, &word, sizeof(word)))
+		return -EIO;
+	return copy_to_user((void *)data, &word, sizeof(word)) ? -EFAULT : 0;
+}
+
+static int64_t ptrace_poke(process_t *t, uint64_t addr, uint64_t data)
+{
+	return copy_to_user_mm(process_pgd(t), addr, &data, sizeof(data)) ?
+	       -EIO : 0;
+}
+
+static int64_t ptrace_request(process_t *t, long request, uint64_t addr,
+			      uint64_t data)
+{
+	struct ptrace_state *ps = t->ptrace;
+
+	switch (request)
+	{
+	case PTRACE_PEEKTEXT:
+	case PTRACE_PEEKDATA:
+		return ptrace_peek(t, addr, data);
+	case PTRACE_POKETEXT:
+	case PTRACE_POKEDATA:
+		return ptrace_poke(t, addr, data);
+	case PTRACE_PEEKUSR:
+		return ptrace_peekuser(t, addr, data);
+	case PTRACE_CONT:
+	case PTRACE_SYSCALL:
+	case PTRACE_DETACH:
+		return ptrace_resume(t, request, data);
+	case PTRACE_SETOPTIONS:
+		if (data & ~(uint64_t)PTRACE_O_SUPPORTED)
+			return -EINVAL;
+		ps->options = (unsigned long)data;
+		return 0;
+	case PTRACE_GETEVENTMSG:
+		return copy_to_user((void *)data, &ps->message,
+				    sizeof(ps->message)) ? -EFAULT : 0;
+	case PTRACE_GETSIGINFO:
+		if (!ps->has_siginfo)
+			return -EINVAL;
+		return copy_to_user((void *)data, &ps->siginfo,
+				    sizeof(ps->siginfo)) ? -EFAULT : 0;
+	case PTRACE_GETREGSET:
+	case PTRACE_SETREGSET:
+		return ptrace_regset(t, request == PTRACE_SETREGSET, addr, data);
+	case PTRACE_GET_SYSCALL_INFO:
+		return ptrace_syscall_info(t, addr, data);
+	default:
+		return ptrace_isa_request(t, request, addr, data);
+	}
+}
+
+int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data)
+{
+	process_t *self = process_get_current();
+	process_t *t __free(put_task) = NULL;
+	int err = 0;
+
+	if (request == PTRACE_TRACEME)
+		return ptrace_traceme(self);
+	if (request == PTRACE_ATTACH || request == PTRACE_SEIZE)
+		return ptrace_attach(self, pid, request == PTRACE_SEIZE, addr,
+				     data);
+	t = ptrace_get_tracee(self, pid, request == PTRACE_KILL, &err);
+	if (!t)
+		return err;
+	if (request == PTRACE_KILL)
+		return send_sig_info(SIGKILL, NULL, t, 1) < 0 ? -ESRCH : 0;
+	return ptrace_request(t, request, addr, data);
+}

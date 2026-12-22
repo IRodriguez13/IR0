@@ -38,6 +38,12 @@ size_t elf_core_gregs(const struct sigcontext *ctx, uint64_t tls, void *out)
 	return ARM64_NGREG * sizeof(uint64_t);
 }
 
+void elf_core_set_gregs(struct sigcontext *ctx, uint64_t *tls, const void *in)
+{
+	(void)tls; /* tpidr_el0 is NT_ARM_TLS, not part of pr_reg. */
+	memcpy(ctx->regs, in, ARM64_NGREG * sizeof(uint64_t));
+}
+
 size_t elf_core_fpregs(const struct sigcontext *ctx, void *out)
 {
 	const struct fpsimd_context *rec =

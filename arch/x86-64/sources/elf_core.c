@@ -37,6 +37,15 @@ size_t elf_core_gregs(const struct sigcontext *ctx, uint64_t tls, void *out)
 	return sizeof(regs);
 }
 
+void elf_core_set_gregs(struct sigcontext *ctx, uint64_t *tls, const void *in)
+{
+	uint64_t regs[X86_64_NGREG];
+
+	memcpy(regs, in, sizeof(regs));
+	memcpy(&ctx->r15, regs, X86_64_SIGCONTEXT_GREGS * sizeof(uint64_t));
+	*tls = regs[X86_64_FS_BASE];
+}
+
 size_t elf_core_fpregs(const struct sigcontext *ctx, void *out)
 {
 	memcpy(out, &ctx->fpstate, sizeof(ctx->fpstate));

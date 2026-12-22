@@ -24,6 +24,7 @@
 #include <ir0/posix_timers.h>
 #include <ir0/signalfd.h>
 #include <ir0/process.h>
+#include <ir0/ptrace.h>
 #include <ir0/process_domains.h>
 #include <ir0/clone.h>
 #include <ir0/coredump.h>
@@ -722,7 +723,8 @@ void signal_kill_thread(process_t *t)
  * Linux sig_fatal() in complete_signal(): @sig, taken by @t, ends its group
  * now. A Core-action signal does not: @t dumps its own core first. Neither
  * does a signal a sigwait asks for (real_blocked), nor any but SIGKILL on a
- * stopped task, which keeps it pending until SIGCONT.
+ * stopped task, which keeps it pending until SIGCONT, nor any but SIGKILL
+ * on a traced one, whose tracer sees the signal first.
  */
 static int sig_fatal(const process_t *t, int sig)
 {
@@ -732,7 +734,8 @@ static int sig_fatal(const process_t *t, int sig)
 		return 1;
 	return handler == SIG_DFL && !signal_default_ignored(sig) &&
 	       !signal_default_stops(sig) && !sig_kernel_coredump(sig) &&
-	       !(t->real_blocked & SIGNAL_MASK(sig)) && !t->jobctl_stopped;
+	       !(t->real_blocked & SIGNAL_MASK(sig)) && !t->jobctl_stopped &&
+	       !t->ptrace;
 }
 
 /*
@@ -1320,6 +1323,41 @@ static int claim_signal(process_t *p, int sig, siginfo_t *info,
 }
 
 /*
+ * A traced task shows each signal it is about to act on to its tracer
+ * first (Linux ptrace_signal() in get_signal()): the signal is taken, and
+ * the one the tracer answers with is queued again for get_signal(), marked
+ * in @passed so it does not stop twice.
+ */
+static void ptrace_pass_signals(process_t *p, uint64_t *passed)
+{
+	while (p->ptrace)
+	{
+		uint64_t ready = signal_pending_set(p) & ~p->signal_mask &
+				 ~*passed & ~SIGNAL_MASK(SIGKILL);
+		siginfo_t info;
+		uint64_t flags;
+		int taken;
+		int sig;
+
+		if (!ready)
+			return;
+		for (sig = 1; !(ready & SIGNAL_MASK(sig)); sig++)
+			;
+		flags = process_registry_lock();
+		taken = dequeue_signal(p, sig, &info);
+		process_registry_unlock(flags);
+		if (!taken)
+			continue;
+		sig = ptrace_signal(p, sig, &info);
+		exit_if_killed();
+		if (!sig)
+			continue;
+		*passed |= SIGNAL_MASK(sig);
+		(void)send_sig_info(sig, &info, p, 0);
+	}
+}
+
+/*
  * get_signal - Apply the default actions of @p's pending signals (Linux
  * get_signal()) and return the next one whose user handler must run, or 0.
  *
@@ -1331,10 +1369,12 @@ static int claim_signal(process_t *p, int sig, siginfo_t *info,
  */
 static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 {
+	uint64_t passed = 0;
 	size_t i;
 	int sig;
 
 	exit_if_killed();
+	ptrace_pass_signals(p, &passed);
 
 	if (signal_pending_set(p) & SIGNAL_MASK(SIGSTOP))
 		signal_group_stop(p, SIGSTOP);

@@ -114,6 +114,7 @@
 #define __NR_clock_getres            114
 #define __NR_clock_nanosleep         115
 #define __NR_syslog                  116
+#define __NR_ptrace                  117
 #define __NR_sched_setparam          118
 #define __NR_sched_setscheduler      119
 #define __NR_sched_getscheduler      120

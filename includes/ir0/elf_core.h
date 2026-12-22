@@ -35,6 +35,12 @@ uint16_t elf_core_machine(void);
 size_t elf_core_gregs(const struct sigcontext *ctx, uint64_t tls, void *out);
 
 /*
+ * The reverse, for ptrace SETREGS: @ctx and *@tls from the elf_gregset_t
+ * image @in. The caller sanitizes @ctx before it reaches a frame.
+ */
+void elf_core_set_gregs(struct sigcontext *ctx, uint64_t *tls, const void *in);
+
+/*
  * NT_PRFPREG body (x86-64 user_i387_struct, arm64 user_fpsimd_state) for
  * the FP/SIMD state saved in @ctx. Returns its size in bytes.
  */

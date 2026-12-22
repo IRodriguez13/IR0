@@ -149,8 +149,9 @@ void test_arm64_syscall_decode_contract(void)
 	ASSERT(syscall_decode_number(192) == IR0_SYSCALL_SEMTIMEDOP);
 	ASSERT(syscall_decode_number(188) == IR0_SYSCALL_MSGRCV);
 	ASSERT(syscall_decode_number(187) == IR0_SYSCALL_MSGCTL);
+	ASSERT(syscall_decode_number(117) == IR0_SYSCALL_PTRACE);
 	ASSERT(syscall_decode_number(74) == IR0_SYSCALL_SIGNALFD4);
 	ASSERT(syscall_decode_number(26) == IR0_SYSCALL_INOTIFY_INIT1);
-	ASSERT(decoded == 267);
+	ASSERT(decoded == 268);
 	TEST_END();
 }

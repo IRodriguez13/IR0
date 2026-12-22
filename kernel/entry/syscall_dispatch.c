@@ -32,6 +32,7 @@
 #include <ir0/cpu.h>
 #include <ir0/sysv_msg.h>
 #include <ir0/sysv_sem.h>
+#include <ir0/ptrace.h>
 #include <ir0/sysv_shm.h>
 #include <ir0/memfd.h>
 #include <ir0/eventfd.h>
@@ -100,6 +101,7 @@ WRAP2(sys_msgget, int, int)
 WRAP4(sys_msgsnd, int, const void *, size_t, int)
 WRAP5(sys_msgrcv, int, void *, size_t, long, int)
 WRAP3(sys_msgctl, int, int, void *)
+WRAP4(sys_ptrace, long, pid_t, uint64_t, uint64_t)
 WRAP2(sys_memfd_create, const char *, unsigned int)
 WRAP2(sys_eventfd2, unsigned int, int)
 WRAP2(sys_timerfd_create, int, int)
@@ -540,6 +542,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_MSGSND] = wrap_sys_msgsnd;
   syscall_semantic_table[IR0_SYSCALL_MSGRCV] = wrap_sys_msgrcv;
   syscall_semantic_table[IR0_SYSCALL_MSGCTL] = wrap_sys_msgctl;
+  syscall_semantic_table[IR0_SYSCALL_PTRACE] = wrap_sys_ptrace;
 }
 
 void syscalls_init(void)
@@ -559,6 +562,8 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
 				 int64_t r)
 {
   syscall_frame_set_return(&p->syscall_frame, (uint64_t)r);
+  if (p->ptrace)
+    ptrace_report_syscall_exit(p);
   if (sched_take_resched())
     schedule();
   do_signal(p, NULL);
@@ -610,6 +615,30 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
     if (process_get_current() && process_get_current()->mode == USER_MODE)
       return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
     return -ENOSYS;
+  }
+
+  /*
+   * A tracer stops the call at its entry and may change it: the number
+   * and arguments are read again from the frame, number -1 skips it.
+   */
+  if (process_get_current() && process_get_current()->mode == USER_MODE &&
+      process_get_current()->ptrace)
+  {
+    arch_syscall_frame_t *sf = &process_get_current()->syscall_frame;
+
+    if (ptrace_report_syscall_entry(process_get_current()))
+      return exit_to_user_mode(process_get_current(), syscall_id,
+			       (int64_t)syscall_frame_return(sf));
+    syscall_num = syscall_frame_nr(sf);
+    syscall_id = syscall_decode_number(syscall_num);
+    arg1 = syscall_frame_arg(sf, 0);
+    arg2 = syscall_frame_arg(sf, 1);
+    arg3 = syscall_frame_arg(sf, 2);
+    arg4 = syscall_frame_arg(sf, 3);
+    arg5 = syscall_frame_arg(sf, 4);
+    arg6 = syscall_frame_arg(sf, 5);
+    if (syscall_id == IR0_SYSCALL_UNKNOWN)
+      return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
   }
 
   KTM_TRACE_SYSCALL_ENTER((uint32_t)syscall_num);

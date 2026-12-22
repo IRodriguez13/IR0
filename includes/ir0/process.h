@@ -52,6 +52,7 @@ struct scm_rights;
 struct robust_list_head;
 struct fs_struct;
 struct sem_undo_list;
+struct ptrace_state;
 
 /*
  * One handler table (Linux sighand_struct). refcount is the number of tasks
@@ -305,6 +306,8 @@ typedef struct process
 	struct fs_struct *fs;
 	/* SEM_UNDO adjustments; shared by CLONE_SYSVSEM (Linux sysvsem). */
 	struct sem_undo_list *sysvsem;
+	/* ptrace(2): set while a tracer holds this task. */
+	struct ptrace_state *ptrace;
 	
 	/* Process command name (for ps) */
 	char comm[16]; /* Process command name (max 15 chars + null) */

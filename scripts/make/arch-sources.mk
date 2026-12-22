@@ -23,6 +23,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/syscall_decode.o \
 	arch/x86-64/sources/elf_policy.o \
 	arch/x86-64/sources/elf_core.o \
+	arch/x86-64/sources/ptrace.o \
 	arch/x86-64/sources/syscall_frame.o \
 	arch/x86-64/sources/signal.o \
 	arch/x86-64/sources/cacheflush.o \
@@ -75,7 +76,8 @@ ARM64_BACKEND_OBJS = \
 	drivers/irq/bcm2836_irq.o \
 	arch/arm64/sources/syscall_decode.o \
 	arch/arm64/sources/elf_policy.o \
-	arch/arm64/sources/elf_core.o
+	arch/arm64/sources/elf_core.o \
+	arch/arm64/sources/ptrace.o
 
 # Portable kernel: ir0/cpu.h + irq.h facades.
 ARM64_INTERFACE_OBJS_PRODUCT = \

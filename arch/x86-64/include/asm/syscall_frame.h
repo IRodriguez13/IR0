@@ -157,3 +157,23 @@ static inline void syscall_frame_restart(arch_syscall_frame_t *sf)
 	sf->rip -= 2;
 	sf->rax = sf->orig_rax;
 }
+
+/* The syscall number of the call in @sf (Linux pt_regs orig_ax). */
+static inline uint64_t syscall_frame_nr(const arch_syscall_frame_t *sf)
+{
+	return sf->orig_rax;
+}
+
+static inline void syscall_frame_set_nr(arch_syscall_frame_t *sf, uint64_t nr)
+{
+	sf->orig_rax = nr;
+}
+
+/*
+ * A tracer sees a syscall entry with ax = -ENOSYS (Linux x86 entry), the
+ * result of a call it turns into number -1.
+ */
+static inline void syscall_frame_trace_entry(arch_syscall_frame_t *sf)
+{
+	sf->rax = (uint64_t)-38;
+}

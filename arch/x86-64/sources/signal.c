@@ -61,6 +61,7 @@ void signal_fill_sigcontext_from_syscall_frame(struct sigcontext *ctx,
 	ctx->rsp = sf->rsp;
 	ctx->rflags = sf->rflags ? sf->rflags : (uint64_t)RFLAGS_IF;
 	ctx->rax = retval;
+	ctx->orig_rax = sf->orig_rax;
 	ctx->rcx = sf->rcx;
 	ctx->r11 = sf->r11;
 	ctx->rdi = sf->rdi;
