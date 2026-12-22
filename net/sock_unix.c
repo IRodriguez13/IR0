@@ -114,6 +114,18 @@ struct unix_wait
 
 static const struct proto_ops unix_stream_ops;
 static const struct proto_ops unix_dgram_ops;
+static const struct proto_ops unix_seqpacket_ops;
+
+/* The types of AF_UNIX sockets: one line each. */
+static const struct
+{
+	int type;
+	const struct proto_ops *ops;
+} unix_types[] = {
+	{ SOCK_STREAM, &unix_stream_ops },
+	{ SOCK_DGRAM, &unix_dgram_ops },
+	{ SOCK_SEQPACKET, &unix_seqpacket_ops },
+};
 
 /*
  * Every AF_UNIX socket, and all that is in them. The name of a socket, its
@@ -135,6 +147,24 @@ static int unix_is_stream(const struct unix_sock *u)
 	return u->sock.type == SOCK_STREAM;
 }
 
+/* A stream or a seqpacket: a peer that is joined until one side closes. */
+static int unix_is_connection(const struct unix_sock *u)
+{
+	return u->sock.type != SOCK_DGRAM;
+}
+
+static const struct proto_ops *unix_type_ops(int type)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(unix_types) / sizeof(unix_types[0]); i++)
+	{
+		if (unix_types[i].type == type)
+			return unix_types[i].ops;
+	}
+	return NULL;
+}
+
 static struct unix_sock *unix_alloc(int type)
 {
 	struct unix_sock *u = kmalloc(sizeof(*u));
@@ -142,7 +172,7 @@ static struct unix_sock *unix_alloc(int type)
 	if (!u)
 		return NULL;
 	memset(u, 0, sizeof(*u));
-	u->sock.ops = type == SOCK_STREAM ? &unix_stream_ops : &unix_dgram_ops;
+	u->sock.ops = unix_type_ops(type);
 	u->sock.type = type;
 	return u;
 }
@@ -173,7 +203,7 @@ int unix_create(int type, int protocol, struct socket **res)
 
 	if (protocol != 0 && protocol != AF_UNIX)
 		return -EPROTONOSUPPORT;
-	if (type != SOCK_STREAM && type != SOCK_DGRAM)
+	if (!unix_type_ops(type))
 		return -ESOCKTNOSUPPORT;
 	u = unix_alloc(type);
 	if (!u)
@@ -241,7 +271,7 @@ static void unix_release(struct socket *sock)
 
 	mutex_lock(&unix_lock);
 	unix_list_del(u);
-	if (unix_is_stream(u))
+	if (unix_is_connection(u))
 		unix_orphan_peer(u, u->rx.bytes != 0);
 	else
 	{
@@ -551,7 +581,7 @@ static int unix_stream_connect(struct socket *sock, const union sock_kaddr *addr
 	err = unix_name_lookup(&name);
 	if (err != 0)
 		return err;
-	child = unix_alloc(SOCK_STREAM);
+	child = unix_alloc(u->sock.type);
 	if (!child)
 	{
 		unix_name_put(&name);
@@ -689,7 +719,7 @@ static int unix_shutdown(struct socket *sock, int how)
 
 	mutex_lock(&unix_lock);
 	u->shutdown |= mask;
-	if (unix_is_stream(u) && u->peer)
+	if (unix_is_connection(u) && u->peer)
 	{
 		if (mask & SHUT_RCV)
 			u->peer->shutdown |= SHUT_SEND;
@@ -914,8 +944,12 @@ static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
 	dg = u->dg_head;
 	if (!dg)
 	{
-		/* Linux: the end only for a receiver that would wait. */
-		n = (u->shutdown & SHUT_RCV) && !(msg->flags & MSG_DONTWAIT) ?
+		/*
+		 * Linux: the end only for a receiver that would wait, or for a
+		 * seqpacket, which has one.
+		 */
+		n = (u->shutdown & SHUT_RCV) && (!(msg->flags & MSG_DONTWAIT) ||
+						 unix_is_connection(u)) ?
 			0 : -EAGAIN;
 		mutex_unlock(&unix_lock);
 		return n;
@@ -954,6 +988,37 @@ static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
 	return n;
 }
 
+/*
+ * A seqpacket sends its records as datagrams to its peer (Linux
+ * unix_seqpacket_sendmsg()), only while connected; an address is ignored.
+ */
+static ssize_t unix_seqpacket_sendmsg(struct socket *sock, struct sock_msg *msg)
+{
+	struct unix_sock *u = unix_sk(sock);
+	int err;
+
+	mutex_lock(&unix_lock);
+	err = unix_stream_send_check(u);
+	mutex_unlock(&unix_lock);
+	if (err != 0)
+		return err;
+	msg->namelen = 0;
+	return unix_dgram_sendmsg(sock, msg);
+}
+
+static ssize_t unix_seqpacket_recvmsg(struct socket *sock, struct sock_msg *msg)
+{
+	struct unix_sock *u = unix_sk(sock);
+	int connected;
+
+	mutex_lock(&unix_lock);
+	connected = u->state == UNIX_CONNECTED;
+	mutex_unlock(&unix_lock);
+	if (!connected)
+		return -ENOTCONN;
+	return unix_dgram_recvmsg(sock, msg);
+}
+
 /* Linux unix_poll() and unix_dgram_poll(). */
 static unsigned int unix_poll(struct socket *sock)
 {
@@ -970,14 +1035,16 @@ static unsigned int unix_poll(struct socket *sock)
 		mask |= POLLRDHUP | POLL_READABLE;
 	if (u->rx.bytes || u->dg_head || u->accept_head)
 		mask |= POLL_READABLE;
-	if (unix_is_stream(u))
+	if (unix_is_connection(u))
 	{
 		if (u->state == UNIX_CLOSE)
 			mask |= POLLHUP;
 		if (u->state == UNIX_LISTEN)
 			writable = 0;
 		else if (u->peer && !(u->shutdown & SHUT_SEND))
-			writable = stream_buf_writable(&u->peer->rx);
+			writable = unix_is_stream(u) ?
+				stream_buf_writable(&u->peer->rx) :
+				!unix_dgram_full(u->peer);
 	}
 	else if (u->peer)
 		writable = !unix_dgram_full(u->peer);
@@ -1092,6 +1159,24 @@ static const struct proto_ops unix_dgram_ops = {
 	.shutdown = unix_shutdown,
 	.sendmsg = unix_dgram_sendmsg,
 	.recvmsg = unix_dgram_recvmsg,
+	.poll = unix_poll,
+	.take_error = unix_take_error,
+	.readable = unix_readable,
+	.getsockopt = unix_getsockopt,
+};
+
+static const struct proto_ops unix_seqpacket_ops = {
+	.family = AF_UNIX,
+	.release = unix_release,
+	.bind = unix_bind,
+	.connect = unix_stream_connect,
+	.listen = unix_listen,
+	.accept = unix_accept,
+	.socketpair = unix_socketpair,
+	.getname = unix_getname,
+	.shutdown = unix_shutdown,
+	.sendmsg = unix_seqpacket_sendmsg,
+	.recvmsg = unix_seqpacket_recvmsg,
 	.poll = unix_poll,
 	.take_error = unix_take_error,
 	.readable = unix_readable,

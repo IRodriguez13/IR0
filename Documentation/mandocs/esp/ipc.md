@@ -95,7 +95,7 @@ Mapa ASCII:
 
 ## 10. Roadmap futuro
 
-- AF_UNIX: `SOCK_SEQPACKET`, `SO_PASSCRED` y un recolector para sockets que solo se
-  referencian entre sí en vuelo (Linux `net/unix/garbage.c`).
+- AF_UNIX: un recolector para sockets que solo se referencian entre sí en vuelo
+  (Linux `net/unix/garbage.c`).
 
 Ver también: `IR0-process`, `IR0-syscalls`, `IR0-net`.

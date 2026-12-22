@@ -1073,3 +1073,100 @@ int sock_unix_abstract(void)
 	return CONF_PASS;
 }
 
+
+/*
+ * A seqpacket pair keeps its records: whole, cut by a short buffer
+ * (MSG_TRUNC), with descriptors; with the peer gone a send is EPIPE without
+ * SIGPIPE and a receive is the end, even one that would not wait.
+ */
+int sock_seqpacket_records(void)
+{
+	int fds[1];
+	char buf[16];
+	int count;
+	int flags = 0;
+	int sv[2];
+	int p[2];
+	long s;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_SEQPACKET, 0, sv), 0);
+	EXPECT(S3(SYS_write, sv[0], "abc", 3), 3);
+	EXPECT(S3(SYS_write, sv[0], "defgh", 5), 5);
+	EXPECT(S3(SYS_read, sv[1], buf, sizeof(buf)), 3);
+	EXPECT(S3(SYS_read, sv[1], buf, sizeof(buf)), 5);
+	CHECK(rt_memeq(buf, "defgh", 5));
+	EXPECT(S3(SYS_write, sv[0], "123456", 6), 6);
+	EXPECT(S3(SYS_write, sv[0], "z", 1), 1);
+	EXPECT(recv_fds(sv[1], buf, 2, 0, fds, &count, &flags), 2);
+	CHECK(flags & MSG_TRUNC);
+	EXPECT(S3(SYS_read, sv[1], buf, sizeof(buf)), 1);
+	CHECK(buf[0] == 'z');
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	EXPECT(send_fds(sv[0], p[1], 1, "fd", 2), 2);
+	flags = 0;
+	EXPECT(recv_fds(sv[1], buf, sizeof(buf), 1, fds, &count, &flags), 2);
+	EXPECT(count, 1);
+	EXPECT(S1(SYS_close, fds[0]), 0);
+	EXPECT(S1(SYS_close, p[0]), 0);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	EXPECT_ERR(S6(SYS_recvfrom, sv[1], buf, 1, MSG_DONTWAIT, 0, 0), EAGAIN);
+	sock_signals = 0;
+	EXPECT(rt_sigaction(SIGPIPE, on_sock_signal, 0, 0), 0);
+	EXPECT(S1(SYS_close, sv[1]), 0);
+	EXPECT_ERR(S3(SYS_write, sv[0], "y", 1), EPIPE);
+	CHECK(sock_signals == 0);
+	EXPECT(rt_sigaction(SIGPIPE, SIG_DFL, 0, 0), 0);
+	EXPECT(S6(SYS_recvfrom, sv[0], buf, 1, MSG_DONTWAIT, 0, 0), 0);
+	EXPECT(S1(SYS_close, sv[0]), 0);
+	OK(s, S3(SYS_socket, AF_UNIX, SOCK_SEQPACKET, 0));
+	EXPECT_ERR(S3(SYS_write, s, "y", 1), ENOTCONN);
+	EXPECT_ERR(S6(SYS_recvfrom, s, buf, 1, MSG_DONTWAIT, 0, 0), ENOTCONN);
+	EXPECT(S1(SYS_close, s), 0);
+	return CONF_PASS;
+}
+
+/*
+ * A seqpacket listener: a stream cannot connect to it (EPROTOTYPE), a
+ * seqpacket can, and its records arrive one by one, then the end.
+ */
+int sock_seqpacket_listen_accept(void)
+{
+	struct sockaddr_un addr;
+	unsigned int len = unix_addr(&addr, "seq");
+	char buf[16];
+	int status = 0;
+	long s;
+	long c;
+	long pid;
+
+	OK(s, S3(SYS_socket, AF_UNIX, SOCK_SEQPACKET, 0));
+	EXPECT(S3(SYS_bind, s, &addr, len), 0);
+	EXPECT(S2(SYS_listen, s, 4), 0);
+	EXPECT_ERR(S6(SYS_recvfrom, s, buf, 1, MSG_DONTWAIT, 0, 0), ENOTCONN);
+	OK(c, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT_ERR(S3(SYS_connect, c, &addr, len), EPROTOTYPE);
+	EXPECT(S1(SYS_close, c), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		long fd = S3(SYS_socket, AF_UNIX, SOCK_SEQPACKET, 0);
+
+		if (fd < 0 || S3(SYS_connect, fd, &addr, len) != 0)
+			rt_exit(1);
+		if (S3(SYS_write, fd, "one", 3) != 3 ||
+		    S3(SYS_write, fd, "two!", 4) != 4)
+			rt_exit(2);
+		rt_exit(0);
+	}
+	OK(c, S4(SYS_accept4, s, 0, 0, 0));
+	EXPECT(S3(SYS_read, c, buf, sizeof(buf)), 3);
+	EXPECT(S3(SYS_read, c, buf, sizeof(buf)), 4);
+	CHECK(rt_memeq(buf, "two!", 4));
+	EXPECT(S3(SYS_read, c, buf, sizeof(buf)), 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT(S1(SYS_close, c), 0);
+	EXPECT(S1(SYS_close, s), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "seq", 0), 0);
+	return CONF_PASS;
+}

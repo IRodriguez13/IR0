@@ -98,7 +98,7 @@ ASCII:
 
 ## 10. Future roadmap
 
-- AF_UNIX: `SOCK_SEQPACKET`, `SO_PASSCRED`, and a collector for sockets that only
-  reference each other in flight (Linux `net/unix/garbage.c`).
+- AF_UNIX: a collector for sockets that only reference each other in flight
+  (Linux `net/unix/garbage.c`).
 
 See also: `IR0-process`, `IR0-syscalls`, `IR0-net`.
