@@ -203,6 +203,55 @@ int mm_mremap_shared_file(void)
 	return CONF_PASS;
 }
 
+/*
+ * A 64-bit process has the whole lower half (Linux TASK_SIZE): an 8 GiB
+ * reservation without access, the way a JVM sets its heap aside, and a
+ * stack above 4 GiB.
+ */
+int mm_user_va_wide(void)
+{
+	volatile int local = 0;
+	long a;
+	long r;
+
+	OK(a, S6(SYS_mmap, 0, 1UL << 33, PROT_NONE,
+		 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+	CHECK((unsigned long)a >= 1UL << 32);
+	OK(r, S3(SYS_mprotect, a + (1L << 32), PG, PROT_READ | PROT_WRITE));
+	((volatile char *)a)[1L << 32] = 'm';
+	CHECK(((volatile char *)a)[(1L << 32) + 1] == 0);
+	OK(r, S2(SYS_munmap, a, 1UL << 33));
+	CHECK((unsigned long)&local > 1UL << 32);
+	(void)local;
+	return CONF_PASS;
+}
+
+/* Use @bytes of stack, a page at a time from the top: 0 if it held. */
+static __attribute__((noinline)) int stack_use(long bytes)
+{
+	volatile char big[6L << 20];
+	long i;
+
+	for (i = (long)sizeof(big) - 1; i >= 0 && i >= (long)sizeof(big) - bytes;
+	     i -= 4096)
+		big[i] = (char)i;
+	return big[sizeof(big) - 1] == (char)(sizeof(big) - 1) ? 0 : 1;
+}
+
+/* The main stack takes 6 MiB under the default 8 MiB RLIMIT_STACK. */
+int mm_main_stack_8m(void)
+{
+	int status = 0;
+	long pid = rt_fork();
+
+	if (pid == 0)
+		rt_exit(stack_use(6L << 20));
+	CHECK(pid > 0);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(status == 0);
+	return CONF_PASS;
+}
+
 int mm_mmap_huge_enomem(void)
 {
 	/* 1 TiB of private anonymous memory exceeds any guest commit limit. */

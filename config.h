@@ -220,8 +220,11 @@
 
 /* MEMORY LAYOUT — virtual addresses and segment selectors */
 #define USER_STACK_TOP      IR0_ARCH_USER_STACK_TOP
-/* 1 MiB of main-thread stack below the guard (Linux grows to RLIMIT_STACK). */
-#define USER_STACK_SIZE     0x100000
+/*
+ * Main-thread stack below the guard: the default RLIMIT_STACK, 8 MiB, to
+ * which Linux lets it grow. Its pages come on first touch.
+ */
+#define USER_STACK_SIZE     0x800000
 #define USER_STACK_BASE     (USER_STACK_TOP - USER_STACK_SIZE)
 #define USER_STACK_GUARD    (USER_STACK_BASE - 0x1000UL)
 /*

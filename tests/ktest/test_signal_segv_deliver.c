@@ -31,6 +31,8 @@
  * own stack layout is its kernel stack): delivery places the frame here.
  */
 #define KTEST_SIGFRAME_WINDOW 0x8000UL
+/* The interrupted user stack pointer, inside that band. */
+#define KTEST_USER_SP (USER_STACK_TOP - 0x4C8UL)
 
 /*
  * Map the unmapped pages of the stack band so the frame can be written;
@@ -143,7 +145,7 @@ void ktest_signal_segv_deliver_irq_frame(void)
 	frame[2] = 0x004422E3UL;
 	frame[3] = (uint64_t)USER_CODE_SEL;
 	frame[4] = task_initial_user_status();
-	frame[5] = 0x7FFFEB38UL;
+	frame[5] = KTEST_USER_SP;
 	frame[6] = (uint64_t)USER_DATA_SEL;
 	frame[-7] = 0;
 	frame[-6] = 0;
@@ -171,7 +173,7 @@ void ktest_signal_segv_deliver_irq_frame(void)
 				     &user_frame, sizeof(user_frame)), 0);
 	KASSERT_EQ(user_frame.signum, SIGSEGV);
 	KASSERT(sigcontext_ip(&user_frame.ctx) == 0x004422E3UL);
-	KASSERT(sigcontext_sp(&user_frame.ctx) == 0x7FFFEB38UL);
+	KASSERT(sigcontext_sp(&user_frame.ctx) == KTEST_USER_SP);
 	if (SIGFRAME_RETURN_SLOT != 0)
 	{
 		KASSERT_EQ(copy_from_user_mm(process_pgd(p), handler_sp,
