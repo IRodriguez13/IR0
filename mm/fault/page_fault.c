@@ -19,16 +19,23 @@
 #include <ir0/signals.h>
 #include <ir0/paging.h>
 #include <ir0/tlb_sync.h>
+#include <ir0/vma.h>
 #include "page_fault_internal.h"
 
+/*
+ * @mapped: a mapping holds @fault_addr, so the access was forbidden
+ * (SEGV_ACCERR), not to nowhere (SEGV_MAPERR), whatever the page table says
+ * (Linux bad_area_access_error() and bad_area()).
+ */
 static void pf_user_segv(process_t *p, uint64_t *stack,
 			 uint64_t fault_addr,
-			 const struct page_fault_info *info)
+			 const struct page_fault_info *info, int mapped)
 {
 	struct ir0_fault fault;
 
 	ir0_fault_from_page_fault(&fault, info);
 	fault.addr = (uintptr_t)fault_addr;
+	fault.si_code = mapped ? SEGV_ACCERR : SEGV_MAPERR;
 
 	/* Logs USER_FAULT_FRAME before a handler runs or the task dies. */
 	if (signal_deliver_fault(SIGSEGV, &fault, stack))
@@ -93,6 +100,7 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	process_t *current;
 	enum pf_result result = PF_SEGV;
 	unsigned long flags;
+	int mapped = 0;
 
 	if (!info)
 		return;
@@ -120,6 +128,7 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 		mmap_write_lock(current->mm);
 		pf_diag_fault_entry(info, stack);
 		result = pf_user_resolve(info, current, fault_addr);
+		mapped = find_vma(current, (uintptr_t)fault_addr) != NULL;
 		mmap_write_unlock(current->mm);
 	}
 	/*
@@ -131,7 +140,7 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 				 PF_DONE : PF_SEGV;
 	irq_restore(flags);
 	if (result == PF_SEGV)
-		pf_user_segv(current, stack, fault_addr, info);
+		pf_user_segv(current, stack, fault_addr, info, mapped);
 	else if (result == PF_SIGBUS)
 		pf_user_sigbus(stack, fault_addr, info);
 }

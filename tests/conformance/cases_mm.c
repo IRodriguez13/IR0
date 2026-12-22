@@ -1061,6 +1061,55 @@ int mm_large_reserve(void)
 	return CONF_PASS;
 }
 
+/* What the SIGSEGV handler of mm_segv_handler_resumes saw. */
+static volatile long g_segv_addr;
+static volatile int g_segv_code;
+static volatile int g_segv_count;
+
+/* Note the fault, then let the access through. */
+static void segv_open_page(int sig, siginfo_t *info, void *uctx)
+{
+	long page = (long)info->si_addr & ~(long)(PG - 1);
+
+	(void)sig;
+	(void)uctx;
+	g_segv_addr = (long)info->si_addr;
+	g_segv_code = info->si_code;
+	g_segv_count++;
+	(void)S3(SYS_mprotect, page, PG, PROT_READ);
+}
+
+/*
+ * A handler that makes the faulting page readable and returns runs the
+ * access again (the safepoint page of a runtime): si_code says the page
+ * is mapped but forbidden, si_addr names the byte.
+ */
+int mm_segv_handler_resumes(void)
+{
+	struct ksigaction old;
+	volatile char *p;
+	long a;
+	char c;
+
+	OK(a, S6(SYS_mmap, 0, PG, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1,
+		 0));
+	p = (volatile char *)a;
+	g_segv_count = 0;
+	EXPECT(rt_sigaction(SIGSEGV,
+			    (void (*)(int))(void (*)(void))segv_open_page,
+			    SA_SIGINFO, &old), 0);
+	c = p[123];
+	EXPECT(c, 0);
+	EXPECT(g_segv_count, 1);
+	EXPECT(g_segv_addr, a + 123);
+	EXPECT(g_segv_code, SEGV_ACCERR);
+	c = p[124];
+	EXPECT(g_segv_count, 1);
+	EXPECT(S4(SYS_rt_sigaction, SIGSEGV, &old, 0, 8), 0);
+	EXPECT(S2(SYS_munmap, a, PG), 0);
+	return CONF_PASS;
+}
+
 /*
  * An x86_64 process has supervisor leaves of kernel memory under this part
  * of its window. They must behave as the hole Linux has there.
