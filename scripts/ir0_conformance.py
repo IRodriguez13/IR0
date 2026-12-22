@@ -525,7 +525,7 @@ def judge_workload(log: Path, arch: str, summary_path: Path | None) -> int:
             tail.pop(0)
         if line.startswith(WL_DONE):
             verdict = line
-        elif line.startswith(("# IR0_WORKLOAD", "# frames=", "# spike=")):
+        elif line.startswith(("# IR0_WORKLOAD", "# setup ", "# metrics ", "# spike=")):
             metrics.append(line[2:])
         elif line.startswith("# verify") and len(findings) < 50:
             findings.append(line[2:])

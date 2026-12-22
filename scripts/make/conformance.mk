@@ -120,28 +120,29 @@ smoke-x86-nvme-root: kernel-x64-nvme.iso \
 # values replays the same syscall sequence.
 # The integration workload (tests/conformance/workload.c) as init: the
 # pressure of a demanding game, scaled to the guest's memory and CPUs.
-# SEED, SEC (its length), QEMU_SMP, QEMU_ACCEL=kvm for real frame times;
-# HOSTED_SAN for the hosted one.
+# PROFILE (tests/conformance/wl_<profile>.c), SEED, SEC (its length),
+# QEMU_SMP, QEMU_ACCEL=kvm for real timing; HOSTED_SAN for the hosted one.
 SEC ?= 30
+PROFILE ?= aaa
 WL_RUN = $(CONFORMANCE_RUN) run --arch x86_64 --mode workload \
-	--binary $(KERNEL_ROOT)/build/conformance/x86_64/workload-s$(SEED)-t$(SEC) \
+	--binary $(KERNEL_ROOT)/build/conformance/x86_64/workload-$(PROFILE)-s$(SEED)-t$(SEC) \
 	--timeout $(shell echo $$(($(SEC) * 6 + 120))) --smp $(QEMU_SMP) \
 	$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
 
 # Its root is on NVMe, as a desktop's: ATA PIO under KVM is a VM exit a word.
 ir0-workload-x86: kernel-x64-nvme.iso
-	@$(MAKE) -C tests/conformance ARCH=x86_64 workload SEED=$(SEED) SEC=$(SEC)
-	@$(WL_RUN) --root-bus nvme --log $(HOST_TMP)/ir0-workload-x86-s$(SEED).log \
-		--summary $(HOST_TMP)/ir0-workload-x86-s$(SEED).json
+	@$(MAKE) -C tests/conformance ARCH=x86_64 workload PROFILE=$(PROFILE) SEED=$(SEED) SEC=$(SEC)
+	@$(WL_RUN) --root-bus nvme --log $(HOST_TMP)/ir0-workload-x86-$(PROFILE)-s$(SEED).log \
+		--summary $(HOST_TMP)/ir0-workload-x86-$(PROFILE)-s$(SEED).json
 	@echo "✓ ir0-workload-x86 seed=$(SEED)"
 
 ir0-workload-hosted:
 	@$(MAKE) -s -C $(KERNEL_ROOT) hosted
-	@$(MAKE) -C tests/conformance ARCH=x86_64 workload SEED=$(SEED) SEC=$(SEC)
+	@$(MAKE) -C tests/conformance ARCH=x86_64 workload PROFILE=$(PROFILE) SEED=$(SEED) SEC=$(SEC)
 	@$(WL_RUN) --platform hosted \
 		--hosted-ir0 $(KERNEL_ROOT)/build/hosted$(if $(HOSTED_SAN),-$(HOSTED_SAN))/ir0 \
-		--log $(HOST_TMP)/ir0-workload-hosted-s$(SEED).log \
-		--summary $(HOST_TMP)/ir0-workload-hosted-s$(SEED).json
+		--log $(HOST_TMP)/ir0-workload-hosted-$(PROFILE)-s$(SEED).log \
+		--summary $(HOST_TMP)/ir0-workload-hosted-$(PROFILE)-s$(SEED).json
 	@echo "✓ ir0-workload-hosted seed=$(SEED)"
 
 ir0-fuzz-x86: kernel-x64-userspace.iso

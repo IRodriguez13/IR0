@@ -6,7 +6,7 @@
 #
 #   make -C tests/conformance ARCH=x86_64|arm64 conformance
 #   make -C tests/conformance ARCH=x86_64|arm64 fuzz SEED=1 COUNT=2000
-#   make -C tests/conformance ARCH=x86_64|arm64 workload SEED=1 SEC=30
+#   make -C tests/conformance ARCH=x86_64|arm64 workload PROFILE=aaa SEED=1 SEC=30
 
 KERNEL_ROOT ?= $(abspath $(CURDIR)/../..)
 ARCH ?= x86_64
@@ -24,7 +24,9 @@ CONF_HDRS := conf.h cases.h $(RT_HDRS)
 CONF_BIN := $(BUILD_DIR)/conformance
 FUZZ_BIN := $(BUILD_DIR)/fuzz-s$(SEED)-n$(COUNT)-b$(BATCH)-t$(TRACE)
 SEC ?= 30
-WL_BIN := $(BUILD_DIR)/workload-s$(SEED)-t$(SEC)
+# A workload profile is a file: wl_<profile>.c (workload.h).
+PROFILE ?= aaa
+WL_BIN := $(BUILD_DIR)/workload-$(PROFILE)-s$(SEED)-t$(SEC)
 
 X86_CC ?= gcc
 X86_MUSL_LIB ?= /usr/lib/x86_64-linux-musl
@@ -99,11 +101,12 @@ $(FUZZ_BIN): fuzz.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
 
 workload: $(WL_BIN)
 
-$(WL_BIN): workload.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
+$(WL_BIN): workload.c wl_$(PROFILE).c workload.h $(RT_SRCS) $(RT_HDRS) \
+		Makefile | $(BUILD_DIR)
 	$(need_cc)
-	@echo "  CC      $(ARCH) workload seed=$(SEED) sec=$(SEC)"
+	@echo "  CC      $(ARCH) workload $(PROFILE) seed=$(SEED) sec=$(SEC)"
 	@$(CC) $(CFLAGS) -DWL_SEED=$(SEED)UL -DWL_SEC=$(SEC)L -o $@ workload.c \
-		$(RT_SRCS) $(LDLIBS)
+		wl_$(PROFILE).c $(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 red: $(RED_BIN)
