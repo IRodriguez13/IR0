@@ -2,12 +2,14 @@
 //! Virtio 1.x devices: one transport type over PCI (x86) and MMIO (arm64),
 //! the initialization sequence of 3.1.1, and the split virtqueue.
 
+pub mod channel;
 pub mod mmio;
 pub mod pci;
 pub mod queue;
 
 use crate::errno::{Result, EIO, ENODEV};
 
+pub use channel::Channel;
 pub use queue::{Buf, Queue};
 
 pub const F_VERSION_1: u64 = 1 << 32;
