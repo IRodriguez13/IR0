@@ -18,17 +18,17 @@
 #include "ahci.h"
 
 #include <ir0/blockdev.h>
+#include <ir0/device.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/page.h>
 #include <ir0/io.h>
 #include <ir0/paging.h>
+#include <ir0/pci.h>
 #include <string.h>
 #include <stdint.h>
 #include <asm/io.h>
 
-#define PCI_CONFIG_ADDRESS 0xCF8
-#define PCI_CONFIG_DATA    0xCFC
 #define PCI_CLASS_MASS     0x01
 #define PCI_SUBCLASS_AHCI  0x06
 
@@ -163,25 +163,11 @@ struct fis_reg_h2d
 	uint8_t  rsv1[4];
 };
 
-static uint32_t ahci_pci_read(uint8_t bus, uint8_t slot, uint8_t func,
-			      uint8_t offset)
-{
-	uint32_t address = ((uint32_t)bus << 16) | ((uint32_t)slot << 11) |
-			   ((uint32_t)func << 8) | (offset & 0xfc) | 0x80000000U;
+#define ahci_pci_read	pci_config_read
+#define ahci_pci_write	pci_config_write
 
-	outl(PCI_CONFIG_ADDRESS, address);
-	return inl(PCI_CONFIG_DATA);
-}
-
-static void ahci_pci_write(uint8_t bus, uint8_t slot, uint8_t func,
-			   uint8_t offset, uint32_t value)
-{
-	uint32_t address = ((uint32_t)bus << 16) | ((uint32_t)slot << 11) |
-			   ((uint32_t)func << 8) | (offset & 0xfc) | 0x80000000U;
-
-	outl(PCI_CONFIG_ADDRESS, address);
-	outl(PCI_CONFIG_DATA, value);
-}
+/* The HBA's PCI function in /sys, the parent of its disks. */
+static struct device *ahci_pci;
 
 /* DMA structures: BSS is identity-mapped in low kernel memory. */
 #define AHCI_MAX_PORTS 2
@@ -515,6 +501,12 @@ static void ahci_register_block(struct ahci_slot *slot)
 	dev.info.sector_count = slot->nsectors;
 	dev.info.flags = IR0_BLOCK_FLAG_DMA_CAPABLE;
 	memcpy(dev.info.name, slot->name, sizeof(slot->name));
+	/* Linux's SCSI disks: major 8, 16 minors each. */
+	dev.major = 8;
+	dev.minors = 16;
+	dev.parent = ahci_pci;
+	if (register_blkdev(dev.major, "sd") < 0)
+		return;
 
 	if (ir0_block_register(&dev) == 0)
 	{
@@ -558,6 +550,9 @@ void ahci_probe(void)
 					continue;
 
 				klog_smoke("AHCI_DETECT_OK");
+				ahci_pci = pci_get_device(bus, slot, func);
+				if (ahci_pci)
+					(void)device_bind_driver(ahci_pci, "ahci");
 
 				cmd = ahci_pci_read(bus, slot, func, 0x04);
 				cmd |= 0x6;

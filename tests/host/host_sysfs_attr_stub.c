@@ -10,7 +10,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <fs/sysfs_internal.h>
+#include <ir0/clock.h>
 #include <ir0/errno.h>
+#include <ir0/partition.h>
 #include <ir0/power_manag.h>
 #include <string.h>
 
@@ -131,6 +133,27 @@ int dmi_init(void)
 
 /* No device tree on the host. */
 int of_init(void)
+{
+	return 0;
+}
+
+/* No disk on the host has a partition table. */
+int read_partition_table(uint8_t disk_id)
+{
+	(void)disk_id;
+	return -1;
+}
+
+int partition_nth_on_disk(uint8_t disk_id, unsigned ordinal, partition_info_t *info)
+{
+	(void)disk_id;
+	(void)ordinal;
+	(void)info;
+	return -1;
+}
+
+/* Block I/O times: the host suite has no clock. */
+uint64_t clock_get_uptime_milliseconds(void)
 {
 	return 0;
 }

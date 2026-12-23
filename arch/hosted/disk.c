@@ -67,6 +67,12 @@ int hosted_disks_init(void)
 		bdev.info.sector_count = host_disk_size(disk) / HOSTED_SECTOR;
 		memcpy(bdev.info.name, "vda", 4);
 		bdev.info.name[2] = (char)('a' + disk);
+		/* Named as virtio disks, numbered as Linux numbers them. */
+		ret = register_blkdev(0, "virtblk");
+		if (ret < 0)
+			return ret;
+		bdev.major = (unsigned int)ret;
+		bdev.minors = 16;
 		ret = ir0_block_register(&bdev);
 		if (ret != 0)
 			return ret;

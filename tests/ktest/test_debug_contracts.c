@@ -907,7 +907,6 @@ void ktest_block_layer_contract(void)
 	for (i = 0; i < (int)KTEST_BLK_SECTORS; i++)
 		memset(ktest_blk_data + i * KTEST_BLK_SECTOR_SIZE, 0x40 + i,
 		       KTEST_BLK_SECTOR_SIZE);
-	ktest_blk_read_calls = 0;
 
 	memset(&dev, 0, sizeof(dev));
 	dev.ops = &ktest_blk_ops;
@@ -950,6 +949,8 @@ void ktest_block_layer_contract(void)
 	 * backend reads and to advance the LBA between them.
 	 */
 	memset(sectors, 0, sizeof(sectors));
+	/* add_disk() read the partition table: count from here. */
+	ktest_blk_read_calls = 0;
 	KASSERT_EQ(ir0_block_read(id, 0, 3, sectors), 0);
 	KASSERT_EQ(ktest_blk_read_calls, 2u);
 	KASSERT_EQ(memcmp(sectors, ktest_blk_data, sizeof(sectors)), 0);
@@ -1143,6 +1144,9 @@ void ktest_devfs_disk_unaligned_contract(void)
 
 	KTEST_BEGIN("devfs_disk_unaligned_contract");
 
+	/* The disk has its data before it is added: add_disk() reads it. */
+	for (size_t i = 0; i < sizeof(ktest_disk_data); i++)
+		ktest_disk_data[i] = (uint8_t)(i * 7u + 3u);
 	name = ktest_disk_register(&disk_id, KTEST_DISK_SECTORS, 2);
 	KASSERT(name != NULL);
 	KASSERT(disk_id >= 1 && disk_id <= 3);
@@ -1151,9 +1155,6 @@ void ktest_devfs_disk_unaligned_contract(void)
 		KTEST_END();
 		return;
 	}
-
-	for (size_t i = 0; i < sizeof(ktest_disk_data); i++)
-		ktest_disk_data[i] = (uint8_t)(i * 7u + 3u);
 
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.disk_id = disk_id;
@@ -1249,15 +1250,10 @@ void ktest_devfs_disk_partition_bounds(void)
 
 	KTEST_BEGIN("devfs_disk_partition_bounds");
 
-	name = ktest_disk_register(&disk_id, KTEST_DISK_HUGE_SECTORS, 2);
-	KASSERT(name != NULL);
-	if (!name)
-	{
-		KTEST_END();
-		return;
-	}
-
-	/* Four real data sectors; the declared size only feeds geometry. */
+	/*
+	 * Four real data sectors; the declared size only feeds geometry. The
+	 * MBR is there before the disk is added: add_disk() reads it.
+	 */
 	for (size_t i = 0; i < sizeof(ktest_disk_data); i++)
 		ktest_disk_data[i] = (uint8_t)(i * 7u + 3u);
 	memset(ktest_disk_data, 0, KTEST_DISK_SECTOR_SIZE);
@@ -1266,6 +1262,13 @@ void ktest_devfs_disk_partition_bounds(void)
 	mbr->partitions[0].start_lba = 1;
 	mbr->partitions[0].total_sectors = 2;
 	mbr->signature = 0xAA55;
+	name = ktest_disk_register(&disk_id, KTEST_DISK_HUGE_SECTORS, 2);
+	KASSERT(name != NULL);
+	if (!name)
+	{
+		KTEST_END();
+		return;
+	}
 	KASSERT_EQ(read_partition_table(disk_id), 0);
 
 	memset(&ctx, 0, sizeof(ctx));
@@ -1397,6 +1400,7 @@ void ktest_disk_linux_name_contract(void)
 	int64_t fd;
 	int64_t n;
 	const char *name;
+	unsigned int major;
 	dev_t dev;
 
 	KTEST_BEGIN("disk_linux_name_contract");
@@ -1407,10 +1411,14 @@ void ktest_disk_linux_name_contract(void)
 	KASSERT(name != NULL);
 	KASSERT(ir0_block_is_present(dev));
 	KASSERT_EQ(ir0_block_disk_id(name), (int)(name && name[0] == 'h' ? name[2] - 'a' : 4));
+	/* Linux's fixed majors: IDE 3, SCSI 8; the rest from 254 down, or 259. */
+	major = IR0_MAJOR(ir0_block_disk_rdev((uint8_t)ir0_block_disk_id(name), 0));
 	if (name && name[0] == 'h')
-		KASSERT_EQ((int)(ir0_block_disk_rdev((uint8_t)ir0_block_disk_id(name), 0) >> 8), 3);
+		KASSERT_EQ((int)major, 3);
+	else if (name && name[0] == 's')
+		KASSERT_EQ((int)major, 8);
 	else
-		KASSERT_EQ((int)(ir0_block_disk_rdev((uint8_t)ir0_block_disk_id(name), 0) >> 8), 253);
+		KASSERT(major >= 240);
 
 	fd = sys_open("/proc/partitions", O_RDONLY, 0);
 	KASSERT_GT(fd, 0);

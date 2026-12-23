@@ -113,6 +113,12 @@ static struct kobject *device_dir(struct device *dev)
 
 	if (dev->class)
 	{
+		/*
+		 * Below a class device it goes straight in (a partition in its
+		 * disk, nvme0n1 in nvme0), as Linux get_device_parent() does.
+		 */
+		if (dev->parent && dev->parent->class)
+			return &dev->parent->kobj;
 		if (dev->parent)
 			base = &dev->parent->kobj;
 		else

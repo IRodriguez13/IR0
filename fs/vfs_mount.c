@@ -156,11 +156,13 @@ static dev_t vfs_new_sb_dev(const struct vfs_fstype *ft, const char *dev)
 {
     static unsigned int next_anon; /* fs-op lock */
     struct vfs_bdev bdev;
+    unsigned int minor;
 
     if ((ft->fs_flags & FS_REQUIRES_DEV) && lookup_bdev(dev, &bdev) == 0 &&
         bdev.rdev != 0)
         return bdev.rdev;
-    return IR0_MKDEV(0, 1 + next_anon++ % 255);
+    minor = 1 + next_anon++ % 255;
+    return IR0_MKDEV(0, minor);
 }
 
 static int vfs_new_mount_id(void)

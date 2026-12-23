@@ -834,3 +834,10 @@ int main(int argc, char **argv)
 	printf("rust_drivers: %s\n", failures ? "FAILED" : "ok");
 	return failures ? 1 : 0;
 }
+
+/* Any name gets a dynamic major, as Linux register_blkdev(0, name). */
+int register_blkdev(unsigned int major, const char *name)
+{
+	(void)name;
+	return major ? 0 : 254;
+}

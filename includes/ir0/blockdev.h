@@ -17,6 +17,7 @@
 #define IR0_BLOCK_FLAG_DMA_CAPABLE  (1u << 1)
 #define IR0_BLOCK_FLAG_REMOVABLE    (1u << 2)
 #define IR0_BLOCK_FLAG_READONLY     (1u << 3)
+#define IR0_BLOCK_FLAG_NONROT       (1u << 4)	/* no seek cost: queue/rotational 0 */
 
 #define IR0_BLOCKDEV_MAX 8 /* disks in the system */
 #define IR0_BLOCKDEV_NAME_MAX 16
@@ -37,13 +38,36 @@ struct ir0_block_info
 	char name[IR0_BLOCKDEV_NAME_MAX];
 };
 
+struct device;
+
 struct ir0_block_device
 {
 	dev_t id;
 	void *ctx;
 	const struct ir0_block_ops *ops;
 	struct ir0_block_info info;
+	/*
+	 * Device numbers, as a Linux gendisk has them: @major from
+	 * register_blkdev(), @minors per disk (the disk and its partitions).
+	 * The block layer gives each disk the first free range of its major
+	 * unless the driver fixes @first_minor (IDE's hdb is 3:64). @minors 0:
+	 * every number comes from the extended major 259, one at a time, as
+	 * NVMe namespaces take them.
+	 */
+	unsigned int major;
+	unsigned int first_minor;
+	unsigned int minors;
+	/* The device the disk sits on in /sys (its PCI or virtio device). */
+	struct device *parent;
 };
+
+/*
+ * Reserve block major @major for @name, as /proc/devices lists it; 0 asks
+ * for a free one, from 254 down. Returns the major, or a negative errno.
+ */
+int register_blkdev(unsigned int major, const char *name);
+/* /proc/diskstats: a line per disk and partition, as Linux prints it. */
+int blk_diskstats_read(char *buf, size_t count);
 
 int ir0_block_register(struct ir0_block_device *dev);
 dev_t ir0_block_lookup_by_name(const char *name);
@@ -83,12 +107,6 @@ dev_t ir0_block_disk_rdev(uint8_t disk_id, unsigned int partition);
  */
 int ir0_block_partition_name(char *buf, size_t len, const char *disk,
 			     unsigned int partition);
-
-/*
- * The (major, minor) of @partition of that disk, 0 the whole disk (Linux
- * devices.txt: two disks per IDE channel, 64 minors each, majors 3 and 22).
- */
-dev_t ir0_block_legacy_rdev(uint8_t disk_id, unsigned int partition);
 
 /*
  * A disk of /dev, or a partition of it: driver_data of its node. bdev_fops

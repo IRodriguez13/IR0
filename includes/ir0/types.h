@@ -24,14 +24,16 @@ typedef uint32_t mode_t;
 typedef uint32_t dev_t;
 
 /*
- * Legacy Linux dev_t encoding (16 bits: major<<8 | minor), which is what
- * mknod(1) passes for the classic nodes IR0 cares about (1:3 null, 5:1
- * console). The 32-bit split Linux uses for large minors is not needed here
- * and would make the numbers in /proc and stat harder to read.
+ * dev_t as Linux hands it to userspace (new_encode_dev(), glibc makedev()):
+ * minor bits 0-7, major bits 8-19, the rest of the minor above. Numbers
+ * below 256 keep the 16-bit layout (1:3 null, 5:1 console); larger ones,
+ * such as the extended block major 259, fit too.
  */
-#define IR0_MKDEV(ma, mi) ((dev_t)((((ma) & 0xFFu) << 8) | ((mi) & 0xFFu)))
-#define IR0_MAJOR(dev)    ((unsigned)(((dev) >> 8) & 0xFFu))
-#define IR0_MINOR(dev)    ((unsigned)((dev) & 0xFFu))
+/* Arguments are evaluated more than once: no side effects in them. */
+#define IR0_MKDEV(ma, mi) \
+	((dev_t)(((mi) & 0xFFu) | (((ma) & 0xFFFu) << 8) | (((mi) & ~0xFFu) << 12)))
+#define IR0_MAJOR(dev)    ((unsigned)(((dev) >> 8) & 0xFFFu))
+#define IR0_MINOR(dev)    ((unsigned)(((dev) & 0xFFu) | (((dev) >> 12) & 0xFFF00u)))
 typedef uint32_t ino_t;
 typedef uint32_t nlink_t;
 typedef uint32_t uid_t;

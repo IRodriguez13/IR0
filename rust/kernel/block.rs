@@ -2,7 +2,7 @@
 //! Block facade. Each call trusts the C return documented in `<ir0/blockdev.h>`
 //! and `<ir0/buffer.h>`.
 
-use core::ffi::c_void;
+use core::ffi::{c_void, CStr};
 use core::marker::PhantomData;
 
 use crate::bindings;
@@ -95,10 +95,33 @@ impl<T: Device> Ops<T> {
     };
 }
 
+/// How a driver's disks are numbered and where they sit in /sys.
+pub struct Numbers {
+    /// The block major's name in /proc/devices ("virtblk"); the major is
+    /// a free one, the same for every disk of the driver.
+    pub major_name: &'static CStr,
+    /// Minors per disk: the disk and its partitions.
+    pub minors: u32,
+    /// The device the disk sits on (its virtio device).
+    pub parent: Option<crate::device::Device>,
+}
+
 /// Offer `disk` to the block layer as `name` ("vda"), `sectors` long,
 /// `max_sectors` at most per transfer.
-pub fn register<T: Device>(disk: &'static T, name: &str, sectors: u64, max_sectors: u32) -> Result {
+pub fn register<T: Device>(
+    disk: &'static T,
+    name: &str,
+    sectors: u64,
+    max_sectors: u32,
+    numbers: Numbers,
+) -> Result {
     let mut dev = bindings::ir0_block_device::default();
+    // SAFETY: a NUL-terminated name; C keeps its own copy.
+    let major = unsafe { bindings::register_blkdev(0, numbers.major_name.as_ptr()) };
+    from_c(major)?;
+    dev.major = major as u32;
+    dev.minors = numbers.minors;
+    dev.parent = numbers.parent.map_or(core::ptr::null_mut(), |p| p.as_raw());
     if name.len() >= dev.info.name.len() {
         return Err(EINVAL);
     }

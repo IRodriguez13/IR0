@@ -592,8 +592,8 @@ int proc_partitions_read(char *buf, size_t count)
         proc_u64_to_dec(disk_blocks_1k, disk_blocks_str, sizeof(disk_blocks_str));
         int n = snprintf(buf + off, (off < count) ? (count - off) : 0,
                          "%4u  %7u %10s %s\n",
-                         (unsigned)(ir0_block_disk_rdev(disk_id, 0) >> 8),
-                         (unsigned)(ir0_block_disk_rdev(disk_id, 0) & 0xFFu),
+                         IR0_MAJOR(ir0_block_disk_rdev(disk_id, 0)),
+                         IR0_MINOR(ir0_block_disk_rdev(disk_id, 0)),
                          disk_blocks_str, name_buf);
         if (n < 0) break;
         if (n >= (int)(count - off)) return (int)count;
@@ -613,7 +613,7 @@ int proc_partitions_read(char *buf, size_t count)
             proc_u64_to_dec(part_blocks_1k, part_blocks_str, sizeof(part_blocks_str));
             n = snprintf(buf + off, (off < count) ? (count - off) : 0,
                          "%4u  %7u %10s %s\n",
-                         (unsigned)(part_rdev >> 8), (unsigned)(part_rdev & 0xFFu),
+                         IR0_MAJOR(part_rdev), IR0_MINOR(part_rdev),
                          part_blocks_str, name_buf);
             if (n < 0) break;
             if (n >= (int)(count - off)) return (int)count;

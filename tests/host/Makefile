@@ -79,7 +79,7 @@ KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_heartfs.o host_sysfs.o \
 	host_kmem_stub.o host_serial_stub.o host_klog_stub.o host_pipe_fd_stub.o \
 	host_open_flags.o \
 	host_sysfs_attr_stub.o \
-	host_path.o host_pipe.o host_blockdev.o \
+	host_path.o host_pipe.o host_blockdev.o host_genhd.o \
 	host_arch_irq_stub.o host_arch_mm_stub.o host_spinlock.o \
 	host_ps2_set1.o host_kbd_translate.o host_keymap.o host_ps2_mouse_pkt.o \
 	host_mount_prefix.o
@@ -344,6 +344,9 @@ host_pipe.o: $(KERNEL_ROOT)/fs/pipe.c
 	$(CC) $(KERNEL_CFLAGS) -DIR0_DEBUG_PROC=0 -c -o $@ $<
 
 host_blockdev.o: $(KERNEL_ROOT)/block/blockdev.c
+	$(CC) $(KERNEL_CFLAGS) -DTEST_HOST -c -o $@ $<
+
+host_genhd.o: $(KERNEL_ROOT)/block/genhd.c
 	$(CC) $(KERNEL_CFLAGS) -DTEST_HOST -c -o $@ $<
 
 host_arch_irq_stub.o: host_arch_irq_stub.c

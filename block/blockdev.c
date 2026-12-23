@@ -3,19 +3,13 @@
  * IR0 Kernel — Block device registry and I/O facade.
  */
 
-#include <ir0/blockdev.h>
+#include "blk.h"
+
+#include <ir0/clock.h>
 #include <ir0/errno.h>
-#include <ir0/mutex.h>
 #include <string.h>
 
 #define IR0_BLOCKDEV_ID_BASE 0x00000100u
-
-struct ir0_block_slot
-{
-	struct mutex io; /* one request at a time reaches the driver */
-	struct ir0_block_device dev;
-	int used;
-};
 
 static struct ir0_block_slot ir0_block_slots[IR0_BLOCKDEV_MAX];
 static int ir0_block_slot_count;
@@ -31,6 +25,13 @@ static struct ir0_block_slot *ir0_block_slot(dev_t id)
 			return &ir0_block_slots[i];
 	}
 	return NULL;
+}
+
+struct ir0_block_slot *blk_slot_at(int index)
+{
+	if (index < 0 || index >= IR0_BLOCKDEV_MAX || !ir0_block_slots[index].used)
+		return NULL;
+	return &ir0_block_slots[index];
 }
 
 static struct ir0_block_device *ir0_block_find(dev_t id)
@@ -87,6 +88,8 @@ int ir0_block_register(struct ir0_block_device *dev)
 	slot->used = 1;
 	if (free_slot >= ir0_block_slot_count)
 		ir0_block_slot_count = free_slot + 1;
+	/* Linux add_disk(): numbers, partitions, /sys. */
+	blk_add_disk(slot, ir0_block_disk_id(slot->dev.info.name));
 	return 0;
 }
 
@@ -140,9 +143,12 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 		uint64_t chunk_lba = lba + done;
 		size_t byte_off = (size_t)done * bd->info.sector_size;
 
+		uint64_t t0 = clock_get_uptime_milliseconds();
+
 		if (chunk > max_io)
 			chunk = max_io;
 
+		slot->stats.in_flight++;
 		if (write_path)
 		{
 			ret = bd->ops->write(bd->ctx, chunk_lba, chunk,
@@ -153,8 +159,11 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 			ret = bd->ops->read(bd->ctx, chunk_lba, chunk,
 					    (uint8_t *)buf + byte_off);
 		}
+		slot->stats.in_flight--;
 		if (ret != 0)
 			break;
+		blk_account_io(slot, write_path, chunk_lba, chunk,
+			       clock_get_uptime_milliseconds() - t0);
 		done += chunk;
 	}
 	mutex_unlock(&slot->io);
@@ -182,8 +191,13 @@ int ir0_block_flush(dev_t dev)
 		return -ENODEV;
 	if (!slot->dev.ops->flush)
 		return 0;
+	uint64_t t0;
+
 	mutex_lock(&slot->io);
+	t0 = clock_get_uptime_milliseconds();
 	ret = slot->dev.ops->flush(slot->dev.ctx);
+	if (ret == 0)
+		blk_account_io(slot, 2, 0, 0, clock_get_uptime_milliseconds() - t0);
 	mutex_unlock(&slot->io);
 	return ret;
 }
@@ -246,11 +260,6 @@ const char *ir0_block_legacy_name(uint8_t disk_id)
 	if (disk_id >= (sizeof(legacy) / sizeof(legacy[0])))
 		return NULL;
 	return legacy[disk_id];
-}
-
-dev_t ir0_block_legacy_rdev(uint8_t disk_id, unsigned int partition)
-{
-	return IR0_MKDEV(disk_id < 2 ? 3 : 22, (disk_id & 1u) * 64u + partition);
 }
 
 static int ir0_block_hd_index(const char *name)
@@ -318,23 +327,9 @@ const char *ir0_block_disk_name(uint8_t disk_id)
 dev_t ir0_block_disk_rdev(uint8_t disk_id, unsigned int partition)
 {
 	const char *name = ir0_block_disk_name(disk_id);
-	int vd = 0;
-	int i;
+	struct ir0_block_slot *slot = name ? ir0_block_slot(ir0_block_lookup_by_name(name)) : NULL;
 
-	if (name && name[0] == 'v' && name[1] == 'd')
-	{
-		for (i = 4; i < disk_id; i++)
-		{
-			const char *other = ir0_block_disk_name((uint8_t)i);
-
-			if (other && other[0] == 'v' && other[1] == 'd')
-				vd++;
-		}
-		return IR0_MKDEV(253, (unsigned int)vd * 16u + partition);
-	}
-	if (disk_id < 4)
-		return ir0_block_legacy_rdev(disk_id, partition);
-	return IR0_MKDEV(240, partition);
+	return slot ? blk_devt(slot, partition) : 0;
 }
 
 int ir0_block_partition_name(char *buf, size_t len, const char *disk,

@@ -12,8 +12,6 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/driver_bootstrap.h>
 #include <drivers/tty/pl011.h>
-#include <ir0/blockdev.h>
-#include <ir0/partition.h>
 #include <ir0/virtio.h>
 #include <arm64_board.h>
 
@@ -32,14 +30,13 @@ static int boot_init_pl011_irq(void)
 }
 
 /*
- * Give every virtio-mmio device of the device tree to the virtio bus, then
- * learn the partitions of the disks that came up.
+ * Give every virtio-mmio device of the device tree to the virtio bus; the
+ * block layer reads the partitions of each disk as it is added.
  */
 static int boot_init_virtio_mmio(void)
 {
 	const struct arm64_board_boot_info *info = arm64_board_boot_info();
 	uint32_t i;
-	int disk;
 
 	if (!info)
 		return 0;
@@ -47,13 +44,6 @@ static int boot_init_virtio_mmio(void)
 		(void)virtio_mmio_add(info->virtio_mmio[i].base,
 				      info->virtio_mmio[i].size,
 				      info->virtio_mmio_irq[i]);
-	for (disk = 0; disk < ir0_block_count(); disk++)
-	{
-		int id = ir0_block_disk_id(ir0_block_name_at(disk));
-
-		if (id >= 0)
-			(void)read_partition_table((uint8_t)id);
-	}
 	return 0;
 }
 

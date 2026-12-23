@@ -126,10 +126,13 @@ pub fn probe(transport: Transport) -> Result {
         }
     };
     *disk.request.lock() = Some(Request { header, capacity, flush: features & F_FLUSH != 0 });
+    let parent = transport.sysfs_device();
     disk.channel.start(transport, &[QUEUE_SIZE], c"virtio-blk")?;
     let name = [b'v', b'd', b'a' + n as u8];
     let name = core::str::from_utf8(&name).map_err(|_| EINVAL)?;
-    block::register(disk, name, capacity, MAX_SECTORS)?;
+    // Linux virtio_blk: a dynamic major, 16 minors per disk.
+    let numbers = block::Numbers { major_name: c"virtblk", minors: 16, parent };
+    block::register(disk, name, capacity, MAX_SECTORS, numbers)?;
     FOUND.store(n + 1, Ordering::Relaxed);
     let irq = disk.channel.irq().unwrap_or(0);
     klog::info(c"VIRTIO", format_args!("{name}: {capacity} sectors, irq {irq}"));

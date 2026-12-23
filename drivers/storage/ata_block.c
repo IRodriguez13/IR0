@@ -7,7 +7,6 @@
 #include <ir0/blockdev.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/klog.h>
-#include <drivers/storage/partition.h>
 #include <string.h>
 
 static const char *ata_names[] = { "hda", "hdb", "hdc", "hdd" };
@@ -72,6 +71,12 @@ void ata_block_register(void)
 			n++;
 		}
 		dev.info.name[n] = '\0';
+		/* Linux devices.txt: two disks per channel, 64 minors each. */
+		dev.major = i < 2 ? 3u : 22u;
+		dev.first_minor = (unsigned int)(i & 1) * 64u;
+		dev.minors = 64;
+		if (register_blkdev(dev.major, i < 2 ? "ide0" : "ide1") < 0)
+			continue;
 
 		if (ir0_block_register(&dev) != 0)
 			continue;
@@ -81,7 +86,5 @@ void ata_block_register(void)
 			ata_backend_classified = 1;
 			klog_info("ATA", "CLASSIFY ATA_BACKEND_ONLY");
 		}
-
-		read_partition_table((uint8_t)i);
 	}
 }

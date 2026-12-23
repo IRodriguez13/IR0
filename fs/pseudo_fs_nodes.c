@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/blockdev.h>
 #include <ir0/pseudo_fs.h>
 #include <ir0/procfs.h>
 #include <ir0/process.h>
@@ -266,6 +267,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_filesystems_read);
     pseudo_fs_register("/proc", "partitions", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_partitions_read);
+    pseudo_fs_register("/proc", "diskstats", &proc_static_read_ops,
+                       (void *)(uintptr_t)blk_diskstats_read);
     pseudo_fs_register("/proc", "interrupts", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_interrupts_read);
     pseudo_fs_register("/proc", "iomem", &proc_static_read_ops,

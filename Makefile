@@ -746,6 +746,7 @@ LIB_OBJS = \
     fs/utimens.o \
     fs/mount_prefix.o \
     block/blockdev.o \
+    block/genhd.o \
     block/buffer.o \
     block/bdev_file.o \
     $(MM_PORT_OBJ) \
@@ -1156,7 +1157,7 @@ kernel-x64.iso: kernel-x64.bin arch/x86-64/grub.cfg
 # Automated-run ISOs: no GRUB menu wait. Each variant's test.cfg appends its
 # kernel arguments (ISO_CMDLINE_<variant>) to every boot entry.
 ISO_CMDLINE_userspace :=
-ISO_CMDLINE_nvme := root=/dev/nvme0
+ISO_CMDLINE_nvme := root=/dev/nvme0n1
 X64_TEST_ISOS := kernel-x64-userspace.iso kernel-x64-nvme.iso
 
 $(X64_TEST_ISOS): kernel-x64-%.iso: kernel-x64.bin arch/x86-64/grub.cfg

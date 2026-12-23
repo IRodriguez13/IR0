@@ -14,17 +14,17 @@
 #include "nvme.h"
 
 #include <ir0/blockdev.h>
+#include <ir0/device.h>
 #include <ir0/errno.h>
 #include <ir0/io.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/page.h>
 #include <ir0/paging.h>
+#include <ir0/pci.h>
 #include <string.h>
 #include <stdint.h>
 #include <asm/io.h>
 
-#define PCI_CONFIG_ADDRESS 0xCF8
-#define PCI_CONFIG_DATA    0xCFC
 #define PCI_CLASS_MASS     0x01
 #define PCI_SUBCLASS_NVME  0x08
 
@@ -94,6 +94,8 @@ struct nvme_ctrl
 	uint16_t next_cid;
 	int ready;
 	int registered;
+	struct device *pci;		/* its PCI function in /sys */
+	struct device *ctrl;		/* nvme0, the controller */
 	uint8_t asq_mem[4096] __attribute__((aligned(4096)));
 	uint8_t acq_mem[4096] __attribute__((aligned(4096)));
 	uint8_t iosq_mem[4096] __attribute__((aligned(4096)));
@@ -126,27 +128,8 @@ static volatile struct nvme_cqe *nvme_iocq(struct nvme_ctrl *c)
 	return (volatile struct nvme_cqe *)c->iocq_mem;
 }
 
-static uint32_t nvme_pci_read(uint8_t bus, uint8_t slot, uint8_t func,
-			      uint8_t offset)
-{
-	uint32_t addr = (uint32_t)(1u << 31) | ((uint32_t)bus << 16) |
-			((uint32_t)slot << 11) | ((uint32_t)func << 8) |
-			(offset & 0xFCu);
-	outl((uint16_t)PCI_CONFIG_ADDRESS, addr);
-	uint32_t val;
-	val = inl((uint16_t)PCI_CONFIG_DATA);
-	return val;
-}
-
-static void nvme_pci_write(uint8_t bus, uint8_t slot, uint8_t func,
-			   uint8_t offset, uint32_t val)
-{
-	uint32_t addr = (uint32_t)(1u << 31) | ((uint32_t)bus << 16) |
-			((uint32_t)slot << 11) | ((uint32_t)func << 8) |
-			(offset & 0xFCu);
-	outl((uint16_t)PCI_CONFIG_ADDRESS, addr);
-	outl((uint16_t)PCI_CONFIG_DATA, val);
-}
+#define nvme_pci_read	pci_config_read
+#define nvme_pci_write	pci_config_write
 
 static void nvme_delay(void)
 {
@@ -389,6 +372,9 @@ static const struct ir0_block_ops nvme_block_ops = {
 	.flush = NULL,
 };
 
+/* Linux's nvme class: one device per controller, its namespaces below. */
+static struct class nvme_class = { .name = "nvme" };
+
 static void nvme_register_block(struct nvme_ctrl *c)
 {
 	struct ir0_block_device dev;
@@ -401,8 +387,16 @@ static void nvme_register_block(struct nvme_ctrl *c)
 	dev.info.sector_size = c->sector_size;
 	dev.info.max_sectors_per_io = 1;
 	dev.info.sector_count = c->nsectors;
-	dev.info.flags = IR0_BLOCK_FLAG_DMA_CAPABLE;
-	memcpy(dev.info.name, "nvme0", 6);
+	dev.info.flags = IR0_BLOCK_FLAG_DMA_CAPABLE | IR0_BLOCK_FLAG_NONROT;
+	/* Namespace 1 of controller 0, numbered from the extended major. */
+	memcpy(dev.info.name, "nvme0n1", 8);
+	if (!c->ctrl)
+	{
+		c->ctrl = device_create(&nvme_class, c->pci, 0, NULL, "nvme0");
+		if (c->pci)
+			(void)device_bind_driver(c->pci, "nvme");
+	}
+	dev.parent = c->ctrl;
 	if (ir0_block_register(&dev) == 0)
 		c->registered = 1;
 }
@@ -522,6 +516,7 @@ void nvme_probe(void)
 					continue;
 
 				klog_smoke("NVME_DETECT_OK");
+				g_nvme.pci = pci_get_device(bus, slot, func);
 
 				cmd = nvme_pci_read(bus, slot, func, 0x04);
 				cmd |= 0x6; /* bus master + memory */

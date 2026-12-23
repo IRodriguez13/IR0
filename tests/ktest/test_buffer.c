@@ -90,10 +90,13 @@ void ktest_buffer_cache_contract(void)
 	uint32_t i;
 
 	KTEST_BEGIN("buffer_cache_contract");
-	dev = disk_register();
-	KASSERT(dev != 0);
+	/* The disk has its data before it is added: add_disk() reads it. */
 	for (i = 0; i < DISK_SECTORS; i++)
 		memset(disk_data + i * SECTOR, disk_byte(i), SECTOR);
+	dev = disk_register();
+	KASSERT(dev != 0);
+	KASSERT_EQ(invalidate_bdev(dev), 0);
+	disk_reads = 0;
 
 	/* The whole disk, sector by sector, in a few requests; then in none. */
 	KASSERT(reads_back(dev, 0, DISK_SECTORS));

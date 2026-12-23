@@ -738,6 +738,104 @@ int sysfs_dmi_tables(void)
 	return CONF_PASS;
 }
 
+/* /proc/diskstats has a line "<ma> <mi> <name> ...". */
+static int diskstats_has(const char *buf, long ma, long mi, const char *name)
+{
+	const char *line = buf;
+
+	while (*line)
+	{
+		const char *p = line;
+		size_t len = rt_strlen(name);
+
+		if (parse_num(p, &p) == ma && parse_num(p, &p) == mi)
+		{
+			while (*p == ' ')
+				p++;
+			if (rt_memeq(p, name, len) && p[len] == ' ')
+				return 1;
+		}
+		while (*line && *line != '\n')
+			line++;
+		if (*line)
+			line++;
+	}
+	return 0;
+}
+
+/*
+ * Every disk and partition /proc/partitions names is in /sys/class/block
+ * (disks also in /sys/block), with the dev number stat(2) gives its node
+ * in /dev, and in /proc/diskstats on a line of the same numbers.
+ */
+int sysfs_block_devices(void)
+{
+	char parts[1024];
+	char path[96];
+	char want[24];
+	const char *line;
+	long checked = 0;
+	long n;
+
+	ensure_proc();
+	ensure_mount("/sys", "/sys/kernel", "sysfs");
+	OK(n, slurp("/proc/partitions"));
+	if ((size_t)n >= sizeof(parts))
+		n = sizeof(parts) - 1;
+	for (long i = 0; i < n; i++)
+		parts[i] = g_buf[i];
+	parts[n] = '\0';
+	for (line = parts; *line; )
+	{
+		const char *p = line;
+		long ma = parse_num(p, &p);
+		long mi, blocks;
+		char name[32];
+		struct stat st;
+		size_t len = 0;
+
+		mi = parse_num(p, &p);
+		blocks = parse_num(p, &p);
+		while (*p == ' ')
+			p++;
+		while (p[len] && p[len] != '\n' && len < sizeof(name) - 1)
+		{
+			name[len] = p[len];
+			len++;
+		}
+		name[len] = '\0';
+		line = p + len + (p[len] == '\n');
+		/* The header and the blank line parse as major 0. */
+		if (!len || blocks <= 0 || ma <= 0)
+			continue;
+		want[0] = '\0';
+		rt_catn(want, sizeof(want), ma);
+		rt_cat(want, sizeof(want), ":");
+		rt_catn(want, sizeof(want), mi);
+		rt_cat(want, sizeof(want), "\n");
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/block/");
+		rt_cat(path, sizeof(path), name);
+		rt_cat(path, sizeof(path), "/dev");
+		rt_diag(name, ma * 1000 + mi);
+		CHECK(slurp(path) > 0 && rt_streq(g_buf, want));
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/dev/");
+		rt_cat(path, sizeof(path), name);
+		if (S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) == 0)
+		{
+			EXPECT((long)major(st.st_rdev), ma);
+			EXPECT((long)minor(st.st_rdev), mi);
+		}
+		OK(n, slurp("/proc/diskstats"));
+		CHECK(diskstats_has(g_buf, ma, mi, name));
+		checked++;
+	}
+	if (!checked)
+		return CONF_TCONF;
+	return CONF_PASS;
+}
+
 /*
  * A platform booted from a device tree shows it as Linux does: the blob in
  * /sys/firmware/fdt, each property a file of devicetree/base holding its
