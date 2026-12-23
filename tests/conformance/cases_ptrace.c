@@ -1006,6 +1006,8 @@ static void stress_tracer(void)
 		}
 		if (s != ((10 + (int)(pid % 100)) << 8))
 			stress_fail(8, pid, s);
+		/* Reaped: the pid may come back for a churn child (pid_max wraps). */
+		pids[t] = 0;
 		live--;
 	}
 	g_stress->stop = 1;
@@ -1028,6 +1030,8 @@ int ptrace_wait_smp_stress(void)
 	EXPECT(conf_child_status(pid, &status, STRESS_MS + WAIT_MS), pid);
 	if (status != 0)
 	{
+		rt_diag("bad_pid", g_stress->bad_pid);
+		rt_diag("bad_status", g_stress->bad_status);
 		EXPECT(g_stress->reason, 0);
 		EXPECT(g_stress->bad_pid, 0);
 		EXPECT(g_stress->bad_status, 0);
