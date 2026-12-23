@@ -17,6 +17,7 @@
 #include <asm/io.h>
 #include <drivers/timer/pit/pit.h>
 #include <asm/apic.h>
+#include <asm/processor.h>
 #include <ir0/delay.h>
 #include <ir0/cpu.h>
 #include <ir0/ktm/klog.h>
@@ -35,7 +36,7 @@
 /* Spins of OUT2 polling before the PIT is taken as absent. */
 #define TSC_CALIBRATE_SPINS	50000000UL
 
-static uint64_t tsc_khz;
+uint64_t tsc_khz;
 
 uint64_t timer_read(void)
 {

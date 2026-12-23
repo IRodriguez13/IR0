@@ -44,12 +44,18 @@ struct device
 	struct bus_type *bus;
 	struct class *class;
 	const char *init_name;		/* the name device_register() gives it */
+	uint32_t id;			/* instance number: cpuN's N */
 	uint32_t devt;			/* IR0_MKDEV(); 0: no node */
 	bool block;			/* devt is a block device's */
 	const char *devname;		/* below /dev; NULL: the device name */
 	const struct attribute_group *const *groups;	/* NULL-terminated */
 	void *driver_data;
 };
+
+static inline struct device *kobj_to_dev(struct kobject *kobj)
+{
+	return (struct device *)((char *)kobj - offsetof(struct device, kobj));
+}
 
 static inline const char *dev_name(const struct device *dev)
 {

@@ -62,6 +62,34 @@ int cpumap_print_list(char *buf, size_t size, uint64_t mask)
 	return (int)(off + (size_t)n);
 }
 
+int cpumap_print_mask(char *buf, size_t size, uint64_t mask)
+{
+	unsigned int bits = 0;
+	unsigned int cpu;
+	size_t off = 0;
+	int n;
+
+	/* nr_cpu_ids: one past the last possible CPU. */
+	for (cpu = 0; cpu < 64; cpu++)
+	{
+		if (cpu_is_possible(cpu))
+			bits = cpu + 1;
+	}
+	if (bits > 32)
+	{
+		n = snprintf(buf, size, "%0*x,", (int)((bits - 32 + 3) / 4), (unsigned int)(mask >> 32));
+		if (n < 0 || (size_t)n >= size)
+			return -EIO;
+		off = (size_t)n;
+		bits = 32;
+	}
+	n = snprintf(buf + off, size - off, "%0*x\n", (int)((bits + 3) / 4),
+		     (unsigned int)(mask & 0xffffffffu));
+	if (n < 0 || (size_t)n >= size - off)
+		return -EIO;
+	return (int)(off + (size_t)n);
+}
+
 static ssize_t cpu_list_show(struct kobject *kobj, const struct attribute *attr, char *buf)
 {
 	(void)kobj;
@@ -86,16 +114,10 @@ static const struct attribute *const cpu_root_attrs[] = {
 static const struct attribute_group cpu_root_group = { .attrs = cpu_root_attrs };
 static const struct attribute_group *const cpu_root_groups[] = { &cpu_root_group, NULL };
 
-static unsigned int kobj_to_cpu(struct kobject *kobj)
-{
-	return (unsigned int)((struct device *)((char *)kobj - offsetof(struct device, kobj)) -
-			      cpu_devices);
-}
-
 static ssize_t online_show(struct kobject *kobj, const struct attribute *attr, char *buf)
 {
 	(void)attr;
-	return snprintf(buf, SYSFS_ATTR_SIZE, "%d\n", cpu_is_online(kobj_to_cpu(kobj)) ? 1 : 0);
+	return snprintf(buf, SYSFS_ATTR_SIZE, "%d\n", cpu_is_online(kobj_to_dev(kobj)->id) ? 1 : 0);
 }
 
 /* CPUs do not go offline in IR0. */
@@ -115,7 +137,7 @@ static const struct attribute cpu_attr_cpu_online = {
 
 static const struct attribute *const cpu_attrs[] = { &cpu_attr_cpu_online, NULL };
 static const struct attribute_group cpu_group = { .attrs = cpu_attrs };
-static const struct attribute_group *const cpu_groups[] = { &cpu_group, NULL };
+static const struct attribute_group *const cpu_groups[] = { &cpu_group, &topology_attr_group, NULL };
 
 /* After smp_init(): every possible CPU is known by then. */
 int cpu_dev_init(void)
@@ -135,10 +157,13 @@ int cpu_dev_init(void)
 			continue;
 		snprintf(cpu_names[cpu], sizeof(cpu_names[cpu]), "cpu%u", cpu);
 		cpu_devices[cpu].init_name = cpu_names[cpu];
+		cpu_devices[cpu].id = cpu;
 		cpu_devices[cpu].parent = &cpu_root;
 		cpu_devices[cpu].bus = &cpu_subsys;
 		cpu_devices[cpu].groups = cpu_groups;
 		ret = device_register(&cpu_devices[cpu]);
+		if (!ret)
+			ret = cache_add_dev(&cpu_devices[cpu]);
 	}
 	return ret;
 }

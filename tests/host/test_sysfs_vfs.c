@@ -10,6 +10,7 @@
 
 #include "test_harness_ir0.h"
 #include <fs/vfs.h>
+#include <ir0/cacheinfo.h>
 #include <ir0/device.h>
 #include <ir0/errno.h>
 #include <ir0/kobject.h>
@@ -17,6 +18,7 @@
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
 #include <ir0/sysfs.h>
+#include <ir0/topology.h>
 #include <string.h>
 
 extern struct vfs_fstype sysfs_fs_type;
@@ -59,6 +61,14 @@ void test_sysfs_vfs(void)
 
 	TEST_BEGIN("sysfs_vfs");
 
+	/* What an architecture stores at bring-up, before driver_init(). */
+	get_cpu_cacheinfo(0)->num_leaves = 1;
+	get_cpu_cacheinfo(0)->info_list[0] = (struct cacheinfo){
+		.type = CACHE_TYPE_UNIFIED, .level = 2, .size = 512 * 1024,
+		.coherency_line_size = 64, .number_of_sets = 1024,
+		.ways_of_associativity = 8, .physical_line_partition = 1,
+	};
+	store_cpu_topology(0, 0, 3, 1);
 	ASSERT_EQ(ksysfs_init(), 0);
 	driver_init();
 	ASSERT_STR_EQ(sysfs_fs_type.name, "sysfs");
@@ -125,6 +135,31 @@ void test_sysfs_vfs(void)
 	memset(buf, 0, sizeof(buf));
 	ASSERT_EQ(read_at("/sys/devices/system/cpu/possible", buf, 8, 0, &done), 0);
 	ASSERT_STR_EQ(buf, "0\n");
+
+	/* cpuN/topology and cpuN/cache, what is unknown left out. */
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/devices/system/cpu/cpu0/topology/core_id", buf, 8, 0, &done), 0);
+	ASSERT_STR_EQ(buf, "3\n");
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/devices/system/cpu/cpu0/topology/physical_package_id", buf, 8, 0,
+			  &done), 0);
+	ASSERT_STR_EQ(buf, "1\n");
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/devices/system/cpu/cpu0/topology/core_cpus_list", buf, 8, 0, &done),
+		  0);
+	ASSERT_STR_EQ(buf, "0\n");
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/devices/system/cpu/cpu0/cache/index0/size", buf, 8, 0, &done), 0);
+	ASSERT_STR_EQ(buf, "512K\n");
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/devices/system/cpu/cpu0/cache/index0/type", buf, 16, 0, &done), 0);
+	ASSERT_STR_EQ(buf, "Unified\n");
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/devices/system/cpu/cpu0/cache/index0/shared_cpu_map", buf, 8, 0,
+			  &done), 0);
+	ASSERT_STR_EQ(buf, "1\n");
+	ASSERT_EQ(ops->stat("/sys/devices/system/cpu/cpu0/cache/index0/id", &st), -ENOENT);
+	ASSERT_EQ(ops->stat("/sys/devices/system/cpu/cpu0/cache/index1", &st), -ENOENT);
 
 	/* Write: a whole value from offset 0. */
 	ASSERT_EQ(ops->write("/sys/kernel/version", "x", 1, &done, 0), -EACCES);

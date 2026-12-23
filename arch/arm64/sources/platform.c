@@ -12,6 +12,7 @@
 #include <asm/processor.h>
 #include <arm64_board.h>
 #include <ir0/platform_ops.h>
+#include <ir0/cacheinfo.h>
 #include <ir0/cpu_info.h>
 #include <ir0/errno.h>
 #include <stddef.h>
@@ -354,8 +355,8 @@ static size_t cpuinfo_cat(char *buf, size_t count, size_t off, const char *s)
 
 /*
  * arm64 show_cpuinfo() (Linux arch/arm64/kernel/cpuinfo.c): Features from
- * the ID registers (arm64_hwcaps), then the MIDR_EL1 identification. BogoMIPS is left
- * out: IR0 does not calibrate a delay loop.
+ * the ID registers (arm64_hwcaps), then the MIDR_EL1 identification. BogoMIPS
+ * comes from the generic timer, which the delay loop runs on.
  */
 /*
  * Identification registers of each CPU, read by that CPU at bring-up
@@ -372,6 +373,40 @@ struct arm64_cpuinfo
 
 static struct arm64_cpuinfo cpu_data[NR_CPUS];
 
+/*
+ * The cache levels and types of CLIDR_EL1 (Linux init_cache_level()).
+ * Sizes are left out as Linux does: CCSIDR_EL1 is for cache maintenance
+ * and need not describe the real geometry; firmware tables would. No
+ * table says which CPUs share a cache, so each CPU has its own.
+ */
+static void arm64_store_cacheinfo(unsigned int cpu)
+{
+	struct cpu_cacheinfo *info = get_cpu_cacheinfo(cpu);
+	uint64_t clidr;
+	unsigned int level;
+
+	if (!info)
+		return;
+	__asm__ volatile("mrs %0, clidr_el1" : "=r"(clidr));
+	info->num_leaves = 0;
+	for (level = 1; level <= 7 && info->num_leaves + 2 <= CACHE_MAX_LEAVES; level++)
+	{
+		unsigned int ctype = (unsigned int)(clidr >> (3 * (level - 1))) & 7u;
+		struct cacheinfo *c = &info->info_list[info->num_leaves];
+
+		if (ctype == 0 || ctype > CACHE_TYPE_UNIFIED)
+			break;
+		if (ctype == CACHE_TYPE_SEPARATE)
+		{
+			*c++ = (struct cacheinfo){ .id = cpu, .type = CACHE_TYPE_DATA, .level = level };
+			info->num_leaves++;
+			ctype = CACHE_TYPE_INST;
+		}
+		*c = (struct cacheinfo){ .id = cpu, .type = (enum cache_type)ctype, .level = level };
+		info->num_leaves++;
+	}
+}
+
 uint64_t cpuinfo_store_cpu(void)
 {
 	struct arm64_cpuinfo *c = &cpu_data[cpu_id()];
@@ -381,6 +416,7 @@ uint64_t cpuinfo_store_cpu(void)
 	__asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(c->id[ARM64_PFR0]));
 	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(c->id[ARM64_ISAR0]));
 	__asm__ volatile("mrs %0, id_aa64isar1_el1" : "=r"(c->id[ARM64_ISAR1]));
+	arm64_store_cacheinfo(cpu_id());
 	c->valid = 1;
 	return c->mpidr & 0xff00ffffffUL;
 }
@@ -454,6 +490,7 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	const struct arm64_cpuinfo *c;
 	uint64_t midr;
 	char line[160];
+	uint64_t frq;
 	size_t i;
 	size_t off = 0;
 	int n;
@@ -464,7 +501,10 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	c = &cpu_data[cpu];
 	midr = c->midr;
 
-	n = snprintf(line, sizeof(line), "processor\t: %u\nFeatures\t:", cpu);
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frq));
+	/* loops_per_jiffy * HZ / 500000, with the timer as the delay loop. */
+	n = snprintf(line, sizeof(line), "processor\t: %u\nBogoMIPS\t: %llu.%02llu\nFeatures\t:",
+		     cpu, (unsigned long long)(frq / 500000), (unsigned long long)(frq / 5000 % 100));
 	if (n < 0)
 		return -EIO;
 	off = cpuinfo_cat(buf, count, off, line);

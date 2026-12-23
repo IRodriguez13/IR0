@@ -59,6 +59,8 @@ struct attribute_group
 	const char *name;
 	const struct attribute *const *attrs;		/* NULL-terminated */
 	const struct bin_attribute *const *bin_attrs;	/* NULL-terminated */
+	/* The mode @attr gets, 0 to leave it out; NULL: attr->mode. */
+	uint16_t (*is_visible)(struct kobject *kobj, const struct attribute *attr);
 };
 
 /* The top directories of /sys (Linux kernel_kobj, firmware_kobj...). */

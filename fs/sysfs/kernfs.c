@@ -253,11 +253,11 @@ void kobject_del(struct kobject *kobj)
 }
 
 static int kernfs_add_file(struct kernfs_node *dir, struct kobject *owner,
-			   const struct attribute *attr, const struct bin_attribute *bin)
+			   const struct attribute *attr, const struct bin_attribute *bin,
+			   uint16_t mode)
 {
 	struct kernfs_node *kn = kernfs_new(dir, attr ? attr->name : bin->name,
-					    attr ? KERNFS_FILE : KERNFS_BIN,
-					    attr ? attr->mode : bin->mode);
+					    attr ? KERNFS_FILE : KERNFS_BIN, mode);
 
 	if (!kn)
 		return -EEXIST;
@@ -275,7 +275,7 @@ int sysfs_create_file(struct kobject *kobj, const struct attribute *attr)
 		return -EINVAL;
 	mutex_lock(&kernfs_lock);
 	kernfs_roots_locked();
-	ret = kobj->kn ? kernfs_add_file(kobj->kn, kobj, attr, NULL) : -ENOENT;
+	ret = kobj->kn ? kernfs_add_file(kobj->kn, kobj, attr, NULL, attr->mode) : -ENOENT;
 	mutex_unlock(&kernfs_lock);
 	return ret;
 }
@@ -300,9 +300,15 @@ int sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp)
 	if (!dir)
 		ret = kobj->kn ? -EEXIST : -ENOENT;
 	for (i = 0; !ret && grp->attrs && grp->attrs[i]; i++)
-		ret = kernfs_add_file(dir, kobj, grp->attrs[i], NULL);
+	{
+		const struct attribute *attr = grp->attrs[i];
+		uint16_t mode = grp->is_visible ? grp->is_visible(kobj, attr) : attr->mode;
+
+		if (mode)
+			ret = kernfs_add_file(dir, kobj, attr, NULL, mode);
+	}
 	for (i = 0; !ret && grp->bin_attrs && grp->bin_attrs[i]; i++)
-		ret = kernfs_add_file(dir, kobj, NULL, grp->bin_attrs[i]);
+		ret = kernfs_add_file(dir, kobj, NULL, grp->bin_attrs[i], grp->bin_attrs[i]->mode);
 	mutex_unlock(&kernfs_lock);
 	return ret;
 }

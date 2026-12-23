@@ -21,6 +21,7 @@
 #include <asm/setup.h>
 #include <ir0/platform_ops.h>
 #include <ir0/cpu_info.h>
+#include <ir0/topology.h>
 #include <ir0/errno.h>
 #include <ir0/ktm/klog.h>
 #include <stddef.h>
@@ -40,31 +41,6 @@
 #else
 #define MINGW_BUILD 0
 #endif
-
-/**
- * Execute CPUID instruction
- * @leaf: CPUID leaf (eax input)
- * @subleaf: CPUID subleaf (ecx input)
- * @eax: Output for EAX register
- * @ebx: Output for EBX register
- * @ecx: Output for ECX register
- * @edx: Output for EDX register
- */
-static inline void cpuid_count(uint32_t leaf, uint32_t subleaf,
-                         uint32_t *eax, uint32_t *ebx,
-                         uint32_t *ecx, uint32_t *edx)
-{
-    #if MINGW_BUILD
-        __asm__ __volatile__("cpuid"
-                            : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
-                            : "a"(leaf), "c"(subleaf)
-                            : "memory");
-    #else
-        asm volatile("cpuid"
-                    : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
-                    : "a"(leaf), "c"(subleaf));
-    #endif
-}
 
 int cpu_random_seed(uint64_t *word)
 {
@@ -504,6 +480,8 @@ uint64_t cpuinfo_store_cpu(void)
 		cpuid_count(0x80000008u, 0, &eax, &ebx, &ecx, &edx);
 		c->addr_sizes = eax;
 	}
+	x86_store_cpu_topology(cpu_id(), c->apicid);
+	x86_store_cacheinfo(cpu_id(), c->apicid);
 	c->valid = 1;
 	return c->apicid;
 }
@@ -521,6 +499,36 @@ unsigned long elf_hwcap(void)
 unsigned long elf_hwcap2(void)
 {
 	return 0;
+}
+
+/* physical id, siblings, core id and cpu cores, over the online CPUs. */
+static void cpuinfo_topology(struct cpuinfo_out *o, unsigned int cpu)
+{
+	struct cpu_topology me = cpu_topology_of(cpu);
+	uint64_t package = topology_core_mask(cpu) & cpu_online_mask();
+	uint64_t cores_seen = 0;
+	unsigned int siblings = 0;
+	unsigned int cores = 0;
+	unsigned int other;
+
+	for (other = 0; other < 64; other++)
+	{
+		struct cpu_topology t;
+
+		if (!(package & (UINT64_C(1) << other)))
+			continue;
+		siblings++;
+		t = cpu_topology_of(other);
+		if (t.core_id >= 0 && t.core_id < 64 && !(cores_seen & (UINT64_C(1) << t.core_id)))
+		{
+			cores_seen |= UINT64_C(1) << t.core_id;
+			cores++;
+		}
+	}
+	cpuinfo_uint(o, "physical id", (uint32_t)me.package_id);
+	cpuinfo_uint(o, "siblings", siblings);
+	cpuinfo_uint(o, "core id", (uint32_t)me.core_id);
+	cpuinfo_uint(o, "cpu cores", cores);
 }
 
 /* x86 show_cpuinfo(): identification and features from @cpu's CPUID. */
@@ -541,16 +549,40 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	cpuinfo_uint(&o, "model", c->model);
 	cpuinfo_line(&o, "model name", c->model_name);
 	cpuinfo_uint(&o, "stepping", c->stepping);
+	if (tsc_khz)
+	{
+		snprintf(t, sizeof(t), "%llu.%03llu", (unsigned long long)(tsc_khz / 1000),
+			 (unsigned long long)(tsc_khz % 1000));
+		cpuinfo_line(&o, "cpu MHz", t);
+	}
+	if (x86_cache_size_kb(cpu))
+	{
+		snprintf(t, sizeof(t), "%u KB", x86_cache_size_kb(cpu));
+		cpuinfo_line(&o, "cache size", t);
+	}
+	cpuinfo_topology(&o, cpu);
 	cpuinfo_uint(&o, "apicid", c->apicid);
 	cpuinfo_uint(&o, "initial apicid", c->initial_apicid);
+	cpuinfo_line(&o, "fpu", "yes");
+	cpuinfo_line(&o, "fpu_exception", "yes");
 	cpuinfo_uint(&o, "cpuid level", c->max_leaf);
+	cpuinfo_line(&o, "wp", "yes");
 	o.off += cpuinfo_flags_line(c->words, buf + o.off, count - o.off);
+	if (tsc_khz)
+	{
+		/* Linux's delay loop runs on the TSC: lpj * HZ / 500000. */
+		snprintf(t, sizeof(t), "%llu.%02llu", (unsigned long long)(tsc_khz / 500),
+			 (unsigned long long)(tsc_khz / 5 % 100));
+		cpuinfo_line(&o, "bogomips", t);
+	}
 	cpuinfo_uint(&o, "clflush size", c->clflush);
+	cpuinfo_uint(&o, "cache_alignment", c->clflush);
 	if (c->addr_sizes)
 	{
 		snprintf(t, sizeof(t), "%u bits physical, %u bits virtual",
 			 c->addr_sizes & 0xffu, (c->addr_sizes >> 8) & 0xffu);
 		cpuinfo_line(&o, "address sizes", t);
 	}
+	cpuinfo_puts(&o, "power management:\n");
 	return (int)o.off;
 }

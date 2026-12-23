@@ -734,6 +734,8 @@ LIB_OBJS = \
     drivers/video/fbmem.o \
     drivers/base/core.o \
     drivers/base/cpu.o \
+    drivers/base/topology.o \
+    drivers/base/cacheinfo.o \
     drivers/video/fb_chrdev.o \
     drivers/input/input.o \
     drivers/input/keymap.o \

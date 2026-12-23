@@ -37,11 +37,6 @@ static struct kobject *devnum_kobj[2];	/* /sys/dev/char, /sys/dev/block */
 static struct bus_type platform_bus_type = { .name = "platform" };
 static struct device platform_bus = { .init_name = "platform" };
 
-static struct device *kobj_to_dev(struct kobject *kobj)
-{
-	return (struct device *)((char *)kobj - offsetof(struct device, kobj));
-}
-
 static ssize_t dev_show(struct kobject *kobj, const struct attribute *attr, char *buf)
 {
 	struct device *dev = kobj_to_dev(kobj);

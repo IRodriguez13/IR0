@@ -72,6 +72,7 @@ TEST_SRCS += test_kernel_string.c
 TEST_SRCS += test_crypto.c
 KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_heartfs.o host_sysfs.o \
 	host_kernfs.o host_ksysfs.o host_base_core.o host_base_cpu.o \
+	host_base_topology.o host_base_cacheinfo.o \
 	host_usb_host_disabled.o \
 	host_kernel_string.o \
 	host_rtc_calendar.o \
@@ -153,6 +154,12 @@ host_base_core.o: $(KERNEL_ROOT)/drivers/base/core.c
 	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
 
 host_base_cpu.o: $(KERNEL_ROOT)/drivers/base/cpu.c
+	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
+
+host_base_topology.o: $(KERNEL_ROOT)/drivers/base/topology.c
+	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
+
+host_base_cacheinfo.o: $(KERNEL_ROOT)/drivers/base/cacheinfo.c
 	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
 
 host_sysfs_attr_stub.o: host_sysfs_attr_stub.c
