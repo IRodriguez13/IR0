@@ -106,8 +106,10 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
 - `procfs` / `sysfs`: pseudo mounts with named inodes, served from the
   pseudo-fs registry.
 - `devtmpfs` on `/dev`: a tmpfs the kernel fills with one node per
-  registered device (its Linux `dev_t`); `/dev/shm` is a tmpfs for POSIX
-  shm.
+  registered device (its Linux `dev_t`), plus a 1777 `/dev/shm` for POSIX
+  shm; init mounts its own tmpfs there, as on Linux.
+- `devpts`: a view of devtmpfs's `/dev/pts` (Linux's single instance),
+  for the `mount -t devpts` every init does.
 - `/heart`: IR0 facade reexporting proc/sys + kernel meta + embedded sources.
 - `tmpfs`: volatile files and directories with uid/gid and umask behavior.
 - `minix`: disk-backed baseline filesystem (rw path audited via vfs-write bundle).

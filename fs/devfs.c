@@ -139,10 +139,13 @@ int devtmpfs_mount(void)
     (void)vfs_kern_symlink("/proc/self/fd/0", DEVTMPFS_ROOT "/stdin");
     (void)vfs_kern_symlink("/proc/self/fd/1", DEVTMPFS_ROOT "/stdout");
     (void)vfs_kern_symlink("/proc/self/fd/2", DEVTMPFS_ROOT "/stderr");
-    /* POSIX shm (shm_open(3)) is a tmpfs on /dev/shm, as Linux mounts it. */
-    if (vfs_kern_mknod(DEVTMPFS_ROOT "/shm", S_IFDIR | 01777, 0, 0, 0) != 0 ||
-        vfs_mount("tmpfs", DEVTMPFS_ROOT "/shm", "tmpfs") != 0)
-        klog_warn("DEVTMPFS", "tmpfs mount at /dev/shm failed");
+    /*
+     * POSIX shm (shm_open(3)) lives in /dev/shm. Linux leaves mounting a
+     * tmpfs there to init; devtmpfs is a tmpfs, so the directory serves
+     * until init mounts one over it.
+     */
+    if (vfs_kern_mknod(DEVTMPFS_ROOT "/shm", S_IFDIR | 01777, 0, 0, 0) != 0)
+        klog_warn("DEVTMPFS", "no /dev/shm directory");
     return 0;
 }
 

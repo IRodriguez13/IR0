@@ -1072,3 +1072,15 @@ int pty_devpts_mount(void)
 	(void)S3(SYS_unlinkat, AT_FDCWD, DEVPTS_DIR, AT_REMOVEDIR);
 	return CONF_PASS;
 }
+
+/* Every init mounts a tmpfs on /dev/shm itself (Linux leaves it to them). */
+int shm_dev_shm_mount(void)
+{
+	struct statfs sf;
+
+	EXPECT(S5(SYS_mount, "tmpfs", "/dev/shm", "tmpfs", 0, "mode=1777"), 0);
+	EXPECT(S2(SYS_statfs, "/dev/shm", &sf), 0);
+	EXPECT((long)sf.f_type, TMPFS_MAGIC);
+	EXPECT(S2(SYS_umount2, "/dev/shm", 0), 0);
+	return CONF_PASS;
+}
