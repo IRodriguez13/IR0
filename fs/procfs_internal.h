@@ -108,6 +108,8 @@ int proc_pid_oom_score_read(char *buf, size_t count, pid_t pid);
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num);
 int proc_uptime_read(char *buf, size_t count);
 int proc_stat_read(char *buf, size_t count);
+/* The target of the /proc link @path that proc_symlink() added, or NULL. */
+const char *proc_link_target(const char *path);
 int proc_version_read(char *buf, size_t count);
 int proc_boot_cmdline_read(char *buf, size_t count);
 int proc_cpuinfo_read(char *buf, size_t count);

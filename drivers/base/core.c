@@ -13,6 +13,7 @@
 #include <ir0/device.h>
 #include <ir0/dmi.h>
 #include <ir0/ktm/klog.h>
+#include <ir0/of.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
@@ -78,6 +79,8 @@ void driver_init(void)
 	(void)cpu_dev_init();
 	if (dmi_init() != 0)
 		klog_warn("DMI", "SMBIOS tables unreadable");
+	if (of_init() != 0)
+		klog_warn("OF", "device tree unreadable");
 }
 
 int bus_register(struct bus_type *bus)

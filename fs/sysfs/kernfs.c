@@ -280,6 +280,19 @@ int sysfs_create_file(struct kobject *kobj, const struct attribute *attr)
 	return ret;
 }
 
+int sysfs_create_bin_file(struct kobject *kobj, const struct bin_attribute *attr)
+{
+	int ret;
+
+	if (!kobj || !attr)
+		return -EINVAL;
+	mutex_lock(&kernfs_lock);
+	kernfs_roots_locked();
+	ret = kobj->kn ? kernfs_add_file(kobj->kn, kobj, NULL, attr, attr->mode) : -ENOENT;
+	mutex_unlock(&kernfs_lock);
+	return ret;
+}
+
 int sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp)
 {
 	struct kernfs_node *dir;

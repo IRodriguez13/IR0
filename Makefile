@@ -739,6 +739,7 @@ LIB_OBJS = \
     drivers/pci/probe.o \
     drivers/virtio/virtio.o \
     drivers/firmware/dmi_scan.o \
+    drivers/of/fdt.o \
     drivers/video/fb_chrdev.o \
     drivers/input/input.o \
     drivers/input/keymap.o \

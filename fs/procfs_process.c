@@ -1527,11 +1527,16 @@ int proc_readlink(const char *path, char *buf, size_t buflen)
 {
 	pid_t pid;
 	const char *name;
+	const char *link;
 	int fd_num;
 	int len;
 
 	if (!path || !buf || buflen == 0)
 		return -EINVAL;
+
+	link = proc_link_target(path);
+	if (link)
+		return proc_readlink_finish(buf, buflen, snprintf(buf, buflen, "%s", link));
 
 	if (proc_fd_link_parse(path, &pid, &fd_num) == 0)
 	{

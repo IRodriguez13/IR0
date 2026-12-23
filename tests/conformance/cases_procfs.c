@@ -739,6 +739,34 @@ int sysfs_dmi_tables(void)
 }
 
 /*
+ * A platform booted from a device tree shows it as Linux does: the blob in
+ * /sys/firmware/fdt, each property a file of devicetree/base holding its
+ * bytes, and /proc/device-tree a link there.
+ */
+int sysfs_devicetree(void)
+{
+	const unsigned char *b = (const unsigned char *)g_buf;
+	char link[64];
+	long n;
+
+	ensure_proc();
+	ensure_mount("/sys", "/sys/kernel", "sysfs");
+	if (slurp("/sys/firmware/ir0/dtb") <= 0 || rt_memeq(g_buf, "unavailable", 11))
+		return CONF_TCONF;
+	n = slurp("/sys/firmware/fdt");
+	CHECK(n >= 40);
+	CHECK(b[0] == 0xd0 && b[1] == 0x0d && b[2] == 0xfe && b[3] == 0xed);
+	EXPECT(slurp("/sys/firmware/devicetree/base/#address-cells"), 4);
+	/* A string list: NUL-terminated strings. */
+	n = slurp("/proc/device-tree/compatible");
+	CHECK(n > 1 && g_buf[n - 1] == '\0');
+	n = S4(SYS_readlinkat, AT_FDCWD, "/proc/device-tree", link, sizeof(link));
+	EXPECT(n, 29);
+	CHECK(rt_memeq(link, "/sys/firmware/devicetree/base", 29));
+	return CONF_PASS;
+}
+
+/*
  * /proc/<pid>/stat has the 52 fields of Linux; nice (19) follows
  * setpriority(2), priority (18) is 20 + nice and num_threads (20) counts
  * the thread group.

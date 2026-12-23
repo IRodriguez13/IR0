@@ -80,6 +80,7 @@ struct kobject *kobject_create_and_add(const char *name, struct kobject *parent)
 void kobject_del(struct kobject *kobj);
 
 int sysfs_create_file(struct kobject *kobj, const struct attribute *attr);
+int sysfs_create_bin_file(struct kobject *kobj, const struct bin_attribute *attr);
 int sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp);
 /* A link @name in @kobj to @target's directory (relative, as Linux makes). */
 int sysfs_create_link(struct kobject *kobj, struct kobject *target, const char *name);

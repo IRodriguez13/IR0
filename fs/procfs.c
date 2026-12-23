@@ -9,6 +9,23 @@
 
 #include "procfs_internal.h"
 
+#define PROC_MAX_LINKS      8
+#define PROC_LINK_NAME_MAX  32
+#define PROC_LINK_DEST_MAX  128
+
+/*
+ * Links at the top of /proc that other subsystems add at boot (Linux
+ * proc_symlink()), such as device-tree. Written before userspace runs,
+ * then only read.
+ */
+struct proc_link
+{
+    char name[PROC_LINK_NAME_MAX];
+    char dest[PROC_LINK_DEST_MAX];
+};
+
+static struct proc_link proc_links[PROC_MAX_LINKS];
+static int proc_link_count;
 
 /* Check if path is in /proc (mount root or under it). */
 bool is_proc_path(const char *path)
@@ -18,6 +35,47 @@ bool is_proc_path(const char *path)
     if (strcmp(path, "/proc") == 0 || strcmp(path, "/proc/") == 0)
         return true;
     return strncmp(path, "/proc/", 6) == 0;
+}
+
+int proc_symlink(const char *name, const char *dest)
+{
+    struct proc_link *l;
+
+    if (!name || !dest || !name[0] || strchr(name, '/') ||
+        strlen(name) >= PROC_LINK_NAME_MAX || strlen(dest) >= PROC_LINK_DEST_MAX)
+        return -EINVAL;
+    if (proc_link_count >= PROC_MAX_LINKS)
+        return -ENOSPC;
+    l = &proc_links[proc_link_count];
+    strcpy(l->name, name);
+    strcpy(l->dest, dest);
+    proc_link_count++;
+    return 0;
+}
+
+/* The link @path ("/proc/<name>") names, or NULL. */
+static const struct proc_link *proc_link_find(const char *path)
+{
+    if (!path)
+        return NULL;
+
+    int i;
+
+    if (strncmp(path, "/proc/", 6) != 0)
+        return NULL;
+    for (i = 0; i < proc_link_count; i++)
+    {
+        if (strcmp(path + 6, proc_links[i].name) == 0)
+            return &proc_links[i];
+    }
+    return NULL;
+}
+
+const char *proc_link_target(const char *path)
+{
+    const struct proc_link *l = proc_link_find(path);
+
+    return l ? l->dest : NULL;
 }
 
 static int proc_readdir_add(struct vfs_dirent *entries, int max_entries, int n,
@@ -111,6 +169,8 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
     {
         n = proc_readdir_fill_pids(entries, max_entries);
         n = proc_readdir_add(entries, max_entries, n, "self", DT_LNK);
+        for (int i = 0; i < proc_link_count; i++)
+            n = proc_readdir_add(entries, max_entries, n, proc_links[i].name, DT_LNK);
         if (n < max_entries)
         {
             int reg;
@@ -192,6 +252,16 @@ int proc_stat(const char *path, stat_t *st)
 
     if (!st || !is_proc_path(path))
         return -EINVAL;
+
+    if (proc_link_find(path))
+    {
+        memset(st, 0, sizeof(stat_t));
+        st->st_mode = S_IFLNK | 0777;
+        st->st_nlink = 1;
+        st->st_size = (off_t)strlen(proc_link_find(path)->dest);
+        pseudo_fs_stat_now(st);
+        return 0;
+    }
 
     if (strcmp(path, "/proc") == 0 || strcmp(path, "/proc/") == 0)
     {

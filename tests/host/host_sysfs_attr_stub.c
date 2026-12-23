@@ -128,3 +128,10 @@ int dmi_init(void)
 {
 	return 0;
 }
+
+/* No device tree on the host. */
+int of_init(void)
+{
+	return 0;
+}
+
