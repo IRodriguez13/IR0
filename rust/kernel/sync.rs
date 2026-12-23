@@ -7,6 +7,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::null_mut;
 
 use crate::bindings;
+use crate::errno::{from_c, Result};
 
 /// `<ir0/mutex.h>` around the data: the only way to it is the guard. Task
 /// context only, as in C, and not recursive.
@@ -198,5 +199,11 @@ impl Completion {
     pub fn wait_timeout(&self, timeout_ns: u64) -> bool {
         // SAFETY: as in complete(); task context, as the C call wants.
         unsafe { bindings::wait_for_completion_timeout(self.raw.get(), timeout_ns) != 0 }
+    }
+
+    /// Sleep until complete() or SIGKILL (Err(ERESTARTSYS)).
+    pub fn wait_killable(&self) -> Result {
+        // SAFETY: as in wait_timeout().
+        from_c(unsafe { bindings::wait_for_completion_killable(self.raw.get()) })
     }
 }

@@ -9,13 +9,11 @@ use crate::dma::DmaBuf;
 use crate::errno::{Result, EINVAL, EIO, ENODEV, ENOSPC};
 use crate::p9;
 use crate::sync::Mutex;
-use crate::virtio::{Buf, Channel, Transport};
+use crate::virtio::{Buf, Channel, Transport, Wait};
 
 /// The client's msize: no message is larger.
 const MSG_MAX: usize = 8192;
 const QUEUE_SIZE: u16 = 16;
-/// A 9P server answers or the share is gone (Linux p9 waits forever).
-const TIMEOUT_NS: u64 = 30_000_000_000;
 
 struct Buffers {
     request: DmaBuf,
@@ -67,7 +65,7 @@ fn transfer(input: &[u8], output: &mut [u8]) -> Result<usize> {
     bufs.request.write_bytes(0, input);
     let out = Buf { phys: bufs.request.phys(0), len: input.len() as u32, device_writes: false };
     let back = Buf { phys: bufs.response.phys(0), len: MSG_MAX as u32, device_writes: true };
-    let written = SHARE.channel.call(&[out, back], TIMEOUT_NS)? as usize;
+    let written = SHARE.channel.call(&[out, back], Wait::Killable)? as usize;
     if written > MSG_MAX {
         return Err(EIO);
     }

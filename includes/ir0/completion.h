@@ -30,6 +30,8 @@ void complete(struct completion *x);
 void complete_all(struct completion *x);
 /* Sleep until complete() or complete_all(); signals do not end it. */
 void wait_for_completion(struct completion *x);
+/* As wait_for_completion(), until SIGKILL: 0, or -ERESTARTSYS when killed. */
+int wait_for_completion_killable(struct completion *x);
 /*
  * As wait_for_completion(), for at most @timeout_ns. Returns non-zero when
  * completed, 0 when the time ran out (Linux returns the jiffies left).

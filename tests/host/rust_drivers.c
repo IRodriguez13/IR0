@@ -240,6 +240,12 @@ void reinit_completion(void *x)
 	unreached("reinit_completion");
 }
 
+int wait_for_completion_killable(void *x)
+{
+	(void)x;
+	return unreached("wait_for_completion_killable");
+}
+
 int wait_for_completion_timeout(void *x, uint64_t timeout_ns)
 {
 	(void)x;

@@ -426,6 +426,12 @@ void do_signal(process_t *p, const struct sigcontext *interrupted);
 int signal_pending(process_t *p);
 
 /*
+ * fatal_signal_pending - @p is being killed: SIGKILL is pending (Linux
+ * fatal_signal_pending()). Ends a killable sleep.
+ */
+int fatal_signal_pending(process_t *p);
+
+/*
  * signal_dequeue_set - Take the next pending signal of @p that is in @set
  * (Linux dequeue_signal() with a mask): fault signals first, then the
  * lowest number. Fills @info and returns the signal, or 0 when none.

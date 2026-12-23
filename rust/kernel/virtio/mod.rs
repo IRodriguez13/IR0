@@ -9,7 +9,7 @@ pub mod queue;
 
 use crate::errno::{Result, EIO, ENODEV};
 
-pub use channel::Channel;
+pub use channel::{Channel, Wait};
 pub use queue::{Buf, Queue};
 
 pub const F_VERSION_1: u64 = 1 << 32;

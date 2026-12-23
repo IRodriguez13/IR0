@@ -6,9 +6,11 @@
 #include <ir0/clock_wait.h>
 #include <ir0/completion.h>
 #include <ir0/cpu.h>
+#include <ir0/errno.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
+#include <ir0/signals.h>
 #include <ir0/spinlock.h>
 #include <ir0/timekeeping.h>
 
@@ -82,8 +84,11 @@ static int completion_idle_wait(struct completion *x, uint64_t deadline)
 	return done;
 }
 
-/* @deadline 0: no limit. Returns 1 when completed, 0 at the deadline. */
-static int completion_wait(struct completion *x, uint64_t deadline)
+/*
+ * @deadline 0: no limit. Returns 1 when completed, 0 at the deadline,
+ * -ERESTARTSYS when @killable and SIGKILL came.
+ */
+static int completion_wait(struct completion *x, uint64_t deadline, int killable)
 {
 	process_t *self = process_get_current();
 	struct wait_queue_entry entry;
@@ -101,6 +106,11 @@ static int completion_wait(struct completion *x, uint64_t deadline)
 		done = completion_take(x);
 		if (done || (deadline && ktime_get_ns() >= deadline))
 			break;
+		if (killable && fatal_signal_pending(self))
+		{
+			done = -ERESTARTSYS;
+			break;
+		}
 		if (deadline)
 			ir0_clock_wait_arm(self, deadline);
 		schedule();
@@ -115,12 +125,17 @@ static int completion_wait(struct completion *x, uint64_t deadline)
 
 void wait_for_completion(struct completion *x)
 {
-	(void)completion_wait(x, 0);
+	(void)completion_wait(x, 0, 0);
+}
+
+int wait_for_completion_killable(struct completion *x)
+{
+	return completion_wait(x, 0, 1) < 0 ? -ERESTARTSYS : 0;
 }
 
 int wait_for_completion_timeout(struct completion *x, uint64_t timeout_ns)
 {
 	if (timeout_ns == 0)
 		return completion_take(x);
-	return completion_wait(x, ktime_get_ns() + timeout_ns);
+	return completion_wait(x, ktime_get_ns() + timeout_ns, 0);
 }

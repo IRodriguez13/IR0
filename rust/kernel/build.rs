@@ -27,7 +27,7 @@ fn main() {
         .arg("--no-layout-tests")
         .arg("--with-derive-default")
         .arg("--allowlist-function")
-        .arg("ir0_block_.*|bdev_read|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|clock_sleep|kcalloc|mutex_lock|mutex_trylock|mutex_unlock|ir0_register_driver|kernel_idle_poll_register|irq_request|irq_free|msi_irq_.*|init_completion|reinit_completion|complete|wait_for_completion_timeout|virtio_9p_start|drm_dev_register")
+        .arg("ir0_block_.*|bdev_read|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|clock_sleep|kcalloc|mutex_lock|mutex_trylock|mutex_unlock|ir0_register_driver|kernel_idle_poll_register|irq_request|irq_free|msi_irq_.*|init_completion|reinit_completion|complete|wait_for_completion_timeout|wait_for_completion_killable|virtio_9p_start|drm_dev_register")
         .arg("--allowlist-type")
         .arg("dev_t|ir0_driver_.*|mutex|partition_info_t|completion|ir0_spinlock|ir0_block_.*|drm_device|drm_driver")
         .arg("--allowlist-var")

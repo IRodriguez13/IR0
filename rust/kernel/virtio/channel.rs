@@ -3,7 +3,7 @@
 //! until the device's interrupt hands the request back.
 
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::errno::{Result, EIO, ENODEV};
 use crate::irq::{self, Handler, Registration};
@@ -24,6 +24,17 @@ pub struct Channel {
     irq: SpinLock<Option<Registration>>,
     done: Completion,
     written: AtomicU32,
+    /// A killed caller left its request with the device.
+    abandoned: AtomicBool,
+}
+
+/// How long a caller waits for the device.
+#[derive(Clone, Copy)]
+pub enum Wait {
+    /// Then the device is taken as dead (the Linux block layer's way).
+    Timeout(u64),
+    /// For ever, unless the caller is killed (Linux wait_event_killable()).
+    Killable,
 }
 
 impl Channel {
@@ -34,6 +45,7 @@ impl Channel {
             irq: SpinLock::new(None),
             done: Completion::new(),
             written: AtomicU32::new(0),
+            abandoned: AtomicBool::new(false),
         }
     }
 
@@ -68,10 +80,16 @@ impl Channel {
         self.link.lock().as_ref().map(|l| l.transport.irq())
     }
 
-    /// Offer `bufs` as one request and sleep until the device returns it,
-    /// at most `timeout_ns`. Returns how many bytes the device wrote.
-    pub fn call(&self, bufs: &[Buf], timeout_ns: u64) -> Result<u32> {
+    /// Offer `bufs` as one request and sleep until the device returns it.
+    /// Returns how many bytes the device wrote.
+    pub fn call(&self, bufs: &[Buf], wait: Wait) -> Result<u32> {
         let _io = self.io.lock();
+        // The buffers of a killed caller's request are the device's until
+        // it hands them back; only one request is in flight.
+        if self.abandoned.load(Ordering::Acquire) {
+            self.done.wait_killable()?;
+            self.abandoned.store(false, Ordering::Release);
+        }
         self.done.reinit();
         {
             let mut guard = self.link.lock();
@@ -82,12 +100,22 @@ impl Channel {
             link.queue.add(bufs)?;
             link.transport.notify(&link.queue);
         }
-        if !self.done.wait_timeout(timeout_ns) {
-            if let Some(link) = self.link.lock().as_mut() {
-                link.broken = true;
+        match wait {
+            Wait::Timeout(ns) => {
+                if !self.done.wait_timeout(ns) {
+                    if let Some(link) = self.link.lock().as_mut() {
+                        link.broken = true;
+                    }
+                    klog::error(c"VIRTIO", format_args!("request timed out, device disabled"));
+                    return Err(EIO);
+                }
             }
-            klog::error(c"VIRTIO", format_args!("request timed out, device disabled"));
-            return Err(EIO);
+            Wait::Killable => {
+                if let Err(err) = self.done.wait_killable() {
+                    self.abandoned.store(true, Ordering::Release);
+                    return Err(err);
+                }
+            }
         }
         Ok(self.written.load(Ordering::Acquire))
     }

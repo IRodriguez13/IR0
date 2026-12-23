@@ -664,6 +664,11 @@ int signal_dequeue_set(process_t *p, uint64_t set, siginfo_t *info)
  * them (SIGCHLD, SIGWINCH, SIGCONT, SIGURG) while they have no handler,
  * unless the task is traced.
  */
+int fatal_signal_pending(process_t *p)
+{
+	return p && (signal_pending_set(p) & SIGNAL_MASK(SIGKILL)) != 0;
+}
+
 int signal_pending(process_t *p)
 {
 	uint64_t pending = signal_pending_set(p);

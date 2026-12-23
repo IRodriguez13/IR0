@@ -10,7 +10,7 @@ use crate::dma::DmaBuf;
 use crate::errno::{Result, EINVAL, EIO, ENODEV, ENOSPC};
 use crate::klog;
 use crate::sync::Mutex;
-use crate::virtio::{Buf, Channel, Transport};
+use crate::virtio::{Buf, Channel, Transport, Wait};
 
 const MAX_DISKS: usize = 8;
 /// Header, data and status of one request.
@@ -69,10 +69,10 @@ impl Disk {
         match data {
             Some((t, _)) => {
                 let body = Buf { phys: t.phys, len: t.len, device_writes: kind == T_IN };
-                self.channel.call(&[header, body, status], TIMEOUT_NS)?;
+                self.channel.call(&[header, body, status], Wait::Timeout(TIMEOUT_NS))?;
             }
             None => {
-                self.channel.call(&[header, status], TIMEOUT_NS)?;
+                self.channel.call(&[header, status], Wait::Timeout(TIMEOUT_NS))?;
             }
         }
         if req.header.read8(STATUS_AT) != STATUS_OK {

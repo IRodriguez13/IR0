@@ -9,7 +9,7 @@ use crate::drm;
 use crate::errno::{Result, EIO, ENODEV, ENOSPC};
 use crate::klog;
 use crate::sync::Mutex;
-use crate::virtio::{Buf, Channel, Transport};
+use crate::virtio::{Buf, Channel, Transport, Wait};
 
 const QUEUE_SIZE: u16 = 64;
 /// The host answers each command or the device is gone.
@@ -73,7 +73,7 @@ fn command<R>(
     let len = fill(&mut msgs.command);
     let out = Buf { phys: msgs.command.phys(0), len: len as u32, device_writes: false };
     let back = Buf { phys: msgs.response.phys(0), len: response_len as u32, device_writes: true };
-    GPU.channel.call(&[out, back], TIMEOUT_NS)?;
+    GPU.channel.call(&[out, back], Wait::Timeout(TIMEOUT_NS))?;
     if msgs.response.read32(0) != expect {
         return Err(EIO);
     }
