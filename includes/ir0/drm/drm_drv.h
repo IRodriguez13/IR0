@@ -29,6 +29,7 @@ struct drm_driver
 	int minor;
 	int patchlevel;
 	uint32_t driver_features;
+	const struct drm_kms_funcs *kms;
 };
 
 struct drm_device

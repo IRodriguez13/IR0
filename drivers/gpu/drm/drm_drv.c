@@ -44,6 +44,8 @@ static int drm_open(struct file *f)
 
 static void drm_release(struct file *f)
 {
+	/* Framebuffers first: they hold GEM objects (Linux drm_file_free()). */
+	drm_fb_release(f->private_data);
 	drm_gem_release(f->private_data);
 	kfree(f->private_data);
 	f->private_data = NULL;

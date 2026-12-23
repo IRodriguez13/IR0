@@ -2,11 +2,11 @@
 //! virtio-gpu (virtio 1.x, 5.7), 2D: the control queue and the display
 //! modes the host offers. The DRM core drives scanout through it.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::dma::DmaBuf;
 use crate::drm;
-use crate::errno::{Result, EIO, ENODEV, ENOSPC};
+use crate::errno::{Result, EINVAL, EIO, ENODEV, ENOSPC};
 use crate::klog;
 use crate::sync::Mutex;
 use crate::virtio::{Buf, Channel, Transport, Wait};
@@ -22,7 +22,20 @@ const MSG_MAX: usize = 4096;
 /// struct virtio_gpu_ctrl_hdr.
 const HDR_LEN: usize = 24;
 const CMD_GET_DISPLAY_INFO: u32 = 0x0100;
+const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
+const CMD_RESOURCE_UNREF: u32 = 0x0102;
+const CMD_SET_SCANOUT: u32 = 0x0103;
+const CMD_RESOURCE_FLUSH: u32 = 0x0104;
+const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
+const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+/// enum virtio_gpu_formats for DRM's little-endian XRGB8888 and ARGB8888.
+const FORMAT_B8G8R8X8_UNORM: u32 = 2;
+const FORMAT_B8G8R8A8_UNORM: u32 = 1;
+/// struct virtio_gpu_mem_entry: addr, length, padding.
+const MEM_ENTRY_LEN: usize = 16;
+const PAGE: usize = 4096;
 /// struct virtio_gpu_display_one: rect (x, y, width, height), enabled, flags.
 const DISPLAY_ONE_LEN: usize = 24;
 
@@ -57,7 +70,10 @@ static DRIVER: drm::Driver = drm::Driver::new(
     c"0",
     (0, 1, 0),
     drm::DRIVER_MODESET | drm::DRIVER_GEM,
+    Some(&drm::KmsFuncs::<GpuKms>::TABLE),
 );
+/// Resource ids name host-side images; 0 is none.
+static NEXT_RESOURCE: AtomicU32 = AtomicU32::new(1);
 static CARD: drm::Device = drm::Device::new(&DRIVER);
 /// One output per scanout, up to the core's CRTC count.
 const MAX_OUTPUTS: usize = 4;
@@ -65,10 +81,12 @@ static OUTPUTS: [drm::Output; MAX_OUTPUTS] = [const { drm::Output::new() }; MAX_
 /// Linux virtio_gpu_formats: the host's XRGB8888.
 static FORMATS: [u32; 1] = [drm::FORMAT_XRGB8888];
 
-/// Send the command `fill` writes (its length returned) and check that
-/// the response is `expect`; `read` then parses it.
-fn command<R>(
+/// Send the command `fill` writes (its length returned), with `extra`
+/// after it when given, and check that the response is `expect`; `read`
+/// then parses it.
+fn command_with<R>(
     fill: impl FnOnce(&mut DmaBuf) -> usize,
+    extra: Option<(&DmaBuf, usize)>,
     expect: u32,
     response_len: usize,
     read: impl FnOnce(&DmaBuf) -> R,
@@ -78,11 +96,41 @@ fn command<R>(
     let len = fill(&mut msgs.command);
     let out = Buf { phys: msgs.command.phys(0), len: len as u32, device_writes: false };
     let back = Buf { phys: msgs.response.phys(0), len: response_len as u32, device_writes: true };
-    GPU.channel.call(&[out, back], Wait::Timeout(TIMEOUT_NS))?;
+    match extra {
+        Some((buf, n)) => {
+            let more = Buf { phys: buf.phys(0), len: n as u32, device_writes: false };
+            GPU.channel.call(&[out, more, back], Wait::Timeout(TIMEOUT_NS))?;
+        }
+        None => {
+            GPU.channel.call(&[out, back], Wait::Timeout(TIMEOUT_NS))?;
+        }
+    }
     if msgs.response.read32(0) != expect {
         return Err(EIO);
     }
     Ok(read(&msgs.response))
+}
+
+fn command<R>(
+    fill: impl FnOnce(&mut DmaBuf) -> usize,
+    expect: u32,
+    response_len: usize,
+    read: impl FnOnce(&DmaBuf) -> R,
+) -> Result<R> {
+    command_with(fill, None, expect, response_len, read)
+}
+
+/// A command answered with OK_NODATA.
+fn simple(fill: impl FnOnce(&mut DmaBuf) -> usize) -> Result {
+    command(fill, RESP_OK_NODATA, HDR_LEN, |_| ())
+}
+
+/// struct virtio_gpu_rect at `at`.
+fn rect(c: &mut DmaBuf, at: usize, x: u32, y: u32, w: u32, h: u32) {
+    c.write32(at, x);
+    c.write32(at + 4, y);
+    c.write32(at + 8, w);
+    c.write32(at + 12, h);
 }
 
 fn header(buf: &mut DmaBuf, kind: u32) {
@@ -153,4 +201,154 @@ pub fn probe(transport: Transport) -> Result {
     CARD.register()?;
     klog::info(c"VIRTIO", format_args!("gpu: /dev/dri/card{}", CARD.index()));
     Ok(())
+}
+
+fn resource_create(id: u32, format: u32, width: u32, height: u32) -> Result {
+    simple(|c| {
+        header(c, CMD_RESOURCE_CREATE_2D);
+        c.write32(HDR_LEN, id);
+        c.write32(HDR_LEN + 4, format);
+        c.write32(HDR_LEN + 8, width);
+        c.write32(HDR_LEN + 12, height);
+        HDR_LEN + 16
+    })
+}
+
+fn resource_unref(id: u32) -> Result {
+    simple(|c| {
+        header(c, CMD_RESOURCE_UNREF);
+        c.write32(HDR_LEN, id);
+        c.write32(HDR_LEN + 4, 0);
+        HDR_LEN + 8
+    })
+}
+
+/// Give the host the guest pages behind resource `id`, as few extents as
+/// the frames allow.
+fn attach_backing(id: u32, pages: &[usize]) -> Result {
+    let mut entries = DmaBuf::zeroed(pages.len().max(1) * MEM_ENTRY_LEN)?;
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < pages.len() {
+        let start = pages[i];
+        let mut run = 1usize;
+        while i + run < pages.len() && pages[i + run] == start + run * PAGE {
+            run += 1;
+        }
+        let at = count * MEM_ENTRY_LEN;
+        entries.write64(at, start as u64);
+        entries.write32(at + 8, (run * PAGE) as u32);
+        entries.write32(at + 12, 0);
+        count += 1;
+        i += run;
+    }
+    command_with(
+        |c| {
+            header(c, CMD_RESOURCE_ATTACH_BACKING);
+            c.write32(HDR_LEN, id);
+            c.write32(HDR_LEN + 4, count as u32);
+            HDR_LEN + 8
+        },
+        Some((&entries, count * MEM_ENTRY_LEN)),
+        RESP_OK_NODATA,
+        HDR_LEN,
+        |_| (),
+    )
+}
+
+fn set_scanout(scanout: u32, id: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
+    simple(|c| {
+        header(c, CMD_SET_SCANOUT);
+        rect(c, HDR_LEN, x, y, w, h);
+        c.write32(HDR_LEN + 16, scanout);
+        c.write32(HDR_LEN + 20, id);
+        HDR_LEN + 24
+    })
+}
+
+/// Copy a rectangle of the guest pages into the host image, then show it.
+fn transfer_and_flush(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
+    let offset = y as u64 * pitch as u64 + x as u64 * 4;
+    simple(|c| {
+        header(c, CMD_TRANSFER_TO_HOST_2D);
+        rect(c, HDR_LEN, x, y, w, h);
+        c.write64(HDR_LEN + 16, offset);
+        c.write32(HDR_LEN + 24, id);
+        c.write32(HDR_LEN + 28, 0);
+        HDR_LEN + 32
+    })?;
+    simple(|c| {
+        header(c, CMD_RESOURCE_FLUSH);
+        rect(c, HDR_LEN, x, y, w, h);
+        c.write32(HDR_LEN + 16, id);
+        c.write32(HDR_LEN + 20, 0);
+        HDR_LEN + 24
+    })
+}
+
+struct GpuKms;
+
+impl drm::Kms for GpuKms {
+    fn fb_create(fb: &drm::Framebuffer) -> Result {
+        let format = match fb.format() {
+            drm::FORMAT_XRGB8888 => FORMAT_B8G8R8X8_UNORM,
+            drm::FORMAT_ARGB8888 => FORMAT_B8G8R8A8_UNORM,
+            _ => return Err(EINVAL),
+        };
+        // The host reads the backing with its own stride: width * 4.
+        if fb.offset() != 0 || fb.pitch() != fb.width() * 4 {
+            return Err(EINVAL);
+        }
+        let id = NEXT_RESOURCE.fetch_add(1, Ordering::Relaxed);
+        resource_create(id, format, fb.width(), fb.height())?;
+        if let Err(err) = attach_backing(id, fb.pages()) {
+            let _ = resource_unref(id);
+            return Err(err);
+        }
+        fb.set_driver_data(id as usize);
+        Ok(())
+    }
+
+    fn fb_destroy(fb: &drm::Framebuffer) {
+        let id = fb.driver_data() as u32;
+        if id != 0 {
+            let _ = resource_unref(id);
+        }
+    }
+
+    fn plane_update(plane: &drm::Plane) {
+        if plane.is_cursor() {
+            return;
+        }
+        let result = match (plane.crtc_index(), plane.fb()) {
+            (Some(scanout), Some(fb)) => {
+                let id = fb.driver_data() as u32;
+                let (x, y, w, h) = plane.src();
+                set_scanout(scanout, id, x, y, w, h)
+                    .and_then(|_| transfer_and_flush(id, fb.pitch(), x, y, w, h))
+            }
+            _ => set_scanout(plane.possible_crtc(), 0, 0, 0, 0, 0),
+        };
+        if result.is_err() {
+            klog::error(c"VIRTIO", format_args!("gpu: scanout update failed"));
+        }
+    }
+
+    fn fb_dirty(fb: &drm::Framebuffer, clips: &[drm::Rect]) {
+        let id = fb.driver_data() as u32;
+        let whole = [drm::Rect { x1: 0, y1: 0, x2: fb.width() as u16, y2: fb.height() as u16 }];
+        let clips = if clips.is_empty() { &whole[..] } else { clips };
+        for r in clips {
+            let x2 = (r.x2 as u32).min(fb.width());
+            let y2 = (r.y2 as u32).min(fb.height());
+            if x2 <= r.x1 as u32 || y2 <= r.y1 as u32 {
+                continue;
+            }
+            let (x, y) = (r.x1 as u32, r.y1 as u32);
+            if transfer_and_flush(id, fb.pitch(), x, y, x2 - x, y2 - y).is_err() {
+                klog::error(c"VIRTIO", format_args!("gpu: flush failed"));
+                return;
+            }
+        }
+    }
 }

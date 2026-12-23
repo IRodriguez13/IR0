@@ -33,6 +33,15 @@ int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg);
 
 struct drm_mode_object *drm_mode_object_find(struct drm_device *dev,
 					     uint32_t id, uint32_t type);
+int drm_mode_object_add(struct drm_device *dev, struct drm_mode_object *obj,
+			uint32_t type);
+void drm_mode_object_remove(struct drm_device *dev, struct drm_mode_object *obj);
+void drm_fb_release(struct drm_file *file);
+int drm_mode_addfb_ioctl(struct drm_file *file, void *data);
+int drm_mode_addfb2_ioctl(struct drm_file *file, void *data);
+int drm_mode_rmfb_ioctl(struct drm_file *file, void *data);
+int drm_mode_dirtyfb_ioctl(struct drm_file *file, void *data);
+int drm_mode_setcrtc_ioctl(struct drm_file *file, void *data);
 int drm_mode_getresources(struct drm_file *file, void *data);
 struct drm_gem_object *drm_gem_object_lookup(struct drm_file *file, uint32_t handle);
 void drm_gem_release(struct drm_file *file);

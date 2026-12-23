@@ -3,6 +3,7 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
+use core::marker::PhantomData;
 
 use crate::bindings;
 use crate::errno::{from_c, Result};
@@ -23,6 +24,7 @@ impl Driver {
         date: &'static CStr,
         version: (i32, i32, i32),
         features: u32,
+        kms: Option<&'static KmsTable>,
     ) -> Self {
         Self(bindings::drm_driver {
             name: name.as_ptr(),
@@ -32,6 +34,10 @@ impl Driver {
             minor: version.1,
             patchlevel: version.2,
             driver_features: features,
+            kms: match kms {
+                Some(t) => &t.0,
+                None => core::ptr::null(),
+            },
         })
     }
 }
@@ -45,6 +51,8 @@ unsafe impl Sync for Device {}
 
 /// DRM_FORMAT_XRGB8888 (drm_fourcc.h: fourcc_code('X', 'R', '2', '4')).
 pub const FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
+/// DRM_FORMAT_ARGB8888.
+pub const FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
 
 impl Device {
     pub const fn new(driver: &'static Driver) -> Self {
@@ -94,5 +102,168 @@ impl Output {
     pub fn set_mode(&self, width: u32, height: u32) {
         // SAFETY: the connector is part of this output, which lives for ever.
         unsafe { bindings::drm_connector_set_mode(&mut (*self.0.get()).connector, width, height) }
+    }
+}
+
+/// A framebuffer the core handed to the driver (struct drm_framebuffer).
+pub struct Framebuffer {
+    raw: *mut bindings::drm_framebuffer,
+}
+
+impl Framebuffer {
+    fn get(&self) -> &bindings::drm_framebuffer {
+        // SAFETY: the core keeps the framebuffer alive across the hook.
+        unsafe { &*self.raw }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.get().width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.get().height
+    }
+
+    pub fn pitch(&self) -> u32 {
+        self.get().pitch
+    }
+
+    pub fn offset(&self) -> u32 {
+        self.get().offset
+    }
+
+    pub fn format(&self) -> u32 {
+        self.get().format
+    }
+
+    /// The pinned frames of its GEM object, one per page.
+    pub fn pages(&self) -> &[usize] {
+        let fb = self.get();
+        // SAFETY: the object outlives the framebuffer, and its pages stay
+        // pinned until the framebuffer is destroyed.
+        unsafe {
+            let n = (*fb.obj).size / 4096;
+            core::slice::from_raw_parts(fb.pages, n)
+        }
+    }
+
+    /// The driver's word for this framebuffer (0 until set).
+    pub fn driver_data(&self) -> usize {
+        self.get().driver_private as usize
+    }
+
+    pub fn set_driver_data(&self, value: usize) {
+        // SAFETY: hooks run under the core's modeset lock, one at a time.
+        unsafe { (*self.raw).driver_private = value as *mut core::ffi::c_void }
+    }
+}
+
+/// A plane whose state a commit changed (struct drm_plane).
+pub struct Plane {
+    raw: *mut bindings::drm_plane,
+}
+
+/// A rectangle in pixels: x1, y1 inclusive, x2, y2 exclusive.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Rect {
+    pub x1: u16,
+    pub y1: u16,
+    pub x2: u16,
+    pub y2: u16,
+}
+
+impl Plane {
+    fn get(&self) -> &bindings::drm_plane {
+        // SAFETY: the core keeps the plane for ever.
+        unsafe { &*self.raw }
+    }
+
+    pub fn is_cursor(&self) -> bool {
+        self.get().type_ == bindings::drm_plane_type_DRM_PLANE_TYPE_CURSOR
+    }
+
+    /// Index of the CRTC it shows on, None when off.
+    pub fn crtc_index(&self) -> Option<u32> {
+        let crtc = self.get().state.crtc;
+        // SAFETY: CRTCs live for ever.
+        (!crtc.is_null()).then(|| unsafe { (*crtc).index })
+    }
+
+    /// Index of the only CRTC it can show on.
+    pub fn possible_crtc(&self) -> u32 {
+        self.get().possible_crtcs.trailing_zeros()
+    }
+
+    pub fn fb(&self) -> Option<Framebuffer> {
+        let fb = self.get().state.fb;
+        (!fb.is_null()).then_some(Framebuffer { raw: fb })
+    }
+
+    /// Source rectangle in whole pixels: x, y, width, height.
+    pub fn src(&self) -> (u32, u32, u32, u32) {
+        let s = &self.get().state;
+        (s.src_x >> 16, s.src_y >> 16, s.src_w >> 16, s.src_h >> 16)
+    }
+
+    /// Where it shows on the CRTC: x, y.
+    pub fn position(&self) -> (i32, i32) {
+        let s = &self.get().state;
+        (s.crtc_x, s.crtc_y)
+    }
+}
+
+/// What a KMS driver does; the C core calls it under its modeset lock.
+pub trait Kms: Sync + 'static {
+    fn fb_create(fb: &Framebuffer) -> Result;
+    fn fb_destroy(fb: &Framebuffer);
+    fn plane_update(plane: &Plane);
+    fn fb_dirty(fb: &Framebuffer, clips: &[Rect]);
+}
+
+/// The C table of a Kms implementation.
+pub struct KmsTable(bindings::drm_kms_funcs);
+
+// SAFETY: function pointers only.
+unsafe impl Sync for KmsTable {}
+
+pub struct KmsFuncs<T>(PhantomData<T>);
+
+impl<T: Kms> KmsFuncs<T> {
+    pub const TABLE: KmsTable = KmsTable(bindings::drm_kms_funcs {
+        fb_create: Some(Self::fb_create),
+        fb_destroy: Some(Self::fb_destroy),
+        plane_update: Some(Self::plane_update),
+        fb_dirty: Some(Self::fb_dirty),
+    });
+
+    extern "C" fn fb_create(fb: *mut bindings::drm_framebuffer) -> i32 {
+        match T::fb_create(&Framebuffer { raw: fb }) {
+            Ok(()) => 0,
+            Err(e) => e.to_c(),
+        }
+    }
+
+    extern "C" fn fb_destroy(fb: *mut bindings::drm_framebuffer) {
+        T::fb_destroy(&Framebuffer { raw: fb })
+    }
+
+    extern "C" fn plane_update(plane: *mut bindings::drm_plane) {
+        T::plane_update(&Plane { raw: plane })
+    }
+
+    extern "C" fn fb_dirty(
+        fb: *mut bindings::drm_framebuffer,
+        clips: *const bindings::drm_clip_rect,
+        n: u32,
+    ) {
+        let clips = if clips.is_null() || n == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the core passes n rectangles of uapi struct
+            // drm_clip_rect, which Rect mirrors.
+            unsafe { core::slice::from_raw_parts(clips.cast::<Rect>(), n as usize) }
+        };
+        T::fb_dirty(&Framebuffer { raw: fb }, clips)
     }
 }

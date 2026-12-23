@@ -15,14 +15,53 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct drm_clip_rect;
 struct drm_device;
-struct drm_framebuffer;
+struct drm_file;
+struct drm_gem_object;
+struct drm_plane;
 
 /* Linux drm_mode_object: the id userspace names it by, and its type. */
 struct drm_mode_object
 {
 	uint32_t id;
 	uint32_t type;		/* DRM_MODE_OBJECT_* */
+};
+
+/*
+ * Linux struct drm_framebuffer, one plane: the GEM object's pages are
+ * pinned while the framebuffer exists, for the driver to hand them over.
+ */
+struct drm_framebuffer
+{
+	struct drm_mode_object base;
+	struct drm_device *dev;
+	struct drm_file *owner;		/* RMFB and close remove it */
+	unsigned int refcount;		/* the owner's and each plane state's */
+	uint32_t format;		/* DRM_FORMAT_* */
+	uint32_t width, height;
+	uint32_t pitch;
+	uint32_t offset;
+	struct drm_gem_object *obj;
+	const uintptr_t *pages;		/* obj's frames, pinned */
+	void *driver_private;
+};
+
+/*
+ * What a KMS driver does (Linux drm_mode_config_funcs.fb_create with the
+ * plane helpers' atomic_update and drm_framebuffer_funcs.dirty). Every
+ * hook is optional.
+ */
+struct drm_kms_funcs
+{
+	/* A framebuffer is about to be usable: make the device's side of it. */
+	int (*fb_create)(struct drm_framebuffer *fb);
+	void (*fb_destroy)(struct drm_framebuffer *fb);
+	/* A commit changed @plane, whose state is new now (its fb may be NULL). */
+	void (*plane_update)(struct drm_plane *plane);
+	/* Userspace drew into @fb: @n rectangles, none means all of it. */
+	void (*fb_dirty)(struct drm_framebuffer *fb, const struct drm_clip_rect *clips,
+			 unsigned int n);
 };
 
 /* Linux struct drm_display_mode, the fields struct drm_mode_modeinfo has. */
@@ -35,6 +74,8 @@ struct drm_display_mode
 	uint32_t type;		/* DRM_MODE_TYPE_* */
 	char name[32];
 };
+
+struct drm_crtc;
 
 struct drm_crtc_state
 {

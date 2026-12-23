@@ -36,7 +36,7 @@
 
 static const uint32_t drm_cursor_formats[] = { DRM_FORMAT_ARGB8888 };
 
-static int drm_mode_object_add(struct drm_device *dev,
+int drm_mode_object_add(struct drm_device *dev,
 			       struct drm_mode_object *obj, uint32_t type)
 {
 	struct drm_mode_config *config = &dev->mode_config;
@@ -53,6 +53,13 @@ static int drm_mode_object_add(struct drm_device *dev,
 		}
 	}
 	return -ENOSPC;
+}
+
+void drm_mode_object_remove(struct drm_device *dev, struct drm_mode_object *obj)
+{
+	if (obj->id && obj->id <= DRM_MAX_OBJECTS && dev->mode_config.objects[obj->id - 1] == obj)
+		dev->mode_config.objects[obj->id - 1] = NULL;
+	obj->id = 0;
 }
 
 struct drm_mode_object *drm_mode_object_find(struct drm_device *dev,
@@ -250,8 +257,25 @@ int drm_mode_getresources(struct drm_file *file, void *data)
 
 	if (!drm_core_check_feature(file->dev, DRIVER_MODESET))
 		return -EOPNOTSUPP;
-	/* No framebuffers yet: they come with ADDFB2. */
-	res->count_fbs = 0;
+	/* The caller's framebuffers (Linux lists file_priv->fbs). */
+	{
+		unsigned int i;
+		unsigned int n = 0;
+
+		for (i = 0; i < DRM_MAX_OBJECTS; i++)
+		{
+			struct drm_mode_object *obj = config->objects[i];
+
+			if (!obj || obj->type != DRM_MODE_OBJECT_FB ||
+			    ((struct drm_framebuffer *)obj)->owner != file)
+				continue;
+			if (n < res->count_fbs && !ret &&
+			    copy_to_user((uint32_t *)(uintptr_t)res->fb_id_ptr + n, &obj->id, sizeof(obj->id)))
+				ret = -EFAULT;
+			n++;
+		}
+		res->count_fbs = n;
+	}
 	if (res->count_crtcs >= config->num_crtc)
 		ret = ret ? ret : DRM_COPY_IDS(res->crtc_id_ptr, config->crtcs, config->num_crtc);
 	res->count_crtcs = config->num_crtc;
@@ -283,7 +307,7 @@ int drm_mode_getcrtc(struct drm_file *file, void *data)
 	req->gamma_size = 0;
 	req->x = crtc->primary->state.src_x >> 16;
 	req->y = crtc->primary->state.src_y >> 16;
-	req->fb_id = 0;
+	req->fb_id = crtc->primary->state.fb ? crtc->primary->state.fb->base.id : 0;
 	req->mode_valid = crtc->state.enable;
 	if (crtc->state.enable)
 		drm_mode_to_user(&req->mode, &crtc->state.mode);
@@ -400,7 +424,7 @@ int drm_mode_getplane(struct drm_file *file, void *data)
 		return -ENOENT;
 	plane = (struct drm_plane *)obj;
 	req->crtc_id = plane->state.crtc ? plane->state.crtc->base.id : 0;
-	req->fb_id = 0;
+	req->fb_id = plane->state.fb ? plane->state.fb->base.id : 0;
 	req->possible_crtcs = plane->possible_crtcs;
 	req->gamma_size = 0;
 	if (req->count_format_types >= plane->format_count &&

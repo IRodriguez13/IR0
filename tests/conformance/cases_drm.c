@@ -126,6 +126,43 @@ struct drm_mode_destroy_dumb
 #define DRM_IOCTL_MODE_DESTROY_DUMB _IOWR(DRM_IOCTL_BASE, 0xB4, struct drm_mode_destroy_dumb)
 #define DRM_CAP_DUMB_BUFFER 0x1
 
+struct drm_mode_fb_cmd2
+{
+	unsigned int fb_id, width, height, pixel_format, flags;
+	unsigned int handles[4], pitches[4], offsets[4];
+	unsigned long long modifier[4];
+};
+
+struct drm_mode_fb_cmd
+{
+	unsigned int fb_id, width, height, pitch, bpp, depth, handle;
+};
+
+struct drm_mode_crtc
+{
+	unsigned long long set_connectors_ptr;
+	unsigned int count_connectors, crtc_id, fb_id, x, y, gamma_size, mode_valid;
+	struct drm_mode_modeinfo mode;
+};
+
+struct drm_clip_rect
+{
+	unsigned short x1, y1, x2, y2;
+};
+
+struct drm_mode_fb_dirty_cmd
+{
+	unsigned int fb_id, flags, color, num_clips;
+	unsigned long long clips_ptr;
+};
+
+#define DRM_IOCTL_MODE_GETCRTC _IOWR(DRM_IOCTL_BASE, 0xA1, struct drm_mode_crtc)
+#define DRM_IOCTL_MODE_SETCRTC _IOWR(DRM_IOCTL_BASE, 0xA2, struct drm_mode_crtc)
+#define DRM_IOCTL_MODE_ADDFB _IOWR(DRM_IOCTL_BASE, 0xAE, struct drm_mode_fb_cmd)
+#define DRM_IOCTL_MODE_RMFB _IOWR(DRM_IOCTL_BASE, 0xAF, unsigned int)
+#define DRM_IOCTL_MODE_DIRTYFB _IOWR(DRM_IOCTL_BASE, 0xB1, struct drm_mode_fb_dirty_cmd)
+#define DRM_IOCTL_MODE_ADDFB2 _IOWR(DRM_IOCTL_BASE, 0xB8, struct drm_mode_fb_cmd2)
+
 int drm_card_version(void)
 {
 	struct drm_version v = { 0 };
@@ -310,6 +347,95 @@ int drm_dumb_buffer(void)
 
 	create.bpp = 0;
 	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), EINVAL);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* A framebuffer shown on a CRTC, then removed, as a KMS client does. */
+int drm_modeset(void)
+{
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_fb_cmd2 fb = { 0 };
+	struct drm_mode_fb_cmd legacy = { 0 };
+	struct drm_mode_crtc set = { 0 };
+	struct drm_mode_crtc get = { 0 };
+	struct drm_clip_rect clip = { 0, 0, 16, 16 };
+	struct drm_mode_fb_dirty_cmd dirty = { 0 };
+	struct drm_mode_modeinfo mode;
+	unsigned int crtc, connector, encoder, fbs[4];
+	long fd;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	res.count_crtcs = res.count_connectors = res.count_encoders = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	res.connector_id_ptr = (unsigned long)&connector;
+	res.encoder_id_ptr = (unsigned long)&encoder;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	conn.connector_id = connector;
+	conn.count_modes = 1;
+	conn.modes_ptr = (unsigned long)&mode;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+
+	create.width = mode.hdisplay;
+	create.height = mode.vdisplay;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	fb.width = mode.hdisplay;
+	fb.height = mode.vdisplay;
+	fb.pixel_format = DRM_FORMAT_XRGB8888;
+	fb.handles[0] = create.handle;
+	fb.pitches[0] = create.pitch / 2;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB2, &fb), EINVAL);
+	fb.pitches[0] = create.pitch;
+	fb.handles[0] = 0xffff;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB2, &fb), ENOENT);
+	fb.handles[0] = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB2, &fb), 0);
+	CHECK(fb.fb_id != 0);
+	/* GETRESOURCES lists the caller's framebuffers. */
+	res.count_fbs = 4;
+	res.fb_id_ptr = (unsigned long)fbs;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	CHECK(res.count_fbs == 1 && fbs[0] == fb.fb_id);
+
+	set.crtc_id = crtc;
+	set.fb_id = fb.fb_id;
+	set.set_connectors_ptr = (unsigned long)&connector;
+	set.count_connectors = 1;
+	set.mode = mode;
+	set.mode_valid = 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_SETCRTC, &set), 0);
+	get.crtc_id = crtc;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCRTC, &get), 0);
+	CHECK(get.mode_valid == 1 && get.fb_id == fb.fb_id);
+	CHECK(get.mode.hdisplay == mode.hdisplay && get.mode.vdisplay == mode.vdisplay);
+	dirty.fb_id = fb.fb_id;
+	dirty.num_clips = 1;
+	dirty.clips_ptr = (unsigned long)&clip;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_DIRTYFB, &dirty), 0);
+
+	/* RMFB of the framebuffer a CRTC shows turns that CRTC off. */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_RMFB, &fb.fb_id), 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCRTC, &get), 0);
+	CHECK(get.mode_valid == 0 && get.fb_id == 0);
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_RMFB, &fb.fb_id), ENOENT);
+
+	/* Legacy ADDFB: 32 bpp, depth 24 is XRGB8888. */
+	legacy.width = mode.hdisplay;
+	legacy.height = mode.vdisplay;
+	legacy.pitch = create.pitch;
+	legacy.bpp = 32;
+	legacy.depth = 24;
+	legacy.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB, &legacy), 0);
+	legacy.depth = 16;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB, &legacy), EINVAL);
+	/* close() removes what the file still holds. */
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

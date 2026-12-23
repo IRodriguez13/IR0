@@ -10,6 +10,7 @@
 #include <ir0/clock.h>
 #include <ir0/completion.h>
 #include <ir0/drm/drm_drv.h>
+#include <ir0/drm/drm_gem.h>
 #include <ir0/driver.h>
 #include <ir0/idle.h>
 #include <ir0/irq.h>
