@@ -44,6 +44,7 @@
 #include <ir0/cpu_info.h>
 #include <ir0/boot_memory.h>
 #include <ir0/boot_firmware_sysfs.h>
+#include <ir0/netdevice.h>
 #include <ir0/pci.h>
 #include <ir0/sysfs.h>
 #include <ir0/init_handoff.h>
@@ -197,6 +198,9 @@ void boot_serial_init(void)
 void boot_drivers_init(void)
 {
 	klog_set_boot_phase(KLOG_BOOT_DRIVERS);
+	/* lo first, ifindex 1, as Linux brings it up before the drivers. */
+	if (net_dev_init() != 0)
+		klog_warn("BOOT", "no loopback interface");
 	/* The PCI functions in /sys, BARs sized before any driver uses them. */
 	if (pci_init() != 0)
 		klog_warn("BOOT", "PCI scan failed");

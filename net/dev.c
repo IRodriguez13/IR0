@@ -353,3 +353,8 @@ void net_stack_handle_irq(uint8_t irq)
 			netif_poll(dev);
 	}
 }
+
+int net_dev_init(void)
+{
+	return loopback_init();
+}

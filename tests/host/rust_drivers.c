@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <ir0/rtnetlink.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -834,6 +835,30 @@ int main(int argc, char **argv)
 	printf("rust_drivers: %s\n", failures ? "FAILED" : "ok");
 	return failures ? 1 : 0;
 }
+
+/* rtnetlink: no interfaces, nowhere to deliver. */
+int rtnl_link_at(unsigned int index, struct rtnl_link_info *out)
+{
+	(void)index;
+	(void)out;
+	return -1;
+}
+
+int rtnl_addr_at(unsigned int index, struct rtnl_addr_info *out)
+{
+	(void)index;
+	(void)out;
+	return -1;
+}
+
+int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
+{
+	(void)sink;
+	(void)msg;
+	(void)len;
+	return 0;
+}
+
 
 /* Any name gets a dynamic major, as Linux register_blkdev(0, name). */
 int register_blkdev(unsigned int major, const char *name)

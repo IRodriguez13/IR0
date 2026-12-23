@@ -20,6 +20,7 @@
 #include <ir0/mutex.h>
 #include <ir0/partition.h>
 #include <ir0/pci.h>
+#include <ir0/rtnetlink.h>
 #include <ir0/rust_helpers.h>
 #include <ir0/serial_io.h>
 #include <ir0/virtio.h>

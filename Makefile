@@ -880,9 +880,12 @@ NET_OBJS = \
     net/sock_tcp.o \
     net/sock_udp.o \
     net/sock_raw.o \
-    net/sock_inet_ioctl.o
+    net/sock_inet_ioctl.o \
+    net/af_netlink.o \
+    net/rtnl_info.o
 NET_DRIVER_OBJS = \
-    drivers/net/net_drivers.o
+    drivers/net/net_drivers.o \
+    drivers/net/loopback.o
 else
 NET_OBJS = net/net_compat.o
 NET_DRIVER_OBJS =

@@ -234,7 +234,7 @@ static ssize_t raw_sock_sendmsg(struct socket *sock, struct sock_msg *msg)
 	if (len > RAW_PKT_MAX)
 		return -EMSGSIZE;
 
-	dev = name[0] ? dev_get_by_name(name) : first_net_device();
+	dev = name[0] ? dev_get_by_name(name) : ip_output_dev();
 	if (!dev)
 		return name[0] ? -ENODEV : -ENETUNREACH;
 

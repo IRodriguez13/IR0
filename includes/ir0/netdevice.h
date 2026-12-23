@@ -155,6 +155,11 @@ bool netif_running(const struct net_device *dev);
 
 /* Administrative control (SIOCSIF*, in-kernel autoconfiguration). */
 int dev_open(struct net_device *dev);
+
+/* The network core at boot, before any driver: lo first (Linux net_dev_init()). */
+int net_dev_init(void);
+/* lo (drivers/net/loopback.c). */
+int loopback_init(void);
 int dev_close(struct net_device *dev);
 int dev_change_flags(struct net_device *dev, unsigned int flags);
 int dev_set_mtu(struct net_device *dev, int new_mtu);

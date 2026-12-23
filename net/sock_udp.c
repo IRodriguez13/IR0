@@ -335,7 +335,7 @@ static ssize_t udp_sock_sendmsg(struct socket *sock, struct sock_msg *msg)
 				       src_port, port, kbuf, len);
 	else if (err == 0)
 	{
-		dev = first_net_device();
+		dev = ip_output_dev();
 		if (!dev)
 			err = -ENETUNREACH;
 		else if (udp_send(dev, ip, src_port, port, kbuf, len) < 0)

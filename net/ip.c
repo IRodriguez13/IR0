@@ -43,6 +43,18 @@ static struct ip_route_entry *ip_routes;
 static int ip_route_count;
 static uint16_t ip_next_id = 1;
 
+struct net_device *ip_output_dev(void)
+{
+	struct net_device *dev;
+
+	for (dev = first_net_device(); dev; dev = next_net_device(dev))
+	{
+		if (!(dev->flags & IFF_LOOPBACK))
+			return dev;
+	}
+	return NULL;
+}
+
 void ip_get_config(struct ip_config *cfg)
 {
 	uint64_t flags = ir0_spin_lock_irqsave(&ip_lock);

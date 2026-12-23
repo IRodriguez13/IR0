@@ -136,7 +136,7 @@ static int tcp_wire_activate_outbound(ip4_addr_t peer_ip, uint16_t peer_port,
 	int ret;
 	uint64_t f;
 
-	dev = first_net_device();
+	dev = ip_output_dev();
 	if (!dev)
 		return -ENETUNREACH;
 
@@ -178,7 +178,7 @@ int tcp_wire_connect_start(ip4_addr_t peer_ip, uint16_t peer_port,
 	if (!local_port_out || peer_port == 0)
 		return -EINVAL;
 
-	dev = first_net_device();
+	dev = ip_output_dev();
 	if (!dev)
 		return -ENETUNREACH;
 
@@ -397,7 +397,7 @@ static int tcp_send_locked(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t loca
 	if (!seq_io || !data || len == 0)
 		return -EINVAL;
 
-	dev = first_net_device();
+	dev = ip_output_dev();
 	if (!dev)
 		return -ENETUNREACH;
 
@@ -598,7 +598,7 @@ void tcp_wire_close(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
 	uint64_t f;
 	struct tcp_wire_inbound *c;
 
-	dev = first_net_device();
+	dev = ip_output_dev();
 	if (dev)
 	{
 		tcp_build_header(&hdr, local_port, peer_port, seq, ack_peer,

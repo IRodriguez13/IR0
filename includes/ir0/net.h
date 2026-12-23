@@ -96,6 +96,11 @@ struct ip_config
 	ip4_addr_t gateway;
 };
 
+/*
+ * The device IPv4 traffic leaves by: the first that is not loopback (one
+ * interface carries every route; 127/8 never reaches a device). NULL: none.
+ */
+struct net_device *ip_output_dev(void);
 void ip_get_config(struct ip_config *cfg);
 void ip_set_config(const struct ip_config *cfg);
 

@@ -539,7 +539,7 @@ static void dhcp_apply_config(struct dhcp_offer_data *offer)
 
 int dhcp_init(void)
 {
-    struct net_device *dev = first_net_device();
+    struct net_device *dev = ip_output_dev();
     if (!dev)
     {
         klog_warn("DHCP", "No network device available, skipping DHCP");

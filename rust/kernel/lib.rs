@@ -34,6 +34,7 @@ pub mod errno;
 pub mod irq;
 pub mod klog;
 pub mod mmio;
+pub mod netlink;
 pub mod p9;
 pub mod pci;
 pub mod serial;
@@ -84,6 +85,10 @@ mod bluetooth;
 #[deny(unsafe_code)]
 #[path = "../../drivers/storage/partition.rs"]
 mod partition;
+
+#[deny(unsafe_code)]
+#[path = "../../net/rtnetlink.rs"]
+mod rtnetlink;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/bus.rs"]

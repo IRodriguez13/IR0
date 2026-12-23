@@ -114,11 +114,16 @@ static ip4_addr_t sock_sockaddr_in_addr(const struct ir0_sockaddr *sa)
 	return ip;
 }
 
+/*
+ * The IPv4 address of @dev: lo keeps 127.0.0.1/8, as Linux gives it at
+ * boot; the other interface has the stack's configuration.
+ */
 static ip4_addr_t sock_dev_ip(struct net_device *dev)
 {
 	struct ip_config cfg;
 
-	(void)dev;
+	if (dev->flags & IFF_LOOPBACK)
+		return htonl(0x7f000001u);
 	ip_get_config(&cfg);
 	return cfg.addr;
 }
@@ -127,7 +132,8 @@ static ip4_addr_t sock_dev_netmask(struct net_device *dev)
 {
 	struct ip_config cfg;
 
-	(void)dev;
+	if (dev->flags & IFF_LOOPBACK)
+		return htonl(0xff000000u);
 	ip_get_config(&cfg);
 	return cfg.netmask;
 }
@@ -137,6 +143,9 @@ static ip4_addr_t sock_dev_bcast(struct net_device *dev)
 	ip4_addr_t ip;
 	ip4_addr_t nm;
 
+	/* lo has no broadcast address (no IFF_BROADCAST). */
+	if (dev->flags & IFF_LOOPBACK)
+		return 0;
 	if (g_ip_broadcast_set)
 		return g_ip_broadcast;
 	ip = sock_dev_ip(dev);
@@ -295,7 +304,8 @@ static int sock_siocgif_one(uint64_t request, void *arg)
 		break;
 	case IR0_SIOCGIFHWADDR:
 		memset(&ifr.ifr_ifru.addr, 0, sizeof(ifr.ifr_ifru.addr));
-		ifr.ifr_ifru.addr.sa_family = IR0_ARPHRD_ETHER;
+		/* <linux/if_arp.h> ARPHRD_LOOPBACK: lo, with an all-zero address. */
+		ifr.ifr_ifru.addr.sa_family = dev->flags & IFF_LOOPBACK ? 772 : IR0_ARPHRD_ETHER;
 		memcpy(ifr.ifr_ifru.addr.sa_data, dev->dev_addr, 6);
 		break;
 	case IR0_SIOCGIFINDEX:

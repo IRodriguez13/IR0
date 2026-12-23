@@ -125,6 +125,7 @@ struct socket
 extern const struct net_proto_family unix_family_ops;
 extern const struct net_proto_family inet_family_ops;
 extern const struct net_proto_family hci_family_ops;
+extern const struct net_proto_family netlink_family_ops;
 
 /*
  * Wait until @ready, @deadline (of sock_deadline()) or a signal: 0, -EAGAIN,

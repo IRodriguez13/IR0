@@ -22,6 +22,7 @@
 #include <ir0/errno.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
+#include <ir0/rtnetlink.h>
 #include <ir0/sock_proc.h>
 
 void net_stack_poll(void)
@@ -241,4 +242,32 @@ int sock_raw_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
 	(void)cb;
 	(void)ctx;
 	return 0;
+}
+
+/* No network core: no lo, no interfaces for rtnetlink to describe. */
+int net_dev_init(void)
+{
+	return 0;
+}
+
+int rtnl_link_at(unsigned int index, struct rtnl_link_info *out)
+{
+	(void)index;
+	(void)out;
+	return -1;
+}
+
+int rtnl_addr_at(unsigned int index, struct rtnl_addr_info *out)
+{
+	(void)index;
+	(void)out;
+	return -1;
+}
+
+int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
+{
+	(void)sink;
+	(void)msg;
+	(void)len;
+	return -ENOSYS;
 }

@@ -1251,3 +1251,130 @@ int sock_unix_gc_cycles(void)
 	EXPECT(S1(SYS_close, p[0]), 0);
 	return CONF_PASS;
 }
+
+/* rtnetlink, as getifaddrs(3) talks to it: a dump request, then datagrams to NLMSG_DONE. */
+#define NL_ROUTE	0
+#define NL_DONE		3
+#define NL_ERROR	2
+#define NL_F_REQ_DUMP	0x301
+#define RTM_NEWLINK_	16
+#define RTM_GETLINK_	18
+#define RTM_NEWADDR_	20
+#define RTM_GETADDR_	22
+#define IFLA_IFNAME_	3
+#define IFA_LOCAL_	2
+
+struct nl_req
+{
+	uint32_t len;
+	uint16_t type;
+	uint16_t flags;
+	uint32_t seq;
+	uint32_t pid;
+	uint8_t family;
+	uint8_t pad[3];
+};
+
+/*
+ * Run one dump of @type; for each answer of @want, call @see on its
+ * payload. Returns how many it saw, or -1 when the dump did not end well.
+ */
+static long nl_dump(long fd, uint16_t type, uint16_t want, uint32_t seq,
+		    void (*see)(const uint8_t *p, uint32_t len, long *state), long *state)
+{
+	static uint8_t buf[8192];
+	struct nl_req req = { sizeof(req), type, NL_F_REQ_DUMP, seq, 0, 0, { 0 } };
+	long seen = 0;
+
+	if (S6(SYS_sendto, fd, &req, sizeof(req), 0, 0, 0) != (long)sizeof(req))
+		return -1;
+	for (;;)
+	{
+		long n = S6(SYS_recvfrom, fd, buf, sizeof(buf), 0, 0, 0);
+		long off = 0;
+
+		if (n <= 0)
+			return -1;
+		while (off + 16 <= n)
+		{
+			uint32_t len = *(uint32_t *)(buf + off);
+			uint16_t t = *(uint16_t *)(buf + off + 4);
+
+			if (len < 16 || off + len > (uint32_t)n || *(uint32_t *)(buf + off + 8) != seq)
+				return -1;
+			if (t == NL_DONE)
+				return seen;
+			if (t == NL_ERROR)
+				return -1;
+			if (t == want)
+			{
+				see(buf + off + 16, len - 16, state);
+				seen++;
+			}
+			off += (len + 3) & ~3u;
+		}
+	}
+}
+
+/* An attribute @type of the payload after @hdr bytes of fixed header. */
+static const uint8_t *nl_attr(const uint8_t *p, uint32_t len, uint32_t hdr, uint16_t type)
+{
+	uint32_t off = hdr;
+
+	while (off + 4 <= len)
+	{
+		uint16_t alen = *(const uint16_t *)(p + off);
+
+		if (alen < 4 || off + alen > len)
+			return 0;
+		if (*(const uint16_t *)(p + off + 2) == type)
+			return p + off + 4;
+		off += (alen + 3u) & ~3u;
+	}
+	return 0;
+}
+
+/* lo: ifindex 1, LOOPBACK and UP. */
+static void see_link(const uint8_t *p, uint32_t len, long *state)
+{
+	const char *name = (const char *)nl_attr(p, len, 16, IFLA_IFNAME_);
+	int32_t index = *(const int32_t *)(p + 4);
+	uint32_t flags = *(const uint32_t *)(p + 8);
+
+	if (name && rt_streq(name, "lo") && index == 1 && (flags & 0x9) == 0x9)
+		*state |= 1;
+}
+
+/* 127.0.0.1/8 on ifindex 1. */
+static void see_addr(const uint8_t *p, uint32_t len, long *state)
+{
+	const uint8_t *local = nl_attr(p, len, 8, IFA_LOCAL_);
+
+	if (p[0] == AF_INET && p[1] == 8 && *(const uint32_t *)(p + 4) == 1 && local &&
+	    local[0] == 127 && local[1] == 0 && local[2] == 0 && local[3] == 1)
+		*state |= 2;
+}
+
+/*
+ * NETLINK_ROUTE answers the two dumps getifaddrs(3) makes: lo is the first
+ * interface, up, with 127.0.0.1/8; an unknown request gets NLMSG_ERROR.
+ */
+int sock_rtnetlink_dumps(void)
+{
+	struct nl_req bad = { sizeof(bad), 999, 0x5, 9, 0, 0, { 0 } };
+	uint8_t buf[64];
+	long state = 0;
+	long fd;
+
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	CHECK(nl_dump(fd, RTM_GETLINK_, RTM_NEWLINK_, 1, see_link, &state) >= 1);
+	CHECK(nl_dump(fd, RTM_GETADDR_, RTM_NEWADDR_, 2, see_addr, &state) >= 1);
+	EXPECT(state, 3);
+	EXPECT(S6(SYS_sendto, fd, &bad, sizeof(bad), 0, 0, 0), (long)sizeof(bad));
+	EXPECT(S6(SYS_recvfrom, fd, buf, sizeof(buf), 0, 0, 0), 36);
+	EXPECT(*(uint16_t *)(buf + 4), NL_ERROR);
+	EXPECT(*(int32_t *)(buf + 16), -EOPNOTSUPP);
+	EXPECT_ERR(S3(SYS_socket, AF_NETLINK, SOCK_RAW, 99), EPROTONOSUPPORT);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
