@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — completions over a wait queue (Linux kernel/sched/completion.c).
+ */
+
+#include <ir0/clock_wait.h>
+#include <ir0/completion.h>
+#include <ir0/process.h>
+#include <ir0/sched.h>
+#include <ir0/spinlock.h>
+#include <ir0/timekeeping.h>
+
+#define COMPLETION_ALL (~0U)
+
+void init_completion(struct completion *x)
+{
+	x->done = 0;
+	init_waitqueue_head(&x->wait);
+}
+
+void reinit_completion(struct completion *x)
+{
+	x->done = 0;
+}
+
+static void completion_signal(struct completion *x, int all)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&x->wait.lock);
+
+	if (all)
+		x->done = COMPLETION_ALL;
+	else if (x->done != COMPLETION_ALL)
+		x->done++;
+	ir0_spin_unlock_irqrestore(&x->wait.lock, flags);
+	wake_up(&x->wait);
+}
+
+void complete(struct completion *x)
+{
+	completion_signal(x, 0);
+}
+
+void complete_all(struct completion *x)
+{
+	completion_signal(x, 1);
+}
+
+/* Take one signal, if there is one. */
+static int completion_take(struct completion *x)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&x->wait.lock);
+	int taken = x->done != 0;
+
+	if (taken && x->done != COMPLETION_ALL)
+		x->done--;
+	ir0_spin_unlock_irqrestore(&x->wait.lock, flags);
+	return taken;
+}
+
+/* @deadline 0: no limit. Returns 1 when completed, 0 at the deadline. */
+static int completion_wait(struct completion *x, uint64_t deadline)
+{
+	process_t *self = process_get_current();
+	struct wait_queue_entry entry;
+	int done = 0;
+
+	init_waitqueue_entry(&entry, self);
+	add_wait_queue(&x->wait, &entry);
+	for (;;)
+	{
+		/* BLOCKED before the test: a complete() in between is not lost. */
+		set_current_state(PROCESS_BLOCKED);
+		done = completion_take(x);
+		if (done || (deadline && ktime_get_ns() >= deadline))
+			break;
+		if (deadline)
+			ir0_clock_wait_arm(self, deadline);
+		schedule();
+		if (deadline)
+			ir0_clock_wait_disarm(self);
+	}
+	__set_current_state(PROCESS_RUNNING);
+	remove_wait_queue(&x->wait, &entry);
+	process_restore_user_task_segments(self);
+	return done;
+}
+
+void wait_for_completion(struct completion *x)
+{
+	(void)completion_wait(x, 0);
+}
+
+int wait_for_completion_timeout(struct completion *x, uint64_t timeout_ns)
+{
+	if (timeout_ns == 0)
+		return completion_take(x);
+	return completion_wait(x, ktime_get_ns() + timeout_ns);
+}

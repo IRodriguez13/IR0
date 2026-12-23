@@ -553,6 +553,7 @@ KERNEL_OBJS = \
     sched/idle.o \
     sched/loadavg.o \
     sched/wait.o \
+    sched/completion.o \
     sched/switch/context_switch.o \
     $(CONSOLE_BACKEND_OBJ)
 
@@ -633,6 +634,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_lock_order.o \
 	tests/ktest/test_smp.o \
 	tests/ktest/test_msi.o \
+	tests/ktest/test_completion.o \
 	ktm/ktm_invariant.o \
 	ktm/ktm_sched_gate.o
 

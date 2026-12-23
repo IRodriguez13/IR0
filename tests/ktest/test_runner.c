@@ -152,6 +152,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_brk_linux_fail_returns_current,
 	  "brk_linux_fail_returns_current", 1 },
 	{ ktest_tty_canon_read_immediate, "tty_canon_read_immediate", 1 },
+	{ ktest_completion, "completion", 1 },
 	{ ktest_tty_raw_icrnl_maps_cr, "tty_raw_icrnl_maps_cr", 1 },
 	{ ktest_tty_eof_is_input, "tty_eof_is_input", 1 },
 	{ ktest_oom_reclaim_before_kill, "oom_reclaim_before_kill", 1 },

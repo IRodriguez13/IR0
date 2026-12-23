@@ -24,6 +24,7 @@ void ktest_heap_block_check(void);
 void ktest_kmalloc_large(void);
 void ktest_smp_call_function(void);
 void ktest_msi_irq_contract(void);
+void ktest_completion(void);
 void ktest_uname_build_mode(void);
 void ktest_pmm_skips_reserved_ranges(void);
 void ktest_path(void);
