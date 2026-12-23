@@ -7,12 +7,18 @@ pub mod mmio;
 pub mod pci;
 pub mod queue;
 
+use core::ffi::CStr;
+
+use crate::bindings;
+use crate::device::Device;
 use crate::errno::{Result, EIO, ENODEV};
 
 pub use channel::{Channel, Wait};
 pub use queue::{Buf, Queue};
 
 pub const F_VERSION_1: u64 = 1 << 32;
+/// PCI configuration: the subsystem vendor id.
+const REG_SUBSYSTEM_VENDOR: u8 = 0x2c;
 
 const STATUS_ACKNOWLEDGE: u8 = 1;
 const STATUS_DRIVER: u8 = 2;
@@ -44,6 +50,41 @@ macro_rules! each {
 impl Transport {
     pub fn device_id(&self) -> u32 {
         each!(self, t => t.device_id())
+    }
+
+    /// The vendor id of the virtio device: the PCI subsystem vendor, or
+    /// the MMIO VendorID register.
+    pub fn vendor_id(&self) -> u32 {
+        match self {
+            Transport::Pci(t) => t.function.read16(REG_SUBSYSTEM_VENDOR) as u32,
+            Transport::Mmio(t) => t.vendor_id(),
+        }
+    }
+
+    /// Add its virtioN device to /sys, below the PCI function that carries
+    /// it (none for MMIO), driven by the transport's driver as Linux names it.
+    pub fn add_device(&mut self) -> Option<Device> {
+        let (parent, transport): (Option<Device>, &CStr) = match self {
+            Transport::Pci(t) => (t.function.sysfs_device(), c"virtio-pci"),
+            Transport::Mmio(_) => (None, c"virtio-mmio"),
+        };
+        // SAFETY: the parent is NULL or a registered device and the name a C
+        // string; the C core returns NULL or a device it never frees.
+        let dev = unsafe {
+            Device::from_raw(bindings::virtio_device_register(
+                parent.map_or(core::ptr::null_mut(), |p| p.as_raw()),
+                self.device_id(),
+                self.vendor_id(),
+                transport.as_ptr(),
+            ))
+        };
+        each!(self, t => t.sysfs = dev);
+        dev
+    }
+
+    /// Its virtioN device in /sys, once add_device() made it.
+    pub fn sysfs_device(&self) -> Option<Device> {
+        each!(self, t => t.sysfs)
     }
 
     /// The IRQ the device raises; the driver requests a handler on it.

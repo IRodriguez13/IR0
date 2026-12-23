@@ -66,6 +66,11 @@ struct ir0_boot_snapshot
 	 * (Linux: boot_params.acpi_rsdp_addr); 0 when the platform has none.
 	 */
 	uint64_t acpi_rsdp;
+	/*
+	 * Physical address of the SMBIOS entry point ("_SM3_" or "_SM_"),
+	 * found in the firmware's area or handed over; 0 when there is none.
+	 */
+	uint64_t smbios;
 	/* Flattened devicetree handed over by the firmware; size 0 if none. */
 	struct ir0_phys_range dtb;
 	enum ir0_boot_memory_map memory_map;

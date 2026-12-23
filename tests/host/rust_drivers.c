@@ -667,6 +667,32 @@ static void xhc_new(uint32_t context)
 	set_reg(OP + 0x410, 1);
 }
 
+/* The device model: the host keeps no /sys; nothing has a device. */
+struct device *pci_get_device(uint8_t bus, uint8_t slot, uint8_t func)
+{
+	(void)bus;
+	(void)slot;
+	(void)func;
+	return NULL;
+}
+
+struct device *virtio_device_register(struct device *parent, uint32_t device_id,
+				      uint32_t vendor_id, const char *transport)
+{
+	(void)parent;
+	(void)device_id;
+	(void)vendor_id;
+	(void)transport;
+	return NULL;
+}
+
+int device_bind_driver(struct device *dev, const char *driver)
+{
+	(void)dev;
+	(void)driver;
+	return 0;
+}
+
 uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off)
 {
 	if (bus != 0 || slot != 3 || func != 0)

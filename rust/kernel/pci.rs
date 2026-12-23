@@ -43,6 +43,12 @@ pub struct Function {
 }
 
 impl Function {
+    /// Its device in /sys, made by the PCI scan at boot.
+    pub fn sysfs_device(&self) -> Option<crate::device::Device> {
+        // SAFETY: the PCI core returns NULL or a device it never frees.
+        unsafe { crate::device::Device::from_raw(bindings::pci_get_device(self.bus, self.slot, self.func)) }
+    }
+
     pub fn read32(&self, offset: u8) -> u32 {
         // SAFETY: the facade accepts any bus/slot/func/offset.
         unsafe { bindings::pci_config_read(self.bus, self.slot, self.func, offset) }

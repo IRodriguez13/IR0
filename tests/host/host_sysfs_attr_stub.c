@@ -122,3 +122,9 @@ SYSFS_EMPTY_READ(sys_firmware_ir0_boot_detail_read_reg)
 SYSFS_EMPTY_READ(sys_console_mode_read_reg)
 
 
+
+/* No firmware tables on the host. */
+int dmi_init(void)
+{
+	return 0;
+}

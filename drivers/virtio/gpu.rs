@@ -210,6 +210,7 @@ pub fn probe(transport: Transport) -> Result {
         }
     };
     let count = (transport.config_read32(CONFIG_NUM_SCANOUTS) as usize).min(MAX_SCANOUTS);
+    CARD.set_parent(transport.sysfs_device());
     *GPU.messages.lock() = Some(messages);
     GPU.channel.start(transport, &[QUEUE_SIZE, CURSOR_QUEUE_SIZE], c"virtio-gpu")?;
     read_display_info(count)?;

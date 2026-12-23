@@ -9,6 +9,7 @@
 #include <ir0/io.h>
 #include <ir0/clock.h>
 #include <ir0/completion.h>
+#include <ir0/device.h>
 #include <ir0/drm/drm_drv.h>
 #include <ir0/drm/drm_gem.h>
 #include <ir0/driver.h>
@@ -21,4 +22,5 @@
 #include <ir0/pci.h>
 #include <ir0/rust_helpers.h>
 #include <ir0/serial_io.h>
+#include <ir0/virtio.h>
 #include <ir0/virtio_9p.h>

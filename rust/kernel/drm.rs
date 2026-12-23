@@ -73,6 +73,12 @@ impl Device {
         })
     }
 
+    /// The device it drives, its parent in /sys (before register()).
+    pub fn set_parent(&'static self, parent: Option<crate::device::Device>) {
+        // SAFETY: registration has not happened; nothing reads the field yet.
+        unsafe { (*self.0.get()).dev = parent.map_or(core::ptr::null_mut(), |p| p.as_raw()) };
+    }
+
     /// Publish the device as /dev/dri/cardN.
     pub fn register(&'static self) -> Result {
         // SAFETY: the device lives for ever, as drm_dev_register() needs.

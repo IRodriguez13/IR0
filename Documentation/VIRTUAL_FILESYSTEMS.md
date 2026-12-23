@@ -240,7 +240,20 @@ Removing a directory removes every link that points into it.
 - `/sys/kernel/poweroff` — write `poweroff` to request synchronized poweroff
 - `/sys/kernel/halt` — write `halt` to synchronize and halt the machine
 - `/sys/devices/system/cpu/{online,possible,present}` and one `cpuN`
-  device per possible CPU (`online`), linked from `/sys/bus/cpu/devices`
+  device per possible CPU (`online`), linked from `/sys/bus/cpu/devices`;
+  each has `topology/` (package, core, sibling masks) and `cache/indexK/`
+  (level, type, size, geometry, `shared_cpu_list`)
+- `/sys/bus/pci/devices/<DDDD:BB:SS.F>` → `/sys/devices/pci0000:00/...`,
+  scanned once before the drivers start: `vendor`, `device`,
+  `subsystem_*`, `class`, `revision`, `irq`, `enable`, `resource` (BARs
+  sized with decoding off, Linux flags), `config` (256 bytes), uevent with
+  `PCI_ID` and `MODALIAS`, and `driver` once bound
+- `/sys/bus/virtio/devices/virtioN`, below the PCI function carrying it:
+  `device`, `vendor`, `modalias`; a DRM card sits below its virtio device
+- `/sys/firmware/dmi/tables/{smbios_entry_point,DMI}` (root only) and
+  `/sys/class/dmi/id/*`, from the SMBIOS anchor the firmware publishes;
+  a field is absent when the table does not carry it, as on Linux. arm64
+  booted from a device tree has no SMBIOS, also as on Linux
 - `/sys/console/mode`
 - `/sys/class/<class>/<name>`: links to the device directory, below its
   parent (`devices/platform/simple-framebuffer.0/graphics/fb0`) or in

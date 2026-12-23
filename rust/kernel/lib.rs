@@ -26,6 +26,7 @@ mod bindings {
 pub mod export;
 pub mod block;
 pub mod clock;
+pub mod device;
 pub mod dma;
 pub mod drm;
 pub mod driver;

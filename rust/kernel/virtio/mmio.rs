@@ -8,6 +8,7 @@ use crate::mmio::Regs;
 const MAGIC: usize = 0x000;
 const VERSION: usize = 0x004;
 const DEVICE_ID: usize = 0x008;
+const VENDOR_ID: usize = 0x00c;
 const DEVICE_FEATURES: usize = 0x010;
 const DEVICE_FEATURES_SEL: usize = 0x014;
 const DRIVER_FEATURES: usize = 0x020;
@@ -32,6 +33,7 @@ pub const MIN_SIZE: usize = CONFIG;
 pub struct MmioTransport {
     regs: Regs,
     irq: u32,
+    pub(crate) sysfs: Option<crate::device::Device>,
 }
 
 impl MmioTransport {
@@ -44,7 +46,11 @@ impl MmioTransport {
         {
             return Err(ENODEV);
         }
-        Ok(Self { regs, irq })
+        Ok(Self { regs, irq, sysfs: None })
+    }
+
+    pub fn vendor_id(&self) -> u32 {
+        self.regs.read32(VENDOR_ID)
     }
 
     pub fn device_id(&self) -> u32 {

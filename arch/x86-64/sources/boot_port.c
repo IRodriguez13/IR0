@@ -18,6 +18,7 @@
 #include <ir0/page.h>
 #include <ir0/pmm.h>
 #include <ir0/serial_io.h>
+#include <string.h>
 
 #include <config.h>
 #include <stddef.h>
@@ -36,6 +37,7 @@
 #define X86_EBDA_SEARCH_BYTES   1024U
 #define X86_BIOS_ROM_START      0x000E0000U
 #define X86_BIOS_ROM_END        0x00100000U
+#define X86_SMBIOS_START        0x000F0000U
 
 struct x86_multiboot_mmap_entry
 {
@@ -220,6 +222,28 @@ static uint64_t x86_acpi_rsdp_legacy_bios(void)
 	return x86_acpi_rsdp_scan_area(X86_BIOS_ROM_START, X86_BIOS_ROM_END);
 }
 
+/*
+ * SMBIOS on a legacy BIOS (Linux dmi_scan_machine()): an anchor on a
+ * 16-byte boundary in 0xF0000-0xFFFFF, the 64-bit "_SM3_" preferred to
+ * "_SM_". The tables it points at are read later, through ioremap().
+ */
+static uint64_t x86_smbios_legacy_bios(void)
+{
+	uint64_t address;
+	uint64_t legacy = 0;
+
+	for (address = X86_SMBIOS_START; address + 32 <= X86_BIOS_ROM_END; address += 16U)
+	{
+		const char *p = (const char *)(uintptr_t)address;
+
+		if (memcmp(p, "_SM3_", 5) == 0)
+			return address;
+		if (!legacy && memcmp(p, "_SM_", 4) == 0)
+			legacy = address;
+	}
+	return legacy;
+}
+
 /* boot_x64.asm passes the Multiboot 1 info pointer (EBX) as the argument. */
 void ir0_boot_port_params(uintptr_t firmware_handle,
 			  struct ir0_boot_params *params)
@@ -320,6 +344,7 @@ int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
 				      mm_kernel_heap_size()) != 0)
 		return -EINVAL;
 	snapshot->acpi_rsdp = x86_acpi_rsdp_legacy_bios();
+	snapshot->smbios = x86_smbios_legacy_bios();
 	snapshot->valid = snapshot->usable_count != 0;
 	return snapshot->valid ? 0 : -ENODEV;
 }

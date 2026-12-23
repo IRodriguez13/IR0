@@ -47,6 +47,8 @@ const NO_VECTOR: u16 = 0xffff;
 const VECTOR: u16 = 0;
 
 pub struct PciTransport {
+    pub(crate) function: Function,
+    pub(crate) sysfs: Option<crate::device::Device>,
     device_id: u32,
     common: Regs,
     notify: Regs,
@@ -106,6 +108,8 @@ impl PciTransport {
         let msi = Msi::alloc()?;
         function.enable();
         Ok(Self {
+            function,
+            sysfs: None,
             device_id,
             common,
             notify,

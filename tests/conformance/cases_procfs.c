@@ -611,6 +611,132 @@ int sysfs_cpu_lists(void)
 	return CONF_PASS;
 }
 
+/* "0x1af4\n" -> 0x1af4; -1 when it is not hex. */
+static long parse_hex(const char *p)
+{
+	long v = 0;
+
+	if (p[0] != '0' || p[1] != 'x')
+		return -1;
+	for (p += 2; *p && *p != '\n'; p++)
+	{
+		int d = is_digit(*p) ? *p - '0' : (*p >= 'a' && *p <= 'f') ? *p - 'a' + 10 : -1;
+
+		if (d < 0)
+			return -1;
+		v = v * 16 + d;
+	}
+	return v;
+}
+
+/* x86 PCs always carry a PCI host bridge and SMBIOS tables. */
+static int machine_is_pc(void)
+{
+	struct utsname u;
+
+	return S1(SYS_uname, &u) == 0 && rt_streq(u.machine, "x86_64");
+}
+
+/* @dev/@attr parsed as hex, or -1. */
+static long pci_attr_hex(const char *dev, const char *attr)
+{
+	char path[128];
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/sys/bus/pci/devices/");
+	rt_cat(path, sizeof(path), dev);
+	rt_cat(path, sizeof(path), "/");
+	rt_cat(path, sizeof(path), attr);
+	return slurp(path) > 0 ? parse_hex(g_buf) : -1;
+}
+
+/*
+ * Every PCI function has its device in /sys/bus/pci/devices, whose
+ * vendor, device and class agree with the first bytes of its config file,
+ * as lspci and libpci read them.
+ */
+int sysfs_pci_devices(void)
+{
+	char names[16][16];
+	char buf[1024];
+	char path[128];
+	long count = 0;
+	long fd, n, i;
+
+	ensure_mount("/sys", "/sys/kernel", "sysfs");
+	fd = S4(SYS_openat, AT_FDCWD, "/sys/bus/pci/devices", O_RDONLY | O_DIRECTORY, 0);
+	if (fd < 0 && !machine_is_pc())
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	while ((n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
+	{
+		long off;
+
+		for (off = 0; off < n; off += *(unsigned short *)(buf + off + 16))
+		{
+			const char *name = buf + off + 19;
+
+			if (name[0] != '.' && count < 16)
+			{
+				names[count][0] = '\0';
+				rt_cat(names[count], sizeof(names[count]), name);
+				count++;
+			}
+		}
+	}
+	(void)S1(SYS_close, fd);
+	rt_diag("pci_functions=", count);
+	CHECK(count > 0);
+	for (i = 0; i < count; i++)
+	{
+		const unsigned char *c = (const unsigned char *)g_buf;
+		long vendor = pci_attr_hex(names[i], "vendor");
+		long device = pci_attr_hex(names[i], "device");
+		long class = pci_attr_hex(names[i], "class");
+
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/bus/pci/devices/");
+		rt_cat(path, sizeof(path), names[i]);
+		rt_cat(path, sizeof(path), "/config");
+		EXPECT(slurp(path), 256);
+		EXPECT(c[0] | c[1] << 8, vendor);
+		EXPECT(c[2] | c[3] << 8, device);
+		EXPECT(c[9] | c[10] << 8 | c[11] << 16, class);
+		CHECK(vendor != 0xffff);
+	}
+	return CONF_PASS;
+}
+
+/*
+ * SMBIOS reaches userspace as Linux hands it to dmidecode: the entry
+ * point and the table in /sys/firmware/dmi/tables, the table as long as
+ * the entry point says, and the identity strings in /sys/class/dmi/id.
+ */
+int sysfs_dmi_tables(void)
+{
+	const unsigned char *e = (const unsigned char *)g_buf;
+	long len, n;
+
+	ensure_mount("/sys", "/sys/kernel", "sysfs");
+	n = slurp("/sys/firmware/dmi/tables/smbios_entry_point");
+	if (n < 0 && !machine_is_pc())
+		return CONF_TCONF;
+	CHECK(n >= 24);
+	if (rt_memeq(g_buf, "_SM3_", 5))
+		len = e[12] | e[13] << 8 | e[14] << 16 | (long)e[15] << 24;
+	else
+	{
+		CHECK(rt_memeq(g_buf, "_SM_", 4) && n >= 31);
+		len = e[22] | e[23] << 8;
+	}
+	n = slurp("/sys/firmware/dmi/tables/DMI");
+	rt_diag("dmi_len=", n);
+	/* SMBIOS 3 gives the maximum size; the table may end before it. */
+	CHECK(n > 0 && n <= len);
+	CHECK(slurp("/sys/class/dmi/id/sys_vendor") > 1);
+	return CONF_PASS;
+}
+
 /*
  * /proc/<pid>/stat has the 52 fields of Linux; nice (19) follows
  * setpriority(2), priority (18) is 20 + nice and num_threads (20) counts
