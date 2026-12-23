@@ -52,3 +52,5 @@ smp_crash_with_threads_parent_exits TCONF 1cpu  # needs two CPUs
 smp_out_of_memory TCONF 1cpu  # needs two CPUs
 smp_sockets_come_and_go TCONF 1cpu  # needs two CPUs
 ptrace_wait_smp_stress FAIL  # hosted acks a TLB shootdown before a running guest drops the page
+sysfs_pci_devices TCONF  # hosted has no PCI bus
+sysfs_dmi_tables TCONF  # hosted has no firmware tables

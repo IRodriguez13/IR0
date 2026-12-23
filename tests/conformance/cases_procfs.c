@@ -629,12 +629,13 @@ static long parse_hex(const char *p)
 	return v;
 }
 
-/* x86 PCs always carry a PCI host bridge and SMBIOS tables. */
-static int machine_is_pc(void)
+/*
+ * Firmware that publishes ACPI (a PC, a UEFI server) also describes a PCI
+ * root and SMBIOS tables; a device-tree board or a hosted kernel need not.
+ */
+static int platform_has_acpi(void)
 {
-	struct utsname u;
-
-	return S1(SYS_uname, &u) == 0 && rt_streq(u.machine, "x86_64");
+	return slurp("/sys/firmware/ir0/acpi_rsdp") > 0 && !rt_memeq(g_buf, "unavailable", 11);
 }
 
 /* @dev/@attr parsed as hex, or -1. */
@@ -665,7 +666,7 @@ int sysfs_pci_devices(void)
 
 	ensure_mount("/sys", "/sys/kernel", "sysfs");
 	fd = S4(SYS_openat, AT_FDCWD, "/sys/bus/pci/devices", O_RDONLY | O_DIRECTORY, 0);
-	if (fd < 0 && !machine_is_pc())
+	if (fd < 0 && !platform_has_acpi())
 		return CONF_TCONF;
 	CHECK(fd >= 0);
 	while ((n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
@@ -719,7 +720,7 @@ int sysfs_dmi_tables(void)
 
 	ensure_mount("/sys", "/sys/kernel", "sysfs");
 	n = slurp("/sys/firmware/dmi/tables/smbios_entry_point");
-	if (n < 0 && !machine_is_pc())
+	if (n < 0 && !platform_has_acpi())
 		return CONF_TCONF;
 	CHECK(n >= 24);
 	if (rt_memeq(g_buf, "_SM3_", 5))
