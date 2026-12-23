@@ -820,6 +820,7 @@ DISK_OBJS = \
     rust/helpers/panic.o \
     rust/helpers/klog.o \
     rust/helpers/page.o \
+    rust/helpers/spinlock.o \
     build/rust/$(ARCH)/libir0_kernel.a
 
 # The bindings hold the layout of C types: a header that changes rebuilds them.

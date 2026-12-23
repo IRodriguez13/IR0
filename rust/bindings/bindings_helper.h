@@ -8,9 +8,12 @@
 #include <ir0/buffer.h>
 #include <ir0/io.h>
 #include <ir0/clock.h>
+#include <ir0/completion.h>
 #include <ir0/driver.h>
 #include <ir0/idle.h>
+#include <ir0/irq.h>
 #include <ir0/kmem.h>
+#include <ir0/msi.h>
 #include <ir0/mutex.h>
 #include <ir0/partition.h>
 #include <ir0/pci.h>

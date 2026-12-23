@@ -28,6 +28,7 @@ pub mod clock;
 pub mod dma;
 pub mod driver;
 pub mod errno;
+pub mod irq;
 pub mod klog;
 pub mod mmio;
 pub mod pci;

@@ -368,7 +368,7 @@ impl Xhci<'_> {
 
 /// The first device behind the controller, which is left stopped.
 pub fn probe(function: &pci::Function) -> Result<Device> {
-    let bar = function.bar0_memory().ok_or(ENXIO)?;
+    let bar = function.bar(0).ok_or(ENXIO)?;
 
     function.enable();
     let regs = Regs::map(bar, REGS_SIZE)?;

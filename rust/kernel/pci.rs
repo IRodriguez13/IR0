@@ -2,11 +2,31 @@
 //! PCI functions through the public config-space facade.
 
 use crate::bindings;
+use crate::errno::{Result, ENODEV, ENXIO};
+use crate::irq::Msi;
+use crate::mmio::Regs;
 
 const REG_ID: u8 = 0x00;
 const REG_COMMAND: u8 = 0x04;
+const REG_STATUS: u8 = 0x06;
 const REG_CLASS: u8 = 0x08;
 const REG_BAR0: u8 = 0x10;
+const REG_CAP_PTR: u8 = 0x34;
+const STATUS_CAP_LIST: u16 = 1 << 4;
+/// Capabilities sit after the 64-byte header, each at least 4 bytes long.
+const CAP_MAX: usize = 48;
+const BAR_COUNT: u8 = 6;
+const CAP_MSIX: u8 = 0x11;
+const MSIX_CONTROL: u8 = 2;
+const MSIX_TABLE: u8 = 4;
+const MSIX_CONTROL_SIZE: u16 = 0x7ff;
+const MSIX_CONTROL_MASKALL: u16 = 1 << 14;
+const MSIX_CONTROL_ENABLE: u16 = 1 << 15;
+const MSIX_ENTRY_SIZE: usize = 16;
+const MSIX_ENTRY_ADDR: usize = 0;
+const MSIX_ENTRY_DATA: usize = 8;
+const MSIX_ENTRY_CTRL: usize = 12;
+const MSIX_ENTRY_MASKED: u32 = 1;
 
 const COMMAND_MEMORY: u32 = 1 << 1;
 const COMMAND_MASTER: u32 = 1 << 2;
@@ -23,45 +43,93 @@ pub struct Function {
 }
 
 impl Function {
-    fn read(&self, offset: u8) -> u32 {
+    pub fn read32(&self, offset: u8) -> u32 {
         // SAFETY: the facade accepts any bus/slot/func/offset.
         unsafe { bindings::pci_config_read(self.bus, self.slot, self.func, offset) }
     }
 
     pub fn vendor(&self) -> u16 {
-        self.read(REG_ID) as u16
+        self.read32(REG_ID) as u16
     }
 
     pub fn device(&self) -> u16 {
-        (self.read(REG_ID) >> 16) as u16
+        (self.read32(REG_ID) >> 16) as u16
     }
 
     /// Class, subclass and programming interface: 0xccsspp.
     pub fn class(&self) -> u32 {
-        self.read(REG_CLASS) >> 8
+        self.read32(REG_CLASS) >> 8
     }
 
-    pub fn bar0(&self) -> u32 {
-        self.read(REG_BAR0)
+    pub fn read8(&self, offset: u8) -> u8 {
+        (self.read32(offset) >> ((offset & 3) * 8)) as u8
     }
 
-    /// The address in BAR 0. None: an I/O port, or not assigned.
-    pub fn bar0_memory(&self) -> Option<u64> {
-        let low = self.bar0();
-        let mut addr = (low & !0xf) as u64;
+    pub fn read16(&self, offset: u8) -> u16 {
+        (self.read32(offset) >> ((offset & 2) * 8)) as u16
+    }
 
+    /// The other half of the dword is written back as it reads: not for a
+    /// register beside write-one-to-clear bits (the status register).
+    pub fn write16(&self, offset: u8, value: u16) {
+        let shift = (offset & 2) * 8;
+        let dword = self.read32(offset) & !(0xffff << shift) | (value as u32) << shift;
+        // SAFETY: the facade accepts any address; the function exists.
+        unsafe { bindings::pci_config_write(self.bus, self.slot, self.func, offset, dword) }
+    }
+
+    /// The capability list: (id, offset in config space) of each.
+    pub fn capabilities(&self) -> impl Iterator<Item = (u8, u8)> + '_ {
+        let mut next = if self.read16(REG_STATUS) & STATUS_CAP_LIST != 0 {
+            self.read8(REG_CAP_PTR) & !3
+        } else {
+            0
+        };
+        (0..CAP_MAX).map_while(move |_| {
+            let at = next;
+            if at < 0x40 {
+                return None;
+            }
+            next = self.read8(at + 1) & !3;
+            Some((self.read8(at), at))
+        })
+    }
+
+    /// The address in memory BAR `n`, of either width. None: an I/O port,
+    /// not assigned, or the upper half of a 64-bit BAR.
+    pub fn bar(&self, n: u8) -> Option<u64> {
+        if n >= BAR_COUNT {
+            return None;
+        }
+        let low = self.read32(REG_BAR0 + 4 * n);
         if low & BAR_IO != 0 {
             return None;
         }
-        if low & BAR_64BIT != 0 {
-            addr |= (self.read(REG_BAR0 + 4) as u64) << 32;
+        let mut addr = (low & !0xf) as u64;
+        if low & BAR_64BIT != 0 && n + 1 < BAR_COUNT {
+            addr |= (self.read32(REG_BAR0 + 4 * (n + 1)) as u64) << 32;
         }
         (addr != 0).then_some(addr)
     }
 
+    /// The function's MSI-X table. ENODEV: it has none.
+    pub fn msix(&self) -> Result<Msix> {
+        let (_, cap) = self.capabilities().find(|&(id, _)| id == CAP_MSIX).ok_or(ENODEV)?;
+        let entries = (self.read16(cap + MSIX_CONTROL) & MSIX_CONTROL_SIZE) + 1;
+        let table = self.read32(cap + MSIX_TABLE);
+        let base = self.bar((table & 7) as u8).ok_or(ENXIO)?;
+        let table = Regs::map(base + (table & !7) as u64, entries as usize * MSIX_ENTRY_SIZE)?;
+        Ok(Msix {
+            function: *self,
+            cap,
+            table,
+            entries,
+        })
+    }
+
     /// Let the function answer at its memory BARs and use DMA.
     pub fn enable(&self) {
-        let command = self.read(REG_COMMAND) & 0xffff;
+        let command = self.read32(REG_COMMAND) & 0xffff;
         let command = command | COMMAND_MEMORY | COMMAND_MASTER;
 
         // SAFETY: the facade accepts any address; the function exists. The
@@ -69,6 +137,47 @@ impl Function {
         unsafe {
             bindings::pci_config_write(self.bus, self.slot, self.func, REG_COMMAND, command)
         }
+    }
+}
+
+/// A function's MSI-X table: each entry sends one message.
+pub struct Msix {
+    function: Function,
+    cap: u8,
+    table: Regs,
+    entries: u16,
+}
+
+impl Msix {
+    pub fn entries(&self) -> u16 {
+        self.entries
+    }
+
+    /// Entry `entry` raises `msi`, and is unmasked.
+    pub fn route(&self, entry: u16, msi: &Msi) -> Result {
+        if entry >= self.entries {
+            return Err(ENXIO);
+        }
+        let at = entry as usize * MSIX_ENTRY_SIZE;
+        let (address, data) = msi.message();
+        self.table.write32(at + MSIX_ENTRY_CTRL, MSIX_ENTRY_MASKED);
+        self.table.write64(at + MSIX_ENTRY_ADDR, address);
+        self.table.write32(at + MSIX_ENTRY_DATA, data);
+        self.table.write32(at + MSIX_ENTRY_CTRL, 0);
+        Ok(())
+    }
+
+    /// Send messages instead of the INTx line.
+    pub fn enable(&self) {
+        let control = self.function.read16(self.cap + MSIX_CONTROL);
+        let control = control & !MSIX_CONTROL_MASKALL | MSIX_CONTROL_ENABLE;
+        self.function.write16(self.cap + MSIX_CONTROL, control);
+    }
+
+    /// Send nothing: before the IRQs of the entries are freed.
+    pub fn disable(&self) {
+        let control = self.function.read16(self.cap + MSIX_CONTROL);
+        self.function.write16(self.cap + MSIX_CONTROL, control & !MSIX_CONTROL_ENABLE);
     }
 }
 
@@ -80,5 +189,5 @@ pub fn functions() -> impl Iterator<Item = Function> {
             slot: (n >> 3) as u8 & 0x1f,
             func: n as u8 & 0x7,
         })
-        .filter(|f| !matches!(f.read(REG_ID), 0 | u32::MAX))
+        .filter(|f| !matches!(f.read32(REG_ID), 0 | u32::MAX))
 }

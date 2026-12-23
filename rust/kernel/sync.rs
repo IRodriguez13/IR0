@@ -88,3 +88,115 @@ impl<T> Drop for Guard<'_, T> {
         unsafe { bindings::mutex_unlock(self.lock.raw.get()) }
     }
 }
+
+const fn raw_spinlock(level: bindings::ir0_lock_level) -> bindings::ir0_spinlock {
+    bindings::ir0_spinlock {
+        level,
+        next: bindings::atomic_t { counter: 0 },
+        owner: bindings::atomic_t { counter: 0 },
+    }
+}
+
+/// `<ir0/spinlock.h>` around the data, taken with interrupts masked: task
+/// and interrupt context share it. Never sleep while holding it.
+pub struct SpinLock<T> {
+    raw: UnsafeCell<bindings::ir0_spinlock>,
+    data: UnsafeCell<T>,
+}
+
+// SAFETY: the C lock lets one CPU at a time reach data.
+unsafe impl<T: Send> Sync for SpinLock<T> {}
+
+/// The lock is held, and this CPU's interrupts masked, while this lives.
+pub struct SpinGuard<'a, T> {
+    lock: &'a SpinLock<T>,
+    flags: core::ffi::c_ulong,
+    /// Unlocked on the CPU that locked: not Send.
+    cpu: PhantomData<*mut ()>,
+}
+
+impl<T> SpinLock<T> {
+    /// A device driver's lock: subsystem level (2b), so it may wake waiters
+    /// and allocate while held, and is never taken under them.
+    pub const fn new(data: T) -> Self {
+        Self {
+            raw: UnsafeCell::new(raw_spinlock(bindings::ir0_lock_level_IR0_LOCK_SUBSYS)),
+            data: UnsafeCell::new(data),
+        }
+    }
+
+    pub fn lock(&self) -> SpinGuard<'_, T> {
+        // SAFETY: raw is an initialized lock that does not move while borrowed.
+        let flags = unsafe { bindings::ir0_rust_spin_lock_irqsave(self.raw.get()) };
+        SpinGuard {
+            lock: self,
+            flags,
+            cpu: PhantomData,
+        }
+    }
+}
+
+impl<T> Deref for SpinGuard<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: the guard holds the lock; nobody else reaches data.
+        unsafe { &*self.lock.data.get() }
+    }
+}
+
+impl<T> DerefMut for SpinGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as in deref(), and the guard is borrowed mutably.
+        unsafe { &mut *self.lock.data.get() }
+    }
+}
+
+impl<T> Drop for SpinGuard<'_, T> {
+    fn drop(&mut self) {
+        // SAFETY: this CPU locked it with these flags, and drops it once.
+        unsafe { bindings::ir0_rust_spin_unlock_irqrestore(self.lock.raw.get(), self.flags) }
+    }
+}
+
+/// `<ir0/completion.h>`: one side waits, the other signals once, from task
+/// or interrupt context. It must not move once used: keep it in a static.
+pub struct Completion {
+    raw: UnsafeCell<bindings::completion>,
+}
+
+// SAFETY: the C completion has its own lock and is made for two sides.
+unsafe impl Sync for Completion {}
+
+impl Completion {
+    /// COMPLETION_INITIALIZER. A C field that changes stops this compiling.
+    pub const fn new() -> Self {
+        Self {
+            raw: UnsafeCell::new(bindings::completion {
+                done: 0,
+                wait: bindings::wait_queue_head {
+                    lock: raw_spinlock(bindings::ir0_lock_level_IR0_LOCK_WAITQUEUE),
+                    head: null_mut(),
+                },
+            }),
+        }
+    }
+
+    /// Let one wait through.
+    pub fn complete(&self) {
+        // SAFETY: raw is an initialized completion that does not move.
+        unsafe { bindings::complete(self.raw.get()) }
+    }
+
+    /// Forget signals given before; nobody may be waiting.
+    pub fn reinit(&self) {
+        // SAFETY: as in complete().
+        unsafe { bindings::reinit_completion(self.raw.get()) }
+    }
+
+    /// Sleep until complete(), at most `timeout_ns`. False: time ran out.
+    pub fn wait_timeout(&self, timeout_ns: u64) -> bool {
+        // SAFETY: as in complete(); task context, as the C call wants.
+        unsafe { bindings::wait_for_completion_timeout(self.raw.get(), timeout_ns) != 0 }
+    }
+}
