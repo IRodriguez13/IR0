@@ -25,6 +25,11 @@
 #define IR0_TIOCGPTN 0x80045430u
 /* Linux TIOCSPTLCK — lock/unlock pty (_IOW('T', 0x31, int)); no-op OK */
 #define IR0_TIOCSPTLCK 0x40045431u
+/* Linux TIOCPKT / TIOCGPKT — packet mode of a pty master */
+#define IR0_TIOCPKT 0x5420u
+#define IR0_TIOCGPKT 0x80045438u
+/* Linux TIOCGPTPEER — open the slave of this master (_IO('T', 0x41)) */
+#define IR0_TIOCGPTPEER 0x5441u
 /* Linux TIOCSCTTY — make this the controlling terminal */
 #define IR0_TIOCSCTTY 0x540Eu
 /* Linux TIOCGPGRP / TIOCSPGRP — foreground process group */

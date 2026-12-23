@@ -34,6 +34,10 @@
 #define PTY_SLAVE_MAJOR	136	/* UNIX98_PTY_SLAVE_MAJOR */
 /* Internal handles of /dev/pts/0..7. */
 #define PTS0_DEVICE_ID	48U
+/* Linux <asm-generic/termbits.h>: the status byte of a packet-mode read. */
+#define TIOCPKT_DATA		0x00
+#define TIOCPKT_FLUSHREAD	0x01
+#define TIOCPKT_FLUSHWRITE	0x02
 
 struct pty_pair
 {
@@ -42,6 +46,8 @@ struct pty_pair
 	int locked;		/* TIOCSPTLCK: the slave does not open yet */
 	int slaves;		/* open files of the slave */
 	int slave_closed;	/* it was open and no longer is */
+	int packet;		/* TIOCPKT: master reads start with a status */
+	uint8_t pkt_status;	/* TIOCPKT_FLUSH* not read yet */
 	size_t out_head;	/* grow without wrapping */
 	size_t out_tail;
 	char out[PTY_OUT_SIZE];	/* from the slave, for the master */
@@ -88,6 +94,8 @@ static void pty_flush_output(struct tty_struct *tty)
 	struct pty_pair *p = pty_of(tty);
 
 	p->out_tail = p->out_head;
+	if (p->packet)
+		p->pkt_status |= TIOCPKT_FLUSHWRITE;
 }
 
 static int pts_open(struct tty_struct *tty)
@@ -120,10 +128,23 @@ static void pts_close(struct tty_struct *tty)
 	poll_wake_check();
 }
 
+/* The slave dropped its input: a packet-mode master hears of it (Linux). */
+static void pty_input_flushed(struct tty_struct *tty)
+{
+	struct pty_pair *p = pty_of(tty);
+	unsigned long flags = ir0_spin_lock_irqsave(&tty->lock);
+
+	if (p->packet)
+		p->pkt_status |= TIOCPKT_FLUSHREAD;
+	ir0_spin_unlock_irqrestore(&tty->lock, flags);
+	poll_wake_check();
+}
+
 static const struct tty_operations pts_ops = {
 	.write = pty_write,
 	.write_room = pty_room,
 	.flush_output = pty_flush_output,
+	.input_flushed = pty_input_flushed,
 	.open = pts_open,
 	.close = pts_close,
 };
@@ -143,6 +164,8 @@ static int pty_claim(struct pty_pair *p)
 		p->master_open = 1;
 		p->locked = 1;
 		p->slave_closed = 0;
+		p->packet = 0;
+		p->pkt_status = 0;
 		p->out_tail = p->out_head;
 		tty->hung_up = 0;
 		tty->termios = std;
@@ -196,13 +219,26 @@ static void ptmx_release(struct file *f)
 	pty_unclaim(p);
 }
 
-/* 0 when there is nothing, -EIO when there never will be more. */
+/*
+ * 0 when there is nothing, -EIO when there never will be more. In packet
+ * mode (Linux n_tty_read()) a read is a status byte alone, or
+ * TIOCPKT_DATA and the data; @count is then at least 2.
+ */
 static int64_t pty_fetch(struct pty_pair *p, char *buf, size_t count)
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&p->tty.lock);
 	size_t n = 0;
 	int closed = p->slave_closed;
 
+	if (p->packet && p->pkt_status)
+	{
+		buf[0] = (char)p->pkt_status;
+		p->pkt_status = 0;
+		ir0_spin_unlock_irqrestore(&p->tty.lock, flags);
+		return 1;
+	}
+	if (p->packet && p->out_tail != p->out_head)
+		buf[n++] = TIOCPKT_DATA;
 	while (n < count && p->out_tail != p->out_head)
 		buf[n++] = p->out[p->out_tail++ & (PTY_OUT_SIZE - 1U)];
 	ir0_spin_unlock_irqrestore(&p->tty.lock, flags);
@@ -216,6 +252,8 @@ static int64_t ptmx_read(struct file *f, void *buf, size_t count)
 	size_t done = 0;
 	int64_t n;
 
+	if (p->packet && count < 2)
+		return count ? -EINVAL : 0;
 	while (done < count)
 	{
 		n = pty_fetch(p, kbuf, count - done < sizeof(kbuf)
@@ -227,6 +265,8 @@ static int64_t ptmx_read(struct file *f, void *buf, size_t count)
 					 (size_t)n) != 0)
 				return done ? (int64_t)done : -EFAULT;
 			done += (size_t)n;
+			if (p->packet)
+				break;
 			continue;
 		}
 		if (done)
@@ -278,7 +318,7 @@ static unsigned int ptmx_poll(struct file *f)
 	unsigned long flags = ir0_spin_lock_irqsave(&p->tty.lock);
 	unsigned int mask = 0;
 
-	if (p->out_head != p->out_tail)
+	if (p->out_head != p->out_tail || (p->packet && p->pkt_status))
 		mask |= POLL_READABLE;
 	if (n_tty_has_room(&p->tty))
 		mask |= POLL_WRITABLE;
@@ -306,6 +346,30 @@ static int64_t ptmx_set_lock(struct pty_pair *p, const void *arg)
 	return 0;
 }
 
+static int64_t ptmx_set_packet(struct pty_pair *p, const void *arg)
+{
+	unsigned long flags;
+	int on;
+
+	if (copy_from_user(&on, arg, sizeof(on)) != 0)
+		return -EFAULT;
+	flags = ir0_spin_lock_irqsave(&p->tty.lock);
+	if (on && !p->packet)
+		p->pkt_status = 0;
+	p->packet = on != 0;
+	ir0_spin_unlock_irqrestore(&p->tty.lock, flags);
+	return 0;
+}
+
+/* Linux ptm_open_peer(): the slave of @p, opened for the caller. */
+static int64_t ptmx_open_peer(struct pty_pair *p, int flags)
+{
+	char path[32];
+
+	snprintf(path, sizeof(path), "/dev/%s", pts_names[pty_index(p)]);
+	return file_open_fd(path, flags);
+}
+
 static int64_t ptmx_ioctl(struct file *f, uint32_t request, void *arg)
 {
 	struct pty_pair *p = f->private_data;
@@ -317,6 +381,12 @@ static int64_t ptmx_ioctl(struct file *f, uint32_t request, void *arg)
 		return ptmx_put(arg, pty_index(p));
 	case IR0_TIOCSPTLCK:
 		return ptmx_set_lock(p, arg);
+	case IR0_TIOCPKT:
+		return ptmx_set_packet(p, arg);
+	case IR0_TIOCGPKT:
+		return ptmx_put(arg, p->packet);
+	case IR0_TIOCGPTPEER:
+		return ptmx_open_peer(p, (int)(uintptr_t)arg);
 	case IR0_CONSOLE_FIONREAD:
 		return ptmx_put(arg, (int)(p->out_head - p->out_tail));
 	case IR0_CONSOLE_TCFLSH:

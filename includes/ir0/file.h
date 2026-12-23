@@ -202,3 +202,10 @@ unsigned int file_poll(struct file *f);
  * -ERESTARTSYS for a signal.
  */
 int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire);
+
+/*
+ * Open the kernel path @kpath into a new descriptor of the caller, as
+ * open(2) with the Linux @flags would (Linux dentry_open() and
+ * fd_install()). The fd, or -errno.
+ */
+int64_t file_open_fd(const char *kpath, int flags);

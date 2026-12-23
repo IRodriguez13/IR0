@@ -445,6 +445,22 @@ static int64_t sys_open_vfs_resolved(char *path_to_use, int ir0_flags,
   return ret;
 }
 
+int64_t file_open_fd(const char *kpath, int flags)
+{
+  char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  int ir0_flags;
+
+  if (!path)
+    return -ENOMEM;
+  if (!kpath || strlen(kpath) >= VFS_PATH_MAX)
+    return -ENAMETOOLONG;
+  strcpy(path, kpath);
+  ir0_flags = linux_open_flags_to_ir0(flags);
+  if (!ir0_open_flags_ok_for_vfs(ir0_flags))
+    return -EINVAL;
+  return sys_open_vfs_resolved(path, ir0_flags, 0);
+}
+
 /* Open file and return file descriptor */
 int64_t sys_open(const char *pathname, int flags, mode_t mode)
 {

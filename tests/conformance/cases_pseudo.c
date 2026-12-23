@@ -30,6 +30,12 @@
 
 #ifndef SEEK_DATA
 #define SEEK_DATA 3
+#define PTY_TIOCGPTN 0x80045430UL
+#define PTY_TIOCSPTLCK 0x40045431UL
+#define PTY_TIOCGPTPEER 0x5441UL
+#define PTY_TIOCGSID 0x5429UL
+#define PTY_TIOCPKT 0x5420UL
+#define PTY_TIOCGPKT 0x80045438UL
 #endif
 
 static const char hello[] = "hello world";
@@ -978,5 +984,68 @@ int fs_tmpfs_times(void)
 	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "tt", &st, 0), 0);
 	CHECK(st.st_mtim.tv_sec > SANE_DATE + 100);
 	EXPECT(S2(SYS_umount2, "tt", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * A session leader opens a pty the way a terminal emulator does
+ * (posix_openpt(3), unlockpt(3), then TIOCGPTPEER or ptsname(3) and open):
+ * the slave opens without O_NOCTTY and becomes the session's controlling
+ * terminal (Linux tty_open_proc_set_tty()). In packet mode (TIOCPKT) a
+ * master read starts with the TIOCPKT_DATA status byte.
+ */
+int pty_open_slave_as_ctty(void)
+{
+	char name[32] = "/dev/pts/";
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		int unlock = 0;
+		int n = -1;
+		int sid = 0;
+		long m;
+		long s;
+
+		if (S0(SYS_setsid) < 0)
+			rt_exit(2);
+		m = S4(SYS_openat, AT_FDCWD, "/dev/ptmx",
+		       O_RDWR | O_NOCTTY | O_CLOEXEC, 0);
+		if (m < 0)
+			rt_exit(3);
+		if (S3(SYS_ioctl, m, PTY_TIOCSPTLCK, &unlock) != 0 ||
+		    S3(SYS_ioctl, m, PTY_TIOCGPTN, &n) != 0 || n < 0)
+			rt_exit(4);
+		s = S3(SYS_ioctl, m, PTY_TIOCGPTPEER, O_RDWR | O_NOCTTY);
+		if (s < 0)
+			rt_exit(5);
+		(void)S1(SYS_close, s);
+		rt_catn(name, sizeof(name), n);
+		s = S4(SYS_openat, AT_FDCWD, name, O_RDWR, 0);
+		if (s < 0)
+			rt_exit(6);
+		if (S3(SYS_ioctl, s, PTY_TIOCGSID, &sid) != 0 ||
+		    sid != (int)S0(SYS_getpid))
+			rt_exit(7);
+		{
+			int on = 1;
+			int got = 0;
+			char buf[4] = { 1, 0, 0, 0 };
+
+			if (S3(SYS_ioctl, m, PTY_TIOCPKT, &on) != 0 ||
+			    S3(SYS_ioctl, m, PTY_TIOCGPKT, &got) != 0 || got != 1)
+				rt_exit(8);
+			if (S3(SYS_write, s, "x", 1) != 1)
+				rt_exit(9);
+			if (S3(SYS_read, m, buf, sizeof(buf)) != 2 ||
+			    buf[0] != 0 || buf[1] != 'x')
+				rt_exit(10);
+		}
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, 5000L), pid);
+	EXPECT(status, 0);
 	return CONF_PASS;
 }
