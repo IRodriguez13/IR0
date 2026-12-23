@@ -11,6 +11,7 @@
 
 #include "conf.h"
 #include <signal.h>
+#include <sys/mman.h>
 
 #define WAIT_MS 5000L
 #define SYSCALL_STOPS_MAX 40
@@ -65,6 +66,10 @@
 #define PT_STOPPED(s) (((s) & 0xff) == 0x7f)
 #define PT_STOPSIG(s) (((s) >> 8) & 0xff)
 #define PT_EVENT(s) (((s) >> 8) & 0xffff)
+#define STRESS_TRACEES 6
+#define STRESS_CALLS 1500
+#define STRESS_MS 30000L
+#define STRESS_CHURN 2
 
 /* struct ptrace_syscall_info. */
 struct pt_syscall_info
@@ -875,5 +880,160 @@ int ptrace_syscall_stops_woken(void)
 	EXPECT(conf_child_status(writer, &status, WAIT_MS), writer);
 	(void)S1(SYS_close, g_go[0]);
 	(void)S1(SYS_close, g_go[1]);
+	return CONF_PASS;
+}
+
+/*
+ * A tracer that waits for many tracees in syscall stops while its own
+ * threads fork, map, write and unmap memory in its address space: every
+ * status wait4(2) stores is the one the kernel meant, Linux's encoding for
+ * the tracee it names. The status lands on the waiting thread's stack,
+ * which each fork of another thread makes copy-on-write again, so the
+ * store races copy-on-write breaks and page-table changes on other CPUs.
+ */
+
+struct stress_report
+{
+	volatile int stop;
+	volatile int bad_status;
+	volatile int bad_pid;
+	volatile int reason;
+	volatile long stops;
+};
+
+static struct stress_report *g_stress;
+
+static void stress_tracee(void)
+{
+	int i;
+
+	for (i = 0; i < STRESS_CALLS; i++)
+		(void)S0(SYS_getppid);
+	rt_exit(10 + (int)(S0(SYS_getpid) % 100));
+}
+
+static int stress_churn(void *arg)
+{
+	volatile char *page;
+	long pid;
+	int n = 0;
+
+	(void)arg;
+	while (!g_stress->stop)
+	{
+		page = (volatile char *)S6(SYS_mmap, 0, 4 * RT_PAGE,
+					   PROT_READ | PROT_WRITE,
+					   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if ((long)page < 0)
+			continue;
+		page[0] = (char)n;
+		page[RT_PAGE * 3] = (char)n;
+		(void)S3(SYS_mprotect, (long)page, RT_PAGE, PROT_READ);
+		/* Every private page of the tracer, its stack too, is COW now. */
+		pid = rt_fork();
+		if (pid == 0)
+			rt_exit(0);
+		(void)S2(SYS_munmap, (long)page, 4 * RT_PAGE);
+		n++;
+	}
+	return 0;
+}
+
+static void stress_fail(int reason, long pid, int status)
+{
+	g_stress->reason = reason;
+	g_stress->bad_pid = (int)pid;
+	g_stress->bad_status = status;
+	g_stress->stop = 1;
+	S1(SYS_exit_group, 3);
+}
+
+static void stress_tracer(void)
+{
+	static char stacks[STRESS_CHURN][16384] __attribute__((aligned(16)));
+	long pids[STRESS_TRACEES];
+	int live = STRESS_TRACEES;
+	long end;
+	int i;
+
+	for (i = 0; i < STRESS_TRACEES; i++)
+	{
+		volatile int status = 0;
+
+		pids[i] = traced_child(stress_tracee);
+		if (pids[i] < 0 ||
+		    S4(SYS_wait4, pids[i], &status, PT_WALL, 0) != pids[i] ||
+		    status != ((SIGSTOP << 8) | 0x7f) ||
+		    pt(PT_SETOPTIONS, pids[i], 0, PT_O_TRACESYSGOOD) != 0 ||
+		    pt(PT_SYSCALL, pids[i], 0, 0) != 0)
+			stress_fail(1, pids[i], status);
+	}
+	for (i = 0; i < STRESS_CHURN; i++)
+	{
+		if (rt_clone_fn(0x00010f00UL, stacks[i] + sizeof(stacks[i]),
+				stress_churn, 0) < 0)
+			stress_fail(2, 0, 0);
+	}
+	end = rt_now_ms() + STRESS_MS;
+	while (live > 0)
+	{
+		volatile int status = 0;
+		long pid = S4(SYS_wait4, -1, &status, PT_WALL, 0);
+		int s = status;
+		int t;
+
+		if (rt_now_ms() > end)
+			stress_fail(3, pid, s);
+		if (pid < 0)
+			stress_fail(4, pid, s);
+		for (t = 0; t < STRESS_TRACEES && pids[t] != pid; t++)
+			;
+		if (t == STRESS_TRACEES)
+		{
+			/* A churn thread's child: it only exits 0. */
+			if (s != 0)
+				stress_fail(5, pid, s);
+			continue;
+		}
+		if (PT_STOPPED(s))
+		{
+			if (s != (((SIGTRAP | 0x80) << 8) | 0x7f))
+				stress_fail(6, pid, s);
+			g_stress->stops++;
+			if (pt(PT_SYSCALL, pid, 0, 0) != 0)
+				stress_fail(7, pid, s);
+			continue;
+		}
+		if (s != ((10 + (int)(pid % 100)) << 8))
+			stress_fail(8, pid, s);
+		live--;
+	}
+	g_stress->stop = 1;
+	S1(SYS_exit_group, 0);
+}
+
+int ptrace_wait_smp_stress(void)
+{
+	int status = 0;
+	long pid;
+
+	g_stress = (struct stress_report *)S6(SYS_mmap, 0, RT_PAGE,
+					      PROT_READ | PROT_WRITE,
+					      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK((long)g_stress > 0);
+	rt_fill(g_stress, 0, sizeof(*g_stress));
+	OK(pid, rt_fork());
+	if (pid == 0)
+		stress_tracer();
+	EXPECT(conf_child_status(pid, &status, STRESS_MS + WAIT_MS), pid);
+	if (status != 0)
+	{
+		EXPECT(g_stress->reason, 0);
+		EXPECT(g_stress->bad_pid, 0);
+		EXPECT(g_stress->bad_status, 0);
+	}
+	EXPECT(status, 0);
+	CHECK(g_stress->stops >= 2L * STRESS_CALLS * STRESS_TRACEES);
+	(void)S2(SYS_munmap, (long)g_stress, RT_PAGE);
 	return CONF_PASS;
 }
