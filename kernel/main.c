@@ -53,19 +53,26 @@ void kmain(uintptr_t firmware_handle)
 	ir0_driver_registry_init();
 	boot_serial_init();
 
-	/* Drivers, the clock that dates new files, the root filesystem. */
-	boot_drivers_init();
+	/* The clocksource and the tick, before interrupts. */
 	boot_clock_init();
-	random_init();
-	boot_rootfs_init();
 
 	/* Processes, IPC, scheduler, system calls. */
 	boot_process_init();
 	boot_sched_init();
 	boot_syscalls_init();
 
-	/* Interrupts on: the kernel core is up. */
+	/*
+	 * Interrupts on before the drivers, which wait on their devices'
+	 * interrupts from the first request (Linux start_kernel() order).
+	 */
 	boot_irq_init();
+
+	/* Drivers, the clock that dates new files, the root filesystem. */
+	boot_drivers_init();
+	boot_wallclock_init();
+	random_init();
+	boot_rootfs_init();
+	boot_core_ready();
 
 	/* Boot CPU identified; secondary CPUs to their idle loops (CONFIG_SMP). */
 	smp_init();

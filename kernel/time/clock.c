@@ -44,7 +44,7 @@ static atomic64_t jiffies_64;
 static const unsigned int tick_do_timer_cpu = 0;
 
 /* Wall clock from the RTC, if the platform has one (Linux rtc_hctosys). */
-static void clock_set_realtime_from_rtc(void)
+void clock_set_realtime_from_rtc(void)
 {
 	rtc_time_t rt;
 
@@ -62,7 +62,6 @@ static void clock_set_realtime_from_rtc(void)
 int clock_system_init(void)
 {
 	time_init();
-	clock_set_realtime_from_rtc();
 	clock_ready = 1;
 	klog_notice_fmt("CLOCK", "tick %u Hz, clocksource %s",
 			(unsigned)CONFIG_TICK_RATE_HZ, clocksource_name());

@@ -196,6 +196,7 @@ void boot_drivers_init(void)
 {
 	klog_set_boot_phase(KLOG_BOOT_DRIVERS);
 	init_all_drivers();
+	audio_post_irq_selftest();
 }
 
 void boot_rootfs_init(void)
@@ -243,6 +244,11 @@ void boot_clock_init(void)
 	klog_info("CLOCK", "monotonic clock online");
 }
 
+void boot_wallclock_init(void)
+{
+	clock_set_realtime_from_rtc();
+}
+
 void boot_sched_init(void)
 {
 	if (sched_selftest() == 0)
@@ -265,12 +271,14 @@ void boot_irq_init(void)
 	irq_init();
 	ir0_boot_port_unmask_irqs();
 	enable_interrupts();
-	audio_post_irq_selftest();
 #if DEBUG_BOOT
 	klog_info("BOOT", "Interrupts enabled globally (sti)");
 #endif
 	klog_info("INTERRUPTS", "Registered and Initialized OK");
+}
 
+void boot_core_ready(void)
+{
 	klog_set_boot_phase(KLOG_BOOT_READY);
 	klog_notice("BOOT", "kernel core initialization complete");
 }

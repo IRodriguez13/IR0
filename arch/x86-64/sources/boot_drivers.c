@@ -134,7 +134,6 @@ static int boot_init_serial8250_irq(void)
 
 /* Within a stage the bootstrap runs these after the generic network stack. */
 static const struct driver_boot_entry pc_boot_drivers[] = {
-	{ "i8042_irq", boot_init_i8042_irqs, DRIVER_BOOT_STAGE_INPUT, 1 },
 	{ "serial8250_irq", boot_init_serial8250_irq, DRIVER_BOOT_STAGE_INPUT, 1 },
 	{ "ps2_controller", boot_init_ps2_controller, DRIVER_BOOT_STAGE_INPUT,
 	  CONFIG_INIT_PS2_CONTROLLER },
@@ -142,6 +141,11 @@ static const struct driver_boot_entry pc_boot_drivers[] = {
 	  CONFIG_INIT_PS2_CONTROLLER },
 	{ "ps2_mouse", boot_init_mouse, DRIVER_BOOT_STAGE_INPUT,
 	  CONFIG_ENABLE_MOUSE && CONFIG_INIT_MOUSE_DRIVER },
+	/*
+	 * After the devices: their setup polls the shared output buffer for
+	 * replies, which a live IRQ 1/12 handler would take first.
+	 */
+	{ "i8042_irq", boot_init_i8042_irqs, DRIVER_BOOT_STAGE_INPUT, 1 },
 	{ "pc_speaker", boot_init_pc_speaker, DRIVER_BOOT_STAGE_PLATFORM,
 	  CONFIG_ENABLE_PC_SPEAKER && CONFIG_INIT_PC_SPEAKER },
 	{ "hostshare_9p", boot_init_hostshare_9p, DRIVER_BOOT_STAGE_PLATFORM, 1 },

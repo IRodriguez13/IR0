@@ -57,6 +57,12 @@ void boot_syscalls_init(void);
 /* IRQ tables and controller, unmask lines, enable interrupts. */
 void boot_irq_init(void);
 
+/* Wall clock from the RTC, after the drivers. */
+void boot_wallclock_init(void);
+
+/* Drivers and the root filesystem are up: the boot phase becomes READY. */
+void boot_core_ready(void);
+
 /* KTM, optional hostshare log, in-kernel ktests. */
 void boot_diagnostics(void);
 

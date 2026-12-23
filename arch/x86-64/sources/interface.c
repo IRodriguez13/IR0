@@ -22,7 +22,6 @@
 #include <config.h>
 #include <asm/processor-flags.h>
 #include <ir0/irq.h>
-#include <ir0/net.h>
 #include <asm/io.h>
 #include <asm/msr.h>
 #include <asm/processor.h>
@@ -260,21 +259,12 @@ void early_init(void)
 
 void ir0_boot_port_unmask_irqs(void)
 {
-	/* PIC lines — x86 only; arm64 uses GIC PPIs via arch_irq_init. */
+	/*
+	 * The timer line and the cascade to the second PIC. Device lines are
+	 * opened by their drivers' irq_request(), once the device is ready.
+	 */
 	irq_unmask_line(0);
-	irq_unmask_line(1);
 	irq_unmask_line(2);
-#if CONFIG_ENABLE_NETWORKING
-	{
-		int net_irq = net_stack_get_irq_line();
-
-		if (net_irq >= 0 && net_irq < 16)
-			irq_unmask_line((unsigned)net_irq);
-	}
-#endif
-#if CONFIG_ENABLE_MOUSE
-	irq_unmask_line(12);
-#endif
 }
 
 void syscall_init(void)

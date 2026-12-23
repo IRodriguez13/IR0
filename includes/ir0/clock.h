@@ -32,8 +32,14 @@ typedef struct
 	uint64_t uptime_ns;
 } clock_stats_t;
 
-/* Set up the time hardware and the wall clock; once, at boot. */
+/*
+ * Set up the time hardware and the tick, once, before interrupts come on
+ * (Linux time_init() in start_kernel()). The wall clock starts at 0.
+ */
 int clock_system_init(void);
+
+/* Set the wall clock from the RTC, once its driver is up (Linux hctosys). */
+void clock_set_realtime_from_rtc(void);
 
 /* Non-zero once clock_system_init() has run and ticks are counted. */
 int clock_is_ready(void);
