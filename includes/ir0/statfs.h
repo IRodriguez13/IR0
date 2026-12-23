@@ -40,6 +40,7 @@ struct ir0_statfs
 /* MINIX v1 magic (same as Linux MINIX_SUPER_MAGIC). */
 #define IR0_MINIX_SUPER_MAGIC 0x137F
 #define IR0_TMPFS_MAGIC       0x01021994
+#define IR0_DEVPTS_MAGIC      0x1cd1
 #define IR0_9P_MAGIC          0x01021997
 /* Linux PROC_SUPER_MAGIC / SYSFS_MAGIC; devfs reports as tmpfs like devtmpfs. */
 #define IR0_PROC_SUPER_MAGIC  0x9fa0

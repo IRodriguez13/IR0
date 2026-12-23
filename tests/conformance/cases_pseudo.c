@@ -27,6 +27,8 @@
 #include <time.h>
 
 #define TMPFS_MAGIC 0x01021994L
+#define DEVPTS_MAGIC 0x1cd1L
+#define DEVPTS_DIR "/tmp/conf_devpts"
 
 #ifndef SEEK_DATA
 #define SEEK_DATA 3
@@ -1047,5 +1049,26 @@ int pty_open_slave_as_ctty(void)
 	}
 	EXPECT(conf_child_status(pid, &status, 5000L), pid);
 	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/*
+ * mount(2) of devpts, as any Linux init does on /dev/pts: its directory
+ * holds ptmx (character 5,2) and statfs(2) says devpts.
+ */
+int pty_devpts_mount(void)
+{
+	struct statfs sf;
+	struct stat st;
+
+	(void)S3(SYS_mkdirat, AT_FDCWD, DEVPTS_DIR, 0755);
+	EXPECT(S5(SYS_mount, "devpts", DEVPTS_DIR, "devpts", 0,
+		  "mode=0620,ptmxmode=0666"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, DEVPTS_DIR "/ptmx", &st, 0), 0);
+	CHECK(S_ISCHR(st.st_mode) && st.st_rdev == ((5UL << 8) | 2UL));
+	EXPECT(S2(SYS_statfs, DEVPTS_DIR, &sf), 0);
+	EXPECT((long)sf.f_type, DEVPTS_MAGIC);
+	EXPECT(S2(SYS_umount2, DEVPTS_DIR, 0), 0);
+	(void)S3(SYS_unlinkat, AT_FDCWD, DEVPTS_DIR, AT_REMOVEDIR);
 	return CONF_PASS;
 }

@@ -67,6 +67,12 @@ struct vfs_fstype {
     int (*umount)(const char *dir);
     int (*statfs)(const char *path, struct ir0_statfs *buf);
     int (*fill_super)(struct super_block *sb, const char *dir);
+    /*
+     * A type with no tree of its own: mounting it shows this directory of
+     * another mount there (Linux's single-instance devpts). Its ops are
+     * that mount's.
+     */
+    const char *view_of;
     struct vfs_fstype *next;
 };
 

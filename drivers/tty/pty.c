@@ -34,6 +34,7 @@
 #define PTY_SLAVE_MAJOR	136	/* UNIX98_PTY_SLAVE_MAJOR */
 /* Internal handles of /dev/pts/0..7. */
 #define PTS0_DEVICE_ID	48U
+#define PTS_PTMX_DEVICE_ID 0x130U
 /* Linux <asm-generic/termbits.h>: the status byte of a packet-mode read. */
 #define TIOCPKT_DATA		0x00
 #define TIOCPKT_FLUSHREAD	0x01
@@ -422,6 +423,13 @@ static devfs_node_t dev_ptmx = {
 	.file_ops = &ptmx_fops,
 };
 
+/* /dev/pts/ptmx: every devpts has its own (Linux ptmxmode). */
+static devfs_node_t pts_ptmx = {
+	.entry = { .name = "pts/ptmx", .mode = 0666,
+		   .device_id = PTS_PTMX_DEVICE_ID, .rdev = IR0_MKDEV(5, 2) },
+	.file_ops = &ptmx_fops,
+};
+
 int pty_init(void)
 {
 	int i;
@@ -444,5 +452,7 @@ int pty_init(void)
 		entry->driver_data = tty;
 		pts_nodes[i].file_ops = &tty_fops;
 	}
+	if (devfs_register_node(&pts_ptmx) != 0)
+		return -1;
 	return devfs_register_node(&dev_ptmx);
 }

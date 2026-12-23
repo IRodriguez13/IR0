@@ -1597,6 +1597,29 @@ int tmpfs_statfs(const char *path, struct ir0_statfs *buf)
     return 0;
 }
 
+/* devpts reports its own magic (Linux DEVPTS_SUPER_MAGIC). */
+static int devpts_statfs(const char *path, struct ir0_statfs *buf)
+{
+    int ret = tmpfs_statfs(path, buf);
+
+    if (ret == 0)
+        buf->f_type = IR0_DEVPTS_MAGIC;
+    return ret;
+}
+
+/*
+ * devpts (Linux fs/devpts, single instance): the pty slaves and ptmx that
+ * devtmpfs holds under /dev/pts, shown wherever it is mounted.
+ */
+struct vfs_fstype devpts_fs_type = {
+    .name  = "devpts",
+    .fs_flags = FS_NOSUID_DEFAULT,
+    .ops   = &tmpfs_fs_ops,
+    .statfs = devpts_statfs,
+    .view_of = "/dev/pts",
+    .next  = NULL,
+};
+
 static int tmpfs_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
 {
     if (!path || !entries || max_entries <= 0)

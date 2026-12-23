@@ -342,6 +342,21 @@ static struct vfs_fstype *vfs_find_fstype(const char *name)
 static int vfs_mount_locked(const char *dev, const char *path,
                             const char *fstype);
 
+static int vfs_bind_mount_locked(const char *source, const char *target);
+
+/*
+ * Mount @ft, a view of another mount's directory, at @path: a bind of that
+ * directory that names @ft as its type.
+ */
+static int vfs_view_mount_locked(struct vfs_fstype *ft, const char *path)
+{
+    int ret = vfs_bind_mount_locked(ft->view_of, path);
+
+    if (ret == 0)
+        mounts->fs = ft;
+    return ret;
+}
+
 int vfs_mount(const char *dev, const char *path, const char *fstype)
 {
     int ret;
@@ -374,6 +389,8 @@ static int vfs_mount_locked(const char *dev, const char *path,
     struct vfs_fstype *ft = vfs_find_fstype(fstype);
     if (!ft)
         return -ENODEV;
+    if (ft->view_of)
+        return vfs_view_mount_locked(ft, mount_path);
 
     for (struct vfs_mount *existing = mounts; existing; existing = existing->next)
     {
@@ -850,7 +867,15 @@ int vfs_statfs(const char *path, struct ir0_statfs *buf)
 	memset(buf, 0, sizeof(*buf));
 	if (m->fs->statfs)
 	{
-		return m->fs->statfs(path, buf);
+		/* A bind names its source's directory to the filesystem. */
+		char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+
+		if (!backend)
+			return -ENOMEM;
+		ret = vfs_backend_path(m->fs->ops, path, backend, VFS_PATH_MAX);
+		if (ret != 0)
+			return ret;
+		return m->fs->statfs(backend, buf);
 	}
 
 	/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */
