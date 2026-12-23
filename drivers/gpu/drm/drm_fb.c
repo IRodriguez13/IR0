@@ -25,8 +25,7 @@
 #define DRM_DIRTY_MAX_CLIPS 256
 #define DRM_SETCRTC_MAX_CONNECTORS DRM_MAX_CONNECTORS
 
-/* Serialises commits and framebuffer changes of every device. */
-static DEFINE_MUTEX(drm_modeset_lock);
+DEFINE_MUTEX(drm_modeset_lock);
 
 static uint32_t drm_format_cpp(uint32_t format)
 {
@@ -67,7 +66,7 @@ static struct drm_framebuffer *drm_framebuffer_lookup(struct drm_device *dev, ui
 }
 
 /* One plane's new state; the old one's framebuffer reference moves over. */
-static void drm_plane_commit(struct drm_plane *plane, const struct drm_plane_state *state)
+void drm_plane_commit(struct drm_plane *plane, const struct drm_plane_state *state)
 {
 	const struct drm_kms_funcs *kms = plane->dev->driver->kms;
 	struct drm_framebuffer *old = plane->state.fb;
@@ -79,32 +78,39 @@ static void drm_plane_commit(struct drm_plane *plane, const struct drm_plane_sta
 	drm_framebuffer_put(old);
 }
 
-/* Turn @crtc off: no planes on it, no connectors to it. */
-static void drm_crtc_disable(struct drm_crtc *crtc)
+/* Add to @state what turns @crtc off: no planes on it, no connectors to it. */
+static void drm_atomic_disable_crtc(struct drm_atomic_state *state, struct drm_crtc *crtc)
 {
 	struct drm_mode_config *config = &crtc->dev->mode_config;
-	struct drm_plane_state off = { 0 };
+	struct drm_crtc_state *cs;
 	unsigned int i;
 
 	for (i = 0; i < config->num_plane; i++)
 	{
 		if (config->planes[i]->state.crtc == crtc)
-			drm_plane_commit(config->planes[i], &off);
+			memset(drm_atomic_plane(state, config->planes[i]), 0, sizeof(struct drm_plane_state));
 	}
 	for (i = 0; i < config->num_connector; i++)
 	{
 		if (config->connectors[i]->state.crtc == crtc)
-			config->connectors[i]->state.crtc = NULL;
+			drm_atomic_connector(state, config->connectors[i])->crtc = NULL;
 	}
-	memset(&crtc->state, 0, sizeof(crtc->state));
+	cs = drm_atomic_crtc(state, crtc);
+	cs->active = false;
+	(void)drm_atomic_set_mode_blob(state, crtc, NULL);
 }
 
-/* Remove @fb from every plane, then drop its owner's reference (RMFB). */
+/*
+ * Remove @fb from every plane, then drop its owner's reference (Linux
+ * drm_framebuffer_remove(): a CRTC whose primary plane showed it goes off).
+ */
 static void drm_framebuffer_remove(struct drm_framebuffer *fb)
 {
 	struct drm_mode_config *config = &fb->dev->mode_config;
+	struct drm_atomic_state state;
 	unsigned int i;
 
+	drm_atomic_state_init(&state, fb->dev);
 	for (i = 0; i < config->num_plane; i++)
 	{
 		struct drm_plane *plane = config->planes[i];
@@ -112,14 +118,11 @@ static void drm_framebuffer_remove(struct drm_framebuffer *fb)
 		if (plane->state.fb != fb)
 			continue;
 		if (plane->type == DRM_PLANE_TYPE_PRIMARY && plane->state.crtc)
-			drm_crtc_disable(plane->state.crtc);
+			drm_atomic_disable_crtc(&state, plane->state.crtc);
 		else
-		{
-			struct drm_plane_state off = { 0 };
-
-			drm_plane_commit(plane, &off);
-		}
+			memset(drm_atomic_plane(&state, plane), 0, sizeof(struct drm_plane_state));
 	}
+	drm_atomic_commit(&state);
 	fb->owner = NULL;
 	drm_framebuffer_put(fb);
 }
@@ -305,7 +308,7 @@ int drm_mode_dirtyfb_ioctl(struct drm_file *file, void *data)
 }
 
 /* Linux drm_mode_convert_umode(). */
-static int drm_mode_from_user(struct drm_display_mode *out, const struct drm_mode_modeinfo *in)
+int drm_mode_from_user(struct drm_display_mode *out, const struct drm_mode_modeinfo *in)
 {
 	if (!in->clock || !in->hdisplay || !in->vdisplay ||
 	    in->hsync_start < in->hdisplay || in->hsync_end < in->hsync_start ||
@@ -338,7 +341,9 @@ int drm_mode_setcrtc_ioctl(struct drm_file *file, void *data)
 	struct drm_mode_config *config = &dev->mode_config;
 	struct drm_connector *connectors[DRM_SETCRTC_MAX_CONNECTORS];
 	struct drm_display_mode mode;
-	struct drm_plane_state primary = { 0 };
+	struct drm_atomic_state state;
+	struct drm_plane_state *primary;
+	struct drm_property_blob *blob = NULL;
 	struct drm_framebuffer *fb;
 	struct drm_crtc *crtc;
 	unsigned int i;
@@ -370,57 +375,65 @@ int drm_mode_setcrtc_ioctl(struct drm_file *file, void *data)
 		ret = -ENOENT;
 		goto out;
 	}
+	drm_atomic_state_init(&state, dev);
 	if (!req->mode_valid)
 	{
 		if (req->fb_id || req->count_connectors)
 			ret = -EINVAL;
 		else
-			drm_crtc_disable(crtc);
+		{
+			drm_atomic_disable_crtc(&state, crtc);
+			drm_atomic_commit(&state);
+		}
 		goto out;
 	}
 	/* fb_id -1: keep the framebuffer the CRTC shows. */
 	fb = req->fb_id == UINT32_MAX ? crtc->primary->state.fb
 				      : drm_framebuffer_lookup(dev, req->fb_id);
-	if (!fb)
+	if (!fb || !req->count_connectors)
 	{
-		ret = -ENOENT;
+		ret = fb ? -EINVAL : -ENOENT;
 		goto out;
 	}
-	if (!req->count_connectors || mode.hdisplay > fb->width || mode.vdisplay > fb->height ||
-	    req->x > fb->width - mode.hdisplay || req->y > fb->height - mode.vdisplay)
+	/* Linux drm_atomic_helper_set_config(): MODE_ID from the mode. */
 	{
-		ret = -EINVAL;
+		struct drm_mode_modeinfo umode = req->mode;
+
+		blob = drm_property_blob_create(dev, NULL, &umode, sizeof(umode));
+	}
+	if (!blob)
+	{
+		ret = -ENOMEM;
 		goto out;
 	}
-	for (i = 0; i < req->count_connectors; i++)
-	{
-		if (!(connectors[i]->encoder->possible_crtcs & (1u << crtc->index)))
-		{
-			ret = -EINVAL;
-			goto out;
-		}
-	}
-	/* The new states: connectors, the CRTC, then its primary plane. */
+	ret = drm_atomic_set_mode_blob(&state, crtc, blob);
+	if (ret)
+		goto out;
+	drm_atomic_crtc(&state, crtc)->active = true;
 	for (i = 0; i < config->num_connector; i++)
 	{
 		if (config->connectors[i]->state.crtc == crtc)
-			config->connectors[i]->state.crtc = NULL;
+			drm_atomic_connector(&state, config->connectors[i])->crtc = NULL;
 	}
 	for (i = 0; i < req->count_connectors; i++)
-		connectors[i]->state.crtc = crtc;
-	crtc->state.enable = true;
-	crtc->state.active = true;
-	crtc->state.mode = mode;
-	primary.crtc = crtc;
-	primary.fb = fb;
-	primary.crtc_w = mode.hdisplay;
-	primary.crtc_h = mode.vdisplay;
-	primary.src_x = req->x << 16;
-	primary.src_y = req->y << 16;
-	primary.src_w = (uint32_t)mode.hdisplay << 16;
-	primary.src_h = (uint32_t)mode.vdisplay << 16;
-	drm_plane_commit(crtc->primary, &primary);
+		drm_atomic_connector(&state, connectors[i])->crtc = crtc;
+	primary = drm_atomic_plane(&state, crtc->primary);
+	primary->crtc = crtc;
+	primary->fb = fb;
+	primary->crtc_x = 0;
+	primary->crtc_y = 0;
+	primary->crtc_w = mode.hdisplay;
+	primary->crtc_h = mode.vdisplay;
+	primary->src_x = req->x << 16;
+	primary->src_y = req->y << 16;
+	primary->src_w = (uint32_t)mode.hdisplay << 16;
+	primary->src_h = (uint32_t)mode.vdisplay << 16;
+	ret = drm_atomic_check(&state, true);
+	if (!ret)
+		drm_atomic_commit(&state);
 out:
+	/* The commit holds the blob it kept; this was the creator's hold. */
+	drm_property_blob_put(dev, blob);
 	mutex_unlock(&drm_modeset_lock);
 	return ret;
 }

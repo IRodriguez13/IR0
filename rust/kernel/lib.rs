@@ -15,7 +15,8 @@
     non_snake_case,
     non_upper_case_globals,
     improper_ctypes,
-    unnecessary_transmutes
+    unnecessary_transmutes,
+    unsafe_op_in_unsafe_fn
 )]
 mod bindings {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));

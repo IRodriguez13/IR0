@@ -69,7 +69,7 @@ static DRIVER: drm::Driver = drm::Driver::new(
     c"virtio GPU",
     c"0",
     (0, 1, 0),
-    drm::DRIVER_MODESET | drm::DRIVER_GEM,
+    drm::DRIVER_MODESET | drm::DRIVER_GEM | drm::DRIVER_ATOMIC,
     Some(&drm::KmsFuncs::<GpuKms>::TABLE),
 );
 /// Resource ids name host-side images; 0 is none.

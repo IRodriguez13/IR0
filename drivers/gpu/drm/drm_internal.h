@@ -18,6 +18,24 @@ struct mmap_region;
 
 #define DRM_FILE_MAX_HANDLES 64
 
+struct drm_mode_modeinfo;
+struct mutex;
+
+/* Serialises commits and framebuffer changes of every device. */
+extern struct mutex drm_modeset_lock;
+
+/* The new states of one commit (Linux struct drm_atomic_state). */
+struct drm_atomic_state
+{
+	struct drm_device *dev;
+	struct drm_plane_state planes[DRM_MAX_PLANES];
+	struct drm_crtc_state crtcs[DRM_MAX_CRTCS];
+	struct drm_connector_state connectors[DRM_MAX_CONNECTORS];
+	bool plane_set[DRM_MAX_PLANES];
+	bool crtc_set[DRM_MAX_CRTCS];
+	bool connector_set[DRM_MAX_CONNECTORS];
+};
+
 /* One open of a DRM node (Linux struct drm_file). */
 struct drm_file
 {
@@ -37,6 +55,34 @@ int drm_mode_object_add(struct drm_device *dev, struct drm_mode_object *obj,
 			uint32_t type);
 void drm_mode_object_remove(struct drm_device *dev, struct drm_mode_object *obj);
 void drm_fb_release(struct drm_file *file);
+void drm_plane_commit(struct drm_plane *plane, const struct drm_plane_state *state);
+int drm_mode_from_user(struct drm_display_mode *out, const struct drm_mode_modeinfo *in);
+
+int drm_mode_config_props_init(struct drm_device *dev);
+struct drm_property_blob *drm_property_blob_create(struct drm_device *dev, struct drm_file *owner,
+						  const void *data, uint32_t length);
+void drm_property_blob_get(struct drm_property_blob *blob);
+void drm_property_blob_put(struct drm_device *dev, struct drm_property_blob *blob);
+void drm_property_release(struct drm_file *file);
+int drm_mode_object_get_properties(struct drm_file *file, struct drm_mode_object *obj,
+				   uint64_t props_ptr, uint64_t values_ptr, uint32_t *count);
+void drm_atomic_state_init(struct drm_atomic_state *state, struct drm_device *dev);
+struct drm_plane_state *drm_atomic_plane(struct drm_atomic_state *state, struct drm_plane *plane);
+struct drm_crtc_state *drm_atomic_crtc(struct drm_atomic_state *state, struct drm_crtc *crtc);
+struct drm_connector_state *drm_atomic_connector(struct drm_atomic_state *state,
+						 struct drm_connector *conn);
+int drm_atomic_set_mode_blob(struct drm_atomic_state *state, struct drm_crtc *crtc,
+			     struct drm_property_blob *blob);
+int drm_atomic_check(struct drm_atomic_state *state, bool allow_modeset);
+void drm_atomic_commit(struct drm_atomic_state *state);
+int drm_mode_createblob_ioctl(struct drm_file *file, void *data);
+int drm_mode_destroyblob_ioctl(struct drm_file *file, void *data);
+int drm_mode_getblob_ioctl(struct drm_file *file, void *data);
+int drm_mode_obj_get_properties_ioctl(struct drm_file *file, void *data);
+int drm_mode_getproperty_ioctl(struct drm_file *file, void *data);
+int drm_mode_atomic_ioctl(struct drm_file *file, void *data);
+int drm_mode_obj_set_property_ioctl(struct drm_file *file, void *data);
+int drm_connector_property_set_ioctl(struct drm_file *file, void *data);
 int drm_mode_addfb_ioctl(struct drm_file *file, void *data);
 int drm_mode_addfb2_ioctl(struct drm_file *file, void *data);
 int drm_mode_rmfb_ioctl(struct drm_file *file, void *data);

@@ -380,9 +380,8 @@ int drm_mode_getconnector(struct drm_file *file, void *data)
 			 &connector->encoder->base.id, sizeof(uint32_t)))
 		return -EFAULT;
 	req->count_encoders = 1;
-	/* Properties come with the atomic interface. */
-	req->count_props = 0;
-	return 0;
+	return drm_mode_object_get_properties(file, &connector->base, req->props_ptr,
+					      req->prop_values_ptr, &req->count_props);
 }
 
 int drm_mode_getplane_res(struct drm_file *file, void *data)

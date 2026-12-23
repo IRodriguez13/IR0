@@ -183,11 +183,11 @@ impl Plane {
         self.get().type_ == bindings::drm_plane_type_DRM_PLANE_TYPE_CURSOR
     }
 
-    /// Index of the CRTC it shows on, None when off.
+    /// Index of the CRTC it shows on, None when off or the CRTC is inactive.
     pub fn crtc_index(&self) -> Option<u32> {
         let crtc = self.get().state.crtc;
         // SAFETY: CRTCs live for ever.
-        (!crtc.is_null()).then(|| unsafe { (*crtc).index })
+        (!crtc.is_null() && unsafe { (*crtc).state.active }).then(|| unsafe { (*crtc).index })
     }
 
     /// Index of the only CRTC it can show on.

@@ -20,6 +20,7 @@ struct drm_device;
 struct drm_file;
 struct drm_gem_object;
 struct drm_plane;
+struct drm_property;
 
 /* Linux drm_mode_object: the id userspace names it by, and its type. */
 struct drm_mode_object
@@ -77,11 +78,22 @@ struct drm_display_mode
 
 struct drm_crtc;
 
+/* Linux struct drm_property_blob: bytes userspace or the core made. */
+struct drm_property_blob
+{
+	struct drm_mode_object base;
+	struct drm_file *owner;		/* NULL: the core's */
+	unsigned int refcount;
+	uint32_t length;
+	uint8_t data[];
+};
+
 struct drm_crtc_state
 {
 	bool enable;
 	bool active;
 	struct drm_display_mode mode;
+	struct drm_property_blob *mode_blob;	/* MODE_ID; NULL when disabled */
 };
 
 struct drm_plane_state
@@ -174,7 +186,7 @@ struct drm_output
 #define DRM_MAX_PLANES 8
 #define DRM_MAX_ENCODERS 4
 #define DRM_MAX_CONNECTORS 4
-#define DRM_MAX_OBJECTS 128
+#define DRM_MAX_OBJECTS 256
 
 /* Linux struct drm_mode_config: a device's KMS objects and limits. */
 struct drm_mode_config
@@ -188,6 +200,11 @@ struct drm_mode_config
 	unsigned int num_crtc, num_plane, num_encoder, num_connector;
 	/* Object id N names objects[N - 1]. */
 	struct drm_mode_object *objects[DRM_MAX_OBJECTS];
+	/* Standard properties (Linux mode_config.*_property). */
+	struct drm_property *prop_type, *prop_fb_id, *prop_crtc_id;
+	struct drm_property *prop_src_x, *prop_src_y, *prop_src_w, *prop_src_h;
+	struct drm_property *prop_crtc_x, *prop_crtc_y, *prop_crtc_w, *prop_crtc_h;
+	struct drm_property *prop_active, *prop_mode_id, *prop_dpms;
 };
 
 /*

@@ -46,6 +46,7 @@ static void drm_release(struct file *f)
 {
 	/* Framebuffers first: they hold GEM objects (Linux drm_file_free()). */
 	drm_fb_release(f->private_data);
+	drm_property_release(f->private_data);
 	drm_gem_release(f->private_data);
 	kfree(f->private_data);
 	f->private_data = NULL;
@@ -83,6 +84,12 @@ int drm_dev_register(struct drm_device *dev)
 		;
 	if (i == DRM_MAX_CARDS)
 		return -ENOSPC;
+	if (drm_core_check_feature(dev, DRIVER_MODESET))
+	{
+		ret = drm_mode_config_props_init(dev);
+		if (ret)
+			return ret;
+	}
 	node = &drm_nodes[i];
 	snprintf(drm_names[i], sizeof(drm_names[i]), "dri/card%d", i);
 	node->entry.name = drm_names[i];

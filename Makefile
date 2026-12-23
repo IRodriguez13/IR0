@@ -729,6 +729,7 @@ LIB_OBJS = \
     drivers/gpu/drm/drm_kms.o \
     drivers/gpu/drm/drm_gem.o \
     drivers/gpu/drm/drm_fb.o \
+    drivers/gpu/drm/drm_atomic.o \
     drivers/video/fbmem.o \
     drivers/video/fb_chrdev.o \
     drivers/input/input.o \

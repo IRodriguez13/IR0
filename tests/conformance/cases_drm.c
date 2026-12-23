@@ -163,6 +163,50 @@ struct drm_mode_fb_dirty_cmd
 #define DRM_IOCTL_MODE_DIRTYFB _IOWR(DRM_IOCTL_BASE, 0xB1, struct drm_mode_fb_dirty_cmd)
 #define DRM_IOCTL_MODE_ADDFB2 _IOWR(DRM_IOCTL_BASE, 0xB8, struct drm_mode_fb_cmd2)
 
+struct drm_mode_get_property
+{
+	unsigned long long values_ptr, enum_blob_ptr;
+	unsigned int prop_id, flags;
+	char name[32];
+	unsigned int count_values, count_enum_blobs;
+};
+
+struct drm_mode_obj_get_properties
+{
+	unsigned long long props_ptr, prop_values_ptr;
+	unsigned int count_props, obj_id, obj_type;
+};
+
+struct drm_mode_atomic
+{
+	unsigned int flags, count_objs;
+	unsigned long long objs_ptr, count_props_ptr, props_ptr, prop_values_ptr, reserved, user_data;
+};
+
+struct drm_mode_create_blob
+{
+	unsigned long long data;
+	unsigned int length, blob_id;
+};
+
+struct drm_mode_get_blob
+{
+	unsigned int blob_id, length;
+	unsigned long long data;
+};
+
+#define DRM_IOCTL_MODE_GETPROPERTY _IOWR(DRM_IOCTL_BASE, 0xAA, struct drm_mode_get_property)
+#define DRM_IOCTL_MODE_GETPROPBLOB _IOWR(DRM_IOCTL_BASE, 0xAC, struct drm_mode_get_blob)
+#define DRM_IOCTL_MODE_OBJ_GETPROPERTIES _IOWR(DRM_IOCTL_BASE, 0xB9, struct drm_mode_obj_get_properties)
+#define DRM_IOCTL_MODE_ATOMIC _IOWR(DRM_IOCTL_BASE, 0xBC, struct drm_mode_atomic)
+#define DRM_IOCTL_MODE_CREATEPROPBLOB _IOWR(DRM_IOCTL_BASE, 0xBD, struct drm_mode_create_blob)
+#define DRM_CLIENT_CAP_ATOMIC 3
+#define DRM_MODE_OBJECT_CRTC 0xcccccccc
+#define DRM_MODE_OBJECT_CONNECTOR 0xc0c0c0c0
+#define DRM_MODE_OBJECT_PLANE 0xeeeeeeee
+#define DRM_MODE_ATOMIC_TEST_ONLY 0x0100
+#define DRM_MODE_ATOMIC_ALLOW_MODESET 0x0400
+
 int drm_card_version(void)
 {
 	struct drm_version v = { 0 };
@@ -258,6 +302,7 @@ int drm_kms_query(void)
 	conn.count_modes = 1;
 	conn.modes_ptr = (unsigned long)&mode;
 	conn.encoders_ptr = (unsigned long)&enc_id;
+	conn.count_props = 0;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
 	CHECK(mode.type & DRM_MODE_TYPE_PREFERRED);
 	CHECK(mode.hdisplay >= 640 && mode.vdisplay >= 480);
@@ -436,6 +481,184 @@ int drm_modeset(void)
 	legacy.depth = 16;
 	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB, &legacy), EINVAL);
 	/* close() removes what the file still holds. */
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* The id of @obj's property called @name, and its value; 0 when none. */
+static unsigned int drm_prop(long fd, unsigned int obj, unsigned int type, const char *name,
+			     unsigned long long *value)
+{
+	struct drm_mode_obj_get_properties op = { 0 };
+	unsigned int ids[16];
+	unsigned long long values[16];
+	unsigned int i;
+
+	op.obj_id = obj;
+	op.obj_type = type;
+	op.count_props = 16;
+	op.props_ptr = (unsigned long)ids;
+	op.prop_values_ptr = (unsigned long)values;
+	if (S3(SYS_ioctl, fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) != 0)
+		return 0;
+	for (i = 0; i < op.count_props && i < 16; i++)
+	{
+		struct drm_mode_get_property gp = { 0 };
+
+		gp.prop_id = ids[i];
+		if (S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPROPERTY, &gp) == 0 && rt_streq(gp.name, name))
+		{
+			if (value)
+				*value = values[i];
+			return ids[i];
+		}
+	}
+	return 0;
+}
+
+/* An atomic client lights an output in one commit, as Weston or Mutter do. */
+int drm_atomic_modeset(void)
+{
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_get_plane_res pres = { 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_fb_cmd2 fb = { 0 };
+	struct drm_mode_create_blob blob = { 0 };
+	struct drm_mode_get_blob back = { 0 };
+	struct drm_mode_crtc get = { 0 };
+	struct drm_set_client_cap cc = { DRM_CLIENT_CAP_ATOMIC, 1 };
+	struct drm_mode_modeinfo mode, copy;
+	struct drm_mode_atomic req = { 0 };
+	unsigned int crtc, connector, encoder, planes[8], primary = 0;
+	unsigned int objs[3], counts[3], props[16];
+	unsigned long long values[16], v;
+	unsigned int i, n;
+	long fd, legacy;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	OK(legacy, S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0));
+	res.count_crtcs = res.count_connectors = res.count_encoders = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	res.connector_id_ptr = (unsigned long)&connector;
+	res.encoder_id_ptr = (unsigned long)&encoder;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	conn.connector_id = connector;
+	conn.count_modes = 1;
+	conn.modes_ptr = (unsigned long)&mode;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+
+	/* ATOMIC implies universal planes; atomic properties only for it. */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), 0);
+	CHECK(drm_prop(legacy, connector, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", 0) == 0);
+	CHECK(drm_prop(legacy, connector, DRM_MODE_OBJECT_CONNECTOR, "DPMS", 0) != 0);
+	CHECK(drm_prop(fd, connector, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", 0) != 0);
+	pres.count_planes = 8;
+	pres.plane_id_ptr = (unsigned long)planes;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres), 0);
+	for (i = 0; i < pres.count_planes && i < 8; i++)
+	{
+		if (drm_prop(fd, planes[i], DRM_MODE_OBJECT_PLANE, "type", &v) && v == 1 && !primary)
+			primary = planes[i];
+	}
+	CHECK(primary != 0);
+
+	blob.data = (unsigned long)&mode;
+	blob.length = sizeof(mode);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATEPROPBLOB, &blob), 0);
+	back.blob_id = blob.blob_id;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPROPBLOB, &back), 0);
+	CHECK(back.length == sizeof(mode));
+	back.data = (unsigned long)&copy;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPROPBLOB, &back), 0);
+	CHECK(rt_memeq(&copy, &mode, sizeof(mode)));
+
+	create.width = mode.hdisplay;
+	create.height = mode.vdisplay;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	fb.width = mode.hdisplay;
+	fb.height = mode.vdisplay;
+	fb.pixel_format = DRM_FORMAT_XRGB8888;
+	fb.handles[0] = create.handle;
+	fb.pitches[0] = create.pitch;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB2, &fb), 0);
+
+	/* connector → CRTC; CRTC: mode, active; plane: fb on the CRTC, full size. */
+	objs[0] = connector;
+	counts[0] = 1;
+	props[0] = drm_prop(fd, connector, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", 0);
+	values[0] = crtc;
+	objs[1] = crtc;
+	counts[1] = 2;
+	props[1] = drm_prop(fd, crtc, DRM_MODE_OBJECT_CRTC, "MODE_ID", 0);
+	values[1] = blob.blob_id;
+	props[2] = drm_prop(fd, crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE", 0);
+	values[2] = 1;
+	objs[2] = primary;
+	counts[2] = 10;
+	{
+		static const char *const names[10] = { "FB_ID", "CRTC_ID", "SRC_X", "SRC_Y", "SRC_W",
+						       "SRC_H", "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H" };
+		unsigned long long vals[10] = { fb.fb_id, crtc, 0, 0,
+						(unsigned long long)mode.hdisplay << 16,
+						(unsigned long long)mode.vdisplay << 16, 0, 0,
+						mode.hdisplay, mode.vdisplay };
+
+		for (n = 0; n < 10; n++)
+		{
+			props[3 + n] = drm_prop(fd, primary, DRM_MODE_OBJECT_PLANE, names[n], 0);
+			values[3 + n] = vals[n];
+			CHECK(props[3 + n] != 0);
+		}
+	}
+	req.count_objs = 3;
+	req.objs_ptr = (unsigned long)objs;
+	req.count_props_ptr = (unsigned long)counts;
+	req.props_ptr = (unsigned long)props;
+	req.prop_values_ptr = (unsigned long)values;
+	/* A modeset needs ALLOW_MODESET. */
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ATOMIC, &req), EINVAL);
+	req.flags = DRM_MODE_ATOMIC_ALLOW_MODESET | DRM_MODE_ATOMIC_TEST_ONLY;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ATOMIC, &req), 0);
+	get.crtc_id = crtc;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCRTC, &get), 0);
+	CHECK(get.fb_id != fb.fb_id);
+	req.flags = DRM_MODE_ATOMIC_ALLOW_MODESET;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ATOMIC, &req), 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCRTC, &get), 0);
+	CHECK(get.mode_valid == 1 && get.fb_id == fb.fb_id);
+	CHECK(drm_prop(fd, crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE", &v) && v == 1);
+	CHECK(drm_prop(fd, crtc, DRM_MODE_OBJECT_CRTC, "MODE_ID", &v) && v != 0);
+
+	/* A plane with a framebuffer but no CRTC is refused. */
+	req.count_objs = 1;
+	req.objs_ptr = (unsigned long)&objs[2];
+	req.count_props_ptr = (unsigned long)&counts[2];
+	counts[2] = 2;
+	req.props_ptr = (unsigned long)&props[3];
+	req.prop_values_ptr = (unsigned long)&values[3];
+	values[4] = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ATOMIC, &req), EINVAL);
+
+	/* ACTIVE 0: still a modeset. */
+	req.objs_ptr = (unsigned long)&objs[1];
+	req.count_props_ptr = (unsigned long)&counts[1];
+	counts[1] = 1;
+	req.props_ptr = (unsigned long)&props[2];
+	values[2] = 0;
+	req.prop_values_ptr = (unsigned long)&values[2];
+	req.flags = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ATOMIC, &req), EINVAL);
+	req.flags = DRM_MODE_ATOMIC_ALLOW_MODESET;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ATOMIC, &req), 0);
+	CHECK(drm_prop(fd, crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE", &v) && v == 0);
+	/* Legacy clients may not use ATOMIC. */
+	EXPECT_ERR(S3(SYS_ioctl, legacy, DRM_IOCTL_MODE_ATOMIC, &req), EINVAL);
+	EXPECT(S1(SYS_close, legacy), 0);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
