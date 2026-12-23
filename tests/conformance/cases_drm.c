@@ -13,6 +13,7 @@
 
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
@@ -102,6 +103,28 @@ struct drm_set_client_cap
 #define DRM_MODE_CONNECTED 1
 #define DRM_MODE_TYPE_PREFERRED (1 << 3)
 #define DRM_FORMAT_XRGB8888 0x34325258u
+
+struct drm_mode_create_dumb
+{
+	unsigned int height, width, bpp, flags, handle, pitch;
+	unsigned long long size;
+};
+
+struct drm_mode_map_dumb
+{
+	unsigned int handle, pad;
+	unsigned long long offset;
+};
+
+struct drm_mode_destroy_dumb
+{
+	unsigned int handle;
+};
+
+#define DRM_IOCTL_MODE_CREATE_DUMB _IOWR(DRM_IOCTL_BASE, 0xB2, struct drm_mode_create_dumb)
+#define DRM_IOCTL_MODE_MAP_DUMB _IOWR(DRM_IOCTL_BASE, 0xB3, struct drm_mode_map_dumb)
+#define DRM_IOCTL_MODE_DESTROY_DUMB _IOWR(DRM_IOCTL_BASE, 0xB4, struct drm_mode_destroy_dumb)
+#define DRM_CAP_DUMB_BUFFER 0x1
 
 int drm_card_version(void)
 {
@@ -229,6 +252,64 @@ int drm_kms_query(void)
 	for (i = 0; i < plane.count_format_types && i < 8; i++)
 		xrgb |= formats[i] == DRM_FORMAT_XRGB8888;
 	CHECK(xrgb);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* A dumb buffer as a software renderer uses it: create, map, draw. */
+int drm_dumb_buffer(void)
+{
+	struct drm_get_cap cap = { DRM_CAP_DUMB_BUFFER, 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_map_dumb map = { 0 };
+	struct drm_mode_destroy_dumb destroy = { 0 };
+	unsigned int *a;
+	unsigned int *b;
+	long fd;
+	long r;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GET_CAP, &cap), 0);
+	CHECK(cap.value == 1);
+	create.width = 64;
+	create.height = 64;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	CHECK(create.handle != 0);
+	CHECK(create.pitch == 64 * 4);
+	CHECK(create.size == 64 * 64 * 4);
+	map.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_MAP_DUMB, &map), 0);
+	CHECK(map.offset != 0 && (map.offset & 4095) == 0);
+
+	/* Two shared mappings see one buffer, zero-filled at first. */
+	r = S6(SYS_mmap, 0, create.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map.offset);
+	CHECK(r > 0 && (r & 4095) == 0);
+	a = (unsigned int *)r;
+	r = S6(SYS_mmap, 0, create.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map.offset);
+	CHECK(r > 0 && (r & 4095) == 0);
+	b = (unsigned int *)r;
+	CHECK(a[0] == 0 && a[64 * 64 - 1] == 0);
+	a[0] = 0x00ff0000;
+	a[64 * 64 - 1] = 0x0000ff00;
+	CHECK(b[0] == 0x00ff0000 && b[64 * 64 - 1] == 0x0000ff00);
+	/* An offset past the object maps nothing. */
+	EXPECT_ERR(S6(SYS_mmap, 0, create.size + 4096, PROT_READ, MAP_SHARED, fd, map.offset), EINVAL);
+
+	/* The mappings outlive the handle (Linux keeps the object for them). */
+	destroy.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy), 0);
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy), EINVAL);
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_MAP_DUMB, &map), ENOENT);
+	CHECK(b[0] == 0x00ff0000);
+	EXPECT(S2(SYS_munmap, a, create.size), 0);
+	EXPECT(S2(SYS_munmap, b, create.size), 0);
+
+	create.bpp = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), EINVAL);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

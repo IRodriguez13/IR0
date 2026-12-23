@@ -9,6 +9,7 @@
 fs_9p_unlink_open_file TCONF  # hosted has no 9p transport
 drm_card_version TCONF  # hosted has no GPU
 drm_kms_query TCONF  # hosted has no GPU
+drm_dumb_buffer TCONF  # hosted has no GPU
 fs_sys_class_device_links TCONF  # hosted has no framebuffer
 net_tcp_echo_over_nic TCONF  # hosted has no NIC
 smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs

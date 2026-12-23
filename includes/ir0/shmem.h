@@ -27,6 +27,12 @@ uint64_t shmem_size(const struct file *f);
 /* Pages that take memory; a hole takes none. */
 uint64_t shmem_resident_pages(struct file *f);
 int shmem_truncate(struct file *f, uint64_t length);
+/*
+ * shmem_read_mapping_page - The frame of page @pgoff of @f, made if it was a
+ * hole, with a reference the caller drops with pmm_free_frame() (Linux
+ * shmem_read_mapping_page()). 0 past the end or without memory.
+ */
+uintptr_t shmem_read_mapping_page(struct file *f, uint64_t pgoff);
 /* Back @vma, shared anonymous memory, with an object of its own. */
 int shmem_zero_setup(struct mmap_region *vma);
 

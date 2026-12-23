@@ -40,6 +40,8 @@ struct drm_device
 	const char *parent;
 	int index;		/* N of cardN, set by drm_dev_register() */
 	struct drm_mode_config mode_config;
+	struct drm_gem_object *gem_objects;	/* by mmap offset */
+	uint64_t gem_next_pgoff;
 };
 
 /*

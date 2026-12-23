@@ -295,6 +295,20 @@ static void shmem_vma_close(struct mmap_region *vma)
 	atomic_sub(1, &m->mapped);
 }
 
+uintptr_t shmem_read_mapping_page(struct file *f, uint64_t pgoff)
+{
+	struct shmem *m = f->private_data;
+	uintptr_t phys = 0;
+
+	mutex_lock(&m->lock);
+	if (pgoff < shmem_pages(m->size))
+		phys = shmem_page(m, pgoff, 1);
+	if (phys)
+		pmm_frame_get(phys);
+	mutex_unlock(&m->lock);
+	return phys;
+}
+
 static int shmem_fault(struct mmap_region *vma, uint64_t pgoff,
 		       unsigned int flags, uintptr_t *phys)
 {

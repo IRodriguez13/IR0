@@ -77,6 +77,8 @@ static int drm_getcap(struct drm_file *file, void *data)
 	switch (req->capability)
 	{
 	case DRM_CAP_DUMB_BUFFER:
+		req->value = drm_core_check_feature(file->dev, DRIVER_GEM);
+		return 0;
 	case DRM_CAP_VBLANK_HIGH_CRTC:
 	case DRM_CAP_DUMB_PREFERRED_DEPTH:
 	case DRM_CAP_DUMB_PREFER_SHADOW:
@@ -131,6 +133,7 @@ static int drm_setclientcap(struct drm_file *file, void *data)
 
 static const struct drm_ioctl_desc drm_ioctls[] = {
 	DRM_IOCTL_DEF(DRM_IOCTL_VERSION, drm_version),
+	DRM_IOCTL_DEF(DRM_IOCTL_GEM_CLOSE, drm_gem_close_ioctl),
 	DRM_IOCTL_DEF(DRM_IOCTL_GET_CAP, drm_getcap),
 	DRM_IOCTL_DEF(DRM_IOCTL_SET_CLIENT_CAP, drm_setclientcap),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETRESOURCES, drm_mode_getresources),
@@ -139,6 +142,9 @@ static const struct drm_ioctl_desc drm_ioctls[] = {
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETCONNECTOR, drm_mode_getconnector),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETPLANERESOURCES, drm_mode_getplane_res),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETPLANE, drm_mode_getplane),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CREATE_DUMB, drm_mode_create_dumb_ioctl),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_MAP_DUMB, drm_mode_mmap_dumb_ioctl),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_DESTROY_DUMB, drm_mode_destroy_dumb_ioctl),
 };
 
 int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg)

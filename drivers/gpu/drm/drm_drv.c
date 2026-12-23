@@ -44,6 +44,7 @@ static int drm_open(struct file *f)
 
 static void drm_release(struct file *f)
 {
+	drm_gem_release(f->private_data);
 	kfree(f->private_data);
 	f->private_data = NULL;
 }
@@ -53,12 +54,18 @@ static int64_t drm_chr_ioctl(struct file *f, uint32_t cmd, void *arg)
 	return drm_ioctl(f->private_data, cmd, arg);
 }
 
+static int drm_chr_mmap(struct file *f, struct mmap_region *vma)
+{
+	return drm_gem_mmap(f->private_data, vma);
+}
+
 static const struct file_operations drm_fops = {
 	.type = FILE_DEVFS,
 	.name = "drm",
 	.open = drm_open,
 	.release = drm_release,
 	.ioctl = drm_chr_ioctl,
+	.mmap = drm_chr_mmap,
 };
 
 int drm_dev_register(struct drm_device *dev)
