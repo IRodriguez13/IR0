@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
 X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
 # Slots of the virt machine by address: the disks get their names in this order.
-VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(3)]
+VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(5)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 RESULT_RE = re.compile(
@@ -240,6 +240,8 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             argv += ["-fsdev", f"local,id=conf9p,path={share},security_model=none",
                      "-device", "virtio-9p-pci,fsdev=conf9p,mount_tag=conf9p,"
                      "disable-legacy=on"]
+            # A GPU for the DRM cases.
+            argv += ["-device", "virtio-gpu-pci"]
             return run_cmd(argv, args.timeout + 30)
         finally:
             disk.unlink(missing_ok=True)
@@ -261,6 +263,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     disk = Path(name)
     scratch = disk.with_suffix(".ext2")
     fat = disk.with_suffix(".fat16")
+    share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
         if root_disk(binary, disk, ltp, args.root_fs) != 0:
@@ -284,11 +287,16 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             if made:
                 argv += ["-drive", f"file={image},format=raw,if=none,id={bus}",
                          "-device", f"virtio-blk-device,drive={bus},bus={bus}"]
+        # The 9p share and a GPU, after the disks so they keep vda..vdc.
+        argv += ["-fsdev", f"local,id=conf9p,path={share},security_model=none",
+                 "-device", f"virtio-9p-device,fsdev=conf9p,mount_tag=conf9p,bus={VIRTIO_BUS[3]}",
+                 "-device", f"virtio-gpu-device,bus={VIRTIO_BUS[4]}"]
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)
         scratch.unlink(missing_ok=True)
         fat.unlink(missing_ok=True)
+        shutil.rmtree(share, ignore_errors=True)
 
 
 # --- judging ---------------------------------------------------------------

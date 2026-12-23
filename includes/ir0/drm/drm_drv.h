@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: drm_drv.h
+ * Description: The DRM core's device and driver (Linux include/drm/drm_drv.h
+ * shape). A driver fills a struct drm_device and registers it; the core
+ * gives it /dev/dri/cardN, /sys/class/drm/cardN and the DRM ioctls.
+ */
+
+#pragma once
+
+#include <stdint.h>
+
+/* drm_driver.driver_features, Linux enum drm_driver_feature. */
+#define DRIVER_GEM	(1u << 0)
+#define DRIVER_MODESET	(1u << 1)
+#define DRIVER_RENDER	(1u << 3)
+#define DRIVER_ATOMIC	(1u << 4)
+
+struct drm_driver
+{
+	const char *name;	/* "virtio_gpu" */
+	const char *desc;
+	const char *date;
+	int major;
+	int minor;
+	int patchlevel;
+	uint32_t driver_features;
+};
+
+struct drm_device
+{
+	const struct drm_driver *driver;
+	void *dev_private;
+	/* The parent device in sysfs, as struct fb_info: NULL bus is virtual. */
+	const char *bus;
+	const char *parent;
+	int index;		/* N of cardN, set by drm_dev_register() */
+};
+
+/*
+ * drm_dev_register - Publish @dev as /dev/dri/cardN. @dev lives for ever.
+ * Returns 0, -ENOSPC when every minor is taken, or another -errno.
+ */
+int drm_dev_register(struct drm_device *dev);
+
+/* drm_core_check_feature - Does @dev's driver have @feature? */
+static inline int drm_core_check_feature(const struct drm_device *dev,
+					 uint32_t feature)
+{
+	return (dev->driver->driver_features & feature) != 0;
+}

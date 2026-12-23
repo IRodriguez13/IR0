@@ -724,6 +724,8 @@ LIB_OBJS = \
     drivers/tty/pty.o \
     drivers/tty/vt/vt_ioctl.o \
     drivers/tty/tty_smoke.o \
+    drivers/gpu/drm/drm_drv.o \
+    drivers/gpu/drm/drm_ioctl.o \
     drivers/video/fbmem.o \
     drivers/video/fb_chrdev.o \
     drivers/input/input.o \

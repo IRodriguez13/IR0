@@ -26,6 +26,7 @@ pub mod export;
 pub mod block;
 pub mod clock;
 pub mod dma;
+pub mod drm;
 pub mod driver;
 pub mod errno;
 pub mod irq;

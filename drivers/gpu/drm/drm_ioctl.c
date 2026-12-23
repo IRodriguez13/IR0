@@ -1,0 +1,171 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: drm_ioctl.c
+ * Description: The DRM ioctl table (Linux drm_ioctl.c): the argument is
+ * copied in and out by the size the table knows, as Linux does, so a
+ * newer or older userspace struct is truncated or zero-filled.
+ */
+
+#include "drm_internal.h"
+
+#include <drm/drm.h>
+#include <ir0/copy_user.h>
+#include <ir0/errno.h>
+#include <string.h>
+
+/* Linux drm_ioctl.h: the request number of a DRM ioctl. */
+#define DRM_IOCTL_NR(n) _IOC_NR(n)
+/* Linux drm_ioctl() keeps arguments up to this size on the stack. */
+#define DRM_ARG_MAX 128
+
+typedef int drm_ioctl_t(struct drm_file *file, void *data);
+
+struct drm_ioctl_desc
+{
+	uint32_t cmd;
+	drm_ioctl_t *func;
+};
+
+/* Linux drm_copy_field(): copy what fits, report the whole length. */
+static int drm_copy_field(char *buf, __kernel_size_t *len, const char *value)
+{
+	size_t full = value ? strlen(value) : 0;
+	size_t n = full < *len ? full : *len;
+
+	*len = full;
+	if (n && copy_to_user(buf, value, n) != 0)
+		return -EFAULT;
+	return 0;
+}
+
+static int drm_version(struct drm_file *file, void *data)
+{
+	const struct drm_driver *drv = file->dev->driver;
+	struct drm_version *v = data;
+	int ret;
+
+	v->version_major = drv->major;
+	v->version_minor = drv->minor;
+	v->version_patchlevel = drv->patchlevel;
+	ret = drm_copy_field(v->name, &v->name_len, drv->name);
+	if (!ret)
+		ret = drm_copy_field(v->date, &v->date_len, drv->date);
+	if (!ret)
+		ret = drm_copy_field(v->desc, &v->desc_len, drv->desc);
+	return ret;
+}
+
+static int drm_getcap(struct drm_file *file, void *data)
+{
+	struct drm_get_cap *req = data;
+
+	req->value = 0;
+	/* Only these two are answered without modesetting. */
+	switch (req->capability)
+	{
+	case DRM_CAP_TIMESTAMP_MONOTONIC:
+		req->value = 1;
+		return 0;
+	case DRM_CAP_PRIME:
+		return 0;
+	}
+	if (!drm_core_check_feature(file->dev, DRIVER_MODESET))
+		return -EOPNOTSUPP;
+	switch (req->capability)
+	{
+	case DRM_CAP_DUMB_BUFFER:
+	case DRM_CAP_VBLANK_HIGH_CRTC:
+	case DRM_CAP_DUMB_PREFERRED_DEPTH:
+	case DRM_CAP_DUMB_PREFER_SHADOW:
+	case DRM_CAP_ASYNC_PAGE_FLIP:
+	case DRM_CAP_PAGE_FLIP_TARGET:
+	case DRM_CAP_CURSOR_WIDTH:
+	case DRM_CAP_CURSOR_HEIGHT:
+	case DRM_CAP_ADDFB2_MODIFIERS:
+	case DRM_CAP_CRTC_IN_VBLANK_EVENT:
+	case DRM_CAP_SYNCOBJ:
+	case DRM_CAP_SYNCOBJ_TIMELINE:
+	case DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP:
+		/* Nothing behind them yet: the driver gains them with KMS. */
+		return 0;
+	}
+	return -EINVAL;
+}
+
+static int drm_setclientcap(struct drm_file *file, void *data)
+{
+	struct drm_set_client_cap *req = data;
+
+	if (!drm_core_check_feature(file->dev, DRIVER_MODESET))
+		return -EOPNOTSUPP;
+	switch (req->capability)
+	{
+	case DRM_CLIENT_CAP_STEREO_3D:
+		return req->value > 1 ? -EINVAL : 0;
+	case DRM_CLIENT_CAP_UNIVERSAL_PLANES:
+		if (req->value > 1)
+			return -EINVAL;
+		file->universal_planes = req->value;
+		return 0;
+	case DRM_CLIENT_CAP_ATOMIC:
+		if (!drm_core_check_feature(file->dev, DRIVER_ATOMIC))
+			return -EOPNOTSUPP;
+		if (req->value > 2)
+			return -EINVAL;
+		file->atomic = req->value != 0;
+		file->universal_planes = file->universal_planes || file->atomic;
+		return 0;
+	case DRM_CLIENT_CAP_ASPECT_RATIO:
+		if (req->value > 1)
+			return -EINVAL;
+		file->aspect_ratio = req->value;
+		return 0;
+	}
+	return -EINVAL;
+}
+
+#define DRM_IOCTL_DEF(ioctl, fn) [DRM_IOCTL_NR(ioctl)] = { .cmd = ioctl, .func = fn }
+
+static const struct drm_ioctl_desc drm_ioctls[] = {
+	DRM_IOCTL_DEF(DRM_IOCTL_VERSION, drm_version),
+	DRM_IOCTL_DEF(DRM_IOCTL_GET_CAP, drm_getcap),
+	DRM_IOCTL_DEF(DRM_IOCTL_SET_CLIENT_CAP, drm_setclientcap),
+};
+
+int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg)
+{
+	const struct drm_ioctl_desc *desc;
+	uint8_t kdata[DRM_ARG_MAX];
+	uint32_t nr = DRM_IOCTL_NR(cmd);
+	uint32_t in_size;
+	uint32_t out_size;
+	uint32_t ksize;
+	int ret;
+
+	if (!file)
+		return -ENODEV;
+	if (_IOC_TYPE(cmd) != DRM_IOCTL_BASE || nr >= sizeof(drm_ioctls) / sizeof(drm_ioctls[0]))
+		return -EINVAL;
+	desc = &drm_ioctls[nr];
+	if (!desc->func)
+		return -EINVAL;
+	ksize = _IOC_SIZE(desc->cmd);
+	in_size = (cmd & IOC_IN) ? _IOC_SIZE(cmd) : 0;
+	out_size = (cmd & IOC_OUT) ? _IOC_SIZE(cmd) : 0;
+	if (ksize > sizeof(kdata))
+		return -EINVAL;
+	if (in_size > ksize)
+		in_size = ksize;
+	if (out_size > ksize)
+		out_size = ksize;
+	memset(kdata, 0, sizeof(kdata));
+	if (in_size && copy_from_user(kdata, arg, in_size) != 0)
+		return -EFAULT;
+	ret = desc->func(file, kdata);
+	if (out_size && copy_to_user(arg, kdata, out_size) != 0 && !ret)
+		ret = -EFAULT;
+	return ret;
+}

@@ -5,6 +5,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::dma::DmaBuf;
+use crate::drm;
 use crate::errno::{Result, EIO, ENODEV, ENOSPC};
 use crate::klog;
 use crate::sync::Mutex;
@@ -48,6 +49,16 @@ static GPU: Gpu = Gpu {
     scanouts: Mutex::new([None; MAX_SCANOUTS]),
 };
 static BOUND: AtomicBool = AtomicBool::new(false);
+
+/// Linux drivers/gpu/drm/virtio: name, desc and version as it reports them.
+static DRIVER: drm::Driver = drm::Driver::new(
+    c"virtio_gpu",
+    c"virtio GPU",
+    c"0",
+    (0, 1, 0),
+    drm::DRIVER_MODESET | drm::DRIVER_GEM,
+);
+static CARD: drm::Device = drm::Device::new(&DRIVER);
 
 /// Send the command `fill` writes (its length returned) and check that
 /// the response is `expect`; `read` then parses it.
@@ -131,5 +142,7 @@ pub fn probe(transport: Transport) -> Result {
             klog::info(c"VIRTIO", format_args!("gpu: scanout {i} {}x{}", m.width, m.height));
         }
     }
+    CARD.register()?;
+    klog::info(c"VIRTIO", format_args!("gpu: /dev/dri/card{}", CARD.index()));
     Ok(())
 }

@@ -4,7 +4,6 @@
 # A case that starts passing is reported as FIXED: remove its line.
 # See Documentation/conformance.md.
 
-fs_9p_unlink_open_file TCONF  # the arm64 guest has no virtio-9p share
 fs_dev_hci_user_addresses TCONF  # no HCI controller on virt
 fs_sys_class_device_links TCONF  # virt has no framebuffer
 sig_fpe_si_code TCONF  # arm64 traps FP exceptions only optionally; QEMU cortex-a57 does not (FPCR trap enables RAZ)

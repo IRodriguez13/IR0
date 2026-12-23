@@ -222,6 +222,12 @@ int virtio_9p_start(void)
 	return unreached("virtio_9p_start");
 }
 
+int drm_dev_register(void *dev)
+{
+	(void)dev;
+	return unreached("drm_dev_register");
+}
+
 void complete(void *x)
 {
 	(void)x;
