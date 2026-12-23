@@ -27,7 +27,7 @@
 /* Linux drm_mode_atomic_ioctl() has no limit; one commit's worth here. */
 #define DRM_ATOMIC_MAX_PROPS 256
 #define DRM_BLOB_MAX (1u << 20)
-#define DRM_MAX_PROPS_PER_OBJECT 12
+#define DRM_MAX_PROPS_PER_OBJECT 16
 
 struct drm_prop_enum
 {
@@ -107,10 +107,12 @@ int drm_mode_config_props_init(struct drm_device *dev)
 	c->prop_mode_id = drm_property_create(dev, "MODE_ID", DRM_MODE_PROP_BLOB | DRM_PROP_ATOMIC,
 					      0, 0, NULL, 0);
 	c->prop_dpms = drm_property_create(dev, "DPMS", DRM_MODE_PROP_ENUM, 0, 0, drm_dpms_enum, 4);
+	c->prop_hotspot_x = SRANGE("HOTSPOT_X");
+	c->prop_hotspot_y = SRANGE("HOTSPOT_Y");
 	if (!c->prop_type || !c->prop_fb_id || !c->prop_crtc_id || !c->prop_src_x ||
 	    !c->prop_src_y || !c->prop_src_w || !c->prop_src_h || !c->prop_crtc_x ||
 	    !c->prop_crtc_y || !c->prop_crtc_w || !c->prop_crtc_h || !c->prop_active ||
-	    !c->prop_mode_id || !c->prop_dpms)
+	    !c->prop_mode_id || !c->prop_dpms || !c->prop_hotspot_x || !c->prop_hotspot_y)
 		return -ENOMEM;
 	return 0;
 }
@@ -271,6 +273,12 @@ static unsigned int drm_object_props(struct drm_device *dev, struct drm_mode_obj
 		props[n++] = c->prop_crtc_y;
 		props[n++] = c->prop_crtc_w;
 		props[n++] = c->prop_crtc_h;
+		if (((struct drm_plane *)obj)->type == DRM_PLANE_TYPE_CURSOR &&
+		    drm_core_check_feature(dev, DRIVER_CURSOR_HOTSPOT))
+		{
+			props[n++] = c->prop_hotspot_x;
+			props[n++] = c->prop_hotspot_y;
+		}
 		break;
 	case DRM_MODE_OBJECT_CRTC:
 		props[n++] = c->prop_active;
@@ -316,6 +324,10 @@ static uint64_t drm_object_prop_value(struct drm_device *dev, struct drm_mode_ob
 			return s->crtc_w;
 		if (prop == c->prop_crtc_h)
 			return s->crtc_h;
+		if (prop == c->prop_hotspot_x)
+			return (uint64_t)(int64_t)s->hotspot_x;
+		if (prop == c->prop_hotspot_y)
+			return (uint64_t)(int64_t)s->hotspot_y;
 	}
 	else if (obj->type == DRM_MODE_OBJECT_CRTC)
 	{
@@ -528,6 +540,8 @@ static int drm_atomic_set_property(struct drm_atomic_state *state, struct drm_mo
 	if (obj->type == DRM_MODE_OBJECT_PLANE)
 	{
 		struct drm_plane_state *s = drm_atomic_plane(state, (struct drm_plane *)obj);
+		bool plane_has_hotspot = ((struct drm_plane *)obj)->type == DRM_PLANE_TYPE_CURSOR &&
+					 drm_core_check_feature(dev, DRIVER_CURSOR_HOTSPOT);
 
 		if (prop == c->prop_fb_id)
 		{
@@ -559,6 +573,10 @@ static int drm_atomic_set_property(struct drm_atomic_state *state, struct drm_mo
 			s->crtc_w = (uint32_t)value;
 		else if (prop == c->prop_crtc_h)
 			s->crtc_h = (uint32_t)value;
+		else if (prop == c->prop_hotspot_x && plane_has_hotspot)
+			s->hotspot_x = (int32_t)value;
+		else if (prop == c->prop_hotspot_y && plane_has_hotspot)
+			s->hotspot_y = (int32_t)value;
 		else
 			return -EINVAL;	/* "type" is immutable */
 		return 0;
@@ -945,4 +963,19 @@ int drm_connector_property_set_ioctl(struct drm_file *file, void *data)
 
 	return drm_setproperty(file, req->connector_id, DRM_MODE_OBJECT_CONNECTOR, req->prop_id,
 			       req->value);
+}
+
+/*
+ * Whether @file sees @plane (Linux drm_mode_getplane_res()): primary and
+ * cursor planes only for universal-plane clients, and a cursor the host
+ * draws only for atomic clients that set its hotspot.
+ */
+bool drm_plane_visible(const struct drm_file *file, const struct drm_plane *plane)
+{
+	if (plane->type != DRM_PLANE_TYPE_OVERLAY && !file->universal_planes)
+		return false;
+	if (plane->type == DRM_PLANE_TYPE_CURSOR && file->atomic && !file->cursor_hotspot &&
+	    drm_core_check_feature(plane->dev, DRIVER_CURSOR_HOTSPOT))
+		return false;
+	return true;
 }

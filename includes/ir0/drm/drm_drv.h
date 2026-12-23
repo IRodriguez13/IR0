@@ -19,6 +19,8 @@
 #define DRIVER_MODESET	(1u << 1)
 #define DRIVER_RENDER	(1u << 3)
 #define DRIVER_ATOMIC	(1u << 4)
+/* The host draws the cursor: it needs the hotspot (Linux, for virtual GPUs). */
+#define DRIVER_CURSOR_HOTSPOT	(1u << 9)
 
 struct drm_driver
 {

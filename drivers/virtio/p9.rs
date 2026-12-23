@@ -52,7 +52,7 @@ pub fn probe(transport: Transport) -> Result {
         }
     };
     *SHARE.buffers.lock() = Some(buffers);
-    SHARE.channel.start(transport, QUEUE_SIZE, c"virtio-9p")?;
+    SHARE.channel.start(transport, &[QUEUE_SIZE], c"virtio-9p")?;
     p9::client_start()
 }
 

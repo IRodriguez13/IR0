@@ -83,12 +83,16 @@ static int drm_getcap(struct drm_file *file, void *data)
 	case DRM_CAP_CRTC_IN_VBLANK_EVENT:
 		req->value = 1;
 		return 0;
+	case DRM_CAP_CURSOR_WIDTH:
+		req->value = file->dev->mode_config.cursor_width;
+		return 0;
+	case DRM_CAP_CURSOR_HEIGHT:
+		req->value = file->dev->mode_config.cursor_height;
+		return 0;
 	case DRM_CAP_DUMB_PREFERRED_DEPTH:
 	case DRM_CAP_DUMB_PREFER_SHADOW:
 	case DRM_CAP_ASYNC_PAGE_FLIP:
 	case DRM_CAP_PAGE_FLIP_TARGET:
-	case DRM_CAP_CURSOR_WIDTH:
-	case DRM_CAP_CURSOR_HEIGHT:
 	case DRM_CAP_ADDFB2_MODIFIERS:
 	case DRM_CAP_SYNCOBJ:
 	case DRM_CAP_SYNCOBJ_TIMELINE:
@@ -122,6 +126,11 @@ static int drm_setclientcap(struct drm_file *file, void *data)
 		file->atomic = req->value != 0;
 		file->universal_planes = file->universal_planes || file->atomic;
 		return 0;
+	case DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT:
+		if (!file->atomic || req->value > 1)
+			return -EINVAL;
+		file->cursor_hotspot = req->value;
+		return 0;
 	case DRM_CLIENT_CAP_ASPECT_RATIO:
 		if (req->value > 1)
 			return -EINVAL;
@@ -139,6 +148,8 @@ static const struct drm_ioctl_desc drm_ioctls[] = {
 	DRM_IOCTL_DEF(DRM_IOCTL_GET_CAP, drm_getcap),
 	DRM_IOCTL_DEF(DRM_IOCTL_WAIT_VBLANK, drm_wait_vblank_ioctl),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_PAGE_FLIP, drm_mode_page_flip_ioctl),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CURSOR, drm_mode_cursor_ioctl),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CURSOR2, drm_mode_cursor2_ioctl),
 	DRM_IOCTL_DEF(DRM_IOCTL_SET_CLIENT_CAP, drm_setclientcap),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETRESOURCES, drm_mode_getresources),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETCRTC, drm_mode_getcrtc),

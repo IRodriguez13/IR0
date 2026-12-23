@@ -144,8 +144,12 @@ void drm_fb_release(struct drm_file *file)
 	mutex_unlock(&drm_modeset_lock);
 }
 
-static int drm_framebuffer_add(struct drm_file *file, uint32_t width, uint32_t height,
-			       uint32_t format, uint32_t handle, uint32_t pitch,
+/*
+ * A framebuffer over @file's GEM @handle; @owner is the file that may
+ * remove it, NULL for the core's own (the legacy cursor's).
+ */
+static int drm_framebuffer_add(struct drm_file *file, struct drm_file *owner, uint32_t width,
+			       uint32_t height, uint32_t format, uint32_t handle, uint32_t pitch,
 			       uint32_t offset, uint32_t *fb_id)
 {
 	struct drm_device *dev = file->dev;
@@ -183,7 +187,7 @@ static int drm_framebuffer_add(struct drm_file *file, uint32_t width, uint32_t h
 		goto out_obj;
 	}
 	fb->dev = dev;
-	fb->owner = file;
+	fb->owner = owner;
 	fb->refcount = 1;
 	fb->format = format;
 	fb->width = width;
@@ -227,7 +231,7 @@ int drm_mode_addfb2_ioctl(struct drm_file *file, void *data)
 	}
 	if ((req->flags & DRM_MODE_FB_MODIFIERS) && req->modifier[0] != DRM_FORMAT_MOD_LINEAR)
 		return -EINVAL;
-	return drm_framebuffer_add(file, req->width, req->height, req->pixel_format,
+	return drm_framebuffer_add(file, file, req->width, req->height, req->pixel_format,
 				   req->handles[0], req->pitches[0], req->offsets[0],
 				   &req->fb_id);
 }
@@ -244,7 +248,7 @@ int drm_mode_addfb_ioctl(struct drm_file *file, void *data)
 		format = DRM_FORMAT_ARGB8888;
 	else
 		return -EINVAL;
-	return drm_framebuffer_add(file, req->width, req->height, format, req->handle,
+	return drm_framebuffer_add(file, file, req->width, req->height, format, req->handle,
 				   req->pitch, 0, &req->fb_id);
 }
 
@@ -436,4 +440,118 @@ out:
 	drm_property_blob_put(dev, blob);
 	mutex_unlock(&drm_modeset_lock);
 	return ret;
+}
+
+/*
+ * The legacy cursor (Linux drm_mode_cursor_universal()): a buffer becomes
+ * an internal framebuffer only the cursor plane holds; position and
+ * hotspot change the plane in a commit.
+ */
+static int drm_mode_cursor_common(struct drm_file *file, const struct drm_mode_cursor2 *req)
+{
+	struct drm_device *dev = file->dev;
+	struct drm_atomic_state *state;
+	struct drm_plane_state *ps;
+	struct drm_framebuffer *fb = NULL;
+	struct drm_crtc *crtc;
+	int32_t x, y;
+	int ret = 0;
+
+	if (!drm_core_check_feature(dev, DRIVER_MODESET))
+		return -EOPNOTSUPP;
+	if (!req->flags || (req->flags & ~DRM_MODE_CURSOR_FLAGS))
+		return -EINVAL;
+	if ((req->flags & DRM_MODE_CURSOR_BO) && req->handle)
+	{
+		uint32_t fb_id;
+
+		ret = drm_framebuffer_add(file, NULL, req->width, req->height, DRM_FORMAT_ARGB8888,
+					  req->handle, req->width * 4, 0, &fb_id);
+		if (ret)
+			return ret;
+		fb = drm_framebuffer_lookup(dev, fb_id);
+	}
+	state = kmalloc(sizeof(*state));
+	if (!state)
+	{
+		ret = -ENOMEM;
+		goto out_fb;
+	}
+	drm_atomic_state_init(state, dev);
+	mutex_lock(&drm_modeset_lock);
+	crtc = (struct drm_crtc *)drm_mode_object_find(dev, req->crtc_id, DRM_MODE_OBJECT_CRTC);
+	if (!crtc)
+	{
+		ret = -ENOENT;
+		goto out;
+	}
+	if (!crtc->cursor)
+	{
+		ret = -ENXIO;
+		goto out;
+	}
+	x = req->flags & DRM_MODE_CURSOR_MOVE ? req->x : crtc->cursor_x;
+	y = req->flags & DRM_MODE_CURSOR_MOVE ? req->y : crtc->cursor_y;
+	ps = drm_atomic_plane(state, crtc->cursor);
+	if (!(req->flags & DRM_MODE_CURSOR_BO))
+	{
+		fb = crtc->cursor->state.fb;
+		drm_framebuffer_get(fb);
+	}
+	else
+	{
+		ps->hotspot_x = req->hot_x;
+		ps->hotspot_y = req->hot_y;
+	}
+	if (fb)
+	{
+		ps->crtc = crtc;
+		ps->fb = fb;
+		ps->crtc_x = x;
+		ps->crtc_y = y;
+		ps->crtc_w = fb->width;
+		ps->crtc_h = fb->height;
+		ps->src_x = 0;
+		ps->src_y = 0;
+		ps->src_w = fb->width << 16;
+		ps->src_h = fb->height << 16;
+	}
+	else
+		memset(ps, 0, sizeof(*ps));
+	ret = drm_atomic_check(state, false);
+	if (!ret)
+	{
+		drm_atomic_commit(state);
+		if (req->flags & DRM_MODE_CURSOR_MOVE)
+		{
+			crtc->cursor_x = req->x;
+			crtc->cursor_y = req->y;
+		}
+	}
+out:
+	mutex_unlock(&drm_modeset_lock);
+	kfree(state);
+out_fb:
+	/* The plane holds what it shows; this hold was the lookup's. */
+	if (fb)
+	{
+		mutex_lock(&drm_modeset_lock);
+		drm_framebuffer_put(fb);
+		mutex_unlock(&drm_modeset_lock);
+	}
+	return ret;
+}
+
+int drm_mode_cursor_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_mode_cursor *req = data;
+	struct drm_mode_cursor2 req2 = { 0 };
+
+	memcpy(&req2, req, sizeof(*req));
+	return drm_mode_cursor_common(file, &req2);
+}
+
+int drm_mode_cursor2_ioctl(struct drm_file *file, void *data)
+{
+	return drm_mode_cursor_common(file, data);
 }

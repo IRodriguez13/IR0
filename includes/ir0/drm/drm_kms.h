@@ -104,6 +104,7 @@ struct drm_plane_state
 	int32_t crtc_x, crtc_y;
 	uint32_t crtc_w, crtc_h;
 	uint32_t src_x, src_y, src_w, src_h;	/* 16.16 fixed point */
+	int32_t hotspot_x, hotspot_y;		/* cursor planes */
 };
 
 struct drm_connector_state
@@ -155,6 +156,7 @@ struct drm_crtc
 	struct drm_plane *cursor;
 	struct drm_crtc_state state;
 	struct drm_vblank_crtc vblank;
+	int32_t cursor_x, cursor_y;		/* the legacy cursor ioctls' position */
 	unsigned int index;
 };
 
@@ -224,6 +226,7 @@ struct drm_mode_config
 	struct drm_property *prop_src_x, *prop_src_y, *prop_src_w, *prop_src_h;
 	struct drm_property *prop_crtc_x, *prop_crtc_y, *prop_crtc_w, *prop_crtc_h;
 	struct drm_property *prop_active, *prop_mode_id, *prop_dpms;
+	struct drm_property *prop_hotspot_x, *prop_hotspot_y;
 };
 
 /*

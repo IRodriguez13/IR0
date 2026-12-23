@@ -235,6 +235,19 @@ struct drm_event_vblank
 	unsigned int tv_sec, tv_usec, sequence, crtc_id;
 };
 
+struct drm_mode_cursor2
+{
+	unsigned int flags, crtc_id;
+	int x, y;
+	unsigned int width, height, handle;
+	int hot_x, hot_y;
+};
+
+#define DRM_IOCTL_MODE_CURSOR2 _IOWR(DRM_IOCTL_BASE, 0xBB, struct drm_mode_cursor2)
+#define DRM_CAP_CURSOR_WIDTH 0x8
+#define DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT 6
+#define DRM_MODE_CURSOR_BO 0x01
+#define DRM_MODE_CURSOR_MOVE 0x02
 #define DRM_IOCTL_WAIT_VBLANK _IOWR(DRM_IOCTL_BASE, 0x3a, union drm_wait_vblank)
 #define DRM_IOCTL_MODE_PAGE_FLIP _IOWR(DRM_IOCTL_BASE, 0xB0, struct drm_mode_crtc_page_flip)
 #define DRM_CAP_CRTC_IN_VBLANK_EVENT 0x12
@@ -833,6 +846,148 @@ int drm_page_flip(void)
 	/* Close with a flip in flight: its event goes with the file. */
 	flip.fb_id = fbs[1];
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* The cursor plane of the first CRTC as @fd sees it; 0 when hidden from it. */
+static unsigned int drm_cursor_plane(long fd)
+{
+	struct drm_mode_get_plane_res pres = { 0 };
+	unsigned int planes[8];
+	unsigned long long v;
+	unsigned int i;
+
+	pres.count_planes = 8;
+	pres.plane_id_ptr = (unsigned long)planes;
+	if (S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres) != 0)
+		return 0;
+	for (i = 0; i < pres.count_planes && i < 8; i++)
+	{
+		if (drm_prop(fd, planes[i], DRM_MODE_OBJECT_PLANE, "type", &v) && v == 2)
+			return planes[i];
+	}
+	return 0;
+}
+
+/* The legacy cursor as Xorg drives it, and the atomic view of it. */
+int drm_cursor(void)
+{
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_fb_cmd2 fb = { 0 };
+	struct drm_mode_crtc set = { 0 };
+	struct drm_mode_get_plane plane = { 0 };
+	struct drm_mode_cursor2 cur = { 0 };
+	struct drm_get_cap cap = { DRM_CAP_CURSOR_WIDTH, 0 };
+	struct drm_set_client_cap cc = { DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1 };
+	struct drm_mode_modeinfo mode;
+	unsigned int crtc, connector, encoder, cursor_plane, cursor_handle;
+	unsigned long long v;
+	long fd, atomic_fd;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GET_CAP, &cap), 0);
+	CHECK(cap.value == 64);
+	res.count_crtcs = res.count_connectors = res.count_encoders = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	res.connector_id_ptr = (unsigned long)&connector;
+	res.encoder_id_ptr = (unsigned long)&encoder;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	conn.connector_id = connector;
+	conn.count_modes = 1;
+	conn.modes_ptr = (unsigned long)&mode;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	create.width = mode.hdisplay;
+	create.height = mode.vdisplay;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	fb.width = mode.hdisplay;
+	fb.height = mode.vdisplay;
+	fb.pixel_format = DRM_FORMAT_XRGB8888;
+	fb.handles[0] = create.handle;
+	fb.pitches[0] = create.pitch;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB2, &fb), 0);
+	set.crtc_id = crtc;
+	set.fb_id = fb.fb_id;
+	set.set_connectors_ptr = (unsigned long)&connector;
+	set.count_connectors = 1;
+	set.mode = mode;
+	set.mode_valid = 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_SETCRTC, &set), 0);
+	create.width = create.height = 64;
+	create.handle = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	cursor_handle = create.handle;
+
+	/* Bad requests. */
+	cur.crtc_id = crtc;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), EINVAL);
+	cur.flags = DRM_MODE_CURSOR_MOVE;
+	cur.crtc_id = 0xdead;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), ENOENT);
+	cur.crtc_id = crtc;
+
+	/* An image with its hotspot, at a position. */
+	cur.flags = DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE;
+	cur.handle = cursor_handle;
+	cur.width = cur.height = 64;
+	cur.x = 100;
+	cur.y = 50;
+	cur.hot_x = 5;
+	cur.hot_y = 7;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), 0);
+	cursor_plane = drm_cursor_plane(fd);
+	CHECK(cursor_plane != 0);
+	plane.plane_id = cursor_plane;
+	plane.count_format_types = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANE, &plane), 0);
+	CHECK(plane.crtc_id == crtc && plane.fb_id != 0);
+	/* Moves keep the image; it may hang off the screen's edge. */
+	cur.flags = DRM_MODE_CURSOR_MOVE;
+	cur.x = -10;
+	cur.y = 300;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), 0);
+	plane.count_format_types = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANE, &plane), 0);
+	CHECK(plane.fb_id != 0);
+	/* Larger than the cursor size: refused. */
+	cur.flags = DRM_MODE_CURSOR_BO;
+	cur.width = cur.height = 65;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), EINVAL);
+
+	/* Atomic clients see the host-drawn cursor only with hotspots. */
+	OK(atomic_fd, S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0));
+	cc.capability = DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT;
+	EXPECT_ERR(S3(SYS_ioctl, atomic_fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), EINVAL);
+	cc.capability = DRM_CLIENT_CAP_ATOMIC;
+	EXPECT(S3(SYS_ioctl, atomic_fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), 0);
+	CHECK(drm_cursor_plane(atomic_fd) == 0);
+	cc.capability = DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT;
+	EXPECT(S3(SYS_ioctl, atomic_fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), 0);
+	CHECK(drm_cursor_plane(atomic_fd) == cursor_plane);
+	CHECK(drm_prop(atomic_fd, cursor_plane, DRM_MODE_OBJECT_PLANE, "HOTSPOT_X", &v) && v == 5);
+	CHECK(drm_prop(atomic_fd, cursor_plane, DRM_MODE_OBJECT_PLANE, "HOTSPOT_Y", &v) && v == 7);
+	CHECK(drm_prop(atomic_fd, cursor_plane, DRM_MODE_OBJECT_PLANE, "CRTC_X", &v) &&
+	      (long long)v == -10);
+	EXPECT(S1(SYS_close, atomic_fd), 0);
+
+	/* Handle 0 hides it. */
+	cur.flags = DRM_MODE_CURSOR_BO;
+	cur.handle = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), 0);
+	plane.count_format_types = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANE, &plane), 0);
+	CHECK(plane.fb_id == 0 && plane.crtc_id == 0);
+	/* Shown again; the file closes with the cursor up. */
+	cur.handle = cursor_handle;
+	cur.width = cur.height = 64;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), 0);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

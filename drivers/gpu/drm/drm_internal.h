@@ -43,6 +43,8 @@ struct drm_file
 	bool universal_planes;
 	bool atomic;
 	bool aspect_ratio;
+	/* An atomic client that sets cursor hotspots (Linux supports_virtualized_cursor_plane). */
+	bool cursor_hotspot;
 	/* GEM handle N names handles[N - 1]. */
 	struct drm_gem_object *handles[DRM_FILE_MAX_HANDLES];
 	/* Events to read, oldest first, and the room left for more. */
@@ -96,6 +98,9 @@ int drm_atomic_set_mode_blob(struct drm_atomic_state *state, struct drm_crtc *cr
 			     struct drm_property_blob *blob);
 int drm_atomic_check(struct drm_atomic_state *state, bool allow_modeset);
 void drm_atomic_commit(struct drm_atomic_state *state);
+bool drm_plane_visible(const struct drm_file *file, const struct drm_plane *plane);
+int drm_mode_cursor_ioctl(struct drm_file *file, void *data);
+int drm_mode_cursor2_ioctl(struct drm_file *file, void *data);
 int drm_atomic_commit_flips(struct drm_file *file, struct drm_atomic_state *state, uint32_t flags,
 			    uint64_t user_data);
 int drm_mode_createblob_ioctl(struct drm_file *file, void *data);

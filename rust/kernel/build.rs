@@ -31,7 +31,7 @@ fn main() {
         .arg("--allowlist-type")
         .arg("dev_t|ir0_driver_.*|mutex|partition_info_t|completion|ir0_spinlock|ir0_block_.*|drm_device|drm_driver|drm_output|drm_framebuffer|drm_kms_funcs|drm_plane|drm_gem_object")
         .arg("--allowlist-var")
-        .arg("E[A-Z0-9]+|IR0_BLOCK_FLAG_.*|DRIVER_[A-Z]+")
+        .arg("E[A-Z0-9]+|IR0_BLOCK_FLAG_.*|DRIVER_[A-Z_]+")
         .arg("-o")
         .arg(&out)
         .arg("--")

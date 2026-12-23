@@ -1,31 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! One virtqueue that carries one request at a time: the caller sleeps
-//! until the device's interrupt hands the request back.
+//! A device's virtqueues, each carrying one request at a time: the caller
+//! sleeps until the device's interrupt hands the request back.
 
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::errno::{Result, EIO, ENODEV};
+use crate::errno::{Result, EINVAL, EIO, ENODEV};
 use crate::irq::{self, Handler, Registration};
 use crate::klog;
 use crate::sync::{Completion, Mutex, SpinLock};
 use crate::virtio::{Buf, Queue, Transport};
 
+/// Queues of one device a channel drives (virtio-gpu: control and cursor).
+const MAX_QUEUES: usize = 2;
+
 struct Link {
     transport: Transport,
-    queue: Queue,
+    queues: [Option<Queue>; MAX_QUEUES],
     /// A request timed out: the device may still own its buffers.
     broken: bool,
 }
 
-pub struct Channel {
+/// One queue's request in flight: one at a time.
+struct Lane {
     io: Mutex<()>,
-    link: SpinLock<Option<Link>>,
-    irq: SpinLock<Option<Registration>>,
     done: Completion,
     written: AtomicU32,
     /// A killed caller left its request with the device.
     abandoned: AtomicBool,
+}
+
+impl Lane {
+    const fn new() -> Self {
+        Self {
+            io: Mutex::new(()),
+            done: Completion::new(),
+            written: AtomicU32::new(0),
+            abandoned: AtomicBool::new(false),
+        }
+    }
+}
+
+/// A device's virtqueues and the interrupt they share (Linux
+/// virtio_device and its vring_interrupt()s).
+pub struct Channel {
+    link: SpinLock<Option<Link>>,
+    irq: SpinLock<Option<Registration>>,
+    lanes: [Lane; MAX_QUEUES],
 }
 
 /// How long a caller waits for the device.
@@ -40,27 +61,31 @@ pub enum Wait {
 impl Channel {
     pub const fn new() -> Self {
         Self {
-            io: Mutex::new(()),
             link: SpinLock::new(None),
             irq: SpinLock::new(None),
-            done: Completion::new(),
-            written: AtomicU32::new(0),
-            abandoned: AtomicBool::new(false),
+            lanes: [const { Lane::new() }; MAX_QUEUES],
         }
     }
 
-    /// Take a negotiated device: queue 0 of up to `size` entries, its
+    /// Take a negotiated device: queue i of up to `sizes[i]` entries, the
     /// interrupt, then DRIVER_OK. On error the device is marked failed.
-    pub fn start(&'static self, transport: Transport, size: u16, name: &'static CStr) -> Result {
-        let queue = match transport.queue(0, size) {
-            Ok(q) => q,
-            Err(err) => {
-                transport.fail();
-                return Err(err);
+    pub fn start(&'static self, transport: Transport, sizes: &[u16], name: &'static CStr) -> Result {
+        let mut queues = [const { None }; MAX_QUEUES];
+        if sizes.is_empty() || sizes.len() > MAX_QUEUES {
+            transport.fail();
+            return Err(EINVAL);
+        }
+        for (i, &size) in sizes.iter().enumerate() {
+            match transport.queue(i as u16, size) {
+                Ok(q) => queues[i] = Some(q),
+                Err(err) => {
+                    transport.fail();
+                    return Err(err);
+                }
             }
-        };
+        }
         let irq = transport.irq();
-        *self.link.lock() = Some(Link { transport, queue, broken: false });
+        *self.link.lock() = Some(Link { transport, queues, broken: false });
         match irq::request(irq, self, name) {
             Ok(r) => *self.irq.lock() = Some(r),
             Err(err) => {
@@ -80,29 +105,36 @@ impl Channel {
         self.link.lock().as_ref().map(|l| l.transport.irq())
     }
 
-    /// Offer `bufs` as one request and sleep until the device returns it.
-    /// Returns how many bytes the device wrote.
+    /// Offer `bufs` as one request on queue 0 and sleep until the device
+    /// returns it. Returns how many bytes the device wrote.
     pub fn call(&self, bufs: &[Buf], wait: Wait) -> Result<u32> {
-        let _io = self.io.lock();
+        self.call_on(0, bufs, wait)
+    }
+
+    /// call() on queue `index`.
+    pub fn call_on(&self, index: usize, bufs: &[Buf], wait: Wait) -> Result<u32> {
+        let lane = self.lanes.get(index).ok_or(EINVAL)?;
+        let _io = lane.io.lock();
         // The buffers of a killed caller's request are the device's until
-        // it hands them back; only one request is in flight.
-        if self.abandoned.load(Ordering::Acquire) {
-            self.done.wait_killable()?;
-            self.abandoned.store(false, Ordering::Release);
+        // it hands them back; only one request is in flight per queue.
+        if lane.abandoned.load(Ordering::Acquire) {
+            lane.done.wait_killable()?;
+            lane.abandoned.store(false, Ordering::Release);
         }
-        self.done.reinit();
+        lane.done.reinit();
         {
             let mut guard = self.link.lock();
             let link = guard.as_mut().ok_or(ENODEV)?;
             if link.broken {
                 return Err(EIO);
             }
-            link.queue.add(bufs)?;
-            link.transport.notify(&link.queue);
+            let queue = link.queues[index].as_mut().ok_or(EINVAL)?;
+            queue.add(bufs)?;
+            link.transport.notify(queue);
         }
         match wait {
             Wait::Timeout(ns) => {
-                if !self.done.wait_timeout(ns) {
+                if !lane.done.wait_timeout(ns) {
                     if let Some(link) = self.link.lock().as_mut() {
                         link.broken = true;
                     }
@@ -111,13 +143,13 @@ impl Channel {
                 }
             }
             Wait::Killable => {
-                if let Err(err) = self.done.wait_killable() {
-                    self.abandoned.store(true, Ordering::Release);
+                if let Err(err) = lane.done.wait_killable() {
+                    lane.abandoned.store(true, Ordering::Release);
                     return Err(err);
                 }
             }
         }
-        Ok(self.written.load(Ordering::Acquire))
+        Ok(lane.written.load(Ordering::Acquire))
     }
 }
 
@@ -128,9 +160,14 @@ impl Handler for Channel {
             return;
         };
         link.transport.ack_interrupt();
-        while let Some((_, len)) = link.queue.pop_used() {
-            self.written.store(len, Ordering::Release);
-            self.done.complete();
+        for (queue, lane) in link.queues.iter_mut().zip(self.lanes.iter()) {
+            let Some(queue) = queue.as_mut() else {
+                continue;
+            };
+            while let Some((_, len)) = queue.pop_used() {
+                lane.written.store(len, Ordering::Release);
+                lane.done.complete();
+            }
         }
     }
 }

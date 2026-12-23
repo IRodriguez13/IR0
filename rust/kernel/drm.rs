@@ -8,7 +8,7 @@ use core::marker::PhantomData;
 use crate::bindings;
 use crate::errno::{from_c, Result};
 
-pub use bindings::{DRIVER_ATOMIC, DRIVER_GEM, DRIVER_MODESET, DRIVER_RENDER};
+pub use bindings::{DRIVER_ATOMIC, DRIVER_CURSOR_HOTSPOT, DRIVER_GEM, DRIVER_MODESET, DRIVER_RENDER};
 
 /// What the driver tells userspace about itself (DRM_IOCTL_VERSION) and
 /// the features it has.
@@ -210,6 +210,12 @@ impl Plane {
     pub fn position(&self) -> (i32, i32) {
         let s = &self.get().state;
         (s.crtc_x, s.crtc_y)
+    }
+
+    /// A cursor's hotspot inside its image.
+    pub fn hotspot(&self) -> (i32, i32) {
+        let s = &self.get().state;
+        (s.hotspot_x, s.hotspot_y)
     }
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! virtio-gpu (virtio 1.x, 5.7), 2D: the control queue and the display
-//! modes the host offers. The DRM core drives scanout through it.
+//! virtio-gpu (virtio 1.x, 5.7), 2D: the control queue, the display modes
+//! the host offers and the cursor queue. The DRM core drives scanout and
+//! the cursor through it.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -12,6 +13,10 @@ use crate::sync::Mutex;
 use crate::virtio::{Buf, Channel, Transport, Wait};
 
 const QUEUE_SIZE: u16 = 64;
+const CURSOR_QUEUE_SIZE: u16 = 16;
+/// controlq and cursorq (5.7.2).
+const CONTROLQ: usize = 0;
+const CURSORQ: usize = 1;
 /// The host answers each command or the device is gone.
 const TIMEOUT_NS: u64 = 5_000_000_000;
 const CONFIG_NUM_SCANOUTS: usize = 8;
@@ -28,6 +33,11 @@ const CMD_SET_SCANOUT: u32 = 0x0103;
 const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const CMD_UPDATE_CURSOR: u32 = 0x0300;
+const CMD_MOVE_CURSOR: u32 = 0x0301;
+/// struct virtio_gpu_update_cursor: header, pos (scanout, x, y, padding),
+/// resource, hot_x, hot_y, padding.
+const CURSOR_CMD_LEN: usize = HDR_LEN + 32;
 const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 /// enum virtio_gpu_formats for DRM's little-endian XRGB8888 and ARGB8888.
@@ -50,16 +60,28 @@ struct Messages {
     response: DmaBuf,
 }
 
+/// What the host shows as a scanout's cursor.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Cursor {
+    resource: u32,
+    hot: (i32, i32),
+}
+
 struct Gpu {
     channel: Channel,
     messages: Mutex<Option<Messages>>,
+    /// The cursor command; cursorq requests carry no response.
+    cursor_msg: Mutex<Option<DmaBuf>>,
     scanouts: Mutex<[Option<Mode>; MAX_SCANOUTS]>,
+    cursors: Mutex<[Cursor; MAX_OUTPUTS]>,
 }
 
 static GPU: Gpu = Gpu {
     channel: Channel::new(),
     messages: Mutex::new(None),
+    cursor_msg: Mutex::new(None),
     scanouts: Mutex::new([None; MAX_SCANOUTS]),
+    cursors: Mutex::new([Cursor { resource: 0, hot: (0, 0) }; MAX_OUTPUTS]),
 };
 static BOUND: AtomicBool = AtomicBool::new(false);
 
@@ -69,7 +91,7 @@ static DRIVER: drm::Driver = drm::Driver::new(
     c"virtio GPU",
     c"0",
     (0, 1, 0),
-    drm::DRIVER_MODESET | drm::DRIVER_GEM | drm::DRIVER_ATOMIC,
+    drm::DRIVER_MODESET | drm::DRIVER_GEM | drm::DRIVER_ATOMIC | drm::DRIVER_CURSOR_HOTSPOT,
     Some(&drm::KmsFuncs::<GpuKms>::TABLE),
 );
 /// Resource ids name host-side images; 0 is none.
@@ -99,10 +121,10 @@ fn command_with<R>(
     match extra {
         Some((buf, n)) => {
             let more = Buf { phys: buf.phys(0), len: n as u32, device_writes: false };
-            GPU.channel.call(&[out, more, back], Wait::Timeout(TIMEOUT_NS))?;
+            GPU.channel.call_on(CONTROLQ, &[out, more, back], Wait::Timeout(TIMEOUT_NS))?;
         }
         None => {
-            GPU.channel.call(&[out, back], Wait::Timeout(TIMEOUT_NS))?;
+            GPU.channel.call_on(CONTROLQ, &[out, back], Wait::Timeout(TIMEOUT_NS))?;
         }
     }
     if msgs.response.read32(0) != expect {
@@ -176,6 +198,7 @@ pub fn probe(transport: Transport) -> Result {
     }
     let setup = || -> Result<Messages> {
         transport.negotiate(0)?;
+        *GPU.cursor_msg.lock() = Some(DmaBuf::zeroed(CURSOR_CMD_LEN)?);
         Ok(Messages { command: DmaBuf::zeroed(MSG_MAX)?, response: DmaBuf::zeroed(MSG_MAX)? })
     };
     let messages = match setup() {
@@ -188,7 +211,7 @@ pub fn probe(transport: Transport) -> Result {
     };
     let count = (transport.config_read32(CONFIG_NUM_SCANOUTS) as usize).min(MAX_SCANOUTS);
     *GPU.messages.lock() = Some(messages);
-    GPU.channel.start(transport, QUEUE_SIZE, c"virtio-gpu")?;
+    GPU.channel.start(transport, &[QUEUE_SIZE, CURSOR_QUEUE_SIZE], c"virtio-gpu")?;
     read_display_info(count)?;
     for (i, output) in OUTPUTS.iter().enumerate().take(count.min(MAX_OUTPUTS)) {
         CARD.add_output(output, &FORMATS)?;
@@ -266,8 +289,8 @@ fn set_scanout(scanout: u32, id: u32, x: u32, y: u32, w: u32, h: u32) -> Result 
     })
 }
 
-/// Copy a rectangle of the guest pages into the host image, then show it.
-fn transfer_and_flush(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
+/// Copy a rectangle of the guest pages into the host image.
+fn transfer(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
     let offset = y as u64 * pitch as u64 + x as u64 * 4;
     simple(|c| {
         header(c, CMD_TRANSFER_TO_HOST_2D);
@@ -276,7 +299,12 @@ fn transfer_and_flush(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Re
         c.write32(HDR_LEN + 24, id);
         c.write32(HDR_LEN + 28, 0);
         HDR_LEN + 32
-    })?;
+    })
+}
+
+/// transfer(), then show the rectangle.
+fn transfer_and_flush(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
+    transfer(id, pitch, x, y, w, h)?;
     simple(|c| {
         header(c, CMD_RESOURCE_FLUSH);
         rect(c, HDR_LEN, x, y, w, h);
@@ -284,6 +312,51 @@ fn transfer_and_flush(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Re
         c.write32(HDR_LEN + 20, 0);
         HDR_LEN + 24
     })
+}
+
+/// UPDATE_CURSOR (a new image, resource 0 hides it) or MOVE_CURSOR on the
+/// cursor queue (Linux virtio_gpu_cursor_ping()).
+fn cursor_command(kind: u32, scanout: u32, pos: (i32, i32), cursor: Cursor) -> Result {
+    let mut guard = GPU.cursor_msg.lock();
+    let c = guard.as_mut().ok_or(ENODEV)?;
+    header(c, kind);
+    c.write32(HDR_LEN, scanout);
+    c.write32(HDR_LEN + 4, pos.0 as u32);
+    c.write32(HDR_LEN + 8, pos.1 as u32);
+    c.write32(HDR_LEN + 12, 0);
+    c.write32(HDR_LEN + 16, cursor.resource);
+    c.write32(HDR_LEN + 20, cursor.hot.0 as u32);
+    c.write32(HDR_LEN + 24, cursor.hot.1 as u32);
+    c.write32(HDR_LEN + 28, 0);
+    let out = Buf { phys: c.phys(0), len: CURSOR_CMD_LEN as u32, device_writes: false };
+    GPU.channel.call_on(CURSORQ, &[out], Wait::Timeout(TIMEOUT_NS)).map(|_| ())
+}
+
+/// Show the cursor plane: a new image or hotspot needs its pixels on the
+/// host and an update, a new position only a move.
+fn cursor_update(plane: &drm::Plane) -> Result {
+    let scanout = plane.possible_crtc();
+    let slot = scanout as usize;
+    if slot >= MAX_OUTPUTS {
+        return Err(EINVAL);
+    }
+    let (want, pos) = match (plane.crtc_index(), plane.fb()) {
+        (Some(_), Some(fb)) => {
+            let cursor = Cursor { resource: fb.driver_data() as u32, hot: plane.hotspot() };
+            (cursor, plane.position())
+        }
+        _ => (Cursor::default(), (0, 0)),
+    };
+    let mut cursors = GPU.cursors.lock();
+    if cursors[slot] == want && want.resource != 0 {
+        return cursor_command(CMD_MOVE_CURSOR, scanout, pos, want);
+    }
+    if let (true, Some(fb)) = (want.resource != 0, plane.fb()) {
+        transfer(want.resource, fb.pitch(), 0, 0, fb.width(), fb.height())?;
+    }
+    cursor_command(CMD_UPDATE_CURSOR, scanout, pos, want)?;
+    cursors[slot] = want;
+    Ok(())
 }
 
 struct GpuKms;
@@ -318,6 +391,9 @@ impl drm::Kms for GpuKms {
 
     fn plane_update(plane: &drm::Plane) {
         if plane.is_cursor() {
+            if cursor_update(plane).is_err() {
+                klog::error(c"VIRTIO", format_args!("gpu: cursor update failed"));
+            }
             return;
         }
         let result = match (plane.crtc_index(), plane.fb()) {

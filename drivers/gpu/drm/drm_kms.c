@@ -399,7 +399,7 @@ int drm_mode_getplane_res(struct drm_file *file, void *data)
 	{
 		struct drm_plane *plane = config->planes[i];
 
-		if (plane->type != DRM_PLANE_TYPE_OVERLAY && !file->universal_planes)
+		if (!drm_plane_visible(file, plane))
 			continue;
 		if (count < req->count_planes &&
 		    copy_to_user((uint32_t *)(uintptr_t)req->plane_id_ptr + count,
