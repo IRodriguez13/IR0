@@ -20,6 +20,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 - No stubs or fake success (honest `ENOSYS`); code and tests beat docs; no aspirational docs.
 - C: Allman, SPDX header, includes first and once, English comments.
 - A recurring review finding becomes an arch-guard check with an injected-violation self-test.
+- Hard bug hunt: start from `critical-bugs.md` (playbook + past cases); add an entry when a bug spans sessions or misled the search.
 
 # Proof & gates
 
