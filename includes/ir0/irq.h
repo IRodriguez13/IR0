@@ -21,6 +21,12 @@ void irq_init(void);
 int irq_hw_enable(uint32_t irq);
 int irq_request(uint32_t irq, ir0_irq_fn fn, void *data, const char *name);
 int irq_dispatch(uint32_t irq);
+/*
+ * irq_free - Drop the handler irq_request() installed (Linux free_irq()).
+ * The caller has stopped the source first (masked the line or the device's
+ * vector), so no new interrupt reaches the handler.
+ */
+void irq_free(uint32_t irq);
 
 /* Lines the portable table holds (Linux NR_IRQS). */
 #define IR0_NR_IRQS 256U

@@ -10,6 +10,7 @@
  *              another flag, as User Mode Linux does.
  */
 
+#include <ir0/msi.h>
 #include "hosted.h"
 
 #include <config.h>
@@ -260,4 +261,23 @@ int irq_show_cpu_rows(char *buf, size_t count)
 	return irq_show_cpu_row(buf, count, "LOC",
 				offsetof(struct ir0_cpu_local, local_timer_ticks),
 				"Local timer interrupts");
+}
+
+/* No device raises its own interrupts on hosted. */
+int msi_irq_alloc(void)
+{
+	return -ENODEV;
+}
+
+void msi_irq_free(uint32_t irq)
+{
+	(void)irq;
+}
+
+int msi_irq_message(uint32_t irq, uint64_t *address, uint32_t *data)
+{
+	(void)irq;
+	(void)address;
+	(void)data;
+	return -EINVAL;
 }

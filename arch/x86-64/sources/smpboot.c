@@ -68,6 +68,11 @@ struct acpi_madt
 /* Local APIC id of each logical CPU (Linux x86_cpu_to_apicid). */
 static uint32_t cpu_apicid[NR_CPUS];
 
+uint32_t x86_cpu_to_apicid(unsigned int cpu)
+{
+	return cpu < NR_CPUS ? cpu_apicid[cpu] : cpu_apicid[0];
+}
+
 /*
  * Next logical id for an enabled APIC that is not the boot CPU's. A CPU
  * the firmware lists but IR0 cannot drive is logged, never dropped

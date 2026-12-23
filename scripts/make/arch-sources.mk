@@ -47,6 +47,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/apic.o \
 	arch/x86-64/sources/tsc.o \
 	arch/x86-64/sources/smpboot.o \
+	arch/x86-64/sources/msi.o \
 	arch/x86-64/sources/tlb.o \
 	arch/x86-64/asm/entry/syscall_64.o \
 	arch/x86-64/asm/context/switch_x64.o
@@ -67,6 +68,7 @@ ARM64_BACKEND_OBJS = \
 	arch/arm64/sources/early.o \
 	arch/arm64/sources/timer.o \
 	arch/arm64/sources/smpboot.o \
+	arch/arm64/sources/msi.o \
 	drivers/rtc/rtc_pl031.o \
 	arch/arm64/sources/vdso.o \
 	arch/arm64/sources/mm_ops.o \

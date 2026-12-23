@@ -38,6 +38,15 @@ int irq_request(uint32_t irq, ir0_irq_fn fn, void *data, const char *name)
 	return 0;
 }
 
+void irq_free(uint32_t irq)
+{
+	if (irq >= IR0_NR_IRQS)
+		return;
+	g_fn[irq] = NULL;
+	g_data[irq] = NULL;
+	g_name[irq] = NULL;
+}
+
 int irq_dispatch(uint32_t irq)
 {
 	if (irq >= IR0_NR_IRQS || !g_fn[irq])

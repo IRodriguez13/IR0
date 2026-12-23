@@ -16,6 +16,8 @@ int apic_wakeup_secondary(uint32_t apicid, uintptr_t start_phys);
 void apic_enable(void);
 /* Raise @vector on the CPU with that APIC id. */
 void apic_send_vector(uint32_t apicid, uint8_t vector);
+/* Local APIC id of logical CPU @cpu (Linux x86_cpu_to_apicid). */
+uint32_t x86_cpu_to_apicid(unsigned int cpu);
 /* Boot CPU, IRQs on: measure the APIC timer against the system clock. */
 int apic_timer_calibrate(void);
 /* This CPU: enable its APIC and a periodic LOCAL_TIMER_VECTOR tick. */

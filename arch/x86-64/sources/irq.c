@@ -21,6 +21,7 @@
 #include <ir0/percpu.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "msi.h"
 
 /*
  * Lines irq_request() enabled. Drivers request them before the PIC is
@@ -73,6 +74,9 @@ int irq_show_cpu_rows(char *buf, size_t count)
 /* irq_request() backend: the handler is installed, open its PIC line. */
 int irq_hw_enable(uint32_t irq)
 {
+	/* An MSI IRQ has no line: the device unmasks it in its own table. */
+	if (x86_msi_irq_owned(irq))
+		return 0;
 	if (irq >= 16)
 		return -EINVAL;
 	irq_enabled_lines |= (uint16_t)(1U << irq);

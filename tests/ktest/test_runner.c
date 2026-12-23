@@ -45,6 +45,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_heap_block_check, "heap_block_check", 0 },
 	{ ktest_kmalloc_large, "kmalloc_large", 0 },
 	{ ktest_smp_call_function, "smp_call_function", 0 },
+	{ ktest_msi_irq_contract, "msi_irq_contract", 0 },
 	{ ktest_uname_build_mode, "uname_build_mode", 0 },
 	{ ktest_pmm_skips_reserved_ranges, "pmm_skips_reserved_ranges", 0 },
 	{ ktest_path, "path", 0 },

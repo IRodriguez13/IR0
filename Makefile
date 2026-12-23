@@ -632,6 +632,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_fork_rollback.o \
 	tests/ktest/test_lock_order.o \
 	tests/ktest/test_smp.o \
+	tests/ktest/test_msi.o \
 	ktm/ktm_invariant.o \
 	ktm/ktm_sched_gate.o
 

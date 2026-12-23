@@ -76,6 +76,16 @@ static void isr_handler64_dispatch(uint64_t vector, uint64_t *stack)
 		scheduler_ipi();
 		return;
 	}
+	if (vector >= X86_FIRST_MSI_VECTOR &&
+	    vector < X86_FIRST_MSI_VECTOR + X86_NR_MSI_VECTORS)
+	{
+		void *prev_frame = cpu_local_set_irq_frame(stack);
+
+		(void)irq_dispatch((uint32_t)(vector - X86_FIRST_PIC_VECTOR));
+		(void)cpu_local_set_irq_frame(prev_frame);
+		apic_eoi();
+		return;
+	}
 	if (vector >= X86_FIRST_PIC_VECTOR && vector <= X86_LAST_PIC_VECTOR)
 	{
 		uint8_t irq = (uint8_t)(vector - X86_FIRST_PIC_VECTOR);

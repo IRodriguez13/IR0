@@ -80,6 +80,38 @@ ISR_NOERRCODE 45  ; FPU
 ISR_NOERRCODE 46  ; ATA1
 ISR_NOERRCODE 47  ; ATA2
 ; Local APIC vectors (asm/irq_vectors.h): AP timer, spurious
+ISR_NOERRCODE 48 ; MSI
+ISR_NOERRCODE 49 ; MSI
+ISR_NOERRCODE 50 ; MSI
+ISR_NOERRCODE 51 ; MSI
+ISR_NOERRCODE 52 ; MSI
+ISR_NOERRCODE 53 ; MSI
+ISR_NOERRCODE 54 ; MSI
+ISR_NOERRCODE 55 ; MSI
+ISR_NOERRCODE 56 ; MSI
+ISR_NOERRCODE 57 ; MSI
+ISR_NOERRCODE 58 ; MSI
+ISR_NOERRCODE 59 ; MSI
+ISR_NOERRCODE 60 ; MSI
+ISR_NOERRCODE 61 ; MSI
+ISR_NOERRCODE 62 ; MSI
+ISR_NOERRCODE 63 ; MSI
+ISR_NOERRCODE 64 ; MSI
+ISR_NOERRCODE 65 ; MSI
+ISR_NOERRCODE 66 ; MSI
+ISR_NOERRCODE 67 ; MSI
+ISR_NOERRCODE 68 ; MSI
+ISR_NOERRCODE 69 ; MSI
+ISR_NOERRCODE 70 ; MSI
+ISR_NOERRCODE 71 ; MSI
+ISR_NOERRCODE 72 ; MSI
+ISR_NOERRCODE 73 ; MSI
+ISR_NOERRCODE 74 ; MSI
+ISR_NOERRCODE 75 ; MSI
+ISR_NOERRCODE 76 ; MSI
+ISR_NOERRCODE 77 ; MSI
+ISR_NOERRCODE 78 ; MSI
+ISR_NOERRCODE 79 ; MSI
 ISR_NOERRCODE 236 ; LOCAL_TIMER_VECTOR
 ISR_NOERRCODE 252 ; CALL_FUNCTION_VECTOR
 ISR_NOERRCODE 253 ; RESCHEDULE_VECTOR
@@ -162,3 +194,40 @@ isr_common_stub_64:
 ; GNU STACK SECTION - Prevents executable stack warning
 ; ===============================================================================
 section .note.GNU-stack noalloc noexec nowrite progbits
+
+; Entry points of the MSI vectors, in vector order (X86_FIRST_MSI_VECTOR).
+section .rodata
+global isr_msi_table
+isr_msi_table:
+    dq isr48_64
+    dq isr49_64
+    dq isr50_64
+    dq isr51_64
+    dq isr52_64
+    dq isr53_64
+    dq isr54_64
+    dq isr55_64
+    dq isr56_64
+    dq isr57_64
+    dq isr58_64
+    dq isr59_64
+    dq isr60_64
+    dq isr61_64
+    dq isr62_64
+    dq isr63_64
+    dq isr64_64
+    dq isr65_64
+    dq isr66_64
+    dq isr67_64
+    dq isr68_64
+    dq isr69_64
+    dq isr70_64
+    dq isr71_64
+    dq isr72_64
+    dq isr73_64
+    dq isr74_64
+    dq isr75_64
+    dq isr76_64
+    dq isr77_64
+    dq isr78_64
+    dq isr79_64
