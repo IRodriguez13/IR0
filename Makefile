@@ -469,6 +469,7 @@ KERNEL_OBJS = \
     mm/madvise.o \
     mm/mempolicy.o \
     mm/mincore.o \
+    mm/vmstat.o \
     mm/mlock.o \
     mm/filemap/filemap.o \
     mm/va_search.o \

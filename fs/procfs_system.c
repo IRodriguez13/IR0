@@ -21,6 +21,7 @@
 #include <ir0/irq.h>
 #include <ir0/percpu.h>
 #include <ir0/cpu.h>
+#include <ir0/vmstat.h>
 #include <stdarg.h>
 
 
@@ -87,21 +88,23 @@ int proc_meminfo_read(char *buf, size_t count)
 		       "MemFree:        %llu kB\n"
 		       "MemAvailable:   %llu kB\n"
 		       "Buffers:        %llu kB\n"
-		       "Cached:         0 kB\n"
+		       "Cached:         %llu kB\n"
 		       "SwapCached:     0 kB\n"
 		       "SwapTotal:      %llu kB\n"
 		       "SwapFree:       %llu kB\n"
 		       "Dirty:          %llu kB\n"
-		       "Shmem:          0 kB\n"
+		       "Shmem:          %llu kB\n"
 		       "Slab:           %llu kB\n",
 		       (unsigned long long)(total_frames * page_kb),
 		       (unsigned long long)(free_frames * page_kb),
 		       (unsigned long long)((free_frames + nr_clean_buffer_pages()) *
 					    page_kb),
 		       (unsigned long long)(nr_buffer_pages() * page_kb),
+		       (unsigned long long)(global_node_page_state(NR_FILE_PAGES) * page_kb),
 		       (unsigned long long)(swap.totalswap_pages * page_kb),
 		       (unsigned long long)(swap.freeswap_pages * page_kb),
 		       (unsigned long long)(nr_dirty_buffer_pages() * page_kb),
+		       (unsigned long long)(global_node_page_state(NR_SHMEM) * page_kb),
 		       (unsigned long long)((uint64_t)heap_used / BYTES_PER_KB));
 	if (len < 0)
 		return -1;

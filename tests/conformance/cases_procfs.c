@@ -410,6 +410,34 @@ int procfs_meminfo_dirty_goes(void)
 	return CONF_PASS;
 }
 
+/*
+ * The pages of a memfd are Shmem, and Cached, while it holds them, and
+ * leave both when it is closed (Linux NR_SHMEM, NR_FILE_PAGES).
+ */
+int procfs_meminfo_shmem(void)
+{
+	static char page[4096];
+	long shmem, cached;
+	long fd;
+	int i;
+
+	OK(shmem, meminfo("Shmem:"));
+	OK(cached, meminfo("Cached:"));
+	OK(fd, S2(SYS_memfd_create, "meminfo", 0));
+	for (i = 0; i < 256; i++)
+	{
+		page[0] = (char)i;
+		EXPECT(S3(SYS_write, fd, page, sizeof(page)), (long)sizeof(page));
+	}
+	rt_diag("shmem_kb=", meminfo("Shmem:") - shmem);
+	CHECK(meminfo("Shmem:") >= shmem + 1024);
+	CHECK(meminfo("Cached:") >= cached + 1024);
+	CHECK(meminfo("Cached:") >= meminfo("Shmem:"));
+	EXPECT(S1(SYS_close, fd), 0);
+	CHECK(meminfo("Shmem:") < shmem + 1024);
+	return CONF_PASS;
+}
+
 /* SwapTotal/SwapFree agree with sysinfo(2) and with /proc/swaps. */
 int procfs_swap_consistent(void)
 {

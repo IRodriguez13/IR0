@@ -31,6 +31,7 @@
 #include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
+#include <ir0/vmstat.h>
 
 static int tmpfs_stat(const char *path, stat_t *buf);
 static int tmpfs_mkdir(const char *path, mode_t mode);
@@ -313,6 +314,7 @@ static void tmpfs_free_pages_from(tmpfs_file_t *file, size_t first)
         pmm_free_frame(file->pages[i]);
         file->pages[i] = 0;
         file->nr_frames--;
+        shmem_account_page(-1);
         if (tmpfs && tmpfs->nr_pages > 0)
             tmpfs->nr_pages--;
     }
@@ -1031,6 +1033,7 @@ static uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err)
     paging_zero_phys_page(phys);
     file->pages[idx] = phys;
     file->nr_frames++;
+    shmem_account_page(1);
     if (tmpfs)
         tmpfs->nr_pages++;
     return (uint8_t *)phys_to_virt(phys);

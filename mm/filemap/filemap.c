@@ -27,6 +27,7 @@
 #include <ir0/vfs.h>
 #include <ir0/vfs_file.h>
 #include <ir0/vma.h>
+#include <ir0/vmstat.h>
 #include <string.h>
 
 #define FM_PAGE ((size_t)IR0_MM_PAGE_SIZE)
@@ -153,6 +154,8 @@ static int fm_read_page(struct filemap *fm, uint64_t index,
 	ir0_spin_unlock_irqrestore(&filemap_lock, flags);
 	if (ret != 0)
 		pmm_free_frame(phys);
+	else
+		mod_node_page_state(NR_FILE_PAGES, 1);
 	return ret;
 }
 
@@ -247,6 +250,7 @@ static void fm_drop_pages(struct filemap *fm, uint64_t index)
 	{
 		(void)page_tree_store(&fm->pages, index, 0);
 		pmm_free_frame(page & ~FM_DIRTY);
+		mod_node_page_state(NR_FILE_PAGES, -1);
 	}
 }
 

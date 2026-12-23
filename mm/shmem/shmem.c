@@ -22,6 +22,7 @@
 #include <ir0/stat.h>
 #include <ir0/uio.h>
 #include <ir0/vma.h>
+#include <ir0/vmstat.h>
 #include <string.h>
 
 #define PAGE_SZ PAGE_SIZE_4KB
@@ -61,6 +62,7 @@ static void shmem_drop_pages(struct shmem *m, uint64_t index)
 	{
 		(void)page_tree_store(&m->pages, index, 0);
 		pmm_free_frame(phys);
+		shmem_account_page(-1);
 	}
 }
 
@@ -80,6 +82,7 @@ static uintptr_t shmem_page(struct shmem *m, uint64_t index, int make)
 		pmm_free_frame(phys);
 		return 0;
 	}
+	shmem_account_page(1);
 	return phys;
 }
 
