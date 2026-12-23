@@ -92,6 +92,15 @@ struct proto_ops
 			  const void *val, socklen_t len);
 	int (*getsockopt)(struct socket *sock, int level, int name, void *val,
 			  socklen_t *len);
+	/* The family's own ioctls; NULL: FIONREAD and the netdevice(7) ones. */
+	int64_t (*ioctl)(struct socket *sock, uint32_t request, void *arg);
+};
+
+/* Linux struct net_proto_family: socket(2) of one address family. */
+struct net_proto_family
+{
+	int family;
+	int (*create)(int type, int protocol, struct socket **res);
 };
 
 /* The first member of the socket of every family. */
@@ -112,11 +121,10 @@ struct socket
 	struct file *file;
 };
 
-/* socket(2) of each family: 0 and a new socket, or -errno. */
-int unix_create(int type, int protocol, struct socket **res);
-int inet_create(int type, int protocol, struct socket **res);
-int hci_sock_create(int type, int protocol, struct socket **res);
-int64_t hci_sock_ioctl(struct socket *sock, uint32_t request, void *arg);
+/* The families socket(2) knows; a new family is a new entry in socket_sys.c. */
+extern const struct net_proto_family unix_family_ops;
+extern const struct net_proto_family inet_family_ops;
+extern const struct net_proto_family hci_family_ops;
 
 /*
  * Wait until @ready, @deadline (of sock_deadline()) or a signal: 0, -EAGAIN,

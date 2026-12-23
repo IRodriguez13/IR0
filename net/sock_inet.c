@@ -36,7 +36,7 @@ static const struct inet_protosw inetsw[] = {
 };
 
 /* Linux inet_create(): an unknown type, then a protocol not of the type. */
-int inet_create(int type, int protocol, struct socket **res)
+static int inet_create(int type, int protocol, struct socket **res)
 {
 	int err = -ESOCKTNOSUPPORT;
 	size_t i;
@@ -102,3 +102,8 @@ int inet_name_fill(union sock_kaddr *addr, uint32_t addr_be, uint16_t port)
 	addr->sin.sin_addr = addr_be;
 	return sizeof(struct sockaddr_in);
 }
+
+const struct net_proto_family inet_family_ops = {
+	.family = AF_INET,
+	.create = inet_create,
+};

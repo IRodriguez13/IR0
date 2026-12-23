@@ -79,14 +79,17 @@ static unsigned int hci_poll(struct socket *sock)
 	return 0;
 }
 
+static int64_t hci_sock_ioctl(struct socket *sock, uint32_t request, void *arg);
+
 static const struct proto_ops hci_ops = {
 	.family = AF_BLUETOOTH,
 	.release = hci_release,
 	.bind = hci_bind,
 	.poll = hci_poll,
+	.ioctl = hci_sock_ioctl,
 };
 
-int hci_sock_create(int type, int protocol, struct socket **res)
+static int hci_sock_create(int type, int protocol, struct socket **res)
 {
 	struct hci_sock *h;
 
@@ -105,7 +108,7 @@ int hci_sock_create(int type, int protocol, struct socket **res)
 	return 0;
 }
 
-int64_t hci_sock_ioctl(struct socket *sock, uint32_t request, void *arg)
+static int64_t hci_sock_ioctl(struct socket *sock, uint32_t request, void *arg)
 {
 	struct hci_sock *h = (struct hci_sock *)sock;
 	struct hci_dev_info_k info;
@@ -152,3 +155,8 @@ int64_t hci_sock_ioctl(struct socket *sock, uint32_t request, void *arg)
 	}
 	return -EINVAL;
 }
+
+const struct net_proto_family hci_family_ops = {
+	.family = AF_BLUETOOTH,
+	.create = hci_sock_create,
+};

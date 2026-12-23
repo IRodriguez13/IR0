@@ -114,26 +114,37 @@ static int move_addr_to_user(const union sock_kaddr *k, int klen,
 	return copy_to_user(ulen, &klen, sizeof(klen)) != 0 ? -EFAULT : 0;
 }
 
+/* The address families socket(2) creates (Linux sock_register()). */
+static const struct net_proto_family *const net_families[] = {
+	&unix_family_ops,
+	&inet_family_ops,
+	&hci_family_ops,
+};
+
 /*
  * Linux __sys_socket() and __sock_create(), in their order: the flag bits,
  * the range of the type, the family, and then what the family says.
  */
 static int sock_create(int family, int type, int protocol, struct socket **res)
 {
+	const struct net_proto_family *pf = NULL;
 	int base = type & SOCK_TYPE_MASK;
+	size_t i;
 
 	if (type & ~(SOCK_TYPE_MASK | SOCK_CLOEXEC | SOCK_NONBLOCK))
 		return -EINVAL;
-	if (family != AF_UNIX && family != AF_INET && family != AF_BLUETOOTH)
+	for (i = 0; i < sizeof(net_families) / sizeof(net_families[0]); i++)
+	{
+		if (net_families[i]->family == family)
+			pf = net_families[i];
+	}
+	if (!pf)
 		return -EAFNOSUPPORT;
 	if (base >= SOCK_MAX)
 		return -EINVAL;
 	if (KTM_FAULT_HIT("sock.create"))
 		return -ENOMEM;
-	if (family == AF_BLUETOOTH)
-		return hci_sock_create(base, protocol, res);
-	return family == AF_UNIX ? unix_create(base, protocol, res) :
-				   inet_create(base, protocol, res);
+	return pf->create(base, protocol, res);
 }
 
 /* A file for @sock, which is released when there is none. */
@@ -799,8 +810,8 @@ static int64_t sock_file_ioctl(struct file *f, uint32_t request, void *arg)
 	struct socket *sock = sock_of(f);
 	int n;
 
-	if (sock->ops->family == AF_BLUETOOTH)
-		return hci_sock_ioctl(sock, request, arg);
+	if (sock->ops->ioctl)
+		return sock->ops->ioctl(sock, request, arg);
 	if (request != IR0_CONSOLE_FIONREAD || !sock->ops->readable)
 		return sock_inet_ioctl(request, arg);
 	n = sock->ops->readable(sock);

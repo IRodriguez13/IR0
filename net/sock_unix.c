@@ -265,7 +265,7 @@ static void unix_for_each_queued(const struct unix_sock *u,
 	}
 }
 
-int unix_create(int type, int protocol, struct socket **res)
+static int unix_create(int type, int protocol, struct socket **res)
 {
 	struct unix_sock *u;
 
@@ -1395,4 +1395,9 @@ static const struct proto_ops unix_seqpacket_ops = {
 	.take_error = unix_take_error,
 	.readable = unix_readable,
 	.getsockopt = unix_getsockopt,
+};
+
+const struct net_proto_family unix_family_ops = {
+	.family = AF_UNIX,
+	.create = unix_create,
 };
