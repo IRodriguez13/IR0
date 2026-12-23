@@ -23,6 +23,12 @@
 #define THREAD_FLAGS 0x00010f00UL
 #define REARM_PROCS 4
 #define REARM_ROUNDS 20000
+/*
+ * The rearm children's whole run: 20000 setitimer(2) calls under a 50 us
+ * timer take ~4.5 s on an emulated (TCG) arm64. The case proves a race,
+ * not speed, so the bound only catches a child that never ends.
+ */
+#define REARM_WAIT_MS 30000L
 
 /* Linux struct sigevent: 64 bytes, the notification first. */
 struct ksigevent
@@ -268,7 +274,7 @@ int time_itimer_real_rearm_exit(void)
 	}
 	for (i = 0; i < REARM_PROCS; i++)
 	{
-		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(conf_child_status(pids[i], &status, REARM_WAIT_MS), pids[i]);
 		EXPECT(status, 0);
 	}
 	/* Time for a stale timer to fire into a freed process. */
