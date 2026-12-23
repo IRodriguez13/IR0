@@ -228,6 +228,24 @@ int drm_dev_register(void *dev)
 	return unreached("drm_dev_register");
 }
 
+int drm_output_init(void *dev, void *out, const uint32_t *formats,
+		    unsigned int format_count)
+{
+	(void)dev;
+	(void)out;
+	(void)formats;
+	(void)format_count;
+	return unreached("drm_output_init");
+}
+
+void drm_connector_set_mode(void *connector, uint32_t width, uint32_t height)
+{
+	(void)connector;
+	(void)width;
+	(void)height;
+	unreached("drm_connector_set_mode");
+}
+
 void complete(void *x)
 {
 	(void)x;

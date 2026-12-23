@@ -23,3 +23,12 @@ struct drm_file
 };
 
 int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg);
+
+struct drm_mode_object *drm_mode_object_find(struct drm_device *dev,
+					     uint32_t id, uint32_t type);
+int drm_mode_getresources(struct drm_file *file, void *data);
+int drm_mode_getcrtc(struct drm_file *file, void *data);
+int drm_mode_getencoder(struct drm_file *file, void *data);
+int drm_mode_getconnector(struct drm_file *file, void *data);
+int drm_mode_getplane_res(struct drm_file *file, void *data);
+int drm_mode_getplane(struct drm_file *file, void *data);

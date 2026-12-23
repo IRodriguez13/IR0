@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <ir0/drm/drm_kms.h>
 #include <stdint.h>
 
 /* drm_driver.driver_features, Linux enum drm_driver_feature. */
@@ -38,6 +39,7 @@ struct drm_device
 	const char *bus;
 	const char *parent;
 	int index;		/* N of cardN, set by drm_dev_register() */
+	struct drm_mode_config mode_config;
 };
 
 /*

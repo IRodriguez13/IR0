@@ -44,6 +44,65 @@ struct drm_get_cap
 #define DRM_CAP_TIMESTAMP_MONOTONIC 0x6
 #define DRM_MAJOR 226
 
+/* Linux include/uapi/drm/drm_mode.h. */
+struct drm_mode_card_res
+{
+	unsigned long long fb_id_ptr, crtc_id_ptr, connector_id_ptr, encoder_id_ptr;
+	unsigned int count_fbs, count_crtcs, count_connectors, count_encoders;
+	unsigned int min_width, max_width, min_height, max_height;
+};
+
+struct drm_mode_modeinfo
+{
+	unsigned int clock;
+	unsigned short hdisplay, hsync_start, hsync_end, htotal, hskew;
+	unsigned short vdisplay, vsync_start, vsync_end, vtotal, vscan;
+	unsigned int vrefresh, flags, type;
+	char name[32];
+};
+
+struct drm_mode_get_connector
+{
+	unsigned long long encoders_ptr, modes_ptr, props_ptr, prop_values_ptr;
+	unsigned int count_modes, count_props, count_encoders;
+	unsigned int encoder_id, connector_id, connector_type, connector_type_id;
+	unsigned int connection, mm_width, mm_height, subpixel, pad;
+};
+
+struct drm_mode_get_encoder
+{
+	unsigned int encoder_id, encoder_type, crtc_id, possible_crtcs, possible_clones;
+};
+
+struct drm_mode_get_plane_res
+{
+	unsigned long long plane_id_ptr;
+	unsigned int count_planes;
+};
+
+struct drm_mode_get_plane
+{
+	unsigned int plane_id, crtc_id, fb_id, possible_crtcs, gamma_size;
+	unsigned int count_format_types;
+	unsigned long long format_type_ptr;
+};
+
+struct drm_set_client_cap
+{
+	unsigned long long capability, value;
+};
+
+#define DRM_IOCTL_SET_CLIENT_CAP _IOW(DRM_IOCTL_BASE, 0x0d, struct drm_set_client_cap)
+#define DRM_IOCTL_MODE_GETRESOURCES _IOWR(DRM_IOCTL_BASE, 0xA0, struct drm_mode_card_res)
+#define DRM_IOCTL_MODE_GETENCODER _IOWR(DRM_IOCTL_BASE, 0xA6, struct drm_mode_get_encoder)
+#define DRM_IOCTL_MODE_GETCONNECTOR _IOWR(DRM_IOCTL_BASE, 0xA7, struct drm_mode_get_connector)
+#define DRM_IOCTL_MODE_GETPLANERESOURCES _IOWR(DRM_IOCTL_BASE, 0xB5, struct drm_mode_get_plane_res)
+#define DRM_IOCTL_MODE_GETPLANE _IOWR(DRM_IOCTL_BASE, 0xB6, struct drm_mode_get_plane)
+#define DRM_CLIENT_CAP_UNIVERSAL_PLANES 2
+#define DRM_MODE_CONNECTED 1
+#define DRM_MODE_TYPE_PREFERRED (1 << 3)
+#define DRM_FORMAT_XRGB8888 0x34325258u
+
 int drm_card_version(void)
 {
 	struct drm_version v = { 0 };
@@ -97,5 +156,79 @@ int drm_card_version(void)
 	EXPECT(S3(SYS_read, sys, sysdev, sizeof(sysdev)), 6);
 	CHECK(rt_memeq(sysdev, "226:0\n", 6));
 	EXPECT(S1(SYS_close, sys), 0);
+	return CONF_PASS;
+}
+
+/* libdrm's drmModeGetResources() / GetConnector() / GetPlaneResources(). */
+int drm_kms_query(void)
+{
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_get_encoder enc = { 0 };
+	struct drm_mode_get_plane_res pres = { 0 };
+	struct drm_mode_get_plane plane = { 0 };
+	struct drm_set_client_cap cc = { DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1 };
+	struct drm_mode_modeinfo mode;
+	unsigned int crtcs[4], connectors[4], encoders[4], planes[8], formats[8];
+	unsigned int enc_id;
+	unsigned int i;
+	int xrgb = 0;
+	long fd;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	/* Counts first, then the arrays. */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	CHECK(res.count_crtcs >= 1 && res.count_crtcs <= 4);
+	CHECK(res.count_connectors >= 1 && res.count_connectors <= 4);
+	CHECK(res.count_encoders >= 1 && res.count_encoders <= 4);
+	CHECK(res.min_width > 0 && res.max_width >= res.min_width);
+	res.crtc_id_ptr = (unsigned long)crtcs;
+	res.connector_id_ptr = (unsigned long)connectors;
+	res.encoder_id_ptr = (unsigned long)encoders;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	CHECK(crtcs[0] != 0 && connectors[0] != 0 && encoders[0] != 0);
+
+	conn.connector_id = connectors[0];
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	CHECK(conn.connection == DRM_MODE_CONNECTED);
+	CHECK(conn.count_modes >= 1 && conn.count_encoders == 1);
+	conn.count_modes = 1;
+	conn.modes_ptr = (unsigned long)&mode;
+	conn.encoders_ptr = (unsigned long)&enc_id;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	CHECK(mode.type & DRM_MODE_TYPE_PREFERRED);
+	CHECK(mode.hdisplay >= 640 && mode.vdisplay >= 480);
+	CHECK(mode.vrefresh == 60);
+	CHECK(mode.htotal > mode.hsync_end && mode.hsync_end > mode.hsync_start &&
+	      mode.hsync_start >= mode.hdisplay);
+	CHECK(mode.vtotal > mode.vsync_end && mode.vsync_end > mode.vsync_start &&
+	      mode.vsync_start >= mode.vdisplay);
+
+	enc.encoder_id = enc_id;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETENCODER, &enc), 0);
+	CHECK(enc.possible_crtcs & 1);
+	enc.encoder_id = 0xffff;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETENCODER, &enc), ENOENT);
+
+	/* Without universal planes only overlays are listed: none here. */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres), 0);
+	CHECK(pres.count_planes == 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres), 0);
+	CHECK(pres.count_planes == 2 * res.count_crtcs);
+	pres.plane_id_ptr = (unsigned long)planes;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres), 0);
+	plane.plane_id = planes[0];
+	plane.count_format_types = 8;
+	plane.format_type_ptr = (unsigned long)formats;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANE, &plane), 0);
+	CHECK(plane.possible_crtcs & 1);
+	for (i = 0; i < plane.count_format_types && i < 8; i++)
+		xrgb |= formats[i] == DRM_FORMAT_XRGB8888;
+	CHECK(xrgb);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

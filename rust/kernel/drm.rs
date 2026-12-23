@@ -3,7 +3,6 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use core::ptr;
 
 use crate::bindings;
 use crate::errno::{from_c, Result};
@@ -44,15 +43,26 @@ pub struct Device(UnsafeCell<bindings::drm_device>);
 // user; nothing else changes after that.
 unsafe impl Sync for Device {}
 
+/// DRM_FORMAT_XRGB8888 (drm_fourcc.h: fourcc_code('X', 'R', '2', '4')).
+pub const FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
+
 impl Device {
     pub const fn new(driver: &'static Driver) -> Self {
-        Self(UnsafeCell::new(bindings::drm_device {
-            driver: &driver.0,
-            dev_private: ptr::null_mut(),
-            bus: ptr::null(),
-            parent: ptr::null(),
-            index: -1,
-        }))
+        // SAFETY: drm_device is plain C data; all zeroes is its empty state.
+        let mut raw: bindings::drm_device = unsafe { core::mem::zeroed() };
+        raw.driver = &driver.0;
+        raw.index = -1;
+        Self(UnsafeCell::new(raw))
+    }
+
+    /// Add `output` (before register()): its primary plane scans out
+    /// `formats`.
+    pub fn add_output(&'static self, output: &'static Output, formats: &'static [u32]) -> Result {
+        // SAFETY: both live for ever; registration has not happened, so the
+        // core is not reading the device yet.
+        from_c(unsafe {
+            bindings::drm_output_init(self.0.get(), output.0.get(), formats.as_ptr(), formats.len() as u32)
+        })
     }
 
     /// Publish the device as /dev/dri/cardN.
@@ -65,5 +75,24 @@ impl Device {
     pub fn index(&self) -> i32 {
         // SAFETY: see the Sync impl.
         unsafe { (*self.0.get()).index }
+    }
+}
+
+/// A CRTC with its planes, encoder and connector (struct drm_output).
+pub struct Output(UnsafeCell<bindings::drm_output>);
+
+// SAFETY: the C core owns the contents once added; Rust only passes it on.
+unsafe impl Sync for Output {}
+
+impl Output {
+    pub const fn new() -> Self {
+        // SAFETY: plain C data, empty when zeroed.
+        Self(UnsafeCell::new(unsafe { core::mem::zeroed() }))
+    }
+
+    /// The host offers `width` x `height` here (0 x 0: disconnected).
+    pub fn set_mode(&self, width: u32, height: u32) {
+        // SAFETY: the connector is part of this output, which lives for ever.
+        unsafe { bindings::drm_connector_set_mode(&mut (*self.0.get()).connector, width, height) }
     }
 }

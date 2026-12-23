@@ -59,6 +59,11 @@ static DRIVER: drm::Driver = drm::Driver::new(
     drm::DRIVER_MODESET | drm::DRIVER_GEM,
 );
 static CARD: drm::Device = drm::Device::new(&DRIVER);
+/// One output per scanout, up to the core's CRTC count.
+const MAX_OUTPUTS: usize = 4;
+static OUTPUTS: [drm::Output; MAX_OUTPUTS] = [const { drm::Output::new() }; MAX_OUTPUTS];
+/// Linux virtio_gpu_formats: the host's XRGB8888.
+static FORMATS: [u32; 1] = [drm::FORMAT_XRGB8888];
 
 /// Send the command `fill` writes (its length returned) and check that
 /// the response is `expect`; `read` then parses it.
@@ -137,8 +142,11 @@ pub fn probe(transport: Transport) -> Result {
     *GPU.messages.lock() = Some(messages);
     GPU.channel.start(transport, QUEUE_SIZE, c"virtio-gpu")?;
     read_display_info(count)?;
-    for i in 0..count {
-        if let Some(m) = mode(i) {
+    for (i, output) in OUTPUTS.iter().enumerate().take(count.min(MAX_OUTPUTS)) {
+        CARD.add_output(output, &FORMATS)?;
+        let m = mode(i).unwrap_or_default();
+        output.set_mode(m.width, m.height);
+        if m.width != 0 {
             klog::info(c"VIRTIO", format_args!("gpu: scanout {i} {}x{}", m.width, m.height));
         }
     }

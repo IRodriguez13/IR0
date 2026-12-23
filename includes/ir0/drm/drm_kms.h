@@ -1,0 +1,166 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: drm_kms.h
+ * Description: KMS objects of the DRM core (Linux drm_mode_object.h,
+ * drm_crtc.h, drm_plane.h, drm_encoder.h, drm_connector.h, drm_modes.h in
+ * one place): CRTCs, planes, encoders and connectors, each with the state
+ * an atomic commit swaps.
+ */
+
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct drm_device;
+struct drm_framebuffer;
+
+/* Linux drm_mode_object: the id userspace names it by, and its type. */
+struct drm_mode_object
+{
+	uint32_t id;
+	uint32_t type;		/* DRM_MODE_OBJECT_* */
+};
+
+/* Linux struct drm_display_mode, the fields struct drm_mode_modeinfo has. */
+struct drm_display_mode
+{
+	int clock;		/* kHz */
+	uint16_t hdisplay, hsync_start, hsync_end, htotal, hskew;
+	uint16_t vdisplay, vsync_start, vsync_end, vtotal, vscan;
+	uint32_t flags;		/* DRM_MODE_FLAG_* */
+	uint32_t type;		/* DRM_MODE_TYPE_* */
+	char name[32];
+};
+
+struct drm_crtc_state
+{
+	bool enable;
+	bool active;
+	struct drm_display_mode mode;
+};
+
+struct drm_plane_state
+{
+	struct drm_crtc *crtc;
+	struct drm_framebuffer *fb;
+	int32_t crtc_x, crtc_y;
+	uint32_t crtc_w, crtc_h;
+	uint32_t src_x, src_y, src_w, src_h;	/* 16.16 fixed point */
+};
+
+struct drm_connector_state
+{
+	struct drm_crtc *crtc;
+};
+
+enum drm_plane_type
+{
+	DRM_PLANE_TYPE_OVERLAY,
+	DRM_PLANE_TYPE_PRIMARY,
+	DRM_PLANE_TYPE_CURSOR,
+};
+
+struct drm_plane
+{
+	struct drm_mode_object base;
+	struct drm_device *dev;
+	enum drm_plane_type type;
+	uint32_t possible_crtcs;	/* bit N: the CRTC of index N */
+	const uint32_t *formats;	/* DRM_FORMAT_* fourccs */
+	unsigned int format_count;
+	struct drm_plane_state state;
+	unsigned int index;
+};
+
+struct drm_crtc
+{
+	struct drm_mode_object base;
+	struct drm_device *dev;
+	struct drm_plane *primary;
+	struct drm_plane *cursor;
+	struct drm_crtc_state state;
+	unsigned int index;
+};
+
+struct drm_encoder
+{
+	struct drm_mode_object base;
+	struct drm_device *dev;
+	uint32_t encoder_type;		/* DRM_MODE_ENCODER_* */
+	uint32_t possible_crtcs;
+	unsigned int index;
+};
+
+/* Linux enum drm_connector_status values. */
+#define connector_status_connected 1
+#define connector_status_disconnected 2
+
+#define DRM_CONNECTOR_MAX_MODES 8
+
+struct drm_connector
+{
+	struct drm_mode_object base;
+	struct drm_device *dev;
+	uint32_t connector_type;	/* DRM_MODE_CONNECTOR_* */
+	uint32_t connector_type_id;	/* N of Virtual-N */
+	uint32_t status;		/* connector_status_* */
+	uint32_t mm_width, mm_height;
+	struct drm_encoder *encoder;	/* the one it can use */
+	struct drm_display_mode modes[DRM_CONNECTOR_MAX_MODES];
+	unsigned int mode_count;
+	struct drm_connector_state state;
+	unsigned int index;
+};
+
+/*
+ * One display output, as virtio-gpu has per scanout: a CRTC with a primary
+ * and a cursor plane, a virtual encoder and a virtual connector.
+ */
+struct drm_output
+{
+	struct drm_crtc crtc;
+	struct drm_plane primary;
+	struct drm_plane cursor;
+	struct drm_encoder encoder;
+	struct drm_connector connector;
+};
+
+#define DRM_MAX_CRTCS 4
+#define DRM_MAX_PLANES 8
+#define DRM_MAX_ENCODERS 4
+#define DRM_MAX_CONNECTORS 4
+#define DRM_MAX_OBJECTS 128
+
+/* Linux struct drm_mode_config: a device's KMS objects and limits. */
+struct drm_mode_config
+{
+	uint32_t min_width, max_width, min_height, max_height;
+	uint32_t cursor_width, cursor_height;
+	struct drm_crtc *crtcs[DRM_MAX_CRTCS];
+	struct drm_plane *planes[DRM_MAX_PLANES];
+	struct drm_encoder *encoders[DRM_MAX_ENCODERS];
+	struct drm_connector *connectors[DRM_MAX_CONNECTORS];
+	unsigned int num_crtc, num_plane, num_encoder, num_connector;
+	/* Object id N names objects[N - 1]. */
+	struct drm_mode_object *objects[DRM_MAX_OBJECTS];
+};
+
+/*
+ * drm_output_init - Add @out to @dev before drm_dev_register(): its planes
+ * scan out the @format_count fourccs of @formats; the cursor takes ARGB8888.
+ * Returns 0 or -ENOSPC.
+ */
+int drm_output_init(struct drm_device *dev, struct drm_output *out,
+		    const uint32_t *formats, unsigned int format_count);
+
+/*
+ * drm_connector_set_mode - The host offers @width x @height on @connector
+ * (0 x 0: nothing is connected). The mode becomes its preferred one, with
+ * CVT reduced-blanking timings at 60 Hz, as Linux drm_cvt_mode().
+ */
+void drm_connector_set_mode(struct drm_connector *connector, uint32_t width,
+			    uint32_t height);
