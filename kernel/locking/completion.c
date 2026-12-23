@@ -5,6 +5,8 @@
 
 #include <ir0/clock_wait.h>
 #include <ir0/completion.h>
+#include <ir0/cpu.h>
+#include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/spinlock.h>
@@ -57,12 +59,38 @@ static int completion_take(struct completion *x)
 	return taken;
 }
 
+/*
+ * Before this CPU runs its first task (boot drivers) there is nothing to
+ * switch to: idle until the interrupt that completes it, the timer tick
+ * bounding the deadline. Interrupts must be on, as they are for drivers.
+ */
+static int completion_idle_wait(struct completion *x, uint64_t deadline)
+{
+	unsigned long flags;
+	int done;
+
+	for (;;)
+	{
+		flags = irq_save();
+		done = completion_take(x);
+		if (done || (deadline && ktime_get_ns() >= deadline))
+			break;
+		/* Returns with interrupts on; a complete() in between is kept. */
+		cpu_idle();
+	}
+	irq_restore(flags);
+	return done;
+}
+
 /* @deadline 0: no limit. Returns 1 when completed, 0 at the deadline. */
 static int completion_wait(struct completion *x, uint64_t deadline)
 {
 	process_t *self = process_get_current();
 	struct wait_queue_entry entry;
 	int done = 0;
+
+	if (!cpu_local()->sched_has_running_context)
+		return completion_idle_wait(x, deadline);
 
 	init_waitqueue_entry(&entry, self);
 	add_wait_queue(&x->wait, &entry);
