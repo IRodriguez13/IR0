@@ -7,12 +7,12 @@ use crate::mmio::Regs;
 use crate::pci;
 use crate::virtio::mmio::{self, MmioTransport};
 use crate::virtio::pci::{device_type, PciTransport};
-use crate::virtio::{Transport, ID_9P, ID_BLOCK};
-use crate::{virtio_blk, virtio_p9};
+use crate::virtio::{Transport, ID_9P, ID_BLOCK, ID_GPU};
+use crate::{virtio_blk, virtio_gpu, virtio_p9};
 
 /// The driver of each device type. A new driver is a new row.
 const DRIVERS: &[(u32, fn(Transport) -> Result)] =
-    &[(ID_BLOCK, virtio_blk::probe), (ID_9P, virtio_p9::probe)];
+    &[(ID_BLOCK, virtio_blk::probe), (ID_9P, virtio_p9::probe), (ID_GPU, virtio_gpu::probe)];
 
 fn bind(transport: Transport) -> Result {
     let id = transport.device_id();

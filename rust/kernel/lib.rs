@@ -93,3 +93,7 @@ mod virtio_blk;
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/p9.rs"]
 mod virtio_p9;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/virtio/gpu.rs"]
+mod virtio_gpu;
