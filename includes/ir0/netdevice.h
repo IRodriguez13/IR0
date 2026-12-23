@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <ir0/atomic.h>
+#include <ir0/device.h>
 #include <ir0/spinlock.h>
 
 #define ETH_ALEN	6
@@ -104,6 +105,9 @@ struct net_device
 	const struct net_device_ops *netdev_ops;
 	atomic_t polls;			/* netif_poll() calls not answered yet */
 	ir0_spinlock_t tx_lock;		/* Linux _xmit_lock: the transmit ring */
+	int ifindex;			/* set by register_netdev() */
+	/* /sys/class/net/<name>; dev.parent: the bus device, if any. */
+	struct device dev;
 	struct net_device *next;
 };
 

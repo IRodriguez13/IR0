@@ -11,7 +11,7 @@
 #include <ir0/fb.h>
 #include <ir0/errno.h>
 #include <ir0/paging.h>
-#include <ir0/sysfs.h>
+#include <ir0/device.h>
 #include <string.h>
 
 #define FB_MAJOR 29
@@ -27,30 +27,23 @@ static struct fb_info *registered_fbs[FB_MAX];
  * Linux's device_create(fb_class): /sys/class/graphics/fbN for a node /dev
  * serves: userspace finds the screen's device through that link.
  */
+static struct class fb_class = { .name = "graphics" };
+
 static void fb_sysfs_add(struct fb_info *info)
 {
 	char name[8];
-	struct sysfs_class_device dev = {
-		.cls = "graphics",
-		.name = name,
-		.bus = info->bus,
-		.parent = info->device,
-		.major = FB_MAJOR,
-		.minor = (unsigned int)info->node,
-	};
 
 	if (fb_open(info->node) != info)
 		return;
 	snprintf(name, sizeof(name), "fb%d", info->node);
-	(void)sysfs_class_device_add(&dev);
+	info->dev = device_create(&fb_class, info->device,
+				  IR0_MKDEV(FB_MAJOR, (unsigned int)info->node), info, name);
 }
 
-static void fb_sysfs_remove(int node)
+static void fb_sysfs_remove(struct fb_info *info)
 {
-	char name[8];
-
-	snprintf(name, sizeof(name), "fb%d", node);
-	sysfs_class_device_remove("graphics", name);
+	device_destroy(&fb_class, IR0_MKDEV(FB_MAJOR, (unsigned int)info->node));
+	info->dev = NULL;
 }
 
 int register_framebuffer(struct fb_info *info)
@@ -85,7 +78,7 @@ void unregister_framebuffer(struct fb_info *info)
 	{
 		if (info && registered_fbs[i] == info)
 		{
-			fb_sysfs_remove(i);
+			fb_sysfs_remove(info);
 			registered_fbs[i] = NULL;
 		}
 	}

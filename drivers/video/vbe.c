@@ -20,6 +20,7 @@
  */
 #include <stdint.h>
 #include <stdbool.h>
+#include <ir0/device.h>
 #include <ir0/fb.h>
 #include <ir0/boot_memory.h>
 #include <string.h>
@@ -59,10 +60,11 @@ static const struct fb_ops vbe_fb_ops = {
  * The firmware's linear screen is the platform device Linux's sysfb makes
  * of it on every architecture (simplefb, simpledrm).
  */
+static struct platform_device sysfb_device = { .name = "simple-framebuffer", .id = 0 };
+
 static struct fb_info vbe_fb = {
     .fbops = &vbe_fb_ops,
-    .bus = "platform",
-    .device = "platform/simple-framebuffer.0",
+    .device = &sysfb_device.dev,
 };
 
 /*
@@ -212,6 +214,8 @@ static int vbe_probe(void)
 #endif
         return -ENODEV;
     }
+    if (platform_device_register(&sysfb_device) != 0)
+        vbe_fb.device = NULL;
     return register_framebuffer(&vbe_fb);
 }
 

@@ -71,13 +71,13 @@ TEST_SRCS += test_fault_signal.c
 TEST_SRCS += test_kernel_string.c
 TEST_SRCS += test_crypto.c
 KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_heartfs.o host_sysfs.o \
-	host_sysfs_class_dev.o \
+	host_kernfs.o host_ksysfs.o host_base_core.o host_base_cpu.o \
 	host_usb_host_disabled.o \
 	host_kernel_string.o \
 	host_rtc_calendar.o \
 	host_kmem_stub.o host_serial_stub.o host_klog_stub.o host_pipe_fd_stub.o \
 	host_open_flags.o \
-	host_sysfs_net_stub.o host_sysfs_attr_stub.o \
+	host_sysfs_attr_stub.o \
 	host_path.o host_pipe.o host_blockdev.o \
 	host_arch_irq_stub.o host_arch_mm_stub.o host_spinlock.o \
 	host_ps2_set1.o host_kbd_translate.o host_keymap.o host_ps2_mouse_pkt.o \
@@ -100,7 +100,7 @@ KERNEL_HOST_OBJS += host_tlb_sync.o
 KERNEL_HOST_OBJS += host_vbe.o host_fbmem.o host_x86_ioremap.o
 KERNEL_HOST_OBJS += host_fault.o
 KERNEL_HOST_OBJS += host_swap_header.o host_swap.o host_swap_reclaim.o host_dma.o host_irq_dispatch.o
-KERNEL_HOST_OBJS += host_net_dev.o
+KERNEL_HOST_OBJS += host_net_dev.o host_net_sysfs.o
 KERNEL_HOST_OBJS += host_blake2s.o host_chacha20.o
 KERNEL_HOST_OBJS += host_ktm_console_mock.o \
 	host_ktm_video_mock.o host_ktm_audio_mock.o \
@@ -141,12 +141,19 @@ host_heartfs.o: $(KERNEL_ROOT)/fs/heartfs/heartfs.c $(HEART_SRC_BLOB)
 		-DIR0_BUILD_CC_STRING='"$(CC)"' -c -o $@ $<
 
 host_sysfs.o: $(KERNEL_ROOT)/fs/sysfs/sysfs.c
-	$(CC) $(KERNEL_CFLAGS) -I$(KERNEL_ROOT)/fs -include stdio.h -DTEST_HOST \
-		-DCONFIG_ENABLE_NETWORKING=0 -DCONFIG_ENABLE_BLUETOOTH=0 -c -o $@ $<
+	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
 
-host_sysfs_class_dev.o: $(KERNEL_ROOT)/fs/sysfs/class_dev.c
-	$(CC) $(KERNEL_CFLAGS) -I$(KERNEL_ROOT)/fs -include stdio.h -DTEST_HOST \
-		-c -o $@ $<
+host_kernfs.o: $(KERNEL_ROOT)/fs/sysfs/kernfs.c
+	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
+
+host_ksysfs.o: $(KERNEL_ROOT)/fs/sysfs/ksysfs.c
+	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
+
+host_base_core.o: $(KERNEL_ROOT)/drivers/base/core.c
+	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
+
+host_base_cpu.o: $(KERNEL_ROOT)/drivers/base/cpu.c
+	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<
 
 host_sysfs_attr_stub.o: host_sysfs_attr_stub.c
 	$(CC) $(KERNEL_CFLAGS) -include stdio.h -c -o $@ $<
@@ -272,6 +279,9 @@ host_dma.o: $(KERNEL_ROOT)/arch/x86-64/sources/dma.c
 	$(KERNEL_CC)
 
 host_irq_dispatch.o: $(KERNEL_ROOT)/kernel/irq/irq_dispatch.c
+	$(KERNEL_CC)
+
+host_net_sysfs.o: $(KERNEL_ROOT)/net/net-sysfs.c
 	$(KERNEL_CC)
 
 host_net_dev.o: $(KERNEL_ROOT)/net/dev.c

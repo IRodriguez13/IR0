@@ -29,37 +29,13 @@
 struct vfs_fstype;
 extern struct vfs_fstype sysfs_fs_type;
 
+/* /sys/kernel, /sys/console and /sys/firmware/ir0, before /sys is mounted. */
+int ksysfs_init(void);
+
 /* kernel/sys/utsname.c reads the hostname and the online CPU count. */
 int sys_kernel_hostname_read_reg(char *buf, size_t count);
 /* Count of CPUs currently marked online in sysfs (at least 1). */
 int sys_devices_cpu_online_count(void);
-
-/*
- * A class device, as Linux's device_create(): /sys/devices/<parent>/<cls>/
- * <name> holds dev, uevent and a subsystem link, and /sys/class/<cls>/<name>
- * and /sys/dev/char/<major>:<minor> link to it. A device whose parent sits on
- * a bus also gets a device link, the parent's subsystem link to
- * /sys/bus/<bus> and /sys/bus/<bus>/devices/<parent>.
- */
-struct sysfs_class_device
-{
-	const char *cls;	/* "graphics" */
-	const char *name;	/* "fb0" */
-	const char *bus;	/* parent's bus ("platform"); NULL: virtual */
-	const char *parent;	/* below /sys/devices: "platform/simplefb.0" */
-	const char *devname;	/* node below /dev; NULL: @name */
-	unsigned int major;
-	unsigned int minor;
-};
-
-int sysfs_class_device_add(const struct sysfs_class_device *info);
-void sysfs_class_device_remove(const char *cls, const char *name);
-
-/* /sys/class/net children appended by sysfs readdir. */
-int sys_class_net_collect_children(const char *dir_path,
-				   struct vfs_dirent *entries, int max_entries,
-				   int start_n);
-int sys_class_net_path_has_children(const char *path);
 
 /* /sys/firmware/ir0 — boot protocol snapshot (see Documentation/sysfs-firmware-ir0.md). */
 int sys_firmware_ir0_protocol_read_reg(char *buf, size_t count);

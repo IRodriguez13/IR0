@@ -222,8 +222,11 @@ listed.
 ## `/sys`
 
 `sysfs` exposes kernel/system data in a structured filesystem namespace.
-Nodes are registered in `pseudo_fs_nodes_register_all()` (`fs/pseudo_fs_nodes.c`)
-and backed by handlers in `fs/sysfs.c`.
+/sys is a tree, as Linux kernfs: each subsystem builds its own part with
+`<ir0/kobject.h>` (directories, `show()`/`store()` attributes, binary
+attributes and relative links) and `<ir0/device.h>` (buses, classes and
+devices). `fs/sysfs/kernfs.c` holds the tree; `fs/sysfs/sysfs.c` serves it.
+Removing a directory removes every link that points into it.
 
 ### Common Endpoints
 
@@ -236,12 +239,16 @@ and backed by handlers in `fs/sysfs.c`.
 - `/sys/kernel/reboot` — write `reboot` to request a synchronized restart
 - `/sys/kernel/poweroff` — write `poweroff` to request synchronized poweroff
 - `/sys/kernel/halt` — write `halt` to synchronize and halt the machine
-- `/sys/devices/system/cpu<N>` and `/sys/devices/system/cpu<N>/online`
-- `/sys/devices/system` / `/sys/devices/block`
+- `/sys/devices/system/cpu/{online,possible,present}` and one `cpuN`
+  device per possible CPU (`online`), linked from `/sys/bus/cpu/devices`
 - `/sys/console/mode`
-- `/sys/class/net` and `/sys/class/net/<iface>/...` (dynamic per interface)
-- `/sys/class/bluetooth/hci0/{address,state}`,
-  `/sys/class/bluetooth/{topology/neighbors,sessions}`
+- `/sys/class/<class>/<name>`: links to the device directory, below its
+  parent (`devices/platform/simple-framebuffer.0/graphics/fb0`) or in
+  `devices/virtual/<class>/` without one; `dev`, `uevent`, `subsystem` and
+  `device`, and `/sys/dev/{char,block}/M:m`
+- `/sys/class/net/<iface>/`: `address`, `broadcast`, `carrier`, `flags`,
+  `ifindex`, `mtu`, `operstate`, `type`... and `statistics/`
+- `/sys/class/bluetooth/hci0/{address,state}`
 - `/sys/firmware/ir0/{protocol,bootloader,cmdline,memory_map,framebuffer,acpi_rsdp,dtb,boot_detail}` —
   boot/firmware snapshot (see [`sysfs-firmware-ir0.md`](sysfs-firmware-ir0.md))
 

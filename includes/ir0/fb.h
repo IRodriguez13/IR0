@@ -16,6 +16,8 @@
 #include <stdint.h>
 #include <ir0/mm.h>
 
+struct device;
+
 #define FBIOGET_VSCREENINFO 0x4600  /* Linux uapi/fb.h */
 #define FBIOPUT_VSCREENINFO 0x4601
 #define FBIOGET_FSCREENINFO 0x4602
@@ -124,13 +126,9 @@ struct fb_info
 	uint64_t screen_size;		/* bytes, page aligned */
 	uint32_t pseudo_palette[16];	/* console colours, see fb_setcolreg */
 	const struct fb_ops *fbops;
-	/*
-	 * The screen's device, Linux's fb_info->device: its bus ("platform")
-	 * and path below /sys/devices ("platform/simple-framebuffer.0").
-	 * A NULL bus is a virtual screen.
-	 */
-	const char *bus;
-	const char *device;
+	/* The screen's device (Linux fb_info->device); NULL: a virtual one. */
+	struct device *device;
+	struct device *dev;		/* /sys/class/graphics/fbN */
 };
 
 /* Registration. Registering the same info again keeps its node. */

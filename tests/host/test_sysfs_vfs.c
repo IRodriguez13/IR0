@@ -10,31 +10,48 @@
 
 #include "test_harness_ir0.h"
 #include <fs/vfs.h>
+#include <ir0/device.h>
 #include <ir0/errno.h>
+#include <ir0/kobject.h>
 #include <ir0/open_flags.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
 #include <ir0/sysfs.h>
-#include <fs/sysfs_internal.h>
 #include <string.h>
 
 extern struct vfs_fstype sysfs_fs_type;
 
-static int read_at(const char *path, char *buf, size_t count, off_t off,
-		   size_t *done)
+static int read_at(const char *path, char *buf, size_t count, off_t off, size_t *done)
 {
 	return sysfs_fs_type.ops->read(path, buf, count, done, off);
+}
+
+static int has_entry(const char *dir, const char *name, unsigned char type)
+{
+	struct vfs_dirent ents[32];
+	int n = sysfs_fs_type.ops->readdir(dir, ents, 32);
+	int i;
+
+	for (i = 0; i < n; i++)
+	{
+		if (strcmp(ents[i].name, name) == 0)
+			return ents[i].type == type;
+	}
+	return 0;
 }
 
 void test_sysfs_vfs(void)
 {
 	static const char *const root_names[] = {
-		"kernel", "firmware", "devices", "console", "class"
+		"block", "bus", "class", "dev", "devices", "firmware", "kernel", "console",
 	};
+	static struct class test_class = { .name = "graphics" };
+	static struct platform_device parent = { .name = "simple-framebuffer", .id = 0 };
 	struct vfs_ops *ops = sysfs_fs_type.ops;
 	struct vfs_dirent ents[16];
 	struct ir0_statfs sfs;
-	char buf[32];
+	struct device *fb;
+	char buf[96];
 	stat_t st;
 	size_t done;
 	int n;
@@ -42,6 +59,8 @@ void test_sysfs_vfs(void)
 
 	TEST_BEGIN("sysfs_vfs");
 
+	ASSERT_EQ(ksysfs_init(), 0);
+	driver_init();
 	ASSERT_STR_EQ(sysfs_fs_type.name, "sysfs");
 	ASSERT(sysfs_fs_type.fs_flags & FS_NOSUID_DEFAULT);
 	ASSERT_EQ(sysfs_fs_type.mount("sysfs", "/mnt"), -EINVAL);
@@ -50,43 +69,32 @@ void test_sysfs_vfs(void)
 	memset(&sfs, 0, sizeof(sfs));
 	ASSERT_EQ(sysfs_fs_type.statfs("/sys", &sfs), 0);
 	ASSERT_EQ(sfs.f_type, IR0_SYSFS_MAGIC);
-	ASSERT_EQ(sfs.f_blocks, 0UL);
 
-	/* Lookup: directories synthesized, exact files keep their mode. */
+	/* Lookup: directories, attributes with their mode and a page of size. */
 	ASSERT_EQ(ops->stat("/sys", &st), 0);
 	ASSERT_EQ(st.st_mode, (mode_t)(S_IFDIR | 0555));
-	ASSERT(st.st_nlink == 2);
 	ASSERT_EQ(ops->stat("/sys/", &st), 0);
-	ASSERT(S_ISDIR(st.st_mode));
-	ASSERT_EQ(ops->stat("/sys/kernel", &st), 0);
 	ASSERT(S_ISDIR(st.st_mode));
 	ASSERT_EQ(ops->stat("/sys/kernel/", &st), 0);
 	ASSERT(S_ISDIR(st.st_mode));
 	ASSERT_EQ(ops->stat("/sys/firmware/ir0", &st), 0);
 	ASSERT(S_ISDIR(st.st_mode));
 	ASSERT_EQ(ops->stat("/sys/kernel/hostname", &st), 0);
-	ASSERT_EQ(st.st_mode, (mode_t)(S_IFREG | 0664));
+	ASSERT_EQ(st.st_mode, (mode_t)(S_IFREG | 0644));
 	ASSERT_EQ(st.st_size, (off_t)4096);
 	ASSERT_EQ(ops->stat("/sys/kernel/version", &st), 0);
 	ASSERT_EQ(st.st_mode, (mode_t)(S_IFREG | 0444));
-	ASSERT_EQ(st.st_size, (off_t)0);
-	ASSERT_EQ(ops->stat("/sys/kernel/panic", &st), 0);
-	ASSERT_EQ(st.st_mode, (mode_t)(S_IFREG | 0644));
-	ASSERT_EQ(ops->stat("/sys/devices/system", &st), 0);
-	ASSERT(S_ISDIR(st.st_mode));
 	ASSERT_EQ(ops->stat("/sys/devices/system/cpu/cpu0/online", &st), 0);
-	ASSERT_EQ(st.st_mode, (mode_t)(S_IFREG | 0664));
-	ASSERT_EQ(ops->stat("/sys/devices/system/cpu/cpu1", &st), 0);
-	ASSERT(S_ISDIR(st.st_mode));
-	ASSERT_EQ(ops->stat("/sys/devices/system/cpu/cpu2", &st), -ENOENT);
+	ASSERT_EQ(st.st_mode, (mode_t)(S_IFREG | 0644));
+	ASSERT_EQ(ops->stat("/sys/devices/system/cpu/cpu1", &st), -ENOENT);
 	ASSERT_EQ(ops->stat("/sys/nope", &st), -ENOENT);
-	ASSERT_EQ(ops->stat("/sys/kernel/hostname/extra", &st), -ENOENT);
+	ASSERT_EQ(ops->stat("/sys/kernel/hostname/extra", &st), -ENOTDIR);
 	ASSERT_EQ(ops->stat("/sysx", &st), -ENOENT);
 
-	/* Readdir follows registration order; the first name wins its type. */
+	/* Readdir: creation order. */
 	n = ops->readdir("/sys", ents, 16);
-	ASSERT_EQ(n, 5);
-	for (i = 0; i < 5; i++)
+	ASSERT_EQ(n, 8);
+	for (i = 0; i < 8; i++)
 	{
 		ASSERT_STR_EQ(ents[i].name, root_names[i]);
 		ASSERT_EQ(ents[i].type, DT_DIR);
@@ -95,71 +103,80 @@ void test_sysfs_vfs(void)
 	ASSERT_EQ(n, 11);
 	ASSERT_STR_EQ(ents[0].name, "hostname");
 	ASSERT_EQ(ents[0].type, DT_REG);
-	ASSERT_STR_EQ(ents[1].name, "version");
 	ASSERT_STR_EQ(ents[10].name, "halt");
-	n = ops->readdir("/sys/firmware", ents, 16);
-	ASSERT_EQ(n, 1);
-	ASSERT_STR_EQ(ents[0].name, "ir0");
-	ASSERT_EQ(ents[0].type, DT_DIR);
-	n = ops->readdir("/sys/devices", ents, 16);
-	ASSERT_EQ(n, 2);
-	ASSERT_STR_EQ(ents[0].name, "system");
-	ASSERT_EQ(ents[0].type, DT_DIR);
-	ASSERT_STR_EQ(ents[1].name, "block");
-	/* A node with children is a directory, as on Linux. */
-	n = ops->readdir("/sys/devices/system", ents, 16);
-	ASSERT_EQ(n, 1);
-	ASSERT_STR_EQ(ents[0].name, "cpu");
-	ASSERT_EQ(ops->stat("/sys/devices/system/cpu", &st), 0);
-	ASSERT(S_ISDIR(st.st_mode));
-	n = ops->readdir("/sys/devices/system/cpu", ents, 16);
-	{
-		int seen = 0;
-
-		for (i = 0; i < n; i++)
-			seen += strcmp(ents[i].name, "online") == 0 ||
-				strcmp(ents[i].name, "cpu1") == 0;
-		ASSERT_EQ(seen, 2);
-	}
+	ASSERT(has_entry("/sys/devices/system/cpu", "online", DT_REG));
+	ASSERT(has_entry("/sys/devices/system/cpu", "cpu0", DT_DIR));
+	ASSERT(has_entry("/sys/bus/cpu/devices", "cpu0", DT_LNK));
 	ASSERT_EQ(ops->readdir("/sys/kernel/version", ents, 16), -ENOTDIR);
 	ASSERT_EQ(ops->readdir("/sys", ents, 2), 2);
 
-	/* Read slices the generated text; write ignores the offset. */
+	/* Read slices the text made for each read. */
 	memset(buf, 0, sizeof(buf));
 	ASSERT_EQ(read_at("/sys/kernel/version", buf, 4, 0, &done), 0);
 	ASSERT_EQ(done, (size_t)4);
 	ASSERT_STR_EQ(buf, "ir0-");
 	ASSERT_EQ(read_at("/sys/kernel/version", buf, 8, 4, &done), 0);
 	ASSERT_EQ(done, (size_t)5);
-	ASSERT_STR_EQ(buf, "test\n");
 	ASSERT_EQ(read_at("/sys/kernel/version", buf, 4, 9, &done), 0);
 	ASSERT_EQ(done, (size_t)0);
 	ASSERT_EQ(read_at("/sys/kernel/version", buf, 4, -1, &done), -EINVAL);
 	ASSERT_EQ(read_at("/sys/kernel", buf, 4, 0, &done), -EISDIR);
 	ASSERT_EQ(read_at("/sys/missing", buf, 4, 0, &done), -ENOENT);
 	memset(buf, 0, sizeof(buf));
-	ASSERT_EQ(read_at("/sys/devices/system/cpu/cpu1/online", buf, 8, 0,
-			  &done), 0);
-	ASSERT_STR_EQ(buf, "1\n");
+	ASSERT_EQ(read_at("/sys/devices/system/cpu/possible", buf, 8, 0, &done), 0);
+	ASSERT_STR_EQ(buf, "0\n");
 
-	ASSERT_EQ(ops->write("/sys/kernel/version", "x", 1, &done, 0), -EINVAL);
-	ASSERT_EQ(ops->write("/sys/kernel/hostname", "box\n", 4, &done, 99), 0);
+	/* Write: a whole value from offset 0. */
+	ASSERT_EQ(ops->write("/sys/kernel/version", "x", 1, &done, 0), -EACCES);
+	ASSERT_EQ(ops->write("/sys/kernel/hostname", "box\n", 4, &done, 0), 0);
 	ASSERT_EQ(done, (size_t)4);
+	ASSERT_EQ(ops->write("/sys/kernel/hostname", "box\n", 4, &done, 9), -EINVAL);
 	memset(buf, 0, sizeof(buf));
 	ASSERT_EQ(read_at("/sys/kernel/hostname", buf, sizeof(buf), 0, &done), 0);
 	ASSERT_STR_EQ(buf, "box\n");
-	ASSERT_EQ(ops->write("/sys/devices/system/cpu/cpu0/online", "0\n", 2,
-			     &done, 0), -EOPNOTSUPP);
+	ASSERT_EQ(ops->write("/sys/devices/system/cpu/cpu0/online", "0\n", 2, &done, 0),
+		  -EOPNOTSUPP);
 	ASSERT_EQ(ops->write("/sys/kernel", "x", 1, &done, 0), -EISDIR);
 
-	/* Open: directories need O_DIRECTORY; a file with children does not open. */
+	/* A class device: relative links, followed on the way. */
+	ASSERT_EQ(platform_device_register(&parent), 0);
+	fb = device_create(&test_class, &parent.dev, IR0_MKDEV(29, 0), NULL, "fb0");
+	ASSERT(fb != NULL);
+	ASSERT_EQ(ops->stat("/sys/class/graphics/fb0", &st), 0);
+	ASSERT(S_ISLNK(st.st_mode));
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(ops->readlink("/sys/class/graphics/fb0", buf, sizeof(buf)),
+		  (int)strlen("../../devices/platform/simple-framebuffer.0/graphics/fb0"));
+	ASSERT_STR_EQ(buf, "../../devices/platform/simple-framebuffer.0/graphics/fb0");
+	memset(buf, 0, sizeof(buf));
+	ASSERT(ops->readlink("/sys/dev/char/29:0", buf, sizeof(buf)) > 0);
+	ASSERT_STR_EQ(buf, "../../devices/platform/simple-framebuffer.0/graphics/fb0");
+	memset(buf, 0, sizeof(buf));
+	ASSERT(ops->readlink("/sys/class/graphics/fb0/device", buf, sizeof(buf)) > 0);
+	ASSERT_STR_EQ(buf, "../../../simple-framebuffer.0");
+	memset(buf, 0, sizeof(buf));
+	ASSERT(ops->readlink("/sys/class/graphics/fb0/device/subsystem", buf, sizeof(buf)) > 0);
+	ASSERT_STR_EQ(buf, "../../../bus/platform");
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/dev/char/29:0/dev", buf, sizeof(buf), 0, &done), 0);
+	ASSERT_STR_EQ(buf, "29:0\n");
+	memset(buf, 0, sizeof(buf));
+	ASSERT_EQ(read_at("/sys/class/graphics/fb0/uevent", buf, sizeof(buf), 0, &done), 0);
+	ASSERT_STR_EQ(buf, "MAJOR=29\nMINOR=0\nDEVNAME=fb0\n");
+	ASSERT(has_entry("/sys/bus/platform/devices", "simple-framebuffer.0", DT_LNK));
+	ASSERT_EQ(ops->readlink("/sys/kernel/version", buf, sizeof(buf)), -EINVAL);
+
+	/* Removing the device removes every link to it. */
+	device_destroy(&test_class, IR0_MKDEV(29, 0));
+	ASSERT_EQ(ops->stat("/sys/class/graphics/fb0", &st), -ENOENT);
+	ASSERT_EQ(ops->stat("/sys/dev/char/29:0", &st), -ENOENT);
+	ASSERT_EQ(ops->stat("/sys/devices/platform/simple-framebuffer.0", &st), 0);
+
+	/* Open: directories need O_DIRECTORY. */
 	ASSERT_EQ(ops->open("/sys", 0), -EISDIR);
 	ASSERT_EQ(ops->open("/sys", IR0_O_DIRECTORY), 0);
 	ASSERT_EQ(ops->open("/sys/kernel/version", 0), 0);
 	ASSERT_EQ(ops->open("/sys/kernel/version", IR0_O_DIRECTORY), -ENOTDIR);
-	ASSERT_EQ(ops->open("/sys/devices/system", 0), -EISDIR);
-	ASSERT_EQ(ops->open("/sys/devices/system", IR0_O_DIRECTORY), 0);
-	ASSERT_EQ(ops->open("/sys/devices/system/cpu/cpu0/online", 0), 0);
 	ASSERT_EQ(ops->open("/sys/nope", 0), -ENOENT);
 	ASSERT_EQ(ops->truncate("/sys/kernel/hostname", 0), 0);
 	ASSERT_EQ(ops->truncate("/sys/kernel", 0), -EISDIR);

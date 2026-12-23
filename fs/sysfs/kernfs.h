@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: kernfs.h
+ * Description: The /sys tree as sysfs's file operations see it, by path
+ * below /sys ("" is /sys itself).
+ */
+
+#pragma once
+
+#include <ir0/stat.h>
+#include <ir0/types.h>
+#include <stddef.h>
+
+struct vfs_dirent;
+
+int kernfs_path_stat(const char *rel, stat_t *st);
+int kernfs_path_readdir(const char *rel, struct vfs_dirent *entries, int max);
+int kernfs_path_read(const char *rel, void *buf, size_t count, size_t *done, off_t offset);
+int kernfs_path_write(const char *rel, const void *buf, size_t count, size_t *done,
+		      off_t offset);
+int kernfs_path_readlink(const char *rel, char *buf, size_t buflen);

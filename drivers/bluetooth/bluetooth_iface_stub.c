@@ -49,20 +49,6 @@ int ir0_bt_sysfs_hci0_state_read(char *buf, size_t count)
 	return -ENOSYS;
 }
 
-int ir0_bt_sysfs_topology_neighbors_read(char *buf, size_t count)
-{
-	(void)buf;
-	(void)count;
-	return -ENOSYS;
-}
-
-int ir0_bt_sysfs_sessions_read(char *buf, size_t count)
-{
-	(void)buf;
-	(void)count;
-	return -ENOSYS;
-}
-
 void ir0_bluetooth_poll(void)
 {
 }

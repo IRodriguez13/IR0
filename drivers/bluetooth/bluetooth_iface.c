@@ -14,6 +14,7 @@
 #include <ir0/bluetooth.h>
 #include "bluetooth.h"
 #include <ir0/copy_user.h>
+#include <ir0/device.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/paging.h>
@@ -141,3 +142,44 @@ const struct file_operations hci_fops = {
 	.llseek = noop_llseek,
 	.release = hci_chr_release,
 };
+
+struct bt_attribute
+{
+	struct attribute attr;
+	int (*read)(char *buf, size_t count);
+};
+
+static ssize_t bt_attr_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	(void)kobj;
+	return ((const struct bt_attribute *)attr)->read(buf, SYSFS_ATTR_SIZE);
+}
+
+static const struct bt_attribute bt_attr_address = {
+	.attr = { .name = "address", .mode = 0444, .show = bt_attr_show },
+	.read = ir0_bt_sysfs_hci0_address_read,
+};
+
+static const struct bt_attribute bt_attr_state = {
+	.attr = { .name = "state", .mode = 0444, .show = bt_attr_show },
+	.read = ir0_bt_sysfs_hci0_state_read,
+};
+
+static const struct attribute *const bt_attrs[] = {
+	&bt_attr_address.attr, &bt_attr_state.attr, NULL,
+};
+
+static const struct attribute_group bt_group = { .attrs = bt_attrs };
+static const struct attribute_group *const bt_groups[] = { &bt_group, NULL };
+static struct class bt_class = { .name = "bluetooth" };
+
+static struct device hci0_dev = {
+	.init_name = "hci0",
+	.class = &bt_class,
+	.groups = bt_groups,
+};
+
+int bt_sysfs_register(void)
+{
+	return device_register(&hci0_dev);
+}

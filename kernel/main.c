@@ -16,6 +16,7 @@
  *
  */
 
+#include <ir0/device.h>
 #include <ir0/driver.h>
 #include <ir0/kernel.h>
 #include <ir0/percpu.h>
@@ -76,6 +77,9 @@ void kmain(uintptr_t firmware_handle)
 
 	/* Boot CPU identified; secondary CPUs to their idle loops (CONFIG_SMP). */
 	smp_init();
+
+	/* The devices /sys shows from boot, now that every CPU is known. */
+	driver_init();
 
 	/* KTM checks and the in-kernel test suite when built in. */
 	boot_diagnostics();

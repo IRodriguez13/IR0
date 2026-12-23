@@ -37,6 +37,7 @@
  * interrupts are enabled, so the list has no lock.
  */
 static struct net_device *devices;
+static int last_ifindex;
 
 static DEFINE_MUTEX(rtnl_mutex);
 
@@ -113,8 +114,11 @@ int register_netdev(struct net_device *dev)
 		}
 	}
 
+	dev->ifindex = ++last_ifindex;
 	dev->next = devices;
 	devices = dev;
+	if (netdev_register_kobject(dev) != 0)
+		klog_info_fmt("NET", "%s: no sysfs directory", dev->name);
 	klog_info_fmt("NET", "Registered device: %s", dev->name);
 	return 0;
 }
@@ -131,6 +135,7 @@ void unregister_netdev(struct net_device *dev)
 		{
 			*link = dev->next;
 			dev->next = NULL;
+			netdev_unregister_kobject(dev);
 			return;
 		}
 	}

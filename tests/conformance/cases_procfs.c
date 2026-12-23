@@ -556,9 +556,39 @@ static long cpu_list_count(const char *path)
 	return hi - lo + 1;
 }
 
+/* Entries of @path named "cpu<digits>": the cpuN device directories. */
+static long cpu_dir_count(const char *path)
+{
+	char buf[1024];
+	long count = 0;
+	long fd;
+	long n;
+
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY | O_DIRECTORY, 0);
+	if (fd < 0)
+		return -1;
+	while ((n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
+	{
+		long off;
+
+		/* d_ino 8, d_off 8, d_reclen 2, d_type 1, d_name */
+		for (off = 0; off < n; off += *(unsigned short *)(buf + off + 16))
+		{
+			const char *name = buf + off + 19;
+
+			if (name[0] == 'c' && name[1] == 'p' && name[2] == 'u' &&
+			    name[3] >= '0' && name[3] <= '9')
+				count++;
+		}
+	}
+	(void)S1(SYS_close, fd);
+	return count;
+}
+
 /*
- * online/possible/present name the CPUs /proc/stat lists, and every
- * present CPU came online at boot (SMP stage S2: run with -smp N).
+ * online/possible/present name the CPUs /proc/stat lists, every present
+ * CPU came online at boot (SMP stage S2: run with -smp N), and each
+ * possible CPU has its cpuN device, in /sys/devices and on the cpu bus.
  */
 int sysfs_cpu_lists(void)
 {
@@ -576,6 +606,8 @@ int sysfs_cpu_lists(void)
 	EXPECT(online, ncpu);
 	EXPECT(online, present);
 	CHECK(possible >= present);
+	EXPECT(cpu_dir_count("/sys/devices/system/cpu"), possible);
+	EXPECT(cpu_dir_count("/sys/bus/cpu/devices"), possible);
 	return CONF_PASS;
 }
 

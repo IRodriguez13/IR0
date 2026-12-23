@@ -17,25 +17,9 @@
 static char host_hostname[64] = "unix";
 static uint32_t host_sys_max_processes = 1024;
 
-uint32_t sys_devices_cpu_count(void)
-{
-	return 2;
-}
 
-int sys_devices_cpu_online_list_read_reg(char *buf, size_t count)
-{
-	return snprintf(buf, count, "0-1\n");
-}
 
-int sys_devices_cpu_possible_list_read_reg(char *buf, size_t count)
-{
-	return snprintf(buf, count, "0-1\n");
-}
 
-int sys_devices_cpu_present_list_read_reg(char *buf, size_t count)
-{
-	return snprintf(buf, count, "0-1\n");
-}
 
 uint32_t sys_kernel_max_processes_limit(void)
 {
@@ -90,13 +74,6 @@ int sys_kernel_version_read_reg(char *buf, size_t count)
 	return len;
 }
 
-int sys_devices_cpu_online_write_reg(unsigned cpu, const char *buf, size_t count)
-{
-	(void)cpu;
-	(void)buf;
-	(void)count;
-	return -EOPNOTSUPP;
-}
 
 int sys_kernel_max_processes_write_reg(const char *buf, size_t count)
 {
@@ -142,29 +119,6 @@ SYSFS_EMPTY_READ(sys_firmware_ir0_framebuffer_read_reg)
 SYSFS_EMPTY_READ(sys_firmware_ir0_acpi_rsdp_read_reg)
 SYSFS_EMPTY_READ(sys_firmware_ir0_dtb_read_reg)
 SYSFS_EMPTY_READ(sys_firmware_ir0_boot_detail_read_reg)
-SYSFS_EMPTY_READ(sys_devices_system_read_reg)
-SYSFS_EMPTY_READ(sys_devices_block_read_reg)
 SYSFS_EMPTY_READ(sys_console_mode_read_reg)
-SYSFS_EMPTY_READ(sys_class_net_list_read_reg)
-SYSFS_EMPTY_READ(sys_devices_cpus_read_reg)
 
-int sys_devices_cpu_read_reg(char *buf, size_t count, unsigned cpu)
-{
-	(void)cpu;
-	if (!buf || count == 0)
-		return -EINVAL;
-	buf[0] = '\0';
-	return 0;
-}
 
-int sys_devices_cpu_online_read_reg(char *buf, size_t count, unsigned cpu)
-{
-	int len;
-
-	if (!buf || count == 0)
-		return -EINVAL;
-	len = snprintf(buf, count, "%u\n", cpu);
-	if (len < 0 || len >= (int)count)
-		return -EIO;
-	return len;
-}

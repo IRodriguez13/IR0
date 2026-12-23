@@ -220,7 +220,6 @@ static int sock_siocgifname(void *arg)
 	struct ir0_ifreq ifr;
 	struct net_device *dev;
 	int want;
-	int idx;
 
 	if (!arg)
 		return -EINVAL;
@@ -231,11 +230,9 @@ static int sock_siocgifname(void *arg)
 	if (want < 1)
 		return -ENODEV;
 
-	idx = 1;
-	dev = first_net_device();
-	while (dev)
+	for (dev = first_net_device(); dev; dev = next_net_device(dev))
 	{
-		if (idx == want)
+		if (dev->ifindex == want)
 		{
 			memset(ifr.ifr_name, 0, sizeof(ifr.ifr_name));
 			if (dev->name)
@@ -252,8 +249,6 @@ static int sock_siocgifname(void *arg)
 				return -EFAULT;
 			return 0;
 		}
-		idx++;
-		dev = next_net_device(dev);
 	}
 	return -ENODEV;
 }
@@ -265,7 +260,6 @@ static int sock_siocgif_one(uint64_t request, void *arg)
 	ip4_addr_t ip;
 	ip4_addr_t nm;
 	ip4_addr_t bcast;
-	int idx;
 
 	if (!arg)
 		return -EINVAL;
@@ -305,17 +299,7 @@ static int sock_siocgif_one(uint64_t request, void *arg)
 		memcpy(ifr.ifr_ifru.addr.sa_data, dev->dev_addr, 6);
 		break;
 	case IR0_SIOCGIFINDEX:
-		idx = 1;
-		{
-			struct net_device *d = first_net_device();
-
-			while (d && d != dev)
-			{
-				idx++;
-				d = next_net_device(d);
-			}
-		}
-		ifr.ifr_ifru.ivalue = idx;
+		ifr.ifr_ifru.ivalue = dev->ifindex;
 		break;
 	case IR0_SIOCGIFMETRIC:
 		ifr.ifr_ifru.ivalue = g_if_metric;

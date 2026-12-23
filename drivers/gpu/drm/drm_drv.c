@@ -15,7 +15,7 @@
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
-#include <ir0/sysfs.h>
+#include <ir0/device.h>
 #include <string.h>
 
 #define DRM_MAJOR 226
@@ -75,9 +75,10 @@ static const struct file_operations drm_fops = {
 	.mmap = drm_chr_mmap,
 };
 
+static struct class drm_class = { .name = "drm" };
+
 int drm_dev_register(struct drm_device *dev)
 {
-	struct sysfs_class_device sys;
 	devfs_node_t *node;
 	int i;
 	int ret;
@@ -107,15 +108,9 @@ int drm_dev_register(struct drm_device *dev)
 		return ret;
 	dev->index = i;
 	drm_cards[i] = dev;
-	sys = (struct sysfs_class_device){
-		.cls = "drm",
-		.name = drm_names[i] + 4,
-		.bus = dev->bus,
-		.parent = dev->parent,
-		.devname = drm_names[i],
-		.major = DRM_MAJOR,
-		.minor = (unsigned int)i,
-	};
-	(void)sysfs_class_device_add(&sys);
+	dev->kdev = device_create(&drm_class, dev->dev, IR0_MKDEV(DRM_MAJOR, i), dev,
+				  drm_names[i] + 4);
+	if (dev->kdev)
+		dev->kdev->devname = drm_names[i];
 	return 0;
 }

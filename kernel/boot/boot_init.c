@@ -44,6 +44,7 @@
 #include <ir0/cpu_info.h>
 #include <ir0/boot_memory.h>
 #include <ir0/boot_firmware_sysfs.h>
+#include <ir0/sysfs.h>
 #include <ir0/init_handoff.h>
 #include <ir0/vfs.h>
 #include <ir0/swap.h>
@@ -223,6 +224,8 @@ void boot_rootfs_init(void)
 		klog_warn("BOOT", "proc mount at /proc failed");
 	if (vfs_mount("heartfs", "/heart", "heartfs") != 0)
 		klog_warn("BOOT", "heartfs mount at /heart failed");
+	if (ksysfs_init() != 0)
+		klog_warn("BOOT", "/sys/kernel entries missing");
 	if (vfs_mount("sysfs", "/sys", "sysfs") != 0)
 		klog_warn("BOOT", "sysfs mount at /sys failed");
 	if (devtmpfs_mount() != 0)

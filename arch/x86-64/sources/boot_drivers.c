@@ -94,7 +94,11 @@ static int boot_init_storage_block(void)
 static int boot_init_bluetooth(void)
 {
 #if CONFIG_ENABLE_BLUETOOTH && CONFIG_INIT_BLUETOOTH_DRIVER
-    return ir0_bluetooth_register_driver();
+    int ret = ir0_bluetooth_register_driver();
+
+    if (ret == 0)
+        ret = bt_sysfs_register();
+    return ret;
 #else
     return 0;
 #endif

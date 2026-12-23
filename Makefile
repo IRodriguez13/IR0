@@ -732,6 +732,8 @@ LIB_OBJS = \
     drivers/gpu/drm/drm_atomic.o \
     drivers/gpu/drm/drm_vblank.o \
     drivers/video/fbmem.o \
+    drivers/base/core.o \
+    drivers/base/cpu.o \
     drivers/video/fb_chrdev.o \
     drivers/input/input.o \
     drivers/input/keymap.o \
@@ -851,6 +853,7 @@ ifneq ($(CONFIG_ENABLE_NETWORKING),n)
 NET_OBJS = \
     net/net.o \
     net/dev.o \
+    net/net-sysfs.o \
     net/arp.o \
     net/ip.o \
     net/icmp.o \

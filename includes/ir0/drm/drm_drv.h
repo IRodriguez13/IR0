@@ -14,6 +14,8 @@
 #include <ir0/drm/drm_kms.h>
 #include <stdint.h>
 
+struct device;
+
 /* drm_driver.driver_features, Linux enum drm_driver_feature. */
 #define DRIVER_GEM	(1u << 0)
 #define DRIVER_MODESET	(1u << 1)
@@ -38,9 +40,9 @@ struct drm_device
 {
 	const struct drm_driver *driver;
 	void *dev_private;
-	/* The parent device in sysfs, as struct fb_info: NULL bus is virtual. */
-	const char *bus;
-	const char *parent;
+	/* The parent device in sysfs (Linux drm_device.dev); NULL: virtual. */
+	struct device *dev;
+	struct device *kdev;	/* /sys/class/drm/cardN */
 	int index;		/* N of cardN, set by drm_dev_register() */
 	struct drm_mode_config mode_config;
 	struct drm_gem_object *gem_objects;	/* by mmap offset */

@@ -42,6 +42,10 @@ struct net_protocol
  * Linux rtnl_lock(): the configuration of the interfaces changes, and is read
  * as a whole, by one task at a time. It is a mutex: not from an interrupt.
  */
+/* /sys/class/net/<name> (net-sysfs.c). */
+int netdev_register_kobject(struct net_device *dev);
+void netdev_unregister_kobject(struct net_device *dev);
+
 void rtnl_lock(void);
 void rtnl_unlock(void);
 

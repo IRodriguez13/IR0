@@ -205,17 +205,4 @@ c_show! {
         let _ = writeln!(out, "{}", if up { "UP" } else { "DOWN" });
         Ok(())
     }
-
-    fn ir0_bt_sysfs_topology_neighbors_read(out) {
-        for device in BLUETOOTH.lock().controller.devices() {
-            write_address(out, &device.address);
-            let _ = writeln!(out, " {} (unknown)", device.rssi);
-        }
-        Ok(())
-    }
-
-    fn ir0_bt_sysfs_sessions_read(out) {
-        let _ = writeln!(out, "unsupported: no ACL/L2CAP session layer");
-        Ok(())
-    }
 }

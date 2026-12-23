@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -73,6 +74,9 @@ int cpu_is_active(unsigned int cpu);
 void set_cpu_possible(unsigned int cpu);
 void set_cpu_present(unsigned int cpu);
 void set_cpu_online(unsigned int cpu, int online);
+
+/* @mask as a Linux cpulist line, "0-3,6\n": its length or -errno. */
+int cpumap_print_list(char *buf, size_t size, uint64_t mask);
 
 uint64_t timer_read(void);
 
