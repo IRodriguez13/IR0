@@ -12,10 +12,12 @@
 #include "conf.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <time.h>
 
 /* Linux include/uapi/drm/drm.h (musl ships no DRM headers). */
 struct drm_version
@@ -201,6 +203,46 @@ struct drm_mode_get_blob
 #define DRM_IOCTL_MODE_ATOMIC _IOWR(DRM_IOCTL_BASE, 0xBC, struct drm_mode_atomic)
 #define DRM_IOCTL_MODE_CREATEPROPBLOB _IOWR(DRM_IOCTL_BASE, 0xBD, struct drm_mode_create_blob)
 #define DRM_CLIENT_CAP_ATOMIC 3
+
+struct drm_mode_crtc_page_flip
+{
+	unsigned int crtc_id, fb_id, flags, reserved;
+	unsigned long long user_data;
+};
+
+struct drm_wait_vblank_request
+{
+	unsigned int type, sequence;
+	unsigned long signal;
+};
+
+struct drm_wait_vblank_reply
+{
+	unsigned int type, sequence;
+	long tval_sec, tval_usec;
+};
+
+union drm_wait_vblank
+{
+	struct drm_wait_vblank_request request;
+	struct drm_wait_vblank_reply reply;
+};
+
+struct drm_event_vblank
+{
+	unsigned int type, length;
+	unsigned long long user_data;
+	unsigned int tv_sec, tv_usec, sequence, crtc_id;
+};
+
+#define DRM_IOCTL_WAIT_VBLANK _IOWR(DRM_IOCTL_BASE, 0x3a, union drm_wait_vblank)
+#define DRM_IOCTL_MODE_PAGE_FLIP _IOWR(DRM_IOCTL_BASE, 0xB0, struct drm_mode_crtc_page_flip)
+#define DRM_CAP_CRTC_IN_VBLANK_EVENT 0x12
+#define DRM_MODE_PAGE_FLIP_EVENT 0x01
+#define DRM_EVENT_VBLANK 0x01
+#define DRM_EVENT_FLIP_COMPLETE 0x02
+#define DRM_VBLANK_RELATIVE 0x1
+#define DRM_VBLANK_EVENT 0x4000000
 #define DRM_MODE_OBJECT_CRTC 0xcccccccc
 #define DRM_MODE_OBJECT_CONNECTOR 0xc0c0c0c0
 #define DRM_MODE_OBJECT_PLANE 0xeeeeeeee
@@ -659,6 +701,138 @@ int drm_atomic_modeset(void)
 	/* Legacy clients may not use ATOMIC. */
 	EXPECT_ERR(S3(SYS_ioctl, legacy, DRM_IOCTL_MODE_ATOMIC, &req), EINVAL);
 	EXPECT(S1(SYS_close, legacy), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* Wait up to a second for an event on @fd and read it. */
+static long drm_read_event(long fd, struct drm_event_vblank *ev)
+{
+	struct pollfd p = { (int)fd, POLLIN, 0 };
+	struct timespec ts = { 1, 0 };
+
+	if (S5(SYS_ppoll, &p, 1, &ts, 0, 8) != 1)
+		return -ETIMEDOUT;
+	return S3(SYS_read, fd, ev, sizeof(*ev));
+}
+
+/* Double buffering as a compositor does it: flip, wait for the event, flip. */
+int drm_page_flip(void)
+{
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_fb_cmd2 fb = { 0 };
+	struct drm_mode_crtc set = { 0 };
+	struct drm_mode_crtc get = { 0 };
+	struct drm_mode_crtc_page_flip flip = { 0 };
+	struct drm_get_cap cap = { DRM_CAP_CRTC_IN_VBLANK_EVENT, 0 };
+	union drm_wait_vblank vbl;
+	struct drm_event_vblank ev;
+	struct drm_mode_modeinfo mode;
+	unsigned int crtc, connector, encoder, fbs[2], seq;
+	long fd, t0, i;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC | O_NONBLOCK, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GET_CAP, &cap), 0);
+	CHECK(cap.value == 1);
+	res.count_crtcs = res.count_connectors = res.count_encoders = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	res.connector_id_ptr = (unsigned long)&connector;
+	res.encoder_id_ptr = (unsigned long)&encoder;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	conn.connector_id = connector;
+	conn.count_modes = 1;
+	conn.modes_ptr = (unsigned long)&mode;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	for (i = 0; i < 2; i++)
+	{
+		create.width = mode.hdisplay;
+		create.height = mode.vdisplay;
+		create.bpp = 32;
+		create.handle = 0;
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+		fb.width = mode.hdisplay;
+		fb.height = mode.vdisplay;
+		fb.pixel_format = DRM_FORMAT_XRGB8888;
+		fb.handles[0] = create.handle;
+		fb.pitches[0] = create.pitch;
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB2, &fb), 0);
+		fbs[i] = fb.fb_id;
+	}
+
+	/* No vblanks on a dark CRTC, no flips either. */
+	vbl.request.type = DRM_VBLANK_RELATIVE;
+	vbl.request.sequence = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_WAIT_VBLANK, &vbl), EINVAL);
+	flip.crtc_id = crtc;
+	flip.fb_id = fbs[1];
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), EINVAL);
+
+	set.crtc_id = crtc;
+	set.fb_id = fbs[0];
+	set.set_connectors_ptr = (unsigned long)&connector;
+	set.count_connectors = 1;
+	set.mode = mode;
+	set.mode_valid = 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_SETCRTC, &set), 0);
+
+	/* The count advances at the mode's rate: two vblanks well within a second. */
+	vbl.request.type = DRM_VBLANK_RELATIVE;
+	vbl.request.sequence = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_WAIT_VBLANK, &vbl), 0);
+	seq = vbl.reply.sequence;
+	t0 = rt_now_ms();
+	vbl.request.type = DRM_VBLANK_RELATIVE;
+	vbl.request.sequence = 2;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_WAIT_VBLANK, &vbl), 0);
+	CHECK(vbl.reply.sequence - seq >= 2);
+	CHECK(rt_now_ms() - t0 < 1000);
+	CHECK(vbl.reply.tval_sec > 0 || vbl.reply.tval_usec > 0);
+
+	/* Nothing to read yet. */
+	EXPECT_ERR(S3(SYS_read, fd, &ev, sizeof(ev)), EAGAIN);
+
+	/* A flip is busy until its vblank, then its event arrives. */
+	flip.flags = DRM_MODE_PAGE_FLIP_EVENT;
+	flip.user_data = 0x1234abcd;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), 0);
+	flip.fb_id = fbs[0];
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), EBUSY);
+	EXPECT(drm_read_event(fd, &ev), (long)sizeof(ev));
+	CHECK(ev.type == DRM_EVENT_FLIP_COMPLETE && ev.length == sizeof(ev));
+	CHECK(ev.user_data == 0x1234abcd && ev.crtc_id == crtc);
+	CHECK(ev.sequence - seq >= 3);
+	get.crtc_id = crtc;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCRTC, &get), 0);
+	CHECK(get.fb_id == fbs[1]);
+	/* The flip back is accepted now. */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), 0);
+	EXPECT(drm_read_event(fd, &ev), (long)sizeof(ev));
+	CHECK(ev.type == DRM_EVENT_FLIP_COMPLETE);
+
+	/* A vblank event two vblanks ahead; a short buffer reads nothing. */
+	vbl.request.type = DRM_VBLANK_RELATIVE | DRM_VBLANK_EVENT;
+	vbl.request.sequence = 2;
+	vbl.request.signal = 77;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_WAIT_VBLANK, &vbl), 0);
+	seq = vbl.reply.sequence;
+	{
+		struct pollfd p = { (int)fd, POLLIN, 0 };
+		struct timespec ts = { 1, 0 };
+
+		EXPECT(S5(SYS_ppoll, &p, 1, &ts, 0, 8), 1);
+	}
+	EXPECT(S3(SYS_read, fd, &ev, 8), 0);
+	EXPECT(S3(SYS_read, fd, &ev, sizeof(ev)), (long)sizeof(ev));
+	CHECK(ev.type == DRM_EVENT_VBLANK && ev.user_data == 77 && ev.sequence == seq);
+
+	/* Close with a flip in flight: its event goes with the file. */
+	flip.fb_id = fbs[1];
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), 0);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

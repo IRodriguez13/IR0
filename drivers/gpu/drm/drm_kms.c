@@ -126,6 +126,7 @@ int drm_output_init(struct drm_device *dev, struct drm_output *out,
 	out->crtc.cursor = &out->cursor;
 	out->crtc.index = config->num_crtc;
 	config->crtcs[config->num_crtc++] = &out->crtc;
+	drm_crtc_vblank_init(&out->crtc);
 
 	out->encoder.dev = dev;
 	out->encoder.encoder_type = DRM_MODE_ENCODER_VIRTUAL;

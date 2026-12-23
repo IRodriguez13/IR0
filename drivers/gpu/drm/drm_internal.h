@@ -45,6 +45,10 @@ struct drm_file
 	bool aspect_ratio;
 	/* GEM handle N names handles[N - 1]. */
 	struct drm_gem_object *handles[DRM_FILE_MAX_HANDLES];
+	/* Events to read, oldest first, and the room left for more. */
+	struct drm_pending_event *event_head;
+	struct drm_pending_event **event_tail;
+	uint32_t event_space;
 };
 
 int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg);
@@ -59,6 +63,23 @@ void drm_plane_commit(struct drm_plane *plane, const struct drm_plane_state *sta
 int drm_mode_from_user(struct drm_display_mode *out, const struct drm_mode_modeinfo *in);
 
 int drm_mode_config_props_init(struct drm_device *dev);
+
+void drm_crtc_vblank_init(struct drm_crtc *crtc);
+void drm_crtc_vblank_on(struct drm_crtc *crtc, const struct drm_display_mode *mode);
+void drm_crtc_vblank_off(struct drm_crtc *crtc);
+bool drm_crtc_flip_pending(struct drm_crtc *crtc);
+uint64_t drm_crtc_arm_flip(struct drm_crtc *crtc);
+int drm_crtc_wait_vblank(struct drm_crtc *crtc, uint64_t target);
+struct drm_pending_event *drm_event_reserve(struct drm_file *file, struct drm_crtc *crtc,
+					    uint32_t type, uint64_t user_data);
+void drm_event_cancel(struct drm_pending_event *e);
+void drm_event_queue(struct drm_crtc *crtc, struct drm_pending_event *e, uint64_t sequence);
+int drm_wait_vblank_ioctl(struct drm_file *file, void *data);
+int drm_mode_page_flip_ioctl(struct drm_file *file, void *data);
+int64_t drm_read(struct file *f, void *buf, size_t count);
+unsigned int drm_poll(struct file *f);
+void drm_file_events_init(struct drm_file *file);
+void drm_events_release(struct drm_file *file);
 struct drm_property_blob *drm_property_blob_create(struct drm_device *dev, struct drm_file *owner,
 						  const void *data, uint32_t length);
 void drm_property_blob_get(struct drm_property_blob *blob);
@@ -75,6 +96,8 @@ int drm_atomic_set_mode_blob(struct drm_atomic_state *state, struct drm_crtc *cr
 			     struct drm_property_blob *blob);
 int drm_atomic_check(struct drm_atomic_state *state, bool allow_modeset);
 void drm_atomic_commit(struct drm_atomic_state *state);
+int drm_atomic_commit_flips(struct drm_file *file, struct drm_atomic_state *state, uint32_t flags,
+			    uint64_t user_data);
 int drm_mode_createblob_ioctl(struct drm_file *file, void *data);
 int drm_mode_destroyblob_ioctl(struct drm_file *file, void *data);
 int drm_mode_getblob_ioctl(struct drm_file *file, void *data);

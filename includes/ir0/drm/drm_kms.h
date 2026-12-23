@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <ir0/timer.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -129,6 +130,23 @@ struct drm_plane
 	unsigned int index;
 };
 
+struct drm_pending_event;
+
+/*
+ * A CRTC's vblanks: count = base + (now - epoch_ns) / period_ns. The timer
+ * runs only while events or waiters want the next one.
+ */
+struct drm_vblank_crtc
+{
+	struct timer_list timer;
+	uint64_t base;
+	uint64_t epoch_ns;
+	uint64_t period_ns;
+	uint64_t flip_sequence;		/* a flip is busy until this vblank */
+	unsigned int waiters;
+	struct drm_pending_event *events;
+};
+
 struct drm_crtc
 {
 	struct drm_mode_object base;
@@ -136,6 +154,7 @@ struct drm_crtc
 	struct drm_plane *primary;
 	struct drm_plane *cursor;
 	struct drm_crtc_state state;
+	struct drm_vblank_crtc vblank;
 	unsigned int index;
 };
 

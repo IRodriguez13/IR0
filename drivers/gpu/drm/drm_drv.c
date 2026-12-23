@@ -38,6 +38,7 @@ static int drm_open(struct file *f)
 	if (!file)
 		return -ENOMEM;
 	file->dev = dev;
+	drm_file_events_init(file);
 	f->private_data = file;
 	return 0;
 }
@@ -45,6 +46,7 @@ static int drm_open(struct file *f)
 static void drm_release(struct file *f)
 {
 	/* Framebuffers first: they hold GEM objects (Linux drm_file_free()). */
+	drm_events_release(f->private_data);
 	drm_fb_release(f->private_data);
 	drm_property_release(f->private_data);
 	drm_gem_release(f->private_data);
@@ -67,6 +69,8 @@ static const struct file_operations drm_fops = {
 	.name = "drm",
 	.open = drm_open,
 	.release = drm_release,
+	.read = drm_read,
+	.poll = drm_poll,
 	.ioctl = drm_chr_ioctl,
 	.mmap = drm_chr_mmap,
 };

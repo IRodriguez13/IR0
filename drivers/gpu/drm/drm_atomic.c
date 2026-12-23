@@ -22,8 +22,8 @@
 
 /* Linux DRM_MODE_PROP_* atomic properties hidden from legacy clients. */
 #define DRM_PROP_ATOMIC DRM_MODE_PROP_ATOMIC
-#define DRM_ATOMIC_FLAGS (DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_NONBLOCK | \
-			  DRM_MODE_ATOMIC_ALLOW_MODESET)
+#define DRM_ATOMIC_FLAGS (DRM_MODE_PAGE_FLIP_EVENT | DRM_MODE_ATOMIC_TEST_ONLY | \
+			  DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_ATOMIC_ALLOW_MODESET)
 /* Linux drm_mode_atomic_ioctl() has no limit; one commit's worth here. */
 #define DRM_ATOMIC_MAX_PROPS 256
 #define DRM_BLOB_MAX (1u << 20)
@@ -714,6 +714,12 @@ void drm_atomic_commit(struct drm_atomic_state *state)
 		if (!state->crtc_set[i])
 			continue;
 		active_changed[i] = crtc->state.active != state->crtcs[i].active;
+		if (crtc->state.active && !state->crtcs[i].active)
+			drm_crtc_vblank_off(crtc);
+		else if (state->crtcs[i].active &&
+			 (!crtc->state.active ||
+			  memcmp(&crtc->state.mode, &state->crtcs[i].mode, sizeof(crtc->state.mode))))
+			drm_crtc_vblank_on(crtc, &state->crtcs[i].mode);
 		drm_property_blob_get(state->crtcs[i].mode_blob);
 		crtc->state = state->crtcs[i];
 		drm_property_blob_put(state->dev, old_blob);
@@ -728,6 +734,94 @@ void drm_atomic_commit(struct drm_atomic_state *state)
 			 kms && kms->plane_update)
 			kms->plane_update(plane);
 	}
+}
+
+/* The CRTCs @state touches: its own, and those its planes leave or join. */
+static uint32_t drm_atomic_crtc_mask(const struct drm_atomic_state *state)
+{
+	struct drm_mode_config *c = &state->dev->mode_config;
+	uint32_t mask = 0;
+	unsigned int i;
+
+	for (i = 0; i < c->num_crtc; i++)
+	{
+		if (state->crtc_set[i])
+			mask |= 1u << i;
+	}
+	for (i = 0; i < c->num_plane; i++)
+	{
+		if (!state->plane_set[i])
+			continue;
+		if (state->planes[i].crtc)
+			mask |= 1u << state->planes[i].crtc->index;
+		if (c->planes[i]->state.crtc)
+			mask |= 1u << c->planes[i]->state.crtc->index;
+	}
+	return mask;
+}
+
+/*
+ * Commit @state as a flip of every CRTC it touches (Linux
+ * drm_atomic_helper_commit()): a nonblocking commit finds them busy while
+ * an earlier flip waits for its vblank, a blocking one waits for it;
+ * PAGE_FLIP_EVENT sends each CRTC an event at its next vblank.
+ */
+int drm_atomic_commit_flips(struct drm_file *file, struct drm_atomic_state *state, uint32_t flags,
+			    uint64_t user_data)
+{
+	struct drm_mode_config *c = &state->dev->mode_config;
+	struct drm_pending_event *events[DRM_MAX_CRTCS] = { NULL };
+	uint32_t mask = drm_atomic_crtc_mask(state);
+	unsigned int i;
+	int ret = 0;
+
+	if ((flags & DRM_MODE_PAGE_FLIP_EVENT) && !mask)
+		return -EINVAL;
+	for (i = 0; i < c->num_crtc && !ret; i++)
+	{
+		struct drm_crtc *crtc = c->crtcs[i];
+
+		if (!(mask & (1u << i)) || !drm_crtc_flip_pending(crtc))
+			continue;
+		if (flags & DRM_MODE_ATOMIC_NONBLOCK)
+			ret = -EBUSY;
+		else
+			ret = drm_crtc_wait_vblank(crtc, crtc->vblank.flip_sequence);
+	}
+	for (i = 0; i < c->num_crtc && !ret && (flags & DRM_MODE_PAGE_FLIP_EVENT); i++)
+	{
+		if (!(mask & (1u << i)))
+			continue;
+		events[i] = drm_event_reserve(file, c->crtcs[i], DRM_EVENT_FLIP_COMPLETE, user_data);
+		if (!events[i])
+			ret = -ENOMEM;
+	}
+	if (ret)
+	{
+		for (i = 0; i < c->num_crtc; i++)
+		{
+			if (events[i])
+				drm_event_cancel(events[i]);
+		}
+		return ret;
+	}
+	drm_atomic_commit(state);
+	for (i = 0; i < c->num_crtc; i++)
+	{
+		struct drm_crtc *crtc = c->crtcs[i];
+		uint64_t sequence;
+
+		if (!(mask & (1u << i)) || !crtc->state.active)
+		{
+			if (events[i])
+				drm_event_queue(crtc, events[i], 0);
+			continue;
+		}
+		sequence = drm_crtc_arm_flip(crtc);
+		if (events[i])
+			drm_event_queue(crtc, events[i], sequence);
+	}
+	return 0;
 }
 
 int drm_mode_atomic_ioctl(struct drm_file *file, void *data)
@@ -794,8 +888,11 @@ int drm_mode_atomic_ioctl(struct drm_file *file, void *data)
 	}
 	if (!ret)
 		ret = drm_atomic_check(state, req->flags & DRM_MODE_ATOMIC_ALLOW_MODESET);
+	if (!ret && (req->flags & DRM_MODE_PAGE_FLIP_EVENT) &&
+	    (req->flags & DRM_MODE_ATOMIC_TEST_ONLY))
+		ret = -EINVAL;
 	if (!ret && !(req->flags & DRM_MODE_ATOMIC_TEST_ONLY))
-		drm_atomic_commit(state);
+		ret = drm_atomic_commit_flips(file, state, req->flags, req->user_data);
 	mutex_unlock(&drm_modeset_lock);
 	kfree(state);
 	return ret;
