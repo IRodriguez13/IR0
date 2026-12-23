@@ -4,25 +4,20 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: virtio_9p.c
- * Description: 9P2000.L client over a legacy virtio queue for the QEMU host
- *              directory share. The transport that reaches the device (PC:
- *              virtio_9p_pci.c) sets up the queue and starts the client.
+ * Description: 9P2000.L client for the QEMU host directory share.
  *
- * Smoke expects:
- *   -fsdev local,id=ir0fs,path=...,security_model=none
- *   -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-modern=on
+ * The transport is the virtio-9p driver on the virtio core
+ * (drivers/virtio/p9.rs); QEMU: -device virtio-9p-pci,...,disable-legacy=on.
  *
- * Sources: virtio 0.9.5 legacy PCI; Linux include/net/9p/9p.h message ids;
- * QEMU wiki Documentation/9psetup.
+ * Sources: Linux include/net/9p/9p.h message ids; QEMU wiki
+ * Documentation/9psetup.
  */
 
-#include "virtio_9p.h"
+#include <ir0/virtio_9p.h>
 
-#include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
-#include <ir0/page.h>
 #include <string.h>
 #include <stddef.h>
 
@@ -88,42 +83,16 @@
 
 #define P9_QTDIR 0x80u
 
-#define V9P_QUEUE_MAX  128
 #define V9P_BUF_SIZE   8192
 #define V9P_MSIZE      8192
 #define V9P_READ_CHUNK 4096u
 
-struct vring_desc
-{
-	uint64_t addr;
-	uint32_t len;
-	uint16_t flags;
-	uint16_t next;
-};
-
-struct vring_used_elem
-{
-	uint32_t id;
-	uint32_t len;
-};
-
-static const struct virtio_9p_transport *g_transport;
 static int g_ready;
-static uint16_t g_qsz;
-static uint16_t g_last_used_idx;
 static uint16_t g_p9_tag = 1;
 static uint32_t g_root_fid = 1;
 
-static struct vring_desc *g_desc;
-static uint16_t *g_avail_flags;
-static uint16_t *g_avail_idx;
-static uint16_t *g_avail_ring;
-static uint16_t *g_used_flags;
-static uint16_t *g_used_idx;
-static struct vring_used_elem *g_used_ring;
 static uint8_t *g_req;
 static uint8_t *g_resp;
-static void *g_vring_mem;
 
 static void p9_put8(uint8_t **p, uint8_t v)
 {
@@ -185,48 +154,19 @@ static uint64_t p9_get64(uint8_t **p)
 	return lo | (hi << 32);
 }
 
+/* One T-message out, its R-message back, over the virtio-9p device. */
 static int v9p_exchange(uint32_t req_len, uint32_t *resp_len)
 {
-	uint16_t desc_idx = 0;
-	uint16_t avail_idx;
-	int spins;
+	int got;
 
-	if (!g_ready || !g_desc || !g_qsz)
+	if (!g_ready)
 		return -ENODEV;
-
-	g_desc[0].addr = (uint64_t)virt_to_phys(g_req);
-	g_desc[0].len = req_len;
-	g_desc[0].flags = VRING_DESC_F_NEXT;
-	g_desc[0].next = 1;
-
-	g_desc[1].addr = (uint64_t)virt_to_phys(g_resp);
-	g_desc[1].len = V9P_BUF_SIZE;
-	g_desc[1].flags = VRING_DESC_F_WRITE;
-	g_desc[1].next = 0;
-
-	avail_idx = *g_avail_idx;
-	g_avail_ring[avail_idx % g_qsz] = desc_idx;
-	smp_mb();
-	*g_avail_idx = (uint16_t)(avail_idx + 1);
-	smp_mb();
-
-	g_transport->notify();
-
-	for (spins = 0; spins < 2000000; spins++)
-	{
-		smp_mb();
-		if (*g_used_idx != g_last_used_idx)
-		{
-			uint16_t u = (uint16_t)(g_last_used_idx % g_qsz);
-			if (resp_len)
-				*resp_len = g_used_ring[u].len;
-			g_last_used_idx++;
-			g_transport->ack_interrupt();
-			return 0;
-		}
-	}
-	klog_smoke("HOSTSHARE_9P_NOTIFY_TIMEOUT");
-	return -EIO;
+	got = virtio_9p_exchange(g_req, req_len, g_resp, V9P_BUF_SIZE);
+	if (got < 0)
+		return got;
+	if (resp_len)
+		*resp_len = (uint32_t)got;
+	return 0;
 }
 
 static int v9p_rpc(uint8_t type, uint8_t *body, uint32_t body_len,
@@ -1249,60 +1189,23 @@ int virtio_9p_read_at(const char *relpath, void *buf, size_t count, uint64_t off
 	return rc;
 }
 
-int virtio_9p_setup_queue(uint16_t qsz, uintptr_t *pfn)
-{
-	size_t desc_sz;
-	size_t avail_sz;
-	size_t used_off;
-	size_t need;
-	uintptr_t base;
-
-	if (qsz == 0 || qsz > V9P_QUEUE_MAX)
-		return -EINVAL;
-
-	g_qsz = qsz;
-	desc_sz = sizeof(struct vring_desc) * qsz;
-	/* flags + idx + ring[qsz] + used_event (legacy layout) */
-	avail_sz = 6u + 2u * qsz;
-	used_off = (desc_sz + avail_sz + 4095u) & ~(size_t)4095u;
-	need = used_off + 6u + sizeof(struct vring_used_elem) * qsz;
-	need = (need + 4095u) & ~(size_t)4095u;
-
-	g_vring_mem = kmalloc_aligned(need, 4096);
-	if (!g_vring_mem)
-		return -ENOMEM;
-	memset(g_vring_mem, 0, need);
-	base = (uintptr_t)g_vring_mem;
-	g_desc = (struct vring_desc *)base;
-	g_avail_flags = (uint16_t *)(base + desc_sz);
-	g_avail_idx = g_avail_flags + 1;
-	g_avail_ring = g_avail_idx + 1;
-	g_used_flags = (uint16_t *)(base + used_off);
-	g_used_idx = g_used_flags + 1;
-	g_used_ring = (struct vring_used_elem *)(g_used_idx + 1);
-
-	g_req = (uint8_t *)kmalloc_aligned(V9P_BUF_SIZE, 16);
-	g_resp = (uint8_t *)kmalloc_aligned(V9P_BUF_SIZE, 16);
-	if (!g_req || !g_resp)
-		return -ENOMEM;
-	memset(g_req, 0, V9P_BUF_SIZE);
-	memset(g_resp, 0, V9P_BUF_SIZE);
-	*pfn = virt_to_phys(g_desc) >> 12;
-	return 0;
-}
-
-int virtio_9p_start(const struct virtio_9p_transport *transport)
+int virtio_9p_start(void)
 {
 	int rc;
 
-	g_transport = transport;
-	g_last_used_idx = 0;
+	if (g_ready)
+		return 0;
+	if (!g_req)
+		g_req = kmalloc(V9P_BUF_SIZE);
+	if (!g_resp)
+		g_resp = kmalloc(V9P_BUF_SIZE);
+	if (!g_req || !g_resp)
+		return -ENOMEM;
 	g_ready = 1;
 
 	rc = v9p_version();
 	if (rc < 0)
 	{
-		klog_smoke("HOSTSHARE_9P_VERSION_FAIL");
 		g_ready = 0;
 		return rc;
 	}

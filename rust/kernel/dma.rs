@@ -76,6 +76,32 @@ impl DmaBuf {
         unsafe { (self.at(off, 4) as *mut u32).write_volatile(value.to_le()) }
     }
 
+    /// Copy `data` in at `off`.
+    pub fn write_bytes(&mut self, off: usize, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let to = self.at(off, 1);
+        assert!(data.len() <= self.len - off);
+        // SAFETY: at() and the assert keep the copy inside the buffer.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), to, data.len()) }
+    }
+
+    /// Copy `out.len()` bytes out from `off`.
+    pub fn read_bytes(&self, off: usize, out: &mut [u8]) {
+        if out.is_empty() {
+            return;
+        }
+        let from = self.at(off, 1);
+        assert!(out.len() <= self.len - off);
+        // SAFETY: as in write_bytes().
+        unsafe { core::ptr::copy_nonoverlapping(from, out.as_mut_ptr(), out.len()) }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     pub fn write64(&mut self, off: usize, value: u64) {
         self.write32(off, value as u32);
         self.write32(off + 4, (value >> 32) as u32);

@@ -217,6 +217,11 @@ int ir0_block_register(void *dev)
 	return unreached("ir0_block_register");
 }
 
+int virtio_9p_start(void)
+{
+	return unreached("virtio_9p_start");
+}
+
 void complete(void *x)
 {
 	(void)x;

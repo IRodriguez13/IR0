@@ -401,7 +401,7 @@ def main() -> int:
                 "-drive", f"file={disk},format=raw,if=ide,index=0",
                 "-fsdev", f"local,id=ir0fs,path={share},security_model=none",
                 "-device",
-                "virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-modern=on",
+                "virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-legacy=on",
                 "-serial", f"file:{log_path}",
                 "-display", "none",
                 "-m", "256M",

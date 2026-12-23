@@ -7,16 +7,19 @@
 > **Source of truth:** `drivers/net/virtio_net.c`, `fs/9p/hostshare_9p.c`,  
 > `scripts/run_qemu.sh`, [`HOSTSHARE_PRODUCT.md`](HOSTSHARE_PRODUCT.md)
 
-IR0 talks to the host through **legacy virtio-pci** devices in QEMU
-(`disable-modern=on`). Two product paths matter for day-to-day use:
+virtio-blk and virtio-9p run on the virtio 1.x core in Rust
+(`rust/kernel/virtio`, `drivers/virtio/*.rs`): modern devices only
+(`disable-legacy=on` on PCI, `virtio-mmio.force-legacy=false` on arm64),
+interrupt driven (MSI-X on PCI, the GIC line on virtio-mmio).
+virtio-net is still the legacy C driver (`disable-modern=on`) until it moves
+to the core. Two product paths matter for day-to-day use:
 
 | Device | Guest view | What it is for |
 |--------|------------|----------------|
 | **virtio-9p-pci** | `mount -t 9p ir0share /mnt/host` | Host directory ↔ guest files (drop ELF, edit, chaos R/W) |
 | **virtio-net-pci** | `virt0` / stack behind `ifconfig` | L3 reachability / ping (alternate to RTL8139) |
 
-**Not** in scope yet: virtiofs/FUSE, virtio-blk as primary root, VirtualBox
-shares, modern virtio (1.0) rings.
+**Not** in scope yet: virtiofs/FUSE, VirtualBox shares.
 
 Spanish summary: [`esp/virtio.md`](esp/virtio.md).
 
@@ -33,7 +36,7 @@ qemu-system-x86_64 \
   -cdrom kernel-x64.iso \
   -drive file=disk.img,format=raw,if=ide,index=0 \
   -fsdev local,id=ir0fs,path=$SHARE,security_model=none \
-  -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-modern=on \
+  -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-legacy=on \
   -serial stdio -m 256M
 ```
 
@@ -74,7 +77,7 @@ To use the `ir0share` tag instead of the automatic `dennis` share:
 ```bash
 IR0_DENNIS_9P=0 IR0_QEMU_EXTRA="\
   -fsdev local,id=ir0fs,path=$SHARE,security_model=none \
-  -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-modern=on" \
+  -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-legacy=on" \
   make run DISK=$IR0_ISD_DISK
 ```
 

@@ -19,3 +19,4 @@
 #include <ir0/pci.h>
 #include <ir0/rust_helpers.h>
 #include <ir0/serial_io.h>
+#include <ir0/virtio_9p.h>

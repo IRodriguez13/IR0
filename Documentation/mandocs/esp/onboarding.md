@@ -73,7 +73,7 @@ con tag `ir0share`:
 
 ```bash
 make run IR0_QEMU_EXTRA="-fsdev local,id=ir0fs,path=$PWD,security_model=none \
-  -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-modern=on"
+  -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-legacy=on"
 ```
 
 El guest escribe `ir0-boot.log` en el directorio compartido y emite el tag

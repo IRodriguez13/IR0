@@ -31,6 +31,7 @@ pub mod errno;
 pub mod irq;
 pub mod klog;
 pub mod mmio;
+pub mod p9;
 pub mod pci;
 pub mod serial;
 pub mod sync;
@@ -88,3 +89,7 @@ mod virtio_bus;
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/blk.rs"]
 mod virtio_blk;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/virtio/p9.rs"]
+mod virtio_p9;

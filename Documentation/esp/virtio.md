@@ -4,7 +4,10 @@
 > **Fuente de verdad:** [`../virtio.md`](../virtio.md), `make smoke-hostshare-9p`,
 > `make smoke-session-chaos`, `make smoke-nic-reach-virtio`
 
-IR0 usa dispositivos **virtio-pci legacy** (`disable-modern=on`):
+virtio-blk y virtio-9p usan el núcleo virtio 1.x en Rust: sólo dispositivos
+modernos (`disable-legacy=on` en PCI), por interrupciones (MSI-X en PCI, línea
+del GIC en virtio-mmio). virtio-net sigue siendo el driver C legacy
+(`disable-modern=on`) hasta que pase al núcleo:
 
 | Dispositivo | En el guest | Para qué |
 |-------------|-------------|----------|
@@ -18,7 +21,7 @@ Fuera de alcance: virtiofs/FUSE, virtio-blk como root, VirtualBox shares.
 ```bash
 SHARE=/tmp/ir0-share; mkdir -p "$SHARE"
 # QEMU: -fsdev local,id=ir0fs,path=$SHARE,security_model=none
-#       -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-modern=on
+#       -device virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-legacy=on
 ```
 
 Guest:

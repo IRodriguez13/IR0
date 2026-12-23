@@ -239,7 +239,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             # An empty host directory over virtio-9p for the 9p cases.
             argv += ["-fsdev", f"local,id=conf9p,path={share},security_model=none",
                      "-device", "virtio-9p-pci,fsdev=conf9p,mount_tag=conf9p,"
-                     "disable-modern=on"]
+                     "disable-legacy=on"]
             return run_cmd(argv, args.timeout + 30)
         finally:
             disk.unlink(missing_ok=True)

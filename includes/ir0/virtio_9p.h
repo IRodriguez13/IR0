@@ -42,6 +42,20 @@ struct virtio_9p_statfs
 	uint32_t namelen;
 };
 
+/*
+ * virtio_9p_start - Agree on 9P2000.L with the share and attach its root,
+ * once its virtio device is bound. -ENODEV without one.
+ */
+int virtio_9p_start(void);
+
+/*
+ * virtio_9p_exchange - One T-message out, its R-message back, over the
+ * virtio-9p device (drivers/virtio/p9.rs). Returns the reply's length,
+ * which may exceed @out_len (the copy stops there), or a negative errno.
+ */
+int virtio_9p_exchange(const uint8_t *in, size_t in_len, uint8_t *out,
+		       size_t out_len);
+
 int virtio_9p_statfs(struct virtio_9p_statfs *out);
 int virtio_9p_ready(void);
 int virtio_9p_stat_file(const char *relpath, uint64_t *size_out, uint32_t *mode_out,

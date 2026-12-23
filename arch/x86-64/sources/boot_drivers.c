@@ -17,7 +17,6 @@
 #include <drivers/input/ps2.h>
 #include <drivers/storage/ahci.h>
 #include <drivers/storage/nvme.h>
-#include <drivers/virtio/virtio_9p.h>
 #include <drivers/input/ps2_keyboard.h>
 #include <drivers/serial/serial.h>
 
@@ -115,13 +114,6 @@ static int boot_init_usb_host(void)
 #endif
 }
 
-static int boot_init_hostshare_9p(void)
-{
-	/* Optional: absent without QEMU -virtfs; non-fatal for normal boots. */
-	(void)virtio_9p_pci_probe();
-	return 0;
-}
-
 static int boot_init_virtio_pci(void)
 {
 	/* Optional: a guest without virtio PCI devices binds none. */
@@ -156,7 +148,6 @@ static const struct driver_boot_entry pc_boot_drivers[] = {
 	{ "i8042_irq", boot_init_i8042_irqs, DRIVER_BOOT_STAGE_INPUT, 1 },
 	{ "pc_speaker", boot_init_pc_speaker, DRIVER_BOOT_STAGE_PLATFORM,
 	  CONFIG_ENABLE_PC_SPEAKER && CONFIG_INIT_PC_SPEAKER },
-	{ "hostshare_9p", boot_init_hostshare_9p, DRIVER_BOOT_STAGE_PLATFORM, 1 },
 	{ "virtio_pci", boot_init_virtio_pci, DRIVER_BOOT_STAGE_STORAGE, 1 },
 	{ "ata_core", boot_init_storage_ata, DRIVER_BOOT_STAGE_STORAGE,
 	  CONFIG_ENABLE_STORAGE_ATA && CONFIG_INIT_STORAGE_ATA },

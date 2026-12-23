@@ -21,8 +21,7 @@ PLATFORM_OBJS = \
 	drivers/rtc/rtc_cmos.o \
 	arch/x86-64/sources/pci_config.o \
 	drivers/storage/ahci.o \
-	drivers/storage/nvme.o \
-	drivers/virtio/virtio_9p_pci.o
+	drivers/storage/nvme.o
 
 ifneq ($(CONFIG_ENABLE_MOUSE),n)
 PLATFORM_OBJS += drivers/input/ps2_mouse.o

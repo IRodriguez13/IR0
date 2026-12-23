@@ -104,3 +104,32 @@ macro_rules! c_store {
         )+
     };
 }
+
+/// `int name(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len)`:
+/// the body reads `input`, fills `output` and returns how much of it.
+macro_rules! c_exchange {
+    ($($(#[$meta:meta])* fn $name:ident($input:ident, $output:ident) $body:block)+) => {
+        $(
+            $(#[$meta])*
+            #[allow(unsafe_code)]
+            #[no_mangle]
+            pub extern "C" fn $name(inp: *const u8, in_len: usize, out: *mut u8, out_len: usize) -> i32 {
+                #[deny(unsafe_code)]
+                fn exchange($input: &[u8], $output: &mut [u8]) -> $crate::errno::Result<usize> $body
+                if inp.is_null() || out.is_null() {
+                    return $crate::errno::EINVAL.to_c();
+                }
+                // SAFETY: the C caller owns in_len readable bytes at inp and
+                // out_len writable bytes at out, apart, for the call.
+                let (input, output) = unsafe {
+                    (core::slice::from_raw_parts(inp, in_len),
+                     core::slice::from_raw_parts_mut(out, out_len))
+                };
+                match exchange(input, output) {
+                    Ok(done) => done as i32,
+                    Err(err) => err.to_c(),
+                }
+            }
+        )+
+    };
+}

@@ -1045,7 +1045,7 @@ def run_session(
                     "-fsdev",
                     f"local,id=ir0fs,path={share_dir},security_model=none",
                     "-device",
-                    "virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-modern=on",
+                    "virtio-9p-pci,fsdev=ir0fs,mount_tag=ir0share,disable-legacy=on",
                 ]
             stderr_path = safety.make_temp_path(prefix="ir0-desktop-matrix-qemu.", suffix=".stderr")
             stderr_file = stderr_path.open("wb")

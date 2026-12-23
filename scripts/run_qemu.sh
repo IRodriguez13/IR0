@@ -234,7 +234,7 @@ else
 	if [ "${IR0_DENNIS_9P:-1}" != 0 ]; then
 		set -- "$@" \
 			-fsdev "local,id=dennisfs,path=$ROOT,security_model=none" \
-			-device virtio-9p-pci,fsdev=dennisfs,mount_tag=dennis,disable-modern=on
+			-device virtio-9p-pci,fsdev=dennisfs,mount_tag=dennis,disable-legacy=on
 	fi
 	if [ "${IR0_AUDIO:-0}" = 1 ]; then
 		set -- "$@" -audiodev "${QEMU_AUDIO_BACKEND:-pa},id=snd0" \
