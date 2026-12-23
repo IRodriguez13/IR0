@@ -20,6 +20,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* virtio-mmio devices the device tree lists (QEMU virt has 32 slots). */
+#define ARM64_VIRTIO_MMIO_MAX 32U
+
 #define ARM64_BOOT_MEMORY_RANGES_MAX 8U
 #define ARM64_BOOT_RESERVED_RANGES_MAX 16U
 #define ARM64_BOOT_USABLE_RANGES_MAX 32U
@@ -129,6 +132,9 @@ struct arm64_board_boot_info
 	uint8_t genet_mac[6];
 	char genet_phy_mode[16];
 	uint32_t genet_phy_addr;
+	uint32_t virtio_mmio_count;
+	struct ir0_phys_range virtio_mmio[ARM64_VIRTIO_MMIO_MAX];
+	uint32_t virtio_mmio_irq[ARM64_VIRTIO_MMIO_MAX];
 };
 
 extern const struct ir0_platform_ops arm64_virt_platform_ops;

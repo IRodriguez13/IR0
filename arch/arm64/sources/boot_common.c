@@ -16,9 +16,6 @@
 #include "timer.h"
 #include <drivers/irq/gic_v2.h>
 #include "irq_backend.h"
-#include <ir0/virtio_blk.h>
-#include <ir0/partition.h>
-#include <ir0/blockdev.h>
 
 #include <ir0/tlb.h>
 #include <arm64_board.h>
@@ -28,7 +25,6 @@
 #include <ir0/io.h>
 #include <ir0/page.h>
 #include <ir0/percpu.h>
-#include <ir0/virtio_mmio.h>
 #include <config.h>
 
 #include <stdint.h>
@@ -193,52 +189,4 @@ void arm64_platform_setup_for_portable_boot(const struct ir0_boot_params *params
 	arm64_irq_oneshot_demo();
 #endif
 	mm_activate(arm64_mmu_kernel_root());
-
-	{
-		int virtio_probe = virtio_mmio_probe();
-
-		if (virtio_probe == VIRTIO_MMIO_PROBE_OK)
-		{
-#if DEBUG_BOOT
-			klog_smoke("ARM64_VIRTIO_MMIO_OK");
-#endif
-			if (virtio_mmio_find(VIRTIO_ID_BLOCK, NULL))
-			{
-				if (virtio_blk_init() == 0)
-				{
-					int disk;
-
-					for (disk = 0; disk < ir0_block_count(); disk++)
-					{
-						int id = ir0_block_disk_id(
-							ir0_block_name_at(disk));
-
-						if (id >= 0)
-							read_partition_table((uint8_t)id);
-					}
-#if DEBUG_BOOT
-					klog_smoke("ARM64_VIRTIO_BLK_OK");
-					if (virtio_blk_facade_probe() == 0)
-						klog_smoke("ARM64_BLOCKDEV_FACADE_OK");
-					else
-						klog_smoke("ARM64_BLOCKDEV_FACADE_FAIL");
-#endif
-				}
-				else
-				{
-					klog_smoke("ARM64_VIRTIO_BLK_FAIL");
-				}
-			}
-		}
-		else if (virtio_probe == VIRTIO_MMIO_PROBE_ABSENT)
-		{
-#if DEBUG_BOOT
-			klog_smoke("ARM64_VIRTIO_MMIO_ABSENT");
-#endif
-		}
-		else
-		{
-			klog_smoke("ARM64_VIRTIO_MMIO_FAIL");
-		}
-	}
 }

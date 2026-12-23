@@ -824,7 +824,8 @@ DISK_OBJS = \
     build/rust/$(ARCH)/libir0_kernel.a
 
 # The bindings hold the layout of C types: a header that changes rebuilds them.
-RUST_KERNEL_SRC = $(wildcard drivers/storage/*.rs drivers/usb/*.rs \
+RUST_KERNEL_SRC = $(wildcard drivers/storage/*.rs drivers/usb/*.rs drivers/virtio/*.rs \
+	rust/kernel/virtio/*.rs \
 	drivers/bluetooth/*.rs rust/kernel/*.rs rust/kernel/Cargo.toml \
 	rust/bindings/*.h rust/*.json includes/errno.h includes/ir0/*.h \
 	arch/$(ARCH)/include/asm/*.h) scripts/rust_kernel_build.sh

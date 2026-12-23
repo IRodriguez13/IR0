@@ -32,6 +32,7 @@
 #include <ir0/bluetooth.h>
 
 #include <ir0/usb_host.h>
+#include <ir0/virtio.h>
 
 static int boot_init_ps2_controller(void)
 {
@@ -121,6 +122,13 @@ static int boot_init_hostshare_9p(void)
 	return 0;
 }
 
+static int boot_init_virtio_pci(void)
+{
+	/* Optional: a guest without virtio PCI devices binds none. */
+	(void)virtio_pci_probe();
+	return 0;
+}
+
 static int boot_init_i8042_irqs(void)
 {
 	i8042_irq_init();
@@ -149,6 +157,7 @@ static const struct driver_boot_entry pc_boot_drivers[] = {
 	{ "pc_speaker", boot_init_pc_speaker, DRIVER_BOOT_STAGE_PLATFORM,
 	  CONFIG_ENABLE_PC_SPEAKER && CONFIG_INIT_PC_SPEAKER },
 	{ "hostshare_9p", boot_init_hostshare_9p, DRIVER_BOOT_STAGE_PLATFORM, 1 },
+	{ "virtio_pci", boot_init_virtio_pci, DRIVER_BOOT_STAGE_STORAGE, 1 },
 	{ "ata_core", boot_init_storage_ata, DRIVER_BOOT_STAGE_STORAGE,
 	  CONFIG_ENABLE_STORAGE_ATA && CONFIG_INIT_STORAGE_ATA },
 	{ "ata_block", boot_init_storage_block, DRIVER_BOOT_STAGE_STORAGE,

@@ -119,11 +119,6 @@ ARM64_PRODUCT_SWITCH_OBJS = \
 	arch/arm64/asm/context/switch_early.o \
 	arch/arm64/sources/switch_early.o
 
-# Product virtio-blk (vda root disk) over the common MMIO transport.
-ARM64_PRODUCT_STORAGE_OBJS = \
-	drivers/virtio/virtio_blk.o \
-	drivers/virtio/virtio_mmio.o
-
 ARM64_FIRST_SWITCH_OBJS = \
 	arch/arm64/sources/first_switch.o \
 	arch/arm64/sources/switch.o
@@ -136,7 +131,6 @@ ARCH_OBJS_ARM64 = \
 	$(ARM64_PRODUCT_ENTRY_OBJS) \
 	$(ARM64_PROCESS_BACKEND_OBJS) \
 	$(ARM64_PRODUCT_SWITCH_OBJS) \
-	$(ARM64_PRODUCT_STORAGE_OBJS) \
 	$(ARM64_FIRST_SWITCH_OBJS)
 
 ifeq ($(ARCH),arm64)

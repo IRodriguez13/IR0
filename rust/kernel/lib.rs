@@ -35,6 +35,7 @@ pub mod pci;
 pub mod serial;
 pub mod sync;
 pub mod text;
+pub mod virtio;
 
 pub use bindings::partition_info_t;
 
@@ -79,3 +80,11 @@ mod bluetooth;
 #[deny(unsafe_code)]
 #[path = "../../drivers/storage/partition.rs"]
 mod partition;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/virtio/bus.rs"]
+mod virtio_bus;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/virtio/blk.rs"]
+mod virtio_blk;

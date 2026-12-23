@@ -154,6 +154,89 @@ void kernel_idle_poll_register(void (*poll)(void))
 	(void)poll;
 }
 
+unsigned long ir0_rust_spin_lock_irqsave(void *lock)
+{
+	(void)lock;
+	return 0;
+}
+
+void ir0_rust_spin_unlock_irqrestore(void *lock, unsigned long flags)
+{
+	(void)lock;
+	(void)flags;
+}
+
+/*
+ * No simulated device here raises an interrupt or is a virtio device: the
+ * virtio drivers link in but never bind, so these must not be reached.
+ */
+static int unreached(const char *what)
+{
+	printf("FAIL unexpected call to %s\n", what);
+	failures++;
+	return -ENODEV;
+}
+
+int irq_request(uint32_t irq, void *fn, void *data, const char *name)
+{
+	(void)irq;
+	(void)fn;
+	(void)data;
+	(void)name;
+	return unreached("irq_request");
+}
+
+void irq_free(uint32_t irq)
+{
+	(void)irq;
+	unreached("irq_free");
+}
+
+int msi_irq_alloc(void)
+{
+	return unreached("msi_irq_alloc");
+}
+
+void msi_irq_free(uint32_t irq)
+{
+	(void)irq;
+	unreached("msi_irq_free");
+}
+
+int msi_irq_message(uint32_t irq, uint64_t *address, uint32_t *data)
+{
+	(void)irq;
+	(void)address;
+	(void)data;
+	return unreached("msi_irq_message");
+}
+
+int ir0_block_register(void *dev)
+{
+	(void)dev;
+	return unreached("ir0_block_register");
+}
+
+void complete(void *x)
+{
+	(void)x;
+	unreached("complete");
+}
+
+void reinit_completion(void *x)
+{
+	(void)x;
+	unreached("reinit_completion");
+}
+
+int wait_for_completion_timeout(void *x, uint64_t timeout_ns)
+{
+	(void)x;
+	(void)timeout_ns;
+	unreached("wait_for_completion_timeout");
+	return 0;
+}
+
 /* A disk in memory. */
 
 #define SECTOR 512

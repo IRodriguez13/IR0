@@ -36,6 +36,7 @@ struct arm64_fdt_device_node
 	int pl011;
 	int pl031;
 	int genet;
+	int virtio_mmio;
 	int disabled;
 	const volatile uint8_t *interrupts_value;
 	uint32_t interrupts_length;
@@ -291,6 +292,47 @@ static int finish_irq_controller(struct arm64_board_boot_info *info,
 	return 0;
 }
 
+/*
+ * A "virtio,mmio" node: its registers and its one interrupt. A node the
+ * kernel cannot use is skipped, not fatal: the device is just not there.
+ */
+static int finish_virtio_mmio(struct arm64_board_boot_info *info,
+			      const struct arm64_fdt_device_node *nodes,
+			      uint32_t depth)
+{
+	const struct arm64_fdt_device_node *node = &nodes[depth - 1U];
+	struct ir0_phys_range range;
+	uint32_t type;
+	uint32_t num;
+
+	if (!node->virtio_mmio || node->disabled ||
+	    info->virtio_mmio_count >= ARM64_VIRTIO_MMIO_MAX)
+		return 0;
+	if (node->reg_value == NULL || node->reg_address_cells == 0U ||
+	    node->reg_address_cells > 2U || node->reg_size_cells == 0U ||
+	    node->reg_size_cells > 2U ||
+	    node->reg_length < (node->reg_address_cells +
+				node->reg_size_cells) * 4U ||
+	    node->interrupts_value == NULL || node->interrupts_length < 12U)
+		return 0;
+	range.base = arm64_fdt_read_cells(node->reg_value,
+					  node->reg_address_cells);
+	range.size = arm64_fdt_read_cells(
+	    node->reg_value + node->reg_address_cells * 4U,
+	    node->reg_size_cells);
+	if (range.size == 0U ||
+	    translate_address(nodes, depth - 1U, &range.base, range.size) != 0)
+		return 0;
+	type = arm64_fdt_read_be32(node->interrupts_value);
+	num = arm64_fdt_read_be32(node->interrupts_value + 4U);
+	if (type != 0U || num >= 988U)
+		return 0;
+	info->virtio_mmio[info->virtio_mmio_count] = range;
+	info->virtio_mmio_irq[info->virtio_mmio_count] = num + 32U;
+	info->virtio_mmio_count++;
+	return 0;
+}
+
 static int finish_genet(struct arm64_board_boot_info *info,
 			const struct arm64_fdt_device_node *nodes,
 			uint32_t depth)
@@ -429,6 +471,7 @@ int arm64_boot_parse_devices(struct arm64_boot_parse_context *context,
 			node->pl011 = 0;
 			node->pl031 = 0;
 			node->genet = 0;
+			node->virtio_mmio = 0;
 			node->disabled = 0;
 			node->interrupts_value = NULL;
 			node->interrupts_length = 0U;
@@ -450,7 +493,8 @@ int arm64_boot_parse_devices(struct arm64_boot_parse_context *context,
 			    finish_rtc(info, nodes, depth) != 0 ||
 			    finish_cpu(info, nodes, depth) != 0 ||
 			    finish_irq_controller(info, nodes, depth) != 0 ||
-			    finish_genet(info, nodes, depth) != 0)
+			    finish_genet(info, nodes, depth) != 0 ||
+			    finish_virtio_mmio(info, nodes, depth) != 0)
 			{
 				return -1;
 			}
@@ -525,6 +569,11 @@ int arm64_boot_parse_devices(struct arm64_boot_parse_context *context,
 					value, property_length, "arm,pl011"))
 				{
 					node->pl011 = 1;
+				}
+				if (arm64_fdt_string_list_has(
+					value, property_length, "virtio,mmio"))
+				{
+					node->virtio_mmio = 1;
 				}
 				if (arm64_fdt_string_list_has(
 					value, property_length, "arm,pl031"))

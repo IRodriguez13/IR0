@@ -12,6 +12,9 @@ pub struct Regs {
     len: usize,
 }
 
+// SAFETY: a kernel mapping that is never unmapped, the same on every CPU.
+unsafe impl Send for Regs {}
+
 impl Regs {
     pub fn map(phys: u64, len: usize) -> Result<Self> {
         // SAFETY: ioremap returns NULL or a kernel mapping of len bytes, which
@@ -46,6 +49,26 @@ impl Regs {
     pub fn read8(&self, off: usize) -> u8 {
         // SAFETY: at() gives a pointer into the mapping.
         self.at(off, 1).map_or(!0, |p| unsafe { p.read_volatile() })
+    }
+
+    pub fn read16(&self, off: usize) -> u16 {
+        self.at(off, 2)
+            // SAFETY: at() gives an aligned pointer into the mapping.
+            .map_or(!0, |p| unsafe { (p as *const u16).read_volatile() })
+    }
+
+    pub fn write8(&self, off: usize, value: u8) {
+        if let Some(p) = self.at(off, 1) {
+            // SAFETY: at() gives a pointer into the mapping.
+            unsafe { p.write_volatile(value) }
+        }
+    }
+
+    pub fn write16(&self, off: usize, value: u16) {
+        if let Some(p) = self.at(off, 2) {
+            // SAFETY: at() gives an aligned pointer into the mapping.
+            unsafe { (p as *mut u16).write_volatile(value) }
+        }
     }
 
     pub fn read32(&self, off: usize) -> u32 {

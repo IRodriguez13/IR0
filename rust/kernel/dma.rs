@@ -17,6 +17,9 @@ pub struct DmaBuf {
     len: usize,
 }
 
+// SAFETY: kernel memory, the same on every CPU; &mut gates the writes.
+unsafe impl Send for DmaBuf {}
+
 impl DmaBuf {
     pub fn zeroed(len: usize) -> Result<Self> {
         let align = len.next_power_of_two().max(ALIGN_MIN);
@@ -48,9 +51,24 @@ impl DmaBuf {
         unsafe { self.at(off, 1).read_volatile() }
     }
 
+    pub fn read16(&self, off: usize) -> u16 {
+        // SAFETY: as in read8(), and aligned.
+        u16::from_le(unsafe { (self.at(off, 2) as *const u16).read_volatile() })
+    }
+
     pub fn read32(&self, off: usize) -> u32 {
         // SAFETY: as in read8(), and aligned.
         u32::from_le(unsafe { (self.at(off, 4) as *const u32).read_volatile() })
+    }
+
+    pub fn write8(&mut self, off: usize, value: u8) {
+        // SAFETY: at() checked it; volatile, the device reads it.
+        unsafe { self.at(off, 1).write_volatile(value) }
+    }
+
+    pub fn write16(&mut self, off: usize, value: u16) {
+        // SAFETY: at() checked it; volatile, the device reads it.
+        unsafe { (self.at(off, 2) as *mut u16).write_volatile(value.to_le()) }
     }
 
     pub fn write32(&mut self, off: usize, value: u32) {

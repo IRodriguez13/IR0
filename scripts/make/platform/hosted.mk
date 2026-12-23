@@ -49,6 +49,7 @@ ARCH_OBJS := \
 	arch/hosted/irq.o \
 	arch/hosted/kasan.o \
 	arch/hosted/mm.o \
+	arch/hosted/pci.o \
 	arch/hosted/platform.o \
 	arch/hosted/switch_$(ARCH).o \
 	arch/hosted/task.o \

@@ -2768,11 +2768,8 @@ def check_ktm_mock_boundaries():
 def check_hardware_backends_do_not_self_test_log():
     """Hardware backends return status; boot/KTM harnesses own test markers."""
     errors = []
-    paths = [
-        ROOT / "drivers" / "virtio" / "virtio_mmio.c",
-        ROOT / "drivers" / "virtio" / "virtio_blk.c",
-    ]
-    forbidden = ("klog_smoke", "pl011_puts")
+    paths = sorted((ROOT / "drivers" / "virtio").glob("*.rs"))
+    forbidden = ("klog_smoke", "klog::smoke", "pl011_puts")
 
     for path in paths:
         if not path.exists():

@@ -12,6 +12,10 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/driver_bootstrap.h>
 #include <drivers/tty/pl011.h>
+#include <ir0/blockdev.h>
+#include <ir0/partition.h>
+#include <ir0/virtio.h>
+#include <arm64_board.h>
 
 #include <stdint.h>
 
@@ -28,13 +32,40 @@ static int boot_init_pl011_irq(void)
 }
 
 /*
- * The GIC, PL011 output, PL031, generic timer and virtio-mmio block device
- * are brought up by the early platform setup, and the bcmgenet NIC is
+ * Give every virtio-mmio device of the device tree to the virtio bus, then
+ * learn the partitions of the disks that came up.
+ */
+static int boot_init_virtio_mmio(void)
+{
+	const struct arm64_board_boot_info *info = arm64_board_boot_info();
+	uint32_t i;
+	int disk;
+
+	if (!info)
+		return 0;
+	for (i = 0; i < info->virtio_mmio_count; i++)
+		(void)virtio_mmio_add(info->virtio_mmio[i].base,
+				      info->virtio_mmio[i].size,
+				      info->virtio_mmio_irq[i]);
+	for (disk = 0; disk < ir0_block_count(); disk++)
+	{
+		int id = ir0_block_disk_id(ir0_block_name_at(disk));
+
+		if (id >= 0)
+			(void)read_partition_table((uint8_t)id);
+	}
+	return 0;
+}
+
+/*
+ * The GIC, PL011 output, PL031 and generic timer are brought up by the
+ * early platform setup, and the bcmgenet NIC is
  * listed in drivers/net/net_drivers_dt.c. The PL011 receive interrupt
  * joins the input stage, as the 8250's does on x86.
  */
 static const struct driver_boot_entry arm64_boot_drivers[] = {
 	{ "pl011_irq", boot_init_pl011_irq, DRIVER_BOOT_STAGE_INPUT, 1 },
+	{ "virtio_mmio", boot_init_virtio_mmio, DRIVER_BOOT_STAGE_STORAGE, 1 },
 };
 
 const struct driver_boot_table ir0_boot_arch_driver_table =
