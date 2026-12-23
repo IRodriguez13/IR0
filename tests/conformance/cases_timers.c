@@ -19,6 +19,7 @@
 #include <time.h>
 
 #define WAIT_MS 5000L
+#define X86_FLAGS_DF 0x400UL
 #define THREAD_FLAGS 0x00010f00UL
 #define REARM_PROCS 4
 #define REARM_ROUNDS 20000
@@ -320,4 +321,88 @@ int time_itimer_real_runs_on_dequeue(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, 0);
 	return CONF_PASS;
+}
+
+#if defined(__x86_64__)
+static volatile int df_ticks;
+static volatile int df_in_handler;
+
+static void df_handler(int sig)
+{
+	unsigned long flags;
+
+	(void)sig;
+	__asm__ volatile("pushf; pop %0" : "=r"(flags));
+	if (flags & X86_FLAGS_DF)
+		df_in_handler = 1;
+	df_ticks++;
+}
+
+/* Spin with the direction flag set, as a backward memmove() leaves it. */
+static void spin_with_df(unsigned long n)
+{
+	__asm__ volatile("std\n1: dec %0\n jnz 1b\n cld"
+			 : "+r"(n) : : "cc", "memory");
+}
+
+static long uname_with_df(void *buf)
+{
+	long ret;
+
+	__asm__ volatile("std\n syscall\n cld"
+			 : "=a"(ret)
+			 : "a"((long)SYS_uname), "D"(buf)
+			 : "rcx", "r11", "cc", "memory");
+	return ret;
+}
+#endif
+
+/*
+ * The x86 direction flag is the user's: a syscall or an interrupt that finds
+ * it set must not run the kernel with it (Linux masks DF in SYSCALL and clears
+ * it on every entry), and a handler starts with it clear (Linux
+ * setup_rt_frame()). Otherwise the kernel copies memory backwards.
+ */
+int x86_entry_clears_direction_flag(void)
+{
+#if defined(__x86_64__)
+	struct itimerval every = { { 0, 1000 }, { 0, 1000 } };
+	struct itimerval off = { { 0, 0 }, { 0, 0 } };
+	char want[6 * 65];
+	char got[6 * 65];
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		unsigned i;
+
+		if (S1(SYS_uname, want) != 0)
+			rt_exit(2);
+		for (i = 0; i < sizeof(got); i++)
+			got[i] = 0;
+		if (uname_with_df(got) != 0)
+			rt_exit(3);
+		for (i = 0; i < sizeof(got); i++)
+			if (got[i] != want[i])
+				rt_exit(4);
+		if (rt_sigaction(SIGALRM, df_handler, 0, 0) != 0 ||
+		    S3(SYS_setitimer, ITIMER_REAL, &every, 0) != 0)
+			rt_exit(5);
+		for (i = 0; i < 50 && df_ticks < 20; i++)
+			spin_with_df(20000000UL);
+		(void)S3(SYS_setitimer, ITIMER_REAL, &off, 0);
+		if (df_ticks == 0)
+			rt_exit(6);
+		if (df_in_handler)
+			rt_exit(7);
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+#else
+	return CONF_TCONF;
+#endif
 }

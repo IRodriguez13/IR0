@@ -87,6 +87,9 @@ ISR_NOERRCODE 255 ; SPURIOUS_APIC_VECTOR
 
 ; Common path for every vector
 isr_common_stub_64:
+    ; The interrupted code may run with DF set; C code assumes it clear
+    ; (Linux clears it on every entry).
+    cld
     ; From ring 3 (saved CS at +24: int_no, errcode, RIP, CS): kernel GS
     ; base in, as Linux does on every user->kernel entry.
     test byte [rsp + 24], 3

@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <config.h>
+#include <asm/processor-flags.h>
 #include <ir0/irq.h>
 #include <ir0/net.h>
 #include <asm/io.h>
@@ -295,7 +296,11 @@ void syscall_init(void)
          */
         uint64_t star = ((uint64_t)0x08 << 32) | ((uint64_t)0x08 << 48);
         uint64_t lstar = (uint64_t)(uintptr_t)syscall_insn_entry_asm;
-        uint64_t sfmask = (uint64_t)(1 << 9); /* clear IF */
+        /*
+         * Linux syscall_init(): the kernel never runs with the user's IF or
+         * DF. A DF set by user code would turn every string copy around.
+         */
+        uint64_t sfmask = X86_EFLAGS_IF | X86_EFLAGS_DF;
         uint32_t efer_lo;
         uint32_t efer_hi;
 

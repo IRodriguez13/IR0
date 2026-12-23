@@ -69,9 +69,9 @@ void signal_redirect_irq_frame(uint64_t *frame, void *handler, int sig,
 uint64_t irq_frame_sp(const uint64_t *frame);
 
 /*
- * Make the handler return into @restorer. An ISA that returns through a
- * link register (arm64 x30) sets it in @sf; an ISA with a nonzero
- * SIGFRAME_RETURN_SLOT pops it from the stack slot portable code fills and
- * leaves @sf alone (x86-64).
+ * Make the handler return into @restorer and start in the ISA's handler
+ * entry state. An ISA that returns through a link register (arm64 x30) sets
+ * it in @sf; an ISA with a nonzero SIGFRAME_RETURN_SLOT pops it from the
+ * stack slot portable code fills (x86-64, which also clears DF in @sf).
  */
 void signal_set_return(arch_syscall_frame_t *sf, uint64_t restorer);

@@ -18,6 +18,7 @@
 #include <ir0/signals.h>
 #include <ir0/fpu_backend.h>
 #include <asm/debug_trap.h>
+#include <asm/processor-flags.h>
 #include <config.h>
 #include <stddef.h>
 #include <string.h>
@@ -159,6 +160,8 @@ void signal_redirect_irq_frame(uint64_t *frame, void *handler, int sig,
 		return;
 
 	fpu_signal_enter();
+	/* Linux setup_rt_frame(): the handler starts with DF clear. */
+	frame[4] &= ~(uint64_t)X86_EFLAGS_DF;
 	frame[2] = (uint64_t)(uintptr_t)handler;
 	frame[5] = new_sp;
 	frame[-7] = (uint64_t)(uint32_t)sig;
@@ -177,9 +180,11 @@ void signal_redirect_irq_frame(uint64_t *frame, void *handler, int sig,
 void signal_set_return(struct arch_syscall_frame *sf, uint64_t restorer)
 {
 	/* The handler's `ret` pops the restorer from SIGFRAME_RETURN_SLOT. */
-	(void)sf;
 	(void)restorer;
 	fpu_signal_enter();
+	/* Linux setup_rt_frame(): the handler starts with DF clear. */
+	if (sf)
+		sf->rflags &= ~(uint64_t)X86_EFLAGS_DF;
 }
 
 /* Linux x86-64 ucontext_t. gregs follow the sigcontext register order. */
