@@ -9,3 +9,10 @@
 #define IR0_ARCH_UNMAPPED_KERNEL_VA 0x660000000000ULL
 /* Kernel stacks: slots with a guard, as on the ISAs. */
 #define IR0_KSTACK_VA_BASE 0x670000000000ULL
+
+/*
+ * No vmap window: hosted kernel memory is the host process's, which
+ * IR0's page tables do not map.
+ */
+#define IR0_VMALLOC_START 0x0ULL
+#define IR0_VMALLOC_SIZE  0x0ULL

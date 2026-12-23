@@ -229,6 +229,11 @@ uint64_t *mm_kernel_map_root(void)
 	return g_mmu_on ? swapper_pg_dir : NULL;
 }
 
+uint64_t *mm_kernel_half_root(void)
+{
+	return g_mmu_on ? swapper_pg_dir : NULL;
+}
+
 uint64_t *mm_early_table(uintptr_t phys)
 {
 	return (uint64_t *)phys;

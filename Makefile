@@ -470,6 +470,7 @@ KERNEL_OBJS = \
     mm/mempolicy.o \
     mm/mincore.o \
     mm/vmstat.o \
+    mm/vmalloc.o \
     mm/mlock.o \
     mm/filemap/filemap.o \
     mm/va_search.o \
@@ -613,6 +614,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_procfs.o \
 	tests/ktest/test_debug_contracts.o \
 	tests/ktest/test_buffer.o \
+	tests/ktest/test_vmalloc.o \
 	tests/ktest/test_fat16_contracts.o \
 	tests/ktest/test_process.o \
 	tests/ktest/test_sched.o \

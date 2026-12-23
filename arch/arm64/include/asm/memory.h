@@ -21,3 +21,10 @@
 
 /* Where the slots of the kernel stacks start (config.h). */
 #define IR0_KSTACK_VA_BASE 0xFFFFFE8000000000ULL
+
+/*
+ * vmap/vmalloc window (mm/vmalloc.c): one TTBR1 L0 slot, 512 GiB, between
+ * the image and the ioremap window. Zero size: no window.
+ */
+#define IR0_VMALLOC_START 0xFFFFFA0000000000ULL
+#define IR0_VMALLOC_SIZE  0x0000008000000000ULL

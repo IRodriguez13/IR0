@@ -17,3 +17,10 @@
 
 /* Where the slots of the kernel stacks start (config.h). */
 #define IR0_KSTACK_VA_BASE 0xFFFFFE8000000000ULL
+
+/*
+ * vmap/vmalloc window (mm/vmalloc.c): one root slot, 512 GiB, its table
+ * made at boot so every root copies it. Zero size: no window.
+ */
+#define IR0_VMALLOC_START 0xFFFFEC0000000000ULL
+#define IR0_VMALLOC_SIZE  0x0000008000000000ULL

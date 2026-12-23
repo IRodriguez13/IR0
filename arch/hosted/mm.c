@@ -151,6 +151,11 @@ uint64_t *mm_kernel_map_root(void)
 	return phys_to_virt(HOSTED_KERNEL_ROOT_PHYS);
 }
 
+uint64_t *mm_kernel_half_root(void)
+{
+	return NULL;
+}
+
 uint64_t *mm_early_table(uintptr_t phys)
 {
 	return phys_to_virt(phys);

@@ -62,6 +62,12 @@ int mm_pud_leaf_supported(void);
  */
 uint64_t *mm_kernel_map_root(void);
 /*
+ * The table every root reaches kernel addresses through, from the kernel
+ * half once the direct map is up (x86-64: the pinned kernel PML4, whose
+ * kernel slots every root copies; ARM64: TTBR1). NULL: none to extend.
+ */
+uint64_t *mm_kernel_half_root(void);
+/*
  * Where the kernel reaches the page at @phys while the direct map is being
  * built: the boot identity on bare metal.
  */

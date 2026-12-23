@@ -46,6 +46,7 @@
 #include <ir0/boot_firmware_sysfs.h>
 #include <ir0/netdevice.h>
 #include <ir0/pci.h>
+#include <ir0/vmalloc.h>
 #include <ir0/sysfs.h>
 #include <ir0/init_handoff.h>
 #include <ir0/vfs.h>
@@ -117,6 +118,9 @@ void boot_memory_init(void)
 	 * assembly bootstrap; process roots copy its kernel half.
 	 */
 	paging_pin_kernel_address_space(paging_current_address_space());
+	/* The vmap window, before the first process root copies the kernel half. */
+	if (vmalloc_init() != 0)
+		panic("vmalloc: no kernel window");
 }
 
 void boot_log_init(void)

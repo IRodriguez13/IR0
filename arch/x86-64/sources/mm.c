@@ -79,6 +79,13 @@ uint64_t *mm_early_table(uintptr_t phys)
 	return (uint64_t *)phys;
 }
 
+uint64_t *mm_kernel_half_root(void)
+{
+	uintptr_t root = paging_kernel_address_space();
+
+	return root ? phys_to_virt(root) : NULL;
+}
+
 void mm_kernel_map_enable(void)
 {
 	tlb_invalidate_all();

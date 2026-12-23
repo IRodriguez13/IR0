@@ -88,6 +88,8 @@ void ktest_errno_string_contract(void);
 void ktest_block_hda_read_contract(void);
 void ktest_devfs_disk_unaligned_contract(void);
 void ktest_buffer_cache_contract(void);
+void ktest_vmap_contract(void);
+void ktest_vmalloc_contract(void);
 void ktest_devfs_disk_partition_bounds(void);
 void ktest_gpt_partition_table(void);
 void ktest_cred_access_contract(void);
