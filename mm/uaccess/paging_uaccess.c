@@ -102,14 +102,14 @@ static mm_struct_t *uaccess_lock(address_space_root_t root)
 
 	if (!p || !p->mm || process_pgd(p) != root)
 		return NULL;
-	mmap_write_lock(p->mm);
+	mmap_read_lock(p->mm);
 	return p->mm;
 }
 
 static void uaccess_unlock(mm_struct_t *mm)
 {
 	if (mm)
-		mmap_write_unlock(mm);
+		mmap_read_unlock(mm);
 }
 
 /*
@@ -157,6 +157,37 @@ static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 	return 0;
 }
 
+/*
+ * paging_resolve_user_page(), and @mm's page_table_lock held on success when
+ * @mm is given: mmap_lock is only read, so another thread's fault could
+ * replace the frame (copy-on-write) while it is copied. The entry is looked
+ * at again under the lock; changed meanwhile, the page is resolved again.
+ */
+static int uaccess_page_lock(mm_struct_t *mm, address_space_root_t root, uintptr_t page,
+			     int write, uintptr_t *phys_out)
+{
+	for (;;)
+	{
+		const uint64_t *pte;
+
+		if (paging_resolve_user_page(root, page, write, phys_out) != 0)
+			return -1;
+		if (!mm)
+			return 0;
+		mutex_lock(&mm->page_table_lock);
+		pte = paging_get_pte(root, page);
+		if (uaccess_pte_ok(pte, write) && paging_entry_pfn(*pte) == *phys_out)
+			return 0;
+		mutex_unlock(&mm->page_table_lock);
+	}
+}
+
+static void uaccess_page_unlock(mm_struct_t *mm)
+{
+	if (mm)
+		mutex_unlock(&mm->page_table_lock);
+}
+
 int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
 		    size_t n)
 {
@@ -176,7 +207,7 @@ int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
         mm_struct_t *mm;
 
         mm = uaccess_lock(root);
-        if (paging_resolve_user_page(root, page, 1, &phys) != 0)
+        if (uaccess_page_lock(mm, root, page, 1, &phys) != 0)
         {
             uaccess_unlock(mm);
             return -EFAULT;
@@ -187,6 +218,7 @@ int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
             chunk = n;
 
         memcpy((char *)phys_to_virt(phys) + off, s, chunk);
+        uaccess_page_unlock(mm);
         uaccess_unlock(mm);
         dst += chunk;
         s += chunk;
@@ -215,7 +247,7 @@ int copy_from_user_mm(address_space_root_t root, uintptr_t src, void *dst,
         mm_struct_t *mm;
 
         mm = uaccess_lock(root);
-        if (paging_resolve_user_page(root, page, 0, &phys) != 0)
+        if (uaccess_page_lock(mm, root, page, 0, &phys) != 0)
         {
             uaccess_unlock(mm);
             return -EFAULT;
@@ -226,6 +258,7 @@ int copy_from_user_mm(address_space_root_t root, uintptr_t src, void *dst,
             chunk = n;
 
         memcpy(d, (const char *)phys_to_virt(phys) + off, chunk);
+        uaccess_page_unlock(mm);
         uaccess_unlock(mm);
         src += chunk;
         d += chunk;
@@ -251,7 +284,7 @@ int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n)
         mm_struct_t *mm;
 
         mm = uaccess_lock(root);
-        if (paging_resolve_user_page(root, page, 1, &phys) != 0)
+        if (uaccess_page_lock(mm, root, page, 1, &phys) != 0)
         {
             uaccess_unlock(mm);
             return -EFAULT;
@@ -262,6 +295,7 @@ int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n)
             chunk = n;
 
         memset((char *)phys_to_virt(phys) + off, 0, chunk);
+        uaccess_page_unlock(mm);
         uaccess_unlock(mm);
         dst += chunk;
         n -= chunk;
@@ -305,8 +339,17 @@ static int access_resolve_page(process_t *t, const struct mmap_region *vma,
 	}
 	if (write && pte && !pte_write(*pte))
 	{
-		if (writable ? handle_mm_fault(t, page, PF_ACCESS_WRITE) != PF_DONE
-			     : paging_unshare(root, page, 0, 1) != 0)
+		int ret;
+
+		if (writable)
+			ret = handle_mm_fault(t, page, PF_ACCESS_WRITE) != PF_DONE;
+		else
+		{
+			mutex_lock(&t->mm->page_table_lock);
+			ret = paging_unshare(root, page, 0, 1);
+			mutex_unlock(&t->mm->page_table_lock);
+		}
+		if (ret != 0)
 			return -1;
 		pte = paging_get_pte(root, page);
 	}
@@ -326,7 +369,7 @@ int access_process_vm(process_t *t, uintptr_t addr, void *buf, size_t len,
 	if (!t || !t->mm || !buf || len == 0 || len > INT32_MAX ||
 	    !mm_user_va_ok(addr, len))
 		return 0;
-	mmap_write_lock(t->mm);
+	mmap_read_lock(t->mm);
 	while (done < len)
 	{
 		uintptr_t va = addr + done;
@@ -334,6 +377,7 @@ int access_process_vm(process_t *t, uintptr_t addr, void *buf, size_t len,
 		size_t off = va & (uintptr_t)PAGE_OFFSET_MASK;
 		size_t chunk = PAGE_SIZE_4KB - off;
 		struct mmap_region *vma = find_vma(t, va);
+		const uint64_t *pte;
 		uintptr_t phys;
 		char *kva;
 
@@ -342,6 +386,14 @@ int access_process_vm(process_t *t, uintptr_t addr, void *buf, size_t len,
 		if (!vma || !access_vma_ok(vma, gup_flags) ||
 		    access_resolve_page(t, vma, page, write, &phys) != 0)
 			break;
+		/* As uaccess_page_lock(): the frame stays while it is copied. */
+		mutex_lock(&t->mm->page_table_lock);
+		pte = paging_get_pte(process_pgd(t), page);
+		if (!pte || !pte_user_page(*pte) || paging_entry_pfn(*pte) != phys)
+		{
+			mutex_unlock(&t->mm->page_table_lock);
+			continue;
+		}
 		kva = (char *)phys_to_virt(phys) + off;
 		if (write)
 		{
@@ -352,8 +404,9 @@ int access_process_vm(process_t *t, uintptr_t addr, void *buf, size_t len,
 		}
 		else
 			memcpy(b + done, kva, chunk);
+		mutex_unlock(&t->mm->page_table_lock);
 		done += chunk;
 	}
-	mmap_write_unlock(t->mm);
+	mmap_read_unlock(t->mm);
 	return (int)done;
 }

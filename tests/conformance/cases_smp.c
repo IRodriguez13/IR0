@@ -399,6 +399,138 @@ int smp_first_touch_race(void)
 }
 
 /*
+ * Faults of one program run together: while three threads add to the first
+ * word of each copy-on-write page, a fourth has read(2) write the next word
+ * of the same pages. No addition and no read is lost to another's copy.
+ */
+#define COPY_ADDERS 3
+#define COPY_PAGES 32
+#define COPY_ROUNDS 40
+#define COPY_MAGIC 0x5eed0000
+
+struct cow_copy
+{
+	volatile int round;
+	volatile int done;
+	volatile int next_worker;
+	unsigned long mask;
+	volatile char *pages;
+	int pipe[2];
+};
+
+static int cow_copy_worker(void *arg)
+{
+	struct cow_copy *c = arg;
+	int worker = __atomic_fetch_add(&c->next_worker, 1, __ATOMIC_ACQ_REL);
+	int cpu = -1;
+	int round;
+	int i;
+
+	for (i = 0; i <= worker; i++)
+	{
+		do
+			cpu = (cpu + 1) % 64;
+		while (!(c->mask >> cpu & 1UL));
+	}
+	if (pin(cpu) != 0)
+		rt_exit(10);
+	for (round = 1; round <= COPY_ROUNDS; round++)
+	{
+		if (spin_until(&c->round, round, WAIT_MS) != 0)
+			rt_exit(11);
+		for (i = 0; i < COPY_PAGES; i++)
+		{
+			volatile int *word = (volatile int *)(c->pages + i * PG);
+
+			if (worker < COPY_ADDERS)
+				__atomic_fetch_add(word, 1, __ATOMIC_RELAXED);
+			else
+			{
+				int v = COPY_MAGIC + i;
+
+				if (S3(SYS_write, c->pipe[1], &v, sizeof(v)) != sizeof(v) ||
+				    S3(SYS_read, c->pipe[0], (long)(word + 1), sizeof(v)) != sizeof(v))
+					rt_exit(12);
+			}
+		}
+		__atomic_fetch_add(&c->done, 1, __ATOMIC_ACQ_REL);
+	}
+	for (;;)
+		rt_sleep_ms(1000);
+}
+
+static int cow_copy_run(unsigned long mask)
+{
+	static char stacks[COPY_ADDERS + 1][16384] __attribute__((aligned(16)));
+	struct cow_copy c = { .mask = mask };
+	int status;
+	int round;
+	int i;
+
+	if (S2(SYS_pipe2, (long)c.pipe, 0) != 0)
+		return 2;
+	for (i = 0; i <= COPY_ADDERS; i++)
+	{
+		if (rt_clone_fn(THREAD_FLAGS, stacks[i] + sizeof(stacks[i]), cow_copy_worker,
+				&c) < 0)
+			return 3;
+	}
+	for (round = 1; round <= COPY_ROUNDS; round++)
+	{
+		long r = S6(SYS_mmap, 0, COPY_PAGES * PG, PROT_READ | PROT_WRITE,
+			    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		long pid;
+
+		if (r < 0 && r > -4096)
+			return 4;
+		c.pages = (volatile char *)r;
+		for (i = 0; i < COPY_PAGES; i++)
+			((volatile int *)(c.pages + i * PG))[0] = 0;
+		/* A child shares every page: each first write copies it. */
+		pid = rt_fork();
+		if (pid == 0)
+			rt_exit(0);
+		if (pid < 0)
+			return 5;
+		c.done = 0;
+		__atomic_store_n(&c.round, round, __ATOMIC_RELEASE);
+		if (spin_until(&c.done, COPY_ADDERS + 1, WAIT_MS) != 0)
+			return 6;
+		for (i = 0; i < COPY_PAGES; i++)
+		{
+			volatile int *word = (volatile int *)(c.pages + i * PG);
+
+			if (word[0] != COPY_ADDERS)
+				return 7;
+			if (word[1] != COPY_MAGIC + i)
+				return 8;
+		}
+		if (S2(SYS_munmap, r, COPY_PAGES * PG) != 0)
+			return 9;
+		if (conf_child_status(pid, &status, WAIT_MS) != pid)
+			return 10;
+	}
+	return 0;
+}
+
+int smp_cow_copy_race(void)
+{
+	int status = 0;
+	long pid;
+	int a;
+	int b;
+
+	if (!two_cpus(&a, &b))
+		return CONF_TCONF;
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(cow_copy_run(online_mask()));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/*
  * Threads on every CPU map, write, protect, drop and unmap memory of their
  * own in one address space: no thread sees another's pages or loses its own.
  */

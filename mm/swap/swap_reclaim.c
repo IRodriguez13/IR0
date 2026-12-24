@@ -183,13 +183,28 @@ int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uintptr_t end, uint64_t map_
 			       PAGE_SIZE_4KB);
 		mutex_unlock(&swap_cluster_lock);
 	}
+	/*
+	 * Faults run under mmap_lock held for reading: another thread may have
+	 * brought a page in during the read. Only an entry still the slot it
+	 * was gets the frame.
+	 */
+	mutex_lock(&mm->page_table_lock);
 	for (i = 0; i < n; i++)
 	{
 		uintptr_t at = va + (uintptr_t)i * PAGE_SIZE_4KB;
+		const uint64_t *now = paging_get_pte(mm->page_directory, at);
+		unsigned t;
+		uint64_t o;
+		int here = 0;
 
-		if (rc == 0)
+		if (now && mm_pte_is_swap(*now))
+		{
+			mm_pte_swap_decode(*now, &t, &o);
+			here = t == type && o == offset + i;
+		}
+		if (rc == 0 && here)
 			rc = map_page_in_directory(mm->page_directory, at, frames[i], map_flags);
-		if (rc < 0)
+		if (rc < 0 || !here)
 		{
 			pmm_free_frame(frames[i]);
 			continue;
@@ -200,6 +215,7 @@ int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uintptr_t end, uint64_t map_
 		mm_tlb_sync_page(mm->page_directory, at);
 		ir0_swap_count_page(1);
 	}
+	mutex_unlock(&mm->page_table_lock);
 	/* What readahead could not bring stays in swap; the page asked for may not. */
 	return mm_pte_is_swap(*pte) ? (rc < 0 ? rc : -EIO) : 0;
 }

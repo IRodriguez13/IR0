@@ -125,11 +125,12 @@ void mm_page_fault_handle(const struct page_fault_info *info, void *irq_frame)
 	enable_interrupts();
 	if (current->mm && process_pgd(current))
 	{
-		mmap_write_lock(current->mm);
+		/* Faults of threads of one program run together (Linux lock_mm_and_find_vma()). */
+		mmap_read_lock(current->mm);
 		pf_diag_fault_entry(info, stack);
 		result = pf_user_resolve(info, current, fault_addr);
 		mapped = find_vma(current, (uintptr_t)fault_addr) != NULL;
-		mmap_write_unlock(current->mm);
+		mmap_read_unlock(current->mm);
 	}
 	/*
 	 * Linux __alloc_pages_slowpath: reclaim, then at most one kill. 0 means

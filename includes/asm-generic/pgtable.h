@@ -98,6 +98,16 @@ void mm_pte_mark_cow(uint64_t *e);
 void mm_pte_wrprotect(uint64_t *e);
 
 /*
+ * One read of *@e that the compiler neither splits nor repeats (Linux
+ * ptep_get()): another CPU may change the entry under a read mmap_lock. An
+ * aligned 64-bit load is single-copy atomic on every supported ISA.
+ */
+static inline uint64_t ptep_get(const uint64_t *e)
+{
+	return *(const volatile uint64_t *)e;
+}
+
+/*
  * Portable leaf predicates (Linux pte_present/pte_write/...). Common code must
  * use these instead of testing raw descriptor bits: IR0_MM_MAP_* values only
  * coincide with hardware bits on x86-64.

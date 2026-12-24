@@ -38,6 +38,13 @@ typedef struct mm_struct
 {
 	refcount_t refcount;
 	struct rw_semaphore mmap_lock;
+	/*
+	 * Who changes the page tables under mmap_lock held only for reading
+	 * (page faults, from the CPU or copy_*_user) holds this too and
+	 * checks the entry again under it (Linux page_table_lock). A mutex:
+	 * a TLB shootdown may be waited for under it. Inside mmap_lock.
+	 */
+	struct mutex page_table_lock;
 	uint64_t *page_directory;
 	uint8_t owns_tables;
 	struct mmap_region *mmap_list;

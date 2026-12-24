@@ -34,6 +34,7 @@ mm_struct_t *mm_create(void)
 	memset(mm, 0, sizeof(*mm));
 	refcount_set(&mm->refcount, 1);
 	init_rwsem(&mm->mmap_lock);
+	mutex_init(&mm->page_table_lock);
 	return mm;
 }
 
