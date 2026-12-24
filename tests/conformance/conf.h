@@ -81,7 +81,7 @@ long conf_child_status(long pid, int *status, long timeout_ms);
 
 /* The case list; red selftests build the same runner with their own list. */
 #ifndef CONF_CASE_LIST
-#define CONF_CASE_LIST "cases.h"
+#define CONF_CASE_LIST "suite.h"
 #endif
 
 #define CONF_CASE(name) int name(void);

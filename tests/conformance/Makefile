@@ -20,7 +20,11 @@ FUZZ_MAX_SEC ?= 120
 RT_SRCS := rt.c
 RT_HDRS := rt.h
 CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cases_map.c cases_sock.c cases_procfs.c cases_poll.c cases_smp.c cases_timers.c cases_notify.c cases_copy.c cases_ipc.c cases_ptrace.c cases_numa.c cases_drm.c
-CONF_HDRS := conf.h cases.h $(RT_HDRS)
+RED_DIR := $(KERNEL_ROOT)/tests/selftests/kernel
+# The green ABI groups of suite.h, in the same runner.
+ABI_GROUPS := $(shell sed -n 's/^\#include "linux_abi_\([a-z0-9_]*\)\.h"/\1/p' suite.h)
+CONF_SRCS += $(ABI_GROUPS:%=$(RED_DIR)/linux_abi_%.c)
+CONF_HDRS := conf.h suite.h cases.h $(ABI_GROUPS:%=$(RED_DIR)/linux_abi_%.h) $(RT_HDRS)
 CONF_BIN := $(BUILD_DIR)/conformance
 FUZZ_BIN := $(BUILD_DIR)/fuzz-s$(SEED)-n$(COUNT)-b$(BATCH)-t$(TRACE)
 SEC ?= 30
@@ -62,7 +66,6 @@ FUZZ_DEFS := -DFUZZ_SEED=$(SEED)UL -DFUZZ_COUNT=$(COUNT)L \
 # Red selftests (tests/selftests/kernel/linux_abi_*.c) reuse this runner with
 # their own case list: make ARCH=... red RED=linux_abi_fs
 RED ?= linux_abi_fs
-RED_DIR := $(KERNEL_ROOT)/tests/selftests/kernel
 RED_BIN := $(KERNEL_ROOT)/build/selftests/$(ARCH)/$(RED)
 
 .PHONY: all conformance fuzz workload red print-fuzz-bin clean
@@ -82,10 +85,27 @@ endef
 
 conformance: $(CONF_BIN)
 
+# The file-system cases alone (fs_* of suite.h): what a different root file
+# system changes (ir0-conformance-x86-minix-root).
+CONF_FS_LIST := $(BUILD_DIR)/fs_cases.h
+CONF_FS_BIN := $(BUILD_DIR)/conformance-fs
+
+conformance-fs: $(CONF_FS_BIN)
+
+$(CONF_FS_LIST): suite.h cases.h $(RED_DIR)/linux_abi_fs.h Makefile | $(BUILD_DIR)
+	@cat cases.h $(ABI_GROUPS:%=$(RED_DIR)/linux_abi_%.h) | grep '^CONF_CASE(fs_' > $@
+
+$(CONF_FS_BIN): $(CONF_FS_LIST) $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
+	$(need_cc)
+	@echo "  CC      $(ARCH) conformance (fs cases)"
+	@$(CC) $(CFLAGS) -I$(RED_DIR) -I$(BUILD_DIR) -DCONF_CASE_LIST='"fs_cases.h"' -o $@ \
+		$(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+
 $(CONF_BIN): $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) conformance"
-	@$(CC) $(CFLAGS) -o $@ $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
+	@$(CC) $(CFLAGS) -I$(RED_DIR) -o $@ $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 fuzz: $(FUZZ_BIN)

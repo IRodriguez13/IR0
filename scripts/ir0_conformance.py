@@ -125,8 +125,11 @@ def swap_disk(out: Path) -> Path:
     return out
 
 
+KSFT_LIST = ROOT / "tests" / "selftests" / "suite.txt"
+
+
 def root_disk(init: Path, out: Path, ltp_dir: Path | None,
-              fs: str | None = None) -> int:
+              fs: str | None = None, ksft_dir: Path | None = None) -> int:
     with out.open("wb") as fp:
         fp.truncate(64 * 1024 * 1024)
     inject = [sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py")]
@@ -134,6 +137,8 @@ def root_disk(init: Path, out: Path, ltp_dir: Path | None,
                 str(out)], 60) != 0:
         return 1
     if run_cmd([*inject, str(out), str(init), "sbin/init"], 60) != 0:
+        return 1
+    if ksft_dir is not None and ksft_disk(inject, out, ksft_dir) != 0:
         return 1
     if ltp_dir is None:
         return 0
@@ -144,6 +149,34 @@ def root_disk(init: Path, out: Path, ltp_dir: Path | None,
         binary = ltp_dir / "bin" / name
         if run_cmd([*inject, "--mode", "755", str(out), str(binary), f"ltp/bin/{name}"], 60) != 0:
             return 1
+    return 0
+
+
+def ksft_names() -> list[str]:
+    """The kselftests of tests/selftests/suite.txt."""
+    names = [line.split("#", 1)[0].strip()
+             for line in safety.iter_log_lines(KSFT_LIST, max_bytes=64 * 1024)]
+    return [n for n in names if n]
+
+
+def ksft_disk(inject: list[str], out: Path, ksft_dir: Path) -> int:
+    """/ksft/manifest and /ksft/bin: the kselftests of suite.txt, built in
+    ksft_dir, that the runner runs after LTP."""
+    names = ksft_names()
+    manifest = out.with_suffix(".ksft")
+    manifest.write_text("".join(f"{n}\n" for n in names))
+    try:
+        if run_cmd([*inject, str(out), str(manifest), "ksft/manifest"], 60) != 0:
+            return 1
+        for name in names:
+            binary = ksft_dir / name
+            if not binary.is_file():
+                raise SystemExit(f"ir0-conformance: missing kselftest {binary}")
+            if run_cmd([*inject, "--mode", "755", str(out), str(binary),
+                        f"ksft/bin/{name}"], 60) != 0:
+                return 1
+    finally:
+        manifest.unlink(missing_ok=True)
     return 0
 
 
@@ -172,7 +205,8 @@ def boot_hosted(args: argparse.Namespace, binary: Path, smoke: list[str],
     fat = disk.with_suffix(".fat16")
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
-        if root_disk(binary, disk, ltp, args.root_fs) != 0:
+        ksft = Path(args.ksft_dir) if args.ksft_dir else None
+        if root_disk(binary, disk, ltp, args.root_fs, ksft) != 0:
             return 1
         argv = [*smoke, "--done", done, "--", str(ir0), "mem=512M",
                 f"smp={args.smp}", f"disk={disk}"]
@@ -227,7 +261,8 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
         try:
             ltp = Path(args.ltp_dir) if args.ltp_dir else None
-            if root_disk(binary, disk, ltp, args.root_fs) != 0:
+            ksft = Path(args.ksft_dir) if args.ksft_dir else None
+            if root_disk(binary, disk, ltp, args.root_fs, ksft) != 0:
                 return 1
             argv = [*smoke, "--done", done, "--",
                     "qemu-system-x86_64", "-cdrom", str(iso),
@@ -279,7 +314,8 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
-        if root_disk(binary, disk, ltp, args.root_fs) != 0:
+        ksft = Path(args.ksft_dir) if args.ksft_dir else None
+        if root_disk(binary, disk, ltp, args.root_fs, ksft) != 0:
             return 1
         # The ELF (not the flat .img) resolves the stall dump addresses.
         symbols = ROOT / "kernel-arm64-product.bin"
@@ -384,7 +420,9 @@ def read_baseline(path: Path | None, cpus: int = 1) -> dict[str, str]:
     return expected
 
 
-DEFAULT_CASES = ROOT / "tests" / "conformance" / "cases.h"
+DEFAULT_CASES = ROOT / "tests" / "conformance" / "suite.h"
+# Where a case list's #include "x.h" lines are found (the runner's -I).
+CASE_DIRS = (ROOT / "tests" / "conformance", ROOT / "tests" / "selftests" / "kernel")
 
 
 def known_cases(cases_h: Path = DEFAULT_CASES) -> list[str]:
@@ -393,6 +431,13 @@ def known_cases(cases_h: Path = DEFAULT_CASES) -> list[str]:
         m = re.match(r"^CONF_CASE\(([a-z0-9_]+)\)", line)
         if m:
             names.append(m.group(1))
+            continue
+        m = re.match(r'^#include "([a-z0-9_]+\.h)"', line)
+        if m:
+            found = [d / m.group(1) for d in CASE_DIRS if (d / m.group(1)).is_file()]
+            if not found:
+                raise SystemExit(f"ir0-conformance: {cases_h} includes a missing {m.group(1)}")
+            names += known_cases(found[0])
     return names
 
 
@@ -427,7 +472,10 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
             regressions.append(name)
         else:
             changed.append(name)
-    stale = sorted(n for n in expected if n not in cases)
+    # A baseline line is stale when its case exists nowhere: a run of a subset
+    # (--cases) leaves the others out without making them stale.
+    universe = set(cases) | set(known_cases()) | {f"ksft_{n}" for n in ksft_names()}
+    stale = sorted(n for n in expected if n not in universe)
     result = {
         "arch": arch,
         "log": str(log),
@@ -641,6 +689,8 @@ def main() -> int:
                        help="case list header (CONF_CASE lines)")
         p.add_argument("--strict", action="store_true",
                        help="also fail when a known failure now passes or changes")
+        # QEMU CPUs (-smp N): the baseline's 1cpu lines apply only to one.
+        p.add_argument("--smp", type=int, default=1)
         if name == "run":
             p.add_argument("--binary", required=True)
             p.add_argument("--timeout", type=int, default=900)
@@ -649,11 +699,11 @@ def main() -> int:
                            help="filesystem of the root disk "
                                 "(default: the one of .config)")
             p.add_argument("--ltp-dir", default="")
+            p.add_argument("--ksft-dir", default="",
+                           help="build/selftests/<arch>: run tests/selftests/suite.txt too")
             p.add_argument("--drive-opts", default="")
             p.add_argument("--root-bus", choices=tuple(X64_ROOT_ISO), default="ide",
                            help="x86 root disk controller (IDE or NVMe)")
-            # QEMU CPUs (-smp N); the kernel needs CONFIG_SMP=y to use them.
-            p.add_argument("--smp", type=int, default=1)
             # QEMU -accel (kvm for real timing); empty: QEMU's default.
             p.add_argument("--accel", default="")
             # QEMU -cpu model (x86 guests); empty: QEMU's default.

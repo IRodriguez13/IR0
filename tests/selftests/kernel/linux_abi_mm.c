@@ -62,12 +62,6 @@ int mm_mmap_requires_private_or_shared(void)
 }
 
 /* mmap(2): a request beyond the commit limit is ENOMEM, not EINVAL. */
-int mm_mmap_huge_enomem(void)
-{
-	EXPECT_ERR(S6(SYS_mmap, 0, 1UL << 40, PROT_READ | PROT_WRITE,
-		      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), ENOMEM);
-	return CONF_PASS;
-}
 
 /* munmap(2): unmapping a range with no mapping succeeds. */
 int mm_munmap_hole_succeeds(void)

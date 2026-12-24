@@ -39,8 +39,18 @@ $(KERNEL_ROOT)/build/conformance/x86_64/conformance: $(CONFORMANCE_SRCS)
 $(KERNEL_ROOT)/build/conformance/arm64/conformance: $(CONFORMANCE_SRCS)
 	@$(MAKE) -C tests/conformance ARCH=arm64 conformance
 
+# The kselftests the conformance boot runs after its cases (suite.txt).
+IR0_KSFT_SUITE := $(shell sed 's/\#.*//' $(KERNEL_ROOT)/tests/selftests/suite.txt)
+
+.PHONY: ksft-suite-x86 ksft-suite-arm64
+ksft-suite-x86:
+	@$(MAKE) -s -C tests/selftests ARCH=x86_64 $(IR0_KSFT_SUITE)
+
+ksft-suite-arm64:
+	@$(MAKE) -s -C tests/selftests ARCH=arm64 $(IR0_KSFT_SUITE)
+
 # LTP is optional and never downloaded: LTP_SRC names an existing checkout.
-ir0-conformance-x86: kernel-x64-userspace.iso \
+ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance ir0-conformance-host-check
 	@ltp=""; \
 	if [ -n "$(LTP_SRC)" ]; then \
@@ -54,7 +64,9 @@ ir0-conformance-x86: kernel-x64-userspace.iso \
 		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-x86.log \
 		--summary $(HOST_TMP)/ir0-conformance-x86.json --smp $(QEMU_SMP) \
-		--cpu "$(QEMU_CPU)" $${ltp:+--ltp-dir "$$ltp"}
+		--cpu "$(QEMU_CPU)" $${ltp:+--ltp-dir "$$ltp"} \
+		--ksft-dir $(KERNEL_ROOT)/build/selftests/x86_64
+	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-x86.log
 	@echo "✓ ir0-conformance-x86 (no regressions against the baseline)"
 
 # The same suite in IR0 hosted (hosted-design.md), as init of an x86-64
@@ -70,24 +82,28 @@ ir0-conformance-hosted: $(KERNEL_ROOT)/build/conformance/x86_64/conformance
 		--summary $(HOST_TMP)/ir0-conformance-hosted.json --smp $(QEMU_SMP)
 	@echo "✓ ir0-conformance-hosted (no regressions against the baseline)"
 
-# A MINIX disk still boots, with the kernel that looks for ext2 first.
-ir0-conformance-x86-minix-root: kernel-x64-userspace.iso \
-		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
+# A MINIX disk still boots, with the kernel that looks for ext2 first: the
+# file-system cases, which are what a different root changes.
+ir0-conformance-x86-minix-root: kernel-x64-userspace.iso
+	@$(MAKE) -s -C tests/conformance ARCH=x86_64 conformance-fs
 	@$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
 		--root-fs minix \
-		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance-fs \
+		--cases $(KERNEL_ROOT)/build/conformance/x86_64/fs_cases.h \
 		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-x86-minix-root.log \
-		--summary $(HOST_TMP)/ir0-conformance-x86-minix-root.json
-	@echo "✓ ir0-conformance-x86-minix-root (the same results on a MINIX root)"
+		--summary $(HOST_TMP)/ir0-conformance-x86-minix-root.json --smp $(QEMU_SMP)
+	@echo "✓ ir0-conformance-x86-minix-root (the file-system cases on a MINIX root)"
 
-ir0-conformance-arm64: kernel-arm64-product.bin \
+ir0-conformance-arm64: kernel-arm64-product.bin ksft-suite-arm64 \
 		$(KERNEL_ROOT)/build/conformance/arm64/conformance ir0-conformance-host-check
 	@$(CONFORMANCE_RUN) run --arch arm64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/arm64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-arm64.txt \
 		--log $(HOST_TMP)/ir0-conformance-arm64.log \
-		--summary $(HOST_TMP)/ir0-conformance-arm64.json --smp $(QEMU_SMP)
+		--summary $(HOST_TMP)/ir0-conformance-arm64.json --smp $(QEMU_SMP) \
+		--ksft-dir $(KERNEL_ROOT)/build/selftests/arm64
+	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-arm64.log
 	@echo "✓ ir0-conformance-arm64 (no regressions against the baseline)"
 
 ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64

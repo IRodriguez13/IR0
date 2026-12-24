@@ -4,9 +4,10 @@
  *
  * File: conformance.c
  * Description: Guest-side conformance runner (/sbin/init). Runs every case in
- *              cases.h in its own child and working directory, then the LTP
- *              binaries listed in /ltp/manifest when the image carries them,
- *              and prints one KTAP line per case:
+ *              suite.h in its own child and working directory, then the
+ *              binaries listed in /ltp/manifest (LTP) and /ksft/manifest
+ *              (kselftests) when the image carries them, and prints one KTAP
+ *              line per case:
  *
  *                ok N name                      PASS
  *                not ok N name                  FAIL
@@ -28,15 +29,21 @@
 
 /* Ceiling only; procfs_loadavg_runqueue may need seven LOAD_FREQ periods. */
 #define CASE_TIMEOUT_MS 45000L
-#define LTP_TIMEOUT_MS 60000L
-#define LTP_MAX 128
-#define LTP_NAME_MAX 48
+#define BIN_TIMEOUT_MS 60000L
+#define BIN_MAX 256
+#define BIN_NAME_MAX 48
+#define MANIFEST_MAX 4096
 #define RESULT_BROK 3
 
 /* LTP exit status bits (include/tst_res_flags.h). */
 #define LTP_TFAIL 1
 #define LTP_TBROK 2
 #define LTP_TCONF 32
+
+/* kselftest exit codes (tools/testing/selftests/kselftest.h). */
+#define KSFT_PASS 0
+#define KSFT_FAIL 1
+#define KSFT_SKIP 4
 
 struct conf_entry
 {
@@ -57,9 +64,34 @@ extern const unsigned char __ehdr_start[];
 const char *conf_self = "/sbin/init";
 int conf_guest;
 static char g_base[128];
-static char g_ltp_names[LTP_MAX][LTP_NAME_MAX];
-static char g_ltp_file[LTP_MAX * LTP_NAME_MAX];
-static unsigned int g_nltp;
+/*
+ * A suite of test binaries the image may carry: <root>/manifest names them,
+ * one per line, and <root>/bin holds them. Each runs as a child, in its own
+ * directory; its exit status is the verdict.
+ */
+struct bin_suite
+{
+	const char *root;
+	const char *prefix;	/* of the case names */
+	const char *path_env;
+	/* Its output goes to a file, shown (as diagnostics) only on failure:
+	 * a kselftest prints KTAP lines of its own. */
+	int capture;
+	int (*verdict)(int code, const char **why);
+};
+
+static int ltp_verdict(int code, const char **why);
+static int ksft_verdict(int code, const char **why);
+
+static const struct bin_suite g_suites[] = {
+	{ "/ltp", "ltp_", "PATH=/ltp/bin:/bin:/sbin", 0, ltp_verdict },
+	{ "/ksft", "ksft_", "PATH=/bin:/sbin", 1, ksft_verdict },
+};
+#define NSUITES (sizeof(g_suites) / sizeof(g_suites[0]))
+
+static char g_bin_names[BIN_MAX][BIN_NAME_MAX];
+static unsigned char g_bin_suite[BIN_MAX];
+static unsigned int g_nbins;
 static unsigned int g_count[4];
 static unsigned int g_index;
 
@@ -226,97 +258,178 @@ static void run_case(const struct conf_entry *c, unsigned int idx)
 	rt_rmtree(AT_FDCWD, dir, 0);
 }
 
-/* /ltp/manifest: one LTP testcase binary name per line, under /ltp/bin. */
-static void ltp_load(void)
+static int ltp_verdict(int code, const char **why)
 {
-	long fd = S4(SYS_openat, AT_FDCWD, "/ltp/manifest", O_RDONLY, 0);
+	*why = "ltp_exit=";
+	if (code == 0)
+		return CONF_PASS;
+	if (code & LTP_TBROK)
+		return RESULT_BROK;
+	if (code & LTP_TFAIL)
+		return CONF_FAIL;
+	if (code & LTP_TCONF)
+		return CONF_TCONF;
+	return RESULT_BROK;
+}
+
+static int ksft_verdict(int code, const char **why)
+{
+	*why = "ksft_exit=";
+	if (code == KSFT_PASS)
+		return CONF_PASS;
+	if (code == KSFT_SKIP)
+		return CONF_TCONF;
+	if (code == KSFT_FAIL)
+		return CONF_FAIL;
+	return RESULT_BROK;
+}
+
+/* Append the names <suite>/manifest lists. */
+static void bins_load(unsigned int suite)
+{
+	static char file[MANIFEST_MAX];
+	char path[64];
+	unsigned int len = 0;
+	long fd;
 	long n;
 	long i;
-	unsigned int len = 0;
 
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), g_suites[suite].root);
+	rt_cat(path, sizeof(path), "/manifest");
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
 	if (fd < 0)
 		return;
-	n = S3(SYS_read, fd, g_ltp_file, sizeof(g_ltp_file) - 1);
+	n = S3(SYS_read, fd, file, sizeof(file) - 1);
 	(void)S1(SYS_close, fd);
-	if (n <= 0)
-		return;
-	for (i = 0; i <= n && g_nltp < LTP_MAX; i++)
+	for (i = 0; i <= n && g_nbins < BIN_MAX; i++)
 	{
-		char ch = i < n ? g_ltp_file[i] : '\n';
+		char ch = i < n ? file[i] : '\n';
 
 		if (ch == '\n' || ch == '\r')
 		{
 			if (len)
-				g_ltp_names[g_nltp++][len] = '\0';
+			{
+				g_bin_names[g_nbins][len] = '\0';
+				g_bin_suite[g_nbins++] = (unsigned char)suite;
+			}
 			len = 0;
 		}
-		else if (len + 1 < LTP_NAME_MAX)
+		else if (len + 1 < BIN_NAME_MAX)
 		{
-			g_ltp_names[g_nltp][len++] = ch;
+			g_bin_names[g_nbins][len++] = ch;
 		}
 	}
 }
 
-static void run_ltp(const char *name, unsigned int idx)
+/* A failed binary's captured output, as KTAP diagnostic lines. */
+static void bin_show_output(const char *path)
 {
+	char buf[256];
+	int at_line = 1;
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long n;
+	long i;
+
+	if (fd < 0)
+		return;
+	while ((n = S3(SYS_read, fd, buf, sizeof(buf))) > 0)
+	{
+		for (i = 0; i < n; i++)
+		{
+			if (at_line)
+				rt_puts("# ");
+			(void)S3(SYS_write, 1, &buf[i], 1);
+			at_line = buf[i] == '\n';
+		}
+	}
+	if (!at_line)
+		rt_puts("\n");
+	(void)S1(SYS_close, fd);
+}
+
+static void run_bin(unsigned int idx, unsigned int nr)
+{
+	const struct bin_suite *st = &g_suites[g_bin_suite[idx]];
+	const char *name = g_bin_names[idx];
 	char dir[160];
-	char path[96];
+	char path[112];
+	char out[176];
 	char envtmp[176];
+	char envroot[64];
 	char *argv[2];
 	char *envp[4];
+	const char *why = "";
 	int status = 0;
+	int result;
 	long pid;
 	long ret;
 	int code;
 
-	case_dir(dir, sizeof(dir), idx);
+	case_dir(dir, sizeof(dir), nr);
 	(void)S3(SYS_mkdirat, AT_FDCWD, dir, 0755);
 	path[0] = '\0';
-	rt_cat(path, sizeof(path), "/ltp/bin/");
+	rt_cat(path, sizeof(path), st->root);
+	rt_cat(path, sizeof(path), "/bin/");
 	rt_cat(path, sizeof(path), name);
+	out[0] = '\0';
+	rt_cat(out, sizeof(out), dir);
+	rt_cat(out, sizeof(out), "/.out");
 	envtmp[0] = '\0';
 	rt_cat(envtmp, sizeof(envtmp), "TMPDIR=");
 	rt_cat(envtmp, sizeof(envtmp), dir);
+	/* LTPROOT=/ltp; harmless for the other suites. */
+	envroot[0] = '\0';
+	rt_cat(envroot, sizeof(envroot), "LTPROOT=");
+	rt_cat(envroot, sizeof(envroot), st->root);
 	argv[0] = path;
 	argv[1] = 0;
 	envp[0] = envtmp;
-	envp[1] = (char *)"LTPROOT=/ltp";
-	envp[2] = (char *)"PATH=/ltp/bin:/bin:/sbin";
+	envp[1] = envroot;
+	envp[2] = (char *)st->path_env;
 	envp[3] = 0;
 	pid = rt_fork();
 	if (pid == 0)
 	{
 		(void)S1(SYS_chdir, dir);
+		if (st->capture)
+		{
+			long fd = S4(SYS_openat, AT_FDCWD, out,
+				     O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+			if (fd >= 0)
+			{
+				(void)S3(SYS_dup3, fd, 1, 0);
+				(void)S3(SYS_dup3, fd, 2, 0);
+				(void)S1(SYS_close, fd);
+			}
+		}
 		ret = S3(SYS_execve, path, argv, envp);
 		rt_exit(ret == -ENOENT ? 127 : 126);
 	}
 	if (pid < 0)
 	{
-		report("ltp_", name, RESULT_BROK, "fork_errno=", -pid);
+		report(st->prefix, name, RESULT_BROK, "fork_errno=", -pid);
 		return;
 	}
-	ret = conf_child_status(pid, &status, LTP_TIMEOUT_MS);
+	ret = conf_child_status(pid, &status, BIN_TIMEOUT_MS);
 	if (ret == -ETIMEDOUT)
-		report("ltp_", name, RESULT_BROK, "timeout_ms=", LTP_TIMEOUT_MS);
+		report(st->prefix, name, RESULT_BROK, "timeout_ms=", BIN_TIMEOUT_MS);
 	else if (ret != pid)
-		report("ltp_", name, RESULT_BROK, "wait_ret=", ret);
+		report(st->prefix, name, RESULT_BROK, "wait_ret=", ret);
 	else if (RT_SIGNALED(status))
-		report("ltp_", name, RESULT_BROK, "signal=", RT_TERMSIG(status));
+		report(st->prefix, name, RESULT_BROK, "signal=", RT_TERMSIG(status));
 	else
 	{
 		code = RT_EXITCODE(status);
-		if (code == 0)
-			report("ltp_", name, CONF_PASS, "", 0);
-		else if (code == 126 || code == 127)
-			report("ltp_", name, RESULT_BROK, "exec_status=", code);
-		else if (code & LTP_TBROK)
-			report("ltp_", name, RESULT_BROK, "ltp_exit=", code);
-		else if (code & LTP_TFAIL)
-			report("ltp_", name, CONF_FAIL, "", 0);
-		else if (code & LTP_TCONF)
-			report("ltp_", name, CONF_TCONF, "", 0);
+		if (code == 126 || code == 127)
+			result = RESULT_BROK, why = "exec_status=";
 		else
-			report("ltp_", name, RESULT_BROK, "ltp_exit=", code);
+			result = st->verdict(code, &why);
+		if (result != CONF_PASS && st->capture)
+			bin_show_output(out);
+		report(st->prefix, name, result, result == CONF_PASS ? "" : why,
+		       result == CONF_PASS ? 0 : code);
 	}
 	rt_rmtree(AT_FDCWD, dir, 0);
 }
@@ -567,16 +680,17 @@ int rt_main(int argc, char **argv)
 	rt_catn(g_base, sizeof(g_base), pid);
 	(void)S3(SYS_mkdirat, AT_FDCWD, g_base, 0755);
 
-	ltp_load();
+	for (i = 0; i < NSUITES; i++)
+		bins_load((unsigned int)i);
 	rt_puts("KTAP version 1\n");
 	rt_puts("# IR0 conformance machine=" RT_MACHINE "\n");
 	rt_puts("1..");
-	rt_putn((long)(NCASES + g_nltp));
+	rt_putn((long)(NCASES + g_nbins));
 	rt_puts("\n");
 	for (i = 0; i < NCASES; i++)
 		run_case(&g_cases[i], i);
-	for (i = 0; i < g_nltp; i++)
-		run_ltp(g_ltp_names[i], (unsigned int)NCASES + i);
+	for (i = 0; i < g_nbins; i++)
+		run_bin((unsigned int)i, (unsigned int)(NCASES + i));
 	rt_rmtree(AT_FDCWD, g_base, 0);
 
 	rt_puts("# IR0_CONFORMANCE_SUMMARY pass=");

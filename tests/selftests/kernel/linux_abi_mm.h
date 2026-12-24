@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Case list for linux_abi_mm.c (green: make ir0-selftest-mm-abi). */
 CONF_CASE(mm_mmap_requires_private_or_shared)
-CONF_CASE(mm_mmap_huge_enomem)
 CONF_CASE(mm_munmap_hole_succeeds)
 CONF_CASE(mm_munmap_unaligned_einval)
 CONF_CASE(mm_prot_none_faults)

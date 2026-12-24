@@ -800,8 +800,10 @@ ir0-selftest-serial-input: ir0-selftest-serial-input-x86 \
 # tables Linux does not have).
 # Built with the conformance runner, which fails the target unless every
 # case listed in linux_abi_<group>.h passes.
-IR0_ABI_SELFTESTS := sock mm fs signals uaccess kexec tty sigframe sleep input ltp \
-	limits
+# The groups are the linux_abi_<group>.h lines of tests/conformance/suite.h,
+# where ir0-conformance-<isa> runs them too.
+IR0_ABI_SELFTESTS := $(shell sed -n 's/^\#include "linux_abi_\([a-z0-9_]*\)\.h"/\1/p' \
+	$(KERNEL_ROOT)/tests/conformance/suite.h)
 IR0_ABI_SELFTEST_RUN := python3 $(KERNEL_ROOT)/scripts/ir0_conformance.py run \
 	--mode conformance --timeout 300
 # Optional host check of a group's serial log (bytes the guest cannot see).

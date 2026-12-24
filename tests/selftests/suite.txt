@@ -1,0 +1,62 @@
+# The kselftests ir0-conformance-<isa> runs in its own boot, after the
+# conformance cases and LTP: one binary of tests/selftests per line, built
+# for each ISA, run as a child of the conformance runner from /ksft/bin.
+# Exit 0 passes, 4 skips (TCONF), anything else fails. A selftest that ends
+# in a panic, needs its own RAM or disk files, or checks the kernel log keeps
+# its own boot (scripts/integrate/gates.tsv) and is not listed here.
+openat
+identity
+nofile
+vm_commit
+ucontext
+fault_signals
+signal_semantics
+uaccess_kernel_addr
+signal_return
+sock_zero_len
+path_too_long
+uaccess_readonly
+uaccess_efault_keeps_data
+blocking_sleep
+sleep_yields
+futex
+cow_mprotect
+setgroups_efault
+signal_restart
+sigreturn_bad_frame
+fpsimd
+sighand
+accept4
+rt_sig
+sysfs_cpu
+sigaltstack
+shm_exit
+shm_fork
+prctl_task
+segv_accerr
+proc_status
+shm_cpid
+prctl_dumpable
+shm_lpid
+prctl_keepcaps
+shm_times
+shm_owner
+proc_umask
+shm_mode
+proc_sigset
+ill_code
+proc_sigact
+proc_groups
+pipe_sz
+waitid
+kd_keymap
+proc_comm
+shm_rdonly
+elf_interp
+exec_sigmask
+getdents_layout
+namei_search
+sched_nice
+sched_idle_name
+sched_lat
+fork_kill_storm
