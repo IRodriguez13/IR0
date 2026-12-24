@@ -25,7 +25,8 @@ void process_registry_reset(void)
 	uint64_t irq_flags = process_registry_lock();
 
 	process_list = NULL;
-	last_pid = 0;
+	/* Pid 1 is init's: tasks made before it start at 2. */
+	last_pid = 1;
 	process_registry_unlock(irq_flags);
 }
 
