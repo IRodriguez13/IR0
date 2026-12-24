@@ -68,10 +68,16 @@ the integration decision. It never merges, pushes or deletes branches: the
 person or agent integrating does the fast-forward, pushes `origin` then
 `mirror`, verifies both with `git ls-remote`, and removes the worktree and
 branch. It refuses a branch that is not a fast-forward of dev, uncommitted
-changes in the branch or the main checkout, and `master`. Gates run in a
-temporary worktree under `nice`/`ionice`, one at a time (QEMU under
-`$TMPDIR/ir0-qemu.lock`), fail fast, one `name rc=N secs=S` line each in
-`~/.cache/ir0-gates/integrate/<branch>/summary.txt`. `GATES=docs` is only
+changes in the branch or the main checkout, and `master`. Gates run under
+`nice`/`ionice` in two lanes at the same time, x86 and arm64 (IR0 hosted
+rides the arm64 lane), each in its own temporary worktree of the tip and
+`TMPDIR`; inside a lane they run in order, fail fast (a failure stops the
+other lane too), one `<lane>: name rc=N secs=S` line each in
+`~/.cache/ir0-gates/integrate/<branch>/summary.txt`, then the wall time. The
+in-guest suite is one boot per ISA (`ir0-conformance-<isa>`: conformance
+cases, Linux ABI groups and the kselftests of `tests/selftests/suite.txt`) on
+several CPUs, SMP being the default; a selftest has a gate of its own only
+when it cannot share that boot. `GATES=docs` is only
 accepted when the diff has no `.c/.h/.S/.asm/Makefile/.mk` file. Exit 0 =
 green, 1 = a gate failed, 3 = stale (dev or the branch moved) or incomplete.
 

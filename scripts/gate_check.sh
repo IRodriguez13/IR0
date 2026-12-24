@@ -64,18 +64,17 @@ fi
 
 SAFE=$(echo "$BRANCH" | tr '/' '_')
 OUT=$HOME/.cache/ir0-gates/integrate/$SAFE
-HT=$OUT/tmp
-WT=$OUT/wt
-# The list of the branch, which may add a gate for what it adds.
-TSV=$WT/scripts/integrate/gates.tsv
 SUMMARY=$OUT/summary.txt
 PASSED=$OUT/passed.tsv
-mkdir -p "$OUT" "$HT"
+FAILED=$OUT/failed
+mkdir -p "$OUT"
 : > "$SUMMARY"
+rm -f "$FAILED"
 touch "$PASSED"
 
 NPROC=$(nproc)
-J=$((NPROC - 1)); [ "$J" -ge 1 ] || J=1
+# Two lanes share the cores.
+J=$((NPROC / 2)); [ "$J" -ge 1 ] || J=1
 
 # This script runs inside `make gate-check`, whose -j and jobserver do not
 # reach the gates' own make: they fell back to -j1 ("jobserver unavailable").
@@ -84,21 +83,18 @@ J=$((NPROC - 1)); [ "$J" -ge 1 ] || J=1
 # (PARALLEL_JOBS, IR0_JOB_RAM_MB).
 unset MAKEFLAGS MFLAGS MAKELEVEL
 
-QLOCK=${TMPDIR:-/tmp}/ir0-qemu.lock
-# Recipes that take the lock themselves are not wrapped a second time.
-if git -C "$REPO" grep -q 'ir0-qemu\.lock' "$TIP" -- Makefile ':!scripts/integrate.sh' '*.mk' '*.sh'; then
-	OUTER_LOCK=0
-else
-	OUTER_LOCK=1
-fi
+LANES=$(git -C "$REPO" show "$TIP:scripts/integrate/gates.tsv" |
+	awk -F'\t' '!/^#/ && NF >= 5 {print $2}' | awk '!seen[$0]++')
 
 cleanup() {
-	git -C "$MAIN" worktree remove --force "$WT" >/dev/null 2>&1
+	local lane
+	for lane in $LANES; do
+		git -C "$MAIN" worktree remove --force "$OUT/wt-$lane" >/dev/null 2>&1
+	done
 	git -C "$MAIN" worktree prune >/dev/null 2>&1
 }
 trap cleanup EXIT
 cleanup
-git -C "$MAIN" worktree add --detach "$WT" "$TIP" >/dev/null 2>&1 || die "cannot create $WT"
 
 freeram_mb() { awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; }
 
@@ -110,56 +106,67 @@ wait_ram() {
 	done
 }
 
-CUR_ISA=
-fail_line=
-n_ran=0
-while IFS=$'\t' read -r name isa tiers flags args; do
-	case "$name" in ''|'#'*) continue ;; esac
-	case ",$tiers," in *",$GATES,"*) ;; *) continue ;; esac
-	key="$TREE $GATES $name $args"
-	if grep -qxF "$key" "$PASSED"; then
-		echo "$name rc=0 secs=0 cached(same tree)" >> "$SUMMARY"
-		CUR_ISA=$isa
-		continue
-	fi
-	cmd=${args//\{J\}/$J}
-	start=$(date +%s)
-	rc=0
-	(
-		cd "$WT" || exit 99
-		# make clean only when the ISA changes or the gate asks for it
-		case ",$flags," in
-		*,clean,*) [ -z "$CUR_ISA" ] || make -s clean >/dev/null 2>&1 ;;
-		*) [ -z "$CUR_ISA" ] || [ "$CUR_ISA" = "$isa" ] || make -s clean >/dev/null 2>&1 ;;
-		esac
-		case ",$flags," in *,disk,*) rm -f "$WT/disk.img" "$HT/disk.img" ;; esac
-		exit 0
-	) < /dev/null
-	if [[ ",$flags," == *,bigmem,* ]] && ! wait_ram; then
-		echo "$name rc=SKIP secs=0 (free RAM $(freeram_mb) MB < $BIGMEM_MIN_MB MB after ${BIGMEM_WAIT_S}s)" >> "$SUMMARY"
-		fail_line=$(tail -1 "$SUMMARY")
-		echo "INCOMPLETE: $fail_line"
-		echo "gate-check: not enough free RAM for $name; retry when the host is idle (IR0_BIGMEM_MIN_MB, IR0_BIGMEM_WAIT_S)" >&2
-		exit 3
-	fi
-	run=(make -s -C "$WT" $cmd HOST_TMP="$HT")
-	# stdin is /dev/null: the registry feeds this loop on stdin, and a
-	# QEMU with -serial stdio would read the rest of it as guest input.
-	if [[ ",$flags," == *,qemu,* ]] && [ "$OUTER_LOCK" = 1 ]; then
-		flock "$QLOCK" "${run[@]}" < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
-	else
-		"${run[@]}" < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
-	fi
-	CUR_ISA=$isa
-	secs=$(( $(date +%s) - start ))
-	echo "$name rc=$rc secs=$secs" >> "$SUMMARY"
-	n_ran=$((n_ran + 1))
-	if [ "$rc" -ne 0 ]; then
-		echo "FAIL: $(tail -1 "$SUMMARY")  log: $OUT/g-$name.log"
-		exit 1
-	fi
-	echo "$key" >> "$PASSED"
-done < "$TSV"
+# One lane: its gates in order, in its own worktree of the tip, with its own
+# TMPDIR (QEMU lock and disks) and summary. Stops at its first failure, or
+# when the other lane failed.
+run_lane() {
+	local lane=$1 wt=$OUT/wt-$lane ht=$OUT/tmp-$lane sum=$OUT/summary-$lane.txt
+	local name lanecol tiers flags args key cmd start rc secs
+	: > "$sum"
+	mkdir -p "$ht"
+	git -C "$MAIN" worktree add --detach "$wt" "$TIP" >/dev/null 2>&1 ||
+		{ echo "$lane: cannot create $wt" > "$FAILED"; return 1; }
+	export TMPDIR=$ht
+	while IFS=$'\t' read -r name lanecol tiers flags args; do
+		case "$name" in ''|'#'*) continue ;; esac
+		[ "$lanecol" = "$lane" ] || continue
+		case ",$tiers," in *",$GATES,"*) ;; *) continue ;; esac
+		[ ! -e "$FAILED" ] || return 1
+		key="$TREE $GATES $name $args"
+		if grep -qxF "$key" "$PASSED"; then
+			echo "$name rc=0 secs=0 cached(same tree)" >> "$sum"
+			continue
+		fi
+		cmd=${args//\{J\}/$J}
+		start=$(date +%s)
+		rc=0
+		case ",$flags," in *,clean,*) make -s -C "$wt" clean >/dev/null 2>&1 ;; esac
+		case ",$flags," in *,disk,*) rm -f "$wt/disk.img" "$ht/disk.img" ;; esac
+		if [[ ",$flags," == *,bigmem,* ]] && ! wait_ram; then
+			echo "$name rc=SKIP secs=0 (free RAM $(freeram_mb) MB < $BIGMEM_MIN_MB MB after ${BIGMEM_WAIT_S}s)" >> "$sum"
+			echo "INCOMPLETE: $(tail -1 "$sum") (IR0_BIGMEM_MIN_MB, IR0_BIGMEM_WAIT_S)" > "$FAILED"
+			return 3
+		fi
+		# stdin is /dev/null: the registry feeds this loop on stdin, and a
+		# QEMU with -serial stdio would read the rest of it as guest input.
+		make -s -C "$wt" $cmd HOST_TMP="$ht" < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
+		secs=$(( $(date +%s) - start ))
+		echo "$name rc=$rc secs=$secs" >> "$sum"
+		if [ "$rc" -ne 0 ]; then
+			echo "FAIL: $lane: $(tail -1 "$sum")  log: $OUT/g-$name.log" > "$FAILED"
+			return 1
+		fi
+		echo "$key" >> "$PASSED"
+	done < "$wt/scripts/integrate/gates.tsv"
+}
+
+start_all=$(date +%s)
+pids=""
+for lane in $LANES; do
+	run_lane "$lane" & pids="$pids $!"
+done
+for pid in $pids; do
+	wait "$pid"
+done
+for lane in $LANES; do
+	sed "s/^/$lane: /" "$OUT/summary-$lane.txt" >> "$SUMMARY"
+done
+echo "wall secs=$(( $(date +%s) - start_all ))" >> "$SUMMARY"
+if [ -e "$FAILED" ]; then
+	cat "$FAILED"
+	case $(cat "$FAILED") in INCOMPLETE*) exit 3 ;; esac
+	exit 1
+fi
 
 # Report only: the merge, the pushes and any branch cleanup stay with whoever
 # integrates. The script never changes dev, the remotes or the branch.
@@ -167,7 +174,7 @@ STALE=""
 git merge-base --is-ancestor dev "$BRANCH" || STALE="dev moved during the gates; rebase '$BRANCH' and rerun before merging"
 [ "$(git rev-parse "$BRANCH")" = "$TIP" ] || STALE="'$BRANCH' moved during the gates; rerun"
 cleanup
-echo "GREEN: $(wc -l < "$SUMMARY") gates on $TIP (GATES=$GATES), summary $SUMMARY"
+echo "GREEN: $(grep -c " rc=" "$SUMMARY") gates on $TIP (GATES=$GATES, $(tail -1 "$SUMMARY")), summary $SUMMARY"
 if [ -n "$STALE" ]; then
 	echo "STALE: $STALE"
 	exit 3

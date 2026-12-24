@@ -165,7 +165,7 @@ that image is missing. `DISK=none` boots the kernel with no root disk.
 | `make build-matrix-full` | `build-matrix-min` plus scheduler, split storage, USB and Bluetooth; for CI |
 | `make arch-guard` | Architecture boundary checks (`scripts/architecture_guard.py`) |
 | `make smp-entry-gate` | SMP entry gate: PASS/FAIL/UNKNOWN per criterion, non-zero until SMP work may start ([`smp-entry-gate.md`](ai_driven_dev/smp-entry-gate.md)); not part of `test-fast` |
-| `make gate-check BRANCH=<b> [GATES=full\|quick\|docs]` | `scripts/gate_check.sh`: refuses non-ff, dirty trees and master; runs the gate registry `scripts/integrate/gates.tsv` (158 gates for `full`) in a temporary worktree at low priority, fail-fast, summary in `~/.cache/ir0-gates/integrate/<branch>/summary.txt`; reports only (exit 0 green, 1 failed, 3 stale/incomplete) and never merges, pushes or deletes branches. `docs` only for diffs without `.c/.h/.S/.asm/Makefile/.mk` |
+| `make gate-check BRANCH=<b> [GATES=full\|quick\|docs]` | `scripts/gate_check.sh`: refuses non-ff, dirty trees and master; runs the gate registry `scripts/integrate/gates.tsv` (35 gates for `full`) in two parallel lanes (x86, arm64), each in its own temporary worktree, at low priority, fail-fast, summary in `~/.cache/ir0-gates/integrate/<branch>/summary.txt`; reports only (exit 0 green, 1 failed, 3 stale/incomplete) and never merges, pushes or deletes branches. `docs` only for diffs without `.c/.h/.S/.asm/Makefile/.mk` |
 | `make repo-hygiene-guard` | Repository hygiene (`scripts/repo_hygiene_guard.py`) |
 | `make health` | `kernel-analyze` + text budget + memsafe + kernel tests |
 | `make tests` | Build the in-kernel test kernel, kernel-memsafe harness and host tests |
