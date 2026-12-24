@@ -45,6 +45,11 @@ SECTIONS
 
     /* Definir símbolo _end para el bump_allocator */
     _end = .;
+    /*
+     * The image runs at its physical address and every process root maps it
+     * below the first user page (mm_user_va_start(), 4 MiB): it must end there.
+     */
+    ASSERT(_end <= 0x400000, "kernel image reaches the user address space (4 MiB)")
 
     /DISCARD/ :
     {

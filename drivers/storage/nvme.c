@@ -21,6 +21,7 @@
 #include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pci.h>
+#include <ir0/pmm.h>
 #include <string.h>
 #include <stdint.h>
 #include <asm/io.h>
@@ -29,6 +30,8 @@
 #define PCI_SUBCLASS_NVME  0x08
 
 #define NVME_REG_CAP   0x00
+/* The bounce buffer of a command: up to 32 pages in one transfer. */
+#define NVME_IO_BUF_BYTES (128u * 1024u)
 #define NVME_REG_VS    0x08
 #define NVME_REG_CC    0x14
 #define NVME_REG_CSTS  0x1C
@@ -101,7 +104,14 @@ struct nvme_ctrl
 	uint8_t iosq_mem[4096] __attribute__((aligned(4096)));
 	uint8_t iocq_mem[4096] __attribute__((aligned(4096)));
 	uint8_t ident[NVME_IDENT_BYTES] __attribute__((aligned(4096)));
-	uint8_t io_buf[4096] __attribute__((aligned(4096)));
+	uint32_t max_io_bytes;		/* one command's transfer, MDTS bounded */
+	/*
+	 * The bounce buffer, physically contiguous frames from the PMM (Linux
+	 * dma_alloc_coherent()), and the PRP list of its pages after the
+	 * first (NVMe 1.4, 4.3) in the frame after them.
+	 */
+	uint8_t *io_buf;
+	uint64_t *prp_list;
 };
 
 static struct nvme_ctrl g_nvme;
@@ -294,76 +304,70 @@ static int nvme_create_io_queues(struct nvme_ctrl *c)
 	return nvme_submit_admin(c, &cmd);
 }
 
+/* @nlb blocks at @lba to or from @buf in one command, through io_buf. */
 static int nvme_rw(struct nvme_ctrl *c, uint64_t lba, uint32_t nlb, void *buf,
 		   int write)
 {
 	struct nvme_cmd cmd;
+	uint64_t phys;
 	uint32_t bytes;
+	uint32_t pages;
+	uint32_t i;
 	int ret;
 
 	if (!c->ready || !buf || nlb == 0)
 		return -EINVAL;
 	bytes = nlb * c->sector_size;
-	if (bytes > sizeof(c->io_buf))
+	if (bytes > c->max_io_bytes)
 		return -EINVAL;
 
-	if (write)
+	if (write && buf != c->io_buf)
 		memcpy(c->io_buf, buf, bytes);
-	else
-		memset(c->io_buf, 0, bytes);
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.cdw0 = write ? NVME_IO_WRITE : NVME_IO_READ;
 	cmd.nsid = 1;
-	cmd.prp1 = (uint64_t)virt_to_phys(c->io_buf);
+	phys = (uint64_t)virt_to_phys(c->io_buf);
+	cmd.prp1 = phys;
+	/* A second page goes in PRP2; more, in the list PRP2 points to. */
+	pages = (bytes + 4095u) / 4096u;
+	if (pages == 2)
+		cmd.prp2 = phys + 4096u;
+	else if (pages > 2)
+	{
+		for (i = 1; i < pages; i++)
+			c->prp_list[i - 1] = phys + (uint64_t)i * 4096u;
+		cmd.prp2 = (uint64_t)virt_to_phys(c->prp_list);
+	}
 	cmd.cdw10 = (uint32_t)(lba & 0xFFFFFFFFu);
 	cmd.cdw11 = (uint32_t)(lba >> 32);
 	cmd.cdw12 = nlb - 1u;
 	ret = nvme_submit_io(c, &cmd);
 	if (ret < 0)
 		return ret;
-	if (!write)
+	if (!write && buf != c->io_buf)
 		memcpy(buf, c->io_buf, bytes);
 	return 0;
 }
 
+/* The block layer keeps @count within max_sectors_per_io: one command. */
 static int nvme_backend_read(void *ctx, uint64_t lba, uint32_t count, void *buf)
 {
 	struct nvme_ctrl *c = ctx;
-	uint8_t *dst = buf;
-	uint32_t i;
-	int ret;
 
 	if (!c || !c->ready || !buf || count == 0)
 		return -EINVAL;
-	for (i = 0; i < count; i++)
-	{
-		ret = nvme_rw(c, lba + i, 1, c->io_buf, 0);
-		if (ret < 0)
-			return ret;
-		memcpy(dst + (size_t)i * c->sector_size, c->io_buf, c->sector_size);
-	}
-	return 0;
+	return nvme_rw(c, lba, count, buf, 0);
 }
 
 static int nvme_backend_write(void *ctx, uint64_t lba, uint32_t count,
 			      const void *buf)
 {
 	struct nvme_ctrl *c = ctx;
-	const uint8_t *src = buf;
-	uint32_t i;
-	int ret;
 
 	if (!c || !c->ready || !buf || count == 0)
 		return -EINVAL;
-	for (i = 0; i < count; i++)
-	{
-		memcpy(c->io_buf, src + (size_t)i * c->sector_size, c->sector_size);
-		ret = nvme_rw(c, lba + i, 1, c->io_buf, 1);
-		if (ret < 0)
-			return ret;
-	}
-	return 0;
+	return nvme_rw(c, lba, count, (void *)(uintptr_t)buf, 1);
 }
 
 static const struct ir0_block_ops nvme_block_ops = {
@@ -385,7 +389,7 @@ static void nvme_register_block(struct nvme_ctrl *c)
 	dev.ctx = c;
 	dev.ops = &nvme_block_ops;
 	dev.info.sector_size = c->sector_size;
-	dev.info.max_sectors_per_io = 1;
+	dev.info.max_sectors_per_io = c->max_io_bytes / c->sector_size;
 	dev.info.sector_count = c->nsectors;
 	dev.info.flags = IR0_BLOCK_FLAG_DMA_CAPABLE | IR0_BLOCK_FLAG_NONROT;
 	/* Namespace 1 of controller 0, numbered from the extended major. */
@@ -453,6 +457,28 @@ static int nvme_controller_init(struct nvme_ctrl *c)
 	{
 		klog_smoke("NVME_IDENT_CTRL_FAIL");
 		return ret;
+	}
+
+	if (!c->io_buf)
+	{
+		uintptr_t buf = pmm_alloc_frames(NVME_IO_BUF_BYTES / 4096u + 1u);
+
+		if (!buf)
+			return -ENOMEM;
+		c->io_buf = phys_to_virt(buf);
+		c->prp_list = phys_to_virt(buf + NVME_IO_BUF_BYTES);
+	}
+	/*
+	 * MDTS (Identify Controller byte 77): the largest transfer, in units
+	 * of the minimum page size (CAP.MPSMIN); 0 is no limit.
+	 */
+	c->max_io_bytes = NVME_IO_BUF_BYTES;
+	if (c->ident[77] != 0)
+	{
+		uint64_t mdts = (uint64_t)(4096u << ((cap >> 48) & 0xFu)) << c->ident[77];
+
+		if (mdts < c->max_io_bytes)
+			c->max_io_bytes = (uint32_t)mdts;
 	}
 
 	ret = nvme_identify(c, 1, 0); /* namespace 1 */
