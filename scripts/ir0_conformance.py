@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
 X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
 # Slots of the virt machine by address: the disks get their names in this order.
-VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(5)]
+VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(6)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 RESULT_RE = re.compile(
@@ -116,6 +116,13 @@ def fat16_disk(out: Path) -> bool:
     res = subprocess.run([mkfs, "-F", "16", str(out)], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, timeout=60, check=False)
     return res.returncode == 0
+
+
+def swap_disk(out: Path) -> Path:
+    """A blank 128 MiB disk for the swap pressure case (sparse on the host)."""
+    with out.open("wb") as fp:
+        fp.truncate(128 * 1024 * 1024)
+    return out
 
 
 def root_disk(init: Path, out: Path, ltp_dir: Path | None,
@@ -216,6 +223,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         disk = Path(name)
         scratch = disk.with_suffix(".ext2")
         fat = disk.with_suffix(".fat16")
+        swap = disk.with_suffix(".swap")
         share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
         try:
             ltp = Path(args.ltp_dir) if args.ltp_dir else None
@@ -242,6 +250,9 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                      "disable-legacy=on"]
             # A GPU for the DRM cases.
             argv += ["-device", "virtio-gpu-pci"]
+            # A blank disk over virtio-blk for the swap pressure case.
+            argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
+                     "-device", "virtio-blk-pci,drive=swap,disable-legacy=on"]
             return run_cmd(argv, args.timeout + 30)
         finally:
             disk.unlink(missing_ok=True)
@@ -251,6 +262,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                 shutil.copyfile(scratch, keep)
             scratch.unlink(missing_ok=True)
             fat.unlink(missing_ok=True)
+            swap.unlink(missing_ok=True)
             shutil.rmtree(share, ignore_errors=True)
     product = ROOT / "kernel-arm64-product.img"
     if not product.is_file():
@@ -263,6 +275,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     disk = Path(name)
     scratch = disk.with_suffix(".ext2")
     fat = disk.with_suffix(".fat16")
+    swap = disk.with_suffix(".swap")
     share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
@@ -291,11 +304,15 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         argv += ["-fsdev", f"local,id=conf9p,path={share},security_model=none",
                  "-device", f"virtio-9p-device,fsdev=conf9p,mount_tag=conf9p,bus={VIRTIO_BUS[3]}",
                  "-device", f"virtio-gpu-device,bus={VIRTIO_BUS[4]}"]
+        # A blank disk for the swap pressure case, after the rest.
+        argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
+                 "-device", f"virtio-blk-device,drive=swap,bus={VIRTIO_BUS[5]}"]
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)
         scratch.unlink(missing_ok=True)
         fat.unlink(missing_ok=True)
+        swap.unlink(missing_ok=True)
         shutil.rmtree(share, ignore_errors=True)
 
 

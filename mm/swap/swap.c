@@ -15,6 +15,8 @@
 #include <ir0/spinlock.h>
 #include <string.h>
 
+#define SWAP_CLUSTER_MAX 32U
+
 static struct ir0_swap_area g_areas[IR0_SWAP_MAX_AREAS];
 /* Guards g_areas (bitmaps, reference counts, in-use counts). */
 static ir0_spinlock_t swap_area_lock = IR0_SPINLOCK_INIT(IR0_LOCK_RECLAIM);
@@ -471,7 +473,9 @@ static int swap_reclaim_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 	*reclaimed = 0;
 	if (target == 0)
 		return -EINVAL;
-	return ir0_swap_try_reclaim(target, reclaimed);
+	/* Linux SWAP_CLUSTER_MAX: one pass writes a batch, not a page per fault. */
+	return ir0_swap_try_reclaim(target < SWAP_CLUSTER_MAX ? SWAP_CLUSTER_MAX : target,
+				    reclaimed);
 }
 
 static const struct ir0_reclaimer g_swap_reclaimer = {

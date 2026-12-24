@@ -55,3 +55,4 @@ ptrace_wait_smp_stress FAIL  # hosted acks a TLB shootdown before a running gues
 sysfs_pci_devices TCONF  # hosted has no PCI bus
 sysfs_dmi_tables TCONF  # hosted has no firmware tables
 sysfs_devicetree TCONF  # hosted has no firmware tables
+mm_swap_pressure TCONF  # hosted has no blank disk to swap to

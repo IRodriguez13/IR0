@@ -149,6 +149,8 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr);
  * Unmap every user page (present or swapped out) in [@start, @end) of @root,
  * skipping unmapped subtrees. Holes are not an error (munmap(2)).
  */
+/* The first address at or after @va with a leaf table; 0 past the top. */
+uintptr_t paging_next_leaf_table(address_space_root_t root, uintptr_t va);
 void unmap_user_region_in_directory(address_space_root_t root, uintptr_t start,
 				    uintptr_t end);
 

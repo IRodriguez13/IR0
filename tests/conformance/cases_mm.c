@@ -20,6 +20,11 @@
 #include <time.h>
 
 #define WAIT_MS 5000L
+/* mm_swap_pressure: its blank disk, the RAM it asks past what is free. */
+#define PRESSURE_DISK_MIN (96L << 20)
+#define PRESSURE_EXTRA (32L << 20)
+#define PRESSURE_WORKERS 2
+#define PRESSURE_WAIT_MS 300000L
 #define PG RT_PAGE
 #define SWAP_PAGES 64
 /* getauxval(AT_MINSIGSTKSZ), and the Linux MINSIGSTKSZ floor. */
@@ -1360,6 +1365,147 @@ int mm_swap_pageout(void)
 	EXPECT(S1(SYS_fsync, dev), 0);
 	EXPECT(S1(SYS_close, dev), 0);
 	EXPECT(S2(SYS_munmap, saved, size), 0);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return result;
+}
+
+/*
+ * A disk the run gave the swap case: blank, and as large as it needs.
+ * Its name goes to @name; the descriptor, or -1.
+ */
+static long pressure_disk(const char **name, unsigned char *page)
+{
+	static const char *const disks[] = { "/dev/vda", "/dev/vdb", "/dev/vdc",
+					     "/dev/vdd", "/dev/vde" };
+	unsigned long long size;
+	unsigned int i;
+	long fd;
+	long j;
+
+	for (i = 0; i < sizeof(disks) / sizeof(disks[0]); i++)
+	{
+		fd = S4(SYS_openat, AT_FDCWD, disks[i], O_RDWR, 0);
+		if (fd < 0)
+			continue;
+		if (S3(SYS_ioctl, fd, 0x80081272UL, &size) == 0 && /* BLKGETSIZE64 */
+		    size >= (unsigned long long)PRESSURE_DISK_MIN &&
+		    S4(SYS_pread64, fd, page, PG, 0) == (long)PG)
+		{
+			for (j = 0; j < (long)PG && !page[j]; j++)
+				;
+			if (j == (long)PG)
+			{
+				*name = disks[i];
+				return fd;
+			}
+		}
+		S1(SYS_close, fd);
+	}
+	return -1;
+}
+
+/*
+ * One of the workers: @pages pages of its own, each written with its
+ * number, then read back twice while the others push them out. 0 when all
+ * came back; *@swapped is set once swap is seen in use.
+ */
+static int pressure_worker(long pages, long salt, volatile long *swapped)
+{
+	volatile long *p;
+	struct sysinfo si;
+	long a;
+	long pass;
+	long i;
+
+	a = S6(SYS_mmap, 0, pages * PG, PROT_READ | PROT_WRITE,
+	       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (a < 0)
+		return 2;
+	p = (volatile long *)a;
+	for (i = 0; i < pages; i++)
+	{
+		p[i * (PG / 8)] = salt + i;
+		p[i * (PG / 8) + PG / 8 - 1] = ~(salt + i);
+	}
+	if (S1(SYS_sysinfo, &si) == 0 && si.freeswap < si.totalswap)
+		*swapped = 1;
+	for (pass = 0; pass < 2; pass++)
+	{
+		/* TAP diagnostics: the runner sees the slow work go on. */
+		(void)S3(SYS_write, 1, "# mm_swap_pressure: a worker reads back\n", 40);
+		for (i = 0; i < pages; i++)
+		{
+			if (p[i * (PG / 8)] != salt + i ||
+			    p[i * (PG / 8) + PG / 8 - 1] != ~(salt + i))
+				return 1;
+		}
+		if (S1(SYS_sysinfo, &si) == 0 && si.freeswap < si.totalswap)
+			*swapped = 1;
+	}
+	return 0;
+}
+
+/*
+ * Memory pressure, not advice: workers that together ask more than the
+ * free RAM run only because reclaim moves their pages to swap and faults
+ * bring them back, each as it was. None may be killed for memory.
+ */
+int mm_swap_pressure(void)
+{
+	long pids[PRESSURE_WORKERS];
+	volatile long *swapped;
+	struct sysinfo si;
+	const char *area = NULL;
+	long swap_pages;
+	long shared;
+	long pages;
+	long page;
+	long fd;
+	int status;
+	int result = CONF_PASS;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	fd = pressure_disk(&area, (unsigned char *)page);
+	if (fd < 0)
+		return CONF_TCONF;
+	swap_pages = PRESSURE_DISK_MIN / PG - 1;
+	EXPECT(swap_make(fd, (char *)page, (unsigned int)swap_pages), CONF_PASS);
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(S2(SYS_swapon, area, 0), 0);
+	OK(i, S1(SYS_sysinfo, &si));
+	pages = (long)((si.freeram * si.mem_unit + PRESSURE_EXTRA) / PG / PRESSURE_WORKERS);
+	/* Room to spare in swap: what does not fit in RAM must fit there. */
+	CHECK((long)(PRESSURE_EXTRA / PG) < swap_pages / 2);
+	OK(shared, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+		      MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	swapped = (volatile long *)shared;
+	for (i = 0; i < PRESSURE_WORKERS; i++)
+	{
+		pids[i] = rt_fork();
+		if (pids[i] == 0)
+			rt_exit(pressure_worker(pages, (long)(i + 1) << 40, swapped));
+	}
+	for (i = 0; i < PRESSURE_WORKERS; i++)
+	{
+		status = 0;
+		/* The wait status: a worker killed for memory shows its signal. */
+		if (pids[i] < 0 ||
+		    conf_child_status(pids[i], &status, PRESSURE_WAIT_MS) != pids[i])
+			status = -1;
+		if (conf_check(status, 0, "pressure worker wait status", __LINE__))
+			result = CONF_FAIL;
+	}
+	if (conf_check_cond(*swapped != 0, "swap in use under pressure", __LINE__))
+		result = CONF_FAIL;
+	/* Every slot is free again once the workers are gone. */
+	OK(i, S1(SYS_sysinfo, &si));
+	EXPECT((long)si.freeswap, (long)si.totalswap);
+	EXPECT(S1(SYS_swapoff, area), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_munmap, shared, PG), 0);
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	return result;
 }

@@ -615,6 +615,41 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 }
 
 /*
+ * The first address at or after @va whose leaf table exists, so a walk
+ * steps over absent subtrees (and large leaves) whole; 0 past the top of
+ * the address space.
+ */
+uintptr_t paging_next_leaf_table(address_space_root_t root, uintptr_t va)
+{
+	size_t entries = mm_table_entries();
+	size_t idx[4];
+	uint64_t *table = root;
+	uintptr_t span = PAGE_SIZE_4KB;
+	uintptr_t next;
+	int level;
+
+	va &= (uintptr_t)PAGE_FRAME_MASK;
+	if (!root || entries == 0)
+		return 0;
+	for (level = 0; level < 3; level++)
+		span *= entries;
+	mm_va_indices(va, idx);
+	for (level = 0; level < 3; level++)
+	{
+		uint64_t entry = table[idx[level]];
+
+		if (!mm_pte_present(entry) || paging_entry_large(entry))
+		{
+			next = (va & ~(span - 1)) + span;
+			return next > va ? next : 0;
+		}
+		table = paging_entry_table(entry);
+		span /= entries;
+	}
+	return va;
+}
+
+/*
  * Linux zap_page_range(): drop every 4 KiB leaf (present or swapped out) in
  * [start, end). Absent subtrees are skipped whole, so unmapping a sparse or
  * empty range does not walk it page by page. The caller has checked that

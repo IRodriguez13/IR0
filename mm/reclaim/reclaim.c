@@ -8,8 +8,8 @@
  */
 
 #include <ir0/reclaim.h>
-#include <ir0/atomic.h>
 #include <ir0/errno.h>
+#include <ir0/mutex.h>
 #include <ir0/spinlock.h>
 
 #define IR0_RECLAIMER_MAX 16
@@ -18,8 +18,13 @@ static const struct ir0_reclaimer *reclaimers[IR0_RECLAIMER_MAX];
 static uint32_t reclaimer_count;
 /* Guards the reclaimer table. */
 static ir0_spinlock_t reclaimer_lock = IR0_SPINLOCK_INIT(IR0_LOCK_RECLAIM);
-/* One reclaim pass at a time; a nested caller gets -EBUSY (try-lock). */
-static unsigned long reclaim_active;
+/*
+ * One reclaim pass at a time. Another task waits for it and then scans
+ * itself: a pass that sleeps on swap I/O must not leave it to the OOM
+ * killer. The pass's own allocations do not reclaim again (Linux
+ * PF_MEMALLOC): they get -EBUSY.
+ */
+static DEFINE_MUTEX(reclaim_mutex);
 
 int mm_reclaimer_register(const struct ir0_reclaimer *reclaimer)
 {
@@ -60,8 +65,9 @@ int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result)
 
     if (!result || target_pages == 0)
         return -EINVAL;
-    if (test_and_set_bit_lock(0, &reclaim_active))
+    if (mutex_is_held(&reclaim_mutex))
         return -EBUSY;
+    mutex_lock(&reclaim_mutex);
 
     irq_flags = ir0_spin_lock_irqsave(&reclaimer_lock);
     count = reclaimer_count;
@@ -100,6 +106,6 @@ int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result)
     }
 
     *result = local;
-    clear_bit_unlock(0, &reclaim_active);
+    mutex_unlock(&reclaim_mutex);
     return 0;
 }

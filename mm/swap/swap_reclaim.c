@@ -115,39 +115,67 @@ int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uint64_t map_flags)
 	return 0;
 }
 
-uint64_t ir0_swap_out_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
-			    uint64_t target)
+/*
+ * Up to @target private pages of [start, end) to swap. Where the walk
+ * stopped goes to *@stop when it is given.
+ */
+static uint64_t swap_out_walk(mm_struct_t *mm, uintptr_t start, uintptr_t end,
+			      uint64_t target, uintptr_t *stop)
 {
 	uint64_t done = 0;
-	uintptr_t va;
+	uintptr_t va = start & PAGE_FRAME_MASK;
 
-	for (va = start & PAGE_FRAME_MASK; va < end && done < target;
-	     va += PAGE_SIZE_4KB)
+	while (va < end && done < target)
 	{
-		int rc = swap_out_page(mm, va);
+		uintptr_t next = paging_next_leaf_table(mm->page_directory, va);
+		int rc;
 
+		if (!next)
+			break;
+		if (next != va)
+		{
+			va = next;
+			continue;
+		}
+		rc = swap_out_page(mm, va);
+		va += PAGE_SIZE_4KB;
 		if (rc == 0)
 			done++;
 		else if (rc == -ENOSPC)
 			break;
 	}
+	if (stop)
+		*stop = va;
 	return done;
 }
 
-/* The private memory of @mm, up to @target pages of it. */
-static uint64_t swap_out_mm(mm_struct_t *mm, uint64_t target)
+uint64_t ir0_swap_out_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
+			    uint64_t target)
+{
+	return swap_out_walk(mm, start, end, target, NULL);
+}
+
+/*
+ * Up to @target pages of the private memory of @mm from @from on; where the
+ * walk stopped goes to *@stop.
+ */
+static uint64_t swap_out_mm(mm_struct_t *mm, uintptr_t from, uint64_t target,
+			    uintptr_t *stop)
 {
 	uint64_t done = 0;
 	struct mmap_region *r;
 
+	*stop = from;
 	if (!mm->page_directory)
 		return 0;
 	for (r = mm->mmap_list; r && done < target; r = r->next)
 	{
-		if (vma_is_anonymous(r) && !(r->vm_flags & VMA_LOCKED))
-			done += ir0_swap_out_range(mm, (uintptr_t)r->addr,
-						   vma_end(r),
-						   target - done);
+		uintptr_t start = (uintptr_t)r->addr;
+
+		if (!vma_is_anonymous(r) || (r->vm_flags & VMA_LOCKED) || vma_end(r) <= from)
+			continue;
+		done += swap_out_walk(mm, start < from ? from : start, vma_end(r),
+				      target - done, stop);
 	}
 	return done;
 }
@@ -209,25 +237,60 @@ static mm_struct_t *swap_next_mm(pid_t *pid)
 	return NULL;
 }
 
+/*
+ * Where the last pass stopped, the task and the address (Linux 2.4
+ * swap_out()'s mm and swap_address): the next one goes on from there, so
+ * passes under pressure do not walk the pages behind it again.
+ */
+static pid_t swap_scan_pid;
+static uintptr_t swap_scan_va;
+
+/* Reclaim passes are serialised (mm_reclaim_run): the cursor needs no lock. */
 int ir0_swap_try_reclaim(uint64_t target, uint64_t *reclaimed)
 {
 	mm_struct_t *mm;
-	pid_t pid = 0;
+	pid_t first = swap_scan_pid;
+	pid_t pid = first > 0 ? first - 1 : 0;
+	uintptr_t from = swap_scan_va;
+	uintptr_t stop;
+	int wrapped = 0;
 
 	if (!reclaimed)
 		return -EINVAL;
 	*reclaimed = 0;
 	if (ir0_swap_area_count() == 0)
 		return -ENOSPC;
-	while (*reclaimed < target && (mm = swap_next_mm(&pid)) != NULL)
+	while (*reclaimed < target)
 	{
+		mm = swap_next_mm(&pid);
+		if (!mm)
+		{
+			/* Past the last task: once round from the first. */
+			if (wrapped)
+				break;
+			wrapped = 1;
+			pid = 0;
+			from = 0;
+			continue;
+		}
+		if (wrapped && pid > first)
+		{
+			mm_put(mm);
+			break;
+		}
+		if (pid != swap_scan_pid)
+			from = 0;
+		stop = 0;
 		/* Reclaim may run in a task that holds its own already. */
 		if (mmap_write_trylock(mm))
 		{
-			*reclaimed += swap_out_mm(mm, target - *reclaimed);
+			*reclaimed += swap_out_mm(mm, from, target - *reclaimed, &stop);
 			mmap_write_unlock(mm);
 		}
 		mm_put(mm);
+		swap_scan_pid = pid;
+		swap_scan_va = *reclaimed < target ? UINTPTR_MAX : stop;
+		from = 0;
 	}
 	return *reclaimed > 0 ? 0 : -ENOSPC;
 }

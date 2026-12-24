@@ -177,9 +177,10 @@ int oom_handle_alloc_failure(struct process *current, const char *site)
         return -ENOMEM;
 
     /*
-     * Linux __alloc_pages_slowpath tries direct reclaim before the killer. A
-     * scan on another CPU (-EBUSY) may have nothing left to give: go on to
-     * the killer, which waits for a victim that is already dying.
+     * Linux __alloc_pages_slowpath tries direct reclaim before the killer;
+     * it waits for a pass another task runs. Nothing freed, or a pass of
+     * this task's own (-EBUSY): the killer, which waits for a victim that
+     * is already dying.
      */
     rc = mm_reclaim_run(1, &reclaimed);
     if (rc == 0 && reclaimed.reclaimed_pages > 0)

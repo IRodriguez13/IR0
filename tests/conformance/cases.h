@@ -425,3 +425,8 @@ CONF_CASE(copy_splice)
 CONF_CASE(copy_tee)
 CONF_CASE(copy_vmsplice)
 CONF_CASE(procfs_pid_syscall_blocked)
+/*
+ * Last: memory pressure evicts caches system-wide, and the cases after
+ * it would run cold.
+ */
+CONF_CASE(mm_swap_pressure)
