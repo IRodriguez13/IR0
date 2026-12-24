@@ -762,6 +762,7 @@ LIB_OBJS = \
     drivers/rtc/rtc_calendar.o \
     $(AUDIO_BACKEND_OBJ) \
     lib/iov_iter.o \
+    lib/rbtree.o \
     lib/string.o
 
 INTERRUPT_OBJS_X86_64 = \
