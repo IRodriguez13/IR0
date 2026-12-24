@@ -289,6 +289,7 @@ WRAP0(sys_sync)
 WRAP1(sys_fsync, int)
 WRAP1(sys_fdatasync, int)
 WRAP2(sys_gettimeofday, struct timeval *, void *)
+WRAP1(sys_time, int64_t *)
 WRAP2(sys_settimeofday, const struct timeval *, const void *)
 WRAP2(sys_getitimer, int, struct itimerval *)
 WRAP3(sys_setitimer, int, const struct itimerval *, struct itimerval *)
@@ -409,6 +410,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_GETSID] = wrap_sys_getsid;
   syscall_semantic_table[IR0_SYSCALL_GETTID] = wrap_sys_gettid;
   syscall_semantic_table[IR0_SYSCALL_GETTIMEOFDAY] = wrap_sys_gettimeofday;
+  syscall_semantic_table[IR0_SYSCALL_TIME] = wrap_sys_time;
   syscall_semantic_table[IR0_SYSCALL_SETTIMEOFDAY] = wrap_sys_settimeofday;
   syscall_semantic_table[IR0_SYSCALL_GETUID] = wrap_sys_getuid;
   syscall_semantic_table[IR0_SYSCALL_IOCTL] = wrap_sys_ioctl;

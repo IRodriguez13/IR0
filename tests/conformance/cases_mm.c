@@ -930,6 +930,30 @@ int time_gettimeofday(void)
 	return CONF_PASS;
 }
 
+/*
+ * time(2), x86_64 only (the generic table has no time): the seconds of
+ * CLOCK_REALTIME, also stored at a non-NULL @tloc; a bad @tloc is EFAULT.
+ * glibc's time() and iproute2's netlink sequence numbers come from it.
+ */
+int time_time(void)
+{
+#ifdef SYS_time
+	struct timespec ts;
+	long stored = 0;
+	long t;
+
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME, &ts), 0);
+	OK(t, S1(SYS_time, 0));
+	CHECK(t - ts.tv_sec >= 0 && t - ts.tv_sec <= 1);
+	OK(t, S1(SYS_time, &stored));
+	EXPECT(stored, t);
+	EXPECT_ERR(S1(SYS_time, 8), EFAULT);
+	return CONF_PASS;
+#else
+	return CONF_TCONF;
+#endif
+}
+
 /* Resident pages of this process: the second field of /proc/self/statm. */
 static long resident_pages(void)
 {

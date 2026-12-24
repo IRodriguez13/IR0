@@ -159,6 +159,7 @@
 #define __NR_reboot          169
 #define __NR_gettid          186
 #define __NR_tkill           200
+#define __NR_time            201
 #define __NR_futex           202
 #define __NR_sched_setaffinity 203
 #define __NR_sched_getaffinity 204

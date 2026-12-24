@@ -90,6 +90,7 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_getsockopt: return IR0_SYSCALL_GETSOCKOPT;
 	case __NR_gettid: return IR0_SYSCALL_GETTID;
 	case __NR_gettimeofday: return IR0_SYSCALL_GETTIMEOFDAY;
+	case __NR_time: return IR0_SYSCALL_TIME;
 	case __NR_settimeofday: return IR0_SYSCALL_SETTIMEOFDAY;
 	case __NR_getuid: return IR0_SYSCALL_GETUID;
 	case __NR_ioctl: return IR0_SYSCALL_IOCTL;

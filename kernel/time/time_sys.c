@@ -211,6 +211,19 @@ int64_t sys_gettimeofday(struct timeval *tv, void *tz)
 }
 
 /*
+ * Linux time(2), which only some ISAs' tables have: the seconds of
+ * CLOCK_REALTIME, also stored at a non-NULL @tloc.
+ */
+int64_t sys_time(int64_t *tloc)
+{
+	int64_t now = (int64_t)(ktime_get_real_ns() / NSEC_PER_SEC);
+
+	if (tloc && copy_to_user(tloc, &now, sizeof(now)) != 0)
+		return -EFAULT;
+	return now;
+}
+
+/*
  * CPU time in ns: the tick charges whole ticks to the running task
  * (utime or stime). A process clock sums the whole thread group of @self,
  * a thread clock only @self; @user_only reads CPUCLOCK_VIRT (utime), else

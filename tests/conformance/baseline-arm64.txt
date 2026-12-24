@@ -47,3 +47,4 @@ smp_sockets_come_and_go TCONF 1cpu  # needs two CPUs
 x86_entry_clears_direction_flag TCONF  # arm64 has no direction flag
 sysfs_pci_devices TCONF  # virt booted from a device tree: no PCI host in IR0's arm64 platform yet
 sysfs_dmi_tables TCONF  # device-tree boot has no SMBIOS, as on Linux
+time_time TCONF  # arm64 has no time(2) (generic syscall table)
