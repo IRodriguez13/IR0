@@ -862,7 +862,7 @@ RUST_KERNEL_SRC = $(RUST_TREE_SRC) $(wildcard rust/kernel/Cargo.toml \
 	rust/bindings/*.h rust/*.json) $(RUST_C_HEADERS) scripts/rust_kernel_build.sh
 
 build/rust/$(ARCH)/libir0_kernel.a: .config $(RUST_KERNEL_SRC) | $(AUTOCONF_HDR)
-	@ARCH=$(ARCH) CONFIG_ENABLE_USB_HOST=$(CONFIG_ENABLE_USB_HOST) CONFIG_ENABLE_BLUETOOTH=$(CONFIG_ENABLE_BLUETOOTH) $(KERNEL_ROOT)/scripts/rust_kernel_build.sh
+	@ARCH=$(ARCH) CONFIG_ENABLE_USB_HOST=$(CONFIG_ENABLE_USB_HOST) CONFIG_ENABLE_BLUETOOTH=$(CONFIG_ENABLE_BLUETOOTH) CONFIG_ENABLE_NETWORKING=$(CONFIG_ENABLE_NETWORKING) $(KERNEL_ROOT)/scripts/rust_kernel_build.sh
 
 # ============================================
 # CONDITIONAL SUBSYSTEM OBJECTS

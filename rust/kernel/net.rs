@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! What the inet stack needs of C: the network devices of
+//! `<ir0/netdevice.h>` (the NIC drivers stay in C), a heap packet buffer,
+//! and the protocols still written in C. net/core.rs sees only safe types.
+
+use core::ffi::c_void;
+use core::ptr::NonNull;
+
+use crate::bindings;
+use crate::errno::{from_c, Result, EINVAL, ENOMEM};
+
+pub const ETH_ALEN: usize = 6;
+
+/// A registered network device. Devices are registered once and never
+/// freed while the stack runs, so a handle may be kept and sent anywhere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct NetDev(NonNull<bindings::net_device>);
+
+// SAFETY: the C device outlives the stack; its fields have their own locks
+// or are counters read as hints, as in C.
+unsafe impl Send for NetDev {}
+// SAFETY: as for Send.
+unsafe impl Sync for NetDev {}
+
+impl NetDev {
+    fn raw(&self) -> *mut bindings::net_device {
+        self.0.as_ptr()
+    }
+
+    pub fn mac(&self) -> [u8; ETH_ALEN] {
+        // SAFETY: a registered device; the address changes only under rtnl.
+        unsafe { (*self.raw()).dev_addr }
+    }
+
+    pub fn mtu(&self) -> usize {
+        // SAFETY: as in mac().
+        unsafe { (*self.raw()).mtu as usize }
+    }
+
+    /// One frame to the driver, under its transmit lock.
+    pub fn xmit(&self, frame: &[u8]) -> Result {
+        // SAFETY: a registered device; frame is valid for its length and the
+        // driver copies it before returning.
+        from_c(unsafe {
+            bindings::netif_start_xmit(self.raw(), frame.as_ptr().cast(), frame.len())
+        })
+    }
+
+    /// The counters are hints, bumped without a lock as C does.
+    pub fn count_rx_dropped(&self) {
+        // SAFETY: a registered device; a lost increment is harmless.
+        unsafe { (*self.raw()).stats.rx_dropped += 1 }
+    }
+
+    pub fn count_multicast(&self) {
+        // SAFETY: as in count_rx_dropped().
+        unsafe { (*self.raw()).stats.multicast += 1 }
+    }
+}
+
+/// A frame or packet on the kernel heap, owned by whoever holds it.
+pub struct PacketBuf {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the buffer is plain heap memory owned by this value alone.
+unsafe impl Send for PacketBuf {}
+
+impl PacketBuf {
+    /// `len` zeroed bytes. kmalloc() also serves interrupt context.
+    pub fn zeroed(len: usize) -> Result<Self> {
+        if len == 0 {
+            return Err(EINVAL);
+        }
+        // SAFETY: kmalloc() returns NULL or len zeroed bytes.
+        let ptr = unsafe { bindings::kmalloc(len) }.cast::<u8>();
+        NonNull::new(ptr).map(|ptr| Self { ptr, len }).ok_or(ENOMEM)
+    }
+
+    pub fn copy_from(data: &[u8]) -> Result<Self> {
+        let mut buf = Self::zeroed(data.len())?;
+        buf.as_mut_slice().copy_from_slice(data);
+        Ok(buf)
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: ptr owns len initialized bytes.
+        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: as in as_slice(), borrowed mutably.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for PacketBuf {
+    fn drop(&mut self) {
+        // SAFETY: ptr came from kmalloc() and is freed once.
+        unsafe { bindings::ir0_rust_kfree(self.ptr.as_ptr().cast()) }
+    }
+}
+
+/// Hand an L3 packet to the protocol of `ethertype` that is still in C.
+/// Err(ENOPROTOOPT): nobody takes that EtherType.
+pub fn deliver(dev: NetDev, ethertype: u16, payload: &[u8]) -> Result {
+    // SAFETY: a registered device; payload is valid for the call and the
+    // C handler copies what it keeps.
+    from_c(unsafe {
+        bindings::net_deliver(dev.raw(), ethertype, payload.as_ptr().cast(), payload.len())
+    })
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn netif_rx(dev: *mut bindings::net_device, frame: *const c_void, len: usize) {
+    let Some(dev) = NonNull::new(dev).map(NetDev) else {
+        return;
+    };
+    if frame.is_null() {
+        dev.count_rx_dropped();
+        return;
+    }
+    // SAFETY: the driver owns len bytes at frame for the call.
+    let frame = unsafe { core::slice::from_raw_parts(frame.cast::<u8>(), len) };
+    crate::net_core::rx(dev, frame);
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn net_send(
+    dev: *mut bindings::net_device,
+    ethertype: u16,
+    dest: *const u8,
+    payload: *const c_void,
+    len: usize,
+) -> i32 {
+    let Some(dev) = NonNull::new(dev).map(NetDev) else {
+        return EINVAL.to_c();
+    };
+    if dest.is_null() || payload.is_null() {
+        return EINVAL.to_c();
+    }
+    // SAFETY: the caller owns ETH_ALEN bytes at dest and len at payload.
+    let (dest, payload) = unsafe {
+        (
+            &*dest.cast::<[u8; ETH_ALEN]>(),
+            core::slice::from_raw_parts(payload.cast::<u8>(), len),
+        )
+    };
+    crate::errno::to_c(crate::net_core::send(dev, ethertype, dest, payload))
+}
+
+#[no_mangle]
+pub extern "C" fn net_rx_drain() {
+    crate::net_core::drain();
+}
+
+/// The net_rx kernel thread (net.c spawns it): processes what interrupts
+/// queued, as Linux's softirq / ksoftirqd.
+#[no_mangle]
+pub extern "C" fn net_rx_thread() {
+    crate::net_core::thread();
+}

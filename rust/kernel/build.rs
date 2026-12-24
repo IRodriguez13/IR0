@@ -8,6 +8,7 @@ use std::process::Command;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(ir0_usb)");
     println!("cargo::rustc-check-cfg=cfg(ir0_bluetooth)");
+    println!("cargo::rustc-check-cfg=cfg(ir0_net)");
     println!("cargo:rerun-if-env-changed=ARCH");
     let root = PathBuf::from(env::var("IR0_ROOT").expect("IR0_ROOT"));
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs");
@@ -27,9 +28,9 @@ fn main() {
         .arg("--no-layout-tests")
         .arg("--with-derive-default")
         .arg("--allowlist-function")
-        .arg("ir0_block_.*|bdev_read|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|clock_sleep|kcalloc|mutex_lock|mutex_trylock|mutex_unlock|ir0_register_driver|kernel_idle_poll_register|irq_request|irq_free|msi_irq_.*|init_completion|reinit_completion|complete|wait_for_completion_timeout|wait_for_completion_killable|virtio_9p_start|drm_dev_register|drm_client_setup|drm_output_init|drm_connector_set_mode|device_bind_driver|pci_get_device|virtio_device_register|register_blkdev|rtnl_link_at|rtnl_addr_at|netlink_deliver")
+        .arg("ir0_block_.*|bdev_read|ir0_rust_.*|pci_config_read|pci_config_write|ioremap|serial_.*|clock_get_uptime_milliseconds|clock_sleep|kcalloc|mutex_lock|mutex_trylock|mutex_unlock|ir0_register_driver|kernel_idle_poll_register|irq_request|irq_free|msi_irq_.*|init_completion|reinit_completion|complete|wait_for_completion_timeout|wait_for_completion_killable|virtio_9p_start|drm_dev_register|drm_client_setup|drm_output_init|drm_connector_set_mode|device_bind_driver|pci_get_device|virtio_device_register|register_blkdev|rtnl_link_at|rtnl_addr_at|netlink_deliver|netif_start_xmit|net_deliver|kmalloc")
         .arg("--allowlist-type")
-        .arg("dev_t|device|rtnl_link_info|rtnl_addr_info|ir0_driver_.*|mutex|partition_info_t|completion|ir0_spinlock|ir0_block_.*|drm_device|drm_driver|drm_output|drm_framebuffer|drm_kms_funcs|drm_plane|drm_gem_object")
+        .arg("dev_t|device|rtnl_link_info|rtnl_addr_info|ir0_driver_.*|mutex|partition_info_t|completion|ir0_spinlock|ir0_block_.*|drm_device|drm_driver|drm_output|drm_framebuffer|drm_kms_funcs|drm_plane|drm_gem_object|net_device")
         .arg("--allowlist-var")
         .arg("E[A-Z0-9]+|IR0_BLOCK_FLAG_.*|DRIVER_[A-Z_]+")
         .arg("-o")

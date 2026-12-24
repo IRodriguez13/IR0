@@ -21,6 +21,13 @@ static int g_poll_calls;
 static int g_irq_calls;
 static int g_open_rc;
 static int g_stop_calls;
+static int g_drain_calls;
+
+/* The Rust core (net/core.rs) is not part of this test: count its calls. */
+void net_rx_drain(void)
+{
+	g_drain_calls++;
+}
 
 static int fake_xmit(struct net_device *dev, const void *frame, size_t len)
 {
@@ -140,8 +147,11 @@ void test_netdev_contract(void)
 
 	TEST_BEGIN("netdev_poll_skips_cards_without_op");
 	g_poll_calls = 0;
+	g_drain_calls = 0;
 	net_stack_poll();
 	ASSERT_EQ(g_poll_calls, 1);
+	/* Then what the cards queued is processed, once. */
+	ASSERT_EQ(g_drain_calls, 1);
 	TEST_END();
 
 	TEST_BEGIN("netdev_irq_line_skips_poll_fallback");

@@ -376,6 +376,7 @@ static void handoff_init_loaded(void *context, long init_pid)
 	klog_smoke("INIT_EXEC_LOADED_OK");
 	buffer_init();
 #if CONFIG_ENABLE_NETWORKING
+	net_rx_start();
 	ip_auto_config();
 #endif
 }

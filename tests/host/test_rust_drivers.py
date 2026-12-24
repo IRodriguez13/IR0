@@ -26,13 +26,17 @@ def run(*command, **options):
 
 def main():
     env = dict(os.environ, ARCH="x86-64", IR0_RUST_OUT=str(OUT),
-               CONFIG_ENABLE_USB_HOST="y", CONFIG_ENABLE_BLUETOOTH="y")
+               CONFIG_ENABLE_USB_HOST="y", CONFIG_ENABLE_BLUETOOTH="y",
+               CONFIG_ENABLE_NETWORKING="y")
     run(str(ROOT / "scripts" / "rust_kernel_build.sh"), env=env)
     # The archive uses the kernel code model: addresses below 2 GiB.
     binary = OUT / "rust_drivers"
     run("gcc", "-O1", "-g", "-no-pie", "-Wall", "-Wextra", "-Werror",
+        "-idirafter", str(ROOT),
         "-idirafter", str(ROOT / "includes"),
+        "-idirafter", str(ROOT / "arch" / "x86-64" / "include"),
         str(ROOT / "tests" / "host" / "rust_drivers.c"),
+        str(ROOT / "tests" / "host" / "rust_netcore.c"),
         str(OUT / "libir0_kernel.a"), "-o", str(binary))
     for seed in SEEDS:
         run(str(binary), seed, timeout=60)

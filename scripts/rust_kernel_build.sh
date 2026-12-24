@@ -22,6 +22,9 @@ fi
 if [ "${CONFIG_ENABLE_BLUETOOTH:-n}" != n ] && [ "$ARCH" = x86-64 ]; then
 	cfg="$cfg --cfg ir0_bluetooth"
 fi
+if [ "${CONFIG_ENABLE_NETWORKING:-n}" != n ]; then
+	cfg="$cfg --cfg ir0_net"
+fi
 export RUSTFLAGS="$cfg"
 
 json_spec=

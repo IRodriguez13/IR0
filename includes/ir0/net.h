@@ -79,6 +79,17 @@ void ip_auto_config(void);
  * interrupt (idle loop, protocol waits).
  */
 void net_stack_poll(void);
+/*
+ * The inet core (net/core.rs). net_rx_drain() processes the frames drivers
+ * queued, in task context; net_rx_thread() is the kernel thread that does
+ * it after interrupts. net_deliver() hands an L3 packet to the protocol of
+ * its EtherType: 0, or -ENOPROTOOPT when none takes it.
+ */
+void net_rx_drain(void);
+void net_rx_thread(void);
+void net_rx_start(void);
+int net_deliver(struct net_device *dev, uint16_t ethertype, const void *payload,
+		size_t len);
 
 /*
  * x86 PIC bridge: the first NIC IRQ line to unmask, and the hook the ISR

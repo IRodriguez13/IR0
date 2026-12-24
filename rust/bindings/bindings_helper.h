@@ -17,6 +17,8 @@
 #include <ir0/irq.h>
 #include <ir0/kmem.h>
 #include <ir0/msi.h>
+#include <ir0/net.h>
+#include <ir0/netdevice.h>
 #include <ir0/mutex.h>
 #include <ir0/partition.h>
 #include <ir0/pci.h>

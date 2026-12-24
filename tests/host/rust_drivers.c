@@ -253,10 +253,10 @@ void drm_connector_set_mode(void *connector, uint32_t width, uint32_t height)
 	unreached("drm_connector_set_mode");
 }
 
+/* The inet core wakes its thread on every frame: nobody waits here. */
 void complete(void *x)
 {
 	(void)x;
-	unreached("complete");
 }
 
 void reinit_completion(void *x)
@@ -811,11 +811,20 @@ static void test_usb(void)
 	}
 }
 
+/* rust_netcore.c: the inet core, built without libc headers. */
+int rust_netcore_test(void);
+
+static void test_netcore(void)
+{
+	CHECK(rust_netcore_test() == 0);
+}
+
 static const struct
 {
 	const char *name;
 	void (*run)(void);
 } tests[] = {
+	{ "netcore", test_netcore },
 	{ "partitions", test_partitions },
 	{ "bluetooth", test_bluetooth },
 	{ "usb", test_usb },

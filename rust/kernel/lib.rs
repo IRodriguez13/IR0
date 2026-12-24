@@ -34,6 +34,9 @@ pub mod errno;
 pub mod irq;
 pub mod klog;
 pub mod mmio;
+/// The inet stack (CONFIG_ENABLE_NETWORKING): its C half is not built without.
+#[cfg(ir0_net)]
+pub mod net;
 pub mod netlink;
 pub mod p9;
 pub mod pci;
@@ -89,6 +92,11 @@ mod partition;
 #[deny(unsafe_code)]
 #[path = "../../net/rtnetlink.rs"]
 mod rtnetlink;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/core.rs"]
+mod net_core;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/bus.rs"]

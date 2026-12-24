@@ -313,12 +313,14 @@ int netif_start_xmit(struct net_device *dev, const void *frame, size_t len)
 	return ret;
 }
 
+/* Poll the devices, then process what they queued, in this task. */
 void net_stack_poll(void)
 {
 	struct net_device *dev;
 
 	for_each_netdev(dev)
 		netif_poll(dev);
+	net_rx_drain();
 }
 
 int net_stack_get_irq_line(void)
