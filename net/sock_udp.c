@@ -40,6 +40,7 @@ struct udp_sock
 {
 	struct socket sock; /* first: every family starts with it */
 	struct udp_sock *next;
+	struct inet_opt ip;
 	uint32_t local_ip;
 	uint16_t local_port; /* 0: not bound */
 	int connected;
@@ -446,6 +447,18 @@ int sock_udp_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
 	return err;
 }
 
+static int udp_sock_setsockopt(struct socket *sock, int level, int name,
+			      const void *val, socklen_t len)
+{
+	return inet_setsockopt(&udp_sk(sock)->ip, level, name, val, len);
+}
+
+static int udp_sock_getsockopt(struct socket *sock, int level, int name,
+			      void *val, socklen_t *len)
+{
+	return inet_getsockopt(&udp_sk(sock)->ip, level, name, val, len);
+}
+
 static const struct proto_ops udp_sock_ops = {
 	.family = AF_INET,
 	.release = udp_sock_release,
@@ -457,4 +470,6 @@ static const struct proto_ops udp_sock_ops = {
 	.recvmsg = udp_sock_recvmsg,
 	.poll = udp_sock_poll,
 	.readable = udp_sock_readable,
+	.setsockopt = udp_sock_setsockopt,
+	.getsockopt = udp_sock_getsockopt,
 };

@@ -19,6 +19,18 @@
 #define INET_EPHEMERAL_FIRST 32768
 #define INET_EPHEMERAL_LAST  60999
 
+/* The SOL_IP options every IPv4 socket keeps (Linux struct inet_sock). */
+struct inet_opt
+{
+	int recverr; /* IP_RECVERR; IR0 queues no ICMP errors yet */
+};
+
+/* Linux ip_setsockopt() / ip_getsockopt(): -ENOPROTOOPT for another level. */
+int inet_setsockopt(struct inet_opt *opt, int level, int name, const void *val,
+		    socklen_t len);
+int inet_getsockopt(const struct inet_opt *opt, int level, int name, void *val,
+		    socklen_t *len);
+
 int tcp_sock_create(struct socket **res);
 int udp_sock_create(struct socket **res);
 int raw_sock_create(struct socket **res);

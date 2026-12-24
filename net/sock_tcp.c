@@ -52,6 +52,7 @@ struct tcp_sock
 {
 	struct socket sock; /* first: every family starts with it */
 	struct tcp_sock *next;
+	struct inet_opt ip;
 	enum tcp_sock_state state;
 	uint32_t local_ip;
 	uint16_t local_port; /* 0: not bound */
@@ -811,6 +812,18 @@ int sock_tcp_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
 	return err;
 }
 
+static int tcp_sock_setsockopt(struct socket *sock, int level, int name,
+			      const void *val, socklen_t len)
+{
+	return inet_setsockopt(&tcp_sk(sock)->ip, level, name, val, len);
+}
+
+static int tcp_sock_getsockopt(struct socket *sock, int level, int name,
+			      void *val, socklen_t *len)
+{
+	return inet_getsockopt(&tcp_sk(sock)->ip, level, name, val, len);
+}
+
 static const struct proto_ops tcp_sock_ops = {
 	.family = AF_INET,
 	.release = tcp_sock_release,
@@ -825,4 +838,6 @@ static const struct proto_ops tcp_sock_ops = {
 	.poll = tcp_sock_poll,
 	.take_error = tcp_sock_take_error,
 	.readable = tcp_sock_readable,
+	.setsockopt = tcp_sock_setsockopt,
+	.getsockopt = tcp_sock_getsockopt,
 };

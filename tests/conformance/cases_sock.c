@@ -14,6 +14,7 @@
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
 #include <string.h>
 
 #define WAIT_MS 5000L
@@ -1487,5 +1488,43 @@ int sock_rtnetlink_getlink_by_name(void)
 	EXPECT(nl_getlink_name(fd, "nosuch0", 1), -ENODEV);
 	EXPECT(nl_getlink_name(fd, "lo", 0), -EINVAL);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* IP_RECVERR as getsockopt(2) reports it, or -1. */
+static long ip_recverr(long s)
+{
+	int v = -1;
+	unsigned int len = sizeof(v);
+
+	if (S5(SYS_getsockopt, s, IPPROTO_IP, IP_RECVERR, &v, &len) != 0)
+		return -1;
+	return v;
+}
+
+/*
+ * IP_RECVERR is an option of every IPv4 socket (Linux ip_setsockopt()):
+ * off by default, any non-zero int turns it on. glibc's resolver sets it
+ * on its UDP socket and gives up the lookup when it fails.
+ */
+int sock_ip_recverr(void)
+{
+	long s[2];
+	int v;
+	int i;
+
+	OK(s[0], S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	OK(s[1], S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	for (i = 0; i < 2; i++)
+	{
+		EXPECT(ip_recverr(s[i]), 0);
+		v = 5;
+		EXPECT(S5(SYS_setsockopt, s[i], IPPROTO_IP, IP_RECVERR, &v, sizeof(v)), 0);
+		EXPECT(ip_recverr(s[i]), 1);
+		v = 0;
+		EXPECT(S5(SYS_setsockopt, s[i], IPPROTO_IP, IP_RECVERR, &v, sizeof(v)), 0);
+		EXPECT(ip_recverr(s[i]), 0);
+		EXPECT(S1(SYS_close, s[i]), 0);
+	}
 	return CONF_PASS;
 }

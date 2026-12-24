@@ -107,3 +107,27 @@ const struct net_proto_family inet_family_ops = {
 	.family = AF_INET,
 	.create = inet_create,
 };
+
+int inet_setsockopt(struct inet_opt *opt, int level, int name, const void *val,
+		    socklen_t len)
+{
+	if (level != IPPROTO_IP || name != IP_RECVERR)
+		return -ENOPROTOOPT;
+	/* Linux reads an int; a shorter value changes nothing. */
+	if (len >= sizeof(int))
+		opt->recverr = *(const int *)val != 0;
+	return 0;
+}
+
+int inet_getsockopt(const struct inet_opt *opt, int level, int name, void *val,
+		    socklen_t *len)
+{
+	int v = opt->recverr;
+
+	if (level != IPPROTO_IP || name != IP_RECVERR)
+		return -ENOPROTOOPT;
+	if (*len > sizeof(v))
+		*len = sizeof(v);
+	memcpy(val, &v, *len);
+	return 0;
+}
