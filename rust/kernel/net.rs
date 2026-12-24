@@ -129,6 +129,12 @@ pub fn deliver_ip(dev: NetDev, proto: u8, payload: &[u8], src: u32, dst: u32, tt
     })
 }
 
+/// An ICMP message to the raw ICMP sockets still in C (net/sock_raw.c).
+pub fn raw_deliver(src: u32, dst: u32, ttl: u8, msg: &[u8]) {
+    // SAFETY: msg is valid for the call; C copies what it queues.
+    unsafe { bindings::raw_sock_deliver(src, dst, ttl, msg.as_ptr().cast(), msg.len()) }
+}
+
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn netif_rx(dev: *mut bindings::net_device, frame: *const c_void, len: usize) {

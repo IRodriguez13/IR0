@@ -42,12 +42,27 @@ int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
 	(void)dev;
 	(void)payload;
 	(void)dst;
+	if (proto == 99)
+		return -92;	/* ENOPROTOOPT: nobody takes it */
 	seen_proto = proto;
 	seen_len = len;
 	seen_src = src;
 	seen_ttl = ttl;
 	delivered++;
 	return 0;
+}
+
+static int raw_seen;
+
+void raw_sock_deliver(uint32_t src_ip, uint32_t dest_ip, uint8_t ttl,
+		      const void *icmp, size_t len)
+{
+	(void)src_ip;
+	(void)dest_ip;
+	(void)ttl;
+	(void)icmp;
+	(void)len;
+	raw_seen++;
 }
 
 int netif_start_xmit(struct net_device *dev, const void *frame, size_t len)
@@ -81,6 +96,22 @@ static size_t ip_frame(uint8_t *f, ip4_addr_t dst)
 	sum = ip_checksum(f + 14, 20);
 	__builtin_memcpy(f + 24, &sum, 2);
 	return 42;
+}
+
+/* @f from ip_frame() as ICMP: an echo request of 8 bytes. */
+static void icmp_echo(uint8_t *f)
+{
+	uint16_t sum;
+
+	f[23] = 1;
+	f[24] = f[25] = 0;
+	sum = ip_checksum(f + 14, 20);
+	__builtin_memcpy(f + 24, &sum, 2);
+	__builtin_memset(f + 34, 0, 8);
+	f[34] = 8;
+	f[38] = 0x12;
+	sum = ip_checksum(f + 34, 8);
+	__builtin_memcpy(f + 36, &sum, 2);
 }
 
 /* An ARP packet of @op from @spa (peer_mac) for @tpa. */
@@ -175,6 +206,34 @@ int rust_netcore_test(void)
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(nsent == 2 && sent[13] == 0x00);
+
+	/* An echo request is answered with the same identifier. */
+	nsent = 0;
+	n = ip_frame(f, cfg.addr);
+	icmp_echo(f);
+	netif_rx(&dev, f, n);
+	net_rx_drain();
+	NC_CHECK(nsent == 1 && sent[23] == 1);
+	NC_CHECK(raw_seen == 1);
+	NC_CHECK(sent[34] == 0 && sent[38] == 0x12);
+	NC_CHECK(ip_checksum(sent + 34, 8) == 0);
+	NC_CHECK(__builtin_memcmp(sent + 30, f + 26, 4) == 0);
+	/* A protocol nobody takes: protocol unreachable, quoting it. */
+	nsent = 0;
+	n = ip_frame(f, cfg.addr);
+	f[23] = 99;
+	f[24] = f[25] = 0;
+	{
+		uint16_t sum = ip_checksum(f + 14, 20);
+
+		__builtin_memcpy(f + 24, &sum, 2);
+	}
+	netif_rx(&dev, f, n);
+	net_rx_drain();
+	NC_CHECK(nsent == 1 && sent[23] == 1);
+	NC_CHECK(sent[34] == 3 && sent[35] == 2);
+	NC_CHECK(sent[42 + 9] == 99);
+	NC_CHECK(ip_checksum(sent + 34, 8 + 28) == 0);
 
 	/* A large datagram leaves in fragments of the MTU. */
 	nsent = 0;

@@ -14,7 +14,6 @@
 
 #include "ip.h"
 #include "sock_inet.h"
-#include "sock_raw.h"
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/net.h>

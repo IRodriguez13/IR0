@@ -551,7 +551,6 @@ net/dev.c	devices	39
 net/dhcp.c	dhcp_state	97
 net/dhcp.c	dhcp_handler_registered	98
 net/dhcp.c	dhcp_lock	100
-net/icmp.c	icmp_proto	25
 net/net.c	protocols	51
 net/sock_inet_ioctl.c	g_ip_broadcast	82
 net/sock_inet_ioctl.c	g_ip_broadcast_set	83

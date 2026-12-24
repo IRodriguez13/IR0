@@ -30,7 +30,6 @@
  */
 
 #include "ip.h"
-#include "icmp.h"
 #include "udp.h"
 #include "tcp.h"
 #include "dhcp.h"
@@ -206,7 +205,7 @@ int init_net_stack(void)
     for_each_netdev(dev)
         (void)dev_open(dev);
     
-    /* ARP and IPv4 (Rust) need no init: only the first address. */
+    /* ARP, IPv4 and ICMP (Rust) need no init: only the first address. */
     {
         struct ip_config cfg;
 
@@ -215,12 +214,6 @@ int init_net_stack(void)
         (void)ip_routes_seed_from_globals();
     }
 
-    if (icmp_init() != 0)
-    {
-        klog_error("NET", "Failed to initialize ICMP protocol");
-        return -1;
-    }
-    
     if (udp_init() != 0)
     {
         klog_error("NET", "Failed to initialize UDP protocol");

@@ -34,7 +34,7 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | Resolución L2 (Rust) | `net/arp.rs` | Tabla de vecinos (64 entradas, 5 min); los paquetes esperan la respuesta, `net_rx` reintenta los pedidos (1 s, 3 intentos) |
 | L3 (Rust) | `net/ipv4.rs` | TX/RX IPv4, dirección, rutas (16), fragmentación TX; los fragmentos recibidos se descartan |
 | Unión con C | `net/net.c` | Lista de protocolos IP (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
-| ICMP | `net/icmp.c` | Echo reply y errores; el resto va a los sockets raw |
+| ICMP (Rust) | `net/icmp.rs` | Echo reply, protocolo inalcanzable; todo mensaje va también a los sockets raw |
 | UDP | `net/udp.c` | Handlers de puerto para DHCP y sockets |
 | TCP wire | `net/tcp.c` | Handshake SYN/ACK, payload, teardown FIN/ACK, listeners inbound |
 | Llamadas de socket | `net/socket_sys.c` | Las syscalls y el archivo de un socket: memoria de usuario, espera, opciones, SIGPIPE |

@@ -108,6 +108,11 @@ mod arp;
 #[path = "../../net/ipv4.rs"]
 mod ipv4;
 
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/icmp.rs"]
+mod icmp;
+
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/bus.rs"]
 mod virtio_bus;

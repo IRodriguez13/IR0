@@ -33,7 +33,7 @@ and no claim of arbitrary Internet reachability. Wire teardown is honest FIN/ACK
 | L2 resolve (Rust) | `net/arp.rs` | Neighbour table (64 entries, 5 min); packets wait for the reply, requests retried by `net_rx` (1 s, 3 probes) |
 | L3 (Rust) | `net/ipv4.rs` | IPv4 TX/RX, address, routes (16), TX fragmentation; RX fragments dropped |
 | C glue | `net/net.c` | IP protocol list (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
-| ICMP | `net/icmp.c` | Echo reply, errors; the rest goes to the raw sockets |
+| ICMP (Rust) | `net/icmp.rs` | Echo reply, protocol unreachable; every message also goes to the raw sockets |
 | UDP | `net/udp.c` | Port handlers for DHCP and sockets |
 | TCP wire | `net/tcp.c` | SYN/ACK handshake, payload, FIN/ACK teardown, inbound listeners |
 | Socket calls | `net/socket_sys.c` | The syscalls and the file of a socket: user memory, waiting, options, SIGPIPE |

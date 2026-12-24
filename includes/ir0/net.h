@@ -91,6 +91,9 @@ void net_rx_thread(void);
 void net_rx_start(void);
 int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
 		     size_t len, ip4_addr_t src, ip4_addr_t dst, uint8_t ttl);
+/* An ICMP message, as received, to the raw ICMP sockets (net/sock_raw.c). */
+void raw_sock_deliver(uint32_t src_ip, uint32_t dest_ip, uint8_t ttl,
+		      const void *icmp, size_t len);
 
 /*
  * x86 PIC bridge: the first NIC IRQ line to unmask, and the hook the ISR
