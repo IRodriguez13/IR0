@@ -271,7 +271,9 @@
       "files": {
         "x86-64": [
           "net/net.c",
-          "net/arp.c"
+          "net/core.rs",
+          "net/arp.rs",
+          "net/ipv4.rs"
         ],
         "arm32": []
       },

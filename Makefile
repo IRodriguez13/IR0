@@ -876,8 +876,6 @@ NET_OBJS = \
     net/net.o \
     net/dev.o \
     net/net-sysfs.o \
-    net/arp.o \
-    net/ip.o \
     net/icmp.o \
     net/udp.o \
     net/tcp.o \

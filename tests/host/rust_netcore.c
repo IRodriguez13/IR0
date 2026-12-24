@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * net/core.rs against a fake device: what reaches the protocols, what is
- * dropped, and the frames it sends. Only IR0 headers: <ir0/netdevice.h>
- * clashes with the host libc types, so rust_drivers.c calls in here.
+ * The Rust inet stack (net/core.rs, net/arp.rs, net/ipv4.rs) against a fake
+ * device: what reaches the C protocols, what is dropped, and the frames it
+ * sends. Only IR0 headers: <ir0/netdevice.h> clashes with the host libc
+ * types, so rust_drivers.c calls in here.
  */
 
+#include <ir0/net.h>
 #include <ir0/netdevice.h>
 
 void net_rx_drain(void);
 int net_send(struct net_device *dev, uint16_t ethertype, const uint8_t *dest,
 	     const void *payload, size_t len);
+int ip_send(struct net_device *dev, ip4_addr_t dest, uint8_t proto,
+	    const void *payload, size_t len);
+uint16_t ip_checksum(const void *data, size_t len);
+ip4_addr_t ip_next_hop(ip4_addr_t dest);
+int ip_route_add(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gateway);
+int ip_route_del(ip4_addr_t dest, ip4_addr_t mask);
 
 #define NC_CHECK(cond)          \
 	do                      \
@@ -17,21 +25,27 @@ int net_send(struct net_device *dev, uint16_t ethertype, const uint8_t *dest,
 		if (!(cond))    \
 			fails++; \
 	} while (0)
+#define ADDR(a, b, c, d) htonl((uint32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 
-static uint16_t seen_type;
+static uint8_t seen_proto;
 static size_t seen_len;
-static uint8_t seen_first;
+static ip4_addr_t seen_src;
+static uint8_t seen_ttl;
 static int delivered;
-static uint8_t sent[64];
+static uint8_t sent[128];
 static size_t sent_len;
+static int nsent;
 
-int net_deliver(struct net_device *dev, uint16_t ethertype, const void *payload,
-		size_t len)
+int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
+		     size_t len, ip4_addr_t src, ip4_addr_t dst, uint8_t ttl)
 {
 	(void)dev;
-	seen_type = ethertype;
+	(void)payload;
+	(void)dst;
+	seen_proto = proto;
 	seen_len = len;
-	seen_first = *(const uint8_t *)payload;
+	seen_src = src;
+	seen_ttl = ttl;
 	delivered++;
 	return 0;
 }
@@ -41,52 +55,145 @@ int netif_start_xmit(struct net_device *dev, const void *frame, size_t len)
 	(void)dev;
 	sent_len = len < sizeof(sent) ? len : sizeof(sent);
 	__builtin_memcpy(sent, frame, sent_len);
+	nsent++;
 	return 0;
+}
+
+static const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
+static const uint8_t peer_mac[6] = { 0x52, 0x55, 10, 0, 2, 2 };
+
+/* An Ethernet + IPv4 frame from 10.0.2.2 to @dst with 8 payload bytes. */
+static size_t ip_frame(uint8_t *f, ip4_addr_t dst)
+{
+	ip4_addr_t src = ADDR(10, 0, 2, 2);
+	uint16_t sum;
+
+	__builtin_memset(f, 0, 42);
+	__builtin_memcpy(f, mac, 6);
+	__builtin_memcpy(f + 6, peer_mac, 6);
+	f[12] = 0x08;
+	f[14] = 0x45;
+	f[17] = 28;
+	f[22] = 7;	/* ttl */
+	f[23] = 17;	/* UDP */
+	__builtin_memcpy(f + 26, &src, 4);
+	__builtin_memcpy(f + 30, &dst, 4);
+	sum = ip_checksum(f + 14, 20);
+	__builtin_memcpy(f + 24, &sum, 2);
+	return 42;
+}
+
+/* An ARP packet of @op from @spa (peer_mac) for @tpa. */
+static size_t arp_frame(uint8_t *f, int op, ip4_addr_t spa, ip4_addr_t tpa)
+{
+	static const uint8_t head[8] = { 0, 1, 8, 0, 6, 4, 0, 0 };
+
+	__builtin_memset(f, 0xff, 6);
+	__builtin_memcpy(f + 6, peer_mac, 6);
+	f[12] = 0x08;
+	f[13] = 0x06;
+	__builtin_memcpy(f + 14, head, 8);
+	f[21] = (uint8_t)op;
+	__builtin_memcpy(f + 22, peer_mac, 6);
+	__builtin_memcpy(f + 28, &spa, 4);
+	__builtin_memset(f + 32, 0, 6);
+	__builtin_memcpy(f + 38, &tpa, 4);
+	return 42;
 }
 
 int rust_netcore_test(void)
 {
 	static struct net_device dev;
-	static const uint8_t mac[6] = { 2, 0, 0, 0, 0, 1 };
+	static uint8_t big[3000];
 	static const uint8_t bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 	static const uint8_t want[17] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 					  2, 0, 0, 0, 0, 1, 0x08, 0x06,
 					  'a', 'b', 'c' };
-	uint8_t frame[60] = { 0 };
+	struct ip_config cfg = { ADDR(10, 0, 2, 15), ADDR(255, 255, 255, 0),
+				 ADDR(10, 0, 2, 2) };
+	ip4_addr_t gw = ADDR(10, 0, 2, 2);
+	ip4_addr_t far = ADDR(8, 8, 8, 8);
+	uint8_t f[64];
+	size_t n;
 	int fails = 0;
 
 	__builtin_memcpy(dev.dev_addr, mac, 6);
 	dev.mtu = 1500;
-	/* An IPv4 frame for us reaches its protocol, without the header,
-	 * once the backlog is drained. */
-	__builtin_memcpy(frame, mac, 6);
-	frame[12] = 0x08;
-	frame[14] = 0x45;
-	netif_rx(&dev, frame, sizeof(frame));
+	ip_set_config(&cfg);
+
+	/* A packet for us reaches its protocol once the backlog drains. */
+	n = ip_frame(f, cfg.addr);
+	netif_rx(&dev, f, n);
 	NC_CHECK(delivered == 0);
 	net_rx_drain();
 	NC_CHECK(delivered == 1);
-	NC_CHECK(seen_type == 0x0800);
-	NC_CHECK(seen_len == sizeof(frame) - 14);
-	NC_CHECK(seen_first == 0x45);
-	/* Multicast that is not ARP, and a runt, are dropped. */
-	frame[0] = 0x01;
-	netif_rx(&dev, frame, sizeof(frame));
-	netif_rx(&dev, frame, 10);
+	NC_CHECK(seen_proto == 17 && seen_len == 8 && seen_ttl == 7);
+	NC_CHECK(seen_src == gw);
+	/* A bad checksum, another host, multicast IP and a runt: dropped. */
+	f[24] ^= 1;
+	netif_rx(&dev, f, n);
+	n = ip_frame(f, ADDR(10, 0, 2, 99));
+	netif_rx(&dev, f, n);
+	n = ip_frame(f, cfg.addr);
+	f[0] = 0x01;
+	netif_rx(&dev, f, n);
+	netif_rx(&dev, f, 10);
 	net_rx_drain();
 	NC_CHECK(delivered == 1);
-	NC_CHECK(dev.stats.rx_dropped == 2);
 	NC_CHECK(dev.stats.multicast == 1);
-	/* Multicast ARP still goes up. */
-	frame[13] = 0x06;
-	netif_rx(&dev, frame, sizeof(frame));
+	/* The subnet broadcast is heard. */
+	n = ip_frame(f, ADDR(10, 0, 2, 255));
+	netif_rx(&dev, f, n);
 	net_rx_drain();
-	NC_CHECK(delivered == 2 && seen_type == 0x0806);
-	/* Out: destination, our address, the EtherType, the payload. */
+	NC_CHECK(delivered == 2);
+
+	/* An ARP request for us is answered, to the asker. */
+	nsent = 0;
+	n = arp_frame(f, 1, gw, cfg.addr);
+	netif_rx(&dev, f, n);
+	net_rx_drain();
+	NC_CHECK(nsent == 1);
+	NC_CHECK(__builtin_memcmp(sent, peer_mac, 6) == 0);
+	NC_CHECK(sent[12] == 0x08 && sent[13] == 0x06 && sent[21] == 2);
+	NC_CHECK(__builtin_memcmp(sent + 28, &cfg.addr, 4) == 0);
+
+	/* Off the subnet a packet goes by the gateway, learnt above. */
+	nsent = 0;
+	NC_CHECK(ip_send(&dev, far, 17, "12345678", 8) == 0);
+	NC_CHECK(nsent == 1);
+	NC_CHECK(__builtin_memcmp(sent, peer_mac, 6) == 0);
+	NC_CHECK(sent[12] == 0x08 && sent[13] == 0x00);
+	NC_CHECK(__builtin_memcmp(sent + 30, &far, 4) == 0);
+	NC_CHECK(ip_checksum(sent + 14, 20) == 0);
+
+	/* An unknown neighbour: the packet waits for the ARP reply. */
+	nsent = 0;
+	NC_CHECK(ip_send(&dev, ADDR(10, 0, 2, 3), 17, "12345678", 8) == 0);
+	NC_CHECK(nsent == 1 && sent[13] == 0x06 && sent[21] == 1);
+	NC_CHECK(__builtin_memcmp(sent, bcast, 6) == 0);
+	n = arp_frame(f, 2, ADDR(10, 0, 2, 3), cfg.addr);
+	netif_rx(&dev, f, n);
+	net_rx_drain();
+	NC_CHECK(nsent == 2 && sent[13] == 0x00);
+
+	/* A large datagram leaves in fragments of the MTU. */
+	nsent = 0;
+	NC_CHECK(ip_send(&dev, far, 17, big, sizeof(big)) == 0);
+	NC_CHECK(nsent == 3);
+
+	/* The longest prefix wins. */
+	NC_CHECK(ip_route_add(ADDR(198, 18, 5, 0), ADDR(255, 255, 255, 0), 0) == 0);
+	NC_CHECK(ip_route_add(ADDR(198, 18, 0, 0), ADDR(255, 254, 0, 0),
+			      ADDR(10, 0, 2, 1)) == 0);
+	NC_CHECK(ip_next_hop(ADDR(198, 18, 5, 7)) == ADDR(198, 18, 5, 7));
+	NC_CHECK(ip_next_hop(ADDR(198, 18, 6, 7)) == ADDR(10, 0, 2, 1));
+	NC_CHECK(ip_route_del(ADDR(198, 18, 5, 0), ADDR(255, 255, 255, 0)) == 0);
+	NC_CHECK(ip_route_del(ADDR(198, 18, 5, 0), ADDR(255, 255, 255, 0)) < 0);
+
+	/* The Ethernet layer as it is. */
 	NC_CHECK(net_send(&dev, 0x0806, bcast, "abc", 3) == 0);
 	NC_CHECK(sent_len == sizeof(want));
 	NC_CHECK(__builtin_memcmp(sent, want, sizeof(want)) == 0);
-	/* Larger than the MTU: refused. */
-	NC_CHECK(net_send(&dev, 0x0800, bcast, frame, 1501) < 0);
+	NC_CHECK(net_send(&dev, 0x0800, bcast, big, 1501) < 0);
 	return fails;
 }

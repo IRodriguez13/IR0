@@ -21,7 +21,6 @@
 
 #include "udp.h"
 #include "ip.h"
-#include "arp.h"
 #include "net_internal.h"
 #include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
@@ -251,14 +250,7 @@ int udp_send(struct net_device *dev, ip4_addr_t dest_ip, uint16_t src_port,
     memcpy(udp_packet + udp_header_len, data, len);
     
     /* Calculate checksum (requires source IP) */
-    struct ip_config cfg;
-    ip_get_config(&cfg);
-    ip4_addr_t src_ip = cfg.addr;
-    ip4_addr_t interface_ip;
-    if (arp_get_interface_ip(dev, &interface_ip) == 0)
-    {
-        src_ip = interface_ip;
-    }
+    ip4_addr_t src_ip = inet_select_addr(dev);
     
     udp->checksum = udp_checksum(udp_packet, total_len, src_ip, dest_ip);
     
@@ -330,7 +322,6 @@ int udp_init(void)
     /* Register UDP protocol handler */
     memset(&udp_proto, 0, sizeof(udp_proto));
     udp_proto.name = "UDP";
-    udp_proto.ethertype = 0;  /* UDP doesn't have an EtherType */
     udp_proto.ipproto = IPPROTO_UDP;
     udp_proto.handler = udp_receive_handler;
     udp_proto.priv = NULL;

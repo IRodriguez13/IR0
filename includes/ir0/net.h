@@ -82,14 +82,15 @@ void net_stack_poll(void);
 /*
  * The inet core (net/core.rs). net_rx_drain() processes the frames drivers
  * queued, in task context; net_rx_thread() is the kernel thread that does
- * it after interrupts. net_deliver() hands an L3 packet to the protocol of
- * its EtherType: 0, or -ENOPROTOOPT when none takes it.
+ * it after interrupts. IPv4 and ARP are Rust (net/ipv4.rs, net/arp.rs);
+ * ip_deliver_proto() hands a packet for this host to the protocol of
+ * @proto still in C: 0, or -ENOPROTOOPT when none takes it.
  */
 void net_rx_drain(void);
 void net_rx_thread(void);
 void net_rx_start(void);
-int net_deliver(struct net_device *dev, uint16_t ethertype, const void *payload,
-		size_t len);
+int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
+		     size_t len, ip4_addr_t src, ip4_addr_t dst, uint8_t ttl);
 
 /*
  * x86 PIC bridge: the first NIC IRQ line to unmask, and the hook the ISR
@@ -121,6 +122,5 @@ int ip_route_walk(int (*cb)(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gw,
 		  void *ctx);
 int ip_routes_seed_from_globals(void);
 
-/* ARP IP synchronization helpers for a changed address. */
-void arp_set_my_ip(ip4_addr_t ip);
-int arp_set_interface_ip(struct net_device *dev, ip4_addr_t ip);
+/* The source address of what leaves by @dev (Linux inet_select_addr()). */
+ip4_addr_t inet_select_addr(struct net_device *dev);

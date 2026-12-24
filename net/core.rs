@@ -8,13 +8,14 @@
 //! flow in order.
 
 use crate::errno::{Result, EINVAL, EMSGSIZE};
-use crate::net::{deliver, NetDev, PacketBuf, ETH_ALEN};
+use crate::net::{NetDev, PacketBuf, ETH_ALEN};
 use crate::sync::{Completion, SpinLock};
 
 /// Linux netdev_max_backlog.
 const BACKLOG_MAX: usize = 1000;
 const ETH_HLEN: usize = 14;
-const ETHERTYPE_ARP: u16 = 0x0806;
+pub const ETHERTYPE_ARP: u16 = 0x0806;
+pub const ETHERTYPE_IP: u16 = 0x0800;
 const BROADCAST: [u8; ETH_ALEN] = [0xff; ETH_ALEN];
 /// The thread also wakes this often (ns), in case a signal was missed.
 const RX_THREAD_PERIOD_NS: u64 = 1_000_000_000;
@@ -46,13 +47,14 @@ impl Backlog {
     }
 }
 
-static BACKLOG: SpinLock<Backlog> = SpinLock::new(Backlog {
+/// A leaf: a driver may queue under its tx_lock (loopback does).
+static BACKLOG: SpinLock<Backlog> = SpinLock::new_leaf(Backlog {
     ring: [const { None }; BACKLOG_MAX],
     head: 0,
     len: 0,
 });
 /// True while a drainer runs.
-static DRAINING: SpinLock<bool> = SpinLock::new(false);
+static DRAINING: SpinLock<bool> = SpinLock::new_leaf(false);
 static RX_WAKE: Completion = Completion::new();
 
 /// A driver received `frame`: queue a copy, for any context.
@@ -101,11 +103,12 @@ pub fn thread() -> ! {
     loop {
         let _ = RX_WAKE.wait_timeout(RX_THREAD_PERIOD_NS);
         drain();
+        crate::arp::tick();
     }
 }
 
 /// Linux eth_type_trans() and __netif_receive_skb(): the destination
-/// filter, then the protocol of the EtherType.
+/// filter, then ARP or IPv4; other EtherTypes (IPv6) are dropped.
 fn receive(dev: NetDev, frame: &[u8]) {
     let dest: [u8; ETH_ALEN] = frame[..ETH_ALEN].try_into().unwrap_or([0; ETH_ALEN]);
     let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
@@ -119,8 +122,11 @@ fn receive(dev: NetDev, frame: &[u8]) {
             return;
         }
     }
-    if deliver(dev, ethertype, &frame[ETH_HLEN..]).is_err() {
-        dev.count_rx_dropped();
+    let payload = &frame[ETH_HLEN..];
+    match ethertype {
+        ETHERTYPE_ARP => crate::arp::rcv(dev, payload),
+        ETHERTYPE_IP => crate::ipv4::rcv(dev, payload),
+        _ => dev.count_rx_dropped(),
     }
 }
 

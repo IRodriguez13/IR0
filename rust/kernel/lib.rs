@@ -98,6 +98,16 @@ mod rtnetlink;
 #[path = "../../net/core.rs"]
 mod net_core;
 
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/arp.rs"]
+mod arp;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/ipv4.rs"]
+mod ipv4;
+
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/bus.rs"]
 mod virtio_bus;

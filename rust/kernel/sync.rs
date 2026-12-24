@@ -126,6 +126,23 @@ impl<T> SpinLock<T> {
         }
     }
 
+    /// A lock taken under a subsystem lock (2c), as `<ir0/spinlock.h>`
+    /// IR0_LOCK_SUBSYS_INNER: e.g. what a protocol calls with its own lock.
+    pub const fn new_inner(data: T) -> Self {
+        Self {
+            raw: UnsafeCell::new(raw_spinlock(bindings::ir0_lock_level_IR0_LOCK_SUBSYS_INNER)),
+            data: UnsafeCell::new(data),
+        }
+    }
+
+    /// A leaf taken under a 2c lock (2d): nothing is locked while held.
+    pub const fn new_leaf(data: T) -> Self {
+        Self {
+            raw: UnsafeCell::new(raw_spinlock(bindings::ir0_lock_level_IR0_LOCK_SUBSYS_LEAF)),
+            data: UnsafeCell::new(data),
+        }
+    }
+
     pub fn lock(&self) -> SpinGuard<'_, T> {
         // SAFETY: raw is an initialized lock that does not move while borrowed.
         let flags = unsafe { bindings::ir0_rust_spin_lock_irqsave(self.raw.get()) };

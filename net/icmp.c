@@ -269,7 +269,6 @@ int icmp_init(void)
     /* Register ICMP protocol handler */
     memset(&icmp_proto, 0, sizeof(icmp_proto));
     icmp_proto.name = "ICMP";
-    icmp_proto.ethertype = 0;  /* ICMP doesn't have an EtherType */
     icmp_proto.ipproto = IPPROTO_ICMP;
     icmp_proto.handler = icmp_receive_handler;
     icmp_proto.priv = NULL;

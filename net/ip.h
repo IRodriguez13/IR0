@@ -50,7 +50,6 @@ struct ip_rx_context
 };
 
 /* IP Protocol API */
-int ip_init(void);
 int ip_send(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,
             const void *payload, size_t len);
 int ip_send_ttl(struct net_device *dev, ip4_addr_t dest_ip, uint8_t protocol,

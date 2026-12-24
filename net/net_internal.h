@@ -30,7 +30,6 @@ typedef void (*net_protocol_handler_t)(struct net_device *dev, const void *data,
 struct net_protocol
 {
     const char *name;              /* Protocol name (e.g., "ARP", "IP", "ICMP") */
-    uint16_t ethertype;            /* Ethernet type for Layer 2 protocols (ARP, IP) */
     uint8_t ipproto;               /* IP protocol number for Layer 3+ protocols (ICMP, TCP, UDP) */
     net_protocol_handler_t handler; /* Handler function */
     void *priv;                    /* Private data passed to handler */

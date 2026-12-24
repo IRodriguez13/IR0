@@ -30,9 +30,10 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | Capa | Archivo | Rol |
 |------|---------|-----|
 | Clase de dispositivo | `net/dev.c` | Lista de dispositivos, registro, estado de enlace, cambios de MTU/MAC, hooks de poll e IRQ |
-| Núcleo | `net/net.c` | Lista de protocolos, `net_send`, `netif_rx`, `init_net_stack` |
-| Resolución L2 | `net/arp.c` | Caché ARP (64 entradas, timeout 5 min) |
-| L3 | `net/ip.c` | TX/RX IPv4, tabla de rutas (16 rutas), fragmentación TX |
+| Núcleo (Rust) | `net/core.rs` | `netif_rx` encola una copia en el backlog (1000 frames); la procesa el hilo `net_rx` o `net_stack_poll()`; demux Ethernet y `net_send` |
+| Resolución L2 (Rust) | `net/arp.rs` | Tabla de vecinos (64 entradas, 5 min); los paquetes esperan la respuesta, `net_rx` reintenta los pedidos (1 s, 3 intentos) |
+| L3 (Rust) | `net/ipv4.rs` | TX/RX IPv4, dirección, rutas (16), fragmentación TX; los fragmentos recibidos se descartan |
+| Unión con C | `net/net.c` | Lista de protocolos IP (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
 | ICMP | `net/icmp.c` | Echo reply y errores; el resto va a los sockets raw |
 | UDP | `net/udp.c` | Handlers de puerto para DHCP y sockets |
 | TCP wire | `net/tcp.c` | Handshake SYN/ACK, payload, teardown FIN/ACK, listeners inbound |
@@ -100,7 +101,7 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 ```text
   sendto() en un socket SOCK_RAW IPPROTO_ICMP
        → net/sock_raw.c (CAP_NET_RAW)
-       → ip_send → arp_resolve → net_send (Ethernet hdr)
+       → ip_send → arp::output (espera ARP si hace falta) → net_send (Ethernet hdr)
        → dev->netdev_ops->ndo_start_xmit
 ```
 
@@ -127,7 +128,7 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 
 ```text
   IRQ de NIC (irq_dispatch) o ndo_poll_controller (net_stack_poll)
-       → netif_rx → demux EtherType
+       → netif_rx (copia al backlog) → hilo net_rx → demux EtherType
        → handler ARP O ip_receive → handlers ICMP/UDP/TCP wire
 ```
 
@@ -148,7 +149,7 @@ ASCII:
 - Los drivers llenan un `net_device` y sus `net_device_ops`, informan la
   portadora y cuentan en `dev->stats`; el núcleo es dueño de la lista de
   dispositivos, de `IFF_UP`/`IFF_RUNNING` y de las respuestas a las ops ausentes.
-- Los protocolos registran handlers; `netif_rx` demultiplexa.
+- `netif_rx` sólo encola; el núcleo demultiplexa a ARP e IPv4, y los protocolos IP que siguen en C registran handlers que llama `ip_deliver_proto`.
 - `net/socket_sys.c` copia memoria de usuario y duerme; una op de `struct proto_ops` nunca
   espera su evento, responde `-EAGAIN`. `sock_tcp.c` posee el estado listen/accept/connect;
   `tcp_wire_*` los segmentos.

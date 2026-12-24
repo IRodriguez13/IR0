@@ -12,7 +12,6 @@
  */
 
 #include "dhcp.h"
-#include "arp.h"
 #include "ip.h"
 #include "udp.h"
 #include "net_internal.h"
@@ -516,16 +515,6 @@ static void dhcp_apply_config(struct dhcp_offer_data *offer)
         cfg.gateway = offer->router;
     }
     ip_set_config(&cfg);
-
-    arp_set_my_ip(cfg.addr);
-
-    {
-        struct net_device *dev;
-
-        for_each_netdev(dev)
-            arp_set_interface_ip(dev, cfg.addr);
-    }
-
     (void)ip_routes_seed_from_globals();
     rtnl_unlock();
 

@@ -120,12 +120,7 @@ static ip4_addr_t sock_sockaddr_in_addr(const struct ir0_sockaddr *sa)
  */
 static ip4_addr_t sock_dev_ip(struct net_device *dev)
 {
-	struct ip_config cfg;
-
-	if (dev->flags & IFF_LOOPBACK)
-		return htonl(0x7f000001u);
-	ip_get_config(&cfg);
-	return cfg.addr;
+	return inet_select_addr(dev);
 }
 
 static ip4_addr_t sock_dev_netmask(struct net_device *dev)
@@ -155,13 +150,8 @@ static ip4_addr_t sock_dev_bcast(struct net_device *dev)
 
 static void sock_apply_iface_ip(struct net_device *dev)
 {
-	struct ip_config cfg;
-
 	if (!dev)
 		return;
-	ip_get_config(&cfg);
-	arp_set_my_ip(cfg.addr);
-	(void)arp_set_interface_ip(dev, cfg.addr);
 	(void)ip_routes_seed_from_globals();
 }
 

@@ -20,16 +20,15 @@
  *   Layer 4+ (Transport/Application): ICMP, UDP
  *
  * The abstraction provides:
- * - Protocol registration: Protocols (ARP, IP, ICMP) register handlers
- * - Frame encapsulation and demultiplexing live in net/core.rs (Rust)
- * - net_deliver(): the C protocols of each EtherType, until they move too
+ * - Ethernet, ARP and IPv4 live in Rust (net/core.rs, net/arp.rs, net/ipv4.rs)
+ * - Protocol registration: the IP protocols still in C (ICMP, UDP, TCP)
+ *   register handlers that ip_deliver_proto() calls
  *
  * The key design is polymorphism: drivers implement struct net_device_ops,
  * and protocols register handlers that get called when frames arrive. This
  * allows adding new drivers or protocols without modifying existing code.
  */
 
-#include "arp.h"
 #include "ip.h"
 #include "icmp.h"
 #include "udp.h"
@@ -60,12 +59,8 @@ static struct net_protocol *protocols = NULL;
  * net_register_protocol - Register a protocol handler for incoming frames
  *
  * Protocol implementations (ARP, IP, etc.) call this during initialization to
- * register their receive handler. When frames arrive with a matching EtherType
- * or IP protocol number, the handler will be called.
- *
- * Protocols can register for either:
- *   - Layer 2 (EtherType): ARP, IP register via ethertype field
- *   - Layer 3+ (IP protocol): ICMP and UDP register via ipproto field
+ * register their receive handler. When a packet for this host arrives with
+ * a matching IP protocol number, the handler is called.
  *
  * The protocol structure must persist for the lifetime of the protocol. This
  * function is idempotent: registering the same protocol twice is a no-op.
@@ -95,59 +90,34 @@ int net_register_protocol(struct net_protocol *proto)
     proto->next = protocols;
     protocols = proto;
 
-    if (proto->ethertype != 0 && proto->ipproto != 0)
-        klog_info_fmt("NET",
-                      "Registered protocol: %s (EtherType: 0x%x) (IP Proto: 0x%x)",
-                      proto->name, (unsigned)proto->ethertype,
-                      (unsigned)proto->ipproto);
-    else if (proto->ethertype != 0)
-        klog_info_fmt("NET", "Registered protocol: %s (EtherType: 0x%x)",
-                      proto->name, (unsigned)proto->ethertype);
-    else if (proto->ipproto != 0)
-        klog_info_fmt("NET", "Registered protocol: %s (IP Proto: 0x%x)",
-                      proto->name, (unsigned)proto->ipproto);
-    else
-        klog_info_fmt("NET", "Registered protocol: %s", proto->name);
+    klog_info_fmt("NET", "Registered protocol: %s (IP Proto: %u)", proto->name,
+                  (unsigned)proto->ipproto);
 
     return 0;
 }
 
-/**
- * net_find_protocol_by_ethertype - Find protocol handler by EtherType (Layer 2)
- *
- * This function searches the registered protocols list for a handler matching
- * the given EtherType. Used by net_deliver() to route incoming Ethernet frames
- * to the correct protocol handler. EtherTypes identify Layer 2 protocols like
- * ARP (0x0806) and IP (0x0800).
- *
- * Time complexity: O(n) where n is number of registered protocols. This is
- * acceptable since protocol registration is small (typically < 10 protocols).
- * For higher performance, we could use a hash table keyed by EtherType.
- *
- * @ethertype: Ethernet type in host byte order (e.g., ETHERTYPE_ARP, ETHERTYPE_IP)
- * @return: Protocol structure if found, NULL otherwise
- */
-static struct net_protocol *net_find_protocol_by_ethertype(uint16_t ethertype)
+int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
+		     size_t len, ip4_addr_t src, ip4_addr_t dst, uint8_t ttl)
 {
-    struct net_protocol *curr = protocols;
-    while (curr)
-    {
-        if (curr->ethertype == ethertype)
-            return curr;
-        curr = curr->next;
-    }
-    return NULL;
+	struct net_protocol *p = net_find_protocol_by_ipproto(proto);
+	struct ip_rx_context ctx = { .src_addr = src, .dest_addr = dst, .ttl = ttl };
+
+	if (!p || !p->handler)
+		return -ENOPROTOOPT;
+	p->handler(dev, payload, len, &ctx);
+	return 0;
 }
 
-int net_deliver(struct net_device *dev, uint16_t ethertype, const void *payload,
-		size_t len)
+struct net_device *ip_output_dev(void)
 {
-	struct net_protocol *proto = net_find_protocol_by_ethertype(ethertype);
+	struct net_device *dev;
 
-	if (!proto)
-		return -ENOPROTOOPT;
-	proto->handler(dev, payload, len, proto->priv);
-	return 0;
+	for (dev = first_net_device(); dev; dev = next_net_device(dev))
+	{
+		if (!(dev->flags & IFF_LOOPBACK))
+			return dev;
+	}
+	return NULL;
 }
 
 /**
@@ -176,6 +146,23 @@ struct net_protocol *net_find_protocol_by_ipproto(uint8_t ipproto)
     }
     return NULL;
 }
+
+/*
+ * The address an interface has until DHCP or an ioctl sets another: QEMU's
+ * user networking defaults (or the TAP lab's).
+ */
+static void net_default_config(struct ip_config *cfg)
+{
+#ifdef IR0_TAP_NETWORKING
+	cfg->addr = ip_make_addr(192, 168, 100, 2);
+	cfg->gateway = ip_make_addr(192, 168, 100, 1);
+#else
+	cfg->addr = ip_make_addr(10, 0, 2, 15);
+	cfg->gateway = ip_make_addr(10, 0, 2, 2);
+#endif
+	cfg->netmask = ip_make_addr(255, 255, 255, 0);
+}
+
 
 /**
  * init_net_stack - Initialize the complete network stack
@@ -219,23 +206,15 @@ int init_net_stack(void)
     for_each_netdev(dev)
         (void)dev_open(dev);
     
-    /* Initialize network protocols in dependency order. ARP must come before
-     * IP because IP uses ARP to resolve MAC addresses. IP must come before
-     * ICMP because ICMP packets are encapsulated in IP. This ordering ensures
-     * that when a protocol initializes, its dependencies are already available.
-     */
-    if (arp_init() != 0)
+    /* ARP and IPv4 (Rust) need no init: only the first address. */
     {
-        klog_error("NET", "Failed to initialize ARP protocol");
-        return -1;
+        struct ip_config cfg;
+
+        net_default_config(&cfg);
+        ip_set_config(&cfg);
+        (void)ip_routes_seed_from_globals();
     }
-    
-    if (ip_init() != 0)
-    {
-        klog_error("NET", "Failed to initialize IP protocol");
-        return -1;
-    }
-    
+
     if (icmp_init() != 0)
     {
         klog_error("NET", "Failed to initialize ICMP protocol");

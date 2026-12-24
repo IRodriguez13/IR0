@@ -29,9 +29,10 @@ and no claim of arbitrary Internet reachability. Wire teardown is honest FIN/ACK
 | Layer | File | Role |
 |-------|------|------|
 | Device class | `net/dev.c` | Device list, registration, link state, MTU/MAC changes, poll and IRQ hooks |
-| Core | `net/net.c` | Protocol list, `net_send`, `netif_rx`, `init_net_stack` |
-| L2 resolve | `net/arp.c` | ARP cache (64 entries, 5 min timeout) |
-| L3 | `net/ip.c` | IPv4 TX/RX, routing table (16 routes), TX fragmentation |
+| Core (Rust) | `net/core.rs` | `netif_rx` queues a copy on the backlog (1000 frames); the `net_rx` thread or `net_stack_poll()` processes it; Ethernet demux and `net_send` |
+| L2 resolve (Rust) | `net/arp.rs` | Neighbour table (64 entries, 5 min); packets wait for the reply, requests retried by `net_rx` (1 s, 3 probes) |
+| L3 (Rust) | `net/ipv4.rs` | IPv4 TX/RX, address, routes (16), TX fragmentation; RX fragments dropped |
+| C glue | `net/net.c` | IP protocol list (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
 | ICMP | `net/icmp.c` | Echo reply, errors; the rest goes to the raw sockets |
 | UDP | `net/udp.c` | Port handlers for DHCP and sockets |
 | TCP wire | `net/tcp.c` | SYN/ACK handshake, payload, FIN/ACK teardown, inbound listeners |
@@ -101,7 +102,7 @@ uses it.
 ```text
   sendto() on a SOCK_RAW IPPROTO_ICMP socket
        → net/sock_raw.c (CAP_NET_RAW)
-       → ip_send → arp_resolve → net_send (Ethernet hdr)
+       → ip_send → arp::output (waits for ARP if needed) → net_send (Ethernet hdr)
        → dev->netdev_ops->ndo_start_xmit
 ```
 
@@ -128,11 +129,11 @@ uses it.
 
 ```text
   NIC IRQ (irq_dispatch) or ndo_poll_controller (net_stack_poll)
-       → netif_rx → demux EtherType
+       → netif_rx (copy to the backlog) → net_rx thread → demux EtherType
        → ARP handler OR ip_receive → ICMP/UDP/TCP wire handlers
 ```
 
-**Idle:** the idle task (`sched/idle.c`) calls `net_stack_poll()`, which runs every device's `ndo_poll_controller`. ARP and DHCP waits poll the NIC and sleep `clock_sleep()` between polls.
+**Idle:** the idle task (`sched/idle.c`) calls `net_stack_poll()`, which runs every device's `ndo_poll_controller`. DHCP waits poll the NIC and sleep `clock_sleep()` between polls; ARP does not wait.
 
 ASCII:
 
@@ -149,7 +150,7 @@ ASCII:
 - Drivers fill a `net_device` and its `net_device_ops`, report the carrier and
   count into `dev->stats`; the core owns the device list, `IFF_UP`/`IFF_RUNNING`
   and the answers for missing ops.
-- Protocols register handlers; `netif_rx` demultiplexes.
+- `netif_rx` only queues; the core demultiplexes to ARP and IPv4, and the IP protocols still in C register handlers that `ip_deliver_proto` calls.
 - `net/socket_sys.c` copies user memory and sleeps; an op of `struct proto_ops` never
   waits for its event, it answers `-EAGAIN`. `sock_tcp.c` owns the listen/accept/connect
   state; `tcp_wire_*` owns segments.

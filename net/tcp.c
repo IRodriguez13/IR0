@@ -631,7 +631,6 @@ int tcp_init(void)
 	memset(tcp_wire_inbound_conns, 0, sizeof(tcp_wire_inbound_conns));
 	tcp_out_clear();
 	tcp_proto.name = "TCP";
-	tcp_proto.ethertype = 0;
 	tcp_proto.ipproto = IPPROTO_TCP;
 	tcp_proto.handler = tcp_receive_handler;
 	tcp_proto.priv = NULL;

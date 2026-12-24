@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the inet stack needs of C: the network devices of
 //! `<ir0/netdevice.h>` (the NIC drivers stay in C), a heap packet buffer,
-//! and the protocols still written in C. net/core.rs sees only safe types.
+//! and the protocols still written in C. net/core.rs, net/arp.rs and
+//! net/ipv4.rs see only safe types. IPv4 addresses are `u32` as C keeps
+//! ip4_addr_t: network byte order in memory.
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
@@ -10,6 +12,8 @@ use crate::bindings;
 use crate::errno::{from_c, Result, EINVAL, ENOMEM};
 
 pub const ETH_ALEN: usize = 6;
+/// <ir0/netdevice.h> IFF_LOOPBACK, the Linux value.
+const IFF_LOOPBACK: u32 = 0x8;
 
 /// A registered network device. Devices are registered once and never
 /// freed while the stack runs, so a handle may be kept and sent anywhere.
@@ -30,6 +34,11 @@ impl NetDev {
     pub fn mac(&self) -> [u8; ETH_ALEN] {
         // SAFETY: a registered device; the address changes only under rtnl.
         unsafe { (*self.raw()).dev_addr }
+    }
+
+    pub fn is_loopback(&self) -> bool {
+        // SAFETY: as in mac().
+        unsafe { (*self.raw()).flags & IFF_LOOPBACK != 0 }
     }
 
     pub fn mtu(&self) -> usize {
@@ -102,13 +111,21 @@ impl Drop for PacketBuf {
     }
 }
 
-/// Hand an L3 packet to the protocol of `ethertype` that is still in C.
-/// Err(ENOPROTOOPT): nobody takes that EtherType.
-pub fn deliver(dev: NetDev, ethertype: u16, payload: &[u8]) -> Result {
+/// Hand an IPv4 payload to the protocol of `proto` that is still in C
+/// (ICMP, UDP, TCP). Err(ENOPROTOOPT): no such protocol.
+pub fn deliver_ip(dev: NetDev, proto: u8, payload: &[u8], src: u32, dst: u32, ttl: u8) -> Result {
     // SAFETY: a registered device; payload is valid for the call and the
     // C handler copies what it keeps.
     from_c(unsafe {
-        bindings::net_deliver(dev.raw(), ethertype, payload.as_ptr().cast(), payload.len())
+        bindings::ip_deliver_proto(
+            dev.raw(),
+            proto,
+            payload.as_ptr().cast(),
+            payload.len(),
+            src,
+            dst,
+            ttl,
+        )
     })
 }
 
@@ -162,4 +179,129 @@ pub extern "C" fn net_rx_drain() {
 #[no_mangle]
 pub extern "C" fn net_rx_thread() {
     crate::net_core::thread();
+}
+
+/// The device of a C caller, or None.
+fn dev_arg(dev: *mut bindings::net_device) -> Option<NetDev> {
+    NonNull::new(dev).map(NetDev)
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn ip_send_ttl(
+    dev: *mut bindings::net_device,
+    dest: u32,
+    proto: u8,
+    payload: *const c_void,
+    len: usize,
+    ttl: u8,
+) -> i32 {
+    let Some(dev) = dev_arg(dev) else {
+        return EINVAL.to_c();
+    };
+    if payload.is_null() {
+        return EINVAL.to_c();
+    }
+    // SAFETY: the caller owns len bytes at payload for the call.
+    let payload = unsafe { core::slice::from_raw_parts(payload.cast::<u8>(), len) };
+    crate::errno::to_c(crate::ipv4::send(dev, dest, proto, payload, ttl))
+}
+
+#[no_mangle]
+pub extern "C" fn ip_send(
+    dev: *mut bindings::net_device,
+    dest: u32,
+    proto: u8,
+    payload: *const c_void,
+    len: usize,
+) -> i32 {
+    ip_send_ttl(dev, dest, proto, payload, len, 0)
+}
+
+/// The Internet checksum of len bytes, ready to store (network order).
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn ip_checksum(data: *const c_void, len: usize) -> u16 {
+    if data.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller owns len bytes at data for the call.
+    let data = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), len) };
+    crate::ipv4::checksum(data).to_be()
+}
+
+#[no_mangle]
+pub extern "C" fn ip_next_hop(dest: u32) -> u32 {
+    crate::ipv4::next_hop(dest)
+}
+
+#[no_mangle]
+pub extern "C" fn ip_route_add(dest: u32, mask: u32, gateway: u32) -> i32 {
+    crate::errno::to_c(crate::ipv4::route_add(dest, mask, gateway))
+}
+
+#[no_mangle]
+pub extern "C" fn ip_route_del(dest: u32, mask: u32) -> i32 {
+    crate::errno::to_c(crate::ipv4::route_del(dest, mask))
+}
+
+#[no_mangle]
+pub extern "C" fn ip_routes_seed_from_globals() -> i32 {
+    crate::errno::to_c(crate::ipv4::routes_seed())
+}
+
+/// Each route, newest first, until `cb` returns non-zero (then -1).
+#[no_mangle]
+pub extern "C" fn ip_route_walk(
+    cb: Option<extern "C" fn(u32, u32, u32, *mut c_void) -> i32>,
+    ctx: *mut c_void,
+) -> i32 {
+    let Some(cb) = cb else {
+        return EINVAL.to_c();
+    };
+    let mut ret = 0;
+    crate::ipv4::routes_each(|r| {
+        if ret == 0 && cb(r.dest, r.mask, r.gateway, ctx) != 0 {
+            ret = -1;
+        }
+    });
+    ret
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn ip_get_config(cfg: *mut bindings::ip_config) {
+    let Some(cfg) = NonNull::new(cfg) else {
+        return;
+    };
+    let c = crate::ipv4::config();
+    // SAFETY: the caller owns the struct.
+    unsafe {
+        cfg.as_ptr().write(bindings::ip_config {
+            addr: c.addr,
+            netmask: c.netmask,
+            gateway: c.gateway,
+        })
+    };
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn ip_set_config(cfg: *const bindings::ip_config) {
+    if cfg.is_null() {
+        return;
+    }
+    // SAFETY: the caller owns the struct.
+    let c = unsafe { cfg.read() };
+    crate::ipv4::set_config(crate::ipv4::Config {
+        addr: c.addr,
+        netmask: c.netmask,
+        gateway: c.gateway,
+    });
+}
+
+/// The source address of what leaves by `dev` (Linux inet_select_addr()).
+#[no_mangle]
+pub extern "C" fn inet_select_addr(dev: *mut bindings::net_device) -> u32 {
+    dev_arg(dev).map_or(0, crate::ipv4::local_addr)
 }

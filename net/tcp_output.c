@@ -9,7 +9,6 @@
  */
 
 #include "ip.h"
-#include "arp.h"
 #include <ir0/kmem.h>
 #include <string.h>
 #include "tcp_internal.h"
@@ -63,14 +62,11 @@ uint16_t tcp_checksum(const void *tcp_pkt, size_t len, ip4_addr_t src_ip,
 static ip4_addr_t tcp_src_ip(struct net_device *dev)
 {
 	struct ip_config cfg;
-	ip4_addr_t src_ip;
-	ip4_addr_t iface_ip;
 
+	if (dev)
+		return inet_select_addr(dev);
 	ip_get_config(&cfg);
-	src_ip = cfg.addr;
-	if (dev && arp_get_interface_ip(dev, &iface_ip) == 0)
-		src_ip = iface_ip;
-	return src_ip;
+	return cfg.addr;
 }
 
 int tcp_send_raw(struct net_device *dev, ip4_addr_t dest_ip,
