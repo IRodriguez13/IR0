@@ -15,6 +15,13 @@ int net_send(struct net_device *dev, uint16_t ethertype, const uint8_t *dest,
 int ip_send(struct net_device *dev, ip4_addr_t dest, uint8_t proto,
 	    const void *payload, size_t len);
 uint16_t ip_checksum(const void *data, size_t len);
+uint16_t udp_checksum(const void *data, size_t len, ip4_addr_t src, ip4_addr_t dst);
+int udp_send(struct net_device *dev, ip4_addr_t dest, uint16_t sport, uint16_t dport,
+	     const void *data, size_t len);
+void udp_register_handler(uint16_t port,
+			  void (*h)(struct net_device *, ip4_addr_t, uint16_t, const void *,
+				    size_t, void *),
+			  void *priv);
 ip4_addr_t ip_next_hop(ip4_addr_t dest);
 int ip_route_add(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gateway);
 int ip_route_del(ip4_addr_t dest, ip4_addr_t mask);
@@ -65,6 +72,36 @@ void raw_sock_deliver(uint32_t src_ip, uint32_t dest_ip, uint8_t ttl,
 	raw_seen++;
 }
 
+static int sock_seen;
+static int handler_seen;
+static uint16_t handler_sport;
+static size_t handler_len;
+
+int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
+		     const void *data, size_t len)
+{
+	(void)src_ip;
+	(void)src_port;
+	(void)data;
+	(void)len;
+	if (dest_port != 5353)
+		return 0;
+	sock_seen++;
+	return 1;
+}
+
+static void dhcp_like(struct net_device *dev, ip4_addr_t src, uint16_t sport,
+		      const void *data, size_t len, void *priv)
+{
+	(void)dev;
+	(void)src;
+	(void)data;
+	(void)priv;
+	handler_seen++;
+	handler_sport = sport;
+	handler_len = len;
+}
+
 int netif_start_xmit(struct net_device *dev, const void *frame, size_t len)
 {
 	(void)dev;
@@ -90,7 +127,7 @@ static size_t ip_frame(uint8_t *f, ip4_addr_t dst)
 	f[14] = 0x45;
 	f[17] = 28;
 	f[22] = 7;	/* ttl */
-	f[23] = 17;	/* UDP */
+	f[23] = 6;	/* TCP: still C */
 	__builtin_memcpy(f + 26, &src, 4);
 	__builtin_memcpy(f + 30, &dst, 4);
 	sum = ip_checksum(f + 14, 20);
@@ -112,6 +149,29 @@ static void icmp_echo(uint8_t *f)
 	f[38] = 0x12;
 	sum = ip_checksum(f + 34, 8);
 	__builtin_memcpy(f + 36, &sum, 2);
+}
+
+/* A UDP datagram from 10.0.2.2:67 to @dport with "abcd". */
+static size_t udp_frame(uint8_t *f, ip4_addr_t dst, uint16_t dport)
+{
+	ip4_addr_t src = ADDR(10, 0, 2, 2);
+	uint16_t sum;
+
+	ip_frame(f, dst);
+	f[17] = 32;
+	f[23] = 17;
+	f[24] = f[25] = 0;
+	sum = ip_checksum(f + 14, 20);
+	__builtin_memcpy(f + 24, &sum, 2);
+	__builtin_memset(f + 34, 0, 12);
+	f[35] = 67;
+	f[36] = dport >> 8;
+	f[37] = dport & 0xff;
+	f[39] = 12;
+	__builtin_memcpy(f + 42, "abcd", 4);
+	sum = udp_checksum(f + 34, 12, src, dst);
+	__builtin_memcpy(f + 40, &sum, 2);
+	return 46;
 }
 
 /* An ARP packet of @op from @spa (peer_mac) for @tpa. */
@@ -158,7 +218,7 @@ int rust_netcore_test(void)
 	NC_CHECK(delivered == 0);
 	net_rx_drain();
 	NC_CHECK(delivered == 1);
-	NC_CHECK(seen_proto == 17 && seen_len == 8 && seen_ttl == 7);
+	NC_CHECK(seen_proto == 6 && seen_len == 8 && seen_ttl == 7);
 	NC_CHECK(seen_src == gw);
 	/* A bad checksum, another host, multicast IP and a runt: dropped. */
 	f[24] ^= 1;
@@ -234,6 +294,37 @@ int rust_netcore_test(void)
 	NC_CHECK(sent[34] == 3 && sent[35] == 2);
 	NC_CHECK(sent[42 + 9] == 99);
 	NC_CHECK(ip_checksum(sent + 34, 8 + 28) == 0);
+
+	/* UDP: a socket, a kernel handler, nobody (port unreachable). */
+	udp_register_handler(68, dhcp_like, NULL);
+	nsent = 0;
+	n = udp_frame(f, cfg.addr, 5353);
+	netif_rx(&dev, f, n);
+	n = udp_frame(f, cfg.addr, 68);
+	netif_rx(&dev, f, n);
+	net_rx_drain();
+	NC_CHECK(sock_seen == 1 && handler_seen == 1 && nsent == 0);
+	NC_CHECK(handler_sport == 67 && handler_len == 4);
+	n = udp_frame(f, cfg.addr, 68);
+	f[44] ^= 1;	/* the payload, against the checksum */
+	netif_rx(&dev, f, n);
+	n = udp_frame(f, cfg.addr, 68);
+	f[40] = f[41] = 0;	/* no checksum: taken */
+	netif_rx(&dev, f, n);
+	net_rx_drain();
+	NC_CHECK(handler_seen == 2);
+	n = udp_frame(f, cfg.addr, 9);
+	netif_rx(&dev, f, n);
+	net_rx_drain();
+	NC_CHECK(nsent == 1 && sent[34] == 3 && sent[35] == 3);
+	NC_CHECK(sent[42 + 9] == 17 && sent[42 + 20 + 3] == 9);
+	/* udp_send: header, and a checksum that checks. */
+	nsent = 0;
+	NC_CHECK(udp_send(&dev, gw, 1000, 53, "query", 5) == 0);
+	NC_CHECK(nsent == 1 && sent[23] == 17);
+	NC_CHECK(sent[34] == 1000 >> 8 && sent[35] == (1000 & 0xff) && sent[37] == 53);
+	NC_CHECK(sent[39] == 13);
+	NC_CHECK(udp_checksum(sent + 34, 13, cfg.addr, gw) == 0);
 
 	/* A large datagram leaves in fragments of the MTU. */
 	nsent = 0;

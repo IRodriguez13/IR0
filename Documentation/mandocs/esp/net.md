@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | drivers, interrupts, syscalls |
 | Página man | IR0-net (sección 7) |
-| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp}.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{core,arp,ipv4,icmp,udp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Visión general
 
@@ -35,7 +35,7 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | L3 (Rust) | `net/ipv4.rs` | TX/RX IPv4, dirección, rutas (16), fragmentación TX; los fragmentos recibidos se descartan |
 | Unión con C | `net/net.c` | Lista de protocolos IP (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
 | ICMP (Rust) | `net/icmp.rs` | Echo reply, protocolo inalcanzable; todo mensaje va también a los sockets raw |
-| UDP | `net/udp.c` | Handlers de puerto para DHCP y sockets |
+| UDP (Rust) | `net/udp.rs` | Checksums, entrega a los sockets o a un handler de puerto del kernel (DHCP); si no, puerto inalcanzable |
 | TCP wire | `net/tcp.c` | Handshake SYN/ACK, payload, teardown FIN/ACK, listeners inbound |
 | Llamadas de socket | `net/socket_sys.c` | Las syscalls y el archivo de un socket: memoria de usuario, espera, opciones, SIGPIPE |
 | Familias | `net/sock_inet.c`, `net/sock_unix.c` | Qué crea `socket(2)` para un tipo y protocolo |

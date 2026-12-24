@@ -5,8 +5,8 @@
 //! Addresses are `u32` as C keeps ip4_addr_t: network byte order in
 //! memory, so masks and comparisons work on them as they are. The
 //! interface that is not loopback has the configured address; loopback
-//! has 127.0.0.1/8. ICMP is net/icmp.rs; UDP and TCP are still in C: a
-//! packet for them goes through crate::net::deliver_ip().
+//! has 127.0.0.1/8. ICMP and UDP are net/icmp.rs and net/udp.rs; TCP is
+//! still in C: a packet for it goes through crate::net::deliver_ip().
 
 use crate::errno::{Result, EINVAL, EMSGSIZE, ENOMEM, ESRCH};
 use crate::icmp;
@@ -224,6 +224,8 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     let payload = &pkt[hdr_len..total];
     if pkt[9] == icmp::IPPROTO_ICMP {
         icmp::rcv(dev, src, dst, pkt[8], payload);
+    } else if pkt[9] == crate::udp::IPPROTO_UDP {
+        crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
     } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() {
         dev.count_rx_dropped();
         if !is_broadcast(dst) {

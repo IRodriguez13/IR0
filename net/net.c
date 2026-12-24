@@ -205,19 +205,13 @@ int init_net_stack(void)
     for_each_netdev(dev)
         (void)dev_open(dev);
     
-    /* ARP, IPv4 and ICMP (Rust) need no init: only the first address. */
+    /* ARP, IPv4, ICMP and UDP (Rust) need no init: only the first address. */
     {
         struct ip_config cfg;
 
         net_default_config(&cfg);
         ip_set_config(&cfg);
         (void)ip_routes_seed_from_globals();
-    }
-
-    if (udp_init() != 0)
-    {
-        klog_error("NET", "Failed to initialize UDP protocol");
-        return -1;
     }
 
     if (tcp_init() != 0)

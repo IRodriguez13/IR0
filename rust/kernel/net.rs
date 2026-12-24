@@ -135,6 +135,84 @@ pub fn raw_deliver(src: u32, dst: u32, ttl: u8, msg: &[u8]) {
     unsafe { bindings::raw_sock_deliver(src, dst, ttl, msg.as_ptr().cast(), msg.len()) }
 }
 
+/// A UDP datagram to the sockets still in C (net/sock_udp.c); false when
+/// no socket has its port.
+pub fn sock_udp_deliver(src: u32, sport: u16, dport: u16, data: &[u8]) -> bool {
+    // SAFETY: data is valid for the call; C copies what it queues.
+    unsafe { bindings::udp_sock_deliver(src, sport, dport, data.as_ptr().cast(), data.len()) != 0 }
+}
+
+/// The C type of a kernel UDP port handler (DHCP).
+pub type UdpHandlerFn =
+    unsafe extern "C" fn(*mut bindings::net_device, u32, u16, *const c_void, usize, *mut c_void);
+
+/// A kernel UDP port handler and its argument, as C registered them.
+#[derive(Clone, Copy)]
+pub struct UdpHandler {
+    f: UdpHandlerFn,
+    arg: *mut c_void,
+}
+
+// SAFETY: C registers handlers that may run in the net_rx thread; arg is
+// theirs and only passed back.
+unsafe impl Send for UdpHandler {}
+
+impl UdpHandler {
+    pub fn call(&self, dev: NetDev, src: u32, sport: u16, data: &[u8]) {
+        // SAFETY: a handler C registered for this; data lives for the call.
+        unsafe { (self.f)(dev.raw(), src, sport, data.as_ptr().cast(), data.len(), self.arg) }
+    }
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn udp_register_handler(port: u16, f: Option<UdpHandlerFn>, arg: *mut c_void) {
+    if let Some(f) = f {
+        let _ = crate::udp::register(port, UdpHandler { f, arg });
+    }
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn udp_send(
+    dev: *mut bindings::net_device,
+    dst: u32,
+    sport: u16,
+    dport: u16,
+    data: *const c_void,
+    len: usize,
+) -> i32 {
+    let Some(dev) = NonNull::new(dev).map(NetDev) else {
+        return EINVAL.to_c();
+    };
+    if data.is_null() && len != 0 {
+        return EINVAL.to_c();
+    }
+    // SAFETY: the caller owns len bytes at data for the call.
+    let data = unsafe { slice_or_empty(data, len) };
+    crate::errno::to_c(crate::udp::send(dev, dst, sport, dport, data))
+}
+
+/// C callers zero the checksum field first; the result goes in as is.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn udp_checksum(data: *const c_void, len: usize, src: u32, dst: u32) -> u16 {
+    // SAFETY: the caller owns len bytes at data for the call.
+    let data = unsafe { slice_or_empty(data, len) };
+    crate::udp::checksum(data, src, dst).to_be()
+}
+
+/// # Safety
+/// `p` is null with `len` 0, or valid for `len` bytes for the call.
+unsafe fn slice_or_empty<'a>(p: *const c_void, len: usize) -> &'a [u8] {
+    if p.is_null() {
+        &[]
+    } else {
+        // SAFETY: as the caller promises.
+        unsafe { core::slice::from_raw_parts(p.cast::<u8>(), len) }
+    }
+}
+
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn netif_rx(dev: *mut bindings::net_device, frame: *const c_void, len: usize) {

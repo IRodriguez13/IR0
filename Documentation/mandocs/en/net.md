@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | drivers, interrupts, syscalls |
 | Man page | IR0-net (section 7) |
-| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{arp,ip,icmp,udp,dhcp}.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{core,arp,ipv4,icmp,udp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Overview
 
@@ -34,7 +34,7 @@ and no claim of arbitrary Internet reachability. Wire teardown is honest FIN/ACK
 | L3 (Rust) | `net/ipv4.rs` | IPv4 TX/RX, address, routes (16), TX fragmentation; RX fragments dropped |
 | C glue | `net/net.c` | IP protocol list (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
 | ICMP (Rust) | `net/icmp.rs` | Echo reply, protocol unreachable; every message also goes to the raw sockets |
-| UDP | `net/udp.c` | Port handlers for DHCP and sockets |
+| UDP (Rust) | `net/udp.rs` | Checksums, delivery to the sockets or a kernel port handler (DHCP); port unreachable otherwise |
 | TCP wire | `net/tcp.c` | SYN/ACK handshake, payload, FIN/ACK teardown, inbound listeners |
 | Socket calls | `net/socket_sys.c` | The syscalls and the file of a socket: user memory, waiting, options, SIGPIPE |
 | Families | `net/sock_inet.c`, `net/sock_unix.c` | What `socket(2)` makes for a type and protocol |

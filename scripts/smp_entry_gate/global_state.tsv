@@ -573,9 +573,6 @@ net/tcp.c	tcp_wire_out	39
 net/tcp_listen.c	tcp_wire_listeners	18
 net/tcp_listen.c	tcp_wire_inbound_conns	19
 net/tcp_output.c	tcp_next_ephemeral	20
-net/udp.c	udp_proto	32
-net/udp.c	udp_handlers	43
-net/udp.c	udp_lock	45
 sched/core.c	runqueues	29
 sched/idle.c	idle_polls	30
 sched/idle.c	idle_poll_count	31

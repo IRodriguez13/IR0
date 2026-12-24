@@ -94,6 +94,9 @@ int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
 /* An ICMP message, as received, to the raw ICMP sockets (net/sock_raw.c). */
 void raw_sock_deliver(uint32_t src_ip, uint32_t dest_ip, uint8_t ttl,
 		      const void *icmp, size_t len);
+/* A UDP payload to the socket of @dest_port (net/sock_udp.c); 0: none. */
+int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
+		     const void *data, size_t len);
 
 /*
  * x86 PIC bridge: the first NIC IRQ line to unmask, and the hook the ISR

@@ -134,21 +134,21 @@ int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
 	struct udp_sock *u;
 	uint64_t flags;
 
-	if (len > UDP_PKT_MAX)
-		return 0;
 	/* Allocated before the lock; freed after it when nobody takes it. */
-	pkt = kmalloc(sizeof(*pkt) + len);
-	if (!pkt)
-		return 0;
-	pkt->next = NULL;
-	pkt->src_ip = src_ip;
-	pkt->src_port = src_port;
-	pkt->len = len;
-	memcpy(pkt->data, data, len);
+	pkt = len <= UDP_PKT_MAX ? kmalloc(sizeof(*pkt) + len) : NULL;
+	if (pkt)
+	{
+		pkt->next = NULL;
+		pkt->src_ip = src_ip;
+		pkt->src_port = src_port;
+		pkt->len = len;
+		memcpy(pkt->data, data, len);
+	}
 
 	flags = ir0_spin_lock_irqsave(&udp_sock_lock);
 	u = udp_sock_find(src_ip, src_port, dest_port);
-	if (!u || u->rx_count >= UDP_RX_MAX)
+	/* A socket has the port even when this datagram cannot be queued. */
+	if (!u || !pkt || u->rx_count >= UDP_RX_MAX)
 		drop = pkt;
 	else
 	{
@@ -162,7 +162,7 @@ int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
 	ir0_spin_unlock_irqrestore(&udp_sock_lock, flags);
 	if (drop)
 		kfree(drop);
-	else
+	else if (pkt)
 		poll_wake_check();
 	return u != NULL;
 }

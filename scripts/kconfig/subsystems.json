@@ -274,7 +274,8 @@
           "net/core.rs",
           "net/arp.rs",
           "net/ipv4.rs",
-          "net/icmp.rs"
+          "net/icmp.rs",
+          "net/udp.rs"
         ],
         "arm32": []
       },
