@@ -49,10 +49,13 @@ static sb16_state_t sb16_state = {0};
 
 /*
  * Ping-pong DMA buffers (static, below 16 MiB). Samples must outlive DMA;
- * never kfree after PLAY. The 64 KiB alignment prevents 8237 boundary wraps.
+ * never kfree after PLAY. The 8237 cannot cross a 64 KiB boundary: the pair
+ * is aligned to its own size, a divisor of 64 KiB, so no buffer crosses one
+ * (a 64 KiB alignment would pad the whole .bss to it).
  */
 #define SB16_PCM_BUF_MAX          8192u
 #define SB16_DMA_BOUNDARY         65536u
+#define SB16_PCM_PAIR             (2u * SB16_PCM_BUF_MAX)
 #define SB16_DSP_MIN_RATE_HZ      4000u
 #define SB16_DSP_MAX_RATE_HZ      45454u
 #define SB16_DSP_TIME_BASE_HZ     1000000u
@@ -61,7 +64,9 @@ static sb16_state_t sb16_state = {0};
 #define SB16_SELFTEST_RATE_HZ     11025u
 #define SB16_SELFTEST_SPIN_LIMIT  200000u
 static uint8_t sb16_pcm_buf[2][SB16_PCM_BUF_MAX]
-    __attribute__((aligned(SB16_DMA_BOUNDARY)));
+    __attribute__((aligned(SB16_PCM_PAIR)));
+_Static_assert(SB16_DMA_BOUNDARY % SB16_PCM_PAIR == 0,
+	       "a DMA buffer must not cross a 64 KiB boundary");
 /* Guards the DSP, its DMA channel and the playback state below. */
 static ir0_spinlock_t sb16_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static volatile int sb16_active_buf = -1;
