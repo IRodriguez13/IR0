@@ -454,6 +454,7 @@ KERNEL_OBJS = \
     kernel/boot/rootfs_base.o \
     kernel/locking/spinlock.o \
     kernel/locking/mutex.o \
+    kernel/locking/rwsem.o \
     kernel/locking/completion.o \
     kernel/process/registry.o \
 	kernel/process/registry_lock.o \

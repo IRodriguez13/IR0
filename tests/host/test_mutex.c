@@ -13,6 +13,7 @@
 #include <string.h>
 #include <ir0/errno.h>
 #include <ir0/mutex.h>
+#include <ir0/rwsem.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
@@ -50,10 +51,23 @@ int signal_pending(process_t *p)
 	return g_signal_after && g_sleeps >= g_signal_after;
 }
 
+static struct rw_semaphore g_rwsem;
+/* When set, schedule() runs the rwsem scenario's step instead. */
+static void (*g_rwsem_step)(void);
+
 /* The waiter sleeps: after g_spurious stray wakes, the holder unlocks. */
 void schedule(void)
 {
 	process_t *self = process_get_current();
+
+	if (g_rwsem_step)
+	{
+		g_sleeps++;
+		if (self->state != PROCESS_BLOCKED)
+			g_slept_not_blocked = 1;
+		g_rwsem_step();
+		return;
+	}
 
 	g_sleeps++;
 	if (self->state != PROCESS_BLOCKED)
@@ -123,6 +137,78 @@ void test_mutex_contract(void)
 	ASSERT_EQ(mutex_lock_interruptible(&g_lock), 0);
 	mutex_unlock(&g_lock);
 
+	process_set_current(saved);
+	TEST_END();
+}
+
+static process_t g_reader2;
+static int g_reader_refused;
+
+/* A writer waits on two readers: a new reader is refused, then both leave. */
+static void rwsem_step_readers_leave(void)
+{
+	process_t *self = process_get_current();
+
+	process_set_current(&g_reader2);
+	g_reader_refused = !down_read_trylock(&g_rwsem);
+	up_read(&g_rwsem);
+	process_set_current(&g_holder);
+	up_read(&g_rwsem);
+	process_set_current(self);
+}
+
+/* A reader waits on the writer, which leaves. */
+static void rwsem_step_writer_leaves(void)
+{
+	process_t *self = process_get_current();
+
+	process_set_current(&g_waiter);
+	up_write(&g_rwsem);
+	process_set_current(self);
+}
+
+void test_rwsem_contract(void)
+{
+	process_t *saved = process_get_current();
+
+	TEST_BEGIN("rwsem_contract");
+	memset(&g_holder, 0, sizeof(g_holder));
+	memset(&g_waiter, 0, sizeof(g_waiter));
+	memset(&g_reader2, 0, sizeof(g_reader2));
+	init_rwsem(&g_rwsem);
+	g_sleeps = 0;
+	g_slept_not_blocked = 0;
+
+	/* Readers share it and keep a writer out without sleeping. */
+	process_set_current(&g_holder);
+	down_read(&g_rwsem);
+	process_set_current(&g_reader2);
+	ASSERT_EQ(down_read_trylock(&g_rwsem), 1);
+	ASSERT_EQ(down_write_trylock(&g_rwsem), 0);
+	ASSERT_EQ(g_sleeps, 0U);
+
+	/* The writer sleeps until both readers leave; meanwhile a new reader waits. */
+	process_set_current(&g_waiter);
+	g_rwsem_step = rwsem_step_readers_leave;
+	down_write(&g_rwsem);
+	ASSERT_EQ(g_sleeps, 1U);
+	ASSERT_EQ(g_reader_refused, 1);
+	ASSERT_EQ(rwsem_is_write_held(&g_rwsem), 1);
+	ASSERT(g_waiter.state == PROCESS_RUNNING);
+
+	/* A reader sleeps until the writer leaves. */
+	process_set_current(&g_holder);
+	ASSERT_EQ(down_read_trylock(&g_rwsem), 0);
+	ASSERT_EQ(rwsem_is_write_held(&g_rwsem), 0);
+	g_rwsem_step = rwsem_step_writer_leaves;
+	down_read(&g_rwsem);
+	ASSERT_EQ(g_sleeps, 2U);
+	ASSERT_EQ(rwsem_is_locked(&g_rwsem), 1);
+	up_read(&g_rwsem);
+	ASSERT_EQ(rwsem_is_locked(&g_rwsem), 0);
+	ASSERT_EQ(g_slept_not_blocked, 0);
+
+	g_rwsem_step = NULL;
 	process_set_current(saved);
 	TEST_END();
 }

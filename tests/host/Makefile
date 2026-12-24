@@ -97,7 +97,7 @@ KERNEL_HOST_OBJS += host_syscall_table.o
 KERNEL_HOST_OBJS += host_file_table.o
 KERNEL_HOST_OBJS += host_cpu_topology.o
 KERNEL_HOST_OBJS += host_percpu.o
-KERNEL_HOST_OBJS += host_mutex.o host_wait.o \
+KERNEL_HOST_OBJS += host_mutex.o host_rwsem.o host_wait.o \
 	host_registry.o host_registry_lock.o
 KERNEL_HOST_OBJS += host_tlb_sync.o
 KERNEL_HOST_OBJS += host_vbe.o host_fbmem.o host_x86_ioremap.o
@@ -195,6 +195,9 @@ host_rbtree.o: $(KERNEL_ROOT)/lib/rbtree.c $(KERNEL_ROOT)/includes/ir0/rbtree.h
 	$(KERNEL_CC)
 
 host_mutex.o: $(KERNEL_ROOT)/kernel/locking/mutex.c
+	$(KERNEL_CC)
+
+host_rwsem.o: $(KERNEL_ROOT)/kernel/locking/rwsem.c
 	$(KERNEL_CC)
 
 host_registry.o: $(KERNEL_ROOT)/kernel/process/registry.c
