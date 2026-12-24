@@ -262,7 +262,6 @@ int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 
 	if (!p || p->mode != USER_MODE)
 		panic("fault signal without a user task");
-	ir0_log_user_fault(fault, (unsigned int)p->task.pid, p->comm);
 
 	/*
 	 * With a frame the faulting context is redirected into the handler
@@ -283,6 +282,12 @@ int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 						   si_code))
 			return 1;
 		/*
+		 * Only a fault nobody handles is logged (Linux
+		 * show_unhandled_signals): runtimes such as the JVM take
+		 * SIGSEGV on purpose, for null checks and safepoints.
+		 */
+		ir0_log_user_fault(fault, (unsigned int)p->task.pid, p->comm);
+		/*
 		 * The task dies by the default action: its saved user state
 		 * becomes the faulting one (Linux pt_regs), which a core dump
 		 * reports.
@@ -295,6 +300,7 @@ int signal_deliver_fault(int sig, const struct ir0_fault *fault,
 		signal_raise(p, sig);
 		return 1;
 	}
+	ir0_log_user_fault(fault, (unsigned int)p->task.pid, p->comm);
 	return 0;
 }
 

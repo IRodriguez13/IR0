@@ -85,6 +85,12 @@ def main() -> int:
         help="Substring the serial log must contain (repeatable)",
     )
     parser.add_argument(
+        "--reject-log",
+        action="append",
+        default=[],
+        help="Substring the serial log must not contain (repeatable)",
+    )
+    parser.add_argument(
         "--qemu-arg",
         action="append",
         default=[],
@@ -273,6 +279,12 @@ def main() -> int:
         if missing:
             for want in sorted(missing):
                 print(f"ir0-selftest: log lacks {want!r} log={log}", file=sys.stderr)
+            return 1
+    for line in safety.iter_log_lines(log) if args.reject_log else ():
+        found = [bad for bad in args.reject_log if bad in line]
+        if found:
+            print(f"ir0-selftest: log has {found[0]!r}: {line.strip()} log={log}",
+                  file=sys.stderr)
             return 1
     if args.expected_panic:
         # The panic stops userspace before KTAP can report; the done tags

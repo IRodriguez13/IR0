@@ -37,7 +37,7 @@ static void pf_user_segv(process_t *p, uint64_t *stack,
 	fault.addr = (uintptr_t)fault_addr;
 	fault.si_code = mapped ? SEGV_ACCERR : SEGV_MAPERR;
 
-	/* Logs USER_FAULT_FRAME before a handler runs or the task dies. */
+	/* A handler runs, or USER_FAULT_FRAME is logged and the task dies. */
 	if (signal_deliver_fault(SIGSEGV, &fault, stack))
 		return;
 

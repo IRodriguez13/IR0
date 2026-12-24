@@ -3,8 +3,9 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: fault.c
- * Description: User page-fault selftest: anonymous demand paging and
- *              SIGSEGV on an unmapped access, through the common MM handler.
+ * Description: User page-fault selftest: anonymous demand paging, SIGSEGV
+ *              on an unmapped access (logged when it kills, quiet when the
+ *              task handles it), through the common MM handler.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -13,6 +14,7 @@
 #include "ir0/ksft.h"
 
 #include <errno.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -20,6 +22,10 @@
 
 #define FAULT_PAGE_SIZE 4096UL
 #define FAULT_UNMAPPED_ADDR 0x8UL
+/* Where the handled fault lands; the runner checks the log never names it. */
+#define FAULT_HANDLED_ADDR 0x7770UL
+
+static sigjmp_buf fault_env;
 
 /* Two untouched anonymous pages must fault in and keep what was written. */
 static int lazy_anon_rw(void)
@@ -106,11 +112,41 @@ static int segv_child_killed(void)
 	return 1;
 }
 
+static void fault_recover(int sig)
+{
+	(void)sig;
+	siglongjmp(fault_env, 1);
+}
+
+/*
+ * A task that handles its own SIGSEGV goes on, and the kernel does not
+ * log the fault (Linux show_unhandled_signals): the JVM does this for
+ * every implicit null check.
+ */
+static int segv_handled_quiet(void)
+{
+	struct sigaction sa = { 0 };
+
+	sa.sa_handler = fault_recover;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGSEGV, &sa, 0) != 0)
+		return 0;
+	if (sigsetjmp(fault_env, 1) == 0)
+	{
+		(void)*(volatile unsigned long *)FAULT_HANDLED_ADDR;
+		return 0;
+	}
+	sa.sa_handler = SIG_DFL;
+	(void)sigaction(SIGSEGV, &sa, 0);
+	return 1;
+}
+
 int main(void)
 {
-	ksft_set_plan(3);
+	ksft_set_plan(4);
 	ksft_test_result(lazy_anon_rw(), "lazy_anon_rw");
 	ksft_test_result(fork_child_exit_status(), "fork_child_exit_status");
 	ksft_test_result(segv_child_killed(), "segv_child_killed");
+	ksft_test_result(segv_handled_quiet(), "segv_handled_quiet");
 	return ksft_exit();
 }

@@ -150,8 +150,9 @@ ir0-selftest-fault-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FAULT)
 	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_FAULT) \
-		--done "ok 3 segv_child_killed" \
+		--done "ok 4 segv_handled_quiet" \
 		--expect-log "USER_FAULT_FRAME kind=PAGE_FAULT hw=e " \
+		--reject-log "addr=7770 " \
 		--log $(HOST_TMP)/ir0-selftest-x86-fault.log
 	@echo "✓ ir0-selftest-fault-x86"
 
@@ -159,8 +160,9 @@ ir0-selftest-fault-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FAULT)
 	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_FAULT) \
-		--done "ok 3 segv_child_killed" \
+		--done "ok 4 segv_handled_quiet" \
 		--expect-log "USER_FAULT_FRAME kind=PAGE_FAULT hw=24 " \
+		--reject-log "addr=7770 " \
 		--log $(HOST_TMP)/ir0-selftest-arm64-fault.log
 	@echo "✓ ir0-selftest-fault-arm64"
 
