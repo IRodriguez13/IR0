@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ir0/atomic.h>
+#include <ir0/rbtree.h>
 #include <ir0/types.h>
 
 #include <asm/task_context.h>
@@ -50,7 +51,8 @@ typedef task_sched_state_t task_state_t;
  */
 struct sched_entity
 {
-	struct sched_entity *next;
+	struct sched_entity *next;	/* the rr and prio lists */
+	struct rb_node run_node;	/* the cfs tree, by vruntime */
 	uint64_t vruntime;
 	uint64_t last_charge;
 };

@@ -63,6 +63,9 @@ void rb_insert_augmented(struct rb_node *node, struct rb_root *root,
 /* Take @node out of @root. */
 void rb_erase_augmented(struct rb_node *node, struct rb_root *root,
 			const struct rb_augment_callbacks *aug);
+/* The same for a tree that keeps no value per subtree. */
+void rb_insert(struct rb_node *node, struct rb_root *root);
+void rb_erase(struct rb_node *node, struct rb_root *root);
 /* The owner changed @node's own value: recompute it and its ancestors. */
 void rb_propagate(struct rb_node *node, const struct rb_augment_callbacks *aug);
 

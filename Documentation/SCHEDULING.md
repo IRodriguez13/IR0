@@ -30,7 +30,7 @@ Kconfig. There is no run-time dispatch.
 |--------------------|-----------------------------------|----------------|
 | `rr` | `round_robin` | `sched/rr.o` |
 | `prio` | `priority` | `sched/prio.o` only |
-| `cfs` (default) | `cfs` | `sched/cfs.o` (nice-weighted vruntime, one runqueue) |
+| `cfs` (default) | `cfs` | `sched/cfs.o` (nice-weighted vruntime in a red-black tree per runqueue) |
 
 Choose the policy one of two ways; both link the matching object:
 

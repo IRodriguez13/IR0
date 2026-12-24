@@ -67,10 +67,15 @@ struct prio_rq
 };
 
 /* sched/cfs.c: one list; the pick scans it for the lowest vruntime. */
+/*
+ * sched/cfs.c: the queued entities by vruntime, the lowest leftmost (Linux
+ * cfs_rq->tasks_timeline); equal ones in the order they were queued.
+ * @running is the one the last pick dispatched, the only one charged.
+ */
 struct cfs_rq
 {
-	struct sched_entity *head;
-	struct sched_entity *tail;
+	struct rb_root tasks;
+	struct sched_entity *running;
 };
 
 /*

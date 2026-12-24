@@ -299,3 +299,20 @@ struct rb_node *rb_prev(const struct rb_node *node)
 		node = parent;
 	return (struct rb_node *)parent;
 }
+
+static void rb_no_compute(struct rb_node *node)
+{
+	(void)node;
+}
+
+static const struct rb_augment_callbacks rb_plain = { .compute = rb_no_compute };
+
+void rb_insert(struct rb_node *node, struct rb_root *root)
+{
+	rb_insert_augmented(node, root, &rb_plain);
+}
+
+void rb_erase(struct rb_node *node, struct rb_root *root)
+{
+	rb_erase_augmented(node, root, &rb_plain);
+}

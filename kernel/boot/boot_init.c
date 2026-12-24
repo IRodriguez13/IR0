@@ -266,10 +266,10 @@ void boot_wallclock_init(void)
 
 void boot_sched_init(void)
 {
-	if (sched_selftest() == 0)
-		klog_smoke("SCHED_POLICY_OK");
-	else
-		klog_smoke("SCHED_POLICY_FAIL");
+	/* A policy that orders its queue wrong must not run anything. */
+	if (sched_selftest() != 0)
+		panic("sched: the policy selftest failed");
+	klog_smoke("SCHED_POLICY_OK");
 	klog_info_fmt("SCHED", "SCHED_POLICY=%s", sched_policy_name());
 }
 
