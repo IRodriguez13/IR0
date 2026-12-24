@@ -247,23 +247,21 @@ static void clear_fb(uint8_t color)
 	fb_clear_console_region(color, pitch, fb);
 	fb_damage_range(fbcon_info, 0, (uint64_t)h * pitch);
 }
-/* Set when the console's screen went away; the next fb0 takes over. */
-static int fbcon_lost_screen;
-
 static void fbcon_fb_unregistered(struct fb_info *info)
 {
 	if (info && info == fbcon_info)
-	{
 		fbcon_info = NULL;
-		fbcon_lost_screen = 1;
-	}
 }
 
+/*
+ * A graphic fb0 while the console draws on none (it lost its screen, or
+ * it was text all along) takes the console over (Linux fbcon_fb_registered()).
+ */
 static void fbcon_fb_registered(struct fb_info *info)
 {
-	if (!info || info->node != 0 || !fbcon_lost_screen)
+	if (!info || info->node != 0 || fbcon_info ||
+	    info->fix.type != FB_TYPE_PACKED_PIXELS)
 		return;
-	fbcon_lost_screen = 0;
 	console_rebind();
 }
 

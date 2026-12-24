@@ -43,6 +43,8 @@ static int textfb_probe(void)
 	textfb.screen_base = (uint8_t *)(uintptr_t)text->cells;
 	textfb.screen_phys = (uint64_t)(uintptr_t)text->cells;
 	textfb.screen_size = 4096;
+	/* The firmware's text mode: a GPU's screen replaces it. */
+	textfb.flags = FBINFO_MISC_FIRMWARE;
 	return register_framebuffer(&textfb);
 }
 
