@@ -854,6 +854,12 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     ktm_user_canary_install(root, stack_top, (uint32_t)process->task.pid);
 
     task_set_sp(&process->task, argc_slot);
+    /*
+     * The task's ip/sp also hold its kernel context while it is switched
+     * out, and the rest of execve may sleep: execve enters the image from
+     * here (exec_enter()), which no switch touches.
+     */
+    syscall_frame_set_sp(&process->syscall_frame, argc_slot);
     task_set_frame_pointer(&process->task, argc_slot);
 
     /* SysV entry: arg0=argc, arg1=argv, arg2=envp (x86 rdi/rsi/rdx, ARM x0/x1/x2). */
@@ -1137,6 +1143,7 @@ static int exec_program_setup(process_t *proc, struct exec_program *prog,
 	if (ret != 0)
 		return ret;
 	task_set_ip(&proc->task, prog->entry);
+	syscall_frame_set_ip(&proc->syscall_frame, prog->entry);
 	return elf_setup_stack(proc, prog->argv ? prog->argv : argv, envp, prog,
 			       filename);
 }

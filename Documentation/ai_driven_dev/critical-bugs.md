@@ -97,3 +97,24 @@ search. Keep entries short; the commit holds the details.
 - **Prevention:** `RUST_C_HEADERS` depends on every header under
   `includes/` and `arch/$(ARCH)/include/`. When a struct Rust allocates
   changes, check `bindings.rs` before chasing the symptom.
+
+### execve entered the new image at a kernel address (2026-12-24)
+
+- **Symptom:** under SMP=4, right after execve the first instruction fault
+  was at RIP 0x144754 (a supervisor page), SIGSEGV; proc_exec_*,
+  ptrace_exec_sigtrap, smp_exec_from_every_thread, rarely on dev, in 5 of 8
+  runs once page faults ran under a read mmap_lock.
+- **Root cause:** on x86 task->arch.rip/rsp are the user return state and
+  also the kernel context switch_context_x64() saves. execve set the entry
+  before elf_setup_stack(), and exec_enter() read ip/sp from the task after
+  fput()/kfree(): a sleep in between made them the context_switch() resume
+  address and a kernel stack. More sleeping points made it frequent.
+- **Found by:** a trace showing find_vma(0x144754) NULL with the first VMA
+  at 0x400000, then addr2line on kernel-x64.bin: the RIP was
+  context_switch() right after switch_to.
+- **Wasted time:** about two hours suspecting the VMA tree and the new
+  fault locking.
+- **Prevention:** execve keeps the entry and stack in p->syscall_frame,
+  which no switch touches, and always enters from it. Never keep user
+  return state in task->arch across code that may sleep. A user RIP inside
+  kernel text means "switched-out context used as user state".

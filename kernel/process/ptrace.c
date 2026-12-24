@@ -349,8 +349,7 @@ void ptrace_report_exec(process_t *p)
 		ptrace_release(p);
 		return;
 	}
-	syscall_frame_set_ip(&p->syscall_frame, task_get_ip(&p->task));
-	syscall_frame_set_sp(&p->syscall_frame, task_get_sp(&p->task));
+	/* The frame already holds the entry and stack of the image (exec_enter()). */
 	syscall_frame_set_return(&p->syscall_frame, 0);
 	if (ps->options & PTRACE_O_TRACEEXEC)
 	{
