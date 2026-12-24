@@ -3,8 +3,8 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: sched_nice.c
- * Description: Two CPU-bound children with different nice values
- *              must not receive the same user CPU time.
+ * Description: Two CPU-bound children with different nice values, on
+ *              the same CPU, must not receive the same user CPU time.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,6 +38,17 @@ static void spin_forever(void)
 	{
 		counter++;
 	}
+}
+
+/*
+ * nice weighs tasks that share a CPU: on several CPUs each spinner would get
+ * one of its own. The children inherit the parent's affinity (Linux fork).
+ */
+static int pin_to_cpu0(void)
+{
+	unsigned long mask = 1;
+
+	return (int)syscall(SYS_sched_setaffinity, 0, sizeof(mask), &mask);
 }
 
 static int set_nice(int pid, int nice)
@@ -211,6 +223,10 @@ int main(void)
 	nice10 = -1;
 	pass = 0;
 
+	if (pin_to_cpu0() != 0)
+	{
+		goto out;
+	}
 	nice0 = fork();
 	if (nice0 < 0)
 	{

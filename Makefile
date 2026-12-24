@@ -432,9 +432,9 @@ KERNEL_ARM64_PRODUCT_LINK_FLAGS := -nostdlib -static \
 # used from any shell and never builds or touches ISD. Only the test runner
 # needs the raw binary name here.
 QEMU_64_CMD ?= qemu-system-x86_64
-# QEMU CPUs for the kernel-tests and conformance guests (-smp); above one
-# only means something with CONFIG_SMP=y (scripts/make/smp.mk).
-QEMU_SMP ?= 1
+# QEMU CPUs for the kernel-tests and conformance guests (-smp): the suite
+# runs on several CPUs (CONFIG_SMP=y is the default).
+QEMU_SMP ?= 4
 # QEMU -cpu model of the x86 conformance guest; empty: QEMU's default.
 # QEMU_CPU=max puts the newest CPU features in front of the kernel.
 QEMU_CPU ?=

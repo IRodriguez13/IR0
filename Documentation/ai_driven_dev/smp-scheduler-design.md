@@ -361,8 +361,8 @@ on; x86 starts APs through a trampoline at 0x8000 with one TSS per CPU in a
 shared GDT and a LAPIC timer on vector 0xec; arm64 starts them with PSCI
 `CPU_ON` over the device-tree conduit, opens the banked GICv2 PPIs and arms
 the generic timer. An AP's tick only counts (`local_timer_ticks`, idle time
-in `/proc/stat`). Gate: `smp-config-x86` / `smp-config-arm64` run with
-`QEMU_SMP=4`; the conformance runner requires `Brought up 4 CPUs` and
+in `/proc/stat`). Gate: SMP is the default configuration and
+`ir0-conformance-x86` / `-arm64` run with `QEMU_SMP=4`; the conformance runner requires `Brought up 4 CPUs` and
 `SMP_AP_TIMER_OK`, and `sysfs_cpu_lists` requires online == present. The
 syscall scratch words and RSP0 are per CPU only once APs run tasks (S3).
 

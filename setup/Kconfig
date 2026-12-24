@@ -92,13 +92,14 @@ menu "General"
           type that is built in is mounted as what it is.
 
     config SMP
-        bool "Symmetric multi-processing support (experimental)"
-        default n
+        bool "Symmetric multi-processing support"
+        default y
         help
-          Builds the SMP backends: ticket spinlocks, one per-CPU area per
-          CPU reached through the ISA's per-CPU register, cpu_id() from
-          that area. Secondary CPUs are not started yet (stage S2 of
-          smp-scheduler-design.md), so only the boot CPU runs.
+          Runs on every CPU the firmware reports, up to NR_CPUS: ticket
+          spinlocks, one per-CPU area per CPU reached through the ISA's
+          per-CPU register, secondary CPUs started at boot with their own
+          run queue and local timer. Say N only for a uniprocessor build
+          (the tiny preset).
 
     config NR_CPUS
         int "Maximum number of CPUs"

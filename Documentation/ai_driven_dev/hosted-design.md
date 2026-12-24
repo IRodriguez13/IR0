@@ -97,7 +97,7 @@ they are; the rest is what a port writes.
 | H2 | The KTM scenarios and kernel tests run without QEMU, those that need a guest report TCONF. A gate, with UBSan; then ASan, which needs marks in `kmalloc` and the page allocator. |
 | H3 | Guest processes: address spaces, faults, system calls, signals. Done. |
 | H4 | The conformance suite and BusyBox. The same baselines as in QEMU. The suite is done: the x86-64 baseline less 9p and the NIC, which hosted lacks. |
-| H5 | Several CPUs, one thread each. Done: the CONFIG_SMP=y kernel passes the suite on four (`smp-config-hosted`), with ASan too. |
+| H5 | Several CPUs, one thread each. Done: the CONFIG_SMP=y kernel passes the suite on four (`ir0-conformance-hosted`, SMP being the default), with ASan too. |
 
 H0 to H2 pay for themselves and risk little. H3 was the hard part. The first
 host is x86-64; arm64 follows with its own `guest_<isa>.c`, `stub_<isa>.c`
