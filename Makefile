@@ -848,11 +848,14 @@ DISK_OBJS = \
     build/rust/$(ARCH)/libir0_kernel.a
 
 # The bindings hold the layout of C types: a header that changes rebuilds them.
+# Every C header bindgen may read, at any depth: a struct that grows in
+# includes/ir0/drm/ changes the layout Rust allocates (stale bindings
+# corrupt memory silently).
+RUST_C_HEADERS = $(shell find includes arch/$(ARCH)/include -name '*.h' 2>/dev/null)
 RUST_KERNEL_SRC = $(wildcard drivers/storage/*.rs drivers/usb/*.rs drivers/virtio/*.rs \
 	rust/kernel/virtio/*.rs \
 	drivers/bluetooth/*.rs rust/kernel/*.rs rust/kernel/Cargo.toml \
-	rust/bindings/*.h rust/*.json includes/errno.h includes/ir0/*.h \
-	arch/$(ARCH)/include/asm/*.h) scripts/rust_kernel_build.sh
+	rust/bindings/*.h rust/*.json) $(RUST_C_HEADERS) scripts/rust_kernel_build.sh
 
 build/rust/$(ARCH)/libir0_kernel.a: .config $(RUST_KERNEL_SRC) | $(AUTOCONF_HDR)
 	@ARCH=$(ARCH) CONFIG_ENABLE_USB_HOST=$(CONFIG_ENABLE_USB_HOST) CONFIG_ENABLE_BLUETOOTH=$(CONFIG_ENABLE_BLUETOOTH) $(KERNEL_ROOT)/scripts/rust_kernel_build.sh

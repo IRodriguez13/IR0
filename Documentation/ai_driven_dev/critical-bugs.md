@@ -80,3 +80,20 @@ search. Keep entries short; the commit holds the details.
   `pid_max`, and a reaped tracee's pid came back as a churn child.
 - **Prevention:** a test forgets a pid once it reaps it; stress tests that
   fork many children must tolerate pid reuse, as on Linux.
+
+### Rust kept a stale layout of a C struct (2026-12-24)
+
+- **Symptom:** after a field was added to `struct drm_device`
+  (`includes/ir0/drm/drm_drv.h`), x86 conformance hung at a Bluetooth case
+  (guest idle in HLT, `stale_no_progress`), every run, far from DRM.
+- **Root cause:** the Makefile rebuilt the Rust library only for
+  `includes/ir0/*.h`, not subdirectories. bindgen did not rerun, Rust
+  allocated the old, smaller `drm_device`, and C wrote the new field past
+  its end into the next Rust static.
+- **Found by:** bisecting the uncommitted change, then comparing the
+  generated `bindings.rs` with the header (the new field was missing).
+- **Wasted time:** about an hour of conformance runs and two wrong
+  suspects (host load, the master logic).
+- **Prevention:** `RUST_C_HEADERS` depends on every header under
+  `includes/` and `arch/$(ARCH)/include/`. When a struct Rust allocates
+  changes, check `bindings.rs` before chasing the symptom.
