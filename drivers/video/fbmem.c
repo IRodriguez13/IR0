@@ -15,6 +15,7 @@
 #include <string.h>
 
 #define FB_MAJOR 29
+#define FB_MAX_CLIENTS 4
 
 /*
  * Scanout memory is shared with the display engine: never map it cacheable
@@ -22,6 +23,7 @@
  */
 
 static struct fb_info *registered_fbs[FB_MAX];
+static const struct fb_client *fb_clients[FB_MAX_CLIENTS];
 
 /*
  * Linux's device_create(fb_class): /sys/class/graphics/fbN for a node /dev
@@ -46,6 +48,36 @@ static void fb_sysfs_remove(struct fb_info *info)
 	info->dev = NULL;
 }
 
+int fb_register_client(const struct fb_client *client)
+{
+	int i;
+
+	for (i = 0; i < FB_MAX_CLIENTS; i++)
+	{
+		if (fb_clients[i] == client)
+			return 0;
+		if (!fb_clients[i])
+		{
+			fb_clients[i] = client;
+			return 0;
+		}
+	}
+	return -ENOSPC;
+}
+
+static void fb_notify(struct fb_info *info, int registered)
+{
+	int i;
+
+	for (i = 0; i < FB_MAX_CLIENTS && fb_clients[i]; i++)
+	{
+		if (registered && fb_clients[i]->registered)
+			fb_clients[i]->registered(info);
+		else if (!registered && fb_clients[i]->unregistered)
+			fb_clients[i]->unregistered(info);
+	}
+}
+
 int register_framebuffer(struct fb_info *info)
 {
 	int i;
@@ -64,6 +96,7 @@ int register_framebuffer(struct fb_info *info)
 			info->node = i;
 			registered_fbs[i] = info;
 			fb_sysfs_add(info);
+			fb_notify(info, 1);
 			return 0;
 		}
 	}
@@ -80,6 +113,22 @@ void unregister_framebuffer(struct fb_info *info)
 		{
 			fb_sysfs_remove(info);
 			registered_fbs[i] = NULL;
+		}
+	}
+}
+
+void remove_conflicting_framebuffers(void)
+{
+	int i;
+
+	for (i = 0; i < FB_MAX; i++)
+	{
+		struct fb_info *info = registered_fbs[i];
+
+		if (info && (info->flags & FBINFO_MISC_FIRMWARE))
+		{
+			fb_notify(info, 0);
+			unregister_framebuffer(info);
 		}
 	}
 }
@@ -116,6 +165,7 @@ int64_t fb_write(struct fb_info *info, const void *buf, size_t count,
 	if ((uint64_t)count > info->screen_size - offset)
 		count = (size_t)(info->screen_size - offset);
 	memcpy(info->screen_base + offset, buf, count);
+	fb_damage_range(info, offset, count);
 	return (int64_t)count;
 }
 

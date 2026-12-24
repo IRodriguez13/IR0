@@ -77,6 +77,7 @@ KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_heartfs.o host_sysfs.o \
 	host_kernel_string.o \
 	host_rtc_calendar.o \
 	host_kmem_stub.o host_serial_stub.o host_klog_stub.o host_pipe_fd_stub.o \
+	host_video_stub.o \
 	host_open_flags.o \
 	host_sysfs_attr_stub.o \
 	host_path.o host_pipe.o host_blockdev.o host_genhd.o \

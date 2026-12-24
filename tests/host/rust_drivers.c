@@ -229,6 +229,12 @@ int drm_dev_register(void *dev)
 	return unreached("drm_dev_register");
 }
 
+int drm_client_setup(void *dev)
+{
+	(void)dev;
+	return unreached("drm_client_setup");
+}
+
 int drm_output_init(void *dev, void *out, const uint32_t *formats,
 		    unsigned int format_count)
 {

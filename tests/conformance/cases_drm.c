@@ -15,6 +15,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
@@ -46,6 +47,24 @@ struct drm_get_cap
 #define DRM_IOCTL_UNUSED _IOWR(DRM_IOCTL_BASE, 0x9e, struct drm_get_cap)
 #define DRM_CAP_TIMESTAMP_MONOTONIC 0x6
 #define DRM_MAJOR 226
+
+/* Linux include/uapi/linux/fb.h. */
+struct fb_fix_screeninfo
+{
+	char id[16];
+	unsigned long smem_start;
+	unsigned int smem_len;
+	unsigned int type, type_aux, visual;
+	unsigned short xpanstep, ypanstep, ywrapstep;
+	unsigned int line_length;
+	unsigned long mmio_start;
+	unsigned int mmio_len;
+	unsigned int accel;
+	unsigned short capabilities;
+	unsigned short reserved[2];
+};
+
+#define FBIOGET_FSCREENINFO 0x4602
 
 /* Linux include/uapi/drm/drm_mode.h. */
 struct drm_mode_card_res
@@ -571,6 +590,15 @@ static unsigned int drm_prop(long fd, unsigned int obj, unsigned int type, const
 	return 0;
 }
 
+/* Turn @crtc off (legacy SETCRTC without a mode). */
+static long drm_crtc_off(long fd, unsigned int crtc)
+{
+	struct drm_mode_crtc off = { 0 };
+
+	off.crtc_id = crtc;
+	return S3(SYS_ioctl, fd, DRM_IOCTL_MODE_SETCRTC, &off);
+}
+
 /* An atomic client lights an output in one commit, as Weston or Mutter do. */
 int drm_atomic_modeset(void)
 {
@@ -601,6 +629,8 @@ int drm_atomic_modeset(void)
 	res.connector_id_ptr = (unsigned long)&connector;
 	res.encoder_id_ptr = (unsigned long)&encoder;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	/* fbdev keeps the console on the CRTC: these cases start from a dark one. */
+	EXPECT(drm_crtc_off(fd, crtc), 0);
 	conn.connector_id = connector;
 	conn.count_modes = 1;
 	conn.modes_ptr = (unsigned long)&mode;
@@ -757,6 +787,8 @@ int drm_page_flip(void)
 	res.connector_id_ptr = (unsigned long)&connector;
 	res.encoder_id_ptr = (unsigned long)&encoder;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	/* fbdev keeps the console on the CRTC: these cases start from a dark one. */
+	EXPECT(drm_crtc_off(fd, crtc), 0);
 	conn.connector_id = connector;
 	conn.count_modes = 1;
 	conn.modes_ptr = (unsigned long)&mode;
@@ -989,5 +1021,65 @@ int drm_cursor(void)
 	cur.width = cur.height = 64;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cur), 0);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * fbdev emulation (Linux drm_fbdev_shmem): a KMS card is /dev/fb0 too,
+ * "<driver>drmfb", with deferred I/O. The console shows its buffer on the
+ * CRTC again once no one has the card open, and each write to a page
+ * after a flush faults again, so the page is shown again.
+ */
+int drm_fbdev_emulation(void)
+{
+	struct drm_version v = { 0 };
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_crtc get = { 0 };
+	struct fb_fix_screeninfo fix;
+	struct rusage before;
+	struct rusage after;
+	char name[32];
+	unsigned int crtc;
+	volatile unsigned char *screen;
+	long fd;
+	long fb;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	v.name = name;
+	v.name_len = sizeof(name) - 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VERSION, &v), 0);
+	CHECK(v.name_len > 0 && v.name_len < sizeof(name) - 6);
+	name[v.name_len] = 0;
+	/* The earlier cases closed the card: the console's buffer is back. */
+	res.count_crtcs = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	get.crtc_id = crtc;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCRTC, &get), 0);
+	CHECK(get.mode_valid && get.fb_id != 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	fb = S4(SYS_openat, AT_FDCWD, "/dev/fb0", O_RDWR | O_CLOEXEC, 0);
+	CHECK(fb >= 0);
+	EXPECT(S3(SYS_ioctl, fb, FBIOGET_FSCREENINFO, &fix), 0);
+	CHECK(rt_memeq(fix.id, name, v.name_len));
+	CHECK(rt_memeq(fix.id + v.name_len, "drmfb", 6));
+	CHECK(fix.smem_len >= fix.line_length && fix.line_length >= 640 * 4);
+	screen = (volatile unsigned char *)S6(SYS_mmap, 0, fix.smem_len,
+					      PROT_READ | PROT_WRITE, MAP_SHARED, fb, 0);
+	CHECK((long)screen > 0 || (long)screen < -4095);
+	screen[0] = 0x11;
+	/* Past a flush the page is read-only again: one more fault. */
+	rt_sleep_ms(300);
+	EXPECT(S2(SYS_getrusage, RUSAGE_SELF, &before), 0);
+	screen[1] = 0x22;
+	EXPECT(S2(SYS_getrusage, RUSAGE_SELF, &after), 0);
+	CHECK(after.ru_minflt > before.ru_minflt);
+	CHECK(screen[0] == 0x11 && screen[1] == 0x22);
+	EXPECT(S2(SYS_munmap, (long)screen, fix.smem_len), 0);
+	EXPECT(S1(SYS_close, fb), 0);
 	return CONF_PASS;
 }

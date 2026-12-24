@@ -26,6 +26,8 @@
 #include <stdint.h>
 #include <ir0/video_console.h>
 
+struct fb_info;
+
 /* FB shadow / soft cursor bounds (Terminus 14×28 ≈ 88×27 on 1280×800). */
 #define CONSOLE_MAX_WIDTH  128
 #define CONSOLE_MAX_HEIGHT 48

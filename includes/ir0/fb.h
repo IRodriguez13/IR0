@@ -95,8 +95,23 @@ struct fb_fix_screeninfo {
 
 /* fb_info.flags: feature flags. */
 #define FBINFO_VIRTFB 0x0004u	/* screen is system RAM: nothing to map */
+/* Firmware's screen (VBE, EFI GOP): a real driver of the GPU replaces it. */
+#define FBINFO_MISC_FIRMWARE 0x0008u
 
 struct fb_info;
+struct mmap_region;
+
+/*
+ * Deferred I/O (Linux struct fb_deferred_io): the screen is system RAM a
+ * device copies from. Writes, by mmap(2) or by the kernel, mark pages;
+ * every @delay the pages written since go to @deferred_io.
+ */
+struct fb_deferred_io
+{
+	unsigned int delay;		/* milliseconds between flushes */
+	/* Show the pages [@first, @last] of the screen. Process context. */
+	void (*deferred_io)(struct fb_info *info, uint64_t first, uint64_t last);
+};
 
 /*
  * Every operation is optional. NULL keeps the fixed-mode behaviour of Linux
@@ -113,6 +128,8 @@ struct fb_ops
 	int (*fb_setcolreg)(unsigned int regno, unsigned int red,
 			    unsigned int green, unsigned int blue,
 			    unsigned int transp, struct fb_info *info);
+	/* mmap(2) of /dev/fbN; NULL maps screen_phys write-combining. */
+	int (*fb_mmap)(struct fb_info *info, struct mmap_region *vma);
 };
 
 struct fb_info
@@ -129,11 +146,43 @@ struct fb_info
 	/* The screen's device (Linux fb_info->device); NULL: a virtual one. */
 	struct device *device;
 	struct device *dev;		/* /sys/class/graphics/fbN */
+	void *par;			/* the driver's */
+	/* FBINFO_VIRTFB: the frame of each page of the screen. */
+	const uintptr_t *pages;
+	struct fb_deferred_io *fbdefio;
+	uint64_t damage_first;		/* pages written, under fb_damage_lock */
+	uint64_t damage_last;
 };
 
 /* Registration. Registering the same info again keeps its node. */
 int register_framebuffer(struct fb_info *info);
 void unregister_framebuffer(struct fb_info *info);
+/*
+ * Who follows screens coming and going (Linux fb_notifier with
+ * FB_EVENT_FB_REGISTERED/UNREGISTERED): the console.
+ */
+struct fb_client
+{
+	void (*registered)(struct fb_info *info);
+	void (*unregistered)(struct fb_info *info);
+};
+
+int fb_register_client(const struct fb_client *client);
+
+/*
+ * A GPU driver takes the display over: firmware screens go (Linux
+ * aperture_remove_conflicting_devices()), the console leaves them.
+ */
+void remove_conflicting_framebuffers(void);
+
+/*
+ * Deferred I/O of @info (info->fbdefio set): start it before registering;
+ * fb_deferred_io_mmap() is the fb_mmap of such a screen. Any write to the
+ * screen by the kernel reports itself with fb_damage_range().
+ */
+int fb_deferred_io_init(struct fb_info *info);
+int fb_deferred_io_mmap(struct fb_info *info, struct mmap_region *vma);
+void fb_damage_range(struct fb_info *info, uint64_t offset, uint64_t len);
 struct fb_info *registered_fb(int node);
 
 /* Boot: run the platform's framebuffer drivers until one finds a screen. */

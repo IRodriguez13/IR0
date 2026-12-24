@@ -61,8 +61,21 @@ int drm_mode_object_add(struct drm_device *dev, struct drm_mode_object *obj,
 			uint32_t type);
 void drm_mode_object_remove(struct drm_device *dev, struct drm_mode_object *obj);
 void drm_fb_release(struct drm_file *file);
+/* The framebuffer @id, no reference taken. drm_modeset_lock held. */
+struct drm_framebuffer *drm_framebuffer_lookup(struct drm_device *dev, uint32_t id);
 void drm_plane_commit(struct drm_plane *plane, const struct drm_plane_state *state);
 int drm_mode_from_user(struct drm_display_mode *out, const struct drm_mode_modeinfo *in);
+void drm_mode_to_user(struct drm_mode_modeinfo *out, const struct drm_display_mode *in);
+/*
+ * Show @fb on @crtc in @umode through @connectors, or turn @crtc off when
+ * @umode is NULL (Linux drm_mode_set_config_internal()); for in-kernel
+ * clients. Takes drm_modeset_lock.
+ */
+int drm_mode_set_config(struct drm_crtc *crtc, struct drm_framebuffer *fb,
+			const struct drm_mode_modeinfo *umode,
+			struct drm_connector *const *connectors, unsigned int count);
+/* The fbdev client puts its configuration back once userspace lets go. */
+void drm_client_restore(struct drm_device *dev);
 
 int drm_mode_config_props_init(struct drm_device *dev);
 

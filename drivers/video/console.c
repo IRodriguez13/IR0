@@ -176,6 +176,28 @@ void console_init(void)
 		klog_smoke("CONSOLE_FB_BACKEND_ENABLED");
 }
 
+void console_rebind(void)
+{
+	int rows;
+	int cols;
+	int r;
+	int c;
+
+	console_init();
+	rows = shadow_rows();
+	cols = shadow_cols();
+	video->clear(0x07);
+	for (r = 0; r < rows && r < CONSOLE_MAX_HEIGHT; r++)
+	{
+		for (c = 0; c < cols && c < CONSOLE_MAX_WIDTH; c++)
+		{
+			uint16_t cell = cell_shadow[r][c];
+
+			video->put_cell(r, c, (char)(cell & 0xFF), (uint8_t)(cell >> 8));
+		}
+	}
+}
+
 int console_use_framebuffer(void)
 {
 	return video->is_framebuffer;

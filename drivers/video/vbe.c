@@ -63,6 +63,7 @@ static const struct fb_ops vbe_fb_ops = {
 static struct platform_device sysfb_device = { .name = "simple-framebuffer", .id = 0 };
 
 static struct fb_info vbe_fb = {
+    .flags = FBINFO_MISC_FIRMWARE,
     .fbops = &vbe_fb_ops,
     .device = &sysfb_device.dev,
 };

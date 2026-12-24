@@ -180,9 +180,11 @@ static int64_t fb_chr_llseek(struct file *f, off_t offset, int whence)
 /* Linux fb_mmap(): the screen from its offset on, mapped write-combining. */
 static int fb_chr_mmap(struct file *f, struct mmap_region *vma)
 {
-	const struct fb_info *info = f->private_data;
+	struct fb_info *info = f->private_data;
 	uint64_t pages = (info->screen_size + PAGE_SIZE_4KB - 1) / PAGE_SIZE_4KB;
 
+	if (info->fbops && info->fbops->fb_mmap)
+		return info->fbops->fb_mmap(info, vma);
 	if (!info->screen_phys)
 		return -ENODEV;
 	if (vma->pgoff > pages || vma->length / PAGE_SIZE_4KB > pages - vma->pgoff)

@@ -224,6 +224,8 @@ pub fn probe(transport: Transport) -> Result {
     }
     CARD.register()?;
     klog::info(c"VIRTIO", format_args!("gpu: /dev/dri/card{}", CARD.index()));
+    // Without fbdev emulation the card still works for KMS clients.
+    let _ = CARD.client_setup();
     Ok(())
 }
 

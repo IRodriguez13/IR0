@@ -189,6 +189,7 @@ static void put_cell_fb(int row, int col, char c, uint8_t color)
 			line[px + dx] = pixel;
 		}
 	}
+	fb_damage_range(fbcon_info, (uint64_t)py * pitch, (uint64_t)FONT_PRODUCT_HEIGHT * pitch);
 }
 
 static void scroll_up_fb(uint8_t clear_color)
@@ -227,6 +228,8 @@ static void scroll_up_fb(uint8_t clear_color)
 	fb_fill_rect(fb_origin_x,
 		     fb_origin_y + (fb_console_rows - 1) * fb_cell_h,
 		     pw, fb_cell_h, bg_rgb, pitch, fb);
+	fb_damage_range(fbcon_info, (uint64_t)fb_origin_y * pitch,
+			(uint64_t)fb_console_rows * fb_cell_h * pitch);
 }
 
 static void clear_fb(uint8_t color)
@@ -242,13 +245,42 @@ static void clear_fb(uint8_t color)
 
 	fb_fill_border(w, h, pitch, fb);
 	fb_clear_console_region(color, pitch, fb);
+	fb_damage_range(fbcon_info, 0, (uint64_t)h * pitch);
 }
+/* Set when the console's screen went away; the next fb0 takes over. */
+static int fbcon_lost_screen;
+
+static void fbcon_fb_unregistered(struct fb_info *info)
+{
+	if (info && info == fbcon_info)
+	{
+		fbcon_info = NULL;
+		fbcon_lost_screen = 1;
+	}
+}
+
+static void fbcon_fb_registered(struct fb_info *info)
+{
+	if (!info || info->node != 0 || !fbcon_lost_screen)
+		return;
+	fbcon_lost_screen = 0;
+	console_rebind();
+}
+
+static const struct fb_client fbcon_client = {
+	.registered = fbcon_fb_registered,
+	.unregistered = fbcon_fb_unregistered,
+};
+
 
 static int fbcon_init(struct console_geometry *geo)
 {
 	struct fb_info *info = registered_fb(0);
 	uint32_t w;
 	uint32_t h;
+
+	/* Follow screens from now on: a GPU's may replace this one. */
+	(void)fb_register_client(&fbcon_client);
 
 	/*
 	 * A VGA-text screen (FB_TYPE_TEXT) is drawn by textcon, never here;

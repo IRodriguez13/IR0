@@ -56,6 +56,11 @@ void console_put_cell(int row, int col, char c, uint8_t color);
 void console_scroll_up(uint8_t clear_color);
 void console_clear(uint8_t color);
 void console_init(void);
+/*
+ * The screen changed under the console (a GPU driver took it over): pick
+ * the backend again and redraw what the console holds (Linux fbcon takeover).
+ */
+void console_rebind(void);
 int console_use_framebuffer(void);
 int console_get_width(void);
 int console_get_height(void);

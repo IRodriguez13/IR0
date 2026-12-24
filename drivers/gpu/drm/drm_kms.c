@@ -206,7 +206,7 @@ void drm_connector_set_mode(struct drm_connector *connector, uint32_t width,
 	connector->status = connector_status_connected;
 }
 
-static void drm_mode_to_user(struct drm_mode_modeinfo *out,
+void drm_mode_to_user(struct drm_mode_modeinfo *out,
 			     const struct drm_display_mode *in)
 {
 	uint64_t frame = (uint64_t)in->htotal * in->vtotal;

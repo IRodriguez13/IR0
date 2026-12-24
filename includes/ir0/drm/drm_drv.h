@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 struct device;
+struct drm_fb_helper;
 
 /* drm_driver.driver_features, Linux enum drm_driver_feature. */
 #define DRIVER_GEM	(1u << 0)
@@ -47,6 +48,8 @@ struct drm_device
 	struct drm_mode_config mode_config;
 	struct drm_gem_object *gem_objects;	/* by mmap offset */
 	uint64_t gem_next_pgoff;
+	unsigned int open_count;	/* open files of /dev/dri/cardN */
+	struct drm_fb_helper *fb_helper;	/* the fbdev client, if any */
 };
 
 /*
@@ -54,6 +57,11 @@ struct drm_device
  * Returns 0, -ENOSPC when every minor is taken, or another -errno.
  */
 int drm_dev_register(struct drm_device *dev);
+/*
+ * Start fbdev emulation on a registered @dev (Linux drm_client_setup()):
+ * /dev/fbN and the console show its first connected output.
+ */
+int drm_client_setup(struct drm_device *dev);
 
 /* drm_core_check_feature - Does @dev's driver have @feature? */
 static inline int drm_core_check_feature(const struct drm_device *dev,

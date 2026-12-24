@@ -85,6 +85,13 @@ impl Device {
         from_c(unsafe { bindings::drm_dev_register(self.0.get()) })
     }
 
+    /// Offer the device as /dev/fbN and hand it the console (after
+    /// register()).
+    pub fn client_setup(&'static self) -> Result {
+        // SAFETY: the device lives for ever and is registered.
+        from_c(unsafe { bindings::drm_client_setup(self.0.get()) })
+    }
+
     /// N of /dev/dri/cardN, once registered.
     pub fn index(&self) -> i32 {
         // SAFETY: see the Sync impl.

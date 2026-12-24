@@ -735,7 +735,9 @@ LIB_OBJS = \
     drivers/gpu/drm/drm_fb.o \
     drivers/gpu/drm/drm_atomic.o \
     drivers/gpu/drm/drm_vblank.o \
+    drivers/gpu/drm/drm_fbdev.o \
     drivers/video/fbmem.o \
+    drivers/video/fb_defio.o \
     drivers/base/core.o \
     drivers/base/cpu.o \
     drivers/base/topology.o \

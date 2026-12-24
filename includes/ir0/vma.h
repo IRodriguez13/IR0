@@ -133,6 +133,13 @@ int remap_pfn_range(struct mmap_region *vma, uintptr_t phys, uint64_t prot);
 void unmap_mapping_range(const void *mapping, uint64_t first);
 
 /*
+ * Make the pages [@first, @first + @count) of @mapping read-only in every
+ * shared mapping of it, so the next write faults into page_mkwrite again
+ * (Linux mapping_wrprotect_range(), for deferred I/O). Takes each mmap_lock.
+ */
+void mapping_wrprotect_range(const void *mapping, uint64_t first, uint64_t count);
+
+/*
  * The rest works on the address space of @p, the caller or one that has not
  * run yet, with its mmap_lock held.
  */

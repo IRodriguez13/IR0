@@ -40,11 +40,14 @@ static int drm_open(struct file *f)
 	file->dev = dev;
 	drm_file_events_init(file);
 	f->private_data = file;
+	dev->open_count++;
 	return 0;
 }
 
 static void drm_release(struct file *f)
 {
+	struct drm_device *dev = ((struct drm_file *)f->private_data)->dev;
+
 	/* Framebuffers first: they hold GEM objects (Linux drm_file_free()). */
 	drm_events_release(f->private_data);
 	drm_fb_release(f->private_data);
@@ -52,6 +55,9 @@ static void drm_release(struct file *f)
 	drm_gem_release(f->private_data);
 	kfree(f->private_data);
 	f->private_data = NULL;
+	/* The last close gives the screen back to the console (Linux lastclose). */
+	if (--dev->open_count == 0)
+		drm_client_restore(dev);
 }
 
 static int64_t drm_chr_ioctl(struct file *f, uint32_t cmd, void *arg)

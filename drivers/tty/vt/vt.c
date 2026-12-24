@@ -771,12 +771,40 @@ void vt_init(void)
  * One glyph into the renderer and the scrollback. @attr draws with @color
  * (kernel text) instead of the SGR colour of the output stream.
  */
+/*
+ * The console was rebound to a screen of another size: the cursor keeps
+ * its row and column, clipped (Linux vc_resize()).
+ */
+static void vt_follow_geometry(void)
+{
+	static int seen_cols;
+	static int seen_rows;
+	int cols = render_cols();
+	int rows = render_rows();
+	int row;
+	int col;
+
+	if (seen_cols && (cols != seen_cols || rows != seen_rows))
+	{
+		row = cursor_pos / seen_cols;
+		col = cursor_pos % seen_cols;
+		if (row >= rows)
+			row = rows - 1;
+		if (col >= cols)
+			col = cols - 1;
+		cursor_pos = row * cols + col;
+	}
+	seen_cols = cols;
+	seen_rows = rows;
+}
+
 static void vt_put(char c, uint8_t color, int attr)
 {
 	int cols;
 	int pos;
 	size_t line_idx;
 
+	vt_follow_geometry();
 	scrollback_color = color;
 
 	if (scroll_offset > 0)

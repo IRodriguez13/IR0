@@ -341,6 +341,62 @@ void unmap_mapping_range(const void *mapping, uint64_t first)
 	}
 }
 
+/* Clear the write bit of the present pages of @mapping in @mm. mmap_lock held. */
+static void mm_wrprotect_mapping(mm_struct_t *mm, const void *mapping,
+				 uint64_t first, uint64_t count)
+{
+	struct mmap_region *vma;
+
+	for (vma = mm->mmap_list; vma; vma = vma->next)
+	{
+		uint64_t npages = vma->length / PAGE_SIZE_4KB;
+		uint64_t from = first > vma->pgoff ? first : vma->pgoff;
+		uint64_t to = first + count < vma->pgoff + npages ? first + count
+								  : vma->pgoff + npages;
+		int changed = 0;
+
+		if (vma->mapping != mapping || !(vma->flags & MAP_SHARED))
+			continue;
+		for (; from < to; from++)
+		{
+			uintptr_t va = (uintptr_t)vma->addr +
+				       (from - vma->pgoff) * PAGE_SIZE_4KB;
+			uint64_t *pte = paging_get_pte(mm->page_directory, va);
+			uint64_t flags;
+
+			if (!pte || !pte_user(*pte) || !pte_write(*pte))
+				continue;
+			flags = mm_pte_mapping_flags(*pte) & ~(uint64_t)PAGE_RW;
+			*pte = mm_make_leaf_pte(mm_pte_phys(*pte), flags,
+						mm_pte_executable(*pte));
+			changed = 1;
+		}
+		if (changed)
+			mm_tlb_sync_all(mm->page_directory);
+	}
+}
+
+void mapping_wrprotect_range(const void *mapping, uint64_t first, uint64_t count)
+{
+	process_t *p;
+	pid_t pid = 0;
+
+	while ((p = find_get_next_task(pid)) != NULL)
+	{
+		mm_struct_t *mm = get_task_mm(p);
+
+		pid = p->task.pid;
+		put_task_struct(p);
+		if (!mm)
+			continue;
+		mmap_write_lock(mm);
+		if (mm->page_directory)
+			mm_wrprotect_mapping(mm, mapping, first, count);
+		mmap_write_unlock(mm);
+		mm_put(mm);
+	}
+}
+
 int install_special_mapping(process_t *p, uintptr_t start, const void *data,
 			    size_t len)
 {
