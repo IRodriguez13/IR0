@@ -58,7 +58,7 @@ void test_pmm_banked_physical_layout(void)
 	ASSERT_EQ(boot_memory_exclude_reserved(usable, 1, reserved, 1, ranges, 2,
 					       &range_count), 0);
 	ASSERT_EQ(range_count, 2);
-	host_kmem_fail_after(1);
+	host_kmem_fail_after(0);
 	ASSERT_EQ(pmm_init_ranges(ranges, range_count), -1);
 	ASSERT_EQ(pmm_total_frames(), 0);
 	host_kmem_fail_after(-1);

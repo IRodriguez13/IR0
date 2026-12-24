@@ -615,6 +615,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_debug_contracts.o \
 	tests/ktest/test_buffer.o \
 	tests/ktest/test_vmalloc.o \
+	tests/ktest/test_pmm_buddy.o \
 	tests/ktest/test_fat16_contracts.o \
 	tests/ktest/test_process.o \
 	tests/ktest/test_sched.o \

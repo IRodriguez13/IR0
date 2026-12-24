@@ -20,6 +20,7 @@
 #include <ir0/process.h>
 #include <ir0/oops.h>
 #include <ir0/spinlock.h>
+#include <string.h>
 
 /* INTERNAL STATE                                                            */
 
@@ -43,10 +44,19 @@ static struct
 } pmm = {0};
 
 /*
- * Next frame index to try on allocation; wraps. Frees before the hint reset
- * the hint to 0 so holes below the cursor are not skipped indefinitely.
+ * Buddy allocator (Linux mm/page_alloc.c): free memory is blocks of 2^order
+ * frames, each aligned to its size in physical frame numbers, on one list
+ * per order. A block's frames are linked by index; pmm_block_order holds a
+ * free block's order at its first frame, PMM_NOT_FREE elsewhere. A block
+ * and its buddy merge when both are free, inside one bank.
  */
-static uint32_t pmm_search_hint;
+#define PMM_MAX_ORDER 18U		/* 1 GiB blocks */
+#define PMM_NIL UINT32_MAX
+#define PMM_NOT_FREE 0xFFU
+static uint32_t pmm_free_head[PMM_MAX_ORDER + 1];
+static uint32_t *pmm_free_next;
+static uint32_t *pmm_free_prev;
+static uint8_t *pmm_block_order;
 static uint8_t *pmm_owner_class_tab;
 static int32_t *pmm_frame_owner_pid;
 static uint32_t *pmm_frame_refs;
@@ -199,14 +209,143 @@ static void pmm_owner_set_locked(size_t frame_index, pmm_owner_class_t cls,
 	}
 }
 
+/* The bank of frame @frame_index; pmm_lock held or not yet published. */
+static const struct pmm_bank *pmm_bank_of(size_t frame_index)
+{
+	size_t i;
+
+	for (i = 0; i < pmm.bank_count; i++)
+	{
+		if (frame_index >= pmm.banks[i].first_frame &&
+		    frame_index - pmm.banks[i].first_frame < pmm.banks[i].frames)
+			return &pmm.banks[i];
+	}
+	return NULL;
+}
+
+static void pmm_list_add(unsigned order, size_t idx)
+{
+	uint32_t head = pmm_free_head[order];
+
+	pmm_block_order[idx] = (uint8_t)order;
+	pmm_free_prev[idx] = PMM_NIL;
+	pmm_free_next[idx] = head;
+	if (head != PMM_NIL)
+		pmm_free_prev[head] = (uint32_t)idx;
+	pmm_free_head[order] = (uint32_t)idx;
+}
+
+static void pmm_list_del(unsigned order, size_t idx)
+{
+	uint32_t next = pmm_free_next[idx];
+	uint32_t prev = pmm_free_prev[idx];
+
+	if (prev != PMM_NIL)
+		pmm_free_next[prev] = next;
+	else
+		pmm_free_head[order] = next;
+	if (next != PMM_NIL)
+		pmm_free_prev[next] = prev;
+	pmm_block_order[idx] = PMM_NOT_FREE;
+}
+
+/* The buddy of the block of @order at @idx, or PMM_NIL outside its bank. */
+static size_t pmm_buddy(size_t idx, unsigned order)
+{
+	const struct pmm_bank *bank = pmm_bank_of(idx);
+	uintptr_t pfn;
+	uintptr_t base_pfn;
+	uintptr_t buddy;
+
+	if (!bank)
+		return PMM_NIL;
+	base_pfn = bank->base / PMM_FRAME_SIZE;
+	pfn = base_pfn + (idx - bank->first_frame);
+	buddy = pfn ^ ((uintptr_t)1 << order);
+	if (buddy < base_pfn || buddy - base_pfn + ((size_t)1 << order) > bank->frames)
+		return PMM_NIL;
+	return bank->first_frame + (buddy - base_pfn);
+}
+
+/* Give the block of @order at @idx back, merged with its free buddies. */
+static void pmm_free_block_locked(size_t idx, unsigned order)
+{
+	while (order < PMM_MAX_ORDER)
+	{
+		size_t buddy = pmm_buddy(idx, order);
+
+		if (buddy == PMM_NIL || pmm_block_order[buddy] != order)
+			break;
+		pmm_list_del(order, buddy);
+		if (buddy < idx)
+			idx = buddy;
+		order++;
+	}
+	pmm_list_add(order, idx);
+}
+
+/* Free the frames [@first, @first + @count) of one bank as aligned blocks. */
+static void pmm_free_run_locked(size_t first, size_t count)
+{
+	const struct pmm_bank *bank = pmm_bank_of(first);
+	uintptr_t pfn;
+	unsigned order;
+
+	if (!bank)
+		return;
+	pfn = bank->base / PMM_FRAME_SIZE + (first - bank->first_frame);
+	while (count)
+	{
+		order = 0;
+		while (order < PMM_MAX_ORDER && !(pfn & ((uintptr_t)1 << order)) &&
+		       ((size_t)2 << order) <= count)
+			order++;
+		pmm_free_block_locked(first, order);
+		first += (size_t)1 << order;
+		pfn += (uintptr_t)1 << order;
+		count -= (size_t)1 << order;
+	}
+}
+
+/*
+ * The frame metadata: refcounts, buddy links, owners, the used bitmap. It
+ * scales with RAM, so it comes from RAM (Linux's memmap from memblock): the
+ * end of the largest bank, reached through the direct map, which that bank
+ * then no longer offers. Host tests have no direct map: their heap.
+ */
+static uint8_t *pmm_meta_alloc(struct pmm_bank *banks, size_t count, size_t bytes)
+{
+#ifdef TEST_HOST
+	(void)banks;
+	(void)count;
+	return kcalloc(1, bytes);
+#else
+	size_t frames = (bytes + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+	struct pmm_bank *best = NULL;
+	uint8_t *meta;
+	size_t i;
+
+	for (i = 0; i < count; i++)
+	{
+		if (banks[i].frames > frames &&
+		    (!best || banks[i].frames > best->frames))
+			best = &banks[i];
+	}
+	if (!best)
+		return NULL;
+	best->frames -= frames;
+	meta = phys_to_virt(best->base + best->frames * PMM_FRAME_SIZE);
+	memset(meta, 0, frames * PMM_FRAME_SIZE);
+	return meta;
+#endif
+}
+
 int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 {
 	struct ir0_phys_range normalized[PMM_MAX_MEMORY_BANKS];
 	struct pmm_bank banks[PMM_MAX_MEMORY_BANKS];
-	uint8_t *bitmap;
-	uint8_t *owner_classes;
-	int32_t *owner_pids;
-	uint32_t *frame_refs;
+	uint8_t *meta;
+	size_t meta_bytes;
 	size_t bitmap_size;
 	size_t i;
 	size_t accepted;
@@ -221,51 +360,48 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 
 	for (i = 0; i < accepted; i++)
 	{
-		uintptr_t base = normalized[i].base;
-		size_t frames;
-
-		frames = normalized[i].size / PMM_FRAME_SIZE;
-		if (frames > SIZE_MAX - total_frames)
+		banks[i].base = normalized[i].base;
+		banks[i].frames = normalized[i].size / PMM_FRAME_SIZE;
+		if (banks[i].frames > SIZE_MAX - total_frames)
 			return -1;
-		banks[i].base = base;
-		banks[i].frames = frames;
-		banks[i].first_frame = total_frames;
-		total_frames += frames;
+		total_frames += banks[i].frames;
 	}
-	if (accepted == 0 || total_frames == 0)
+	if (accepted == 0 || total_frames == 0 || total_frames >= PMM_NIL)
 		return -1;
-	if (total_frames > SIZE_MAX - 7U)
-		return -1;
-	bitmap_size = (total_frames + 7U) / 8U;
 
-	bitmap = kmalloc(bitmap_size);
-	owner_classes = kcalloc(total_frames, sizeof(uint8_t));
-	owner_pids = kcalloc(total_frames, sizeof(int32_t));
-	frame_refs = kcalloc(total_frames, sizeof(uint32_t));
-	if (!bitmap || !owner_classes || !owner_pids || !frame_refs)
+	/* Sized for every frame; the few the metadata takes stay unused. */
+	bitmap_size = (total_frames + 7U) / 8U;
+	meta_bytes = total_frames * (3 * sizeof(uint32_t) + sizeof(int32_t) + 2) + bitmap_size;
+	meta = pmm_meta_alloc(banks, accepted, meta_bytes);
+	if (!meta)
 	{
-		if (bitmap)
-			kfree(bitmap);
-		if (owner_classes)
-			kfree(owner_classes);
-		if (owner_pids)
-			kfree(owner_pids);
-		if (frame_refs)
-			kfree(frame_refs);
 #if DEBUG_PMM
 		klog_debug("PMM", "cannot allocate the frame metadata");
 #endif
 		return -1;
 	}
+	total_frames = 0;
+	for (i = 0; i < accepted; i++)
+	{
+		banks[i].first_frame = total_frames;
+		total_frames += banks[i].frames;
+	}
 
-	for (i = 0; i < bitmap_size; i++)
-		bitmap[i] = 0;
+	pmm_frame_refs = (uint32_t *)meta;
+	pmm_free_next = pmm_frame_refs + total_frames;
+	pmm_free_prev = pmm_free_next + total_frames;
+	pmm_frame_owner_pid = (int32_t *)(pmm_free_prev + total_frames);
+	pmm_owner_class_tab = (uint8_t *)(pmm_frame_owner_pid + total_frames);
+	pmm_block_order = pmm_owner_class_tab + total_frames;
+	pmm.bitmap = pmm_block_order + total_frames;
 	for (i = 0; i < total_frames; i++)
 	{
-		owner_classes[i] = PMM_OWNER_NONE;
-		owner_pids[i] = -1;
-		frame_refs[i] = 0;
+		pmm_owner_class_tab[i] = PMM_OWNER_NONE;
+		pmm_frame_owner_pid[i] = -1;
+		pmm_block_order[i] = PMM_NOT_FREE;
 	}
+	for (i = 0; i <= PMM_MAX_ORDER; i++)
+		pmm_free_head[i] = PMM_NIL;
 
 	for (i = 0; i < accepted; i++)
 		pmm.banks[i] = banks[i];
@@ -274,14 +410,12 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 	pmm.mem_start = banks[0].base;
 	pmm.mem_end = banks[accepted - 1].base +
 		(uintptr_t)(banks[accepted - 1].frames * PMM_FRAME_SIZE);
-	pmm.bitmap = bitmap;
-	pmm_owner_class_tab = owner_classes;
-	pmm_frame_owner_pid = owner_pids;
-	pmm_frame_refs = frame_refs;
 	pmm.used_frames = 0;
-	pmm_search_hint = 0;
 	pmm_diag_double_free = 0;
 	pmm_diag_events = 0;
+	/* From the top down, so the lowest blocks head their lists. */
+	for (i = accepted; i-- > 0;)
+		pmm_free_run_locked(banks[i].first_frame, banks[i].frames);
 	pmm.initialized = 1;
 
 #if DEBUG_PMM
@@ -290,75 +424,53 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 	return 0;
 }
 
-/*
- * Whether frames [@first, @first + @count) are free and one physical run:
- * banks may leave holes between neighbouring indices.
- */
-static int pmm_run_free_locked(size_t first, size_t count)
-{
-	uintptr_t base;
-	size_t k;
-
-	if (bitmap_test(first))
-		return 0;
-	base = pmm_frame_phys_locked(first);
-	for (k = 1; k < count; k++)
-	{
-		if (bitmap_test(first + k) ||
-		    pmm_frame_phys_locked(first + k) != base + k * PMM_FRAME_SIZE)
-			return 0;
-	}
-	return 1;
-}
-
 uintptr_t pmm_alloc_frames(size_t count)
 {
 	unsigned long irq_flags;
 	uintptr_t ret = 0;
-	size_t found = 0;
-	size_t pass;
-	size_t start;
-	size_t k;
+	unsigned order = 0;
+	unsigned k;
+	size_t idx = PMM_NIL;
+	size_t i;
 
 	if (!pmm.initialized || count == 0 || count > pmm.total_frames)
 		return 0;
+	while (order <= PMM_MAX_ORDER && ((size_t)1 << order) < count)
+		order++;
+	if (order > PMM_MAX_ORDER)
+		return 0;
 
 	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	/* First-fit from the search hint, then wrap to [0, hint). */
-	start = (size_t)pmm_search_hint;
-	if (start >= pmm.total_frames)
-		start = 0;
-	for (pass = 0; pass < 2 && ret == 0; pass++)
+	/* The smallest free block that holds it, halved down to its order. */
+	for (k = order; k <= PMM_MAX_ORDER; k++)
 	{
-		size_t i = (pass == 0) ? start : 0;
-		size_t end = (pass == 0) ? pmm.total_frames : start + count - 1;
-
-		if (end > pmm.total_frames)
-			end = pmm.total_frames;
-		for (; i + count <= end; i++)
+		if (pmm_free_head[k] != PMM_NIL)
 		{
-			if (pmm_run_free_locked(i, count))
-			{
-				found = i;
-				ret = pmm_frame_phys_locked(i);
-				break;
-			}
+			idx = pmm_free_head[k];
+			pmm_list_del(k, idx);
+			break;
 		}
 	}
-	for (k = 0; ret != 0 && k < count; k++)
+	if (idx != PMM_NIL)
 	{
-		bitmap_set(found + k);
-		pmm.used_frames++;
-		if (pmm_frame_refs)
-			pmm_frame_refs[found + k] = 1;
-		pmm_owner_on_alloc_locked(found + k);
-		if (pmm_diag_events < 2048U && IR0_DEBUG_PMM)
-			pmm_diag_events++;
-	}
-	if (ret != 0)
-	{
-		pmm_search_hint = (uint32_t)((found + count) % pmm.total_frames);
+		while (k > order)
+		{
+			k--;
+			pmm_list_add(k, idx + ((size_t)1 << k));
+		}
+		/* An exact count: what the order rounds up goes back. */
+		if (count < ((size_t)1 << order))
+			pmm_free_run_locked(idx + count, ((size_t)1 << order) - count);
+		for (i = 0; i < count; i++)
+		{
+			bitmap_set(idx + i);
+			pmm.used_frames++;
+			pmm_frame_refs[idx + i] = 1;
+			pmm_owner_on_alloc_locked(idx + i);
+			if (pmm_diag_events < 2048U && IR0_DEBUG_PMM)
+				pmm_diag_events++;
+		}
+		ret = pmm_frame_phys_locked(idx);
 		kasan_unpoison_range(phys_to_virt(ret), count * PMM_FRAME_SIZE);
 	}
 
@@ -457,8 +569,7 @@ void pmm_frame_put(uintptr_t phys_addr)
 	bitmap_clear(frame_index);
 	pmm.used_frames--;
 	pmm_owner_clear_locked(frame_index);
-	if (frame_index < (size_t)pmm_search_hint)
-		pmm_search_hint = 0;
+	pmm_free_block_locked(frame_index, 0);
 	if (pmm_diag_events < 2048U && IR0_DEBUG_PMM)
 		pmm_diag_events++;
 

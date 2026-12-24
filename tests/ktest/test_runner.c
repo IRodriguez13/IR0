@@ -124,6 +124,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_buffer_cache_contract, "buffer_cache_contract", 1 },
 	{ ktest_vmap_contract, "vmap_contract", 1 },
 	{ ktest_vmalloc_contract, "vmalloc_contract", 1 },
+	{ ktest_pmm_buddy_contract, "pmm_buddy_contract", 1 },
 	{ ktest_devfs_disk_partition_bounds,
 	  "devfs_disk_partition_bounds", 1 },
 	{ ktest_gpt_partition_table, "gpt_partition_table", 1 },
