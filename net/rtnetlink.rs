@@ -33,6 +33,7 @@ const IFLA_TXQLEN: u16 = 13;
 const IFLA_OPERSTATE: u16 = 16;
 const IFLA_LINKMODE: u16 = 17;
 const IFLA_STATS64: u16 = 23;
+const IFLA_ALT_IFNAME: u16 = 53;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const IFA_LABEL: u16 = 3;
@@ -61,6 +62,28 @@ fn u16_at(b: &[u8], at: usize) -> Option<u16> {
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_ne_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// The value of the first route attribute `kind` in `b[at..]`, where the
+/// attributes of a request start; a malformed one ends the search.
+fn attr_value(b: &[u8], mut at: usize, kind: u16) -> Option<&[u8]> {
+    while let (Some(len), Some(k)) = (u16_at(b, at), u16_at(b, at + 2)) {
+        let len = usize::from(len);
+        if len < 4 {
+            return None;
+        }
+        let value = b.get(at + 4..at + len)?;
+        if k & 0x3fff == kind {
+            return Some(value);
+        }
+        at += align4(len);
+    }
+    None
+}
+
+/// A name attribute up to its NUL, as compared with an interface's name.
+fn name_of(value: &[u8]) -> &[u8] {
+    value.iter().position(|&c| c == 0).map_or(value, |n| &value[..n])
 }
 
 fn header(b: &[u8]) -> Option<Header> {
@@ -230,11 +253,21 @@ fn get_link(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
         }
         return w.done(h.seq);
     }
-    // One interface, by ifi_index.
+    // One interface, by ifi_index, else by IFLA_IFNAME or IFLA_ALT_IFNAME
+    // (Linux rtnl_getlink()); with neither the request names nothing.
     let index = u32_at(msg, NLMSG_HDRLEN + 4).ok_or(EINVAL)? as i32;
+    let attrs = NLMSG_HDRLEN + IFINFOMSG_LEN;
+    let name = attr_value(msg, attrs, IFLA_IFNAME)
+        .or_else(|| attr_value(msg, attrs, IFLA_ALT_IFNAME))
+        .map(name_of);
+    if index <= 0 && name.is_none() {
+        return Err(EINVAL);
+    }
     let mut i = 0;
     while let Some(l) = netlink::link_at(i) {
-        if l.ifindex == index {
+        let (own, n) = c_name(&l.name);
+        let hit = if index > 0 { l.ifindex == index } else { name == Some(&own[..n - 1]) };
+        if hit {
             return w.message(RTM_NEWLINK, 0, h.seq, &|m| link_msg(m, &l));
         }
         i += 1;

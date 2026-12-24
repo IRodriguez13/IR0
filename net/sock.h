@@ -114,6 +114,10 @@ struct socket
 	ino_t ino;            /* its inode number in Linux sockfs */
 	uint32_t uid;         /* its creator's euid and egid (Linux fsuid) */
 	uint32_t gid;
+	/* SO_SNDBUF / SO_RCVBUF as getsockopt(2) reports them; 0: the default.
+	 * IR0's queues are not sized by them. */
+	int sndbuf;
+	int rcvbuf;
 	uint64_t rcvtimeo_ms; /* 0: no limit */
 	uint64_t sndtimeo_ms;
 	/* Its file, without a reference (it holds the socket); none yet for a

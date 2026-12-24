@@ -1378,3 +1378,114 @@ int sock_rtnetlink_dumps(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* What getsockopt(2) says of @name on @s, or -1. */
+static long sock_buf(long s, int name)
+{
+	int v = -1;
+	unsigned int len = sizeof(v);
+
+	if (S5(SYS_getsockopt, s, SOL_SOCKET, name, &v, &len) != 0 || len != sizeof(v))
+		return -1;
+	return v;
+}
+
+/*
+ * SO_SNDBUF and SO_RCVBUF on every family (Linux sock_setsockopt()): the
+ * kernel keeps twice the request, at least SOCK_MIN_SNDBUF 4608 and
+ * SOCK_MIN_RCVBUF 2304, the request capped by net.core.wmem_max and
+ * rmem_max (212992); the *FORCE twins skip the cap.
+ */
+int sock_buffer_sizes(void)
+{
+	long fds[3];
+	int sv[2];
+	int v;
+	int i;
+
+	OK(fds[0], S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	fds[1] = sv[0];
+	OK(fds[2], S3(SYS_socket, AF_NETLINK, SOCK_RAW, 0));
+	for (i = 0; i < 3; i++)
+	{
+		CHECK(sock_buf(fds[i], SO_SNDBUF) > 0 && sock_buf(fds[i], SO_RCVBUF) > 0);
+		v = 65536;
+		EXPECT(S5(SYS_setsockopt, fds[i], SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)), 0);
+		EXPECT(sock_buf(fds[i], SO_SNDBUF), 131072);
+		EXPECT(S5(SYS_setsockopt, fds[i], SOL_SOCKET, SO_RCVBUF, &v, sizeof(v)), 0);
+		EXPECT(sock_buf(fds[i], SO_RCVBUF), 131072);
+		v = 1;
+		EXPECT(S5(SYS_setsockopt, fds[i], SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)), 0);
+		EXPECT(sock_buf(fds[i], SO_SNDBUF), 4608);
+		EXPECT(S5(SYS_setsockopt, fds[i], SOL_SOCKET, SO_RCVBUF, &v, sizeof(v)), 0);
+		EXPECT(sock_buf(fds[i], SO_RCVBUF), 2304);
+		v = 1 << 24;
+		EXPECT(S5(SYS_setsockopt, fds[i], SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)), 0);
+		EXPECT(sock_buf(fds[i], SO_SNDBUF), 425984);
+		/* The tests run as root: CAP_NET_ADMIN lifts the cap. */
+		EXPECT(S5(SYS_setsockopt, fds[i], SOL_SOCKET, SO_RCVBUFFORCE, &v, sizeof(v)), 0);
+		EXPECT(sock_buf(fds[i], SO_RCVBUF), 1 << 25);
+		EXPECT_ERR(S5(SYS_setsockopt, fds[i], SOL_SOCKET, SO_SNDBUF, &v, 2), EINVAL);
+	}
+	return CONF_PASS;
+}
+
+/* RTM_GETLINK for one interface, as `ip link show lo` sends it. */
+struct nl_getlink
+{
+	uint32_t len;
+	uint16_t type;
+	uint16_t flags;
+	uint32_t seq;
+	uint32_t pid;
+	uint8_t ifi[16];	/* struct ifinfomsg, ifi_index 0 */
+	uint16_t mask_len;	/* IFLA_EXT_MASK = RTEXT_FILTER_VF | _SKIP_STATS */
+	uint16_t mask_type;
+	uint32_t mask;
+	uint16_t name_len;	/* IFLA_IFNAME */
+	uint16_t name_type;
+	char name[8];
+};
+
+/* The answer to one RTM_GETLINK naming @name: ifindex, or -errno. */
+static long nl_getlink_name(long fd, const char *name, int with_name)
+{
+	struct nl_getlink req = { sizeof(req), RTM_GETLINK_, 0x1, 7, 0, { 0 },
+				  8, 29, 9, 4, IFLA_IFNAME_, { 0 } };
+	static uint8_t buf[2048];
+	int i;
+	long n;
+
+	for (i = 0; name[i] && i < 7; i++)
+		req.name[i] = name[i];
+	req.name_len = (uint16_t)(4 + i + 1);
+	if (!with_name)
+		req.len = sizeof(req) - 12;
+	if (S6(SYS_sendto, fd, &req, req.len, 0, 0, 0) != (long)req.len)
+		return -1000;
+	n = S6(SYS_recvfrom, fd, buf, sizeof(buf), 0, 0, 0);
+	if (n < 20 || *(uint32_t *)(buf + 8) != 7)
+		return -1001;
+	if (*(uint16_t *)(buf + 4) == NL_ERROR)
+		return *(int32_t *)(buf + 16);
+	if (*(uint16_t *)(buf + 4) != RTM_NEWLINK_ || n < 32)
+		return -1002;
+	return *(int32_t *)(buf + 20);
+}
+
+/*
+ * RTM_GETLINK of one interface with ifi_index 0 names it by IFLA_IFNAME
+ * (Linux rtnl_getlink()): ifup and `ip link set lo up` find lo that way.
+ */
+int sock_rtnetlink_getlink_by_name(void)
+{
+	long fd;
+
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	EXPECT(nl_getlink_name(fd, "lo", 1), 1);
+	EXPECT(nl_getlink_name(fd, "nosuch0", 1), -ENODEV);
+	EXPECT(nl_getlink_name(fd, "lo", 0), -EINVAL);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

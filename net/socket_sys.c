@@ -15,6 +15,7 @@
 #include "scm.h"
 #include "sock.h"
 #include "socket_syscalls.h"
+#include <ir0/capability.h>
 #include <ir0/clock.h>
 #include <ir0/console.h>
 #include <ir0/copy_user.h>
@@ -34,6 +35,13 @@
 
 /* Linux net.core.optmem_max: the most control data of a sendmsg(2). */
 #define SOCK_OPTMEM_MAX 131072U
+/* Linux net.core.{w,r}mem_default and _max, and SOCK_MIN_{SND,RCV}BUF. */
+#define SOCK_BUF_DEFAULT 212992
+#define SOCK_BUF_MAX 212992
+#define SOCK_MIN_SNDBUF 4608
+#define SOCK_MIN_RCVBUF 2304
+/* What a *FORCE request may ask before doubling (Linux INT_MAX / 2). */
+#define SOCK_BUF_FORCE_MAX 0x3fffffff
 
 static const struct file_operations sock_fops;
 
@@ -639,6 +647,28 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	return err ? err : n;
 }
 
+/*
+ * Linux sock_setsockopt() SO_SNDBUF and kin: the request, as unsigned, at
+ * most net.core.*mem_max unless @force (CAP_NET_ADMIN), is kept doubled
+ * for the bookkeeping overhead, and never below @min.
+ */
+static int sock_set_buf(int *buf, int force, int min, const void *val, socklen_t len)
+{
+	int req;
+
+	if (len < sizeof(int))
+		return -EINVAL;
+	if (force && !capable(CAP_NET_ADMIN))
+		return -EPERM;
+	req = *(const int *)val;
+	if (force)
+		req = req < SOCK_BUF_FORCE_MAX ? req : SOCK_BUF_FORCE_MAX;
+	else if ((unsigned int)req > SOCK_BUF_MAX)
+		req = SOCK_BUF_MAX;
+	*buf = req * 2 > min ? req * 2 : min;
+	return 0;
+}
+
 static int sock_set_timeout(uint64_t *timeo_ms, const void *val, socklen_t len)
 {
 	struct timeval tv;
@@ -685,6 +715,14 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 				return -EINVAL;
 			sock->passcred = *(int *)val != 0;
 			return 0;
+		case SO_SNDBUF:
+		case SO_SNDBUFFORCE:
+			return sock_set_buf(&sock->sndbuf, optname == SO_SNDBUFFORCE,
+					    SOCK_MIN_SNDBUF, val, optlen);
+		case SO_RCVBUF:
+		case SO_RCVBUFFORCE:
+			return sock_set_buf(&sock->rcvbuf, optname == SO_RCVBUFFORCE,
+					    SOCK_MIN_RCVBUF, val, optlen);
 		case SO_RCVTIMEO:
 			return sock_set_timeout(&sock->rcvtimeo_ms, val, optlen);
 		case SO_SNDTIMEO:
@@ -722,6 +760,12 @@ static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 		break;
 	case SO_PASSCRED:
 		v = sock->passcred;
+		break;
+	case SO_SNDBUF:
+		v = sock->sndbuf ? sock->sndbuf : SOCK_BUF_DEFAULT;
+		break;
+	case SO_RCVBUF:
+		v = sock->rcvbuf ? sock->rcvbuf : SOCK_BUF_DEFAULT;
 		break;
 	case SO_ERROR:
 		v = sock->ops->take_error ? sock->ops->take_error(sock) : 0;

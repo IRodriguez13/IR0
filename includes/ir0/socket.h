@@ -36,6 +36,10 @@
 #define SOL_SOCKET  1
 #define SO_ERROR    4
 #define SO_TYPE     3
+#define SO_SNDBUF   7
+#define SO_RCVBUF   8
+#define SO_SNDBUFFORCE 32
+#define SO_RCVBUFFORCE 33
 #define SO_REUSEADDR 2
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
