@@ -112,6 +112,12 @@ void mm_pte_mark_cow(uint64_t *e)
 		     IR0_MM_MAP_COW;
 }
 
+void mm_pte_wrprotect(uint64_t *e)
+{
+	if (e)
+		*e &= ~(uint64_t)IR0_MM_MAP_WRITE;
+}
+
 uint64_t mm_make_table_pte(uintptr_t phys, int user)
 {
 	uint64_t e = ((uint64_t)phys & X86_PTE_PFN_MASK) | X86_PTE_PRESENT | X86_PTE_RW;

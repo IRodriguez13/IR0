@@ -94,6 +94,8 @@ uint64_t mm_make_swap_pte(unsigned type, uint64_t offset);
 uintptr_t mm_pte_phys(uint64_t e);
 uint64_t mm_pte_mapping_flags(uint64_t e);
 void mm_pte_mark_cow(uint64_t *e);
+/* No more writes through *@e, every other bit kept (Linux pte_wrprotect()). */
+void mm_pte_wrprotect(uint64_t *e);
 
 /*
  * Portable leaf predicates (Linux pte_present/pte_write/...). Common code must

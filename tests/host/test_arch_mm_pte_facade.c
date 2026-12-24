@@ -17,6 +17,7 @@ uintptr_t mm_pte_phys(uint64_t e);
 uint64_t mm_make_table_pte(uintptr_t phys, int user);
 uint64_t mm_make_leaf_pte(uintptr_t phys, uint64_t flags12, int exec);
 void mm_pte_set_user(uint64_t *e);
+void mm_pte_wrprotect(uint64_t *e);
 
 void test_arch_mm_pte_facade(void)
 {
@@ -51,6 +52,15 @@ void test_arch_mm_pte_facade(void)
 	ASSERT(!(e & 0x4ULL));
 	mm_pte_set_user(&e);
 	ASSERT(e & 0x4ULL);
+
+	/* Write-protect keeps the frame, user access and NX. */
+	e = mm_make_leaf_pte(0x6000UL, 0x6ULL, 0); /* RW | USER */
+	ASSERT(e & 0x2ULL);
+	mm_pte_wrprotect(&e);
+	ASSERT(!(e & 0x2ULL));
+	ASSERT(e & 0x4ULL);
+	ASSERT(e & (1ULL << 63));
+	ASSERT_EQ(0x6000UL, (unsigned long)mm_pte_phys(e));
 
 	e = mm_make_swap_pte(3, 12);
 	ASSERT(!mm_pte_present(e));

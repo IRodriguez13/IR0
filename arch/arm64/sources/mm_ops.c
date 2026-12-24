@@ -224,6 +224,12 @@ void mm_pte_mark_cow(uint64_t *e)
 		*e |= A64_PTE_AP_RO | A64_PTE_SW_COW | A64_PTE_NG;
 }
 
+void mm_pte_wrprotect(uint64_t *e)
+{
+	if (e)
+		*e |= A64_PTE_AP_RO;
+}
+
 uint64_t mm_make_table_pte(uintptr_t phys, int user)
 {
 	uint64_t e = ((uint64_t)phys & A64_PTE_PFN_MASK) | A64_PTE_VALID | A64_PTE_TABLE;

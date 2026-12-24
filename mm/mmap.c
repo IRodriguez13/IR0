@@ -362,13 +362,10 @@ static void mm_wrprotect_mapping(mm_struct_t *mm, const void *mapping,
 			uintptr_t va = (uintptr_t)vma->addr +
 				       (from - vma->pgoff) * PAGE_SIZE_4KB;
 			uint64_t *pte = paging_get_pte(mm->page_directory, va);
-			uint64_t flags;
 
 			if (!pte || !pte_user(*pte) || !pte_write(*pte))
 				continue;
-			flags = mm_pte_mapping_flags(*pte) & ~(uint64_t)PAGE_RW;
-			*pte = mm_make_leaf_pte(mm_pte_phys(*pte), flags,
-						mm_pte_executable(*pte));
+			mm_pte_wrprotect(pte);
 			changed = 1;
 		}
 		if (changed)

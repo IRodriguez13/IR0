@@ -82,3 +82,9 @@ void mm_pte_set_user(uint64_t *e)
 	if (e)
 		*e |= X86_PTE_USER;
 }
+
+void mm_pte_wrprotect(uint64_t *e)
+{
+	if (e)
+		*e &= ~(uint64_t)X86_PTE_RW;
+}
