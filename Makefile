@@ -854,9 +854,11 @@ DISK_OBJS = \
 # includes/ir0/drm/ changes the layout Rust allocates (stale bindings
 # corrupt memory silently).
 RUST_C_HEADERS = $(shell find includes arch/$(ARCH)/include -name '*.h' 2>/dev/null)
-RUST_KERNEL_SRC = $(wildcard drivers/storage/*.rs drivers/usb/*.rs drivers/virtio/*.rs \
-	rust/kernel/virtio/*.rs \
-	drivers/bluetooth/*.rs rust/kernel/*.rs rust/kernel/Cargo.toml \
+# Every Rust source of the tree, wherever a subsystem keeps it (the crate
+# pulls them in with #[path]): a hand list missed net/rtnetlink.rs.
+RUST_TREE_SRC = $(shell find . -path ./build -prune -o -path ./target -prune -o \
+	-name '*.rs' -print 2>/dev/null)
+RUST_KERNEL_SRC = $(RUST_TREE_SRC) $(wildcard rust/kernel/Cargo.toml \
 	rust/bindings/*.h rust/*.json) $(RUST_C_HEADERS) scripts/rust_kernel_build.sh
 
 build/rust/$(ARCH)/libir0_kernel.a: .config $(RUST_KERNEL_SRC) | $(AUTOCONF_HDR)
