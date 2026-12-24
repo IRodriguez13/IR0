@@ -159,7 +159,9 @@ static enum pf_result pf_object_page(process_t *p, struct mmap_region *vma,
 static enum pf_result pf_swap_page(process_t *p, const struct mmap_region *vma,
 				   uintptr_t page)
 {
+	/* MADV_RANDOM: no readahead (Linux swap_vma_readahead()). */
 	switch (ir0_swap_in_page(p->mm, page,
+				 (vma->vm_flags & VMA_RAND_READ) ? page + PAGE_SIZE_4KB : vma_end(vma),
 				 prot_leaf_flags(vma->prot)))
 	{
 	case 0:

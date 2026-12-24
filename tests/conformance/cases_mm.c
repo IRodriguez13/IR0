@@ -1285,6 +1285,8 @@ static int swap_paging_out(const char *area)
 	p = (volatile unsigned char *)a;
 	for (i = 0; i < SWAP_PAGES; i++)
 		p[i * PG] = p[i * PG + PG - 1] = (unsigned char)(i + 1);
+	/* Page by page below: no readahead (MADV_RANDOM, as on Linux). */
+	EXPECT(S3(SYS_madvise, a, SWAP_PAGES * PG, MADV_RANDOM), 0);
 	EXPECT(S3(SYS_mprotect, a + PG, PG, PROT_READ), 0);
 	EXPECT(S3(SYS_madvise, a, SWAP_PAGES * PG, MADV_PAGEOUT), 0);
 	EXPECT(swap_free_kb(), total - SWAP_PAGES * kb);

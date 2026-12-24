@@ -163,7 +163,7 @@ static int frb_world_setup(struct frb_world *w)
 	if (ir0_swap_area_install(FRB_SWAP_PATH, IR0_SWAP_KIND_BLOCK, 0, 2,
 				  &ext, 1, 8) != 0)
 		return -1;
-	if (ir0_swap_slot_alloc(&w->swap_type, &w->swap_offset) != 0)
+	if (ir0_swap_slot_alloc(&w->swap_type, &w->swap_offset, 1) != 1)
 		return -1;
 	if (map_user_region_in_directory(root, w->va, FRB_PAGE, PAGE_RW) != 0 ||
 	    map_user_region_in_directory(root, w->va + 2 * FRB_PAGE, FRB_PAGE,

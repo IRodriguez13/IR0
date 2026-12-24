@@ -48,7 +48,7 @@ int ir0_swap_area_install(const char *path, int kind, int flags, uint32_t dev,
 			  uint32_t last_page);
 int ir0_swap_area_remove(const char *path);
 int ir0_swap_path_busy(const char *path);
-int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset);
+int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset, unsigned count);
 int ir0_swap_slot_put(unsigned type, uint64_t offset);
 int ir0_swap_slot_busy(unsigned type);
 void ir0_swap_get_stats(struct ir0_swap_stats *out);
@@ -108,7 +108,7 @@ void test_swap_header_and_areas(void)
 	TEST_END();
 
 	TEST_BEGIN("swap_slot_alloc_put");
-	ASSERT(ir0_swap_slot_alloc(&type, &offset) == 0);
+	ASSERT(ir0_swap_slot_alloc(&type, &offset, 1) == 1);
 	ASSERT_EQ(type, 0U);
 	ASSERT(offset >= 1ULL);
 	ASSERT(ir0_swap_slot_busy(type) == 1);

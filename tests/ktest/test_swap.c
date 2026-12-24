@@ -39,7 +39,7 @@ void ktest_swap_header_and_area(void)
 	KASSERT(ir0_swap_area_install("/ktest-swap", IR0_SWAP_KIND_BLOCK, 0, 2,
 				      &ext, 1, 8) == 0);
 	KASSERT(ir0_swap_path_busy("/ktest-swap") == 1);
-	KASSERT(ir0_swap_slot_alloc(&type, &offset) == 0);
+	KASSERT(ir0_swap_slot_alloc(&type, &offset, 1) == 1);
 	KASSERT(ir0_swap_slot_get(type, offset) == 0);
 	KASSERT(ir0_swap_slot_put(type, offset) == 0);
 	KASSERT(ir0_swap_slot_put(type, offset) == 0);

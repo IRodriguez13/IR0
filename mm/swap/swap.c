@@ -241,15 +241,48 @@ int ir0_swap_path_busy(const char *path)
 	return busy;
 }
 
-int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset)
+/*
+ * The first slot of @count free ones in a row from the cursor on, round
+ * once; else the first free slot. The area has one; swap_area_lock held.
+ */
+static uint32_t swap_find_run(const struct ir0_swap_area *area, unsigned count)
 {
+	uint32_t start = area->cluster_next >= 1 && area->cluster_next <= area->last_page ?
+				 area->cluster_next : 1;
+	uint32_t first_free = 0;
+	uint32_t run = 0;
+	uint32_t page = start;
+	uint32_t seen;
+
+	for (seen = 0; seen < area->last_page; seen++)
+	{
+		if (page == 1)
+			run = 0;
+		if (bitmap_test(area->bitmap, page))
+			run = 0;
+		else
+		{
+			if (!first_free)
+				first_free = page;
+			if (++run == count)
+				return page + 1 - count;
+		}
+		page = page < area->last_page ? page + 1 : 1;
+	}
+	return first_free;
+}
+
+int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset, unsigned count)
+{
+	struct ir0_swap_area *area;
 	unsigned long irq_flags;
 	int best_prio = -1;
 	unsigned best = IR0_SWAP_MAX_AREAS;
 	unsigned i;
 	uint32_t page;
+	uint32_t n;
 
-	if (!type || !offset)
+	if (!type || !offset || count == 0)
 		return -EINVAL;
 	irq_flags = ir0_spin_lock_irqsave(&swap_area_lock);
 	for (i = 0; i < IR0_SWAP_MAX_AREAS; i++)
@@ -262,26 +295,30 @@ int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset)
 			best_prio = g_areas[i].prio;
 		}
 	}
-	if (best == IR0_SWAP_MAX_AREAS)
+	if (best == IR0_SWAP_MAX_AREAS || g_areas[best].inuse >= g_areas[best].last_page)
 	{
 		ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
 		return -ENOSPC;
 	}
-	for (page = 1; page <= g_areas[best].last_page; page++)
+	area = &g_areas[best];
+	/*
+	 * Next fit from the cursor, round once, for @count free slots in a
+	 * row (Linux's swap clusters): pages written together come back
+	 * together. Without such a run, the first free slot.
+	 */
+	page = swap_find_run(area, count);
+	for (n = 0; n < count && page + n <= area->last_page &&
+		    !bitmap_test(area->bitmap, page + n); n++)
 	{
-		if (!bitmap_test(g_areas[best].bitmap, page))
-		{
-			bitmap_set(g_areas[best].bitmap, page);
-			g_areas[best].refs[page] = 1;
-			g_areas[best].inuse++;
-			*type = best;
-			*offset = page;
-			ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
-			return 0;
-		}
+		bitmap_set(area->bitmap, page + n);
+		area->refs[page + n] = 1;
 	}
+	area->inuse += n;
+	area->cluster_next = page + n;
+	*type = best;
+	*offset = page;
 	ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
-	return -ENOSPC;
+	return (int)n;
 }
 
 int ir0_swap_slot_get(unsigned type, uint64_t offset)

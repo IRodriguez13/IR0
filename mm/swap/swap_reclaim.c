@@ -15,6 +15,8 @@
 #include <ir0/process.h>
 #include <ir0/swap.h>
 #include <ir0/vma.h>
+#include <ir0/mutex.h>
+#include <string.h>
 #include <ir0/tlb_sync.h>
 
 #ifndef TEST_HOST
@@ -41,78 +43,165 @@ int ir0_swap_drop_pte(uint64_t pte)
 	return ir0_swap_slot_put(type, offset);
 }
 
+/* Pages one swap request moves (Linux SWAP_CLUSTER_MAX, and readahead's window). */
+#define SWAP_CLUSTER 32U
+#define SWAP_READAHEAD 8U
+
 /*
- * Write the private page at @va to a slot and free its frame. The mmap_lock
- * of @mm is held, as for all below.
+ * The pages of a request go through here, so a run of slots is one
+ * request whatever frames hold them.
  */
-static int swap_out_page(mm_struct_t *mm, uintptr_t va)
+static DEFINE_MUTEX(swap_cluster_lock);
+static uint8_t swap_cluster_buf[SWAP_CLUSTER * PAGE_SIZE_4KB]
+	__attribute__((aligned(PAGE_SIZE_4KB)));
+
+/* The entry of @va when its page may go to swap, else NULL. */
+static uint64_t *swap_candidate(mm_struct_t *mm, uintptr_t va)
 {
 	uint64_t *pte = paging_get_pte(mm->page_directory, va);
-	uintptr_t phys;
-	unsigned type;
-	uint64_t offset;
-	uint64_t present;
-	int rc;
 
 	/* A PROT_NONE page would come back accessible: keep it resident. */
-	if (!pte || !mm_pte_present(*pte) || !pte_user(*pte) ||
-	    pte_protnone(*pte))
-		return -ENOENT;
-	phys = mm_pte_phys(*pte);
-	if (pmm_frame_refcount(phys) != 1)
-		return -EBUSY;
-	rc = ir0_swap_slot_alloc(&type, &offset);
-	if (rc < 0)
-		return rc;
-	/*
-	 * Unmap on every CPU, then write (Linux try_to_unmap() before
-	 * pageout()): a thread could otherwise still change the page after it
-	 * was written.
-	 */
-	present = *pte;
-	*pte = mm_make_swap_pte(type, offset);
-	mm_tlb_sync_page(mm->page_directory, va);
-	rc = ir0_swap_write_page(type, offset, phys_to_virt(phys));
-	if (rc < 0)
-	{
-		*pte = present;
-		(void)ir0_swap_slot_put(type, offset);
-		return rc;
-	}
-	pmm_frame_put(phys);
-	ir0_swap_count_page(0);
-	return 0;
+	if (!pte || !mm_pte_present(*pte) || !pte_user(*pte) || pte_protnone(*pte))
+		return NULL;
+	if (pmm_frame_refcount(mm_pte_phys(*pte)) != 1)
+		return NULL;
+	return pte;
 }
 
-int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uint64_t map_flags)
+/*
+ * Write the private pages from @va on (up to @max, below @end) to a run
+ * of slots in one request and free their frames. The mmap_lock of @mm is
+ * held, as for all below. How many went (0: @va may not), or -errno;
+ * *@advance says how many pages were looked at.
+ */
+static int swap_out_cluster(mm_struct_t *mm, uintptr_t va, uintptr_t end,
+			    unsigned max, unsigned *advance)
 {
-	uint64_t *pte = paging_get_pte(mm->page_directory, va);
+	uint64_t *ptes[SWAP_CLUSTER];
+	uint64_t saved[SWAP_CLUSTER];
 	unsigned type;
 	uint64_t offset;
-	uintptr_t frame;
+	unsigned n = 0;
+	unsigned i;
+	int rc;
+
+	if (max > SWAP_CLUSTER)
+		max = SWAP_CLUSTER;
+	while (n < max && va + (uintptr_t)n * PAGE_SIZE_4KB < end &&
+	       (ptes[n] = swap_candidate(mm, va + (uintptr_t)n * PAGE_SIZE_4KB)) != NULL)
+		n++;
+	*advance = n ? n : 1;
+	if (n == 0)
+		return 0;
+	rc = ir0_swap_slot_alloc(&type, &offset, n);
+	if (rc < 0)
+		return rc;
+	n = (unsigned)rc;
+	*advance = n;
+	/*
+	 * Unmap on every CPU, then copy and write (Linux try_to_unmap()
+	 * before pageout()): a thread could otherwise still change a page
+	 * after it was written.
+	 */
+	for (i = 0; i < n; i++)
+	{
+		saved[i] = *ptes[i];
+		*ptes[i] = mm_make_swap_pte(type, offset + i);
+	}
+	if (n == 1)
+		mm_tlb_sync_page(mm->page_directory, va);
+	else
+		mm_tlb_sync_all(mm->page_directory);
+	mutex_lock(&swap_cluster_lock);
+	for (i = 0; i < n; i++)
+		memcpy(swap_cluster_buf + (size_t)i * PAGE_SIZE_4KB,
+		       phys_to_virt(mm_pte_phys(saved[i])), PAGE_SIZE_4KB);
+	rc = ir0_swap_write_pages(type, offset, n, swap_cluster_buf);
+	mutex_unlock(&swap_cluster_lock);
+	if (rc < 0)
+	{
+		for (i = 0; i < n; i++)
+		{
+			*ptes[i] = saved[i];
+			(void)ir0_swap_slot_put(type, offset + i);
+		}
+		return rc;
+	}
+	for (i = 0; i < n; i++)
+	{
+		pmm_frame_put(mm_pte_phys(saved[i]));
+		ir0_swap_count_page(0);
+	}
+	return (int)n;
+}
+
+int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uintptr_t end, uint64_t map_flags)
+{
+	uint64_t *pte = paging_get_pte(mm->page_directory, va);
+	uintptr_t frames[SWAP_READAHEAD];
+	unsigned type;
+	uint64_t offset;
+	unsigned n = 1;
+	unsigned i;
 	int rc;
 
 	if (!pte || !mm_pte_is_swap(*pte))
 		return -ENOENT;
 	mm_pte_swap_decode(*pte, &type, &offset);
-	frame = mm_alloc_frame(MM_ALLOC_ATOMIC);
-	if (!frame)
-		return -ENOMEM;
-	rc = ir0_swap_read_page(type, offset, phys_to_virt(frame));
-	if (rc == 0)
-		rc = map_page_in_directory(mm->page_directory, va, frame,
-					   map_flags);
-	if (rc < 0)
+	/* Readahead: the pages after it whose slots follow its own. */
+	while (n < SWAP_READAHEAD && va + (uintptr_t)n * PAGE_SIZE_4KB < end)
 	{
-		pmm_free_frame(frame);
-		return rc;
+		uint64_t *next = paging_get_pte(mm->page_directory,
+						va + (uintptr_t)n * PAGE_SIZE_4KB);
+		unsigned t;
+		uint64_t o;
+
+		if (!next || !mm_pte_is_swap(*next))
+			break;
+		mm_pte_swap_decode(*next, &t, &o);
+		if (t != type || o != offset + n)
+			break;
+		n++;
 	}
-	(void)ir0_swap_slot_put(type, offset);
-	if (map_flags & PAGE_EXEC)
-		paging_sync_icache_user(mm->page_directory, va, PAGE_SIZE_4KB);
-	mm_tlb_sync_page(mm->page_directory, va);
-	ir0_swap_count_page(1);
-	return 0;
+	for (i = 0; i < n; i++)
+	{
+		frames[i] = mm_alloc_frame(MM_ALLOC_ATOMIC);
+		if (!frames[i])
+			break;
+	}
+	if (i == 0)
+		return -ENOMEM;
+	n = i;
+	if (n == 1)
+		rc = ir0_swap_read_pages(type, offset, 1, phys_to_virt(frames[0]));
+	else
+	{
+		mutex_lock(&swap_cluster_lock);
+		rc = ir0_swap_read_pages(type, offset, n, swap_cluster_buf);
+		for (i = 0; rc == 0 && i < n; i++)
+			memcpy(phys_to_virt(frames[i]), swap_cluster_buf + (size_t)i * PAGE_SIZE_4KB,
+			       PAGE_SIZE_4KB);
+		mutex_unlock(&swap_cluster_lock);
+	}
+	for (i = 0; i < n; i++)
+	{
+		uintptr_t at = va + (uintptr_t)i * PAGE_SIZE_4KB;
+
+		if (rc == 0)
+			rc = map_page_in_directory(mm->page_directory, at, frames[i], map_flags);
+		if (rc < 0)
+		{
+			pmm_free_frame(frames[i]);
+			continue;
+		}
+		(void)ir0_swap_slot_put(type, offset + i);
+		if (map_flags & PAGE_EXEC)
+			paging_sync_icache_user(mm->page_directory, at, PAGE_SIZE_4KB);
+		mm_tlb_sync_page(mm->page_directory, at);
+		ir0_swap_count_page(1);
+	}
+	/* What readahead could not bring stays in swap; the page asked for may not. */
+	return mm_pte_is_swap(*pte) ? (rc < 0 ? rc : -EIO) : 0;
 }
 
 /*
@@ -137,10 +226,14 @@ static uint64_t swap_out_walk(mm_struct_t *mm, uintptr_t start, uintptr_t end,
 			va = next;
 			continue;
 		}
-		rc = swap_out_page(mm, va);
-		va += PAGE_SIZE_4KB;
-		if (rc == 0)
-			done++;
+		unsigned advance;
+
+		rc = swap_out_cluster(mm, va, end,
+				      target - done < SWAP_CLUSTER ? (unsigned)(target - done) : SWAP_CLUSTER,
+				      &advance);
+		va += (uintptr_t)advance * PAGE_SIZE_4KB;
+		if (rc > 0)
+			done += (uint64_t)rc;
 		else if (rc == -ENOSPC)
 			break;
 	}
@@ -196,7 +289,7 @@ static int swap_in_range(mm_struct_t *mm, uintptr_t start, uintptr_t end,
 		if (!pte || !mm_pte_is_swap(*pte))
 			continue;
 		mm_pte_swap_decode(*pte, &area, &offset);
-		rc = area == type ? ir0_swap_in_page(mm, va, map_flags) : 0;
+		rc = area == type ? ir0_swap_in_page(mm, va, end, map_flags) : 0;
 		if (rc != 0)
 			return rc;
 	}
@@ -328,10 +421,11 @@ int ir0_swap_drop_pte(uint64_t pte)
 	return 0;
 }
 
-int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uint64_t map_flags)
+int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uintptr_t end, uint64_t map_flags)
 {
 	(void)mm;
 	(void)va;
+	(void)end;
 	(void)map_flags;
 	return -ENOSYS;
 }

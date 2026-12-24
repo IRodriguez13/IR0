@@ -97,19 +97,25 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 int ir0_swap_area_remove(const char *path);
 int ir0_swap_path_busy(const char *path);
 
-int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset);
+/*
+ * Up to @count free slots in a row of the highest-priority area: the
+ * first at *@offset of area *@type. How many (at least one), or -ENOSPC.
+ */
+int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset, unsigned count);
 int ir0_swap_slot_get(unsigned type, uint64_t offset);
 int ir0_swap_slot_put(unsigned type, uint64_t offset);
 int ir0_swap_slot_busy(unsigned type);
 
-int ir0_swap_read_page(unsigned type, uint64_t offset, void *buf);
-int ir0_swap_write_page(unsigned type, uint64_t offset, const void *buf);
+/* @count pages from slot @offset on, to or from @buf, in as few requests as the disk allows. */
+int ir0_swap_read_pages(unsigned type, uint64_t offset, unsigned count, void *buf);
+int ir0_swap_write_pages(unsigned type, uint64_t offset, unsigned count, const void *buf);
 
 /*
- * Bring the page at @va back from swap; the mmap_lock of @mm is held.
- * -ENOENT when it is not there, -ENOMEM, or the error of the disk.
+ * Bring the page at @va back from swap, and the pages after it below @end
+ * that sit in the slots after its (readahead); the mmap_lock of @mm is
+ * held. -ENOENT when it is not there, -ENOMEM, or the error of the disk.
  */
-int ir0_swap_in_page(struct mm_struct *mm, uintptr_t va, uint64_t map_flags);
+int ir0_swap_in_page(struct mm_struct *mm, uintptr_t va, uintptr_t end, uint64_t map_flags);
 /* Page out up to @target private pages of [start, end), likewise. How many. */
 uint64_t ir0_swap_out_range(struct mm_struct *mm, uintptr_t start, uintptr_t end,
 			    uint64_t target);

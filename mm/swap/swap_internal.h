@@ -22,6 +22,7 @@ struct ir0_swap_area
 	dev_t dev;
 	uint32_t last_page;
 	uint32_t inuse;
+	uint32_t cluster_next;	/* next-fit cursor (Linux si->cluster_next) */
 	uint8_t *bitmap;
 	uint16_t *refs;
 	uint8_t *state;
