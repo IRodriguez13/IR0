@@ -166,6 +166,10 @@ struct dma_buf_sync
 };
 
 #define DRM_IOCTL_GEM_CLOSE _IOW(DRM_IOCTL_BASE, 0x09, struct drm_gem_close)
+#define DRM_IOCTL_SET_MASTER _IO(DRM_IOCTL_BASE, 0x1e)
+#define DRM_IOCTL_DROP_MASTER _IO(DRM_IOCTL_BASE, 0x1f)
+#define DRM_IOCTL_MODE_GETFB _IOWR(DRM_IOCTL_BASE, 0xAD, struct drm_mode_fb_cmd)
+#define DRM_IOCTL_MODE_GETFB2 _IOWR(DRM_IOCTL_BASE, 0xCE, struct drm_mode_fb_cmd2)
 #define DRM_IOCTL_PRIME_HANDLE_TO_FD _IOWR(DRM_IOCTL_BASE, 0x2d, struct drm_prime_handle)
 #define DRM_IOCTL_PRIME_FD_TO_HANDLE _IOWR(DRM_IOCTL_BASE, 0x2e, struct drm_prime_handle)
 #define DRM_CAP_PRIME 0x5
@@ -772,7 +776,9 @@ int drm_atomic_modeset(void)
 	req.flags = DRM_MODE_ATOMIC_ALLOW_MODESET;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ATOMIC, &req), 0);
 	CHECK(drm_prop(fd, crtc, DRM_MODE_OBJECT_CRTC, "ACTIVE", &v) && v == 0);
-	/* Legacy clients may not use ATOMIC. */
+	/* Legacy clients may not use ATOMIC, even as master. */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_DROP_MASTER, 0), 0);
+	EXPECT(S3(SYS_ioctl, legacy, DRM_IOCTL_SET_MASTER, 0), 0);
 	EXPECT_ERR(S3(SYS_ioctl, legacy, DRM_IOCTL_MODE_ATOMIC, &req), EINVAL);
 	EXPECT(S1(SYS_close, legacy), 0);
 	EXPECT(S1(SYS_close, fd), 0);
@@ -1243,5 +1249,98 @@ int drm_prime_render(void)
 	CHECK(buf_map[0] == 0x12345678 && buf_map[1] == 0x9abcdef0);
 	EXPECT(S2(SYS_munmap, (long)buf_map, create.size), 0);
 	EXPECT(S1(SYS_close, prime.fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * DRM master: the first open of the card may modeset, others get EACCES;
+ * master moves with DROP_MASTER/SET_MASTER. GETFB and GETFB2 describe a
+ * framebuffer and give the master a new handle of its buffer.
+ */
+int drm_master_getfb(void)
+{
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_map_dumb map = { 0 };
+	struct drm_mode_fb_cmd2 fb = { 0 };
+	struct drm_mode_fb_cmd get = { 0 };
+	struct drm_mode_fb_cmd2 get2 = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	volatile unsigned int *pixels;
+	volatile unsigned int *again;
+	unsigned int crtc;
+	long a;
+	long b;
+
+	a = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (a == -ENOENT)
+		return CONF_TCONF;
+	CHECK(a >= 0);
+	OK(b, S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0));
+	res.count_crtcs = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	EXPECT(S3(SYS_ioctl, b, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	/* Only the master modesets; the other may not take or drop it. */
+	EXPECT_ERR(drm_crtc_off(b, crtc), EACCES);
+	EXPECT_ERR(S3(SYS_ioctl, b, DRM_IOCTL_DROP_MASTER, 0), EINVAL);
+	EXPECT_ERR(S3(SYS_ioctl, b, DRM_IOCTL_SET_MASTER, 0), EBUSY);
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_SET_MASTER, 0), 0);
+
+	create.width = 64;
+	create.height = 32;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	map.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_MODE_MAP_DUMB, &map), 0);
+	pixels = (volatile unsigned int *)S6(SYS_mmap, 0, create.size, PROT_READ | PROT_WRITE,
+					     MAP_SHARED, a, map.offset);
+	CHECK((long)pixels > 0);
+	pixels[5] = 0x00ff8800;
+	fb.width = 64;
+	fb.height = 32;
+	fb.pixel_format = DRM_FORMAT_XRGB8888;
+	fb.handles[0] = create.handle;
+	fb.pitches[0] = create.pitch;
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_MODE_ADDFB2, &fb), 0);
+
+	get.fb_id = 0xdead;
+	EXPECT_ERR(S3(SYS_ioctl, a, DRM_IOCTL_MODE_GETFB, &get), ENOENT);
+	get.fb_id = fb.fb_id;
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_MODE_GETFB, &get), 0);
+	CHECK(get.width == 64 && get.height == 32 && get.pitch == create.pitch);
+	CHECK(get.bpp == 32 && get.depth == 24);
+	/* A handle of its own: the same pixels, and closing it keeps the first. */
+	CHECK(get.handle != 0 && get.handle != create.handle);
+	map.handle = get.handle;
+	map.offset = 0;
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_MODE_MAP_DUMB, &map), 0);
+	again = (volatile unsigned int *)S6(SYS_mmap, 0, create.size, PROT_READ, MAP_SHARED, a,
+					    map.offset);
+	CHECK((long)again > 0);
+	CHECK(again[5] == 0x00ff8800);
+	EXPECT(S2(SYS_munmap, (long)again, create.size), 0);
+	gclose.handle = get.handle;
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	CHECK(pixels[5] == 0x00ff8800);
+
+	get2.fb_id = fb.fb_id;
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_MODE_GETFB2, &get2), 0);
+	CHECK(get2.width == 64 && get2.height == 32);
+	CHECK(get2.pixel_format == DRM_FORMAT_XRGB8888 && get2.flags == 0);
+	CHECK(get2.pitches[0] == create.pitch && get2.offsets[0] == 0);
+	CHECK(get2.handles[0] != 0 && get2.handles[1] == 0 && get2.modifier[0] == 0);
+	gclose.handle = get2.handles[0];
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+
+	/* Master moves: dropped, taken by CAP_SYS_ADMIN, taken back by its first holder. */
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_DROP_MASTER, 0), 0);
+	EXPECT_ERR(drm_crtc_off(a, crtc), EACCES);
+	EXPECT(S3(SYS_ioctl, b, DRM_IOCTL_SET_MASTER, 0), 0);
+	EXPECT(drm_crtc_off(b, crtc), 0);
+	EXPECT(S3(SYS_ioctl, b, DRM_IOCTL_DROP_MASTER, 0), 0);
+	EXPECT(S3(SYS_ioctl, a, DRM_IOCTL_SET_MASTER, 0), 0);
+	EXPECT(S2(SYS_munmap, (long)pixels, create.size), 0);
+	EXPECT(S1(SYS_close, b), 0);
+	EXPECT(S1(SYS_close, a), 0);
 	return CONF_PASS;
 }

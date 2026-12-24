@@ -49,6 +49,7 @@ struct drm_device
 	struct drm_gem_object *gem_objects;	/* by mmap offset */
 	uint64_t gem_next_pgoff;
 	unsigned int open_count;	/* open files of /dev/dri/cardN */
+	struct drm_file *master;	/* the file that may modeset, if any */
 	struct drm_fb_helper *fb_helper;	/* the fbdev client, if any */
 };
 

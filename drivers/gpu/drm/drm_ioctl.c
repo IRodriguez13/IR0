@@ -12,13 +12,16 @@
 #include "drm_internal.h"
 
 #include <drm/drm.h>
+#include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
+#include <ir0/mutex.h>
 #include <string.h>
 
 /* Linux drm_ioctl.h: the request number of a DRM ioctl. */
 #define DRM_IOCTL_NR(n) _IOC_NR(n)
-/* Linux enum drm_ioctl_flags: callable on a render node. */
+/* Linux enum drm_ioctl_flags: master only; callable on a render node. */
+#define DRM_MASTER (1u << 1)
 #define DRM_RENDER_ALLOW (1u << 5)
 /* Linux drm_ioctl() keeps arguments up to this size on the stack. */
 #define DRM_ARG_MAX 128
@@ -108,6 +111,51 @@ static int drm_getcap(struct drm_file *file, void *data)
 	return -EINVAL;
 }
 
+bool drm_is_current_master(const struct drm_file *file)
+{
+	return file->dev->master == file;
+}
+
+/*
+ * Become master again (Linux drm_setmaster_ioctl()): a file that was
+ * master, or CAP_SYS_ADMIN, while no other file is.
+ */
+int drm_setmaster_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_device *dev = file->dev;
+	int ret = 0;
+
+	(void)data;
+	mutex_lock(&drm_modeset_lock);
+	if (dev->master == file)
+		ret = 0;
+	else if (dev->master)
+		ret = -EBUSY;
+	else if (!file->was_master && !capable(CAP_SYS_ADMIN))
+		ret = -EACCES;
+	else
+	{
+		dev->master = file;
+		file->was_master = true;
+	}
+	mutex_unlock(&drm_modeset_lock);
+	return ret;
+}
+
+int drm_dropmaster_ioctl(struct drm_file *file, void *data)
+{
+	int ret = 0;
+
+	(void)data;
+	mutex_lock(&drm_modeset_lock);
+	if (file->dev->master != file)
+		ret = -EINVAL;
+	else
+		file->dev->master = NULL;
+	mutex_unlock(&drm_modeset_lock);
+	return ret;
+}
+
 static int drm_setclientcap(struct drm_file *file, void *data)
 {
 	struct drm_set_client_cap *req = data;
@@ -154,10 +202,14 @@ static const struct drm_ioctl_desc drm_ioctls[] = {
 	DRM_IOCTL_DEF(DRM_IOCTL_GET_CAP, drm_getcap, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF(DRM_IOCTL_PRIME_HANDLE_TO_FD, drm_prime_handle_to_fd_ioctl, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF(DRM_IOCTL_PRIME_FD_TO_HANDLE, drm_prime_fd_to_handle_ioctl, DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF(DRM_IOCTL_SET_MASTER, drm_setmaster_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_DROP_MASTER, drm_dropmaster_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETFB, drm_mode_getfb_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETFB2, drm_mode_getfb2_ioctl, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_WAIT_VBLANK, drm_wait_vblank_ioctl, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_PAGE_FLIP, drm_mode_page_flip_ioctl, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CURSOR, drm_mode_cursor_ioctl, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CURSOR2, drm_mode_cursor2_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_PAGE_FLIP, drm_mode_page_flip_ioctl, DRM_MASTER),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CURSOR, drm_mode_cursor_ioctl, DRM_MASTER),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CURSOR2, drm_mode_cursor2_ioctl, DRM_MASTER),
 	DRM_IOCTL_DEF(DRM_IOCTL_SET_CLIENT_CAP, drm_setclientcap, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETRESOURCES, drm_mode_getresources, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETCRTC, drm_mode_getcrtc, 0),
@@ -165,17 +217,17 @@ static const struct drm_ioctl_desc drm_ioctls[] = {
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETCONNECTOR, drm_mode_getconnector, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETPLANERESOURCES, drm_mode_getplane_res, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETPLANE, drm_mode_getplane, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_SETCRTC, drm_mode_setcrtc_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_SETCRTC, drm_mode_setcrtc_ioctl, DRM_MASTER),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_ADDFB, drm_mode_addfb_ioctl, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_RMFB, drm_mode_rmfb_ioctl, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_DIRTYFB, drm_mode_dirtyfb_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_DIRTYFB, drm_mode_dirtyfb_ioctl, DRM_MASTER),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_ADDFB2, drm_mode_addfb2_ioctl, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETPROPERTY, drm_mode_getproperty_ioctl, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_SETPROPERTY, drm_connector_property_set_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_SETPROPERTY, drm_connector_property_set_ioctl, DRM_MASTER),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_GETPROPBLOB, drm_mode_getblob_ioctl, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_OBJ_GETPROPERTIES, drm_mode_obj_get_properties_ioctl, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_OBJ_SETPROPERTY, drm_mode_obj_set_property_ioctl, 0),
-	DRM_IOCTL_DEF(DRM_IOCTL_MODE_ATOMIC, drm_mode_atomic_ioctl, 0),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_OBJ_SETPROPERTY, drm_mode_obj_set_property_ioctl, DRM_MASTER),
+	DRM_IOCTL_DEF(DRM_IOCTL_MODE_ATOMIC, drm_mode_atomic_ioctl, DRM_MASTER),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CREATEPROPBLOB, drm_mode_createblob_ioctl, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_DESTROYPROPBLOB, drm_mode_destroyblob_ioctl, 0),
 	DRM_IOCTL_DEF(DRM_IOCTL_MODE_CREATE_DUMB, drm_mode_create_dumb_ioctl, 0),
@@ -202,6 +254,8 @@ int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg)
 		return -EINVAL;
 	/* A render node runs no modesetting and no legacy calls (Linux drm_ioctl_permit()). */
 	if (file->render && !(desc->flags & DRM_RENDER_ALLOW))
+		return -EACCES;
+	if ((desc->flags & DRM_MASTER) && !drm_is_current_master(file))
 		return -EACCES;
 	ksize = _IOC_SIZE(desc->cmd);
 	in_size = (cmd & IOC_IN) ? _IOC_SIZE(cmd) : 0;

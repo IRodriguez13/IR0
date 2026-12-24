@@ -41,6 +41,7 @@ struct drm_file
 {
 	struct drm_device *dev;
 	bool render;		/* opened through /dev/dri/renderD* */
+	bool was_master;	/* may take master back without CAP_SYS_ADMIN */
 	bool universal_planes;
 	bool atomic;
 	bool aspect_ratio;
@@ -132,11 +133,19 @@ int drm_mode_dirtyfb_ioctl(struct drm_file *file, void *data);
 int drm_mode_setcrtc_ioctl(struct drm_file *file, void *data);
 int drm_mode_getresources(struct drm_file *file, void *data);
 struct drm_gem_object *drm_gem_object_lookup(struct drm_file *file, uint32_t handle);
+/* A new handle of @obj in @file; it takes over the caller's reference. */
+int drm_gem_handle_create(struct drm_file *file, struct drm_gem_object *obj, uint32_t *handle);
 /* @file's handle of @obj, a new one (with a reference) if it has none. */
 int drm_gem_handle_get(struct drm_file *file, struct drm_gem_object *obj, uint32_t *handle);
 /* The shmem file holding @obj's pages, referenced. */
 struct file *drm_gem_object_file(struct drm_gem_object *obj);
 int drm_prime_handle_to_fd_ioctl(struct drm_file *file, void *data);
+int drm_mode_getfb_ioctl(struct drm_file *file, void *data);
+int drm_mode_getfb2_ioctl(struct drm_file *file, void *data);
+/* @file is its card's master (Linux drm_is_current_master()). */
+bool drm_is_current_master(const struct drm_file *file);
+int drm_setmaster_ioctl(struct drm_file *file, void *data);
+int drm_dropmaster_ioctl(struct drm_file *file, void *data);
 int drm_prime_fd_to_handle_ioctl(struct drm_file *file, void *data);
 void drm_gem_release(struct drm_file *file);
 int drm_gem_mmap(struct drm_file *file, struct mmap_region *vma);

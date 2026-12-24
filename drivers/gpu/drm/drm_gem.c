@@ -144,8 +144,7 @@ static struct drm_gem_object *drm_gem_create(struct drm_device *dev, uint64_t si
 	return obj;
 }
 
-/* Give @obj a handle in @file; the handle takes over the caller's reference. */
-static int drm_gem_handle_create(struct drm_file *file, struct drm_gem_object *obj,
+int drm_gem_handle_create(struct drm_file *file, struct drm_gem_object *obj,
 				 uint32_t *handle)
 {
 	unsigned int i;

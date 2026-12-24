@@ -15,6 +15,7 @@
 
 #include <drm/drm_fourcc.h>
 #include <drm/drm_mode.h>
+#include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
@@ -36,6 +37,12 @@ static uint32_t drm_format_cpp(uint32_t format)
 		return 4;
 	}
 	return 0;
+}
+
+/* The legacy depth of @format (Linux drm_format_info.depth). */
+static uint32_t drm_format_depth(uint32_t format)
+{
+	return format == DRM_FORMAT_ARGB8888 ? 32 : 24;
 }
 
 static void drm_framebuffer_get(struct drm_framebuffer *fb)
@@ -250,6 +257,79 @@ int drm_mode_addfb_ioctl(struct drm_file *file, void *data)
 		return -EINVAL;
 	return drm_framebuffer_add(file, file, req->width, req->height, format, req->handle,
 				   req->pitch, 0, &req->fb_id);
+}
+
+/*
+ * A new handle of @fb's buffer for @file, or 0: only the master and
+ * CAP_SYS_ADMIN may read another client's pixels (Linux drm_mode_getfb()).
+ * drm_modeset_lock held.
+ */
+static int drm_framebuffer_handle(struct drm_file *file, struct drm_framebuffer *fb,
+				  uint32_t *handle)
+{
+	int ret;
+
+	*handle = 0;
+	if (!drm_is_current_master(file) && !capable(CAP_SYS_ADMIN))
+		return 0;
+	drm_gem_object_get(fb->obj);
+	ret = drm_gem_handle_create(file, fb->obj, handle);
+	if (ret)
+		drm_gem_object_put(fb->obj);
+	return ret;
+}
+
+int drm_mode_getfb_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_mode_fb_cmd *r = data;
+	struct drm_framebuffer *fb;
+	int ret;
+
+	if (!drm_core_check_feature(file->dev, DRIVER_MODESET))
+		return -EOPNOTSUPP;
+	mutex_lock(&drm_modeset_lock);
+	fb = drm_framebuffer_lookup(file->dev, r->fb_id);
+	if (!fb)
+	{
+		mutex_unlock(&drm_modeset_lock);
+		return -ENOENT;
+	}
+	r->width = fb->width;
+	r->height = fb->height;
+	r->pitch = fb->pitch;
+	r->bpp = drm_format_cpp(fb->format) * 8;
+	r->depth = drm_format_depth(fb->format);
+	ret = drm_framebuffer_handle(file, fb, &r->handle);
+	mutex_unlock(&drm_modeset_lock);
+	return ret;
+}
+
+int drm_mode_getfb2_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_mode_fb_cmd2 *r = data;
+	struct drm_framebuffer *fb;
+	int ret;
+
+	if (!drm_core_check_feature(file->dev, DRIVER_MODESET))
+		return -EOPNOTSUPP;
+	mutex_lock(&drm_modeset_lock);
+	fb = drm_framebuffer_lookup(file->dev, r->fb_id);
+	if (!fb)
+	{
+		mutex_unlock(&drm_modeset_lock);
+		return -ENOENT;
+	}
+	memset(r, 0, sizeof(*r));
+	r->fb_id = fb->base.id;
+	r->width = fb->width;
+	r->height = fb->height;
+	r->pixel_format = fb->format;
+	/* One linear plane: no modifiers, no DRM_MODE_FB_MODIFIERS. */
+	r->pitches[0] = fb->pitch;
+	r->offsets[0] = fb->offset;
+	ret = drm_framebuffer_handle(file, fb, &r->handles[0]);
+	mutex_unlock(&drm_modeset_lock);
+	return ret;
 }
 
 int drm_mode_rmfb_ioctl(struct drm_file *file, void *data)

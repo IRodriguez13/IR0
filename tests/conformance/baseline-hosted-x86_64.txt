@@ -16,6 +16,7 @@ drm_page_flip TCONF  # hosted has no GPU
 drm_cursor TCONF  # hosted has no GPU
 drm_fbdev_emulation TCONF  # hosted has no GPU
 drm_prime_render TCONF  # hosted has no GPU
+drm_master_getfb TCONF  # hosted has no GPU
 fs_sys_class_device_links TCONF  # hosted has no framebuffer
 net_tcp_echo_over_nic TCONF  # hosted has no NIC
 smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs

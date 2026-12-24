@@ -49,6 +49,25 @@ static int drm_open(struct file *f)
 	return 0;
 }
 
+/* The first open of a card's primary node is its master (Linux drm_master_open()). */
+static int drm_primary_open(struct file *f)
+{
+	int ret = drm_open(f);
+	struct drm_file *file;
+
+	if (ret)
+		return ret;
+	file = f->private_data;
+	mutex_lock(&drm_modeset_lock);
+	if (!file->dev->master)
+	{
+		file->dev->master = file;
+		file->was_master = true;
+	}
+	mutex_unlock(&drm_modeset_lock);
+	return 0;
+}
+
 /* A render node: buffers and their sharing, no display (Linux DRM_MINOR_RENDER). */
 static int drm_render_open(struct file *f)
 {
@@ -62,6 +81,11 @@ static int drm_render_open(struct file *f)
 static void drm_release(struct file *f)
 {
 	struct drm_device *dev = ((struct drm_file *)f->private_data)->dev;
+
+	mutex_lock(&drm_modeset_lock);
+	if (dev->master == f->private_data)
+		dev->master = NULL;
+	mutex_unlock(&drm_modeset_lock);
 
 	/* Framebuffers first: they hold GEM objects (Linux drm_file_free()). */
 	drm_events_release(f->private_data);
@@ -88,7 +112,7 @@ static int drm_chr_mmap(struct file *f, struct mmap_region *vma)
 static const struct file_operations drm_fops = {
 	.type = FILE_DEVFS,
 	.name = "drm",
-	.open = drm_open,
+	.open = drm_primary_open,
 	.release = drm_release,
 	.read = drm_read,
 	.poll = drm_poll,
