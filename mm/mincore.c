@@ -32,7 +32,7 @@ static int mincore_batch(process_t *p, uintptr_t start, size_t n,
 	size_t i;
 	int ret = 0;
 
-	mmap_write_lock(p->mm);
+	mmap_read_lock(p->mm);
 	for (i = 0; i < n; i++)
 	{
 		uintptr_t va = start + i * PAGE_SIZE_4KB;
@@ -46,7 +46,7 @@ static int mincore_batch(process_t *p, uintptr_t start, size_t n,
 		pte = paging_get_pte(process_pgd(p), va);
 		out[i] = pte && pte_user_page(*pte) ? 1 : 0;
 	}
-	mmap_write_unlock(p->mm);
+	mmap_read_unlock(p->mm);
 	return ret;
 }
 

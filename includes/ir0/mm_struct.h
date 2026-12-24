@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include <ir0/mutex.h>
 #include <ir0/rbtree.h>
+#include <ir0/rwsem.h>
 #include <ir0/refcount.h>
 #include <ir0/types.h>
 
@@ -36,7 +37,7 @@ struct process;
 typedef struct mm_struct
 {
 	refcount_t refcount;
-	struct mutex mmap_lock;
+	struct rw_semaphore mmap_lock;
 	uint64_t *page_directory;
 	uint8_t owns_tables;
 	struct mmap_region *mmap_list;
@@ -58,24 +59,35 @@ typedef struct mm_struct
 mm_struct_t *mm_create(void);
 
 /*
- * The VMA list, the user page tables and the cursors below change and are
- * walked under mmap_lock (Linux mmap_write_lock(); there is no shared mode).
- * The page fault handler and the copies to and from user space take it, so
- * its holder must do neither. Order: the fs-op lock goes inside it.
+ * The VMA list and tree, the user page tables and the cursors below change
+ * under mmap_lock held for writing (Linux mmap_write_lock()). Who only looks
+ * at the regions may hold it for reading. The page fault handler and the
+ * copies to and from user space take it, so its holder must do neither.
+ * Order: the fs-op lock goes inside it.
  */
 static inline void mmap_write_lock(mm_struct_t *mm)
 {
-	mutex_lock(&mm->mmap_lock);
+	down_write(&mm->mmap_lock);
 }
 
 static inline int mmap_write_trylock(mm_struct_t *mm)
 {
-	return mutex_trylock(&mm->mmap_lock);
+	return down_write_trylock(&mm->mmap_lock);
 }
 
 static inline void mmap_write_unlock(mm_struct_t *mm)
 {
-	mutex_unlock(&mm->mmap_lock);
+	up_write(&mm->mmap_lock);
+}
+
+static inline void mmap_read_lock(mm_struct_t *mm)
+{
+	down_read(&mm->mmap_lock);
+}
+
+static inline void mmap_read_unlock(mm_struct_t *mm)
+{
+	up_read(&mm->mmap_lock);
 }
 
 /* Bump refcount. Returns mm or NULL. */

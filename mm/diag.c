@@ -228,7 +228,7 @@ void pf_diag_user_segv(process_t *p, uint64_t fault_addr,
 	{
 		struct mmap_region *mr;
 
-		mmap_write_lock(p->mm);
+		mmap_read_lock(p->mm);
 		mr = find_vma(p, fault_addr);
 
 		/*
@@ -252,7 +252,7 @@ void pf_diag_user_segv(process_t *p, uint64_t fault_addr,
 					(unsigned long long)(uint64_t)mr->length,
 					(unsigned long long)(uint64_t)mr->prot,
 					(unsigned long long)(uint64_t)mr->flags);
-		mmap_write_unlock(p->mm);
+		mmap_read_unlock(p->mm);
 	}
 }
 

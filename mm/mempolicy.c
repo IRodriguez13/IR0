@@ -175,14 +175,14 @@ static int numa_vma_policy(process_t *p, unsigned long addr,
 
 	if (!p->mm)
 		return -EFAULT;
-	mmap_write_lock(p->mm);
+	mmap_read_lock(p->mm);
 	vma = find_vma(p, (uintptr_t)addr);
 	if (vma)
 	{
 		*pol = vma->policy;
 		ret = 0;
 	}
-	mmap_write_unlock(p->mm);
+	mmap_read_unlock(p->mm);
 	return ret;
 }
 
@@ -399,10 +399,10 @@ int64_t sys_move_pages(pid_t pid, unsigned long nr_pages, const void **pages,
 				break;
 			}
 		}
-		mmap_write_lock(t->mm);
+		mmap_read_lock(t->mm);
 		for (i = 0; i < n; i++)
 			st[i] = numa_page_status(t, (uintptr_t)va[i]);
-		mmap_write_unlock(t->mm);
+		mmap_read_unlock(t->mm);
 		if (n && copy_to_user(status + done, st, n * sizeof(st[0])))
 			return -EFAULT;
 		done += n;

@@ -108,7 +108,7 @@ static int futex_key_get(process_t *proc, int *uaddr, unsigned int flags,
 	if (!(flags & IR0_FUTEX_SHARED) || proc->mode != USER_MODE)
 		return 0;
 
-	mmap_write_lock(proc->mm);
+	mmap_read_lock(proc->mm);
 	vma = find_vma(proc, addr);
 	if (vma && (vma->flags & MAP_SHARED) && vma->mapping)
 	{
@@ -116,7 +116,7 @@ static int futex_key_get(process_t *proc, int *uaddr, unsigned int flags,
 		key->word = vma_pgoff(vma, addr) * PAGE_SIZE_4KB +
 			    (addr & FUTEX_PAGE_MASK);
 	}
-	mmap_write_unlock(proc->mm);
+	mmap_read_unlock(proc->mm);
 	return 0;
 }
 
