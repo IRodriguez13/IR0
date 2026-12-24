@@ -297,51 +297,22 @@ int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
   return vfs_mkdir(resolved, (int)mode);
 }
 
+/* Linux: chmod(2) is fchmodat(AT_FDCWD), the last symlink followed. */
 int64_t sys_chmod(const char *path, mode_t mode)
 {
-  if (!process_get_current() || !path)
-    return -EFAULT;
-
-  /* Resolve relative paths against cwd; absolute under chroot. */
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  const char *path_to_use = path;
-  int rc;
-
-  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-  path_to_use = resolved;
-
-
-  stat_t st;
-  int sret = vfs_stat(path_to_use, &st);
-  if (sret != 0)
-    return sret;
-
-  if (process_get_current()->euid != ROOT_UID && process_get_current()->euid != st.st_uid)
-    return -EPERM;
-
-  return chmod(path_to_use, mode);
+  return sys_fchmodat(IR0_AT_FDCWD, path, mode);
 }
 
+/* Linux do_fchownat(): chown(2) follows the last symlink, lchown(2) not. */
 int64_t sys_chown(const char *path, uid_t owner, gid_t group)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
+  return sys_fchownat(IR0_AT_FDCWD, path, owner, group, 0);
+}
 
-  if (!process_get_current() || !path)
-    return -EFAULT;
-
-  rc = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  /* vfs_chown() applies the Linux ownership rules. */
-  return vfs_chown(resolved, owner, group);
+int64_t sys_lchown(const char *path, uid_t owner, gid_t group)
+{
+  return sys_fchownat(IR0_AT_FDCWD, path, owner, group,
+                      IR0_AT_SYMLINK_NOFOLLOW);
 }
 
 /* linkat(2) flag bits (linux/fcntl.h). */

@@ -56,6 +56,7 @@ enum ir0_syscall_id syscall_decode_number(uint64_t abi_number)
 	case __NR_fchmodat: return IR0_SYSCALL_FCHMODAT;
 	case __NR_fchmodat2: return IR0_SYSCALL_FCHMODAT2;
 	case __NR_fchown: return IR0_SYSCALL_FCHOWN;
+	case __NR_lchown: return IR0_SYSCALL_LCHOWN;
 	case __NR_fchownat: return IR0_SYSCALL_FCHOWNAT;
 	case __NR_fcntl: return IR0_SYSCALL_FCNTL;
 	case __NR_fdatasync: return IR0_SYSCALL_FDATASYNC;

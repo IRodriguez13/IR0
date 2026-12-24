@@ -103,6 +103,7 @@
 #define __NR_fchmod          91
 #define __NR_chown           92
 #define __NR_fchown          93
+#define __NR_lchown          94
 #define __NR_umask           95
 #define __NR_gettimeofday    96
 #define __NR_getrlimit       97

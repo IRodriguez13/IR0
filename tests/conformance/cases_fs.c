@@ -2450,3 +2450,99 @@ int fs_dev_hci_user_addresses(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* Owner of @path itself (no symlink followed), as "uid:gid" packed. */
+static long lowner(const char *path)
+{
+	struct stat st;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, path, &st, AT_SYMLINK_NOFOLLOW) != 0)
+		return -1;
+	return (long)st.st_uid << 16 | st.st_gid;
+}
+
+/* Owner of what @path names, symlinks followed. */
+static long owner(const char *path)
+{
+	struct stat st;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) != 0)
+		return -1;
+	return (long)st.st_uid << 16 | st.st_gid;
+}
+
+/*
+ * fchownat(AT_SYMLINK_NOFOLLOW) changes the owner of a symlink itself and
+ * leaves its target alone; without the flag the target changes.
+ */
+int fs_fchownat_nofollow(void)
+{
+	long fd;
+
+	(void)S3(SYS_unlinkat, AT_FDCWD, "lcl", 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "lcf", O_CREAT | O_WRONLY, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "lcf", AT_FDCWD, "lcl"), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "lcf", 0, 0, 0), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "lcl", 7, 8, AT_SYMLINK_NOFOLLOW), 0);
+	EXPECT(lowner("lcl"), 7L << 16 | 8);
+	EXPECT(owner("lcl"), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "lcl", 3, 4, 0), 0);
+	EXPECT(owner("lcf"), 3L << 16 | 4);
+	EXPECT(lowner("lcl"), 7L << 16 | 8);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "lcl", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "lcf", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * lchown(2), x86_64 only (the generic table has fchownat alone): the
+ * owner of a symlink itself. apt chowns its downloads with it.
+ */
+int fs_lchown(void)
+{
+#ifdef SYS_lchown
+	long fd;
+
+	(void)S3(SYS_unlinkat, AT_FDCWD, "lcl", 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "lcf", O_CREAT | O_WRONLY, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "lcf", AT_FDCWD, "lcl"), 0);
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, "lcf", 0, 0, 0), 0);
+	EXPECT(S3(SYS_lchown, "lcl", 5, 6), 0);
+	EXPECT(lowner("lcl"), 5L << 16 | 6);
+	EXPECT(owner("lcl"), 0);
+	/* -1 keeps a field; a plain file changes as with chown. */
+	EXPECT(S3(SYS_lchown, "lcf", -1, 9), 0);
+	EXPECT(owner("lcf"), 9);
+	EXPECT_ERR(S3(SYS_lchown, "nosuch", 1, 1), ENOENT);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "lcl", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "lcf", 0), 0);
+	return CONF_PASS;
+#else
+	return CONF_TCONF;
+#endif
+}
+
+/* chmod(2) and fchmodat(2) change the target of a symlink, as on Linux. */
+int fs_chmod_follows_symlink(void)
+{
+	struct stat st;
+	long fd;
+
+	(void)S3(SYS_unlinkat, AT_FDCWD, "cml", 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "cmf", O_CREAT | O_WRONLY, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "cmf", AT_FDCWD, "cml"), 0);
+	EXPECT(S3(SYS_fchmodat, AT_FDCWD, "cml", 0600), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "cmf", &st, 0), 0);
+	EXPECT(st.st_mode & 07777, 0600);
+#ifdef SYS_chmod
+	EXPECT(S2(SYS_chmod, "cml", 0640), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "cmf", &st, 0), 0);
+	EXPECT(st.st_mode & 07777, 0640);
+#endif
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "cml", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "cmf", 0), 0);
+	return CONF_PASS;
+}

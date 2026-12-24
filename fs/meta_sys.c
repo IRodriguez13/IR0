@@ -431,6 +431,9 @@ static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resol
   }
 
   rc = ir0_resolve_path_at(dirfd, pathname, resolved, resolved_sz);
+  /* Linux: the last symlink is followed unless AT_SYMLINK_NOFOLLOW. */
+  if (rc == 0 && !(flags & IR0_AT_SYMLINK_NOFOLLOW))
+    rc = vfs_follow_symlinks(resolved, resolved_sz);
   return rc;
 }
 

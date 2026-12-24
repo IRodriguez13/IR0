@@ -189,6 +189,7 @@ WRAP3(sys_mkdirat, int, const char *, mode_t)
 WRAP1(sys_rmdir, const char *)
 WRAP2(sys_chmod, const char *, mode_t)
 WRAP3(sys_chown, const char *, uid_t, gid_t)
+WRAP3(sys_lchown, const char *, uid_t, gid_t)
 WRAP3(sys_lseek, int, off_t, int)
 WRAP2(sys_getcwd, char *, size_t)
 WRAP4(sys_utimensat, int, const char *, const struct timespec *, int)
@@ -348,6 +349,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_CHDIR] = wrap_sys_chdir;
   syscall_semantic_table[IR0_SYSCALL_CHMOD] = wrap_sys_chmod;
   syscall_semantic_table[IR0_SYSCALL_CHOWN] = wrap_sys_chown;
+  syscall_semantic_table[IR0_SYSCALL_LCHOWN] = wrap_sys_lchown;
   syscall_semantic_table[IR0_SYSCALL_CHROOT] = wrap_sys_chroot;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETTIME] = wrap_sys_clock_gettime;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETRES] = wrap_sys_clock_getres;
