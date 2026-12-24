@@ -102,6 +102,7 @@ void ktest_mmap_null_placement(void);
 void ktest_mmap_place_skips_blockers(void);
 void ktest_usercopy_explicit_mm_range_contract(void);
 void ktest_munmap_partial_preserves_vma(void);
+void ktest_vma_tree_matches_list(void);
 void ktest_mmap_fixed_partial_overlap_preserves_vma(void);
 void ktest_mprotect_preserves_cow(void);
 void ktest_cow_write_fault_drops_old_once(void);

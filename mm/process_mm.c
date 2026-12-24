@@ -22,12 +22,31 @@
 #include <ir0/vma.h>
 #include <string.h>
 
+/* The lowest region of @proc that ends after @addr, or NULL (Linux find_vma()). */
+static struct mmap_region *vma_ending_after(const process_t *proc, uintptr_t addr)
+{
+	const struct rb_node *node = proc && proc->mm ? proc->mm->mm_rb.rb_node : NULL;
+	struct mmap_region *found = NULL;
+
+	while (node)
+	{
+		struct mmap_region *vma = rb_entry(node, struct mmap_region, vm_rb);
+
+		if (vma_end(vma) > addr)
+		{
+			found = vma;
+			node = node->rb_left;
+		}
+		else
+			node = node->rb_right;
+	}
+	return found;
+}
+
 struct mmap_region *find_vma(process_t *proc, uintptr_t addr)
 {
-	struct mmap_region *vma = process_mmap_list(proc);
+	struct mmap_region *vma = vma_ending_after(proc, addr);
 
-	while (vma && vma_end(vma) <= addr)
-		vma = vma->next;
 	return vma && (uintptr_t)vma->addr <= addr ? vma : NULL;
 }
 
@@ -47,10 +66,8 @@ int vma_fork_copies_pages(process_t *proc, uintptr_t addr)
 
 bool process_user_va_range_overlaps(process_t *proc, uintptr_t addr, size_t length)
 {
-	struct mmap_region *vma = process_mmap_list(proc);
+	struct mmap_region *vma = vma_ending_after(proc, addr);
 
-	while (vma && vma_end(vma) <= addr)
-		vma = vma->next;
 	return vma && (uintptr_t)vma->addr < addr + length;
 }
 

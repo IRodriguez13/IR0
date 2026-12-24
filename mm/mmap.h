@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct mm_struct;
 struct process;
 struct mempolicy_spec;
 
@@ -33,3 +34,6 @@ int mm_vma_set_flags(struct process *p, uintptr_t start, uintptr_t end,
 /* The same for their memory policy (mbind(2)). */
 int mm_vma_set_policy(struct process *p, uintptr_t start, uintptr_t end,
 		      const struct mempolicy_spec *policy);
+
+/* Index the list of @mm, in address order, in its tree (fork, exec). */
+void vma_tree_build(struct mm_struct *mm);

@@ -139,6 +139,7 @@ static const struct ktest_case ktest_cases[] = {
 	  "usercopy_explicit_mm_range_contract", 1 },
 	{ ktest_munmap_partial_preserves_vma,
 	  "munmap_partial_preserves_vma", 1 },
+	{ ktest_vma_tree_matches_list, "vma_tree_matches_list", 1 },
 	{ ktest_mmap_fixed_partial_overlap_preserves_vma,
 	  "mmap_fixed_partial_overlap_preserves_vma", 1 },
 	{ ktest_mprotect_preserves_cow, "mprotect_preserves_cow", 1 },

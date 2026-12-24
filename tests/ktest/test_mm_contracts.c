@@ -12,16 +12,19 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <config.h>
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/process.h>
 #include "process/process_internal.h"
 #include <kernel/entry/syscalls.h>
 #include <ir0/copy_user.h>
 #include <ir0/kmem.h>
+#include <ir0/mm.h>
 #include <ir0/paging.h>
 #include <ir0/page_fault.h>
 #include <ir0/pmm.h>
 #include <ir0/sched.h>
+#include <ir0/vma.h>
 #include <ir0/mm_range.h>
 #include <stdint.h>
 #include <string.h>
@@ -100,44 +103,12 @@ static void *ktest_mm_mmap_anon(size_t len, int prot, int flags)
 }
 
 /*
- * A failed test must not leave a stale VMA behind for the next test. This is
- * the same "drop any overlapping region" rule MAP_FIXED uses; the pages are
- * unmapped separately below.
+ * A failed test must not leave a stale VMA behind for the next test: munmap
+ * the range, pages and regions alike.
  */
-static void ktest_mm_drop_vmas(uintptr_t start, uintptr_t end)
-{
-	struct mmap_region **link = process_mmap_list_p(process_get_current());
-
-	if (!link)
-		return;
-	while (*link)
-	{
-		struct mmap_region *region = *link;
-		uintptr_t region_start = (uintptr_t)region->addr & PAGE_FRAME_MASK;
-		uintptr_t region_end = region_start +
-			((region->length + PAGE_SIZE_4KB - 1) & PAGE_FRAME_MASK);
-
-		if (region_end <= start || region_start >= end)
-		{
-			link = &region->next;
-			continue;
-		}
-		*link = region->next;
-		vma_free(region);
-	}
-}
-
 static void ktest_mm_cleanup(uintptr_t base, size_t len)
 {
-	address_space_root_t root = process_pgd(process_get_current());
-	size_t off;
-
-	for (off = 0; off < len; off += PAGE_SIZE_4KB)
-	{
-		if (ktest_mm_present(base + off))
-			(void)unmap_page_in_directory(root, base + off);
-	}
-	ktest_mm_drop_vmas(base, base + len);
+	(void)mm_unmap_range(process_get_current(), base, base + len);
 }
 
 void ktest_munmap_partial_preserves_vma(void)
@@ -708,5 +679,134 @@ void ktest_copy_to_user_cow_break_drops_old_once(void)
 
 	KASSERT_EQ(sys_munmap(region, PAGE_SIZE_4KB), 0);
 	ktest_mm_cleanup(base, PAGE_SIZE_4KB);
+	KTEST_END();
+}
+
+/* Every subtree value of @node as vma_compute() would set it, or 0 if one is off. */
+static int ktest_vma_rb_ok(const struct rb_node *node, uintptr_t *start, uintptr_t *end,
+			   uintptr_t *gap)
+{
+	const struct mmap_region *vma;
+	uintptr_t ls, le, lg, rs, re, rg;
+
+	if (!node)
+		return 1;
+	vma = rb_entry(node, struct mmap_region, vm_rb);
+	*start = (uintptr_t)vma->addr;
+	*end = vma_end(vma);
+	*gap = 0;
+	if (node->rb_left)
+	{
+		if (node->rb_left->rb_parent != node || !ktest_vma_rb_ok(node->rb_left, &ls, &le, &lg))
+			return 0;
+		*gap = lg > *start - le ? lg : *start - le;
+		*start = ls;
+	}
+	if (node->rb_right)
+	{
+		if (node->rb_right->rb_parent != node || !ktest_vma_rb_ok(node->rb_right, &rs, &re, &rg))
+			return 0;
+		if (rg > *gap)
+			*gap = rg;
+		if (rs - vma_end(vma) > *gap)
+			*gap = rs - vma_end(vma);
+		*end = re;
+	}
+	return vma->rb_subtree_start == *start && vma->rb_subtree_end == *end &&
+	       vma->rb_subtree_gap == *gap;
+}
+
+/* The list walk the tree replaced: the highest hole @length fits in. */
+static uintptr_t ktest_vma_list_topdown(process_t *p, size_t length)
+{
+	uintptr_t stack = p->mode == USER_MODE && process_stack_start(p) ?
+				  (uintptr_t)process_stack_start(p) :
+				  USER_STACK_BASE;
+	uintptr_t limit = stack - PAGE_SIZE_4KB - USER_STACK_MMAP_GAP;
+	uintptr_t hole = USER_MMAP_START;
+	uintptr_t best = 0;
+	const struct mmap_region *vma = process_mmap_list(p);
+
+	for (; hole < limit; vma = vma->next)
+	{
+		uintptr_t end = vma && (uintptr_t)vma->addr < limit ? (uintptr_t)vma->addr : limit;
+
+		if (end > hole && end - hole >= length)
+			best = end - length;
+		if (!vma)
+			break;
+		if (vma_end(vma) > hole)
+			hole = vma_end(vma);
+	}
+	return best;
+}
+
+/*
+ * The region tree agrees with the address-ordered list through random munmap,
+ * MAP_FIXED and mprotect: the same regions in the same order, every subtree
+ * value right, find_vma() and the free-range search as the list says.
+ */
+void ktest_vma_tree_matches_list(void)
+{
+	process_t *p = process_get_current();
+	const size_t pages = 64;
+	uint32_t seed = 12345;
+	uintptr_t base;
+	void *region;
+	int round;
+
+	KTEST_BEGIN("vma_tree_matches_list");
+	KASSERT(p != NULL && p->mm != NULL);
+	region = sys_mmap(NULL, pages * PAGE_SIZE_4KB, KTEST_PROT_RW,
+			  KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS, -1, 0);
+	KASSERT((intptr_t)region > 0);
+	base = (uintptr_t)region;
+	for (round = 0; round < 300; round++)
+	{
+		const struct mmap_region *vma;
+		const struct rb_node *node;
+		uintptr_t s, e, g, at, len;
+		size_t i;
+
+		seed = seed * 1103515245u + 12345u;
+		at = base + ((seed >> 8) % pages) * PAGE_SIZE_4KB;
+		len = (1 + (seed >> 20) % 6) * PAGE_SIZE_4KB;
+		if (at + len > base + pages * PAGE_SIZE_4KB)
+			len = base + pages * PAGE_SIZE_4KB - at;
+		switch (seed % 3)
+		{
+		case 0:
+			(void)sys_munmap((void *)at, len);
+			break;
+		case 1:
+			(void)sys_mmap((void *)at, len, (seed >> 4) & 1 ? KTEST_PROT_RW : KTEST_PROT_READ,
+				       KTEST_MAP_PRIVATE | KTEST_MAP_ANONYMOUS | KTEST_MAP_FIXED, -1, 0);
+			break;
+		default:
+			(void)sys_mprotect((void *)at, len,
+					   (seed >> 4) & 1 ? KTEST_PROT_RW : KTEST_PROT_READ);
+			break;
+		}
+		node = rb_first(&p->mm->mm_rb);
+		for (vma = process_mmap_list(p); vma; vma = vma->next, node = rb_next(node))
+			KASSERT(node == &vma->vm_rb);
+		KASSERT(node == NULL);
+		KASSERT(ktest_vma_rb_ok(p->mm->mm_rb.rb_node, &s, &e, &g));
+		for (i = 0; i < pages; i++)
+		{
+			uintptr_t va = base + i * PAGE_SIZE_4KB;
+			const struct mmap_region *want = NULL;
+
+			for (vma = process_mmap_list(p); vma; vma = vma->next)
+			{
+				if ((uintptr_t)vma->addr <= va && va < vma_end(vma))
+					want = vma;
+			}
+			KASSERT(find_vma(p, va) == want);
+		}
+		for (len = PAGE_SIZE_4KB; len <= 8 * PAGE_SIZE_4KB; len *= 2)
+			KASSERT(mm_pick_free_va_topdown(p, len) == ktest_vma_list_topdown(p, len));
+	}
+	ktest_mm_cleanup(base, pages * PAGE_SIZE_4KB);
 	KTEST_END();
 }

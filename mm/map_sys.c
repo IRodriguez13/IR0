@@ -224,7 +224,7 @@ static void mm_vma_grow(process_t *p, uintptr_t end, size_t delta)
 {
 	struct mmap_region *vma = find_vma(p, end - 1);
 
-	vma->length += delta;
+	vma_set_length(vma, vma->length + delta);
 	vma_merge(p->mm, end, end + delta);
 }
 

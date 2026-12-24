@@ -16,6 +16,7 @@
 #include <ir0/process.h>
 #include <asm/pgtable.h>
 #include <ir0/vma.h>
+#include <mm/mmap.h>
 #include <ir0/kmem.h>
 #include <ir0/oops.h>
 #include <ir0/mm_struct.h>
@@ -126,6 +127,7 @@ void process_mm_set_mmap_list(process_t *p, struct mmap_region *list)
 	if (!p || !p->mm)
 		return;
 	p->mm->mmap_list = list;
+	vma_tree_build(p->mm);
 }
 
 int process_mm_owns_tables(const process_t *p)

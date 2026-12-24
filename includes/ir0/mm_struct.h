@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 #include <ir0/mutex.h>
+#include <ir0/rbtree.h>
 #include <ir0/refcount.h>
 #include <ir0/types.h>
 
@@ -39,6 +40,7 @@ typedef struct mm_struct
 	uint64_t *page_directory;
 	uint8_t owns_tables;
 	struct mmap_region *mmap_list;
+	struct rb_root mm_rb;	/* the same regions, for lookups */
 	uint64_t heap_start;
 	uint64_t heap_end;
 	uint64_t stack_start;

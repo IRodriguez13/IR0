@@ -12,6 +12,7 @@
 #include <ir0/mempolicy.h>
 #include <ir0/mman.h>
 #include <ir0/paging.h>
+#include <ir0/rbtree.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -80,7 +81,16 @@ struct mmap_region
 	const void *mapping;
 	void *vm_private_data;
 	struct mempolicy_spec policy;	/* mbind(2); zero: the task's */
-	struct mmap_region *next;
+	struct mmap_region *next;	/* the next by address */
+	/*
+	 * The same regions by address in mm->mm_rb. Each node keeps, for its
+	 * subtree, the lowest start, the highest end and the largest hole
+	 * between two of its regions: a free range is found in O(log n).
+	 */
+	struct rb_node vm_rb;
+	uintptr_t rb_subtree_start;
+	uintptr_t rb_subtree_end;
+	uintptr_t rb_subtree_gap;
 };
 
 /* Flags of a present leaf for PROT_* @prot: no access at all without any. */
@@ -114,8 +124,10 @@ struct mmap_region *vma_dup(const struct mmap_region *src);
 void vma_free(struct mmap_region *vma);
 void vma_free_list(struct mmap_region *list);
 
-/* Put @vma in the list of @mm, which is in the order of the addresses. */
+/* Put @vma in the list and the tree of @mm, which are in address order. */
 void vma_link(struct mm_struct *mm, struct mmap_region *vma);
+/* @vma of @mm now ends elsewhere; its start and place stay (Linux vma_expand()). */
+void vma_set_length(struct mmap_region *vma, size_t length);
 /* Join the regions of and next to [start, end) that can be one. */
 void vma_merge(struct mm_struct *mm, uintptr_t start, uintptr_t end);
 

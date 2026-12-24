@@ -75,6 +75,79 @@ void vma_free_list(struct mmap_region *list)
 	}
 }
 
+static struct mmap_region *vma_rb(const struct rb_node *node)
+{
+	return rb_entry(node, struct mmap_region, vm_rb);
+}
+
+/* The span and the largest inner hole of @node's subtree (Linux rb_subtree_gap). */
+static void vma_compute(struct rb_node *node)
+{
+	struct mmap_region *vma = vma_rb(node);
+	uintptr_t start = (uintptr_t)vma->addr;
+	uintptr_t end = vma_end(vma);
+	uintptr_t gap = 0;
+
+	if (node->rb_left)
+	{
+		const struct mmap_region *left = vma_rb(node->rb_left);
+
+		gap = left->rb_subtree_gap;
+		if (start - left->rb_subtree_end > gap)
+			gap = start - left->rb_subtree_end;
+		vma->rb_subtree_start = left->rb_subtree_start;
+	}
+	else
+		vma->rb_subtree_start = start;
+	if (node->rb_right)
+	{
+		const struct mmap_region *right = vma_rb(node->rb_right);
+
+		if (right->rb_subtree_gap > gap)
+			gap = right->rb_subtree_gap;
+		if (right->rb_subtree_start - end > gap)
+			gap = right->rb_subtree_start - end;
+		vma->rb_subtree_end = right->rb_subtree_end;
+	}
+	else
+		vma->rb_subtree_end = end;
+	vma->rb_subtree_gap = gap;
+}
+
+static const struct rb_augment_callbacks vma_aug = { .compute = vma_compute };
+
+static void vma_tree_insert(mm_struct_t *mm, struct mmap_region *vma)
+{
+	struct rb_node **link = &mm->mm_rb.rb_node;
+	struct rb_node *parent = NULL;
+
+	while (*link)
+	{
+		parent = *link;
+		link = vma->addr < vma_rb(parent)->addr ? &parent->rb_left : &parent->rb_right;
+	}
+	rb_link_node(&vma->vm_rb, parent, link);
+	rb_insert_augmented(&vma->vm_rb, &mm->mm_rb, &vma_aug);
+}
+
+/* Take @vma, which *@link points at, off both orders of @mm. */
+static void vma_unlink(mm_struct_t *mm, struct mmap_region **link)
+{
+	struct mmap_region *vma = *link;
+
+	*link = vma->next;
+	rb_erase_augmented(&vma->vm_rb, &mm->mm_rb, &vma_aug);
+}
+
+void vma_tree_build(mm_struct_t *mm)
+{
+	struct mmap_region *vma;
+
+	mm->mm_rb.rb_node = NULL;
+	for (vma = mm->mmap_list; vma; vma = vma->next)
+		vma_tree_insert(mm, vma);
+}
+
 void vma_link(mm_struct_t *mm, struct mmap_region *vma)
 {
 	struct mmap_region **link = &mm->mmap_list;
@@ -83,6 +156,13 @@ void vma_link(mm_struct_t *mm, struct mmap_region *vma)
 		link = &(*link)->next;
 	vma->next = *link;
 	*link = vma;
+	vma_tree_insert(mm, vma);
+}
+
+void vma_set_length(struct mmap_region *vma, size_t length)
+{
+	vma->length = length;
+	rb_propagate(&vma->vm_rb, &vma_aug);
 }
 
 /* @b starts where @a ends: can one region stand for both? */
@@ -111,8 +191,8 @@ void vma_merge(mm_struct_t *mm, uintptr_t start, uintptr_t end)
 			vma = next;
 			continue;
 		}
-		vma->length += next->length;
-		vma->next = next->next;
+		vma_unlink(mm, &vma->next);
+		vma_set_length(vma, vma->length + next->length);
 		vma_free(next);
 	}
 }
@@ -134,9 +214,10 @@ static int vma_split(process_t *p, uintptr_t at)
 	right->length = vma_end(vma) - at;
 	right->pgoff = vma->vm_ops ? vma_pgoff(vma, at) : 0;
 	right->addr = (void *)at;
-	vma->length = at - (uintptr_t)vma->addr;
+	vma_set_length(vma, at - (uintptr_t)vma->addr);
 	right->next = vma->next;
 	vma->next = right;
+	vma_tree_insert(p->mm, right);
 	return 0;
 }
 
@@ -154,7 +235,7 @@ static int vma_split_range(process_t *p, uintptr_t start, uintptr_t end)
 
 int mm_unmap_range(process_t *p, uintptr_t start, uintptr_t end)
 {
-	struct mmap_region **link = process_mmap_list_p(p);
+	struct mmap_region **link = &p->mm->mmap_list;
 	struct mmap_region *gone = NULL;
 	uint64_t total = 0;
 
@@ -170,7 +251,7 @@ int mm_unmap_range(process_t *p, uintptr_t start, uintptr_t end)
 			link = &vma->next;
 			continue;
 		}
-		*link = vma->next;
+		vma_unlink(p->mm, link);
 		vma->next = gone;
 		gone = vma;
 	}
@@ -187,7 +268,7 @@ int mm_move_range(process_t *p, uintptr_t from, size_t len, uintptr_t to,
 		  int keep_old)
 {
 	address_space_root_t root = process_pgd(p);
-	struct mmap_region **link = process_mmap_list_p(p);
+	struct mmap_region **link = &p->mm->mmap_list;
 	struct mmap_region *old = NULL;
 	struct mmap_region *vma;
 	uintptr_t off;
@@ -205,7 +286,7 @@ int mm_move_range(process_t *p, uintptr_t from, size_t len, uintptr_t to,
 		goto fail;
 	while (*link != vma)
 		link = &(*link)->next;
-	*link = vma->next;
+	vma_unlink(p->mm, link);
 	for (off = 0; off < len; off += PAGE_SIZE_4KB)
 	{
 		uint64_t *pte = paging_get_pte(root, from + off);
