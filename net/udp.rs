@@ -17,35 +17,10 @@ const CODE_PORT_UNREACH: u8 = 3;
 static HANDLERS: SpinLock<[Option<(u16, UdpHandler)>; NHANDLERS]> =
     SpinLock::new_inner([None; NHANDLERS]);
 
-/// RFC 768: the checksum over the pseudo-header and the datagram, in
-/// network order; `src`/`dst` are in network order too.
+/// RFC 768: the checksum over the pseudo-header and the datagram;
+/// `src`/`dst` in network order.
 pub fn checksum(dgram: &[u8], src: u32, dst: u32) -> u16 {
-    let mut pseudo = [0u8; 12];
-    pseudo[..4].copy_from_slice(&src.to_ne_bytes());
-    pseudo[4..8].copy_from_slice(&dst.to_ne_bytes());
-    pseudo[9] = IPPROTO_UDP;
-    pseudo[10..].copy_from_slice(&(dgram.len() as u16).to_be_bytes());
-    let sum = fold(sum_words(&pseudo) + sum_words(dgram));
-    !sum
-}
-
-fn sum_words(data: &[u8]) -> u32 {
-    let mut sum: u32 = 0;
-    let mut words = data.chunks_exact(2);
-    for w in &mut words {
-        sum += u32::from(u16::from_be_bytes([w[0], w[1]]));
-    }
-    if let [last] = words.remainder() {
-        sum += u32::from(*last) << 8;
-    }
-    sum
-}
-
-fn fold(mut sum: u32) -> u16 {
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    sum as u16
+    crate::ipv4::l4_checksum(IPPROTO_UDP, dgram, src, dst)
 }
 
 /// One kernel handler per port; a second registration replaces it.

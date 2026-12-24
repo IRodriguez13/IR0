@@ -80,11 +80,11 @@ void ip_auto_config(void);
  */
 void net_stack_poll(void);
 /*
- * The inet core (net/core.rs). net_rx_drain() processes the frames drivers
- * queued, in task context; net_rx_thread() is the kernel thread that does
- * it after interrupts. IPv4 and ARP are Rust (net/ipv4.rs, net/arp.rs);
- * ip_deliver_proto() hands a packet for this host to the protocol of
- * @proto still in C: 0, or -ENOPROTOOPT when none takes it.
+ * The inet stack is Rust (net/core.rs and the protocols beside it).
+ * net_rx_drain() processes the frames drivers queued and the due timers,
+ * in task context; net_rx_thread() is the kernel thread that does it after
+ * interrupts and timeouts. ip_deliver_proto() hands a packet for this host
+ * to a protocol of @proto in C: 0, or -ENOPROTOOPT when none takes it.
  */
 void net_rx_drain(void);
 void net_rx_thread(void);

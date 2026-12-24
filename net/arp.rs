@@ -7,7 +7,8 @@
 //! entries in tick().
 
 use crate::clock;
-use crate::errno::Result;
+use crate::errno::{Result, ENOMEM};
+use crate::heap::HeapArray;
 use crate::net::{NetDev, PacketBuf, ETH_ALEN};
 use crate::net_core::{self, ETHERTYPE_ARP, ETHERTYPE_IP};
 use crate::sync::SpinLock;
@@ -58,12 +59,15 @@ impl Neigh {
 }
 
 /// Taken by the protocols with their own lock held: level 2c. Frames are
-/// sent after it is released.
-static TABLE: SpinLock<[Option<Neigh>; NEIGH_MAX]> =
-    SpinLock::new_inner([const { None }; NEIGH_MAX]);
+/// sent after it is released. On the heap, made on first use.
+static TABLE: SpinLock<Option<HeapArray<Option<Neigh>>>> = SpinLock::new_inner(None);
+
+fn table(slot: &mut Option<HeapArray<Option<Neigh>>>) -> Option<&mut [Option<Neigh>]> {
+    HeapArray::lazy(slot, NEIGH_MAX, |_| None)
+}
 
 /// The slot of (dev, ip), or a free one, or the oldest answer to reuse.
-fn slot_for(table: &mut [Option<Neigh>; NEIGH_MAX], dev: NetDev, ip: u32) -> (usize, bool) {
+fn slot_for(table: &mut [Option<Neigh>], dev: NetDev, ip: u32) -> (usize, bool) {
     if let Some(i) = table.iter().position(|n| n.as_ref().is_some_and(|n| n.dev == dev && n.ip == ip)) {
         return (i, true);
     }
@@ -75,7 +79,7 @@ fn slot_for(table: &mut [Option<Neigh>; NEIGH_MAX], dev: NetDev, ip: u32) -> (us
         Some(State::Reachable { confirmed }) => now.wrapping_sub(*confirmed),
         _ => 0,
     };
-    let oldest = (0..NEIGH_MAX).max_by_key(|&i| age(&table[i])).unwrap_or(0);
+    let oldest = (0..table.len()).max_by_key(|&i| age(&table[i])).unwrap_or(0);
     (oldest, false)
 }
 
@@ -103,8 +107,11 @@ pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
     let now = clock::uptime_ms();
     let mut request = false;
     let mac = {
-        let mut table = TABLE.lock();
-        let (i, found) = slot_for(&mut table, dev, hop);
+        let mut guard = TABLE.lock();
+        let Some(table) = table(&mut guard) else {
+            return Err(ENOMEM);
+        };
+        let (i, found) = slot_for(table, dev, hop);
         let fresh = found
             && matches!(table[i].as_ref().map(|n| &n.state),
                         Some(State::Reachable { confirmed }) if now.wrapping_sub(*confirmed) < REACHABLE_MS);
@@ -120,7 +127,7 @@ pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
             };
             n.hold(pkt);
             return {
-                drop(table);
+                drop(guard);
                 if request {
                     send_arp(dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], hop)
                 } else {
@@ -170,9 +177,9 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     let for_us = ours != 0 && tpa == ours;
 
     let mut waiting: [Option<PacketBuf>; QUEUE_MAX] = [const { None }; QUEUE_MAX];
-    if spa != 0 {
-        let mut table = TABLE.lock();
-        let (i, found) = slot_for(&mut table, dev, spa);
+    let mut guard = TABLE.lock();
+    if let Some(table) = table(&mut guard).filter(|_| spa != 0) {
+        let (i, found) = slot_for(table, dev, spa);
         // Linux learns a sender it asked about, or one that asks for us.
         if found || for_us || op == OP_REPLY {
             let state = State::Reachable { confirmed: clock::uptime_ms() };
@@ -187,6 +194,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
             }
         }
     }
+    drop(guard);
     for pkt in waiting.iter().flatten() {
         let _ = net_core::send(dev, ETHERTYPE_IP, &sha, pkt.as_slice());
     }
@@ -201,7 +209,10 @@ pub fn tick() {
     let now = clock::uptime_ms();
     let mut retry: [Option<(NetDev, u32)>; NEIGH_MAX] = [None; NEIGH_MAX];
     {
-        let mut table = TABLE.lock();
+        let mut guard = TABLE.lock();
+        let Some(table) = guard.as_deref_mut() else {
+            return;
+        };
         for (slot, again) in table.iter_mut().zip(retry.iter_mut()) {
             let Some(n) = slot else {
                 continue;

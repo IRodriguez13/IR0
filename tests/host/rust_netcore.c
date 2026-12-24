@@ -32,6 +32,8 @@ int ip_route_del(ip4_addr_t dest, ip4_addr_t mask);
 		if (!(cond))    \
 			fails++; \
 	} while (0)
+#include "../../net/tcp.h"
+
 #define ADDR(a, b, c, d) htonl((uint32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 
 static uint8_t seen_proto;
@@ -102,6 +104,24 @@ static void dhcp_like(struct net_device *dev, ip4_addr_t src, uint16_t sport,
 	handler_len = len;
 }
 
+static struct net_device *out_dev;
+
+struct net_device *ip_output_dev(void)
+{
+	return out_dev;
+}
+
+uint32_t get_random_u32(void)
+{
+	return 0x12345678U;
+}
+
+void poll_wake_check(void)
+{
+}
+
+void rust_test_clock_advance(uint32_t ms);
+
 int netif_start_xmit(struct net_device *dev, const void *frame, size_t len)
 {
 	(void)dev;
@@ -127,7 +147,7 @@ static size_t ip_frame(uint8_t *f, ip4_addr_t dst)
 	f[14] = 0x45;
 	f[17] = 28;
 	f[22] = 7;	/* ttl */
-	f[23] = 6;	/* TCP: still C */
+	f[23] = 2;	/* IGMP: a protocol in C */
 	__builtin_memcpy(f + 26, &src, 4);
 	__builtin_memcpy(f + 30, &dst, 4);
 	sum = ip_checksum(f + 14, 20);
@@ -192,6 +212,157 @@ static size_t arp_frame(uint8_t *f, int op, ip4_addr_t spa, ip4_addr_t tpa)
 	return 42;
 }
 
+static uint32_t get32(const uint8_t *p)
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+	p[0] = v >> 24;
+	p[1] = v >> 16;
+	p[2] = v >> 8;
+	p[3] = v;
+}
+
+/* RFC 9293 3.1: over the pseudo-header, in host order. */
+static uint16_t tcp_sum(const uint8_t *seg, size_t len, ip4_addr_t src,
+			ip4_addr_t dst)
+{
+	const uint8_t *a = (const uint8_t *)&src;
+	const uint8_t *b = (const uint8_t *)&dst;
+	uint32_t sum = (a[0] << 8 | a[1]) + (a[2] << 8 | a[3]) +
+		       (b[0] << 8 | b[1]) + (b[2] << 8 | b[3]) + 6 + len;
+	size_t i;
+
+	for (i = 0; i + 1 < len; i += 2)
+		sum += seg[i] << 8 | seg[i + 1];
+	if (len & 1)
+		sum += seg[len - 1] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (uint16_t)~sum;
+}
+
+/* A TCP segment from 10.0.2.2:@sport to @dst:@dport. */
+static size_t tcp_frame(uint8_t *f, ip4_addr_t dst, uint16_t sport,
+			uint16_t dport, uint32_t seq, uint32_t ack, uint8_t flags,
+			const char *data, size_t dlen)
+{
+	size_t tl = 40 + dlen;
+	uint8_t *t = f + 34;
+	uint16_t sum;
+
+	ip_frame(f, dst);
+	f[23] = 6;
+	f[16] = tl >> 8;
+	f[17] = tl & 0xff;
+	f[24] = f[25] = 0;
+	sum = ip_checksum(f + 14, 20);
+	__builtin_memcpy(f + 24, &sum, 2);
+	__builtin_memset(t, 0, 20);
+	t[0] = sport >> 8;
+	t[1] = sport & 0xff;
+	t[2] = dport >> 8;
+	t[3] = dport & 0xff;
+	put32(t + 4, seq);
+	put32(t + 8, ack);
+	t[12] = 5 << 4;
+	t[13] = flags;
+	t[14] = t[15] = 0xff;
+	__builtin_memcpy(t + 20, data, dlen);
+	sum = tcp_sum(t, 20 + dlen, ADDR(10, 0, 2, 2), dst);
+	t[16] = sum >> 8;
+	t[17] = sum & 0xff;
+	return 14 + tl;
+}
+
+#define TCP_IN(...)                                  \
+	do                                           \
+	{                                            \
+		n = tcp_frame(f, me, __VA_ARGS__);   \
+		netif_rx(dev, f, n);                 \
+		net_rx_drain();                      \
+	} while (0)
+
+/* net/tcp.rs against a peer at 10.0.2.2, whose MAC is known. */
+static int tcp_test(struct net_device *dev, ip4_addr_t me)
+{
+	ip4_addr_t gw = ADDR(10, 0, 2, 2);
+	ip4_addr_t ra, la;
+	uint8_t f[128];
+	char buf[32];
+	uint32_t iss;
+	uint16_t rp;
+	int fails = 0;
+	int id, id2, k;
+	size_t n;
+
+	out_dev = dev;
+	/* Active open: SYN with MSS and window scale, then SYN-ACK. */
+	nsent = 0;
+	id = tcp_conn_connect(gw, 80, 40000);
+	NC_CHECK(id >= 0 && nsent == 1 && sent[47] == 0x02);
+	NC_CHECK(sent[54] == 2 && sent[59] == 3);
+	NC_CHECK(tcp_sum(sent + 34, 28, me, gw) == 0);
+	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_CONNECTING);
+	iss = get32(sent + 38);
+	TCP_IN(80, 40000, 1000, iss + 1, 0x12, "", 0);
+	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_ESTABLISHED);
+	NC_CHECK(nsent == 2 && sent[47] == 0x10 && get32(sent + 42) == 1001);
+	NC_CHECK(tcp_conn_send(id, "hello", 5) == 5);
+	NC_CHECK(nsent == 3 && sent[47] == 0x18 && get32(sent + 38) == iss + 1);
+	NC_CHECK(__builtin_memcmp(sent + 54, "hello", 5) == 0);
+	/* Out of order: a duplicate ACK, then both in order. */
+	TCP_IN(80, 40000, 1006, iss + 6, 0x18, "WORLD", 5);
+	NC_CHECK(nsent == 4 && get32(sent + 42) == 1001);
+	NC_CHECK(tcp_conn_readable(id) == 0);
+	TCP_IN(80, 40000, 1001, iss + 6, 0x18, "hello", 5);
+	NC_CHECK(tcp_conn_readable(id) == 10 && get32(sent + 42) == 1011);
+	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 1) == 10);
+	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 0) == 10);
+	NC_CHECK(__builtin_memcmp(buf, "helloWORLD", 10) == 0);
+	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 0) == -11);
+	/* Not acknowledged: sent again when the timer runs out. */
+	NC_CHECK(tcp_conn_send(id, "again", 5) == 5);
+	k = nsent;
+	net_rx_drain();
+	NC_CHECK(nsent == k);
+	rust_test_clock_advance(1500);
+	net_rx_drain();
+	NC_CHECK(nsent == k + 1 && get32(sent + 38) == iss + 6);
+	NC_CHECK(__builtin_memcmp(sent + 54, "again", 5) == 0);
+	/* The peer's FIN: end of stream; ours after close, acknowledged. */
+	TCP_IN(80, 40000, 1011, iss + 11, 0x11, "", 0);
+	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_PEER_FIN);
+	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 0) == 0);
+	NC_CHECK(get32(sent + 42) == 1012);
+	tcp_conn_close(id);
+	NC_CHECK(sent[47] == 0x11 && get32(sent + 38) == iss + 11);
+	TCP_IN(80, 40000, 1012, iss + 12, 0x10, "", 0);
+	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_CLOSED);
+	/* Passive open: SYN, SYN-ACK, ACK, accept; then a reset. */
+	NC_CHECK(tcp_conn_listen(8080, 4) == 0);
+	TCP_IN(5555, 8080, 7000, 0, 0x02, "", 0);
+	NC_CHECK(sent[47] == 0x12 && get32(sent + 42) == 7001);
+	iss = get32(sent + 38);
+	NC_CHECK(!tcp_conn_accept_pending(8080));
+	TCP_IN(5555, 8080, 7001, iss + 1, 0x10, "", 0);
+	NC_CHECK(tcp_conn_accept_pending(8080));
+	id2 = tcp_conn_accept(8080, &ra, &rp, &la);
+	NC_CHECK(id2 >= 0 && rp == 5555 && ra == gw && la == me);
+	TCP_IN(5555, 8080, 7001, 0, 0x04, "", 0);
+	NC_CHECK(tcp_conn_poll(id2) & TCP_CONN_CLOSED);
+	NC_CHECK(tcp_conn_take_error(id2) == 104);
+	tcp_conn_close(id2);
+	tcp_conn_unlisten(8080);
+	/* Nobody on the port: RST, acknowledging the SYN. */
+	k = nsent;
+	TCP_IN(5556, 9999, 500, 0, 0x02, "", 0);
+	NC_CHECK(nsent == k + 1 && sent[47] == 0x14 && get32(sent + 42) == 501);
+	return fails;
+}
+
 int rust_netcore_test(void)
 {
 	static struct net_device dev;
@@ -218,7 +389,7 @@ int rust_netcore_test(void)
 	NC_CHECK(delivered == 0);
 	net_rx_drain();
 	NC_CHECK(delivered == 1);
-	NC_CHECK(seen_proto == 6 && seen_len == 8 && seen_ttl == 7);
+	NC_CHECK(seen_proto == 2 && seen_len == 8 && seen_ttl == 7);
 	NC_CHECK(seen_src == gw);
 	/* A bad checksum, another host, multicast IP and a runt: dropped. */
 	f[24] ^= 1;
@@ -345,5 +516,6 @@ int rust_netcore_test(void)
 	NC_CHECK(sent_len == sizeof(want));
 	NC_CHECK(__builtin_memcmp(sent, want, sizeof(want)) == 0);
 	NC_CHECK(net_send(&dev, 0x0800, bcast, big, 1501) < 0);
+	fails += tcp_test(&dev, cfg.addr);
 	return fails;
 }

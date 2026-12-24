@@ -7,22 +7,24 @@
 | Estado | stable |
 | Depende de | drivers, interrupts, syscalls |
 | Página man | IR0-net (sección 7) |
-| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{core,arp,ipv4,icmp,udp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Visión general
 
-IR0 implementa una pila IPv4 en el kernel (Ethernet → ARP → IP → ICMP/UDP/TCP
-wire) sobre drivers de NIC que se conectan a una única API de clase de
+IR0 implementa una pila IPv4 en el kernel (Ethernet → ARP → IP → ICMP/UDP/TCP),
+escrita en Rust, sobre drivers de NIC que se conectan a una única API de clase de
 dispositivo, `<ir0/netdevice.h>` (RTL8139 y virtio-net en x86-64, BCM2711
 GENET en arm64). Los programas la
 configuran con los ioctl de socket de Linux, y `/proc/net` la muestra. Además, **AF_INET `SOCK_STREAM`** está cableado vía
-`net/sock_tcp.c` a un camino mínimo **TCP wire** en `net/tcp.c`
-(`tcp_wire_connect` / listen / accept / send / recv / close).
+`net/sock_tcp.c` a las conexiones de `net/tcp.rs` (`tcp_conn_*` en
+`net/tcp.h`).
 
-No es una pila TCP / Internet completa. Hay caminos de laboratorio con
-recuperación limitada (rexmit de huecos / CC peer — ver `smoke-tcp-peer-cc`,
-`smoke-f8-net`). No hay control de congestión de producción, ni reensamblado
-fuera de orden completo, ni alcance Internet arbitrario. El teardown es FIN/ACK
+TCP tiene un bloque de control por conexión (64 como máximo), con un ring de
+envío de 64 KiB y uno de recepción de 128 KiB cuyo espacio libre es la ventana
+(escalada, RFC 7323); los segmentos fuera de orden esperan en él. La
+retransmisión es por tiempo (RFC 6298, 200 ms a 120 s) y el control de
+congestión es NewReno con fast retransmit. Todavía no hay SACK, timestamps,
+Nagle ni keepalive. El teardown es FIN/ACK
 honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 
 ## 2. Arquitectura interna
@@ -36,10 +38,10 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | Unión con C | `net/net.c` | Lista de protocolos IP (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
 | ICMP (Rust) | `net/icmp.rs` | Echo reply, protocolo inalcanzable; todo mensaje va también a los sockets raw |
 | UDP (Rust) | `net/udp.rs` | Checksums, entrega a los sockets o a un handler de puerto del kernel (DHCP); si no, puerto inalcanzable |
-| TCP wire | `net/tcp.c` | Handshake SYN/ACK, payload, teardown FIN/ACK, listeners inbound |
+| TCP (Rust) | `net/tcp.rs`, `net/tcp_{input,output,ring}.rs` | Conexiones, listeners, ventanas, retransmisión, NewReno, TIME_WAIT |
 | Llamadas de socket | `net/socket_sys.c` | Las syscalls y el archivo de un socket: memoria de usuario, espera, opciones, SIGPIPE |
 | Familias | `net/sock_inet.c`, `net/sock_unix.c` | Qué crea `socket(2)` para un tipo y protocolo |
-| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | Un `struct proto_ops` cada uno (`net/sock.h`); TCP usa `tcp_wire_*` |
+| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | Un `struct proto_ops` cada uno (`net/sock.h`); TCP usa `tcp_conn_*` |
 | Descriptores en vuelo | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, unidos a los bytes con los que llegaron |
 | DHCP | `net/dhcp.c` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
 | Drivers de NIC | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Probe del hardware, anillos TX/RX, `net_device_ops` |
@@ -109,18 +111,18 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 
 ```text
   socket/connect/send/recv/close
-       → net/sock_tcp.c → tcp_wire_connect / send / recv / close
+       → net/sock_tcp.c → tcp_conn_connect / send / recv / close
        → IP/Ethernet → ndo_start_xmit
-  Peer FIN → inbound.peer_fin → tcp_wire_recv retorna 0 (EOF)
+  FIN del peer → TCP_CONN_PEER_FIN → tcp_conn_recv retorna 0 (EOF)
   RX vacío sin FIN → -EAGAIN
 ```
 
 **AF_INET stream (listen):**
 
 ```text
-  bind/listen → tcp_wire_listen_register(port)
-  accept → tcp_wire_accept_take (SYN → SYN-ACK → inbound taken)
-  recv payload → tcp_wire_recv
+  bind/listen → tcp_conn_listen(port, backlog)
+  accept → tcp_conn_accept (SYN → SYN-ACK → ACK → establecida)
+  recv payload → tcp_conn_recv
   peer shutdown(WR) → FIN → ACK → recv EOF (0)
 ```
 
@@ -129,7 +131,7 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 ```text
   IRQ de NIC (irq_dispatch) o ndo_poll_controller (net_stack_poll)
        → netif_rx (copia al backlog) → hilo net_rx → demux EtherType
-       → handler ARP O ip_receive → handlers ICMP/UDP/TCP wire
+       → arp::rcv O ipv4::rcv → icmp / udp / tcp
 ```
 
 **Idle:** la tarea idle (`sched/idle.c`) llama a `net_stack_poll()`, que corre el `ndo_poll_controller` de cada dispositivo.
@@ -152,7 +154,7 @@ ASCII:
 - `netif_rx` sólo encola; el núcleo demultiplexa a ARP e IPv4, y los protocolos IP que siguen en C registran handlers que llama `ip_deliver_proto`.
 - `net/socket_sys.c` copia memoria de usuario y duerme; una op de `struct proto_ops` nunca
   espera su evento, responde `-EAGAIN`. `sock_tcp.c` posee el estado listen/accept/connect;
-  `tcp_wire_*` los segmentos.
+  `net/tcp.rs` la conexión y sus segmentos.
 - Userspace BusyBox (`ping`, `ifconfig`, `route`, `netstat`) usa solo syscalls.
 
 ### Agregar una NIC
@@ -174,8 +176,8 @@ ASCII:
 ## 5. Límites del subsistema
 
 - `net/` usa `includes/ir0/*`; sin `#include <drivers/...>` directo desde árboles portables.
-- TCP wire es un camino de **laboratorio** para smokes y AF_INET STREAM — no
-  paridad BSD. AF_UNIX es `net/sock_unix.c` (ver `IR0-ipc`).
+- Los sockets AF_INET stream por la red usan `net/tcp.rs`; dentro del host,
+  `net/sock_tcp.c` une los dos sockets directamente. AF_UNIX es `net/sock_unix.c` (ver `IR0-ipc`).
 - Listas device/protocol asumen registro antes de habilitar IRQs (sin locks).
 
 ## 6. Relaciones con otros subsistemas
@@ -192,7 +194,7 @@ ASCII:
 
 ```text
   ┌──────────────┐     ┌──────────┐     ┌─────────┐
-  │ socket_sys   │────►│ TCP wire │────►│ netdev  │
+  │ socket_sys   │────►│ TCP      │────►│ netdev  │
   │ proto_ops    │     │ IP/ICMP  │     │ ops/NIC │
   │ userspace    │     │ ARP/UDP  │     └─────────┘
   └──────────────┘     └──────────┘
@@ -208,8 +210,8 @@ ASCII:
 4. El kernel responde los echo request y no envía ninguno: las respuestas van a los sockets raw.
 5. x86-64 hace probe de virtio-net y después RTL8139; arm64 de GENET con
    `CONFIG_DRV_NIC_BCMGENET=y`; E1000 definido pero no cableado.
-6. `tcp_wire_recv`: drenado + `peer_fin` → 0; drenado + !fin → `-EAGAIN`.
-7. `tcp_wire_close` emite FIN|ACK; ACK del peer vía `tcp_wire_peer_ack`.
+6. `tcp_conn_recv`: drenado + FIN del peer → 0; drenado sin FIN → `-EAGAIN`.
+7. `tcp_conn_close` manda FIN después de lo encolado, o RST si quedó algo sin leer.
 8. `IFF_UP` e `IFF_RUNNING` son estado del núcleo: `SIOCSIFFLAGS` abre o
    cierra el dispositivo y nunca fija `IFF_RUNNING`, que significa arriba con
    portadora.
@@ -217,16 +219,15 @@ ASCII:
 ## 9. Consejos de depuración
 
 - Tags: `NET:`, `LOG_*("IP")`, `RTL8139`, `[BOOT]` desenmascarado IRQ red.
-- Smoke listen: `F8_TCP_LISTEN_BOUND_OK`, `ACCEPT_OK`, `EOF_OK`, `F8_TCP_LISTEN_OK`.
-- Smokes cliente: `smoke-tcp-wire` / `smoke-tcp-guest` (evidencia hostfwd; batería `smoke-f8-net`).
-- Helpers host: `scripts/tcp_wire_host_connector.py`, `scripts/tcp_wire_host_listener.py`.
+- TCP por la NIC: conformance `net_tcp_echo_over_nic`; la pila contra un
+  dispositivo falso: `tests/host/test_rust_drivers.py` (`tests/host/rust_netcore.c`).
 - `ip=dhcp`: la concesión aparece en el log como `DHCP: Lease applied`.
 - Compilar con `CONFIG_ENABLE_NETWORKING=y`; QEMU `-device rtl8139`.
 
 ## 10. Roadmap futuro
 
-- **Retransmisión / RTO / ventana / congestión peer-driven más profunda** — hay
-  probes de lab; selftests no son ship gate de “TCP Internet hecho”.
+- **TCP**: SACK, timestamps, Nagle (`TCP_NODELAY`), keepalive.
+- **Reensamblado de fragmentos IPv4** — los fragmentos recibidos se descartan.
 - **IPv6** — descartado en L2.
 - **API BSD sockets completa** (options, OOB, MSG_*) — AF_UNIX + AF_INET STREAM parcial.
 - **DHCP automático al arranque** — IP estática hasta comando `dhcp` explícito.

@@ -30,7 +30,7 @@
 #define SHUT_BOTH (SHUT_RCV | SHUT_SEND)
 
 #define TCP_STREAM_STEP  32768U
-#define TCP_WIRE_BOUNCE  512U
+#define TCP_WIRE_BOUNCE  16384U
 #define TCP_SOMAXCONN    4096
 
 /* Linux TCP_* (include/net/tcp_states.h), as /proc/net/tcp shows them. */
@@ -45,8 +45,7 @@ enum tcp_sock_state
 
 /*
  * A connection within this host has the other socket in @peer and its bytes
- * in @rx; one over the wire is in net/tcp.c, which knows it by the addresses.
- * Those do not change once the socket is connected.
+ * in @rx; one over the wire is the connection @conn of net/tcp.rs.
  */
 struct tcp_sock
 {
@@ -67,9 +66,7 @@ struct tcp_sock
 	struct tcp_sock *accept_next;
 	unsigned int accept_count;
 	unsigned int backlog;
-	int wire;
-	uint32_t wire_seq; /* the transmit lock of net/tcp.c */
-	uint32_t wire_ack; /* the first one; later net/tcp.c has it */
+	int conn; /* the net/tcp.rs connection, or -1 */
 };
 
 static const struct proto_ops tcp_sock_ops;
@@ -81,8 +78,6 @@ static const struct proto_ops tcp_sock_ops;
 static DEFINE_MUTEX(tcp_sock_lock);
 static struct tcp_sock *tcp_socks;
 
-/* One task at a time takes a connect(2) without blocking further. */
-static DEFINE_MUTEX(tcp_progress_lock);
 
 static struct tcp_sock *tcp_sk(struct socket *sock)
 {
@@ -100,6 +95,7 @@ static struct tcp_sock *tcp_sock_alloc(void)
 	t->sock.type = SOCK_STREAM;
 	t->sock.protocol = IPPROTO_TCP;
 	t->state = TCP_CLOSE;
+	t->conn = -1;
 	return t;
 }
 
@@ -149,19 +145,10 @@ static void tcp_orphan_peer(struct tcp_sock *t, int reset)
 		peer->error = ECONNRESET;
 }
 
-/* What to acknowledge of the wire connection @t. */
-static uint32_t tcp_sock_ack(const struct tcp_sock *t)
-{
-	uint32_t ack = tcp_wire_peer_ack(t->rem_ip, t->rem_port, t->local_port);
-
-	return ack ? ack : t->wire_ack;
-}
-
 static void tcp_sock_destroy(struct tcp_sock *t)
 {
-	if (t->wire)
-		tcp_wire_close(t->rem_ip, t->rem_port, t->local_port,
-			       t->wire_seq, tcp_sock_ack(t));
+	if (t->conn >= 0)
+		tcp_conn_close(t->conn);
 	stream_buf_purge(&t->rx);
 	kfree(t);
 }
@@ -181,7 +168,7 @@ static void tcp_sock_release(struct socket *sock)
 	}
 	mutex_unlock(&tcp_sock_lock);
 	if (t->state == TCP_LISTEN)
-		tcp_wire_listen_unregister(t->local_port);
+		tcp_conn_unlisten(t->local_port);
 	o = t->accept_head;
 	while (o)
 	{
@@ -266,14 +253,15 @@ static int tcp_sock_listen(struct socket *sock, int backlog)
 	/* Linux inet_csk_listen_start(): without a name, any port. */
 	if (err == 0 && !t->local_port)
 		t->local_port = tcp_port_pick(t);
-	if (err == 0 && t->state == TCP_CLOSE)
-		err = tcp_wire_listen_register(t->local_port);
 	if (err == 0)
 	{
 		t->backlog = (unsigned int)backlog > TCP_SOMAXCONN ?
 			TCP_SOMAXCONN : (unsigned int)backlog;
-		t->state = TCP_LISTEN;
+		/* Connections over the wire wait in net/tcp.rs. */
+		err = tcp_conn_listen(t->local_port, t->backlog);
 	}
+	if (err == 0)
+		t->state = TCP_LISTEN;
 	mutex_unlock(&tcp_sock_lock);
 	return err;
 }
@@ -380,89 +368,96 @@ static int tcp_sock_connect_local(struct tcp_sock *t, uint32_t ip, uint16_t port
 	return err;
 }
 
-/* Find out whether the connect(2) that did not wait has ended. */
+/* Has the connect(2) of @t over the wire ended? tcp_sock_lock held. */
+static void tcp_sock_progress_locked(struct tcp_sock *t)
+{
+	unsigned int m;
+
+	if (t->state != TCP_SYN_SENT || t->conn < 0)
+		return;
+	m = tcp_conn_poll(t->conn);
+	if (m & TCP_CONN_CONNECTING)
+		return;
+	if (m & TCP_CONN_ESTABLISHED)
+		t->state = TCP_ESTABLISHED;
+	else
+	{
+		t->error = tcp_conn_take_error(t->conn);
+		if (!t->error)
+			t->error = ECONNREFUSED;
+		tcp_conn_close(t->conn);
+		t->conn = -1;
+		t->state = TCP_CLOSE;
+	}
+}
+
 static void tcp_sock_progress(struct tcp_sock *t)
 {
-	uint32_t seq;
-	uint32_t ack;
-	int pending;
-	int err;
-
-	mutex_lock(&tcp_progress_lock);
 	mutex_lock(&tcp_sock_lock);
-	pending = t->state == TCP_SYN_SENT && t->wire;
+	tcp_sock_progress_locked(t);
 	mutex_unlock(&tcp_sock_lock);
-	err = pending ? tcp_wire_connect_poll(t->rem_ip, t->rem_port,
-					      t->local_port, &seq, &ack) :
-			-EAGAIN;
-	if (err != -EAGAIN)
-	{
-		mutex_lock(&tcp_sock_lock);
-		if (err == 0)
-		{
-			t->wire_seq = seq;
-			t->wire_ack = ack;
-			t->state = TCP_ESTABLISHED;
-		}
-		else
-		{
-			t->error = -err;
-			t->wire = 0;
-			t->state = TCP_CLOSE;
-		}
-		mutex_unlock(&tcp_sock_lock);
-		poll_wake_check();
-	}
-	mutex_unlock(&tcp_progress_lock);
+}
+
+/* The connect(2) of the socket @arg has ended. */
+static int tcp_wire_connected(void *arg, int *busy)
+{
+	struct tcp_sock *t = arg;
+	int done;
+
+	*busy = 1;	/* a card without an interrupt line is polled */
+	net_stack_poll();
+	mutex_lock(&tcp_sock_lock);
+	tcp_sock_progress_locked(t);
+	done = t->state != TCP_SYN_SENT;
+	mutex_unlock(&tcp_sock_lock);
+	return done;
 }
 
 static int tcp_sock_connect_wire(struct tcp_sock *t, uint32_t ip, uint16_t port,
 				 int nonblock)
 {
-	uint16_t lport = 0;
-	uint32_t seq = 0;
-	uint32_t ack = 0;
+	uint64_t deadline = sock_deadline(t->sock.sndtimeo_ms);
 	int err = 0;
+	int id;
 
-	/* TCP_SYN_SENT without wire: another call is at it (EALREADY). */
 	mutex_lock(&tcp_sock_lock);
 	if (t->state != TCP_CLOSE)
 		err = t->state == TCP_SYN_SENT ? -EALREADY : -EISCONN;
-	else
+	else if (!t->local_port && !(t->local_port = tcp_port_pick(t)))
+		err = -EADDRNOTAVAIL;
+	if (err == 0)
 	{
-		t->state = TCP_SYN_SENT;
-		t->error = 0;
+		id = tcp_conn_connect(ip, port, t->local_port);
+		if (id < 0)
+			err = id;
+		else
+		{
+			struct ip_config cfg;
+
+			ip_get_config(&cfg);
+			t->local_ip = cfg.addr;
+			t->rem_ip = ip;
+			t->rem_port = port;
+			t->conn = id;
+			t->error = 0;
+			t->state = TCP_SYN_SENT;
+		}
 	}
 	mutex_unlock(&tcp_sock_lock);
 	if (err != 0)
 		return err;
-
+	poll_wake_check();
 	if (nonblock)
-		err = tcp_wire_connect_start(ip, port, &lport);
-	else
-		err = tcp_wire_connect(ip, port, &lport, &seq, &ack);
-
+		return -EINPROGRESS;
+	err = sock_wait(tcp_wire_connected, t, deadline);
 	mutex_lock(&tcp_sock_lock);
-	if (err != 0)
-		t->state = TCP_CLOSE;
-	else
+	if (err == 0 && t->state != TCP_ESTABLISHED)
 	{
-		struct ip_config cfg;
-
-		ip_get_config(&cfg);
-		t->local_ip = cfg.addr;
-		t->local_port = lport;
-		t->rem_ip = ip;
-		t->rem_port = port;
-		t->wire_seq = seq;
-		t->wire_ack = ack;
-		t->wire = 1;
-		if (!nonblock)
-			t->state = TCP_ESTABLISHED;
+		err = t->error ? -t->error : -ECONNREFUSED;
+		t->error = 0;
 	}
 	mutex_unlock(&tcp_sock_lock);
-	poll_wake_check();
-	return err == 0 && nonblock ? -EINPROGRESS : err;
+	return err;
 }
 
 static int tcp_sock_connect(struct socket *sock, const union sock_kaddr *addr,
@@ -497,20 +492,18 @@ static int tcp_sock_connect(struct socket *sock, const union sock_kaddr *addr,
 static struct tcp_sock *tcp_accept_wire(const struct tcp_sock *lst)
 {
 	struct tcp_sock *child = tcp_sock_alloc();
-	struct ip_config cfg;
 
 	if (!child)
 		return NULL;
-	if (tcp_wire_accept_take(lst->local_port, &child->rem_ip,
-				 &child->rem_port, &child->local_port,
-				 &child->wire_seq, &child->wire_ack) != 0)
+	child->conn = tcp_conn_accept(lst->local_port, &child->rem_ip,
+				      &child->rem_port, &child->local_ip);
+	if (child->conn < 0)
 	{
 		kfree(child);
 		return NULL;
 	}
-	ip_get_config(&cfg);
-	child->local_ip = cfg.addr;
-	child->wire = 1;
+	child->local_port = lst->local_port;
+	child->sock.reuseaddr = lst->sock.reuseaddr;
 	child->state = TCP_ESTABLISHED;
 	return child;
 }
@@ -578,6 +571,8 @@ static int tcp_sock_shutdown(struct socket *sock, int how)
 		t->shutdown |= mask;
 		if (t->peer && (mask & SHUT_SEND))
 			t->peer->shutdown |= SHUT_RCV;
+		if (t->conn >= 0 && (mask & SHUT_SEND))
+			err = tcp_conn_shutdown(t->conn);
 	}
 	mutex_unlock(&tcp_sock_lock);
 	poll_wake_check();
@@ -598,7 +593,7 @@ static int tcp_send_check(struct tcp_sock *t)
 	if (t->state == TCP_SYN_SENT)
 		return -EAGAIN;
 	if (t->state != TCP_ESTABLISHED || (t->shutdown & SHUT_SEND) ||
-	    (!t->wire && !t->peer))
+	    (t->conn < 0 && !t->peer))
 		return -EPIPE;
 	return 0;
 }
@@ -610,7 +605,7 @@ static ssize_t tcp_sock_sendmsg(struct socket *sock, struct sock_msg *msg)
 	size_t len = iov_iter_count(&next);
 	char *kbuf;
 	ssize_t n;
-	int wire;
+	int conn;
 
 	tcp_sock_progress(t);
 	if (len > TCP_STREAM_STEP)
@@ -625,17 +620,16 @@ static ssize_t tcp_sock_sendmsg(struct socket *sock, struct sock_msg *msg)
 	}
 	mutex_lock(&tcp_sock_lock);
 	n = tcp_send_check(t);
-	wire = t->wire;
-	if (n == 0 && len && !wire)
+	conn = t->conn;
+	if (n == 0 && len && conn < 0)
 	{
 		n = stream_buf_write(&t->peer->rx, kbuf, len, NULL, NULL);
 		if (n == 0)
 			n = -EAGAIN;
 	}
 	mutex_unlock(&tcp_sock_lock);
-	if (n == 0 && len && wire)
-		n = tcp_wire_send(t->rem_ip, t->rem_port, t->local_port,
-				  &t->wire_seq, tcp_sock_ack(t), kbuf, len);
+	if (n == 0 && len && conn >= 0)
+		n = tcp_conn_send(conn, kbuf, len);
 	kfree(kbuf);
 	if (n > 0)
 	{
@@ -646,30 +640,45 @@ static ssize_t tcp_sock_sendmsg(struct socket *sock, struct sock_msg *msg)
 }
 
 /*
- * net/tcp.c takes the bytes as it copies them and cannot leave them: they go
- * through a buffer here, and a fault in user memory loses the last part.
+ * The bytes are looked at, copied to the caller and only then taken, so a
+ * fault in user memory leaves them for the next read.
  */
-static ssize_t tcp_wire_recvmsg(struct tcp_sock *t, struct sock_msg *msg)
+static ssize_t tcp_wire_recvmsg(int conn, struct sock_msg *msg)
 {
-	char bounce[TCP_WIRE_BOUNCE];
+	int peek = msg->flags & MSG_PEEK;
 	size_t done = 0;
+	char *bounce;
 
 	net_stack_poll();
+	bounce = kmalloc(TCP_WIRE_BOUNCE);
+	if (!bounce)
+		return -ENOBUFS;
 	while (iov_iter_count(&msg->iter))
 	{
 		size_t len = iov_iter_count(&msg->iter);
-		int n;
+		ssize_t n;
 
-		if (len > sizeof(bounce))
-			len = sizeof(bounce);
-		n = tcp_wire_recv(t->rem_ip, t->rem_port, t->local_port, bounce,
-				  len);
+		if (len > TCP_WIRE_BOUNCE)
+			len = TCP_WIRE_BOUNCE;
+		n = tcp_conn_recv(conn, bounce, len, 1);
 		if (n <= 0)
-			return done ? (ssize_t)done : n;
+		{
+			if (!done)
+				done = n;
+			break;
+		}
 		if (copy_to_iter(bounce, (size_t)n, &msg->iter) != (size_t)n)
-			return done ? (ssize_t)done : -EFAULT;
+		{
+			if (!done)
+				done = -EFAULT;
+			break;
+		}
 		done += (size_t)n;
+		if (peek)
+			break;
+		tcp_conn_recv(conn, NULL, (size_t)n, 0);
 	}
+	kfree(bounce);
 	return (ssize_t)done;
 }
 
@@ -677,7 +686,7 @@ static ssize_t tcp_sock_recvmsg(struct socket *sock, struct sock_msg *msg)
 {
 	struct tcp_sock *t = tcp_sk(sock);
 	struct scm_rights *none;
-	int wire = 0;
+	int conn = -1;
 	ssize_t n;
 
 	tcp_sock_progress(t);
@@ -691,10 +700,11 @@ static ssize_t tcp_sock_recvmsg(struct socket *sock, struct sock_msg *msg)
 		n = -EAGAIN;
 	else if (t->state != TCP_ESTABLISHED)
 		n = -ENOTCONN;
-	else if (t->wire)
+	else if (t->conn >= 0)
 	{
 		n = 0;
-		wire = !(t->shutdown & SHUT_RCV);
+		if (!(t->shutdown & SHUT_RCV))
+			conn = t->conn;
 	}
 	else
 	{
@@ -704,8 +714,8 @@ static ssize_t tcp_sock_recvmsg(struct socket *sock, struct sock_msg *msg)
 			n = -EAGAIN;
 	}
 	mutex_unlock(&tcp_sock_lock);
-	if (wire)
-		n = tcp_wire_recvmsg(t, msg);
+	if (conn >= 0)
+		n = tcp_wire_recvmsg(conn, msg);
 	if (n > 0 && !(msg->flags & MSG_PEEK))
 		poll_wake_check();
 	return n;
@@ -727,17 +737,23 @@ static unsigned int tcp_sock_poll(struct socket *sock)
 	shut = t->shutdown;
 	if (t->state == TCP_LISTEN)
 		readable = t->accept_head ||
-			   tcp_wire_accept_ready(t->local_port);
+			   tcp_conn_accept_pending(t->local_port);
 	else if (t->state == TCP_CLOSE)
 		mask |= POLLHUP | POLL_WRITABLE;
-	else if (t->state == TCP_ESTABLISHED && t->wire)
+	else if (t->state == TCP_ESTABLISHED && t->conn >= 0)
 	{
-		readable = tcp_wire_poll_readable(t->rem_ip, t->rem_port,
-						  t->local_port);
-		writable = tcp_wire_poll_writable(t->rem_ip, t->rem_port,
-						  t->local_port);
-		if (tcp_wire_peer_fin(t->rem_ip, t->rem_port, t->local_port))
+		unsigned int m = tcp_conn_poll(t->conn);
+
+		readable = !!(m & TCP_CONN_READABLE);
+		writable = !!(m & TCP_CONN_WRITABLE);
+		if (m & TCP_CONN_PEER_FIN)
 			shut |= SHUT_RCV;
+		/* Reset or timed out: recv says why, then end of stream. */
+		if (m & TCP_CONN_CLOSED)
+		{
+			shut = SHUT_BOTH;
+			readable = 1;
+		}
 	}
 	else if (t->state == TCP_ESTABLISHED)
 	{
@@ -766,6 +782,8 @@ static int tcp_sock_take_error(struct socket *sock)
 	mutex_lock(&tcp_sock_lock);
 	err = t->error;
 	t->error = 0;
+	if (!err && t->conn >= 0)
+		err = tcp_conn_take_error(t->conn);
 	mutex_unlock(&tcp_sock_lock);
 	return err;
 }
@@ -776,9 +794,7 @@ static int tcp_sock_readable(struct socket *sock)
 	int n;
 
 	mutex_lock(&tcp_sock_lock);
-	n = t->wire ? tcp_wire_readable_bytes(t->rem_ip, t->rem_port,
-					      t->local_port) :
-		      (int)t->rx.bytes;
+	n = t->conn >= 0 ? tcp_conn_readable(t->conn) : (int)t->rx.bytes;
 	mutex_unlock(&tcp_sock_lock);
 	return n;
 }
@@ -802,9 +818,8 @@ int sock_tcp_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		snap.rem_ip = t->rem_ip;
 		snap.rem_port = t->rem_port;
 		snap.st = (uint8_t)t->state;
-		if (t->wire && t->state == TCP_ESTABLISHED &&
-		    tcp_wire_peer_fin(t->rem_ip, t->rem_port, t->local_port))
-			snap.st = TCP_CLOSE_WAIT;
+		if (t->conn >= 0 && t->state == TCP_ESTABLISHED)
+			snap.st = tcp_conn_state(t->conn);
 		snap.inode = (unsigned long)(uintptr_t)t;
 		err = cb(&snap, ctx);
 	}

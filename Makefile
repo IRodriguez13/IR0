@@ -876,11 +876,6 @@ NET_OBJS = \
     net/net.o \
     net/dev.o \
     net/net-sysfs.o \
-    net/tcp.o \
-    net/tcp_output.o \
-    net/tcp_cc.o \
-    net/tcp_listen.o \
-    net/tcp_input.o \
     net/dhcp.o \
     net/socket_sys.o \
     net/scm.o \

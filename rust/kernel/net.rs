@@ -129,6 +129,12 @@ pub fn deliver_ip(dev: NetDev, proto: u8, payload: &[u8], src: u32, dst: u32, tt
     })
 }
 
+/// The device for a destination off this host (net.c ip_output_dev()).
+pub fn output_dev() -> Option<NetDev> {
+    // SAFETY: reads the device list; devices are never freed.
+    NonNull::new(unsafe { bindings::ip_output_dev() }).map(NetDev)
+}
+
 /// An ICMP message to the raw ICMP sockets still in C (net/sock_raw.c).
 pub fn raw_deliver(src: u32, dst: u32, ttl: u8, msg: &[u8]) {
     // SAFETY: msg is valid for the call; C copies what it queues.
@@ -255,7 +261,7 @@ pub extern "C" fn net_send(
 
 #[no_mangle]
 pub extern "C" fn net_rx_drain() {
-    crate::net_core::drain();
+    let _ = crate::net_core::run();
 }
 
 /// The net_rx kernel thread (net.c spawns it): processes what interrupts
@@ -388,4 +394,130 @@ pub extern "C" fn ip_set_config(cfg: *const bindings::ip_config) {
 #[no_mangle]
 pub extern "C" fn inet_select_addr(dev: *mut bindings::net_device) -> u32 {
     dev_arg(dev).map_or(0, crate::ipv4::local_addr)
+}
+
+// TCP for net/sock_tcp.c: a connection is an id, >= 0 (net/tcp.h).
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_pick_ephemeral() -> u16 {
+    crate::tcp::pick_ephemeral()
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_connect(raddr: u32, rport: u16, lport: u16) -> i32 {
+    crate::tcp::connect(raddr, rport, lport).unwrap_or_else(|e| e.to_c())
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_listen(port: u16, backlog: u32) -> i32 {
+    crate::errno::to_c(crate::tcp::listen(port, backlog))
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_unlisten(port: u16) {
+    crate::tcp::unlisten(port)
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_accept_pending(port: u16) -> i32 {
+    i32::from(crate::tcp::accept_pending(port))
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_accept(
+    port: u16,
+    raddr: *mut u32,
+    rport: *mut u16,
+    laddr: *mut u32,
+) -> i32 {
+    if raddr.is_null() || rport.is_null() || laddr.is_null() {
+        return EINVAL.to_c();
+    }
+    match crate::tcp::accept(port) {
+        Ok((id, ra, rp, la)) => {
+            // SAFETY: the caller owns the three results.
+            unsafe {
+                *raddr = ra;
+                *rport = rp;
+                *laddr = la;
+            }
+            id
+        }
+        Err(e) => e.to_c(),
+    }
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_send(id: i32, data: *const c_void, len: usize) -> isize {
+    if data.is_null() && len != 0 {
+        return EINVAL.to_c() as isize;
+    }
+    // SAFETY: the caller owns len bytes at data for the call.
+    let data = unsafe { slice_or_empty(data, len) };
+    match crate::tcp::send(id, data) {
+        Ok(n) => n as isize,
+        Err(e) => e.to_c() as isize,
+    }
+}
+
+/// Copy out up to len bytes (left in place with peek); with a null buf,
+/// drop len bytes. 0: end of the stream.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_recv(id: i32, buf: *mut c_void, len: usize, peek: i32) -> isize {
+    let out = if buf.is_null() {
+        None
+    } else {
+        // SAFETY: the caller owns len bytes at buf for the call.
+        Some(unsafe { core::slice::from_raw_parts_mut(buf.cast::<u8>(), len) })
+    };
+    match crate::tcp::recv(id, out, len, peek != 0) {
+        Ok(n) => n as isize,
+        Err(e) => e.to_c() as isize,
+    }
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_readable(id: i32) -> i32 {
+    i32::try_from(crate::tcp::readable(id)).unwrap_or(i32::MAX)
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_poll(id: i32) -> u32 {
+    crate::tcp::poll(id)
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_take_error(id: i32) -> i32 {
+    crate::tcp::take_error(id)
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_shutdown(id: i32) -> i32 {
+    crate::errno::to_c(crate::tcp::shutdown(id))
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_close(id: i32) {
+    crate::tcp::close(id)
+}
+
+/// The Linux TCP_* state of the connection for /proc/net/tcp; 7
+/// (TCP_CLOSE) for an id that is gone.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn tcp_conn_state(id: i32) -> u8 {
+    crate::tcp::info(id).map_or(7, |i| i.4)
 }

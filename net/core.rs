@@ -8,6 +8,7 @@
 //! flow in order.
 
 use crate::errno::{Result, EINVAL, EMSGSIZE};
+use crate::heap::HeapArray;
 use crate::net::{NetDev, PacketBuf, ETH_ALEN};
 use crate::sync::{Completion, SpinLock};
 
@@ -18,10 +19,11 @@ pub const ETHERTYPE_ARP: u16 = 0x0806;
 pub const ETHERTYPE_IP: u16 = 0x0800;
 const BROADCAST: [u8; ETH_ALEN] = [0xff; ETH_ALEN];
 /// The thread also wakes this often (ns), in case a signal was missed.
-const RX_THREAD_PERIOD_NS: u64 = 1_000_000_000;
+const RX_THREAD_PERIOD_MS: u64 = 1000;
 
 struct Backlog {
-    ring: [Option<(NetDev, PacketBuf)>; BACKLOG_MAX],
+    /// On the heap, made with the first frame.
+    ring: Option<HeapArray<Option<(NetDev, PacketBuf)>>>,
     head: usize,
     len: usize,
 }
@@ -31,7 +33,11 @@ impl Backlog {
         if self.len == BACKLOG_MAX {
             return false;
         }
-        self.ring[(self.head + self.len) % BACKLOG_MAX] = Some((dev, frame));
+        let at = (self.head + self.len) % BACKLOG_MAX;
+        let Some(ring) = HeapArray::lazy(&mut self.ring, BACKLOG_MAX, |_| None) else {
+            return false;
+        };
+        ring[at] = Some((dev, frame));
         self.len += 1;
         true
     }
@@ -40,7 +46,7 @@ impl Backlog {
         if self.len == 0 {
             return None;
         }
-        let item = self.ring[self.head].take();
+        let item = self.ring.as_deref_mut()?[self.head].take();
         self.head = (self.head + 1) % BACKLOG_MAX;
         self.len -= 1;
         item
@@ -49,7 +55,7 @@ impl Backlog {
 
 /// A leaf: a driver may queue under its tx_lock (loopback does).
 static BACKLOG: SpinLock<Backlog> = SpinLock::new_leaf(Backlog {
-    ring: [const { None }; BACKLOG_MAX],
+    ring: None,
     head: 0,
     len: 0,
 });
@@ -99,11 +105,25 @@ pub fn drain() {
     }
 }
 
+/// Have the receive thread look at the timers now: one was armed from a
+/// task, maybe sooner than it would wake.
+pub fn kick() {
+    RX_WAKE.complete();
+}
+
+/// One round of the receive thread: the backlog, then the neighbour and
+/// TCP timers; how long until a timer is due.
+pub fn run() -> u64 {
+    drain();
+    crate::arp::tick();
+    u64::from(crate::tcp::tick()).min(RX_THREAD_PERIOD_MS)
+}
+
 pub fn thread() -> ! {
+    let mut next_ms = RX_THREAD_PERIOD_MS;
     loop {
-        let _ = RX_WAKE.wait_timeout(RX_THREAD_PERIOD_NS);
-        drain();
-        crate::arp::tick();
+        let _ = RX_WAKE.wait_timeout(next_ms * 1_000_000);
+        next_ms = run();
     }
 }
 

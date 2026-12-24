@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: tcp.h
- * Description: Minimal wire TCP (client + listen/accept) for F8 slices.
+ * Description: TCP over the wire (net/tcp.rs) for net/sock_tcp.c
  */
 
 #pragma once
@@ -12,69 +12,33 @@
 #include <ir0/net.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <ir0/types.h>
 
-#define TCP_FLAG_FIN 0x01
-#define TCP_FLAG_SYN 0x02
-#define TCP_FLAG_RST 0x04
-#define TCP_FLAG_PSH 0x08
-#define TCP_FLAG_ACK 0x10
+/* What tcp_conn_poll() reports. */
+#define TCP_CONN_ESTABLISHED 0x01U
+#define TCP_CONN_READABLE    0x02U
+#define TCP_CONN_WRITABLE    0x04U
+#define TCP_CONN_PEER_FIN    0x08U
+#define TCP_CONN_CLOSED      0x10U /* reset, timed out or ended */
+#define TCP_CONN_CONNECTING  0x20U
 
-struct tcp_header
-{
-	uint16_t src_port;
-	uint16_t dest_port;
-	uint32_t seq_num;
-	uint32_t ack_num;
-	uint8_t data_offset;
-	uint8_t flags;
-	uint16_t window;
-	uint16_t checksum;
-	uint16_t urgent_ptr;
-} __attribute__((packed));
-
-#define TCP_HDR_LEN 20
-
-int tcp_init(void);
-int tcp_wire_connect(ip4_addr_t peer_ip, uint16_t peer_port,
-		     uint16_t *local_port_out, uint32_t *seq_out, uint32_t *ack_out);
-/* Nonblocking connect: SYN sent; complete via tcp_wire_connect_poll. */
-int tcp_wire_connect_start(ip4_addr_t peer_ip, uint16_t peer_port,
-			   uint16_t *local_port_out);
-/* 0=established, -EAGAIN=still SYN_SENT, other negative = fail. */
-int tcp_wire_connect_poll(ip4_addr_t peer_ip, uint16_t peer_port,
-			  uint16_t local_port, uint32_t *seq_out,
-			  uint32_t *ack_out);
-/* The bytes tcp_wire_recv() has for the connection. */
-int tcp_wire_readable_bytes(ip4_addr_t peer_ip, uint16_t peer_port,
-			    uint16_t local_port);
-int tcp_wire_poll_readable(ip4_addr_t peer_ip, uint16_t peer_port,
-			   uint16_t local_port);
-int tcp_wire_poll_writable(ip4_addr_t peer_ip, uint16_t peer_port,
-			   uint16_t local_port);
-/** 1 if outbound/inbound association has seen peer FIN. */
-int tcp_wire_peer_fin(ip4_addr_t peer_ip, uint16_t peer_port,
-		      uint16_t local_port);
-int tcp_wire_send(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
-		  uint32_t *seq_io, uint32_t ack_peer, const void *data, size_t len);
-void tcp_wire_close(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
-		    uint32_t seq, uint32_t ack_peer);
-
-/* Host→guest listen path (QEMU user-net hostfwd). */
-int tcp_wire_listen_register(uint16_t port);
-void tcp_wire_listen_unregister(uint16_t port);
-/* A connection for @listen_port that tcp_wire_accept_take() would take. */
-int tcp_wire_accept_ready(uint16_t listen_port);
-int tcp_wire_accept_take(uint16_t listen_port, ip4_addr_t *peer_ip,
-			 uint16_t *peer_port, uint16_t *local_port,
-			 uint32_t *seq_out, uint32_t *ack_out);
-int tcp_wire_recv(ip4_addr_t peer_ip, uint16_t peer_port, uint16_t local_port,
-		  void *buf, size_t len);
-/** Latest peer_ack for an inbound wire conn (0 if none). */
-uint32_t tcp_wire_peer_ack(ip4_addr_t peer_ip, uint16_t peer_port,
-			   uint16_t local_port);
-
-/* The next port of the ephemeral range, whoever has it. */
+/*
+ * A connection is an id >= 0 until tcp_conn_close(); calls return it, a
+ * count, 0 or -errno. Ports are in host order, addresses in network order.
+ */
 uint16_t tcp_pick_ephemeral(void);
-
-void tcp_receive_handler(struct net_device *dev, const void *data, size_t len,
-			 void *priv);
+int tcp_conn_connect(ip4_addr_t raddr, uint16_t rport, uint16_t lport);
+int tcp_conn_listen(uint16_t port, uint32_t backlog);
+void tcp_conn_unlisten(uint16_t port);
+int tcp_conn_accept_pending(uint16_t port);
+int tcp_conn_accept(uint16_t port, ip4_addr_t *raddr, uint16_t *rport,
+		    ip4_addr_t *laddr);
+ssize_t tcp_conn_send(int id, const void *data, size_t len);
+/* With @buf NULL, drop @len bytes; @peek leaves them. 0: end of stream. */
+ssize_t tcp_conn_recv(int id, void *buf, size_t len, int peek);
+int tcp_conn_readable(int id);
+unsigned int tcp_conn_poll(int id);
+int tcp_conn_take_error(int id); /* positive errno, cleared; 0: none */
+int tcp_conn_shutdown(int id);
+void tcp_conn_close(int id);
+uint8_t tcp_conn_state(int id); /* Linux TCP_* for /proc/net/tcp */

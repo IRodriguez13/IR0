@@ -31,6 +31,7 @@ pub mod dma;
 pub mod drm;
 pub mod driver;
 pub mod errno;
+pub mod heap;
 pub mod irq;
 pub mod klog;
 pub mod mmio;
@@ -40,6 +41,8 @@ pub mod net;
 pub mod netlink;
 pub mod p9;
 pub mod pci;
+pub mod poll;
+pub mod random;
 pub mod serial;
 pub mod sync;
 pub mod text;
@@ -117,6 +120,11 @@ mod icmp;
 #[deny(unsafe_code)]
 #[path = "../../net/udp.rs"]
 mod udp;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/tcp.rs"]
+mod tcp;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/bus.rs"]

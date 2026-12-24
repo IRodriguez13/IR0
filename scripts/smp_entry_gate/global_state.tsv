@@ -566,13 +566,6 @@ net/sock_unix.c	unix_sockets	152
 net/sock_unix.c	unix_autobind_next	153
 net/sock_unix.c	unix_tot_inflight	154
 net/sock_unix.c	unix_gc_running	155
-net/tcp.c	tcp_proto	26
-net/tcp.c	tcp_lock	28
-net/tcp.c	tcp_wire_pending	29
-net/tcp.c	tcp_wire_out	39
-net/tcp_listen.c	tcp_wire_listeners	18
-net/tcp_listen.c	tcp_wire_inbound_conns	19
-net/tcp_output.c	tcp_next_ephemeral	20
 sched/core.c	runqueues	29
 sched/idle.c	idle_polls	30
 sched/idle.c	idle_poll_count	31

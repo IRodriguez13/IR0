@@ -30,8 +30,6 @@
  */
 
 #include "ip.h"
-#include "udp.h"
-#include "tcp.h"
 #include "dhcp.h"
 #include "net_internal.h"
 #include <ir0/cmdline.h>
@@ -205,19 +203,13 @@ int init_net_stack(void)
     for_each_netdev(dev)
         (void)dev_open(dev);
     
-    /* ARP, IPv4, ICMP and UDP (Rust) need no init: only the first address. */
+    /* The inet stack (Rust) needs no init: only the first address. */
     {
         struct ip_config cfg;
 
         net_default_config(&cfg);
         ip_set_config(&cfg);
         (void)ip_routes_seed_from_globals();
-    }
-
-    if (tcp_init() != 0)
-    {
-        klog_error("NET", "Failed to initialize TCP protocol");
-        return -1;
     }
 
     klog_info("NET", "Network stack initialized successfully");

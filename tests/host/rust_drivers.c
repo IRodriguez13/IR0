@@ -100,6 +100,12 @@ void ir0_rust_klog_smoke(const char *tag)
 	(void)tag;
 }
 
+/* For a test of timers: the clock jumps @ms ahead. */
+void rust_test_clock_advance(uint32_t ms)
+{
+	now_ms += ms;
+}
+
 /* A clock that a loop without sleeping moves too, only slower. */
 uint64_t clock_get_uptime_milliseconds(void)
 {

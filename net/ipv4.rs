@@ -5,8 +5,8 @@
 //! Addresses are `u32` as C keeps ip4_addr_t: network byte order in
 //! memory, so masks and comparisons work on them as they are. The
 //! interface that is not loopback has the configured address; loopback
-//! has 127.0.0.1/8. ICMP and UDP are net/icmp.rs and net/udp.rs; TCP is
-//! still in C: a packet for it goes through crate::net::deliver_ip().
+//! has 127.0.0.1/8. ICMP, UDP and TCP are net/icmp.rs, net/udp.rs and
+//! net/tcp.rs; another protocol goes to C through crate::net::deliver_ip().
 
 use crate::errno::{Result, EINVAL, EMSGSIZE, ENOMEM, ESRCH};
 use crate::icmp;
@@ -96,6 +96,22 @@ fn for_us(dev: NetDev, dst: u32) -> bool {
 /// RFC 1071: the one's complement of the one's complement sum of the
 /// big-endian 16-bit words; 0 over a header with a right checksum.
 pub fn checksum(data: &[u8]) -> u16 {
+    !fold(sum_words(data))
+}
+
+/// RFC 768/9293: the checksum of a UDP or TCP segment over its
+/// pseudo-header; `src`/`dst` in network order. 0 over a segment whose
+/// checksum is right.
+pub fn l4_checksum(proto: u8, seg: &[u8], src: u32, dst: u32) -> u16 {
+    let mut pseudo = [0u8; 12];
+    pseudo[..4].copy_from_slice(&src.to_ne_bytes());
+    pseudo[4..8].copy_from_slice(&dst.to_ne_bytes());
+    pseudo[9] = proto;
+    pseudo[10..].copy_from_slice(&(seg.len() as u16).to_be_bytes());
+    !fold(sum_words(&pseudo) + sum_words(seg))
+}
+
+fn sum_words(data: &[u8]) -> u32 {
     let mut sum: u32 = 0;
     let mut words = data.chunks_exact(2);
     for w in &mut words {
@@ -104,10 +120,14 @@ pub fn checksum(data: &[u8]) -> u16 {
     if let [last] = words.remainder() {
         sum += u32::from(*last) << 8;
     }
+    sum
+}
+
+fn fold(mut sum: u32) -> u16 {
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
-    !(sum as u16)
+    sum as u16
 }
 
 /// Linux fib_table_insert(): one route per destination, a new gateway
@@ -226,6 +246,8 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
         icmp::rcv(dev, src, dst, pkt[8], payload);
     } else if pkt[9] == crate::udp::IPPROTO_UDP {
         crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
+    } else if pkt[9] == crate::tcp::IPPROTO_TCP {
+        crate::tcp::rcv(dev, &pkt[..total], hdr_len, src, dst);
     } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() {
         dev.count_rx_dropped();
         if !is_broadcast(dst) {

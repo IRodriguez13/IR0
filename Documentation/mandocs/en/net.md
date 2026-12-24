@@ -7,21 +7,22 @@
 | Status | stable |
 | Depends on | drivers, interrupts, syscalls |
 | Man page | IR0-net (section 7) |
-| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/tcp.c`, `net/{core,arp,ipv4,icmp,udp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Overview
 
-IR0 implements an in-kernel IPv4 stack (Ethernet → ARP → IP → ICMP/UDP/TCP wire)
+IR0 implements an in-kernel IPv4 stack (Ethernet → ARP → IP → ICMP/UDP/TCP), written in Rust,
 on NIC drivers that plug into one device class API, `<ir0/netdevice.h>`
 (RTL8139 and virtio-net on x86-64, BCM2711 GENET on arm64). Programs configure
 it with the Linux socket ioctls, and `/proc/net` shows it. In addition, **AF_INET `SOCK_STREAM`** is wired through
-`net/sock_tcp.c` onto a minimal **TCP wire** path in `net/tcp.c`
-(`tcp_wire_connect` / listen / accept / send / recv / close).
+`net/sock_tcp.c` onto the connections of `net/tcp.rs` (`tcp_conn_*` in
+`net/tcp.h`).
 
-This is **not** a full TCP / Internet stack. Lab paths include limited recovery
-(hole rexmit / peer-driven CC smokes — see `smoke-tcp-peer-cc`, `smoke-f8-net`).
-There is no production congestion control, no complete out-of-order reassembly,
-and no claim of arbitrary Internet reachability. Wire teardown is honest FIN/ACK
+TCP keeps one control block per connection (64 at most), with a 64 KiB send
+ring and a 128 KiB receive ring whose free space is the window (scaled,
+RFC 7323); segments out of order wait in it. Retransmission is timed (RFC 6298,
+200 ms to 120 s) and congestion control is NewReno with fast retransmit. There
+is no SACK, timestamps, Nagle or keepalive yet. Wire teardown is honest FIN/ACK
 + guest EOF (`recv` returns 0 after peer FIN and drained RX).
 
 ## 2. Internal architecture
@@ -35,10 +36,10 @@ and no claim of arbitrary Internet reachability. Wire teardown is honest FIN/ACK
 | C glue | `net/net.c` | IP protocol list (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
 | ICMP (Rust) | `net/icmp.rs` | Echo reply, protocol unreachable; every message also goes to the raw sockets |
 | UDP (Rust) | `net/udp.rs` | Checksums, delivery to the sockets or a kernel port handler (DHCP); port unreachable otherwise |
-| TCP wire | `net/tcp.c` | SYN/ACK handshake, payload, FIN/ACK teardown, inbound listeners |
+| TCP (Rust) | `net/tcp.rs`, `net/tcp_{input,output,ring}.rs` | Connections, listeners, windows, retransmission, NewReno, TIME_WAIT |
 | Socket calls | `net/socket_sys.c` | The syscalls and the file of a socket: user memory, waiting, options, SIGPIPE |
 | Families | `net/sock_inet.c`, `net/sock_unix.c` | What `socket(2)` makes for a type and protocol |
-| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | One `struct proto_ops` each (`net/sock.h`); TCP uses `tcp_wire_*` |
+| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | One `struct proto_ops` each (`net/sock.h`); TCP uses `tcp_conn_*` |
 | Descriptors in flight | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, sealed to the bytes they came with |
 | DHCP | `net/dhcp.c` | Client; asks for a lease with `ip=dhcp` on the command line |
 | NIC drivers | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Hardware probe, TX/RX rings, `net_device_ops` |
@@ -110,18 +111,18 @@ uses it.
 
 ```text
   socket/connect/send/recv/close
-       → net/sock_tcp.c → tcp_wire_connect / send / recv / close
+       → net/sock_tcp.c → tcp_conn_connect / send / recv / close
        → IP/Ethernet → ndo_start_xmit
-  Peer FIN → inbound.peer_fin → tcp_wire_recv returns 0 (EOF)
+  Peer FIN → TCP_CONN_PEER_FIN → tcp_conn_recv returns 0 (EOF)
   Empty RX without FIN → -EAGAIN
 ```
 
 **AF_INET stream (listen):**
 
 ```text
-  bind/listen → tcp_wire_listen_register(port)
-  accept → tcp_wire_accept_take (SYN → SYN-ACK → taken inbound)
-  recv payload → tcp_wire_recv
+  bind/listen → tcp_conn_listen(port, backlog)
+  accept → tcp_conn_accept (SYN → SYN-ACK → ACK → established)
+  recv payload → tcp_conn_recv
   peer shutdown(WR) → FIN → ACK → recv EOF (0)
 ```
 
@@ -130,7 +131,7 @@ uses it.
 ```text
   NIC IRQ (irq_dispatch) or ndo_poll_controller (net_stack_poll)
        → netif_rx (copy to the backlog) → net_rx thread → demux EtherType
-       → ARP handler OR ip_receive → ICMP/UDP/TCP wire handlers
+       → arp::rcv OR ipv4::rcv → icmp / udp / tcp
 ```
 
 **Idle:** the idle task (`sched/idle.c`) calls `net_stack_poll()`, which runs every device's `ndo_poll_controller`. DHCP waits poll the NIC and sleep `clock_sleep()` between polls; ARP does not wait.
@@ -153,7 +154,7 @@ ASCII:
 - `netif_rx` only queues; the core demultiplexes to ARP and IPv4, and the IP protocols still in C register handlers that `ip_deliver_proto` calls.
 - `net/socket_sys.c` copies user memory and sleeps; an op of `struct proto_ops` never
   waits for its event, it answers `-EAGAIN`. `sock_tcp.c` owns the listen/accept/connect
-  state; `tcp_wire_*` owns segments.
+  state; `net/tcp.rs` owns the connection and its segments.
 - userspace (BusyBox) (`ping`, `ifconfig`, `route`, `netstat`) use syscalls only.
 
 ### Adding a NIC
@@ -175,8 +176,8 @@ ASCII:
 ## 5. Subsystem boundaries
 
 - `net/` uses `includes/ir0/*`; no direct `#include <drivers/...>` from portable trees.
-- TCP wire is a **lab** path for smokes and AF_INET STREAM — not BSD sockets parity.
-  AF_UNIX is `net/sock_unix.c` (see `IR0-ipc`).
+- AF_INET stream sockets over the wire use `net/tcp.rs`; within the host,
+  `net/sock_tcp.c` joins the two sockets directly. AF_UNIX is `net/sock_unix.c` (see `IR0-ipc`).
 - Device/protocol lists assume registration before interrupts enabled (no locks).
 
 ## 6. Relations to other subsystems
@@ -193,7 +194,7 @@ ASCII:
 
 ```text
   ┌──────────────┐     ┌──────────┐     ┌─────────┐
-  │ socket_sys   │────►│ TCP wire │────►│ netdev  │
+  │ socket_sys   │────►│ TCP      │────►│ netdev  │
   │ proto_ops    │     │ IP/ICMP  │     │ ops/NIC │
   │ userspace (BusyBox)   │     │ ARP/UDP  │     └─────────┘
   └──────────────┘     └──────────┘
@@ -209,24 +210,23 @@ ASCII:
 4. The kernel answers echo requests and sends none: replies go to raw sockets.
 5. x86-64 probes virtio-net, then RTL8139; arm64 probes GENET when
    `CONFIG_DRV_NIC_BCMGENET=y`; E1000 define exists but not wired.
-6. `tcp_wire_recv`: drained + `peer_fin` → 0; drained + !fin → `-EAGAIN`.
-7. `tcp_wire_close` emits FIN|ACK; peer ACK tracked via `tcp_wire_peer_ack`.
+6. `tcp_conn_recv`: drained + peer FIN → 0; drained + no FIN → `-EAGAIN`.
+7. `tcp_conn_close` sends FIN after the queued data, or RST with unread data.
 8. `IFF_UP` and `IFF_RUNNING` are core state: `SIOCSIFFLAGS` opens or closes
    the device and never sets `IFF_RUNNING`, which means up with a carrier.
 
 ## 9. Debugging tips
 
 - Tags: `NET:`, `LOG_*("IP")`, `RTL8139`, `[BOOT]` net IRQ unmask.
-- TCP listen smoke: `F8_TCP_LISTEN_BOUND_OK`, `ACCEPT_OK`, `EOF_OK`, `F8_TCP_LISTEN_OK`.
-- TCP client smokes: `smoke-tcp-wire` / `smoke-tcp-guest` (peer hostfwd evidence; battery `smoke-f8-net`).
-- Host helpers: `scripts/tcp_wire_host_connector.py`, `scripts/tcp_wire_host_listener.py`.
+- TCP over the NIC: conformance `net_tcp_echo_over_nic`; the stack against a
+  fake device: `tests/host/test_rust_drivers.py` (`tests/host/rust_netcore.c`).
 - `ip=dhcp`: the lease shows in the log as `DHCP: Lease applied`.
 - Build with `CONFIG_ENABLE_NETWORKING=y`; QEMU `-device rtl8139`.
 
 ## 10. Future roadmap
 
-- **Deeper peer-driven retransmit / RTO / window / congestion** — lab probes exist;
-  selftest stubs are not ship gates for “Internet TCP done”.
+- **TCP**: SACK, timestamps, Nagle (`TCP_NODELAY`), keepalive.
+- **IPv4 fragment reassembly** — received fragments are dropped.
 - **IPv6** — dropped at L2.
 - **Full BSD socket API** (options, OOB, MSG_*) — partial AF_UNIX + AF_INET STREAM.
 - **Auto DHCP at boot** — static IP until explicit `dhcp` command.

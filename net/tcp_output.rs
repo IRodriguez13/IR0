@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! TCP segments out (Linux tcp_output.c, tcp_timer.c): what the windows
+//! allow, the SYN and FIN, the retransmission timeout and resets.
+
+use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, RTO_MAX, SYN_RETRIES};
+use crate::errno::ETIMEDOUT;
+use crate::net::{NetDev, PacketBuf};
+
+pub const FIN: u8 = 0x01;
+pub const SYN: u8 = 0x02;
+pub const RST: u8 = 0x04;
+pub const PSH: u8 = 0x08;
+pub const ACK: u8 = 0x10;
+const HDR_LEN: usize = 20;
+const OUT_MAX: usize = 48;
+
+/// Segments built under the table lock, sent once it is released.
+pub struct Outbox {
+    segs: [Option<(NetDev, u32, PacketBuf)>; OUT_MAX],
+    n: usize,
+    wake: bool,
+}
+
+impl Outbox {
+    pub fn new() -> Self {
+        Self { segs: [const { None }; OUT_MAX], n: 0, wake: false }
+    }
+
+    pub fn full(&self) -> bool {
+        self.n == OUT_MAX
+    }
+
+    /// A socket may see a change: wake its waiters after sending.
+    pub fn wake(&mut self) {
+        self.wake = true;
+    }
+
+    fn push(&mut self, dev: NetDev, dst: u32, seg: PacketBuf) {
+        if self.n < OUT_MAX {
+            self.segs[self.n] = Some((dev, dst, seg));
+            self.n += 1;
+        }
+    }
+
+    pub fn flush(mut self) {
+        for s in self.segs[..self.n].iter_mut() {
+            if let Some((dev, dst, seg)) = s.take() {
+                let _ = crate::ipv4::send(dev, dst, IPPROTO_TCP, seg.as_slice(), 0);
+            }
+        }
+        if self.wake {
+            crate::poll::wake();
+        }
+    }
+}
+
+/// One segment of `t` from `seq`, with `len` bytes of the send ring at
+/// `off`. False when it could not be built.
+fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut Outbox) -> bool {
+    if out.full() {
+        return false;
+    }
+    let syn = flags & SYN != 0;
+    let opt = if syn { 8 } else { 0 };
+    let hlen = HDR_LEN + opt;
+    let Ok(mut buf) = PacketBuf::zeroed(hlen + len) else {
+        return false;
+    };
+    let wnd = t.rcv_window();
+    let field = if syn { wnd.min(65535) } else { (wnd >> t.rcv_wscale).min(65535) };
+    let shift = if syn { 0 } else { t.rcv_wscale };
+    t.rcv_adv = t.rcv_nxt.wrapping_add(field << shift);
+    let b = buf.as_mut_slice();
+    b[0..2].copy_from_slice(&t.lport.to_be_bytes());
+    b[2..4].copy_from_slice(&t.rport.to_be_bytes());
+    b[4..8].copy_from_slice(&seq.to_be_bytes());
+    let ack = if flags & ACK != 0 { t.rcv_nxt } else { 0 };
+    b[8..12].copy_from_slice(&ack.to_be_bytes());
+    b[12] = ((hlen / 4) as u8) << 4;
+    b[13] = flags;
+    b[14..16].copy_from_slice(&(field as u16).to_be_bytes());
+    if syn {
+        // MSS, then a NOP and the window scale (RFC 7323), when ours is.
+        b[20] = 2;
+        b[21] = 4;
+        b[22..24].copy_from_slice(&(super::mss_of(t.dev) as u16).to_be_bytes());
+        b[24] = 1;
+        if t.rcv_wscale != 0 || t.state == State::SynSent {
+            b[25] = 3;
+            b[26] = 3;
+            b[27] = t.rcv_wscale;
+        } else {
+            b[25..28].copy_from_slice(&[1, 1, 1]);
+        }
+    }
+    if len != 0 {
+        t.tx.read(off, &mut b[hlen..]);
+    }
+    let sum = crate::ipv4::l4_checksum(IPPROTO_TCP, b, t.laddr, t.raddr);
+    b[16..18].copy_from_slice(&sum.to_be_bytes());
+    out.push(t.dev, t.raddr, buf);
+    if flags & ACK != 0 {
+        t.ack_now = false;
+    }
+    true
+}
+
+fn arm(t: &mut Tcb, now: u32) {
+    if t.rexmit_at.is_none() {
+        t.rexmit_at = Some(now.wrapping_add(t.rto));
+    }
+}
+
+fn sent(t: &mut Tcb, upto: u32, now: u32) {
+    if seq_lt(t.max_sent, upto) {
+        // Karn: time only a segment sent for the first time.
+        if t.rtt_sample.is_none() {
+            t.rtt_sample = Some((upto, now));
+        }
+        t.max_sent = upto;
+    }
+    t.nxt = upto;
+    arm(t, now);
+}
+
+/// Linux tcp_write_xmit(): what the state and the windows allow, then a
+/// bare ACK if one is owed and nothing carried it.
+pub fn output(t: &mut Tcb, now: u32, out: &mut Outbox) {
+    match t.state {
+        State::SynSent | State::SynRcvd if t.nxt == t.iss => {
+            let flags = if t.state == State::SynSent { SYN } else { SYN | ACK };
+            if segment(t, t.iss, flags, 0, 0, out) {
+                sent(t, t.iss.wrapping_add(1), now);
+            }
+        }
+        State::Established
+        | State::CloseWait
+        | State::FinWait1
+        | State::Closing
+        | State::LastAck => send_data(t, now, out),
+        _ => {}
+    }
+    if t.ack_now && t.synced() {
+        segment(t, t.nxt, ACK, 0, 0, out);
+    }
+}
+
+fn send_data(t: &mut Tcb, now: u32, out: &mut Outbox) {
+    let win = t.wnd.min(t.cwnd);
+    loop {
+        let off = t.nxt.wrapping_sub(t.tx_seq) as usize;
+        if off >= t.tx.len() {
+            break;
+        }
+        let unsent = t.tx.len() - off;
+        let in_flight = t.nxt.wrapping_sub(t.una);
+        if in_flight >= win {
+            // A zero window: the timer probes it (Linux tcp_probe_timer).
+            if t.wnd == 0 {
+                arm(t, now);
+            }
+            return;
+        }
+        let n = (t.mss as usize).min(unsent).min((win - in_flight) as usize);
+        let flags = if n == unsent { ACK | PSH } else { ACK };
+        if !segment(t, t.nxt, flags, off, n, out) {
+            return;
+        }
+        sent(t, t.nxt.wrapping_add(n as u32), now);
+    }
+    if t.fin_queued && t.nxt == t.fin_seq() && segment(t, t.nxt, FIN | ACK, 0, 0, out) {
+        sent(t, t.fin_seq().wrapping_add(1), now);
+    }
+}
+
+/// Send again the first segment not acknowledged (fast retransmit).
+pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox) {
+    t.rtt_sample = None;
+    let off = t.una.wrapping_sub(t.tx_seq) as usize;
+    if off < t.tx.len() {
+        let n = (t.mss as usize).min(t.tx.len() - off);
+        segment(t, t.una, ACK, off, n, out);
+    } else if t.fin_queued && t.una == t.fin_seq() {
+        segment(t, t.una, FIN | ACK, 0, 0, out);
+    }
+}
+
+/// Linux tcp_retransmit_timer() and tcp_probe_timer().
+pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox) {
+    t.rexmit_at = None;
+    let unsent = t.tx.len() > t.nxt.wrapping_sub(t.tx_seq) as usize;
+    if t.una == t.max_sent {
+        // Nothing in flight: probe a zero window with one byte.
+        if t.wnd == 0 && unsent && t.synced() {
+            let off = t.nxt.wrapping_sub(t.tx_seq) as usize;
+            if segment(t, t.nxt, ACK, off, 1, out) {
+                sent(t, t.nxt.wrapping_add(1), now);
+            }
+            t.rto = (t.rto * 2).min(RTO_MAX);
+            t.rexmit_at = Some(now.wrapping_add(t.rto));
+        }
+        return;
+    }
+    // A peer that keeps a zero window is not lost.
+    if t.wnd != 0 || !t.synced() {
+        t.retries += 1;
+    }
+    let limit = if t.synced() { DATA_RETRIES } else { SYN_RETRIES };
+    if t.retries > limit {
+        t.abort(ETIMEDOUT);
+        out.wake();
+        return;
+    }
+    // RFC 5681 (4): one segment, and go back to the first lost.
+    let flight = t.max_sent.wrapping_sub(t.una);
+    t.ssthresh = (flight / 2).max(2 * t.mss);
+    t.cwnd = t.mss;
+    t.in_recovery = false;
+    t.dupacks = 0;
+    t.nxt = t.una;
+    t.rtt_sample = None;
+    t.rto = (t.rto * 2).min(RTO_MAX);
+    t.rexmit_at = Some(now.wrapping_add(t.rto));
+    output(t, now, out);
+}
+
+/// RST of a connection we drop (Linux tcp_send_active_reset()).
+pub fn reset(t: &mut Tcb, out: &mut Outbox) {
+    if t.synced() || t.state == State::SynRcvd {
+        segment(t, t.nxt, RST | ACK, 0, 0, out);
+    }
+    out.wake();
+}
+
+/// A bare RST at `seq` (Linux tcp_v4_send_reset() for a connection).
+pub fn rst_at(t: &mut Tcb, seq: u32, out: &mut Outbox) {
+    segment(t, seq, RST, 0, 0, out);
+}
+
+/// Linux tcp_v4_send_reset(): the answer to a segment no connection
+/// takes. `seg` is its TCP header and data.
+pub fn reset_reply(dev: NetDev, src: u32, dst: u32, seg: &[u8], out: &mut Outbox) {
+    let flags = seg[13];
+    if flags & RST != 0 || out.full() {
+        return;
+    }
+    let Ok(mut buf) = PacketBuf::zeroed(HDR_LEN) else {
+        return;
+    };
+    let hlen = usize::from(seg[12] >> 4) * 4;
+    let b = buf.as_mut_slice();
+    b[0..2].copy_from_slice(&seg[2..4]);
+    b[2..4].copy_from_slice(&seg[0..2]);
+    if flags & ACK != 0 {
+        b[4..8].copy_from_slice(&seg[8..12]);
+        b[13] = RST;
+    } else {
+        let seq = u32::from_be_bytes([seg[4], seg[5], seg[6], seg[7]]);
+        let len = (seg.len().saturating_sub(hlen)) as u32
+            + u32::from(flags & SYN != 0)
+            + u32::from(flags & FIN != 0);
+        b[8..12].copy_from_slice(&seq.wrapping_add(len).to_be_bytes());
+        b[13] = RST | ACK;
+    }
+    b[12] = 5 << 4;
+    let sum = crate::ipv4::l4_checksum(IPPROTO_TCP, b, dst, src);
+    b[16..18].copy_from_slice(&sum.to_be_bytes());
+    out.push(dev, src, buf);
+}
+
+/// True when `ack` is within what we sent and not yet acknowledged.
+pub fn ack_new(t: &Tcb, ack: u32) -> bool {
+    seq_lt(t.una, ack) && seq_le(ack, t.max_sent)
+}
