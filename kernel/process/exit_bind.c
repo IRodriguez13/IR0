@@ -15,10 +15,6 @@
 #include <ir0/process_exit.h>
 #include <ir0/signals.h>
 #include <ir0/tty.h>
-#include <net/tcp.h>
-
-#if CONFIG_ENABLE_NETWORKING
-#endif
 
 static void product_exit_robust_list(process_t *dying)
 {

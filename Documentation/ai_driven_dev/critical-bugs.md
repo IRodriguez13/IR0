@@ -118,3 +118,29 @@ search. Keep entries short; the commit holds the details.
   which no switch touches, and always enters from it. Never keep user
   return state in task->arch across code that may sleep. A user RIP inside
   kernel text means "switched-out context used as user state".
+
+### Loopback processed inside the send corrupted an mm (2026-12-24)
+
+- **Symptom:** with the inet sockets in Rust, x86 conformance (SMP=4)
+  stopped after smp_sockets_come_and_go in 3 of 3 runs: a stall with CPU0
+  in rwsem_wait <- mapping_wrprotect_range <- fb_defio_flush, and once a
+  general protection fault in mm_wrprotect_mapping walking the VMA list of
+  another task (comm=fb_defio). The base tree passed.
+- **Root cause (partly open):** ipv4::send ran the backlog (net_core::drain)
+  nested in the sending syscall whenever the device was lo, so a storm of
+  UDP sends to 127.0.0.1 processed every queued frame (UDP delivery, ICMP
+  port unreachable, TCP input and output) on a 32 KiB kmalloc'd kernel
+  stack without a guard page. The Rust frames on that path are 3-4 KiB
+  each; an overflow into a neighbouring heap block (a VMA) fits the
+  corruption, but it was not proven.
+- **Found by:** a temporary trylock loop in mapping_wrprotect_range turned
+  the stall into the GP fault; addr2line on kernel-x64.bin; the base tree
+  green on the same conformance.
+- **Fix:** nothing processes the backlog inside a send. What goes to lo waits
+  for the net_rx thread, or for the next receive, poll or connect wait,
+  which drain it first (Linux runs it as a softirq on its own stack). Green
+  2 of 2 runs afterwards.
+- **Prevention:** never run receive processing nested in a transmit. A
+  corrupted VMA list or mm rwsem right after a socket storm means "look at
+  stack depth and heap overwrites in the net path" before the mm code.
+  Kernel stacks still have no guard page: that is the open half.

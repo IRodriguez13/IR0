@@ -3,7 +3,7 @@
 //! sends about a packet it cannot take. Every message also goes to the
 //! raw ICMP sockets, as Linux raw_v4_input() does before icmp_rcv().
 
-use crate::net::{raw_deliver, NetDev};
+use crate::net::NetDev;
 
 pub const IPPROTO_ICMP: u8 = 1;
 const ECHO_REPLY: u8 = 0;
@@ -21,7 +21,7 @@ pub fn rcv(dev: NetDev, src: u32, dst: u32, ttl: u8, msg: &[u8]) {
     if msg.len() < HDR_LEN || crate::ipv4::checksum(msg) != 0 {
         return;
     }
-    raw_deliver(src, dst, ttl, msg);
+    crate::raw_sock::deliver(src, dst, ttl, msg);
     // Linux icmp_echo_ignore_broadcasts is 1.
     if msg[0] == ECHO_REQUEST && msg[1] == 0 && !crate::ipv4::is_broadcast(dst) {
         echo_reply(dev, src, msg);

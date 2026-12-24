@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! UDP (Linux net/ipv4/udp.c): datagrams in and out. The sockets are still
-//! net/sock_udp.c; a datagram no socket takes goes to a kernel port
+//! UDP (Linux net/ipv4/udp.c): datagrams in and out, for the sockets
+//! of net/udp_sock.rs; a datagram no socket takes goes to a kernel port
 //! handler (DHCP), or is answered with port unreachable.
 
 use crate::errno::{Result, EMSGSIZE, ENOMEM};
 use crate::icmp;
-use crate::net::{sock_udp_deliver, NetDev, PacketBuf};
+use crate::net::{NetDev, PacketBuf};
 use crate::sync::SpinLock;
 
 pub const IPPROTO_UDP: u8 = 17;
@@ -58,7 +58,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
     let sport = u16::from_be_bytes([dgram[0], dgram[1]]);
     let dport = u16::from_be_bytes([dgram[2], dgram[3]]);
     let data = &dgram[HDR_LEN..];
-    if sock_udp_deliver(src, sport, dport, data) {
+    if crate::udp_sock::deliver(src, sport, dst, dport, data) {
         return;
     }
     let h = HANDLERS.lock().iter().flatten().find(|(p, _)| *p == dport).map(|e| e.1);
@@ -83,7 +83,7 @@ pub fn send(dev: NetDev, dst: u32, sport: u16, dport: u16, data: &[u8]) -> Resul
     b[2..4].copy_from_slice(&dport.to_be_bytes());
     b[4..6].copy_from_slice(&(len as u16).to_be_bytes());
     b[HDR_LEN..].copy_from_slice(data);
-    let mut sum = checksum(b, crate::ipv4::local_addr(dev), dst);
+    let mut sum = checksum(b, crate::ipv4::source(dev, dst), dst);
     // RFC 768: a computed zero is sent as all ones.
     if sum == 0 {
         sum = 0xffff;

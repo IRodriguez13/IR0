@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | drivers, interrupts, syscalls |
 | Página man | IR0-net (sección 7) |
-| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp,dhcp}.rs`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp,dhcp}.rs`, `net/{inet,raw_sock,udp_sock,tcp_sock}.rs`, `rust/kernel/socket.rs`, `net/socket_sys.c`, `net/sock_unix.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Visión general
 
@@ -15,9 +15,11 @@ IR0 implementa una pila IPv4 en el kernel (Ethernet → ARP → IP → ICMP/UDP/
 escrita en Rust, sobre drivers de NIC que se conectan a una única API de clase de
 dispositivo, `<ir0/netdevice.h>` (RTL8139 y virtio-net en x86-64, BCM2711
 GENET en arm64). Los programas la
-configuran con los ioctl de socket de Linux, y `/proc/net` la muestra. Además, **AF_INET `SOCK_STREAM`** está cableado vía
-`net/sock_tcp.c` a las conexiones de `net/tcp.rs` (`tcp_conn_*` en
-`net/tcp.h`).
+configuran con los ioctl de socket de Linux, y `/proc/net` la muestra. Los sockets AF_INET también son Rust
+(`net/{inet,raw_sock,udp_sock,tcp_sock}.rs`); `rust/kernel/socket.rs` arma su
+`struct proto_ops` para `net/socket_sys.c`. Un socket TCP maneja una conexión
+de `net/tcp.rs`. El tráfico a este host (127/8 y su propia dirección) se rutea
+a `lo` y recorre la pila entera, como en Linux.
 
 TCP tiene un bloque de control por conexión (64 como máximo), con un ring de
 envío de 64 KiB y uno de recepción de 128 KiB cuyo espacio libre es la ventana
@@ -40,15 +42,15 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | UDP (Rust) | `net/udp.rs` | Checksums, entrega a los sockets o a un handler de puerto del kernel (DHCP); si no, puerto inalcanzable |
 | TCP (Rust) | `net/tcp.rs`, `net/tcp_{input,output,ring}.rs` | Conexiones, listeners, ventanas, retransmisión, NewReno, TIME_WAIT |
 | Llamadas de socket | `net/socket_sys.c` | Las syscalls y el archivo de un socket: memoria de usuario, espera, opciones, SIGPIPE |
-| Familias | `net/sock_inet.c`, `net/sock_unix.c` | Qué crea `socket(2)` para un tipo y protocolo |
-| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | Un `struct proto_ops` cada uno (`net/sock.h`); TCP usa `tcp_conn_*` |
+| Familias | `net/inet.rs` (`inet_family_ops`), `net/sock_unix.c` | Qué crea `socket(2)` para un tipo y protocolo |
+| Sockets | `net/{tcp_sock,udp_sock,raw_sock}.rs`, `net/sock_unix.c` | Un `struct proto_ops` cada uno (`net/sock.h`); los de Rust vía el trait `Proto` de `rust/kernel/socket.rs` |
 | Descriptores en vuelo | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, unidos a los bytes con los que llegaron |
 | DHCP (Rust) | `net/dhcp.rs` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
 | Drivers de NIC | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Probe del hardware, anillos TX/RX, `net_device_ops` |
 | Tabla de drivers | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` recorre las entradas `struct net_driver` configuradas |
 
 Fachadas: `includes/ir0/netdevice.h` (la API de clase de NIC, abajo) e
-`includes/ir0/net.h` (hooks de arranque, IRQ y poll, la configuración IPv4 vía `ip_get_config()` / `ip_set_config()`) y `net/tcp.h`. Los demás headers `net/*.h`, incluido
+`includes/ir0/net.h` (hooks de arranque, IRQ y poll, la configuración IPv4 vía `ip_get_config()` / `ip_set_config()`). Los demás headers `net/*.h`, incluido
 `net/net_internal.h` (registro de protocolos y `net_send`), son privados de
 `net/`. Con `CONFIG_ENABLE_NETWORKING=0`, `net/net_compat.c` proporciona stubs
 débiles para los hooks que se llaman desde fuera del stack.
@@ -102,8 +104,8 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 
 ```text
   sendto() en un socket SOCK_RAW IPPROTO_ICMP
-       → net/sock_raw.c (CAP_NET_RAW)
-       → ip_send → arp::output (espera ARP si hace falta) → net_send (Ethernet hdr)
+       → net/raw_sock.rs (CAP_NET_RAW)
+       → ipv4::send → arp::output (espera ARP si hace falta) → net_send (Ethernet hdr)
        → dev->netdev_ops->ndo_start_xmit
 ```
 
@@ -111,18 +113,18 @@ VLAN agrega el bit junto con la rama del protocolo que lo usa.
 
 ```text
   socket/connect/send/recv/close
-       → net/sock_tcp.c → tcp_conn_connect / send / recv / close
-       → IP/Ethernet → ndo_start_xmit
-  FIN del peer → TCP_CONN_PEER_FIN → tcp_conn_recv retorna 0 (EOF)
+       → net/tcp_sock.rs → tcp::connect / send / recv / close
+       → IP/Ethernet → ndo_start_xmit (lo para este host)
+  FIN del peer → tcp::POLL_PEER_FIN → recv retorna 0 (EOF)
   RX vacío sin FIN → -EAGAIN
 ```
 
 **AF_INET stream (listen):**
 
 ```text
-  bind/listen → tcp_conn_listen(port, backlog)
-  accept → tcp_conn_accept (SYN → SYN-ACK → ACK → establecida)
-  recv payload → tcp_conn_recv
+  bind/listen → tcp::listen(port, backlog)
+  accept → tcp::accept (SYN → SYN-ACK → ACK → establecida)
+  recv payload → tcp::recv
   peer shutdown(WR) → FIN → ACK → recv EOF (0)
 ```
 
@@ -153,7 +155,7 @@ ASCII:
   dispositivos, de `IFF_UP`/`IFF_RUNNING` y de las respuestas a las ops ausentes.
 - `netif_rx` sólo encola; el núcleo demultiplexa a ARP e IPv4, y los protocolos IP que siguen en C registran handlers que llama `ip_deliver_proto`.
 - `net/socket_sys.c` copia memoria de usuario y duerme; una op de `struct proto_ops` nunca
-  espera su evento, responde `-EAGAIN`. `sock_tcp.c` posee el estado listen/accept/connect;
+  espera su evento, responde `-EAGAIN`. `net/tcp_sock.rs` posee el estado listen/accept/connect;
   `net/tcp.rs` la conexión y sus segmentos.
 - Userspace BusyBox (`ping`, `ifconfig`, `route`, `netstat`) usa solo syscalls.
 
@@ -176,8 +178,9 @@ ASCII:
 ## 5. Límites del subsistema
 
 - `net/` usa `includes/ir0/*`; sin `#include <drivers/...>` directo desde árboles portables.
-- Los sockets AF_INET stream por la red usan `net/tcp.rs`; dentro del host,
-  `net/sock_tcp.c` une los dos sockets directamente. AF_UNIX es `net/sock_unix.c` (ver `IR0-ipc`).
+- Los sockets AF_INET stream usan `net/tcp.rs`, también dentro del host (por `lo`).
+  Lo que va a `lo` espera en el backlog: lo procesa el hilo de recepción o el
+  próximo receive, poll o espera de connect (nunca anidado en el envío). AF_UNIX es `net/sock_unix.c` (ver `IR0-ipc`).
 - Listas device/protocol asumen registro antes de habilitar IRQs (sin locks).
 
 ## 6. Relaciones con otros subsistemas
@@ -210,8 +213,8 @@ ASCII:
 4. El kernel responde los echo request y no envía ninguno: las respuestas van a los sockets raw.
 5. x86-64 hace probe de virtio-net y después RTL8139; arm64 de GENET con
    `CONFIG_DRV_NIC_BCMGENET=y`; E1000 definido pero no cableado.
-6. `tcp_conn_recv`: drenado + FIN del peer → 0; drenado sin FIN → `-EAGAIN`.
-7. `tcp_conn_close` manda FIN después de lo encolado, o RST si quedó algo sin leer.
+6. Un `recv` TCP: drenado + FIN del peer → 0; drenado sin FIN → `-EAGAIN`.
+7. `close` de un socket TCP manda FIN después de lo encolado, o RST si quedó algo sin leer.
 8. `IFF_UP` e `IFF_RUNNING` son estado del núcleo: `SIOCSIFFLAGS` abre o
    cierra el dispositivo y nunca fija `IFF_RUNNING`, que significa arriba con
    portadora.

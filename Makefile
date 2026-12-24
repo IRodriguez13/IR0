@@ -881,10 +881,6 @@ NET_OBJS = \
     net/stream_buf.o \
     net/sock_unix.o \
     net/sock_hci.o \
-    net/sock_inet.o \
-    net/sock_tcp.o \
-    net/sock_udp.o \
-    net/sock_raw.o \
     net/sock_inet_ioctl.o \
     net/af_netlink.o \
     net/rtnl_info.o

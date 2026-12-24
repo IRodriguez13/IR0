@@ -5,6 +5,7 @@
  */
 #include <errno.h>
 #include <ir0/blockdev.h>
+#include <ir0/capability.h>
 #include <ir0/buffer.h>
 #include <ir0/io.h>
 #include <ir0/clock.h>
@@ -27,5 +28,9 @@
 #include <ir0/rtnetlink.h>
 #include <ir0/rust_helpers.h>
 #include <ir0/serial_io.h>
+#include <ir0/sock_proc.h>
+#include <ir0/socket.h>
+#include <ir0/uio.h>
 #include <ir0/virtio.h>
 #include <ir0/virtio_9p.h>
+#include <net/sock.h>

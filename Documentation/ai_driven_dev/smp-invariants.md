@@ -53,21 +53,18 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 
 ### net
 
-- `dhcp_lock` (`net/dhcp.c`, 2b) — `dhcp_state` (xid, offer, ack, nak) and the handler-registered flag.
-- `udp_sock_lock` (`net/sock_udp.c`, 2b) — every UDP socket: its name, peer and receive queue. `udp_sock_deliver` queues under it, so a socket that `release` took off the list gets no more.
-- `raw_sock_lock` (`net/sock_raw.c`, 2b) — the same for the raw ICMP sockets.
-- `ip_lock` (`net/ip.c`, 2c, leaf) — the IPv4 configuration, the routes and the packet identifier.
-- `arp_lock` (`net/arp.c`, 2b) — ARP cache and per-interface IP list.
-- `tcp_lock` (`net/tcp.c`, 2b, extern in `net/tcp_internal.h`) — `tcp_wire_*` connection state. Also taken from `net/tcp_cc.c`, `net/tcp_input.c`, and `net/tcp_listen.c`.
-- `udp_lock` (`net/udp.c`, 2b) — UDP port-handler list.
-- `icmp_lock` (`net/icmp.c`, 2b) — pending ICMP echo requests and replies.
+The stack is Rust (`net/*.rs`); each lock is a `SpinLock` or `Mutex` of
+`rust/kernel/sync.rs` around the data it guards.
+
+- `BACKLOG`, `DRAINING` (`net/core.rs`, 2c, leaf) — the received frames, and the one task that processes them at a time (the `net_rx` thread, or a receive, poll or connect wait). The backlog is never processed nested in a send.
+- `arp::TABLE`, `ipv4::STATE`, `tcp::STATE`, `dhcp::STATE`, `udp::HANDLERS` (`net/{arp,ipv4,tcp,dhcp,udp}.rs`, `IR0_LOCK_SUBSYS_INNER`) — the neighbours, the IPv4 configuration and routes, the TCP connections, the DHCP exchange, the kernel UDP ports. A segment or packet is built under its lock and sent after it is dropped, as these locks are of one level.
+- `udp_sock::SOCKS`, `raw_sock::SOCKS` (`net/{udp_sock,raw_sock}.rs`, 2b) — every UDP or raw ICMP socket: its name, peer, options and received datagrams. `deliver` queues under it, so a socket `release` took out gets no more; nothing is sent and no user memory is touched under it.
 
 These mutexes sleep, so no spinlock is held when one is taken:
 
 - `unix_lock` (`net/sock_unix.c`) — every AF_UNIX socket, its name, peer and queues. Held while bytes are copied to user memory; never while a file is dropped, since that may be a socket too.
-- `tcp_sock_lock` (`net/sock_tcp.c`) — every AF_INET stream socket. Not held across `tcp_wire_connect`, `_connect_poll`, `_send` or `_close`, which may sleep for the address of the next hop. `tcp_progress_lock`, outside it, lets one task finish a `connect(2)` that did not wait.
-- `tcp_connect_lock`, then `tcp_tx_lock` (`net/tcp.c`) — the one outbound connection being made; a segment and the sequence number it uses.
-- `rtnl_mutex` (`net/dev.c`, `rtnl_lock()`) — the configuration of the interfaces: the `SIOC*` ioctls and a DHCP lease. Outside `ip_lock` and `arp_lock`.
+- `tcp_sock::SOCKS` (`net/tcp_sock.rs`) — every AF_INET stream socket and the connection id it holds. Held across the calls into `net/tcp.rs` (which take `tcp::STATE`), never while user memory is copied.
+- `rtnl_mutex` (`net/dev.c`, `rtnl_lock()`) — the configuration of the interfaces: the `SIOC*` ioctls and a DHCP lease. Outside `ipv4::STATE` and `arp::TABLE`.
 
 ### kernel/process
 

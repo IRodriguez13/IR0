@@ -44,6 +44,8 @@ pub mod pci;
 pub mod poll;
 pub mod random;
 pub mod serial;
+#[cfg(ir0_net)]
+pub mod socket;
 pub mod sync;
 pub mod text;
 pub mod virtio;
@@ -130,6 +132,26 @@ mod tcp;
 #[deny(unsafe_code)]
 #[path = "../../net/dhcp.rs"]
 mod dhcp;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/inet.rs"]
+mod inet;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/raw_sock.rs"]
+mod raw_sock;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/udp_sock.rs"]
+mod udp_sock;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/tcp_sock.rs"]
+mod tcp_sock;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/bus.rs"]

@@ -10,7 +10,7 @@
 
 use crate::errno::{Result, EINVAL, EMSGSIZE, ENOMEM, ESRCH};
 use crate::icmp;
-use crate::net::{deliver_ip, NetDev, PacketBuf};
+use crate::net::{self, deliver_ip, NetDev, PacketBuf};
 use crate::sync::SpinLock;
 
 const HDR_LEN: usize = 20;
@@ -82,10 +82,37 @@ pub fn local_addr(dev: NetDev) -> u32 {
     }
 }
 
+/// An address of this host: 0.0.0.0 (any), 127/8, the configured one
+/// (Linux's local table).
+pub fn is_local(addr: u32) -> bool {
+    let a = config().addr;
+    addr == 0 || host(addr) >> 24 == 127 || (a != 0 && addr == a)
+}
+
+/// The device traffic to `dst` leaves by: loopback for this host (Linux's
+/// local table routes it to lo), else the first card.
+pub fn route(dst: u32) -> Option<NetDev> {
+    if is_local(dst) {
+        net::loopback_dev()
+    } else {
+        net::output_dev()
+    }
+}
+
+/// The source address of what goes to `dst` by `dev`: over loopback, the
+/// address it was sent to when that is this host's one.
+pub fn source(dev: NetDev, dst: u32) -> u32 {
+    if dev.is_loopback() && dst != 0 && host(dst) >> 24 != 127 {
+        dst
+    } else {
+        local_addr(dev)
+    }
+}
+
 /// Is `dst` an address of this host on `dev`, or a broadcast it hears?
 fn for_us(dev: NetDev, dst: u32) -> bool {
     if dev.is_loopback() {
-        return host(dst) >> 24 == 127;
+        return is_local(dst) && dst != 0;
     }
     let c = config();
     dst == BROADCAST
@@ -266,9 +293,9 @@ pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], ttl: u8) -> Result
     if mtu <= HDR_LEN + 8 {
         return Err(EINVAL);
     }
-    let src = local_addr(dev);
-    // Traffic to this host does not leave by a device.
-    if dst == src {
+    let src = source(dev, dst);
+    // Traffic to this host goes by loopback, not by a card.
+    if dst == src && !dev.is_loopback() {
         return Err(EINVAL);
     }
     let hop = next_hop(dst);

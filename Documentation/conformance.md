@@ -261,7 +261,7 @@ in its group, so it cannot hide the others.
 | N7 | bind | sock_bind_errors / sock_bind_null_addr_efault | NULL address → EFAULT | EINVAL | both | net/socket_sys.c `sys_bind` |
 | N8 | bind | sock_bind_errors / sock_bind_missing_dir_enoent | missing parent directory → ENOENT | 0 | both | net/socket_sys.c `sys_bind` |
 | N9 | sendto (UDP) | — / sock_udp_send_uses_peer | no address: connected peer, else EDESTADDRREQ | EINVAL | both | net/socket_sys.c `sys_sendto` |
-| N10 | sendto (UDP) | — / sock_udp_sendto_overrides_peer | explicit address wins over the peer | peer port, explicit IP | both | net/sock_udp.c `sock_udp_sendto` |
+| N10 | sendto (UDP) | — / sock_udp_sendto_overrides_peer | explicit address wins over the peer | peer port, explicit IP | both | net/udp_sock.rs `UdpSock::sendmsg` |
 | N11 | sendmsg SCM_RIGHTS | — / sock_unix_stream_scm_rights | descriptor delivered | EINVAL (`fd_entry_t` outgrew the rights slot) | both | **fixed**: includes/ir0/sock_stream.h, build-time size assert |
 | U1 | pipe2 | — / uaccess_pipe2_flags_before_copy | bad flags → EINVAL before the array | EFAULT | both | **fixed**: fs/io_sys.c |
 | U2 | wait4 | — / uaccess_wait4_bad_status_reaps | child reaped, then EFAULT | child left a zombie | both | **fixed**: kernel/process/wait.c |

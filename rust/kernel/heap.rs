@@ -81,3 +81,128 @@ impl<T> Drop for HeapArray<T> {
         }
     }
 }
+
+/// A growable vector on the kernel heap (no `alloc` crate): what a table
+/// with no fixed bound holds. Growing can fail; nothing else allocates.
+pub struct KVec<T> {
+    ptr: NonNull<T>,
+    len: usize,
+    cap: usize,
+}
+
+// SAFETY: the vector owns its elements as a Vec<T> would.
+unsafe impl<T: Send> Send for KVec<T> {}
+// SAFETY: as for Send.
+unsafe impl<T: Sync> Sync for KVec<T> {}
+
+impl<T> KVec<T> {
+    pub const fn new() -> Self {
+        Self { ptr: NonNull::dangling(), len: 0, cap: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Room for `more` elements past len.
+    pub fn reserve(&mut self, more: usize) -> Result {
+        let need = self.len.checked_add(more).ok_or(ENOMEM)?;
+        if need <= self.cap {
+            return Ok(());
+        }
+        let cap = need.max(self.cap.saturating_mul(2)).max(4);
+        let bytes = size_of::<T>().checked_mul(cap).ok_or(ENOMEM)?;
+        if size_of::<T>() == 0 || align_of::<T>() > KMALLOC_ALIGN {
+            return Err(EINVAL);
+        }
+        // SAFETY: kmalloc takes any size and returns NULL or a block.
+        let raw = unsafe { bindings::kmalloc(bytes) }.cast::<T>();
+        let ptr = NonNull::new(raw).ok_or(ENOMEM)?;
+        if self.cap != 0 {
+            // SAFETY: the len live elements move to the new block, which
+            // does not overlap the old one; the old one is then freed
+            // without dropping them.
+            unsafe {
+                core::ptr::copy_nonoverlapping(self.ptr.as_ptr(), ptr.as_ptr(), self.len);
+                bindings::ir0_rust_kfree(self.ptr.as_ptr().cast());
+            }
+        }
+        self.ptr = ptr;
+        self.cap = cap;
+        Ok(())
+    }
+
+    pub fn push(&mut self, value: T) -> Result {
+        self.reserve(1)?;
+        // SAFETY: len < cap after reserve; the slot is not initialized.
+        unsafe { self.ptr.as_ptr().add(self.len).write(value) };
+        self.len += 1;
+        Ok(())
+    }
+
+    /// The element at `index`, the ones after it moving down.
+    pub fn remove(&mut self, index: usize) -> Option<T> {
+        if index >= self.len {
+            return None;
+        }
+        // SAFETY: index < len: the element is read once, and the tail is
+        // moved over it inside the block.
+        unsafe {
+            let at = self.ptr.as_ptr().add(index);
+            let value = at.read();
+            core::ptr::copy(at.add(1), at, self.len - index - 1);
+            self.len -= 1;
+            Some(value)
+        }
+    }
+
+    pub fn clear(&mut self) {
+        while self.remove_last().is_some() {}
+    }
+
+    fn remove_last(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        // SAFETY: the element at the old len - 1 was live; it is read once.
+        Some(unsafe { self.ptr.as_ptr().add(self.len).read() })
+    }
+}
+
+impl<T> Default for KVec<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Deref for KVec<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        // SAFETY: the first len elements are live (dangling but aligned and
+        // non-null when len is 0).
+        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl<T> DerefMut for KVec<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        // SAFETY: as for deref, and &mut self is unique.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl<T> Drop for KVec<T> {
+    fn drop(&mut self) {
+        self.clear();
+        if self.cap != 0 {
+            // SAFETY: the block came from kmalloc and holds no live element.
+            unsafe { bindings::ir0_rust_kfree(self.ptr.as_ptr().cast()) }
+        }
+    }
+}

@@ -277,7 +277,11 @@
           "net/icmp.rs",
           "net/udp.rs",
           "net/tcp.rs",
-          "net/dhcp.rs"
+          "net/dhcp.rs",
+          "net/inet.rs",
+          "net/raw_sock.rs",
+          "net/udp_sock.rs",
+          "net/tcp_sock.rs"
         ],
         "arm32": []
       },

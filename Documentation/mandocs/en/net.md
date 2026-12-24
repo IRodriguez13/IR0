@@ -7,16 +7,18 @@
 | Status | stable |
 | Depends on | drivers, interrupts, syscalls |
 | Man page | IR0-net (section 7) |
-| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp,dhcp}.rs`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp,dhcp}.rs`, `net/{inet,raw_sock,udp_sock,tcp_sock}.rs`, `rust/kernel/socket.rs`, `net/socket_sys.c`, `net/sock_unix.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Overview
 
 IR0 implements an in-kernel IPv4 stack (Ethernet → ARP → IP → ICMP/UDP/TCP), written in Rust,
 on NIC drivers that plug into one device class API, `<ir0/netdevice.h>`
 (RTL8139 and virtio-net on x86-64, BCM2711 GENET on arm64). Programs configure
-it with the Linux socket ioctls, and `/proc/net` shows it. In addition, **AF_INET `SOCK_STREAM`** is wired through
-`net/sock_tcp.c` onto the connections of `net/tcp.rs` (`tcp_conn_*` in
-`net/tcp.h`).
+it with the Linux socket ioctls, and `/proc/net` shows it. The AF_INET sockets are Rust too
+(`net/{inet,raw_sock,udp_sock,tcp_sock}.rs`); `rust/kernel/socket.rs` builds
+their `struct proto_ops` for `net/socket_sys.c`. A TCP socket drives one
+connection of `net/tcp.rs`. Traffic to this host (127/8 and its own address)
+is routed to `lo` and goes through the whole stack, as on Linux.
 
 TCP keeps one control block per connection (64 at most), with a 64 KiB send
 ring and a 128 KiB receive ring whose free space is the window (scaled,
@@ -32,14 +34,14 @@ is no SACK, timestamps, Nagle or keepalive yet. Wire teardown is honest FIN/ACK
 | Device class | `net/dev.c` | Device list, registration, link state, MTU/MAC changes, poll and IRQ hooks |
 | Core (Rust) | `net/core.rs` | `netif_rx` queues a copy on the backlog (1000 frames); the `net_rx` thread or `net_stack_poll()` processes it; Ethernet demux and `net_send` |
 | L2 resolve (Rust) | `net/arp.rs` | Neighbour table (64 entries, 5 min); packets wait for the reply, requests retried by `net_rx` (1 s, 3 probes) |
-| L3 (Rust) | `net/ipv4.rs` | IPv4 TX/RX, address, routes (16), TX fragmentation; RX fragments dropped |
+| L3 (Rust) | `net/ipv4.rs` | IPv4 TX/RX, address, routes (16), TX fragmentation; RX fragments dropped; this host's addresses go by `lo` |
 | C glue | `net/net.c` | IP protocol list (`ip_deliver_proto`), `ip_output_dev`, `init_net_stack` |
 | ICMP (Rust) | `net/icmp.rs` | Echo reply, protocol unreachable; every message also goes to the raw sockets |
 | UDP (Rust) | `net/udp.rs` | Checksums, delivery to the sockets or a kernel port handler (DHCP); port unreachable otherwise |
 | TCP (Rust) | `net/tcp.rs`, `net/tcp_{input,output,ring}.rs` | Connections, listeners, windows, retransmission, NewReno, TIME_WAIT |
 | Socket calls | `net/socket_sys.c` | The syscalls and the file of a socket: user memory, waiting, options, SIGPIPE |
-| Families | `net/sock_inet.c`, `net/sock_unix.c` | What `socket(2)` makes for a type and protocol |
-| Sockets | `net/sock_{tcp,udp,raw,unix}.c` | One `struct proto_ops` each (`net/sock.h`); TCP uses `tcp_conn_*` |
+| Families | `net/inet.rs` (`inet_family_ops`), `net/sock_unix.c` | What `socket(2)` makes for a type and protocol |
+| Sockets | `net/{tcp_sock,udp_sock,raw_sock}.rs`, `net/sock_unix.c` | One `struct proto_ops` each (`net/sock.h`); the Rust ones through the `Proto` trait of `rust/kernel/socket.rs` |
 | Descriptors in flight | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, sealed to the bytes they came with |
 | DHCP (Rust) | `net/dhcp.rs` | Client; asks for a lease with `ip=dhcp` on the command line |
 | NIC drivers | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Hardware probe, TX/RX rings, `net_device_ops` |
@@ -47,7 +49,7 @@ is no SACK, timestamps, Nagle or keepalive yet. Wire teardown is honest FIN/ACK
 
 Facades: `includes/ir0/netdevice.h` (the NIC class API below) and
 `includes/ir0/net.h` (boot, IRQ and poll hooks, and the IPv4 configuration through `ip_get_config()` /
-`ip_set_config()`) and `net/tcp.h`. The other `net/*.h` headers, including
+`ip_set_config()`). The other `net/*.h` headers, including
 `net/net_internal.h` (protocol registration and `net_send`), are private to
 `net/`. When `CONFIG_ENABLE_NETWORKING=0`, `net/net_compat.c` provides weak
 stubs for the hooks called from outside the stack.
@@ -102,8 +104,8 @@ uses it.
 
 ```text
   sendto() on a SOCK_RAW IPPROTO_ICMP socket
-       → net/sock_raw.c (CAP_NET_RAW)
-       → ip_send → arp::output (waits for ARP if needed) → net_send (Ethernet hdr)
+       → net/raw_sock.rs (CAP_NET_RAW)
+       → ipv4::send → arp::output (waits for ARP if needed) → net_send (Ethernet hdr)
        → dev->netdev_ops->ndo_start_xmit
 ```
 
@@ -111,18 +113,18 @@ uses it.
 
 ```text
   socket/connect/send/recv/close
-       → net/sock_tcp.c → tcp_conn_connect / send / recv / close
-       → IP/Ethernet → ndo_start_xmit
-  Peer FIN → TCP_CONN_PEER_FIN → tcp_conn_recv returns 0 (EOF)
+       → net/tcp_sock.rs → tcp::connect / send / recv / close
+       → IP/Ethernet → ndo_start_xmit (lo for this host)
+  Peer FIN → tcp::POLL_PEER_FIN → recv returns 0 (EOF)
   Empty RX without FIN → -EAGAIN
 ```
 
 **AF_INET stream (listen):**
 
 ```text
-  bind/listen → tcp_conn_listen(port, backlog)
-  accept → tcp_conn_accept (SYN → SYN-ACK → ACK → established)
-  recv payload → tcp_conn_recv
+  bind/listen → tcp::listen(port, backlog)
+  accept → tcp::accept (SYN → SYN-ACK → ACK → established)
+  recv payload → tcp::recv
   peer shutdown(WR) → FIN → ACK → recv EOF (0)
 ```
 
@@ -153,7 +155,7 @@ ASCII:
   and the answers for missing ops.
 - `netif_rx` only queues; the core demultiplexes to ARP and IPv4, and the IP protocols still in C register handlers that `ip_deliver_proto` calls.
 - `net/socket_sys.c` copies user memory and sleeps; an op of `struct proto_ops` never
-  waits for its event, it answers `-EAGAIN`. `sock_tcp.c` owns the listen/accept/connect
+  waits for its event, it answers `-EAGAIN`. `net/tcp_sock.rs` owns the listen/accept/connect
   state; `net/tcp.rs` owns the connection and its segments.
 - userspace (BusyBox) (`ping`, `ifconfig`, `route`, `netstat`) use syscalls only.
 
@@ -176,8 +178,9 @@ ASCII:
 ## 5. Subsystem boundaries
 
 - `net/` uses `includes/ir0/*`; no direct `#include <drivers/...>` from portable trees.
-- AF_INET stream sockets over the wire use `net/tcp.rs`; within the host,
-  `net/sock_tcp.c` joins the two sockets directly. AF_UNIX is `net/sock_unix.c` (see `IR0-ipc`).
+- AF_INET stream sockets use `net/tcp.rs`, within the host too (over `lo`).
+  What goes to `lo` waits in the backlog: the receive thread, or the next
+  receive, poll or connect wait, processes it (never nested in the send). AF_UNIX is `net/sock_unix.c` (see `IR0-ipc`).
 - Device/protocol lists assume registration before interrupts enabled (no locks).
 
 ## 6. Relations to other subsystems
@@ -210,8 +213,8 @@ ASCII:
 4. The kernel answers echo requests and sends none: replies go to raw sockets.
 5. x86-64 probes virtio-net, then RTL8139; arm64 probes GENET when
    `CONFIG_DRV_NIC_BCMGENET=y`; E1000 define exists but not wired.
-6. `tcp_conn_recv`: drained + peer FIN → 0; drained + no FIN → `-EAGAIN`.
-7. `tcp_conn_close` sends FIN after the queued data, or RST with unread data.
+6. A TCP `recv`: drained + peer FIN → 0; drained + no FIN → `-EAGAIN`.
+7. `close` of a TCP socket sends FIN after the queued data, or RST with unread data.
 8. `IFF_UP` and `IFF_RUNNING` are core state: `SIOCSIFFLAGS` opens or closes
    the device and never sets `IFF_RUNNING`, which means up with a carrier.
 

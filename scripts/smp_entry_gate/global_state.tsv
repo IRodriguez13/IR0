@@ -553,12 +553,6 @@ net/sock_inet_ioctl.c	g_ip_broadcast	82
 net/sock_inet_ioctl.c	g_ip_broadcast_set	83
 net/sock_inet_ioctl.c	g_if_metric	215
 net/sock_inet_ioctl.c	g_if_txqlen	216
-net/sock_raw.c	raw_sock_lock	56
-net/sock_raw.c	raw_socks	57
-net/sock_tcp.c	tcp_socks	81
-net/sock_udp.c	udp_sock_lock	57
-net/sock_udp.c	udp_socks	58
-net/sock_udp.c	udp_next_ephemeral	59
 net/sock_unix.c	unix_sockets	152
 net/sock_unix.c	unix_autobind_next	153
 net/sock_unix.c	unix_tot_inflight	154

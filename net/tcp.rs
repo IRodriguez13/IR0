@@ -3,8 +3,8 @@
 //! control block with a send ring of what is not acknowledged and a
 //! receive ring whose free space is the window; segments out of order
 //! wait in it. Retransmission is timed (RFC 6298) and congestion
-//! control is NewReno (RFC 5681, 6582). The sockets are still
-//! net/sock_tcp.c: they hold a connection by its id.
+//! control is NewReno (RFC 5681, 6582). A socket (net/tcp_sock.rs)
+//! holds a connection by its id.
 //!
 //! Every segment is built with the table locked and sent after it is
 //! released, as the IPv4 and neighbour locks are at the same level.
@@ -21,7 +21,7 @@ use crate::heap::HeapArray;
 use crate::errno::{
     Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EINVAL, ENETUNREACH, ENOTCONN, EPIPE,
 };
-use crate::net::{self, NetDev};
+use crate::net::NetDev;
 use crate::sync::SpinLock;
 use output::Outbox;
 use ring::{Ooo, Ring};
@@ -47,10 +47,8 @@ const TIME_WAIT_MS: u32 = 60_000;
 const FIN_TIMEOUT_MS: u32 = 60_000;
 /// The receive thread looks at the timers at least this often.
 const TICK_MAX_MS: u32 = 1000;
-const EPHEMERAL_FIRST: u16 = 32768;
-const EPHEMERAL_LAST: u16 = 60999;
 
-/// What tcp_conn_poll() reports (net/tcp.h has the same bits).
+/// What poll() reports of a connection.
 pub const POLL_ESTABLISHED: u32 = 1;
 pub const POLL_READABLE: u32 = 2;
 pub const POLL_WRITABLE: u32 = 4;
@@ -133,7 +131,6 @@ struct Tcp {
     gens: [u16; NCONN],
     listeners: [Option<Listener>; NLISTEN],
     accept_seq: u32,
-    next_port: u16,
 }
 
 static STATE: SpinLock<Tcp> = SpinLock::new_inner(Tcp {
@@ -141,7 +138,6 @@ static STATE: SpinLock<Tcp> = SpinLock::new_inner(Tcp {
     gens: [1; NCONN],
     listeners: [const { None }; NLISTEN],
     accept_seq: 0,
-    next_port: 0,
 });
 
 pub fn seq_lt(a: u32, b: u32) -> bool {
@@ -348,28 +344,15 @@ fn rings() -> Result<(Ring, Ring)> {
     Ok((Ring::new(RX_BUF)?, Ring::new(TX_BUF)?))
 }
 
-/// Linux inet_hash_connect(): a port for a connection; the socket layer
-/// checks it against its own sockets.
-pub fn pick_ephemeral() -> u16 {
-    let mut st = STATE.lock();
-    if st.next_port < EPHEMERAL_FIRST || st.next_port > EPHEMERAL_LAST {
-        let span = u32::from(EPHEMERAL_LAST - EPHEMERAL_FIRST) + 1;
-        st.next_port = EPHEMERAL_FIRST + (crate::random::get_u32() % span) as u16;
-    }
-    let p = st.next_port;
-    st.next_port = if p == EPHEMERAL_LAST { EPHEMERAL_FIRST } else { p + 1 };
-    p
-}
-
 /// Linux tcp_v4_connect(): send a SYN from `lport` and return the id;
 /// tcp_conn_poll() says when it is connected.
 pub fn connect(raddr: u32, rport: u16, lport: u16) -> Result<i32> {
-    let dev = net::output_dev().ok_or(ENETUNREACH)?;
+    let dev = crate::ipv4::route(raddr).ok_or(ENETUNREACH)?;
     if raddr == 0 || rport == 0 || lport == 0 {
         return Err(EINVAL);
     }
     let r = rings()?;
-    let laddr = crate::ipv4::local_addr(dev);
+    let laddr = crate::ipv4::source(dev, raddr);
     let mut out = Outbox::new();
     let id = {
         let mut st = STATE.lock();
@@ -525,9 +508,9 @@ pub fn poll(id: i32) -> u32 {
     }
 }
 
-/// The pending error as a positive errno, cleared; 0 if none.
-pub fn take_error(id: i32) -> i32 {
-    STATE.lock().get(id).ok().and_then(|t| t.error.take()).map_or(0, |e| -e.to_c())
+/// The pending error, cleared.
+pub fn take_error(id: i32) -> Option<Errno> {
+    STATE.lock().get(id).ok().and_then(|t| t.error.take())
 }
 
 /// Linux tcp_shutdown(SEND_SHUTDOWN): a FIN after the queued data.

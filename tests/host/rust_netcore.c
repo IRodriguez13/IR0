@@ -16,8 +16,6 @@ int ip_send(struct net_device *dev, ip4_addr_t dest, uint8_t proto,
 	    const void *payload, size_t len);
 uint16_t ip_checksum(const void *data, size_t len);
 uint16_t udp_checksum(const void *data, size_t len, ip4_addr_t src, ip4_addr_t dst);
-int udp_send(struct net_device *dev, ip4_addr_t dest, uint16_t sport, uint16_t dport,
-	     const void *data, size_t len);
 int dhcp_auto_config(void);
 ip4_addr_t ip_next_hop(ip4_addr_t dest);
 int ip_route_add(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gateway);
@@ -29,7 +27,7 @@ int ip_route_del(ip4_addr_t dest, ip4_addr_t mask);
 		if (!(cond))    \
 			fails++; \
 	} while (0)
-#include "../../net/tcp.h"
+#include "../../net/sock.h"
 
 #define ADDR(a, b, c, d) htonl((uint32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
 
@@ -58,32 +56,100 @@ int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
 	return 0;
 }
 
-static int raw_seen;
-
-void raw_sock_deliver(uint32_t src_ip, uint32_t dest_ip, uint8_t ttl,
-		      const void *icmp, size_t len)
+/*
+ * The socket layer around the inet sockets (net/socket_sys.c): one kernel
+ * buffer per call, no waiting, every capability.
+ */
+bool capable(int cap)
 {
-	(void)src_ip;
-	(void)dest_ip;
-	(void)ttl;
-	(void)icmp;
-	(void)len;
-	raw_seen++;
+	(void)cap;
+	return 1;
 }
 
-static int sock_seen;
-
-int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
-		     const void *data, size_t len)
+uint64_t sock_deadline(uint64_t timeo_ms)
 {
-	(void)src_ip;
-	(void)src_port;
-	(void)data;
-	(void)len;
-	if (dest_port != 5353)
-		return 0;
-	sock_seen++;
-	return 1;
+	(void)timeo_ms;
+	return 0;
+}
+
+int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline)
+{
+	int busy = 0;
+
+	(void)deadline;
+	return ready(arg, &busy) ? 0 : -11;	/* EAGAIN */
+}
+
+size_t copy_from_iter(void *to, size_t len, struct iov_iter *i)
+{
+	if (len > i->count)
+		len = i->count;
+	__builtin_memcpy(to, (const char *)i->iov->iov_base + i->iov_offset, len);
+	iov_iter_advance(i, len);
+	return len;
+}
+
+size_t copy_to_iter(const void *from, size_t len, struct iov_iter *i)
+{
+	if (len > i->count)
+		len = i->count;
+	__builtin_memcpy((char *)i->iov->iov_base + i->iov_offset, from, len);
+	iov_iter_advance(i, len);
+	return len;
+}
+
+void iov_iter_advance(struct iov_iter *i, size_t n)
+{
+	i->iov_offset += n;
+	i->count -= n;
+}
+
+struct net_device *dev_get_by_name(const char *name)
+{
+	(void)name;
+	return NULL;	/* no loopback here */
+}
+
+static struct socket *sock_new(int type, uint16_t port)
+{
+	union sock_kaddr a;
+	struct socket *s = NULL;
+
+	/* A raw socket names its protocol (protocol 0 is EPROTONOSUPPORT). */
+	if (inet_family_ops.create(type, type == SOCK_RAW ? IPPROTO_ICMP : 0, &s) != 0)
+		return NULL;
+	if (port)
+	{
+		__builtin_memset(&a, 0, sizeof(a));
+		a.sin.sin_family = AF_INET;
+		a.sin.sin_port = htons(port);
+		if (s->ops->bind(s, &a, sizeof(a.sin)) != 0)
+			return NULL;
+	}
+	return s;
+}
+
+/* sendmsg (to @to:@port when @port) or recvmsg of @len bytes at @buf. */
+static ssize_t sock_io(struct socket *s, int send, void *buf, size_t len,
+		       int flags, ip4_addr_t to, uint16_t port)
+{
+	struct iovec v = { buf, len };
+	struct sock_msg m;
+
+	__builtin_memset(&m, 0, sizeof(m));
+	m.iter.iov = &v;
+	m.iter.nr_segs = 1;
+	m.iter.count = len;
+	m.iter.kernel = 1;
+	m.flags = flags;
+	if (send && port)
+	{
+		m.name.sin.sin_family = AF_INET;
+		m.name.sin.sin_port = htons(port);
+		m.name.sin.sin_addr = to;
+		m.namelen = sizeof(m.name.sin);
+	}
+	return send ? s->ops->sendmsg(s, &m) : s->ops->recvmsg(s, &m);
 }
 
 static struct net_device *out_dev;
@@ -337,42 +403,52 @@ static size_t tcp_frame(uint8_t *f, ip4_addr_t dst, uint16_t sport,
 static int tcp_test(struct net_device *dev, ip4_addr_t me)
 {
 	ip4_addr_t gw = ADDR(10, 0, 2, 2);
-	ip4_addr_t ra, la;
+	union sock_kaddr a;
+	struct socket *c, *l, *child;
 	uint8_t f[128];
 	char buf[32];
 	uint32_t iss;
-	uint16_t rp;
 	int fails = 0;
-	int id, id2, k;
+	int k;
 	size_t n;
 
 	out_dev = dev;
 	/* Active open: SYN with MSS and window scale, then SYN-ACK. */
 	nsent = 0;
-	id = tcp_conn_connect(gw, 80, 40000);
-	NC_CHECK(id >= 0 && nsent == 1 && sent[47] == 0x02);
+	c = sock_new(SOCK_STREAM, 40000);
+	NC_CHECK(c != NULL);
+	if (!c)
+		return fails;
+	__builtin_memset(&a, 0, sizeof(a));
+	a.sin.sin_family = AF_INET;
+	a.sin.sin_port = htons(80);
+	a.sin.sin_addr = gw;
+	NC_CHECK(c->ops->connect(c, &a, sizeof(a.sin), 1) == -115);	/* EINPROGRESS */
+	NC_CHECK(nsent == 1 && sent[47] == 0x02);
 	NC_CHECK(sent[54] == 2 && sent[59] == 3);
 	NC_CHECK(tcp_sum(sent + 34, 28, me, gw) == 0);
-	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_CONNECTING);
+	NC_CHECK(!(c->ops->poll(c) & POLLOUT));
+	NC_CHECK(sock_io(c, 1, "x", 1, 0, 0, 0) == -11);
 	iss = get32(sent + 38);
 	TCP_IN(80, 40000, 1000, iss + 1, 0x12, "", 0);
-	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_ESTABLISHED);
+	NC_CHECK(c->ops->poll(c) & POLLOUT);
+	NC_CHECK(c->ops->getname(c, &a, 1) > 0 && a.sin.sin_port == htons(80));
 	NC_CHECK(nsent == 2 && sent[47] == 0x10 && get32(sent + 42) == 1001);
-	NC_CHECK(tcp_conn_send(id, "hello", 5) == 5);
+	NC_CHECK(sock_io(c, 1, "hello", 5, 0, 0, 0) == 5);
 	NC_CHECK(nsent == 3 && sent[47] == 0x18 && get32(sent + 38) == iss + 1);
 	NC_CHECK(__builtin_memcmp(sent + 54, "hello", 5) == 0);
 	/* Out of order: a duplicate ACK, then both in order. */
 	TCP_IN(80, 40000, 1006, iss + 6, 0x18, "WORLD", 5);
 	NC_CHECK(nsent == 4 && get32(sent + 42) == 1001);
-	NC_CHECK(tcp_conn_readable(id) == 0);
+	NC_CHECK(c->ops->readable(c) == 0);
 	TCP_IN(80, 40000, 1001, iss + 6, 0x18, "hello", 5);
-	NC_CHECK(tcp_conn_readable(id) == 10 && get32(sent + 42) == 1011);
-	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 1) == 10);
-	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 0) == 10);
+	NC_CHECK(c->ops->readable(c) == 10 && get32(sent + 42) == 1011);
+	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), MSG_PEEK, 0, 0) == 10);
+	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == 10);
 	NC_CHECK(__builtin_memcmp(buf, "helloWORLD", 10) == 0);
-	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 0) == -11);
+	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == -11);
 	/* Not acknowledged: sent again when the timer runs out. */
-	NC_CHECK(tcp_conn_send(id, "again", 5) == 5);
+	NC_CHECK(sock_io(c, 1, "again", 5, 0, 0, 0) == 5);
 	k = nsent;
 	net_rx_drain();
 	NC_CHECK(nsent == k);
@@ -382,28 +458,36 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	NC_CHECK(__builtin_memcmp(sent + 54, "again", 5) == 0);
 	/* The peer's FIN: end of stream; ours after close, acknowledged. */
 	TCP_IN(80, 40000, 1011, iss + 11, 0x11, "", 0);
-	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_PEER_FIN);
-	NC_CHECK(tcp_conn_recv(id, buf, sizeof(buf), 0) == 0);
+	NC_CHECK(c->ops->poll(c) & POLLRDHUP);
+	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == 0);
 	NC_CHECK(get32(sent + 42) == 1012);
-	tcp_conn_close(id);
+	c->ops->release(c);
 	NC_CHECK(sent[47] == 0x11 && get32(sent + 38) == iss + 11);
 	TCP_IN(80, 40000, 1012, iss + 12, 0x10, "", 0);
-	NC_CHECK(tcp_conn_poll(id) & TCP_CONN_CLOSED);
 	/* Passive open: SYN, SYN-ACK, ACK, accept; then a reset. */
-	NC_CHECK(tcp_conn_listen(8080, 4) == 0);
+	l = sock_new(SOCK_STREAM, 8080);
+	NC_CHECK(l && l->ops->listen(l, 4) == 0);
+	if (!l)
+		return fails;
 	TCP_IN(5555, 8080, 7000, 0, 0x02, "", 0);
 	NC_CHECK(sent[47] == 0x12 && get32(sent + 42) == 7001);
 	iss = get32(sent + 38);
-	NC_CHECK(!tcp_conn_accept_pending(8080));
+	NC_CHECK(!(l->ops->poll(l) & POLLIN));
 	TCP_IN(5555, 8080, 7001, iss + 1, 0x10, "", 0);
-	NC_CHECK(tcp_conn_accept_pending(8080));
-	id2 = tcp_conn_accept(8080, &ra, &rp, &la);
-	NC_CHECK(id2 >= 0 && rp == 5555 && ra == gw && la == me);
+	NC_CHECK(l->ops->poll(l) & POLLIN);
+	child = NULL;
+	NC_CHECK(l->ops->accept(l, &child) == 0 && child);
+	if (!child)
+		return fails;
+	NC_CHECK(child->ops->getname(child, &a, 1) > 0 &&
+		 a.sin.sin_port == htons(5555) && a.sin.sin_addr == gw);
+	NC_CHECK(child->ops->getname(child, &a, 0) > 0 &&
+		 a.sin.sin_port == htons(8080) && a.sin.sin_addr == me);
 	TCP_IN(5555, 8080, 7001, 0, 0x04, "", 0);
-	NC_CHECK(tcp_conn_poll(id2) & TCP_CONN_CLOSED);
-	NC_CHECK(tcp_conn_take_error(id2) == 104);
-	tcp_conn_close(id2);
-	tcp_conn_unlisten(8080);
+	NC_CHECK(child->ops->poll(child) & POLLHUP);
+	NC_CHECK(child->ops->take_error(child) == 104);
+	child->ops->release(child);
+	l->ops->release(l);
 	/* Nobody on the port: RST, acknowledging the SYN. */
 	k = nsent;
 	TCP_IN(5556, 9999, 500, 0, 0x02, "", 0);
@@ -424,12 +508,19 @@ int rust_netcore_test(void)
 	ip4_addr_t gw = ADDR(10, 0, 2, 2);
 	ip4_addr_t far = ADDR(8, 8, 8, 8);
 	uint8_t f[64];
+	struct socket *raw, *udp, *src;
+	char buf[64];
 	size_t n;
 	int fails = 0;
 
 	__builtin_memcpy(dev.dev_addr, mac, 6);
 	dev.mtu = 1500;
 	ip_set_config(&cfg);
+	out_dev = &dev;
+	raw = sock_new(SOCK_RAW, 0);
+	udp = sock_new(SOCK_DGRAM, 5353);
+	src = sock_new(SOCK_DGRAM, 1000);
+	NC_CHECK(raw && udp && src);
 
 	/* A packet for us reaches its protocol once the backlog drains. */
 	n = ip_frame(f, cfg.addr);
@@ -493,7 +584,8 @@ int rust_netcore_test(void)
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(nsent == 1 && sent[23] == 1);
-	NC_CHECK(raw_seen == 1);
+	NC_CHECK(raw && sock_io(raw, 0, buf, sizeof(buf), 0, 0, 0) == 20 + 8);
+	NC_CHECK(raw && sock_io(raw, 0, buf, sizeof(buf), 0, 0, 0) == -11);
 	NC_CHECK(sent[34] == 0 && sent[38] == 0x12);
 	NC_CHECK(ip_checksum(sent + 34, 8) == 0);
 	NC_CHECK(__builtin_memcmp(sent + 30, f + 26, 4) == 0);
@@ -519,7 +611,9 @@ int rust_netcore_test(void)
 	n = udp_frame(f, cfg.addr, 5353);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
-	NC_CHECK(sock_seen == 1 && nsent == 0);
+	NC_CHECK(nsent == 0);
+	NC_CHECK(udp && sock_io(udp, 0, buf, sizeof(buf), 0, 0, 0) == 4);
+	NC_CHECK(__builtin_memcmp(buf, "abcd", 4) == 0);
 	n = udp_frame(f, cfg.addr, 5353);
 	f[44] ^= 1;	/* the payload, against the checksum */
 	netif_rx(&dev, f, n);
@@ -527,15 +621,16 @@ int rust_netcore_test(void)
 	f[40] = f[41] = 0;	/* no checksum: taken */
 	netif_rx(&dev, f, n);
 	net_rx_drain();
-	NC_CHECK(sock_seen == 2);
+	NC_CHECK(udp && sock_io(udp, 0, buf, sizeof(buf), 0, 0, 0) == 4);
+	NC_CHECK(udp && sock_io(udp, 0, buf, sizeof(buf), 0, 0, 0) == -11);
 	n = udp_frame(f, cfg.addr, 9);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(nsent == 1 && sent[34] == 3 && sent[35] == 3);
 	NC_CHECK(sent[42 + 9] == 17 && sent[42 + 20 + 3] == 9);
-	/* udp_send: header, and a checksum that checks. */
+	/* sendto: header, and a checksum that checks. */
 	nsent = 0;
-	NC_CHECK(udp_send(&dev, gw, 1000, 53, "query", 5) == 0);
+	NC_CHECK(src && sock_io(src, 1, "query", 5, 0, gw, 53) == 5);
 	NC_CHECK(nsent == 1 && sent[23] == 17);
 	NC_CHECK(sent[34] == 1000 >> 8 && sent[35] == (1000 & 0xff) && sent[37] == 53);
 	NC_CHECK(sent[39] == 13);
@@ -573,6 +668,12 @@ int rust_netcore_test(void)
 		NC_CHECK(sent[23] == 17 && get32(sent + 26) == 0 && sent[35] == 68);
 		NC_CHECK(sent[42 + 242] == 3);	/* the REQUEST went last */
 		NC_CHECK(rtnl_held == 0);
+	}
+	if (raw && udp && src)
+	{
+		raw->ops->release(raw);
+		udp->ops->release(udp);
+		src->ops->release(src);
 	}
 	return fails;
 }
