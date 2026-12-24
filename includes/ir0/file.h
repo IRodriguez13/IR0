@@ -45,6 +45,7 @@ enum file_type
 	FILE_TIMERFD,
 	FILE_SIGNALFD,
 	FILE_INOTIFY,
+	FILE_DMABUF,	/* struct dma_buf */
 };
 
 /*
@@ -119,6 +120,12 @@ struct file
 struct file *file_alloc(const struct file_operations *op, void *private_data,
 			int flags, const char *path);
 struct file *get_file(struct file *f);
+/*
+ * A reference to @f unless its last one is gone (Linux get_file_active()):
+ * NULL for a file whose release is pending. The caller keeps @f's memory
+ * alive, by a lock its release takes.
+ */
+struct file *get_file_active(struct file *f);
 /* Drop a reference; the last one releases the object. May sleep. */
 void fput(struct file *f);
 DEFINE_FREE(fput, struct file *, if (_T) fput(_T))

@@ -24,8 +24,8 @@
 #include <ir0/page.h>
 #include <ir0/vmalloc.h>
 #include <string.h>
-#include <uapi/drm/drm_fourcc.h>
-#include <uapi/drm/drm_mode.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_mode.h>
 
 #define DRM_FBDEV_BPP 32
 /* Linux drm_fbdev's default: 20 flushes a second at most. */

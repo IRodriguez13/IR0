@@ -46,6 +46,25 @@ static inline void refcount_inc(refcount_t *r)
 	atomic_add(1, &r->refs);
 }
 
+/*
+ * Take a reference unless the last one is gone (Linux
+ * refcount_inc_not_zero()): false for an object on its way out.
+ */
+static inline bool refcount_inc_not_zero(refcount_t *r)
+{
+	int refs = atomic_read(&r->refs);
+
+	while (refs > 0)
+	{
+		int seen = atomic_cmpxchg(&r->refs, refs, refs + 1);
+
+		if (seen == refs)
+			return true;
+		refs = seen;
+	}
+	return false;
+}
+
 /* Fully ordered; true when this call dropped the last reference. */
 static inline bool refcount_dec_and_test(refcount_t *r)
 {

@@ -162,6 +162,40 @@ static int drm_gem_handle_create(struct drm_file *file, struct drm_gem_object *o
 	return 0;
 }
 
+int drm_gem_handle_get(struct drm_file *file, struct drm_gem_object *obj, uint32_t *handle)
+{
+	unsigned int free_slot = DRM_FILE_MAX_HANDLES;
+	unsigned int i;
+
+	mutex_lock(&drm_gem_lock);
+	for (i = 0; i < DRM_FILE_MAX_HANDLES; i++)
+	{
+		if (file->handles[i] == obj)
+		{
+			mutex_unlock(&drm_gem_lock);
+			*handle = i + 1;
+			return 0;
+		}
+		if (!file->handles[i] && free_slot == DRM_FILE_MAX_HANDLES)
+			free_slot = i;
+	}
+	if (free_slot < DRM_FILE_MAX_HANDLES)
+	{
+		file->handles[free_slot] = obj;
+		obj->refcount++;
+	}
+	mutex_unlock(&drm_gem_lock);
+	if (free_slot == DRM_FILE_MAX_HANDLES)
+		return -ENOSPC;
+	*handle = free_slot + 1;
+	return 0;
+}
+
+struct file *drm_gem_object_file(struct drm_gem_object *obj)
+{
+	return get_file(obj->filp);
+}
+
 struct drm_gem_object *drm_gem_object_lookup(struct drm_file *file, uint32_t handle)
 {
 	struct drm_gem_object *obj = NULL;

@@ -44,6 +44,11 @@ struct file *get_file(struct file *f)
 	return f;
 }
 
+struct file *get_file_active(struct file *f)
+{
+	return refcount_inc_not_zero(&f->refs) ? f : NULL;
+}
+
 void fput(struct file *f)
 {
 	if (!refcount_dec_and_test(&f->refs))

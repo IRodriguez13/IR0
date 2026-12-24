@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 struct drm_device;
+struct dma_buf;
 struct file;
 
 struct drm_gem_object
@@ -27,6 +28,7 @@ struct drm_gem_object
 	uintptr_t *pages;		/* pinned frames, while pin_count > 0 */
 	unsigned int pin_count;
 	void *driver_private;		/* the driver's (virtio-gpu: its resource) */
+	struct dma_buf *dma_buf;	/* its export, under drm_prime_lock */
 	struct drm_gem_object *next;	/* the device's objects */
 };
 

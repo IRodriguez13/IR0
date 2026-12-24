@@ -145,6 +145,37 @@ struct drm_mode_destroy_dumb
 #define DRM_IOCTL_MODE_CREATE_DUMB _IOWR(DRM_IOCTL_BASE, 0xB2, struct drm_mode_create_dumb)
 #define DRM_IOCTL_MODE_MAP_DUMB _IOWR(DRM_IOCTL_BASE, 0xB3, struct drm_mode_map_dumb)
 #define DRM_IOCTL_MODE_DESTROY_DUMB _IOWR(DRM_IOCTL_BASE, 0xB4, struct drm_mode_destroy_dumb)
+
+/* Linux include/uapi/drm/drm.h and include/uapi/linux/dma-buf.h. */
+struct drm_gem_close
+{
+	unsigned int handle;
+	unsigned int pad;
+};
+
+struct drm_prime_handle
+{
+	unsigned int handle;
+	unsigned int flags;
+	int fd;
+};
+
+struct dma_buf_sync
+{
+	unsigned long long flags;
+};
+
+#define DRM_IOCTL_GEM_CLOSE _IOW(DRM_IOCTL_BASE, 0x09, struct drm_gem_close)
+#define DRM_IOCTL_PRIME_HANDLE_TO_FD _IOWR(DRM_IOCTL_BASE, 0x2d, struct drm_prime_handle)
+#define DRM_IOCTL_PRIME_FD_TO_HANDLE _IOWR(DRM_IOCTL_BASE, 0x2e, struct drm_prime_handle)
+#define DRM_CAP_PRIME 0x5
+#define DRM_PRIME_CAP_IMPORT 0x1
+#define DRM_PRIME_CAP_EXPORT 0x2
+#define DMA_BUF_SYNC_READ (1 << 0)
+#define DMA_BUF_SYNC_WRITE (2 << 0)
+#define DMA_BUF_SYNC_START (0 << 2)
+#define DMA_BUF_SYNC_END (1 << 2)
+#define DMA_BUF_IOCTL_SYNC _IOW('b', 0, struct dma_buf_sync)
 #define DRM_CAP_DUMB_BUFFER 0x1
 
 struct drm_mode_fb_cmd2
@@ -1081,5 +1112,136 @@ int drm_fbdev_emulation(void)
 	CHECK(screen[0] == 0x11 && screen[1] == 0x22);
 	EXPECT(S2(SYS_munmap, (long)screen, fix.smem_len), 0);
 	EXPECT(S1(SYS_close, fb), 0);
+	return CONF_PASS;
+}
+
+/*
+ * PRIME and the render node: a dumb buffer goes out as a dma-buf, which maps
+ * the same pages, finds its size with lseek(2), keeps the object alive after
+ * its handle goes, and comes back as the handle the file already has. A
+ * render node imports it but runs no modesetting.
+ */
+int drm_prime_render(void)
+{
+	struct drm_get_cap cap = { DRM_CAP_PRIME, 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_map_dumb map = { 0 };
+	struct drm_mode_destroy_dumb destroy = { 0 };
+	struct drm_mode_card_res res = { 0 };
+	struct drm_prime_handle prime = { 0 };
+	struct drm_prime_handle again = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	struct dma_buf_sync sync = { 0 };
+	struct stat a;
+	struct stat b;
+	char path[40];
+	char link[64];
+	char text[16];
+	volatile unsigned int *card_map;
+	volatile unsigned int *buf_map;
+	long fd;
+	long render;
+	long sys;
+	long n;
+
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GET_CAP, &cap), 0);
+	CHECK(cap.value == (DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT));
+	create.width = 64;
+	create.height = 64;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	map.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_MAP_DUMB, &map), 0);
+	card_map = (volatile unsigned int *)S6(SYS_mmap, 0, create.size, PROT_READ | PROT_WRITE,
+					       MAP_SHARED, fd, map.offset);
+	CHECK((long)card_map > 0);
+	card_map[0] = 0x12345678;
+
+	prime.handle = create.handle;
+	prime.flags = 0x4;	/* neither DRM_CLOEXEC nor DRM_RDWR */
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime), EINVAL);
+	prime.flags = O_CLOEXEC | O_RDWR;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime), 0);
+	CHECK(prime.fd >= 0);
+	EXPECT(S3(SYS_fcntl, prime.fd, F_GETFD, 0), FD_CLOEXEC);
+	EXPECT(S3(SYS_lseek, prime.fd, 0, SEEK_END), (long)create.size);
+	EXPECT(S3(SYS_lseek, prime.fd, 0, SEEK_SET), 0);
+	EXPECT_ERR(S3(SYS_lseek, prime.fd, 1, SEEK_SET), EINVAL);
+	/* One export per object: the second descriptor names the same file. */
+	again.handle = create.handle;
+	again.flags = O_CLOEXEC;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &again), 0);
+	EXPECT(S2(SYS_fstat, prime.fd, &a), 0);
+	EXPECT(S2(SYS_fstat, again.fd, &b), 0);
+	CHECK(a.st_ino == b.st_ino && a.st_dev == b.st_dev);
+	EXPECT(S1(SYS_close, again.fd), 0);
+	CHECK(prime.fd < 100);
+	n = 0;
+	for (; "/proc/self/fd/"[n]; n++)
+		path[n] = "/proc/self/fd/"[n];
+	if (prime.fd >= 10)
+		path[n++] = (char)('0' + prime.fd / 10);
+	path[n++] = (char)('0' + prime.fd % 10);
+	path[n] = 0;
+	n = S4(SYS_readlinkat, AT_FDCWD, path, link, sizeof(link));
+	CHECK(n >= 8 && rt_memeq(link, "/dmabuf:", 8));
+
+	/* The same pages, both ways. */
+	buf_map = (volatile unsigned int *)S6(SYS_mmap, 0, create.size, PROT_READ | PROT_WRITE,
+					      MAP_SHARED, prime.fd, 0);
+	CHECK((long)buf_map > 0);
+	CHECK(buf_map[0] == 0x12345678);
+	buf_map[1] = 0x9abcdef0;
+	CHECK(card_map[1] == 0x9abcdef0);
+	sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ | DMA_BUF_SYNC_WRITE;
+	EXPECT(S3(SYS_ioctl, prime.fd, DMA_BUF_IOCTL_SYNC, &sync), 0);
+	sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ | DMA_BUF_SYNC_WRITE;
+	EXPECT(S3(SYS_ioctl, prime.fd, DMA_BUF_IOCTL_SYNC, &sync), 0);
+	sync.flags = 0;
+	EXPECT_ERR(S3(SYS_ioctl, prime.fd, DMA_BUF_IOCTL_SYNC, &sync), EINVAL);
+
+	/* Back on the same file: the handle it has. Not a dma-buf: EINVAL. */
+	again.fd = (int)prime.fd;
+	again.handle = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &again), 0);
+	CHECK(again.handle == create.handle);
+	again.fd = (int)fd;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &again), EINVAL);
+	again.fd = 999;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &again), EBADF);
+
+	/* The render node: minor 128, in sysfs, imports, no modesetting. */
+	render = S4(SYS_openat, AT_FDCWD, "/dev/dri/renderD128", O_RDWR | O_CLOEXEC, 0);
+	CHECK(render >= 0);
+	EXPECT(S2(SYS_fstat, render, &a), 0);
+	CHECK(S_ISCHR(a.st_mode));
+	CHECK(major(a.st_rdev) == DRM_MAJOR && minor(a.st_rdev) == 128);
+	sys = S4(SYS_openat, AT_FDCWD, "/sys/class/drm/renderD128/dev", O_RDONLY, 0);
+	CHECK(sys >= 0);
+	n = S3(SYS_read, sys, text, sizeof(text));
+	EXPECT(S1(SYS_close, sys), 0);
+	CHECK(n == 8 && rt_memeq(text, "226:128\n", 8));
+	again.fd = (int)prime.fd;
+	again.handle = 0;
+	EXPECT(S3(SYS_ioctl, render, DRM_IOCTL_PRIME_FD_TO_HANDLE, &again), 0);
+	CHECK(again.handle != 0);
+	EXPECT_ERR(S3(SYS_ioctl, render, DRM_IOCTL_MODE_GETRESOURCES, &res), EACCES);
+	EXPECT_ERR(S3(SYS_ioctl, render, DRM_IOCTL_MODE_CREATE_DUMB, &create), EACCES);
+	gclose.handle = again.handle;
+	EXPECT(S3(SYS_ioctl, render, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	EXPECT(S1(SYS_close, render), 0);
+
+	/* The handle and its mapping go; the dma-buf keeps the pages. */
+	EXPECT(S2(SYS_munmap, (long)card_map, create.size), 0);
+	destroy.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	CHECK(buf_map[0] == 0x12345678 && buf_map[1] == 0x9abcdef0);
+	EXPECT(S2(SYS_munmap, (long)buf_map, create.size), 0);
+	EXPECT(S1(SYS_close, prime.fd), 0);
 	return CONF_PASS;
 }

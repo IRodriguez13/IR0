@@ -20,11 +20,16 @@
 
 #define DRM_MAJOR 226
 #define DRM_MAX_CARDS 4
-/* Internal devfs handles of /dev/dri/card0..3. */
+/* Internal devfs handles of /dev/dri/card0..3 and renderD128..131. */
 #define DRM_DEVICE_ID_BASE 0x140u
+#define DRM_RENDER_DEVICE_ID_BASE (DRM_DEVICE_ID_BASE + DRM_MAX_CARDS)
+/* Linux DRM_MINOR_RENDER: renderD<N> is minor 128 + N. */
+#define DRM_RENDER_MINOR_BASE 128
 
 static devfs_node_t drm_nodes[DRM_MAX_CARDS];
+static devfs_node_t drm_render_nodes[DRM_MAX_CARDS];
 static char drm_names[DRM_MAX_CARDS][16];
+static char drm_render_names[DRM_MAX_CARDS][20];
 static struct drm_device *drm_cards[DRM_MAX_CARDS];
 
 static int drm_open(struct file *f)
@@ -42,6 +47,16 @@ static int drm_open(struct file *f)
 	f->private_data = file;
 	dev->open_count++;
 	return 0;
+}
+
+/* A render node: buffers and their sharing, no display (Linux DRM_MINOR_RENDER). */
+static int drm_render_open(struct file *f)
+{
+	int ret = drm_open(f);
+
+	if (!ret)
+		((struct drm_file *)f->private_data)->render = true;
+	return ret;
 }
 
 static void drm_release(struct file *f)
@@ -81,7 +96,40 @@ static const struct file_operations drm_fops = {
 	.mmap = drm_chr_mmap,
 };
 
+static const struct file_operations drm_render_fops = {
+	.type = FILE_DEVFS,
+	.name = "drm",
+	.open = drm_render_open,
+	.release = drm_release,
+	.read = drm_read,
+	.poll = drm_poll,
+	.ioctl = drm_chr_ioctl,
+	.mmap = drm_chr_mmap,
+};
+
 static struct class drm_class = { .name = "drm" };
+
+/* /dev/dri/renderD<128 + @i>; a card works without it. */
+static void drm_render_register(struct drm_device *dev, int i)
+{
+	devfs_node_t *node = &drm_render_nodes[i];
+	unsigned int minor = DRM_RENDER_MINOR_BASE + (unsigned int)i;
+	struct device *kdev;
+
+	snprintf(drm_render_names[i], sizeof(drm_render_names[i]), "dri/renderD%u", minor);
+	node->entry.name = drm_render_names[i];
+	node->entry.mode = 0666;
+	node->entry.device_id = DRM_RENDER_DEVICE_ID_BASE + (uint32_t)i;
+	node->entry.rdev = IR0_MKDEV(DRM_MAJOR, minor);
+	node->entry.driver_data = dev;
+	node->file_ops = &drm_render_fops;
+	if (devfs_register_node(node) != 0)
+		return;
+	kdev = device_create(&drm_class, dev->dev, IR0_MKDEV(DRM_MAJOR, minor), dev,
+			     drm_render_names[i] + 4);
+	if (kdev)
+		kdev->devname = drm_render_names[i];
+}
 
 int drm_dev_register(struct drm_device *dev)
 {
@@ -118,5 +166,7 @@ int drm_dev_register(struct drm_device *dev)
 				  drm_names[i] + 4);
 	if (dev->kdev)
 		dev->kdev->devname = drm_names[i];
+	if (drm_core_check_feature(dev, DRIVER_RENDER))
+		drm_render_register(dev, i);
 	return 0;
 }

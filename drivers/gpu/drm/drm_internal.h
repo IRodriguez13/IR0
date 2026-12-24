@@ -40,6 +40,7 @@ struct drm_atomic_state
 struct drm_file
 {
 	struct drm_device *dev;
+	bool render;		/* opened through /dev/dri/renderD* */
 	bool universal_planes;
 	bool atomic;
 	bool aspect_ratio;
@@ -131,6 +132,12 @@ int drm_mode_dirtyfb_ioctl(struct drm_file *file, void *data);
 int drm_mode_setcrtc_ioctl(struct drm_file *file, void *data);
 int drm_mode_getresources(struct drm_file *file, void *data);
 struct drm_gem_object *drm_gem_object_lookup(struct drm_file *file, uint32_t handle);
+/* @file's handle of @obj, a new one (with a reference) if it has none. */
+int drm_gem_handle_get(struct drm_file *file, struct drm_gem_object *obj, uint32_t *handle);
+/* The shmem file holding @obj's pages, referenced. */
+struct file *drm_gem_object_file(struct drm_gem_object *obj);
+int drm_prime_handle_to_fd_ioctl(struct drm_file *file, void *data);
+int drm_prime_fd_to_handle_ioctl(struct drm_file *file, void *data);
 void drm_gem_release(struct drm_file *file);
 int drm_gem_mmap(struct drm_file *file, struct mmap_region *vma);
 int drm_gem_close_ioctl(struct drm_file *file, void *data);
