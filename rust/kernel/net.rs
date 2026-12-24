@@ -129,6 +129,32 @@ pub fn deliver_ip(dev: NetDev, proto: u8, payload: &[u8], src: u32, dst: u32, tt
     })
 }
 
+/// Poll the devices without an interrupt line, then run the stack
+/// (net_stack_poll()). Task context.
+pub fn poll_devices() {
+    // SAFETY: task context, no lock held by the caller.
+    unsafe { bindings::net_stack_poll() }
+}
+
+/// rtnl_lock() held: the interface configuration changes as a whole.
+pub struct Rtnl(());
+
+impl Rtnl {
+    /// Task context.
+    pub fn lock() -> Self {
+        // SAFETY: a mutex, taken in task context.
+        unsafe { bindings::rtnl_lock() };
+        Self(())
+    }
+}
+
+impl Drop for Rtnl {
+    fn drop(&mut self) {
+        // SAFETY: taken by lock().
+        unsafe { bindings::rtnl_unlock() }
+    }
+}
+
 /// The device for a destination off this host (net.c ip_output_dev()).
 pub fn output_dev() -> Option<NetDev> {
     // SAFETY: reads the device list; devices are never freed.
@@ -146,36 +172,6 @@ pub fn raw_deliver(src: u32, dst: u32, ttl: u8, msg: &[u8]) {
 pub fn sock_udp_deliver(src: u32, sport: u16, dport: u16, data: &[u8]) -> bool {
     // SAFETY: data is valid for the call; C copies what it queues.
     unsafe { bindings::udp_sock_deliver(src, sport, dport, data.as_ptr().cast(), data.len()) != 0 }
-}
-
-/// The C type of a kernel UDP port handler (DHCP).
-pub type UdpHandlerFn =
-    unsafe extern "C" fn(*mut bindings::net_device, u32, u16, *const c_void, usize, *mut c_void);
-
-/// A kernel UDP port handler and its argument, as C registered them.
-#[derive(Clone, Copy)]
-pub struct UdpHandler {
-    f: UdpHandlerFn,
-    arg: *mut c_void,
-}
-
-// SAFETY: C registers handlers that may run in the net_rx thread; arg is
-// theirs and only passed back.
-unsafe impl Send for UdpHandler {}
-
-impl UdpHandler {
-    pub fn call(&self, dev: NetDev, src: u32, sport: u16, data: &[u8]) {
-        // SAFETY: a handler C registered for this; data lives for the call.
-        unsafe { (self.f)(dev.raw(), src, sport, data.as_ptr().cast(), data.len(), self.arg) }
-    }
-}
-
-#[allow(unsafe_code)]
-#[no_mangle]
-pub extern "C" fn udp_register_handler(port: u16, f: Option<UdpHandlerFn>, arg: *mut c_void) {
-    if let Some(f) = f {
-        let _ = crate::udp::register(port, UdpHandler { f, arg });
-    }
 }
 
 #[allow(unsafe_code)]
@@ -520,4 +516,11 @@ pub extern "C" fn tcp_conn_close(id: i32) {
 #[no_mangle]
 pub extern "C" fn tcp_conn_state(id: i32) -> u8 {
     crate::tcp::info(id).map_or(7, |i| i.4)
+}
+
+/// ip=dhcp, from the task net.c starts: 0 once a lease is applied.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn dhcp_auto_config() -> i32 {
+    crate::errno::to_c(crate::dhcp::auto_config())
 }

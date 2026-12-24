@@ -20,6 +20,7 @@
 #include <ir0/errno.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
+#include <ir0/rtnetlink.h>
 #include "ip.h"
 #include "net_internal.h"
 #include <string.h>

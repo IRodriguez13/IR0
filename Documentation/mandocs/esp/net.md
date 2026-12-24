@@ -7,7 +7,7 @@
 | Estado | stable |
 | Depende de | drivers, interrupts, syscalls |
 | Página man | IR0-net (sección 7) |
-| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Fuentes principales | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp,dhcp}.rs`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Visión general
 
@@ -43,7 +43,7 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | Familias | `net/sock_inet.c`, `net/sock_unix.c` | Qué crea `socket(2)` para un tipo y protocolo |
 | Sockets | `net/sock_{tcp,udp,raw,unix}.c` | Un `struct proto_ops` cada uno (`net/sock.h`); TCP usa `tcp_conn_*` |
 | Descriptores en vuelo | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, unidos a los bytes con los que llegaron |
-| DHCP | `net/dhcp.c` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
+| DHCP (Rust) | `net/dhcp.rs` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
 | Drivers de NIC | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Probe del hardware, anillos TX/RX, `net_device_ops` |
 | Tabla de drivers | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` recorre las entradas `struct net_driver` configuradas |
 
@@ -230,7 +230,6 @@ ASCII:
 - **Reensamblado de fragmentos IPv4** — los fragmentos recibidos se descartan.
 - **IPv6** — descartado en L2.
 - **API BSD sockets completa** (options, OOB, MSG_*) — AF_UNIX + AF_INET STREAM parcial.
-- **DHCP automático al arranque** — IP estática hasta comando `dhcp` explícito.
 - E1000: **BLOQUEADO** — sin driver MVP (`CONFIG_DRV_NIC_E1000=n`); no reclamar.
 - virtio-net: smoke L3 (`smoke-nic-reach-virtio`); no es el probe por defecto en todos los paths.
 - VirtualBox: **no** canónico; usar QEMU + 9p.

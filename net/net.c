@@ -30,7 +30,6 @@
  */
 
 #include "ip.h"
-#include "dhcp.h"
 #include "net_internal.h"
 #include <ir0/cmdline.h>
 #include <ir0/cpu.h>
@@ -218,7 +217,7 @@ int init_net_stack(void)
 
 static void ip_auto_config_task(void)
 {
-	(void)dhcp_init();
+	(void)dhcp_auto_config();
 	process_exit(0);
 }
 

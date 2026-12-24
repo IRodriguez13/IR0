@@ -876,7 +876,6 @@ NET_OBJS = \
     net/net.o \
     net/dev.o \
     net/net-sysfs.o \
-    net/dhcp.o \
     net/socket_sys.o \
     net/scm.o \
     net/stream_buf.o \

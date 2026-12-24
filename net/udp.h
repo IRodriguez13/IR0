@@ -29,9 +29,6 @@ struct udp_header
 /* UDP Protocol API */
 int udp_send(struct net_device *dev, ip4_addr_t dest_ip, uint16_t src_port,
              uint16_t dest_port, const void *data, size_t len);
-void udp_register_handler(uint16_t port, void (*handler)(struct net_device *dev, ip4_addr_t src_ip,
-                                                          uint16_t src_port, const void *data, size_t len,
-                                                          void *priv), void *priv);
 /*
  * A datagram for the sockets bound to @dest_port. Addresses in network order.
  * Returns whether one has that port. Called from the receive interrupt too.

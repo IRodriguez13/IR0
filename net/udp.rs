@@ -5,7 +5,7 @@
 
 use crate::errno::{Result, EMSGSIZE, ENOMEM};
 use crate::icmp;
-use crate::net::{sock_udp_deliver, NetDev, PacketBuf, UdpHandler};
+use crate::net::{sock_udp_deliver, NetDev, PacketBuf};
 use crate::sync::SpinLock;
 
 pub const IPPROTO_UDP: u8 = 17;
@@ -14,7 +14,11 @@ const MAX_PAYLOAD: usize = 65535 - 20 - HDR_LEN;
 const NHANDLERS: usize = 8;
 const CODE_PORT_UNREACH: u8 = 3;
 
-static HANDLERS: SpinLock<[Option<(u16, UdpHandler)>; NHANDLERS]> =
+/// A kernel port handler (DHCP): the device, the source address and
+/// port, the payload.
+pub type Handler = fn(NetDev, u32, u16, &[u8]);
+
+static HANDLERS: SpinLock<[Option<(u16, Handler)>; NHANDLERS]> =
     SpinLock::new_inner([None; NHANDLERS]);
 
 /// RFC 768: the checksum over the pseudo-header and the datagram;
@@ -24,7 +28,7 @@ pub fn checksum(dgram: &[u8], src: u32, dst: u32) -> u16 {
 }
 
 /// One kernel handler per port; a second registration replaces it.
-pub fn register(port: u16, h: UdpHandler) -> Result {
+pub fn register(port: u16, h: Handler) -> Result {
     let mut t = HANDLERS.lock();
     if let Some(e) = t.iter_mut().flatten().find(|(p, _)| *p == port) {
         e.1 = h;
@@ -59,7 +63,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
     }
     let h = HANDLERS.lock().iter().flatten().find(|(p, _)| *p == dport).map(|e| e.1);
     match h {
-        Some(h) => h.call(dev, src, sport, data),
+        Some(h) => h(dev, src, sport, data),
         None if !crate::ipv4::is_broadcast(dst) => {
             icmp::send_unreachable(dev, &pkt[..hdr_len + len], CODE_PORT_UNREACH)
         }

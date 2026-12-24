@@ -46,6 +46,13 @@ struct rtnl_addr_info
 };
 
 /* The @index-th interface or address (from 0): 0, or -1 past the last. */
+/*
+ * Linux rtnl_lock(): the configuration of the interfaces changes, and is read
+ * as a whole, by one task at a time. It is a mutex: not from an interrupt.
+ */
+void rtnl_lock(void);
+void rtnl_unlock(void);
+
 int rtnl_link_at(unsigned int index, struct rtnl_link_info *out);
 int rtnl_addr_at(unsigned int index, struct rtnl_addr_info *out);
 /* Queue @len bytes, one datagram, for the socket behind @sink: 0 or -errno. */

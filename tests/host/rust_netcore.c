@@ -18,10 +18,7 @@ uint16_t ip_checksum(const void *data, size_t len);
 uint16_t udp_checksum(const void *data, size_t len, ip4_addr_t src, ip4_addr_t dst);
 int udp_send(struct net_device *dev, ip4_addr_t dest, uint16_t sport, uint16_t dport,
 	     const void *data, size_t len);
-void udp_register_handler(uint16_t port,
-			  void (*h)(struct net_device *, ip4_addr_t, uint16_t, const void *,
-				    size_t, void *),
-			  void *priv);
+int dhcp_auto_config(void);
 ip4_addr_t ip_next_hop(ip4_addr_t dest);
 int ip_route_add(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gateway);
 int ip_route_del(ip4_addr_t dest, ip4_addr_t mask);
@@ -41,7 +38,7 @@ static size_t seen_len;
 static ip4_addr_t seen_src;
 static uint8_t seen_ttl;
 static int delivered;
-static uint8_t sent[128];
+static uint8_t sent[600];
 static size_t sent_len;
 static int nsent;
 
@@ -75,9 +72,6 @@ void raw_sock_deliver(uint32_t src_ip, uint32_t dest_ip, uint8_t ttl,
 }
 
 static int sock_seen;
-static int handler_seen;
-static uint16_t handler_sport;
-static size_t handler_len;
 
 int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
 		     const void *data, size_t len)
@@ -90,18 +84,6 @@ int udp_sock_deliver(uint32_t src_ip, uint16_t src_port, uint16_t dest_port,
 		return 0;
 	sock_seen++;
 	return 1;
-}
-
-static void dhcp_like(struct net_device *dev, ip4_addr_t src, uint16_t sport,
-		      const void *data, size_t len, void *priv)
-{
-	(void)dev;
-	(void)src;
-	(void)data;
-	(void)priv;
-	handler_seen++;
-	handler_sport = sport;
-	handler_len = len;
 }
 
 static struct net_device *out_dev;
@@ -118,6 +100,18 @@ uint32_t get_random_u32(void)
 
 void poll_wake_check(void)
 {
+}
+
+static int rtnl_held;
+
+void rtnl_lock(void)
+{
+	rtnl_held++;
+}
+
+void rtnl_unlock(void)
+{
+	rtnl_held--;
 }
 
 void rust_test_clock_advance(uint32_t ms);
@@ -210,6 +204,60 @@ static size_t arp_frame(uint8_t *f, int op, ip4_addr_t spa, ip4_addr_t tpa)
 	__builtin_memset(f + 32, 0, 6);
 	__builtin_memcpy(f + 38, &tpa, 4);
 	return 42;
+}
+
+/*
+ * A DHCP server at 10.0.3.2 behind net_stack_poll(): it answers the last
+ * DISCOVER with an OFFER of 10.0.3.15 and the last REQUEST with an ACK.
+ */
+static int dhcp_answered = -1;
+
+void net_stack_poll(void)
+{
+	static const uint8_t opts[] = { 99, 130, 83, 99, 53, 1, 0, 54, 4, 10, 0, 3, 2,
+					1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 3, 2,
+					6, 4, 10, 0, 3, 3, 51, 4, 0, 0, 14, 16, 255 };
+	static uint8_t r[14 + 20 + 8 + 236 + sizeof(opts)];
+	ip4_addr_t from = ADDR(10, 0, 3, 2);
+	ip4_addr_t yi = ADDR(10, 0, 3, 15);
+	uint8_t *u = r + 34;
+	uint8_t *m = r + 42;
+	uint16_t sum;
+	int kind;
+
+	if (!out_dev || nsent == dhcp_answered || sent[23] != 17 || sent[37] != 67 ||
+	    sent[42 + 240] != 53)
+		return;
+	dhcp_answered = nsent;
+	kind = sent[42 + 242] == 1 ? 2 : sent[42 + 242] == 3 ? 5 : 0;
+	if (!kind)
+		return;
+	__builtin_memset(r, 0, sizeof(r));
+	__builtin_memset(r, 0xff, 6);
+	__builtin_memcpy(r + 6, peer_mac, 6);
+	r[12] = 0x08;
+	r[14] = 0x45;
+	r[16] = (sizeof(r) - 14) >> 8;
+	r[17] = (sizeof(r) - 14) & 0xff;
+	r[22] = 64;
+	r[23] = 17;
+	__builtin_memcpy(r + 26, &from, 4);
+	__builtin_memset(r + 30, 0xff, 4);
+	sum = ip_checksum(r + 14, 20);
+	__builtin_memcpy(r + 24, &sum, 2);
+	u[1] = 67;
+	u[3] = 68;
+	u[4] = (sizeof(r) - 34) >> 8;
+	u[5] = (sizeof(r) - 34) & 0xff;
+	m[0] = 2;
+	m[1] = 1;
+	m[2] = 6;
+	__builtin_memcpy(m + 4, sent + 42 + 4, 4);	/* xid */
+	__builtin_memcpy(m + 16, &yi, 4);
+	__builtin_memcpy(m + 236, opts, sizeof(opts));	/* cookie, options */
+	m[236 + 6] = (uint8_t)kind;
+	netif_rx(out_dev, r, sizeof(r));
+	net_rx_drain();
 }
 
 static uint32_t get32(const uint8_t *p)
@@ -466,24 +514,20 @@ int rust_netcore_test(void)
 	NC_CHECK(sent[42 + 9] == 99);
 	NC_CHECK(ip_checksum(sent + 34, 8 + 28) == 0);
 
-	/* UDP: a socket, a kernel handler, nobody (port unreachable). */
-	udp_register_handler(68, dhcp_like, NULL);
+	/* UDP: to a socket, and nobody (port unreachable). */
 	nsent = 0;
 	n = udp_frame(f, cfg.addr, 5353);
 	netif_rx(&dev, f, n);
-	n = udp_frame(f, cfg.addr, 68);
-	netif_rx(&dev, f, n);
 	net_rx_drain();
-	NC_CHECK(sock_seen == 1 && handler_seen == 1 && nsent == 0);
-	NC_CHECK(handler_sport == 67 && handler_len == 4);
-	n = udp_frame(f, cfg.addr, 68);
+	NC_CHECK(sock_seen == 1 && nsent == 0);
+	n = udp_frame(f, cfg.addr, 5353);
 	f[44] ^= 1;	/* the payload, against the checksum */
 	netif_rx(&dev, f, n);
-	n = udp_frame(f, cfg.addr, 68);
+	n = udp_frame(f, cfg.addr, 5353);
 	f[40] = f[41] = 0;	/* no checksum: taken */
 	netif_rx(&dev, f, n);
 	net_rx_drain();
-	NC_CHECK(handler_seen == 2);
+	NC_CHECK(sock_seen == 2);
 	n = udp_frame(f, cfg.addr, 9);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
@@ -517,5 +561,18 @@ int rust_netcore_test(void)
 	NC_CHECK(__builtin_memcmp(sent, want, sizeof(want)) == 0);
 	NC_CHECK(net_send(&dev, 0x0800, bcast, big, 1501) < 0);
 	fails += tcp_test(&dev, cfg.addr);
+	/* ip=dhcp: DISCOVER from 0.0.0.0:68, then the lease is the address. */
+	{
+		struct ip_config got;
+
+		NC_CHECK(dhcp_auto_config() == 0);
+		ip_get_config(&got);
+		NC_CHECK(got.addr == ADDR(10, 0, 3, 15));
+		NC_CHECK(got.netmask == ADDR(255, 255, 255, 0));
+		NC_CHECK(got.gateway == ADDR(10, 0, 3, 2));
+		NC_CHECK(sent[23] == 17 && get32(sent + 26) == 0 && sent[35] == 68);
+		NC_CHECK(sent[42 + 242] == 3);	/* the REQUEST went last */
+		NC_CHECK(rtnl_held == 0);
+	}
 	return fails;
 }

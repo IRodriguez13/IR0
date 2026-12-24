@@ -73,6 +73,8 @@ int init_net_stack(void);
 int net_stack_probe_drivers(void);
 /* ip=dhcp on the command line: start a task that asks for a lease. */
 void ip_auto_config(void);
+/* That task's work (net/dhcp.rs): 0 once a lease is applied. */
+int dhcp_auto_config(void);
 
 /*
  * Run every device's ndo_poll_controller: receive without waiting for an

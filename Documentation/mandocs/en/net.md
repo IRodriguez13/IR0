@@ -7,7 +7,7 @@
 | Status | stable |
 | Depends on | drivers, interrupts, syscalls |
 | Man page | IR0-net (section 7) |
-| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp}.rs`, `net/dhcp.c`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
+| Primary sources | `includes/ir0/netdevice.h`, `net/dev.c`, `drivers/net/net_drivers.c`, `net/net.c`, `net/{core,arp,ipv4,icmp,udp,tcp,dhcp}.rs`, `net/socket_sys.c`, `net/sock_{inet,tcp,udp,raw,unix}.c`, `drivers/net/rtl8139.c` |
 
 ## 1. Overview
 
@@ -41,7 +41,7 @@ is no SACK, timestamps, Nagle or keepalive yet. Wire teardown is honest FIN/ACK
 | Families | `net/sock_inet.c`, `net/sock_unix.c` | What `socket(2)` makes for a type and protocol |
 | Sockets | `net/sock_{tcp,udp,raw,unix}.c` | One `struct proto_ops` each (`net/sock.h`); TCP uses `tcp_conn_*` |
 | Descriptors in flight | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, sealed to the bytes they came with |
-| DHCP | `net/dhcp.c` | Client; asks for a lease with `ip=dhcp` on the command line |
+| DHCP (Rust) | `net/dhcp.rs` | Client; asks for a lease with `ip=dhcp` on the command line |
 | NIC drivers | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Hardware probe, TX/RX rings, `net_device_ops` |
 | Driver table | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` walks the configured `struct net_driver` entries |
 
@@ -229,7 +229,6 @@ ASCII:
 - **IPv4 fragment reassembly** — received fragments are dropped.
 - **IPv6** — dropped at L2.
 - **Full BSD socket API** (options, OOB, MSG_*) — partial AF_UNIX + AF_INET STREAM.
-- **Auto DHCP at boot** — static IP until explicit `dhcp` command.
 - E1000: **BLOCKED** — no driver MVP (`CONFIG_DRV_NIC_E1000=n`); do not claim.
 - virtio-net: L3 reach smoke exists (`smoke-nic-reach-virtio`); not default probe for all paths.
 - VirtualBox networking/share: **not** a supported product path; use QEMU + 9p.

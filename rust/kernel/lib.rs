@@ -126,6 +126,11 @@ mod udp;
 #[path = "../../net/tcp.rs"]
 mod tcp;
 
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/dhcp.rs"]
+mod dhcp;
+
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/bus.rs"]
 mod virtio_bus;
