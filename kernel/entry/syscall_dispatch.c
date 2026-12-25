@@ -345,7 +345,17 @@ static int64_t wrap_sys_getgid(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a
 static int64_t wrap_sys_getegid(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
   (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;(void)a6; return sys_getegid(); }
 
-/* ABI numbers never index common kernel state. */
+/*
+ * ABI numbers never index common kernel state. An identity left without a
+ * handler is an honest ENOSYS. rseq(2) is one on purpose: registering an
+ * area promises that a restartable sequence the task was preempted, migrated
+ * or signalled in resumes at its abort_ip (Linux rseq_ip_fixup() from
+ * resume_user_mode_work()), and that cpu_id is fresh on every return to
+ * user mode. That work belongs in the interrupt and signal returns to
+ * userspace, which do not do it yet; accepting the registration without it
+ * would corrupt the per-CPU data of every program that trusts it. glibc and
+ * the others take ENOSYS as "no rseq" (__rseq_size 0) and go on.
+ */
 static struct syscall_handler_table native_syscall_handlers;
 #define syscall_semantic_table native_syscall_handlers.handlers
 
