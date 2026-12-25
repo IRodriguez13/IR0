@@ -213,8 +213,9 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
                                             strstr(path, "/task/") != NULL);
     }
 
-    if (strcmp(filename, "fd_dir") == 0)
+    if (strcmp(filename, "fd_dir") == 0 || strcmp(filename, "fdinfo_dir") == 0)
     {
+        uint8_t type = strcmp(filename, "fd_dir") == 0 ? DT_LNK : DT_REG;
         process_t *proc __free(put_task) = proc_get_task(pid);
         files_struct_t *files = proc ? get_files_struct(proc) : NULL;
         int i;
@@ -231,7 +232,7 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
             char fd_name[16];
 
             snprintf(fd_name, sizeof(fd_name), "%d", i);
-            n = proc_readdir_add(entries, max_entries, n, fd_name, DT_LNK);
+            n = proc_readdir_add(entries, max_entries, n, fd_name, type);
         }
         files_put(files);
         return n;
@@ -274,7 +275,8 @@ int proc_stat(const char *path, stat_t *st)
 
     filename = proc_parse_path(path, &pid);
     entry = filename ? proc_pid_entry_of(path, &pid) : NULL;
-    if (entry || (filename && pid > 0))
+    if (entry || (filename && pid > 0 && (strcmp(filename, "pid_subdir") == 0 ||
+                                          strcmp(filename, "self_link") == 0)))
     {
         /* Not of the table: the directory of the task, and /proc/self. */
         mode_t mode = strcmp(filename, "self_link") == 0 ? S_IFLNK | 0777

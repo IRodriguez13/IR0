@@ -149,6 +149,19 @@ static unsigned int eventfd_poll(struct file *f, poll_table *pt)
 	       (count < UINT64_MAX - 1 ? POLL_WRITABLE : 0);
 }
 
+static int eventfd_show_fdinfo(struct file *f, char *buf, size_t count)
+{
+	struct ir0_eventfd *e = f->private_data;
+	unsigned long flags;
+	uint64_t value;
+
+	flags = ir0_spin_lock_irqsave(&e->lock);
+	value = e->count;
+	ir0_spin_unlock_irqrestore(&e->lock, flags);
+	return snprintf(buf, count, "eventfd-count: %16llx\neventfd-semaphore: %d\n",
+			(unsigned long long)value, e->semaphore != 0);
+}
+
 static void eventfd_release(struct file *f)
 {
 	kfree(f->private_data);
@@ -161,6 +174,7 @@ static const struct file_operations eventfd_fops = {
 	.write = eventfd_write,
 	.poll = eventfd_poll,
 	.llseek = noop_llseek,
+	.show_fdinfo = eventfd_show_fdinfo,
 	.release = eventfd_release,
 };
 

@@ -140,7 +140,7 @@ typedef struct proc_pid_file_ctx
 {
 	pid_t pid;
 	const struct proc_pid_entry *entry;
-	int fd_num; /* of a link in fd/ */
+	int fd_num; /* of a file in fd/ or fdinfo/ */
 } proc_pid_file_ctx_t;
 
 static int proc_pid_file_match(const char *path, void **out_ctx)
@@ -156,9 +156,9 @@ static int proc_pid_file_match(const char *path, void **out_ctx)
 	entry = proc_pid_entry_of(path, &pid);
 	if (!entry)
 		return -ENOENT;
-	if (strcmp(entry->kind, "fd_link") == 0)
+	if (entry->read_fd)
 	{
-		if (proc_fd_link_parse(path, &pid, &fd_num) != 0)
+		if (!proc_fd_parse(path, &pid, &fd_num))
 			return -ENOENT;
 	}
 	else if (!entry->read)
@@ -185,9 +185,8 @@ static int64_t proc_pid_file_read(void *ctx, char *buf, size_t count, off_t *off
 	(void)offset;
 	if (!file || !buf)
 		return -EINVAL;
-	if (file->fd_num >= 0)
-		return proc_pid_fd_link_target_read(buf, count, file->pid,
-						    file->fd_num);
+	if (file->entry->read_fd)
+		return file->entry->read_fd(buf, count, file->pid, file->fd_num);
 	return file->entry->read(buf, count, file->pid);
 }
 

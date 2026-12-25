@@ -8,6 +8,7 @@
  */
 
 #include "procfs_internal.h"
+#include "vfs_internal.h"
 #include <ir0/signals.h>
 #include <ir0/tty.h>
 #include <ir0/file.h>
@@ -340,6 +341,9 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "fd", .kind = "fd_dir", .in = PROC_IN_BOTH,
 	  .type = DT_DIR, .mode = 0555,
 	  .ptrace_read = 1 },
+	{ .name = "fdinfo", .kind = "fdinfo_dir", .in = PROC_IN_BOTH,
+	  .type = DT_DIR, .mode = 0555,
+	  .ptrace_read = 1 },
 	{ .name = "task", .kind = "task_dir", .in = PROC_IN_PID,
 	  .type = DT_DIR, .mode = 0555 },
 	{ .name = "exe", .kind = "exe_link", .in = PROC_IN_BOTH,
@@ -353,17 +357,30 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	  .ptrace_read = 1 },
 };
 
-/* The links in fd/, which have a number for a name. */
-static const struct proc_pid_entry proc_fd_link_entry = {
-	.name = "", .kind = "fd_link", .type = DT_LNK, .mode = 0777,
-	.ptrace_read = 1,
+/* The links in fd/ and the files in fdinfo/, which have a number for a name. */
+static const struct proc_pid_entry proc_fd_entries[] = {
+	{ .name = "fd/", .kind = "fd_link", .type = DT_LNK, .mode = 0777,
+	  .ptrace_read = 1, .read_fd = proc_pid_fd_link_target_read },
+	{ .name = "fdinfo/", .kind = "fdinfo_file", .type = DT_REG,
+	  .mode = 0400, .ptrace_read = 1, .read_fd = proc_pid_fdinfo_read },
 };
+
+#define PROC_FD_ENTRIES (sizeof(proc_fd_entries) / sizeof(proc_fd_entries[0]))
 
 #define PROC_PID_ENTRIES (sizeof(proc_pid_entries) / sizeof(proc_pid_entries[0]))
 
 const struct proc_pid_entry *proc_pid_entry_at(size_t i)
 {
 	return i < PROC_PID_ENTRIES ? &proc_pid_entries[i] : NULL;
+}
+
+/* @fd is open in task @pid: fd/<fd> and fdinfo/<fd> exist. */
+static int proc_task_has_fd(pid_t pid, int fd)
+{
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	struct file *f __free(fput) = proc ? fget_task(proc, fd) : NULL;
+
+	return f != NULL;
 }
 
 const struct proc_pid_entry *proc_pid_entry_of(const char *path, pid_t *pid_out)
@@ -377,8 +394,10 @@ const struct proc_pid_entry *proc_pid_entry_of(const char *path, pid_t *pid_out)
 	if (*pid_out == -1 && strcmp(kind, "status") != 0 &&
 	    strcmp(kind, "comm") != 0)
 		return NULL;
-	if (strcmp(kind, proc_fd_link_entry.kind) == 0)
-		return &proc_fd_link_entry;
+	for (i = 0; i < PROC_FD_ENTRIES; i++)
+		if (strcmp(kind, proc_fd_entries[i].kind) == 0)
+			return proc_task_has_fd(*pid_out, atoi(strrchr(path, '/') + 1)) ?
+				       &proc_fd_entries[i] : NULL;
 	for (i = 0; i < PROC_PID_ENTRIES; i++)
 		if (strcmp(kind, proc_pid_entries[i].kind) == 0)
 			return &proc_pid_entries[i];
@@ -441,8 +460,14 @@ static const char *proc_parse_pid_rest(const char *rest, pid_t *pid_out,
 		     (in_task ? PROC_IN_TASK : PROC_IN_PID)))
 			return proc_pid_entries[i].kind;
 	}
-	if (strncmp(rest, "fd/", 3) == 0 && proc_is_number(rest + 3, strlen(rest + 3)))
-		return "fd_link";
+	for (i = 0; i < PROC_FD_ENTRIES; i++)
+	{
+		size_t len = strlen(proc_fd_entries[i].name);
+
+		if (strncmp(rest, proc_fd_entries[i].name, len) == 0 &&
+		    proc_is_number(rest + len, strlen(rest + len)))
+			return proc_fd_entries[i].kind;
+	}
 	if (in_task || strncmp(rest, "task/", 5) != 0)
 		return NULL;
 	rest += 5;
@@ -563,6 +588,7 @@ int proc_is_virtual_subdir(const char *path)
 
     return strcmp(filename, "pid_subdir") == 0 ||
            strcmp(filename, "fd_dir") == 0 ||
+           strcmp(filename, "fdinfo_dir") == 0 ||
            strcmp(filename, "task_dir") == 0 ||
            strcmp(filename, "self_link") == 0;
 }
@@ -1341,29 +1367,29 @@ int proc_pid_oom_score_read(char *buf, size_t count, pid_t pid)
 	return len;
 }
 
-int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
+const struct proc_pid_entry *proc_fd_parse(const char *path, pid_t *pid_out,
+					   int *fd_out)
 {
-	const char *name;
-	const char *fd_slash;
+	const struct proc_pid_entry *e;
 	int fd;
 
 	if (!path || !pid_out || !fd_out)
-		return -EINVAL;
-
-	name = proc_parse_path(path, pid_out);
-	if (!name || strcmp(name, "fd_link") != 0)
-		return -ENOENT;
-
-	fd_slash = strstr(path, "/fd/");
-	if (!fd_slash)
-		return -ENOENT;
-
-	fd = atoi(fd_slash + 4);
+		return NULL;
+	e = proc_pid_entry_of(path, pid_out);
+	if (!e || !e->read_fd)
+		return NULL;
+	fd = atoi(strrchr(path, '/') + 1);
 	if (fd < 0 || fd >= IR0_NOFILE_CEILING)
-		return -EINVAL;
-
+		return NULL;
 	*fd_out = fd;
-	return 0;
+	return e;
+}
+
+int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
+{
+	const struct proc_pid_entry *e = proc_fd_parse(path, pid_out, fd_out);
+
+	return e && e->read_fd == proc_pid_fd_link_target_read ? 0 : -ENOENT;
 }
 
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
@@ -1385,6 +1411,41 @@ int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
 	if (len >= 0 && (size_t)len >= count)
 		len = (int)(count - 1);
 	return len;
+}
+
+int proc_pid_fdinfo_read(char *buf, size_t count, pid_t pid, int fd)
+{
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	files_struct_t *files = proc ? get_files_struct(proc) : NULL;
+	struct file *f __free(fput) = files ? fget_task(proc, fd) : NULL;
+	struct vfs_mount *m;
+	int cloexec = files ? files_fd_cloexec(files, fd) : -EBADF;
+	stat_t st;
+	off_t pos;
+	size_t off = 0;
+
+	if (files)
+		files_put(files);
+	if (!f || cloexec < 0)
+		return -ENOENT;
+	/* Linux reads f_pos without its lock: a read in progress may move it. */
+	pos = file_vfs(f) ? file_vfs(f)->pos : (off_t)f->offset;
+	m = file_path(f)[0] ? vfs_find_mount(file_path(f)) : NULL;
+	if (file_getattr(f, &st) != 0)
+		st.st_ino = 0;
+	(void)proc_append(buf, count, &off,
+			  "pos:\t%lld\nflags:\t0%o\nmnt_id:\t%d\nino:\t%llu\n",
+			  (long long)pos,
+			  (unsigned int)(f->flags | (cloexec ? O_CLOEXEC : 0)),
+			  m ? m->mnt_id : 0, (unsigned long long)st.st_ino);
+	if (f->op->show_fdinfo && off + 1 < count)
+	{
+		int n = f->op->show_fdinfo(f, buf + off, count - off);
+
+		if (n > 0)
+			off += (size_t)n < count - off ? (size_t)n : count - off - 1;
+	}
+	return (int)off;
 }
 
 /*

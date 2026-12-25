@@ -156,12 +156,19 @@ static void signalfd_release(struct file *f)
 	atomic_add(-1, &signalfd_files);
 }
 
+static int signalfd_show_fdinfo(struct file *f, char *buf, size_t count)
+{
+	return snprintf(buf, count, "sigmask:\t%016llx\n",
+			(unsigned long long)signalfd_mask(f->private_data));
+}
+
 static const struct file_operations signalfd_fops = {
 	.type = FILE_SIGNALFD,
 	.name = "[signalfd]",
 	.read = signalfd_read,
 	.poll = signalfd_poll,
 	.llseek = noop_llseek,
+	.show_fdinfo = signalfd_show_fdinfo,
 	.release = signalfd_release,
 };
 

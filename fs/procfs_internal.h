@@ -76,6 +76,8 @@ struct proc_pid_entry
 	uint8_t in;          /* PROC_IN_* */
 	int (*read)(char *buf, size_t count, pid_t pid);
 	int (*write)(pid_t pid, const char *buf, size_t count);
+	/* For the files named by a descriptor (fd/<n>, fdinfo/<n>). */
+	int (*read_fd)(char *buf, size_t count, pid_t pid, int fd);
 };
 
 /* Entry number @i, NULL after the last. */
@@ -106,6 +108,11 @@ int proc_pid_timerslack_read(char *buf, size_t count, pid_t pid);
 int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count);
 int proc_pid_oom_score_read(char *buf, size_t count, pid_t pid);
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num);
+/* /proc/<pid>/fdinfo/<fd> (Linux proc(5)). */
+int proc_pid_fdinfo_read(char *buf, size_t count, pid_t pid, int fd);
+/* The entry of a file named by a descriptor (fd/<n>, fdinfo/<n>), or NULL. */
+const struct proc_pid_entry *proc_fd_parse(const char *path, pid_t *pid_out,
+					   int *fd_out);
 int proc_uptime_read(char *buf, size_t count);
 int proc_stat_read(char *buf, size_t count);
 /* The target of the /proc link @path that proc_symlink() added, or NULL. */

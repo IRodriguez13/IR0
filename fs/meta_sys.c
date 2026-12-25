@@ -98,14 +98,10 @@ static int64_t do_symlinkat(const char *target, int linkdirfd,
 }
 
 /* fstat(2) into a kernel stat_t. */
-static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
+int file_getattr(struct file *f, stat_t *kst_out)
 {
-  struct file *f __free(fput) = fget(fd);
   stat_t kst;
   int rc;
-
-  if (!f)
-    return -EBADF;
 
   if (f->op->getattr)
   {
@@ -147,6 +143,15 @@ static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
 
   *kst_out = kst;
   return 0;
+}
+
+static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
+{
+  struct file *f __free(fput) = fget(fd);
+
+  if (!f)
+    return -EBADF;
+  return file_getattr(f, kst_out);
 }
 
 int64_t sys_fstat(int fd, stat_t *buf)

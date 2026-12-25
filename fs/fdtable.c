@@ -192,9 +192,8 @@ void do_close_on_exec(files_struct_t *files)
 	}
 }
 
-int fd_get_cloexec(int fd)
+int files_fd_cloexec(files_struct_t *files, int fd)
 {
-	files_struct_t *files = current_files();
 	unsigned long flags;
 	fd_entry_t *e;
 	int ret;
@@ -206,6 +205,11 @@ int fd_get_cloexec(int fd)
 	ret = e && e->file ? e->cloexec : -EBADF;
 	ir0_spin_unlock_irqrestore(&files->lock, flags);
 	return ret;
+}
+
+int fd_get_cloexec(int fd)
+{
+	return files_fd_cloexec(current_files(), fd);
 }
 
 int fd_set_cloexec(int fd, int cloexec)

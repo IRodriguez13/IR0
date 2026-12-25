@@ -19,6 +19,7 @@
 #include "conf.h"
 
 #include <sched.h>
+#include <sys/epoll.h>
 #include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -2350,5 +2351,90 @@ int sysfs_input_devices(void)
 	}
 	if (!checked)
 		return CONF_TCONF;
+	return CONF_PASS;
+}
+
+/* g_buf, read from /proc/self/fdinfo/<fd>; length or -errno. */
+static long slurp_fdinfo(long fd)
+{
+	char path[48];
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/self/fdinfo/");
+	rt_catn(path, sizeof(path), fd);
+	return slurp(path);
+}
+
+/* The octal "flags:" of g_buf, or -1. */
+static long fdinfo_flags(void)
+{
+	const char *p = find_line(g_buf, "flags:\t");
+	long v = 0;
+
+	if (!p || *p != '0')
+		return -1;
+	for (; *p >= '0' && *p <= '7'; p++)
+		v = v * 8 + (*p - '0');
+	return v;
+}
+
+/*
+ * /proc/<pid>/fdinfo/<fd> (proc(5)): the position, the flags with
+ * O_CLOEXEC, and the lines of the file's type (eventfd-count, the tfd of
+ * each epoll watch, sigmask). A closed descriptor has none.
+ */
+int procfs_pid_fdinfo(void)
+{
+	struct { uint32_t events; uint64_t data; } __attribute__((packed)) ev;
+	uint64_t mask = 1ULL << (SIGUSR1 - 1);
+	char line[64];
+	char path[48];
+	long self;
+	long fd;
+	long efd;
+	long n;
+	long ep;
+	long sfd;
+
+	ensure_proc();
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/self/exe", O_RDONLY | O_CLOEXEC, 0));
+	EXPECT(S3(SYS_lseek, fd, 5, SEEK_SET), 5);
+	CHECK(slurp_fdinfo(fd) > 0);
+	CHECK(has_line(g_buf, "pos:\t5"));
+	CHECK((fdinfo_flags() & (O_CLOEXEC | O_ACCMODE)) == (O_CLOEXEC | O_RDONLY));
+	CHECK(find_line(g_buf, "mnt_id:\t") && find_line(g_buf, "ino:\t"));
+	OK(efd, S2(SYS_eventfd2, 3, 0));
+	CHECK(slurp_fdinfo(efd) > 0);
+	CHECK(has_line(g_buf, "eventfd-count:                3"));
+	OK(ep, S1(SYS_epoll_create1, 0));
+	ev.events = EPOLLIN;
+	ev.data = 0x1234;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, &ev), 0);
+	CHECK(slurp_fdinfo(ep) > 0);
+	line[0] = '\0';
+	rt_cat(line, sizeof(line), "tfd: ");
+	rt_cat(line, sizeof(line), efd < 10 ? "       " : "      ");
+	rt_catn(line, sizeof(line), efd);
+	rt_cat(line, sizeof(line), " events:        1 data:             1234");
+	CHECK(has_line(g_buf, line));
+	OK(sfd, S4(SYS_signalfd4, -1, &mask, sizeof(mask), 0));
+	CHECK(slurp_fdinfo(sfd) > 0);
+	CHECK(has_line(g_buf, "sigmask:\t0000000000000200"));
+	(void)S1(SYS_close, sfd);
+	(void)S1(SYS_close, ep);
+	(void)S1(SYS_close, efd);
+	/* fdinfo/<fd> opened, then <fd> made that very file: it reads itself. */
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/self/fdinfo/");
+	rt_catn(path, sizeof(path), fd);
+	OK(self, S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0));
+	EXPECT(S3(SYS_dup3, self, fd, 0), fd);
+	n = S3(SYS_read, self, g_buf, (long)sizeof(g_buf) - 1);
+	CHECK(n > 0);
+	g_buf[n] = '\0';
+	CHECK(has_line(g_buf, "pos:\t0"));
+	(void)S1(SYS_close, self);
+	(void)S1(SYS_close, fd);
+	EXPECT_ERR(slurp_fdinfo(fd), ENOENT);
 	return CONF_PASS;
 }

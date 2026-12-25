@@ -373,10 +373,34 @@ static unsigned int epoll_poll(struct file *f, poll_table *pt)
 	return ready > 0 ? POLL_READABLE : 0;
 }
 
+/* One line per watch (Linux ep_show_fdinfo(), without the target's pos/ino). */
+static int epoll_show_fdinfo(struct file *f, char *buf, size_t count)
+{
+	struct epoll_state *ep = f->private_data;
+	size_t off = 0;
+	int i;
+
+	mutex_lock(&ep->mtx);
+	for (i = 0; i < ep->count && off + 1 < count; i++)
+	{
+		int n = snprintf(buf + off, count - off,
+				 "tfd: %8d events: %8x data: %16llx\n",
+				 ep->interest[i].fd, ep->interest[i].events,
+				 (unsigned long long)ep->interest[i].data);
+
+		if (n < 0)
+			break;
+		off += (size_t)n;
+	}
+	mutex_unlock(&ep->mtx);
+	return (int)off;
+}
+
 static const struct file_operations epoll_fops = {
 	.type = FILE_EPOLL,
 	.name = "[eventpoll]",
 	.poll = epoll_poll,
+	.show_fdinfo = epoll_show_fdinfo,
 	.llseek = noop_llseek,
 	.release = epoll_release,
 };

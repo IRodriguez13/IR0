@@ -93,6 +93,11 @@ struct file_operations
 	void (*flush)(struct file *f, struct files_struct *files);
 	void (*release)(struct file *f);
 	int (*getattr)(struct file *f, struct stat *st);
+	/*
+	 * Its own lines of /proc/<pid>/fdinfo/<fd>, as snprintf() puts them
+	 * in @buf: the length they need.
+	 */
+	int (*show_fdinfo)(struct file *f, char *buf, size_t count);
 	int (*dname)(struct file *f, char *buf, size_t count);
 };
 
@@ -152,6 +157,9 @@ int fd_install_file(struct file *f, int flags);
  */
 int anon_file_getfd(const struct file_operations *op, void *private_data,
 		    int flags);
+
+/* fstat(2) of @f (Linux vfs_getattr() of its path): 0 or -errno. */
+int file_getattr(struct file *f, struct stat *st);
 
 /* FD_CLOEXEC of the caller's @fd: 0 or 1 (0 for the set), or -EBADF. */
 int fd_get_cloexec(int fd);

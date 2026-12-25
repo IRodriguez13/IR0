@@ -63,6 +63,8 @@ int32_t files_async_owner(struct process *p, uint32_t device_id);
 
 /* The first open descriptor of @f that is >= @from, or -1. */
 int files_next_fd(files_struct_t *f, int from);
+/* FD_CLOEXEC of @fd in @f (Linux close_on_exec()): 0, 1 or -EBADF. */
+int files_fd_cloexec(files_struct_t *f, int fd);
 
 /* How many descriptors of @p are open, and how many name a pipe. */
 void files_count(struct process *p, uint64_t *open, uint64_t *pipes);
