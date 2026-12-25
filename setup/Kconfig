@@ -142,12 +142,12 @@ menu "Networking"
           Reserved plugin switch for future Intel E1000 support.
 
     config DRV_NIC_VIRTIO_NET
-        bool "Driver plugin: virtio-net-pci (legacy)"
+        bool "Driver plugin: virtio-net (virtio 1.x, PCI and MMIO)"
         default y
-        depends on ENABLE_NETWORKING && ARCH_X86_64
+        depends on ENABLE_NETWORKING
         help
-          Minimal virtio-net legacy TX/RX for QEMU
-          (-device virtio-net-pci,...,disable-modern=on).
+          virtio-net in Rust on the virtio bus: modern virtio-net-pci
+          on x86-64, virtio-net-device (virtio-mmio) on arm64.
 
     config DRV_NIC_BCMGENET
         bool "Driver plugin: BCM2711 GENET (Raspberry Pi 4)"

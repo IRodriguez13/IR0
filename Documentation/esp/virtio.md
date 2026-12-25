@@ -4,15 +4,15 @@
 > **Fuente de verdad:** [`../virtio.md`](../virtio.md), `make smoke-hostshare-9p`,
 > `make smoke-session-chaos`, `make smoke-nic-reach-virtio`
 
-virtio-blk y virtio-9p usan el núcleo virtio 1.x en Rust: sólo dispositivos
-modernos (`disable-legacy=on` en PCI), por interrupciones (MSI-X en PCI, línea
-del GIC en virtio-mmio). virtio-net sigue siendo el driver C legacy
-(`disable-modern=on`) hasta que pase al núcleo:
+virtio-blk, virtio-9p, virtio-gpu y virtio-net usan el núcleo virtio 1.x en
+Rust: sólo dispositivos modernos (los transicionales de QEMU se manejan por su
+interfaz moderna), por interrupciones (MSI-X en PCI, línea del GIC en
+virtio-mmio):
 
 | Dispositivo | En el guest | Para qué |
 |-------------|-------------|----------|
 | **virtio-9p-pci** | `mount -t 9p ir0share /mnt/host` | Directorio del host ↔ archivos guest |
-| **virtio-net-pci** | `virt0` | Red L3 / ping (alternativa a RTL8139) |
+| **virtio-net** (`-pci` / `-device`) | `eth<n>` | La NIC en arm64 `virt`; en x86-64 alternativa a RTL8139 |
 
 Fuera de alcance: virtiofs/FUSE, virtio-blk como root, VirtualBox shares.
 

@@ -87,6 +87,19 @@ impl DmaBuf {
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), to, data.len()) }
     }
 
+    /// `len` bytes from `off`, of a buffer the device has handed back
+    /// (Queue::pop_used() saw it, and its writes with it).
+    pub fn bytes(&self, off: usize, len: usize) -> &[u8] {
+        if len == 0 {
+            return &[];
+        }
+        let from = self.at(off, 1);
+        assert!(len <= self.len - off);
+        // SAFETY: at() and the assert keep it inside the buffer, which lives
+        // as long as the borrow; the device no longer writes it.
+        unsafe { core::slice::from_raw_parts(from, len) }
+    }
+
     /// Copy `out.len()` bytes out from `off`.
     pub fn read_bytes(&self, off: usize, out: &mut [u8]) {
         if out.is_empty() {

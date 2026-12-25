@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the inet stack needs of C: the network devices of
-//! `<ir0/netdevice.h>` (the NIC drivers stay in C), a heap packet buffer,
+//! `<ir0/netdevice.h>`, the registration of a NIC driven from Rust, a heap
+//! packet buffer,
 //! and the protocols still written in C. net/core.rs, net/arp.rs and
 //! net/ipv4.rs see only safe types. IPv4 addresses are `u32` as C keeps
 //! ip4_addr_t: network byte order in memory.
@@ -106,6 +107,123 @@ impl NetDev {
     pub fn count_multicast(&self) {
         // SAFETY: as in count_rx_dropped().
         unsafe { (*self.raw()).stats.multicast += 1 }
+    }
+}
+
+impl NetDev {
+    /// A frame the card received, to the stack (Linux netif_rx()); any
+    /// context, the stack copies it.
+    pub fn rx(&self, frame: &[u8]) {
+        // SAFETY: a registered device; the counters are hints, as in C.
+        unsafe {
+            (*self.raw()).stats.rx_packets += 1;
+            (*self.raw()).stats.rx_bytes += frame.len() as u64;
+        }
+        crate::net_core::rx(*self, frame);
+    }
+
+    /// A frame the card took to send.
+    pub fn count_tx(&self, len: usize) {
+        // SAFETY: as in rx().
+        unsafe {
+            (*self.raw()).stats.tx_packets += 1;
+            (*self.raw()).stats.tx_bytes += len as u64;
+        }
+    }
+
+    pub fn count_tx_error(&self) {
+        // SAFETY: as in rx().
+        unsafe { (*self.raw()).stats.tx_errors += 1 }
+    }
+
+    pub fn count_rx_error(&self) {
+        // SAFETY: as in rx().
+        unsafe { (*self.raw()).stats.rx_errors += 1 }
+    }
+}
+
+/// A network card driven from Rust (Linux struct net_device_ops). The stack
+/// calls `xmit` under the device's transmit lock, one frame at a time, and
+/// `poll` when it waits for frames and the card may have some.
+pub trait Driver: Sync + 'static {
+    fn xmit(&self, dev: NetDev, frame: &[u8]) -> Result;
+    fn poll(&self, _dev: NetDev) {}
+}
+
+/// The C operations of a `T`, one table for every card of that type.
+struct Ops<T>(core::marker::PhantomData<T>);
+
+impl<T: Driver> Ops<T> {
+    const TABLE: bindings::net_device_ops = bindings::net_device_ops {
+        ndo_open: None,
+        ndo_stop: None,
+        ndo_start_xmit: Some(ndo_start_xmit::<T>),
+        ndo_set_mac_address: None,
+        ndo_poll_controller: Some(ndo_poll_controller::<T>),
+    };
+}
+
+/// The driver that register() keeps in the device's private area.
+///
+/// # Safety
+///
+/// `dev` was registered by register::<T>().
+unsafe fn driver_of<T: Driver>(dev: *mut bindings::net_device) -> &'static T {
+    // SAFETY: register::<T>() stored a &'static T there before the device
+    // was visible.
+    unsafe { &**bindings::netdev_priv(dev).cast::<*const T>() }
+}
+
+unsafe extern "C" fn ndo_start_xmit<T: Driver>(
+    dev: *mut bindings::net_device,
+    frame: *const c_void,
+    len: usize,
+) -> i32 {
+    let Some(nd) = NonNull::new(dev).map(NetDev) else {
+        return EINVAL.to_c();
+    };
+    if frame.is_null() {
+        return EINVAL.to_c();
+    }
+    // SAFETY: the stack hands len bytes at frame for the call; dev is ours.
+    let (drv, frame) = unsafe {
+        (driver_of::<T>(dev), core::slice::from_raw_parts(frame.cast::<u8>(), len))
+    };
+    crate::errno::to_c(drv.xmit(nd, frame))
+}
+
+unsafe extern "C" fn ndo_poll_controller<T: Driver>(dev: *mut bindings::net_device) {
+    if let Some(nd) = NonNull::new(dev).map(NetDev) {
+        // SAFETY: dev is a device register::<T>() made.
+        unsafe { driver_of::<T>(dev) }.poll(nd);
+    }
+}
+
+/// Make and register the network device of a card (Linux alloc_etherdev()
+/// and register_netdev()): named eth<n>, the address `mac`, below `parent`
+/// in /sys, carrier on.
+pub fn register<T: Driver>(
+    driver: &'static T,
+    mac: [u8; ETH_ALEN],
+    parent: Option<crate::device::Device>,
+) -> Result<NetDev> {
+    // SAFETY: a new device, not yet visible to anyone: its fields and its
+    // private area (room for one pointer) are ours to fill.
+    unsafe {
+        let raw = bindings::alloc_etherdev(core::mem::size_of::<*const T>());
+        let dev = NonNull::new(raw).ok_or(ENOMEM)?;
+        bindings::netdev_priv(raw).cast::<*const T>().write(driver);
+        (*raw).dev_addr = mac;
+        (*raw).netdev_ops = &Ops::<T>::TABLE;
+        if let Some(p) = parent {
+            (*raw).dev.parent = p.as_raw();
+        }
+        if let Err(err) = from_c(bindings::register_netdev(raw)) {
+            bindings::free_netdev(raw);
+            return Err(err);
+        }
+        bindings::netif_carrier_on(raw);
+        Ok(NetDev(dev))
     }
 }
 

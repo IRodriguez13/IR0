@@ -4,20 +4,19 @@
 > **Build note (2026-10-29):** the `smoke-*` targets quoted below were removed
 > with the legacy QA catalog. Build the kernel with `make ir0`, attach disks with
 > `make run DISK=…`, and pass extra QEMU flags through `IR0_QEMU_EXTRA`.
-> **Source of truth:** `drivers/net/virtio_net.c`, `fs/9p/hostshare_9p.c`,  
+> **Source of truth:** `drivers/virtio/net.rs`, `fs/9p/hostshare_9p.c`,  
 > `scripts/run_qemu.sh`, [`HOSTSHARE_PRODUCT.md`](HOSTSHARE_PRODUCT.md)
 
-virtio-blk and virtio-9p run on the virtio 1.x core in Rust
+virtio-blk, virtio-9p, virtio-gpu and virtio-net run on the virtio 1.x core in Rust
 (`rust/kernel/virtio`, `drivers/virtio/*.rs`): modern devices only
 (`disable-legacy=on` on PCI, `virtio-mmio.force-legacy=false` on arm64),
 interrupt driven (MSI-X on PCI, the GIC line on virtio-mmio).
-virtio-net is still the legacy C driver (`disable-modern=on`) until it moves
-to the core. Two product paths matter for day-to-day use:
+Two product paths matter for day-to-day use:
 
 | Device | Guest view | What it is for |
 |--------|------------|----------------|
 | **virtio-9p-pci** | `mount -t 9p ir0share /mnt/host` | Host directory ↔ guest files (drop ELF, edit, chaos R/W) |
-| **virtio-net-pci** | `virt0` / stack behind `ifconfig` | L3 reachability / ping (alternate to RTL8139) |
+| **virtio-net** (`-pci` / `-device`) | `eth<n>` | The NIC on arm64 `virt`; on x86-64 the alternate to RTL8139 |
 
 **Not** in scope yet: virtiofs/FUSE, VirtualBox shares.
 
@@ -85,14 +84,16 @@ Mount `/mnt/host` after login; edit on the host, re-read in the guest (or revers
 
 ## virtio-net
 
-Legacy `virtio-net-pci` probes before RTL8139 when present. Interface name in
-guest: typically **`virt0`**.
+`drivers/virtio/net.rs` drives modern virtio-net (virtio 1.x) on PCI and on
+virtio-mmio: receive buffers wait on queue 0, frames go out on queue 1 with a
+zeroed `virtio_net_hdr_v1` (no offloads), and the queue interrupt hands frames
+to the stack. Each card registers as the next free **`eth<n>`** (Linux
+naming), with the MAC address the device reports.
 
 ```bash
 # Manual check: boot without rtl8139 (IR0_NET disables the default NIC).
-IR0_NET=0 IR0_QEMU_EXTRA="-device virtio-net-pci,netdev=n0,disable-modern=on \
+IR0_NET=0 IR0_QEMU_EXTRA="-device virtio-net-pci,netdev=n0 \
   -netdev user,id=n0" make run console
-# Expect: F8_NIC_REACH_OK + NIC_PING_REPLY_OK
 ```
 
 Manual QEMU sketch (user networking):
@@ -100,7 +101,7 @@ Manual QEMU sketch (user networking):
 ```bash
 qemu-system-x86_64 ... \
   -netdev user,id=n0 \
-  -device virtio-net-pci,netdev=n0,disable-modern=on
+  -device virtio-net-pci,netdev=n0
 ```
 
 Then in guest: `ifconfig`, `route`, `ping -c 3 10.0.2.2` (user-net gateway).
@@ -131,7 +132,7 @@ automation can trip ash `STACK_TOP_OVERRUN` under load; prefer
 | Topic | Note |
 |-------|------|
 | Stale ISO | Rebuild `kernel-x64.iso` (`make ir0`) and md5-match the extracted kernel |
-| `disable-modern=on` | Required for current drivers |
+| Legacy virtio | Not driven: QEMU's default transitional devices are bound through their modern interface; `disable-modern=on` leaves a device without a driver |
 | Serial vs VGA | Smoke tags on `/dev/serial` may look “stuck” to the prompt in combined logs |
 | Pipe soft hangs | Soft set in chaos may `^C` and skip — same flake class as the old pipe-stress smoke |
 | virtiofs | Not implemented; do not document as working |

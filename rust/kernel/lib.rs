@@ -201,3 +201,8 @@ mod virtio_p9;
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/gpu.rs"]
 mod virtio_gpu;
+
+#[cfg(ir0_virtio_net)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/virtio/net.rs"]
+mod virtio_net;

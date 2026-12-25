@@ -32,9 +32,6 @@ PLATFORM_OBJS += drivers/net/net_drivers_pc.o
 ifneq ($(CONFIG_DRV_NIC_RTL8139),n)
 PLATFORM_OBJS += drivers/net/rtl8139.o
 endif
-ifneq ($(CONFIG_DRV_NIC_VIRTIO_NET),n)
-PLATFORM_OBJS += drivers/net/virtio_net.o
-endif
 endif
 
 # Sound Blaster 16 + Adlib OPL2 + ISA DMA

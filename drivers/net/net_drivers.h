@@ -33,4 +33,3 @@ extern const struct net_driver *const net_drivers[];
 
 extern const struct net_driver bcmgenet_driver;
 extern const struct net_driver rtl8139_driver;
-extern const struct net_driver virtio_net_driver;

@@ -24,6 +24,9 @@ if [ "${CONFIG_ENABLE_BLUETOOTH:-n}" != n ] && [ "$ARCH" = x86-64 ]; then
 fi
 if [ "${CONFIG_ENABLE_NETWORKING:-n}" != n ]; then
 	cfg="$cfg --cfg ir0_net"
+	if [ "${CONFIG_DRV_NIC_VIRTIO_NET:-n}" != n ]; then
+		cfg="$cfg --cfg ir0_virtio_net"
+	fi
 fi
 export RUSTFLAGS="$cfg"
 

@@ -13,9 +13,6 @@
 #include <stddef.h>
 
 const struct net_driver *const net_drivers[] = {
-#if CONFIG_DRV_NIC_VIRTIO_NET
-	&virtio_net_driver,
-#endif
 #if CONFIG_DRV_NIC_RTL8139
 	&rtl8139_driver,
 #endif

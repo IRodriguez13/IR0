@@ -46,7 +46,7 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | Sockets | `net/{tcp_sock,udp_sock,raw_sock}.rs`, `net/sock_unix.c` | Un `struct proto_ops` cada uno (`net/sock.h`); los de Rust vía el trait `Proto` de `rust/kernel/socket.rs` |
 | Descriptores en vuelo | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, unidos a los bytes con los que llegaron |
 | DHCP (Rust) | `net/dhcp.rs` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
-| Drivers de NIC | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Probe del hardware, anillos TX/RX, `net_device_ops` |
+| Drivers de NIC | `drivers/net/{rtl8139,bcmgenet}.c`, `drivers/virtio/net.rs` (vía `net::register`) | Probe del hardware, anillos TX/RX, `net_device_ops` |
 | Tabla de drivers | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` recorre las entradas `struct net_driver` configuradas |
 
 Fachadas: `includes/ir0/netdevice.h` (la API de clase de NIC, abajo) e

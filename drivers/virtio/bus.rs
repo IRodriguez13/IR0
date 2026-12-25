@@ -11,6 +11,8 @@ use crate::virtio::mmio::{self, MmioTransport};
 use crate::virtio::pci::{device_type, PciTransport};
 use crate::virtio::{Transport, ID_9P, ID_BLOCK, ID_GPU};
 use crate::{virtio_blk, virtio_gpu, virtio_p9};
+#[cfg(ir0_virtio_net)]
+use crate::{virtio::ID_NET, virtio_net};
 
 /// The driver of each device type, with its Linux name. A new driver is a
 /// new row.
@@ -18,6 +20,8 @@ const DRIVERS: &[(u32, &CStr, fn(Transport) -> Result)] = &[
     (ID_BLOCK, c"virtio_blk", virtio_blk::probe),
     (ID_9P, c"9pnet_virtio", virtio_p9::probe),
     (ID_GPU, c"virtio_gpu", virtio_gpu::probe),
+    #[cfg(ir0_virtio_net)]
+    (ID_NET, c"virtio_net", virtio_net::probe),
 ];
 
 /// Add the virtioN device below its transport's, then let the driver of

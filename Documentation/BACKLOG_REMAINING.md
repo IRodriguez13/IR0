@@ -182,7 +182,7 @@
 
 | Item | Proof |
 |------|-------|
-| Legacy virtio-net-pci | [`drivers/net/virtio_net.c`](../drivers/net/virtio_net.c); probe before RTL8139; `virt0`; QEMU `disable-modern=on`; queue size up to **256** (QEMU default) |
+| virtio-net (virtio 1.x) | [`drivers/virtio/net.rs`](../drivers/virtio/net.rs); PCI and virtio-mmio; `eth<n>`; legacy (`disable-modern=on`) not driven |
 | `smoke-nic-reach-virtio` | `make smoke-nic-reach-virtio` → `F8_NIC_REACH_OK` + `NIC_PING_REPLY_OK` (no rtl8139 device) |
 | E1000 | **BLOQUEADO** — `CONFIG_DRV_NIC_E1000=n`; no `e1000` sources; not enabled in defconfig |
 

@@ -44,7 +44,7 @@ is no SACK, timestamps, Nagle or keepalive yet. Wire teardown is honest FIN/ACK
 | Sockets | `net/{tcp_sock,udp_sock,raw_sock}.rs`, `net/sock_unix.c` | One `struct proto_ops` each (`net/sock.h`); the Rust ones through the `Proto` trait of `rust/kernel/socket.rs` |
 | Descriptors in flight | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, sealed to the bytes they came with |
 | DHCP (Rust) | `net/dhcp.rs` | Client; asks for a lease with `ip=dhcp` on the command line |
-| NIC drivers | `drivers/net/{rtl8139,virtio_net,bcmgenet}.c` | Hardware probe, TX/RX rings, `net_device_ops` |
+| NIC drivers | `drivers/net/{rtl8139,bcmgenet}.c`, `drivers/virtio/net.rs` (through `net::register`) | Hardware probe, TX/RX rings, `net_device_ops` |
 | Driver table | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` walks the configured `struct net_driver` entries |
 
 Facades: `includes/ir0/netdevice.h` (the NIC class API below) and

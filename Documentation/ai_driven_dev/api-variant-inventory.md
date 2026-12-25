@@ -381,8 +381,7 @@ through `switch_trace()` in `sched/switch/diag.c`), `mm/page_fault.c`,
 
 - Duplicate `#include` in one file (verify each is not inside an `#if` arm):
   `fs/vfs.c` and `fs/devfs.c` (`ir0/arch_cpu.h`), `fs/devfs_internal.h`
-  (`string.h`), `ktm/klog.c` (`ir0/clock.h`), `drivers/net/virtio_net.c`
-  (`ir0/cpu.h`), `drivers/net/rtl8139.c` (`ir0/ktm/klog.h`),
+  (`string.h`), `ktm/klog.c` (`ir0/clock.h`), `drivers/net/rtl8139.c` (`ir0/ktm/klog.h`),
   `drivers/virtio/virtio_9p.c` (`ir0/cpu.h`, `ir0/ktm/klog.h`),
   `kernel/entry/syscall_dispatch.c` (`config.h`).
 - Public definitions living in the wrong file: `get_process_fd_table`,
