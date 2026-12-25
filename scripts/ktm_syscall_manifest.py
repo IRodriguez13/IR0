@@ -19,7 +19,7 @@ SYSCALL_HEADERS = (
     ROOT / "arch/x86-64/include/uapi/asm/unistd_ir0.h",
 )
 SYSCALL_DISPATCH_C = ROOT / "kernel/entry/syscall_dispatch.c"
-X86_DECODE_C = ROOT / "arch/x86-64/sources/syscall_decode.c"
+ID_HEADER = ROOT / "includes/ir0/syscall_id.h"
 
 TIER1_BUSYBOX = {
     0: "read", 1: "write", 2: "open", 3: "close", 5: "fstat",
@@ -102,16 +102,17 @@ def parse_wired_table(path: Path) -> set[int]:
 
 
 def parse_semantic_decoder(path: Path, name_to_nr: dict[str, int]) -> dict[int, str]:
-    """Map native Linux numbers to IR0 semantic identities."""
+    """Map native Linux numbers to IR0 semantic identities: the decoder
+    (kernel/entry/syscall_decode.c) decodes every identity of @path whose
+    number the ISA exports."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from gen_syscall_decode import identities
+
     decoded: dict[int, str] = {}
-    text = path.read_text()
-    pattern = re.compile(
-        r"case\s+__NR_(\w+)\s*:\s*return\s+(IR0_SYSCALL_[A-Z0-9_]+)\s*;"
-    )
-    for abi_name, semantic_id in pattern.findall(text):
-        nr = name_to_nr.get(abi_name)
+    for name in identities(path):
+        nr = name_to_nr.get(name.lower())
         if nr is not None:
-            decoded[nr] = semantic_id
+            decoded[nr] = f"IR0_SYSCALL_{name}"
     return decoded
 
 
@@ -128,13 +129,13 @@ def parse_semantic_handlers(path: Path) -> set[str]:
 
 
 def parse_semantic_contract(
-    dispatch_path: Path, decoder_path: Path
+    dispatch_path: Path, id_header: Path
 ) -> tuple[dict[int, str], set[str]]:
     """Read both sides of the native ABI-to-common-core contract."""
     names = parse_nr_define(SYSCALL_HEADERS)
     name_to_nr = {name: nr for nr, name in names.items()}
     return (
-        parse_semantic_decoder(decoder_path, name_to_nr),
+        parse_semantic_decoder(id_header, name_to_nr),
         parse_semantic_handlers(dispatch_path),
     )
 
@@ -149,8 +150,8 @@ def main() -> int:
     dispatch_path = SYSCALL_DISPATCH_C
     wired = parse_wired_table(dispatch_path)
     semantic_errors: list[str] = []
-    if X86_DECODE_C.is_file():
-        decoded, handlers = parse_semantic_contract(dispatch_path, X86_DECODE_C)
+    if ID_HEADER.is_file():
+        decoded, handlers = parse_semantic_contract(dispatch_path, ID_HEADER)
         if not decoded:
             semantic_errors.append("x86-64 decoder exposes no semantic syscall identities")
         if not handlers:

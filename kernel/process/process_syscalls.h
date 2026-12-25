@@ -57,6 +57,7 @@ int64_t sys_get_robust_list(int pid, struct robust_list_head **head_ptr,
 int64_t sys_setsid(void);
 int64_t sys_getsid(pid_t pid);
 int64_t sys_getpgid(pid_t pid);
+int64_t sys_getpgrp(void);
 int64_t sys_vfork(void);
 int64_t sys_personality(unsigned long persona);
 int64_t sys_setpriority(int which, int who, int prio);

@@ -3,7 +3,7 @@
 //! DISCOVER, OFFER, REQUEST, ACK, from a task, then the lease becomes the
 //! address, mask and gateway of the stack.
 
-use core::fmt::{self, Write};
+use core::fmt;
 
 use crate::clock;
 use crate::errno::{Result, ENODEV, ETIMEDOUT};

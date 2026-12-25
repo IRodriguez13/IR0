@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Prove that `make headers_install` exports a usable Linux UAPI per ISA.
 
-For every ISA with a syscall decoder (arch/<isa>/sources/syscall_decode.c):
+For every ISA with a Linux syscall table (arch/<isa>/include/uapi/asm/unistd.h):
 
 1. Run the real `make headers_install ARCH=<isa>` into a temporary DESTDIR.
 2. Compile one probe TU per header listed in tests/host/uapi/required_headers.txt
@@ -12,10 +12,13 @@ For every ISA with a syscall decoder (arch/<isa>/sources/syscall_decode.c):
    UAPI through -idirafter).  The host /usr/include/linux can never satisfy a
    missing header, and the dependency list is checked for any path outside
    those roots.
-3. Check asm/unistd.h against the kernel: every __NR_* it exports is a case of
-   the ISA decoder, every decoder case is a named constant from asm/unistd.h
-   (or an IR0 extension from the ISA's asm/unistd_ir0.h), no number is defined
-   twice, and each exported value equals the Linux table found on the host.
+3. Check asm/unistd.h against the kernel. kernel/entry/syscall_decode.c
+   decodes every identity of <ir0/syscall_id.h> whose __NR_* the ISA exports,
+   so: every exported __NR_* names an identity, every implemented identity
+   (one with a handler in kernel/entry/syscall_dispatch.c) that the ISA's
+   Linux table numbers is exported (the decoder would not reach it
+   otherwise), no number is defined twice, and each exported value equals
+   the Linux table found on the host.
 
 ISAs whose cross compiler is missing are reported as SKIP; the check fails
 when no ISA could be compiled at all.
@@ -63,11 +66,15 @@ LIBC_INCLUDE_CANDIDATES = (
 )
 
 NR_DEFINE = re.compile(r"^\s*#\s*define\s+(__NR\w*)\s+(\w+)", re.M)
-DECODER_CASE = re.compile(r"\bcase\s+([^:]+?)\s*:")
+ID_HEADER = ROOT / "includes" / "ir0" / "syscall_id.h"
+DISPATCH = ROOT / "kernel" / "entry" / "syscall_dispatch.c"
+HANDLER = re.compile(r"syscall_semantic_table\[IR0_SYSCALL_([A-Z0-9_]+)\]\s*=")
+sys.path.insert(0, str(ROOT / "scripts"))
+from gen_syscall_decode import identities  # noqa: E402
 
 
 def isas() -> list[str]:
-    return sorted(p.parents[1].name for p in ROOT.glob("arch/*/sources/syscall_decode.c"))
+    return sorted(p.parents[3].name for p in ROOT.glob("arch/*/include/uapi/asm/unistd.h"))
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -119,7 +126,6 @@ def check_syscalls(isa: str, errors: list[str]) -> str:
     uapi_asm = ROOT / "arch" / isa / "include" / "uapi" / "asm"
     header = uapi_asm / "unistd.h"
     ir0_ext = uapi_asm / "unistd_ir0.h"
-    decoder = ROOT / "arch" / isa / "sources" / "syscall_decode.c"
     for required in (header, ir0_ext):
         if not required.is_file():
             # <ir0/syscall_linux.h> includes both on every ISA.
@@ -128,35 +134,32 @@ def check_syscalls(isa: str, errors: list[str]) -> str:
         return "asm/unistd.h or asm/unistd_ir0.h missing"
 
     exported = nr_defines(header.read_text())
-    decoder_text = decoder.read_text()
     # <ir0/syscall_linux.h> includes both headers: a name in both would
     # silently replace the Linux number on that ISA.
     ext = nr_defines(ir0_ext.read_text())
     for name in sorted(set(exported) & set(ext)):
         errors.append(f"[{isa}] {name} defined in both asm/unistd.h and asm/unistd_ir0.h")
-    # IR0-specific numbers only count for a decoder that includes them.
-    if "asm/unistd_ir0.h" not in decoder_text:
-        ext = {}
     for name, values in exported.items():
         if len(values) != 1 or not values[0].isdigit():
             errors.append(f"[{isa}] asm/unistd.h: {name} must be one decimal number")
 
-    cases = DECODER_CASE.findall(decoder_text)
-    named = set()
-    for label in cases:
-        if not re.fullmatch(r"__NR_\w+", label):
-            errors.append(f"[{isa}] {decoder.relative_to(ROOT)}: case {label}: use an asm/unistd.h name")
-            continue
-        named.add(label)
-        if label not in exported and label not in ext:
-            errors.append(f"[{isa}] decoder case {label} is not exported by asm/unistd.h")
+    named = {f"__NR_{n.lower()}" for n in identities(ID_HEADER)}
     for name in sorted(set(exported) - named):
-        errors.append(f"[{isa}] asm/unistd.h exports {name} but the decoder does not dispatch it")
+        errors.append(f"[{isa}] asm/unistd.h exports {name}, which is no identity of <ir0/syscall_id.h>")
 
     ref = next((Path(p) for p in ISA_TABLE[isa]["linux_syscalls"] if Path(p).is_file()), None)
     if ref is None:
         return f"{len(exported)} syscalls, Linux table SKIP (none on host)"
     linux = nr_defines(ref.read_text())
+    # What the table numbers for a 64-bit build: through the preprocessor,
+    # which drops the 32-bit-only entries the plain text also holds.
+    res = run(["cc", "-E", "-dM", "-include", str(ref), "-x", "c", "/dev/null"])
+    numbered = nr_defines(res.stdout) if res.returncode == 0 else linux
+    implemented = {f"__NR_{n.lower()}" for n in HANDLER.findall(DISPATCH.read_text())}
+    for name in sorted((named & implemented) - set(exported) - set(ext)):
+        if resolve(numbered, name):
+            errors.append(f"[{isa}] {name} is implemented and numbered by Linux on this ISA,"
+                          " but asm/unistd.h does not export it: the decoder never reaches it")
     newer = 0
     for name, values in sorted(exported.items()):
         want = resolve(linux, name)
@@ -165,7 +168,7 @@ def check_syscalls(isa: str, errors: list[str]) -> str:
             newer += 1
         elif values[0].isdigit() and int(values[0]) not in want:
             errors.append(f"[{isa}] {name}={values[0]} but Linux ({ref}) has {sorted(want)}")
-    return (f"{len(exported)} syscalls == decoder, values == {ref}"
+    return (f"{len(exported)} syscalls decoded, values == {ref}"
             f" ({newer} newer than that table, not compared)")
 
 

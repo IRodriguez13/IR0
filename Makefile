@@ -527,6 +527,7 @@ KERNEL_OBJS = \
     fs/io_sys.o \
     fs/epoll_sys.o \
     kernel/entry/syscall_dispatch.o \
+    kernel/entry/syscall_decode.o \
     ipc/util.o \
     ipc/sysv_shm.o \
     ipc/sem.o \
@@ -806,6 +807,17 @@ $(HEART_SRC_BLOB): \
 		--root $(KERNEL_ROOT) --out $(HEART_SRC_BLOB)
 
 fs/heartfs/heartfs.o: $(HEART_SRC_BLOB)
+
+# The decoder's cases, one per identity of <ir0/syscall_id.h>, for every ISA.
+SYSCALL_DECODE_HDR := $(KERNEL_ROOT)/includes/generated/syscall_decode.h
+
+$(SYSCALL_DECODE_HDR): $(KERNEL_ROOT)/scripts/gen_syscall_decode.py \
+		$(KERNEL_ROOT)/includes/ir0/syscall_id.h
+	@python3 $(KERNEL_ROOT)/scripts/gen_syscall_decode.py \
+		--id-header $(KERNEL_ROOT)/includes/ir0/syscall_id.h --out $@
+
+kernel/entry/syscall_decode.o build/test/kernel/entry/syscall_decode.o: \
+		$(SYSCALL_DECODE_HDR)
 
 FS_OBJS = \
     fs/vfs.o \

@@ -14,6 +14,7 @@ HOSTED_KERNEL_LIBS = $(filter %.a,$(HOSTED_LIST))
 ifneq ($(wildcard $(KERNEL_ROOT)/.config),)
 $(HOSTED_KERNEL_OBJS): $(AUTOCONF_HDR)
 endif
+$(HOSTED_BUILD)/kernel/entry/syscall_decode.o: $(SYSCALL_DECODE_HDR)
 
 # The stub runs in a guest with nothing of libc and no TLS of its own: no
 # canary, no calls out of its section, no vector registers.

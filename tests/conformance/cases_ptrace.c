@@ -15,6 +15,7 @@
 
 #define WAIT_MS 5000L
 #define SYSCALL_STOPS_MAX 40
+#define UNKNOWN_NR 9999
 #define PEEK_WORD 0x1234L
 #define POKE_WORD 42L
 #define ALARM_COUNT 30
@@ -157,6 +158,12 @@ static void call_getppid(void)
 {
 	(void)S0(SYS_getppid);
 	rt_exit(0);
+}
+
+/* A number no Linux ABI assigns: ENOSYS, as the child checks. */
+static void call_unknown(void)
+{
+	rt_exit(S0(UNKNOWN_NR) == -ENOSYS ? 0 : 1);
 }
 
 static void exit_word(void)
@@ -373,6 +380,45 @@ int ptrace_syscall_stops(void)
 		{
 			EXPECT(info.u.exit.rval, S0(SYS_getpid));
 			EXPECT(info.u.exit.is_error, 0);
+			saw_exit = 1;
+		}
+	}
+	CHECK(saw_entry && saw_exit);
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
+/*
+ * An unknown number stops like any call: entry, then an exit with ENOSYS
+ * (Linux syscall_trace_enter() runs before the number is checked).
+ */
+int ptrace_syscall_stops_unknown(void)
+{
+	struct pt_syscall_info info;
+	int saw_entry = 0;
+	int saw_exit = 0;
+	int status = 0;
+	long pid = traced_child(call_unknown);
+	int i;
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACESYSGOOD), 0);
+	for (i = 0; i < SYSCALL_STOPS_MAX; i++)
+	{
+		EXPECT(pt(PT_SYSCALL, pid, 0, 0), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if (!PT_STOPPED(status))
+			break;
+		CHECK(pt(PT_GET_SYSCALL_INFO, pid, sizeof(info),
+			 (long)&info) > 0);
+		if (info.op == PT_INFO_ENTRY && info.u.entry.nr == UNKNOWN_NR)
+			saw_entry = 1;
+		else if (info.op == PT_INFO_EXIT && saw_entry && !saw_exit)
+		{
+			EXPECT(info.u.exit.rval, -ENOSYS);
+			EXPECT(info.u.exit.is_error, 1);
 			saw_exit = 1;
 		}
 	}

@@ -12,8 +12,8 @@
  * table of <asm/unistd.h>.  Reached through <ir0/syscall_linux.h>.
  * Exported by `make headers_install`.
  *
- * The arm64 decoder (arch/arm64/sources/syscall_decode.c) dispatches only
- * Linux numbers, so this ISA defines no IR0-specific one.
+ * The decoder (kernel/entry/syscall_decode.c) dispatches only Linux numbers
+ * here, so this ISA defines no IR0-specific one.
  */
 
 #ifndef _ASM_ARM64_UNISTD_IR0_H

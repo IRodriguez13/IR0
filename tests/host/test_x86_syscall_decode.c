@@ -58,7 +58,9 @@ void test_x86_syscall_decode_contract(void)
 	ASSERT(x86_test_syscall_decode_number(__NR_madvise) ==
 	       IR0_SYSCALL_MADVISE);
 	ASSERT(x86_test_syscall_decode_number(UINT64_MAX) == IR0_SYSCALL_UNKNOWN);
-	for (number = 0; number < __NR_syscall_max; number++)
+	/* glibc's getpgrp() takes its result unchecked: it must be decoded. */
+	ASSERT(x86_test_syscall_decode_number(111) == IR0_SYSCALL_GETPGRP);
+	for (number = 0; number < 1024; number++)
 	{
 		enum ir0_syscall_id id = x86_test_syscall_decode_number(number);
 
@@ -70,6 +72,6 @@ void test_x86_syscall_decode_contract(void)
 		decoded++;
 	}
 	/* Keep the native ABI catalog and its regression test in lockstep. */
-	ASSERT(decoded == 229);
+	ASSERT(decoded == 230);
 	TEST_END();
 }

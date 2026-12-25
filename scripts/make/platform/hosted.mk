@@ -65,7 +65,6 @@ ARCH_OBJS := \
 	arch/x86-64/sources/pf_debug.o \
 	arch/x86-64/sources/pte.o \
 	arch/x86-64/sources/signal.o \
-	arch/x86-64/sources/syscall_decode.o \
 	arch/x86-64/sources/syscall_frame.o \
 	arch/x86-64/sources/task.o \
 	arch/x86-64/vdso/blob.o \

@@ -569,6 +569,12 @@ int64_t sys_getpgid(pid_t pid)
 	return ret;
 }
 
+/* getpgrp(2): the caller's process group, which it always has (getpgid(0)). */
+int64_t sys_getpgrp(void)
+{
+	return sys_getpgid(0);
+}
+
 /* setpgid(2) for process @pid of the caller @self; registry lock held. */
 static int64_t do_setpgid(pid_t self, pid_t pid, pid_t pgid)
 {

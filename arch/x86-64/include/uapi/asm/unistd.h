@@ -3,9 +3,11 @@
  * Linux x86-64 syscall numbers dispatched by IR0.
  *
  * Values are the Linux ones (arch/x86/entry/syscalls/syscall_64.tbl); the set is
- * exactly what arch/x86-64/sources/syscall_decode.c decodes, so a
- * program that tests `#ifdef __NR_x` sees what this kernel implements.
- * scripts/uapi_check.py keeps both in lockstep.
+ * what kernel/entry/syscall_decode.c decodes: it decodes every identity
+ * of <ir0/syscall_id.h> whose number is here, so a program that tests
+ * `#ifdef __NR_x` sees what this kernel implements. scripts/uapi_check.py
+ * checks that no implemented identity this ISA's Linux table numbers is
+ * missing.
  */
 #ifndef _ASM_X86_UNISTD_H
 #define _ASM_X86_UNISTD_H
@@ -120,6 +122,7 @@
 #define __NR_getegid         108
 #define __NR_setpgid         109
 #define __NR_getppid         110
+#define __NR_getpgrp         111
 #define __NR_setsid          112
 #define __NR_setreuid        113
 #define __NR_setregid        114

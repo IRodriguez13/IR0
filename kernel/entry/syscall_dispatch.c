@@ -291,6 +291,7 @@ WRAP1(sys_fsync, int)
 WRAP1(sys_fdatasync, int)
 WRAP2(sys_gettimeofday, struct timeval *, void *)
 WRAP1(sys_time, int64_t *)
+WRAP0(sys_getpgrp)
 WRAP2(sys_settimeofday, const struct timeval *, const void *)
 WRAP2(sys_getitimer, int, struct itimerval *)
 WRAP3(sys_setitimer, int, const struct itimerval *, struct itimerval *)
@@ -402,6 +403,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_GETGROUPS] = wrap_sys_getgroups;
   syscall_semantic_table[IR0_SYSCALL_GETITIMER] = wrap_sys_getitimer;
   syscall_semantic_table[IR0_SYSCALL_GETPGID] = wrap_sys_getpgid;
+  syscall_semantic_table[IR0_SYSCALL_GETPGRP] = wrap_sys_getpgrp;
   syscall_semantic_table[IR0_SYSCALL_GETPID] = wrap_sys_getpid;
   syscall_semantic_table[IR0_SYSCALL_GETPPID] = wrap_sys_getppid;
   syscall_semantic_table[IR0_SYSCALL_GETPRIORITY] = wrap_sys_getpriority;
@@ -646,15 +648,13 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
       syscall_id != IR0_SYSCALL_RT_SIGRETURN)
     signals_try_abandon_sigframe(process_get_current());
 
-  if (syscall_id == IR0_SYSCALL_UNKNOWN)
-  {
-    if (process_get_current() && process_get_current()->mode == USER_MODE)
-      return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
+  if (syscall_id == IR0_SYSCALL_UNKNOWN &&
+      !(process_get_current() && process_get_current()->mode == USER_MODE))
     return -ENOSYS;
-  }
 
   /*
-   * A tracer stops the call at its entry and may change it: the number
+   * A tracer stops every call at its entry, an unknown number too (Linux
+   * reports it, then fails it with ENOSYS), and may change it: the number
    * and arguments are read again from the frame, number -1 skips it.
    */
   if (process_get_current() && process_get_current()->mode == USER_MODE &&
@@ -673,9 +673,9 @@ int64_t syscall_dispatch(uint64_t syscall_num, uint64_t arg1, uint64_t arg2,
     arg4 = syscall_frame_arg(sf, 3);
     arg5 = syscall_frame_arg(sf, 4);
     arg6 = syscall_frame_arg(sf, 5);
-    if (syscall_id == IR0_SYSCALL_UNKNOWN)
-      return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
   }
+  if (syscall_id == IR0_SYSCALL_UNKNOWN)
+    return exit_to_user_mode(process_get_current(), syscall_id, -ENOSYS);
 
   if (process_get_current() && process_get_current()->mode == USER_MODE)
     process_get_current()->in_syscall = 1;

@@ -253,13 +253,22 @@ host_x86_syscall_decode.o test_x86_syscall_decode.o test_musl_cred_abi.o: \
 	BASE_CFLAGS += -I$(KERNEL_ROOT)/arch/x86-64/include/uapi
 host_arm64_syscall_decode.o: BASE_CFLAGS += -I$(KERNEL_ROOT)/arch/arm64/include/uapi
 
-host_arm64_syscall_decode.o: $(KERNEL_ROOT)/arch/arm64/sources/syscall_decode.c \
-	$(KERNEL_ROOT)/includes/ir0/syscall_id.h \
+# One decoder for every ISA (kernel/entry/syscall_decode.c), built once per
+# ISA against that ISA's <asm/unistd.h>.
+SYSCALL_DECODE_HDR := $(KERNEL_ROOT)/includes/generated/syscall_decode.h
+
+$(SYSCALL_DECODE_HDR): $(KERNEL_ROOT)/scripts/gen_syscall_decode.py \
+	$(KERNEL_ROOT)/includes/ir0/syscall_id.h
+	python3 $(KERNEL_ROOT)/scripts/gen_syscall_decode.py \
+		--id-header $(KERNEL_ROOT)/includes/ir0/syscall_id.h --out $@
+
+host_arm64_syscall_decode.o: $(KERNEL_ROOT)/kernel/entry/syscall_decode.c \
+	$(SYSCALL_DECODE_HDR) \
 	$(KERNEL_ROOT)/arch/arm64/include/uapi/asm/unistd.h
 	$(KERNEL_CC)
 
-host_x86_syscall_decode.o: $(KERNEL_ROOT)/arch/x86-64/sources/syscall_decode.c \
-	$(KERNEL_ROOT)/includes/ir0/syscall_id.h \
+host_x86_syscall_decode.o: $(KERNEL_ROOT)/kernel/entry/syscall_decode.c \
+	$(SYSCALL_DECODE_HDR) \
 	$(KERNEL_ROOT)/arch/x86-64/include/uapi/asm/unistd_ir0.h \
 	$(KERNEL_ROOT)/arch/x86-64/include/uapi/asm/unistd.h
 	$(CC) $(KERNEL_CFLAGS) \

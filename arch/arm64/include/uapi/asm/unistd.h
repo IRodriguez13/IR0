@@ -3,9 +3,11 @@
  * Linux AArch64 (asm-generic) syscall numbers dispatched by IR0.
  *
  * Values are the Linux ones (include/uapi/asm-generic/unistd.h); the set is
- * exactly what arch/arm64/sources/syscall_decode.c decodes, so a
- * program that tests `#ifdef __NR_x` sees what this kernel implements.
- * scripts/uapi_check.py keeps both in lockstep.
+ * what kernel/entry/syscall_decode.c decodes: it decodes every identity
+ * of <ir0/syscall_id.h> whose number is here, so a program that tests
+ * `#ifdef __NR_x` sees what this kernel implements. scripts/uapi_check.py
+ * checks that no implemented identity this ISA's Linux table numbers is
+ * missing.
  */
 #ifndef _ASM_ARM64_UNISTD_H
 #define _ASM_ARM64_UNISTD_H

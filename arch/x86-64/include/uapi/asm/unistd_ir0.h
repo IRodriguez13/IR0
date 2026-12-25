@@ -28,7 +28,4 @@
 
 /* 444 was an IR0 privilege-elevation call: that is userspace policy (setuid). */
 
-/* Max syscall number we handle (for table size) */
-#define __NR_syscall_max   453
-
 #endif /* _ASM_X86_UNISTD_IR0_H */

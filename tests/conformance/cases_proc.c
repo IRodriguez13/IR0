@@ -1324,6 +1324,33 @@ int proc_setsid_from_thread(void)
 	return CONF_PASS;
 }
 
+/*
+ * getpgrp(2), x86_64 only (the generic table has none): the caller's group,
+ * getpgid(0), in a new session too. glibc takes it unchecked, and bash's
+ * job control stops the shell when it differs from the terminal's group.
+ */
+int proc_getpgrp(void)
+{
+#ifdef SYS_getpgrp
+	int status = 0;
+	long pid;
+
+	EXPECT(S0(SYS_getpgrp), S1(SYS_getpgid, 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S0(SYS_setsid) < 0)
+			rt_exit(1);
+		rt_exit(S0(SYS_getpgrp) == S0(SYS_getpid) ? 0 : 2);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+#else
+	return CONF_TCONF;
+#endif
+}
+
 int sig_resethand(void)
 {
 	struct ksigaction old;

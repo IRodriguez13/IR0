@@ -48,3 +48,4 @@ sysfs_pci_devices TCONF  # virt booted from a device tree: no PCI host in IR0's 
 sysfs_dmi_tables TCONF  # device-tree boot has no SMBIOS, as on Linux
 time_time TCONF  # arm64 has no time(2) (generic syscall table)
 fs_lchown TCONF  # arm64 has no lchown(2) (generic syscall table)
+proc_getpgrp TCONF  # arm64 has no getpgrp(2) (generic syscall table)
