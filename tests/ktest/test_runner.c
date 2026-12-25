@@ -41,6 +41,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_resource_procfs_visibility, "resource_procfs_visibility", 1 },
 	{ ktest_allocator, "allocator", 0 },
 	{ ktest_allocator_stats, "allocator_stats", 0 },
+	{ ktest_slab_grows_past_heap, "slab_grows_past_heap", 0 },
 	{ ktest_heap_masks_irqs, "heap_masks_irqs", 0 },
 	{ ktest_heap_block_check, "heap_block_check", 0 },
 	{ ktest_kmalloc_large, "kmalloc_large", 0 },

@@ -8,23 +8,21 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: kmem.c
- * Description: Kernel heap API (kmalloc/kfree) on top of the mm heap backend
+ * Description: Kernel heap API (kmalloc/kfree): small blocks from the size
+ *              classes (slab.c), larger ones as whole frames (Linux
+ *              kmalloc_large()), the fixed heap for kmalloc_aligned() and
+ *              as the fallback
  */
 
 #include <ir0/kmem.h>
 #include <ir0/pmm.h>
 #include <string.h>
 #include <mm/alloc/allocator.h>
+#include <mm/alloc/slab.h>
 #include <ir0/oops.h>
 #include <ir0/mm_diag.h>
 #include <ir0/overflow.h>
 
-/*
- * Above this a block comes from the page allocator, not the heap: a few
- * large buffers among many small objects would cut the fixed heap into
- * pieces no large request fits (Linux kmalloc_large()).
- */
-#define KMALLOC_MAX_HEAP	(2U * PMM_FRAME_SIZE)
 #define KMALLOC_LARGE_MAGIC	0x4b4c415247453031ULL /* "KLARGE01" */
 
 /* Ahead of a large block: its frames, for kfree(). 16 bytes, as heap blocks. */
@@ -102,12 +100,13 @@ void *kmalloc(size_t size)
 		return NULL;
 	if (mm_diag_fault_hit("kmem.alloc"))
 		return NULL;
-	if (size > KMALLOC_MAX_HEAP)
-	{
-		ptr = kmalloc_large(size);
-		if (ptr)
-			return ptr;
-	}
+	/*
+	 * Small blocks from the size classes, the rest whole frames; both grow
+	 * with RAM. The fixed heap is the fallback when the PMM has no frame.
+	 */
+	ptr = size <= SLAB_MAX_SIZE ? slab_alloc(size) : kmalloc_large(size);
+	if (ptr)
+		return ptr;
 	if (unlikely(size > SIMPLE_HEAP_SIZE))
 		return NULL;
 	return heap_alloc(size);
@@ -170,19 +169,30 @@ static void kmem_free_or_panic(void *raw, const char *file, int line,
 void __kfree_checked(void *ptr, const char *file, int line, const char *caller)
 {
 	struct kmalloc_large *head;
+	int ret;
 
 	if (unlikely(!ptr))
 		return;
-	if (!kmem_ptr_in_heap(ptr))
+	if (kmem_ptr_in_heap(ptr))
 	{
-		head = kmalloc_large_head(ptr);
-		if (unlikely(!head))
-			panicex("kfree: pointer out of heap range", PANIC_MEM, file,
-				line, caller);
-		kfree_large(head);
+		kmem_free_or_panic(ptr, file, line, caller);
 		return;
 	}
-	kmem_free_or_panic(ptr, file, line, caller);
+	/* A large block starts 16 bytes into its frame, a slab object never. */
+	if (((uintptr_t)ptr & (PMM_FRAME_SIZE - 1)) != sizeof(*head))
+	{
+		ret = slab_free(ptr);
+		if (likely(ret == HEAP_BLOCK_OK))
+			return;
+		panicex(ret == HEAP_BLOCK_FREE ? "kfree: double free" :
+						 "kfree: not a heap block",
+			PANIC_MEM, file, line, caller);
+	}
+	head = kmalloc_large_head(ptr);
+	if (unlikely(!head))
+		panicex("kfree: pointer out of heap range", PANIC_MEM, file,
+			line, caller);
+	kfree_large(head);
 }
 
 void __kfree_aligned_checked(void *ptr, const char *file, int line, const char *caller)

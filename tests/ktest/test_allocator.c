@@ -21,12 +21,16 @@
 #include <ir0/pmm.h>
 #include <ir0/reclaim.h>
 #include <mm/alloc/allocator.h>
+#include <mm/alloc/slab.h>
 #include <stdint.h>
 #include <string.h>
 
 /* Bound for one calibration wait: far beyond any sane tick period. */
 #define HEAP_TICK_SPIN_LIMIT 400000000UL
 #define HEAP_LOCKED_TICKS 4
+/* Past the fixed heap by this much, in objects of this size. */
+#define SLAB_TEST_PAST_HEAP (8UL << 20)
+#define SLAB_TEST_OBJ 256U
 
 static int heap_hook_armed;
 static unsigned long heap_hook_spins;
@@ -52,18 +56,19 @@ void ktest_allocator(void)
 		void *right;
 		void *guard;
 
+		/* The heap backend itself: kmalloc() serves these from slabs. */
 		heap_coalesce_stats(NULL, &backward_before);
-		left = kmalloc(256);
-		right = kmalloc(256);
-		guard = kmalloc(64);
+		left = heap_alloc(256);
+		right = heap_alloc(256);
+		guard = heap_alloc(64);
 		KASSERT(left != NULL);
 		KASSERT(right != NULL);
 		KASSERT(guard != NULL);
-		kfree(left);
-		kfree(right);
+		KASSERT_EQ(heap_free(left), HEAP_BLOCK_OK);
+		KASSERT_EQ(heap_free(right), HEAP_BLOCK_OK);
 		heap_coalesce_stats(NULL, &backward_after);
 		KASSERT_EQ(backward_after, backward_before + 1);
-		kfree(guard);
+		KASSERT_EQ(heap_free(guard), HEAP_BLOCK_OK);
 	}
 
 	{
@@ -199,12 +204,21 @@ void ktest_heap_masks_irqs(void)
 	KASSERT(heap_hook_spins > 0);
 	KASSERT(heap_hook_spins < HEAP_TICK_SPIN_LIMIT);
 
-	heap_hook_ticks = 0;
+	/* kmalloc() takes a size class; the heap backend is the fallback. */
+	heap_hook_ticks = UINT64_MAX;
 	heap_hook_armed = 1;
 	p = kmalloc(32);
 	heap_hook_armed = 0;
 	KASSERT(p != NULL);
 	kfree(p);
+	KASSERT_EQ(heap_hook_ticks, 0);
+
+	heap_hook_ticks = UINT64_MAX;
+	heap_hook_armed = 1;
+	p = heap_alloc(32);
+	heap_hook_armed = 0;
+	KASSERT(p != NULL);
+	KASSERT_EQ(heap_free(p), HEAP_BLOCK_OK);
 	KASSERT_EQ(heap_hook_ticks, 0);
 
 	KTEST_END();
@@ -227,9 +241,9 @@ void ktest_heap_block_check(void)
 
 	KTEST_BEGIN("heap_block_check");
 
-	a = kmalloc(64);
-	b = kmalloc(64);
-	guard = kmalloc(64);
+	a = heap_alloc(64);
+	b = heap_alloc(64);
+	guard = heap_alloc(64);
 	KASSERT(a != NULL);
 	KASSERT(b != NULL);
 	KASSERT(guard != NULL);
@@ -237,20 +251,20 @@ void ktest_heap_block_check(void)
 	KASSERT_EQ(heap_block_check(b), HEAP_BLOCK_OK);
 
 	/* b coalesces into a; the merged block heads the free list. */
-	kfree(a);
+	KASSERT_EQ(heap_free(a), HEAP_BLOCK_OK);
 	KASSERT_EQ(heap_block_check(a), HEAP_BLOCK_FREE);
-	kfree(b);
-	c = kmalloc(150);
+	KASSERT_EQ(heap_free(b), HEAP_BLOCK_OK);
+	c = heap_alloc(150);
 	KASSERT(c == a);
 	KASSERT_EQ(heap_block_check(c), HEAP_BLOCK_OK);
 	KASSERT_EQ(heap_block_check(b), HEAP_BLOCK_BAD);
-	kfree(c);
-	kfree(guard);
+	KASSERT_EQ(heap_free(c), HEAP_BLOCK_OK);
+	KASSERT_EQ(heap_free(guard), HEAP_BLOCK_OK);
 
-	interior = kmalloc(256);
+	interior = heap_alloc(256);
 	KASSERT(interior != NULL);
 	KASSERT_EQ(heap_block_check(interior + 64), HEAP_BLOCK_BAD);
-	kfree(interior);
+	KASSERT_EQ(heap_free(interior), HEAP_BLOCK_OK);
 
 	aligned = kmalloc_aligned(64, 64);
 	KASSERT(aligned != NULL);
@@ -299,5 +313,67 @@ void ktest_kmalloc_large(void)
 		KASSERT_EQ(mid[65535], 0);
 		kfree(mid);
 	}
+	KTEST_END();
+}
+
+/*
+ * Small kernel objects grow with RAM (Linux kmalloc-N caches): more of them
+ * than the fixed heap holds, a double free and an interior pointer are
+ * refused without freeing, and the frames go back when they are freed.
+ */
+void ktest_slab_grows_past_heap(void)
+{
+	size_t bytes = SIMPLE_HEAP_SIZE + SLAB_TEST_PAST_HEAP;
+	size_t free_bytes;
+	size_t n;
+	size_t used_before;
+	size_t used_after;
+	size_t got = 0;
+	uint8_t **objs;
+	uint8_t *one;
+	size_t i;
+
+	KTEST_BEGIN("slab_grows_past_heap");
+
+	/* Within half of free RAM: a large heap on a small test machine. */
+	pmm_stats(NULL, NULL, &free_bytes);
+	free_bytes *= PMM_FRAME_SIZE;
+	if (bytes > free_bytes / 2)
+		bytes = free_bytes / 2;
+	n = bytes / SLAB_TEST_OBJ;
+	ir0_mm_alloc_stats(NULL, &used_before, NULL);
+	objs = kcalloc(n, sizeof(*objs));
+	KASSERT(objs != NULL);
+	if (objs)
+	{
+		for (i = 0; i < n; i++)
+		{
+			objs[i] = kmalloc(SLAB_TEST_OBJ);
+			if (!objs[i])
+				break;
+			objs[i][0] = (uint8_t)i;
+			objs[i][SLAB_TEST_OBJ - 1] = (uint8_t)i;
+			got++;
+		}
+		KASSERT_EQ(got, n);
+		for (i = 0; i < got; i++)
+		{
+			KASSERT_EQ(objs[i][0], (uint8_t)i);
+			KASSERT_EQ(objs[i][SLAB_TEST_OBJ - 1], (uint8_t)i);
+		}
+		for (i = 0; i < got; i++)
+			kfree(objs[i]);
+		kfree(objs);
+	}
+
+	one = kmalloc(SLAB_TEST_OBJ);
+	KASSERT(one != NULL);
+	KASSERT_EQ(slab_free(one + 16), HEAP_BLOCK_BAD);
+	KASSERT_EQ(slab_free(one), HEAP_BLOCK_OK);
+	KASSERT_EQ(slab_free(one), HEAP_BLOCK_FREE);
+
+	ir0_mm_alloc_stats(NULL, &used_after, NULL);
+	KASSERT_EQ(used_after, used_before);
+
 	KTEST_END();
 }

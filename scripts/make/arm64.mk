@@ -134,7 +134,7 @@ arm64-all-objs-probe: arm64-portable-compile
 	@echo "INTERRUPT_OBJS wall: cleared (irq_portable_stubs replaces lidt/isr_stubs_64)" \
 		> $(HOST_TMP)/ir0-arm64-all-objs-probe.log
 	@fail=0; \
-	for src in mm/alloc/allocator.c mm/boot/boot_memory.c mm/nommu/no_mmu.c mm/paging/paging.c mm/uaccess/paging_uaccess.c mm/paging/paging_fork.c mm/paging/paging_identity.c mm/paging/paging_audit.c mm/alloc/pmm.c mm/alloc/kmem.c; do \
+	for src in mm/alloc/allocator.c mm/alloc/slab.c mm/boot/boot_memory.c mm/nommu/no_mmu.c mm/paging/paging.c mm/uaccess/paging_uaccess.c mm/paging/paging_fork.c mm/paging/paging_identity.c mm/paging/paging_audit.c mm/alloc/pmm.c mm/alloc/kmem.c; do \
 		echo "  CC      $$src (probe)"; \
 		if ! aarch64-linux-gnu-gcc $(ARM64_COMMON_CORE_COMPILE_CFLAGS) -DARCH_ARM64=1 \
 			-c $$src -o $(HOST_TMP)/ir0-arm64-probe-$$$$.o >> $(HOST_TMP)/ir0-arm64-all-objs-probe.log 2>&1; then \

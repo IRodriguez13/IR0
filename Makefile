@@ -672,6 +672,7 @@ endif
 
 MEMORY_OBJS = \
 	mm/alloc/allocator.o \
+	mm/alloc/slab.o \
 	mm/alloc/alloc_policy.o \
 	mm/boot/boot_memory.o \
 	mm/nommu/no_mmu.o \
@@ -971,7 +972,8 @@ endif
 # Keep test-only entry objects separate: their IR0_KERNEL_TESTS references must
 # never contaminate an incremental production link.
 KERNEL_TEST_ENTRY_OBJS = build/test/kernel/boot/boot_init.o \
-	build/test/mm/alloc/allocator.o
+	build/test/mm/alloc/allocator.o \
+	build/test/mm/alloc/slab.o
 ifeq ($(CONFIG_KTM),y)
 KERNEL_TEST_ENTRY_OBJS += build/test/tests/ktm/scenarios/ktest_bridge.o
 endif
@@ -986,7 +988,7 @@ endif
 ALL_OBJS_TEST = $(filter-out kernel/boot/boot_init.o \
 	tests/ktm/scenarios/ktest_bridge.o \
 	arch/arm64/sources/boot_arch.o,$(KERNEL_OBJS)) \
-                $(KERNEL_TEST_ENTRY_OBJS) $(KERNEL_TEST_BOOT_ARCH_OBJS) $(KERNEL_TEST_OBJS) $(filter-out mm/alloc/allocator.o,$(MEMORY_OBJS)) $(LIB_OBJS) $(INTERRUPT_OBJS) \
+                $(KERNEL_TEST_ENTRY_OBJS) $(KERNEL_TEST_BOOT_ARCH_OBJS) $(KERNEL_TEST_OBJS) $(filter-out mm/alloc/allocator.o mm/alloc/slab.o,$(MEMORY_OBJS)) $(LIB_OBJS) $(INTERRUPT_OBJS) \
                 $(DRIVER_OBJS) $(PLATFORM_OBJS) $(FS_OBJS) $(ARCH_OBJS) $(DISK_OBJS) \
                 $(CPP_OBJS) $(CPP_DRIVER_OBJS) $(RUST_DRIVER_OBJS) \
                 $(NET_OBJS) $(NET_DRIVER_OBJS) $(VBE_OBJS)

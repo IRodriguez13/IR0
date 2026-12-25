@@ -14,6 +14,7 @@
 
 #include <ir0/mm_port.h>
 #include <mm/alloc/allocator.h>
+#include <mm/alloc/slab.h>
 #include <ir0/pmm.h>
 
 void ir0_mm_pmm_stats(size_t *total_frames, size_t *used_frames,
@@ -34,5 +35,17 @@ uintptr_t ir0_mm_pmm_end(void)
 
 void ir0_mm_alloc_stats(size_t *total, size_t *used, size_t *allocs)
 {
+	size_t t;
+	size_t u;
+	size_t a;
+
+	/* The fixed heap and the size classes: what Linux calls slab. */
 	heap_stats(total, used, allocs);
+	slab_stats(&t, &u, &a);
+	if (total)
+		*total += t;
+	if (used)
+		*used += u;
+	if (allocs)
+		*allocs += a;
 }

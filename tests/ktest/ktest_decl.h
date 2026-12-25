@@ -19,6 +19,7 @@ void ktest_resource_registry(void);
 void ktest_resource_procfs_visibility(void);
 void ktest_allocator(void);
 void ktest_allocator_stats(void);
+void ktest_slab_grows_past_heap(void);
 void ktest_heap_masks_irqs(void);
 void ktest_heap_block_check(void);
 void ktest_kmalloc_large(void);
