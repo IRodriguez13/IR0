@@ -380,3 +380,20 @@ struct device *pci_get_device(uint8_t bus, uint8_t slot, uint8_t func)
 	}
 	return NULL;
 }
+
+struct device *pci_get_class(uint32_t class, struct device *from, uint8_t *bus,
+			     uint8_t *slot, uint8_t *func)
+{
+	struct pci_dev *p = from ? to_pci_dev(from)->next : pci_devices;
+
+	for (; p; p = p->next)
+	{
+		if (cfg(p, PCI_CLASS_REVISION) >> 8 != class)
+			continue;
+		*bus = p->bus;
+		*slot = p->slot;
+		*func = p->func;
+		return &p->dev;
+	}
+	return NULL;
+}

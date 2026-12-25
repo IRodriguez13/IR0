@@ -750,6 +750,7 @@ LIB_OBJS = \
     drivers/base/topology.o \
     drivers/base/cacheinfo.o \
     drivers/pci/probe.o \
+    drivers/pci/vgaarb.o \
     drivers/virtio/virtio.o \
     drivers/firmware/dmi_scan.o \
     drivers/of/fdt.o \

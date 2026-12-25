@@ -34,3 +34,10 @@ struct device;
 int pci_init(void);
 /* The device of function @bus:@slot.@func in /sys; NULL if the scan saw none. */
 struct device *pci_get_device(uint8_t bus, uint8_t slot, uint8_t func);
+/*
+ * pci_get_class - Linux pci_get_class(): the function after @from (NULL: the
+ * first) whose 24-bit class code is @class, its location in *@bus, *@slot
+ * and *@func; NULL when there is no other.
+ */
+struct device *pci_get_class(uint32_t class, struct device *from, uint8_t *bus,
+			     uint8_t *slot, uint8_t *func);
