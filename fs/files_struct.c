@@ -19,20 +19,15 @@
 #include <ir0/kmem.h>
 #include <ir0/process.h>
 #include <ir0/tty.h>
-#include <asm/pgtable.h>
 #include <string.h>
 
+/*
+ * A table that is still in use: where kmalloc() put it is mm's business,
+ * the magic and the reference count are this file's.
+ */
 int files_struct_live(const files_struct_t *f)
 {
-	uintptr_t p = (uintptr_t)f;
-	uintptr_t end;
-
 	if (!f)
-		return 0;
-	if (p < mm_kernel_heap_start())
-		return 0;
-	end = p + sizeof(*f);
-	if (end < p || end > mm_kernel_heap_start() + mm_kernel_heap_size())
 		return 0;
 	if (f->magic != IR0_FILES_MAGIC || refcount_read(&f->refcount) <= 0)
 		return 0;
