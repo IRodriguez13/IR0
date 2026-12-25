@@ -226,12 +226,23 @@ struct epoll_wait_set
 };
 
 /*
+ * A file without poll() is always ready and has no wake-ups (Linux
+ * vfs_poll(): DEFAULT_POLLMASK): no new edge comes from it.
+ */
+static bool fd_wakes(int fd)
+{
+	struct file *f __free(fput) = fget(fd);
+
+	return f && f->op->poll;
+}
+
+/*
  * Linux ep_send_events(): a watch is ready when its file has one of its
  * events (errors and hang-ups always); an EPOLLONESHOT one that fired has
  * none until EPOLL_CTL_MOD. An EPOLLET one is reported again only for an
- * event it has not reported, or after a wake-up since its last report:
- * Linux tells each wake-up of that file, IR0 knows only that some file
- * had one, so an edge may be told twice but never lost.
+ * event it has not reported, or, if its file has wake-ups, after one since
+ * its last report: Linux tells each wake-up of that file, IR0 knows only
+ * that some file had one, so an edge may be told twice but never lost.
  */
 static int epoll_ready(void *arg, int *busy)
 {
@@ -254,7 +265,8 @@ static int epoll_ready(void *arg, int *busy)
 		if (mask & POLLNVAL)
 			mask = 0;
 		mask &= (it->events & 0xFFFFu) | POLLERR | POLLHUP;
-		if ((it->events & EPOLLET) && !(mask & ~it->seen) && seq == it->seq)
+		if ((it->events & EPOLLET) && !(mask & ~it->seen) &&
+		    (seq == it->seq || !fd_wakes(it->fd)))
 			mask = 0;
 		set->pfds[i].revents = (short)mask;
 		if (mask)
