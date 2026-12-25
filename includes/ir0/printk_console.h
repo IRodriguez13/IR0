@@ -20,12 +20,16 @@
 #define CON_MIRROR  0x2u
 /* Raw panic-dump text (klog_print, klog_hex32, klog_hex64). */
 #define CON_DUMP    0x4u
+/* Every registered console, in registration order. */
+#define for_each_console(con) for ((con) = console_first(); (con); (con) = (con)->next)
 
 struct console
 {
 	const char *name;
 	void (*write)(const char *str);
 	unsigned int flags;
+	/* The terminal it shows on, as /dev names it (Linux ->device()); NULL: none. */
+	const char *tty;
 	struct console *next;
 };
 
@@ -35,6 +39,9 @@ struct console
  * Boot-time only: the list is not locked.
  */
 void register_console(struct console *con);
+
+/* The first registered console, the serial one (for_each_console()). */
+struct console *console_first(void);
 
 /* Write @str to every registered console whose flags include @flag. */
 void console_write(unsigned int flag, const char *str);

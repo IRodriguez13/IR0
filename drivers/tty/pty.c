@@ -457,5 +457,7 @@ int pty_init(void)
 	}
 	if (devfs_register_node(&pts_ptmx) != 0)
 		return -1;
-	return devfs_register_node(&dev_ptmx);
+	if (devfs_register_node(&dev_ptmx) != 0)
+		return -1;
+	return device_create(&tty_class, NULL, dev_ptmx.entry.rdev, NULL, "ptmx") ? 0 : -ENOMEM;
 }

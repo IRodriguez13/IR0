@@ -45,6 +45,11 @@ void register_console(struct console *con)
 	*link = con;
 }
 
+struct console *console_first(void)
+{
+	return console_list;
+}
+
 void console_write(unsigned int flag, const char *str)
 {
 	struct console *con;

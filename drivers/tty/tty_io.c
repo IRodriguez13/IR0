@@ -37,6 +37,8 @@
 /* Room for a NL as CR NL: with less, a writer would wake in vain. */
 #define TTY_MIN_ROOM 2U
 
+struct class tty_class = { .name = "tty" };
+
 static struct tty_driver *tty_drivers_list;
 
 int tty_register_driver(struct tty_driver *drv)

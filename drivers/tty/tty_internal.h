@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <ir0/device.h>
 #include <ir0/tty.h>
 
 /* The platform's serial ports, NULL-terminated (tty_drivers_<platform>.c). */
@@ -17,6 +18,8 @@ extern struct tty_driver serial8250_tty_driver;
 extern struct tty_driver pl011_tty_driver;
 
 extern const struct file_operations tty_fops;
+/* /sys/class/tty: every terminal with a node in /dev (Linux tty_class). */
+extern struct class tty_class;
 
 /* Boot: add @tty to the terminals a session may control. */
 void tty_register(struct tty_struct *tty);

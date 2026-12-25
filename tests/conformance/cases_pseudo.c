@@ -667,6 +667,156 @@ int fs_sys_class_device_links(void)
 	return CONF_PASS;
 }
 
+/* "<major>:<minor>\n" of @maj and @min into @buf. */
+static void devnum_text(char *buf, size_t cap, long maj, long min)
+{
+	buf[0] = '\0';
+	rt_catn(buf, cap, maj);
+	rt_cat(buf, cap, ":");
+	rt_catn(buf, cap, min);
+	rt_cat(buf, cap, "\n");
+}
+
+/*
+ * /sys/class/tty/<name> of /dev/<name> as udev reads it: dev holds the
+ * node's number, uevent its MAJOR, MINOR and DEVNAME. 0, or -1 on a miss.
+ */
+static int tty_class_entry(const char *name)
+{
+	char path[96];
+	char want[48];
+	char text[256];
+	struct stat st;
+	long maj;
+	long min;
+	long n;
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/dev/");
+	rt_cat(path, sizeof(path), name);
+	if (S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) != 0 || !S_ISCHR(st.st_mode))
+		return -1;
+	maj = (long)(st.st_rdev >> 8);
+	min = (long)(st.st_rdev & 0xff);
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/sys/class/tty/");
+	rt_cat(path, sizeof(path), name);
+	rt_cat(path, sizeof(path), "/dev");
+	devnum_text(want, sizeof(want), maj, min);
+	if (read_text(path, text, sizeof(text)) <= 0 || !rt_streq(text, want))
+		return -1;
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/sys/class/tty/");
+	rt_cat(path, sizeof(path), name);
+	rt_cat(path, sizeof(path), "/uevent");
+	n = read_text(path, text, sizeof(text));
+	if (n <= 0)
+		return -1;
+	want[0] = '\0';
+	rt_cat(want, sizeof(want), "MAJOR=");
+	rt_catn(want, sizeof(want), maj);
+	rt_cat(want, sizeof(want), "\n");
+	if (!has_text(text, n, want))
+		return -1;
+	want[0] = '\0';
+	rt_cat(want, sizeof(want), "MINOR=");
+	rt_catn(want, sizeof(want), min);
+	rt_cat(want, sizeof(want), "\n");
+	if (!has_text(text, n, want))
+		return -1;
+	want[0] = '\0';
+	rt_cat(want, sizeof(want), "DEVNAME=");
+	rt_cat(want, sizeof(want), name);
+	rt_cat(want, sizeof(want), "\n");
+	return has_text(text, n, want) ? 0 : -1;
+}
+
+/*
+ * Linux tty_register_device() and the console's and vt's active files, as
+ * systemd and udev read them: /sys/class/tty/<name> for tty, console, tty0,
+ * each virtual console, ptmx and a serial port with a node; console/active
+ * the terminals the kernel console writes to, each one of those, and
+ * tty0/active the foreground virtual console.
+ */
+int fs_sys_class_tty(void)
+{
+	static const char *const fixed[] = { "tty", "console", "tty0", "ptmx", "tty1" };
+	struct vt_stat vs = {0};
+	char path[96];
+	char text[256];
+	char want[32];
+	struct stat st;
+	long vts = 0;
+	long fd;
+	long n;
+	long i;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	EXPECT(dev_is("/dev/tty", S_IFCHR, 5, 0), 0);
+	EXPECT(dev_is("/dev/console", S_IFCHR, 5, 1), 0);
+	EXPECT(dev_is("/dev/ptmx", S_IFCHR, 5, 2), 0);
+	EXPECT(dev_is("/dev/tty0", S_IFCHR, 4, 0), 0);
+	for (i = 0; i < (long)(sizeof(fixed) / sizeof(fixed[0])); i++)
+		EXPECT(tty_class_entry(fixed[i]), 0);
+	n = S4(SYS_readlinkat, AT_FDCWD, "/sys/class/tty/tty1", path, sizeof(path));
+	CHECK(n >= 30 && n < (long)sizeof(path));
+	CHECK(rt_memeq(path, "../../devices/virtual/tty/tty1", 30));
+	/* A node of each virtual console and serial port, and an entry. */
+	for (i = 1; i <= MAX_NR_CONSOLES; i++)
+	{
+		int node;
+		int sys;
+
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/dev/tty");
+		rt_catn(path, sizeof(path), i);
+		node = S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) == 0;
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/tty/tty");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/dev");
+		sys = S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) == 0;
+		CHECK(node == sys);
+		vts += node;
+	}
+	rt_diag("ttyN", vts);
+	if (S4(SYS_newfstatat, AT_FDCWD, "/dev/ttyS0", &st, 0) == 0)
+		EXPECT(tty_class_entry("ttyS0"), 0);
+	else
+		rt_diag("no /dev/ttyS0", 0);
+
+	/* Space-separated names ending in a newline, each a terminal. */
+	n = read_text("/sys/class/tty/console/active", text, sizeof(text));
+	CHECK(n > 1 && text[n - 1] == '\n');
+	for (i = 0; i < n;)
+	{
+		long len = 0;
+		long k;
+
+		while (i + len < n && text[i + len] != ' ' && text[i + len] != '\n')
+			len++;
+		CHECK(len > 0 && len < 32);
+		for (k = 0; k < len; k++)
+			want[k] = text[i + k];
+		want[len] = '\0';
+		EXPECT(tty_class_entry(want), 0);
+		i += len + 1;
+	}
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDONLY | O_NOCTTY, 0));
+	EXPECT(S3(SYS_ioctl, fd, VT_GETSTATE, &vs), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	want[0] = '\0';
+	rt_cat(want, sizeof(want), "tty");
+	rt_catn(want, sizeof(want), vs.v_active);
+	rt_cat(want, sizeof(want), "\n");
+	EXPECT(read_text("/sys/class/tty/tty0/active", text, sizeof(text)),
+	       (long)rt_strlen(want));
+	CHECK(rt_streq(text, want));
+	return CONF_PASS;
+}
+
 static unsigned char dev_buf[65536];
 
 /* mem(4), null(4) and full(4): whole requests, and no use of the buffer. */

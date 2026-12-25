@@ -27,11 +27,13 @@
 #include <ir0/klog.h>
 #include <ir0/kmem.h>
 #include <ir0/paging.h>
+#include <ir0/printk_console.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/video_console.h>
 #include <ir0/vt.h>
+#include <string.h>
 
 #define CONSOLE_COLOR	0x07U	/* until an escape sequence changes it */
 #define CONSOLE_ROWS	25U
@@ -41,6 +43,8 @@
 #define SERIAL_BOUNCE	64
 #define VT_NAME_SIZE	8	/* "tty63" */
 #define VT_DEVICE_ID	0x180U	/* tty1; the next ones follow */
+/* Linux show_cons_active()'s limit of consoles listed. */
+#define CONS_ACTIVE_MAX	16U
 
 #define CON_TTY_INIT							\
 	{								\
@@ -223,6 +227,66 @@ static devfs_node_t dev_serial = {
 	.file_ops = &serial_fops,
 };
 
+/*
+ * /sys/class/tty/console/active (Linux show_cons_active()): the terminals
+ * the kernel console writes to. A console with none, like the bare serial
+ * port, is left out; /dev/console's, registered last, comes last.
+ */
+static ssize_t cons_active_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	const struct console *ttys[CONS_ACTIVE_MAX];
+	struct console *con;
+	size_t len = 0;
+	size_t n = 0;
+	size_t i;
+
+	(void)kobj;
+	(void)attr;
+	for_each_console(con)
+	{
+		if (con->tty && n < CONS_ACTIVE_MAX)
+			ttys[n++] = con;
+	}
+	for (i = 0; i < n && len < SYSFS_ATTR_SIZE; i++)
+		len += (size_t)snprintf(buf + len, SYSFS_ATTR_SIZE - len, "%s%c", ttys[i]->tty,
+					i + 1 < n ? ' ' : '\n');
+	return len < SYSFS_ATTR_SIZE ? (ssize_t)len : -EIO;
+}
+
+/* /sys/class/tty/tty0/active (Linux show_tty_active()): the foreground console. */
+static ssize_t tty0_active_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	(void)kobj;
+	(void)attr;
+	return snprintf(buf, SYSFS_ATTR_SIZE, "tty%u\n", vt_foreground() + 1U);
+}
+
+static const struct attribute cons_attr_active = {
+	.name = "active", .mode = 0444, .show = cons_active_show,
+};
+static const struct attribute tty0_attr_active = {
+	.name = "active", .mode = 0444, .show = tty0_active_show,
+};
+static const struct attribute *const cons_attrs[] = { &cons_attr_active, NULL };
+static const struct attribute *const tty0_attrs[] = { &tty0_attr_active, NULL };
+static const struct attribute_group cons_group = { .attrs = cons_attrs };
+static const struct attribute_group tty0_group = { .attrs = tty0_attrs };
+static const struct attribute_group *const cons_groups[] = { &cons_group, NULL };
+static const struct attribute_group *const tty0_groups[] = { &tty0_group, NULL };
+
+/* /sys/class/tty/<name> of /dev/console, /dev/tty0 and /dev/tty. */
+static struct device console_dev = {
+	.init_name = "console", .class = &tty_class, .devt = IR0_MKDEV(5, 1),
+	.groups = cons_groups,
+};
+static struct device tty0_dev = {
+	.init_name = "tty0", .class = &tty_class, .devt = IR0_MKDEV(4, 0),
+	.groups = tty0_groups,
+};
+static struct device tty_dev = {
+	.init_name = "tty", .class = &tty_class, .devt = IR0_MKDEV(5, 0),
+};
+
 struct tty_struct *vc_tty(unsigned int console)
 {
 	return console == 0 ? &console_tty : vc_ttys[console - 1];
@@ -268,7 +332,9 @@ static int vt_register(unsigned int console)
 	node->entry.rdev = tty->dev;
 	node->entry.driver_data = tty;
 	node->file_ops = &tty_fops;
-	return devfs_register_node(node);
+	if (devfs_register_node(node) != 0)
+		return -1;
+	return device_create(&tty_class, NULL, tty->dev, tty, name) ? 0 : -ENOMEM;
 }
 
 int tty_init(void)
@@ -276,6 +342,7 @@ int tty_init(void)
 	devfs_node_t *const nodes[] = {
 		&dev_console, &dev_tty, &dev_tty0, &dev_serial,
 	};
+	struct device *const devs[] = { &tty_dev, &console_dev, &tty0_dev };
 	unsigned int console;
 	size_t i;
 	int ret;
@@ -289,6 +356,12 @@ int tty_init(void)
 	for (i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
 	{
 		ret = devfs_register_node(nodes[i]);
+		if (ret != 0)
+			return ret;
+	}
+	for (i = 0; i < sizeof(devs) / sizeof(devs[0]); i++)
+	{
+		ret = device_register(devs[i]);
 		if (ret != 0)
 			return ret;
 	}

@@ -1127,6 +1127,7 @@ static struct console vt_console = {
 	.name = "vt",
 	.write = vt_console_write,
 	.flags = CON_MIRROR,
+	.tty = "tty0",
 };
 
 void vt_register_printk_console(void)
