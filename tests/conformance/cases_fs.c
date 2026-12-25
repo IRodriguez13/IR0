@@ -2464,6 +2464,44 @@ int fd_memfd_seals(void)
 	return CONF_PASS;
 }
 
+/*
+ * open(2) of /proc/self/fd/N of a memfd (Linux proc_fd_link()): a new open
+ * file of the same memory, with the access mode it asks for; it lives on
+ * when the first one is closed, and O_TRUNC empties it. Firefox reopens
+ * its IPC memfd read-only this way to hand out a read-only copy.
+ */
+int fd_memfd_proc_reopen(void)
+{
+	char path[64];
+	char buf[8];
+	struct stat st;
+	long fd, ro, rw;
+
+	OK(fd, S2(SYS_memfd_create, "re", 0));
+	EXPECT(S3(SYS_write, fd, "hello", 5), 5);
+	OK(ro, S4(SYS_openat, AT_FDCWD, self_fd_path(path, sizeof(path), fd),
+		  O_RDONLY | O_CLOEXEC, 0));
+	EXPECT(S3(SYS_read, ro, buf, 5), 5);
+	CHECK(rt_memeq(buf, "hello", 5));
+	EXPECT(S3(SYS_write, ro, "x", 1), -EBADF);
+	OK(rw, S4(SYS_openat, AT_FDCWD, self_fd_path(path, sizeof(path), fd),
+		  O_RDWR, 0));
+	EXPECT(S4(SYS_pwrite64, rw, "J", 1, 0), 1);
+	EXPECT(S4(SYS_pread64, fd, buf, 5, 0), 5);
+	CHECK(rt_memeq(buf, "Jello", 5));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, rw), 0);
+	EXPECT(S4(SYS_pread64, ro, buf, 5, 0), 5);
+	CHECK(rt_memeq(buf, "Jello", 5));
+	OK(rw, S4(SYS_openat, AT_FDCWD, self_fd_path(path, sizeof(path), ro),
+		  O_RDWR | O_TRUNC, 0));
+	EXPECT(S2(SYS_fstat, ro, &st), 0);
+	EXPECT(st.st_size, 0);
+	EXPECT(S1(SYS_close, rw), 0);
+	EXPECT(S1(SYS_close, ro), 0);
+	return CONF_PASS;
+}
+
 /* An epoll instance has no read or write operation. */
 int fd_epoll_has_no_read(void)
 {
