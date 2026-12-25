@@ -28,6 +28,9 @@
 /* Streams written at once, before any is accepted (parallel downloads). */
 #define TCP_PAR_CONNS	4
 #define TCP_PAR_BYTES	(1L << 20)
+/* The loopback rate of one stream, then of TCP_RATE_CONNS at once. */
+#define TCP_RATE_BYTES	(8L << 20)
+#define TCP_RATE_CONNS	4
 
 static unsigned int unix_addr(struct sockaddr_un *a, const char *path)
 {
@@ -1006,6 +1009,98 @@ int sock_tcp_parallel_lo(void)
 		EXPECT(conf_child_status(pid[i], &status, WAIT_MS), pid[i]);
 		EXPECT(status, 0);
 	}
+	EXPECT(S1(SYS_close, lst), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Read @n streams of @lst's clients, @each bytes apiece, all at once with
+ * ppoll(2): how many ms it took, or -1 when one came short.
+ */
+static long tcp_rate_round(long lst, const struct in_addr4 *addr, int n,
+			   long each)
+{
+	static char buf[TCP_BULK_READ];
+	struct pollfd_
+	{
+		int fd;
+		short events;
+		short revents;
+	} pfd[TCP_RATE_CONNS];
+	long pid[TCP_RATE_CONNS], got[TCP_RATE_CONNS];
+	long start = rt_now_ms(), left = n, ret;
+	int i, status;
+
+	for (i = 0; i < n; i++)
+	{
+		pid[i] = rt_fork();
+		if (pid[i] == 0)
+		{
+			long c = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+
+			if (c < 0 || S3(SYS_connect, c, addr, sizeof(*addr)) != 0)
+				rt_exit(1);
+			rt_exit(tcp_bulk_writer(c, each));
+		}
+		pfd[i].fd = (int)S4(SYS_accept4, lst, NULL, NULL, 0);
+		pfd[i].events = 1;
+		got[i] = 0;
+	}
+	while (left > 0)
+	{
+		struct timespec ts = { TCP_BULK_WAIT_S, 0 };
+
+		if (S5(SYS_ppoll, pfd, n, &ts, 0, 8) <= 0)
+			break;
+		for (i = 0; i < n; i++)
+		{
+			long r;
+
+			if (pfd[i].fd < 0 || !pfd[i].revents)
+				continue;
+			r = S3(SYS_read, pfd[i].fd, buf, sizeof(buf));
+			if (r > 0)
+			{
+				got[i] += r;
+				continue;
+			}
+			S1(SYS_close, pfd[i].fd);
+			pfd[i].fd = -1;
+			left--;
+		}
+	}
+	ret = rt_now_ms() - start;
+	for (i = 0; i < n; i++)
+	{
+		if (pfd[i].fd >= 0)
+			S1(SYS_close, pfd[i].fd);
+		if (conf_child_status(pid[i], &status, WAIT_MS) != pid[i] ||
+		    status != 0 || got[i] != each)
+			ret = -1;
+	}
+	return ret;
+}
+
+/*
+ * The loopback rate of one TCP stream and of TCP_RATE_CONNS streams that
+ * share the same bytes (a server's client threads): every byte arrives;
+ * the rates, in KiB/s, are reported.
+ */
+int sock_tcp_streams_rate_lo(void)
+{
+	struct in_addr4 addr = loopback(0);
+	unsigned int len = sizeof(addr);
+	long lst, one, many;
+
+	OK(lst, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, len), 0);
+	EXPECT(S3(SYS_getsockname, lst, &addr, &len), 0);
+	EXPECT(S2(SYS_listen, lst, TCP_RATE_CONNS), 0);
+	OK(one, tcp_rate_round(lst, &addr, 1, TCP_RATE_BYTES));
+	OK(many, tcp_rate_round(lst, &addr, TCP_RATE_CONNS,
+				TCP_RATE_BYTES / TCP_RATE_CONNS));
+	rt_diag("tcp_lo_1_stream_kib_s=", (TCP_RATE_BYTES >> 10) * 1000 / (one + 1));
+	rt_diag("tcp_lo_4_streams_kib_s=", (TCP_RATE_BYTES >> 10) * 1000 / (many + 1));
 	EXPECT(S1(SYS_close, lst), 0);
 	return CONF_PASS;
 }
