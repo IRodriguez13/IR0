@@ -110,7 +110,7 @@ int64_t sys_write(int fd, const void *buf, size_t count)
  */
 static int file_read_would_block(struct file *f)
 {
-  return !(file_poll(f) & (POLLIN | POLLHUP));
+  return !(file_poll(f, NULL) & (POLLIN | POLLHUP));
 }
 
 /* Linux do_loop_readv_writev(): an operation for each buffer. */

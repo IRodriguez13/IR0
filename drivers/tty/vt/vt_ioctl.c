@@ -144,9 +144,9 @@ static int64_t vt_reldisp(unsigned int console, unsigned long swtch)
 	return ret;
 }
 
-static int vt_active_ready(void *arg, int *busy)
+static int vt_active_ready(void *arg, poll_table *pt)
 {
-	(void)busy;
+	(void)pt;
 	return vt_foreground() == *(const unsigned int *)arg;
 }
 

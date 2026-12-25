@@ -37,7 +37,7 @@ void test_open_file(void)
 	ASSERT((f->flags & O_CLOEXEC) == 0);
 	ASSERT(file_is(f, FILE_EVENTFD) && file_vfs(f) == NULL);
 	ASSERT(strcmp(file_path(f), "/mock") == 0);
-	ASSERT(file_poll(f) == (POLL_READABLE | POLL_WRITABLE));
+	ASSERT(file_poll(f, NULL) == (POLL_READABLE | POLL_WRITABLE));
 	ASSERT(get_file(f) == f);
 	fput(f);
 	ASSERT(released == 0);

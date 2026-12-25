@@ -343,12 +343,13 @@ static int64_t inotify_read(struct file *f, void *buf, size_t count)
 	}
 }
 
-static unsigned int inotify_poll(struct file *f)
+static unsigned int inotify_poll(struct file *f, poll_table *pt)
 {
 	struct inotify_group *g = f->private_data;
 	unsigned long flags = ir0_spin_lock_irqsave(&inotify_lock);
 	int ready = g->head != NULL;
 
+	(void)pt;
 	ir0_spin_unlock_irqrestore(&inotify_lock, flags);
 	return ready ? POLL_READABLE : 0;
 }

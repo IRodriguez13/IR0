@@ -513,12 +513,13 @@ static void evdev_release(struct file *f)
 }
 
 /* evdev_poll(): a device that left is a hangup. */
-static unsigned int evdev_poll(struct file *f)
+static unsigned int evdev_poll(struct file *f, poll_table *pt)
 {
 	struct evdev_client *c = f->private_data;
 	unsigned long flags;
 	unsigned int mask;
 
+	(void)pt;
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	mask = c->evdev->exist && !c->revoked ? POLL_WRITABLE
 					      : POLLHUP | POLLERR;
@@ -590,7 +591,7 @@ static int64_t evdev_read(struct file *f, void *buf, size_t count)
 		{
 			return (int64_t)done;
 		}
-		if (file_nonblock(f) && !(evdev_poll(f) & POLLIN))
+		if (file_nonblock(f) && !(evdev_poll(f, NULL) & POLLIN))
 		{
 			return -EAGAIN;
 		}
@@ -621,7 +622,7 @@ static int64_t evdev_write(struct file *f, const void *buf, size_t count)
 	{
 		return -EINVAL;
 	}
-	if (evdev_poll(f) & POLLHUP)
+	if (evdev_poll(f, NULL) & POLLHUP)
 	{
 		return -ENODEV;
 	}
@@ -1107,7 +1108,7 @@ static int64_t evdev_ioctl(struct file *f, uint32_t request, void *arg)
 	int value;
 	int64_t ret;
 
-	if (evdev_poll(f) & POLLHUP)
+	if (evdev_poll(f, NULL) & POLLHUP)
 	{
 		return -ENODEV;
 	}

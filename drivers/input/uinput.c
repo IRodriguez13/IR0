@@ -123,8 +123,9 @@ static int64_t uinput_read(struct file *f, void *buf, size_t count)
 	}
 }
 
-static unsigned int uinput_poll(struct file *f)
+static unsigned int uinput_poll(struct file *f, poll_table *pt)
 {
+	(void)pt;
 	(void)f;
 	return POLL_WRITABLE;
 }

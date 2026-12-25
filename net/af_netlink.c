@@ -454,9 +454,7 @@ static int netlink_create(int type, int protocol, struct socket **res)
 	memset(nl, 0, sizeof(*nl));
 	nl->kernel = kernel;
 	nl->tail = &nl->head;
-	nl->sock.ops = &netlink_ops;
-	nl->sock.type = type;
-	nl->sock.protocol = protocol;
+	sock_init(&nl->sock, &netlink_ops, type, protocol);
 	*res = &nl->sock;
 	return 0;
 }

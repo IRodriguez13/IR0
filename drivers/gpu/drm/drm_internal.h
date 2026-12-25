@@ -11,6 +11,7 @@
 
 #include <ir0/drm/drm_drv.h>
 #include <ir0/drm/drm_gem.h>
+#include <ir0/poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -94,7 +95,7 @@ void drm_event_queue(struct drm_crtc *crtc, struct drm_pending_event *e, uint64_
 int drm_wait_vblank_ioctl(struct drm_file *file, void *data);
 int drm_mode_page_flip_ioctl(struct drm_file *file, void *data);
 int64_t drm_read(struct file *f, void *buf, size_t count);
-unsigned int drm_poll(struct file *f);
+unsigned int drm_poll(struct file *f, poll_table *pt);
 void drm_file_events_init(struct drm_file *file);
 void drm_events_release(struct drm_file *file);
 struct drm_property_blob *drm_property_blob_create(struct drm_device *dev, struct drm_file *owner,

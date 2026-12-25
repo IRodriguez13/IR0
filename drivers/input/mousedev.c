@@ -288,12 +288,13 @@ static int64_t mousedev_write(struct file *f, const void *buf, size_t count)
 	return (int64_t)count;
 }
 
-static unsigned int mousedev_poll(struct file *f)
+static unsigned int mousedev_poll(struct file *f, poll_table *pt)
 {
 	struct mousedev_client *c = f->private_data;
 	unsigned long flags;
 	int ready;
 
+	(void)pt;
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
 	ready = c->pos < c->bufsiz || c->head != c->tail;
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);

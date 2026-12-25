@@ -108,6 +108,7 @@ void __wake_up(wait_queue_head_t *wq, unsigned int key)
 	if (!wq)
 		return;
 	flags = ir0_spin_lock_irqsave(&wq->lock);
+	wq->seq++;
 	for (entry = wq->head; entry; entry = next)
 	{
 		next = entry->next;

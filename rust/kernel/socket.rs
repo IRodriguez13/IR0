@@ -255,14 +255,17 @@ pub fn capable_net_bind_service() -> bool {
 /// protocol's blocking call (connect) waits here; `ready` takes no lock it
 /// holds. ready sets its argument when the event needs device polling.
 pub fn wait<F: FnMut(&mut bool) -> bool>(deadline: u64, mut ready: F) -> Result {
-    extern "C" fn trampoline<F: FnMut(&mut bool) -> bool>(arg: *mut c_void, busy: *mut c_int) -> c_int {
+    extern "C" fn trampoline<F: FnMut(&mut bool) -> bool>(
+        arg: *mut c_void,
+        pt: *mut bindings::poll_table,
+    ) -> c_int {
         // SAFETY: arg is the &mut F below, alive for sock_wait().
         let f = unsafe { &mut *arg.cast::<F>() };
         let mut b = false;
         let done = f(&mut b);
         if b {
-            // SAFETY: busy is poll_wait_until()'s out flag.
-            unsafe { *busy = 1 };
+            // SAFETY: pt is poll_wait_until()'s table, never NULL.
+            unsafe { (*pt).busy = 1 };
         }
         c_int::from(done)
     }
@@ -360,9 +363,9 @@ fn sockbox_new<P: Proto>(ops: &'static bindings::proto_ops, kind: i32, protocol:
     // SAFETY: an all-zero socket is what the C families start from
     // (memset); the block is written once, whole.
     let mut sock: bindings::socket = unsafe { core::mem::zeroed() };
-    sock.ops = ops;
-    sock.type_ = kind;
-    sock.protocol = protocol;
+    // SAFETY: sock is a valid, exclusively borrowed socket; an empty queue
+    // has no pointer into itself, so it may move into the box below.
+    unsafe { bindings::sock_init(&mut sock, ops, kind, protocol) };
     // SAFETY: the block is large and aligned enough (checked above).
     unsafe { ptr.as_ptr().write(SockBox { sock, proto }) };
     Ok(ptr.as_ptr().cast())

@@ -86,7 +86,6 @@ void pipe_wake_all(pipe_t *pipe)
 {
 	wake_up(&pipe->rd_wait);
 	wake_up(&pipe->wr_wait);
-	poll_wake_check();
 }
 
 /*
@@ -211,11 +210,14 @@ static int64_t pipe_file_write(struct file *f, struct iov_iter *from)
  * the write side is writable with room, and an error once no reader is
  * left. An O_RDWR FIFO end is both sides.
  */
-static unsigned int pipe_file_poll(struct file *f)
+static unsigned int pipe_file_poll(struct file *f, poll_table *pt)
 {
-	const pipe_t *pipe = f->private_data;
+	pipe_t *pipe = f->private_data;
 	unsigned int mask = 0;
 
+	/* Linux pipe_poll(): both queues, whichever end this is. */
+	poll_wait(f, &pipe->rd_wait, pt);
+	poll_wait(f, &pipe->wr_wait, pt);
 	if (file_readable(f))
 	{
 		if (pipe->count > 0)

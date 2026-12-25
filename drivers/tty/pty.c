@@ -313,12 +313,13 @@ static int64_t ptmx_write(struct file *f, const void *buf, size_t count)
 	return (int64_t)done;
 }
 
-static unsigned int ptmx_poll(struct file *f)
+static unsigned int ptmx_poll(struct file *f, poll_table *pt)
 {
 	struct pty_pair *p = f->private_data;
 	unsigned long flags = ir0_spin_lock_irqsave(&p->tty.lock);
 	unsigned int mask = 0;
 
+	(void)pt;
 	if (p->out_head != p->out_tail || (p->packet && p->pkt_status))
 		mask |= POLL_READABLE;
 	if (n_tty_has_room(&p->tty))

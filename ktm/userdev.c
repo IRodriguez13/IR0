@@ -53,8 +53,9 @@ static int64_t ktm_dev_read(struct file *f, void *buf, size_t count)
 }
 
 /* An event is emitted from any context and wakes nobody: look each tick. */
-static unsigned int ktm_dev_poll(struct file *f)
+static unsigned int ktm_dev_poll(struct file *f, poll_table *pt)
 {
+	(void)pt;
 	(void)f;
 	return POLL_BUSY_LOOP | (ktm_event_pending() ? POLL_READABLE : 0);
 }

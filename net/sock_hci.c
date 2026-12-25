@@ -101,9 +101,7 @@ static int hci_sock_create(int type, int protocol, struct socket **res)
 	if (!h)
 		return -ENOMEM;
 	memset(h, 0, sizeof(*h));
-	h->sock.ops = &hci_ops;
-	h->sock.type = type;
-	h->sock.protocol = protocol;
+	sock_init(&h->sock, &hci_ops, type, protocol);
 	*res = &h->sock;
 	return 0;
 }

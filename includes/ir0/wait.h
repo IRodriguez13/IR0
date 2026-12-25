@@ -49,10 +49,11 @@ typedef struct wait_queue_head
 {
 	ir0_spinlock_t lock;
 	struct wait_queue_entry *head;
+	unsigned int seq;	/* wakes so far: edge-triggered epoll's edges */
 } wait_queue_head_t;
 
 #define WAIT_QUEUE_HEAD_INIT \
-	{ .lock = IR0_SPINLOCK_INIT(IR0_LOCK_WAITQUEUE), .head = 0 }
+	{ .lock = IR0_SPINLOCK_INIT(IR0_LOCK_WAITQUEUE), .head = 0, .seq = 0 }
 
 void init_waitqueue_head(wait_queue_head_t *wq);
 

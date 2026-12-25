@@ -17,6 +17,7 @@
 #include <ir0/socket.h>
 #include <ir0/types.h>
 #include <ir0/uio.h>
+#include <ir0/wait.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -123,6 +124,8 @@ struct socket
 	/* Its file, without a reference (it holds the socket); none yet for a
 	 * connection its listener did not accept. */
 	struct file *file;
+	/* Who polls or blocks on it (Linux socket_wq); its family wakes it. */
+	wait_queue_head_t wq;
 };
 
 /* The families socket(2) knows; a new family is a new entry in socket_sys.c. */
@@ -137,6 +140,9 @@ extern const struct net_proto_family packet_family_ops;
  * or -EINTR, or -ERESTARTSYS when the wait had no limit.
  */
 int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline);
+
+/* A family's new socket (Linux sock_init_data()): its ops, type and queue. */
+void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol);
 /* Uptime in ms @timeo_ms from now; 0, for 0, is never. */
 uint64_t sock_deadline(uint64_t timeo_ms);
 

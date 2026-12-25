@@ -14,6 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <poll.h>
 #include <sys/mman.h>
 #include "conf.h"
 
@@ -35,6 +36,8 @@
 #define USER_HZ 100L
 /* Mappings that make /proc/self/maps much longer than a page. */
 #define MANY_MAPS 400
+/* Writes to an unwatched eventfd while a task polls something else. */
+#define POLL_OTHER_EVENTS	1000
 
 static char g_buf[8192];
 
@@ -255,6 +258,55 @@ static void spin_ms(long ms)
 
 	while (rt_now_ms() - start < ms)
 		;
+}
+
+/*
+ * A task asleep in poll(2) on one file is not woken by events of files it
+ * does not watch (Linux: each file wakes only its own queue): its
+ * voluntary context switches do not grow with someone else's eventfd.
+ */
+int poll_sleeps_through_other_files(void)
+{
+	struct
+	{
+		int fd;
+		short events;
+		short revents;
+	} pfd;
+	char path[64];
+	uint64_t one = 1;
+	int p[2];
+	long efd, pid, before, after;
+	int i, status;
+
+	ensure_proc();
+	OK(efd, S2(SYS_eventfd2, 0, 0));
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		pfd.fd = p[0];
+		pfd.events = POLLIN;
+		rt_exit(S5(SYS_ppoll, &pfd, 1, 0, 0, 8) == 1 ? 0 : 1);
+	}
+	rt_sleep_ms(100);
+	pid_path(path, sizeof(path), pid, "/status");
+	OK(before, slurp(path));
+	before = key_num(g_buf, "voluntary_ctxt_switches:");
+	for (i = 0; i < POLL_OTHER_EVENTS; i++)
+		EXPECT(S3(SYS_write, efd, &one, sizeof(one)), (long)sizeof(one));
+	rt_sleep_ms(50);
+	OK(after, slurp(path));
+	after = key_num(g_buf, "voluntary_ctxt_switches:");
+	rt_diag("poll_other_wakeups=", after - before);
+	CHECK(after - before < POLL_OTHER_EVENTS / 10);
+	EXPECT(S3(SYS_write, p[1], "x", 1), 1);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	S1(SYS_close, p[0]);
+	S1(SYS_close, p[1]);
+	S1(SYS_close, efd);
+	return CONF_PASS;
 }
 
 /* The cpu jiffies of /proc/stat add up to uptime * USER_HZ per CPU. */

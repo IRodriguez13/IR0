@@ -168,13 +168,13 @@ struct tty_wait
 	size_t min;
 };
 
-static int tty_input_ready(void *arg, int *busy)
+static int tty_input_ready(void *arg, poll_table *pt)
 {
 	struct tty_wait *w = arg;
 	unsigned long flags;
 	int ready;
 
-	(void)busy;
+	(void)pt;
 	flags = ir0_spin_lock_irqsave(&w->tty->lock);
 	ready = w->tty->hung_up || n_tty_input_available(w->tty, w->min);
 	ir0_spin_unlock_irqrestore(&w->tty->lock, flags);
@@ -318,7 +318,7 @@ static int64_t tty_write(struct file *f, const void *buf, size_t count)
 	return done ? (int64_t)done : ret;
 }
 
-static unsigned int tty_poll(struct file *f)
+static unsigned int tty_poll(struct file *f, poll_table *pt)
 {
 	struct tty_struct *tty = f->private_data;
 	const struct ir0_termios *t = &tty->termios;
@@ -326,6 +326,7 @@ static unsigned int tty_poll(struct file *f)
 	unsigned long flags;
 	size_t min = 1;
 
+	(void)pt;
 	flags = ir0_spin_lock_irqsave(&tty->lock);
 	if (!t->c_cc[IR0_CC_VTIME] && t->c_cc[IR0_CC_VMIN])
 		min = t->c_cc[IR0_CC_VMIN];

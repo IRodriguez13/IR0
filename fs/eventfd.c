@@ -106,7 +106,6 @@ static int64_t eventfd_read(struct file *f, void *buf, size_t count)
 	if (ret != 0)
 		return ret;
 	wake_up(&e->wait);
-	poll_wake_check();
 	if (copy_to_user(buf, &v, sizeof(v)) != 0)
 		return -EFAULT;
 	return (int64_t)sizeof(v);
@@ -129,7 +128,6 @@ static int64_t eventfd_write(struct file *f, const void *buf, size_t count)
 	if (ret != 0)
 		return ret;
 	wake_up(&e->wait);
-	poll_wake_check();
 	return (int64_t)sizeof(v);
 }
 
@@ -137,12 +135,15 @@ static int64_t eventfd_write(struct file *f, const void *buf, size_t count)
  * Linux eventfd_poll(): the counter peaks at 0xfffffffffffffffe, so it is
  * writable while a write of 1 would not block.
  */
-static unsigned int eventfd_poll(struct file *f)
+static unsigned int eventfd_poll(struct file *f, poll_table *pt)
 {
 	struct ir0_eventfd *e = f->private_data;
-	unsigned long flags = ir0_spin_lock_irqsave(&e->lock);
-	uint64_t count = e->count;
+	unsigned long flags;
+	uint64_t count;
 
+	poll_wait(f, &e->wait, pt);
+	flags = ir0_spin_lock_irqsave(&e->lock);
+	count = e->count;
 	ir0_spin_unlock_irqrestore(&e->lock, flags);
 	return (count > 0 ? POLL_READABLE : 0) |
 	       (count < UINT64_MAX - 1 ? POLL_WRITABLE : 0);

@@ -177,12 +177,13 @@ static int64_t kmsg_llseek(struct file *f, off_t offset, int whence)
 	return 0;
 }
 
-static unsigned int kmsg_poll(struct file *f)
+static unsigned int kmsg_poll(struct file *f, poll_table *pt)
 {
 	struct kmsg_reader *reader = f->private_data;
 	unsigned int mask = POLL_WRITABLE;
 	uint64_t seq;
 
+	(void)pt;
 	mutex_lock(&reader->lock);
 	seq = reader->seq;
 	mutex_unlock(&reader->lock);

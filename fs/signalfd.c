@@ -140,10 +140,11 @@ static int64_t signalfd_read(struct file *f, void *buf, size_t count)
 }
 
 /* Readable while the reader has a signal of the mask pending. */
-static unsigned int signalfd_poll(struct file *f)
+static unsigned int signalfd_poll(struct file *f, poll_table *pt)
 {
 	struct signalfd_ctx *ctx = f->private_data;
 
+	(void)pt;
 	return signal_pending_set(process_get_current()) & signalfd_mask(ctx) ?
 		       POLL_READABLE :
 		       0;

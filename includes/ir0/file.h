@@ -17,6 +17,7 @@
 #include <ir0/cleanup.h>
 #include <ir0/fcntl.h>
 #include <ir0/mutex.h>
+#include <ir0/poll.h>
 #include <ir0/refcount.h>
 #include <ir0/types.h>
 #include <stdbool.h>
@@ -84,7 +85,8 @@ struct file_operations
 	 * alone maps private anonymous memory. Missing, mmap(2) is ENODEV.
 	 */
 	int (*mmap)(struct file *f, struct mmap_region *vma);
-	unsigned int (*poll)(struct file *f);
+	/* Its events now; poll_wait() the queues that announce a change. */
+	unsigned int (*poll)(struct file *f, poll_table *pt);
 	int64_t (*ioctl)(struct file *f, uint32_t request, void *arg);
 	int64_t (*llseek)(struct file *f, off_t offset, int whence);
 	int (*fsync)(struct file *f); /* missing: EINVAL */
@@ -201,8 +203,8 @@ int64_t noop_llseek(struct file *f, off_t offset, int whence);
 int64_t file_pos_read(struct file *f, void *buf, size_t count);
 int64_t file_pos_write(struct file *f, const void *buf, size_t count);
 
-/* The poll(2) events @f has now (Linux vfs_poll()). */
-unsigned int file_poll(struct file *f);
+/* The poll(2) events @f has now (Linux vfs_poll()); @pt may be NULL. */
+unsigned int file_poll(struct file *f, poll_table *pt);
 /*
  * Sleep until @f has one of @events, POLLERR or POLLHUP, or until @expire
  * (monotonic ns, 0 for none). Returns 0 (the caller retries its operation) or

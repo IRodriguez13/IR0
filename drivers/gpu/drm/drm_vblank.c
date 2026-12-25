@@ -276,14 +276,14 @@ struct drm_vblank_wait
 	uint64_t target;
 };
 
-static int drm_vblank_ready(void *arg, int *busy)
+static int drm_vblank_ready(void *arg, poll_table *pt)
 {
 	struct drm_vblank_wait *w = arg;
 	unsigned long flags = ir0_spin_lock_irqsave(&drm_event_lock);
 	bool done = !w->crtc->state.active ||
 		    drm_vblank_count_locked(w->crtc, NULL) >= w->target;
 
-	(void)busy;
+	(void)pt;
 	ir0_spin_unlock_irqrestore(&drm_event_lock, flags);
 	return done;
 }
@@ -487,12 +487,13 @@ int64_t drm_read(struct file *f, void *buf, size_t count)
 	}
 }
 
-unsigned int drm_poll(struct file *f)
+unsigned int drm_poll(struct file *f, poll_table *pt)
 {
 	struct drm_file *file = f->private_data;
 	unsigned long flags = ir0_spin_lock_irqsave(&drm_event_lock);
 	unsigned int mask = file->event_head ? POLLIN | POLLRDNORM : 0;
 
+	(void)pt;
 	ir0_spin_unlock_irqrestore(&drm_event_lock, flags);
 	return mask;
 }

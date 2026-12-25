@@ -36,10 +36,9 @@ static pipe_t *file_pipe(struct file *f)
 	return f && file_is(f, FILE_PIPE) ? f->private_data : NULL;
 }
 
-static int pipe_has_data(void *arg, int *busy)
+static int pipe_has_data(void *arg, poll_table *pt)
 {
-	(void)busy;
-	return (file_poll(arg) & (POLLIN | POLLHUP)) != 0;
+	return (file_poll(arg, pt) & (POLLIN | POLLHUP)) != 0;
 }
 
 /*

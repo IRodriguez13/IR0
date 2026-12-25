@@ -244,7 +244,7 @@ static bool fd_wakes(int fd)
  * its last report: Linux tells each wake-up of that file, IR0 knows only
  * that some file had one, so an edge may be told twice but never lost.
  */
-static int epoll_ready(void *arg, int *busy)
+static int epoll_ready(void *arg, poll_table *pt)
 {
 	struct epoll_wait_set *set = arg;
 	unsigned int seq = poll_wake_seq();
@@ -258,9 +258,9 @@ static int epoll_ready(void *arg, int *busy)
 		unsigned int mask = 0;
 
 		if (it->events & ~EP_PRIVATE_BITS)
-			mask = fd_poll_mask(it->fd);
-		if ((mask & POLL_BUSY_LOOP) && busy)
-			*busy = 1;
+			mask = fd_poll_mask(it->fd, pt);
+		if (mask & POLL_BUSY_LOOP)
+			pt->busy = 1;
 		mask &= ~POLL_BUSY_LOOP;
 		if (mask & POLLNVAL)
 			mask = 0;
@@ -319,7 +319,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	struct epoll_wait_set set;
 	unsigned int nfds = 0;
 	unsigned int last = 0;
-	int busy = 0;
+	poll_table probe = { 0 };
 	int ready;
 	int out = 0;
 	int rc;
@@ -347,7 +347,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	expire = (timeout < 0) ? (uint64_t)-1
 			       : ktime_get_ns() + (uint64_t)timeout * NSEC_PER_MSEC;
 
-	ready = epoll_ready(&set, &busy);
+	ready = epoll_ready(&set, &probe);
 	if (ready == 0 && timeout != 0)
 	{
 		/* Linux ep_poll(): a signal ends the wait with EINTR, never a restart. */

@@ -40,11 +40,11 @@ int64_t syscall_sleep_ms_locked(uint64_t ms);
  * Linux do_pollfd(): the poll(2) events @fd of the caller has now, or
  * POLLNVAL when it is closed.
  */
-unsigned int fd_poll_mask(int fd);
+unsigned int fd_poll_mask(int fd, poll_table *pt);
 
 /*
  * poll_wake_seq - How many times poll_wake_check() has run: a change means
- * some descriptor may have had an event since (edge-triggered epoll).
+ * a descriptor without a queue of its own may have had an event since.
  */
 unsigned int poll_wake_seq(void);
 

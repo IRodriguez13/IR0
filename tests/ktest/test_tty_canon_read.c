@@ -57,7 +57,7 @@ static unsigned int tty_ktest_poll(void)
 
 	if (!f)
 		return 0;
-	mask = f->op->poll(f);
+	mask = f->op->poll(f, NULL);
 	fput(f);
 	return mask;
 }

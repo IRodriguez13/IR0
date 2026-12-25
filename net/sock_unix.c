@@ -189,8 +189,7 @@ static struct unix_sock *unix_alloc(int type)
 	if (!u)
 		return NULL;
 	memset(u, 0, sizeof(*u));
-	u->sock.ops = unix_type_ops(type);
-	u->sock.type = type;
+	sock_init(&u->sock, unix_type_ops(type), type, 0);
 	return u;
 }
 
@@ -721,13 +720,13 @@ static int unix_backlog_full(const struct unix_sock *lst)
 }
 
 /* The listener of @arg has room, or is none any more. */
-static int unix_connect_ready(void *arg, int *busy)
+static int unix_connect_ready(void *arg, poll_table *pt)
 {
 	const struct unix_wait *w = arg;
 	struct unix_sock *lst;
 	int ready;
 
-	(void)busy;
+	(void)pt;
 	mutex_lock(&unix_lock);
 	lst = unix_find(w->name);
 	ready = !lst || lst->state != UNIX_LISTEN || !unix_backlog_full(lst);
@@ -987,14 +986,13 @@ static ssize_t unix_stream_sendmsg(struct socket *sock, struct sock_msg *msg)
 			unix_rights_count(rights, 1);
 		if (n == 0)
 			n = -EAGAIN;
+		else
+			wake_up(&u->peer->sock.wq);	/* the reader; locked, it stays */
 	}
 	mutex_unlock(&unix_lock);
 	kfree(kbuf);
 	if (n > 0)
-	{
 		iov_iter_advance(&msg->iter, (size_t)n);
-		poll_wake_check();
-	}
 	return n;
 }
 
@@ -1028,9 +1026,10 @@ static ssize_t unix_stream_recvmsg(struct socket *sock, struct sock_msg *msg)
 	if (n > 0 && u->peer && u->peer->name.path_len)
 		msg->namelen = (socklen_t)unix_name_fill(&u->peer->name,
 							 &msg->name);
+	/* Room for the writer, whose socket stays while the lock is held. */
+	if (n > 0 && !(msg->flags & MSG_PEEK) && u->peer)
+		wake_up(&u->peer->sock.wq);
 	mutex_unlock(&unix_lock);
-	if (n > 0 && !(msg->flags & MSG_PEEK))
-		poll_wake_check();
 	return n;
 }
 
@@ -1039,13 +1038,13 @@ static int unix_dgram_full(const struct unix_sock *u)
 	return u->dg_count >= UNIX_DGRAM_QLEN || u->dg_bytes >= UNIX_DGRAM_BYTES;
 }
 
-static int unix_dgram_ready(void *arg, int *busy)
+static int unix_dgram_ready(void *arg, poll_table *pt)
 {
 	const struct unix_wait *w = arg;
 	struct unix_sock *other;
 	int ready;
 
-	(void)busy;
+	(void)pt;
 	mutex_lock(&unix_lock);
 	other = w->name ? unix_find(w->name) : w->u->peer;
 	ready = !other || !unix_dgram_full(other);

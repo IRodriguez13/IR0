@@ -69,12 +69,20 @@ uint64_t sock_deadline(uint64_t timeo_ms)
 	return 0;
 }
 
+void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol)
+{
+	sock->ops = ops;
+	sock->type = type;
+	sock->protocol = protocol;
+	sock->wq.head = 0;
+}
+
 int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline)
 {
-	int busy = 0;
+	poll_table pt = { 0 };
 
 	(void)deadline;
-	return ready(arg, &busy) ? 0 : -11;	/* EAGAIN */
+	return ready(arg, &pt) ? 0 : -11;	/* EAGAIN */
 }
 
 size_t copy_from_iter(void *to, size_t len, struct iov_iter *i)

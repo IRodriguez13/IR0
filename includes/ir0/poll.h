@@ -60,15 +60,43 @@ struct pollfd {
  */
 void poll_wake_check(void);
 
+struct file;
+struct wait_queue_head;
+struct poll_table_struct;
+
+typedef void (*poll_queue_proc)(struct file *f, struct wait_queue_head *wq,
+				struct poll_table_struct *pt);
+
 /*
- * What a task waits for. Returns how many of @arg are ready, and sets
- * *@busy when one changes without a wake (POLL_BUSY_LOOP: its producer is
- * polled, not interrupt driven), to look again on the next tick.
+ * Linux poll_table: handed to a file's ->poll() while a task gets ready
+ * to sleep. busy: a source changes without a wake (POLL_BUSY_LOOP: its
+ * producer is polled, not interrupt driven); look again on the next tick.
  */
-typedef int (*poll_ready_t)(void *arg, int *busy);
+typedef struct poll_table_struct
+{
+	poll_queue_proc _qproc;	/* NULL: do not queue (not the first pass) */
+	int busy;
+} poll_table;
+
+/*
+ * Linux poll_wait(): ->poll() names a queue its file's changes wake, so
+ * the waiter sleeps on it; the queue lives as long as @f.
+ */
+static inline void poll_wait(struct file *f, struct wait_queue_head *wq, poll_table *pt)
+{
+	if (pt && pt->_qproc && wq)
+		pt->_qproc(f, wq, pt);
+}
+
+/*
+ * What a task waits for: how many of @arg are ready. Sources it looks at
+ * go through poll_wait() with @pt (never NULL) to wake it later.
+ */
+typedef int (*poll_ready_t)(void *arg, poll_table *pt);
 /*
  * Sleep until @ready, the monotonic @expire in ns (-1: never) or a
- * signal: the ready count, 0, or -EINTR. poll_wake_check() makes it look.
+ * signal: the ready count, 0, or -EINTR. A wake of a queue @ready named
+ * through poll_wait(), or poll_wake_check(), makes it look.
  */
 int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire);
 

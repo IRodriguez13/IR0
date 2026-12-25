@@ -36,21 +36,110 @@
 
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
 #define LSEEK_WHENCE_MAX 4
+/* Queues a poller sleeps on without allocating, then a page at a time. */
+#define POLL_INLINE_ENTRIES	8
+#define POLL_PAGE_ENTRIES	48
 
 
 /* poll(2): wait for events on fds; blocks until one is ready or the timeout. */
 
 /*
- * Every task blocked in poll, select, epoll_wait or a blocking fd operation
- * sleeps on this queue (Linux poll_wqueues). Linux keeps one queue per
- * object; one shared queue keeps the same no-lost-wakeup contract (queue,
- * BLOCKED, test, sleep) at the price of waking every poller on each event.
- * Producers call poll_wake_check() after changing an object; a timed wait
- * arms its deadline on the task's timer.
+ * A task blocked in poll, select, epoll_wait or a blocking fd operation
+ * sleeps on the queue of each file it looks at, the ones their ->poll()
+ * names through poll_wait() (Linux poll_wqueues), and on this queue for
+ * the producers that still call poll_wake_check(). The no-lost-wakeup
+ * contract is Linux's: queue, BLOCKED, test, sleep. A timed wait arms its
+ * deadline on the task's timer.
  */
 static wait_queue_head_t poll_wq = WAIT_QUEUE_HEAD_INIT;
 /* poll_wake_check() calls, for edge-triggered epoll. */
 static atomic_t poll_wake_count;
+
+/* One queue a poller sleeps on (Linux struct poll_table_entry). */
+struct poll_table_entry
+{
+  struct file *f;		/* held while queued; NULL for a non-file source */
+  wait_queue_head_t *wq;
+  struct wait_queue_entry we;
+};
+
+struct poll_table_page
+{
+  struct poll_table_page *next;
+  unsigned int n;
+  struct poll_table_entry entries[POLL_PAGE_ENTRIES];
+};
+
+/* The queues of one wait (Linux struct poll_wqueues); pt comes first. */
+struct poll_wqueues
+{
+  poll_table pt;
+  struct process *task;
+  int error;			/* a queue was missed: look every tick */
+  unsigned int n;
+  struct poll_table_entry inline_entries[POLL_INLINE_ENTRIES];
+  struct poll_table_page *pages;
+};
+
+static struct poll_table_entry *poll_get_entry(struct poll_wqueues *p)
+{
+  struct poll_table_page *page = p->pages;
+
+  if (p->n < POLL_INLINE_ENTRIES)
+    return &p->inline_entries[p->n++];
+  if (!page || page->n == POLL_PAGE_ENTRIES)
+  {
+    page = kmalloc(sizeof(*page));
+    if (!page)
+      return NULL;
+    page->n = 0;
+    page->next = p->pages;
+    p->pages = page;
+  }
+  return &page->entries[page->n++];
+}
+
+/* Linux __pollwait(): sleep on @wq too. */
+static void poll_queue_add(struct file *f, wait_queue_head_t *wq, poll_table *pt)
+{
+  struct poll_wqueues *p = (struct poll_wqueues *)pt;
+  struct poll_table_entry *e = poll_get_entry(p);
+
+  if (!e)
+  {
+    p->error = 1;
+    return;
+  }
+  e->f = f ? get_file(f) : NULL;
+  e->wq = wq;
+  init_waitqueue_entry(&e->we, p->task);
+  add_wait_queue(wq, &e->we);
+}
+
+static void poll_remove_entry(struct poll_table_entry *e)
+{
+  remove_wait_queue(e->wq, &e->we);
+  if (e->f)
+    fput(e->f);
+}
+
+/* Linux poll_freewait(). */
+static void poll_freewait(struct poll_wqueues *p)
+{
+  unsigned int i;
+
+  for (i = 0; i < p->n; i++)
+    poll_remove_entry(&p->inline_entries[i]);
+  while (p->pages)
+  {
+    struct poll_table_page *page = p->pages;
+
+    for (i = 0; i < page->n; i++)
+      poll_remove_entry(&page->entries[i]);
+    p->pages = page->next;
+    kfree(page);
+  }
+}
 
 /*
  * syscall_sleep_ms_locked - Block the current task for @ms between polls of
@@ -78,11 +167,11 @@ int64_t syscall_sleep_ms_locked(uint64_t ms)
 	return 0;
 }
 
-unsigned int fd_poll_mask(int fd)
+unsigned int fd_poll_mask(int fd, poll_table *pt)
 {
   struct file *f __free(fput) = fget(fd);
 
-  return f ? file_poll(f) : POLLNVAL;
+  return f ? file_poll(f, pt) : POLLNVAL;
 }
 
 /*
@@ -93,7 +182,7 @@ unsigned int fd_poll_mask(int fd)
  * (POLL_BUSY_LOOP). Returns how many entries have revents.
  */
 static int poll_check_ready(struct pollfd *fds, unsigned int nfds, int epoll,
-                            int *busy)
+                            poll_table *pt)
 {
   int count = 0;
   unsigned int i;
@@ -105,11 +194,11 @@ static int poll_check_ready(struct pollfd *fds, unsigned int nfds, int epoll,
     fds[i].revents = 0;
     if (fds[i].fd < 0)
       continue;
-    mask = fd_poll_mask(fds[i].fd);
+    mask = fd_poll_mask(fds[i].fd, pt);
     if (mask & POLL_BUSY_LOOP)
     {
-      if (busy)
-        *busy = 1;
+      if (pt)
+        pt->busy = 1;
       mask &= ~POLL_BUSY_LOOP;
     }
     if (mask & POLLNVAL)
@@ -127,6 +216,7 @@ static int poll_check_ready(struct pollfd *fds, unsigned int nfds, int epoll,
 int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire)
 {
   process_t *self = process_get_current();
+  struct poll_wqueues pw = { .pt = { ._qproc = poll_queue_add }, .task = self };
   struct wait_queue_entry we;
   int count;
 
@@ -135,17 +225,19 @@ int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire)
   for (;;)
   {
     uint64_t now;
-    int busy = 0;
 
     set_current_state(PROCESS_BLOCKED);
-    count = ready(arg, &busy);
+    pw.pt.busy = 0;
+    count = ready(arg, &pw.pt);
+    /* Queued on every source by the first pass (Linux do_poll()). */
+    pw.pt._qproc = NULL;
     if (count > 0 || signal_pending(self))
       break;
     now = ktime_get_ns();
     if (expire != (uint64_t)-1 && now >= expire)
       break;
-    /* A busy source is looked at again a tick later. */
-    if (busy)
+    /* A busy source, or one not queued on, is looked at again a tick later. */
+    if (pw.pt.busy || pw.error)
       ir0_clock_wait_arm(self, expire - now < NSEC_PER_MSEC ? expire
                                                              : now + NSEC_PER_MSEC);
     else if (expire != (uint64_t)-1)
@@ -155,6 +247,7 @@ int poll_wait_until(poll_ready_t ready, void *arg, uint64_t expire)
   }
   __set_current_state(PROCESS_RUNNING);
   remove_wait_queue(&poll_wq, &we);
+  poll_freewait(&pw);
   process_restore_user_task_segments(self);
   if (count == 0 && signal_pending(self))
     return -EINTR;
@@ -168,11 +261,11 @@ struct poll_fds
   int epoll;
 };
 
-static int poll_fds_ready(void *arg, int *busy)
+static int poll_fds_ready(void *arg, poll_table *pt)
 {
   struct poll_fds *p = arg;
 
-  return poll_check_ready(p->fds, p->nfds, p->epoll, busy);
+  return poll_check_ready(p->fds, p->nfds, p->epoll, pt);
 }
 
 int poll_wait_fds(struct pollfd *fds, unsigned int nfds, uint64_t expire,
@@ -189,12 +282,11 @@ struct poll_file
   unsigned int events;
 };
 
-static int poll_file_ready(void *arg, int *busy)
+static int poll_file_ready(void *arg, poll_table *pt)
 {
   struct poll_file *p = arg;
 
-  (void)busy;
-  return (file_poll(p->f) & (p->events | POLLERR | POLLHUP)) != 0;
+  return (file_poll(p->f, pt) & (p->events | POLLERR | POLLHUP)) != 0;
 }
 
 int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire)
@@ -207,7 +299,7 @@ int64_t file_wait_event(struct file *f, unsigned int events, uint64_t expire)
    * A busy-polled file only changes when its operation polls the producer
    * (the NIC): give the caller one tick, then let it retry.
    */
-  if (file_poll(f) & POLL_BUSY_LOOP)
+  if (file_poll(f, NULL) & POLL_BUSY_LOOP)
   {
     uint64_t tick = ktime_get_ns() + NSEC_PER_MSEC;
 
@@ -472,7 +564,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
     if (!ev)
       continue;
     /* Linux max_select_fd(): a closed descriptor in any set is EBADF. */
-    if (fd_poll_mask(fd) == POLLNVAL)
+    if (fd_poll_mask(fd, NULL) == POLLNVAL)
       return -EBADF;
     if (!pfds)
     {

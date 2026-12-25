@@ -157,6 +157,14 @@ static int sock_create(int family, int type, int protocol, struct socket **res)
 	return pf->create(base, protocol, res);
 }
 
+void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol)
+{
+	sock->ops = ops;
+	sock->type = type;
+	sock->protocol = protocol;
+	init_waitqueue_head(&sock->wq);
+}
+
 /* A file for @sock, which is released when there is none. */
 static struct file *sock_alloc_file(struct socket *sock, int type_flags)
 {
@@ -843,10 +851,11 @@ static int64_t sock_file_write(struct file *f, struct iov_iter *from)
 	return sock_sendmsg(f, &msg);
 }
 
-static unsigned int sock_file_poll(struct file *f)
+static unsigned int sock_file_poll(struct file *f, poll_table *pt)
 {
 	struct socket *sock = sock_of(f);
 
+	poll_wait(f, &sock->wq, pt);
 	return sock->ops->poll(sock);
 }
 

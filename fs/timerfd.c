@@ -105,12 +105,13 @@ static int64_t timerfd_read(struct file *f, void *buf, size_t count)
 	return -EFAULT;
 }
 
-static unsigned int timerfd_poll(struct file *f)
+static unsigned int timerfd_poll(struct file *f, poll_table *pt)
 {
 	struct ir0_timerfd *t = f->private_data;
 	unsigned long flags = ir0_spin_lock_irqsave(&t->lock);
 	uint64_t ticks = t->ticks;
 
+	(void)pt;
 	ir0_spin_unlock_irqrestore(&t->lock, flags);
 	return ticks > 0 ? POLL_READABLE : 0;
 }

@@ -67,9 +67,9 @@ const char *file_path(const struct file *f)
 	return vf ? vf->path : f->path;
 }
 
-unsigned int file_poll(struct file *f)
+unsigned int file_poll(struct file *f, poll_table *pt)
 {
 	if (!f->op->poll)
 		return POLL_READABLE | POLL_WRITABLE;
-	return f->op->poll(f);
+	return f->op->poll(f, pt);
 }
