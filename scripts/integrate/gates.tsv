@@ -11,13 +11,15 @@
 # its own gate only when it cannot share that boot (an expected panic, its own
 # RAM or disk files, a check of the kernel log).
 # flags: qemu (QEMU guest), link (kernel link), bigmem (needs free RAM),
-#        clean (make clean first), disk (delete stale disk.img first)
+#        clean (make clean first), disk (delete stale disk.img first),
+#        bg (lower CPU priority: a build that must not slow the guests
+#        whose cases time themselves)
 # Registry: one line per gate; add a gate by adding a line. Order is run order.
-test-fast	host	docs,quick,full	link	test-fast
+test-fast	host	docs,quick,full	link,bg	test-fast
 build-x86	x86	full	link	-j{J} kernel-x64-userspace.iso
 kernel-tests	x86	quick,full	qemu,link,disk	kernel-tests IR0_INCLUDE_QA=1
 conformance-x86	x86	quick,full	qemu	ir0-conformance-x86
-build-matrix	host	quick,full	link	make-interface-check build-matrix-min
+build-matrix	host	quick,full	link,bg	make-interface-check build-matrix-min
 conformance-x86-minix-root	x86	full	qemu	ir0-conformance-x86-minix-root
 smoke-x86-ata-slow-device	x86	full	qemu	smoke-x86-ata-slow-device
 smoke-x86-nvme-root	x86	full	qemu	smoke-x86-nvme-root
@@ -31,7 +33,7 @@ ir0-selftest-panic-nested-x86	x86	full	qemu	ir0-selftest-panic-nested-x86
 ir0-selftest-dyn-hello-x86	x86	full	qemu	ir0-selftest-dyn-hello-x86
 ir0-selftest-serial-input-x86	x86	full	qemu	ir0-selftest-serial-input-x86
 ir0-selftest-bigmem-x86	x86	full	qemu,bigmem	ir0-selftest-bigmem-x86
-up-smoke-x86	hosted	full	qemu,link	up-smoke-x86
+up-smoke-x86	hosted	full	qemu,link,bg	up-smoke-x86
 ir0-arm64-rpi5	arm64	full	clean,link	ir0 arm64 rpi5
 ir0-arm64	arm64	full	clean,link	ir0 arm64
 build-arm64	arm64	full	link	-j{J} kernel-arm64-product.bin

@@ -114,7 +114,7 @@ wait_ram() {
 # when the other lane failed.
 run_lane() {
 	local lane=$1 wt=$OUT/wt-$lane ht=$OUT/tmp-$lane sum=$OUT/summary-$lane.txt
-	local name lanecol tiers flags args key cmd start rc secs
+	local name lanecol tiers flags args key cmd start rc secs prio
 	: > "$sum"
 	mkdir -p "$ht"
 	git -C "$MAIN" worktree add --detach "$wt" "$TIP" >/dev/null 2>&1 ||
@@ -142,7 +142,9 @@ run_lane() {
 		fi
 		# stdin is /dev/null: the registry feeds this loop on stdin, and a
 		# QEMU with -serial stdio would read the rest of it as guest input.
-		make -s -C "$wt" $cmd HOST_TMP="$ht" CONF_ONLY= < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
+		prio=()
+		case ",$flags," in *,bg,*) prio=(nice -n 10) ;; esac
+		"${prio[@]}" make -s -C "$wt" $cmd HOST_TMP="$ht" CONF_ONLY= < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
 		secs=$(( $(date +%s) - start ))
 		echo "$name rc=$rc secs=$secs" >> "$sum"
 		if [ "$rc" -ne 0 ]; then
