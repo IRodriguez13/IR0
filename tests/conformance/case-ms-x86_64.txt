@@ -527,7 +527,7 @@ ptrace_syscall_stops_with_signals 81
 ptrace_syscall_stops_woken 253
 ptrace_traceme_stop 16
 ptrace_vfork_events 23
-ptrace_wait_smp_stress 10038
+ptrace_wait_smp_stress 5200
 pty_devpts_mount 19
 pty_open_slave_as_ctty 18
 select_pipe_hup_ebadf 13

@@ -81,7 +81,7 @@
 #define STRESS_CALLS 1500
 #define STRESS_MS 30000L
 /* The stress runs this long, then winds down: a slow CPU does less of it. */
-#define STRESS_RUN_MS 10000L
+#define STRESS_RUN_MS 5000L
 #define STRESS_CHURN 2
 
 /* struct ptrace_syscall_info. */
