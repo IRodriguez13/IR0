@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the inet socket protocols share (Linux net/ipv4/af_inet.c): which
 //! protocol socket(2) makes, address checks, ephemeral ports, the queue of
-//! received datagrams, and IP_RECVERR.
+//! received datagrams, and the ip(7) options.
 
 use crate::errno::{Result, EACCES, EADDRNOTAVAIL, EINVAL, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
 use crate::heap::KVec;
-use crate::net::PacketBuf;
-use crate::socket::{self, InetAddr, IPPROTO_IP, IPPROTO_TCP, IPPROTO_UDP, IP_RECVERR, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
+use crate::net::{NetDev, PacketBuf};
+use crate::ipv4::TxOpt;
+use crate::socket::{
+    self, InetAddr, IPPROTO_IP, IPPROTO_TCP, IPPROTO_UDP, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT, IP_PMTUDISC_WANT,
+    IP_RECVERR, IP_RECVTOS, IP_TOS, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
+};
 
 /// Linux ip_local_port_range.
 pub const EPHEMERAL_FIRST: u16 = 32768;
@@ -109,17 +113,45 @@ pub fn source_for(dst: u32) -> u32 {
     }
 }
 
+/// How a datagram arrived (Linux in_pktinfo and the IP header): what
+/// IP_PKTINFO and IP_RECVTOS report.
+#[derive(Clone, Copy, Default)]
+pub struct RxInfo {
+    pub ifindex: i32,
+    /// The address a reply goes from (Linux fib_compute_spec_dst()).
+    pub spec_dst: u32,
+    /// The destination of the IP header.
+    pub dst: u32,
+    pub tos: u8,
+}
+
+impl RxInfo {
+    /// A packet from `src` to `dst` with `tos` that came in on `dev`.
+    pub fn new(dev: NetDev, src: u32, dst: u32, tos: u8) -> Self {
+        // Linux fib_compute_spec_dst(): the destination when it is ours,
+        // else (a broadcast) our address towards the sender.
+        let spec_dst = if crate::ipv4::is_local(dst) { dst } else { crate::ipv4::source(dev, src) };
+        Self { ifindex: dev.ifindex(), spec_dst, dst, tos }
+    }
+}
+
 /// One received datagram and where it came from.
 pub struct Dgram {
     pub from: InetAddr,
+    pub info: RxInfo,
     /// None: an empty datagram.
     data: Option<PacketBuf>,
 }
 
 impl Dgram {
-    pub fn new(from: InetAddr, data: &[u8]) -> Result<Self> {
+    pub fn new(from: InetAddr, info: RxInfo, data: &[u8]) -> Result<Self> {
         let data = if data.is_empty() { None } else { Some(PacketBuf::copy_from(data)?) };
-        Ok(Self { from, data })
+        Ok(Self { from, info, data })
+    }
+
+    /// A copy, for MSG_PEEK.
+    pub fn try_clone(&self) -> Result<Self> {
+        Self::new(self.from, self.info, self.bytes())
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -170,6 +202,12 @@ pub fn recv_dgram(d: &Dgram, msg: &mut socket::Msg<'_>) -> Result<usize> {
     Ok(if msg.want_full_len() { data.len() } else { take })
 }
 
+/// Linux do_ip_setsockopt(): an int, or from 1 to 3 bytes the first one;
+/// 0 for none.
+fn opt_int_or_byte(val: &[u8]) -> i32 {
+    opt_int(val).unwrap_or_else(|_| val.first().map_or(0, |b| i32::from(*b)))
+}
+
 /// An int option value (setsockopt): EINVAL when shorter.
 pub fn opt_int(val: &[u8]) -> Result<i32> {
     match val {
@@ -208,6 +246,75 @@ impl InetOpt {
             return Err(ENOPROTOOPT);
         }
         put_int(out, i32::from(self.recverr))
+    }
+}
+
+/// ip(7) options of a datagram socket (Linux inet_sock): those of every
+/// inet socket, the TOS and IP_MTU_DISCOVER mode of what it sends, and the
+/// control messages its recvmsg() brings.
+#[derive(Clone, Copy)]
+pub struct DgramOpt {
+    inet: InetOpt,
+    tos: u8,
+    pmtudisc: u8,
+    pktinfo: bool,
+    recvtos: bool,
+}
+
+impl DgramOpt {
+    /// Linux inet_create() with ip_no_pmtu_disc 0: IP_PMTUDISC_WANT.
+    pub const fn new() -> Self {
+        Self { inet: InetOpt { recverr: false }, tos: 0, pmtudisc: IP_PMTUDISC_WANT, pktinfo: false, recvtos: false }
+    }
+
+    pub fn set(&mut self, level: i32, name: i32, val: &[u8]) -> Result {
+        if level != IPPROTO_IP {
+            return self.inet.set(level, name, val);
+        }
+        let v = opt_int_or_byte(val);
+        match name {
+            IP_TOS => self.tos = v as u8,
+            IP_PKTINFO => self.pktinfo = v != 0,
+            IP_RECVTOS => self.recvtos = v != 0,
+            IP_MTU_DISCOVER => {
+                self.pmtudisc = u8::try_from(v).ok().filter(|m| *m <= IP_PMTUDISC_OMIT).ok_or(EINVAL)?;
+            }
+            _ => return self.inet.set(level, name, val),
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
+        if level != IPPROTO_IP {
+            return self.inet.get(level, name, out);
+        }
+        match name {
+            IP_TOS => put_int(out, i32::from(self.tos)),
+            IP_PKTINFO => put_int(out, i32::from(self.pktinfo)),
+            IP_RECVTOS => put_int(out, i32::from(self.recvtos)),
+            IP_MTU_DISCOVER => put_int(out, i32::from(self.pmtudisc)),
+            _ => self.inet.get(level, name, out),
+        }
+    }
+
+    /// What its packets carry.
+    pub fn tx(&self) -> TxOpt {
+        TxOpt { ttl: 0, tos: self.tos, pmtudisc: self.pmtudisc }
+    }
+
+    /// Linux ip_cmsg_recv() of `d`: IP_PKTINFO (struct in_pktinfo), then
+    /// IP_TOS, as the options ask. A fault loses a message, not the data.
+    pub fn put_cmsgs(&self, d: &Dgram, msg: &mut socket::Msg<'_>) {
+        if self.pktinfo {
+            let mut pi = [0u8; 12];
+            pi[0..4].copy_from_slice(&d.info.ifindex.to_ne_bytes());
+            pi[4..8].copy_from_slice(&d.info.spec_dst.to_ne_bytes());
+            pi[8..12].copy_from_slice(&d.info.dst.to_ne_bytes());
+            let _ = msg.put_cmsg(IPPROTO_IP, IP_PKTINFO, &pi);
+        }
+        if self.recvtos {
+            let _ = msg.put_cmsg(IPPROTO_IP, IP_TOS, &[d.info.tos]);
+        }
     }
 }
 

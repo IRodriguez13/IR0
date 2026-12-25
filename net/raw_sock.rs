@@ -6,7 +6,7 @@
 
 use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramQueue};
+use crate::inet::{self, Dgram, DgramQueue, RxInfo};
 use crate::net::{self, NetDev};
 use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE};
 use crate::sync::SpinLock;
@@ -92,7 +92,7 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
         {
             continue;
         }
-        if let Ok(d) = Dgram::new(InetAddr { addr: src, port: 0 }, pkt) {
+        if let Ok(d) = Dgram::new(InetAddr { addr: src, port: 0 }, RxInfo::new(dev, src, dst, pkt[1]), pkt) {
             if r.rx.push(d).is_ok() {
                 took = true;
                 // The table lock is a subsystem lock: a wake may nest.
@@ -176,7 +176,7 @@ impl Proto for RawSock {
         if hdrincl {
             crate::ipv4::send_hdrincl(dev, dst, &mut buf[..len])?;
         } else {
-            crate::ipv4::send(dev, dst, proto, &buf[..len], ttl)?;
+            crate::ipv4::send(dev, dst, proto, &buf[..len], crate::ipv4::TxOpt { ttl, ..crate::ipv4::TxOpt::KERNEL })?;
         }
         Ok(len)
     }
@@ -186,7 +186,7 @@ impl Proto for RawSock {
         let peek = msg.peek();
         let d = self.with(sock, |r| {
             if peek {
-                r.rx.front().map(|d| Dgram::new(d.from, d.bytes()))
+                r.rx.front().map(Dgram::try_clone)
             } else {
                 r.rx.pop().map(Ok)
             }

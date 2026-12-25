@@ -36,7 +36,7 @@ fn echo_reply(dev: NetDev, to: u32, request: &[u8]) {
     b[2..4].copy_from_slice(&[0, 0]);
     let sum = crate::ipv4::checksum(b);
     b[2..4].copy_from_slice(&sum.to_be_bytes());
-    let _ = crate::ipv4::send(dev, to, IPPROTO_ICMP, reply.as_slice(), 0);
+    let _ = crate::ipv4::send(dev, to, IPPROTO_ICMP, reply.as_slice(), crate::ipv4::TxOpt::KERNEL);
 }
 
 /// Linux icmp_send(ICMP_DEST_UNREACH): tell the source of `pkt` (a whole
@@ -61,7 +61,7 @@ pub fn send_unreachable(dev: NetDev, pkt: &[u8], code: u8) {
     let len = HDR_LEN + quote.len();
     let sum = crate::ipv4::checksum(&msg[..len]);
     msg[2..4].copy_from_slice(&sum.to_be_bytes());
-    let _ = crate::ipv4::send(dev, src, IPPROTO_ICMP, &msg[..len], 0);
+    let _ = crate::ipv4::send(dev, src, IPPROTO_ICMP, &msg[..len], crate::ipv4::TxOpt::KERNEL);
 }
 
 /// Error types; Linux never answers one with another (RFC 1122 3.2.2).

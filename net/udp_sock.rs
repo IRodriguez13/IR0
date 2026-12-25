@@ -5,7 +5,7 @@
 
 use crate::errno::{Result, EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN, EPIPE};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramQueue, InetOpt};
+use crate::inet::{self, Dgram, DgramQueue, DgramOpt, RxInfo};
 use crate::net;
 use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
@@ -19,7 +19,7 @@ const ST_CONNECTED: u8 = 1;
 const ST_CLOSE: u8 = 7;
 
 struct Udp {
-    ip: InetOpt,
+    ip: DgramOpt,
     local: InetAddr,
     peer: Option<InetAddr>,
     shutdown: u8,
@@ -39,7 +39,7 @@ pub struct UdpSock {
 
 pub fn create(waker: Waker) -> Result<UdpSock> {
     let udp = Udp {
-        ip: InetOpt::default(),
+        ip: DgramOpt::new(),
         local: InetAddr::default(),
         peer: None,
         shutdown: 0,
@@ -97,7 +97,8 @@ impl UdpSock {
 /// A datagram for `dst`:`dport` (Linux __udp4_lib_rcv()): to the socket
 /// connected to its source, else to one bound to the port. false when no
 /// socket has the port.
-pub fn deliver(src: u32, sport: u16, dst: u32, dport: u16, data: &[u8]) -> bool {
+pub fn deliver(src: u32, sport: u16, info: RxInfo, dport: u16, data: &[u8]) -> bool {
+    let dst = info.dst;
     let from = InetAddr { addr: src, port: sport };
     let mut t = SOCKS.lock();
     let mut any = None;
@@ -121,7 +122,7 @@ pub fn deliver(src: u32, sport: u16, dst: u32, dport: u16, data: &[u8]) -> bool 
     };
     let u = t[i].as_mut().expect("found above");
     if data.len() <= PKT_MAX && u.rx.len() < RX_MAX {
-        if let Ok(d) = Dgram::new(from, data) {
+        if let Ok(d) = Dgram::new(from, info, data) {
             if u.rx.push(d).is_ok() {
                 let w = u.waker;
                 drop(t);
@@ -211,7 +212,7 @@ impl Proto for UdpSock {
         }
         let mut buf = [0u8; PKT_MAX];
         msg.read(&mut buf[..len])?;
-        let (dst, sport) = self.with(sock, |t, me| {
+        let (dst, sport, tx) = self.with(sock, |t, me| {
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             if u.shutdown & SHUT_SEND != 0 {
                 return Err(EPIPE);
@@ -220,24 +221,29 @@ impl Proto for UdpSock {
             if u.local.port == 0 {
                 bind_locked(t, me, 0, 0).map_err(|_| EAGAIN)?;
             }
-            let sport = t[me].as_ref().map_or(0, |u| u.local.port);
-            Ok((dst, sport))
+            let u = t[me].as_ref().expect("a live UDP socket has its slot");
+            Ok((dst, u.local.port, u.ip.tx()))
         })?;
         let to = inet::route_dst(dst.addr);
         let dev = crate::ipv4::route(to).ok_or(ENETUNREACH)?;
-        crate::udp::send(dev, to, sport, dst.port, &buf[..len])?;
+        crate::udp::send(dev, to, sport, dst.port, &buf[..len], tx)?;
         Ok(len)
     }
 
     fn recvmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
         net::poll_devices();
         let peek = msg.peek();
-        let (d, shut) = self.with_me(sock, |u| {
-            let d = if peek { u.rx.front().map(|d| Dgram::new(d.from, d.bytes())) } else { u.rx.pop().map(Ok) };
-            (d, u.shutdown & SHUT_RCV != 0)
+        let (d, shut, ip) = self.with_me(sock, |u| {
+            let d = if peek { u.rx.front().map(Dgram::try_clone) } else { u.rx.pop().map(Ok) };
+            (d, u.shutdown & SHUT_RCV != 0, u.ip)
         });
         match d {
-            Some(d) => inet::recv_dgram(&d?, msg),
+            Some(d) => {
+                let d = d?;
+                let n = inet::recv_dgram(&d, msg)?;
+                ip.put_cmsgs(&d, msg);
+                Ok(n)
+            }
             None if shut && !msg.dontwait() => Ok(0),
             None => Err(EAGAIN),
         }

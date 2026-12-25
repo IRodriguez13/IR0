@@ -649,11 +649,12 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	err = import_iovec(m.msg_iov, m.msg_iovlen, &iov, &msg.iter);
 	if (err != 0)
 		return err;
+	ctl_len = m.msg_controllen;
+	msg.ctl = &m;
 	n = sock_recvmsg(f, &msg);
 	kfree(iov);
 	if (n < 0)
 		return n;
-	ctl_len = m.msg_controllen;
 	/* Linux scm_recv(): credentials first, then the descriptors. */
 	if (sock_of(f)->passcred && msg.has_cred)
 		msg.out_flags |= scm_creds_put(&msg.cred, &m);

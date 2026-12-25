@@ -58,10 +58,21 @@
 #define SCM_CREDENTIALS 2
 
 #define IPPROTO_IP  0
+#define IP_TOS      1
 #define IP_TTL      2
 #define IP_HDRINCL  3
+#define IP_PKTINFO  8
+#define IP_MTU_DISCOVER 10
 #define IP_RECVERR  11
+#define IP_RECVTOS  13
 #define IP_MULTICAST_IF 32
+
+/* IP_MTU_DISCOVER values (Linux in.h). */
+#define IP_PMTUDISC_DONT  0
+#define IP_PMTUDISC_WANT  1
+#define IP_PMTUDISC_DO    2
+#define IP_PMTUDISC_PROBE 3
+#define IP_PMTUDISC_OMIT  5
 
 #define MSG_PEEK     0x2
 #define MSG_CTRUNC   0x8

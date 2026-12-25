@@ -53,6 +53,8 @@ struct sock_msg
 	 */
 	struct ucred cred;
 	int has_cred;
+	/* recvmsg(2): the caller's header, whose control buffer put_cmsg() fills. */
+	struct msghdr *ctl;
 };
 
 /*
@@ -158,6 +160,13 @@ int sock_wait(struct socket *sock, poll_ready_t ready, void *arg,
 void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol);
 /* Uptime in ms @timeo_ms from now; 0, for 0, is never. */
 uint64_t sock_deadline(uint64_t timeo_ms);
+/*
+ * Linux put_cmsg(): a control message of @len bytes at @data in the control
+ * buffer of a receive, which moves past it. One that does not fit is cut
+ * and sets MSG_CTRUNC; without a buffer it is nothing. 0, or -EFAULT.
+ */
+int put_cmsg(struct sock_msg *msg, int level, int type, size_t len,
+	     const void *data);
 
 /*
  * Classic BPF socket filters (Linux sk_filter, net/filter.rs) for a family

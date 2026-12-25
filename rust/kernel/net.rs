@@ -456,7 +456,7 @@ pub extern "C" fn ip_send_ttl(
     }
     // SAFETY: the caller owns len bytes at payload for the call.
     let payload = unsafe { core::slice::from_raw_parts(payload.cast::<u8>(), len) };
-    crate::errno::to_c(crate::ipv4::send(dev, dest, proto, payload, ttl))
+    crate::errno::to_c(crate::ipv4::send(dev, dest, proto, payload, crate::ipv4::TxOpt { ttl, ..crate::ipv4::TxOpt::KERNEL }))
 }
 
 #[no_mangle]

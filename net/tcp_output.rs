@@ -57,7 +57,7 @@ impl Outbox {
     pub fn flush(mut self) {
         for s in self.segs[..self.n].iter_mut() {
             if let Some((dev, dst, seg)) = s.take() {
-                let _ = crate::ipv4::send(dev, dst, IPPROTO_TCP, seg.as_slice(), 0);
+                let _ = crate::ipv4::send(dev, dst, IPPROTO_TCP, seg.as_slice(), crate::ipv4::TxOpt::KERNEL);
             }
         }
         for w in self.wakers.iter().flatten() {

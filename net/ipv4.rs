@@ -12,12 +12,15 @@ use crate::errno::{Result, EINVAL, EMSGSIZE};
 use crate::fib;
 use crate::icmp;
 use crate::net::{deliver_ip, NetDev, PacketBuf};
+use crate::socket::{IP_PMTUDISC_DO, IP_PMTUDISC_DONT, IP_PMTUDISC_OMIT, IP_PMTUDISC_PROBE, IP_PMTUDISC_WANT};
 use crate::sync::SpinLock;
 
 const HDR_LEN: usize = 20;
 pub const MAX_LEN: usize = 65535;
 const DEFAULT_TTL: u8 = 64;
-/// The More Fragments flag and the offset bits of flags_frag_off.
+/// The Don't Fragment and More Fragments flags, and the offset bits of
+/// flags_frag_off.
+const IP_DF: u16 = 0x4000;
 const IP_MF: u16 = 0x2000;
 const IP_OFFSET: u16 = 0x1fff;
 
@@ -155,15 +158,48 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     }
 }
 
+/// What a socket puts in the headers it sends (Linux inet_sock): its TTL
+/// (0: the default), TOS and IP_MTU_DISCOVER mode.
+#[derive(Clone, Copy)]
+pub struct TxOpt {
+    pub ttl: u8,
+    pub tos: u8,
+    pub pmtudisc: u8,
+}
+
+impl TxOpt {
+    /// What the kernel's own packets carry: fragments, never DF.
+    pub const KERNEL: Self = Self { ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_DONT };
+
+    /// Linux ip_sk_ignore_df(): whether a packet larger than the MTU is
+    /// fragmented here rather than refused.
+    fn may_fragment(&self) -> bool {
+        self.pmtudisc < IP_PMTUDISC_DO || self.pmtudisc == IP_PMTUDISC_OMIT
+    }
+
+    /// Linux __ip_make_skb(): DF on a packet of `len` bytes that fits.
+    fn df(&self, len: usize, mtu: usize) -> bool {
+        match self.pmtudisc {
+            IP_PMTUDISC_DO | IP_PMTUDISC_PROBE => true,
+            IP_PMTUDISC_WANT => len <= mtu,
+            _ => false,
+        }
+    }
+}
+
 /// Linux ip_queue_xmit() + ip_fragment(): the header, fragments of the
-/// device's MTU, and the neighbour layer to the next hop.
-pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], ttl: u8) -> Result {
+/// device's MTU, and the neighbour layer to the next hop. EMSGSIZE for
+/// what does not fit when `opt` forbids fragments.
+pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
     let mtu = dev.mtu();
     if HDR_LEN + payload.len() > MAX_LEN {
         return Err(EMSGSIZE);
     }
     if mtu <= HDR_LEN + 8 {
         return Err(EINVAL);
+    }
+    if HDR_LEN + payload.len() > mtu && !opt.may_fragment() {
+        return Err(EMSGSIZE);
     }
     let src = source(dev, dst);
     // Traffic to this host goes by loopback, not by a card.
@@ -172,7 +208,8 @@ pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], ttl: u8) -> Result
     }
     let hop = fib::output(dst).ok().filter(|o| o.dev == dev).map_or(dst, |o| o.hop);
     let id = new_id();
-    let ttl = if ttl == 0 { DEFAULT_TTL } else { ttl };
+    let ttl = if opt.ttl == 0 { DEFAULT_TTL } else { opt.ttl };
+    let df = if opt.df(HDR_LEN + payload.len(), mtu) { IP_DF } else { 0 };
     let room = if HDR_LEN + payload.len() <= mtu {
         payload.len()
     } else {
@@ -185,9 +222,10 @@ pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], ttl: u8) -> Result
         let mut pkt = PacketBuf::zeroed(HDR_LEN + chunk)?;
         let b = pkt.as_mut_slice();
         b[0] = 0x45;
+        b[1] = opt.tos;
         b[2..4].copy_from_slice(&((HDR_LEN + chunk) as u16).to_be_bytes());
         b[4..6].copy_from_slice(&id.to_be_bytes());
-        let frag = (offset / 8) as u16 | if more { IP_MF } else { 0 };
+        let frag = (offset / 8) as u16 | if more { IP_MF } else { df };
         b[6..8].copy_from_slice(&frag.to_be_bytes());
         b[8] = ttl;
         b[9] = proto;

@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "scm.h"
+#include "sock.h"
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
@@ -79,6 +80,37 @@ int scm_creds_put(const struct ucred *cred, struct msghdr *msg)
 		space = msg->msg_controllen;
 	msg->msg_control = ctl + space;
 	msg->msg_controllen -= space;
+	return 0;
+}
+
+int put_cmsg(struct sock_msg *msg, int level, int type, size_t len,
+	     const void *data)
+{
+	struct msghdr *m = msg->ctl;
+	struct cmsghdr cmsg;
+	char *ctl;
+	size_t cmlen = IR0_CMSG_LEN(len);
+	size_t space = IR0_CMSG_SPACE(len);
+
+	if (!m || !m->msg_control || m->msg_controllen < sizeof(cmsg))
+		return 0;
+	ctl = m->msg_control;
+	if (m->msg_controllen < cmlen)
+	{
+		msg->out_flags |= MSG_CTRUNC;
+		cmlen = m->msg_controllen;
+	}
+	cmsg.cmsg_len = cmlen;
+	cmsg.cmsg_level = level;
+	cmsg.cmsg_type = type;
+	if (copy_to_user(ctl, &cmsg, sizeof(cmsg)) != 0 ||
+	    copy_to_user(ctl + IR0_CMSG_LEN(0), data,
+			 cmlen - IR0_CMSG_LEN(0)) != 0)
+		return -EFAULT;
+	if (space > m->msg_controllen)
+		space = m->msg_controllen;
+	m->msg_control = ctl + space;
+	m->msg_controllen -= space;
 	return 0;
 }
 

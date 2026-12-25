@@ -48,6 +48,18 @@
 #define SO_OOBINLINE_ 10
 #define SO_LINGER_ 13
 #define TCP_OPT_PORT 47021
+/* ip(7) options of a datagram socket (Linux uapi in.h). */
+#define IP_TOS_ 1
+#define IP_PKTINFO_ 8
+#define IP_MTU_DISCOVER_ 10
+#define IP_RECVTOS_ 13
+#define IP_PMTUDISC_DONT_ 0
+#define IP_PMTUDISC_WANT_ 1
+#define IP_PMTUDISC_DO_ 2
+#define IP_PMTUDISC_OMIT_ 5
+#define IP_DF_ 0x40
+#define LOOPBACK_IFINDEX_ 1
+#define TOS_TEST 0x28
 
 static unsigned int unix_addr(struct sockaddr_un *a, const char *path)
 {
@@ -2877,5 +2889,188 @@ int sock_udp_mmsg_batch(void)
 	EXPECT_ERR(S5(SYS_recvmmsg, rx, in, 4, MSG_DONTWAIT, &ts), EAGAIN);
 	S1(SYS_close, rx);
 	S1(SYS_close, tx);
+	return CONF_PASS;
+}
+
+/* Two UDP sockets on lo: @rx bound to a port, @tx sending to it as @to. */
+static int udp_lo_pair(long *rx, long *tx, struct in_addr4 *to)
+{
+	unsigned int len = sizeof(*to);
+
+	*to = loopback(0);
+	*rx = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	*tx = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	if (*rx < 0 || *tx < 0 || S3(SYS_bind, *rx, to, sizeof(*to)) != 0 ||
+	    S3(SYS_getsockname, *rx, to, &len) != 0)
+		return -1;
+	return 0;
+}
+
+/*
+ * recvmsg(2) of one datagram into @buf with @ctllen bytes of control
+ * buffer at @ctl: its length, or -errno; *@ctlout and *@flags as returned.
+ */
+static long recv_ctl(long fd, char *buf, long len, void *ctl, size_t ctllen,
+		     size_t *ctlout, int *flags)
+{
+	struct iovec iov = { buf, (size_t)len };
+	struct msghdr m;
+	long n;
+
+	memset(&m, 0, sizeof(m));
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = ctl;
+	m.msg_controllen = ctllen;
+	n = S3(SYS_recvmsg, fd, &m, MSG_DONTWAIT);
+	*ctlout = m.msg_controllen;
+	*flags = m.msg_flags;
+	return n;
+}
+
+/*
+ * IP_PKTINFO (Linux ip_cmsg_recv_pktinfo()): each datagram brings a struct
+ * in_pktinfo with the interface it came in on, the address a reply goes
+ * from and the destination of its header. Off, no control message; a
+ * buffer too small for it cuts it with MSG_CTRUNC. QUIC (quinn-udp) fails
+ * to open its socket without the option.
+ */
+int sock_udp_pktinfo(void)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(12)];
+	} ctl;
+	struct in_addr4 to;
+	struct cmsghdr *c;
+	struct msghdr m;
+	unsigned int pi[3];
+	char buf[8];
+	size_t clen;
+	int flags;
+	long rx, tx;
+
+	CHECK(udp_lo_pair(&rx, &tx, &to) == 0);
+	EXPECT(int_opt(rx, IPPROTO_IP, IP_PKTINFO_), 0);
+	EXPECT(S6(SYS_sendto, tx, "pi", 2, 0, &to, sizeof(to)), 2);
+	EXPECT(recv_ctl(rx, buf, sizeof(buf), &ctl, sizeof(ctl), &clen, &flags), 2);
+	EXPECT((long)clen, 0);
+
+	EXPECT(set_int_opt(rx, IPPROTO_IP, IP_PKTINFO_, 1), 0);
+	EXPECT(int_opt(rx, IPPROTO_IP, IP_PKTINFO_), 1);
+	EXPECT(S6(SYS_sendto, tx, "pi", 2, 0, &to, sizeof(to)), 2);
+	EXPECT(recv_ctl(rx, buf, sizeof(buf), &ctl, sizeof(ctl), &clen, &flags), 2);
+	EXPECT((long)clen, (long)CMSG_SPACE(12));
+	EXPECT(flags & MSG_CTRUNC, 0);
+	memset(&m, 0, sizeof(m));
+	m.msg_control = &ctl;
+	m.msg_controllen = clen;
+	c = CMSG_FIRSTHDR(&m);
+	CHECK(c != 0);
+	EXPECT(c->cmsg_level, IPPROTO_IP);
+	EXPECT(c->cmsg_type, IP_PKTINFO_);
+	EXPECT((long)c->cmsg_len, (long)CMSG_LEN(12));
+	memcpy(pi, CMSG_DATA(c), sizeof(pi));
+	EXPECT(pi[0], LOOPBACK_IFINDEX_);
+	EXPECT(pi[1], to.addr);
+	EXPECT(pi[2], to.addr);
+
+	EXPECT(S6(SYS_sendto, tx, "pi", 2, 0, &to, sizeof(to)), 2);
+	EXPECT(recv_ctl(rx, buf, sizeof(buf), &ctl, CMSG_LEN(4), &clen, &flags), 2);
+	CHECK(flags & MSG_CTRUNC);
+	EXPECT(S1(SYS_close, rx), 0);
+	EXPECT(S1(SYS_close, tx), 0);
+	return CONF_PASS;
+}
+
+/*
+ * IP_TOS sets the TOS byte of what a socket sends, IP_RECVTOS brings that
+ * of each datagram received as an IP_TOS control message of one byte
+ * (Linux ip_cmsg_recv_tos()): how QUIC reads ECN.
+ */
+int sock_udp_recvtos(void)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(4)];
+	} ctl;
+	struct in_addr4 to;
+	struct cmsghdr *c;
+	struct msghdr m;
+	char buf[8];
+	size_t clen;
+	int flags;
+	long rx, tx;
+
+	CHECK(udp_lo_pair(&rx, &tx, &to) == 0);
+	EXPECT(int_opt(tx, IPPROTO_IP, IP_TOS_), 0);
+	EXPECT(set_int_opt(tx, IPPROTO_IP, IP_TOS_, TOS_TEST), 0);
+	EXPECT(int_opt(tx, IPPROTO_IP, IP_TOS_), TOS_TEST);
+	EXPECT(int_opt(rx, IPPROTO_IP, IP_RECVTOS_), 0);
+	EXPECT(set_int_opt(rx, IPPROTO_IP, IP_RECVTOS_, 1), 0);
+	EXPECT(int_opt(rx, IPPROTO_IP, IP_RECVTOS_), 1);
+	EXPECT(S6(SYS_sendto, tx, "tos", 3, 0, &to, sizeof(to)), 3);
+	EXPECT(recv_ctl(rx, buf, sizeof(buf), &ctl, sizeof(ctl), &clen, &flags), 3);
+	EXPECT((long)clen, (long)CMSG_SPACE(1));
+	memset(&m, 0, sizeof(m));
+	m.msg_control = &ctl;
+	m.msg_controllen = clen;
+	c = CMSG_FIRSTHDR(&m);
+	CHECK(c != 0);
+	EXPECT(c->cmsg_level, IPPROTO_IP);
+	EXPECT(c->cmsg_type, IP_TOS_);
+	EXPECT((long)c->cmsg_len, (long)CMSG_LEN(1));
+	EXPECT(*CMSG_DATA(c), TOS_TEST);
+	EXPECT(S1(SYS_close, rx), 0);
+	EXPECT(S1(SYS_close, tx), 0);
+	return CONF_PASS;
+}
+
+/* The DF bit of the next datagram @tx sends to @to, as @raw sees it. */
+static long sent_df(long raw, long tx, const struct in_addr4 *to)
+{
+	uint8_t buf[64];
+	long n;
+
+	if (S6(SYS_sendto, tx, "df", 2, 0, to, sizeof(*to)) != 2)
+		return -1;
+	n = S6(SYS_recvfrom, raw, buf, sizeof(buf), MSG_DONTWAIT, 0, 0);
+	if (n < 28 || !rt_memeq(buf + 22, &to->port, 2))
+		return -1;
+	return (buf[6] & IP_DF_) != 0;
+}
+
+/*
+ * IP_MTU_DISCOVER (Linux do_ip_setsockopt(), __ip_make_skb()): starts as
+ * IP_PMTUDISC_WANT, takes IP_PMTUDISC_DONT to IP_PMTUDISC_OMIT and else
+ * EINVAL. DONT sends without DF, DO with it.
+ */
+int sock_ip_mtu_discover(void)
+{
+	struct in_addr4 to;
+	long rx, tx, raw;
+	int v;
+
+	CHECK(udp_lo_pair(&rx, &tx, &to) == 0);
+	EXPECT(int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_), IP_PMTUDISC_WANT_);
+	for (v = IP_PMTUDISC_DONT_; v <= IP_PMTUDISC_OMIT_; v++)
+	{
+		EXPECT(set_int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_, v), 0);
+		EXPECT(int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_), v);
+	}
+	EXPECT_ERR(set_int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_, IP_PMTUDISC_OMIT_ + 1), EINVAL);
+	EXPECT_ERR(set_int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_, -1), EINVAL);
+	EXPECT(int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_), IP_PMTUDISC_OMIT_);
+
+	OK(raw, S3(SYS_socket, AF_INET, SOCK_RAW, IPPROTO_UDP));
+	EXPECT(set_int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_, IP_PMTUDISC_DONT_), 0);
+	EXPECT(sent_df(raw, tx, &to), 0);
+	EXPECT(set_int_opt(tx, IPPROTO_IP, IP_MTU_DISCOVER_, IP_PMTUDISC_DO_), 0);
+	EXPECT(sent_df(raw, tx, &to), 1);
+	EXPECT(S1(SYS_close, raw), 0);
+	EXPECT(S1(SYS_close, rx), 0);
+	EXPECT(S1(SYS_close, tx), 0);
 	return CONF_PASS;
 }

@@ -33,6 +33,15 @@ pub const IP_TTL: i32 = bindings::IP_TTL as i32;
 pub const IP_HDRINCL: i32 = bindings::IP_HDRINCL as i32;
 pub const IP_MULTICAST_IF: i32 = bindings::IP_MULTICAST_IF as i32;
 pub const IP_RECVERR: i32 = bindings::IP_RECVERR as i32;
+pub const IP_TOS: i32 = bindings::IP_TOS as i32;
+pub const IP_PKTINFO: i32 = bindings::IP_PKTINFO as i32;
+pub const IP_MTU_DISCOVER: i32 = bindings::IP_MTU_DISCOVER as i32;
+pub const IP_RECVTOS: i32 = bindings::IP_RECVTOS as i32;
+pub const IP_PMTUDISC_DONT: u8 = bindings::IP_PMTUDISC_DONT as u8;
+pub const IP_PMTUDISC_WANT: u8 = bindings::IP_PMTUDISC_WANT as u8;
+pub const IP_PMTUDISC_DO: u8 = bindings::IP_PMTUDISC_DO as u8;
+pub const IP_PMTUDISC_PROBE: u8 = bindings::IP_PMTUDISC_PROBE as u8;
+pub const IP_PMTUDISC_OMIT: u8 = bindings::IP_PMTUDISC_OMIT as u8;
 
 /// poll(2) bits a protocol reports.
 pub const POLLERR: u32 = bindings::POLLERR;
@@ -318,6 +327,14 @@ impl Msg<'_> {
     pub fn advance(&mut self, n: usize) {
         // SAFETY: n is at most what read_ahead() copied.
         unsafe { bindings::iov_iter_advance(&mut self.raw.iter, n) }
+    }
+
+    /// A control message for the caller of recvmsg(2) (Linux put_cmsg()):
+    /// cut, with MSG_CTRUNC, when it does not fit; nothing without a buffer.
+    pub fn put_cmsg(&mut self, level: i32, kind: i32, data: &[u8]) -> Result {
+        // SAFETY: data is valid for reads of its length; put_cmsg() checks
+        // the caller's control buffer.
+        from_c(unsafe { bindings::put_cmsg(&mut *self.raw, level, kind, data.len(), data.as_ptr().cast()) })
     }
 
     /// Copy `data` into the buffers. EFAULT when they are not writable.

@@ -105,6 +105,17 @@ size_t copy_to_iter(const void *from, size_t len, struct iov_iter *i)
 	return len;
 }
 
+/* The host tests pass no control buffer: nothing to fill, as in the kernel. */
+int put_cmsg(struct sock_msg *msg, int level, int type, size_t len,
+	     const void *data)
+{
+	(void)level;
+	(void)type;
+	(void)len;
+	(void)data;
+	return msg->ctl ? -EFAULT : 0;
+}
+
 void iov_iter_advance(struct iov_iter *i, size_t n)
 {
 	i->iov_offset += n;

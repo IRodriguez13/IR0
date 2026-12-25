@@ -5,6 +5,8 @@
 
 use crate::errno::{Result, EMSGSIZE, ENOMEM};
 use crate::icmp;
+use crate::inet::RxInfo;
+use crate::ipv4::TxOpt;
 use crate::net::{NetDev, PacketBuf};
 use crate::sync::SpinLock;
 
@@ -58,7 +60,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
     let sport = u16::from_be_bytes([dgram[0], dgram[1]]);
     let dport = u16::from_be_bytes([dgram[2], dgram[3]]);
     let data = &dgram[HDR_LEN..];
-    if crate::udp_sock::deliver(src, sport, dst, dport, data) {
+    if crate::udp_sock::deliver(src, sport, RxInfo::new(dev, src, dst, pkt[1]), dport, data) {
         return;
     }
     let h = HANDLERS.lock().iter().flatten().find(|(p, _)| *p == dport).map(|e| e.1);
@@ -72,7 +74,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
 }
 
 /// Linux udp_sendmsg() for a connected flow: header, checksum and IPv4.
-pub fn send(dev: NetDev, dst: u32, sport: u16, dport: u16, data: &[u8]) -> Result {
+pub fn send(dev: NetDev, dst: u32, sport: u16, dport: u16, data: &[u8], opt: TxOpt) -> Result {
     if data.len() > MAX_PAYLOAD {
         return Err(EMSGSIZE);
     }
@@ -89,5 +91,5 @@ pub fn send(dev: NetDev, dst: u32, sport: u16, dport: u16, data: &[u8]) -> Resul
         sum = 0xffff;
     }
     b[6..8].copy_from_slice(&sum.to_be_bytes());
-    crate::ipv4::send(dev, dst, IPPROTO_UDP, buf.as_slice(), 0)
+    crate::ipv4::send(dev, dst, IPPROTO_UDP, buf.as_slice(), opt)
 }
