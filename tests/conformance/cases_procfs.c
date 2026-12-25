@@ -22,6 +22,7 @@
 #include <sys/epoll.h>
 #include <sys/file.h>
 #include <sys/inotify.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -360,13 +361,38 @@ static void inotify_storm(long ifd)
 	}
 }
 
-/*
- * Neither a firing timerfd nor inotify events wake a poller of other
- * files (Linux: timerfd's ctx->wqh, the group's notification_waitq).
- */
-int poll_sleeps_through_timers_and_notify(void)
+/* Bytes written to a pty slave and read from its master. */
+static void pty_storm(long master)
 {
-	long tfd, ifd, wakes;
+	char path[32] = "/dev/pts/";
+	unsigned int n = 0;
+	long slave;
+	char c = 'x';
+	int i, unlock = 0;
+
+	if (S3(SYS_ioctl, master, TIOCSPTLCK, &unlock) != 0 ||
+	    S3(SYS_ioctl, master, TIOCGPTN, &n) != 0)
+		return;
+	rt_catn(path, sizeof(path), (long)n);
+	slave = S4(SYS_openat, AT_FDCWD, path, O_RDWR | O_NOCTTY, 0);
+	if (slave < 0)
+		return;
+	for (i = 0; i < POLL_NOTIFY_FILES; i++)
+	{
+		(void)S3(SYS_write, slave, &c, 1);
+		(void)S3(SYS_read, master, &c, 1);
+	}
+	S1(SYS_close, slave);
+}
+
+/*
+ * Neither a firing timerfd, inotify events nor pty traffic wake a poller
+ * of other files (Linux: timerfd's ctx->wqh, the group's
+ * notification_waitq, the tty's read_wait and write_wait).
+ */
+int poll_sleeps_through_other_sources(void)
+{
+	long tfd, ifd, ptm, wakes;
 
 	ensure_proc();
 	OK(tfd, S2(SYS_timerfd_create, CLOCK_MONOTONIC, 0));
@@ -378,6 +404,11 @@ int poll_sleeps_through_timers_and_notify(void)
 	wakes = poller_wakes(inotify_storm, ifd);
 	rt_diag("inotify_wakeups=", wakes);
 	CHECK(wakes >= 0 && wakes < POLL_NOTIFY_FILES / 10);
+	OK(ptm, S4(SYS_openat, AT_FDCWD, "/dev/ptmx", O_RDWR | O_NOCTTY, 0));
+	wakes = poller_wakes(pty_storm, ptm);
+	rt_diag("pty_wakeups=", wakes);
+	CHECK(wakes >= 0 && wakes < POLL_NOTIFY_FILES / 10);
+	S1(SYS_close, ptm);
 	S1(SYS_close, ifd);
 	S1(SYS_close, tfd);
 	return CONF_PASS;

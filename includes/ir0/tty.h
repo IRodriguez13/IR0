@@ -22,6 +22,7 @@
 #include <ir0/mutex.h>
 #include <ir0/spinlock.h>
 #include <ir0/types.h>
+#include <ir0/wait.h>
 
 #define N_TTY_BUF_SIZE	4096U	/* a power of two */
 /* Bytes of output processed under the tty lock at a time. */
@@ -86,6 +87,11 @@ struct tty_struct
 	pid_t session;			/* whose controlling terminal it is */
 	pid_t pgrp;			/* its foreground process group */
 	struct n_tty_data ldata;
+	/*
+	 * Readers, writers and pollers (Linux read_wait and write_wait): a
+	 * pty master sleeps here too.
+	 */
+	wait_queue_head_t wait;
 };
 
 /* Linux tty_std_termios. */

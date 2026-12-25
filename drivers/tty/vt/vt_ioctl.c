@@ -28,6 +28,7 @@
 #include <ir0/signals.h>
 #include <ir0/spinlock.h>
 #include <ir0/vt.h>
+#include <ir0/wait.h>
 
 /* How a console is switched (Linux vc_data vt_mode, vt_pid, vt_newvt). */
 struct vt_switch_state
@@ -39,6 +40,8 @@ struct vt_switch_state
 
 /* Guards vt_switching. Safe from interrupt context (the keyboard). */
 static ir0_spinlock_t vt_switch_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+/* VT_WAITACTIVE sleepers (Linux vt_event_waitqueue). */
+static wait_queue_head_t vt_activate_wait = WAIT_QUEUE_HEAD_INIT;
 static struct vt_switch_state vt_switching[VT_NR_CONSOLES] = {
 	[0 ... VT_NR_CONSOLES - 1] = { .mode = { .mode = VT_AUTO },
 				       .newvt = -1 },
@@ -89,8 +92,7 @@ static void complete_change_console(unsigned int console)
 	ir0_spin_unlock_irqrestore(&vt_switch_lock, flags);
 	if (pid && send_signal(pid, sig) != 0)
 		reset_vc(console);
-	/* VT_WAITACTIVE */
-	poll_wake_check();
+	wake_up(&vt_activate_wait);
 }
 
 void set_console(unsigned int console)
@@ -146,7 +148,7 @@ static int64_t vt_reldisp(unsigned int console, unsigned long swtch)
 
 static int vt_active_ready(void *arg, poll_table *pt)
 {
-	(void)pt;
+	poll_wait(NULL, &vt_activate_wait, pt);
 	return vt_foreground() == *(const unsigned int *)arg;
 }
 

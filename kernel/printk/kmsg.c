@@ -183,7 +183,7 @@ static unsigned int kmsg_poll(struct file *f, poll_table *pt)
 	unsigned int mask = POLL_WRITABLE;
 	uint64_t seq;
 
-	(void)pt;
+	poll_wait(f, &klog_wait, pt);
 	mutex_lock(&reader->lock);
 	seq = reader->seq;
 	mutex_unlock(&reader->lock);

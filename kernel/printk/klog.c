@@ -476,7 +476,6 @@ void printk_tick(void)
 	    atomic_cmpxchg(&g_wake_readers, 1, 0) == 1)
 	{
 		wake_up(&klog_wait);
-		poll_wake_check();
 	}
 }
 

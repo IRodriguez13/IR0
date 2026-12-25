@@ -48,6 +48,7 @@
 		.write_lock = MUTEX_INIT,				\
 		.ops = &console_tty_ops,				\
 		.termios = TTY_TERMIOS_INIT,				\
+		.wait = WAIT_QUEUE_HEAD_INIT,				\
 	}
 
 static atomic_t userspace_attached;

@@ -126,7 +126,7 @@ static void pts_close(struct tty_struct *tty)
 	if (--p->slaves == 0)
 		p->slave_closed = 1;
 	ir0_spin_unlock_irqrestore(&tty->lock, flags);
-	poll_wake_check();
+	wake_up(&p->tty.wait);
 }
 
 /* The slave dropped its input: a packet-mode master hears of it (Linux). */
@@ -138,7 +138,7 @@ static void pty_input_flushed(struct tty_struct *tty)
 	if (p->packet)
 		p->pkt_status |= TIOCPKT_FLUSHREAD;
 	ir0_spin_unlock_irqrestore(&tty->lock, flags);
-	poll_wake_check();
+	wake_up(&p->tty.wait);
 }
 
 static const struct tty_operations pts_ops = {
@@ -261,7 +261,7 @@ static int64_t ptmx_read(struct file *f, void *buf, size_t count)
 					       ? count - done : sizeof(kbuf));
 		if (n > 0)
 		{
-			poll_wake_check();
+			wake_up(&p->tty.wait);
 			if (copy_to_user((char *)buf + done, kbuf,
 					 (size_t)n) != 0)
 				return done ? (int64_t)done : -EFAULT;
@@ -316,10 +316,11 @@ static int64_t ptmx_write(struct file *f, const void *buf, size_t count)
 static unsigned int ptmx_poll(struct file *f, poll_table *pt)
 {
 	struct pty_pair *p = f->private_data;
-	unsigned long flags = ir0_spin_lock_irqsave(&p->tty.lock);
+	unsigned long flags;
 	unsigned int mask = 0;
 
-	(void)pt;
+	poll_wait(f, &p->tty.wait, pt);
+	flags = ir0_spin_lock_irqsave(&p->tty.lock);
 	if (p->out_head != p->out_tail || (p->packet && p->pkt_status))
 		mask |= POLL_READABLE;
 	if (n_tty_has_room(&p->tty))
@@ -442,6 +443,7 @@ int pty_init(void)
 
 		tty->lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER);
 		mutex_init(&tty->write_lock);
+		init_waitqueue_head(&tty->wait);
 		tty->ops = &pts_ops;
 		tty->dev = IR0_MKDEV(PTY_SLAVE_MAJOR, i);
 		tty_register(tty);

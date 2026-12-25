@@ -97,7 +97,7 @@ size_t tty_receive_buf(struct tty_struct *tty, const char *buf, size_t len)
 			(void)send_signal_pgrp(pgrp, sig);
 	}
 	if (i)
-		poll_wake_check();
+		wake_up(&tty->wait);
 	return i;
 }
 
@@ -128,7 +128,7 @@ void tty_flush_input(struct tty_struct *tty)
 	if (tty->ops->input_flushed)
 		tty->ops->input_flushed(tty);
 	/* A pty master may have waited for this room. */
-	poll_wake_check();
+	wake_up(&tty->wait);
 }
 
 static int tty_open(struct file *f)
@@ -174,7 +174,7 @@ static int tty_input_ready(void *arg, poll_table *pt)
 	unsigned long flags;
 	int ready;
 
-	(void)pt;
+	poll_wait(NULL, &w->tty->wait, pt);
 	flags = ir0_spin_lock_irqsave(&w->tty->lock);
 	ready = w->tty->hung_up || n_tty_input_available(w->tty, w->min);
 	ir0_spin_unlock_irqrestore(&w->tty->lock, flags);
@@ -231,7 +231,7 @@ static int64_t tty_read(struct file *f, void *buf, size_t count)
 		{
 			/* The other side may have waited for this room. */
 			if (tty->ops->write_room)
-				poll_wake_check();
+				wake_up(&tty->wait);
 			if (copy_to_user((char *)buf + done, kbuf,
 					 (size_t)n) != 0)
 				return done ? (int64_t)done : -EFAULT;
@@ -302,7 +302,7 @@ static int64_t tty_write(struct file *f, const void *buf, size_t count)
 			ir0_spin_unlock_irqrestore(&tty->lock, flags);
 			off += took;
 			if (took && tty->ops->write_room)
-				poll_wake_check();
+				wake_up(&tty->wait);
 			if (hung)
 				ret = -EIO;
 			else if (took)
@@ -326,7 +326,7 @@ static unsigned int tty_poll(struct file *f, poll_table *pt)
 	unsigned long flags;
 	size_t min = 1;
 
-	(void)pt;
+	poll_wait(f, &tty->wait, pt);
 	flags = ir0_spin_lock_irqsave(&tty->lock);
 	if (!t->c_cc[IR0_CC_VTIME] && t->c_cc[IR0_CC_VMIN])
 		min = t->c_cc[IR0_CC_VMIN];
@@ -400,7 +400,7 @@ static int64_t tty_set_termios(struct tty_struct *tty, const void *arg,
 	n_tty_set_termios(tty, &termios);
 	ir0_spin_unlock_irqrestore(&tty->lock, flags);
 	/* What counts as input may have changed. */
-	poll_wake_check();
+	wake_up(&tty->wait);
 	return 0;
 }
 
@@ -417,7 +417,7 @@ static int64_t tty_flush(struct tty_struct *tty, unsigned long queue)
 		flags = ir0_spin_lock_irqsave(&tty->lock);
 		tty->ops->flush_output(tty);
 		ir0_spin_unlock_irqrestore(&tty->lock, flags);
-		poll_wake_check();
+		wake_up(&tty->wait);
 	}
 	return 0;
 }

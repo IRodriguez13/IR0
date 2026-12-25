@@ -191,7 +191,7 @@ static void tty_disassociate(struct tty_struct *tty, int hang_up)
 		tty->hung_up = 1;
 	ir0_spin_unlock_irqrestore(&tty->lock, flags);
 	if (hang_up)
-		poll_wake_check();
+		wake_up(&tty->wait);
 	if (hang_up && session > 0)
 	{
 		(void)send_signal(session, SIGHUP);
