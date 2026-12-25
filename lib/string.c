@@ -717,7 +717,7 @@ static char *emit_number(char *ptr, size_t *remaining, const char *digits,
     }
 
     total = (negative ? 1 : 0) + zeros + ndigits;
-    pad = (!left && width > total) ? width - total : 0;
+    pad = width > total ? width - total : 0;
 
     if (!left)
     {
@@ -803,6 +803,19 @@ int vsnprintf(char *str, size_t size, const char *format, va_list ap)
             }
         }
 
+        /* C99 '*': the width is the next int; a negative one is '-'. */
+        if (*format == '*')
+        {
+            width = va_arg(ap, int);
+            if (width < 0)
+            {
+                left = 1;
+                width = width < -1000000 ? 1000000 : -width;
+            }
+            else if (width > 1000000)
+                width = 1000000;
+            format++;
+        }
         while (*format >= '0' && *format <= '9')
         {
             if (width < 1000000)
@@ -814,6 +827,16 @@ int vsnprintf(char *str, size_t size, const char *format, va_list ap)
         {
             format++;
             precision = 0;
+            /* '.*': the precision is the next int; a negative one is none. */
+            if (*format == '*')
+            {
+                precision = va_arg(ap, int);
+                if (precision < 0)
+                    precision = -1;
+                else if (precision > 1000000)
+                    precision = 1000000;
+                format++;
+            }
             while (*format >= '0' && *format <= '9')
             {
                 if (precision < 1000000)

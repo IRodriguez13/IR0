@@ -96,6 +96,16 @@ void test_kernel_string_printf_width(void)
 	ir0_snprintf(buf, sizeof(buf), "%-8.3s", "abcdef");
 	ASSERT_STR_EQ(buf, "abc     ");
 
+	/* C99 '*': width and precision from the arguments. */
+	ir0_snprintf(buf, sizeof(buf), "[%*s]", 4, "");
+	ASSERT_STR_EQ(buf, "[    ]");
+	ir0_snprintf(buf, sizeof(buf), "[%*d]", -4, 7);
+	ASSERT_STR_EQ(buf, "[7   ]");
+	ir0_snprintf(buf, sizeof(buf), "[%.*s|%d]", 2, "abcdef", 9);
+	ASSERT_STR_EQ(buf, "[ab|9]");
+	ir0_snprintf(buf, sizeof(buf), "[%*.*s]", 5, -1, "abc");
+	ASSERT_STR_EQ(buf, "[  abc]");
+
 	ir0_snprintf(buf, sizeof(buf), "%5c", 'Z');
 	ASSERT_STR_EQ(buf, "    Z");
 	ir0_snprintf(buf, sizeof(buf), "%-5c", 'Z');
