@@ -264,7 +264,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	ready = epoll_check_ready(pfds, nfds);
 	if (ready == 0 && timeout != 0)
 	{
-		if (signal_pending_set(process_get_current()) != 0)
+		if (signal_pending(process_get_current()))
 			return -EINTR;
 		/* Linux ep_poll(): a signal ends the wait with EINTR, never a restart. */
 		ready = poll_wait_fds(pfds, nfds, expire, 1);
