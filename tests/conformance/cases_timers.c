@@ -93,16 +93,38 @@ int time_short_sleep_precision(void)
 	return CONF_PASS;
 }
 
+/* Mean microseconds of @n sleeps of @req, on this CPU. */
+static long sleep_mean_us(const struct timespec *req, int n)
+{
+	struct timespec a, b;
+	int i;
+
+	if (S2(SYS_clock_gettime, CLOCK_MONOTONIC, &a) != 0)
+		return -1;
+	for (i = 0; i < n; i++)
+	{
+		if (S4(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, req, 0) != 0)
+			return -1;
+	}
+	if (S2(SYS_clock_gettime, CLOCK_MONOTONIC, &b) != 0)
+		return -1;
+	return ((b.tv_sec - a.tv_sec) * 1000000000L + (b.tv_nsec - a.tv_nsec)) /
+	       1000L / n;
+}
+
 /*
  * The same on every CPU: a timer queued on a CPU that does not run the
  * timer queue still ends its sleep close to the time asked (Linux arms
  * the hrtimer on the sleeping CPU; a kernel with one queue must tell the
- * CPU that runs it). A hundred sleeps of 100 us that each wait for a 1 ms
- * tick take 80 ms or more.
+ * CPU that runs it). What a sleep of 100 us costs beyond one of 1 ns, the
+ * fixed cost of the call on this machine (large under emulation), is
+ * then well under the 1 ms tick: a sleep that waits for the tick costs
+ * close to all of it.
  */
 int time_short_sleep_every_cpu(void)
 {
 	struct timespec req = { 0, 100000L };
+	struct timespec tiny = { 0, 1L };
 	unsigned long all[16] = { 0 };
 	unsigned long one[16];
 	long worst = 0;
@@ -111,26 +133,23 @@ int time_short_sleep_every_cpu(void)
 	EXPECT(S3(SYS_sched_getaffinity, 0, sizeof(all), all) > 0, 1);
 	for (cpu = 0; cpu < 64; cpu++)
 	{
-		long t0;
-		long t1;
-		int i;
+		long base;
+		long slept;
 
 		if (!(all[0] & (1UL << cpu)))
 			continue;
 		rt_fill(one, 0, sizeof(one));
 		one[0] = 1UL << cpu;
 		EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(one), one), 0);
-		OK(t0, rt_now_ms());
-		for (i = 0; i < 100; i++)
-			EXPECT(S4(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &req,
-				  0), 0);
-		OK(t1, rt_now_ms());
-		if (t1 - t0 > worst)
-			worst = t1 - t0;
+		OK(base, sleep_mean_us(&tiny, 100));
+		OK(slept, sleep_mean_us(&req, 100));
+		if (slept - base > worst)
+			worst = slept - base;
 	}
 	EXPECT(S3(SYS_sched_setaffinity, 0, sizeof(all), all), 0);
-	rt_diag("worst_hundred_100us_sleeps_ms", worst);
-	CHECK(worst < 50);
+	rt_diag("worst_100us_sleep_beyond_1ns_us", worst);
+	CHECK(worst >= 50);
+	CHECK(worst < 700);
 	return CONF_PASS;
 }
 
