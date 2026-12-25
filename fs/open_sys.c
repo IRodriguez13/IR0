@@ -503,6 +503,15 @@ int64_t sys_open(const char *pathname, int flags, mode_t mode)
 }
 
 /*
+ * Linux creat(2): open(@pathname, O_CREAT | O_WRONLY | O_TRUNC, @mode). The
+ * access modes are Linux's numbers in IR0 too.
+ */
+int64_t sys_creat(const char *pathname, mode_t mode)
+{
+  return sys_open(pathname, (int)(LINUX_O_CREAT | LINUX_O_TRUNC | IR0_O_WRONLY), mode);
+}
+
+/*
  * sys_openat - Linux openat(2) subset (AT_FDCWD + directory fd).
  */
 int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)

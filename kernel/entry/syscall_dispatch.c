@@ -152,6 +152,7 @@ WRAP4(sys_tee, int, int, size_t, unsigned int)
 WRAP4(sys_vmsplice, int, const struct iovec *, unsigned long, unsigned int)
 WRAP4(sys_pwrite64, int, const void *, size_t, off_t)
 WRAP3(sys_open, const char *, int, mode_t)
+WRAP2(sys_creat, const char *, mode_t)
 WRAP1(sys_close, int)
 WRAP4(sys_wait4, pid_t, int *, int, void *)
 WRAP5(sys_waitid, int, pid_t, siginfo_t *, int, void *)
@@ -453,6 +454,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_NANOSLEEP] = wrap_sys_nanosleep;
   syscall_semantic_table[IR0_SYSCALL_NEWFSTATAT] = wrap_sys_newfstatat;
   syscall_semantic_table[IR0_SYSCALL_OPEN] = wrap_sys_open;
+  syscall_semantic_table[IR0_SYSCALL_CREAT] = wrap_sys_creat;
   syscall_semantic_table[IR0_SYSCALL_OPENAT] = wrap_sys_openat;
   syscall_semantic_table[IR0_SYSCALL_PAUSE] = wrap_sys_pause;
   syscall_semantic_table[IR0_SYSCALL_PERSONALITY] = wrap_sys_personality;

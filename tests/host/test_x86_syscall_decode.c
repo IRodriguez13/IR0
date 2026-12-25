@@ -60,6 +60,8 @@ void test_x86_syscall_decode_contract(void)
 	ASSERT(x86_test_syscall_decode_number(UINT64_MAX) == IR0_SYSCALL_UNKNOWN);
 	/* glibc's getpgrp() takes its result unchecked: it must be decoded. */
 	ASSERT(x86_test_syscall_decode_number(111) == IR0_SYSCALL_GETPGRP);
+	/* creat(2) exists on x86_64 only; libICE's lock file uses it. */
+	ASSERT(x86_test_syscall_decode_number(85) == IR0_SYSCALL_CREAT);
 	for (number = 0; number < 1024; number++)
 	{
 		enum ir0_syscall_id id = x86_test_syscall_decode_number(number);
@@ -72,6 +74,6 @@ void test_x86_syscall_decode_contract(void)
 		decoded++;
 	}
 	/* Keep the native ABI catalog and its regression test in lockstep. */
-	ASSERT(decoded == 232);
+	ASSERT(decoded == 233);
 	TEST_END();
 }
