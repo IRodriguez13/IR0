@@ -40,6 +40,9 @@
 #define FALLOC_FL_KEEP_SIZE	0x01
 #define FALLOC_FL_PUNCH_HOLE	0x02
 #define FALLOC_SUPPORTED_MASK	0x7f
+/* Linux include/uapi/linux/fadvise.h: NORMAL .. NOREUSE. */
+#define POSIX_FADV_WILLNEED	3
+#define POSIX_FADV_NOREUSE	5
 
 /*
  * Linux copy_mount_string(): strndup_user(@ustr, PATH_MAX). A NULL string
@@ -856,6 +859,62 @@ int64_t sys_fallocate(int fd, int mode, off_t offset, off_t len)
   if (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode))
     return -ENODEV;
   return vfs_fallocate(file_vfs(f), mode, (uint64_t)offset, (uint64_t)len);
+}
+
+/* The S_IFMT type of @f's inode, or 0 when it has no name in a file system. */
+static mode_t file_type_mode(struct file *f)
+{
+  stat_t st;
+
+  if (!file_vfs(f) || vfs_fstat(file_vfs(f), &st) != 0)
+    return 0;
+  return st.st_mode & S_IFMT;
+}
+
+/*
+ * posix_fadvise(2), Linux generic_fadvise(): IR0 keeps no page cache to
+ * tune, so valid advice on anything but a FIFO is accepted and changes
+ * nothing. A FIFO is ESPIPE, a negative length or unknown advice EINVAL.
+ */
+static int64_t file_fadvise(struct file *f, off_t len, int advice)
+{
+  if (file_is(f, FILE_PIPE) || S_ISFIFO(file_type_mode(f)))
+    return -ESPIPE;
+  if (len < 0 || advice < 0 || advice > POSIX_FADV_NOREUSE)
+    return -EINVAL;
+  return 0;
+}
+
+int64_t sys_fadvise64(int fd, off_t offset, off_t len, int advice)
+{
+  struct file *f __free(fput) = fget(fd);
+
+  (void)offset;
+  if (!f)
+    return -EBADF;
+  return file_fadvise(f, len, advice);
+}
+
+/*
+ * readahead(2), Linux ksys_readahead(): only a regular file or a block
+ * device can read ahead (EINVAL otherwise, a pipe included), the
+ * descriptor must be open for reading, and the rest is
+ * fadvise(POSIX_FADV_WILLNEED).
+ */
+int64_t sys_readahead(int fd, off_t offset, size_t count)
+{
+  struct file *f __free(fput) = fget(fd);
+  mode_t type;
+
+  (void)offset;
+  if (!f)
+    return -EBADF;
+  type = file_type_mode(f);
+  if (!file_is(f, FILE_SHMEM) && !S_ISREG(type) && !S_ISBLK(type))
+    return -EINVAL;
+  if (!file_readable(f))
+    return -EBADF;
+  return file_fadvise(f, (off_t)count, POSIX_FADV_WILLNEED);
 }
 
 int64_t sys_statfs(const char *pathname, void *buf)

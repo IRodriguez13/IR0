@@ -30,6 +30,11 @@
 #define CONF_CLOSE_RANGE_CLOEXEC (1U << 2)
 #define FD_BASE 100
 #define THREAD_FLAGS 0x00010f00UL
+/* include/uapi/linux/fadvise.h */
+#define CONF_FADV_NORMAL 0
+#define CONF_FADV_WILLNEED 3
+#define CONF_FADV_NOREUSE 5
+#define CONF_FADV_BAD 6
 
 struct conf_clone_args
 {
@@ -324,3 +329,35 @@ int proc_close_range(void)
 	return CONF_PASS;
 }
 
+/* posix_fadvise(2) and readahead(2): advice only, with Linux's errors. */
+int fs_fadvise_readahead(void)
+{
+	int pipefd[2];
+	long fd;
+	long wfd;
+
+	OK(fd, conf_creat("advice", "some data to advise on\n"));
+	S1(SYS_close, fd);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "advice", O_RDONLY, 0));
+	OK(wfd, S4(SYS_openat, AT_FDCWD, "advice", O_WRONLY, 0));
+	EXPECT(S4(SYS_fadvise64, fd, 0, 0, CONF_FADV_NORMAL), 0);
+	EXPECT(S4(SYS_fadvise64, fd, 0, 4096, CONF_FADV_WILLNEED), 0);
+	EXPECT(S4(SYS_fadvise64, fd, 4096, 1, CONF_FADV_NOREUSE), 0);
+	EXPECT(S4(SYS_fadvise64, wfd, 0, 0, CONF_FADV_WILLNEED), 0);
+	EXPECT_ERR(S4(SYS_fadvise64, fd, 0, 0, CONF_FADV_BAD), EINVAL);
+	EXPECT_ERR(S4(SYS_fadvise64, fd, 0, -1L, CONF_FADV_NORMAL), EINVAL);
+	EXPECT_ERR(S4(SYS_fadvise64, 999, 0, 0, CONF_FADV_NORMAL), EBADF);
+	EXPECT(S3(SYS_readahead, fd, 0, 4096), 0);
+	EXPECT_ERR(S3(SYS_readahead, wfd, 0, 4096), EBADF);
+	EXPECT_ERR(S3(SYS_readahead, 999, 0, 4096), EBADF);
+	EXPECT(S2(SYS_pipe2, pipefd, 0), 0);
+	/* generic_fadvise(): a FIFO is ESPIPE; readahead() wants a file. */
+	EXPECT_ERR(S4(SYS_fadvise64, pipefd[0], 0, 0, CONF_FADV_NORMAL), ESPIPE);
+	EXPECT_ERR(S4(SYS_fadvise64, pipefd[0], 0, 0, CONF_FADV_BAD), ESPIPE);
+	EXPECT_ERR(S3(SYS_readahead, pipefd[0], 0, 4096), EINVAL);
+	S1(SYS_close, pipefd[0]);
+	S1(SYS_close, pipefd[1]);
+	S1(SYS_close, wfd);
+	S1(SYS_close, fd);
+	return CONF_PASS;
+}

@@ -165,6 +165,7 @@
 #define __NR_sethostname     170
 #define __NR_setdomainname   171
 #define __NR_gettid          186
+#define __NR_readahead       187
 #define __NR_tkill           200
 #define __NR_time            201
 #define __NR_futex           202
@@ -174,6 +175,7 @@
 #define __NR_getdents64      217
 #define __NR_set_tid_address 218
 #define __NR_semtimedop      220
+#define __NR_fadvise64       221
 #define __NR_timer_create    222
 #define __NR_timer_settime   223
 #define __NR_timer_gettime   224

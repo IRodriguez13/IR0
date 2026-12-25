@@ -49,6 +49,8 @@ int64_t sys_unlink(const char *pathname);
 int64_t sys_truncate(const char *pathname, off_t length);
 int64_t sys_ftruncate(int fd, off_t length);
 int64_t sys_fallocate(int fd, int mode, off_t offset, off_t len);
+int64_t sys_fadvise64(int fd, off_t offset, off_t len, int advice);
+int64_t sys_readahead(int fd, off_t offset, size_t count);
 int64_t sys_rmdir(const char *pathname);
 int64_t sys_statfs(const char *pathname, void *buf);
 int64_t sys_fstatfs(int fd, void *buf);

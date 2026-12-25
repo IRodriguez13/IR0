@@ -168,6 +168,8 @@ WRAP2(sys_rename, const char *, const char *)
 WRAP2(sys_truncate, const char *, off_t)
 WRAP2(sys_ftruncate, int, off_t)
 WRAP4(sys_fallocate, int, int, off_t, off_t)
+WRAP4(sys_fadvise64, int, off_t, off_t, int)
+WRAP3(sys_readahead, int, off_t, size_t)
 WRAP1(sys_unlink, const char *)
 WRAP3(sys_unlinkat, int, const char *, int)
 WRAP4(sys_renameat, int, const char *, int, const char *)
@@ -401,6 +403,8 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_FSYNC] = wrap_sys_fsync;
   syscall_semantic_table[IR0_SYSCALL_FTRUNCATE] = wrap_sys_ftruncate;
   syscall_semantic_table[IR0_SYSCALL_FALLOCATE] = wrap_sys_fallocate;
+  syscall_semantic_table[IR0_SYSCALL_FADVISE64] = wrap_sys_fadvise64;
+  syscall_semantic_table[IR0_SYSCALL_READAHEAD] = wrap_sys_readahead;
   syscall_semantic_table[IR0_SYSCALL_FUTEX] = wrap_sys_futex;
   syscall_semantic_table[IR0_SYSCALL_GET_ROBUST_LIST] = wrap_sys_get_robust_list;
   syscall_semantic_table[IR0_SYSCALL_GETCWD] = wrap_sys_getcwd;
