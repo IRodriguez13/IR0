@@ -1669,6 +1669,112 @@ int sock_netlink_groups(void)
 	return CONF_PASS;
 }
 
+/* A NETLINK_KOBJECT_UEVENT socket bound to a port id of its own: its id. */
+static long nl_uevent_socket(int flags, uint32_t *portid)
+{
+	struct sockaddr_nl_ a = { AF_NETLINK, 0, 0, 0 };
+	unsigned int alen = sizeof(a);
+	long fd = S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | flags, NL_KOBJECT_UEVENT);
+
+	if (fd < 0 || S3(SYS_bind, fd, &a, sizeof(a)) != 0 ||
+	    S3(SYS_getsockname, fd, &a, &alen) != 0)
+		return -1;
+	*portid = a.pid;
+	return fd;
+}
+
+/*
+ * Netlink between sockets (Linux netlink_unicast()), as udevd's manager
+ * hands devices to its workers: a datagram to a port id reaches the socket
+ * bound to it, from the sender's port id; no such socket is ECONNREFUSED;
+ * a full queue is EAGAIN for a sender that does not wait, while one that
+ * waits sleeps until the receiver takes a datagram; a blocked receiver
+ * wakes for it.
+ */
+int sock_netlink_unicast(void)
+{
+	static char big[4096];
+	struct sockaddr_nl_ to = { AF_NETLINK, 0, 0, 0 };
+	struct sockaddr_nl_ from;
+	unsigned int flen = sizeof(from);
+	long tv[2] = { 5, 0 };
+	uint32_t pa, pb, pc, pd;
+	char buf[16];
+	long a, b, c, d;
+	long pid;
+	long n;
+	long t0;
+	int status;
+	int sent;
+
+	OK(a, nl_uevent_socket(SOCK_NONBLOCK, &pa));
+	OK(b, nl_uevent_socket(SOCK_NONBLOCK, &pb));
+	CHECK(pa != pb);
+	to.pid = pb;
+	EXPECT(S6(SYS_sendto, a, "hello", 5, 0, &to, sizeof(to)), 5);
+	EXPECT(S6(SYS_recvfrom, b, buf, sizeof(buf), 0, &from, &flen), 5);
+	CHECK(rt_memeq(buf, "hello", 5));
+	CHECK(flen == sizeof(from) && from.family == AF_NETLINK);
+	EXPECT(from.pid, pa);
+	EXPECT(from.groups, 0);
+	EXPECT_ERR(S6(SYS_recvfrom, b, buf, sizeof(buf), 0, 0, 0), EAGAIN);
+	/* Nobody at that port. */
+	to.pid = 0x7ffffff0u;
+	EXPECT_ERR(S6(SYS_sendto, a, "x", 1, 0, &to, sizeof(to)), ECONNREFUSED);
+
+	/* Fill b: EAGAIN, and one taken makes room for one. */
+	to.pid = pb;
+	for (sent = 0; sent < 4096; sent++)
+	{
+		n = S6(SYS_sendto, a, big, sizeof(big), 0, &to, sizeof(to));
+		if (n != (long)sizeof(big))
+			break;
+	}
+	EXPECT(n, -EAGAIN);
+	CHECK(sent > 1);
+	EXPECT(S6(SYS_recvfrom, b, big, sizeof(big), 0, 0, 0), (long)sizeof(big));
+	EXPECT(S6(SYS_sendto, a, big, sizeof(big), 0, &to, sizeof(to)), (long)sizeof(big));
+	EXPECT_ERR(S6(SYS_sendto, a, big, sizeof(big), 0, &to, sizeof(to)), EAGAIN);
+
+	/* A sender that waits sleeps until the receiver takes one. */
+	OK(d, nl_uevent_socket(0, &pd));
+	EXPECT(S5(SYS_setsockopt, d, SOL_SOCKET, SO_SNDTIMEO, tv, sizeof(tv)), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		rt_sleep_ms(100);
+		S1(SYS_exit, S6(SYS_recvfrom, b, big, sizeof(big), 0, 0, 0) == (long)sizeof(big) ?
+			     0 : 1);
+	}
+	t0 = rt_now_ms();
+	EXPECT(S6(SYS_sendto, d, big, sizeof(big), 0, &to, sizeof(to)), (long)sizeof(big));
+	CHECK(rt_now_ms() - t0 >= 50);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+
+	/* A receiver blocked in recvfrom(2) wakes for a datagram. */
+	OK(c, nl_uevent_socket(0, &pc));
+	EXPECT(S5(SYS_setsockopt, c, SOL_SOCKET, SO_RCVTIMEO, tv, sizeof(tv)), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		S1(SYS_exit, S6(SYS_recvfrom, c, buf, sizeof(buf), 0, 0, 0) == 3 ? 0 : 1);
+	rt_sleep_ms(100);
+	to.pid = pc;
+	t0 = rt_now_ms();
+	EXPECT(S6(SYS_sendto, a, "abc", 3, 0, &to, sizeof(to)), 3);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	CHECK(rt_now_ms() - t0 < 2000);
+
+	/* Its port is free once the socket is closed. */
+	EXPECT(S1(SYS_close, c), 0);
+	EXPECT_ERR(S6(SYS_sendto, a, "x", 1, 0, &to, sizeof(to)), ECONNREFUSED);
+	EXPECT(S1(SYS_close, d), 0);
+	EXPECT(S1(SYS_close, b), 0);
+	EXPECT(S1(SYS_close, a), 0);
+	return CONF_PASS;
+}
+
 struct genl_req
 {
 	uint32_t len;
