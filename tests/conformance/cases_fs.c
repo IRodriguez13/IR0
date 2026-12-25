@@ -469,6 +469,49 @@ int fs_tmpfs_inode_lifetime(void)
 	return CONF_PASS;
 }
 
+/*
+ * mount(2) data for tmpfs (Linux shmem_parse_one()): mode, uid and gid of
+ * its root, size and nr_inodes for its limits; options Linux takes and IR0
+ * has nothing to do with pass; an unknown one fails the mount. Debian's
+ * mountdevsubfs.sh mounts /dev/shm with "mode=1777", which shm_open(3)
+ * of every user needs.
+ */
+int fs_tmpfs_mount_options(void)
+{
+	struct statfs sfs;
+	struct stat top;
+	struct stat st;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0,
+		  "mode=1777,uid=5,gid=6,size=64k,nr_inodes=4"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t", &st, 0), 0);
+	EXPECT(st.st_mode, S_IFDIR | 01777);
+	EXPECT(st.st_uid, 5);
+	EXPECT(st.st_gid, 6);
+	EXPECT(S2(SYS_statfs, "t", &sfs), 0);
+	EXPECT(sfs.f_blocks, 16);
+	EXPECT(sfs.f_files, 4);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0,
+		  "mode=700,size=1m,huge=never,noswap,inode64"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t", &st, 0), 0);
+	EXPECT(st.st_mode, S_IFDIR | 0700);
+	EXPECT(S2(SYS_statfs, "t", &sfs), 0);
+	EXPECT(sfs.f_blocks, 256);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, "bogus=1"), -EINVAL);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, "mode=9"), -EINVAL);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, "size=12q"), -EINVAL);
+	/* Nothing stays mounted after a refused one. */
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t", &st, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, ".", &top, 0), 0);
+	EXPECT(st.st_dev, top.st_dev);
+	return CONF_PASS;
+}
+
 /* A filesystem with an open file cannot be unmounted (Linux do_umount). */
 int fs_umount_busy(void)
 {
