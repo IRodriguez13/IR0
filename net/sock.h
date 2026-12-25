@@ -146,5 +146,15 @@ void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int p
 /* Uptime in ms @timeo_ms from now; 0, for 0, is never. */
 uint64_t sock_deadline(uint64_t timeo_ms);
 
+/*
+ * Classic BPF socket filters (Linux sk_filter, net/filter.rs) for a family
+ * of C that runs one on what it delivers: the handle (> 0) of the checked
+ * program of struct sock_fprog @val (SO_ATTACH_FILTER), or -errno.
+ */
+int sk_filter_attach(const void *val, size_t len);
+/* How many of the @len bytes at @data the socket of @filter keeps; 0: none. */
+size_t sk_filter_run(int filter, const uint8_t *data, size_t len);
+void sk_filter_release(int filter);
+
 /* Largest option value a family takes or gives. */
 #define SOCK_OPTVAL_MAX 64

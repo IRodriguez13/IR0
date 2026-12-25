@@ -33,7 +33,7 @@ fn main() {
         .arg("--allowlist-type")
         .arg("dev_t|device|rtnl_link_info|ir0_driver_.*|mutex|partition_info_t|completion|ir0_spinlock|ir0_block_.*|drm_device|drm_driver|drm_output|drm_framebuffer|drm_kms_funcs|drm_plane|drm_gem_object|net_device|inet_ifa_conf|ip_route_info|socket|proto_ops|sock_msg|sock_kaddr|sockaddr_in|sock_inet_snap|net_proto_family")
         .arg("--allowlist-var")
-        .arg("E[A-Z0-9]+|IR0_BLOCK_FLAG_.*|DRIVER_[A-Z_]+|AF_INET|AF_UNSPEC|SOCK_(STREAM|DGRAM|RAW|OPTVAL_MAX)|IPPROTO_(IP|ICMP|TCP|UDP|RAW)|IP_(TTL|HDRINCL|MULTICAST_IF|RECVERR)|SOL_SOCKET|SO_BINDTODEVICE|MSG_(PEEK|TRUNC|DONTWAIT)|POLL(ERR|HUP|RDHUP|_READABLE|_WRITABLE|_BUSY_LOOP)|CAP_NET_(RAW|BIND_SERVICE|ADMIN)")
+        .arg("E[A-Z0-9]+|IR0_BLOCK_FLAG_.*|DRIVER_[A-Z_]+|AF_INET|AF_UNSPEC|SOCK_(STREAM|DGRAM|RAW|OPTVAL_MAX)|IPPROTO_(IP|ICMP|TCP|UDP|RAW)|IP_(TTL|HDRINCL|MULTICAST_IF|RECVERR)|SOL_SOCKET|SO_BINDTODEVICE|SO_(ATTACH|DETACH|LOCK)_FILTER|MSG_(PEEK|TRUNC|DONTWAIT)|POLL(ERR|HUP|RDHUP|_READABLE|_WRITABLE|_BUSY_LOOP)|CAP_NET_(RAW|BIND_SERVICE|ADMIN)")
         .arg("-o")
         .arg(&out)
         .arg("--")

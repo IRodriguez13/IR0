@@ -1465,6 +1465,7 @@ int sock_unix_gc_cycles(void)
 
 /* rtnetlink, as getifaddrs(3) talks to it: a dump request, then datagrams to NLMSG_DONE. */
 #define NL_ROUTE	0
+#define NL_KOBJECT_UEVENT	15
 #define NL_DONE		3
 #define NL_ERROR	2
 #define NL_F_REQ_DUMP	0x301
@@ -1911,6 +1912,83 @@ int sock_packet_filter(void)
 	EXPECT_ERR(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), EPERM);
 	EXPECT(S1(SYS_close, tx), 0);
 	EXPECT(S1(SYS_close, rx), 0);
+	return CONF_PASS;
+}
+
+/* Write @text to the sysfs attribute @path: what write(2) returned. */
+static long sysfs_write(const char *path, const char *text)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_WRONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_write, fd, text, rt_strlen(text));
+	(void)S1(SYS_close, fd);
+	return n;
+}
+
+/*
+ * SO_ATTACH_FILTER on a netlink socket, as libudev's monitor sets one
+ * (Linux sk_filter() in netlink_broadcast() and netlink_unicast()): the
+ * program runs on each message, 0 drops it, less than its length keeps
+ * that much. Detached, all of it comes; SO_LOCK_FILTER freezes it.
+ */
+int sock_netlink_filter(void)
+{
+	static const char cpu_uevent[] = "/sys/bus/cpu/devices/cpu0/uevent";
+	/* Kernel uevents: "change@..." whole, nothing else. */
+	struct sock_filter_ change[] = {
+		{ 0x30, 0, 0, 0 },		/* ldb [0] */
+		{ 0x15, 0, 1, 'c' },		/* jeq #'c', 0, drop */
+		{ 0x06, 0, 0, 0xffffffff },	/* ret #-1 */
+		{ 0x06, 0, 0, 0 },		/* drop: ret #0 */
+	};
+	struct sock_filter_ first20[] = { { 0x06, 0, 0, 20 } };
+	struct sock_fprog_ prog = { 4, change };
+	struct sockaddr_nl_ a = { AF_NETLINK, 0, 0, 1 };
+	struct nl_req req = { sizeof(req), RTM_GETLINK_, NL_F_REQ_DUMP, 1, 0, 0, { 0 } };
+	uint8_t buf[2048];
+	long ue, fd, n;
+	int on = 1;
+
+	if (S3(SYS_faccessat, AT_FDCWD, "/sys/kernel", F_OK) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/sys", 0555);
+		(void)S5(SYS_mount, "sysfs", "/sys", "sysfs", 0, 0);
+	}
+	OK(ue, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_KOBJECT_UEVENT));
+	EXPECT(S3(SYS_bind, ue, &a, sizeof(a)), 0);
+	EXPECT(S5(SYS_setsockopt, ue, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), 0);
+	EXPECT(sysfs_write(cpu_uevent, "add"), 3);
+	EXPECT(sysfs_write(cpu_uevent, "change"), 6);
+	OK(n, S6(SYS_recvfrom, ue, buf, sizeof(buf), MSG_DONTWAIT, 0, 0));
+	CHECK(n > 7 && rt_memeq(buf, "change@", 7));
+	EXPECT_ERR(S6(SYS_recvfrom, ue, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), EAGAIN);
+	EXPECT(S5(SYS_setsockopt, ue, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), 0);
+	EXPECT(sysfs_write(cpu_uevent, "add"), 3);
+	OK(n, S6(SYS_recvfrom, ue, buf, sizeof(buf), MSG_DONTWAIT, 0, 0));
+	CHECK(n > 4 && rt_memeq(buf, "add@", 4));
+	EXPECT(S1(SYS_close, ue), 0);
+
+	/* rtnetlink's answers to this socket: the first 20 bytes of each. */
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	prog.len = 1;
+	prog.filter = first20;
+	EXPECT(S5(SYS_setsockopt, fd, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), 0);
+	EXPECT(S6(SYS_sendto, fd, &req, sizeof(req), 0, 0, 0), (long)sizeof(req));
+	EXPECT(S6(SYS_recvfrom, fd, buf, sizeof(buf), 0, 0, 0), 20);
+	EXPECT(*(uint16_t *)(buf + 4), RTM_NEWLINK_);
+	while ((n = S6(SYS_recvfrom, fd, buf, sizeof(buf), MSG_DONTWAIT, 0, 0)) > 0)
+		EXPECT(n, 20);
+	EXPECT(n, -EAGAIN);
+	EXPECT(S5(SYS_setsockopt, fd, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), 0);
+	EXPECT_ERR(S5(SYS_setsockopt, fd, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), ENOENT);
+	EXPECT(S5(SYS_setsockopt, fd, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), 0);
+	EXPECT(S5(SYS_setsockopt, fd, SOL_SOCKET, SO_LOCK_FILTER_, &on, sizeof(on)), 0);
+	EXPECT_ERR(S5(SYS_setsockopt, fd, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), EPERM);
+	EXPECT_ERR(S5(SYS_setsockopt, fd, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), EPERM);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
 

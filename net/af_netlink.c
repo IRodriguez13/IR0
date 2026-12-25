@@ -8,7 +8,8 @@
  * id per socket, requests to the kernel answered at once by the handler of
  * the socket's protocol (netlink_kernels[]), the multicast groups a socket
  * joins, and what it receives queued as datagrams that recvmsg(2) takes one
- * at a time, MSG_PEEK and MSG_TRUNC as Linux has them.
+ * at a time, MSG_PEEK and MSG_TRUNC as Linux has them, through its socket
+ * filter (SO_ATTACH_FILTER) when it has one.
  */
 
 #include "sock.h"
@@ -96,6 +97,8 @@ struct netlink_sock
 	struct nl_dgram **tail;
 	size_t queued;
 	struct netlink_sock *next_bound;
+	int filter;			/* sk_filter_attach()'s handle; 0: none */
+	bool filter_locked;		/* SO_LOCK_FILTER */
 };
 
 static DEFINE_MUTEX(nl_lock);		/* port ids and every queue */
@@ -175,6 +178,14 @@ static int nl_queue(struct netlink_sock *nl, const struct nl_dgram *from, const 
 {
 	struct nl_dgram *d;
 
+	/*
+	 * Linux sk_filter(): what the filter returns is how much of the
+	 * message is kept; a message it drops is not an error.
+	 */
+	if (nl->filter)
+		len = sk_filter_run(nl->filter, msg, len);
+	if (!len)
+		return 0;
 	if (nl->queued + len > NETLINK_QUEUE_MAX)
 		return -ENOBUFS;
 	d = kmalloc(sizeof(*d) + len);
@@ -355,6 +366,55 @@ static int netlink_readable(struct socket *sock)
 	return d ? (int)d->len : 0;
 }
 
+/*
+ * Linux sock_setsockopt() SO_ATTACH_FILTER, SO_DETACH_FILTER and
+ * SO_LOCK_FILTER: a locked filter neither changes nor goes.
+ */
+static int netlink_set_filter(struct netlink_sock *nl, int name, const void *val, socklen_t len)
+{
+	int filter = 0;
+	int ret = 0;
+	int on;
+
+	if (name == SO_ATTACH_FILTER)
+	{
+		filter = sk_filter_attach(val, len);
+		if (filter < 0)
+			return filter;
+	}
+	else if (name == SO_LOCK_FILTER)
+	{
+		if (len < sizeof(int))
+			return -EINVAL;
+		memcpy(&on, val, sizeof(on));
+	}
+	else if (name != SO_DETACH_FILTER)
+		return -ENOPROTOOPT;
+	mutex_lock(&nl_lock);
+	if (name == SO_LOCK_FILTER)
+	{
+		if (nl->filter_locked && !on)
+			ret = -EPERM;
+		else
+			nl->filter_locked = on != 0;
+	}
+	else if (nl->filter_locked)
+		ret = -EPERM;
+	else if (name == SO_DETACH_FILTER && !nl->filter)
+		ret = -ENOENT;
+	else
+	{
+		/* The one it replaces or detaches goes below. */
+		int old = nl->filter;
+
+		nl->filter = filter;
+		filter = old;
+	}
+	mutex_unlock(&nl_lock);
+	sk_filter_release(filter);
+	return ret;
+}
+
 static int netlink_setsockopt(struct socket *sock, int level, int name, const void *val,
 			      socklen_t len)
 {
@@ -362,6 +422,8 @@ static int netlink_setsockopt(struct socket *sock, int level, int name, const vo
 	uint32_t group;
 	int ret = 0;
 
+	if (level == SOL_SOCKET)
+		return netlink_set_filter(nl, name, val, len);
 	if (level != SOL_NETLINK)
 		return -ENOPROTOOPT;
 	if (len < sizeof(int))
@@ -413,6 +475,7 @@ static void netlink_release(struct socket *sock)
 		}
 	}
 	mutex_unlock(&nl_lock);
+	sk_filter_release(nl->filter);
 	while ((d = nl->head))
 	{
 		nl->head = d->next;

@@ -6,16 +6,16 @@
 //! sockets also hear what the host sends. Opening one needs CAP_NET_RAW.
 
 use crate::errno::{
-    Result, EAGAIN, EFAULT, EINVAL, EMSGSIZE, ENETDOWN, ENODEV, ENOENT, ENOPROTOOPT, ENXIO,
+    Result, EAGAIN, EINVAL, EMSGSIZE, ENETDOWN, ENODEV, ENOENT, ENOPROTOOPT, ENXIO,
     EOPNOTSUPP, EPERM, ESOCKTNOSUPPORT,
 };
-use crate::filter::{self, Filter, Insn};
+use crate::filter::{self, Filter};
 use crate::heap::KVec;
 use crate::inet::{opt_int, slot_insert};
 use crate::net::{self, NetDev, PacketBuf, ETH_ALEN};
 use crate::socket::{
     capable_net_raw, Addr, Msg, Proto, SockName, Socket, POLL_READABLE, POLL_WRITABLE, SOCK_DGRAM,
-    SOCK_RAW, SOL_SOCKET,
+    SOCK_RAW, SOL_SOCKET, SO_ATTACH_FILTER, SO_DETACH_FILTER, SO_LOCK_FILTER,
 };
 use crate::sync::SpinLock;
 
@@ -33,13 +33,6 @@ const PACKET_OUTGOING: u8 = 4;
 /// struct sockaddr_ll: the fields before sll_addr, and all of it.
 const SLL_ADDR_OFF: usize = 12;
 const SLL_LEN: usize = 20;
-/// asm-generic/socket.h, the same on every ISA IR0 has.
-const SO_ATTACH_FILTER: i32 = 26;
-const SO_DETACH_FILTER: i32 = 27;
-const SO_LOCK_FILTER: i32 = 44;
-/// struct sock_fprog on a 64-bit ABI: the count, padding, the pointer.
-const FPROG_LEN: usize = 16;
-const INSN_LEN: usize = 8;
 /// Frames a socket keeps before it drops new ones.
 const RX_MAX: usize = 64;
 
@@ -230,27 +223,9 @@ impl PacketSock {
         f(t[self.slot].as_mut().expect("a live packet socket has its slot"))
     }
 
-    /// SO_ATTACH_FILTER: the program the struct sock_fprog in `val` points
-    /// to, copied from the caller and checked (Linux sk_attach_filter()).
+    /// SO_ATTACH_FILTER (Linux sk_attach_filter()).
     fn attach_filter(&self, val: &[u8]) -> Result {
-        if val.len() < FPROG_LEN {
-            return Err(EINVAL);
-        }
-        let len = usize::from(u16::from_ne_bytes([val[0], val[1]]));
-        let mut ptr = [0u8; 8];
-        ptr.copy_from_slice(&val[8..16]);
-        let ptr = u64::from_ne_bytes(ptr);
-        if len == 0 || len > filter::MAX_INSNS {
-            return Err(EINVAL);
-        }
-        let mut insns = KVec::new();
-        insns.reserve(len)?;
-        for i in 0..len {
-            let mut b = [0u8; INSN_LEN];
-            crate::uaccess::copy_from_user(&mut b, ptr + (i * INSN_LEN) as u64).map_err(|_| EFAULT)?;
-            insns.push(Insn::from_bytes(&b))?;
-        }
-        let f = Filter::new(insns)?;
+        let f = Filter::from_fprog(val)?;
         self.with(|p| {
             if p.locked {
                 return Err(EPERM);

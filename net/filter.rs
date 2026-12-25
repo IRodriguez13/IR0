@@ -2,13 +2,20 @@
 //! Classic BPF socket filters (Linux net/core/filter.c): the program
 //! SO_ATTACH_FILTER gives, checked once as bpf_check_classic() does, then
 //! run on every packet a socket would receive. What it returns is how many
-//! bytes of the packet the socket keeps; 0 drops it.
+//! bytes of the packet the socket keeps; 0 drops it. A family keeps the
+//! filter of its sockets itself (packet.rs), or here, by handle (Linux
+//! sk->sk_filter), when it is written in C (af_netlink.c).
 
-use crate::errno::{Result, EINVAL};
+use crate::errno::{Result, EFAULT, EINVAL};
 use crate::heap::KVec;
+use crate::inet::slot_insert;
+use crate::sync::SpinLock;
 
 /// Linux BPF_MAXINSNS.
-pub const MAX_INSNS: usize = 4096;
+const MAX_INSNS: usize = 4096;
+/// struct sock_fprog on a 64-bit ABI: the count, padding, the pointer.
+const FPROG_LEN: usize = 16;
+const INSN_LEN: usize = 8;
 /// Linux BPF_MEMWORDS.
 const MEM_WORDS: usize = 16;
 
@@ -141,6 +148,30 @@ fn valid_code(code: u16) -> bool {
 }
 
 impl Filter {
+    /// Linux sk_attach_filter(): the program the struct sock_fprog in `val`
+    /// (an option's kernel copy) points to, copied from the caller and
+    /// checked.
+    pub fn from_fprog(val: &[u8]) -> Result<Self> {
+        if val.len() < FPROG_LEN {
+            return Err(EINVAL);
+        }
+        let len = usize::from(u16::from_ne_bytes([val[0], val[1]]));
+        let mut ptr = [0u8; 8];
+        ptr.copy_from_slice(&val[8..16]);
+        let ptr = u64::from_ne_bytes(ptr);
+        if len == 0 || len > MAX_INSNS {
+            return Err(EINVAL);
+        }
+        let mut insns = KVec::new();
+        insns.reserve(len)?;
+        for i in 0..len {
+            let mut b = [0u8; INSN_LEN];
+            crate::uaccess::copy_from_user(&mut b, ptr + (i * INSN_LEN) as u64).map_err(|_| EFAULT)?;
+            insns.push(Insn::from_bytes(&b))?;
+        }
+        Filter::new(insns)
+    }
+
     /// Linux bpf_check_classic(): every code known, jumps forward and inside
     /// the program, no division by a zero constant, scratch memory in range
     /// and written before it is read on every path, a return at the end.
@@ -268,6 +299,34 @@ impl Filter {
             }
         }
         0
+    }
+}
+
+/// The filters of the sockets of C families: handle n is slot n - 1. A
+/// leaf: a family runs them under its own lock.
+static ATTACHED: SpinLock<KVec<Option<Filter>>> = SpinLock::new_leaf(KVec::new());
+
+/// SO_ATTACH_FILTER for a family of C: the handle (> 0) of the program
+/// `val` gives.
+pub fn attach(val: &[u8]) -> Result<usize> {
+    let f = Filter::from_fprog(val)?;
+    Ok(slot_insert(&mut ATTACHED.lock(), f)? + 1)
+}
+
+/// Linux sk_filter_trim_cap(): how many bytes of `data`, a message with no
+/// link or network header, the socket of filter `handle` keeps; 0 drops it.
+pub fn run_attached(handle: usize, data: &[u8]) -> usize {
+    let keep = match ATTACHED.lock().get(handle.wrapping_sub(1)) {
+        Some(Some(f)) => f.run(&Packet { data, net_off: 0, protocol: 0, pkttype: 0, ifindex: 0, hatype: 0 }),
+        _ => return data.len(),
+    };
+    data.len().min(keep as usize)
+}
+
+/// The socket of filter `handle` detached it or closed.
+pub fn release(handle: usize) {
+    if let Some(slot) = ATTACHED.lock().get_mut(handle.wrapping_sub(1)) {
+        *slot = None;
     }
 }
 

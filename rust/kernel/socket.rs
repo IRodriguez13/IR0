@@ -24,6 +24,9 @@ pub const IPPROTO_UDP: i32 = bindings::IPPROTO_UDP as i32;
 pub const IPPROTO_RAW: i32 = bindings::IPPROTO_RAW as i32;
 pub const SOL_SOCKET: i32 = bindings::SOL_SOCKET as i32;
 pub const SO_BINDTODEVICE: i32 = bindings::SO_BINDTODEVICE as i32;
+pub const SO_ATTACH_FILTER: i32 = bindings::SO_ATTACH_FILTER as i32;
+pub const SO_DETACH_FILTER: i32 = bindings::SO_DETACH_FILTER as i32;
+pub const SO_LOCK_FILTER: i32 = bindings::SO_LOCK_FILTER as i32;
 pub const IP_TTL: i32 = bindings::IP_TTL as i32;
 pub const IP_HDRINCL: i32 = bindings::IP_HDRINCL as i32;
 pub const IP_MULTICAST_IF: i32 = bindings::IP_MULTICAST_IF as i32;
@@ -645,4 +648,41 @@ pub extern "C" fn sock_udp_walk(cb: WalkCb, ctx: *mut c_void) -> c_int {
 #[no_mangle]
 pub extern "C" fn sock_raw_walk(cb: WalkCb, ctx: *mut c_void) -> c_int {
     crate::raw_sock::walk(|s| walk_row(cb, ctx, s))
+}
+
+/// Linux sk_attach_filter() for a family of C (`net/sock.h`): the handle of
+/// the program the option `val` (`len` bytes) gives, or -errno.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn sk_filter_attach(val: *const u8, len: usize) -> c_int {
+    if val.is_null() {
+        return EINVAL.to_c();
+    }
+    // SAFETY: the socket layer's kernel copy of the option, len bytes, valid
+    // for the call.
+    let val = unsafe { core::slice::from_raw_parts(val, len) };
+    match crate::filter::attach(val) {
+        Ok(handle) => handle as c_int,
+        Err(e) => e.to_c(),
+    }
+}
+
+/// How many of the `len` bytes at `data` the socket of `filter` keeps.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn sk_filter_run(filter: c_int, data: *const u8, len: usize) -> usize {
+    if data.is_null() || filter <= 0 {
+        return len;
+    }
+    // SAFETY: the family owns len bytes at data for the call.
+    let data = unsafe { core::slice::from_raw_parts(data, len) };
+    crate::filter::run_attached(filter as usize, data)
+}
+
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn sk_filter_release(filter: c_int) {
+    if filter > 0 {
+        crate::filter::release(filter as usize);
+    }
 }
