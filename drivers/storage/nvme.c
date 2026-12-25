@@ -14,6 +14,7 @@
 #include "nvme.h"
 
 #include <ir0/blockdev.h>
+#include <ir0/clock.h>
 #include <ir0/device.h>
 #include <ir0/errno.h>
 #include <ir0/io.h>
@@ -56,6 +57,13 @@
 #define NVME_CQ_BYTES    (NVME_Q_DEPTH * 16u)
 #define NVME_BAR_PAGES   8u
 #define NVME_IDENT_BYTES 4096u
+
+/*
+ * How long a command may take (Linux nvme_io_timeout), and a bound on the
+ * polls for while the clock does not run yet.
+ */
+#define NVME_CMD_TIMEOUT_MS    30000u
+#define NVME_CMD_TIMEOUT_SPINS (64ull * 2000000ull)
 
 struct nvme_cmd
 {
@@ -199,74 +207,64 @@ static int nvme_wait_csts(struct nvme_ctrl *c, int want_rdy)
 	return -EIO;
 }
 
-static int nvme_submit_admin(struct nvme_ctrl *c, struct nvme_cmd *cmd)
+/*
+ * Put @cmd in queue @qid and wait for its own completion. A command is never
+ * given up while the controller may still run it: it would move data through
+ * buffers the next command reuses. Past NVME_CMD_TIMEOUT_MS the controller is
+ * given up instead (Linux resets it, then removes it if that fails).
+ */
+static int nvme_submit(struct nvme_ctrl *c, uint16_t qid, struct nvme_cmd *sq,
+		       volatile struct nvme_cqe *cq, uint16_t *sq_tail,
+		       uint16_t *cq_head, uint16_t *cq_phase,
+		       struct nvme_cmd *cmd)
 {
-	uint16_t tail = c->admin_sq_tail;
-	uint32_t spin;
 	uint16_t cid = c->next_cid++;
+	uint64_t start = clock_get_uptime_milliseconds();
+	uint64_t spin = 0;
 
 	cmd->cdw0 = (cmd->cdw0 & 0xFFFFu) | ((uint32_t)cid << 16);
-	nvme_asq(c)[tail] = *cmd;
-	c->admin_sq_tail = (uint16_t)((tail + 1u) & NVME_Q_MASK);
+	sq[*sq_tail] = *cmd;
+	*sq_tail = (uint16_t)((*sq_tail + 1u) & NVME_Q_MASK);
 	mb(); /* the command is in memory before the doorbell rings */
-	*nvme_sq_doorbell(c, 0) = c->admin_sq_tail;
+	*nvme_sq_doorbell(c, qid) = *sq_tail;
 
-	for (spin = 0; spin < 2000000u; spin++)
+	for (;;)
 	{
-		volatile struct nvme_cqe *cqe = &nvme_acq(c)[c->admin_cq_head];
-		uint16_t phase = (uint16_t)((cqe->dw3 >> 16) & 1u);
-		uint16_t status;
+		volatile struct nvme_cqe *cqe = &cq[*cq_head];
+		uint32_t dw3 = cqe->dw3;
 
-		if (phase != c->admin_cq_phase)
+		if (((dw3 >> 16) & 1u) != *cq_phase)
 		{
+			if (clock_get_uptime_milliseconds() - start >
+				    NVME_CMD_TIMEOUT_MS ||
+			    ++spin > NVME_CMD_TIMEOUT_SPINS)
+			{
+				c->ready = 0;
+				klog_error("NVME", "a command did not complete: controller given up");
+				return -EIO;
+			}
 			nvme_delay();
 			continue;
 		}
-		status = (uint16_t)((cqe->dw3 >> 17) & 0x7FFu);
-		c->admin_cq_head = (uint16_t)((c->admin_cq_head + 1u) & NVME_Q_MASK);
-		if (c->admin_cq_head == 0)
-			c->admin_cq_phase ^= 1u;
-		*nvme_cq_doorbell(c, 0) = c->admin_cq_head;
-		if (status != 0)
-			return -EIO;
-		return 0;
+		*cq_head = (uint16_t)((*cq_head + 1u) & NVME_Q_MASK);
+		if (*cq_head == 0)
+			*cq_phase ^= 1u;
+		*nvme_cq_doorbell(c, qid) = *cq_head;
+		if ((uint16_t)(dw3 & 0xFFFFu) == cid)
+			return ((dw3 >> 17) & 0x7FFu) ? -EIO : 0;
 	}
-	return -EIO;
+}
+
+static int nvme_submit_admin(struct nvme_ctrl *c, struct nvme_cmd *cmd)
+{
+	return nvme_submit(c, 0, nvme_asq(c), nvme_acq(c), &c->admin_sq_tail,
+			   &c->admin_cq_head, &c->admin_cq_phase, cmd);
 }
 
 static int nvme_submit_io(struct nvme_ctrl *c, struct nvme_cmd *cmd)
 {
-	uint16_t tail = c->io_sq_tail;
-	uint32_t spin;
-	uint16_t cid = c->next_cid++;
-
-	cmd->cdw0 = (cmd->cdw0 & 0xFFFFu) | ((uint32_t)cid << 16);
-	nvme_iosq(c)[tail] = *cmd;
-	c->io_sq_tail = (uint16_t)((tail + 1u) & NVME_Q_MASK);
-	mb(); /* the command is in memory before the doorbell rings */
-	*nvme_sq_doorbell(c, 1) = c->io_sq_tail;
-
-	for (spin = 0; spin < 2000000u; spin++)
-	{
-		volatile struct nvme_cqe *cqe = &nvme_iocq(c)[c->io_cq_head];
-		uint16_t phase = (uint16_t)((cqe->dw3 >> 16) & 1u);
-		uint16_t status;
-
-		if (phase != c->io_cq_phase)
-		{
-			nvme_delay();
-			continue;
-		}
-		status = (uint16_t)((cqe->dw3 >> 17) & 0x7FFu);
-		c->io_cq_head = (uint16_t)((c->io_cq_head + 1u) & NVME_Q_MASK);
-		if (c->io_cq_head == 0)
-			c->io_cq_phase ^= 1u;
-		*nvme_cq_doorbell(c, 1) = c->io_cq_head;
-		if (status != 0)
-			return -EIO;
-		return 0;
-	}
-	return -EIO;
+	return nvme_submit(c, 1, nvme_iosq(c), nvme_iocq(c), &c->io_sq_tail,
+			   &c->io_cq_head, &c->io_cq_phase, cmd);
 }
 
 static int nvme_identify(struct nvme_ctrl *c, uint32_t nsid, uint32_t cns)
