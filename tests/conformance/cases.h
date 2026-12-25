@@ -503,6 +503,7 @@ CONF_CASE(copy_splice)
 CONF_CASE(copy_tee)
 CONF_CASE(copy_vmsplice)
 CONF_CASE(procfs_pid_syscall_blocked)
+CONF_CASE(proc_sigchld_siginfo)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

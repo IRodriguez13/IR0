@@ -1230,20 +1230,6 @@ static const int signal_default_terminate[] = {
 	SIGABRT, SIGPIPE,
 };
 
-/* Tell the parent of @leader about its stop or continue. Registry lock held. */
-static void notify_parent_cldstop(process_t *leader)
-{
-	process_t *parent = leader->ppid > 0 ? find_task_by_vpid(leader->ppid)
-					     : NULL;
-
-	if (!parent)
-		return;
-	if (parent->sighand &&
-	    !(parent->sighand->action[SIGCHLD].flags & SA_NOCLDSTOP))
-		(void)send_signal_locked(SIGCHLD, NULL, parent, 1);
-	process_wait_wake_blocked_parent(parent, leader);
-}
-
 void signal_group_stop_check(process_t *t)
 {
 	process_t *leader = find_task_by_vpid(t->tgid);
@@ -1259,7 +1245,7 @@ void signal_group_stop_check(process_t *t)
 	}
 	leader->jobctl_stop_sig = leader->jobctl_group_stop;
 	leader->jobctl_group_stop = 0;
-	notify_parent_cldstop(leader);
+	do_notify_parent_cldstop(leader, CLD_STOPPED);
 }
 
 /*
@@ -1365,7 +1351,7 @@ static void signal_group_continue(process_t *t)
 	leader->jobctl_group_stop = 0;
 	leader->jobctl_stop_sig = 0;
 	leader->jobctl_continued = 1;
-	notify_parent_cldstop(leader);
+	do_notify_parent_cldstop(leader, CLD_CONTINUED);
 }
 
 void exit_if_killed(void)

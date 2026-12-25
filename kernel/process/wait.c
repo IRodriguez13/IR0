@@ -259,13 +259,14 @@ static process_t *wait_find_jobctl(process_t *parent, pid_t pid,
 	return NULL;
 }
 
-/* All that @child used, with its children. Registry lock held. */
-static void wait_child_usage(const process_t *child, struct task_usage *usage)
+/* All that @child used, with its children, and its uid. Registry lock held. */
+static void wait_child_describe(const process_t *child, struct wait_child *out)
 {
 	struct task_usage children;
 
-	process_group_usage(child, usage, &children);
-	task_usage_add(usage, &children);
+	process_group_usage(child, &out->usage, &children);
+	task_usage_add(&out->usage, &children);
+	out->uid = child->uid;
 }
 
 /*
@@ -294,7 +295,7 @@ static int wait_report_jobctl(process_t *child, int *status, int options,
 	return pid;
 }
 
-int process_wait(pid_t pid, int *status, int options, struct task_usage *usage)
+int process_wait(pid_t pid, int *status, int options, struct wait_child *child)
 {
 	process_t *p;
 	int found_child;
@@ -345,16 +346,16 @@ int process_wait(pid_t pid, int *status, int options, struct task_usage *usage)
 		}
 
 		if (zombie) {
-			struct task_usage used;
+			struct wait_child used;
 			process_t *parent;
 			int status_val;
 			pid_t reaped_pid;
 
 			status_val = process_child_wait_status_word(zombie);
 			reaped_pid = zombie->task.pid;
-			wait_child_usage(zombie, &used);
-			if (usage)
-				*usage = used;
+			wait_child_describe(zombie, &used);
+			if (child)
+				*child = used;
 			if (active_opts & WNOWAIT)
 			{
 				process_registry_unlock(irq_flags);
@@ -366,7 +367,8 @@ int process_wait(pid_t pid, int *status, int options, struct task_usage *usage)
 			/* Linux wait_task_zombie(): the reaper inherits the usage. */
 			parent = find_task_by_vpid(process_get_current()->tgid);
 			if (parent)
-				task_usage_add(&parent->children_usage, &used);
+				task_usage_add(&parent->children_usage,
+					       &used.usage);
 			/* Off the list before anyone else can reap it. */
 			(void)process_release_locked(zombie);
 			process_registry_unlock(irq_flags);
@@ -387,8 +389,8 @@ int process_wait(pid_t pid, int *status, int options, struct task_usage *usage)
 
 			if (stopped)
 			{
-				if (usage)
-					wait_child_usage(stopped, usage);
+				if (child)
+					wait_child_describe(stopped, child);
 				return wait_report_jobctl(stopped, status,
 							  active_opts,
 							  irq_flags);

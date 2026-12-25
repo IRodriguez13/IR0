@@ -142,6 +142,12 @@ _Static_assert(offsetof(struct sigaltstack, ss_size) == 16, "ss_size");
 #define TRAP_BRKPT    1
 #define TRAP_TRACE    2
 #define TRAP_HWBKPT   4
+/* Linux uapi si_code of SIGCHLD (asm-generic/siginfo.h). */
+#define CLD_EXITED    1
+#define CLD_KILLED    2
+#define CLD_DUMPED    3
+#define CLD_STOPPED   5
+#define CLD_CONTINUED 6
 
 /* Linux uapi si_code of the senders (<= 0 come from userspace). */
 #define SI_USER       0

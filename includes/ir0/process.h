@@ -805,11 +805,15 @@ DEFINE_FREE(put_task, process_t *, if (_T) put_task_struct(_T))
 void put_task_dead(process_t *p);
 void process_resources_release_on_exit(process_t *dying);
 
-/*
- * wait4(2). Of the child that is reported, *@usage, if not NULL, gets what it
- * and the children it waited for used.
- */
-int process_wait(pid_t pid, int *status, int options, struct task_usage *usage);
+/* What a wait learns of the child it reports, besides its status word. */
+struct wait_child
+{
+	struct task_usage usage; /* of it and the children it waited for */
+	uint32_t uid; /* its real uid (Linux task_uid()) */
+};
+
+/* wait4(2). *@child, if not NULL, describes the child that is reported. */
+int process_wait(pid_t pid, int *status, int options, struct wait_child *child);
 
 struct rusage;
 void task_usage_add(struct task_usage *sum, const struct task_usage *more);
@@ -910,6 +914,12 @@ static inline int process_is_alive(const process_t *p)
 int process_wait_child_matches_blocked_target(const process_t *parent,
 					      const process_t *child);
 void process_wait_wake_blocked_parent(process_t *parent, process_t *child);
+/*
+ * Tell the parent of @leader that its group stopped or went on (@why is
+ * CLD_STOPPED or CLD_CONTINUED; Linux do_notify_parent_cldstop()).
+ * Registry lock held.
+ */
+void do_notify_parent_cldstop(process_t *leader, int why);
 
 /* Linux wait status word for a zombie (exit << 8 or WTERMSIG). */
 int process_child_wait_status_word(const process_t *child);

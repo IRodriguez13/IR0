@@ -34,13 +34,6 @@
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
 
-/* Linux uapi si_code for SIGCHLD (asm-generic/siginfo.h). */
-#define CLD_EXITED 1
-#define CLD_KILLED 2
-#define CLD_DUMPED 3
-#define CLD_STOPPED 5
-#define CLD_CONTINUED 6
-
 _Static_assert(offsetof(siginfo_t, _sifields) == 16,
 	       "waitid si_pid is the siginfo union");
 
@@ -961,7 +954,7 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 
 /* Body of sys_wait4 once pid and options are already the wait4 ABI. */
 static int64_t wait4_reap(pid_t pid, int *status, int options,
-			  struct task_usage *usage)
+			  struct wait_child *child)
 {
   /* -INT_MIN is not a process group (kernel_wait4()). */
   if (pid == INT32_MIN)
@@ -976,7 +969,7 @@ static int64_t wait4_reap(pid_t pid, int *status, int options,
   }
 
   {
-    int64_t ret = process_wait(pid, status, options, usage);
+    int64_t ret = process_wait(pid, status, options, child);
 
     if (IR0_DEBUG_WAIT)
     {
@@ -1000,7 +993,7 @@ static int wait_put_rusage(void *ru, const struct task_usage *usage)
 
 int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
 {
-  struct task_usage usage;
+  struct wait_child child;
   int64_t ret;
   int word = 0;
 
@@ -1017,7 +1010,7 @@ int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
   /* Linux kernel_wait4(): unknown option bits fail before any lookup. */
   if ((unsigned int)options & ~(unsigned int)WAIT4_VALID_OPTIONS)
     return -EINVAL;
-  ret = wait4_reap(pid, &word, options, &usage);
+  ret = wait4_reap(pid, &word, options, &child);
   if (ret <= 0)
     return ret;
   /* The child is reaped first: a bad pointer is then EFAULT. */
@@ -1025,7 +1018,7 @@ int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
     *status = word;
   else if (status && copy_to_user(status, &word, sizeof(word)) != 0)
     return -EFAULT;
-  return wait_put_rusage(rusage, &usage) != 0 ? -EFAULT : ret;
+  return wait_put_rusage(rusage, &child.usage) != 0 ? -EFAULT : ret;
 }
 
 /*
@@ -1044,8 +1037,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	int child_status;
 	int64_t ret;
 	siginfo_t info;
-	struct task_usage usage;
-
+	struct wait_child child;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -1090,8 +1082,8 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	wait_opts = options & ~WEXITED;
 	if (!(options & WEXITED))
 		wait_opts |= __WNOEXIT;
-	ret = wait4_reap(wait_pid, &raw, wait_opts, &usage);
-	if (ret > 0 && wait_put_rusage(ru, &usage) != 0)
+	ret = wait4_reap(wait_pid, &raw, wait_opts, &child);
+	if (ret > 0 && wait_put_rusage(ru, &child.usage) != 0)
 		return -EFAULT;
 	if (ret < 0 || !infop)
 		return ret < 0 ? ret : 0;
@@ -1120,13 +1112,11 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 		info.si_code = (raw & 0x80) ? CLD_DUMPED : CLD_KILLED;
 		child_status = raw & 0x7f;
 	}
-	/*
-	 * siginfo_t's union is the Linux _sigchld slot (same bytes as
-	 * si_addr): si_pid at the start, si_status eight bytes later.
-	 */
-	memcpy(&info._sifields, &child_pid, sizeof(child_pid));
-	memcpy((char *)&info._sifields + 8, &child_status,
-	       sizeof(child_status));
+	/* Linux wait_task_zombie() and friends: the child and its real uid. */
+	info._sifields._sigchld.si_pid = child_pid;
+	info._sifields._sigchld.si_status = child_status;
+	if (ret > 0)
+		info._sifields._sigchld.si_uid = child.uid;
 
 	if (process_get_current()->mode == KERNEL_MODE)
 	{
