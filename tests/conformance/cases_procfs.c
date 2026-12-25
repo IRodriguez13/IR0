@@ -537,6 +537,27 @@ int poll_sock_sleeps_through_other_sockets(void)
 }
 
 /* The cpu jiffies of /proc/stat add up to uptime * USER_HZ per CPU. */
+/*
+ * Linux starts init with HOME=/ and TERM=linux (init/main.c envp_init):
+ * Debian's rcS scripts ran setterm without a TERM.
+ */
+int procfs_init_environment(void)
+{
+	static const char want[] = "HOME=/\0TERM=linux\0";
+	char buf[128];
+	long fd, n;
+
+	ensure_proc();
+	fd = S3(SYS_openat, AT_FDCWD, "/proc/1/environ", O_RDONLY);
+	CHECK(fd >= 0);
+	rt_fill(buf, 0, sizeof(buf));
+	n = S3(SYS_read, fd, buf, sizeof(buf));
+	S1(SYS_close, fd);
+	EXPECT(n, (long)sizeof(want) - 1);
+	CHECK(rt_memeq(buf, want, sizeof(want) - 1));
+	return CONF_PASS;
+}
+
 int procfs_cpu_jiffies_vs_uptime(void)
 {
 	long up0, up1, sum, ncpu, want;

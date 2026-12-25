@@ -357,8 +357,11 @@ static int handoff_prepare_init_task(void *context)
 static long handoff_load_init(void *context, const char *path,
 			      char *const argv[])
 {
+	/* Linux init/main.c envp_init: what init and its scripts start with. */
+	static char *envp_init[] = { "HOME=/", "TERM=linux", NULL };
+
 	(void)context;
-	return kexecve(path, argv, NULL);
+	return kexecve(path, argv, envp_init);
 }
 
 static int handoff_spawn_idle(void *context)
