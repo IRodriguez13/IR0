@@ -33,8 +33,6 @@
 #define PL011_INT_RT	  (1u << 6)	/* receive timeout: bytes left below it */
 #define PL011_INT_ALL	  0x7FFu
 #define PL011_RX_BURST	  32
-/* Bytes one interrupt takes at most (Linux pl011_rx_chars(): 256). */
-#define PL011_RX_MAX	  256U
 #define PL011_CR_UARTEN	  (1u << 0)
 #define PL011_CR_TXE	  (1u << 8)
 #define PL011_CR_RXE	  (1u << 9)
@@ -112,27 +110,29 @@ void pl011_puts(const char *s)
 static void pl011_irq(uint32_t irq, void *data)
 {
 	char buf[PL011_RX_BURST];
-	unsigned int left = PL011_RX_MAX;
 
 	(void)irq;
 	(void)data;
-	*pl011_reg(PL011_ICR) = PL011_INT_RX | PL011_INT_RT;
 	/*
-	 * Until the FIFO is empty: with bytes left in it no new interrupt
-	 * comes (QEMU raises RX only on the first byte of an empty FIFO), and
-	 * the rest of a line would wait for ever.
+	 * Drain the FIFO, and acknowledge only once it is empty: QEMU raises
+	 * RX for a byte that arrives (and drops it as bytes are read), never
+	 * for bytes still queued, so a byte left behind (the rest of a long
+	 * line) would wait for ever. The host's input bounds the loop.
 	 */
-	while (left && !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
+	for (;;)
 	{
 		size_t n = 0;
 
-		while (n < sizeof(buf) && left &&
-		       !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
-		{
+		while (n < sizeof(buf) && !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
 			buf[n++] = (char)(*pl011_reg(PL011_DR) & 0xFFu);
-			left--;
-		}
-		(void)tty_receive_buf(&console_tty, buf, n);
+		if (n)
+			(void)tty_receive_buf(&console_tty, buf, n);
+		if (!(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
+			continue;
+		*pl011_reg(PL011_ICR) = PL011_INT_RX | PL011_INT_RT;
+		/* A byte that came before the acknowledgement raised nothing. */
+		if (*pl011_reg(PL011_FR) & PL011_FR_RXFE)
+			return;
 	}
 }
 
