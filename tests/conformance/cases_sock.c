@@ -17,6 +17,13 @@
 #include <netinet/in.h>
 #include <string.h>
 
+/* sock_netlink_enobufs */
+#define NL_FLOOD_MAX		4096
+#define SOL_NETLINK_		270
+#define NETLINK_NO_ENOBUFS_	5
+#define NL_POLLIN		0x1
+#define NL_POLLERR		0x8
+
 #define WAIT_MS 5000L
 /* A bulk TCP stream over lo: larger than any window, written in big chunks. */
 #define TCP_BULK_BYTES	(4L << 20)
@@ -2580,6 +2587,106 @@ int sock_rtnetlink_getlink_by_name(void)
 	EXPECT(nl_getlink_name(fd, "lo", 1), 1);
 	EXPECT(nl_getlink_name(fd, "nosuch0", 1), -ENODEV);
 	EXPECT(nl_getlink_name(fd, "lo", 0), -EINVAL);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* Ask for lo @n times without reading: the answers fill the queue. */
+static int nl_flood(long fd, int n)
+{
+	struct nl_getlink req = { sizeof(req), RTM_GETLINK_, 0x1, 7, 0, { 0 },
+				  8, 29, 9, 7, IFLA_IFNAME_, "lo" };
+	int i;
+
+	for (i = 0; i < n; i++)
+	{
+		if (S6(SYS_sendto, fd, &req, req.len, MSG_DONTWAIT, 0, 0) != (long)req.len)
+			return 0;
+	}
+	return 1;
+}
+
+static long nl_so_error(long fd)
+{
+	int v = -1;
+	unsigned int len = sizeof(v);
+
+	if (S5(SYS_getsockopt, fd, SOL_SOCKET, SO_ERROR, &v, &len) != 0)
+		return -1;
+	return v;
+}
+
+/* Datagrams queued on @fd, taken until there are none. */
+static long nl_drain(long fd, uint8_t *buf, size_t cap)
+{
+	long n = 0;
+
+	while (S6(SYS_recvfrom, fd, buf, cap, MSG_DONTWAIT, 0, 0) > 0)
+		n++;
+	return n;
+}
+
+/*
+ * A netlink receive queue that overflows drops what does not fit and
+ * reports it once (Linux netlink_overrun()): the next recvmsg fails with
+ * ENOBUFS, which also clears SO_ERROR, and poll says POLLERR until then.
+ * The socket stays congested, dropping, until its queue is empty.
+ * NETLINK_NO_ENOBUFS turns the report off.
+ */
+int sock_netlink_enobufs(void)
+{
+	static uint8_t buf[4096];
+	struct
+	{
+		int fd;
+		short events;
+		short revents;
+	} p = { .events = NL_POLLIN };
+	long ts[2] = { 0, 0 };
+	long fd;
+	long n;
+	int on = 1;
+
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	CHECK(nl_flood(fd, NL_FLOOD_MAX));
+	p.fd = (int)fd;
+	EXPECT(S5(SYS_ppoll, &p, 1, ts, 0, 8), 1);
+	CHECK((p.revents & (NL_POLLIN | NL_POLLERR)) == (NL_POLLIN | NL_POLLERR));
+	EXPECT_ERR(S6(SYS_recvfrom, fd, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), ENOBUFS);
+	EXPECT(nl_so_error(fd), 0);
+	/* What was queued before the overflow is still there. */
+	n = S6(SYS_recvfrom, fd, buf, sizeof(buf), MSG_DONTWAIT, 0, 0);
+	CHECK(n >= 32 && *(uint16_t *)(buf + 4) == RTM_NEWLINK_);
+	/* Congested: one more answer is dropped, and not reported again. */
+	CHECK(nl_flood(fd, 1));
+	CHECK(nl_drain(fd, buf, sizeof(buf)) > 0);
+	EXPECT_ERR(S6(SYS_recvfrom, fd, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), EAGAIN);
+	EXPECT(nl_so_error(fd), 0);
+	/* An empty queue ends the congestion. */
+	EXPECT(nl_getlink_name(fd, "lo", 1), 1);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* Overflowed again, SO_ERROR reports it once. */
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	CHECK(nl_flood(fd, NL_FLOOD_MAX));
+	EXPECT(nl_so_error(fd), ENOBUFS);
+	EXPECT(nl_so_error(fd), 0);
+	n = S6(SYS_recvfrom, fd, buf, sizeof(buf), MSG_DONTWAIT, 0, 0);
+	CHECK(n >= 32);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* NETLINK_NO_ENOBUFS: the overflow drops, silently. */
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	EXPECT(S5(SYS_setsockopt, fd, SOL_NETLINK_, NETLINK_NO_ENOBUFS_, &on, sizeof(on)), 0);
+	CHECK(nl_flood(fd, NL_FLOOD_MAX));
+	p.fd = (int)fd;
+	p.revents = 0;
+	EXPECT(S5(SYS_ppoll, &p, 1, ts, 0, 8), 1);
+	CHECK(p.revents == NL_POLLIN);
+	EXPECT(nl_so_error(fd), 0);
+	n = nl_drain(fd, buf, sizeof(buf));
+	CHECK(n > 0 && n < NL_FLOOD_MAX);
+	EXPECT(nl_getlink_name(fd, "lo", 1), 1);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
