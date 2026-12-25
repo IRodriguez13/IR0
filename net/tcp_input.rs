@@ -399,8 +399,9 @@ fn data(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
     if !seg.data.is_empty()
         && matches!(t.state, State::Established | State::FinWait1 | State::FinWait2)
     {
-        if !t.owned {
-            // Data for a socket that is gone (Linux tcp_rcv_state_process).
+        if !t.owned && t.listener == 0 {
+            // Data for a socket that is gone (Linux tcp_rcv_state_process);
+            // one still waiting in the accept queue keeps it for accept().
             output::rst_at(t, t.nxt, out);
             t.abort(ECONNRESET);
             return;

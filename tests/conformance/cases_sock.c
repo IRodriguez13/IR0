@@ -25,6 +25,9 @@
 #define TCP_BULK_WAIT_S	10
 /* Open at once over lo: 2 ends each, far past a table of 64. */
 #define TCP_MANY_CONNS	100
+/* Streams written at once, before any is accepted (parallel downloads). */
+#define TCP_PAR_CONNS	4
+#define TCP_PAR_BYTES	(1L << 20)
 
 static unsigned int unix_addr(struct sockaddr_un *a, const char *path)
 {
@@ -809,9 +812,8 @@ int sock_udp_blocking_recv(void)
 /* sendmsg(2), recvmsg(2) and the names of IPv4 sockets, over loopback. */
 static char tcp_bulk_buf[TCP_BULK_WRITE];
 
-static int tcp_bulk_writer(long fd)
+static int tcp_bulk_writer(long fd, long left)
 {
-	long left = TCP_BULK_BYTES;
 	long n;
 
 	memset(tcp_bulk_buf, 'b', sizeof(tcp_bulk_buf));
@@ -862,7 +864,7 @@ int sock_tcp_bulk_lo(void)
 	if (pid == 0)
 	{
 		S1(SYS_close, c);
-		rt_exit(tcp_bulk_writer(fd));
+		rt_exit(tcp_bulk_writer(fd, TCP_BULK_BYTES));
 	}
 	EXPECT(S1(SYS_close, fd), 0);
 	pfd.fd = (int)c;
@@ -934,6 +936,75 @@ int sock_tcp_many_lo(void)
 		EXPECT(b, (unsigned char)(255 - i));
 		EXPECT(S1(SYS_close, cl[i]), 0);
 		EXPECT(S1(SYS_close, sv[i]), 0);
+	}
+	EXPECT(S1(SYS_close, lst), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Several clients connect and write at once, before the listener has
+ * accepted any; each stream then arrives whole, read one after another.
+ */
+int sock_tcp_parallel_lo(void)
+{
+	static char buf[TCP_BULK_READ];
+	struct in_addr4 addr = loopback(0);
+	unsigned int len = sizeof(addr);
+	long pid[TCP_PAR_CONNS];
+	long lst, fd, n, total;
+	int i, status;
+
+	OK(lst, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, len), 0);
+	EXPECT(S3(SYS_getsockname, lst, &addr, &len), 0);
+	EXPECT(S2(SYS_listen, lst, TCP_PAR_CONNS), 0);
+	for (i = 0; i < TCP_PAR_CONNS; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] == 0)
+		{
+			long c = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+
+			if (c < 0 || S3(SYS_connect, c, &addr, sizeof(addr)) != 0)
+				rt_exit(1);
+			rt_exit(tcp_bulk_writer(c, TCP_PAR_BYTES));
+		}
+	}
+	rt_sleep_ms(200);
+	for (i = 0; i < TCP_PAR_CONNS; i++)
+	{
+		struct pollfd_
+		{
+			int fd;
+			short events;
+			short revents;
+		} pfd = { .events = 1 };
+		struct timespec wait = { TCP_BULK_WAIT_S, 0 };
+
+		/* A connection the stack reset never reaches the queue. */
+		pfd.fd = (int)lst;
+		EXPECT(S5(SYS_ppoll, &pfd, 1, &wait, 0, 8), 1);
+		OK(fd, S4(SYS_accept4, lst, NULL, NULL, 0));
+		pfd.fd = (int)fd;
+		total = 0;
+		for (;;)
+		{
+			struct timespec ts = { TCP_BULK_WAIT_S, 0 };
+
+			if (S5(SYS_ppoll, &pfd, 1, &ts, 0, 8) != 1)
+				break;
+			n = S3(SYS_read, fd, buf, sizeof(buf));
+			if (n <= 0)
+				break;
+			total += n;
+		}
+		EXPECT(total, TCP_PAR_BYTES);
+		EXPECT(S1(SYS_close, fd), 0);
+	}
+	for (i = 0; i < TCP_PAR_CONNS; i++)
+	{
+		EXPECT(conf_child_status(pid[i], &status, WAIT_MS), pid[i]);
+		EXPECT(status, 0);
 	}
 	EXPECT(S1(SYS_close, lst), 0);
 	return CONF_PASS;
