@@ -102,6 +102,7 @@ extern void test_audio_backend_mock_contract(void);
 extern void test_mm_port_mock_contract(void);
 extern void test_platform_mock_contract(void);
 extern void test_swap_header_and_areas(void);
+extern void test_swap_slot_alloc_fragmented(void);
 extern void test_kernel_string_printf_width(void);
 extern void test_kernel_string_length(void);
 extern void test_kernel_string_memset(void);
@@ -203,6 +204,7 @@ static void (*test_functions[])(void) = {
 	test_mm_port_mock_contract,
 	test_platform_mock_contract,
 	test_swap_header_and_areas,
+	test_swap_slot_alloc_fragmented,
 	test_kernel_string_printf_width,
 	test_kernel_string_length,
 	test_kernel_string_memset,

@@ -13,11 +13,18 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #define IR0_SWAP_PAGE_SIZE 4096U
 #define IR0_SWAP_MAGIC "SWAPSPACE2"
 #define SWAP_FLAG_PREFER 0x8000
 #define IR0_SWAP_KIND_BLOCK 1
+/* A 1 GiB area for the allocator's cost, 4 KiB slots. */
+#define BIG_LAST_PAGE 262143U
+/* Every Nth slot freed: no two free slots in a row. */
+#define BIG_HOLE_STRIDE 64U
+/* Bound on the refill of the holes; the work is ~one cluster per slot. */
+#define BIG_REFILL_MS 500.0
 
 struct ir0_swap_header_info
 {
@@ -38,6 +45,8 @@ struct ir0_swap_stats
 	uint64_t totalswap_pages;
 	uint64_t freeswap_pages;
 	uint32_t areas;
+	uint64_t pswpin;
+	uint64_t pswpout;
 };
 
 void ir0_swap_init(void);
@@ -119,5 +128,74 @@ void test_swap_header_and_areas(void)
 	ASSERT(ir0_swap_area_remove("/dev/hda2") == 0);
 	ASSERT(ir0_swap_path_busy("/dev/hda2") == 0);
 	ASSERT(ir0_swap_area_remove("/dev/hda2") == -22);
+	TEST_END();
+}
+
+static double elapsed_ms(const struct timespec *a, const struct timespec *b)
+{
+	return (double)(b->tv_sec - a->tv_sec) * 1000.0 +
+	       (double)(b->tv_nsec - a->tv_nsec) / 1000000.0;
+}
+
+/*
+ * A full area with a hole every BIG_HOLE_STRIDE slots: a request for 32
+ * slots in a row (swap-out's batch) finds no run and takes one slot. Each
+ * must cost about a cluster, not a pass over the whole area, and every
+ * hole comes back exactly once; a freed run is handed out whole again.
+ */
+void test_swap_slot_alloc_fragmented(void)
+{
+	struct ir0_swap_extent ext = { 0, 0, BIG_LAST_PAGE + 1U };
+	struct timespec t0;
+	struct timespec t1;
+	struct ir0_swap_stats st;
+	unsigned type;
+	uint64_t offset;
+	uint64_t total = 0;
+	uint64_t holes = 0;
+	uint64_t refilled = 0;
+	uint64_t misplaced = 0;
+	uint64_t page;
+	double ms;
+	int n;
+
+	ir0_swap_init();
+	TEST_BEGIN("swap_slot_alloc_fragmented_area_cost");
+	ASSERT(ir0_swap_area_install("/dev/hdb9", IR0_SWAP_KIND_BLOCK, 0, 2, &ext, 1,
+				     BIG_LAST_PAGE) == 0);
+	while ((n = ir0_swap_slot_alloc(&type, &offset, 32)) > 0)
+		total += (uint64_t)n;
+	ASSERT_EQ(total, (uint64_t)BIG_LAST_PAGE);
+	for (page = BIG_HOLE_STRIDE; page <= BIG_LAST_PAGE; page += BIG_HOLE_STRIDE)
+	{
+		ASSERT(ir0_swap_slot_put(0, page) == 0);
+		holes++;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	while ((n = ir0_swap_slot_alloc(&type, &offset, 32)) > 0)
+	{
+		refilled += (uint64_t)n;
+		if (n != 1 || offset % BIG_HOLE_STRIDE != 0)
+			misplaced++;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	ms = elapsed_ms(&t0, &t1);
+	fprintf(stderr, "(%llu holes refilled in %.1f ms) ", (unsigned long long)refilled, ms);
+	ASSERT_EQ(refilled, holes);
+	ASSERT_EQ(misplaced, 0ULL);
+	ASSERT(ms < BIG_REFILL_MS);
+	/* A freed run of 512 slots: the next batch is 32 of them in a row. */
+	for (page = 8193; page < 8193 + 512; page++)
+		ASSERT(ir0_swap_slot_put(0, page) == 0);
+	ASSERT(ir0_swap_slot_alloc(&type, &offset, 32) == 32);
+	ASSERT(offset >= 8193 && offset + 32 <= 8193 + 512);
+	for (page = 1; page <= BIG_LAST_PAGE; page++)
+	{
+		if (page < 8193 || page >= 8193 + 512 || (page >= offset && page < offset + 32))
+			ASSERT(ir0_swap_slot_put(0, page) == 0);
+	}
+	ir0_swap_get_stats(&st);
+	ASSERT_EQ(st.freeswap_pages, st.totalswap_pages);
+	ASSERT(ir0_swap_area_remove("/dev/hdb9") == 0);
 	TEST_END();
 }

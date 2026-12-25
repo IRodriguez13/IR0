@@ -35,7 +35,7 @@ There is no global. `current` is the `current_task` field of this CPU's `struct 
 ### mm
 
 - `reclaimer_lock` (`mm/reclaim/reclaim.c`, 6) — reclaimer table. `reclaim_active` is a separate `unsigned long` taken with `test_and_set_bit_lock`, not this type.
-- `swap_area_lock` (`mm/swap/swap.c`, 6) — swap-area table (bitmaps, reference counts, in-use counts).
+- `swap_area_lock` (`mm/swap/swap.c`, 6) — swap-area table (bitmaps, reference counts, in-use counts, slot clusters and their lists).
 - `heap_lock` (`mm/alloc/allocator.c`, 7) — kernel heap free list and statistics. `kmalloc`, `kcalloc`, and `kfree` reach it through `heap_alloc` / `heap_free`.
 - `pmm_lock` (`mm/alloc/pmm.c`, 7, innermost) — frame bitmap, reference counts, and statistics.
 - `filemap_lock` (`mm/filemap/filemap.c`, 2b) — the page-cache list and ids; backend I/O runs without it, under the fs-op lock.
@@ -100,7 +100,7 @@ No path takes the same object twice, and `pmm_owner_audit` looks owner pids up a
 
 `heap_lock` is taken, via `kmalloc` / `kcalloc` / `kfree`, while another lock is still held:
 
-- `ir0_swap_area_install` (`swap_area_lock`): `kmalloc` and `kcalloc`.
+- `ir0_swap_area_install` (`swap_area_lock`): `kmalloc` and `kcalloc` (the cluster table included).
 - `sched_remove` in `sched/rr.c` and `sched/prio.c` (`rq_lock`): `kfree`.
 - `raw_sock_deliver` (`raw_sock_lock`): `kmalloc`, one copy for each socket.
 - `arp_lookup_mac` (`arp_lock`): `kfree`. `arp_cache_add` (`arp_lock`): `kfree` in `arp_cache_remove_oldest`; its `kmalloc` runs before the lock, as in `arp_set_interface_ip`.

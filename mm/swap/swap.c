@@ -5,6 +5,10 @@
  *
  * File: swap.c
  * Description: Swap-area table, slot refcounts, and /proc/swaps formatting.
+ *              Slots are handed out by clusters (Linux mm/swapfile.c
+ *              cluster_alloc_swap_entry()): the one being filled, else a
+ *              free cluster, else one with room; each request looks at
+ *              one or two clusters, never the whole area.
  */
 
 #include "swap_internal.h"
@@ -41,6 +45,100 @@ static void bitmap_set(uint8_t *map, uint32_t bit)
 static void bitmap_clear(uint8_t *map, uint32_t bit)
 {
 	map[bit / 8U] &= (uint8_t)~(1U << (bit % 8U));
+}
+
+static void cluster_unlink(struct ir0_swap_area *a, uint32_t c)
+{
+	struct ir0_swap_cluster *ci = &a->clusters[c];
+	unsigned list = ci->list;
+
+	if (ci->prev != SWAP_CLUSTER_NIL)
+		a->clusters[ci->prev].next = ci->next;
+	else
+		a->list_head[list] = ci->next;
+	if (ci->next != SWAP_CLUSTER_NIL)
+		a->clusters[ci->next].prev = ci->prev;
+	else
+		a->list_tail[list] = ci->prev;
+	ci->list = SWAP_CLUSTER_ON_NONE;
+}
+
+static void cluster_append(struct ir0_swap_area *a, uint32_t c, unsigned list)
+{
+	struct ir0_swap_cluster *ci = &a->clusters[c];
+
+	ci->list = (uint8_t)list;
+	ci->next = SWAP_CLUSTER_NIL;
+	ci->prev = a->list_tail[list];
+	if (ci->prev != SWAP_CLUSTER_NIL)
+		a->clusters[ci->prev].next = c;
+	else
+		a->list_head[list] = c;
+	a->list_tail[list] = c;
+}
+
+/* Put cluster @c on the list its count says, at the end when it moves. */
+static void cluster_settle(struct ir0_swap_area *a, uint32_t c)
+{
+	struct ir0_swap_cluster *ci = &a->clusters[c];
+	unsigned want = SWAP_CLUSTER_ON_NONFULL;
+
+	if (ci->count == 0)
+		want = SWAP_CLUSTER_ON_FREE;
+	else if (ci->count == SWAP_CLUSTER_SLOTS)
+		want = SWAP_CLUSTER_ON_NONE;
+	if (ci->list == want)
+		return;
+	if (ci->list != SWAP_CLUSTER_ON_NONE)
+		cluster_unlink(a, c);
+	if (want != SWAP_CLUSTER_ON_NONE)
+		cluster_append(a, c, want);
+}
+
+/* Slot @page was taken (@used) or given back: its cluster's count and list. */
+static void cluster_account(struct ir0_swap_area *a, uint32_t page, int used)
+{
+	uint32_t c = page / SWAP_CLUSTER_SLOTS;
+
+	if (used)
+		a->clusters[c].count++;
+	else
+		a->clusters[c].count--;
+	cluster_settle(a, c);
+}
+
+/*
+ * The cluster table of a new area: slot 0 (the header) and the slots past
+ * the last page count as used, so a cluster is full at SWAP_CLUSTER_SLOTS.
+ */
+static int cluster_init(struct ir0_swap_area *a)
+{
+	uint32_t c;
+	unsigned l;
+
+	a->nr_clusters = a->last_page / SWAP_CLUSTER_SLOTS + 1U;
+	a->clusters = kmalloc((size_t)a->nr_clusters * sizeof(*a->clusters));
+	if (!a->clusters)
+		return -ENOMEM;
+	for (l = 0; l < SWAP_CLUSTER_LISTS; l++)
+	{
+		a->list_head[l] = SWAP_CLUSTER_NIL;
+		a->list_tail[l] = SWAP_CLUSTER_NIL;
+	}
+	for (c = 0; c < a->nr_clusters; c++)
+	{
+		uint32_t first = c * SWAP_CLUSTER_SLOTS;
+		uint32_t past = a->last_page + 1U - first;
+
+		a->clusters[c].count = (uint16_t)(past < SWAP_CLUSTER_SLOTS ?
+							  SWAP_CLUSTER_SLOTS - past : 0);
+		a->clusters[c].list = SWAP_CLUSTER_ON_NONE;
+		if (c == 0)
+			a->clusters[c].count++;
+		cluster_settle(a, c);
+	}
+	a->cluster_cur = SWAP_CLUSTER_NIL;
+	return 0;
 }
 
 struct ir0_swap_area *ir0_swap_area_at(unsigned type)
@@ -106,6 +204,8 @@ static void area_free_meta(struct ir0_swap_area *a)
 		kfree(a->state);
 	if (a->extents)
 		kfree(a->extents);
+	if (a->clusters)
+		kfree(a->clusters);
 	memset(a, 0, sizeof(*a));
 }
 
@@ -172,6 +272,12 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 						 --least_priority;
 	slot->dev = dev;
 	slot->last_page = last_page;
+	if (cluster_init(slot) != 0)
+	{
+		area_free_meta(slot);
+		ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
+		return -ENOMEM;
+	}
 	slot->nextent = nextent;
 	memcpy(slot->extents, extents, nextent * sizeof(*extents));
 	strncpy(slot->path, path, sizeof(slot->path) - 1U);
@@ -253,34 +359,57 @@ int ir0_swap_path_busy(const char *path)
 }
 
 /*
- * The first slot of @count free ones in a row from the cursor on, round
- * once; else the first free slot. The area has one; swap_area_lock held.
+ * In cluster @c, from slot @from on: the first of @count free slots in a
+ * row, or with @count 1 the first free one; 0 if none. At most one
+ * cluster is looked at; swap_area_lock held.
  */
-static uint32_t swap_find_run(const struct ir0_swap_area *area, unsigned count)
+static uint32_t cluster_find_run(const struct ir0_swap_area *a, uint32_t c, uint32_t from,
+				 unsigned count)
 {
-	uint32_t start = area->cluster_next >= 1 && area->cluster_next <= area->last_page ?
-				 area->cluster_next : 1;
-	uint32_t first_free = 0;
+	uint32_t first = c * SWAP_CLUSTER_SLOTS;
+	uint32_t last = first + SWAP_CLUSTER_SLOTS - 1U;
 	uint32_t run = 0;
-	uint32_t page = start;
-	uint32_t seen;
+	uint32_t page;
 
-	for (seen = 0; seen < area->last_page; seen++)
+	if (last > a->last_page)
+		last = a->last_page;
+	for (page = from > first ? from : first; page <= last; page++)
 	{
-		if (page == 1)
+		if (bitmap_test(a->bitmap, page))
 			run = 0;
-		if (bitmap_test(area->bitmap, page))
-			run = 0;
-		else
-		{
-			if (!first_free)
-				first_free = page;
-			if (++run == count)
-				return page + 1 - count;
-		}
-		page = page < area->last_page ? page + 1 : 1;
+		else if (++run == count)
+			return page + 1U - count;
 	}
-	return first_free;
+	return 0;
+}
+
+/*
+ * Where @count slots go (Linux cluster_alloc_swap_entry()): a run in the
+ * cluster being filled, from its cursor; else the first free cluster; else
+ * a run, or failing that the first free slot, of the first cluster with
+ * room. The area has a free slot; swap_area_lock held.
+ */
+static uint32_t swap_find_slots(struct ir0_swap_area *a, unsigned count)
+{
+	uint32_t c = a->cluster_cur;
+	uint32_t page = 0;
+
+	if (c != SWAP_CLUSTER_NIL && a->clusters[c].count < SWAP_CLUSTER_SLOTS)
+		page = cluster_find_run(a, c, a->cluster_next, count);
+	if (!page && a->list_head[SWAP_CLUSTER_ON_FREE] != SWAP_CLUSTER_NIL)
+	{
+		c = a->list_head[SWAP_CLUSTER_ON_FREE];
+		page = c * SWAP_CLUSTER_SLOTS;
+	}
+	if (!page && a->list_head[SWAP_CLUSTER_ON_NONFULL] != SWAP_CLUSTER_NIL)
+	{
+		c = a->list_head[SWAP_CLUSTER_ON_NONFULL];
+		page = cluster_find_run(a, c, 0, count);
+		if (!page)
+			page = cluster_find_run(a, c, 0, 1);
+	}
+	a->cluster_cur = c;
+	return page;
 }
 
 int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset, unsigned count)
@@ -313,16 +442,23 @@ int ir0_swap_slot_alloc(unsigned *type, uint64_t *offset, unsigned count)
 	}
 	area = &g_areas[best];
 	/*
-	 * Next fit from the cursor, round once, for @count free slots in a
-	 * row (Linux's swap clusters): pages written together come back
-	 * together. Without such a run, the first free slot.
+	 * Pages written together come back together: @count free slots in a
+	 * row of one cluster, else as many as there are from the first free.
 	 */
-	page = swap_find_run(area, count);
-	for (n = 0; n < count && page + n <= area->last_page &&
-		    !bitmap_test(area->bitmap, page + n); n++)
+	if (count > SWAP_CLUSTER_SLOTS)
+		count = SWAP_CLUSTER_SLOTS;
+	page = swap_find_slots(area, count);
+	if (!page)
+	{
+		ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
+		return -ENOSPC;
+	}
+	for (n = 0; n < count && (page + n) / SWAP_CLUSTER_SLOTS == page / SWAP_CLUSTER_SLOTS &&
+		    page + n <= area->last_page && !bitmap_test(area->bitmap, page + n); n++)
 	{
 		bitmap_set(area->bitmap, page + n);
 		area->refs[page + n] = 1;
+		cluster_account(area, page + n, 1);
 	}
 	area->inuse += n;
 	area->cluster_next = page + n;
@@ -372,6 +508,7 @@ int ir0_swap_slot_put(unsigned type, uint64_t offset)
 	if (g_areas[type].refs[offset] == 0)
 	{
 		bitmap_clear(g_areas[type].bitmap, (uint32_t)offset);
+		cluster_account(&g_areas[type], (uint32_t)offset, 0);
 		if (g_areas[type].inuse > 0)
 			g_areas[type].inuse--;
 	}
