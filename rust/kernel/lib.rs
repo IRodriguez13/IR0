@@ -32,6 +32,7 @@ pub mod drm;
 pub mod driver;
 pub mod errno;
 pub mod heap;
+pub mod input;
 pub mod irq;
 pub mod klog;
 pub mod mmio;
@@ -200,6 +201,10 @@ mod virtio_p9;
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/gpu.rs"]
 mod virtio_gpu;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/virtio/input.rs"]
+mod virtio_input;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/gpu/drm/tiny/bochs.rs"]

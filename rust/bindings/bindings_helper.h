@@ -16,6 +16,7 @@
 #include <ir0/drm/drm_gem.h>
 #include <ir0/driver.h>
 #include <ir0/idle.h>
+#include <ir0/input.h>
 #include <ir0/irq.h>
 #include <ir0/kmem.h>
 #include <ir0/msi.h>

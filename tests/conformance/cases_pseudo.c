@@ -37,6 +37,13 @@
 #define VT_ACTIVATE 0x5606
 #define VT_WAITACTIVE 0x5607
 #define MAX_NR_CONSOLES 63
+#define VIRTIO_SCAN 16
+#define VIRTIO_ID_INPUT "0x0012"
+#define BUS_VIRTUAL_ 0x06
+#define EVIOCGID_ 0x80084502UL
+#define EVIOCGBIT_ABS_8 0x80084523UL	/* EVIOCGBIT(EV_ABS, 8) */
+#define EVIOCGABS_X 0x80184540UL
+#define EVIOCGABS_Y 0x80184541UL
 
 struct vt_stat
 {
@@ -1160,6 +1167,74 @@ int fs_dev_input(void)
 	EXPECT_ERR(S3(SYS_openat, AT_FDCWD, path, O_RDONLY), ENOENT);
 	EXPECT(S1(SYS_close, fd), 0);
 	EXPECT(S1(SYS_close, ui), 0);
+	return CONF_PASS;
+}
+
+/* Whether a virtio device of type @id (5.x of the spec) is on the bus. */
+static int virtio_has_device(const char *id)
+{
+	char path[64], buf[16];
+	long fd, n;
+	int i;
+
+	for (i = 0; i < VIRTIO_SCAN; i++)
+	{
+		path[0] = 0;
+		rt_cat(path, sizeof(path), "/sys/bus/virtio/devices/virtio");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/device");
+		fd = S3(SYS_openat, AT_FDCWD, path, O_RDONLY);
+		if (fd < 0)
+			continue;
+		rt_fill(buf, 0, sizeof(buf));
+		n = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+		S1(SYS_close, fd);
+		if (n > 0 && rt_memeq(buf, id, rt_strlen(id)))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * A virtio tablet (QEMU virtio-tablet) is an evdev device with absolute
+ * X and Y over the device's own range, on BUS_VIRTUAL: what lets a
+ * display server place the pointer where the host's is, without a grab.
+ */
+int fs_dev_input_virtio_tablet(void)
+{
+	struct { int value, min, max, fuzz, flat, res; } abs;
+	unsigned short id[4];
+	unsigned char absbits[8];
+	char path[] = "/dev/input/event0";
+	long fd;
+	int i, found = 0;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	if (!virtio_has_device(VIRTIO_ID_INPUT))
+		return CONF_TCONF;
+	for (i = 0; i < 10 && !found; i++)
+	{
+		path[sizeof(path) - 2] = (char)('0' + i);
+		fd = S3(SYS_openat, AT_FDCWD, path, O_RDONLY | O_NONBLOCK);
+		if (fd < 0)
+			continue;
+		rt_fill(id, 0, sizeof(id));
+		rt_fill(absbits, 0, sizeof(absbits));
+		if (S3(SYS_ioctl, fd, EVIOCGID_, id) == 0 && id[0] == BUS_VIRTUAL_ &&
+		    S3(SYS_ioctl, fd, EVIOCGBIT_ABS_8, absbits) >= 1 && (absbits[0] & 3) == 3)
+		{
+			rt_fill(&abs, 0, sizeof(abs));
+			EXPECT(S3(SYS_ioctl, fd, EVIOCGABS_X, &abs), 0);
+			CHECK(abs.max > abs.min);
+			rt_fill(&abs, 0, sizeof(abs));
+			EXPECT(S3(SYS_ioctl, fd, EVIOCGABS_Y, &abs), 0);
+			CHECK(abs.max > abs.min);
+			found = 1;
+		}
+		S1(SYS_close, fd);
+	}
+	CHECK(found);
 	return CONF_PASS;
 }
 

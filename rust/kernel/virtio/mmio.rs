@@ -87,6 +87,14 @@ impl MmioTransport {
         self.regs.read32(CONFIG + off)
     }
 
+    pub fn config_read8(&self, off: usize) -> u8 {
+        self.regs.read8(CONFIG + off)
+    }
+
+    pub fn config_write8(&self, off: usize, value: u8) {
+        self.regs.write8(CONFIG + off, value);
+    }
+
     pub fn queue_max(&self, index: u16) -> u16 {
         self.regs.write32(QUEUE_SEL, index as u32);
         if self.regs.read32(QUEUE_READY) != 0 {

@@ -154,6 +154,16 @@ impl PciTransport {
         self.device.map_or(!0, |d| d.read32(off))
     }
 
+    pub fn config_read8(&self, off: usize) -> u8 {
+        self.device.map_or(!0, |d| d.read8(off))
+    }
+
+    pub fn config_write8(&self, off: usize, value: u8) {
+        if let Some(d) = self.device {
+            d.write8(off, value);
+        }
+    }
+
     pub fn queue_max(&self, index: u16) -> u16 {
         self.common.write16(QUEUE_SELECT, index);
         if self.common.read16(QUEUE_ENABLE) != 0 {

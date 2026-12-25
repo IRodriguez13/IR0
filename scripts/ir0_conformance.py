@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
 X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
 # Slots of the virt machine by address: the disks get their names in this order.
-VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(7)]
+VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(8)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 RESULT_RE = re.compile(
@@ -296,8 +296,9 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             argv += ["-fsdev", f"local,id=conf9p,path={share},security_model=none",
                      "-device", "virtio-9p-pci,fsdev=conf9p,mount_tag=conf9p,"
                      "disable-legacy=on"]
-            # A GPU for the DRM cases.
-            argv += ["-device", "virtio-gpu-pci"]
+            # A GPU for the DRM cases, a tablet for the absolute pointer one.
+            argv += ["-device", "virtio-gpu-pci",
+                     "-device", "virtio-tablet-pci,disable-legacy=on"]
             # A blank disk over virtio-blk for the swap pressure case.
             argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
                      "-device", "virtio-blk-pci,drive=swap,disable-legacy=on"]
@@ -360,6 +361,8 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         argv += ["-netdev", "user,id=conf,restrict=on,"
                  "guestfwd=tcp:10.0.2.100:7-cmd:cat",
                  "-device", f"virtio-net-device,netdev=conf,bus={VIRTIO_BUS[6]}"]
+        # A tablet for the absolute pointer case.
+        argv += ["-device", f"virtio-tablet-device,bus={VIRTIO_BUS[7]}"]
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)

@@ -115,6 +115,17 @@ struct input_dev *input_allocate_device(void);
 /* Only for a device that was never registered. */
 void input_free_device(struct input_dev *dev);
 int input_register_device(struct input_dev *dev);
+/* Linux input_set_capability(): @dev reports @code of event @type. */
+void input_set_capability(struct input_dev *dev, unsigned int type,
+			  unsigned int code);
+/*
+ * Linux input_set_abs_params(): @dev reports the absolute @axis in
+ * [@min, @max]; nothing when memory for the axes is short.
+ */
+void input_set_abs_params(struct input_dev *dev, unsigned int axis, int min,
+			  int max, int fuzz, int flat);
+/* Linux input_abs_set_res(): units per mm (per radian for rotation). */
+void input_abs_set_res(struct input_dev *dev, unsigned int axis, int res);
 /* Disconnects every handler and frees the device. */
 void input_unregister_device(struct input_dev *dev);
 

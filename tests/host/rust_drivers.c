@@ -227,6 +227,63 @@ int ir0_block_register(void *dev)
 	return unreached("ir0_block_register");
 }
 
+/* The input core: only virtio-input calls it. */
+struct input_dev;
+struct input_dev *input_allocate_device(void)
+{
+	unreached("input_allocate_device");
+	return NULL;
+}
+
+void input_free_device(struct input_dev *dev)
+{
+	(void)dev;
+	unreached("input_free_device");
+}
+
+int input_register_device(struct input_dev *dev)
+{
+	(void)dev;
+	return unreached("input_register_device");
+}
+
+void input_set_capability(struct input_dev *dev, unsigned int type, unsigned int code)
+{
+	(void)dev;
+	(void)type;
+	(void)code;
+	unreached("input_set_capability");
+}
+
+void input_set_abs_params(struct input_dev *dev, unsigned int axis, int min, int max,
+			  int fuzz, int flat)
+{
+	(void)dev;
+	(void)axis;
+	(void)min;
+	(void)max;
+	(void)fuzz;
+	(void)flat;
+	unreached("input_set_abs_params");
+}
+
+void input_abs_set_res(struct input_dev *dev, unsigned int axis, int res)
+{
+	(void)dev;
+	(void)axis;
+	(void)res;
+	unreached("input_abs_set_res");
+}
+
+void input_event(struct input_dev *dev, unsigned int type, unsigned int code, int value)
+{
+	(void)dev;
+	(void)type;
+	(void)code;
+	(void)value;
+	unreached("input_event");
+}
+
 int virtio_9p_start(void)
 {
 	return unreached("virtio_9p_start");

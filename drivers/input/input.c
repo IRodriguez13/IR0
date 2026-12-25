@@ -302,6 +302,81 @@ struct input_dev *input_allocate_device(void)
 	return kmalloc(sizeof(struct input_dev));
 }
 
+void input_set_capability(struct input_dev *dev, unsigned int type,
+			  unsigned int code)
+{
+	unsigned long *bits = NULL;
+	unsigned int max = 0;
+
+	switch (type)
+	{
+	case EV_KEY:
+		bits = dev->keybit;
+		max = KEY_MAX;
+		break;
+	case EV_REL:
+		bits = dev->relbit;
+		max = REL_MAX;
+		break;
+	case EV_ABS:
+		bits = dev->absbit;
+		max = ABS_MAX;
+		break;
+	case EV_MSC:
+		bits = dev->mscbit;
+		max = MSC_MAX;
+		break;
+	case EV_SW:
+		bits = dev->swbit;
+		max = SW_MAX;
+		break;
+	case EV_LED:
+		bits = dev->ledbit;
+		max = LED_MAX;
+		break;
+	case EV_SND:
+		bits = dev->sndbit;
+		max = SND_MAX;
+		break;
+	case EV_FF:
+		bits = dev->ffbit;
+		max = FF_MAX;
+		break;
+	case EV_REP:
+	case EV_PWR:
+		break;
+	default:
+		return;
+	}
+	if (bits && code > max)
+		return;
+	__set_bit(type, dev->evbit);
+	if (bits)
+		__set_bit(code, bits);
+}
+
+void input_set_abs_params(struct input_dev *dev, unsigned int axis, int min,
+			  int max, int fuzz, int flat)
+{
+	if (axis > ABS_MAX)
+		return;
+	if (!dev->absinfo)
+		dev->absinfo = kcalloc(ABS_CNT, sizeof(*dev->absinfo));
+	if (!dev->absinfo)
+		return;
+	dev->absinfo[axis].minimum = min;
+	dev->absinfo[axis].maximum = max;
+	dev->absinfo[axis].fuzz = fuzz;
+	dev->absinfo[axis].flat = flat;
+	input_set_capability(dev, EV_ABS, axis);
+}
+
+void input_abs_set_res(struct input_dev *dev, unsigned int axis, int res)
+{
+	if (axis <= ABS_MAX && dev->absinfo)
+		dev->absinfo[axis].resolution = res;
+}
+
 void input_free_device(struct input_dev *dev)
 {
 	if (!dev || dev->registered)

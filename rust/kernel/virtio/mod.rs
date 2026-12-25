@@ -33,6 +33,7 @@ pub const ID_NET: u32 = 1;
 pub const ID_BLOCK: u32 = 2;
 pub const ID_9P: u32 = 9;
 pub const ID_GPU: u32 = 16;
+pub const ID_INPUT: u32 = 18;
 
 pub enum Transport {
     Pci(pci::PciTransport),
@@ -95,6 +96,16 @@ impl Transport {
 
     pub fn config_read32(&self, off: usize) -> u32 {
         each!(self, t => t.config_read32(off))
+    }
+
+    pub fn config_read8(&self, off: usize) -> u8 {
+        each!(self, t => t.config_read8(off))
+    }
+
+    /// Device configuration that selects what the rest of it shows
+    /// (virtio-input's select and subsel).
+    pub fn config_write8(&self, off: usize, value: u8) {
+        each!(self, t => t.config_write8(off, value))
     }
 
     pub fn notify(&self, queue: &Queue) {
