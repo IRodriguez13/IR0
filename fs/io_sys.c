@@ -36,6 +36,11 @@
 
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
 #define LSEEK_WHENCE_MAX 4
+/* asm-generic/ioctls.h, the same on x86-64 and arm64. */
+#define IOCTL_FIONBIO 0x5421
+#define IOCTL_FIONCLEX 0x5450
+#define IOCTL_FIOCLEX 0x5451
+#define IOCTL_FIOASYNC 0x5452
 /* Queues a poller sleeps on without allocating, then a page at a time. */
 #define POLL_INLINE_ENTRIES	8
 #define POLL_PAGE_ENTRIES	48
@@ -761,19 +766,6 @@ void io_async_notify_device(uint32_t device_id)
   } while (owner);
 }
 
-int64_t sys_ioctl(int fd, uint64_t request, void *arg)
-{
-  struct file *f __free(fput) = fget(fd);
-
-  /* Linux: an O_PATH file has no file operations; ioctl(2) is EBADF. */
-  if (!f || (f->flags & IR0_O_PATH))
-    return -EBADF;
-  /* Linux ioctl cmd is 32-bit; the register may arrive sign-extended. */
-  if (!f->op->ioctl)
-    return -ENOTTY;
-  return f->op->ioctl(f, (uint32_t)request, arg);
-}
-
 int64_t file_pos_read(struct file *f, void *buf, size_t count)
 {
   int64_t ret;
@@ -877,6 +869,46 @@ static int64_t fcntl_setown(struct file *f, int owner)
     return -EPERM;
   f->async_owner = owner;
   return 0;
+}
+
+/* Linux FIONBIO/FIOASYNC: *@arg nonzero sets @linux_flag on the file. */
+static int64_t ioctl_setfl(struct file *f, int linux_flag, const void *arg)
+{
+  int flags = ir0_open_flags_to_linux(f->flags);
+  int on;
+
+  if (copy_from_user(&on, arg, sizeof(on)) != 0)
+    return -EFAULT;
+  fcntl_setfl(f, on ? flags | linux_flag : flags & ~linux_flag);
+  return 0;
+}
+
+int64_t sys_ioctl(int fd, uint64_t request, void *arg)
+{
+  struct file *f __free(fput) = fget(fd);
+  /* Linux ioctl cmd is 32-bit; the register may arrive sign-extended. */
+  uint32_t cmd = (uint32_t)request;
+
+  /* Linux: an O_PATH file has no file operations; ioctl(2) is EBADF. */
+  if (!f || (f->flags & IR0_O_PATH))
+    return -EBADF;
+  /* Linux do_vfs_ioctl(): these mean the same on every file. */
+  switch (cmd)
+  {
+  case IOCTL_FIOCLEX:
+    return fd_set_cloexec(fd, 1);
+  case IOCTL_FIONCLEX:
+    return fd_set_cloexec(fd, 0);
+  case IOCTL_FIONBIO:
+    return ioctl_setfl(f, O_NONBLOCK, arg);
+  case IOCTL_FIOASYNC:
+    return ioctl_setfl(f, O_ASYNC, arg);
+  default:
+    break;
+  }
+  if (!f->op->ioctl)
+    return -ENOTTY;
+  return f->op->ioctl(f, cmd, arg);
 }
 
 int64_t sys_fcntl(int fd, int cmd, unsigned long arg)

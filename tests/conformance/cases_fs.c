@@ -3127,3 +3127,43 @@ int fs_utimensat_follows_and_empty_path(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "utf", 0), 0);
 	return CONF_PASS;
 }
+
+/*
+ * FIONBIO, FIOASYNC, FIOCLEX and FIONCLEX mean the same on every file
+ * (Linux do_vfs_ioctl()): Python's socket.settimeout() and Java set
+ * O_NONBLOCK with FIONBIO, and IR0 answered ENOTTY on a socket.
+ */
+int fs_ioctl_generic_flags(void)
+{
+	int fds[2];
+	int on = 1, off = 0;
+	char c;
+	long s;
+	int i;
+
+	s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	CHECK(s >= 0);
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	for (i = 0; i < 2; i++)
+	{
+		long fd = i ? fds[0] : s;
+
+		EXPECT(S3(SYS_ioctl, fd, FIONBIO, &on), 0);
+		CHECK(S3(SYS_fcntl, fd, F_GETFL, 0) & O_NONBLOCK);
+		EXPECT_ERR(S3(SYS_read, fd, &c, 1), EAGAIN);
+		EXPECT(S3(SYS_ioctl, fd, FIONBIO, &off), 0);
+		CHECK(!(S3(SYS_fcntl, fd, F_GETFL, 0) & O_NONBLOCK));
+		EXPECT(S3(SYS_ioctl, fd, FIOASYNC, &on), 0);
+		CHECK(S3(SYS_fcntl, fd, F_GETFL, 0) & O_ASYNC);
+		EXPECT(S3(SYS_ioctl, fd, FIOASYNC, &off), 0);
+		EXPECT(S3(SYS_ioctl, fd, FIOCLEX, 0), 0);
+		EXPECT(S3(SYS_fcntl, fd, F_GETFD, 0), FD_CLOEXEC);
+		EXPECT(S3(SYS_ioctl, fd, FIONCLEX, 0), 0);
+		EXPECT(S3(SYS_fcntl, fd, F_GETFD, 0), 0);
+	}
+	EXPECT_ERR(S3(SYS_ioctl, s, FIONBIO, (void *)1), EFAULT);
+	S1(SYS_close, s);
+	S1(SYS_close, fds[0]);
+	S1(SYS_close, fds[1]);
+	return CONF_PASS;
+}
