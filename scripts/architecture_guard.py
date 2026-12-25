@@ -101,6 +101,7 @@ Checks:
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
+import functools
 import json
 import os
 import sys
@@ -4139,6 +4140,12 @@ def load_retired_api_ledger(text: str) -> tuple[dict[str, str], list[str]]:
     return names, errors
 
 
+@functools.lru_cache(maxsize=8)
+def _retired_api_pattern(names: tuple[str, ...]) -> re.Pattern[str]:
+    """One alternation of the retired names, built once per ledger."""
+    return re.compile(r"\b(" + "|".join(map(re.escape, names)) + r")\b")
+
+
 def retired_api_violations(text: str, names: dict[str, str]) -> list[tuple[int, str]]:
     """Return (line, name) for each retired name used in C *text*."""
     if not names:
@@ -4146,7 +4153,7 @@ def retired_api_violations(text: str, names: dict[str, str]) -> list[tuple[int, 
     text = _C_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
     text = _C_LINE_COMMENT_RE.sub("", text)
     text = _C_STRING_RE.sub('""', text)
-    pattern = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names))) + r")\b")
+    pattern = _retired_api_pattern(tuple(sorted(names)))
     found = []
     for lineno, line in enumerate(text.splitlines(), 1):
         for match in pattern.finditer(line):
