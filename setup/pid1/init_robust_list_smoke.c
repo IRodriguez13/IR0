@@ -3,7 +3,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: init_robust_list_smoke.c
- * Description: set_robust_list / get_robust_list then exit → ROBUST_LIST_EXIT_OK.
+ * Description: set_robust_list / get_robust_list round trip, then exit.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -53,6 +53,6 @@ int main(void)
 	if (r != 0 || got != &head || len != sizeof(head))
 		return 3;
 	tag("ROBUST_LIST_OK\n");
-	/* exit triggers process_exit_robust_list → ROBUST_LIST_EXIT_OK */
+	/* exit walks the (empty) list: process_exit_robust_list */
 	return 0;
 }

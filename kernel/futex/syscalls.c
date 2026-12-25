@@ -18,7 +18,6 @@
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/futex.h>
-#include <ir0/ktm/klog.h>
 
 /* Linux ROBUST_LIST_LIMIT: bounds the walk of a corrupt or cyclic list. */
 #define ROBUST_LIST_LIMIT 2048
@@ -159,7 +158,6 @@ void process_exit_robust_list(process_t *p)
 	}
 	if (pending)
 		robust_futex_death(p, root, pending + kh.futex_offset, tid, 1);
-	klog_smoke("ROBUST_LIST_EXIT_OK");
 }
 
 /*
