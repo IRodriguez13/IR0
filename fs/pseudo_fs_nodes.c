@@ -112,6 +112,14 @@ static const struct proc_sysctl proc_sys_kernel_core_pattern = {
     proc_sys_kernel_core_pattern_read, proc_sys_kernel_core_pattern_write
 };
 
+static const struct proc_sysctl proc_sys_kernel_hostname = {
+    proc_sys_kernel_hostname_read, proc_sys_kernel_hostname_write
+};
+
+static const struct proc_sysctl proc_sys_kernel_domainname = {
+    proc_sys_kernel_domainname_read, proc_sys_kernel_domainname_write
+};
+
 static const struct proc_sysctl proc_sys_kernel_pid_max = {
     proc_sys_kernel_pid_max_read, proc_sys_kernel_pid_max_write
 };
@@ -297,8 +305,10 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_kernel_core_pattern);
     pseudo_fs_register("/proc", "sys/kernel/tainted", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_tainted_read);
-    pseudo_fs_register("/proc", "sys/kernel/hostname", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_sys_kernel_hostname_read);
+    pseudo_fs_register("/proc", "sys/kernel/hostname", &proc_sysctl_ops,
+                       (void *)&proc_sys_kernel_hostname);
+    pseudo_fs_register("/proc", "sys/kernel/domainname", &proc_sysctl_ops,
+                       (void *)&proc_sys_kernel_domainname);
     pseudo_fs_register("/proc", "sys/kernel/cap_last_cap", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_sys_kernel_cap_last_cap_read);
     pseudo_fs_register("/proc", "sys/kernel/ngroups_max", &proc_static_read_ops,

@@ -72,6 +72,6 @@ void test_x86_syscall_decode_contract(void)
 		decoded++;
 	}
 	/* Keep the native ABI catalog and its regression test in lockstep. */
-	ASSERT(decoded == 230);
+	ASSERT(decoded == 232);
 	TEST_END();
 }

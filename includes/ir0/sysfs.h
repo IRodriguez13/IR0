@@ -32,8 +32,6 @@ extern struct vfs_fstype sysfs_fs_type;
 /* /sys/kernel, /sys/console and /sys/firmware/ir0, before /sys is mounted. */
 int ksysfs_init(void);
 
-/* kernel/sys/utsname.c reads the hostname and the online CPU count. */
-int sys_kernel_hostname_read_reg(char *buf, size_t count);
 /* Count of CPUs currently marked online in sysfs (at least 1). */
 int sys_devices_cpu_online_count(void);
 

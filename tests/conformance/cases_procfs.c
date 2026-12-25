@@ -967,6 +967,55 @@ int procfs_sys_kernel_vmstat(void)
 	return CONF_PASS;
 }
 
+/*
+ * sethostname(2) and setdomainname(2) set what uname(2) and
+ * /proc/sys/kernel/{hostname,domainname} report, and a write there sets
+ * them too; only CAP_SYS_ADMIN may, and only up to 64 bytes.
+ */
+int procfs_sys_kernel_hostname(void)
+{
+	static const char longname[] =
+		"0123456789012345678901234567890123456789012345678901234567890123x";
+	struct utsname before, u;
+	long fd, n, pid;
+	int status;
+
+	ensure_proc();
+	EXPECT(S1(SYS_uname, &before), 0);
+	EXPECT(S2(SYS_sethostname, "conf-host", 9), 0);
+	EXPECT(S2(SYS_setdomainname, "conf.dom", 8), 0);
+	EXPECT(S1(SYS_uname, &u), 0);
+	CHECK(rt_streq(u.nodename, "conf-host"));
+	CHECK(rt_streq(u.domainname, "conf.dom"));
+	OK(n, slurp("/proc/sys/kernel/hostname"));
+	CHECK(rt_streq(g_buf, "conf-host\n"));
+	OK(n, slurp("/proc/sys/kernel/domainname"));
+	CHECK(rt_streq(g_buf, "conf.dom\n"));
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/sys/kernel/hostname", O_WRONLY, 0));
+	EXPECT(S3(SYS_write, fd, "via-proc\n", 9), 9);
+	S1(SYS_close, fd);
+	EXPECT(S1(SYS_uname, &u), 0);
+	CHECK(rt_streq(u.nodename, "via-proc"));
+	EXPECT(S2(SYS_sethostname, longname, 64), 0);
+	EXPECT_ERR(S2(SYS_sethostname, longname, 65), EINVAL);
+	EXPECT_ERR(S2(SYS_sethostname, "x", -1), EINVAL);
+	EXPECT_ERR(S2(SYS_sethostname, (void *)1, 4), EFAULT);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+			S1(SYS_exit, 2);
+		S1(SYS_exit, S2(SYS_sethostname, "nobody", 6) == -EPERM &&
+			     S2(SYS_setdomainname, "nobody", 6) == -EPERM ? 0 : 1);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(S2(SYS_sethostname, before.nodename, rt_strlen(before.nodename)), 0);
+	EXPECT(S2(SYS_setdomainname, before.domainname,
+		  rt_strlen(before.domainname)), 0);
+	return CONF_PASS;
+}
+
 /* cpuinfo: one "processor\t: N" block per CPU in "key\t: value" form. */
 int procfs_cpuinfo_format(void)
 {

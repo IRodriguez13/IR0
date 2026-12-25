@@ -15,7 +15,8 @@
 #include <ir0/utsname.h>
 #include <ir0/version.h>
 #include <ir0/sched.h>
-#include <ir0/sysfs.h>
+#include <ir0/errno.h>
+#include <ir0/spinlock.h>
 #include <config.h>
 #include <string.h>
 
@@ -68,35 +69,69 @@ void ir0_utsname_fill_version(char *dst, size_t n)
 	dst[n - 1] = '\0';
 }
 
-void ir0_utsname_fill_nodename(char *dst, size_t n)
+/*
+ * Linux init_uts_ns: the names sethostname(2), setdomainname(2) and
+ * /proc/sys/kernel set, under one lock.
+ */
+static char uts_nodename[_UTSNAME_LENGTH] = "unix";
+static char uts_domainname[_UTSNAME_LENGTH] = "(none)";
+static ir0_spinlock_t uts_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+
+static char *uts_field_store(enum uts_field field)
 {
-	char host[64];
-	int len;
-	size_t i;
+	return field == UTS_DOMAINNAME ? uts_domainname : uts_nodename;
+}
+
+void uts_get(enum uts_field field, char *dst, size_t n)
+{
+	unsigned long flags;
 
 	if (!dst || n == 0)
 		return;
+	flags = ir0_spin_lock_irqsave(&uts_lock);
+	snprintf(dst, n, "%s", uts_field_store(field));
+	ir0_spin_unlock_irqrestore(&uts_lock, flags);
+}
 
-	memset(dst, 0, n);
-	memset(host, 0, sizeof(host));
-	len = sys_kernel_hostname_read_reg(host, sizeof(host));
-	if (len <= 0)
-	{
-		strncpy(dst, "unix", n - 1);
-		dst[n - 1] = '\0';
-		return;
-	}
+int uts_set(enum uts_field field, const char *name, size_t len)
+{
+	char *store = uts_field_store(field);
+	unsigned long flags;
 
-	for (i = 0; i < (size_t)len && i + 1 < n; i++)
-	{
-		if (host[i] == '\n' || host[i] == '\r' || host[i] == '\0')
-			break;
-		dst[i] = host[i];
-	}
-	dst[i] = '\0';
-	if (dst[0] == '\0')
-	{
-		strncpy(dst, "unix", n - 1);
-		dst[n - 1] = '\0';
-	}
+	if (len >= _UTSNAME_LENGTH)
+		return -EINVAL;
+	flags = ir0_spin_lock_irqsave(&uts_lock);
+	memcpy(store, name, len);
+	memset(store + len, 0, _UTSNAME_LENGTH - len);
+	ir0_spin_unlock_irqrestore(&uts_lock, flags);
+	return 0;
+}
+
+int uts_proc_read(enum uts_field field, char *buf, size_t count)
+{
+	char name[_UTSNAME_LENGTH];
+	int len;
+
+	if (!buf || count == 0)
+		return -EINVAL;
+	uts_get(field, name, sizeof(name));
+	len = snprintf(buf, count, "%s\n", name);
+	if (len < 0)
+		return -EIO;
+	return len >= (int)count ? (int)count - 1 : len;
+}
+
+int uts_proc_write(enum uts_field field, const char *buf, size_t count)
+{
+	size_t len = 0;
+	int ret;
+
+	if (!buf)
+		return -EINVAL;
+	while (len < count && buf[len] != '\n' && buf[len] != '\0')
+		len++;
+	if (len >= _UTSNAME_LENGTH)
+		len = _UTSNAME_LENGTH - 1;
+	ret = uts_set(field, buf, len);
+	return ret < 0 ? ret : (int)count;
 }

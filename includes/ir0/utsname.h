@@ -48,7 +48,8 @@ static inline void ir0_utsname_init(struct utsname *value,
 				    const char *nodename,
 				    const char *release,
 				    const char *version,
-				    const char *machine)
+				    const char *machine,
+				    const char *domainname)
 {
 	if (!value)
 		return;
@@ -57,7 +58,7 @@ static inline void ir0_utsname_init(struct utsname *value,
 	ir0_utsname_copy_field(value->release, release);
 	ir0_utsname_copy_field(value->version, version);
 	ir0_utsname_copy_field(value->machine, machine);
-	ir0_utsname_copy_field(value->domainname, "");
+	ir0_utsname_copy_field(value->domainname, domainname);
 }
 
 _Static_assert(sizeof(struct utsname) == 390,
@@ -70,7 +71,21 @@ _Static_assert(sizeof(struct utsname) == 390,
  */
 void ir0_utsname_fill_version(char *dst, size_t n);
 
-/* Fill nodename from /sys/kernel/hostname registry (no trailing newline). */
-void ir0_utsname_fill_nodename(char *dst, size_t n);
+enum uts_field
+{
+	UTS_NODENAME,
+	UTS_DOMAINNAME,
+};
+
+/* Copy @field, NUL-terminated and cut to @n bytes. */
+void uts_get(enum uts_field field, char *dst, size_t n);
+/* Store @len bytes of @name (Linux sethostname()): -EINVAL past 64. */
+int uts_set(enum uts_field field, const char *name, size_t len);
+/*
+ * Linux proc_do_uts_string(): a read gives "name\n"; a write stores the
+ * text up to its first newline, cut to 64 bytes. Byte counts or -errno.
+ */
+int uts_proc_read(enum uts_field field, char *buf, size_t count);
+int uts_proc_write(enum uts_field field, const char *buf, size_t count);
 
 #endif /* _IR0_UTSNAME_H */

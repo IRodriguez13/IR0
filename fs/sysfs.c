@@ -50,13 +50,12 @@
 #include <ir0/mm_port.h>
 #include <ir0/ktm/stack_watch.h>
 #include <ir0/spinlock.h>
+#include <ir0/utsname.h>
 
 #define SYS_BUFFER_SIZE 4096
 #define SYS_FD_BASE 3000  /* sysfs uses FD range 3000-3999 */
 #define SYS_DEFAULT_FILE_SIZE 256
 
-static char sys_kernel_hostname[64] = "unix";
-static ir0_spinlock_t hostname_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 
 /**
  * Offset tracking for /sys files
@@ -106,58 +105,17 @@ int sys_kernel_osrelease_read_reg(char *buf, size_t count)
     return len >= (int)count ? (int)count - 1 : len;
 }
 
-/**
- * sys_kernel_hostname_read_reg - Hostname read for sysfs and pseudo_fs hooks.
+/*
+ * /sys/kernel/hostname: the uname(2) nodename, as /proc/sys/kernel/hostname.
  */
 int sys_kernel_hostname_read_reg(char *buf, size_t count)
 {
-    if (!buf || count == 0)
-        return -EINVAL;
-    
-    char name[sizeof(sys_kernel_hostname)];
-    unsigned long flags = ir0_spin_lock_irqsave(&hostname_lock);
-
-    memcpy(name, sys_kernel_hostname, sizeof(name));
-    ir0_spin_unlock_irqrestore(&hostname_lock, flags);
-    memset(buf, 0, count);
-
-    int len = snprintf(buf, count, "%s\n", name);
-    
-    if (len < 0)
-        return -1;
-    if (len >= (int)count)
-    {
-        buf[count - 1] = '\0';
-        return (int)(count - 1);
-    }
-    
-    return len;
+    return uts_proc_read(UTS_NODENAME, buf, count);
 }
 
-/**
- * sys_kernel_hostname_write_reg - Hostname write for sysfs and pseudo_fs hooks.
- */
 int sys_kernel_hostname_write_reg(const char *buf, size_t count)
 {
-    if (!buf || count == 0)
-        return 0;
-
-    char name[sizeof(sys_kernel_hostname)] = "";
-    size_t copy_len = (count < sizeof(name) - 1) ? count : (sizeof(name) - 1);
-    unsigned long flags;
-
-    memcpy(name, buf, copy_len);
-    while (copy_len > 0 &&
-           (name[copy_len - 1] == '\n' || name[copy_len - 1] == '\r' ||
-            name[copy_len - 1] == ' ' || name[copy_len - 1] == '\t'))
-        name[--copy_len] = '\0';
-    if (copy_len == 0)
-        return -EINVAL;
-
-    flags = ir0_spin_lock_irqsave(&hostname_lock);
-    memcpy(sys_kernel_hostname, name, sizeof(name));
-    ir0_spin_unlock_irqrestore(&hostname_lock, flags);
-    return (int)count;
+    return uts_proc_write(UTS_NODENAME, buf, count);
 }
 
 /**

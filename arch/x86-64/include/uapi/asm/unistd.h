@@ -161,6 +161,8 @@
 #define __NR_swapon          167
 #define __NR_swapoff         168
 #define __NR_reboot          169
+#define __NR_sethostname     170
+#define __NR_setdomainname   171
 #define __NR_gettid          186
 #define __NR_tkill           200
 #define __NR_time            201

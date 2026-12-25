@@ -16,6 +16,7 @@
 #include <ir0/mutex.h>
 #include <ir0/random.h>
 #include <ir0/sysfs.h>
+#include <ir0/utsname.h>
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
 #include <ir0/irq.h>
@@ -937,7 +938,22 @@ int proc_sys_kernel_tainted_read(char *buf, size_t count)
 
 int proc_sys_kernel_hostname_read(char *buf, size_t count)
 {
-	return sys_kernel_hostname_read_reg(buf, count);
+	return uts_proc_read(UTS_NODENAME, buf, count);
+}
+
+int proc_sys_kernel_hostname_write(const char *buf, size_t count)
+{
+	return uts_proc_write(UTS_NODENAME, buf, count);
+}
+
+int proc_sys_kernel_domainname_read(char *buf, size_t count)
+{
+	return uts_proc_read(UTS_DOMAINNAME, buf, count);
+}
+
+int proc_sys_kernel_domainname_write(const char *buf, size_t count)
+{
+	return uts_proc_write(UTS_DOMAINNAME, buf, count);
 }
 
 int proc_sys_kernel_cap_last_cap_read(char *buf, size_t count)

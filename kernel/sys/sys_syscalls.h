@@ -18,3 +18,5 @@
 #include <ir0/utsname.h>
 
 int64_t sys_uname(struct utsname *buf);
+int64_t sys_sethostname(const char *name, int len);
+int64_t sys_setdomainname(const char *name, int len);

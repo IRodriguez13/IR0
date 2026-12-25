@@ -14,6 +14,7 @@
 
 #include "sys_syscalls.h"
 #include <asm/setup.h>
+#include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/process.h>
@@ -55,7 +56,8 @@ int64_t sys_uname(struct utsname *buf)
 {
   struct utsname kbuf;
   char version[64];
-  char nodename[64];
+  char nodename[_UTSNAME_LENGTH];
+  char domainname[_UTSNAME_LENGTH];
   char release[sizeof(kbuf.release)];
   const char *machine;
 
@@ -63,7 +65,8 @@ int64_t sys_uname(struct utsname *buf)
     return -EFAULT;
 
   ir0_utsname_fill_version(version, sizeof(version));
-  ir0_utsname_fill_nodename(nodename, sizeof(nodename));
+  uts_get(UTS_NODENAME, nodename, sizeof(nodename));
+  uts_get(UTS_DOMAINNAME, domainname, sizeof(domainname));
   /*
    * PER_LINUX32 (set by linux32(1) via personality(2)) makes uname report a
    * 32-bit machine on the same 64-bit kernel, as Linux does in
@@ -78,9 +81,33 @@ int64_t sys_uname(struct utsname *buf)
   else
     snprintf(release, sizeof(release), "%s", IR0_UTS_RELEASE);
   ir0_utsname_init(&kbuf, IR0_UTS_SYSNAME, nodename, release, version,
-                   machine);
+                   machine, domainname);
 
   if (copy_to_user(buf, &kbuf, sizeof(kbuf)) != 0)
     return -EFAULT;
   return 0;
+}
+
+/* Linux sethostname(2) and setdomainname(2): one name of init_uts_ns. */
+static int64_t uts_set_user(enum uts_field field, const char *uname, int len)
+{
+  char name[_UTSNAME_LENGTH];
+
+  if (!capable(CAP_SYS_ADMIN))
+    return -EPERM;
+  if (len < 0 || len >= _UTSNAME_LENGTH)
+    return -EINVAL;
+  if (copy_from_user(name, uname, (size_t)len) != 0)
+    return -EFAULT;
+  return uts_set(field, name, (size_t)len);
+}
+
+int64_t sys_sethostname(const char *name, int len)
+{
+  return uts_set_user(UTS_NODENAME, name, len);
+}
+
+int64_t sys_setdomainname(const char *name, int len)
+{
+  return uts_set_user(UTS_DOMAINNAME, name, len);
 }
