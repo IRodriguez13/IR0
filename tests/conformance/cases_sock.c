@@ -18,6 +18,11 @@
 #include <string.h>
 
 #define WAIT_MS 5000L
+/* A bulk TCP stream over lo: larger than any window, written in big chunks. */
+#define TCP_BULK_BYTES	(4L << 20)
+#define TCP_BULK_WRITE	(128L << 10)
+#define TCP_BULK_READ	8192L
+#define TCP_BULK_WAIT_S	10
 
 static unsigned int unix_addr(struct sockaddr_un *a, const char *path)
 {
@@ -800,6 +805,90 @@ int sock_udp_blocking_recv(void)
 }
 
 /* sendmsg(2), recvmsg(2) and the names of IPv4 sockets, over loopback. */
+static char tcp_bulk_buf[TCP_BULK_WRITE];
+
+static int tcp_bulk_writer(long fd)
+{
+	long left = TCP_BULK_BYTES;
+	long n;
+
+	memset(tcp_bulk_buf, 'b', sizeof(tcp_bulk_buf));
+	while (left > 0)
+	{
+		n = S3(SYS_write, fd, tcp_bulk_buf,
+		       left < TCP_BULK_WRITE ? left : TCP_BULK_WRITE);
+		if (n <= 0)
+			return 2;
+		left -= n;
+	}
+	return S1(SYS_close, fd) == 0 ? 0 : 3;
+}
+
+/*
+ * One side writes a stream far larger than the receive window in large
+ * blocking writes while the other reads it in small ones: as the reader
+ * frees the window the writer must go on (a JVM's socket copy stalled with
+ * both ends blocked). Every read must come within the wait.
+ */
+int sock_tcp_bulk_lo(void)
+{
+	struct in_addr4 addr = loopback(0);
+	unsigned int len = sizeof(addr);
+	struct pollfd_
+	{
+		int fd;
+		short events;
+		short revents;
+	} pfd = { .events = 1 };
+	static char buf[TCP_BULK_READ];
+	long total = 0;
+	int status = 0;
+	long lst;
+	long pid;
+	long fd;
+	long c;
+	long n;
+
+	OK(lst, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, len), 0);
+	EXPECT(S3(SYS_getsockname, lst, &addr, &len), 0);
+	EXPECT(S2(SYS_listen, lst, 1), 0);
+	OK(c, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_connect, c, &addr, sizeof(addr)), 0);
+	OK(fd, S4(SYS_accept4, lst, NULL, NULL, 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S1(SYS_close, c);
+		rt_exit(tcp_bulk_writer(fd));
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	pfd.fd = (int)c;
+	for (;;)
+	{
+		struct timespec ts = { TCP_BULK_WAIT_S, 0 };
+
+		if (S5(SYS_ppoll, &pfd, 1, &ts, 0, 8) != 1)
+		{
+			rt_diag("tcp_bulk_stalled_at", total);
+			S2(SYS_kill, pid, 9);
+			conf_child_status(pid, &status, WAIT_MS);
+			CHECK(0);
+		}
+		n = S3(SYS_read, c, buf, sizeof(buf));
+		if (n <= 0)
+			break;
+		total += n;
+	}
+	EXPECT(n, 0);
+	EXPECT(total, TCP_BULK_BYTES);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT(S1(SYS_close, c), 0);
+	EXPECT(S1(SYS_close, lst), 0);
+	return CONF_PASS;
+}
+
 int sock_inet_names(void)
 {
 	struct in_addr4 addr = loopback(40131);

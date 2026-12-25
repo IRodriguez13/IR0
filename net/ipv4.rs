@@ -15,7 +15,7 @@ use crate::net::{deliver_ip, NetDev, PacketBuf};
 use crate::sync::SpinLock;
 
 const HDR_LEN: usize = 20;
-const MAX_LEN: usize = 65535;
+pub const MAX_LEN: usize = 65535;
 const DEFAULT_TTL: u8 = 64;
 /// The More Fragments flag and the offset bits of flags_frag_off.
 const IP_MF: u16 = 0x2000;

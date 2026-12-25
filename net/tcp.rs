@@ -269,9 +269,11 @@ impl Tcb {
     }
 }
 
-/// Our MSS: the device MTU less the IPv4 and TCP headers.
+/// Our MSS: the device MTU less the IPv4 and TCP headers, and never a
+/// segment longer than an IPv4 total length can say (lo's MTU is 65536:
+/// Linux's MSS there is 65495).
 fn mss_of(dev: NetDev) -> u32 {
-    (dev.mtu() as u32).saturating_sub(40).max(536)
+    (dev.mtu().min(crate::ipv4::MAX_LEN) as u32).saturating_sub(40).max(536)
 }
 
 impl Tcp {
