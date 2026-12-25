@@ -104,6 +104,14 @@ struct netlink_sock
 	/* Its file's, and one per sender waiting for room (Linux sock_hold()). */
 	unsigned int refs;
 	bool dead;			/* released: no longer bound */
+	/*
+	 * Linux NETLINK_S_CONGESTED: a datagram was dropped; nothing more is
+	 * queued until the queue is empty. @err (sk_err) reports the drop once,
+	 * unless @no_enobufs (NETLINK_F_RECV_NO_ENOBUFS).
+	 */
+	bool congested;
+	bool no_enobufs;
+	int err;
 };
 
 static DEFINE_MUTEX(nl_lock);		/* port ids and every queue */
@@ -215,6 +223,26 @@ static int netlink_getname(struct socket *sock, union sock_kaddr *addr, int peer
 	return sizeof(*nla);
 }
 
+/* Whether @nl takes no @len bytes more now (Linux netlink_attachskb()). nl_lock held. */
+static bool nl_full(const struct netlink_sock *nl, size_t len)
+{
+	return nl->congested || (nl->head && nl->queued + len > NETLINK_QUEUE_MAX);
+}
+
+/*
+ * Linux netlink_overrun(): what the kernel or a broadcast had for @nl is
+ * dropped; the first drop of a congestion is reported. nl_lock held.
+ */
+static void nl_overrun(struct netlink_sock *nl)
+{
+	if (nl->no_enobufs || nl->congested)
+		return;
+	nl->congested = true;
+	nl->err = ENOBUFS;
+	/* Linux sk_error_report(): poll and a blocked recvmsg see it. */
+	wake_up(&nl->sock.wq);
+}
+
 /* Queue @msg, from @from (NULL: the kernel) to @group, on @nl. nl_lock held. */
 static int nl_queue(struct netlink_sock *nl, const struct nl_dgram *from, const uint8_t *msg,
 		    size_t len)
@@ -229,7 +257,7 @@ static int nl_queue(struct netlink_sock *nl, const struct nl_dgram *from, const 
 		len = sk_filter_run(nl->filter, msg, len);
 	if (!len)
 		return 0;
-	if (nl->queued + len > NETLINK_QUEUE_MAX)
+	if (nl_full(nl, len))
 		return -ENOBUFS;
 	d = kmalloc(sizeof(*d) + len);
 	if (!d)
@@ -258,6 +286,8 @@ int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
 	ret = nl_queue(nl, NULL, msg, len);
 	if (!ret)
 		wake_up(&nl->sock.wq);
+	else
+		nl_overrun(nl);
 	mutex_unlock(&nl_lock);
 	return ret;
 }
@@ -271,10 +301,14 @@ static void nl_broadcast(int protocol, const struct nl_dgram *from, const uint8_
 	mutex_lock(&nl_lock);
 	for (n = nl_bound; n; n = n->next_bound)
 	{
-		/* A full queue loses this one, as Linux's does (ENOBUFS). */
-		if (n->kernel->protocol == protocol && n->portid != from->portid &&
-		    (n->groups >> (from->group - 1) & 1) && nl_queue(n, from, msg, len) == 0)
+		if (n->kernel->protocol != protocol || n->portid == from->portid ||
+		    !(n->groups >> (from->group - 1) & 1))
+			continue;
+		/* A full queue loses this one and says so (Linux do_one_broadcast()). */
+		if (nl_queue(n, from, msg, len) == 0)
 			wake_up(&n->sock.wq);
+		else
+			nl_overrun(n);
 	}
 	mutex_unlock(&nl_lock);
 }
@@ -306,7 +340,7 @@ static int nl_room_ready(void *arg, poll_table *pt)
 	 * us, and the sender checks again under the lock.
 	 */
 	(void)pt;
-	return nl->dead || !nl->head || nl->queued + room->len <= NETLINK_QUEUE_MAX;
+	return nl->dead || !nl_full(nl, room->len);
 }
 
 /*
@@ -330,8 +364,11 @@ static int nl_unicast(int protocol, uint32_t portid, const struct nl_dgram *from
 			mutex_unlock(&nl_lock);
 			return -ECONNREFUSED;
 		}
-		/* An empty queue takes any datagram (Linux netlink_attachskb()). */
-		if (!room.nl->head || room.nl->queued + len <= NETLINK_QUEUE_MAX)
+		/*
+		 * An empty queue takes any datagram (Linux netlink_attachskb());
+		 * a socket's sender waits for room, and is no overrun.
+		 */
+		if (!nl_full(room.nl, len))
 		{
 			ret = nl_queue(room.nl, from, msg, len);
 			if (!ret)
@@ -436,6 +473,15 @@ static ssize_t netlink_recvmsg(struct socket *sock, struct sock_msg *msg)
 	size_t len;
 
 	mutex_lock(&nl_lock);
+	/* Linux skb_recv_datagram(): a pending error first, and only once. */
+	if (nl->err)
+	{
+		int err = nl->err;
+
+		nl->err = 0;
+		mutex_unlock(&nl_lock);
+		return -err;
+	}
 	d = nl->head;
 	if (!d)
 	{
@@ -446,7 +492,10 @@ static ssize_t netlink_recvmsg(struct socket *sock, struct sock_msg *msg)
 	{
 		nl->head = d->next;
 		if (!nl->head)
+		{
 			nl->tail = &nl->head;
+			nl->congested = false;
+		}
 		nl->queued -= d->len;
 		/* A sender waits for room (Linux netlink_rcv_wake()). */
 		wake_up(&sock->wq);
@@ -469,9 +518,26 @@ static ssize_t netlink_recvmsg(struct socket *sock, struct sock_msg *msg)
 	return (ssize_t)(msg->flags & MSG_TRUNC ? len : copied);
 }
 
+/* Linux datagram_poll(): a pending error is POLLERR. */
 static unsigned int netlink_poll(struct socket *sock)
 {
-	return (nl_sk(sock)->head ? POLLIN | POLLRDNORM : 0) | POLLOUT | POLLWRNORM;
+	const struct netlink_sock *nl = nl_sk(sock);
+
+	return (nl->head ? POLLIN | POLLRDNORM : 0) | (nl->err ? POLLERR : 0) |
+	       POLLOUT | POLLWRNORM;
+}
+
+/* SO_ERROR: the pending error, cleared (Linux sock_error()). */
+static int netlink_take_error(struct socket *sock)
+{
+	struct netlink_sock *nl = nl_sk(sock);
+	int err;
+
+	mutex_lock(&nl_lock);
+	err = nl->err;
+	nl->err = 0;
+	mutex_unlock(&nl_lock);
+	return err;
 }
 
 static int netlink_readable(struct socket *sock)
@@ -560,14 +626,27 @@ static int netlink_setsockopt(struct socket *sock, int level, int name, const vo
 		mutex_unlock(&nl_lock);
 		return ret;
 	/*
+	 * Linux NETLINK_F_RECV_NO_ENOBUFS: drops go unreported, and a
+	 * congestion ends now.
+	 */
+	case NETLINK_NO_ENOBUFS:
+		memcpy(&group, val, sizeof(group));
+		mutex_lock(&nl_lock);
+		nl->no_enobufs = group != 0;
+		if (nl->no_enobufs)
+		{
+			nl->congested = false;
+			wake_up(&sock->wq);
+		}
+		mutex_unlock(&nl_lock);
+		return 0;
+	/*
 	 * Extended acks and strict checks change nothing IR0 answers; nor do
-	 * the overflow reports, as a broadcast that finds a full queue is
-	 * dropped either way.
+	 * broadcast errors, which only a sender to a group would see.
 	 */
 	case NETLINK_EXT_ACK:
 	case NETLINK_GET_STRICT_CHK:
 	case NETLINK_BROADCAST_ERROR:
-	case NETLINK_NO_ENOBUFS:
 		return 0;
 	default:
 		return -ENOPROTOOPT;
@@ -607,6 +686,7 @@ static const struct proto_ops netlink_ops = {
 	.sendmsg = netlink_sendmsg,
 	.recvmsg = netlink_recvmsg,
 	.poll = netlink_poll,
+	.take_error = netlink_take_error,
 	.readable = netlink_readable,
 	.setsockopt = netlink_setsockopt,
 };
