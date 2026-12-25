@@ -16,6 +16,7 @@ window, process-group kill). This script never reads a whole log into memory.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -40,6 +41,8 @@ RESULT_RE = re.compile(
 )
 PANIC_RE = re.compile(r"KERNEL PANIC|DOUBLE PANIC|panicex\(|\bpanic\(")
 CONF_DONE = "IR0_CONFORMANCE_DONE"
+# The guest took a selection (--only): its first lines say so.
+CONF_FILTERED = "IR0_CONFORMANCE_FILTERED"
 FUZZ_DONE = "IR0_FUZZ_DONE"
 WL_DONE = "IR0_WORKLOAD_DONE"
 FUZZ_LOST = "IR0_FUZZ_HEALTH_LOST"
@@ -129,7 +132,8 @@ KSFT_LIST = ROOT / "tests" / "selftests" / "suite.txt"
 
 
 def root_disk(init: Path, out: Path, ltp_dir: Path | None,
-              fs: str | None = None, ksft_dir: Path | None = None) -> int:
+              fs: str | None = None, ksft_dir: Path | None = None,
+              only: Path | None = None) -> int:
     with out.open("wb") as fp:
         fp.truncate(64 * 1024 * 1024)
     inject = [sys.executable, str(ROOT / "scripts" / "rootfs" / "image.py")]
@@ -137,6 +141,8 @@ def root_disk(init: Path, out: Path, ltp_dir: Path | None,
                 str(out)], 60) != 0:
         return 1
     if run_cmd([*inject, str(out), str(init), "sbin/init"], 60) != 0:
+        return 1
+    if only is not None and run_cmd([*inject, str(out), str(only), "conf-only"], 60) != 0:
         return 1
     if ksft_dir is not None and ksft_disk(inject, out, ksft_dir) != 0:
         return 1
@@ -206,7 +212,7 @@ def boot_hosted(args: argparse.Namespace, binary: Path, smoke: list[str],
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
         ksft = Path(args.ksft_dir) if args.ksft_dir else None
-        if root_disk(binary, disk, ltp, args.root_fs, ksft) != 0:
+        if root_disk(binary, disk, ltp, args.root_fs, ksft, args.only_file) != 0:
             return 1
         argv = [*smoke, "--done", done, "--", str(ir0), "mem=512M",
                 f"smp={args.smp}", f"disk={disk}"]
@@ -262,7 +268,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         try:
             ltp = Path(args.ltp_dir) if args.ltp_dir else None
             ksft = Path(args.ksft_dir) if args.ksft_dir else None
-            if root_disk(binary, disk, ltp, args.root_fs, ksft) != 0:
+            if root_disk(binary, disk, ltp, args.root_fs, ksft, args.only_file) != 0:
                 return 1
             argv = [*smoke, "--done", done, "--",
                     "qemu-system-x86_64", "-cdrom", str(iso),
@@ -315,7 +321,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
         ksft = Path(args.ksft_dir) if args.ksft_dir else None
-        if root_disk(binary, disk, ltp, args.root_fs, ksft) != 0:
+        if root_disk(binary, disk, ltp, args.root_fs, ksft, args.only_file) != 0:
             return 1
         # The ELF (not the flat .img) resolves the stall dump addresses.
         symbols = ROOT / "kernel-arm64-product.bin"
@@ -441,14 +447,33 @@ def known_cases(cases_h: Path = DEFAULT_CASES) -> list[str]:
     return names
 
 
+def select_cases(patterns: str, cases_h: Path, ltp_dir: Path | None) -> list[str]:
+    """The cases of a filtered run: every known name (conformance cases,
+    ksft_<suite.txt>, ltp_<manifest>) one of the comma-separated shell
+    patterns matches. None matching is an error, never an empty run."""
+    names = known_cases(cases_h) + [f"ksft_{n}" for n in ksft_names()]
+    if ltp_dir is not None and (ltp_dir / "manifest").is_file():
+        names += [f"ltp_{n}" for n in read_manifest(ltp_dir / "manifest")]
+    pats = [p.strip() for p in patterns.split(",") if p.strip()]
+    chosen = [n for n in names if any(fnmatch.fnmatchcase(n, p) for p in pats)]
+    if not chosen:
+        raise SystemExit(f"ir0-conformance: --only {patterns!r} names no case")
+    return chosen
+
+
 def judge_conformance(log: Path, baseline: Path | None, arch: str,
                       summary_path: Path | None, strict: bool,
-                      cases_h: Path = DEFAULT_CASES, cpus: int = 1) -> int:
+                      cases_h: Path = DEFAULT_CASES, cpus: int = 1,
+                      only: list[str] | None = None) -> int:
     parsed = parse_conformance(log)
     expected = read_baseline(baseline, cpus)
     cases = parsed["cases"]
+    # A filtered run answers for its selection only, and says so.
+    ignored = [n for n in parsed["order"] if only is not None and n not in only]
+    unmarked = only is not None and not log_says(log, CONF_FILTERED)
+    wanted = only if only is not None else known_cases(cases_h)
     # Cases the guest never reported (it died or hung) are BROK.
-    for name in known_cases(cases_h):
+    for name in wanted:
         if name not in cases:
             why = "guest stopped before this case"
             if parsed["panic"]:
@@ -475,7 +500,7 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
     # A baseline line is stale when its case exists nowhere: a run of a subset
     # (--cases) leaves the others out without making them stale.
     universe = set(cases) | set(known_cases()) | {f"ksft_{n}" for n in ksft_names()}
-    stale = sorted(n for n in expected if n not in universe)
+    stale = [] if only is not None else sorted(n for n in expected if n not in universe)
     result = {
         "arch": arch,
         "log": str(log),
@@ -488,6 +513,7 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
         "fixed": fixed,
         "changed": changed,
         "stale_baseline": stale,
+        "filtered": only,
         "cases": cases,
     }
     if summary_path:
@@ -511,14 +537,26 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
             print(f"  panic: {line}", file=sys.stderr)
         for line in parsed["tail"][-10:]:
             print(f"  tail: {line}", file=sys.stderr)
+    for name in ignored:
+        print(f"  OUTSIDE FILTER {name}: the guest ran a case it was not given")
+    if unmarked:
+        print("ir0-conformance: the guest did not take the filter", file=sys.stderr)
+    if only is not None:
+        print(f"ir0-conformance: FILTERED run, {len(only)} of {len(known_cases(cases_h))} "
+              "cases: not a gate result")
     if summary_path:
         print(f"ir0-conformance: summary {summary_path}")
-    bad = bool(regressions or stale or not parsed["done"])
+    bad = bool(regressions or stale or not parsed["done"] or ignored or unmarked)
     if strict and (fixed or changed):
         bad = True
     if lock_order_reported(log):
         bad = True
     return 1 if bad else 0
+
+
+def log_says(log: Path, marker: str) -> bool:
+    """Does a line of the guest log hold @marker?"""
+    return any(marker in line for line in safety.iter_log_lines(log))
 
 
 def lock_order_reported(log: Path) -> bool:
@@ -691,6 +729,9 @@ def main() -> int:
                        help="also fail when a known failure now passes or changes")
         # QEMU CPUs (-smp N): the baseline's 1cpu lines apply only to one.
         p.add_argument("--smp", type=int, default=1)
+        # Development runs only: gate_check.sh never passes it.
+        p.add_argument("--only", default="",
+                       help="comma-separated shell patterns of the cases to run")
         if name == "run":
             p.add_argument("--binary", required=True)
             p.add_argument("--timeout", type=int, default=900)
@@ -731,6 +772,16 @@ def main() -> int:
         return ltp_build(args)
     log = Path(args.log)
     summary = Path(args.summary) if args.summary else None
+    only = None
+    args.only_file = None
+    if args.only:
+        ltp = Path(args.ltp_dir) if getattr(args, "ltp_dir", "") else None
+        only = select_cases(args.only, Path(args.cases), ltp)
+        if args.cmd == "run":
+            fd, name = tempfile.mkstemp(prefix="ir0-conf-only.", dir=os.environ.get("TMPDIR"))
+            with os.fdopen(fd, "w") as fp:
+                fp.write("".join(f"{n}\n" for n in only))
+            args.only_file = Path(name)
     if args.cmd == "run" and args.done:
         rc = boot(args, args.done, [r"not ok [0-9]", r"KERNEL PANIC"])
         print(f"ir0-conformance: smoke until {args.done!r} rc={rc} log={log}")
@@ -754,7 +805,7 @@ def main() -> int:
         return judge_workload(log, args.arch, summary)
     baseline = Path(args.baseline) if args.baseline else None
     return judge_conformance(log, baseline, args.arch, summary, args.strict,
-                             Path(args.cases), args.smp)
+                             Path(args.cases), args.smp, only)
 
 
 if __name__ == "__main__":

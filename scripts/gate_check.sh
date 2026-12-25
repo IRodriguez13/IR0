@@ -82,6 +82,8 @@ J=$((NPROC / 2)); [ "$J" -ge 1 ] || J=1
 # picks its -j from the cores and the RAM free at that moment
 # (PARALLEL_JOBS, IR0_JOB_RAM_MB).
 unset MAKEFLAGS MFLAGS MAKELEVEL
+# A gate is the whole suite: a filter left in the environment never applies.
+unset CONF_ONLY
 
 LANES=$(git -C "$REPO" show "$TIP:scripts/integrate/gates.tsv" |
 	awk -F'\t' '!/^#/ && NF >= 5 {print $2}' | awk '!seen[$0]++')
@@ -139,7 +141,7 @@ run_lane() {
 		fi
 		# stdin is /dev/null: the registry feeds this loop on stdin, and a
 		# QEMU with -serial stdio would read the rest of it as guest input.
-		make -s -C "$wt" $cmd HOST_TMP="$ht" < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
+		make -s -C "$wt" $cmd HOST_TMP="$ht" CONF_ONLY= < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
 		secs=$(( $(date +%s) - start ))
 		echo "$name rc=$rc secs=$secs" >> "$sum"
 		if [ "$rc" -ne 0 ]; then

@@ -33,6 +33,9 @@
 #define BIN_MAX 256
 #define BIN_NAME_MAX 48
 #define MANIFEST_MAX 4096
+/* The selection of a filtered run (ir0_conformance.py --only). */
+#define ONLY_PATH "/conf-only"
+#define ONLY_MAX 16384
 #define RESULT_BROK 3
 
 /* LTP exit status bits (include/tst_res_flags.h). */
@@ -94,6 +97,9 @@ static unsigned char g_bin_suite[BIN_MAX];
 static unsigned int g_nbins;
 static unsigned int g_count[4];
 static unsigned int g_index;
+/* The names a filtered run takes, one a line; g_only_len < 0: every case. */
+static char g_only[ONLY_MAX];
+static long g_only_len = -1;
 
 static void line_begin(char *line, size_t cap, int ok, const char *prefix,
 		       const char *name)
@@ -320,6 +326,43 @@ static void bins_load(unsigned int suite)
 			g_bin_names[g_nbins][len++] = ch;
 		}
 	}
+}
+
+/* A filtered run names its cases in ONLY_PATH; without it, all run. */
+static void only_load(void)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, ONLY_PATH, O_RDONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return;
+	n = S3(SYS_read, fd, g_only, sizeof(g_only) - 1);
+	(void)S1(SYS_close, fd);
+	g_only_len = n > 0 ? n : 0;
+	g_only[g_only_len] = '\0';
+}
+
+/* Does this run take the case @prefix@name? */
+static int only_wants(const char *prefix, const char *name)
+{
+	size_t pl = rt_strlen(prefix);
+	size_t nl = rt_strlen(name);
+	long at = 0;
+
+	if (g_only_len < 0)
+		return 1;
+	while (at < g_only_len)
+	{
+		long end = at;
+
+		while (end < g_only_len && g_only[end] != '\n')
+			end++;
+		if ((size_t)(end - at) == pl + nl && rt_memeq(g_only + at, prefix, pl) &&
+		    rt_memeq(g_only + at + pl, name, nl))
+			return 1;
+		at = end + 1;
+	}
+	return 0;
 }
 
 /* A failed binary's captured output, as KTAP diagnostic lines. */
@@ -655,6 +698,7 @@ static int probe(int argc, char **argv)
 
 int rt_main(int argc, char **argv)
 {
+	unsigned int planned = 0;
 	unsigned int i;
 	long pid = S0(SYS_getpid);
 
@@ -682,15 +726,24 @@ int rt_main(int argc, char **argv)
 
 	for (i = 0; i < NSUITES; i++)
 		bins_load((unsigned int)i);
+	only_load();
+	for (i = 0; i < NCASES; i++)
+		planned += only_wants("", g_cases[i].name);
+	for (i = 0; i < g_nbins; i++)
+		planned += only_wants(g_suites[g_bin_suite[i]].prefix, g_bin_names[i]);
 	rt_puts("KTAP version 1\n");
 	rt_puts("# IR0 conformance machine=" RT_MACHINE "\n");
+	if (g_only_len >= 0)
+		rt_puts("# IR0_CONFORMANCE_FILTERED\n");
 	rt_puts("1..");
-	rt_putn((long)(NCASES + g_nbins));
+	rt_putn((long)planned);
 	rt_puts("\n");
 	for (i = 0; i < NCASES; i++)
-		run_case(&g_cases[i], i);
+		if (only_wants("", g_cases[i].name))
+			run_case(&g_cases[i], i);
 	for (i = 0; i < g_nbins; i++)
-		run_bin((unsigned int)i, (unsigned int)(NCASES + i));
+		if (only_wants(g_suites[g_bin_suite[i]].prefix, g_bin_names[i]))
+			run_bin((unsigned int)i, (unsigned int)(NCASES + i));
 	rt_rmtree(AT_FDCWD, g_base, 0);
 
 	rt_puts("# IR0_CONFORMANCE_SUMMARY pass=");

@@ -19,6 +19,7 @@ make ir0-conformance-x86          # boots kernel-x64-userspace.iso
 make clean
 make ir0-conformance-arm64        # boots kernel-arm64-product.bin
 make ir0-conformance-hosted       # IR0 hosted on an x86-64 host, no QEMU (baseline-hosted-x86_64.txt)
+make ir0-conformance-x86 CONF_ONLY='sock_udp_*,proc_getpgrp'  # a few cases, for iterating
 
 make ir0-fuzz-x86 SEED=1 COUNT=2000
 make ir0-fuzz-arm64 SEED=7 COUNT=5000
@@ -33,6 +34,15 @@ guest boots through `scripts/ir0_conformance.py` →
 `scripts/smoke_qemu_run.sh` with a 256 MiB guest, a hard timeout, a
 stale-output window and a process-group kill. The scripts never read a whole
 log into memory.
+
+`CONF_ONLY` (comma-separated shell patterns of case names, `ksft_*` and
+`ltp_*` included) runs a selection, for iterating on a few cases: the host
+writes the chosen names to `/conf-only` on the root disk, the guest runs only
+those and prints `IR0_CONFORMANCE_FILTERED`, and the judge answers for them
+alone and ends with "FILTERED ... not a gate result". A pattern that names no
+case, a guest that ignores the selection or runs a case outside it fails the
+run. `scripts/gate_check.sh` clears `CONF_ONLY`: a gate is always the whole
+suite.
 
 | Output | Where |
 |--------|-------|

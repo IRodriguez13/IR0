@@ -4,6 +4,7 @@
 # they produced. See Documentation/conformance.md.
 #
 #   make ir0-conformance-x86 | ir0-conformance-arm64      [LTP_SRC=<ltp tree>]
+#        [CONF_ONLY=<case pattern,...>]   (development only, never a gate)
 #   make ir0-fuzz-x86 | ir0-fuzz-arm64 SEED=<n> COUNT=<n> [BATCH=<b> TRACE=1]
 #   make ir0-selftest-red-<group>-{x86,arm64}
 #
@@ -22,6 +23,12 @@ BATCH ?= 0
 TRACE ?= 0
 
 LTP_SRC ?=
+# Development runs of a few cases: CONF_ONLY=<pattern>[,<pattern>...] (shell
+# patterns of case names). The judge then answers for those only and says
+# the run is no gate result; gate_check.sh always runs the whole suite.
+CONF_ONLY ?=
+CONF_ONLY_ARG := $(if $(strip $(CONF_ONLY)),--only "$(CONF_ONLY)")
+CONF_DONE_NOTE = $(if $(strip $(CONF_ONLY)),FILTERED to $(CONF_ONLY): not a gate result,no regressions against the baseline)
 LTP_CC_X86 ?= x86_64-linux-musl-gcc
 
 .PHONY: ir0-conformance-x86 ir0-conformance-hosted ir0-conformance-x86-minix-root \
@@ -59,7 +66,7 @@ ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
 			--cases $(CONFORMANCE_DIR)/ltp-cases.txt \
 			--out "$$ltp" --cc $(LTP_CC_X86) || exit 1; \
 	fi; \
-	$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
+	$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-x86.log \
@@ -67,26 +74,26 @@ ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
 		--cpu "$(QEMU_CPU)" $${ltp:+--ltp-dir "$$ltp"} \
 		--ksft-dir $(KERNEL_ROOT)/build/selftests/x86_64
 	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-x86.log
-	@echo "✓ ir0-conformance-x86 (no regressions against the baseline)"
+	@echo "✓ ir0-conformance-x86 ($(CONF_DONE_NOTE))"
 
 # The same suite in IR0 hosted (hosted-design.md), as init of an x86-64
 # host's build/hosted/ir0 (HOSTED_SAN=address: the ASan build): no QEMU,
 # QEMU_SMP CPUs (threads of the host), no NIC and no 9p.
 ir0-conformance-hosted: $(KERNEL_ROOT)/build/conformance/x86_64/conformance
 	@$(MAKE) -s -C $(KERNEL_ROOT) hosted
-	@$(CONFORMANCE_RUN) run --arch x86_64 --platform hosted --mode conformance \
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --platform hosted --mode conformance \
 		--hosted-ir0 $(KERNEL_ROOT)/build/hosted$(if $(HOSTED_SAN),-$(HOSTED_SAN))/ir0 \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-hosted-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-hosted.log \
 		--summary $(HOST_TMP)/ir0-conformance-hosted.json --smp $(QEMU_SMP)
-	@echo "✓ ir0-conformance-hosted (no regressions against the baseline)"
+	@echo "✓ ir0-conformance-hosted ($(CONF_DONE_NOTE))"
 
 # A MINIX disk still boots, with the kernel that looks for ext2 first: the
 # file-system cases, which are what a different root changes.
 ir0-conformance-x86-minix-root: kernel-x64-userspace.iso
 	@$(MAKE) -s -C tests/conformance ARCH=x86_64 conformance-fs
-	@$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
 		--root-fs minix \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance-fs \
 		--cases $(KERNEL_ROOT)/build/conformance/x86_64/fs_cases.h \
@@ -97,14 +104,14 @@ ir0-conformance-x86-minix-root: kernel-x64-userspace.iso
 
 ir0-conformance-arm64: kernel-arm64-product.bin ksft-suite-arm64 \
 		$(KERNEL_ROOT)/build/conformance/arm64/conformance ir0-conformance-host-check
-	@$(CONFORMANCE_RUN) run --arch arm64 --mode conformance \
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch arm64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/arm64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-arm64.txt \
 		--log $(HOST_TMP)/ir0-conformance-arm64.log \
 		--summary $(HOST_TMP)/ir0-conformance-arm64.json --smp $(QEMU_SMP) \
 		--ksft-dir $(KERNEL_ROOT)/build/selftests/arm64
 	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-arm64.log
-	@echo "✓ ir0-conformance-arm64 (no regressions against the baseline)"
+	@echo "✓ ir0-conformance-arm64 ($(CONF_DONE_NOTE))"
 
 ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64
 
@@ -114,7 +121,7 @@ ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64
 .PHONY: smoke-x86-ata-slow-device
 smoke-x86-ata-slow-device: kernel-x64-userspace.iso \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
-	@$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--log $(HOST_TMP)/smoke-x86-ata-slow-device.log \
 		--drive-opts ,throttling.iops-total=20 \
@@ -126,7 +133,7 @@ smoke-x86-ata-slow-device: kernel-x64-userspace.iso \
 .PHONY: smoke-x86-nvme-root
 smoke-x86-nvme-root: kernel-x64-nvme.iso \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
-	@$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance \
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--log $(HOST_TMP)/smoke-x86-nvme-root.log --root-bus nvme \
 		--done "ok 5 fs_pread_pwrite" --timeout 300 --stale-sec 60
@@ -140,7 +147,7 @@ smoke-x86-nvme-root: kernel-x64-nvme.iso \
 # QEMU_SMP, QEMU_ACCEL=kvm for real timing; HOSTED_SAN for the hosted one.
 SEC ?= 30
 PROFILE ?= aaa
-WL_RUN = $(CONFORMANCE_RUN) run --arch x86_64 --mode workload \
+WL_RUN = $(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode workload \
 	--binary $(KERNEL_ROOT)/build/conformance/x86_64/workload-$(PROFILE)-s$(SEED)-t$(SEC) \
 	--timeout $(shell echo $$(($(SEC) * 6 + 120))) --smp $(QEMU_SMP) \
 	$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
@@ -164,7 +171,7 @@ ir0-workload-hosted:
 ir0-fuzz-x86: kernel-x64-userspace.iso
 	@$(MAKE) -C tests/conformance ARCH=x86_64 fuzz \
 		SEED=$(SEED) COUNT=$(COUNT) BATCH=$(BATCH) TRACE=$(TRACE)
-	@$(CONFORMANCE_RUN) run --arch x86_64 --mode fuzz \
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode fuzz \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/fuzz-s$(SEED)-n$(COUNT)-b$(BATCH)-t$(TRACE) \
 		--timeout 600 \
 		--log $(HOST_TMP)/ir0-fuzz-x86-s$(SEED).log \
@@ -174,7 +181,7 @@ ir0-fuzz-x86: kernel-x64-userspace.iso
 ir0-fuzz-arm64: kernel-arm64-product.bin
 	@$(MAKE) -C tests/conformance ARCH=arm64 fuzz \
 		SEED=$(SEED) COUNT=$(COUNT) BATCH=$(BATCH) TRACE=$(TRACE)
-	@$(CONFORMANCE_RUN) run --arch arm64 --mode fuzz \
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch arm64 --mode fuzz \
 		--binary $(KERNEL_ROOT)/build/conformance/arm64/fuzz-s$(SEED)-n$(COUNT)-b$(BATCH)-t$(TRACE) \
 		--timeout 600 \
 		--log $(HOST_TMP)/ir0-fuzz-arm64-s$(SEED).log \
@@ -190,7 +197,7 @@ define ir0_red_selftest
 .PHONY: ir0-selftest-red-$(1)-x86 ir0-selftest-red-$(1)-arm64
 ir0-selftest-red-$(1)-x86: kernel-x64-userspace.iso
 	@$$(MAKE) -C tests/conformance ARCH=x86_64 red RED=linux_abi_$(1)
-	@$$(CONFORMANCE_RUN) run --arch x86_64 --mode conformance --timeout 300 \
+	@$$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance --timeout 300 \
 		--binary $$(KERNEL_ROOT)/build/selftests/x86_64/linux_abi_$(1) \
 		--cases $$(KERNEL_ROOT)/tests/selftests/kernel/linux_abi_$(1).h \
 		--log $$(HOST_TMP)/ir0-selftest-red-$(1)-x86.log
@@ -198,7 +205,7 @@ ir0-selftest-red-$(1)-x86: kernel-x64-userspace.iso
 
 ir0-selftest-red-$(1)-arm64: kernel-arm64-product.bin
 	@$$(MAKE) -C tests/conformance ARCH=arm64 red RED=linux_abi_$(1)
-	@$$(CONFORMANCE_RUN) run --arch arm64 --mode conformance --timeout 300 \
+	@$$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch arm64 --mode conformance --timeout 300 \
 		--binary $$(KERNEL_ROOT)/build/selftests/arm64/linux_abi_$(1) \
 		--cases $$(KERNEL_ROOT)/tests/selftests/kernel/linux_abi_$(1).h \
 		--log $$(HOST_TMP)/ir0-selftest-red-$(1)-arm64.log
