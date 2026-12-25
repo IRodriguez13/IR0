@@ -35,6 +35,8 @@
 #define EPOLLWAKEUP	(1u << 29)
 #define EPOLLONESHOT	(1u << 30)
 #define EPOLLET		(1u << 31)
+/* Linux EP_MAX_NESTS: how deep epoll descriptors may watch each other. */
+#define EP_MAX_NESTS	4
 /* Linux EP_PRIVATE_BITS: flags of the watch, not events. */
 #define EP_PRIVATE_BITS	(EPOLLWAKEUP | EPOLLONESHOT | EPOLLET | EPOLLEXCLUSIVE)
 
@@ -49,9 +51,10 @@ struct epoll_interest
 	int fd;
 	uint32_t events;
 	uint64_t data;
-	/* EPOLLET: the events last reported, and poll_wake_seq() then. */
+	/* EPOLLET: the events last reported, and the file's wakes then. */
 	uint32_t seen;
 	unsigned int seq;
+	unsigned int now;	/* in a wait's copy: the file's wakes it saw */
 };
 
 /*
@@ -74,31 +77,6 @@ static void epoll_release(struct file *f)
 
 	kfree(ep->interest);
 	kfree(ep);
-}
-
-static const struct file_operations epoll_fops = {
-	.type = FILE_EPOLL,
-	.name = "[eventpoll]",
-	.llseek = noop_llseek,
-	.release = epoll_release,
-};
-
-int64_t sys_epoll_create1(int flags)
-{
-	struct epoll_state *ep;
-	int fd;
-
-	if (flags & ~O_CLOEXEC)
-		return -EINVAL;
-	ep = kmalloc(sizeof(*ep));
-	if (!ep)
-		return -ENOMEM;
-	memset(ep, 0, sizeof(*ep));
-	mutex_init(&ep->mtx);
-	fd = anon_file_getfd(&epoll_fops, ep, O_RDWR | flags);
-	if (fd < 0)
-		kfree(ep);
-	return fd;
 }
 
 /* Room for one more watch; the list doubles when full. */
@@ -166,12 +144,40 @@ static int epoll_modify(struct epoll_state *ep, int op, int fd,
 	return 0;
 }
 
+/* Serializes the additions of epoll descriptors (Linux epnested_mutex). */
+static DEFINE_MUTEX(epoll_nest_mutex);
+
+/*
+ * Linux ep_loop_check(): adding @target to @origin closes no cycle and
+ * nests no deeper than EP_MAX_NESTS. epoll_nest_mutex held.
+ */
+static int epoll_loop_check(struct file *origin, struct file *target, int depth)
+{
+	struct epoll_state *ep = target->private_data;
+	int rc = 0;
+	int i;
+
+	if (depth > EP_MAX_NESTS)
+		return -ELOOP;
+	mutex_lock(&ep->mtx);
+	for (i = 0; rc == 0 && i < ep->count; i++)
+	{
+		struct file *f __free(fput) = fget(ep->interest[i].fd);
+
+		if (f && file_is(f, FILE_EPOLL))
+			rc = f == origin ? -ELOOP : epoll_loop_check(origin, f, depth + 1);
+	}
+	mutex_unlock(&ep->mtx);
+	return rc;
+}
+
 int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 {
 	struct file *epf __free(fput) = fget(epfd);
 	struct file *f __free(fput) = fget(fd);
 	struct epoll_state *ep;
 	struct epoll_event ev = { 0 };
+	bool nested;
 	int rc;
 
 	/* Linux order: the event, both descriptors, then what they are. */
@@ -182,10 +188,22 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 	if (!file_is(epf, FILE_EPOLL) || f == epf)
 		return -EINVAL;
 	ep = epf->private_data;
-
+	nested = op == EPOLL_CTL_ADD && file_is(f, FILE_EPOLL);
+	if (nested)
+	{
+		mutex_lock(&epoll_nest_mutex);
+		rc = epoll_loop_check(epf, f, 1);
+		if (rc != 0)
+		{
+			mutex_unlock(&epoll_nest_mutex);
+			return rc;
+		}
+	}
 	mutex_lock(&ep->mtx);
 	rc = epoll_modify(ep, op, fd, &ev);
 	mutex_unlock(&ep->mtx);
+	if (nested)
+		mutex_unlock(&epoll_nest_mutex);
 	return rc;
 }
 
@@ -222,7 +240,19 @@ struct epoll_wait_set
 	struct epoll_interest *items;
 	struct pollfd *pfds;		/* revents: what is reported */
 	unsigned int nfds;
-	unsigned int seq;		/* poll_wake_seq() of that report */
+};
+
+/*
+ * The poll table epoll looks at a file with: it counts the wakes of the
+ * queues the file's ->poll() names (Linux tells each one to the watch,
+ * ep_poll_callback()) and passes them on to the waiter's own table.
+ */
+struct epoll_probe
+{
+	poll_table pt;
+	poll_table *outer;
+	unsigned int queues;
+	unsigned int seq;
 };
 
 /*
@@ -236,37 +266,49 @@ static bool fd_wakes(int fd)
 	return f && f->op->poll;
 }
 
+static void epoll_probe_queue(struct file *f, struct wait_queue_head *wq, poll_table *pt)
+{
+	struct epoll_probe *p = (struct epoll_probe *)pt;
+
+	p->queues++;
+	p->seq += wq->seq;
+	poll_wait(f, wq, p->outer);
+}
+
 /*
  * Linux ep_send_events(): a watch is ready when its file has one of its
  * events (errors and hang-ups always); an EPOLLONESHOT one that fired has
  * none until EPOLL_CTL_MOD. An EPOLLET one is reported again only for an
- * event it has not reported, or, if its file has wake-ups, after one since
- * its last report: Linux tells each wake-up of that file, IR0 knows only
- * that some file had one, so an edge may be told twice but never lost.
+ * event it has not reported, or after a wake of its file since its last
+ * report. A file with no queue of its own counts poll_wake_check(); one
+ * without ->poll() never wakes.
  */
 static int epoll_ready(void *arg, poll_table *pt)
 {
 	struct epoll_wait_set *set = arg;
-	unsigned int seq = poll_wake_seq();
+	unsigned int global = poll_wake_seq();
 	int count = 0;
 	unsigned int i;
 
-	set->seq = seq;
 	for (i = 0; i < set->nfds; i++)
 	{
-		const struct epoll_interest *it = &set->items[i];
+		struct epoll_interest *it = &set->items[i];
+		struct epoll_probe probe = {
+			.pt = { ._qproc = epoll_probe_queue }, .outer = pt
+		};
 		unsigned int mask = 0;
 
 		if (it->events & ~EP_PRIVATE_BITS)
-			mask = fd_poll_mask(it->fd, pt);
-		if (mask & POLL_BUSY_LOOP)
+			mask = fd_poll_mask(it->fd, &probe.pt);
+		if ((mask & POLL_BUSY_LOOP) || probe.pt.busy)
 			pt->busy = 1;
+		it->now = probe.queues ? probe.seq : global;
 		mask &= ~POLL_BUSY_LOOP;
 		if (mask & POLLNVAL)
 			mask = 0;
 		mask &= (it->events & 0xFFFFu) | POLLERR | POLLHUP;
 		if ((it->events & EPOLLET) && !(mask & ~it->seen) &&
-		    (seq == it->seq || !fd_wakes(it->fd)))
+		    (it->now == it->seq || !fd_wakes(it->fd)))
 			mask = 0;
 		set->pfds[i].revents = (short)mask;
 		if (mask)
@@ -300,7 +342,7 @@ static void epoll_commit(struct epoll_state *ep, const struct epoll_wait_set *se
 			if (seen)
 			{
 				w->seen = seen;
-				w->seq = set->seq;
+				w->seq = it->now;
 			}
 			if (seen && (w->events & EPOLLONESHOT))
 				w->events &= EP_PRIVATE_BITS;
@@ -308,6 +350,53 @@ static void epoll_commit(struct epoll_state *ep, const struct epoll_wait_set *se
 		}
 	}
 	mutex_unlock(&ep->mtx);
+}
+
+/*
+ * Linux ep_eventpoll_poll(): readable when epoll_wait(2) would return an
+ * event now, never writable. A poller of @f sleeps on the queues of the
+ * files @f watches. EPOLL_CTL_ADD keeps the nesting finite.
+ */
+static unsigned int epoll_poll(struct file *f, poll_table *pt)
+{
+	struct epoll_interest *items __free(kfree) = NULL;
+	struct pollfd *pfds __free(kfree) = NULL;
+	struct epoll_wait_set set;
+	poll_table probe = { 0 };
+	unsigned int nfds = 0;
+	int ready;
+
+	if (epoll_snapshot(f->private_data, &items, &pfds, &nfds) != 0)
+		return POLLERR;
+	set = (struct epoll_wait_set){ .items = items, .pfds = pfds, .nfds = nfds };
+	ready = epoll_ready(&set, pt ? pt : &probe);
+	return ready > 0 ? POLL_READABLE : 0;
+}
+
+static const struct file_operations epoll_fops = {
+	.type = FILE_EPOLL,
+	.name = "[eventpoll]",
+	.poll = epoll_poll,
+	.llseek = noop_llseek,
+	.release = epoll_release,
+};
+
+int64_t sys_epoll_create1(int flags)
+{
+	struct epoll_state *ep;
+	int fd;
+
+	if (flags & ~O_CLOEXEC)
+		return -EINVAL;
+	ep = kmalloc(sizeof(*ep));
+	if (!ep)
+		return -ENOMEM;
+	memset(ep, 0, sizeof(*ep));
+	mutex_init(&ep->mtx);
+	fd = anon_file_getfd(&epoll_fops, ep, O_RDWR | flags);
+	if (fd < 0)
+		kfree(ep);
+	return fd;
 }
 
 int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,

@@ -252,6 +252,60 @@ int epoll_pipe_hup_wakeup(void)
 	return CONF_PASS;
 }
 
+/* poll(2) on @ep alone: its revents, waiting up to @ms. */
+static long epfd_revents(long ep, long ms)
+{
+	struct pollfd p = { .fd = (int)ep, .events = POLLIN | POLLOUT };
+	struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+	long n = S5(SYS_ppoll, &p, 1, &ts, 0, 8);
+
+	return n == 1 ? p.revents : n;
+}
+
+/*
+ * An epoll descriptor is readable exactly when epoll_wait(2) would return
+ * an event (Linux ep_eventpoll_poll()): never when empty, not again for an
+ * edge already told, never writable; and a poller of it wakes for an
+ * event of a file it watches.
+ */
+int epoll_fd_poll_readiness(void)
+{
+	struct epoll_event ev;
+	int fd[2];
+	long ep, ep2, pid;
+	int status;
+
+	OK(ep, S1(SYS_epoll_create1, 0));
+	EXPECT(epfd_revents(ep, 0), 0);
+	EXPECT(S2(SYS_pipe2, fd, 0), 0);
+	ev.events = EPOLLIN | EPOLLET;
+	ev.data.u64 = 1;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, fd[0], &ev), 0);
+	EXPECT(epfd_revents(ep, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		rt_sleep_ms(50);
+		rt_exit(S3(SYS_write, fd[1], "x", 1) == 1 ? 0 : 1);
+	}
+	EXPECT(epfd_revents(ep, 3000), POLLIN);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(S6(SYS_epoll_pwait, ep, &ev, 1, 0, 0, 8), 1);
+	EXPECT(epfd_revents(ep, 0), 0);
+	EXPECT(S6(SYS_epoll_pwait, ep, &ev, 1, 0, 0, 8), 0);
+	/* Epoll descriptors that watch each other in a cycle: ELOOP. */
+	OK(ep2, S1(SYS_epoll_create1, 0));
+	ev.events = EPOLLIN;
+	EXPECT(S4(SYS_epoll_ctl, ep2, EPOLL_CTL_ADD, ep, &ev), 0);
+	EXPECT_ERR(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, ep2, &ev), ELOOP);
+	EXPECT(epfd_revents(ep2, 0), 0);
+	S1(SYS_close, ep2);
+	S1(SYS_close, fd[0]);
+	S1(SYS_close, fd[1]);
+	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
 /* With nothing to watch epoll_wait(2) still sleeps for its timeout. */
 int epoll_empty_set_waits(void)
 {
