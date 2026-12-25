@@ -17,6 +17,7 @@
 #include "syscalls_glue.h"
 #include <ir0/eventpoll.h>
 #include <ir0/kmem.h>
+#include <ir0/poll.h>
 #include <ir0/clock.h>
 #include <ir0/timekeeping.h>
 #include <string.h>
@@ -32,6 +33,10 @@
 #define EP_MAX_NESTS	4
 /* Linux EP_PRIVATE_BITS: flags of the watch, not events. */
 #define EP_PRIVATE_BITS	(EPOLLWAKEUP | EPOLLONESHOT | EPOLLET | EPOLLEXCLUSIVE)
+/* Linux EPOLLEXCLUSIVE_OK_BITS: what an exclusive watch may ask for. */
+#define EP_INOUT_BITS	(POLLIN | POLLOUT)
+#define EP_EXCLUSIVE_OK_BITS \
+	(EP_INOUT_BITS | POLLERR | POLLHUP | EPOLLWAKEUP | EPOLLET | EPOLLEXCLUSIVE)
 /* The structure around a list node (Linux container_of()). */
 #define ep_entry(node, type, member) \
 	((type *)((char *)(node) - offsetof(type, member)))
@@ -205,6 +210,8 @@ static bool ep_disarmed(const struct epitem *epi)
  * Linux ep_poll_callback(): a queue of the watch's file woke with @key
  * (0: any event). The watch goes on the ready list and the waiters of the
  * instance wake. Runs under that queue's lock, maybe in an interrupt.
+ * Nonzero for an exclusive watch that woke a waiter of the instance: the
+ * wake of the file stops here.
  */
 static int ep_poll_callback(struct wait_queue_entry *we, unsigned int key)
 {
@@ -213,6 +220,7 @@ static int ep_poll_callback(struct wait_queue_entry *we, unsigned int key)
 	struct eventpoll *ep = epi->ep;
 	unsigned long flags = ir0_spin_lock_irqsave(&ep->lock);
 	bool wake = false;
+	int ewake = 0;
 
 	if (!ep_disarmed(epi) && (!key || (key & ep_wanted(epi->events))))
 	{
@@ -221,9 +229,16 @@ static int ep_poll_callback(struct wait_queue_entry *we, unsigned int key)
 		wake = true;
 	}
 	ir0_spin_unlock_irqrestore(&ep->lock, flags);
+	/* Linux: only a wake for what the watch asks reaches no one else. */
+	if (wake && ep->wq.head && (epi->events & EPOLLEXCLUSIVE))
+	{
+		unsigned int io = key & EP_INOUT_BITS;
+
+		ewake = !io || (io != EP_INOUT_BITS && (epi->events & io));
+	}
 	if (wake)
 		wake_up(&ep->wq);
-	return 0;
+	return ewake;
 }
 
 /* Linux ep_ptable_queue_proc(): the new watch hears @wq's wakes. */
@@ -245,7 +260,10 @@ static void ep_ptable_queue_proc(struct file *f, wait_queue_head_t *wq, poll_tab
 	pwq->epi = epi;
 	pwq->next = epi->pwqs;
 	epi->pwqs = pwq;
-	add_wait_queue(wq, &pwq->we);
+	if (epi->events & EPOLLEXCLUSIVE)
+		add_wait_queue_exclusive(wq, &pwq->we);
+	else
+		add_wait_queue(wq, &pwq->we);
 }
 
 static void ep_probe_queue(struct file *f, wait_queue_head_t *wq, poll_table *pt)
@@ -549,6 +567,11 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 		return -EINVAL;
 	if (op != EPOLL_CTL_ADD && op != EPOLL_CTL_DEL && op != EPOLL_CTL_MOD)
 		return -EINVAL;
+	/* Linux do_epoll_ctl(): an exclusive watch is added once, as it is. */
+	if (op != EPOLL_CTL_DEL && (ev.events & EPOLLEXCLUSIVE) &&
+	    (op == EPOLL_CTL_MOD || file_is(f, FILE_EPOLL) ||
+	     (ev.events & ~EP_EXCLUSIVE_OK_BITS)))
+		return -EINVAL;
 	ep = epf->private_data;
 	nested = op == EPOLL_CTL_ADD && file_is(f, FILE_EPOLL);
 	if (nested)
@@ -569,6 +592,8 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 		rc = -ENOENT;
 	else if (op == EPOLL_CTL_DEL)
 		ep_remove(ep, epi);
+	else if (epi->events & EPOLLEXCLUSIVE)
+		rc = -EINVAL;
 	else
 		ep_modify(ep, epi, &ev);
 	mutex_unlock(&ep->mtx);

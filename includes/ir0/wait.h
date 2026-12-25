@@ -17,6 +17,9 @@
 #include <stdint.h>
 #include <ir0/spinlock.h>
 
+/* An entry that a wake reaches only when no exclusive one before it woke. */
+#define WQ_FLAG_EXCLUSIVE 0x01u
+
 struct process;
 struct wait_queue_entry;
 
@@ -35,6 +38,7 @@ struct wait_queue_entry
 	struct process *task;
 	wait_queue_func_t func;
 	void *private_data;
+	unsigned int flags;	/* WQ_FLAG_EXCLUSIVE */
 	/* The task's queued entries, so exit can unqueue a task killed asleep. */
 	struct wait_queue_entry *task_next;
 	struct wait_queue_entry **task_pprev;
@@ -49,13 +53,15 @@ typedef struct wait_queue_head
 {
 	ir0_spinlock_t lock;
 	struct wait_queue_entry *head;
+	/* The last entry's next, where exclusive waiters go; NULL: &head. */
+	struct wait_queue_entry **tail;
 	unsigned int seq;	/* wakes so far: edge-triggered epoll's edges */
 } wait_queue_head_t;
 
 #define WAIT_QUEUE_HEAD_INIT WAIT_QUEUE_HEAD_INIT_LEVEL(IR0_LOCK_WAITQUEUE)
 /* A queue woken under another queue's lock: its lock is deeper (@lvl). */
 #define WAIT_QUEUE_HEAD_INIT_LEVEL(lvl) \
-	{ .lock = IR0_SPINLOCK_INIT(lvl), .head = 0, .seq = 0 }
+	{ .lock = IR0_SPINLOCK_INIT(lvl), .head = 0, .tail = 0, .seq = 0 }
 
 void init_waitqueue_head(wait_queue_head_t *wq);
 
@@ -63,9 +69,19 @@ void init_waitqueue_head(wait_queue_head_t *wq);
 void init_waitqueue_entry(struct wait_queue_entry *entry, struct process *task);
 
 void add_wait_queue(wait_queue_head_t *wq, struct wait_queue_entry *entry);
+/*
+ * Linux add_wait_queue_exclusive(): @entry goes last, and a wake that
+ * reaches it stops there once its callback says it woke someone.
+ */
+void add_wait_queue_exclusive(wait_queue_head_t *wq,
+			      struct wait_queue_entry *entry);
 void remove_wait_queue(wait_queue_head_t *wq, struct wait_queue_entry *entry);
 
-/* Run every entry's callback with @key; safe from interrupt context. */
+/*
+ * Run the callbacks with @key: every entry's, up to the first exclusive one
+ * that returns nonzero (Linux wake_up(): one exclusive waiter). Safe from
+ * interrupt context.
+ */
 void __wake_up(wait_queue_head_t *wq, unsigned int key);
 
 /*

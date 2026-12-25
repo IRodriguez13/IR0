@@ -39,6 +39,7 @@ impl<T> Mutex<T> {
                         owner: bindings::atomic_t { counter: 0 },
                     },
                     head: null_mut(),
+                    tail: null_mut(),
                     seq: 0,
                 },
             }),
@@ -196,6 +197,7 @@ impl Completion {
                 wait: bindings::wait_queue_head {
                     lock: raw_spinlock(bindings::ir0_lock_level_IR0_LOCK_WAITQUEUE),
                     head: null_mut(),
+                    tail: null_mut(),
                     seq: 0,
                 },
             }),

@@ -31,6 +31,8 @@
 #define EP_IDLE_FDS	800
 #define EP_IDLE_WAITS	200
 #define EP_IDLE_BATCHES	5
+/* epoll instances, one per process, with an exclusive watch of one file. */
+#define EP_EXCL_WAITERS	6
 
 /* ppoll(2) over @n entries, @ms milliseconds (-1 waits forever). */
 static long poll_ms(struct pollfd *fds, unsigned long n, long ms)
@@ -572,6 +574,71 @@ int epoll_close_drops_watch(void)
 	EXPECT(ep_now(ep, &ev, 1), 0);
 	S1(SYS_close, fd[1]);
 	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
+/* An instance of its own that waits on @efd exclusively; 'x' to @res. */
+static int ep_exclusive_waiter(long efd, long res)
+{
+	struct epoll_event ev = { .events = EPOLLIN | EPOLLEXCLUSIVE };
+	long ep = S1(SYS_epoll_create1, 0);
+
+	if (ep < 0 || S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, &ev) != 0)
+		return 1;
+	if (S6(SYS_epoll_pwait, ep, &ev, 1, WAIT_MS, 0, 8) == 1)
+		(void)S3(SYS_write, res, "x", 1);
+	return 0;
+}
+
+/*
+ * EPOLLEXCLUSIVE (Linux 4.5): of the instances that wait on one file with
+ * an exclusive watch, an event wakes one, not the herd. An exclusive watch
+ * is added once, as it is: never modified, never of an epoll descriptor,
+ * and only with EPOLLIN, EPOLLOUT, EPOLLERR, EPOLLHUP, EPOLLWAKEUP, EPOLLET.
+ */
+int epoll_exclusive_wakes_one(void)
+{
+	struct epoll_event ev = { .events = EPOLLIN | EPOLLEXCLUSIVE };
+	long pid[EP_EXCL_WAITERS];
+	char buf[EP_EXCL_WAITERS + 1];
+	int res[2];
+	int status;
+	long ep, efd, woken;
+	int i;
+
+	OK(efd, S2(SYS_eventfd2, 0, 0));
+	EXPECT(S2(SYS_pipe2, res, O_NONBLOCK), 0);
+	for (i = 0; i < EP_EXCL_WAITERS; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] == 0)
+			rt_exit(ep_exclusive_waiter(efd, res[1]));
+	}
+	rt_sleep_ms(300);
+	EXPECT(S3(SYS_write, efd, "\1\0\0\0\0\0\0\0", 8), 8);
+	rt_sleep_ms(300);
+	woken = S3(SYS_read, res[0], buf, sizeof(buf));
+	rt_diag("woken=", woken);
+	for (i = 0; i < EP_EXCL_WAITERS; i++)
+	{
+		(void)S2(SYS_kill, pid[i], SIGKILL);
+		(void)conf_child_status(pid[i], &status, WAIT_MS);
+	}
+	EXPECT(woken, 1);
+	S1(SYS_close, res[0]);
+	S1(SYS_close, res[1]);
+
+	OK(ep, S1(SYS_epoll_create1, 0));
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_MOD, efd, &ev), -EINVAL);
+	ev.events = EPOLLIN | EPOLLEXCLUSIVE | EPOLLONESHOT;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, &ev), -EINVAL);
+	ev.events = EPOLLIN | EPOLLEXCLUSIVE;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, &ev), 0);
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_MOD, efd, &ev), -EINVAL);
+	ev.events = EPOLLIN;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_MOD, efd, &ev), -EINVAL);
+	EXPECT(S1(SYS_close, ep), 0);
+	EXPECT(S1(SYS_close, efd), 0);
 	return CONF_PASS;
 }
 

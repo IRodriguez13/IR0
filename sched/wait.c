@@ -39,6 +39,7 @@ void init_waitqueue_entry(struct wait_queue_entry *entry, struct process *task)
 	entry->task = task;
 	entry->func = default_wake_function;
 	entry->private_data = 0;
+	entry->flags = 0;
 	entry->task_next = 0;
 	entry->task_pprev = 0;
 }
@@ -51,6 +52,8 @@ static void wait_entry_unlink(struct wait_queue_entry *entry)
 		*entry->pprev = entry->next;
 		if (entry->next)
 			entry->next->pprev = entry->pprev;
+		else if (entry->wq)
+			entry->wq->tail = entry->pprev;
 	}
 	entry->next = 0;
 	entry->pprev = 0;
@@ -65,15 +68,10 @@ static void wait_entry_unlink(struct wait_queue_entry *entry)
 	entry->task_pprev = 0;
 }
 
-void add_wait_queue(wait_queue_head_t *wq, struct wait_queue_entry *entry)
+/* Called with @wq->lock held: @entry on the task's list of queues. */
+static void wait_entry_link_task(wait_queue_head_t *wq,
+				 struct wait_queue_entry *entry)
 {
-	unsigned long flags = ir0_spin_lock_irqsave(&wq->lock);
-
-	entry->next = wq->head;
-	entry->pprev = &wq->head;
-	if (wq->head)
-		wq->head->pprev = &entry->next;
-	wq->head = entry;
 	entry->wq = wq;
 	if (entry->task)
 	{
@@ -83,6 +81,36 @@ void add_wait_queue(wait_queue_head_t *wq, struct wait_queue_entry *entry)
 			entry->task_next->task_pprev = &entry->task_next;
 		entry->task->wait_entries = entry;
 	}
+}
+
+void add_wait_queue(wait_queue_head_t *wq, struct wait_queue_entry *entry)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&wq->lock);
+
+	entry->flags &= ~WQ_FLAG_EXCLUSIVE;
+	entry->next = wq->head;
+	entry->pprev = &wq->head;
+	if (wq->head)
+		wq->head->pprev = &entry->next;
+	else
+		wq->tail = &entry->next;
+	wq->head = entry;
+	wait_entry_link_task(wq, entry);
+	ir0_spin_unlock_irqrestore(&wq->lock, flags);
+}
+
+void add_wait_queue_exclusive(wait_queue_head_t *wq,
+			      struct wait_queue_entry *entry)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&wq->lock);
+	struct wait_queue_entry **tail = wq->head ? wq->tail : &wq->head;
+
+	entry->flags |= WQ_FLAG_EXCLUSIVE;
+	entry->next = 0;
+	entry->pprev = tail;
+	*tail = entry;
+	wq->tail = &entry->next;
+	wait_entry_link_task(wq, entry);
 	ir0_spin_unlock_irqrestore(&wq->lock, flags);
 }
 
@@ -112,7 +140,8 @@ void __wake_up(wait_queue_head_t *wq, unsigned int key)
 	for (entry = wq->head; entry; entry = next)
 	{
 		next = entry->next;
-		(void)entry->func(entry, key);
+		if (entry->func(entry, key) && (entry->flags & WQ_FLAG_EXCLUSIVE))
+			break;
 	}
 	ir0_spin_unlock_irqrestore(&wq->lock, flags);
 }
