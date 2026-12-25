@@ -41,6 +41,8 @@
 #define USER_HZ 100L
 /* Mappings that make /proc/self/maps much longer than a page. */
 #define MANY_MAPS 400
+/* Tasks that wait on one epoll instance. */
+#define SHARED_EP_WAITERS 6
 /* Writes to an unwatched eventfd while a task polls something else. */
 #define POLL_OTHER_EVENTS	1000
 #define POLL_TIMER_MS		300
@@ -1462,6 +1464,74 @@ static const struct
 	{ "i8mm", 1, 13 }, { "bf16", 1, 14 }, { "rng", 1, 16 },
 };
 #endif
+
+/* A waiter on the shared instance @ep; it exits once told an event. */
+static int ep_shared_waiter(long ep)
+{
+	struct epoll_event ev;
+
+	return S6(SYS_epoll_pwait, ep, &ev, 1, 5000, 0, 8) == 1 ? 0 : 1;
+}
+
+/* Voluntary context switches of @pid, or -1 once it is gone. */
+static long pid_sleeps(long pid)
+{
+	char path[48];
+
+	pid_path(path, sizeof(path), pid, "/status");
+	if (slurp(path) <= 0)
+		return -1;
+	return key_num(g_buf, "voluntary_ctxt_switches:");
+}
+
+/*
+ * Tasks that wait on one epoll instance are woken one per event (Linux
+ * ep_poll() queues them exclusively): an edge-triggered event that one of
+ * them takes leaves the others asleep, not woken to find nothing.
+ */
+int epoll_wait_wakes_one_waiter(void)
+{
+	struct epoll_event ev = { .events = EPOLLIN | EPOLLET };
+	long pid[SHARED_EP_WAITERS];
+	long before[SHARED_EP_WAITERS];
+	long ep, efd, extra = 0;
+	int status;
+	int i;
+
+	ensure_proc();
+	OK(ep, S1(SYS_epoll_create1, 0));
+	OK(efd, S2(SYS_eventfd2, 0, 0));
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, &ev), 0);
+	for (i = 0; i < SHARED_EP_WAITERS; i++)
+	{
+		OK(pid[i], rt_fork());
+		if (pid[i] == 0)
+			rt_exit(ep_shared_waiter(ep));
+	}
+	rt_sleep_ms(300);
+	for (i = 0; i < SHARED_EP_WAITERS; i++)
+		before[i] = pid_sleeps(pid[i]);
+	EXPECT(S3(SYS_write, efd, "\1\0\0\0\0\0\0\0", 8), 8);
+	rt_sleep_ms(300);
+	for (i = 0; i < SHARED_EP_WAITERS; i++)
+	{
+		long now = pid_sleeps(pid[i]);
+
+		if (now >= 0 && before[i] >= 0)
+			extra += now - before[i];
+	}
+	/* The one told the event may count its own wake. */
+	rt_diag("sleeps_after_event=", extra);
+	for (i = 0; i < SHARED_EP_WAITERS; i++)
+	{
+		(void)S2(SYS_kill, pid[i], SIGKILL);
+		(void)rt_wait(pid[i], &status, 0);
+	}
+	CHECK(extra <= 1);
+	EXPECT(S1(SYS_close, efd), 0);
+	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
 
 /*
  * AT_PLATFORM names the machine as uname(2) does ("x86_64", "aarch64"):

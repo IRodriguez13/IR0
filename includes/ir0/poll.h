@@ -76,6 +76,7 @@ typedef struct poll_table_struct
 {
 	poll_queue_proc _qproc;	/* NULL: do not queue (not the first pass) */
 	int busy;
+	int exclusive;		/* set by poll_wait_exclusive() for its call */
 } poll_table;
 
 /*
@@ -86,6 +87,22 @@ static inline void poll_wait(struct file *f, struct wait_queue_head *wq, poll_ta
 {
 	if (pt && pt->_qproc && wq)
 		pt->_qproc(f, wq, pt);
+}
+
+/*
+ * poll_wait() as one waiter among many that one wake is enough for (Linux
+ * ep_poll()'s exclusive entry): a wake of @wq stops at the first such
+ * waiter it wakes. A table that does not queue tasks ignores it.
+ */
+static inline void poll_wait_exclusive(struct file *f, struct wait_queue_head *wq,
+				       poll_table *pt)
+{
+	if (pt && pt->_qproc && wq)
+	{
+		pt->exclusive = 1;
+		pt->_qproc(f, wq, pt);
+		pt->exclusive = 0;
+	}
 }
 
 /*

@@ -110,7 +110,10 @@ static void poll_queue_add(struct file *f, wait_queue_head_t *wq, poll_table *pt
   e->f = f ? get_file(f) : NULL;
   e->wq = wq;
   init_waitqueue_entry(&e->we, p->task);
-  add_wait_queue(wq, &e->we);
+  if (pt->exclusive)
+    add_wait_queue_exclusive(wq, &e->we);
+  else
+    add_wait_queue(wq, &e->we);
 }
 
 static void poll_remove_entry(struct poll_table_entry *e)

@@ -794,6 +794,7 @@ static int ep_send_events(struct eventpoll *ep, struct epoll_event *uevents,
 	struct ep_node *n;
 	unsigned long flags;
 	int out = 0;
+	bool more;
 
 	for (n = ep->polled.next; n != &ep->polled && out < maxevents;)
 	{
@@ -880,7 +881,11 @@ static int ep_send_events(struct eventpoll *ep, struct epoll_event *uevents,
 	}
 	flags = ir0_spin_lock_irqsave(&ep->lock);
 	ep_node_splice_head(&tx, &ep->rdllist);
+	more = ep_node_linked(&ep->rdllist);
 	ir0_spin_unlock_irqrestore(&ep->lock, flags);
+	/* Linux ep_done_scan(): what is still ready goes to the next waiter. */
+	if (more && ep->wq.head)
+		wake_up(&ep->wq);
 	return out;
 }
 
@@ -898,7 +903,7 @@ static int ep_wait_ready(void *arg, poll_table *pt)
 	unsigned int n;
 	bool ready;
 
-	poll_wait(epf, &ep->wq, pt);
+	poll_wait_exclusive(epf, &ep->wq, pt);
 	flags = ir0_spin_lock_irqsave(&ep->lock);
 	ready = ep_node_linked(&ep->rdllist);
 	ir0_spin_unlock_irqrestore(&ep->lock, flags);
