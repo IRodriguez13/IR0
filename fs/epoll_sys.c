@@ -300,7 +300,7 @@ int64_t sys_epoll_pwait(int epfd, struct epoll_event *events, int maxevents,
 	if (rc < 0)
 		return rc;
 	ret = sys_epoll_wait(epfd, events, maxevents, timeout);
-	io_temp_sigmask_end(applied, saved_mask);
+	io_temp_sigmask_end(applied, saved_mask, ret);
 	return ret;
 }
 
@@ -337,12 +337,12 @@ int64_t sys_pselect6(int nfds, fd_set *readfds, fd_set *writefds,
 	{
 		if (copy_from_user(&ts, timeout, sizeof(ts)) != 0)
 		{
-			io_temp_sigmask_end(applied, saved_mask);
+			io_temp_sigmask_end(applied, saved_mask, -EFAULT);
 			return -EFAULT;
 		}
 		if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
 		{
-			io_temp_sigmask_end(applied, saved_mask);
+			io_temp_sigmask_end(applied, saved_mask, -EINVAL);
 			return -EINVAL;
 		}
 		timeout_ms = (int)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
@@ -366,6 +366,6 @@ int64_t sys_pselect6(int nfds, fd_set *readfds, fd_set *writefds,
 		    ret >= 0)
 			ret = -EFAULT;
 	}
-	io_temp_sigmask_end(applied, saved_mask);
+	io_temp_sigmask_end(applied, saved_mask, ret);
 	return ret;
 }

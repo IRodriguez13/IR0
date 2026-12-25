@@ -1351,6 +1351,82 @@ int proc_getpgrp(void)
 #endif
 }
 
+#define TEMP_MASK_PSELECT 0
+#define TEMP_MASK_PPOLL 1
+#define TEMP_MASK_EPOLL 2
+
+/*
+ * A call with a temporary signal mask that a signal interrupts runs the
+ * handler with that mask, then restores the caller's (Linux
+ * restore_saved_sigmask_unless()). A signal pending under the caller's
+ * mask and unblocked by the temporary one must reach its handler: init's
+ * startpar waits for SIGCHLD this way and spun on EINTR otherwise.
+ */
+static int temp_mask_case(int kind)
+{
+	unsigned long both = SIGBIT(SIGUSR1) | SIGBIT(SIGUSR2);
+	unsigned long none = 0;
+	unsigned long cur = 0;
+	struct timespec ts = { 5, 0 };
+	struct
+	{
+		const void *ss;
+		size_t len;
+	} pack = { &none, 8 };
+	long ep = -1;
+	long r;
+	long t0;
+
+	g_hits = 0;
+	g_mask_in_handler = 0;
+	OK(r, rt_sigaction(SIGUSR1, on_signal_mask, 0, 0));
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, &both, 0, 8), 0);
+	EXPECT(S2(SYS_kill, S0(SYS_getpid), SIGUSR1), 0);
+	EXPECT(g_hits, 0);
+	t0 = rt_now_ms();
+	if (kind == TEMP_MASK_PSELECT)
+		r = S6(SYS_pselect6, 0, 0, 0, 0, &ts, &pack);
+	else if (kind == TEMP_MASK_PPOLL)
+		r = S5(SYS_ppoll, 0, 0, &ts, &none, 8);
+	else
+	{
+		struct
+		{
+			unsigned int events;
+			unsigned long data;
+		} __attribute__((packed)) ev;
+
+		OK(ep, S1(SYS_epoll_create1, 0));
+		r = S6(SYS_epoll_pwait, ep, &ev, 1, 5000, &none, 8);
+		(void)S1(SYS_close, ep);
+	}
+	EXPECT(r, -EINTR);
+	CHECK(rt_now_ms() - t0 < 4000);
+	EXPECT(g_hits, 1);
+	/* The handler ran under the temporary mask plus its own signal. */
+	CHECK(!(g_mask_in_handler & SIGBIT(SIGUSR2)));
+	CHECK(g_mask_in_handler & SIGBIT(SIGUSR1));
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, 0, &cur, 8), 0);
+	EXPECT(cur & both, both);
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_UNBLOCK, &both, 0, 8), 0);
+	return CONF_PASS;
+}
+
+int sig_pselect_temp_mask(void)
+{
+	return temp_mask_case(TEMP_MASK_PSELECT);
+}
+
+int sig_ppoll_temp_mask(void)
+{
+	return temp_mask_case(TEMP_MASK_PPOLL);
+}
+
+int sig_epoll_pwait_temp_mask(void)
+{
+	return temp_mask_case(TEMP_MASK_EPOLL);
+}
+
 int sig_resethand(void)
 {
 	struct ksigaction old;

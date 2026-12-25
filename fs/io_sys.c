@@ -319,10 +319,25 @@ int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
   return 0;
 }
 
-void io_temp_sigmask_end(int applied, uint64_t saved_mask)
+/*
+ * Linux restore_saved_sigmask_unless(): a call a signal interrupted keeps
+ * the temporary mask, so the handler runs with it (its frame saves the
+ * caller's) and the syscall exit restores the caller's when none runs.
+ * Otherwise the caller's mask is back at once.
+ */
+void io_temp_sigmask_end(int applied, uint64_t saved_mask, int64_t ret)
 {
-  if (applied && process_get_current())
-    set_current_blocked(saved_mask);
+  process_t *self = process_get_current();
+
+  if (!applied || !self)
+    return;
+  if (ret == -EINTR || ret == -ERESTARTNOHAND)
+  {
+    self->saved_sigmask = saved_mask;
+    self->restore_sigmask = 1;
+    return;
+  }
+  set_current_blocked(saved_mask);
 }
 
 int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
@@ -356,7 +371,7 @@ int64_t sys_ppoll(struct pollfd *user_fds, unsigned int nfds,
     return rc;
 
   ret = sys_poll(user_fds, nfds, timeout_ms);
-  io_temp_sigmask_end(mask_applied, saved_mask);
+  io_temp_sigmask_end(mask_applied, saved_mask, ret);
   return ret;
 }
 

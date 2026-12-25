@@ -34,7 +34,7 @@ int64_t io_select_timeout_ms(int nfds, fd_set *user_r, fd_set *user_w,
 			     fd_set *user_e, int timeout_ms, int has_timeout);
 int io_temp_sigmask_begin(const void *user_sigmask, size_t sigsetsize,
 			  int *applied, uint64_t *saved_mask);
-void io_temp_sigmask_end(int applied, uint64_t saved_mask);
+void io_temp_sigmask_end(int applied, uint64_t saved_mask, int64_t ret);
 int64_t syscall_sleep_ms_locked(uint64_t ms);
 /*
  * Linux do_pollfd(): the poll(2) events @fd of the caller has now, or
