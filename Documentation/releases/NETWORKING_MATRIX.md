@@ -22,6 +22,7 @@
 | SIOCGIFINDEX / SIOCGIFNAME | sí | sí | — | musl `if_nametoindex` |
 | /proc/net/dev | sí | parcial | — | — |
 | /proc/net/route | sí | sí | soft FIB sembrada | `route -n` |
+| /proc/net/pnp | sí | sí | `#MANUAL`, o `#PROTO: DHCP` + nameserver/bootserver del lease | `ln -s /proc/net/pnp /etc/resolv.conf` |
 | /proc/net/{tcp,udp,raw,unix} | sí | sí | ESTABLISHED/LISTEN/SYN_SENT/CLOSE_WAIT | `netstat` |
 | /proc/netinfo | sí | parcial | TSV raw | — |
 | setitimer(ITIMER_REAL) / alarm | sí | sí | SIGALRM mid-syscall + connect wait | BusyBox ping / nc |

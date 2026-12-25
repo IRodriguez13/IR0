@@ -16,7 +16,6 @@ int ip_send(struct net_device *dev, ip4_addr_t dest, uint8_t proto,
 	    const void *payload, size_t len);
 uint16_t ip_checksum(const void *data, size_t len);
 uint16_t udp_checksum(const void *data, size_t len, ip4_addr_t src, ip4_addr_t dst);
-int dhcp_auto_config(void);
 ip4_addr_t ip_next_hop(ip4_addr_t dest);
 int ip_route_add(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gateway);
 int ip_route_del(ip4_addr_t dest, ip4_addr_t mask);
@@ -517,6 +516,12 @@ int rust_netcore_test(void)
 	dev.mtu = 1500;
 	ip_set_config(&cfg);
 	out_dev = &dev;
+	{
+		char pnp[32];
+
+		NC_CHECK(ip_pnp_show(pnp, sizeof(pnp)) == 8 &&
+			 __builtin_memcmp(pnp, "#MANUAL\n", 9) == 0);
+	}
 	raw = sock_new(SOCK_RAW, 0);
 	udp = sock_new(SOCK_DGRAM, 5353);
 	src = sock_new(SOCK_DGRAM, 1000);
@@ -668,6 +673,16 @@ int rust_netcore_test(void)
 		NC_CHECK(sent[23] == 17 && get32(sent + 26) == 0 && sent[35] == 68);
 		NC_CHECK(sent[42 + 242] == 3);	/* the REQUEST went last */
 		NC_CHECK(rtnl_held == 0);
+	}
+	/* /proc/net/pnp: the lease's name and boot servers. */
+	{
+		static const char want_pnp[] =
+			"#PROTO: DHCP\nnameserver 10.0.3.3\nbootserver 10.0.3.2\n";
+		char pnp[128];
+		int k = ip_pnp_show(pnp, sizeof(pnp));
+
+		NC_CHECK(k == (int)sizeof(want_pnp) - 1 &&
+			 __builtin_memcmp(pnp, want_pnp, sizeof(want_pnp)) == 0);
 	}
 	if (raw && udp && src)
 	{

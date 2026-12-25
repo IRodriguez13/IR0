@@ -3,7 +3,7 @@
 //! DISCOVER, OFFER, REQUEST, ACK, from a task, then the lease becomes the
 //! address, mask and gateway of the stack.
 
-use core::fmt;
+use core::fmt::{self, Write};
 
 use crate::clock;
 use crate::errno::{Result, ENODEV, ETIMEDOUT};
@@ -67,6 +67,9 @@ struct Dhcp {
 }
 
 static STATE: SpinLock<Dhcp> = SpinLock::new_inner(Dhcp { xid: 0, reply: None });
+
+/// The lease in use, for /proc/net/pnp.
+static APPLIED: SpinLock<Option<Lease>> = SpinLock::new_leaf(None);
 
 /// a.b.c.d of an address in network order.
 struct Ip(u32);
@@ -160,6 +163,7 @@ fn apply(l: &Lease) {
         ipv4::set_config(c);
         let _ = ipv4::routes_seed();
     }
+    *APPLIED.lock() = Some(*l);
     klog::info(
         c"DHCP",
         format_args!(
@@ -171,6 +175,23 @@ fn apply(l: &Lease) {
             l.secs
         ),
     );
+}
+
+/// Linux /proc/net/pnp (net/ipv4/ipconfig.c pnp_seq_show()): how the
+/// address came, and the name and boot servers of the lease, in the
+/// resolv.conf syntax (/etc/resolv.conf may link to it).
+pub fn pnp(out: &mut impl fmt::Write) -> fmt::Result {
+    let Some(l) = *APPLIED.lock() else {
+        return out.write_str("#MANUAL\n");
+    };
+    out.write_str("#PROTO: DHCP\n")?;
+    if l.dns != 0 {
+        writeln!(out, "nameserver {}", Ip(l.dns))?;
+    }
+    if l.server != 0 {
+        writeln!(out, "bootserver {}", Ip(l.server))?;
+    }
+    Ok(())
 }
 
 /// A BOOTREQUEST from 0.0.0.0:68 to the broadcast address :67.

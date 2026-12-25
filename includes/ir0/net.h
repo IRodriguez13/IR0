@@ -75,6 +75,8 @@ int net_stack_probe_drivers(void);
 void ip_auto_config(void);
 /* That task's work (net/dhcp.rs): 0 once a lease is applied. */
 int dhcp_auto_config(void);
+/* Linux /proc/net/pnp into @buf: its length, or -errno. */
+int ip_pnp_show(char *buf, size_t len);
 
 /*
  * Run every device's ndo_poll_controller: receive without waiting for an

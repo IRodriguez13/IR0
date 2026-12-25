@@ -1285,6 +1285,50 @@ int procfs_pid1_is_init(void)
 	return CONF_PASS;
 }
 
+static int pnp_line_ok(const char *l, long n)
+{
+	static const char *const keys[] = { "domain ", "nameserver ", "bootserver " };
+	unsigned int k;
+
+	for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++)
+	{
+		long len = (long)rt_strlen(keys[k]);
+
+		if (n > len && rt_memeq(l, keys[k], (unsigned long)len))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * /proc/net/pnp (Linux ipconfig, CONFIG_IP_PNP): "#MANUAL" or "#PROTO: <p>",
+ * then resolv.conf lines, so /etc/resolv.conf can link to it.
+ */
+int procfs_net_pnp(void)
+{
+	long len;
+	long at;
+
+	ensure_proc();
+	len = slurp("/proc/net/pnp");
+	if (len == -ENOENT)
+		return CONF_TCONF;	/* a kernel without IP autoconfiguration */
+	CHECK(len > 0 && g_buf[len - 1] == '\n');
+	CHECK(rt_memeq(g_buf, "#MANUAL\n", 8) || rt_memeq(g_buf, "#PROTO: ", 8));
+	for (at = 0; g_buf[at] != '\n'; at++)
+		;
+	for (at++; at < len;)
+	{
+		long end = at;
+
+		while (g_buf[end] != '\n')
+			end++;
+		CHECK(pnp_line_ok(g_buf + at, end - at));
+		at = end + 1;
+	}
+	return CONF_PASS;
+}
+
 /* /proc/<pid>/maps shows every mapping, however long that makes it. */
 int procfs_maps_whole(void)
 {

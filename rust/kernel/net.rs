@@ -378,6 +378,13 @@ pub extern "C" fn inet_select_addr(dev: *mut bindings::net_device) -> u32 {
     dev_arg(dev).map_or(0, crate::ipv4::local_addr)
 }
 
+c_show! {
+    /// /proc/net/pnp.
+    fn ip_pnp_show(out) {
+        crate::dhcp::pnp(out).map_err(|_| crate::errno::ENOSPC)
+    }
+}
+
 /// ip=dhcp, from the task net.c starts: 0 once a lease is applied.
 #[allow(unsafe_code)]
 #[no_mangle]

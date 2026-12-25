@@ -308,6 +308,20 @@ int proc_net_unix_read(char *buf, size_t count)
 	return (int)c.off;
 }
 
+/* /proc/net/pnp: how the address came, and the DHCP name server (proc(5)). */
+int proc_net_pnp_read(char *buf, size_t count)
+{
+#if CONFIG_ENABLE_NETWORKING
+	int n = ip_pnp_show(buf, count);
+
+	return n < 0 ? -1 : n;
+#else
+	(void)buf;
+	(void)count;
+	return -1;
+#endif
+}
+
 int proc_net_route_read(char *buf, size_t count)
 {
 #if CONFIG_ENABLE_NETWORKING
