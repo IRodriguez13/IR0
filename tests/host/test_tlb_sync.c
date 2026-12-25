@@ -43,6 +43,16 @@ void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va)
 	shootdowns++;
 }
 
+void tlb_shootdown_range(uint64_t cpus, uintptr_t root, uintptr_t start,
+			 uintptr_t end)
+{
+	(void)cpus;
+	(void)root;
+	(void)start;
+	(void)end;
+	shootdowns++;
+}
+
 void tlb_shootdown_all(uint64_t cpus)
 {
 	(void)cpus;

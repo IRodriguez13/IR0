@@ -24,4 +24,7 @@ void tlb_invalidate_all(void);
  * spinlock held.
  */
 void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va);
+/* The pages of [@start, @end) as tlb_shootdown_page(), in one request. */
+void tlb_shootdown_range(uint64_t cpus, uintptr_t root, uintptr_t start,
+			 uintptr_t end);
 void tlb_shootdown_all(uint64_t cpus);

@@ -22,6 +22,10 @@
 #include <ir0/swap.h>
 #include <ir0/tlb.h>
 
+/* What one unmap gathers before it flushes and frees (Linux mmu_gather). */
+#define UNMAP_BATCH_FRAMES 32
+#define UNMAP_BATCH_TABLES 16
+
 /*
  * Boot/kernel address-space root (Linux init_mm). Pinned once before any
  * process mm; its kernel half is the reference every process root copies.
@@ -504,24 +508,111 @@ void paging_sync_icache_user(address_space_root_t root, uintptr_t start,
 	}
 }
 
-/**
- * Unmap a single 4KB page in the page directory rooted at @root.
- * Safe when address-space root points at a different address space than @root.
+/*
+ * Linux mmu_gather: what an unmap took out of the page tables, given back
+ * only after one TLB shootdown has covered all of it. Until then another
+ * CPU may still reach a leaf frame through its TLB, or a freed table
+ * through its paging-structure (walk) cache, and write to it.
  */
-int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
+struct unmap_batch
 {
+	address_space_root_t root;
+	uintptr_t start;
+	uintptr_t end;
+	unsigned int nframes;
+	unsigned int ntables;
+	uint64_t frames[UNMAP_BATCH_FRAMES];
+	uint64_t tables[UNMAP_BATCH_TABLES];
+};
+
+static void unmap_batch_init(struct unmap_batch *batch,
+			     address_space_root_t root)
+{
+	batch->root = root;
+	batch->start = 0;
+	batch->end = 0;
+	batch->nframes = 0;
+	batch->ntables = 0;
+}
+
+/* Drop the page table's reference to a leaf frame. */
+static void unmap_release_frame(uint64_t phys_frame)
+{
+	ir0_mm_frame_type_t freed_type;
+
+	/*
+	 * Only return frames that the PMM allocated from RAM. MMIO and other
+	 * identity-mapped device pages must not touch the bitmap.
+	 */
+	if (!phys_frame || phys_frame < pmm_get_start() ||
+	    phys_frame >= pmm_get_end())
+		return;
+	if (pmm_frame_refcount(phys_frame) == 1)
+	{
+		freed_type = ir0_mm_get_frame_type(phys_frame);
+		if (freed_type == IR0_MM_FRAME_USER)
+			atomic64_add(1, &ir0_mm_frame_user_free);
+		else if (freed_type == IR0_MM_FRAME_KERNEL)
+			atomic64_add(1, &ir0_mm_frame_kernel_free);
+		else if (freed_type == IR0_MM_FRAME_PT)
+			atomic64_add(1, &ir0_mm_frame_pt_free);
+		ir0_mm_set_frame_type(phys_frame, IR0_MM_FRAME_UNKNOWN);
+		ir0_mm_log_frame_type("FREE", phys_frame, freed_type);
+	}
+	pmm_frame_put(phys_frame);
+}
+
+/* One shootdown for everything gathered, then the frames go back. */
+static void unmap_batch_flush(struct unmap_batch *batch)
+{
+	unsigned int i;
+
+	if (batch->start < batch->end)
+		mm_tlb_sync_range(batch->root, batch->start, batch->end);
+	for (i = 0; i < batch->nframes; i++)
+		unmap_release_frame(batch->frames[i]);
+	for (i = 0; i < batch->ntables; i++)
+		ir0_mm_free_table_frame(batch->tables[i]);
+	batch->start = 0;
+	batch->end = 0;
+	batch->nframes = 0;
+	batch->ntables = 0;
+}
+
+/* Room for one more page: its frame and the three tables above it. */
+static void unmap_batch_reserve(struct unmap_batch *batch)
+{
+	if (batch->nframes == UNMAP_BATCH_FRAMES ||
+	    batch->ntables + 3U > UNMAP_BATCH_TABLES)
+		unmap_batch_flush(batch);
+}
+
+static void unmap_batch_cover(struct unmap_batch *batch, uintptr_t va)
+{
+	if (batch->start == batch->end)
+	{
+		batch->start = va;
+		batch->end = va + PAGE_SIZE_4KB;
+		return;
+	}
+	if (va < batch->start)
+		batch->start = va;
+	if (va + PAGE_SIZE_4KB > batch->end)
+		batch->end = va + PAGE_SIZE_4KB;
+}
+
+/*
+ * Clear the leaf of @virt_addr and every table it leaves empty; what they
+ * held goes to @batch. -1 when nothing was mapped there.
+ */
+static int unmap_page_gather(struct unmap_batch *batch, uintptr_t virt_addr)
+{
+	address_space_root_t root = batch->root;
 	size_t idx[4];
 	uint64_t *level1_table;
 	uint64_t *level2_table;
 	uint64_t *level3_table;
 	uint64_t phys_frame;
-	uint64_t pt_frame;
-	uint64_t pd_frame;
-	uint64_t level1_frame;
-	ir0_mm_frame_type_t freed_type;
-
-	if (!root)
-		return -1;
 
 	mm_va_indices(virt_addr, idx);
 
@@ -543,45 +634,22 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 	if (!level3_table)
 		return -1;
 
+	unmap_batch_reserve(batch);
 	if (!mm_pte_present(level3_table[idx[3]]))
 	{
-		if (mm_pte_is_swap(level3_table[idx[3]]))
-		{
-			(void)ir0_swap_drop_pte(level3_table[idx[3]]);
-			level3_table[idx[3]] = 0;
-			mm_tlb_sync_page(root, (uintptr_t)virt_addr);
-			return 0;
-		}
-		return -1;
+		if (!mm_pte_is_swap(level3_table[idx[3]]))
+			return -1;
+		(void)ir0_swap_drop_pte(level3_table[idx[3]]);
+		level3_table[idx[3]] = 0;
+		unmap_batch_cover(batch, virt_addr);
+		return 0;
 	}
 
 	phys_frame = paging_entry_pfn(level3_table[idx[3]]);
 	level3_table[idx[3]] = 0;
-    atomic64_add(1, &ir0_mm_leaf_freed);
-
-    mm_tlb_sync_page(root, (uintptr_t)virt_addr);
-
-    /*
-     * Only return frames that the PMM allocated from RAM. MMIO and other
-     * identity-mapped device pages must not touch the bitmap.
-     */
-    if (phys_frame &&
-        phys_frame >= pmm_get_start() && phys_frame < pmm_get_end())
-    {
-		if (pmm_frame_refcount(phys_frame) == 1)
-		{
-			freed_type = ir0_mm_get_frame_type(phys_frame);
-			if (freed_type == IR0_MM_FRAME_USER)
-				atomic64_add(1, &ir0_mm_frame_user_free);
-			else if (freed_type == IR0_MM_FRAME_KERNEL)
-				atomic64_add(1, &ir0_mm_frame_kernel_free);
-			else if (freed_type == IR0_MM_FRAME_PT)
-				atomic64_add(1, &ir0_mm_frame_pt_free);
-			ir0_mm_set_frame_type(phys_frame, IR0_MM_FRAME_UNKNOWN);
-			ir0_mm_log_frame_type("FREE", phys_frame, freed_type);
-		}
-		pmm_frame_put(phys_frame);
-    }
+	atomic64_add(1, &ir0_mm_leaf_freed);
+	unmap_batch_cover(batch, virt_addr);
+	batch->frames[batch->nframes++] = phys_frame;
 
 	/*
 	 * Tables of kernel addresses stay (Linux vmap): every root shares them,
@@ -592,26 +660,37 @@ int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
 
 	if (page_table_is_empty(level3_table))
 	{
-		pt_frame = paging_entry_pfn(level2_table[idx[2]]);
+		batch->tables[batch->ntables++] = paging_entry_pfn(level2_table[idx[2]]);
 		level2_table[idx[2]] = 0;
-		ir0_mm_free_table_frame(pt_frame);
 	}
-
 	if (page_table_is_empty(level2_table))
 	{
-		pd_frame = paging_entry_pfn(level1_table[idx[1]]);
+		batch->tables[batch->ntables++] = paging_entry_pfn(level1_table[idx[1]]);
 		level1_table[idx[1]] = 0;
-		ir0_mm_free_table_frame(pd_frame);
 	}
-
 	if (page_table_is_empty(level1_table))
 	{
-		level1_frame = paging_entry_pfn(root[idx[0]]);
+		batch->tables[batch->ntables++] = paging_entry_pfn(root[idx[0]]);
 		root[idx[0]] = 0;
-		ir0_mm_free_table_frame(level1_frame);
 	}
-
 	return 0;
+}
+
+/**
+ * Unmap a single 4KB page in the page directory rooted at @root.
+ * Safe when address-space root points at a different address space than @root.
+ */
+int unmap_page_in_directory(address_space_root_t root, uintptr_t virt_addr)
+{
+	struct unmap_batch batch;
+	int ret;
+
+	if (!root)
+		return -1;
+	unmap_batch_init(&batch, root);
+	ret = unmap_page_gather(&batch, virt_addr);
+	unmap_batch_flush(&batch);
+	return ret;
 }
 
 /*
@@ -660,10 +739,12 @@ void unmap_user_region_in_directory(address_space_root_t root, uintptr_t start,
 {
 	size_t entries = mm_table_entries();
 	uintptr_t va = start & (uintptr_t)PAGE_FRAME_MASK;
+	struct unmap_batch batch;
 
 	if (!root || entries == 0)
 		return;
 
+	unmap_batch_init(&batch, root);
 	while (va < end)
 	{
 		size_t idx[4];
@@ -682,7 +763,7 @@ void unmap_user_region_in_directory(address_space_root_t root, uintptr_t start,
 			if (level == 3)
 			{
 				if (entry != 0)
-					(void)unmap_page_in_directory(root, va);
+					(void)unmap_page_gather(&batch, va);
 				break;
 			}
 			if (!mm_pte_present(entry) || paging_entry_large(entry))
@@ -695,6 +776,7 @@ void unmap_user_region_in_directory(address_space_root_t root, uintptr_t start,
 			break;
 		va = next;
 	}
+	unmap_batch_flush(&batch);
 }
 
 /* Map user page with U/S=1 permissions */

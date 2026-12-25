@@ -5,6 +5,9 @@
 
 /* Address-space-aware TLB coherence requested by common MM code. */
 void mm_tlb_sync_page(address_space_root_t root, uintptr_t va);
+/* The pages of [@start, @end), one request for all of them. */
+void mm_tlb_sync_range(address_space_root_t root, uintptr_t start,
+		       uintptr_t end);
 void mm_tlb_sync_all(address_space_root_t root);
 /*
  * Linux flush_tlb_fix_spurious_fault(): a page was mapped where none was, or

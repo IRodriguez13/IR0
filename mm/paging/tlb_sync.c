@@ -9,6 +9,12 @@
 #include <ir0/tlb_sync.h>
 #include <config.h>
 
+/*
+ * Above this many pages a range is flushed whole (Linux
+ * tlb_single_page_flush_ceiling).
+ */
+#define TLB_RANGE_PAGES_MAX 33
+
 static int mm_tlb_root_is_local(address_space_root_t root)
 {
 	return !root || virt_to_phys(root) == mm_current_root();
@@ -62,6 +68,36 @@ void mm_tlb_sync_page(address_space_root_t root, uintptr_t va)
 	cpus = mm_tlb_cpus(root);
 	if (cpus)
 		tlb_shootdown_page(cpus, virt_to_phys(root), va);
+}
+
+/*
+ * Linux flush_tlb_mm_range(): the user pages of [@start, @end) in one
+ * request to the other CPUs, not one per page.
+ */
+void mm_tlb_sync_range(address_space_root_t root, uintptr_t start,
+		       uintptr_t end)
+{
+	uint64_t cpus;
+	uintptr_t va;
+
+	start &= ~(uintptr_t)(PAGE_SIZE_4KB - 1U);
+	if (end <= start)
+		return;
+	if ((end - start) / PAGE_SIZE_4KB > TLB_RANGE_PAGES_MAX)
+	{
+		mm_tlb_sync_all(root);
+		return;
+	}
+	if (mm_tlb_root_is_local(root))
+	{
+		for (va = start; va < end; va += PAGE_SIZE_4KB)
+			tlb_invalidate_page(va);
+	}
+	if (!CONFIG_SMP || !root || end - 1U > mm_user_va_end())
+		return;
+	cpus = mm_tlb_cpus(root);
+	if (cpus)
+		tlb_shootdown_range(cpus, virt_to_phys(root), start, end);
 }
 
 void mm_tlb_sync_all(address_space_root_t root)

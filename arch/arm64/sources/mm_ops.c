@@ -14,6 +14,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/paging.h>
 #include <ir0/tlb.h>
 #include <asm/pgtable.h>
 #include <ir0/cpu.h>
@@ -88,6 +89,21 @@ void tlb_shootdown_page(uint64_t cpus, uintptr_t root, uintptr_t va)
 	(void)root;
 	__asm__ volatile("dsb ishst" ::: "memory");
 	__asm__ volatile("tlbi vaae1is, %0" :: "r"(va >> 12) : "memory");
+	__asm__ volatile("dsb ish" ::: "memory");
+	__asm__ volatile("isb" ::: "memory");
+}
+
+/* One barrier pair around the whole range (Linux __flush_tlb_range()). */
+void tlb_shootdown_range(uint64_t cpus, uintptr_t root, uintptr_t start,
+			 uintptr_t end)
+{
+	uintptr_t va;
+
+	(void)cpus;
+	(void)root;
+	__asm__ volatile("dsb ishst" ::: "memory");
+	for (va = start; va < end; va += PAGE_SIZE_4KB)
+		__asm__ volatile("tlbi vaae1is, %0" :: "r"(va >> 12) : "memory");
 	__asm__ volatile("dsb ish" ::: "memory");
 	__asm__ volatile("isb" ::: "memory");
 }
