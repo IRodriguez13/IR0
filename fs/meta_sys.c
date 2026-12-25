@@ -24,6 +24,8 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
   stat_t st;
   size_t len;
   size_t copy_len;
+  bool empty;
+  char first;
   int rc;
 
   if (!process_get_current() || !pathname || !buf)
@@ -31,12 +33,25 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
   if (bufsiz == 0)
     return -EINVAL;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+  /*
+   * Linux do_readlinkat(): an empty name is @dirfd itself, a symlink an
+   * O_PATH | O_NOFOLLOW open named; anything else there is ENOENT.
+   */
+  if (copy_from_user(&first, pathname, sizeof(first)) != 0)
+    return -EFAULT;
+  empty = first == '\0';
+  if (empty && dirfd == IR0_AT_FDCWD)
+    return -ENOENT;
+  if (empty)
+    rc = fs_resolve_at_empty(dirfd, resolved, VFS_PATH_MAX);
+  else
+    rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-
   rc = vfs_readlink(resolved, kbuf, VFS_PATH_MAX);
+  if (empty && (rc == -EINVAL || rc == -ENOSYS))
+    return -ENOENT;
   if (rc >= 0)
   {
     len = (size_t)rc;
@@ -389,8 +404,6 @@ int64_t sys_readlink(const char *pathname, char *buf, size_t bufsiz)
 
 int64_t sys_readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz)
 {
-  if (dirfd != IR0_AT_FDCWD)
-    return -ENOSYS;
   return do_readlinkat(dirfd, pathname, buf, bufsiz);
 }
 

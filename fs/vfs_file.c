@@ -243,15 +243,21 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
             return -EEXIST;
         if ((flags & IR0_O_DIRECTORY) && !S_ISDIR(st.st_mode))
             return -ENOTDIR;
-        /* The caller looked before, and the name was not special then. */
-        if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))
+        /*
+         * The caller looked before, and the name was not special then.
+         * O_PATH names any file and asks no access to it (Linux
+         * do_o_path()); its filesystem does not open it either.
+         */
+        if (!(flags & IR0_O_PATH) && !S_ISREG(st.st_mode) &&
+            !S_ISDIR(st.st_mode))
             return -ESTALE;
 
         if (accmode == IR0_O_RDONLY || accmode == IR0_O_RDWR)
             acc |= ACCESS_READ;
         if (accmode == IR0_O_WRONLY || accmode == IR0_O_RDWR)
             acc |= ACCESS_WRITE;
-        if (generic_permission(ir0_current_cred(), &st, acc) != 0)
+        if (!(flags & IR0_O_PATH) &&
+            generic_permission(ir0_current_cred(), &st, acc) != 0)
             return -EACCES;
     }
 
@@ -279,7 +285,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         }
     }
 
-    if (ops->open)
+    if (ops->open && !(flags & IR0_O_PATH))
     {
         ret = vfs_ops_open(ops, path, flags);
         if (ret != 0)

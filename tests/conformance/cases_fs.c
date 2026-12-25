@@ -2546,3 +2546,37 @@ int fs_chmod_follows_symlink(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "cmf", 0), 0);
 	return CONF_PASS;
 }
+
+/*
+ * O_PATH names a file without opening it (Linux do_o_path()): a directory
+ * opens without O_DIRECTORY and, with O_NOFOLLOW, a symlink opens itself,
+ * which fstat(2) describes and readlinkat(fd, "") reads. Without O_PATH,
+ * O_NOFOLLOW on a symlink stays ELOOP.
+ */
+int fs_opath_names_symlink(void)
+{
+	struct stat st;
+	char buf[32];
+	long dfd, fd;
+
+	(void)S3(SYS_unlinkat, AT_FDCWD, "opl", 0);
+	(void)S3(SYS_unlinkat, AT_FDCWD, "opd", AT_REMOVEDIR);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "opd", 0755), 0);
+	EXPECT(S3(SYS_symlinkat, "opd", AT_FDCWD, "opl"), 0);
+	OK(dfd, S4(SYS_openat, AT_FDCWD, "opd", O_PATH, 0));
+	EXPECT(S2(SYS_fstat, dfd, &st), 0);
+	CHECK(S_ISDIR(st.st_mode));
+	OK(fd, S4(SYS_openat, AT_FDCWD, "opl", O_PATH | O_NOFOLLOW, 0));
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(S4(SYS_readlinkat, fd, "", buf, sizeof(buf)), 3);
+	CHECK(rt_memeq(buf, "opd", 3));
+	/* A file that is not a link has no target to read. */
+	EXPECT_ERR(S4(SYS_readlinkat, dfd, "", buf, sizeof(buf)), ENOENT);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "opl", O_RDONLY | O_NOFOLLOW, 0), ELOOP);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, dfd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "opl", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "opd", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
