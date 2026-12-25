@@ -12,7 +12,6 @@
 
 #include "drm_internal.h"
 
-#include <drm/drm_fourcc.h>
 #include <drm/drm_mode.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
@@ -33,8 +32,6 @@
 #define CVT_REFRESH 60
 /* Linux enum subpixel_order: SubPixelUnknown. */
 #define DRM_SUBPIXEL_UNKNOWN 0
-
-static const uint32_t drm_cursor_formats[] = { DRM_FORMAT_ARGB8888 };
 
 int drm_mode_object_add(struct drm_device *dev,
 			       struct drm_mode_object *obj, uint32_t type)
@@ -96,7 +93,8 @@ static int drm_plane_add(struct drm_device *dev, struct drm_plane *plane,
 }
 
 int drm_output_init(struct drm_device *dev, struct drm_output *out,
-		    const uint32_t *formats, unsigned int format_count)
+		    const uint32_t *formats, unsigned int format_count,
+		    const uint32_t *cursor_formats, unsigned int cursor_count)
 {
 	struct drm_mode_config *config = &dev->mode_config;
 	uint32_t crtc_bit;
@@ -114,8 +112,8 @@ int drm_output_init(struct drm_device *dev, struct drm_output *out,
 	crtc_bit = 1u << config->num_crtc;
 	if (drm_plane_add(dev, &out->primary, DRM_PLANE_TYPE_PRIMARY, crtc_bit,
 			  formats, format_count) ||
-	    drm_plane_add(dev, &out->cursor, DRM_PLANE_TYPE_CURSOR, crtc_bit,
-			  drm_cursor_formats, 1) ||
+	    (cursor_count && drm_plane_add(dev, &out->cursor, DRM_PLANE_TYPE_CURSOR,
+					   crtc_bit, cursor_formats, cursor_count)) ||
 	    drm_mode_object_add(dev, &out->crtc.base, DRM_MODE_OBJECT_CRTC) ||
 	    drm_mode_object_add(dev, &out->encoder.base, DRM_MODE_OBJECT_ENCODER) ||
 	    drm_mode_object_add(dev, &out->connector.base, DRM_MODE_OBJECT_CONNECTOR))
@@ -123,7 +121,7 @@ int drm_output_init(struct drm_device *dev, struct drm_output *out,
 
 	out->crtc.dev = dev;
 	out->crtc.primary = &out->primary;
-	out->crtc.cursor = &out->cursor;
+	out->crtc.cursor = cursor_count ? &out->cursor : NULL;
 	out->crtc.index = config->num_crtc;
 	config->crtcs[config->num_crtc++] = &out->crtc;
 	drm_crtc_vblank_init(&out->crtc);

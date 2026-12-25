@@ -102,6 +102,8 @@ const MAX_OUTPUTS: usize = 4;
 static OUTPUTS: [drm::Output; MAX_OUTPUTS] = [const { drm::Output::new() }; MAX_OUTPUTS];
 /// Linux virtio_gpu_formats: the host's XRGB8888.
 static FORMATS: [u32; 1] = [drm::FORMAT_XRGB8888];
+/// The cursor queue shows ARGB8888 images.
+static CURSOR_FORMATS: [u32; 1] = [drm::FORMAT_ARGB8888];
 
 /// Send the command `fill` writes (its length returned), with `extra`
 /// after it when given, and check that the response is `expect`; `read`
@@ -215,7 +217,7 @@ pub fn probe(transport: Transport) -> Result {
     GPU.channel.start(transport, &[QUEUE_SIZE, CURSOR_QUEUE_SIZE], c"virtio-gpu")?;
     read_display_info(count)?;
     for (i, output) in OUTPUTS.iter().enumerate().take(count.min(MAX_OUTPUTS)) {
-        CARD.add_output(output, &FORMATS)?;
+        CARD.add_output(output, &FORMATS, &CURSOR_FORMATS)?;
         let m = mode(i).unwrap_or_default();
         output.set_mode(m.width, m.height);
         if m.width != 0 {

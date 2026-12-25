@@ -39,6 +39,11 @@ impl Regs {
         })
     }
 
+    /// Where the registers start, for a C facade that takes the mapping.
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        self.base
+    }
+
     fn at(&self, off: usize, size: usize) -> Option<*mut u8> {
         let ptr = self.base.wrapping_add(off);
         let inside = off < self.len && size <= self.len - off;

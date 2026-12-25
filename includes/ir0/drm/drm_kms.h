@@ -230,12 +230,24 @@ struct drm_mode_config
 };
 
 /*
- * drm_output_init - Add @out to @dev before drm_dev_register(): its planes
- * scan out the @format_count fourccs of @formats; the cursor takes ARGB8888.
- * Returns 0 or -ENOSPC.
+ * drm_output_init - Add @out to @dev before drm_dev_register(): its primary
+ * plane scans out the @format_count fourccs of @formats, its cursor plane the
+ * @cursor_count of @cursor_formats; a device without a cursor passes none
+ * and the CRTC gets no cursor plane. Returns 0 or -ENOSPC.
  */
 int drm_output_init(struct drm_device *dev, struct drm_output *out,
-		    const uint32_t *formats, unsigned int format_count);
+		    const uint32_t *formats, unsigned int format_count,
+		    const uint32_t *cursor_formats, unsigned int cursor_count);
+
+/*
+ * drm_fb_memcpy - Copy the @clip rectangle of @fb to @dst, the place of its
+ * first pixel in device memory whose lines are @dst_pitch bytes apart (Linux
+ * drm_fb_memcpy()): what a driver that scans out its own memory does with
+ * the system-memory framebuffers of the core. @clip lies inside @fb; a
+ * pitch or offset that is not a multiple of 4 copies nothing.
+ */
+void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *fb,
+		   const struct drm_clip_rect *clip);
 
 /*
  * drm_connector_set_mode - The host offers @width x @height on @connector

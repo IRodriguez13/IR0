@@ -54,6 +54,12 @@ struct drm_device
 };
 
 /*
+ * drm_pci_probe - Bind every PCI display function that a DRM driver claims
+ * (the table in drivers/gpu/drm/pci.rs). Returns how many.
+ */
+int drm_pci_probe(void);
+
+/*
  * drm_dev_register - Publish @dev as /dev/dri/cardN. @dev lives for ever.
  * Returns 0, -ENOSPC when every minor is taken, or another -errno.
  */

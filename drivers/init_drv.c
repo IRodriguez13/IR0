@@ -26,6 +26,7 @@
 #include <ir0/init_drv.h>
 #include <ir0/driver_bootstrap.h>
 #include <ir0/driver.h>
+#include <ir0/drm/drm_drv.h>
 #include <ir0/ktm/klog.h>
 #include <string.h>
 #include <config.h>
@@ -63,9 +64,17 @@ static int boot_init_input(void)
     return ret;
 }
 
+static int boot_init_drm_pci(void)
+{
+    /* Optional: a machine without a PCI display binds none. */
+    (void)drm_pci_probe();
+    return 0;
+}
+
 static const struct driver_boot_entry generic_boot_drivers[] = {
     { "tty_drivers", tty_register_drivers, DRIVER_BOOT_STAGE_INPUT, 1 },
     { "input_handlers", boot_init_input, DRIVER_BOOT_STAGE_INPUT, 1 },
+    { "drm_pci", boot_init_drm_pci, DRIVER_BOOT_STAGE_DISPLAY, 1 },
     { "network_stack", boot_init_network, DRIVER_BOOT_STAGE_NETWORK,
       CONFIG_ENABLE_NETWORKING && CONFIG_INIT_NETWORK_STACK },
 };

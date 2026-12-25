@@ -6,7 +6,8 @@ use core::ffi::CStr;
 use core::marker::PhantomData;
 
 use crate::bindings;
-use crate::errno::{from_c, Result};
+use crate::errno::{from_c, Result, EINVAL};
+use crate::mmio::Regs;
 
 pub use bindings::{DRIVER_ATOMIC, DRIVER_CURSOR_HOTSPOT, DRIVER_GEM, DRIVER_MODESET, DRIVER_RENDER};
 
@@ -64,12 +65,25 @@ impl Device {
     }
 
     /// Add `output` (before register()): its primary plane scans out
-    /// `formats`.
-    pub fn add_output(&'static self, output: &'static Output, formats: &'static [u32]) -> Result {
-        // SAFETY: both live for ever; registration has not happened, so the
+    /// `formats`, its cursor plane `cursor`; no cursor formats, no cursor
+    /// plane.
+    pub fn add_output(
+        &'static self,
+        output: &'static Output,
+        formats: &'static [u32],
+        cursor: &'static [u32],
+    ) -> Result {
+        // SAFETY: all live for ever; registration has not happened, so the
         // core is not reading the device yet.
         from_c(unsafe {
-            bindings::drm_output_init(self.0.get(), output.0.get(), formats.as_ptr(), formats.len() as u32)
+            bindings::drm_output_init(
+                self.0.get(),
+                output.0.get(),
+                formats.as_ptr(),
+                formats.len() as u32,
+                cursor.as_ptr(),
+                cursor.len() as u32,
+            )
         })
     }
 
@@ -158,6 +172,28 @@ impl Framebuffer {
             let n = (*fb.obj).size / 4096;
             core::slice::from_raw_parts(fb.pages, n)
         }
+    }
+
+    /// Copy `clip` of the framebuffer into device memory: its first pixel
+    /// goes to `at` in `dst`, a line every `pitch` bytes. EINVAL: the
+    /// rectangle is not inside the framebuffer or its copy not inside `dst`.
+    pub fn copy_to(&self, dst: &Regs, at: usize, pitch: usize, clip: Rect) -> Result {
+        let w = clip.x2.saturating_sub(clip.x1) as usize;
+        let h = clip.y2.saturating_sub(clip.y1) as usize;
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        if clip.x2 as u32 > self.width() || clip.y2 as u32 > self.height() {
+            return Err(EINVAL);
+        }
+        let len = (h - 1).checked_mul(pitch).and_then(|n| n.checked_add(w * 4)).ok_or(EINVAL)?;
+        let out = dst.sub(at, len).ok_or(EINVAL)?;
+        let raw: *const Rect = &clip;
+        // SAFETY: `out` maps `len` bytes, all the lines of the copy; the
+        // rectangle, a uapi struct drm_clip_rect as Rect mirrors it, is
+        // inside the framebuffer, whose pages are pinned.
+        unsafe { bindings::drm_fb_memcpy(out.as_ptr().cast(), pitch as u32, self.raw, raw.cast()) };
+        Ok(())
     }
 
     /// The driver's word for this framebuffer (0 until set).

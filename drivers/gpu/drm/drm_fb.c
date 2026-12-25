@@ -20,6 +20,8 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
+#include <ir0/page.h>
+#include <ir0/paging.h>
 #include <string.h>
 
 /* Linux DRM_MODE_FB_DIRTY_MAX_CLIPS. */
@@ -666,4 +668,36 @@ int drm_mode_cursor_ioctl(struct drm_file *file, void *data)
 int drm_mode_cursor2_ioctl(struct drm_file *file, void *data)
 {
 	return drm_mode_cursor_common(file, data);
+}
+
+void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *fb,
+		   const struct drm_clip_rect *clip)
+{
+	uint32_t cpp = drm_format_cpp(fb->format);
+	uint32_t words = (uint32_t)(clip->x2 - clip->x1) * cpp / 4;
+	uint32_t y;
+
+	/* Device memory takes whole aligned words: every format has 4 bytes. */
+	if ((fb->offset | fb->pitch | dst_pitch) & 3)
+		return;
+	for (y = clip->y1; y < clip->y2; y++)
+	{
+		volatile uint32_t *out = (volatile uint32_t *)((uint8_t *)dst +
+							       (size_t)(y - clip->y1) * dst_pitch);
+		uint64_t at = fb->offset + (uint64_t)y * fb->pitch + (uint64_t)clip->x1 * cpp;
+		uint32_t i = 0;
+
+		while (i < words)
+		{
+			const uint32_t *in = (const uint32_t *)((uint8_t *)phys_to_virt(
+				fb->pages[at / PAGE_SIZE_4KB]) + at % PAGE_SIZE_4KB);
+			uint32_t run = (uint32_t)((PAGE_SIZE_4KB - at % PAGE_SIZE_4KB) / 4);
+
+			if (run > words - i)
+				run = words - i;
+			at += (uint64_t)run * 4;
+			while (run--)
+				out[i++] = *in++;
+		}
+	}
 }

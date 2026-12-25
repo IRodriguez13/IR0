@@ -4,11 +4,13 @@
  *
  * File: rust_drivers.c
  * Description: Links libir0_kernel.a, the archive the kernel links, against a
- *              disk, a Bluetooth controller and an xHCI made here, which
- *              answer well, badly or not at all. Memory is counted, so what
+ *              disk, a Bluetooth controller, an xHCI and a Bochs VGA made
+ *              here, which answer well, badly or not at all. Memory is counted, so what
  *              a driver does not give back is seen.
  */
 
+#include <ir0/drm/drm_drv.h>
+#include <ir0/drm/drm_kms.h>
 #include <ir0/partition.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -34,6 +36,7 @@ int bt_open(void);
 void bt_close(void);
 int bt_devices_count(void);
 void bt_devices_clear(void);
+int drm_pci_probe(void);
 
 static int failures;
 
@@ -229,34 +232,71 @@ int virtio_9p_start(void)
 	return unreached("virtio_9p_start");
 }
 
-int drm_dev_register(void *dev)
+/* Linux include/uapi/drm/drm.h. */
+struct drm_clip_rect
 {
-	(void)dev;
-	return unreached("drm_dev_register");
+	unsigned short x1, y1, x2, y2;
+};
+
+/* The DRM core as the Bochs VGA sees it: one card, one output. */
+static struct
+{
+	struct drm_device *dev;
+	struct drm_output *out;
+	uint32_t width, height;
+} card;
+
+int drm_dev_register(struct drm_device *dev)
+{
+	CHECK(card.out && !card.dev);
+	card.dev = dev;
+	dev->index = 0;
+	return 0;
 }
 
-int drm_client_setup(void *dev)
+int drm_client_setup(struct drm_device *dev)
 {
-	(void)dev;
-	return unreached("drm_client_setup");
+	CHECK(dev == card.dev);
+	return -ENODEV;
 }
 
-int drm_output_init(void *dev, void *out, const uint32_t *formats,
-		    unsigned int format_count)
+int drm_output_init(struct drm_device *dev, struct drm_output *out,
+		    const uint32_t *formats, unsigned int format_count,
+		    const uint32_t *cursor_formats, unsigned int cursor_count)
 {
 	(void)dev;
-	(void)out;
-	(void)formats;
-	(void)format_count;
-	return unreached("drm_output_init");
+	(void)cursor_formats;
+	/* XRGB8888 and no cursor plane. */
+	CHECK(format_count == 1 && formats[0] == 0x34325258u && cursor_count == 0);
+	card.out = out;
+	out->crtc.index = 0;
+	out->primary.possible_crtcs = 1;
+	return 0;
 }
 
-void drm_connector_set_mode(void *connector, uint32_t width, uint32_t height)
+void drm_connector_set_mode(struct drm_connector *connector, uint32_t width, uint32_t height)
 {
-	(void)connector;
-	(void)width;
-	(void)height;
-	unreached("drm_connector_set_mode");
+	CHECK(card.out && connector == &card.out->connector);
+	card.width = width;
+	card.height = height;
+}
+
+/* The core's copy, with host pointers for frames. */
+void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *fb,
+		   const struct drm_clip_rect *clip)
+{
+	for (uint32_t y = clip->y1; y < clip->y2; y++)
+	{
+		for (uint32_t x = clip->x1; x < clip->x2; x++)
+		{
+			uint64_t at = fb->offset + (uint64_t)y * fb->pitch + x * 4;
+			uint32_t pixel;
+
+			memcpy(&pixel, (uint8_t *)fb->pages[at / 4096] + at % 4096, 4);
+			memcpy((uint8_t *)dst + (y - clip->y1) * dst_pitch + (x - clip->x1) * 4,
+			       &pixel, 4);
+		}
+	}
 }
 
 /* The inet core wakes its thread on every frame: nobody waits here. */
@@ -706,8 +746,39 @@ int device_bind_driver(struct device *dev, const char *driver)
 	return 0;
 }
 
+/* Bochs VGA: MMIO BAR 2 (EDID, VGA, dispi, QEMU extensions), VRAM BAR 0. */
+#define BOCHS_MMIO 0xfeb00000u
+#define BOCHS_VRAM 0xfc000000u
+#define BOCHS_VRAM_64K 32
+#define BOCHS_VRAM_SIZE (BOCHS_VRAM_64K * 65536)
+
+static struct
+{
+	uint8_t mmio[4096];
+	uint8_t *vram;
+} bochs;
+
+static uint32_t bochs_config(uint8_t off)
+{
+	switch (off)
+	{
+	case 0x00:
+		return 0x11111234;
+	case 0x08:
+		return 0x03000002;
+	case 0x10:
+		return BOCHS_VRAM | 0x8;
+	case 0x18:
+		return BOCHS_MMIO;
+	default:
+		return 0;
+	}
+}
+
 uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off)
 {
+	if (bus == 0 && slot == 2 && func == 0)
+		return bochs_config(off);
 	if (bus != 0 || slot != 3 || func != 0)
 		return UINT32_MAX;
 	switch (off)
@@ -737,6 +808,16 @@ void pci_config_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off,
 
 void *ioremap(uintptr_t phys, size_t size)
 {
+	if (phys == BOCHS_MMIO)
+	{
+		CHECK(size <= sizeof(bochs.mmio));
+		return bochs.mmio;
+	}
+	if (phys == BOCHS_VRAM)
+	{
+		CHECK(size <= BOCHS_VRAM_SIZE);
+		return bochs.vram;
+	}
 	CHECK(phys == 0xfebf0000 && size <= REGS_SIZE);
 	return xhc.regs;
 }
@@ -817,6 +898,132 @@ static void test_usb(void)
 	}
 }
 
+static uint16_t dispi(unsigned int index)
+{
+	uint16_t value;
+
+	memcpy(&value, bochs.mmio + 0x500 + index * 2, 2);
+	return value;
+}
+
+static void set_dispi(unsigned int index, uint16_t value)
+{
+	memcpy(bochs.mmio + 0x500 + index * 2, &value, 2);
+}
+
+static void fb_put(const struct drm_framebuffer *fb, uint32_t x, uint32_t y, uint32_t pixel)
+{
+	uint64_t at = (uint64_t)y * fb->pitch + x * 4;
+
+	memcpy((uint8_t *)fb->pages[at / 4096] + at % 4096, &pixel, 4);
+}
+
+/* A framebuffer of @w x @h whose pixel (x, y) is y << 16 | x. */
+static struct drm_framebuffer *bochs_fb(uint32_t w, uint32_t h, uint32_t pitch)
+{
+	struct drm_framebuffer *fb = calloc(1, sizeof(*fb));
+	size_t pages = ((size_t)pitch * h + 4095) / 4096;
+	uintptr_t *frames = calloc(pages, sizeof(*frames));
+
+	for (size_t i = 0; i < pages; i++)
+		frames[i] = (uintptr_t)aligned_alloc(4096, 4096);
+	fb->width = w;
+	fb->height = h;
+	fb->pitch = pitch;
+	fb->format = 0x34325258u;
+	fb->pages = frames;
+	for (uint32_t y = 0; y < h; y++)
+	{
+		for (uint32_t x = 0; x < w; x++)
+			fb_put(fb, x, y, y << 16 | x);
+	}
+	return fb;
+}
+
+static uint32_t vram(uint32_t x, uint32_t y, uint32_t width)
+{
+	uint32_t pixel;
+
+	memcpy(&pixel, bochs.vram + ((size_t)y * width + x) * 4, 4);
+	return pixel;
+}
+
+static void test_bochs(void)
+{
+	static const uint8_t edid[] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
+	const struct drm_kms_funcs *kms;
+	struct drm_framebuffer *fb, *odd;
+	struct drm_plane *plane;
+	struct drm_clip_rect clip = { 2, 3, 5, 4 };
+	uint32_t endian;
+
+	bochs.vram = calloc(1, BOCHS_VRAM_SIZE);
+	/* An EDID whose first detailed timing is 640x480. */
+	memcpy(bochs.mmio, edid, sizeof(edid));
+	bochs.mmio[54] = 0x01;
+	bochs.mmio[56] = 640 & 0xff;
+	bochs.mmio[58] = (640 >> 8) << 4;
+	bochs.mmio[59] = 480 & 0xff;
+	bochs.mmio[61] = (480 >> 8) << 4;
+	set_dispi(0x0, 0xb0c5);
+	set_dispi(0xa, BOCHS_VRAM_64K);
+	bochs.mmio[0x600] = 8;
+	CHECK(drm_pci_probe() == 1);
+	CHECK(card.dev && card.width == 640 && card.height == 480);
+	memcpy(&endian, bochs.mmio + 0x604, 4);
+	CHECK(endian == 0x1e1e1e1e);
+	/* A second probe finds the device taken. */
+	CHECK(drm_pci_probe() == 0);
+	if (!card.dev)
+		return;
+	kms = card.dev->driver->kms;
+	CHECK(kms && kms->fb_create && kms->plane_update && kms->fb_dirty);
+
+	/* The copy moves whole pixels: an odd pitch is refused. */
+	odd = bochs_fb(16, 16, 66);
+	CHECK(kms->fb_create(odd) == -EINVAL);
+
+	/* A commit sets the mode and copies the source rectangle. */
+	fb = bochs_fb(700, 500, 704 * 4);
+	CHECK(kms->fb_create(fb) == 0);
+	plane = &card.out->primary;
+	card.out->crtc.state.active = true;
+	plane->state.crtc = &card.out->crtc;
+	plane->state.fb = fb;
+	plane->state.src_x = 10 << 16;
+	plane->state.src_y = 20 << 16;
+	plane->state.src_w = 640 << 16;
+	plane->state.src_h = 480 << 16;
+	kms->plane_update(plane);
+	CHECK(dispi(0x1) == 640 && dispi(0x2) == 480 && dispi(0x3) == 32);
+	CHECK(dispi(0x6) == 640 && dispi(0x4) == 0x41);
+	CHECK(bochs.mmio[0x400] == 0x20);
+	CHECK(vram(0, 0, 640) == (20u << 16 | 10));
+	CHECK(vram(639, 479, 640) == (499u << 16 | 649));
+
+	/* Drawing shows where the scanout has it, nothing else moves. */
+	fb_put(fb, 2, 3, 0xdeadbeef);
+	kms->fb_dirty(fb, &clip, 1);
+	CHECK(vram(0, 0, 640) == (20u << 16 | 10));
+	clip = (struct drm_clip_rect){ 0, 0, 704, 30 };
+	fb_put(fb, 12, 22, 0xdeadbeef);
+	kms->fb_dirty(fb, &clip, 1);
+	CHECK(vram(2, 2, 640) == 0xdeadbeef);
+
+	/* More than VRAM holds keeps the mode it has. */
+	plane->state.src_x = plane->state.src_y = 0;
+	plane->state.src_w = 4096u << 16;
+	plane->state.src_h = 4096u << 16;
+	kms->plane_update(plane);
+	CHECK(dispi(0x1) == 640);
+
+	/* Off: the screen is blanked. */
+	plane->state.crtc = NULL;
+	plane->state.fb = NULL;
+	kms->plane_update(plane);
+	CHECK(bochs.mmio[0x400] == 0);
+}
+
 /* rust_netcore.c: the inet core, built without libc headers. */
 int rust_netcore_test(void);
 
@@ -834,6 +1041,7 @@ static const struct
 	{ "partitions", test_partitions },
 	{ "bluetooth", test_bluetooth },
 	{ "usb", test_usb },
+	{ "bochs", test_bochs },
 };
 
 /* rust_drivers [seed] [test] */

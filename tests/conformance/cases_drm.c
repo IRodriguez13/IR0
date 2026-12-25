@@ -11,6 +11,7 @@
 
 #include "conf.h"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -1344,3 +1345,183 @@ int drm_master_getfb(void)
 	EXPECT(S1(SYS_close, a), 0);
 	return CONF_PASS;
 }
+
+/* The first entry of directory @path that starts with @prefix, into @out. */
+static int drm_dir_find(const char *path, const char *prefix, char *out, size_t cap)
+{
+	char buf[2048];
+	size_t plen = rt_strlen(prefix);
+	int found = 0;
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+	long n;
+
+	if (fd < 0)
+		return 0;
+	while (!found && (n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
+	{
+		long off;
+
+		for (off = 0; off < n && !found; off += ((struct dirent *)(buf + off))->d_reclen)
+		{
+			const char *name = ((struct dirent *)(buf + off))->d_name;
+
+			if (rt_memeq(name, prefix, plen) && rt_strlen(name) < cap)
+			{
+				out[0] = 0;
+				rt_cat(out, cap, name);
+				found = 1;
+			}
+		}
+	}
+	S1(SYS_close, fd);
+	return found;
+}
+
+/* Whether sysfs file @dir/@name reads @want. */
+static int drm_sysfs_is(const char *dir, const char *name, const char *want)
+{
+	char path[160] = "";
+	char got[32];
+	long fd;
+	long n;
+
+	rt_cat(path, sizeof(path), dir);
+	rt_cat(path, sizeof(path), "/");
+	rt_cat(path, sizeof(path), name);
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0)
+		return 0;
+	n = S3(SYS_read, fd, got, sizeof(got) - 1);
+	S1(SYS_close, fd);
+	if (n < 0)
+		return 0;
+	got[n] = 0;
+	return rt_streq(got, want);
+}
+
+/*
+ * QEMU's standard VGA, PCI 1234:1111 (Linux drivers/gpu/drm/tiny/bochs.c):
+ * the DRM card below that function, as Xorg's platform probe looks for the
+ * boot VGA's, modesets with one output and no cursor plane. TCONF without
+ * such a function.
+ */
+int drm_bochs_vga(void)
+{
+	char pci[96] = "";
+	char dir[128] = "";
+	char card[16];
+	char dev[32] = "/dev/dri/";
+	char name[16] = { 0 };
+	char entry[32];
+	char buf[2048];
+	struct drm_version v = { 0 };
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_get_plane_res pres = { 0 };
+	struct drm_set_client_cap cc = { DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_fb_cmd fb = { 0 };
+	struct drm_mode_crtc set = { 0 };
+	struct drm_mode_crtc get = { 0 };
+	struct drm_mode_cursor2 cursor = { 0 };
+	struct drm_clip_rect clip = { 0, 0, 16, 16 };
+	struct drm_mode_fb_dirty_cmd dirty = { 0 };
+	struct drm_mode_modeinfo mode;
+	unsigned int crtc, connector, encoder, planes[4];
+	long fd;
+	long d;
+	long n;
+	int found = 0;
+
+	d = S4(SYS_openat, AT_FDCWD, "/sys/bus/pci/devices", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+	if (d < 0)
+		return CONF_TCONF;
+	while (!found && (n = S3(SYS_getdents64, d, buf, sizeof(buf))) > 0)
+	{
+		long off;
+
+		for (off = 0; off < n && !found; off += ((struct dirent *)(buf + off))->d_reclen)
+		{
+			const char *e = ((struct dirent *)(buf + off))->d_name;
+
+			if (e[0] == '.' || rt_strlen(e) >= sizeof(entry))
+				continue;
+			entry[0] = 0;
+			rt_cat(entry, sizeof(entry), e);
+			pci[0] = 0;
+			rt_cat(pci, sizeof(pci), "/sys/bus/pci/devices/");
+			rt_cat(pci, sizeof(pci), entry);
+			found = drm_sysfs_is(pci, "vendor", "0x1234\n") &&
+				drm_sysfs_is(pci, "device", "0x1111\n");
+		}
+	}
+	S1(SYS_close, d);
+	if (!found)
+		return CONF_TCONF;
+
+	/* The function has a card, driven by bochs-drm. */
+	rt_cat(dir, sizeof(dir), pci);
+	rt_cat(dir, sizeof(dir), "/drm");
+	CHECK(drm_dir_find(dir, "card", card, sizeof(card)));
+	rt_cat(dev, sizeof(dev), card);
+	OK(fd, S4(SYS_openat, AT_FDCWD, dev, O_RDWR | O_CLOEXEC, 0));
+	v.name = name;
+	v.name_len = sizeof(name) - 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VERSION, &v), 0);
+	CHECK(v.name_len == 9 && rt_streq(name, "bochs-drm"));
+
+	/* One CRTC, one connected connector with a preferred mode. */
+	res.count_crtcs = res.count_connectors = res.count_encoders = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	res.connector_id_ptr = (unsigned long)&connector;
+	res.encoder_id_ptr = (unsigned long)&encoder;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	CHECK(res.count_crtcs == 1 && res.count_connectors == 1);
+	conn.connector_id = connector;
+	conn.count_modes = 1;
+	conn.modes_ptr = (unsigned long)&mode;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	CHECK(conn.connection == DRM_MODE_CONNECTED && conn.count_modes >= 1);
+	CHECK(mode.type & DRM_MODE_TYPE_PREFERRED);
+
+	/* The device has no cursor: only a primary plane, and no legacy cursor. */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), 0);
+	pres.count_planes = 4;
+	pres.plane_id_ptr = (unsigned long)planes;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres), 0);
+	CHECK(pres.count_planes == 1);
+	cursor.flags = DRM_MODE_CURSOR_MOVE;
+	cursor.crtc_id = crtc;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CURSOR2, &cursor), ENXIO);
+
+	/* A dumb buffer scanned out at that mode, then drawn into. */
+	create.width = mode.hdisplay;
+	create.height = mode.vdisplay;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	fb.width = mode.hdisplay;
+	fb.height = mode.vdisplay;
+	fb.pitch = create.pitch;
+	fb.bpp = 32;
+	fb.depth = 24;
+	fb.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB, &fb), 0);
+	set.crtc_id = crtc;
+	set.fb_id = fb.fb_id;
+	set.set_connectors_ptr = (unsigned long)&connector;
+	set.count_connectors = 1;
+	set.mode = mode;
+	set.mode_valid = 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_SETCRTC, &set), 0);
+	get.crtc_id = crtc;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCRTC, &get), 0);
+	CHECK(get.fb_id == fb.fb_id && get.mode_valid == 1);
+	CHECK(get.mode.hdisplay == mode.hdisplay && get.mode.vdisplay == mode.vdisplay);
+	dirty.fb_id = fb.fb_id;
+	dirty.num_clips = 1;
+	dirty.clips_ptr = (unsigned long)&clip;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_DIRTYFB, &dirty), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
