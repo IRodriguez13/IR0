@@ -89,7 +89,8 @@ ir0-conformance-hosted: $(KERNEL_ROOT)/build/conformance/x86_64/conformance
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--baseline $(CONFORMANCE_DIR)/baseline-hosted-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-hosted.log \
-		--summary $(HOST_TMP)/ir0-conformance-hosted.json --smp $(QEMU_SMP)
+		--summary $(HOST_TMP)/ir0-conformance-hosted.json --smp $(QEMU_SMP) \
+		--shards $(CONF_SHARDS)
 	@echo "✓ ir0-conformance-hosted ($(CONF_DONE_NOTE))"
 
 # A MINIX disk still boots, with the kernel that looks for ext2 first: the

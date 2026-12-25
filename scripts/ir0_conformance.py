@@ -841,8 +841,8 @@ def main() -> int:
             # 'not ok' case or kernel panic before it; no baseline judging.
             p.add_argument("--done", default="",
                            help="stop at this regex instead of the full run")
-            # The whole suite on N guests at once (a QEMU run without
-            # --only or --done); the verdict is the one of a single run.
+            # The whole suite on N guests at once (a run without --only or
+            # --done); the verdict is the one of a single run.
             p.add_argument("--shards", type=int, default=1)
     p = sub.add_parser("ltp-build")
     p.add_argument("--ltp-src", required=True)
@@ -872,7 +872,7 @@ def main() -> int:
         print(f"ir0-conformance: smoke until {args.done!r} rc={rc} log={log}")
         return rc
     if (args.cmd == "run" and args.mode == "conformance" and args.shards > 1 and
-            only is None and args.platform == "qemu"):
+            only is None):
         rc = run_shards(args, log)
         if rc != 0 or not log.is_file():
             return 1
