@@ -209,3 +209,34 @@ search. Keep entries short; the commit holds the details.
   the sender's poll returns, as Linux does in the softirq that ends the send.
 - **Prevention:** a "someone else is doing it" shortcut must still wait for
   the work the caller depends on.
+
+### A Rust probe overflowed the arm64 boot stack into the IRQ backend (2026-12-25)
+
+- **Symptom:** arm64 panicked at 0.03 s, a page fault at address 9 in
+  arm64_irq_backend_enable(); x86 booted the same driver fine.
+- **Root cause:** the virtio-net probe moved its rings (arrays of buffers,
+  kilobytes) by value through several functions; the 16 KiB boot stack
+  overflowed downwards into the .bss variable just below it, the IRQ
+  backend's ops pointer, which then read as 1.
+- **Found by:** the faulting load was `ops->enable` with ops == 1; `nm -n`
+  showed g_ops right under boot_stack.
+- **Fix:** build large driver state in place in its static, never as a
+  stack temporary.
+- **Prevention:** a corrupted .bss pointer at boot: look at what lies next
+  to the boot stack first. Rust moves are memcpy's on the stack.
+
+### Long lines on the arm64 serial console never arrived (2026-12-25)
+
+- **Symptom:** Debian arm64 on IR0: a shell command over 256 bytes typed on
+  the serial console never ran; the echo stopped at byte 256.
+- **Root cause:** the PL011 handler acknowledged the interrupt first and
+  read at most 256 bytes. QEMU raises RX for a byte that arrives, never for
+  bytes still queued, so the rest of the line waited for ever.
+- **Fix:** drain until the FIFO is empty, acknowledge, drain again if a byte
+  slipped in.
+- **Prevention:** with an emulated UART, acknowledge only an empty FIFO; a
+  per-interrupt byte cap needs the hardware to re-raise for what is left.
+- **Trap met on the way:** the serial harness waited for a token that the
+  echo of the typed command already contained, so it killed QEMU ~30 s
+  later; under TCG that looked like a guest reset. Make the token in the
+  command differ from the one in its output (`"@@""rc0"`).
