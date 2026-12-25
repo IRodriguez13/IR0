@@ -365,7 +365,6 @@ static int32_t rtl8139_hw_init(void)
         klog_error("RTL8139", "Failed to allocate net_device");
         goto init_fail;
     }
-    rtl8139_dev->name = "eth0";
     memcpy(rtl8139_dev->dev_addr, rtl8139_mac, ETH_ALEN);
     rtl8139_dev->netdev_ops = &rtl8139_netdev_ops;
     if (link_ok)

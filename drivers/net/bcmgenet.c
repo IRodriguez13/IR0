@@ -385,7 +385,6 @@ static int bcmgenet_probe(void)
 		return -ENXIO;
 	}
 
-	dev->name = "eth0";
 	memcpy(dev->dev_addr, g_genet->mac, ETH_ALEN);
 	if (g_genet->link_up)
 		netif_carrier_on(dev);

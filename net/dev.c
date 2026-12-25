@@ -96,12 +96,31 @@ void *netdev_priv(const struct net_device *dev)
  *
  * Return: 0, or -EINVAL for an incomplete device.
  */
+/* Linux dev_alloc_name("eth%d"): the first eth<n> no device has. */
+static void netdev_name_eth(struct net_device *dev)
+{
+	struct net_device *curr;
+	int n;
+
+	for (n = 0;; n++)
+	{
+		snprintf(dev->ifname, sizeof(dev->ifname), "eth%d", n);
+		for (curr = devices; curr; curr = curr->next)
+		{
+			if (strcmp(curr->name, dev->ifname) == 0)
+				break;
+		}
+		if (!curr)
+			break;
+	}
+	dev->name = dev->ifname;
+}
+
 int register_netdev(struct net_device *dev)
 {
 	struct net_device *curr;
 
-	if (!dev || !dev->name || !dev->netdev_ops ||
-	    !dev->netdev_ops->ndo_start_xmit)
+	if (!dev || !dev->netdev_ops || !dev->netdev_ops->ndo_start_xmit)
 		return -EINVAL;
 
 	for (curr = devices; curr; curr = curr->next)
@@ -114,6 +133,8 @@ int register_netdev(struct net_device *dev)
 		}
 	}
 
+	if (!dev->name)
+		netdev_name_eth(dev);
 	dev->ifindex = ++last_ifindex;
 	dev->next = devices;
 	devices = dev;

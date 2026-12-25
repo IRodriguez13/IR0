@@ -27,6 +27,7 @@
 #define ETH_MIN_MTU	68
 #define ETH_DATA_LEN	1500
 #define IP_MAX_MTU	65535
+#define IFNAMSIZ	16
 
 /*
  * Linux uapi netdevice flags (include/uapi/linux/if.h, netdevice(7)):
@@ -95,7 +96,8 @@ struct net_device_ops
 
 struct net_device
 {
-	const char *name;
+	const char *name;		/* NULL: register_netdev() gives eth<n> */
+	char ifname[IFNAMSIZ];		/* where that name is kept */
 	uint8_t dev_addr[ETH_ALEN];
 	unsigned int flags;		/* IFF_*; IFF_UP/IFF_RUNNING owned by the core */
 	unsigned int mtu;

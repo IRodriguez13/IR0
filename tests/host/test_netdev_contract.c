@@ -229,6 +229,32 @@ void test_netdev_contract(void)
 	free_netdev(a);
 	TEST_END();
 
+	TEST_BEGIN("netdev_unnamed_gets_first_free_eth");
+	/* Linux dev_alloc_name("eth%d"): a card without a name takes the
+	 * lowest eth<n> no registered device has, and keeps it. */
+	a = alloc_etherdev(0);
+	b = alloc_etherdev(0);
+	dev = alloc_etherdev(0);
+	ASSERT(a != NULL && b != NULL && dev != NULL);
+	a->netdev_ops = &minimal_ops;
+	b->netdev_ops = &minimal_ops;
+	dev->netdev_ops = &minimal_ops;
+	a->name = "eth0";
+	ASSERT_EQ(register_netdev(a), 0);
+	ASSERT_EQ(register_netdev(b), 0);
+	ASSERT(b->name != NULL && strcmp(b->name, "eth1") == 0);
+	ASSERT(dev_get_by_name("eth1") == b);
+	unregister_netdev(a);
+	ASSERT_EQ(register_netdev(dev), 0);
+	ASSERT(strcmp(dev->name, "eth0") == 0);
+	ASSERT(strcmp(b->name, "eth1") == 0);
+	unregister_netdev(dev);
+	unregister_netdev(b);
+	free_netdev(a);
+	free_netdev(b);
+	free_netdev(dev);
+	TEST_END();
+
 	TEST_BEGIN("network_byte_order_contract");
 	ASSERT_EQ(ntohs(htons(0x1234U)), 0x1234U);
 	ASSERT_EQ(ntohl(htonl(0x12345678U)), 0x12345678U);
