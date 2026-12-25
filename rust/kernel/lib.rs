@@ -42,7 +42,6 @@ pub mod net;
 pub mod netlink;
 pub mod p9;
 pub mod pci;
-pub mod poll;
 pub mod random;
 pub mod serial;
 #[cfg(ir0_net)]

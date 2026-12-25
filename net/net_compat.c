@@ -29,6 +29,11 @@ void net_stack_poll(void)
 {
 }
 
+bool net_stack_needs_poll(void)
+{
+    return false;
+}
+
 int net_stack_get_irq_line(void)
 {
     return -1;

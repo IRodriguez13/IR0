@@ -7,7 +7,7 @@ use crate::errno::{Result, EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, E
 use crate::heap::KVec;
 use crate::inet::{self, Dgram, DgramQueue, InetOpt};
 use crate::net;
-use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
+use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
 
 /// Datagrams a socket keeps before it drops new ones.
@@ -26,6 +26,8 @@ struct Udp {
     reuseaddr: bool,
     rx: DgramQueue,
     ino: u64,
+    /// What wakes the socket: a datagram came.
+    waker: Waker,
 }
 
 static SOCKS: SpinLock<KVec<Option<Udp>>> = SpinLock::new(KVec::new());
@@ -35,7 +37,7 @@ pub struct UdpSock {
     slot: usize,
 }
 
-pub fn create() -> Result<UdpSock> {
+pub fn create(waker: Waker) -> Result<UdpSock> {
     let udp = Udp {
         ip: InetOpt::default(),
         local: InetAddr::default(),
@@ -44,6 +46,7 @@ pub fn create() -> Result<UdpSock> {
         reuseaddr: false,
         rx: DgramQueue::new(),
         ino: 0,
+        waker,
     };
     let slot = inet::slot_insert(&mut SOCKS.lock(), udp)?;
     Ok(UdpSock { slot })
@@ -120,8 +123,9 @@ pub fn deliver(src: u32, sport: u16, dst: u32, dport: u16, data: &[u8]) -> bool 
     if data.len() <= PKT_MAX && u.rx.len() < RX_MAX {
         if let Ok(d) = Dgram::new(from, data) {
             if u.rx.push(d).is_ok() {
+                let w = u.waker;
                 drop(t);
-                crate::poll::wake();
+                w.wake();
             }
         }
     }
@@ -192,7 +196,7 @@ impl Proto for UdpSock {
             u.shutdown |= (how + 1) as u8 & SHUT_BOTH;
             Ok(())
         });
-        crate::poll::wake();
+        sock.waker().wake();
         r
     }
 
@@ -242,7 +246,7 @@ impl Proto for UdpSock {
     fn poll(&self, sock: &Socket) -> u32 {
         net::poll_devices();
         let (ready, shut) = self.with_me(sock, |u| (!u.rx.is_empty(), u.shutdown));
-        let mut mask = POLL_BUSY_LOOP | POLL_WRITABLE;
+        let mut mask = POLL_WRITABLE | if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
         if ready {
             mask |= POLL_READABLE;
         }

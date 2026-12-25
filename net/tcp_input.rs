@@ -103,6 +103,9 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
                 if let Some(t) = st.conns()[i].as_mut() {
                     segment(t, &seg, now, &mut out);
                 }
+                // Its listener's accept() may take it now (Linux
+                // sk_data_ready on the listener).
+                out.wake(st.listener_waker(i));
                 if st.conns()[i].as_ref().is_some_and(|t| t.state == State::Closed && t.listener != 0)
                 {
                     st.free(i);
@@ -197,6 +200,7 @@ fn segment(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
             if seg.has(RST) {
                 t.state = State::Closed;
                 t.deadline = Some(now);
+                out.wake(t.waker);
             } else if seg.has(FIN) {
                 // The peer did not hear our last ACK.
                 t.ack_now = true;
@@ -220,7 +224,7 @@ fn syn_sent(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
     if seg.has(RST) {
         if ack_ok {
             t.abort(ECONNREFUSED);
-            out.wake();
+            out.wake(t.waker);
         }
         return;
     }
@@ -241,7 +245,7 @@ fn syn_sent(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
     t.rexmit_at = None;
     t.ack_now = true;
     output::output(t, now, out);
-    out.wake();
+    out.wake(t.waker);
 }
 
 fn rtt_ack(t: &mut Tcb, ack: u32, now: u32) {
@@ -270,7 +274,7 @@ fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
         }
         let err = if t.state == State::CloseWait { EPIPE } else { ECONNRESET };
         t.abort(err);
-        out.wake();
+        out.wake(t.waker);
         return;
     }
     if seg.has(SYN) {
@@ -296,7 +300,7 @@ fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
         t.wnd = seg.wnd << t.snd_wscale;
         t.wl1 = seg.seq;
         t.wl2 = seg.ack;
-        out.wake();
+        out.wake(t.waker);
     }
     if seq_lt(t.max_sent, seg.ack) {
         // It acknowledges what we never sent.
@@ -317,7 +321,7 @@ fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
     }
     if seq_lt(t.wl1, seg.seq) || (t.wl1 == seg.seq && seq_le(t.wl2, seg.ack)) {
         if wnd > t.wnd {
-            out.wake();
+            out.wake(t.waker);
         }
         t.wnd = wnd;
         t.wl1 = seg.seq;
@@ -335,7 +339,7 @@ fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
             State::LastAck => {
                 t.state = State::Closed;
                 t.rexmit_at = None;
-                out.wake();
+                out.wake(t.waker);
                 return;
             }
             _ => {}
@@ -375,7 +379,7 @@ fn acked(t: &mut Tcb, ack: u32, now: u32, out: &mut Outbox) {
         t.cwnd += (t.mss * t.mss / t.cwnd).max(1);
     }
     t.rexmit_at = if t.una == t.max_sent { None } else { Some(now.wrapping_add(t.rto)) };
-    out.wake();
+    out.wake(t.waker);
 }
 
 /// RFC 5681 3.2: the third duplicate ACK retransmits.
@@ -424,7 +428,7 @@ fn data(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
                 let n = d.len() as u32 + more;
                 t.rx.extend(n as usize);
                 t.rcv_nxt = t.rcv_nxt.wrapping_add(n);
-                out.wake();
+                out.wake(t.waker);
             } else {
                 t.ooo.add(off as u32, (off + d.len()) as u32);
             }
@@ -435,7 +439,7 @@ fn data(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
         t.rcv_nxt = t.rcv_nxt.wrapping_add(1);
         t.peer_fin = true;
         t.ack_now = true;
-        out.wake();
+        out.wake(t.waker);
         match t.state {
             State::SynRcvd | State::Established => t.state = State::CloseWait,
             State::FinWait1 if t.fin_acked() => t.time_wait(now),

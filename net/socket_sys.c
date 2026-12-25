@@ -43,6 +43,14 @@
 /* What a *FORCE request may ask before doubling (Linux INT_MAX / 2). */
 #define SOCK_BUF_FORCE_MAX 0x3fffffff
 
+/* What sock_wait() waits for, and on which socket's queue. */
+struct sock_wait_for
+{
+	struct socket *sock;
+	poll_ready_t ready;
+	void *arg;
+};
+
 static const struct file_operations sock_fops;
 
 static struct socket *sock_of(const struct file *f)
@@ -67,11 +75,24 @@ uint64_t sock_deadline(uint64_t timeo_ms)
 	return timeo_ms ? ktime_get_ns() + timeo_ms * NSEC_PER_MSEC : 0;
 }
 
-int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline)
+static int sock_wait_ready(void *arg, poll_table *pt)
 {
+	struct sock_wait_for *w = arg;
+
+	if (w->sock)
+		poll_wait(NULL, &w->sock->wq, pt);
+	return w->ready(w->arg, pt);
+}
+
+int sock_wait(struct socket *sock, poll_ready_t ready, void *arg,
+	      uint64_t deadline)
+{
+	struct sock_wait_for w = { sock, ready, arg };
+
 	if (deadline && ktime_get_ns() >= deadline)
 		return -EAGAIN;
-	if (poll_wait_until(ready, arg, deadline ? deadline : (uint64_t)-1) < 0)
+	if (poll_wait_until(sock_wait_ready, &w,
+			    deadline ? deadline : (uint64_t)-1) < 0)
 		return deadline ? -EINTR : -ERESTARTSYS;
 	return 0;
 }

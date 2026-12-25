@@ -5,6 +5,7 @@
 use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, RTO_MAX, SYN_RETRIES};
 use crate::errno::ETIMEDOUT;
 use crate::net::{NetDev, PacketBuf};
+use crate::socket::Waker;
 
 pub const FIN: u8 = 0x01;
 pub const SYN: u8 = 0x02;
@@ -13,26 +14,37 @@ pub const PSH: u8 = 0x08;
 pub const ACK: u8 = 0x10;
 const HDR_LEN: usize = 20;
 const OUT_MAX: usize = 48;
+/// Sockets an Outbox wakes after sending; a segment touches two at most.
+const WAKE_MAX: usize = 8;
 
-/// Segments built under the table lock, sent once it is released.
+/// Segments built under the table lock, sent once it is released, and
+/// the sockets that see a change, woken after that.
 pub struct Outbox {
     segs: [Option<(NetDev, u32, PacketBuf)>; OUT_MAX],
     n: usize,
-    wake: bool,
+    wakers: [Option<Waker>; WAKE_MAX],
 }
 
 impl Outbox {
     pub fn new() -> Self {
-        Self { segs: [const { None }; OUT_MAX], n: 0, wake: false }
+        Self { segs: [const { None }; OUT_MAX], n: 0, wakers: [None; WAKE_MAX] }
     }
 
     pub fn full(&self) -> bool {
         self.n == OUT_MAX
     }
 
-    /// A socket may see a change: wake its waiters after sending.
-    pub fn wake(&mut self) {
-        self.wake = true;
+    /// The socket of `w` (none: no socket holds the connection) may see a
+    /// change: wake its waiters after sending. Past WAKE_MAX sockets, at
+    /// once: a wake takes no lock the table lock orders before.
+    pub fn wake(&mut self, w: Option<Waker>) {
+        let Some(w) = w else {
+            return;
+        };
+        match self.wakers.iter_mut().find(|s| s.is_none() || **s == Some(w)) {
+            Some(slot) => *slot = Some(w),
+            None => w.wake(),
+        }
     }
 
     fn push(&mut self, dev: NetDev, dst: u32, seg: PacketBuf) {
@@ -48,8 +60,8 @@ impl Outbox {
                 let _ = crate::ipv4::send(dev, dst, IPPROTO_TCP, seg.as_slice(), 0);
             }
         }
-        if self.wake {
-            crate::poll::wake();
+        for w in self.wakers.iter().flatten() {
+            w.wake();
         }
     }
 }
@@ -208,7 +220,7 @@ pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox) {
     let limit = if t.synced() { DATA_RETRIES } else { SYN_RETRIES };
     if t.retries > limit {
         t.abort(ETIMEDOUT);
-        out.wake();
+        out.wake(t.waker);
         return;
     }
     // RFC 5681 (4): one segment, and go back to the first lost.
@@ -229,7 +241,7 @@ pub fn reset(t: &mut Tcb, out: &mut Outbox) {
     if t.synced() || t.state == State::SynRcvd {
         segment(t, t.nxt, RST | ACK, 0, 0, out);
     }
-    out.wake();
+    out.wake(t.waker);
 }
 
 /// A bare RST at `seq` (Linux tcp_v4_send_reset() for a connection).

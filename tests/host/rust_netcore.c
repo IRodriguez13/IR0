@@ -77,10 +77,12 @@ void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int p
 	sock->wq.head = 0;
 }
 
-int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline)
+int sock_wait(struct socket *sock, poll_ready_t ready, void *arg,
+	      uint64_t deadline)
 {
 	poll_table pt = { 0 };
 
+	(void)sock;
 	(void)deadline;
 	return ready(arg, &pt) ? 0 : -11;	/* EAGAIN */
 }
@@ -203,8 +205,19 @@ uint32_t get_random_u32(void)
 	return 0x12345678U;
 }
 
-void poll_wake_check(void)
+/* Nobody waits on a socket here: a wake only counts. */
+static int sock_wakes;
+
+void __wake_up(wait_queue_head_t *wq, unsigned int key)
 {
+	(void)wq;
+	(void)key;
+	sock_wakes++;
+}
+
+bool net_stack_needs_poll(void)
+{
+	return false;
 }
 
 static int rtnl_held;
@@ -453,7 +466,7 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	char buf[32];
 	uint32_t iss;
 	int fails = 0;
-	int k;
+	int k, w;
 	size_t n;
 
 	out_dev = dev;
@@ -474,7 +487,10 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	NC_CHECK(!(c->ops->poll(c) & POLLOUT));
 	NC_CHECK(sock_io(c, 1, "x", 1, 0, 0, 0) == -11);
 	iss = get32(sent + 38);
+	/* Each change wakes the socket: connected, then data in. */
+	w = sock_wakes;
 	TCP_IN(80, 40000, 1000, iss + 1, 0x12, "", 0);
+	NC_CHECK(sock_wakes > w);
 	NC_CHECK(c->ops->poll(c) & POLLOUT);
 	NC_CHECK(c->ops->getname(c, &a, 1) > 0 && a.sin.sin_port == htons(80));
 	NC_CHECK(nsent == 2 && sent[47] == 0x10 && get32(sent + 42) == 1001);
@@ -485,7 +501,9 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	TCP_IN(80, 40000, 1006, iss + 6, 0x18, "WORLD", 5);
 	NC_CHECK(nsent == 4 && get32(sent + 42) == 1001);
 	NC_CHECK(c->ops->readable(c) == 0);
+	w = sock_wakes;
 	TCP_IN(80, 40000, 1001, iss + 6, 0x18, "hello", 5);
+	NC_CHECK(sock_wakes > w);
 	NC_CHECK(c->ops->readable(c) == 10 && get32(sent + 42) == 1011);
 	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), MSG_PEEK, 0, 0) == 10);
 	NC_CHECK(sock_io(c, 0, buf, sizeof(buf), 0, 0, 0) == 10);
@@ -517,7 +535,10 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	NC_CHECK(sent[47] == 0x12 && get32(sent + 42) == 7001);
 	iss = get32(sent + 38);
 	NC_CHECK(!(l->ops->poll(l) & POLLIN));
+	/* The listener is woken when a connection can be accepted. */
+	w = sock_wakes;
 	TCP_IN(5555, 8080, 7001, iss + 1, 0x10, "", 0);
+	NC_CHECK(sock_wakes > w);
 	NC_CHECK(l->ops->poll(l) & POLLIN);
 	child = NULL;
 	NC_CHECK(l->ops->accept(l, &child) == 0 && child);

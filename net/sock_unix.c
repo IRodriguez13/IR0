@@ -150,6 +150,13 @@ static const struct
  */
 static DEFINE_MUTEX(unix_lock);
 static struct unix_sock *unix_sockets;
+/*
+ * Who waits for room in another socket (Linux unix_sock peer_wait): a
+ * connect for its listener's backlog, a send for its receiver's datagram
+ * queue. That socket may go while they sleep, so they sleep here; it is
+ * woken when a backlog or a full queue gets room, or a socket goes.
+ */
+static wait_queue_head_t unix_peer_wait = WAIT_QUEUE_HEAD_INIT;
 static unsigned int unix_autobind_next;
 static unsigned long unix_tot_inflight; /* sum of every inflight */
 static int unix_gc_running;
@@ -305,6 +312,7 @@ static void unix_orphan_peer(struct unix_sock *u, int reset)
 	peer->shutdown = SHUT_BOTH;
 	if (reset)
 		peer->error = ECONNRESET;
+	wake_up(&peer->sock.wq);
 }
 
 static void unix_dgram_free(struct unix_dgram *dg)
@@ -484,6 +492,7 @@ static void unix_release(struct socket *sock)
 			{
 				o->peer = NULL;
 				o->peer_gone = 1;
+				wake_up(&o->sock.wq);
 			}
 		}
 	}
@@ -504,7 +513,7 @@ static void unix_release(struct socket *sock)
 	}
 	unix_destroy(u);
 	unix_gc();
-	poll_wake_check();
+	wake_up(&unix_peer_wait);
 }
 
 /* Linux unix_validate_addr(), and the name in it without its inode. */
@@ -710,7 +719,7 @@ static int unix_listen(struct socket *sock, int backlog)
 	}
 	mutex_unlock(&unix_lock);
 	/* A larger backlog lets those that wait in. */
-	poll_wake_check();
+	wake_up(&unix_peer_wait);
 	return err;
 }
 
@@ -726,7 +735,7 @@ static int unix_connect_ready(void *arg, poll_table *pt)
 	struct unix_sock *lst;
 	int ready;
 
-	(void)pt;
+	poll_wait(NULL, &unix_peer_wait, pt);
 	mutex_lock(&unix_lock);
 	lst = unix_find(w->name);
 	ready = !lst || lst->state != UNIX_LISTEN || !unix_backlog_full(lst);
@@ -767,6 +776,8 @@ static int unix_connect_locked(struct unix_sock *u, struct unix_sock *child,
 	lst->accept_tail = child;
 	lst->accept_count++;
 	unix_list_add(child);
+	wake_up(&lst->sock.wq);
+	wake_up(&u->sock.wq);
 	return 0;
 }
 
@@ -799,15 +810,13 @@ static int unix_stream_connect(struct socket *sock, const union sock_kaddr *addr
 		mutex_unlock(&unix_lock);
 		if (err != -EAGAIN || nonblock)
 			break;
-		err = sock_wait(unix_connect_ready, &w, deadline);
+		err = sock_wait(NULL, unix_connect_ready, &w, deadline);
 		if (err != 0)
 			break;
 	}
 	unix_name_put(&name);
 	if (err != 0)
 		kfree(child);
-	else
-		poll_wake_check();
 	return err;
 }
 
@@ -890,7 +899,8 @@ static int unix_accept(struct socket *sock, struct socket **newsock)
 	if (err != 0)
 		return err;
 	*newsock = &child->sock;
-	poll_wake_check();
+	/* Room in the backlog. */
+	wake_up(&unix_peer_wait);
 	return 0;
 }
 
@@ -930,9 +940,10 @@ static int unix_shutdown(struct socket *sock, int how)
 			u->peer->shutdown |= SHUT_SEND;
 		if (mask & SHUT_SEND)
 			u->peer->shutdown |= SHUT_RCV;
+		wake_up(&u->peer->sock.wq);
 	}
+	wake_up(&u->sock.wq);
 	mutex_unlock(&unix_lock);
-	poll_wake_check();
 	return 0;
 }
 
@@ -1044,12 +1055,29 @@ static int unix_dgram_ready(void *arg, poll_table *pt)
 	struct unix_sock *other;
 	int ready;
 
-	(void)pt;
+	poll_wait(NULL, &unix_peer_wait, pt);
 	mutex_lock(&unix_lock);
 	other = w->name ? unix_find(w->name) : w->u->peer;
 	ready = !other || !unix_dgram_full(other);
 	mutex_unlock(&unix_lock);
 	return ready;
+}
+
+/*
+ * The full queue of @u has room (Linux unix_dgram_recvmsg() wakes
+ * peer_wait): the senders that wait, and the sockets connected to @u,
+ * whose poll(2) says POLLOUT again. unix_lock held.
+ */
+static void unix_dgram_room(struct unix_sock *u)
+{
+	struct unix_sock *o;
+
+	wake_up(&unix_peer_wait);
+	for (o = unix_sockets; o; o = o->next)
+	{
+		if (o->peer == u)
+			wake_up(&o->sock.wq);
+	}
 }
 
 /* Queue @dg at @name, or at the peer without one. unix_lock held. */
@@ -1092,6 +1120,7 @@ static int unix_dgram_queue(struct unix_sock *u, const struct unix_name *name,
 	other->dg_count++;
 	other->dg_bytes += dg->len;
 	unix_rights_count(dg->rights, 1);
+	wake_up(&other->sock.wq);
 	return 0;
 }
 
@@ -1130,7 +1159,7 @@ static ssize_t unix_dgram_sendmsg(struct socket *sock, struct sock_msg *msg)
 		mutex_unlock(&unix_lock);
 		if (err != -EAGAIN || (msg->flags & MSG_DONTWAIT))
 			break;
-		err = sock_wait(unix_dgram_ready, &w, deadline);
+		err = sock_wait(NULL, unix_dgram_ready, &w, deadline);
 	}
 	unix_name_put(&name);
 	if (err != 0)
@@ -1139,7 +1168,6 @@ static ssize_t unix_dgram_sendmsg(struct socket *sock, struct sock_msg *msg)
 		return err;
 	}
 	msg->rights = NULL;
-	poll_wake_check();
 	return (ssize_t)len;
 }
 
@@ -1168,12 +1196,16 @@ static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
 	}
 	if (!peek)
 	{
+		int was_full = unix_dgram_full(u);
+
 		u->dg_head = dg->next;
 		if (!u->dg_head)
 			u->dg_tail = NULL;
 		u->dg_count--;
 		u->dg_bytes -= dg->len;
 		unix_rights_count(dg->rights, -1);
+		if (was_full)
+			unix_dgram_room(u);
 	}
 	take = dg->len < iov_iter_count(&msg->iter) ?
 		dg->len : iov_iter_count(&msg->iter);
@@ -1194,10 +1226,7 @@ static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
 	}
 	mutex_unlock(&unix_lock);
 	if (!peek)
-	{
 		unix_dgram_free(dg);
-		poll_wake_check();
-	}
 	return n;
 }
 

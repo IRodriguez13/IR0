@@ -357,6 +357,18 @@ void net_stack_poll(void)
 	net_rx_drain();
 }
 
+bool net_stack_needs_poll(void)
+{
+	struct net_device *dev;
+
+	for_each_netdev(dev)
+	{
+		if (dev->netdev_ops->ndo_poll_controller && dev->irq < 0)
+			return true;
+	}
+	return false;
+}
+
 int net_stack_get_irq_line(void)
 {
 	struct net_device *dev;

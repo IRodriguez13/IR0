@@ -85,6 +85,12 @@ int ip_pnp_show(char *buf, size_t len);
  */
 void net_stack_poll(void);
 /*
+ * A device has no interrupt line: what it receives comes in only when
+ * someone runs net_stack_poll(), so a waiter on a socket looks again on
+ * every tick (POLL_BUSY_LOOP) instead of sleeping until a wake.
+ */
+bool net_stack_needs_poll(void);
+/*
  * The inet stack is Rust (net/core.rs and the protocols beside it).
  * net_rx_drain() processes the frames drivers queued and the due timers,
  * in task context; net_rx_thread() is the kernel thread that does it after

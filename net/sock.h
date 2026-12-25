@@ -137,9 +137,12 @@ extern const struct net_proto_family packet_family_ops;
 
 /*
  * Wait until @ready, @deadline (of sock_deadline()) or a signal: 0, -EAGAIN,
- * or -EINTR, or -ERESTARTSYS when the wait had no limit.
+ * or -EINTR, or -ERESTARTSYS when the wait had no limit. A wake of @sock's
+ * queue makes @ready look again; with no @sock, @ready names the queues it
+ * sleeps on through poll_wait(). The caller keeps @sock for the call.
  */
-int sock_wait(poll_ready_t ready, void *arg, uint64_t deadline);
+int sock_wait(struct socket *sock, poll_ready_t ready, void *arg,
+	      uint64_t deadline);
 
 /* A family's new socket (Linux sock_init_data()): its ops, type and queue. */
 void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol);

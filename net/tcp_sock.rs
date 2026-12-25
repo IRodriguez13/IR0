@@ -7,7 +7,7 @@ use crate::errno::{Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EALREADY, E
 use crate::heap::KVec;
 use crate::inet::{self, InetOpt};
 use crate::net::{self, PacketBuf};
-use crate::socket::{self, Addr, InetAddr, InetSnap, Msg, Proto, Socket, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
+use crate::socket::{self, Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::Mutex;
 use crate::tcp;
 
@@ -39,10 +39,12 @@ struct Tcp {
     conn: Option<i32>,
     reuseaddr: bool,
     ino: u64,
+    /// What wakes the socket; its connection and listener keep a copy.
+    waker: Waker,
 }
 
 impl Tcp {
-    const fn new() -> Self {
+    const fn new(waker: Waker) -> Self {
         Self {
             ip: InetOpt { recverr: false },
             state: St::Close,
@@ -53,6 +55,7 @@ impl Tcp {
             conn: None,
             reuseaddr: false,
             ino: 0,
+            waker,
         }
     }
 
@@ -85,8 +88,8 @@ pub struct TcpSock {
     slot: usize,
 }
 
-pub fn create() -> Result<TcpSock> {
-    let slot = inet::slot_insert(&mut SOCKS.lock(), Tcp::new())?;
+pub fn create(waker: Waker) -> Result<TcpSock> {
+    let slot = inet::slot_insert(&mut SOCKS.lock(), Tcp::new(waker))?;
     Ok(TcpSock { slot })
 }
 
@@ -122,9 +125,9 @@ impl TcpSock {
 
     /// Linux inet_wait_for_connect().
     fn wait_connected(&self, sock: &Socket) -> Result {
-        socket::wait(sock.send_deadline(), |busy| {
+        socket::wait(sock, sock.send_deadline(), |busy| {
             // A card without an interrupt line is polled.
-            *busy = true;
+            *busy = net::devices_polled();
             net::poll_devices();
             self.with_me(sock, |s| s.state != St::SynSent)
         })?;
@@ -163,7 +166,6 @@ impl Proto for TcpSock {
                 tcp::close(id);
             }
         }
-        crate::poll::wake();
     }
 
     fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
@@ -205,7 +207,7 @@ impl Proto for TcpSock {
                 }
             }
             let s = t[me].as_mut().expect("a live TCP socket has its slot");
-            let id = tcp::connect(dst, a.port, s.local.port)?;
+            let id = tcp::connect(dst, a.port, s.local.port, s.waker)?;
             if s.local.addr == 0 {
                 s.local.addr = inet::source_for(dst);
             }
@@ -214,7 +216,6 @@ impl Proto for TcpSock {
             s.state = St::SynSent;
             Ok(())
         })?;
-        crate::poll::wake();
         // Linux inet_stream_connect() returns before the SYN-ACK is
         // processed, even over loopback.
         if nonblock {
@@ -237,13 +238,13 @@ impl Proto for TcpSock {
             }
             let s = t[me].as_mut().expect("a live TCP socket has its slot");
             let backlog = u32::try_from(backlog).map_or(SOMAXCONN, |b| b.min(SOMAXCONN));
-            tcp::listen(s.local.port, backlog)?;
+            tcp::listen(s.local.port, backlog, s.waker)?;
             s.state = St::Listen;
             Ok(())
         })
     }
 
-    fn accept(&self, sock: &Socket) -> Result<Self> {
+    fn accept(&self, sock: &Socket, waker: Waker) -> Result<Self> {
         net::poll_devices();
         let child = self.with(sock, |t, me| {
             let s = t[me].as_ref().expect("a live TCP socket has its slot");
@@ -252,8 +253,8 @@ impl Proto for TcpSock {
             }
             let port = s.local.port;
             let reuseaddr = s.reuseaddr;
-            let (id, raddr, rport, laddr) = tcp::accept(port)?;
-            let mut c = Tcp::new();
+            let (id, raddr, rport, laddr) = tcp::accept(port, waker)?;
+            let mut c = Tcp::new(waker);
             c.state = St::Established;
             c.local = InetAddr { addr: laddr, port };
             c.remote = InetAddr { addr: raddr, port: rport };
@@ -261,7 +262,6 @@ impl Proto for TcpSock {
             c.reuseaddr = reuseaddr;
             inet::slot_insert(t, c).inspect_err(|_| tcp::close(id))
         })?;
-        crate::poll::wake();
         Ok(TcpSock { slot: child })
     }
 
@@ -285,7 +285,9 @@ impl Proto for TcpSock {
                 _ => Ok(()),
             }
         });
-        crate::poll::wake();
+        // Its other waiters see the end (Linux sk_state_change); the peer
+        // learns it from the FIN.
+        sock.waker().wake();
         r
     }
 
@@ -308,7 +310,6 @@ impl Proto for TcpSock {
         msg.read_ahead(buf.as_mut_slice())?;
         let n = tcp::send(id, buf.as_slice())?;
         msg.advance(n);
-        crate::poll::wake();
         Ok(n)
     }
 
@@ -352,16 +353,13 @@ impl Proto for TcpSock {
             // What was copied out goes from the connection.
             let _ = tcp::recv(id, None, n, false);
         }
-        if done > 0 && !peek {
-            crate::poll::wake();
-        }
         Ok(done)
     }
 
     fn poll(&self, sock: &Socket) -> u32 {
         net::poll_devices();
         self.with_me(sock, |s| {
-            let mut mask = POLL_BUSY_LOOP;
+            let mut mask = if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
             let mut shut = s.shutdown;
             let (mut readable, mut writable) = (false, false);
             match (s.state, s.conn) {

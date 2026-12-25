@@ -22,6 +22,7 @@ use crate::errno::{
     Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EINVAL, ENETUNREACH, ENOTCONN, EPIPE,
 };
 use crate::net::NetDev;
+use crate::socket::Waker;
 use crate::sync::SpinLock;
 use output::Outbox;
 use ring::{Ooo, Ring};
@@ -84,6 +85,9 @@ pub struct Tcb {
     rport: u16,
     /// A socket holds the id; when false, the block goes once closed.
     owned: bool,
+    /// What wakes that socket (Linux sk->sk_wq): the one that connected,
+    /// or that accepted it; none in the accept queue.
+    waker: Option<Waker>,
     /// The port of the listener that has it in its accept queue, or 0.
     listener: u16,
     accept_order: u32,
@@ -128,6 +132,8 @@ pub struct Tcb {
 struct Listener {
     port: u16,
     backlog: u32,
+    /// The listening socket's: a connection became acceptable.
+    waker: Waker,
 }
 
 struct Tcp {
@@ -190,6 +196,7 @@ impl Tcb {
             raddr,
             rport,
             owned: false,
+            waker: None,
             listener: 0,
             accept_order: 0,
             error: None,
@@ -421,6 +428,12 @@ impl Tcp {
         self.listeners.iter().flatten().find(|l| l.port == port)
     }
 
+    /// The listener of connection `i`, if it is in an accept queue.
+    fn listener_waker(&self, i: usize) -> Option<Waker> {
+        let port = self.conns_ref().get(i)?.as_ref()?.listener;
+        self.listener(port).filter(|_| port != 0).map(|l| l.waker)
+    }
+
     fn queued(&self, port: u16) -> u32 {
         self.conns_ref().iter().flatten().filter(|t| t.listener == port).count() as u32
     }
@@ -440,8 +453,8 @@ fn rings() -> Result<(Ring, Ring)> {
 }
 
 /// Linux tcp_v4_connect(): send a SYN from `lport` and return the id;
-/// tcp_conn_poll() says when it is connected.
-pub fn connect(raddr: u32, rport: u16, lport: u16) -> Result<i32> {
+/// poll() says when it is connected, and `waker` is woken then.
+pub fn connect(raddr: u32, rport: u16, lport: u16, waker: Waker) -> Result<i32> {
     let dev = crate::ipv4::route(raddr).ok_or(ENETUNREACH)?;
     if raddr == 0 || rport == 0 || lport == 0 {
         return Err(EINVAL);
@@ -458,6 +471,7 @@ pub fn connect(raddr: u32, rport: u16, lport: u16) -> Result<i32> {
         let mut t = Tcb::new(dev, laddr, raddr, rport, lport, r);
         t.state = State::SynSent;
         t.owned = true;
+        t.waker = Some(waker);
         t.rcv_wscale = WSCALE;
         output::output(&mut t, clock::uptime_ms(), &mut out);
         st.install(i, t);
@@ -468,15 +482,17 @@ pub fn connect(raddr: u32, rport: u16, lport: u16) -> Result<i32> {
     Ok(id)
 }
 
-/// Take connections for `port`; again, a new backlog (Linux listen(2)).
-pub fn listen(port: u16, backlog: u32) -> Result {
+/// Take connections for `port`, waking `waker` when one can be accepted;
+/// again, a new backlog (Linux listen(2)).
+pub fn listen(port: u16, backlog: u32, waker: Waker) -> Result {
     let mut st = STATE.lock();
     if let Some(l) = st.listeners.iter_mut().flatten().find(|l| l.port == port) {
         l.backlog = backlog;
+        l.waker = waker;
         return Ok(());
     }
     let slot = st.listeners.iter_mut().find(|l| l.is_none()).ok_or(EADDRINUSE)?;
-    *slot = Some(Listener { port, backlog });
+    *slot = Some(Listener { port, backlog, waker });
     Ok(())
 }
 
@@ -507,8 +523,9 @@ pub fn accept_pending(port: u16) -> bool {
     st.conns_ref().iter().flatten().any(|t| t.listener == port && t.synced())
 }
 
-/// The oldest connection established for `port`: (id, raddr, rport, laddr).
-pub fn accept(port: u16) -> Result<(i32, u32, u16, u32)> {
+/// The oldest connection established for `port`, for the socket `waker`
+/// wakes: (id, raddr, rport, laddr).
+pub fn accept(port: u16, waker: Waker) -> Result<(i32, u32, u16, u32)> {
     let mut st = STATE.lock();
     let i = st
         .conns_ref()
@@ -523,6 +540,7 @@ pub fn accept(port: u16) -> Result<(i32, u32, u16, u32)> {
     let t = st.conns()[i].as_mut().ok_or(EAGAIN)?;
     t.listener = 0;
     t.owned = true;
+    t.waker = Some(waker);
     Ok((id, t.raddr, t.rport, t.laddr))
 }
 
@@ -638,6 +656,7 @@ pub fn close(id: i32) {
             return;
         };
         t.owned = false;
+        t.waker = None;
         let now = clock::uptime_ms();
         if t.rx.len() != 0 && t.synced() {
             output::reset(t, &mut out);
@@ -675,8 +694,8 @@ pub fn tick() -> u32 {
                 continue;
             };
             if t.deadline.is_some_and(|d| due(now, d)) {
+                out.wake(t.waker);
                 st.free(i);
-                out.wake();
                 continue;
             }
             if t.rexmit_at.is_some_and(|at| due(now, at)) {

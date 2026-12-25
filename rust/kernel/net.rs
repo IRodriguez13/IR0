@@ -296,6 +296,14 @@ pub fn poll_devices() {
     unsafe { bindings::net_stack_poll() }
 }
 
+/// A device has no interrupt: what it receives comes only from
+/// poll_devices(), so a socket waiter looks again every tick
+/// (POLL_BUSY_LOOP) instead of sleeping until its Waker.
+pub fn devices_polled() -> bool {
+    // SAFETY: reads the device list.
+    unsafe { bindings::net_stack_needs_poll() }
+}
+
 /// rtnl_lock() held: the interface configuration changes as a whole.
 pub struct Rtnl(());
 

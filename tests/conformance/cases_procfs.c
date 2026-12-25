@@ -44,8 +44,20 @@
 #define POLL_OTHER_EVENTS	1000
 #define POLL_TIMER_MS		300
 #define POLL_NOTIFY_FILES	200
+/* Round trips on other TCP and UDP sockets while a task polls its own. */
+#define POLL_SOCK_ROUNDS	300
+#define POLL_SOCK_WAIT_MS	5000L
 
 static char g_buf[8192];
+
+/* struct sockaddr_in, without <netinet/in.h>. */
+struct conf_sin
+{
+	unsigned short family;
+	unsigned short port;
+	unsigned int addr;
+	char zero[8];
+};
 
 /* Mount proc and sysfs when the guest init did not (Linux rdinit=/init). */
 static void ensure_mount(const char *dir, const char *probe, const char *type)
@@ -411,6 +423,113 @@ int poll_sleeps_through_other_sources(void)
 	S1(SYS_close, ptm);
 	S1(SYS_close, ifd);
 	S1(SYS_close, tfd);
+	return CONF_PASS;
+}
+
+static struct conf_sin sin_lo(void)
+{
+	struct conf_sin a = { AF_INET, 0, __builtin_bswap32(0x7F000001U), { 0 } };
+
+	return a;
+}
+
+/* A TCP connection over lo: its two ends in @fds. 0, or -1. */
+static int tcp_lo_pair(long fds[2])
+{
+	struct conf_sin a = sin_lo();
+	unsigned int len = sizeof(a);
+	long lst = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+
+	fds[0] = fds[1] = -1;
+	if (lst < 0 || S3(SYS_bind, lst, &a, len) != 0 ||
+	    S3(SYS_getsockname, lst, &a, &len) != 0 || S2(SYS_listen, lst, 1) != 0)
+		return -1;
+	fds[0] = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	if (fds[0] >= 0 && S3(SYS_connect, fds[0], &a, sizeof(a)) == 0)
+		fds[1] = S4(SYS_accept4, lst, 0, 0, 0);
+	S1(SYS_close, lst);
+	return fds[1] >= 0 ? 0 : -1;
+}
+
+/* A UDP socket bound to an ephemeral port of lo, named in *@a. */
+static long udp_lo_bound(struct conf_sin *a)
+{
+	unsigned int len = sizeof(*a);
+	long fd = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+
+	*a = sin_lo();
+	if (fd < 0 || S3(SYS_bind, fd, a, len) != 0 ||
+	    S3(SYS_getsockname, fd, a, &len) != 0)
+		return -1;
+	return fd;
+}
+
+/*
+ * A task asleep in poll(2) on its own TCP and UDP sockets is not woken by
+ * TCP, UDP and AF_UNIX datagram traffic on other sockets (Linux
+ * sk_data_ready wakes the socket's own queue): its voluntary context
+ * switches do not grow with someone else's round trips, and a datagram to
+ * its socket still wakes it.
+ */
+int poll_sock_sleeps_through_other_sockets(void)
+{
+	struct
+	{
+		int fd;
+		short events;
+		short revents;
+	} pfd[2];
+	struct conf_sin ua, ub;
+	char path[64], b = 'x';
+	long idle[2], busy[2], u_idle, u_busy, pid, before, after;
+	int unx[2];
+	int i, status;
+
+	ensure_proc();
+	EXPECT(tcp_lo_pair(idle), 0);
+	EXPECT(tcp_lo_pair(busy), 0);
+	OK(u_idle, udp_lo_bound(&ua));
+	OK(u_busy, udp_lo_bound(&ub));
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_DGRAM, 0, unx), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		pfd[0].fd = (int)idle[1];
+		pfd[0].events = POLLIN;
+		pfd[1].fd = (int)u_idle;
+		pfd[1].events = POLLIN;
+		rt_exit(S5(SYS_ppoll, pfd, 2, 0, 0, 8) >= 1 &&
+				(pfd[1].revents & POLLIN) ? 0 : 1);
+	}
+	rt_sleep_ms(100);
+	pid_path(path, sizeof(path), pid, "/status");
+	OK(before, slurp(path));
+	before = key_num(g_buf, "voluntary_ctxt_switches:");
+	for (i = 0; i < POLL_SOCK_ROUNDS; i++)
+	{
+		EXPECT(S3(SYS_write, busy[0], &b, 1), 1);
+		EXPECT(S3(SYS_read, busy[1], &b, 1), 1);
+		EXPECT(S6(SYS_sendto, u_busy, &b, 1, 0, &ub, sizeof(ub)), 1);
+		EXPECT(S6(SYS_recvfrom, u_busy, &b, 1, 0, 0, 0), 1);
+		EXPECT(S3(SYS_write, unx[0], &b, 1), 1);
+		EXPECT(S3(SYS_read, unx[1], &b, 1), 1);
+	}
+	rt_sleep_ms(50);
+	OK(after, slurp(path));
+	after = key_num(g_buf, "voluntary_ctxt_switches:");
+	rt_diag("poll_sock_other_wakeups=", after - before);
+	CHECK(after - before < POLL_SOCK_ROUNDS / 10);
+	EXPECT(S6(SYS_sendto, u_busy, &b, 1, 0, &ua, sizeof(ua)), 1);
+	EXPECT(conf_child_status(pid, &status, POLL_SOCK_WAIT_MS), pid);
+	EXPECT(status, 0);
+	S1(SYS_close, u_busy);
+	S1(SYS_close, u_idle);
+	for (i = 0; i < 2; i++)
+	{
+		S1(SYS_close, unx[i]);
+		S1(SYS_close, idle[i]);
+		S1(SYS_close, busy[i]);
+	}
 	return CONF_PASS;
 }
 

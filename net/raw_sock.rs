@@ -8,7 +8,7 @@ use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUN
 use crate::heap::KVec;
 use crate::inet::{self, Dgram, DgramQueue};
 use crate::net::{self, NetDev};
-use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, AF_UNSPEC, IPPROTO_IP, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE};
+use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE};
 use crate::sync::SpinLock;
 
 /// Received messages a socket keeps before it drops new ones.
@@ -35,6 +35,8 @@ struct Raw {
     bind_dev: [u8; IFNAMSIZ],
     rx: DgramQueue,
     ino: u64,
+    /// What wakes the socket: a packet came.
+    waker: Waker,
 }
 
 static SOCKS: SpinLock<KVec<Option<Raw>>> = SpinLock::new(KVec::new());
@@ -45,7 +47,7 @@ pub struct RawSock {
 }
 
 /// A socket of `protocol` (inet lookup() keeps it within 1..=255).
-pub fn create(protocol: i32) -> Result<RawSock> {
+pub fn create(protocol: i32, waker: Waker) -> Result<RawSock> {
     let raw = Raw {
         proto: protocol as u8,
         hdrincl: protocol == IPPROTO_RAW,
@@ -56,6 +58,7 @@ pub fn create(protocol: i32) -> Result<RawSock> {
         bind_dev: [0; IFNAMSIZ],
         rx: DgramQueue::new(),
         ino: 0,
+        waker,
     };
     let slot = inet::slot_insert(&mut SOCKS.lock(), raw)?;
     Ok(RawSock { slot })
@@ -90,11 +93,12 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
             continue;
         }
         if let Ok(d) = Dgram::new(InetAddr { addr: src, port: 0 }, pkt) {
-            took |= r.rx.push(d).is_ok();
+            if r.rx.push(d).is_ok() {
+                took = true;
+                // The table lock is a subsystem lock: a wake may nest.
+                r.waker.wake();
+            }
         }
-    }
-    if took {
-        crate::poll::wake();
     }
     took
 }
@@ -195,7 +199,8 @@ impl Proto for RawSock {
     fn poll(&self, sock: &Socket) -> u32 {
         net::poll_devices();
         let ready = self.with(sock, |r| !r.rx.is_empty());
-        POLL_BUSY_LOOP | POLL_WRITABLE | if ready { POLL_READABLE } else { 0 }
+        let busy = if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
+        busy | POLL_WRITABLE | if ready { POLL_READABLE } else { 0 }
     }
 
     fn setsockopt(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {

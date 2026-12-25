@@ -11,6 +11,8 @@ use core::ptr::NonNull;
 
 use crate::bindings;
 use crate::errno::{from_c, Errno, Result, EFAULT, EINVAL, ENOMEM, ENOPROTOOPT, EOPNOTSUPP};
+use crate::heap::KVec;
+use crate::sync::SpinLock;
 
 pub const AF_UNSPEC: u16 = bindings::AF_UNSPEC as u16;
 pub const AF_INET: u16 = bindings::AF_INET as u16;
@@ -124,14 +126,108 @@ fn fill_name<N: SockName>(out: &mut bindings::sock_kaddr, a: &N) -> c_int {
     a.fill(unsafe { &mut out.raw }) as c_int
 }
 
+/// Wakes the waiters of one socket (Linux sk_data_ready, sk_write_space,
+/// sk_state_change): what poll(2), select(2), epoll and its blocking calls
+/// sleep on. A protocol keeps a copy with the state that changes (a TCP
+/// connection, a listener) and wakes it when that does. A copy never keeps
+/// its socket: once the socket is released, it wakes nobody.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Waker {
+    slot: u32,
+    gen: u32,
+}
+
+/// No slot: the end of the free list.
+const NO_SLOT: u32 = u32::MAX;
+
+/// The socket of one Waker.
+struct WakeSlot {
+    /// Null while reserved for a socket not made yet, or free.
+    sock: *mut bindings::socket,
+    /// Bumped when the slot is freed: older copies no longer match.
+    gen: u32,
+    /// The next free slot, while this one is free.
+    next: u32,
+}
+
+// SAFETY: sock is followed only with WAKERS held, and a socket leaves its
+// slot, under WAKERS, before it is freed (t_release).
+unsafe impl Send for WakeSlot {}
+
+struct Wakers {
+    slots: KVec<WakeSlot>,
+    free: u32,
+}
+
+/// A leaf: a wake takes only the socket's wait-queue lock under it.
+static WAKERS: SpinLock<Wakers> = SpinLock::new_leaf(Wakers { slots: KVec::new(), free: NO_SLOT });
+
+impl Waker {
+    /// A slot for a socket about to be made (attach() names it).
+    fn new() -> Result<Self> {
+        let mut w = WAKERS.lock();
+        let i = w.free;
+        if let Some(s) = w.slots.get_mut(i as usize) {
+            let (gen, next) = (s.gen, s.next);
+            w.free = next;
+            return Ok(Self { slot: i, gen });
+        }
+        let i = u32::try_from(w.slots.len()).map_err(|_| ENOMEM)?;
+        w.slots.push(WakeSlot { sock: core::ptr::null_mut(), gen: 0, next: NO_SLOT })?;
+        Ok(Self { slot: i, gen: 0 })
+    }
+
+    fn attach(self, sock: *mut bindings::socket) {
+        let mut w = WAKERS.lock();
+        if let Some(s) = w.slots.get_mut(self.slot as usize).filter(|s| s.gen == self.gen) {
+            s.sock = sock;
+        }
+    }
+
+    /// The socket goes: no copy reaches it from now on.
+    fn retire(self) {
+        let mut w = WAKERS.lock();
+        let free = w.free;
+        if let Some(s) = w.slots.get_mut(self.slot as usize).filter(|s| s.gen == self.gen) {
+            s.sock = core::ptr::null_mut();
+            s.gen = s.gen.wrapping_add(1);
+            s.next = free;
+            w.free = self.slot;
+        }
+    }
+
+    /// Wake every task that polls or blocks on the socket (Linux
+    /// wake_up_interruptible_poll() on sk_wq). Task context or not.
+    pub fn wake(self) {
+        let w = WAKERS.lock();
+        let Some(s) = w.slots.get(self.slot as usize).filter(|s| s.gen == self.gen) else {
+            return;
+        };
+        if s.sock.is_null() {
+            return;
+        }
+        // SAFETY: a socket in its slot is live (retire() runs before it is
+        // freed, under this lock); __wake_up() takes the queue's own lock.
+        unsafe { bindings::__wake_up(core::ptr::addr_of_mut!((*s.sock).wq), 0) }
+    }
+}
+
 /// The C socket a call is about: what the socket layer keeps for every
 /// family (options it handles itself).
-pub struct Socket(NonNull<bindings::socket>);
+pub struct Socket {
+    raw: NonNull<bindings::socket>,
+    waker: Waker,
+}
 
 impl Socket {
     fn raw(&self) -> &bindings::socket {
         // SAFETY: the socket layer passes a live socket for the call.
-        unsafe { self.0.as_ref() }
+        unsafe { self.raw.as_ref() }
+    }
+
+    /// What wakes this socket's waiters.
+    pub fn waker(&self) -> Waker {
+        self.waker
     }
 
     pub fn reuseaddr(&self) -> bool {
@@ -255,9 +351,11 @@ pub fn capable_net_bind_service() -> bool {
 }
 
 /// Sleep until `ready()` says so, a signal, or `deadline` (0: none). A
-/// protocol's blocking call (connect) waits here; `ready` takes no lock it
-/// holds. ready sets its argument when the event needs device polling.
-pub fn wait<F: FnMut(&mut bool) -> bool>(deadline: u64, mut ready: F) -> Result {
+/// protocol's blocking call (connect) waits here, woken by `sock`'s
+/// Waker; `ready` takes no lock it holds. ready sets its argument when the
+/// event comes from a device that is polled, not interrupt driven
+/// (net::devices_polled()): it is then looked at every tick.
+pub fn wait<F: FnMut(&mut bool) -> bool>(sock: &Socket, deadline: u64, mut ready: F) -> Result {
     extern "C" fn trampoline<F: FnMut(&mut bool) -> bool>(
         arg: *mut c_void,
         pt: *mut bindings::poll_table,
@@ -273,8 +371,9 @@ pub fn wait<F: FnMut(&mut bool) -> bool>(deadline: u64, mut ready: F) -> Result 
         c_int::from(done)
     }
     let arg = (&mut ready as *mut F).cast::<c_void>();
-    // SAFETY: the trampoline matches poll_ready_t and arg outlives the call.
-    from_c(unsafe { bindings::sock_wait(Some(trampoline::<F>), arg, deadline) })
+    // SAFETY: the socket is live for the call, the trampoline matches
+    // poll_ready_t and arg outlives the call.
+    from_c(unsafe { bindings::sock_wait(sock.raw.as_ptr(), Some(trampoline::<F>), arg, deadline) })
 }
 
 /// A socket protocol: the state of one socket is `Self`, kept next to its
@@ -298,8 +397,9 @@ pub trait Proto: Sized + Send + Sync {
         Err(EOPNOTSUPP)
     }
 
-    /// A connection to accept, or EAGAIN.
-    fn accept(&self, _sock: &Socket) -> Result<Self> {
+    /// A connection to accept, or EAGAIN; `waker` wakes the socket it
+    /// gets.
+    fn accept(&self, _sock: &Socket, _waker: Waker) -> Result<Self> {
         Err(EOPNOTSUPP)
     }
 
@@ -346,13 +446,15 @@ pub trait Proto: Sized + Send + Sync {
 #[repr(C)]
 struct SockBox<P> {
     sock: bindings::socket,
+    waker: Waker,
     proto: P,
 }
 
 /// kmalloc() blocks are 16-byte aligned.
 const KMALLOC_ALIGN: usize = 16;
 
-fn sockbox_new<P: Proto>(ops: &'static bindings::proto_ops, kind: i32, protocol: i32, proto: P) -> Result<*mut bindings::socket> {
+/// The socket of `proto`, which `waker` (Waker::new()) wakes from now on.
+fn sockbox_new<P: Proto>(ops: &'static bindings::proto_ops, kind: i32, protocol: i32, waker: Waker, proto: P) -> Result<*mut bindings::socket> {
     if align_of::<SockBox<P>>() > KMALLOC_ALIGN {
         proto.release();
         return Err(EINVAL);
@@ -370,7 +472,8 @@ fn sockbox_new<P: Proto>(ops: &'static bindings::proto_ops, kind: i32, protocol:
     // has no pointer into itself, so it may move into the box below.
     unsafe { bindings::sock_init(&mut sock, ops, kind, protocol) };
     // SAFETY: the block is large and aligned enough (checked above).
-    unsafe { ptr.as_ptr().write(SockBox { sock, proto }) };
+    unsafe { ptr.as_ptr().write(SockBox { sock, waker, proto }) };
+    waker.attach(ptr.as_ptr().cast());
     Ok(ptr.as_ptr().cast())
 }
 
@@ -382,7 +485,8 @@ unsafe fn proto_of<'a, P: Proto>(sock: *mut bindings::socket) -> (&'a P, Socket)
     // SAFETY: by the contract, sock is the start of a live SockBox<P>.
     let b = unsafe { &*sock.cast::<SockBox<P>>() };
     // SAFETY: non-null by the contract.
-    (&b.proto, Socket(unsafe { NonNull::new_unchecked(sock) }))
+    let raw = unsafe { NonNull::new_unchecked(sock) };
+    (&b.proto, Socket { raw, waker: b.waker })
 }
 
 fn ret(r: Result) -> c_int {
@@ -401,10 +505,11 @@ fn ret_len(r: Result<usize>) -> isize {
 // passes valid for the call.
 
 extern "C" fn t_release<P: Proto>(sock: *mut bindings::socket) {
-    // SAFETY: release is the last call: the state is moved out once, then
-    // the block freed.
+    // SAFETY: release is the last call: the socket leaves its Waker, the
+    // state is moved out once, then the block freed.
     unsafe {
         let b = sock.cast::<SockBox<P>>();
+        (*b).waker.retire();
         let proto = core::ptr::addr_of_mut!((*b).proto).read();
         bindings::ir0_rust_kfree(b.cast());
         proto.release();
@@ -436,14 +541,21 @@ extern "C" fn t_listen<P: Proto>(sock: *mut bindings::socket, backlog: c_int) ->
 extern "C" fn t_accept<P: Proto>(sock: *mut bindings::socket, newsock: *mut *mut bindings::socket) -> c_int {
     // SAFETY: see above.
     let (p, s) = unsafe { proto_of::<P>(sock) };
-    let child = match p.accept(&s) {
-        Ok(c) => c,
+    let waker = match Waker::new() {
+        Ok(w) => w,
         Err(e) => return e.to_c(),
+    };
+    let child = match p.accept(&s, waker) {
+        Ok(c) => c,
+        Err(e) => {
+            waker.retire();
+            return e.to_c();
+        }
     };
     let raw = s.raw();
     // SAFETY: the listener's ops table is 'static (a family's table).
     let ops = unsafe { &*raw.ops };
-    match sockbox_new(ops, raw.type_, raw.protocol, child) {
+    match sockbox_new(ops, raw.type_, raw.protocol, waker, child) {
         Ok(n) => {
             // SAFETY: newsock is the socket layer's out pointer; the new
             // socket keeps the listener's SO_REUSEADDR (Linux inet_accept).
@@ -453,7 +565,10 @@ extern "C" fn t_accept<P: Proto>(sock: *mut bindings::socket, newsock: *mut *mut
             }
             0
         }
-        Err(e) => e.to_c(),
+        Err(e) => {
+            waker.retire();
+            e.to_c()
+        }
     }
 }
 
@@ -566,16 +681,23 @@ const fn ops<P: Proto>() -> Ops {
     })
 }
 
-/// A new socket of `P` for socket(2).
-fn create<P: Proto>(ops: &'static Ops, kind: i32, protocol: i32, proto: Result<P>, res: *mut *mut bindings::socket) -> c_int {
-    let made = proto.and_then(|p| sockbox_new(&ops.0, kind, protocol, p));
-    match made {
+/// A new socket of `P` for socket(2): `make` builds its state, given what
+/// wakes it.
+fn create<P: Proto>(ops: &'static Ops, kind: i32, protocol: i32, make: impl FnOnce(Waker) -> Result<P>, res: *mut *mut bindings::socket) -> c_int {
+    let waker = match Waker::new() {
+        Ok(w) => w,
+        Err(e) => return e.to_c(),
+    };
+    match make(waker).and_then(|p| sockbox_new(&ops.0, kind, protocol, waker, p)) {
         Ok(s) => {
             // SAFETY: res is the socket layer's out pointer.
             unsafe { *res = s };
             0
         }
-        Err(e) => e.to_c(),
+        Err(e) => {
+            waker.retire();
+            e.to_c()
+        }
     }
 }
 
@@ -604,7 +726,7 @@ static PACKET_OPS: Ops = ops::<crate::packet::PacketSock>();
 
 /// Linux packet_create(): socket(AF_PACKET, type, protocol).
 extern "C" fn packet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
-    create(&PACKET_OPS, kind, protocol, crate::packet::create(kind, protocol), res)
+    create(&PACKET_OPS, kind, protocol, |w| crate::packet::create(kind, protocol, w), res)
 }
 
 /// The AF_PACKET family of net/socket_sys.c.
@@ -618,9 +740,9 @@ pub static packet_family_ops: bindings::net_proto_family = bindings::net_proto_f
 extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
     use crate::inet::Kind;
     match crate::inet::lookup(kind, protocol) {
-        Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create(), res),
-        Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create(), res),
-        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, crate::raw_sock::create(p), res),
+        Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create, res),
+        Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create, res),
+        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, |w| crate::raw_sock::create(p, w), res),
         Err(e) => e.to_c(),
     }
 }

@@ -301,11 +301,11 @@ static int nl_room_ready(void *arg, poll_table *pt)
 	struct netlink_sock *nl = room->nl;
 
 	/*
-	 * Queued first, then a look without the lock (as netlink_poll()): a
-	 * datagram taken after it still wakes us, and the sender checks again
-	 * under the lock.
+	 * sock_wait() queued us on the receiver first, then this looks without
+	 * the lock (as netlink_poll()): a datagram taken after it still wakes
+	 * us, and the sender checks again under the lock.
 	 */
-	poll_wait(NULL, &nl->sock.wq, pt);
+	(void)pt;
 	return nl->dead || !nl->head || nl->queued + room->len <= NETLINK_QUEUE_MAX;
 }
 
@@ -346,7 +346,7 @@ static int nl_unicast(int protocol, uint32_t portid, const struct nl_dgram *from
 		}
 		room.nl->refs++;
 		mutex_unlock(&nl_lock);
-		ret = sock_wait(nl_room_ready, &room, deadline);
+		ret = sock_wait(&room.nl->sock, nl_room_ready, &room, deadline);
 		nl_put(room.nl);
 		if (ret)
 			return ret;

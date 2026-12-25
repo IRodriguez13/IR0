@@ -14,7 +14,7 @@ use crate::heap::KVec;
 use crate::inet::{opt_int, slot_insert};
 use crate::net::{self, NetDev, PacketBuf, ETH_ALEN};
 use crate::socket::{
-    capable_net_raw, Addr, Msg, Proto, SockName, Socket, POLL_READABLE, POLL_WRITABLE, SOCK_DGRAM,
+    capable_net_raw, Addr, Msg, Proto, SockName, Socket, Waker, POLL_READABLE, POLL_WRITABLE, SOCK_DGRAM,
     SOCK_RAW, SOL_SOCKET, SO_ATTACH_FILTER, SO_DETACH_FILTER, SO_LOCK_FILTER,
 };
 use crate::sync::SpinLock;
@@ -100,6 +100,8 @@ struct Pkt {
     filter: Option<Filter>,
     /// SO_LOCK_FILTER: the filter can no longer change.
     locked: bool,
+    /// What wakes the socket: a frame came.
+    waker: Waker,
 }
 
 /// A leaf: frames are tapped from the transmit path, under any protocol's
@@ -113,7 +115,7 @@ pub struct PacketSock {
 
 /// Linux packet_create(): SOCK_RAW or SOCK_DGRAM, CAP_NET_RAW, the
 /// EtherType it hears from the start.
-pub fn create(kind: i32, protocol: i32) -> Result<PacketSock> {
+pub fn create(kind: i32, protocol: i32, waker: Waker) -> Result<PacketSock> {
     if kind != SOCK_RAW && kind != SOCK_DGRAM {
         return Err(ESOCKTNOSUPPORT);
     }
@@ -127,6 +129,7 @@ pub fn create(kind: i32, protocol: i32) -> Result<PacketSock> {
         rx: KVec::new(),
         filter: None,
         locked: false,
+        waker,
     };
     let slot = slot_insert(&mut SOCKS.lock(), pkt)?;
     Ok(PacketSock { slot })
@@ -168,7 +171,8 @@ fn tap(dev: NetDev, frame: &[u8], outgoing: bool, sender: Option<usize>) {
         addr: [0; 8],
     };
     from.addr[..ETH_ALEN].copy_from_slice(&frame[ETH_ALEN..2 * ETH_ALEN]);
-    let mut woke = false;
+    // Woken once the table, a leaf as the wakers are, is unlocked.
+    let mut woke: KVec<Waker> = KVec::new();
     for (slot, s) in SOCKS.lock().iter_mut().enumerate() {
         let Some(p) = s.as_mut() else { continue };
         let hears = u16::from_be(p.protocol);
@@ -196,12 +200,16 @@ fn tap(dev: NetDev, frame: &[u8], outgoing: bool, sender: Option<usize>) {
         if keep == 0 {
             continue;
         }
+        // No frame is queued without its socket's wake.
+        if woke.push(p.waker).is_err() {
+            continue;
+        }
         if let Ok(buf) = PacketBuf::copy_from(&data[..keep.min(data.len())]) {
-            woke |= p.rx.push(Frame { from, data: buf }).is_ok();
+            let _ = p.rx.push(Frame { from, data: buf });
         }
     }
-    if woke {
-        crate::poll::wake();
+    for w in woke.iter() {
+        w.wake();
     }
 }
 
