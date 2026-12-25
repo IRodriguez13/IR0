@@ -464,7 +464,10 @@ int protect_user_region_in_directory(address_space_root_t root,
 		uint64_t page_flags = flags;
 
 		if (!pte || !mm_pte_present(*pte))
+		{
+			mm_tlb_sync_range(root, start, page);
 			return -1;
+		}
 		/* A shared COW frame must remain hardware read-only until its write fault. */
 		if (pte_cow(*pte) && (page_flags & PAGE_RW))
 		{
@@ -473,8 +476,9 @@ int protect_user_region_in_directory(address_space_root_t root,
 		}
 		*pte = mm_make_leaf_pte(mm_pte_phys(*pte), page_flags,
 					!!(page_flags & PAGE_EXEC));
-		mm_tlb_sync_page(root, page);
 	}
+	/* Linux change_protection(): one flush for the whole range. */
+	mm_tlb_sync_range(root, start, end);
 	if (flags & PAGE_EXEC)
 		paging_sync_icache_user(root, start, length);
 	return 0;

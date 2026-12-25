@@ -528,6 +528,8 @@ int mm_mprotect(void *addr, size_t len, int prot)
   uintptr_t range_start = (uintptr_t)addr;
   uintptr_t range_end;
   uintptr_t va;
+  uintptr_t changed_start = 0;
+  uintptr_t changed_end = 0;
   address_space_root_t root;
   uint64_t map_flags;
 
@@ -612,9 +614,16 @@ int mm_mprotect(void *addr, size_t len, int prot)
     if ((page_flags & PAGE_COW) && (page_flags & PAGE_RW))
       page_flags &= ~PAGE_RW;
     if (map_page_in_directory(root, page, phys, page_flags) != 0)
+    {
+      mm_tlb_sync_range(root, changed_start, changed_end);
       return -ENOMEM;
-    mm_tlb_sync_page(root, (uintptr_t)page);
+    }
+    if (changed_start == changed_end)
+      changed_start = page;
+    changed_end = page + PAGE_SIZE_4KB;
   }
+  /* Linux change_protection(): one flush for every entry changed. */
+  mm_tlb_sync_range(root, changed_start, changed_end);
 
   /* Code made executable: Linux __sync_icache_dcache() on set_pte_at(). */
   if (prot & PROT_EXEC)
