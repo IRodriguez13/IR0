@@ -33,6 +33,8 @@
 #define PL011_INT_RT	  (1u << 6)	/* receive timeout: bytes left below it */
 #define PL011_INT_ALL	  0x7FFu
 #define PL011_RX_BURST	  32
+/* Bytes one interrupt takes at most (Linux pl011_rx_chars(): 256). */
+#define PL011_RX_MAX	  256U
 #define PL011_CR_UARTEN	  (1u << 0)
 #define PL011_CR_TXE	  (1u << 8)
 #define PL011_CR_RXE	  (1u << 9)
@@ -110,14 +112,28 @@ void pl011_puts(const char *s)
 static void pl011_irq(uint32_t irq, void *data)
 {
 	char buf[PL011_RX_BURST];
-	size_t n = 0;
+	unsigned int left = PL011_RX_MAX;
 
 	(void)irq;
 	(void)data;
 	*pl011_reg(PL011_ICR) = PL011_INT_RX | PL011_INT_RT;
-	while (n < sizeof(buf) && !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
-		buf[n++] = (char)(*pl011_reg(PL011_DR) & 0xFFu);
-	(void)tty_receive_buf(&console_tty, buf, n);
+	/*
+	 * Until the FIFO is empty: with bytes left in it no new interrupt
+	 * comes (QEMU raises RX only on the first byte of an empty FIFO), and
+	 * the rest of a line would wait for ever.
+	 */
+	while (left && !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
+	{
+		size_t n = 0;
+
+		while (n < sizeof(buf) && left &&
+		       !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
+		{
+			buf[n++] = (char)(*pl011_reg(PL011_DR) & 0xFFu);
+			left--;
+		}
+		(void)tty_receive_buf(&console_tty, buf, n);
+	}
 }
 
 /*
