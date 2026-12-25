@@ -109,50 +109,80 @@ wait_ram() {
 	done
 }
 
+# One gate of @lane in worktree @wt: its summary line, its key in passed.tsv
+# when it passes, the failure file when it fails. @ht is its TMPDIR and
+# HOST_TMP (QEMU disks and logs).
+run_gate() {
+	local lane=$1 wt=$2 ht=$3 sum=$4 name=$5 flags=$6 cmd=$7 key=$8
+	local start rc=0 secs prio=()
+	start=$(date +%s)
+	mkdir -p "$ht"
+	case ",$flags," in *,bg,*) prio=(nice -n 10) ;; esac
+	# stdin is /dev/null: the registry feeds the lane's loop on stdin, and a
+	# QEMU with -serial stdio would read the rest of it as guest input.
+	TMPDIR=$ht "${prio[@]}" make -s -C "$wt" $cmd HOST_TMP="$ht" CONF_ONLY= \
+		< /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
+	secs=$(( $(date +%s) - start ))
+	echo "$name rc=$rc secs=$secs" >> "$sum"
+	if [ "$rc" -ne 0 ]; then
+		echo "FAIL: $lane: $name rc=$rc secs=$secs  log: $OUT/g-$name.log" > "$FAILED"
+		return 1
+	fi
+	echo "$key" >> "$PASSED"
+}
+
 # One lane: its gates in order, in its own worktree of the tip, with its own
 # TMPDIR (QEMU lock and disks) and summary. Stops at its first failure, or
-# when the other lane failed.
+# when another lane failed. A gate flagged par starts in the background and
+# the lane goes on with the next gate; the lane ends when its par gates end.
 run_lane() {
 	local lane=$1 wt=$OUT/wt-$lane ht=$OUT/tmp-$lane sum=$OUT/summary-$lane.txt
-	local name lanecol tiers flags args key cmd start rc secs prio
+	local name lanecol tiers flags args key cmd par="" pid rc=0
 	: > "$sum"
 	mkdir -p "$ht"
 	git -C "$MAIN" worktree add --detach "$wt" "$TIP" >/dev/null 2>&1 ||
 		{ echo "$lane: cannot create $wt" > "$FAILED"; return 1; }
-	export TMPDIR=$ht
 	while IFS=$'\t' read -r name lanecol tiers flags args; do
 		case "$name" in ''|'#'*) continue ;; esac
 		[ "$lanecol" = "$lane" ] || continue
 		case ",$tiers," in *",$GATES,"*) ;; *) continue ;; esac
-		[ ! -e "$FAILED" ] || return 1
+		[ ! -e "$FAILED" ] || break
 		key="$TREE $GATES $name $args"
 		if grep -qxF "$key" "$PASSED"; then
 			echo "$name rc=0 secs=0 cached(same tree)" >> "$sum"
 			continue
 		fi
 		cmd=${args//\{J\}/$J}
-		start=$(date +%s)
-		rc=0
+		# make clean must not pull files from under a par gate.
+		case ",$flags," in *,clean,*)
+			for pid in $par; do
+				wait "$pid" || rc=1
+			done
+			par=""
+			[ "$rc" -eq 0 ] || break
+			;;
+		esac
 		case ",$flags," in *,clean,*) make -s -C "$wt" clean >/dev/null 2>&1 ;; esac
 		case ",$flags," in *,disk,*) rm -f "$wt/disk.img" "$ht/disk.img" ;; esac
 		if [[ ",$flags," == *,bigmem,* ]] && ! wait_ram; then
 			echo "$name rc=SKIP secs=0 (free RAM $(freeram_mb) MB < $BIGMEM_MIN_MB MB after ${BIGMEM_WAIT_S}s)" >> "$sum"
 			echo "INCOMPLETE: $(tail -1 "$sum") (IR0_BIGMEM_MIN_MB, IR0_BIGMEM_WAIT_S)" > "$FAILED"
-			return 3
+			rc=3
+			break
 		fi
-		# stdin is /dev/null: the registry feeds this loop on stdin, and a
-		# QEMU with -serial stdio would read the rest of it as guest input.
-		prio=()
-		case ",$flags," in *,bg,*) prio=(nice -n 10) ;; esac
-		"${prio[@]}" make -s -C "$wt" $cmd HOST_TMP="$ht" CONF_ONLY= < /dev/null > "$OUT/g-$name.log" 2>&1 || rc=$?
-		secs=$(( $(date +%s) - start ))
-		echo "$name rc=$rc secs=$secs" >> "$sum"
-		if [ "$rc" -ne 0 ]; then
-			echo "FAIL: $lane: $(tail -1 "$sum")  log: $OUT/g-$name.log" > "$FAILED"
-			return 1
+		if [[ ",$flags," == *,par,* ]]; then
+			run_gate "$lane" "$wt" "$ht/$name" "$sum" "$name" "$flags" "$cmd" "$key" &
+			par="$par $!"
+		elif ! run_gate "$lane" "$wt" "$ht" "$sum" "$name" "$flags" "$cmd" "$key"; then
+			rc=1
+			break
 		fi
-		echo "$key" >> "$PASSED"
 	done < "$wt/scripts/integrate/gates.tsv"
+	for pid in $par; do
+		wait "$pid" || [ "$rc" -ne 0 ] || rc=1
+	done
+	[ ! -e "$FAILED" ] || [ "$rc" -ne 0 ] || rc=1
+	return "$rc"
 }
 
 start_all=$(date +%s)
