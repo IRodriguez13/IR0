@@ -14,7 +14,6 @@
 #include <ir0/device.h>
 #include <ir0/errno.h>
 #include <ir0/kobject.h>
-#include <ir0/open_flags.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
 #include <ir0/sysfs.h>
@@ -207,12 +206,11 @@ void test_sysfs_vfs(void)
 	ASSERT_EQ(ops->stat("/sys/dev/char/29:0", &st), -ENOENT);
 	ASSERT_EQ(ops->stat("/sys/devices/platform/simple-framebuffer.0", &st), 0);
 
-	/* Open: directories need O_DIRECTORY. */
-	ASSERT_EQ(ops->open("/sys", 0), -EISDIR);
-	ASSERT_EQ(ops->open("/sys", IR0_O_DIRECTORY), 0);
-	ASSERT_EQ(ops->open("/sys/kernel/version", 0), 0);
-	ASSERT_EQ(ops->open("/sys/kernel/version", IR0_O_DIRECTORY), -ENOTDIR);
-	ASSERT_EQ(ops->open("/sys/nope", 0), -ENOENT);
+	/*
+	 * Open: nothing of sysfs's own; the VFS checks O_DIRECTORY and the
+	 * access mode against the type stat() gives, as for any filesystem.
+	 */
+	ASSERT(ops->open == NULL);
 	ASSERT_EQ(ops->truncate("/sys/kernel/hostname", 0), 0);
 	ASSERT_EQ(ops->truncate("/sys/kernel", 0), -EISDIR);
 	ASSERT_EQ(ops->create("/sys/new", 0644), -ENOENT);

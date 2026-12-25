@@ -2201,3 +2201,34 @@ int procfs_pid_syscall_blocked(void)
 	(void)S1(SYS_close, pipefd[1]);
 	return CONF_PASS;
 }
+
+/*
+ * sysfs opens as systemd's chase() walks it: a directory with or without
+ * O_DIRECTORY or O_PATH, a link itself with O_PATH | O_NOFOLLOW, and the
+ * link's target read through its directory or through the link.
+ */
+int sysfs_links_walk(void)
+{
+	static const char target[] = "../../../devices/system/cpu/cpu0";
+	const long len = (long)sizeof(target) - 1;
+	struct stat st;
+	char buf[64];
+	long dfd, fd;
+
+	ensure_mount("/sys", "/sys/kernel", "sysfs");
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/sys/devices", O_RDONLY | O_CLOEXEC, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(dfd, S4(SYS_openat, AT_FDCWD, "/sys/bus/cpu/devices", O_PATH | O_CLOEXEC, 0));
+	EXPECT(S4(SYS_readlinkat, dfd, "cpu0", buf, sizeof(buf)), len);
+	CHECK(rt_memeq(buf, target, (size_t)len));
+	EXPECT(S4(SYS_newfstatat, dfd, "cpu0", &st, AT_SYMLINK_NOFOLLOW), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	OK(fd, S4(SYS_openat, dfd, "cpu0", O_PATH | O_NOFOLLOW | O_CLOEXEC, 0));
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(S4(SYS_readlinkat, fd, "", buf, sizeof(buf)), len);
+	CHECK(rt_memeq(buf, target, (size_t)len));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, dfd), 0);
+	return CONF_PASS;
+}

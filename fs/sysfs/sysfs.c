@@ -66,20 +66,6 @@ static int sysfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 	return ret ? ret : kernfs_path_readdir(rel, entries, max);
 }
 
-static int sysfs_file_open(const char *path, int flags)
-{
-	stat_t st;
-	int ret = sysfs_stat(path, &st);
-
-	if (ret)
-		return ret;
-	if (S_ISDIR(st.st_mode))
-		return flags & IR0_O_DIRECTORY ? 0 : -EISDIR;
-	if (flags & IR0_O_DIRECTORY)
-		return -ENOTDIR;
-	return 0;
-}
-
 static int sysfs_file_read(const char *path, void *buf, size_t count, size_t *done, off_t offset)
 {
 	char rel[SYS_PATH_MAX];
@@ -133,7 +119,6 @@ static struct vfs_ops sysfs_ops = {
 	.create = sysfs_create,
 	.readdir = sysfs_readdir,
 	.readlink = sysfs_readlink,
-	.open = sysfs_file_open,
 	.read = sysfs_file_read,
 	.write = sysfs_file_write,
 	.truncate = sysfs_truncate,
