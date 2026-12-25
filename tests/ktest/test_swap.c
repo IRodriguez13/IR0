@@ -32,6 +32,17 @@ void ktest_swap_header_and_area(void)
 	memcpy(page + IR0_SWAP_PAGE_SIZE - 10, IR0_SWAP_MAGIC, 10);
 	KASSERT(ir0_swap_parse_header(page, sizeof(page), &hdr) == 0);
 	KASSERT_EQ(hdr.last_page, 8U);
+	/* mkswap of 512 MiB; an area past the limit is truncated to it. */
+	page[1028] = 0xff;
+	page[1029] = 0xff;
+	page[1030] = 0x01;
+	KASSERT(ir0_swap_parse_header(page, sizeof(page), &hdr) == 0);
+	KASSERT_EQ(hdr.last_page, 0x1ffffU);
+	memset(page + 1028, 0xff, 4);
+	KASSERT(ir0_swap_parse_header(page, sizeof(page), &hdr) == 0);
+	KASSERT_EQ(hdr.last_page, IR0_SWAP_MAX_PAGES - 1U);
+	memset(page + 1028, 0, 4);
+	page[1028] = 8;
 
 	ext.file_page = 0;
 	ext.phys_lba = 16;

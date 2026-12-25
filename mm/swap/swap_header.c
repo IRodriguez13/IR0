@@ -33,8 +33,11 @@ int ir0_swap_parse_header(const void *page, size_t page_size,
 
 	if (version != 1U)
 		return -EINVAL;
-	if (last_page == 0U || last_page >= IR0_SWAP_MAX_PAGES)
+	if (last_page == 0U)
 		return -EINVAL;
+	/* Linux read_swap_header(): a larger area is truncated, not refused. */
+	if (last_page >= IR0_SWAP_MAX_PAGES)
+		last_page = IR0_SWAP_MAX_PAGES - 1U;
 	if (nr_bad != 0U)
 		return -EINVAL;
 

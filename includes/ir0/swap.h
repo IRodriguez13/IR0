@@ -22,7 +22,11 @@ struct mm_struct;
 
 #define IR0_SWAP_PAGE_SIZE 4096U
 #define IR0_SWAP_MAX_AREAS 8U
-#define IR0_SWAP_MAX_PAGES (1U << 16)
+/*
+ * Pages of one area (4 GiB): its slot map costs about 3 bytes a page, sized
+ * by the area's own length. The swap entry has room for many more.
+ */
+#define IR0_SWAP_MAX_PAGES (1U << 20)
 #define IR0_SWAP_MAGIC "SWAPSPACE2"
 
 #define SWAP_FLAG_PREFER 0x8000
