@@ -39,6 +39,8 @@ PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 RESULT_RE = re.compile(
     r"^(ok|not ok) (\d+) ([A-Za-z0-9_.+-]+)(?: # (SKIP TCONF|ERROR BROK)(.*))?\s*$"
 )
+# devfs refused a node whose device_id another node holds: a device is gone.
+DUP_DEVICE_ID = r"DEVFS_DUP_DEVICE_ID"
 PANIC_RE = re.compile(r"KERNEL PANIC|DOUBLE PANIC|panicex\(|\bpanic\(")
 CONF_DONE = "IR0_CONFORMANCE_DONE"
 # The guest took a selection (--only): its first lines say so.
@@ -788,11 +790,11 @@ def main() -> int:
         return rc
     if args.cmd == "run":
         if args.mode == "conformance":
-            rc = boot(args, CONF_DONE, [])
+            rc = boot(args, CONF_DONE, [DUP_DEVICE_ID])
         elif args.mode == "workload":
-            rc = boot(args, WL_DONE, [])
+            rc = boot(args, WL_DONE, [DUP_DEVICE_ID])
         else:
-            rc = boot(args, FUZZ_DONE, [FUZZ_LOST, FUZZ_SETUP])
+            rc = boot(args, FUZZ_DONE, [FUZZ_LOST, FUZZ_SETUP, DUP_DEVICE_ID])
         if rc != 0:
             print(f"ir0-conformance: QEMU runner rc={rc} log={log}", file=sys.stderr)
         if not log.is_file():

@@ -190,7 +190,9 @@ int devfs_register_node(devfs_node_t *node)
     }
     ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);
     if (ret == -EEXIST)
-        klog_error("DEVFS", "DEVFS_DUP_DEVICE_ID");
+        klog_error_fmt("DEVFS", "DEVFS_DUP_DEVICE_ID 0x%x %s",
+                       node->entry.device_id,
+                       node->entry.name ? node->entry.name : "?");
     if (ret != 0)
         return ret;
     devtmpfs_create_node(node);
