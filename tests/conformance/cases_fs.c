@@ -29,6 +29,9 @@
 
 static const char hello[] = "hello world";
 #define HELLO_LEN 11L
+/* ext2 writers at once, and what each one writes in 1 KiB pieces. */
+#define EXT2_WRITERS 4
+#define EXT2_WRITER_KB 400
 
 int fs_open_creat_excl(void)
 {
@@ -1794,6 +1797,122 @@ int fs_ext2_large_file(void)
 	CHECK(buf[0] == 0 && buf[3] == 0);
 	EXPECT(S1(SYS_close, fd), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/big", 0), 0);
+	EXPECT(S2(SYS_statfs, "t", &after), 0);
+	EXPECT(after.f_bfree, before.f_bfree);
+	EXPECT(after.f_ffree, before.f_ffree);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/* t/w<n>: piece @k of writer @n says who wrote it and where. */
+static void writer_piece(char *buf, int n, int k)
+{
+	int i;
+
+	for (i = 0; i < 1024; i++)
+		buf[i] = (char)('a' + n);
+	buf[0] = (char)k;
+	buf[1] = (char)(k >> 8);
+}
+
+/* Writer @n starts when @gate closes, with every other writer. */
+static int ext2_writer(int n, const int *gate)
+{
+	char path[] = "t/w0";
+	char buf[1024];
+	unsigned long cpu;
+	long fd;
+	int k;
+
+	cpu = 1UL << n;
+	/* One CPU each, where there are enough: they really run at once. */
+	(void)S3(SYS_sched_setaffinity, 0, sizeof(cpu), &cpu);
+	S1(SYS_close, gate[1]);
+	(void)S3(SYS_read, gate[0], buf, 1);
+	path[3] = (char)('0' + n);
+	fd = S4(SYS_openat, AT_FDCWD, path, O_CREAT | O_WRONLY, 0600);
+	if (fd < 0)
+		return 1;
+	for (k = 0; k < EXT2_WRITER_KB; k++)
+	{
+		writer_piece(buf, n, k);
+		if (S3(SYS_write, fd, buf, sizeof(buf)) != (long)sizeof(buf))
+			return 1;
+	}
+	return S1(SYS_close, fd) == 0 ? 0 : 1;
+}
+
+/*
+ * Files written at once on several CPUs never share a block, and the free
+ * count drops by exactly what they hold.
+ */
+int fs_ext2_parallel_writers(void)
+{
+	char path[] = "t/w0";
+	char want[1024];
+	char got[1024];
+	struct statfs before;
+	struct statfs after;
+	struct stat st;
+	long pid[EXT2_WRITERS];
+	long sectors = 0;
+	int gate[2];
+	long fd;
+	int status;
+	int n;
+	int k;
+	int r;
+
+	r = conf_mount_scratch(ext2_scratch, "ext2", "ext2");
+	if (r != 0)
+		return r;
+	EXPECT(S2(SYS_statfs, "t", &before), 0);
+	EXPECT(S2(SYS_pipe2, gate, 0), 0);
+	for (n = 0; n < EXT2_WRITERS; n++)
+	{
+		OK(pid[n], rt_fork());
+		if (pid[n] == 0)
+			rt_exit(ext2_writer(n, gate));
+	}
+	rt_sleep_ms(50);
+	S1(SYS_close, gate[0]);
+	S1(SYS_close, gate[1]);
+	for (n = 0; n < EXT2_WRITERS; n++)
+	{
+		EXPECT(rt_wait(pid[n], &status, 0), pid[n]);
+		EXPECT(RT_EXITCODE(status), 0);
+	}
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(conf_mount_scratch(ext2_scratch, "ext2", "ext2"), 0);
+
+	for (n = 0; n < EXT2_WRITERS; n++)
+	{
+		path[3] = (char)('0' + n);
+		OK(fd, S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0));
+		EXPECT(S2(SYS_fstat, fd, &st), 0);
+		EXPECT(st.st_size, EXT2_WRITER_KB * 1024L);
+		sectors += st.st_blocks;
+		for (k = 0; k < EXT2_WRITER_KB; k++)
+		{
+			writer_piece(want, n, k);
+			EXPECT(S3(SYS_read, fd, got, sizeof(got)), (long)sizeof(got));
+			if (!rt_memeq(got, want, sizeof(got)))
+			{
+				rt_diag("writer=", n);
+				rt_diag("piece=", k);
+				CHECK(0);
+			}
+		}
+		EXPECT(S1(SYS_close, fd), 0);
+	}
+	EXPECT(S2(SYS_statfs, "t", &after), 0);
+	EXPECT((long)(before.f_bfree - after.f_bfree),
+	       sectors / (before.f_bsize / 512));
+	for (n = 0; n < EXT2_WRITERS; n++)
+	{
+		path[3] = (char)('0' + n);
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, path, 0), 0);
+	}
 	EXPECT(S2(SYS_statfs, "t", &after), 0);
 	EXPECT(after.f_bfree, before.f_bfree);
 	EXPECT(after.f_ffree, before.f_ffree);
