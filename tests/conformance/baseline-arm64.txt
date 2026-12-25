@@ -5,7 +5,6 @@
 # See Documentation/conformance.md.
 
 fs_dev_hci_user_addresses TCONF  # no HCI controller on virt
-sysfs_input_devices TCONF  # no input device on virt
 sig_fpe_si_code TCONF  # arm64 traps FP exceptions only optionally; QEMU cortex-a57 does not (FPCR trap enables RAZ)
 smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs
 smp_munmap_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
