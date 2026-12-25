@@ -416,6 +416,22 @@ int vfs_ftruncate(struct vfs_file *f, size_t length)
     return ret;
 }
 
+int vfs_fallocate(struct vfs_file *f, int mode, uint64_t offset, uint64_t len)
+{
+    int ret;
+
+    if (!f)
+        return -EBADF;
+    if (!f->inode)
+        return -EOPNOTSUPP;
+    if (ir0_swap_path_busy(f->path))
+        return -ETXTBSY;
+    inode_lock(f->inode);
+    ret = inode_fallocate(f->inode, mode, offset, len);
+    inode_unlock(f->inode);
+    return ret;
+}
+
 int vfs_read(struct vfs_file *f, char *buf, size_t count)
 {
     off_t new_pos;

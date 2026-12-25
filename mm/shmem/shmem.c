@@ -37,6 +37,9 @@
 #define SEAL_EXEC		0x20u
 #define SEAL_ALL		0x3fu
 #define SEAL_ANY_WRITE		(SEAL_WRITE | SEAL_FUTURE_WRITE)
+/* Linux FALLOC_FL_KEEP_SIZE and FALLOC_FL_PUNCH_HOLE. */
+#define FALLOC_KEEP_SIZE	0x1
+#define FALLOC_PUNCH_HOLE	0x2
 
 /*
  * One object per open file: memfd_create(2), a SysV segment or a shared
@@ -559,4 +562,60 @@ struct file *shmem_file_reopen(struct file *f, int flags)
 		return NULL;
 	}
 	return nf;
+}
+
+int shmem_fallocate(struct file *f, int mode, uint64_t offset, uint64_t len)
+{
+	struct shmem *m = shmem_of(f);
+	uint64_t end = offset + len;
+	uint64_t index;
+	int ret = 0;
+
+	if (!m)
+		return -EOPNOTSUPP;
+	if (mode & ~(FALLOC_KEEP_SIZE | FALLOC_PUNCH_HOLE))
+		return -EOPNOTSUPP;
+	if (end > SHMEM_MAX_SIZE)
+		return -EFBIG;
+	mutex_lock(&m->write);
+	mutex_lock(&m->lock);
+	if (mode & FALLOC_PUNCH_HOLE)
+	{
+		/*
+		 * The hole reads as zeros; its pages stay, so that every mapping
+		 * of them sees it (as madvise(MADV_REMOVE) here).
+		 */
+		if (m->seals & SEAL_ANY_WRITE)
+			ret = -EPERM;
+		for (index = offset / PAGE_SZ; !ret && index * PAGE_SZ < end; index++)
+		{
+			uintptr_t phys = page_tree_load(&m->pages, index);
+			uint64_t from = index * PAGE_SZ > offset ? index * PAGE_SZ : offset;
+			uint64_t to = (index + 1) * PAGE_SZ < end ? (index + 1) * PAGE_SZ : end;
+
+			if (phys)
+				memset((char *)phys_to_virt(phys) + from % PAGE_SZ, 0,
+				       (size_t)(to - from));
+		}
+	}
+	else if ((m->seals & SEAL_GROW) && end > m->size)
+	{
+		ret = -EPERM;
+	}
+	else
+	{
+		for (index = offset / PAGE_SZ; index * PAGE_SZ < end; index++)
+		{
+			if (!shmem_page(m, index, 1))
+			{
+				ret = -ENOSPC;
+				break;
+			}
+		}
+		if (!ret && !(mode & FALLOC_KEEP_SIZE) && end > m->size)
+			m->size = end;
+	}
+	mutex_unlock(&m->lock);
+	mutex_unlock(&m->write);
+	return ret;
 }

@@ -71,6 +71,12 @@ struct vfs_inode_ops {
 	int (*write)(struct inode *inode, const void *buf, size_t count,
 		     size_t *bytes_written, off_t offset);
 	int (*truncate)(struct inode *inode, size_t length);
+	/*
+	 * fallocate(2) (Linux file_operations.fallocate), checked already:
+	 * FALLOC_FL_* @mode, @len > 0. Without it fallocate is EOPNOTSUPP.
+	 */
+	int (*fallocate)(struct inode *inode, int mode, uint64_t offset,
+			 uint64_t len);
 	void (*evict)(struct inode *inode);
 	void (*release)(struct inode *inode);
 	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);

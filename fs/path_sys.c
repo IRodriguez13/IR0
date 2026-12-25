@@ -37,6 +37,10 @@
 
 /* Linux strndup_user(.., PATH_MAX) for the mount(2) source and type. */
 #define MOUNT_STRING_MAX 4096
+/* Linux include/uapi/linux/falloc.h and FALLOC_FL_SUPPORTED_MASK. */
+#define FALLOC_FL_KEEP_SIZE	0x01
+#define FALLOC_FL_PUNCH_HOLE	0x02
+#define FALLOC_SUPPORTED_MASK	0x7f
 
 /*
  * Linux copy_mount_string(): strndup_user(@ustr, PATH_MAX). A NULL string
@@ -816,6 +820,44 @@ int64_t sys_ftruncate(int fd, off_t length)
   if (!file_vfs(f) || vfs_fstat(file_vfs(f), &st) != 0 || !S_ISREG(st.st_mode))
     return -EINVAL;
   return vfs_ftruncate(file_vfs(f), (size_t)length);
+}
+
+/*
+ * Linux vfs_fallocate(): its checks in its order, then the file's own
+ * fallocate, EOPNOTSUPP for one without (glibc posix_fallocate(3) then
+ * writes the zeros itself).
+ */
+int64_t sys_fallocate(int fd, int mode, off_t offset, off_t len)
+{
+  struct file *f __free(fput) = NULL;
+  stat_t st;
+
+  if (offset < 0 || len <= 0)
+    return -EINVAL;
+  if (mode & ~FALLOC_SUPPORTED_MASK)
+    return -EOPNOTSUPP;
+  if ((mode & FALLOC_FL_PUNCH_HOLE) && !(mode & FALLOC_FL_KEEP_SIZE))
+    return -EOPNOTSUPP;
+  f = fget(fd);
+  if (!f)
+    return -EBADF;
+  if (!file_writable(f))
+    return -EBADF;
+  if (file_is(f, FILE_PIPE))
+    return -ESPIPE;
+  if ((uint64_t)offset + (uint64_t)len > (uint64_t)INT64_MAX)
+    return -EFBIG;
+  if (file_is(f, FILE_SHMEM))
+    return shmem_fallocate(f, mode, (uint64_t)offset, (uint64_t)len);
+  if (!file_vfs(f) || vfs_fstat(file_vfs(f), &st) != 0)
+    return -ENODEV;
+  if (S_ISFIFO(st.st_mode))
+    return -ESPIPE;
+  if (S_ISDIR(st.st_mode))
+    return -EISDIR;
+  if (!S_ISREG(st.st_mode) && !S_ISBLK(st.st_mode))
+    return -ENODEV;
+  return vfs_fallocate(file_vfs(f), mode, (uint64_t)offset, (uint64_t)len);
 }
 
 int64_t sys_statfs(const char *pathname, void *buf)

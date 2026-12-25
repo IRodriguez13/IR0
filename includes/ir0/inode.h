@@ -140,5 +140,10 @@ int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 int inode_write(struct inode *inode, const void *buf, size_t count,
 		size_t *done, off_t offset);
 int inode_truncate(struct inode *inode, size_t length);
+/*
+ * fallocate(2) of @inode by its filesystem, -EOPNOTSUPP for one without;
+ * the cached pages of its mappings see the new size or the punched zeros.
+ */
+int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len);
 /* iops->setattr under the fs-op lock; -ENOSYS when the backend has none. */
 int inode_setattr(struct inode *inode, const struct iattr *ia);

@@ -51,6 +51,9 @@ static const struct vfs_inode_ops tmpfs_inode_ops;
 #define TMPFS_MAX_NAME_LEN 255
 #define TMPFS_MAX_DIRS 32
 #define TMPFS_PAGE ((size_t)IR0_MM_PAGE_SIZE)
+/* Linux FALLOC_FL_KEEP_SIZE and FALLOC_FL_PUNCH_HOLE. */
+#define TMPFS_FALLOC_KEEP_SIZE 0x1
+#define TMPFS_FALLOC_PUNCH_HOLE 0x2
 /* Largest file size a write may reach (the page table is one array). */
 #define TMPFS_MAX_WRITE_PAGES ((size_t)1 << 20)
 
@@ -1609,6 +1612,56 @@ static int tmpfs_itruncate(struct inode *inode, size_t length)
     return 0;
 }
 
+/*
+ * Linux shmem_fallocate(): the pages of the range are allocated (ENOSPC
+ * past the mount's size), and the file grows to its end unless
+ * FALLOC_FL_KEEP_SIZE; a punched hole reads as zeros from then on, its
+ * pages kept, so that every mapping of them sees it.
+ */
+static int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
+                            uint64_t len)
+{
+    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    uint64_t end = offset + len;
+    size_t idx;
+    int ret;
+
+    if (!file)
+        return -ENOENT;
+    if (mode & ~(TMPFS_FALLOC_KEEP_SIZE | TMPFS_FALLOC_PUNCH_HOLE))
+        return -EOPNOTSUPP;
+    if (end > (uint64_t)TMPFS_MAX_WRITE_PAGES * TMPFS_PAGE)
+        return -EFBIG;
+    if (mode & TMPFS_FALLOC_PUNCH_HOLE)
+    {
+        for (idx = offset / TMPFS_PAGE; idx < file->npages && idx * TMPFS_PAGE < end; idx++)
+        {
+            uint64_t from = idx * TMPFS_PAGE > offset ? idx * TMPFS_PAGE : offset;
+            uint64_t to = (idx + 1) * TMPFS_PAGE < end ? (idx + 1) * TMPFS_PAGE : end;
+
+            if (file->pages[idx])
+                memset((uint8_t *)phys_to_virt(file->pages[idx]) + from % TMPFS_PAGE,
+                       0, to - from);
+        }
+        tmpfs_times_modified(&file->times);
+        return 0;
+    }
+    ret = tmpfs_reserve_slots(file, (size_t)((end + TMPFS_PAGE - 1) / TMPFS_PAGE));
+    if (ret != 0)
+        return ret;
+    for (idx = offset / TMPFS_PAGE; idx * TMPFS_PAGE < end; idx++)
+    {
+        if (!tmpfs_page_for_write(file, idx, &ret))
+            return ret;
+    }
+    if (!(mode & TMPFS_FALLOC_KEEP_SIZE) && end > file->size)
+    {
+        file->size = (size_t)end;
+        tmpfs_times_modified(&file->times);
+    }
+    return 0;
+}
+
 static void tmpfs_ievict(struct inode *inode)
 {
     tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
@@ -1721,6 +1774,7 @@ static const struct vfs_inode_ops tmpfs_inode_ops = {
     .read     = tmpfs_iread,
     .write    = tmpfs_iwrite,
     .truncate = tmpfs_itruncate,
+    .fallocate = tmpfs_ifallocate,
     .evict    = tmpfs_ievict,
     .tmpfile  = tmpfs_itmpfile,
     .link     = tmpfs_ilink,

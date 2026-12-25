@@ -218,6 +218,8 @@ int vfs_close(struct vfs_file *f);
 /* fstat(2) / ftruncate(2) of an open file: its inode, not its name. */
 int vfs_fstat(struct vfs_file *f, stat_t *st);
 int vfs_ftruncate(struct vfs_file *f, size_t length);
+/* fallocate(2) of an open file: its inode's, -EOPNOTSUPP without one. */
+int vfs_fallocate(struct vfs_file *f, int mode, uint64_t offset, uint64_t len);
 off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence);
 
 /* Path operations */

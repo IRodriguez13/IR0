@@ -48,6 +48,7 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
 int64_t sys_unlink(const char *pathname);
 int64_t sys_truncate(const char *pathname, off_t length);
 int64_t sys_ftruncate(int fd, off_t length);
+int64_t sys_fallocate(int fd, int mode, off_t offset, off_t len);
 int64_t sys_rmdir(const char *pathname);
 int64_t sys_statfs(const char *pathname, void *buf);
 int64_t sys_fstatfs(int fd, void *buf);

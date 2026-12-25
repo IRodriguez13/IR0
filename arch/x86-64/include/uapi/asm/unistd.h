@@ -221,6 +221,7 @@
 #define __NR_signalfd        282
 #define __NR_inotify_init1   294
 #define __NR_timerfd_create  283
+#define __NR_fallocate       285
 #define __NR_signalfd4       289
 #define __NR_timerfd_settime 286
 #define __NR_timerfd_gettime 287

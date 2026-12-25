@@ -18,6 +18,10 @@
 #include "vfs_internal.h"
 
 #define ICACHE_BUCKETS 64
+/* Linux FALLOC_FL_KEEP_SIZE and FALLOC_FL_PUNCH_HOLE. */
+#define INODE_FALLOC_KEEP_SIZE 0x1
+#define INODE_FALLOC_PUNCH_HOLE 0x2
+#define INODE_ZERO_CHUNK 4096
 
 /*
  * The cached inodes. icache_lock guards the chains, i_count and i_state;
@@ -354,6 +358,42 @@ int inode_write(struct inode *inode, const void *buf, size_t count,
 	ret = inode_raw_write(inode, buf, count, done, offset);
 	if (ret == 0 && done)
 		filemap_sync_write(inode, buf, *done, offset);
+	vfs_fs_op_release();
+	return ret;
+}
+
+/* What a punched hole reads as, a chunk at a time. */
+static const char inode_zeros[INODE_ZERO_CHUNK];
+
+int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len)
+{
+	struct vfs_ops *fs;
+	stat_t st;
+	int ret;
+
+	if (!inode)
+		return -EINVAL;
+	fs = inode->i_sb->s_op;
+	if (!fs->iops || !fs->iops->fallocate)
+		return -EOPNOTSUPP;
+	vfs_fs_op_acquire();
+	ret = fs->iops->fallocate(inode, mode, offset, len);
+	if (ret == 0 && (mode & INODE_FALLOC_PUNCH_HOLE))
+	{
+		uint64_t done;
+
+		for (done = 0; done < len; done += INODE_ZERO_CHUNK)
+		{
+			uint64_t n = len - done < INODE_ZERO_CHUNK ? len - done : INODE_ZERO_CHUNK;
+
+			filemap_sync_write(inode, inode_zeros, (size_t)n, (off_t)(offset + done));
+		}
+	}
+	else if (ret == 0 && !(mode & INODE_FALLOC_KEEP_SIZE) && fs->iops->stat &&
+		 fs->iops->stat(inode, &st) == 0)
+	{
+		filemap_sync_truncate(inode, (size_t)st.st_size);
+	}
 	vfs_fs_op_release();
 	return ret;
 }

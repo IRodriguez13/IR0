@@ -47,6 +47,12 @@ int shmem_add_seals(struct file *f, unsigned int seals);
  * proc_fd_link() on a memfd). NULL without memory or for another kind.
  */
 struct file *shmem_file_reopen(struct file *f, int flags);
+/*
+ * fallocate(2) of @f (Linux shmem_fallocate()), checked already: the pages
+ * of the range made, the size grown unless FALLOC_FL_KEEP_SIZE, or with
+ * FALLOC_FL_PUNCH_HOLE the range zeroed. The seals hold.
+ */
+int shmem_fallocate(struct file *f, int mode, uint64_t offset, uint64_t len);
 /* Back @vma, shared anonymous memory, with an object of its own. */
 int shmem_zero_setup(struct mmap_region *vma);
 
