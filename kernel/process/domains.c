@@ -208,6 +208,9 @@ int process_signals_clone(process_t *dst, const process_t *src,
 	dst->sighand = sighand_alloc_copy(src->sighand);
 	if (!dst->sighand)
 		return -ENOMEM;
+	/* Linux copy_sighand(): clone3(CLONE_CLEAR_SIGHAND) starts at default. */
+	if (flags & CLONE_CLEAR_SIGHAND)
+		flush_signal_handlers(dst);
 	return 0;
 }
 

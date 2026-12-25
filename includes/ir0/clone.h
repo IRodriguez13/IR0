@@ -16,6 +16,7 @@
 
 /* clone_abi_order(): this ISA's clone(2) argument order to the generic one. */
 #include <asm/clone.h>
+#include <stdint.h>
 
 #define CLONE_VM              0x00000100UL
 #define CLONE_FS              0x00000200UL
@@ -31,3 +32,26 @@
 #define CLONE_PARENT_SETTID   0x00100000UL
 #define CLONE_CHILD_CLEARTID  0x00200000UL
 #define CLONE_CHILD_SETTID    0x01000000UL
+#define CLONE_CLEAR_SIGHAND   0x100000000ULL
+/* clone(2): the low byte of the flags is the signal the parent gets at exit. */
+#define CSIGNAL               0x000000ffUL
+
+/* clone3(2) sizes of struct clone_args (include/uapi/linux/sched.h). */
+#define CLONE_ARGS_SIZE_VER0  64
+#define CLONE_ARGS_SIZE_VER2  88
+
+/* clone3(2) argument block, Linux include/uapi/linux/sched.h. */
+struct clone_args
+{
+	uint64_t flags;
+	uint64_t pidfd;
+	uint64_t child_tid;
+	uint64_t parent_tid;
+	uint64_t exit_signal;
+	uint64_t stack;
+	uint64_t stack_size;
+	uint64_t tls;
+	uint64_t set_tid;
+	uint64_t set_tid_size;
+	uint64_t cgroup;
+};

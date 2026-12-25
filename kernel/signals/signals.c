@@ -311,23 +311,11 @@ void force_sig_fault(int sig, const struct ir0_fault *fault, void *irq_frame)
 	signal_exit_current(sig);
 }
 
-/*
- * Linux flush_signal_handlers(): an ignored signal stays ignored, a caught one
- * goes back to its default. The mask and what is pending are the new image's.
- */
-void signals_reset_on_exec(process_t *p)
+void flush_signal_handlers(process_t *p)
 {
 	struct k_sigaction *ka;
-	uint64_t flags;
 	int sig;
 
-	p->signal_mask_saved = 0;
-	p->signal_mask_saved_valid = 0;
-	p->signal_frame_sp = 0;
-	p->sas_ss_sp = 0;
-	p->sas_ss_size = 0;
-	p->sas_ss_flags = SS_DISABLE;
-	flags = process_registry_lock();
 	for (sig = 1; sig <= _NSIG; sig++)
 	{
 		ka = &p->sighand->action[sig];
@@ -337,6 +325,24 @@ void signals_reset_on_exec(process_t *p)
 		ka->restorer = NULL;
 		ka->mask = 0;
 	}
+}
+
+/*
+ * execve(2): the handlers go back to their defaults (ignored signals stay
+ * ignored). The mask and what is pending are the new image's.
+ */
+void signals_reset_on_exec(process_t *p)
+{
+	uint64_t flags;
+
+	p->signal_mask_saved = 0;
+	p->signal_mask_saved_valid = 0;
+	p->signal_frame_sp = 0;
+	p->sas_ss_sp = 0;
+	p->sas_ss_size = 0;
+	p->sas_ss_flags = SS_DISABLE;
+	flags = process_registry_lock();
+	flush_signal_handlers(p);
 	process_registry_unlock(flags);
 }
 

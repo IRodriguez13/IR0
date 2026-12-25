@@ -24,6 +24,8 @@
 #include <ir0/cpu.h>
 #include <ir0/cred.h>
 #include <ir0/kexec.h>
+#include <ir0/capability.h>
+#include <ir0/mm_port.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/oops.h>
 #include <ir0/power_manag.h>
@@ -31,6 +33,14 @@
 #include <ir0/sysfs.h>
 #include <ir0/wait_status.h>
 
+/*
+ * Linux clone3(): the clone(2) flags (CLONE_LEGACY_FLAGS), two bits it
+ * keeps for itself, and how many pids set_tid may name (MAX_PID_NS_LEVEL).
+ */
+#define CLONE3_LEGACY_FLAGS 0xffffffffULL
+#define CLONE3_DETACHED (1ULL << 22)
+#define CLONE3_NEWTIME 0x00000080ULL
+#define CLONE3_MAX_SET_TID 32
 #define ARCH_SET_FS 0x1002
 #define ARCH_GET_FS 0x1003
 
@@ -878,21 +888,18 @@ int64_t sys_vfork(void)
 }
 
 /*
- * sys_clone — Linux __NR_clone (56).
+ * kernel_clone — the body of clone(2) and clone3(2), with the arguments in
+ * the generic order (Linux kernel_clone()).
  * CLONE_VFORK|CLONE_VM: vfork semantics (no CLONE_THREAD).
  * CLONE_THREAD|CLONE_VM: lightweight thread sharing the caller's mm.
  * CLONE_SIGHAND: parent and child share one handler table.
  * Otherwise duplicates the address space like fork().
- * stack is the child user RSP (clone(2) child stack); NULL keeps the
+ * stack is the child user SP (clone(2) child stack); NULL keeps the
  * parent's stack (classic vfork).
  */
-int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
-                  int *child_tid, unsigned long tls)
+static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
+			    int *child_tid, unsigned long tls)
 {
-	if (!process_get_current())
-		return -ESRCH;
-	clone_abi_order(&child_tid, &tls);
-
 	/*
 	 * Linux copy_process(): a thread shares the handlers (CLONE_THREAD
 	 * needs CLONE_SIGHAND), and shared handlers need a shared address
@@ -949,6 +956,121 @@ int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
 		put_task_struct(child);
 		return pid;
 	}
+}
+
+/* sys_clone — Linux __NR_clone, in this ISA's argument order. */
+int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
+                  int *child_tid, unsigned long tls)
+{
+	if (!process_get_current())
+		return -ESRCH;
+	clone_abi_order(&child_tid, &tls);
+	return kernel_clone(flags, stack, parent_tid, child_tid, tls);
+}
+
+/*
+ * Linux copy_struct_from_user() for struct clone_args: a smaller struct
+ * leaves the newer fields 0, a larger one must have only zeros past ours.
+ */
+static int clone3_copy_args(struct clone_args *args, const void *uargs,
+			    size_t usize)
+{
+	const unsigned char *tail = (const unsigned char *)uargs + sizeof(*args);
+	unsigned char chunk[64];
+	size_t left;
+	size_t n;
+	size_t i;
+
+	if (usize > IR0_MM_PAGE_SIZE)
+		return -E2BIG;
+	if (usize < CLONE_ARGS_SIZE_VER0)
+		return -EINVAL;
+	memset(args, 0, sizeof(*args));
+	if (copy_from_user(args, uargs,
+			   usize < sizeof(*args) ? usize : sizeof(*args)) != 0)
+		return -EFAULT;
+	left = usize > sizeof(*args) ? usize - sizeof(*args) : 0;
+	for (; left; left -= n, tail += n)
+	{
+		n = left < sizeof(chunk) ? left : sizeof(chunk);
+		if (copy_from_user(chunk, tail, n) != 0)
+			return -EFAULT;
+		for (i = 0; i < n; i++)
+			if (chunk[i])
+				return -E2BIG;
+	}
+	return 0;
+}
+
+/*
+ * The checks of Linux copy_clone_args_from_user() and clone3_args_valid():
+ * known flags only, none of the CSIGNAL bits or CLONE_DETACHED, a valid
+ * exit_signal (and none for a thread or CLONE_PARENT), and a stack given
+ * with its size or not at all.
+ */
+static int clone3_args_check(const struct clone_args *args, size_t usize)
+{
+	if (args->set_tid_size > CLONE3_MAX_SET_TID ||
+	    (!args->set_tid && args->set_tid_size) ||
+	    (args->set_tid && !args->set_tid_size))
+		return -EINVAL;
+	if ((args->exit_signal & ~(uint64_t)CSIGNAL) ||
+	    args->exit_signal > _NSIG)
+		return -EINVAL;
+	if ((args->flags & CLONE_INTO_CGROUP) &&
+	    (args->cgroup > INT32_MAX || usize < CLONE_ARGS_SIZE_VER2))
+		return -EINVAL;
+	if (args->flags & ~(CLONE3_LEGACY_FLAGS | CLONE_CLEAR_SIGHAND |
+			    CLONE_INTO_CGROUP))
+		return -EINVAL;
+	if (args->flags & (CLONE3_DETACHED | (CSIGNAL & ~CLONE3_NEWTIME)))
+		return -EINVAL;
+	if ((args->flags & CLONE_SIGHAND) &&
+	    (args->flags & CLONE_CLEAR_SIGHAND))
+		return -EINVAL;
+	if ((args->flags & (CLONE_THREAD | CLONE_PARENT)) && args->exit_signal)
+		return -EINVAL;
+	if (args->stack ? !args->stack_size : args->stack_size != 0)
+		return -EINVAL;
+	if (args->stack && !access_ok((const void *)(uintptr_t)args->stack,
+				      args->stack_size))
+		return -EINVAL;
+	return 0;
+}
+
+/*
+ * sys_clone3 — Linux clone3(2): clone(2) with its arguments in a struct
+ * clone_args of @size bytes. The stack is given by its base and size, and
+ * CLONE_CLEAR_SIGHAND starts the child with default handlers.
+ *
+ * IR0 has no pidfds, no cgroups and no pid namespaces: CLONE_PIDFD and
+ * CLONE_INTO_CGROUP are EINVAL, and so is choosing the pid (set_tid) for a
+ * caller with CAP_SYS_ADMIN; without it that is EPERM, as on Linux.
+ */
+int64_t sys_clone3(void *uargs, size_t size)
+{
+	struct clone_args args;
+	void *stack = NULL;
+	int ret;
+
+	if (!process_get_current())
+		return -ESRCH;
+	ret = clone3_copy_args(&args, uargs, size);
+	if (ret == 0)
+		ret = clone3_args_check(&args, size);
+	if (ret != 0)
+		return ret;
+	if (args.set_tid_size)
+		return capable(CAP_SYS_ADMIN) ? -EINVAL : -EPERM;
+	if (args.flags & (CLONE_PIDFD | CLONE_INTO_CGROUP))
+		return -EINVAL;
+	/* The stack grows down on every ISA IR0 runs on. */
+	if (args.stack)
+		stack = (void *)(uintptr_t)(args.stack + args.stack_size);
+	return kernel_clone((unsigned long)(args.flags | args.exit_signal),
+			    stack, (int *)(uintptr_t)args.parent_tid,
+			    (int *)(uintptr_t)args.child_tid,
+			    (unsigned long)args.tls);
 }
 
 

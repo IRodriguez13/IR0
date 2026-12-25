@@ -307,6 +307,7 @@ WRAP1(sys_setuid, uid_t)
 WRAP1(sys_setgid, gid_t)
 WRAP1(sys_umask, mode_t)
 WRAP5(sys_clone, unsigned long, void *, int *, int *, unsigned long)
+WRAP2(sys_clone3, void *, size_t)
 
 #undef WRAP1
 #undef WRAP2
@@ -366,6 +367,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETTIME64] = wrap_sys_clock_gettime;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_NANOSLEEP] = wrap_sys_clock_nanosleep;
   syscall_semantic_table[IR0_SYSCALL_CLONE] = wrap_sys_clone;
+  syscall_semantic_table[IR0_SYSCALL_CLONE3] = wrap_sys_clone3;
   syscall_semantic_table[IR0_SYSCALL_CLOSE] = wrap_sys_close;
   syscall_semantic_table[IR0_SYSCALL_DUP] = wrap_sys_dup;
   syscall_semantic_table[IR0_SYSCALL_DUP2] = wrap_sys_dup2;
@@ -595,6 +597,13 @@ void syscalls_init(void)
 	syscall_table_init();
 }
 
+/* fork(2), clone(2) and clone3(2): a child may wait for this exit. */
+static int syscall_id_forks(enum ir0_syscall_id id)
+{
+  return id == IR0_SYSCALL_FORK || id == IR0_SYSCALL_CLONE ||
+         id == IR0_SYSCALL_CLONE3;
+}
+
 /*
  * exit_to_user_mode - Last work before a syscall returns to userspace
  * (Linux syscall_exit_to_user_mode()). The result goes into the task's
@@ -609,8 +618,7 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
   p->in_syscall = 0;
   syscall_frame_set_return(&p->syscall_frame, (uint64_t)r);
   /* vfork reports its child in vfork_process(), before waiting for it. */
-  if (p->ptrace && r > 0 &&
-      (id == IR0_SYSCALL_FORK || id == IR0_SYSCALL_CLONE))
+  if (p->ptrace && r > 0 && syscall_id_forks(id))
     ptrace_report_clone(p, (pid_t)r);
   if (p->ptrace)
     ptrace_report_syscall_exit(p);
@@ -624,8 +632,7 @@ static int64_t exit_to_user_mode(process_t *p, enum ir0_syscall_id id,
    * run the child first (UP). vfork does not come here: its child already
    * ran while the parent was blocked inside vfork_process().
    */
-  if ((id == IR0_SYSCALL_FORK || id == IR0_SYSCALL_CLONE) &&
-      p->fork_pending_child)
+  if (syscall_id_forks(id) && p->fork_pending_child)
   {
     disable_interrupts();
     process_fork_wake_pending(p);

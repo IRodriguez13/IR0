@@ -505,6 +505,7 @@ CONF_CASE(copy_vmsplice)
 CONF_CASE(procfs_pid_syscall_blocked)
 CONF_CASE(proc_sigchld_siginfo)
 CONF_CASE(proc_oom_score_adj_child)
+CONF_CASE(proc_clone3)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

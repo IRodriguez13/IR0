@@ -499,6 +499,11 @@ void signal_raise(process_t *t, int sig);
 int signals_has_user_handler(process_t *p, int sig);
 
 /** execve: drop pending signals and handlers; keep signal_mask. */
+/*
+ * Linux flush_signal_handlers(): every caught signal of @p's handler table
+ * goes back to SIG_DFL, an ignored one stays ignored; flags and masks clear.
+ */
+void flush_signal_handlers(process_t *p);
 void signals_reset_on_exec(process_t *p);
 
 /** Restore process signal_mask after rt_sigreturn (paired with delivery). */

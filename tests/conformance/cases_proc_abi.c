@@ -18,6 +18,29 @@
 #define CHILD_UID 1000
 #define CHILD_EXIT 7
 #define SIGSET_BYTES 8
+/* include/uapi/linux/sched.h: struct clone_args and its versions. */
+#define CLONE_ARGS_SIZE_VER0 64
+#define CLONE_ARGS_SIZE_VER2 88
+#define CONF_CLONE_CLEAR_SIGHAND 0x100000000ULL
+#define CONF_CLONE_SIGHAND 0x00000800ULL
+#define CONF_CLONE_PARENT 0x00008000ULL
+#define CONF_CLONE_PARENT_SETTID 0x00100000ULL
+
+struct conf_clone_args
+{
+	unsigned long long flags;
+	unsigned long long pidfd;
+	unsigned long long child_tid;
+	unsigned long long parent_tid;
+	unsigned long long exit_signal;
+	unsigned long long stack;
+	unsigned long long stack_size;
+	unsigned long long tls;
+	unsigned long long set_tid;
+	unsigned long long set_tid_size;
+	unsigned long long cgroup;
+	unsigned long long pad[2];
+};
 
 /* The next SIGCHLD of this process, blocked, into @info: 0 or -errno. */
 static long sigchld_wait(siginfo_t *info)
@@ -159,6 +182,75 @@ int proc_oom_score_adj_child(void)
 	}
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+static long clone3(struct conf_clone_args *args, unsigned long size)
+{
+	return S2(SYS_clone3, args, size);
+}
+
+static void usr1_handler(int sig)
+{
+	(void)sig;
+}
+
+/* clone3(2): struct clone_args checked as Linux clone3_args_valid(). */
+int proc_clone3(void)
+{
+	struct conf_clone_args args;
+	struct ksigaction old;
+	int status = 0;
+	int ptid = 0;
+	long pid;
+
+	rt_fill(&args, 0, sizeof(args));
+	args.exit_signal = SIGCHLD;
+	EXPECT_ERR(clone3(&args, CLONE_ARGS_SIZE_VER0 - 8), EINVAL);
+	EXPECT_ERR(clone3(&args, RT_PAGE + 8), E2BIG);
+	args.pad[0] = 1;
+	EXPECT_ERR(clone3(&args, sizeof(args)), E2BIG);
+	args.pad[0] = 0;
+	EXPECT_ERR(clone3((void *)RT_NONCANONICAL, CLONE_ARGS_SIZE_VER0),
+		   EFAULT);
+	args.exit_signal = 65;
+	EXPECT_ERR(clone3(&args, CLONE_ARGS_SIZE_VER0), EINVAL);
+	args.exit_signal = SIGCHLD;
+	args.flags = CONF_CLONE_PARENT;
+	EXPECT_ERR(clone3(&args, CLONE_ARGS_SIZE_VER0), EINVAL);
+	args.flags = CONF_CLONE_CLEAR_SIGHAND | CONF_CLONE_SIGHAND;
+	EXPECT_ERR(clone3(&args, CLONE_ARGS_SIZE_VER0), EINVAL);
+	args.flags = 0;
+	args.stack = 0x10000;
+	EXPECT_ERR(clone3(&args, CLONE_ARGS_SIZE_VER0), EINVAL);
+	args.stack = 0;
+
+	/* A fork: the child sees 0, the parent its pid and SETTID word. */
+	args.flags = CONF_CLONE_PARENT_SETTID;
+	args.parent_tid = (unsigned long)&ptid;
+	OK(pid, clone3(&args, sizeof(args)));
+	if (pid == 0)
+		rt_exit(CHILD_EXIT);
+	EXPECT(ptid, pid);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, CHILD_EXIT << 8);
+
+	/* CLONE_CLEAR_SIGHAND: the child starts with default handlers. */
+	EXPECT(rt_sigaction(SIGUSR1, usr1_handler, 0, 0), 0);
+	rt_fill(&args, 0, sizeof(args));
+	args.flags = CONF_CLONE_CLEAR_SIGHAND;
+	args.exit_signal = SIGCHLD;
+	OK(pid, clone3(&args, CLONE_ARGS_SIZE_VER2));
+	if (pid == 0)
+	{
+		if (rt_sigaction(SIGUSR1, SIG_DFL, 0, &old) != 0)
+			rt_exit(120);
+		rt_exit(old.handler == SIG_DFL ? CHILD_EXIT : 121);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, CHILD_EXIT << 8);
+	EXPECT(rt_sigaction(SIGUSR1, SIG_DFL, 0, &old), 0);
+	CHECK(old.handler == usr1_handler);
 	return CONF_PASS;
 }
 
