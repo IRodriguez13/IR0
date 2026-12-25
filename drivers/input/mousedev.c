@@ -8,11 +8,13 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: mousedev.c
- * Description: PS/2 mouse multiplexer, Linux drivers/input/mousedev.c
- *              model: every pointer device (REL_X, REL_Y, BTN_LEFT) feeds
- *              /dev/input/mice, which reads as standard three-byte PS/2
- *              packets. /dev/mouse is the same node under its IR0 name.
- *              Each open has its own packet queue.
+ * Description: PS/2 mouse emulation, Linux drivers/input/mousedev.c
+ *              model: every pointer device (REL_X, REL_Y, BTN_LEFT) gets
+ *              /dev/input/mouseN, and all of them feed /dev/input/mice;
+ *              both read as standard three-byte PS/2 packets. /dev/mouse
+ *              is mice under its IR0 name. Each open has its own packet
+ *              queue. mice and each mouseN are devices of the input class
+ *              (/sys/class/input), mouseN below its input device.
  */
 
 #include <ir0/input.h>
@@ -25,11 +27,18 @@
 #include <ir0/poll.h>
 #include <ir0/spinlock.h>
 #include <ir0/types.h>
+#include <string.h>
 
-/* Internal devfs handles of /dev/input/mice (13, 63) and legacy /dev/mouse. */
+/*
+ * Internal devfs handles of /dev/input/mice (13, 63), legacy /dev/mouse
+ * and /dev/input/mouseN (13, 32 + N).
+ */
 #define MOUSEDEV_DEVICE_ID	0x121u
 #define MOUSEDEV_LEGACY_ID	7u
+#define MOUSEDEV_DEVICE_ID_BASE	0x150u	/* after DRM's, before the VTs' */
 #define MOUSEDEV_MAJOR		13
+#define MOUSEDEV_MINOR_BASE	32
+#define MOUSEDEV_MINORS		31
 #define MOUSEDEV_MIX		63
 #define MOUSEDEV_PACKETS	16u
 
@@ -40,9 +49,27 @@ struct mousedev_packet
 	unsigned int buttons;
 };
 
+struct mousedev_client;
+
+/* mouseN, or mice: what its readers are due. */
+struct mousedev
+{
+	struct input_handle handle;
+	struct mousedev_client *clients;
+	struct mousedev_packet pending;
+	unsigned int buttons;
+	int changed;
+	/* One for the device while connected, one per client. */
+	int refs;
+	int exist;
+	int minor;		/* N of mouseN; -1 for mice */
+	struct device dev;
+};
+
 struct mousedev_client
 {
 	struct mousedev_client *next;
+	struct mousedev *mousedev;
 	unsigned int head;
 	unsigned int tail;
 	struct mousedev_packet packets[MOUSEDEV_PACKETS];
@@ -53,44 +80,62 @@ struct mousedev_client
 };
 
 /*
- * Guards the client list, every client queue and the motion gathered
- * since the last report. Taken inside the input core lock.
+ * Guards mousedev_table, every mousedev's state and client list, and every
+ * client queue. Taken inside the input core lock.
  */
 static ir0_spinlock_t mousedev_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
-static struct mousedev_client *mousedev_clients;
-static struct mousedev_packet mousedev_pending;
-static unsigned int mousedev_buttons;
-static int mousedev_changed;
-/* A report was queued: readers and O_ASYNC owners are due a wakeup. */
-static int mousedev_notify;
+static struct mousedev *mousedev_table[MOUSEDEV_MINORS];
+static struct mousedev mousedev_mix = { .refs = 1, .exist = 1, .minor = -1 };
+/*
+ * The nodes outlive the devices: an open() that found one just before its
+ * device left looks mousedev_table up, and finds nobody or the next device.
+ */
+static devfs_node_t mousedev_nodes[MOUSEDEV_MINORS];
+static char mousedev_names[MOUSEDEV_MINORS][16];
+/* Reports queued since the last mousedev_wake(): one bit per minor, and mice. */
+static uint32_t mousedev_notify_minors;
+static int mousedev_notify_mix;
 
 static int clamp127(int v)
 {
 	return v > 127 ? 127 : (v < -127 ? -127 : v);
 }
 
+static void mousedev_put(struct mousedev *m)
+{
+	unsigned long flags;
+	int free_it;
+
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	free_it = --m->refs == 0 && m != &mousedev_mix;
+	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+	if (free_it)
+		kfree(m);
+}
+
 /* Caller holds mousedev_lock. mousedev_notify_readers() */
-static void mousedev_report(void)
+static void mousedev_report(struct mousedev *m)
 {
 	struct mousedev_client *c;
 
-	mousedev_pending.buttons = mousedev_buttons;
-	for (c = mousedev_clients; c; c = c->next)
+	m->pending.buttons = m->buttons;
+	for (c = m->clients; c; c = c->next)
 	{
 		unsigned int next = (c->head + 1u) % MOUSEDEV_PACKETS;
 
 		/* Full: the newest state replaces the oldest packet. */
 		if (next == c->tail)
 			c->tail = (c->tail + 1u) % MOUSEDEV_PACKETS;
-		c->packets[c->head] = mousedev_pending;
+		c->packets[c->head] = m->pending;
 		c->head = next;
 	}
-	mousedev_pending.dx = 0;
-	mousedev_pending.dy = 0;
+	m->pending.dx = 0;
+	m->pending.dy = 0;
+	m->changed = 0;
 }
 
-static void mousedev_event(struct input_handle *handle, unsigned int type,
-			   unsigned int code, int value)
+/* Caller holds mousedev_lock: @m's share of one event. */
+static void mousedev_update(struct mousedev *m, unsigned int type, unsigned int code, int value)
 {
 	static const unsigned int btn_bits[] = {
 		[BTN_LEFT - BTN_MOUSE] = 1u << 0,
@@ -99,40 +144,47 @@ static void mousedev_event(struct input_handle *handle, unsigned int type,
 		[BTN_SIDE - BTN_MOUSE] = 1u << 3,
 		[BTN_EXTRA - BTN_MOUSE] = 1u << 4,
 	};
-	unsigned long flags;
 
-	(void)handle;
-	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	switch (type)
+	if (type == EV_REL)
 	{
-	case EV_REL:
 		if (code == REL_X)
-			mousedev_pending.dx += value;
+			m->pending.dx += value;
 		else if (code == REL_Y)
 			/* PS/2 counts up as positive, evdev down. */
-			mousedev_pending.dy -= value;
-		mousedev_changed = 1;
-		break;
-	case EV_KEY:
-		if (code >= BTN_LEFT && code <= BTN_EXTRA)
+			m->pending.dy -= value;
+		m->changed = 1;
+	}
+	else if (type == EV_KEY && code >= BTN_LEFT && code <= BTN_EXTRA)
+	{
+		if (value)
+			m->buttons |= btn_bits[code - BTN_MOUSE];
+		else
+			m->buttons &= ~btn_bits[code - BTN_MOUSE];
+		m->changed = 1;
+	}
+}
+
+static void mousedev_event(struct input_handle *handle, unsigned int type,
+			   unsigned int code, int value)
+{
+	struct mousedev *m = handle->private;
+	unsigned long flags;
+
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	mousedev_update(m, type, code, value);
+	mousedev_update(&mousedev_mix, type, code, value);
+	if (type == EV_SYN && code == SYN_REPORT)
+	{
+		if (m->changed)
 		{
-			if (value)
-				mousedev_buttons |= btn_bits[code - BTN_MOUSE];
-			else
-				mousedev_buttons &= ~btn_bits[code - BTN_MOUSE];
-			mousedev_changed = 1;
+			mousedev_report(m);
+			mousedev_notify_minors |= 1u << m->minor;
 		}
-		break;
-	case EV_SYN:
-		if (code == SYN_REPORT && mousedev_changed)
+		if (mousedev_mix.changed)
 		{
-			mousedev_report();
-			mousedev_changed = 0;
-			mousedev_notify = 1;
+			mousedev_report(&mousedev_mix);
+			mousedev_notify_mix = 1;
 		}
-		break;
-	default:
-		break;
 	}
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
 }
@@ -145,48 +197,113 @@ static void mousedev_event(struct input_handle *handle, unsigned int type,
 static void mousedev_wake(struct input_handler *handler)
 {
 	unsigned long flags;
-	int notify;
+	uint32_t minors;
+	int mix;
+	int minor;
 
 	(void)handler;
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	notify = mousedev_notify;
-	mousedev_notify = 0;
+	minors = mousedev_notify_minors;
+	mix = mousedev_notify_mix;
+	mousedev_notify_minors = 0;
+	mousedev_notify_mix = 0;
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
-	if (!notify)
+	if (!minors && !mix)
 		return;
 	poll_wake_check();
-	io_async_notify_device(MOUSEDEV_DEVICE_ID);
-	io_async_notify_device(MOUSEDEV_LEGACY_ID);
+	for (minor = 0; minor < MOUSEDEV_MINORS; minor++)
+	{
+		if (minors & (1u << minor))
+			io_async_notify_device(MOUSEDEV_DEVICE_ID_BASE + (uint32_t)minor);
+	}
+	if (mix)
+	{
+		io_async_notify_device(MOUSEDEV_DEVICE_ID);
+		io_async_notify_device(MOUSEDEV_LEGACY_ID);
+	}
 }
 
 /* mousedev_ids: a relative pointer with a left button. */
 static int mousedev_connect(struct input_handler *handler,
 			    struct input_dev *dev)
 {
-	struct input_handle *handle;
+	struct mousedev *m;
+	unsigned long flags;
+	int minor;
 
 	if (!test_bit(EV_REL, dev->evbit) || !test_bit(REL_X, dev->relbit) ||
 	    !test_bit(REL_Y, dev->relbit) || !test_bit(EV_KEY, dev->evbit) ||
 	    !test_bit(BTN_LEFT, dev->keybit))
 		return -ENODEV;
-	handle = kmalloc(sizeof(*handle));
-	if (!handle)
+	m = kmalloc(sizeof(*m));
+	if (!m)
 		return -ENOMEM;
-	handle->dev = dev;
-	handle->handler = handler;
-	handle->name = "mousedev";
-	if (input_register_handle(handle) != 0)
+	memset(m, 0, sizeof(*m));
+	m->refs = 1;
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	for (minor = 0; minor < MOUSEDEV_MINORS; minor++)
 	{
-		kfree(handle);
-		return -ENOMEM;
+		if (!mousedev_table[minor])
+		{
+			mousedev_table[minor] = m;
+			break;
+		}
 	}
-	return 0;
+	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+	if (minor == MOUSEDEV_MINORS)
+	{
+		kfree(m);
+		return -ENFILE;
+	}
+
+	/* Nobody uses the entry until it exists. */
+	m->minor = minor;
+	m->handle.private = m;
+	m->handle.name = mousedev_names[minor];
+	m->handle.dev = dev;
+	m->handle.handler = handler;
+	if (input_register_handle(&m->handle) != 0)
+		goto fail;
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	m->exist = 1;
+	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+	if (devfs_register_node(&mousedev_nodes[minor]) == 0)
+	{
+		/* Linux mousedev_create(): "mouseN", its node input/mouseN. */
+		m->dev.class = &input_class;
+		m->dev.parent = &dev->dev;
+		m->dev.devt = mousedev_nodes[minor].entry.rdev;
+		m->dev.devname = mousedev_names[minor];
+		m->dev.init_name = mousedev_names[minor] + strlen("input/");
+		if (device_register(&m->dev) == 0)
+			return 0;
+		devfs_unregister_node(&mousedev_nodes[minor]);
+	}
+	input_unregister_handle(&m->handle);
+fail:
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	m->exist = 0;
+	mousedev_table[minor] = NULL;
+	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+	mousedev_put(m);
+	return -ENOMEM;
 }
 
 static void mousedev_disconnect(struct input_handle *handle)
 {
+	struct mousedev *m = handle->private;
+	unsigned long flags;
+
+	device_unregister(&m->dev);
+	devfs_unregister_node(&mousedev_nodes[m->minor]);
 	input_unregister_handle(handle);
-	kfree(handle);
+	flags = ir0_spin_lock_irqsave(&mousedev_lock);
+	m->exist = 0;
+	mousedev_table[m->minor] = NULL;
+	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+	/* Readers wake to -ENODEV. */
+	poll_wake_check();
+	mousedev_put(m);
 }
 
 static struct input_handler mousedev_handler = {
@@ -197,29 +314,47 @@ static struct input_handler mousedev_handler = {
 	.deferred = mousedev_wake,
 };
 
+static devfs_node_t mousedev_node;
+static devfs_node_t mousedev_legacy_node;
+
 static int mousedev_open(struct file *f)
 {
 	struct mousedev_client *c = kmalloc(sizeof(*c));
+	struct mousedev *m;
 	unsigned long flags;
 
 	if (!c)
 		return -ENOMEM;
-	f->private_data = c;
+	memset(c, 0, sizeof(*c));
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	c->next = mousedev_clients;
-	mousedev_clients = c;
+	if (f->dev_node == &mousedev_node || f->dev_node == &mousedev_legacy_node)
+		m = &mousedev_mix;
+	else
+		m = mousedev_table[f->dev_node - mousedev_nodes];
+	if (!m || !m->exist)
+	{
+		ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+		kfree(c);
+		return -ENODEV;
+	}
+	m->refs++;
+	c->mousedev = m;
+	c->next = m->clients;
+	m->clients = c;
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
+	f->private_data = c;
 	return 0;
 }
 
 static void mousedev_release(struct file *f)
 {
 	struct mousedev_client *c = f->private_data;
+	struct mousedev *m = c->mousedev;
 	struct mousedev_client **pp;
 	unsigned long flags;
 
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	for (pp = &mousedev_clients; *pp; pp = &(*pp)->next)
+	for (pp = &m->clients; *pp; pp = &(*pp)->next)
 	{
 		if (*pp == c)
 		{
@@ -229,6 +364,7 @@ static void mousedev_release(struct file *f)
 	}
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
 	kfree(c);
+	mousedev_put(m);
 }
 
 /* Caller holds mousedev_lock. mousedev_packet(), plain PS/2 protocol. */
@@ -254,6 +390,7 @@ static int64_t mousedev_read(struct file *f, void *buf, size_t count)
 	uint8_t out[sizeof(c->ps2)];
 	unsigned long flags;
 	size_t n = 0;
+	int exist;
 	int64_t ret;
 
 	if (count == 0)
@@ -265,9 +402,13 @@ static int64_t mousedev_read(struct file *f, void *buf, size_t count)
 			mousedev_next_packet(c);
 		while (n < count && c->pos < c->bufsiz)
 			out[n++] = c->ps2[c->pos++];
+		exist = c->mousedev->exist;
 		ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
 		if (n)
 			return copy_to_user(buf, out, n) ? -EFAULT : (int64_t)n;
+		/* Linux mousedev_read(): a device gone reads -ENODEV. */
+		if (!exist)
+			return -ENODEV;
 		if (file_nonblock(f))
 			return -EAGAIN;
 		ret = file_wait_event(f, POLLIN, 0);
@@ -292,13 +433,15 @@ static unsigned int mousedev_poll(struct file *f, poll_table *pt)
 {
 	struct mousedev_client *c = f->private_data;
 	unsigned long flags;
-	int ready;
+	unsigned int mask;
 
 	(void)pt;
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
-	ready = c->pos < c->bufsiz || c->head != c->tail;
+	mask = c->mousedev->exist ? POLL_WRITABLE : POLLHUP | POLLERR;
+	if (c->pos < c->bufsiz || c->head != c->tail)
+		mask |= POLL_READABLE;
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
-	return POLL_WRITABLE | (ready ? POLL_READABLE : 0);
+	return mask;
 }
 
 static const struct file_operations mousedev_fops = {
@@ -327,11 +470,31 @@ static devfs_node_t mousedev_legacy_node = {
 
 int mousedev_init(void)
 {
-	int ret = devfs_register_node(&mousedev_node);
+	int ret;
+	int i;
 
+	for (i = 0; i < MOUSEDEV_MINORS; i++)
+	{
+		devfs_node_t *node = &mousedev_nodes[i];
+
+		snprintf(mousedev_names[i], sizeof(mousedev_names[i]), "input/mouse%d", i);
+		node->entry.name = mousedev_names[i];
+		node->entry.mode = 0660;
+		node->entry.device_id = MOUSEDEV_DEVICE_ID_BASE + (uint32_t)i;
+		node->entry.rdev = IR0_MKDEV(MOUSEDEV_MAJOR, MOUSEDEV_MINOR_BASE + i);
+		node->file_ops = &mousedev_fops;
+	}
+	ret = devfs_register_node(&mousedev_node);
 	if (ret == 0)
 		ret = devfs_register_node(&mousedev_legacy_node);
-
+	if (ret)
+		return ret;
+	/* Linux mousedev_init(): "mice", a virtual device of the input class. */
+	mousedev_mix.dev.class = &input_class;
+	mousedev_mix.dev.devt = mousedev_node.entry.rdev;
+	mousedev_mix.dev.devname = mousedev_node.entry.name;
+	mousedev_mix.dev.init_name = "mice";
+	ret = device_register(&mousedev_mix.dev);
 	if (ret)
 		return ret;
 	return input_register_handler(&mousedev_handler);

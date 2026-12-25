@@ -2438,3 +2438,82 @@ int procfs_pid_fdinfo(void)
 	EXPECT_ERR(slurp_fdinfo(fd), ENOENT);
 	return CONF_PASS;
 }
+
+/*
+ * mousedev in /sys/class/input as udev reads it (Linux mousedev_init(),
+ * mousedev_create()): "mice", a virtual device with the dev number of
+ * /dev/input/mice (13:63), and a mouseN (13:32+N) below the input device
+ * of each pointer, whose /dev/input/mouseN reads that pointer alone.
+ */
+int sysfs_input_mousedev(void)
+{
+	char path[96];
+	char want[32];
+	struct stat st;
+	char byte;
+	long mice = 0;
+	long fd;
+	int i;
+
+	ensure_mount("/sys", "/sys/kernel", "sysfs");
+	if (S4(SYS_newfstatat, AT_FDCWD, "/dev/null", &st, 0) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/dev", 0755);
+		(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	}
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/input/mice", &st, 0), 0);
+	CHECK(S_ISCHR(st.st_mode) && major(st.st_rdev) == 13 && minor(st.st_rdev) == 63);
+	CHECK(slurp("/sys/class/input/mice/dev") > 0 && rt_streq(g_buf, "13:63\n"));
+	CHECK(slurp("/sys/class/input/mice/uevent") > 0);
+	CHECK(has_line(g_buf, "MAJOR=13") && has_line(g_buf, "MINOR=63"));
+	CHECK(has_line(g_buf, "DEVNAME=input/mice"));
+	/* Virtual: no parent device. */
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "/sys/class/input/mice/device", &st, 0), ENOENT);
+	for (i = 0; i < 31; i++)
+	{
+		int node, sys;
+
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/dev/input/mouse");
+		rt_catn(path, sizeof(path), i);
+		node = S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) == 0;
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/input/mouse");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/dev");
+		sys = slurp(path) > 0;
+		CHECK(node == sys);
+		if (!node || !sys)
+			continue;
+		mice++;
+		want[0] = '\0';
+		rt_cat(want, sizeof(want), "13:");
+		rt_catn(want, sizeof(want), 32 + i);
+		rt_cat(want, sizeof(want), "\n");
+		CHECK(rt_streq(g_buf, want));
+		CHECK(major(st.st_rdev) == 13 && minor(st.st_rdev) == (unsigned int)(32 + i));
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/input/mouse");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/uevent");
+		CHECK(slurp(path) > 0);
+		want[0] = '\0';
+		rt_cat(want, sizeof(want), "DEVNAME=input/mouse");
+		rt_catn(want, sizeof(want), i);
+		CHECK(has_line(g_buf, want));
+		/* Below a pointer: its input device moves relatively. */
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/input/mouse");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/device/capabilities/rel");
+		CHECK(slurp(path) > 1);
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/dev/input/mouse");
+		rt_catn(path, sizeof(path), i);
+		OK(fd, S4(SYS_openat, AT_FDCWD, path, O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0));
+		EXPECT_ERR(S3(SYS_read, fd, &byte, 1), EAGAIN);
+		EXPECT(S1(SYS_close, fd), 0);
+	}
+	rt_diag("mouseN", mice);
+	return CONF_PASS;
+}
