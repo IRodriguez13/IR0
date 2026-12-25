@@ -69,6 +69,7 @@
 #define MSG_DONTWAIT 0x40
 #define MSG_WAITALL  0x100
 #define MSG_NOSIGNAL 0x4000
+#define MSG_WAITFORONE 0x10000
 #define MSG_CMSG_CLOEXEC 0x40000000
 
 #define SHUT_RD   0
@@ -119,6 +120,13 @@ struct msghdr
 	void *msg_control;
 	size_t msg_controllen;
 	int msg_flags;
+};
+
+/* sendmmsg(2)/recvmmsg(2): one message and the bytes it moved. */
+struct mmsghdr
+{
+	struct msghdr msg_hdr;
+	unsigned int msg_len;
 };
 
 struct cmsghdr

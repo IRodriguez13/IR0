@@ -84,6 +84,8 @@ WRAP4(sys_accept4, int, struct sockaddr *, socklen_t *, int)
 WRAP4(sys_socketpair, int, int, int, int *)
 WRAP3(sys_sendmsg, int, const struct msghdr *, int)
 WRAP3(sys_recvmsg, int, struct msghdr *, int)
+WRAP4(sys_sendmmsg, int, struct mmsghdr *, unsigned int, int)
+WRAP5(sys_recvmmsg, int, struct mmsghdr *, unsigned int, int, struct timespec *)
 WRAP2(sys_shutdown, int, int)
 WRAP3(sys_getsockname, int, struct sockaddr *, socklen_t *)
 WRAP3(sys_getpeername, int, struct sockaddr *, socklen_t *)
@@ -559,6 +561,8 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_LISTEN] = wrap_sys_listen;
   syscall_semantic_table[IR0_SYSCALL_RECVFROM] = wrap_sys_recvfrom;
   syscall_semantic_table[IR0_SYSCALL_RECVMSG] = wrap_sys_recvmsg;
+  syscall_semantic_table[IR0_SYSCALL_RECVMMSG] = wrap_sys_recvmmsg;
+  syscall_semantic_table[IR0_SYSCALL_SENDMMSG] = wrap_sys_sendmmsg;
   syscall_semantic_table[IR0_SYSCALL_SENDMSG] = wrap_sys_sendmsg;
   syscall_semantic_table[IR0_SYSCALL_SENDTO] = wrap_sys_sendto;
   syscall_semantic_table[IR0_SYSCALL_SETSOCKOPT] = wrap_sys_setsockopt;

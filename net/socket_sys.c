@@ -678,6 +678,84 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 }
 
 /*
+ * Linux __sys_sendmmsg(): sendmsg(2) of each message in turn, its length in
+ * msg_len. A failure after the first message ends the batch with the count
+ * sent; the next call reports it.
+ */
+int64_t sys_sendmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags)
+{
+	unsigned int i, len;
+	ssize_t n;
+
+	if (vlen > IR0_UIO_MAXIOV)
+		vlen = IR0_UIO_MAXIOV;
+	for (i = 0; i < vlen; i++)
+	{
+		n = sys_sendmsg(fd, &vec[i].msg_hdr, flags);
+		if (n < 0)
+			return i ? (int64_t)i : n;
+		len = (unsigned int)n;
+		if (copy_to_user(&vec[i].msg_len, &len, sizeof(len)) != 0)
+			return i ? (int64_t)i : -EFAULT;
+	}
+	return i;
+}
+
+/*
+ * Linux do_recvmmsg(): recvmsg(2) into each message in turn. MSG_WAITFORONE
+ * waits for the first only; @timeout, checked between messages, ends the
+ * batch and is updated to what is left of it.
+ */
+int64_t sys_recvmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags,
+		     struct timespec *timeout)
+{
+	struct timespec ts;
+	uint64_t end = 0, now;
+	unsigned int i, len;
+	ssize_t n = 0;
+
+	if (timeout)
+	{
+		if (copy_from_user(&ts, timeout, sizeof(ts)) != 0)
+			return -EFAULT;
+		if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L)
+			return -EINVAL;
+		end = ktime_get_ns() + (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+	}
+	if (vlen > IR0_UIO_MAXIOV)
+		vlen = IR0_UIO_MAXIOV;
+	for (i = 0; i < vlen; i++)
+	{
+		n = sys_recvmsg(fd, &vec[i].msg_hdr, flags);
+		if (n < 0)
+			break;
+		len = (unsigned int)n;
+		if (copy_to_user(&vec[i].msg_len, &len, sizeof(len)) != 0)
+		{
+			n = -EFAULT;
+			break;
+		}
+		if (flags & MSG_WAITFORONE)
+			flags |= MSG_DONTWAIT;
+		if (timeout && ktime_get_ns() >= end)
+		{
+			i++;
+			break;
+		}
+	}
+	if (timeout)
+	{
+		now = ktime_get_ns();
+		now = now < end ? end - now : 0;
+		ts.tv_sec = (long)(now / 1000000000ULL);
+		ts.tv_nsec = (long)(now % 1000000000ULL);
+		if (copy_to_user(timeout, &ts, sizeof(ts)) != 0 && i == 0)
+			return -EFAULT;
+	}
+	return i ? (int64_t)i : n;
+}
+
+/*
  * Linux sock_setsockopt() SO_SNDBUF and kin: the request, as unsigned, at
  * most net.core.*mem_max unless @force (CAP_NET_ADMIN), is kept doubled
  * for the bookkeeping overhead, and never below @min.

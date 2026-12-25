@@ -14,9 +14,10 @@
 
 #pragma once
 
+#include <ir0/socket.h>
+#include <ir0/time.h>
 #include <ir0/types.h>
 #include <stddef.h>
-#include <ir0/socket.h>
 
 typedef uint32_t socklen_t;
 
@@ -33,6 +34,9 @@ int64_t sys_accept4(int fd, struct sockaddr *addr, socklen_t *addrlen, int flags
 int64_t sys_socketpair(int domain, int type, int protocol, int *sv);
 ssize_t sys_sendmsg(int fd, const struct msghdr *msg, int flags);
 ssize_t sys_recvmsg(int fd, struct msghdr *msg, int flags);
+int64_t sys_sendmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags);
+int64_t sys_recvmmsg(int fd, struct mmsghdr *vec, unsigned int vlen, int flags,
+		     struct timespec *timeout);
 int64_t sys_shutdown(int fd, int how);
 int64_t sys_getsockname(int fd, struct sockaddr *addr, socklen_t *addrlen);
 int64_t sys_getpeername(int fd, struct sockaddr *addr, socklen_t *addrlen);

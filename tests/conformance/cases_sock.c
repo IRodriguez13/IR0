@@ -2820,3 +2820,62 @@ int sock_tcp_options(void)
 	EXPECT(S1(SYS_close, u), 0);
 	return CONF_PASS;
 }
+
+/*
+ * sendmmsg(2)/recvmmsg(2): glibc's resolver sends its A and AAAA queries
+ * with one sendmmsg, and IR0 had none: every getaddrinfo() of a name
+ * failed with EAI_AGAIN ("unknown host" in Java programs).
+ */
+int sock_udp_mmsg_batch(void)
+{
+	struct sockaddr_in a;
+	struct mmsghdr out[3], in[4];
+	struct iovec oiov[3], iiov[4];
+	char obuf[3][8], ibuf[4][16];
+	struct timespec ts = { 0, 0 };
+	socklen_t alen = sizeof(a);
+	long rx, tx;
+	int i;
+
+	rx = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	tx = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	CHECK(rx >= 0 && tx >= 0);
+	rt_fill(&a, 0, sizeof(a));
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = __builtin_bswap32(0x7F000001U);
+	EXPECT(S3(SYS_bind, rx, &a, sizeof(a)), 0);
+	EXPECT(S3(SYS_getsockname, rx, &a, &alen), 0);
+	EXPECT(S3(SYS_connect, tx, &a, sizeof(a)), 0);
+	rt_fill(out, 0, sizeof(out));
+	rt_fill(in, 0, sizeof(in));
+	for (i = 0; i < 3; i++)
+	{
+		rt_fill(obuf[i], 'a' + i, sizeof(obuf[i]));
+		oiov[i].iov_base = obuf[i];
+		oiov[i].iov_len = (size_t)(i + 2);
+		out[i].msg_hdr.msg_iov = &oiov[i];
+		out[i].msg_hdr.msg_iovlen = 1;
+	}
+	for (i = 0; i < 4; i++)
+	{
+		iiov[i].iov_base = ibuf[i];
+		iiov[i].iov_len = sizeof(ibuf[i]);
+		in[i].msg_hdr.msg_iov = &iiov[i];
+		in[i].msg_hdr.msg_iovlen = 1;
+	}
+	EXPECT(S4(SYS_sendmmsg, tx, out, 3, 0), 3);
+	for (i = 0; i < 3; i++)
+		EXPECT(out[i].msg_len, (unsigned int)(i + 2));
+	/* All three are queued: the fourth slot is left once they are read. */
+	EXPECT(S5(SYS_recvmmsg, rx, in, 4, MSG_WAITFORONE, 0), 3);
+	for (i = 0; i < 3; i++)
+	{
+		EXPECT(in[i].msg_len, (unsigned int)(i + 2));
+		CHECK(ibuf[i][0] == 'a' + i);
+	}
+	/* Nothing queued, nonblocking: EAGAIN, the timeout left as it was. */
+	EXPECT_ERR(S5(SYS_recvmmsg, rx, in, 4, MSG_DONTWAIT, &ts), EAGAIN);
+	S1(SYS_close, rx);
+	S1(SYS_close, tx);
+	return CONF_PASS;
+}
