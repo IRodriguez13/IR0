@@ -49,6 +49,8 @@
  * arms its deadline on the task's timer.
  */
 static wait_queue_head_t poll_wq = WAIT_QUEUE_HEAD_INIT;
+/* poll_wake_check() calls, for edge-triggered epoll. */
+static atomic_t poll_wake_count;
 
 /*
  * syscall_sleep_ms_locked - Block the current task for @ms between polls of
@@ -618,7 +620,13 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
 
 void poll_wake_check(void)
 {
+  atomic_add(1, &poll_wake_count);
   wake_up(&poll_wq);
+}
+
+unsigned int poll_wake_seq(void)
+{
+  return (unsigned int)atomic_read(&poll_wake_count);
 }
 
 /* Some descriptor has had O_ASYNC: until then no event looks for owners. */

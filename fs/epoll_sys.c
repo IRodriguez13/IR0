@@ -31,6 +31,12 @@
 #define EPOLL_CTL_ADD 1
 #define EPOLL_CTL_DEL 2
 #define EPOLL_CTL_MOD 3
+#define EPOLLEXCLUSIVE	(1u << 28)
+#define EPOLLWAKEUP	(1u << 29)
+#define EPOLLONESHOT	(1u << 30)
+#define EPOLLET		(1u << 31)
+/* Linux EP_PRIVATE_BITS: flags of the watch, not events. */
+#define EP_PRIVATE_BITS	(EPOLLWAKEUP | EPOLLONESHOT | EPOLLET | EPOLLEXCLUSIVE)
 
 struct epoll_event
 {
@@ -43,6 +49,9 @@ struct epoll_interest
 	int fd;
 	uint32_t events;
 	uint64_t data;
+	/* EPOLLET: the events last reported, and poll_wake_seq() then. */
+	uint32_t seen;
+	unsigned int seq;
 };
 
 /*
@@ -58,29 +67,6 @@ struct epoll_state
 	int cap;
 	struct epoll_interest *interest;
 };
-
-/*
- * Linux ep_item_poll(): the watched events that hold, plus EPOLLERR and
- * EPOLLHUP, which are always reported. A closed fd has none.
- */
-static int epoll_check_ready(struct pollfd *fds, unsigned int nfds)
-{
-	int count = 0;
-	unsigned int i;
-
-	for (i = 0; i < nfds; i++)
-	{
-		unsigned int mask = fd_poll_mask(fds[i].fd) & ~POLL_BUSY_LOOP;
-
-		if (mask & POLLNVAL)
-			mask = 0;
-		mask &= (unsigned int)(unsigned short)fds[i].events | POLLERR | POLLHUP;
-		fds[i].revents = (short)mask;
-		if (mask)
-			count++;
-	}
-	return count;
-}
 
 static void epoll_release(struct file *f)
 {
@@ -152,10 +138,13 @@ static int epoll_modify(struct epoll_state *ep, int op, int fd,
 		}
 		if (op == EPOLL_CTL_ADD)
 			return -EEXIST;
+		/* Linux ep_modify(): a ready watch is reported again, edge or not. */
 		if (op == EPOLL_CTL_MOD)
 		{
 			ep->interest[i].events = ev->events;
 			ep->interest[i].data = ev->data;
+			ep->interest[i].seen = 0;
+			ep->interest[i].seq = poll_wake_seq() - 1U;
 			return 0;
 		}
 		return -EINVAL;
@@ -171,6 +160,8 @@ static int epoll_modify(struct epoll_state *ep, int op, int fd,
 	ep->interest[ep->count].fd = fd;
 	ep->interest[ep->count].events = ev->events;
 	ep->interest[ep->count].data = ev->data;
+	ep->interest[ep->count].seen = 0;
+	ep->interest[ep->count].seq = poll_wake_seq() - 1U;
 	ep->count++;
 	return 0;
 }
@@ -202,8 +193,8 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
  * A copy of the watch list: epoll_ctl() from another task may grow or
  * reorder it while the caller sleeps.
  */
-static int epoll_snapshot(struct epoll_state *ep, struct pollfd **pfds,
-			  uint64_t **data, unsigned int *nfds)
+static int epoll_snapshot(struct epoll_state *ep, struct epoll_interest **items,
+			  struct pollfd **pfds, unsigned int *nfds)
 {
 	int ret = 0;
 	int i;
@@ -211,30 +202,112 @@ static int epoll_snapshot(struct epoll_state *ep, struct pollfd **pfds,
 	mutex_lock(&ep->mtx);
 	if (ep->count > 0)
 	{
+		*items = kcalloc((size_t)ep->count, sizeof(**items));
 		*pfds = kcalloc((size_t)ep->count, sizeof(**pfds));
-		*data = kcalloc((size_t)ep->count, sizeof(**data));
-		if (!*pfds || !*data)
+		if (!*items || !*pfds)
 			ret = -ENOMEM;
 	}
 	for (i = 0; ret == 0 && i < ep->count; i++)
 	{
+		(*items)[i] = ep->interest[i];
 		(*pfds)[i].fd = ep->interest[i].fd;
-		/* The poll events; the high bits are epoll flags (EPOLLET...). */
-		(*pfds)[i].events = (short)(ep->interest[i].events & 0xFFFFu);
-		(*data)[i] = ep->interest[i].data;
 	}
 	*nfds = (unsigned int)ep->count;
 	mutex_unlock(&ep->mtx);
 	return ret;
 }
 
+struct epoll_wait_set
+{
+	struct epoll_interest *items;
+	struct pollfd *pfds;		/* revents: what is reported */
+	unsigned int nfds;
+	unsigned int seq;		/* poll_wake_seq() of that report */
+};
+
+/*
+ * Linux ep_send_events(): a watch is ready when its file has one of its
+ * events (errors and hang-ups always); an EPOLLONESHOT one that fired has
+ * none until EPOLL_CTL_MOD. An EPOLLET one is reported again only for an
+ * event it has not reported, or after a wake-up since its last report:
+ * Linux tells each wake-up of that file, IR0 knows only that some file
+ * had one, so an edge may be told twice but never lost.
+ */
+static int epoll_ready(void *arg, int *busy)
+{
+	struct epoll_wait_set *set = arg;
+	unsigned int seq = poll_wake_seq();
+	int count = 0;
+	unsigned int i;
+
+	set->seq = seq;
+	for (i = 0; i < set->nfds; i++)
+	{
+		const struct epoll_interest *it = &set->items[i];
+		unsigned int mask = 0;
+
+		if (it->events & ~EP_PRIVATE_BITS)
+			mask = fd_poll_mask(it->fd);
+		if ((mask & POLL_BUSY_LOOP) && busy)
+			*busy = 1;
+		mask &= ~POLL_BUSY_LOOP;
+		if (mask & POLLNVAL)
+			mask = 0;
+		mask &= (it->events & 0xFFFFu) | POLLERR | POLLHUP;
+		if ((it->events & EPOLLET) && !(mask & ~it->seen) && seq == it->seq)
+			mask = 0;
+		set->pfds[i].revents = (short)mask;
+		if (mask)
+			count++;
+	}
+	return count;
+}
+
+/* Keep what this wait reported for EPOLLET and EPOLLONESHOT watches. */
+static void epoll_commit(struct epoll_state *ep, const struct epoll_wait_set *set,
+			 unsigned int reported)
+{
+	unsigned int i;
+	int k;
+
+	mutex_lock(&ep->mtx);
+	for (i = 0; i < set->nfds; i++)
+	{
+		const struct epoll_interest *it = &set->items[i];
+		uint32_t seen = i < reported ? (uint16_t)set->pfds[i].revents : 0;
+
+		if (!(it->events & (EPOLLET | EPOLLONESHOT)))
+			continue;
+		for (k = 0; k < ep->count; k++)
+		{
+			struct epoll_interest *w = &ep->interest[k];
+
+			/* A watch changed meanwhile is reported anew. */
+			if (w->fd != it->fd || w->events != it->events || w->data != it->data)
+				continue;
+			if (seen)
+			{
+				w->seen = seen;
+				w->seq = set->seq;
+			}
+			if (seen && (w->events & EPOLLONESHOT))
+				w->events &= EP_PRIVATE_BITS;
+			break;
+		}
+	}
+	mutex_unlock(&ep->mtx);
+}
+
 int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		       int timeout)
 {
 	struct file *epf __free(fput) = fget(epfd);
+	struct epoll_interest *items __free(kfree) = NULL;
 	struct pollfd *pfds __free(kfree) = NULL;
-	uint64_t *data __free(kfree) = NULL;
+	struct epoll_wait_set set;
 	unsigned int nfds = 0;
+	unsigned int last = 0;
+	int busy = 0;
 	int ready;
 	int out = 0;
 	int rc;
@@ -255,19 +328,20 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 		return -EBADF;
 	if (!file_is(epf, FILE_EPOLL))
 		return -EINVAL;
-	rc = epoll_snapshot(epf->private_data, &pfds, &data, &nfds);
+	rc = epoll_snapshot(epf->private_data, &items, &pfds, &nfds);
 	if (rc != 0)
 		return rc;
+	set = (struct epoll_wait_set){ .items = items, .pfds = pfds, .nfds = nfds };
 	expire = (timeout < 0) ? (uint64_t)-1
 			       : ktime_get_ns() + (uint64_t)timeout * NSEC_PER_MSEC;
 
-	ready = epoll_check_ready(pfds, nfds);
+	ready = epoll_ready(&set, &busy);
 	if (ready == 0 && timeout != 0)
 	{
+		/* Linux ep_poll(): a signal ends the wait with EINTR, never a restart. */
 		if (signal_pending(process_get_current()))
 			return -EINTR;
-		/* Linux ep_poll(): a signal ends the wait with EINTR, never a restart. */
-		ready = poll_wait_fds(pfds, nfds, expire, 1);
+		ready = poll_wait_until(epoll_ready, &set, expire);
 		if (ready < 0)
 			return -EINTR;
 	}
@@ -276,15 +350,17 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents,
 	{
 		struct epoll_event ev;
 
+		last = i + 1;
 		if (pfds[i].revents == 0)
 			continue;
 		/* EPOLL* event bits are the POLL* ones. */
 		ev.events = (uint16_t)pfds[i].revents;
-		ev.data = data[i];
+		ev.data = items[i].data;
 		if (copy_to_user(&events[out], &ev, sizeof(ev)) != 0)
 			return -EFAULT;
 		out++;
 	}
+	epoll_commit(epf->private_data, &set, last);
 	return out;
 }
 
