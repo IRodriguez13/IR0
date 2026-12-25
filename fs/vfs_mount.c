@@ -342,7 +342,7 @@ static struct vfs_fstype *vfs_find_fstype(const char *name)
 }
 
 static int vfs_mount_locked(const char *dev, const char *path,
-                            const char *fstype);
+                            const char *fstype, const char *data);
 
 static int vfs_bind_mount_locked(const char *source, const char *target);
 
@@ -359,18 +359,19 @@ static int vfs_view_mount_locked(struct vfs_fstype *ft, const char *path)
     return ret;
 }
 
-int vfs_mount(const char *dev, const char *path, const char *fstype)
+int vfs_mount(const char *dev, const char *path, const char *fstype,
+              const char *data)
 {
     int ret;
 
     vfs_fs_op_acquire();
-    ret = vfs_mount_locked(dev, path, fstype);
+    ret = vfs_mount_locked(dev, path, fstype, data);
     vfs_fs_op_release();
     return ret;
 }
 
 static int vfs_mount_locked(const char *dev, const char *path,
-                            const char *fstype)
+                            const char *fstype, const char *data)
 {
     char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!mount_path)
@@ -435,6 +436,13 @@ static int vfs_mount_locked(const char *dev, const char *path,
     m->next = mounts;
 
     ret = ft->mount(dev, mount_path);
+    /* Linux vfs_parse_fs_string(): the options, before the superblock. */
+    if (ret == 0 && data && ft->parse_options)
+    {
+        ret = ft->parse_options(mount_path, data);
+        if (ret != 0 && ft->umount)
+            (void)ft->umount(mount_path);
+    }
     if (ret == 0 && ft->fill_super)
     {
         ret = ft->fill_super(m->sb, mount_path);
@@ -786,7 +794,7 @@ static int vfs_mount_fallback_root(const char *why)
     int ret;
 
     klog_info("VFS", why);
-    ret = vfs_mount("none", "/", "tmpfs");
+    ret = vfs_mount("none", "/", "tmpfs", NULL);
     if (ret != 0) {
         klog_error("VFS", "tmpfs fallback root failed");
         return ret;
@@ -803,13 +811,13 @@ static int vfs_mount_fallback_root(const char *why)
 static int vfs_mount_root_disk(const char *dev, const char *fstype)
 {
     const struct vfs_fstype *ft;
-    int ret = vfs_mount(dev, "/", fstype);
+    int ret = vfs_mount(dev, "/", fstype, NULL);
 
     for (ft = vfs_get_fstypes(); ret == -EINVAL && ft; ft = ft->next)
     {
         if (!(ft->fs_flags & FS_REQUIRES_DEV) || strcmp(ft->name, fstype) == 0)
             continue;
-        ret = vfs_mount(dev, "/", ft->name);
+        ret = vfs_mount(dev, "/", ft->name, NULL);
         if (ret == 0)
             klog_info_fmt("VFS", "root is %s, not the configured %s",
                           ft->name, fstype);

@@ -233,13 +233,13 @@ void boot_rootfs_init(void)
 	vfs_init_root();
 	klog_info("FILESYSTEM", "Registered and Initialized OK");
 
-	if (vfs_mount("proc", "/proc", "proc") != 0)
+	if (vfs_mount("proc", "/proc", "proc", NULL) != 0)
 		klog_warn("BOOT", "proc mount at /proc failed");
-	if (vfs_mount("heartfs", "/heart", "heartfs") != 0)
+	if (vfs_mount("heartfs", "/heart", "heartfs", NULL) != 0)
 		klog_warn("BOOT", "heartfs mount at /heart failed");
 	if (ksysfs_init() != 0)
 		klog_warn("BOOT", "/sys/kernel entries missing");
-	if (vfs_mount("sysfs", "/sys", "sysfs") != 0)
+	if (vfs_mount("sysfs", "/sys", "sysfs", NULL) != 0)
 		klog_warn("BOOT", "sysfs mount at /sys failed");
 	if (devtmpfs_mount() != 0)
 		klog_warn("BOOT", "devtmpfs mount at /dev failed");

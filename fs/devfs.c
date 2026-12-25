@@ -125,7 +125,7 @@ int devtmpfs_mount(void)
     ret = vfs_mkdir(DEVTMPFS_ROOT, 0755);
     if (ret != 0 && ret != -EEXIST)
         klog_warn("DEVTMPFS", "no /dev directory on the root filesystem");
-    ret = vfs_mount("devtmpfs", DEVTMPFS_ROOT, "devtmpfs");
+    ret = vfs_mount("devtmpfs", DEVTMPFS_ROOT, "devtmpfs", NULL);
     if (ret != 0)
         return ret;
     devtmpfs_mounted = 1;

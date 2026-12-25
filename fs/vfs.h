@@ -68,6 +68,12 @@ struct vfs_fstype {
     int (*statfs)(const char *path, struct ir0_statfs *buf);
     int (*fill_super)(struct super_block *sb, const char *dir);
     /*
+     * The data of mount(2), a NUL-terminated string, for the mount just made
+     * on @dir, before fill_super: -EINVAL for an option it does not take
+     * fails the mount. A type without it ignores its data.
+     */
+    int (*parse_options)(const char *dir, const char *data);
+    /*
      * A type with no tree of its own: mounting it shows this directory of
      * another mount there (Linux's single-instance devpts). Its ops are
      * that mount's.
@@ -141,7 +147,8 @@ struct vfs_dirent {
 #define S_DT(mode) (((mode) & S_IFMT) >> 12)
 
 /* Lifecycle */
-int vfs_mount(const char *dev, const char *path, const char *fstype);
+int vfs_mount(const char *dev, const char *path, const char *fstype,
+              const char *data);
 int vfs_umount(const char *path);
 int vfs_pivot_root(const char *new_root, const char *put_old);
 int vfs_init_root(void);

@@ -63,6 +63,32 @@ static int mount_copy_string(const char *ustr, char **out)
   return 0;
 }
 
+/*
+ * Linux copy_mount_options(): the data, up to a page of it, as a string the
+ * filesystem parses (its type's parse_options()).
+ */
+static int mount_copy_data(const void *udata, char **out)
+{
+  char *k;
+  long len;
+
+  *out = NULL;
+  if (!udata)
+    return 0;
+  k = kmalloc(MOUNT_STRING_MAX + 1);
+  if (!k)
+    return -ENOMEM;
+  len = strncpy_from_user(k, udata, MOUNT_STRING_MAX);
+  if (len < 0)
+  {
+    kfree(k);
+    return (int)len;
+  }
+  k[len] = '\0';
+  *out = k;
+  return 0;
+}
+
 /* An unknown type too: vfs_mount() refuses it. */
 static int mount_type_has_disk(const char *fstype)
 {
@@ -77,7 +103,8 @@ static int mount_type_has_disk(const char *fstype)
 
 /* sys_mount() after the source and type strings reached the kernel. */
 static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
-                             const char *fstype, unsigned long flags)
+                             const char *fstype, unsigned long flags,
+                             const char *data)
 {
   char *mountpoint_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!mountpoint_resolved)
@@ -153,7 +180,7 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
     return -ENOENT;
   if (!S_ISDIR(st.st_mode))
     return -ENOTDIR;
-  rc = vfs_mount(dev_path, mount_path, mount_fstype);
+  rc = vfs_mount(dev_path, mount_path, mount_fstype, data);
   if (rc < 0)
     return rc;
 
@@ -180,9 +207,8 @@ int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
 {
   char *fstype_k;
   char *dev_k;
+  char *data_k = NULL;
   int64_t rc;
-
-  (void)data;
 
   if (!process_get_current())
     return -ESRCH;
@@ -192,7 +218,10 @@ int64_t sys_mount(const char *dev, const char *mountpoint, const char *fstype,
     return rc;
   rc = mount_copy_string(dev, &dev_k);
   if (rc == 0)
-    rc = mount_strings(dev_k, mountpoint, fstype_k, flags);
+    rc = mount_copy_data(data, &data_k);
+  if (rc == 0)
+    rc = mount_strings(dev_k, mountpoint, fstype_k, flags, data_k);
+  kfree(data_k);
   kfree(dev_k);
   kfree(fstype_k);
   return rc;

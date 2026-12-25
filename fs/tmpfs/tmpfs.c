@@ -548,6 +548,124 @@ static int tmpfs_mount(const char *dev_name __attribute__((unused)),
     return 0;
 }
 
+/*
+ * Linux memparse(): a number in any base strtoul(3) reads, then k, m, g, t,
+ * p or e for that many KiB, MiB... -EINVAL for anything else after it.
+ */
+static int tmpfs_memparse(const char *val, uint64_t *out)
+{
+    static const char units[] = "kmgtpe";
+    const char *u;
+    char *end;
+    uint64_t n;
+
+    if (*val < '0' || *val > '9')
+        return -EINVAL;
+    n = strtoul(val, &end, 0);
+    if (*end)
+    {
+        u = strchr(units, *end | 0x20);
+        if (!u || end[1])
+            return -EINVAL;
+        n <<= 10 * (unsigned int)(u - units + 1);
+    }
+    *out = n;
+    return 0;
+}
+
+/* An option of @tmpfs, @key=@val or a bare @key (@val NULL). */
+static int tmpfs_parse_one(tmpfs_data_t *tmpfs, const char *key, const char *val)
+{
+    /* Options Linux takes that change nothing in IR0's tmpfs. */
+    static const char *const passed[] = { "huge", "mpol", "noswap", "inode32",
+                                          "inode64", "quota", "usrquota",
+                                          "grpquota", NULL };
+    size_t total = 0;
+    size_t used = 0;
+    size_t free_frames = 0;
+    uint64_t n;
+    char *end;
+    int i;
+
+    for (i = 0; passed[i]; i++)
+    {
+        if (strcmp(key, passed[i]) == 0)
+            return 0;
+    }
+    if (!val || !*val)
+        return -EINVAL;
+    if (strcmp(key, "mode") == 0 || strcmp(key, "uid") == 0 ||
+        strcmp(key, "gid") == 0)
+    {
+        n = strtoul(val, &end, key[0] == 'm' ? 8 : 10);
+        if (*end || (key[0] == 'm' && n > 07777) || n > UINT32_MAX)
+            return -EINVAL;
+        if (key[0] == 'm')
+            tmpfs->root->mode = (uint16_t)(S_IFDIR | n);
+        else if (key[0] == 'u')
+            tmpfs->root->uid = (uint32_t)n;
+        else
+            tmpfs->root->gid = (uint32_t)n;
+        return 0;
+    }
+    if (strcmp(key, "size") == 0 && val[strlen(val) - 1] == '%')
+    {
+        n = strtoul(val, &end, 10);
+        if (*end != '%' || end == val)
+            return -EINVAL;
+        ir0_mm_pmm_stats(&total, &used, &free_frames);
+        tmpfs->max_pages = (size_t)(total * n / 100);
+        return 0;
+    }
+    if (tmpfs_memparse(val, &n) != 0)
+        return -EINVAL;
+    /* 0 is no limit (Linux sbinfo->max_blocks, max_inodes). */
+    if (strcmp(key, "size") == 0)
+        tmpfs->max_pages = n ? (size_t)((n + TMPFS_PAGE - 1) / TMPFS_PAGE) : SIZE_MAX;
+    else if (strcmp(key, "nr_blocks") == 0)
+        tmpfs->max_pages = n ? (size_t)n : SIZE_MAX;
+    else if (strcmp(key, "nr_inodes") == 0)
+        tmpfs->max_inodes = n ? (size_t)n : SIZE_MAX;
+    else
+        return -EINVAL;
+    return 0;
+}
+
+/* Linux shmem_parse_options(): comma-separated, each one checked. */
+static int tmpfs_parse_options(const char *dir, const char *data)
+{
+    tmpfs_data_t *tmpfs = tmpfs_get_instance(dir);
+    char opt[64];
+    const char *p = data;
+
+    if (!tmpfs)
+        return -ENODEV;
+    while (*p)
+    {
+        size_t len = 0;
+        char *eq;
+        int ret;
+
+        while (p[len] && p[len] != ',')
+            len++;
+
+        if (len >= sizeof(opt))
+            return -EINVAL;
+        memcpy(opt, p, len);
+        opt[len] = '\0';
+        p += len + (p[len] == ',');
+        if (!len)
+            continue;
+        eq = strchr(opt, '=');
+        if (eq)
+            *eq++ = '\0';
+        ret = tmpfs_parse_one(tmpfs, opt, eq);
+        if (ret != 0)
+            return ret;
+    }
+    return 0;
+}
+
 static int tmpfs_umount(const char *dir_name)
 {
     tmpfs_data_t *tmpfs = NULL;
@@ -615,6 +733,7 @@ struct vfs_fstype tmpfs_fs_type = {
     .mount = tmpfs_mount,
     .umount = tmpfs_umount,
     .fill_super = tmpfs_fill_super,
+    .parse_options = tmpfs_parse_options,
     .statfs = tmpfs_statfs,
     .next  = NULL,
 };
