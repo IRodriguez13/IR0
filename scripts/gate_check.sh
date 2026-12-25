@@ -72,9 +72,6 @@ mkdir -p "$OUT"
 rm -f "$FAILED"
 touch "$PASSED"
 
-NPROC=$(nproc)
-# Two lanes share the cores.
-J=$((NPROC / 2)); [ "$J" -ge 1 ] || J=1
 
 # This script runs inside `make gate-check`, whose -j and jobserver do not
 # reach the gates' own make: they fell back to -j1 ("jobserver unavailable").
@@ -87,6 +84,10 @@ unset CONF_ONLY
 
 LANES=$(git -C "$REPO" show "$TIP:scripts/integrate/gates.tsv" |
 	awk -F'\t' '!/^#/ && NF >= 5 {print $2}' | awk '!seen[$0]++')
+
+NPROC=$(nproc)
+# The lanes share the cores.
+J=$((NPROC / $(echo "$LANES" | wc -w))); [ "$J" -ge 1 ] || J=1
 
 cleanup() {
 	local lane
