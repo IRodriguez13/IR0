@@ -53,7 +53,9 @@ struct process;
 
 /*
  * Per-process Linux oom_score_adj tunable (-1000..1000). IR0_OOM_SCORE_ADJ_MIN
- * makes the process ineligible; values above the range are rejected.
+ * makes the process ineligible; values above the range are rejected. Going
+ * below the process's oom_score_adj_min takes CAP_SYS_RESOURCE (-EACCES),
+ * and a caller with it sets that floor (Linux __set_oom_adj()).
  */
 int process_oom_score_adj_get(const struct process *process);
 int process_oom_score_adj_set(struct process *process, int adjustment);

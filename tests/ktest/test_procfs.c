@@ -24,6 +24,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/mman.h>
 #include <ir0/vfs.h>
+#include <ir0/capability.h>
 #include <ir0/oom.h>
 #include <ir0/cred.h>
 #include <ir0/procfs.h>
@@ -592,7 +593,7 @@ void ktest_procfs_oom_score(void)
 	int64_t fd;
 	int64_t n;
 	int original;
-	uint32_t saved_euid;
+	uint64_t saved_caps;
 
 	KTEST_BEGIN("procfs_oom_score");
 	if (!process_get_current())
@@ -638,14 +639,19 @@ void ktest_procfs_oom_score(void)
 	KASSERT_GT(n, 0);
 	KASSERT_EQ(atoi(buf), 500);
 
-	/* Unprivileged callers may raise their own score, but not gain immunity. */
-	saved_euid = process_get_current()->euid;
-	process_get_current()->euid = 1000;
+	/*
+	 * The privileged write of 500 set oom_score_adj_min: without
+	 * CAP_SYS_RESOURCE the owner may raise its score, but not go below
+	 * that floor (Linux __set_oom_adj()).
+	 */
+	saved_caps = process_get_current()->cap_effective;
+	process_get_current()->cap_effective &= ~(1ULL << CAP_SYS_RESOURCE);
 	fd = sys_open(adj_path, O_RDWR, 0);
 	KASSERT_GT(fd, 0);
-	KASSERT_EQ(sys_write((int)fd, "0\n", 2), -EPERM);
+	KASSERT_EQ(sys_write((int)fd, "600\n", 4), 4);
+	KASSERT_EQ(sys_write((int)fd, "0\n", 2), -EACCES);
 	sys_close((int)fd);
-	process_get_current()->euid = saved_euid;
+	process_get_current()->cap_effective = saved_caps;
 
 	/* /proc/self/oom_score is a normalised 0..1000 integer. */
 	fd = sys_open(score_path, 0, 0);

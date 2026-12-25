@@ -9,6 +9,7 @@
 
 #include "procfs_internal.h"
 #include "vfs_internal.h"
+#include <ir0/capability.h>
 #include <ir0/signals.h>
 #include <ir0/tty.h>
 #include <ir0/file.h>
@@ -1216,8 +1217,9 @@ int proc_pid_oom_score_adj_read(char *buf, size_t count, pid_t pid)
 }
 
 /*
- * /proc/[pid]/oom_score_adj write. Only the task itself or a privileged
- * (euid 0) task may change the bias, mirroring the Linux capability check.
+ * /proc/[pid]/oom_score_adj write. The file is its owner's (mode 0644, the
+ * euid of the process): the owner or CAP_DAC_OVERRIDE writes it, and
+ * process_oom_score_adj_set() applies the CAP_SYS_RESOURCE floor.
  */
 int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 {
@@ -1251,16 +1253,9 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 	target = proc_get_task(pid);
 	if (!target)
 		return -ENOENT;
-	if (target != process_get_current() && process_get_current()->euid != 0)
-		return -EPERM;
-	/*
-	 * Linux requires CAP_SYS_RESOURCE to lower oom_score_adj. Without this
-	 * check an unprivileged task can write -1000 to /proc/self and make
-	 * itself permanently immune to global OOM selection.
-	 */
-	if (value < process_oom_score_adj_get(target) &&
-	    process_get_current()->euid != 0)
-		return -EPERM;
+	if (target->euid != process_get_current()->euid &&
+	    !capable(CAP_DAC_OVERRIDE))
+		return -EACCES;
 
 	rc = process_oom_score_adj_set(target, (int)value);
 	if (rc != 0)

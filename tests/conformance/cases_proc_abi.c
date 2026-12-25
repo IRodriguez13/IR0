@@ -90,3 +90,75 @@ int proc_sigchld_siginfo(void)
 	return CONF_PASS;
 }
 
+/* Write @value to /proc/<pid>/oom_score_adj: 0 or -errno. */
+static long oom_adj_write(long pid, const char *value)
+{
+	char path[48];
+	long fd;
+	long r;
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/");
+	rt_catn(path, sizeof(path), pid);
+	rt_cat(path, sizeof(path), "/oom_score_adj");
+	fd = S4(SYS_openat, AT_FDCWD, path, O_WRONLY, 0);
+	if (fd < 0)
+		return fd;
+	r = S3(SYS_write, fd, value, rt_strlen(value));
+	S1(SYS_close, fd);
+	return r < 0 ? r : 0;
+}
+
+/* The oom_score_adj checks, as an unprivileged task; 0 when all hold. */
+static int oom_adj_unprivileged(void)
+{
+	long child = rt_fork();
+	int status = 0;
+	int ret = 0;
+
+	if (child < 0)
+		return 1;
+	if (child == 0)
+	{
+		for (;;)
+			rt_sleep_ms(1000);
+	}
+	/* Linux __set_oom_adj(): raising needs nothing, nor going back. */
+	if (oom_adj_write(child, "500") != 0)
+		ret = 2;
+	else if (oom_adj_write(child, "100") != 0)
+		ret = 3;
+	else if (oom_adj_write(child, "-1") != -EACCES)
+		ret = 4;
+	else if (oom_adj_write(S0(SYS_getpid), "300") != 0)
+		ret = 5;
+	else if (oom_adj_write(S0(SYS_getpid), "0") != 0)
+		ret = 6;
+	(void)S2(SYS_kill, child, SIGKILL);
+	(void)conf_child_status(child, &status, WAIT_MS);
+	return ret;
+}
+
+/*
+ * proc(5) oom_score_adj: the owner of a process may raise its bias, and
+ * lower it again down to oom_score_adj_min; below that it takes
+ * CAP_SYS_RESOURCE (EACCES).
+ */
+int proc_oom_score_adj_child(void)
+{
+	int status = 0;
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresgid, CHILD_UID, CHILD_UID, CHILD_UID) != 0 ||
+		    S3(SYS_setresuid, CHILD_UID, CHILD_UID, CHILD_UID) != 0)
+			rt_exit(120);
+		rt_exit(oom_adj_unprivileged());
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+

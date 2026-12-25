@@ -367,6 +367,11 @@ typedef struct process
 	 * Inherited across fork and preserved across execve.
 	 */
 	int16_t oom_score_adj;
+	/*
+	 * Below this a write of oom_score_adj needs CAP_SYS_RESOURCE; such a
+	 * privileged write sets it (Linux signal->oom_score_adj_min).
+	 */
+	int16_t oom_score_adj_min;
 	
 	/* Wait-queue entries this task has queued (<ir0/wait.h>). */
 	struct wait_queue_entry *wait_entries;

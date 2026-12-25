@@ -2,6 +2,7 @@
 /* Process-count policy shared by fork and its sysfs presentation. */
 
 #include "process_internal.h"
+#include <ir0/capability.h>
 #include <ir0/oom.h>
 #include <ir0/process_limits.h>
 
@@ -43,11 +44,18 @@ int process_oom_score_adj_get(const process_t *process)
 
 int process_oom_score_adj_set(process_t *process, int adjustment)
 {
+	bool privileged;
+
 	if (!process)
 		return -EINVAL;
 	if (adjustment < IR0_OOM_SCORE_ADJ_MIN ||
 	    adjustment > IR0_OOM_SCORE_ADJ_MAX)
 		return -EINVAL;
+	privileged = capable(CAP_SYS_RESOURCE);
+	if (adjustment < process->oom_score_adj_min && !privileged)
+		return -EACCES;
 	process->oom_score_adj = (int16_t)adjustment;
+	if (privileged)
+		process->oom_score_adj_min = (int16_t)adjustment;
 	return 0;
 }
