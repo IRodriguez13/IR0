@@ -24,7 +24,6 @@
 #include <ir0/fs_struct.h>
 #include <ir0/procfs.h>
 #include <ir0/cred.h>
-#include <ir0/ktm/klog.h>
 #include <ir0/stat.h>
 #include <ir0/utimens.h>
 #include <ir0/vfs.h>
@@ -262,7 +261,6 @@ int64_t sys_umount(const char *target, int flags)
 
 int64_t sys_sync(void)
 {
-  klog_smoke("SYSTEM_SYNC_OK");
   return vfs_sync();
 }
 
