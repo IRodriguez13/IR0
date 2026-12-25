@@ -23,8 +23,9 @@
  *   - release FDs and the mm, mark PROCESS_ZOMBIE (dead for the scheduler)
  *   - process_exit_notify(): reparent children, tell the parent
  *   - does NOT free the stacks or process_t
- * finish_task_switch() after the last switch-out:
- *   - frees the stacks, drops the scheduler reference
+ * finish_task_switch() after the last switch-out, on the same CPU:
+ *   - frees the stacks, drops the scheduler reference (a task ended
+ *     off-CPU: the reaper does, once it is off every CPU)
  * reap (wait4, or autoreap of a thread):
  *   - leaves the task list, drops the registry reference
  * last put_task_struct():

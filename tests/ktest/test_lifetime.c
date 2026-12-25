@@ -9,7 +9,8 @@
  * File: test_lifetime.c
  * Description: Task lifetime (smp-scheduler-design.md D6): a dead task's
  *              stacks and process_t outlive its last switch-out, whoever
- *              reaps it first.
+ *              reaps it first; a task that ends itself is released by its
+ *              own switch-out, one ended off-CPU by the reaper.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -46,8 +47,8 @@ static void life_parked_entry(void)
 
 /*
  * Switch to @child and come back when it has exited: the holder resumes in
- * sched_switch_to(), whose finish_task_switch(last == @child) releases the
- * dead tasks off every CPU. As in sched_finish_switch, the holder stands for
+ * sched_switch_to(), whose finish_task_switch(last == @child) releases
+ * @child on this CPU. As in sched_finish_switch, the holder stands for
  * the running task and its never-run context is restored afterwards.
  */
 static void life_run_until_exit(process_t *child)
@@ -99,15 +100,16 @@ static void *life_next_kernel_stack(void)
 }
 
 /*
- * @victim ends off-CPU and wait4 reaps it before any switch: the
- * reap drops only the registry reference, so the victim's kernel stack is
- * still held. The next finish_task_switch() releases it.
+ * A killer ends @victim while it is still on a CPU (on_cpu stands for the
+ * switch away from it that has not finished) and wait4 reaps it: the reap
+ * drops only the registry reference, so the victim's stacks are still held.
+ * Once it is off the CPU, the next reap releases it. A task that ends itself
+ * is released by its own last switch-out, on its CPU, before any reap.
  */
 void ktest_task_reap_before_finish(void)
 {
 	process_t *victim;
 	process_t *exiter;
-	void *victim_stack;
 	pid_t victim_pid;
 	pid_t exiter_pid;
 	int status = -1;
@@ -123,41 +125,53 @@ void ktest_task_reap_before_finish(void)
 
 	victim_pid = spawn_kernel(life_parked_entry, "life-victim");
 	KASSERT_GT(victim_pid, 0);
-	victim = victim_pid > 0 ? process_find_by_pid(victim_pid) : NULL;
+	victim = victim_pid > 0 ? find_get_task_by_vpid(victim_pid) : NULL;
 	KASSERT(victim != NULL);
 	if (!victim)
 	{
 		KTEST_END();
 		return;
 	}
-	victim_stack = victim->kstack_base;
-	KASSERT(victim_stack != NULL);
+	KASSERT(victim->kstack_base != NULL);
 
+	/* Off its runqueue, still on a CPU: it never runs here. */
+	sched_remove(victim);
+	atomic_set(&victim->task.on_cpu, 1);
 	life_end_off_cpu(victim, SIGKILL);
 	KTM_CHECKPOINT(KTM_CP_PROCESS_EXIT);
 	KASSERT_EQ(process_wait(victim_pid, &status, 0, NULL), victim_pid);
 	KASSERT(WIFSIGNALED(status));
 	KASSERT(process_find_by_pid(victim_pid) == NULL);
 
-	/* Reaped, but its finish_task_switch has not run: the stack is held. */
-	KASSERT(life_next_kernel_stack() != victim_stack);
+	/* Reaped while on a CPU: the stack and the scheduler reference hold. */
+	KASSERT(victim->kstack_base != NULL);
+	KASSERT_EQ(refcount_read(&victim->usage), 2);
+	atomic_set_release(&victim->task.on_cpu, 0);
 
 	exiter_pid = spawn_kernel(life_exit_entry, "life-exiter");
 	KASSERT_GT(exiter_pid, 0);
-	exiter = exiter_pid > 0 ? process_find_by_pid(exiter_pid) : NULL;
+	exiter = exiter_pid > 0 ? find_get_task_by_vpid(exiter_pid) : NULL;
 	KASSERT(exiter != NULL);
 	if (!exiter)
 	{
+		put_task_struct(victim);
 		KTEST_END();
 		return;
 	}
 	life_run_until_exit(exiter);
 
-	/* That switch released the victim and the exiter's stacks. */
-	KASSERT(life_next_kernel_stack() == victim_stack);
+	/* Its own switch-out released the exiter, before any reap. */
 	KASSERT(exiter->kstack_base == NULL);
+	KASSERT_EQ(refcount_read(&exiter->usage), 2);
 	KASSERT_EQ(process_wait(exiter_pid, &status, 0, NULL), exiter_pid);
 	KASSERT(WIFEXITED(status));
+
+	/* That reap released the victim, now off every CPU. */
+	KASSERT(victim->kstack_base == NULL);
+	KASSERT_EQ(refcount_read(&victim->usage), 1);
+	KASSERT_EQ(refcount_read(&exiter->usage), 1);
+	put_task_struct(exiter);
+	put_task_struct(victim);
 	KTEST_END();
 }
 

@@ -180,6 +180,9 @@ typedef struct arch_thread_state
 
 /* Linux INIT_TASK timer_slack_ns: 50 us. */
 #define PROCESS_TIMER_SLACK_NS 50000ULL
+/* process_t::task_dead: how a task that never runs again is released. */
+#define TASK_DEAD_EXITED 1	/* by its last switch-out, on its CPU */
+#define TASK_DEAD_OFF_CPU 2	/* by the reaper, from the off-CPU list */
 
 typedef struct process
 {
@@ -230,9 +233,12 @@ typedef struct process
 	 */
 	refcount_t usage;
 	/*
-	 * Linux TASK_DEAD: the task never runs again. It waits on the dead
-	 * list (@dead_next) until a finish_task_switch() finds it off every
-	 * CPU, frees its stacks and drops the scheduler reference.
+	 * Linux TASK_DEAD: the task never runs again. TASK_DEAD_EXITED: it
+	 * ended itself, and the finish_task_switch() of its last switch-out,
+	 * on its CPU, frees its stacks and drops the scheduler reference.
+	 * TASK_DEAD_OFF_CPU: it was ended while not running; it waits on the
+	 * off-CPU list (@dead_next) for the reaper to release it once it is
+	 * off every CPU and runqueue.
 	 */
 	uint8_t task_dead;
 	struct process *dead_next;
@@ -788,12 +794,13 @@ process_t *find_get_next_task(pid_t pid);
 DEFINE_FREE(put_task, process_t *, if (_T) put_task_struct(_T))
 
 /*
- * process_free_released - Release the dead tasks that are off every CPU
- * (Linux finish_task_switch() on a TASK_DEAD prev): free their stacks and
- * drop the scheduler reference. Only finish_task_switch() calls it, on the
- * stack of the task that switched in.
+ * put_task_dead - Release @p after its last switch-out (Linux
+ * finish_task_switch() on a TASK_DEAD prev: put_task_stack() and
+ * put_task_struct_rcu_user()): free its stacks and drop the scheduler
+ * reference. Only finish_task_switch() calls it, on the stack of the task
+ * that switched in, with @p off the CPU.
  */
-void process_free_released(void);
+void put_task_dead(process_t *p);
 void process_resources_release_on_exit(process_t *dying);
 
 /*

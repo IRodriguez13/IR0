@@ -48,10 +48,17 @@
 
 /* lifetime.c */
 /*
- * Linux TASK_DEAD: @p never runs again. Queue it for the finish_task_switch()
- * that drops its scheduler reference; queueing twice is a no-op.
+ * Linux TASK_DEAD: @p never runs again; marking twice is a no-op. Registry
+ * lock held. The running task that ends itself is released by its last
+ * switch-out (put_task_dead()); a task ended while not running joins the
+ * off-CPU list.
  */
 void process_task_dead(process_t *p);
+/*
+ * The reaper's part: release the tasks on the off-CPU list that are off
+ * every CPU and runqueue; the others stay for the next reap.
+ */
+void process_release_dead_off_cpu(void);
 /* The following five want the registry lock held. */
 int process_unlink(process_t *target);
 /* Put @process on the task list. Registry lock held. */

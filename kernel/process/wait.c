@@ -35,13 +35,16 @@ static int process_release_locked(process_t *p)
 
 /*
  * Second half: drop the registry references of the tasks on @list. The
- * stacks and the scheduler reference go in finish_task_switch()
- * (lifetime.c), so this frees nothing a CPU may still run on.
+ * stacks and the scheduler reference of a task that ended itself go in its
+ * last finish_task_switch(); the reaper releases those of the tasks ended
+ * off-CPU once they are off every CPU (lifetime.c). Nothing a CPU may still
+ * run on is freed.
  */
 static void process_put_released(process_t *list)
 {
 	process_t *next;
 
+	process_release_dead_off_cpu();
 	for (; list; list = next)
 	{
 		next = list->next;

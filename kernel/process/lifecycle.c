@@ -17,9 +17,9 @@ static int wait_status_word(const process_t *p, int code)
  * adopt the orphans of init, so its death stops the system as on Linux
  * (find_child_reaper), reporting the wait status it would have produced.
  * A zombie never runs again, whether it exits itself or a killer ends it
- * off-CPU: it is dead for the scheduler, and its stacks and scheduler
- * reference go in a finish_task_switch() once it is off every CPU and
- * runqueue.
+ * off-CPU: it is dead for the scheduler. Its stacks and scheduler reference
+ * go in its own last finish_task_switch() or, ended off-CPU, in a reap once
+ * it is off every CPU and runqueue.
  */
 void process_lifecycle_publish_exit_locked(process_t *process, int code)
 {

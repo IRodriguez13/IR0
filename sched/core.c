@@ -285,12 +285,19 @@ static void finish_task_switch(task_t *prev)
 	struct ir0_cpu_local *cpu = cpu_local();
 	struct rq *rq = this_rq();
 	process_t *push = rq->push;
+	process_t *dead = NULL;
 
 	if (!atomic_read(&cpu->switch_pending) || cpu->switch_prev != prev)
 		panic("finish_task_switch: last is not the task that switched out");
 	cpu->switch_prev = NULL;
 	rq->push = NULL;
 	atomic_set_release(&cpu->switch_pending, 0);
+	/*
+	 * Linux prev_state == TASK_DEAD, read while prev is still on this CPU:
+	 * once on_cpu clears, a task ended off-CPU may be freed by its reaper.
+	 */
+	if (prev && task_to_process(prev)->task_dead == TASK_DEAD_EXITED)
+		dead = task_to_process(prev);
 	if (prev)
 		atomic_set_release(&prev->on_cpu, 0);
 	if (push)
@@ -300,11 +307,13 @@ static void finish_task_switch(task_t *prev)
 	}
 	rq_unlock_irq(rq);
 	/*
-	 * Linux put_task_stack() + put_task_struct() on a TASK_DEAD prev: every
-	 * dead task off every CPU, prev included, loses its stacks and its
-	 * scheduler reference here, on the stack of the task that switched in.
+	 * Linux put_task_stack() + put_task_struct_rcu_user() on a TASK_DEAD
+	 * prev: the task that ended itself loses its stacks and its scheduler
+	 * reference here, on this CPU, on the stack of the task that switched
+	 * in. Only prev: no other CPU's dead tasks are touched.
 	 */
-	process_free_released();
+	if (dead)
+		put_task_dead(dead);
 }
 
 /*

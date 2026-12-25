@@ -69,7 +69,7 @@ These mutexes sleep, so no spinlock is held when one is taken:
 ### kernel/process
 
 - `fork_link_lock` (`kernel/process/fork.c`, 2b) — vfork parent/child table and `fork_pending_child`.
-- `process_registry` (`kernel/process/registry_lock.c`, 1) — PID registry and process list, taken only through `process_registry_lock()` / `process_registry_unlock()`. No other spinlock may be held when it is taken.
+- `process_registry` (`kernel/process/registry_lock.c`, 1) — PID registry and process list, taken only through `process_registry_lock()` / `process_registry_unlock()`. No other spinlock may be held when it is taken. It also guards the off-CPU dead list (`dead_tasks`, `kernel/process/lifetime.c`): tasks ended while not running, which the reaper (`process_put_released()`) releases once `on_cpu` and `on_rq` are clear. A task that ends itself never joins it: `finish_task_switch()` releases only its own `prev`, after the rq lock is dropped, having read `task_dead` before clearing `prev->on_cpu`.
 
 ### kernel/signals
 

@@ -198,11 +198,17 @@ Decision (Linux `task_struct::usage`, `get_task_struct()` /
 - Lookups that return a pointer used after the registry lock is dropped take a
   reference (Linux `find_get_task_by_vpid()`); every such caller puts it.
 - Exit: `do_exit()` sets `PROCESS_DEAD` (Linux `TASK_DEAD`) and calls
-  `schedule()` one last time. `finish_task_switch(prev)` on the next task sees
-  `prev` dead, and **after** dropping the rq lock frees the kernel stack (Linux
-  `put_task_stack()`) and drops the scheduler reference. This is the release
-  point; it never runs under the rq lock, so `kfree` there does not nest
-  `heap_lock` inside it.
+  `schedule()` one last time. `finish_task_switch(prev)` on the next task, on
+  the same CPU, sees `prev` dead (`task_dead == TASK_DEAD_EXITED`, read before
+  `prev->on_cpu` clears), and **after** dropping the rq lock frees the kernel
+  stack (Linux `put_task_stack()`) and drops the scheduler reference
+  (`put_task_dead()`). This is the release point; it touches only `prev`, never
+  another CPU's dead tasks, and never runs under the rq lock, so `kfree` there
+  does not nest `heap_lock` inside it.
+- A task ended while not running (`TASK_DEAD_OFF_CPU`; Linux has none, every
+  task runs to `do_exit()`) joins the off-CPU list under the registry lock.
+  The reaper (`process_put_released()`) owns it: it releases each entry once
+  its `on_cpu` and `on_rq` are clear and leaves the others for the next reap.
 - Reap (`wait4`, or autoreap of threads) drops the registry reference (Linux
   `release_task()` → `put_task_struct_rcu_user()`); it frees no stack. The
   memory goes when the last reference drops, whichever CPU drops it.
@@ -345,7 +351,7 @@ QEMU `-smp 2` and `-smp 4` on x86_64 and arm64 `virt`.
 | P2 current | delete `current_process`; `process_get_current()` from `cpu_local()->current_task`; `asm/current.h`; host stub; retired name | `current` is a per-CPU value with one writer, `process_set_current()` | arch-guard rejects `current_process`; `make test-fast`; QEMU boot on both ISAs | yes |
 | P3 wakeup | `try_to_wake_up()` / `wake_up_process()`; 42 open-coded sites converted; dequeue on block; per-task `need_resched` | one function makes a task runnable; a wakeup between condition test and `schedule()` is not lost | ktest: wake issued between `set_current_state()` and `schedule()` returns without sleeping; arch-guard: `PROCESS_READY` assigned only in `sched/` | yes |
 | P4 struct rq | `struct rq` with the policy queue embedded; policy contract takes `struct rq *`; sched entity embedded in `task_t`; `rq->idle`; comm predicates deleted | no allocation under the rq lock; idle is chosen by position, not name | selftest: a process named `idle` (`PR_SET_NAME`) spinning gets CPU time while another spins (expected red today); `sched_selftest` for each policy | yes |
-| P5 lifetime | `refcount_t usage` in `process_t`; get/put on lookups; stack freed and scheduler ref dropped in `finish_task_switch()`; reap drops only the registry ref; threads autoreap | a task's stack and `process_t` outlive its last switch-out | ktest with a KTM checkpoint: reap before the dead task's `finish_task_switch` does not free it; fork/exit/wait loop with pmm audit clean | yes |
+| P5 lifetime | `refcount_t usage` in `process_t`; get/put on lookups; stack freed and scheduler ref dropped in `finish_task_switch()` for its own `prev` (by the reaper for a task ended off-CPU); reap drops only the registry ref; threads autoreap | a task's stack and `process_t` outlive its last switch-out | ktest with a KTM checkpoint: reap before the dead task's `finish_task_switch` does not free it; fork/exit/wait loop with pmm audit clean | yes |
 | P6 locks | remove the two recursive acquisitions; fix the `pmm_owner_audit` inversion; refcount locks to `refcount_t`; move the easy allocations out (`arp`, `udp`) | no lock is taken twice; order D8 holds | existing ktests; red/green per recursion fix | yes |
 | P7 lock order check | debug-only order checker in `includes/ir0/spinlock.h`: each lock has a level, acquiring a lower level panics (lockdep-lite) | D8 is enforced, not just written | ktest that takes two locks in reverse order panics in the debug build; full selftest run clean with the checker on | yes |
 | P8 preemptible syscalls | D10 steps 1–5 | IRQs are on in syscalls; `stime` is charged | selftest: `getrusage(RUSAGE_SELF).ru_stime > 0` after a syscall-heavy loop (red today); LTP `getrusage*` on both ISAs | yes |
