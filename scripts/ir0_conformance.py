@@ -16,6 +16,7 @@ window, process-group kill). This script never reads a whole log into memory.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import fnmatch
 import json
 import os
@@ -37,6 +38,8 @@ VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(8)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 MS_RE = re.compile(r"^# ms (\d+)\s*$")
+# What a case missing from case-ms-<arch>.txt is taken to need.
+DEFAULT_CASE_MS = 200
 RESULT_RE = re.compile(
     r"^(ok|not ok) (\d+) ([A-Za-z0-9_.+-]+)(?: # (SKIP TCONF|ERROR BROK)(.*))?\s*$"
 )
@@ -397,6 +400,10 @@ def parse_conformance(log: Path) -> dict:
         if line == CONF_DONE:
             done = True
             continue
+        # The next guest of a sharded run: its panics count again.
+        if line == "KTAP version 1":
+            done = False
+            continue
         if line.startswith("# IR0_CONFORMANCE_SUMMARY"):
             summary = line[2:]
             continue
@@ -734,6 +741,58 @@ def ltp_build(args: argparse.Namespace) -> int:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def shard_cases(names: list[str], arch: str, shards: int) -> list[list[str]]:
+    """@names split in @shards lists of about the same time, by what each
+    case took in a gate (case-ms-<arch>.txt; a case not there counts as
+    DEFAULT_CASE_MS), each list in run order."""
+    weight: dict[str, int] = {}
+    table = ROOT / "tests" / "conformance" / f"case-ms-{arch}.txt"
+    if table.is_file():
+        for line in table.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2 and not line.startswith("#") and parts[1].isdigit():
+                weight[parts[0]] = int(parts[1])
+    load = [0] * shards
+    owner: dict[str, int] = {}
+    # Longest first, each to the least loaded shard.
+    for name in sorted(names, key=lambda n: -weight.get(n, DEFAULT_CASE_MS)):
+        k = load.index(min(load))
+        owner[name] = k
+        load[k] += weight.get(name, DEFAULT_CASE_MS)
+    return [[n for n in names if owner[n] == k] for k in range(shards)]
+
+
+def run_shards(args: argparse.Namespace, log: Path) -> int:
+    """The whole suite in args.shards guests at once, one shard each, its
+    log log.shard<k>; the logs end up one after the other in @log."""
+    ltp = Path(args.ltp_dir) if args.ltp_dir else None
+    names = select_cases("*", Path(args.cases), ltp)
+    jobs = []
+    for k, part in enumerate(shard_cases(names, args.arch, args.shards)):
+        fd, name = tempfile.mkstemp(prefix="ir0-conf-shard.", dir=os.environ.get("TMPDIR"))
+        with os.fdopen(fd, "w") as fp:
+            fp.write("".join(f"{n}\n" for n in part))
+        sub = argparse.Namespace(**vars(args))
+        sub.log = f"{log}.shard{k}"
+        sub.only_file = Path(name)
+        jobs.append(sub)
+    with concurrent.futures.ThreadPoolExecutor(len(jobs)) as pool:
+        rcs = list(pool.map(lambda sub: boot(sub, CONF_DONE, [DUP_DEVICE_ID]), jobs))
+    with log.open("wb") as out:
+        for sub in jobs:
+            sub.only_file.unlink(missing_ok=True)
+            part = Path(sub.log)
+            if part.is_file():
+                out.write(part.read_bytes())
+    for sub, rc in zip(jobs, rcs):
+        if rc != 0:
+            print(f"ir0-conformance: QEMU runner rc={rc} log={sub.log}", file=sys.stderr)
+        part = Path(sub.log)
+        if not part.is_file() or smp_bringup_failed(part, args.smp) or klog_records_split(part):
+            return 1
+    return max(rcs)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -782,6 +841,9 @@ def main() -> int:
             # 'not ok' case or kernel panic before it; no baseline judging.
             p.add_argument("--done", default="",
                            help="stop at this regex instead of the full run")
+            # The whole suite on N guests at once (a QEMU run without
+            # --only or --done); the verdict is the one of a single run.
+            p.add_argument("--shards", type=int, default=1)
     p = sub.add_parser("ltp-build")
     p.add_argument("--ltp-src", required=True)
     p.add_argument("--cases", required=True)
@@ -809,7 +871,12 @@ def main() -> int:
         rc = boot(args, args.done, [r"not ok [0-9]", r"KERNEL PANIC"])
         print(f"ir0-conformance: smoke until {args.done!r} rc={rc} log={log}")
         return rc
-    if args.cmd == "run":
+    if (args.cmd == "run" and args.mode == "conformance" and args.shards > 1 and
+            only is None and args.platform == "qemu"):
+        rc = run_shards(args, log)
+        if rc != 0 or not log.is_file():
+            return 1
+    elif args.cmd == "run":
         if args.mode == "conformance":
             rc = boot(args, CONF_DONE, [DUP_DEVICE_ID])
         elif args.mode == "workload":

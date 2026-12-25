@@ -27,6 +27,8 @@ LTP_SRC ?=
 # patterns of case names). The judge then answers for those only and says
 # the run is no gate result; gate_check.sh always runs the whole suite.
 CONF_ONLY ?=
+# The full suite runs on this many guests at once (a filtered run on one).
+CONF_SHARDS ?= 2
 CONF_ONLY_ARG := $(if $(strip $(CONF_ONLY)),--only "$(CONF_ONLY)")
 CONF_DONE_NOTE = $(if $(strip $(CONF_ONLY)),FILTERED to $(CONF_ONLY): not a gate result,no regressions against the baseline)
 LTP_CC_X86 ?= x86_64-linux-musl-gcc
@@ -71,6 +73,7 @@ ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
 		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
 		--log $(HOST_TMP)/ir0-conformance-x86.log \
 		--summary $(HOST_TMP)/ir0-conformance-x86.json --smp $(QEMU_SMP) \
+		--shards $(CONF_SHARDS) \
 		--cpu "$(QEMU_CPU)" $${ltp:+--ltp-dir "$$ltp"} \
 		--ksft-dir $(KERNEL_ROOT)/build/selftests/x86_64
 	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-x86.log
@@ -109,6 +112,7 @@ ir0-conformance-arm64: kernel-arm64-product.bin ksft-suite-arm64 \
 		--baseline $(CONFORMANCE_DIR)/baseline-arm64.txt \
 		--log $(HOST_TMP)/ir0-conformance-arm64.log \
 		--summary $(HOST_TMP)/ir0-conformance-arm64.json --smp $(QEMU_SMP) \
+		--shards $(CONF_SHARDS) \
 		--ksft-dir $(KERNEL_ROOT)/build/selftests/arm64
 	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-arm64.log
 	@echo "✓ ir0-conformance-arm64 ($(CONF_DONE_NOTE))"
