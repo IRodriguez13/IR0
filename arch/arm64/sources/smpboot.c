@@ -162,6 +162,7 @@ void cpu_local_timer_init(void)
 		klog_warn("SMP", "AP interrupt controller interface not set up");
 		return;
 	}
+	arch_counter_set_user_access();
 	arch_timer_periodic_arm();
 }
 

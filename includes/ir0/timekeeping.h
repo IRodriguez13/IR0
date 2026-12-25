@@ -35,6 +35,8 @@ struct clocksource
 	const char *name;
 	uint64_t (*read)(void);
 	uint64_t mult;
+	/* How the vDSO reads the same counter; VDSO_CLOCKMODE_NONE: it cannot. */
+	unsigned int vdso_clock_mode;
 };
 
 /*
@@ -43,6 +45,14 @@ struct clocksource
  * Until a source is registered, time advances one tick at a time.
  */
 void clocksource_register_hz(struct clocksource *cs, uint64_t hz);
+
+struct vdso_data;
+
+/*
+ * From now on keep @vd, the page mapped as [vvar], a copy of the clock the
+ * vDSO reads (Linux update_vsyscall()).
+ */
+void timekeeping_set_vdso_data(struct vdso_data *vd);
 
 /* Name of the timekeeping source: the counter's, or "jiffies". */
 const char *clocksource_name(void);

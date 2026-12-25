@@ -71,7 +71,8 @@ ARM64_BACKEND_OBJS = \
 	arch/arm64/sources/msi.o \
 	arch/arm64/sources/pci_config.o \
 	drivers/rtc/rtc_pl031.o \
-	arch/arm64/sources/vdso.o \
+	arch/arm64/vdso/blob.o \
+	arch/arm64/vdso/vdso_blob_embed.o \
 	arch/arm64/sources/mm_ops.o \
 	arch/arm64/sources/dma.o \
 	drivers/tty/pl011.o \

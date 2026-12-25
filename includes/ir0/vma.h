@@ -59,6 +59,23 @@ struct vm_operations
 	int (*page_mkwrite)(struct mmap_region *vma, uint64_t pgoff);
 	/* madvise(MADV_REMOVE): the pages read as zeros from now on. */
 	int (*punch)(struct mmap_region *vma, uint64_t pgoff, size_t npages);
+	/* What /proc/<pid>/maps shows for a mapping without a file. */
+	const char *(*name)(const struct mmap_region *vma);
+};
+
+/*
+ * Pages the kernel maps into every process (Linux struct
+ * vm_special_mapping): the same frames for all, copied on a write. @pages
+ * holds @npages frames; when it is NULL they are made on first use from the
+ * @len bytes at @data.
+ */
+struct vm_special_mapping
+{
+	const char *name;
+	const void *data;
+	size_t len;
+	uintptr_t *pages;
+	size_t npages;
 };
 
 /*
@@ -177,11 +194,11 @@ int mm_unmap_range(struct process *p, uintptr_t start, uintptr_t end);
 int mm_move_range(struct process *p, uintptr_t from, size_t len, uintptr_t to,
 		  int keep_old);
 /*
- * Map a copy of the kernel's @data, code for the process, at @start. Takes
- * mmap_lock itself. 0 or -errno.
+ * Map the pages of @sm at @start with PROT_* @prot (Linux
+ * _install_special_mapping()). Takes mmap_lock itself. 0 or -errno.
  */
-int install_special_mapping(struct process *p, uintptr_t start,
-			    const void *data, size_t len);
+int install_special_mapping(struct process *p, uintptr_t start, int prot,
+			    struct vm_special_mapping *sm);
 /*
  * Linux __vm_enough_memory(), OVERCOMMIT_GUESS: 0 for a request larger than
  * all RAM and swap together. Memory is given out at first access, so a

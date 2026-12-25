@@ -27,3 +27,9 @@ static inline uint64_t vdso_user_base(void)
 {
 	return (uint64_t)IR0_ARCH_VDSO_USER_BASE;
 }
+
+/* The [vvar] page sits just below the vDSO (its linker script: vdso_vvar). */
+static inline uint64_t vdso_vvar_base(void)
+{
+	return vdso_user_base() - 4096UL;
+}

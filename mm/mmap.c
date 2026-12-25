@@ -474,29 +474,3 @@ void mapping_wrprotect_range(const void *mapping, uint64_t first, uint64_t count
 		mm_put(mm);
 	}
 }
-
-int install_special_mapping(process_t *p, uintptr_t start, const void *data,
-			    size_t len)
-{
-	size_t size = (len + PAGE_SIZE_4KB - 1) & (size_t)PAGE_FRAME_MASK;
-	long ret;
-
-	mmap_write_lock(p->mm);
-	ret = mm_mmap_region(p, NULL, start, size, PROT_READ | PROT_WRITE,
-			     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0);
-	if (ret > 0)
-		ret = mm_populate(p, start, start + size, 1);
-	mmap_write_unlock(p->mm);
-	if (ret == 0)
-		ret = copy_to_user_mm(process_pgd(p), start, data, len);
-	if (ret != 0)
-		return (int)ret;
-	mmap_write_lock(p->mm);
-	ret = mm_apply_vma_prot(p, start, start + size, PROT_READ | PROT_EXEC);
-	if (ret == 0 &&
-	    protect_user_region_in_directory(process_pgd(p), start, size,
-					     PAGE_EXEC) != 0)
-		ret = -ENOMEM;
-	mmap_write_unlock(p->mm);
-	return (int)ret;
-}

@@ -11,7 +11,9 @@
 
 #include "conf.h"
 #include <signal.h>
+#include <elf.h>
 #include <sys/mman.h>
+#include <time.h>
 
 #define WAIT_MS 5000L
 #define SYSCALL_STOPS_MAX 40
@@ -21,6 +23,14 @@
 #define ALARM_COUNT 30
 #define WAKE_COUNT 200
 #define ALARM_STOPS_MAX 200000
+#define VDSO_READS 50
+#define VDSO_STOPS_MAX 400
+/* vdso(7): the name of clock_gettime() in the vDSO of each ISA. */
+#if defined(__x86_64__)
+#define VDSO_CLOCK_GETTIME "__vdso_clock_gettime"
+#else
+#define VDSO_CLOCK_GETTIME "__kernel_clock_gettime"
+#endif
 
 /* <linux/ptrace.h> values, not in every libc. */
 #define PT_TRACEME 0
@@ -335,6 +345,132 @@ int ptrace_signal_stops(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(RT_SIGNALED(status));
 	EXPECT(RT_TERMSIG(status), SIGTERM);
+	return CONF_PASS;
+}
+
+typedef int (*vdso_clock_fn)(long clock, struct timespec *ts);
+
+/* @name in the dynamic symbols of the vDSO (what libc's lookup does), or NULL. */
+static void *vdso_sym(const char *name)
+{
+	const Elf64_Ehdr *eh = (const Elf64_Ehdr *)rt_getauxval(AT_SYSINFO_EHDR);
+	const Elf64_Phdr *ph;
+	const Elf64_Dyn *dyn = NULL;
+	const Elf64_Sym *sym = NULL;
+	const Elf32_Word *hash = NULL;
+	const char *str = NULL;
+	uintptr_t bias = 0;
+	Elf32_Word i;
+	int n;
+
+	if (!eh)
+		return NULL;
+	ph = (const Elf64_Phdr *)((const char *)eh + eh->e_phoff);
+	for (n = 0; n < eh->e_phnum; n++)
+	{
+		if (ph[n].p_type == PT_LOAD && ph[n].p_offset == 0)
+			bias = (uintptr_t)eh - ph[n].p_vaddr;
+		else if (ph[n].p_type == PT_DYNAMIC)
+			dyn = (const Elf64_Dyn *)((const char *)eh + ph[n].p_offset);
+	}
+	for (; dyn && dyn->d_tag != DT_NULL; dyn++)
+	{
+		if (dyn->d_tag == DT_SYMTAB)
+			sym = (const Elf64_Sym *)(dyn->d_un.d_ptr + bias);
+		else if (dyn->d_tag == DT_STRTAB)
+			str = (const char *)(dyn->d_un.d_ptr + bias);
+		else if (dyn->d_tag == DT_HASH)
+			hash = (const Elf32_Word *)(dyn->d_un.d_ptr + bias);
+	}
+	if (!sym || !str || !hash)
+		return NULL;
+	for (i = 0; i < hash[1]; i++)
+	{
+		const char *a = str + sym[i].st_name;
+		const char *b = name;
+
+		while (*a && *a == *b)
+			a++, b++;
+		if (*a == *b && sym[i].st_shndx != SHN_UNDEF)
+			return (void *)(sym[i].st_value + bias);
+	}
+	return NULL;
+}
+
+static long ts_ns(const struct timespec *ts)
+{
+	return ts->tv_sec * 1000000000L + ts->tv_nsec;
+}
+
+/*
+ * Reads the clocks through the vDSO, then once through the system call
+ * between two vDSO reads: exit 0 when each read follows the one before.
+ */
+static void read_vdso_clocks(void)
+{
+	vdso_clock_fn clock_fn = (vdso_clock_fn)vdso_sym(VDSO_CLOCK_GETTIME);
+	static const long clocks[] = { CLOCK_MONOTONIC, CLOCK_REALTIME,
+				       CLOCK_MONOTONIC_COARSE, CLOCK_BOOTTIME };
+	struct timespec a;
+	struct timespec b;
+	struct timespec c;
+	unsigned int k;
+	int i;
+
+	if (!clock_fn)
+		rt_exit(100);
+	for (k = 0; k < sizeof(clocks) / sizeof(clocks[0]); k++)
+	{
+		if (clock_fn(clocks[k], &a) != 0)
+			rt_exit(101);
+		for (i = 0; i < VDSO_READS; i++)
+		{
+			if (clock_fn(clocks[k], &b) != 0 || ts_ns(&b) < ts_ns(&a) ||
+			    b.tv_nsec < 0 || b.tv_nsec >= 1000000000L)
+				rt_exit(102);
+			a = b;
+		}
+	}
+	if (clock_fn(CLOCK_MONOTONIC, &a) != 0 ||
+	    S2(SYS_clock_gettime, CLOCK_MONOTONIC, &b) != 0 ||
+	    clock_fn(CLOCK_MONOTONIC, &c) != 0)
+		rt_exit(103);
+	if (ts_ns(&a) > ts_ns(&b) || ts_ns(&b) > ts_ns(&c))
+		rt_exit(104);
+	rt_exit(0);
+}
+
+/*
+ * vdso(7): clock_gettime() in the vDSO reads the clock without entering
+ * the kernel, so a tracer sees only the one real call, and its times agree
+ * with those of the system call.
+ */
+int vdso_clock_gettime_no_syscall(void)
+{
+	struct pt_syscall_info info;
+	int clock_calls = 0;
+	int status = 0;
+	long pid = traced_child(read_vdso_clocks);
+	int i;
+
+	CHECK(pid > 0);
+	EXPECT(next_stop(pid, &status), SIGSTOP);
+	EXPECT(pt(PT_SETOPTIONS, pid, 0, PT_O_TRACESYSGOOD), 0);
+	for (i = 0; i < VDSO_STOPS_MAX; i++)
+	{
+		EXPECT(pt(PT_SYSCALL, pid, 0, 0), 0);
+		EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+		if (!PT_STOPPED(status))
+			break;
+		CHECK(pt(PT_GET_SYSCALL_INFO, pid, sizeof(info),
+			 (long)&info) > 0);
+		if (info.op == PT_INFO_ENTRY &&
+		    info.u.entry.nr == SYS_clock_gettime)
+			clock_calls++;
+	}
+	CHECK(RT_EXITED(status));
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(clock_calls, 1);
 	return CONF_PASS;
 }
 

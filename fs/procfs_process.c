@@ -13,7 +13,6 @@
 #include <ir0/file.h>
 #include <ir0/fs_struct.h>
 #include <ir0/inode.h>
-#include <ir0/vdso.h>
 #include <ir0/vma.h>
 #include <ir0/ptrace.h>
 
@@ -1009,8 +1008,8 @@ static const char *proc_vma_name(const proc_fs_snap_t *snap,
 	if (start < snap->stack_start + snap->stack_size &&
 	    vma_end(r) > snap->stack_start)
 		return "[stack]";
-	if (vdso_have() && start == vdso_user_base())
-		return "[vdso]";
+	if (r->vm_ops && r->vm_ops->name)
+		return r->vm_ops->name(r);
 	return NULL;
 }
 

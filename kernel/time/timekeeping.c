@@ -13,6 +13,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/timekeeping.h>
+#include <ir0/abi/vdso_data.h>
+#include <ir0/atomic.h>
 #include <ir0/seqlock.h>
 #include <ir0/spinlock.h>
 
@@ -32,6 +34,7 @@ static struct
 	uint64_t base_ns;
 	uint64_t coarse_ns;
 	int64_t real_offset_ns;
+	struct vdso_data *vdata;
 } tk = { .seq = SEQCNT_ZERO };
 
 static ir0_spinlock_t tk_lock = IR0_SPINLOCK_INIT(IR0_LOCK_TIMEKEEPING);
@@ -131,8 +134,29 @@ static unsigned long tk_write_begin(void)
 	return flags;
 }
 
+/* Publish the clock to the vDSO under its own count (Linux update_vsyscall()). */
+static void tk_update_vdso(void)
+{
+	volatile uint32_t *seq;
+
+	if (!tk.vdata)
+		return;
+	seq = &tk.vdata->seq;
+	*seq = *seq + 1;
+	smp_wmb();
+	tk.vdata->clock_mode = tk.cs ? tk.cs->vdso_clock_mode : VDSO_CLOCKMODE_NONE;
+	tk.vdata->cycle_last = tk.base_cycles;
+	tk.vdata->mult = tk.cs ? tk.cs->mult : 0;
+	tk.vdata->base_ns = tk.base_ns;
+	tk.vdata->coarse_ns = tk.coarse_ns;
+	tk.vdata->real_offset_ns = tk.real_offset_ns;
+	smp_wmb();
+	*seq = *seq + 1;
+}
+
 static void tk_write_end(unsigned long flags)
 {
+	tk_update_vdso();
 	write_seqcount_end(&tk.seq);
 	ir0_spin_unlock_irqrestore(&tk_lock, flags);
 }
@@ -159,6 +183,14 @@ void timekeeping_set_real_ns(uint64_t ns)
 	unsigned long flags = tk_write_begin();
 
 	tk.real_offset_ns = (int64_t)(ns - tk_now_ns());
+	tk_write_end(flags);
+}
+
+void timekeeping_set_vdso_data(struct vdso_data *vd)
+{
+	unsigned long flags = tk_write_begin();
+
+	tk.vdata = vd;
 	tk_write_end(flags);
 }
 

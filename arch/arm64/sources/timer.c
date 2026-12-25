@@ -21,10 +21,16 @@
 #include <ir0/smp.h>
 #include <ir0/irq.h>
 #include <ir0/timekeeping.h>
+#include <asm/vdso_contract.h>
 #include "irq_backend.h"
 #include "timer.h"
 
 #define CNTP_CTL_ENABLE		1UL
+/* CNTKCTL_EL1: EL0 reads CNTPCT_EL0 / CNTVCT_EL0, uses the EL0 timers. */
+#define CNTKCTL_EL0PCTEN	(1UL << 0)
+#define CNTKCTL_EL0VCTEN	(1UL << 1)
+#define CNTKCTL_EL0VTEN		(1UL << 8)
+#define CNTKCTL_EL0PTEN		(1UL << 9)
 
 static uint64_t g_cntfrq;
 static volatile int g_timer_irq_seen;
@@ -144,9 +150,20 @@ static void arch_timer_irq(uint32_t irq, void *data)
 	tick_handle_periodic();
 }
 
+void arch_counter_set_user_access(void)
+{
+	uint64_t ctl;
+
+	__asm__ volatile("mrs %0, cntkctl_el1" : "=r"(ctl));
+	ctl &= ~(CNTKCTL_EL0VCTEN | CNTKCTL_EL0VTEN | CNTKCTL_EL0PTEN);
+	ctl |= CNTKCTL_EL0PCTEN;
+	__asm__ volatile("msr cntkctl_el1, %0; isb" :: "r"(ctl) : "memory");
+}
+
 /* Platform setup: take the timer PPI; the tick starts at IRQ unmask. */
 void timer_init(void)
 {
+	arch_counter_set_user_access();
 	(void)cntfrq();
 	(void)irq_request(ARM64_IRQ_PHYS_TIMER, arch_timer_irq, NULL,
 			  "arch_timer");
@@ -155,6 +172,7 @@ void timer_init(void)
 static struct clocksource arch_counter = {
 	.name = "arch_sys_counter",
 	.read = timer_read,
+	.vdso_clock_mode = VDSO_CLOCKMODE_ARCHTIMER,
 };
 
 void time_init(void)

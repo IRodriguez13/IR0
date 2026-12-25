@@ -16,14 +16,21 @@
 
 #include <ir0/sigtramp.h>
 #include <ir0/errno.h>
+#include <ir0/mman.h>
 #include <ir0/vma.h>
 
 static const uint8_t sigtramp_code[] = IR0_ARCH_SIGTRAMP_CODE;
+
+static struct vm_special_mapping sigtramp_mapping = {
+	.name = "[sigpage]",
+	.data = sigtramp_code,
+	.len = sizeof(sigtramp_code),
+};
 
 int sigtramp_map(struct process *proc)
 {
 	if (!sigtramp_addr())
 		return -ENOSYS;
 	return install_special_mapping(proc, (uintptr_t)sigtramp_addr(),
-				       sigtramp_code, sizeof(sigtramp_code));
+				       PROT_READ | PROT_EXEC, &sigtramp_mapping);
 }

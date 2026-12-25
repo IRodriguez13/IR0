@@ -29,4 +29,7 @@ static inline uint64_t vdso_ehdr(void)
 const uint8_t *vdso_blob_start(void);
 size_t vdso_blob_size(void);
 
+/* Make the [vvar] page and start publishing the clock into it, at boot. */
+void vdso_init(void);
+/* Map [vvar] and [vdso] into @proc at exec. 0 or -errno. */
 int vdso_map(struct process *proc);

@@ -21,8 +21,11 @@
 #include <ir0/kmem.h>
 #include <ir0/ktm/checkpoint.h>
 #include <ir0/mman.h>
+#include <ir0/mm_alloc.h>
 #include <ir0/mm_struct.h>
+#include <ir0/mutex.h>
 #include <ir0/open_flags.h>
+#include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
 #include <ir0/process.h>
@@ -170,6 +173,108 @@ long mm_mmap_region(process_t *p, struct file *file, uintptr_t addr, size_t len,
 		(void)mm_populate(p, va, va + len, (prot & PROT_WRITE) &&
 				  (flags & MAP_TYPE) == MAP_PRIVATE);
 	return (long)va;
+}
+
+static DEFINE_MUTEX(special_mapping_lock);
+
+static int special_mapping_fault(struct mmap_region *vma, uint64_t pgoff,
+				 unsigned int flags, uintptr_t *phys)
+{
+	const struct vm_special_mapping *sm = vma->vm_private_data;
+
+	(void)flags;
+	if (pgoff >= sm->npages)
+		return -EFAULT;
+	*phys = sm->pages[pgoff];
+	pmm_frame_get(*phys);
+	return 0;
+}
+
+static const char *special_mapping_name(const struct mmap_region *vma)
+{
+	return ((const struct vm_special_mapping *)vma->vm_private_data)->name;
+}
+
+static const struct vm_operations special_mapping_vmops = {
+	.fault = special_mapping_fault,
+	.name = special_mapping_name,
+};
+
+/* The frames of @sm, made from its data the first time. */
+static int special_mapping_pages(struct vm_special_mapping *sm)
+{
+	size_t npages = (sm->len + PAGE_SIZE_4KB - 1) / PAGE_SIZE_4KB;
+	uintptr_t *pages;
+	size_t i;
+	int ret = 0;
+
+	mutex_lock(&special_mapping_lock);
+	if (sm->pages)
+		goto out;
+	pages = kcalloc(npages, sizeof(*pages));
+	if (!pages)
+	{
+		ret = -ENOMEM;
+		goto out;
+	}
+	for (i = 0; i < npages; i++)
+	{
+		size_t off = i * PAGE_SIZE_4KB;
+		size_t n = sm->len - off < PAGE_SIZE_4KB ? sm->len - off : PAGE_SIZE_4KB;
+		uint8_t *va;
+
+		pages[i] = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+		if (!pages[i])
+			break;
+		va = phys_to_virt(pages[i]);
+		memcpy(va, (const uint8_t *)sm->data + off, n);
+		memset(va + n, 0, PAGE_SIZE_4KB - n);
+	}
+	if (i < npages)
+	{
+		while (i--)
+			pmm_frame_put(pages[i]);
+		kfree(pages);
+		ret = -ENOMEM;
+		goto out;
+	}
+	sm->npages = npages;
+	sm->pages = pages;
+out:
+	mutex_unlock(&special_mapping_lock);
+	return ret;
+}
+
+int install_special_mapping(process_t *p, uintptr_t start, int prot,
+			    struct vm_special_mapping *sm)
+{
+	struct mmap_region *vma;
+	uintptr_t va;
+	int ret;
+
+	ret = special_mapping_pages(sm);
+	if (ret != 0)
+		return ret;
+	vma = kcalloc(1, sizeof(*vma));
+	if (!vma)
+		return -ENOMEM;
+	mmap_write_lock(p->mm);
+	ret = mm_mmap_place(p, start, sm->npages * PAGE_SIZE_4KB, MAP_FIXED, &va);
+	if (ret == 0)
+	{
+		vma->addr = (void *)va;
+		vma->length = sm->npages * PAGE_SIZE_4KB;
+		vma->prot = prot;
+		vma->flags = MAP_PRIVATE;
+		vma->vm_ops = &special_mapping_vmops;
+		vma->vm_private_data = sm;
+		vma->mapping = sm;
+		vma_link(p->mm, vma);
+	}
+	mmap_write_unlock(p->mm);
+	if (ret != 0)
+		kfree(vma);
+	return ret;
 }
 
 void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)

@@ -1007,28 +1007,8 @@ $(ALL_OBJS) $(ALL_OBJS_TEST): $(KERNEL_ROOT)/Makefile
 
 # BUILD RULES
 
-# x86-64 vDSO (musl AT_SYSINFO_EHDR / __vdso_clock_gettime)
-VDSO_DIR = arch/x86-64/vdso
-VDSO_SO = $(VDSO_DIR)/vdso.so
-VDSO_OBJ = $(VDSO_DIR)/vdso.o
-VDSO_EMBED = $(VDSO_DIR)/vdso_blob_embed.o
-VDSO_CFLAGS = -m64 -fPIC -fno-stack-protector -fno-builtin -nostdlib -c
-
-$(VDSO_OBJ): $(VDSO_DIR)/vdso.S
-	@echo "  AS      $< (vDSO)"
-	@$(CC) $(VDSO_CFLAGS) $< -o $@
-
-$(VDSO_SO): $(VDSO_OBJ) $(VDSO_DIR)/vdso.lds
-	@echo "  LD      $@ (vDSO)"
-	@$(LD) -m elf_x86_64 -shared -nostdlib -T $(VDSO_DIR)/vdso.lds -o $@ $(VDSO_OBJ)
-
-$(VDSO_EMBED): $(VDSO_SO)
-	@echo "  OBJCOPY $< → $@"
-	@cd $(VDSO_DIR) && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
-		--rename-section .data=.rodata,alloc,load,readonly,data,contents \
-		--add-section .note.GNU-stack=/dev/null \
-		--set-section-flags .note.GNU-stack=noload,readonly \
-		vdso.so vdso_blob_embed.o
+# Each ISA's vDSO: the generic clock reads of lib/vdso with its counter.
+include $(wildcard arch/*/vdso/vdso.mk)
 
 IR0_BUILD_DEFINES = \
 	-DIR0_BUILD_DATE_STRING="\"$(IR0_BUILD_DATE)\"" \

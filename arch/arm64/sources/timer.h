@@ -31,3 +31,9 @@ void arch_timer_oneshot_disarm(void);
 
 /** Periodic EL1 physical timer at CONFIG_TICK_RATE_HZ (CNTP_TVAL reload). */
 void arch_timer_periodic_arm(void);
+
+/*
+ * Let EL0 read the counter the kernel keeps time with, for the vDSO, and
+ * nothing else of the timer (Linux arch_counter_set_user_access()). Per CPU.
+ */
+void arch_counter_set_user_access(void);

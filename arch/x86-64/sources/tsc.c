@@ -18,6 +18,7 @@
 #include <drivers/timer/pit/pit.h>
 #include <asm/apic.h>
 #include <asm/processor.h>
+#include <asm/vdso_contract.h>
 #include <ir0/delay.h>
 #include <ir0/cpu.h>
 #include <ir0/ktm/klog.h>
@@ -79,6 +80,7 @@ static uint64_t pit_calibrate_tsc(void)
 static struct clocksource tsc_clocksource = {
 	.name = "tsc",
 	.read = timer_read,
+	.vdso_clock_mode = VDSO_CLOCKMODE_TSC,
 };
 
 /*

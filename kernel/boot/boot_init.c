@@ -62,6 +62,7 @@
 #include <ir0/buffer.h>
 #include <ir0/direct_map.h>
 #include <ir0/devfs.h>
+#include <ir0/vdso.h>
 #include "boot_init.h"
 
 void boot_firmware_init(uintptr_t firmware_handle)
@@ -247,6 +248,7 @@ void boot_rootfs_init(void)
 void boot_process_init(void)
 {
 	process_init();
+	vdso_init();
 	ir0_swap_init();
 	process_exit_bind_product();
 	klog_info("PROCESSES", "Registered and Initialized OK");
