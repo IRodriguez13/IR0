@@ -10,7 +10,7 @@
 use crate::errno::{Result, EINVAL, EMSGSIZE};
 use crate::heap::HeapArray;
 use crate::net::{NetDev, PacketBuf, ETH_ALEN};
-use crate::sync::{Completion, SpinLock};
+use crate::sync::{Completion, Mutex, SpinLock};
 
 /// Linux netdev_max_backlog.
 const BACKLOG_MAX: usize = 1000;
@@ -59,8 +59,10 @@ static BACKLOG: SpinLock<Backlog> = SpinLock::new_leaf(Backlog {
     head: 0,
     len: 0,
 });
-/// True while a drainer runs.
-static DRAINING: SpinLock<bool> = SpinLock::new_leaf(false);
+/// Held while a task drains: another waits for it, so what this task
+/// queued (to lo) is delivered when its drain() returns, as Linux delivers
+/// it in the softirq that ends the send.
+static DRAIN: Mutex<()> = Mutex::new(());
 static RX_WAKE: Completion = Completion::new();
 
 /// A driver received `frame`: queue a copy, for any context.
@@ -80,28 +82,16 @@ pub fn rx(dev: NetDev, frame: &[u8]) {
     RX_WAKE.complete();
 }
 
-/// Process the backlog. Task context; returns at once if another drains.
+/// Process the backlog. Task context, no lock held: waits for a drain
+/// that runs on another CPU, then takes what is left.
 pub fn drain() {
+    let _draining = DRAIN.lock();
     loop {
-        {
-            let mut draining = DRAINING.lock();
-            if *draining {
-                return;
-            }
-            *draining = true;
-        }
-        loop {
-            let item = BACKLOG.lock().pop();
-            let Some((dev, frame)) = item else {
-                break;
-            };
-            receive(dev, frame.as_slice());
-        }
-        *DRAINING.lock() = false;
-        // A frame queued after the last pop, while another drainer gave up.
-        if BACKLOG.lock().len == 0 {
+        let item = BACKLOG.lock().pop();
+        let Some((dev, frame)) = item else {
             return;
-        }
+        };
+        receive(dev, frame.as_slice());
     }
 }
 

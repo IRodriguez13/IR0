@@ -192,3 +192,20 @@ search. Keep entries short; the commit holds the details.
 - **Fix:** every answer and every ack is flushed as a datagram of its own.
 - **Prevention:** compare datagram boundaries, not only bytes, with Linux
   when a protocol is message based.
+
+### A datagram over lo missed the sender's next receive under SMP (2026-12-25)
+
+- **Symptom:** sock_udp_send_uses_peer failed once in a full run (recvfrom
+  with MSG_DONTWAIT right after sendto over lo returned EAGAIN); a new raw
+  IP_HDRINCL case failed the same way every time.
+- **Root cause:** the receive backlog had a drainer flag: a task that found
+  another CPU draining returned at once, before that drainer had delivered
+  the frame the task itself had just queued to lo.
+- **Found by:** reordering two receives in the failing case made it pass,
+  which pointed at who drains; a stress case (3000 send+recv pairs against
+  another CPU's lo traffic) then failed 3 of 3 runs.
+- **Fix:** the drain is a sleeping mutex: a second drainer waits for the
+  first and takes what is left, so a send's lo frames are delivered when
+  the sender's poll returns, as Linux does in the softirq that ends the send.
+- **Prevention:** a "someone else is doing it" shortcut must still wait for
+  the work the caller depends on.

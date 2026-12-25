@@ -1695,6 +1695,52 @@ int sock_packet_filter(void)
 	return CONF_PASS;
 }
 
+/*
+ * A datagram sent over lo is there for the sender's next non-blocking
+ * receive, while another CPU's traffic keeps the backlog being drained
+ * elsewhere (Linux delivers it in the softirq that ends the send).
+ */
+int sock_lo_send_then_recv_smp(void)
+{
+	struct in_addr4 a = loopback(0), b = loopback(0);
+	unsigned int len = sizeof(a);
+	long r, c, noise, pid;
+	int status = 0;
+	int misses = 0;
+	char buf[8];
+
+	OK(r, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, r, &a, sizeof(a)), 0);
+	EXPECT(S3(SYS_getsockname, r, &a, &len), 0);
+	OK(noise, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, noise, &b, sizeof(b)), 0);
+	len = sizeof(b);
+	EXPECT(S3(SYS_getsockname, noise, &b, &len), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		long s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+
+		/* Traffic and receives of its own, until killed. */
+		for (;;)
+		{
+			(void)S6(SYS_sendto, s, "n", 1, 0, &b, sizeof(b));
+			(void)S6(SYS_recvfrom, noise, buf, sizeof(buf), MSG_DONTWAIT, 0, 0);
+		}
+	}
+	OK(c, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	for (int i = 0; i < 3000; i++)
+	{
+		if (S6(SYS_sendto, c, "lo", 2, 0, &a, sizeof(a)) != 2 ||
+		    S6(SYS_recvfrom, r, buf, sizeof(buf), MSG_DONTWAIT, 0, 0) != 2)
+			misses++;
+	}
+	(void)S2(SYS_kill, pid, 9);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(misses, 0);
+	return CONF_PASS;
+}
+
 /* What getsockopt(2) says of @name on @s, or -1. */
 static long sock_buf(long s, int name)
 {
