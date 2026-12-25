@@ -28,5 +28,16 @@ void tty_open_session(const struct file *f, struct tty_struct *tty);
 int64_t tty_session_ioctl(struct tty_struct *tty, uint32_t request, void *arg);
 /* console_ioctl(2): the VT_* and KD* requests. */
 int64_t vt_ioctl(struct tty_struct *tty, uint32_t request, void *arg);
-/* A KD_GRAPHICS program owns the screen. */
-int vt_is_graphics(void);
+/* A KD_GRAPHICS program owns @console's screen. */
+int vt_is_graphics(unsigned int console);
+/*
+ * Make allocated @console the foreground one (Linux set_console()): a
+ * VT_PROCESS owner of the current one is asked first, and a KD_GRAPHICS
+ * one under VT_AUTO keeps the screen. Safe from interrupt context.
+ */
+void set_console(unsigned int console);
+
+/* The terminal of @console, below VT_NR_CONSOLES (/dev/tty<console + 1>). */
+struct tty_struct *vc_tty(unsigned int console);
+/* Linux VT_IS_IN_USE(): allocated and open. */
+int vt_in_use(unsigned int console);

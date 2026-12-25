@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * IR0 virtual terminal — single cursor_pos for /dev/console, TTY echo,
+ * IR0 virtual terminals (Linux drivers/tty/vt/vt.c): TTY echo,
  * kernel print() and klog: ANSI/CSI parsing, cursor, alternate screen
  * and scrollback, drawn through the console core. A backend hardware
  * cursor is used when the video ops provide one; otherwise the cell
@@ -8,12 +8,16 @@
  */
 
 #include <ir0/console_backend.h>
+#include <ir0/errno.h>
+#include <ir0/kmem.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/printk_console.h>
+#include <ir0/spinlock.h>
 #include <ir0/vt.h>
 #include "video/console.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define VT_COLOR_DEFAULT 0x07u /* light grey on black */
 
@@ -23,40 +27,173 @@
 
 #define SCROLLBACK_LINES 200
 
-/* Linear cursor: row * cols + col. */
-static int cursor_pos;
+#define VC_INIT								\
+	{								\
+		.render_color = VT_COLOR_DEFAULT,			\
+		.render_cursor_under_ch = ' ',				\
+		.render_cursor_under_color = VT_COLOR_DEFAULT,		\
+		.render_cursor_enabled = 1,				\
+		.sgr_fg = VT_COLOR_DEFAULT & 0x0F,			\
+		.sgr_bg = (VT_COLOR_DEFAULT >> 4) & 0x0F,		\
+		.scrollback_color = 0x0F,				\
+	}
 
-static uint8_t render_color = VT_COLOR_DEFAULT;
-static int render_cursor_visible;
-static int render_cursor_row;
-static int render_cursor_col;
-static char render_cursor_under_ch = ' ';
-static uint8_t render_cursor_under_color = VT_COLOR_DEFAULT;
-static int csi_state;
-static int csi_param;
-static int csi_params[4];
-static int csi_param_count;
-static int csi_priv; /* ESC[? … private mode */
-static int render_cursor_enabled = 1; /* DECTCEM: 0 = civis, 1 = cnorm */
+/*
+ * One virtual console (Linux struct vc_data): the parser, the cursor, the
+ * colours, the alternate screen buffer (xterm ctlseqs DECSET 1049, legacy
+ * 47; terminfo smcup/rmcup: entering saves the screen and cursor, leaving
+ * restores them, so a full-screen program never paints over the
+ * scrollback) and the scrollback. The foreground one draws on the console
+ * core, whose shadow holds its cells; the others draw into screen[], which
+ * vt_switch() exchanges with the shadow.
+ */
+struct vc_data
+{
+	int cursor_pos;			/* linear: row * cols + col */
+	uint8_t render_color;
+	int render_cursor_visible;
+	int render_cursor_row;
+	int render_cursor_col;
+	char render_cursor_under_ch;
+	uint8_t render_cursor_under_color;
+	int render_cursor_enabled;	/* DECTCEM: 0 = civis, 1 = cnorm */
+	int csi_state;
+	int csi_param;
+	int csi_params[4];
+	int csi_param_count;
+	int csi_priv;			/* ESC[? private mode */
+	/*
+	 * SGR (ECMA-48 8.3.117) attributes persist until changed, across CSI
+	 * sequences. Bold set before the colour (ESC[1;34m) must still
+	 * brighten that colour, and reverse video (SGR 7) swaps foreground
+	 * and background.
+	 */
+	uint8_t sgr_fg;
+	uint8_t sgr_bg;
+	int sgr_bold;
+	int sgr_reverse;
+	uint16_t alt_saved_screen[CONSOLE_MAX_HEIGHT][CONSOLE_MAX_WIDTH];
+	int alt_saved_cursor_pos;
+	int alt_saved_rows;
+	int alt_saved_cols;
+	int alt_screen_active;
+	/*
+	 * Scrollback: circular buffer of lines for console scroll (Page
+	 * Up/Down). Width matches CONSOLE_MAX_WIDTH so FB fitted geometry
+	 * (e.g. ~87 cols) does not OOB-read past a VGA-only 80-wide line.
+	 */
+	uint16_t scrollback[SCROLLBACK_LINES][CONSOLE_MAX_WIDTH];
+	size_t total_lines_written;	/* total lines ever appended */
+	size_t current_col;		/* column in the current line */
+	int scroll_offset;		/* 0 = live at bottom; >0 = scrolled up */
+	uint8_t scrollback_color;
+	int seen_cols;			/* the geometry it last drew with */
+	int seen_rows;
+	uint16_t screen[CONSOLE_MAX_HEIGHT][CONSOLE_MAX_WIDTH];
+};
+
+static struct vc_data vc_boot = VC_INIT;
+/* Allocated on first use (Linux vc_allocate()); never freed. */
+static struct vc_data *vc_cons[VT_NR_CONSOLES] = { &vc_boot };
+static unsigned int fg_console;
+/*
+ * Guards every console and fg_console. Taken under klog_console_lock (the
+ * printk console); nothing logs while it is held. vc is the console being
+ * drawn, valid while it is held.
+ */
+static ir0_spinlock_t vt_lock = IR0_SPINLOCK_INIT(IR0_LOCK_VT);
+static struct vc_data *vc = &vc_boot;
+/* A panic took the screen: whoever holds vt_lock may never run again. */
+static int vt_busted;
 
 static int printk_to_screen = 1;
 static int userspace_gui_first_draw_tag;
-
-/*
- * Alternate screen buffer (xterm ctlseqs DECSET 1049, legacy 47; terminfo
- * smcup/rmcup): entering saves the screen and cursor, leaving restores
- * them, so a full-screen program never paints over the scrollback.
- */
-static uint16_t alt_saved_screen[CONSOLE_MAX_HEIGHT][CONSOLE_MAX_WIDTH];
-static int alt_saved_cursor_pos;
-static int alt_saved_rows;
-static int alt_saved_cols;
-static int alt_screen_active;
 
 static void sgr_reset_attrs(void);
 static void sgr_compose(uint8_t *color);
 static void csi_clear_screen(int cols, int rows, uint8_t color);
 static void render_show_cursor(uint8_t color);
+
+static int render_cols(void)
+{
+	if (console_use_framebuffer())
+		return console_get_width();
+	return CONSOLE_WIDTH;
+}
+
+static int render_rows(void)
+{
+	if (console_use_framebuffer())
+		return console_get_height();
+	return CONSOLE_HEIGHT;
+}
+
+static int vc_is_fg(void)
+{
+	return vc == vc_cons[fg_console];
+}
+
+static int vc_in_screen(int row, int col)
+{
+	return row >= 0 && row < CONSOLE_MAX_HEIGHT && col >= 0 &&
+	       col < CONSOLE_MAX_WIDTH;
+}
+
+/* The cell primitives of the console core, for the console being drawn. */
+static void vc_put_cell(int row, int col, char c, uint8_t color)
+{
+	if (vc_is_fg())
+		console_put_cell(row, col, c, color);
+	else if (vc_in_screen(row, col))
+		vc->screen[row][col] = (uint16_t)(((uint16_t)color << 8) |
+						  (uint8_t)c);
+}
+
+static uint16_t vc_get_cell(int row, int col)
+{
+	if (vc_is_fg())
+		return console_get_cell(row, col);
+	if (!vc_in_screen(row, col))
+		return (uint16_t)((VT_COLOR_DEFAULT << 8) | ' ');
+	return vc->screen[row][col];
+}
+
+static void vc_fill(int first_row, uint8_t color)
+{
+	uint16_t blank = (uint16_t)(((uint16_t)color << 8) | ' ');
+	int r;
+	int c;
+
+	for (r = first_row; r < CONSOLE_MAX_HEIGHT; r++)
+		for (c = 0; c < CONSOLE_MAX_WIDTH; c++)
+			vc->screen[r][c] = blank;
+}
+
+static void vc_scroll_up(uint8_t clear_color)
+{
+	int rows = render_rows();
+	int r;
+
+	if (vc_is_fg())
+	{
+		console_scroll_up(clear_color);
+		return;
+	}
+	if (rows > CONSOLE_MAX_HEIGHT)
+		rows = CONSOLE_MAX_HEIGHT;
+	for (r = 1; r < rows; r++)
+		memcpy(vc->screen[r - 1], vc->screen[r],
+				 sizeof(vc->screen[r]));
+	vc_fill(rows > 0 ? rows - 1 : 0, clear_color);
+}
+
+static void vc_clear(uint8_t color)
+{
+	if (vc_is_fg())
+		console_clear(color);
+	else
+		vc_fill(0, color);
+}
 
 static void alt_screen_save(int cols, int rows)
 {
@@ -71,20 +208,20 @@ static void alt_screen_save(int cols, int rows)
 	for (r = 0; r < rows; r++)
 	{
 		for (c = 0; c < cols; c++)
-			alt_saved_screen[r][c] = console_get_cell(r, c);
+			vc->alt_saved_screen[r][c] = vc_get_cell(r, c);
 	}
 
-	alt_saved_cursor_pos = cursor_pos;
-	alt_saved_rows = rows;
-	alt_saved_cols = cols;
+	vc->alt_saved_cursor_pos = vc->cursor_pos;
+	vc->alt_saved_rows = rows;
+	vc->alt_saved_cols = cols;
 }
 
 static void alt_screen_restore(int cols, int rows)
 {
 	int r;
 	int c;
-	int sr = alt_saved_rows;
-	int sc = alt_saved_cols;
+	int sr = vc->alt_saved_rows;
+	int sc = vc->alt_saved_cols;
 
 	if (sr <= 0 || sc <= 0)
 		return;
@@ -97,52 +234,52 @@ static void alt_screen_restore(int cols, int rows)
 	{
 		for (c = 0; c < sc; c++)
 		{
-			uint16_t cell = alt_saved_screen[r][c];
+			uint16_t cell = vc->alt_saved_screen[r][c];
 
-			console_put_cell(r, c, (char)(cell & 0xFF),
+			vc_put_cell(r, c, (char)(cell & 0xFF),
 					 (uint8_t)(cell >> 8));
 		}
 	}
 
-	cursor_pos = alt_saved_cursor_pos;
-	if (cursor_pos < 0 || cursor_pos >= cols * rows)
-		cursor_pos = (sr - 1) * cols;
+	vc->cursor_pos = vc->alt_saved_cursor_pos;
+	if (vc->cursor_pos < 0 || vc->cursor_pos >= cols * rows)
+		vc->cursor_pos = (sr - 1) * cols;
 }
 
 static void alt_screen_enter(int cols, int rows, uint8_t color)
 {
-	if (!alt_screen_active)
+	if (!vc->alt_screen_active)
 	{
 		alt_screen_save(cols, rows);
-		alt_screen_active = 1;
+		vc->alt_screen_active = 1;
 	}
 	csi_clear_screen(cols, rows, color);
-	cursor_pos = 0;
+	vc->cursor_pos = 0;
 	sgr_reset_attrs();
-	sgr_compose(&render_color);
+	sgr_compose(&vc->render_color);
 }
 
 static void alt_screen_leave(int cols, int rows)
 {
-	if (!alt_screen_active)
+	if (!vc->alt_screen_active)
 		return;
 
 	alt_screen_restore(cols, rows);
-	alt_screen_active = 0;
+	vc->alt_screen_active = 0;
 }
 
 static void csi_reset(void)
 {
-	csi_state = CSI_NONE;
-	csi_param = 0;
-	csi_param_count = 0;
-	csi_priv = 0;
+	vc->csi_state = CSI_NONE;
+	vc->csi_param = 0;
+	vc->csi_param_count = 0;
+	vc->csi_priv = 0;
 }
 
 static void csi_clear_from_cursor(int cols, int rows, uint8_t color)
 {
-	int row = cursor_pos / cols;
-	int col = cursor_pos % cols;
+	int row = vc->cursor_pos / cols;
+	int col = vc->cursor_pos % cols;
 	int r;
 	int c;
 
@@ -151,15 +288,15 @@ static void csi_clear_from_cursor(int cols, int rows, uint8_t color)
 		int start = (r == row) ? col : 0;
 
 		for (c = start; c < cols; c++)
-			console_put_cell(r, c, ' ', color);
+			vc_put_cell(r, c, ' ', color);
 	}
 }
 
 /* CSI J mode 1 — erase from start of screen through cursor (inclusive). */
 static void csi_clear_to_cursor(int cols, int rows, uint8_t color)
 {
-	int row = cursor_pos / cols;
-	int col = cursor_pos % cols;
+	int row = vc->cursor_pos / cols;
+	int col = vc->cursor_pos % cols;
 	int r;
 	int c;
 
@@ -169,7 +306,7 @@ static void csi_clear_to_cursor(int cols, int rows, uint8_t color)
 		int end = (r == row) ? col : (cols - 1);
 
 		for (c = 0; c <= end; c++)
-			console_put_cell(r, c, ' ', color);
+			vc_put_cell(r, c, ' ', color);
 	}
 }
 
@@ -180,27 +317,17 @@ static void csi_clear_screen(int cols, int rows, uint8_t color)
 
 	for (r = 0; r < rows; r++)
 		for (c = 0; c < cols; c++)
-			console_put_cell(r, c, ' ', color);
+			vc_put_cell(r, c, ' ', color);
 }
-
-/*
- * SGR (ECMA-48 8.3.117) attributes persist until changed, across CSI
- * sequences. Bold set before the colour (ESC[1;34m) must still brighten
- * that colour, and reverse video (SGR 7) swaps foreground and background.
- */
-static uint8_t sgr_fg = VT_COLOR_DEFAULT & 0x0F;
-static uint8_t sgr_bg = (VT_COLOR_DEFAULT >> 4) & 0x0F;
-static int sgr_bold;
-static int sgr_reverse;
 
 static void sgr_compose(uint8_t *color)
 {
-	uint8_t fg = sgr_fg & 0x0F;
-	uint8_t bg = sgr_bg & 0x0F;
+	uint8_t fg = vc->sgr_fg & 0x0F;
+	uint8_t bg = vc->sgr_bg & 0x0F;
 
-	if (sgr_bold && fg < 8)
+	if (vc->sgr_bold && fg < 8)
 		fg = (uint8_t)(fg + 8);
-	if (sgr_reverse)
+	if (vc->sgr_reverse)
 	{
 		uint8_t tmp = fg;
 
@@ -212,10 +339,10 @@ static void sgr_compose(uint8_t *color)
 
 static void sgr_reset_attrs(void)
 {
-	sgr_fg = VT_COLOR_DEFAULT & 0x0F;
-	sgr_bg = (VT_COLOR_DEFAULT >> 4) & 0x0F;
-	sgr_bold = 0;
-	sgr_reverse = 0;
+	vc->sgr_fg = VT_COLOR_DEFAULT & 0x0F;
+	vc->sgr_bg = (VT_COLOR_DEFAULT >> 4) & 0x0F;
+	vc->sgr_bold = 0;
+	vc->sgr_reverse = 0;
 }
 
 static void sgr_apply(int *params, int count, uint8_t *color)
@@ -236,25 +363,25 @@ static void sgr_apply(int *params, int count, uint8_t *color)
 		if (p == 0)
 			sgr_reset_attrs();
 		else if (p == 1)
-			sgr_bold = 1;
+			vc->sgr_bold = 1;
 		else if (p == 22)
-			sgr_bold = 0;
+			vc->sgr_bold = 0;
 		else if (p == 7)
-			sgr_reverse = 1;
+			vc->sgr_reverse = 1;
 		else if (p == 27)
-			sgr_reverse = 0;
+			vc->sgr_reverse = 0;
 		else if (p >= 30 && p <= 37)
-			sgr_fg = (uint8_t)(p - 30);
+			vc->sgr_fg = (uint8_t)(p - 30);
 		else if (p >= 90 && p <= 97)
-			sgr_fg = (uint8_t)(p - 90 + 8);
+			vc->sgr_fg = (uint8_t)(p - 90 + 8);
 		else if (p >= 40 && p <= 47)
-			sgr_bg = (uint8_t)(p - 40);
+			vc->sgr_bg = (uint8_t)(p - 40);
 		else if (p >= 100 && p <= 107)
-			sgr_bg = (uint8_t)(p - 100 + 8);
+			vc->sgr_bg = (uint8_t)(p - 100 + 8);
 		else if (p == 39)
-			sgr_fg = VT_COLOR_DEFAULT & 0x0F;
+			vc->sgr_fg = VT_COLOR_DEFAULT & 0x0F;
 		else if (p == 49)
-			sgr_bg = (VT_COLOR_DEFAULT >> 4) & 0x0F;
+			vc->sgr_bg = (VT_COLOR_DEFAULT >> 4) & 0x0F;
 	}
 	sgr_compose(color);
 }
@@ -266,34 +393,34 @@ static void csi_apply(char cmd, int cols, int rows, uint8_t *color)
 	int col;
 	int i;
 
-	if (csi_param_count > 0)
-		n = csi_params[0];
+	if (vc->csi_param_count > 0)
+		n = vc->csi_params[0];
 	if (n <= 0)
 		n = 1;
 
 	switch (cmd)
 	{
 	case 'm':
-		sgr_apply(csi_params, csi_param_count, color);
+		sgr_apply(vc->csi_params, vc->csi_param_count, color);
 		break;
 	case 'A':
-		if (cursor_pos >= n * cols)
-			cursor_pos -= n * cols;
+		if (vc->cursor_pos >= n * cols)
+			vc->cursor_pos -= n * cols;
 		else
-			cursor_pos = (cursor_pos / cols) * cols;
+			vc->cursor_pos = (vc->cursor_pos / cols) * cols;
 		break;
 	case 'B':
-		cursor_pos += n * cols;
-		if (cursor_pos >= cols * rows)
-			cursor_pos = (rows - 1) * cols + (cursor_pos % cols);
+		vc->cursor_pos += n * cols;
+		if (vc->cursor_pos >= cols * rows)
+			vc->cursor_pos = (rows - 1) * cols + (vc->cursor_pos % cols);
 		break;
 	case 'h':
 	case 'l':
 		/* ESC[?25h / ESC[?25l — show / hide cursor (DECTCEM). */
-		if (csi_priv && n == 25)
-			render_cursor_enabled = (cmd == 'h') ? 1 : 0;
+		if (vc->csi_priv && n == 25)
+			vc->render_cursor_enabled = (cmd == 'h') ? 1 : 0;
 		/* ESC[?47h/l and ESC[?1049h/l — alternate screen buffer. */
-		else if (csi_priv && (n == 47 || n == 1049))
+		else if (vc->csi_priv && (n == 47 || n == 1049))
 		{
 			if (cmd == 'h')
 				alt_screen_enter(cols, rows, *color);
@@ -304,13 +431,13 @@ static void csi_apply(char cmd, int cols, int rows, uint8_t *color)
 	case 'J':
 	{
 		/* ECMA-48 ED: 0=from cursor, 1=to cursor, 2=entire screen. */
-		int mode = csi_param_count > 0 ? csi_params[0] : 0;
+		int mode = vc->csi_param_count > 0 ? vc->csi_params[0] : 0;
 
 		if (mode == 2 || mode == 3)
 		{
 			csi_clear_screen(cols, rows, *color);
 			if (mode == 2)
-				cursor_pos = 0;
+				vc->cursor_pos = 0;
 		}
 		else if (mode == 1)
 			csi_clear_to_cursor(cols, rows, *color);
@@ -319,47 +446,47 @@ static void csi_apply(char cmd, int cols, int rows, uint8_t *color)
 		break;
 	}
 	case 'D':
-		if (cursor_pos >= n)
-			cursor_pos -= n;
+		if (vc->cursor_pos >= n)
+			vc->cursor_pos -= n;
 		else
-			cursor_pos = (cursor_pos / cols) * cols;
+			vc->cursor_pos = (vc->cursor_pos / cols) * cols;
 		break;
 	case 'C':
-		cursor_pos += n;
-		if (cursor_pos >= cols * rows)
-			cursor_pos = cols * rows - 1;
+		vc->cursor_pos += n;
+		if (vc->cursor_pos >= cols * rows)
+			vc->cursor_pos = cols * rows - 1;
 		break;
 	case 'K':
 	{
-		int mode = csi_param_count > 0 ? csi_params[0] : 0;
+		int mode = vc->csi_param_count > 0 ? vc->csi_params[0] : 0;
 
-		row = cursor_pos / cols;
+		row = vc->cursor_pos / cols;
 		if (mode == 2)
 		{
 			for (i = 0; i < cols; i++)
-				console_put_cell(row, i, ' ', *color);
+				vc_put_cell(row, i, ' ', *color);
 		}
 		else if (mode == 1)
 		{
-			col = cursor_pos % cols;
+			col = vc->cursor_pos % cols;
 			for (i = 0; i <= col; i++)
-				console_put_cell(row, i, ' ', *color);
+				vc_put_cell(row, i, ' ', *color);
 		}
 		else
 		{
-			col = cursor_pos % cols;
+			col = vc->cursor_pos % cols;
 			for (i = col; i < cols; i++)
-				console_put_cell(row, i, ' ', *color);
+				vc_put_cell(row, i, ' ', *color);
 		}
 		break;
 	}
 	case 'G':
-		col = (csi_param_count > 0 ? csi_params[0] : 1) - 1;
+		col = (vc->csi_param_count > 0 ? vc->csi_params[0] : 1) - 1;
 		if (col < 0)
 			col = 0;
 		if (col >= cols)
 			col = cols - 1;
-		cursor_pos = (cursor_pos / cols) * cols + col;
+		vc->cursor_pos = (vc->cursor_pos / cols) * cols + col;
 		break;
 	case 'H':
 	case 'f':
@@ -367,10 +494,10 @@ static void csi_apply(char cmd, int cols, int rows, uint8_t *color)
 		int crow = 1;
 		int ccol = 1;
 
-		if (csi_param_count >= 1)
-			crow = csi_params[0];
-		if (csi_param_count >= 2)
-			ccol = csi_params[1];
+		if (vc->csi_param_count >= 1)
+			crow = vc->csi_params[0];
+		if (vc->csi_param_count >= 2)
+			ccol = vc->csi_params[1];
 		if (crow < 1)
 			crow = 1;
 		if (ccol < 1)
@@ -381,7 +508,7 @@ static void csi_apply(char cmd, int cols, int rows, uint8_t *color)
 			crow = rows - 1;
 		if (ccol >= cols)
 			ccol = cols - 1;
-		cursor_pos = crow * cols + ccol;
+		vc->cursor_pos = crow * cols + ccol;
 		break;
 	}
 	default:
@@ -391,42 +518,42 @@ static void csi_apply(char cmd, int cols, int rows, uint8_t *color)
 
 static int csi_feed(char c, int cols, int rows, uint8_t *color)
 {
-	if (csi_state == CSI_ESC)
+	if (vc->csi_state == CSI_ESC)
 	{
 		if (c == '[')
 		{
-			csi_state = CSI_BRACKET;
-			csi_param = 0;
-			csi_param_count = 0;
+			vc->csi_state = CSI_BRACKET;
+			vc->csi_param = 0;
+			vc->csi_param_count = 0;
 			return 1;
 		}
 		csi_reset();
 		return 0;
 	}
 
-	if (csi_state == CSI_BRACKET)
+	if (vc->csi_state == CSI_BRACKET)
 	{
 		if (c >= '0' && c <= '9')
 		{
-			csi_param = csi_param * 10 + (c - '0');
+			vc->csi_param = vc->csi_param * 10 + (c - '0');
 			return 1;
 		}
 		if (c == ';')
 		{
-			if (csi_param_count < 4)
-				csi_params[csi_param_count++] = csi_param;
-			csi_param = 0;
+			if (vc->csi_param_count < 4)
+				vc->csi_params[vc->csi_param_count++] = vc->csi_param;
+			vc->csi_param = 0;
 			return 1;
 		}
 		if (c == '?')
 		{
-			csi_priv = 1;
+			vc->csi_priv = 1;
 			return 1;
 		}
 		if (c >= 0x40 && c <= 0x7e)
 		{
-			if (csi_param_count < 4)
-				csi_params[csi_param_count++] = csi_param;
+			if (vc->csi_param_count < 4)
+				vc->csi_params[vc->csi_param_count++] = vc->csi_param;
 			csi_apply(c, cols, rows, color);
 			csi_reset();
 			return 1;
@@ -437,40 +564,26 @@ static int csi_feed(char c, int cols, int rows, uint8_t *color)
 
 	if ((unsigned char)c == 0x1b)
 	{
-		csi_state = CSI_ESC;
+		vc->csi_state = CSI_ESC;
 		return 1;
 	}
 
 	return 0;
 }
 
-static int render_cols(void)
-{
-	if (console_use_framebuffer())
-		return console_get_width();
-	return CONSOLE_WIDTH;
-}
-
-static int render_rows(void)
-{
-	if (console_use_framebuffer())
-		return console_get_height();
-	return CONSOLE_HEIGHT;
-}
-
 static void render_erase_cursor(int cols, int rows, uint8_t color)
 {
 	(void)color;
-	if (!render_cursor_visible)
+	if (!vc->render_cursor_visible)
 		return;
-	if (render_cursor_row < 0 || render_cursor_row >= rows)
+	if (vc->render_cursor_row < 0 || vc->render_cursor_row >= rows)
 		return;
-	if (render_cursor_col < 0 || render_cursor_col >= cols)
+	if (vc->render_cursor_col < 0 || vc->render_cursor_col >= cols)
 		return;
 	/* Restore glyph wiped by the block cursor (ONLCR: CR paints col 0). */
-	console_put_cell(render_cursor_row, render_cursor_col,
-			 render_cursor_under_ch, render_cursor_under_color);
-	render_cursor_visible = 0;
+	vc_put_cell(vc->render_cursor_row, vc->render_cursor_col,
+			 vc->render_cursor_under_ch, vc->render_cursor_under_color);
+	vc->render_cursor_visible = 0;
 }
 
 static void render_reset(uint8_t color)
@@ -479,19 +592,20 @@ static void render_reset(uint8_t color)
 	sgr_reset_attrs();
 	/* Caller may pass an explicit clear color; keep SGR defaults unless
 	 * it matches the composed default (typical product path). */
-	render_color = color;
+	vc->render_color = color;
 	if (color == VT_COLOR_DEFAULT)
-		sgr_compose(&render_color);
-	render_cursor_visible = 0;
-	render_cursor_row = 0;
-	render_cursor_col = 0;
-	cursor_pos = 0;
-	alt_screen_active = 0;
-	alt_saved_rows = 0;
-	alt_saved_cols = 0;
-	alt_saved_cursor_pos = 0;
-	console_clear(color);
-	(void)console_set_cursor(0, 0, 0);
+		sgr_compose(&vc->render_color);
+	vc->render_cursor_visible = 0;
+	vc->render_cursor_row = 0;
+	vc->render_cursor_col = 0;
+	vc->cursor_pos = 0;
+	vc->alt_screen_active = 0;
+	vc->alt_saved_rows = 0;
+	vc->alt_saved_cols = 0;
+	vc->alt_saved_cursor_pos = 0;
+	vc_clear(color);
+	if (vc_is_fg())
+		(void)console_set_cursor(0, 0, 0);
 }
 
 static void render_putchar(char c, uint8_t color)
@@ -503,7 +617,7 @@ static void render_putchar(char c, uint8_t color)
 	uint8_t draw;
 
 	(void)color;
-	draw = render_color;
+	draw = vc->render_color;
 
 	/* Guard against soft geometry / early boot (never divide by zero). */
 	if (cols <= 0)
@@ -511,17 +625,17 @@ static void render_putchar(char c, uint8_t color)
 	if (rows <= 0)
 		rows = CONSOLE_HEIGHT;
 
-	if (csi_feed(c, cols, rows, &render_color))
+	if (csi_feed(c, cols, rows, &vc->render_color))
 	{
-		draw = render_color;
+		draw = vc->render_color;
 		/*
 		 * Only refresh the hardware cursor when a full CSI sequence
 		 * completes (or civis). Intermediate ESC/[ / digits must not
 		 * paint: output may wrap every glyph in DECTCEM hide/show.
 		 */
-		if (csi_state == CSI_NONE)
+		if (vc->csi_state == CSI_NONE)
 		{
-			if (render_cursor_enabled)
+			if (vc->render_cursor_enabled)
 				render_show_cursor(draw);
 			else
 				render_erase_cursor(cols, rows, draw);
@@ -534,63 +648,63 @@ static void render_putchar(char c, uint8_t color)
 	if (c == '\n')
 	{
 		csi_reset();
-		cursor_pos = (cursor_pos / cols + 1) * cols;
-		if (cursor_pos >= cols * rows)
+		vc->cursor_pos = (vc->cursor_pos / cols + 1) * cols;
+		if (vc->cursor_pos >= cols * rows)
 		{
-			console_scroll_up(draw);
-			cursor_pos = (rows - 1) * cols;
+			vc_scroll_up(draw);
+			vc->cursor_pos = (rows - 1) * cols;
 		}
 	}
 	else if (c == '\r')
 	{
 		csi_reset();
-		cursor_pos = (cursor_pos / cols) * cols;
+		vc->cursor_pos = (vc->cursor_pos / cols) * cols;
 	}
 	else if (c == '\b' || c == 127)
 	{
-		if (cursor_pos > 0)
+		if (vc->cursor_pos > 0)
 		{
-			cursor_pos--;
-			row = cursor_pos / cols;
-			col = cursor_pos % cols;
-			console_put_cell(row, col, ' ', draw);
+			vc->cursor_pos--;
+			row = vc->cursor_pos / cols;
+			col = vc->cursor_pos % cols;
+			vc_put_cell(row, col, ' ', draw);
 		}
 	}
 	else if (c == '\t')
 	{
-		col = cursor_pos % cols;
+		col = vc->cursor_pos % cols;
 		{
 			int next = (col + 8) & ~7;
 
 			if (next >= cols)
 			{
-				cursor_pos = (cursor_pos / cols + 1) * cols;
-				if (cursor_pos >= cols * rows)
+				vc->cursor_pos = (vc->cursor_pos / cols + 1) * cols;
+				if (vc->cursor_pos >= cols * rows)
 				{
-					console_scroll_up(draw);
-					cursor_pos = (rows - 1) * cols;
+					vc_scroll_up(draw);
+					vc->cursor_pos = (rows - 1) * cols;
 				}
 			}
 			else
 			{
-				cursor_pos = (cursor_pos / cols) * cols + next;
+				vc->cursor_pos = (vc->cursor_pos / cols) * cols + next;
 			}
 		}
 	}
 	else if ((unsigned char)c >= ' ')
 	{
-		row = cursor_pos / cols;
-		col = cursor_pos % cols;
-		console_put_cell(row, col, c, draw);
-		cursor_pos++;
-		if (cursor_pos >= cols * rows)
+		row = vc->cursor_pos / cols;
+		col = vc->cursor_pos % cols;
+		vc_put_cell(row, col, c, draw);
+		vc->cursor_pos++;
+		if (vc->cursor_pos >= cols * rows)
 		{
-			console_scroll_up(draw);
-			cursor_pos = (rows - 1) * cols;
+			vc_scroll_up(draw);
+			vc->cursor_pos = (rows - 1) * cols;
 		}
 	}
 
-	if (render_cursor_enabled)
+	if (vc->render_cursor_enabled)
 		render_show_cursor(draw);
 	else
 		render_erase_cursor(cols, rows, draw);
@@ -599,24 +713,27 @@ static void render_putchar(char c, uint8_t color)
 /* Kernel text: draw with @attr; the SGR colour of the output stream is kept. */
 static void render_putchar_attr(char c, uint8_t attr)
 {
-	uint8_t sgr_color = render_color;
+	uint8_t sgr_color = vc->render_color;
 
-	render_color = attr;
+	vc->render_color = attr;
 	render_putchar(c, attr);
-	render_color = sgr_color;
+	vc->render_color = sgr_color;
 }
 
 static void render_show_cursor(uint8_t color)
 {
 	int cols = render_cols();
 	int rows = render_rows();
-	int row = cursor_pos / cols;
-	int col = cursor_pos % cols;
+	int row = vc->cursor_pos / cols;
+	int col = vc->cursor_pos % cols;
 	uint8_t cur_color;
 	uint16_t cell;
 
 	(void)color;
-	if (!render_cursor_enabled)
+	/* Only the foreground console has a cursor on the screen. */
+	if (!vc_is_fg())
+		return;
+	if (!vc->render_cursor_enabled)
 	{
 		render_erase_cursor(cols, rows, color);
 		if (row >= 0 && row < rows && col >= 0 && col < cols)
@@ -631,16 +748,16 @@ static void render_show_cursor(uint8_t color)
 	if (console_set_cursor(row, col, 1))
 		return;
 
-	cell = console_get_cell(row, col);
-	render_cursor_under_ch = (char)(cell & 0xFF);
-	render_cursor_under_color = (uint8_t)(cell >> 8);
+	cell = vc_get_cell(row, col);
+	vc->render_cursor_under_ch = (char)(cell & 0xFF);
+	vc->render_cursor_under_color = (uint8_t)(cell >> 8);
 	/* Invert fg/bg; draw without clobbering the shadow under-glyph. */
-	cur_color = (uint8_t)(((render_cursor_under_color & 0xF0) >> 4) |
-			      ((render_cursor_under_color & 0x0F) << 4));
-	console_draw_cell(row, col, render_cursor_under_ch, cur_color);
-	render_cursor_visible = 1;
-	render_cursor_row = row;
-	render_cursor_col = col;
+	cur_color = (uint8_t)(((vc->render_cursor_under_color & 0xF0) >> 4) |
+			      ((vc->render_cursor_under_color & 0x0F) << 4));
+	console_draw_cell(row, col, vc->render_cursor_under_ch, cur_color);
+	vc->render_cursor_visible = 1;
+	vc->render_cursor_row = row;
+	vc->render_cursor_col = col;
 }
 
 static int render_cursor_x(void)
@@ -649,20 +766,8 @@ static int render_cursor_x(void)
 
 	if (cols <= 0)
 		return 0;
-	return cursor_pos % cols;
+	return vc->cursor_pos % cols;
 }
-
-
-/*
- * Scrollback: circular buffer of lines for console scroll (Page Up/Down).
- * Width matches CONSOLE_MAX_WIDTH so FB fitted geometry (e.g. ~87 cols)
- * does not OOB-read past a VGA-only 80-wide line.
- */
-static uint16_t scrollback[SCROLLBACK_LINES][CONSOLE_MAX_WIDTH];
-static size_t total_lines_written;	/* Total lines ever appended */
-static size_t current_col;		/* Column in current line */
-static int scroll_offset;		/* 0 = live at bottom; >0 = scrolled up */
-static uint8_t scrollback_color = 0x0F;
 
 static int scrollback_cols(void)
 {
@@ -676,7 +781,7 @@ static int scrollback_cols(void)
 }
 
 /*
- * Redraw the visible rows from scrollback. first_line is the logical line
+ * Redraw the visible rows from the scrollback. first_line is the logical line
  * index of the top row (can be negative; then top rows are blank). The
  * bottom row shows line total_lines_written.
  */
@@ -684,8 +789,8 @@ static void redraw_from_scrollback(void)
 {
 	int cols = render_cols();
 	int rows = render_rows();
-	int first_line = (int)((long)total_lines_written - (rows - 1) -
-			       scroll_offset);
+	int first_line = (int)((long)vc->total_lines_written - (rows - 1) -
+			       vc->scroll_offset);
 	int row;
 	int col;
 
@@ -696,7 +801,7 @@ static void redraw_from_scrollback(void)
 		if (line_idx < 0)
 		{
 			for (col = 0; col < cols; col++)
-				console_put_cell(row, col, ' ', scrollback_color);
+				vc_put_cell(row, col, ' ', vc->scrollback_color);
 		}
 		else
 		{
@@ -705,99 +810,85 @@ static void redraw_from_scrollback(void)
 
 			for (col = 0; col < maxc; col++)
 			{
-				uint16_t cell = scrollback[buf_idx][col];
+				uint16_t cell = vc->scrollback[buf_idx][col];
 
-				console_put_cell(row, col, (char)(cell & 0xFF),
+				vc_put_cell(row, col, (char)(cell & 0xFF),
 						 (uint8_t)(cell >> 8));
 			}
 			for (col = maxc; col < cols; col++)
-				console_put_cell(row, col, ' ', scrollback_color);
+				vc_put_cell(row, col, ' ', vc->scrollback_color);
 		}
 	}
-	if (scroll_offset == 0)
-		current_col = (size_t)(cursor_pos % cols);
+	if (vc->scroll_offset == 0)
+		vc->current_col = (size_t)(vc->cursor_pos % cols);
 	else
-		cursor_pos = (rows - 1) * cols + (int)current_col;
+		vc->cursor_pos = (rows - 1) * cols + (int)vc->current_col;
 }
 
-void vt_scroll(int delta)
+static void vc_scroll_view(int delta)
 {
 	int rows = render_rows();
-	int max_scroll = (int)(total_lines_written + 1) - rows;
+	int max_scroll = (int)(vc->total_lines_written + 1) - rows;
 
 	if (max_scroll < 0)
 		max_scroll = 0;
-	scroll_offset += delta;
-	if (scroll_offset < 0)
-		scroll_offset = 0;
-	if (scroll_offset > max_scroll)
-		scroll_offset = max_scroll;
+	vc->scroll_offset += delta;
+	if (vc->scroll_offset < 0)
+		vc->scroll_offset = 0;
+	if (vc->scroll_offset > max_scroll)
+		vc->scroll_offset = max_scroll;
 	redraw_from_scrollback();
 }
 
-void vt_clear(uint8_t color)
+/* A blank screen and scrollback, the cursor home, default attributes. */
+static void vc_reset(uint8_t color)
 {
 	uint16_t blank = ((uint16_t)color << 8) | ' ';
 	int i;
 	int c;
 
 	render_reset(color);
-	scrollback_color = color;
-	scroll_offset = 0;
-	total_lines_written = 0;
-	current_col = 0;
+	vc->scrollback_color = color;
+	vc->scroll_offset = 0;
+	vc->total_lines_written = 0;
+	vc->current_col = 0;
 
 	for (i = 0; i < SCROLLBACK_LINES; i++)
 	{
 		for (c = 0; c < CONSOLE_MAX_WIDTH; c++)
-			scrollback[i][c] = blank;
+			vc->scrollback[i][c] = blank;
 	}
 }
 
-void vt_init(void)
-{
-	int i;
-	int c;
-
-	total_lines_written = 0;
-	current_col = 0;
-	scroll_offset = 0;
-	for (i = 0; i < SCROLLBACK_LINES; i++)
-		for (c = 0; c < CONSOLE_MAX_WIDTH; c++)
-			scrollback[i][c] = (scrollback_color << 8) | ' ';
-}
-
-/*
- * One glyph into the renderer and the scrollback. @attr draws with @color
- * (kernel text) instead of the SGR colour of the output stream.
- */
 /*
  * The console was rebound to a screen of another size: the cursor keeps
  * its row and column, clipped (Linux vc_resize()).
  */
 static void vt_follow_geometry(void)
 {
-	static int seen_cols;
-	static int seen_rows;
 	int cols = render_cols();
 	int rows = render_rows();
 	int row;
 	int col;
 
-	if (seen_cols && (cols != seen_cols || rows != seen_rows))
+	if (vc->seen_cols && (cols != vc->seen_cols || rows != vc->seen_rows))
 	{
-		row = cursor_pos / seen_cols;
-		col = cursor_pos % seen_cols;
+		row = vc->cursor_pos / vc->seen_cols;
+		col = vc->cursor_pos % vc->seen_cols;
 		if (row >= rows)
 			row = rows - 1;
 		if (col >= cols)
 			col = cols - 1;
-		cursor_pos = row * cols + col;
+		vc->cursor_pos = row * cols + col;
 	}
-	seen_cols = cols;
-	seen_rows = rows;
+	vc->seen_cols = cols;
+	vc->seen_rows = rows;
 }
 
+/*
+ * One glyph into the renderer and the scrollback. @attr draws with @color
+ * (kernel text) instead of the SGR colour of the output stream.
+ */
 static void vt_put(char c, uint8_t color, int attr)
 {
 	int cols;
@@ -805,11 +896,11 @@ static void vt_put(char c, uint8_t color, int attr)
 	size_t line_idx;
 
 	vt_follow_geometry();
-	scrollback_color = color;
+	vc->scrollback_color = color;
 
-	if (scroll_offset > 0)
+	if (vc->scroll_offset > 0)
 	{
-		scroll_offset = 0;
+		vc->scroll_offset = 0;
 		redraw_from_scrollback();
 	}
 
@@ -818,76 +909,218 @@ static void vt_put(char c, uint8_t color, int attr)
 	else
 		render_putchar(c, color);
 
-	line_idx = total_lines_written % SCROLLBACK_LINES;
+	line_idx = vc->total_lines_written % SCROLLBACK_LINES;
 	cols = scrollback_cols();
 	if (c == '\n')
 	{
 		size_t j;
 
-		for (j = current_col; j < (size_t)cols; j++)
-			scrollback[line_idx][j] = (color << 8) | ' ';
-		total_lines_written++;
-		current_col = 0;
+		for (j = vc->current_col; j < (size_t)cols; j++)
+			vc->scrollback[line_idx][j] = (color << 8) | ' ';
+		vc->total_lines_written++;
+		vc->current_col = 0;
 	}
 	else if (c == '\b' || c == 127)
 	{
-		current_col = (size_t)(cursor_pos % cols);
-		if (current_col < (size_t)cols)
-			scrollback[line_idx][current_col] = (color << 8) | ' ';
+		vc->current_col = (size_t)(vc->cursor_pos % cols);
+		if (vc->current_col < (size_t)cols)
+			vc->scrollback[line_idx][vc->current_col] = (color << 8) | ' ';
 	}
 	else if ((unsigned char)c >= ' ')
 	{
-		pos = cursor_pos - 1;
+		pos = vc->cursor_pos - 1;
 		if (pos >= 0)
 		{
 			int sc = pos % cols;
 
 			if (sc >= 0 && sc < cols)
-				scrollback[line_idx][sc] = (color << 8) | (uint8_t)c;
+				vc->scrollback[line_idx][sc] = (color << 8) | (uint8_t)c;
 		}
-		current_col = (size_t)(cursor_pos % cols);
+		vc->current_col = (size_t)(vc->cursor_pos % cols);
 	}
 	else
 	{
-		current_col = (size_t)(cursor_pos % cols);
+		vc->current_col = (size_t)(vc->cursor_pos % cols);
 	}
 }
 
-void vt_putchar(char c, uint8_t color)
+/* Take vt_lock and draw on @console; NULL vc when it was not allocated. */
+static unsigned long vt_begin(unsigned int console)
 {
-	vt_put(c, color, 0);
+	unsigned long flags = 0;
+
+	if (!vt_busted)
+		flags = ir0_spin_lock_irqsave(&vt_lock);
+	vc = console < VT_NR_CONSOLES ? vc_cons[console] : NULL;
+	return flags;
+}
+
+static void vt_end(unsigned long flags)
+{
+	vc = vc_cons[fg_console];
+	if (!vt_busted)
+		ir0_spin_unlock_irqrestore(&vt_lock, flags);
+}
+
+void vt_scroll(int delta)
+{
+	unsigned long flags = vt_begin(fg_console);
+
+	vc_scroll_view(delta);
+	vt_end(flags);
+}
+
+void vt_clear(uint8_t color)
+{
+	unsigned long flags = vt_begin(fg_console);
+
+	vc_reset(color);
+	vt_end(flags);
+}
+
+void vt_init(void)
+{
+	unsigned long flags = vt_begin(0);
+	int i;
+	int c;
+
+	vc->total_lines_written = 0;
+	vc->current_col = 0;
+	vc->scroll_offset = 0;
+	for (i = 0; i < SCROLLBACK_LINES; i++)
+		for (c = 0; c < CONSOLE_MAX_WIDTH; c++)
+			vc->scrollback[i][c] = (vc->scrollback_color << 8) | ' ';
+	vt_end(flags);
+}
+
+int vt_allocate(unsigned int console)
+{
+	struct vc_data *new;
+	unsigned long flags;
+	int raced;
+
+	if (console >= VT_NR_CONSOLES)
+		return -ENXIO;
+	if (vt_allocated(console))
+		return 0;
+	new = kmalloc(sizeof(*new));
+	if (!new)
+		return -ENOMEM;
+	flags = vt_begin(console);
+	raced = vc != NULL;
+	if (!raced)
+	{
+		/* Not the foreground one: the reset draws into its screen. */
+		vc = new;
+		vc->render_cursor_enabled = 1;
+		vc_reset(VT_COLOR_DEFAULT);
+		vc_cons[console] = new;
+	}
+	vt_end(flags);
+	if (raced)
+		kfree(new);
+	return 0;
+}
+
+int vt_allocated(unsigned int console)
+{
+	/* Only an answer: whoever draws on it looks again under vt_lock. */
+	return console < VT_NR_CONSOLES && vc_cons[console] != NULL;
+}
+
+unsigned int vt_foreground(void)
+{
+	return fg_console;
+}
+
+/*
+ * Linux redraw_screen(): the shadow of the screen goes back to the console
+ * that leaves, and the cells of @console come out.
+ */
+void vt_switch(unsigned int console)
+{
+	unsigned long flags = vt_begin(fg_console);
+	struct vc_data *next;
+	int rows = render_rows();
+	int cols = render_cols();
+	int r;
+	int c;
+
+	next = console < VT_NR_CONSOLES ? vc_cons[console] : NULL;
+	if (next && console != fg_console)
+	{
+		if (rows > CONSOLE_MAX_HEIGHT)
+			rows = CONSOLE_MAX_HEIGHT;
+		if (cols > CONSOLE_MAX_WIDTH)
+			cols = CONSOLE_MAX_WIDTH;
+		render_erase_cursor(cols, rows, vc->render_color);
+		for (r = 0; r < rows; r++)
+			for (c = 0; c < cols; c++)
+				vc->screen[r][c] = console_get_cell(r, c);
+		fg_console = console;
+		vc = next;
+		for (r = 0; r < rows; r++)
+		{
+			for (c = 0; c < cols; c++)
+			{
+				uint16_t cell = vc->screen[r][c];
+
+				console_put_cell(r, c, (char)(cell & 0xFF),
+						 (uint8_t)(cell >> 8));
+			}
+		}
+		render_show_cursor(vc->render_color);
+	}
+	vt_end(flags);
+}
+
+void vt_write(unsigned int console, const char *buf, size_t len,
+	      uint8_t color)
+{
+	unsigned long flags = vt_begin(console);
+	size_t i;
+
+	for (i = 0; vc && i < len; i++)
+		vt_put(buf[i], color, 0);
+	vt_end(flags);
 }
 
 void vt_putchar_attr(char c, uint8_t color)
 {
-	vt_put(c, color, 1);
-}
+	unsigned long flags = vt_begin(fg_console);
 
-void vt_print(const char *str, uint8_t color)
-{
-	if (!str)
-		return;
-	while (*str)
-	{
-		vt_putchar(*str, color);
-		str++;
-	}
+	vt_put(c, color, 1);
+	vt_end(flags);
 }
 
 void vt_show_cursor(uint8_t color)
 {
+	unsigned long flags = vt_begin(fg_console);
+
 	render_show_cursor(color);
+	vt_end(flags);
 }
 
 int vt_cursor_x(void)
 {
-	return render_cursor_x();
+	unsigned long flags = vt_begin(fg_console);
+	int x = render_cursor_x();
+
+	vt_end(flags);
+	return x;
 }
 
+/* Linux vt_console_print(): kernel messages go to the foreground console. */
 static void vt_console_write(const char *str)
 {
-	if (printk_to_screen)
-		vt_print(str, 0x07);
+	unsigned long flags;
+
+	if (!printk_to_screen || !str)
+		return;
+	flags = vt_begin(fg_console);
+	for (; *str; str++)
+		vt_put(*str, 0x07, 0);
+	vt_end(flags);
 }
 
 static struct console vt_console = {
@@ -920,6 +1153,7 @@ void vt_printk_screen_on(void)
 	 * banner and the mirrored dump reach the screen, not just serial.
 	 */
 	printk_to_screen = 1;
+	vt_busted = 1;
 }
 
 void vt_note_userspace_draw(size_t len)

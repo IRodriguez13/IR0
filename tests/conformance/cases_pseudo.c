@@ -18,17 +18,32 @@
 
 #include <dirent.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 
 #define TMPFS_MAGIC 0x01021994L
 #define DEVPTS_MAGIC 0x1cd1L
 #define DEVPTS_DIR "/tmp/conf_devpts"
+/* linux/vt.h, which the C library does not carry. */
+#define VT_OPENQRY 0x5600
+#define VT_GETSTATE 0x5603
+#define VT_ACTIVATE 0x5606
+#define VT_WAITACTIVE 0x5607
+#define MAX_NR_CONSOLES 63
+
+struct vt_stat
+{
+	unsigned short v_active;
+	unsigned short v_signal;
+	unsigned short v_state;
+};
 
 #ifndef SEEK_DATA
 #define SEEK_DATA 3
@@ -477,6 +492,80 @@ int fs_dev_canonical_numbers(void)
 	EXPECT(dev_is("/dev/tty1", S_IFCHR, 4, 1), 0);
 	EXPECT(dev_is("/dev/ptmx", S_IFCHR, 5, 2), 0);
 	EXPECT(dev_is("/dev/fb0", S_IFCHR, 29, 0), 0);
+	return CONF_PASS;
+}
+
+static int vt_minor(long fd)
+{
+	struct stat st;
+
+	if (S4(SYS_newfstatat, fd, "", &st, AT_EMPTY_PATH) != 0)
+		return -1;
+	return (unsigned long)st.st_rdev >> 8 == 4 ? (int)(st.st_rdev & 0xff)
+						    : -1;
+}
+
+static long vt_lflag(long fd)
+{
+	struct termios t = {0};
+
+	if (S3(SYS_ioctl, fd, TCGETS, &t) != 0)
+		return -1;
+	return (long)(t.c_lflag & ECHO);
+}
+
+/*
+ * console_ioctl(2): /dev/tty<n> is virtual console n (Linux drivers/tty/vt,
+ * major 4 minor n), a terminal of its own: its termios is not the next
+ * one's. VT_GETSTATE has the bit of each one open, VT_OPENQRY answers one
+ * nobody has, and after VT_ACTIVATE /dev/tty0 is the console activated.
+ */
+int tty_vt_consoles(void)
+{
+	struct vt_stat vs = {0};
+	struct termios t = {0};
+	int free_vt = 0;
+	long tty2;
+	long tty3;
+	long tty0;
+	int was;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	OK(tty2, S4(SYS_openat, AT_FDCWD, "/dev/tty2", O_RDWR | O_NOCTTY, 0));
+	OK(tty3, S4(SYS_openat, AT_FDCWD, "/dev/tty3", O_RDWR | O_NOCTTY, 0));
+	EXPECT(vt_minor(tty2), 2);
+	EXPECT(vt_minor(tty3), 3);
+
+	EXPECT(vt_lflag(tty3), ECHO);
+	EXPECT(S3(SYS_ioctl, tty2, TCGETS, &t), 0);
+	t.c_lflag &= ~(tcflag_t)ECHO;
+	EXPECT(S3(SYS_ioctl, tty2, TCSETS, &t), 0);
+	EXPECT(vt_lflag(tty2), 0);
+	EXPECT(vt_lflag(tty3), ECHO);
+
+	EXPECT(S3(SYS_ioctl, tty3, VT_GETSTATE, &vs), 0);
+	EXPECT(vs.v_state & (1U << 2 | 1U << 3), 1U << 2 | 1U << 3);
+	EXPECT(S3(SYS_ioctl, tty3, VT_OPENQRY, &free_vt), 0);
+	CHECK(free_vt == -1 ||
+	      (free_vt >= 1 && free_vt < 16 && !(vs.v_state & 1U << free_vt)));
+
+	was = vs.v_active;
+	EXPECT(S3(SYS_ioctl, tty2, VT_ACTIVATE, 2), 0);
+	EXPECT(S3(SYS_ioctl, tty2, VT_WAITACTIVE, 2), 0);
+	EXPECT(S3(SYS_ioctl, tty3, VT_GETSTATE, &vs), 0);
+	EXPECT(vs.v_active, 2);
+	OK(tty0, S4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDWR | O_NOCTTY, 0));
+	EXPECT(vt_lflag(tty0), 0);
+	EXPECT(S1(SYS_close, tty0), 0);
+	EXPECT(S3(SYS_ioctl, tty2, VT_ACTIVATE, was), 0);
+	EXPECT(S3(SYS_ioctl, tty2, VT_WAITACTIVE, was), 0);
+	EXPECT(S3(SYS_ioctl, tty2, VT_ACTIVATE, MAX_NR_CONSOLES + 1), -ENXIO);
+
+	t.c_lflag |= ECHO;
+	EXPECT(S3(SYS_ioctl, tty2, TCSETS, &t), 0);
+	EXPECT(S1(SYS_close, tty2), 0);
+	EXPECT(S1(SYS_close, tty3), 0);
 	return CONF_PASS;
 }
 

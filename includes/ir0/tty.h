@@ -102,7 +102,7 @@ struct tty_struct
 		},							\
 	}
 
-/* The console terminal: /dev/console, /dev/tty0, /dev/tty1. */
+/* The console, /dev/console and /dev/tty1: the serial ports type into it. */
 extern struct tty_struct console_tty;
 
 /* Boot: the console, the ptys and their nodes. */

@@ -16,6 +16,7 @@
  *              or its raw queue (!ICANON).
  */
 
+#include "../tty_internal.h"
 #include <ir0/kbd.h>
 #include <ir0/cmdline.h>
 #include <ir0/console.h>
@@ -28,6 +29,7 @@
 #include <ir0/poll.h>
 #include <ir0/spinlock.h>
 #include <ir0/tty.h>
+#include <ir0/vt.h>
 #include <linux/kd.h>
 
 #define KBD_FLIP_SIZE 64
@@ -44,10 +46,18 @@ static unsigned int kbd_flip_head;
 static unsigned int kbd_flip_tail;
 static int kbd_pushing;	/* kbd_push() runs on some CPU */
 
-/* Guards kbd_mods and kbd_mode. Taken inside the input core lock. */
+/*
+ * Guards kbd_mods, kbd_mode and kbd_want_console. Taken inside the input
+ * core lock.
+ */
 static ir0_spinlock_t kbd_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct keyboard_modifiers kbd_mods;
-static int kbd_mode = K_XLATE;
+/* Each console's (Linux kbd_table[].kbdmode); the foreground one's rules. */
+static int kbd_mode[VT_NR_CONSOLES] = {
+	[0 ... VT_NR_CONSOLES - 1] = K_XLATE,
+};
+/* A console key (Alt+Fn) asked for this console, or -1. */
+static int kbd_want_console = -1;
 
 static void kbd_smoke_ascii(char c)
 {
@@ -70,23 +80,37 @@ static void kbd_flip_put(char c)
 	kbd_flip_head = next;
 }
 
-/* The next byte for kbd_push(), or the end of its turn. */
-static int kbd_flip_get(char *c)
+#define KBD_GOT_NONE	0
+#define KBD_GOT_BYTE	1
+#define KBD_GOT_CONSOLE	2
+
+/*
+ * The next byte for kbd_push(), then the console asked for, or the end of
+ * its turn.
+ */
+static int kbd_flip_get(char *c, unsigned int *console)
 {
 	unsigned long flags = ir0_spin_lock_irqsave(&kbd_lock);
-	int some = kbd_flip_tail != kbd_flip_head;
+	int got = KBD_GOT_NONE;
 
-	if (some)
+	if (kbd_flip_tail != kbd_flip_head)
 	{
 		*c = kbd_flip[kbd_flip_tail];
 		kbd_flip_tail = (kbd_flip_tail + 1) % KBD_FLIP_SIZE;
+		got = KBD_GOT_BYTE;
+	}
+	else if (kbd_want_console >= 0)
+	{
+		*console = (unsigned int)kbd_want_console;
+		kbd_want_console = -1;
+		got = KBD_GOT_CONSOLE;
 	}
 	else
 	{
 		kbd_pushing = 0;
 	}
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
-	return some;
+	return got;
 }
 
 /*
@@ -95,8 +119,10 @@ static int kbd_flip_get(char *c)
  */
 static void kbd_push(struct input_handler *handler)
 {
+	unsigned int console;
 	unsigned long flags;
 	int busy;
+	int got;
 	char c;
 
 	(void)handler;
@@ -106,9 +132,14 @@ static void kbd_push(struct input_handler *handler)
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
 	if (busy)
 		return;
-	while (kbd_flip_get(&c))
+	while ((got = kbd_flip_get(&c, &console)) != KBD_GOT_NONE)
 	{
-		(void)tty_receive_buf(&console_tty, &c, 1);
+		if (got == KBD_GOT_CONSOLE)
+		{
+			set_console(console);
+			continue;
+		}
+		(void)tty_receive_buf(vc_tty(vt_foreground()), &c, 1);
 		kbd_smoke_ascii(c);
 	}
 }
@@ -145,22 +176,25 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	unsigned long flags;
 	size_t n = 0;
 	size_t i;
+	int console;
+	int mode;
 	int raw;
 
 	(void)handle;
 	if (type != EV_KEY)
 		return;
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
-	raw = kbd_mode == K_MEDIUMRAW || kbd_mode == K_RAW;
-	if (kbd_mode == K_OFF)
+	mode = kbd_mode[vt_foreground()];
+	raw = mode == K_MEDIUMRAW || mode == K_RAW;
+	if (mode == K_OFF)
 	{
 		/* K_OFF: the console takes no keys; userspace reads evdev. */
 	}
-	else if (kbd_mode == K_MEDIUMRAW)
+	else if (mode == K_MEDIUMRAW)
 	{
 		n = kbd_mediumraw(code, value, out);
 	}
-	else if (kbd_mode == K_RAW)
+	else if (mode == K_RAW)
 	{
 		/*
 		 * K_RAW, as Linux's emulate_raw() without a scan code table:
@@ -173,6 +207,10 @@ static void kbd_event(struct input_handle *handle, unsigned int type,
 	{
 		/* K_XLATE and K_UNICODE: the keymap is ASCII, the same bytes. */
 		n = kbd_translate(&kbd_mods, code, value, out);
+		/* Linux k_cons(): switched once the locks are dropped. */
+		console = kbd_console(&kbd_mods, code, value);
+		if (console >= 0 && (unsigned int)console < VT_NR_CONSOLES)
+			kbd_want_console = console;
 	}
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
 	if (n == 0)
@@ -249,24 +287,26 @@ void kbd_reset(void)
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
 }
 
-int kbd_set_mode(int mode)
+int kbd_set_mode(unsigned int console, int mode)
 {
 	unsigned long flags;
 
+	if (console >= VT_NR_CONSOLES)
+		return -ENXIO;
 	if (mode != K_RAW && mode != K_XLATE && mode != K_MEDIUMRAW &&
 	    mode != K_UNICODE && mode != K_OFF)
 		return -EINVAL;
 	flags = ir0_spin_lock_irqsave(&kbd_lock);
-	kbd_mode = mode;
+	kbd_mode[console] = mode;
 	kbd_mods_release(&kbd_mods);
 	ir0_spin_unlock_irqrestore(&kbd_lock, flags);
-	tty_flush_input(&console_tty);
+	tty_flush_input(vc_tty(console));
 	return 0;
 }
 
-int kbd_get_mode(void)
+int kbd_get_mode(unsigned int console)
 {
-	return kbd_mode;
+	return console < VT_NR_CONSOLES ? kbd_mode[console] : K_XLATE;
 }
 
 int kbd_init(void)

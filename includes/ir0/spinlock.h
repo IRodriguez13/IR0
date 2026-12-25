@@ -52,6 +52,7 @@ enum ir0_lock_level
 	IR0_LOCK_TIMEKEEPING = 75,	/* 7: the timekeeper, a leaf the tick takes */
 	IR0_LOCK_RANDOM = 77,		/* 7: the random pool, a leaf */
 	IR0_LOCK_CONSOLE = 80,		/* 8: klog_console_lock */
+	IR0_LOCK_VT = 82,		/* 8: vt_lock, the virtual consoles */
 	IR0_LOCK_FB_DAMAGE = 85,	/* 8: a screen's damage, a leaf fbcon takes */
 };
 

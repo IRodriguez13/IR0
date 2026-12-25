@@ -233,6 +233,18 @@ static size_t translate_ascii(struct keyboard_modifiers *m, unsigned int code,
 	return 1;
 }
 
+int kbd_console(const struct keyboard_modifiers *m, unsigned int keycode,
+		int value)
+{
+	if (!m || value != 1 || !m->left_alt)
+		return -1;
+	if (keycode >= KEY_F1 && keycode <= KEY_F10)
+		return (int)(keycode - KEY_F1);
+	if (keycode == KEY_F11 || keycode == KEY_F12)
+		return (int)(keycode - KEY_F11) + 10;
+	return -1;
+}
+
 size_t kbd_translate(struct keyboard_modifiers *m, unsigned int keycode,
 		     int value, uint8_t out[8])
 {

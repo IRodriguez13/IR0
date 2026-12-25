@@ -8,9 +8,11 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: console.c
- * Description: The console terminal: the keyboard and the serial ports
- *              type into it, the screen shows it and the serial port
- *              copies it. Its nodes, and /dev/tty.
+ * Description: The virtual console terminals, /dev/tty1 to /dev/tty<N>
+ *              (Linux drivers/tty/vt/vt.c con_ops): the keyboard types
+ *              into the foreground one, the screen shows it. The first is
+ *              the console: the serial ports type into it and the serial
+ *              port copies it. Their nodes, /dev/tty0 and /dev/tty.
  */
 
 #include "tty_internal.h"
@@ -28,6 +30,7 @@
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/video_console.h>
+#include <ir0/vt.h>
 
 #define CONSOLE_COLOR	0x07U	/* until an escape sequence changes it */
 #define CONSOLE_ROWS	25U
@@ -35,17 +38,41 @@
 #define CONSOLE_CELL_W	8U
 #define CONSOLE_CELL_H	16U
 #define SERIAL_BOUNCE	64
+#define VT_NAME_SIZE	8	/* "tty63" */
+#define VT_DEVICE_ID	0x180U	/* tty1; the next ones follow */
+
+#define CON_TTY_INIT							\
+	{								\
+		.lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER),	\
+		.write_lock = MUTEX_INIT,				\
+		.ops = &console_tty_ops,				\
+		.termios = TTY_TERMIOS_INIT,				\
+	}
 
 static atomic_t userspace_attached;
+/* Opens of each console's terminal (Linux tty_port.count). */
+static atomic_t vt_opens[VT_NR_CONSOLES];
 
-/* While a program owns the screen (KD_GRAPHICS) only the serial side goes. */
+/* The console of @tty: /dev/tty<n> is console n - 1. */
+static unsigned int vc_num(const struct tty_struct *tty)
+{
+	return IR0_MINOR(tty->dev) - 1U;
+}
+
+/*
+ * While a program owns the screen (KD_GRAPHICS) only the serial side of
+ * the console goes.
+ */
 static size_t con_write(struct tty_struct *tty, const char *buf, size_t len)
 {
-	(void)tty;
-	if (vt_is_graphics())
+	unsigned int console = vc_num(tty);
+
+	if (console == 0 && vt_is_graphics(console))
 		console_backend_write_serial(buf, len);
-	else
+	else if (console == 0)
 		console_backend_write(buf, len, CONSOLE_COLOR);
+	else if (!vt_is_graphics(console))
+		vt_write(console, buf, len, CONSOLE_COLOR);
 	return len;
 }
 
@@ -96,20 +123,36 @@ static void console_session_ended(struct tty_struct *tty)
 	ir0_spin_unlock_irqrestore(&tty->lock, flags);
 }
 
+/* Linux con_install(): the console exists from its first open. */
+static int con_open(struct tty_struct *tty)
+{
+	unsigned int console = vc_num(tty);
+	int ret = vt_allocate(console);
+
+	if (ret == 0)
+		atomic_add(1, &vt_opens[console]);
+	return ret;
+}
+
+static void con_close(struct tty_struct *tty)
+{
+	atomic_sub(1, &vt_opens[vc_num(tty)]);
+}
+
 static const struct tty_operations console_tty_ops = {
 	.write = con_write,
+	.open = con_open,
+	.close = con_close,
 	.get_winsize = console_get_winsize,
 	.input_flushed = console_input_flushed,
 	.session_ended = console_session_ended,
 	.ioctl = vt_ioctl,
 };
 
-struct tty_struct console_tty = {
-	.lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_OUTER),
-	.write_lock = MUTEX_INIT,
-	.ops = &console_tty_ops,
-	.dev = IR0_MKDEV(4, 1),
-	.termios = TTY_TERMIOS_INIT,
+struct tty_struct console_tty = CON_TTY_INIT;
+/* Consoles 1 and up; tty_init() numbers them. */
+static struct tty_struct vc_ttys[VT_NR_CONSOLES - 1] = {
+	[0 ... VT_NR_CONSOLES - 2] = CON_TTY_INIT,
 };
 
 static devfs_node_t dev_console = {
@@ -118,18 +161,15 @@ static devfs_node_t dev_console = {
 	.file_ops = &tty_fops,
 };
 
-/* Virtual consoles (console_ioctl(2): VT_OPENQRY answers tty1). */
+/* The foreground console, whichever it is when opened. */
 static devfs_node_t dev_tty0 = {
 	.entry = { .name = "tty0", .mode = 0620, .device_id = 46,
-		   .rdev = IR0_MKDEV(4, 0), .driver_data = &console_tty },
+		   .rdev = IR0_MKDEV(4, 0) },
 	.file_ops = &tty_fops,
 };
 
-static devfs_node_t dev_tty1 = {
-	.entry = { .name = "tty1", .mode = 0620, .device_id = 47,
-		   .rdev = IR0_MKDEV(4, 1), .driver_data = &console_tty },
-	.file_ops = &tty_fops,
-};
+static devfs_node_t vt_nodes[VT_NR_CONSOLES];
+static char vt_names[VT_NR_CONSOLES][VT_NAME_SIZE];
 
 /* The controlling terminal of whoever opens it. */
 static devfs_node_t dev_tty = {
@@ -183,15 +223,59 @@ static devfs_node_t dev_serial = {
 	.file_ops = &serial_fops,
 };
 
+struct tty_struct *vc_tty(unsigned int console)
+{
+	return console == 0 ? &console_tty : &vc_ttys[console - 1];
+}
+
+int vt_in_use(unsigned int console)
+{
+	return console < VT_NR_CONSOLES && vt_allocated(console) &&
+	       atomic_read(&vt_opens[console]) > 0;
+}
+
+/* /dev/tty<n>, its terminal and its node. */
+static int vt_register(unsigned int console)
+{
+	struct tty_struct *tty = vc_tty(console);
+	devfs_node_t *node = &vt_nodes[console];
+	char *name = vt_names[console];
+	unsigned int n = console + 1U;
+	size_t i = 0;
+
+	tty->dev = IR0_MKDEV(4, n);
+	tty_register(tty);
+	name[i++] = 't';
+	name[i++] = 't';
+	name[i++] = 'y';
+	if (n >= 10)
+		name[i++] = (char)('0' + n / 10U);
+	name[i++] = (char)('0' + n % 10U);
+	name[i] = '\0';
+	node->entry.name = name;
+	node->entry.mode = 0620;
+	node->entry.device_id = VT_DEVICE_ID + console;
+	node->entry.rdev = tty->dev;
+	node->entry.driver_data = tty;
+	node->file_ops = &tty_fops;
+	return devfs_register_node(node);
+}
+
 int tty_init(void)
 {
 	devfs_node_t *const nodes[] = {
-		&dev_console, &dev_tty, &dev_tty0, &dev_tty1, &dev_serial,
+		&dev_console, &dev_tty, &dev_tty0, &dev_serial,
 	};
+	unsigned int console;
 	size_t i;
 	int ret;
 
-	tty_register(&console_tty);
+	for (console = 0; console < VT_NR_CONSOLES; console++)
+	{
+		ret = vt_register(console);
+		if (ret != 0)
+			return ret;
+	}
 	for (i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
 	{
 		ret = devfs_register_node(nodes[i]);
@@ -207,7 +291,11 @@ struct file *console_file_open(void)
 				    "/dev/console");
 
 	if (f)
+	{
 		f->dev_node = &dev_console;
+		/* Its release closes the terminal like any other open. */
+		(void)con_open(&console_tty);
+	}
 	return f;
 }
 

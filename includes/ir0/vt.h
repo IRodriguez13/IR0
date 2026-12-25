@@ -7,7 +7,9 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: vt.h
- * Description: Virtual terminal facade — text stream to the console screen.
+ * Description: Virtual consoles (Linux drivers/tty/vt): VT_NR_CONSOLES
+ *              text screens, one of them, the foreground one, on the
+ *              screen. Consoles are numbered from 0 (/dev/tty1).
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -17,14 +19,28 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The consoles there are, of the MAX_NR_CONSOLES Linux numbers. */
+#define VT_NR_CONSOLES 6U
+
+/*
+ * Console 0 is always there; the others come with vt_allocate() (Linux
+ * vc_allocate()): 0, -ENXIO past VT_NR_CONSOLES, -ENOMEM.
+ */
+int vt_allocate(unsigned int console);
+int vt_allocated(unsigned int console);
+unsigned int vt_foreground(void);
+/* Put allocated @console on the screen (Linux redraw_screen()). */
+void vt_switch(unsigned int console);
+/* Output of @console's terminal: colour comes from SGR sequences. */
+void vt_write(unsigned int console, const char *buf, size_t len,
+	      uint8_t color);
+
+/* The rest act on the foreground console. */
 void vt_init(void);
 /* Clear the screen and the scrollback; reset cursor and SGR state. */
 void vt_clear(uint8_t color);
 /* Move the view @delta lines into the scrollback (positive = older). */
 void vt_scroll(int delta);
-/* Output stream (/dev/console, klog): colour comes from SGR sequences. */
-void vt_putchar(char c, uint8_t color);
-void vt_print(const char *str, uint8_t color);
 /* Kernel text (print()): drawn with @color, recorded in the scrollback. */
 void vt_putchar_attr(char c, uint8_t color);
 void vt_show_cursor(uint8_t color);

@@ -8,9 +8,9 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: vt_ioctl.c
- * Description: console_ioctl(2) (Linux drivers/tty/vt/vt_ioctl.c) for the
- *              one virtual terminal there is: its mode, the keyboard's and
- *              the keymap.
+ * Description: console_ioctl(2) (Linux drivers/tty/vt/vt_ioctl.c) for
+ *              the virtual consoles: which one is on the screen and how it
+ *              is switched, each one's mode and its keyboard's, the keymap.
  */
 
 #include "../tty_internal.h"
@@ -22,20 +22,132 @@
 #include <ir0/errno.h>
 #include <ir0/kbd.h>
 #include <ir0/keymap.h>
-#include <ir0/mutex.h>
 #include <ir0/paging.h>
+#include <ir0/poll.h>
 #include <ir0/process.h>
+#include <ir0/signals.h>
+#include <ir0/spinlock.h>
+#include <ir0/vt.h>
 
-#define VT_ACTIVE 1U
-
-static DEFINE_MUTEX(vt_mode_lock);
-static struct vt_mode vt_mode = { .mode = VT_AUTO };
-/* Read by every write to the console, changed whole. */
-static volatile int vt_kd_mode = KD_TEXT;
-
-int vt_is_graphics(void)
+/* How a console is switched (Linux vc_data vt_mode, vt_pid, vt_newvt). */
+struct vt_switch_state
 {
-	return vt_kd_mode == KD_GRAPHICS;
+	struct vt_mode mode;
+	pid_t pid;	/* the VT_PROCESS owner, who did VT_SETMODE */
+	int newvt;	/* the console asked for while it releases, or -1 */
+};
+
+/* Guards vt_switching. Safe from interrupt context (the keyboard). */
+static ir0_spinlock_t vt_switch_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+static struct vt_switch_state vt_switching[VT_NR_CONSOLES] = {
+	[0 ... VT_NR_CONSOLES - 1] = { .mode = { .mode = VT_AUTO },
+				       .newvt = -1 },
+};
+/* Read by every write to a console, changed whole. */
+static volatile int vt_kd_mode[VT_NR_CONSOLES];
+
+int vt_is_graphics(unsigned int console)
+{
+	return console < VT_NR_CONSOLES && vt_kd_mode[console] == KD_GRAPHICS;
+}
+
+static unsigned int vt_of(const struct tty_struct *tty)
+{
+	return IR0_MINOR(tty->dev) - 1U;
+}
+
+/* Linux reset_vc(): VT_AUTO, text and a translating keyboard. */
+static void reset_vc(unsigned int console)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&vt_switch_lock);
+
+	vt_switching[console].mode = (struct vt_mode){ .mode = VT_AUTO };
+	vt_switching[console].pid = 0;
+	vt_switching[console].newvt = -1;
+	vt_kd_mode[console] = KD_TEXT;
+	ir0_spin_unlock_irqrestore(&vt_switch_lock, flags);
+	(void)kbd_set_mode(console, K_XLATE);
+}
+
+/*
+ * Linux complete_change_console(): @console comes to the screen; its
+ * VT_PROCESS owner is told, and one that is gone gives it back to VT_AUTO.
+ */
+static void complete_change_console(unsigned int console)
+{
+	unsigned long flags;
+	pid_t pid = 0;
+	int sig = 0;
+
+	vt_switch(console);
+	flags = ir0_spin_lock_irqsave(&vt_switch_lock);
+	if (vt_switching[console].mode.mode == VT_PROCESS)
+	{
+		pid = vt_switching[console].pid;
+		sig = vt_switching[console].mode.acqsig;
+	}
+	ir0_spin_unlock_irqrestore(&vt_switch_lock, flags);
+	if (pid && send_signal(pid, sig) != 0)
+		reset_vc(console);
+	/* VT_WAITACTIVE */
+	poll_wake_check();
+}
+
+void set_console(unsigned int console)
+{
+	unsigned int fg = vt_foreground();
+	unsigned long flags;
+	pid_t pid = 0;
+	int sig = 0;
+
+	if (console == fg || !vt_allocated(console))
+		return;
+	flags = ir0_spin_lock_irqsave(&vt_switch_lock);
+	if (vt_switching[fg].mode.mode == VT_PROCESS)
+	{
+		vt_switching[fg].newvt = (int)console;
+		pid = vt_switching[fg].pid;
+		sig = vt_switching[fg].mode.relsig;
+	}
+	ir0_spin_unlock_irqrestore(&vt_switch_lock, flags);
+	if (pid)
+	{
+		/* Its owner answers with VT_RELDISP. */
+		if (send_signal(pid, sig) == 0)
+			return;
+		reset_vc(fg);
+	}
+	if (vt_kd_mode[fg] == KD_GRAPHICS)
+		return;
+	complete_change_console(console);
+}
+
+/* Linux vt_reldisp(): the VT_PROCESS owner of @console answers. */
+static int64_t vt_reldisp(unsigned int console, unsigned long swtch)
+{
+	struct vt_switch_state *vs = &vt_switching[console];
+	unsigned long flags = ir0_spin_lock_irqsave(&vt_switch_lock);
+	int64_t ret = 0;
+	int next = -1;
+
+	if (vs->mode.mode != VT_PROCESS)
+		ret = -EINVAL;
+	else if (vs->newvt < 0)
+		ret = swtch == VT_ACKACQ ? 0 : -EINVAL;	/* switched to */
+	else if (swtch != 0)
+		next = vs->newvt;			/* released */
+	if (ret == 0)
+		vs->newvt = -1;				/* or refused */
+	ir0_spin_unlock_irqrestore(&vt_switch_lock, flags);
+	if (next >= 0)
+		complete_change_console((unsigned int)next);
+	return ret;
+}
+
+static int vt_active_ready(void *arg, int *busy)
+{
+	(void)busy;
+	return vt_foreground() == *(const unsigned int *)arg;
 }
 
 static int64_t vt_put(void *arg, const void *value, size_t size)
@@ -45,34 +157,109 @@ static int64_t vt_put(void *arg, const void *value, size_t size)
 
 static int64_t vt_get_state(void *arg)
 {
-	struct vt_stat st = {
-		.v_active = VT_ACTIVE, .v_state = 1U << VT_ACTIVE,
-	};
+	struct vt_stat st = { .v_active = (unsigned short)(vt_foreground() + 1U) };
+	unsigned int i;
 
+	/* Bit n is /dev/tty<n>. */
+	for (i = 0; i < VT_NR_CONSOLES; i++)
+	{
+		if (vt_in_use(i))
+			st.v_state |= (unsigned short)(1U << (i + 1U));
+	}
 	return vt_put(arg, &st, sizeof(st));
 }
 
-static int64_t vt_get_mode(void *arg)
+/* Linux VT_OPENQRY: the first console nobody has open, or -1. */
+static int64_t vt_open_query(void *arg)
 {
-	struct vt_mode mode;
+	unsigned int i;
+	int n = -1;
 
-	mutex_lock(&vt_mode_lock);
-	mode = vt_mode;
-	mutex_unlock(&vt_mode_lock);
+	for (i = 0; i < VT_NR_CONSOLES; i++)
+	{
+		if (!vt_in_use(i))
+		{
+			n = (int)i + 1;
+			break;
+		}
+	}
+	return vt_put(arg, &n, sizeof(n));
+}
+
+static int64_t vt_get_mode(unsigned int console, void *arg)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&vt_switch_lock);
+	struct vt_mode mode = vt_switching[console].mode;
+
+	ir0_spin_unlock_irqrestore(&vt_switch_lock, flags);
 	return vt_put(arg, &mode, sizeof(mode));
 }
 
-static int64_t vt_set_mode(const void *arg)
+static int64_t vt_set_mode(unsigned int console, const void *arg)
 {
 	struct vt_mode mode;
+	unsigned long flags;
 
 	if (copy_from_user(&mode, arg, sizeof(mode)) != 0)
 		return -EFAULT;
 	if (mode.mode != VT_AUTO && mode.mode != VT_PROCESS)
 		return -EINVAL;
-	mutex_lock(&vt_mode_lock);
-	vt_mode = mode;
-	mutex_unlock(&vt_mode_lock);
+	/* Linux ignores frsig; no switch is pending any more. */
+	mode.frsig = 0;
+	flags = ir0_spin_lock_irqsave(&vt_switch_lock);
+	vt_switching[console].mode = mode;
+	vt_switching[console].pid = process_get_current()->tgid;
+	vt_switching[console].newvt = -1;
+	ir0_spin_unlock_irqrestore(&vt_switch_lock, flags);
+	return 0;
+}
+
+/* /dev/tty<value> exists: 0 is not one, and there are VT_NR_CONSOLES. */
+static int vt_number(unsigned long value, unsigned int *console)
+{
+	if (value == 0 || value > VT_NR_CONSOLES)
+		return 0;
+	*console = (unsigned int)value - 1U;
+	return 1;
+}
+
+static int64_t vt_activate(unsigned long value)
+{
+	unsigned int console;
+	int ret;
+
+	if (!vt_number(value, &console))
+		return -ENXIO;
+	ret = vt_allocate(console);
+	if (ret != 0)
+		return ret;
+	set_console(console);
+	return 0;
+}
+
+static int64_t vt_wait_active(unsigned long value)
+{
+	unsigned int console;
+
+	if (!vt_number(value, &console))
+		return -ENXIO;
+	if (poll_wait_until(vt_active_ready, &console, (uint64_t)-1) < 0)
+		return -ERESTARTSYS;
+	return 0;
+}
+
+/* Linux VT_DISALLOCATE: the memory stays, nobody can tell. */
+static int64_t vt_disallocate(unsigned long value)
+{
+	unsigned int console;
+
+	if (value == 0)
+		return 0;
+	if (value > MAX_NR_CONSOLES)
+		return -ENXIO;
+	if (vt_number(value, &console) &&
+	    (vt_in_use(console) || console == vt_foreground()))
+		return -EBUSY;
 	return 0;
 }
 
@@ -111,6 +298,7 @@ static int vt_changes(uint32_t request)
 int64_t vt_ioctl(struct tty_struct *tty, uint32_t request, void *arg)
 {
 	unsigned long value = (unsigned long)(uintptr_t)arg;
+	unsigned int console = vt_of(tty);
 	unsigned char kbtype = KB_101;
 	int n;
 
@@ -120,29 +308,31 @@ int64_t vt_ioctl(struct tty_struct *tty, uint32_t request, void *arg)
 	switch (request)
 	{
 	case VT_OPENQRY:
-		n = VT_ACTIVE;
-		return vt_put(arg, &n, sizeof(n));
+		return vt_open_query(arg);
 	case VT_GETSTATE:
 		return vt_get_state(arg);
 	case VT_GETMODE:
-		return vt_get_mode(arg);
+		return vt_get_mode(console, arg);
 	case VT_SETMODE:
-		return vt_set_mode(arg);
+		return vt_set_mode(console, arg);
 	case VT_ACTIVATE:
+		return vt_activate(value);
 	case VT_WAITACTIVE:
-		return value == VT_ACTIVE ? 0 : -ENXIO;
-	case VT_DISALLOCATE:
+		return vt_wait_active(value);
 	case VT_RELDISP:
+		return vt_reldisp(console, value);
+	case VT_DISALLOCATE:
+		return vt_disallocate(value);
 	case KDSETLED:
 	case KDMKTONE:
 		return 0;
 	case KDGKBTYPE:
 		return vt_put(arg, &kbtype, sizeof(kbtype));
 	case KDGKBMODE:
-		n = kbd_get_mode();
+		n = kbd_get_mode(console);
 		return vt_put(arg, &n, sizeof(n));
 	case KDSKBMODE:
-		return kbd_set_mode((int)value);
+		return kbd_set_mode(console, (int)value);
 	case KDSKBENT:
 		if (!capable(CAP_SYS_TTY_CONFIG))
 			return -EPERM;
@@ -150,12 +340,12 @@ int64_t vt_ioctl(struct tty_struct *tty, uint32_t request, void *arg)
 	case KDGKBENT:
 		return vt_keymap_entry(0, arg);
 	case KDGETMODE:
-		n = vt_kd_mode;
+		n = vt_kd_mode[console];
 		return vt_put(arg, &n, sizeof(n));
 	case KDSETMODE:
 		if (value != KD_TEXT && value != KD_GRAPHICS)
 			return -EINVAL;
-		vt_kd_mode = (int)value;
+		vt_kd_mode[console] = (int)value;
 		return 0;
 	default:
 		return -ENOTTY;

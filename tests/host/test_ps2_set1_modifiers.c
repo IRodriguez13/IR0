@@ -184,3 +184,24 @@ void test_ps2_set1_esc_emits_ascii_escape(void)
 	ASSERT(r.emitted_len == 0);
 	TEST_END();
 }
+
+/* Linux defkeymap k_cons(): Alt+F2 and Ctrl+Alt+F3 ask for tty2 and tty3. */
+void test_ps2_set1_alt_fn_console(void)
+{
+	struct kbd_feed st;
+	struct kbd_result r;
+
+	TEST_BEGIN("ps2_set1 Alt+Fn asks for console n, Fn alone does not");
+	kbd_feed_reset(&st);
+	ASSERT_EQ(kbd_console(&st.mods, KEY_F2, 1), -1);
+	feed(&st, 0x38, &r); /* Left Alt make */
+	ASSERT_EQ(kbd_console(&st.mods, KEY_F2, 1), 1);
+	ASSERT_EQ(kbd_console(&st.mods, KEY_F2, 0), -1);
+	ASSERT_EQ(kbd_console(&st.mods, KEY_A, 1), -1);
+	feed(&st, 0x1D, &r); /* Left Ctrl make */
+	ASSERT_EQ(kbd_console(&st.mods, KEY_F3, 1), 2);
+	feed(&st, 0x9D, &r);
+	feed(&st, 0xB8, &r); /* Left Alt break */
+	ASSERT_EQ(kbd_console(&st.mods, KEY_F1, 1), -1);
+	TEST_END();
+}

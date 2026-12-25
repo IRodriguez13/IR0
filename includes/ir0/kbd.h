@@ -59,11 +59,20 @@ size_t kbd_translate(struct keyboard_modifiers *m, unsigned int keycode,
 		     int value, uint8_t out[8]);
 
 /*
- * Console keyboard mode (console_ioctl(2) KDSKBMODE), a linux/kd.h K_*
- * value: K_XLATE (the default) or K_MEDIUMRAW.
+ * The console (0 is /dev/tty1) a press of @keycode with @m held asks for,
+ * or -1: Left Alt (or Ctrl+Alt) with F1..F12, Console_1..Console_12 of
+ * the Linux default keymap (k_cons()). Right Alt is AltGr there.
  */
-int kbd_set_mode(int mode);
-int kbd_get_mode(void);
+int kbd_console(const struct keyboard_modifiers *m, unsigned int keycode,
+		int value);
+
+/*
+ * Keyboard mode of a console (console_ioctl(2) KDSKBMODE), a linux/kd.h
+ * K_* value: K_XLATE (the default) or K_MEDIUMRAW. The foreground
+ * console's rules. -ENXIO for a console there is not.
+ */
+int kbd_set_mode(unsigned int console, int mode);
+int kbd_get_mode(unsigned int console);
 
 /* Boot-time keymap layouts (CONFIG_KEYBOARD_LAYOUT). */
 #define KBD_LAYOUT_US		0

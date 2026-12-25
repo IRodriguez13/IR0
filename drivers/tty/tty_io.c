@@ -28,6 +28,7 @@
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/timekeeping.h>
+#include <ir0/vt.h>
 #include <string.h>
 
 #define TTY_BOUNCE 256
@@ -135,8 +136,13 @@ static int tty_open(struct file *f)
 	struct tty_struct *tty = f->dev_node->entry.driver_data;
 	int ret;
 
-	/* /dev/tty is whatever terminal the session has now. */
-	if (!tty)
+	/*
+	 * /dev/tty0 is the foreground console and /dev/tty whatever terminal
+	 * the session has now (Linux tty_lookup_driver()).
+	 */
+	if (!tty && f->dev_node->entry.rdev == IR0_MKDEV(4, 0))
+		tty = vc_tty(vt_foreground());
+	else if (!tty)
 		tty = tty_of_session(process_get_current()->sid);
 	if (!tty)
 		return -ENXIO;

@@ -62,25 +62,15 @@ void console_backend_scroll(int lines)
     vt_scroll(lines);
 }
 
+/* The kernel console: the serial port and console 0 (/dev/tty1). */
 void console_backend_write(const char *str, size_t len, uint8_t color)
 {
-    size_t i;
-
     if (!str)
         return;
 
     vt_note_userspace_draw(len);
-
-    for (i = 0; i < len; i++)
-    {
-        char c = str[i];
-
-        tty_serial_mirror_bytes(&c, 1);
-        if (c == '\n')
-            vt_print("\n", color);
-        else
-            vt_putchar(c, color);
-    }
+    tty_serial_mirror_bytes(str, len);
+    vt_write(0, str, len, color);
 }
 
 void console_backend_write_serial(const char *str, size_t len)
