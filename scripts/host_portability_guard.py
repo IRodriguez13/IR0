@@ -217,10 +217,11 @@ def code_lines(text: str):
 def scan_file(path: Path) -> dict[str, list[int]]:
     found: dict[str, list[int]] = {}
     text = path.read_text(encoding="utf-8", errors="replace")
+    where = rel(path)
     for lineno, line in code_lines(text):
         allowed = set(ALLOW_RE.findall(line))
         for name, regex, _why in COMPILED:
-            if name in allowed or (name, rel(path)) in HELPER_ALLOW:
+            if name in allowed or (name, where) in HELPER_ALLOW:
                 continue
             if regex.search(line):
                 found.setdefault(name, []).append(lineno)
