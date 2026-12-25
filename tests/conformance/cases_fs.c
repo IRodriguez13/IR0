@@ -34,6 +34,18 @@ static const char hello[] = "hello world";
 #define EXT2_WRITER_KB 400
 #define TMPFILE_UID 1
 #define TMPFILE_GID 2
+/* fd_memfd_seals: Linux include/uapi/linux/fcntl.h and memfd.h. */
+#define MFD_ALLOW_SEALING_	0x2
+#define MFD_NOEXEC_SEAL_	0x8
+#define MFD_EXEC_		0x10
+#define F_ADD_SEALS_		1033
+#define F_GET_SEALS_		1034
+#define SEAL_SEAL_		0x1
+#define SEAL_SHRINK_		0x2
+#define SEAL_GROW_		0x4
+#define SEAL_WRITE_		0x8
+#define SEAL_FUTURE_WRITE_	0x10
+#define SEAL_EXEC_		0x20
 
 int fs_open_creat_excl(void)
 {
@@ -2347,6 +2359,108 @@ int fd_memfd_read_write(void)
 	EXPECT(S4(SYS_pread64, fd, buf, 4, 4999), 3);
 	EXPECT(rt_memeq(buf, "\0XY", 3), 1);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* The permission bits fstat(2) shows for @fd, or -1. */
+static long fd_perm(long fd)
+{
+	struct stat st;
+
+	if (S2(SYS_fstat, fd, &st) != 0)
+		return -1;
+	return st.st_mode & 07777;
+}
+
+/*
+ * Linux memfd_add_seals() and its checks: a memfd made with
+ * MFD_ALLOW_SEALING takes F_ADD_SEALS, and each seal stops what it names:
+ * shrinking or growing it (ftruncate, a write past the end), writing it
+ * (write, a shared writable mapping, mprotect to one), more seals. Without
+ * the flag its one seal is F_SEAL_SEAL. MFD_NOEXEC_SEAL drops the x bits
+ * and seals them (F_SEAL_EXEC). Mesa, Wayland and Firefox's IPC shared
+ * memory create theirs this way.
+ */
+int fd_memfd_seals(void)
+{
+	long fd;
+	long p;
+	int pfd[2];
+
+	EXPECT(S2(SYS_memfd_create, "bad", 0x100), -EINVAL);
+	EXPECT(S2(SYS_memfd_create, "bad", MFD_EXEC_ | MFD_NOEXEC_SEAL_), -EINVAL);
+
+	/* Without MFD_ALLOW_SEALING: sealed against seals. */
+	OK(fd, S2(SYS_memfd_create, "plain", 0));
+	EXPECT(S3(SYS_fcntl, fd, F_GET_SEALS_, 0), SEAL_SEAL_);
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_SHRINK_), -EPERM);
+	EXPECT(fd_perm(fd), 0777);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* Shrink and grow. */
+	OK(fd, S2(SYS_memfd_create, "sz", MFD_ALLOW_SEALING_));
+	EXPECT(S3(SYS_fcntl, fd, F_GET_SEALS_, 0), 0);
+	EXPECT(S3(SYS_write, fd, "abcdefgh", 8), 8);
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, 0x40), -EINVAL);
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_SHRINK_ | SEAL_GROW_), 0);
+	EXPECT(S3(SYS_fcntl, fd, F_GET_SEALS_, 0), SEAL_SHRINK_ | SEAL_GROW_);
+	EXPECT(S2(SYS_ftruncate, fd, 4), -EPERM);
+	EXPECT(S2(SYS_ftruncate, fd, 16), -EPERM);
+	EXPECT(S2(SYS_ftruncate, fd, 8), 0);
+	EXPECT(S4(SYS_pwrite64, fd, "XY", 2, 6), 2);
+	EXPECT(S4(SYS_pwrite64, fd, "XY", 2, 7), -EPERM);
+
+	/* Write: not while a shared mapping may write it. */
+	OK(p, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_WRITE_), -EBUSY);
+	EXPECT(S2(SYS_munmap, p, 4096), 0);
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_WRITE_), 0);
+	EXPECT(S4(SYS_pwrite64, fd, "Z", 1, 0), -EPERM);
+	EXPECT(S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0), -EPERM);
+	OK(p, S6(SYS_mmap, 0, 4096, PROT_READ, MAP_SHARED, fd, 0));
+	EXPECT(*(volatile char *)p, 'a');
+	EXPECT(S3(SYS_mprotect, p, 4096, PROT_READ | PROT_WRITE), -EACCES);
+	EXPECT(S2(SYS_munmap, p, 4096), 0);
+	OK(p, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0));
+	EXPECT(S2(SYS_munmap, p, 4096), 0);
+	/* And no more seals after F_SEAL_SEAL. */
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_SEAL_), 0);
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_EXEC_), -EPERM);
+	EXPECT(S3(SYS_fcntl, fd, F_GET_SEALS_, 0),
+	       SEAL_SEAL_ | SEAL_SHRINK_ | SEAL_GROW_ | SEAL_WRITE_);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* A future write seal leaves a writable mapping that is there. */
+	OK(fd, S2(SYS_memfd_create, "fw", MFD_ALLOW_SEALING_));
+	EXPECT(S2(SYS_ftruncate, fd, 4096), 0);
+	OK(p, S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_FUTURE_WRITE_), 0);
+	*(volatile char *)p = 'q';
+	EXPECT(S3(SYS_write, fd, "q", 1), -EPERM);
+	EXPECT(S6(SYS_mmap, 0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0), -EPERM);
+	EXPECT(S2(SYS_munmap, p, 4096), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* F_SEAL_EXEC on an executable memfd seals writes too. */
+	OK(fd, S2(SYS_memfd_create, "ex", MFD_ALLOW_SEALING_));
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_EXEC_), 0);
+	EXPECT(S3(SYS_fcntl, fd, F_GET_SEALS_, 0), SEAL_EXEC_ | SEAL_SHRINK_ |
+	       SEAL_GROW_ | SEAL_WRITE_ | SEAL_FUTURE_WRITE_);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* MFD_NOEXEC_SEAL: no x bits, sealed so, and other seals allowed. */
+	OK(fd, S2(SYS_memfd_create, "nx", MFD_NOEXEC_SEAL_));
+	EXPECT(S3(SYS_fcntl, fd, F_GET_SEALS_, 0), SEAL_EXEC_);
+	EXPECT(fd_perm(fd), 0666);
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_GROW_), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* Seals are a memfd's: a pipe has none. */
+	EXPECT(S2(SYS_pipe2, pfd, 0), 0);
+	EXPECT(S3(SYS_fcntl, pfd[1], F_GET_SEALS_, 0), -EINVAL);
+	EXPECT(S3(SYS_fcntl, pfd[1], F_ADD_SEALS_, SEAL_SEAL_), -EINVAL);
+	EXPECT(S1(SYS_close, pfd[0]), 0);
+	EXPECT(S1(SYS_close, pfd[1]), 0);
 	return CONF_PASS;
 }
 
