@@ -16,6 +16,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
+#include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/rtnetlink.h>
 #include <string.h>
@@ -147,9 +148,9 @@ static int netlink_getname(struct socket *sock, union sock_kaddr *addr, int peer
 	return sizeof(*nla);
 }
 
-int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
+/* Queue @msg on @nl. nl_lock held. */
+static int nl_queue(struct netlink_sock *nl, const uint8_t *msg, size_t len)
 {
-	struct netlink_sock *nl = sink;
 	struct nl_dgram *d;
 
 	if (nl->queued + len > NETLINK_QUEUE_MAX)
@@ -164,6 +165,36 @@ int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
 	nl->tail = &d->next;
 	nl->queued += len;
 	return 0;
+}
+
+int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
+{
+	int ret;
+
+	mutex_lock(&nl_lock);
+	ret = nl_queue(sink, msg, len);
+	mutex_unlock(&nl_lock);
+	return ret;
+}
+
+void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+{
+	struct netlink_sock *n;
+	bool queued = false;
+
+	if (group == 0 || group > NETLINK_GROUPS)
+		return;
+	mutex_lock(&nl_lock);
+	for (n = nl_bound; n; n = n->next_bound)
+	{
+		/* A full queue loses this one, as Linux's does (ENOBUFS). */
+		if (n->kernel->protocol == protocol && (n->groups >> (group - 1) & 1) &&
+		    nl_queue(n, msg, len) == 0)
+			queued = true;
+	}
+	mutex_unlock(&nl_lock);
+	if (queued)
+		poll_wake_check();
 }
 
 static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
@@ -198,9 +229,13 @@ static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
 	}
 	mutex_lock(&nl_lock);
 	ret = nl_insert(nl, 0);
+	mutex_unlock(&nl_lock);
+	/*
+	 * Without the lock: a change the request makes is broadcast to the
+	 * groups (netlink_broadcast()), this socket's among them.
+	 */
 	if (!ret)
 		nl->kernel->rcv(req, len, nl->portid, scratch, NETLINK_DUMP_SIZE, nl);
-	mutex_unlock(&nl_lock);
 	kfree(req);
 	kfree(scratch);
 	return ret ? ret : (ssize_t)len;

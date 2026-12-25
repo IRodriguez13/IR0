@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! What the netlink protocols need of C (`<ir0/rtnetlink.h>`): the
-//! interfaces and addresses rtnetlink describes, and the socket the
-//! answers go to. The handlers, net/rtnetlink.rs and net/genetlink.rs, see
+//! interfaces rtnetlink describes, the sockets the answers and the
+//! notifications go to. The handlers, net/rtnetlink.rs and net/genetlink.rs, see
 //! only safe types: byte slices and plain structs.
 
 use core::ffi::c_void;
@@ -9,8 +9,9 @@ use core::ffi::c_void;
 use crate::bindings;
 use crate::errno::{from_c, Result};
 
+const NETLINK_ROUTE: core::ffi::c_int = 0;
+
 pub type LinkInfo = bindings::rtnl_link_info;
-pub type AddrInfo = bindings::rtnl_addr_info;
 
 /// The socket the answers of one request are queued on.
 pub struct Sink(*mut c_void);
@@ -31,11 +32,17 @@ pub fn link_at(index: u32) -> Option<LinkInfo> {
     (unsafe { bindings::rtnl_link_at(index, &mut out) } == 0).then_some(out)
 }
 
-/// The `index`-th IPv4 address.
-pub fn addr_at(index: u32) -> Option<AddrInfo> {
-    let mut out = AddrInfo::default();
-    // SAFETY: out is a plain struct C fills.
-    (unsafe { bindings::rtnl_addr_at(index, &mut out) } == 0).then_some(out)
+/// Linux netlink_broadcast() on NETLINK_ROUTE: `msg` to every socket in
+/// `group`.
+pub fn broadcast(group: u32, msg: &[u8]) {
+    // SAFETY: msg is valid for its length; C copies it for each socket.
+    unsafe { bindings::netlink_broadcast(NETLINK_ROUTE, group, msg.as_ptr(), msg.len()) }
+}
+
+/// The caller may change the network configuration (CAP_NET_ADMIN).
+pub fn capable_net_admin() -> bool {
+    // SAFETY: reads the current task's credentials.
+    unsafe { bindings::capable(bindings::CAP_NET_ADMIN as core::ffi::c_int) }
 }
 
 type Rcv = fn(&[u8], u32, &mut [u8], &Sink);

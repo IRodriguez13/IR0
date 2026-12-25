@@ -8,7 +8,7 @@
 | socket(AF_INET, SOCK_DGRAM) | sí | parcial (smokes UDP) | — | `nc` (ISD) |
 | socket(AF_UNIX, SOCK_DGRAM) | sí | sí | ioctl control (musl `if_nametoindex`) | `ping -I eth0` |
 | socket(AF_INET, SOCK_STREAM) | sí | sí | wire poll + HTTP | `nc` / `wget` |
-| socket(AF_INET, SOCK_RAW, ICMP) | sí | sí | RX = IP+ICMP (Linux ABI) | `ping` |
+| socket(AF_INET, SOCK_RAW, proto) | sí | sí | cualquier protocolo 1–255 con CAP_NET_RAW; RX = copia IP+payload de su protocolo; IP_HDRINCL (implícito en IPPROTO_RAW) | `ping`, dhcpcd |
 | bind / connect | sí | sí | blocking + `SOCK_NONBLOCK` → `EINPROGRESS` | — |
 | listen / accept | sí | parcial | — | — |
 | send/recv / sendto/recvfrom | sí | sí | — | — |
@@ -18,10 +18,10 @@
 | SO_BINDTODEVICE / IP_TTL / IP_MULTICAST_IF | sí | sí | single-NIC; MULTICAST_IF→bind src | `ping -I` / `-t` |
 | close(1)/close(2) consola | sí | sí | Linux-like; wget `-O -` | BusyBox wget |
 | SIOCGIF* / SIOCSIF* ioctls | sí | sí | addr/flags/mask/bcast/mtu/hw/metric/txqlen | `ifconfig` |
-| SIOCADDRT / SIOCDELRT | sí | sí | soft FIB | `route add` / `del` |
+| SIOCADDRT / SIOCDELRT | sí | sí | FIB principal: interfaz (`rt_dev`), métrica, gateway | `route add` / `del` |
 | SIOCGIFINDEX / SIOCGIFNAME | sí | sí | — | musl `if_nametoindex` |
 | /proc/net/dev | sí | parcial | — | — |
-| /proc/net/route | sí | sí | soft FIB sembrada | `route -n` |
+| /proc/net/route | sí | sí | FIB principal, interfaz y métrica por ruta | `route -n` |
 | /proc/net/pnp | sí | sí | `#MANUAL`, o `#PROTO: DHCP` + nameserver/bootserver del lease | `ln -s /proc/net/pnp /etc/resolv.conf` |
 | /proc/net/{tcp,udp,raw,unix} | sí | sí | ESTABLISHED/LISTEN/SYN_SENT/CLOSE_WAIT | `netstat` |
 | /proc/netinfo | sí | parcial | TSV raw | — |
@@ -30,7 +30,7 @@
 | UDP / TCP | sí | sí | un solo outbound wire client | — |
 | DNS | parcial | sí (L7) | QEMU user DNS `10.0.2.3` | `nslookup` |
 | virtio-net / RTL8139 | sí | smoke | — | — |
-| AF_NETLINK NETLINK_ROUTE | parcial | sí | RTM_GETLINK/GETADDR (dump o uno); grupos multicast por bind/ADD_MEMBERSHIP, sin notificaciones aún | getifaddrs, `ip link`, `ip addr` |
+| AF_NETLINK NETLINK_ROUTE | parcial | sí | RTM_GETLINK; RTM_NEW/DEL/GETADDR y RTM_NEW/DEL/GETROUTE (tabla main) con CAP_NET_ADMIN; notificaciones a RTNLGRP_IPV4_IFADDR/ROUTE | getifaddrs, `ip addr`, `ip route`, dhcpcd |
 | AF_NETLINK NETLINK_GENERIC | parcial | sí | sólo nlctrl (0x10); otra familia: ENOENT | dhcpcd (nl80211 ausente) |
 | AF_PACKET SOCK_RAW / SOCK_DGRAM | sí | sí | por interfaz y EtherType (o ETH_P_ALL, que oye también lo saliente); CAP_NET_RAW | dhcpcd, tcpdump |
 | SO_ATTACH_FILTER (cBPF) | sí (AF_PACKET) | sí | chequeo de bpf_check_classic; SO_DETACH/LOCK_FILTER; otras familias: ENOPROTOOPT | dhcpcd |

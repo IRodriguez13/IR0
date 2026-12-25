@@ -70,7 +70,7 @@ void ktest_sysfs_hostname_contract(void);
 void ktest_sysfs_firmware_ir0_contract(void);
 void ktest_boot_snapshot_acpi_rsdp_contract(void);
 void ktest_sysfs_max_processes_contract(void);
-void ktest_ip_route_longest_prefix(void);
+void ktest_ip_route_table(void);
 void ktest_proc_netinfo_contract(void);
 void ktest_proc_filesystems_contract(void);
 void ktest_mount_proc_contract(void);

@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Raw ICMP sockets (Linux net/ipv4/raw.c, SOCK_RAW + IPPROTO_ICMP): a
-//! socket sends ICMP messages and reads every one this host gets, IP header
-//! first.
+//! Raw IPv4 sockets (Linux net/ipv4/raw.c): a SOCK_RAW socket of protocol
+//! P reads a copy of every packet of P this host gets, IP header first, and
+//! sends P's payloads, or whole packets with IP_HDRINCL (always so for
+//! IPPROTO_RAW).
 
 use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN};
 use crate::heap::KVec;
 use crate::inet::{self, Dgram, DgramQueue};
 use crate::net::{self, NetDev};
-use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, AF_UNSPEC, IPPROTO_ICMP, IPPROTO_IP, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE};
+use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, AF_UNSPEC, IPPROTO_IP, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE};
 use crate::sync::SpinLock;
 
 /// Received messages a socket keeps before it drops new ones.
 const RX_MAX: usize = 32;
 /// The largest IP packet a raw socket sends or gets.
 const PKT_MAX: usize = 1500;
-const IP_HDR: usize = 20;
 const DEFAULT_TTL: u8 = 64;
 const IFNAMSIZ: usize = 16;
 /// /proc/net/raw states: Linux TCP_ESTABLISHED, TCP_CLOSE.
@@ -22,6 +22,10 @@ const ST_CONNECTED: u8 = 1;
 const ST_CLOSE: u8 = 7;
 
 struct Raw {
+    /// The IP protocol it reads and sends.
+    proto: u8,
+    /// IP_HDRINCL: what it sends starts with the IP header.
+    hdrincl: bool,
     bind_ip: u32,
     /// connect(2), or 0.
     peer_ip: u32,
@@ -40,8 +44,11 @@ pub struct RawSock {
     slot: usize,
 }
 
-pub fn create() -> Result<RawSock> {
+/// A socket of `protocol` (inet lookup() keeps it within 1..=255).
+pub fn create(protocol: i32) -> Result<RawSock> {
     let raw = Raw {
+        proto: protocol as u8,
+        hdrincl: protocol == IPPROTO_RAW,
         bind_ip: 0,
         peer_ip: 0,
         mcast_if: 0,
@@ -64,41 +71,39 @@ impl RawSock {
     }
 }
 
-/// An ICMP message for this host: a copy, IP header first, to every raw
-/// socket it matches (Linux raw_v4_input()).
-pub fn deliver(src: u32, dst: u32, ttl: u8, icmp: &[u8]) {
-    let total = IP_HDR + icmp.len();
-    if total > PKT_MAX {
-        return;
+/// A packet for this host arrived on `dev`: a copy to every raw socket of
+/// its protocol that its addresses and device match (Linux
+/// raw_v4_input()). Whether one took it.
+pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
+    if pkt.len() < 20 || pkt.len() > PKT_MAX {
+        return false;
     }
-    let mut ip = [0u8; IP_HDR];
-    ip[0] = 0x45;
-    ip[2..4].copy_from_slice(&(total as u16).to_be_bytes());
-    ip[8] = ttl;
-    ip[9] = IPPROTO_ICMP as u8;
-    ip[12..16].copy_from_slice(&src.to_ne_bytes());
-    ip[16..20].copy_from_slice(&dst.to_ne_bytes());
-    let sum = crate::ipv4::checksum(&ip);
-    ip[10..12].copy_from_slice(&sum.to_be_bytes());
-    let mut woke = false;
+    let name = dev.name();
+    let mut took = false;
     for r in SOCKS.lock().iter_mut().flatten() {
-        if r.rx.len() >= RX_MAX || (r.bind_ip != 0 && r.bind_ip != dst) || (r.peer_ip != 0 && r.peer_ip != src) {
+        if r.proto != pkt[9]
+            || r.rx.len() >= RX_MAX
+            || (r.bind_ip != 0 && r.bind_ip != dst)
+            || (r.peer_ip != 0 && r.peer_ip != src)
+            || (r.bind_dev[0] != 0 && r.bind_dev != name)
+        {
             continue;
         }
-        if let Ok(d) = Dgram::new2(InetAddr { addr: src, port: 0 }, &ip, icmp) {
-            woke |= r.rx.push(d).is_ok();
+        if let Ok(d) = Dgram::new(InetAddr { addr: src, port: 0 }, pkt) {
+            took |= r.rx.push(d).is_ok();
         }
     }
-    if woke {
+    if took {
         crate::poll::wake();
     }
+    took
 }
 
 /// /proc/net/raw.
 pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
     for r in SOCKS.lock().iter().flatten() {
         let snap = InetSnap {
-            local: InetAddr { addr: r.bind_ip, port: IPPROTO_ICMP as u16 },
+            local: InetAddr { addr: r.bind_ip, port: u16::from(r.proto) },
             remote: InetAddr { addr: r.peer_ip, port: 0 },
             state: if r.peer_ip != 0 { ST_CONNECTED } else { ST_CLOSE },
             ino: r.ino,
@@ -138,16 +143,17 @@ impl Proto for RawSock {
     }
 
     fn getname(&self, sock: &Socket, peer: bool) -> Result<InetAddr> {
-        let (bind, rem) = self.with(sock, |r| (r.bind_ip, r.peer_ip));
+        let (bind, rem, proto) = self.with(sock, |r| (r.bind_ip, r.peer_ip, r.proto));
         match peer {
             true if rem == 0 => Err(ENOTCONN),
             true => Ok(InetAddr { addr: rem, port: 0 }),
-            false => Ok(InetAddr { addr: bind, port: IPPROTO_ICMP as u16 }),
+            false => Ok(InetAddr { addr: bind, port: u16::from(proto) }),
         }
     }
 
     fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
-        let (name, peer, ttl) = self.with(sock, |r| (r.bind_dev, r.peer_ip, r.ttl));
+        let (name, peer, ttl, proto, hdrincl) =
+            self.with(sock, |r| (r.bind_dev, r.peer_ip, r.ttl, r.proto, r.hdrincl));
         let dst = match msg.dest::<InetAddr>()? {
             Some(a) => a.addr,
             None if peer != 0 => peer,
@@ -163,7 +169,11 @@ impl Proto for RawSock {
         };
         let mut buf = [0u8; PKT_MAX];
         msg.read(&mut buf[..len])?;
-        crate::ipv4::send(dev, dst, IPPROTO_ICMP as u8, &buf[..len], ttl)?;
+        if hdrincl {
+            crate::ipv4::send_hdrincl(dev, dst, &mut buf[..len])?;
+        } else {
+            crate::ipv4::send(dev, dst, proto, &buf[..len], ttl)?;
+        }
         Ok(len)
     }
 
@@ -211,6 +221,11 @@ impl Proto for RawSock {
                 self.with(sock, |r| r.mcast_if = ip);
                 Ok(())
             }
+            IP_HDRINCL => {
+                let on = inet::opt_int(val)? != 0;
+                self.with(sock, |r| r.hdrincl = on);
+                Ok(())
+            }
             IP_TTL => {
                 let v = inet::opt_int(val)?;
                 let ttl = match v {
@@ -226,10 +241,14 @@ impl Proto for RawSock {
     }
 
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
-        if level != IPPROTO_IP || name != IP_TTL {
+        if level != IPPROTO_IP {
             return Err(ENOPROTOOPT);
         }
-        let ttl = self.with(sock, |r| r.ttl);
-        inet::put_int(out, i32::from(ttl))
+        let (ttl, hdrincl) = self.with(sock, |r| (r.ttl, r.hdrincl));
+        match name {
+            IP_TTL => inet::put_int(out, i32::from(ttl)),
+            IP_HDRINCL => inet::put_int(out, i32::from(hdrincl)),
+            _ => Err(ENOPROTOOPT),
+        }
     }
 }

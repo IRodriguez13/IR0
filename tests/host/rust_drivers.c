@@ -865,13 +865,6 @@ int rtnl_link_at(unsigned int index, struct rtnl_link_info *out)
 	return -1;
 }
 
-int rtnl_addr_at(unsigned int index, struct rtnl_addr_info *out)
-{
-	(void)index;
-	(void)out;
-	return -1;
-}
-
 int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
 {
 	(void)sink;

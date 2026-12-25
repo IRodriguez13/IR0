@@ -1264,6 +1264,15 @@ int sock_unix_gc_cycles(void)
 #define RTM_GETADDR_	22
 #define IFLA_IFNAME_	3
 #define IFA_LOCAL_	2
+#define RTM_DELADDR_	21
+#define RTM_NEWROUTE_	24
+#define RTM_DELROUTE_	25
+#define RTM_GETROUTE_	26
+#define NL_F_ACK_NEW	0x605		/* REQUEST|ACK|EXCL|CREATE */
+#define NL_F_ACK	0x5
+#define RTA_DST_	1
+#define RTA_OIF_	4
+#define RTMGRP_IFADDR_ROUTE	0x50	/* RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE */
 
 struct nl_req
 {
@@ -1692,6 +1701,230 @@ int sock_packet_filter(void)
 	EXPECT_ERR(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), EPERM);
 	EXPECT(S1(SYS_close, tx), 0);
 	EXPECT(S1(SYS_close, rx), 0);
+	return CONF_PASS;
+}
+
+/* An rtnetlink change being built: header, fixed part, attributes. */
+struct nl_change
+{
+	uint8_t b[96];
+	uint32_t len;
+};
+
+static void nlc_start(struct nl_change *m, uint16_t type, uint16_t flags, uint32_t seq,
+		      const void *fixed, uint32_t flen)
+{
+	uint32_t hdr[4] = { 0, type | (uint32_t)flags << 16, seq, 0 };
+
+	__builtin_memset(m->b, 0, sizeof(m->b));
+	__builtin_memcpy(m->b, hdr, sizeof(hdr));
+	__builtin_memcpy(m->b + 16, fixed, flen);
+	m->len = 16 + ((flen + 3) & ~3u);
+	*(uint32_t *)m->b = m->len;
+}
+
+static void nlc_attr(struct nl_change *m, uint16_t type, uint32_t v)
+{
+	uint16_t h[2] = { 8, type };
+
+	__builtin_memcpy(m->b + m->len, h, 4);
+	__builtin_memcpy(m->b + m->len + 4, &v, 4);
+	m->len += 8;
+	*(uint32_t *)m->b = m->len;
+}
+
+/* Send @m on @fd: the errno of the acknowledgement (0, or -E...). */
+static long nlc_send(long fd, struct nl_change *m)
+{
+	uint8_t ack[128];
+
+	if (S6(SYS_sendto, fd, m->b, m->len, 0, 0, 0) != (long)m->len)
+		return -1000;
+	if (S6(SYS_recvfrom, fd, ack, sizeof(ack), 0, 0, 0) < 20 ||
+	    *(uint16_t *)(ack + 4) != NL_ERROR)
+		return -1001;
+	return *(int32_t *)(ack + 16);
+}
+
+/* The next notification on @fd: its type, 0 when none is waiting. */
+static long nl_note(long fd, uint8_t *buf, size_t cap)
+{
+	long n = S6(SYS_recvfrom, fd, buf, cap, MSG_DONTWAIT, 0, 0);
+
+	return n >= 16 ? *(uint16_t *)(buf + 4) : 0;
+}
+
+/* Does the file at @path hold @want? */
+static int file_has(const char *path, const char *want)
+{
+	static char text[4096];
+	size_t wl = rt_strlen(want);
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long len = 0;
+	long n;
+
+	if (fd < 0)
+		return 0;
+	while (len < (long)sizeof(text) && (n = S3(SYS_read, fd, text + len, sizeof(text) - len)) > 0)
+		len += n;
+	(void)S1(SYS_close, fd);
+	for (long i = 0; i + (long)wl <= len; i++)
+		if (rt_memeq(text + i, want, wl))
+			return 1;
+	return 0;
+}
+
+/* 10.77.0.1/24 on lo. */
+static void see_addr77(const uint8_t *p, uint32_t len, long *state)
+{
+	const uint8_t *local = nl_attr(p, len, 8, IFA_LOCAL_);
+
+	if (p[1] == 24 && *(const uint32_t *)(p + 4) == 1 && local && local[0] == 10 &&
+	    local[1] == 77 && local[3] == 1)
+		*state |= 1;
+}
+
+/* 10.78.0.0/24 by lo. */
+static void see_route78(const uint8_t *p, uint32_t len, long *state)
+{
+	const uint8_t *dst = nl_attr(p, len, 12, RTA_DST_);
+	const uint8_t *oif = nl_attr(p, len, 12, RTA_OIF_);
+
+	if (p[1] == 24 && dst && dst[0] == 10 && dst[1] == 78 && oif && *(const uint32_t *)oif == 1)
+		*state |= 2;
+}
+
+/*
+ * What a DHCP client does through rtnetlink: an address on an interface
+ * (RTM_NEWADDR, EEXIST again with NLM_F_EXCL), a route by it
+ * (RTM_NEWROUTE), both in the dumps and /proc/net/route, announced to the
+ * groups the listener joined, and taken away again; an interface comes
+ * up by RTM_NEWLINK; changes need CAP_NET_ADMIN.
+ */
+int sock_rtnetlink_config(void)
+{
+	struct sockaddr_nl_ a = { AF_NETLINK, 0, 0, RTMGRP_IFADDR_ROUTE };
+	uint8_t ifa[8] = { AF_INET, 24, 0, 0, 1, 0, 0, 0 };
+	uint8_t rtm[12] = { AF_INET, 24, 0, 0, 254, 3, 253, 1, 0, 0, 0, 0 };
+	uint32_t a77 = 0x01004d0a, n78 = 0x00004e0a;	/* 10.77.0.1, 10.78.0.0 */
+	/* struct ifinfomsg of lo: IFF_UP under the IFF_UP mask. */
+	uint32_t ifi_up[4] = { 0, 1, 0x1, 0x1 };
+	struct nl_req match = { sizeof(match), RTM_GETROUTE_, 0x205, 10, 0, AF_INET, { 0 } };
+	struct nl_change m;
+	uint8_t note[256];
+	long state = 0;
+	long mon, fd, pid;
+	int status;
+
+	OK(mon, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	EXPECT(S3(SYS_bind, mon, &a, sizeof(a)), 0);
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+
+	nlc_start(&m, RTM_NEWADDR_, NL_F_ACK_NEW, 1, ifa, sizeof(ifa));
+	nlc_attr(&m, IFA_LOCAL_, a77);
+	EXPECT(nlc_send(fd, &m), 0);
+	EXPECT(nlc_send(fd, &m), -EEXIST);
+	EXPECT(nl_note(mon, note, sizeof(note)), RTM_NEWADDR_);
+	see_addr77(note + 16, *(uint32_t *)note - 16, &state);
+	CHECK(nl_dump(fd, RTM_GETADDR_, RTM_NEWADDR_, 2, see_addr77, &state) >= 1);
+	EXPECT(state, 1);
+
+	nlc_start(&m, RTM_NEWROUTE_, NL_F_ACK_NEW, 3, rtm, sizeof(rtm));
+	nlc_attr(&m, RTA_DST_, n78);
+	nlc_attr(&m, RTA_OIF_, 1);
+	EXPECT(nlc_send(fd, &m), 0);
+	EXPECT(nlc_send(fd, &m), -EEXIST);
+	EXPECT(nl_note(mon, note, sizeof(note)), RTM_NEWROUTE_);
+	CHECK(nl_dump(fd, RTM_GETROUTE_, RTM_NEWROUTE_, 4, see_route78, &state) >= 1);
+	EXPECT(state, 3);
+	CHECK(file_has("/proc/net/route", "lo\t00004E0A\t00000000\t0001"));
+
+	nlc_start(&m, RTM_DELROUTE_, NL_F_ACK, 5, rtm, sizeof(rtm));
+	nlc_attr(&m, RTA_DST_, n78);
+	EXPECT(nlc_send(fd, &m), 0);
+	EXPECT(nlc_send(fd, &m), -ESRCH);
+	EXPECT(nl_note(mon, note, sizeof(note)), RTM_DELROUTE_);
+	nlc_start(&m, RTM_DELADDR_, NL_F_ACK, 6, ifa, sizeof(ifa));
+	nlc_attr(&m, IFA_LOCAL_, a77);
+	EXPECT(nlc_send(fd, &m), 0);
+	EXPECT(nlc_send(fd, &m), -EADDRNOTAVAIL);
+	EXPECT(nl_note(mon, note, sizeof(note)), RTM_DELADDR_);
+	EXPECT(nl_note(mon, note, sizeof(note)), 0);
+
+	/* ip link set lo up: ifi_flags under ifi_change; no such index. */
+	nlc_start(&m, RTM_NEWLINK_, NL_F_ACK, 8, ifi_up, sizeof(ifi_up));
+	EXPECT(nlc_send(fd, &m), 0);
+	ifi_up[1] = 9999;
+	nlc_start(&m, RTM_NEWLINK_, NL_F_ACK, 9, ifi_up, sizeof(ifi_up));
+	EXPECT(nlc_send(fd, &m), -ENODEV);
+	/* A GET with NLM_F_MATCH alone is a dump too, and is not acked. */
+	EXPECT(S6(SYS_sendto, fd, &match, sizeof(match), 0, 0, 0), (long)sizeof(match));
+	CHECK(S6(SYS_recvfrom, fd, note, sizeof(note), 0, 0, 0) >= 16);
+	CHECK(*(uint16_t *)(note + 4) == RTM_NEWROUTE_ || *(uint16_t *)(note + 4) == NL_DONE);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+			S1(SYS_exit, 2);
+		nlc_start(&m, RTM_NEWADDR_, NL_F_ACK_NEW, 7, ifa, sizeof(ifa));
+		nlc_attr(&m, IFA_LOCAL_, a77);
+		S1(SYS_exit, nlc_send(fd, &m) == -EPERM ? 0 : 1);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, mon), 0);
+	return CONF_PASS;
+}
+
+/*
+ * A raw socket of any protocol: IPPROTO_UDP with IP_HDRINCL sends a whole
+ * IP packet (source, length, id and checksum left 0 for the kernel), which
+ * the UDP socket it is for gets; the raw socket reads a copy of it, IP
+ * header first. IPPROTO_RAW has IP_HDRINCL on; protocol 0 is none.
+ */
+int sock_raw_any_protocol(void)
+{
+	struct in_addr4 to = loopback(0);
+	unsigned int len = sizeof(to);
+	uint8_t pkt[32] = { 0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, 17 };
+	uint8_t buf[64];
+	int v = 1;
+	unsigned int vlen = sizeof(v);
+	long raw, udp, r255;
+
+	EXPECT_ERR(S3(SYS_socket, AF_INET, SOCK_RAW, 0), EPROTONOSUPPORT);
+	OK(r255, S3(SYS_socket, AF_INET, SOCK_RAW, 255));
+	v = 0;
+	EXPECT(S5(SYS_getsockopt, r255, IPPROTO_IP, 3, &v, &vlen), 0);
+	EXPECT(v, 1);
+	EXPECT(S1(SYS_close, r255), 0);
+
+	OK(udp, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, udp, &to, sizeof(to)), 0);
+	EXPECT(S3(SYS_getsockname, udp, &to, &len), 0);
+	OK(raw, S3(SYS_socket, AF_INET, SOCK_RAW, 17));
+	v = 1;
+	EXPECT(S5(SYS_setsockopt, raw, IPPROTO_IP, 3, &v, sizeof(v)), 0);
+	v = 0;
+	EXPECT(S5(SYS_getsockopt, raw, IPPROTO_IP, 3, &v, &vlen), 0);
+	EXPECT(v, 1);
+	/* 127.0.0.1 -> 127.0.0.1, UDP 4000 -> the bound port, "raw!". */
+	__builtin_memcpy(pkt + 16, &to.addr, 4);
+	pkt[20] = 4000 >> 8;
+	pkt[21] = 4000 & 0xff;
+	__builtin_memcpy(pkt + 22, &to.port, 2);
+	pkt[25] = 12;
+	__builtin_memcpy(pkt + 28, "raw!", 4);
+	EXPECT(S6(SYS_sendto, raw, pkt, sizeof(pkt), 0, &to, sizeof(to)), (long)sizeof(pkt));
+	EXPECT(S6(SYS_recvfrom, raw, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), 32);
+	CHECK(buf[0] == 0x45 && buf[9] == 17 && buf[3] == 32 && (buf[4] | buf[5]) != 0);
+	CHECK(rt_memeq(buf + 28, "raw!", 4));
+	EXPECT(S6(SYS_recvfrom, udp, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), 4);
+	CHECK(rt_memeq(buf, "raw!", 4));
+	EXPECT(S1(SYS_close, raw), 0);
+	EXPECT(S1(SYS_close, udp), 0);
 	return CONF_PASS;
 }
 

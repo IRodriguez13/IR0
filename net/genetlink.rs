@@ -49,6 +49,11 @@ fn ctrl_family(m: &mut Msg<'_>) -> Option<()> {
     })
 }
 
+/// Linux genl_family_rcv_msg(): a dump needs both NLM_F_ROOT and NLM_F_MATCH.
+fn is_dump(h: &Header) -> bool {
+    h.flags & NLM_F_DUMP == NLM_F_DUMP
+}
+
 fn handle(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     if h.len < NLMSG_HDRLEN + GENL_HDRLEN {
         return Err(EINVAL);
@@ -60,7 +65,7 @@ fn handle(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     if msg[NLMSG_HDRLEN] != CTRL_CMD_GETFAMILY {
         return Err(EOPNOTSUPP);
     }
-    if h.flags & NLM_F_DUMP == NLM_F_DUMP {
+    if is_dump(&h) {
         w.message(GENL_ID_CTRL, NLM_F_MULTI, h.seq, &ctrl_family)?;
         return w.done(h.seq);
     }
@@ -81,5 +86,5 @@ fn handle(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
 
 /// Answer every request in `req` from port `portid` into `sink`.
 pub(crate) fn rcv(req: &[u8], portid: u32, scratch: &mut [u8], sink: &Sink) {
-    crate::nlmsg::rcv(req, portid, scratch, sink, handle);
+    crate::nlmsg::rcv(req, portid, scratch, sink, handle, is_dump);
 }

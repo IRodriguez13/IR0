@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The DHCP client of ip=dhcp (Linux net/ipv4/ipconfig.c, RFC 2131):
 //! DISCOVER, OFFER, REQUEST, ACK, from a task, then the lease becomes the
-//! address, mask and gateway of the stack.
+//! address of the interface and the default route.
 
 use core::fmt;
 
 use crate::clock;
 use crate::errno::{Result, ENODEV, ETIMEDOUT};
-use crate::ipv4::{self, Config};
+use crate::devinet::{self, IfAddr, IFA_F_PERMANENT, RT_SCOPE_UNIVERSE};
+use crate::fib::{self, Insert, RTPROT_BOOT};
+use crate::ipv4;
 use crate::klog;
 use crate::net::{self, NetDev, PacketBuf};
 use crate::net_core::{self, ETHERTYPE_IP};
@@ -113,7 +115,7 @@ fn handshake() -> Result {
         }
         match wait(|r| matches!(r, Reply::Ack(_) | Reply::Nak)) {
             Some(Reply::Ack(ack)) => {
-                apply(&merge(ack, &offer));
+                apply(dev, &merge(ack, &offer));
                 return Ok(());
             }
             _ => continue,
@@ -150,27 +152,47 @@ fn wait(done: impl Fn(&Reply) -> bool) -> Option<Reply> {
     }
 }
 
-fn apply(l: &Lease) {
-    let mut c = Config { addr: l.addr, ..ipv4::config() };
-    if l.mask != 0 {
-        c.netmask = l.mask;
+/// Linux inet_make_mask() of the address class, for a lease without a mask.
+fn classful(addr: u32) -> u8 {
+    match addr.to_ne_bytes()[0] {
+        0..=127 => 8,
+        128..=191 => 16,
+        _ => 24,
     }
-    if l.router != 0 {
-        c.gateway = l.router;
-    }
+}
+
+/// Linux ic_setup_if() and ic_setup_routes(): the lease replaces the
+/// addresses of `dev`, and its router becomes the default route.
+fn apply(dev: NetDev, l: &Lease) {
+    let prefixlen = if l.mask != 0 { devinet::prefixlen(l.mask) } else { classful(l.addr) };
+    let mask = devinet::mask(prefixlen);
     {
         let _rtnl = net::Rtnl::lock();
-        ipv4::set_config(c);
-        let _ = ipv4::routes_seed();
+        while let Some(old) = devinet::primary(dev.ifindex()) {
+            if devinet::del(dev.ifindex(), old.local, Some(old.prefixlen)).is_err() {
+                break;
+            }
+        }
+        let _ = devinet::add(IfAddr {
+            ifindex: dev.ifindex(),
+            local: l.addr,
+            prefixlen,
+            broadcast: l.addr | !mask,
+            scope: RT_SCOPE_UNIVERSE,
+            flags: IFA_F_PERMANENT,
+        });
+        if l.router != 0 {
+            let _ = fib::insert(fib::simple(0, 0, l.router, RTPROT_BOOT), Insert::Replace);
+        }
     }
     *APPLIED.lock() = Some(*l);
     klog::info(
         c"DHCP",
         format_args!(
             "Lease applied: ip={}, mask={}, gw={}, dns={}, lease_s={}",
-            Ip(c.addr),
-            Ip(c.netmask),
-            Ip(c.gateway),
+            Ip(l.addr),
+            Ip(mask),
+            Ip(l.router),
             Ip(l.dns),
             l.secs
         ),

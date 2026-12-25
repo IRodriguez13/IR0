@@ -321,33 +321,44 @@ static const struct net_device_ops ktest_netdev_ops = {
 };
 #endif
 
-/*
- * The route with the longest prefix, in whichever order they came. The
- * addresses are of 198.18.0.0/15, which is for tests (RFC 2544).
- */
-void ktest_ip_route_longest_prefix(void)
-{
-	KTEST_BEGIN("ip_route_longest_prefix");
 #if CONFIG_ENABLE_NETWORKING
-	const ip4_addr_t wide = htonl(0xC6120000U);   /* 198.18.0.0/15 */
-	const ip4_addr_t narrow = htonl(0xC6120500U); /* 198.18.5.0/24 */
-	const ip4_addr_t mask15 = htonl(0xFFFE0000U);
-	const ip4_addr_t mask24 = htonl(0xFFFFFF00U);
-	const ip4_addr_t gw = htonl(0x0A000201U);
-	const ip4_addr_t in_both = htonl(0xC6120507U);
-	const ip4_addr_t in_wide = htonl(0xC6120607U);
+/* Count the routes to @ctx's destination. */
+static int ktest_route_count(const struct ip_route_info *r, void *ctx)
+{
+	ip4_addr_t *want = ctx;
 
-	KASSERT_EQ(ip_route_add(narrow, mask24, 0), 0);
-	KASSERT_EQ(ip_route_add(wide, mask15, gw), 0);
-	KASSERT_EQ(ip_next_hop(in_both), in_both);
-	KASSERT_EQ(ip_next_hop(in_wide), gw);
-	KASSERT_EQ(ip_route_del(narrow, mask24), 0);
-	KASSERT_EQ(ip_next_hop(in_both), gw);
-	KASSERT_EQ(ip_route_add(narrow, mask24, 0), 0);
-	KASSERT_EQ(ip_next_hop(in_both), in_both);
-	KASSERT_EQ(ip_route_del(narrow, mask24), 0);
-	KASSERT_EQ(ip_route_del(wide, mask15), 0);
-	KASSERT_EQ(ip_route_del(wide, mask15), -ESRCH);
+	if (r->dest == want[0] && r->mask == want[1])
+		want[2]++;
+	return 0;
+}
+#endif
+
+/*
+ * SIOCADDRT/SIOCDELRT's table: a route by lo is listed, the same prefix
+ * and metric twice is EEXIST, another metric is a second route, and a
+ * second delete is ESRCH. The addresses are of 198.18.0.0/15, which is
+ * for tests (RFC 2544); which route wins is net/fib.rs's host test.
+ */
+void ktest_ip_route_table(void)
+{
+	KTEST_BEGIN("ip_route_table");
+#if CONFIG_ENABLE_NETWORKING
+	struct net_device *lo = dev_get_by_name("lo");
+	struct ip_route_info r = { htonl(0xC6120500U), htonl(0xFFFFFF00U), 0, 0, 0 };
+	ip4_addr_t want[3] = { r.dest, r.mask, 0 };
+
+	KASSERT(lo != NULL);
+	r.ifindex = lo ? lo->ifindex : 0;
+	KASSERT_EQ(ip_route_add(&r), 0);
+	KASSERT_EQ(ip_route_add(&r), -EEXIST);
+	r.metric = 5;
+	KASSERT_EQ(ip_route_add(&r), 0);
+	(void)ip_route_walk(ktest_route_count, want);
+	KASSERT_EQ(want[2], 2);
+	KASSERT_EQ(ip_route_del(&r), 0);
+	r.metric = 0;
+	KASSERT_EQ(ip_route_del(&r), 0);
+	KASSERT_EQ(ip_route_del(&r), -ESRCH);
 #endif
 	KTEST_END();
 }

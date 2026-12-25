@@ -21,9 +21,11 @@ pub const IPPROTO_IP: i32 = bindings::IPPROTO_IP as i32;
 pub const IPPROTO_ICMP: i32 = bindings::IPPROTO_ICMP as i32;
 pub const IPPROTO_TCP: i32 = bindings::IPPROTO_TCP as i32;
 pub const IPPROTO_UDP: i32 = bindings::IPPROTO_UDP as i32;
+pub const IPPROTO_RAW: i32 = bindings::IPPROTO_RAW as i32;
 pub const SOL_SOCKET: i32 = bindings::SOL_SOCKET as i32;
 pub const SO_BINDTODEVICE: i32 = bindings::SO_BINDTODEVICE as i32;
 pub const IP_TTL: i32 = bindings::IP_TTL as i32;
+pub const IP_HDRINCL: i32 = bindings::IP_HDRINCL as i32;
 pub const IP_MULTICAST_IF: i32 = bindings::IP_MULTICAST_IF as i32;
 pub const IP_RECVERR: i32 = bindings::IP_RECVERR as i32;
 
@@ -612,7 +614,7 @@ extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings:
     match crate::inet::lookup(kind, protocol) {
         Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create(), res),
         Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create(), res),
-        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, crate::raw_sock::create(), res),
+        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, crate::raw_sock::create(p), res),
         Err(e) => e.to_c(),
     }
 }

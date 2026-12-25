@@ -225,6 +225,7 @@ int dev_open(struct net_device *dev)
 	dev->state |= LINK_STATE_START;
 	dev->flags |= IFF_UP;
 	dev_update_running(dev);
+	inetdev_up(dev);
 	return 0;
 }
 

@@ -165,3 +165,9 @@ int loopback_init(void)
 	return 0;
 }
 
+/* No inet stack on the host: nothing to address when a device comes up. */
+void inetdev_up(struct net_device *dev)
+{
+	(void)dev;
+}
+

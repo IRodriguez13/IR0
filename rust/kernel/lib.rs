@@ -38,6 +38,7 @@ pub mod mmio;
 /// The inet stack (CONFIG_ENABLE_NETWORKING): its C half is not built without.
 #[cfg(ir0_net)]
 pub mod net;
+#[cfg(ir0_net)]
 pub mod netlink;
 pub mod p9;
 pub mod pci;
@@ -95,14 +96,17 @@ mod bluetooth;
 #[path = "../../drivers/storage/partition.rs"]
 mod partition;
 
+#[cfg(ir0_net)]
 #[deny(unsafe_code)]
 #[path = "../../net/nlmsg.rs"]
 mod nlmsg;
 
+#[cfg(ir0_net)]
 #[deny(unsafe_code)]
 #[path = "../../net/rtnetlink.rs"]
 mod rtnetlink;
 
+#[cfg(ir0_net)]
 #[deny(unsafe_code)]
 #[path = "../../net/genetlink.rs"]
 mod genetlink;
@@ -151,6 +155,16 @@ mod inet;
 #[deny(unsafe_code)]
 #[path = "../../net/raw_sock.rs"]
 mod raw_sock;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/devinet.rs"]
+mod devinet;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/fib.rs"]
+mod fib;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]

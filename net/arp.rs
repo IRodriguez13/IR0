@@ -92,9 +92,9 @@ fn multicast_mac(ip: u32) -> [u8; ETH_ALEN] {
 /// Linux neigh_resolve_output(): send `pkt` (an IPv4 packet for `dst`) to
 /// the link-layer address of `hop`, or hold it until ARP answers.
 pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
-    let direct = if dev.is_loopback() || hop == crate::ipv4::local_addr(dev) {
+    let direct = if dev.is_loopback() || (hop != 0 && crate::devinet::is_local(hop)) {
         Some(dev.mac())
-    } else if crate::ipv4::is_broadcast(dst) {
+    } else if crate::devinet::is_broadcast(dst) {
         Some(BROADCAST_MAC)
     } else if dst.to_ne_bytes()[0] & 0xf0 == 0xe0 {
         Some(multicast_mac(dst))
@@ -129,7 +129,7 @@ pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
             return {
                 drop(guard);
                 if request {
-                    send_arp(dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], hop)
+                    send_arp(dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], hop, crate::devinet::select(dev, hop))
                 } else {
                     Ok(())
                 }
@@ -142,8 +142,8 @@ pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
     }
 }
 
-/// An ARP packet from this host: our address on `dev` as the sender.
-fn send_arp(dev: NetDev, op: u16, to: &[u8; ETH_ALEN], tha: &[u8; ETH_ALEN], tpa: u32) -> Result {
+/// An ARP packet from this host, `spa` (an address of ours) the sender.
+fn send_arp(dev: NetDev, op: u16, to: &[u8; ETH_ALEN], tha: &[u8; ETH_ALEN], tpa: u32, spa: u32) -> Result {
     let mut b = [0u8; ARP_LEN];
     b[0..2].copy_from_slice(&ARPHRD_ETHER.to_be_bytes());
     b[2..4].copy_from_slice(&ETHERTYPE_IP.to_be_bytes());
@@ -151,7 +151,7 @@ fn send_arp(dev: NetDev, op: u16, to: &[u8; ETH_ALEN], tha: &[u8; ETH_ALEN], tpa
     b[5] = 4;
     b[6..8].copy_from_slice(&op.to_be_bytes());
     b[8..14].copy_from_slice(&dev.mac());
-    b[14..18].copy_from_slice(&crate::ipv4::local_addr(dev).to_ne_bytes());
+    b[14..18].copy_from_slice(&spa.to_ne_bytes());
     b[18..24].copy_from_slice(tha);
     b[24..28].copy_from_slice(&tpa.to_ne_bytes());
     net_core::send(dev, ETHERTYPE_ARP, to, &b)
@@ -173,8 +173,8 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     sha.copy_from_slice(&pkt[8..14]);
     let spa = u32::from_ne_bytes([pkt[14], pkt[15], pkt[16], pkt[17]]);
     let tpa = u32::from_ne_bytes([pkt[24], pkt[25], pkt[26], pkt[27]]);
-    let ours = crate::ipv4::local_addr(dev);
-    let for_us = ours != 0 && tpa == ours;
+    // Linux arp_process() with arp_ignore 0: any address of this host.
+    let for_us = tpa != 0 && u32::from_be(tpa) >> 24 != 127 && crate::devinet::is_local(tpa);
 
     let mut waiting: [Option<PacketBuf>; QUEUE_MAX] = [const { None }; QUEUE_MAX];
     let mut guard = TABLE.lock();
@@ -199,7 +199,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
         let _ = net_core::send(dev, ETHERTYPE_IP, &sha, pkt.as_slice());
     }
     if op == OP_REQUEST && for_us {
-        let _ = send_arp(dev, OP_REPLY, &sha, &sha, spa);
+        let _ = send_arp(dev, OP_REPLY, &sha, &sha, spa, tpa);
     }
 }
 
@@ -235,6 +235,6 @@ pub fn tick() {
         }
     }
     for (dev, ip) in retry.iter().flatten() {
-        let _ = send_arp(*dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], *ip);
+        let _ = send_arp(*dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], *ip, crate::devinet::select(*dev, *ip));
     }
 }

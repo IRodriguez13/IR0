@@ -80,9 +80,6 @@ struct ir0_rtentry
 	unsigned short rt_irtt;
 };
 
-static ip4_addr_t g_ip_broadcast;
-static int g_ip_broadcast_set;
-
 static struct net_device *sock_find_dev(const char *name)
 {
 	char nbuf[IR0_IFNAMSIZ + 1];
@@ -115,45 +112,14 @@ static ip4_addr_t sock_sockaddr_in_addr(const struct ir0_sockaddr *sa)
 	return ip;
 }
 
-/*
- * The IPv4 address of @dev: lo keeps 127.0.0.1/8, as Linux gives it at
- * boot; the other interface has the stack's configuration.
- */
-static ip4_addr_t sock_dev_ip(struct net_device *dev)
+/* @dev's primary address, all zero when it has none. */
+static struct inet_ifa_conf sock_dev_ifa(struct net_device *dev)
 {
-	return inet_select_addr(dev);
-}
+	struct inet_ifa_conf ifa;
 
-static ip4_addr_t sock_dev_netmask(struct net_device *dev)
-{
-	struct ip_config cfg;
-
-	if (dev->flags & IFF_LOOPBACK)
-		return htonl(0xff000000u);
-	ip_get_config(&cfg);
-	return cfg.netmask;
-}
-
-static ip4_addr_t sock_dev_bcast(struct net_device *dev)
-{
-	ip4_addr_t ip;
-	ip4_addr_t nm;
-
-	/* lo has no broadcast address (no IFF_BROADCAST). */
-	if (dev->flags & IFF_LOOPBACK)
-		return 0;
-	if (g_ip_broadcast_set)
-		return g_ip_broadcast;
-	ip = sock_dev_ip(dev);
-	nm = sock_dev_netmask(dev);
-	return ip | ~nm;
-}
-
-static void sock_apply_iface_ip(struct net_device *dev)
-{
-	if (!dev)
-		return;
-	(void)ip_routes_seed_from_globals();
+	if (inet_ifa_get(dev, &ifa) < 0)
+		memset(&ifa, 0, sizeof(ifa));
+	return ifa;
 }
 
 static int sock_siocgifconf(void *arg)
@@ -199,7 +165,7 @@ static int sock_siocgifconf(void *arg)
 				n = IR0_IFNAMSIZ - 1;
 			memcpy(ifr.ifr_name, dev->name, n);
 		}
-		sock_fill_sockaddr_in(&ifr.ifr_ifru.addr, sock_dev_ip(dev));
+		sock_fill_sockaddr_in(&ifr.ifr_ifru.addr, sock_dev_ifa(dev).local);
 		if (copy_to_user(ubuf + written, &ifr, sizeof(ifr)) != 0)
 			return -EFAULT;
 		written += (int)sizeof(ifr);
@@ -260,6 +226,7 @@ static int sock_siocgif_one(uint64_t request, void *arg)
 	ip4_addr_t ip;
 	ip4_addr_t nm;
 	ip4_addr_t bcast;
+	struct inet_ifa_conf ifa;
 
 	if (!arg)
 		return -EINVAL;
@@ -270,9 +237,10 @@ static int sock_siocgif_one(uint64_t request, void *arg)
 	if (!dev)
 		return -ENODEV;
 
-	ip = sock_dev_ip(dev);
-	nm = sock_dev_netmask(dev);
-	bcast = sock_dev_bcast(dev);
+	ifa = sock_dev_ifa(dev);
+	ip = ifa.local;
+	nm = ifa.netmask;
+	bcast = ifa.broadcast;
 
 	switch (request)
 	{
@@ -321,7 +289,7 @@ static int sock_siocsif_one(uint64_t request, void *arg)
 {
 	struct ir0_ifreq ifr;
 	struct net_device *dev;
-	struct ip_config cfg;
+	struct inet_ifa_conf ifa;
 	ip4_addr_t ip;
 
 	if (!arg)
@@ -338,31 +306,29 @@ static int sock_siocsif_one(uint64_t request, void *arg)
 	case IR0_SIOCSIFFLAGS:
 		return dev_change_flags(dev, (unsigned short)ifr.ifr_ifru.flags);
 	case IR0_SIOCSIFADDR:
-		ip_get_config(&cfg);
-		cfg.addr = sock_sockaddr_in_addr(&ifr.ifr_ifru.addr);
-		ip_set_config(&cfg);
-		sock_apply_iface_ip(dev);
-		break;
 	case IR0_SIOCSIFNETMASK:
-		ip_get_config(&cfg);
-		cfg.netmask = sock_sockaddr_in_addr(&ifr.ifr_ifru.addr);
-		ip_set_config(&cfg);
-		sock_apply_iface_ip(dev);
-		break;
 	case IR0_SIOCSIFBRDADDR:
-		g_ip_broadcast = sock_sockaddr_in_addr(&ifr.ifr_ifru.addr);
-		g_ip_broadcast_set = 1;
-		break;
-	case IR0_SIOCSIFDSTADDR:
-		/* Point-to-point peer — store as gateway hint when non-zero. */
+		/*
+		 * Linux devinet_ioctl(): a new address takes the class mask and
+		 * the subnet broadcast; a new mask recomputes the broadcast.
+		 */
 		ip = sock_sockaddr_in_addr(&ifr.ifr_ifru.addr);
-		if (ip)
+		ifa = sock_dev_ifa(dev);
+		if (request == IR0_SIOCSIFADDR)
+			return inet_ifa_set(dev, &(struct inet_ifa_conf){ .local = ip });
+		if (!ifa.local)
+			return -EADDRNOTAVAIL;
+		if (request == IR0_SIOCSIFNETMASK)
 		{
-			ip_get_config(&cfg);
-			cfg.gateway = ip;
-			ip_set_config(&cfg);
+			ifa.netmask = ip;
+			ifa.broadcast = 0;
 		}
-		break;
+		else
+			ifa.broadcast = ip;
+		return inet_ifa_set(dev, &ifa);
+	case IR0_SIOCSIFDSTADDR:
+		/* No point-to-point devices: Linux's EINVAL for the others. */
+		return -EINVAL;
 	case IR0_SIOCSIFMTU:
 		return dev_set_mtu(dev, ifr.ifr_ifru.mtu);
 	case IR0_SIOCSIFHWADDR:
@@ -383,38 +349,38 @@ static int sock_siocsif_one(uint64_t request, void *arg)
 static int sock_sioc_rt(uint64_t request, void *arg)
 {
 	struct ir0_rtentry rt;
-	ip4_addr_t dst;
-	ip4_addr_t gw;
-	ip4_addr_t mask;
-	int ret;
+	struct ip_route_info r;
 
 	if (!arg)
 		return -EINVAL;
 	if (copy_from_user(&rt, arg, sizeof(rt)) != 0)
 		return -EFAULT;
 
-	dst = sock_sockaddr_in_addr(&rt.rt_dst);
-	gw = sock_sockaddr_in_addr(&rt.rt_gateway);
-	mask = sock_sockaddr_in_addr(&rt.rt_genmask);
+	memset(&r, 0, sizeof(r));
+	r.dest = sock_sockaddr_in_addr(&rt.rt_dst);
+	r.gateway = sock_sockaddr_in_addr(&rt.rt_gateway);
+	r.mask = sock_sockaddr_in_addr(&rt.rt_genmask);
+	/* rtentry.rt_metric is the route(8) metric plus one. */
+	r.metric = rt.rt_metric > 0 ? (uint32_t)(rt.rt_metric - 1) : 0;
+	if (rt.rt_dev)
+	{
+		char name[IR0_IFNAMSIZ];
+		struct net_device *dev;
+		long n = strncpy_from_user(name, rt.rt_dev, sizeof(name));
 
+		if (n < 0)
+			return n;
+		if (n == (long)sizeof(name))
+			return -EINVAL;
+		dev = dev_get_by_name(name);
+		if (!dev)
+			return -ENODEV;
+		r.ifindex = dev->ifindex;
+	}
 	if (request == IR0_SIOCADDRT)
-	{
-		if (gw)
-		{
-			struct ip_config cfg;
-
-			ip_get_config(&cfg);
-			cfg.gateway = gw;
-			ip_set_config(&cfg);
-		}
-		ret = ip_route_add(dst, mask, gw);
-		return ret;
-	}
+		return ip_route_add(&r);
 	if (request == IR0_SIOCDELRT)
-	{
-		ret = ip_route_del(dst, mask);
-		return ret;
-	}
+		return ip_route_del(&r);
 	return -ENOTTY;
 }
 

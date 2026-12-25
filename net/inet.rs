@@ -6,7 +6,7 @@
 use crate::errno::{Result, EACCES, EADDRNOTAVAIL, EINVAL, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
 use crate::heap::KVec;
 use crate::net::PacketBuf;
-use crate::socket::{self, InetAddr, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_TCP, IPPROTO_UDP, IP_RECVERR, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
+use crate::socket::{self, InetAddr, IPPROTO_IP, IPPROTO_TCP, IPPROTO_UDP, IP_RECVERR, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM};
 
 /// Linux ip_local_port_range.
 pub const EPHEMERAL_FIRST: u16 = 32768;
@@ -27,31 +27,43 @@ pub enum Kind {
 struct ProtoSw {
     kind: Kind,
     sock_type: i32,
+    /// IPPROTO_IP: any protocol, which must be named (raw).
     protocol: i32,
-    /// protocol 0 means this one.
-    default: bool,
     /// Needs CAP_NET_RAW.
     raw: bool,
 }
 
 const INETSW: [ProtoSw; 3] = [
-    ProtoSw { kind: Kind::Tcp, sock_type: SOCK_STREAM, protocol: IPPROTO_TCP, default: true, raw: false },
-    ProtoSw { kind: Kind::Udp, sock_type: SOCK_DGRAM, protocol: IPPROTO_UDP, default: true, raw: false },
-    ProtoSw { kind: Kind::Raw, sock_type: SOCK_RAW, protocol: IPPROTO_ICMP, default: false, raw: true },
+    ProtoSw { kind: Kind::Tcp, sock_type: SOCK_STREAM, protocol: IPPROTO_TCP, raw: false },
+    ProtoSw { kind: Kind::Udp, sock_type: SOCK_DGRAM, protocol: IPPROTO_UDP, raw: false },
+    ProtoSw { kind: Kind::Raw, sock_type: SOCK_RAW, protocol: IPPROTO_IP, raw: true },
 ];
 
+/// Linux IPPROTO_MAX.
+const IPPROTO_MAX: i32 = 263;
+
 /// Linux inet_create(): the protocol of (type, protocol), and its number.
+/// Protocol 0 picks the type's own; a raw socket takes any protocol that
+/// fits its header's byte, and none by default.
 pub fn lookup(sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
+    if !(0..IPPROTO_MAX).contains(&protocol) {
+        return Err(EINVAL);
+    }
     let mut err = ESOCKTNOSUPPORT;
     for p in INETSW.iter().filter(|p| p.sock_type == sock_type) {
         err = EPROTONOSUPPORT;
-        if protocol != p.protocol && !(protocol == 0 && p.default) {
+        let hit = if protocol == p.protocol {
+            protocol != IPPROTO_IP
+        } else {
+            protocol == IPPROTO_IP || p.protocol == IPPROTO_IP
+        };
+        if !hit || (p.raw && protocol > 255) {
             continue;
         }
         if p.raw && !socket::capable_net_raw() {
             return Err(EPERM);
         }
-        return Ok((p.kind, p.protocol));
+        return Ok((p.kind, if protocol == IPPROTO_IP { p.protocol } else { protocol }));
     }
     Err(err)
 }
@@ -93,7 +105,7 @@ pub fn route_dst(dst: u32) -> u32 {
 pub fn source_for(dst: u32) -> u32 {
     match crate::ipv4::route(dst) {
         Some(dev) => crate::ipv4::source(dev, dst),
-        None => crate::ipv4::config().addr,
+        None => 0,
     }
 }
 
@@ -108,15 +120,6 @@ impl Dgram {
     pub fn new(from: InetAddr, data: &[u8]) -> Result<Self> {
         let data = if data.is_empty() { None } else { Some(PacketBuf::copy_from(data)?) };
         Ok(Self { from, data })
-    }
-
-    /// A datagram of `head` then `tail` (a raw socket gets the IP header).
-    pub fn new2(from: InetAddr, head: &[u8], tail: &[u8]) -> Result<Self> {
-        let mut buf = PacketBuf::zeroed(head.len() + tail.len())?;
-        let b = buf.as_mut_slice();
-        b[..head.len()].copy_from_slice(head);
-        b[head.len()..].copy_from_slice(tail);
-        Ok(Self { from, data: Some(buf) })
     }
 
     pub fn bytes(&self) -> &[u8] {

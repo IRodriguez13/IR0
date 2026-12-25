@@ -244,30 +244,9 @@ int sock_raw_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
 	return 0;
 }
 
-/* No network core: no lo, no interfaces for rtnetlink to describe. */
+/* No network core: no lo. */
 int net_dev_init(void)
 {
 	return 0;
 }
 
-int rtnl_link_at(unsigned int index, struct rtnl_link_info *out)
-{
-	(void)index;
-	(void)out;
-	return -1;
-}
-
-int rtnl_addr_at(unsigned int index, struct rtnl_addr_info *out)
-{
-	(void)index;
-	(void)out;
-	return -1;
-}
-
-int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
-{
-	(void)sink;
-	(void)msg;
-	(void)len;
-	return -ENOSYS;
-}

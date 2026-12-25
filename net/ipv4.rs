@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! IPv4: the address of the interfaces, the routes, and the packets in
-//! and out (Linux devinet.c, fib, ip_input.c, ip_output.c).
+//! IPv4: the packets in and out (Linux ip_input.c, ip_output.c).
 //!
 //! Addresses are `u32` as C keeps ip4_addr_t: network byte order in
 //! memory, so masks and comparisons work on them as they are. The
-//! interface that is not loopback has the configured address; loopback
-//! has 127.0.0.1/8. ICMP, UDP and TCP are net/icmp.rs, net/udp.rs and
+//! addresses of the interfaces are net/devinet.rs, the routes
+//! net/fib.rs. ICMP, UDP and TCP are net/icmp.rs, net/udp.rs and
 //! net/tcp.rs; another protocol goes to C through crate::net::deliver_ip().
 
-use crate::errno::{Result, EINVAL, EMSGSIZE, ENOMEM, ESRCH};
+use crate::devinet;
+use crate::errno::{Result, EINVAL, EMSGSIZE};
+use crate::fib;
 use crate::icmp;
-use crate::net::{self, deliver_ip, NetDev, PacketBuf};
+use crate::net::{deliver_ip, NetDev, PacketBuf};
 use crate::sync::SpinLock;
 
 const HDR_LEN: usize = 20;
 const MAX_LEN: usize = 65535;
 const DEFAULT_TTL: u8 = 64;
-const MAX_ROUTES: usize = 16;
 /// The More Fragments flag and the offset bits of flags_frag_off.
 const IP_MF: u16 = 0x2000;
 const IP_OFFSET: u16 = 0x1fff;
-const BROADCAST: u32 = u32::MAX;
 
 /// A host-order address as C stores it.
 const fn raw(host: u32) -> u32 {
@@ -33,70 +32,22 @@ const fn host(raw: u32) -> u32 {
 
 const LOOPBACK_ADDR: u32 = raw(0x7f00_0001);
 
-/// <ir0/net.h> struct ip_config.
-#[derive(Clone, Copy, Default)]
-pub struct Config {
-    pub addr: u32,
-    pub netmask: u32,
-    pub gateway: u32,
-}
-
-#[derive(Clone, Copy)]
-pub struct Route {
-    pub dest: u32,
-    pub mask: u32,
-    /// 0: on link.
-    pub gateway: u32,
-}
-
 struct State {
-    conf: Config,
-    /// Oldest first.
-    routes: [Option<Route>; MAX_ROUTES],
-    nroutes: usize,
     next_id: u16,
 }
 
 /// Taken by the protocols with their own lock held: level 2c.
-static STATE: SpinLock<State> = SpinLock::new_inner(State {
-    conf: Config { addr: 0, netmask: 0, gateway: 0 },
-    routes: [None; MAX_ROUTES],
-    nroutes: 0,
-    next_id: 1,
-});
+static STATE: SpinLock<State> = SpinLock::new_inner(State { next_id: 1 });
 
-pub fn config() -> Config {
-    STATE.lock().conf
-}
-
-pub fn set_config(conf: Config) {
-    STATE.lock().conf = conf;
-}
-
-/// The source address of what leaves by `dev`.
-pub fn local_addr(dev: NetDev) -> u32 {
-    if dev.is_loopback() {
-        LOOPBACK_ADDR
-    } else {
-        config().addr
-    }
-}
-
-/// An address of this host: 0.0.0.0 (any), 127/8, the configured one
-/// (Linux's local table).
+/// An address of this host (Linux's local table).
 pub fn is_local(addr: u32) -> bool {
-    let a = config().addr;
-    addr == 0 || host(addr) >> 24 == 127 || (a != 0 && addr == a)
+    devinet::is_local(addr)
 }
 
-/// The device traffic to `dst` leaves by: loopback for this host (Linux's
-/// local table routes it to lo), else the first card.
+/// The device traffic to `dst` leaves by: lo for this host, else the
+/// route's (None: no route).
 pub fn route(dst: u32) -> Option<NetDev> {
-    if is_local(dst) {
-        net::loopback_dev()
-    } else {
-        net::output_dev()
-    }
+    fib::output(dst).ok().map(|o| o.dev)
 }
 
 /// The source address of what goes to `dst` by `dev`: over loopback, the
@@ -104,20 +55,20 @@ pub fn route(dst: u32) -> Option<NetDev> {
 pub fn source(dev: NetDev, dst: u32) -> u32 {
     if dev.is_loopback() && dst != 0 && host(dst) >> 24 != 127 {
         dst
+    } else if dev.is_loopback() {
+        LOOPBACK_ADDR
     } else {
-        local_addr(dev)
+        fib::output(dst).ok().filter(|o| o.dev == dev).map_or_else(|| devinet::select(dev, dst), |o| o.src)
     }
 }
 
-/// Is `dst` an address of this host on `dev`, or a broadcast it hears?
+/// Is `dst` an address of this host, or a broadcast `dev` hears? Linux
+/// takes any local address on any interface (the weak host model).
 fn for_us(dev: NetDev, dst: u32) -> bool {
     if dev.is_loopback() {
         return is_local(dst) && dst != 0;
     }
-    let c = config();
-    dst == BROADCAST
-        || (c.addr != 0 && dst == c.addr)
-        || (c.netmask != 0 && c.netmask != BROADCAST && dst == c.addr | !c.netmask)
+    (dst != 0 && host(dst) >> 24 != 127 && is_local(dst)) || devinet::is_broadcast_on(dev, dst)
 }
 
 /// RFC 1071: the one's complement of the one's complement sum of the
@@ -157,86 +108,6 @@ fn fold(mut sum: u32) -> u16 {
     sum as u16
 }
 
-/// Linux fib_table_insert(): one route per destination, a new gateway
-/// replaces the old one.
-pub fn route_add(dest: u32, mask: u32, gateway: u32) -> Result {
-    let dest = dest & mask;
-    let mut st = STATE.lock();
-    let n = st.nroutes;
-    if let Some(r) = st.routes[..n]
-        .iter_mut()
-        .flatten()
-        .find(|r| r.dest == dest && r.mask == mask)
-    {
-        r.gateway = gateway;
-        return Ok(());
-    }
-    if n == MAX_ROUTES {
-        return Err(ENOMEM);
-    }
-    st.routes[n] = Some(Route { dest, mask, gateway });
-    st.nroutes += 1;
-    Ok(())
-}
-
-pub fn route_del(dest: u32, mask: u32) -> Result {
-    let dest = dest & mask;
-    let mut st = STATE.lock();
-    let n = st.nroutes;
-    let Some(at) = st.routes[..n]
-        .iter()
-        .position(|r| r.is_some_and(|r| r.dest == dest && r.mask == mask))
-    else {
-        return Err(ESRCH);
-    };
-    st.routes.copy_within(at + 1..n, at);
-    st.routes[n - 1] = None;
-    st.nroutes -= 1;
-    Ok(())
-}
-
-/// The on-link route of the configured subnet and the default route.
-pub fn routes_seed() -> Result {
-    let c = config();
-    if c.addr == 0 || c.netmask == 0 {
-        return Err(EINVAL);
-    }
-    route_add(c.addr & c.netmask, c.netmask, 0)?;
-    if c.gateway != 0 {
-        route_add(0, 0, c.gateway)?;
-    }
-    Ok(())
-}
-
-/// `f` on a copy of each route, newest first, without the lock held.
-pub fn routes_each(mut f: impl FnMut(&Route)) {
-    let (routes, n) = {
-        let st = STATE.lock();
-        (st.routes, st.nroutes)
-    };
-    routes[..n].iter().rev().flatten().for_each(|r| f(r));
-}
-
-/// The longest matching prefix decides; with no route, a destination off
-/// the configured subnet goes by the configured gateway.
-pub fn next_hop(dst: u32) -> u32 {
-    let st = STATE.lock();
-    let best = st.routes[..st.nroutes]
-        .iter()
-        .flatten()
-        .filter(|r| dst & r.mask == r.dest)
-        .max_by_key(|r| r.mask.count_ones());
-    let c = st.conf;
-    match best {
-        Some(r) if r.gateway != 0 => r.gateway,
-        Some(_) => dst,
-        None if c.netmask != 0 && c.gateway != 0 && (dst ^ c.addr) & c.netmask != 0 => {
-            c.gateway
-        }
-        None => dst,
-    }
-}
-
 fn new_id() -> u16 {
     let mut st = STATE.lock();
     let id = st.next_id;
@@ -269,13 +140,14 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
         return;
     }
     let payload = &pkt[hdr_len..total];
+    let raw = crate::raw_sock::deliver(dev, &pkt[..total], src, dst);
     if pkt[9] == icmp::IPPROTO_ICMP {
-        icmp::rcv(dev, src, dst, pkt[8], payload);
+        icmp::rcv(dev, src, dst, payload);
     } else if pkt[9] == crate::udp::IPPROTO_UDP {
         crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
     } else if pkt[9] == crate::tcp::IPPROTO_TCP {
         crate::tcp::rcv(dev, &pkt[..total], hdr_len, src, dst);
-    } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() {
+    } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() && !raw {
         dev.count_rx_dropped();
         if !is_broadcast(dst) {
             icmp::send_unreachable(dev, &pkt[..total], icmp::CODE_PROTO_UNREACH);
@@ -298,7 +170,7 @@ pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], ttl: u8) -> Result
     if dst == src && !dev.is_loopback() {
         return Err(EINVAL);
     }
-    let hop = next_hop(dst);
+    let hop = fib::output(dst).ok().filter(|o| o.dev == dev).map_or(dst, |o| o.hop);
     let id = new_id();
     let ttl = if ttl == 0 { DEFAULT_TTL } else { ttl };
     let room = if HDR_LEN + payload.len() <= mtu {
@@ -332,8 +204,39 @@ pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], ttl: u8) -> Result
     }
 }
 
-/// Is `addr` the subnet broadcast of the configured address?
+/// Linux raw_send_hdrinc(): the caller's IP header goes as it is, with its
+/// source (when 0: ours for `dst`), total length, id (when 0: a new one)
+/// and checksum filled in, to the next hop of `dst`; it is not fragmented.
+pub fn send_hdrincl(dev: NetDev, dst: u32, pkt: &mut [u8]) -> Result {
+    if pkt.len() < HDR_LEN {
+        return Err(EINVAL);
+    }
+    let ihl = usize::from(pkt[0] & 0xf) * 4;
+    if ihl > pkt.len() {
+        return Err(EINVAL);
+    }
+    if pkt.len() > dev.mtu() {
+        return Err(EMSGSIZE);
+    }
+    if ihl >= HDR_LEN {
+        if pkt[12..16] == [0; 4] {
+            pkt[12..16].copy_from_slice(&source(dev, dst).to_ne_bytes());
+        }
+        let total = pkt.len() as u16;
+        pkt[2..4].copy_from_slice(&total.to_be_bytes());
+        if pkt[4..6] == [0; 2] {
+            pkt[4..6].copy_from_slice(&new_id().to_be_bytes());
+        }
+        pkt[10..12].fill(0);
+        let sum = checksum(&pkt[..ihl]);
+        pkt[10..12].copy_from_slice(&sum.to_be_bytes());
+    }
+    let to = u32::from_ne_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
+    let hop = fib::output(dst).ok().filter(|o| o.dev == dev).map_or(dst, |o| o.hop);
+    crate::arp::output(dev, hop, to, PacketBuf::copy_from(pkt)?)
+}
+
+/// The limited broadcast or the broadcast of an address of this host.
 pub fn is_broadcast(addr: u32) -> bool {
-    let c = config();
-    addr == BROADCAST || (c.netmask != 0 && c.netmask != BROADCAST && addr == c.addr | !c.netmask)
+    devinet::is_broadcast(addr)
 }

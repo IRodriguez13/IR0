@@ -101,7 +101,7 @@ static const struct ktest_case ktest_cases[] = {
 	  "boot_snapshot_acpi_rsdp_contract", 0 },
 	{ ktest_sysfs_max_processes_contract,
 	  "sysfs_max_processes_contract", 1 },
-	{ ktest_ip_route_longest_prefix, "ip_route_longest_prefix", 0 },
+	{ ktest_ip_route_table, "ip_route_table", 0 },
 	{ ktest_proc_netinfo_contract, "proc_netinfo_contract", 1 },
 	{ ktest_proc_filesystems_contract, "proc_filesystems_contract", 1 },
 	{ ktest_mount_proc_contract, "mount_proc_contract", 1 },

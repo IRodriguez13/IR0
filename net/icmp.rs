@@ -17,11 +17,10 @@ const QUOTE_DATA: usize = 8;
 const ERROR_MAX: usize = 576 - 20;
 
 /// A message for us from `src`.
-pub fn rcv(dev: NetDev, src: u32, dst: u32, ttl: u8, msg: &[u8]) {
+pub fn rcv(dev: NetDev, src: u32, dst: u32, msg: &[u8]) {
     if msg.len() < HDR_LEN || crate::ipv4::checksum(msg) != 0 {
         return;
     }
-    crate::raw_sock::deliver(src, dst, ttl, msg);
     // Linux icmp_echo_ignore_broadcasts is 1.
     if msg[0] == ECHO_REQUEST && msg[1] == 0 && !crate::ipv4::is_broadcast(dst) {
         echo_reply(dev, src, msg);

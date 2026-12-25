@@ -50,6 +50,7 @@ static inline uint32_t ir0_host_to_be32(uint32_t value)
 #define IPPROTO_ICMP 1
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
+#define IPPROTO_RAW 255
 
 /* Ethernet header (14 bytes) */
 struct eth_header
@@ -104,27 +105,43 @@ int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
 int net_stack_get_irq_line(void);
 void net_stack_handle_irq(uint8_t irq);
 
-/* IPv4 interface configuration, network byte order. Owned by net/ip.c. */
-struct ip_config
+/* The primary IPv4 address of an interface, network byte order. */
+struct inet_ifa_conf
 {
-	ip4_addr_t addr;
+	ip4_addr_t local;
 	ip4_addr_t netmask;
-	ip4_addr_t gateway;
+	ip4_addr_t broadcast;		/* 0: none */
 };
 
 /*
- * The device IPv4 traffic leaves by: the first that is not loopback (one
- * interface carries every route; 127/8 never reaches a device). NULL: none.
+ * The device a limited broadcast leaves by without a route: the first that
+ * is not loopback. NULL: none.
  */
 struct net_device *ip_output_dev(void);
-void ip_get_config(struct ip_config *cfg);
-void ip_set_config(const struct ip_config *cfg);
 
-/* Soft route table walk (feeds /proc/net/route, proc(5)). */
-int ip_route_walk(int (*cb)(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gw,
-			     void *ctx),
-		  void *ctx);
-int ip_routes_seed_from_globals(void);
+/* @dev's primary address: 0, or -EADDRNOTAVAIL when it has none. */
+int inet_ifa_get(struct net_device *dev, struct inet_ifa_conf *out);
+/*
+ * Linux devinet_ioctl(): @dev's primary address replaced (local 0: removed);
+ * a netmask 0 is the address class's, a broadcast 0 the subnet's.
+ */
+int inet_ifa_set(struct net_device *dev, const struct inet_ifa_conf *conf);
+/* Linux inetdev_event(NETDEV_UP): lo gets 127.0.0.1/8. */
+void inetdev_up(struct net_device *dev);
 
-/* The source address of what leaves by @dev (Linux inet_select_addr()). */
-ip4_addr_t inet_select_addr(struct net_device *dev);
+/* One route of the main table (/proc/net/route, SIOCADDRT, SIOCDELRT). */
+struct ip_route_info
+{
+	ip4_addr_t dest;
+	ip4_addr_t mask;
+	ip4_addr_t gateway;		/* 0: on link */
+	int ifindex;			/* 0: by the gateway's subnet */
+	uint32_t metric;
+};
+
+int ip_route_walk(int (*cb)(const struct ip_route_info *r, void *ctx), void *ctx);
+/* SIOCADDRT: EEXIST for a route already there. */
+int ip_route_add(const struct ip_route_info *r);
+/* SIOCDELRT: the route of that prefix whose non-zero fields match. */
+int ip_route_del(const struct ip_route_info *r);
+

@@ -96,14 +96,7 @@ impl Writer<'_> {
     ) -> Result {
         for _ in 0..2 {
             let start = self.len;
-            let mut m = Msg { buf: &mut self.buf[start..], len: NLMSG_HDRLEN };
-            if fill(&mut m).is_some() && m.len <= m.buf.len() {
-                let len = m.len;
-                m.buf[0..4].copy_from_slice(&(len as u32).to_ne_bytes());
-                m.buf[4..6].copy_from_slice(&kind.to_ne_bytes());
-                m.buf[6..8].copy_from_slice(&flags.to_ne_bytes());
-                m.buf[8..12].copy_from_slice(&seq.to_ne_bytes());
-                m.buf[12..16].copy_from_slice(&self.portid.to_ne_bytes());
+            if let Some(len) = build(&mut self.buf[start..], kind, flags, seq, self.portid, fill) {
                 self.len = start + align4(len);
                 return Ok(());
             }
@@ -127,6 +120,28 @@ impl Writer<'_> {
     pub(crate) fn done(&mut self, seq: u32) -> Result {
         self.message(NLMSG_DONE, NLM_F_MULTI, seq, &|m| m.put(&0i32.to_ne_bytes()))
     }
+}
+
+/// One message in `buf`, its payload written by `fill`: its length, or
+/// None when it does not fit.
+pub(crate) fn build(
+    buf: &mut [u8],
+    kind: u16,
+    flags: u16,
+    seq: u32,
+    portid: u32,
+    fill: &dyn Fn(&mut Msg<'_>) -> Option<()>,
+) -> Option<usize> {
+    let mut m = Msg { buf, len: NLMSG_HDRLEN };
+    fill(&mut m)?;
+    let len = m.len;
+    let b = m.buf.get_mut(..NLMSG_HDRLEN)?;
+    b[0..4].copy_from_slice(&(len as u32).to_ne_bytes());
+    b[4..6].copy_from_slice(&kind.to_ne_bytes());
+    b[6..8].copy_from_slice(&flags.to_ne_bytes());
+    b[8..12].copy_from_slice(&seq.to_ne_bytes());
+    b[12..16].copy_from_slice(&portid.to_ne_bytes());
+    Some(len)
 }
 
 /// One message being built: header space first, then the payload.
@@ -174,13 +189,15 @@ impl Msg<'_> {
 
 /// Answer every request in `req` from port `portid` into `sink` with
 /// `handle`: an error becomes an NLMSG_ERROR, NLM_F_ACK an empty one,
-/// each a datagram of its own after the answer's.
+/// each a datagram of its own after the answer's. A dump (`is_dump`: the
+/// family's reading of the flags) ends in NLMSG_DONE instead of an ack.
 pub(crate) fn rcv(
     req: &[u8],
     portid: u32,
     scratch: &mut [u8],
     sink: &Sink,
     handle: fn(&mut Writer<'_>, &[u8], Header) -> Result,
+    is_dump: fn(&Header) -> bool,
 ) {
     let mut w = Writer { buf: scratch, len: 0, sink, portid };
     let mut at = 0;
@@ -190,7 +207,7 @@ pub(crate) fn rcv(
         if h.flags & NLM_F_REQUEST == 0 {
             continue;
         }
-        let dump = h.flags & NLM_F_DUMP == NLM_F_DUMP;
+        let dump = is_dump(&h);
         // Linux answers a request in its own skb and acks it in another
         // (netlink_ack()): a reader takes the answer, then the ack.
         let ack = match handle(&mut w, msg, h) {

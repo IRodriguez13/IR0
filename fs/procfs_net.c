@@ -146,31 +146,23 @@ struct proc_route_fmt_ctx
 	char *buf;
 	size_t count;
 	size_t off;
-	const char *ifname;
 	int err;
 };
 
-static int proc_route_emit_row(char *buf, size_t count, size_t *off,
-			       const char *ifname, uint32_t dest, uint32_t gw,
-			       unsigned flags, uint32_t mask)
-{
-	return proc_append(buf, count, off,
-			   "%s\t%08X\t%08X\t%04X\t%d\t%u\t%u\t%08X\t%d\t%u\t%u\n",
-			   ifname ? ifname : "*", (unsigned)dest, (unsigned)gw,
-			   flags, 0, 0u, 0u, (unsigned)mask, 0, 0u, 0u);
-}
-
-static int proc_route_walk_cb(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gw,
-			      void *ctx)
+/* One row as Linux fib_route_seq_show() prints it. */
+static int proc_route_walk_cb(const struct ip_route_info *r, void *ctx)
 {
 	struct proc_route_fmt_ctx *c = ctx;
+	struct net_device *dev = dev_get_by_index(r->ifindex);
 	unsigned flags = IR0_RTF_UP;
 
-	if (gw)
+	if (r->gateway)
 		flags |= IR0_RTF_GATEWAY;
-	if (proc_route_emit_row(c->buf, c->count, &c->off, c->ifname,
-				(uint32_t)dest, (uint32_t)gw, flags,
-				(uint32_t)mask) != 0)
+	if (proc_append(c->buf, c->count, &c->off,
+			"%s\t%08X\t%08X\t%04X\t%d\t%u\t%u\t%08X\t%d\t%u\t%u\n",
+			dev && dev->name ? dev->name : "*", (unsigned)r->dest,
+			(unsigned)r->gateway, flags, 0, 0u, (unsigned)r->metric,
+			(unsigned)r->mask, 0, 0u, 0u) != 0)
 	{
 		c->err = 1;
 		return -1;
@@ -326,8 +318,6 @@ int proc_net_route_read(char *buf, size_t count)
 {
 #if CONFIG_ENABLE_NETWORKING
 	struct proc_route_fmt_ctx ctx;
-	struct net_device *dev;
-	const char *ifname = "eth0";
 	int n;
 
 	if (!buf || count == 0)
@@ -344,14 +334,9 @@ int proc_net_route_read(char *buf, size_t count)
 		return (int)(count - 1);
 	}
 
-	dev = first_net_device();
-	if (dev && dev->name && dev->name[0])
-		ifname = dev->name;
-
 	ctx.buf = buf;
 	ctx.count = count;
 	ctx.off = (size_t)n;
-	ctx.ifname = ifname;
 	ctx.err = 0;
 
 	(void)ip_route_walk(proc_route_walk_cb, &ctx);

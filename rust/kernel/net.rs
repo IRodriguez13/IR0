@@ -42,6 +42,17 @@ impl NetDev {
         unsafe { (*self.raw()).flags & IFF_LOOPBACK != 0 }
     }
 
+    /// Its name, NUL-padded.
+    pub fn name(&self) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        // SAFETY: a registered device has a NUL-terminated name that lives
+        // as long as it.
+        let name = unsafe { core::ffi::CStr::from_ptr((*self.raw()).name) }.to_bytes();
+        let n = name.len().min(out.len() - 1);
+        out[..n].copy_from_slice(&name[..n]);
+        out
+    }
+
     /// Its interface index (register_netdev()).
     pub fn ifindex(&self) -> i32 {
         // SAFETY: as in mac(); set once at registration.
@@ -52,6 +63,24 @@ impl NetDev {
     pub fn is_up(&self) -> bool {
         // SAFETY: as in mac().
         unsafe { (*self.raw()).flags & IFF_UP != 0 }
+    }
+
+    /// Its IFF_* flags.
+    pub fn flags(&self) -> u32 {
+        // SAFETY: as in mac().
+        unsafe { (*self.raw()).flags }
+    }
+
+    /// Linux dev_change_flags(): IFF_UP opens or closes it. RTNL held.
+    pub fn change_flags(&self, flags: u32) -> Result {
+        // SAFETY: a registered device; the core serializes under RTNL.
+        from_c(unsafe { bindings::dev_change_flags(self.raw(), flags) })
+    }
+
+    /// Linux dev_set_mtu(). RTNL held.
+    pub fn set_mtu(&self, mtu: i32) -> Result {
+        // SAFETY: as in change_flags().
+        from_c(unsafe { bindings::dev_set_mtu(self.raw(), mtu) })
     }
 
     pub fn mtu(&self) -> usize {
@@ -321,80 +350,115 @@ pub extern "C" fn ip_checksum(data: *const c_void, len: usize) -> u16 {
     crate::ipv4::checksum(data).to_be()
 }
 
-#[no_mangle]
-pub extern "C" fn ip_next_hop(dest: u32) -> u32 {
-    crate::ipv4::next_hop(dest)
+fn route_from_c(r: &bindings::ip_route_info) -> crate::fib::Route {
+    let mut route = crate::fib::simple(
+        r.dest,
+        crate::devinet::prefixlen(r.mask),
+        r.gateway,
+        crate::fib::RTPROT_BOOT,
+    );
+    route.oif = r.ifindex;
+    route.metric = r.metric;
+    route
 }
 
+/// SIOCADDRT and the boot route: EEXIST for one already there.
+#[allow(unsafe_code)]
 #[no_mangle]
-pub extern "C" fn ip_route_add(dest: u32, mask: u32, gateway: u32) -> i32 {
-    crate::errno::to_c(crate::ipv4::route_add(dest, mask, gateway))
+pub extern "C" fn ip_route_add(r: *const bindings::ip_route_info) -> i32 {
+    if r.is_null() {
+        return EINVAL.to_c();
+    }
+    // SAFETY: the caller owns the struct for the call.
+    let r = route_from_c(unsafe { &*r });
+    crate::errno::to_c(crate::fib::insert(r, crate::fib::Insert::Exclusive))
 }
 
+/// SIOCDELRT: the route of that prefix whose given fields match.
+#[allow(unsafe_code)]
 #[no_mangle]
-pub extern "C" fn ip_route_del(dest: u32, mask: u32) -> i32 {
-    crate::errno::to_c(crate::ipv4::route_del(dest, mask))
+pub extern "C" fn ip_route_del(r: *const bindings::ip_route_info) -> i32 {
+    if r.is_null() {
+        return EINVAL.to_c();
+    }
+    // SAFETY: as in ip_route_add().
+    let raw = unsafe { &*r };
+    let mut want = route_from_c(raw);
+    want.protocol = 0;
+    crate::errno::to_c(crate::fib::delete(&want, raw.metric != 0).map(|_| ()))
 }
 
-#[no_mangle]
-pub extern "C" fn ip_routes_seed_from_globals() -> i32 {
-    crate::errno::to_c(crate::ipv4::routes_seed())
-}
-
-/// Each route, newest first, until `cb` returns non-zero (then -1).
+/// Each route, in the order they were added, until `cb` returns non-zero
+/// (then -1).
+#[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn ip_route_walk(
-    cb: Option<extern "C" fn(u32, u32, u32, *mut c_void) -> i32>,
+    cb: Option<unsafe extern "C" fn(*const bindings::ip_route_info, *mut c_void) -> i32>,
     ctx: *mut c_void,
 ) -> i32 {
     let Some(cb) = cb else {
         return EINVAL.to_c();
     };
     let mut ret = 0;
-    crate::ipv4::routes_each(|r| {
-        if ret == 0 && cb(r.dest, r.mask, r.gateway, ctx) != 0 {
+    crate::fib::each(|r| {
+        let row = bindings::ip_route_info {
+            dest: r.dest,
+            mask: crate::devinet::mask(r.prefixlen),
+            gateway: r.gateway,
+            ifindex: r.oif,
+            metric: r.metric,
+        };
+        // SAFETY: procfs's callback with its context, on a row that lives
+        // for the call.
+        if ret == 0 && unsafe { cb(&row, ctx) } != 0 {
             ret = -1;
         }
     });
     ret
 }
 
+/// The primary address of `dev`: 0, or -EADDRNOTAVAIL without one.
 #[allow(unsafe_code)]
 #[no_mangle]
-pub extern "C" fn ip_get_config(cfg: *mut bindings::ip_config) {
-    let Some(cfg) = NonNull::new(cfg) else {
-        return;
+pub extern "C" fn inet_ifa_get(dev: *mut bindings::net_device, out: *mut bindings::inet_ifa_conf) -> i32 {
+    let (Some(dev), Some(out)) = (dev_arg(dev), NonNull::new(out)) else {
+        return EINVAL.to_c();
     };
-    let c = crate::ipv4::config();
+    let Some(a) = crate::devinet::primary(dev.ifindex()) else {
+        return crate::errno::EADDRNOTAVAIL.to_c();
+    };
     // SAFETY: the caller owns the struct.
     unsafe {
-        cfg.as_ptr().write(bindings::ip_config {
-            addr: c.addr,
-            netmask: c.netmask,
-            gateway: c.gateway,
+        out.as_ptr().write(bindings::inet_ifa_conf {
+            local: a.local,
+            netmask: a.mask(),
+            broadcast: a.broadcast,
         })
     };
+    0
 }
 
+/// Linux devinet_ioctl(): the primary address of `dev` replaced.
 #[allow(unsafe_code)]
 #[no_mangle]
-pub extern "C" fn ip_set_config(cfg: *const bindings::ip_config) {
-    if cfg.is_null() {
-        return;
+pub extern "C" fn inet_ifa_set(dev: *mut bindings::net_device, conf: *const bindings::inet_ifa_conf) -> i32 {
+    let Some(dev) = dev_arg(dev) else {
+        return EINVAL.to_c();
+    };
+    if conf.is_null() {
+        return EINVAL.to_c();
     }
-    // SAFETY: the caller owns the struct.
-    let c = unsafe { cfg.read() };
-    crate::ipv4::set_config(crate::ipv4::Config {
-        addr: c.addr,
-        netmask: c.netmask,
-        gateway: c.gateway,
-    });
+    // SAFETY: the caller owns the struct for the call.
+    let c = unsafe { conf.read() };
+    crate::errno::to_c(crate::devinet::set_primary(dev, c.local, c.netmask, c.broadcast))
 }
 
-/// The source address of what leaves by `dev` (Linux inet_select_addr()).
+/// Linux inetdev_event(NETDEV_UP): lo gets its address.
 #[no_mangle]
-pub extern "C" fn inet_select_addr(dev: *mut bindings::net_device) -> u32 {
-    dev_arg(dev).map_or(0, crate::ipv4::local_addr)
+pub extern "C" fn inetdev_up(dev: *mut bindings::net_device) {
+    if let Some(dev) = dev_arg(dev).filter(NetDev::is_loopback) {
+        crate::devinet::loopback_up(dev);
+    }
 }
 
 c_show! {

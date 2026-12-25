@@ -7,6 +7,7 @@
  */
 
 #include <ir0/net.h>
+#include <ir0/errno.h>
 #include <ir0/netdevice.h>
 
 void net_rx_drain(void);
@@ -16,9 +17,6 @@ int ip_send(struct net_device *dev, ip4_addr_t dest, uint8_t proto,
 	    const void *payload, size_t len);
 uint16_t ip_checksum(const void *data, size_t len);
 uint16_t udp_checksum(const void *data, size_t len, ip4_addr_t src, ip4_addr_t dst);
-ip4_addr_t ip_next_hop(ip4_addr_t dest);
-int ip_route_add(ip4_addr_t dest, ip4_addr_t mask, ip4_addr_t gateway);
-int ip_route_del(ip4_addr_t dest, ip4_addr_t mask);
 
 #define NC_CHECK(cond)          \
 	do                      \
@@ -109,10 +107,11 @@ struct net_device *dev_get_by_name(const char *name)
 	return NULL;	/* no loopback here */
 }
 
+static struct net_device *out_dev;
+
 struct net_device *dev_get_by_index(int ifindex)
 {
-	(void)ifindex;
-	return NULL;
+	return out_dev && out_dev->ifindex == ifindex ? out_dev : NULL;
 }
 
 /* The host has one address space: user memory is plain memory. */
@@ -164,7 +163,27 @@ static ssize_t sock_io(struct socket *s, int send, void *buf, size_t len,
 	return send ? s->ops->sendmsg(s, &m) : s->ops->recvmsg(s, &m);
 }
 
-static struct net_device *out_dev;
+/* The device core: flags and MTU as given. */
+int dev_change_flags(struct net_device *dev, unsigned int flags)
+{
+	dev->flags = flags;
+	return 0;
+}
+
+int dev_set_mtu(struct net_device *dev, int new_mtu)
+{
+	dev->mtu = (unsigned int)new_mtu;
+	return 0;
+}
+
+/* No netlink sockets to tell. */
+void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+{
+	(void)protocol;
+	(void)group;
+	(void)msg;
+	(void)len;
+}
 
 struct net_device *ip_output_dev(void)
 {
@@ -338,6 +357,11 @@ void net_stack_poll(void)
 	net_rx_drain();
 }
 
+static uint16_t get16(const uint8_t *p)
+{
+	return (uint16_t)(p[0] << 8 | p[1]);
+}
+
 static uint32_t get32(const uint8_t *p)
 {
 	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
@@ -507,6 +531,24 @@ static int tcp_test(struct net_device *dev, ip4_addr_t me)
 	return fails;
 }
 
+/* The gateway of the default route, 0 without one. */
+static int default_gw_cb(const struct ip_route_info *r, void *ctx)
+{
+	if (r->mask == 0)
+		*(ip4_addr_t *)ctx = r->gateway;
+	return 0;
+}
+
+/* The target of the ARP request @dst sends out first: its next hop. */
+static ip4_addr_t hop_of(struct net_device *dev, ip4_addr_t dst)
+{
+	nsent = 0;
+	if (ip_send(dev, dst, 17, "x", 1) != 0 || nsent == 0 || get16(sent + 12) != 0x0806)
+		return 0;
+	__builtin_memcpy(&dst, sent + 38, sizeof(dst));
+	return dst;
+}
+
 int rust_netcore_test(void)
 {
 	static struct net_device dev;
@@ -515,8 +557,8 @@ int rust_netcore_test(void)
 	static const uint8_t want[17] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 					  2, 0, 0, 0, 0, 1, 0x08, 0x06,
 					  'a', 'b', 'c' };
-	struct ip_config cfg = { ADDR(10, 0, 2, 15), ADDR(255, 255, 255, 0),
-				 ADDR(10, 0, 2, 2) };
+	struct inet_ifa_conf cfg = { ADDR(10, 0, 2, 15), ADDR(255, 255, 255, 0), 0 };
+	struct ip_route_info def = { .gateway = ADDR(10, 0, 2, 2) };
 	ip4_addr_t gw = ADDR(10, 0, 2, 2);
 	ip4_addr_t far = ADDR(8, 8, 8, 8);
 	uint8_t f[64];
@@ -527,8 +569,12 @@ int rust_netcore_test(void)
 
 	__builtin_memcpy(dev.dev_addr, mac, 6);
 	dev.mtu = 1500;
-	ip_set_config(&cfg);
+	dev.name = "eth0";
+	dev.ifindex = 2;
 	out_dev = &dev;
+	NC_CHECK(inet_ifa_set(&dev, &cfg) == 0);
+	NC_CHECK(ip_route_add(&def) == 0);
+	NC_CHECK(ip_route_add(&def) == -EEXIST);
 	{
 		char pnp[32];
 
@@ -541,7 +587,7 @@ int rust_netcore_test(void)
 	NC_CHECK(raw && udp && src);
 
 	/* A packet for us reaches its protocol once the backlog drains. */
-	n = ip_frame(f, cfg.addr);
+	n = ip_frame(f, cfg.local);
 	netif_rx(&dev, f, n);
 	NC_CHECK(delivered == 0);
 	net_rx_drain();
@@ -553,7 +599,7 @@ int rust_netcore_test(void)
 	netif_rx(&dev, f, n);
 	n = ip_frame(f, ADDR(10, 0, 2, 99));
 	netif_rx(&dev, f, n);
-	n = ip_frame(f, cfg.addr);
+	n = ip_frame(f, cfg.local);
 	f[0] = 0x01;
 	netif_rx(&dev, f, n);
 	netif_rx(&dev, f, 10);
@@ -568,13 +614,13 @@ int rust_netcore_test(void)
 
 	/* An ARP request for us is answered, to the asker. */
 	nsent = 0;
-	n = arp_frame(f, 1, gw, cfg.addr);
+	n = arp_frame(f, 1, gw, cfg.local);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(nsent == 1);
 	NC_CHECK(__builtin_memcmp(sent, peer_mac, 6) == 0);
 	NC_CHECK(sent[12] == 0x08 && sent[13] == 0x06 && sent[21] == 2);
-	NC_CHECK(__builtin_memcmp(sent + 28, &cfg.addr, 4) == 0);
+	NC_CHECK(__builtin_memcmp(sent + 28, &cfg.local, 4) == 0);
 
 	/* Off the subnet a packet goes by the gateway, learnt above. */
 	nsent = 0;
@@ -590,14 +636,14 @@ int rust_netcore_test(void)
 	NC_CHECK(ip_send(&dev, ADDR(10, 0, 2, 3), 17, "12345678", 8) == 0);
 	NC_CHECK(nsent == 1 && sent[13] == 0x06 && sent[21] == 1);
 	NC_CHECK(__builtin_memcmp(sent, bcast, 6) == 0);
-	n = arp_frame(f, 2, ADDR(10, 0, 2, 3), cfg.addr);
+	n = arp_frame(f, 2, ADDR(10, 0, 2, 3), cfg.local);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(nsent == 2 && sent[13] == 0x00);
 
 	/* An echo request is answered with the same identifier. */
 	nsent = 0;
-	n = ip_frame(f, cfg.addr);
+	n = ip_frame(f, cfg.local);
 	icmp_echo(f);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
@@ -609,7 +655,7 @@ int rust_netcore_test(void)
 	NC_CHECK(__builtin_memcmp(sent + 30, f + 26, 4) == 0);
 	/* A protocol nobody takes: protocol unreachable, quoting it. */
 	nsent = 0;
-	n = ip_frame(f, cfg.addr);
+	n = ip_frame(f, cfg.local);
 	f[23] = 99;
 	f[24] = f[25] = 0;
 	{
@@ -626,22 +672,22 @@ int rust_netcore_test(void)
 
 	/* UDP: to a socket, and nobody (port unreachable). */
 	nsent = 0;
-	n = udp_frame(f, cfg.addr, 5353);
+	n = udp_frame(f, cfg.local, 5353);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(nsent == 0);
 	NC_CHECK(udp && sock_io(udp, 0, buf, sizeof(buf), 0, 0, 0) == 4);
 	NC_CHECK(__builtin_memcmp(buf, "abcd", 4) == 0);
-	n = udp_frame(f, cfg.addr, 5353);
+	n = udp_frame(f, cfg.local, 5353);
 	f[44] ^= 1;	/* the payload, against the checksum */
 	netif_rx(&dev, f, n);
-	n = udp_frame(f, cfg.addr, 5353);
+	n = udp_frame(f, cfg.local, 5353);
 	f[40] = f[41] = 0;	/* no checksum: taken */
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(udp && sock_io(udp, 0, buf, sizeof(buf), 0, 0, 0) == 4);
 	NC_CHECK(udp && sock_io(udp, 0, buf, sizeof(buf), 0, 0, 0) == -11);
-	n = udp_frame(f, cfg.addr, 9);
+	n = udp_frame(f, cfg.local, 9);
 	netif_rx(&dev, f, n);
 	net_rx_drain();
 	NC_CHECK(nsent == 1 && sent[34] == 3 && sent[35] == 3);
@@ -652,7 +698,7 @@ int rust_netcore_test(void)
 	NC_CHECK(nsent == 1 && sent[23] == 17);
 	NC_CHECK(sent[34] == 1000 >> 8 && sent[35] == (1000 & 0xff) && sent[37] == 53);
 	NC_CHECK(sent[39] == 13);
-	NC_CHECK(udp_checksum(sent + 34, 13, cfg.addr, gw) == 0);
+	NC_CHECK(udp_checksum(sent + 34, 13, cfg.local, gw) == 0);
 
 	/* A large datagram leaves in fragments of the MTU. */
 	nsent = 0;
@@ -660,29 +706,46 @@ int rust_netcore_test(void)
 	NC_CHECK(nsent == 3);
 
 	/* The longest prefix wins. */
-	NC_CHECK(ip_route_add(ADDR(198, 18, 5, 0), ADDR(255, 255, 255, 0), 0) == 0);
-	NC_CHECK(ip_route_add(ADDR(198, 18, 0, 0), ADDR(255, 254, 0, 0),
-			      ADDR(10, 0, 2, 1)) == 0);
-	NC_CHECK(ip_next_hop(ADDR(198, 18, 5, 7)) == ADDR(198, 18, 5, 7));
-	NC_CHECK(ip_next_hop(ADDR(198, 18, 6, 7)) == ADDR(10, 0, 2, 1));
-	NC_CHECK(ip_route_del(ADDR(198, 18, 5, 0), ADDR(255, 255, 255, 0)) == 0);
-	NC_CHECK(ip_route_del(ADDR(198, 18, 5, 0), ADDR(255, 255, 255, 0)) < 0);
+	{
+		struct ip_route_info link = { ADDR(198, 18, 5, 0), ADDR(255, 255, 255, 0), 0, 2, 0 };
+		struct ip_route_info via = { ADDR(198, 18, 0, 0), ADDR(255, 254, 0, 0),
+					     ADDR(10, 0, 2, 1), 0, 0 };
+		struct ip_route_info nowhere = { ADDR(198, 19, 0, 0), ADDR(255, 255, 0, 0), 0, 0, 0 };
+
+		NC_CHECK(ip_route_add(&link) == 0);
+		NC_CHECK(ip_route_add(&via) == 0);
+		NC_CHECK(ip_route_add(&nowhere) == -ENODEV);
+		NC_CHECK(hop_of(&dev, ADDR(198, 18, 5, 7)) == ADDR(198, 18, 5, 7));
+		NC_CHECK(hop_of(&dev, ADDR(198, 18, 6, 7)) == ADDR(10, 0, 2, 1));
+		NC_CHECK(ip_route_del(&link) == 0);
+		NC_CHECK(ip_route_del(&link) == -ESRCH);
+		NC_CHECK(ip_route_del(&via) == 0);
+		/* No one answers: the held packets go when ARP gives up. */
+		for (int i = 0; i < 8; i++)
+		{
+			rust_test_clock_advance(1000);
+			net_rx_drain();
+		}
+	}
 
 	/* The Ethernet layer as it is. */
 	NC_CHECK(net_send(&dev, 0x0806, bcast, "abc", 3) == 0);
 	NC_CHECK(sent_len == sizeof(want));
 	NC_CHECK(__builtin_memcmp(sent, want, sizeof(want)) == 0);
 	NC_CHECK(net_send(&dev, 0x0800, bcast, big, 1501) < 0);
-	fails += tcp_test(&dev, cfg.addr);
+	fails += tcp_test(&dev, cfg.local);
 	/* ip=dhcp: DISCOVER from 0.0.0.0:68, then the lease is the address. */
 	{
-		struct ip_config got;
+		struct inet_ifa_conf got;
+		ip4_addr_t gw_now = 0;
 
 		NC_CHECK(dhcp_auto_config() == 0);
-		ip_get_config(&got);
-		NC_CHECK(got.addr == ADDR(10, 0, 3, 15));
+		NC_CHECK(inet_ifa_get(&dev, &got) == 0);
+		NC_CHECK(got.local == ADDR(10, 0, 3, 15));
 		NC_CHECK(got.netmask == ADDR(255, 255, 255, 0));
-		NC_CHECK(got.gateway == ADDR(10, 0, 3, 2));
+		NC_CHECK(got.broadcast == ADDR(10, 0, 3, 255));
+		(void)ip_route_walk(default_gw_cb, &gw_now);
+		NC_CHECK(gw_now == ADDR(10, 0, 3, 2));
 		NC_CHECK(sent[23] == 17 && get32(sent + 26) == 0 && sent[35] == 68);
 		NC_CHECK(sent[42 + 242] == 3);	/* the REQUEST went last */
 		NC_CHECK(rtnl_held == 0);

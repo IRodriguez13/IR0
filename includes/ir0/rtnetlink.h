@@ -34,18 +34,6 @@ struct rtnl_link_info
 	char name[RTNL_IFNAMSIZ];
 };
 
-/* One IPv4 address, as RTM_NEWADDR describes it (network byte order). */
-struct rtnl_addr_info
-{
-	int32_t ifindex;
-	uint32_t local;
-	uint32_t broadcast;		/* 0: none */
-	uint8_t prefixlen;
-	uint8_t scope;			/* RT_SCOPE_* */
-	char label[RTNL_IFNAMSIZ];
-};
-
-/* The @index-th interface or address (from 0): 0, or -1 past the last. */
 /*
  * Linux rtnl_lock(): the configuration of the interfaces changes, and is read
  * as a whole, by one task at a time. It is a mutex: not from an interrupt.
@@ -53,8 +41,8 @@ struct rtnl_addr_info
 void rtnl_lock(void);
 void rtnl_unlock(void);
 
+/* The @index-th interface (from 0): 0, or -1 past the last. */
 int rtnl_link_at(unsigned int index, struct rtnl_link_info *out);
-int rtnl_addr_at(unsigned int index, struct rtnl_addr_info *out);
 /* Queue @len bytes, one datagram, for the socket behind @sink: 0 or -errno. */
 int netlink_deliver(void *sink, const uint8_t *msg, size_t len);
 
@@ -69,3 +57,9 @@ void rtnetlink_rcv(const uint8_t *req, size_t len, uint32_t portid, uint8_t *scr
 		   size_t cap, void *sink);
 void genetlink_rcv(const uint8_t *req, size_t len, uint32_t portid, uint8_t *scratch,
 		   size_t cap, void *sink);
+/*
+ * Linux netlink_broadcast(): queue @len bytes for every @protocol socket
+ * that joined @group (1-based) and wake its readers. Task context, no
+ * netlink lock held.
+ */
+void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len);

@@ -147,16 +147,23 @@ struct net_protocol *net_find_protocol_by_ipproto(uint8_t ipproto)
  * The address an interface has until DHCP or an ioctl sets another: QEMU's
  * user networking defaults (or the TAP lab's).
  */
-static void net_default_config(struct ip_config *cfg)
+/*
+ * The address the output interface starts with until ip=dhcp replaces it:
+ * the QEMU user network's (or the TAP lab's), and its gateway as the
+ * default route.
+ */
+static void net_default_config(struct inet_ifa_conf *ifa, struct ip_route_info *gw)
 {
+	memset(ifa, 0, sizeof(*ifa));
+	memset(gw, 0, sizeof(*gw));
 #ifdef IR0_TAP_NETWORKING
-	cfg->addr = ip_make_addr(192, 168, 100, 2);
-	cfg->gateway = ip_make_addr(192, 168, 100, 1);
+	ifa->local = ip_make_addr(192, 168, 100, 2);
+	gw->gateway = ip_make_addr(192, 168, 100, 1);
 #else
-	cfg->addr = ip_make_addr(10, 0, 2, 15);
-	cfg->gateway = ip_make_addr(10, 0, 2, 2);
+	ifa->local = ip_make_addr(10, 0, 2, 15);
+	gw->gateway = ip_make_addr(10, 0, 2, 2);
 #endif
-	cfg->netmask = ip_make_addr(255, 255, 255, 0);
+	ifa->netmask = ip_make_addr(255, 255, 255, 0);
 }
 
 
@@ -203,12 +210,14 @@ int init_net_stack(void)
         (void)dev_open(dev);
     
     /* The inet stack (Rust) needs no init: only the first address. */
+    if ((dev = ip_output_dev()))
     {
-        struct ip_config cfg;
+        struct inet_ifa_conf ifa;
+        struct ip_route_info gw;
 
-        net_default_config(&cfg);
-        ip_set_config(&cfg);
-        (void)ip_routes_seed_from_globals();
+        net_default_config(&ifa, &gw);
+        (void)inet_ifa_set(dev, &ifa);
+        (void)ip_route_add(&gw);
     }
 
     klog_info("NET", "Network stack initialized successfully");

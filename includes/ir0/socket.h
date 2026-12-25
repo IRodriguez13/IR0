@@ -53,6 +53,7 @@
 
 #define IPPROTO_IP  0
 #define IP_TTL      2
+#define IP_HDRINCL  3
 #define IP_RECVERR  11
 #define IP_MULTICAST_IF 32
 
