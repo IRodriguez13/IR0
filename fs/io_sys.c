@@ -30,7 +30,6 @@
 #include <ir0/file_lock.h>
 #include <ir0/vfs_file.h>
 #include <ir0/overflow.h>
-#include <ir0/atomic.h>
 #include <ir0/spinlock.h>
 #include <ir0/timekeeping.h>
 
@@ -52,8 +51,6 @@
  * deadline on the task's timer.
  */
 static wait_queue_head_t poll_wq = WAIT_QUEUE_HEAD_INIT;
-/* poll_wake_check() calls, for edge-triggered epoll. */
-static atomic_t poll_wake_count;
 
 /* One queue a poller sleeps on (Linux struct poll_table_entry). */
 struct poll_table_entry
@@ -712,13 +709,7 @@ int64_t sys_select(int nfds, fd_set *user_r, fd_set *user_w, fd_set *user_e,
 
 void poll_wake_check(void)
 {
-  atomic_add(1, &poll_wake_count);
   wake_up(&poll_wq);
-}
-
-unsigned int poll_wake_seq(void)
-{
-  return (unsigned int)atomic_read(&poll_wake_count);
 }
 
 /* Some descriptor has had O_ASYNC: until then no event looks for owners. */

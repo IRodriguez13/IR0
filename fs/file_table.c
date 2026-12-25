@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/eventpoll.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
@@ -53,6 +54,7 @@ void fput(struct file *f)
 {
 	if (!refcount_dec_and_test(&f->refs))
 		return;
+	eventpoll_release(f);
 	if (f->op->release)
 	{
 		f->op->release(f);

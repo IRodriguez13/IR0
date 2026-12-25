@@ -43,12 +43,6 @@ int64_t syscall_sleep_ms_locked(uint64_t ms);
 unsigned int fd_poll_mask(int fd, poll_table *pt);
 
 /*
- * poll_wake_seq - How many times poll_wake_check() has run: a change means
- * a descriptor without a queue of its own may have had an event since.
- */
-unsigned int poll_wake_seq(void);
-
-/*
  * poll_wait_fds - Linux do_poll(): sleep until one of @fds has revents,
  * @expire (monotonic ns, (uint64_t)-1 for none) passes or a signal arrives.
  * @epoll drops closed fds instead of reporting POLLNVAL. Returns the ready

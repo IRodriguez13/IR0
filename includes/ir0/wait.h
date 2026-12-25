@@ -52,8 +52,10 @@ typedef struct wait_queue_head
 	unsigned int seq;	/* wakes so far: edge-triggered epoll's edges */
 } wait_queue_head_t;
 
-#define WAIT_QUEUE_HEAD_INIT \
-	{ .lock = IR0_SPINLOCK_INIT(IR0_LOCK_WAITQUEUE), .head = 0, .seq = 0 }
+#define WAIT_QUEUE_HEAD_INIT WAIT_QUEUE_HEAD_INIT_LEVEL(IR0_LOCK_WAITQUEUE)
+/* A queue woken under another queue's lock: its lock is deeper (@lvl). */
+#define WAIT_QUEUE_HEAD_INIT_LEVEL(lvl) \
+	{ .lock = IR0_SPINLOCK_INIT(lvl), .head = 0, .seq = 0 }
 
 void init_waitqueue_head(wait_queue_head_t *wq);
 

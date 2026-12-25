@@ -66,3 +66,11 @@ uint32_t get_next_ino(void)
 
 	return ++last;
 }
+
+/* fs/epoll_sys.c is not host-linked: no host file is ever watched. */
+struct file;
+
+void eventpoll_release_file(struct file *f)
+{
+	(void)f;
+}

@@ -43,6 +43,8 @@ enum ir0_lock_level
 	IR0_LOCK_SUBSYS_INNER = 22,	/* 2c: leaf taken under a 2b lock */
 	IR0_LOCK_SUBSYS_LEAF = 23,	/* 2d: leaf taken under a 2c lock */
 	IR0_LOCK_WAITQUEUE = 30,	/* 3: wait-queue lock */
+	IR0_LOCK_EPOLL = 35,		/* 3b: an epoll's ready list and queue, taken
+					 * under a watched file's queue lock */
 	IR0_LOCK_PI = 40,		/* 4: p->pi_lock */
 	IR0_LOCK_RQ = 50,		/* 5: rq->lock */
 	IR0_LOCK_RECLAIM = 60,		/* 6: swap_area_lock, reclaimer_lock */

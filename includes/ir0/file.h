@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 struct devfs_node;
+struct epitem;
 struct file;
 struct files_struct;
 struct iov_iter;
@@ -116,6 +117,7 @@ struct file
 	struct mutex f_pos_lock; /* one read, write, lseek or getdents at a time */
 	int32_t async_owner;	/* F_SETOWN, for O_ASYNC */
 	struct devfs_node *dev_node; /* FILE_DEVFS */
+	struct epitem *f_ep;	/* its epoll watches (Linux f_ep), fs/epoll_sys.c */
 	char path[];		/* its name; see file_path() */
 };
 

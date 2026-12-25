@@ -27,6 +27,10 @@
 
 #define WAIT_MS 5000L
 #define SIGBIT(sig) (1UL << ((sig) - 1))
+/* epoll_idle_set_cost: idle watches, timed waits per batch, batches. */
+#define EP_IDLE_FDS	800
+#define EP_IDLE_WAITS	200
+#define EP_IDLE_BATCHES	5
 
 /* ppoll(2) over @n entries, @ms milliseconds (-1 waits forever). */
 static long poll_ms(struct pollfd *fds, unsigned long n, long ms)
@@ -458,6 +462,234 @@ int epoll_latency(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(status == 0);
 	CHECK(r < PINGPONG_MAX_MS);
+	return CONF_PASS;
+}
+
+/* epoll_wait(2) on @ep with room for @n events, no wait: the count. */
+static long ep_now(long ep, struct epoll_event *ev, long n)
+{
+	return S6(SYS_epoll_pwait, ep, ev, n, 0, 0, 8);
+}
+
+/*
+ * Level, edge and one-shot watches (Linux ep_send_events()): a level one
+ * is reported while its file is ready, an edge one once per wake of its
+ * file, a one-shot one once until EPOLL_CTL_MOD arms it again; MOD reports
+ * a ready file anew and DEL ends the watch.
+ */
+int epoll_level_edge_oneshot(void)
+{
+	struct epoll_event ev;
+	char buf[4];
+	int fd[2];
+	long ep;
+
+	OK(ep, S1(SYS_epoll_create1, 0));
+	EXPECT(S2(SYS_pipe2, fd, 0), 0);
+	ev.events = EPOLLIN;
+	ev.data.u64 = 5;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, fd[0], &ev), 0);
+	EXPECT_ERR(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, fd[0], &ev), EEXIST);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	EXPECT(S3(SYS_write, fd[1], "a", 1), 1);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	CHECK(ev.events == EPOLLIN && ev.data.u64 == 5);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	EXPECT(S3(SYS_read, fd[0], buf, sizeof(buf)), 1);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	/* Edge: the byte already there is told once, the next one again. */
+	EXPECT(S3(SYS_write, fd[1], "b", 1), 1);
+	ev.events = EPOLLIN | EPOLLET;
+	ev.data.u64 = 6;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_MOD, fd[0], &ev), 0);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	CHECK(ev.data.u64 == 6);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	EXPECT(S3(SYS_write, fd[1], "c", 1), 1);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	/* One-shot: told once, silent until MOD, then told again. */
+	ev.events = EPOLLIN | EPOLLONESHOT;
+	ev.data.u64 = 7;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_MOD, fd[0], &ev), 0);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	CHECK(ev.data.u64 == 7);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	EXPECT(S3(SYS_write, fd[1], "d", 1), 1);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	ev.events = EPOLLIN | EPOLLONESHOT;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_MOD, fd[0], &ev), 0);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_DEL, fd[0], 0), 0);
+	EXPECT_ERR(S4(SYS_epoll_ctl, ep, EPOLL_CTL_DEL, fd[0], 0), ENOENT);
+	EXPECT_ERR(S4(SYS_epoll_ctl, ep, EPOLL_CTL_MOD, fd[0], &ev), ENOENT);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	S1(SYS_close, fd[0]);
+	S1(SYS_close, fd[1]);
+	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
+/*
+ * A watch lives as long as its open file (Linux eventpoll_release()):
+ * closing the last descriptor of a watched file ends the watch, so the
+ * descriptor number, used again for another file, can be added again; a
+ * duplicate keeps the file, and the watch, alive.
+ */
+int epoll_close_drops_watch(void)
+{
+	struct epoll_event ev;
+	int fd[2];
+	long ep, efd, again, dup;
+
+	OK(ep, S1(SYS_epoll_create1, 0));
+	OK(efd, S2(SYS_eventfd2, 1, 0));
+	ev.events = EPOLLIN;
+	ev.data.u64 = 1;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, &ev), 0);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	EXPECT(S1(SYS_close, efd), 0);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	OK(again, S2(SYS_eventfd2, 0, 0));
+	CHECK(again == efd);
+	ev.data.u64 = 2;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, again, &ev), 0);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	EXPECT(S3(SYS_write, again, "\1\0\0\0\0\0\0\0", 8), 8);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	CHECK(ev.data.u64 == 2);
+	EXPECT(S1(SYS_close, again), 0);
+	/* The watch is of the file: a duplicate keeps it (epoll(7) Q6). */
+	EXPECT(S2(SYS_pipe2, fd, 0), 0);
+	ev.data.u64 = 3;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, fd[0], &ev), 0);
+	OK(dup, S1(SYS_dup, fd[0]));
+	EXPECT(S1(SYS_close, fd[0]), 0);
+	EXPECT(S3(SYS_write, fd[1], "x", 1), 1);
+	EXPECT(ep_now(ep, &ev, 1), 1);
+	CHECK(ev.data.u64 == 3);
+	EXPECT(S1(SYS_close, dup), 0);
+	EXPECT(ep_now(ep, &ev, 1), 0);
+	S1(SYS_close, fd[1]);
+	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Level watches that stay ready take turns when the caller has room for
+ * fewer events than are ready (Linux ep_send_events() requeues a told
+ * level watch at the tail of the ready list).
+ */
+int epoll_level_takes_turns(void)
+{
+	struct epoll_event ev;
+	unsigned long seen = 0;
+	long ep, efd[3];
+	int i;
+
+	OK(ep, S1(SYS_epoll_create1, 0));
+	for (i = 0; i < 3; i++)
+	{
+		OK(efd[i], S2(SYS_eventfd2, 1, 0));
+		ev.events = EPOLLIN;
+		ev.data.u64 = (unsigned long)i;
+		EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd[i], &ev), 0);
+	}
+	for (i = 0; i < 3; i++)
+	{
+		EXPECT(ep_now(ep, &ev, 1), 1);
+		rt_diag("told", (long)ev.data.u64);
+		seen |= 1UL << ev.data.u64;
+	}
+	CHECK(seen == 7);
+	for (i = 0; i < 3; i++)
+		S1(SYS_close, efd[i]);
+	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
+static long ep_mono_ns(void)
+{
+	struct timespec ts;
+
+	if (S2(SYS_clock_gettime, CLOCK_MONOTONIC, &ts) != 0)
+		return -1;
+	return ts.tv_sec * 1000000000L + ts.tv_nsec;
+}
+
+/* The fastest of EP_IDLE_BATCHES runs of EP_IDLE_WAITS waits on @ep, in ns. */
+static long ep_wait_cost(long ep)
+{
+	struct epoll_event ev[8];
+	long best = -1;
+	int b, i;
+
+	for (b = 0; b < EP_IDLE_BATCHES; b++)
+	{
+		long t0 = ep_mono_ns();
+
+		for (i = 0; i < EP_IDLE_WAITS; i++)
+			if (ep_now(ep, ev, 8) != 1)
+				return -1;
+		t0 = ep_mono_ns() - t0;
+		if (best < 0 || t0 < best)
+			best = t0;
+	}
+	return best;
+}
+
+/*
+ * epoll_wait(2) costs what is ready, not what is watched (Linux keeps a
+ * ready list fed by each file's wake): one ready descriptor among
+ * EP_IDLE_FDS idle ones is found about as fast as alone.
+ */
+int epoll_idle_set_cost(void)
+{
+	struct epoll_event ev;
+	struct rlimit rl;
+	long idle[EP_IDLE_FDS];
+	long small, big, busy;
+	long t_small, t_big;
+	int n = 0;
+	int i;
+
+	EXPECT(S4(SYS_prlimit64, 0, RLIMIT_NOFILE, 0, &rl), 0);
+	if (rl.rlim_cur < EP_IDLE_FDS + 64)
+	{
+		rl.rlim_cur = rl.rlim_max < EP_IDLE_FDS + 64 ? rl.rlim_max : EP_IDLE_FDS + 64;
+		EXPECT(S4(SYS_prlimit64, 0, RLIMIT_NOFILE, &rl, 0), 0);
+	}
+	OK(small, S1(SYS_epoll_create1, 0));
+	OK(big, S1(SYS_epoll_create1, 0));
+	OK(busy, S2(SYS_eventfd2, 1, 0));
+	ev.events = EPOLLIN;
+	ev.data.u64 = 0;
+	EXPECT(S4(SYS_epoll_ctl, small, EPOLL_CTL_ADD, busy, &ev), 0);
+	for (i = 0; i < EP_IDLE_FDS; i++)
+	{
+		idle[i] = S2(SYS_eventfd2, 0, 0);
+		if (idle[i] < 0)
+			break;
+		n++;
+		ev.data.u64 = (unsigned long)i + 1;
+		EXPECT(S4(SYS_epoll_ctl, big, EPOLL_CTL_ADD, idle[i], &ev), 0);
+	}
+	rt_diag("idle_fds", n);
+	CHECK(n == EP_IDLE_FDS);
+	ev.data.u64 = 0;
+	EXPECT(S4(SYS_epoll_ctl, big, EPOLL_CTL_ADD, busy, &ev), 0);
+	t_small = ep_wait_cost(small);
+	t_big = ep_wait_cost(big);
+	rt_diag("one_fd_ns", t_small);
+	rt_diag("idle_set_ns", t_big);
+	CHECK(t_small > 0 && t_big > 0);
+	/* O(watched) is hundreds of times one; O(ready) is about one. */
+	CHECK(t_big < 4 * t_small + 2000000L);
+	for (i = 0; i < n; i++)
+		S1(SYS_close, idle[i]);
+	S1(SYS_close, busy);
+	S1(SYS_close, small);
+	EXPECT(S1(SYS_close, big), 0);
 	return CONF_PASS;
 }
 
