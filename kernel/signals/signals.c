@@ -947,7 +947,7 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 		kfree(q);
 	if (spare)
 		kfree(spare);
-	signalfd_notify();
+	signalfd_notify(t);
 
 	if (group || (t->signal_mask & bit))
 		t = signal_pick_thread(t, sig);

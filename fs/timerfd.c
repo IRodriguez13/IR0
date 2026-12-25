@@ -38,6 +38,7 @@ struct ir0_timerfd
 	uint64_t expire_ns;	/* monotonic; 0 when disarmed */
 	uint64_t interval_ns;
 	uint64_t ticks;		/* expirations not yet read */
+	wait_queue_head_t wait;	/* readers and pollers */
 };
 
 /*
@@ -65,7 +66,7 @@ static void timerfd_fire(struct timer_list *timer)
 			t->expire_ns = 0;
 	}
 	ir0_spin_unlock_irqrestore(&t->lock, flags);
-	poll_wake_check();
+	wake_up(&t->wait);
 }
 
 /* The expirations since the last call, which this one forgets. */
@@ -108,10 +109,12 @@ static int64_t timerfd_read(struct file *f, void *buf, size_t count)
 static unsigned int timerfd_poll(struct file *f, poll_table *pt)
 {
 	struct ir0_timerfd *t = f->private_data;
-	unsigned long flags = ir0_spin_lock_irqsave(&t->lock);
-	uint64_t ticks = t->ticks;
+	unsigned long flags;
+	uint64_t ticks;
 
-	(void)pt;
+	poll_wait(f, &t->wait, pt);
+	flags = ir0_spin_lock_irqsave(&t->lock);
+	ticks = t->ticks;
 	ir0_spin_unlock_irqrestore(&t->lock, flags);
 	return ticks > 0 ? POLL_READABLE : 0;
 }
@@ -150,6 +153,7 @@ int64_t sys_timerfd_create(int clockid, int flags)
 	memset(t, 0, sizeof(*t));
 	t->lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 	t->clockid = clockid;
+	init_waitqueue_head(&t->wait);
 	timer_setup(&t->timer, timerfd_fire);
 	fd = anon_file_getfd(&timerfd_fops, t,
 			     O_RDWR | (flags & (O_CLOEXEC | O_NONBLOCK)));

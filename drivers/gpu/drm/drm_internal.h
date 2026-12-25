@@ -54,6 +54,7 @@ struct drm_file
 	struct drm_pending_event *event_head;
 	struct drm_pending_event **event_tail;
 	uint32_t event_space;
+	wait_queue_head_t event_wait;	/* readers and pollers of the events */
 };
 
 int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg);

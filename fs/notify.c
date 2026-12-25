@@ -55,6 +55,7 @@ struct inotify_group
 	unsigned int queued;
 	size_t bytes;
 	int next_wd;
+	wait_queue_head_t wait;	/* readers and pollers */
 };
 
 struct inotify_watch
@@ -119,6 +120,7 @@ static void inotify_queue(struct inotify_group *g, int wd, uint32_t mask,
 	g->last = e;
 	g->queued++;
 	g->bytes += INOTIFY_EVENT_SIZE + len;
+	wake_up(&g->wait);
 }
 
 /* With inotify_lock: drop @w, which queues IN_IGNORED. */
@@ -141,7 +143,6 @@ static void inotify_event(const void *sb, uint64_t ino, uint32_t event,
 {
 	struct inotify_watch **link = &inotify_watches;
 	unsigned long flags = ir0_spin_lock_irqsave(&inotify_lock);
-	int queued = 0;
 
 	while (*link)
 	{
@@ -157,7 +158,6 @@ static void inotify_event(const void *sb, uint64_t ino, uint32_t event,
 			inotify_queue(w->group, w->wd,
 				      event & (IN_ALL_EVENTS | IN_ISDIR), cookie,
 				      name);
-			queued = 1;
 			if (w->mask & IN_ONESHOT)
 			{
 				inotify_drop(link);
@@ -167,14 +167,11 @@ static void inotify_event(const void *sb, uint64_t ino, uint32_t event,
 		if (gone)
 		{
 			inotify_drop(link);
-			queued = 1;
 			continue;
 		}
 		link = &w->next;
 	}
 	ir0_spin_unlock_irqrestore(&inotify_lock, flags);
-	if (queued)
-		poll_wake_check();
 }
 
 static int inotify_active(void)
@@ -346,10 +343,12 @@ static int64_t inotify_read(struct file *f, void *buf, size_t count)
 static unsigned int inotify_poll(struct file *f, poll_table *pt)
 {
 	struct inotify_group *g = f->private_data;
-	unsigned long flags = ir0_spin_lock_irqsave(&inotify_lock);
-	int ready = g->head != NULL;
+	unsigned long flags;
+	int ready;
 
-	(void)pt;
+	poll_wait(f, &g->wait, pt);
+	flags = ir0_spin_lock_irqsave(&inotify_lock);
+	ready = g->head != NULL;
 	ir0_spin_unlock_irqrestore(&inotify_lock, flags);
 	return ready ? POLL_READABLE : 0;
 }
@@ -423,6 +422,7 @@ int64_t sys_inotify_init1(int flags)
 		return -ENOMEM;
 	g->tail = &g->head;
 	g->next_wd = 1;
+	init_waitqueue_head(&g->wait);
 	fd = anon_file_getfd(&inotify_fops, g, O_RDONLY | flags);
 	if (fd < 0)
 		kfree(g);
@@ -553,7 +553,5 @@ int64_t sys_inotify_rm_watch(int fd, int wd)
 	}
 	ir0_spin_unlock_irqrestore(&inotify_lock, flags);
 	fput(f);
-	if (ret == 0)
-		poll_wake_check();
 	return ret;
 }

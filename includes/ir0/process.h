@@ -39,6 +39,7 @@ struct scm_rights;
 #include <ir0/refcount.h>
 #include <ir0/spinlock.h>
 #include <ir0/vma.h>
+#include <ir0/wait.h>
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
 #include <linux/wait.h>
@@ -73,6 +74,7 @@ struct sighand_struct
 {
 	refcount_t refcount;
 	struct k_sigaction action[_NSIG + 1]; /* registry lock */
+	wait_queue_head_t signalfd_wqh;	/* pollers of a signalfd */
 };
 
 /* ITIMER_VIRTUAL or ITIMER_PROF: CPU time left and the reload, in ns. */

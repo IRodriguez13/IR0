@@ -28,6 +28,7 @@ static struct sighand_struct *sighand_alloc_default(void)
 		return NULL;
 	memset(hand, 0, sizeof(*hand));
 	refcount_set(&hand->refcount, 1);
+	init_waitqueue_head(&hand->signalfd_wqh);
 	return hand;
 }
 
@@ -42,6 +43,7 @@ static struct sighand_struct *sighand_alloc_copy(const struct sighand_struct *sr
 		return NULL;
 	memcpy(hand, src, sizeof(*hand));
 	refcount_set(&hand->refcount, 1);
+	init_waitqueue_head(&hand->signalfd_wqh);
 	return hand;
 }
 

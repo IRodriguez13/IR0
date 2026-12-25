@@ -13,6 +13,7 @@
 #pragma once
 
 #include <ir0/timer.h>
+#include <ir0/wait.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -146,6 +147,7 @@ struct drm_vblank_crtc
 	uint64_t flip_sequence;		/* a flip is busy until this vblank */
 	unsigned int waiters;
 	struct drm_pending_event *events;
+	wait_queue_head_t queue;	/* drm_crtc_wait_vblank() sleepers */
 };
 
 struct drm_crtc

@@ -25,6 +25,7 @@
 #include <ir0/io_async.h>
 #include <ir0/kmem.h>
 #include <ir0/poll.h>
+#include <ir0/wait.h>
 #include <ir0/sched.h>
 #include <ir0/spinlock.h>
 #include <ir0/tty.h>
@@ -86,6 +87,8 @@ struct evdev
 	int is_mux;
 	/* eventN of /sys/class/input, in its input device's directory. */
 	struct device dev;
+	/* Readers and pollers of its clients (Linux evdev->wait). */
+	wait_queue_head_t wait;
 };
 
 /*
@@ -284,12 +287,22 @@ static void evdev_wake(struct input_handler *handler)
 	mux = evdev_notify_mux;
 	evdev_notify_minors = 0;
 	evdev_notify_mux = 0;
+	for (minor = 0; minor < EVDEV_MINORS; minor++)
+	{
+		if ((minors & (1u << minor)) && evdev_table[minor])
+		{
+			wake_up(&evdev_table[minor]->wait);
+		}
+	}
+	if (mux)
+	{
+		wake_up(&evdev_mux.wait);
+	}
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	if (!minors && !mux)
 	{
 		return;
 	}
-	poll_wake_check();
 	for (minor = 0; minor < EVDEV_MINORS; minor++)
 	{
 		if (minors & (1u << minor))
@@ -316,6 +329,7 @@ static int evdev_connect(struct input_handler *handler, struct input_dev *dev)
 		return -ENOMEM;
 	}
 	evdev->refs = 1;
+	init_waitqueue_head(&evdev->wait);
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	for (minor = 0; minor < EVDEV_MINORS; minor++)
 	{
@@ -383,7 +397,7 @@ static void evdev_disconnect(struct input_handle *handle)
 	evdev_table[evdev->minor] = NULL;
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	/* Readers wake to -ENODEV. */
-	poll_wake_check();
+	wake_up(&evdev->wait);
 	evdev_put(evdev);
 }
 
@@ -532,7 +546,7 @@ static unsigned int evdev_poll(struct file *f, poll_table *pt)
 	unsigned long flags;
 	unsigned int mask;
 
-	(void)pt;
+	poll_wait(f, &c->evdev->wait, pt);
 	flags = ir0_spin_lock_irqsave(&evdev_lock);
 	mask = c->evdev->exist && !c->revoked ? POLL_WRITABLE
 					      : POLLHUP | POLLERR;
@@ -1000,7 +1014,7 @@ static int evdev_revoke(struct evdev_client *c)
 	c->revoked = 1;
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	(void)evdev_ungrab(c);
-	poll_wake_check();
+	wake_up(&c->evdev->wait);
 	return 0;
 }
 
@@ -1315,6 +1329,7 @@ int evdev_init(void)
 		node->file_ops = &evdev_fops;
 	}
 	evdev_mux.is_mux = 1;
+	init_waitqueue_head(&evdev_mux.wait);
 	evdev_mux.exist = 1;
 	evdev_mux.refs = 1;
 	evdev_mux_node.entry.name = "events0";

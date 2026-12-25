@@ -18,6 +18,7 @@
  */
 
 #include <ir0/input.h>
+#include <ir0/wait.h>
 #include <ir0/copy_user.h>
 #include <ir0/devfs.h>
 #include <ir0/errno.h>
@@ -64,6 +65,8 @@ struct mousedev
 	int exist;
 	int minor;		/* N of mouseN; -1 for mice */
 	struct device dev;
+	/* Readers and pollers of its clients (Linux mousedev->wait). */
+	wait_queue_head_t wait;
 };
 
 struct mousedev_client
@@ -85,7 +88,10 @@ struct mousedev_client
  */
 static ir0_spinlock_t mousedev_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 static struct mousedev *mousedev_table[MOUSEDEV_MINORS];
-static struct mousedev mousedev_mix = { .refs = 1, .exist = 1, .minor = -1 };
+static struct mousedev mousedev_mix = {
+	.refs = 1, .exist = 1, .minor = -1,
+	.wait = WAIT_QUEUE_HEAD_INIT,
+};
 /*
  * The nodes outlive the devices: an open() that found one just before its
  * device left looks mousedev_table up, and finds nobody or the next device.
@@ -207,10 +213,14 @@ static void mousedev_wake(struct input_handler *handler)
 	mix = mousedev_notify_mix;
 	mousedev_notify_minors = 0;
 	mousedev_notify_mix = 0;
+	for (minor = 0; minor < MOUSEDEV_MINORS; minor++)
+		if ((minors & (1u << minor)) && mousedev_table[minor])
+			wake_up(&mousedev_table[minor]->wait);
+	if (mix)
+		wake_up(&mousedev_mix.wait);
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
 	if (!minors && !mix)
 		return;
-	poll_wake_check();
 	for (minor = 0; minor < MOUSEDEV_MINORS; minor++)
 	{
 		if (minors & (1u << minor))
@@ -240,6 +250,7 @@ static int mousedev_connect(struct input_handler *handler,
 		return -ENOMEM;
 	memset(m, 0, sizeof(*m));
 	m->refs = 1;
+	init_waitqueue_head(&m->wait);
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
 	for (minor = 0; minor < MOUSEDEV_MINORS; minor++)
 	{
@@ -302,7 +313,7 @@ static void mousedev_disconnect(struct input_handle *handle)
 	mousedev_table[m->minor] = NULL;
 	ir0_spin_unlock_irqrestore(&mousedev_lock, flags);
 	/* Readers wake to -ENODEV. */
-	poll_wake_check();
+	wake_up(&m->wait);
 	mousedev_put(m);
 }
 
@@ -435,7 +446,7 @@ static unsigned int mousedev_poll(struct file *f, poll_table *pt)
 	unsigned long flags;
 	unsigned int mask;
 
-	(void)pt;
+	poll_wait(f, &c->mousedev->wait, pt);
 	flags = ir0_spin_lock_irqsave(&mousedev_lock);
 	mask = c->mousedev->exist ? POLL_WRITABLE : POLLHUP | POLLERR;
 	if (c->pos < c->bufsiz || c->head != c->tail)

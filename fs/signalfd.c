@@ -10,7 +10,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/signalfd.h>
-#include <ir0/atomic.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
@@ -30,13 +29,10 @@ struct signalfd_ctx
 	uint64_t sigmask;
 };
 
-/* Open signalfds: until there is one, a queued signal wakes no poll. */
-static atomic_t signalfd_files;
-
-void signalfd_notify(void)
+void signalfd_notify(struct process *t)
 {
-	if (atomic_read(&signalfd_files))
-		poll_wake_check();
+	if (t->sighand)
+		wake_up(&t->sighand->signalfd_wqh);
 }
 
 static uint64_t signalfd_mask(struct signalfd_ctx *ctx)
@@ -143,9 +139,11 @@ static int64_t signalfd_read(struct file *f, void *buf, size_t count)
 static unsigned int signalfd_poll(struct file *f, poll_table *pt)
 {
 	struct signalfd_ctx *ctx = f->private_data;
+	process_t *self = process_get_current();
 
-	(void)pt;
-	return signal_pending_set(process_get_current()) & signalfd_mask(ctx) ?
+	if (self->sighand)
+		poll_wait(f, &self->sighand->signalfd_wqh, pt);
+	return signal_pending_set(self) & signalfd_mask(ctx) ?
 		       POLL_READABLE :
 		       0;
 }
@@ -153,7 +151,6 @@ static unsigned int signalfd_poll(struct file *f, poll_table *pt)
 static void signalfd_release(struct file *f)
 {
 	kfree(f->private_data);
-	atomic_add(-1, &signalfd_files);
 }
 
 static int signalfd_show_fdinfo(struct file *f, char *buf, size_t count)
@@ -204,7 +201,8 @@ int64_t sys_signalfd4(int ufd, const uint64_t *user_mask, size_t sizemask,
 		ir0_spin_unlock_irqrestore(&ctx->lock, irq);
 		fput(f);
 		/* A signal pending already may now be in the mask. */
-		poll_wake_check();
+		if (process_get_current()->sighand)
+			wake_up(&process_get_current()->sighand->signalfd_wqh);
 		return ufd;
 	}
 	ctx = kmalloc(sizeof(*ctx));
@@ -212,13 +210,9 @@ int64_t sys_signalfd4(int ufd, const uint64_t *user_mask, size_t sizemask,
 		return -ENOMEM;
 	ctx->lock = (ir0_spinlock_t)IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
 	ctx->sigmask = mask;
-	atomic_add(1, &signalfd_files);
 	fd = anon_file_getfd(&signalfd_fops, ctx, O_RDWR | flags);
 	if (fd < 0)
-	{
-		atomic_add(-1, &signalfd_files);
 		kfree(ctx);
-	}
 	return fd;
 }
 

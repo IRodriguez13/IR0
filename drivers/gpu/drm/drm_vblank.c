@@ -81,6 +81,7 @@ static void drm_event_send_locked(struct drm_pending_event *e)
 	e->next = NULL;
 	*file->event_tail = e;
 	file->event_tail = &e->next;
+	wake_up(&file->event_wait);
 }
 
 static bool drm_vblank_wanted(const struct drm_crtc *crtc)
@@ -124,7 +125,7 @@ static void drm_vblank_timer_fn(struct timer_list *timer)
 
 	if (drm_vblank_deliver(crtc, &next))
 		mod_timer(&crtc->vblank.timer, next);
-	poll_wake_check();
+	wake_up(&crtc->vblank.queue);
 }
 
 /* Make sure the timer fires at the next vblank. */
@@ -140,6 +141,7 @@ static void drm_vblank_arm(struct drm_crtc *crtc)
 void drm_crtc_vblank_init(struct drm_crtc *crtc)
 {
 	timer_setup(&crtc->vblank.timer, drm_vblank_timer_fn);
+	init_waitqueue_head(&crtc->vblank.queue);
 	crtc->vblank.period_ns = DRM_VBLANK_DEFAULT_PERIOD_NS;
 	crtc->vblank.epoch_ns = ktime_get_ns();
 }
@@ -180,7 +182,7 @@ void drm_crtc_vblank_off(struct drm_crtc *crtc)
 	crtc->vblank.flip_sequence = 0;
 	ir0_spin_unlock_irqrestore(&drm_event_lock, flags);
 	del_timer(&crtc->vblank.timer);
-	poll_wake_check();
+	wake_up(&crtc->vblank.queue);
 }
 
 /* A flip on @crtc completes at the next vblank; until then another is busy. */
@@ -249,7 +251,6 @@ void drm_event_queue(struct drm_crtc *crtc, struct drm_pending_event *e, uint64_
 		drm_event_stamp(e, count, when);
 		drm_event_send_locked(e);
 		ir0_spin_unlock_irqrestore(&drm_event_lock, flags);
-		poll_wake_check();
 		return;
 	}
 	e->sequence = sequence;
@@ -279,11 +280,13 @@ struct drm_vblank_wait
 static int drm_vblank_ready(void *arg, poll_table *pt)
 {
 	struct drm_vblank_wait *w = arg;
-	unsigned long flags = ir0_spin_lock_irqsave(&drm_event_lock);
-	bool done = !w->crtc->state.active ||
-		    drm_vblank_count_locked(w->crtc, NULL) >= w->target;
+	unsigned long flags;
+	bool done;
 
-	(void)pt;
+	poll_wait(NULL, &w->crtc->vblank.queue, pt);
+	flags = ir0_spin_lock_irqsave(&drm_event_lock);
+	done = !w->crtc->state.active ||
+	       drm_vblank_count_locked(w->crtc, NULL) >= w->target;
 	ir0_spin_unlock_irqrestore(&drm_event_lock, flags);
 	return done;
 }
@@ -490,10 +493,12 @@ int64_t drm_read(struct file *f, void *buf, size_t count)
 unsigned int drm_poll(struct file *f, poll_table *pt)
 {
 	struct drm_file *file = f->private_data;
-	unsigned long flags = ir0_spin_lock_irqsave(&drm_event_lock);
-	unsigned int mask = file->event_head ? POLLIN | POLLRDNORM : 0;
+	unsigned long flags;
+	unsigned int mask;
 
-	(void)pt;
+	poll_wait(f, &file->event_wait, pt);
+	flags = ir0_spin_lock_irqsave(&drm_event_lock);
+	mask = file->event_head ? POLLIN | POLLRDNORM : 0;
 	ir0_spin_unlock_irqrestore(&drm_event_lock, flags);
 	return mask;
 }
@@ -502,6 +507,7 @@ void drm_file_events_init(struct drm_file *file)
 {
 	file->event_tail = &file->event_head;
 	file->event_space = DRM_EVENT_SPACE;
+	init_waitqueue_head(&file->event_wait);
 }
 
 /* Drop @file's events, sent or still waiting for a vblank. */

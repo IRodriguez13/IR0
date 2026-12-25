@@ -54,8 +54,10 @@ int64_t sys_signalfd4(int ufd, const uint64_t *mask, size_t sizemask, int flags)
 /* signalfd(2): signalfd4(2) without flags. */
 int64_t sys_signalfd(int ufd, const uint64_t *mask, size_t sizemask);
 
+struct process;
+
 /*
- * A signal was queued (Linux signalfd_notify()): a task polling a signalfd
- * looks again. From send_signal_locked().
+ * A signal was queued for @t (Linux signalfd_notify()): the tasks of its
+ * group polling a signalfd look again. From send_signal_locked().
  */
-void signalfd_notify(void);
+void signalfd_notify(struct process *t);

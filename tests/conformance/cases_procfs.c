@@ -21,6 +21,8 @@
 #include <sched.h>
 #include <sys/epoll.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
+#include <time.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -39,6 +41,8 @@
 #define MANY_MAPS 400
 /* Writes to an unwatched eventfd while a task polls something else. */
 #define POLL_OTHER_EVENTS	1000
+#define POLL_TIMER_MS		300
+#define POLL_NOTIFY_FILES	200
 
 static char g_buf[8192];
 
@@ -262,11 +266,10 @@ static void spin_ms(long ms)
 }
 
 /*
- * A task asleep in poll(2) on one file is not woken by events of files it
- * does not watch (Linux: each file wakes only its own queue): its
- * voluntary context switches do not grow with someone else's eventfd.
+ * The voluntary context switches of a child asleep in poll(2) on an idle
+ * pipe while @storm(@arg) makes events on files it does not watch.
  */
-int poll_sleeps_through_other_files(void)
+static long poller_wakes(void (*storm)(long), long arg)
 {
 	struct
 	{
@@ -275,15 +278,13 @@ int poll_sleeps_through_other_files(void)
 		short revents;
 	} pfd;
 	char path[64];
-	uint64_t one = 1;
 	int p[2];
-	long efd, pid, before, after;
-	int i, status;
+	long pid, before, after;
+	int status;
 
-	ensure_proc();
-	OK(efd, S2(SYS_eventfd2, 0, 0));
-	EXPECT(S2(SYS_pipe2, p, 0), 0);
-	OK(pid, rt_fork());
+	if (S2(SYS_pipe2, p, 0) != 0)
+		return -1;
+	pid = rt_fork();
 	if (pid == 0)
 	{
 		pfd.fd = p[0];
@@ -292,21 +293,93 @@ int poll_sleeps_through_other_files(void)
 	}
 	rt_sleep_ms(100);
 	pid_path(path, sizeof(path), pid, "/status");
-	OK(before, slurp(path));
+	(void)slurp(path);
 	before = key_num(g_buf, "voluntary_ctxt_switches:");
-	for (i = 0; i < POLL_OTHER_EVENTS; i++)
-		EXPECT(S3(SYS_write, efd, &one, sizeof(one)), (long)sizeof(one));
+	storm(arg);
 	rt_sleep_ms(50);
-	OK(after, slurp(path));
+	(void)slurp(path);
 	after = key_num(g_buf, "voluntary_ctxt_switches:");
-	rt_diag("poll_other_wakeups=", after - before);
-	CHECK(after - before < POLL_OTHER_EVENTS / 10);
-	EXPECT(S3(SYS_write, p[1], "x", 1), 1);
-	EXPECT(rt_wait(pid, &status, 0), pid);
-	EXPECT(RT_EXITCODE(status), 0);
+	(void)S3(SYS_write, p[1], "x", 1);
+	(void)rt_wait(pid, &status, 0);
 	S1(SYS_close, p[0]);
 	S1(SYS_close, p[1]);
+	return RT_EXITCODE(status) == 0 ? after - before : -1;
+}
+
+static void eventfd_storm(long efd)
+{
+	uint64_t one = 1;
+	int i;
+
+	for (i = 0; i < POLL_OTHER_EVENTS; i++)
+		(void)S3(SYS_write, efd, &one, sizeof(one));
+}
+
+/*
+ * A task asleep in poll(2) on one file is not woken by events of files it
+ * does not watch (Linux: each file wakes only its own queue): its
+ * voluntary context switches do not grow with someone else's eventfd.
+ */
+int poll_sleeps_through_other_files(void)
+{
+	long efd, wakes;
+
+	ensure_proc();
+	OK(efd, S2(SYS_eventfd2, 0, 0));
+	wakes = poller_wakes(eventfd_storm, efd);
+	rt_diag("poll_other_wakeups=", wakes);
+	CHECK(wakes >= 0 && wakes < POLL_OTHER_EVENTS / 10);
 	S1(SYS_close, efd);
+	return CONF_PASS;
+}
+
+/* A 1 ms periodic timerfd runs for POLL_TIMER_MS. */
+static void timerfd_storm(long tfd)
+{
+	struct { long sec, nsec; } spec[2] = { { 0, 1000000 }, { 0, 1000000 } };
+
+	(void)S4(SYS_timerfd_settime, tfd, 0, spec, 0);
+	rt_sleep_ms(POLL_TIMER_MS);
+	spec[0].nsec = spec[1].nsec = 0;
+	(void)S4(SYS_timerfd_settime, tfd, 0, spec, 0);
+}
+
+/* Files made and removed in a directory an inotify instance watches. */
+static void inotify_storm(long ifd)
+{
+	int i;
+
+	(void)ifd;
+	for (i = 0; i < POLL_NOTIFY_FILES; i++)
+	{
+		long fd = S4(SYS_openat, AT_FDCWD, "inotify_storm", O_CREAT | O_WRONLY, 0600);
+
+		if (fd >= 0)
+			S1(SYS_close, fd);
+		(void)S3(SYS_unlinkat, AT_FDCWD, "inotify_storm", 0);
+	}
+}
+
+/*
+ * Neither a firing timerfd nor inotify events wake a poller of other
+ * files (Linux: timerfd's ctx->wqh, the group's notification_waitq).
+ */
+int poll_sleeps_through_timers_and_notify(void)
+{
+	long tfd, ifd, wakes;
+
+	ensure_proc();
+	OK(tfd, S2(SYS_timerfd_create, CLOCK_MONOTONIC, 0));
+	wakes = poller_wakes(timerfd_storm, tfd);
+	rt_diag("timerfd_wakeups=", wakes);
+	CHECK(wakes >= 0 && wakes < POLL_TIMER_MS / 10);
+	OK(ifd, S1(SYS_inotify_init1, 0));
+	CHECK(S3(SYS_inotify_add_watch, ifd, ".", IN_CREATE | IN_DELETE) > 0);
+	wakes = poller_wakes(inotify_storm, ifd);
+	rt_diag("inotify_wakeups=", wakes);
+	CHECK(wakes >= 0 && wakes < POLL_NOTIFY_FILES / 10);
+	S1(SYS_close, ifd);
+	S1(SYS_close, tfd);
 	return CONF_PASS;
 }
 
