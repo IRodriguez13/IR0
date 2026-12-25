@@ -38,6 +38,7 @@ struct ir0_timerfd
 	uint64_t expire_ns;	/* monotonic; 0 when disarmed */
 	uint64_t interval_ns;
 	uint64_t ticks;		/* expirations not yet read */
+	int settime_flags;	/* of the last timerfd_settime(), for fdinfo */
 	wait_queue_head_t wait;	/* readers and pollers */
 };
 
@@ -127,12 +128,61 @@ static void timerfd_release(struct file *f)
 	kfree(t);
 }
 
+static int timespec_to_ns(const struct timespec *ts, uint64_t *ns)
+{
+	if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= (long)NSEC_PER_SEC)
+		return -EINVAL;
+	*ns = (uint64_t)ts->tv_sec * NSEC_PER_SEC + (uint64_t)ts->tv_nsec;
+	return 0;
+}
+
+static void ns_to_timespec(uint64_t ns, struct timespec *ts)
+{
+	ts->tv_sec = (time_t)(ns / NSEC_PER_SEC);
+	ts->tv_nsec = (long)(ns % NSEC_PER_SEC);
+}
+
+/* With the lock held: the time left and the interval, as timerfd_gettime() reports them. */
+static void timerfd_get(struct ir0_timerfd *t, struct itimerspec *cur)
+{
+	uint64_t now = ktime_get_ns();
+
+	memset(cur, 0, sizeof(*cur));
+	if (t->expire_ns > now)
+		ns_to_timespec(t->expire_ns - now, &cur->it_value);
+	else if (t->expire_ns)
+		cur->it_value.tv_nsec = 1;	/* due, not yet fired */
+	ns_to_timespec(t->interval_ns, &cur->it_interval);
+}
+
+/* Linux timerfd_show(). */
+static int timerfd_show_fdinfo(struct file *f, char *buf, size_t count)
+{
+	struct ir0_timerfd *t = f->private_data;
+	unsigned long flags = ir0_spin_lock_irqsave(&t->lock);
+	struct itimerspec cur;
+	uint64_t ticks = t->ticks;
+	int sflags = t->settime_flags;
+
+	timerfd_get(t, &cur);
+	ir0_spin_unlock_irqrestore(&t->lock, flags);
+	return snprintf(buf, count,
+			"clockid: %d\nticks: %llu\nsettime flags: 0%o\n"
+			"it_value: (%llu, %llu)\nit_interval: (%llu, %llu)\n",
+			t->clockid, (unsigned long long)ticks, (unsigned int)sflags,
+			(unsigned long long)cur.it_value.tv_sec,
+			(unsigned long long)cur.it_value.tv_nsec,
+			(unsigned long long)cur.it_interval.tv_sec,
+			(unsigned long long)cur.it_interval.tv_nsec);
+}
+
 static const struct file_operations timerfd_fops = {
 	.type = FILE_TIMERFD,
 	.name = "[timerfd]",
 	.read = timerfd_read,
 	.poll = timerfd_poll,
 	.llseek = noop_llseek,
+	.show_fdinfo = timerfd_show_fdinfo,
 	.release = timerfd_release,
 };
 
@@ -160,33 +210,6 @@ int64_t sys_timerfd_create(int clockid, int flags)
 	if (fd < 0)
 		kfree(t);
 	return fd;
-}
-
-static int timespec_to_ns(const struct timespec *ts, uint64_t *ns)
-{
-	if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= (long)NSEC_PER_SEC)
-		return -EINVAL;
-	*ns = (uint64_t)ts->tv_sec * NSEC_PER_SEC + (uint64_t)ts->tv_nsec;
-	return 0;
-}
-
-static void ns_to_timespec(uint64_t ns, struct timespec *ts)
-{
-	ts->tv_sec = (time_t)(ns / NSEC_PER_SEC);
-	ts->tv_nsec = (long)(ns % NSEC_PER_SEC);
-}
-
-/* With the lock held: the time left and the interval, as timerfd_gettime() reports them. */
-static void timerfd_get(struct ir0_timerfd *t, struct itimerspec *cur)
-{
-	uint64_t now = ktime_get_ns();
-
-	memset(cur, 0, sizeof(*cur));
-	if (t->expire_ns > now)
-		ns_to_timespec(t->expire_ns - now, &cur->it_value);
-	else if (t->expire_ns)
-		cur->it_value.tv_nsec = 1;	/* due, not yet fired */
-	ns_to_timespec(t->interval_ns, &cur->it_interval);
 }
 
 int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_value,
@@ -218,6 +241,7 @@ int64_t sys_timerfd_settime(int fd, int flags, const struct itimerspec *new_valu
 	timerfd_get(t, &ov);
 	now = ktime_get_ns();
 	t->ticks = 0;
+	t->settime_flags = flags;
 	t->interval_ns = interval_ns;
 	if (value_ns == 0)
 		t->expire_ns = 0;

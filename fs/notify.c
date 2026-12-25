@@ -400,6 +400,38 @@ static void inotify_release(struct file *f)
 	kfree(g);
 }
 
+/*
+ * Linux inotify_fdinfo(): one line per watch, sdev in the kernel's
+ * dev_t encoding (major << 20 | minor). No file handle: IR0 file
+ * systems do not export one, and Linux then prints none.
+ */
+static int inotify_show_fdinfo(struct file *f, char *buf, size_t count)
+{
+	struct inotify_group *g = f->private_data;
+	unsigned long flags = ir0_spin_lock_irqsave(&inotify_lock);
+	struct inotify_watch *w;
+	size_t off = 0;
+
+	for (w = inotify_watches; w; w = w->next)
+	{
+		const struct super_block *sb = w->sb;
+		dev_t dev = sb ? sb->s_dev : 0;
+		int n;
+
+		if (w->group != g)
+			continue;
+		n = snprintf(buf + off, off < count ? count - off : 0,
+			     "inotify wd:%x ino:%llx sdev:%x mask:%x ignored_mask:0\n",
+			     w->wd, (unsigned long long)w->ino,
+			     (unsigned int)((IR0_MAJOR(dev) << 20) | IR0_MINOR(dev)),
+			     w->mask & (IN_ALL_EVENTS | IN_ONESHOT | IN_EXCL_UNLINK));
+		if (n > 0)
+			off += (size_t)n;
+	}
+	ir0_spin_unlock_irqrestore(&inotify_lock, flags);
+	return (int)off;
+}
+
 static const struct file_operations inotify_fops = {
 	.type = FILE_INOTIFY,
 	.name = "inotify",
@@ -407,6 +439,7 @@ static const struct file_operations inotify_fops = {
 	.poll = inotify_poll,
 	.ioctl = inotify_ioctl,
 	.llseek = noop_llseek,
+	.show_fdinfo = inotify_show_fdinfo,
 	.release = inotify_release,
 };
 

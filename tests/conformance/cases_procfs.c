@@ -2601,10 +2601,54 @@ static long fdinfo_flags(void)
 	return v;
 }
 
+/* @p past hex digits. */
+static const char *skip_hex(const char *p)
+{
+	while ((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))
+		p++;
+	return p;
+}
+
+/*
+ * The timerfd and inotify lines of fdinfo (Linux timerfd_show(),
+ * inotify_fdinfo()): the clock, ticks, settime flags and times; one
+ * "inotify wd:" line per watch with its inode, device and mask.
+ */
+static int fdinfo_timerfd_inotify(void)
+{
+	struct { long s, ns; } spec[2] = { { 1, 0 }, { 100, 0 } };
+	const char *p;
+	long tfd, ifd;
+	int ok;
+
+	tfd = S2(SYS_timerfd_create, CLOCK_MONOTONIC, 0);
+	ifd = S1(SYS_inotify_init1, 0);
+	if (tfd < 0 || ifd < 0 || S4(SYS_timerfd_settime, tfd, 0, spec, 0) != 0 ||
+	    S3(SYS_inotify_add_watch, ifd, "/", IN_CREATE) != 1)
+		return 0;
+	ok = slurp_fdinfo(tfd) > 0 && has_line(g_buf, "clockid: 1") &&
+	     has_line(g_buf, "ticks: 0") && has_line(g_buf, "settime flags: 00") &&
+	     has_line(g_buf, "it_interval: (1, 0)") &&
+	     find_line(g_buf, "it_value: (99, ");
+	if (ok && slurp_fdinfo(ifd) > 0 && (p = find_line(g_buf, "inotify wd:1 ino:")))
+	{
+		p = skip_hex(p);
+		ok = rt_memeq(p, " sdev:", 6);
+		p = skip_hex(p + 6);
+		ok = ok && rt_memeq(p, " mask:100 ignored_mask:0\n", 25);
+	}
+	else
+		ok = 0;
+	S1(SYS_close, ifd);
+	S1(SYS_close, tfd);
+	return ok;
+}
+
 /*
  * /proc/<pid>/fdinfo/<fd> (proc(5)): the position, the flags with
  * O_CLOEXEC, and the lines of the file's type (eventfd-count, the tfd of
- * each epoll watch, sigmask). A closed descriptor has none.
+ * each epoll watch, sigmask, timerfd and inotify state). A closed
+ * descriptor has none.
  */
 int procfs_pid_fdinfo(void)
 {
@@ -2643,6 +2687,7 @@ int procfs_pid_fdinfo(void)
 	OK(sfd, S4(SYS_signalfd4, -1, &mask, sizeof(mask), 0));
 	CHECK(slurp_fdinfo(sfd) > 0);
 	CHECK(has_line(g_buf, "sigmask:\t0000000000000200"));
+	CHECK(fdinfo_timerfd_inotify());
 	(void)S1(SYS_close, sfd);
 	(void)S1(SYS_close, ep);
 	(void)S1(SYS_close, efd);
