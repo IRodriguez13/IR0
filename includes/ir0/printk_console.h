@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include <stdint.h>
+
 /* Every rendered klog record and smoke tag. */
 #define CON_RECORDS 0x1u
 /* Only records worth showing on a screen (NOTICE and up, boot components). */
@@ -28,8 +30,11 @@ struct console
 	const char *name;
 	void (*write)(const char *str);
 	unsigned int flags;
-	/* The terminal it shows on, as /dev names it (Linux ->device()); NULL: none. */
-	const char *tty;
+	/*
+	 * The terminal it shows on, as /dev names it, with its number in
+	 * *@devt; NULL, or a NULL op, for none (Linux console->device()).
+	 */
+	const char *(*device)(uint32_t *devt);
 	struct console *next;
 };
 

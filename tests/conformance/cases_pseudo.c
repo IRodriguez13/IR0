@@ -783,8 +783,8 @@ int fs_sys_class_tty(void)
 	rt_diag("ttyN", vts);
 	if (S4(SYS_newfstatat, AT_FDCWD, "/dev/ttyS0", &st, 0) == 0)
 		EXPECT(tty_class_entry("ttyS0"), 0);
-	else
-		rt_diag("no /dev/ttyS0", 0);
+	if (S4(SYS_newfstatat, AT_FDCWD, "/dev/ttyAMA0", &st, 0) == 0)
+		EXPECT(tty_class_entry("ttyAMA0"), 0);
 
 	/* Space-separated names ending in a newline, each a terminal. */
 	n = read_text("/sys/class/tty/console/active", text, sizeof(text));
@@ -814,6 +814,50 @@ int fs_sys_class_tty(void)
 	EXPECT(read_text("/sys/class/tty/tty0/active", text, sizeof(text)),
 	       (long)rt_strlen(want));
 	CHECK(rt_streq(text, want));
+	return CONF_PASS;
+}
+
+/* The first serial port's node: ttyS0 (4:64), or ttyAMA0 (204:64) on a PL011. */
+static const char *serial_port(void)
+{
+	struct stat st;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, "/dev/ttyS0", &st, 0) == 0)
+		return dev_is("/dev/ttyS0", S_IFCHR, 4, 64) == 0 ? "/dev/ttyS0" : NULL;
+	if (S4(SYS_newfstatat, AT_FDCWD, "/dev/ttyAMA0", &st, 0) == 0)
+		return dev_is("/dev/ttyAMA0", S_IFCHR, 204, 64) == 0 ? "/dev/ttyAMA0" : NULL;
+	return NULL;
+}
+
+/*
+ * The serial console's port is a terminal (Linux serial_core): termios of
+ * its own, the line discipline's read (nothing typed: EAGAIN), and no
+ * session until one takes it.
+ */
+int tty_serial_port(void)
+{
+	struct termios t = {0};
+	struct termios was = {0};
+	const char *path;
+	char byte;
+	long fd;
+	int pgrp;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	path = serial_port();
+	CHECK(path != NULL);
+	OK(fd, S4(SYS_openat, AT_FDCWD, path, O_RDWR | O_NOCTTY | O_NONBLOCK, 0));
+	EXPECT(S3(SYS_ioctl, fd, TCGETS, &was), 0);
+	t = was;
+	t.c_lflag ^= (tcflag_t)ECHO;
+	EXPECT(S3(SYS_ioctl, fd, TCSETS, &t), 0);
+	EXPECT(vt_lflag(fd), (long)(t.c_lflag & ECHO));
+	EXPECT(S3(SYS_ioctl, fd, TCSETS, &was), 0);
+	EXPECT(vt_lflag(fd), (long)(was.c_lflag & ECHO));
+	EXPECT_ERR(S3(SYS_read, fd, &byte, 1), EAGAIN);
+	EXPECT_ERR(S3(SYS_ioctl, fd, TIOCGPGRP, &pgrp), ENOTTY);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
 

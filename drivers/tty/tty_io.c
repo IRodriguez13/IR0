@@ -72,6 +72,11 @@ int tty_register_drivers(void)
 	return ret;
 }
 
+struct tty_driver *tty_serial_driver(void)
+{
+	return tty_drivers_list;
+}
+
 void tty_serial_write(const char *buf, size_t len)
 {
 	if (tty_drivers_list)

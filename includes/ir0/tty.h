@@ -175,6 +175,8 @@ void tty_task_exit(struct process *task);
 struct tty_driver
 {
 	const char *name;	/* "ttyS", "ttyAMA" */
+	unsigned int major;	/* of its first port's node: 4, 204 */
+	unsigned int minor_start;	/* 64 */
 	/* Bytes as given: the line discipline already added the CRs. */
 	void (*write)(const char *buf, size_t len);
 	struct tty_driver *next;
@@ -186,3 +188,10 @@ int tty_register_driver(struct tty_driver *drv);
 int tty_register_drivers(void);
 /* Send bytes to the first port, if there is one. */
 void tty_serial_write(const char *buf, size_t len);
+/*
+ * Bytes the first port received: to its terminal while it is open, else
+ * to the console. Safe from interrupt context.
+ */
+void tty_serial_receive(const char *buf, size_t len);
+/* The first port's terminal, "ttyS0", and its number in *@devt; NULL: none. */
+const char *tty_serial_device(uint32_t *devt);

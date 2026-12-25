@@ -14,6 +14,7 @@
 
 #include <ir0/printk_console.h>
 #include <ir0/serial_io.h>
+#include <ir0/tty.h>
 #include <stddef.h>
 
 static void serial_console_write(const char *str)
@@ -25,6 +26,7 @@ static struct console serial_console = {
 	.name = "serial",
 	.write = serial_console_write,
 	.flags = CON_RECORDS | CON_DUMP,
+	.device = tty_serial_device,
 };
 
 static struct console *console_list = &serial_console;

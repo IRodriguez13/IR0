@@ -219,7 +219,7 @@ static void serial8250_irq(uint32_t irq, void *data)
     (void)data;
     while (n < sizeof(buf) && (ch = serial_try_read_char()) >= 0)
         buf[n++] = (char)ch;
-    (void)tty_receive_buf(&console_tty, buf, n);
+    tty_serial_receive(buf, n);
 }
 
 int serial8250_irq_init(void)
@@ -249,5 +249,7 @@ static void serial8250_tty_write(const char *buf, size_t len)
 
 struct tty_driver serial8250_tty_driver = {
     .name = "ttyS",
+    .major = 4,
+    .minor_start = 64,
     .write = serial8250_tty_write,
 };

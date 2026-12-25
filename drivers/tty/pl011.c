@@ -126,7 +126,7 @@ static void pl011_irq(uint32_t irq, void *data)
 		while (n < sizeof(buf) && !(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
 			buf[n++] = (char)(*pl011_reg(PL011_DR) & 0xFFu);
 		if (n)
-			(void)tty_receive_buf(&console_tty, buf, n);
+			tty_serial_receive(buf, n);
 		if (!(*pl011_reg(PL011_FR) & PL011_FR_RXFE))
 			continue;
 		*pl011_reg(PL011_ICR) = PL011_INT_RX | PL011_INT_RT;
@@ -173,5 +173,7 @@ static void pl011_tty_write(const char *buf, size_t len)
 
 struct tty_driver pl011_tty_driver = {
 	.name = "ttyAMA",
+	.major = 204,
+	.minor_start = 64,
 	.write = pl011_tty_write,
 };

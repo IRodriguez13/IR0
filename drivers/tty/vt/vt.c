@@ -13,6 +13,7 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/printk_console.h>
 #include <ir0/spinlock.h>
+#include <ir0/types.h>
 #include <ir0/vt.h>
 #include "video/console.h"
 #include <stddef.h>
@@ -1123,11 +1124,21 @@ static void vt_console_write(const char *str)
 	vt_end(flags);
 }
 
+/*
+ * Linux vt_console_device(): "tty0", the foreground console's number (the
+ * kernel writes to whichever it is).
+ */
+static const char *vt_console_device(uint32_t *devt)
+{
+	*devt = IR0_MKDEV(4, fg_console + 1U);
+	return "tty0";
+}
+
 static struct console vt_console = {
 	.name = "vt",
 	.write = vt_console_write,
 	.flags = CON_MIRROR,
-	.tty = "tty0",
+	.device = vt_console_device,
 };
 
 void vt_register_printk_console(void)

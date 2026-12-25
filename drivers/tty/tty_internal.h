@@ -24,6 +24,10 @@ extern struct class tty_class;
 /* Boot: add @tty to the terminals a session may control. */
 void tty_register(struct tty_struct *tty);
 int pty_init(void);
+/* The first registered serial port, or NULL. */
+struct tty_driver *tty_serial_driver(void);
+/* Boot: the first port's terminal and its node, if there is a port. */
+int serial_tty_init(void);
 
 /* An open(2) of @tty by @f may make it the controlling terminal. */
 void tty_open_session(const struct file *f, struct tty_struct *tty);

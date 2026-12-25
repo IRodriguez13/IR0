@@ -727,6 +727,7 @@ LIB_OBJS = \
     drivers/tty/tty_mirror.o \
     drivers/tty/n_tty.o \
     drivers/tty/tty_io.o \
+    drivers/tty/serial_core.o \
     drivers/tty/tty_jobctrl.o \
     drivers/tty/pty.o \
     drivers/tty/vt/vt_ioctl.o \

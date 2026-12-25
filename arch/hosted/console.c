@@ -22,6 +22,8 @@ static int console_byte = -1;
 
 static struct tty_driver hosted_tty_driver = {
 	.name = "ttyS",
+	.major = 4,
+	.minor_start = 64,
 	.write = host_console_write,
 };
 

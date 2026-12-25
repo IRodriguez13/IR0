@@ -229,13 +229,14 @@ static devfs_node_t dev_serial = {
 
 /*
  * /sys/class/tty/console/active (Linux show_cons_active()): the terminals
- * the kernel console writes to. A console with none, like the bare serial
- * port, is left out; /dev/console's, registered last, comes last.
+ * the kernel console writes to. A console with none is left out;
+ * /dev/console's, registered last, comes last.
  */
 static ssize_t cons_active_show(struct kobject *kobj, const struct attribute *attr, char *buf)
 {
-	const struct console *ttys[CONS_ACTIVE_MAX];
+	const char *ttys[CONS_ACTIVE_MAX];
 	struct console *con;
+	uint32_t devt;
 	size_t len = 0;
 	size_t n = 0;
 	size_t i;
@@ -244,11 +245,13 @@ static ssize_t cons_active_show(struct kobject *kobj, const struct attribute *at
 	(void)attr;
 	for_each_console(con)
 	{
-		if (con->tty && n < CONS_ACTIVE_MAX)
-			ttys[n++] = con;
+		const char *tty = con->device ? con->device(&devt) : NULL;
+
+		if (tty && n < CONS_ACTIVE_MAX)
+			ttys[n++] = tty;
 	}
 	for (i = 0; i < n && len < SYSFS_ATTR_SIZE; i++)
-		len += (size_t)snprintf(buf + len, SYSFS_ATTR_SIZE - len, "%s%c", ttys[i]->tty,
+		len += (size_t)snprintf(buf + len, SYSFS_ATTR_SIZE - len, "%s%c", ttys[i],
 					i + 1 < n ? ' ' : '\n');
 	return len < SYSFS_ATTR_SIZE ? (ssize_t)len : -EIO;
 }
@@ -365,6 +368,9 @@ int tty_init(void)
 		if (ret != 0)
 			return ret;
 	}
+	ret = serial_tty_init();
+	if (ret != 0)
+		return ret;
 	return pty_init();
 }
 
