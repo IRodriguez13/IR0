@@ -13,9 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/process.h>
-#include "fs_path_syscalls.h"
-#include "fs_syscalls.h"
-#include "syscalls_glue.h"
+#include "fs_syscalls_internal.h"
 #include <config.h>
 #include <ir0/chmod.h>
 #include <ir0/copy_user.h>
@@ -700,25 +698,35 @@ int64_t sys_utimensat(int dirfd, const char *pathname,
   if (!resolved)
     return -ENOMEM;
   struct timespec ktimes[2];
+  char first = '\0';
   int rc;
 
   if (!process_get_current())
     return -EFAULT;
+  if (pathname && (flags & IR0_AT_EMPTY_PATH) &&
+      copy_from_user(&first, pathname, sizeof(first)) != 0)
+    return -EFAULT;
 
-  /* futimens(fd, times): utimensat(fd, NULL, times, 0) on the open file. */
-  if (!pathname)
+  /*
+   * futimens(fd, times) is utimensat(fd, NULL, times, 0), and Linux
+   * do_utimes() takes AT_EMPTY_PATH with "" the same way: the file of
+   * @dirfd, an O_PATH one too.
+   */
+  if (!pathname && dirfd == IR0_AT_FDCWD)
+    return -EBADF;
+  if (!pathname || ((flags & IR0_AT_EMPTY_PATH) && first == '\0'))
   {
-    struct file *f __free(fput) = fget(dirfd);
-
-    if (!f || file_path(f)[0] == '\0')
-      return -EBADF;
-    if (strlen(file_path(f)) >= VFS_PATH_MAX)
-      return -ENAMETOOLONG;
-    strcpy(resolved, file_path(f));
+    rc = fs_resolve_at_empty(dirfd, resolved, VFS_PATH_MAX);
+    if (rc != 0)
+      return rc;
+    flags = 0;
   }
   else
   {
     rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+    /* A symlink at the end is followed (/proc/self/fd/N too). */
+    if (rc == 0 && !(flags & IR0_AT_SYMLINK_NOFOLLOW))
+      rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;
   }

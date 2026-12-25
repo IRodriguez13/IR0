@@ -2580,3 +2580,52 @@ int fs_opath_names_symlink(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "opd", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }
+
+/* The mtime of @path, -1 on error. */
+static long mtime_of(const char *path)
+{
+	struct stat st;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) != 0)
+		return -1;
+	return (long)st.st_mtim.tv_sec;
+}
+
+/*
+ * utimensat(2) follows a symlink at the end of the path, /proc/self/fd/N
+ * among them, and with AT_EMPTY_PATH and "" changes the file of dirfd,
+ * an O_PATH one too (Linux do_utimes()), as systemd's touch_file() and
+ * futimens_opath() do it.
+ */
+int fs_utimensat_follows_and_empty_path(void)
+{
+	struct timespec ts[2] = { { 1000, 0 }, { 2000, 0 } };
+	char proc[64];
+	struct stat st;
+	long fd;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, "/proc/self", &st, 0) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/proc", 0555);
+		(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	}
+	(void)S3(SYS_unlinkat, AT_FDCWD, "utl", 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "utf", O_CREAT | O_WRONLY, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "utf", AT_FDCWD, "utl"), 0);
+	EXPECT(S4(SYS_utimensat, AT_FDCWD, "utl", ts, 0), 0);
+	EXPECT(mtime_of("utf"), 2000);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "utf", O_PATH, 0));
+	ts[1].tv_sec = 3000;
+	EXPECT(S4(SYS_utimensat, fd, "", ts, AT_EMPTY_PATH), 0);
+	EXPECT(mtime_of("utf"), 3000);
+	ts[1].tv_sec = 4000;
+	EXPECT(S4(SYS_utimensat, AT_FDCWD, self_fd_path(proc, sizeof(proc), fd), ts, 0), 0);
+	EXPECT(mtime_of("utf"), 4000);
+	/* Without AT_EMPTY_PATH an empty name is no file. */
+	EXPECT_ERR(S4(SYS_utimensat, fd, "", ts, 0), ENOENT);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "utl", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "utf", 0), 0);
+	return CONF_PASS;
+}
