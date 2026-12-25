@@ -116,7 +116,9 @@ static void line_begin(char *line, size_t cap, int ok, const char *prefix,
 static void report(const char *prefix, const char *name, int result,
 		   const char *why, long val)
 {
+	static long last_ms;
 	char line[192];
+	long now = rt_now_ms();
 
 	line_begin(line, sizeof(line), result == CONF_PASS || result == CONF_TCONF,
 		   prefix, name);
@@ -131,6 +133,11 @@ static void report(const char *prefix, const char *name, int result,
 		rt_catn(line, sizeof(line), val);
 	}
 	rt_cat(line, sizeof(line), "\n");
+	/* What the case took (since the previous report): the slow ones. */
+	rt_cat(line, sizeof(line), "# ms ");
+	rt_catn(line, sizeof(line), last_ms ? now - last_ms : 0);
+	rt_cat(line, sizeof(line), "\n");
+	last_ms = now;
 	rt_puts(line);
 	g_count[result]++;
 }

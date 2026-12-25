@@ -36,6 +36,7 @@ X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
 VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(8)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
+MS_RE = re.compile(r"^# ms (\d+)\s*$")
 RESULT_RE = re.compile(
     r"^(ok|not ok) (\d+) ([A-Za-z0-9_.+-]+)(?: # (SKIP TCONF|ERROR BROK)(.*))?\s*$"
 )
@@ -403,6 +404,10 @@ def parse_conformance(log: Path) -> dict:
         if m and planned is None:
             planned = int(m.group(1))
             continue
+        m = MS_RE.match(line)
+        if m and order:
+            cases[order[-1]]["ms"] = int(m.group(1))
+            continue
         m = RESULT_RE.match(line)
         if not m:
             continue
@@ -536,6 +541,10 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
     print(f"ir0-conformance[{arch}]: pass={totals['PASS']} fail={totals['FAIL']} "
           f"tconf={totals['TCONF']} brok={totals['BROK']} "
           f"(known non-pass in baseline: {len(expected)})")
+    slow = sorted((c.get("ms", 0), n) for n, c in cases.items())[-8:]
+    total_ms = sum(c.get("ms", 0) for c in cases.values())
+    print(f"  cases took {total_ms / 1000:.0f} s; slowest: " +
+          ", ".join(f"{n} {ms / 1000:.1f}s" for ms, n in reversed(slow) if ms))
     for name in regressions:
         print(f"  REGRESSION {name}: {cases[name]['status']} "
               f"(baseline {cases[name]['expected']}) {cases[name]['detail']}")
