@@ -46,6 +46,9 @@ static const char hello[] = "hello world";
 #define SEAL_WRITE_		0x8
 #define SEAL_FUTURE_WRITE_	0x10
 #define SEAL_EXEC_		0x20
+/* fd_fallocate: Linux include/uapi/linux/falloc.h. */
+#define FALLOC_KEEP_SIZE_	0x1
+#define FALLOC_PUNCH_HOLE_	0x2
 
 int fs_open_creat_excl(void)
 {
@@ -2499,6 +2502,70 @@ int fd_memfd_proc_reopen(void)
 	EXPECT(st.st_size, 0);
 	EXPECT(S1(SYS_close, rw), 0);
 	EXPECT(S1(SYS_close, ro), 0);
+	return CONF_PASS;
+}
+
+/* The size fstat(2) shows for @fd, or -1. */
+static long fd_size(long fd)
+{
+	struct stat st;
+
+	if (S2(SYS_fstat, fd, &st) != 0)
+		return -1;
+	return st.st_size;
+}
+
+/*
+ * fallocate(2) (Linux vfs_fallocate(), shmem_fallocate()): a memfd or a
+ * tmpfs file takes the space, growing unless FALLOC_FL_KEEP_SIZE, and a
+ * punched hole reads as zeros; the checks come in Linux's order. glibc's
+ * posix_fallocate(3) emulates it only on EOPNOTSUPP, so ENOSYS fails it:
+ * Firefox sizes its shared memory so and crashes.
+ */
+int fd_fallocate(void)
+{
+	char buf[4];
+	long fd, ro;
+	int pfd[2];
+	char path[64];
+
+	OK(fd, S2(SYS_memfd_create, "fa", MFD_ALLOW_SEALING_));
+	EXPECT(S4(SYS_fallocate, fd, 0, 0, 8192), 0);
+	EXPECT(fd_size(fd), 8192);
+	EXPECT(S4(SYS_fallocate, fd, FALLOC_KEEP_SIZE_, 0, 16384), 0);
+	EXPECT(fd_size(fd), 8192);
+	EXPECT(S4(SYS_pwrite64, fd, "abc", 3, 0), 3);
+	EXPECT(S4(SYS_fallocate, fd, FALLOC_PUNCH_HOLE_ | FALLOC_KEEP_SIZE_, 1, 1), 0);
+	EXPECT(S4(SYS_pread64, fd, buf, 3, 0), 3);
+	CHECK(rt_memeq(buf, "a\0c", 3));
+	EXPECT(fd_size(fd), 8192);
+	EXPECT(S4(SYS_fallocate, fd, FALLOC_PUNCH_HOLE_, 0, 1), -EOPNOTSUPP);
+	EXPECT(S4(SYS_fallocate, fd, 0x100, 0, 1), -EOPNOTSUPP);
+	EXPECT(S4(SYS_fallocate, fd, 0, 0, 0), -EINVAL);
+	EXPECT(S4(SYS_fallocate, fd, 0, -1, 1), -EINVAL);
+	OK(ro, S4(SYS_openat, AT_FDCWD, self_fd_path(path, sizeof(path), fd),
+		  O_RDONLY, 0));
+	EXPECT(S4(SYS_fallocate, ro, 0, 0, 1), -EBADF);
+	EXPECT(S1(SYS_close, ro), 0);
+	EXPECT(S3(SYS_fcntl, fd, F_ADD_SEALS_, SEAL_GROW_), 0);
+	EXPECT(S4(SYS_fallocate, fd, 0, 8000, 1000), -EPERM);
+	EXPECT(S4(SYS_fallocate, fd, 0, 0, 4096), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	EXPECT(S2(SYS_pipe2, pfd, 0), 0);
+	EXPECT(S4(SYS_fallocate, pfd[1], 0, 0, 1), -ESPIPE);
+	EXPECT(S1(SYS_close, pfd[0]), 0);
+	EXPECT(S1(SYS_close, pfd[1]), 0);
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/f", O_RDWR | O_CREAT, 0600));
+	EXPECT(S4(SYS_fallocate, fd, 0, 0, 4096), 0);
+	EXPECT(fd_size(fd), 4096);
+	EXPECT(S4(SYS_fallocate, fd, FALLOC_KEEP_SIZE_, 4096, 4096), 0);
+	EXPECT(fd_size(fd), 4096);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
 	return CONF_PASS;
 }
 
