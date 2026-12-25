@@ -19,6 +19,7 @@
 #include <ir0/page_tree.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
+#include <ir0/refcount.h>
 #include <ir0/shmem.h>
 #include <ir0/stat.h>
 #include <ir0/uio.h>
@@ -58,6 +59,8 @@ struct shmem
 	/* F_SEAL_*, under both locks; F_SEAL_SEAL but on a sealable memfd. */
 	unsigned int seals;
 	unsigned int mode; /* permission bits fstat(2) shows */
+	/* Open files of it: a memfd reopened through /proc/<pid>/fd is two. */
+	refcount_t files;
 };
 
 /* What a page nobody wrote reads as. */
@@ -424,6 +427,8 @@ static void shmem_release(struct file *f)
 {
 	struct shmem *m = f->private_data;
 
+	if (!refcount_dec_and_test(&m->files))
+		return;
 	shmem_drop_pages(m, 0);
 	page_tree_destroy(&m->pages);
 	kfree(m);
@@ -466,6 +471,7 @@ struct file *shmem_file_setup(const char *name, uint64_t size, int flags)
 	m->size = size;
 	m->seals = SEAL_SEAL;
 	m->mode = 0777;
+	refcount_set(&m->files, 1);
 	f = file_alloc(&shmem_fops, m, O_RDWR | flags, name);
 	if (!f)
 		kfree(m);
@@ -536,4 +542,21 @@ int shmem_add_seals(struct file *f, unsigned int seals)
 	mutex_unlock(&m->lock);
 	mutex_unlock(&m->write);
 	return ret;
+}
+
+struct file *shmem_file_reopen(struct file *f, int flags)
+{
+	struct shmem *m = shmem_of(f);
+	struct file *nf;
+
+	if (!m)
+		return NULL;
+	refcount_inc(&m->files);
+	nf = file_alloc(&shmem_fops, m, flags & ~O_TRUNC, file_path(f));
+	if (!nf)
+	{
+		(void)refcount_dec_and_test(&m->files);
+		return NULL;
+	}
+	return nf;
 }

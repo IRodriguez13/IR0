@@ -11,6 +11,7 @@
 #include <ir0/cpu.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
+#include <ir0/shmem.h>
 #include "pipe_file.h"
 
 
@@ -176,7 +177,8 @@ static int64_t open_devfs_node_fd(const char *path, devfs_node_t *node,
  * open(2) of /proc/<pid>/fd/<n> (Linux proc_fd_link(), a magic link): the
  * open file itself, not the name its link shows. A pipe or FIFO gets a new
  * end of the same pipe (fifo_open() on the pipe inode), a device a new open
- * of the same driver; a socket or another anonymous file is ENXIO. A file with a name returns 1: the
+ * of the same driver, a memfd a new open file of its memory; a socket or
+ * another anonymous file is ENXIO. A file with a name returns 1: the
  * caller follows the name, which reaches the same inode. Who may use
  * another task's links is proc_access_path()'s (owner or root), as for
  * readlink.
@@ -215,6 +217,25 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     f = pipe_file_alloc(target->private_data, ir0_flags, file_path(target));
     if (!f)
       return -ENOMEM;
+    fd = fd_install_file(f, ir0_flags);
+    if (fd < 0)
+      fput(f);
+    return fd;
+  case FILE_SHMEM:
+    /* A memfd: the same memory, in the mode asked for (O_TRUNC empties it). */
+    f = shmem_file_reopen(target, ir0_flags);
+    if (!f)
+      return -ENXIO;
+    if ((ir0_flags & IR0_O_TRUNC) && (ir0_flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
+    {
+      int rc = shmem_truncate(f, 0);
+
+      if (rc != 0)
+      {
+        fput(f);
+        return rc;
+      }
+    }
     fd = fd_install_file(f, ir0_flags);
     if (fd < 0)
       fput(f);

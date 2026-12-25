@@ -42,6 +42,11 @@ uintptr_t shmem_read_mapping_page(struct file *f, uint64_t pgoff);
 int shmem_init_seals(struct file *f, unsigned int seals);
 int shmem_get_seals(struct file *f);
 int shmem_add_seals(struct file *f, unsigned int seals);
+/*
+ * A new open file of @f's object with the open flags @flags (Linux
+ * proc_fd_link() on a memfd). NULL without memory or for another kind.
+ */
+struct file *shmem_file_reopen(struct file *f, int flags);
 /* Back @vma, shared anonymous memory, with an object of its own. */
 int shmem_zero_setup(struct mmap_region *vma);
 
