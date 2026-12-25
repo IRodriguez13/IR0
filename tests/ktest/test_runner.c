@@ -91,6 +91,9 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_task_exit_wait_loop, "task_exit_wait_loop", 1 },
 	{ ktest_task_killed_pending_child_dies_when_run,
 	  "task_killed_pending_child_dies_when_run", 1 },
+	/* After the lifetime tests: its peer ends off-CPU. */
+	{ ktest_sched_cond_resched_before_start,
+	  "sched_cond_resched_before_start", 1 },
 	{ ktest_proc_blockdevices_contract, "proc_blockdevices_contract", 1 },
 	{ ktest_proc_cpuinfo_contract, "proc_cpuinfo_contract", 1 },
 	{ ktest_proc_version_contract, "proc_version_contract", 1 },

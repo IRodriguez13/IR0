@@ -7,8 +7,9 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: test_sched.c
- * Description: Scheduler core ktests: the rq lock handover across switch_to()
- *              and a wake between the sleeper's test and schedule().
+ * Description: Scheduler core ktests: the rq lock handover across switch_to(),
+ *              a wake between the sleeper's test and schedule(), and no
+ *              voluntary yield before this CPU's scheduler runs.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -22,6 +23,7 @@
 #include <ir0/cpu.h>
 #include <ir0/delay.h>
 #include <ir0/sched.h>
+#include <ir0/signals.h>
 
 static process_t *switch_holder;
 static int switch_child_ran;
@@ -222,5 +224,53 @@ void ktest_sched_idle_pending_wakeup(void)
 			break;
 	}
 	KASSERT_EQ((long)(after - before), 1L);
+	KTEST_END();
+}
+
+/* Queued on this CPU and never run: the suite ends it off-CPU. */
+static void ktest_resched_peer_entry(void)
+{
+	panic("sched_cond_resched_before_start: the peer ran");
+}
+
+/*
+ * Until this CPU's scheduler runs its first task, the code that runs (boot,
+ * or this suite on the boot stack) is no task the scheduler can resume: a
+ * switch away from it is the CPU's first switch and never comes back. So a
+ * voluntary yield there does nothing, as clock_sleep() and completion waits
+ * already do without a running context. A peer is queued on this CPU and a
+ * reschedule is asked: cond_resched() must return to its caller.
+ */
+void ktest_sched_cond_resched_before_start(void)
+{
+	process_t *peer;
+	pid_t pid;
+	int status = -1;
+	int yielded;
+
+	KTEST_BEGIN("sched_cond_resched_before_start");
+	KASSERT(!cpu_local()->sched_has_running_context);
+	pid = spawn_kernel(ktest_resched_peer_entry, "resched-peer");
+	KASSERT_GT(pid, 0);
+	peer = pid > 0 ? process_find_by_pid(pid) : NULL;
+	KASSERT(peer != NULL);
+	if (!peer)
+	{
+		KTEST_END();
+		return;
+	}
+	KASSERT_EQ(peer->task.on_rq, 1);
+	KASSERT_EQ((int)peer->task.cpu, (int)cpu_id());
+
+	resched_curr();
+	yielded = cond_resched();
+	KASSERT_EQ(yielded, 0);
+
+	process_pre_zombie_teardown(peer);
+	peer->exit_signal = SIGKILL;
+	process_lifecycle_publish_exit(peer, 0);
+	sched_remove(peer);
+	process_exit_notify(peer);
+	KASSERT_EQ(process_wait(pid, &status, 0, NULL), pid);
 	KTEST_END();
 }
