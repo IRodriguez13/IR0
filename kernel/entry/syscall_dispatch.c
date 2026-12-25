@@ -182,6 +182,7 @@ WRAP3(sys_faccessat, int, const char *, int)
 WRAP4(sys_faccessat2, int, const char *, int, int)
 WRAP1(sys_dup, int)
 WRAP3(sys_dup3, int, int, int)
+WRAP3(sys_close_range, unsigned int, unsigned int, unsigned int)
 WRAP3(sys_exec, const char *, char *const *, char *const *)
 WRAP5(sys_execveat, int, const char *, char *const *, char *const *, int)
 WRAP1(sys_chdir, const char *)
@@ -372,6 +373,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_DUP] = wrap_sys_dup;
   syscall_semantic_table[IR0_SYSCALL_DUP2] = wrap_sys_dup2;
   syscall_semantic_table[IR0_SYSCALL_DUP3] = wrap_sys_dup3;
+  syscall_semantic_table[IR0_SYSCALL_CLOSE_RANGE] = wrap_sys_close_range;
   syscall_semantic_table[IR0_SYSCALL_EPOLL_CREATE] = wrap_sys_epoll_create1;
   syscall_semantic_table[IR0_SYSCALL_EPOLL_CREATE1] = wrap_sys_epoll_create1;
   syscall_semantic_table[IR0_SYSCALL_EPOLL_CTL] = wrap_sys_epoll_ctl;

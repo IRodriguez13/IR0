@@ -246,6 +246,7 @@
 #define __NR_pwritev2        328
 #define __NR_statx           332
 #define __NR_clone3          435
+#define __NR_close_range     436
 #define __NR_faccessat2      439
 #define __NR_fchmodat2       452
 

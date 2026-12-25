@@ -25,6 +25,11 @@
 #define CONF_CLONE_SIGHAND 0x00000800ULL
 #define CONF_CLONE_PARENT 0x00008000ULL
 #define CONF_CLONE_PARENT_SETTID 0x00100000ULL
+/* include/uapi/linux/close_range.h */
+#define CONF_CLOSE_RANGE_UNSHARE (1U << 1)
+#define CONF_CLOSE_RANGE_CLOEXEC (1U << 2)
+#define FD_BASE 100
+#define THREAD_FLAGS 0x00010f00UL
 
 struct conf_clone_args
 {
@@ -251,6 +256,71 @@ int proc_clone3(void)
 	EXPECT(status, CHILD_EXIT << 8);
 	EXPECT(rt_sigaction(SIGUSR1, SIG_DFL, 0, &old), 0);
 	CHECK(old.handler == usr1_handler);
+	return CONF_PASS;
+}
+
+static int fd_open(long fd)
+{
+	return S3(SYS_fcntl, fd, F_GETFD, 0) >= 0;
+}
+
+static volatile int g_unshared = -1;
+
+static int unshare_and_close(void *arg)
+{
+	long fd = (long)arg;
+
+	if (S3(SYS_close_range, fd, fd, CONF_CLOSE_RANGE_UNSHARE) != 0)
+		g_unshared = 2;
+	else
+		g_unshared = fd_open(fd) ? 3 : 0;
+	return 0;
+}
+
+/* close_range(2): a range closed, marked close-on-exec, or unshared first. */
+int proc_close_range(void)
+{
+	static char stack[16384] __attribute__((aligned(16)));
+	int status = 0;
+	long src;
+	long tid;
+	long i;
+
+	OK(src, conf_creat("range", 0));
+	for (i = 0; i < 4; i++)
+		EXPECT(S3(SYS_dup3, src, FD_BASE + i, 0), FD_BASE + i);
+	EXPECT_ERR(S3(SYS_close_range, FD_BASE, FD_BASE + 3, 1U << 5), EINVAL);
+	EXPECT_ERR(S3(SYS_close_range, FD_BASE + 1, FD_BASE, 0), EINVAL);
+	EXPECT(S3(SYS_close_range, FD_BASE + 1, FD_BASE + 2, 0), 0);
+	CHECK(fd_open(FD_BASE) && fd_open(FD_BASE + 3));
+	CHECK(!fd_open(FD_BASE + 1) && !fd_open(FD_BASE + 2));
+	EXPECT(S3(SYS_close_range, FD_BASE, FD_BASE + 3,
+		  CONF_CLOSE_RANGE_CLOEXEC), 0);
+	EXPECT(S3(SYS_fcntl, FD_BASE, F_GETFD, 0), FD_CLOEXEC);
+	EXPECT(S3(SYS_fcntl, FD_BASE + 3, F_GETFD, 0), FD_CLOEXEC);
+	EXPECT(S3(SYS_close_range, FD_BASE, ~0U, 0), 0);
+	CHECK(!fd_open(FD_BASE) && !fd_open(FD_BASE + 3));
+
+	/* A thread that unshares its table first closes only its own copy. */
+	EXPECT(S3(SYS_dup3, src, FD_BASE, 0), FD_BASE);
+	OK(tid, rt_fork());
+	if (tid == 0)
+	{
+		long start = rt_now_ms();
+
+		if (rt_clone_fn(THREAD_FLAGS, stack + sizeof(stack),
+				unshare_and_close, (void *)(long)FD_BASE) < 0)
+			rt_exit(120);
+		while (g_unshared < 0 && rt_now_ms() - start < WAIT_MS)
+			rt_sleep_ms(2);
+		if (g_unshared != 0)
+			rt_exit(121 + (g_unshared > 0 ? g_unshared : 0));
+		rt_exit(fd_open(FD_BASE) ? 0 : 122);
+	}
+	EXPECT(conf_child_status(tid, &status, WAIT_MS), tid);
+	EXPECT(status, 0);
+	EXPECT(S1(SYS_close, FD_BASE), 0);
+	S1(SYS_close, src);
 	return CONF_PASS;
 }
 

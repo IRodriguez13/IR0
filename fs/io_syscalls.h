@@ -52,6 +52,8 @@ int poll_wait_fds(struct pollfd *fds, unsigned int nfds, uint64_t expire,
                   int epoll);
 
 int64_t sys_close(int fd);
+int64_t sys_close_range(unsigned int fd, unsigned int max_fd,
+			unsigned int flags);
 int64_t sys_lseek(int fd, off_t offset, int whence);
 int64_t sys_dup(int oldfd);
 /* F_DUPFD: the lowest free descriptor >= @from names the file of @oldfd. */

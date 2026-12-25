@@ -18,6 +18,11 @@
 #include <ir0/file.h>
 #include <ir0/files_struct.h>
 #include <ir0/process.h>
+#include <stdint.h>
+
+/* include/uapi/linux/close_range.h */
+#define CLOSE_RANGE_UNSHARE (1U << 1)
+#define CLOSE_RANGE_CLOEXEC (1U << 2)
 
 /* The caller's own table: only the caller replaces it, so no task_lock(). */
 static files_struct_t *current_files(void)
@@ -317,4 +322,43 @@ int64_t sys_close(int fd)
 	files_struct_t *files = current_files();
 
 	return files ? files_close_fd(files, fd) : -EBADF;
+}
+
+/*
+ * close_range(2) (Linux __close_range()): close every descriptor in
+ * [@fd, @max_fd], or with CLOSE_RANGE_CLOEXEC mark them close-on-exec.
+ * CLOSE_RANGE_UNSHARE first gives the caller a private copy of a table it
+ * shares (CLONE_FILES), so the others keep theirs.
+ */
+int64_t sys_close_range(unsigned int fd, unsigned int max_fd,
+			unsigned int flags)
+{
+	files_struct_t *files;
+	int64_t ret = 0;
+	int last;
+	int i;
+
+	if (flags & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC))
+		return -EINVAL;
+	if (fd > max_fd)
+		return -EINVAL;
+	if ((flags & CLOSE_RANGE_UNSHARE) &&
+	    unshare_files(process_get_current()) != 0)
+		return -ENOMEM;
+	files = current_files();
+	if (!files || fd > (unsigned int)INT32_MAX)
+		return 0;
+	last = max_fd > (unsigned int)INT32_MAX ? INT32_MAX : (int)max_fd;
+	for (i = files_next_fd(files, (int)fd); i >= 0 && i <= last;
+	     i = i < last ? files_next_fd(files, i + 1) : -1)
+	{
+		if (flags & CLOSE_RANGE_CLOEXEC)
+			ret = fd_set_cloexec(i, 1);
+		else
+			ret = files_close_fd(files, i);
+		/* A sibling thread may close it first: that is not an error. */
+		if (ret == -EBADF)
+			ret = 0;
+	}
+	return ret;
 }
