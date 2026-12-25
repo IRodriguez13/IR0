@@ -144,3 +144,51 @@ search. Keep entries short; the commit holds the details.
   corrupted VMA list or mm rwsem right after a socket storm means "look at
   stack depth and heap overwrites in the net path" before the mm code.
   Kernel stacks still have no guard page: that is the open half.
+
+### bash stopped itself at login: getpgrp(2) was not decoded on x86 (2026-12-24)
+
+- **Symptom:** Debian's getty took the password and the console hung; the
+  kernel was idle, bash sat in state T.
+- **Root cause:** x86 syscall 111 (getpgrp) had no number in IR0's decoder
+  although the identity was implemented. glibc calls it through an
+  unchecked INTERNAL_SYSCALL, so bash read -ENOSYS (-38) as its process
+  group, compared it with TIOCGPGRP's 602, decided it was in the
+  background and sent itself SIGTTIN.
+- **Found by:** gdb (all CPUs idle), a /proc monitor in inittab (State T),
+  then the host's strace copied into the image: TIOCGPGRP=602 followed by
+  kill(0, SIGTTIN).
+- **Fix:** one decoder for every ISA generated from <ir0/syscall_id.h>
+  and uapi-check refusing an implemented identity the ISA's Linux table
+  numbers but IR0 does not export.
+- **Prevention:** a hang right after a login or an exec with the task in
+  state T is job control: strace the shell before suspecting the tty.
+  A libc wrapper that does not check errors turns ENOSYS into data.
+
+### Debian's concurrent boot spun in startpar: a temporary signal mask was undone too early (2026-12-24)
+
+- **Symptom:** sysvinit's makefile-style boot stopped after the first
+  scripts; their parents were zombies and startpar used a whole CPU.
+- **Root cause:** pselect6, ppoll and epoll_pwait put the caller's mask
+  back before returning EINTR. startpar blocks SIGCHLD and waits in
+  pselect6 with it unblocked: the signal interrupted the call, but at the
+  return to user mode SIGCHLD was blocked again, its handler never ran,
+  and every following pselect6 returned EINTR at once.
+- **Found by:** a startpar wrapper that dumped /proc/*/stat and status at
+  40 s (zombies, SigBlk with SIGCHLD), then strace attached to the
+  spinning pid (pselect6 ... = EINTR in a loop).
+- **Fix:** Linux restore_saved_sigmask_unless(): an interrupted call keeps
+  the temporary mask for the handler and the syscall exit restores the
+  caller's, the mechanism rt_sigsuspend already used.
+- **Prevention:** any syscall that takes a temporary mask must leave it
+  installed for the signal it let through.
+
+### A netlink reader waited forever for the ack it already had (2026-12-24)
+
+- **Symptom:** a conformance case reading a genetlink answer, then its
+  NLM_F_ACK, stalled the guest.
+- **Root cause:** the shared netlink writer packed the answer and the ack
+  into one datagram; Linux sends the ack as its own skb (netlink_ack()),
+  so the second recvmsg had nothing to read.
+- **Fix:** every answer and every ack is flushed as a datagram of its own.
+- **Prevention:** compare datagram boundaries, not only bytes, with Linux
+  when a protocol is message based.
