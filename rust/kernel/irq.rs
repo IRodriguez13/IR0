@@ -32,6 +32,12 @@ pub fn request<T: Handler>(irq: u32, handler: &'static T, name: &'static CStr) -
     Ok(Registration { irq })
 }
 
+impl Registration {
+    pub fn irq(&self) -> u32 {
+        self.irq
+    }
+}
+
 impl Drop for Registration {
     fn drop(&mut self) {
         // SAFETY: this registration installed the handler on irq.

@@ -253,8 +253,9 @@ pub fn probe(transport: Transport) -> Result {
             tx.transport.fail();
         }
     })?;
+    // The handler serves the card: the stack waits for its interrupt.
+    let dev = net::register(card, mac, parent, Some(&registration))?;
     *card.irq.lock() = Some(registration);
-    let dev = net::register(card, mac, parent)?;
     let mut rx = card.rx.lock();
     if let (Some(rx), Some(tx)) = (rx.as_mut(), card.tx.lock().as_ref()) {
         rx.dev = Some(dev);

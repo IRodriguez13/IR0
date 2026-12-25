@@ -201,11 +201,14 @@ unsafe extern "C" fn ndo_poll_controller<T: Driver>(dev: *mut bindings::net_devi
 
 /// Make and register the network device of a card (Linux alloc_etherdev()
 /// and register_netdev()): named eth<n>, the address `mac`, below `parent`
-/// in /sys, carrier on.
+/// in /sys, carrier on. `irq` is the line whose handler serves the card
+/// (Linux dev->irq): the stack then waits for it instead of polling the
+/// card every tick; None for a card only `poll` serves.
 pub fn register<T: Driver>(
     driver: &'static T,
     mac: [u8; ETH_ALEN],
     parent: Option<crate::device::Device>,
+    irq: Option<&crate::irq::Registration>,
 ) -> Result<NetDev> {
     // SAFETY: a new device, not yet visible to anyone: its fields and its
     // private area (room for one pointer) are ours to fill.
@@ -215,6 +218,9 @@ pub fn register<T: Driver>(
         bindings::netdev_priv(raw).cast::<*const T>().write(driver);
         (*raw).dev_addr = mac;
         (*raw).netdev_ops = &Ops::<T>::TABLE;
+        if let Some(line) = irq.and_then(|r| i32::try_from(r.irq()).ok()) {
+            (*raw).irq = line;
+        }
         if let Some(p) = parent {
             (*raw).dev.parent = p.as_raw();
         }

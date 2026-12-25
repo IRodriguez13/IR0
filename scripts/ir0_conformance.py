@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
 X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
 # Slots of the virt machine by address: the disks get their names in this order.
-VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(6)]
+VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(7)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 RESULT_RE = re.compile(
@@ -276,10 +276,15 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                     "qemu-system-x86_64", "-cdrom", str(iso),
                     *x64_root_drive(args.root_bus, disk, args.drive_opts),
                     "-serial", "stdio", "-display", "none", "-no-reboot",
-                    # One NIC on a closed user network: 10.0.2.100 port 7 echoes.
+                    # Two NICs, each on a closed user network where
+                    # 10.0.2.100 port 7 echoes: whichever is eth0 talks.
                     "-netdev", "user,id=conf,restrict=on,"
                     "guestfwd=tcp:10.0.2.100:7-cmd:cat",
-                    "-device", "rtl8139,netdev=conf", *smp_args(args),
+                    "-device", "rtl8139,netdev=conf",
+                    "-netdev", "user,id=confvn,restrict=on,"
+                    "guestfwd=tcp:10.0.2.100:7-cmd:cat",
+                    "-device", "virtio-net-pci,netdev=confvn,disable-legacy=on",
+                    *smp_args(args),
                     *(["-cpu", args.cpu] if args.cpu else [])]
             # Second IDE disk (hdb): ext2 scratch for the ext2 cases.
             if ext2_disk(scratch):
@@ -351,6 +356,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         # A blank disk for the swap pressure case, after the rest.
         argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
                  "-device", f"virtio-blk-device,drive=swap,bus={VIRTIO_BUS[5]}"]
+        # A virtio-net NIC on a closed user network: 10.0.2.100 port 7 echoes.
+        argv += ["-netdev", "user,id=conf,restrict=on,"
+                 "guestfwd=tcp:10.0.2.100:7-cmd:cat",
+                 "-device", f"virtio-net-device,netdev=conf,bus={VIRTIO_BUS[6]}"]
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)

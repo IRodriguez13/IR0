@@ -42,7 +42,6 @@ smp_exec_setid_swap TCONF 1cpu  # needs two CPUs
 smp_core_dump_with_threads TCONF 1cpu  # needs two CPUs
 smp_crash_with_threads_parent_exits TCONF 1cpu  # needs two CPUs
 smp_out_of_memory TCONF 1cpu  # needs two CPUs
-net_tcp_echo_over_nic TCONF  # the arm64 guest has no NIC
 smp_sockets_come_and_go TCONF 1cpu  # needs two CPUs
 x86_entry_clears_direction_flag TCONF  # arm64 has no direction flag
 sysfs_pci_devices TCONF  # virt booted from a device tree: no PCI host in IR0's arm64 platform yet

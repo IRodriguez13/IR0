@@ -15,6 +15,7 @@
 #include "conf.h"
 
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/select.h>
@@ -457,6 +458,31 @@ int epoll_latency(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	CHECK(status == 0);
 	CHECK(r < PINGPONG_MAX_MS);
+	return CONF_PASS;
+}
+
+/*
+ * A poller of an idle socket sleeps until the socket wakes it: with every
+ * NIC driven by its interrupt (the runner's rtl8139 and virtio-net) no
+ * device is polled, so 300 ms in ppoll(2) cost a few voluntary context
+ * switches, not one per tick (POLL_BUSY_LOOP).
+ */
+int poll_idle_socket_sleeps(void)
+{
+	struct rusage before, after;
+	struct pollfd p;
+	long fd, switches;
+
+	OK(fd, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	p.fd = (int)fd;
+	p.events = POLLIN;
+	EXPECT(S2(SYS_getrusage, RUSAGE_SELF, &before), 0);
+	EXPECT(poll_ms(&p, 1, 300), 0);
+	EXPECT(S2(SYS_getrusage, RUSAGE_SELF, &after), 0);
+	switches = after.ru_nvcsw - before.ru_nvcsw;
+	rt_diag("voluntary_switches", switches);
+	CHECK(switches < 20);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
 
