@@ -23,6 +23,8 @@
 #define TCP_BULK_WRITE	(128L << 10)
 #define TCP_BULK_READ	8192L
 #define TCP_BULK_WAIT_S	10
+/* Open at once over lo: 2 ends each, far past a table of 64. */
+#define TCP_MANY_CONNS	100
 
 static unsigned int unix_addr(struct sockaddr_un *a, const char *path)
 {
@@ -885,6 +887,54 @@ int sock_tcp_bulk_lo(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, 0);
 	EXPECT(S1(SYS_close, c), 0);
+	EXPECT(S1(SYS_close, lst), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Many TCP connections at once (a launcher fetching libraries in
+ * parallel): each is accepted, carries its own bytes both ways, and the
+ * right one answers.
+ */
+int sock_tcp_many_lo(void)
+{
+	static long cl[TCP_MANY_CONNS];
+	static long sv[TCP_MANY_CONNS];
+	struct in_addr4 addr = loopback(0);
+	unsigned int len = sizeof(addr);
+	unsigned char b;
+	long lst;
+	int i;
+
+	OK(lst, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, len), 0);
+	EXPECT(S3(SYS_getsockname, lst, &addr, &len), 0);
+	EXPECT(S2(SYS_listen, lst, TCP_MANY_CONNS), 0);
+	for (i = 0; i < TCP_MANY_CONNS; i++)
+	{
+		OK(cl[i], S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+		EXPECT(S3(SYS_connect, cl[i], &addr, sizeof(addr)), 0);
+		OK(sv[i], S4(SYS_accept4, lst, NULL, NULL, 0));
+	}
+	for (i = 0; i < TCP_MANY_CONNS; i++)
+	{
+		b = (unsigned char)i;
+		EXPECT(S3(SYS_write, cl[i], &b, 1), 1);
+	}
+	for (i = 0; i < TCP_MANY_CONNS; i++)
+	{
+		EXPECT(S3(SYS_read, sv[i], &b, 1), 1);
+		EXPECT(b, (unsigned char)i);
+		b = (unsigned char)(255 - i);
+		EXPECT(S3(SYS_write, sv[i], &b, 1), 1);
+	}
+	for (i = 0; i < TCP_MANY_CONNS; i++)
+	{
+		EXPECT(S3(SYS_read, cl[i], &b, 1), 1);
+		EXPECT(b, (unsigned char)(255 - i));
+		EXPECT(S1(SYS_close, cl[i]), 0);
+		EXPECT(S1(SYS_close, sv[i]), 0);
+	}
 	EXPECT(S1(SYS_close, lst), 0);
 	return CONF_PASS;
 }

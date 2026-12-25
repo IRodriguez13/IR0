@@ -29,7 +29,12 @@ use ring::{Ooo, Ring};
 pub use input::rcv;
 
 pub const IPPROTO_TCP: u8 = 6;
-const NCONN: usize = 64;
+/// Connections at once; each takes its rings only while it lives.
+const NCONN: usize = 1024;
+/// The 4-tuple index: open addressing, twice the table, so probes stay short.
+const NHASH: usize = 2 * NCONN;
+const HASH_EMPTY: u16 = 0;
+const HASH_GONE: u16 = u16::MAX;
 const NLISTEN: usize = 16;
 const RX_BUF: usize = 128 * 1024;
 const TX_BUF: usize = 64 * 1024;
@@ -129,6 +134,9 @@ struct Tcp {
     /// On the heap, made with the first connection.
     conns: Option<HeapArray<Option<Tcb>>>,
     gens: [u16; NCONN],
+    /// Slot + 1 of each connection by its 4-tuple (Linux inet_ehash).
+    hash: [u16; NHASH],
+    hash_gone: usize,
     listeners: [Option<Listener>; NLISTEN],
     accept_seq: u32,
 }
@@ -136,9 +144,25 @@ struct Tcp {
 static STATE: SpinLock<Tcp> = SpinLock::new_inner(Tcp {
     conns: None,
     gens: [1; NCONN],
+    hash: [HASH_EMPTY; NHASH],
+    hash_gone: 0,
     listeners: [const { None }; NLISTEN],
     accept_seq: 0,
 });
+
+/// The table slot an id names: its low 16 bits (the high ones count reuse).
+fn slot_of(id: i32) -> usize {
+    (id & 0xffff) as usize
+}
+
+/// Where the probe for a 4-tuple starts (Linux inet_ehashfn(), unkeyed).
+fn tuple_hash(raddr: u32, rport: u16, lport: u16) -> usize {
+    let mut h = raddr ^ (u32::from(rport) << 16 | u32::from(lport));
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x45d9_f3b);
+    h ^= h >> 16;
+    h as usize % NHASH
+}
 
 pub fn seq_lt(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) < 0
@@ -286,28 +310,97 @@ impl Tcp {
     }
 
     fn id(&self, i: usize) -> i32 {
-        (i32::from(self.gens[i]) << 8) | i as i32
+        (i32::from(self.gens[i]) << 16) | i as i32
     }
 
     fn get(&mut self, id: i32) -> Result<&mut Tcb> {
-        let i = (id & 0xff) as usize;
-        if id < 0 || i >= NCONN || i32::from(self.gens[i]) != id >> 8 {
+        let i = slot_of(id);
+        if id < 0 || i >= NCONN || i32::from(self.gens[i]) != id >> 16 {
             return Err(EINVAL);
         }
         self.conns().get_mut(i).and_then(Option::as_mut).ok_or(EINVAL)
     }
 
+    /// Put `t` in slot `i`, found by its 4-tuple from now on.
+    fn install(&mut self, i: usize, t: Tcb) {
+        let mut h = tuple_hash(t.raddr, t.rport, t.lport);
+        if let Some(c) = self.conns().get_mut(i) {
+            *c = Some(t);
+        }
+        // The table holds NCONN entries at most in NHASH slots: one is free.
+        while !matches!(self.hash[h], HASH_EMPTY | HASH_GONE) {
+            h = (h + 1) % NHASH;
+        }
+        if self.hash[h] == HASH_GONE {
+            self.hash_gone -= 1;
+        }
+        self.hash[h] = i as u16 + 1;
+    }
+
+    /// The index entry of slot `i`, if it has one.
+    fn hash_slot(&self, i: usize) -> Option<usize> {
+        let t = self.conns_ref().get(i)?.as_ref()?;
+        let mut h = tuple_hash(t.raddr, t.rport, t.lport);
+        for _ in 0..NHASH {
+            match self.hash[h] {
+                HASH_EMPTY => return None,
+                v if usize::from(v) == i + 1 => return Some(h),
+                _ => h = (h + 1) % NHASH,
+            }
+        }
+        None
+    }
+
+    /// Mark the index entries of gone connections free again once they
+    /// slow the probes down: rebuild from the live connections.
+    fn hash_rebuild(&mut self) {
+        self.hash = [HASH_EMPTY; NHASH];
+        self.hash_gone = 0;
+        for i in 0..self.conns_ref().len() {
+            let Some(Some(t)) = self.conns_ref().get(i) else {
+                continue;
+            };
+            let mut h = tuple_hash(t.raddr, t.rport, t.lport);
+            while self.hash[h] != HASH_EMPTY {
+                h = (h + 1) % NHASH;
+            }
+            self.hash[h] = i as u16 + 1;
+        }
+    }
+
     fn free(&mut self, i: usize) {
+        if let Some(h) = self.hash_slot(i) {
+            self.hash[h] = HASH_GONE;
+            self.hash_gone += 1;
+        }
         if let Some(c) = self.conns().get_mut(i) {
             *c = None;
         }
         self.gens[i] = if self.gens[i] >= 0x7fff { 1 } else { self.gens[i] + 1 };
+        if self.hash_gone > NHASH / 4 {
+            self.hash_rebuild();
+        }
     }
 
     fn find(&self, raddr: u32, rport: u16, lport: u16) -> Option<usize> {
-        self.conns_ref().iter().position(|c| {
-            c.as_ref().is_some_and(|t| t.raddr == raddr && t.rport == rport && t.lport == lport)
-        })
+        let mut h = tuple_hash(raddr, rport, lport);
+        for _ in 0..NHASH {
+            match self.hash[h] {
+                HASH_EMPTY => return None,
+                HASH_GONE => {}
+                v => {
+                    let i = usize::from(v) - 1;
+                    let hit = self.conns_ref().get(i).and_then(Option::as_ref).is_some_and(|t| {
+                        t.raddr == raddr && t.rport == rport && t.lport == lport
+                    });
+                    if hit {
+                        return Some(i);
+                    }
+                }
+            }
+            h = (h + 1) % NHASH;
+        }
+        None
     }
 
     /// A free slot; else the oldest TIME_WAIT is given up (Linux
@@ -367,7 +460,7 @@ pub fn connect(raddr: u32, rport: u16, lport: u16) -> Result<i32> {
         t.owned = true;
         t.rcv_wscale = WSCALE;
         output::output(&mut t, clock::uptime_ms(), &mut out);
-        st.conns()[i] = Some(t);
+        st.install(i, t);
         st.id(i)
     };
     out.flush();
@@ -540,7 +633,7 @@ pub fn close(id: i32) {
     let mut out = Outbox::new();
     {
         let mut st = STATE.lock();
-        let i = (id & 0xff) as usize;
+        let i = slot_of(id);
         let Ok(t) = st.get(id) else {
             return;
         };

@@ -156,7 +156,7 @@ fn passive_open(
     t.wnd = seg.wnd;
     syn_options(&mut t, seg);
     output::output(&mut t, now, out);
-    st.conns()[i] = Some(t);
+    st.install(i, t);
     true
 }
 
