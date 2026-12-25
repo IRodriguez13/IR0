@@ -51,6 +51,11 @@ $(KERNEL_ROOT)/build/conformance/x86_64/conformance: $(CONFORMANCE_SRCS)
 $(KERNEL_ROOT)/build/conformance/arm64/conformance: $(CONFORMANCE_SRCS)
 	@$(MAKE) -C tests/conformance ARCH=arm64 conformance
 
+# The x86 suite binary alone: the gate builds it with the ISO, before the
+# guests that boot it start side by side (scripts/integrate/gates.tsv).
+.PHONY: conformance-bin-x86
+conformance-bin-x86: $(KERNEL_ROOT)/build/conformance/x86_64/conformance
+
 # The kselftests the conformance boot runs after its cases (suite.txt).
 IR0_KSFT_SUITE := $(shell sed 's/\#.*//' $(KERNEL_ROOT)/tests/selftests/suite.txt)
 
