@@ -34,6 +34,9 @@ static const char hello[] = "hello world";
 #define EXT2_WRITER_KB 400
 #define TMPFILE_UID 1
 #define TMPFILE_GID 2
+#ifndef SYS_faccessat2
+#define SYS_faccessat2 439
+#endif
 /* fd_memfd_seals: Linux include/uapi/linux/fcntl.h and memfd.h. */
 #define MFD_ALLOW_SEALING_	0x2
 #define MFD_NOEXEC_SEAL_	0x8
@@ -944,6 +947,28 @@ int stat_faccessat(void)
 	EXPECT(S3(SYS_faccessat, AT_FDCWD, "f", R_OK | W_OK), 0);
 	EXPECT_ERR(S3(SYS_faccessat, AT_FDCWD, "missing", F_OK), ENOENT);
 	EXPECT_ERR(S3(SYS_faccessat, AT_FDCWD, "f", 0x40), EINVAL);
+	return CONF_PASS;
+}
+
+/*
+ * faccessat(2) follows a symlink in the last component, as stat(2) does:
+ * a link to nothing is ENOENT (a shell's [ -r f ] is false and . f is not
+ * tried). faccessat2(2) with AT_SYMLINK_NOFOLLOW checks the link itself.
+ */
+int stat_faccessat_follows_symlink(void)
+{
+	long fd;
+
+	OK(fd, conf_creat("f", 0));
+	EXPECT(S3(SYS_symlinkat, "missing", AT_FDCWD, "dangling"), 0);
+	EXPECT(S3(SYS_symlinkat, "f", AT_FDCWD, "link"), 0);
+	EXPECT_ERR(S3(SYS_faccessat, AT_FDCWD, "dangling", F_OK), ENOENT);
+	EXPECT_ERR(S3(SYS_faccessat, AT_FDCWD, "dangling", R_OK), ENOENT);
+	EXPECT_ERR(S4(SYS_faccessat2, AT_FDCWD, "dangling", R_OK, AT_EACCESS),
+		   ENOENT);
+	EXPECT(S4(SYS_faccessat2, AT_FDCWD, "dangling", F_OK,
+		  AT_SYMLINK_NOFOLLOW), 0);
+	EXPECT(S3(SYS_faccessat, AT_FDCWD, "link", R_OK | W_OK), 0);
 	return CONF_PASS;
 }
 

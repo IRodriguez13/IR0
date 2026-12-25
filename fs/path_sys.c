@@ -517,7 +517,10 @@ int64_t sys_access(const char *pathname, int mode)
   rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
-
+  /* Linux: the last symlink is followed (a link to nothing is ENOENT). */
+  rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
+  if (rc != 0)
+    return rc;
 
   /*
    * Linux access(2): real uid/gid + supplementary groups, not effective
@@ -545,14 +548,13 @@ int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
     return -EINVAL;
 
   rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+  /* Linux: the last symlink is followed unless AT_SYMLINK_NOFOLLOW. */
+  if (rc == 0 && !(flags & IR0_AT_SYMLINK_NOFOLLOW))
+    rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-
-  /*
-   * Linux faccessat(2): real IDs unless AT_EACCESS (then effective).
-   * AT_SYMLINK_NOFOLLOW is accepted as a no-op (no symlink walk yet).
-   */
+  /* Linux faccessat(2): real IDs unless AT_EACCESS (then effective). */
   cred = *ir0_current_cred();
   if (!(flags & IR0_AT_EACCESS))
   {
