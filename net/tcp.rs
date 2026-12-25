@@ -609,6 +609,11 @@ pub fn recv(id: i32, buf: Option<&mut [u8]>, len: usize, peek: bool) -> Result<u
     Ok(n)
 }
 
+/// The connection's send MSS (Linux tp->mss_cache).
+pub fn mss(id: i32) -> Option<u32> {
+    STATE.lock().get(id).ok().map(|t| t.mss)
+}
+
 pub fn readable(id: i32) -> usize {
     STATE.lock().get(id).map_or(0, |t| t.rx.len())
 }

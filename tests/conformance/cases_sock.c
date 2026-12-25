@@ -31,6 +31,16 @@
 /* The loopback rate of one stream, then of TCP_RATE_CONNS at once. */
 #define TCP_RATE_BYTES	(8L << 20)
 #define TCP_RATE_CONNS	4
+#define TCP_NODELAY_ 1
+#define TCP_MAXSEG_ 2
+#define TCP_KEEPIDLE_ 4
+#define TCP_KEEPINTVL_ 5
+#define TCP_KEEPCNT_ 6
+#define TCP_QUICKACK_ 12
+#define SO_KEEPALIVE_ 9
+#define SO_OOBINLINE_ 10
+#define SO_LINGER_ 13
+#define TCP_OPT_PORT 47021
 
 static unsigned int unix_addr(struct sockaddr_un *a, const char *path)
 {
@@ -2609,5 +2619,97 @@ int sock_ip_recverr(void)
 		EXPECT(ip_recverr(s[i]), 0);
 		EXPECT(S1(SYS_close, s[i]), 0);
 	}
+	return CONF_PASS;
+}
+
+/* An int option as getsockopt(2) reports it, or -errno. */
+static long int_opt(long s, int level, int name)
+{
+	int v = -1;
+	unsigned int len = sizeof(v);
+	long r = S5(SYS_getsockopt, s, level, name, &v, &len);
+
+	return r != 0 ? r : v;
+}
+
+static long set_int_opt(long s, int level, int name, int v)
+{
+	return S5(SYS_setsockopt, s, level, name, &v, sizeof(v));
+}
+
+/*
+ * The socket options Java (Netty), Qt and curl set on a TCP socket
+ * (Linux sock_setsockopt(), do_tcp_setsockopt()): SO_KEEPALIVE,
+ * SO_OOBINLINE and SO_LINGER on every socket; TCP_NODELAY, the keepalive
+ * times within their bounds, TCP_QUICKACK, TCP_MAXSEG read. An accepted
+ * socket starts with its listener's.
+ */
+int sock_tcp_options(void)
+{
+	struct { int onoff, secs; } lg;
+	struct in_addr4 a = loopback(TCP_OPT_PORT);
+	unsigned int len = sizeof(lg);
+	long s, u, c, l, n;
+	short two = 1;
+
+	OK(s, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_NODELAY_), 0);
+	EXPECT(int_opt(s, SOL_SOCKET, SO_KEEPALIVE_), 0);
+	EXPECT(int_opt(s, SOL_SOCKET, SO_OOBINLINE_), 0);
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_KEEPIDLE_), 7200);
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_KEEPINTVL_), 75);
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_KEEPCNT_), 9);
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_MAXSEG_), 536);
+	EXPECT(set_int_opt(s, IPPROTO_TCP, TCP_NODELAY_, 7), 0);
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_NODELAY_), 1);
+	EXPECT_ERR(S5(SYS_setsockopt, s, IPPROTO_TCP, TCP_NODELAY_, &two, sizeof(two)),
+		   EINVAL);
+	EXPECT(set_int_opt(s, SOL_SOCKET, SO_KEEPALIVE_, 1), 0);
+	EXPECT(int_opt(s, SOL_SOCKET, SO_KEEPALIVE_), 1);
+	EXPECT(set_int_opt(s, SOL_SOCKET, SO_OOBINLINE_, 1), 0);
+	EXPECT(int_opt(s, SOL_SOCKET, SO_OOBINLINE_), 1);
+	EXPECT_ERR(set_int_opt(s, IPPROTO_TCP, TCP_KEEPIDLE_, 0), EINVAL);
+	EXPECT_ERR(set_int_opt(s, IPPROTO_TCP, TCP_KEEPIDLE_, 32768), EINVAL);
+	EXPECT_ERR(set_int_opt(s, IPPROTO_TCP, TCP_KEEPCNT_, 128), EINVAL);
+	EXPECT(set_int_opt(s, IPPROTO_TCP, TCP_KEEPIDLE_, 60), 0);
+	EXPECT(set_int_opt(s, IPPROTO_TCP, TCP_KEEPINTVL_, 10), 0);
+	EXPECT(set_int_opt(s, IPPROTO_TCP, TCP_KEEPCNT_, 3), 0);
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_KEEPIDLE_), 60);
+	EXPECT(set_int_opt(s, IPPROTO_TCP, TCP_QUICKACK_, 1), 0);
+	EXPECT(int_opt(s, IPPROTO_TCP, TCP_QUICKACK_), 1);
+	/* SO_LINGER off keeps its time. */
+	lg.onoff = 1;
+	lg.secs = 5;
+	EXPECT(S5(SYS_setsockopt, s, SOL_SOCKET, SO_LINGER_, &lg, sizeof(lg)), 0);
+	EXPECT_ERR(S5(SYS_setsockopt, s, SOL_SOCKET, SO_LINGER_, &lg, 4), EINVAL);
+	lg.onoff = 0;
+	lg.secs = 9;
+	EXPECT(S5(SYS_setsockopt, s, SOL_SOCKET, SO_LINGER_, &lg, sizeof(lg)), 0);
+	EXPECT(S5(SYS_getsockopt, s, SOL_SOCKET, SO_LINGER_, &lg, &len), 0);
+	CHECK(len == sizeof(lg) && lg.onoff == 0 && lg.secs == 5);
+	EXPECT(set_int_opt(s, SOL_SOCKET, SO_REUSEADDR, 1), 0);
+
+	/* What a listener has, the socket it accepts has. */
+	EXPECT(S3(SYS_bind, s, &a, sizeof(a)), 0);
+	EXPECT(S2(SYS_listen, s, 1), 0);
+	l = s;
+	OK(c, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_connect, c, &a, sizeof(a)), 0);
+	OK(n, S3(SYS_accept, l, 0, 0));
+	EXPECT(int_opt(n, IPPROTO_TCP, TCP_NODELAY_), 1);
+	EXPECT(int_opt(n, SOL_SOCKET, SO_KEEPALIVE_), 1);
+	EXPECT(int_opt(n, IPPROTO_TCP, TCP_KEEPIDLE_), 60);
+	EXPECT(int_opt(c, IPPROTO_TCP, TCP_NODELAY_), 0);
+	CHECK(int_opt(c, IPPROTO_TCP, TCP_MAXSEG_) > 0);
+	EXPECT(S1(SYS_close, n), 0);
+	EXPECT(S1(SYS_close, c), 0);
+	EXPECT(S1(SYS_close, l), 0);
+
+	/* A UDP socket has the socket's options, not TCP's. */
+	OK(u, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(set_int_opt(u, SOL_SOCKET, SO_KEEPALIVE_, 1), 0);
+	EXPECT(int_opt(u, SOL_SOCKET, SO_KEEPALIVE_), 1);
+	EXPECT_ERR(set_int_opt(u, IPPROTO_TCP, TCP_NODELAY_, 1), ENOPROTOOPT);
+	EXPECT(S1(SYS_close, u), 0);
 	return CONF_PASS;
 }

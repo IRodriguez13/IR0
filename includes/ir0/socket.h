@@ -38,6 +38,9 @@
 #define SO_TYPE     3
 #define SO_SNDBUF   7
 #define SO_RCVBUF   8
+#define SO_KEEPALIVE 9
+#define SO_OOBINLINE 10
+#define SO_LINGER   13
 #define SO_SNDBUFFORCE 32
 #define SO_RCVBUFFORCE 33
 #define SO_REUSEADDR 2
@@ -90,6 +93,13 @@ struct sockaddr_un
 {
 	uint16_t sun_family;
 	char sun_path[108];
+};
+
+/* SO_LINGER (Linux uapi struct linger). */
+struct linger
+{
+	int l_onoff;
+	int l_linger;	/* seconds */
 };
 
 /* SO_PEERCRED and SCM_CREDENTIALS. */

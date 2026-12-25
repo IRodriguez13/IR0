@@ -112,6 +112,16 @@ struct socket
 	int protocol;
 	int reuseaddr;
 	int passcred;         /* SO_PASSCRED: receives bring SCM_CREDENTIALS */
+	/*
+	 * SO_KEEPALIVE, SO_OOBINLINE and SO_LINGER as getsockopt(2) reports
+	 * them (Linux SOCK_KEEPOPEN, SOCK_URGINLINE, SOCK_LINGER). IR0's TCP
+	 * sends no keepalive probes and reads urgent data inline; close()
+	 * does not linger.
+	 */
+	int keepalive;
+	int oobinline;
+	int linger_on;
+	int linger_secs;
 	ino_t ino;            /* its inode number in Linux sockfs */
 	uint32_t uid;         /* its creator's euid and egid (Linux fsuid) */
 	uint32_t gid;

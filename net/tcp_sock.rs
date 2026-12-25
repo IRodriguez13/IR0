@@ -3,11 +3,11 @@
 //! socket drives one net/tcp.rs connection. Traffic to this host is real
 //! TCP over loopback, as on Linux.
 
-use crate::errno::{Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNREFUSED, EINPROGRESS, EINVAL, EISCONN, ENOBUFS, ENOTCONN, EPIPE};
+use crate::errno::{Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNREFUSED, EINPROGRESS, EINVAL, EISCONN, ENOBUFS, ENOPROTOOPT, ENOTCONN, EPIPE};
 use crate::heap::KVec;
 use crate::inet::{self, InetOpt};
 use crate::net::{self, PacketBuf};
-use crate::socket::{self, Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
+use crate::socket::{self, Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, IPPROTO_TCP, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::Mutex;
 use crate::tcp;
 
@@ -17,6 +17,77 @@ const SEND_STEP: usize = 32768;
 const RECV_BOUNCE: usize = 16384;
 /// Linux net.core.somaxconn.
 const SOMAXCONN: u32 = 4096;
+
+// Linux uapi/linux/tcp.h
+const TCP_NODELAY: i32 = 1;
+const TCP_MAXSEG: i32 = 2;
+const TCP_KEEPIDLE: i32 = 4;
+const TCP_KEEPINTVL: i32 = 5;
+const TCP_KEEPCNT: i32 = 6;
+const TCP_QUICKACK: i32 = 12;
+/// Linux include/net/tcp.h: the keepalive bounds and defaults.
+const MAX_TCP_KEEPIDLE: i32 = 32767;
+const MAX_TCP_KEEPINTVL: i32 = 32767;
+const MAX_TCP_KEEPCNT: i32 = 127;
+const TCP_KEEPALIVE_TIME: i32 = 7200;
+const TCP_KEEPALIVE_INTVL: i32 = 75;
+const TCP_KEEPALIVE_PROBES: i32 = 9;
+/// Linux TCP_MSS_DEFAULT: the MSS before a connection has one.
+const TCP_MSS_DEFAULT: i32 = 536;
+
+/// tcp(7) options as getsockopt() reports them. IR0 sends a segment as
+/// soon as the window allows it (no Nagle), which is what TCP_NODELAY
+/// asks for; it acks every segment it reads (TCP_QUICKACK) and sends no
+/// keepalive probes yet, so the keepalive times are kept.
+#[derive(Clone, Copy)]
+struct TcpOpt {
+    nodelay: bool,
+    quickack: bool,
+    keepidle: i32,
+    keepintvl: i32,
+    keepcnt: i32,
+}
+
+impl TcpOpt {
+    const fn new() -> Self {
+        Self {
+            nodelay: false,
+            quickack: true,
+            keepidle: TCP_KEEPALIVE_TIME,
+            keepintvl: TCP_KEEPALIVE_INTVL,
+            keepcnt: TCP_KEEPALIVE_PROBES,
+        }
+    }
+
+    /// Linux do_tcp_setsockopt(). TCP_MAXSEG is not set yet: ENOPROTOOPT.
+    fn set(&mut self, name: i32, val: &[u8]) -> Result {
+        let v = inet::opt_int(val)?;
+        let bounded = |max: i32| if (1..=max).contains(&v) { Ok(v) } else { Err(EINVAL) };
+        match name {
+            TCP_NODELAY => self.nodelay = v != 0,
+            TCP_QUICKACK => self.quickack = v != 0,
+            TCP_KEEPIDLE => self.keepidle = bounded(MAX_TCP_KEEPIDLE)?,
+            TCP_KEEPINTVL => self.keepintvl = bounded(MAX_TCP_KEEPINTVL)?,
+            TCP_KEEPCNT => self.keepcnt = bounded(MAX_TCP_KEEPCNT)?,
+            _ => return Err(ENOPROTOOPT),
+        }
+        Ok(())
+    }
+
+    /// Linux do_tcp_getsockopt(); `mss` is the connection's, if any.
+    fn get(&self, name: i32, mss: Option<u32>, out: &mut [u8]) -> Result<usize> {
+        let v = match name {
+            TCP_NODELAY => i32::from(self.nodelay),
+            TCP_QUICKACK => i32::from(self.quickack),
+            TCP_KEEPIDLE => self.keepidle,
+            TCP_KEEPINTVL => self.keepintvl,
+            TCP_KEEPCNT => self.keepcnt,
+            TCP_MAXSEG => mss.map_or(TCP_MSS_DEFAULT, |m| i32::try_from(m).unwrap_or(i32::MAX)),
+            _ => return Err(ENOPROTOOPT),
+        };
+        inet::put_int(out, v)
+    }
+}
 
 /// The socket's side of the connection (Linux include/net/tcp_states.h).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,6 +100,7 @@ enum St {
 
 struct Tcp {
     ip: InetOpt,
+    tcp: TcpOpt,
     state: St,
     local: InetAddr,
     remote: InetAddr,
@@ -47,6 +119,7 @@ impl Tcp {
     const fn new(waker: Waker) -> Self {
         Self {
             ip: InetOpt { recverr: false },
+            tcp: TcpOpt::new(),
             state: St::Close,
             local: InetAddr { addr: 0, port: 0 },
             remote: InetAddr { addr: 0, port: 0 },
@@ -253,6 +326,7 @@ impl Proto for TcpSock {
             }
             let port = s.local.port;
             let reuseaddr = s.reuseaddr;
+            let opts = s.tcp;
             let (id, raddr, rport, laddr) = tcp::accept(port, waker)?;
             let mut c = Tcp::new(waker);
             c.state = St::Established;
@@ -260,6 +334,8 @@ impl Proto for TcpSock {
             c.remote = InetAddr { addr: raddr, port: rport };
             c.conn = Some(id);
             c.reuseaddr = reuseaddr;
+            // Linux sk_clone_lock(): the listener's tcp(7) options.
+            c.tcp = opts;
             inet::slot_insert(t, c).inspect_err(|_| tcp::close(id))
         })?;
         Ok(TcpSock { slot: child })
@@ -404,10 +480,16 @@ impl Proto for TcpSock {
     }
 
     fn setsockopt(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
-        self.with_me(sock, |s| s.ip.set(level, name, val))
+        self.with_me(sock, |s| match level {
+            IPPROTO_TCP => s.tcp.set(name, val),
+            _ => s.ip.set(level, name, val),
+        })
     }
 
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
-        self.with_me(sock, |s| s.ip.get(level, name, out))
+        self.with_me(sock, |s| match level {
+            IPPROTO_TCP => s.tcp.get(name, s.conn.and_then(tcp::mss), out),
+            _ => s.ip.get(level, name, out),
+        })
     }
 }

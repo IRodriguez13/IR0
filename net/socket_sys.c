@@ -714,6 +714,23 @@ static int sock_set_timeout(uint64_t *timeo_ms, const void *val, socklen_t len)
 	return 0;
 }
 
+/*
+ * Linux sock_setsockopt() SO_LINGER: off keeps the time, as getsockopt(2)
+ * shows; a time past what fits in seconds is the longest.
+ */
+static int sock_set_linger(struct socket *sock, const void *val, socklen_t len)
+{
+	struct linger l;
+
+	if (len < sizeof(l))
+		return -EINVAL;
+	memcpy(&l, val, sizeof(l));
+	sock->linger_on = l.l_onoff != 0;
+	if (l.l_onoff)
+		sock->linger_secs = l.l_linger < 0 ? INT32_MAX : l.l_linger;
+	return 0;
+}
+
 int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 		       socklen_t optlen)
 {
@@ -745,6 +762,15 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 				return -EINVAL;
 			sock->passcred = *(int *)val != 0;
 			return 0;
+		case SO_KEEPALIVE:
+		case SO_OOBINLINE:
+			if (optlen < sizeof(int))
+				return -EINVAL;
+			*(optname == SO_KEEPALIVE ? &sock->keepalive : &sock->oobinline) =
+				*(int *)val != 0;
+			return 0;
+		case SO_LINGER:
+			return sock_set_linger(sock, val, optlen);
 		case SO_SNDBUF:
 		case SO_SNDBUFFORCE:
 			return sock_set_buf(&sock->sndbuf, optname == SO_SNDBUFFORCE,
@@ -770,6 +796,7 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 				  socklen_t *len)
 {
+	struct linger l;
 	struct timeval tv;
 	uint64_t ms;
 	int v;
@@ -791,6 +818,19 @@ static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 	case SO_PASSCRED:
 		v = sock->passcred;
 		break;
+	case SO_KEEPALIVE:
+		v = sock->keepalive;
+		break;
+	case SO_OOBINLINE:
+		v = sock->oobinline;
+		break;
+	case SO_LINGER:
+		l.l_onoff = sock->linger_on;
+		l.l_linger = sock->linger_secs;
+		if (*len > sizeof(l))
+			*len = sizeof(l);
+		memcpy(val, &l, *len);
+		return 0;
 	case SO_SNDBUF:
 		v = sock->sndbuf ? sock->sndbuf : SOCK_BUF_DEFAULT;
 		break;

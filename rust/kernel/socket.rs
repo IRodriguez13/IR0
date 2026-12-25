@@ -558,9 +558,14 @@ extern "C" fn t_accept<P: Proto>(sock: *mut bindings::socket, newsock: *mut *mut
     match sockbox_new(ops, raw.type_, raw.protocol, waker, child) {
         Ok(n) => {
             // SAFETY: newsock is the socket layer's out pointer; the new
-            // socket keeps the listener's SO_REUSEADDR (Linux inet_accept).
+            // socket keeps the listener's socket flags (Linux
+            // sk_clone_lock() copies sk_flags; inet_accept()).
             unsafe {
                 (*n).reuseaddr = raw.reuseaddr;
+                (*n).keepalive = raw.keepalive;
+                (*n).oobinline = raw.oobinline;
+                (*n).linger_on = raw.linger_on;
+                (*n).linger_secs = raw.linger_secs;
                 *newsock = n;
             }
             0
