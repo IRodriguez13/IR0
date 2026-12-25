@@ -151,6 +151,8 @@ pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
 }
 
 impl Proto for TcpSock {
+    type Name = InetAddr;
+
     fn release(self) {
         let s = SOCKS.lock()[self.slot].take();
         if let Some(s) = s {

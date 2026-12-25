@@ -162,7 +162,7 @@ pub fn recv_dgram(d: &Dgram, msg: &mut socket::Msg<'_>) -> Result<usize> {
     if take < data.len() {
         msg.set_truncated();
     }
-    msg.set_source(d.from);
+    msg.set_source(&d.from);
     msg.write(&data[..take])?;
     Ok(if msg.want_full_len() { data.len() } else { take })
 }

@@ -128,6 +128,7 @@ static const struct net_proto_family *const net_families[] = {
 	&inet_family_ops,
 	&hci_family_ops,
 	&netlink_family_ops,
+	&packet_family_ops,
 };
 
 /*

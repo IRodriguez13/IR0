@@ -32,7 +32,9 @@
 | virtio-net / RTL8139 | sí | smoke | — | — |
 | AF_NETLINK NETLINK_ROUTE | parcial | sí | RTM_GETLINK/GETADDR (dump o uno); grupos multicast por bind/ADD_MEMBERSHIP, sin notificaciones aún | getifaddrs, `ip link`, `ip addr` |
 | AF_NETLINK NETLINK_GENERIC | parcial | sí | sólo nlctrl (0x10); otra familia: ENOENT | dhcpcd (nl80211 ausente) |
-| DHCP client userspace | bloqueado | — | — | `udhcpc` off |
+| AF_PACKET SOCK_RAW / SOCK_DGRAM | sí | sí | por interfaz y EtherType (o ETH_P_ALL, que oye también lo saliente); CAP_NET_RAW | dhcpcd, tcpdump |
+| SO_ATTACH_FILTER (cBPF) | sí (AF_PACKET) | sí | chequeo de bpf_check_classic; SO_DETACH/LOCK_FILTER; otras familias: ENOPROTOOPT | dhcpcd |
+| DHCP client userspace | parcial | — | dhcpcd obtiene el lease; aplicarlo espera RTM_NEWADDR/RTM_GETROUTE | `udhcpc` off |
 
 ## Smokes verificados (2026-07-30)
 

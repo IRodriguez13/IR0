@@ -48,6 +48,7 @@ pub mod serial;
 pub mod socket;
 pub mod sync;
 pub mod text;
+pub mod uaccess;
 pub mod virtio;
 
 pub use bindings::partition_info_t;
@@ -150,6 +151,16 @@ mod inet;
 #[deny(unsafe_code)]
 #[path = "../../net/raw_sock.rs"]
 mod raw_sock;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/filter.rs"]
+mod filter;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/packet.rs"]
+mod packet;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]

@@ -12,7 +12,8 @@ use crate::bindings;
 use crate::errno::{from_c, Result, EINVAL, ENOMEM};
 
 pub const ETH_ALEN: usize = 6;
-/// <ir0/netdevice.h> IFF_LOOPBACK, the Linux value.
+/// <ir0/netdevice.h> IFF_UP and IFF_LOOPBACK, the Linux values.
+const IFF_UP: u32 = 0x1;
 const IFF_LOOPBACK: u32 = 0x8;
 
 /// A registered network device. Devices are registered once and never
@@ -39,6 +40,18 @@ impl NetDev {
     pub fn is_loopback(&self) -> bool {
         // SAFETY: as in mac().
         unsafe { (*self.raw()).flags & IFF_LOOPBACK != 0 }
+    }
+
+    /// Its interface index (register_netdev()).
+    pub fn ifindex(&self) -> i32 {
+        // SAFETY: as in mac(); set once at registration.
+        unsafe { (*self.raw()).ifindex }
+    }
+
+    /// IFF_UP: the administrator brought it up.
+    pub fn is_up(&self) -> bool {
+        // SAFETY: as in mac().
+        unsafe { (*self.raw()).flags & IFF_UP != 0 }
     }
 
     pub fn mtu(&self) -> usize {
@@ -173,6 +186,12 @@ pub fn dev_by_name(name: &[u8]) -> Option<NetDev> {
     buf[..n].copy_from_slice(&name[..n]);
     // SAFETY: buf is NUL-terminated; devices are never freed.
     NonNull::new(unsafe { bindings::dev_get_by_name(buf.as_ptr().cast()) }).map(NetDev)
+}
+
+/// The device with interface index `ifindex`, if there is one.
+pub fn dev_by_index(ifindex: i32) -> Option<NetDev> {
+    // SAFETY: walks the device list; devices are never freed.
+    NonNull::new(unsafe { bindings::dev_get_by_index(ifindex) }).map(NetDev)
 }
 
 /// The device for a destination off this host (net.c ip_output_dev()).

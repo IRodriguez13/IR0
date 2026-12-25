@@ -116,6 +116,8 @@ fn bound_dev(name: &[u8; IFNAMSIZ]) -> Option<Result<NetDev>> {
 }
 
 impl Proto for RawSock {
+    type Name = InetAddr;
+
     fn release(self) {
         SOCKS.lock()[self.slot] = None;
     }
@@ -146,7 +148,7 @@ impl Proto for RawSock {
 
     fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
         let (name, peer, ttl) = self.with(sock, |r| (r.bind_dev, r.peer_ip, r.ttl));
-        let dst = match msg.dest()? {
+        let dst = match msg.dest::<InetAddr>()? {
             Some(a) => a.addr,
             None if peer != 0 => peer,
             None => return Err(EDESTADDRREQ),

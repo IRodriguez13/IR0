@@ -146,6 +146,8 @@ pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
 }
 
 impl Proto for UdpSock {
+    type Name = InetAddr;
+
     fn release(self) {
         SOCKS.lock()[self.slot] = None;
     }
@@ -195,7 +197,7 @@ impl Proto for UdpSock {
     }
 
     fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
-        let named = msg.dest()?;
+        let named = msg.dest::<InetAddr>()?;
         if named.is_some_and(|a| a.port == 0) {
             return Err(EINVAL);
         }

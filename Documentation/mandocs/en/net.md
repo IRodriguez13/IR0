@@ -191,6 +191,7 @@ ASCII:
 | Interrupts | NICs request lines with `irq_request()`; the x86 ISR calls `net_stack_handle_irq()`, which dispatches them and polls IRQ-less devices |
 | Syscalls | socket/bind/listen/accept/connect/send/recv → `net/socket_sys.c` |
 | netlink | NETLINK_ROUTE (`net/rtnetlink.rs`) and NETLINK_GENERIC with its controller only (`net/genetlink.rs`); both parse through `net/nlmsg.rs`; sockets join multicast groups |
+| packet sockets | AF_PACKET in Rust (`net/packet.rs`) hears every frame before the stack and ETH_P_ALL sockets hear what it sends; `net/filter.rs` checks and runs classic BPF |
 | procfs | `/proc/netinfo`, `/proc/net/{dev,route,pnp,tcp,udp,raw,unix}`; `pnp` gives the DHCP name server in resolv.conf syntax |
 | userspace (BusyBox) | `cmd_ping.c`, `cmd_ifconfig.c`, etc. |
 

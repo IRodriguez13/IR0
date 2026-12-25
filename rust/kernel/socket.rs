@@ -63,6 +63,14 @@ impl Addr<'_> {
         (self.len >= 2).then(|| unsafe { self.raw.sa.sa_family })
     }
 
+    /// The bytes the caller gave, at most the size of the kernel copy.
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: raw is the byte view of the union, fully initialized by
+        // move_addr_to_kernel().
+        let raw = unsafe { &self.raw.raw };
+        &raw[..self.len.min(raw.len())]
+    }
+
     /// Linux inet: shorter than sockaddr_in is EINVAL, another family
     /// EAFNOSUPPORT.
     pub fn inet(&self) -> Result<InetAddr> {
@@ -78,16 +86,37 @@ impl Addr<'_> {
     }
 }
 
-fn fill_inet(out: &mut bindings::sock_kaddr, a: InetAddr) -> c_int {
-    // SAFETY: an all-zero union is valid; the sin member is written whole.
+/// The address type of a family: parsed from what a call gives, written
+/// into what getsockname(2) and recvfrom(2) return.
+pub trait SockName: Sized {
+    const FAMILY: u16;
+    fn parse(a: &Addr<'_>) -> Result<Self>;
+    /// Writes the address at the start of `out`; its length.
+    fn fill(&self, out: &mut [u8]) -> usize;
+}
+
+impl SockName for InetAddr {
+    const FAMILY: u16 = AF_INET;
+
+    fn parse(a: &Addr<'_>) -> Result<Self> {
+        a.inet()
+    }
+
+    fn fill(&self, out: &mut [u8]) -> usize {
+        let n = size_of::<bindings::sockaddr_in>();
+        out[..n].fill(0);
+        out[0..2].copy_from_slice(&AF_INET.to_ne_bytes());
+        out[2..4].copy_from_slice(&self.port.to_be_bytes());
+        out[4..8].copy_from_slice(&self.addr.to_ne_bytes());
+        n
+    }
+}
+
+fn fill_name<N: SockName>(out: &mut bindings::sock_kaddr, a: &N) -> c_int {
+    // SAFETY: an all-zero union is valid; its byte view is written.
     *out = unsafe { core::mem::zeroed() };
-    out.sin = bindings::sockaddr_in {
-        sin_family: AF_INET,
-        sin_port: a.port.to_be(),
-        sin_addr: a.addr,
-        ..Default::default()
-    };
-    size_of::<bindings::sockaddr_in>() as c_int
+    // SAFETY: raw is a plain byte array member.
+    a.fill(unsafe { &mut out.raw }) as c_int
 }
 
 /// The C socket a call is about: what the socket layer keeps for every
@@ -150,16 +179,16 @@ impl Msg<'_> {
     }
 
     /// The destination sendto() named, if any.
-    pub fn dest(&self) -> Result<Option<InetAddr>> {
+    pub fn dest<N: SockName>(&self) -> Result<Option<N>> {
         if self.raw.namelen == 0 {
             return Ok(None);
         }
-        Addr { raw: &self.raw.name, len: self.raw.namelen as usize }.inet().map(Some)
+        N::parse(&Addr { raw: &self.raw.name, len: self.raw.namelen as usize }).map(Some)
     }
 
     /// Where a received datagram came from.
-    pub fn set_source(&mut self, a: InetAddr) {
-        self.raw.namelen = fill_inet(&mut self.raw.name, a) as bindings::socklen_t;
+    pub fn set_source<N: SockName>(&mut self, a: &N) {
+        self.raw.namelen = fill_name(&mut self.raw.name, a) as bindings::socklen_t;
     }
 
     /// The datagram did not fit (MSG_TRUNC in msg_flags).
@@ -243,6 +272,9 @@ pub fn wait<F: FnMut(&mut bool) -> bool>(deadline: u64, mut ready: F) -> Result 
 /// A socket protocol: the state of one socket is `Self`, kept next to its
 /// `struct socket`. A call never runs at the same time as release().
 pub trait Proto: Sized + Send + Sync {
+    /// The family's address (sockaddr_in, sockaddr_ll).
+    type Name: SockName;
+
     /// Close: the last reference to the socket went.
     fn release(self);
 
@@ -264,7 +296,7 @@ pub trait Proto: Sized + Send + Sync {
     }
 
     /// This end's name, or the peer's.
-    fn getname(&self, sock: &Socket, peer: bool) -> Result<InetAddr>;
+    fn getname(&self, sock: &Socket, peer: bool) -> Result<Self::Name>;
 
     /// how: SHUT_RD 0, SHUT_WR 1, SHUT_RDWR 2.
     fn shutdown(&self, _sock: &Socket, _how: i32) -> Result {
@@ -422,7 +454,7 @@ extern "C" fn t_getname<P: Proto>(sock: *mut bindings::socket, addr: *mut bindin
     let (p, s) = unsafe { proto_of::<P>(sock) };
     match p.getname(&s, peer != 0) {
         // SAFETY: addr is the socket layer's kernel buffer.
-        Ok(a) => fill_inet(unsafe { &mut *addr }, a),
+        Ok(a) => fill_name(unsafe { &mut *addr }, &a),
         Err(e) => e.to_c(),
     }
 }
@@ -506,7 +538,7 @@ struct Ops(bindings::proto_ops);
 
 const fn ops<P: Proto>() -> Ops {
     Ops(bindings::proto_ops {
-        family: AF_INET as c_int,
+        family: P::Name::FAMILY as c_int,
         release: Some(t_release::<P>),
         bind: Some(t_bind::<P>),
         connect: Some(t_connect::<P>),
@@ -560,6 +592,19 @@ fn walk_row(cb: WalkCb, ctx: *mut c_void, s: &InetSnap) -> i32 {
 static TCP_OPS: Ops = ops::<crate::tcp_sock::TcpSock>();
 static UDP_OPS: Ops = ops::<crate::udp_sock::UdpSock>();
 static RAW_OPS: Ops = ops::<crate::raw_sock::RawSock>();
+static PACKET_OPS: Ops = ops::<crate::packet::PacketSock>();
+
+/// Linux packet_create(): socket(AF_PACKET, type, protocol).
+extern "C" fn packet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
+    create(&PACKET_OPS, kind, protocol, crate::packet::create(kind, protocol), res)
+}
+
+/// The AF_PACKET family of net/socket_sys.c.
+#[no_mangle]
+pub static packet_family_ops: bindings::net_proto_family = bindings::net_proto_family {
+    family: crate::packet::AF_PACKET as c_int,
+    create: Some(packet_create),
+};
 
 /// Linux inet_create(): socket(AF_INET, type, protocol).
 extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {

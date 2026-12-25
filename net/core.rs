@@ -130,6 +130,8 @@ pub fn thread() -> ! {
 /// Linux eth_type_trans() and __netif_receive_skb(): the destination
 /// filter, then ARP or IPv4; other EtherTypes (IPv6) are dropped.
 fn receive(dev: NetDev, frame: &[u8]) {
+    // The packet sockets hear every frame first (Linux ptype_all).
+    crate::packet::rcv(dev, frame);
     let dest: [u8; ETH_ALEN] = frame[..ETH_ALEN].try_into().unwrap_or([0; ETH_ALEN]);
     let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
     let multicast = dest != BROADCAST && dest[0] & 1 != 0;
@@ -164,5 +166,5 @@ pub fn send(dev: NetDev, ethertype: u16, dest: &[u8; ETH_ALEN], payload: &[u8]) 
     bytes[ETH_ALEN..2 * ETH_ALEN].copy_from_slice(&dev.mac());
     bytes[12..ETH_HLEN].copy_from_slice(&ethertype.to_be_bytes());
     bytes[ETH_HLEN..].copy_from_slice(payload);
-    dev.xmit(frame.as_slice())
+    crate::packet::xmit(dev, frame.as_slice(), None)
 }

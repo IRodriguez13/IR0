@@ -109,6 +109,19 @@ struct net_device *dev_get_by_name(const char *name)
 	return NULL;	/* no loopback here */
 }
 
+struct net_device *dev_get_by_index(int ifindex)
+{
+	(void)ifindex;
+	return NULL;
+}
+
+/* The host has one address space: user memory is plain memory. */
+int copy_from_user(void *dst, const void *src, size_t n)
+{
+	__builtin_memcpy(dst, src, n);
+	return 0;
+}
+
 static struct socket *sock_new(int type, uint16_t port)
 {
 	union sock_kaddr a;

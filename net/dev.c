@@ -160,6 +160,18 @@ struct net_device *dev_get_by_name(const char *name)
 	return NULL;
 }
 
+struct net_device *dev_get_by_index(int ifindex)
+{
+	struct net_device *dev;
+
+	for_each_netdev(dev)
+	{
+		if (dev->ifindex == ifindex)
+			return dev;
+	}
+	return NULL;
+}
+
 /* IFF_RUNNING follows "up with a carrier" (Linux dev_get_flags()). */
 static void dev_update_running(struct net_device *dev)
 {

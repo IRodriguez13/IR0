@@ -1522,6 +1522,179 @@ int sock_genetlink_ctrl(void)
 	return CONF_PASS;
 }
 
+#define PF_PACKET_	17
+#define ETH_P_ALL_	0x0003
+#define ETH_P_TEST	0x88b5		/* IEEE local experimental */
+#define SO_ATTACH_FILTER_	26
+#define SO_DETACH_FILTER_	27
+#define SO_LOCK_FILTER_	44
+
+struct sockaddr_ll_
+{
+	uint16_t family;
+	uint16_t protocol;
+	int32_t ifindex;
+	uint16_t hatype;
+	uint8_t pkttype;
+	uint8_t halen;
+	uint8_t addr[8];
+};
+
+struct sock_filter_
+{
+	uint16_t code;
+	uint8_t jt;
+	uint8_t jf;
+	uint32_t k;
+};
+
+struct sock_fprog_
+{
+	uint16_t len;
+	struct sock_filter_ *filter;
+};
+
+static uint16_t be16(uint16_t v)
+{
+	return (uint16_t)(v << 8 | v >> 8);
+}
+
+/* A packet socket of @type hearing @proto on lo (ifindex 1). */
+static long packet_on_lo(int type, uint16_t proto)
+{
+	struct sockaddr_ll_ a = { PF_PACKET_, be16(proto), 1, 0, 0, 0, { 0 } };
+	long fd = S3(SYS_socket, PF_PACKET_, type | SOCK_NONBLOCK, be16(proto));
+
+	if (fd >= 0 && S3(SYS_bind, fd, &a, sizeof(a)) != 0)
+	{
+		S1(SYS_close, fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* Send one ETH_P_TEST frame carrying @tag on lo from @fd. */
+static long packet_send_test(long fd, uint8_t tag)
+{
+	struct sockaddr_ll_ to = { PF_PACKET_, be16(ETH_P_TEST), 1, 0, 0, 6, { 0 } };
+	uint8_t frame[60] = { 0 };
+
+	frame[12] = ETH_P_TEST >> 8;
+	frame[13] = ETH_P_TEST & 0xff;
+	frame[14] = tag;
+	return S6(SYS_sendto, fd, frame, sizeof(frame), 0, &to, sizeof(to));
+}
+
+/*
+ * AF_PACKET (Linux af_packet.c), over lo: a SOCK_RAW socket sends a whole
+ * frame, a SOCK_DGRAM one bound to its EtherType gets what follows the
+ * link header with a sockaddr_ll naming lo, an ETH_P_ALL one hears it too;
+ * getsockname(2) reports the binding, and opening one needs CAP_NET_RAW.
+ */
+int sock_packet_lo(void)
+{
+	struct sockaddr_ll_ from;
+	unsigned int alen = sizeof(from);
+	uint8_t buf[128];
+	long raw, dgram, all, n, pid;
+	int status;
+
+	OK(raw, packet_on_lo(SOCK_RAW, ETH_P_TEST));
+	OK(dgram, packet_on_lo(SOCK_DGRAM, ETH_P_TEST));
+	OK(all, packet_on_lo(SOCK_RAW, ETH_P_ALL_));
+	EXPECT(S3(SYS_getsockname, dgram, &from, &alen), 0);
+	EXPECT(from.family, PF_PACKET_);
+	EXPECT(from.ifindex, 1);
+	EXPECT(from.protocol, be16(ETH_P_TEST));
+	EXPECT(packet_send_test(raw, 0x5a), 60);
+	rt_sleep_ms(50);
+	alen = sizeof(from);
+	OK(n, S6(SYS_recvfrom, dgram, buf, sizeof(buf), 0, &from, &alen));
+	EXPECT(n, 46);
+	EXPECT(buf[0], 0x5a);
+	EXPECT(alen, 18);
+	EXPECT(from.family, PF_PACKET_);
+	EXPECT(from.ifindex, 1);
+	EXPECT(from.protocol, be16(ETH_P_TEST));
+	EXPECT(from.halen, 6);
+	/* The sender does not hear its own frame back as outgoing. */
+	OK(n, S6(SYS_recvfrom, raw, buf, sizeof(buf), 0, 0, 0));
+	EXPECT(n, 60);
+	EXPECT(buf[14], 0x5a);
+	EXPECT_ERR(S6(SYS_recvfrom, raw, buf, sizeof(buf), 0, 0, 0), EAGAIN);
+	/* ETH_P_ALL: the frame leaving lo, then arriving. */
+	alen = sizeof(from);
+	OK(n, S6(SYS_recvfrom, all, buf, sizeof(buf), 0, &from, &alen));
+	EXPECT(n, 60);
+	EXPECT(from.pkttype, 4);
+	OK(n, S6(SYS_recvfrom, all, buf, sizeof(buf), 0, &from, &alen));
+	EXPECT(from.pkttype, 0);
+	EXPECT_ERR(S6(SYS_sendto, raw, buf, 10, 0, 0, 0), EINVAL);
+	EXPECT(S1(SYS_close, raw), 0);
+	EXPECT(S1(SYS_close, dgram), 0);
+	EXPECT(S1(SYS_close, all), 0);
+	EXPECT_ERR(S3(SYS_socket, PF_PACKET_, SOCK_STREAM, 0), ESOCKTNOSUPPORT);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+			S1(SYS_exit, 2);
+		S1(SYS_exit, S3(SYS_socket, PF_PACKET_, SOCK_RAW, 0) == -EPERM ? 0 : 1);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
+/*
+ * SO_ATTACH_FILTER on a packet socket (Linux sk_attach_filter()): the
+ * classic BPF program decides how much of each frame the socket keeps;
+ * bpf_check_classic() refuses a jump past the end and a read of scratch
+ * memory never written; SO_LOCK_FILTER freezes it.
+ */
+int sock_packet_filter(void)
+{
+	/* Keep 15 bytes of an ETH_P_TEST frame whose tag is 0x11. */
+	struct sock_filter_ tag11[] = {
+		{ 0x28, 0, 0, 12 },		/* ldh [12] */
+		{ 0x15, 0, 3, ETH_P_TEST },	/* jeq #ETH_P_TEST, 0, drop */
+		{ 0x30, 0, 0, 14 },		/* ldb [14] */
+		{ 0x15, 0, 1, 0x11 },		/* jeq #0x11, 0, drop */
+		{ 0x06, 0, 0, 15 },		/* ret #15 */
+		{ 0x06, 0, 0, 0 },		/* drop: ret #0 */
+	};
+	struct sock_filter_ past_end[] = { { 0x05, 0, 0, 5 }, { 0x06, 0, 0, 0 } };
+	struct sock_filter_ unwritten[] = { { 0x60, 0, 0, 3 }, { 0x16, 0, 0, 0 } };
+	struct sock_fprog_ prog = { 6, tag11 };
+	uint8_t buf[128];
+	long tx, rx, n;
+	int on = 1;
+
+	OK(tx, packet_on_lo(SOCK_RAW, ETH_P_TEST));
+	OK(rx, packet_on_lo(SOCK_RAW, ETH_P_TEST));
+	EXPECT_ERR(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), ENOENT);
+	EXPECT(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), 0);
+	EXPECT(packet_send_test(tx, 0x22), 60);
+	EXPECT(packet_send_test(tx, 0x11), 60);
+	rt_sleep_ms(50);
+	OK(n, S6(SYS_recvfrom, rx, buf, sizeof(buf), 0, 0, 0));
+	EXPECT(n, 15);
+	EXPECT(buf[14], 0x11);
+	EXPECT_ERR(S6(SYS_recvfrom, rx, buf, sizeof(buf), 0, 0, 0), EAGAIN);
+	prog.len = 2;
+	prog.filter = past_end;
+	EXPECT_ERR(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), EINVAL);
+	prog.filter = unwritten;
+	EXPECT_ERR(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), EINVAL);
+	prog.filter = (struct sock_filter_ *)8;
+	EXPECT_ERR(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_ATTACH_FILTER_, &prog, sizeof(prog)), EFAULT);
+	EXPECT(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_LOCK_FILTER_, &on, sizeof(on)), 0);
+	EXPECT_ERR(S5(SYS_setsockopt, rx, SOL_SOCKET, SO_DETACH_FILTER_, &on, sizeof(on)), EPERM);
+	EXPECT(S1(SYS_close, tx), 0);
+	EXPECT(S1(SYS_close, rx), 0);
+	return CONF_PASS;
+}
+
 /* What getsockopt(2) says of @name on @s, or -1. */
 static long sock_buf(long s, int name)
 {

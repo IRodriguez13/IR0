@@ -169,6 +169,7 @@ int eth_mac_addr(struct net_device *dev, const uint8_t *addr);
 /* Lookup. Devices are listed newest first. */
 struct net_device *first_net_device(void);
 struct net_device *dev_get_by_name(const char *name);
+struct net_device *dev_get_by_index(int ifindex);
 
 static inline struct net_device *next_net_device(const struct net_device *dev)
 {
