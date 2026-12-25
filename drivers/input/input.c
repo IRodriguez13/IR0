@@ -22,7 +22,12 @@
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
 #include <ir0/spinlock.h>
+#include <ir0/timekeeping.h>
 #include <string.h>
+
+/* Linux input_register_device(): the soft autorepeat rate. */
+#define INPUT_REP_DELAY_MS 250
+#define INPUT_REP_PERIOD_MS 33
 
 /* Handlers with deferred work, at most (kbd, mousedev, evdev today). */
 #define INPUT_DEFERRED_MAX 4
@@ -459,6 +464,13 @@ static int event_passes(struct input_dev *dev, unsigned int type,
 	case EV_SW:
 		return is_event_supported(code, dev->swbit, SW_MAX) &&
 		       change_state(dev->sw, code, value);
+	case EV_REP:
+		if (code > REP_MAX || value < 0 || dev->rep[code] == value)
+		{
+			return 0;
+		}
+		dev->rep[code] = value;
+		return 1;
 	default:
 		return 0;
 	}
@@ -475,6 +487,17 @@ static void pass_event(struct input_handle *h, unsigned int type,
 	}
 }
 
+/* Linux input_start_autorepeat(): @code repeats after the delay. */
+static void start_autorepeat(struct input_dev *dev, unsigned int code)
+{
+	if (dev->rep[REP_DELAY] <= 0 || dev->rep[REP_PERIOD] <= 0)
+	{
+		return;
+	}
+	dev->repeat_key = code;
+	mod_timer(&dev->timer, ktime_get_ns() + (uint64_t)dev->rep[REP_DELAY] * 1000000ULL);
+}
+
 /* Caller holds input_lock. */
 static void handle_event(struct input_dev *dev, unsigned int type,
 			 unsigned int code, int value)
@@ -484,6 +507,18 @@ static void handle_event(struct input_dev *dev, unsigned int type,
 	if (!event_passes(dev, type, code, value))
 	{
 		return;
+	}
+	/* Linux input_pass_values(): a press starts the repeat, any key stops it. */
+	if (type == EV_KEY && value != 2 && dev->timer.function)
+	{
+		if (value)
+		{
+			start_autorepeat(dev, code);
+		}
+		else
+		{
+			del_timer(&dev->timer);
+		}
 	}
 	if (type == EV_SYN && code == SYN_REPORT)
 	{
@@ -540,6 +575,31 @@ static void run_deferred(struct input_handler **run, size_t n)
 	{
 		run[i]->deferred(run[i]);
 	}
+}
+
+/* Linux input_repeat_key(): the held key again, every period. */
+static void repeat_key(struct timer_list *timer)
+{
+	struct input_dev *dev = from_timer(dev, timer, timer);
+	struct input_handler *run[INPUT_DEFERRED_MAX];
+	unsigned long flags;
+	size_t n;
+
+	flags = ir0_spin_lock_irqsave(&input_lock);
+	if (dev->registered && test_bit(dev->repeat_key, dev->key) &&
+	    is_event_supported(dev->repeat_key, dev->keybit, KEY_MAX))
+	{
+		handle_event(dev, EV_KEY, dev->repeat_key, 2);
+		handle_event(dev, EV_SYN, SYN_REPORT, 1);
+		if (dev->rep[REP_PERIOD] > 0)
+		{
+			mod_timer(&dev->timer, ktime_get_ns() +
+				  (uint64_t)dev->rep[REP_PERIOD] * 1000000ULL);
+		}
+	}
+	n = take_deferred(run);
+	ir0_spin_unlock_irqrestore(&input_lock, flags);
+	run_deferred(run, n);
 }
 
 void input_event(struct input_dev *dev, unsigned int type,
@@ -714,6 +774,13 @@ int input_register_device(struct input_dev *dev)
 	/* Every device can report a sync; none reports KEY_RESERVED. */
 	__set_bit(EV_SYN, dev->evbit);
 	__clear_bit(KEY_RESERVED, dev->keybit);
+	/* Linux input_register_device(): a repeating device that set no rate. */
+	if (test_bit(EV_REP, dev->evbit) && !dev->rep[REP_DELAY] && !dev->rep[REP_PERIOD])
+	{
+		timer_setup(&dev->timer, repeat_key);
+		dev->rep[REP_DELAY] = INPUT_REP_DELAY_MS;
+		dev->rep[REP_PERIOD] = INPUT_REP_PERIOD_MS;
+	}
 
 	mutex_lock(&input_mutex);
 	snprintf(name, sizeof(name), "input%lu", input_no++);
@@ -764,6 +831,7 @@ void input_unregister_device(struct input_dev *dev)
 		}
 	}
 	ir0_spin_unlock_irqrestore(&input_lock, flags);
+	del_timer_sync(&dev->timer);
 
 	/* disconnect() unregisters its handle, which pops the list head. */
 	while (dev->h_list)

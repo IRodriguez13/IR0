@@ -44,6 +44,11 @@
 #define EVIOCGBIT_ABS_8 0x80084523UL	/* EVIOCGBIT(EV_ABS, 8) */
 #define EVIOCGABS_X 0x80184540UL
 #define EVIOCGABS_Y 0x80184541UL
+#define EVIOCGREP_ 0x80084503UL
+#define EVIOCSREP_ 0x40084503UL
+#define EV_KEY_ 1
+#define EV_REP_ 0x14
+#define KEY_HELD_ 42	/* KEY_LEFTSHIFT: types nothing on the console */
 
 struct vt_stat
 {
@@ -1235,6 +1240,101 @@ int fs_dev_input_virtio_tablet(void)
 		S1(SYS_close, fd);
 	}
 	CHECK(found);
+	return CONF_PASS;
+}
+
+/* The uinput-made event node called @want, opened O_RDWR|O_NONBLOCK, or -1. */
+static long uinput_node(const char *want, size_t len)
+{
+	char path[] = "/dev/input/event0";
+	char name[80];
+	long fd;
+	int i;
+
+	for (i = 0; i < 10; i++)
+	{
+		path[sizeof(path) - 2] = (char)('0' + i);
+		fd = S3(SYS_openat, AT_FDCWD, path, O_RDWR | O_NONBLOCK);
+		if (fd < 0)
+			continue;
+		rt_fill(name, 0, sizeof(name));
+		(void)S3(SYS_ioctl, fd, 0x80504506UL, name); /* EVIOCGNAME */
+		if (rt_memeq(name, want, len))
+			return fd;
+		S1(SYS_close, fd);
+	}
+	return -1;
+}
+
+/*
+ * EV_REP (Linux input_register_device(), evdev EVIOCGREP/EVIOCSREP): a
+ * device that repeats and set no rate gets 250/33 ms and the core
+ * repeats its held key (value 2) until it is released. libevdev reads
+ * EVIOCGREP of every such device and libinput drops the device when it
+ * fails: a virtio keyboard typed nothing in X.
+ */
+int fs_dev_input_autorepeat(void)
+{
+	struct { unsigned short id[4]; char name[80]; unsigned int ff; } setup;
+	struct { long sec, usec; unsigned short type, code; int value; } ev[16];
+	unsigned int rep[2];
+	long ui, fd, n;
+	int i, repeats = 0, after = 0;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	ui = S3(SYS_openat, AT_FDCWD, "/dev/uinput", O_RDWR | O_NONBLOCK);
+	if (ui == -ENOENT || ui == -EACCES)
+		return CONF_TCONF;
+	CHECK(ui >= 0);
+	rt_fill(&setup, 0, sizeof(setup));
+	rt_copy(setup.name, "conf repeat", sizeof("conf repeat"));
+	EXPECT(S3(SYS_ioctl, ui, 0x40045564UL, EV_KEY_), 0);	/* UI_SET_EVBIT */
+	EXPECT(S3(SYS_ioctl, ui, 0x40045564UL, EV_REP_), 0);
+	EXPECT(S3(SYS_ioctl, ui, 0x40045565UL, KEY_HELD_), 0);	/* UI_SET_KEYBIT */
+	EXPECT(S3(SYS_ioctl, ui, 0x405c5503UL, &setup), 0);	/* UI_DEV_SETUP */
+	EXPECT(S3(SYS_ioctl, ui, 0x5501UL, 0), 0);		/* UI_DEV_CREATE */
+	fd = uinput_node("conf repeat", 12);
+	CHECK(fd >= 0);
+	rep[0] = rep[1] = 0;
+	EXPECT(S3(SYS_ioctl, fd, EVIOCGREP_, rep), 0);
+	CHECK(rep[0] == 250 && rep[1] == 33);
+	rep[0] = 100;
+	rep[1] = 20;
+	EXPECT(S3(SYS_ioctl, fd, EVIOCSREP_, rep), 0);
+	rep[0] = rep[1] = 0;
+	EXPECT(S3(SYS_ioctl, fd, EVIOCGREP_, rep), 0);
+	CHECK(rep[0] == 100 && rep[1] == 20);
+	/* Hold the key for 300 ms: the core repeats it; released, it stops. */
+	rt_fill(ev, 0, sizeof(ev));
+	ev[0].type = EV_KEY_;
+	ev[0].code = KEY_HELD_;
+	ev[0].value = 1;
+	EXPECT(S3(SYS_write, ui, ev, 2 * sizeof(ev[0])), 2 * (long)sizeof(ev[0]));
+	rt_sleep_ms(300);
+	ev[0].value = 0;
+	EXPECT(S3(SYS_write, ui, ev, 2 * sizeof(ev[0])), 2 * (long)sizeof(ev[0]));
+	while ((n = S3(SYS_read, fd, ev, sizeof(ev))) > 0)
+		for (i = 0; i < n / (long)sizeof(ev[0]); i++)
+			repeats += ev[i].type == EV_KEY_ && ev[i].value == 2;
+	CHECK(repeats >= 3);
+	rt_sleep_ms(150);
+	while ((n = S3(SYS_read, fd, ev, sizeof(ev))) > 0)
+		for (i = 0; i < n / (long)sizeof(ev[0]); i++)
+			after += ev[i].type == EV_KEY_;
+	EXPECT(after, 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_ioctl, ui, 0x5502UL, 0), 0);		/* UI_DEV_DESTROY */
+
+	/* A device that does not repeat has no rate. */
+	rt_copy(setup.name, "conf norep", sizeof("conf norep"));
+	EXPECT(S3(SYS_ioctl, ui, 0x405c5503UL, &setup), 0);
+	EXPECT(S3(SYS_ioctl, ui, 0x5501UL, 0), 0);
+	fd = uinput_node("conf norep", 11);
+	CHECK(fd >= 0);
+	EXPECT_ERR(S3(SYS_ioctl, fd, EVIOCGREP_, rep), ENOSYS);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, ui), 0);
 	return CONF_PASS;
 }
 

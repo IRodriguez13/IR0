@@ -690,6 +690,7 @@ struct evdev_query
 	size_t len;
 	struct input_id id;
 	struct input_absinfo abs;
+	unsigned int rep[REP_CNT];
 	unsigned long bits[BITS_TO_LONGS(KEY_CNT)];
 	char str[EVQ_STR_MAX];
 };
@@ -843,7 +844,14 @@ static void query_fill(struct input_dev *dev, void *arg)
 		dev->absinfo[q->which] = q->abs;
 		break;
 	case EVQ_REP:
-		q->ret = test_bit(EV_REP, dev->evbit) ? -EINVAL : -ENOSYS;
+		/* Linux evdev EVIOCGREP: only a device that repeats. */
+		if (!test_bit(EV_REP, dev->evbit))
+		{
+			q->ret = -ENOSYS;
+			break;
+		}
+		q->rep[REP_DELAY] = (unsigned int)dev->rep[REP_DELAY];
+		q->rep[REP_PERIOD] = (unsigned int)dev->rep[REP_PERIOD];
 		break;
 	}
 }
@@ -1160,9 +1168,26 @@ static int64_t evdev_ioctl(struct file *f, uint32_t request, void *arg)
 		}
 		return copy_to_user(arg, &q.id, sizeof(q.id)) ? -EFAULT : 0;
 	case EVIOCGREP:
-	case EVIOCSREP:
 		q.kind = EVQ_REP;
-		return evdev_query_run(c, &q);
+		ret = evdev_query_run(c, &q);
+		if (ret)
+		{
+			return ret;
+		}
+		return copy_to_user(arg, q.rep, sizeof(q.rep)) ? -EFAULT : 0;
+	case EVIOCSREP:
+		/* Linux evdev: the rate goes to the device as EV_REP events. */
+		if (copy_from_user(q.rep, arg, sizeof(q.rep)) != 0)
+		{
+			return -EFAULT;
+		}
+		if (c->evdev->is_mux)
+		{
+			return -ENOSYS;
+		}
+		input_inject_event(&c->evdev->handle, EV_REP, REP_DELAY, (int)q.rep[REP_DELAY]);
+		input_inject_event(&c->evdev->handle, EV_REP, REP_PERIOD, (int)q.rep[REP_PERIOD]);
+		return 0;
 	case EVIOCGKEYCODE:
 	case EVIOCGKEYCODE_V2:
 	case EVIOCSKEYCODE:

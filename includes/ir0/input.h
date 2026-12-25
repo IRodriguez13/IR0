@@ -26,6 +26,7 @@
 #include <linux/input.h>
 #include <ir0/bitops.h>
 #include <ir0/device.h>
+#include <ir0/timer.h>
 
 struct input_handle;
 
@@ -55,6 +56,15 @@ struct input_dev
 	unsigned long led[BITS_TO_LONGS(LED_CNT)];
 	unsigned long snd[BITS_TO_LONGS(SND_CNT)];
 	unsigned long sw[BITS_TO_LONGS(SW_CNT)];
+
+	/*
+	 * EV_REP: rep[REP_DELAY] and rep[REP_PERIOD] in ms (EVIOCGREP). A
+	 * device that sets neither gets Linux's 250/33 and the core repeats
+	 * its held key with @timer (input_enable_softrepeat()).
+	 */
+	int rep[REP_CNT];
+	struct timer_list timer;
+	unsigned int repeat_key;
 
 	/* Driver data. */
 	void *private;
