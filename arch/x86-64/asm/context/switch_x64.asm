@@ -167,6 +167,12 @@ switch_context_x64:
     shr rdx, 32
     mov ecx, 0xC0000100
     wrmsr
+    ; The user GS base waits in IA32_KERNEL_GS_BASE until SWAPGS.
+    mov rax, [r11 + TASK_ARCH_USER_GS_BASE_OFFSET]
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xC0000102
+    wrmsr
     pop rdx
     pop rcx
     pop rax
@@ -230,6 +236,12 @@ switch_to_user_task_asm:
     mov rdx, rax
     shr rdx, 32
     mov ecx, 0xC0000100
+    wrmsr
+    ; The user GS base waits in IA32_KERNEL_GS_BASE until the SWAPGS below.
+    mov rax, [r11 + TASK_ARCH_USER_GS_BASE_OFFSET]
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xC0000102
     wrmsr
 
     ; iretq frame: SS, RSP, RFLAGS, CS, RIP. Force IF (0x200) + bit 1 and

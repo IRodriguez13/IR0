@@ -17,9 +17,10 @@
 #pragma once
 
 /* process_t.fs_base — switch_x64.asm PROC_FS_BASE_OFFSET */
-#define IR0_PROC_FS_BASE_OFFSET 0x570
+#define IR0_PROC_FS_BASE_OFFSET 0x580
 
 /* task_t.arch field offsets (asm/task_context.h layout) */
 #define IR0_TASK_ARCH_RIP_OFFSET 0x80
 #define IR0_TASK_ARCH_CR3_OFFSET 0xB0
 #define IR0_TASK_ARCH_SS_OFFSET  0x9A
+#define IR0_TASK_ARCH_USER_GS_BASE_OFFSET 0x500

@@ -26,10 +26,28 @@
 #include <ir0/tlb.h>
 #include <asm/context.h>
 #include <ir0/context_backend.h>
+#include <ir0/copy_user.h>
+#include <ir0/errno.h>
 #include <ir0/fpu_backend.h>
 
 #define USER_CANON_MIN 0x00400000ULL
 #define USER_CANON_MAX 0x00007FFFFFFFFFFFULL
+#define MSR_IA32_FS_BASE 0xC0000100U
+/* In the kernel, after SWAPGS: the user GS base. */
+#define MSR_IA32_KERNEL_GS_BASE 0xC0000102U
+/* asm/prctl.h */
+#define ARCH_SET_GS 0x1001
+#define ARCH_GET_GS 0x1004
+
+/* The task the CPU is in: IA32_KERNEL_GS_BASE too, for the next SWAPGS. */
+static void user_gs_base_set(task_t *t, uint64_t base)
+{
+    t->arch.user_gs_base = base;
+#if !MINGW_BUILD
+    __asm__ volatile("wrmsr" : : "c"(MSR_IA32_KERNEL_GS_BASE),
+                     "a"((uint32_t)base), "d"((uint32_t)(base >> 32)) : "memory");
+#endif
+}
 
 static int arch_user_va_canonical(uint64_t va)
 {
@@ -115,6 +133,9 @@ void switch_to_user(uintptr_t entry, uintptr_t stack_top)
         : "rax", "memory");
     /* WRMSR after selector load — loading FS/GS zeros the hidden base. */
     tls_set_base(fsbase);
+    if (process_get_current())
+        user_gs_base_set(&process_get_current()->task,
+                         process_get_current()->task.arch.user_gs_base);
     __asm__ volatile(
         "pushq %[udsel64]\n"
         "pushq %0\n"
@@ -212,7 +233,6 @@ void first_switch_to(struct process *next)
 #endif
 }
 
-#define MSR_IA32_FS_BASE 0xC0000100U
 
 void tls_set_base(uint64_t base)
 {
@@ -224,5 +244,32 @@ void tls_set_base(uint64_t base)
 
     __asm__ volatile("wrmsr" : : "c"(MSR_IA32_FS_BASE), "a"(lo), "d"(hi) : "memory");
 #endif
+}
+
+
+/* Linux do_arch_prctl_64() ARCH_SET_GS / ARCH_GET_GS. */
+int64_t tls_arch_prctl(struct task *t, int code, unsigned long addr)
+{
+    uint64_t base;
+
+    switch (code)
+    {
+    case ARCH_SET_GS:
+        if (addr >= USER_CANON_MAX)
+            return -EPERM;
+        user_gs_base_set(t, addr);
+        return 0;
+    case ARCH_GET_GS:
+        base = t->arch.user_gs_base;
+        return copy_to_user((void *)(uintptr_t)addr, &base, sizeof(base)) ? -EFAULT : 0;
+    default:
+        return -EINVAL;
+    }
+}
+
+/* Linux start_thread_common(): a new image starts with GS base 0. */
+void tls_flush_thread(struct task *t)
+{
+    user_gs_base_set(t, 0);
 }
 

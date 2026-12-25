@@ -1263,7 +1263,7 @@ int64_t sys_arch_prctl(int code, unsigned long addr)
     return 0;
   }
 
-  return -EINVAL;
+  return tls_arch_prctl(&process_get_current()->task, code, addr);
 }
 
 /*

@@ -65,3 +65,4 @@ sysfs_dmi_tables TCONF  # hosted has no firmware tables
 sysfs_devicetree TCONF  # hosted has no firmware tables
 mm_swap_pressure TCONF  # hosted has no blank disk to swap to
 vdso_clock_gettime_no_syscall FAIL  # the hosted clocksource is the host clock, which the vDSO cannot read: it makes the system call
+x86_arch_prctl_gs_base FAIL  # hosted keeps the host GS base: ARCH_SET_GS is EINVAL (backlog)

@@ -1227,6 +1227,7 @@ static void exec_flush_thread(process_t *proc)
 {
 	process_tls_set(proc, 0);
 	set_tls(0);
+	tls_flush_thread(&proc->task);
 	fpu_flush_thread(&proc->task);
 	task_set_user_segments(&proc->task);
 	task_set_flags(&proc->task, task_initial_user_status());

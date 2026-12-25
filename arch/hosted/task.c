@@ -218,3 +218,17 @@ void tls_set_base(uint64_t base)
 {
 	(void)base;
 }
+
+/* The host keeps the guest's GS base: IR0 Hosted does not set it. */
+int64_t tls_arch_prctl(struct task *t, int code, unsigned long addr)
+{
+	(void)t;
+	(void)code;
+	(void)addr;
+	return -EINVAL;
+}
+
+void tls_flush_thread(struct task *t)
+{
+	(void)t;
+}

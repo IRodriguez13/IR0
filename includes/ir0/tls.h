@@ -12,8 +12,17 @@
 
 #include <stdint.h>
 
+struct task;
+
 void tls_set_base(uint64_t base);
 void tls_restore_current(void);
+/*
+ * The user base registers an ISA has besides the TLS one (x86-64: GS):
+ * arch_prctl(2) @code on @t, the current task (-EINVAL where there are
+ * none), and their reset when @t execs a new image.
+ */
+int64_t tls_arch_prctl(struct task *t, int code, unsigned long addr);
+void tls_flush_thread(struct task *t);
 
 static inline void set_tls(uint64_t base)
 {

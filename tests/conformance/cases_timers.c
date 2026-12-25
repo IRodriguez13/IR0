@@ -23,6 +23,9 @@
 #define THREAD_FLAGS 0x00010f00UL
 #define REARM_PROCS 4
 #define REARM_ROUNDS 20000
+#define ARCH_SET_GS_ 0x1001
+#define ARCH_GET_GS_ 0x1004
+
 /*
  * The rearm children's whole run: 20000 setitimer(2) calls under a 50 us
  * timer take ~4.5 s on an emulated (TCG) arm64. The case proves a race,
@@ -426,6 +429,67 @@ int x86_entry_clears_direction_flag(void)
 	}
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, 0);
+	return CONF_PASS;
+#else
+	return CONF_TCONF;
+#endif
+}
+
+#if defined(__x86_64__)
+static unsigned long gs_word(void)
+{
+	unsigned long v;
+
+	__asm__ volatile("mov %%gs:0, %0" : "=r"(v));
+	return v;
+}
+#endif
+
+/*
+ * arch_prctl(2) ARCH_SET_GS: the user's own GS base, kept across switches
+ * and inherited by fork (Linux thread.gsbase). Firefox's wasm sandbox
+ * (wasm2c "segue") puts the linear memory there and aborted on EINVAL.
+ */
+int x86_arch_prctl_gs_base(void)
+{
+#if defined(__x86_64__)
+	static unsigned long mine[2] = { 0x5e9be5e9be5e9beUL, 0 };
+	static unsigned long theirs[2] = { 0x7e57ab1e7e57ab1eUL, 0 };
+	unsigned long got = 0;
+	int status = 0;
+	long pid;
+	int i;
+
+	EXPECT(S2(SYS_arch_prctl, ARCH_SET_GS_, (long)mine), 0);
+	EXPECT(S2(SYS_arch_prctl, ARCH_GET_GS_, (long)&got), 0);
+	EXPECT(got, (unsigned long)mine);
+	EXPECT(gs_word(), mine[0]);
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		if (gs_word() != mine[0])
+			rt_exit(2);
+		if (S2(SYS_arch_prctl, ARCH_SET_GS_, (long)theirs) != 0)
+			rt_exit(3);
+		for (i = 0; i < 200; i++)
+		{
+			S0(SYS_sched_yield);
+			if (gs_word() != theirs[0])
+				rt_exit(4);
+		}
+		rt_exit(0);
+	}
+	/* Both run on the same CPUs: each switch must bring its own base. */
+	for (i = 0; i < 200; i++)
+	{
+		S0(SYS_sched_yield);
+		EXPECT(gs_word(), mine[0]);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	EXPECT_ERR(S2(SYS_arch_prctl, ARCH_SET_GS_, -4096L), EPERM);
+	EXPECT(S2(SYS_arch_prctl, ARCH_SET_GS_, 0), 0);
 	return CONF_PASS;
 #else
 	return CONF_TCONF;
