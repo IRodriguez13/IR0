@@ -10,6 +10,7 @@ fs_9p_unlink_open_file TCONF  # hosted has no 9p transport
 drm_card_version TCONF  # hosted has no GPU
 drm_kms_query TCONF  # hosted has no GPU
 drm_dumb_buffer TCONF  # hosted has no GPU
+sysfs_input_devices TCONF  # hosted has no input device
 drm_modeset TCONF  # hosted has no GPU
 drm_atomic_modeset TCONF  # hosted has no GPU
 drm_page_flip TCONF  # hosted has no GPU

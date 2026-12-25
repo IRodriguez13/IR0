@@ -2232,3 +2232,123 @@ int sysfs_links_walk(void)
 	EXPECT(S1(SYS_close, dfd), 0);
 	return CONF_PASS;
 }
+
+/* @text has the line @line, a whole line. */
+static int has_line(const char *text, const char *line)
+{
+	size_t len = rt_strlen(line);
+
+	while (*text)
+	{
+		if (rt_memeq(text, line, len) && (text[len] == '\n' || text[len] == '\0'))
+			return 1;
+		while (*text && *text != '\n')
+			text++;
+		if (*text)
+			text++;
+	}
+	return 0;
+}
+
+/* @text has a line starting with @prefix. */
+static int has_prefix_line(const char *text, const char *prefix)
+{
+	size_t len = rt_strlen(prefix);
+
+	while (*text)
+	{
+		if (rt_memeq(text, prefix, len))
+			return 1;
+		while (*text && *text != '\n')
+			text++;
+		if (*text)
+			text++;
+	}
+	return 0;
+}
+
+/*
+ * Each /dev/input/eventN is eventN of /sys/class/input as udev reads it:
+ * its dev number, DEVNAME=input/eventN, and a parent input device with a
+ * name, an id, the capability bitmaps input_id tests ("ev" has EV_SYN)
+ * and PRODUCT and EV in its uevent.
+ */
+int sysfs_input_devices(void)
+{
+	char path[96];
+	char want[32];
+	struct stat st;
+	long checked = 0;
+	long n;
+	int i;
+
+	ensure_mount("/sys", "/sys/kernel", "sysfs");
+	if (S4(SYS_newfstatat, AT_FDCWD, "/dev/null", &st, 0) != 0)
+	{
+		(void)S3(SYS_mkdirat, AT_FDCWD, "/dev", 0755);
+		(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	}
+	for (i = 0; i < 32; i++)
+	{
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/dev/input/event");
+		rt_catn(path, sizeof(path), i);
+		if (S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) != 0)
+			continue;
+		rt_diag(path, (long)minor(st.st_rdev));
+		want[0] = '\0';
+		rt_catn(want, sizeof(want), (long)major(st.st_rdev));
+		rt_cat(want, sizeof(want), ":");
+		rt_catn(want, sizeof(want), (long)minor(st.st_rdev));
+		rt_cat(want, sizeof(want), "\n");
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/input/event");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/dev");
+		CHECK(slurp(path) > 0 && rt_streq(g_buf, want));
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/input/event");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/uevent");
+		CHECK(slurp(path) > 0);
+		want[0] = '\0';
+		rt_cat(want, sizeof(want), "DEVNAME=input/event");
+		rt_catn(want, sizeof(want), i);
+		CHECK(has_line(g_buf, want));
+		CHECK(!has_prefix_line(g_buf, "PRODUCT="));
+		path[0] = '\0';
+		rt_cat(path, sizeof(path), "/sys/class/input/event");
+		rt_catn(path, sizeof(path), i);
+		rt_cat(path, sizeof(path), "/device/");
+		n = (long)rt_strlen(path);
+		rt_cat(path, sizeof(path), "name");
+		CHECK(slurp(path) > 1);
+		path[n] = '\0';
+		rt_cat(path, sizeof(path), "id/bustype");
+		EXPECT(slurp(path), 5);
+		path[n] = '\0';
+		rt_cat(path, sizeof(path), "capabilities/ev");
+		CHECK(slurp(path) > 1);
+		/* The lowest word is the last one; EV_SYN is its bit 0. */
+		CHECK(g_buf[rt_strlen(g_buf) - 1] == '\n');
+		{
+			char last = g_buf[rt_strlen(g_buf) - 2];
+			int digit = last >= 'a' ? last - 'a' + 10 : last - '0';
+
+			CHECK(digit & 1);
+		}
+		path[n] = '\0';
+		rt_cat(path, sizeof(path), "capabilities/key");
+		CHECK(slurp(path) > 1);
+		path[n] = '\0';
+		rt_cat(path, sizeof(path), "uevent");
+		CHECK(slurp(path) > 0);
+		CHECK(has_prefix_line(g_buf, "PRODUCT="));
+		CHECK(has_prefix_line(g_buf, "EV="));
+		CHECK(has_prefix_line(g_buf, "MODALIAS=input:b"));
+		checked++;
+	}
+	if (!checked)
+		return CONF_TCONF;
+	return CONF_PASS;
+}

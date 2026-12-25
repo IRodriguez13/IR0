@@ -11,7 +11,9 @@
  * Description: Input core, Linux drivers/input/input.c model: the device
  *              and handler lists, the per-device key/LED/switch state, event
  *              filtering against the capability bits, and delivery to the
- *              attached handles (only the grabbing one while grabbed).
+ *              attached handles (only the grabbing one while grabbed); and
+ *              each device as inputN of /sys/class/input, with its identity,
+ *              capabilities and uevent variables.
  */
 
 #include <ir0/input.h>
@@ -21,6 +23,37 @@
 #include <ir0/mutex.h>
 #include <ir0/spinlock.h>
 #include <string.h>
+
+/* Handlers with deferred work, at most (kbd, mousedev, evdev today). */
+#define INPUT_DEFERRED_MAX 4
+/* "input" and the decimal digits of an unsigned long. */
+#define INPUT_NAME_MAX 32
+
+#define INPUT_CAP(_name, _var, _type, _field, _max, _alias, _min)                       \
+	{                                                                               \
+		.var = _var, .type = _type, .offset = offsetof(struct input_dev, _field),  \
+		.max = _max, .alias = _alias, .alias_min = _min,                           \
+		.attr = { .name = _name, .mode = 0444, .show = input_cap_show },          \
+	}
+#define INPUT_ID_ATTR(_field)                                                         \
+	static const struct attribute input_id_##_field = {                           \
+		.name = #_field, .mode = 0444, .show = input_id_show,                  \
+	}
+
+/*
+ * One capability bitmap: capabilities/<name> in sysfs, <var>= in the
+ * uevent when the device has events of @type, <alias> in the modalias.
+ */
+struct input_cap
+{
+	const char *var;
+	unsigned int type;
+	size_t offset;
+	unsigned int max;
+	char alias;
+	unsigned int alias_min;
+	struct attribute attr;
+};
 
 /*
  * Guards the device and handler lists, every device's handle list, grab,
@@ -36,8 +69,233 @@ static struct input_handler *input_handler_list;
  */
 static DEFINE_MUTEX(input_mutex);
 
-/* Handlers with deferred work, at most (kbd, mousedev, evdev today). */
-#define INPUT_DEFERRED_MAX 4
+/* The N of the next inputN (Linux input_no); under input_mutex. */
+static unsigned long input_no;
+
+static struct input_dev *to_input_dev(struct device *dev)
+{
+	return (struct input_dev *)((char *)dev - offsetof(struct input_dev, dev));
+}
+
+static struct input_dev *kobj_to_input(struct kobject *kobj)
+{
+	return to_input_dev(kobj_to_dev(kobj));
+}
+
+static size_t room(size_t size, size_t len)
+{
+	return len < size ? size - len : 0;
+}
+
+/*
+ * Linux input_print_bitmap(): the words of @bitmap in hex from the top,
+ * space-separated, the empty ones above the first set left out; "0" when
+ * none is set.
+ */
+static size_t input_print_bitmap(char *buf, size_t size, const unsigned long *bitmap,
+				 unsigned int max)
+{
+	size_t len = 0;
+	int i;
+
+	for (i = (int)BITS_TO_LONGS(max) - 1; i >= 0; i--)
+	{
+		if (!len && !bitmap[i])
+			continue;
+		len += (size_t)snprintf(buf + len, room(size, len), len ? " %lx" : "%lx", bitmap[i]);
+	}
+	if (!len)
+		len = (size_t)snprintf(buf, size, "0");
+	return len;
+}
+
+static ssize_t input_cap_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	const struct input_cap *cap =
+		(const struct input_cap *)((const char *)attr - offsetof(struct input_cap, attr));
+	const struct input_dev *dev = kobj_to_input(kobj);
+	size_t len;
+
+	len = input_print_bitmap(buf, SYSFS_ATTR_SIZE,
+				 (const unsigned long *)((const char *)dev + cap->offset), cap->max);
+	len += (size_t)snprintf(buf + len, room(SYSFS_ATTR_SIZE, len), "\n");
+	return len < SYSFS_ATTR_SIZE ? (ssize_t)len : -EIO;
+}
+
+/* In the order of Linux's uevent variables and modalias. */
+static const struct input_cap input_caps[] = {
+	INPUT_CAP("ev", "EV", EV_SYN, evbit, EV_MAX, 'e', 0),
+	INPUT_CAP("key", "KEY", EV_KEY, keybit, KEY_MAX, 'k', KEY_MIN_INTERESTING),
+	INPUT_CAP("rel", "REL", EV_REL, relbit, REL_MAX, 'r', 0),
+	INPUT_CAP("abs", "ABS", EV_ABS, absbit, ABS_MAX, 'a', 0),
+	INPUT_CAP("msc", "MSC", EV_MSC, mscbit, MSC_MAX, 'm', 0),
+	INPUT_CAP("led", "LED", EV_LED, ledbit, LED_MAX, 'l', 0),
+	INPUT_CAP("snd", "SND", EV_SND, sndbit, SND_MAX, 's', 0),
+	INPUT_CAP("ff", "FF", EV_FF, ffbit, FF_MAX, 'f', 0),
+	INPUT_CAP("sw", "SW", EV_SW, swbit, SW_MAX, 'w', 0),
+};
+
+/*
+ * Linux input_print_modalias(): "input:b<bus>v<vendor>p<product>e<version>-"
+ * and, for each bitmap, its letter and every set code in hex and a comma.
+ */
+static size_t input_print_modalias(char *buf, size_t size, const struct input_dev *dev)
+{
+	size_t len;
+	size_t c;
+	unsigned int i;
+
+	len = (size_t)snprintf(buf, size, "input:b%04Xv%04Xp%04Xe%04X-", dev->id.bustype,
+			       dev->id.vendor, dev->id.product, dev->id.version);
+	for (c = 0; c < sizeof(input_caps) / sizeof(input_caps[0]); c++)
+	{
+		const struct input_cap *cap = &input_caps[c];
+		const unsigned long *bits =
+			(const unsigned long *)((const char *)dev + cap->offset);
+
+		len += (size_t)snprintf(buf + len, room(size, len), "%c", cap->alias);
+		for (i = cap->alias_min; i < cap->max; i++)
+		{
+			if (test_bit(i, bits))
+				len += (size_t)snprintf(buf + len, room(size, len), "%X,", i);
+		}
+	}
+	return len;
+}
+
+static ssize_t input_string_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	const struct input_dev *dev = kobj_to_input(kobj);
+	const char *text;
+
+	if (strcmp(attr->name, "name") == 0)
+		text = dev->name;
+	else if (strcmp(attr->name, "phys") == 0)
+		text = dev->phys;
+	else
+		text = dev->uniq;
+	return snprintf(buf, SYSFS_ATTR_SIZE, "%s\n", text ? text : "");
+}
+
+static ssize_t input_modalias_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	size_t len = input_print_modalias(buf, SYSFS_ATTR_SIZE, kobj_to_input(kobj));
+
+	(void)attr;
+	len += (size_t)snprintf(buf + len, room(SYSFS_ATTR_SIZE, len), "\n");
+	return len < SYSFS_ATTR_SIZE ? (ssize_t)len : -EIO;
+}
+
+static ssize_t input_properties_show(struct kobject *kobj, const struct attribute *attr,
+				     char *buf)
+{
+	size_t len = input_print_bitmap(buf, SYSFS_ATTR_SIZE, kobj_to_input(kobj)->propbit,
+					INPUT_PROP_MAX);
+
+	(void)attr;
+	len += (size_t)snprintf(buf + len, room(SYSFS_ATTR_SIZE, len), "\n");
+	return len < SYSFS_ATTR_SIZE ? (ssize_t)len : -EIO;
+}
+
+static ssize_t input_id_show(struct kobject *kobj, const struct attribute *attr, char *buf)
+{
+	const struct input_dev *dev = kobj_to_input(kobj);
+	unsigned int value;
+
+	if (strcmp(attr->name, "bustype") == 0)
+		value = dev->id.bustype;
+	else if (strcmp(attr->name, "vendor") == 0)
+		value = dev->id.vendor;
+	else if (strcmp(attr->name, "product") == 0)
+		value = dev->id.product;
+	else
+		value = dev->id.version;
+	return snprintf(buf, SYSFS_ATTR_SIZE, "%04x\n", value);
+}
+
+static const struct attribute input_attr_name = {
+	.name = "name", .mode = 0444, .show = input_string_show,
+};
+static const struct attribute input_attr_phys = {
+	.name = "phys", .mode = 0444, .show = input_string_show,
+};
+static const struct attribute input_attr_uniq = {
+	.name = "uniq", .mode = 0444, .show = input_string_show,
+};
+static const struct attribute input_attr_modalias = {
+	.name = "modalias", .mode = 0444, .show = input_modalias_show,
+};
+static const struct attribute input_attr_properties = {
+	.name = "properties", .mode = 0444, .show = input_properties_show,
+};
+INPUT_ID_ATTR(bustype);
+INPUT_ID_ATTR(vendor);
+INPUT_ID_ATTR(product);
+INPUT_ID_ATTR(version);
+
+static const struct attribute *const input_dev_attrs[] = {
+	&input_attr_name, &input_attr_phys, &input_attr_uniq, &input_attr_modalias,
+	&input_attr_properties, NULL,
+};
+static const struct attribute *const input_id_attrs[] = {
+	&input_id_bustype, &input_id_vendor, &input_id_product, &input_id_version, NULL,
+};
+static const struct attribute *const input_cap_attrs[] = {
+	&input_caps[0].attr, &input_caps[1].attr, &input_caps[2].attr, &input_caps[3].attr,
+	&input_caps[4].attr, &input_caps[5].attr, &input_caps[6].attr, &input_caps[7].attr,
+	&input_caps[8].attr, NULL,
+};
+static const struct attribute_group input_dev_group = { .attrs = input_dev_attrs };
+static const struct attribute_group input_id_group = { .name = "id", .attrs = input_id_attrs };
+static const struct attribute_group input_cap_group = {
+	.name = "capabilities", .attrs = input_cap_attrs,
+};
+static const struct attribute_group *const input_dev_groups[] = {
+	&input_dev_group, &input_id_group, &input_cap_group, NULL,
+};
+
+/*
+ * Linux input_dev_uevent(): PRODUCT, NAME, PHYS, UNIQ, PROP, the bitmaps
+ * of the event types the device has, and MODALIAS. A handler's node
+ * (eventN) has a dev number and no variables of its own.
+ */
+static ssize_t input_dev_uevent(struct device *device, char *buf, size_t size)
+{
+	const struct input_dev *dev;
+	size_t len;
+	size_t c;
+
+	if (device->devt)
+		return 0;
+	dev = to_input_dev(device);
+	len = (size_t)snprintf(buf, size, "PRODUCT=%x/%x/%x/%x\n", dev->id.bustype,
+			       dev->id.vendor, dev->id.product, dev->id.version);
+	if (dev->name)
+		len += (size_t)snprintf(buf + len, room(size, len), "NAME=\"%s\"\n", dev->name);
+	if (dev->phys)
+		len += (size_t)snprintf(buf + len, room(size, len), "PHYS=\"%s\"\n", dev->phys);
+	if (dev->uniq)
+		len += (size_t)snprintf(buf + len, room(size, len), "UNIQ=\"%s\"\n", dev->uniq);
+	len += (size_t)snprintf(buf + len, room(size, len), "PROP=");
+	len += input_print_bitmap(buf + len, room(size, len), dev->propbit, INPUT_PROP_MAX);
+	for (c = 0; c < sizeof(input_caps) / sizeof(input_caps[0]); c++)
+	{
+		const struct input_cap *cap = &input_caps[c];
+
+		if (!test_bit(cap->type, dev->evbit))
+			continue;
+		len += (size_t)snprintf(buf + len, room(size, len), "\n%s=", cap->var);
+		len += input_print_bitmap(buf + len, room(size, len),
+					  (const unsigned long *)((const char *)dev + cap->offset),
+					  cap->max);
+	}
+	len += (size_t)snprintf(buf + len, room(size, len), "\nMODALIAS=");
+	len += input_print_modalias(buf + len, room(size, len), dev);
+	len += (size_t)snprintf(buf + len, room(size, len), "\n");
+	return len < size ? (ssize_t)len : -ENOMEM;
+}
+
+struct class input_class = { .name = "input", .dev_uevent = input_dev_uevent };
 
 struct input_dev *input_allocate_device(void)
 {
@@ -364,12 +622,15 @@ void input_release_device(struct input_handle *handle)
 
 /*
  * Registration runs in process context (boot or a uinput ioctl), never
- * from an interrupt; connect() may allocate, so it runs unlocked.
+ * from an interrupt; connect() may allocate, so it runs unlocked. The
+ * device is in sysfs before its handlers make their nodes below it.
  */
 int input_register_device(struct input_dev *dev)
 {
 	struct input_handler *handler;
+	char name[INPUT_NAME_MAX];
 	unsigned long flags;
+	int ret;
 
 	if (!dev || !dev->name || dev->registered)
 	{
@@ -380,6 +641,18 @@ int input_register_device(struct input_dev *dev)
 	__clear_bit(KEY_RESERVED, dev->keybit);
 
 	mutex_lock(&input_mutex);
+	snprintf(name, sizeof(name), "input%lu", input_no++);
+	dev->dev.init_name = name;
+	dev->dev.class = &input_class;
+	dev->dev.groups = input_dev_groups;
+	ret = device_register(&dev->dev);
+	/* The kobject keeps its own copy of the name. */
+	dev->dev.init_name = NULL;
+	if (ret)
+	{
+		mutex_unlock(&input_mutex);
+		return ret;
+	}
 	flags = ir0_spin_lock_irqsave(&input_lock);
 	dev->registered = 1;
 	dev->next = input_dev_list;
@@ -428,6 +701,7 @@ void input_unregister_device(struct input_dev *dev)
 			input_unregister_handle(h);
 		}
 	}
+	device_unregister(&dev->dev);
 	mutex_unlock(&input_mutex);
 	kfree(dev->absinfo);
 	kfree(dev);

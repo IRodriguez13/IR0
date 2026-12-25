@@ -84,6 +84,8 @@ struct evdev
 	int minor;
 	/* The legacy multiplexer: no device of its own. */
 	int is_mux;
+	/* eventN of /sys/class/input, in its input device's directory. */
+	struct device dev;
 };
 
 /*
@@ -345,7 +347,17 @@ static int evdev_connect(struct input_handler *handler, struct input_dev *dev)
 	ir0_spin_unlock_irqrestore(&evdev_lock, flags);
 	if (devfs_register_node(&evdev_nodes[minor]) == 0)
 	{
-		return 0;
+		/* Linux evdev_connect(): "eventN", its node input/eventN. */
+		evdev->dev.class = &input_class;
+		evdev->dev.parent = &dev->dev;
+		evdev->dev.devt = evdev_nodes[minor].entry.rdev;
+		evdev->dev.devname = evdev_names[minor];
+		evdev->dev.init_name = evdev_names[minor] + strlen("input/");
+		if (device_register(&evdev->dev) == 0)
+		{
+			return 0;
+		}
+		devfs_unregister_node(&evdev_nodes[minor]);
 	}
 	input_unregister_handle(&evdev->handle);
 fail:
@@ -362,6 +374,7 @@ static void evdev_disconnect(struct input_handle *handle)
 	struct evdev *evdev = handle->private;
 	unsigned long flags;
 
+	device_unregister(&evdev->dev);
 	devfs_unregister_node(&evdev_nodes[evdev->minor]);
 	input_unregister_handle(handle);
 	flags = ir0_spin_lock_irqsave(&evdev_lock);

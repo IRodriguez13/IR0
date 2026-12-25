@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <linux/input.h>
 #include <ir0/bitops.h>
+#include <ir0/device.h>
 
 struct input_handle;
 
@@ -43,6 +44,7 @@ struct input_dev
 	unsigned long mscbit[BITS_TO_LONGS(MSC_CNT)];
 	unsigned long ledbit[BITS_TO_LONGS(LED_CNT)];
 	unsigned long sndbit[BITS_TO_LONGS(SND_CNT)];
+	unsigned long ffbit[BITS_TO_LONGS(FF_CNT)];
 	unsigned long swbit[BITS_TO_LONGS(SW_CNT)];
 
 	/* ABS_CNT entries when the device has absolute axes, else NULL. */
@@ -57,7 +59,8 @@ struct input_dev
 	/* Driver data. */
 	void *private;
 
-	/* Owned by the input core. */
+	/* Owned by the input core: inputN in /sys/class/input. */
+	struct device dev;
 	struct input_dev *next;
 	struct input_handle *h_list;
 	struct input_handle *grab;
@@ -101,6 +104,12 @@ struct input_handler
 	int deferred_pending;
 	struct input_handler *next;
 };
+
+/*
+ * /sys/class/input (Linux input_class): every input device, and the nodes
+ * its handlers make, each in the directory of its device.
+ */
+extern struct class input_class;
 
 struct input_dev *input_allocate_device(void);
 /* Only for a device that was never registered. */
