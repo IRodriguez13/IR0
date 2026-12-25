@@ -43,8 +43,21 @@ ctr:
 
 # Kernel + arch-guard + host tests + KTM invariants. This is the canonical
 # daily gate; `make agent-fast` adds the in-kernel battery.
-test-fast: kernel-x64.bin arch-guard
+# The long parts run side by side under make -j: the kernel, arch-guard, the
+# Rust drivers and the ext2 driver on the host (each in its own output
+# directory), and the host suite once the kernel build has generated the
+# headers it shares (includes/generated). The short checks follow.
+.PHONY: test-fast-host test-fast-rust test-fast-ext2
+test-fast-host: kernel-x64.bin
 	@$(MAKE) -s -C tests/host run
+
+test-fast-rust:
+	@python3 $(KERNEL_ROOT)/tests/host/test_rust_drivers.py
+
+test-fast-ext2:
+	@python3 $(KERNEL_ROOT)/tests/host/test_ext2_driver.py
+
+test-fast: kernel-x64.bin arch-guard test-fast-host test-fast-rust test-fast-ext2
 	@python3 $(KERNEL_ROOT)/tests/host/test_selftest_tap.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_smoke_autokill.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_ltp_harness.py
@@ -53,9 +66,7 @@ test-fast: kernel-x64.bin arch-guard
 	@python3 $(KERNEL_ROOT)/tests/host/test_mandoc_paths.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_doc_source_refs.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_docs_mirror.py
-	@python3 $(KERNEL_ROOT)/tests/host/test_rust_drivers.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_ktm_ring.py
-	@python3 $(KERNEL_ROOT)/tests/host/test_ext2_driver.py
 	@bash $(KERNEL_ROOT)/scripts/test_ir0_man_completion.sh
 	@$(MAKE) -s sync-menuconfig-defconfig-check
 	@python3 scripts/ktm_classify_selftest.py
