@@ -12,8 +12,9 @@
 # RAM or disk files, a check of the kernel log).
 # flags: qemu (QEMU guest), link (kernel link), bigmem (needs free RAM),
 #        clean (make clean first), disk (delete stale disk.img first),
-#        bg (lower CPU priority: a build that must not slow the guests
-#        whose cases time themselves)
+#        bg (lower CPU priority: work that must not slow the QEMU guests
+#        whose cases time themselves; the four conformance guests take
+#        4 vCPUs each)
 # Registry: one line per gate; add a gate by adding a line. Order is run order.
 test-fast	host	docs,quick,full	link,bg	test-fast
 build-x86	x86	full	link	-j{J} kernel-x64-userspace.iso
@@ -47,6 +48,6 @@ ir0-selftest-panic-nested-arm64	arm64	full	qemu	ir0-selftest-panic-nested-arm64
 ir0-selftest-dyn-hello-arm64	arm64	full	qemu	ir0-selftest-dyn-hello-arm64
 ir0-selftest-serial-input-arm64	arm64	full	qemu	ir0-selftest-serial-input-arm64
 ir0-selftest-bigmem-arm64	arm64	full	qemu,bigmem	ir0-selftest-bigmem-arm64
-up-smoke-arm64	arm64	full	qemu,link	up-smoke-arm64
-hosted-tests	hosted	quick,full	link	hosted-tests
-conformance-hosted	hosted	full	link	ir0-conformance-hosted
+up-smoke-arm64	arm64	full	qemu,link,bg	up-smoke-arm64
+hosted-tests	hosted	quick,full	link,bg	hosted-tests
+conformance-hosted	hosted	full	link,bg	ir0-conformance-hosted
