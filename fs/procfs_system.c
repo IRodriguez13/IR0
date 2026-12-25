@@ -22,6 +22,7 @@
 #include <ir0/cpu_info.h>
 #include <ir0/irq.h>
 #include <ir0/percpu.h>
+#include <ir0/printk_console.h>
 #include <ir0/cpu.h>
 #include <ir0/vmstat.h>
 #include <stdarg.h>
@@ -1165,6 +1166,34 @@ int proc_vmstat_read(char *buf, size_t count)
 	if (len < 0)
 		return -EIO;
 	return len >= (int)count ? (int)count - 1 : len;
+}
+
+/*
+ * /proc/consoles (Linux fs/proc/consoles.c): each console's terminal padded
+ * to 20 columns, its read, write and unblank ops, its flags (E enabled, C
+ * /dev/console's, then B p b a, which no IR0 console has) and its
+ * terminal's number.
+ */
+int proc_consoles_read(char *buf, size_t count)
+{
+	struct console *con;
+	size_t off = 0;
+
+	for_each_console(con)
+	{
+		uint32_t devt = 0;
+		const char *tty = con->device ? con->device(&devt) : NULL;
+
+		if (proc_append(buf, count, &off, "%-20s -W- (E%c    )", tty ? tty : con->name,
+				(con->flags & CON_CONSDEV) ? 'C' : ' ') != 0)
+			return (int)off;
+		if (tty && proc_append(buf, count, &off, " %4u:%u", IR0_MAJOR(devt),
+				       IR0_MINOR(devt)) != 0)
+			return (int)off;
+		if (proc_append(buf, count, &off, "\n") != 0)
+			return (int)off;
+	}
+	return (int)off;
 }
 
 int proc_swaps_read(char *buf, size_t count)

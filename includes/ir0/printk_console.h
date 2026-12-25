@@ -22,6 +22,8 @@
 #define CON_MIRROR  0x2u
 /* Raw panic-dump text (klog_print, klog_hex32, klog_hex64). */
 #define CON_DUMP    0x4u
+/* /dev/console is its terminal (Linux CON_CONSDEV). */
+#define CON_CONSDEV 0x8u
 /* Every registered console, in registration order. */
 #define for_each_console(con) for ((con) = console_first(); (con); (con) = (con)->next)
 

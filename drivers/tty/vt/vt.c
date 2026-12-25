@@ -1137,7 +1137,7 @@ static const char *vt_console_device(uint32_t *devt)
 static struct console vt_console = {
 	.name = "vt",
 	.write = vt_console_write,
-	.flags = CON_MIRROR,
+	.flags = CON_MIRROR | CON_CONSDEV,
 	.device = vt_console_device,
 };
 

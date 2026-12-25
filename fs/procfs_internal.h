@@ -166,4 +166,5 @@ int proc_net_raw_read(char *buf, size_t count);
 int proc_net_unix_read(char *buf, size_t count);
 int proc_kmsg_read(char *buf, size_t count);
 int proc_swaps_read(char *buf, size_t count);
+int proc_consoles_read(char *buf, size_t count);
 int proc_mounts_read(char *buf, size_t count);

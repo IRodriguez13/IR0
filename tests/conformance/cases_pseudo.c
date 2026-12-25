@@ -861,6 +861,108 @@ int tty_serial_port(void)
 	return CONF_PASS;
 }
 
+/*
+ * /proc/consoles (Linux fs/proc/consoles.c): per console its terminal's
+ * name padded to 20 columns, "RWU" ops, "(EC p a)" flags and the number;
+ * the ones with a number are console/active's, in its order, and one is
+ * /dev/console's (C). tty0's number is the foreground console's.
+ */
+int procfs_consoles(void)
+{
+	static char text[2048];
+	struct vt_stat vs = {0};
+	char active[256];
+	char want[48];
+	char name[32];
+	long apos = 0;
+	long alen;
+	long consdev = 0;
+	long n;
+	long i;
+	long fd;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDONLY | O_NOCTTY, 0);
+	if (fd >= 0)
+	{
+		(void)S3(SYS_ioctl, fd, VT_GETSTATE, &vs);
+		(void)S1(SYS_close, fd);
+	}
+	alen = read_text("/sys/class/tty/console/active", active, sizeof(active));
+	CHECK(alen >= 0);
+	n = read_text("/proc/consoles", text, sizeof(text));
+	CHECK(n > 0 && text[n - 1] == '\n');
+	for (i = 0; i < n;)
+	{
+		char *line = text + i;
+		long len = 0;
+		long k = 0;
+		long j;
+
+		while (line[len] != '\n')
+			len++;
+		CHECK(len >= 33);
+		while (k < 20 && line[k] != ' ')
+			k++;
+		CHECK(k > 0 && k < (long)sizeof(name));
+		for (j = 0; j < k; j++)
+			name[j] = line[j];
+		name[k] = '\0';
+		for (; k < 20; k++)
+			CHECK(line[k] == ' ');
+		CHECK(line[20] == ' ');
+		CHECK(line[21] == 'R' || line[21] == '-');
+		CHECK(line[22] == 'W' || line[22] == '-');
+		CHECK(line[23] == 'U' || line[23] == '-');
+		CHECK(rt_memeq(line + 24, " (", 2) && line[32] == ')');
+		CHECK(line[26] == 'E' || line[26] == ' ');
+		CHECK(line[27] == 'C' || line[27] == ' ');
+		consdev += line[27] == 'C';
+		if (len > 33)
+		{
+			long a = 0;
+
+			/* " %4d:%d", the terminal's number. */
+			CHECK(line[33] == ' ');
+			for (k = 34; k < len && line[k] == ' '; k++)
+				;
+			for (a = 0; a < len - k && a < (long)sizeof(want) - 2; a++)
+				want[a] = line[k + a];
+			want[a++] = '\n';
+			want[a] = '\0';
+			/* The next name of console/active. */
+			for (a = 0; apos + a < alen && active[apos + a] != ' ' &&
+				    active[apos + a] != '\n'; a++)
+				;
+			CHECK(a == (long)rt_strlen(name) && rt_memeq(active + apos, name, (size_t)a));
+			apos += a + 1;
+			if (rt_streq(name, "tty0"))
+			{
+				char fg[16];
+
+				devnum_text(fg, sizeof(fg), 4, vs.v_active);
+				CHECK(vs.v_active > 0 && rt_streq(want, fg));
+			}
+			else
+			{
+				char path[96];
+				char dev[32];
+
+				path[0] = '\0';
+				rt_cat(path, sizeof(path), "/sys/class/tty/");
+				rt_cat(path, sizeof(path), name);
+				rt_cat(path, sizeof(path), "/dev");
+				CHECK(read_text(path, dev, sizeof(dev)) > 0 && rt_streq(dev, want));
+			}
+		}
+		i += len + 1;
+	}
+	CHECK(apos >= alen);
+	EXPECT(consdev, 1);
+	return CONF_PASS;
+}
+
 static unsigned char dev_buf[65536];
 
 /* mem(4), null(4) and full(4): whole requests, and no use of the buffer. */

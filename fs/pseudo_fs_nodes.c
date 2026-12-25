@@ -292,6 +292,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_timer_list_read);
     pseudo_fs_register("/proc", "kmsg", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_kmsg_read);
+    pseudo_fs_register("/proc", "consoles", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_consoles_read);
     pseudo_fs_register("/proc", "swaps", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_swaps_read);
     pseudo_fs_register("/proc", "vmstat", &proc_static_read_ops,
