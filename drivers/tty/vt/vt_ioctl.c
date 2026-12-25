@@ -158,13 +158,14 @@ static int64_t vt_put(void *arg, const void *value, size_t size)
 static int64_t vt_get_state(void *arg)
 {
 	struct vt_stat st = { .v_active = (unsigned short)(vt_foreground() + 1U) };
+	unsigned short mask;
 	unsigned int i;
 
-	/* Bit n is /dev/tty<n>. */
-	for (i = 0; i < VT_NR_CONSOLES; i++)
+	/* Bit n is /dev/tty<n>, for the consoles a short has a bit for. */
+	for (i = 0, mask = 2; i < VT_NR_CONSOLES && mask; i++, mask <<= 1)
 	{
 		if (vt_in_use(i))
-			st.v_state |= (unsigned short)(1U << (i + 1U));
+			st.v_state |= mask;
 	}
 	return vt_put(arg, &st, sizeof(st));
 }

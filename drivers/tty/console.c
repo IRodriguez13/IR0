@@ -25,6 +25,7 @@
 #include <ir0/file.h>
 #include <ir0/kbd.h>
 #include <ir0/klog.h>
+#include <ir0/kmem.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>
 #include <ir0/sched.h>
@@ -150,10 +151,8 @@ static const struct tty_operations console_tty_ops = {
 };
 
 struct tty_struct console_tty = CON_TTY_INIT;
-/* Consoles 1 and up; tty_init() numbers them. */
-static struct tty_struct vc_ttys[VT_NR_CONSOLES - 1] = {
-	[0 ... VT_NR_CONSOLES - 2] = CON_TTY_INIT,
-};
+/* Consoles 1 and up, allocated and numbered by tty_init(). */
+static struct tty_struct *vc_ttys[VT_NR_CONSOLES - 1];
 
 static devfs_node_t dev_console = {
 	.entry = { .name = "console", .mode = 0620, .device_id = 3,
@@ -225,7 +224,7 @@ static devfs_node_t dev_serial = {
 
 struct tty_struct *vc_tty(unsigned int console)
 {
-	return console == 0 ? &console_tty : &vc_ttys[console - 1];
+	return console == 0 ? &console_tty : vc_ttys[console - 1];
 }
 
 int vt_in_use(unsigned int console)
@@ -237,12 +236,22 @@ int vt_in_use(unsigned int console)
 /* /dev/tty<n>, its terminal and its node. */
 static int vt_register(unsigned int console)
 {
-	struct tty_struct *tty = vc_tty(console);
+	static const struct tty_struct vc_tty_init = CON_TTY_INIT;
+	struct tty_struct *tty;
 	devfs_node_t *node = &vt_nodes[console];
 	char *name = vt_names[console];
 	unsigned int n = console + 1U;
 	size_t i = 0;
 
+	if (console != 0)
+	{
+		tty = kmalloc(sizeof(*tty));
+		if (!tty)
+			return -ENOMEM;
+		*tty = vc_tty_init;
+		vc_ttys[console - 1] = tty;
+	}
+	tty = vc_tty(console);
 	tty->dev = IR0_MKDEV(4, n);
 	tty_register(tty);
 	name[i++] = 't';

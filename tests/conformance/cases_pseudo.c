@@ -525,10 +525,12 @@ int tty_vt_consoles(void)
 	struct vt_stat vs = {0};
 	struct termios t = {0};
 	int free_vt = 0;
+	long getty[6];
 	long tty2;
 	long tty3;
 	long tty0;
 	int was;
+	int i;
 
 	conf_mounts();
 	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
@@ -547,8 +549,19 @@ int tty_vt_consoles(void)
 	EXPECT(S3(SYS_ioctl, tty3, VT_GETSTATE, &vs), 0);
 	EXPECT(vs.v_state & (1U << 2 | 1U << 3), 1U << 2 | 1U << 3);
 	EXPECT(S3(SYS_ioctl, tty3, VT_OPENQRY, &free_vt), 0);
-	CHECK(free_vt == -1 ||
-	      (free_vt >= 1 && free_vt < 16 && !(vs.v_state & 1U << free_vt)));
+	CHECK(free_vt >= 1 && free_vt < 16 && !(vs.v_state & 1U << free_vt));
+	/* With getty on tty1..tty6 a console is still free for X. */
+	for (i = 0; i < 6; i++)
+	{
+		char path[] = "/dev/ttyN";
+
+		path[8] = (char)('1' + i);
+		OK(getty[i], S4(SYS_openat, AT_FDCWD, path, O_RDWR | O_NOCTTY, 0));
+	}
+	EXPECT(S3(SYS_ioctl, tty3, VT_OPENQRY, &free_vt), 0);
+	CHECK(free_vt >= 7);
+	for (i = 0; i < 6; i++)
+		EXPECT(S1(SYS_close, getty[i]), 0);
 
 	was = vs.v_active;
 	EXPECT(S3(SYS_ioctl, tty2, VT_ACTIVATE, 2), 0);

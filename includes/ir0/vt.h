@@ -16,11 +16,12 @@
 
 #pragma once
 
+#include <linux/vt.h>
 #include <stddef.h>
 #include <stdint.h>
 
-/* The consoles there are, of the MAX_NR_CONSOLES Linux numbers. */
-#define VT_NR_CONSOLES 6U
+/* The consoles there are, of the MAX_NR_CONSOLES Linux numbers: one per F-key. */
+#define VT_NR_CONSOLES 12U
 
 /*
  * Console 0 is always there; the others come with vt_allocate() (Linux
