@@ -1194,6 +1194,7 @@ int mm_segv_handler_resumes(void)
  * of its window. They must behave as the hole Linux has there.
  */
 #define LOW_VA 0x600000L
+#define LOW_VA_END 0x800000L
 
 static long map_low(long pages, int prot)
 {
@@ -1267,6 +1268,10 @@ int mm_low_protection(void)
 /* Memory nobody mapped is SIGSEGV, not a page of zeros. */
 int mm_low_unmapped_segv(void)
 {
+	extern char __executable_start[];
+
+	/* The runner itself, up to its heap, lies outside the window. */
+	CHECK(S1(SYS_brk, 0) <= LOW_VA || (long)__executable_start >= LOW_VA_END);
 	EXPECT(child_touch((volatile char *)LOW_VA, 0), SIGSEGV);
 	EXPECT(child_touch((volatile char *)LOW_VA, 1), SIGSEGV);
 	return CONF_PASS;

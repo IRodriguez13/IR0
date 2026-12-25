@@ -42,6 +42,11 @@ ARM64_CC ?= $(shell \
 	elif test -x "$(ARM64_MUSL_CC_ALT)"; then echo "$(ARM64_MUSL_CC_ALT)"; \
 	else command -v aarch64-linux-musl-gcc 2>/dev/null; fi)
 
+# The runner is linked above the low window the mm_low_* cases map
+# (0x600000-0x800000, see cases_mm.c): however much it grows, it never
+# lands on the addresses those cases expect to be free.
+CONF_LINK := -Wl,-Ttext-segment=0x1000000
+
 COMMON_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter \
 	-Wno-unused-but-set-variable \
 	-fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
@@ -98,14 +103,14 @@ $(CONF_FS_LIST): suite.h cases.h $(RED_DIR)/linux_abi_fs.h Makefile | $(BUILD_DI
 $(CONF_FS_BIN): $(CONF_FS_LIST) $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) conformance (fs cases)"
-	@$(CC) $(CFLAGS) -I$(RED_DIR) -I$(BUILD_DIR) -DCONF_CASE_LIST='"fs_cases.h"' -o $@ \
+	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -I$(BUILD_DIR) -DCONF_CASE_LIST='"fs_cases.h"' -o $@ \
 		$(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 $(CONF_BIN): $(CONF_SRCS) $(RT_SRCS) $(CONF_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) conformance"
-	@$(CC) $(CFLAGS) -I$(RED_DIR) -o $@ $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
+	@$(CC) $(CFLAGS) $(CONF_LINK) -I$(RED_DIR) -o $@ $(CONF_SRCS) $(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 fuzz: $(FUZZ_BIN)
