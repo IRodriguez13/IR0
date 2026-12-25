@@ -61,7 +61,13 @@ typedef struct simplefs_mount
     struct super_block *sb; /* the VFS mount (fill_super) */
 } simplefs_mount_t;
 
-static simplefs_store_t g_stores[SIMPLEFS_MAX_STORES];
+/*
+ * A slot is allocated the first time a store needs it and then reused,
+ * never freed: a released store is only cleared, as before, so nothing
+ * that still points at it reads freed memory. Unused slots cost no RAM
+ * and the image carries no 230 KiB array.
+ */
+static simplefs_store_t *g_stores[SIMPLEFS_MAX_STORES];
 static simplefs_mount_t g_mounts[SIMPLEFS_MAX_MOUNTS];
 
 static int simplefs_validate_entry_name(const char *name)
@@ -77,10 +83,10 @@ static simplefs_store_t *simplefs_find_store(const char *dev)
 {
     for (int i = 0; i < SIMPLEFS_MAX_STORES; i++)
     {
-        if (!g_stores[i].in_use)
+        if (!g_stores[i] || !g_stores[i]->in_use)
             continue;
-        if (strcmp(g_stores[i].dev, dev) == 0)
-            return &g_stores[i];
+        if (strcmp(g_stores[i]->dev, dev) == 0)
+            return g_stores[i];
     }
     return NULL;
 }
@@ -114,15 +120,23 @@ static simplefs_store_t *simplefs_get_or_create_store(const char *dev)
 
     for (int i = 0; i < SIMPLEFS_MAX_STORES; i++)
     {
-        if (g_stores[i].in_use)
+        simplefs_store_t *st = g_stores[i];
+
+        if (st && st->in_use)
             continue;
-        memset(&g_stores[i], 0, sizeof(g_stores[i]));
-        g_stores[i].in_use = 1;
-        g_stores[i].next_ino = 1;
-        strncpy(g_stores[i].dev, dev, sizeof(g_stores[i].dev) - 1);
-        g_stores[i].dev[sizeof(g_stores[i].dev) - 1] = '\0';
-        g_stores[i].mount_refcount = 0;
-        return &g_stores[i];
+        if (!st)
+        {
+            st = kmalloc(sizeof(*st));
+            if (!st)
+                return NULL;
+            g_stores[i] = st;
+        }
+        memset(st, 0, sizeof(*st));
+        st->in_use = 1;
+        st->next_ino = 1;
+        strncpy(st->dev, dev, sizeof(st->dev) - 1);
+        st->dev[sizeof(st->dev) - 1] = '\0';
+        return st;
     }
     return NULL;
 }
