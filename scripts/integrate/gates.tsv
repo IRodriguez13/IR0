@@ -3,7 +3,7 @@
 # in-tree build is one ISA at a time); inside a lane, gates run in order.
 # x86 and arm64 hold the QEMU guests of each ISA; host holds the builds that
 # boot nothing; hosted holds IR0 hosted (out of tree, build/hosted) and the
-# x86 SMP=n kernel (a clean rebuild of its own). Lanes are balanced by the
+# SMP=n kernels (a clean rebuild of their own). Lanes are balanced by the
 # times in the gate's summary-<lane>.txt.
 # The in-guest suite is one boot per ISA: ir0-conformance-<isa> runs the
 # conformance cases, the Linux ABI groups (tests/conformance/suite.h) and the
@@ -48,6 +48,6 @@ ir0-selftest-panic-nested-arm64	arm64	full	qemu	ir0-selftest-panic-nested-arm64
 ir0-selftest-dyn-hello-arm64	arm64	full	qemu	ir0-selftest-dyn-hello-arm64
 ir0-selftest-serial-input-arm64	arm64	full	qemu	ir0-selftest-serial-input-arm64
 ir0-selftest-bigmem-arm64	arm64	full	qemu,bigmem	ir0-selftest-bigmem-arm64
-up-smoke-arm64	arm64	full	qemu,link,bg	up-smoke-arm64
+up-smoke-arm64	hosted	full	qemu,link,bg	up-smoke-arm64
 hosted-tests	hosted	quick,full	link,bg	hosted-tests
 conformance-hosted	hosted	full	link,bg	ir0-conformance-hosted
