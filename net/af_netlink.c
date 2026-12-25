@@ -4,11 +4,11 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: af_netlink.c
- * Description: AF_NETLINK sockets (Linux net/netlink/af_netlink.c) for
- * NETLINK_ROUTE: a port id per socket, requests to the kernel answered at
- * once by rtnetlink (net/rtnetlink.rs), and the answers queued as
- * datagrams that recvmsg(2) takes one at a time, MSG_PEEK and MSG_TRUNC
- * as Linux has them. No multicast groups yet: bind() takes none.
+ * Description: AF_NETLINK sockets (Linux net/netlink/af_netlink.c): a port
+ * id per socket, requests to the kernel answered at once by the handler of
+ * the socket's protocol (netlink_kernels[]), the multicast groups a socket
+ * joins, and what it receives queued as datagrams that recvmsg(2) takes one
+ * at a time, MSG_PEEK and MSG_TRUNC as Linux has them.
  */
 
 #include "sock.h"
@@ -21,9 +21,16 @@
 #include <string.h>
 
 #define NETLINK_ROUTE		0
+#define NETLINK_GENERIC		16
 #define SOL_NETLINK		270
+#define NETLINK_ADD_MEMBERSHIP	1
+#define NETLINK_DROP_MEMBERSHIP	2
+#define NETLINK_BROADCAST_ERROR	4
+#define NETLINK_NO_ENOBUFS	5
 #define NETLINK_EXT_ACK		11
 #define NETLINK_GET_STRICT_CHK	12
+/* The groups a socket can join: rtnetlink's go up to RTNLGRP_MAX (40s). */
+#define NETLINK_GROUPS		64u
 #define NETLINK_REQ_MAX		(32u * 1024u)
 /* A dump datagram, as Linux sizes them (min(PAGE_SIZE, 8192)). */
 #define NETLINK_DUMP_SIZE	4096u
@@ -44,10 +51,25 @@ struct nl_dgram
 	uint8_t data[];
 };
 
+/* Linux struct netlink_kernel_cfg: a protocol the kernel answers. */
+struct netlink_kernel
+{
+	int protocol;
+	netlink_rcv_t rcv;
+};
+
+/* The protocols socket(AF_NETLINK) creates; a new one is a new entry. */
+static const struct netlink_kernel netlink_kernels[] = {
+	{ NETLINK_ROUTE, rtnetlink_rcv },
+	{ NETLINK_GENERIC, genetlink_rcv },
+};
+
 struct netlink_sock
 {
 	struct socket sock;
+	const struct netlink_kernel *kernel;
 	uint32_t portid;		/* 0 until bound */
+	uint64_t groups;		/* bit n-1: group n joined */
 	struct nl_dgram *head;
 	struct nl_dgram **tail;
 	size_t queued;
@@ -101,10 +123,14 @@ static int netlink_bind(struct socket *sock, const union sock_kaddr *addr, sockl
 
 	if (len < sizeof(*nla) || nla->nl_family != AF_NETLINK)
 		return -EINVAL;
-	if (nla->nl_groups)
-		return -EPERM;		/* no multicast groups yet */
+	/*
+	 * Linux netlink_bind(): nl_groups replaces the first 32 groups. Both
+	 * protocols let any user listen (NL_CFG_F_NONROOT_RECV).
+	 */
 	mutex_lock(&nl_lock);
 	ret = nl_insert(nl_sk(sock), nla->nl_pid);
+	if (!ret)
+		nl_sk(sock)->groups = (nl_sk(sock)->groups & ~0xffffffffull) | nla->nl_groups;
 	mutex_unlock(&nl_lock);
 	return ret;
 }
@@ -117,6 +143,7 @@ static int netlink_getname(struct socket *sock, union sock_kaddr *addr, int peer
 	nla->nl_family = AF_NETLINK;
 	/* The peer is the kernel, port 0. */
 	nla->nl_pid = peer ? 0 : nl_sk(sock)->portid;
+	nla->nl_groups = peer ? 0 : (uint32_t)nl_sk(sock)->groups;
 	return sizeof(*nla);
 }
 
@@ -172,7 +199,7 @@ static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
 	mutex_lock(&nl_lock);
 	ret = nl_insert(nl, 0);
 	if (!ret)
-		rtnetlink_rcv(req, len, nl->portid, scratch, NETLINK_DUMP_SIZE, nl);
+		nl->kernel->rcv(req, len, nl->portid, scratch, NETLINK_DUMP_SIZE, nl);
 	mutex_unlock(&nl_lock);
 	kfree(req);
 	kfree(scratch);
@@ -228,14 +255,43 @@ static int netlink_readable(struct socket *sock)
 static int netlink_setsockopt(struct socket *sock, int level, int name, const void *val,
 			      socklen_t len)
 {
-	(void)sock;
-	(void)val;
+	struct netlink_sock *nl = nl_sk(sock);
+	uint32_t group;
+	int ret = 0;
+
 	if (level != SOL_NETLINK)
 		return -ENOPROTOOPT;
 	if (len < sizeof(int))
 		return -EINVAL;
-	/* Extended acks and strict checks change nothing IR0 answers. */
-	return name == NETLINK_EXT_ACK || name == NETLINK_GET_STRICT_CHK ? 0 : -ENOPROTOOPT;
+	switch (name)
+	{
+	case NETLINK_ADD_MEMBERSHIP:
+	case NETLINK_DROP_MEMBERSHIP:
+		memcpy(&group, val, sizeof(group));
+		if (group == 0 || group > NETLINK_GROUPS)
+			return -EINVAL;
+		/* Linux autobinds the socket that joins a group. */
+		mutex_lock(&nl_lock);
+		ret = nl_insert(nl, 0);
+		if (!ret && name == NETLINK_ADD_MEMBERSHIP)
+			nl->groups |= 1ull << (group - 1);
+		else if (!ret)
+			nl->groups &= ~(1ull << (group - 1));
+		mutex_unlock(&nl_lock);
+		return ret;
+	/*
+	 * Extended acks and strict checks change nothing IR0 answers; nor do
+	 * the overflow reports, as a broadcast that finds a full queue is
+	 * dropped either way.
+	 */
+	case NETLINK_EXT_ACK:
+	case NETLINK_GET_STRICT_CHK:
+	case NETLINK_BROADCAST_ERROR:
+	case NETLINK_NO_ENOBUFS:
+		return 0;
+	default:
+		return -ENOPROTOOPT;
+	}
 }
 
 static void netlink_release(struct socket *sock)
@@ -276,16 +332,24 @@ static const struct proto_ops netlink_ops = {
 
 static int netlink_create(int type, int protocol, struct socket **res)
 {
+	const struct netlink_kernel *kernel = NULL;
 	struct netlink_sock *nl;
+	size_t i;
 
 	if (type != SOCK_RAW && type != SOCK_DGRAM)
 		return -ESOCKTNOSUPPORT;
-	if (protocol != NETLINK_ROUTE)
+	for (i = 0; i < sizeof(netlink_kernels) / sizeof(netlink_kernels[0]); i++)
+	{
+		if (netlink_kernels[i].protocol == protocol)
+			kernel = &netlink_kernels[i];
+	}
+	if (!kernel)
 		return -EPROTONOSUPPORT;
 	nl = kmalloc(sizeof(*nl));
 	if (!nl)
 		return -ENOMEM;
 	memset(nl, 0, sizeof(*nl));
+	nl->kernel = kernel;
 	nl->tail = &nl->head;
 	nl->sock.ops = &netlink_ops;
 	nl->sock.type = type;

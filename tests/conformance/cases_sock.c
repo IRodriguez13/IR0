@@ -1380,6 +1380,148 @@ int sock_rtnetlink_dumps(void)
 	return CONF_PASS;
 }
 
+#define NL_GENERIC	16
+#define SOL_NETLINK_	270
+#define NL_ADD_MEMBERSHIP	1
+#define NL_DROP_MEMBERSHIP	2
+#define NL_BROADCAST_ERROR	4
+#define NL_NO_ENOBUFS	5
+
+struct sockaddr_nl_
+{
+	uint16_t family;
+	uint16_t pad;
+	uint32_t pid;
+	uint32_t groups;
+};
+
+/*
+ * A NETLINK_ROUTE socket joins multicast groups by bind(2) (the first 32)
+ * and NETLINK_ADD_MEMBERSHIP (any), as dhcpcd's and ip monitor's do; any
+ * user may listen to rtnetlink. getsockname(2) reports the first 32.
+ */
+int sock_netlink_groups(void)
+{
+	struct sockaddr_nl_ a = { AF_NETLINK, 0, 0, 0x555 };
+	unsigned int alen = sizeof(a);
+	long state = 0;
+	int v = 1;
+	long fd;
+	long pid;
+	int status;
+
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE));
+	EXPECT(S3(SYS_bind, fd, &a, sizeof(a)), 0);
+	a.groups = 0;
+	EXPECT(S3(SYS_getsockname, fd, &a, &alen), 0);
+	EXPECT(a.groups, 0x555);
+	CHECK(a.pid != 0);
+	v = 33;
+	EXPECT(S5(SYS_setsockopt, fd, SOL_NETLINK_, NL_ADD_MEMBERSHIP, &v, sizeof(v)), 0);
+	EXPECT(S5(SYS_setsockopt, fd, SOL_NETLINK_, NL_DROP_MEMBERSHIP, &v, sizeof(v)), 0);
+	v = 1;
+	EXPECT(S5(SYS_setsockopt, fd, SOL_NETLINK_, NL_DROP_MEMBERSHIP, &v, sizeof(v)), 0);
+	alen = sizeof(a);
+	EXPECT(S3(SYS_getsockname, fd, &a, &alen), 0);
+	EXPECT(a.groups, 0x554);
+	v = 0;
+	EXPECT_ERR(S5(SYS_setsockopt, fd, SOL_NETLINK_, NL_ADD_MEMBERSHIP, &v, sizeof(v)),
+		   EINVAL);
+	v = 1;
+	EXPECT(S5(SYS_setsockopt, fd, SOL_NETLINK_, NL_BROADCAST_ERROR, &v, sizeof(v)), 0);
+	EXPECT(S5(SYS_setsockopt, fd, SOL_NETLINK_, NL_NO_ENOBUFS, &v, sizeof(v)), 0);
+	/* A socket in groups still answers requests. */
+	CHECK(nl_dump(fd, RTM_GETLINK_, RTM_NEWLINK_, 1, see_link, &state) >= 1);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		struct sockaddr_nl_ b = { AF_NETLINK, 0, 0, 0x10 };
+		long s;
+
+		if (S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+			S1(SYS_exit, 2);
+		s = S3(SYS_socket, AF_NETLINK, SOCK_RAW, NL_ROUTE);
+		S1(SYS_exit, s >= 0 && S3(SYS_bind, s, &b, sizeof(b)) == 0 ? 0 : 1);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
+struct genl_req
+{
+	uint32_t len;
+	uint16_t type;
+	uint16_t flags;
+	uint32_t seq;
+	uint32_t pid;
+	uint8_t cmd;
+	uint8_t version;
+	uint16_t reserved;
+	uint16_t alen;
+	uint16_t atype;
+	char name[12];
+};
+
+/* Ask the controller for family @name: the answer's length, or -1. */
+static long genl_getfamily(long fd, const char *name, uint16_t flags, uint8_t *buf,
+			   size_t cap)
+{
+	struct genl_req req = { 0, 0x10, flags, 7, 0, 3, 1, 0, 0, 2, { 0 } };
+	size_t n = rt_strlen(name) + 1;
+
+	__builtin_memcpy(req.name, name, n);
+	req.alen = (uint16_t)(4 + n);
+	req.len = (uint32_t)(20 + ((req.alen + 3u) & ~3u));
+	if (S6(SYS_sendto, fd, &req, req.len, 0, 0, 0) != (long)req.len)
+		return -1;
+	return S6(SYS_recvfrom, fd, buf, cap, 0, 0, 0);
+}
+
+/*
+ * NETLINK_GENERIC: the controller, nlctrl (family 0x10), describes itself
+ * when asked by name or in a dump; a family IR0 does not have, as nl80211
+ * without wireless, answers ENOENT (Linux ctrl_getfamily()).
+ */
+int sock_genetlink_ctrl(void)
+{
+	static uint8_t buf[4096];
+	const uint8_t *id;
+	const char *name;
+	long fd, n, off;
+
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_GENERIC));
+	OK(n, genl_getfamily(fd, "nlctrl", 0x5, buf, sizeof(buf)));
+	CHECK(n >= 20);
+	EXPECT(*(uint16_t *)(buf + 4), 0x10);
+	EXPECT(buf[16], 1);
+	id = nl_attr(buf + 16, (uint32_t)n - 16, 4, 1);
+	name = (const char *)nl_attr(buf + 16, (uint32_t)n - 16, 4, 2);
+	CHECK(id && *(const uint16_t *)id == 0x10);
+	CHECK(name && rt_streq(name, "nlctrl"));
+	/* NLM_F_ACK: the answer, then the ack. */
+	OK(n, S6(SYS_recvfrom, fd, buf, sizeof(buf), 0, 0, 0));
+	EXPECT(*(uint16_t *)(buf + 4), NL_ERROR);
+	EXPECT(*(int32_t *)(buf + 16), 0);
+	OK(n, genl_getfamily(fd, "nl80211", 0x1, buf, sizeof(buf)));
+	EXPECT(*(uint16_t *)(buf + 4), NL_ERROR);
+	EXPECT(*(int32_t *)(buf + 16), -ENOENT);
+	OK(n, genl_getfamily(fd, "", NL_F_REQ_DUMP, buf, sizeof(buf)));
+	EXPECT(*(uint16_t *)(buf + 4), 0x10);
+	EXPECT(*(uint16_t *)(buf + 6) & 0x2, 0x2);
+	/* The dump ends with NLMSG_DONE, in the same datagram or the next. */
+	off = (*(uint32_t *)buf + 3u) & ~3u;
+	if (off >= n)
+	{
+		OK(n, S6(SYS_recvfrom, fd, buf, sizeof(buf), 0, 0, 0));
+		off = 0;
+	}
+	EXPECT(*(uint16_t *)(buf + off + 4), NL_DONE);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* What getsockopt(2) says of @name on @s, or -1. */
 static long sock_buf(long s, int name)
 {

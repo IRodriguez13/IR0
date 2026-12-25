@@ -60,7 +60,12 @@ int netlink_deliver(void *sink, const uint8_t *msg, size_t len);
 
 /*
  * Answer the messages of @req (@len bytes from port @portid) into @sink,
- * building each datagram in @scratch (@cap bytes). Rust, net/rtnetlink.rs.
+ * building each datagram in @scratch (@cap bytes). Rust: net/rtnetlink.rs
+ * for NETLINK_ROUTE, net/genetlink.rs for NETLINK_GENERIC.
  */
+typedef void (*netlink_rcv_t)(const uint8_t *req, size_t len, uint32_t portid,
+			      uint8_t *scratch, size_t cap, void *sink);
 void rtnetlink_rcv(const uint8_t *req, size_t len, uint32_t portid, uint8_t *scratch,
+		   size_t cap, void *sink);
+void genetlink_rcv(const uint8_t *req, size_t len, uint32_t portid, uint8_t *scratch,
 		   size_t cap, void *sink);

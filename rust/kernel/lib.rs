@@ -95,8 +95,16 @@ mod bluetooth;
 mod partition;
 
 #[deny(unsafe_code)]
+#[path = "../../net/nlmsg.rs"]
+mod nlmsg;
+
+#[deny(unsafe_code)]
 #[path = "../../net/rtnetlink.rs"]
 mod rtnetlink;
+
+#[deny(unsafe_code)]
+#[path = "../../net/genetlink.rs"]
+mod genetlink;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]

@@ -190,6 +190,7 @@ ASCII:
 | Drivers | `net_stack_probe_drivers()` (etapa NETWORK del bootstrap) recorre la tabla de drivers |
 | Interrupts | Las NIC piden su línea con `irq_request()`; el ISR x86 llama a `net_stack_handle_irq()`, que las despacha y hace poll de los dispositivos sin IRQ |
 | Syscalls | socket/bind/listen/accept/connect/send/recv → `net/socket_sys.c` |
+| netlink | NETLINK_ROUTE (`net/rtnetlink.rs`) y NETLINK_GENERIC sólo con su controlador (`net/genetlink.rs`); ambos parsean con `net/nlmsg.rs`; los sockets se unen a grupos multicast |
 | procfs | `/proc/netinfo`, `/proc/net/{dev,route,pnp,tcp,udp,raw,unix}`; `pnp` da el servidor de nombres del DHCP con la sintaxis de resolv.conf |
 | ISD | applets BusyBox / smokes de red |
 

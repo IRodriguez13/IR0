@@ -30,7 +30,8 @@
 | UDP / TCP | sí | sí | un solo outbound wire client | — |
 | DNS | parcial | sí (L7) | QEMU user DNS `10.0.2.3` | `nslookup` |
 | virtio-net / RTL8139 | sí | smoke | — | — |
-| AF_NETLINK / ip(8) | **no** | — | no fingir netlink | — |
+| AF_NETLINK NETLINK_ROUTE | parcial | sí | RTM_GETLINK/GETADDR (dump o uno); grupos multicast por bind/ADD_MEMBERSHIP, sin notificaciones aún | getifaddrs, `ip link`, `ip addr` |
+| AF_NETLINK NETLINK_GENERIC | parcial | sí | sólo nlctrl (0x10); otra familia: ENOENT | dhcpcd (nl80211 ausente) |
 | DHCP client userspace | bloqueado | — | — | `udhcpc` off |
 
 ## Smokes verificados (2026-07-30)
