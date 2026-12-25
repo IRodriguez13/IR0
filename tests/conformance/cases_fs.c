@@ -2581,6 +2581,39 @@ int fs_opath_names_symlink(void)
 	return CONF_PASS;
 }
 
+/*
+ * symlinkat(2) with a directory descriptor makes the link in that
+ * directory (Linux do_symlinkat()): a bad descriptor is EBADF, a file's
+ * ENOTDIR, an existing name EEXIST.
+ */
+int fs_symlinkat_dirfd(void)
+{
+	struct stat st;
+	char buf[32];
+	long dfd, fd;
+
+	(void)S3(SYS_unlinkat, AT_FDCWD, "sld/l", 0);
+	(void)S3(SYS_unlinkat, AT_FDCWD, "sld/f", 0);
+	(void)S3(SYS_unlinkat, AT_FDCWD, "sld", AT_REMOVEDIR);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "sld", 0755), 0);
+	OK(dfd, S4(SYS_openat, AT_FDCWD, "sld", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(S3(SYS_symlinkat, "target", dfd, "l"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "sld/l", &st, AT_SYMLINK_NOFOLLOW), 0);
+	CHECK(S_ISLNK(st.st_mode));
+	EXPECT(S4(SYS_readlinkat, dfd, "l", buf, sizeof(buf)), 6);
+	CHECK(rt_memeq(buf, "target", 6));
+	EXPECT_ERR(S3(SYS_symlinkat, "other", dfd, "l"), EEXIST);
+	EXPECT_ERR(S3(SYS_symlinkat, "t", 9999, "x"), EBADF);
+	OK(fd, S4(SYS_openat, dfd, "f", O_CREAT | O_WRONLY, 0644));
+	EXPECT_ERR(S3(SYS_symlinkat, "t", fd, "x"), ENOTDIR);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, dfd, "l", 0), 0);
+	EXPECT(S3(SYS_unlinkat, dfd, "f", 0), 0);
+	EXPECT(S1(SYS_close, dfd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "sld", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
 /* The mtime of @path, -1 on error. */
 static long mtime_of(const char *path)
 {

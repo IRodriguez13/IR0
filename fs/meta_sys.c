@@ -419,8 +419,6 @@ int64_t sys_symlink(const char *target, const char *linkpath)
 
 int64_t sys_symlinkat(const char *target, int dirfd, const char *linkpath)
 {
-  if (dirfd != IR0_AT_FDCWD)
-    return -ENOSYS;
   return do_symlinkat(target, dirfd, linkpath);
 }
 
