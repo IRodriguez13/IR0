@@ -44,6 +44,8 @@ int linux_open_flags_to_ir0(int linux_flags)
         ir0 |= IR0_O_TMPFILE;
     if (linux_flags & (int)LINUX_O_NOCTTY)
         ir0 |= IR0_O_NOCTTY;
+    if (linux_flags & (int)LINUX_O_LARGEFILE)
+        ir0 |= IR0_O_LARGEFILE;
 
     return ir0;
 }
@@ -64,6 +66,8 @@ int ir0_open_flags_to_linux(int ir0_flags)
         linux_flags |= (int)LINUX_O_PATH;
     if (ir0_flags & IR0_O_NOATIME)
         linux_flags |= (int)LINUX_O_NOATIME;
+    if (ir0_flags & IR0_O_LARGEFILE)
+        linux_flags |= (int)LINUX_O_LARGEFILE;
 
     return linux_flags;
 }

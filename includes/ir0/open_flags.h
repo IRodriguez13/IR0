@@ -42,6 +42,8 @@
 #define IR0_O_TMPFILE   0x8000000
 /* O_NOCTTY: for open() of a terminal; F_GETFL does not report it. */
 #define IR0_O_NOCTTY    0x10000000
+/* O_LARGEFILE: open(2) sets it on 64-bit (Linux force_o_largefile()). */
+#define IR0_O_LARGEFILE 0x20000000
 
 /*
  * Linux open(2) status flag bits (uapi). Must not appear in flags passed

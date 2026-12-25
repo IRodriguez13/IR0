@@ -2548,6 +2548,31 @@ int fs_chmod_follows_symlink(void)
 }
 
 /*
+ * open(2) on a 64-bit kernel always sets O_LARGEFILE, which F_GETFL then
+ * reports (Linux force_o_largefile()); O_PATH keeps it out, and a pipe
+ * never had it.
+ */
+int fs_open_reports_largefile(void)
+{
+	long fd, pfd;
+	int p[2];
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/", O_RDONLY | O_DIRECTORY, 0));
+	CHECK(S2(SYS_fcntl, fd, F_GETFL) & O_LARGEFILE);
+	OK(pfd, S4(SYS_openat, AT_FDCWD, "/", O_PATH, 0));
+	CHECK(!(S2(SYS_fcntl, pfd, F_GETFL) & O_LARGEFILE));
+	EXPECT(S2(SYS_pipe2, p, 0), 0);
+	CHECK(!(S2(SYS_fcntl, p[0], F_GETFL) & O_LARGEFILE));
+	EXPECT(S3(SYS_fcntl, fd, F_SETFL, O_NONBLOCK), 0);
+	CHECK(S2(SYS_fcntl, fd, F_GETFL) & O_LARGEFILE);
+	S1(SYS_close, p[0]);
+	S1(SYS_close, p[1]);
+	S1(SYS_close, pfd);
+	S1(SYS_close, fd);
+	return CONF_PASS;
+}
+
+/*
  * O_PATH names a file without opening it (Linux do_o_path()): a directory
  * opens without O_DIRECTORY and, with O_NOFOLLOW, a symlink opens itself,
  * which fstat(2) describes and readlinkat(fd, "") reads. Without O_PATH,

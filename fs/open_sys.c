@@ -469,6 +469,8 @@ int64_t file_open_fd(const char *kpath, int flags)
 /* Open file and return file descriptor */
 int64_t sys_open(const char *pathname, int flags, mode_t mode)
 {
+  /* Linux force_o_largefile(): every open is large on 64-bit. */
+  flags |= (int)LINUX_O_LARGEFILE;
   char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!path_copy)
     return -ENOMEM;
@@ -521,6 +523,8 @@ int64_t sys_creat(const char *pathname, mode_t mode)
  */
 int64_t sys_openat(int dirfd, const char *pathname, int flags, mode_t mode)
 {
+  /* Linux force_o_largefile(): every open is large on 64-bit. */
+  flags |= (int)LINUX_O_LARGEFILE;
   char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!resolved)
     return -ENOMEM;

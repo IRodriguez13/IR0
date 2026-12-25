@@ -863,7 +863,8 @@ static void fcntl_setfl(struct file *f, int arg)
   unsigned long irqf = ir0_spin_lock_irqsave(&setfl_lock);
 
   f->flags = (f->flags & (O_ACCMODE | IR0_O_DIRECT | IR0_O_DIRECTORY |
-                          IR0_O_PATH)) | settable | (arg & O_ASYNC);
+                          IR0_O_PATH | IR0_O_LARGEFILE)) |
+             settable | (arg & O_ASYNC);
   if (f->flags & O_ASYNC)
     io_async_used = 1;
   if (vf)
