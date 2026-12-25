@@ -21,13 +21,12 @@ static struct ir0_swap_area g_areas[IR0_SWAP_MAX_AREAS];
 /* Guards g_areas (bitmaps, reference counts, in-use counts). */
 static ir0_spinlock_t swap_area_lock = IR0_SPINLOCK_INIT(IR0_LOCK_RECLAIM);
 static int g_inited;
+/*
+ * Linux least_priority: an area turned on without SWAP_FLAG_PREFER takes
+ * the next priority below the last one given that way, -2 first.
+ */
+static int least_priority = -1;
 
-static int prio_from_flags(int flags)
-{
-	if (flags & SWAP_FLAG_PREFER)
-		return flags & SWAP_FLAG_PRIO_MASK;
-	return 0;
-}
 
 static int bitmap_test(const uint8_t *map, uint32_t bit)
 {
@@ -118,7 +117,6 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	struct ir0_swap_area *slot = NULL;
 	size_t bitmap_bytes;
 	unsigned i;
-	int prio = prio_from_flags(flags);
 
 	if (!path || path[0] == '\0' || !extents || nextent == 0)
 		return -EINVAL;
@@ -170,7 +168,8 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	bitmap_set(slot->bitmap, 0);
 	slot->refs[0] = 1;
 	slot->kind = kind;
-	slot->prio = prio;
+	slot->prio = (flags & SWAP_FLAG_PREFER) ? (flags & SWAP_FLAG_PRIO_MASK) :
+						 --least_priority;
 	slot->dev = dev;
 	slot->last_page = last_page;
 	slot->nextent = nextent;
@@ -211,6 +210,18 @@ int ir0_swap_area_remove(const char *path)
 				ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);
 				return rc < 0 ? rc : -EBUSY;
 			}
+		}
+		/* Linux swapoff: the areas given lower ones move up one. */
+		if (g_areas[i].prio < 0)
+		{
+			unsigned j;
+
+			for (j = 0; j < IR0_SWAP_MAX_AREAS; j++)
+			{
+				if (g_areas[j].used && g_areas[j].prio < g_areas[i].prio)
+					g_areas[j].prio++;
+			}
+			least_priority++;
 		}
 		area_free_meta(&g_areas[i]);
 		ir0_spin_unlock_irqrestore(&swap_area_lock, irq_flags);

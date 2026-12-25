@@ -1541,6 +1541,70 @@ int mm_swap_pressure(void)
 	return result;
 }
 
+/* Does /proc/swaps hold @want? */
+static int swaps_has(const char *want)
+{
+	static char text[2048];
+	size_t wl = rt_strlen(want);
+	long fd = S4(SYS_openat, AT_FDCWD, "/proc/swaps", O_RDONLY, 0);
+	long len;
+
+	if (fd < 0)
+		return 0;
+	len = S3(SYS_read, fd, text, sizeof(text));
+	(void)S1(SYS_close, fd);
+	for (long i = 0; i + (long)wl <= len; i++)
+	{
+		if (rt_memeq(text + i, want, wl))
+			return 1;
+	}
+	return 0;
+}
+
+/* A swap file of @pages pages at @path, every block written. */
+static int swap_file_make(const char *path, char *page, unsigned int pages)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_CREAT | O_RDWR, 0600);
+	unsigned int i;
+
+	if (fd < 0)
+		return CONF_FAIL;
+	for (i = 1; i <= pages; i++)
+	{
+		if (S4(SYS_pwrite64, fd, page, PG, i * PG) != PG)
+			return CONF_FAIL;
+	}
+	if (swap_make(fd, page, pages) != CONF_PASS || S1(SYS_fsync, fd) != 0)
+		return CONF_FAIL;
+	return S1(SYS_close, fd) == 0 ? CONF_PASS : CONF_FAIL;
+}
+
+/*
+ * Linux least_priority: areas turned on without SWAP_FLAG_PREFER get -2,
+ * -3, ...; turning one off moves those below it up one.
+ */
+int mm_swap_default_priority(void)
+{
+	long page;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(1, PROT_READ | PROT_WRITE));
+	(void)S5(SYS_mount, "proc", "/proc", "proc", 0, 0);
+	EXPECT(swap_file_make("/swap-p1", (char *)page, 16), CONF_PASS);
+	EXPECT(swap_file_make("/swap-p2", (char *)page, 16), CONF_PASS);
+	EXPECT(S2(SYS_swapon, "/swap-p1", 0), 0);
+	EXPECT(S2(SYS_swapon, "/swap-p2", 0), 0);
+	CHECK(swaps_has("\t-2\n") && swaps_has("\t-3\n"));
+	EXPECT(S1(SYS_swapoff, "/swap-p1"), 0);
+	CHECK(swaps_has("\t-2\n") && !swaps_has("\t-3\n"));
+	EXPECT(S1(SYS_swapoff, "/swap-p2"), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-p1", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "/swap-p2", 0), 0);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return CONF_PASS;
+}
+
 /* The same on a file of the root filesystem; one with holes is no area. */
 int mm_swap_file(void)
 {
