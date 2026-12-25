@@ -394,8 +394,27 @@ static int ext2_rename(const char *oldpath, const char *newpath)
 	return ret;
 }
 
+/* What @ia names on inode @ino, and its change time (Linux ext2_setattr()). */
+static int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino,
+			    struct ext2_inode *inode, const struct iattr *ia)
+{
+	uid_t owner = inode->i_uid | (uid_t)inode->i_uid_high << 16;
+	gid_t group = inode->i_gid | (gid_t)inode->i_gid_high << 16;
+
+	if (ia->ia_valid & ATTR_UID)
+		owner = ia->ia_uid;
+	if (ia->ia_valid & ATTR_GID)
+		group = ia->ia_gid;
+	ext2_set_owner(inode, owner, group);
+	if (ia->ia_valid & ATTR_MODE)
+		inode->i_mode = (uint16_t)((inode->i_mode & S_IFMT) | (ia->ia_mode & 07777));
+	inode->i_ctime = ext2_now();
+	return ext2_write_inode(v, ino, inode);
+}
+
 static int ext2_chown(const char *path, uid_t owner, gid_t group)
 {
+	struct iattr ia = { .ia_uid = owner, .ia_gid = group };
 	struct ext2_inode inode;
 	struct ext2_vol *v;
 	uint32_t ino;
@@ -404,27 +423,22 @@ static int ext2_chown(const char *path, uid_t owner, gid_t group)
 	if (ret != 0)
 		return ret;
 	/* chown(2): -1 leaves that owner as it is. */
-	if (owner == (uid_t)-1)
-		owner = inode.i_uid | (uid_t)inode.i_uid_high << 16;
-	if (group == (gid_t)-1)
-		group = inode.i_gid | (gid_t)inode.i_gid_high << 16;
-	ext2_set_owner(&inode, owner, group);
-	inode.i_ctime = ext2_now();
-	return ext2_write_inode(v, ino, &inode);
+	if (owner != (uid_t)-1)
+		ia.ia_valid |= ATTR_UID;
+	if (group != (gid_t)-1)
+		ia.ia_valid |= ATTR_GID;
+	return ext2_setattr_ino(v, ino, &inode, &ia);
 }
 
 static int ext2_chmod(const char *path, mode_t mode)
 {
+	struct iattr ia = { .ia_valid = ATTR_MODE, .ia_mode = mode };
 	struct ext2_inode inode;
 	struct ext2_vol *v;
 	uint32_t ino;
 	int ret = ext2_lookup_path(path, &v, &ino, &inode);
 
-	if (ret != 0)
-		return ret;
-	inode.i_mode = (uint16_t)((inode.i_mode & S_IFMT) | (mode & 07777));
-	inode.i_ctime = ext2_now();
-	return ext2_write_inode(v, ino, &inode);
+	return ret != 0 ? ret : ext2_setattr_ino(v, ino, &inode, &ia);
 }
 
 /* Linux setattr_prepare(): who may write a file may only set both to now. */
@@ -578,6 +592,15 @@ static int ext2_ilink(struct inode *inode, struct inode *dir, const char *name)
 			     (uint32_t)dir->i_ino, name);
 }
 
+static int ext2_isetattr(struct inode *inode, const struct iattr *ia)
+{
+	struct ext2_vol *v = ext2_vol_of(inode);
+	struct ext2_inode disk;
+	int ret = ext2_read_inode(v, (uint32_t)inode->i_ino, &disk);
+
+	return ret != 0 ? ret : ext2_setattr_ino(v, (uint32_t)inode->i_ino, &disk, ia);
+}
+
 static const struct vfs_inode_ops ext2_inode_ops = {
 	.lookup = ext2_ilookup,
 	.stat = ext2_istat,
@@ -587,6 +610,7 @@ static const struct vfs_inode_ops ext2_inode_ops = {
 	.evict = ext2_ievict,
 	.tmpfile = ext2_itmpfile,
 	.link = ext2_ilink,
+	.setattr = ext2_isetattr,
 };
 
 struct vfs_ops ext2_ops = {

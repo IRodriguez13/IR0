@@ -282,6 +282,12 @@ int vfs_readlink(const char *path, char *buf, size_t buflen);
 int vfs_readdir(const char *path, struct vfs_dirent *entries, int max);
 int vfs_chown(const char *path, uid_t owner, gid_t group);
 int vfs_chmod(const char *path, mode_t mode);
+/*
+ * fchown(2)/fchmod(2) of open file @f: its inode when the backend changes
+ * attributes by inode (a file with no name included), else its path.
+ */
+int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group);
+int vfs_fchmod(struct vfs_file *f, mode_t mode);
 int vfs_truncate(const char *path, size_t length);
 int vfs_utimens(const char *path, const struct timespec times[2]);
 /*

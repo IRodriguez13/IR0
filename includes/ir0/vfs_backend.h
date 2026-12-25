@@ -17,8 +17,20 @@
 #include <stdint.h>
 #include <ir0/types.h>
 
+/* Linux struct iattr: which attributes a setattr changes (ia_valid). */
+#define ATTR_MODE 0x1u
+#define ATTR_UID 0x2u
+#define ATTR_GID 0x4u
+
 struct vfs_dirent;
 struct inode;
+
+struct iattr {
+	unsigned int ia_valid;
+	mode_t ia_mode;		/* permission bits; the file type stays */
+	uid_t ia_uid;
+	gid_t ia_gid;
+};
 
 /*
  * Operations on a file named by its inode number (Linux inode_operations
@@ -45,6 +57,10 @@ struct inode;
  * @link (optional, Linux inode_operations.link) gives @inode the new
  * name @name, which the VFS has checked is free, in directory @dir of
  * the same filesystem: what linkat(2) of an open file uses.
+ * @setattr (optional, Linux inode_operations.setattr) changes what
+ * @ia->ia_valid names and the change time, the caller having checked the
+ * permission: what fchmod(2) and fchown(2) of an open file use, named or
+ * not. NULL: they go through the path operations.
  */
 struct vfs_inode_ops {
 	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
@@ -59,6 +75,7 @@ struct vfs_inode_ops {
 	void (*release)(struct inode *inode);
 	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);
 	int (*link)(struct inode *inode, struct inode *dir, const char *name);
+	int (*setattr)(struct inode *inode, const struct iattr *ia);
 };
 
 /*

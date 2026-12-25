@@ -1566,6 +1566,36 @@ static int tmpfs_fill_super(struct super_block *vsb, const char *dir)
     return 0;
 }
 
+/* What @ia names, and the change time (Linux shmem_setattr()). */
+static void tmpfs_apply_attr(uint16_t *mode, uint32_t *uid, uint32_t *gid,
+                             struct tmpfs_times *times, const struct iattr *ia)
+{
+    if (ia->ia_valid & ATTR_MODE)
+        *mode = (uint16_t)(((uint32_t)*mode & ~07777U) | ((uint32_t)ia->ia_mode & 07777U));
+    if (ia->ia_valid & ATTR_UID)
+        *uid = (uint32_t)ia->ia_uid;
+    if (ia->ia_valid & ATTR_GID)
+        *gid = (uint32_t)ia->ia_gid;
+    times->ctime = clock_get_current_time();
+}
+
+static int tmpfs_isetattr(struct inode *inode, const struct iattr *ia)
+{
+    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    tmpfs_inode_t *dir;
+
+    if (file)
+    {
+        tmpfs_apply_attr(&file->mode, &file->uid, &file->gid, &file->times, ia);
+        return 0;
+    }
+    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
+    if (!dir)
+        return -ENOENT;
+    tmpfs_apply_attr(&dir->mode, &dir->uid, &dir->gid, &dir->times, ia);
+    return 0;
+}
+
 static const struct vfs_inode_ops tmpfs_inode_ops = {
     .lookup   = tmpfs_ilookup,
     .stat     = tmpfs_istat,
@@ -1575,6 +1605,7 @@ static const struct vfs_inode_ops tmpfs_inode_ops = {
     .evict    = tmpfs_ievict,
     .tmpfile  = tmpfs_itmpfile,
     .link     = tmpfs_ilink,
+    .setattr  = tmpfs_isetattr,
 };
 
 int tmpfs_statfs(const char *path, struct ir0_statfs *buf)

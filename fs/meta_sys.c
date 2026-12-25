@@ -12,6 +12,9 @@
 #include <ir0/inode.h>
 #include <ir0/shmem.h>
 
+/* fs_resolve_fchmodat_path(): the call acts on its dirfd (> 0, not errno). */
+#define FCHMODAT_ON_FD 1
+
 static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
                              size_t bufsiz)
 {
@@ -422,6 +425,11 @@ int64_t sys_symlinkat(const char *target, int dirfd, const char *linkpath)
   return do_symlinkat(target, dirfd, linkpath);
 }
 
+/*
+ * The file fchmodat2(2)/fchownat(2) act on, as a path in @resolved; or
+ * FCHMODAT_ON_FD when it is @dirfd itself (an empty path, AT_EMPTY_PATH),
+ * which may have no name left.
+ */
 static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resolved,
                                   size_t resolved_sz, int flags)
 {
@@ -443,6 +451,8 @@ static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resol
   {
     if (!(flags & IR0_AT_EMPTY_PATH))
       return -ENOENT;
+    if (dirfd != IR0_AT_FDCWD)
+      return FCHMODAT_ON_FD;
     return fs_resolve_at_empty(dirfd, resolved, resolved_sz);
   }
 
@@ -453,41 +463,50 @@ static int fs_resolve_fchmodat_path(int dirfd, const char *pathname, char *resol
   return rc;
 }
 
-int64_t sys_fchmod(int fd, mode_t mode)
+/* fchmod(2) of @fd: through its open file, which may have no name. */
+static int64_t fd_chmod(int fd, mode_t mode)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  stat_t st;
+  struct file *f __free(fput) = fget(fd);
+  char *resolved __free(kfree) = NULL;
   int rc;
 
+  if (!f)
+    return -EBADF;
+  if (file_vfs(f))
+    return vfs_fchmod(file_vfs(f), mode);
+  resolved = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
   rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
+  return rc != 0 ? rc : vfs_chmod(resolved, mode);
+}
 
-  rc = vfs_stat(resolved, &st);
-  if (rc != 0)
-    return rc;
+/* fchown(2) of @fd: through its open file, which may have no name. */
+static int64_t fd_chown(int fd, uid_t owner, gid_t group)
+{
+  struct file *f __free(fput) = fget(fd);
+  char *resolved __free(kfree) = NULL;
+  int rc;
 
-  if (process_get_current()->euid != ROOT_UID && process_get_current()->euid != st.st_uid)
-    return -EPERM;
+  if (!f)
+    return -EBADF;
+  if (file_vfs(f))
+    return vfs_fchown(file_vfs(f), owner, group);
+  resolved = kmalloc(VFS_PATH_MAX);
+  if (!resolved)
+    return -ENOMEM;
+  rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
+  return rc != 0 ? rc : vfs_chown(resolved, owner, group);
+}
 
-  return vfs_chmod(resolved, mode);
+int64_t sys_fchmod(int fd, mode_t mode)
+{
+  return fd_chmod(fd, mode);
 }
 
 int64_t sys_fchown(int fd, uid_t owner, gid_t group)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
-
-  rc = fs_resolve_at_empty(fd, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  /* vfs_chown() applies the Linux ownership rules. */
-  return vfs_chown(resolved, owner, group);
+  return fd_chown(fd, owner, group);
 }
 
 int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags)
@@ -495,23 +514,17 @@ int64_t sys_fchmodat2(int dirfd, const char *pathname, mode_t mode, int flags)
   char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!resolved)
     return -ENOMEM;
-  stat_t st;
   int rc;
 
   if (!process_get_current())
     return -ESRCH;
 
   rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, VFS_PATH_MAX, flags);
+  if (rc == FCHMODAT_ON_FD)
+    return fd_chmod(dirfd, mode);
   if (rc != 0)
     return rc;
-
-  rc = vfs_stat(resolved, &st);
-  if (rc != 0)
-    return rc;
-
-  if (process_get_current()->euid != ROOT_UID && process_get_current()->euid != st.st_uid)
-    return -EPERM;
-
+  /* vfs_chmod() applies the Linux permission rule. */
   return vfs_chmod(resolved, mode);
 }
 
@@ -533,9 +546,10 @@ int64_t sys_fchownat(int dirfd, const char *pathname, uid_t owner, gid_t group,
     return -ESRCH;
 
   rc = fs_resolve_fchmodat_path(dirfd, pathname, resolved, VFS_PATH_MAX, flags);
+  if (rc == FCHMODAT_ON_FD)
+    return fd_chown(dirfd, owner, group);
   if (rc != 0)
     return rc;
-
   /* vfs_chown() applies the Linux ownership rules. */
   return vfs_chown(resolved, owner, group);
 }

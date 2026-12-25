@@ -377,6 +377,22 @@ int inode_truncate(struct inode *inode, size_t length)
 	return ret;
 }
 
+int inode_setattr(struct inode *inode, const struct iattr *ia)
+{
+	struct vfs_ops *fs;
+	int ret;
+
+	if (!inode || !ia)
+		return -EINVAL;
+	fs = inode->i_sb->s_op;
+	if (!fs->iops->setattr)
+		return -ENOSYS;
+	vfs_fs_op_acquire();
+	ret = fs->iops->setattr(inode, ia);
+	vfs_fs_op_release();
+	return ret;
+}
+
 int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 		       off_t offset, size_t *done)
 {

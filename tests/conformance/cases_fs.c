@@ -32,6 +32,8 @@ static const char hello[] = "hello world";
 /* ext2 writers at once, and what each one writes in 1 KiB pieces. */
 #define EXT2_WRITERS 4
 #define EXT2_WRITER_KB 400
+#define TMPFILE_UID 1
+#define TMPFILE_GID 2
 
 int fs_open_creat_excl(void)
 {
@@ -1407,6 +1409,63 @@ int fs_o_tmpfile(void)
 	EXPECT(S1(SYS_chdir, ".."), 0);
 	EXPECT(S2(SYS_umount2, dir, 0), 0);
 	return CONF_PASS;
+}
+
+/*
+ * The attributes of an O_TMPFILE file in @dir, before and after it is
+ * named: fchmod(2), fchown(2) and fchownat(2) AT_EMPTY_PATH act on the
+ * open file, which has no name (systemd's fopen_temporary(): fchmod then
+ * linkat). A chown of a non-directory drops S_ISUID (chown_common()).
+ */
+static int tmpfile_attributes(const char *dir)
+{
+	char named[64];
+	struct stat st;
+	long fd;
+
+	named[0] = 0;
+	rt_cat(named, sizeof(named), dir);
+	rt_cat(named, sizeof(named), "/named");
+	OK(fd, S4(SYS_openat, AT_FDCWD, dir, O_TMPFILE | O_WRONLY, 0640));
+	EXPECT(S2(SYS_fchmod, fd, 0444), 0);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	CHECK(S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0444);
+	EXPECT(S3(SYS_fchown, fd, TMPFILE_UID, TMPFILE_GID), 0);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	CHECK(st.st_uid == TMPFILE_UID && st.st_gid == TMPFILE_GID);
+	EXPECT(S3(SYS_fchown, fd, -1, -1), 0);
+	EXPECT(S2(SYS_fchmod, fd, 04755), 0);
+	EXPECT(S5(SYS_fchownat, fd, "", 0, -1, AT_EMPTY_PATH), 0);
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	CHECK(st.st_uid == 0 && st.st_gid == TMPFILE_GID);
+	CHECK((st.st_mode & 07777) == 0755);
+	EXPECT_ERR(S5(SYS_fchownat, fd, "", 0, 0, 0), ENOENT);
+	EXPECT(S5(SYS_linkat, fd, "", AT_FDCWD, named, AT_EMPTY_PATH), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, named, &st, 0), 0);
+	CHECK((st.st_mode & 07777) == 0755 && st.st_nlink == 1);
+	EXPECT(S2(SYS_fchmod, fd, 0600), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, named, &st, 0), 0);
+	CHECK((st.st_mode & 07777) == 0600);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, named, 0), 0);
+	return CONF_PASS;
+}
+
+int fs_o_tmpfile_attributes(void)
+{
+	int r;
+
+	(void)S3(SYS_mkdirat, AT_FDCWD, "ta", 0755);
+	EXPECT(S5(SYS_mount, "tmpfs", "ta", "tmpfs", 0, 0), 0);
+	r = tmpfile_attributes("ta");
+	EXPECT(S2(SYS_umount2, "ta", 0), 0);
+	if (r != CONF_PASS)
+		return r;
+	if (conf_mount_scratch(ext2_scratch, "ext2", "ext2") != 0)
+		return CONF_PASS;
+	r = tmpfile_attributes("t");
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return r;
 }
 
 /*

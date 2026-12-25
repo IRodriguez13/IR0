@@ -140,3 +140,5 @@ int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 int inode_write(struct inode *inode, const void *buf, size_t count,
 		size_t *done, off_t offset);
 int inode_truncate(struct inode *inode, size_t length);
+/* iops->setattr under the fs-op lock; -ENOSYS when the backend has none. */
+int inode_setattr(struct inode *inode, const struct iattr *ia);
