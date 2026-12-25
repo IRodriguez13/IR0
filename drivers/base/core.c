@@ -7,7 +7,8 @@
  * Description: The device model in /sys (Linux drivers/base/core.c, bus.c,
  * class.c and platform.c): device directories with their dev and uevent
  * attributes and their subsystem, device and driver links, the bus and
- * class directories, and /sys/dev.
+ * class directories, and /sys/dev; and the events of their devices on
+ * NETLINK_KOBJECT_UEVENT (Linux lib/kobject_uevent.c).
  */
 
 #include <ir0/device.h>
@@ -17,12 +18,17 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
+#include <ir0/rtnetlink.h>
 #include <ir0/types.h>
 #include <string.h>
 
 #include "base.h"
 
 #define DEV_NAME_MAX 64
+/* Linux UEVENT_BUFFER_SIZE: the event, its variables and their values. */
+#define UEVENT_BUFFER_SIZE 2048
+/* Linux's group of the kernel's events. */
+#define UEVENT_GROUP_KERNEL 1
 
 /* device_create()'s devices, for device_destroy(). */
 struct created_device
@@ -33,6 +39,8 @@ struct created_device
 };
 
 static DEFINE_MUTEX(device_lock);
+static DEFINE_MUTEX(uevent_lock);	/* uevent_seqnum, the order of the events */
+static uint64_t uevent_seqnum;
 static struct created_device *created;
 static struct kobject *virtual_kobj;
 static struct kobject *devnum_kobj[2];	/* /sys/dev/char, /sys/dev/block */
@@ -69,9 +77,132 @@ static ssize_t uevent_show(struct kobject *kobj, const struct attribute *attr, c
 	return more < 0 ? more : len + more;
 }
 
+/* The path of @kobj below /sys, "/devices/..." (Linux kobject_get_path()). */
+static int kobject_path(struct kobject *kobj, char *buf, size_t size)
+{
+	struct kobject *k;
+	size_t len = 0;
+	size_t n;
+
+	for (k = kobj; k; k = k->parent)
+		len += strlen(k->name) + 1;
+	if (len >= size)
+		return -ENAMETOOLONG;
+	buf[len] = '\0';
+	for (k = kobj; k; k = k->parent)
+	{
+		n = strlen(k->name);
+		len -= n;
+		memcpy(buf + len, k->name, n);
+		buf[--len] = '/';
+	}
+	return 0;
+}
+
+/* Linux dev_uevent_name(): the bus of @dev, else its class. */
+static const char *dev_subsystem(const struct device *dev)
+{
+	if (dev->bus)
+		return dev->bus->name;
+	return dev->class ? dev->class->name : NULL;
+}
+
+/*
+ * Linux kobject_uevent_env(): tell NETLINK_KOBJECT_UEVENT's kernel group
+ * that @action happened to @dev: "<action>@<devpath>", then ACTION,
+ * DEVPATH, SUBSYSTEM, the variables of its uevent file, @extra (NULL or
+ * one "NAME=value") and SEQNUM, each ending in a NUL.
+ */
+static int device_uevent(struct device *dev, const char *action, const char *extra)
+{
+	const char *subsystem = dev_subsystem(dev);
+	char *buf;
+	char *path;
+	ssize_t vars;
+	size_t len;
+	ssize_t i;
+	int ret;
+
+	/* A device of no subsystem has no events (Linux kobject_uevent_env()). */
+	if (!subsystem)
+		return 0;
+	buf = kmalloc(UEVENT_BUFFER_SIZE + SYSFS_ATTR_SIZE);
+	if (!buf)
+		return -ENOMEM;
+	path = buf + UEVENT_BUFFER_SIZE;
+	ret = kobject_path(&dev->kobj, path, SYSFS_ATTR_SIZE);
+	if (ret)
+		goto out;
+	len = (size_t)snprintf(buf, UEVENT_BUFFER_SIZE, "%s@%s", action, path) + 1;
+	if (len < UEVENT_BUFFER_SIZE)
+		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "ACTION=%s", action) + 1;
+	if (len < UEVENT_BUFFER_SIZE)
+		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "DEVPATH=%s", path) + 1;
+	if (len < UEVENT_BUFFER_SIZE)
+		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "SUBSYSTEM=%s",
+					subsystem) + 1;
+	/* The uevent file's lines, each newline a NUL. */
+	vars = uevent_show(&dev->kobj, NULL, path);
+	ret = vars < 0 ? (int)vars : 0;
+	if (!ret && len + (size_t)vars >= UEVENT_BUFFER_SIZE)
+		ret = -ENOMEM;
+	if (ret)
+		goto out;
+	for (i = 0; i < vars; i++)
+		buf[len++] = path[i] == '\n' ? '\0' : path[i];
+	if (extra && len < UEVENT_BUFFER_SIZE)
+		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "%s", extra) + 1;
+	mutex_lock(&uevent_lock);
+	if (len < UEVENT_BUFFER_SIZE)
+		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "SEQNUM=%llu",
+					(unsigned long long)++uevent_seqnum) + 1;
+	if (len < UEVENT_BUFFER_SIZE)
+		netlink_broadcast(NETLINK_KOBJECT_UEVENT, UEVENT_GROUP_KERNEL, (uint8_t *)buf, len);
+	else
+		ret = -ENOMEM;
+	mutex_unlock(&uevent_lock);
+out:
+	kfree(buf);
+	return ret;
+}
+
+/*
+ * Linux kobject_synth_uevent(): a write of an action ("add", "change"...)
+ * to uevent sends that event again, as udevadm trigger asks. An action
+ * with no UUID after it is marked SYNTH_UUID=0.
+ */
+static ssize_t uevent_store(struct kobject *kobj, const struct attribute *attr, const char *buf,
+			    size_t count)
+{
+	static const char *const actions[] = {
+		"add", "remove", "change", "move", "online", "offline", "bind", "unbind",
+	};
+	size_t n = 0;
+	size_t i;
+	int ret;
+
+	(void)attr;
+	while (n < count && buf[n] != '\n' && buf[n] != ' ' && buf[n] != '\0')
+		n++;
+	for (i = 0; i < sizeof(actions) / sizeof(actions[0]); i++)
+	{
+		if (strlen(actions[i]) == n && memcmp(buf, actions[i], n) == 0)
+			break;
+	}
+	if (i == sizeof(actions) / sizeof(actions[0]))
+		return -EINVAL;
+	/* An UUID and variables after the action are not taken. */
+	while (n < count && (buf[n] == '\n' || buf[n] == '\0'))
+		n++;
+	if (n < count)
+		return -EINVAL;
+	ret = device_uevent(kobj_to_dev(kobj), actions[i], "SYNTH_UUID=0");
+	return ret ? ret : (ssize_t)count;
+}
+
 static const struct attribute dev_attr_dev = { .name = "dev", .mode = 0444, .show = dev_show };
 static const struct attribute dev_attr_uevent = {
-	.name = "uevent", .mode = 0644, .show = uevent_show,
+	.name = "uevent", .mode = 0644, .show = uevent_show, .store = uevent_store,
 };
 
 void driver_init(void)
@@ -195,14 +326,18 @@ int device_register(struct device *dev)
 		ret = sysfs_create_group(&dev->kobj, dev->groups[i]);
 	if (ret)
 		kobject_del(&dev->kobj);
+	else
+		(void)device_uevent(dev, "add", NULL);
 	return ret;
 }
 
 /* Every link to the directory goes with it (kobject_del()). */
 void device_unregister(struct device *dev)
 {
-	if (dev)
-		kobject_del(&dev->kobj);
+	if (!dev)
+		return;
+	(void)device_uevent(dev, "remove", NULL);
+	kobject_del(&dev->kobj);
 }
 
 struct device *device_create(struct class *cls, struct device *parent, uint32_t devt,

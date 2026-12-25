@@ -12,10 +12,13 @@
 
 #pragma once
 
+#include <config.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #define RTNL_IFNAMSIZ	16
+/* Linux's protocol of the device events (uevents), group 1 the kernel's. */
+#define NETLINK_KOBJECT_UEVENT	15
 
 /* One interface, as RTM_NEWLINK describes it. */
 struct rtnl_link_info
@@ -62,4 +65,16 @@ void genetlink_rcv(const uint8_t *req, size_t len, uint32_t portid, uint8_t *scr
  * that joined @group (1-based) and wake its readers. Task context, no
  * netlink lock held.
  */
+#if CONFIG_ENABLE_NETWORKING
 void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len);
+#else
+/* Without networking nobody can listen. */
+static inline void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg,
+				     size_t len)
+{
+	(void)protocol;
+	(void)group;
+	(void)msg;
+	(void)len;
+}
+#endif

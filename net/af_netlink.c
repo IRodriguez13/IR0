@@ -13,6 +13,7 @@
 
 #include "sock.h"
 
+#include <ir0/capability.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
@@ -48,6 +49,9 @@ struct sockaddr_nl
 struct nl_dgram
 {
 	struct nl_dgram *next;
+	uint32_t portid;		/* the sender's: 0 is the kernel */
+	uint32_t group;			/* the group it went to, 0: to this socket */
+	struct ucred cred;		/* the sender's (Linux NETLINK_CB().creds) */
 	size_t len;
 	uint8_t data[];
 };
@@ -59,9 +63,26 @@ struct netlink_kernel
 	netlink_rcv_t rcv;
 };
 
+/*
+ * Linux uevent_net_rcv(): what userspace sends on NETLINK_KOBJECT_UEVENT is
+ * for the listeners of a group (udevd's events to libudev); the kernel
+ * takes none of it.
+ */
+static void uevent_net_rcv(const uint8_t *req, size_t len, uint32_t portid,
+			   uint8_t *scratch, size_t cap, void *sink)
+{
+	(void)req;
+	(void)len;
+	(void)portid;
+	(void)scratch;
+	(void)cap;
+	(void)sink;
+}
+
 /* The protocols socket(AF_NETLINK) creates; a new one is a new entry. */
 static const struct netlink_kernel netlink_kernels[] = {
 	{ NETLINK_ROUTE, rtnetlink_rcv },
+	{ NETLINK_KOBJECT_UEVENT, uevent_net_rcv },
 	{ NETLINK_GENERIC, genetlink_rcv },
 };
 
@@ -148,8 +169,9 @@ static int netlink_getname(struct socket *sock, union sock_kaddr *addr, int peer
 	return sizeof(*nla);
 }
 
-/* Queue @msg on @nl. nl_lock held. */
-static int nl_queue(struct netlink_sock *nl, const uint8_t *msg, size_t len)
+/* Queue @msg, from @from (NULL: the kernel) to @group, on @nl. nl_lock held. */
+static int nl_queue(struct netlink_sock *nl, const struct nl_dgram *from, const uint8_t *msg,
+		    size_t len)
 {
 	struct nl_dgram *d;
 
@@ -158,7 +180,13 @@ static int nl_queue(struct netlink_sock *nl, const uint8_t *msg, size_t len)
 	d = kmalloc(sizeof(*d) + len);
 	if (!d)
 		return -ENOBUFS;
-	d->next = NULL;
+	memset(d, 0, sizeof(*d));
+	if (from)
+	{
+		d->portid = from->portid;
+		d->group = from->group;
+		d->cred = from->cred;
+	}
 	d->len = len;
 	memcpy(d->data, msg, len);
 	*nl->tail = d;
@@ -172,29 +200,53 @@ int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
 	int ret;
 
 	mutex_lock(&nl_lock);
-	ret = nl_queue(sink, msg, len);
+	ret = nl_queue(sink, NULL, msg, len);
 	mutex_unlock(&nl_lock);
 	return ret;
 }
 
-void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+/* Queue @msg for every @protocol socket in from->group but the sender's. */
+static void nl_broadcast(int protocol, const struct nl_dgram *from, const uint8_t *msg,
+			 size_t len)
 {
 	struct netlink_sock *n;
 	bool queued = false;
 
-	if (group == 0 || group > NETLINK_GROUPS)
-		return;
 	mutex_lock(&nl_lock);
 	for (n = nl_bound; n; n = n->next_bound)
 	{
 		/* A full queue loses this one, as Linux's does (ENOBUFS). */
-		if (n->kernel->protocol == protocol && (n->groups >> (group - 1) & 1) &&
-		    nl_queue(n, msg, len) == 0)
+		if (n->kernel->protocol == protocol && n->portid != from->portid &&
+		    (n->groups >> (from->group - 1) & 1) && nl_queue(n, from, msg, len) == 0)
 			queued = true;
 	}
 	mutex_unlock(&nl_lock);
 	if (queued)
 		poll_wake_check();
+}
+
+void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+{
+	const struct nl_dgram from = { .group = group };
+
+	if (group == 0 || group > NETLINK_GROUPS)
+		return;
+	nl_broadcast(protocol, &from, msg, len);
+}
+
+/* The first group of @groups, 0 for none (Linux ffs(nl_groups)). */
+static uint32_t nl_first_group(uint32_t groups)
+{
+	uint32_t group = 1;
+
+	if (!groups)
+		return 0;
+	while (!(groups & 1))
+	{
+		groups >>= 1;
+		group++;
+	}
+	return group;
 }
 
 static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
@@ -206,11 +258,18 @@ static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
 	uint8_t *scratch;
 	int ret;
 
+	struct nl_dgram from = { .cred = msg->cred };
+
 	if (msg->namelen && (msg->namelen < sizeof(*dst) || dst->nl_family != AF_NETLINK))
 		return -EINVAL;
-	/* Only the kernel listens: no other port, no group. */
-	if (msg->namelen && (dst->nl_pid || dst->nl_groups))
+	/* No other port listens; a group does, the kernel too (Linux netlink_sendmsg()). */
+	if (msg->namelen && dst->nl_pid)
 		return -ECONNREFUSED;
+	if (msg->namelen)
+		from.group = nl_first_group(dst->nl_groups);
+	/* No protocol here lets any user send to a group (NL_CFG_F_NONROOT_SEND). */
+	if (from.group && !capable(CAP_NET_ADMIN))
+		return -EPERM;
 	if (len > NETLINK_REQ_MAX)
 		return -EMSGSIZE;
 	req = kmalloc(len ? len : 1);
@@ -230,6 +289,9 @@ static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
 	mutex_lock(&nl_lock);
 	ret = nl_insert(nl, 0);
 	mutex_unlock(&nl_lock);
+	from.portid = nl->portid;
+	if (!ret && from.group)
+		nl_broadcast(nl->kernel->protocol, &from, req, len);
 	/*
 	 * Without the lock: a change the request makes is broadcast to the
 	 * groups (netlink_broadcast()), this socket's among them.
@@ -244,6 +306,7 @@ static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
 static ssize_t netlink_recvmsg(struct socket *sock, struct sock_msg *msg)
 {
 	struct netlink_sock *nl = nl_sk(sock);
+	struct sockaddr_nl *src = (struct sockaddr_nl *)&msg->name;
 	struct nl_dgram *d;
 	size_t copied;
 	size_t len;
@@ -265,10 +328,15 @@ static ssize_t netlink_recvmsg(struct socket *sock, struct sock_msg *msg)
 	len = d->len;
 	/* Under the lock: a peeked datagram stays in the queue another may take. */
 	copied = copy_to_iter(d->data, len, &msg->iter);
+	/* Who sent it and to which group; its credentials (Linux scm_recv()). */
+	msg->namelen = (socklen_t)netlink_getname(sock, &msg->name, 1);
+	src->nl_pid = d->portid;
+	src->nl_groups = d->group && d->group <= 32 ? 1U << (d->group - 1) : 0;
+	msg->cred = d->cred;
+	msg->has_cred = 1;
 	mutex_unlock(&nl_lock);
 	if (copied < len)
 		msg->out_flags |= MSG_TRUNC;
-	msg->namelen = (socklen_t)netlink_getname(sock, &msg->name, 1);
 	if (!(msg->flags & MSG_PEEK))
 		kfree(d);
 	/* MSG_TRUNC asks for the real length (Linux netlink_recvmsg()). */

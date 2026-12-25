@@ -15,6 +15,7 @@
 #include <ir0/netdevice.h>
 #include <ir0/partition.h>
 #include <ir0/power_manag.h>
+#include <ir0/rtnetlink.h>
 #include <string.h>
 
 static char host_hostname[64] = "unix";
@@ -23,6 +24,15 @@ static uint32_t host_sys_max_processes = 1024;
 
 
 
+
+/* The device events go nowhere on the host. */
+void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+{
+	(void)protocol;
+	(void)group;
+	(void)msg;
+	(void)len;
+}
 
 uint32_t sys_kernel_max_processes_limit(void)
 {
