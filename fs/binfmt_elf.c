@@ -52,6 +52,7 @@
 #include <ir0/file.h>
 #include <ir0/mman.h>
 #include <ir0/overflow.h>
+#include <asm-generic/setup.h>
 #include <ir0/path_user.h>
 #include <ir0/vma.h>
 #include <linux/auxvec.h>
@@ -67,7 +68,7 @@
 /* Linux load_elf_phdrs(): the table is at most this long. */
 #define ELF_PHDRS_MAX 65536U
 
-#define ELF_AUXV_PAIRS 20
+#define ELF_AUXV_PAIRS 21
 #define ELF_AT_RANDOM_BYTES 16
 
 static int elf_stack_add_size(size_t *total, size_t add)
@@ -583,7 +584,9 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
         }
     }
     
-    if (elf_stack_add_size(&strings_size, strlen(filename) + 1) != 0)
+    if (elf_stack_add_size(&strings_size, strlen(filename) + 1) != 0 ||
+        elf_stack_add_size(&strings_size,
+                           strlen(get_arch_uname_machine()) + 1) != 0)
         return -E2BIG;
 
     /* Total size: argc slot + argv[] + envp[] + auxv[] + strings + alignment */
@@ -640,6 +643,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
     uint64_t random_base;
     uint64_t strings_base;
     uint64_t current_string_ptr;
+    uint64_t platform_ptr;
     address_space_root_t root = process_pgd(process);
 
     stack_base &= ~0xFULL;
@@ -703,6 +707,15 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
 
     if (copy_to_user_mm(root, current_string_ptr, filename,
                         strlen(filename) + 1) != 0)
+    {
+        kfree(argv_ptrs);
+        kfree(envp_ptrs);
+        return -1;
+    }
+    /* Linux ELF_PLATFORM, after the name: what uname(2) calls the machine. */
+    platform_ptr = current_string_ptr + strlen(filename) + 1;
+    if (copy_to_user_mm(root, platform_ptr, get_arch_uname_machine(),
+                        strlen(get_arch_uname_machine()) + 1) != 0)
     {
         kfree(argv_ptrs);
         kfree(envp_ptrs);
@@ -819,6 +832,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             { AT_MINSIGSTKSZ, signal_min_stack() },
             { AT_HWCAP, elf_hwcap() },
             { AT_HWCAP2, elf_hwcap2() },
+            { AT_PLATFORM, platform_ptr },
             { AT_NULL, 0 },
         };
         size_t i;

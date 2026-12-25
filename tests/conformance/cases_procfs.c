@@ -37,6 +37,7 @@
 /* getauxval(3) types (Linux uapi/linux/auxvec.h). */
 #define AT_HWCAP_TYPE 16
 #define AT_HWCAP2_TYPE 26
+#define AT_PLATFORM_TYPE 15
 #define USER_HZ 100L
 /* Mappings that make /proc/self/maps much longer than a page. */
 #define MANY_MAPS 400
@@ -1461,6 +1462,22 @@ static const struct
 	{ "i8mm", 1, 13 }, { "bf16", 1, 14 }, { "rng", 1, 16 },
 };
 #endif
+
+/*
+ * AT_PLATFORM names the machine as uname(2) does ("x86_64", "aarch64"):
+ * ld.so expands $PLATFORM with it, and loaders that rebuild an auxv for
+ * the next program (sharun, AppImage runtimes) copy it.
+ */
+int procfs_auxv_platform(void)
+{
+	const char *platform = (const char *)rt_getauxval(AT_PLATFORM_TYPE);
+	struct utsname u;
+
+	CHECK(platform != 0);
+	EXPECT(S1(SYS_uname, &u), 0);
+	CHECK(rt_streq(platform, u.machine));
+	return CONF_PASS;
+}
 
 /*
  * AT_HWCAP and AT_HWCAP2 name the CPU features programs may use (glibc
