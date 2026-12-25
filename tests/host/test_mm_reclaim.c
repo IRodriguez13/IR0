@@ -7,9 +7,12 @@
  * Description: Host contracts for the generic memory reclaimer registry.
  */
 
-#include "test_harness.h"
-#include <ir0/reclaim.h>
+#include "test_harness_ir0.h"
+
+#include <string.h>
 #include <ir0/errno.h>
+#include <ir0/process.h>
+#include <ir0/reclaim.h>
 
 struct reclaim_fixture
 {
@@ -63,6 +66,8 @@ void test_mm_reclaim_contract(void)
         .name = "writer", .count = fixture_count,
         .scan = fixture_scan, .ctx = &writer, .gfp = __GFP_IO,
     };
+    static process_t task;
+    process_t *saved;
     unsigned int noio;
     struct ir0_reclaim_result result;
 
@@ -89,8 +94,14 @@ void test_mm_reclaim_contract(void)
     ASSERT_EQ(result.reclaimers_scanned, (uint32_t)2);
     TEST_END();
 
-    /* A pass that may start no I/O never runs one that writes (GFP_NOIO). */
+    /*
+     * A pass that may start no I/O never runs one that writes (GFP_NOIO).
+     * The noio scope is the running task's: give the test one.
+     */
     TEST_BEGIN("mm_reclaim_honours_gfp");
+    saved = process_get_current();
+    memset(&task, 0, sizeof(task));
+    process_set_current(&task);
     ASSERT_EQ(mm_reclaimer_register(&writer_reclaimer), 0);
     writer.available = 3;
     ASSERT_EQ(mm_reclaim_run(3, GFP_ATOMIC, &result), -EAGAIN);
@@ -103,5 +114,6 @@ void test_mm_reclaim_contract(void)
     ASSERT_EQ(mm_reclaim_run(3, GFP_NOFS, &result), 0);
     ASSERT_EQ(writer.available, (uint64_t)0);
     ASSERT_EQ(result.reclaimed_pages, (uint64_t)3);
+    process_set_current(saved);
     TEST_END();
 }
