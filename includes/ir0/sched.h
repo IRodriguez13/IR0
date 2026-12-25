@@ -42,7 +42,8 @@ void resched_curr(void);
 /*
  * Consume the running task's reschedule request (need_resched). Returns 1
  * when it was set and another task can run; the caller then calls
- * schedule().
+ * schedule(). Always 0 before this CPU's scheduler runs its first task:
+ * nothing could switch back to the caller.
  */
 int sched_take_resched(void);
 /*

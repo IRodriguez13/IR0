@@ -637,7 +637,14 @@ int sched_take_resched(void)
 	unsigned long flags;
 	int take = 0;
 
-	if (!curr || curr->state == PROCESS_BLOCKED)
+	/*
+	 * Before this CPU's scheduler runs a first task, the code running
+	 * (boot, the kernel test suite on its stack) is no task a switch can
+	 * come back to: a yield would abandon it, so there is none
+	 * (clock_sleep() and completion waits do the same).
+	 */
+	if (!curr || curr->state == PROCESS_BLOCKED ||
+	    !cpu_local()->sched_has_running_context)
 		return 0;
 	flags = rq_lock(rq);
 	/*
