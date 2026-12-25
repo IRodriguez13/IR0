@@ -317,6 +317,11 @@ struct drm_mode_cursor2
 #define DRM_MODE_ATOMIC_TEST_ONLY 0x0100
 #define DRM_MODE_ATOMIC_ALLOW_MODESET 0x0400
 
+#define BOCHS_FLUSH_FRAMES 16
+#define BOCHS_CURSOR_FLUSHES 256
+/* Uncached VRAM took 160 ms a 1280x800 frame under KVM; WC takes ~1 ms. */
+#define BOCHS_FLUSH_MAX_US 80000
+
 int drm_card_version(void)
 {
 	struct drm_version v = { 0 };
@@ -1399,6 +1404,41 @@ static int drm_sysfs_is(const char *dir, const char *name, const char *want)
 	return rt_streq(got, want);
 }
 
+/* The sysfs directory of QEMU's standard VGA, PCI 1234:1111; 0 if none. */
+static int bochs_pci_dir(char *pci, size_t cap)
+{
+	char entry[32];
+	char buf[2048];
+	long d;
+	long n;
+	int found = 0;
+
+	d = S4(SYS_openat, AT_FDCWD, "/sys/bus/pci/devices", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+	if (d < 0)
+		return 0;
+	while (!found && (n = S3(SYS_getdents64, d, buf, sizeof(buf))) > 0)
+	{
+		long off;
+
+		for (off = 0; off < n && !found; off += ((struct dirent *)(buf + off))->d_reclen)
+		{
+			const char *e = ((struct dirent *)(buf + off))->d_name;
+
+			if (e[0] == '.' || rt_strlen(e) >= sizeof(entry))
+				continue;
+			entry[0] = 0;
+			rt_cat(entry, sizeof(entry), e);
+			pci[0] = 0;
+			rt_cat(pci, cap, "/sys/bus/pci/devices/");
+			rt_cat(pci, cap, entry);
+			found = drm_sysfs_is(pci, "vendor", "0x1234\n") &&
+				drm_sysfs_is(pci, "device", "0x1111\n");
+		}
+	}
+	S1(SYS_close, d);
+	return found;
+}
+
 /*
  * QEMU's standard VGA, PCI 1234:1111 (Linux drivers/gpu/drm/tiny/bochs.c):
  * the DRM card below that function, as Xorg's platform probe looks for the
@@ -1412,8 +1452,6 @@ int drm_bochs_vga(void)
 	char card[16];
 	char dev[32] = "/dev/dri/";
 	char name[16] = { 0 };
-	char entry[32];
-	char buf[2048];
 	struct drm_version v = { 0 };
 	struct drm_mode_card_res res = { 0 };
 	struct drm_mode_get_connector conn = { 0 };
@@ -1429,34 +1467,8 @@ int drm_bochs_vga(void)
 	struct drm_mode_modeinfo mode;
 	unsigned int crtc, connector, encoder, planes[4];
 	long fd;
-	long d;
-	long n;
-	int found = 0;
 
-	d = S4(SYS_openat, AT_FDCWD, "/sys/bus/pci/devices", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
-	if (d < 0)
-		return CONF_TCONF;
-	while (!found && (n = S3(SYS_getdents64, d, buf, sizeof(buf))) > 0)
-	{
-		long off;
-
-		for (off = 0; off < n && !found; off += ((struct dirent *)(buf + off))->d_reclen)
-		{
-			const char *e = ((struct dirent *)(buf + off))->d_name;
-
-			if (e[0] == '.' || rt_strlen(e) >= sizeof(entry))
-				continue;
-			entry[0] = 0;
-			rt_cat(entry, sizeof(entry), e);
-			pci[0] = 0;
-			rt_cat(pci, sizeof(pci), "/sys/bus/pci/devices/");
-			rt_cat(pci, sizeof(pci), entry);
-			found = drm_sysfs_is(pci, "vendor", "0x1234\n") &&
-				drm_sysfs_is(pci, "device", "0x1111\n");
-		}
-	}
-	S1(SYS_close, d);
-	if (!found)
+	if (!bochs_pci_dir(pci, sizeof(pci)))
 		return CONF_TCONF;
 
 	/* The function has a card, driven by bochs-drm. */
@@ -1525,3 +1537,125 @@ int drm_bochs_vga(void)
 	return CONF_PASS;
 }
 
+
+static long drm_mono_us(void)
+{
+	struct timespec ts;
+
+	if (S2(SYS_clock_gettime, CLOCK_MONOTONIC, &ts) != 0)
+		return -1;
+	return ts.tv_sec * 1000000L + ts.tv_nsec / 1000L;
+}
+
+/*
+ * What a shadow-framebuffer X server pays per frame on bochs: Xorg
+ * modesetting draws into a dumb buffer and DIRTYFB copies the damage into
+ * VRAM. Reports the cost of filling the mapping (first touch, then again),
+ * of a whole-screen flush and of a cursor-sized one; a whole-screen flush
+ * must stream into VRAM (write-combining, as Linux bochs maps it), not
+ * crawl through uncached stores.
+ */
+int drm_bochs_flush_rate(void)
+{
+	char pci[96] = "";
+	char dir[128] = "";
+	char card[16];
+	char dev[32] = "/dev/dri/";
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_create_dumb create = { 0 };
+	struct drm_mode_map_dumb map = { 0 };
+	struct drm_mode_fb_cmd fb = { 0 };
+	struct drm_mode_crtc set = { 0 };
+	struct drm_mode_fb_dirty_cmd dirty = { 0 };
+	struct drm_clip_rect clip = { 0, 0, 64, 64 };
+	struct drm_mode_modeinfo mode;
+	unsigned int crtc, connector, encoder;
+	unsigned int *px;
+	unsigned long words;
+	unsigned long w;
+	long fd;
+	long r;
+	long t;
+	long frame_us;
+	long cursor_ns;
+	int i;
+
+	if (!bochs_pci_dir(pci, sizeof(pci)))
+		return CONF_TCONF;
+	rt_cat(dir, sizeof(dir), pci);
+	rt_cat(dir, sizeof(dir), "/drm");
+	CHECK(drm_dir_find(dir, "card", card, sizeof(card)));
+	rt_cat(dev, sizeof(dev), card);
+	OK(fd, S4(SYS_openat, AT_FDCWD, dev, O_RDWR | O_CLOEXEC, 0));
+	res.count_crtcs = res.count_connectors = res.count_encoders = 1;
+	res.crtc_id_ptr = (unsigned long)&crtc;
+	res.connector_id_ptr = (unsigned long)&connector;
+	res.encoder_id_ptr = (unsigned long)&encoder;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	conn.connector_id = connector;
+	conn.count_modes = 1;
+	conn.modes_ptr = (unsigned long)&mode;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	CHECK(conn.count_modes >= 1);
+
+	create.width = mode.hdisplay;
+	create.height = mode.vdisplay;
+	create.bpp = 32;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_CREATE_DUMB, &create), 0);
+	map.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_MAP_DUMB, &map), 0);
+	r = S6(SYS_mmap, 0, create.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map.offset);
+	CHECK(r > 0);
+	px = (unsigned int *)r;
+	words = create.size / 4;
+	t = drm_mono_us();
+	for (w = 0; w < words; w++)
+		px[w] = (unsigned int)w;
+	rt_diag("fill_first_us", drm_mono_us() - t);
+	t = drm_mono_us();
+	for (w = 0; w < words; w++)
+		px[w] = (unsigned int)~w;
+	rt_diag("fill_again_us", drm_mono_us() - t);
+
+	fb.width = mode.hdisplay;
+	fb.height = mode.vdisplay;
+	fb.pitch = create.pitch;
+	fb.bpp = 32;
+	fb.depth = 24;
+	fb.handle = create.handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_ADDFB, &fb), 0);
+	set.crtc_id = crtc;
+	set.fb_id = fb.fb_id;
+	set.set_connectors_ptr = (unsigned long)&connector;
+	set.count_connectors = 1;
+	set.mode = mode;
+	set.mode_valid = 1;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_SETCRTC, &set), 0);
+
+	/* No clips: the whole framebuffer, as a full repaint. */
+	dirty.fb_id = fb.fb_id;
+	t = drm_mono_us();
+	for (i = 0; i < BOCHS_FLUSH_FRAMES; i++)
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_DIRTYFB, &dirty), 0);
+	frame_us = (drm_mono_us() - t) / BOCHS_FLUSH_FRAMES;
+	rt_diag("width", mode.hdisplay);
+	rt_diag("height", mode.vdisplay);
+	rt_diag("full_flush_us", frame_us);
+	rt_diag("full_flush_mib_s", frame_us > 0 ?
+		(long)(create.size * 1000000UL / (unsigned long)frame_us >> 20) : -1);
+
+	/* A cursor-sized damage rectangle, as a software cursor moves. */
+	dirty.num_clips = 1;
+	dirty.clips_ptr = (unsigned long)&clip;
+	t = drm_mono_us();
+	for (i = 0; i < BOCHS_CURSOR_FLUSHES; i++)
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_DIRTYFB, &dirty), 0);
+	cursor_ns = (drm_mono_us() - t) * 1000L / BOCHS_CURSOR_FLUSHES;
+	rt_diag("cursor_flush_ns", cursor_ns);
+	CHECK(frame_us < BOCHS_FLUSH_MAX_US);
+
+	EXPECT(S2(SYS_munmap, px, create.size), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
