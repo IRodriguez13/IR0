@@ -54,9 +54,44 @@ int mm_reclaimer_register(const struct ir0_reclaimer *reclaimer)
     return 0;
 }
 
+/* The registered reclaimers, as they are now; the count. */
+static uint32_t reclaimers_snapshot(const struct ir0_reclaimer **snapshot)
+{
+    unsigned long irq_flags = ir0_spin_lock_irqsave(&reclaimer_lock);
+    uint32_t count = reclaimer_count;
+    uint32_t i;
+
+    for (i = 0; i < count; i++)
+        snapshot[i] = reclaimers[i];
+    ir0_spin_unlock_irqrestore(&reclaimer_lock, irq_flags);
+    return count;
+}
+
+uint64_t mm_drop_caches(unsigned int mask)
+{
+    const struct ir0_reclaimer *snapshot[IR0_RECLAIMER_MAX];
+    uint64_t freed = 0;
+    uint32_t count;
+    uint32_t i;
+
+    mutex_lock(&reclaim_mutex);
+    count = reclaimers_snapshot(snapshot);
+    for (i = 0; i < count; i++)
+    {
+        const struct ir0_reclaimer *r = snapshot[i];
+        uint64_t reclaimed = 0;
+
+        if (!(r->drop & mask) || !r->count)
+            continue;
+        if (r->scan(r->ctx, r->count(r->ctx), &reclaimed) == 0)
+            freed += reclaimed;
+    }
+    mutex_unlock(&reclaim_mutex);
+    return freed;
+}
+
 int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result)
 {
-    unsigned long irq_flags;
     const struct ir0_reclaimer *snapshot[IR0_RECLAIMER_MAX];
     struct ir0_reclaim_result local = {0};
     uint32_t count;
@@ -69,11 +104,7 @@ int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result)
         return -EBUSY;
     mutex_lock(&reclaim_mutex);
 
-    irq_flags = ir0_spin_lock_irqsave(&reclaimer_lock);
-    count = reclaimer_count;
-    for (i = 0; i < count; i++)
-        snapshot[i] = reclaimers[i];
-    ir0_spin_unlock_irqrestore(&reclaimer_lock, irq_flags);
+    count = reclaimers_snapshot(snapshot);
 
     for (i = 0; i < count && local.reclaimed_pages < target_pages; i++)
     {

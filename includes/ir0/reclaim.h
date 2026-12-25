@@ -11,12 +11,18 @@
 
 #include <stdint.h>
 
+/* The /proc/sys/vm/drop_caches bits (Linux drop_caches_sysctl_handler()). */
+#define RECLAIM_DROP_PAGECACHE	1U	/* clean copies of what a disk holds */
+#define RECLAIM_DROP_SLAB	2U	/* memory the kernel keeps for reuse */
+
 struct ir0_reclaimer
 {
     const char *name;
     uint64_t (*count)(void *ctx);
     int (*scan)(void *ctx, uint64_t target_pages, uint64_t *reclaimed_pages);
     void *ctx;
+    /* The drop_caches bit that gives all of it back; 0: not a cache. */
+    unsigned int drop;
 };
 
 struct ir0_reclaim_result
@@ -35,3 +41,6 @@ int mm_reclaimer_register(const struct ir0_reclaimer *reclaimer);
  * returns -EBUSY so allocation failure paths cannot recurse indefinitely.
  */
 int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result);
+
+/* Give back all of every cache whose drop bit is in @mask: the pages freed. */
+uint64_t mm_drop_caches(unsigned int mask);

@@ -15,6 +15,7 @@
 #include <ir0/inode.h>
 #include <ir0/mutex.h>
 #include <ir0/random.h>
+#include <ir0/reclaim.h>
 #include <ir0/sysfs.h>
 #include <ir0/utsname.h>
 #include <ir0/pipe.h>
@@ -1063,6 +1064,32 @@ int proc_sys_kernel_pid_max_write(const char *buf, size_t count)
 	if (v < RESERVED_PIDS + 1 || v > PID_MAX_LIMIT)
 		return -EINVAL;
 	pid_max = (int)v;
+	return (int)count;
+}
+
+/*
+ * /proc/sys/vm/drop_caches (Linux drop_caches_sysctl_handler()): 1 gives
+ * back the clean cache of the disks, 2 what the kernel keeps for reuse, 3
+ * both; 4 only silences Linux's log line. A read gives the last value.
+ */
+static unsigned long drop_caches_last;
+
+int proc_sys_vm_drop_caches_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, drop_caches_last);
+}
+
+int proc_sys_vm_drop_caches_write(const char *buf, size_t count)
+{
+	unsigned long v;
+	int err = proc_sys_parse_ulong(buf, count, &v);
+
+	if (err)
+		return err;
+	if (v < 1 || v > 4)
+		return -EINVAL;
+	drop_caches_last = v;
+	(void)mm_drop_caches((unsigned int)v & (RECLAIM_DROP_PAGECACHE | RECLAIM_DROP_SLAB));
 	return (int)count;
 }
 

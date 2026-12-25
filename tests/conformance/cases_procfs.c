@@ -410,6 +410,57 @@ int procfs_meminfo_dirty_goes(void)
 	return CONF_PASS;
 }
 
+/* A write to /proc/sys/vm/drop_caches. */
+static long drop_caches(const char *val)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, "/proc/sys/vm/drop_caches", O_WRONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_write, fd, val, rt_strlen(val));
+	S1(SYS_close, fd);
+	return n;
+}
+
+/*
+ * Linux drop_caches: 1 gives back the clean cache of the disks, 2 what
+ * the kernel keeps for reuse, 3 both; only 1 to 4, and only root.
+ */
+int procfs_vm_drop_caches(void)
+{
+	static char chunk[64 * 1024];
+	long before, fd, pid;
+	int i, status;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(fd, conf_creat("dropme", ""));
+	for (i = 0; i < 16; i++)
+		EXPECT(S3(SYS_write, fd, chunk, sizeof(chunk)), (long)sizeof(chunk));
+	EXPECT(S1(SYS_fsync, fd), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(before, meminfo("Buffers:"));
+	CHECK(before >= 1024);
+	EXPECT(drop_caches("3\n"), 2);
+	rt_diag("buffers_kb_before=", before);
+	rt_diag("buffers_kb_after=", meminfo("Buffers:"));
+	CHECK(meminfo("Buffers:") <= before - 1024);
+	EXPECT(drop_caches("1"), 1);
+	EXPECT_ERR(drop_caches("0"), EINVAL);
+	EXPECT_ERR(drop_caches("5"), EINVAL);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+			S1(SYS_exit, 2);
+		S1(SYS_exit, drop_caches("3") == -EACCES ? 0 : 1);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(RT_EXITCODE(status), 0);
+	return CONF_PASS;
+}
+
 /*
  * The pages of a memfd are Shmem, and Cached, while it holds them, and
  * leave both when it is closed (Linux NR_SHMEM, NR_FILE_PAGES).

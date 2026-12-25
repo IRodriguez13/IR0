@@ -68,6 +68,7 @@ static const struct ir0_reclaimer page_table_reclaimer = {
 	.count = page_table_cache_count,
 	.scan = page_table_cache_scan,
 	.ctx = NULL,
+	.drop = RECLAIM_DROP_SLAB,
 };
 
 static void page_table_pool_register_reclaimer(void)

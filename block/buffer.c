@@ -686,6 +686,7 @@ static const struct ir0_reclaimer buffer_reclaimer = {
 	.name = "buffers",
 	.count = buffer_reclaim_count,
 	.scan = buffer_reclaim_scan,
+	.drop = RECLAIM_DROP_PAGECACHE,
 };
 
 static void buffer_flusher(void)
