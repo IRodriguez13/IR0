@@ -183,7 +183,7 @@ static int32_t sb16_hw_init(void)
     /* Reset the DSP */
     if (!sb16_reset_dsp())
     {
-        klog_warn("SB16", "DSP not detected (normal if no SB16 hardware)");
+        klog_info("SB16", "DSP not detected (normal if no SB16 hardware)");
         return IR0_DRIVER_ABSENT;
     }
 
@@ -191,7 +191,7 @@ static int32_t sb16_hw_init(void)
     uint16_t version = sb16_get_dsp_version();
     if (version == 0)
     {
-        klog_warn("SB16", "DSP version unavailable (treating as absent)");
+        klog_info("SB16", "DSP version unavailable (treating as absent)");
         return IR0_DRIVER_ABSENT;
     }
 

@@ -283,7 +283,7 @@ ir0_driver_t* ir0_register_driver(const ir0_driver_info_t* info,
         else if (result == IR0_DRIVER_ABSENT)
         {
             driver->state = IR0_DRIVER_STATE_ABSENT;
-            klog_warn_fmt("DRIVER", "Driver '%s' absent (no hardware)", driver->info.name);
+            klog_info_fmt("DRIVER", "Driver '%s' absent (no hardware)", driver->info.name);
         }
         else
         {

@@ -155,7 +155,7 @@ static int32_t adlib_hw_init(void)
     /* Detect Adlib card */
     if (!adlib_detect())
     {
-        klog_warn("ADLIB", "Adlib card not detected (this is normal if no hardware is present)");
+        klog_info("ADLIB", "Adlib card not detected (no hardware)");
         return IR0_DRIVER_ABSENT;
     }
     
