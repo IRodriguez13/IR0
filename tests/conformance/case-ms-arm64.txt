@@ -482,7 +482,7 @@ procfs_init_environment 33
 procfs_interrupts_counts 166
 procfs_limits 33
 procfs_lists_every_pid 326
-procfs_loadavg_runqueue 22213
+procfs_loadavg_runqueue 11700
 procfs_maps_whole 64
 procfs_meminfo_dirty_goes 1458
 procfs_meminfo_shmem 101

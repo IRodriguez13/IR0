@@ -838,23 +838,26 @@ int procfs_swap_consistent(void)
 
 /*
  * N spinning tasks show up in procs_running and in the run count of
- * /proc/loadavg at once, raise load1 over the next LOAD_FREQ periods
- * (5 s each), and load1 decays once they are gone.
+ * /proc/loadavg at once, raise load1 at the next LOAD_FREQ sample (every
+ * 5 s), and load1 decays once they are gone.
  *
  * load1 is an EWMA of the run count sampled once per LOAD_FREQ, and any
  * task runnable at a sample counts (Linux calc_global_load()): the
  * harness parent polls its case every 2 ms, so one more task is sometimes
- * caught. Each update moves load1 toward the sampled count, so it falls
- * only while that count is below load1. Two periods of 8 spinners leave
- * load1 near 1.23, above the one task the background may add; with 4 it
- * was near 0.62 and one stray task at both later samples raised it.
+ * caught. Each update moves load1 toward the sampled count by 8 %
+ * (1 - exp(-5/60)), so it falls only while that count is below load1.
+ * One sample of 16 spinners adds about 1.28, the same as two of 8 did,
+ * well above the one stray task the background may add; a window of one
+ * period plus a margin holds at least one such sample.
  */
-#define LOAD_SPINNERS 8
+#define LOAD_SPINNERS 16
+#define LOAD_WINDOW_MS 5300
+#define LOAD_START_MS 3000
 
 int procfs_loadavg_runqueue(void)
 {
 	long pids[LOAD_SPINNERS];
-	long l0, l1, l2, running, r_load, n;
+	long l0, l1, l2, peak, running = 0, r_load = 0, n, t0;
 	const char *p;
 	int i, status;
 
@@ -867,39 +870,53 @@ int procfs_loadavg_runqueue(void)
 		pids[i] = rt_fork();
 		if (pids[i] == 0)
 		{
-			spin_ms(12000);
+			spin_ms(LOAD_START_MS + 2 * LOAD_WINDOW_MS);
 			rt_exit(0);
 		}
 	}
-	rt_sleep_ms(500);
-	OK(n, slurp("/proc/stat"));
-	running = key_num(g_buf, "procs_running ");
-	OK(n, slurp("/proc/loadavg"));
-	p = g_buf;
-	for (i = 0; i < 3; i++)
-		(void)parse_centi(p, &p);
-	r_load = parse_num(p, 0);
+	/* Every spinner runnable: a slow (emulated) CPU forks them later. */
+	t0 = rt_now_ms();
+	do
+	{
+		rt_sleep_ms(100);
+		OK(n, slurp("/proc/stat"));
+		running = key_num(g_buf, "procs_running ");
+		OK(n, slurp("/proc/loadavg"));
+		p = g_buf;
+		for (i = 0; i < 3; i++)
+			(void)parse_centi(p, &p);
+		r_load = parse_num(p, 0);
+	} while ((running < LOAD_SPINNERS || r_load < LOAD_SPINNERS) &&
+		 rt_now_ms() - t0 < LOAD_START_MS);
 	rt_diag("procs_running=", running);
 	rt_diag("loadavg_running=", r_load);
-	rt_sleep_ms(10600);
+	rt_sleep_ms(LOAD_WINDOW_MS);
 	OK(n, slurp("/proc/loadavg"));
 	l1 = parse_centi(g_buf, 0);
 	rt_diag("load1_spinning_centi=", l1);
 	for (i = 0; i < LOAD_SPINNERS; i++)
-	{
 		(void)S2(SYS_kill, pids[i], SIGKILL);
+	for (i = 0; i < LOAD_SPINNERS; i++)
 		(void)rt_wait(pids[i], &status, 0);
-	}
 	/*
-	 * load1 is an EWMA sampled every 5 s that counts every runnable task
-	 * at the sample, so a stray runnable task (the harness parent polls
-	 * every 2 ms) at the first samples can hold it up. Read it once per
-	 * window, up to four windows: it must fall below the spinning value.
+	 * A sample may land between the read above and the last spinner's
+	 * exit (on a loaded host the kills take a while) and raise load1
+	 * further: the peak is what load1 must fall below once they are gone.
 	 */
-	l2 = l1;
-	for (i = 0; i < 4 && l2 >= l1; i++)
+	OK(n, slurp("/proc/loadavg"));
+	peak = parse_centi(g_buf, 0);
+	if (peak < l1)
+		peak = l1;
+	rt_diag("load1_peak_centi=", peak);
+	/*
+	 * A stray runnable task at a sample can hold load1 up for that sample:
+	 * read it once per window, up to four windows; it must fall below the
+	 * peak.
+	 */
+	l2 = peak;
+	for (i = 0; i < 4 && l2 >= peak; i++)
 	{
-		rt_sleep_ms(i == 0 ? 10600 : 5300);
+		rt_sleep_ms(LOAD_WINDOW_MS);
 		OK(n, slurp("/proc/loadavg"));
 		l2 = parse_centi(g_buf, 0);
 		/* One line per window: the runner stops a guest silent for 40 s. */
@@ -914,7 +931,7 @@ int procfs_loadavg_runqueue(void)
 	CHECK(running >= LOAD_SPINNERS);
 	CHECK(r_load >= LOAD_SPINNERS);
 	CHECK(l1 >= l0 + 40);
-	CHECK(l2 < l1);
+	CHECK(l2 < peak);
 	return CONF_PASS;
 }
 

@@ -27,7 +27,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
-/* Ceiling only; procfs_loadavg_runqueue may need seven LOAD_FREQ periods. */
+/* Ceiling only; procfs_loadavg_runqueue may need six LOAD_FREQ periods. */
 #define CASE_TIMEOUT_MS 45000L
 #define BIN_TIMEOUT_MS 60000L
 #define BIN_MAX 256
