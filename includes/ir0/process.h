@@ -370,6 +370,8 @@ typedef struct process
 	
 	/* Wait-queue entries this task has queued (<ir0/wait.h>). */
 	struct wait_queue_entry *wait_entries;
+	/* The memalloc noio/nofs scopes it is in (<ir0/gfp.h>). */
+	unsigned int memalloc_flags;
 
 	/* Wakes the task at the deadline of a timed wait (clock_wait.h). */
 	struct timer_list sleep_timer;

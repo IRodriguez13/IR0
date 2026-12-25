@@ -185,7 +185,7 @@ void mm_copy_kernel_half(uint64_t *dst_root, const uint64_t *src_root)
 address_space_root_t mm_create_user_root(void)
 {
 	address_space_root_t root;
-	uintptr_t phys = page_table_frame_alloc(MM_ALLOC_DIRECT_RECLAIM);
+	uintptr_t phys = page_table_frame_alloc(GFP_KERNEL);
 
 	if (!phys)
 	{

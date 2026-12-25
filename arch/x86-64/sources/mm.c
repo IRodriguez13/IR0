@@ -126,7 +126,7 @@ address_space_root_t mm_create_user_root(void)
 	uintptr_t kernel_root_phys;
 	address_space_root_t kernel_root;
 
-	root_phys = page_table_frame_alloc(MM_ALLOC_DIRECT_RECLAIM);
+	root_phys = page_table_frame_alloc(GFP_KERNEL);
 	if (!root_phys)
 	{
 		paging_oom_note("mm_create_user_root", paging_oom_classify_current());

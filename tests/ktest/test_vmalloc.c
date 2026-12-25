@@ -35,17 +35,17 @@ void ktest_vmap_contract(void)
 	if (!IR0_VMALLOC_SIZE)
 	{
 		/* No window on this platform: nothing maps. */
-		uintptr_t frame = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+		uintptr_t frame = mm_alloc_frame(GFP_KERNEL);
 
 		KASSERT(vmap(&frame, 1, VM_MAP, PAGE_KERNEL) == NULL);
 		pmm_free_frame(frame);
 		KTEST_END();
 		return;
 	}
-	spacer = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+	spacer = mm_alloc_frame(GFP_KERNEL);
 	for (i = 0; i < VM_TEST_PAGES; i++)
 	{
-		pages[VM_TEST_PAGES - 1 - i] = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+		pages[VM_TEST_PAGES - 1 - i] = mm_alloc_frame(GFP_KERNEL);
 		KASSERT(pages[VM_TEST_PAGES - 1 - i] != 0);
 		memset(phys_to_virt(pages[VM_TEST_PAGES - 1 - i]), 0x10 + (int)i, 4096);
 	}

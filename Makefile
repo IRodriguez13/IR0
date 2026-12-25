@@ -634,6 +634,7 @@ KERNEL_TEST_OBJS = \
 	tests/ktest/test_brk_post_exec.o \
 	tests/ktest/test_tty_canon_read.o \
 	tests/ktest/test_oom_hook.o \
+	tests/ktest/test_reclaim_kstack.o \
 	tests/ktest/test_fix_contracts.o \
 	tests/ktest/test_swap.o \
 	tests/ktest/test_fork_rollback.o \

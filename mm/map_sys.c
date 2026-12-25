@@ -223,7 +223,7 @@ static int special_mapping_pages(struct vm_special_mapping *sm)
 		size_t n = sm->len - off < PAGE_SIZE_4KB ? sm->len - off : PAGE_SIZE_4KB;
 		uint8_t *va;
 
-		pages[i] = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+		pages[i] = mm_alloc_frame(GFP_KERNEL);
 		if (!pages[i])
 			break;
 		va = phys_to_virt(pages[i]);

@@ -83,7 +83,7 @@ static void page_table_pool_register_reclaimer(void)
 		atomic_set_release(&reclaimer_state, 0);
 }
 
-uintptr_t page_table_frame_alloc(mm_alloc_context_t context)
+uintptr_t page_table_frame_alloc(gfp_t gfp)
 {
 	unsigned long flags;
 	uintptr_t frame = 0;
@@ -94,7 +94,7 @@ uintptr_t page_table_frame_alloc(mm_alloc_context_t context)
 		frame = cached_frames[--cached_count];
 	ir0_spin_unlock_irqrestore(&cache_lock, flags);
 	if (frame == 0)
-		frame = mm_alloc_frame(context);
+		frame = mm_alloc_frame(gfp);
 	if (frame != 0)
 		pmm_frame_set_owner_class(frame, PMM_OWNER_PAGE_TABLE, -1);
 	return frame;

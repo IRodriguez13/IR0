@@ -197,7 +197,7 @@ static struct buffer *buffer_alloc(void)
 	if (b)
 		return b;
 	b = kmalloc(sizeof(*b));
-	phys = b ? mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM) : 0;
+	phys = b ? mm_alloc_frame(GFP_NOFS) : 0;
 	if (phys)
 	{
 		b->data = phys_to_virt(phys);

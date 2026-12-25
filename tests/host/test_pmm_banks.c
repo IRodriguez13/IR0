@@ -79,9 +79,9 @@ void test_pmm_banked_physical_layout(void)
 	ASSERT_EQ(pmm_alloc_frame(), second);
 	policy_reclaim_frame = second;
 	ASSERT_EQ(mm_reclaimer_register(&policy_reclaimer), 0);
-	ASSERT_EQ(mm_alloc_frame(MM_ALLOC_ATOMIC), 0);
+	ASSERT_EQ(mm_alloc_frame(GFP_ATOMIC), 0);
 	ASSERT_EQ(policy_reclaim_frame, second);
-	ASSERT_EQ(mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM), second);
+	ASSERT_EQ(mm_alloc_frame(GFP_KERNEL), second);
 	ASSERT_EQ(policy_reclaim_frame, 0);
 	TEST_END();
 }

@@ -7,6 +7,7 @@
 
 #include <ir0/clock.h>
 #include <ir0/errno.h>
+#include <ir0/gfp.h>
 #include <string.h>
 
 #define IR0_BLOCKDEV_ID_BASE 0x00000100u
@@ -122,6 +123,7 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 	struct ir0_block_device *bd;
 	uint32_t max_io;
 	uint32_t done = 0;
+	unsigned int noio;
 	int ret = 0;
 
 	if (!slot || !buf || count == 0)
@@ -137,6 +139,12 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 		max_io = 1;
 
 	mutex_lock(&slot->io);
+	/*
+	 * The device is busy with this request: an allocation of its driver
+	 * must not reclaim by writing to swap, which could be this device and
+	 * wait for slot->io (Linux memalloc_noio_save() in the block layer).
+	 */
+	noio = memalloc_noio_save();
 	while (done < count)
 	{
 		uint32_t chunk = count - done;
@@ -166,6 +174,7 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 			       clock_get_uptime_milliseconds() - t0);
 		done += chunk;
 	}
+	memalloc_noio_restore(noio);
 	mutex_unlock(&slot->io);
 	return ret;
 }
@@ -192,12 +201,15 @@ int ir0_block_flush(dev_t dev)
 	if (!slot->dev.ops->flush)
 		return 0;
 	uint64_t t0;
+	unsigned int noio;
 
 	mutex_lock(&slot->io);
+	noio = memalloc_noio_save();
 	t0 = clock_get_uptime_milliseconds();
 	ret = slot->dev.ops->flush(slot->dev.ctx);
 	if (ret == 0)
 		blk_account_io(slot, 2, 0, 0, clock_get_uptime_milliseconds() - t0);
+	memalloc_noio_restore(noio);
 	mutex_unlock(&slot->io);
 	return ret;
 }

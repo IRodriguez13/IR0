@@ -531,6 +531,7 @@ static const struct ir0_reclaimer g_swap_reclaimer = {
 	.count = swap_reclaim_count,
 	.scan = swap_reclaim_scan,
 	.ctx = NULL,
+	.gfp = __GFP_IO,	/* it writes pages to the swap device */
 };
 
 void ir0_swap_init(void)

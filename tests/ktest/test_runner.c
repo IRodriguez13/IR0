@@ -161,6 +161,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_tty_raw_icrnl_maps_cr, "tty_raw_icrnl_maps_cr", 1 },
 	{ ktest_tty_eof_is_input, "tty_eof_is_input", 1 },
 	{ ktest_oom_reclaim_before_kill, "oom_reclaim_before_kill", 1 },
+	{ ktest_reclaim_kstack, "reclaim_kstack", 1 },
 	{ ktest_readlink_returns_copied_bytes,
 	  "readlink_returns_copied_bytes", 1 },
 	{ ktest_minix_root_searchable, "minix_root_searchable", 1 },

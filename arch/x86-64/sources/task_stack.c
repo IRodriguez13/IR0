@@ -4,6 +4,7 @@
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/mm.h>
+#include <ir0/mm_alloc.h>
 #include <ir0/paging.h>
 #include <ir0/page.h>
 #include <ir0/pmm.h>
@@ -113,7 +114,8 @@ int process_kernel_stack_alloc(process_t *p)
 	for (off = 0; off < (size_t)IR0_PROC_KSTACK_SIZE + PAGE_SIZE_4KB;
 	     off += PAGE_SIZE_4KB)
 	{
-		uintptr_t phys = pmm_alloc_frame();
+		/* Process context, no lock held: it may reclaim (fork, clone). */
+		uintptr_t phys = mm_alloc_frame(GFP_KERNEL);
 
 		if (!phys)
 			goto rollback;

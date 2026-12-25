@@ -38,7 +38,7 @@ static int nested_scan(void *ctx, uint64_t target, uint64_t *reclaimed)
 
     (void)target;
     *reclaimed = 0;
-    fixture->nested_rc = mm_reclaim_run(1, &nested);
+    fixture->nested_rc = mm_reclaim_run(1, GFP_KERNEL, &nested);
     return 0;
 }
 
@@ -58,6 +58,12 @@ void test_mm_reclaim_contract(void)
     static const struct ir0_reclaimer nested_reclaimer = {
         .name = "nested", .scan = nested_scan, .ctx = &nested,
     };
+    static struct reclaim_fixture writer = { .available = 0 };
+    static const struct ir0_reclaimer writer_reclaimer = {
+        .name = "writer", .count = fixture_count,
+        .scan = fixture_scan, .ctx = &writer, .gfp = __GFP_IO,
+    };
+    unsigned int noio;
     struct ir0_reclaim_result result;
 
     TEST_BEGIN("mm_reclaim_registry_contract");
@@ -69,7 +75,7 @@ void test_mm_reclaim_contract(void)
     TEST_END();
 
     TEST_BEGIN("mm_reclaim_stops_at_target");
-    ASSERT_EQ(mm_reclaim_run(6, &result), 0);
+    ASSERT_EQ(mm_reclaim_run(6, GFP_KERNEL, &result), 0);
     ASSERT_EQ(result.reclaimed_pages, (uint64_t)6);
     ASSERT_EQ(result.reclaimers_scanned, (uint32_t)2);
     ASSERT_EQ(first.available, (uint64_t)0);
@@ -77,9 +83,25 @@ void test_mm_reclaim_contract(void)
     TEST_END();
 
     TEST_BEGIN("mm_reclaim_rejects_recursive_entry");
-    ASSERT_EQ(mm_reclaim_run(8, &result), 0);
+    ASSERT_EQ(mm_reclaim_run(8, GFP_KERNEL, &result), 0);
     ASSERT_EQ(nested.nested_rc, -EBUSY);
     ASSERT_EQ(result.reclaimed_pages, (uint64_t)6);
     ASSERT_EQ(result.reclaimers_scanned, (uint32_t)2);
+    TEST_END();
+
+    /* A pass that may start no I/O never runs one that writes (GFP_NOIO). */
+    TEST_BEGIN("mm_reclaim_honours_gfp");
+    ASSERT_EQ(mm_reclaimer_register(&writer_reclaimer), 0);
+    writer.available = 3;
+    ASSERT_EQ(mm_reclaim_run(3, GFP_ATOMIC, &result), -EAGAIN);
+    ASSERT_EQ(mm_reclaim_run(3, GFP_NOIO, &result), 0);
+    ASSERT_EQ(writer.available, (uint64_t)3);
+    noio = memalloc_noio_save();
+    ASSERT_EQ(mm_reclaim_run(3, GFP_KERNEL, &result), 0);
+    memalloc_noio_restore(noio);
+    ASSERT_EQ(writer.available, (uint64_t)3);
+    ASSERT_EQ(mm_reclaim_run(3, GFP_NOFS, &result), 0);
+    ASSERT_EQ(writer.available, (uint64_t)0);
+    ASSERT_EQ(result.reclaimed_pages, (uint64_t)3);
     TEST_END();
 }

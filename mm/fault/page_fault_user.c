@@ -42,7 +42,7 @@ static int pf_pte_none(process_t *p, uintptr_t page)
 static enum pf_result pf_map_zero_page(process_t *p, uint64_t addr,
 				       uint64_t map_flags)
 {
-	uintptr_t phys_addr = mm_alloc_frame(MM_ALLOC_ATOMIC);
+	uintptr_t phys_addr = mm_alloc_frame(GFP_ATOMIC);
 
 	if (phys_addr == 0)
 		return PF_OOM;
@@ -163,7 +163,7 @@ static enum pf_result pf_object_page(process_t *p, struct mmap_region *vma,
 		return ret == -ENOMEM ? PF_OOM : PF_SIGBUS;
 	if (write && !(vma->flags & MAP_SHARED))
 	{
-		copy = mm_alloc_frame(MM_ALLOC_ATOMIC);
+		copy = mm_alloc_frame(GFP_ATOMIC);
 		if (copy)
 			paging_copy_phys_page(copy, phys);
 		pmm_frame_put(phys);

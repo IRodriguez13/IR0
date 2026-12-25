@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <ir0/gfp.h>
 #include <stdint.h>
 
 /* The /proc/sys/vm/drop_caches bits (Linux drop_caches_sysctl_handler()). */
@@ -23,6 +24,8 @@ struct ir0_reclaimer
     void *ctx;
     /* The drop_caches bit that gives all of it back; 0: not a cache. */
     unsigned int drop;
+    /* What its scan does beyond freeing: __GFP_IO when it writes pages out. */
+    gfp_t gfp;
 };
 
 struct ir0_reclaim_result
@@ -37,10 +40,12 @@ struct ir0_reclaim_result
 int mm_reclaimer_register(const struct ir0_reclaimer *reclaimer);
 
 /*
- * Invoke registered reclaimers without allocating memory. A nested reclaim
- * returns -EBUSY so allocation failure paths cannot recurse indefinitely.
+ * Invoke registered reclaimers without allocating memory: those whose gfp
+ * needs are within @gfp, as current_gfp_context() narrows it. -EAGAIN
+ * without __GFP_DIRECT_RECLAIM. A nested reclaim returns -EBUSY so
+ * allocation failure paths cannot recurse indefinitely.
  */
-int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result);
+int mm_reclaim_run(uint64_t target_pages, gfp_t gfp, struct ir0_reclaim_result *result);
 
 /* Give back all of every cache whose drop bit is in @mask: the pages freed. */
 uint64_t mm_drop_caches(unsigned int mask);

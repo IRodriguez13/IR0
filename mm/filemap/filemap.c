@@ -126,7 +126,7 @@ static int fm_get_page(struct inode *inode, uint64_t index, uintptr_t *phys)
  * so the backend has its contents. fs-op lock held.
  */
 static int fm_read_page(struct filemap *fm, uint64_t index,
-			mm_alloc_context_t how)
+			gfp_t gfp)
 {
 	size_t off = (size_t)index * FM_PAGE;
 	size_t want = fm->size - off;
@@ -137,7 +137,7 @@ static int fm_read_page(struct filemap *fm, uint64_t index,
 
 	if (page_tree_load(&fm->pages, index))
 		return 0;
-	phys = mm_alloc_frame(how);
+	phys = mm_alloc_frame(gfp);
 	if (!phys)
 		return -ENOMEM;
 	paging_zero_phys_page(phys);
@@ -164,13 +164,13 @@ static int fm_read_around(struct filemap *fm, uint64_t index, int alone)
 {
 	uint64_t i = index - index % FM_READ_AROUND;
 	uint64_t end = i + FM_READ_AROUND;
-	int ret = fm_read_page(fm, index, MM_ALLOC_DIRECT_RECLAIM);
+	int ret = fm_read_page(fm, index, GFP_NOFS);
 
 	if (end > fm_pages(fm->size))
 		end = fm_pages(fm->size);
 	for (; ret == 0 && !alone && i < end; i++)
 	{
-		if (fm_read_page(fm, i, MM_ALLOC_ATOMIC) != 0)
+		if (fm_read_page(fm, i, GFP_ATOMIC) != 0)
 			break;
 	}
 	return ret;
@@ -297,7 +297,7 @@ static int filemap_punch(struct mmap_region *vma, uint64_t pgoff, size_t npages)
 	fm = fm_of(fm_vma_inode(vma));
 	for (; npages && pgoff < fm_pages(fm->size) && ret == 0; npages--, pgoff++)
 	{
-		ret = fm_read_page(fm, pgoff, MM_ALLOC_DIRECT_RECLAIM);
+		ret = fm_read_page(fm, pgoff, GFP_NOFS);
 		if (ret == 0)
 		{
 			memset(fm_page_va(page_tree_load(&fm->pages, pgoff)), 0,

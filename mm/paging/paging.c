@@ -259,7 +259,7 @@ uint64_t *paging_existing_table(uint64_t *table, size_t index)
  */
 static uint64_t alloc_page_table(void)
 {
-    uintptr_t frame = page_table_frame_alloc(MM_ALLOC_ATOMIC);
+    uintptr_t frame = page_table_frame_alloc(GFP_ATOMIC);
     paging_oom_class_t oom_cls;
 
     if (!frame)
@@ -735,7 +735,7 @@ int map_user_region_in_directory(address_space_root_t root,
     {
         uintptr_t virt_addr = virtual_start + offset;
 
-        uintptr_t phys_addr = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+        uintptr_t phys_addr = mm_alloc_frame(GFP_KERNEL);
         if (phys_addr == 0)
         {
             /* Rollback: unmap everything we mapped so far */

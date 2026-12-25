@@ -55,7 +55,7 @@ int vmalloc_init(void)
 	mm_va_indices((uintptr_t)IR0_VMALLOC_START, idx);
 	if (mm_pte_present(vm_root[idx[0]]))
 		return 0;
-	table = page_table_frame_alloc(MM_ALLOC_DIRECT_RECLAIM);
+	table = page_table_frame_alloc(GFP_KERNEL);
 	if (!table)
 		return -ENOMEM;
 	memset(phys_to_virt(table), 0, VM_PAGE);
@@ -190,7 +190,7 @@ static void *vmalloc_frames(size_t size, int zero)
 		return NULL;
 	for (i = 0; i < count; i++)
 	{
-		pages[i] = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+		pages[i] = mm_alloc_frame(GFP_KERNEL);
 		if (!pages[i])
 			break;
 		if (zero)

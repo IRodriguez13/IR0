@@ -38,7 +38,7 @@ void vdso_init(void)
 {
 	if (!vdso_have())
 		return;
-	vvar_frame = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+	vvar_frame = mm_alloc_frame(GFP_KERNEL);
 	if (!vvar_frame)
 		return;
 	memset(phys_to_virt(vvar_frame), 0, PAGE_SIZE_4KB);

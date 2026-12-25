@@ -90,7 +90,7 @@ uint64_t mm_drop_caches(unsigned int mask)
     return freed;
 }
 
-int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result)
+int mm_reclaim_run(uint64_t target_pages, gfp_t gfp, struct ir0_reclaim_result *result)
 {
     const struct ir0_reclaimer *snapshot[IR0_RECLAIMER_MAX];
     struct ir0_reclaim_result local = {0};
@@ -100,6 +100,9 @@ int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result)
 
     if (!result || target_pages == 0)
         return -EINVAL;
+    gfp = current_gfp_context(gfp);
+    if (!(gfp & __GFP_DIRECT_RECLAIM))
+        return -EAGAIN;
     if (mutex_is_held(&reclaim_mutex))
         return -EBUSY;
     mutex_lock(&reclaim_mutex);
@@ -112,6 +115,9 @@ int mm_reclaim_run(uint64_t target_pages, struct ir0_reclaim_result *result)
         uint64_t remaining = target_pages - local.reclaimed_pages;
         const struct ir0_reclaimer *reclaimer = snapshot[i];
 
+        /* A pass that may not do what this reclaimer does skips it. */
+        if (reclaimer->gfp & ~gfp)
+            continue;
         if (reclaimer->count)
         {
             uint64_t available = reclaimer->count(reclaimer->ctx);

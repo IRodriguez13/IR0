@@ -13,5 +13,5 @@
 #include <ir0/mm_alloc.h>
 #include <stdint.h>
 
-uintptr_t page_table_frame_alloc(mm_alloc_context_t context);
+uintptr_t page_table_frame_alloc(gfp_t gfp);
 void page_table_frame_free(uintptr_t frame);

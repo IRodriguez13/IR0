@@ -182,7 +182,7 @@ int oom_handle_alloc_failure(struct process *current, const char *site)
      * this task's own (-EBUSY): the killer, which waits for a victim that
      * is already dying.
      */
-    rc = mm_reclaim_run(1, &reclaimed);
+    rc = mm_reclaim_run(1, GFP_KERNEL, &reclaimed);
     if (rc == 0 && reclaimed.reclaimed_pages > 0)
         return 0;
 

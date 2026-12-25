@@ -118,6 +118,7 @@ void ktest_tty_canon_block_wake(void);
 void ktest_tty_raw_icrnl_maps_cr(void);
 void ktest_tty_eof_is_input(void);
 void ktest_oom_reclaim_before_kill(void);
+void ktest_reclaim_kstack(void);
 void ktest_readlink_returns_copied_bytes(void);
 void ktest_minix_root_searchable(void);
 void ktest_fstat_redirected_stdio_is_file(void);

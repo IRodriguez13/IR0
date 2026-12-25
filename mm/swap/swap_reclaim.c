@@ -165,7 +165,7 @@ int ir0_swap_in_page(mm_struct_t *mm, uintptr_t va, uintptr_t end, uint64_t map_
 	}
 	for (i = 0; i < n; i++)
 	{
-		frames[i] = mm_alloc_frame(MM_ALLOC_ATOMIC);
+		frames[i] = mm_alloc_frame(GFP_ATOMIC);
 		if (!frames[i])
 			break;
 	}

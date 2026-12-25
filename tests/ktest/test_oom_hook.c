@@ -70,7 +70,7 @@ void ktest_oom_reclaim_before_kill(void)
 		KTEST_END();
 		return;
 	}
-	KASSERT_EQ(mm_reclaim_run(UINT64_MAX, &drained), 0);
+	KASSERT_EQ(mm_reclaim_run(UINT64_MAX, GFP_KERNEL, &drained), 0);
 	oom_stock_left = 1;
 	kills = oom_kill_count();
 	saved = process_get_current()->mode;

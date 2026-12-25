@@ -90,12 +90,12 @@ void ktest_allocator(void)
 		struct ir0_reclaim_result result;
 		uintptr_t frame;
 
-		frame = page_table_frame_alloc(MM_ALLOC_ATOMIC);
+		frame = page_table_frame_alloc(GFP_ATOMIC);
 		KASSERT(frame != 0);
 		KASSERT(!boot_memory_range_is_reserved(frame, PMM_FRAME_SIZE));
 		KASSERT_EQ(pmm_frame_owner_class(frame), PMM_OWNER_PAGE_TABLE);
 		page_table_frame_free(frame);
-		KASSERT_EQ(mm_reclaim_run(1, &result), 0);
+		KASSERT_EQ(mm_reclaim_run(1, GFP_KERNEL, &result), 0);
 		KASSERT_EQ(result.reclaimed_pages, 1);
 	}
 

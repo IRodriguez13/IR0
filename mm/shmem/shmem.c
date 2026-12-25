@@ -73,7 +73,7 @@ static uintptr_t shmem_page(struct shmem *m, uint64_t index, int make)
 
 	if (phys || !make)
 		return phys;
-	phys = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+	phys = mm_alloc_frame(GFP_KERNEL);
 	if (!phys)
 		return 0;
 	paging_zero_phys_page(phys);

@@ -10,16 +10,12 @@
 
 #pragma once
 
+#include <ir0/gfp.h>
 #include <stdint.h>
 
-typedef enum
-{
-	MM_ALLOC_ATOMIC = 0,
-	MM_ALLOC_DIRECT_RECLAIM,
-} mm_alloc_context_t;
-
 /*
- * Atomic allocation never invokes reclaim. Direct reclaim is bounded and
- * allocation-free; callers still own the final OOM policy.
+ * A frame. Without __GFP_DIRECT_RECLAIM it never reclaims; with it, a
+ * bounded direct reclaim of what @gfp (and the task's memalloc scopes)
+ * allows runs before it fails. Callers still own the final OOM policy.
  */
-uintptr_t mm_alloc_frame(mm_alloc_context_t context);
+uintptr_t mm_alloc_frame(gfp_t gfp);

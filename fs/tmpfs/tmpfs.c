@@ -1024,7 +1024,8 @@ static uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err)
         *err = -ENOSPC;
         return NULL;
     }
-    phys = mm_alloc_frame(MM_ALLOC_DIRECT_RECLAIM);
+    /* The fs-op lock is held: reclaim may not come back into a filesystem. */
+    phys = mm_alloc_frame(GFP_NOFS);
     if (!phys)
     {
         *err = -ENOSPC;
