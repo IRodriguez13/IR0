@@ -19,7 +19,19 @@ impl Regs {
     pub fn map(phys: u64, len: usize) -> Result<Self> {
         // SAFETY: ioremap returns NULL or a kernel mapping of len bytes, which
         // is never unmapped.
-        let base = unsafe { bindings::ioremap(phys as usize, len) } as *mut u8;
+        Self::wrap(unsafe { bindings::ioremap(phys as usize, len) }, len)
+    }
+
+    /// A framebuffer the CPU writes and the device scans out: write-combining
+    /// (Linux ioremap_wc()), so a copy into it streams instead of paying an
+    /// uncached bus cycle per store.
+    pub fn map_wc(phys: u64, len: usize) -> Result<Self> {
+        // SAFETY: as for ioremap: NULL or a never-unmapped kernel mapping.
+        Self::wrap(unsafe { bindings::ioremap_wc(phys as usize, len) }, len)
+    }
+
+    fn wrap(base: *mut core::ffi::c_void, len: usize) -> Result<Self> {
+        let base = base as *mut u8;
 
         if base.is_null() {
             return Err(ENOMEM);

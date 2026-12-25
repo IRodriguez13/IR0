@@ -194,7 +194,7 @@ pub fn probe(f: pci::Function) -> Result {
         if dev.vram_size == 0 {
             return Err(ENODEV);
         }
-        dev.vram = Regs::map(f.bar(VRAM_BAR).ok_or(ENODEV)?, dev.vram_size)?;
+        dev.vram = Regs::map_wc(f.bar(VRAM_BAR).ok_or(ENODEV)?, dev.vram_size)?;
         if f.read8(PCI_REVISION) >= QEXT_REVISION {
             let size = mmio.read32(QEXT_SIZE) as usize;
             if (QEXT_ENDIAN - QEXT_SIZE + 4..=MMIO_SIZE).contains(&size) {

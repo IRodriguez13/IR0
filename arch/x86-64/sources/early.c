@@ -28,6 +28,15 @@
 #include <ir0/ktm/klog.h>
 #include <ir0/fpu_backend.h>
 #include <interrupt/idt.h> /* idt_early_install64 only */
+#include <asm/msr.h>
+
+#define MSR_IA32_CR_PAT 0x277U
+/*
+ * Linux pat_bp_init(): WB, WC, UC-, UC, WB, WP, UC-, WT. Slots 0, 2 and 3
+ * keep their reset types (WB, UC-, UC), so PCD mappings mean what they did;
+ * slot 1 (PWT alone) becomes write-combining.
+ */
+#define X86_PAT_LINUX 0x0407050600070106ULL
 
 /*
  * x86_cpu_enable_sse - Allow SSE/x87 in ring 0/3 (user code may use XMM).
@@ -48,6 +57,16 @@ void x86_cpu_enable_sse(void)
 	__asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
 	cr4 |= (1ULL << 9) | (1ULL << 10);
 	__asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+}
+
+/*
+ * x86_cpu_init_pat - Program this CPU's PAT with the Linux layout. Every CPU
+ * runs it before it touches a write-combining mapping: until then nothing
+ * maps through slot 1, so no cached line or TLB entry has the old type.
+ */
+void x86_cpu_init_pat(void)
+{
+	wrmsr(MSR_IA32_CR_PAT, X86_PAT_LINUX);
 }
 
 /**
@@ -72,6 +91,7 @@ void early_init_x86_64(void)
     idt_early_install64();
 
     x86_cpu_enable_sse();
+    x86_cpu_init_pat();
     fpu_init();
     
     klog_info("ARCH", "x86-64 early init: GDT, TSS, and early IDT");

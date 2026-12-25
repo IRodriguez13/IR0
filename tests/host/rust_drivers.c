@@ -870,13 +870,15 @@ void *ioremap(uintptr_t phys, size_t size)
 		CHECK(size <= sizeof(bochs.mmio));
 		return bochs.mmio;
 	}
-	if (phys == BOCHS_VRAM)
-	{
-		CHECK(size <= BOCHS_VRAM_SIZE);
-		return bochs.vram;
-	}
 	CHECK(phys == 0xfebf0000 && size <= REGS_SIZE);
 	return xhc.regs;
+}
+
+/* Only a framebuffer is mapped write-combining: the bochs VRAM. */
+void *ioremap_wc(uintptr_t phys, size_t size)
+{
+	CHECK(phys == BOCHS_VRAM && size <= BOCHS_VRAM_SIZE);
+	return bochs.vram;
 }
 
 static void usb_none(void)

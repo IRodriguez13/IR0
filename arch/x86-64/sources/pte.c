@@ -19,6 +19,8 @@
 #define X86_PTE_PRESENT   0x1ULL
 #define X86_PTE_RW        0x2ULL
 #define X86_PTE_USER      0x4ULL
+#define X86_PTE_PWT       0x8ULL
+#define X86_PTE_PCD       0x10ULL
 #define X86_PTE_LARGE     0x80ULL
 /* Software bit 11: PROT_NONE user page, mapped supervisor-only. */
 #define X86_PTE_PROTNONE  0x800ULL
@@ -128,15 +130,18 @@ uint64_t mm_make_table_pte(uintptr_t phys, int user)
 }
 
 /*
- * IR0_MM_MAP_WRITECOMBINE needs a PAT write-combining slot, which IR0 does
- * not program; the MTRRs keep typing the framebuffer BAR, so the bit is
- * dropped instead of landing in a software-available PTE bit.
+ * IR0_MM_MAP_WRITECOMBINE selects PAT slot 1, write-combining in the
+ * layout x86_cpu_init_pat() programs (Linux _PAGE_CACHE_MODE_WC is PWT
+ * alone); the software bit itself never reaches the PTE.
  */
 uint64_t mm_make_leaf_pte(uintptr_t phys, uint64_t flags12, int exec)
 {
 	uint64_t e = ((uint64_t)phys & X86_PTE_PFN_MASK) |
 		     (flags12 & 0xFFFULL & ~IR0_MM_MAP_WRITECOMBINE) |
 		     X86_PTE_PRESENT;
+
+	if (flags12 & IR0_MM_MAP_WRITECOMBINE)
+		e = (e & ~X86_PTE_PCD) | X86_PTE_PWT;
 
 	if (!exec)
 		e |= X86_PTE_NX;
