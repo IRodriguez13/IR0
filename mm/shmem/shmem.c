@@ -12,6 +12,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
+#include <ir0/mman.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/mutex.h>
 #include <ir0/page.h>
@@ -26,6 +27,15 @@
 #include <string.h>
 
 #define PAGE_SZ PAGE_SIZE_4KB
+/* Linux F_SEAL_*: what a memfd's seals stop. */
+#define SEAL_SEAL		0x01u
+#define SEAL_SHRINK		0x02u
+#define SEAL_GROW		0x04u
+#define SEAL_WRITE		0x08u
+#define SEAL_FUTURE_WRITE	0x10u
+#define SEAL_EXEC		0x20u
+#define SEAL_ALL		0x3fu
+#define SEAL_ANY_WRITE		(SEAL_WRITE | SEAL_FUTURE_WRITE)
 
 /*
  * One object per open file: memfd_create(2), a SysV segment or a shared
@@ -43,6 +53,11 @@ struct shmem
 	uint64_t size;
 	struct page_tree pages;
 	atomic_t mapped; /* regions that map it */
+	/* Shared regions that may write it (Linux i_mmap_writable). */
+	atomic_t writable;
+	/* F_SEAL_*, under both locks; F_SEAL_SEAL but on a sealable memfd. */
+	unsigned int seals;
+	unsigned int mode; /* permission bits fstat(2) shows */
 };
 
 /* What a page nobody wrote reads as. */
@@ -116,6 +131,14 @@ int shmem_truncate(struct file *f, uint64_t length)
 		return -EFBIG;
 	mutex_lock(&m->write);
 	mutex_lock(&m->lock);
+	/* Linux shmem_setattr(): the seals keep the size. */
+	if ((length < m->size && (m->seals & SEAL_SHRINK)) ||
+	    (length > m->size && (m->seals & SEAL_GROW)))
+	{
+		mutex_unlock(&m->lock);
+		mutex_unlock(&m->write);
+		return -EPERM;
+	}
 	shrinks = length < m->size;
 	m->size = length;
 	if (shrinks)
@@ -205,6 +228,9 @@ static int64_t shmem_write_at(struct shmem *m, struct iov_iter *from,
 
 	if (iov_iter_count(from) && pos >= SHMEM_MAX_SIZE)
 		return -EFBIG;
+	/* Linux shmem_write_begin(): sealed against writes. */
+	if (iov_iter_count(from) && (m->seals & SEAL_ANY_WRITE))
+		return -EPERM;
 	while (iov_iter_count(from) && pos < SHMEM_MAX_SIZE)
 	{
 		size_t n = PAGE_SZ - (size_t)(pos % PAGE_SZ);
@@ -214,6 +240,12 @@ static int64_t shmem_write_at(struct shmem *m, struct iov_iter *from,
 		if (n > iov_iter_count(from))
 			n = iov_iter_count(from);
 		mutex_lock(&m->lock);
+		/* ... or against growing, for the part past the end. */
+		if ((m->seals & SEAL_GROW) && pos + n > m->size)
+		{
+			mutex_unlock(&m->lock);
+			return total ? (int64_t)total : -EPERM;
+		}
 		phys = shmem_page(m, pos / PAGE_SZ, 1);
 		if (phys)
 			pmm_frame_get(phys);
@@ -284,11 +316,20 @@ static int shmem_fsync(struct file *f)
 	return 0;
 }
 
+/* Whether @vma may write its object's pages (VM_SHARED and VM_MAYWRITE). */
+static int shmem_vma_writable(const struct mmap_region *vma)
+{
+	return (vma->flags & MAP_TYPE) != MAP_PRIVATE &&
+	       !(vma->vm_flags & VMA_NOMAYWRITE);
+}
+
 static void shmem_vma_open(struct mmap_region *vma)
 {
 	struct shmem *m = vma->file->private_data;
 
 	atomic_add(1, &m->mapped);
+	if (shmem_vma_writable(vma))
+		atomic_add(1, &m->writable);
 }
 
 static void shmem_vma_close(struct mmap_region *vma)
@@ -296,6 +337,8 @@ static void shmem_vma_close(struct mmap_region *vma)
 	struct shmem *m = vma->file->private_data;
 
 	atomic_sub(1, &m->mapped);
+	if (shmem_vma_writable(vma))
+		atomic_sub(1, &m->writable);
 }
 
 uintptr_t shmem_read_mapping_page(struct file *f, uint64_t pgoff)
@@ -351,11 +394,29 @@ const struct vm_operations shmem_vm_ops = {
 	.punch = shmem_punch,
 };
 
+/*
+ * Linux seal_check_write(): a write seal refuses a shared writable mapping,
+ * and a shared read-only one can never be made writable.
+ */
 static int shmem_mmap(struct file *f, struct mmap_region *vma)
 {
+	struct shmem *m = f->private_data;
+	int shared = (vma->flags & MAP_TYPE) != MAP_PRIVATE;
+
+	mutex_lock(&m->lock);
+	if (shared && (m->seals & SEAL_ANY_WRITE))
+	{
+		if (vma->prot & PROT_WRITE)
+		{
+			mutex_unlock(&m->lock);
+			return -EPERM;
+		}
+		vma->vm_flags |= VMA_NOMAYWRITE;
+	}
 	vma->vm_ops = &shmem_vm_ops;
-	vma->mapping = f->private_data;
+	vma->mapping = m;
 	shmem_vma_open(vma);
+	mutex_unlock(&m->lock);
 	return 0;
 }
 
@@ -371,7 +432,7 @@ static void shmem_release(struct file *f)
 static int shmem_getattr(struct file *f, stat_t *st)
 {
 	memset(st, 0, sizeof(*st));
-	st->st_mode = S_IFREG | 0777;
+	st->st_mode = S_IFREG | ((const struct shmem *)f->private_data)->mode;
 	st->st_size = (off_t)shmem_size(f);
 	st->st_blksize = PAGE_SIZE_4KB;
 	st->st_blocks = (blkcnt_t)(shmem_resident_pages(f) *
@@ -403,6 +464,8 @@ struct file *shmem_file_setup(const char *name, uint64_t size, int flags)
 	mutex_init(&m->write);
 	mutex_init(&m->lock);
 	m->size = size;
+	m->seals = SEAL_SEAL;
+	m->mode = 0777;
 	f = file_alloc(&shmem_fops, m, O_RDWR | flags, name);
 	if (!f)
 		kfree(m);
@@ -420,4 +483,57 @@ int shmem_zero_setup(struct mmap_region *vma)
 	vma->file = f;
 	vma->pgoff = 0;
 	return shmem_mmap(f, vma);
+}
+
+/* @f's object, when it is one of these files; NULL for any other. */
+static struct shmem *shmem_of(struct file *f)
+{
+	return f->op == &shmem_fops ? f->private_data : NULL;
+}
+
+int shmem_init_seals(struct file *f, unsigned int seals)
+{
+	struct shmem *m = shmem_of(f);
+
+	if (!m || (seals & ~SEAL_ALL))
+		return -EINVAL;
+	m->seals = seals;
+	/* Linux memfd_create(MFD_NOEXEC_SEAL): no one may execute it. */
+	if (seals & SEAL_EXEC)
+		m->mode &= ~0111u;
+	return 0;
+}
+
+int shmem_get_seals(struct file *f)
+{
+	struct shmem *m = shmem_of(f);
+
+	return m ? (int)m->seals : -EINVAL;
+}
+
+int shmem_add_seals(struct file *f, unsigned int seals)
+{
+	struct shmem *m = shmem_of(f);
+	int ret = 0;
+
+	if (!m || (seals & ~SEAL_ALL))
+		return -EINVAL;
+	if ((f->flags & O_ACCMODE) == O_RDONLY)
+		return -EPERM;
+	/* Linux memfd_add_seals(): F_SEAL_EXEC implies W^X from the start. */
+	if ((seals & SEAL_EXEC) && (m->mode & 0111u))
+		seals |= SEAL_SHRINK | SEAL_GROW | SEAL_ANY_WRITE;
+	mutex_lock(&m->write);
+	mutex_lock(&m->lock);
+	if (m->seals & SEAL_SEAL)
+		ret = -EPERM;
+	/* No shared mapping may write what F_SEAL_WRITE seals. */
+	else if ((seals & SEAL_WRITE) && !(m->seals & SEAL_WRITE) &&
+		 atomic_read(&m->writable))
+		ret = -EBUSY;
+	else
+		m->seals |= seals;
+	mutex_unlock(&m->lock);
+	mutex_unlock(&m->write);
+	return ret;
 }

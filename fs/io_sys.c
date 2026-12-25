@@ -31,6 +31,7 @@
 #include <ir0/vfs_file.h>
 #include <ir0/overflow.h>
 #include <ir0/spinlock.h>
+#include <ir0/shmem.h>
 #include <ir0/timekeeping.h>
 
 /* Linux SEEK_MAX: whence values lseek(2) knows (SEEK_SET .. SEEK_HOLE). */
@@ -920,6 +921,10 @@ int64_t sys_fcntl(int fd, int cmd, unsigned long arg)
   case F_SETPIPE_SZ:
     return file_is(f, FILE_PIPE) ? pipe_set_size(f->private_data, arg)
                                  : -EINVAL;
+  case F_ADD_SEALS:
+    return shmem_add_seals(f, (unsigned int)arg);
+  case F_GET_SEALS:
+    return shmem_get_seals(f);
   default:
     return -EINVAL;
   }

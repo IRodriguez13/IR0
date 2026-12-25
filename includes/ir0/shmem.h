@@ -33,6 +33,15 @@ int shmem_truncate(struct file *f, uint64_t length);
  * shmem_read_mapping_page()). 0 past the end or without memory.
  */
 uintptr_t shmem_read_mapping_page(struct file *f, uint64_t pgoff);
+/*
+ * The seals of a memfd (Linux F_SEAL_* and memfd_add_seals()). A new object
+ * has F_SEAL_SEAL; shmem_init_seals() replaces them while the file is the
+ * creator's alone, and F_SEAL_EXEC there drops the x bits. fcntl(2)
+ * F_GET_SEALS and F_ADD_SEALS: -EINVAL for a file of another kind.
+ */
+int shmem_init_seals(struct file *f, unsigned int seals);
+int shmem_get_seals(struct file *f);
+int shmem_add_seals(struct file *f, unsigned int seals);
 /* Back @vma, shared anonymous memory, with an object of its own. */
 int shmem_zero_setup(struct mmap_region *vma);
 

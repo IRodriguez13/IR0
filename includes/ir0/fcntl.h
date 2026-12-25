@@ -47,6 +47,9 @@
 /* Linux uapi: F_LINUX_SPECIFIC_BASE + 7 / + 8. Capacity stays PIPE_SIZE. */
 #define F_SETPIPE_SZ    1031
 #define F_GETPIPE_SZ    1032
+/* Linux F_LINUX_SPECIFIC_BASE + 9 / + 10: memfd seals. */
+#define F_ADD_SEALS     1033
+#define F_GET_SEALS     1034
 /* Open file description locks (Linux uapi, F_GETLK etc. owned by the file) */
 #define F_OFD_GETLK     36
 #define F_OFD_SETLK     37
