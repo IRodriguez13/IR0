@@ -21,6 +21,7 @@
 #include <ir0/fpu_backend.h>
 #include <stdint.h>
 #include <asm/exc_frame.h>
+#include <asm/sysreg.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -128,7 +129,7 @@ void signal_fill_sigcontext_from_irq_frame(struct sigcontext *ctx,
 		ctx->regs[i] = frame[i];
 
 	/* Return state comes from the saved frame (asm/exc_frame.h). */
-	__asm__ volatile("mrs %0, far_el1" : "=r"(far));
+	far = read_sysreg(far_el1);
 	elr = frame[ARM64_EXC_IDX_ELR];
 	spsr = frame[ARM64_EXC_IDX_SPSR];
 	sp_el0 = frame[ARM64_EXC_IDX_SP];

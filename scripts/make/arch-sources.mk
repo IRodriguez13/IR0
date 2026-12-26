@@ -93,6 +93,7 @@ ARM64_INTERFACE_OBJS_PRODUCT = \
 ARM64_PRODUCT_ENTRY_OBJS = \
 	arch/arm64/sources/mmu.o \
 	arch/arm64/sources/exc_early.o \
+	arch/arm64/sources/el0.o \
 	arch/arm64/asm/entry/vectors.o
 
 # Architecture implementations of the generic process, MM and context facade.
@@ -107,6 +108,7 @@ ARM64_PROCESS_BACKEND_OBJS = \
 	arch/arm64/sources/cacheflush.o \
 	arch/arm64/sources/context.o \
 	arch/arm64/sources/fpu.o \
+	arch/arm64/sources/fpsimd.o \
 	arch/arm64/sources/mm.o \
 	arch/arm64/sources/irq.o \
 	arch/arm64/sources/page_fault.o \

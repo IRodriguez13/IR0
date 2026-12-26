@@ -27,6 +27,11 @@ void arm64_exc_sync_el1(uint64_t *frame);
 void arm64_exc_sync_lower(uint64_t *frame);
 void arm64_exc_irq_el1(uint64_t *frame);
 
+/* TPIDR_EL0, which EL0 writes at will, to the current task. */
+void arm64_save_user_tls(void);
+/* An abort, of EL0 with its @frame or of the kernel with none: common MM. */
+void arm64_abort_to_common_mm(uint64_t esr, uint64_t *frame);
+
 /* An entry IR0 does not handle; @vector is its table index. Panics. */
 void arm64_exc_bad_mode(uint64_t *frame, unsigned int vector)
 	__attribute__((noreturn));

@@ -22,6 +22,7 @@
 #include <ir0/fault.h>
 #include <ir0/signals.h>
 #include <asm/esr.h>
+#include <asm/sysreg.h>
 #include <string.h>
 
 int page_fault_decode(struct page_fault_info *out, uint64_t errcode,
@@ -43,10 +44,10 @@ int page_fault_decode(struct page_fault_info *out, uint64_t errcode,
 		return -EINVAL;
 
 	/* Read before anything can take another exception. */
-	__asm__ volatile("mrs %0, far_el1" : "=r"(far));
-	__asm__ volatile("mrs %0, elr_el1" : "=r"(elr));
-	__asm__ volatile("mrs %0, spsr_el1" : "=r"(spsr));
-	__asm__ volatile("mrs %0, sp_el0" : "=r"(sp_el0));
+	far = read_sysreg(far_el1);
+	elr = read_sysreg(elr_el1);
+	spsr = read_sysreg(spsr_el1);
+	sp_el0 = read_sysreg(sp_el0);
 
 	data = ec == ESR_EC_DABT_LOWER || ec == ESR_EC_DABT_CUR;
 	out->address = (uintptr_t)far;
