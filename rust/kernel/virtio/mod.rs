@@ -128,9 +128,10 @@ impl Transport {
         each!(self, t => t.set_status(status))
     }
 
-    /// Reset the device and agree on features: those of `wanted` that it
-    /// offers, VERSION_1 always. Returns the agreed set (3.1.1 steps 1-6).
-    pub fn negotiate(&self, wanted: u64) -> Result<u64> {
+    /// Reset the device and wait until it says so (virtio 1.2, 2.4).
+    /// Afterwards it neither owns nor writes the buffers it was given.
+    /// Linux `vp_reset()` does the same and waits for status 0.
+    pub fn reset(&self) -> Result {
         self.set_status(0);
         let mut polls = 0;
         while self.status() != 0 {
@@ -140,6 +141,13 @@ impl Transport {
             }
             core::hint::spin_loop();
         }
+        Ok(())
+    }
+
+    /// Reset the device and agree on features: those of `wanted` that it
+    /// offers, VERSION_1 always. Returns the agreed set (3.1.1 steps 1-6).
+    pub fn negotiate(&self, wanted: u64) -> Result<u64> {
+        self.reset()?;
         self.set_status(STATUS_ACKNOWLEDGE);
         self.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         let offered = each!(self, t => t.device_features());

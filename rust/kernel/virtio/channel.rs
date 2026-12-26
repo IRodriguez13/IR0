@@ -17,7 +17,7 @@ const MAX_QUEUES: usize = 2;
 struct Link {
     transport: Transport,
     queues: [Option<Queue>; MAX_QUEUES],
-    /// A request timed out: the device may still own its buffers.
+    /// The device was given up: it was reset, or it still owns a buffer.
     broken: bool,
 }
 
@@ -135,6 +135,22 @@ impl Channel {
         match wait {
             Wait::Timeout(ns) => {
                 if !lane.done.wait_timeout(ns) {
+                    // The caller takes its buffer back only once the device
+                    // cannot write it. Reset does that (virtio 2.4.1). If the
+                    // device will not reset, wait until it returns the request.
+                    let reset = self
+                        .link
+                        .lock()
+                        .as_ref()
+                        .map(|link| link.transport.reset())
+                        .unwrap_or(Err(EIO));
+                    if reset.is_err() {
+                        klog::error(
+                            c"VIRTIO",
+                            format_args!("request timed out and the device did not reset"),
+                        );
+                        while !lane.done.wait_timeout(ns) {}
+                    }
                     if let Some(link) = self.link.lock().as_mut() {
                         link.broken = true;
                     }
