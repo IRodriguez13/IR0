@@ -189,11 +189,12 @@ menu "USB"
         default n
         help
           xHCI controllers on PCI, and the keyboards, mice and tablets
-          plugged into their root ports when the kernel boots, as evdev
-          devices. x86-64 only. Hubs and devices plugged in later are
-          not seen, and a PC's firmware stops presenting USB keyboards
-          as PS/2 ones once the kernel takes the controller. If unsure,
-          say N.
+          on their root ports, as evdev devices. Devices plugged in or
+          pulled out later are seen too. /sys/bus/usb and /dev/bus/usb
+          name each device the way lsusb reads them. x86-64 only. Hubs
+          other than the controller's own root hubs are not seen, and a
+          PC's firmware stops presenting USB keyboards as PS/2 ones once
+          the kernel takes the controller. If unsure, say N.
 
 endmenu
 

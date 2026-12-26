@@ -100,11 +100,12 @@ Diagrama de doble ruta:
 
 ## 10. Roadmap futuro
 
-- USB: hubs, conexión en caliente y LEDs del teclado. Con
+- USB: hubs más allá de los hubs raíz del controlador, y LEDs del teclado. Con
   `CONFIG_ENABLE_USB_HOST=y`, `drivers/usb/xhci.rs` lee los teclados, ratones y
-  tabletas de los puertos raíz y `drivers/usb/hid.rs` convierte sus informes en
-  eventos de entrada (`make smoke-x86-usb-hid`). Viene apagado: PS/2 es el
-  primario hoy.
+  tabletas de los puertos raíz, también los que se enchufan después, y
+  `drivers/usb/hid.rs` convierte sus informes en eventos de entrada
+  (`make smoke-x86-usb-hid`). `/sys/bus/usb` y `/dev/bus/usb` son lo que lee
+  lsusb. Viene apagado: PS/2 es el primario hoy.
 - Informe `EV_SYN` para clientes estilo libinput.
 - Back-pressure o cola mayor para repetición rápida de teclas.
 - ARM64: helpers ring teclado solo bajo `#ifdef __x86_64__`.

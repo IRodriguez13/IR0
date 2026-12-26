@@ -107,10 +107,12 @@ Dual path diagram:
 
 ## 10. Future roadmap
 
-- USB: hubs, hotplug and keyboard LEDs. With `CONFIG_ENABLE_USB_HOST=y`,
-  `drivers/usb/xhci.rs` reads the keyboards, mice and tablets on the root
-  ports and `drivers/usb/hid.rs` turns their reports into input events
-  (`make smoke-x86-usb-hid`). It is off by default: PS/2 is primary today.
+- USB: hubs past the controller's own root hubs, and keyboard LEDs. With
+  `CONFIG_ENABLE_USB_HOST=y`, `drivers/usb/xhci.rs` reads the keyboards,
+  mice and tablets on the root ports, including ones plugged in later,
+  and `drivers/usb/hid.rs` turns their reports into input events
+  (`make smoke-x86-usb-hid`). `/sys/bus/usb` and `/dev/bus/usb` are what
+  lsusb reads. It is off by default: PS/2 is primary today.
 - `EV_SYN` reporting for libinput-style clients.
 - Back-pressure or larger queue for fast key repeat.
 - Getty that prints `Enter your Unix username:` after `exit` but accepts no
