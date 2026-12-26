@@ -216,13 +216,14 @@ else
 	fi
 	case "$MODE" in
 	gui)
-		set -- "$@" -display gtk -serial stdio
+		# virtio-gpu has a DRM driver, which desktops ask for.
+		set -- "$@" -vga virtio -display gtk -serial stdio
 		;;
 	console)
 		set -- "$@" -nographic
 		;;
 	fullscreen)
-		set -- "$@" -display gtk,zoom-to-fit=on,full-screen=on -serial stdio
+		set -- "$@" -vga virtio -display gtk,zoom-to-fit=on,full-screen=on -serial stdio
 		;;
 	debug)
 		set -- "$@" -display none -serial stdio -no-shutdown \
