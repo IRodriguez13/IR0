@@ -44,7 +44,7 @@ static int has_entry(const char *dir, const char *name, unsigned char type)
 void test_sysfs_vfs(void)
 {
 	static const char *const root_names[] = {
-		"block", "bus", "class", "dev", "devices", "firmware", "kernel", "console",
+		"block", "bus", "class", "dev", "devices", "firmware", "fs", "kernel", "console",
 	};
 	static struct class test_class = { .name = "graphics" };
 	static struct platform_device parent = { .name = "simple-framebuffer", .id = 0 };
@@ -97,13 +97,16 @@ void test_sysfs_vfs(void)
 	ASSERT_EQ(st.st_mode, (mode_t)(S_IFREG | 0644));
 	ASSERT_EQ(ops->stat("/sys/devices/system/cpu/cpu1", &st), -ENOENT);
 	ASSERT_EQ(ops->stat("/sys/nope", &st), -ENOENT);
+	/* The mount point of cgroup2. */
+	ASSERT_EQ(ops->stat("/sys/fs/cgroup", &st), 0);
+	ASSERT_EQ(st.st_mode, (mode_t)(S_IFDIR | 0755));
 	ASSERT_EQ(ops->stat("/sys/kernel/hostname/extra", &st), -ENOTDIR);
 	ASSERT_EQ(ops->stat("/sysx", &st), -ENOENT);
 
 	/* Readdir: creation order. */
 	n = ops->readdir("/sys", ents, 16);
-	ASSERT_EQ(n, 8);
-	for (i = 0; i < 8; i++)
+	ASSERT_EQ(n, 9);
+	for (i = 0; i < 9; i++)
 	{
 		ASSERT_STR_EQ(ents[i].name, root_names[i]);
 		ASSERT_EQ(ents[i].type, DT_DIR);

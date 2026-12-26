@@ -144,5 +144,8 @@ int ksysfs_init(void)
 		ret = kobject_add(&console_kobj, NULL, "console");
 	if (!ret)
 		ret = sysfs_create_file(&console_kobj, &console_mode.attr);
+	/* Where cgroup2 is mounted (Linux sysfs_create_mount_point()). */
+	if (!ret && !kobject_create_and_add("cgroup", fs_kobj))
+		ret = -ENOMEM;
 	return ret;
 }

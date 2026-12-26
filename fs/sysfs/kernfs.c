@@ -51,7 +51,7 @@ static DEFINE_MUTEX(kernfs_lock);
 static struct kernfs_node kernfs_root = { .name = "", .type = KERNFS_DIR, .mode = 0555 };
 
 static struct kobject top_kernel, top_firmware, top_devices, top_bus, top_class, top_dev,
-	top_block;
+	top_block, top_fs;
 struct kobject *const kernel_kobj = &top_kernel;
 struct kobject *const firmware_kobj = &top_firmware;
 struct kobject *const devices_kobj = &top_devices;
@@ -59,6 +59,7 @@ struct kobject *const bus_kobj = &top_bus;
 struct kobject *const class_kobj = &top_class;
 struct kobject *const dev_kobj = &top_dev;
 struct kobject *const block_kobj = &top_block;
+struct kobject *const fs_kobj = &top_fs;
 
 static struct kernfs_node *kernfs_child(const struct kernfs_node *dir, const char *name,
 					size_t len)
@@ -184,6 +185,7 @@ static void kernfs_roots_locked(void)
 	(void)kobject_add_locked(&top_dev, NULL, "dev");
 	(void)kobject_add_locked(&top_devices, NULL, "devices");
 	(void)kobject_add_locked(&top_firmware, NULL, "firmware");
+	(void)kobject_add_locked(&top_fs, NULL, "fs");
 	(void)kobject_add_locked(&top_kernel, NULL, "kernel");
 }
 

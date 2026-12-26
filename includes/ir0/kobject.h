@@ -71,6 +71,7 @@ extern struct kobject *const bus_kobj;
 extern struct kobject *const class_kobj;
 extern struct kobject *const dev_kobj;
 extern struct kobject *const block_kobj;
+extern struct kobject *const fs_kobj;
 
 /* Give @kobj a directory @name (copied) below @parent; NULL: /sys. */
 int kobject_add(struct kobject *kobj, struct kobject *parent, const char *name);
