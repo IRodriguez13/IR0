@@ -7,8 +7,8 @@
 use core::ffi::c_void;
 
 use crate::bindings;
-use crate::errno::{from_c, Result};
-use crate::net::{Dev, Net};
+use crate::errno::{from_c, Result, EOPNOTSUPP};
+use crate::net::{c_ifname, Dev, DevRef, Net, ETH_ALEN};
 
 const NETLINK_ROUTE: core::ffi::c_int = 0;
 
@@ -44,6 +44,50 @@ pub extern "C" fn rtmsg_ifinfo(kind: core::ffi::c_int, dev: *mut bindings::net_d
         Net::from_raw((*dev).net)
     };
     crate::rtnetlink::notify_link(net, kind as u16, &link);
+}
+
+/// One interface to make, as a request gives it: None for the kind's own.
+pub struct LinkConf<'a> {
+    pub net: &'a Net,
+    pub name: Option<&'a [u8]>,
+    pub mac: Option<[u8; ETH_ALEN]>,
+    pub mtu: Option<u32>,
+    pub ifindex: i32,
+    pub flags: u32,
+    pub change: u32,
+}
+
+impl LinkConf<'_> {
+    fn to_c(&self) -> Result<bindings::rtnl_link_conf> {
+        let name = c_ifname(self.name.unwrap_or(&[]))?;
+        Ok(bindings::rtnl_link_conf {
+            net: self.net.raw(),
+            name: name.map(|c| c as core::ffi::c_char),
+            has_addr: self.mac.is_some(),
+            addr: self.mac.unwrap_or_default(),
+            mtu: self.mtu.unwrap_or(0),
+            ifindex: self.ifindex,
+            flags: self.flags,
+            change: self.change,
+        })
+    }
+}
+
+/// Make a link of `kind`, `peer` being its other end; EOPNOTSUPP when there
+/// is no such kind. RTNL held.
+pub fn new_link(kind: &[u8], conf: &LinkConf<'_>, peer: &LinkConf<'_>) -> Result {
+    // No kind has a longer name.
+    let kind = c_ifname(kind).map_err(|_| EOPNOTSUPP)?;
+    let (conf, peer) = (conf.to_c()?, peer.to_c()?);
+    // SAFETY: a NUL-terminated name and two plain structs, whose namespaces
+    // LinkConf borrows.
+    from_c(unsafe { bindings::rtnl_newlink(kind.as_ptr().cast(), &conf, &peer) })
+}
+
+/// Take down `dev`, a link new_link() made, and its peer. RTNL held.
+pub fn del_link(dev: DevRef<'_>) -> Result {
+    // SAFETY: a registered device, which `dev` holds.
+    from_c(unsafe { bindings::rtnl_dellink(dev.get().raw()) })
 }
 
 /// Tell the listeners of its namespace that `dev` changed. RTNL held.

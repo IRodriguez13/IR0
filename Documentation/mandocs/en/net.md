@@ -67,6 +67,7 @@ pseudo filesystems use only this API; no driver exports a function.
 | `ndo_open(dev)` / `ndo_stop(dev)` | no | `dev_open()` / `dev_close()` only change the flags |
 | `ndo_set_mac_address(dev, addr)` | no | `dev_set_mac_address()` returns `-EOPNOTSUPP`; `eth_mac_addr()` serves cards that filter nothing by address |
 | `ndo_poll_controller(dev)` | no | `net_stack_poll()` skips the card |
+| `ndo_get_peer_dev(dev)` | no | the device is not one of a pair (`iflink` is its own index) |
 
 | Call | Owner | Role |
 |------|-------|------|
@@ -85,6 +86,12 @@ line in `dev->irq`; one without leaves `irq = -1` and implements
 `NETIF_F_*` feature bits yet: the first driver with checksum offload,
 scatter-gather or VLAN adds the bit together with the protocol branch that
 uses it.
+
+Virtual interfaces are made by `RTM_NEWLINK` with an `IFLA_INFO_KIND`:
+a driver registers its kind with `rtnl_link_register()`
+(`includes/ir0/if_link.h`). There is one, `veth` (`drivers/net/veth.c`), a
+pair whose link is up while both ends are; `IFLA_NET_NS_PID` and
+`IFLA_NET_NS_FD` say the namespace of an end, or move an interface.
 
 ## 3. Data flow
 

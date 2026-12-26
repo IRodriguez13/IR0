@@ -1333,6 +1333,58 @@ void rtnl_link_fill(struct net_device *dev, struct rtnl_link_info *out)
 	(void)out;
 }
 
+/* No link kinds and no other namespace on the host. */
+int rtnl_newlink(const char *kind, const struct rtnl_link_conf *conf,
+		 const struct rtnl_link_conf *peer)
+{
+	(void)kind;
+	(void)conf;
+	(void)peer;
+	return -EOPNOTSUPP;
+}
+
+int rtnl_dellink(struct net_device *dev)
+{
+	(void)dev;
+	return -EOPNOTSUPP;
+}
+
+int get_net_ns_by_pid(int pid, struct net **out)
+{
+	(void)pid;
+	(void)out;
+	return -ESRCH;
+}
+
+int get_net_ns_by_fd(int fd, struct net **out)
+{
+	(void)fd;
+	(void)out;
+	return -EBADF;
+}
+
+int dev_change_net_namespace(struct net_device *dev, struct net *net, const char *pat)
+{
+	(void)dev;
+	(void)net;
+	(void)pat;
+	return -EINVAL;
+}
+
+int dev_change_name(struct net_device *dev, const char *name)
+{
+	(void)dev;
+	(void)name;
+	return -EINVAL;
+}
+
+int dev_set_mac_address(struct net_device *dev, const uint8_t *addr)
+{
+	(void)dev;
+	(void)addr;
+	return -EOPNOTSUPP;
+}
+
 int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
 {
 	(void)sink;

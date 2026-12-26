@@ -2,25 +2,26 @@
 //! rtnetlink (Linux net/core/rtnetlink.c, devinet.c, fib_frontend.c): the
 //! requests a NETLINK_ROUTE socket writes, parsed from untrusted bytes, and
 //! the answers and notifications `ip`, getifaddrs(3) and dhcpcd read:
-//! RTM_GETLINK, RTM_NEWLINK and RTM_SETLINK; RTM_NEWADDR, RTM_DELADDR and RTM_GETADDR on devinet's
-//! addresses; RTM_NEWROUTE, RTM_DELROUTE and RTM_GETROUTE on the main
+//! RTM_GETLINK, RTM_NEWLINK, RTM_SETLINK and RTM_DELLINK on the interfaces;
+//! RTM_NEWADDR, RTM_DELADDR and RTM_GETADDR on devinet's addresses; RTM_NEWROUTE, RTM_DELROUTE and RTM_GETROUTE on the main
 //! table. Anything else is answered with an NLMSG_ERROR of EOPNOTSUPP.
 //! Written in Rust so a malformed length can only end the parse, never read
 //! past the request.
 
 use crate::addrconf::{self, IfAddr6};
 use crate::devinet::{self, IfAddr, IFA_F_PERMANENT, RT_SCOPE_UNIVERSE};
-use crate::errno::{Result, EAFNOSUPPORT, EEXIST, EINVAL, ENODEV, EOPNOTSUPP, EPERM};
+use crate::errno::{Result, EADDRNOTAVAIL, EAFNOSUPPORT, EEXIST, EINVAL, ENODEV, EOPNOTSUPP, EPERM};
 use crate::fib::{self, Insert, Route, RTN_UNICAST};
 use crate::inet::Ip;
 use crate::ipv6::{self, Route6};
-use crate::net::{self, Net};
-use crate::netlink::{self, LinkInfo, Sink};
+use crate::net::{self, DevRef, Net, NetRef, ETH_ALEN, IFNAMSIZ};
+use crate::netlink::{self, LinkConf, LinkInfo, Sink};
 use crate::nlmsg::{
     attr_value, name_of, u32_at, Header, Msg, Writer, NLMSG_HDRLEN, NLM_F_DUMP, NLM_F_MULTI,
 };
 
 const RTM_NEWLINK: u16 = 16;
+const RTM_DELLINK: u16 = 17;
 const RTM_GETLINK: u16 = 18;
 const RTM_SETLINK: u16 = 19;
 const RTM_NEWADDR: u16 = 20;
@@ -31,6 +32,7 @@ const RTM_DELROUTE: u16 = 25;
 const RTM_GETROUTE: u16 = 26;
 const NLM_F_REPLACE: u16 = 0x100;
 const NLM_F_EXCL: u16 = 0x200;
+const NLM_F_CREATE: u16 = 0x400;
 const AF_UNSPEC: u8 = 0;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
@@ -42,12 +44,20 @@ const IFLA_ADDRESS: u16 = 1;
 const IFLA_BROADCAST: u16 = 2;
 const IFLA_IFNAME: u16 = 3;
 const IFLA_MTU: u16 = 4;
+const IFLA_LINK: u16 = 5;
 const IFLA_STATS: u16 = 7;
 const IFLA_TXQLEN: u16 = 13;
 const IFLA_OPERSTATE: u16 = 16;
 const IFLA_LINKMODE: u16 = 17;
 const IFLA_STATS64: u16 = 23;
 const IFLA_LINKINFO: u16 = 18;
+const IFLA_NET_NS_PID: u16 = 19;
+const IFLA_NET_NS_FD: u16 = 28;
+const IFLA_LINK_NETNSID: u16 = 37;
+/// In IFLA_LINKINFO; VETH_INFO_PEER in its IFLA_INFO_DATA.
+const IFLA_INFO_KIND: u16 = 1;
+const IFLA_INFO_DATA: u16 = 2;
+const VETH_INFO_PEER: u16 = 1;
 const IFLA_ALT_IFNAME: u16 = 53;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
@@ -111,7 +121,7 @@ fn link_msg(m: &mut Msg<'_>, l: &LinkInfo) -> Option<()> {
     m.attr(IFLA_BROADCAST, &l.broadcast[..alen])?;
     let counters = [
         l.rx_packets, l.tx_packets, l.rx_bytes, l.tx_bytes, l.rx_errors, l.tx_errors,
-        l.rx_dropped, 0,
+        l.rx_dropped, l.tx_dropped,
     ];
     let mut s32 = [0u8; LINK_STATS_FIELDS * 4];
     let mut s64 = [0u8; LINK_STATS_FIELDS * 8];
@@ -120,7 +130,18 @@ fn link_msg(m: &mut Msg<'_>, l: &LinkInfo) -> Option<()> {
         s64[i * 8..i * 8 + 8].copy_from_slice(&c.to_ne_bytes());
     }
     m.attr(IFLA_STATS, &s32)?;
-    m.attr(IFLA_STATS64, &s64)
+    m.attr(IFLA_STATS64, &s64)?;
+    if l.iflink != l.ifindex {
+        m.attr(IFLA_LINK, &l.iflink.to_ne_bytes())?;
+    }
+    if l.link_netnsid >= 0 {
+        m.attr(IFLA_LINK_NETNSID, &l.link_netnsid.to_ne_bytes())?;
+    }
+    let (kind, n) = c_name(&l.kind);
+    if n > 1 {
+        m.nest(IFLA_LINKINFO, |m| m.attr(IFLA_INFO_KIND, &kind[..n]))?;
+    }
+    Some(())
 }
 
 fn get_link(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
@@ -282,32 +303,155 @@ pub(crate) fn notify_link(net: &Net, kind: u16, l: &LinkInfo) {
     notify(net, RTNLGRP_LINK, kind, &|m| link_msg(m, l));
 }
 
-/// Linux rtnl_setlink() and rtnl_newlink() on an existing interface (by
-/// ifi_index, else IFLA_IFNAME): IFLA_MTU, then the IFF_* of ifi_flags
-/// under the ifi_change mask (all of them when the mask is 0). Creating
-/// links (IFLA_LINKINFO) has no kinds to create.
-fn set_link(net: &Net, msg: &[u8]) -> Result {
-    let b = msg.get(NLMSG_HDRLEN..NLMSG_HDRLEN + IFINFOMSG_LEN).ok_or(EINVAL)?;
-    let index = i32::from_ne_bytes([b[4], b[5], b[6], b[7]]);
-    let flags = u32::from_ne_bytes([b[8], b[9], b[10], b[11]]);
-    let change = u32::from_ne_bytes([b[12], b[13], b[14], b[15]]);
-    let attrs = NLMSG_HDRLEN + IFINFOMSG_LEN;
-    let dev = if index > 0 {
-        net.dev_by_index(index)
-    } else {
-        attr_value(msg, attrs, IFLA_IFNAME).map(name_of).and_then(|n| net.dev_by_name(n))
+/// struct ifinfomsg and the attributes after it, of a request or of
+/// VETH_INFO_PEER.
+struct LinkReq<'a> {
+    index: i32,
+    flags: u32,
+    change: u32,
+    attrs: &'a [u8],
+}
+
+impl<'a> LinkReq<'a> {
+    fn parse(b: &'a [u8]) -> Result<Self> {
+        let (head, attrs) = b.split_at_checked(IFINFOMSG_LEN).ok_or(EINVAL)?;
+        let word = |at| u32_at(head, at).unwrap_or(0);
+        let r = Self { index: word(4) as i32, flags: word(8), change: word(12), attrs };
+        if r.index < 0 || r.name().is_some_and(|n| n.len() >= IFNAMSIZ) {
+            return Err(EINVAL);
+        }
+        Ok(r)
+    }
+
+    fn attr(&self, kind: u16) -> Option<&'a [u8]> {
+        attr_value(self.attrs, 0, kind)
+    }
+
+    fn word(&self, kind: u16) -> Option<u32> {
+        ip_attr(self.attrs, 0, kind)
+    }
+
+    /// IFLA_IFNAME; an empty one is none.
+    fn name(&self) -> Option<&'a [u8]> {
+        self.attr(IFLA_IFNAME).map(name_of).filter(|n| !n.is_empty())
+    }
+
+    /// IFLA_ADDRESS, of a station (Linux is_valid_ether_addr()).
+    fn mac(&self) -> Result<Option<[u8; ETH_ALEN]>> {
+        let Some(v) = self.attr(IFLA_ADDRESS) else {
+            return Ok(None);
+        };
+        let mac: [u8; ETH_ALEN] = v.try_into().map_err(|_| EINVAL)?;
+        if mac[0] & 1 != 0 || mac == [0; ETH_ALEN] {
+            return Err(EADDRNOTAVAIL);
+        }
+        Ok(Some(mac))
+    }
+
+    /// Linux rtnl_link_get_net(): the namespace IFLA_NET_NS_PID or
+    /// IFLA_NET_NS_FD names, if either does.
+    fn target(&self) -> Result<Option<NetRef>> {
+        match (self.word(IFLA_NET_NS_PID), self.word(IFLA_NET_NS_FD)) {
+            (None, None) => Ok(None),
+            (Some(pid), None) => Net::by_pid(pid as i32).map(Some),
+            (None, Some(fd)) => Net::by_fd(fd as i32).map(Some),
+            _ => Err(EINVAL),
+        }
+    }
+
+    /// The interface it is about, by index, else by name.
+    fn find<'n>(&self, net: &'n Net) -> Option<DevRef<'n>> {
+        if self.index > 0 {
+            return net.dev_by_index(self.index);
+        }
+        self.name().and_then(|n| net.dev_by_name(n))
+    }
+
+    fn conf(&self, net: &'a Net) -> Result<LinkConf<'a>> {
+        Ok(LinkConf {
+            net,
+            name: self.name(),
+            mac: self.mac()?,
+            mtu: self.word(IFLA_MTU),
+            ifindex: self.index,
+            flags: self.flags,
+            change: self.change,
+        })
+    }
+}
+
+/// RTM_NEWLINK (Linux rtnl_newlink()): a new link with NLM_F_CREATE, of the
+/// kind in IFLA_LINKINFO; else changes to the interface it names.
+fn new_link(net: &Net, msg: &[u8], h: Header) -> Result {
+    let r = LinkReq::parse(&msg[NLMSG_HDRLEN..])?;
+    let info = r.attr(IFLA_LINKINFO).unwrap_or(&[]);
+    if let Some(dev) = r.find(net) {
+        if h.flags & NLM_F_EXCL != 0 {
+            return Err(EEXIST);
+        }
+        if h.flags & NLM_F_REPLACE != 0 {
+            return Err(EOPNOTSUPP);
+        }
+        return change_link(dev, &r);
+    }
+    if h.flags & NLM_F_CREATE == 0 {
+        return Err(ENODEV);
+    }
+    let kind = attr_value(info, 0, IFLA_INFO_KIND).map(name_of).ok_or(EOPNOTSUPP)?;
+    let peer = attr_value(info, 0, IFLA_INFO_DATA).and_then(|d| attr_value(d, 0, VETH_INFO_PEER));
+    let target = r.target()?;
+    let conf = r.conf(target.as_deref().unwrap_or(net))?;
+    // The other end follows this one but in its name when nothing is said
+    // of it (Linux veth_newlink()).
+    let p = peer.map(LinkReq::parse).transpose()?;
+    let peer_target = p.as_ref().unwrap_or(&r).target()?;
+    let peer_net = peer_target.as_deref().unwrap_or(net);
+    let peer_conf = match &p {
+        Some(p) => p.conf(peer_net)?,
+        None => LinkConf { name: None, ifindex: 0, mac: None, flags: 0, change: 0, ..r.conf(peer_net)? },
     };
-    let dev = match dev {
-        Some(d) => d,
-        None if attr_value(msg, attrs, IFLA_LINKINFO).is_some() => return Err(EOPNOTSUPP),
-        None => return Err(ENODEV),
+    netlink::new_link(kind, &conf, &peer_conf)
+}
+
+/// RTM_SETLINK (Linux rtnl_setlink()).
+fn set_link(net: &Net, msg: &[u8]) -> Result {
+    let r = LinkReq::parse(&msg[NLMSG_HDRLEN..])?;
+    if r.index == 0 && r.name().is_none() {
+        return Err(EINVAL);
+    }
+    change_link(r.find(net).ok_or(ENODEV)?, &r)
+}
+
+/// RTM_DELLINK (Linux rtnl_dellink()): a virtual link and its peer go.
+fn del_link(net: &Net, msg: &[u8]) -> Result {
+    let r = LinkReq::parse(&msg[NLMSG_HDRLEN..])?;
+    if r.index == 0 && r.name().is_none() {
+        return Err(EINVAL);
+    }
+    netlink::del_link(r.find(net).ok_or(ENODEV)?)
+}
+
+/// Linux do_setlink(): another namespace first, then the address, the MTU,
+/// the name (when the index says which it is) and the IFF_* of ifi_flags
+/// under the ifi_change mask (all of them when the mask is 0).
+fn change_link(dev: DevRef<'_>, r: &LinkReq<'_>) -> Result {
+    let target = r.target()?;
+    let dev = match &target {
+        Some(net) if net.id() != dev.get().net().id() => dev.moved_to(net, r.name())?,
+        _ => dev,
     };
     let dev = dev.get();
-    if let Some(mtu) = ip_attr(msg, attrs, IFLA_MTU) {
+    if let Some(mac) = r.mac()? {
+        dev.set_mac(&mac)?;
+    }
+    if let Some(mtu) = r.word(IFLA_MTU) {
         dev.set_mtu(mtu as i32)?;
     }
-    if flags != 0 || change != 0 {
-        let new = if change != 0 { (dev.flags() & !change) | (flags & change) } else { flags };
+    if let Some(name) = r.name().filter(|_| r.index > 0) {
+        dev.set_name(name)?;
+    }
+    if r.flags != 0 || r.change != 0 {
+        let new = if r.change != 0 { (dev.flags() & !r.change) | (r.flags & r.change) } else { r.flags };
         dev.change_flags(new)?;
     }
     netlink::link_changed(dev);
@@ -542,7 +686,7 @@ fn handle(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     let dump = is_dump(&h);
     let need = match h.kind {
         RTM_GETLINK if !dump => IFINFOMSG_LEN,
-        RTM_NEWLINK | RTM_SETLINK => IFINFOMSG_LEN,
+        RTM_NEWLINK | RTM_SETLINK | RTM_DELLINK => IFINFOMSG_LEN,
         RTM_GETLINK | RTM_GETADDR => RTGENMSG_LEN,
         RTM_GETROUTE if dump => RTGENMSG_LEN,
         RTM_NEWADDR | RTM_DELADDR => IFADDRMSG_LEN,
@@ -562,7 +706,9 @@ fn handle(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
         RTM_GETLINK => get_link(net, w, msg, h),
         RTM_GETADDR => get_addr(net, w, msg, h),
         RTM_GETROUTE => get_route(net, w, msg, h),
-        RTM_NEWLINK | RTM_SETLINK => set_link(net, msg),
+        RTM_NEWLINK => new_link(net, msg, h),
+        RTM_DELLINK => del_link(net, msg),
+        RTM_SETLINK => set_link(net, msg),
         RTM_NEWADDR => new_addr(net, msg, h),
         RTM_DELADDR => del_addr(net, msg),
         RTM_NEWROUTE => new_route(net, msg, h),

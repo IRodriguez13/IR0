@@ -205,6 +205,15 @@ void put_net(struct net *net)
 	(void)net;
 }
 
+void veth_init(void)
+{
+}
+
+void get_random_bytes(void *buf, size_t len)
+{
+	memset(buf, 0x5a, len);
+}
+
 int inet_net_init(struct net *net)
 {
 	(void)net;

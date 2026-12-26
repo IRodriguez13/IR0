@@ -18,7 +18,7 @@ use crate::netns::NetState;
 use crate::sync::{Guard, Mutex};
 
 pub const ETH_ALEN: usize = 6;
-const IFNAMSIZ: usize = 16;
+pub const IFNAMSIZ: usize = 16;
 /// <ir0/netdevice.h> IFF_UP and IFF_LOOPBACK, the Linux values.
 const IFF_UP: u32 = 0x1;
 const IFF_LOOPBACK: u32 = 0x8;
@@ -78,6 +78,22 @@ impl Net {
         // SAFETY: the current task holds its namespace.
         let net = unsafe { Net::from_raw(bindings::current_net()) };
         net.hold()
+    }
+
+    /// The namespace of the task the caller calls `pid` (IFLA_NET_NS_PID).
+    pub fn by_pid(pid: i32) -> Result<NetRef> {
+        let mut net = core::ptr::null_mut();
+        // SAFETY: C writes a referenced namespace on success.
+        from_c(unsafe { bindings::get_net_ns_by_pid(pid, &mut net) })?;
+        NonNull::new(net).map(NetRef).ok_or(EINVAL)
+    }
+
+    /// The namespace the caller has open as `fd` (IFLA_NET_NS_FD).
+    pub fn by_fd(fd: i32) -> Result<NetRef> {
+        let mut net = core::ptr::null_mut();
+        // SAFETY: as in by_pid().
+        from_c(unsafe { bindings::get_net_ns_by_fd(fd, &mut net) })?;
+        NonNull::new(net).map(NetRef).ok_or(EINVAL)
     }
 
     pub fn is_init(&self) -> bool {
@@ -254,9 +270,20 @@ pub extern "C" fn inet_net_exit(net: *mut bindings::net) {
     if let Some(i) = nets.list.iter().position(|n| n.0 == net) {
         nets.list.remove(i);
     }
+    for other in nets.list.iter() {
+        // SAFETY: on the list, which is locked.
+        crate::netns::forget_peer(unsafe { Net::from_raw(other.0) }, NetId::of(net));
+    }
     crate::netns::exit(NetId::of(net));
     // SAFETY: off the list, without devices, sockets nor connections.
     unsafe { free_state(net) };
+}
+
+/// peernet2id() of `<ir0/net_namespace.h>`.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn peernet2id(net: *mut bindings::net, peer: *mut bindings::net) -> i32 {
+    crate::netns::id_of_peer(net_arg(&net), NetId::of(peer)).map_or_else(|e| e.to_c(), |i| i as i32)
 }
 
 /// netdev_set_net() of `<net/net_internal.h>`.
@@ -318,10 +345,31 @@ pub struct DevRef<'n> {
     net: &'n Net,
 }
 
-impl DevRef<'_> {
+impl<'n> DevRef<'n> {
     pub fn get(&self) -> Dev<'_> {
         Dev { raw: self.hold.0, net: self.net }
     }
+
+    /// Move it to `net`, named after `pat` if its name is taken there (Linux
+    /// dev_change_net_namespace()). RTNL held.
+    pub fn moved_to<'m>(self, net: &'m Net, pat: Option<&[u8]>) -> Result<DevRef<'m>> {
+        let pat = pat.map(c_ifname).transpose()?;
+        let raw = pat.as_ref().map_or(core::ptr::null(), |p| p.as_ptr());
+        // SAFETY: a registered device and a live namespace; pat is
+        // NUL-terminated or NULL.
+        from_c(unsafe {
+            bindings::dev_change_net_namespace(self.hold.0.as_ptr(), net.raw(), raw.cast())
+        })?;
+        Ok(DevRef { hold: self.hold, net })
+    }
+}
+
+/// `name` for C, NUL-terminated.
+pub fn c_ifname(name: &[u8]) -> Result<[u8; IFNAMSIZ]> {
+    let mut buf = [0u8; IFNAMSIZ];
+    let room = buf.get_mut(..name.len()).filter(|b| b.len() < IFNAMSIZ).ok_or(EINVAL)?;
+    room.copy_from_slice(name);
+    Ok(buf)
 }
 
 /// A device of the namespace it is used in: a referenced one, lent.
@@ -401,6 +449,19 @@ impl<'a> Dev<'a> {
     pub fn change_flags(&self, flags: u32) -> Result {
         // SAFETY: a registered device; the core serializes under RTNL.
         from_c(unsafe { bindings::dev_change_flags(self.raw(), flags) })
+    }
+
+    /// Linux dev_change_name(). RTNL held.
+    pub fn set_name(&self, name: &[u8]) -> Result {
+        let name = c_ifname(name)?;
+        // SAFETY: as in change_flags(); the name is NUL-terminated.
+        from_c(unsafe { bindings::dev_change_name(self.raw(), name.as_ptr().cast()) })
+    }
+
+    /// Linux dev_set_mac_address(). RTNL held.
+    pub fn set_mac(&self, mac: &[u8; ETH_ALEN]) -> Result {
+        // SAFETY: as in change_flags().
+        from_c(unsafe { bindings::dev_set_mac_address(self.raw(), mac.as_ptr()) })
     }
 
     /// Linux dev_set_mtu(). RTNL held.
@@ -499,6 +560,7 @@ impl<T: Driver> Ops<T> {
         ndo_start_xmit: Some(ndo_start_xmit::<T>),
         ndo_set_mac_address: None,
         ndo_poll_controller: Some(ndo_poll_controller::<T>),
+        ndo_get_peer_dev: None,
     };
 }
 

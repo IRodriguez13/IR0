@@ -9,7 +9,9 @@
  * RTM_NEWADDR carries, read from the devices and the IPv4 configuration.
  */
 
+#include <ir0/if_link.h>
 #include <ir0/net.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 #include <ir0/rtnetlink.h>
 #include <string.h>
@@ -17,9 +19,6 @@
 #define ARPHRD_ETHER		1
 #define ARPHRD_LOOPBACK		772
 #define IFF_LOWER_UP		0x10000u
-#define IF_OPER_UNKNOWN		0
-#define IF_OPER_DOWN		2
-#define IF_OPER_UP		6
 #define RT_SCOPE_UNIVERSE	0
 #define RT_SCOPE_HOST		254
 #define TX_QUEUE_LEN		1000u
@@ -59,6 +58,7 @@ static void copy_name(char *to, const char *from)
 
 void rtnl_link_fill(struct net_device *dev, struct rtnl_link_info *out)
 {
+	struct net_device *peer __free(dev_put) = NULL;
 	bool loop = dev->flags & IFF_LOOPBACK;
 
 	memset(out, 0, sizeof(*out));
@@ -68,12 +68,7 @@ void rtnl_link_fill(struct net_device *dev, struct rtnl_link_info *out)
 		out->flags |= IFF_RUNNING | IFF_LOWER_UP;
 	out->mtu = dev->mtu;
 	out->type = loop ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
-	if (!(dev->flags & IFF_UP))
-		out->operstate = IF_OPER_DOWN;
-	else if (loop)
-		out->operstate = IF_OPER_UNKNOWN;
-	else
-		out->operstate = netif_carrier_ok(dev) ? IF_OPER_UP : IF_OPER_DOWN;
+	out->operstate = (uint8_t)dev_get_operstate(dev);
 	out->addr_len = 6;
 	memcpy(out->addr, dev->dev_addr, 6);
 	if (!loop)
@@ -86,7 +81,16 @@ void rtnl_link_fill(struct net_device *dev, struct rtnl_link_info *out)
 	out->rx_errors = dev->stats.rx_errors;
 	out->tx_errors = dev->stats.tx_errors;
 	out->rx_dropped = dev->stats.rx_dropped;
+	out->tx_dropped = dev->stats.tx_dropped;
 	copy_name(out->name, dev->name);
+	out->iflink = dev_get_iflink(dev);
+	out->link_netnsid = -1;
+	if (dev->rtnl_link_ops)
+		copy_name(out->kind, dev->rtnl_link_ops->kind);
+	if (dev->netdev_ops->ndo_get_peer_dev)
+		peer = dev->netdev_ops->ndo_get_peer_dev(dev);
+	if (peer && peer->net && peer->net != dev->net)
+		out->link_netnsid = peernet2id(dev->net, peer->net);
 }
 
 int rtnl_link_at(const struct net *net, unsigned int index, struct rtnl_link_info *out)

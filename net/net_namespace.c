@@ -14,6 +14,7 @@
 
 #include <ir0/net_namespace.h>
 #include <ir0/errno.h>
+#include <ir0/if_link.h>
 #include <ir0/kmem.h>
 #include <ir0/net.h>
 #include <ir0/netdevice.h>
@@ -72,17 +73,56 @@ struct net *task_get_net(struct process *task)
 	return net;
 }
 
-/* The devices of @net leave it, lo last. rtnl held. */
+int get_net_ns_by_pid(int pid, struct net **out)
+{
+	struct process *task __free(put_task) = find_get_task_by_vpid(pid);
+	struct net *net;
+
+	if (!task)
+		return -ESRCH;
+	net = task_get_net(task);
+	if (!net)
+		return -ESRCH;
+	*out = net;
+	return 0;
+}
+
+int get_net_ns_by_fd(int fd, struct net **out)
+{
+	struct file *f __free(fput) = fget(fd);
+	struct ns_common *ns;
+
+	if (!f)
+		return -EBADF;
+	ns = ns_of_file(f);
+	if (!ns || ns->ops != &netns_operations)
+		return -EINVAL;
+	*out = ns_container(ns, struct net);
+	get_net(*out);
+	return 0;
+}
+
+/* A device of @net other than lo, or NULL. rtnl held. */
+static struct net_device *net_other_device(const struct net *net)
+{
+	struct net_device *dev = net->dev_base;
+
+	return dev == net->loopback_dev && dev ? dev->next : dev;
+}
+
+/*
+ * The devices of @net leave it, lo last: a virtual one ends, and may take
+ * another with it; hardware goes back to init_net. rtnl held.
+ */
 static void net_exit_devices(struct net *net)
 {
 	struct net_device *dev;
-	struct net_device *next;
 
-	for (dev = net->dev_base; dev; dev = next)
+	while ((dev = net_other_device(net)))
 	{
-		next = dev->next;
-		if (dev != net->loopback_dev)
-			(void)dev_change_net_namespace(dev, &init_net, "dev%d");
+		if (rtnl_dellink(dev) == -EOPNOTSUPP &&
+		    dev_change_net_namespace(dev, &init_net, "dev%d") != 0)
+			unregister_netdevice(dev);
 	}
 	loopback_net_exit(net);
 }

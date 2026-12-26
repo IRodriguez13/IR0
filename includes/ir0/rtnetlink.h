@@ -15,8 +15,8 @@
 #include <config.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <ir0/if_link.h>
 
-#define RTNL_IFNAMSIZ	16
 /* Linux's protocol of the device events (uevents), group 1 the kernel's. */
 #define NETLINK_KOBJECT_UEVENT	15
 
@@ -42,6 +42,9 @@ struct rtnl_link_info
 	uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
 	uint64_t rx_errors, tx_errors, rx_dropped, tx_dropped;
 	char name[RTNL_IFNAMSIZ];
+	int32_t iflink;			/* the other end's index; else its own */
+	int32_t link_netnsid;		/* of the namespace that is in, -1: this one */
+	char kind[RTNL_KIND_MAX];	/* "": none */
 };
 
 /*

@@ -30,6 +30,11 @@
 #define ETH_DATA_LEN	1500
 #define IP_MAX_MTU	65535
 #define IFNAMSIZ	16
+/* include/uapi/linux/if.h */
+#define IF_OPER_UNKNOWN	0
+#define IF_OPER_DOWN	2
+#define IF_OPER_LOWERLAYERDOWN 3
+#define IF_OPER_UP	6
 
 /*
  * Linux uapi netdevice flags (include/uapi/linux/if.h, netdevice(7)):
@@ -64,6 +69,7 @@ struct net_device_stats
 	uint64_t rx_errors;
 	uint64_t tx_errors;
 	uint64_t rx_dropped;
+	uint64_t tx_dropped;
 	uint64_t rx_fifo_errors;
 	uint64_t multicast;
 };
@@ -87,6 +93,8 @@ struct net_device_stats
  * ndo_start_xmit runs under dev->tx_lock, and so does whatever else touches
  * the transmit ring (netif_tx_lock()).
  */
+struct rtnl_link_ops;
+
 struct net_device_ops
 {
 	int (*ndo_open)(struct net_device *dev);
@@ -95,6 +103,8 @@ struct net_device_ops
 			      size_t len);
 	int (*ndo_set_mac_address)(struct net_device *dev, const uint8_t *addr);
 	void (*ndo_poll_controller)(struct net_device *dev);
+	/* The other end of a pair, with a reference, while there is one. */
+	struct net_device *(*ndo_get_peer_dev)(struct net_device *dev);
 };
 
 struct net_device
@@ -108,6 +118,7 @@ struct net_device
 	unsigned long state;		/* link state, see netif_* */
 	struct net_device_stats stats;
 	const struct net_device_ops *netdev_ops;
+	const struct rtnl_link_ops *rtnl_link_ops;	/* NULL: hardware or lo */
 	atomic_t polls;			/* netif_poll() calls not answered yet */
 	ir0_spinlock_t tx_lock;		/* Linux _xmit_lock: the transmit ring */
 	int ifindex;			/* set by register_netdev(), of its namespace */
@@ -164,6 +175,10 @@ static inline void netif_tx_unlock(struct net_device *dev, unsigned long flags)
  */
 void netif_carrier_on(struct net_device *dev);
 void netif_carrier_off(struct net_device *dev);
+/* IFLA_LINK: the interface behind it, itself for most; 0: a lost peer. */
+int dev_get_iflink(struct net_device *dev);
+/* IFLA_OPERSTATE: an IF_OPER_*. */
+int dev_get_operstate(struct net_device *dev);
 bool netif_carrier_ok(const struct net_device *dev);
 bool netif_running(const struct net_device *dev);
 
@@ -176,6 +191,7 @@ int dev_close(struct net_device *dev);
 int dev_change_flags(struct net_device *dev, unsigned int flags);
 int dev_set_mtu(struct net_device *dev, int new_mtu);
 int dev_set_mac_address(struct net_device *dev, const uint8_t *addr);
+void eth_random_addr(uint8_t *addr);
 int eth_mac_addr(struct net_device *dev, const uint8_t *addr);
 
 DEFINE_FREE(dev_put, struct net_device *, if (_T) dev_put(_T))

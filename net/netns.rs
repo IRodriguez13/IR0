@@ -7,6 +7,7 @@
 
 use crate::addrconf::{Dad, IfAddr6, Solicit};
 use crate::devinet::IfAddr;
+use crate::errno::Result;
 use crate::fib::Route;
 use crate::heap::KVec;
 use crate::ipv6::Route6;
@@ -37,6 +38,9 @@ pub struct NetState {
     pub ping_range: SpinLock<(u32, u32)>,
     /// The IPv6 datagrams that wait for fragments. A leaf.
     pub frags: SpinLock<reassembly::Table>,
+    /// The namespaces this one has a number for (IFLA_LINK_NETNSID), each at
+    /// its number. A leaf.
+    pub nsids: SpinLock<KVec<Option<NetId>>>,
 }
 
 impl NetState {
@@ -52,6 +56,7 @@ impl NetState {
             ip_id: SpinLock::new_leaf(1),
             ping_range: SpinLock::new_leaf((1, 0)),
             frags: SpinLock::new_leaf(reassembly::Table::new()),
+            nsids: SpinLock::new_leaf(KVec::new()),
         }
     }
 }
@@ -64,6 +69,23 @@ pub fn dev_down_for_good(dev: Dev<'_>) {
     crate::fib::dev_gone(dev);
     crate::ipv6::dev_gone(dev);
     crate::arp::dev_gone(dev);
+}
+
+/// Linux peernet2id_alloc(): the number `net` has for `peer`, a new one the
+/// first time.
+pub fn id_of_peer(net: &Net, peer: NetId) -> Result<usize> {
+    let mut ids = net.nsids.lock();
+    if let Some(i) = ids.iter().position(|n| *n == Some(peer)) {
+        return Ok(i);
+    }
+    crate::inet::slot_insert(&mut ids, peer)
+}
+
+/// `gone` ends: `net` has no number for it any more.
+pub fn forget_peer(net: &Net, gone: NetId) {
+    if let Some(n) = net.nsids.lock().iter_mut().find(|n| **n == Some(gone)) {
+        *n = None;
+    }
 }
 
 /// The namespace `net` ends: no socket is left in it, only connections in

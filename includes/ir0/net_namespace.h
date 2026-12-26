@@ -54,5 +54,15 @@ void put_net(struct net *net);
 struct net *current_net(void);
 /* @task's, referenced, or NULL once it left its namespaces. */
 struct net *task_get_net(struct process *task);
+
+/*
+ * The namespace of the task the caller calls @pid, and of the /proc/<pid>/ns/net
+ * open as @fd, with a reference: 0, -ESRCH, -EBADF or -EINVAL.
+ */
+int get_net_ns_by_pid(int pid, struct net **out);
+int get_net_ns_by_fd(int fd, struct net **out);
+
+/* The number @net knows @peer by (IFLA_LINK_NETNSID), given now if need be. */
+int peernet2id(struct net *net, struct net *peer);
 /* The namespaces without references go, their devices with them. */
 void cleanup_net(void);

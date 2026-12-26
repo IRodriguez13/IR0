@@ -68,6 +68,7 @@ y los pseudo filesystems usan sólo esta API; ningún driver exporta funciones.
 | `ndo_open(dev)` / `ndo_stop(dev)` | no | `dev_open()` / `dev_close()` sólo cambian los flags |
 | `ndo_set_mac_address(dev, addr)` | no | `dev_set_mac_address()` devuelve `-EOPNOTSUPP`; `eth_mac_addr()` sirve a las placas que no filtran por dirección |
 | `ndo_poll_controller(dev)` | no | `net_stack_poll()` saltea la placa |
+| `ndo_get_peer_dev(dev)` | no | el dispositivo no es de un par (`iflink` es su propio índice) |
 
 | Llamada | Dueño | Rol |
 |---------|-------|-----|
@@ -85,6 +86,13 @@ Un driver con interrupción la pide con `irq_request()` y guarda la línea en
 `ndo_poll_controller`. Ninguna NIC anuncia offloads, así que todavía no hay
 bits `NETIF_F_*`: el primer driver con offload de checksum, scatter-gather o
 VLAN agrega el bit junto con la rama del protocolo que lo usa.
+
+Las interfaces virtuales se crean con `RTM_NEWLINK` y un
+`IFLA_INFO_KIND`: un driver registra su tipo con `rtnl_link_register()`
+(`includes/ir0/if_link.h`). Hay uno, `veth` (`drivers/net/veth.c`), un par
+cuyo enlace está activo mientras lo están ambos extremos;
+`IFLA_NET_NS_PID` e `IFLA_NET_NS_FD` dan el namespace de un extremo, o
+mueven una interfaz.
 
 ## 3. Flujo de datos
 

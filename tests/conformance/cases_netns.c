@@ -12,6 +12,7 @@
 
 #include "conf.h"
 #include <netinet/in.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
 
@@ -30,6 +31,33 @@
 #define NET_BUF 4096
 #define LINK_LEN 64
 #define BACKLOG 4
+/* rtnetlink: include/uapi/linux/{rtnetlink,netlink,if_link,veth}.h */
+#define NL_ROUTE_ 0
+#define NL_ERROR_ 2
+#define NLF_ACK 0x5			/* REQUEST | ACK */
+#define NLF_NEW 0x605			/* and EXCL | CREATE */
+#define NLF_GET 0x1
+#define RTM_NEWLINK_ 16
+#define RTM_DELLINK_ 17
+#define RTM_GETLINK_ 18
+#define RTM_SETLINK_ 19
+#define RTM_NEWADDR_ 20
+#define IFLA_ADDRESS_ 1
+#define IFLA_IFNAME_ 3
+#define IFLA_LINK_ 5
+#define IFLA_OPERSTATE_ 16
+#define IFLA_LINKINFO_ 18
+#define IFLA_NET_NS_PID_ 19
+#define IFLA_NET_NS_FD_ 28
+#define IFLA_LINK_NETNSID_ 37
+#define IFLA_INFO_KIND_ 1
+#define IFLA_INFO_DATA_ 2
+#define VETH_INFO_PEER_ 1
+#define IFA_LOCAL_ 2
+#define OPER_LOWERLAYERDOWN 3
+#define OPER_UP 6
+#define ECHO_PORT 7077
+#define POLL_STEP_MS 10
 
 struct net_ifreq
 {
@@ -463,5 +491,364 @@ int netns_sysfs(void)
 		rt_exit(sysfs_child(devs));
 	EXPECT(net_exit_code(pid), CHILD_OK);
 	EXPECT(net_dir_count("/sys/class/net"), devs);
+	return CONF_PASS;
+}
+
+/* An rtnetlink request being built. */
+struct nl_msg
+{
+	uint8_t b[512];
+	uint32_t len;
+};
+
+struct nl_ifinfo
+{
+	uint8_t family;
+	uint8_t pad;
+	uint16_t type;
+	int32_t index;
+	uint32_t flags;
+	uint32_t change;
+};
+
+static void nlm_put(struct nl_msg *m, const void *p, uint32_t len)
+{
+	memcpy(m->b + m->len, p, len);
+	m->len += (len + 3) & ~3u;
+	*(uint32_t *)m->b = m->len;
+}
+
+static void nlm_start(struct nl_msg *m, uint16_t type, uint16_t flags, const void *fixed,
+		      uint32_t len)
+{
+	uint32_t hdr[4] = { 0, type | (uint32_t)flags << 16, 1, 0 };
+
+	memset(m, 0, sizeof(*m));
+	nlm_put(m, hdr, sizeof(hdr));
+	nlm_put(m, fixed, len);
+}
+
+static void nlm_attr(struct nl_msg *m, uint16_t type, const void *v, uint32_t len)
+{
+	uint16_t h[2] = { (uint16_t)(4 + len), type };
+
+	nlm_put(m, h, sizeof(h));
+	nlm_put(m, v, len);
+}
+
+static void nlm_str(struct nl_msg *m, uint16_t type, const char *s)
+{
+	nlm_attr(m, type, s, (uint32_t)rt_strlen(s) + 1);
+}
+
+/* A nested attribute: where it starts, for nlm_nest_end(). */
+static uint32_t nlm_nest(struct nl_msg *m, uint16_t type)
+{
+	uint32_t at = m->len;
+
+	nlm_attr(m, type, 0, 0);
+	return at;
+}
+
+static void nlm_nest_end(struct nl_msg *m, uint32_t at)
+{
+	*(uint16_t *)(m->b + at) = (uint16_t)(m->len - at);
+}
+
+/* Send @m; the errno of its acknowledgement, or below -1000. */
+static long nlm_send(struct nl_msg *m)
+{
+	uint8_t ack[256];
+	long s = S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE_);
+	long n;
+
+	if (s < 0 || S6(SYS_sendto, s, m->b, m->len, 0, 0, 0) != (long)m->len)
+		return -1001;
+	n = S6(SYS_recvfrom, s, ack, sizeof(ack), 0, 0, 0);
+	S1(SYS_close, s);
+	return n >= 20 && *(uint16_t *)(ack + 4) == NL_ERROR_ ? *(int32_t *)(ack + 16) : -1002;
+}
+
+/*
+ * ip link add @name type veth peer name @peer; the peer in the namespace of
+ * @pid unless that is 0.
+ */
+static long veth_add(const char *name, const char *peer, long pid)
+{
+	static const uint8_t mac[6] = { 2, 0, 0, 0, 9, 1 };
+	struct nl_ifinfo ifi = { 0 };
+	uint32_t ns = (uint32_t)pid;
+	struct nl_msg m;
+	uint32_t info, data, end;
+
+	nlm_start(&m, RTM_NEWLINK_, NLF_NEW, &ifi, sizeof(ifi));
+	nlm_str(&m, IFLA_IFNAME_, name);
+	nlm_attr(&m, IFLA_ADDRESS_, mac, sizeof(mac));
+	info = nlm_nest(&m, IFLA_LINKINFO_);
+	nlm_str(&m, IFLA_INFO_KIND_, "veth");
+	data = nlm_nest(&m, IFLA_INFO_DATA_);
+	end = nlm_nest(&m, VETH_INFO_PEER_);
+	nlm_put(&m, &ifi, sizeof(ifi));
+	nlm_str(&m, IFLA_IFNAME_, peer);
+	if (pid)
+		nlm_attr(&m, IFLA_NET_NS_PID_, &ns, sizeof(ns));
+	nlm_nest_end(&m, end);
+	nlm_nest_end(&m, data);
+	nlm_nest_end(&m, info);
+	return nlm_send(&m);
+}
+
+/* A change of @type to the link @name, with one u32 attribute if @attr. */
+static long link_do(uint16_t type, const char *name, uint32_t up, uint16_t attr, uint32_t v)
+{
+	struct nl_ifinfo ifi = { 0, 0, 0, 0, up ? IFF_UP_ : 0, up ? IFF_UP_ : 0 };
+	struct nl_msg m;
+
+	nlm_start(&m, type, NLF_ACK, &ifi, sizeof(ifi));
+	nlm_str(&m, IFLA_IFNAME_, name);
+	if (attr)
+		nlm_attr(&m, attr, &v, sizeof(v));
+	return nlm_send(&m);
+}
+
+static long link_index(const char *name)
+{
+	struct net_ifreq r = { "", { 0 } };
+	long s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	long ret;
+
+	rt_cat(r.name, sizeof(r.name), name);
+	ret = S3(SYS_ioctl, s, SIOCGIFINDEX_, &r);
+	S1(SYS_close, s);
+	return ret < 0 ? ret : r.u.index;
+}
+
+/* ip addr add 10.9.0.@host/24 dev @name; ip link set @name up */
+static long link_setup(const char *name, int host)
+{
+	uint8_t ifa[8] = { AF_INET, 24, 0, 0 };
+	uint8_t ip[4] = { 10, 9, 0, (uint8_t)host };
+	int32_t index = (int32_t)link_index(name);
+	struct nl_msg m;
+	long ret;
+
+	memcpy(ifa + 4, &index, sizeof(index));
+	nlm_start(&m, RTM_NEWADDR_, NLF_NEW, ifa, sizeof(ifa));
+	nlm_attr(&m, IFA_LOCAL_, ip, sizeof(ip));
+	ret = nlm_send(&m);
+	return ret ? ret : link_do(RTM_SETLINK_, name, 1, 0, 0);
+}
+
+/* What RTM_GETLINK says of one link. */
+struct link_seen
+{
+	int32_t link;
+	int32_t netnsid;
+	int operstate;
+	int veth;
+};
+
+static long link_get(const char *name, struct link_seen *out)
+{
+	struct nl_ifinfo ifi = { 0 };
+	uint8_t buf[1024];
+	struct nl_msg m;
+	long s = S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE_);
+	long n;
+
+	nlm_start(&m, RTM_GETLINK_, NLF_GET, &ifi, sizeof(ifi));
+	nlm_str(&m, IFLA_IFNAME_, name);
+	(void)S6(SYS_sendto, s, m.b, m.len, 0, 0, 0);
+	n = S6(SYS_recvfrom, s, buf, sizeof(buf), 0, 0, 0);
+	S1(SYS_close, s);
+	if (n < 32 || *(uint16_t *)(buf + 4) != RTM_NEWLINK_)
+		return -1;
+	memset(out, 0, sizeof(*out));
+	out->netnsid = -1;
+	for (long at = 32; at + 4 <= n; at += (*(uint16_t *)(buf + at) + 3) & ~3)
+	{
+		const uint8_t *v = buf + at + 4;
+
+		switch (*(uint16_t *)(buf + at + 2) & 0x3fff)
+		{
+		case IFLA_LINK_:
+			memcpy(&out->link, v, 4);
+			break;
+		case IFLA_LINK_NETNSID_:
+			memcpy(&out->netnsid, v, 4);
+			break;
+		case IFLA_OPERSTATE_:
+			out->operstate = *v;
+			break;
+		case IFLA_LINKINFO_:
+			out->veth = *(const uint16_t *)(v + 2) == IFLA_INFO_KIND_ &&
+				    rt_streq((const char *)v + 4, "veth");
+			break;
+		}
+		if (*(uint16_t *)(buf + at) < 4)
+			return -1;
+	}
+	return 0;
+}
+
+static struct sockaddr_in veth_addr(int host, int port)
+{
+	struct sockaddr_in a = net_lo4(port);
+
+	a.sin_addr.s_addr = __builtin_bswap32(0x0a090000U | (unsigned int)host);
+	return a;
+}
+
+/* @want devices in /proc/net/dev before long: a dead namespace ends later. */
+static int net_devs_reach(long want)
+{
+	for (long t = 0; t < WAIT_MS; t += POLL_STEP_MS)
+	{
+		if (net_dev_count() == want)
+			return 1;
+		rt_sleep_ms(POLL_STEP_MS);
+	}
+	return 0;
+}
+
+/* No connection of /proc/net/tcp is in LAST_ACK (09) before long. */
+static int tcp_closes_end(void)
+{
+	for (long t = 0; t < WAIT_MS; t += POLL_STEP_MS)
+	{
+		if (net_file_has("/proc/net/tcp", " 09 ") == 0)
+			return 1;
+		rt_sleep_ms(POLL_STEP_MS);
+	}
+	return 0;
+}
+
+/*
+ * The namespace of the other end: gets "vb", answers one connection on it,
+ * sees it go with its peer, then waits for a second pair and leaves.
+ */
+static int veth_far(int up, int down)
+{
+	struct sockaddr_in a = veth_addr(2, ECHO_PORT);
+	char buf[8];
+	long s, c, n;
+
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 40;
+	net_post(up);
+	if (!net_wait(down) || net_dev_count() != 2)
+		return 41;
+	/* Down while the peer waits: the link is not up. */
+	if (link_setup("vb", 2) != 0)
+		return 42;
+	s = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	if (S3(SYS_bind, s, &a, sizeof(a)) != 0 || S2(SYS_listen, s, BACKLOG) != 0)
+		return 43;
+	net_post(up);
+	c = S3(SYS_accept, s, 0, 0);
+	if (c < 0)
+		return 44;
+	n = S3(SYS_read, c, buf, sizeof(buf));
+	if (n <= 0 || S3(SYS_write, c, buf, n) != n)
+		return 45;
+	/*
+	 * Closed to the end while there is a peer to close with: a connection
+	 * that waits for its last ACK keeps the namespace, as in Linux.
+	 */
+	n = S3(SYS_read, c, buf, sizeof(buf));
+	S1(SYS_close, c);
+	if (!tcp_closes_end())
+		return 48;
+	net_post(up);
+	if (n != 0 || !net_wait(down) || net_dev_count() != 1)
+		return 46;
+	net_post(up);
+	return net_wait(down) && net_dev_count() == 2 ? CHILD_OK : 47;
+}
+
+static int veth_near(int up, int down, long far)
+{
+	struct sockaddr_in a = veth_addr(2, ECHO_PORT);
+	struct link_seen seen;
+	char path[LINK_LEN];
+	char buf[8];
+	long s, fd;
+
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0 || !net_wait(up))
+		return 10;
+	/* Both here first; then one end moves by the file of its namespace. */
+	if (veth_add("va", "vb", 0) != 0 || net_dev_count() != 3)
+		return 11;
+	if (veth_add("va", "vc", 0) != -EEXIST || veth_add("vc", "vb", 0) != -EEXIST ||
+	    net_dev_count() != 3)
+		return 12;
+	if (link_get("va", &seen) != 0 || !seen.veth || seen.link != link_index("vb") ||
+	    seen.netnsid != -1)
+		return 13;
+	if (link_do(RTM_SETLINK_, "vb", 0, IFLA_NET_NS_FD_, 9999) != -EBADF ||
+	    link_do(RTM_SETLINK_, "lo", 0, IFLA_NET_NS_PID_, (uint32_t)far) != -EINVAL)
+		return 14;
+	fd = S4(SYS_openat, AT_FDCWD, net_ns_path(path, sizeof(path), far), O_RDONLY, 0);
+	if (link_do(RTM_SETLINK_, "vb", 0, IFLA_NET_NS_FD_, (uint32_t)fd) != 0 ||
+	    net_dev_count() != 2)
+		return 15;
+	S1(SYS_close, fd);
+	if (link_setup("va", 1) != 0 || link_get("va", &seen) != 0 ||
+	    seen.operstate != OPER_LOWERLAYERDOWN || seen.netnsid < 0)
+		return 16;
+	net_post(down);
+	if (!net_wait(up) || link_get("va", &seen) != 0 || seen.operstate != OPER_UP)
+		return 17;
+	s = S3(SYS_socket, AF_INET, SOCK_STREAM, 0);
+	if (S3(SYS_connect, s, &a, sizeof(a)) != 0)
+		return 18;
+	if (S3(SYS_write, s, "veth", 4) != 4 || S3(SYS_read, s, buf, sizeof(buf)) != 4 ||
+	    !rt_memeq(buf, "veth", 4))
+		return 19;
+	S1(SYS_close, s);
+	/* One end goes, and the other with it. */
+	if (!net_wait(up) || link_do(RTM_DELLINK_, "va", 0, 0, 0) != 0 || net_dev_count() != 1 ||
+	    link_do(RTM_DELLINK_, "va", 0, 0, 0) != -ENODEV ||
+	    link_do(RTM_DELLINK_, "lo", 0, 0, 0) != -EOPNOTSUPP)
+		return 20;
+	net_post(down);
+	/* Made with the peer there at once; the end of that namespace ends both. */
+	if (!net_wait(up) || veth_add("va", "vb", far) != 0 || net_dev_count() != 2)
+		return 21;
+	net_post(down);
+	return net_devs_reach(1) ? CHILD_OK : 22;
+}
+
+/* A veth pair (veth(4)) joins two network namespaces. */
+int netns_veth(void)
+{
+	int up[2];
+	int down[2];
+	long far, near;
+
+	EXPECT(S2(SYS_pipe2, up, 0), 0);
+	EXPECT(S2(SYS_pipe2, down, 0), 0);
+	OK(far, rt_fork());
+	if (far == 0)
+	{
+		S1(SYS_close, up[0]);
+		S1(SYS_close, down[1]);
+		rt_exit(veth_far(up[1], down[0]));
+	}
+	OK(near, rt_fork());
+	if (near == 0)
+	{
+		S1(SYS_close, up[1]);
+		S1(SYS_close, down[0]);
+		rt_exit(veth_near(up[0], down[1], far));
+	}
+	S1(SYS_close, up[0]);
+	S1(SYS_close, up[1]);
+	S1(SYS_close, down[0]);
+	S1(SYS_close, down[1]);
+	near = net_exit_code(near);
+	far = net_exit_code(far);
+	EXPECT(far, CHILD_OK);
+	EXPECT(near, CHILD_OK);
 	return CONF_PASS;
 }

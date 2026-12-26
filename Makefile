@@ -909,10 +909,12 @@ NET_OBJS = \
     net/sock_hci.o \
     net/sock_inet_ioctl.o \
     net/af_netlink.o \
-    net/rtnl_info.o
+    net/rtnl_info.o \
+    net/rtnl_link.o
 NET_DRIVER_OBJS = \
     drivers/net/net_drivers.o \
-    drivers/net/loopback.o
+    drivers/net/loopback.o \
+    drivers/net/veth.o
 else
 NET_OBJS = net/net_compat.o
 NET_DRIVER_OBJS =

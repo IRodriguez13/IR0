@@ -29,14 +29,19 @@ static struct net_device *to_net_dev(struct kobject *kobj)
 	return (struct net_device *)((char *)kobj - offsetof(struct net_device, dev.kobj));
 }
 
-/* RFC 2863 operstate, as Linux reports it without a link watcher. */
-static const char *operstate(const struct net_device *dev)
+static const char *operstate(struct net_device *dev)
 {
-	if (!(dev->flags & IFF_UP))
+	switch (dev_get_operstate(dev))
+	{
+	case IF_OPER_UP:
+		return "up";
+	case IF_OPER_LOWERLAYERDOWN:
+		return "lowerlayerdown";
+	case IF_OPER_DOWN:
 		return "down";
-	if (dev->flags & IFF_LOOPBACK)
+	default:
 		return "unknown";
-	return netif_carrier_ok(dev) ? "up" : "down";
+	}
 }
 
 static ssize_t net_show(struct kobject *kobj, const struct attribute *attr, char *buf)
@@ -61,8 +66,10 @@ static ssize_t net_show(struct kobject *kobj, const struct attribute *attr, char
 		return snprintf(buf, SYSFS_ATTR_SIZE, "%d\n", netif_carrier_ok(dev) ? 1 : 0);
 	if (!strcmp(n, "flags"))
 		return snprintf(buf, SYSFS_ATTR_SIZE, "0x%x\n", dev->flags);
-	if (!strcmp(n, "ifindex") || !strcmp(n, "iflink"))
+	if (!strcmp(n, "ifindex"))
 		return snprintf(buf, SYSFS_ATTR_SIZE, "%d\n", dev->ifindex);
+	if (!strcmp(n, "iflink"))
+		return snprintf(buf, SYSFS_ATTR_SIZE, "%d\n", dev_get_iflink(dev));
 	if (!strcmp(n, "mtu"))
 		return snprintf(buf, SYSFS_ATTR_SIZE, "%u\n", dev->mtu);
 	if (!strcmp(n, "operstate"))
@@ -118,14 +125,15 @@ STAT_ATTR(tx_bytes);
 STAT_ATTR(rx_errors);
 STAT_ATTR(tx_errors);
 STAT_ATTR(rx_dropped);
+STAT_ATTR(tx_dropped);
 STAT_ATTR(rx_fifo_errors);
 STAT_ATTR(multicast);
 
 static const struct attribute *const stat_attrs[] = {
 	&stat_attr_rx_packets.attr, &stat_attr_tx_packets.attr, &stat_attr_rx_bytes.attr,
 	&stat_attr_tx_bytes.attr, &stat_attr_rx_errors.attr, &stat_attr_tx_errors.attr,
-	&stat_attr_rx_dropped.attr, &stat_attr_rx_fifo_errors.attr, &stat_attr_multicast.attr,
-	NULL,
+	&stat_attr_rx_dropped.attr, &stat_attr_tx_dropped.attr, &stat_attr_rx_fifo_errors.attr,
+	&stat_attr_multicast.attr, NULL,
 };
 
 static const struct attribute_group net_group = { .attrs = net_attrs };

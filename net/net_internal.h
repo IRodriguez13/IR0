@@ -56,6 +56,9 @@ void netdev_set_net(struct net_device *dev, struct net *net);
 /* Have the net_rx thread run a round now. Any context. */
 void net_rx_kick(void);
 
+/* The veth kind of link (drivers/net/veth.c). */
+void veth_init(void);
+
 /* /sys/class/net/<name> (net-sysfs.c). */
 int netdev_register_kobject(struct net_device *dev);
 void netdev_unregister_kobject(struct net_device *dev);

@@ -21,6 +21,7 @@
 #include <ir0/net.h>
 #include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
+#include <ir0/random.h>
 #include <ir0/rtnetlink.h>
 #include "net_internal.h"
 #include <string.h>
@@ -218,13 +219,12 @@ bool dev_valid_name(const char *name)
 }
 
 /*
- * Linux dev_get_valid_name(): @dev is to be named @name in @net, where a
- * "%d" stands for the first number that is free. rtnl held.
+ * Linux dev_prep_valid_name(): the name @dev takes in @net when it is to be
+ * @name, where a "%d" stands for the first number that is free. rtnl held.
  */
-static int dev_set_name(const struct net *net, struct net_device *dev,
-			const char *name)
+static int dev_prep_name(const struct net *net, const struct net_device *dev,
+			 const char *name, char buf[IFNAMSIZ])
 {
-	char buf[IFNAMSIZ];
 	const char *number = strstr(name, "%d");
 	const struct net_device *other;
 	int n;
@@ -235,11 +235,11 @@ static int dev_set_name(const struct net *net, struct net_device *dev,
 	{
 		if (number)
 		{
-			int len = snprintf(buf, sizeof(buf), "%.*s%d%s",
+			int len = snprintf(buf, IFNAMSIZ, "%.*s%d%s",
 					   (int)(number - name), name, n,
 					   number + 2);
 
-			if (len >= (int)sizeof(buf))
+			if (len >= IFNAMSIZ)
 				return -ENFILE;
 		}
 		else
@@ -250,9 +250,13 @@ static int dev_set_name(const struct net *net, struct net_device *dev,
 		if (!number)
 			return -EEXIST;
 	}
-	strcpy(dev->ifname, buf);
-	dev->name = dev->ifname;
 	return 0;
+}
+
+static void dev_set_name(struct net_device *dev, const char *name)
+{
+	strcpy(dev->ifname, name);
+	dev->name = dev->ifname;
 }
 
 /* @dev joins @net's list, with the next index if its own is taken there. */
@@ -318,6 +322,7 @@ static void poll_list_del(const struct net_device *dev)
  */
 int register_netdevice(struct net_device *dev)
 {
+	char name[IFNAMSIZ];
 	struct net *net;
 	int ret;
 
@@ -330,15 +335,17 @@ int register_netdevice(struct net_device *dev)
 			      dev->name);
 		return 0;
 	}
-	ret = dev_set_name(net, dev, dev->name ? dev->name : "eth%d");
+	ret = dev_prep_name(net, dev, dev->name ? dev->name : "eth%d", name);
 	if (ret)
 		return ret;
+	dev_set_name(dev, name);
 	dev->net = net;
 	dev_hold(dev);
 	list_netdevice(net, dev);
 	poll_list_add(dev);
 	if (netdev_register_kobject(dev) != 0)
 		klog_info_fmt("NET", "%s: no sysfs directory", dev->name);
+	rtmsg_ifinfo(RTM_NEWLINK, dev);
 	return 0;
 }
 
@@ -392,7 +399,6 @@ void unregister_netdev(struct net_device *dev)
 int dev_change_net_namespace(struct net_device *dev, struct net *net,
 			     const char *pat)
 {
-	const struct net_device *other;
 	char name[IFNAMSIZ];
 	int ret;
 
@@ -400,15 +406,13 @@ int dev_change_net_namespace(struct net_device *dev, struct net *net,
 		return -EINVAL;
 	if (dev->net == net)
 		return 0;
-	strcpy(name, dev->name);
-	other = dev_find_name(net, name);
-	if (other && !pat)
-		return -EEXIST;
-	netdev_leave(dev);
-	ret = dev_set_name(net, dev, other ? pat : name);
+	ret = dev_prep_name(net, dev, dev->name, name);
+	if (ret == -EEXIST && pat)
+		ret = dev_prep_name(net, dev, pat, name);
 	if (ret)
-		klog_info_fmt("NET", "%s: keeps its name in a new namespace",
-			      dev->name);
+		return ret;
+	netdev_leave(dev);
+	dev_set_name(dev, name);
 	netdev_set_net(dev, net);
 	list_netdevice(net, dev);
 	if (netdev_register_kobject(dev) != 0)
@@ -420,12 +424,16 @@ int dev_change_net_namespace(struct net_device *dev, struct net *net,
 /* Linux dev_change_name(): @dev is @name from now on. rtnl held. */
 int dev_change_name(struct net_device *dev, const char *name)
 {
+	char buf[IFNAMSIZ];
 	int ret;
 
 	if (strcmp(dev->name, name) == 0)
 		return 0;
-	ret = dev_set_name(dev->net, dev, name);
-	return ret ? ret : netdev_rename_kobject(dev);
+	ret = dev_prep_name(dev->net, dev, name, buf);
+	if (ret)
+		return ret;
+	dev_set_name(dev, buf);
+	return netdev_rename_kobject(dev);
 }
 
 /* IFF_RUNNING follows "up with a carrier" (Linux dev_get_flags()). */
@@ -452,6 +460,35 @@ void netif_carrier_off(struct net_device *dev)
 bool netif_carrier_ok(const struct net_device *dev)
 {
 	return (dev->state & LINK_STATE_NOCARRIER) == 0;
+}
+
+int dev_get_iflink(struct net_device *dev)
+{
+	struct net_device *peer __free(dev_put) = NULL;
+
+	if (!dev->netdev_ops->ndo_get_peer_dev)
+		return dev->ifindex;
+	peer = dev->netdev_ops->ndo_get_peer_dev(dev);
+	return peer ? peer->ifindex : 0;
+}
+
+/*
+ * RFC 2863 operstate, without a link watcher (Linux default_operstate()): a
+ * link that waits for its other end is down for what is below it.
+ */
+int dev_get_operstate(struct net_device *dev)
+{
+	struct net_device *peer __free(dev_put) = NULL;
+
+	if (!(dev->flags & IFF_UP))
+		return IF_OPER_DOWN;
+	if (dev->flags & IFF_LOOPBACK)
+		return IF_OPER_UNKNOWN;
+	if (netif_carrier_ok(dev))
+		return IF_OPER_UP;
+	if (dev->netdev_ops->ndo_get_peer_dev)
+		peer = dev->netdev_ops->ndo_get_peer_dev(dev);
+	return peer ? IF_OPER_LOWERLAYERDOWN : IF_OPER_DOWN;
 }
 
 bool netif_running(const struct net_device *dev)
@@ -543,6 +580,12 @@ int dev_set_mac_address(struct net_device *dev, const uint8_t *addr)
 	if (!dev->netdev_ops || !dev->netdev_ops->ndo_set_mac_address)
 		return -EOPNOTSUPP;
 	return dev->netdev_ops->ndo_set_mac_address(dev, addr);
+}
+
+void eth_random_addr(uint8_t *addr)
+{
+	get_random_bytes(addr, ETH_ALEN);
+	addr[0] = (addr[0] & 0xfe) | 0x02;	/* unicast, locally administered */
 }
 
 /* ndo_set_mac_address for cards that filter nothing by address. */
@@ -650,5 +693,6 @@ int net_dev_init(void)
 	if (!ret)
 		ret = dev_open(init_net.loopback_dev);
 	rtnl_unlock();
+	veth_init();
 	return ret;
 }

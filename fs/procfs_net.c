@@ -107,6 +107,7 @@ static int proc_net_dev_read(struct net *net, char *buf, size_t count)
         char rxb_str[24];
         char txb_str[24];
         char rxd_str[24];
+        char txd_str[24];
         char rxf_str[24];
         char rxm_str[24];
 
@@ -117,19 +118,20 @@ static int proc_net_dev_read(struct net *net, char *buf, size_t count)
         proc_u64_to_dec(dev->stats.tx_packets, txp_str, sizeof(txp_str));
         proc_u64_to_dec(dev->stats.tx_errors, txe_str, sizeof(txe_str));
         proc_u64_to_dec(dev->stats.rx_dropped, rxd_str, sizeof(rxd_str));
+        proc_u64_to_dec(dev->stats.tx_dropped, txd_str, sizeof(txd_str));
         proc_u64_to_dec(dev->stats.rx_fifo_errors, rxf_str, sizeof(rxf_str));
         proc_u64_to_dec(dev->stats.multicast, rxm_str, sizeof(rxm_str));
         /*
          * bytes packets errs drop fifo frame compressed multicast | tx...
-         * RX frame/compressed and every TX column past errs stay 0: no driver
-         * accounts alignment errors, compression, TX drops, collisions or
+         * RX frame/compressed and every TX column past drop stay 0: no driver
+         * accounts alignment errors, compression, collisions or
          * carrier losses yet (would require reading NIC error registers).
          */
         n = snprintf(buf + off, count - off,
-                     "  %s: %s %s %s %s %s 0 0 %s %s %s %s 0 0 0 0 0\n",
+                     "  %s: %s %s %s %s %s 0 0 %s %s %s %s %s 0 0 0 0\n",
                      (dev->name && dev->name[0] != '\0') ? dev->name : "eth0",
                      rxb_str, rxp_str, rxe_str, rxd_str, rxf_str, rxm_str,
-                     txb_str, txp_str, txe_str);
+                     txb_str, txp_str, txe_str, txd_str);
         if (n < 0 || (size_t)n >= count - off)
             break;
         off += (size_t)n;
