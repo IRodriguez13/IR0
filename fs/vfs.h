@@ -24,6 +24,7 @@
 #include <ir0/vfs_backend.h>
 #include <ir0/vfs_file.h>
 #include <ir0/statfs.h>
+#include <ir0/nsproxy.h>
 
 struct vfs_dirent;
 
@@ -98,18 +99,62 @@ struct vfs_mount {
      * a walk in progress): while there is one, umount is EBUSY.
      */
     refcount_t mnt_count;
+    /*
+     * Propagation (mount --make-shared and friends): its peer group, the
+     * group it is a slave of (0: none) and MS_UNBINDABLE. They are kept,
+     * copied into a new mount namespace and shown in mountinfo; mount
+     * events do not propagate between peers.
+     */
+    int mnt_group_id;
+    int mnt_master;
+    uint8_t mnt_unbindable;
     struct vfs_mount *next;
 };
+
+/*
+ * Linux struct mnt_namespace: one mount table. clone(2) or unshare(2) with
+ * CLONE_NEWNS copies the caller's; each copy shares the filesystems. The
+ * fs-op lock guards the tables and the list of them.
+ */
+struct mnt_namespace {
+    refcount_t count;
+    struct ns_common ns;
+    struct vfs_mount *mounts; /* newest first */
+    struct mnt_namespace *next_ns;
+};
+
+/* The caller's mount namespace (init_mnt_ns before the first task). */
+struct mnt_namespace *current_mnt_ns(void);
+/* @p's, referenced (put_mnt_ns()), or NULL once it exited. */
+struct process;
+struct mnt_namespace *task_get_mnt_ns(struct process *p);
 
 /* Linux mount(2) flag bits we honour today (values match linux/fs.h). */
 #define IR0_MS_RDONLY  1
 #define IR0_MS_NOSUID  2
 #define IR0_MS_REMOUNT 32
 #define IR0_MS_BIND    4096
+#define IR0_MS_REC     16384
+#define IR0_MS_SILENT  32768
+/* Propagation types (Linux MS_UNBINDABLE .. MS_SHARED). */
+#define IR0_MS_UNBINDABLE (1UL << 17)
+#define IR0_MS_PRIVATE    (1UL << 18)
+#define IR0_MS_SLAVE      (1UL << 19)
+#define IR0_MS_SHARED     (1UL << 20)
+#define IR0_MS_PROPAGATION \
+    (IR0_MS_UNBINDABLE | IR0_MS_PRIVATE | IR0_MS_SLAVE | IR0_MS_SHARED)
 /* Flags that are not implemented yet — reject on new mounts. */
 #define IR0_MS_UNSUPPORTED (IR0_MS_BIND)
 
 int vfs_remount(const char *path, unsigned long flags);
+
+/*
+ * mount(2) with a propagation type in @flags (Linux do_change_type()): the
+ * mount at @path, and with MS_REC every mount below it, becomes shared,
+ * private, slave or unbindable. 0, -EINVAL (not a mount, not exactly one
+ * type) or -EPERM.
+ */
+int vfs_change_propagation(const char *path, unsigned long flags);
 
 /*
  * Kernel-internal bind mount: make @target show the tree that @source names

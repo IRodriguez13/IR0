@@ -26,7 +26,7 @@
  * them every namespace needs CAP_SYS_ADMIN, as on Linux for a task of the
  * initial user namespace, and CLONE_NEWUSER is EINVAL.
  */
-#define NS_CLONE_FLAGS (CLONE_NEWUTS)
+#define NS_CLONE_FLAGS (CLONE_NEWUTS | CLONE_NEWNS)
 
 /* Linux include/linux/proc_ns.h: the inode numbers of the first namespaces. */
 #define PROC_IPC_INIT_INO 0xEFFFFFFFU
@@ -35,7 +35,11 @@
 #define PROC_PID_INIT_INO 0xEFFFFFFCU
 /* The others come from here on, one per namespace (PROC_DYNAMIC_FIRST). */
 #define PROC_DYNAMIC_FIRST 0xF0000000U
+/* The first of them, which Linux's boot gives the initial mount namespace. */
+#define PROC_MNT_INIT_INO PROC_DYNAMIC_FIRST
 
+struct fs_struct;
+struct mnt_namespace;
 struct process;
 struct nsproxy;
 struct uts_namespace;
@@ -74,6 +78,7 @@ struct nsproxy
 {
 	refcount_t count;
 	struct uts_namespace *uts_ns;
+	struct mnt_namespace *mnt_ns;
 };
 
 extern struct nsproxy init_nsproxy;

@@ -140,6 +140,14 @@ void vfs_dcache_invalidate(const char *path);
  */
 extern struct vfs_fstype *const vfs_builtin_filesystems[];
 
+/*
+ * copy_mnt_ns(): the root and cwd of @fs that are mounts of the table
+ * @from now hold the mounts at the same place in @to, its copy.
+ */
+struct fs_struct;
+void fs_struct_remap_mounts(struct fs_struct *fs, struct vfs_mount *from,
+                            struct vfs_mount *to);
+
 /* Mount table lookups (vfs_mount.c). */
 struct vfs_mount *mntget(struct vfs_mount *m);
 void mntput(struct vfs_mount *m);

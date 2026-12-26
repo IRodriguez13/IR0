@@ -18,6 +18,7 @@
 #include <ir0/reclaim.h>
 #include <ir0/sysfs.h>
 #include <ir0/utsname.h>
+#include <ir0/mnt_namespace.h>
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
 #include <ir0/irq.h>
@@ -656,14 +657,14 @@ static const char *proc_mount_options(const struct vfs_mount *m)
 	return (m->flags & IR0_MS_RDONLY) ? "ro" : "rw";
 }
 
-/* /proc/mounts: "SOURCE POINT TYPE OPTIONS 0 0" per mount. */
-int proc_mounts_read(char *buf, size_t count)
+/* "SOURCE POINT TYPE OPTIONS 0 0" for each mount of @mounts. */
+static int proc_mounts_show(const struct vfs_mount *mounts, char *buf,
+			    size_t count)
 {
 	const struct vfs_mount *m;
 	size_t off = 0;
 
-	vfs_op_t op __free(vfs_op) = vfs_op_begin();
-	for (m = vfs_get_mounts(); m; m = m->next)
+	for (m = mounts; m; m = m->next)
 	{
 		proc_append_name(buf, count, &off, m->dev[0] ? m->dev : "none");
 		(void)proc_append(buf, count, &off, " ");
@@ -674,14 +675,23 @@ int proc_mounts_read(char *buf, size_t count)
 	return (int)off;
 }
 
-/* The mount @m is on: the deepest one above its mount point. */
-static int proc_mount_parent(const struct vfs_mount *m)
+/* /proc/mounts: the caller's mount table. */
+int proc_mounts_read(char *buf, size_t count)
+{
+	vfs_op_t op __free(vfs_op) = vfs_op_begin();
+
+	return proc_mounts_show(vfs_get_mounts(), buf, count);
+}
+
+/* The mount @m of @mounts is on: the deepest one above its mount point. */
+static int proc_mount_parent(const struct vfs_mount *mounts,
+			     const struct vfs_mount *m)
 {
 	const struct vfs_mount *p;
 	size_t best = 0;
 	int id = 1;
 
-	for (p = vfs_get_mounts(); p; p = p->next)
+	for (p = mounts; p; p = p->next)
 	{
 		size_t len = strlen(p->path);
 
@@ -694,59 +704,102 @@ static int proc_mount_parent(const struct vfs_mount *m)
 	return id;
 }
 
-/* What of its filesystem @m shows: "/", but for a bind mount. */
+/*
+ * What of its filesystem @m shows: "/", but for a bind mount, whose view
+ * is a directory below the name its filesystem's backend answers to.
+ */
 static const char *proc_mount_root(const struct vfs_mount *m)
 {
-	const struct vfs_mount *whole;
+	const char *key = m->sb ? m->sb->s_backend : NULL;
 	size_t len;
 
-	if (!(m->flags & IR0_MS_BIND))
+	if (!(m->flags & IR0_MS_BIND) || !key)
 		return "/";
-	for (whole = vfs_get_mounts(); whole; whole = whole->next)
-	{
-		if (whole->sb != m->sb || (whole->flags & IR0_MS_BIND))
-			continue;
-		len = strlen(whole->path);
-		if (len > 1 && strncmp(m->backend_path, whole->path, len) == 0)
-			return m->backend_path[len] ? m->backend_path + len : "/";
-	}
+	len = strlen(key);
+	if (len == 1)
+		return m->backend_path;
+	if (strncmp(m->backend_path, key, len) == 0 &&
+	    (m->backend_path[len] == '/' || !m->backend_path[len]))
+		return m->backend_path[len] ? m->backend_path + len : "/";
 	return m->backend_path;
 }
 
-/*
- * /proc/[pid]/mountinfo (Linux show_mountinfo()). Every task has the same:
- * there are no mount namespaces.
- */
+/* Linux show_mountinfo(): the optional fields of @m's propagation. */
+static void proc_mount_propagation(const struct vfs_mount *m, char *buf,
+				   size_t count, size_t *off)
+{
+	if (m->mnt_group_id)
+		(void)proc_append(buf, count, off, " shared:%d", m->mnt_group_id);
+	if (m->mnt_master)
+		(void)proc_append(buf, count, off, " master:%d", m->mnt_master);
+	if (m->mnt_unbindable)
+		(void)proc_append(buf, count, off, " unbindable");
+}
+
+/* The mount namespace of task @pid (0: the caller), referenced, or NULL. */
+static struct mnt_namespace *proc_task_mnt_ns(pid_t pid)
+{
+	process_t *p __free(put_task) = pid > 0 ? find_get_task_by_vpid(pid)
+						: NULL;
+
+	if (pid > 0)
+		return p ? task_get_mnt_ns(p) : NULL;
+	return task_get_mnt_ns(process_get_current());
+}
+
+/* /proc/[pid]/mountinfo (Linux show_mountinfo()) of @pid's namespace. */
 int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 {
+	struct mnt_namespace *ns = proc_task_mnt_ns(pid);
 	const struct vfs_mount *m;
 	size_t off = 0;
 
-	(void)pid;
-	vfs_op_t op __free(vfs_op) = vfs_op_begin();
-	for (m = vfs_get_mounts(); m; m = m->next)
+	if (!ns)
+		return 0;
 	{
-		dev_t dev = m->sb ? m->sb->s_dev : 0;
+		vfs_op_t op __free(vfs_op) = vfs_op_begin();
 
-		(void)proc_append(buf, count, &off, "%d %d %u:%u ", m->mnt_id,
-				  proc_mount_parent(m), IR0_MAJOR(dev),
-				  IR0_MINOR(dev));
-		proc_append_name(buf, count, &off, proc_mount_root(m));
-		(void)proc_append(buf, count, &off, " ");
-		proc_append_name(buf, count, &off, m->path);
-		(void)proc_append(buf, count, &off, " %s - %s ",
-				  proc_mount_options(m), proc_mount_type(m));
-		proc_append_name(buf, count, &off, m->dev[0] ? m->dev : "none");
-		(void)proc_append(buf, count, &off, " %s\n",
-				  (m->flags & IR0_MS_RDONLY) ? "ro" : "rw");
+		for (m = ns->mounts; m; m = m->next)
+		{
+			dev_t dev = m->sb ? m->sb->s_dev : 0;
+
+			(void)proc_append(buf, count, &off, "%d %d %u:%u ",
+					  m->mnt_id,
+					  proc_mount_parent(ns->mounts, m),
+					  IR0_MAJOR(dev), IR0_MINOR(dev));
+			proc_append_name(buf, count, &off, proc_mount_root(m));
+			(void)proc_append(buf, count, &off, " ");
+			proc_append_name(buf, count, &off, m->path);
+			(void)proc_append(buf, count, &off, " %s",
+					  proc_mount_options(m));
+			proc_mount_propagation(m, buf, count, &off);
+			(void)proc_append(buf, count, &off, " - %s ",
+					  proc_mount_type(m));
+			proc_append_name(buf, count, &off,
+					 m->dev[0] ? m->dev : "none");
+			(void)proc_append(buf, count, &off, " %s\n",
+					  (m->flags & IR0_MS_RDONLY) ? "ro" : "rw");
+		}
 	}
+	put_mnt_ns(ns);
 	return (int)off;
 }
 
+/* /proc/[pid]/mounts: the mount table of @pid's namespace. */
 int proc_pid_mounts_read(char *buf, size_t count, pid_t pid)
 {
-	(void)pid;
-	return proc_mounts_read(buf, count);
+	struct mnt_namespace *ns = proc_task_mnt_ns(pid);
+	int ret;
+
+	if (!ns)
+		return 0;
+	{
+		vfs_op_t op __free(vfs_op) = vfs_op_begin();
+
+		ret = proc_mounts_show(ns->mounts, buf, count);
+	}
+	put_mnt_ns(ns);
+	return ret;
 }
 
 /*

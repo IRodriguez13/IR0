@@ -116,6 +116,30 @@ int unshare_fs(process_t *p)
 	return 0;
 }
 
+/* @path's mount, from the table @from, becomes its copy in @to. */
+static void fs_path_remap(struct path *path, struct vfs_mount *from,
+                          struct vfs_mount *to)
+{
+	for (; from && to; from = from->next, to = to->next)
+	{
+		if (path->mnt != from)
+			continue;
+		path->mnt = mntget(to);
+		mntput(from);
+		return;
+	}
+}
+
+void fs_struct_remap_mounts(struct fs_struct *fs, struct vfs_mount *from,
+			    struct vfs_mount *to)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+
+	fs_path_remap(&fs->root, from, to);
+	fs_path_remap(&fs->pwd, from, to);
+	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+}
+
 void exit_fs(process_t *p)
 {
 	struct fs_struct *fs;

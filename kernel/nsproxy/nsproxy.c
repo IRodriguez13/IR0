@@ -18,6 +18,7 @@
 #include <ir0/files_struct.h>
 #include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
+#include <ir0/mnt_namespace.h>
 #include <ir0/process.h>
 #include <ir0/process_domains.h>
 #include <ir0/spinlock.h>
@@ -37,10 +38,12 @@
 struct nsproxy init_nsproxy = {
 	.count = { ATOMIC_INIT(1) },
 	.uts_ns = &init_uts_ns,
+	.mnt_ns = &init_mnt_ns,
 };
 
 static ir0_spinlock_t ns_inum_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
-static unsigned int ns_next_inum = PROC_DYNAMIC_FIRST;
+/* PROC_MNT_INIT_INO is init_mnt_ns's. */
+static unsigned int ns_next_inum = PROC_MNT_INIT_INO + 1;
 
 int ns_alloc_inum(struct ns_common *ns)
 {
@@ -80,6 +83,8 @@ static void free_nsproxy(struct nsproxy *ns)
 {
 	if (ns->uts_ns)
 		put_uts_ns(ns->uts_ns);
+	if (ns->mnt_ns)
+		put_mnt_ns(ns->mnt_ns);
 	kfree(ns);
 }
 
@@ -91,9 +96,11 @@ void put_nsproxy(struct nsproxy *ns)
 
 /*
  * Linux create_new_namespaces(): a new nsproxy with @old's namespaces, a
- * new one of each kind in @flags.
+ * new one of each kind in @flags. @new_fs is the fs_struct of the task
+ * that will use it, for a new mount namespace.
  */
 static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
+				 struct fs_struct *new_fs,
 				 struct nsproxy **out)
 {
 	struct nsproxy *ns = kcalloc(1, sizeof(*ns));
@@ -103,6 +110,8 @@ static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
 		return -ENOMEM;
 	refcount_set(&ns->count, 1);
 	ret = copy_utsname(flags, old->uts_ns, &ns->uts_ns);
+	if (ret == 0)
+		ret = copy_mnt_ns(flags, old->mnt_ns, new_fs, &ns->mnt_ns);
 	if (ret != 0)
 	{
 		free_nsproxy(ns);
@@ -115,6 +124,9 @@ static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
 int clone_ns_flags_check(unsigned long flags)
 {
 	if (flags & CLONE_NEWUSER)
+		return -EINVAL;
+	/* Linux copy_process(): a new mount table needs a root of its own. */
+	if ((flags & (CLONE_NEWNS | CLONE_FS)) == (CLONE_NEWNS | CLONE_FS))
 		return -EINVAL;
 	if (!(flags & NS_ALL_FLAGS))
 		return 0;
@@ -139,7 +151,7 @@ int copy_namespaces(unsigned long flags, process_t *child, process_t *parent)
 		child->nsproxy = old;
 		return 0;
 	}
-	ret = create_new_namespaces(flags, old, &ns);
+	ret = create_new_namespaces(flags, old, child->fs, &ns);
 	if (ret != 0)
 		return ret;
 	child->nsproxy = ns;
@@ -188,24 +200,23 @@ int64_t sys_unshare(unsigned long flags)
 		flags |= CLONE_FS;
 	ret = process_unshare_check(cur, flags);
 	if (ret == 0 && (flags & NS_ALL_FLAGS))
-		ret = clone_ns_flags_check(flags);
+		ret = clone_ns_flags_check(flags & ~CLONE_FS);
 	if (ret != 0)
 		return ret;
-	if (flags & NS_ALL_FLAGS)
-	{
-		ret = create_new_namespaces(flags, current_nsproxy(), &ns);
-		if (ret != 0)
-			return ret;
-	}
+	/*
+	 * A private fs_struct first: a new mount namespace moves its root and
+	 * cwd to the copies of their mounts. Unsharing it early is harmless,
+	 * as in Linux, where only the switch to new namespaces is atomic.
+	 */
 	if (flags & CLONE_FS)
 		ret = unshare_fs(cur);
 	if (ret == 0 && (flags & CLONE_FILES))
 		ret = unshare_files(cur);
+	if (ret == 0 && (flags & NS_ALL_FLAGS))
+		ret = create_new_namespaces(flags, current_nsproxy(), cur->fs,
+					    &ns);
 	if (ret != 0)
-	{
-		put_nsproxy(ns);
 		return ret;
-	}
 	/* Linux: CLONE_SYSVSEM is what exit(2) does to the undo list. */
 	if (flags & CLONE_SYSVSEM)
 		exit_sem(cur);

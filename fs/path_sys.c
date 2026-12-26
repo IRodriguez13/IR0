@@ -135,6 +135,9 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   /* Linux remount via flags (mount(2) MS_REMOUNT, e.g. remount read-only). */
   if (flags & IR0_MS_REMOUNT)
     return vfs_remount(mount_path, flags);
+  /* Linux path_mount(): a propagation type changes the mount there only. */
+  if (flags & IR0_MS_PROPAGATION)
+    return vfs_change_propagation(mount_path, flags);
 
   if (!dev_copy)
     return -EFAULT;
