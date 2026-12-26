@@ -426,6 +426,130 @@ int cgroup_proc_show(pid_t pid, char *buf, size_t cap)
 	return cgroup_group_show(group, buf, cap);
 }
 
+/* Join @a and @b with one slash into @out. */
+static int cgroup_join(char *out, size_t cap, const char *a, const char *b)
+{
+	size_t na = strlen(a);
+	size_t nb = strlen(b);
+	int slash = na > 0 && a[na - 1] != '/' && (nb == 0 || b[0] != '/');
+
+	if (na + (size_t)slash + nb + 1 > cap)
+		return -ENAMETOOLONG;
+	memcpy(out, a, na);
+	if (slash)
+		out[na++] = '/';
+	memcpy(out + na, b, nb + 1);
+	return 0;
+}
+
+/*
+ * Linux cgroup_may_write(): MAY_WRITE on @dir/cgroup.procs. The fd of
+ * CLONE_INTO_CGROUP names the directory, not that file.
+ */
+static int cgroup_may_write(const char *dir)
+{
+	char procs[VFS_PATH_MAX];
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	int ret = cgroup_join(procs, sizeof(procs), dir, "cgroup.procs");
+
+	if (ret)
+		return ret;
+	if (!cred)
+		return -ESRCH;
+	return vfs_permission(procs, ACCESS_WRITE, cred);
+}
+
+/* Directory of group @group under the mount of @dst_path, into @out. */
+static int cgroup_group_dir(const char *dst_path, unsigned int group, char *out,
+			    size_t cap)
+{
+	const char *rel;
+	size_t len;
+	char show[VFS_PATH_MAX];
+	const char *gpath;
+	size_t prefix;
+	int n;
+
+	if (cgroup_rel(dst_path, &rel, &len))
+		return -EBADF;
+	prefix = (size_t)(rel - dst_path);
+	if (prefix >= cap)
+		return -ENAMETOOLONG;
+	memcpy(out, dst_path, prefix);
+	out[prefix] = '\0';
+	while (prefix > 1 && out[prefix - 1] == '/')
+		out[--prefix] = '\0';
+	n = cgroup_group_show(group, show, sizeof(show));
+	if (n < 0)
+		return n;
+	if (n < 4 || show[0] != '0' || show[1] != ':' || show[2] != ':')
+		return -EINVAL;
+	gpath = show + 3;
+	if (gpath[0] == '/' && gpath[1] == '\n')
+		return 0;
+	/* "0::/a/b\n" -> "a/b" under the mount. */
+	if (gpath[0] == '/')
+		gpath++;
+	len = strlen(gpath);
+	if (len > 0 && gpath[len - 1] == '\n')
+		len--;
+	if (len == 0)
+		return 0;
+	{
+		char tmp[VFS_PATH_MAX];
+
+		if (len >= sizeof(tmp))
+			return -ENAMETOOLONG;
+		memcpy(tmp, gpath, len);
+		tmp[len] = '\0';
+		return cgroup_join(out, cap, out, tmp);
+	}
+}
+
+/*
+ * Linux cgroup_attach_permissions(): MAY_WRITE on the common ancestor of
+ * the caller's cgroup and @dst. IR0 has one hierarchy and no ns-delegate.
+ */
+static int cgroup_attach_permissions(const char *dst_path, unsigned int dst)
+{
+	char src_dir[VFS_PATH_MAX];
+	char dst_dir[VFS_PATH_MAX];
+	char com[VFS_PATH_MAX];
+	const char *a;
+	const char *b;
+	size_t i = 0;
+	size_t last = 0;
+	process_t *cur = process_get_current();
+	int ret;
+
+	if (!cur)
+		return -ESRCH;
+	ret = cgroup_group_dir(dst_path, cur->cgroup, src_dir, sizeof(src_dir));
+	if (ret)
+		return ret;
+	ret = cgroup_group_dir(dst_path, dst, dst_dir, sizeof(dst_dir));
+	if (ret)
+		return ret;
+	a = src_dir;
+	b = dst_dir;
+	while (a[i] && a[i] == b[i])
+	{
+		if (a[i] == '/')
+			last = i;
+		i++;
+	}
+	if ((!a[i] && (!b[i] || b[i] == '/')) ||
+	    (!b[i] && (!a[i] || a[i] == '/')))
+		last = i;
+	if (last >= sizeof(com))
+		return -ENAMETOOLONG;
+	memcpy(com, a, last);
+	com[last] = '\0';
+	if (com[0] == '\0')
+		return cgroup_may_write(dst_dir);
+	return cgroup_may_write(com);
+}
+
 int cgroup_clone_into_begin(int fd)
 {
 	struct file *f;
@@ -433,6 +557,7 @@ int cgroup_clone_into_begin(int fd)
 	const char *rel;
 	size_t len;
 	process_t *cur = process_get_current();
+	char dir[VFS_PATH_MAX];
 	int ret;
 	int group;
 
@@ -451,9 +576,25 @@ int cgroup_clone_into_begin(int fd)
 		return -EBADF;
 	}
 	group = cgroup_node_dir(rel, len);
-	fput(f);
 	if (group < 0)
+	{
+		fput(f);
 		return -EBADF;
+	}
+	if (!path || strlen(path) >= sizeof(dir))
+	{
+		fput(f);
+		return -ENAMETOOLONG;
+	}
+	strcpy(dir, path);
+	fput(f);
+	/* Linux cgroup_css_set_fork(): may_write(dst) then attach_permissions. */
+	ret = cgroup_may_write(dir);
+	if (ret)
+		return ret;
+	ret = cgroup_attach_permissions(dir, (unsigned int)group);
+	if (ret)
+		return ret;
 	cur->cgroup_into = (uint16_t)(group + 1);
 	return 0;
 }

@@ -255,7 +255,9 @@ struct cg_clone_args
  * (Linux kernel/cgroup/cgroup.c cgroup_css_set_fork()). The parent stays
  * where it was. A closed fd, a file fd and a non-cgroup directory are
  * EBADF, as css_tryget_online_from_dir() returns. A negative fd is
- * EINVAL (Linux clone3_args_valid(): cgroup > INT_MAX).
+ * EINVAL (Linux clone3_args_valid(): cgroup > INT_MAX). An unprivileged
+ * caller that can open the directory still needs write on cgroup.procs
+ * (cgroup_may_write / cgroup_attach_permissions): EACCES.
  */
 int cgroup_clone_into(void)
 {
@@ -293,6 +295,30 @@ int cgroup_clone_into(void)
 	args.cgroup = (unsigned long long)other;
 	EXPECT_ERR(S2(SYS_clone3, &args, CLONE_ARGS_SIZE_VER2), EBADF);
 	EXPECT(S1(SYS_close, other), 0);
+	/*
+	 * Linux cgroup_css_set_fork(): the caller needs write on the
+	 * destination cgroup.procs (cgroup_may_write) and on the common
+	 * ancestor (cgroup_attach_permissions). An unprivileged task can
+	 * open the directory and still get EACCES from clone3.
+	 */
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		struct cg_clone_args ua = { 0 };
+		long d;
+
+		if (S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+			rt_exit(2);
+		d = S4(SYS_openat, AT_FDCWD, CG "/conf_c", O_RDONLY | O_DIRECTORY, 0);
+		if (d < 0)
+			rt_exit(3);
+		ua.flags = CLONE_INTO_CGROUP_;
+		ua.exit_signal = 17;
+		ua.cgroup = (unsigned long long)d;
+		rt_exit(S2(SYS_clone3, &ua, CLONE_ARGS_SIZE_VER2) == -EACCES ? 0 : 1);
+	}
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
 	EXPECT(S1(SYS_close, dir), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_c", AT_REMOVEDIR), 0);
 	return CONF_PASS;

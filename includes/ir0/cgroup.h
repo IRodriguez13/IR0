@@ -65,7 +65,8 @@ int cgroup_node_rmdir(const char *rel, size_t len);
  * cgroup_get_from_file(). begin() records the group on the caller; the
  * next child is born there (fork copies it before the child runs). end()
  * clears the record. begin() returns 0 or -errno (EBADF if @fd is not a
- * cgroup directory).
+ * cgroup directory, EACCES if the caller may not write the destination
+ * or the common ancestor, as Linux cgroup_css_set_fork()).
  */
 int cgroup_clone_into_begin(int fd);
 void cgroup_clone_into_end(void);
