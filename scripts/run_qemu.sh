@@ -204,6 +204,11 @@ if [ "$ARCH" = arm64 ]; then
 		;;
 	esac
 else
+	# The host's own CPU where it can: IR0_KVM=0 emulates it.
+	if [ "${IR0_KVM:-1}" != 0 ] && [ "$(uname -m)" = x86_64 ] &&
+		[ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+		set -- "$@" -enable-kvm -cpu host
+	fi
 	set -- "$@" -cdrom "$PRODUCT" -no-reboot \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04
 	if [ -n "$DISK" ]; then
