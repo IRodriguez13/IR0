@@ -5,15 +5,27 @@
 # layouts of the user ABI (system calls, signal frames, ELF) is arm64's own.
 # `make wasm` selects this platform. Objects go to build/wasm/.
 
-WASM_BUILD := build/wasm
+# KWEMU=/path/of/libkwemu.a links the emulator (arch/wasm/kwemu/kw_emu.h is
+# its interface). Without it the kernel boots and cannot run programs.
+KWEMU ?=
+# WASM_TESTS=1: the kernel with the in-kernel test suite.
+# WASM_MINI=1: with tests/wasm/mini_a64.c, that runs the instructions of
+# tests/wasm/init.S and no others, to test guest.c without the emulator.
+WASM_BUILD := build/wasm$(if $(WASM_TESTS),-test)$(if $(WASM_MINI),-mini)
 WASM_BIN := $(WASM_BUILD)/ir0.wasm
 
 CC := clang
+# The linker makes the code (-flto): a pointer to a function is an index of
+# the module's table, of 64 bits for the LLVM of Rust and of 32 for clang 18,
+# and the engine refuses a module with both.
 # Ahead of arm64's headers, to replace what is of the machine.
-CFLAGS := --target=wasm64-unknown-unknown -matomics -mbulk-memory \
+CFLAGS := --target=wasm64-unknown-unknown -matomics -mbulk-memory -flto=thin \
 	-I$(KERNEL_ROOT)/arch/wasm/include -I$(KERNEL_ROOT)/arch/wasm/kwemu \
 	$(filter-out -mgeneral-regs-only -mno-outline-atomics -DIR0_ARM64_BOARD_%,$(CFLAGS)) \
-	-D__linux__
+	-D__linux__ $(if $(WASM_TESTS),-DIR0_KERNEL_TESTS=1)
+
+# What only an ELF linker can give.
+LIB_OBJS := $(filter-out kernel/sys/build_number.o,$(LIB_OBJS))
 
 PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \
 	drivers/usb/usb_host.o \
@@ -22,7 +34,9 @@ PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \
 INTERRUPT_OBJS :=
 
 ARCH_OBJS := \
-	$(patsubst %.c,%.o,$(wildcard arch/wasm/*.c)) \
+	$(patsubst %.c,%.o,$(filter-out arch/wasm/noemu.c,$(wildcard arch/wasm/*.c))) \
+	$(if $(WASM_MINI),tests/wasm/mini_a64.o,$(if $(KWEMU),,arch/wasm/noemu.o)) \
+	arch/hosted/pci.o \
 	arch/arm64/sources/debug.o \
 	arch/arm64/sources/el0.o \
 	arch/arm64/sources/elf_core.o \

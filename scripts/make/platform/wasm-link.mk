@@ -1,8 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# How `make wasm` compiles. Read once ALL_OBJS is complete.
+# How `make wasm` compiles and links. Read once ALL_OBJS is complete.
 
-WASM_KERNEL_OBJS = $(patsubst %.o,$(WASM_BUILD)/%.o,$(filter %.o,$(ALL_OBJS)))
+# The linker that comes with Rust: LLVM's of the distribution may be older
+# than what wasm64 needs.
+WASM_LD ?= $(shell ls $$(rustc +nightly --print sysroot 2>/dev/null)/lib/rustlib/*/bin/gcc-ld/wasm-ld 2>/dev/null | head -1)
+
+# For arm64's own compiler; clang only says that it ignores it.
+CFLAGS := $(filter-out -mno-outline-atomics,$(CFLAGS))
+
+# Without the firmware of an arm64 machine, nor C++'s runtime, as on arm64.
+WASM_LIST = $(filter-out arch/arm64/sources/boot_arch.o cpp/runtime/compat.o,$(if $(WASM_TESTS),$(patsubst build/test/%,%,$(ALL_OBJS_TEST)),$(ALL_OBJS)))
+WASM_KERNEL_OBJS = $(patsubst %.o,$(WASM_BUILD)/%.o,$(filter %.o,$(WASM_LIST)))
+# make does not see a flag change: these say the flags.
+$(WASM_KERNEL_OBJS): $(KERNEL_ROOT)/Makefile \
+	scripts/make/platform/wasm.mk scripts/make/platform/wasm-link.mk
 
 ifneq ($(wildcard $(KERNEL_ROOT)/.config),)
 $(WASM_KERNEL_OBJS): $(AUTOCONF_HDR)
@@ -24,5 +36,35 @@ $(WASM_BUILD)/arch/wasm/vdso_blob.o: CFLAGS += -I$(WASM_BUILD)/arch/wasm
 
 .PHONY: wasm-objs
 wasm-objs: $(WASM_KERNEL_OBJS)
+
+# wasm-ld has no --defsym for the number of this image: compile it.
+# A call through a pointer or a prototype of another type traps here, where
+# on a machine it works: the linker's warning of that is an error.
+# The host makes the memory, as large as the RAM it gives, up to the most
+# that engines take. The boot stack is below the image: past its end there
+# is no memory, not the kernel's data.
+WASM_LDFLAGS = -mwasm64 --no-entry --fatal-warnings --error-limit=0 \
+	--import-memory --shared-memory --max-memory=17179869184 \
+	--thinlto-jobs=4 --thinlto-cache-dir=$(WASM_BUILD)/lto \
+	--stack-first -z stack-size=262144 --export=__stack_pointer
+
+# Another KWEMU= is another kernel.
+$(WASM_BUILD)/emulator: FORCE
+	@mkdir -p $(@D)
+	@echo '$(KWEMU)' | cmp -s - $@ || echo '$(KWEMU)' > $@
+.PHONY: FORCE
+FORCE:
+
+WASM_INPUTS = $(WASM_KERNEL_OBJS) $(filter %.a,$(WASM_LIST)) $(KWEMU)
+$(WASM_BIN): $(WASM_INPUTS) $(WASM_BUILD)/emulator
+	@[ -n "$(WASM_LD)" ] || { echo "✗ wasm: no wasm-ld; install it with: rustup toolchain install nightly --component rust-src" >&2; exit 1; }
+	@echo "  LD      $@"
+	@printf '%s\n' '#include <ir0/utsname.h>' \
+		'unsigned long kernel_build_number(void) { return $(IR0_BUILD_NUMBER)UL; }' \
+		> $(WASM_BUILD)/build_number.c
+	@$(CC) $(CFLAGS) -c $(WASM_BUILD)/build_number.c -o $(WASM_BUILD)/build_number.o
+	@$(WASM_LD) $(WASM_LDFLAGS) -o $@ $(WASM_BUILD)/build_number.o $(WASM_INPUTS)
+	@echo $$(($(IR0_BUILD_NUMBER) + 1)) > .build_number
+	@echo "✓ Kernel linked: $@"
 
 -include $(WASM_KERNEL_OBJS:.o=.d)
