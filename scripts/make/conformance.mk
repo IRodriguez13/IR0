@@ -175,7 +175,12 @@ smoke-x86-usb-hid-boot: kernel-x64-userspace.iso
 		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_input \
 		--log $(HOST_TMP)/smoke-x86-usb-hid.log --smp $(QEMU_SMP) \
 		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
-	@echo "✓ smoke-x86-usb-hid (keyboard, mouse and tablet read from /dev/input)"
+	@$(MAKE) -s -C tests/conformance ARCH=x86_64 usb-hotplug
+	@python3 $(KERNEL_ROOT)/scripts/smoke_usb_hid.py --hotplug --iso $< \
+		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_hotplug \
+		--log $(HOST_TMP)/smoke-x86-usb-hotplug.log --smp $(QEMU_SMP) \
+		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
+	@echo "✓ smoke-x86-usb-hid (keyboard, mouse, tablet, and a keyboard plugged in later)"
 
 # The fuzz binary bakes SEED/COUNT/BATCH/TRACE in, so a rerun with the same
 # values replays the same syscall sequence.

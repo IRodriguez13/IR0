@@ -8,7 +8,8 @@
  *              it. It has a keyboard, a mouse and a tablet, and does what an
  *              emulator does not: stalls, requests without an answer, short
  *              packets of 64 bytes at full speed, scratch pages, a firmware
- *              that owns it, a device that goes away, descriptors that lie.
+ *              that owns it, devices that come and go at any moment,
+ *              descriptors that lie.
  *              It also sees whether the driver frees what it still uses.
  */
 
@@ -17,16 +18,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ucontext.h>
 
 #include "rust_usb.h"
 
 /* What the archive defines. */
 int ir0_usb_host_init(void);
 int ir0_usb_host_controller_count(void);
-int ir0_usb_device_enumerated(void);
-int ir0_usb_topology_name(char *buf, size_t len);
-int ir0_usb_sysfs_id_vendor(char *buf, size_t len);
-int ir0_usb_device_descriptor(uint8_t *buf, size_t len);
 uint64_t clock_get_uptime_milliseconds(void);
 
 static int failures;
@@ -49,6 +47,19 @@ static int failures;
 #define DB 0x2000
 #define EXT 0x3000
 #define PORTS 4
+#define PORT(port) (OP + 0x400 + (size_t)((port) - 1) * 16)
+/* PORTSC */
+#define CONNECTED (1u << 0)
+/*
+ * Always set here: no write of the driver has it, so that one is seen even
+ * when it changes nothing else.
+ */
+#define ENABLED (1u << 1)
+#define RESET (1u << 4)
+#define POWER (1u << 9)
+#define CONNECT_CHANGE (1u << 17)
+#define RESET_CHANGE (1u << 21)
+#define CHANGES (0x7fu << 17)
 #define SLOTS 8
 #define USB_BAR 0xfebf0000u
 
@@ -106,12 +117,18 @@ static struct
 	uint32_t event_index;
 	uint32_t event_cycle;
 	uint32_t context;
+	/* An event that nobody was interrupted for. */
+	bool pending;
 	const struct usb_device *device[PORTS + 1];
+	uint32_t portsc[PORTS + 1];
+	/* This many control transfers from now, port 1 is pulled out. */
+	int pull_after;
 	struct slot slots[SLOTS + 1];
 	/* What it does wrong. */
 	bool deaf;
 	bool never_halts;
 	bool wild;
+	bool gone;
 	bool no_slot;
 	uint32_t code;
 	int noise;
@@ -188,7 +205,56 @@ static void event(const void *trb, uint32_t kind, uint32_t code, uint32_t left,
 		xhc.event_index = 0;
 		xhc.event_cycle ^= 1;
 	}
-	set_reg(OP + 4, reg(OP + 4) | 1u << 3);
+	xhc.pending = true;
+}
+
+static void raise_irq(void)
+{
+	if (!xhc.pending || !irq_fn || !(reg(OP) & 4) || !(reg(RT + 0x20) & 2))
+		return;
+	xhc.pending = false;
+	set_reg(OP + 4, 1u << 3);
+	irq_fn(USB_IRQ, irq_data);
+	/* A one clears the bit in hardware; here it stays as it was written. */
+	CHECK(reg(OP + 4) == 1u << 3 && reg(RT + 0x20) == 3);
+	set_reg(OP + 4, 0);
+}
+
+static void set_port(int port, uint32_t value)
+{
+	bool more = value & ~xhc.portsc[port] & CHANGES;
+
+	xhc.portsc[port] = value;
+	set_reg(PORT(port), value | ENABLED);
+	if (more && xhc.running)
+		event((void *)((uintptr_t)port << 24), 34, CODE_OK, 0, 0);
+}
+
+static void port_step(int port)
+{
+	uint32_t wrote = reg(PORT(port));
+	uint32_t now = xhc.portsc[port];
+
+	if (wrote == (now | ENABLED))
+		return;
+	now &= ~(wrote & CHANGES);
+	if (wrote & RESET && xhc.device[port])
+		now = (now & ~(0xfu << 10)) | xhc.device[port]->speed << 10 | RESET_CHANGE;
+	set_port(port, now | POWER);
+}
+
+static void plug(int port, const struct usb_device *dev)
+{
+	port_step(port);
+	xhc.device[port] = dev;
+	set_port(port, (xhc.portsc[port] & CHANGES) | POWER | CONNECTED | CONNECT_CHANGE);
+}
+
+static void pull(int port)
+{
+	port_step(port);
+	xhc.device[port] = NULL;
+	set_port(port, (xhc.portsc[port] & CHANGES) | POWER | CONNECT_CHANGE);
 }
 
 static void command_configure(struct slot *slot, const uint8_t *input)
@@ -207,7 +273,7 @@ static void command_configure(struct slot *slot, const uint8_t *input)
 		/* Interrupt in; a period of 1 ms or more at full speed. */
 		CHECK((ep[1] >> 3 & 7) == 7 && ep[1] >> 16 != 0);
 		CHECK((ep[0] >> 16 & 0xff) <= 15);
-		if (xhc.device[slot->port]->speed == SPEED_FULL)
+		if (xhc.device[slot->port] && xhc.device[slot->port]->speed == SPEED_FULL)
 			CHECK((ep[0] >> 16 & 0xff) >= 3);
 		ring_set(&slot->in[i], ep[2] | (uint64_t)ep[3] << 32);
 	}
@@ -249,7 +315,9 @@ static uint32_t run_command(const uint32_t *trb, uint32_t *id)
 
 		memcpy(words, input + xhc.context, sizeof(words));
 		slot->port = words[1] >> 16 & 0xff;
-		CHECK(slot->port >= 1 && slot->port <= PORTS && xhc.device[slot->port]);
+		CHECK(slot->port >= 1 && slot->port <= PORTS);
+		if (!xhc.device[slot->port])
+			return CODE_ERROR;
 		CHECK((words[0] >> 20 & 0xf) == xhc.device[slot->port]->speed);
 		memcpy(words, input + xhc.context * 2, sizeof(words));
 		slot->packet = words[1] >> 16;
@@ -274,6 +342,11 @@ static uint32_t run_command(const uint32_t *trb, uint32_t *id)
 		CHECK(slot->halted && (trb[3] >> 16 & 0x1f) == 1);
 		break;
 	case 15:
+		if ((trb[3] >> 16 & 0x1f) != 1)
+			break;
+		/* One that halted does not stop. */
+		if (slot->halted)
+			return CODE_ERROR;
 		CHECK(slot->waiting && (trb[3] >> 16 & 0x1f) == 1);
 		slot->waiting = false;
 		slot->stopped = true;
@@ -341,6 +414,8 @@ static void run_control(uint32_t id)
 	uint32_t flags = id << 24 | 1u << 16;
 	uint32_t *trb;
 
+	if (xhc.pull_after > 0 && --xhc.pull_after == 0)
+		pull(1);
 	while (!slot->halted && !slot->waiting && (trb = ring_next(&slot->control)) != NULL)
 	{
 		static uint8_t data[8192];
@@ -355,8 +430,15 @@ static void run_control(uint32_t id)
 		if (type(trb) == 3)
 		{
 			uint32_t room = trb[2] & 0x1ffff;
-			int len = answer(slot, data);
+			int len;
 
+			if (!xhc.device[slot->port])
+			{
+				slot->halted = true;
+				event(trb, 32, CODE_ERROR, room, flags);
+				return;
+			}
+			len = answer(slot, data);
 			if (xhc.device[slot->port]->no_strings && slot->setup[3] == 3)
 			{
 				slot->waiting = true;
@@ -380,6 +462,12 @@ static void run_control(uint32_t id)
 		else
 		{
 			CHECK(type(trb) == 4);
+			if (!xhc.device[slot->port])
+			{
+				slot->halted = true;
+				event(trb, 32, CODE_ERROR, 0, flags);
+				return;
+			}
 			if (slot->setup[0] == 0 && slot->setup[1] == 9)
 				slot->configured = true;
 			else if (slot->setup[0] == 0x21 && xhc.device[slot->port]->no_idle)
@@ -397,7 +485,7 @@ void usb_step(void)
 	uint32_t *trb;
 	uint32_t cmd;
 
-	if (!xhc.regs || xhc.wild)
+	if (!xhc.regs || xhc.wild || xhc.gone)
 		return;
 	/* The firmware lets go when it is asked. */
 	if (reg(EXT + 8) & 1u << 24)
@@ -433,10 +521,7 @@ void usb_step(void)
 	}
 	for (int port = 1; port <= PORTS; port++)
 	{
-		size_t at = OP + 0x400 + (size_t)(port - 1) * 16;
-
-		if (reg(at) & 1u << 4)
-			set_reg(at, 1 | 1u << 1 | 1u << 9 | xhc.device[port]->speed << 10 | 1u << 21);
+		port_step(port);
 	}
 	if (xhc.deaf)
 		return;
@@ -457,6 +542,7 @@ void usb_step(void)
 			run_control(id);
 		}
 	}
+	raise_irq();
 }
 
 static bool inside(uint64_t at, const void *block, size_t len)
@@ -468,7 +554,7 @@ void usb_freed(const void *block, size_t len)
 {
 	const uint64_t *contexts;
 
-	if (!xhc.regs || xhc.wild || !xhc.running || !(reg(OP) & 1))
+	if (!xhc.regs || xhc.wild || xhc.gone || !xhc.running || !(reg(OP) & 1))
 		return;
 	contexts = (const uint64_t *)(uintptr_t)reg64(OP + 0x30);
 	CHECK(!inside(xhc.commands.at, block, len) && !inside(xhc.events, block, len));
@@ -505,12 +591,6 @@ static void xhc_new(uint32_t context)
 	set_reg(OP + 8, 1);
 }
 
-static void plug(int port, const struct usb_device *dev)
-{
-	xhc.device[port] = dev;
-	set_reg(OP + 0x400 + (size_t)(port - 1) * 16, 1);
-}
-
 uint32_t usb_pci_config(uint8_t off)
 {
 	switch (off)
@@ -542,6 +622,56 @@ int usb_irq_request(void (*fn)(uint32_t, void *), void *data)
 {
 	irq_fn = fn;
 	irq_data = data;
+	return 0;
+}
+
+/* The thread of the driver, which runs until it has nothing to do. */
+
+#define STACK_SIZE (256 * 1024)
+
+static ucontext_t main_context;
+static ucontext_t thread_context;
+static void (*thread_entry)(void);
+static bool thread_runs;
+
+static void thread_start(void)
+{
+	thread_entry();
+}
+
+int spawn_kernel(void (*entry)(void), const char *name)
+{
+	(void)name;
+	if (thread_entry)
+		return 2;
+	thread_entry = entry;
+	getcontext(&thread_context);
+	thread_context.uc_stack.ss_sp = malloc(STACK_SIZE);
+	thread_context.uc_stack.ss_size = STACK_SIZE;
+	thread_context.uc_link = &main_context;
+	makecontext(&thread_context, thread_start, 0);
+	return 2;
+}
+
+static void run_thread(void)
+{
+	if (!thread_entry)
+		return;
+	thread_runs = true;
+	swapcontext(&main_context, &thread_context);
+	thread_runs = false;
+}
+
+int wait_for_completion_killable(void *x)
+{
+	unsigned int *done = x;
+
+	while (!*done)
+	{
+		CHECK(thread_runs);
+		swapcontext(&thread_context, &main_context);
+	}
+	--*done;
 	return 0;
 }
 
@@ -588,8 +718,32 @@ void input_free_device(struct input_dev *dev)
 
 int input_register_device(struct input_dev *dev)
 {
-	inputs[inputs_count++ % INPUTS_MAX] = dev;
+	if (rust_alloc_fails())
+		return -ENOMEM;
+	CHECK(inputs_count < INPUTS_MAX);
+	inputs[inputs_count++] = dev;
 	return 0;
+}
+
+static int input_index(const struct input_dev *dev)
+{
+	for (int i = 0; i < inputs_count; i++)
+	{
+		if (inputs[i] == dev)
+			return i;
+	}
+	return -1;
+}
+
+void input_unregister_device(struct input_dev *dev)
+{
+	int at = input_index(dev);
+
+	CHECK(at >= 0);
+	if (at < 0)
+		return;
+	inputs[at] = inputs[--inputs_count];
+	ir0_rust_kfree(dev);
 }
 
 void input_set_capability(struct input_dev *dev, unsigned int kind, unsigned int code)
@@ -620,7 +774,8 @@ void input_abs_set_res(struct input_dev *dev, unsigned int axis, int res)
 
 void input_event(struct input_dev *dev, unsigned int kind, unsigned int code, int value)
 {
-	CHECK(dev);
+	/* None after it was unregistered. */
+	CHECK(input_index(dev) >= 0);
 	if (told_count < (int)(sizeof(told) / sizeof(told[0])))
 		told[told_count++] = (struct told){ kind, code, value };
 }
@@ -663,10 +818,7 @@ static void report(uint32_t id, int ep, uint32_t code, const void *data, uint32_
 	if (code == CODE_OK && len < room)
 		code = CODE_SHORT;
 	event(trb, 32, code, room - len, id << 24 | (3u + 2 * (uint32_t)ep) << 16);
-	irq_fn(USB_IRQ, irq_data);
-	/* A one clears the bit in hardware; here it stays as it was written. */
-	CHECK(reg(OP + 4) == 1u << 3 && reg(RT + 0x20) == 3);
-	set_reg(OP + 4, 0);
+	raise_irq();
 }
 
 static const uint8_t keyboard_report[] = {
@@ -735,7 +887,16 @@ static const uint8_t panel_config[] = {
 	INTERFACE(0, sizeof(panel_report), 1, 8, 4),
 };
 
-static const struct usb_device disk = { .speed = SPEED_HIGH, .packet = 64 };
+/* Mass storage. */
+static const uint8_t disk_config[] = {
+	9, 2, 32, 0, 1, 1, 0, 0x80, 100, 9, 4, 0, 0, 2, 8, 6, 0x50, 0,
+	7, 5, 0x81, 2, 0, 2, 0, 7, 5, 2, 2, 0, 2, 0,
+};
+
+static const struct usb_device disk = {
+	.speed = SPEED_HIGH, .packet = 64,
+	.config = disk_config, .config_len = sizeof(disk_config),
+};
 static const struct usb_device combo = {
 	.speed = SPEED_FULL, .packet = 64, .no_idle = true,
 	.config = combo_config, .config_len = sizeof(combo_config),
@@ -753,15 +914,31 @@ static const struct usb_device panel = {
 	.report = { panel_report }, .report_len = { sizeof(panel_report) },
 };
 
+/* What a controller leaves behind when it is pulled out: nothing. */
+static void leave(void)
+{
+	/* The interrupt was on its way. */
+	event(NULL, 34, CODE_OK, 0, 0);
+	raise_irq();
+	memset(xhc.regs, 0xff, REGS_SIZE);
+	xhc.gone = true;
+	run_thread();
+	CHECK(rust_devices() == 0 && inputs_count == 0);
+	told_count = 0;
+}
+
 static void usb_none(void)
 {
-	char text[32];
 	long before = rust_test_blocks();
 
 	CHECK(ir0_usb_host_init() == 0);
 	CHECK(ir0_usb_host_controller_count() == 1);
-	CHECK(ir0_usb_device_enumerated() == 0);
-	CHECK(ir0_usb_topology_name(text, sizeof(text)) == -ENODEV);
+	if (rust_devices() != 0)
+	{
+		/* It works, with nothing that does on its ports. */
+		CHECK(rust_device_there("usb1") && !rust_device_there("1-2"));
+		leave();
+	}
 	/* A controller that does not stop keeps its memory, on purpose. */
 	CHECK(rust_test_blocks() == before || xhc.never_halts || xhc.wild);
 }
@@ -772,47 +949,119 @@ static void disk_new(void)
 	plug(2, &disk);
 }
 
-/* A device that is no input device: it is listed, and the controller stops. */
+static bool says(const char *name, const char *file, const char *want)
+{
+	const char *is = rust_device_file(name, file);
+
+	if (strcmp(is, want) == 0)
+		return true;
+	printf("  %s/%s is '%s'\n", name, file, is);
+	return false;
+}
+
+/* What lsusb and udev read. */
+static void test_names(void)
+{
+	uint8_t bytes[128];
+	int root;
+	int node;
+
+	disk_new();
+	CHECK(ir0_usb_host_init() == 0);
+	CHECK(says("usb1", "idVendor", "1d6b\n") && says("usb1", "idProduct", "0002\n"));
+	CHECK(says("usb1", "maxchild", "4\n") && says("usb1", "serial", "0000:00:03.0\n"));
+	CHECK(says("usb1", "devpath", "0\n") && says("usb1", "speed", "480\n"));
+	CHECK(says("1-0:1.0", "bInterfaceClass", "09\n"));
+	CHECK(says("1-2", "idVendor", "0627\n") && says("1-2", "idProduct", "0001\n"));
+	CHECK(says("1-2", "version", " 2.00\n") && says("1-2", "bMaxPower", "200mA\n"));
+	CHECK(says("1-2", "busnum", "1\n") && says("1-2", "devnum", "2\n"));
+	CHECK(says("1-2", "manufacturer", "ACME\n") && says("1-2", "product", "Input ?9?\n"));
+	CHECK(says("1-2", "serial", "no file") && says("1-2", "modalias", "no file"));
+	CHECK(says("1-2", "uevent", "DEVTYPE=usb_device\nDRIVER=usb\nPRODUCT=627/1/100\n"
+		      "TYPE=0/0/0\nBUSNUM=001\nDEVNUM=002\n"));
+	CHECK(says("1-2:1.0", "bInterfaceClass", "08\n") && says("1-2:1.0", "speed", "no file"));
+	CHECK(says("1-2:1.0", "uevent", "DEVTYPE=usb_interface\nPRODUCT=627/1/100\nTYPE=0/0/0\n"
+		      "INTERFACE=8/6/80\nMODALIAS=usb:v0627p0001d0100dc00dsc00dp00ic08isc06ip50in00\n"));
+
+	/* The descriptors, in two reads; then those of nobody. */
+	root = rust_node_open("bus/usb/001/001");
+	CHECK(rust_node_read(root, bytes, sizeof(bytes)) == 18 + 25);
+	node = rust_node_open("bus/usb/001/002");
+	CHECK(root >= 0 && node >= 0);
+	CHECK(rust_node_read(node, bytes, 18) == 18 && bytes[8] == 0x27);
+	CHECK(rust_node_read(node, bytes, sizeof(bytes)) == sizeof(disk_config));
+	CHECK(memcmp(bytes, disk_config, sizeof(disk_config)) == 0);
+	CHECK(rust_node_read(node, bytes, sizeof(bytes)) == 0);
+	pull(2);
+	usb_step();
+	run_thread();
+	CHECK(!rust_device_there("1-2") && !rust_device_there("1-2:1.0"));
+	CHECK(rust_node_pread(node, bytes, 1, 0) == -ENODEV);
+	CHECK(rust_node_open("bus/usb/001/002") == -ENOENT);
+	/* Whoever comes next has another number, and is not the file's. */
+	plug(2, &disk);
+	usb_step();
+	run_thread();
+	CHECK(says("1-2", "devnum", "3\n"));
+	CHECK(rust_node_pread(node, bytes, 1, 0) == -ENODEV);
+	CHECK(rust_node_pread(root, bytes, 1, 0) == 1);
+	leave();
+
+	/* Ports 1 and 2 are of USB 3, 3 and 4 of USB 2. */
+	xhc_new(32);
+	set_reg(0x10, EXT / 4 << 16 | 1);
+	set_reg(EXT, 3u << 24 | 4 << 8 | 2);
+	set_reg(EXT + 8, 2 << 8 | 1);
+	set_reg(EXT + 16, 2u << 24 | 2);
+	set_reg(EXT + 24, 2 << 8 | 3);
+	plug(4, &disk);
+	CHECK(ir0_usb_host_init() == 0);
+	CHECK(says("usb1", "version", " 2.00\n") && says("usb2", "version", " 3.00\n"));
+	CHECK(says("usb1", "maxchild", "2\n") && says("usb2", "speed", "5000\n"));
+	CHECK(says("1-2", "devnum", "2\n") && !rust_device_there("1-4"));
+	leave();
+}
+
+/* A device that is no input device, and controllers that do not work. */
 static void test_enumeration(void)
 {
-	uint8_t desc[18];
-	char text[32];
+	long before;
 	uint64_t start;
 
+	/* What the driver keeps for ever it has from here on. */
+	xhc_new(32);
+	for (int port = 1; port <= PORTS; port++)
+		plug(port, &combo);
+	CHECK(ir0_usb_host_init() == 0);
+	leave();
 	for (uint32_t context = 32; context <= 64; context += 32)
 	{
-		long before = rust_test_blocks();
-
+		before = rust_test_blocks();
 		xhc_new(context);
 		plug(2, &disk);
 		CHECK(ir0_usb_host_init() == 0);
-		CHECK(ir0_usb_device_enumerated() == 1);
+		CHECK(rust_device_there("1-2") && inputs_count == 0);
+		CHECK(reg(OP) & 1);
+		leave();
 		CHECK(rust_test_blocks() == before);
-		CHECK(!(reg(OP) & 1));
 	}
-	CHECK(ir0_usb_topology_name(text, sizeof(text)) == 3);
-	CHECK(strcmp(text, "1-2") == 0);
-	CHECK(ir0_usb_topology_name(text, 2) == 1 && strcmp(text, "1") == 0);
-	CHECK(ir0_usb_sysfs_id_vendor(text, sizeof(text)) == 5);
-	CHECK(strcmp(text, "0627\n") == 0);
-	CHECK(ir0_usb_device_descriptor(desc, 4) == -EINVAL);
-	CHECK(ir0_usb_device_descriptor(desc, sizeof(desc)) == 18);
-	CHECK(desc[8] == 0x27);
 
-	/* More events than the ring holds pass by before each answer. */
+	/* As many events as the ring holds pass by with each answer. */
 	disk_new();
 	xhc.noise = 200;
-	CHECK(ir0_usb_host_init() == 0 && ir0_usb_device_enumerated() == 1);
+	CHECK(ir0_usb_host_init() == 0 && rust_device_there("1-2"));
+	leave();
 
 	/* It asks for two pages, and the firmware has it. */
 	disk_new();
 	set_reg(0x08, 2u << 27);
 	set_reg(0x10, EXT / 4 << 16 | 1);
-	set_reg(EXT, 2 << 8 | 2);
+	set_reg(EXT, 2 << 8 | 0xc0);
 	set_reg(EXT + 8, 1u << 16 | 1);
 	set_reg(EXT + 12, 1u << 0 | 1u << 4 | 7u << 13);
-	CHECK(ir0_usb_host_init() == 0 && ir0_usb_device_enumerated() == 1);
+	CHECK(ir0_usb_host_init() == 0 && rust_device_there("1-2"));
 	CHECK(!(reg(EXT + 12) & (1u << 0 | 1u << 4 | 7u << 13)));
+	leave();
 
 	xhc_new(32);
 	usb_none();
@@ -877,7 +1126,7 @@ static void test_reports(void)
 	plug(1, &combo);
 	plug(3, &tablet);
 	plug(4, &panel);
-	CHECK(ir0_usb_host_init() == 0 && ir0_usb_device_enumerated() == 1);
+	CHECK(ir0_usb_host_init() == 0);
 	CHECK(inputs_count == 4 && irq_fn);
 	if (inputs_count != 4 || !irq_fn)
 		return;
@@ -946,14 +1195,113 @@ static void test_reports(void)
 	/* Another card of a shared line raised it. */
 	irq_fn(USB_IRQ, irq_data);
 	CHECK(told_count == 0 && reg(OP + 4) == 0);
+	CHECK(strcmp(rust_device_file("1-1:1.0", "modalias"),
+		     "usb:v0627p0001d0100dc00dsc00dp00ic03isc00ip00in00\n") == 0);
+	CHECK(strstr(rust_device_file("1-1:1.0", "uevent"), "DRIVER=usbhid\n"));
 
-	/* Unplugged with a key down: it goes up, once. */
+	/* Its reports fail: the keys go up, once, and it is brought up again. */
 	report(1, 0, CODE_ERROR, idle, 0);
 	CHECK(TOLD(1, 29, 0, 0, 0, 0));
 	report(1, 0, CODE_ERROR, idle, 0);
 	CHECK(told_count == 0);
-	report(1, 1, CODE_ERROR, idle, 0);
+	CHECK(says("1-1", "devnum", "2\n"));
+	run_thread();
 	CHECK(TOLD(1, 0x110, 0, 1, 115, 0, 0, 0, 0));
+	CHECK(inputs_count == 4 && says("1-1", "devnum", "5\n"));
+	report(1, 0, CODE_OK, (uint8_t[8]){ 0, 0, 4 }, 8);
+	CHECK(TOLD(1, 30, 1, 0, 0, 0));
+
+	/* Pulled out with a key down. */
+	pull(1);
+	usb_step();
+	run_thread();
+	CHECK(TOLD(1, 30, 0, 0, 0, 0));
+	CHECK(inputs_count == 2 && !rust_device_there("1-1") && !rust_device_there("1-1:1.0"));
+	/* The others go on. */
+	report(2, 0, CODE_OK, (uint8_t[]){ 1, 0, 0, 0, 0 }, 5);
+	CHECK(told_count >= 2);
+	told_count = 0;
+
+	/* Out and in again before anybody looked: it is another one. */
+	pull(3);
+	plug(3, &combo);
+	usb_step();
+	run_thread();
+	CHECK(inputs_count == 3 && rust_device_there("1-3:1.1"));
+	told_count = 0;
+	leave();
+}
+
+/* One that never works is tried a few times, and again when it is replugged. */
+static void test_refused(void)
+{
+	struct usb_device broken = disk;
+
+	broken.config = NULL;
+	xhc_new(32);
+	plug(1, &broken);
+	CHECK(ir0_usb_host_init() == 0);
+	CHECK(rust_device_there("usb1") && !rust_device_there("1-1"));
+	/* It is mended, but nobody knows. */
+	broken = disk;
+	plug(2, &disk);
+	usb_step();
+	run_thread();
+	CHECK(rust_device_there("1-2") && !rust_device_there("1-1"));
+	pull(1);
+	plug(1, &broken);
+	usb_step();
+	run_thread();
+	CHECK(rust_device_there("1-1"));
+	leave();
+}
+
+/* Devices come and go at any moment, and memory runs out now and then. */
+static void test_hotplug(void)
+{
+	static const struct usb_device *const all[] = { &disk, &combo, &tablet, &panel };
+	long before = rust_test_blocks();
+
+	xhc_new(32);
+	CHECK(ir0_usb_host_init() == 0);
+	for (int i = 0; i < 2000; i++)
+	{
+		int port = 1 + rand() % PORTS;
+
+		usb_step();
+		if (xhc.device[port])
+			pull(port);
+		else
+			plug(port, all[rand() % 4]);
+		if (rand() % 4 == 0)
+			xhc.pull_after = 1 + rand() % 12;
+		if (rand() % 4 == 0)
+			(void)rust_test_fail_alloc(rand() % 40);
+		usb_step();
+		if (rand() % 3)
+			run_thread();
+		(void)rust_test_fail_alloc(-1);
+		xhc.pull_after = 0;
+		told_count = 0;
+	}
+	/* All of them work once more. */
+	for (int port = 1; port <= PORTS; port++)
+	{
+		usb_step();
+		pull(port);
+		usb_step();
+		run_thread();
+	}
+	CHECK(inputs_count == 0 && rust_devices() == 3);
+	for (int port = 1; port <= PORTS; port++)
+		plug(port, all[port - 1]);
+	usb_step();
+	run_thread();
+	CHECK(inputs_count == 4 && rust_device_there("1-1") && rust_device_there("1-4"));
+	leave();
+	if (rust_test_blocks() != before)
+		printf("  %ld blocks more\n", rust_test_blocks() - before);
+	CHECK(rust_test_blocks() == before);
 }
 
 /*
@@ -962,6 +1310,7 @@ static void test_reports(void)
  */
 static void test_no_memory(void)
 {
+	long before = rust_test_blocks();
 	bool failed = true;
 
 	for (long after = 0; failed; after++)
@@ -970,15 +1319,21 @@ static void test_no_memory(void)
 		plug(1, &combo);
 		plug(3, &tablet);
 		(void)rust_test_fail_alloc(after);
-		CHECK(ir0_usb_host_init() == 0);
+		(void)ir0_usb_host_init();
 		failed = rust_test_fail_alloc(-1);
+		if (!failed)
+			CHECK(inputs_count == 3);
+		if (rust_devices() != 0)
+			leave();
+		CHECK(rust_test_blocks() == before);
 	}
-	CHECK(ir0_usb_device_enumerated() == 1);
 }
 
 /* Descriptors with bytes changed, cut or made up. */
 static void test_liars(void)
 {
+	long before = rust_test_blocks();
+
 	for (int i = 0; i < 3000; i++)
 	{
 		uint8_t config[sizeof(combo_config)];
@@ -991,7 +1346,7 @@ static void test_liars(void)
 		memcpy(first, keyboard_report, sizeof(first));
 		memcpy(second, mouse_report, sizeof(second));
 		for (int k = rand() % 4; k > 0; k--)
-			config[9 + rand() % (int)(sizeof(config) - 9)] = (uint8_t)rand();
+			config[2 + rand() % (int)(sizeof(config) - 2)] = (uint8_t)rand();
 		for (int k = rand() % 6; k > 0; k--)
 		{
 			first[rand() % (int)sizeof(first)] = (uint8_t)rand();
@@ -1004,10 +1359,8 @@ static void test_liars(void)
 		liar.report_len[1] = sizeof(second);
 		xhc_new(rand() % 2 ? 32 : 64);
 		plug(1, &liar);
-		irq_fn = NULL;
-		CHECK(ir0_usb_host_init() == 0 && ir0_usb_device_enumerated() == 1);
-		/* While the driver has room for controllers, it listens. */
-		for (int k = 0; irq_fn && reg(OP) & 1 && k < 200; k++)
+		CHECK(ir0_usb_host_init() == 0 && rust_device_there("1-1"));
+		for (int k = 0; k < 200; k++)
 		{
 			int ep = rand() % 2;
 			struct ring next = xhc.slots[1].in[ep];
@@ -1017,9 +1370,11 @@ static void test_liars(void)
 				data[n] = (uint8_t)rand();
 			if (trb && type(trb) == 1 && (trb[2] & 0x1ffff) <= sizeof(data))
 				report(1, ep, CODE_OK, data, trb[2] & 0x1ffff);
+			told_count = 0;
 		}
-		told_count = 0;
+		leave();
 	}
+	CHECK(rust_test_blocks() == before);
 }
 
 int rust_usb_test(void)
@@ -1030,7 +1385,10 @@ int rust_usb_test(void)
 	memset(regs + REGS_SIZE, 0x5a, GUARD);
 	xhc.regs = regs;
 	test_enumeration();
+	test_names();
 	test_reports();
+	test_refused();
+	test_hotplug();
 	test_liars();
 	test_no_memory();
 	for (int i = 0; i < GUARD; i++)

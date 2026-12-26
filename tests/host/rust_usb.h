@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* What rust_drivers.c and its simulated xHCI share. */
+/* What rust_drivers.c, its device model and its simulated xHCI share. */
 
 #pragma once
 
@@ -29,4 +29,18 @@ long rust_test_blocks(void);
  * whether the one before has failed.
  */
 bool rust_test_fail_alloc(long after);
+/* Whether an allocation, or what needs one, has to fail now. */
+bool rust_alloc_fails(void);
 void rust_test_phys_offset(uintptr_t offset);
+
+/* The device model (rust_devmodel.c). */
+int rust_devmodel_failures(void);
+/* How many devices and nodes there are. */
+int rust_devices(void);
+bool rust_device_there(const char *name);
+/* What a file of it says; "uevent" is what its bus adds to it. */
+const char *rust_device_file(const char *name, const char *file);
+/* open(2) of /dev/@name, and what is read from it. */
+int rust_node_open(const char *name);
+int64_t rust_node_read(int fd, void *buf, size_t count);
+int64_t rust_node_pread(int fd, void *buf, size_t count, uint64_t pos);

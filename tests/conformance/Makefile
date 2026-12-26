@@ -75,8 +75,9 @@ RED_BIN := $(KERNEL_ROOT)/build/selftests/$(ARCH)/$(RED)
 
 # /sbin/init of the USB HID smoke (scripts/smoke_usb_hid.py).
 USB_BIN := $(BUILD_DIR)/usb_input
+USB_HOTPLUG_BIN := $(BUILD_DIR)/usb_hotplug
 
-.PHONY: all conformance fuzz workload usb-input red print-fuzz-bin clean
+.PHONY: all conformance fuzz workload usb-input usb-hotplug red print-fuzz-bin clean
 
 all: conformance fuzz
 
@@ -143,6 +144,14 @@ $(USB_BIN): usb_input.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
 	$(need_cc)
 	@echo "  CC      $(ARCH) usb_input"
 	@$(CC) $(CFLAGS) -o $@ usb_input.c $(RT_SRCS) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+
+usb-hotplug: $(USB_HOTPLUG_BIN)
+
+$(USB_HOTPLUG_BIN): usb_hotplug.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
+	$(need_cc)
+	@echo "  CC      $(ARCH) usb_hotplug"
+	@$(CC) $(CFLAGS) -o $@ usb_hotplug.c $(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 red: $(RED_BIN)

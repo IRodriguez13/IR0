@@ -196,50 +196,39 @@ int main(void)
 	{
 		int fd = open("/dev/bus/usb/001/001", O_RDONLY);
 		char vendor[16];
+		char busnum[16];
+		char devnum[16];
 		uint8_t desc[18];
-		int port;
+		char cached[32];
 		int found = 0;
 
 		if (fd < 0)
 		{
-			pass = errno == ENOENT;
-			for (port = 1; port <= 8 && pass; port++)
-			{
-				char path[64];
-
-				snprintf(path, sizeof(path),
-					 "/sys/bus/usb/devices/1-%d/idVendor",
-					 port);
-				if (access(path, R_OK) == 0)
-					pass = 0;
-			}
+			pass = errno == ENOENT &&
+			       access("/sys/bus/usb/devices/usb1/idVendor", R_OK) != 0;
 			ksft_print_num("usb_open_errno", errno);
 		}
 		else
 		{
 			pass = read(fd, desc, sizeof(desc)) == 18 &&
-			       desc[1] == 1;
+			       desc[0] == 18 && desc[1] == 1;
 			close(fd);
-			{
-				char path[64];
-				unsigned int id = (unsigned int)desc[8] |
-						  ((unsigned int)desc[9] << 8);
-
-				if (read_text("/sys/bus/usb/devices/usb1/idVendor",
-					      vendor, sizeof(vendor)) > 0 &&
-				    (unsigned int)strtoul(vendor, 0, 16) == id)
-					found = 1;
-				for (port = 1; port <= 16 && !found; port++)
-				{
-					snprintf(path, sizeof(path),
-						 "/sys/bus/usb/devices/1-%d/idVendor",
-						 port);
-					if (read_text(path, vendor, sizeof(vendor)) <= 0)
-						continue;
-					if ((unsigned int)strtoul(vendor, 0, 16) == id)
-						found = 1;
-				}
-			}
+			/* The root hub is device 1; lsusb reads these of it. */
+			found = read_text("/sys/bus/usb/devices/usb1/descriptors",
+					  cached, sizeof(cached)) >= 18 &&
+				(unsigned char)cached[0] == 18 &&
+				(unsigned char)cached[1] == 1 &&
+				read_text("/sys/bus/usb/devices/usb1/idVendor",
+					  vendor, sizeof(vendor)) > 0 &&
+				(unsigned int)strtoul(vendor, 0, 16) ==
+					((unsigned int)desc[8] |
+					 ((unsigned int)desc[9] << 8)) &&
+				read_text("/sys/bus/usb/devices/usb1/busnum",
+					  busnum, sizeof(busnum)) > 0 &&
+				atoi(busnum) == 1 &&
+				read_text("/sys/bus/usb/devices/usb1/devnum",
+					  devnum, sizeof(devnum)) > 0 &&
+				atoi(devnum) == 1;
 			if (!found)
 				pass = 0;
 			ksft_print_num("usb_id_vendor",

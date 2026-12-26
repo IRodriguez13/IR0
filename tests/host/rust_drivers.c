@@ -79,13 +79,18 @@ bool rust_test_fail_alloc(long after)
 	return failed;
 }
 
+bool rust_alloc_fails(void)
+{
+	if (fail_after < 0 || fail_after-- != 0)
+		return false;
+	alloc_failed = true;
+	return true;
+}
+
 void *kcalloc(size_t n, size_t size)
 {
-	if (fail_after >= 0 && fail_after-- == 0)
-	{
-		alloc_failed = true;
+	if (rust_alloc_fails())
 		return NULL;
-	}
 	blocks_live++;
 	return calloc(n, size);
 }
@@ -275,22 +280,7 @@ void ir0_rust_poll_wait(struct file *f, struct wait_queue_head *wq,
 
 uint32_t ir0_rust_mkdev(uint32_t major, uint32_t minor)
 {
-	(void)major;
-	(void)minor;
-	unreached("mkdev");
-	return 0;
-}
-
-int devfs_register_node(void *node)
-{
-	(void)node;
-	return unreached("devfs_register_node");
-}
-
-void devfs_unregister_node(void *node)
-{
-	(void)node;
-	unreached("devfs_unregister_node");
+	return major << 20 | minor;
 }
 
 struct device *device_create(void *cls, struct device *parent, uint32_t devt,
@@ -338,13 +328,6 @@ void io_async_notify_device(uint32_t device_id)
 {
 	(void)device_id;
 	unreached("io_async_notify_device");
-}
-
-int spawn_kernel(void (*entry)(void), const char *name)
-{
-	(void)entry;
-	(void)name;
-	return unreached("spawn_kernel");
 }
 
 int virtio_9p_start(void)
@@ -433,6 +416,7 @@ void reinit_completion(void *x)
 /* A device here answers at once, or when it is asked, or not at all. */
 int wait_for_completion_timeout(void *x, uint64_t timeout_ns)
 {
+	usb_step();
 	if (*(unsigned int *)x)
 	{
 		--*(unsigned int *)x;
@@ -440,12 +424,6 @@ int wait_for_completion_timeout(void *x, uint64_t timeout_ns)
 	}
 	now_ms += (uint32_t)(timeout_ns / 1000000);
 	return 0;
-}
-
-int wait_for_completion_killable(void *x)
-{
-	(void)x;
-	return unreached("wait_for_completion_killable");
 }
 
 /* A disk in memory. */
@@ -781,6 +759,7 @@ void *ioremap_wc(uintptr_t phys, size_t size)
 static void test_usb(void)
 {
 	CHECK(rust_usb_test() == 0);
+	CHECK(rust_devmodel_failures() == 0);
 }
 
 static uint16_t dispi(unsigned int index)

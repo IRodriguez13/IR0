@@ -1513,40 +1513,23 @@ void ktest_hci_socket_contract(void)
 	KTEST_END();
 }
 
-void ktest_usb_node_after_descriptor(void)
+/* A bus has its root hub, in /sys and in /dev; without one there is neither. */
+void ktest_usb_root_hub(void)
 {
-	int64_t fd;
+	int64_t sys;
+	int64_t dev;
 
-	KTEST_BEGIN("usb_node_after_descriptor");
+	KTEST_BEGIN("usb_root_hub");
 
-	if (!ir0_usb_device_enumerated())
-	{
-		fd = sys_open("/sys/bus/usb/devices/1-1/idVendor", O_RDONLY, 0);
-		KASSERT(fd < 0);
-		fd = sys_open("/dev/bus/usb/001/001", O_RDONLY, 0);
-		KASSERT(fd < 0);
-	}
-	else
-	{
-		char buf[16];
-		char topo[16];
-		char path[48];
-
-		KASSERT_GT(ir0_usb_topology_name(topo, sizeof(topo)), 0);
-		snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/idVendor", topo);
-		fd = sys_open(path, O_RDONLY, 0);
-		KASSERT_GT(fd, 0);
-		if (fd > 0)
-		{
-			memset(buf, 0, sizeof(buf));
-			KASSERT_GT(sys_read((int)fd, buf, sizeof(buf) - 1), 0);
-			sys_close((int)fd);
-		}
-		fd = sys_open("/dev/bus/usb/001/001", O_RDONLY, 0);
-		KASSERT_GT(fd, 0);
-		if (fd > 0)
-			sys_close((int)fd);
-	}
+	sys = sys_open("/sys/bus/usb/devices/usb1/idVendor", O_RDONLY, 0);
+	dev = sys_open("/dev/bus/usb/001/001", O_RDONLY, 0);
+	KASSERT_EQ(sys < 0, dev < 0);
+	if (ir0_usb_host_controller_count() == 0)
+		KASSERT_EQ(sys, (int64_t)-ENOENT);
+	if (sys >= 0)
+		sys_close((int)sys);
+	if (dev >= 0)
+		sys_close((int)dev);
 
 	KTEST_END();
 }

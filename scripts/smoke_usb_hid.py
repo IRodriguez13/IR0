@@ -6,6 +6,10 @@ Each layout below boots the guest once with an xHCI controller and no PS/2
 one, so an event can only have come over USB. The guest's init
 (tests/conformance/usb_input.c) prints what it reads; this script presses
 keys and moves the pointer through QMP and compares.
+
+--hotplug boots once more. The guest (tests/conformance/usb_hotplug.c)
+counts the devices and reads what lsusb reads of each; this script plugs
+a keyboard, types, unplugs it and plugs it again.
 """
 
 from __future__ import annotations
@@ -48,6 +52,11 @@ DEV_RE = re.compile(r"USBIN dev (\d+) (.+?)\s*$", re.M)
 EV_RE = re.compile(r"USBIN ev (\d+) (\d+) (\d+) (-?\d+)\s*$", re.M)
 TYPED = [(KEY_LEFTSHIFT, 1), (KEY_A, 1), (KEY_A, 0), (KEY_LEFTSHIFT, 0)]
 LAST = [(KEY_F12, 1), (KEY_F12, 0)]
+HP_DEV_RE = re.compile(r"USBHP devices (\d+)\s*$", re.M)
+HP_DESC_RE = re.compile(r"USBHP desc (\d+) (\d+) (\d+)\s*$", re.M)
+HP_EV_RE = re.compile(r"USBHP ev (\d+) (\d+) (\d+) (-?\d+)\s*$", re.M)
+HP_GONE_RE = re.compile(r"USBHP gone (\d+)\s*$", re.M)
+HP_NODE_RE = re.compile(r"USBHP dev (\d+)\s*$", re.M)
 
 
 class Qmp:
@@ -191,12 +200,84 @@ def boot(name: str, args: argparse.Namespace, disk: Path, tmp: Path) -> list[str
         qemu.wait()
 
 
+def devices_seen(text: str) -> list[int]:
+    return [int(n) for n in HP_DEV_RE.findall(text)]
+
+
+def keys_pressed(text: str) -> int:
+    return sum(1 for _n, kind, _code, value in HP_EV_RE.findall(text)
+               if int(kind) == EV_KEY and int(value) == 1)
+
+
+def boot_hotplug(args: argparse.Namespace, disk: Path, tmp: Path) -> list[str]:
+    """Plug, type, unplug, plug again: the guest has to follow each step."""
+    log = args.log.with_name(f"{args.log.stem}-hotplug{args.log.suffix}")
+    log.write_text("")
+    sock = tmp / "hotplug.qmp"
+    argv = ["qemu-system-x86_64", "-machine", "pc,i8042=off", "-m", "256M",
+            "-cdrom", str(args.iso), "-no-reboot", "-display", "none",
+            "-nic", "none", "-serial", f"file:{log}",
+            "-drive", f"file={disk},format=raw,if=ide,index=0,snapshot=on",
+            "-qmp", f"unix:{sock},server=on,wait=off",
+            "-smp", str(args.smp), "-device", "qemu-xhci,id=xhci"]
+    if args.accel:
+        argv += ["-accel", args.accel]
+    qemu = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+    try:
+        qmp = Qmp(sock, time.monotonic() + 10)
+        if not wait_for(log, lambda seen: "USBHP ready" in seen, qemu, args.timeout):
+            return [f"the guest never got ready (log {log})"]
+        if not wait_for(log, lambda seen: devices_seen(seen)[-1:] == [0], qemu, EVENTS_S):
+            return ["the empty controller never showed 0 devices"]
+        seen = len(devices_seen(safety.read_log_text(log)))
+        qmp.cmd("device_add", driver="usb-kbd", id="kbd", bus="xhci.0")
+        if not wait_for(log, lambda text: 1 in devices_seen(text)[seen:], qemu, EVENTS_S):
+            return ["the keyboard never appeared"]
+        if not HP_DESC_RE.search(safety.read_log_text(log)):
+            return ["the keyboard has no sysfs descriptors"]
+        before = keys_pressed(safety.read_log_text(log))
+        for code in ("a",):
+            qmp.key(code, True)
+            qmp.key(code, False)
+        if not wait_for(log, lambda seen: keys_pressed(seen) > before, qemu, EVENTS_S):
+            return ["the keyboard sent no key"]
+        seen = len(devices_seen(safety.read_log_text(log)))
+        qmp.cmd("device_del", id="kbd")
+        if not wait_for(log, lambda text: 0 in devices_seen(text)[seen:], qemu, EVENTS_S):
+            return ["the keyboard never left"]
+        # The close is printed while the kernel logs the unplug: the line
+        # may be cut, and the node opened again below is the proof.
+        nodes = len(HP_NODE_RE.findall(safety.read_log_text(log)))
+        seen = len(devices_seen(safety.read_log_text(log)))
+        qmp.cmd("device_add", driver="usb-kbd", id="kbd", bus="xhci.0")
+        if not wait_for(log, lambda text: 1 in devices_seen(text)[seen:], qemu, EVENTS_S):
+            return ["the keyboard never came back"]
+        if not wait_for(log, lambda text: len(HP_NODE_RE.findall(text)) > nodes, qemu, EVENTS_S):
+            return ["the keyboard that came back opened no event node"]
+        before = keys_pressed(safety.read_log_text(log))
+        qmp.key("a", True)
+        qmp.key("a", False)
+        if not wait_for(log, lambda seen: keys_pressed(seen) > before, qemu, EVENTS_S):
+            return ["the keyboard sent no key after it came back"]
+        text = safety.read_log_text(log)
+        errors = []
+        if "USBHP bad-node" in text or "USBHP read-error" in text:
+            errors.append("the guest failed to read a USB node")
+        if not HP_DESC_RE.search(text):
+            errors.append("no device published the descriptors lsusb reads")
+        return errors
+    finally:
+        qemu.kill()
+        qemu.wait()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--iso", type=Path, required=True)
     ap.add_argument("--init", type=Path, required=True)
     ap.add_argument("--log", type=Path, required=True)
     ap.add_argument("--layout", action="append", choices=list(LAYOUTS))
+    ap.add_argument("--hotplug", action="store_true")
     ap.add_argument("--smp", type=int, default=2)
     ap.add_argument("--accel", default="")
     ap.add_argument("--timeout", type=float, default=120)
@@ -211,6 +292,12 @@ def main() -> int:
         disk = tmp / "root.img"
         if conf.root_disk(args.init, disk, None) != 0:
             return 1
+        if args.hotplug:
+            errors = boot_hotplug(args, disk, tmp)
+            print(f"  {'✗' if errors else '✓'} usb-hotplug: plug, type, unplug, plug")
+            for error in errors:
+                print(f"      {error}")
+            return int(bool(errors))
         for layout in args.layout or LAYOUTS:
             errors = boot(layout, args, disk, tmp)
             print(f"  {'✗' if errors else '✓'} usb-hid {layout}: {LAYOUTS[layout][0]}")

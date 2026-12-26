@@ -137,7 +137,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_devfs_hci_open_contract, "devfs_hci_open_contract", 1 },
 	{ ktest_disk_linux_name_contract, "disk_linux_name_contract", 1 },
 	{ ktest_hci_socket_contract, "hci_socket_contract", 1 },
-	{ ktest_usb_node_after_descriptor, "usb_node_after_descriptor", 1 },
+	{ ktest_usb_root_hub, "usb_root_hub", 1 },
 	{ ktest_mmap_null_placement, "mmap_null_placement", 1 },
 	{ ktest_mmap_place_skips_blockers, "mmap_place_skips_blockers", 1 },
 	{ ktest_usercopy_explicit_mm_range_contract,
