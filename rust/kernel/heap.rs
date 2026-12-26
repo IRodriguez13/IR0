@@ -13,6 +13,13 @@ use crate::errno::{Result, EINVAL, ENOMEM};
 /// kmalloc() blocks are 16-byte aligned (mm/alloc/allocator.c).
 const KMALLOC_ALIGN: usize = 16;
 
+/// `value` on the heap for ever: what an interrupt or the C side keeps.
+pub fn leak<T: 'static>(value: T) -> Result<&'static T> {
+    let mut value = Some(value);
+    let array = HeapArray::new(1, |_| value.take())?;
+    array.leak().first().and_then(Option::as_ref).ok_or(EINVAL)
+}
+
 pub struct HeapArray<T> {
     ptr: NonNull<T>,
     len: usize,
@@ -53,6 +60,18 @@ impl<T> HeapArray<T> {
             *slot = Self::new(len, f).ok();
         }
         slot.as_deref_mut()
+    }
+}
+
+impl<T> HeapArray<T> {
+    /// The elements for ever: what the C side or an interrupt keeps.
+    pub fn leak(self) -> &'static [T]
+    where
+        T: 'static,
+    {
+        let array = core::mem::ManuallyDrop::new(self);
+        // SAFETY: len live elements that nothing frees any more.
+        unsafe { core::slice::from_raw_parts(array.ptr.as_ptr(), array.len) }
     }
 }
 

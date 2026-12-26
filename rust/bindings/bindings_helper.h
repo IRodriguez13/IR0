@@ -13,12 +13,16 @@
 #include <ir0/completion.h>
 #include <ir0/cred.h>
 #include <ir0/copy_user.h>
+#include <ir0/devfs.h>
 #include <ir0/device.h>
 #include <ir0/drm/drm_drv.h>
 #include <ir0/drm/drm_gem.h>
 #include <ir0/driver.h>
+#include <ir0/fcntl.h>
+#include <ir0/file.h>
 #include <ir0/idle.h>
 #include <ir0/input.h>
+#include <ir0/io_async.h>
 #include <ir0/irq.h>
 #include <ir0/kmem.h>
 #include <ir0/msi.h>
@@ -28,6 +32,7 @@
 #include <ir0/partition.h>
 #include <ir0/pci.h>
 #include <ir0/poll.h>
+#include <ir0/process.h>
 #include <ir0/random.h>
 #include <ir0/rtnetlink.h>
 #include <ir0/rust_helpers.h>
@@ -37,4 +42,5 @@
 #include <ir0/uio.h>
 #include <ir0/virtio.h>
 #include <ir0/virtio_9p.h>
+#include <ir0/wait.h>
 #include <net/sock.h>

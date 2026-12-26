@@ -31,6 +31,7 @@ const RESET_POLLS: u32 = 1_000_000;
 /// The device types IR0 drives (virtio 1.x, 5).
 pub const ID_NET: u32 = 1;
 pub const ID_BLOCK: u32 = 2;
+pub const ID_CONSOLE: u32 = 3;
 pub const ID_9P: u32 = 9;
 pub const ID_GPU: u32 = 16;
 pub const ID_INPUT: u32 = 18;

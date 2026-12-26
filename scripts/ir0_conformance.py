@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
 X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
 # Slots of the virt machine by address: the disks get their names in this order.
-VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(8)]
+VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(9)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
 PLAN_RE = re.compile(r"^1\.\.(\d+)\s*$")
 MS_RE = re.compile(r"^# ms (\d+)\s*$")
@@ -243,6 +243,20 @@ def x64_root_drive(bus: str, disk: Path, opts: str) -> list[str]:
     return ["-drive", f"file={disk},format=raw,if=ide,index=0{opts}"]
 
 
+def vport_args(ports: Path, device: str) -> list[str]:
+    """A virtio-serial device for the virtio_port cases: ports 1 and 2 are
+    the two ends of one host socket, nobody is connected to port 3's."""
+    pair, alone = ports / "pair", ports / "alone"
+    argv = ["-device", f"{device},id=vports",
+            "-chardev", f"socket,id=vport1,path={pair},server=on,wait=off",
+            "-chardev", f"socket,id=vport2,path={pair}",
+            "-chardev", f"socket,id=vport3,path={alone},server=on,wait=off"]
+    for nr in (1, 2, 3):
+        argv += ["-device", f"virtserialport,bus=vports.0,nr={nr},"
+                 f"chardev=vport{nr},name=org.ir0.conf.{nr}"]
+    return argv
+
+
 def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     binary = Path(args.binary).resolve()
     log = Path(args.log)
@@ -271,6 +285,8 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         fat = disk.with_suffix(".fat16")
         swap = disk.with_suffix(".swap")
         share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
+        # Not in tmpdir: a socket path has 107 bytes at most.
+        ports = Path(tempfile.mkdtemp(prefix="ir0-vport.", dir="/tmp"))
         try:
             ltp = Path(args.ltp_dir) if args.ltp_dir else None
             ksft = Path(args.ksft_dir) if args.ksft_dir else None
@@ -306,6 +322,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             # A blank disk over virtio-blk for the swap pressure case.
             argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
                      "-device", "virtio-blk-pci,drive=swap,disable-legacy=on"]
+            argv += vport_args(ports, "virtio-serial-pci,disable-legacy=on")
             return run_cmd(argv, args.timeout + 30)
         finally:
             disk.unlink(missing_ok=True)
@@ -317,6 +334,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             fat.unlink(missing_ok=True)
             swap.unlink(missing_ok=True)
             shutil.rmtree(share, ignore_errors=True)
+            shutil.rmtree(ports, ignore_errors=True)
     product = ROOT / "kernel-arm64-product.img"
     if not product.is_file():
         product = ROOT / "kernel-arm64-product.bin"
@@ -330,6 +348,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     fat = disk.with_suffix(".fat16")
     swap = disk.with_suffix(".swap")
     share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
+    ports = Path(tempfile.mkdtemp(prefix="ir0-vport.", dir="/tmp"))
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
         ksft = Path(args.ksft_dir) if args.ksft_dir else None
@@ -367,6 +386,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                  "-device", f"virtio-net-device,netdev=conf,bus={VIRTIO_BUS[6]}"]
         # A tablet for the absolute pointer case.
         argv += ["-device", f"virtio-tablet-device,bus={VIRTIO_BUS[7]}"]
+        argv += vport_args(ports, f"virtio-serial-device,bus={VIRTIO_BUS[8]}")
         return run_cmd(argv, args.timeout + 30)
     finally:
         disk.unlink(missing_ok=True)
@@ -374,6 +394,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         fat.unlink(missing_ok=True)
         swap.unlink(missing_ok=True)
         shutil.rmtree(share, ignore_errors=True)
+        shutil.rmtree(ports, ignore_errors=True)
 
 
 # --- judging ---------------------------------------------------------------

@@ -228,3 +228,38 @@ impl Completion {
         from_c(unsafe { bindings::wait_for_completion_killable(self.raw.get()) })
     }
 }
+
+/// `<ir0/wait.h>`: the tasks that wait for one object to change. It must not
+/// move once used: keep it in a static, or in memory that is never freed.
+pub struct WaitQueue {
+    raw: UnsafeCell<bindings::wait_queue_head_t>,
+}
+
+// SAFETY: the C queue has its own lock.
+unsafe impl Sync for WaitQueue {}
+// SAFETY: as Sync; nobody waits on a queue that still moves.
+unsafe impl Send for WaitQueue {}
+
+impl WaitQueue {
+    /// WAIT_QUEUE_HEAD_INIT. A C field that changes stops this compiling.
+    pub const fn new() -> Self {
+        Self {
+            raw: UnsafeCell::new(bindings::wait_queue_head {
+                lock: raw_spinlock(bindings::ir0_lock_level_IR0_LOCK_WAITQUEUE),
+                head: null_mut(),
+                tail: null_mut(),
+                seq: 0,
+            }),
+        }
+    }
+
+    pub(crate) fn as_raw(&self) -> *mut bindings::wait_queue_head_t {
+        self.raw.get()
+    }
+
+    /// Let every waiter look again. Any context, under a driver's lock too.
+    pub fn wake(&self) {
+        // SAFETY: raw is an initialized queue that does not move.
+        unsafe { bindings::__wake_up(self.raw.get(), 0) }
+    }
+}

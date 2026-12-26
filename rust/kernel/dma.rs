@@ -100,6 +100,18 @@ impl DmaBuf {
         unsafe { core::slice::from_raw_parts(from, len) }
     }
 
+    /// The same to write to, of a buffer the device does not have.
+    pub fn bytes_mut(&mut self, off: usize, len: usize) -> &mut [u8] {
+        if len == 0 {
+            return &mut [];
+        }
+        let from = self.at(off, 1);
+        assert!(len <= self.len - off);
+        // SAFETY: at() and the assert keep it inside the buffer, borrowed
+        // mutably; kcalloc() zeroed it.
+        unsafe { core::slice::from_raw_parts_mut(from, len) }
+    }
+
     /// Copy `out.len()` bytes out from `off`.
     pub fn read_bytes(&self, off: usize, out: &mut [u8]) {
         if out.is_empty() {

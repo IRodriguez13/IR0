@@ -26,6 +26,7 @@ mod bindings {
 pub mod export;
 pub mod block;
 pub mod cgroup;
+pub mod chrdev;
 pub mod clock;
 pub mod device;
 pub mod dma;
@@ -49,8 +50,10 @@ pub mod serial;
 #[cfg(ir0_net)]
 pub mod socket;
 pub mod sync;
+pub mod task;
 pub mod text;
 pub mod uaccess;
+pub mod uio;
 pub mod virtio;
 
 pub use bindings::partition_info_t;
@@ -240,6 +243,10 @@ mod virtio_gpu;
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/input.rs"]
 mod virtio_input;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/virtio/console.rs"]
+mod virtio_console;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/gpu/drm/tiny/bochs.rs"]

@@ -284,6 +284,80 @@ void input_event(struct input_dev *dev, unsigned int type, unsigned int code, in
 	unreached("input_event");
 }
 
+/* Character devices and kernel threads: only virtio-console has them. */
+struct file;
+struct poll_table_struct;
+struct wait_queue_head;
+
+void ir0_rust_poll_wait(struct file *f, struct wait_queue_head *wq,
+			struct poll_table_struct *pt)
+{
+	(void)f;
+	(void)wq;
+	(void)pt;
+	unreached("poll_wait");
+}
+
+uint32_t ir0_rust_mkdev(uint32_t major, uint32_t minor)
+{
+	(void)major;
+	(void)minor;
+	unreached("mkdev");
+	return 0;
+}
+
+int devfs_register_node(void *node)
+{
+	(void)node;
+	return unreached("devfs_register_node");
+}
+
+void devfs_unregister_node(void *node)
+{
+	(void)node;
+	unreached("devfs_unregister_node");
+}
+
+struct device *device_create(void *cls, struct device *parent, uint32_t devt,
+			     void *drvdata, const char *name)
+{
+	(void)cls;
+	(void)parent;
+	(void)devt;
+	(void)drvdata;
+	(void)name;
+	unreached("device_create");
+	return NULL;
+}
+
+void device_destroy(void *cls, uint32_t devt)
+{
+	(void)cls;
+	(void)devt;
+	unreached("device_destroy");
+}
+
+int poll_wait_until(void *ready, void *arg, uint64_t expire)
+{
+	(void)ready;
+	(void)arg;
+	(void)expire;
+	return unreached("poll_wait_until");
+}
+
+void io_async_notify_device(uint32_t device_id)
+{
+	(void)device_id;
+	unreached("io_async_notify_device");
+}
+
+int spawn_kernel(void (*entry)(void), const char *name)
+{
+	(void)entry;
+	(void)name;
+	return unreached("spawn_kernel");
+}
+
 int virtio_9p_start(void)
 {
 	return unreached("virtio_9p_start");

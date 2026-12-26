@@ -110,6 +110,11 @@ impl Queue {
         Ok(head)
     }
 
+    /// Whether pop_used() has one to give.
+    pub fn has_used(&self) -> bool {
+        self.mem.read16(self.used + 2) != self.last_used
+    }
+
     /// The next request the device finished: its head and how many bytes
     /// it wrote. Its descriptors are free again.
     pub fn pop_used(&mut self) -> Option<(u16, u32)> {

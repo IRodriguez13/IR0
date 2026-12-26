@@ -82,7 +82,7 @@ struct conf_dirent64
  * The Linux runner boots with an empty /dev and no /proc: mount what the
  * case needs when the guest init did not (IR0 mounts all of it at boot).
  */
-static void conf_mounts(void)
+void conf_mounts(void)
 {
 	struct stat st;
 	struct statfs sf;
@@ -1175,8 +1175,7 @@ int fs_dev_input(void)
 	return CONF_PASS;
 }
 
-/* Whether a virtio device of type @id (5.x of the spec) is on the bus. */
-static int virtio_has_device(const char *id)
+int conf_virtio_has_device(const char *id)
 {
 	char path[64], buf[16];
 	long fd, n;
@@ -1216,7 +1215,7 @@ int fs_dev_input_virtio_tablet(void)
 
 	conf_mounts();
 	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
-	if (!virtio_has_device(VIRTIO_ID_INPUT))
+	if (!conf_virtio_has_device(VIRTIO_ID_INPUT))
 		return CONF_TCONF;
 	for (i = 0; i < 10 && !found; i++)
 	{

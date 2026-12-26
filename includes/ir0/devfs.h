@@ -60,6 +60,8 @@ typedef struct devfs_node
 int devfs_init(void);
 /* Local-use majors (Linux Documentation/admin-guide/devices.txt 240-254). */
 #define DEVFS_DYN_MAJOR 240u
+/* virtio-serial ports: a dynamic major on Linux, the last of these here. */
+#define VIRTIO_PORTS_MAJOR 254u
 /*
  * Mount devtmpfs on /dev, make a node for every registered device and
  * mount the tmpfs of POSIX shm on /dev/shm;

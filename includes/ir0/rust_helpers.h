@@ -23,3 +23,10 @@ struct ir0_spinlock;
 unsigned long ir0_rust_spin_lock_irqsave(struct ir0_spinlock *lock);
 void ir0_rust_spin_unlock_irqrestore(struct ir0_spinlock *lock,
 				     unsigned long flags);
+
+struct file;
+struct wait_queue_head;
+struct poll_table_struct;
+void ir0_rust_poll_wait(struct file *f, struct wait_queue_head *wq,
+			struct poll_table_struct *pt);
+uint32_t ir0_rust_mkdev(uint32_t major, uint32_t minor);

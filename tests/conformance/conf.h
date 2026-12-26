@@ -77,6 +77,10 @@ int conf_check_cond(int cond, const char *what, int line);
 
 /* Helpers shared by several case files. */
 long conf_creat(const char *path, const char *data);
+/* Mount what the guest's init did not: /proc, /sys and /dev. */
+void conf_mounts(void);
+/* Whether a virtio device of type @id ("0x0003", 5.x of the spec) is there. */
+int conf_virtio_has_device(const char *id);
 long conf_child_status(long pid, int *status, long timeout_ms);
 /* Write @range to /proc/sys/net/ipv4/ping_group_range: write(2)'s result. */
 long conf_ping_range(const char *range);
