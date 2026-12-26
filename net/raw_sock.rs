@@ -6,7 +6,7 @@
 
 use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramQueue, RxInfo};
+use crate::inet::{self, Dgram, DgramQueue, Endpoint, Family, Ip, RxInfo, V4};
 use crate::net::{self, NetDev};
 use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE};
 use crate::sync::SpinLock;
@@ -92,7 +92,7 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
         {
             continue;
         }
-        if let Ok(d) = Dgram::new(InetAddr { addr: src, port: 0 }, RxInfo::new(dev, src, dst, pkt[1]), pkt) {
+        if let Ok(d) = Dgram::new(Endpoint { ip: Ip::v4(src), port: 0 }, RxInfo::new(dev, src, dst, pkt[1]), pkt) {
             if r.rx.push(d).is_ok() {
                 took = true;
                 // The table lock is a subsystem lock: a wake may nest.
@@ -133,7 +133,7 @@ impl Proto for RawSock {
 
     fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
         let a = addr.inet()?;
-        if !inet::addr_local(a.addr) {
+        if !crate::ipv4::is_local(a.addr) {
             return Err(EADDRNOTAVAIL);
         }
         self.with(sock, |r| r.bind_ip = a.addr);
@@ -193,7 +193,7 @@ impl Proto for RawSock {
         });
         // The copy to the caller's memory is done without the lock.
         let d = d.ok_or(crate::errno::EAGAIN)??;
-        inet::recv_dgram(&d, msg)
+        inet::recv_dgram(&d, &V4::name(d.from), msg)
     }
 
     fn poll(&self, sock: &Socket) -> u32 {

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! What the inet socket protocols share (Linux net/ipv4/af_inet.c): which
-//! protocol socket(2) makes, address checks, ephemeral ports, the queue of
-//! received datagrams, and the ip(7) options.
+//! What the inet socket protocols share (Linux net/ipv4/af_inet.c,
+//! net/ipv6/af_inet6.c): which protocol socket(2) makes, the address both
+//! families key their sockets by, address checks, ephemeral ports, the
+//! queue of received datagrams, and the ip(7) and ipv6(7) options.
 
-use crate::errno::{Result, EACCES, EADDRNOTAVAIL, EINVAL, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
+use crate::errno::{Result, EACCES, EADDRNOTAVAIL, EINVAL, ENETUNREACH, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
 use crate::heap::KVec;
 use crate::net::{NetDev, PacketBuf};
 use crate::ipv4::TxOpt;
 use crate::socket::{
-    self, InetAddr, IPPROTO_IP, IPPROTO_TCP, IPPROTO_UDP, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT, IP_PMTUDISC_WANT,
-    IP_RECVERR, IP_RECVTOS, IP_TOS, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
+    self, Addr, Inet6Addr, InetAddr, SockName, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_MTU_DISCOVER,
+    IPV6_RECVERR, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT,
+    IP_PMTUDISC_WANT, IP_RECVERR, IP_RECVTOS, IP_TOS, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
 };
 
 /// Linux ip_local_port_range.
@@ -19,6 +21,124 @@ pub const EPHEMERAL_LAST: u16 = 60999;
 const PROT_SOCK: u16 = 1024;
 /// 127.0.0.1, network order.
 const LOOPBACK: u32 = 0x7f00_0001u32.to_be();
+
+/// An IP address as the inet sockets key it (Linux keeps sk_v6_daddr the
+/// same way): IPv6, an IPv4 address as ::ffff:a.b.c.d, and the IPv4 any
+/// address 0.0.0.0 as the IPv6 one, ::.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Ip(pub [u8; 16]);
+
+impl Ip {
+    pub const ANY: Self = Self([0; 16]);
+    pub const LOOPBACK6: Self = Self([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+
+    /// An IPv4 address, network order.
+    pub const fn v4(addr: u32) -> Self {
+        if addr == 0 {
+            return Self::ANY;
+        }
+        let a = addr.to_ne_bytes();
+        Self([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a[0], a[1], a[2], a[3]])
+    }
+
+    /// ::ffff:a.b.c.d (Linux ipv6_addr_v4mapped()).
+    pub fn is_v4mapped(&self) -> bool {
+        self.0[..10] == [0; 10] && self.0[10..12] == [0xff, 0xff]
+    }
+
+    /// The IPv4 address of a mapped one, network order; 0 for ::.
+    pub fn v4_addr(&self) -> u32 {
+        if self.is_v4mapped() {
+            u32::from_ne_bytes([self.0[12], self.0[13], self.0[14], self.0[15]])
+        } else {
+            0
+        }
+    }
+
+    /// :: or ::ffff:0.0.0.0: any address of this host.
+    pub fn is_any(&self) -> bool {
+        *self == Self::ANY || (self.is_v4mapped() && self.v4_addr() == 0)
+    }
+
+    /// ff00::/8.
+    pub fn is_multicast(&self) -> bool {
+        self.0[0] == 0xff
+    }
+
+    /// fe80::/10.
+    pub fn is_link_local(&self) -> bool {
+        self.0[0] == 0xfe && self.0[1] & 0xc0 == 0x80
+    }
+}
+
+/// An address and a port (host order).
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Endpoint {
+    pub ip: Ip,
+    pub port: u16,
+}
+
+/// The address family of an inet socket: its sockaddr, and whether it is
+/// AF_INET6. The protocols keep [`Endpoint`]s; a family converts.
+pub trait Family: Send + Sync + 'static {
+    type Name: SockName;
+    const V6: bool;
+
+    /// The address a call gave, in the family's sockaddr.
+    fn parse(a: &Addr<'_>) -> Result<Endpoint>;
+
+    /// What getsockname(2) and recvfrom(2) report of `e`.
+    fn name(e: Endpoint) -> Self::Name;
+}
+
+/// AF_INET: sockaddr_in.
+pub struct V4;
+/// AF_INET6: sockaddr_in6; IPv4 peers show as ::ffff:a.b.c.d.
+pub struct V6;
+
+impl Family for V4 {
+    type Name = InetAddr;
+    const V6: bool = false;
+
+    fn parse(a: &Addr<'_>) -> Result<Endpoint> {
+        let a = a.inet()?;
+        Ok(Endpoint { ip: Ip::v4(a.addr), port: a.port })
+    }
+
+    fn name(e: Endpoint) -> InetAddr {
+        InetAddr { addr: e.ip.v4_addr(), port: e.port }
+    }
+}
+
+impl Family for V6 {
+    type Name = Inet6Addr;
+    const V6: bool = true;
+
+    fn parse(a: &Addr<'_>) -> Result<Endpoint> {
+        let a = a.inet6()?;
+        Ok(Endpoint { ip: Ip(a.addr), port: a.port })
+    }
+
+    fn name(e: Endpoint) -> Inet6Addr {
+        Inet6Addr { addr: e.ip.0, port: e.port, ..Inet6Addr::default() }
+    }
+}
+
+/// Which traffic a socket bound to `local` takes: (IPv4, IPv6). An
+/// AF_INET6 one on :: takes both unless IPV6_V6ONLY (Linux
+/// ipv6_only_sock()); on a v4-mapped address, IPv4 only.
+pub fn covers(v6: bool, v6only: bool, local: Ip) -> (bool, bool) {
+    match () {
+        _ if !v6 || local.is_v4mapped() => (true, false),
+        _ if local == Ip::ANY => (!v6only, true),
+        _ => (false, true),
+    }
+}
+
+/// Do two sockets' bindings take some traffic in common?
+pub fn overlap(a: (bool, bool), b: (bool, bool)) -> bool {
+    (a.0 && b.0) || (a.1 && b.1)
+}
 
 /// The protocols socket(AF_INET, ...) makes (Linux inetsw_array).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,21 +192,25 @@ pub fn lookup(sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
     Err(err)
 }
 
-/// An address of this host: 0.0.0.0, 127/8, or the configured one.
-pub fn addr_local(addr: u32) -> bool {
-    crate::ipv4::is_local(addr)
-}
-
-/// Linux inet_bind(): a local address, and a privileged port only with
-/// CAP_NET_BIND_SERVICE.
-pub fn bind_check(a: InetAddr) -> Result<InetAddr> {
-    if !addr_local(a.addr) {
+/// Linux inet_bind(), inet6_bind(): a local address, of the socket's
+/// family (an AF_INET6 one takes ::ffff:a.b.c.d unless IPV6_V6ONLY), and
+/// a privileged port only with CAP_NET_BIND_SERVICE.
+pub fn bind_check(e: Endpoint, v6: bool, v6only: bool) -> Result<Endpoint> {
+    let local = if !v6 || e.ip.is_v4mapped() {
+        if v6only {
+            return Err(EINVAL);
+        }
+        crate::ipv4::is_local(e.ip.v4_addr())
+    } else {
+        crate::ipv6::is_local(e.ip)
+    };
+    if !local {
         return Err(EADDRNOTAVAIL);
     }
-    if a.port != 0 && a.port < PROT_SOCK && !socket::capable_net_bind_service() {
+    if e.port != 0 && e.port < PROT_SOCK && !socket::capable_net_bind_service() {
         return Err(EACCES);
     }
-    Ok(a)
+    Ok(e)
 }
 
 /// A free ephemeral port by `taken`, from a random start (Linux
@@ -99,17 +223,60 @@ pub fn pick_port(taken: impl Fn(u16) -> bool) -> Option<u16> {
         .find(|&p| !taken(p))
 }
 
-/// Linux ip_route_connect(): no destination (0.0.0.0) means this host.
-pub fn route_dst(dst: u32) -> u32 {
-    if dst == 0 { LOOPBACK } else { dst }
+/// Linux ip_route_connect(), ip6_datagram_connect(): no destination
+/// means this host, 127.0.0.1 or ::1. A v4-mapped one is ENETUNREACH on an
+/// IPV6_V6ONLY socket.
+pub fn route_dst(dst: Ip, v6: bool, v6only: bool) -> Result<Ip> {
+    if v6 && v6only && dst.is_v4mapped() {
+        return Err(ENETUNREACH);
+    }
+    Ok(match () {
+        _ if v6 && dst == Ip::ANY => Ip::LOOPBACK6,
+        _ if dst.is_any() => Ip::v4(LOOPBACK),
+        _ => dst,
+    })
+}
+
+/// The device traffic to `dst` leaves by (None: no route).
+pub fn route(dst: Ip) -> Option<NetDev> {
+    if dst.is_v4mapped() {
+        crate::ipv4::route(dst.v4_addr())
+    } else {
+        crate::ipv6::route(dst)
+    }
+}
+
+/// The source address of what goes to `dst` by `dev`.
+pub fn source(dev: NetDev, dst: Ip) -> Ip {
+    if dst.is_v4mapped() {
+        Ip::v4(crate::ipv4::source(dev, dst.v4_addr()))
+    } else {
+        crate::ipv6::source(dev, dst)
+    }
 }
 
 /// The source address of what goes to `dst`: loopback's for this host,
-/// else the configured one.
-pub fn source_for(dst: u32) -> u32 {
-    match crate::ipv4::route(dst) {
-        Some(dev) => crate::ipv4::source(dev, dst),
-        None => 0,
+/// else the route's.
+pub fn source_for(dst: Ip) -> Ip {
+    route(dst).map_or(Ip::ANY, |dev| source(dev, dst))
+}
+
+/// The checksum of a UDP or TCP segment over the pseudo-header of its
+/// family (RFC 768, RFC 8200 8.1); 0 over one whose checksum is right.
+pub fn l4_checksum(proto: u8, seg: &[u8], src: Ip, dst: Ip) -> u16 {
+    if dst.is_v4mapped() {
+        crate::ipv4::l4_checksum(proto, seg, src.v4_addr(), dst.v4_addr())
+    } else {
+        crate::ipv6::l4_checksum(proto, seg, &src, &dst)
+    }
+}
+
+/// Send `payload` of protocol `proto` from `src` to `dst` by `dev`.
+pub fn send(dev: NetDev, src: Ip, dst: Ip, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
+    if dst.is_v4mapped() {
+        crate::ipv4::send(dev, dst.v4_addr(), proto, payload, opt)
+    } else {
+        crate::ipv6::send(dev, src, dst, proto, payload, opt.ttl)
     }
 }
 
@@ -137,14 +304,14 @@ impl RxInfo {
 
 /// One received datagram and where it came from.
 pub struct Dgram {
-    pub from: InetAddr,
+    pub from: Endpoint,
     pub info: RxInfo,
     /// None: an empty datagram.
     data: Option<PacketBuf>,
 }
 
 impl Dgram {
-    pub fn new(from: InetAddr, info: RxInfo, data: &[u8]) -> Result<Self> {
+    pub fn new(from: Endpoint, info: RxInfo, data: &[u8]) -> Result<Self> {
         let data = if data.is_empty() { None } else { Some(PacketBuf::copy_from(data)?) };
         Ok(Self { from, info, data })
     }
@@ -190,14 +357,15 @@ impl DgramQueue {
     }
 }
 
-/// recvmsg() of one datagram: what MSG_TRUNC reports, the bytes copied.
-pub fn recv_dgram(d: &Dgram, msg: &mut socket::Msg<'_>) -> Result<usize> {
+/// recvmsg() of one datagram, from `from`: what MSG_TRUNC reports, the
+/// bytes copied.
+pub fn recv_dgram<N: SockName>(d: &Dgram, from: &N, msg: &mut socket::Msg<'_>) -> Result<usize> {
     let data = d.bytes();
     let take = data.len().min(msg.len());
     if take < data.len() {
         msg.set_truncated();
     }
-    msg.set_source(&d.from);
+    msg.set_source(from);
     msg.write(&data[..take])?;
     Ok(if msg.want_full_len() { data.len() } else { take })
 }
@@ -246,6 +414,74 @@ impl InetOpt {
             return Err(ENOPROTOOPT);
         }
         put_int(out, i32::from(self.recverr))
+    }
+}
+
+/// ipv6(7) options of an AF_INET6 socket (Linux ipv6_pinfo).
+/// IPV6_RECVERR is kept, as IP_RECVERR is.
+#[derive(Clone, Copy)]
+pub struct Inet6Opt {
+    pub v6only: bool,
+    recverr: bool,
+    /// -1: the default.
+    hops: i32,
+    tclass: u8,
+    pmtudisc: u8,
+}
+
+/// Linux ipv6_devconf hop_limit.
+pub const HOP_LIMIT_DEFAULT: u8 = 64;
+
+impl Inet6Opt {
+    pub const fn new() -> Self {
+        Self { v6only: false, recverr: false, hops: -1, tclass: 0, pmtudisc: IP_PMTUDISC_WANT }
+    }
+
+    /// Linux do_ipv6_setsockopt(). IPV6_V6ONLY changes only while the
+    /// socket has no port (`bound` false).
+    pub fn set(&mut self, name: i32, val: &[u8], bound: bool) -> Result {
+        let v = opt_int(val)?;
+        let byte = || if (-1..=255).contains(&v) { Ok(v) } else { Err(EINVAL) };
+        match name {
+            IPV6_V6ONLY if bound => return Err(EINVAL),
+            IPV6_V6ONLY => self.v6only = v != 0,
+            IPV6_RECVERR => self.recverr = v != 0,
+            IPV6_UNICAST_HOPS => self.hops = byte()?,
+            IPV6_TCLASS => self.tclass = byte()?.max(0) as u8,
+            IPV6_MTU_DISCOVER => {
+                self.pmtudisc = u8::try_from(v).ok().filter(|m| *m <= IP_PMTUDISC_OMIT).ok_or(EINVAL)?;
+            }
+            _ => return Err(ENOPROTOOPT),
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, name: i32, out: &mut [u8]) -> Result<usize> {
+        let v = match name {
+            IPV6_V6ONLY => i32::from(self.v6only),
+            IPV6_RECVERR => i32::from(self.recverr),
+            IPV6_UNICAST_HOPS if self.hops < 0 => i32::from(HOP_LIMIT_DEFAULT),
+            IPV6_UNICAST_HOPS => self.hops,
+            IPV6_TCLASS => i32::from(self.tclass),
+            IPV6_MTU_DISCOVER => i32::from(self.pmtudisc),
+            _ => return Err(ENOPROTOOPT),
+        };
+        put_int(out, v)
+    }
+
+    /// What its packets carry; the hop limit 0 is the default.
+    pub fn tx(&self) -> TxOpt {
+        TxOpt { ttl: self.hops.max(0) as u8, tos: self.tclass, pmtudisc: self.pmtudisc }
+    }
+}
+
+/// The options of an inet socket at a level: SOL_IPV6 only on AF_INET6
+/// sockets (Linux ip_setsockopt() is ENOPROTOOPT for any level but SOL_IP).
+pub fn ipv6_level(level: i32, v6: bool) -> Result<bool> {
+    match level {
+        IPPROTO_IPV6 if v6 => Ok(true),
+        IPPROTO_IPV6 => Err(ENOPROTOOPT),
+        _ => Ok(false),
     }
 }
 

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! TCP segments in (Linux tcp_ipv4.c, tcp_input.c; RFC 9293 3.10.7).
+//! TCP segments in (Linux tcp_ipv4.c, tcp_ipv6.c, tcp_input.c; RFC 9293
+//! 3.10.7).
 
 use super::output::{self, Outbox, ACK, FIN, RST, SYN};
 use super::{rings, seq_le, seq_lt, State, Tcb, Tcp, STATE, WSCALE};
 use crate::clock;
 use crate::errno::{ECONNREFUSED, ECONNRESET, EPIPE};
+use crate::inet::{self, Ip};
 use crate::net::NetDev;
 
 struct Seg<'a> {
@@ -67,11 +69,12 @@ fn parse(b: &[u8]) -> Option<Seg<'_>> {
     Some(seg)
 }
 
-/// Linux tcp_v4_rcv(): `pkt` is the whole IPv4 packet.
-pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
-    let b = &pkt[hdr_len..];
-    if crate::ipv4::is_broadcast(dst) || crate::ipv4::l4_checksum(super::IPPROTO_TCP, b, src, dst) != 0
-    {
+/// Linux tcp_v4_rcv(), tcp_v6_rcv(): `b` is the segment, from `src` to
+/// `dst` (IPv4 ones v4-mapped).
+pub fn rcv(dev: NetDev, b: &[u8], src: Ip, dst: Ip) {
+    let v4 = dst.is_v4mapped();
+    let not_unicast = if v4 { crate::ipv4::is_broadcast(dst.v4_addr()) } else { dst.is_multicast() };
+    if not_unicast || inet::l4_checksum(super::IPPROTO_TCP, b, src, dst) != 0 {
         dev.count_rx_dropped();
         return;
     }
@@ -129,13 +132,16 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
 fn passive_open(
     st: &mut Tcp,
     dev: NetDev,
-    (src, sport, dst, dport): (u32, u16, u32, u16),
+    (src, sport, dst, dport): (Ip, u16, Ip, u16),
     seg: &Seg,
     spare: Option<(super::Ring, super::Ring)>,
     now: u32,
     out: &mut Outbox,
 ) -> bool {
-    let Some(l) = st.listener(dport) else {
+    let Some(lid) = st.listener_for(dport, dst.is_v4mapped()) else {
+        return false;
+    };
+    let Some(backlog) = st.listener(lid).map(|l| l.backlog) else {
         return false;
     };
     if !seg.has(SYN) || seg.has(ACK) || seg.has(RST) {
@@ -143,7 +149,7 @@ fn passive_open(
         return seg.has(RST);
     }
     // A full queue drops the SYN; the peer tries again (Linux).
-    if st.queued(dport) > l.backlog {
+    if st.queued(lid) > backlog {
         return true;
     }
     let (Some(r), Some(i)) = (spare, st.slot()) else {
@@ -151,7 +157,7 @@ fn passive_open(
     };
     let mut t = Tcb::new(dev, dst, src, sport, dport, r);
     t.state = State::SynRcvd;
-    t.listener = dport;
+    t.listener = lid;
     st.accept_seq = st.accept_seq.wrapping_add(1);
     t.accept_order = st.accept_seq;
     t.rcv_nxt = seg.seq.wrapping_add(1);

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! TCP sockets (Linux net/ipv4/af_inet.c inet_stream_ops + tcp.c): a
-//! socket drives one net/tcp.rs connection. Traffic to this host is real
-//! TCP over loopback, as on Linux.
+//! TCP sockets (Linux net/ipv4/af_inet.c inet_stream_ops + tcp.c,
+//! net/ipv6/af_inet6.c inet6_stream_ops) of both families: a socket drives
+//! one net/tcp.rs connection. Traffic to this host is real TCP over
+//! loopback, as on Linux.
+
+use core::marker::PhantomData;
 
 use crate::errno::{Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNREFUSED, EINPROGRESS, EINVAL, EISCONN, ENOBUFS, ENOPROTOOPT, ENOTCONN, EPIPE};
 use crate::heap::KVec;
-use crate::inet::{self, InetOpt};
+use crate::inet::{self, Endpoint, Family, Inet6Opt, InetOpt, Ip, V4};
 use crate::net::{self, PacketBuf};
-use crate::socket::{self, Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, IPPROTO_TCP, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
+use crate::socket::{self, Addr, InetSnap, Msg, Proto, Socket, Waker, IPPROTO_TCP, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::Mutex;
 use crate::tcp;
 
@@ -100,15 +103,20 @@ enum St {
 
 struct Tcp {
     ip: InetOpt,
+    ip6: Inet6Opt,
+    /// AF_INET6.
+    v6: bool,
     tcp: TcpOpt,
     state: St,
-    local: InetAddr,
-    remote: InetAddr,
+    local: Endpoint,
+    remote: Endpoint,
     shutdown: u8,
     /// What connect() learnt, for SO_ERROR or the next call.
     error: Option<Errno>,
     /// The net/tcp.rs connection.
     conn: Option<i32>,
+    /// Its net/tcp.rs listener's id, while it listens.
+    lid: u16,
     reuseaddr: bool,
     ino: u64,
     /// What wakes the socket; its connection and listener keep a copy.
@@ -116,20 +124,28 @@ struct Tcp {
 }
 
 impl Tcp {
-    const fn new(waker: Waker) -> Self {
+    const fn new(v6: bool, waker: Waker) -> Self {
         Self {
             ip: InetOpt { recverr: false },
+            ip6: Inet6Opt::new(),
+            v6,
             tcp: TcpOpt::new(),
             state: St::Close,
-            local: InetAddr { addr: 0, port: 0 },
-            remote: InetAddr { addr: 0, port: 0 },
+            local: Endpoint { ip: Ip::ANY, port: 0 },
+            remote: Endpoint { ip: Ip::ANY, port: 0 },
             shutdown: 0,
             error: None,
             conn: None,
+            lid: 0,
             reuseaddr: false,
             ino: 0,
             waker,
         }
+    }
+
+    /// What it takes: (IPv4, IPv6).
+    fn covers(&self) -> (bool, bool) {
+        inet::covers(self.v6, self.ip6.v6only, self.local.ip)
     }
 
     /// A connect() in progress: established, or failed.
@@ -156,32 +172,43 @@ impl Tcp {
 /// connection table and the loopback path while holding it.
 static SOCKS: Mutex<KVec<Option<Tcp>>> = Mutex::new(KVec::new());
 
-/// A TCP socket: its slot in SOCKS.
-pub struct TcpSock {
+/// A TCP socket of family `F`: its slot in SOCKS.
+pub struct TcpSock<F> {
     slot: usize,
+    family: PhantomData<F>,
 }
 
-pub fn create(waker: Waker) -> Result<TcpSock> {
-    let slot = inet::slot_insert(&mut SOCKS.lock(), Tcp::new(waker))?;
-    Ok(TcpSock { slot })
+pub fn create<F: Family>(waker: Waker) -> Result<TcpSock<F>> {
+    let slot = inet::slot_insert(&mut SOCKS.lock(), Tcp::new(F::V6, waker))?;
+    Ok(TcpSock { slot, family: PhantomData })
 }
 
 type Table = KVec<Option<Tcp>>;
 
-/// Linux inet_csk_bind_conflict(): another socket on `port`, unless both
-/// allow SO_REUSEADDR and the other does not listen.
-fn port_taken(t: &Table, me: usize, reuse: bool, port: u16) -> bool {
+/// Linux inet_csk_bind_conflict(): another socket on `port` that takes
+/// traffic `cover` takes, unless both allow SO_REUSEADDR and the other
+/// does not listen.
+fn port_taken(t: &Table, me: usize, reuse: bool, cover: (bool, bool), port: u16) -> bool {
     t.iter().enumerate().any(|(i, o)| {
-        i != me && o.as_ref().is_some_and(|o| o.local.port == port && !(reuse && o.reuseaddr && o.state != St::Listen))
+        i != me
+            && o.as_ref().is_some_and(|o| {
+                o.local.port == port
+                    && inet::overlap(cover, o.covers())
+                    && !(reuse && o.reuseaddr && o.state != St::Listen)
+            })
     })
 }
 
-fn pick(t: &Table, me: usize) -> Result<u16> {
-    let reuse = t[me].as_ref().is_some_and(|s| s.reuseaddr);
-    inet::pick_port(|p| port_taken(t, me, reuse, p)).ok_or(EADDRNOTAVAIL)
+fn pick_for(t: &Table, me: usize, reuse: bool, cover: (bool, bool)) -> Result<u16> {
+    inet::pick_port(|p| port_taken(t, me, reuse, cover, p)).ok_or(EADDRNOTAVAIL)
 }
 
-impl TcpSock {
+fn pick(t: &Table, me: usize) -> Result<u16> {
+    let (reuse, cover) = t[me].as_ref().map_or((false, (true, true)), |s| (s.reuseaddr, s.covers()));
+    pick_for(t, me, reuse, cover)
+}
+
+impl<F: Family> TcpSock<F> {
     fn with<R>(&self, sock: &Socket, f: impl FnOnce(&mut Table, usize) -> R) -> R {
         let mut t = SOCKS.lock();
         if let Some(s) = t[self.slot].as_mut() {
@@ -211,14 +238,14 @@ impl TcpSock {
     }
 }
 
-/// /proc/net/tcp: the sockets with a port.
+/// /proc/net/tcp: the AF_INET sockets with a port.
 pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
-    for s in SOCKS.lock().iter().flatten().filter(|s| s.local.port != 0) {
+    for s in SOCKS.lock().iter().flatten().filter(|s| s.local.port != 0 && !s.v6) {
         let state = match (s.state, s.conn) {
             (St::Established, Some(id)) => tcp::info(id).map_or(St::Close as u8, |i| i.4),
             (st, _) => st as u8,
         };
-        let err = f(&InetSnap { local: s.local, remote: s.remote, state, ino: s.ino });
+        let err = f(&InetSnap { local: V4::name(s.local), remote: V4::name(s.remote), state, ino: s.ino });
         if err != 0 {
             return err;
         }
@@ -226,14 +253,14 @@ pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
     0
 }
 
-impl Proto for TcpSock {
-    type Name = InetAddr;
+impl<F: Family> Proto for TcpSock<F> {
+    type Name = F::Name;
 
     fn release(self) {
         let s = SOCKS.lock()[self.slot].take();
         if let Some(s) = s {
             if s.state == St::Listen {
-                tcp::unlisten(s.local.port);
+                tcp::unlisten(s.lid);
             }
             if let Some(id) = s.conn {
                 tcp::close(id);
@@ -242,27 +269,31 @@ impl Proto for TcpSock {
     }
 
     fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
-        let a = inet::bind_check(addr.inet()?)?;
+        let a = F::parse(addr)?;
+        let v6only = self.with_me(sock, |s| s.ip6.v6only);
+        let a = inet::bind_check(a, F::V6, v6only)?;
         self.with(sock, |t, me| {
             let s = t[me].as_ref().expect("a live TCP socket has its slot");
             if s.state != St::Close || s.local.port != 0 {
                 return Err(EINVAL);
             }
+            let (reuse, cover) = (s.reuseaddr, inet::covers(s.v6, s.ip6.v6only, a.ip));
             let port = match a.port {
-                0 => pick(t, me).map_err(|_| EADDRINUSE)?,
-                p if port_taken(t, me, s.reuseaddr, p) => return Err(EADDRINUSE),
+                0 => pick_for(t, me, reuse, cover).map_err(|_| EADDRINUSE)?,
+                p if port_taken(t, me, reuse, cover, p) => return Err(EADDRINUSE),
                 p => p,
             };
             if let Some(s) = t[me].as_mut() {
-                s.local = InetAddr { addr: a.addr, port };
+                s.local = Endpoint { ip: a.ip, port };
             }
             Ok(())
         })
     }
 
     fn connect(&self, sock: &Socket, addr: &Addr<'_>, nonblock: bool) -> Result {
-        let a = addr.inet()?;
-        let dst = inet::route_dst(a.addr);
+        let a = F::parse(addr)?;
+        let v6only = self.with_me(sock, |s| s.ip6.v6only);
+        let dst = inet::route_dst(a.ip, F::V6, v6only)?;
         self.with(sock, |t, me| {
             let s = t[me].as_mut().expect("a live TCP socket has its slot");
             if let Some(e) = s.error.take() {
@@ -281,10 +312,10 @@ impl Proto for TcpSock {
             }
             let s = t[me].as_mut().expect("a live TCP socket has its slot");
             let id = tcp::connect(dst, a.port, s.local.port, s.waker)?;
-            if s.local.addr == 0 {
-                s.local.addr = inet::source_for(dst);
+            if s.local.ip.is_any() {
+                s.local.ip = inet::source_for(dst);
             }
-            s.remote = InetAddr { addr: dst, port: a.port };
+            s.remote = Endpoint { ip: dst, port: a.port };
             s.conn = Some(id);
             s.state = St::SynSent;
             Ok(())
@@ -311,7 +342,7 @@ impl Proto for TcpSock {
             }
             let s = t[me].as_mut().expect("a live TCP socket has its slot");
             let backlog = u32::try_from(backlog).map_or(SOMAXCONN, |b| b.min(SOMAXCONN));
-            tcp::listen(s.local.port, backlog, s.waker)?;
+            s.lid = tcp::listen(s.local.port, s.covers(), backlog, s.waker)?;
             s.state = St::Listen;
             Ok(())
         })
@@ -327,24 +358,26 @@ impl Proto for TcpSock {
             let port = s.local.port;
             let reuseaddr = s.reuseaddr;
             let opts = s.tcp;
-            let (id, raddr, rport, laddr) = tcp::accept(port, waker)?;
-            let mut c = Tcp::new(waker);
+            let ip6 = s.ip6;
+            let (id, raddr, rport, laddr) = tcp::accept(s.lid, waker)?;
+            let mut c = Tcp::new(F::V6, waker);
             c.state = St::Established;
-            c.local = InetAddr { addr: laddr, port };
-            c.remote = InetAddr { addr: raddr, port: rport };
+            c.local = Endpoint { ip: laddr, port };
+            c.remote = Endpoint { ip: raddr, port: rport };
+            c.ip6 = ip6;
             c.conn = Some(id);
             c.reuseaddr = reuseaddr;
             // Linux sk_clone_lock(): the listener's tcp(7) options.
             c.tcp = opts;
             inet::slot_insert(t, c).inspect_err(|_| tcp::close(id))
         })?;
-        Ok(TcpSock { slot: child })
+        Ok(TcpSock { slot: child, family: PhantomData })
     }
 
-    fn getname(&self, sock: &Socket, peer: bool) -> Result<InetAddr> {
+    fn getname(&self, sock: &Socket, peer: bool) -> Result<F::Name> {
         self.with_me(sock, |s| match peer {
-            false => Ok(s.local),
-            true if s.state == St::Established && s.shutdown != SHUT_BOTH => Ok(s.remote),
+            false => Ok(F::name(s.local)),
+            true if s.state == St::Established && s.shutdown != SHUT_BOTH => Ok(F::name(s.remote)),
             true => Err(ENOTCONN),
         })
     }
@@ -439,7 +472,7 @@ impl Proto for TcpSock {
             let mut shut = s.shutdown;
             let (mut readable, mut writable) = (false, false);
             match (s.state, s.conn) {
-                (St::Listen, _) => readable = tcp::accept_pending(s.local.port),
+                (St::Listen, _) => readable = tcp::accept_pending(s.lid),
                 (St::Close, _) => mask |= POLLHUP | POLL_WRITABLE,
                 (St::Established, Some(id)) => {
                     let m = tcp::poll(id);
@@ -480,15 +513,19 @@ impl Proto for TcpSock {
     }
 
     fn setsockopt(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
+        let v6 = inet::ipv6_level(level, F::V6)?;
         self.with_me(sock, |s| match level {
             IPPROTO_TCP => s.tcp.set(name, val),
+            _ if v6 => s.ip6.set(name, val, s.local.port != 0),
             _ => s.ip.set(level, name, val),
         })
     }
 
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
+        let v6 = inet::ipv6_level(level, F::V6)?;
         self.with_me(sock, |s| match level {
             IPPROTO_TCP => s.tcp.get(name, s.conn.and_then(tcp::mss), out),
+            _ if v6 => s.ip6.get(name, out),
             _ => s.ip.get(level, name, out),
         })
     }

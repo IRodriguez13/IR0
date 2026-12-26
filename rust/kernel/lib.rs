@@ -138,6 +138,16 @@ mod icmp;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]
+#[path = "../../net/ipv6.rs"]
+mod ipv6;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/addrconf.rs"]
+mod addrconf;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
 #[path = "../../net/udp.rs"]
 mod udp;
 

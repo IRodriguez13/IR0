@@ -16,6 +16,7 @@ use crate::sync::SpinLock;
 
 pub const AF_UNSPEC: u16 = bindings::AF_UNSPEC as u16;
 pub const AF_INET: u16 = bindings::AF_INET as u16;
+pub const AF_INET6: u16 = bindings::AF_INET6 as u16;
 pub const SOCK_STREAM: i32 = bindings::SOCK_STREAM as i32;
 pub const SOCK_DGRAM: i32 = bindings::SOCK_DGRAM as i32;
 pub const SOCK_RAW: i32 = bindings::SOCK_RAW as i32;
@@ -37,6 +38,12 @@ pub const IP_TOS: i32 = bindings::IP_TOS as i32;
 pub const IP_PKTINFO: i32 = bindings::IP_PKTINFO as i32;
 pub const IP_MTU_DISCOVER: i32 = bindings::IP_MTU_DISCOVER as i32;
 pub const IP_RECVTOS: i32 = bindings::IP_RECVTOS as i32;
+pub const IPPROTO_IPV6: i32 = bindings::IPPROTO_IPV6 as i32;
+pub const IPV6_UNICAST_HOPS: i32 = bindings::IPV6_UNICAST_HOPS as i32;
+pub const IPV6_MTU_DISCOVER: i32 = bindings::IPV6_MTU_DISCOVER as i32;
+pub const IPV6_RECVERR: i32 = bindings::IPV6_RECVERR as i32;
+pub const IPV6_V6ONLY: i32 = bindings::IPV6_V6ONLY as i32;
+pub const IPV6_TCLASS: i32 = bindings::IPV6_TCLASS as i32;
 pub const IP_PMTUDISC_DONT: u8 = bindings::IP_PMTUDISC_DONT as u8;
 pub const IP_PMTUDISC_WANT: u8 = bindings::IP_PMTUDISC_WANT as u8;
 pub const IP_PMTUDISC_DO: u8 = bindings::IP_PMTUDISC_DO as u8;
@@ -63,6 +70,21 @@ pub struct InetAddr {
     pub addr: u32,
     pub port: u16,
 }
+
+/// An IPv6 address (as on the wire) and a port (host order): what a
+/// sockaddr_in6 holds.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Inet6Addr {
+    pub addr: [u8; 16],
+    pub port: u16,
+    pub flowinfo: u32,
+    pub scope_id: u32,
+}
+
+/// Linux struct sockaddr_in6, and the RFC 2133 one without sin6_scope_id
+/// that ipv6 still takes.
+const SIN6_LEN: usize = 28;
+const SIN6_LEN_RFC2133: usize = 24;
 
 /// The address a call gave (bind, connect, sendto): kernel memory, `len`
 /// bytes the caller passed.
@@ -100,6 +122,27 @@ impl Addr<'_> {
         }
         Ok(InetAddr { addr: sin.sin_addr, port: u16::from_be(sin.sin_port) })
     }
+
+    /// Linux inet6_bind(), tcp_v6_connect(): shorter than the RFC 2133
+    /// sockaddr_in6 is EINVAL, another family EAFNOSUPPORT.
+    pub fn inet6(&self) -> Result<Inet6Addr> {
+        let b = self.bytes();
+        if b.len() < SIN6_LEN_RFC2133 {
+            return Err(EINVAL);
+        }
+        if self.family() != Some(AF_INET6) {
+            return Err(crate::errno::EAFNOSUPPORT);
+        }
+        let word = |at: usize| u32::from_ne_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let mut addr = [0u8; 16];
+        addr.copy_from_slice(&b[8..24]);
+        Ok(Inet6Addr {
+            addr,
+            port: u16::from_be_bytes([b[2], b[3]]),
+            flowinfo: word(4),
+            scope_id: if b.len() >= SIN6_LEN { word(24) } else { 0 },
+        })
+    }
 }
 
 /// The address type of a family: parsed from what a call gives, written
@@ -125,6 +168,24 @@ impl SockName for InetAddr {
         out[2..4].copy_from_slice(&self.port.to_be_bytes());
         out[4..8].copy_from_slice(&self.addr.to_ne_bytes());
         n
+    }
+}
+
+impl SockName for Inet6Addr {
+    const FAMILY: u16 = AF_INET6;
+
+    fn parse(a: &Addr<'_>) -> Result<Self> {
+        a.inet6()
+    }
+
+    fn fill(&self, out: &mut [u8]) -> usize {
+        out[..SIN6_LEN].fill(0);
+        out[0..2].copy_from_slice(&AF_INET6.to_ne_bytes());
+        out[2..4].copy_from_slice(&self.port.to_be_bytes());
+        out[4..8].copy_from_slice(&self.flowinfo.to_ne_bytes());
+        out[8..24].copy_from_slice(&self.addr);
+        out[24..28].copy_from_slice(&self.scope_id.to_ne_bytes());
+        SIN6_LEN
     }
 }
 
@@ -294,6 +355,11 @@ impl Msg<'_> {
             return Ok(None);
         }
         N::parse(&Addr { raw: &self.raw.name, len: self.raw.namelen as usize }).map(Some)
+    }
+
+    /// The address sendto() named, if any, for a family to parse.
+    pub fn name(&self) -> Option<Addr<'_>> {
+        (self.raw.namelen != 0).then(|| Addr { raw: &self.raw.name, len: self.raw.namelen as usize })
     }
 
     /// Where a received datagram came from.
@@ -741,8 +807,10 @@ fn walk_row(cb: WalkCb, ctx: *mut c_void, s: &InetSnap) -> i32 {
     unsafe { cb(&row, ctx) }
 }
 
-static TCP_OPS: Ops = ops::<crate::tcp_sock::TcpSock>();
-static UDP_OPS: Ops = ops::<crate::udp_sock::UdpSock>();
+static TCP_OPS: Ops = ops::<crate::tcp_sock::TcpSock<crate::inet::V4>>();
+static UDP_OPS: Ops = ops::<crate::udp_sock::UdpSock<crate::inet::V4>>();
+static TCP6_OPS: Ops = ops::<crate::tcp_sock::TcpSock<crate::inet::V6>>();
+static UDP6_OPS: Ops = ops::<crate::udp_sock::UdpSock<crate::inet::V6>>();
 static RAW_OPS: Ops = ops::<crate::raw_sock::RawSock>();
 static PACKET_OPS: Ops = ops::<crate::packet::PacketSock>();
 
@@ -762,8 +830,8 @@ pub static packet_family_ops: bindings::net_proto_family = bindings::net_proto_f
 extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
     use crate::inet::Kind;
     match crate::inet::lookup(kind, protocol) {
-        Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create, res),
-        Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create, res),
+        Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V4>, res),
+        Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, |w| crate::raw_sock::create(p, w), res),
         Err(e) => e.to_c(),
     }
@@ -774,6 +842,25 @@ extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings:
 pub static inet_family_ops: bindings::net_proto_family = bindings::net_proto_family {
     family: AF_INET as c_int,
     create: Some(inet_create),
+};
+
+/// Linux inet6_create(): socket(AF_INET6, type, protocol). IPv6 raw
+/// sockets are not there yet.
+extern "C" fn inet6_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
+    use crate::inet::Kind;
+    match crate::inet::lookup(kind, protocol) {
+        Ok((Kind::Tcp, p)) => create(&TCP6_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V6>, res),
+        Ok((Kind::Udp, p)) => create(&UDP6_OPS, kind, p, crate::udp_sock::create::<crate::inet::V6>, res),
+        Ok((Kind::Raw, _)) => crate::errno::ESOCKTNOSUPPORT.to_c(),
+        Err(e) => e.to_c(),
+    }
+}
+
+/// The AF_INET6 family of net/socket_sys.c.
+#[no_mangle]
+pub static inet6_family_ops: bindings::net_proto_family = bindings::net_proto_family {
+    family: AF_INET6 as c_int,
+    create: Some(inet6_create),
 };
 
 /// /proc/net/tcp (fs/procfs_net.c).

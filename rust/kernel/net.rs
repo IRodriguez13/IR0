@@ -585,12 +585,17 @@ pub extern "C" fn inet_ifa_set(dev: *mut bindings::net_device, conf: *const bind
     crate::errno::to_c(crate::devinet::set_primary(dev, c.local, c.netmask, c.broadcast))
 }
 
-/// Linux inetdev_event(NETDEV_UP): lo gets its address.
+/// Linux inetdev_event(), addrconf_notify() for NETDEV_UP: lo gets its
+/// addresses.
 #[no_mangle]
 pub extern "C" fn inetdev_up(dev: *mut bindings::net_device) {
-    if let Some(dev) = dev_arg(dev).filter(NetDev::is_loopback) {
+    let Some(dev) = dev_arg(dev) else {
+        return;
+    };
+    if dev.is_loopback() {
         crate::devinet::loopback_up(dev);
     }
+    crate::addrconf::dev_up(dev);
 }
 
 c_show! {

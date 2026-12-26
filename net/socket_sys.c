@@ -147,6 +147,7 @@ static int move_addr_to_user(const union sock_kaddr *k, int klen,
 static const struct net_proto_family *const net_families[] = {
 	&unix_family_ops,
 	&inet_family_ops,
+	&inet6_family_ops,
 	&hci_family_ops,
 	&netlink_family_ops,
 	&packet_family_ops,

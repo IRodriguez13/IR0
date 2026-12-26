@@ -21,6 +21,7 @@
 #define AF_UNSPEC   0
 #define AF_UNIX     1
 #define AF_INET     2
+#define AF_INET6    10
 #define AF_NETLINK  16
 #define AF_BLUETOOTH 31
 
@@ -66,6 +67,14 @@
 #define IP_RECVERR  11
 #define IP_RECVTOS  13
 #define IP_MULTICAST_IF 32
+
+/* ipv6(7) options, level IPPROTO_IPV6 (Linux in6.h). */
+#define IPPROTO_IPV6 41
+#define IPV6_UNICAST_HOPS 16
+#define IPV6_MTU_DISCOVER 23
+#define IPV6_RECVERR 25
+#define IPV6_V6ONLY 26
+#define IPV6_TCLASS 67
 
 /* IP_MTU_DISCOVER values (Linux in.h). */
 #define IP_PMTUDISC_DONT  0

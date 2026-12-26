@@ -11,6 +11,7 @@ use crate::devinet;
 use crate::errno::{Result, EINVAL, EMSGSIZE};
 use crate::fib;
 use crate::icmp;
+use crate::inet::Ip;
 use crate::net::{deliver_ip, NetDev, PacketBuf};
 use crate::socket::{IP_PMTUDISC_DO, IP_PMTUDISC_DONT, IP_PMTUDISC_OMIT, IP_PMTUDISC_PROBE, IP_PMTUDISC_WANT};
 use crate::sync::SpinLock;
@@ -92,7 +93,7 @@ pub fn l4_checksum(proto: u8, seg: &[u8], src: u32, dst: u32) -> u16 {
     !fold(sum_words(&pseudo) + sum_words(seg))
 }
 
-fn sum_words(data: &[u8]) -> u32 {
+pub(crate) fn sum_words(data: &[u8]) -> u32 {
     let mut sum: u32 = 0;
     let mut words = data.chunks_exact(2);
     for w in &mut words {
@@ -104,7 +105,7 @@ fn sum_words(data: &[u8]) -> u32 {
     sum
 }
 
-fn fold(mut sum: u32) -> u16 {
+pub(crate) fn fold(mut sum: u32) -> u16 {
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
@@ -149,7 +150,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     } else if pkt[9] == crate::udp::IPPROTO_UDP {
         crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
     } else if pkt[9] == crate::tcp::IPPROTO_TCP {
-        crate::tcp::rcv(dev, &pkt[..total], hdr_len, src, dst);
+        crate::tcp::rcv(dev, &pkt[hdr_len..total], Ip::v4(src), Ip::v4(dst));
     } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() && !raw {
         dev.count_rx_dropped();
         if !is_broadcast(dst) {

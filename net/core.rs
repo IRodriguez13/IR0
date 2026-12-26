@@ -17,6 +17,7 @@ const BACKLOG_MAX: usize = 1000;
 const ETH_HLEN: usize = 14;
 pub const ETHERTYPE_ARP: u16 = 0x0806;
 pub const ETHERTYPE_IP: u16 = 0x0800;
+pub const ETHERTYPE_IPV6: u16 = 0x86dd;
 const BROADCAST: [u8; ETH_ALEN] = [0xff; ETH_ALEN];
 /// The thread also wakes this often (ns), in case a signal was missed.
 const RX_THREAD_PERIOD_MS: u64 = 1000;
@@ -118,7 +119,7 @@ pub fn thread() -> ! {
 }
 
 /// Linux eth_type_trans() and __netif_receive_skb(): the destination
-/// filter, then ARP or IPv4; other EtherTypes (IPv6) are dropped.
+/// filter, then ARP, IPv4 or IPv6; other EtherTypes are dropped.
 fn receive(dev: NetDev, frame: &[u8]) {
     // The packet sockets hear every frame first (Linux ptype_all).
     crate::packet::rcv(dev, frame);
@@ -138,6 +139,7 @@ fn receive(dev: NetDev, frame: &[u8]) {
     match ethertype {
         ETHERTYPE_ARP => crate::arp::rcv(dev, payload),
         ETHERTYPE_IP => crate::ipv4::rcv(dev, payload),
+        ETHERTYPE_IPV6 => crate::ipv6::rcv(dev, payload),
         _ => dev.count_rx_dropped(),
     }
 }

@@ -143,6 +143,7 @@ struct socket
 /* The families socket(2) knows; a new family is a new entry in socket_sys.c. */
 extern const struct net_proto_family unix_family_ops;
 extern const struct net_proto_family inet_family_ops;
+extern const struct net_proto_family inet6_family_ops;
 extern const struct net_proto_family hci_family_ops;
 extern const struct net_proto_family netlink_family_ops;
 extern const struct net_proto_family packet_family_ops;

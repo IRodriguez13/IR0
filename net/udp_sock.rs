@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! UDP sockets (Linux net/ipv4/udp.c, SOCK_DGRAM). What goes to this host
+//! UDP sockets (Linux net/ipv4/udp.c, net/ipv6/udp.c, SOCK_DGRAM) of both
+//! families, in one table keyed by [`Endpoint`]. What goes to this host
 //! takes loopback, like any other traffic: net/udp.rs hands each datagram
 //! for a port here.
 
+use core::marker::PhantomData;
+
 use crate::errno::{Result, EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN, EPIPE};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramQueue, DgramOpt, RxInfo};
+use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, V4};
 use crate::net;
-use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
+use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
 
 /// Datagrams a socket keeps before it drops new ones.
@@ -20,8 +23,11 @@ const ST_CLOSE: u8 = 7;
 
 struct Udp {
     ip: DgramOpt,
-    local: InetAddr,
-    peer: Option<InetAddr>,
+    ip6: Inet6Opt,
+    /// AF_INET6.
+    v6: bool,
+    local: Endpoint,
+    peer: Option<Endpoint>,
     shutdown: u8,
     reuseaddr: bool,
     rx: DgramQueue,
@@ -32,15 +38,25 @@ struct Udp {
 
 static SOCKS: SpinLock<KVec<Option<Udp>>> = SpinLock::new(KVec::new());
 
-/// A UDP socket: its slot in SOCKS.
-pub struct UdpSock {
-    slot: usize,
+impl Udp {
+    /// What it takes: (IPv4, IPv6).
+    fn covers(&self) -> (bool, bool) {
+        inet::covers(self.v6, self.ip6.v6only, self.local.ip)
+    }
 }
 
-pub fn create(waker: Waker) -> Result<UdpSock> {
+/// A UDP socket of family `F`: its slot in SOCKS.
+pub struct UdpSock<F> {
+    slot: usize,
+    family: PhantomData<F>,
+}
+
+pub fn create<F: Family>(waker: Waker) -> Result<UdpSock<F>> {
     let udp = Udp {
         ip: DgramOpt::new(),
-        local: InetAddr::default(),
+        ip6: Inet6Opt::new(),
+        v6: F::V6,
+        local: Endpoint::default(),
         peer: None,
         shutdown: 0,
         reuseaddr: false,
@@ -49,37 +65,45 @@ pub fn create(waker: Waker) -> Result<UdpSock> {
         waker,
     };
     let slot = inet::slot_insert(&mut SOCKS.lock(), udp)?;
-    Ok(UdpSock { slot })
+    Ok(UdpSock { slot, family: PhantomData })
 }
 
-/// Does a socket other than `me` hold `port`, as SO_REUSEADDR sees it?
-fn port_taken(t: &KVec<Option<Udp>>, me: usize, reuse: bool, port: u16) -> bool {
-    t.iter()
-        .enumerate()
-        .any(|(i, o)| i != me && o.as_ref().is_some_and(|o| o.local.port == port && !(reuse && o.reuseaddr)))
+/// Does a socket other than `me` hold `port` for traffic `cover` takes,
+/// as SO_REUSEADDR sees it?
+fn port_taken(t: &KVec<Option<Udp>>, me: usize, reuse: bool, cover: (bool, bool), port: u16) -> bool {
+    t.iter().enumerate().any(|(i, o)| {
+        i != me
+            && o.as_ref().is_some_and(|o| {
+                o.local.port == port && inet::overlap(cover, o.covers()) && !(reuse && o.reuseaddr)
+            })
+    })
 }
 
-/// Linux udp_v4_get_port(): `want`, or an ephemeral port for 0.
-fn bind_locked(t: &mut KVec<Option<Udp>>, me: usize, addr: u32, want: u16) -> Result {
-    let reuse = t[me].as_ref().is_some_and(|u| u.reuseaddr);
-    if t[me].as_ref().is_some_and(|u| u.local.port != 0) {
+/// Linux udp_lib_get_port(): `want`, or an ephemeral port for 0.
+fn bind_locked(t: &mut KVec<Option<Udp>>, me: usize, ip: Ip, want: u16) -> Result {
+    let Some(u) = t[me].as_ref() else {
+        return Err(EINVAL);
+    };
+    if u.local.port != 0 {
         return Err(EINVAL);
     }
+    let reuse = u.reuseaddr;
+    let cover = inet::covers(u.v6, u.ip6.v6only, ip);
     let port = if want != 0 {
-        if port_taken(t, me, reuse, want) {
+        if port_taken(t, me, reuse, cover, want) {
             return Err(EADDRINUSE);
         }
         want
     } else {
-        inet::pick_port(|p| port_taken(t, me, reuse, p)).ok_or(EADDRINUSE)?
+        inet::pick_port(|p| port_taken(t, me, reuse, cover, p)).ok_or(EADDRINUSE)?
     };
     if let Some(u) = t[me].as_mut() {
-        u.local = InetAddr { addr, port };
+        u.local = Endpoint { ip, port };
     }
     Ok(())
 }
 
-impl UdpSock {
+impl<F: Family> UdpSock<F> {
     fn with<R>(&self, sock: &Socket, f: impl FnOnce(&mut KVec<Option<Udp>>, usize) -> R) -> R {
         let mut t = SOCKS.lock();
         if let Some(u) = t[self.slot].as_mut() {
@@ -94,18 +118,23 @@ impl UdpSock {
     }
 }
 
-/// A datagram for `dst`:`dport` (Linux __udp4_lib_rcv()): to the socket
-/// connected to its source, else to one bound to the port. false when no
-/// socket has the port.
-pub fn deliver(src: u32, sport: u16, info: RxInfo, dport: u16, data: &[u8]) -> bool {
-    let dst = info.dst;
-    let from = InetAddr { addr: src, port: sport };
+/// A datagram from `from` for `dst`:`dport` (Linux __udp4_lib_rcv(),
+/// __udp6_lib_rcv()): to the socket connected to its source, else to one
+/// bound to the port that takes its family. false when no socket has the
+/// port.
+pub fn deliver(from: Endpoint, dst: Ip, info: RxInfo, dport: u16, data: &[u8]) -> bool {
+    let v4 = dst.is_v4mapped();
+    let bcast = v4 && crate::ipv4::is_broadcast(dst.v4_addr());
     let mut t = SOCKS.lock();
     let mut any = None;
     let mut hit = None;
     for (i, u) in t.iter().enumerate() {
         let Some(u) = u else { continue };
-        if u.local.port != dport || (u.local.addr != 0 && u.local.addr != dst && !crate::ipv4::is_broadcast(dst)) {
+        let (c4, c6) = u.covers();
+        if u.local.port != dport || !(if v4 { c4 } else { c6 }) {
+            continue;
+        }
+        if !u.local.ip.is_any() && u.local.ip != dst && !bcast {
             continue;
         }
         match u.peer {
@@ -133,12 +162,12 @@ pub fn deliver(src: u32, sport: u16, info: RxInfo, dport: u16, data: &[u8]) -> b
     true
 }
 
-/// /proc/net/udp: the sockets with a port.
+/// /proc/net/udp: the AF_INET sockets with a port.
 pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
-    for u in SOCKS.lock().iter().flatten().filter(|u| u.local.port != 0) {
+    for u in SOCKS.lock().iter().flatten().filter(|u| u.local.port != 0 && !u.v6) {
         let snap = InetSnap {
-            local: u.local,
-            remote: u.peer.unwrap_or_default(),
+            local: V4::name(u.local),
+            remote: V4::name(u.peer.unwrap_or_default()),
             state: if u.peer.is_some() { ST_CONNECTED } else { ST_CLOSE },
             ino: u.ino,
         };
@@ -150,16 +179,18 @@ pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
     0
 }
 
-impl Proto for UdpSock {
-    type Name = InetAddr;
+impl<F: Family> Proto for UdpSock<F> {
+    type Name = F::Name;
 
     fn release(self) {
         SOCKS.lock()[self.slot] = None;
     }
 
     fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
-        let a = inet::bind_check(addr.inet()?)?;
-        self.with(sock, |t, me| bind_locked(t, me, a.addr, a.port))
+        let e = F::parse(addr)?;
+        let v6only = self.with_me(sock, |u| u.ip6.v6only);
+        let e = inet::bind_check(e, F::V6, v6only)?;
+        self.with(sock, |t, me| bind_locked(t, me, e.ip, e.port))
     }
 
     fn connect(&self, sock: &Socket, addr: &Addr<'_>, _nonblock: bool) -> Result {
@@ -167,26 +198,27 @@ impl Proto for UdpSock {
             self.with_me(sock, |u| u.peer = None);
             return Ok(());
         }
-        let a = addr.inet()?;
-        let peer = InetAddr { addr: inet::route_dst(a.addr), port: a.port };
-        let src = inet::source_for(peer.addr);
+        let a = F::parse(addr)?;
+        let v6only = self.with_me(sock, |u| u.ip6.v6only);
+        let peer = Endpoint { ip: inet::route_dst(a.ip, F::V6, v6only)?, port: a.port };
+        let src = inet::source_for(peer.ip);
         self.with(sock, |t, me| {
             if t[me].as_ref().is_some_and(|u| u.local.port == 0) {
                 // Linux: no free ephemeral port is EAGAIN here.
-                bind_locked(t, me, 0, 0).map_err(|_| EAGAIN)?;
+                bind_locked(t, me, Ip::ANY, 0).map_err(|_| EAGAIN)?;
             }
             let u = t[me].as_mut().expect("a live UDP socket has its slot");
             u.peer = Some(peer);
-            if u.local.addr == 0 {
-                u.local.addr = src;
+            if u.local.ip.is_any() {
+                u.local.ip = src;
             }
             Ok(())
         })
     }
 
-    fn getname(&self, sock: &Socket, peer: bool) -> Result<InetAddr> {
+    fn getname(&self, sock: &Socket, peer: bool) -> Result<F::Name> {
         let (local, rem) = self.with_me(sock, |u| (u.local, u.peer));
-        if peer { rem.ok_or(ENOTCONN) } else { Ok(local) }
+        if peer { rem.map(F::name).ok_or(ENOTCONN) } else { Ok(F::name(local)) }
     }
 
     fn shutdown(&self, sock: &Socket, how: i32) -> Result {
@@ -202,7 +234,7 @@ impl Proto for UdpSock {
     }
 
     fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
-        let named = msg.dest::<InetAddr>()?;
+        let named = msg.name().map(|a| F::parse(&a)).transpose()?;
         if named.is_some_and(|a| a.port == 0) {
             return Err(EINVAL);
         }
@@ -212,20 +244,21 @@ impl Proto for UdpSock {
         }
         let mut buf = [0u8; PKT_MAX];
         msg.read(&mut buf[..len])?;
-        let (dst, sport, tx) = self.with(sock, |t, me| {
+        let (dst, sport, tx, v6only) = self.with(sock, |t, me| {
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             if u.shutdown & SHUT_SEND != 0 {
                 return Err(EPIPE);
             }
             let dst = named.or(u.peer).ok_or(EDESTADDRREQ)?;
             if u.local.port == 0 {
-                bind_locked(t, me, 0, 0).map_err(|_| EAGAIN)?;
+                bind_locked(t, me, Ip::ANY, 0).map_err(|_| EAGAIN)?;
             }
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
-            Ok((dst, u.local.port, u.ip.tx()))
+            let tx = if dst.ip.is_v4mapped() || !F::V6 { u.ip.tx() } else { u.ip6.tx() };
+            Ok((dst, u.local.port, tx, u.ip6.v6only))
         })?;
-        let to = inet::route_dst(dst.addr);
-        let dev = crate::ipv4::route(to).ok_or(ENETUNREACH)?;
+        let to = inet::route_dst(dst.ip, F::V6, v6only)?;
+        let dev = inet::route(to).ok_or(ENETUNREACH)?;
         crate::udp::send(dev, to, sport, dst.port, &buf[..len], tx)?;
         Ok(len)
     }
@@ -240,7 +273,7 @@ impl Proto for UdpSock {
         match d {
             Some(d) => {
                 let d = d?;
-                let n = inet::recv_dgram(&d, msg)?;
+                let n = inet::recv_dgram(&d, &F::name(d.from), msg)?;
                 ip.put_cmsgs(&d, msg);
                 Ok(n)
             }
@@ -270,10 +303,12 @@ impl Proto for UdpSock {
     }
 
     fn setsockopt(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
-        self.with_me(sock, |u| u.ip.set(level, name, val))
+        let v6 = inet::ipv6_level(level, F::V6)?;
+        self.with_me(sock, |u| if v6 { u.ip6.set(name, val, u.local.port != 0) } else { u.ip.set(level, name, val) })
     }
 
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
-        self.with_me(sock, |u| u.ip.get(level, name, out))
+        let v6 = inet::ipv6_level(level, F::V6)?;
+        self.with_me(sock, |u| if v6 { u.ip6.get(name, out) } else { u.ip.get(level, name, out) })
     }
 }

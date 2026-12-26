@@ -514,6 +514,9 @@ CONF_CASE(cgroup_mkdir_rmdir)
 CONF_CASE(cgroup_move_forked_child)
 CONF_CASE(cgroup_fork_inherits)
 CONF_CASE(cgroup_subtree_control)
+CONF_CASE(inet6_udp_loopback)
+CONF_CASE(inet6_tcp_dual_stack)
+CONF_CASE(inet6_v6only)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

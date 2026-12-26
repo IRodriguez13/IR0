@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! TCP (Linux net/ipv4/tcp*.c, RFC 9293). Each connection has its own
+//! TCP (Linux net/ipv4/tcp*.c, net/ipv6/tcp_ipv6.c, RFC 9293), of both
+//! families: a connection's ends are [`Ip`] addresses. Each connection has its own
 //! control block with a send ring of what is not acknowledged and a
 //! receive ring whose free space is the window; segments out of order
 //! wait in it. Retransmission is timed (RFC 6298) and congestion
@@ -7,7 +8,7 @@
 //! holds a connection by its id.
 //!
 //! Every segment is built with the table locked and sent after it is
-//! released, as the IPv4 and neighbour locks are at the same level.
+//! released, as the IP and neighbour locks are at the same level.
 
 #[path = "tcp_input.rs"]
 mod input;
@@ -21,6 +22,7 @@ use crate::heap::HeapArray;
 use crate::errno::{
     Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EINVAL, ENETUNREACH, ENOTCONN, EPIPE,
 };
+use crate::inet::{self, Ip};
 use crate::net::NetDev;
 use crate::socket::Waker;
 use crate::sync::SpinLock;
@@ -79,16 +81,16 @@ pub enum State {
 pub struct Tcb {
     state: State,
     dev: NetDev,
-    laddr: u32,
+    laddr: Ip,
     lport: u16,
-    raddr: u32,
+    raddr: Ip,
     rport: u16,
     /// A socket holds the id; when false, the block goes once closed.
     owned: bool,
     /// What wakes that socket (Linux sk->sk_wq): the one that connected,
     /// or that accepted it; none in the accept queue.
     waker: Option<Waker>,
-    /// The port of the listener that has it in its accept queue, or 0.
+    /// The listener that has it in its accept queue (its slot + 1), or 0.
     listener: u16,
     accept_order: u32,
     error: Option<Errno>,
@@ -131,6 +133,8 @@ pub struct Tcb {
 
 struct Listener {
     port: u16,
+    /// What it takes: (IPv4, IPv6).
+    cover: (bool, bool),
     backlog: u32,
     /// The listening socket's: a connection became acceptable.
     waker: Waker,
@@ -162,8 +166,9 @@ fn slot_of(id: i32) -> usize {
 }
 
 /// Where the probe for a 4-tuple starts (Linux inet_ehashfn(), unkeyed).
-fn tuple_hash(raddr: u32, rport: u16, lport: u16) -> usize {
-    let mut h = raddr ^ (u32::from(rport) << 16 | u32::from(lport));
+fn tuple_hash(raddr: Ip, rport: u16, lport: u16) -> usize {
+    let w = |i: usize| u32::from_ne_bytes([raddr.0[i], raddr.0[i + 1], raddr.0[i + 2], raddr.0[i + 3]]);
+    let mut h = (w(0) ^ w(4) ^ w(8) ^ w(12)) ^ (u32::from(rport) << 16 | u32::from(lport));
     h ^= h >> 16;
     h = h.wrapping_mul(0x45d9_f3b);
     h ^= h >> 16;
@@ -183,11 +188,11 @@ fn due(now: u32, at: u32) -> bool {
 }
 
 impl Tcb {
-    /// `laddr` is known before the table is locked: the IPv4 lock is at
-    /// the same level.
-    fn new(dev: NetDev, laddr: u32, raddr: u32, rport: u16, lport: u16, rings: (Ring, Ring)) -> Self {
+    /// `laddr` is known before the table is locked: the IP lock is at the
+    /// same level.
+    fn new(dev: NetDev, laddr: Ip, raddr: Ip, rport: u16, lport: u16, rings: (Ring, Ring)) -> Self {
         let iss = crate::random::get_u32();
-        let mss = mss_of(dev);
+        let mss = mss_of(dev, !raddr.is_v4mapped());
         Self {
             state: State::Closed,
             dev,
@@ -300,11 +305,13 @@ impl Tcb {
     }
 }
 
-/// Our MSS: the device MTU less the IPv4 and TCP headers, and never a
-/// segment longer than an IPv4 total length can say (lo's MTU is 65536:
-/// Linux's MSS there is 65495).
-fn mss_of(dev: NetDev) -> u32 {
-    (dev.mtu().min(crate::ipv4::MAX_LEN) as u32).saturating_sub(40).max(536)
+/// Our MSS: the device MTU less the IP and TCP headers (IPv4 20 bytes,
+/// IPv6 40), and never a segment longer than an IP length can say (lo's
+/// MTU is 65536: Linux's MSS there is 65495 over IPv4, 65476 over IPv6).
+fn mss_of(dev: NetDev, v6: bool) -> u32 {
+    let hdrs = if v6 { 60 } else { 40 };
+    let max = if v6 { crate::ipv4::MAX_LEN + 40 } else { crate::ipv4::MAX_LEN };
+    (dev.mtu().min(max) as u32).saturating_sub(hdrs).max(536)
 }
 
 impl Tcp {
@@ -389,7 +396,7 @@ impl Tcp {
         }
     }
 
-    fn find(&self, raddr: u32, rport: u16, lport: u16) -> Option<usize> {
+    fn find(&self, raddr: Ip, rport: u16, lport: u16) -> Option<usize> {
         let mut h = tuple_hash(raddr, rport, lport);
         for _ in 0..NHASH {
             match self.hash[h] {
@@ -424,18 +431,28 @@ impl Tcp {
         Some(i)
     }
 
-    fn listener(&self, port: u16) -> Option<&Listener> {
-        self.listeners.iter().flatten().find(|l| l.port == port)
+    /// The listener of id `lid` (its slot + 1).
+    fn listener(&self, lid: u16) -> Option<&Listener> {
+        self.listeners.get(usize::from(lid).checked_sub(1)?)?.as_ref()
+    }
+
+    /// The id of who listens on `port` for a segment of IPv4 (`v4`) or
+    /// IPv6.
+    fn listener_for(&self, port: u16, v4: bool) -> Option<u16> {
+        let i = self.listeners.iter().position(|l| {
+            l.as_ref().is_some_and(|l| l.port == port && if v4 { l.cover.0 } else { l.cover.1 })
+        })?;
+        Some(i as u16 + 1)
     }
 
     /// The listener of connection `i`, if it is in an accept queue.
     fn listener_waker(&self, i: usize) -> Option<Waker> {
-        let port = self.conns_ref().get(i)?.as_ref()?.listener;
-        self.listener(port).filter(|_| port != 0).map(|l| l.waker)
+        let lid = self.conns_ref().get(i)?.as_ref()?.listener;
+        self.listener(lid).map(|l| l.waker)
     }
 
-    fn queued(&self, port: u16) -> u32 {
-        self.conns_ref().iter().flatten().filter(|t| t.listener == port).count() as u32
+    fn queued(&self, lid: u16) -> u32 {
+        self.conns_ref().iter().flatten().filter(|t| t.listener == lid).count() as u32
     }
 
     /// A block nobody holds goes once it is closed.
@@ -452,15 +469,16 @@ fn rings() -> Result<(Ring, Ring)> {
     Ok((Ring::new(RX_BUF)?, Ring::new(TX_BUF)?))
 }
 
-/// Linux tcp_v4_connect(): send a SYN from `lport` and return the id;
-/// poll() says when it is connected, and `waker` is woken then.
-pub fn connect(raddr: u32, rport: u16, lport: u16, waker: Waker) -> Result<i32> {
-    let dev = crate::ipv4::route(raddr).ok_or(ENETUNREACH)?;
-    if raddr == 0 || rport == 0 || lport == 0 {
+/// Linux tcp_v4_connect(), tcp_v6_connect(): send a SYN from `lport` and
+/// return the id; poll() says when it is connected, and `waker` is woken
+/// then.
+pub fn connect(raddr: Ip, rport: u16, lport: u16, waker: Waker) -> Result<i32> {
+    let dev = inet::route(raddr).ok_or(ENETUNREACH)?;
+    if raddr.is_any() || rport == 0 || lport == 0 {
         return Err(EINVAL);
     }
     let r = rings()?;
-    let laddr = crate::ipv4::source(dev, raddr);
+    let laddr = inet::source(dev, raddr);
     let mut out = Outbox::new();
     let id = {
         let mut st = STATE.lock();
@@ -482,33 +500,33 @@ pub fn connect(raddr: u32, rport: u16, lport: u16, waker: Waker) -> Result<i32> 
     Ok(id)
 }
 
-/// Take connections for `port`, waking `waker` when one can be accepted;
-/// again, a new backlog (Linux listen(2)).
-pub fn listen(port: u16, backlog: u32, waker: Waker) -> Result {
+/// Take connections for `port` of the families `cover` (IPv4, IPv6) says,
+/// waking `waker` when one can be accepted; the listener's id. Again from
+/// the same socket (`waker`), a new backlog (Linux listen(2)).
+pub fn listen(port: u16, cover: (bool, bool), backlog: u32, waker: Waker) -> Result<u16> {
     let mut st = STATE.lock();
-    if let Some(l) = st.listeners.iter_mut().flatten().find(|l| l.port == port) {
-        l.backlog = backlog;
-        l.waker = waker;
-        return Ok(());
+    if let Some(i) = st.listeners.iter().position(|l| l.as_ref().is_some_and(|l| l.waker == waker)) {
+        if let Some(l) = st.listeners[i].as_mut() {
+            l.backlog = backlog;
+        }
+        return Ok(i as u16 + 1);
     }
-    let slot = st.listeners.iter_mut().find(|l| l.is_none()).ok_or(EADDRINUSE)?;
-    *slot = Some(Listener { port, backlog, waker });
-    Ok(())
+    let i = st.listeners.iter().position(Option::is_none).ok_or(EADDRINUSE)?;
+    st.listeners[i] = Some(Listener { port, cover, backlog, waker });
+    Ok(i as u16 + 1)
 }
 
 /// The listener goes; the connections it did not hand out are reset.
-pub fn unlisten(port: u16) {
+pub fn unlisten(lid: u16) {
     let mut out = Outbox::new();
     {
         let mut st = STATE.lock();
-        for l in st.listeners.iter_mut() {
-            if l.as_ref().is_some_and(|l| l.port == port) {
-                *l = None;
-            }
+        if let Some(l) = usize::from(lid).checked_sub(1).and_then(|i| st.listeners.get_mut(i)) {
+            *l = None;
         }
         for i in 0..st.conns().len() {
             if let Some(t) = st.conns()[i].as_mut() {
-                if t.listener == port {
+                if t.listener == lid {
                     output::reset(t, &mut out);
                     st.free(i);
                 }
@@ -518,21 +536,21 @@ pub fn unlisten(port: u16) {
     out.flush();
 }
 
-pub fn accept_pending(port: u16) -> bool {
+pub fn accept_pending(lid: u16) -> bool {
     let st = STATE.lock();
-    st.conns_ref().iter().flatten().any(|t| t.listener == port && t.synced())
+    st.conns_ref().iter().flatten().any(|t| t.listener == lid && t.synced())
 }
 
-/// The oldest connection established for `port`, for the socket `waker`
-/// wakes: (id, raddr, rport, laddr).
-pub fn accept(port: u16, waker: Waker) -> Result<(i32, u32, u16, u32)> {
+/// The oldest connection established for listener `lid`, for the socket
+/// `waker` wakes: (id, raddr, rport, laddr).
+pub fn accept(lid: u16, waker: Waker) -> Result<(i32, Ip, u16, Ip)> {
     let mut st = STATE.lock();
     let i = st
         .conns_ref()
         .iter()
         .enumerate()
         .filter_map(|(i, c)| c.as_ref().map(|t| (i, t)))
-        .filter(|(_, t)| t.listener == port && t.synced())
+        .filter(|(_, t)| t.listener == lid && t.synced())
         .min_by_key(|(_, t)| t.accept_order)
         .map(|(i, _)| i)
         .ok_or(EAGAIN)?;
@@ -725,7 +743,7 @@ pub fn tick() -> u32 {
 
 /// A connection for /proc/net/tcp: (laddr, lport, raddr, rport, Linux
 /// TCP_* state) of the id.
-pub fn info(id: i32) -> Option<(u32, u16, u32, u16, u8)> {
+pub fn info(id: i32) -> Option<(Ip, u16, Ip, u16, u8)> {
     let mut st = STATE.lock();
     let t = st.get(id).ok()?;
     // include/net/tcp_states.h

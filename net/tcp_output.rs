@@ -4,6 +4,7 @@
 
 use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, RTO_MAX, SYN_RETRIES};
 use crate::errno::ETIMEDOUT;
+use crate::inet::{self, Ip};
 use crate::net::{NetDev, PacketBuf};
 use crate::socket::Waker;
 
@@ -17,10 +18,43 @@ const OUT_MAX: usize = 48;
 /// Sockets an Outbox wakes after sending; a segment touches two at most.
 const WAKE_MAX: usize = 8;
 
+/// Bytes before a queued segment: its source and destination address.
+const ADDRS: usize = 32;
+
+/// A segment and, in front of it, the addresses it goes between. Kept in
+/// the buffer, not beside it: the Outbox lives on the kernel stack of
+/// every TCP path, and 48 address pairs there would add 1.5 KiB to it.
+struct Seg(PacketBuf);
+
+impl Seg {
+    fn new(src: Ip, dst: Ip, len: usize) -> Option<Self> {
+        let mut buf = PacketBuf::zeroed(ADDRS + len).ok()?;
+        let b = buf.as_mut_slice();
+        b[..16].copy_from_slice(&src.0);
+        b[16..ADDRS].copy_from_slice(&dst.0);
+        Some(Self(buf))
+    }
+
+    /// The TCP header and data.
+    fn tcp(&mut self) -> &mut [u8] {
+        &mut self.0.as_mut_slice()[ADDRS..]
+    }
+
+    fn parts(&self) -> (Ip, Ip, &[u8]) {
+        let b = self.0.as_slice();
+        let ip = |at: usize| {
+            let mut a = [0u8; 16];
+            a.copy_from_slice(&b[at..at + 16]);
+            Ip(a)
+        };
+        (ip(0), ip(16), &b[ADDRS..])
+    }
+}
+
 /// Segments built under the table lock, sent once it is released, and
 /// the sockets that see a change, woken after that.
 pub struct Outbox {
-    segs: [Option<(NetDev, u32, PacketBuf)>; OUT_MAX],
+    segs: [Option<(NetDev, Seg)>; OUT_MAX],
     n: usize,
     wakers: [Option<Waker>; WAKE_MAX],
 }
@@ -47,17 +81,18 @@ impl Outbox {
         }
     }
 
-    fn push(&mut self, dev: NetDev, dst: u32, seg: PacketBuf) {
+    fn push(&mut self, dev: NetDev, seg: Seg) {
         if self.n < OUT_MAX {
-            self.segs[self.n] = Some((dev, dst, seg));
+            self.segs[self.n] = Some((dev, seg));
             self.n += 1;
         }
     }
 
     pub fn flush(mut self) {
         for s in self.segs[..self.n].iter_mut() {
-            if let Some((dev, dst, seg)) = s.take() {
-                let _ = crate::ipv4::send(dev, dst, IPPROTO_TCP, seg.as_slice(), crate::ipv4::TxOpt::KERNEL);
+            if let Some((dev, seg)) = s.take() {
+                let (src, dst, tcp) = seg.parts();
+                let _ = inet::send(dev, src, dst, IPPROTO_TCP, tcp, crate::ipv4::TxOpt::KERNEL);
             }
         }
         for w in self.wakers.iter().flatten() {
@@ -75,14 +110,14 @@ fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut O
     let syn = flags & SYN != 0;
     let opt = if syn { 8 } else { 0 };
     let hlen = HDR_LEN + opt;
-    let Ok(mut buf) = PacketBuf::zeroed(hlen + len) else {
+    let Some(mut seg) = Seg::new(t.laddr, t.raddr, hlen + len) else {
         return false;
     };
     let wnd = t.rcv_window();
     let field = if syn { wnd.min(65535) } else { (wnd >> t.rcv_wscale).min(65535) };
     let shift = if syn { 0 } else { t.rcv_wscale };
     t.rcv_adv = t.rcv_nxt.wrapping_add(field << shift);
-    let b = buf.as_mut_slice();
+    let b = seg.tcp();
     b[0..2].copy_from_slice(&t.lport.to_be_bytes());
     b[2..4].copy_from_slice(&t.rport.to_be_bytes());
     b[4..8].copy_from_slice(&seq.to_be_bytes());
@@ -95,7 +130,7 @@ fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut O
         // MSS, then a NOP and the window scale (RFC 7323), when ours is.
         b[20] = 2;
         b[21] = 4;
-        b[22..24].copy_from_slice(&(super::mss_of(t.dev) as u16).to_be_bytes());
+        b[22..24].copy_from_slice(&(super::mss_of(t.dev, !t.raddr.is_v4mapped()) as u16).to_be_bytes());
         b[24] = 1;
         if t.rcv_wscale != 0 || t.state == State::SynSent {
             b[25] = 3;
@@ -108,9 +143,9 @@ fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut O
     if len != 0 {
         t.tx.read(off, &mut b[hlen..]);
     }
-    let sum = crate::ipv4::l4_checksum(IPPROTO_TCP, b, t.laddr, t.raddr);
+    let sum = inet::l4_checksum(IPPROTO_TCP, b, t.laddr, t.raddr);
     b[16..18].copy_from_slice(&sum.to_be_bytes());
-    out.push(t.dev, t.raddr, buf);
+    out.push(t.dev, seg);
     if flags & ACK != 0 {
         t.ack_now = false;
     }
@@ -249,18 +284,18 @@ pub fn rst_at(t: &mut Tcb, seq: u32, out: &mut Outbox) {
     segment(t, seq, RST, 0, 0, out);
 }
 
-/// Linux tcp_v4_send_reset(): the answer to a segment no connection
-/// takes. `seg` is its TCP header and data.
-pub fn reset_reply(dev: NetDev, src: u32, dst: u32, seg: &[u8], out: &mut Outbox) {
+/// Linux tcp_v4_send_reset(), tcp_v6_send_reset(): the answer to a
+/// segment no connection takes. `seg` is its TCP header and data.
+pub fn reset_reply(dev: NetDev, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox) {
     let flags = seg[13];
     if flags & RST != 0 || out.full() {
         return;
     }
-    let Ok(mut buf) = PacketBuf::zeroed(HDR_LEN) else {
+    let Some(mut reply) = Seg::new(dst, src, HDR_LEN) else {
         return;
     };
     let hlen = usize::from(seg[12] >> 4) * 4;
-    let b = buf.as_mut_slice();
+    let b = reply.tcp();
     b[0..2].copy_from_slice(&seg[2..4]);
     b[2..4].copy_from_slice(&seg[0..2]);
     if flags & ACK != 0 {
@@ -275,9 +310,9 @@ pub fn reset_reply(dev: NetDev, src: u32, dst: u32, seg: &[u8], out: &mut Outbox
         b[13] = RST | ACK;
     }
     b[12] = 5 << 4;
-    let sum = crate::ipv4::l4_checksum(IPPROTO_TCP, b, dst, src);
+    let sum = inet::l4_checksum(IPPROTO_TCP, b, dst, src);
     b[16..18].copy_from_slice(&sum.to_be_bytes());
-    out.push(dev, src, buf);
+    out.push(dev, reply);
 }
 
 /// True when `ack` is within what we sent and not yet acknowledged.
