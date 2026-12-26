@@ -11,6 +11,7 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/debug.o \
 	arch/x86-64/sources/debug_trap.o \
 	arch/x86-64/sources/interface.o \
+	arch/x86-64/sources/iomap.o \
 	arch/x86-64/sources/percpu.o \
 	arch/x86-64/sources/platform.o \
 	arch/x86-64/sources/cpu_topology.o \

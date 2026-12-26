@@ -27,6 +27,7 @@
 #include <ir0/errno.h>
 #include <ir0/fpu_backend.h>
 #include <ir0/io.h>
+#include <ir0/iomap.h>
 #include <ir0/kernel.h>
 #include <ir0/ktm/control.h>
 #include <ir0/percpu.h>
@@ -271,6 +272,45 @@ void *ioremap(uintptr_t phys, size_t size)
 void *ioremap_wc(uintptr_t phys, size_t size)
 {
 	return ioremap(phys, size);
+}
+
+void *ioport_map(unsigned long port, unsigned int nr)
+{
+	(void)port;
+	(void)nr;
+	return NULL;
+}
+
+/* Nobody has a cookie for these. A read says what an empty bus says. */
+uint8_t ioread8(const void *addr)
+{
+	(void)addr;
+	return 0xff;
+}
+
+void iowrite8(uint8_t value, void *addr)
+{
+	(void)value;
+	(void)addr;
+}
+
+void iowrite32(uint32_t value, void *addr)
+{
+	(void)value;
+	(void)addr;
+}
+
+void ioread16_rep(const void *addr, void *buf, unsigned long count)
+{
+	(void)addr;
+	memset(buf, 0xff, count * sizeof(uint16_t));
+}
+
+void iowrite16_rep(void *addr, const void *buf, unsigned long count)
+{
+	(void)addr;
+	(void)buf;
+	(void)count;
 }
 
 /* Standard output works from the first instruction. */

@@ -19,6 +19,9 @@ uint16_t inw(uint16_t port);
 void outw(uint16_t port, uint16_t value);
 uint32_t inl(uint16_t port);
 void outl(uint16_t port, uint32_t value);
+/* @count words between @port and memory, in one string instruction. */
+void insw(uint16_t port, void *buf, unsigned long count);
+void outsw(uint16_t port, const void *buf, unsigned long count);
 
 /* Short delay after a write to a slow ISA device (a write to port 0x80). */
 void io_wait(void);
