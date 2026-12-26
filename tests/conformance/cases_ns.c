@@ -42,6 +42,8 @@
 #define NS_BUF 8192
 /* The first real-time signal of the kernel, whatever a libc reserves. */
 #define NS_SIGRT 34
+/* include/uapi/linux/prctl.h */
+#define CONF_PR_SET_CHILD_SUBREAPER 36
 #define PROC_IPC_INIT_INO 4026531839L
 /* One key for a queue, a set and a segment in each namespace. */
 #define NS_IPC_KEY 0x4e530001L
@@ -1183,5 +1185,58 @@ int ns_proc_mounter(void)
 	ns_post(down[1]);
 	EXPECT(ns_exit_code(init), CHILD_OK);
 	ns_close_pipes(up, down);
+	return CONF_PASS;
+}
+
+/*
+ * The init of a new pid namespace whose parent is a subreaper: an orphan
+ * of the namespace is the init's (1 in it), which reaps it.
+ */
+static int subreaper_init(void)
+{
+	int ready[2];
+	long middle;
+	long orphan = 0;
+
+	if (S2(SYS_pipe2, ready, 0) != 0)
+		return 10;
+	middle = rt_fork();
+	if (middle == 0)
+	{
+		long pid = rt_fork();
+
+		if (pid == 0)
+		{
+			long t0 = rt_now_ms();
+
+			/* Its parent goes: the init of the namespace adopts it. */
+			while (S0(SYS_getppid) == 2 && rt_now_ms() - t0 < WAIT_MS)
+				rt_sleep_ms(1);
+			rt_exit(S0(SYS_getppid) == 1 ? CHILD_OK : 1);
+		}
+		(void)S3(SYS_write, ready[1], &pid, sizeof(pid));
+		rt_exit(0);
+	}
+	S1(SYS_close, ready[1]);
+	if (middle != 2 || S3(SYS_read, ready[0], &orphan, sizeof(orphan)) !=
+				   sizeof(orphan))
+		return 11;
+	S1(SYS_close, ready[0]);
+	if (ns_exit_code(middle) != 0)
+		return 12;
+	return ns_exit_code(orphan) == CHILD_OK ? CHILD_OK : 13;
+}
+
+/* A subreaper adopts no orphan of a pid namespace below its own (find_new_reaper()). */
+int ns_subreaper(void)
+{
+	long pid;
+
+	EXPECT(S5(SYS_prctl, CONF_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0), 0);
+	OK(pid, ns_clone(CONF_CLONE_NEWPID));
+	if (pid == 0)
+		rt_exit(subreaper_init());
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	EXPECT(S5(SYS_prctl, CONF_PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0), 0);
 	return CONF_PASS;
 }

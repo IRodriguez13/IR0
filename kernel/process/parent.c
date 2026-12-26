@@ -100,18 +100,22 @@ void do_notify_parent_cldstop(process_t *leader, int why)
 }
 
 /*
- * Linux find_new_reaper(): the nearest live ancestor of @dying that set
- * PR_SET_CHILD_SUBREAPER, or NULL when init adopts the orphans.
+ * Linux find_new_reaper(): the nearest live ancestor of @dying in its pid
+ * namespace that set PR_SET_CHILD_SUBREAPER, or NULL when the init adopts
+ * the orphans. The walk stops at the first ancestor of another level: one
+ * above the namespace never adopts its tasks.
  */
 static process_t *process_find_child_subreaper(const process_t *dying)
 {
+	unsigned int level = task_active_pid_ns(dying)->level;
 	pid_t ppid = dying->ppid;
 
 	while (ppid > 1)
 	{
 		process_t *p = find_task_by_pid(ppid);
 
-		if (!p || p->tgid == dying->tgid)
+		if (!p || p->tgid == dying->tgid ||
+		    task_active_pid_ns(p)->level != level)
 			return NULL;
 		if (p->is_child_subreaper && !process_group_dead(p))
 			return p;
