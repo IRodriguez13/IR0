@@ -157,6 +157,9 @@ struct mnt_namespace *task_get_mnt_ns(struct process *p);
 /* The mnt_id of the mount that holds @path (0: none); is @path its root? */
 int vfs_path_mount_id(const char *path, int *at_root);
 
+/* umount2(2): the target is no link to follow (linux/fs.h). */
+#define IR0_UMOUNT_NOFOLLOW 8
+
 int vfs_remount(const char *path, unsigned long flags);
 
 /*

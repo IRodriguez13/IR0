@@ -124,6 +124,8 @@ static int64_t mount_bind(const char *source, const char *target,
   if (ir0_current_cred() && !ir0_cred_is_root())
     return -EPERM;
   rc = ir0_resolve_kpath_at(NULL, source, source_resolved, VFS_PATH_MAX);
+  if (rc == 0)
+    rc = vfs_follow_symlinks(source_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
   rc = vfs_stat(source_resolved, &src_st);
@@ -157,7 +159,10 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   if (!mountpoint)
     return -EFAULT;
 
+  /* Linux user_path_at(LOOKUP_FOLLOW): a link, /proc/self/fd/N too. */
   rc = ir0_resolve_user_path(mountpoint, mountpoint_resolved, VFS_PATH_MAX);
+  if (rc == 0)
+    rc = vfs_follow_symlinks(mountpoint_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
   mount_path = mountpoint_resolved;
@@ -281,10 +286,12 @@ int64_t sys_umount(const char *target, int flags)
   if (!target)
     return -EFAULT;
 
-  if (flags != 0)
+  if (flags & ~IR0_UMOUNT_NOFOLLOW)
     return -EINVAL;
 
   rc = ir0_resolve_user_path(target, target_resolved, VFS_PATH_MAX);
+  if (rc == 0 && !(flags & IR0_UMOUNT_NOFOLLOW))
+    rc = vfs_follow_symlinks(target_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 

@@ -916,7 +916,7 @@ static int vfs_umount_locked(const char *path)
     }
 
     if (!victim)
-        return -ENOENT;
+        return -EINVAL; /* no mount point */
     /* Linux do_umount(): a cwd or a root inside it keeps it busy. */
     if (refcount_read(&victim->mnt_count) > 0)
         return -EBUSY;

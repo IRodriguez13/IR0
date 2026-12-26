@@ -39,6 +39,7 @@
 #define CONF_MS_SLAVE (1UL << 19)
 #define CONF_MS_PRIVATE (1UL << 18)
 #define CONF_MS_SHARED (1UL << 20)
+#define UMOUNT_NOFOLLOW_ 8
 #define NS_BUF 8192
 /* The first real-time signal of the kernel, whatever a libc reserves. */
 #define NS_SIGRT 34
@@ -360,6 +361,40 @@ int ns_mnt(void)
 	EXPECT(ns_exit_code(pid), CHILD_OK);
 	ns_close_pipes(up, down);
 	EXPECT(S2(SYS_umount2, "a", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * mount(2) and umount2(2) follow a link at the end of the target, but for
+ * UMOUNT_NOFOLLOW. systemd and elogind name it /proc/self/fd/<O_PATH fd>.
+ */
+int fs_mount_target_link(void)
+{
+	static const char fd_dir[] = "/proc/self/fd/";
+	char link[32];
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "real", 0755), 0);
+	EXPECT(S3(SYS_symlinkat, "real", AT_FDCWD, "link"), 0);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "real", O_PATH | O_NOFOLLOW, 0));
+	CHECK(fd < 10);
+	rt_copy(link, fd_dir, sizeof(fd_dir));
+	link[sizeof(fd_dir) - 1] = (char)('0' + fd);
+	link[sizeof(fd_dir)] = 0;
+	EXPECT(S5(SYS_mount, "none", link, "tmpfs", 0, 0), 0);
+	(void)S1(SYS_close, fd);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "real/a", O_CREAT | O_WRONLY, 0644));
+	(void)S1(SYS_close, fd);
+	EXPECT(S2(SYS_umount2, "real", 0), 0);
+	CHECK(!ns_exists("real/a"));
+
+	EXPECT(S5(SYS_mount, "none", "link", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "real/b", O_CREAT | O_WRONLY, 0644));
+	(void)S1(SYS_close, fd);
+	EXPECT_ERR(S2(SYS_umount2, "link", UMOUNT_NOFOLLOW_), EINVAL);
+	EXPECT(S2(SYS_umount2, "link", 0), 0);
+	CHECK(!ns_exists("real/b"));
 	return CONF_PASS;
 }
 
