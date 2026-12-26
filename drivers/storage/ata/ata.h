@@ -5,5 +5,6 @@
 
 #pragma once
 
-/* IDE (ata_piix.rs). Returns how many disks it found. */
+/* IDE (ata_piix.rs) and AHCI (ahci.rs): each returns how many disks it found. */
 int ata_piix_probe(void);
+int ahci_probe(void);

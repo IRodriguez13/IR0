@@ -20,7 +20,6 @@ PLATFORM_OBJS = \
 	drivers/tty/tty_drivers_pc.o \
 	drivers/rtc/rtc_cmos.o \
 	arch/x86-64/sources/pci_config.o \
-	drivers/storage/ahci.o \
 	drivers/storage/nvme.o
 
 ifneq ($(CONFIG_ENABLE_MOUSE),n)
@@ -63,7 +62,8 @@ ifneq ($(CONFIG_ENABLE_PC_SPEAKER),n)
 PLATFORM_OBJS += drivers/char/pc_speaker.o
 endif
 
-# IDE (CONFIG_ENABLE_STORAGE_ATA_BLOCK) is Rust, inside libir0_kernel.a.
+# IDE (CONFIG_ENABLE_STORAGE_ATA_BLOCK) and AHCI are Rust, inside
+# libir0_kernel.a.
 
 # The test image is larger than 4 MiB on purpose (tests/ktest/image_pad.c).
 KERNEL_TEST_OBJS += tests/ktest/image_pad.o

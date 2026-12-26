@@ -3,7 +3,7 @@
 > **Last verified:** 2026-10-18  
 > **Source of truth:** `fs/vfs.c`, `fs/vfs_mount.c`, `fs/filesystems.c`,
 > `scripts/make/fs.mk`, `fs/tmpfs/`, `fs/minix/`, `fs/simplefs/`, `fs/fat16/`,
-> `fs/ext2/`, `fs/9p/`, `drivers/storage/ahci.c`, `includes/ir0/blockdev.h`,
+> `fs/ext2/`, `fs/9p/`, `drivers/storage/ata/`, `includes/ir0/blockdev.h`,
 > [`BACKLOG_REMAINING.md`](BACKLOG_REMAINING.md)
 
 IR0 uses a VFS-first design where policy is centralized and backend filesystems
@@ -21,7 +21,7 @@ provide concrete operations.
    - host share: `9p` (`fs/9p/`)
    - pseudo: `procfs`, `devfs`, `sysfs`, **`/heart`** (`fs/heartfs.c`)
 3. Storage via `ir0_block_*` facade (`includes/ir0/blockdev.h`); ATA and **AHCI**
-   register backends (AHCI supports DMA EXT + NCQ FPDMA when CAP/device allow).
+   register backends (both by DMA, one command at a time per IDE channel or AHCI port).
 
 ## Filesystem registry and isolation
 
@@ -161,7 +161,7 @@ round-trips 13-, 14- and 15-character names through create, `readdir` and
 - Clear separation between VFS policy and backend implementation.
 - Configurable root/backend composition via Kconfig and Makefile wiring.
 - Good observability through pseudo-filesystem endpoints.
-- Block layer spans ATA + AHCI (incl. NCQ when hardware advertises it).
+- Block layer spans ATA + AHCI.
 
 ## Weak Points
 

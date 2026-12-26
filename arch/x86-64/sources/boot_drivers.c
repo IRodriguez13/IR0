@@ -15,7 +15,6 @@
 #include <ir0/resource_registry.h>
 #include <config.h>
 #include <drivers/input/ps2.h>
-#include <drivers/storage/ahci.h>
 #include <drivers/storage/ata/ata.h>
 #include <drivers/storage/nvme.h>
 #include <drivers/input/ps2_keyboard.h>
@@ -82,7 +81,7 @@ static int boot_init_ata_piix(void)
 
 static int boot_init_ahci(void)
 {
-	ahci_probe();
+	(void)ahci_probe();
 	return 0;
 }
 

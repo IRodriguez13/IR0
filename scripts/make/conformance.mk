@@ -127,7 +127,7 @@ ir0-conformance-arm64: kernel-arm64-product.bin ksft-suite-arm64 \
 
 ir0-conformance: ir0-conformance-x86 ir0-conformance-arm64
 
-# A slow disk must not fail a PIO command: the ATA wait is bounded by time,
+# A slow disk must not fail a command: the ATA wait is bounded by time,
 # so a host under load (or this throttled drive, about 50 ms per request)
 # still execs init and runs the first file-system cases.
 .PHONY: smoke-x86-ata-slow-device
@@ -151,6 +151,16 @@ smoke-x86-nvme-root: kernel-x64-nvme.iso \
 		--done "ok 5 fs_pread_pwrite" --timeout 300 --stale-sec 60
 	@echo "✓ smoke-x86-nvme-root (init and file I/O on an NVMe root)"
 
+# The same on a SATA disk behind an AHCI adapter.
+.PHONY: smoke-x86-sata-root
+smoke-x86-sata-root: kernel-x64-sata.iso \
+		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
+	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--log $(HOST_TMP)/smoke-x86-sata-root.log --root-bus sata \
+		--done "ok 5 fs_pread_pwrite" --timeout 300 --stale-sec 60
+	@echo "✓ smoke-x86-sata-root (init and file I/O on a SATA root)"
+
 # The fuzz binary bakes SEED/COUNT/BATCH/TRACE in, so a rerun with the same
 # values replays the same syscall sequence.
 # The integration workload (tests/conformance/workload.c) as init: the
@@ -164,7 +174,7 @@ WL_RUN = $(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode workload \
 	--timeout $(shell echo $$(($(SEC) * 6 + 120))) --smp $(QEMU_SMP) \
 	$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
 
-# Its root is on NVMe, as a desktop's: ATA PIO under KVM is a VM exit a word.
+# Its root is on NVMe, as a desktop's.
 ir0-workload-x86: kernel-x64-nvme.iso
 	@$(MAKE) -C tests/conformance ARCH=x86_64 workload PROFILE=$(PROFILE) SEED=$(SEED) SEC=$(SEC)
 	@$(WL_RUN) --root-bus nvme --log $(HOST_TMP)/ir0-workload-x86-$(PROFILE)-s$(SEED).log \

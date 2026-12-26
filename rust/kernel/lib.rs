@@ -112,6 +112,10 @@ mod libata;
 mod ata_piix;
 
 #[deny(unsafe_code)]
+#[path = "../../drivers/storage/ata/ahci.rs"]
+mod ahci;
+
+#[deny(unsafe_code)]
 #[path = "../../kernel/cgroup/cgroup.rs"]
 mod cgroup_core;
 

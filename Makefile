@@ -1171,7 +1171,8 @@ kernel-x64.iso: kernel-x64.bin arch/x86-64/grub.cfg
 # kernel arguments (ISO_CMDLINE_<variant>) to every boot entry.
 ISO_CMDLINE_userspace :=
 ISO_CMDLINE_nvme := root=/dev/nvme0n1
-X64_TEST_ISOS := kernel-x64-userspace.iso kernel-x64-nvme.iso
+ISO_CMDLINE_sata := root=/dev/sda
+X64_TEST_ISOS := kernel-x64-userspace.iso kernel-x64-nvme.iso kernel-x64-sata.iso
 
 $(X64_TEST_ISOS): kernel-x64-%.iso: kernel-x64.bin arch/x86-64/grub.cfg
 	@echo "  ISO     $@ (no GRUB menu wait)"

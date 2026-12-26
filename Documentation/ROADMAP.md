@@ -169,7 +169,7 @@ Deferred: **IR0-system** (release manifest pinning kernel + userspace + desktop 
 
 | Item | Status | Evidence |
 |------|--------|----------|
-| ATA PIO + `block_dev` registration (`hda`–`hdd`) | Done | `drivers/storage/ata_block.c`, `fs/devfs.c` |
+| IDE bus master DMA, PIO fallback (`hda`–`hdd`) | Done | `drivers/storage/ata/ata_piix.rs` |
 | ext2 root from `disk.img` (MINIX disks still boot) | Done | `CONFIG_ROOT_BLOCK_DEVICE=hda`, boot path |
 | VFS mount contracts (proc/tmpfs/multi-fs) | Done | ktests + `runtime-mount-check` |
 | **`block_hda_read_contract`** (512-byte read) | Done | `tests/ktest/test_debug_contracts.c`; MBR `0x55AA` optional on raw MINIX `disk.img` |
@@ -177,7 +177,7 @@ Deferred: **IR0-system** (release manifest pinning kernel + userspace + desktop 
 | **FAT16 backend** | **On-disk RO + write audit** | `smoke-fat16-mount`; `linux-abi-audit-vfs-write-fat` |
 | EXT2 read-only | Done (test) | `smoke-ext2-mount` |
 | GPT partition probe | Done (test) | `smoke-gpt-partition` |
-| AHCI detect/read/multi + NCQ | Done (test) | `smoke-ahci-read` (`AHCI_NCQ_OK` / `UNSUPPORTED`) |
+| AHCI root disk, several ports (DMA, no NCQ) | Done | `smoke-x86-sata-root` |
 | NVMe detect+read | Done (test) | `smoke-nvme-read` (`NVME_READ_OK`) |
 
 ### Hardening + release 0.0.1 (2026-06-23)

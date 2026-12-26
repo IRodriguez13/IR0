@@ -32,7 +32,7 @@ import ktm_host_safety as safety  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # x86 root disk bus -> the kernel-x64-<variant>.iso whose GRUB config names it.
-X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme"}
+X64_ROOT_ISO = {"ide": "userspace", "nvme": "nvme", "sata": "sata"}
 # Slots of the virt machine by address: the disks get their names in this order.
 VIRTIO_BUS = [f"virtio-mmio-bus.{slot}" for slot in range(9)]
 STATUSES = ("PASS", "FAIL", "TCONF", "BROK")
@@ -240,6 +240,10 @@ def x64_root_drive(bus: str, disk: Path, opts: str) -> list[str]:
     if bus == "nvme":
         return ["-drive", f"file={disk},format=raw,if=none,id=root{opts}",
                 "-device", "nvme,drive=root,serial=ir0root"]
+    if bus == "sata":
+        return ["-device", "ahci,id=sata",
+                "-drive", f"file={disk},format=raw,if=none,id=root{opts}",
+                "-device", "ide-hd,drive=root,bus=sata.0"]
     return ["-drive", f"file={disk},format=raw,if=ide,index=0{opts}"]
 
 
@@ -903,7 +907,7 @@ def main() -> int:
                            help="build/selftests/<arch>: run tests/selftests/suite.txt too")
             p.add_argument("--drive-opts", default="")
             p.add_argument("--root-bus", choices=tuple(X64_ROOT_ISO), default="ide",
-                           help="x86 root disk controller (IDE or NVMe)")
+                           help="x86 root disk controller (IDE, NVMe or SATA)")
             # QEMU -accel (kvm for real timing); empty: QEMU's default.
             p.add_argument("--accel", default="")
             # QEMU -cpu model (x86 guests); empty: QEMU's default.

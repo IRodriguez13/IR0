@@ -16,9 +16,12 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
 
 - Input: PS/2 controller, keyboard, mouse.
 - Timers: PIT, RTC, HPET, LAPIC, clock abstraction.
-- Storage: ATA core and ATA block path. Odd userspace buffers use a 512-byte
-  bounce in `drivers/storage/ata.c`; MINIX fast-path skips when dst/src is odd
-  (`fs/minix/minix_fs.c`) to avoid alignment storms.
+- Storage: IDE and AHCI in Rust (`drivers/storage/ata/`: `ata_piix.rs`,
+  `ahci.rs` over `libata.rs`), NVMe in C. IDE does bus master DMA (SFF-8038i:
+  PIIX, ICH) and falls back to PIO; AHCI runs one DMA command per port. Both
+  wait for the interrupt, poll when it does not arrive, and reset and retry a
+  command that fails. Disks are `hda`..`hdd` and `sda`.. (`smoke-x86-sata-root`,
+  `smoke-x86-ata-slow-device`, `tests/host/rust_ata.c`)
 - Network: RTL8139 and virtio-net on x86-64. ARM64 Raspberry Pi 4 uses BCM2711
   GENET v5 (`drivers/net/bcmgenet.c`, `CONFIG_DRV_NIC_BCMGENET`) with FDT
   `brcm,bcm2711-genet-v5`, DMA burst `0x08`, PHY@1 `rgmii-rxid`. Probe is honest:

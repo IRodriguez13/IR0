@@ -50,6 +50,8 @@ pub enum Op {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
+    /// Only the IDE driver has it.
+    #[cfg_attr(not(ir0_ata), allow(dead_code))]
     Pio,
     Dma,
 }

@@ -11,7 +11,7 @@ IR0_CLEAN_DIRS := build iso iso_test includes/generated
 # assets under dist/, setup/ or Documentation/ are never touched.
 IR0_CLEAN_PRODUCTS := \
 	kernel-x64.bin kernel-x64-test.bin \
-	kernel-x64.iso kernel-x64-test.iso kernel-x64-userspace.iso kernel-x64-nvme.iso \
+	kernel-x64.iso kernel-x64-test.iso kernel-x64-userspace.iso kernel-x64-nvme.iso kernel-x64-sata.iso \
 	kernel-arm64.bin kernel-arm64.img kernel-arm64-product.bin kernel-arm64-product.img \
 	kernel-x64.map kernel-arm64.map kernel-x64.disasm \
 	compile_commands.json qemu_debug.log

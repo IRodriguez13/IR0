@@ -233,7 +233,7 @@ Details: [`mandocs/en/mm.md`](mandocs/en/mm.md), [`MEMORY.md`](MEMORY.md).
 | FAT16 on `block_dev` | **Stable (secondary)** | Montable on `/dev/hdb`; `smoke-fat16-mount` in release gate; write audit `linux-abi-audit-vfs-write-fat`; **not** FAT-as-root in 0.0.1 |
 | ext2 read/write on another disk | **Stable** | `smoke-ext2-mount` |
 | GPT probe | **Stable for test** | `smoke-gpt-partition` |
-| AHCI detect/read/multi + NCQ | **Stable for test** | `smoke-ahci-read` (`AHCI_NCQ_OK` / `UNSUPPORTED`) |
+| AHCI root disk, several ports (no NCQ) | **Stable for test** | `smoke-x86-sata-root` |
 | NVMe detect+read | **Stable for test** | `smoke-nvme-read` |
 | NVMe advanced (MSI, multipath) | **Future** | backlog F7+ |
 
