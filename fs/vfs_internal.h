@@ -20,6 +20,9 @@
 #include <ir0/cleanup.h>
 #include "vfs.h"
 
+/* The room propagate_umount() works in. */
+#define PNODE_SCRATCH (2 * VFS_PATH_MAX)
+
 /* One fs_ops critical section at a time; recursive for the owner (vfs.c). */
 void vfs_fs_op_acquire(void);
 void vfs_fs_op_release(void);
@@ -36,6 +39,40 @@ static inline vfs_op_t vfs_op_begin(void)
 	vfs_fs_op_acquire();
 	return 1;
 }
+
+/*
+ * Mount tables (vfs_mount.c) for fs/pnode.c; the fs-op lock is held.
+ */
+/* Every mount namespace. */
+extern struct mnt_namespace *mnt_ns_list;
+/* The mount of @ns whose path is the longest prefix of @path, @skip aside. */
+struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
+				    const struct vfs_mount *skip);
+/* A copy of @m, not in any table: the same filesystem and view. */
+struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m);
+/* Let go of @m, in no table any more: freed, or kept while it is held. */
+void vfs_mount_drop(struct vfs_mount *m);
+
+/*
+ * Mount propagation (fs/pnode.c, Linux fs/pnode.c); the fs-op lock is held.
+ */
+int vfs_new_group_id(void);
+/*
+ * Linux propagate_mnt(): @tree, @n new mounts of the caller's table, the
+ * first one on a directory of @dest and the others below it, also goes on
+ * every peer of @dest and every slave, with copies of their own. With a
+ * shared @dest the new mounts are shared. 0, -ENOMEM or -ENAMETOOLONG,
+ * and then nothing was copied.
+ */
+int propagate_mnt(struct vfs_mount *dest, struct vfs_mount *const *tree,
+		  size_t n);
+/*
+ * Linux propagate_umount(): the mount just taken from @mountpoint, on a
+ * directory of @parent, goes from the peers and slaves of @parent too,
+ * where nothing is mounted below it. @scratch holds PNODE_SCRATCH bytes.
+ */
+void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
+		      char *scratch);
 
 /* Path of @path inside the filesystem that owns it (vfs.c). */
 int vfs_backend_path(struct vfs_ops *ops, const char *path,

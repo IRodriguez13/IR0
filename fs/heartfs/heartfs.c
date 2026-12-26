@@ -512,7 +512,7 @@ static int heartfs_mount(const char *dev, const char *dir)
     (void)dev;
     if (!dir || strcmp(dir, HEART_ROOT) != 0)
         return -EINVAL;
-    ret = vfs_bind_mount(HEART_DENNIS, HEART_DENNIS);
+    ret = vfs_bind_mount(HEART_DENNIS, HEART_DENNIS, 0);
     if (ret != 0 && ret != -EBUSY)
         return ret;
     heart_fill_meta_buffers();

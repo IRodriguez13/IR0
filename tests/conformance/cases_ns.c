@@ -32,7 +32,10 @@
 #define CONF_CLONE_SYSVSEM 0x00040000UL
 #define CLONE_ARGS_SIZE_VER0 64
 /* include/uapi/linux/mount.h */
+#define CONF_MS_BIND 4096UL
 #define CONF_MS_REC 16384UL
+#define CONF_MS_UNBINDABLE (1UL << 17)
+#define CONF_MS_SLAVE (1UL << 19)
 #define CONF_MS_PRIVATE (1UL << 18)
 #define CONF_MS_SHARED (1UL << 20)
 #define NS_BUF 8192
@@ -413,6 +416,146 @@ int ns_mnt_propagation(void)
 	}
 	EXPECT(ns_exit_code(pid), CHILD_OK);
 	EXPECT(S2(SYS_umount2, "d", 0), 0);
+	return CONF_PASS;
+}
+
+static long ns_tmpfs(const char *dir)
+{
+	return S5(SYS_mount, "none", dir, "tmpfs", 0, 0);
+}
+
+static long ns_make(const char *dir, unsigned long type)
+{
+	return S5(SYS_mount, 0, dir, 0, type, 0);
+}
+
+static long ns_bind(const char *src, const char *dst, unsigned long flags)
+{
+	return S5(SYS_mount, src, dst, 0, CONF_MS_BIND | flags, 0);
+}
+
+/*
+ * In a copy of the parent's mount namespace, where "p" is a peer of the
+ * parent's (or with @slave its slave): the parent's mount and umount at
+ * "p/sub" reach it, and its own at "p/csub" reach the parent unless @slave.
+ */
+static int propagate_child(int up, int down, int slave)
+{
+	if (S1(SYS_unshare, CONF_CLONE_NEWNS) != 0)
+		return 40;
+	if (slave && ns_make("p", CONF_MS_SLAVE) != 0)
+		return 41;
+	ns_post(up);
+	if (!ns_wait(down) || !ns_exists("p/sub/f"))
+		return 42;
+	ns_post(up);
+	if (!ns_wait(down) || ns_exists("p/sub/f"))
+		return 43;
+	if (ns_tmpfs("p/csub") != 0 || ns_touch("p/csub/g") != 0)
+		return 44;
+	ns_post(up);
+	if (!ns_wait(down) || S2(SYS_umount2, "p/csub", 0) != 0)
+		return 45;
+	ns_post(up);
+	return ns_wait(down) ? CHILD_OK : 46;
+}
+
+/*
+ * Mount events between the shared "p" and a peer (or slave) in a child. The
+ * parent posts only to a child that is still waiting.
+ */
+static int propagate_with_child(int slave)
+{
+	int up[2];
+	int down[2];
+	long pid;
+	int alive;
+	int ok;
+
+	if (S2(SYS_pipe2, up, 0) != 0 || S2(SYS_pipe2, down, 0) != 0)
+		return 0;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(propagate_child(up[1], down[0], slave));
+	ns_parent_ends(up, down);
+	alive = ns_wait(up[0]);
+	ok = alive && ns_tmpfs("p/sub") == 0 && ns_touch("p/sub/f") == 0;
+	if (alive)
+		ns_post(down[1]);
+	alive = alive && ns_wait(up[0]);
+	ok = ok && alive && S2(SYS_umount2, "p/sub", 0) == 0;
+	if (alive)
+		ns_post(down[1]);
+	alive = alive && ns_wait(up[0]);
+	ok = ok && alive && ns_exists("p/csub/g") == !slave;
+	if (alive)
+		ns_post(down[1]);
+	alive = alive && ns_wait(up[0]);
+	ok = ok && alive && !ns_exists("p/csub/g");
+	if (alive)
+		ns_post(down[1]);
+	ns_close_pipes(up, down);
+	return ns_exit_code(pid) == CHILD_OK && ok;
+}
+
+/*
+ * Mount propagation (Linux propagate_mnt(), propagate_umount()): events
+ * between peers and to slaves, in other namespaces and through bind
+ * mounts; MS_UNBINDABLE mounts are not bound, nor copied by MS_REC.
+ */
+int ns_mnt_propagate(void)
+{
+	static const char *const dirs[] = { "p", "q", "r", "u", "v" };
+	size_t i;
+
+	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, dirs[i], 0755), 0);
+	EXPECT(S1(SYS_unshare, CONF_CLONE_NEWNS), 0);
+	EXPECT(ns_make("/", CONF_MS_REC | CONF_MS_PRIVATE), 0);
+	EXPECT(ns_tmpfs("p"), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/sub", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "p/csub", 0755), 0);
+	EXPECT(ns_make("p", CONF_MS_SHARED), 0);
+	CHECK(propagate_with_child(0));
+	CHECK(propagate_with_child(1));
+
+	/* A bind of a shared mount is its peer, in the same namespace too. */
+	EXPECT(ns_bind("p", "q", 0), 0);
+	EXPECT(ns_tmpfs("p/sub"), 0);
+	EXPECT(ns_touch("p/sub/h"), 0);
+	CHECK(ns_exists("q/sub/h"));
+	EXPECT(S2(SYS_umount2, "q/sub", 0), 0);
+	CHECK(!ns_exists("p/sub/h"));
+	EXPECT(S2(SYS_umount2, "q", 0), 0);
+
+	/* An unbindable mount is not bound, whatever directory of it. */
+	EXPECT(ns_make("p", CONF_MS_UNBINDABLE), 0);
+	EXPECT_ERR(ns_bind("p", "r", 0), EINVAL);
+	EXPECT_ERR(ns_bind("p/sub", "r", CONF_MS_REC), EINVAL);
+	EXPECT(S2(SYS_umount2, "p", 0), 0);
+
+	/* MS_REC binds the mounts below, but the unbindable ones. */
+	EXPECT(ns_tmpfs("u"), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "u/in", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "u/b", 0755), 0);
+	EXPECT(ns_tmpfs("u/in"), 0);
+	EXPECT(ns_touch("u/in/x"), 0);
+	EXPECT(ns_tmpfs("u/b"), 0);
+	EXPECT(ns_touch("u/b/y"), 0);
+	EXPECT(ns_make("u/in", CONF_MS_UNBINDABLE), 0);
+	EXPECT(ns_bind("u", "v", CONF_MS_REC), 0);
+	CHECK(ns_exists("v/b/y"));
+	CHECK(ns_exists("v/in"));
+	CHECK(!ns_exists("v/in/x"));
+	EXPECT(ns_bind("u", "r", 0), 0);
+	CHECK(ns_exists("r/b"));
+	CHECK(!ns_exists("r/b/y"));
+	EXPECT(S2(SYS_umount2, "r", 0), 0);
+	EXPECT(S2(SYS_umount2, "v/b", 0), 0);
+	EXPECT(S2(SYS_umount2, "v", 0), 0);
+	EXPECT(S2(SYS_umount2, "u/b", 0), 0);
+	EXPECT(S2(SYS_umount2, "u/in", 0), 0);
+	EXPECT(S2(SYS_umount2, "u", 0), 0);
 	return CONF_PASS;
 }
 

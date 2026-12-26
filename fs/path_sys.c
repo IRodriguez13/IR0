@@ -107,6 +107,36 @@ static int mount_type_has_disk(const char *fstype)
   return 1;
 }
 
+/*
+ * Linux do_loopback(): @target shows the directory or file @source names,
+ * and with MS_REC the mounts below it.
+ */
+static int64_t mount_bind(const char *source, const char *target,
+                          unsigned long flags)
+{
+  char *source_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  stat_t src_st;
+  stat_t dst_st;
+  int rc;
+
+  if (!source_resolved)
+    return -ENOMEM;
+  if (ir0_current_cred() && !ir0_cred_is_root())
+    return -EPERM;
+  rc = ir0_resolve_kpath_at(NULL, source, source_resolved, VFS_PATH_MAX);
+  if (rc != 0)
+    return rc;
+  rc = vfs_stat(source_resolved, &src_st);
+  if (rc == 0)
+    rc = vfs_stat(target, &dst_st);
+  if (rc != 0)
+    return rc;
+  /* Linux graft_tree(): a directory only on a directory. */
+  if (S_ISDIR(src_st.st_mode) != S_ISDIR(dst_st.st_mode))
+    return -ENOTDIR;
+  return vfs_bind_mount(source_resolved, target, flags & IR0_MS_REC);
+}
+
 /* sys_mount() after the source and type strings reached the kernel. */
 static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
                              const char *fstype, unsigned long flags,
@@ -135,6 +165,12 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   /* Linux remount via flags (mount(2) MS_REMOUNT, e.g. remount read-only). */
   if (flags & IR0_MS_REMOUNT)
     return vfs_remount(mount_path, flags);
+  if (flags & IR0_MS_BIND)
+  {
+    if (!dev_copy)
+      return -EFAULT;
+    return mount_bind(dev_copy, mount_path, flags);
+  }
   /* Linux path_mount(): a propagation type changes the mount there only. */
   if (flags & IR0_MS_PROPAGATION)
     return vfs_change_propagation(mount_path, flags);
@@ -171,9 +207,6 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
       return -EINVAL;
     return vfs_remount(mount_path, remount_flags);
   }
-
-  if (flags & IR0_MS_UNSUPPORTED)
-    return -EINVAL;
 
   /* Validate device path unless pseudo device was allowed. */
   if (!dev_is_pseudo && (dev_path[0] != '/' || strlen(dev_path) >= VFS_PATH_MAX))

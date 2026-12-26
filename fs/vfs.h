@@ -101,13 +101,15 @@ struct vfs_mount {
     refcount_t mnt_count;
     /*
      * Propagation (mount --make-shared and friends): its peer group, the
-     * group it is a slave of (0: none) and MS_UNBINDABLE. They are kept,
-     * copied into a new mount namespace and shown in mountinfo; mount
-     * events do not propagate between peers.
+     * group it is a slave of (0: none) and MS_UNBINDABLE. The mounts of a
+     * group, in any namespace, are peers: a mount or umount below one of
+     * them happens below the others and below their slaves (fs/pnode.c).
      */
     int mnt_group_id;
     int mnt_master;
     uint8_t mnt_unbindable;
+    /* Set while propagate_umount() collects the mounts that go. */
+    uint8_t mnt_umount;
     struct vfs_mount *next;
 };
 
@@ -143,8 +145,6 @@ struct mnt_namespace *task_get_mnt_ns(struct process *p);
 #define IR0_MS_SHARED     (1UL << 20)
 #define IR0_MS_PROPAGATION \
     (IR0_MS_UNBINDABLE | IR0_MS_PRIVATE | IR0_MS_SLAVE | IR0_MS_SHARED)
-/* Flags that are not implemented yet — reject on new mounts. */
-#define IR0_MS_UNSUPPORTED (IR0_MS_BIND)
 
 int vfs_remount(const char *path, unsigned long flags);
 
@@ -157,11 +157,15 @@ int vfs_remount(const char *path, unsigned long flags);
 int vfs_change_propagation(const char *path, unsigned long flags);
 
 /*
- * Kernel-internal bind mount: make @target show the tree that @source names
- * on the filesystem holding it now (same fs, dev and flags, plus
- * IR0_MS_BIND). Unmounting it leaves that filesystem mounted.
+ * Bind mount (Linux do_loopback()): make @target show the tree that @source
+ * names on the filesystem holding it now (same fs, dev and flags, plus
+ * IR0_MS_BIND), and with IR0_MS_REC in @flags the mounts below @source but
+ * the unbindable ones. Each new mount keeps the peer group and master of
+ * the one it copies, and goes to the peers of @target's mount. Unmounting
+ * it leaves that filesystem mounted. 0, -EINVAL for an unbindable source,
+ * -EBUSY, -ENOMEM or -ENAMETOOLONG.
  */
-int vfs_bind_mount(const char *source, const char *target);
+int vfs_bind_mount(const char *source, const char *target, unsigned long flags);
 
 /*
  * Directory entry returned by vfs_readdir.

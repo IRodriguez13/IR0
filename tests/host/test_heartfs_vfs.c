@@ -30,8 +30,9 @@ const struct vfs_inode_ops simple_name_iops;
 static char g_bound_source[64];
 static char g_bound_target[64];
 
-int vfs_bind_mount(const char *source, const char *target)
+int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
 {
+	(void)flags;
 	strncpy(g_bound_source, source, sizeof(g_bound_source) - 1);
 	strncpy(g_bound_target, target, sizeof(g_bound_target) - 1);
 	return 0;

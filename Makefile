@@ -830,6 +830,7 @@ kernel/entry/syscall_decode.o build/test/kernel/entry/syscall_decode.o: \
 FS_OBJS = \
     fs/vfs.o \
     fs/vfs_mount.o \
+    fs/pnode.o \
     fs/vfs_file.o \
     fs/inode.o \
     fs/dcache.o \
