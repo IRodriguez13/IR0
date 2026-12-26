@@ -1163,6 +1163,87 @@ static int diskstats_has(const char *buf, long ma, long mi, const char *name)
 }
 
 /*
+ * What the disk that holds @dev has done, from /proc/diskstats: the writes
+ * and the cache flushes it completed (fields 5 and 16 of iostats.rst). A
+ * partition counts no flushes: they are on the line of its disk, before it.
+ */
+static int disk_done(dev_t dev, long *writes, long *flushes)
+{
+	const char *disk = "";
+	size_t disk_len = 0;
+	const char *line;
+	long ma, mi, n;
+	size_t len;
+	int field;
+
+	if (slurp("/proc/diskstats") <= 0)
+		return 0;
+	for (line = g_buf; *line; line += *line == '\n')
+	{
+		const char *p = line;
+
+		ma = parse_num(p, &p);
+		mi = parse_num(p, &p);
+		while (*p == ' ')
+			p++;
+		for (len = 0; p[len] && p[len] != ' ' && p[len] != '\n'; len++)
+			;
+		if (!disk_len || len <= disk_len || !rt_memeq(p, disk, disk_len))
+		{
+			disk = p;
+			disk_len = len;
+		}
+		if (ma == (long)major(dev) && mi == (long)minor(dev))
+		{
+			p = disk + disk_len;
+			for (field = 1; field <= 16; field++)
+			{
+				n = parse_num(p, &p);
+				if (field == 5)
+					*writes = n;
+			}
+			*flushes = n;
+			return 1;
+		}
+		while (*line && *line != '\n')
+			line++;
+	}
+	return 0;
+}
+
+/*
+ * fsync(2) and fdatasync(2) write the file's data to the disk and then have
+ * the disk empty its own volatile cache (Linux blkdev_issue_flush()): without
+ * that a power cut loses what they reported as stored. The root disk of every
+ * guest of this suite has such a cache; one without it is sent no flush.
+ */
+int fs_fsync_flushes_disk(void)
+{
+	static const int calls[] = { SYS_fsync, SYS_fdatasync };
+	long writes, flushes, writes_after, flushes_after;
+	struct stat st;
+	unsigned int i;
+	long fd;
+
+	ensure_proc();
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, ".", &st, 0), 0);
+	if (major(st.st_dev) == 0)
+		return CONF_TCONF; /* no disk of its own: tmpfs, btrfs */
+	OK(fd, conf_creat("f", 0));
+	for (i = 0; i < sizeof(calls) / sizeof(calls[0]); i++)
+	{
+		CHECK(disk_done(st.st_dev, &writes, &flushes));
+		EXPECT(S3(SYS_write, fd, "data", 4), 4);
+		EXPECT(S1(calls[i], fd), 0);
+		CHECK(disk_done(st.st_dev, &writes_after, &flushes_after));
+		CHECK(writes_after > writes);
+		CHECK(flushes_after > flushes);
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
  * Every disk and partition /proc/partitions names is in /sys/class/block
  * (disks also in /sys/block), with the dev number stat(2) gives its node
  * in /dev, and in /proc/diskstats on a line of the same numbers.

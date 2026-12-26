@@ -48,6 +48,7 @@
 #define NVME_ADMIN_CREATE_SQ 0x01
 #define NVME_ADMIN_CREATE_CQ 0x05
 #define NVME_ADMIN_IDENTIFY  0x06
+#define NVME_IO_FLUSH        0x00
 #define NVME_IO_WRITE        0x01
 #define NVME_IO_READ         0x02
 
@@ -57,6 +58,10 @@
 #define NVME_CQ_BYTES    (NVME_Q_DEPTH * 16u)
 #define NVME_BAR_PAGES   8u
 #define NVME_IDENT_BYTES 4096u
+
+/* Identify Controller, VWC: bit 0, the controller has a volatile write cache. */
+#define NVME_ID_CTRL_VWC      525u
+#define NVME_CTRL_VWC_PRESENT (1u << 0)
 
 /*
  * How long a command may take (Linux nvme_io_timeout), and a bound on the
@@ -105,6 +110,7 @@ struct nvme_ctrl
 	uint16_t next_cid;
 	int ready;
 	int registered;
+	int write_cache;		/* volatile: what is written needs a flush */
 	struct device *pci;		/* its PCI function in /sys */
 	struct device *ctrl;		/* nvme0, the controller */
 	uint8_t asq_mem[4096] __attribute__((aligned(4096)));
@@ -368,10 +374,34 @@ static int nvme_backend_write(void *ctx, uint64_t lba, uint32_t count,
 	return nvme_rw(c, lba, count, (void *)(uintptr_t)buf, 1);
 }
 
+/*
+ * Every write completed before this command is on the medium when it
+ * completes (NVMe 1.4, 6.8; Linux nvme_setup_flush()). It takes the namespace
+ * the writes went to and no data.
+ */
+static int nvme_backend_flush(void *ctx)
+{
+	struct nvme_ctrl *c = ctx;
+	struct nvme_cmd cmd;
+
+	if (!c || !c->ready)
+		return -EIO;
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.cdw0 = NVME_IO_FLUSH;
+	cmd.nsid = 1;
+	return nvme_submit_io(c, &cmd);
+}
+
 static const struct ir0_block_ops nvme_block_ops = {
 	.read = nvme_backend_read,
 	.write = nvme_backend_write,
-	.flush = NULL,
+	.flush = nvme_backend_flush,
+};
+
+/* Without a volatile write cache a completed write is on the medium. */
+static const struct ir0_block_ops nvme_write_through_ops = {
+	.read = nvme_backend_read,
+	.write = nvme_backend_write,
 };
 
 /* Linux's nvme class: one device per controller, its namespaces below. */
@@ -385,7 +415,7 @@ static void nvme_register_block(struct nvme_ctrl *c)
 		return;
 	memset(&dev, 0, sizeof(dev));
 	dev.ctx = c;
-	dev.ops = &nvme_block_ops;
+	dev.ops = c->write_cache ? &nvme_block_ops : &nvme_write_through_ops;
 	dev.info.sector_size = c->sector_size;
 	dev.info.max_sectors_per_io = c->max_io_bytes / c->sector_size;
 	dev.info.sector_count = c->nsectors;
@@ -478,6 +508,9 @@ static int nvme_controller_init(struct nvme_ctrl *c)
 		if (mdts < c->max_io_bytes)
 			c->max_io_bytes = (uint32_t)mdts;
 	}
+
+	/* Read now: the namespace's data takes the place of the controller's. */
+	c->write_cache = (c->ident[NVME_ID_CTRL_VWC] & NVME_CTRL_VWC_PRESENT) != 0;
 
 	ret = nvme_identify(c, 1, 0); /* namespace 1 */
 	if (ret < 0)
