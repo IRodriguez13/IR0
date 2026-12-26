@@ -571,7 +571,7 @@ impl Handler for Console {
     fn handle(&self) {
         let control = {
             let core = self.core.lock();
-            if !core.transport.ack_interrupt() {
+            if core.transport.ack_interrupt().is_none() {
                 return;
             }
             core.control_rx.queue.has_used()

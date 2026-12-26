@@ -157,7 +157,7 @@ impl Tx {
 
 impl Handler for Card {
     fn handle(&self) {
-        let ours = self.tx.lock().as_ref().is_some_and(|tx| tx.transport.ack_interrupt());
+        let ours = self.tx.lock().as_ref().is_some_and(|tx| tx.transport.ack_interrupt().is_some());
         if ours {
             self.service();
         }

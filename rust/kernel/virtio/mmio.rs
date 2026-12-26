@@ -4,6 +4,7 @@
 
 use crate::errno::{Result, ENODEV};
 use crate::mmio::Regs;
+use crate::virtio::Cause;
 
 const MAGIC: usize = 0x000;
 const VERSION: usize = 0x004;
@@ -91,6 +92,10 @@ impl MmioTransport {
         self.regs.read8(CONFIG + off)
     }
 
+    pub fn config_write32(&self, off: usize, value: u32) {
+        self.regs.write32(CONFIG + off, value);
+    }
+
     pub fn config_write8(&self, off: usize, value: u8) {
         self.regs.write8(CONFIG + off, value);
     }
@@ -118,10 +123,10 @@ impl MmioTransport {
     }
 
     /// Take the interrupt: the line stays raised until it is acknowledged.
-    /// False: the device had not raised it.
-    pub fn ack_interrupt(&self) -> bool {
+    /// None: the device had not raised it.
+    pub fn ack_interrupt(&self) -> Option<Cause> {
         let pending = self.regs.read32(INTERRUPT_STATUS);
         self.regs.write32(INTERRUPT_ACK, pending);
-        pending != 0
+        Cause::of(pending)
     }
 }

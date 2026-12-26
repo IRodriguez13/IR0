@@ -7,6 +7,7 @@ use crate::errno::{Result, EIO, ENODEV, ENXIO};
 use crate::irq::Msi;
 use crate::mmio::Regs;
 use crate::pci::{Function, Msix};
+use crate::virtio::Cause;
 
 const VENDOR: u16 = 0x1af4;
 /// Transitional devices: 0x1000..=0x103f, the type in the subsystem id.
@@ -45,8 +46,10 @@ const QUEUE_DRIVER: usize = 0x28;
 const QUEUE_DEVICE: usize = 0x30;
 const COMMON_SIZE: usize = 0x38;
 const NO_VECTOR: u16 = 0xffff;
-/// Every queue and the configuration change share MSI-X entry 0.
+/// Every queue shares MSI-X entry 0, and so does the configuration change
+/// unless split_config_irq() gave it entry 1.
 const VECTOR: u16 = 0;
+const CONFIG_VECTOR: u16 = 1;
 
 pub struct PciTransport {
     pub(crate) function: Function,
@@ -62,7 +65,7 @@ pub struct PciTransport {
 /// How the device interrupts.
 enum Interrupt {
     /// A message of its own, through its MSI-X table.
-    Message { msix: Msix, msi: Msi },
+    Message { msix: Msix, msi: Msi, config: Option<Msi> },
     /// Its INTx pin, on a line that other functions may raise too. The ISR
     /// status byte tells: not 0 when this device did, and reading it lowers
     /// the pin.
@@ -74,7 +77,7 @@ impl Interrupt {
     /// what -nic gives, and in VirtualBox.
     fn of(function: &Function, isr: Option<Regs>) -> Result<Self> {
         let message = || -> Result<Self> {
-            Ok(Self::Message { msix: function.msix()?, msi: Msi::alloc()? })
+            Ok(Self::Message { msix: function.msix()?, msi: Msi::alloc()?, config: None })
         };
         message().or_else(|_| {
             let irq = function.irq_line().ok_or(ENXIO)?;
@@ -186,6 +189,12 @@ impl PciTransport {
         self.device.map_or(!0, |d| d.read8(off))
     }
 
+    pub fn config_write32(&self, off: usize, value: u32) {
+        if let Some(d) = self.device {
+            d.write32(off, value);
+        }
+    }
+
     pub fn config_write8(&self, off: usize, value: u8) {
         if let Some(d) = self.device {
             d.write8(off, value);
@@ -202,10 +211,13 @@ impl PciTransport {
 
     /// Route the configuration interrupt and the device's messages before
     /// the first queue: the vector must be set while it is disabled.
-    fn route_vector(&self, msix: &Msix, msi: &Msi) -> Result {
+    fn route_vector(&self, msix: &Msix, msi: &Msi, config: Option<&Msi>) -> Result {
         msix.route(VECTOR, msi)?;
+        if let Some(config) = config {
+            msix.route(CONFIG_VECTOR, config)?;
+        }
         msix.enable();
-        self.common.write16(MSIX_CONFIG, VECTOR);
+        self.common.write16(MSIX_CONFIG, if config.is_some() { CONFIG_VECTOR } else { VECTOR });
         if self.common.read16(MSIX_CONFIG) == NO_VECTOR {
             return Err(EIO);
         }
@@ -213,8 +225,8 @@ impl PciTransport {
     }
 
     pub fn queue_enable(&self, index: u16, size: u16, rings: (u64, u64, u64)) -> Result {
-        if let (0, Interrupt::Message { msix, msi }) = (index, &self.interrupt) {
-            self.route_vector(msix, msi)?;
+        if let (0, Interrupt::Message { msix, msi, config }) = (index, &self.interrupt) {
+            self.route_vector(msix, msi, config.as_ref())?;
         }
         self.common.write16(QUEUE_SELECT, index);
         self.common.write16(QUEUE_SIZE, size);
@@ -239,11 +251,24 @@ impl PciTransport {
     }
 
     /// Only the device's own messages come, and need no acknowledgement; on
-    /// a line, false says that another function raised it.
-    pub fn ack_interrupt(&self) -> bool {
+    /// a line, None says that another function raised it. The message does
+    /// not tell its cause: with one for both, it may be the configuration.
+    pub fn ack_interrupt(&self) -> Option<Cause> {
         match &self.interrupt {
-            Interrupt::Message { .. } => true,
-            Interrupt::Line { isr, .. } => isr.read8(0) != 0,
+            Interrupt::Message { config, .. } => Some(Cause { config: config.is_none() }),
+            Interrupt::Line { isr, .. } => Cause::of(isr.read8(0) as u32),
+        }
+    }
+
+    /// Give configuration changes a message of their own, before the first
+    /// queue: its IRQ, or None where they come with the queues'.
+    pub fn split_config_irq(&mut self) -> Option<u32> {
+        match &mut self.interrupt {
+            Interrupt::Message { msix, config, .. } if msix.entries() > CONFIG_VECTOR => {
+                *config = Msi::alloc().ok();
+                config.as_ref().map(|msi| msi.irq())
+            }
+            _ => None,
         }
     }
 

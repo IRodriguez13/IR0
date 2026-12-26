@@ -47,6 +47,22 @@ pub struct Channel {
     link: SpinLock<Option<Link>>,
     irq: SpinLock<Option<Registration>>,
     lanes: [Lane; MAX_QUEUES],
+    config: ConfigChange,
+}
+
+/// The configuration changes of a device whose driver wants them (Linux
+/// virtio_driver.config_changed()).
+struct ConfigChange {
+    wanted: AtomicBool,
+    changed: Completion,
+    /// Their own interrupt, where the transport has one for them.
+    irq: SpinLock<Option<Registration>>,
+}
+
+impl Handler for ConfigChange {
+    fn handle(&self) {
+        self.changed.complete();
+    }
 }
 
 /// How long a caller waits for the device.
@@ -64,7 +80,47 @@ impl Channel {
             link: SpinLock::new(None),
             irq: SpinLock::new(None),
             lanes: [const { Lane::new() }; MAX_QUEUES],
+            config: ConfigChange {
+                wanted: AtomicBool::new(false),
+                changed: Completion::new(),
+                irq: SpinLock::new(None),
+            },
         }
+    }
+
+    /// start() for a driver that calls wait_config_change().
+    pub fn start_with_config(
+        &'static self,
+        mut transport: Transport,
+        sizes: &[u16],
+        name: &'static CStr,
+    ) -> Result {
+        if let Some(irq) = transport.split_config_irq() {
+            match irq::request(irq, &self.config, name) {
+                Ok(r) => *self.config.irq.lock() = Some(r),
+                Err(err) => {
+                    transport.fail();
+                    return Err(err);
+                }
+            }
+        }
+        self.config.wanted.store(true, Ordering::Release);
+        self.start(transport, sizes, name)
+    }
+
+    /// Sleep until the device says that its configuration changed. It may
+    /// not have: the driver reads what it cares about.
+    pub fn wait_config_change(&self) {
+        let _ = self.config.changed.wait_killable();
+    }
+
+    /// The device configuration at `off`; ENODEV before start().
+    pub fn config_read32(&self, off: usize) -> Result<u32> {
+        self.link.lock().as_ref().map(|l| l.transport.config_read32(off)).ok_or(ENODEV)
+    }
+
+    pub fn config_write32(&self, off: usize, value: u32) -> Result {
+        self.link.lock().as_ref().map(|l| l.transport.config_write32(off, value)).ok_or(ENODEV)
     }
 
     /// Take a negotiated device: queue i of up to `sizes[i]` entries, the
@@ -175,8 +231,11 @@ impl Handler for Channel {
         let Some(link) = guard.as_mut() else {
             return;
         };
-        if !link.transport.ack_interrupt() {
+        let Some(cause) = link.transport.ack_interrupt() else {
             return;
+        };
+        if cause.config && self.config.wanted.load(Ordering::Acquire) {
+            self.config.changed.complete();
         }
         for (queue, lane) in link.queues.iter_mut().zip(self.lanes.iter()) {
             let Some(queue) = queue.as_mut() else {

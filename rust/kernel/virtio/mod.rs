@@ -36,6 +36,21 @@ pub const ID_9P: u32 = 9;
 pub const ID_GPU: u32 = 16;
 pub const ID_INPUT: u32 = 18;
 
+/// Why a device interrupted, as far as the transport can tell.
+#[derive(Clone, Copy)]
+pub struct Cause {
+    /// Its configuration changed, or may have.
+    pub config: bool,
+}
+
+impl Cause {
+    /// From the ISR status (4.1.4.5) or InterruptStatus (4.2.2): bit 0, a
+    /// queue; bit 1, the configuration.
+    fn of(status: u32) -> Option<Self> {
+        (status != 0).then_some(Self { config: status & 2 != 0 })
+    }
+}
+
 pub enum Transport {
     Pci(pci::PciTransport),
     Mmio(mmio::MmioTransport),
@@ -109,15 +124,29 @@ impl Transport {
         each!(self, t => t.config_write8(off, value))
     }
 
+    /// Device configuration the driver writes (virtio-gpu's events_clear).
+    pub fn config_write32(&self, off: usize, value: u32) {
+        each!(self, t => t.config_write32(off, value))
+    }
+
     pub fn notify(&self, queue: &Queue) {
         each!(self, t => t.notify(queue.index()))
     }
 
-    /// First thing in the interrupt handler. False: another device on the
+    /// First thing in the interrupt handler. None: another device on the
     /// line raised it, there is nothing to do.
     #[must_use]
-    pub fn ack_interrupt(&self) -> bool {
+    pub fn ack_interrupt(&self) -> Option<Cause> {
         each!(self, t => t.ack_interrupt())
+    }
+
+    /// Before the first queue: an IRQ for configuration changes alone, so
+    /// that the queues' never has to ask. None: both come on irq().
+    fn split_config_irq(&mut self) -> Option<u32> {
+        match self {
+            Transport::Pci(t) => t.split_config_irq(),
+            Transport::Mmio(_) => None,
+        }
     }
 
     fn status(&self) -> u8 {
