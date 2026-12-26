@@ -800,6 +800,28 @@ int64_t sys_chroot(const char *path)
   return 0;
 }
 
+int64_t sys_pivot_root(const char *new_root, const char *put_old)
+{
+  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!new_resolved)
+    return -ENOMEM;
+  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!old_resolved)
+    return -ENOMEM;
+  int64_t ret;
+
+  if (!process_get_current() || !new_root || !put_old)
+    return -EFAULT;
+  ret = ir0_resolve_user_path(new_root, new_resolved, VFS_PATH_MAX);
+  if (ret != 0)
+    return ret;
+  ret = ir0_resolve_user_path(put_old, old_resolved, VFS_PATH_MAX);
+  if (ret != 0)
+    return ret;
+  /* Linux SYSCALL_DEFINE2(pivot_root): path_pivot_root() after lookup. */
+  return vfs_pivot_root(new_resolved, old_resolved);
+}
+
 int64_t sys_utimensat(int dirfd, const char *pathname,
                       const struct timespec *times, int flags)
 {

@@ -73,6 +73,11 @@ int get_fs_root(struct process *p, struct path *root);
 /* The calling task's cwd or root becomes @path (takes its own reference). */
 void set_fs_pwd(const struct path *path);
 void set_fs_root(const struct path *path);
+/*
+ * Linux chroot_fs_refs(): every task whose root or cwd is @old_root
+ * takes @new_root instead (pivot_root).
+ */
+void chroot_fs_refs(const struct path *old_root, const struct path *new_root);
 
 /*
  * The name of @path in the mount table's tree (the walk's names, chroot

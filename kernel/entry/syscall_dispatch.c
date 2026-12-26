@@ -201,6 +201,7 @@ WRAP3(sys_exec, const char *, char *const *, char *const *)
 WRAP5(sys_execveat, int, const char *, char *const *, char *const *, int)
 WRAP1(sys_chdir, const char *)
 WRAP1(sys_chroot, const char *)
+WRAP2(sys_pivot_root, const char *, const char *)
 WRAP1(sys_fchdir, int)
 WRAP5(sys_mount, const char *, const char *, const char *, unsigned long,
       const void *)
@@ -387,6 +388,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_CHOWN] = wrap_sys_chown;
   syscall_semantic_table[IR0_SYSCALL_LCHOWN] = wrap_sys_lchown;
   syscall_semantic_table[IR0_SYSCALL_CHROOT] = wrap_sys_chroot;
+  syscall_semantic_table[IR0_SYSCALL_PIVOT_ROOT] = wrap_sys_pivot_root;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETTIME] = wrap_sys_clock_gettime;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_GETRES] = wrap_sys_clock_getres;
   syscall_semantic_table[IR0_SYSCALL_CLOCK_SETTIME] = wrap_sys_clock_settime;

@@ -31,6 +31,7 @@
 #include <ir0/process.h>
 #include <ir0/mnt_namespace.h>
 #include <ir0/nsproxy.h>
+#include <ir0/fs_struct.h>
 #include <string.h>
 #include "vfs_internal.h"
 
@@ -1187,6 +1188,7 @@ static int vfs_umount_locked(const char *path, int flags)
     char *scratch __free(kfree) = kmalloc(PNODE_SCRATCH);
     struct vfs_mount *victim;
     struct vfs_mount *below;
+    struct vfs_mount *m;
     int ret;
 
     if (!mount_path || !scratch)
@@ -1201,11 +1203,30 @@ static int vfs_umount_locked(const char *path, int flags)
         return ret;
 
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-    if (strcmp(mount_path, "/") == 0)
-        return -EBUSY;
     victim = vfs_mount_at(mount_path, strlen(mount_path));
     if (!victim)
         return -EINVAL; /* no mount point */
+    if (strcmp(mount_path, "/") == 0)
+    {
+        struct vfs_mount *under;
+
+        /*
+         * Linux pivot_root(".", "."): the old root is stacked on /.
+         * umount2(".", MNT_DETACH) peels that top mount. A lone root
+         * stays busy.
+         */
+        under = NULL;
+        for (m = *mount_head(); m; m = m->next)
+        {
+            if (m != victim && strcmp(m->path, "/") == 0)
+            {
+                under = m;
+                break;
+            }
+        }
+        if (!under)
+            return -EBUSY;
+    }
 
     if (flags & IR0_MNT_DETACH)
     {
@@ -1411,8 +1432,10 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     if (strcmp(new_path, "/") == 0)
         return -EBUSY;
     new_len = strlen(new_path);
-    if (strncmp(old_path, new_path, new_len) != 0 ||
-        old_path[new_len] != '/')
+    /* pivot_root(2): put_old is at or underneath new_root. */
+    if (strcmp(old_path, new_path) != 0 &&
+        (strncmp(old_path, new_path, new_len) != 0 ||
+         old_path[new_len] != '/'))
         return -EINVAL;
     if (vfs_stat(new_path, &st) != 0 || !S_ISDIR(st.st_mode) ||
         vfs_stat(old_path, &st) != 0 || !S_ISDIR(st.st_mode))
@@ -1422,6 +1445,52 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     new_mount = vfs_mount_exact(new_path);
     if (!new_mount)
         return -EINVAL;
+
+    /*
+     * systemd mount_switch_root() calls pivot_root(".", ".") after
+     * chdir(new_root). The old root then stacks on / until umount.
+     */
+    if (strcmp(old_path, new_path) == 0)
+    {
+        struct path old_fs_root;
+        struct path new_fs_root;
+        struct vfs_mount *old_root_mnt = vfs_mount_exact("/");
+        size_t prefix = strlen(new_path);
+
+        if (!old_root_mnt || old_root_mnt == new_mount)
+            return -EBUSY;
+        old_fs_root.mnt = old_root_mnt;
+        old_fs_root.dentry = old_root_mnt->mnt_root;
+        for (m = *mount_head(); m; m = m->next)
+        {
+            if (m == new_mount)
+            {
+                m->path[0] = '/';
+                m->path[1] = '\0';
+            }
+            else if (vfs_path_below(m->path, new_path))
+            {
+                const char *suffix = m->path + prefix;
+
+                if (strlen(suffix) + 1 > sizeof(m->path))
+                    return -ENAMETOOLONG;
+                memmove(m->path, suffix, strlen(suffix) + 1);
+            }
+        }
+        new_mount->mnt_parent = NULL;
+        old_root_mnt->mnt_parent = new_mount;
+        if (*mount_head() != old_root_mnt)
+        {
+            vfs_unhash_mount(old_root_mnt);
+            old_root_mnt->next = *mount_head();
+            *mount_head() = old_root_mnt;
+        }
+        new_fs_root.mnt = mntget(new_mount);
+        new_fs_root.dentry = dget(new_mount->mnt_root);
+        chroot_fs_refs(&old_fs_root, &new_fs_root);
+        path_put(&new_fs_root);
+        return 0;
+    }
 
     for (m = *mount_head(); m; m = m->next)
     {
@@ -1442,14 +1511,29 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
         }
     }
 
-    for (m = *mount_head(); m; m = m->next)
     {
-        if (vfs_pivot_mount_path(m, new_mount, new_path,
-                                 old_path + new_len,
-                                 candidate, VFS_PATH_MAX) != 0)
-            return -EIO;
-        strncpy(m->path, candidate, sizeof(m->path) - 1);
-        m->path[sizeof(m->path) - 1] = '\0';
+        struct path old_fs_root;
+        struct path new_fs_root;
+        struct vfs_mount *old_root_mnt = vfs_mount_exact("/");
+
+        old_fs_root.mnt = old_root_mnt;
+        old_fs_root.dentry = old_root_mnt ? old_root_mnt->mnt_root : NULL;
+        for (m = *mount_head(); m; m = m->next)
+        {
+            if (vfs_pivot_mount_path(m, new_mount, new_path,
+                                     old_path + new_len,
+                                     candidate, VFS_PATH_MAX) != 0)
+                return -EIO;
+            strncpy(m->path, candidate, sizeof(m->path) - 1);
+            m->path[sizeof(m->path) - 1] = '\0';
+        }
+        for (m = *mount_head(); m; m = m->next)
+            m->mnt_parent = vfs_parent_for_new(current_mnt_ns(), m->path, m);
+        /* Linux path_pivot_root(): tasks on the old root take the new one. */
+        new_fs_root.mnt = mntget(new_mount);
+        new_fs_root.dentry = dget(new_mount->mnt_root);
+        chroot_fs_refs(&old_fs_root, &new_fs_root);
+        path_put(&new_fs_root);
     }
     return 0;
 }

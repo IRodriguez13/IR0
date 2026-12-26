@@ -626,6 +626,78 @@ int fs_move_mount(void)
 	return CONF_PASS;
 }
 
+/*
+ * pivot_root(2) (Linux path_pivot_root(), pivot_root(2)): new_root becomes
+ * /, the old root moves to put_old. put_old may be new_root itself
+ * (pivot_root(".", ".")). systemd-udevd and logind use that form;
+ * EINVAL or ENOSYS there is 226/NAMESPACE.
+ */
+int fs_pivot_root(void)
+{
+	struct stat st;
+	long fd;
+	long pid;
+	int status = 0;
+	long r;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "nr", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "nr", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "nr/old", 0755), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "nr/marker", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		/* A private mount tree: pivoting the guest root would wreck init. */
+		if (S1(SYS_unshare, 0x00020000UL) != 0)
+			rt_exit(10);
+		r = S2(SYS_pivot_root, "nr", "nr/old");
+		if (r == -ENOSYS)
+			rt_exit(2);
+		if (r != 0)
+			rt_exit(3);
+		if (S1(SYS_chdir, "/") != 0)
+			rt_exit(4);
+		if (S4(SYS_newfstatat, AT_FDCWD, "/marker", &st, 0) != 0)
+			rt_exit(5);
+		if (S4(SYS_newfstatat, AT_FDCWD, "/old", &st, 0) != 0)
+			rt_exit(6);
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT((status >> 8) & 0xff, 0);
+	/*
+	 * systemd mount_switch_root(): chdir(new_root), pivot_root(".", "."),
+	 * umount2(".", MNT_DETACH). The old root is stacked on / and peeled.
+	 */
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		if (S1(SYS_unshare, 0x00020000UL) != 0)
+			rt_exit(10);
+		if (S1(SYS_chdir, "nr") != 0)
+			rt_exit(11);
+		r = S2(SYS_pivot_root, ".", ".");
+		if (r == -ENOSYS)
+			rt_exit(2);
+		if (r != 0)
+			rt_exit(3);
+		if (S2(SYS_umount2, ".", UMOUNT_DETACH) != 0)
+			rt_exit(7);
+		if (S1(SYS_chdir, "/") != 0)
+			rt_exit(4);
+		if (S4(SYS_newfstatat, AT_FDCWD, "/marker", &st, 0) != 0)
+			rt_exit(5);
+		rt_exit(0);
+	}
+	CHECK(pid > 0);
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT((status >> 8) & 0xff, 0);
+	EXPECT(S2(SYS_umount2, "nr", 0), 0);
+	return CONF_PASS;
+}
+
 /* A filesystem with an open file cannot be unmounted (Linux do_umount). */
 int fs_umount_busy(void)
 {

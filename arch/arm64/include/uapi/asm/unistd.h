@@ -44,6 +44,7 @@
 #define __NR_renameat                38
 #define __NR_umount2                 39
 #define __NR_mount                   40
+#define __NR_pivot_root              41
 #define __NR_statfs                  43
 #define __NR_fstatfs                 44
 #define __NR_truncate                45

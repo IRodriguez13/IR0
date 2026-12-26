@@ -17,6 +17,7 @@
 #include <ir0/kmem.h>
 #include <ir0/process.h>
 #include <ir0/spinlock.h>
+#include <ir0/mnt_namespace.h>
 #include <string.h>
 #include "vfs.h"
 #include "vfs_internal.h"
@@ -209,6 +210,45 @@ void set_fs_pwd(const struct path *path)
 void set_fs_root(const struct path *path)
 {
 	set_fs_path(0, path);
+}
+
+/* Linux replace_path(): @p becomes @neu when it is @old. Hits, 0 or 1. */
+static int replace_path(struct path *p, const struct path *old,
+			const struct path *neu)
+{
+	if (p->dentry != old->dentry || p->mnt != old->mnt)
+		return 0;
+	path_get(neu);
+	path_put(p);
+	*p = *neu;
+	return 1;
+}
+
+void chroot_fs_refs(const struct path *old_root, const struct path *new_root)
+{
+	pid_t pid = 0;
+	process_t *p;
+	struct mnt_namespace *ns = current_mnt_ns();
+
+	if (!old_root || !new_root)
+		return;
+	while ((p = find_get_next_task(pid)) != NULL)
+	{
+		struct mnt_namespace *pns = task_get_mnt_ns(p);
+		unsigned long flags;
+
+		pid = p->task.pid;
+		if (pns == ns && p->fs)
+		{
+			flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+			(void)replace_path(&p->fs->root, old_root, new_root);
+			(void)replace_path(&p->fs->pwd, old_root, new_root);
+			ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+		}
+		if (pns)
+			put_mnt_ns(pns);
+		put_task_struct(p);
+	}
 }
 
 /*
