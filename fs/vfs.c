@@ -45,6 +45,9 @@ void vfs_fs_op_acquire(void)
 
 void vfs_fs_op_release(void)
 {
+	/* Nobody walks the mount tables any more: what was let go can go. */
+	if (vfs_fs_op_depth == 1)
+		vfs_reap();
 	if (--vfs_fs_op_depth == 0)
 		mutex_unlock(&vfs_fs_op_lock);
 }

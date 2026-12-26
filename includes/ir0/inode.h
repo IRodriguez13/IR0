@@ -36,6 +36,7 @@ struct super_block
 	dev_t s_dev;  /* st_dev of its files: the disk's, or 0:N without one */
 	int s_count;  /* mount entries using it */
 	int s_inodes; /* cached inodes: umount is EBUSY while any is held */
+	int s_detached; /* a mount of it left the tables (fs-op lock) */
 	/* The name its backend was mounted at, which umount gives it back. */
 	char *s_backend;
 };

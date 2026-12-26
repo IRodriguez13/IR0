@@ -211,22 +211,26 @@ void iput(struct inode *inode)
 	flags = ir0_spin_lock_irqsave(&icache_lock);
 	last = --inode->i_count == 0;
 	if (last)
-	{
 		icache_unhash(inode);
-		inode->i_sb->s_inodes--;
-	}
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 	if (!last)
 		return;
 	/* Linux evict(): an unlinked file goes with its last reference. */
 	{
-		const struct vfs_inode_ops *iops = inode->i_sb->s_op->iops;
+		struct super_block *sb = inode->i_sb;
+		const struct vfs_inode_ops *iops = sb->s_op->iops;
 
 		vfs_fs_op_acquire();
 		if ((inode->i_state & I_ORPHAN) && iops->evict)
 			iops->evict(inode);
 		if (iops->release)
 			iops->release(inode);
+		/* Until here the inode keeps @sb. */
+		flags = ir0_spin_lock_irqsave(&icache_lock);
+		sb->s_inodes--;
+		ir0_spin_unlock_irqrestore(&icache_lock, flags);
+		if (sb->s_detached)
+			vfs_reap_later();
 		vfs_fs_op_release();
 	}
 	kfree(inode);

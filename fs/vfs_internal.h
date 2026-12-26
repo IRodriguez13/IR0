@@ -50,8 +50,15 @@ struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
 				    const struct vfs_mount *skip);
 /* A copy of @m, not in any table: the same filesystem and view. */
 struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m);
-/* Let go of @m, in no table any more: freed, or kept while it is held. */
+/* Let go of @m, in no table any more: it goes once nothing holds it. */
 void vfs_mount_drop(struct vfs_mount *m);
+/*
+ * Something a detached mount or its filesystem was held by is gone:
+ * vfs_reap() looks at the end of this operation. fs-op lock held.
+ */
+void vfs_reap_later(void);
+/* Free what nothing holds; for vfs_fs_op_release() alone. */
+void vfs_reap(void);
 
 /*
  * Mount propagation (fs/pnode.c, Linux fs/pnode.c); the fs-op lock is held.

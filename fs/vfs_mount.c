@@ -15,6 +15,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "vfs.h"
+#include <ir0/atomic.h>
 #include <ir0/capability.h>
 #include <ir0/kmem.h>
 #include <ir0/cred.h>
@@ -45,10 +46,15 @@ struct mnt_namespace init_mnt_ns = {
 /* Every mount namespace, for the names their filesystems answer to. */
 struct mnt_namespace *mnt_ns_list = &init_mnt_ns;
 /*
- * Mounts of namespaces that are gone, still referenced (a file opened in
- * one): each goes at the first table change after its last reference.
+ * Mounts in no table any more, and namespaces nothing holds. vfs_reap()
+ * frees them at the end of the VFS operation that let them go, or, for a
+ * mount still in use then, of the one that drops its last reference. The
+ * fs-op lock guards the lists; nr_detached is for mntput(), without it.
  */
 static struct vfs_mount *detached_mounts;
+static atomic_t nr_detached = ATOMIC_INIT(0);
+static struct mnt_namespace *dead_mnt_ns;
+static int reap_pending;
 
 struct mnt_namespace *current_mnt_ns(void)
 {
@@ -94,6 +100,11 @@ struct vfs_mount *vfs_find_mount(const char *path)
     return vfs_ns_find_mount(current_mnt_ns(), path, NULL);
 }
 
+void vfs_reap_later(void)
+{
+    reap_pending = 1;
+}
+
 struct vfs_mount *mntget(struct vfs_mount *m)
 {
     if (m)
@@ -103,8 +114,14 @@ struct vfs_mount *mntget(struct vfs_mount *m)
 
 void mntput(struct vfs_mount *m)
 {
-    if (m)
-        (void)refcount_dec_and_test(&m->mnt_count);
+    if (!m || !refcount_dec_and_test(&m->mnt_count))
+        return;
+    /* @m may be gone now. The full barrier pairs with vfs_mount_drop()'s. */
+    if (atomic_read(&nr_detached) == 0)
+        return;
+    vfs_fs_op_acquire();
+    vfs_reap_later();
+    vfs_fs_op_release();
 }
 
 struct vfs_mount *vfs_mount_at(const char *path, size_t len)
@@ -490,37 +507,82 @@ static int vfs_sb_umount(struct vfs_mount *m)
 }
 
 /*
- * Let go of @m, in no table any more: freed now when nothing holds it, else
- * kept on detached_mounts. fs-op lock held.
+ * Let go of @m, in no table any more: it goes when nothing holds it, at the
+ * end of this operation at the earliest. fs-op lock held.
  */
 void vfs_mount_drop(struct vfs_mount *m)
 {
-    if (refcount_read(&m->mnt_count) > 0 || !vfs_sb_idle(m))
-    {
-        m->next = detached_mounts;
-        detached_mounts = m;
-        return;
-    }
-    (void)vfs_sb_umount(m);
-    vfs_mount_free(m);
+    m->next = detached_mounts;
+    if (m->sb)
+        m->sb->s_detached = 1;
+    detached_mounts = m;
+    /*
+     * Fully ordered: a mntput() that still reads 0 dropped its reference
+     * before vfs_reap() looks at the count.
+     */
+    (void)atomic_add_return(1, &nr_detached);
+    vfs_reap_later();
 }
 
-/* Free the detached mounts nothing holds any more. fs-op lock held. */
-static void vfs_detached_sweep(void)
+/* Take a detached mount nothing holds any more off the list, or NULL. */
+static struct vfs_mount *vfs_detached_idle(void)
 {
-    struct vfs_mount **link = &detached_mounts;
+    struct vfs_mount **link;
     struct vfs_mount *m;
 
-    while ((m = *link) != NULL)
+    for (link = &detached_mounts; (m = *link) != NULL; link = &m->next)
     {
         if (refcount_read(&m->mnt_count) > 0 || !vfs_sb_idle(m))
-        {
-            link = &m->next;
             continue;
-        }
         *link = m->next;
-        (void)vfs_sb_umount(m);
-        vfs_mount_free(m);
+        (void)atomic_add_return(-1, &nr_detached);
+        return m;
+    }
+    return NULL;
+}
+
+/* Take @ns, which nothing holds, off the list of namespaces and free it. */
+static void vfs_mnt_ns_free(struct mnt_namespace *ns)
+{
+    struct mnt_namespace **link;
+    struct vfs_mount *m;
+
+    for (link = &mnt_ns_list; *link; link = &(*link)->next_ns)
+    {
+        if (*link == ns)
+        {
+            *link = ns->next_ns;
+            break;
+        }
+    }
+    /* Children first: the table is newest first, and a mount is above. */
+    while ((m = ns->mounts) != NULL)
+    {
+        ns->mounts = m->next;
+        vfs_mount_drop(m);
+    }
+    kfree(ns);
+}
+
+void vfs_reap(void)
+{
+    struct mnt_namespace *ns;
+    struct vfs_mount *m;
+
+    while (reap_pending)
+    {
+        reap_pending = 0;
+        while ((ns = dead_mnt_ns) != NULL)
+        {
+            dead_mnt_ns = ns->next_dead;
+            vfs_mnt_ns_free(ns);
+        }
+        /* Freeing one may drop others: the list is walked anew each time. */
+        while ((m = vfs_detached_idle()) != NULL)
+        {
+            (void)vfs_sb_umount(m);
+            vfs_mount_free(m);
+        }
     }
 }
 
@@ -541,8 +603,6 @@ static int vfs_mount_locked(const char *dev, const char *path,
         return ret;
 
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
-
-    vfs_detached_sweep();
 
     /* Linux do_new_mount(): an unknown type is -ENODEV before anything else. */
     struct vfs_fstype *ft = vfs_find_fstype(fstype);
@@ -876,7 +936,6 @@ int vfs_umount(const char *path, int flags)
     int ret;
 
     vfs_fs_op_acquire();
-    vfs_detached_sweep();
     ret = vfs_umount_locked(path, flags);
     vfs_fs_op_release();
     /* Linux: the disk is complete when umount(2) returns. */
@@ -1221,29 +1280,14 @@ void get_mnt_ns(struct mnt_namespace *ns)
 
 void put_mnt_ns(struct mnt_namespace *ns)
 {
-    struct mnt_namespace **link;
-    struct vfs_mount *m;
-
     if (!ns || !refcount_dec_and_test(&ns->count))
         return;
+    /* Who holds the fs-op lock may be walking the tables: later. */
     vfs_fs_op_acquire();
-    for (link = &mnt_ns_list; *link; link = &(*link)->next_ns)
-    {
-        if (*link == ns)
-        {
-            *link = ns->next_ns;
-            break;
-        }
-    }
-    vfs_detached_sweep();
-    /* Children first: the table is newest first, and a mount is above. */
-    while ((m = ns->mounts) != NULL)
-    {
-        ns->mounts = m->next;
-        vfs_mount_drop(m);
-    }
+    ns->next_dead = dead_mnt_ns;
+    dead_mnt_ns = ns;
+    vfs_reap_later();
     vfs_fs_op_release();
-    kfree(ns);
 }
 
 struct vfs_mount *vfs_mount_copy(const struct vfs_mount *m)

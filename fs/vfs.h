@@ -133,6 +133,7 @@ struct mnt_namespace {
     struct ns_common ns;
     struct vfs_mount *mounts; /* newest first */
     struct mnt_namespace *next_ns;
+    struct mnt_namespace *next_dead;
 };
 
 /* The caller's mount namespace (init_mnt_ns before the first task). */

@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysinfo.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/vfs.h>
@@ -589,6 +590,66 @@ int fs_umount_flags(void)
 	EXPECT_ERR(S2(SYS_umount2, "t", 0), EINVAL);
 	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
 	EXPECT(S2(SYS_umount2, "t", UMOUNT_FORCE), 0);
+	return CONF_PASS;
+}
+
+/* MemFree in kB, from sysinfo(2). */
+static long free_kb(void)
+{
+	struct sysinfo si;
+
+	return S1(SYS_sysinfo, &si) == 0 ? (long)(si.freeram * si.mem_unit / 1024) : -1;
+}
+
+#define DETACH_KB 8192
+#define DETACH_SLACK_KB 2048
+
+/* A tmpfs on "t" with DETACH_KB in the file "t/f": its descriptor. */
+static long detach_tmpfs(void)
+{
+	static char page[4096];
+	long fd;
+	long ret = S5(SYS_mount, "none", "t", "tmpfs", 0, 0);
+
+	if (ret != 0)
+		return ret;
+	rt_fill(page, 'x', sizeof(page));
+	fd = S4(SYS_openat, AT_FDCWD, "t/f", O_RDWR | O_CREAT, 0644);
+	for (int i = 0; fd >= 0 && i < DETACH_KB / 4; i++)
+		if (S3(SYS_write, fd, page, sizeof(page)) != (long)sizeof(page))
+			return -EIO;
+	return fd;
+}
+
+/*
+ * The filesystem of an MNT_DETACH goes with the last use of it, a file or a
+ * current directory, and not at some later mount or umount.
+ */
+int fs_detached_freed(void)
+{
+	long before;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	/* Once first: what the first mount and write make stays. */
+	OK(fd, detach_tmpfs());
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	before = free_kb();
+
+	OK(fd, detach_tmpfs());
+	EXPECT(S2(SYS_umount2, "t", UMOUNT_DETACH), 0);
+	CHECK(free_kb() < before - DETACH_KB + DETACH_SLACK_KB);
+	EXPECT(S1(SYS_close, fd), 0);
+	CHECK(free_kb() > before - DETACH_SLACK_KB);
+
+	OK(fd, detach_tmpfs());
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_chdir, "t"), 0);
+	EXPECT(S2(SYS_umount2, "../t", UMOUNT_DETACH), 0);
+	CHECK(free_kb() < before - DETACH_KB + DETACH_SLACK_KB);
+	EXPECT(S1(SYS_chdir, "/"), 0);
+	CHECK(free_kb() > before - DETACH_SLACK_KB);
 	return CONF_PASS;
 }
 
