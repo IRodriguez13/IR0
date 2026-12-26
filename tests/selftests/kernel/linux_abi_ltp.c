@@ -1814,8 +1814,8 @@ int ltp_capget_capset(void)
 #define AMB_LOWER 3
 #define AMB_CLEAR_ALL 4
 #define SECBIT_NO_CAP_AMBIENT_RAISE_ 0x40
-#define CAP_SETPCAP_ 8
 #define CAP_SETUID_ 7
+#define CAP_SETPCAP_ 8
 #define CAPS3 (1UL << CAP_NET_RAW_ | 1UL << CAP_NET_BIND_ | 1UL << CAP_SETPCAP_)
 
 static long ambient(long op, long cap)
@@ -1826,8 +1826,10 @@ static long ambient(long op, long cap)
 /* A user with an ambient CAP_NET_BIND_SERVICE execs; the probe's code. */
 static int ambient_exec_child(void)
 {
+	/* setresuid(2) asks for CAP_SETUID; uid 0 without it is refused. */
 	if (S2(SYS_prctl, PR_SET_KEEPCAPS_, 1) != 0 ||
 	    S3(SYS_setresuid, CASE_UID, CASE_UID, CASE_UID) != 0 ||
+	    cap_set(CAPS3, CAPS3, CAPS3) != 0 ||
 	    ambient(AMB_RAISE, CAP_NET_BIND_) != 0)
 		return 1;
 	return exec_caps_probe();
@@ -1878,6 +1880,7 @@ int ltp_prctl_caps(void)
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	/* Probe: effective == permitted == { CAP_NET_BIND_SERVICE }. */
 	EXPECT(RT_EXITCODE(status), 15);
+	EXPECT(cap_set(CAPS3, CAPS3, CAPS3), 0);
 
 	/* Leaving the inheritable set drops the ambient bit. */
 	EXPECT(ambient(AMB_RAISE, CAP_NET_BIND_), 0);
