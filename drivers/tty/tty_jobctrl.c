@@ -23,6 +23,7 @@
 #include <ir0/paging.h>
 #include <ir0/poll.h>
 #include <ir0/process.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/signals.h>
 
 /* Every terminal; grows at boot only. */
@@ -142,7 +143,9 @@ static int64_t tty_set_pgrp(struct tty_struct *tty, const void *arg)
 		return -EFAULT;
 	if (pgrp < 0)
 		return -EINVAL;
-	sid = session_of_pgrp(pgrp);
+	/* The caller's number (its pid namespace) to the kernel's. */
+	pgrp = pid_from_vnr(pgrp);
+	sid = pgrp ? session_of_pgrp(pgrp) : 0;
 	if (sid == 0)
 		return -ESRCH;
 	if (sid != self)
@@ -171,7 +174,7 @@ int64_t tty_session_ioctl(struct tty_struct *tty, uint32_t request, void *arg)
 	case IR0_TIOCGSID:
 		if (tty_of_session(process_get_current()->sid) != tty)
 			return -ENOTTY;
-		id = request == IR0_TIOCGSID ? tty->session : tty->pgrp;
+		id = pid_vnr(request == IR0_TIOCGSID ? tty->session : tty->pgrp);
 		return copy_to_user(arg, &id, sizeof(id)) ? -EFAULT : 0;
 	default:
 		return -ENOTTY;

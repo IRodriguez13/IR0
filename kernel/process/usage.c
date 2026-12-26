@@ -72,7 +72,7 @@ void task_usage_to_rusage(const struct task_usage *usage, struct rusage *ru)
 void process_group_usage(const process_t *p, struct task_usage *self,
 			 struct task_usage *children)
 {
-	const process_t *leader = find_task_by_vpid(p->tgid);
+	const process_t *leader = find_task_by_pid(p->tgid);
 	const process_t *t;
 
 	if (!leader)
@@ -89,7 +89,7 @@ void process_group_usage(const process_t *p, struct task_usage *self,
 
 void process_thread_usage_keep(const process_t *dying)
 {
-	process_t *leader = find_task_by_vpid(dying->tgid);
+	process_t *leader = find_task_by_pid(dying->tgid);
 
 	if (leader && leader != dying)
 		task_usage_add(&leader->ended_usage, &dying->used);

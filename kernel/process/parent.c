@@ -79,7 +79,7 @@ static void process_notify_parent(process_t *parent, process_t *child)
 
 void do_notify_parent_cldstop(process_t *leader, int why)
 {
-	process_t *parent = leader->ppid > 0 ? find_task_by_vpid(leader->ppid)
+	process_t *parent = leader->ppid > 0 ? find_task_by_pid(leader->ppid)
 					     : NULL;
 	siginfo_t info;
 
@@ -106,7 +106,7 @@ static process_t *process_find_child_subreaper(const process_t *dying)
 
 	while (ppid > 1)
 	{
-		process_t *p = find_task_by_vpid(ppid);
+		process_t *p = find_task_by_pid(ppid);
 
 		if (!p || p->tgid == dying->tgid)
 			return NULL;
@@ -129,9 +129,20 @@ process_t *process_reparent_children(process_t *dying)
 	if (!process_group_dead(dying))
 		return NULL;
 	reaper = process_find_child_subreaper(dying);
+	if (!reaper)
+	{
+		/*
+		 * Linux find_child_reaper(): the init of its pid namespace,
+		 * which reaps them itself while it takes the namespace down.
+		 */
+		struct pid_namespace *ns = task_active_pid_ns(dying);
+
+		if (ns->level > 0 && ns->child_reaper != dying->tgid)
+			reaper = find_task_by_pid(ns->child_reaper);
+	}
 	adopted = reaper != NULL;
 	if (!reaper)
-		reaper = find_task_by_vpid(1);
+		reaper = find_task_by_pid(1);
 	/* No suitable init (its own exit included): detach instead. */
 	if (reaper && (reaper->tgid == dying->tgid || process_group_dead(reaper)))
 		reaper = NULL;
@@ -163,12 +174,12 @@ void process_notify_parent_of_exit(process_t *dying)
 
 	if (dying->ppid <= 0)
 		return;
-	parent = find_task_by_vpid(dying->ppid);
+	parent = find_task_by_pid(dying->ppid);
 	if (!parent || process_group_dead(parent))
 	{
 		/* A missing or dead parent leaves the reaping to init. */
 		dying->ppid = 1;
-		parent = find_task_by_vpid(1);
+		parent = find_task_by_pid(1);
 	}
 	if (parent)
 		process_notify_parent(parent, dying);

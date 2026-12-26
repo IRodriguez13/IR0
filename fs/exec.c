@@ -14,6 +14,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/ptrace.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/process.h>
 #include <ir0/mm_struct.h>
 #include <ir0/paging.h>
@@ -74,8 +75,7 @@ static process_t *exec_take_leader_pid(process_t *self)
 	}
 	if (!leader || leader == self)
 		return NULL;
-	leader->task.pid = tid;
-	self->task.pid = self->tgid;
+	exchange_tids(leader, self);
 	self->start_boottime = leader->start_boottime;
 	for (t = process_list; t; t = t->next)
 	{

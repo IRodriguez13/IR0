@@ -25,6 +25,7 @@
 #include <ir0/klog.h>
 #include <ir0/ktm/stack_watch.h>
 #include <ir0/process.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/mm_struct.h>
 #include <ir0/oom.h>
 #include <ir0/pmm.h>

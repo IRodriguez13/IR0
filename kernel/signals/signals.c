@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/signals.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/mm_range.h>
 #include <ir0/sched.h>
 #include <ir0/clock.h>
@@ -881,7 +882,7 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 	 * handlers." Linux sig_task_ignored() drops the rest at send time
 	 * instead of leaving them pending.
 	 */
-	if (t->task.pid == 1)
+	if (pid_ns_init_protected(t, sig))
 	{
 		void (*handler)(int) = t->sighand->action[sig].handler;
 
@@ -1037,7 +1038,7 @@ int send_signal(int pid, int signal)
 	if (signal < 0 || signal > _NSIG)
 		return -1;
 	flags = process_registry_lock();
-	proc = find_task_by_vpid(pid);
+	proc = find_task_by_pid(pid);
 	/* kill(pid, 0) only asks whether the task exists. */
 	if (proc)
 		ret = signal == 0 || send_signal_locked(signal, NULL, proc, 1) == 0 ? 0 : -1;
@@ -1238,7 +1239,7 @@ static const int signal_default_terminate[] = {
 
 void signal_group_stop_check(process_t *t)
 {
-	process_t *leader = find_task_by_vpid(t->tgid);
+	process_t *leader = find_task_by_pid(t->tgid);
 	process_t *scan;
 
 	if (!leader || !leader->jobctl_group_stop || process_group_dead(leader))
@@ -1266,7 +1267,7 @@ static void signal_group_stop(process_t *p, int sig)
 	siginfo_t info;
 	uint64_t flags = process_registry_lock();
 
-	leader = find_task_by_vpid(p->tgid);
+	leader = find_task_by_pid(p->tgid);
 	if (leader && dequeue_signal(p, sig, &info))
 	{
 		leader->jobctl_group_stop = sig;
@@ -1293,7 +1294,7 @@ static void signal_group_stop(process_t *p, int sig)
 static void do_signal_stop(process_t *p)
 {
 	uint64_t flags = process_registry_lock();
-	process_t *leader = find_task_by_vpid(p->tgid);
+	process_t *leader = find_task_by_pid(p->tgid);
 	int sig = 0;
 
 	if (leader)
@@ -1336,7 +1337,7 @@ static void do_signal_stop(process_t *p)
  */
 static void signal_group_continue(process_t *t)
 {
-	process_t *leader = find_task_by_vpid(t->tgid);
+	process_t *leader = find_task_by_pid(t->tgid);
 	process_t *scan;
 	int was_stopped = leader && leader->jobctl_group_stop;
 

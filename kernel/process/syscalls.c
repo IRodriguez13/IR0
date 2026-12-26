@@ -25,6 +25,7 @@
 #include <ir0/cred.h>
 #include <ir0/kexec.h>
 #include <ir0/nsproxy.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/capability.h>
 #include <ir0/mm_port.h>
 #include <ir0/ktm/klog.h>
@@ -316,7 +317,7 @@ int64_t sys_getsid(pid_t pid)
 	flags = process_registry_lock();
 	target = pid ? find_task_by_vpid(pid) : process_get_current();
 	if (target)
-		ret = target->sid;
+		ret = pid_vnr_locked(target->sid);
 	process_registry_unlock(flags);
 	return ret;
 }
@@ -356,10 +357,13 @@ static int prio_who_matches(const process_t *p, int which, int who)
 		return 0;
 	switch (which)
 	{
+	/* Numbers of the caller's pid namespace (Linux find_vpid()). */
 	case PRIO_PROCESS:
-		return p->task.pid == (pid_t)(who ? who : process_get_current()->task.pid);
+		return who ? task_pid_vnr(p) == (pid_t)who
+			   : p == process_get_current();
 	case PRIO_PGRP:
-		return p->pgid == (pid_t)(who ? who : process_get_current()->pgid);
+		return who ? pid_vnr_locked(p->pgid) == (pid_t)who
+			   : p->pgid == process_get_current()->pgid;
 	default:
 		return p->uid == (uid_t)(who ? who : (int)process_get_current()->uid);
 	}
@@ -435,8 +439,8 @@ static uint64_t sched_online_mask(void)
  */
 static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
 {
-	process_t *p = find_get_task_by_vpid(
-		pid ? pid : process_get_current()->task.pid);
+	process_t *p = pid ? find_get_task_by_vpid(pid)
+			   : find_get_task_by_pid(process_get_current()->task.pid);
 
 	*err = 0;
 	if (!p)
@@ -568,7 +572,7 @@ int64_t sys_getpgid(pid_t pid)
 	flags = process_registry_lock();
 	target = pid ? find_task_by_vpid(pid) : process_get_current();
 	if (target)
-		ret = target->pgid;
+		ret = pid_vnr_locked(target->pgid);
 	process_registry_unlock(flags);
 	return ret;
 }
@@ -585,7 +589,7 @@ static int64_t do_setpgid(pid_t self, pid_t pid, pid_t pgid)
 	process_t *target;
 	process_t *t;
 
-	target = find_task_by_vpid(pid);
+	target = find_task_by_pid(pid);
 	if (!target)
 		return -ESRCH;
 
@@ -649,7 +653,14 @@ int64_t sys_setpgid(pid_t pid, pid_t pgid)
 	if (pgid < 0)
 		return -EINVAL;
 	flags = process_registry_lock();
-	ret = do_setpgid(self, pid ? pid : self, pgid);
+	/* The caller's numbers, of its pid namespace, to the kernel's. */
+	ret = 0;
+	if (pid && !(pid = pid_from_vnr_locked(pid)))
+		ret = -ESRCH;
+	if (ret == 0 && pgid && !(pgid = pid_from_vnr_locked(pgid)))
+		ret = -EPERM;
+	if (ret == 0)
+		ret = do_setpgid(self, pid ? pid : self, pgid);
 	process_registry_unlock(flags);
 	return ret;
 }
@@ -753,7 +764,7 @@ int64_t sys_getpid(void)
   if (!process_get_current())
     return -ESRCH;
   /* The thread group id: every thread of a process reports the leader. */
-  return process_get_current()->tgid;
+  return pid_vnr(process_get_current()->tgid);
 }
 
 int64_t sys_gettid(void)
@@ -763,7 +774,7 @@ int64_t sys_gettid(void)
   if (!process_get_current())
     return -ESRCH;
 
-  tid = process_pid(process_get_current());
+  tid = task_pid_vnr(process_get_current());
 
   return (int64_t)tid;
 }
@@ -772,7 +783,8 @@ int64_t sys_getppid(void)
 {
   if (!process_get_current())
     return -ESRCH;
-  return (int64_t)process_get_current()->ppid;
+  /* Linux: 0 for a parent outside the caller's pid namespace. */
+  return (int64_t)pid_vnr(process_get_current()->ppid);
 }
 
 int64_t sys_getuid(void)
@@ -873,7 +885,7 @@ int64_t sys_fork(void)
     return -ESRCH;
 
   r = fork();
-  return r;
+  return r > 0 ? pid_vnr((pid_t)r) : r;
 }
 
 /*
@@ -885,7 +897,9 @@ int64_t sys_vfork(void)
 {
 	if (!process_get_current())
 		return -ESRCH;
-	return (int64_t)vfork_process(NULL, CLONE_VFORK | CLONE_VM | SIGCHLD);
+	pid_t r = vfork_process(NULL, CLONE_VFORK | CLONE_VM | SIGCHLD);
+
+	return r > 0 ? pid_vnr(r) : r;
 }
 
 /*
@@ -920,21 +934,28 @@ static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 	{
 		if ((flags & CLONE_THREAD) || !(flags & CLONE_VM))
 			return -EINVAL;
-		return (int64_t)vfork_process(stack, flags);
+		ret = vfork_process(stack, flags);
+		return ret > 0 ? pid_vnr(ret) : ret;
 	}
 
 	if (flags & CLONE_THREAD)
-		return (int64_t)clone_thread(flags, stack, parent_tid, child_tid, tls);
+	{
+		ret = clone_thread(flags, stack, parent_tid, child_tid, tls);
+		return ret > 0 ? pid_vnr(ret) : ret;
+	}
 
-	/* Linux copy_process(): init has no parent to share. */
-	if ((flags & CLONE_PARENT) && process_pid(process_get_current()) == 1)
+	/* Linux copy_process(): an init has no parent to share. */
+	if ((flags & CLONE_PARENT) &&
+	    (process_pid(process_get_current()) == 1 ||
+	     task_active_pid_ns(process_get_current())->child_reaper ==
+		     process_get_current()->tgid))
 		return -EINVAL;
 
 	(void)tls;
 	{
 		pid_t pid = fork_with_stack(stack, flags);
-		process_t *child = pid > 0 ? find_get_task_by_vpid(pid) : NULL;
-		int tid = (int)pid;
+		process_t *child = pid > 0 ? find_get_task_by_pid(pid) : NULL;
+		int tid;
 
 		/*
 		 * The child stays blocked until this syscall returns, so the
@@ -944,8 +965,11 @@ static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 		 */
 		if (!child)
 			return pid;
+		/* Each side sees the number of its own pid namespace. */
+		tid = (int)task_pid_vnr(child);
 		if ((flags & CLONE_PARENT_SETTID) && parent_tid)
 			(void)copy_to_user(parent_tid, &tid, sizeof(tid));
+		tid = (int)task_pid_nr_ns(child, task_active_pid_ns(child));
 		if ((flags & CLONE_CHILD_SETTID) && child_tid)
 			(void)copy_to_user_mm(process_pgd(child),
 					      (uintptr_t)child_tid, &tid,
@@ -959,8 +983,9 @@ static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 			child->parent_tid =
 				process_get_current()->parent_tid;
 		}
+		tid = (int)task_pid_vnr(child);
 		put_task_struct(child);
-		return pid;
+		return tid;
 	}
 }
 
@@ -1087,6 +1112,11 @@ static int64_t wait4_reap(pid_t pid, int *status, int options,
   /* -INT_MIN is not a process group (kernel_wait4()). */
   if (pid == INT32_MIN)
     return -ESRCH;
+  /* A child or a group by the caller's number: none it cannot see. */
+  if (pid > 0 && !(pid = pid_from_vnr(pid)))
+    return -ECHILD;
+  if (pid < -1 && !(pid = -pid_from_vnr(-pid)))
+    return -ECHILD;
   if (process_get_current()->mode == USER_MODE)
     process_wait_options_set(process_get_current(), options);
 

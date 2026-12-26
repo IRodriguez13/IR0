@@ -318,6 +318,13 @@ typedef struct process
 	 * once it exited. Only the task itself changes it.
 	 */
 	struct nsproxy *nsproxy;
+	/*
+	 * Its PID namespace (Linux task_active_pid_ns(); NULL: the initial
+	 * one), referenced, and its numbers in the namespaces of levels 1 ..
+	 * pid_ns->level (pid_nrs[level - 1]); task.pid is the initial one.
+	 */
+	struct pid_namespace *pid_ns;
+	pid_t *pid_nrs;
 	/* SEM_UNDO adjustments; shared by CLONE_SYSVSEM (Linux sysvsem). */
 	struct sem_undo_list *sysvsem;
 	/* ptrace(2): set while a tracer holds this task. */
@@ -797,8 +804,13 @@ files_struct_t *get_files_struct(process_t *p);
  */
 int process_wait_for_threads(process_t *self, uint64_t *flags);
 
-/* Linux find_get_task_by_vpid(): the task with @pid, referenced, or NULL. */
+/*
+ * Linux find_get_task_by_vpid(): the task the caller calls @pid (a number
+ * of its pid namespace), referenced, or NULL.
+ */
 process_t *find_get_task_by_vpid(pid_t pid);
+/* The same by the initial number the kernel keeps (task.pid, ppid, tgid). */
+process_t *find_get_task_by_pid(pid_t pid);
 /* The live or dead task with the lowest pid above @pid, referenced, or NULL. */
 process_t *find_get_next_task(pid_t pid);
 /* __free(put_task): drop the reference when the scope ends. */
@@ -1046,8 +1058,13 @@ pid_t process_last_assigned_pid(void);
 unsigned long process_total_forks(void);
 void process_prepare_pid1_for_init(void);
 process_t *process_find_by_pid(pid_t pid);  /* Find process by PID */
-/* Linux find_task_by_vpid(): registry lock held, as long as the task is used. */
+/*
+ * Linux find_task_by_vpid(): the task the caller calls @pid. Registry lock
+ * held, as long as the task is used.
+ */
 process_t *find_task_by_vpid(pid_t pid);
+/* The same by the initial number (Linux find_task_by_pid_ns(@pid, &init_pid_ns)). */
+process_t *find_task_by_pid(pid_t pid);
 
 address_space_root_t process_mm_create_root(void);
 void process_init_fd_table(process_t *process);

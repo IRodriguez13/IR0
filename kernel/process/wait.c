@@ -54,6 +54,29 @@ static void process_put_released(process_t *list)
 	}
 }
 
+void process_reap_zombie_children(process_t *parent)
+{
+	process_t *released = NULL;
+	process_t *next;
+	process_t *p;
+	uint64_t flags = process_registry_lock();
+
+	for (p = process_list; p; p = next)
+	{
+		next = p->next;
+		if (p->ppid != parent->tgid || p->tgid == parent->tgid ||
+		    p->task.pid != p->tgid || !process_lifecycle_exit_reportable(p))
+			continue;
+		if (process_release_locked(p) == 0)
+		{
+			p->next = released;
+			released = p;
+		}
+	}
+	process_registry_unlock(flags);
+	process_put_released(released);
+}
+
 int process_wait_for_threads(process_t *self, uint64_t *flags)
 {
 	const process_t *t;
@@ -105,7 +128,7 @@ static process_t *process_exit_notify_locked(process_t *dying)
 			released = dying;
 		}
 		/* The last thread out lets wait(2) report the exited leader. */
-		leader = find_task_by_vpid(dying->tgid);
+		leader = find_task_by_pid(dying->tgid);
 	}
 	process_wake_group_exec(dying);
 	if (leader)
@@ -277,7 +300,7 @@ static int wait_report_jobctl(process_t *child, int *status, int options,
 			      uint64_t irq_flags)
 {
 	int status_val = wait_jobctl_status(process_get_current(), child);
-	pid_t pid = child->task.pid;
+	pid_t pid = task_pid_vnr(child);
 
 	if (!(options & WNOWAIT))
 	{
@@ -352,7 +375,8 @@ int process_wait(pid_t pid, int *status, int options, struct wait_child *child)
 			pid_t reaped_pid;
 
 			status_val = process_child_wait_status_word(zombie);
-			reaped_pid = zombie->task.pid;
+			/* Its number in the waiter's pid namespace. */
+			reaped_pid = task_pid_vnr(zombie);
 			wait_child_describe(zombie, &used);
 			if (child)
 				*child = used;
@@ -365,7 +389,7 @@ int process_wait(pid_t pid, int *status, int options, struct wait_child *child)
 				return reaped_pid;
 			}
 			/* Linux wait_task_zombie(): the reaper inherits the usage. */
-			parent = find_task_by_vpid(process_get_current()->tgid);
+			parent = find_task_by_pid(process_get_current()->tgid);
 			if (parent)
 				task_usage_add(&parent->children_usage,
 					       &used.usage);

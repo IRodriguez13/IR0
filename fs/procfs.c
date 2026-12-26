@@ -116,9 +116,9 @@ static int proc_readdir_fill_tasks(struct vfs_dirent *entries, int max_entries,
     {
         char tid[16];
 
-        if (p->tgid != tgid || !process_is_alive(p))
+        if (p->tgid != tgid || !process_is_alive(p) || !task_pid_vnr(p))
             continue;
-        if (snprintf(tid, sizeof(tid), "%d", (int)p->task.pid) <= 0)
+        if (snprintf(tid, sizeof(tid), "%d", (int)task_pid_vnr(p)) <= 0)
             continue;
         n = proc_readdir_add(entries, max_entries, n, tid, DT_DIR);
     }
@@ -136,10 +136,12 @@ static int proc_readdir_fill_pids(struct vfs_dirent *entries, int max_entries)
 	for (p = process_list; p && n < max_entries; p = p->next)
 	{
 		char pid[16];
+		/* The reader's numbers: a task its pid namespace lacks is not here. */
+		pid_t nr = task_pid_vnr(p);
 
-		if (p->task.pid != p->tgid)
+		if (p->task.pid != p->tgid || !nr)
 			continue;
-		snprintf(pid, sizeof(pid), "%d", (int)p->task.pid);
+		snprintf(pid, sizeof(pid), "%d", (int)nr);
 		n = proc_readdir_add(entries, max_entries, n, pid, DT_DIR);
 	}
 	process_registry_unlock(flags);

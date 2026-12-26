@@ -80,8 +80,8 @@ int ptrace_init_task(process_t *child, process_t *parent,
 /* A traced new task stops before its first user instruction. */
 void ptrace_report_new_task(process_t *p);
 /*
- * The PTRACE_EVENT_FORK, VFORK or CLONE stop of @p for its new @child,
- * once; the child runs from here on.
+ * The PTRACE_EVENT_FORK, VFORK or CLONE stop of @p for its new @child (its
+ * number as @p sees it), once; the child runs from here on.
  */
 void ptrace_report_clone(process_t *p, pid_t child);
 /* PTRACE_EVENT_VFORK_DONE: the vfork @child released the memory. */

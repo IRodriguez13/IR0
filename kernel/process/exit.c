@@ -61,6 +61,8 @@ __attribute__((noreturn)) void process_exit(int code)
 		ptrace_report_exit(dying, dying->exit_signal > 0 ?
 						  dying->exit_signal :
 						  (code & 0xff) << 8);
+	/* The init of a pid namespace takes the rest of it along. */
+	zap_pid_ns_processes(dying);
 	process_pre_zombie_teardown(dying);
 	if (IR0_DEBUG_WAIT)
 		klog_debug("WAIT", "CLASSIFY ZOMBIE_IRQ_SAVED_CLEARED");

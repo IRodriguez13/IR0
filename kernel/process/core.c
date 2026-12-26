@@ -82,7 +82,7 @@ pid_t process_get_ppid(void)
 	return process_get_current() ? process_get_current()->ppid : 0;
 }
 
-process_t *find_task_by_vpid(pid_t pid)
+process_t *find_task_by_pid(pid_t pid)
 {
 	process_t *proc;
 
@@ -94,10 +94,19 @@ process_t *find_task_by_vpid(pid_t pid)
 	return NULL;
 }
 
+process_t *find_task_by_vpid(pid_t pid)
+{
+	const struct pid_namespace *ns =
+		task_active_pid_ns(process_get_current());
+
+	return ns->level == 0 ? find_task_by_pid(pid)
+			      : find_task_by_pid_ns(pid, ns);
+}
+
 process_t *process_find_by_pid(pid_t pid)
 {
 	uint64_t irq_flags = process_registry_lock();
-	process_t *proc = find_task_by_vpid(pid);
+	process_t *proc = find_task_by_pid(pid);
 
 	process_registry_unlock(irq_flags);
 	return proc;

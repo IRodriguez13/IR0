@@ -10,6 +10,7 @@
  */
 
 #include "conf.h"
+#include <poll.h>
 #include <sys/utsname.h>
 
 #define WAIT_MS 5000L
@@ -403,5 +404,181 @@ int ns_mnt_propagation(void)
 	}
 	EXPECT(ns_exit_code(pid), CHILD_OK);
 	EXPECT(S2(SYS_umount2, "d", 0), 0);
+	return CONF_PASS;
+}
+
+/* The number after @key ("Pid:") in the status file @path, or -1. */
+static long ns_status_field(const char *path, const char *key)
+{
+	char buf[NS_BUF];
+	size_t klen = rt_strlen(key);
+	const char *at = buf;
+
+	if (ns_read(path, buf, sizeof(buf)) <= 0)
+		return -1;
+	while (*at && !rt_memeq(at, key, klen))
+	{
+		while (*at && *at != '\n')
+			at++;
+		if (*at)
+			at++;
+	}
+	if (!*at)
+		return -1;
+	at += klen;
+	while (*at == '\t' || *at == ' ')
+		at++;
+	return rt_atol(at);
+}
+
+/* /proc/@pid exists. */
+static int ns_proc_has(long pid)
+{
+	char path[48];
+
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/");
+	rt_catn(path, sizeof(path), pid);
+	return ns_exists(path);
+}
+
+/* The number the /proc/self link names, or -1. */
+static long ns_proc_self(void)
+{
+	char buf[24];
+	long len = S4(SYS_readlinkat, AT_FDCWD, "/proc/self", buf,
+		      sizeof(buf) - 1);
+
+	if (len <= 0)
+		return -1;
+	buf[len] = '\0';
+	return rt_atol(buf);
+}
+
+static void ns_sleep_forever(void)
+{
+	struct timespec ts = { .tv_sec = 100, .tv_nsec = 0 };
+
+	for (;;)
+		(void)S2(SYS_nanosleep, &ts, 0);
+}
+
+/*
+ * The init of a new pid namespace (and mount namespace): pid 1 with no
+ * parent in it, its child is 2, a /proc mounted here shows their numbers
+ * only, and a signal init has no handler for does not reach it.
+ */
+static int pid_init_child(long outer)
+{
+	long pid;
+	long r;
+
+	if (S0(SYS_getpid) != 1 || S0(SYS_gettid) != 1)
+		return 10;
+	if (S0(SYS_getppid) != 0)
+		return 11;
+	if (S2(SYS_kill, outer, 0) != -ESRCH)
+		return 12;
+	if (S5(SYS_mount, "none", "/", 0, CONF_MS_REC | CONF_MS_PRIVATE, 0) != 0)
+		return 13;
+	if (S5(SYS_mount, "proc", "/proc", "proc", 0, 0) != 0)
+		return 14;
+	if (ns_proc_self() != 1 || !ns_proc_has(1) || ns_proc_has(outer))
+		return 15;
+	if (ns_status_field("/proc/self/status", "Pid:") != 1 ||
+	    ns_status_field("/proc/self/status", "PPid:") != 0)
+		return 16;
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		if (S0(SYS_getpid) != 2 || S0(SYS_getppid) != 1)
+			rt_exit(1);
+		if (ns_proc_self() != 2 ||
+		    ns_status_field("/proc/2/status", "PPid:") != 1)
+			rt_exit(2);
+		/* init has no SIGTERM handler: it is not killed. */
+		rt_exit(S2(SYS_kill, 1, SIGTERM) == 0 ? CHILD_OK : 3);
+	}
+	if (pid != 2)
+		return 17;
+	r = ns_exit_code(pid);
+	if (r != CHILD_OK)
+		return 20 + (r > 0 && r < 10 ? r : 9);
+	return CHILD_OK;
+}
+
+/* After unshare(CLONE_NEWPID) the caller's first child is pid 1 there. */
+static int pid_unshare_child(void)
+{
+	long self = S0(SYS_getpid);
+	long pid;
+
+	if (S1(SYS_unshare, CONF_CLONE_NEWPID) != 0)
+		return 40;
+	if (S0(SYS_getpid) != self)
+		return 41;
+	/* Its children go to that namespace already: no second one. */
+	if (S1(SYS_unshare, CONF_CLONE_NEWPID) != -EINVAL)
+		return 42;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S0(SYS_getpid) == 1 && S0(SYS_getppid) == 0 ? CHILD_OK : 1);
+	if (pid <= 1)
+		return 43;
+	return ns_exit_code(pid) == CHILD_OK ? CHILD_OK : 44;
+}
+
+/* CLONE_NEWPID: numbers of its own, a /proc of its own, and an init. */
+int ns_pid(void)
+{
+	struct timespec wait = { .tv_sec = WAIT_MS / 1000, .tv_nsec = 0 };
+	struct pollfd pf;
+	char c;
+	int up[2];
+	long outer = S0(SYS_getpid);
+	long pid;
+
+	EXPECT_ERR(ns_clone(CONF_CLONE_NEWPID | CONF_CLONE_THREAD), EINVAL);
+
+	OK(pid, ns_clone(CONF_CLONE_NEWPID | CONF_CLONE_NEWNS));
+	if (pid == 0)
+		rt_exit(pid_init_child(outer));
+	CHECK(pid != 1);
+	CHECK(ns_proc_has(pid));
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(pid_unshare_child());
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+
+	/* From outside the namespace its init takes SIGKILL. */
+	OK(pid, ns_clone(CONF_CLONE_NEWPID));
+	if (pid == 0)
+		ns_sleep_forever();
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(ns_exit_code(pid), -SIGKILL);
+
+	/*
+	 * init leaves a child that never ends on its own: the namespace goes
+	 * with init, and the pipe end the child held closes.
+	 */
+	EXPECT(S2(SYS_pipe2, up, 0), 0);
+	OK(pid, ns_clone(CONF_CLONE_NEWPID));
+	if (pid == 0)
+	{
+		S1(SYS_close, up[0]);
+		if (rt_fork() == 0)
+			ns_sleep_forever();
+		rt_exit(CHILD_OK);
+	}
+	S1(SYS_close, up[1]);
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	pf.fd = up[0];
+	pf.events = POLLIN;
+	pf.revents = 0;
+	EXPECT(S5(SYS_ppoll, &pf, 1, &wait, 0, 8), 1);
+	EXPECT(S3(SYS_read, up[0], &c, 1), 0);
+	S1(SYS_close, up[0]);
 	return CONF_PASS;
 }

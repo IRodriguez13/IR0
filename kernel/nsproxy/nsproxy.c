@@ -19,6 +19,7 @@
 #include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
 #include <ir0/mnt_namespace.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/process.h>
 #include <ir0/process_domains.h>
 #include <ir0/spinlock.h>
@@ -39,6 +40,7 @@ struct nsproxy init_nsproxy = {
 	.count = { ATOMIC_INIT(1) },
 	.uts_ns = &init_uts_ns,
 	.mnt_ns = &init_mnt_ns,
+	.pid_ns_for_children = &init_pid_ns,
 };
 
 static ir0_spinlock_t ns_inum_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
@@ -85,6 +87,7 @@ static void free_nsproxy(struct nsproxy *ns)
 		put_uts_ns(ns->uts_ns);
 	if (ns->mnt_ns)
 		put_mnt_ns(ns->mnt_ns);
+	put_pid_ns(ns->pid_ns_for_children);
 	kfree(ns);
 }
 
@@ -112,6 +115,11 @@ static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
 	ret = copy_utsname(flags, old->uts_ns, &ns->uts_ns);
 	if (ret == 0)
 		ret = copy_mnt_ns(flags, old->mnt_ns, new_fs, &ns->mnt_ns);
+	if (ret == 0)
+		ret = copy_pid_ns(flags,
+				  task_active_pid_ns(process_get_current()),
+				  old->pid_ns_for_children,
+				  &ns->pid_ns_for_children);
 	if (ret != 0)
 	{
 		free_nsproxy(ns);
@@ -127,6 +135,15 @@ int clone_ns_flags_check(unsigned long flags)
 		return -EINVAL;
 	/* Linux copy_process(): a new mount table needs a root of its own. */
 	if ((flags & (CLONE_NEWNS | CLONE_FS)) == (CLONE_NEWNS | CLONE_FS))
+		return -EINVAL;
+	/*
+	 * A thread is in its group's pid namespace: not in a new one, nor
+	 * while the caller's children go to another (unshare, setns).
+	 */
+	if ((flags & CLONE_THREAD) &&
+	    ((flags & CLONE_NEWPID) ||
+	     current_nsproxy()->pid_ns_for_children !=
+		     task_active_pid_ns(process_get_current())))
 		return -EINVAL;
 	if (!(flags & NS_ALL_FLAGS))
 		return 0;
@@ -200,7 +217,7 @@ int64_t sys_unshare(unsigned long flags)
 		flags |= CLONE_FS;
 	ret = process_unshare_check(cur, flags);
 	if (ret == 0 && (flags & NS_ALL_FLAGS))
-		ret = clone_ns_flags_check(flags & ~CLONE_FS);
+		ret = clone_ns_flags_check(flags & ~(CLONE_FS | CLONE_THREAD));
 	if (ret != 0)
 		return ret;
 	/*

@@ -117,7 +117,7 @@ static int ptrace_stop(process_t *p, int code, enum ptrace_stop_kind kind)
 		return 0;
 	}
 	/* A tracer that left before this new task was listed lets it go. */
-	tracer = find_task_by_vpid(ps->tracer);
+	tracer = find_task_by_pid(ps->tracer);
 	if (!tracer)
 	{
 		ps->tracer = 0;

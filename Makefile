@@ -457,6 +457,7 @@ KERNEL_OBJS = \
     kernel/locking/rwsem.o \
     kernel/locking/completion.o \
     kernel/process/registry.o \
+    kernel/process/pid_namespace.o \
 	kernel/process/registry_lock.o \
     kernel/process/limits.o \
     kernel/process/core.o \

@@ -11,6 +11,7 @@
 #include "process_internal.h"
 #include <ir0/fs_struct.h>
 #include <ir0/nsproxy.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/futex.h>
 #include <ir0/process_domains.h>
 #include <ir0/process_exit.h>
@@ -83,6 +84,7 @@ void process_destroy(process_t *process)
 	exit_files(process);
 	exit_fs(process);
 	exit_task_namespaces(process);
+	detach_pid_ns(process);
 	process_signals_drop(process);
 
 	/* A task that never ran still holds its stacks. */

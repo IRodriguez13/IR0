@@ -201,7 +201,7 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     return -EACCES;
   if (pid > 0)
   {
-    proc = find_get_task_by_vpid(pid);
+    proc = find_get_task_by_pid(pid);
     target = proc ? fget_task(proc, n) : NULL;
   }
   else

@@ -23,6 +23,7 @@
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/ptrace.h>
 #include <ir0/sched.h>
 #include <ir0/signal_irq.h>
@@ -356,7 +357,8 @@ static void sender_info(siginfo_t *info, int sig, int code)
 	memset(info, 0, sizeof(*info));
 	info->si_signo = sig;
 	info->si_code = code;
-	info->_sifields._kill.si_pid = (int32_t)process_get_current()->tgid;
+	/* The sender as it sees itself: right for a receiver of its pid namespace. */
+	info->_sifields._kill.si_pid = (int32_t)pid_vnr(process_get_current()->tgid);
 	info->_sifields._kill.si_uid = (uint32_t)process_get_current()->uid;
 }
 
@@ -372,7 +374,7 @@ static int64_t send_specific(pid_t tgid, pid_t tid, int sig,
 	process_t *p = find_task_by_vpid(tid);
 	int64_t ret = 0;
 
-	if (!p || (tgid > 0 && p->tgid != tgid))
+	if (!p || (tgid > 0 && p->tgid != pid_from_vnr_locked(tgid)))
 		ret = -ESRCH;
 	else if (!kill_permitted(p))
 		ret = -EPERM;
@@ -440,7 +442,7 @@ static int64_t sigqueue_info_from_user(siginfo_t *info, const siginfo_t *uinfo,
 	if (copy_from_user(info, uinfo, sizeof(*info)) != 0)
 		return -EFAULT;
 	if ((info->si_code >= 0 || info->si_code == SI_TKILL) &&
-	    tgid != process_get_current()->tgid)
+	    tgid != pid_vnr(process_get_current()->tgid))
 		return -EPERM;
 	info->si_signo = sig;
 	return 0;
@@ -504,16 +506,27 @@ int64_t sys_kill(pid_t pid, int signal)
 		return kill_proc_info(signal, &info, pid);
 	if (pid == INT32_MIN)
 		return -ESRCH;
-	pgid = (pid == 0) ? process_get_current()->pgid : -pid;
 	flags = process_registry_lock();
+	pgid = (pid == 0) ? process_get_current()->pgid
+			  : pid_from_vnr_locked(-pid);
+	if (pid < -1 && !pgid)
+	{
+		process_registry_unlock(flags);
+		return -ESRCH;
+	}
 	for (scan = process_list; scan; scan = scan->next)
 	{
+		pid_t vnr = task_pid_vnr(scan);
+
 		/* One delivery per process: its threads share the pgid. */
-		if (scan->mode != USER_MODE || scan->task.pid != scan->tgid)
+		if (scan->mode != USER_MODE || scan->task.pid != scan->tgid ||
+		    !vnr)
 			continue;
+		/* kill(-1): every process the caller sees but its init. */
 		if (pid == -1)
 		{
-			if (scan->task.pid <= 1 || scan->tgid == process_get_current()->tgid)
+			if (vnr == 1 || scan->task.pid == 1 ||
+			    scan->tgid == process_get_current()->tgid)
 				continue;
 		}
 		else if (scan->pgid != pgid)

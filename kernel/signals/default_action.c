@@ -118,7 +118,7 @@ void signal_exit_current(int sig)
 		dumped = do_coredump(sig);
 		/* The leader, ended or not, is whom wait(2) reports. */
 		flags = process_registry_lock();
-		leader = find_task_by_vpid(self->tgid);
+		leader = find_task_by_pid(self->tgid);
 		leader->core_dumped = (uint8_t)dumped;
 		process_registry_unlock(flags);
 	}

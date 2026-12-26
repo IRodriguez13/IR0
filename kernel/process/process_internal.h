@@ -23,6 +23,7 @@
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
 #include <ir0/mm_struct.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/mm.h>
 #include <asm/pgtable.h>
 #include <ir0/files_struct.h>
@@ -59,6 +60,11 @@ void process_task_dead(process_t *p);
  * every CPU and runqueue; the others stay for the next reap.
  */
 void process_release_dead_off_cpu(void);
+/*
+ * Reap every child of @parent that wait(2) could report as exited, with
+ * no status (zap_pid_ns_processes()). Takes the registry lock.
+ */
+void process_reap_zombie_children(process_t *parent);
 /* The following five want the registry lock held. */
 int process_unlink(process_t *target);
 /* Put @process on the task list. Registry lock held. */

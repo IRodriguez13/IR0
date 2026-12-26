@@ -739,7 +739,7 @@ static void proc_mount_propagation(const struct vfs_mount *m, char *buf,
 /* The mount namespace of task @pid (0: the caller), referenced, or NULL. */
 static struct mnt_namespace *proc_task_mnt_ns(pid_t pid)
 {
-	process_t *p __free(put_task) = pid > 0 ? find_get_task_by_vpid(pid)
+	process_t *p __free(put_task) = pid > 0 ? find_get_task_by_pid(pid)
 						: NULL;
 
 	if (pid > 0)

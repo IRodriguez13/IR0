@@ -18,6 +18,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/process.h>
+#include <ir0/pid_namespace.h>
 #include <ir0/signals.h>
 #include <ir0/spinlock.h>
 #include <ir0/time.h>
@@ -95,7 +96,7 @@ static int posix_timer_send(int signo, int notify, pid_t target, int id,
 	info._sifields._timer.si_overrun = overrun;
 	info._sifields._timer.si_value = value;
 	flags = process_registry_lock();
-	t = find_task_by_vpid(target);
+	t = find_task_by_pid(target);
 	if (t)
 		ret = send_signal_locked(signo, &info, t,
 					 notify == SIGEV_THREAD_ID ? 0 : 1);
@@ -236,7 +237,8 @@ int64_t sys_timer_create(int clockid, const void *sevp, int *timer_id)
 	it->clockid = clockid;
 	it->notify = ev.notify;
 	it->signo = ev.signo;
-	it->target = ev.notify == SIGEV_THREAD_ID ? ev.tid : self->tgid;
+	it->target = ev.notify == SIGEV_THREAD_ID ? pid_from_vnr(ev.tid)
+						  : self->tgid;
 
 	flags = ir0_spin_lock_irqsave(&posix_timers_lock);
 	it->id = sig->posix_timer_next_id++;
