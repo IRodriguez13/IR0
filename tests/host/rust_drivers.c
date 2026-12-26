@@ -10,6 +10,7 @@
  *              seen.
  */
 
+#define _GNU_SOURCE
 #include <ir0/drm/drm_drv.h>
 #include <ir0/drm/drm_kms.h>
 #include <ir0/partition.h>
@@ -21,9 +22,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "rust_ata.h"
 #include "rust_usb.h"
+#include "rust_virtio.h"
 
 /* What the archive defines. */
 int ir0_bt_hci_controller_open(void);
@@ -87,12 +90,38 @@ bool rust_alloc_fails(void)
 	return true;
 }
 
+/*
+ * The kernel's DMA buffers must sit below 4 GiB. A host calloc may not,
+ * and then a re-probed ATA drive falls back to PIO. MAP_32BIT keeps every
+ * block where the bus master can reach it.
+ */
+struct host_block
+{
+	size_t map;
+};
+
 void *kcalloc(size_t n, size_t size)
 {
+	struct host_block *block;
+	size_t bytes;
+	size_t map;
+
 	if (rust_alloc_fails())
 		return NULL;
+	if (size && n > SIZE_MAX / size)
+		return NULL;
+	bytes = n * size;
+	if (bytes > SIZE_MAX - sizeof(*block) - 4095)
+		return NULL;
+	map = (bytes + sizeof(*block) + 4095) & ~(size_t)4095;
+	block = mmap(NULL, map, PROT_READ | PROT_WRITE,
+		     MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+	if (block == MAP_FAILED)
+		return NULL;
+	memset(block, 0, map);
+	block->map = map;
 	blocks_live++;
-	return calloc(n, size);
+	return block + 1;
 }
 
 void *kmalloc(size_t size)
@@ -102,9 +131,14 @@ void *kmalloc(size_t size)
 
 void ir0_rust_kfree(void *ptr)
 {
+	struct host_block *block;
+
+	if (!ptr)
+		return;
+	block = (struct host_block *)ptr - 1;
 	blocks_live--;
-	usb_freed(ptr, malloc_usable_size(ptr));
-	free(ptr);
+	usb_freed(ptr, block->map - sizeof(*block));
+	munmap(block, block->map);
 }
 
 void ir0_rust_panic(const char *msg)
@@ -155,6 +189,7 @@ uint64_t clock_get_uptime_milliseconds(void)
 	static unsigned int reads;
 
 	usb_step();
+	virtio_step();
 	if (++reads % 1024 == 0)
 		now_ms++;
 	return now_ms;
@@ -164,6 +199,7 @@ int clock_sleep(uint32_t ms)
 {
 	now_ms += ms;
 	usb_step();
+	virtio_step();
 	return 0;
 }
 
@@ -217,8 +253,8 @@ void ir0_rust_spin_unlock_irqrestore(void *lock, unsigned long flags)
 }
 
 /*
- * No simulated device here sends messages or is a virtio device: the
- * virtio drivers link in but never bind, so these must not be reached.
+ * No simulated device here sends messages. The virtio-blk disk is
+ * rust_virtio.c; the other virtio calls stay unreachable.
  */
 static int unreached(const char *what)
 {
@@ -232,6 +268,8 @@ int irq_request(uint32_t irq, void (*fn)(uint32_t, void *), void *data, const ch
 	(void)name;
 	if (irq == USB_IRQ)
 		return usb_irq_request(fn, data);
+	if (irq == VIRTIO_IRQ)
+		return virtio_irq_request(fn, data);
 	return irq == ATA_IRQ ? ata_irq_request(fn, data) :
 				e1000_irq_request(irq, fn, data);
 }
@@ -240,7 +278,7 @@ int irq_request(uint32_t irq, void (*fn)(uint32_t, void *), void *data, const ch
 void irq_free(uint32_t irq, void *data)
 {
 	(void)data;
-	if (irq != ATA_IRQ && irq != USB_IRQ)
+	if (irq != ATA_IRQ && irq != USB_IRQ && irq != VIRTIO_IRQ)
 		e1000_irq_free();
 }
 
@@ -417,6 +455,7 @@ void reinit_completion(void *x)
 int wait_for_completion_timeout(void *x, uint64_t timeout_ns)
 {
 	usb_step();
+	virtio_step();
 	if (*(unsigned int *)x)
 	{
 		--*(unsigned int *)x;
@@ -724,6 +763,8 @@ uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off)
 		return e1000_config(off);
 	if (bus == 0 && slot == USB_PCI_SLOT && func == 0)
 		return usb_pci_config(off);
+	if (bus == 0 && slot == VIRTIO_PCI_SLOT && func == 0)
+		return virtio_pci_config(off);
 	return UINT32_MAX;
 }
 
@@ -733,6 +774,11 @@ void pci_config_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off,
 	(void)bus;
 	(void)func;
 	/* Ones in the status half clear errors nobody has seen. */
+	if (slot == VIRTIO_PCI_SLOT)
+	{
+		virtio_pci_write(off, value);
+		return;
+	}
 	CHECK(off == 4 && value == (slot == ATA_PCI_SLOT ? 5 : 6));
 }
 
@@ -745,6 +791,8 @@ void *ioremap(uintptr_t phys, size_t size)
 	}
 	if (e1000_ioremap(phys, size))
 		return e1000_ioremap(phys, size);
+	if (virtio_ioremap(phys, size))
+		return virtio_ioremap(phys, size);
 	CHECK(usb_ioremap(phys, size));
 	return usb_ioremap(phys, size);
 }
@@ -1014,6 +1062,11 @@ static void test_ata(void)
 	CHECK(rust_ata_test() == 0);
 }
 
+static void test_virtio(void)
+{
+	CHECK(rust_virtio_test() == 0);
+}
+
 static const struct
 {
 	const char *name;
@@ -1022,6 +1075,7 @@ static const struct
 	{ "netcore", test_netcore },
 	{ "partitions", test_partitions },
 	{ "ata", test_ata },
+	{ "virtio", test_virtio },
 	{ "bluetooth", test_bluetooth },
 	{ "usb", test_usb },
 	{ "bochs", test_bochs },

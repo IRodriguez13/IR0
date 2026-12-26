@@ -39,6 +39,7 @@ def main():
         str(ROOT / "tests" / "host" / "rust_drivers.c"),
         str(ROOT / "tests" / "host" / "rust_netcore.c"),
         str(ROOT / "tests" / "host" / "rust_ata.c"),
+        str(ROOT / "tests" / "host" / "rust_virtio.c"),
         str(ROOT / "tests" / "host" / "rust_e1000.c"),
         str(ROOT / "tests" / "host" / "rust_usb.c"),
         str(ROOT / "tests" / "host" / "rust_devmodel.c"),

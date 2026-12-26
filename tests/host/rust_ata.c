@@ -68,6 +68,11 @@ static struct
 	unsigned int flushes;
 	unsigned int resets;
 	bool saw_ext;
+	/* A silent command still owns this buffer until DMA stops. */
+	bool late;
+	uint8_t *late_buf;
+	uint32_t late_len;
+	uint64_t late_lba;
 	/* The driver's side. */
 	void (*irq)(uint32_t irq, void *data);
 	void *irq_data;
@@ -115,8 +120,15 @@ void resource_register_ioport(uint16_t start, uint16_t end, const char *name)
 	CHECK(start <= end && name);
 }
 
+void virtio_block_registered(struct ir0_block_device *dev);
+
 int ir0_block_register(struct ir0_block_device *dev)
 {
+	if (strncmp(dev->info.name, "vd", 2) == 0)
+	{
+		virtio_block_registered(dev);
+		return 0;
+	}
 	ide.disk = *dev;
 	ide.disks++;
 	return 0;
@@ -153,6 +165,11 @@ static void run_dma(void)
 	if (failing(FAIL_SILENT))
 	{
 		ide.fail_left--;
+		/* Hold the buffer: a late answer may still write it. */
+		ide.late = true;
+		ide.late_buf = (uint8_t *)(uintptr_t)prd[0];
+		ide.late_len = left;
+		ide.late_lba = ide.lba;
 		return;
 	}
 	if (failing(FAIL_BUS_MASTER))
@@ -343,7 +360,10 @@ void iowrite8(uint8_t value, void *addr)
 			run_dma();
 		}
 		else if (!(value & 1))
+		{
 			ide.bm_status &= (uint8_t)~1;
+			ide.late = false;
+		}
 	}
 	else if (port == BM + 2)
 		ide.bm_status = (uint8_t)((ide.bm_status & ~(value & 6) & 7) | (value & 0x60));
@@ -421,6 +441,7 @@ int rust_ata_test(void)
 	const struct ir0_block_info *info = &ide.disk.info;
 	const struct ir0_block_ops *ops;
 	void *ctx;
+	unsigned int i;
 
 	ide_new();
 	ops = ide.disk.ops;
@@ -482,6 +503,33 @@ int rust_ata_test(void)
 		CHECK(round_trip(low, i, 128, i));
 	CHECK(ide.control & 2);
 	CHECK(ide.resets == 1 && ide.pio_commands == 0);
+
+	/*
+	 * The drive takes the read and never answers. After the driver gives
+	 * up, the caller owns @low again. A drive that was not stopped still
+	 * owns that memory, and the late answer overwrites the marker.
+	 */
+	ide_new();
+	ops = ide.disk.ops;
+	ctx = ide.disk.ctx;
+	ide.fail = FAIL_SILENT;
+	ide.fail_left = 1000;
+	/*
+	 * DMA stays silent, so the drive may finish the read by PIO. Either
+	 * way the timed-out DMA must have released @low before that.
+	 */
+	(void)ops->read(ctx, 3, 1, low);
+	memset(low, 0x5a, SECTOR);
+	if (ide.late && (ide.bm_command & 1))
+	{
+		for (i = 0; i < ide.late_len; i++)
+			ide.late_buf[i] = ide.media[(ide.late_lba + i / SECTOR) % KEPT][i % SECTOR];
+		ide.late = false;
+	}
+	for (i = 0; i < SECTOR; i++)
+		CHECK(low[i] == 0x5a);
+	CHECK(!ide.late);
+	CHECK(ide.resets > 1);
 	munmap(high, 1 << 20);
 	return failures;
 }
