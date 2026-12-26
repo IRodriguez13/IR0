@@ -73,7 +73,7 @@ portable kernel code.
 | procfs | `/proc/drivers`, interrupts, blockdevices |
 | VFS | minix via block_dev |
 | Timer | PIT in `clock_system.c`; LAPIC code present |
-| Net | `net/` stack + rtl8139 when enabled |
+| Net | `net/` stack + rtl8139, e1000 and virtio-net when enabled |
 
 ## 7. Visual maps
 

@@ -135,11 +135,12 @@ menu "Networking"
           Compile and probe the RTL8139 network interface driver plugin.
 
     config DRV_NIC_E1000
-        bool "Driver plugin: Intel E1000 NIC (scaffold)"
-        default n
+        bool "Driver plugin: Intel E1000 NIC (8254x, 82574L)"
+        default y
         depends on ENABLE_NETWORKING && ARCH_X86_64
         help
-          Reserved plugin switch for future Intel E1000 support.
+          Intel gigabit PCI cards 82540EM and 82545EM, and 82574L (e1000e):
+          the default network card of QEMU, VirtualBox and VMware.
 
     config DRV_NIC_VIRTIO_NET
         bool "Driver plugin: virtio-net (virtio 1.x, PCI and MMIO)"

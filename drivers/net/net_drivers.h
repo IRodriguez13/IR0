@@ -32,4 +32,5 @@ struct net_driver
 extern const struct net_driver *const net_drivers[];
 
 extern const struct net_driver bcmgenet_driver;
+extern const struct net_driver e1000_driver;	/* e1000.rs */
 extern const struct net_driver rtl8139_driver;

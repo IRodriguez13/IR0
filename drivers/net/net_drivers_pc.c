@@ -16,5 +16,8 @@ const struct net_driver *const net_drivers[] = {
 #if CONFIG_DRV_NIC_RTL8139
 	&rtl8139_driver,
 #endif
+#if CONFIG_DRV_NIC_E1000
+	&e1000_driver,
+#endif
 	NULL,
 };

@@ -13,8 +13,8 @@
 
 IR0 implementa una pila IPv4 en el kernel (Ethernet → ARP → IP → ICMP/UDP/TCP),
 escrita en Rust, sobre drivers de NIC que se conectan a una única API de clase de
-dispositivo, `<ir0/netdevice.h>` (RTL8139 y virtio-net en x86-64, BCM2711
-GENET en arm64). Los programas la
+dispositivo, `<ir0/netdevice.h>` (RTL8139, Intel e1000/e1000e y virtio-net en
+x86-64, BCM2711 GENET en arm64). Los programas la
 configuran con los ioctl de socket de Linux, y `/proc/net` la muestra. Los sockets AF_INET también son Rust
 (`net/{inet,raw_sock,udp_sock,tcp_sock}.rs`); `rust/kernel/socket.rs` arma su
 `struct proto_ops` para `net/socket_sys.c`. Un socket TCP maneja una conexión
@@ -46,7 +46,7 @@ honesto + EOF en guest (`recv` devuelve 0 tras FIN del peer y RX drenado).
 | Sockets | `net/{tcp_sock,udp_sock,raw_sock}.rs`, `net/sock_unix.c` | Un `struct proto_ops` cada uno (`net/sock.h`); los de Rust vía el trait `Proto` de `rust/kernel/socket.rs` |
 | Descriptores en vuelo | `net/scm.c`, `net/stream_buf.c` | `SCM_RIGHTS`, unidos a los bytes con los que llegaron |
 | DHCP (Rust) | `net/dhcp.rs` | Cliente; pide una concesión con `ip=dhcp` en la línea de comandos |
-| Drivers de NIC | `drivers/net/{rtl8139,bcmgenet}.c`, `drivers/virtio/net.rs` (vía `net::register`) | Probe del hardware, anillos TX/RX, `net_device_ops` |
+| Drivers de NIC | `drivers/net/{rtl8139,bcmgenet}.c`, `drivers/net/e1000.rs`, `drivers/virtio/net.rs` (los de Rust vía `net::register`) | Probe del hardware, anillos TX/RX, `net_device_ops` |
 | Tabla de drivers | `drivers/net/net_drivers.c` | `net_stack_probe_drivers()` recorre las entradas `struct net_driver` configuradas |
 
 Fachadas: `includes/ir0/netdevice.h` (la API de clase de NIC, abajo) e
@@ -222,8 +222,9 @@ ASCII:
 2. Sin reensamblado de fragmentos IP inbound (`IP_RX_REASSEMBLY_SUPPORTED 0`).
 3. Frames multicast no-ARP se descartan temprano en `netif_rx`.
 4. El kernel responde los echo request y no envía ninguno: las respuestas van a los sockets raw.
-5. x86-64 hace probe de virtio-net y después RTL8139; arm64 de GENET con
-   `CONFIG_DRV_NIC_BCMGENET=y`; E1000 definido pero no cableado.
+5. x86-64 hace probe de RTL8139, e1000 (`CONFIG_DRV_NIC_E1000`) y después
+   virtio-net; arm64 de GENET con `CONFIG_DRV_NIC_BCMGENET=y`, y virtio-net.
+   Las placas PCI sin mensajes comparten su línea INTx (`irq_request()`).
 6. Un `recv` TCP: drenado + FIN del peer → 0; drenado sin FIN → `-EAGAIN`.
 7. `close` de un socket TCP manda FIN después de lo encolado, o RST si quedó algo sin leer.
 8. `IFF_UP` e `IFF_RUNNING` son estado del núcleo: `SIOCSIFFLAGS` abre o
@@ -236,7 +237,10 @@ ASCII:
 - TCP por la NIC: conformance `net_tcp_echo_over_nic`; la pila contra un
   dispositivo falso: `tests/host/test_rust_drivers.py` (`tests/host/rust_netcore.c`).
 - `ip=dhcp`: la concesión aparece en el log como `DHCP: Lease applied`.
-- Compilar con `CONFIG_ENABLE_NETWORKING=y`; QEMU `-device rtl8139`.
+- Compilar con `CONFIG_ENABLE_NETWORKING=y`; la NIC por defecto de QEMU
+  (e1000), `-device rtl8139`, `-device e1000e` o `-nic user,model=virtio-net-pci`.
+- Todas las placas de la máquina: conformance `net_every_nic_answers`; anillos,
+  errores y enlace de e1000: `tests/host/rust_e1000.c`.
 
 ## 10. Roadmap futuro
 
@@ -247,7 +251,8 @@ ASCII:
   reensamblado de fragmentos, cabeceras de extensión salvo hop-by-hop, DAD,
   sockets raw AF_INET6, `/proc/net/if_inet6`, `/proc/net/ipv6_route`.
 - **API BSD sockets completa** (options, OOB, MSG_*) — AF_UNIX + AF_INET STREAM parcial.
-- E1000: **BLOQUEADO** — sin driver MVP (`CONFIG_DRV_NIC_E1000=n`); no reclamar.
+- e1000: 82540EM, 82545EM y 82574L, probado sólo en QEMU; sin offload de
+  checksum, tramas jumbo, modo promiscuo ni filtro multicast.
 - virtio-net: smoke L3 (`smoke-nic-reach-virtio`); no es el probe por defecto en todos los paths.
 - VirtualBox: **no** canónico; usar QEMU + 9p.
 

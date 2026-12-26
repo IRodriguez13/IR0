@@ -68,7 +68,7 @@ exceptions map to signals for user tasks or panic for kernel faults.
 |----------|---------------|
 | Timer | IRQ0 → PIT → scheduler quantum; preemption on the return to userspace |
 | TTY/Input | IRQ1 keyboard, IRQ12 mouse |
-| Net | NIC IRQ → rtl8139 |
+| Net | NIC IRQ → rtl8139, e1000, virtio-net; PCI cards share a line, each handler asks its card |
 | Scheduler | IRQ context must not HLT |
 | Signals | ISR sends signals for user CPU exceptions |
 

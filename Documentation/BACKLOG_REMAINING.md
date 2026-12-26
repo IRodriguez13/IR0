@@ -176,7 +176,7 @@
 | **Client RX** | Outbound `g_out` RX buffer; wire/guest echo |
 | **Listen battery** | `smoke-tcp-listen` + `make smoke-f8-net` |
 
-**Not done:** full Internet TCP, E1000 NIC (BLOQUEADO — no driver MVP), arbitrary Internet, ARM ISD AArch64 + product SVC dispatch (portable **`$(ALL_OBJS)`** link exists as `kernel-arm64-product.bin` / `kernel-arm64.bin`).
+**Not done:** full Internet TCP, arbitrary Internet, ARM ISD AArch64 + product SVC dispatch (portable **`$(ALL_OBJS)`** link exists as `kernel-arm64-product.bin` / `kernel-arm64.bin`).
 
 ## Closed this wave (2026-07-18) — F8 virtio-net MVP (O3)
 
@@ -184,7 +184,7 @@
 |------|-------|
 | virtio-net (virtio 1.x) | [`drivers/virtio/net.rs`](../drivers/virtio/net.rs); PCI and virtio-mmio; `eth<n>`; legacy (`disable-modern=on`) not driven |
 | `smoke-nic-reach-virtio` | `make smoke-nic-reach-virtio` → `F8_NIC_REACH_OK` + `NIC_PING_REPLY_OK` (no rtl8139 device) |
-| E1000 | **BLOQUEADO** — `CONFIG_DRV_NIC_E1000=n`; no `e1000` sources; not enabled in defconfig |
+| E1000 | Done later (2026-12-26): [`drivers/net/e1000.rs`](../drivers/net/e1000.rs), `CONFIG_DRV_NIC_E1000=y` |
 
 ## Closed this wave (2026-07-18) — F8 peer-CC (LINUX-LIKE)
 
@@ -341,7 +341,7 @@ full KERNEL_OBJS + drivers now link as **`kernel-arm64-product.bin`**
 | F6 | ~~NVMe MVP~~ | **DONE** 2026-07-11 — `smoke-nvme-read` (`NVME_READ_OK`) |
 | F7 | ARM64 early bring-up (F7.1–F7.3) | **DONE** (historical wave smokes) — **not** full product port vs x86 |
 | F7b | ARM64 real port | F7c–F7g + Pack B–E; KERNEL_OBJS link + musl aarch64 **BLOCKED** |
-| F8 | TCP Internet / real NIC (**0.0.2**) | **MVP 0.0.2 honest closed** (`smoke-f8-net`); virtio-net L3 `smoke-nic-reach-virtio`; remaining = peer-driven CC depth, **E1000**, arbitrary Internet |
+| F8 | TCP Internet / real NIC (**0.0.2**) | **MVP 0.0.2 honest closed** (`smoke-f8-net`); virtio-net L3 `smoke-nic-reach-virtio`; remaining = peer-driven CC depth, arbitrary Internet |
 | F9 | SMP / CFS | **much later** — not coupled to UI/X11 |
 | F10 | Rust/C++ driver ABI | DRV-* |
 | F11 | T3 WM / X11 userspace | Mini X **PASS**; TinyX guest **BLOCKED** ([TINYX_LAB](../../IR0-desktop/Documentation/TINYX_LAB.md)); WM product waits on TinyX |

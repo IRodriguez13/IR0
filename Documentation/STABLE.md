@@ -206,7 +206,7 @@ Details: [`mandocs/en/mm.md`](mandocs/en/mm.md), [`MEMORY.md`](MEMORY.md).
 | AF_UNIX + TCP **loopback** `send`/`recv` | `smoke-stream-sock` (`STREAM_SENDRECV_OK`) — **in 0.0.1** |
 | NIC L3 reach (rtl8139) | **F8-1 MVP** — `make smoke-nic-reach` requires ICMP/ARP proof (`NIC_PING_REPLY_OK` → `F8_NIC_REACH_OK`) |
 | NIC L3 reach (virtio-net) | `drivers/virtio/net.rs` (`eth<n>`; QEMU `virtio-net-pci` modern, `virtio-net-device` on arm64) |
-| E1000 NIC | **BLOQUEADO** — `CONFIG_DRV_NIC_E1000=n`; no driver sources |
+| e1000 / e1000e NIC | `drivers/net/e1000.rs` (8086:100e, 100f, 10d3): QEMU `e1000`, `e1000e`; conformance `net_every_nic_answers`. Not tried on VirtualBox, VMware or a real card |
 | TCP guest→host wire | **F8-2 MVP** — `make smoke-tcp-guest` → **10.0.2.2:8889** hostfwd (not in-memory); `F8_TCP_GUEST_SENDRECV_OK` |
 | TCP wire send+recv | **F8-3 MVP** — `make smoke-tcp-wire` peer evidence only (`F8_TCP_WIRE_SENDRECV_OK`); no synthetic CC as ship gate |
 | TCP listen host→guest | **F8 listen MVP** — `make smoke-tcp-listen` (`F8_TCP_LISTEN_OK`); battery `make smoke-f8-net` |

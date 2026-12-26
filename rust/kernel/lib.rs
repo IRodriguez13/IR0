@@ -42,6 +42,7 @@ pub mod klog;
 pub mod mmio;
 /// The inet stack (CONFIG_ENABLE_NETWORKING): its C half is not built without.
 #[cfg(ir0_net)]
+#[macro_use]
 pub mod net;
 #[cfg(ir0_net)]
 pub mod netlink;
@@ -280,3 +281,8 @@ mod drm_pci;
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/net.rs"]
 mod virtio_net;
+
+#[cfg(ir0_e1000)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/net/e1000.rs"]
+mod e1000;

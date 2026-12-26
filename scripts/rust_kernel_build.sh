@@ -30,6 +30,10 @@ if [ "${CONFIG_ENABLE_NETWORKING:-n}" != n ]; then
 	if [ "${CONFIG_DRV_NIC_VIRTIO_NET:-n}" != n ]; then
 		cfg="$cfg --cfg ir0_virtio_net"
 	fi
+	# The PC's NIC table names it; arm64 has no PCI bus yet.
+	if [ "${CONFIG_DRV_NIC_E1000:-n}" != n ] && [ "$ARCH" = x86-64 ]; then
+		cfg="$cfg --cfg ir0_e1000"
+	fi
 fi
 export RUSTFLAGS="$cfg"
 

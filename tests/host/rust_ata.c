@@ -103,19 +103,11 @@ struct device *pci_get_class(uint32_t class, struct device *from, uint8_t *bus,
 	return (struct device *)(void *)&device;
 }
 
-int irq_request(uint32_t irq, void (*fn)(uint32_t, void *), void *data, const char *name)
+int ata_irq_request(void (*fn)(uint32_t, void *), void *data)
 {
-	(void)name;
-	CHECK(irq == 14);
 	ide.irq = fn;
 	ide.irq_data = data;
 	return 0;
-}
-
-/* The next probe's handler is in place before the last one's goes. */
-void irq_free(uint32_t irq)
-{
-	CHECK(irq == 14);
 }
 
 void resource_register_ioport(uint16_t start, uint16_t end, const char *name)

@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
  * Headers bindgen turns into rust/bindings. Only public facades and the
- * Rust helper entry points. Driver-private headers stay out.
+ * Rust helper entry points. Driver-private headers stay out; the NIC table's
+ * is what every NIC driver fills in.
  */
+#include <drivers/net/net_drivers.h>
 #include <errno.h>
 #include <ir0/blockdev.h>
 #include <ir0/capability.h>

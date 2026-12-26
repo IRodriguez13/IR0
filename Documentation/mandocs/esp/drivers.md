@@ -73,7 +73,7 @@ El acceso visible para usuario suele ser vía nodos devfs o fachadas en
 | procfs | `/proc/drivers`, interrupts, blockdevices |
 | VFS | minix vía block_dev |
 | Timer | PIT en `clock_system.c`; código LAPIC presente |
-| Net | stack `net/` + rtl8139 cuando está habilitado |
+| Net | stack `net/` + rtl8139, e1000 y virtio-net cuando están habilitados |
 
 ## 7. Mapas visuales
 

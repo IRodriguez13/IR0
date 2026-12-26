@@ -69,7 +69,7 @@ señales para tareas de usuario o panic para fallos en kernel.
 |--------|-------------|
 | Timer | IRQ0 → PIT → quantum del planificador; preemption al volver a userspace |
 | TTY/Input | IRQ1 teclado, IRQ12 ratón |
-| Net | IRQ NIC → rtl8139 |
+| Net | IRQ NIC → rtl8139, e1000, virtio-net; las placas PCI comparten línea y cada handler consulta a la suya |
 | Scheduler | contexto IRQ no debe HLT |
 | Signals | ISR envía señales por excepciones CPU usuario |
 

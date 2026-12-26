@@ -645,7 +645,7 @@ def apply_preset(symbols, preset):
             "SMP": "y",
             "ENABLE_NETWORKING": "y",
             "DRV_NIC_RTL8139": "y",
-            "DRV_NIC_E1000": "n",
+            "DRV_NIC_E1000": "y",
             "ENABLE_SOUND": "y",
             "ENABLE_BLUETOOTH": "y",
             "ENABLE_MOUSE": "y",

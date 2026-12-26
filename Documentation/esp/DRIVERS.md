@@ -14,7 +14,8 @@ IR0 usa un registry central y un bootstrap unificado para drivers core y opciona
 - Entrada: PS/2 controller, teclado, mouse.
 - Timers: PIT, RTC, HPET, LAPIC, clock abstraction.
 - Storage: ATA core y ATA block.
-- Red: RTL8139 integrado con stack de red.
+- Red: RTL8139, Intel 82540EM/82545EM/82574L (`drivers/net/e1000.rs`: la placa
+  por defecto de QEMU, VirtualBox y VMware) y virtio-net.
 - Audio: Sound Blaster, Adlib, PC speaker.
 - Video/consola: typewriter, console backend, VBE.
 - Serial: UART para log/control.

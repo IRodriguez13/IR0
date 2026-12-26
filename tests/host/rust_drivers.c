@@ -4,9 +4,10 @@
  *
  * File: rust_drivers.c
  * Description: Links libir0_kernel.a, the archive the kernel links, against a
- *              disk, a Bluetooth controller, an xHCI and a Bochs VGA made
- *              here, which answer well, badly or not at all. Memory is counted, so what
- *              a driver does not give back is seen.
+ *              disk, a Bluetooth controller, an xHCI, a Bochs VGA and
+ *              an e1000 made here, which answer well, badly or not at all.
+ *              Memory is counted, so what a driver does not give back is
+ *              seen.
  */
 
 #include <ir0/drm/drm_drv.h>
@@ -39,6 +40,13 @@ void bt_close(void);
 int bt_devices_count(void);
 void bt_devices_clear(void);
 int drm_pci_probe(void);
+
+/* The simulated e1000 (rust_e1000.c), the function 00:04.0. */
+int rust_e1000_test(void);
+uint32_t e1000_config(uint8_t off);
+void *e1000_ioremap(uintptr_t phys, size_t size);
+int e1000_irq_request(uint32_t irq, void (*fn)(uint32_t, void *), void *data);
+void e1000_irq_free(void);
 
 static int failures;
 
@@ -179,7 +187,7 @@ void ir0_rust_spin_unlock_irqrestore(void *lock, unsigned long flags)
 }
 
 /*
- * No simulated device here raises an interrupt or is a virtio device: the
+ * No simulated device here sends messages or is a virtio device: the
  * virtio drivers link in but never bind, so these must not be reached.
  */
 static int unreached(const char *what)
@@ -187,6 +195,21 @@ static int unreached(const char *what)
 	printf("FAIL unexpected call to %s\n", what);
 	failures++;
 	return -ENODEV;
+}
+
+int irq_request(uint32_t irq, void (*fn)(uint32_t, void *), void *data, const char *name)
+{
+	(void)name;
+	return irq == ATA_IRQ ? ata_irq_request(fn, data) :
+				e1000_irq_request(irq, fn, data);
+}
+
+/* An IDE probe's handler is in place before the last one's goes. */
+void irq_free(uint32_t irq, void *data)
+{
+	(void)data;
+	if (irq != ATA_IRQ)
+		e1000_irq_free();
 }
 
 int msi_irq_alloc(void)
@@ -912,6 +935,8 @@ uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off)
 		return bochs_config(off);
 	if (bus == 0 && slot == ATA_PCI_SLOT && func == 0)
 		return ata_pci_config(off);
+	if (bus == 0 && slot == 4 && func == 0)
+		return e1000_config(off);
 	if (bus != 0 || slot != 3 || func != 0)
 		return UINT32_MAX;
 	switch (off)
@@ -945,6 +970,8 @@ void *ioremap(uintptr_t phys, size_t size)
 		CHECK(size <= sizeof(bochs.mmio));
 		return bochs.mmio;
 	}
+	if (e1000_ioremap(phys, size))
+		return e1000_ioremap(phys, size);
 	CHECK(phys == 0xfebf0000 && size <= REGS_SIZE);
 	return xhc.regs;
 }
@@ -1166,6 +1193,11 @@ static void test_netcore(void)
 	CHECK(rust_netcore_test() == 0);
 }
 
+static void test_e1000(void)
+{
+	CHECK(rust_e1000_test() == 0);
+}
+
 /* <ir0/cgroup.h>, whose IR0 types clash with the host's. */
 unsigned int cgroup_charge(unsigned int group);
 void cgroup_uncharge(unsigned int group);
@@ -1287,6 +1319,7 @@ static const struct
 	{ "bluetooth", test_bluetooth },
 	{ "usb", test_usb },
 	{ "bochs", test_bochs },
+	{ "e1000", test_e1000 },
 	{ "cgroup", test_cgroup },
 };
 

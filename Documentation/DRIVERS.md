@@ -22,7 +22,8 @@ IR0 uses a centralized registry and bootstrap path for core and optional drivers
   wait for the interrupt, poll when it does not arrive, and reset and retry a
   command that fails. Disks are `hda`..`hdd` and `sda`.. (`smoke-x86-sata-root`,
   `smoke-x86-ata-slow-device`, `tests/host/rust_ata.c`)
-- Network: RTL8139 and virtio-net on x86-64. ARM64 Raspberry Pi 4 uses BCM2711
+- Network: RTL8139, Intel 82540EM/82545EM/82574L (`drivers/net/e1000.rs`: the
+  default card of QEMU, VirtualBox and VMware) and virtio-net on x86-64. ARM64 Raspberry Pi 4 uses BCM2711
   GENET v5 (`drivers/net/bcmgenet.c`, `CONFIG_DRV_NIC_BCMGENET`) with FDT
   `brcm,bcm2711-genet-v5`, DMA burst `0x08`, PHY@1 `rgmii-rxid`. Probe is honest:
   missing FDT node logs `GENET_PROBE_ABSENT`; hardware L2/ARP/ICMP is **BLOCKED**

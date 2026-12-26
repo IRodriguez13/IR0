@@ -7,12 +7,12 @@
 //! ip4_addr_t: network byte order in memory.
 
 use core::cell::UnsafeCell;
-use core::ffi::c_void;
+use core::ffi::{c_void, CStr};
 use core::ops::Deref;
 use core::ptr::NonNull;
 
 use crate::bindings;
-use crate::errno::{from_c, Result, EINVAL, ENOMEM};
+use crate::errno::{from_c, Result, EINVAL, ENOMEM, EOPNOTSUPP};
 use crate::heap::KVec;
 use crate::netns::NetState;
 use crate::sync::{Guard, Mutex};
@@ -421,7 +421,7 @@ impl<'a> Dev<'a> {
         let mut out = [0u8; IFNAMSIZ];
         // SAFETY: a registered device has a NUL-terminated name that lives
         // as long as it.
-        let name = unsafe { core::ffi::CStr::from_ptr((*self.raw()).name) }.to_bytes();
+        let name = unsafe { CStr::from_ptr((*self.raw()).name) }.to_bytes();
         let n = name.len().min(out.len() - 1);
         out[..n].copy_from_slice(&name[..n]);
         out
@@ -511,6 +511,11 @@ impl NetDev {
         self.0.as_ptr()
     }
 
+    pub fn mac(&self) -> [u8; ETH_ALEN] {
+        // SAFETY: a registered device; the address changes only under rtnl.
+        unsafe { (*self.raw()).dev_addr }
+    }
+
     /// A frame the card received, to the stack (Linux netif_rx()); any
     /// context, the stack copies it.
     pub fn rx(&self, frame: &[u8]) {
@@ -540,14 +545,74 @@ impl NetDev {
         // SAFETY: as in rx().
         unsafe { (*self.raw()).stats.rx_errors += 1 }
     }
+
+    /// `frames` that the card dropped: no receive buffer was free.
+    pub fn count_rx_overrun(&self, frames: u32) {
+        // SAFETY: as in rx().
+        unsafe {
+            (*self.raw()).stats.rx_errors += u64::from(frames);
+            (*self.raw()).stats.rx_fifo_errors += u64::from(frames);
+        }
+    }
+
+    /// The card has a link or lost it (Linux netif_carrier_on(), _off()).
+    pub fn set_carrier(&self, up: bool) {
+        // SAFETY: a registered device; any context.
+        unsafe {
+            if up {
+                bindings::netif_carrier_on(self.raw())
+            } else {
+                bindings::netif_carrier_off(self.raw())
+            }
+        }
+    }
 }
 
 /// A network card driven from Rust (Linux struct net_device_ops). The stack
 /// calls `xmit` under the device's transmit lock, one frame at a time, and
-/// `poll` when it waits for frames and the card may have some.
+/// `poll` when it waits for frames and the card may have some. `open` and
+/// `stop` start and quiesce the card as the interface goes up and down, in
+/// task context under RTNL; a card without them runs from its probe on.
+/// `set_mac` gives it a new station address.
 pub trait Driver: Sync + 'static {
     fn xmit(&self, dev: NetDev, frame: &[u8]) -> Result;
     fn poll(&self, _dev: NetDev) {}
+    fn open(&self, _dev: NetDev) -> Result {
+        Ok(())
+    }
+    fn stop(&self, _dev: NetDev) {}
+    fn set_mac(&self, _dev: NetDev, _mac: [u8; ETH_ALEN]) -> Result {
+        Err(EOPNOTSUPP)
+    }
+}
+
+/// A row of a platform's NIC table (drivers/net/net_drivers.h).
+#[repr(transparent)]
+pub struct NetDriver(bindings::net_driver);
+
+// SAFETY: a name and a function, both constant.
+unsafe impl Sync for NetDriver {}
+
+impl NetDriver {
+    pub const fn new(name: &'static CStr, probe: extern "C" fn() -> i32) -> Self {
+        Self(bindings::net_driver { name: name.as_ptr(), probe: Some(probe) })
+    }
+}
+
+/// `net_driver!(e1000_driver, c"e1000", probe);`: the one symbol a NIC
+/// driver exports, for the platform's table. `probe` finds its cards.
+#[allow(unused_macros)]
+macro_rules! net_driver {
+    ($symbol:ident, $name:literal, $probe:path) => {
+        #[allow(unsafe_code, non_upper_case_globals)]
+        #[no_mangle]
+        pub static $symbol: $crate::net::NetDriver = {
+            extern "C" fn entry() -> i32 {
+                $crate::errno::to_c($probe())
+            }
+            $crate::net::NetDriver::new($name, entry)
+        };
+    };
 }
 
 /// The C operations of a `T`, one table for every card of that type.
@@ -555,10 +620,10 @@ struct Ops<T>(core::marker::PhantomData<T>);
 
 impl<T: Driver> Ops<T> {
     const TABLE: bindings::net_device_ops = bindings::net_device_ops {
-        ndo_open: None,
-        ndo_stop: None,
+        ndo_open: Some(ndo_open::<T>),
+        ndo_stop: Some(ndo_stop::<T>),
         ndo_start_xmit: Some(ndo_start_xmit::<T>),
-        ndo_set_mac_address: None,
+        ndo_set_mac_address: Some(ndo_set_mac_address::<T>),
         ndo_poll_controller: Some(ndo_poll_controller::<T>),
         ndo_get_peer_dev: None,
     };
@@ -591,6 +656,41 @@ unsafe extern "C" fn ndo_start_xmit<T: Driver>(
         (driver_of::<T>(dev), core::slice::from_raw_parts(frame.cast::<u8>(), len))
     };
     crate::errno::to_c(drv.xmit(nd, frame))
+}
+
+unsafe extern "C" fn ndo_open<T: Driver>(dev: *mut bindings::net_device) -> i32 {
+    let Some(nd) = NonNull::new(dev).map(NetDev) else {
+        return EINVAL.to_c();
+    };
+    // SAFETY: dev is a device register::<T>() made.
+    crate::errno::to_c(unsafe { driver_of::<T>(dev) }.open(nd))
+}
+
+unsafe extern "C" fn ndo_stop<T: Driver>(dev: *mut bindings::net_device) -> i32 {
+    if let Some(nd) = NonNull::new(dev).map(NetDev) {
+        // SAFETY: dev is a device register::<T>() made.
+        unsafe { driver_of::<T>(dev) }.stop(nd);
+    }
+    0
+}
+
+unsafe extern "C" fn ndo_set_mac_address<T: Driver>(
+    dev: *mut bindings::net_device,
+    addr: *const u8,
+) -> i32 {
+    let Some(nd) = NonNull::new(dev).map(NetDev) else {
+        return EINVAL.to_c();
+    };
+    // SAFETY: dev is a device register::<T>() made; the core passes an
+    // address of ETH_ALEN bytes and holds RTNL, which guards dev_addr.
+    unsafe {
+        let mac = addr.cast::<[u8; ETH_ALEN]>().read();
+        let done = driver_of::<T>(dev).set_mac(nd, mac);
+        if done.is_ok() {
+            (*dev).dev_addr = mac;
+        }
+        crate::errno::to_c(done)
+    }
 }
 
 unsafe extern "C" fn ndo_poll_controller<T: Driver>(dev: *mut bindings::net_device) {
