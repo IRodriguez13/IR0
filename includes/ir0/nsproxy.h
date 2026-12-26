@@ -18,6 +18,7 @@
 
 #include <ir0/clone.h>
 #include <ir0/refcount.h>
+#include <ir0/stat.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -135,6 +136,9 @@ int ns_get_name(char *buf, size_t count, struct process *task,
 /* A new open file of @task's namespace of @ops: an fd or -errno. */
 int ns_open_task(struct process *task, const struct proc_ns_operations *ops,
 		 int flags);
+/* stat(2) of that file, without opening it: 0 or -ENOENT. */
+int ns_stat_task(struct process *task, const struct proc_ns_operations *ops,
+		 stat_t *st);
 /* The namespace @f is the open file of, or NULL. */
 struct ns_common *ns_of_file(struct file *f);
 

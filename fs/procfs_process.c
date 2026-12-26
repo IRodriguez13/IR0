@@ -1441,7 +1441,12 @@ int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
 	return e && e->read_fd == proc_pid_fd_link_target_read ? 0 : -ENOENT;
 }
 
-int proc_ns_link_open(const char *path, int flags)
+/*
+ * The task and the kind of namespace of the ns link @path, the task
+ * referenced: 0, -errno, or 1 when @path is no ns link.
+ */
+static int proc_ns_link_task(const char *path, process_t **task,
+			     const struct proc_ns_operations **ops)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 	const char *kind;
@@ -1452,14 +1457,29 @@ int proc_ns_link_open(const char *path, int flags)
 		return 1;
 	if (cred && proc_access_path(path, cred->euid) != 0)
 		return -EACCES;
-	{
-		process_t *task __free(put_task) = proc_get_task(pid);
+	*task = proc_get_task(pid);
+	if (!*task)
+		return -ENOENT;
+	*ops = proc_ns_kind(strrchr(path, '/') + 1);
+	return 0;
+}
 
-		if (!task)
-			return -ENOENT;
-		return ns_open_task(task, proc_ns_kind(strrchr(path, '/') + 1),
-				    flags);
-	}
+int proc_ns_link_open(const char *path, int flags)
+{
+	process_t *task __free(put_task) = NULL;
+	const struct proc_ns_operations *ops;
+	int ret = proc_ns_link_task(path, &task, &ops);
+
+	return ret != 0 ? ret : ns_open_task(task, ops, flags);
+}
+
+int proc_ns_link_stat(const char *path, stat_t *st)
+{
+	process_t *task __free(put_task) = NULL;
+	const struct proc_ns_operations *ops;
+	int ret = proc_ns_link_task(path, &task, &ops);
+
+	return ret != 0 ? ret : ns_stat_task(task, ops, st);
 }
 
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)

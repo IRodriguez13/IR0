@@ -53,5 +53,11 @@ int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out);
  * the namespace itself, -errno, or 1 when @path is not such a link.
  */
 int proc_ns_link_open(const char *path, int flags);
+/*
+ * stat(2) through that link (a magic link, Linux nsfs_get_path()): the
+ * nsfs inode of the namespace into @st, -errno, or 1 when @path is not
+ * such a link.
+ */
+int proc_ns_link_stat(const char *path, stat_t *st);
 const char *proc_resolve_path(const char *path, pid_t *pid_out);
 int proc_is_virtual_subdir(const char *path);

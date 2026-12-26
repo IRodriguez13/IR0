@@ -44,6 +44,9 @@
 #define NS_SIGRT 34
 /* include/uapi/linux/prctl.h */
 #define CONF_PR_SET_CHILD_SUBREAPER 36
+/* struct statx: stx_ino at 32, stx_dev_major at 136, stx_dev_minor at 140. */
+#define STATX_INO_OFF 32
+#define STATX_DEV_OFF 136
 #define PROC_IPC_INIT_INO 4026531839L
 /* One key for a queue, a set and a segment in each namespace. */
 #define NS_IPC_KEY 0x4e530001L
@@ -1238,5 +1241,49 @@ int ns_subreaper(void)
 		rt_exit(subreaper_init());
 	EXPECT(ns_exit_code(pid), CHILD_OK);
 	EXPECT(S5(SYS_prctl, CONF_PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0), 0);
+	return CONF_PASS;
+}
+
+/* stat(2), statx(2) and lstat(2) of the ns link @path agree with fstat(2) of its file. */
+static int ns_stat_agrees(const char *path)
+{
+	unsigned char sx[256];
+	unsigned long long ino;
+	unsigned int dev[2];
+	struct stat via_fd;
+	struct stat st;
+	long fd = S3(SYS_openat, AT_FDCWD, path, O_RDONLY);
+	int ok;
+
+	if (fd < 0)
+		return 0;
+	ok = S2(SYS_fstat, fd, &via_fd) == 0;
+	S1(SYS_close, fd);
+	ok = ok && S4(SYS_newfstatat, AT_FDCWD, path, &st, 0) == 0 &&
+	     st.st_ino == via_fd.st_ino && st.st_dev == via_fd.st_dev &&
+	     S_ISREG(st.st_mode);
+	ok = ok && S5(SYS_statx, AT_FDCWD, path, 0, 0x7ffU, sx) == 0;
+	rt_copy(&ino, sx + STATX_INO_OFF, sizeof(ino));
+	rt_copy(dev, sx + STATX_DEV_OFF, sizeof(dev));
+	ok = ok && ino == via_fd.st_ino && dev[1] == (via_fd.st_dev & 0xff);
+	/* The link itself stays a link. */
+	return ok && S4(SYS_newfstatat, AT_FDCWD, path, &st,
+			AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
+}
+
+/* stat -L of a /proc/<pid>/ns link is the nsfs inode fstat(2) shows. */
+int ns_stat_link(void)
+{
+	long pid;
+
+	CHECK(ns_stat_agrees("/proc/self/ns/uts"));
+	CHECK(ns_stat_agrees("/proc/self/ns/ipc"));
+	CHECK(ns_stat_agrees("/proc/self/ns/pid_for_children"));
+	OK(pid, ns_clone(CONF_CLONE_NEWUTS | CONF_CLONE_NEWNS));
+	if (pid == 0)
+		rt_exit(ns_stat_agrees("/proc/self/ns/uts") &&
+				ns_stat_agrees("/proc/self/ns/mnt") ?
+			CHILD_OK : 1);
+	EXPECT(ns_exit_code(pid), CHILD_OK);
 	return CONF_PASS;
 }

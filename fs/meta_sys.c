@@ -192,10 +192,13 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
   if (rc != 0)
     return rc;
 
-
-  rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
-  if (rc == 0)
-    rc = vfs_stat(resolved, &kst);
+  rc = proc_ns_link_stat(resolved, &kst);
+  if (rc == 1)
+  {
+    rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
+    if (rc == 0)
+      rc = vfs_stat(resolved, &kst);
+  }
 
   if (rc != 0)
     return rc;
@@ -236,6 +239,10 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
     return rc;
   if (!(flags & IR0_AT_SYMLINK_NOFOLLOW))
   {
+    /* A magic link: what it names is no path. */
+    rc = proc_ns_link_stat(resolved, kst);
+    if (rc != 1)
+      return rc;
     rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
     if (rc != 0)
       return rc;

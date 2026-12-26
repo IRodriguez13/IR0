@@ -42,15 +42,19 @@ static void ns_file_release(struct file *f)
 	ns->ops->put(ns);
 }
 
-static int ns_file_getattr(struct file *f, stat_t *st)
+/* Linux nsfs inodes: the namespace's inode number on the nsfs device. */
+static void ns_fill_stat(const struct ns_common *ns, stat_t *st)
 {
-	const struct ns_common *ns = f->private_data;
-
 	memset(st, 0, sizeof(*st));
 	st->st_mode = S_IFREG | 0444;
 	st->st_nlink = 1;
 	st->st_ino = (ino_t)ns->inum;
 	st->st_dev = NSFS_DEV;
+}
+
+static int ns_file_getattr(struct file *f, stat_t *st)
+{
+	ns_fill_stat(f->private_data, st);
 	return 0;
 }
 
@@ -99,6 +103,18 @@ int ns_open_task(struct process *task, const struct proc_ns_operations *ops,
 	if (fd < 0)
 		fput(f);
 	return fd;
+}
+
+int ns_stat_task(struct process *task, const struct proc_ns_operations *ops,
+		 stat_t *st)
+{
+	struct ns_common *ns = ops->get(task);
+
+	if (!ns)
+		return -ENOENT;
+	ns_fill_stat(ns, st);
+	ops->put(ns);
+	return 0;
 }
 
 struct ns_common *ns_of_file(struct file *f)
