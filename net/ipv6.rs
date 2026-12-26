@@ -5,8 +5,8 @@
 //! Addresses are [`Ip`], 16 bytes as on the wire. The addresses of the
 //! interfaces are net/addrconf.rs, ICMPv6 net/icmpv6.rs, the neighbours
 //! net/ndisc.rs and net/arp.rs. Traffic to an address of this host goes
-//! by lo. Fragments and extension headers other than hop-by-hop options
-//! are not taken yet: such packets are dropped.
+//! by lo. Received fragments are reassembled (net/reassembly.rs); none
+//! are sent.
 
 use crate::addrconf;
 use crate::icmpv6;
@@ -18,10 +18,18 @@ use crate::sync::SpinLock;
 
 pub const HDR_LEN: usize = 40;
 /// The largest payload length the header says (no jumbograms).
-const MAX_PAYLOAD: usize = 65535;
+pub const MAX_PAYLOAD: usize = 65535;
 const NEXTHDR_HOP: u8 = 0;
 const NEXTHDR_TCP: u8 = 6;
 const NEXTHDR_UDP: u8 = 17;
+const NEXTHDR_ROUTING: u8 = 43;
+const NEXTHDR_FRAGMENT: u8 = 44;
+const NEXTHDR_NONE: u8 = 59;
+const NEXTHDR_DEST: u8 = 60;
+/// RFC 8200 4.2 padding, RFC 2711 Router Alert.
+const OPT_PAD1: u8 = 0;
+const OPT_PADN: u8 = 1;
+const OPT_ROUTER_ALERT: u8 = 5;
 /// Linux RTPROT_KERNEL: a route an address made.
 pub const RTPROT_KERNEL: u8 = 2;
 /// Linux IP6_RT_PRIO_ADDRCONF: the metric of the kernel's routes.
@@ -243,8 +251,7 @@ fn for_us(dev: NetDev, dst: &Ip) -> bool {
     *dst != Ip::LOOPBACK6 && is_local(*dst)
 }
 
-/// Linux ipv6_rcv() + ip6_input(): the header, hop-by-hop options
-/// skipped, then the upper layer.
+/// Linux ipv6_rcv(): the header, then what follows it.
 pub fn rcv(dev: NetDev, pkt: &[u8]) {
     if pkt.len() < HDR_LEN || pkt[0] >> 4 != 6 {
         return;
@@ -255,40 +262,124 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
         return;
     }
     let pkt = &pkt[..len];
-    let mut src = Ip::ANY;
     let mut dst = Ip::ANY;
-    src.0.copy_from_slice(&pkt[8..24]);
     dst.0.copy_from_slice(&pkt[24..40]);
     if !for_us(dev, &dst) {
         return;
     }
+    input(dev, pkt, false);
+}
+
+/// Linux ip6_parse_tlv(): the options of a hop-by-hop or destination
+/// options header (`opts`, at `at` in `pkt`). Padding and `known` ones
+/// are skipped; an unknown one acts as the two high bits of its type say
+/// (RFC 8200 4.2): skip, discard, or discard with a Parameter Problem
+/// (not to a multicast destination for 11). false: discard the packet.
+fn parse_tlv(pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> bool {
+    let mut i = 0;
+    while i < opts.len() {
+        let kind = opts[i];
+        if kind == OPT_PAD1 {
+            i += 1;
+            continue;
+        }
+        let Some(&len) = opts.get(i + 1) else { return false };
+        let next = i + 2 + usize::from(len);
+        if next > opts.len() {
+            return false;
+        }
+        if kind != OPT_PADN && !known.contains(&kind) {
+            let multicast = pkt[24] == 0xff;
+            match kind >> 6 {
+                0 => {}
+                1 => return false,
+                3 if multicast => return false,
+                _ => {
+                    icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_OPTION, (at + i) as u32);
+                    return false;
+                }
+            }
+        }
+        i = next;
+    }
+    true
+}
+
+/// Linux ip6_input_finish(): the extension headers of `pkt`, hop-by-hop
+/// options (first only), destination options and routing headers with no
+/// segment left skipped, fragments to net/reassembly.rs, then the upper
+/// layer. `whole`: a reassembled datagram, which holds no fragment header.
+fn input(dev: NetDev, pkt: &[u8], whole: bool) {
+    let mut src = Ip::ANY;
+    let mut dst = Ip::ANY;
+    src.0.copy_from_slice(&pkt[8..24]);
+    dst.0.copy_from_slice(&pkt[24..40]);
     let tclass = (pkt[0] & 0xf) << 4 | pkt[1] >> 4;
     let hops = pkt[7];
     let mut next = pkt[6];
+    // The byte that names `next`.
+    let mut nh_at = 6;
     let mut off = HDR_LEN;
-    if next == NEXTHDR_HOP {
-        // RFC 8200 4.3: the options are skipped, none acted on.
+    loop {
+        if !matches!(next, NEXTHDR_HOP | NEXTHDR_ROUTING | NEXTHDR_FRAGMENT | NEXTHDR_DEST) {
+            break;
+        }
+        if next == NEXTHDR_FRAGMENT {
+            if whole {
+                dev.count_rx_dropped();
+            } else if let Some(d) = crate::reassembly::add(dev, pkt, off, nh_at) {
+                input(dev, d.as_slice(), true);
+            }
+            return;
+        }
+        if next == NEXTHDR_HOP && off != HDR_LEN {
+            // RFC 8200 4.1: only right after the IPv6 header.
+            icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_NEXTHDR, nh_at as u32);
+            return;
+        }
         let Some(ext) = pkt.get(off..off + 8) else {
             dev.count_rx_dropped();
             return;
         };
-        next = ext[0];
-        off += (usize::from(ext[1]) + 1) * 8;
-        if off > pkt.len() {
+        let len = (usize::from(ext[1]) + 1) * 8;
+        let Some(body) = pkt.get(off + 2..off + len) else {
+            dev.count_rx_dropped();
+            return;
+        };
+        let ok = match next {
+            NEXTHDR_HOP => parse_tlv(pkt, off + 2, body, &[OPT_ROUTER_ALERT]),
+            NEXTHDR_DEST => parse_tlv(pkt, off + 2, body, &[]),
+            // Linux ipv6_rthdr_rcv(): no segment left, skipped; else no
+            // type is taken (type 0 is deprecated, RFC 5095).
+            _ if ext[3] == 0 => true,
+            _ => {
+                icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_HDR_FIELD, (off + 2) as u32);
+                false
+            }
+        };
+        if !ok {
             dev.count_rx_dropped();
             return;
         }
+        nh_at = off;
+        next = ext[0];
+        off += len;
     }
     let payload = &pkt[off..];
     match next {
         NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst),
         NEXTHDR_UDP => {
             if !crate::udp::rcv6(dev, payload, src, dst, tclass) {
-                icmpv6::send_unreachable(pkt, icmpv6::CODE_PORT_UNREACH);
+                icmpv6::send_error(pkt, icmpv6::DEST_UNREACH, icmpv6::CODE_PORT_UNREACH, 0);
             }
         }
         icmpv6::NEXTHDR_ICMP => icmpv6::rcv(dev, src, dst, hops, payload),
-        _ => dev.count_rx_dropped(),
+        NEXTHDR_NONE => {}
+        _ => {
+            // Linux ip6_protocol_deliver_rcu(): no such protocol.
+            dev.count_rx_dropped();
+            icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_NEXTHDR, nh_at as u32);
+        }
     }
 }
 

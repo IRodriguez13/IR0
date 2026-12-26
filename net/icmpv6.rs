@@ -8,8 +8,17 @@ use crate::ipv6;
 use crate::net::NetDev;
 
 pub const NEXTHDR_ICMP: u8 = 58;
-const DEST_UNREACH: u8 = 1;
+pub const DEST_UNREACH: u8 = 1;
 pub const CODE_PORT_UNREACH: u8 = 4;
+pub const TIME_EXCEED: u8 = 3;
+/// Time Exceeded: fragment reassembly time exceeded.
+pub const CODE_FRAG_REASM: u8 = 1;
+pub const PARAM_PROB: u8 = 4;
+/// Parameter Problem: erroneous header field, unrecognized next header,
+/// unrecognized option.
+pub const CODE_HDR_FIELD: u8 = 0;
+pub const CODE_UNK_NEXTHDR: u8 = 1;
+pub const CODE_UNK_OPTION: u8 = 2;
 const ECHO_REQUEST: u8 = 128;
 const ECHO_REPLY: u8 = 129;
 const HDR_LEN: usize = 8;
@@ -55,28 +64,33 @@ fn echo_reply(dev: NetDev, to: Ip, dst: Ip, request: &[u8]) {
     send(out, src, to, b, 0);
 }
 
-/// Linux icmp6_send(ICMPV6_DEST_UNREACH): tell the source of `pkt` (a
-/// whole IPv6 packet that was for us) that it could not be delivered.
-/// Never about a packet to a multicast address or from an unspecified or
-/// multicast source (RFC 4443 2.4 (e)).
-pub fn send_unreachable(pkt: &[u8], code: u8) {
+/// Linux icmp6_send(): tell the source of `pkt` (a whole IPv6 packet that
+/// was for us) about it with an error of `kind`, `code` and `info` (the
+/// pointer of a Parameter Problem). Never about a packet from an
+/// unspecified or multicast source, nor to a multicast destination but
+/// for an unrecognized option that asks for it (RFC 4443 2.4 (e)); then
+/// the source is ours towards the sender.
+pub fn send_error(pkt: &[u8], kind: u8, code: u8, info: u32) {
     let mut src = Ip::ANY;
     let mut dst = Ip::ANY;
     src.0.copy_from_slice(&pkt[8..24]);
     dst.0.copy_from_slice(&pkt[24..40]);
-    if dst.is_multicast() || src.is_multicast() || src == Ip::ANY {
+    let to_group = kind == PARAM_PROB && code == CODE_UNK_OPTION;
+    if (dst.is_multicast() && !to_group) || src.is_multicast() || src == Ip::ANY {
         return;
     }
     let Some(out) = ipv6::route(src) else {
         return;
     };
+    let from = if dst.is_multicast() { ipv6::source(out, src) } else { dst };
     let quote = &pkt[..pkt.len().min(ERROR_MAX - HDR_LEN)];
     let Ok(mut msg) = crate::net::PacketBuf::zeroed(HDR_LEN + quote.len()) else {
         return;
     };
     let b = msg.as_mut_slice();
-    b[0] = DEST_UNREACH;
+    b[0] = kind;
     b[1] = code;
+    b[4..8].copy_from_slice(&info.to_be_bytes());
     b[HDR_LEN..].copy_from_slice(quote);
-    send(out, dst, src, b, 0);
+    send(out, from, src, b, 0);
 }

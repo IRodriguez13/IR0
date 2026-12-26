@@ -15,8 +15,10 @@ use crate::sync::SpinLock;
 
 /// Datagrams a socket keeps before it drops new ones.
 const RX_MAX: usize = 32;
-/// The largest datagram: one Ethernet frame (IR0 does not reassemble).
+/// The largest datagram sent: one Ethernet frame (IR0 does not fragment).
 const PKT_MAX: usize = 1472;
+/// The largest datagram received: what a UDP length can say, reassembled.
+const RX_PKT_MAX: usize = u16::MAX as usize - 8;
 /// /proc/net/udp states: Linux TCP_ESTABLISHED, TCP_CLOSE.
 const ST_CONNECTED: u8 = 1;
 const ST_CLOSE: u8 = 7;
@@ -150,7 +152,7 @@ pub fn deliver(from: Endpoint, dst: Ip, info: RxInfo, dport: u16, data: &[u8]) -
         return false;
     };
     let u = t[i].as_mut().expect("found above");
-    if data.len() <= PKT_MAX && u.rx.len() < RX_MAX {
+    if data.len() <= RX_PKT_MAX && u.rx.len() < RX_MAX {
         if let Ok(d) = Dgram::new(from, info, data) {
             if u.rx.push(d).is_ok() {
                 let w = u.waker;

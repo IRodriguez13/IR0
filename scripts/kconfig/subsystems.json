@@ -276,6 +276,7 @@
           "net/ipv4.rs",
           "net/icmp.rs",
           "net/ipv6.rs",
+          "net/reassembly.rs",
           "net/addrconf.rs",
           "net/icmpv6.rs",
           "net/ndisc.rs",

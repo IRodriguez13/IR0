@@ -108,6 +108,7 @@ pub fn run() -> u64 {
     drain();
     crate::arp::tick();
     crate::addrconf::tick();
+    crate::reassembly::tick(crate::clock::uptime_ms());
     u64::from(crate::tcp::tick()).min(RX_THREAD_PERIOD_MS)
 }
 

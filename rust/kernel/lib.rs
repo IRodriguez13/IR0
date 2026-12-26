@@ -143,6 +143,11 @@ mod ipv6;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]
+#[path = "../../net/reassembly.rs"]
+mod reassembly;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
 #[path = "../../net/addrconf.rs"]
 mod addrconf;
 

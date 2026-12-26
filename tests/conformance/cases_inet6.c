@@ -1257,3 +1257,210 @@ int inet6_dad_tentative(void)
 	EXPECT(S1(SYS_close, nl), 0);
 	return CONF_PASS;
 }
+
+#define NEXTHDR_HOP_ 0
+#define NEXTHDR_ROUTING_ 43
+#define NEXTHDR_FRAGMENT_ 44
+#define NEXTHDR_DEST_ 60
+#define ICMPV6_PARAMPROB_ 4
+#define FRAG_DGRAM_LEN 3000
+
+/* The checksum of an upper-layer message of protocol @proto, ::1 to ::1. */
+static uint16_t csum6_lo(uint8_t proto, const uint8_t *msg, uint32_t len)
+{
+	const uint8_t *one = in6addr_loopback.s6_addr;
+	uint32_t sum = 0;
+	uint32_t i;
+
+	for (i = 0; i < 16; i += 2)
+		sum += 2 * (uint32_t)(one[i] << 8 | one[i + 1]);
+	sum += len + proto;
+	for (i = 0; i + 1 < len; i += 2)
+		sum += (uint32_t)(msg[i] << 8 | msg[i + 1]);
+	if (len & 1)
+		sum += (uint32_t)msg[len - 1] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (uint16_t)~sum;
+}
+
+/*
+ * An IPv6 packet ::1 to ::1 as a frame on lo through the AF_PACKET socket
+ * @fd: @ext (@elen bytes of extension headers, the first named by @next)
+ * then @len bytes of @data.
+ */
+static long send_lo6(long fd, uint8_t next, const uint8_t *ext, uint32_t elen,
+		     const uint8_t *data, uint32_t len)
+{
+	static uint8_t frame[14 + 40 + 1500];
+	struct sockaddr_ll6 lo = { PF_PACKET_, __builtin_bswap16(ETH_P_IPV6_), 1, 0, 0, 6, { 0 } };
+	uint8_t *ip = frame + 14;
+	uint32_t plen = elen + len;
+
+	if (40 + plen > 1500)
+		return -1000;
+	memset(frame, 0, 14 + 40);
+	frame[12] = ETH_P_IPV6_ >> 8;
+	frame[13] = ETH_P_IPV6_ & 0xff;
+	ip[0] = 0x60;
+	ip[4] = (uint8_t)(plen >> 8);
+	ip[5] = (uint8_t)plen;
+	ip[6] = next;
+	ip[7] = 64;
+	rt_copy(ip + 8, in6addr_loopback.s6_addr, 16);
+	rt_copy(ip + 24, in6addr_loopback.s6_addr, 16);
+	rt_copy(ip + 40, ext, elen);
+	rt_copy(ip + 40 + elen, data, len);
+	return S6(SYS_sendto, fd, frame, 14 + 40 + plen, 0, &lo, sizeof(lo));
+}
+
+/*
+ * Fragment @n of the datagram @dg (@total bytes, upper layer @proto),
+ * cut at 1232 bytes: a hop-by-hop header of padding (unfragmentable),
+ * then the fragment header of id @id, M set unless it ends the datagram.
+ */
+static long send_frag(long fd, const uint8_t *dg, uint32_t total, uint32_t off, uint32_t len,
+		      uint32_t id, uint8_t proto)
+{
+	uint8_t ext[8 + 8];
+	int more = off + len < total;
+
+	memset(ext, 0, sizeof(ext));
+	ext[0] = NEXTHDR_FRAGMENT_;
+	ext[2] = 1;	/* PadN of 4 */
+	ext[3] = 4;
+	ext[8] = proto;
+	ext[10] = (uint8_t)(off >> 8);
+	ext[11] = (uint8_t)((off & 0xf8) | (more ? 1 : 0));
+	ext[12] = (uint8_t)(id >> 24);
+	ext[13] = (uint8_t)(id >> 16);
+	ext[14] = (uint8_t)(id >> 8);
+	ext[15] = (uint8_t)id;
+	return send_lo6(fd, NEXTHDR_HOP_, ext, sizeof(ext), dg + off, len);
+}
+
+/* A datagram on @fd within a second: its length, or -EAGAIN. */
+static long recv_wait(long fd, uint8_t *buf, long len)
+{
+	long deadline = rt_now_ms() + 1000;
+	long n;
+
+	while ((n = S6(SYS_recvfrom, fd, buf, len, MSG_DONTWAIT, 0, 0)) == -EAGAIN &&
+	       rt_now_ms() < deadline)
+		rt_sleep_ms(10);
+	return n;
+}
+
+/*
+ * Fragment reassembly (RFC 8200 4.5, Linux net/ipv6/reassembly.c) and
+ * extension headers on receive: a UDP datagram of 3000 bytes to [::1]:p,
+ * a destination options header before its UDP header, cut in three
+ * fragments behind a hop-by-hop header and sent out of order, arrives
+ * whole. Fragments that overlap discard the datagram (RFC 5722); an
+ * atomic fragment (offset 0, no M) is taken as is; a routing header with
+ * no segments left is skipped. One with segments left, of an unknown
+ * type, is answered by a Parameter Problem pointing at its type
+ * (ipv6_rthdr_rcv()).
+ */
+int inet6_frag_reassembly(void)
+{
+	static uint8_t dg[8 + 8 + FRAG_DGRAM_LEN];
+	static uint8_t got[FRAG_DGRAM_LEN + 16];
+	static uint8_t in[2048];
+	struct sockaddr_in6 me = lo6(0);
+	uint32_t total = sizeof(dg);
+	uint8_t rt[8 + 8];
+	uint16_t sum;
+	long deadline;
+	long pk;
+	long fd;
+	long n;
+
+	OK(fd, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, fd, &me, sizeof(me)), 0);
+	EXPECT(name6(fd, &me, 0), 0);
+	OK(pk, S3(SYS_socket, PF_PACKET_, SOCK_RAW | SOCK_NONBLOCK, __builtin_bswap16(ETH_P_IPV6_)));
+
+	/* Destination options (PadN), then UDP. */
+	memset(dg, 0, sizeof(dg));
+	dg[0] = IPPROTO_UDP;
+	dg[2] = 1;
+	dg[3] = 4;
+	dg[8] = 0x12;
+	dg[9] = 0x34;
+	rt_copy(dg + 10, &me.sin6_port, 2);
+	dg[12] = (uint8_t)((total - 8) >> 8);
+	dg[13] = (uint8_t)(total - 8);
+	for (uint32_t i = 0; i < FRAG_DGRAM_LEN; i++)
+		dg[16 + i] = (uint8_t)(i * 7 + 3);
+	sum = csum6_lo(IPPROTO_UDP, dg + 8, total - 8);
+	dg[14] = (uint8_t)(sum >> 8);
+	dg[15] = (uint8_t)sum;
+
+	CHECK(send_frag(pk, dg, total, 2464, total - 2464, 77, NEXTHDR_DEST_) > 0);
+	CHECK(send_frag(pk, dg, total, 0, 1232, 77, NEXTHDR_DEST_) > 0);
+	EXPECT(S6(SYS_recvfrom, fd, got, sizeof(got), MSG_DONTWAIT, 0, 0), -EAGAIN);
+	CHECK(send_frag(pk, dg, total, 1232, 1232, 77, NEXTHDR_DEST_) > 0);
+	EXPECT(recv_wait(fd, got, sizeof(got)), FRAG_DGRAM_LEN);
+	CHECK(rt_memeq(got, dg + 16, FRAG_DGRAM_LEN));
+
+	/* Overlap: 0..1232, then 1224..2456, then the rest. */
+	CHECK(send_frag(pk, dg, total, 0, 1232, 78, NEXTHDR_DEST_) > 0);
+	CHECK(send_frag(pk, dg, total, 1224, 1232, 78, NEXTHDR_DEST_) > 0);
+	CHECK(send_frag(pk, dg, total, 1232, 1232, 78, NEXTHDR_DEST_) > 0);
+	CHECK(send_frag(pk, dg, total, 2464, total - 2464, 78, NEXTHDR_DEST_) > 0);
+	EXPECT(recv_wait(fd, got, sizeof(got)), -EAGAIN);
+
+	/* An atomic fragment of a small datagram, without the options. */
+	dg[8 + 4] = 0;
+	dg[8 + 5] = 8 + 4;
+	rt_copy(dg + 8 + 8, "atom", 4);
+	dg[8 + 6] = 0;
+	dg[8 + 7] = 0;
+	sum = csum6_lo(IPPROTO_UDP, dg + 8, 12);
+	dg[8 + 6] = (uint8_t)(sum >> 8);
+	dg[8 + 7] = (uint8_t)sum;
+	CHECK(send_frag(pk, dg + 8, 12, 0, 12, 79, IPPROTO_UDP) > 0);
+	EXPECT(recv_wait(fd, got, sizeof(got)), 4);
+	CHECK(rt_memeq(got, "atom", 4));
+
+	/* A routing header, type 0x99, no segments left: skipped. */
+	memset(rt, 0, sizeof(rt));
+	rt[0] = IPPROTO_UDP;
+	rt[1] = 0;
+	rt[2] = 0x99;
+	CHECK(send_lo6(pk, NEXTHDR_ROUTING_, rt, 8, dg + 8, 12) > 0);
+	EXPECT(recv_wait(fd, got, sizeof(got)), 4);
+	CHECK(rt_memeq(got, "atom", 4));
+
+	/* One segment left: Parameter Problem, code 0, pointer 42. */
+	rt[3] = 1;
+	while (S6(SYS_recvfrom, pk, in, sizeof(in), 0, 0, 0) > 0)
+		;
+	CHECK(send_lo6(pk, NEXTHDR_ROUTING_, rt, 8, dg + 8, 12) > 0);
+	deadline = rt_now_ms() + 3000;
+	for (;;)
+	{
+		const uint8_t *ip = in + 14;
+		const uint8_t *ic = ip + 40;
+
+		n = S6(SYS_recvfrom, pk, in, sizeof(in), 0, 0, 0);
+		if (n == -EAGAIN)
+		{
+			CHECK(rt_now_ms() < deadline);
+			rt_sleep_ms(10);
+			continue;
+		}
+		CHECK(n > 0);
+		if (n < 14 + 40 + 8 || ip[6] != IPPROTO_ICMPV6 || ic[0] != ICMPV6_PARAMPROB_)
+			continue;
+		EXPECT(ic[1], 0);
+		EXPECT(ic[4] << 24 | ic[5] << 16 | ic[6] << 8 | ic[7], 42);
+		CHECK(rt_memeq(ic + 8 + 40, rt, 8));
+		break;
+	}
+	EXPECT(recv_wait(fd, got, sizeof(got)), -EAGAIN);
+	EXPECT(S1(SYS_close, pk), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
