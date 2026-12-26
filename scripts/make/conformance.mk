@@ -40,7 +40,8 @@ LTP_CC_X86 ?= x86_64-linux-musl-gcc
 	ir0-conformance-arm64 ir0-conformance \
 	ir0-fuzz-x86 ir0-fuzz-arm64 ir0-conformance-host-check \
 	ir0-workload-x86 ir0-workload-hosted \
-	smoke-x86-ata-slow-device smoke-x86-nvme-root
+	smoke-x86-ata-slow-device smoke-x86-nvme-root \
+	smoke-x86-usb-hid smoke-x86-usb-hid-boot
 
 ir0-conformance-host-check:
 	@python3 $(KERNEL_ROOT)/tests/host/test_conformance_judge.py
@@ -160,6 +161,21 @@ smoke-x86-sata-root: kernel-x64-sata.iso \
 		--log $(HOST_TMP)/smoke-x86-sata-root.log --root-bus sata \
 		--done "ok 5 fs_pread_pwrite" --timeout 300 --stale-sec 60
 	@echo "✓ smoke-x86-sata-root (init and file I/O on a SATA root)"
+
+# A USB keyboard, mouse and tablet behind an xHCI controller, by MSI-X, MSI
+# and a shared line, with no PS/2 controller. The USB host is off by default
+# (setup/Kconfig), so the smoke builds a kernel with it.
+smoke-x86-usb-hid:
+	@sh $(KERNEL_ROOT)/scripts/config_check.sh ENABLE_USB_HOST=y,INIT_USB_HOST=y \
+		smoke-x86-usb-hid-boot HOST_TMP="$(HOST_TMP)"
+
+smoke-x86-usb-hid-boot: kernel-x64-userspace.iso
+	@$(MAKE) -s -C tests/conformance ARCH=x86_64 usb-input
+	@python3 $(KERNEL_ROOT)/scripts/smoke_usb_hid.py --iso $< \
+		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_input \
+		--log $(HOST_TMP)/smoke-x86-usb-hid.log --smp $(QEMU_SMP) \
+		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
+	@echo "✓ smoke-x86-usb-hid (keyboard, mouse and tablet read from /dev/input)"
 
 # The fuzz binary bakes SEED/COUNT/BATCH/TRACE in, so a rerun with the same
 # values replays the same syscall sequence.

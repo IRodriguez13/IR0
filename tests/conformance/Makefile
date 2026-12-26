@@ -73,7 +73,10 @@ FUZZ_DEFS := -DFUZZ_SEED=$(SEED)UL -DFUZZ_COUNT=$(COUNT)L \
 RED ?= linux_abi_fs
 RED_BIN := $(KERNEL_ROOT)/build/selftests/$(ARCH)/$(RED)
 
-.PHONY: all conformance fuzz workload red print-fuzz-bin clean
+# /sbin/init of the USB HID smoke (scripts/smoke_usb_hid.py).
+USB_BIN := $(BUILD_DIR)/usb_input
+
+.PHONY: all conformance fuzz workload usb-input red print-fuzz-bin clean
 
 all: conformance fuzz
 
@@ -132,6 +135,14 @@ $(WL_BIN): workload.c wl_$(PROFILE).c workload.h $(RT_SRCS) $(RT_HDRS) \
 	@echo "  CC      $(ARCH) workload $(PROFILE) seed=$(SEED) sec=$(SEC)"
 	@$(CC) $(CFLAGS) -DWL_SEED=$(SEED)UL -DWL_SEC=$(SEC)L -o $@ workload.c \
 		wl_$(PROFILE).c $(RT_SRCS) $(LDLIBS)
+	@file $@ | grep -qi 'statically linked'
+
+usb-input: $(USB_BIN)
+
+$(USB_BIN): usb_input.c $(RT_SRCS) $(RT_HDRS) Makefile | $(BUILD_DIR)
+	$(need_cc)
+	@echo "  CC      $(ARCH) usb_input"
+	@$(CC) $(CFLAGS) -o $@ usb_input.c $(RT_SRCS) $(LDLIBS)
 	@file $@ | grep -qi 'statically linked'
 
 red: $(RED_BIN)
