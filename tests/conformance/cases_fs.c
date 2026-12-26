@@ -561,6 +561,48 @@ int fs_tmpfs_overmount(void)
 }
 
 /*
+ * Linux umount_tree() and do_move_mount() walk the mount tree, not the
+ * path prefix. An overmount covers a mount whose children stay attached
+ * to the covered mount: umount of the top peels it, and MS_MOVE of the
+ * top leaves those children where they were (fs/namespace.c).
+ */
+int fs_overmount_tree(void)
+{
+	struct stat st;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ot", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "ot", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ot/in", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "ot/in", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "ot/in/marker", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "none", "ot", "tmpfs", 0, "mode=0700"), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "ot/in/marker", &st, 0), ENOENT);
+	EXPECT(S2(SYS_umount2, "ot", UMOUNT_DETACH), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ot/in/marker", &st, 0), 0);
+	EXPECT(S2(SYS_umount2, "ot/in", 0), 0);
+	EXPECT(S2(SYS_umount2, "ot", 0), 0);
+
+	EXPECT(S5(SYS_mount, "none", "ot", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ot/in", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "ot/in", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "ot/in/marker", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "none", "ot", "tmpfs", 0, "mode=0700"), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "od", 0755), 0);
+	EXPECT(S5(SYS_mount, "ot", "od", 0, 8192, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ot/in/marker", &st, 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "od/in/marker", &st, 0), ENOENT);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "od", &st, 0), 0);
+	EXPECT(st.st_mode, S_IFDIR | 0700);
+	EXPECT(S2(SYS_umount2, "od", 0), 0);
+	EXPECT(S2(SYS_umount2, "ot/in", 0), 0);
+	EXPECT(S2(SYS_umount2, "ot", 0), 0);
+	return CONF_PASS;
+}
+
+/*
  * Linux mount(2) MS_MOVE relocates a mount. systemd sd-mkdcreds moves the
  * credentials tmpfs from /dev/shm onto /run/credentials/<unit>; without
  * MS_MOVE that call is treated as a new mount and fails, and the service

@@ -281,19 +281,31 @@ int propagate_mnt(struct vfs_mount *dest, struct vfs_mount *const *tree,
 		}
 		ret = pnode_group(&ev, dest->mnt_group_id, groups, masters);
 	}
-	while ((pc = ev.copies) != NULL)
 	{
-		ev.copies = pc->next;
-		if (ret == 0)
+		struct pnode_copy *linked = NULL;
+
+		while ((pc = ev.copies) != NULL)
 		{
-			pc->m->next = pc->ns->mounts;
-			pc->ns->mounts = pc->m;
+			ev.copies = pc->next;
+			if (ret == 0)
+			{
+				pc->m->next = pc->ns->mounts;
+				pc->ns->mounts = pc->m;
+				pc->next = linked;
+				linked = pc;
+			}
+			else
+			{
+				vfs_mount_drop(pc->m);
+				kfree(pc);
+			}
 		}
-		else
+		while ((pc = linked) != NULL)
 		{
-			vfs_mount_drop(pc->m);
+			linked = pc->next;
+			vfs_ns_reparent(pc->ns, pc->m);
+			kfree(pc);
 		}
-		kfree(pc);
 	}
 	kfree(masters);
 	kfree(groups);

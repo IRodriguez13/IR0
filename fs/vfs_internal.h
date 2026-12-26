@@ -48,6 +48,8 @@ extern struct mnt_namespace *mnt_ns_list;
 /* The mount of @ns whose path is the longest prefix of @path, @skip aside. */
 struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
 				    const struct vfs_mount *skip);
+/* Linux where_to_mount(): set @m->mnt_parent from @ns after @m is linked. */
+void vfs_ns_reparent(struct mnt_namespace *ns, struct vfs_mount *m);
 /* @m shows a mount namespace (Linux is_mnt_ns_file()). */
 int vfs_mount_is_mnt_ns(const struct vfs_mount *m);
 /* A copy of @m, not in any table: the same filesystem and view. */

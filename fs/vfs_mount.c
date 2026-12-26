@@ -67,6 +67,49 @@ static struct vfs_mount **mount_head(void)
     return &current_mnt_ns()->mounts;
 }
 
+/* Newest mount of @ns at @path, @skip aside (the list is newest first). */
+static struct vfs_mount *vfs_ns_mount_at(struct mnt_namespace *ns,
+					 const char *path, size_t len,
+					 const struct vfs_mount *skip)
+{
+    struct vfs_mount *m;
+
+    for (m = ns->mounts; m; m = m->next)
+    {
+        if (m == skip)
+            continue;
+        if (strlen(m->path) == len && memcmp(m->path, path, len) == 0)
+            return m;
+    }
+    return NULL;
+}
+
+/*
+ * Linux path walk: a mount is reachable only through its parent. An
+ * overmount covers the mount under it, so children of the covered mount
+ * are not found by a path that now walks the top.
+ */
+static int vfs_mnt_visible(struct mnt_namespace *ns, const struct vfs_mount *m)
+{
+    const struct vfs_mount *p = m;
+    int hops = 0;
+
+    if (!m)
+        return 0;
+    /* Only the top of an overmount stack is reachable by path. */
+    if (vfs_ns_mount_at(ns, m->path, strlen(m->path), NULL) != m)
+        return 0;
+    while (p->mnt_parent && strcmp(p->mnt_parent->path, p->path) == 0)
+    {
+        if (++hops > 64)
+            return 0;
+        p = p->mnt_parent;
+    }
+    if (!p->mnt_parent)
+        return 1;
+    return vfs_mnt_visible(ns, p->mnt_parent);
+}
+
 struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
                                     const struct vfs_mount *skip)
 {
@@ -84,12 +127,67 @@ struct vfs_mount *vfs_ns_find_mount(struct mnt_namespace *ns, const char *path,
             continue;
         if (mlen < plen && m->path[mlen - 1] != '/' && path[mlen] != '/')
             continue;
+        if (!vfs_mnt_visible(ns, m))
+            continue;
         if (mlen > best_len) {
             best_len = mlen;
             best = m;
         }
     }
     return best;
+}
+
+/*
+ * Parent of a new mount at @path (Linux where_to_mount()): the mount
+ * already there, or the visible mount of the parent directory.
+ */
+static struct vfs_mount *vfs_parent_for_new(struct mnt_namespace *ns,
+					    const char *path,
+					    const struct vfs_mount *self)
+{
+    struct vfs_mount *covered;
+    char dir[VFS_PATH_MAX];
+    char *slash;
+    size_t n;
+
+    covered = vfs_ns_mount_at(ns, path, strlen(path), self);
+    if (covered)
+        return covered;
+    if (strcmp(path, "/") == 0)
+        return NULL;
+    n = strlen(path);
+    if (n >= sizeof(dir))
+        return NULL;
+    memcpy(dir, path, n + 1);
+    slash = strrchr(dir, '/');
+    if (!slash)
+        return NULL;
+    if (slash == dir)
+        dir[1] = '\0';
+    else
+        *slash = '\0';
+    return vfs_ns_find_mount(ns, dir, self);
+}
+
+void vfs_ns_reparent(struct mnt_namespace *ns, struct vfs_mount *m)
+{
+    if (m)
+        m->mnt_parent = vfs_parent_for_new(ns, m->path, m);
+}
+
+/* @m is @top or sits on it through mnt_parent (Linux next_mnt()). */
+static int vfs_mnt_under(const struct vfs_mount *m, const struct vfs_mount *top)
+{
+    int hops = 0;
+
+    for (; m; m = m->mnt_parent)
+    {
+        if (m == top)
+            return 1;
+        if (++hops > 64)
+            return 0;
+    }
+    return 0;
 }
 
 /**
@@ -131,7 +229,12 @@ struct vfs_mount *vfs_mount_at(const char *path, size_t len)
     for (m = *mount_head(); m; m = m->next)
     {
         if (strlen(m->path) == len && memcmp(m->path, path, len) == 0)
+        {
+            /* A covered mount is still in the table, not on the path. */
+            if (!vfs_mnt_visible(current_mnt_ns(), m))
+                return NULL;
             return m;
+        }
     }
     return NULL;
 }
@@ -694,6 +797,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     }
 
     m->mnt_root = vfs_mount_root_dentry(m);
+    m->mnt_parent = vfs_parent_for_new(current_mnt_ns(), m->path, m);
     *mount_head() = m;
     return 0;
 }
@@ -798,6 +902,10 @@ static int vfs_bind_copy_below(const char *source_path, struct vfs_mount *b,
         tree[1 + i]->next = *mount_head();
         *mount_head() = tree[1 + i];
     }
+    for (i = 0; i < n; i++)
+        tree[1 + i]->mnt_parent = vfs_parent_for_new(current_mnt_ns(),
+                                                     tree[1 + i]->path,
+                                                     tree[1 + i]);
     return (int)n;
 }
 
@@ -897,6 +1005,7 @@ static void vfs_bind_link(struct vfs_mount *b, struct vfs_fstype *fs,
     b->flags = flags | IR0_MS_BIND;
     b->next = *mount_head();
     *mount_head() = b;
+    b->mnt_parent = vfs_parent_for_new(current_mnt_ns(), b->path, b);
 }
 
 static int vfs_bind_mount_locked(const char *source, const char *target)
@@ -1036,14 +1145,14 @@ static int vfs_path_below(const char *path, const char *parent)
            path[parent_len] == '/';
 }
 
-/* The newest mount of the caller's table below @top's path, or NULL. */
+/* A mount of the caller's table whose mnt_parent chain reaches @top. */
 static struct vfs_mount *vfs_mount_below(const struct vfs_mount *top)
 {
     struct vfs_mount *m;
 
     for (m = *mount_head(); m; m = m->next)
     {
-        if (m != top && vfs_path_below(m->path, top->path))
+        if (m != top && vfs_mnt_under(m, top))
             return m;
     }
     return NULL;
@@ -1196,13 +1305,13 @@ int vfs_move_mount(const char *source, const char *target)
     }
 
     /* Linux do_move_mount(): the mount this one sits on must not be shared. */
-    parent = vfs_ns_find_mount(current_mnt_ns(), src_path, victim);
+    parent = victim->mnt_parent;
     if (parent && parent->mnt_group_id)
         return -EINVAL;
 
     for (m = *mount_head(); m; m = m->next)
     {
-        if (m != victim && vfs_path_below(m->path, src_path))
+        if (m != victim && vfs_mnt_under(m, victim))
             cap++;
     }
     tree = kmalloc(cap * sizeof(*tree));
@@ -1211,7 +1320,7 @@ int vfs_move_mount(const char *source, const char *target)
     tree[n++] = victim;
     for (m = *mount_head(); m; m = m->next)
     {
-        if (m != victim && vfs_path_below(m->path, src_path))
+        if (m != victim && vfs_mnt_under(m, victim))
             tree[n++] = m;
     }
 
@@ -1229,6 +1338,8 @@ int vfs_move_mount(const char *source, const char *target)
             return ret;
         }
     }
+    victim->mnt_parent = vfs_parent_for_new(current_mnt_ns(), victim->path,
+                                            victim);
     return vfs_mount_propagate(tree, cap);
 }
 
@@ -1559,6 +1670,32 @@ int copy_mnt_ns(unsigned long flags, struct mnt_namespace *old,
         }
         *tail = c;
         tail = &c->next;
+    }
+    /* clone_mnt() keeps the tree: each copy's parent is the copy of the old. */
+    {
+        const struct vfs_mount *om;
+        struct vfs_mount *nm;
+
+        for (om = old->mounts, nm = ns->mounts; om && nm;
+             om = om->next, nm = nm->next)
+        {
+            const struct vfs_mount *op = om->mnt_parent;
+            const struct vfs_mount *o;
+            struct vfs_mount *n;
+
+            nm->mnt_parent = NULL;
+            if (!op)
+                continue;
+            for (o = old->mounts, n = ns->mounts; o && n;
+                 o = o->next, n = n->next)
+            {
+                if (o == op)
+                {
+                    nm->mnt_parent = n;
+                    break;
+                }
+            }
+        }
     }
     if (new_fs)
         fs_struct_remap_mounts(new_fs, old->mounts, ns->mounts);

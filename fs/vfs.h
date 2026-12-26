@@ -122,6 +122,12 @@ struct vfs_mount {
     uint8_t mnt_expiry_mark;
     /* Set while propagate_umount() collects the mounts that go. */
     uint8_t mnt_umount;
+    /*
+     * Linux mnt_parent: the mount this one sits on. An overmount sits on
+     * the mount it covers (where_to_mount() of an occupied mountpoint).
+     * NULL on the root. umount and MS_MOVE walk this, not the path prefix.
+     */
+    struct vfs_mount *mnt_parent;
     struct vfs_mount *next;
 };
 
