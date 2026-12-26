@@ -107,11 +107,18 @@ static const char *dev_subsystem(const struct device *dev)
 	return dev->class ? dev->class->name : NULL;
 }
 
+/* The network namespace @dev is seen from, or NULL. */
+static struct net *device_net(const struct device *dev)
+{
+	return dev->class && dev->class->namespace ? dev->class->namespace(dev) : NULL;
+}
+
 /*
  * Linux kobject_uevent_env(): tell NETLINK_KOBJECT_UEVENT's kernel group
  * that @action happened to @dev: "<action>@<devpath>", then ACTION,
  * DEVPATH, SUBSYSTEM, the variables of its uevent file, @extra (NULL or
- * one "NAME=value") and SEQNUM, each ending in a NUL.
+ * one "NAME=value") and SEQNUM, each ending in a NUL. The listeners of
+ * every network namespace hear it, or those of the device's.
  */
 static int device_uevent(struct device *dev, const char *action, const char *extra)
 {
@@ -157,7 +164,8 @@ static int device_uevent(struct device *dev, const char *action, const char *ext
 		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "SEQNUM=%llu",
 					(unsigned long long)++uevent_seqnum) + 1;
 	if (len < UEVENT_BUFFER_SIZE)
-		netlink_broadcast(NETLINK_KOBJECT_UEVENT, UEVENT_GROUP_KERNEL, (uint8_t *)buf, len);
+		netlink_broadcast(device_net(dev), NETLINK_KOBJECT_UEVENT, UEVENT_GROUP_KERNEL,
+				  (uint8_t *)buf, len);
 	else
 		ret = -ENOMEM;
 	mutex_unlock(&uevent_lock);
@@ -319,6 +327,7 @@ int device_register(struct device *dev)
 		return -ENOMEM;
 	if (dev->bus && !dev->bus->devices_kobj && bus_register(dev->bus))
 		return -ENOMEM;
+	dev->kobj.ns = device_net(dev);
 	mutex_lock(&device_lock);
 	ret = kobject_add(&dev->kobj, device_dir(dev), dev->init_name);
 	mutex_unlock(&device_lock);
@@ -337,6 +346,24 @@ int device_register(struct device *dev)
 		kobject_del(&dev->kobj);
 	else
 		(void)kobject_uevent(&dev->kobj, KOBJ_ADD);
+	return ret;
+}
+
+int device_rename(struct device *dev, const char *name)
+{
+	char *old = kmalloc(SYSFS_ATTR_SIZE);
+	size_t len;
+	int ret;
+
+	if (!old)
+		return -ENOMEM;
+	len = (size_t)snprintf(old, SYSFS_ATTR_SIZE, "DEVPATH_OLD=");
+	ret = kobject_path(&dev->kobj, old + len, SYSFS_ATTR_SIZE - len);
+	if (!ret)
+		ret = kobject_rename(&dev->kobj, name);
+	if (!ret)
+		(void)device_uevent(dev, "move", old);
+	kfree(old);
 	return ret;
 }
 

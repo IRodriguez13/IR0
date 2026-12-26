@@ -9,7 +9,7 @@ use core::marker::PhantomData;
 use crate::errno::{Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNREFUSED, EINPROGRESS, EINVAL, EISCONN, ENOBUFS, ENOPROTOOPT, ENOTCONN, EPIPE};
 use crate::heap::KVec;
 use crate::inet::{self, Endpoint, Family, Inet6Opt, InetOpt, Ip};
-use crate::net::{self, PacketBuf};
+use crate::net::{self, Net, NetId, PacketBuf};
 use crate::socket::{self, Addr, InetSnap, Msg, Proto, Socket, Waker, IPPROTO_TCP, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::Mutex;
 use crate::tcp;
@@ -102,6 +102,7 @@ enum St {
 }
 
 struct Tcp {
+    net: NetId,
     ip: InetOpt,
     ip6: Inet6Opt,
     /// AF_INET6.
@@ -124,8 +125,9 @@ struct Tcp {
 }
 
 impl Tcp {
-    const fn new(v6: bool, waker: Waker) -> Self {
+    const fn new(net: NetId, v6: bool, waker: Waker) -> Self {
         Self {
+            net,
             ip: InetOpt { recverr: false },
             ip6: Inet6Opt::new(),
             v6,
@@ -178,8 +180,8 @@ pub struct TcpSock<F> {
     family: PhantomData<F>,
 }
 
-pub fn create<F: Family>(waker: Waker) -> Result<TcpSock<F>> {
-    let slot = inet::slot_insert(&mut SOCKS.lock(), Tcp::new(F::V6, waker))?;
+pub fn create<F: Family>(net: &Net, waker: Waker) -> Result<TcpSock<F>> {
+    let slot = inet::slot_insert(&mut SOCKS.lock(), Tcp::new(net.id(), F::V6, waker))?;
     Ok(TcpSock { slot, family: PhantomData })
 }
 
@@ -188,24 +190,25 @@ type Table = KVec<Option<Tcp>>;
 /// Linux inet_csk_bind_conflict(): another socket on `port` that takes
 /// traffic `cover` takes, unless both allow SO_REUSEADDR and the other
 /// does not listen.
-fn port_taken(t: &Table, me: usize, reuse: bool, cover: (bool, bool), port: u16) -> bool {
+fn port_taken(t: &Table, net: NetId, me: usize, reuse: bool, cover: (bool, bool), port: u16) -> bool {
     t.iter().enumerate().any(|(i, o)| {
         i != me
             && o.as_ref().is_some_and(|o| {
-                o.local.port == port
+                o.net == net
+                    && o.local.port == port
                     && inet::overlap(cover, o.covers())
                     && !(reuse && o.reuseaddr && o.state != St::Listen)
             })
     })
 }
 
-fn pick_for(t: &Table, me: usize, reuse: bool, cover: (bool, bool)) -> Result<u16> {
-    inet::pick_port(|p| port_taken(t, me, reuse, cover, p)).ok_or(EADDRNOTAVAIL)
+fn pick_for(t: &Table, net: NetId, me: usize, reuse: bool, cover: (bool, bool)) -> Result<u16> {
+    inet::pick_port(|p| port_taken(t, net, me, reuse, cover, p)).ok_or(EADDRNOTAVAIL)
 }
 
-fn pick(t: &Table, me: usize) -> Result<u16> {
+fn pick(t: &Table, net: NetId, me: usize) -> Result<u16> {
     let (reuse, cover) = t[me].as_ref().map_or((false, (true, true)), |s| (s.reuseaddr, s.covers()));
-    pick_for(t, me, reuse, cover)
+    pick_for(t, net, me, reuse, cover)
 }
 
 impl<F: Family> TcpSock<F> {
@@ -240,8 +243,8 @@ impl<F: Family> TcpSock<F> {
 
 /// /proc/net/tcp, tcp6: the sockets with a port of AF_INET6 (`v6`) or
 /// AF_INET.
-pub fn walk(v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
-    for s in SOCKS.lock().iter().flatten().filter(|s| s.local.port != 0 && s.v6 == v6) {
+pub fn walk(net: NetId, v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
+    for s in SOCKS.lock().iter().flatten().filter(|s| s.net == net && s.local.port != 0 && s.v6 == v6) {
         let state = match (s.state, s.conn) {
             (St::Established, Some(id)) => tcp::info(id).map_or(St::Close as u8, |i| i.4),
             (st, _) => st as u8,
@@ -272,7 +275,7 @@ impl<F: Family> Proto for TcpSock<F> {
     fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
         let a = F::parse(addr)?;
         let v6only = self.with_me(sock, |s| s.ip6.v6only);
-        let a = inet::bind_check(a, F::V6, v6only)?;
+        let a = inet::bind_check(sock.net(), a, F::V6, v6only)?;
         self.with(sock, |t, me| {
             let s = t[me].as_ref().expect("a live TCP socket has its slot");
             if s.state != St::Close || s.local.port != 0 {
@@ -280,8 +283,8 @@ impl<F: Family> Proto for TcpSock<F> {
             }
             let (reuse, cover) = (s.reuseaddr, inet::covers(s.v6, s.ip6.v6only, a.ip));
             let port = match a.port {
-                0 => pick_for(t, me, reuse, cover).map_err(|_| EADDRINUSE)?,
-                p if port_taken(t, me, reuse, cover, p) => return Err(EADDRINUSE),
+                0 => pick_for(t, sock.net().id(), me, reuse, cover).map_err(|_| EADDRINUSE)?,
+                p if port_taken(t, sock.net().id(), me, reuse, cover, p) => return Err(EADDRINUSE),
                 p => p,
             };
             if let Some(s) = t[me].as_mut() {
@@ -306,15 +309,15 @@ impl<F: Family> Proto for TcpSock<F> {
                 _ => return Err(EISCONN),
             }
             if s.local.port == 0 {
-                let port = pick(t, me)?;
+                let port = pick(t, sock.net().id(), me)?;
                 if let Some(s) = t[me].as_mut() {
                     s.local.port = port;
                 }
             }
             let s = t[me].as_mut().expect("a live TCP socket has its slot");
-            let id = tcp::connect(dst, a.port, s.local.port, s.waker)?;
+            let id = tcp::connect(sock.net(), dst, a.port, s.local.port, s.waker)?;
             if s.local.ip.is_any() {
-                s.local.ip = inet::source_for(dst);
+                s.local.ip = inet::source_for(sock.net(), dst);
             }
             s.remote = Endpoint { ip: dst, port: a.port };
             s.conn = Some(id);
@@ -336,14 +339,14 @@ impl<F: Family> Proto for TcpSock<F> {
                 return Err(EINVAL);
             }
             if s.local.port == 0 {
-                let port = pick(t, me)?;
+                let port = pick(t, sock.net().id(), me)?;
                 if let Some(s) = t[me].as_mut() {
                     s.local.port = port;
                 }
             }
             let s = t[me].as_mut().expect("a live TCP socket has its slot");
             let backlog = u32::try_from(backlog).map_or(SOMAXCONN, |b| b.min(SOMAXCONN));
-            s.lid = tcp::listen(s.local.port, s.covers(), backlog, s.waker)?;
+            s.lid = tcp::listen(sock.net().id(), s.local.port, s.covers(), backlog, s.waker)?;
             s.state = St::Listen;
             Ok(())
         })
@@ -361,7 +364,7 @@ impl<F: Family> Proto for TcpSock<F> {
             let opts = s.tcp;
             let ip6 = s.ip6;
             let (id, raddr, rport, laddr) = tcp::accept(s.lid, waker)?;
-            let mut c = Tcp::new(F::V6, waker);
+            let mut c = Tcp::new(sock.net().id(), F::V6, waker);
             c.state = St::Established;
             c.local = Endpoint { ip: laddr, port };
             c.remote = Endpoint { ip: raddr, port: rport };
@@ -391,7 +394,7 @@ impl<F: Family> Proto for TcpSock<F> {
             let mask = (how + 1) as u8 & SHUT_BOTH;
             s.shutdown |= mask;
             match s.conn {
-                Some(id) if mask & SHUT_SEND != 0 => tcp::shutdown(id),
+                Some(id) if mask & SHUT_SEND != 0 => tcp::shutdown(sock.net(), id),
                 _ => Ok(()),
             }
         });
@@ -418,7 +421,7 @@ impl<F: Family> Proto for TcpSock<F> {
         }
         let mut buf = PacketBuf::zeroed(len).map_err(|_| ENOBUFS)?;
         msg.read_ahead(buf.as_mut_slice())?;
-        let n = tcp::send(id, buf.as_slice())?;
+        let n = tcp::send(sock.net(), id, buf.as_slice())?;
         msg.advance(n);
         Ok(n)
     }
@@ -444,7 +447,7 @@ impl<F: Family> Proto for TcpSock<F> {
         while !msg.is_empty() {
             let len = msg.len().min(RECV_BOUNCE);
             let b = &mut bounce.as_mut_slice()[..len];
-            let n = match tcp::recv(id, Some(b), len, true) {
+            let n = match tcp::recv(sock.net(), id, Some(b), len, true) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if done == 0 => return Err(e),
@@ -461,7 +464,7 @@ impl<F: Family> Proto for TcpSock<F> {
                 break;
             }
             // What was copied out goes from the connection.
-            let _ = tcp::recv(id, None, n, false);
+            let _ = tcp::recv(sock.net(), id, None, n, false);
         }
         Ok(done)
     }

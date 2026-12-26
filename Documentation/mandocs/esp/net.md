@@ -78,7 +78,7 @@ y los pseudo filesystems usan sólo esta API; ningún driver exporta funciones.
 | `dev->stats` | driver + núcleo | paquetes, bytes, errores, desbordes de FIFO; el núcleo cuenta descartes y multicast |
 | `dev_open()`, `dev_close()`, `dev_change_flags()` | núcleo | `IFF_UP` e `IFF_RUNNING` (arriba con portadora) son estado del núcleo |
 | `dev_set_mtu()`, `dev_set_mac_address()` | núcleo | `SIOCSIFMTU` (68..65535), `SIOCSIFHWADDR` |
-| `first_net_device()`, `for_each_netdev()`, `dev_get_by_name()` | llamadores | búsquedas, el dispositivo más nuevo primero |
+| `first_net_device()`, `for_each_netdev()`, `dev_get_by_name()`, `dev_get_by_index()` | llamadores | búsquedas, el dispositivo más nuevo primero; de un network namespace; `dev_get_by_*()` toma una referencia que `dev_put()` suelta |
 
 Un driver con interrupción la pide con `irq_request()` y guarda la línea en
 `dev->irq`; uno sin interrupción deja `irq = -1` e implementa

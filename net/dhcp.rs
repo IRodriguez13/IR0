@@ -11,7 +11,7 @@ use crate::devinet::{self, IfAddr, IFA_F_PERMANENT, RT_SCOPE_UNIVERSE};
 use crate::fib::{self, Insert, RTPROT_BOOT};
 use crate::ipv4;
 use crate::klog;
-use crate::net::{self, NetDev, PacketBuf};
+use crate::net::{self, Dev, Net, PacketBuf};
 use crate::net_core::{self, ETHERTYPE_IP};
 use crate::sync::SpinLock;
 use crate::udp;
@@ -93,7 +93,8 @@ pub fn auto_config() -> Result {
 }
 
 fn handshake() -> Result {
-    let dev = net::output_dev().ok_or(ENODEV)?;
+    let dev = Net::init().output_dev().ok_or(ENODEV)?;
+    let dev = dev.get();
     udp::register(CLIENT_PORT, rcv)?;
     for _ in 0..TRIES {
         let xid = crate::random::get_u32();
@@ -163,17 +164,17 @@ fn classful(addr: u32) -> u8 {
 
 /// Linux ic_setup_if() and ic_setup_routes(): the lease replaces the
 /// addresses of `dev`, and its router becomes the default route.
-fn apply(dev: NetDev, l: &Lease) {
+fn apply(dev: Dev<'_>, l: &Lease) {
     let prefixlen = if l.mask != 0 { devinet::prefixlen(l.mask) } else { classful(l.addr) };
     let mask = devinet::mask(prefixlen);
     {
         let _rtnl = net::Rtnl::lock();
-        while let Some(old) = devinet::primary(dev.ifindex()) {
-            if devinet::del(dev.ifindex(), old.local, Some(old.prefixlen)).is_err() {
+        while let Some(old) = devinet::primary(dev) {
+            if devinet::del(dev.net(), dev.ifindex(), old.local, Some(old.prefixlen)).is_err() {
                 break;
             }
         }
-        let _ = devinet::add(IfAddr {
+        let _ = devinet::add(dev.net(), IfAddr {
             ifindex: dev.ifindex(),
             local: l.addr,
             prefixlen,
@@ -182,7 +183,7 @@ fn apply(dev: NetDev, l: &Lease) {
             flags: IFA_F_PERMANENT,
         });
         if l.router != 0 {
-            let _ = fib::insert(fib::simple(0, 0, l.router, RTPROT_BOOT), Insert::Replace);
+            let _ = fib::insert(dev.net(), fib::simple(0, 0, l.router, RTPROT_BOOT), Insert::Replace);
         }
     }
     *APPLIED.lock() = Some(*l);
@@ -217,7 +218,7 @@ pub fn pnp(out: &mut impl fmt::Write) -> fmt::Result {
 }
 
 /// A BOOTREQUEST from 0.0.0.0:68 to the broadcast address :67.
-fn send(dev: NetDev, xid: u32, kind: u8, offer: Option<&Lease>) -> Result {
+fn send(dev: Dev<'_>, xid: u32, kind: u8, offer: Option<&Lease>) -> Result {
     let mut msg = [0u8; MSG_MAX];
     let len = build(&mut msg, dev.mac(), xid, kind, offer);
     let udp_len = 8 + len;
@@ -272,7 +273,7 @@ fn build(m: &mut [u8; MSG_MAX], mac: [u8; 6], xid: u32, kind: u8, offer: Option<
 }
 
 /// A datagram to port 68 (the UDP port handler).
-fn rcv(_dev: NetDev, _src: u32, sport: u16, m: &[u8]) {
+fn rcv(_dev: Dev<'_>, _src: u32, sport: u16, m: &[u8]) {
     if sport != SERVER_PORT || m.len() < BOOTP_LEN + 4 || m[0] != BOOTREPLY {
         return;
     }

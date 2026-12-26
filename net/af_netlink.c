@@ -19,6 +19,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
+#include <ir0/net_namespace.h>
 #include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/rtnetlink.h>
@@ -71,9 +72,10 @@ struct netlink_kernel
  * for the listeners of a group (udevd's events to libudev); the kernel
  * takes none of it.
  */
-static void uevent_net_rcv(const uint8_t *req, size_t len, uint32_t portid,
+static void uevent_net_rcv(struct net *net, const uint8_t *req, size_t len, uint32_t portid,
 			   uint8_t *scratch, size_t cap, void *sink)
 {
+	(void)net;
 	(void)req;
 	(void)len;
 	(void)portid;
@@ -123,26 +125,28 @@ static struct netlink_sock *nl_sk(struct socket *sock)
 	return (struct netlink_sock *)sock;
 }
 
-static bool portid_used(uint32_t portid)
+/* Whether a socket of @net has @portid. nl_lock held. */
+static bool portid_used(const struct net *net, uint32_t portid)
 {
 	const struct netlink_sock *n;
 
 	for (n = nl_bound; n; n = n->next_bound)
 	{
-		if (n->portid == portid)
+		if (n->sock.net == net && n->portid == portid)
 			return true;
 	}
 	return false;
 }
 
-/* The @protocol socket bound to @portid, or NULL. nl_lock held. */
-static struct netlink_sock *nl_lookup(int protocol, uint32_t portid)
+/* The @protocol socket of @net bound to @portid, or NULL. nl_lock held. */
+static struct netlink_sock *nl_lookup(const struct net *net, int protocol, uint32_t portid)
 {
 	struct netlink_sock *n;
 
 	for (n = nl_bound; n; n = n->next_bound)
 	{
-		if (n->portid == portid && n->kernel->protocol == protocol)
+		if (n->sock.net == net && n->portid == portid &&
+		    n->kernel->protocol == protocol)
 			return n;
 	}
 	return NULL;
@@ -158,6 +162,7 @@ static void nl_free(struct netlink_sock *nl)
 		nl->head = d->next;
 		kfree(d);
 	}
+	sock_fini(&nl->sock);
 	kfree(nl);
 }
 
@@ -181,10 +186,10 @@ static int nl_insert(struct netlink_sock *nl, uint32_t portid)
 	if (!portid)
 	{
 		portid = (uint32_t)process_get_current()->tgid;
-		while (portid_used(portid))
+		while (portid_used(nl->sock.net, portid))
 			portid = (uint32_t)nl_rover--;
 	}
-	else if (portid_used(portid))
+	else if (portid_used(nl->sock.net, portid))
 		return -EADDRINUSE;
 	nl->portid = portid;
 	nl->next_bound = nl_bound;
@@ -292,15 +297,20 @@ int netlink_deliver(void *sink, const uint8_t *msg, size_t len)
 	return ret;
 }
 
-/* Queue @msg for every @protocol socket in from->group but the sender's. */
-static void nl_broadcast(int protocol, const struct nl_dgram *from, const uint8_t *msg,
-			 size_t len)
+/*
+ * Queue @msg for every @protocol socket of @net (NULL: of every namespace)
+ * in from->group but the sender's.
+ */
+static void nl_broadcast(const struct net *net, int protocol, const struct nl_dgram *from,
+			 const uint8_t *msg, size_t len)
 {
 	struct netlink_sock *n;
 
 	mutex_lock(&nl_lock);
 	for (n = nl_bound; n; n = n->next_bound)
 	{
+		if (net && n->sock.net != net)
+			continue;
 		if (n->kernel->protocol != protocol || n->portid == from->portid ||
 		    !(n->groups >> (from->group - 1) & 1))
 			continue;
@@ -313,13 +323,14 @@ static void nl_broadcast(int protocol, const struct nl_dgram *from, const uint8_
 	mutex_unlock(&nl_lock);
 }
 
-void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+void netlink_broadcast(const struct net *net, int protocol, unsigned int group,
+		       const uint8_t *msg, size_t len)
 {
 	const struct nl_dgram from = { .group = group };
 
 	if (group == 0 || group > NETLINK_GROUPS)
 		return;
-	nl_broadcast(protocol, &from, msg, len);
+	nl_broadcast(net, protocol, &from, msg, len);
 }
 
 struct nl_room
@@ -344,13 +355,13 @@ static int nl_room_ready(void *arg, poll_table *pt)
 }
 
 /*
- * Linux netlink_unicast() from a socket: queue @msg on the @protocol socket
- * bound to @portid; -ECONNREFUSED without one. A full queue is -EAGAIN for
+ * Linux netlink_unicast() from a socket: queue @msg on the @protocol socket of
+ * @net bound to @portid; -ECONNREFUSED without one. A full queue is -EAGAIN for
  * a sender that does not wait, else the sender sleeps until the receiver
  * takes a datagram, @deadline passes (-EAGAIN) or a signal comes.
  */
-static int nl_unicast(int protocol, uint32_t portid, const struct nl_dgram *from,
-		      const uint8_t *msg, size_t len, bool nonblock, uint64_t deadline)
+static int nl_unicast(const struct net *net, int protocol, uint32_t portid,
+		      const struct nl_dgram *from, const uint8_t *msg, size_t len, bool nonblock, uint64_t deadline)
 {
 	for (;;)
 	{
@@ -358,7 +369,7 @@ static int nl_unicast(int protocol, uint32_t portid, const struct nl_dgram *from
 		int ret;
 
 		mutex_lock(&nl_lock);
-		room.nl = nl_lookup(protocol, portid);
+		room.nl = nl_lookup(net, protocol, portid);
 		if (!room.nl)
 		{
 			mutex_unlock(&nl_lock);
@@ -449,16 +460,16 @@ static ssize_t netlink_sendmsg(struct socket *sock, struct sock_msg *msg)
 	mutex_unlock(&nl_lock);
 	from.portid = nl->portid;
 	if (!ret && from.group)
-		nl_broadcast(nl->kernel->protocol, &from, req, len);
+		nl_broadcast(sock->net, nl->kernel->protocol, &from, req, len);
 	if (!ret && dst_portid)
-		ret = nl_unicast(nl->kernel->protocol, dst_portid, &from, req, len,
-				 msg->flags & MSG_DONTWAIT, sock_deadline(sock->sndtimeo_ms));
+		ret = nl_unicast(sock->net, nl->kernel->protocol, dst_portid, &from, req,
+				 len, msg->flags & MSG_DONTWAIT, sock_deadline(sock->sndtimeo_ms));
 	/*
 	 * Without the lock: a change the request makes is broadcast to the
 	 * groups (netlink_broadcast()), this socket's among them.
 	 */
 	else if (!ret)
-		nl->kernel->rcv(req, len, nl->portid, scratch, NETLINK_DUMP_SIZE, nl);
+		nl->kernel->rcv(sock->net, req, len, nl->portid, scratch, NETLINK_DUMP_SIZE, nl);
 	kfree(req);
 	kfree(scratch);
 	return ret ? ret : (ssize_t)len;
@@ -713,7 +724,7 @@ static int netlink_create(int type, int protocol, struct socket **res)
 	nl->kernel = kernel;
 	nl->tail = &nl->head;
 	nl->refs = 1;
-	sock_init(&nl->sock, &netlink_ops, type, protocol);
+	sock_init(current_net(), &nl->sock, &netlink_ops, type, protocol);
 	*res = &nl->sock;
 	return 0;
 }

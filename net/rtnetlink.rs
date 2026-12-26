@@ -14,7 +14,7 @@ use crate::errno::{Result, EAFNOSUPPORT, EEXIST, EINVAL, ENODEV, EOPNOTSUPP, EPE
 use crate::fib::{self, Insert, Route, RTN_UNICAST};
 use crate::inet::Ip;
 use crate::ipv6::{self, Route6};
-use crate::net;
+use crate::net::{self, Net};
 use crate::netlink::{self, LinkInfo, Sink};
 use crate::nlmsg::{
     attr_value, name_of, u32_at, Header, Msg, Writer, NLMSG_HDRLEN, NLM_F_DUMP, NLM_F_MULTI,
@@ -123,10 +123,10 @@ fn link_msg(m: &mut Msg<'_>, l: &LinkInfo) -> Option<()> {
     m.attr(IFLA_STATS64, &s64)
 }
 
-fn get_link(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
+fn get_link(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     if is_dump(&h) {
         let mut i = 0;
-        while let Some(l) = netlink::link_at(i) {
+        while let Some(l) = netlink::link_at(net, i) {
             w.message(RTM_NEWLINK, NLM_F_MULTI, h.seq, &|m| link_msg(m, &l))?;
             i += 1;
         }
@@ -143,7 +143,7 @@ fn get_link(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
         return Err(EINVAL);
     }
     let mut i = 0;
-    while let Some(l) = netlink::link_at(i) {
+    while let Some(l) = netlink::link_at(net, i) {
         let (own, n) = c_name(&l.name);
         let hit = if index > 0 { l.ifindex == index } else { name == Some(&own[..n - 1]) };
         if hit {
@@ -155,15 +155,15 @@ fn get_link(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
 }
 
 /// The label of an address: its interface's name, NUL-terminated.
-fn label(ifindex: i32) -> ([u8; 17], usize) {
+fn label(net: &Net, ifindex: i32) -> ([u8; 17], usize) {
     let mut out = [0u8; 17];
-    let name = net::dev_by_index(ifindex).map(|d| d.name()).unwrap_or([0; 16]);
+    let name = net.dev_by_index(ifindex).map(|d| d.get().name()).unwrap_or([0; 16]);
     let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
     out[..n].copy_from_slice(&name[..n]);
     (out, n + 1)
 }
 
-fn addr_msg(m: &mut Msg<'_>, a: &IfAddr) -> Option<()> {
+fn addr_msg(net: &Net, m: &mut Msg<'_>, a: &IfAddr) -> Option<()> {
     // struct ifaddrmsg
     m.put(&[AF_INET, a.prefixlen, a.flags as u8, a.scope])?;
     m.put(&(a.ifindex as u32).to_ne_bytes())?;
@@ -173,7 +173,7 @@ fn addr_msg(m: &mut Msg<'_>, a: &IfAddr) -> Option<()> {
     if a.broadcast != 0 {
         m.attr(IFA_BROADCAST, &a.broadcast.to_ne_bytes())?;
     }
-    let (label, n) = label(a.ifindex);
+    let (label, n) = label(net, a.ifindex);
     m.attr(IFA_LABEL, &label[..n])?;
     m.attr(IFA_FLAGS, &a.flags.to_ne_bytes())
 }
@@ -228,39 +228,39 @@ fn route_msg(m: &mut Msg<'_>, r: &Route) -> Option<()> {
 }
 
 /// Linux rtmsg_ifa() and rtmsg_fib(): one message to the group's sockets.
-fn notify(group: u32, kind: u16, fill: &dyn Fn(&mut Msg<'_>) -> Option<()>) {
+fn notify(net: &Net, group: u32, kind: u16, fill: &dyn Fn(&mut Msg<'_>) -> Option<()>) {
     let mut buf = [0u8; NOTIFY_LEN];
     if let Some(len) = crate::nlmsg::build(&mut buf, kind, 0, 0, 0, fill) {
-        netlink::broadcast(group, &buf[..len]);
+        netlink::broadcast(net, group, &buf[..len]);
     }
 }
 
 /// An address came (`new`) or went.
-pub(crate) fn notify_addr(new: bool, a: &IfAddr) {
+pub(crate) fn notify_addr(net: &Net, new: bool, a: &IfAddr) {
     let kind = if new { RTM_NEWADDR } else { RTM_DELADDR };
-    notify(RTNLGRP_IPV4_IFADDR, kind, &|m| addr_msg(m, a));
+    notify(net, RTNLGRP_IPV4_IFADDR, kind, &|m| addr_msg(net, m, a));
 }
 
 /// A route came (`new`) or went.
-pub(crate) fn notify_addr6(new: bool, a: &IfAddr6) {
+pub(crate) fn notify_addr6(net: &Net, new: bool, a: &IfAddr6) {
     let kind = if new { RTM_NEWADDR } else { RTM_DELADDR };
-    notify(RTNLGRP_IPV6_IFADDR, kind, &|m| addr6_msg(m, a));
+    notify(net, RTNLGRP_IPV6_IFADDR, kind, &|m| addr6_msg(m, a));
 }
 
-pub(crate) fn notify_route6(new: bool, r: &Route6) {
+pub(crate) fn notify_route6(net: &Net, new: bool, r: &Route6) {
     let kind = if new { RTM_NEWROUTE } else { RTM_DELROUTE };
-    notify(RTNLGRP_IPV6_ROUTE, kind, &|m| route6_msg(m, r));
+    notify(net, RTNLGRP_IPV6_ROUTE, kind, &|m| route6_msg(m, r));
 }
 
-pub(crate) fn notify_route(new: bool, r: &Route) {
+pub(crate) fn notify_route(net: &Net, new: bool, r: &Route) {
     let kind = if new { RTM_NEWROUTE } else { RTM_DELROUTE };
-    notify(RTNLGRP_IPV4_ROUTE, kind, &|m| route_msg(m, r));
+    notify(net, RTNLGRP_IPV4_ROUTE, kind, &|m| route_msg(m, r));
 }
 
 /// Linux ndisc_ra_useropt(): an option of an ND message of `icmp_type`
 /// on `ifindex` that userspace handles, as it came, with the router `src`.
 /// The message is as long as the option: it is built on the heap.
-pub(crate) fn notify_useropt(ifindex: i32, icmp_type: u8, opt: &[u8], src: &Ip) {
+pub(crate) fn notify_useropt(net: &Net, ifindex: i32, icmp_type: u8, opt: &[u8], src: &Ip) {
     let Ok(opts_len) = u16::try_from(opt.len()) else { return };
     let len = NLMSG_HDRLEN + NDUSEROPTMSG_LEN + opt.len() + 4 + src.0.len();
     let Ok(mut buf) = crate::net::PacketBuf::zeroed(len) else { return };
@@ -273,42 +273,36 @@ pub(crate) fn notify_useropt(ifindex: i32, icmp_type: u8, opt: &[u8], src: &Ip) 
         m.attr(NDUSEROPT_SRCADDR, &src.0)
     };
     if let Some(n) = crate::nlmsg::build(buf.as_mut_slice(), RTM_NEWNDUSEROPT, 0, 0, 0, &fill) {
-        netlink::broadcast(RTNLGRP_ND_USEROPT, &buf.as_slice()[..n]);
+        netlink::broadcast(net, RTNLGRP_ND_USEROPT, &buf.as_slice()[..n]);
     }
 }
 
-/// A link changed (Linux rtmsg_ifinfo()).
-fn notify_link(ifindex: i32) {
-    let mut i = 0;
-    while let Some(l) = netlink::link_at(i) {
-        if l.ifindex == ifindex {
-            notify(RTNLGRP_LINK, RTM_NEWLINK, &|m| link_msg(m, &l));
-            return;
-        }
-        i += 1;
-    }
+/// A link came or changed (RTM_NEWLINK), or goes (Linux rtmsg_ifinfo()).
+pub(crate) fn notify_link(net: &Net, kind: u16, l: &LinkInfo) {
+    notify(net, RTNLGRP_LINK, kind, &|m| link_msg(m, l));
 }
 
 /// Linux rtnl_setlink() and rtnl_newlink() on an existing interface (by
 /// ifi_index, else IFLA_IFNAME): IFLA_MTU, then the IFF_* of ifi_flags
 /// under the ifi_change mask (all of them when the mask is 0). Creating
 /// links (IFLA_LINKINFO) has no kinds to create.
-fn set_link(msg: &[u8]) -> Result {
+fn set_link(net: &Net, msg: &[u8]) -> Result {
     let b = msg.get(NLMSG_HDRLEN..NLMSG_HDRLEN + IFINFOMSG_LEN).ok_or(EINVAL)?;
     let index = i32::from_ne_bytes([b[4], b[5], b[6], b[7]]);
     let flags = u32::from_ne_bytes([b[8], b[9], b[10], b[11]]);
     let change = u32::from_ne_bytes([b[12], b[13], b[14], b[15]]);
     let attrs = NLMSG_HDRLEN + IFINFOMSG_LEN;
     let dev = if index > 0 {
-        net::dev_by_index(index)
+        net.dev_by_index(index)
     } else {
-        attr_value(msg, attrs, IFLA_IFNAME).map(name_of).and_then(net::dev_by_name)
+        attr_value(msg, attrs, IFLA_IFNAME).map(name_of).and_then(|n| net.dev_by_name(n))
     };
     let dev = match dev {
         Some(d) => d,
         None if attr_value(msg, attrs, IFLA_LINKINFO).is_some() => return Err(EOPNOTSUPP),
         None => return Err(ENODEV),
     };
+    let dev = dev.get();
     if let Some(mtu) = ip_attr(msg, attrs, IFLA_MTU) {
         dev.set_mtu(mtu as i32)?;
     }
@@ -316,7 +310,7 @@ fn set_link(msg: &[u8]) -> Result {
         let new = if change != 0 { (dev.flags() & !change) | (flags & change) } else { flags };
         dev.change_flags(new)?;
     }
-    notify_link(dev.ifindex());
+    netlink::link_changed(dev);
     Ok(())
 }
 
@@ -324,7 +318,7 @@ fn ip_attr(msg: &[u8], at: usize, kind: u16) -> Option<u32> {
     attr_value(msg, at, kind).and_then(|v| u32_at(v, 0))
 }
 
-fn get_addr(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
+fn get_addr(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     if !is_dump(&h) {
         return Err(EOPNOTSUPP);
     }
@@ -332,16 +326,16 @@ fn get_addr(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     let family = msg.get(NLMSG_HDRLEN).copied().unwrap_or(AF_UNSPEC);
     if family == AF_UNSPEC || family == AF_INET {
         let mut err = Ok(());
-        devinet::each(|a| {
+        devinet::each(net, |a| {
             if err.is_ok() {
-                err = w.message(RTM_NEWADDR, NLM_F_MULTI, h.seq, &|m| addr_msg(m, a));
+                err = w.message(RTM_NEWADDR, NLM_F_MULTI, h.seq, &|m| addr_msg(net, m, a));
             }
         });
         err?;
     }
     if family == AF_UNSPEC || family == AF_INET6 {
         let mut err = Ok(());
-        addrconf::each(|a| {
+        addrconf::each(net, |a| {
             if err.is_ok() {
                 err = w.message(RTM_NEWADDR, NLM_F_MULTI, h.seq, &|m| addr6_msg(m, a));
             }
@@ -368,9 +362,9 @@ fn ip6_attr(msg: &[u8]) -> Option<Ip> {
 }
 
 /// Linux inet6_rtm_newaddr(): a permanent address (ip -6 addr add).
-fn new_addr6(msg: &[u8], h: Header, prefixlen: u8, ifindex: i32) -> Result {
+fn new_addr6(net: &Net, msg: &[u8], h: Header, prefixlen: u8, ifindex: i32) -> Result {
     let addr = ip6_attr(msg).ok_or(EINVAL)?;
-    net::dev_by_index(ifindex).ok_or(ENODEV)?;
+    net.dev_by_index(ifindex).ok_or(ENODEV)?;
     let at = NLMSG_HDRLEN + IFADDRMSG_LEN;
     let flags = ip_attr(msg, at, IFA_FLAGS).unwrap_or_else(|| u32::from(msg[NLMSG_HDRLEN + 2]));
     let a = IfAddr6 {
@@ -381,23 +375,23 @@ fn new_addr6(msg: &[u8], h: Header, prefixlen: u8, ifindex: i32) -> Result {
         flags: (flags & (devinet::IFA_F_NOPREFIXROUTE | devinet::IFA_F_NODAD)) | IFA_F_PERMANENT,
         expires: None,
     };
-    match addrconf::add(a) {
+    match addrconf::add(net, a) {
         Err(e) if e == EEXIST && h.flags & NLM_F_EXCL == 0 => Ok(()),
         r => r,
     }
 }
 
-fn new_addr(msg: &[u8], h: Header) -> Result {
+fn new_addr(net: &Net, msg: &[u8], h: Header) -> Result {
     let (family, prefixlen, scope, ifindex) = ifaddrmsg(msg)?;
     if family == AF_INET6 {
-        return new_addr6(msg, h, prefixlen, ifindex);
+        return new_addr6(net, msg, h, prefixlen, ifindex);
     }
     if family != AF_INET {
         return Err(EAFNOSUPPORT);
     }
     let at = NLMSG_HDRLEN + IFADDRMSG_LEN;
     let local = ip_attr(msg, at, IFA_LOCAL).or_else(|| ip_attr(msg, at, IFA_ADDRESS)).ok_or(EINVAL)?;
-    net::dev_by_index(ifindex).ok_or(ENODEV)?;
+    net.dev_by_index(ifindex).ok_or(ENODEV)?;
     let flags = ip_attr(msg, at, IFA_FLAGS).unwrap_or_else(|| u32::from(msg[NLMSG_HDRLEN + 2]));
     let a = IfAddr {
         ifindex,
@@ -407,17 +401,17 @@ fn new_addr(msg: &[u8], h: Header) -> Result {
         scope,
         flags: (flags & devinet::IFA_F_NOPREFIXROUTE) | IFA_F_PERMANENT,
     };
-    match devinet::add(a) {
+    match devinet::add(net, a) {
         // Linux: an address already there is EEXIST only with NLM_F_EXCL.
         Err(e) if e == EEXIST && h.flags & NLM_F_EXCL == 0 => Ok(()),
         r => r,
     }
 }
 
-fn del_addr(msg: &[u8]) -> Result {
+fn del_addr(net: &Net, msg: &[u8]) -> Result {
     let (family, prefixlen, _, ifindex) = ifaddrmsg(msg)?;
     if family == AF_INET6 {
-        return addrconf::del(ifindex, ip6_attr(msg).ok_or(EINVAL)?).map(|_| ());
+        return addrconf::del(net, ifindex, ip6_attr(msg).ok_or(EINVAL)?).map(|_| ());
     }
     if family != AF_INET {
         return Err(EAFNOSUPPORT);
@@ -425,7 +419,7 @@ fn del_addr(msg: &[u8]) -> Result {
     let at = NLMSG_HDRLEN + IFADDRMSG_LEN;
     let local = ip_attr(msg, at, IFA_LOCAL).or_else(|| ip_attr(msg, at, IFA_ADDRESS)).ok_or(EINVAL)?;
     let prefix = (prefixlen != 0).then_some(prefixlen);
-    devinet::del(ifindex, local, prefix).map(|_| ())
+    devinet::del(net, ifindex, local, prefix).map(|_| ())
 }
 
 /// struct rtmsg of a request and its attributes, as a route.
@@ -459,30 +453,30 @@ fn rtmsg(msg: &[u8]) -> Result<Route> {
 }
 
 /// Linux inet_rtm_newroute(): a gateway or an interface is needed.
-fn new_route(msg: &[u8], h: Header) -> Result {
+fn new_route(net: &Net, msg: &[u8], h: Header) -> Result {
     let r = rtmsg(msg)?;
     let how = if h.flags & NLM_F_REPLACE != 0 && h.flags & NLM_F_EXCL == 0 {
         Insert::Replace
     } else {
         Insert::Exclusive
     };
-    fib::insert(r, how)
+    fib::insert(net, r, how)
 }
 
-fn del_route(msg: &[u8]) -> Result {
+fn del_route(net: &Net, msg: &[u8]) -> Result {
     let r = rtmsg(msg)?;
     let has_metric = attr_value(msg, NLMSG_HDRLEN + RTMSG_LEN, RTA_PRIORITY).is_some();
-    fib::delete(&r, has_metric).map(|_| ())
+    fib::delete(net, &r, has_metric).map(|_| ())
 }
 
 /// RTM_GETROUTE: the main table dumped, or the route `ip route get` asks
 /// for (Linux inet_rtm_getroute(): a /32 to RTA_DST by its device).
-fn get_route(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
+fn get_route(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     if is_dump(&h) {
         let family = msg.get(NLMSG_HDRLEN).copied().unwrap_or(AF_UNSPEC);
         if family == AF_UNSPEC || family == AF_INET {
             let mut err = Ok(());
-            fib::each(|r| {
+            fib::each(net, |r| {
                 if err.is_ok() {
                     err = w.message(RTM_NEWROUTE, NLM_F_MULTI, h.seq, &|m| route_msg(m, r));
                 }
@@ -491,7 +485,7 @@ fn get_route(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
         }
         if family == AF_UNSPEC || family == AF_INET6 {
             let mut err = Ok(());
-            ipv6::each_route(|r| {
+            ipv6::each_route(net, |r| {
                 if err.is_ok() {
                     err = w.message(RTM_NEWROUTE, NLM_F_MULTI, h.seq, &|m| route6_msg(m, r));
                 }
@@ -501,15 +495,15 @@ fn get_route(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
         return w.done(h.seq);
     }
     if msg.get(NLMSG_HDRLEN) == Some(&AF_INET6) {
-        return get_route6(w, msg, h);
+        return get_route6(net, w, msg, h);
     }
     let dst = ip_attr(msg, NLMSG_HDRLEN + RTMSG_LEN, RTA_DST).ok_or(EINVAL)?;
-    let o = fib::output(dst)?;
+    let o = fib::output(net, dst)?;
     let r = Route {
         dest: dst,
         prefixlen: 32,
         gateway: if o.hop != dst { o.hop } else { 0 },
-        oif: o.dev.ifindex(),
+        oif: o.dev.get().ifindex(),
         metric: 0,
         protocol: 0,
         scope: RT_SCOPE_UNIVERSE,
@@ -520,15 +514,15 @@ fn get_route(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
 
 /// Linux inet6_rtm_getroute(): the /128 to RTA_DST, by the device and
 /// gateway it leaves by.
-fn get_route6(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
+fn get_route6(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     let v = attr_value(msg, NLMSG_HDRLEN + RTMSG_LEN, RTA_DST).ok_or(EINVAL)?;
     let mut dst = Ip::ANY;
     dst.0.copy_from_slice(v.get(..16).ok_or(EINVAL)?);
-    let (dev, hop) = ipv6::output(dst).ok_or(crate::errno::ENETUNREACH)?;
+    let (dev, hop) = ipv6::output(net, dst).ok_or(crate::errno::ENETUNREACH)?;
     let r = Route6 {
         dst,
         prefixlen: 128,
-        oif: dev.ifindex(),
+        oif: dev.get().ifindex(),
         gateway: if hop != dst { hop } else { Ip::ANY },
         ..Route6::default()
     };
@@ -542,7 +536,7 @@ fn is_dump(h: &Header) -> bool {
     h.kind % 4 == 2 && h.flags & NLM_F_DUMP != 0
 }
 
-fn handle(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
+fn handle(net: &Net, w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     // A dump may come with a bare struct rtgenmsg, one byte of family: Linux
     // takes it for the GET dumps.
     let dump = is_dump(&h);
@@ -563,25 +557,21 @@ fn handle(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
     if change && !netlink::capable_net_admin() {
         return Err(EPERM);
     }
+    let _rtnl = net::Rtnl::lock();
     match h.kind {
-        RTM_GETLINK => get_link(w, msg, h),
-        RTM_GETADDR => get_addr(w, msg, h),
-        RTM_GETROUTE => get_route(w, msg, h),
-        _ => {
-            let _rtnl = net::Rtnl::lock();
-            match h.kind {
-                RTM_NEWLINK | RTM_SETLINK => set_link(msg),
-                RTM_NEWADDR => new_addr(msg, h),
-                RTM_DELADDR => del_addr(msg),
-                RTM_NEWROUTE => new_route(msg, h),
-                _ => del_route(msg),
-            }
-        }
+        RTM_GETLINK => get_link(net, w, msg, h),
+        RTM_GETADDR => get_addr(net, w, msg, h),
+        RTM_GETROUTE => get_route(net, w, msg, h),
+        RTM_NEWLINK | RTM_SETLINK => set_link(net, msg),
+        RTM_NEWADDR => new_addr(net, msg, h),
+        RTM_DELADDR => del_addr(net, msg),
+        RTM_NEWROUTE => new_route(net, msg, h),
+        _ => del_route(net, msg),
     }
 }
 
 /// Answer every request in `req` from port `portid` into `sink`.
-pub(crate) fn rcv(req: &[u8], portid: u32, scratch: &mut [u8], sink: &Sink) {
-    crate::nlmsg::rcv(req, portid, scratch, sink, handle, is_dump);
+pub(crate) fn rcv(net: &Net, req: &[u8], portid: u32, scratch: &mut [u8], sink: &Sink) {
+    crate::nlmsg::rcv(req, portid, scratch, sink, &|w, msg, h| handle(net, w, msg, h), is_dump);
 }
 

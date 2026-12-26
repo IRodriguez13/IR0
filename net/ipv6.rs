@@ -11,12 +11,10 @@
 use crate::addrconf;
 use crate::icmpv6;
 use crate::errno::{Result, EEXIST, EINVAL, EMSGSIZE};
-use crate::heap::KVec;
 use crate::inet::{Ip, HOP_LIMIT_DEFAULT};
 use crate::ipv4::TxOpt;
-use crate::net::{self, NetDev, PacketBuf};
+use crate::net::{Dev, DevRef, Net, PacketBuf};
 use crate::socket::IP_PMTUDISC_PROBE;
-use crate::sync::SpinLock;
 
 pub const HDR_LEN: usize = 40;
 /// The fragment header (RFC 8200 4.5).
@@ -98,30 +96,27 @@ impl Route6 {
     }
 }
 
-/// Taken with no other IPv6 lock held: level 2c, as the FIB's.
-static ROUTES: SpinLock<KVec<Route6>> = SpinLock::new_inner(KVec::new());
-
 /// Linux ip6_route_add(): one route per prefix, device and gateway.
-pub fn route_add(r: Route6) -> Result {
+pub fn route_add(net: &Net, r: Route6) -> Result {
     if r.prefixlen > 128 {
         return Err(EINVAL);
     }
     {
-        let mut t = ROUTES.lock();
+        let mut t = net.routes6.lock();
         if t.iter().any(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
             return Err(EEXIST);
         }
         t.push(r)?;
     }
-    crate::rtnetlink::notify_route6(true, &r);
+    crate::rtnetlink::notify_route6(net, true, &r);
     Ok(())
 }
 
 /// `r`, or its lifetime refreshed when it is there (a Router
 /// Advertisement again).
-pub fn route_set(r: Route6) {
+pub fn route_set(net: &Net, r: Route6) {
     {
-        let mut t = ROUTES.lock();
+        let mut t = net.routes6.lock();
         match t.iter_mut().find(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
             Some(o) => {
                 o.expires = r.expires;
@@ -134,38 +129,38 @@ pub fn route_set(r: Route6) {
             }
         }
     }
-    crate::rtnetlink::notify_route6(true, &r);
+    crate::rtnetlink::notify_route6(net, true, &r);
 }
 
 /// The routes to `dst`/`prefixlen` by `oif` (and by `gateway`, if given).
-pub fn route_del(dst: &Ip, prefixlen: u8, oif: i32, gateway: Option<&Ip>) {
-    routes_remove(|o| o.same(dst, prefixlen, oif) && gateway.is_none_or(|g| o.gateway == *g));
+pub fn route_del(net: &Net, dst: &Ip, prefixlen: u8, oif: i32, gateway: Option<&Ip>) {
+    routes_remove(net, |o| o.same(dst, prefixlen, oif) && gateway.is_none_or(|g| o.gateway == *g));
 }
 
 /// The routes whose lifetime ended at `now`.
-pub fn route_expire(now: u32) {
-    routes_remove(|o| o.expires.is_some_and(|e| (now.wrapping_sub(e) as i32) >= 0));
+pub fn route_expire(net: &Net, now: u32) {
+    routes_remove(net, |o| o.expires.is_some_and(|e| (now.wrapping_sub(e) as i32) >= 0));
 }
 
 /// Each route `gone` says, announced.
-fn routes_remove(gone: impl Fn(&Route6) -> bool) {
+fn routes_remove(net: &Net, gone: impl Fn(&Route6) -> bool) {
     loop {
         let r = {
-            let mut t = ROUTES.lock();
+            let mut t = net.routes6.lock();
             let Some(i) = t.iter().position(&gone) else { return };
             t.remove(i)
         };
         if let Some(r) = r {
-            crate::rtnetlink::notify_route6(false, &r);
+            crate::rtnetlink::notify_route6(net, false, &r);
         }
     }
 }
 
 /// `f` on a copy of each route, in the order they were added.
-pub fn each_route(mut f: impl FnMut(&Route6)) {
+pub fn each_route(net: &Net, mut f: impl FnMut(&Route6)) {
     let mut i = 0;
     loop {
-        let r = ROUTES.lock().get(i).copied();
+        let r = net.routes6.lock().get(i).copied();
         let Some(r) = r else { return };
         f(&r);
         i += 1;
@@ -174,55 +169,55 @@ pub fn each_route(mut f: impl FnMut(&Route6)) {
 
 /// Linux fib6_lookup(): the longest prefix that holds `dst`, the lowest
 /// metric among those, by a device that is up.
-fn lookup(dst: &Ip) -> Option<(NetDev, Ip)> {
-    let t = ROUTES.lock();
+fn lookup<'n>(net: &'n Net, dst: &Ip) -> Option<(DevRef<'n>, Ip)> {
+    let t = net.routes6.lock();
     let mut best: Option<&Route6> = None;
     for r in t.iter() {
         if addrconf::prefix(dst, r.prefixlen) != r.dst {
             continue;
         }
         let better = best.is_none_or(|b| (r.prefixlen, core::cmp::Reverse(r.metric)) > (b.prefixlen, core::cmp::Reverse(b.metric)));
-        if better && net::dev_by_index(r.oif).is_some_and(|d| d.is_up()) {
+        if better && net.dev_by_index(r.oif).is_some_and(|d| d.get().is_up()) {
             best = Some(r);
         }
     }
     let r = best?;
-    let dev = net::dev_by_index(r.oif)?;
+    let dev = net.dev_by_index(r.oif)?;
     Some((dev, if r.gateway == Ip::ANY { *dst } else { r.gateway }))
 }
 
 /// The IPv6 MTU of `dev`.
-pub fn mtu(dev: NetDev) -> usize {
+pub fn mtu(dev: Dev<'_>) -> usize {
     addrconf::mtu(dev)
 }
 
 /// An address of this host (or ::).
-pub fn is_local(addr: Ip) -> bool {
-    addrconf::is_local(addr)
+pub fn is_local(net: &Net, addr: Ip) -> bool {
+    addrconf::is_local(net, addr)
 }
 
 /// The device traffic to `dst` leaves by: lo for this host, else the
 /// route's (None: no route).
-pub fn route(dst: Ip) -> Option<NetDev> {
-    if dst != Ip::ANY && is_local(dst) {
-        return net::loopback_dev();
+pub fn route(net: &Net, dst: Ip) -> Option<DevRef<'_>> {
+    if dst != Ip::ANY && is_local(net, dst) {
+        return net.loopback().map(|d| d.get_ref());
     }
-    lookup(&dst).map(|r| r.0)
+    lookup(net, &dst).map(|r| r.0)
 }
 
 /// The device and next hop of what goes to `dst`.
-pub fn output(dst: Ip) -> Option<(NetDev, Ip)> {
-    if dst != Ip::ANY && is_local(dst) {
-        return net::loopback_dev().map(|d| (d, dst));
+pub fn output(net: &Net, dst: Ip) -> Option<(DevRef<'_>, Ip)> {
+    if dst != Ip::ANY && is_local(net, dst) {
+        return net.loopback().map(|d| (d.get_ref(), dst));
     }
-    lookup(&dst)
+    lookup(net, &dst)
 }
 
 /// The source address of what goes to `dst` by `dev`: over loopback, the
 /// address it was sent to when that is this host's.
-pub fn source(dev: NetDev, dst: Ip) -> Ip {
+pub fn source(dev: Dev<'_>, dst: Ip) -> Ip {
     if dev.is_loopback() {
-        if dst != Ip::ANY && is_local(dst) { dst } else { Ip::LOOPBACK6 }
+        if dst != Ip::ANY && is_local(dev.net(), dst) { dst } else { Ip::LOOPBACK6 }
     } else {
         addrconf::select(dev, dst)
     }
@@ -242,21 +237,21 @@ pub fn l4_checksum(proto: u8, seg: &[u8], src: &Ip, dst: &Ip) -> u16 {
 /// Is `dst` for this host, coming in on `dev`? Linux takes any address of
 /// any interface (the weak host model), ::1 only by lo, and the groups it
 /// joined: all-nodes and the solicited-node ones of its addresses.
-fn for_us(dev: NetDev, dst: &Ip) -> bool {
+fn for_us(dev: Dev<'_>, dst: &Ip) -> bool {
     if *dst == Ip::ANY {
         return false;
     }
     if dev.is_loopback() {
-        return is_local(*dst);
+        return is_local(dev.net(), *dst);
     }
     if dst.is_multicast() {
-        return crate::ndisc::is_member(dst);
+        return crate::ndisc::is_member(dev.net(), dst);
     }
-    *dst != Ip::LOOPBACK6 && is_local(*dst)
+    *dst != Ip::LOOPBACK6 && is_local(dev.net(), *dst)
 }
 
 /// Linux ipv6_rcv(): the header, then what follows it.
-pub fn rcv(dev: NetDev, pkt: &[u8]) {
+pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
     if pkt.len() < HDR_LEN || pkt[0] >> 4 != 6 {
         return;
     }
@@ -279,7 +274,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
 /// are skipped; an unknown one acts as the two high bits of its type say
 /// (RFC 8200 4.2): skip, discard, or discard with a Parameter Problem
 /// (not to a multicast destination for 11). false: discard the packet.
-fn parse_tlv(pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> bool {
+fn parse_tlv(net: &Net, pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> bool {
     let mut i = 0;
     while i < opts.len() {
         let kind = opts[i];
@@ -299,7 +294,7 @@ fn parse_tlv(pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> bool {
                 1 => return false,
                 3 if multicast => return false,
                 _ => {
-                    icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_OPTION, (at + i) as u32);
+                    icmpv6::send_error(net, pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_OPTION, (at + i) as u32);
                     return false;
                 }
             }
@@ -314,7 +309,7 @@ fn parse_tlv(pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> bool {
 /// segment left skipped, fragments to net/reassembly.rs, then the upper
 /// layer, after a copy to the raw sockets of its protocol. `whole`: a
 /// reassembled datagram, which holds no fragment header.
-fn input(dev: NetDev, pkt: &[u8], whole: bool) {
+fn input(dev: Dev<'_>, pkt: &[u8], whole: bool) {
     let mut src = Ip::ANY;
     let mut dst = Ip::ANY;
     src.0.copy_from_slice(&pkt[8..24]);
@@ -339,7 +334,7 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
         }
         if next == NEXTHDR_HOP && off != HDR_LEN {
             // RFC 8200 4.1: only right after the IPv6 header.
-            icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_NEXTHDR, nh_at as u32);
+            icmpv6::send_error(dev.net(), pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_NEXTHDR, nh_at as u32);
             return;
         }
         let Some(ext) = pkt.get(off..off + 8) else {
@@ -352,13 +347,13 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
             return;
         };
         let ok = match next {
-            NEXTHDR_HOP => parse_tlv(pkt, off + 2, body, &[OPT_ROUTER_ALERT]),
-            NEXTHDR_DEST => parse_tlv(pkt, off + 2, body, &[]),
+            NEXTHDR_HOP => parse_tlv(dev.net(), pkt, off + 2, body, &[OPT_ROUTER_ALERT]),
+            NEXTHDR_DEST => parse_tlv(dev.net(), pkt, off + 2, body, &[]),
             // Linux ipv6_rthdr_rcv(): no segment left, skipped; else no
             // type is taken (type 0 is deprecated, RFC 5095).
             _ if ext[3] == 0 => true,
             _ => {
-                icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_HDR_FIELD, (off + 2) as u32);
+                icmpv6::send_error(dev.net(), pkt, icmpv6::PARAM_PROB, icmpv6::CODE_HDR_FIELD, (off + 2) as u32);
                 false
             }
         };
@@ -376,7 +371,7 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
         NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst),
         NEXTHDR_UDP => {
             if !crate::udp::rcv6(dev, payload, src, dst, tclass, hops) {
-                icmpv6::send_error(pkt, icmpv6::DEST_UNREACH, icmpv6::CODE_PORT_UNREACH, 0);
+                icmpv6::send_error(dev.net(), pkt, icmpv6::DEST_UNREACH, icmpv6::CODE_PORT_UNREACH, 0);
             }
         }
         icmpv6::NEXTHDR_ICMP => icmpv6::rcv(dev, src, dst, tclass, hops, payload),
@@ -386,7 +381,7 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
         _ => {
             // No such protocol.
             dev.count_rx_dropped();
-            icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_NEXTHDR, nh_at as u32);
+            icmpv6::send_error(dev.net(), pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_NEXTHDR, nh_at as u32);
         }
     }
 }
@@ -394,7 +389,7 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
 /// Linux ip6_setup_cork(): the largest packet `opt` sends unfragmented
 /// by `dev`: the device's MTU for IPV6_PMTUDISC_PROBE and above, else the
 /// path's, IPV6_MTU lowering either.
-fn tx_mtu(dev: NetDev, opt: &TxOpt) -> usize {
+fn tx_mtu(dev: Dev<'_>, opt: &TxOpt) -> usize {
     let mtu = if opt.pmtudisc >= IP_PMTUDISC_PROBE { dev.mtu() } else { mtu(dev) };
     if opt.frag_size != 0 && opt.frag_size < mtu { opt.frag_size } else { mtu }
 }
@@ -404,7 +399,7 @@ fn tx_mtu(dev: NetDev, opt: &TxOpt) -> usize {
 /// of `opt`. What exceeds the MTU goes in fragments (RFC 8200 4.5) of
 /// 8-byte multiples, one id for all, unless IPV6_DONTFRAG or
 /// IPV6_MTU_DISCOVER forbid it: EMSGSIZE then.
-pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt) -> Result {
+pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt) -> Result {
     if payload.len() > MAX_PAYLOAD {
         return Err(EMSGSIZE);
     }
@@ -455,9 +450,9 @@ fn put_header(b: &mut [u8], src: Ip, dst: Ip, next: u8, tclass: u8, hops: u8, le
 
 /// The neighbour what goes to `dst` by `dev` is sent to: the route's
 /// gateway when the route leaves by `dev`, else `dst` itself, on the link.
-fn next_hop(dev: NetDev, dst: Ip) -> Ip {
-    match lookup(&dst) {
-        Some((d, gw)) if d == dev && !dst.is_multicast() => gw,
+fn next_hop(dev: Dev<'_>, dst: Ip) -> Ip {
+    match lookup(dev.net(), &dst) {
+        Some((d, gw)) if d.get() == dev && !dst.is_multicast() => gw,
         _ => dst,
     }
 }
@@ -465,7 +460,7 @@ fn next_hop(dev: NetDev, dst: Ip) -> Ip {
 /// Linux rawv6_send_hdrinc(): the caller's IPv6 header goes as it is, to
 /// the next hop of `dst`. Not fragmented: what exceeds the device's MTU
 /// is EMSGSIZE.
-pub fn send_hdrincl(dev: NetDev, dst: Ip, pkt: &[u8]) -> Result {
+pub fn send_hdrincl(dev: Dev<'_>, dst: Ip, pkt: &[u8]) -> Result {
     if pkt.len() > dev.mtu() {
         return Err(EMSGSIZE);
     }
@@ -473,4 +468,9 @@ pub fn send_hdrincl(dev: NetDev, dst: Ip, pkt: &[u8]) -> Result {
         return Err(EINVAL);
     }
     crate::arp::output6(dev, next_hop(dev, dst), PacketBuf::copy_from(pkt)?)
+}
+
+/// `dev` leaves its namespace: the routes by it go.
+pub fn dev_gone(dev: Dev<'_>) {
+    routes_remove(dev.net(), |r| r.oif == dev.ifindex());
 }

@@ -28,6 +28,7 @@
 #include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/signals.h>
+#include <ir0/net_namespace.h>
 #include <ir0/sock_inet_ioctl.h>
 #include <ir0/time.h>
 #include <ir0/timekeeping.h>
@@ -179,12 +180,20 @@ static int sock_create(int family, int type, int protocol, struct socket **res)
 	return pf->create(base, protocol, res);
 }
 
-void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol)
+void sock_init(struct net *net, struct socket *sock, const struct proto_ops *ops, int type,
+	       int protocol)
 {
+	get_net(net);
+	sock->net = net;
 	sock->ops = ops;
 	sock->type = type;
 	sock->protocol = protocol;
 	init_waitqueue_head(&sock->wq);
+}
+
+void sock_fini(struct socket *sock)
+{
+	put_net(sock->net);
 }
 
 /* A file for @sock, which is released when there is none. */
@@ -1026,7 +1035,7 @@ static int64_t sock_file_ioctl(struct file *f, uint32_t request, void *arg)
 	if (sock->ops->ioctl)
 		return sock->ops->ioctl(sock, request, arg);
 	if (request != IR0_CONSOLE_FIONREAD || !sock->ops->readable)
-		return sock_inet_ioctl(request, arg);
+		return sock_inet_ioctl(sock->net, request, arg);
 	n = sock->ops->readable(sock);
 	return copy_to_user(arg, &n, sizeof(n)) != 0 ? -EFAULT : 0;
 }

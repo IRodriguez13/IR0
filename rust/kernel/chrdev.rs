@@ -34,6 +34,7 @@ impl Class {
             name: name.as_ptr(),
             dev_uevent: None,
             kobj: core::ptr::null_mut(),
+            namespace: None,
         }))
     }
 }

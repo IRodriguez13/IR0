@@ -5,14 +5,17 @@
  *
  * File: loopback.c
  * Description: lo, as Linux drivers/net/loopback.c makes it: the first
- * interface (ifindex 1), up from boot, 127.0.0.1/8, MTU 65536. What it
+ * interface (ifindex 1) of each network namespace, up from boot in the
+ * initial one and down in the others, 127.0.0.1/8 once up, MTU 65536. What it
  * sends comes straight back in. The IPv4 stack delivers 127/8 itself
  * without a device; lo is how userspace sees that interface (getifaddrs,
  * netdevice(7) ioctls, /sys/class/net, rtnetlink).
  */
 
 #include <ir0/errno.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
+#include <net/net_internal.h>
 
 #define LOOPBACK_MTU	65536u
 
@@ -30,7 +33,7 @@ static const struct net_device_ops loopback_ops = {
 	.ndo_start_xmit = loopback_xmit,
 };
 
-int loopback_init(void)
+int loopback_net_init(struct net *net)
 {
 	struct net_device *dev = alloc_etherdev(0);
 	int ret;
@@ -41,12 +44,23 @@ int loopback_init(void)
 	dev->mtu = LOOPBACK_MTU;
 	dev->flags = IFF_LOOPBACK;
 	dev->netdev_ops = &loopback_ops;
-	ret = register_netdev(dev);
+	dev->net = net;
+	ret = register_netdevice(dev);
 	if (ret)
 	{
 		free_netdev(dev);
 		return ret;
 	}
 	netif_carrier_on(dev);
-	return dev_open(dev);
+	net->loopback_dev = dev;
+	return 0;
+}
+
+void loopback_net_exit(struct net *net)
+{
+	struct net_device *dev = net->loopback_dev;
+
+	unregister_netdevice(dev);
+	net->loopback_dev = NULL;
+	free_netdev(dev);
 }

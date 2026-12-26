@@ -8,6 +8,7 @@ use core::ffi::c_void;
 
 use crate::bindings;
 use crate::errno::{from_c, Result};
+use crate::net::{Dev, Net};
 
 const NETLINK_ROUTE: core::ffi::c_int = 0;
 
@@ -25,18 +26,36 @@ impl Sink {
     }
 }
 
-/// The `index`-th interface, in ifindex order.
-pub fn link_at(index: u32) -> Option<LinkInfo> {
+/// The `index`-th interface of `net`, in ifindex order.
+pub fn link_at(net: &Net, index: u32) -> Option<LinkInfo> {
     let mut out = LinkInfo::default();
     // SAFETY: out is a plain struct C fills.
-    (unsafe { bindings::rtnl_link_at(index, &mut out) } == 0).then_some(out)
+    (unsafe { bindings::rtnl_link_at(net.raw(), index, &mut out) } == 0).then_some(out)
 }
 
-/// Linux netlink_broadcast() on NETLINK_ROUTE: `msg` to every socket in
-/// `group`.
-pub fn broadcast(group: u32, msg: &[u8]) {
+/// Linux rtmsg_ifinfo() of `<ir0/rtnetlink.h>`.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn rtmsg_ifinfo(kind: core::ffi::c_int, dev: *mut bindings::net_device) {
+    let mut link = LinkInfo::default();
+    // SAFETY: C passes a device in a namespace, with rtnl held.
+    let net = unsafe {
+        bindings::rtnl_link_fill(dev, &mut link);
+        Net::from_raw((*dev).net)
+    };
+    crate::rtnetlink::notify_link(net, kind as u16, &link);
+}
+
+/// Tell the listeners of its namespace that `dev` changed. RTNL held.
+pub fn link_changed(dev: Dev<'_>) {
+    rtmsg_ifinfo(bindings::RTM_NEWLINK as core::ffi::c_int, dev.raw());
+}
+
+/// Linux netlink_broadcast() on NETLINK_ROUTE: `msg` to every socket of
+/// `net` in `group`.
+pub fn broadcast(net: &Net, group: u32, msg: &[u8]) {
     // SAFETY: msg is valid for its length; C copies it for each socket.
-    unsafe { bindings::netlink_broadcast(NETLINK_ROUTE, group, msg.as_ptr(), msg.len()) }
+    unsafe { bindings::netlink_broadcast(net.raw(), NETLINK_ROUTE, group, msg.as_ptr(), msg.len()) }
 }
 
 /// The caller may change the network configuration (CAP_NET_ADMIN).
@@ -45,10 +64,11 @@ pub fn capable_net_admin() -> bool {
     unsafe { bindings::capable(bindings::CAP_NET_ADMIN as core::ffi::c_int) }
 }
 
-type Rcv = fn(&[u8], u32, &mut [u8], &Sink);
+type Rcv = fn(&Net, &[u8], u32, &mut [u8], &Sink);
 
 /// One request of a netlink socket of C, handed to its protocol's handler.
 fn rcv_from_c(
+    net: *mut bindings::net,
     req: *const u8,
     len: usize,
     portid: u32,
@@ -65,12 +85,15 @@ fn rcv_from_c(
     let (req, scratch) = unsafe {
         (core::slice::from_raw_parts(req, len), core::slice::from_raw_parts_mut(scratch, cap))
     };
-    rcv(req, portid, scratch, &Sink(sink));
+    // SAFETY: the socket's namespace, which it holds.
+    let net = unsafe { Net::from_raw(net) };
+    rcv(net, req, portid, scratch, &Sink(sink));
 }
 
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn rtnetlink_rcv(
+    net: *mut bindings::net,
     req: *const u8,
     len: usize,
     portid: u32,
@@ -78,12 +101,13 @@ pub extern "C" fn rtnetlink_rcv(
     cap: usize,
     sink: *mut c_void,
 ) {
-    rcv_from_c(req, len, portid, scratch, cap, sink, crate::rtnetlink::rcv);
+    rcv_from_c(net, req, len, portid, scratch, cap, sink, crate::rtnetlink::rcv);
 }
 
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn genetlink_rcv(
+    net: *mut bindings::net,
     req: *const u8,
     len: usize,
     portid: u32,
@@ -91,5 +115,5 @@ pub extern "C" fn genetlink_rcv(
     cap: usize,
     sink: *mut c_void,
 ) {
-    rcv_from_c(req, len, portid, scratch, cap, sink, crate::genetlink::rcv);
+    rcv_from_c(net, req, len, portid, scratch, cap, sink, crate::genetlink::rcv);
 }

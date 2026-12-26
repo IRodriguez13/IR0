@@ -9,8 +9,7 @@
 
 use crate::errno::{Result, EADDRNOTAVAIL, EEXIST, EINVAL};
 use crate::heap::KVec;
-use crate::net::NetDev;
-use crate::sync::SpinLock;
+use crate::net::{Dev, Net};
 
 /// Linux RT_SCOPE_*.
 pub const RT_SCOPE_UNIVERSE: u8 = 0;
@@ -64,19 +63,15 @@ pub fn prefixlen(mask: u32) -> u8 {
     u32::from_be(mask).leading_ones() as u8
 }
 
-/// Taken with the FIB lock never held: level 2c, as the protocols take
-/// it with their own lock held.
-static ADDRS: SpinLock<KVec<IfAddr>> = SpinLock::new_inner(KVec::new());
-
 /// Linux __inet_insert_ifa(): the same address and prefix twice on an
 /// interface is EEXIST; one inside the subnet of another primary is a
 /// secondary.
-pub fn add(mut a: IfAddr) -> Result {
+pub fn add(net: &Net, mut a: IfAddr) -> Result {
     if a.prefixlen > 32 || a.local == 0 {
         return Err(EINVAL);
     }
     {
-        let mut t = ADDRS.lock();
+        let mut t = net.addrs4.lock();
         if t.iter().any(|o| o.ifindex == a.ifindex && o.local == a.local && o.prefixlen == a.prefixlen) {
             return Err(EEXIST);
         }
@@ -88,9 +83,9 @@ pub fn add(mut a: IfAddr) -> Result {
         }
         t.push(a)?;
     }
-    crate::rtnetlink::notify_addr(true, &a);
+    crate::rtnetlink::notify_addr(net, true, &a);
     if a.flags & IFA_F_NOPREFIXROUTE == 0 {
-        crate::fib::add_ifaddr(&a);
+        crate::fib::add_ifaddr(net, &a);
     }
     Ok(())
 }
@@ -99,10 +94,10 @@ pub fn add(mut a: IfAddr) -> Result {
 /// given) of `ifindex`. Removing a primary promotes no secondary yet: the
 /// secondaries of its subnet go with it, as Linux does without
 /// promote_secondaries.
-pub fn del(ifindex: i32, local: u32, prefixlen: Option<u8>) -> Result<IfAddr> {
+pub fn del(net: &Net, ifindex: i32, local: u32, prefixlen: Option<u8>) -> Result<IfAddr> {
     let mut gone = KVec::new();
     let a = {
-        let mut t = ADDRS.lock();
+        let mut t = net.addrs4.lock();
         let at = t
             .iter()
             .position(|o| o.ifindex == ifindex && o.local == local && prefixlen.is_none_or(|p| p == o.prefixlen))
@@ -120,51 +115,55 @@ pub fn del(ifindex: i32, local: u32, prefixlen: Option<u8>) -> Result<IfAddr> {
         a
     };
     for s in gone.iter() {
-        crate::rtnetlink::notify_addr(false, s);
+        crate::rtnetlink::notify_addr(net, false, s);
     }
-    crate::rtnetlink::notify_addr(false, &a);
-    crate::fib::del_ifaddr(&a);
+    crate::rtnetlink::notify_addr(net, false, &a);
+    crate::fib::del_ifaddr(net, &a);
     Ok(a)
 }
 
 /// `f` on a copy of each address, in the order they were added.
-pub fn each(mut f: impl FnMut(&IfAddr)) {
+pub fn each(net: &Net, mut f: impl FnMut(&IfAddr)) {
     let mut i = 0;
     loop {
-        let a = ADDRS.lock().get(i).copied();
+        let a = net.addrs4.lock().get(i).copied();
         let Some(a) = a else { return };
         f(&a);
         i += 1;
     }
 }
 
-/// The first primary address of `ifindex`.
-pub fn primary(ifindex: i32) -> Option<IfAddr> {
-    ADDRS.lock().iter().find(|a| a.ifindex == ifindex && a.flags & IFA_F_SECONDARY == 0).copied()
+/// The first primary address of `dev`.
+pub fn primary(dev: Dev<'_>) -> Option<IfAddr> {
+    let (net, ifindex) = (dev.net(), dev.ifindex());
+    net.addrs4.lock().iter().find(|a| a.ifindex == ifindex && a.flags & IFA_F_SECONDARY == 0).copied()
 }
 
-/// An address of this host: 0.0.0.0 (any), 127/8, or one an interface
-/// holds (Linux's local table).
-pub fn is_local(addr: u32) -> bool {
-    addr == 0 || u32::from_be(addr) >> 24 == 127 || ADDRS.lock().iter().any(|a| a.local == addr)
+/// An address of this host: 0.0.0.0 (any), 127/8 once lo is up, or one an
+/// interface holds (Linux's local table).
+pub fn is_local(net: &Net, addr: u32) -> bool {
+    if u32::from_be(addr) >> 24 == 127 {
+        return net.loopback().is_some_and(|lo| lo.is_up());
+    }
+    addr == 0 || net.addrs4.lock().iter().any(|a| a.local == addr)
 }
 
 /// The limited broadcast or the broadcast of an address `dev` holds.
-pub fn is_broadcast_on(dev: NetDev, addr: u32) -> bool {
+pub fn is_broadcast_on(dev: Dev<'_>, addr: u32) -> bool {
     addr == LIMITED_BROADCAST
-        || ADDRS.lock().iter().any(|a| a.ifindex == dev.ifindex() && a.broadcast != 0 && a.broadcast == addr)
+        || dev.net().addrs4.lock().iter().any(|a| a.ifindex == dev.ifindex() && a.broadcast != 0 && a.broadcast == addr)
 }
 
 /// The limited broadcast or any interface's broadcast address.
-pub fn is_broadcast(addr: u32) -> bool {
-    addr == LIMITED_BROADCAST || ADDRS.lock().iter().any(|a| a.broadcast != 0 && a.broadcast == addr)
+pub fn is_broadcast(net: &Net, addr: u32) -> bool {
+    addr == LIMITED_BROADCAST || net.addrs4.lock().iter().any(|a| a.broadcast != 0 && a.broadcast == addr)
 }
 
 /// Linux inet_select_addr(): the source for `dst` leaving by `dev`: a
 /// primary of `dev` whose subnet holds `dst`, else its first primary of
 /// global scope, else any global primary of the host.
-pub fn select(dev: NetDev, dst: u32) -> u32 {
-    let t = ADDRS.lock();
+pub fn select(dev: Dev<'_>, dst: u32) -> u32 {
+    let t = dev.net().addrs4.lock();
     let mine = |a: &&IfAddr| a.ifindex == dev.ifindex() && a.flags & IFA_F_SECONDARY == 0;
     t.iter()
         .filter(mine)
@@ -177,10 +176,11 @@ pub fn select(dev: NetDev, dst: u32) -> u32 {
 /// Linux devinet_ioctl() SIOCSIFADDR, SIOCSIFNETMASK, SIOCSIFBRDADDR: the
 /// primary address of `dev` becomes `local` (0: it goes); a netmask 0 is
 /// the address class's, a broadcast 0 the subnet's.
-pub fn set_primary(dev: NetDev, local: u32, netmask: u32, broadcast: u32) -> Result {
-    let old = primary(dev.ifindex());
+pub fn set_primary(dev: Dev<'_>, local: u32, netmask: u32, broadcast: u32) -> Result {
+    let net = dev.net();
+    let old = primary(dev);
     if let Some(o) = old {
-        del(dev.ifindex(), o.local, Some(o.prefixlen))?;
+        del(net, dev.ifindex(), o.local, Some(o.prefixlen))?;
     }
     if local == 0 {
         return Ok(());
@@ -201,11 +201,11 @@ pub fn set_primary(dev: NetDev, local: u32, netmask: u32, broadcast: u32) -> Res
         b => b,
     };
     let scope = if u32::from_be(local) >> 24 == 127 { RT_SCOPE_HOST } else { RT_SCOPE_UNIVERSE };
-    add(IfAddr { ifindex: dev.ifindex(), local, prefixlen, broadcast, scope, flags: IFA_F_PERMANENT })
+    add(net, IfAddr { ifindex: dev.ifindex(), local, prefixlen, broadcast, scope, flags: IFA_F_PERMANENT })
 }
 
 /// Linux inetdev_event(NETDEV_UP) for loopback: lo gets 127.0.0.1/8.
-pub fn loopback_up(dev: NetDev) {
+pub fn loopback_up(dev: Dev<'_>) {
     let lo = IfAddr {
         ifindex: dev.ifindex(),
         local: 0x7f00_0001u32.to_be(),
@@ -215,5 +215,12 @@ pub fn loopback_up(dev: NetDev) {
         flags: IFA_F_PERMANENT,
     };
     // Already there when lo comes up again.
-    let _ = add(lo);
+    let _ = add(dev.net(), lo);
+}
+
+/// `dev` leaves its namespace: its addresses go.
+pub fn dev_gone(dev: Dev<'_>) {
+    while let Some(a) = primary(dev) {
+        let _ = del(dev.net(), a.ifindex, a.local, Some(a.prefixlen));
+    }
 }

@@ -14,6 +14,7 @@
 #include <ir0/errno.h>
 #include <ir0/irq.h>
 #include <ir0/net.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 #include <string.h>
 
@@ -27,6 +28,15 @@ static int g_drain_calls;
 void net_rx_drain(void)
 {
 	g_drain_calls++;
+}
+
+/* The device named @name; the caller of the test keeps it registered. */
+static struct net_device *dev_find(const char *name)
+{
+	struct net_device *dev = dev_get_by_name(&init_net, name);
+
+	dev_put(dev);
+	return dev;
 }
 
 static int fake_xmit(struct net_device *dev, const void *frame, size_t len)
@@ -106,9 +116,10 @@ void test_netdev_contract(void)
 	a->name = "fake0";
 	ASSERT_EQ(register_netdev(a), -EINVAL);
 	a->netdev_ops = &minimal_ops;
+	a->irq = 210;
 	ASSERT_EQ(register_netdev(a), 0);
 	ASSERT_EQ(register_netdev(a), 0);
-	ASSERT(first_net_device() == a);
+	ASSERT(first_net_device(&init_net) == a);
 	ASSERT(next_net_device(a) == NULL);
 	TEST_END();
 
@@ -118,14 +129,14 @@ void test_netdev_contract(void)
 	b->name = "fake1";
 	b->netdev_ops = &polled_ops;
 	ASSERT_EQ(register_netdev(b), 0);
-	ASSERT(first_net_device() == b);
+	ASSERT(first_net_device(&init_net) == b);
 	ASSERT(next_net_device(b) == a);
-	ASSERT(dev_get_by_name("fake0") == a);
-	ASSERT(dev_get_by_name("fake1") == b);
-	ASSERT(dev_get_by_name("fake2") == NULL);
-	ASSERT(dev_get_by_name(NULL) == NULL);
+	ASSERT(dev_find("fake0") == a);
+	ASSERT(dev_find("fake1") == b);
+	ASSERT(dev_find("fake2") == NULL);
+	ASSERT(dev_find(NULL) == NULL);
 	n = 0;
-	for_each_netdev(dev)
+	for_each_netdev(&init_net, dev)
 		n++;
 	ASSERT_EQ(n, 2);
 	TEST_END();
@@ -156,7 +167,6 @@ void test_netdev_contract(void)
 
 	TEST_BEGIN("netdev_irq_line_skips_poll_fallback");
 	ASSERT_EQ(irq_request(210, fake_irq, a, "fake0"), 0);
-	a->irq = 210;
 	ASSERT_EQ(net_stack_get_irq_line(), 210);
 	g_irq_calls = 0;
 	g_poll_calls = 0;
@@ -172,10 +182,10 @@ void test_netdev_contract(void)
 
 	TEST_BEGIN("netdev_unregister");
 	unregister_netdev(b);
-	ASSERT(first_net_device() == a);
-	ASSERT(dev_get_by_name("fake1") == NULL);
+	ASSERT(first_net_device(&init_net) == a);
+	ASSERT(dev_find("fake1") == NULL);
 	unregister_netdev(a);
-	ASSERT(first_net_device() == NULL);
+	ASSERT(first_net_device(&init_net) == NULL);
 	ASSERT_EQ(net_stack_get_irq_line(), -1);
 	free_netdev(a);
 	free_netdev(b);
@@ -243,7 +253,7 @@ void test_netdev_contract(void)
 	ASSERT_EQ(register_netdev(a), 0);
 	ASSERT_EQ(register_netdev(b), 0);
 	ASSERT(b->name != NULL && strcmp(b->name, "eth1") == 0);
-	ASSERT(dev_get_by_name("eth1") == b);
+	ASSERT(dev_find("eth1") == b);
 	unregister_netdev(a);
 	ASSERT_EQ(register_netdev(dev), 0);
 	ASSERT(strcmp(dev->name, "eth0") == 0);

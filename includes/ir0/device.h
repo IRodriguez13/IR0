@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 struct device;
+struct net;
 
 /* /sys/bus/<name>: devices/ and drivers/ (Linux bus_type). */
 struct bus_type
@@ -34,6 +35,8 @@ struct class
 	const char *name;
 	/* Lines this class adds to a device's uevent, as bus_type's. */
 	ssize_t (*dev_uevent)(struct device *dev, char *buf, size_t size);
+	/* The network namespace a device of it belongs to; NULL: they have none. */
+	struct net *(*namespace)(const struct device *dev);
 	struct kobject *kobj;		/* set by class_register() */
 };
 
@@ -88,6 +91,8 @@ int class_register(struct class *cls);
  */
 int device_register(struct device *dev);
 void device_unregister(struct device *dev);
+/* @dev is named @name from now on (Linux device_rename()). */
+int device_rename(struct device *dev, const char *name);
 /* A new class device @name with node @devt (Linux device_create()). */
 struct device *device_create(struct class *cls, struct device *parent, uint32_t devt,
 			     void *drvdata, const char *name);

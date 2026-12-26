@@ -569,6 +569,9 @@ CONF_CASE(cap_root_without_capability)
 CONF_CASE(cap_chown_set_id_file)
 CONF_CASE(cap_access_real_uid)
 CONF_CASE(procfs_pids_ascending)
+CONF_CASE(netns_new)
+CONF_CASE(netns_setns)
+CONF_CASE(netns_sysfs)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

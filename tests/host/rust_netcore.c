@@ -9,6 +9,7 @@
 #include <ir0/cred.h>
 #include <ir0/net.h>
 #include <ir0/errno.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 
 void net_rx_drain(void);
@@ -25,6 +26,7 @@ uint16_t udp_checksum(const void *data, size_t len, ip4_addr_t src, ip4_addr_t d
 		if (!(cond))    \
 			fails++; \
 	} while (0)
+#include "../../net/net_internal.h"
 #include "../../net/sock.h"
 
 #define ADDR(a, b, c, d) htonl((uint32_t)(a) << 24 | (b) << 16 | (c) << 8 | (d))
@@ -78,8 +80,48 @@ uint64_t sock_deadline(uint64_t timeo_ms)
 	return 0;
 }
 
-void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol)
+/* One namespace, which is never freed. */
+struct net init_net;
+
+struct net *current_net(void)
 {
+	return &init_net;
+}
+
+void get_net(struct net *net)
+{
+	(void)net;
+}
+
+void put_net(struct net *net)
+{
+	(void)net;
+}
+
+void cleanup_net(void)
+{
+}
+
+/* The device of the test is static. */
+void dev_hold(struct net_device *dev)
+{
+	(void)dev;
+}
+
+void dev_put(struct net_device *dev)
+{
+	(void)dev;
+}
+
+void sock_fini(struct socket *sock)
+{
+	(void)sock;
+}
+
+void sock_init(struct net *net, struct socket *sock, const struct proto_ops *ops, int type,
+	       int protocol)
+{
+	sock->net = net;
 	sock->ops = ops;
 	sock->type = type;
 	sock->protocol = protocol;
@@ -131,16 +173,18 @@ void iov_iter_advance(struct iov_iter *i, size_t n)
 	i->count -= n;
 }
 
-struct net_device *dev_get_by_name(const char *name)
+struct net_device *dev_get_by_name(struct net *net, const char *name)
 {
+	(void)net;
 	(void)name;
 	return NULL;	/* no loopback here */
 }
 
 static struct net_device *out_dev;
 
-struct net_device *dev_get_by_index(int ifindex)
+struct net_device *dev_get_by_index(struct net *net, int ifindex)
 {
+	(void)net;
 	return out_dev && out_dev->ifindex == ifindex ? out_dev : NULL;
 }
 
@@ -207,16 +251,19 @@ int dev_set_mtu(struct net_device *dev, int new_mtu)
 }
 
 /* No netlink sockets to tell. */
-void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+void netlink_broadcast(const struct net *net, int protocol, unsigned int group,
+		       const uint8_t *msg, size_t len)
 {
+	(void)net;
 	(void)protocol;
 	(void)group;
 	(void)msg;
 	(void)len;
 }
 
-struct net_device *ip_output_dev(void)
+struct net_device *ip_output_dev(struct net *net)
 {
+	(void)net;
 	return out_dev;
 }
 
@@ -620,10 +667,13 @@ int rust_netcore_test(void)
 	dev.mtu = 1500;
 	dev.name = "eth0";
 	dev.ifindex = 2;
+	dev.flags = IFF_UP | IFF_BROADCAST;
+	dev.net = &init_net;
 	out_dev = &dev;
+	NC_CHECK(inet_net_init(&init_net) == 0);
 	NC_CHECK(inet_ifa_set(&dev, &cfg) == 0);
-	NC_CHECK(ip_route_add(&def) == 0);
-	NC_CHECK(ip_route_add(&def) == -EEXIST);
+	NC_CHECK(ip_route_add(&init_net, &def) == 0);
+	NC_CHECK(ip_route_add(&init_net, &def) == -EEXIST);
 	{
 		char pnp[32];
 
@@ -761,14 +811,14 @@ int rust_netcore_test(void)
 					     ADDR(10, 0, 2, 1), 0, 0 };
 		struct ip_route_info nowhere = { ADDR(198, 19, 0, 0), ADDR(255, 255, 0, 0), 0, 0, 0 };
 
-		NC_CHECK(ip_route_add(&link) == 0);
-		NC_CHECK(ip_route_add(&via) == 0);
-		NC_CHECK(ip_route_add(&nowhere) == -ENODEV);
+		NC_CHECK(ip_route_add(&init_net, &link) == 0);
+		NC_CHECK(ip_route_add(&init_net, &via) == 0);
+		NC_CHECK(ip_route_add(&init_net, &nowhere) == -ENODEV);
 		NC_CHECK(hop_of(&dev, ADDR(198, 18, 5, 7)) == ADDR(198, 18, 5, 7));
 		NC_CHECK(hop_of(&dev, ADDR(198, 18, 6, 7)) == ADDR(10, 0, 2, 1));
-		NC_CHECK(ip_route_del(&link) == 0);
-		NC_CHECK(ip_route_del(&link) == -ESRCH);
-		NC_CHECK(ip_route_del(&via) == 0);
+		NC_CHECK(ip_route_del(&init_net, &link) == 0);
+		NC_CHECK(ip_route_del(&init_net, &link) == -ESRCH);
+		NC_CHECK(ip_route_del(&init_net, &via) == 0);
 		/* No one answers: the held packets go when ARP gives up. */
 		for (int i = 0; i < 8; i++)
 		{
@@ -793,7 +843,7 @@ int rust_netcore_test(void)
 		NC_CHECK(got.local == ADDR(10, 0, 3, 15));
 		NC_CHECK(got.netmask == ADDR(255, 255, 255, 0));
 		NC_CHECK(got.broadcast == ADDR(10, 0, 3, 255));
-		(void)ip_route_walk(default_gw_cb, &gw_now);
+		(void)ip_route_walk(&init_net, default_gw_cb, &gw_now);
 		NC_CHECK(gw_now == ADDR(10, 0, 3, 2));
 		NC_CHECK(sent[23] == 17 && get32(sent + 26) == 0 && sent[35] == 68);
 		NC_CHECK(sent[42 + 242] == 3);	/* the REQUEST went last */

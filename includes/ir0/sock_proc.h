@@ -49,11 +49,13 @@ struct sock_inet_snap
  * returned. The inet ones take the family whose sockets are listed
  * (AF_INET or AF_INET6). The sockets are locked: @cb may not use one.
  */
-int sock_unix_walk(int (*cb)(const struct sock_unix_snap *s, void *ctx),
+struct net;
+
+int sock_unix_walk(const struct net *net, int (*cb)(const struct sock_unix_snap *s, void *ctx),
 		   void *ctx);
-int sock_tcp_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_tcp_walk(const struct net *net, int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx);
-int sock_udp_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_udp_walk(const struct net *net, int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx);
-int sock_raw_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_raw_walk(const struct net *net, int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx);

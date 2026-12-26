@@ -8,7 +8,7 @@ use crate::errno::{Result, EMSGSIZE, ENOMEM};
 use crate::icmp;
 use crate::inet::{self, Endpoint, Ip, RxInfo};
 use crate::ipv4::TxOpt;
-use crate::net::{NetDev, PacketBuf};
+use crate::net::{Dev, PacketBuf};
 use crate::sync::SpinLock;
 
 pub const IPPROTO_UDP: u8 = 17;
@@ -21,7 +21,7 @@ const CODE_PORT_UNREACH: u8 = 3;
 
 /// A kernel port handler (DHCP): the device, the source address and
 /// port, the payload.
-pub type Handler = fn(NetDev, u32, u16, &[u8]);
+pub type Handler = fn(Dev<'_>, u32, u16, &[u8]);
 
 static HANDLERS: SpinLock<[Option<(u16, Handler)>; NHANDLERS]> =
     SpinLock::new_inner([None; NHANDLERS]);
@@ -45,7 +45,7 @@ pub fn register(port: u16, h: Handler) -> Result {
 }
 
 /// Linux udp_rcv(): `pkt` is the whole IPv4 packet, `hdr_len` its header.
-pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
+pub fn rcv(dev: Dev<'_>, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
     let dgram = &pkt[hdr_len..];
     if dgram.len() < HDR_LEN {
         return;
@@ -64,13 +64,14 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
     let dport = u16::from_be_bytes([dgram[2], dgram[3]]);
     let data = &dgram[HDR_LEN..];
     let from = Endpoint { ip: Ip::v4(src), port: sport };
-    if crate::udp_sock::deliver(from, Ip::v4(dst), RxInfo::new(dev, src, dst, pkt[1], pkt[8]), dport, data) {
+    if crate::udp_sock::deliver(dev.net(), from, Ip::v4(dst), RxInfo::new(dev, src, dst, pkt[1], pkt[8]), dport, data) {
         return;
     }
-    let h = HANDLERS.lock().iter().flatten().find(|(p, _)| *p == dport).map(|e| e.1);
+    // The kernel's ports are of the initial namespace.
+    let h = HANDLERS.lock().iter().flatten().find(|(p, _)| *p == dport && dev.net().is_init()).map(|e| e.1);
     match h {
         Some(h) => h(dev, src, sport, data),
-        None if !crate::ipv4::is_broadcast(dst) => {
+        None if !crate::ipv4::is_broadcast(dev.net(), dst) => {
             icmp::send_unreachable(dev, &pkt[..hdr_len + len], CODE_PORT_UNREACH)
         }
         None => {}
@@ -81,7 +82,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8], hdr_len: usize, src: u32, dst: u32) {
 /// which had traffic class `tclass` and hop limit `hops`. RFC 8200 8.1: a
 /// zero checksum is not allowed. False when no socket has the port (the
 /// caller answers port unreachable).
-pub fn rcv6(dev: NetDev, dgram: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -> bool {
+pub fn rcv6(dev: Dev<'_>, dgram: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -> bool {
     if dgram.len() < HDR_LEN {
         return true;
     }
@@ -97,12 +98,12 @@ pub fn rcv6(dev: NetDev, dgram: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -
     let from = Endpoint { ip: src, port: u16::from_be_bytes([dgram[0], dgram[1]]) };
     let dport = u16::from_be_bytes([dgram[2], dgram[3]]);
     let info = RxInfo::new6(dev, dst, tclass, hops);
-    crate::udp_sock::deliver(from, dst, info, dport, &dgram[HDR_LEN..])
+    crate::udp_sock::deliver(dev.net(), from, dst, info, dport, &dgram[HDR_LEN..])
 }
 
 /// Linux udp_sendmsg(), udpv6_sendmsg() for a flow: header, checksum and
 /// the IP of `dst`'s family, from `src`.
-pub fn send(dev: NetDev, src: Ip, dst: Ip, sport: u16, dport: u16, data: &[u8], opt: TxOpt) -> Result {
+pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, sport: u16, dport: u16, data: &[u8], opt: TxOpt) -> Result {
     if data.len() > if dst.is_v4mapped() { MAX_PAYLOAD } else { MAX_PAYLOAD6 } {
         return Err(EMSGSIZE);
     }

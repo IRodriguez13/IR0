@@ -7,7 +7,7 @@ use super::{rings, seq_le, seq_lt, State, Tcb, Tcp, STATE, WSCALE};
 use crate::clock;
 use crate::errno::{ECONNREFUSED, ECONNRESET, EPIPE};
 use crate::inet::{self, Ip};
-use crate::net::NetDev;
+use crate::net::Dev;
 
 struct Seg<'a> {
     seq: u32,
@@ -71,9 +71,9 @@ fn parse(b: &[u8]) -> Option<Seg<'_>> {
 
 /// Linux tcp_v4_rcv(), tcp_v6_rcv(): `b` is the segment, from `src` to
 /// `dst` (IPv4 ones v4-mapped).
-pub fn rcv(dev: NetDev, b: &[u8], src: Ip, dst: Ip) {
+pub fn rcv(dev: Dev<'_>, b: &[u8], src: Ip, dst: Ip) {
     let v4 = dst.is_v4mapped();
-    let not_unicast = if v4 { crate::ipv4::is_broadcast(dst.v4_addr()) } else { dst.is_multicast() };
+    let not_unicast = if v4 { crate::ipv4::is_broadcast(dev.net(), dst.v4_addr()) } else { dst.is_multicast() };
     if not_unicast || inet::l4_checksum(super::IPPROTO_TCP, b, src, dst) != 0 {
         dev.count_rx_dropped();
         return;
@@ -87,10 +87,10 @@ pub fn rcv(dev: NetDev, b: &[u8], src: Ip, dst: Ip) {
     // A SYN may make a connection: its rings are taken before the lock.
     let spare = if seg.has(SYN) && !seg.has(ACK) { rings().ok() } else { None };
     let now = clock::uptime_ms();
-    let mut out = Outbox::new();
+    let mut out = Outbox::new(Some(dev.net()));
     {
         let mut st = STATE.lock();
-        let mut found = st.find(src, sport, dport);
+        let mut found = st.find(dev.net().id(), src, sport, dport);
         // RFC 9293 3.10.7.4: a new SYN may reopen a TIME_WAIT.
         if let Some(i) = found {
             let reopen = st.conns()[i].as_ref().is_some_and(|t| {
@@ -119,7 +119,7 @@ pub fn rcv(dev: NetDev, b: &[u8], src: Ip, dst: Ip) {
             None => {
                 let ends = (src, sport, dst, dport);
                 if !passive_open(&mut st, dev, ends, &seg, spare, now, &mut out) {
-                    output::reset_reply(dev, src, dst, b, &mut out);
+                    output::reset_reply(dev.ifindex(), src, dst, b, &mut out);
                 }
             }
         }
@@ -131,14 +131,14 @@ pub fn rcv(dev: NetDev, b: &[u8], src: Ip, dst: Ip) {
 /// connection in SYN_RCVD and answers it. False: nobody listens.
 fn passive_open(
     st: &mut Tcp,
-    dev: NetDev,
+    dev: Dev<'_>,
     (src, sport, dst, dport): (Ip, u16, Ip, u16),
     seg: &Seg,
     spare: Option<(super::Ring, super::Ring)>,
     now: u32,
-    out: &mut Outbox,
+    out: &mut Outbox<'_>,
 ) -> bool {
-    let Some(lid) = st.listener_for(dport, dst.is_v4mapped()) else {
+    let Some(lid) = st.listener_for(dev.net().id(), dport, dst.is_v4mapped()) else {
         return false;
     };
     let Some(backlog) = st.listener(lid).map(|l| l.backlog) else {
@@ -198,7 +198,7 @@ fn acceptable(t: &Tcb, seg: &Seg) -> bool {
     }
 }
 
-fn segment(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
+fn segment(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
     match t.state {
         State::SynSent => syn_sent(t, seg, now, out),
         State::Closed => {}
@@ -219,7 +219,7 @@ fn segment(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
 }
 
 /// RFC 9293 3.10.7.3.
-fn syn_sent(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
+fn syn_sent(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
     let ack_ok = seg.has(ACK) && output::ack_new(t, seg.ack);
     if seg.has(ACK) && !ack_ok {
         if !seg.has(RST) {
@@ -263,7 +263,7 @@ fn rtt_ack(t: &mut Tcb, ack: u32, now: u32) {
     }
 }
 
-fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
+fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
     if !acceptable(t, seg) {
         if !seg.has(RST) {
             t.ack_now = true;
@@ -356,7 +356,7 @@ fn synchronized(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
 }
 
 /// Linux tcp_clean_rtx_queue() and tcp_cong_avoid(): `ack` is new.
-fn acked(t: &mut Tcb, ack: u32, now: u32, out: &mut Outbox) {
+fn acked(t: &mut Tcb, ack: u32, now: u32, out: &mut Outbox<'_>) {
     let n = ack.wrapping_sub(t.una);
     if seq_lt(t.tx_seq, ack) {
         let data = (ack.wrapping_sub(t.tx_seq) as usize).min(t.tx.len());
@@ -389,7 +389,7 @@ fn acked(t: &mut Tcb, ack: u32, now: u32, out: &mut Outbox) {
 }
 
 /// RFC 5681 3.2: the third duplicate ACK retransmits.
-fn dupack(t: &mut Tcb, _now: u32, out: &mut Outbox) {
+fn dupack(t: &mut Tcb, _now: u32, out: &mut Outbox<'_>) {
     t.dupacks = t.dupacks.saturating_add(1);
     if t.in_recovery {
         t.cwnd += t.mss;
@@ -404,7 +404,7 @@ fn dupack(t: &mut Tcb, _now: u32, out: &mut Outbox) {
 }
 
 /// RFC 9293 3.10.7.4 seventh and eighth: the text, then the FIN.
-fn data(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox) {
+fn data(t: &mut Tcb, seg: &Seg, now: u32, out: &mut Outbox<'_>) {
     let fin_at = seg.seq.wrapping_add(seg.data.len() as u32);
     if !seg.data.is_empty()
         && matches!(t.state, State::Established | State::FinWait1 | State::FinWait2)

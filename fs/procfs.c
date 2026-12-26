@@ -249,6 +249,17 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
         return n;
     }
 
+    if (strcmp(filename, "net_dir") == 0)
+    {
+        if (!process_find_by_pid(pid))
+            return -ENOENT;
+        n = 0;
+        for (size_t i = 0; i < proc_net_entry_count; i++)
+            n = proc_readdir_add(entries, max_entries, n,
+                                 strchr(proc_net_entries[i].name, '/') + 1, DT_REG);
+        return n;
+    }
+
     if (strcmp(filename, "fd_dir") == 0 || strcmp(filename, "fdinfo_dir") == 0)
     {
         uint8_t type = strcmp(filename, "fd_dir") == 0 ? DT_LNK : DT_REG;
@@ -327,8 +338,12 @@ int proc_stat(const char *path, stat_t *st)
         memset(st, 0, sizeof(stat_t));
         st->st_mode = mode;
         st->st_nlink = S_ISDIR(mode) ? 2 : 1;
-        st->st_uid = owner_uid;
-        st->st_gid = owner_gid;
+        /* net/ is the network namespace's, not the task's. */
+        if (!entry || strncmp(entry->name, "net", 3) != 0)
+        {
+            st->st_uid = owner_uid;
+            st->st_gid = owner_gid;
+        }
         pseudo_fs_stat_now(st);
         return 0;
     }
@@ -352,7 +367,7 @@ int proc_stat(const char *path, stat_t *st)
         return -ENOENT;
 
     /*
-     * Intermediate registry directories (e.g. /proc/net, /proc/bluetooth):
+     * Intermediate registry directories (e.g. /proc/sys/net, /proc/bluetooth):
      * no exact node, but they contain registered leaves. Report them as real
      * directories with a live timestamp instead of ENOENT so `stat`/`ls -ld`
      * behave like Linux.

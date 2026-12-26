@@ -4,7 +4,7 @@
 //! raw ICMP sockets, as Linux raw_v4_input() does before icmp_rcv().
 
 use crate::inet::{Ip, RxInfo};
-use crate::net::NetDev;
+use crate::net::Dev;
 
 pub const IPPROTO_ICMP: u8 = 1;
 const ECHO_REPLY: u8 = 0;
@@ -19,21 +19,21 @@ const ERROR_MAX: usize = 576 - 20;
 
 /// A message for us from `src` that came with TOS `tos` and TTL `ttl`:
 /// an echo request is answered, an echo reply goes to its ping socket.
-pub fn rcv(dev: NetDev, src: u32, dst: u32, tos: u8, ttl: u8, msg: &[u8]) {
+pub fn rcv(dev: Dev<'_>, src: u32, dst: u32, tos: u8, ttl: u8, msg: &[u8]) {
     if msg.len() < HDR_LEN || crate::ipv4::checksum(msg) != 0 {
         return;
     }
     match msg[0] {
         // Linux icmp_echo_ignore_broadcasts is 1.
-        ECHO_REQUEST if msg[1] == 0 && !crate::ipv4::is_broadcast(dst) => echo_reply(dev, src, msg),
+        ECHO_REQUEST if msg[1] == 0 && !crate::ipv4::is_broadcast(dev.net(), dst) => echo_reply(dev, src, msg),
         ECHO_REPLY => {
-            crate::ping::deliver(Ip::v4(src), Ip::v4_mapped(dst), RxInfo::new(dev, src, dst, tos, ttl), msg);
+            crate::ping::deliver(dev.net(), Ip::v4(src), Ip::v4_mapped(dst), RxInfo::new(dev, src, dst, tos, ttl), msg);
         }
         _ => {}
     }
 }
 
-fn echo_reply(dev: NetDev, to: u32, request: &[u8]) {
+fn echo_reply(dev: Dev<'_>, to: u32, request: &[u8]) {
     let Ok(mut reply) = crate::net::PacketBuf::copy_from(request) else {
         return;
     };
@@ -48,12 +48,12 @@ fn echo_reply(dev: NetDev, to: u32, request: &[u8]) {
 /// Linux icmp_send(ICMP_DEST_UNREACH): tell the source of `pkt` (a whole
 /// IPv4 packet that was for us) that it could not be delivered. Never
 /// about an ICMP error, a fragment past the first, or a broadcast.
-pub fn send_unreachable(dev: NetDev, pkt: &[u8], code: u8) {
+pub fn send_unreachable(dev: Dev<'_>, pkt: &[u8], code: u8) {
     let hdr_len = usize::from(pkt[0] & 0xf) * 4;
     let src = u32::from_ne_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
     let dst = u32::from_ne_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
     let offset = u16::from_be_bytes([pkt[6], pkt[7]]) & 0x1fff;
-    if offset != 0 || crate::ipv4::is_broadcast(dst) || src == 0 || src == u32::MAX {
+    if offset != 0 || crate::ipv4::is_broadcast(dev.net(), dst) || src == 0 || src == u32::MAX {
         return;
     }
     if pkt[9] == IPPROTO_ICMP && pkt.len() > hdr_len && is_error(pkt[hdr_len]) {

@@ -10,6 +10,7 @@ use core::mem::{align_of, size_of};
 use core::ptr::NonNull;
 
 use crate::bindings;
+use crate::net::{Net, NetId};
 use crate::errno::{from_c, Errno, Result, EFAULT, EINVAL, ENOMEM, ENOPROTOOPT, EOPNOTSUPP};
 use crate::heap::KVec;
 use crate::sync::SpinLock;
@@ -310,6 +311,12 @@ impl Socket {
 
     pub fn reuseaddr(&self) -> bool {
         self.raw().reuseaddr != 0
+    }
+
+    /// The namespace it was made in.
+    pub fn net(&self) -> &Net {
+        // SAFETY: the socket holds it.
+        unsafe { Net::from_raw(self.raw().net) }
     }
 
     /// Its inode number (Linux sockfs), what /proc/net shows.
@@ -617,7 +624,7 @@ struct SockBox<P> {
 const KMALLOC_ALIGN: usize = 16;
 
 /// The socket of `proto`, which `waker` (Waker::new()) wakes from now on.
-fn sockbox_new<P: Proto>(ops: &'static bindings::proto_ops, kind: i32, protocol: i32, waker: Waker, proto: P) -> Result<*mut bindings::socket> {
+fn sockbox_new<P: Proto>(net: &Net, ops: &'static bindings::proto_ops, kind: i32, protocol: i32, waker: Waker, proto: P) -> Result<*mut bindings::socket> {
     if align_of::<SockBox<P>>() > KMALLOC_ALIGN {
         proto.release();
         return Err(EINVAL);
@@ -633,7 +640,7 @@ fn sockbox_new<P: Proto>(ops: &'static bindings::proto_ops, kind: i32, protocol:
     let mut sock: bindings::socket = unsafe { core::mem::zeroed() };
     // SAFETY: sock is a valid, exclusively borrowed socket; an empty queue
     // has no pointer into itself, so it may move into the box below.
-    unsafe { bindings::sock_init(&mut sock, ops, kind, protocol) };
+    unsafe { bindings::sock_init(net.raw(), &mut sock, ops, kind, protocol) };
     // SAFETY: the block is large and aligned enough (checked above).
     unsafe { ptr.as_ptr().write(SockBox { sock, waker, proto }) };
     waker.attach(ptr.as_ptr().cast());
@@ -674,8 +681,9 @@ extern "C" fn t_release<P: Proto>(sock: *mut bindings::socket) {
         let b = sock.cast::<SockBox<P>>();
         (*b).waker.retire();
         let proto = core::ptr::addr_of_mut!((*b).proto).read();
-        bindings::ir0_rust_kfree(b.cast());
         proto.release();
+        bindings::sock_fini(sock);
+        bindings::ir0_rust_kfree(b.cast());
     }
 }
 
@@ -718,7 +726,7 @@ extern "C" fn t_accept<P: Proto>(sock: *mut bindings::socket, newsock: *mut *mut
     let raw = s.raw();
     // SAFETY: the listener's ops table is 'static (a family's table).
     let ops = unsafe { &*raw.ops };
-    match sockbox_new(ops, raw.type_, raw.protocol, waker, child) {
+    match sockbox_new(s.net(), ops, raw.type_, raw.protocol, waker, child) {
         Ok(n) => {
             // SAFETY: newsock is the socket layer's out pointer; the new
             // socket keeps the listener's socket flags (Linux
@@ -851,12 +859,13 @@ const fn ops<P: Proto>() -> Ops {
 
 /// A new socket of `P` for socket(2): `make` builds its state, given what
 /// wakes it.
-fn create<P: Proto>(ops: &'static Ops, kind: i32, protocol: i32, make: impl FnOnce(Waker) -> Result<P>, res: *mut *mut bindings::socket) -> c_int {
+fn create<P: Proto>(ops: &'static Ops, kind: i32, protocol: i32, make: impl FnOnce(&Net, Waker) -> Result<P>, res: *mut *mut bindings::socket) -> c_int {
     let waker = match Waker::new() {
         Ok(w) => w,
         Err(e) => return e.to_c(),
     };
-    match make(waker).and_then(|p| sockbox_new(&ops.0, kind, protocol, waker, p)) {
+    let net = Net::current();
+    match make(&net, waker).and_then(|p| sockbox_new(&net, &ops.0, kind, protocol, waker, p)) {
         Ok(s) => {
             // SAFETY: res is the socket layer's out pointer.
             unsafe { *res = s };
@@ -899,7 +908,7 @@ static PACKET_OPS: Ops = ops::<crate::packet::PacketSock>();
 
 /// Linux packet_create(): socket(AF_PACKET, type, protocol).
 extern "C" fn packet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
-    create(&PACKET_OPS, kind, protocol, |w| crate::packet::create(kind, protocol, w), res)
+    create(&PACKET_OPS, kind, protocol, |n, w| crate::packet::create(n, kind, protocol, w), res)
 }
 
 /// The AF_PACKET family of net/socket_sys.c.
@@ -916,7 +925,7 @@ extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings:
         Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Ping, p)) => create(&PING_OPS, kind, p, crate::ping::create::<crate::inet::V4>, res),
-        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, |w| crate::raw_sock::create::<crate::inet::V4>(p, w), res),
+        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, |n, w| crate::raw_sock::create::<crate::inet::V4>(n, p, w), res),
         Err(e) => e.to_c(),
     }
 }
@@ -935,7 +944,7 @@ extern "C" fn inet6_create(kind: c_int, protocol: c_int, res: *mut *mut bindings
         Ok((Kind::Tcp, p)) => create(&TCP6_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V6>, res),
         Ok((Kind::Udp, p)) => create(&UDP6_OPS, kind, p, crate::udp_sock::create::<crate::inet::V6>, res),
         Ok((Kind::Ping, p)) => create(&PING6_OPS, kind, p, crate::ping::create::<crate::inet::V6>, res),
-        Ok((Kind::Raw, p)) => create(&RAW6_OPS, kind, p, |w| crate::raw_sock::create::<crate::inet::V6>(p, w), res),
+        Ok((Kind::Raw, p)) => create(&RAW6_OPS, kind, p, |n, w| crate::raw_sock::create::<crate::inet::V6>(n, p, w), res),
         Err(e) => e.to_c(),
     }
 }
@@ -950,33 +959,33 @@ pub static inet6_family_ops: bindings::net_proto_family = bindings::net_proto_fa
 c_show! {
     /// /proc/sys/net/ipv4/ping_group_range.
     fn ping_group_range_show(out) {
-        crate::ping::group_range_show(out)
+        crate::ping::group_range_show(&Net::current(), out)
     }
 }
 
 c_store! {
     /// A write to /proc/sys/net/ipv4/ping_group_range.
     fn ping_group_range_store(text) {
-        crate::ping::group_range_store(text)
+        crate::ping::group_range_store(&Net::current(), text)
     }
 }
 
 /// /proc/net/tcp and tcp6 (fs/procfs_net.c): the sockets of `family`.
 #[no_mangle]
-pub extern "C" fn sock_tcp_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
-    crate::tcp_sock::walk(family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
+pub extern "C" fn sock_tcp_walk(net: *const bindings::net, family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
+    crate::tcp_sock::walk(NetId::of(net), family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
 }
 
 /// /proc/net/udp and udp6.
 #[no_mangle]
-pub extern "C" fn sock_udp_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
-    crate::udp_sock::walk(family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
+pub extern "C" fn sock_udp_walk(net: *const bindings::net, family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
+    crate::udp_sock::walk(NetId::of(net), family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
 }
 
 /// /proc/net/raw and raw6.
 #[no_mangle]
-pub extern "C" fn sock_raw_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
-    crate::raw_sock::walk(family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
+pub extern "C" fn sock_raw_walk(net: *const bindings::net, family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
+    crate::raw_sock::walk(NetId::of(net), family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
 }
 
 /// Linux sk_attach_filter() for a family of C (`net/sock.h`): the handle of

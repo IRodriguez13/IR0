@@ -196,6 +196,11 @@ mod raw_sock;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]
+#[path = "../../net/netns.rs"]
+mod netns;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
 #[path = "../../net/devinet.rs"]
 mod devinet;
 

@@ -35,10 +35,12 @@
 #include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/net.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 #include <ir0/kmem.h>
 #include <ir0/klog.h>
 #include <ir0/process.h>
+#include <ir0/rtnetlink.h>
 #include <string.h>
 
 /* Registered protocol handlers. Protocols register themselves when their
@@ -102,18 +104,6 @@ int ip_deliver_proto(struct net_device *dev, uint8_t proto, const void *payload,
 		return -ENOPROTOOPT;
 	p->handler(dev, payload, len, &ctx);
 	return 0;
-}
-
-struct net_device *ip_output_dev(void)
-{
-	struct net_device *dev;
-
-	for (dev = first_net_device(); dev; dev = next_net_device(dev))
-	{
-		if (!(dev->flags & IFF_LOOPBACK))
-			return dev;
-	}
-	return NULL;
 }
 
 /**
@@ -206,18 +196,21 @@ int init_net_stack(void)
     /* In-kernel IP autoconfiguration brings every probed interface up,
      * as Linux ipconfig does before it configures them.
      */
-    for_each_netdev(dev)
+    rtnl_lock();
+    for_each_netdev(&init_net, dev)
         (void)dev_open(dev);
+    rtnl_unlock();
     
     /* The inet stack (Rust) needs no init: only the first address. */
-    if ((dev = ip_output_dev()))
+    if ((dev = ip_output_dev(&init_net)))
     {
         struct inet_ifa_conf ifa;
         struct ip_route_info gw;
 
         net_default_config(&ifa, &gw);
         (void)inet_ifa_set(dev, &ifa);
-        (void)ip_route_add(&gw);
+        (void)ip_route_add(&init_net, &gw);
+        dev_put(dev);
     }
 
     klog_info("NET", "Network stack initialized successfully");

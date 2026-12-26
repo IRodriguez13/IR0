@@ -5,7 +5,7 @@
 use super::{seq_le, seq_lt, State, Tcb, DATA_RETRIES, IPPROTO_TCP, RTO_MAX, SYN_RETRIES};
 use crate::errno::ETIMEDOUT;
 use crate::inet::{self, Ip};
-use crate::net::{NetDev, PacketBuf};
+use crate::net::{Dev, Net, NetRef, PacketBuf};
 use crate::socket::Waker;
 
 pub const FIN: u8 = 0x01;
@@ -18,8 +18,9 @@ const OUT_MAX: usize = 48;
 /// Sockets an Outbox wakes after sending; a segment touches two at most.
 const WAKE_MAX: usize = 8;
 
-/// Bytes before a queued segment: its source and destination address.
-const ADDRS: usize = 32;
+/// Bytes before a queued segment: its source and destination address, and
+/// the interface it leaves by.
+const ADDRS: usize = 36;
 
 /// A segment and, in front of it, the addresses it goes between. Kept in
 /// the buffer, not beside it: the Outbox lives on the kernel stack of
@@ -27,17 +28,28 @@ const ADDRS: usize = 32;
 struct Seg(PacketBuf);
 
 impl Seg {
-    fn new(src: Ip, dst: Ip, len: usize) -> Option<Self> {
+    fn new(oif: i32, src: Ip, dst: Ip, len: usize) -> Option<Self> {
         let mut buf = PacketBuf::zeroed(ADDRS + len).ok()?;
         let b = buf.as_mut_slice();
         b[..16].copy_from_slice(&src.0);
-        b[16..ADDRS].copy_from_slice(&dst.0);
+        b[16..32].copy_from_slice(&dst.0);
+        b[32..ADDRS].copy_from_slice(&oif.to_ne_bytes());
         Some(Self(buf))
+    }
+
+    fn send(&self, dev: Dev<'_>) {
+        let (src, dst, tcp) = self.parts();
+        let _ = inet::send(dev, src, dst, IPPROTO_TCP, tcp, crate::ipv4::TxOpt::KERNEL);
     }
 
     /// The TCP header and data.
     fn tcp(&mut self) -> &mut [u8] {
         &mut self.0.as_mut_slice()[ADDRS..]
+    }
+
+    fn oif(&self) -> i32 {
+        let b = self.0.as_slice();
+        i32::from_ne_bytes([b[32], b[33], b[34], b[35]])
     }
 
     fn parts(&self) -> (Ip, Ip, &[u8]) {
@@ -53,15 +65,17 @@ impl Seg {
 
 /// Segments built under the table lock, sent once it is released, and
 /// the sockets that see a change, woken after that.
-pub struct Outbox {
-    segs: [Option<(NetDev, Seg)>; OUT_MAX],
+pub struct Outbox<'n> {
+    /// The namespace of all of them; None: each segment brings its own.
+    net: Option<&'n Net>,
+    segs: [Option<(Option<NetRef>, Seg)>; OUT_MAX],
     n: usize,
     wakers: [Option<Waker>; WAKE_MAX],
 }
 
-impl Outbox {
-    pub fn new() -> Self {
-        Self { segs: [const { None }; OUT_MAX], n: 0, wakers: [None; WAKE_MAX] }
+impl<'n> Outbox<'n> {
+    pub fn new(net: Option<&'n Net>) -> Self {
+        Self { net, segs: [const { None }; OUT_MAX], n: 0, wakers: [None; WAKE_MAX] }
     }
 
     pub fn full(&self) -> bool {
@@ -81,18 +95,31 @@ impl Outbox {
         }
     }
 
-    fn push(&mut self, dev: NetDev, seg: Seg) {
+    /// `net`: the namespace of the segment's connection, while it has one.
+    fn push(&mut self, net: Option<&NetRef>, seg: Seg) {
         if self.n < OUT_MAX {
-            self.segs[self.n] = Some((dev, seg));
+            let own = if self.net.is_none() { net.cloned() } else { None };
+            self.segs[self.n] = Some((own, seg));
             self.n += 1;
         }
     }
 
     pub fn flush(mut self) {
-        for s in self.segs[..self.n].iter_mut() {
-            if let Some((dev, seg)) = s.take() {
-                let (src, dst, tcp) = seg.parts();
-                let _ = inet::send(dev, src, dst, IPPROTO_TCP, tcp, crate::ipv4::TxOpt::KERNEL);
+        let shared = self.net;
+        // They mostly leave by one device.
+        let mut last = None;
+        for (own, seg) in self.segs[..self.n].iter_mut().filter_map(Option::take) {
+            let Some(net) = shared else {
+                if let Some(dev) = own.as_ref().and_then(|n| n.dev_by_index(seg.oif())) {
+                    seg.send(dev.get());
+                }
+                continue;
+            };
+            if last.as_ref().is_none_or(|(oif, _)| *oif != seg.oif()) {
+                last = net.dev_by_index(seg.oif()).map(|d| (seg.oif(), d));
+            }
+            if let Some((_, dev)) = &last {
+                seg.send(dev.get());
             }
         }
         for w in self.wakers.iter().flatten() {
@@ -103,14 +130,14 @@ impl Outbox {
 
 /// One segment of `t` from `seq`, with `len` bytes of the send ring at
 /// `off`. False when it could not be built.
-fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut Outbox) -> bool {
+fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut Outbox<'_>) -> bool {
     if out.full() {
         return false;
     }
     let syn = flags & SYN != 0;
     let opt = if syn { 8 } else { 0 };
     let hlen = HDR_LEN + opt;
-    let Some(mut seg) = Seg::new(t.laddr, t.raddr, hlen + len) else {
+    let Some(mut seg) = Seg::new(t.oif, t.laddr, t.raddr, hlen + len) else {
         return false;
     };
     let wnd = t.rcv_window();
@@ -130,7 +157,7 @@ fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut O
         // MSS, then a NOP and the window scale (RFC 7323), when ours is.
         b[20] = 2;
         b[21] = 4;
-        b[22..24].copy_from_slice(&(super::mss_of(t.dev, !t.raddr.is_v4mapped()) as u16).to_be_bytes());
+        b[22..24].copy_from_slice(&(t.adv_mss as u16).to_be_bytes());
         b[24] = 1;
         if t.rcv_wscale != 0 || t.state == State::SynSent {
             b[25] = 3;
@@ -145,7 +172,7 @@ fn segment(t: &mut Tcb, seq: u32, flags: u8, off: usize, len: usize, out: &mut O
     }
     let sum = inet::l4_checksum(IPPROTO_TCP, b, t.laddr, t.raddr);
     b[16..18].copy_from_slice(&sum.to_be_bytes());
-    out.push(t.dev, seg);
+    out.push(t.hold.as_ref(), seg);
     if flags & ACK != 0 {
         t.ack_now = false;
     }
@@ -172,7 +199,7 @@ fn sent(t: &mut Tcb, upto: u32, now: u32) {
 
 /// Linux tcp_write_xmit(): what the state and the windows allow, then a
 /// bare ACK if one is owed and nothing carried it.
-pub fn output(t: &mut Tcb, now: u32, out: &mut Outbox) {
+pub fn output(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     match t.state {
         State::SynSent | State::SynRcvd if t.nxt == t.iss => {
             let flags = if t.state == State::SynSent { SYN } else { SYN | ACK };
@@ -192,7 +219,7 @@ pub fn output(t: &mut Tcb, now: u32, out: &mut Outbox) {
     }
 }
 
-fn send_data(t: &mut Tcb, now: u32, out: &mut Outbox) {
+fn send_data(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     let win = t.wnd.min(t.cwnd);
     loop {
         let off = t.nxt.wrapping_sub(t.tx_seq) as usize;
@@ -221,7 +248,7 @@ fn send_data(t: &mut Tcb, now: u32, out: &mut Outbox) {
 }
 
 /// Send again the first segment not acknowledged (fast retransmit).
-pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox) {
+pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox<'_>) {
     t.rtt_sample = None;
     let off = t.una.wrapping_sub(t.tx_seq) as usize;
     if off < t.tx.len() {
@@ -233,7 +260,7 @@ pub fn retransmit_head(t: &mut Tcb, out: &mut Outbox) {
 }
 
 /// Linux tcp_retransmit_timer() and tcp_probe_timer().
-pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox) {
+pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox<'_>) {
     t.rexmit_at = None;
     let unsent = t.tx.len() > t.nxt.wrapping_sub(t.tx_seq) as usize;
     if t.una == t.max_sent {
@@ -272,7 +299,7 @@ pub fn timeout(t: &mut Tcb, now: u32, out: &mut Outbox) {
 }
 
 /// RST of a connection we drop (Linux tcp_send_active_reset()).
-pub fn reset(t: &mut Tcb, out: &mut Outbox) {
+pub fn reset(t: &mut Tcb, out: &mut Outbox<'_>) {
     if t.synced() || t.state == State::SynRcvd {
         segment(t, t.nxt, RST | ACK, 0, 0, out);
     }
@@ -280,18 +307,18 @@ pub fn reset(t: &mut Tcb, out: &mut Outbox) {
 }
 
 /// A bare RST at `seq` (Linux tcp_v4_send_reset() for a connection).
-pub fn rst_at(t: &mut Tcb, seq: u32, out: &mut Outbox) {
+pub fn rst_at(t: &mut Tcb, seq: u32, out: &mut Outbox<'_>) {
     segment(t, seq, RST, 0, 0, out);
 }
 
 /// Linux tcp_v4_send_reset(), tcp_v6_send_reset(): the answer to a
 /// segment no connection takes. `seg` is its TCP header and data.
-pub fn reset_reply(dev: NetDev, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox) {
+pub fn reset_reply(oif: i32, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox<'_>) {
     let flags = seg[13];
     if flags & RST != 0 || out.full() {
         return;
     }
-    let Some(mut reply) = Seg::new(dst, src, HDR_LEN) else {
+    let Some(mut reply) = Seg::new(oif, dst, src, HDR_LEN) else {
         return;
     };
     let hlen = usize::from(seg[12] >> 4) * 4;
@@ -312,7 +339,7 @@ pub fn reset_reply(dev: NetDev, src: Ip, dst: Ip, seg: &[u8], out: &mut Outbox) 
     b[12] = 5 << 4;
     let sum = inet::l4_checksum(IPPROTO_TCP, b, dst, src);
     b[16..18].copy_from_slice(&sum.to_be_bytes());
-    out.push(dev, reply);
+    out.push(None, reply);
 }
 
 /// True when `ack` is within what we sent and not yet acknowledged.

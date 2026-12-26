@@ -66,6 +66,7 @@ typedef uint32_t ip4_addr_t;
 /* MAC Address type */
 typedef uint8_t mac_addr_t[6];
 
+struct net;
 struct net_device;
 
 /* Network Stack Initialization */
@@ -78,9 +79,9 @@ void ip_auto_config(void);
 int dhcp_auto_config(void);
 /* Linux /proc/net/pnp into @buf: its length, or -errno. */
 int ip_pnp_show(char *buf, size_t len);
-/* net.ipv4.ping_group_range (net/ping.rs) into @buf: its length, or -errno. */
+/* The caller's net.ipv4.ping_group_range (net/ping.rs) into @buf: its length, or -errno. */
 int ping_group_range_show(char *buf, size_t len);
-/* Set net.ipv4.ping_group_range from the @len bytes of text at @buf. */
+/* Set the caller's net.ipv4.ping_group_range from the @len bytes of text at @buf. */
 int ping_group_range_store(const char *buf, size_t len);
 
 /*
@@ -124,10 +125,10 @@ struct inet_ifa_conf
 };
 
 /*
- * The device a limited broadcast leaves by without a route: the first that
- * is not loopback. NULL: none.
+ * The device of @net a limited broadcast leaves by without a route: the first
+ * that is not loopback, with a reference (dev_put()). NULL: none.
  */
-struct net_device *ip_output_dev(void);
+struct net_device *ip_output_dev(struct net *net);
 
 /* @dev's primary address: 0, or -EADDRNOTAVAIL when it has none. */
 int inet_ifa_get(struct net_device *dev, struct inet_ifa_conf *out);
@@ -149,7 +150,7 @@ struct ip_route_info
 	uint32_t metric;
 };
 
-int ip_route_walk(int (*cb)(const struct ip_route_info *r, void *ctx), void *ctx);
+int ip_route_walk(struct net *net, int (*cb)(const struct ip_route_info *r, void *ctx), void *ctx);
 /* One IPv6 address of an interface (/proc/net/if_inet6). */
 struct inet6_ifaddr_info
 {
@@ -171,11 +172,11 @@ struct ip6_route_info
 	uint32_t flags;			/* Linux RTF_* */
 };
 
-/* Each IPv6 address, or route, until @cb returns nonzero (then -1). */
-int inet6_addr_walk(int (*cb)(const struct inet6_ifaddr_info *a, void *ctx), void *ctx);
-int ip6_route_walk(int (*cb)(const struct ip6_route_info *r, void *ctx), void *ctx);
+/* Each IPv6 address, or route, of @net until @cb returns nonzero (then -1). */
+int inet6_addr_walk(struct net *net, int (*cb)(const struct inet6_ifaddr_info *a, void *ctx), void *ctx);
+int ip6_route_walk(struct net *net, int (*cb)(const struct ip6_route_info *r, void *ctx), void *ctx);
 /* SIOCADDRT: EEXIST for a route already there. */
-int ip_route_add(const struct ip_route_info *r);
+int ip_route_add(struct net *net, const struct ip_route_info *r);
 /* SIOCDELRT: the route of that prefix whose non-zero fields match. */
-int ip_route_del(const struct ip_route_info *r);
+int ip_route_del(struct net *net, const struct ip_route_info *r);
 

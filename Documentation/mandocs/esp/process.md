@@ -72,7 +72,8 @@ a un `struct nsproxy` con contador de referencias
 (`includes/ir0/nsproxy.h`) con un namespace de cada tipo; las tareas en
 los mismos namespaces lo comparten. `clone(2)`, `clone3(2)` y
 `unshare(2)` crean nuevos con `CLONE_NEWUTS`, `CLONE_NEWIPC`,
-`CLONE_NEWNS` y `CLONE_NEWPID`; todos requieren `CAP_SYS_ADMIN`.
+`CLONE_NEWNS`, `CLONE_NEWPID` y `CLONE_NEWNET`; todos requieren
+`CAP_SYS_ADMIN`.
 
 | Tipo | Dónde | Qué es propio del namespace |
 |------|-------|-----------------------------|
@@ -80,15 +81,21 @@ los mismos namespaces lo comparten. `clone(2)`, `clone3(2)` y
 | IPC | `ipc/namespace.c`, `ipc/mqueue.c` | las colas de mensajes, los conjuntos de semáforos y los segmentos de memoria compartida System V (un segmento adjuntado conserva su namespace); las colas de mensajes POSIX y los límites de `/proc/sys/fs/mqueue`, que muestra un montaje `mqueue` del namespace |
 | mount | `fs/vfs_mount.c`, `fs/pnode.c` | la tabla de montajes, `/proc/<pid>/mounts`, `mountinfo`; los montajes y desmontajes se propagan entre pares y a los esclavos |
 | pid | `kernel/process/pid_namespace.c` | los números: `task.pid` es el inicial, `pid_nrs[]` los de los niveles de abajo; cada syscall traduce al número del llamador; `si_pid` es el número propio del emisor, 0 para un receptor que no lo ve; `/proc` muestra el de quien lo montó |
+| red | `net/net_namespace.c`, `net/netns.rs` | dispositivos (lo empieza apagado), direcciones, rutas, vecinos, puertos y sockets, ids de puerto y eventos netlink, `/proc/<pid>/net`; `/sys/class/net` muestra los de quien lo montó |
 
 La primera tarea de un pid namespace es su pid 1: adopta los huérfanos
 (un subreaper por encima del namespace no adopta ninguno), descarta las
 señales sin handler salvo que las bloquee (y salvo `SIGKILL`/`SIGSTOP`
 desde un namespace ancestro), y al salir `zap_pid_ns_processes()` mata y
-cosecha al resto. `/proc/<pid>/ns/{ipc,mnt,pid,pid_for_children,uts}` se
+cosecha al resto. `/proc/<pid>/ns/{ipc,mnt,net,pid,pid_for_children,uts}` se
 leen como `<tipo>:[inum]`; abiertos o seguidos por `stat(2)` son
 archivos nsfs (`fs/nsfs.c`) que `setns(2)` une; con un pidfd y un
 conjunto de tipos `CLONE_NEW*` une a la vez los de su tarea.
+
+Un socket conserva el network namespace en que se creó, vaya adonde vaya
+su dueño. La última tarea, socket, conexión o archivo nsfs de uno lo deja
+al hilo `net_rx`, que devuelve sus dispositivos físicos al namespace
+inicial y lo libera.
 
 Un pidfd (`kernel/process/pidfd.c`: `pidfd_open(2)`, `CLONE_PIDFD`)
 retiene su tarea: es legible cuando la tarea terminó y cuelga cuando fue
@@ -104,7 +111,7 @@ lugar bajo cada uno. Las tablas guardan rutas, así que donde el lugar
 está ocupado o tapado por un montaje debajo del par no se hace copia.
 
 Pendiente: `CLONE_NEWUSER` (`EINVAL`, user namespaces fuera de alcance),
-`CLONE_NEWNET`, `CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; requiere
+`CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; requiere
 una página vDSO por namespace y timers absolutos en sus relojes);
 `mq_notify` con `SIGEV_THREAD` (`EINVAL`, requiere un socket netlink) y
 `RLIMIT_MSGQUEUE`; un montaje propagado no se apila ni se oculta bajo

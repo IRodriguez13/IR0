@@ -28,6 +28,12 @@ struct kobject
 	const char *name;		/* set by kobject_add() */
 	struct kobject *parent;
 	struct kernfs_node *kn;		/* its directory; NULL when not added */
+	/*
+	 * The namespace it is seen from, set before it is added (Linux
+	 * kernfs tags); NULL: every one. Two of a name may share a directory
+	 * when their namespaces differ.
+	 */
+	const void *ns;
 };
 
 /* A text file of a kobject (Linux kobj_attribute). */
@@ -77,6 +83,8 @@ extern struct kobject *const fs_kobj;
 int kobject_add(struct kobject *kobj, struct kobject *parent, const char *name);
 /* kobject_add() of a new bare kobject; the existing one if @name is there. */
 struct kobject *kobject_create_and_add(const char *name, struct kobject *parent);
+/* @kobj's directory, and the links to it that have its name, become @name. */
+int kobject_rename(struct kobject *kobj, const char *name);
 /* Remove @kobj's directory, all below it and every link to it. */
 void kobject_del(struct kobject *kobj);
 

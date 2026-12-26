@@ -10,10 +10,10 @@
 //! entries in tick().
 
 use crate::clock;
-use crate::errno::{Result, ENOMEM};
-use crate::heap::HeapArray;
+use crate::errno::Result;
+use crate::heap::KVec;
 use crate::inet::Ip;
-use crate::net::{NetDev, PacketBuf, ETH_ALEN};
+use crate::net::{Dev, DevHold, Draining, PacketBuf, ETH_ALEN};
 use crate::net_core::{self, ETHERTYPE_ARP, ETHERTYPE_IP, ETHERTYPE_IPV6};
 use crate::sync::SpinLock;
 
@@ -21,7 +21,8 @@ const ARP_LEN: usize = 28;
 const ARPHRD_ETHER: u16 = 1;
 const OP_REQUEST: u16 = 1;
 const OP_REPLY: u16 = 2;
-const NEIGH_MAX: usize = 64;
+/// Linux gc_thresh3: past it the oldest entry gives way.
+const NEIGH_MAX: usize = 1024;
 /// Linux unres_qlen is in bytes; a few packets per entry suffice here.
 const QUEUE_MAX: usize = 8;
 /// Linux retrans_time (1 s) and mcast_solicit (3).
@@ -38,7 +39,7 @@ enum State {
 }
 
 struct Neigh {
-    dev: NetDev,
+    dev: DevHold,
     ip: Ip,
     mac: [u8; ETH_ALEN],
     state: State,
@@ -46,8 +47,8 @@ struct Neigh {
 }
 
 impl Neigh {
-    fn new(dev: NetDev, ip: Ip, state: State) -> Self {
-        Self { dev, ip, mac: [0; ETH_ALEN], state, queue: [const { None }; QUEUE_MAX] }
+    fn new(dev: Dev<'_>, ip: Ip, state: State) -> Self {
+        Self { dev: dev.hold(), ip, mac: [0; ETH_ALEN], state, queue: [const { None }; QUEUE_MAX] }
     }
 
     /// Queue a packet; when full the oldest gives way.
@@ -63,28 +64,39 @@ impl Neigh {
 }
 
 /// Taken by the protocols with their own lock held: level 2c. Frames are
-/// sent after it is released. On the heap, made on first use.
-static TABLE: SpinLock<Option<HeapArray<Option<Neigh>>>> = SpinLock::new_inner(None);
+/// sent after it is released. Of every namespace: a device is in one.
+static TABLE: SpinLock<KVec<Neigh>> = SpinLock::new_inner(KVec::new());
 
-fn table(slot: &mut Option<HeapArray<Option<Neigh>>>) -> Option<&mut [Option<Neigh>]> {
-    HeapArray::lazy(slot, NEIGH_MAX, |_| None)
+/// The entry of (dev, ip).
+fn find(table: &KVec<Neigh>, dev: Dev<'_>, ip: Ip) -> Option<usize> {
+    table.iter().position(|n| n.dev.is(dev) && n.ip == ip)
 }
 
-/// The slot of (dev, ip), or a free one, or the oldest answer to reuse.
-fn slot_for(table: &mut [Option<Neigh>], dev: NetDev, ip: Ip) -> (usize, bool) {
-    if let Some(i) = table.iter().position(|n| n.as_ref().is_some_and(|n| n.dev == dev && n.ip == ip)) {
-        return (i, true);
+/// `n` as the entry `at`, or a new one when there is none.
+fn put(table: &mut KVec<Neigh>, at: Option<usize>, n: Neigh) -> Result<usize> {
+    if let Some(i) = at {
+        table[i] = n;
+        return Ok(i);
     }
-    if let Some(i) = table.iter().position(Option::is_none) {
-        return (i, false);
+    if table.len() >= NEIGH_MAX {
+        let now = clock::uptime_ms();
+        let age = |n: &Neigh| match n.state {
+            State::Reachable { confirmed } => now.wrapping_sub(confirmed),
+            State::Incomplete { .. } => 0,
+        };
+        let oldest = (0..table.len()).max_by_key(|&i| age(&table[i])).unwrap_or(0);
+        table.remove(oldest);
     }
-    let now = clock::uptime_ms();
-    let age = |n: &Option<Neigh>| match n.as_ref().map(|n| &n.state) {
-        Some(State::Reachable { confirmed }) => now.wrapping_sub(*confirmed),
-        _ => 0,
-    };
-    let oldest = (0..table.len()).max_by_key(|&i| age(&table[i])).unwrap_or(0);
-    (oldest, false)
+    table.push(n)?;
+    Ok(table.len() - 1)
+}
+
+/// `dev` leaves its namespace: its neighbours go (Linux neigh_ifdown()).
+pub fn dev_gone(dev: Dev<'_>) {
+    let mut t = TABLE.lock();
+    while let Some(i) = t.iter().position(|n| n.dev.is(dev)) {
+        t.remove(i);
+    }
 }
 
 /// The Ethernet multicast address of an IPv4 group (RFC 1112).
@@ -99,7 +111,7 @@ fn ethertype(ip: &Ip) -> u16 {
 }
 
 /// Ask for the link-layer address of `ip`: ARP, or a Neighbor Solicitation.
-fn solicit(dev: NetDev, ip: Ip) -> Result {
+fn solicit(dev: Dev<'_>, ip: Ip) -> Result {
     if ip.is_v4mapped() {
         let tpa = ip.v4_addr();
         send_arp(dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], tpa, crate::devinet::select(dev, tpa))
@@ -110,10 +122,10 @@ fn solicit(dev: NetDev, ip: Ip) -> Result {
 
 /// Linux neigh_resolve_output(): send `pkt` (an IPv4 packet for `dst`) to
 /// the link-layer address of `hop`, or hold it until ARP answers.
-pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
-    let direct = if dev.is_loopback() || (hop != 0 && crate::devinet::is_local(hop)) {
+pub fn output(dev: Dev<'_>, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
+    let direct = if dev.is_loopback() || (hop != 0 && crate::devinet::is_local(dev.net(), hop)) {
         Some(dev.mac())
-    } else if crate::devinet::is_broadcast(dst) {
+    } else if crate::devinet::is_broadcast(dev.net(), dst) {
         Some(BROADCAST_MAC)
     } else if dst.to_ne_bytes()[0] & 0xf0 == 0xe0 {
         Some(multicast_mac(dst))
@@ -129,7 +141,7 @@ pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
 /// Linux ndisc's neigh output: send `pkt` (an IPv6 packet) to the
 /// link-layer address of `hop`: a multicast one's (RFC 2464 7), or the
 /// one Neighbor Discovery learns.
-pub fn output6(dev: NetDev, hop: Ip, pkt: PacketBuf) -> Result {
+pub fn output6(dev: Dev<'_>, hop: Ip, pkt: PacketBuf) -> Result {
     if dev.is_loopback() {
         return net_core::send(dev, ETHERTYPE_IPV6, &dev.mac(), pkt.as_slice());
     }
@@ -143,43 +155,33 @@ pub fn output6(dev: NetDev, hop: Ip, pkt: PacketBuf) -> Result {
 
 /// The neighbour entry of `hop`: send by its address, or hold `pkt` and
 /// solicit it.
-fn resolve(dev: NetDev, hop: Ip, pkt: PacketBuf) -> Result {
+fn resolve(dev: Dev<'_>, hop: Ip, pkt: PacketBuf) -> Result {
     let now = clock::uptime_ms();
     let mut request = false;
-    let mac = {
-        let mut guard = TABLE.lock();
-        let Some(table) = table(&mut guard) else {
-            return Err(ENOMEM);
-        };
-        let (i, found) = slot_for(table, dev, hop);
-        let fresh = found
-            && matches!(table[i].as_ref().map(|n| &n.state),
-                        Some(State::Reachable { confirmed }) if now.wrapping_sub(*confirmed) < REACHABLE_MS);
-        if fresh {
-            table[i].as_ref().map(|n| n.mac)
-        } else {
-            let n = match &mut table[i] {
-                Some(n) if found && matches!(n.state, State::Incomplete { .. }) => n,
-                slot => {
-                    request = true;
-                    slot.insert(Neigh::new(dev, hop, State::Incomplete { probes: 1, sent: now }))
-                }
-            };
-            n.hold(pkt);
-            return {
-                drop(guard);
-                if request { solicit(dev, hop) } else { Ok(()) }
-            };
+    let mut table = TABLE.lock();
+    let at = find(&table, dev, hop);
+    let fresh = at.and_then(|i| match table[i].state {
+        State::Reachable { confirmed } if now.wrapping_sub(confirmed) < REACHABLE_MS => Some(table[i].mac),
+        _ => None,
+    });
+    if let Some(mac) = fresh {
+        drop(table);
+        return net_core::send(dev, ethertype(&hop), &mac, pkt.as_slice());
+    }
+    let i = match at {
+        Some(i) if matches!(table[i].state, State::Incomplete { .. }) => i,
+        _ => {
+            request = true;
+            put(&mut table, at, Neigh::new(dev, hop, State::Incomplete { probes: 1, sent: now }))?
         }
     };
-    match mac {
-        Some(mac) => net_core::send(dev, ethertype(&hop), &mac, pkt.as_slice()),
-        None => Ok(()),
-    }
+    table[i].hold(pkt);
+    drop(table);
+    if request { solicit(dev, hop) } else { Ok(()) }
 }
 
 /// An ARP packet from this host, `spa` (an address of ours) the sender.
-fn send_arp(dev: NetDev, op: u16, to: &[u8; ETH_ALEN], tha: &[u8; ETH_ALEN], tpa: u32, spa: u32) -> Result {
+fn send_arp(dev: Dev<'_>, op: u16, to: &[u8; ETH_ALEN], tha: &[u8; ETH_ALEN], tpa: u32, spa: u32) -> Result {
     let mut b = [0u8; ARP_LEN];
     b[0..2].copy_from_slice(&ARPHRD_ETHER.to_be_bytes());
     b[2..4].copy_from_slice(&ETHERTYPE_IP.to_be_bytes());
@@ -195,7 +197,7 @@ fn send_arp(dev: NetDev, op: u16, to: &[u8; ETH_ALEN], tha: &[u8; ETH_ALEN], tpa
 
 /// Linux arp_process(): learn the sender, answer a request for us, and
 /// send what waited for that sender.
-pub fn rcv(dev: NetDev, pkt: &[u8]) {
+pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
     if pkt.len() < ARP_LEN
         || u16::from_be_bytes([pkt[0], pkt[1]]) != ARPHRD_ETHER
         || u16::from_be_bytes([pkt[2], pkt[3]]) != ETHERTYPE_IP
@@ -210,7 +212,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     let spa = u32::from_ne_bytes([pkt[14], pkt[15], pkt[16], pkt[17]]);
     let tpa = u32::from_ne_bytes([pkt[24], pkt[25], pkt[26], pkt[27]]);
     // Linux arp_process() with arp_ignore 0: any address of this host.
-    let for_us = tpa != 0 && u32::from_be(tpa) >> 24 != 127 && crate::devinet::is_local(tpa);
+    let for_us = tpa != 0 && u32::from_be(tpa) >> 24 != 127 && crate::devinet::is_local(dev.net(), tpa);
 
     // Linux learns a sender it asked about, or one that asks for us.
     if spa != 0 {
@@ -223,25 +225,22 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
 
 /// Linux neigh_update(): `ip` on `dev` is at `mac`, confirmed now; an
 /// entry is made only when `create`. What waited for it is sent.
-pub fn learn(dev: NetDev, ip: Ip, mac: &[u8; ETH_ALEN], create: bool) {
+pub fn learn(dev: Dev<'_>, ip: Ip, mac: &[u8; ETH_ALEN], create: bool) {
     let mut waiting: [Option<PacketBuf>; QUEUE_MAX] = [const { None }; QUEUE_MAX];
-    let mut guard = TABLE.lock();
-    if let Some(table) = table(&mut guard) {
-        let (i, found) = slot_for(table, dev, ip);
-        if found || create {
-            let state = State::Reachable { confirmed: clock::uptime_ms() };
-            if !found {
-                table[i] = Some(Neigh::new(dev, ip, state));
-            } else if let Some(n) = table[i].as_mut() {
-                n.state = state;
-                core::mem::swap(&mut waiting, &mut n.queue);
-            }
-            if let Some(n) = table[i].as_mut() {
-                n.mac = *mac;
-            }
+    {
+        let mut table = TABLE.lock();
+        let mut at = find(&table, dev, ip);
+        let state = State::Reachable { confirmed: clock::uptime_ms() };
+        if let Some(i) = at {
+            table[i].state = state;
+            core::mem::swap(&mut waiting, &mut table[i].queue);
+        } else if create {
+            at = put(&mut table, None, Neigh::new(dev, ip, state)).ok();
+        }
+        if let Some(i) = at {
+            table[i].mac = *mac;
         }
     }
-    drop(guard);
     for pkt in waiting.iter().flatten() {
         let _ = net_core::send(dev, ethertype(&ip), mac, pkt.as_slice());
     }
@@ -249,36 +248,38 @@ pub fn learn(dev: NetDev, ip: Ip, mac: &[u8; ETH_ALEN], create: bool) {
 
 /// Retry the requests that got no answer, give up after PROBES (what
 /// waited is dropped), and forget answers older than REACHABLE_MS.
-pub fn tick() {
-    let now = clock::uptime_ms();
-    let mut retry: [Option<(NetDev, Ip)>; NEIGH_MAX] = [None; NEIGH_MAX];
+pub fn tick(turn: &Draining, now: u32) {
+    let mut retry: KVec<(DevHold, Ip)> = KVec::new();
     {
-        let mut guard = TABLE.lock();
-        let Some(table) = guard.as_deref_mut() else {
-            return;
-        };
-        for (slot, again) in table.iter_mut().zip(retry.iter_mut()) {
-            let Some(n) = slot else {
-                continue;
-            };
-            match &mut n.state {
+        let mut table = TABLE.lock();
+        let mut i = 0;
+        while i < table.len() {
+            let n = &mut table[i];
+            let dead = match &mut n.state {
                 State::Incomplete { probes, sent } if now.wrapping_sub(*sent) >= RETRANS_MS => {
-                    if *probes >= PROBES {
-                        *slot = None;
-                    } else {
-                        *probes += 1;
-                        *sent = now;
-                        *again = Some((n.dev, n.ip));
-                    }
+                    *sent = now;
+                    *probes += 1;
+                    *probes > PROBES
                 }
-                State::Reachable { confirmed } if now.wrapping_sub(*confirmed) >= REACHABLE_MS => {
-                    *slot = None;
+                State::Reachable { confirmed } => now.wrapping_sub(*confirmed) >= REACHABLE_MS,
+                _ => {
+                    i += 1;
+                    continue;
                 }
-                _ => {}
+            };
+            if dead {
+                table.remove(i);
+                continue;
             }
+            if let (State::Incomplete { .. }, Some(dev)) = (&n.state, turn.dev(&n.dev)) {
+                let _ = retry.push((dev.hold(), n.ip));
+            }
+            i += 1;
         }
     }
-    for (dev, ip) in retry.iter().flatten() {
-        let _ = solicit(*dev, *ip);
+    for (dev, ip) in retry.iter() {
+        if let Some(dev) = turn.dev(dev) {
+            let _ = solicit(dev, *ip);
+        }
     }
 }

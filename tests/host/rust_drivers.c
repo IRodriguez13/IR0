@@ -1319,11 +1319,18 @@ int main(int argc, char **argv)
 }
 
 /* rtnetlink: no interfaces, nowhere to deliver. */
-int rtnl_link_at(unsigned int index, struct rtnl_link_info *out)
+int rtnl_link_at(const struct net *net, unsigned int index, struct rtnl_link_info *out)
 {
+	(void)net;
 	(void)index;
 	(void)out;
 	return -1;
+}
+
+void rtnl_link_fill(struct net_device *dev, struct rtnl_link_info *out)
+{
+	(void)dev;
+	(void)out;
 }
 
 int netlink_deliver(void *sink, const uint8_t *msg, size_t len)

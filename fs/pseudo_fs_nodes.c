@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/net_namespace.h>
 #include <ir0/blockdev.h>
 #include <ir0/pseudo_fs.h>
 #include <ir0/procfs.h>
@@ -174,7 +175,7 @@ static int proc_pid_file_match(const char *path, void **out_ctx)
 		if (!proc_fd_parse(path, &pid, &fd_num))
 			return -ENOENT;
 	}
-	else if (!entry->read)
+	else if (!entry->read && !entry->read_net)
 	{
 		return -ENOENT;
 	}
@@ -191,6 +192,21 @@ static int proc_pid_file_match(const char *path, void **out_ctx)
 	return 0;
 }
 
+/* A file of net/: what @pid's network namespace has. */
+static int64_t proc_pid_net_read(const struct proc_pid_entry *entry, char *buf,
+				 size_t count, pid_t pid)
+{
+	process_t *proc __free(put_task) = proc_get_task(pid);
+	struct net *net = proc ? task_get_net(proc) : NULL;
+	int64_t ret;
+
+	if (!net)
+		return -EINVAL;
+	ret = entry->read_net(net, buf, count);
+	put_net(net);
+	return ret;
+}
+
 static int64_t proc_pid_file_read(void *ctx, char *buf, size_t count, off_t *offset)
 {
 	proc_pid_file_ctx_t *file = ctx;
@@ -200,6 +216,8 @@ static int64_t proc_pid_file_read(void *ctx, char *buf, size_t count, off_t *off
 		return -EINVAL;
 	if (file->entry->read_fd)
 		return file->entry->read_fd(buf, count, file->pid, file->fd_num);
+	if (file->entry->read_net)
+		return proc_pid_net_read(file->entry, buf, count, file->pid);
 	return file->entry->read(buf, count, file->pid);
 }
 
@@ -231,8 +249,9 @@ static int proc_pid_file_stat(void *ctx, stat_t *st)
 	st->st_mode = file->entry->mode |
 		      (file->entry->type == DT_LNK ? S_IFLNK : S_IFREG);
 	st->st_nlink = 1;
-	st->st_uid = uid;
-	st->st_gid = gid;
+	/* The files of net/ are its namespace's, not the task's. */
+	st->st_uid = file->entry->read_net ? 0 : uid;
+	st->st_gid = file->entry->read_net ? 0 : gid;
 	pseudo_fs_stat_now(st);
 	return 0;
 }
@@ -359,28 +378,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_fs_mqueue[3]);
     pseudo_fs_register("/proc", "sys/fs/mqueue/msgsize_default", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_mqueue[4]);
-    pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_dev_read);
-    pseudo_fs_register("/proc", "net/route", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_route_read);
-    pseudo_fs_register("/proc", "net/pnp", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_pnp_read);
-    pseudo_fs_register("/proc", "net/tcp", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_tcp_read);
-    pseudo_fs_register("/proc", "net/udp", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_udp_read);
-    pseudo_fs_register("/proc", "net/raw", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_raw_read);
-    pseudo_fs_register("/proc", "net/unix", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_unix_read);
-    pseudo_fs_register("/proc", "net/tcp6", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_tcp6_read);
-    pseudo_fs_register("/proc", "net/udp6", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_udp6_read);
-    pseudo_fs_register("/proc", "net/if_inet6", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_if_inet6_read);
-    pseudo_fs_register("/proc", "net/ipv6_route", &proc_static_read_ops,
-                       (void *)(uintptr_t)proc_net_ipv6_route_read);
+    /* Linux proc_net_init(): the network namespace of who looks. */
+    (void)proc_symlink("net", "self/net");
 
 #if CONFIG_ENABLE_BLUETOOTH
     pseudo_fs_register("/proc", "bluetooth/devices", &proc_bt_ops,

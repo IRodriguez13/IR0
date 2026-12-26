@@ -12,9 +12,8 @@ use crate::errno::{Result, EINVAL, EMSGSIZE};
 use crate::fib;
 use crate::icmp;
 use crate::inet::Ip;
-use crate::net::{deliver_ip, NetDev, PacketBuf};
+use crate::net::{deliver_ip, Dev, DevRef, Net, PacketBuf};
 use crate::socket::{IP_PMTUDISC_DO, IP_PMTUDISC_DONT, IP_PMTUDISC_OMIT, IP_PMTUDISC_PROBE, IP_PMTUDISC_WANT};
-use crate::sync::SpinLock;
 
 const HDR_LEN: usize = 20;
 pub const MAX_LEN: usize = 65535;
@@ -37,43 +36,36 @@ const fn host(raw: u32) -> u32 {
 
 const LOOPBACK_ADDR: u32 = raw(0x7f00_0001);
 
-struct State {
-    next_id: u16,
-}
-
-/// Taken by the protocols with their own lock held: level 2c.
-static STATE: SpinLock<State> = SpinLock::new_inner(State { next_id: 1 });
-
 /// An address of this host (Linux's local table).
-pub fn is_local(addr: u32) -> bool {
-    devinet::is_local(addr)
+pub fn is_local(net: &Net, addr: u32) -> bool {
+    devinet::is_local(net, addr)
 }
 
 /// The device traffic to `dst` leaves by: lo for this host, else the
 /// route's (None: no route).
-pub fn route(dst: u32) -> Option<NetDev> {
-    fib::output(dst).ok().map(|o| o.dev)
+pub fn route(net: &Net, dst: u32) -> Option<DevRef<'_>> {
+    fib::output(net, dst).ok().map(|o| o.dev)
 }
 
 /// The source address of what goes to `dst` by `dev`: over loopback, the
 /// address it was sent to when that is this host's one.
-pub fn source(dev: NetDev, dst: u32) -> u32 {
+pub fn source(dev: Dev<'_>, dst: u32) -> u32 {
     if dev.is_loopback() && dst != 0 && host(dst) >> 24 != 127 {
         dst
     } else if dev.is_loopback() {
         LOOPBACK_ADDR
     } else {
-        fib::output(dst).ok().filter(|o| o.dev == dev).map_or_else(|| devinet::select(dev, dst), |o| o.src)
+        fib::via(dev, dst).map_or_else(|| devinet::select(dev, dst), |v| v.1)
     }
 }
 
 /// Is `dst` an address of this host, or a broadcast `dev` hears? Linux
 /// takes any local address on any interface (the weak host model).
-fn for_us(dev: NetDev, dst: u32) -> bool {
+fn for_us(dev: Dev<'_>, dst: u32) -> bool {
     if dev.is_loopback() {
-        return is_local(dst) && dst != 0;
+        return is_local(dev.net(), dst) && dst != 0;
     }
-    (dst != 0 && host(dst) >> 24 != 127 && is_local(dst)) || devinet::is_broadcast_on(dev, dst)
+    (dst != 0 && host(dst) >> 24 != 127 && is_local(dev.net(), dst)) || devinet::is_broadcast_on(dev, dst)
 }
 
 /// RFC 1071: the one's complement of the one's complement sum of the
@@ -113,16 +105,16 @@ pub(crate) fn fold(mut sum: u32) -> u16 {
     sum as u16
 }
 
-fn new_id() -> u16 {
-    let mut st = STATE.lock();
-    let id = st.next_id;
-    st.next_id = id.wrapping_add(1);
+fn new_id(net: &Net) -> u16 {
+    let mut next = net.ip_id.lock();
+    let id = *next;
+    *next = id.wrapping_add(1);
     id
 }
 
 /// Linux ip_rcv() + ip_local_deliver(). Fragments are not reassembled
 /// yet: they are dropped, as before.
-pub fn rcv(dev: NetDev, pkt: &[u8]) {
+pub fn rcv(dev: Dev<'_>, pkt: &[u8]) {
     if pkt.len() < HDR_LEN || pkt[0] >> 4 != 4 {
         return;
     }
@@ -154,7 +146,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
         crate::tcp::rcv(dev, &pkt[hdr_len..total], Ip::v4(src), Ip::v4(dst));
     } else if deliver_ip(dev, pkt[9], payload, src, dst, pkt[8]).is_err() && !raw {
         dev.count_rx_dropped();
-        if !is_broadcast(dst) {
+        if !is_broadcast(dev.net(), dst) {
             icmp::send_unreachable(dev, &pkt[..total], icmp::CODE_PROTO_UNREACH);
         }
     }
@@ -197,7 +189,7 @@ impl TxOpt {
 /// address towards `dst`), fragments of the device's MTU, and the
 /// neighbour layer to the next hop. EMSGSIZE for what does not fit when
 /// `opt` forbids fragments.
-pub fn send(dev: NetDev, src: u32, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
+pub fn send(dev: Dev<'_>, src: u32, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
     let mtu = dev.mtu();
     if HDR_LEN + payload.len() > MAX_LEN {
         return Err(EMSGSIZE);
@@ -213,8 +205,8 @@ pub fn send(dev: NetDev, src: u32, dst: u32, proto: u8, payload: &[u8], opt: TxO
     if dst == src && !dev.is_loopback() {
         return Err(EINVAL);
     }
-    let hop = fib::output(dst).ok().filter(|o| o.dev == dev).map_or(dst, |o| o.hop);
-    let id = new_id();
+    let hop = fib::via(dev, dst).map_or(dst, |v| v.0);
+    let id = new_id(dev.net());
     let ttl = if opt.ttl == 0 { DEFAULT_TTL } else { opt.ttl };
     let df = if opt.df(HDR_LEN + payload.len(), mtu) { IP_DF } else { 0 };
     let room = if HDR_LEN + payload.len() <= mtu {
@@ -252,7 +244,7 @@ pub fn send(dev: NetDev, src: u32, dst: u32, proto: u8, payload: &[u8], opt: TxO
 /// Linux raw_send_hdrinc(): the caller's IP header goes as it is, with its
 /// source (when 0: ours for `dst`), total length, id (when 0: a new one)
 /// and checksum filled in, to the next hop of `dst`; it is not fragmented.
-pub fn send_hdrincl(dev: NetDev, dst: u32, pkt: &mut [u8]) -> Result {
+pub fn send_hdrincl(dev: Dev<'_>, dst: u32, pkt: &mut [u8]) -> Result {
     if pkt.len() < HDR_LEN {
         return Err(EINVAL);
     }
@@ -270,18 +262,18 @@ pub fn send_hdrincl(dev: NetDev, dst: u32, pkt: &mut [u8]) -> Result {
         let total = pkt.len() as u16;
         pkt[2..4].copy_from_slice(&total.to_be_bytes());
         if pkt[4..6] == [0; 2] {
-            pkt[4..6].copy_from_slice(&new_id().to_be_bytes());
+            pkt[4..6].copy_from_slice(&new_id(dev.net()).to_be_bytes());
         }
         pkt[10..12].fill(0);
         let sum = checksum(&pkt[..ihl]);
         pkt[10..12].copy_from_slice(&sum.to_be_bytes());
     }
     let to = u32::from_ne_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
-    let hop = fib::output(dst).ok().filter(|o| o.dev == dev).map_or(dst, |o| o.hop);
+    let hop = fib::via(dev, dst).map_or(dst, |v| v.0);
     crate::arp::output(dev, hop, to, PacketBuf::copy_from(pkt)?)
 }
 
 /// The limited broadcast or the broadcast of an address of this host.
-pub fn is_broadcast(addr: u32) -> bool {
-    devinet::is_broadcast(addr)
+pub fn is_broadcast(net: &Net, addr: u32) -> bool {
+    devinet::is_broadcast(net, addr)
 }

@@ -11,7 +11,7 @@ use core::marker::PhantomData;
 use crate::errno::{Result, EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENOTCONN};
 use crate::heap::KVec;
 use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, TxCtl};
-use crate::net::{self, PacketBuf};
+use crate::net::{self, Net, NetId, PacketBuf};
 use crate::socket::{self, Addr, Msg, Proto, Socket, Waker, AF_UNSPEC, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE};
 use crate::sync::SpinLock;
 use crate::text::Text;
@@ -27,10 +27,8 @@ pub const ICMPV6_ECHO_REPLY: u8 = 129;
 /// Linux GID_T_MAX: the largest group the range takes.
 const GID_MAX: u64 = u32::MAX as u64 - 1;
 
-/// net.ipv4.ping_group_range, (low, high): nobody while high < low.
-static GROUP_RANGE: SpinLock<(u32, u32)> = SpinLock::new_leaf((1, 0));
-
 struct Ping {
+    net: NetId,
     /// AF_INET6.
     v6: bool,
     /// The bound address and identifier (0: none yet).
@@ -61,16 +59,16 @@ pub struct PingSock<F> {
 }
 
 /// /proc/sys/net/ipv4/ping_group_range (Linux proc_doulongvec_minmax()).
-pub fn group_range_show(out: &mut Text<'_>) -> Result {
-    let (low, high) = *GROUP_RANGE.lock();
+pub fn group_range_show(net: &Net, out: &mut Text<'_>) -> Result {
+    let (low, high) = *net.ping_range.lock();
     write!(out, "{low}\t{high}\n").map_err(|_| EINVAL)
 }
 
 /// Linux ipv4_ping_group_range(): one or two groups up to GID_T_MAX, the
 /// second kept when only the first comes; a range that ends below its
 /// start is "1 0" again.
-pub fn group_range_store(text: &[u8]) -> Result {
-    let mut range = *GROUP_RANGE.lock();
+pub fn group_range_store(net: &Net, text: &[u8]) -> Result {
+    let mut range = *net.ping_range.lock();
     let mut n = 0;
     for word in text.split(|b| b.is_ascii_whitespace()).filter(|w| !w.is_empty()) {
         if n == 2 {
@@ -99,20 +97,21 @@ pub fn group_range_store(text: &[u8]) -> Result {
     if range.1 < range.0 {
         range = (1, 0);
     }
-    *GROUP_RANGE.lock() = range;
+    *net.ping_range.lock() = range;
     Ok(())
 }
 
 /// Linux ping_init_sock(): only for a task whose effective or
 /// supplementary group is in the range; AF_INET6 ones are IPV6_V6ONLY.
-pub fn create<F: Family>(waker: Waker) -> Result<PingSock<F>> {
-    let (low, high) = *GROUP_RANGE.lock();
+pub fn create<F: Family>(net: &Net, waker: Waker) -> Result<PingSock<F>> {
+    let (low, high) = *net.ping_range.lock();
     if !socket::current_in_groups(low, high) {
         return Err(EACCES);
     }
     let mut ip6 = Inet6Opt::new();
     ip6.v6only = F::V6;
     let ping = Ping {
+        net: net.id(),
         v6: F::V6,
         local: Endpoint::default(),
         peer: None,
@@ -131,10 +130,12 @@ pub fn create<F: Family>(waker: Waker) -> Result<PingSock<F>> {
 /// it without SO_REUSEADDR on both; for 0 the next free one after the
 /// last picked.
 fn get_port(t: &mut Table, me: usize, want: u16) -> Result {
-    let reuse = t.socks[me].as_ref().is_some_and(|p| p.reuse);
+    let Some((net, reuse)) = t.socks[me].as_ref().map(|p| (p.net, p.reuse)) else {
+        return Err(EINVAL);
+    };
     let taken = |t: &Table, id: u16, shared: bool| {
         t.socks.iter().enumerate().any(|(i, o)| {
-            i != me && o.as_ref().is_some_and(|o| o.local.port == id && !(shared && reuse && o.reuse))
+            i != me && o.as_ref().is_some_and(|o| o.net == net && o.local.port == id && !(shared && reuse && o.reuse))
         })
     };
     let id = if want != 0 {
@@ -196,7 +197,7 @@ fn echo_id(msg: &[u8]) -> u16 {
 /// Linux ping_rcv(): an echo reply `msg` from `from` to `dst` goes to the
 /// socket of its family whose identifier it carries, if its bound address
 /// takes `dst`. Whether one took it.
-pub fn deliver(from: Ip, dst: Ip, info: RxInfo, msg: &[u8]) -> bool {
+pub fn deliver(net: &Net, from: Ip, dst: Ip, info: RxInfo, msg: &[u8]) -> bool {
     if msg.len() < HDR_LEN {
         return false;
     }
@@ -204,7 +205,7 @@ pub fn deliver(from: Ip, dst: Ip, info: RxInfo, msg: &[u8]) -> bool {
     let id = echo_id(msg);
     let mut t = SOCKS.lock();
     let Some(p) = t.socks.iter_mut().flatten().find(|p| {
-        p.v6 == v6 && p.local.port == id && (p.local.ip.is_any() || p.local.ip == dst)
+        p.net == net.id() && p.v6 == v6 && p.local.port == id && (p.local.ip.is_any() || p.local.ip == dst)
     }) else {
         return false;
     };
@@ -232,9 +233,9 @@ impl<F: Family> Proto for PingSock<F> {
     fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
         let e = F::parse(addr)?;
         let local = if F::V6 {
-            !e.ip.is_v4mapped() && crate::ipv6::is_local(e.ip)
+            !e.ip.is_v4mapped() && crate::ipv6::is_local(sock.net(), e.ip)
         } else {
-            e.ip.is_any() || crate::ipv4::is_local(e.ip.v4_addr())
+            e.ip.is_any() || crate::ipv4::is_local(sock.net(), e.ip.v4_addr())
         };
         if !local {
             return Err(EADDRNOTAVAIL);
@@ -305,8 +306,8 @@ impl<F: Family> Proto for PingSock<F> {
             self.with_me(sock, |p| (p.peer, p.local.ip, if F::V6 { p.ip6.tx() } else { p.ip.tx() }, p.ip6.oif()));
         let dst = named.or(peer).ok_or(EDESTADDRREQ)?;
         let dst = inet::route_dst(dst, F::V6, true)?;
-        let ctl = TxCtl::parse(msg, F::V6, tx, 0)?.or_oif(oif);
-        let (dev, src) = ctl.route(dst, local)?;
+        let ctl = TxCtl::parse(sock.net(), msg, F::V6, tx, 0)?.or_oif(oif);
+        let (dev, src) = ctl.route(sock.net(), dst, local)?;
         b[2..4].fill(0);
         b[4..6].copy_from_slice(&id.to_be_bytes());
         let sum = if F::V6 {
@@ -316,7 +317,7 @@ impl<F: Family> Proto for PingSock<F> {
         };
         b[2..4].copy_from_slice(&sum.to_be_bytes());
         let proto = if F::V6 { crate::icmpv6::NEXTHDR_ICMP } else { crate::icmp::IPPROTO_ICMP };
-        inet::send(dev, src, dst, proto, pkt.as_slice(), ctl.opt)?;
+        inet::send(dev.get(), src, dst, proto, pkt.as_slice(), ctl.opt)?;
         Ok(len)
     }
 

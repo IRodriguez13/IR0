@@ -5,7 +5,7 @@
 
 use crate::inet::{Ip, RxInfo};
 use crate::ipv6;
-use crate::net::NetDev;
+use crate::net::{Dev, Net};
 
 pub const NEXTHDR_ICMP: u8 = 58;
 pub const DEST_UNREACH: u8 = 1;
@@ -27,7 +27,7 @@ const ERROR_MAX: usize = 1280 - ipv6::HDR_LEN;
 
 /// Fill in the checksum of `msg` and send it from `src` to `dst`; `hops`
 /// 0 is the default hop limit.
-pub fn send(dev: NetDev, src: Ip, dst: Ip, msg: &mut [u8], hops: u8) {
+pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, msg: &mut [u8], hops: u8) {
     msg[2..4].fill(0);
     let sum = ipv6::l4_checksum(NEXTHDR_ICMP, msg, &src, &dst);
     msg[2..4].copy_from_slice(&sum.to_be_bytes());
@@ -36,7 +36,7 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, msg: &mut [u8], hops: u8) {
 
 /// A message for us from `src` to `dst` that came with traffic class
 /// `tclass` and hop limit `hops`.
-pub fn rcv(dev: NetDev, src: Ip, dst: Ip, tclass: u8, hops: u8, msg: &[u8]) {
+pub fn rcv(dev: Dev<'_>, src: Ip, dst: Ip, tclass: u8, hops: u8, msg: &[u8]) {
     if msg.len() < 4 || ipv6::l4_checksum(NEXTHDR_ICMP, msg, &src, &dst) != 0 {
         dev.count_rx_dropped();
         return;
@@ -44,7 +44,7 @@ pub fn rcv(dev: NetDev, src: Ip, dst: Ip, tclass: u8, hops: u8, msg: &[u8]) {
     match msg[0] {
         ECHO_REQUEST if msg.len() >= HDR_LEN && msg[1] == 0 => echo_reply(dev, src, dst, msg),
         ECHO_REPLY => {
-            crate::ping::deliver(src, dst, RxInfo::new6(dev, dst, tclass, hops), msg);
+            crate::ping::deliver(dev.net(), src, dst, RxInfo::new6(dev, dst, tclass, hops), msg);
         }
         _ => crate::ndisc::rcv(dev, src, dst, hops, msg),
     }
@@ -52,7 +52,7 @@ pub fn rcv(dev: NetDev, src: Ip, dst: Ip, tclass: u8, hops: u8, msg: &[u8]) {
 
 /// Linux icmpv6_echo_reply(): the request's identifier, sequence and data
 /// back to its source; to a multicast request, from our address towards it.
-fn echo_reply(dev: NetDev, to: Ip, dst: Ip, request: &[u8]) {
+fn echo_reply(dev: Dev<'_>, to: Ip, dst: Ip, request: &[u8]) {
     if to.is_multicast() || to == Ip::ANY {
         return;
     }
@@ -60,21 +60,21 @@ fn echo_reply(dev: NetDev, to: Ip, dst: Ip, request: &[u8]) {
         return;
     };
     let src = if dst.is_multicast() { ipv6::source(dev, to) } else { dst };
-    let Some(out) = ipv6::route(to) else {
+    let Some(out) = ipv6::route(dev.net(), to) else {
         return;
     };
     let b = reply.as_mut_slice();
     b[0] = ECHO_REPLY;
-    send(out, src, to, b, 0);
+    send(out.get(), src, to, b, 0);
 }
 
 /// Linux icmp6_send(): tell the source of `pkt` (a whole IPv6 packet that
-/// was for us) about it with an error of `kind`, `code` and `info` (the
+/// was for `net`) about it with an error of `kind`, `code` and `info` (the
 /// pointer of a Parameter Problem). Never about a packet from an
 /// unspecified or multicast source, nor to a multicast destination but
 /// for an unrecognized option that asks for it (RFC 4443 2.4 (e)); then
 /// the source is ours towards the sender.
-pub fn send_error(pkt: &[u8], kind: u8, code: u8, info: u32) {
+pub fn send_error(net: &Net, pkt: &[u8], kind: u8, code: u8, info: u32) {
     let mut src = Ip::ANY;
     let mut dst = Ip::ANY;
     src.0.copy_from_slice(&pkt[8..24]);
@@ -83,10 +83,10 @@ pub fn send_error(pkt: &[u8], kind: u8, code: u8, info: u32) {
     if (dst.is_multicast() && !to_group) || src.is_multicast() || src == Ip::ANY {
         return;
     }
-    let Some(out) = ipv6::route(src) else {
+    let Some(out) = ipv6::route(net, src) else {
         return;
     };
-    let from = if dst.is_multicast() { ipv6::source(out, src) } else { dst };
+    let from = if dst.is_multicast() { ipv6::source(out.get(), src) } else { dst };
     let quote = &pkt[..pkt.len().min(ERROR_MAX - HDR_LEN)];
     let Ok(mut msg) = crate::net::PacketBuf::zeroed(HDR_LEN + quote.len()) else {
         return;
@@ -96,5 +96,5 @@ pub fn send_error(pkt: &[u8], kind: u8, code: u8, info: u32) {
     b[1] = code;
     b[4..8].copy_from_slice(&info.to_be_bytes());
     b[HDR_LEN..].copy_from_slice(quote);
-    send(out, from, src, b, 0);
+    send(out.get(), from, src, b, 0);
 }

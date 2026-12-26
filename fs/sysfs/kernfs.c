@@ -45,6 +45,7 @@ struct kernfs_node
 	const struct attribute *attr;
 	const struct bin_attribute *bin;
 	struct kernfs_node *target;	/* a link's */
+	const void *ns;			/* seen from this namespace; NULL: from any */
 };
 
 static DEFINE_MUTEX(kernfs_lock);
@@ -61,42 +62,60 @@ struct kobject *const dev_kobj = &top_dev;
 struct kobject *const block_kobj = &top_block;
 struct kobject *const fs_kobj = &top_fs;
 
+/* Is @kn there for who looks from namespace @ns? */
+static bool kernfs_visible(const struct kernfs_node *kn, const void *ns)
+{
+	return !kn->ns || kn->ns == ns;
+}
+
 static struct kernfs_node *kernfs_child(const struct kernfs_node *dir, const char *name,
-					size_t len)
+					size_t len, const void *ns)
 {
 	struct kernfs_node *kn;
 
 	for (kn = dir->children; kn; kn = kn->next)
 	{
-		if (strncmp(kn->name, name, len) == 0 && kn->name[len] == '\0')
+		if (kernfs_visible(kn, ns) && strncmp(kn->name, name, len) == 0 &&
+		    kn->name[len] == '\0')
 			return kn;
 	}
 	return NULL;
 }
 
-/* A new node @name in @dir; NULL if the name is taken or memory is short. */
+static char *kernfs_name_dup(const char *name)
+{
+	size_t len = strlen(name) + 1;
+	char *copy = kmalloc(len);
+
+	return copy ? memcpy(copy, name, len) : NULL;
+}
+
+/*
+ * A new node @name in @dir, seen from @ns (NULL: from any); NULL if the
+ * name is taken or memory is short.
+ */
 static struct kernfs_node *kernfs_new(struct kernfs_node *dir, const char *name,
-				      enum kernfs_type type, uint16_t mode)
+				      enum kernfs_type type, uint16_t mode, const void *ns)
 {
 	struct kernfs_node *kn;
 	struct kernfs_node **link;
 	size_t len = strlen(name);
 
-	if (!len || strchr(name, '/') || kernfs_child(dir, name, len))
+	if (!len || strchr(name, '/') || kernfs_child(dir, name, len, ns))
 		return NULL;
 	kn = kmalloc(sizeof(*kn));
 	if (!kn)
 		return NULL;
-	kn->name = kmalloc(len + 1);
+	kn->name = kernfs_name_dup(name);
 	if (!kn->name)
 	{
 		kfree(kn);
 		return NULL;
 	}
-	memcpy(kn->name, name, len + 1);
 	kn->type = type;
 	kn->mode = mode;
 	kn->parent = dir;
+	kn->ns = ns;
 	for (link = &dir->children; *link; link = &(*link)->next)
 		;
 	*link = kn;
@@ -196,9 +215,9 @@ static int kobject_add_locked(struct kobject *kobj, struct kobject *parent, cons
 
 	if (!kobj || !name || kobj->kn || !dir)
 		return -EINVAL;
-	kn = kernfs_new(dir, name, KERNFS_DIR, 0755);
+	kn = kernfs_new(dir, name, KERNFS_DIR, 0755, kobj->ns);
 	if (!kn)
-		return kernfs_child(dir, name, strlen(name)) ? -EEXIST : -ENOMEM;
+		return kernfs_child(dir, name, strlen(name), kobj->ns) ? -EEXIST : -ENOMEM;
 	kn->kobj = kobj;
 	kobj->kn = kn;
 	kobj->name = kn->name;
@@ -226,7 +245,7 @@ struct kobject *kobject_create_and_add(const char *name, struct kobject *parent)
 	mutex_lock(&kernfs_lock);
 	kernfs_roots_locked();
 	dir = parent ? parent->kn : &kernfs_root;
-	kn = dir && name ? kernfs_child(dir, name, strlen(name)) : NULL;
+	kn = dir && name ? kernfs_child(dir, name, strlen(name), NULL) : NULL;
 	if (kn)
 	{
 		kobj = kn->type == KERNFS_DIR && kn->kobj && kn->kobj->kn == kn ? kn->kobj : NULL;
@@ -254,12 +273,69 @@ void kobject_del(struct kobject *kobj)
 	mutex_unlock(&kernfs_lock);
 }
 
+/* The nodes below @dir that link to @target and are named @old. */
+static int kernfs_rename_links(struct kernfs_node *dir, const struct kernfs_node *target,
+			       const char *old, const char *name)
+{
+	struct kernfs_node *kn;
+	char *copy;
+	int ret = 0;
+
+	for (kn = dir->children; kn && !ret; kn = kn->next)
+	{
+		if (kn->type == KERNFS_DIR)
+			ret = kernfs_rename_links(kn, target, old, name);
+		if (kn->type != KERNFS_LINK || kn->target != target ||
+		    strcmp(kn->name, old) != 0)
+			continue;
+		copy = kernfs_name_dup(name);
+		if (!copy)
+			return -ENOMEM;
+		kfree(kn->name);
+		kn->name = copy;
+	}
+	return ret;
+}
+
+int kobject_rename(struct kobject *kobj, const char *name)
+{
+	struct kernfs_node *kn;
+	char *copy;
+	char *old;
+	int ret = 0;
+
+	if (!kobj || !name || !name[0] || strchr(name, '/'))
+		return -EINVAL;
+	copy = kernfs_name_dup(name);
+	if (!copy)
+		return -ENOMEM;
+	mutex_lock(&kernfs_lock);
+	kn = kobj->kn;
+	if (!kn)
+		ret = -ENOENT;
+	else if (kernfs_child(kn->parent, name, strlen(name), kobj->ns))
+		ret = -EEXIST;
+	if (ret)
+	{
+		mutex_unlock(&kernfs_lock);
+		kfree(copy);
+		return ret;
+	}
+	old = kn->name;
+	kn->name = copy;
+	kobj->name = copy;
+	ret = kernfs_rename_links(&kernfs_root, kn, old, name);
+	mutex_unlock(&kernfs_lock);
+	kfree(old);
+	return ret;
+}
+
 static int kernfs_add_file(struct kernfs_node *dir, struct kobject *owner,
 			   const struct attribute *attr, const struct bin_attribute *bin,
 			   uint16_t mode)
 {
 	struct kernfs_node *kn = kernfs_new(dir, attr ? attr->name : bin->name,
-					    attr ? KERNFS_FILE : KERNFS_BIN, mode);
+					    attr ? KERNFS_FILE : KERNFS_BIN, mode, NULL);
 
 	if (!kn)
 		return -EEXIST;
@@ -308,7 +384,7 @@ int sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp)
 	dir = kobj->kn;
 	if (dir && grp->name)
 	{
-		dir = kernfs_new(kobj->kn, grp->name, KERNFS_DIR, 0755);
+		dir = kernfs_new(kobj->kn, grp->name, KERNFS_DIR, 0755, NULL);
 		if (dir)
 			dir->kobj = kobj;
 	}
@@ -339,7 +415,8 @@ int sysfs_create_link(struct kobject *kobj, struct kobject *target, const char *
 	kernfs_roots_locked();
 	if (!kobj->kn || !target->kn)
 		ret = -ENOENT;
-	else if (!(kn = kernfs_new(kobj->kn, name, KERNFS_LINK, 0777)))
+	/* Who sees the target sees the link. */
+	else if (!(kn = kernfs_new(kobj->kn, name, KERNFS_LINK, 0777, target->ns)))
 		ret = -EEXIST;
 	else
 		kn->target = target->kn;
@@ -354,7 +431,7 @@ void sysfs_remove_link(struct kobject *kobj, const char *name)
 	if (!kobj || !name)
 		return;
 	mutex_lock(&kernfs_lock);
-	kn = kobj->kn ? kernfs_child(kobj->kn, name, strlen(name)) : NULL;
+	kn = kobj->kn ? kernfs_child(kobj->kn, name, strlen(name), NULL) : NULL;
 	if (kn && kn->type == KERNFS_LINK)
 		kernfs_remove_locked(kn);
 	mutex_unlock(&kernfs_lock);
@@ -364,9 +441,10 @@ void sysfs_remove_link(struct kobject *kobj, const char *name)
 
 /*
  * The node at @rel, following links on the way and, with @follow, at the
- * end too. Under the lock.
+ * end too, as seen from namespace @ns. Under the lock.
  */
-static int kernfs_resolve(const char *rel, bool follow, struct kernfs_node **out)
+static int kernfs_resolve(const char *rel, const void *ns, bool follow,
+			  struct kernfs_node **out)
 {
 	struct kernfs_node *kn = &kernfs_root;
 	unsigned int links = 0;
@@ -389,7 +467,7 @@ static int kernfs_resolve(const char *rel, bool follow, struct kernfs_node **out
 		{
 			if (kn->type != KERNFS_DIR)
 				return -ENOTDIR;
-			kn = kernfs_child(kn, rel, len);
+			kn = kernfs_child(kn, rel, len, ns);
 			if (!kn)
 				return -ENOENT;
 			while (kn->type == KERNFS_LINK && (!last || follow))
@@ -407,13 +485,13 @@ static int kernfs_resolve(const char *rel, bool follow, struct kernfs_node **out
 	return 0;
 }
 
-int kernfs_path_stat(const char *rel, stat_t *st)
+int kernfs_path_stat(const char *rel, const void *ns, stat_t *st)
 {
 	struct kernfs_node *kn;
 	int ret;
 
 	mutex_lock(&kernfs_lock);
-	ret = kernfs_resolve(rel, false, &kn);
+	ret = kernfs_resolve(rel, ns, false, &kn);
 	if (!ret)
 	{
 		memset(st, 0, sizeof(*st));
@@ -445,14 +523,14 @@ int kernfs_path_stat(const char *rel, stat_t *st)
 	return ret;
 }
 
-int kernfs_path_readdir(const char *rel, struct vfs_dirent *entries, int max)
+int kernfs_path_readdir(const char *rel, const void *ns, struct vfs_dirent *entries, int max)
 {
 	struct kernfs_node *kn;
 	int n = 0;
 	int ret;
 
 	mutex_lock(&kernfs_lock);
-	ret = kernfs_resolve(rel, true, &kn);
+	ret = kernfs_resolve(rel, ns, true, &kn);
 	if (!ret && kn->type != KERNFS_DIR)
 		ret = -ENOTDIR;
 	if (!ret)
@@ -461,7 +539,7 @@ int kernfs_path_readdir(const char *rel, struct vfs_dirent *entries, int max)
 		{
 			size_t len = strlen(kn->name);
 
-			if (len >= sizeof(entries[n].name))
+			if (len >= sizeof(entries[n].name) || !kernfs_visible(kn, ns))
 				continue;
 			memcpy(entries[n].name, kn->name, len + 1);
 			entries[n].type = kn->type == KERNFS_DIR ? DT_DIR :
@@ -473,7 +551,7 @@ int kernfs_path_readdir(const char *rel, struct vfs_dirent *entries, int max)
 	return ret ? ret : n;
 }
 
-int kernfs_path_read(const char *rel, void *buf, size_t count, size_t *done, off_t offset)
+int kernfs_path_read(const char *rel, const void *ns, void *buf, size_t count, size_t *done, off_t offset)
 {
 	struct kernfs_node *kn;
 	char *page = NULL;
@@ -484,7 +562,7 @@ int kernfs_path_read(const char *rel, void *buf, size_t count, size_t *done, off
 	if (offset < 0)
 		return -EINVAL;
 	mutex_lock(&kernfs_lock);
-	ret = kernfs_resolve(rel, true, &kn);
+	ret = kernfs_resolve(rel, ns, true, &kn);
 	if (!ret && kn->type == KERNFS_DIR)
 		ret = -EISDIR;
 	if (!ret && kn->type == KERNFS_BIN)
@@ -520,7 +598,7 @@ int kernfs_path_read(const char *rel, void *buf, size_t count, size_t *done, off
 	return ret;
 }
 
-int kernfs_path_write(const char *rel, const void *buf, size_t count, size_t *done,
+int kernfs_path_write(const char *rel, const void *ns, const void *buf, size_t count, size_t *done,
 		      off_t offset)
 {
 	struct kernfs_node *kn;
@@ -529,7 +607,7 @@ int kernfs_path_write(const char *rel, const void *buf, size_t count, size_t *do
 
 	*done = 0;
 	mutex_lock(&kernfs_lock);
-	ret = kernfs_resolve(rel, true, &kn);
+	ret = kernfs_resolve(rel, ns, true, &kn);
 	if (!ret && kn->type == KERNFS_DIR)
 		ret = -EISDIR;
 	else if (!ret && (kn->type != KERNFS_FILE || !kn->attr->store || !(kn->mode & 0222)))
@@ -572,7 +650,7 @@ static int kernfs_chain(struct kernfs_node *kn, struct kernfs_node **chain)
 }
 
 /* The link's target relative to its directory, as Linux writes it. */
-int kernfs_path_readlink(const char *rel, char *buf, size_t buflen)
+int kernfs_path_readlink(const char *rel, const void *ns, char *buf, size_t buflen)
 {
 	struct kernfs_node *from[KERNFS_MAX_DEPTH];
 	struct kernfs_node *to[KERNFS_MAX_DEPTH];
@@ -588,7 +666,7 @@ int kernfs_path_readlink(const char *rel, char *buf, size_t buflen)
 	if (!buflen)
 		return -EINVAL;
 	mutex_lock(&kernfs_lock);
-	ret = kernfs_resolve(rel, false, &kn);
+	ret = kernfs_resolve(rel, ns, false, &kn);
 	if (!ret && kn->type != KERNFS_LINK)
 		ret = -EINVAL;
 	if (!ret)

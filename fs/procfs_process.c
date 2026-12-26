@@ -373,6 +373,8 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "root", .kind = "root_link", .in = PROC_IN_BOTH,
 	  .type = DT_LNK, .mode = 0777,
 	  .ptrace_read = 1 },
+	{ .name = "net", .kind = "net_dir", .in = PROC_IN_BOTH,
+	  .type = DT_DIR, .mode = 0555 },
 	{ .name = "ns", .kind = "ns_dir", .in = PROC_IN_BOTH,
 	  .type = DT_DIR, .mode = 0511,
 	  .ptrace_read = 1 },
@@ -430,6 +432,9 @@ const struct proc_pid_entry *proc_pid_entry_of(const char *path, pid_t *pid_out)
 	for (i = 0; i < PROC_PID_ENTRIES; i++)
 		if (strcmp(kind, proc_pid_entries[i].kind) == 0)
 			return &proc_pid_entries[i];
+	for (i = 0; i < proc_net_entry_count; i++)
+		if (strcmp(kind, proc_net_entries[i].kind) == 0)
+			return &proc_net_entries[i];
 	return NULL;
 }
 
@@ -510,6 +515,11 @@ static const char *proc_parse_pid_rest(const char *rest, pid_t *pid_out,
 		if (strncmp(rest, proc_fd_entries[i].name, len) == 0 &&
 		    proc_is_number(rest + len, strlen(rest + len)))
 			return proc_fd_entries[i].kind;
+	}
+	for (i = 0; i < proc_net_entry_count; i++)
+	{
+		if (strcmp(rest, proc_net_entries[i].name) == 0)
+			return proc_net_entries[i].kind;
 	}
 	if (strncmp(rest, proc_ns_link_entry.name, 3) == 0 &&
 	    proc_ns_kind(rest + 3))
@@ -642,6 +652,7 @@ int proc_is_virtual_subdir(const char *path)
            strcmp(filename, "fd_dir") == 0 ||
            strcmp(filename, "fdinfo_dir") == 0 ||
            strcmp(filename, "ns_dir") == 0 ||
+           strcmp(filename, "net_dir") == 0 ||
            strcmp(filename, "task_dir") == 0 ||
            strcmp(filename, "self_link") == 0;
 }

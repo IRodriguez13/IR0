@@ -20,7 +20,9 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <ir0/atomic.h>
+#include <ir0/cleanup.h>
 #include <ir0/device.h>
+#include <ir0/refcount.h>
 #include <ir0/spinlock.h>
 
 #define ETH_ALEN	6
@@ -45,6 +47,7 @@
 #define IFF_ALLMULTI    0x200
 #define IFF_MULTICAST   0x1000
 
+struct net;
 struct net_device;
 
 /*
@@ -107,18 +110,27 @@ struct net_device
 	const struct net_device_ops *netdev_ops;
 	atomic_t polls;			/* netif_poll() calls not answered yet */
 	ir0_spinlock_t tx_lock;		/* Linux _xmit_lock: the transmit ring */
-	int ifindex;			/* set by register_netdev() */
+	int ifindex;			/* set by register_netdev(), of its namespace */
+	struct net *net;		/* NULL: not registered; not a reference */
+	refcount_t refs;		/* the driver's, the list's, the lookups' */
 	/* /sys/class/net/<name>; dev.parent: the bus device, if any. */
 	struct device dev;
-	struct net_device *next;
+	struct net_device *next;	/* in its namespace */
+	struct net_device *next_polled;
 };
 
 /* Allocation and registration (one path for every driver). */
 struct net_device *alloc_etherdev(size_t sizeof_priv);
+/* The driver's reference goes; the last one frees the device. */
 void free_netdev(struct net_device *dev);
+void dev_hold(struct net_device *dev);
+void dev_put(struct net_device *dev);
 void *netdev_priv(const struct net_device *dev);
 int register_netdev(struct net_device *dev);
 void unregister_netdev(struct net_device *dev);
+/* The same with rtnl_lock() held. */
+int register_netdevice(struct net_device *dev);
+void unregister_netdevice(struct net_device *dev);
 
 /* Receive path: a driver hands every received Ethernet frame to the stack. */
 void netif_rx(struct net_device *dev, const void *frame, size_t len);
@@ -158,25 +170,38 @@ bool netif_running(const struct net_device *dev);
 /* Administrative control (SIOCSIF*, in-kernel autoconfiguration). */
 int dev_open(struct net_device *dev);
 
-/* The network core at boot, before any driver: lo first (Linux net_dev_init()). */
+/* The network core at boot, before any driver: init_net and its lo, up. */
 int net_dev_init(void);
-/* lo (drivers/net/loopback.c). */
-int loopback_init(void);
 int dev_close(struct net_device *dev);
 int dev_change_flags(struct net_device *dev, unsigned int flags);
 int dev_set_mtu(struct net_device *dev, int new_mtu);
 int dev_set_mac_address(struct net_device *dev, const uint8_t *addr);
 int eth_mac_addr(struct net_device *dev, const uint8_t *addr);
 
-/* Lookup. Devices are listed newest first. */
-struct net_device *first_net_device(void);
-struct net_device *dev_get_by_name(const char *name);
-struct net_device *dev_get_by_index(int ifindex);
+DEFINE_FREE(dev_put, struct net_device *, if (_T) dev_put(_T))
+
+/* A name an interface may have (Linux dev_valid_name()). */
+bool dev_valid_name(const char *name);
+/* rtnl held: @dev is named @name; -EEXIST when another one is. */
+int dev_change_name(struct net_device *dev, const char *name);
+int dev_change_net_namespace(struct net_device *dev, struct net *net,
+			     const char *pat);
+
+/* Lookup in a namespace: with a reference the caller drops (dev_put()). */
+struct net_device *dev_get_by_name(struct net *net, const char *name);
+struct net_device *dev_get_by_index(struct net *net, int ifindex);
+/* Its name into the IFNAMSIZ bytes at @name: 0, or -ENODEV. */
+int netdev_get_name(struct net *net, char *name, int ifindex);
+/* The namespace @dev is in, referenced; NULL when none, or on its way out. */
+struct net *dev_get_net(struct net_device *dev);
+
+/* The devices of a namespace, newest first. rtnl held. */
+struct net_device *first_net_device(const struct net *net);
 
 static inline struct net_device *next_net_device(const struct net_device *dev)
 {
 	return dev->next;
 }
 
-#define for_each_netdev(dev) \
-	for ((dev) = first_net_device(); (dev); (dev) = next_net_device(dev))
+#define for_each_netdev(net, dev) \
+	for ((dev) = first_net_device(net); (dev); (dev) = next_net_device(dev))

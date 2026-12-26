@@ -18,12 +18,12 @@ mod output;
 mod ring;
 
 use crate::clock;
-use crate::heap::HeapArray;
+use crate::heap::{HeapArray, KVec};
 use crate::errno::{
     Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EINVAL, ENETUNREACH, ENOTCONN, EPIPE,
 };
 use crate::inet::{self, Ip};
-use crate::net::NetDev;
+use crate::net::{Dev, Net, NetId, NetRef};
 use crate::socket::Waker;
 use crate::sync::SpinLock;
 use output::Outbox;
@@ -38,7 +38,6 @@ const NCONN: usize = 1024;
 const NHASH: usize = 2 * NCONN;
 const HASH_EMPTY: u16 = 0;
 const HASH_GONE: u16 = u16::MAX;
-const NLISTEN: usize = 16;
 const RX_BUF: usize = 128 * 1024;
 const TX_BUF: usize = 64 * 1024;
 /// Our window scale; 128 KiB needs a shift of 2 at most.
@@ -79,8 +78,13 @@ pub enum State {
 }
 
 pub struct Tcb {
+    net: NetId,
+    /// Its namespace, which it keeps until TIME_WAIT (Linux sk_net_refcnt).
+    hold: Option<NetRef>,
     state: State,
-    dev: NetDev,
+    /// The interface it goes by, and the MSS we take there.
+    oif: i32,
+    adv_mss: u32,
     laddr: Ip,
     lport: u16,
     raddr: Ip,
@@ -132,6 +136,7 @@ pub struct Tcb {
 }
 
 struct Listener {
+    net: NetId,
     port: u16,
     /// What it takes: (IPv4, IPv6).
     cover: (bool, bool),
@@ -147,7 +152,7 @@ struct Tcp {
     /// Slot + 1 of each connection by its 4-tuple (Linux inet_ehash).
     hash: [u16; NHASH],
     hash_gone: usize,
-    listeners: [Option<Listener>; NLISTEN],
+    listeners: KVec<Option<Listener>>,
     accept_seq: u32,
 }
 
@@ -156,7 +161,7 @@ static STATE: SpinLock<Tcp> = SpinLock::new_inner(Tcp {
     gens: [1; NCONN],
     hash: [HASH_EMPTY; NHASH],
     hash_gone: 0,
-    listeners: [const { None }; NLISTEN],
+    listeners: KVec::new(),
     accept_seq: 0,
 });
 
@@ -190,12 +195,15 @@ fn due(now: u32, at: u32) -> bool {
 impl Tcb {
     /// `laddr` is known before the table is locked: the IP lock is at the
     /// same level.
-    fn new(dev: NetDev, laddr: Ip, raddr: Ip, rport: u16, lport: u16, rings: (Ring, Ring)) -> Self {
+    fn new(dev: Dev<'_>, laddr: Ip, raddr: Ip, rport: u16, lport: u16, rings: (Ring, Ring)) -> Self {
         let iss = crate::random::get_u32();
         let mss = mss_of(dev, !raddr.is_v4mapped());
         Self {
+            net: dev.net().id(),
+            hold: Some(dev.net().hold()),
             state: State::Closed,
-            dev,
+            oif: dev.ifindex(),
+            adv_mss: mss,
             laddr,
             lport,
             raddr,
@@ -265,6 +273,7 @@ impl Tcb {
 
     fn time_wait(&mut self, now: u32) {
         self.state = State::TimeWait;
+        self.hold = None;
         self.rexmit_at = None;
         self.deadline = Some(now.wrapping_add(TIME_WAIT_MS));
     }
@@ -308,7 +317,7 @@ impl Tcb {
 /// Our MSS: the device MTU less the IP and TCP headers (IPv4 20 bytes,
 /// IPv6 40), and never a segment longer than an IP length can say (lo's
 /// MTU is 65536: Linux's MSS there is 65495 over IPv4, 65476 over IPv6).
-fn mss_of(dev: NetDev, v6: bool) -> u32 {
+fn mss_of(dev: Dev<'_>, v6: bool) -> u32 {
     let hdrs = if v6 { 60 } else { 40 };
     let max = if v6 { crate::ipv4::MAX_LEN + 40 } else { crate::ipv4::MAX_LEN };
     let mtu = if v6 { crate::ipv6::mtu(dev) } else { dev.mtu() };
@@ -397,7 +406,7 @@ impl Tcp {
         }
     }
 
-    fn find(&self, raddr: Ip, rport: u16, lport: u16) -> Option<usize> {
+    fn find(&self, net: NetId, raddr: Ip, rport: u16, lport: u16) -> Option<usize> {
         let mut h = tuple_hash(raddr, rport, lport);
         for _ in 0..NHASH {
             match self.hash[h] {
@@ -406,7 +415,7 @@ impl Tcp {
                 v => {
                     let i = usize::from(v) - 1;
                     let hit = self.conns_ref().get(i).and_then(Option::as_ref).is_some_and(|t| {
-                        t.raddr == raddr && t.rport == rport && t.lport == lport
+                        t.net == net && t.raddr == raddr && t.rport == rport && t.lport == lport
                     });
                     if hit {
                         return Some(i);
@@ -439,9 +448,9 @@ impl Tcp {
 
     /// The id of who listens on `port` for a segment of IPv4 (`v4`) or
     /// IPv6.
-    fn listener_for(&self, port: u16, v4: bool) -> Option<u16> {
+    fn listener_for(&self, net: NetId, port: u16, v4: bool) -> Option<u16> {
         let i = self.listeners.iter().position(|l| {
-            l.as_ref().is_some_and(|l| l.port == port && if v4 { l.cover.0 } else { l.cover.1 })
+            l.as_ref().is_some_and(|l| l.net == net && l.port == port && if v4 { l.cover.0 } else { l.cover.1 })
         })?;
         Some(i as u16 + 1)
     }
@@ -473,17 +482,18 @@ fn rings() -> Result<(Ring, Ring)> {
 /// Linux tcp_v4_connect(), tcp_v6_connect(): send a SYN from `lport` and
 /// return the id; poll() says when it is connected, and `waker` is woken
 /// then.
-pub fn connect(raddr: Ip, rport: u16, lport: u16, waker: Waker) -> Result<i32> {
-    let dev = inet::route(raddr).ok_or(ENETUNREACH)?;
+pub fn connect(net: &Net, raddr: Ip, rport: u16, lport: u16, waker: Waker) -> Result<i32> {
+    let dev = inet::route(net, raddr).ok_or(ENETUNREACH)?;
+    let dev = dev.get();
     if raddr.is_any() || rport == 0 || lport == 0 {
         return Err(EINVAL);
     }
     let r = rings()?;
     let laddr = inet::source(dev, raddr);
-    let mut out = Outbox::new();
+    let mut out = Outbox::new(Some(net));
     let id = {
         let mut st = STATE.lock();
-        if st.find(raddr, rport, lport).is_some() {
+        if st.find(net.id(), raddr, rport, lport).is_some() {
             return Err(EADDRINUSE);
         }
         let i = st.slot().ok_or(EADDRNOTAVAIL)?;
@@ -504,7 +514,7 @@ pub fn connect(raddr: Ip, rport: u16, lport: u16, waker: Waker) -> Result<i32> {
 /// Take connections for `port` of the families `cover` (IPv4, IPv6) says,
 /// waking `waker` when one can be accepted; the listener's id. Again from
 /// the same socket (`waker`), a new backlog (Linux listen(2)).
-pub fn listen(port: u16, cover: (bool, bool), backlog: u32, waker: Waker) -> Result<u16> {
+pub fn listen(net: NetId, port: u16, cover: (bool, bool), backlog: u32, waker: Waker) -> Result<u16> {
     let mut st = STATE.lock();
     if let Some(i) = st.listeners.iter().position(|l| l.as_ref().is_some_and(|l| l.waker == waker)) {
         if let Some(l) = st.listeners[i].as_mut() {
@@ -512,14 +522,13 @@ pub fn listen(port: u16, cover: (bool, bool), backlog: u32, waker: Waker) -> Res
         }
         return Ok(i as u16 + 1);
     }
-    let i = st.listeners.iter().position(Option::is_none).ok_or(EADDRINUSE)?;
-    st.listeners[i] = Some(Listener { port, cover, backlog, waker });
+    let i = inet::slot_insert(&mut st.listeners, Listener { net, port, cover, backlog, waker })?;
     Ok(i as u16 + 1)
 }
 
 /// The listener goes; the connections it did not hand out are reset.
 pub fn unlisten(lid: u16) {
-    let mut out = Outbox::new();
+    let mut out = Outbox::new(None);
     {
         let mut st = STATE.lock();
         if let Some(l) = usize::from(lid).checked_sub(1).and_then(|i| st.listeners.get_mut(i)) {
@@ -564,8 +573,8 @@ pub fn accept(lid: u16, waker: Waker) -> Result<(i32, Ip, u16, Ip)> {
 }
 
 /// Queue what fits of `data`; Err(EAGAIN) when nothing does.
-pub fn send(id: i32, data: &[u8]) -> Result<usize> {
-    let mut out = Outbox::new();
+pub fn send(net: &Net, id: i32, data: &[u8]) -> Result<usize> {
+    let mut out = Outbox::new(Some(net));
     let n = {
         let mut st = STATE.lock();
         let t = st.get(id)?;
@@ -591,8 +600,8 @@ pub fn send(id: i32, data: &[u8]) -> Result<usize> {
 
 /// Copy out up to `out.len()` bytes, leaving them when `peek`; with no
 /// buffer, drop `len` bytes. Ok(0): the peer has sent all it will.
-pub fn recv(id: i32, buf: Option<&mut [u8]>, len: usize, peek: bool) -> Result<usize> {
-    let mut out = Outbox::new();
+pub fn recv(net: &Net, id: i32, buf: Option<&mut [u8]>, len: usize, peek: bool) -> Result<usize> {
+    let mut out = Outbox::new(Some(net));
     let n = {
         let mut st = STATE.lock();
         let t = st.get(id)?;
@@ -651,8 +660,8 @@ pub fn take_error(id: i32) -> Option<Errno> {
 }
 
 /// Linux tcp_shutdown(SEND_SHUTDOWN): a FIN after the queued data.
-pub fn shutdown(id: i32) -> Result {
-    let mut out = Outbox::new();
+pub fn shutdown(net: &Net, id: i32) -> Result {
+    let mut out = Outbox::new(Some(net));
     {
         let mut st = STATE.lock();
         let t = st.get(id)?;
@@ -672,7 +681,7 @@ pub fn shutdown(id: i32) -> Result {
 /// Linux tcp_close(): the socket lets the connection go. Unread data
 /// resets it; otherwise it ends with a FIN on its own.
 pub fn close(id: i32) {
-    let mut out = Outbox::new();
+    let mut out = Outbox::new(None);
     {
         let mut st = STATE.lock();
         let i = slot_of(id);
@@ -706,11 +715,22 @@ pub fn close(id: i32) {
     out.flush();
 }
 
+/// The namespace `net` ends: what is left of its connections goes (Linux
+/// inet_twsk_purge()).
+pub fn purge(net: NetId) {
+    let mut st = STATE.lock();
+    for i in 0..st.conns_ref().len() {
+        if st.conns_ref()[i].as_ref().is_some_and(|t| t.net == net) {
+            st.free(i);
+        }
+    }
+}
+
 /// The timers of every connection; how long until the next one is due.
 pub fn tick() -> u32 {
     let now = clock::uptime_ms();
     let mut next = TICK_MAX_MS;
-    let mut out = Outbox::new();
+    let mut out = Outbox::new(None);
     {
         let mut st = STATE.lock();
         for i in 0..st.conns().len() {

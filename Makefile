@@ -900,6 +900,7 @@ ifneq ($(CONFIG_ENABLE_NETWORKING),n)
 NET_OBJS = \
     net/net.o \
     net/dev.o \
+    net/net_namespace.o \
     net/net-sysfs.o \
     net/socket_sys.o \
     net/scm.o \

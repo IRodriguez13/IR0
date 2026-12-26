@@ -14,7 +14,7 @@ use crate::heap::KVec;
 use crate::icmpv6::NEXTHDR_ICMP;
 use crate::inet::{self, Dgram, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, TxCtl};
 use crate::ipv4::TxOpt;
-use crate::net::{self, NetDev, PacketBuf};
+use crate::net::{self, Dev, DevRef, Net, NetId, PacketBuf};
 use crate::socket::{
     Addr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP,
     POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE,
@@ -43,6 +43,7 @@ const FILTER_LEN: usize = 32;
 const ICMPV6_CSUM_OFFSET: usize = 2;
 
 struct Raw {
+    net: NetId,
     /// AF_INET6.
     v6: bool,
     /// The IP protocol it reads and sends.
@@ -95,9 +96,10 @@ pub struct RawSock<F> {
 }
 
 /// A socket of `protocol` (inet lookup() keeps it within 1..=255).
-pub fn create<F: Family>(protocol: i32, waker: Waker) -> Result<RawSock<F>> {
+pub fn create<F: Family>(net: &Net, protocol: i32, waker: Waker) -> Result<RawSock<F>> {
     let proto = protocol as u8;
     let raw = Raw {
+        net: net.id(),
         v6: F::V6,
         proto,
         hdrincl: protocol == IPPROTO_RAW,
@@ -146,7 +148,7 @@ fn push(r: &mut Raw, from: Ip, info: RxInfo, data: &[u8]) -> bool {
 /// An IPv4 packet for this host arrived on `dev`: a copy to every raw
 /// socket of its protocol that its addresses and device match (Linux
 /// raw_v4_input()). Whether one took it.
-pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
+pub fn deliver(dev: Dev<'_>, pkt: &[u8], src: u32, dst: u32) -> bool {
     if pkt.len() < 20 {
         return false;
     }
@@ -154,7 +156,7 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
     let (from, to) = (Ip::v4(src), Ip::v4(dst));
     let info = RxInfo::new(dev, src, dst, pkt[1], pkt[8]);
     let mut took = false;
-    for r in SOCKS.lock().iter_mut().flatten() {
+    for r in SOCKS.lock().iter_mut().flatten().filter(|r| r.net == dev.net().id()) {
         if !r.v6 && r.proto == pkt[9] && r.matches(from, to, &name) {
             took |= push(r, from, info, pkt);
         }
@@ -167,11 +169,11 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
 /// copy to every IPv6 raw socket of that protocol whose addresses,
 /// device, ICMPv6 filter and checksum take it (Linux ipv6_raw_deliver()).
 /// Whether one took it.
-pub fn deliver6(dev: NetDev, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -> bool {
+pub fn deliver6(dev: Dev<'_>, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -> bool {
     let name = dev.name();
     let info = RxInfo::new6(dev, dst, tclass, hops);
     let mut took = false;
-    for r in SOCKS.lock().iter_mut().flatten() {
+    for r in SOCKS.lock().iter_mut().flatten().filter(|r| r.net == dev.net().id()) {
         if !r.v6 || r.proto != next || !r.matches(src, dst, &name) {
             continue;
         }
@@ -187,8 +189,8 @@ pub fn deliver6(dev: NetDev, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8,
 }
 
 /// /proc/net/raw (`v6` false) and raw6.
-pub fn walk(v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
-    for r in SOCKS.lock().iter().flatten().filter(|r| r.v6 == v6) {
+pub fn walk(net: NetId, v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
+    for r in SOCKS.lock().iter().flatten().filter(|r| r.net == net && r.v6 == v6) {
         let snap = InetSnap {
             local: Endpoint { ip: r.bind, port: u16::from(r.proto) },
             remote: Endpoint { ip: r.peer, port: 0 },
@@ -203,8 +205,8 @@ pub fn walk(v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
     0
 }
 
-fn bound_dev(name: &[u8; IFNAMSIZ]) -> Option<Result<NetDev>> {
-    (name[0] != 0).then(|| net::dev_by_name(name).ok_or(ENODEV))
+fn bound_dev<'n>(net: &'n Net, name: &[u8; IFNAMSIZ]) -> Option<Result<DevRef<'n>>> {
+    (name[0] != 0).then(|| net.dev_by_name(name).ok_or(ENODEV))
 }
 
 /// Linux rawv6_push_pending_frames(): the checksum of `msg` at `offset`,
@@ -331,9 +333,9 @@ impl<F: Family> Proto for RawSock<F> {
     fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
         let ip = F::parse(addr)?.ip;
         let local = if F::V6 {
-            !ip.is_v4mapped() && crate::ipv6::is_local(ip)
+            !ip.is_v4mapped() && crate::ipv6::is_local(sock.net(), ip)
         } else {
-            crate::ipv4::is_local(ip.v4_addr())
+            crate::ipv4::is_local(sock.net(), ip.v4_addr())
         };
         if !local {
             return Err(EADDRNOTAVAIL);
@@ -378,10 +380,11 @@ impl<F: Family> Proto for RawSock<F> {
             None => return Err(EDESTADDRREQ),
         };
         let dst = if F::V6 { inet::route_dst(dst, true, true)? } else { Ip::v4_mapped(dst.v4_addr()) };
-        let oif = bound_dev(&name).transpose()?.map_or(0, |d| d.ifindex());
+        let oif = bound_dev(sock.net(), &name).transpose()?.map_or(0, |d| d.get().ifindex());
         let base = if F::V6 { ip6.tx() } else { TxOpt { ttl, ..TxOpt::KERNEL } };
-        let ctl = TxCtl::parse(msg, F::V6, base, oif)?.or_oif(ip6.oif());
-        let (dev, src) = ctl.route(dst, local)?;
+        let ctl = TxCtl::parse(sock.net(), msg, F::V6, base, oif)?.or_oif(ip6.oif());
+        let (dev, src) = ctl.route(sock.net(), dst, local)?;
+        let dev = dev.get();
         let mut buf = PacketBuf::zeroed(len)?;
         let b = buf.as_mut_slice();
         msg.read(b)?;
@@ -426,7 +429,7 @@ impl<F: Family> Proto for RawSock<F> {
             let mut dev = [0u8; IFNAMSIZ];
             let n = val.len().min(IFNAMSIZ - 1);
             dev[..n].copy_from_slice(&val[..n]);
-            if let Some(found) = bound_dev(&dev) {
+            if let Some(found) = bound_dev(sock.net(), &dev) {
                 found?;
             }
             self.with(sock, |r| r.bind_dev = dev);

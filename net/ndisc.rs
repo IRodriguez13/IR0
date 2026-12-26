@@ -8,7 +8,7 @@ use crate::addrconf;
 use crate::devinet::IFA_F_TENTATIVE;
 use crate::icmpv6;
 use crate::inet::Ip;
-use crate::net::{NetDev, ETH_ALEN};
+use crate::net::{Dev, Net, ETH_ALEN};
 
 const ROUTER_SOLICIT: u8 = 133;
 const ROUTER_ADVERT: u8 = 134;
@@ -46,12 +46,12 @@ pub fn solicited_node(a: &Ip) -> Ip {
 
 /// Is `a` a group this host listens to on any interface: all-nodes, or
 /// the solicited-node group of one of its addresses?
-pub fn is_member(a: &Ip) -> bool {
-    *a == ALL_NODES || (a.0[..13] == solicited_node(&Ip::ANY).0[..13] && addrconf::has_solicited(a))
+pub fn is_member(net: &Net, a: &Ip) -> bool {
+    *a == ALL_NODES || (a.0[..13] == solicited_node(&Ip::ANY).0[..13] && addrconf::has_solicited(net, a))
 }
 
 /// A link-layer address option of `kind` for `dev`.
-fn lladdr_opt(kind: u8, dev: NetDev) -> [u8; LLADDR_OPT_LEN] {
+fn lladdr_opt(kind: u8, dev: Dev<'_>) -> [u8; LLADDR_OPT_LEN] {
     let mac = dev.mac();
     [kind, 1, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]]
 }
@@ -76,7 +76,7 @@ fn find_lladdr(opts: &[u8], kind: u8) -> Option<[u8; ETH_ALEN]> {
 
 /// Linux ndisc_send_ns(): ask the solicited-node group of `target` for its
 /// link-layer address, from our address towards it.
-pub fn solicit(dev: NetDev, target: Ip) -> crate::errno::Result {
+pub fn solicit(dev: Dev<'_>, target: Ip) -> crate::errno::Result {
     let src = addrconf::select(dev, target);
     let mut msg = [0u8; NS_LEN + LLADDR_OPT_LEN];
     msg[0] = NEIGHBOUR_SOLICIT;
@@ -88,7 +88,7 @@ pub fn solicit(dev: NetDev, target: Ip) -> crate::errno::Result {
 
 /// Linux ndisc_send_ns() for duplicate address detection: from ::, to the
 /// solicited-node group of `target`, without a link-layer address.
-pub fn send_dad(dev: NetDev, target: &Ip) {
+pub fn send_dad(dev: Dev<'_>, target: &Ip) {
     let mut msg = [0u8; NS_LEN];
     msg[0] = NEIGHBOUR_SOLICIT;
     msg[8..24].copy_from_slice(&target.0);
@@ -97,7 +97,7 @@ pub fn send_dad(dev: NetDev, target: &Ip) {
 
 /// Linux ndisc_send_rs(): ask the routers of the link to advertise, from
 /// the link-local address of `dev`.
-pub fn send_rs(dev: NetDev, src: Ip) {
+pub fn send_rs(dev: Dev<'_>, src: Ip) {
     let mut msg = [0u8; RS_LEN + LLADDR_OPT_LEN];
     msg[0] = ROUTER_SOLICIT;
     msg[RS_LEN..].copy_from_slice(&lladdr_opt(OPT_SOURCE_LLADDR, dev));
@@ -107,7 +107,7 @@ pub fn send_rs(dev: NetDev, src: Ip) {
 /// Linux ndisc_rcv(): an ND message from `src` to `dst`. RFC 4861 6.1, 7.1:
 /// hop limit 255 and code 0, or it is not from the link.
 /// Linux, as here, also takes a Router Advertisement on lo (accept_ra).
-pub fn rcv(dev: NetDev, src: Ip, dst: Ip, hops: u8, msg: &[u8]) {
+pub fn rcv(dev: Dev<'_>, src: Ip, dst: Ip, hops: u8, msg: &[u8]) {
     if hops != HOP_LIMIT || msg[1] != 0 || (dev.is_loopback() && msg[0] != ROUTER_ADVERT) {
         return;
     }
@@ -129,7 +129,7 @@ fn target_of(msg: &[u8]) -> Ip {
 /// asks about; to all nodes when it asks from :: (duplicate address
 /// detection). Someone detecting an address that is tentative here holds
 /// it too; otherwise a tentative address is not answered for.
-fn rcv_ns(dev: NetDev, src: Ip, msg: &[u8]) {
+fn rcv_ns(dev: Dev<'_>, src: Ip, msg: &[u8]) {
     let target = target_of(msg);
     let Some(flags) = addrconf::flags_of(dev, &target).filter(|_| !target.is_multicast()) else {
         return;
@@ -158,7 +158,7 @@ fn rcv_ns(dev: NetDev, src: Ip, msg: &[u8]) {
 /// about (an unsolicited one only updates an entry there is). An
 /// advertisement of an address tentative here ends its detection: someone
 /// else holds it; of one of ours, it is ignored.
-fn rcv_na(dev: NetDev, dst: Ip, msg: &[u8]) {
+fn rcv_na(dev: Dev<'_>, dst: Ip, msg: &[u8]) {
     let target = target_of(msg);
     if target.is_multicast() || (dst.is_multicast() && msg[4] & NA_SOLICITED != 0) {
         return;
@@ -183,7 +183,7 @@ fn be32(b: &[u8]) -> u32 {
 /// advertises: on-link ones become routes, autonomous ones addresses
 /// (RFC 4862 5.5.3); the MTU option sets the interface's IPv6 MTU, and
 /// what userspace handles goes to it over rtnetlink (ndisc_ra_useropt()).
-fn rcv_ra(dev: NetDev, src: Ip, msg: &[u8]) {
+fn rcv_ra(dev: Dev<'_>, src: Ip, msg: &[u8]) {
     let opts = &msg[RA_LEN..];
     if let Some(mac) = find_lladdr(opts, OPT_SOURCE_LLADDR) {
         crate::arp::learn(dev, src, &mac, true);
@@ -210,7 +210,7 @@ fn rcv_ra(dev: NetDev, src: Ip, msg: &[u8]) {
         } else if o[0] == OPT_MTU && len == 8 {
             addrconf::ra_mtu(dev, be32(&o[4..8]));
         } else if USEROPTS.contains(&o[0]) {
-            crate::rtnetlink::notify_useropt(dev.ifindex(), ROUTER_ADVERT, &o[..len], &src);
+            crate::rtnetlink::notify_useropt(dev.net(), dev.ifindex(), ROUTER_ADVERT, &o[..len], &src);
         }
         o = &o[len..];
     }

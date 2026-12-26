@@ -45,4 +45,7 @@
 #define IR0_SIOCGIFTXQLEN 0x8942
 #define IR0_SIOCSIFTXQLEN 0x8943
 
-int64_t sock_inet_ioctl(uint64_t request, void *arg);
+struct net;
+
+/* The netdevice(7) and routing ioctls of a socket of @net. */
+int64_t sock_inet_ioctl(struct net *net, uint64_t request, void *arg);

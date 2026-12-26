@@ -43,7 +43,7 @@ static int procfs_stat(const char *path, stat_t *st)
 
 /*
  * Directories with a fixed layout (the root, a pid, its fd/ and task/)
- * come from proc_readdir(); the others (net/, sys/kernel/) are the
+ * come from proc_readdir(); the others (bluetooth/, sys/kernel/) are the
  * prefixes of registered nodes.
  */
 static int procfs_readdir(const char *path, struct vfs_dirent *entries,

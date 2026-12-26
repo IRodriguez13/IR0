@@ -77,7 +77,7 @@ pseudo filesystems use only this API; no driver exports a function.
 | `dev->stats` | driver + core | packets, bytes, errors, FIFO overruns; the core counts drops and multicast |
 | `dev_open()`, `dev_close()`, `dev_change_flags()` | core | `IFF_UP` and `IFF_RUNNING` (up with a carrier) are core state |
 | `dev_set_mtu()`, `dev_set_mac_address()` | core | `SIOCSIFMTU` (68..65535), `SIOCSIFHWADDR` |
-| `first_net_device()`, `for_each_netdev()`, `dev_get_by_name()` | callers | lookups, newest device first |
+| `first_net_device()`, `for_each_netdev()`, `dev_get_by_name()`, `dev_get_by_index()` | callers | lookups, newest device first; of a network namespace; `dev_get_by_*()` takes a reference that `dev_put()` drops |
 
 A driver with an interrupt requests it with `irq_request()` and stores the
 line in `dev->irq`; one without leaves `irq = -1` and implements

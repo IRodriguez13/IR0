@@ -24,8 +24,8 @@
 #define RT_SCOPE_HOST		254
 #define TX_QUEUE_LEN		1000u
 
-/* The @index-th device in ifindex order. */
-static struct net_device *dev_by_position(unsigned int index)
+/* The @index-th device of @net in ifindex order. */
+static struct net_device *dev_by_position(const struct net *net, unsigned int index)
 {
 	struct net_device *best = NULL;
 	struct net_device *dev;
@@ -35,7 +35,7 @@ static struct net_device *dev_by_position(unsigned int index)
 	for (i = 0; i <= index; i++)
 	{
 		best = NULL;
-		for_each_netdev(dev)
+		for_each_netdev(net, dev)
 		{
 			if (dev->ifindex > floor && (!best || dev->ifindex < best->ifindex))
 				best = dev;
@@ -57,14 +57,10 @@ static void copy_name(char *to, const char *from)
 	to[n] = '\0';
 }
 
-int rtnl_link_at(unsigned int index, struct rtnl_link_info *out)
+void rtnl_link_fill(struct net_device *dev, struct rtnl_link_info *out)
 {
-	struct net_device *dev = dev_by_position(index);
-	bool loop;
+	bool loop = dev->flags & IFF_LOOPBACK;
 
-	if (!dev)
-		return -1;
-	loop = dev->flags & IFF_LOOPBACK;
 	memset(out, 0, sizeof(*out));
 	out->ifindex = dev->ifindex;
 	out->flags = dev->flags;
@@ -91,5 +87,14 @@ int rtnl_link_at(unsigned int index, struct rtnl_link_info *out)
 	out->tx_errors = dev->stats.tx_errors;
 	out->rx_dropped = dev->stats.rx_dropped;
 	copy_name(out->name, dev->name);
+}
+
+int rtnl_link_at(const struct net *net, unsigned int index, struct rtnl_link_info *out)
+{
+	struct net_device *dev = dev_by_position(net, index);
+
+	if (!dev)
+		return -1;
+	rtnl_link_fill(dev, out);
 	return 0;
 }

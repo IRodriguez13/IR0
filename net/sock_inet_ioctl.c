@@ -80,7 +80,7 @@ struct ir0_rtentry
 	unsigned short rt_irtt;
 };
 
-static struct net_device *sock_find_dev(const char *name)
+static struct net_device *sock_find_dev(struct net *net, const char *name)
 {
 	char nbuf[IR0_IFNAMSIZ + 1];
 	size_t i;
@@ -92,7 +92,7 @@ static struct net_device *sock_find_dev(const char *name)
 		nbuf[i] = name[i];
 	nbuf[i] = '\0';
 
-	return dev_get_by_name(nbuf);
+	return dev_get_by_name(net, nbuf);
 }
 
 static void sock_fill_sockaddr_in(struct ir0_sockaddr *sa, ip4_addr_t ip_be)
@@ -122,7 +122,7 @@ static struct inet_ifa_conf sock_dev_ifa(struct net_device *dev)
 	return ifa;
 }
 
-static int sock_siocgifconf(void *arg)
+static int sock_siocgifconf(struct net *net, void *arg)
 {
 	struct ir0_ifconf ifc;
 	struct net_device *dev;
@@ -135,7 +135,7 @@ static int sock_siocgifconf(void *arg)
 	if (copy_from_user(&ifc, arg, sizeof(ifc)) != 0)
 		return -EFAULT;
 
-	dev = first_net_device();
+	dev = first_net_device(net);
 	while (dev)
 	{
 		need += (int)sizeof(struct ir0_ifreq);
@@ -151,7 +151,7 @@ static int sock_siocgifconf(void *arg)
 		return 0;
 	}
 
-	dev = first_net_device();
+	dev = first_net_device(net);
 	while (dev && written + (int)sizeof(struct ir0_ifreq) <= ifc.ifc_len)
 	{
 		struct ir0_ifreq ifr;
@@ -181,7 +181,7 @@ static int sock_siocgifconf(void *arg)
 static int g_if_metric;
 static int g_if_txqlen = 1000;
 
-static int sock_siocgifname(void *arg)
+static int sock_siocgifname(struct net *net, void *arg)
 {
 	struct ir0_ifreq ifr;
 	struct net_device *dev;
@@ -196,7 +196,7 @@ static int sock_siocgifname(void *arg)
 	if (want < 1)
 		return -ENODEV;
 
-	for (dev = first_net_device(); dev; dev = next_net_device(dev))
+	for (dev = first_net_device(net); dev; dev = next_net_device(dev))
 	{
 		if (dev->ifindex == want)
 		{
@@ -219,10 +219,10 @@ static int sock_siocgifname(void *arg)
 	return -ENODEV;
 }
 
-static int sock_siocgif_one(uint64_t request, void *arg)
+static int sock_siocgif_one(struct net *net, uint64_t request, void *arg)
 {
 	struct ir0_ifreq ifr;
-	struct net_device *dev;
+	struct net_device *dev __free(dev_put) = NULL;
 	ip4_addr_t ip;
 	ip4_addr_t nm;
 	ip4_addr_t bcast;
@@ -233,7 +233,7 @@ static int sock_siocgif_one(uint64_t request, void *arg)
 	if (copy_from_user(&ifr, arg, sizeof(ifr)) != 0)
 		return -EFAULT;
 
-	dev = sock_find_dev(ifr.ifr_name);
+	dev = sock_find_dev(net, ifr.ifr_name);
 	if (!dev)
 		return -ENODEV;
 
@@ -285,10 +285,10 @@ static int sock_siocgif_one(uint64_t request, void *arg)
 	return 0;
 }
 
-static int sock_siocsif_one(uint64_t request, void *arg)
+static int sock_siocsif_one(struct net *net, uint64_t request, void *arg)
 {
 	struct ir0_ifreq ifr;
-	struct net_device *dev;
+	struct net_device *dev __free(dev_put) = NULL;
 	struct inet_ifa_conf ifa;
 	ip4_addr_t ip;
 
@@ -297,7 +297,7 @@ static int sock_siocsif_one(uint64_t request, void *arg)
 	if (copy_from_user(&ifr, arg, sizeof(ifr)) != 0)
 		return -EFAULT;
 
-	dev = sock_find_dev(ifr.ifr_name);
+	dev = sock_find_dev(net, ifr.ifr_name);
 	if (!dev)
 		return -ENODEV;
 
@@ -346,7 +346,7 @@ static int sock_siocsif_one(uint64_t request, void *arg)
 	return 0;
 }
 
-static int sock_sioc_rt(uint64_t request, void *arg)
+static int sock_sioc_rt(struct net *net, uint64_t request, void *arg)
 {
 	struct ir0_rtentry rt;
 	struct ip_route_info r;
@@ -365,33 +365,33 @@ static int sock_sioc_rt(uint64_t request, void *arg)
 	if (rt.rt_dev)
 	{
 		char name[IR0_IFNAMSIZ];
-		struct net_device *dev;
+		struct net_device *dev __free(dev_put) = NULL;
 		long n = strncpy_from_user(name, rt.rt_dev, sizeof(name));
 
 		if (n < 0)
 			return n;
 		if (n == (long)sizeof(name))
 			return -EINVAL;
-		dev = dev_get_by_name(name);
+		dev = dev_get_by_name(net, name);
 		if (!dev)
 			return -ENODEV;
 		r.ifindex = dev->ifindex;
 	}
 	if (request == IR0_SIOCADDRT)
-		return ip_route_add(&r);
+		return ip_route_add(net, &r);
 	if (request == IR0_SIOCDELRT)
-		return ip_route_del(&r);
+		return ip_route_del(net, &r);
 	return -ENOTTY;
 }
 
-static int64_t sock_inet_ioctl_locked(uint64_t request, void *arg)
+static int64_t sock_inet_ioctl_locked(struct net *net, uint64_t request, void *arg)
 {
 	switch (request)
 	{
 	case IR0_SIOCGIFCONF:
-		return sock_siocgifconf(arg);
+		return sock_siocgifconf(net, arg);
 	case IR0_SIOCGIFNAME:
-		return sock_siocgifname(arg);
+		return sock_siocgifname(net, arg);
 	case IR0_SIOCGIFFLAGS:
 	case IR0_SIOCGIFADDR:
 	case IR0_SIOCGIFBRDADDR:
@@ -401,7 +401,7 @@ static int64_t sock_inet_ioctl_locked(uint64_t request, void *arg)
 	case IR0_SIOCGIFINDEX:
 	case IR0_SIOCGIFMETRIC:
 	case IR0_SIOCGIFTXQLEN:
-		return sock_siocgif_one(request, arg);
+		return sock_siocgif_one(net, request, arg);
 	case IR0_SIOCSIFFLAGS:
 	case IR0_SIOCSIFADDR:
 	case IR0_SIOCSIFDSTADDR:
@@ -411,10 +411,10 @@ static int64_t sock_inet_ioctl_locked(uint64_t request, void *arg)
 	case IR0_SIOCSIFHWADDR:
 	case IR0_SIOCSIFMETRIC:
 	case IR0_SIOCSIFTXQLEN:
-		return sock_siocsif_one(request, arg);
+		return sock_siocsif_one(net, request, arg);
 	case IR0_SIOCADDRT:
 	case IR0_SIOCDELRT:
-		return sock_sioc_rt(request, arg);
+		return sock_sioc_rt(net, request, arg);
 	default:
 		return -ENOTTY;
 	}
@@ -442,14 +442,14 @@ static int sock_ioctl_changes(uint64_t request)
 	}
 }
 
-int64_t sock_inet_ioctl(uint64_t request, void *arg)
+int64_t sock_inet_ioctl(struct net *net, uint64_t request, void *arg)
 {
 	int64_t ret;
 
 	if (sock_ioctl_changes(request) && !capable(CAP_NET_ADMIN))
 		return -EPERM;
 	rtnl_lock();
-	ret = sock_inet_ioctl_locked(request, arg);
+	ret = sock_inet_ioctl_locked(net, request, arg);
 	rtnl_unlock();
 	return ret;
 }

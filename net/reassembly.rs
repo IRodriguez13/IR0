@@ -17,8 +17,7 @@ use crate::heap::KVec;
 use crate::icmpv6;
 use crate::inet::Ip;
 use crate::ipv6;
-use crate::net::{NetDev, PacketBuf};
-use crate::sync::SpinLock;
+use crate::net::{Dev, Net, PacketBuf};
 
 const FRAG_HDR_LEN: usize = 8;
 /// Linux ip6frag_time.
@@ -71,13 +70,17 @@ impl Queue {
     }
 }
 
-struct Table {
+/// What waits in one namespace (Linux struct fqdir).
+pub struct Table {
     queues: KVec<Queue>,
     mem: usize,
 }
 
-/// A leaf: taken with no other lock held.
-static TABLE: SpinLock<Table> = SpinLock::new_leaf(Table { queues: KVec::new(), mem: 0 });
+impl Table {
+    pub const fn new() -> Self {
+        Self { queues: KVec::new(), mem: 0 }
+    }
+}
 
 /// Where a datagram stands after a fragment.
 enum Step {
@@ -96,7 +99,7 @@ fn be16(b: &[u8]) -> u16 {
 /// Linux ipv6_frag_rcv(): the fragment of `pkt` (a whole packet for us
 /// that came in on `dev`) whose fragment header is at `hdr_at`, named by
 /// the byte at `nh_at`. The datagram once whole, its fragment header gone.
-pub fn add(dev: NetDev, pkt: &[u8], hdr_at: usize, nh_at: usize) -> Option<PacketBuf> {
+pub fn add(dev: Dev<'_>, pkt: &[u8], hdr_at: usize, nh_at: usize) -> Option<PacketBuf> {
     let Some(fh) = pkt.get(hdr_at..hdr_at + FRAG_HDR_LEN) else {
         dev.count_rx_dropped();
         return None;
@@ -108,12 +111,12 @@ pub fn add(dev: NetDev, pkt: &[u8], hdr_at: usize, nh_at: usize) -> Option<Packe
     let len = pkt.len() - hdr_at - FRAG_HDR_LEN;
     let end = off + len;
     if end > ipv6::MAX_PAYLOAD {
-        icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_HDR_FIELD, (hdr_at + 2) as u32);
+        icmpv6::send_error(dev.net(), pkt, icmpv6::PARAM_PROB, icmpv6::CODE_HDR_FIELD, (hdr_at + 2) as u32);
         return None;
     }
     if more && (len == 0 || len % 8 != 0) {
         // RFC 8200 4.5: a fragment that is not the last is a multiple of 8.
-        icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_HDR_FIELD, PAYLOAD_LEN_AT);
+        icmpv6::send_error(dev.net(), pkt, icmpv6::PARAM_PROB, icmpv6::CODE_HDR_FIELD, PAYLOAD_LEN_AT);
         return None;
     }
     let Ok(raw) = PacketBuf::copy_from(pkt) else {
@@ -133,7 +136,7 @@ pub fn add(dev: NetDev, pkt: &[u8], hdr_at: usize, nh_at: usize) -> Option<Packe
     dst.0.copy_from_slice(&pkt[24..40]);
     let ifindex = if dst.is_link_local() || dst.is_multicast() { dev.ifindex() } else { 0 };
     let (step, total) = {
-        let mut t = TABLE.lock();
+        let mut t = dev.net().frags.lock();
         if t.mem + pkt.len() > MEM_MAX {
             drop(t);
             dev.count_rx_dropped();
@@ -238,10 +241,10 @@ fn assemble(frags: &KVec<Frag>, total: usize) -> Option<PacketBuf> {
 /// The receive thread's round: the queues whose time ended, dropped
 /// (Linux ip6_frag_expire()), with an ICMPv6 Time Exceeded (fragment
 /// reassembly) quoting the first fragment, when it came.
-pub fn tick(now: u32) {
+pub fn tick(net: &Net, now: u32) {
     loop {
         let q = {
-            let mut t = TABLE.lock();
+            let mut t = net.frags.lock();
             let i = t.queues.iter().position(|q| (now.wrapping_sub(q.expires) as i32) >= 0);
             let q = i.and_then(|i| t.queues.remove(i));
             if let Some(q) = &q {
@@ -251,7 +254,7 @@ pub fn tick(now: u32) {
         };
         let Some(q) = q else { return };
         if let Some(first) = q.frags.iter().find(|f| f.off == 0) {
-            icmpv6::send_error(first.raw.as_slice(), icmpv6::TIME_EXCEED, icmpv6::CODE_FRAG_REASM, 0);
+            icmpv6::send_error(net, first.raw.as_slice(), icmpv6::TIME_EXCEED, icmpv6::CODE_FRAG_REASM, 0);
         }
     }
 }

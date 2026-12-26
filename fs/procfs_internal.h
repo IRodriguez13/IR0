@@ -75,6 +75,8 @@ const char *proc_parse_path(const char *path, pid_t *pid_out);
 #define PROC_IN_BOTH (PROC_IN_PID | PROC_IN_TASK)
 
 /* A file, link or directory of /proc/<pid>. */
+struct net;
+
 struct proc_pid_entry
 {
 	const char *name;
@@ -87,7 +89,13 @@ struct proc_pid_entry
 	int (*write)(pid_t pid, const char *buf, size_t count);
 	/* For the files named by a descriptor (fd/<n>, fdinfo/<n>). */
 	int (*read_fd)(char *buf, size_t count, pid_t pid, int fd);
+	/* For the files of net/: the network namespace of the task. */
+	int (*read_net)(struct net *net, char *buf, size_t count);
 };
+
+/* The files of net/, named from the directory of the task ("net/dev"). */
+extern const struct proc_pid_entry proc_net_entries[];
+extern const size_t proc_net_entry_count;
 
 /* Entry number @i, NULL after the last. */
 const struct proc_pid_entry *proc_pid_entry_at(size_t i);
@@ -176,19 +184,8 @@ int proc_iomem_read(char *buf, size_t count);
 int proc_ioports_read(char *buf, size_t count);
 int proc_modules_read(char *buf, size_t count);
 int proc_timer_list_read(char *buf, size_t count);
-int proc_net_dev_read(char *buf, size_t count);
-int proc_net_route_read(char *buf, size_t count);
-int proc_net_pnp_read(char *buf, size_t count);
 int proc_sys_net_ipv4_ping_group_range_read(char *buf, size_t count);
 int proc_sys_net_ipv4_ping_group_range_write(const char *buf, size_t count);
-int proc_net_tcp_read(char *buf, size_t count);
-int proc_net_udp_read(char *buf, size_t count);
-int proc_net_raw_read(char *buf, size_t count);
-int proc_net_unix_read(char *buf, size_t count);
-int proc_net_tcp6_read(char *buf, size_t count);
-int proc_net_udp6_read(char *buf, size_t count);
-int proc_net_if_inet6_read(char *buf, size_t count);
-int proc_net_ipv6_route_read(char *buf, size_t count);
 int proc_kmsg_read(char *buf, size_t count);
 int proc_swaps_read(char *buf, size_t count);
 int proc_consoles_read(char *buf, size_t count);

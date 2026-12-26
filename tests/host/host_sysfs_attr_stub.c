@@ -12,11 +12,15 @@
 #include <fs/sysfs_internal.h>
 #include <ir0/clock.h>
 #include <ir0/errno.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 #include <ir0/partition.h>
 #include <ir0/power_manag.h>
 #include <ir0/rtnetlink.h>
 #include <string.h>
+
+#include "../../fs/vfs_internal.h"
+#include "../../net/net_internal.h"
 
 static char host_hostname[64] = "unix";
 static uint32_t host_sys_max_processes = 1024;
@@ -26,8 +30,10 @@ static uint32_t host_sys_max_processes = 1024;
 
 
 /* The device events go nowhere on the host. */
-void netlink_broadcast(int protocol, unsigned int group, const uint8_t *msg, size_t len)
+void netlink_broadcast(const struct net *net, int protocol, unsigned int group,
+		       const uint8_t *msg, size_t len)
 {
+	(void)net;
 	(void)protocol;
 	(void)group;
 	(void)msg;
@@ -170,9 +176,62 @@ uint64_t clock_get_uptime_milliseconds(void)
 }
 
 /* No loopback interface on the host. */
-int loopback_init(void)
+int loopback_net_init(struct net *net)
 {
+	(void)net;
 	return 0;
+}
+
+/* One network namespace, and no inet stack over its devices. */
+struct net init_net;
+
+struct net *current_net(void)
+{
+	return &init_net;
+}
+
+void get_net(struct net *net)
+{
+	(void)net;
+}
+
+struct net *maybe_get_net(struct net *net)
+{
+	return net;
+}
+
+void put_net(struct net *net)
+{
+	(void)net;
+}
+
+int inet_net_init(struct net *net)
+{
+	(void)net;
+	return 0;
+}
+
+void inetdev_destroy(struct net_device *dev)
+{
+	(void)dev;
+}
+
+void netdev_set_net(struct net_device *dev, struct net *net)
+{
+	dev->net = net;
+}
+
+void rtmsg_ifinfo(int type, struct net_device *dev)
+{
+	(void)type;
+	(void)dev;
+}
+
+/* sysfs is mounted nowhere. */
+struct vfs_mount *vfs_find_mount(const char *path)
+{
+	(void)path;
+	return NULL;
 }
 
 /* No inet stack on the host: nothing to address when a device comes up. */

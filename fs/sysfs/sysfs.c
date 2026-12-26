@@ -14,16 +14,33 @@
 
 #include <fs/vfs.h>
 #include <ir0/errno.h>
+#include <ir0/inode.h>
+#include <ir0/net_namespace.h>
 #include <ir0/open_flags.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
 #include <string.h>
 
 #include "kernfs.h"
+#include "../vfs_internal.h"
 
 #define SYS_ROOT "/sys"
 #define SYS_ROOT_LEN (sizeof(SYS_ROOT) - 1)
 #define SYS_PATH_MAX 256
+
+/*
+ * Linux sysfs_fs_context: a mount of sysfs shows the devices of the network
+ * namespace of the task that mounted it, whoever reads it.
+ */
+static const void *sysfs_ns(void)
+{
+	struct vfs_mount *m = vfs_find_mount(SYS_ROOT);
+
+	if (m && strcmp(m->path, SYS_ROOT) == 0 && m->sb && m->sb->s_fs_info &&
+	    m->fs && strcmp(m->fs->name, "sysfs") == 0)
+		return m->sb->s_fs_info;
+	return current_net();
+}
 
 /* Path below /sys, trailing slashes stripped. "" is /sys itself. */
 static int sysfs_rel(const char *path, char *rel, size_t rel_sz)
@@ -55,7 +72,7 @@ static int sysfs_stat(const char *path, stat_t *st)
 	if (!st)
 		return -EINVAL;
 	ret = sysfs_rel(path, rel, sizeof(rel));
-	return ret ? ret : kernfs_path_stat(rel, st);
+	return ret ? ret : kernfs_path_stat(rel, sysfs_ns(), st);
 }
 
 static int sysfs_readdir(const char *path, struct vfs_dirent *entries, int max)
@@ -63,7 +80,7 @@ static int sysfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
-	return ret ? ret : kernfs_path_readdir(rel, entries, max);
+	return ret ? ret : kernfs_path_readdir(rel, sysfs_ns(), entries, max);
 }
 
 static int sysfs_file_read(const char *path, void *buf, size_t count, size_t *done, off_t offset)
@@ -72,7 +89,7 @@ static int sysfs_file_read(const char *path, void *buf, size_t count, size_t *do
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
 	*done = 0;
-	return ret ? ret : kernfs_path_read(rel, buf, count, done, offset);
+	return ret ? ret : kernfs_path_read(rel, sysfs_ns(), buf, count, done, offset);
 }
 
 static int sysfs_file_write(const char *path, const void *buf, size_t count, size_t *done,
@@ -82,7 +99,7 @@ static int sysfs_file_write(const char *path, const void *buf, size_t count, siz
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
 	*done = 0;
-	return ret ? ret : kernfs_path_write(rel, buf, count, done, offset);
+	return ret ? ret : kernfs_path_write(rel, sysfs_ns(), buf, count, done, offset);
 }
 
 /* Attributes have no stored size; O_TRUNC is accepted and changes nothing. */
@@ -102,7 +119,7 @@ static int sysfs_readlink(const char *path, char *buf, size_t buflen)
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
-	return ret ? ret : kernfs_path_readlink(rel, buf, buflen);
+	return ret ? ret : kernfs_path_readlink(rel, sysfs_ns(), buf, buflen);
 }
 
 /* Missing sysfs paths stay ENOENT, including open(O_CREAT). */
@@ -149,6 +166,28 @@ static int sysfs_statfs(const char *path, struct ir0_statfs *buf)
 	return 0;
 }
 
+static int sysfs_fill_super(struct super_block *sb, const char *dir)
+{
+	struct net *net = current_net();
+
+	(void)dir;
+	get_net(net);
+	sb->s_fs_info = net;
+	return 0;
+}
+
+/* The sysfs at /sys already is of the mounter's namespace: nothing is new. */
+static int sysfs_test_super(struct super_block *sb)
+{
+	return sb->s_fs_info == current_net();
+}
+
+static void sysfs_kill_sb(struct super_block *sb)
+{
+	put_net(sb->s_fs_info);
+	sb->s_fs_info = NULL;
+}
+
 struct vfs_fstype sysfs_fs_type = {
 	.name = "sysfs",
 	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
@@ -156,4 +195,7 @@ struct vfs_fstype sysfs_fs_type = {
 	.mount = sysfs_mount,
 	.umount = sysfs_umount,
 	.statfs = sysfs_statfs,
+	.fill_super = sysfs_fill_super,
+	.test_super = sysfs_test_super,
+	.kill_sb = sysfs_kill_sb,
 };

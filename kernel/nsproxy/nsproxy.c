@@ -21,6 +21,7 @@
 #include <ir0/ipc_namespace.h>
 #include <ir0/kmem.h>
 #include <ir0/mnt_namespace.h>
+#include <ir0/net_namespace.h>
 #include <ir0/pid_namespace.h>
 #include <ir0/pidfd.h>
 #include <ir0/process.h>
@@ -35,7 +36,7 @@
 	(CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC |     \
 	 CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWTIME)
 /* The entries of /proc/<pid>/ns. */
-#define NS_ENTRIES 5
+#define NS_ENTRIES 6
 /* The flags unshare(2) takes (Linux check_unshare_flags()). */
 #define UNSHARE_VALID_FLAGS                                                \
 	(CLONE_THREAD | CLONE_FS | CLONE_SIGHAND | CLONE_VM | CLONE_FILES |  \
@@ -47,11 +48,12 @@ struct nsproxy init_nsproxy = {
 	.ipc_ns = &init_ipc_ns,
 	.mnt_ns = &init_mnt_ns,
 	.pid_ns_for_children = &init_pid_ns,
+	.net_ns = &init_net,
 };
 
 static ir0_spinlock_t ns_inum_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
-/* PROC_MNT_INIT_INO is init_mnt_ns's. */
-static unsigned int ns_next_inum = PROC_MNT_INIT_INO + 1;
+/* Past the initial namespaces' own. */
+static unsigned int ns_next_inum = PROC_NET_INIT_INO + 1;
 
 int ns_alloc_inum(struct ns_common *ns)
 {
@@ -96,6 +98,7 @@ static void free_nsproxy(struct nsproxy *ns)
 	if (ns->mnt_ns)
 		put_mnt_ns(ns->mnt_ns);
 	put_pid_ns(ns->pid_ns_for_children);
+	put_net(ns->net_ns);
 	kfree(ns);
 }
 
@@ -130,6 +133,8 @@ static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
 				  task_active_pid_ns(process_get_current()),
 				  old->pid_ns_for_children,
 				  &ns->pid_ns_for_children);
+	if (ret == 0)
+		ret = copy_net_ns(flags, old->net_ns, &ns->net_ns);
 	if (ret != 0)
 	{
 		free_nsproxy(ns);
@@ -213,6 +218,7 @@ void exit_task_namespaces(process_t *p)
 static const struct proc_ns_operations *const ns_entries[NS_ENTRIES] = {
 	&ipcns_operations,
 	&mntns_operations,
+	&netns_operations,
 	&pidns_operations,
 	&pidns_for_children_operations,
 	&utsns_operations,

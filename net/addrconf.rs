@@ -17,8 +17,7 @@ use crate::errno::{Result, EADDRNOTAVAIL, EEXIST, EINVAL};
 use crate::heap::KVec;
 use crate::inet::Ip;
 use crate::ipv6::{self, Route6, RTPROT_KERNEL};
-use crate::net::{self, NetDev};
-use crate::sync::SpinLock;
+use crate::net::{Dev, Net};
 
 /// Linux RTPROT_RA: a route a Router Advertisement made.
 pub const RTPROT_RA: u8 = 9;
@@ -39,7 +38,7 @@ const RETRANS_TIMER_MS: u32 = 1000;
 
 /// An address under duplicate address detection.
 #[derive(Clone, Copy)]
-struct Dad {
+pub struct Dad {
     ifindex: i32,
     addr: Ip,
     /// Solicitations still to send.
@@ -48,15 +47,8 @@ struct Dad {
     next: u32,
 }
 
-/// A leaf: taken with no other lock held.
-static DADS: SpinLock<KVec<Dad>> = SpinLock::new_leaf(KVec::new());
-
 /// Linux IPV6_MIN_MTU.
 pub const MIN_MTU: u32 = 1280;
-
-/// The IPv6 MTU a Router Advertisement gave an interface (Linux
-/// in6_dev->cnf.mtu6): (ifindex, MTU). A leaf.
-static MTU6: SpinLock<KVec<(i32, u32)>> = SpinLock::new_leaf(KVec::new());
 
 /// Linux RT_SCOPE_SITE: fec0::/10, the site-local prefix.
 pub const RT_SCOPE_SITE: u8 = 200;
@@ -73,20 +65,14 @@ pub struct IfAddr6 {
     pub expires: Option<u32>,
 }
 
-/// Taken by the protocols with their own lock held, as devinet's: level 2c.
-static ADDRS: SpinLock<KVec<IfAddr6>> = SpinLock::new_inner(KVec::new());
-
 /// Router Solicitations still to send on an interface.
 #[derive(Clone, Copy)]
-struct Solicit {
+pub struct Solicit {
     ifindex: i32,
     left: u8,
     /// Uptime (ms) of the next one.
     next: u32,
 }
-
-/// A leaf: taken with no other lock held.
-static SOLICITS: SpinLock<KVec<Solicit>> = SpinLock::new_leaf(KVec::new());
 
 /// Is `at` (uptime ms) past at `now`?
 fn due(now: u32, at: u32) -> bool {
@@ -160,25 +146,25 @@ pub fn common_bits(a: &Ip, b: &Ip) -> u8 {
 /// Linux ipv6_add_addr() + addrconf_prefix_route() + addrconf_dad_start():
 /// the same address twice on an interface is EEXIST. Off lo and without
 /// IFA_F_NODAD the address is IFA_F_TENTATIVE until detection ends.
-pub fn add(mut a: IfAddr6) -> Result {
+pub fn add(net: &Net, mut a: IfAddr6) -> Result {
     if a.prefixlen > 128 || a.addr.is_any() || a.addr.is_multicast() || a.addr.is_v4mapped() {
         return Err(EINVAL);
     }
-    let dad = a.flags & IFA_F_NODAD == 0 && net::dev_by_index(a.ifindex).is_some_and(|d| !d.is_loopback());
+    let dad = a.flags & IFA_F_NODAD == 0 && net.dev_by_index(a.ifindex).is_some_and(|d| !d.get().is_loopback());
     if dad {
         a.flags |= IFA_F_TENTATIVE;
     }
     {
-        let mut t = ADDRS.lock();
+        let mut t = net.addrs6.lock();
         if t.iter().any(|o| o.ifindex == a.ifindex && o.addr == a.addr) {
             return Err(EEXIST);
         }
         t.push(a)?;
     }
     if dad {
-        dad_start(a.ifindex, a.addr);
+        dad_start(net, a.ifindex, a.addr);
     }
-    crate::rtnetlink::notify_addr6(true, &a);
+    crate::rtnetlink::notify_addr6(net, true, &a);
     if a.flags & IFA_F_NOPREFIXROUTE != 0 {
         return Ok(());
     }
@@ -189,15 +175,15 @@ pub fn add(mut a: IfAddr6) -> Result {
         protocol: RTPROT_KERNEL,
         ..Route6::default()
     };
-    let _ = ipv6::route_add(route);
+    let _ = ipv6::route_add(net, route);
     Ok(())
 }
 
 /// Linux inet6_addr_del(): the address goes, and the route to its prefix
 /// when no other address of the interface is in it.
-pub fn del(ifindex: i32, addr: Ip) -> Result<IfAddr6> {
+pub fn del(net: &Net, ifindex: i32, addr: Ip) -> Result<IfAddr6> {
     let (a, shared) = {
-        let mut t = ADDRS.lock();
+        let mut t = net.addrs6.lock();
         let at = t.iter().position(|o| o.ifindex == ifindex && o.addr == addr).ok_or(EADDRNOTAVAIL)?;
         let a = t.remove(at).ok_or(EADDRNOTAVAIL)?;
         let p = prefix(&a.addr, a.prefixlen);
@@ -206,19 +192,19 @@ pub fn del(ifindex: i32, addr: Ip) -> Result<IfAddr6> {
         });
         (a, shared)
     };
-    dad_forget(ifindex, &addr);
-    crate::rtnetlink::notify_addr6(false, &a);
+    dad_forget(net, ifindex, &addr);
+    crate::rtnetlink::notify_addr6(net, false, &a);
     if !shared && a.flags & IFA_F_NOPREFIXROUTE == 0 {
-        ipv6::route_del(&prefix(&a.addr, a.prefixlen), a.prefixlen, ifindex, None);
+        ipv6::route_del(net, &prefix(&a.addr, a.prefixlen), a.prefixlen, ifindex, None);
     }
     Ok(a)
 }
 
 /// `f` on a copy of each address, in the order they were added.
-pub fn each(mut f: impl FnMut(&IfAddr6)) {
+pub fn each(net: &Net, mut f: impl FnMut(&IfAddr6)) {
     let mut i = 0;
     loop {
-        let a = ADDRS.lock().get(i).copied();
+        let a = net.addrs6.lock().get(i).copied();
         let Some(a) = a else { return };
         f(&a);
         i += 1;
@@ -226,25 +212,25 @@ pub fn each(mut f: impl FnMut(&IfAddr6)) {
 }
 
 /// The flags of `addr` on `dev`, if `dev` holds it.
-pub fn flags_of(dev: NetDev, addr: &Ip) -> Option<u32> {
-    ADDRS.lock().iter().find(|a| a.ifindex == dev.ifindex() && a.addr == *addr).map(|a| a.flags)
+pub fn flags_of(dev: Dev<'_>, addr: &Ip) -> Option<u32> {
+    dev.net().addrs6.lock().iter().find(|a| a.ifindex == dev.ifindex() && a.addr == *addr).map(|a| a.flags)
 }
 
 /// Detection of `addr` on `ifindex`: its solicitations, from the receive
 /// thread. Without room to track it, the address is used at once, as with
 /// IFA_F_NODAD.
-fn dad_start(ifindex: i32, addr: Ip) {
+fn dad_start(net: &Net, ifindex: i32, addr: Ip) {
     let d = Dad { ifindex, addr, left: DAD_TRANSMITS, next: clock::uptime_ms() };
-    if DADS.lock().push(d).is_err() {
-        dad_end(ifindex, &addr, true);
+    if net.dads.lock().push(d).is_err() {
+        dad_end(net, ifindex, &addr, true);
         return;
     }
     crate::net_core::kick();
 }
 
 /// `addr` on `ifindex` is no longer under detection.
-fn dad_forget(ifindex: i32, addr: &Ip) {
-    let mut t = DADS.lock();
+fn dad_forget(net: &Net, ifindex: i32, addr: &Ip) {
+    let mut t = net.dads.lock();
     while let Some(i) = t.iter().position(|d| d.ifindex == ifindex && d.addr == *addr) {
         t.remove(i);
     }
@@ -253,9 +239,9 @@ fn dad_forget(ifindex: i32, addr: &Ip) {
 /// Linux addrconf_dad_completed() (`ok`) and addrconf_dad_failure() of a
 /// tentative address: no longer tentative; or, someone else holding it,
 /// removed, unless permanent, which stays tentative with IFA_F_DADFAILED.
-fn dad_end(ifindex: i32, addr: &Ip, ok: bool) {
+fn dad_end(net: &Net, ifindex: i32, addr: &Ip, ok: bool) {
     let kept = {
-        let mut t = ADDRS.lock();
+        let mut t = net.addrs6.lock();
         let Some(a) = t.iter_mut().find(|a| a.ifindex == ifindex && a.addr == *addr && a.flags & IFA_F_TENTATIVE != 0) else {
             return;
         };
@@ -267,37 +253,37 @@ fn dad_end(ifindex: i32, addr: &Ip, ok: bool) {
         (ok || a.flags & IFA_F_PERMANENT != 0).then_some(*a)
     };
     match kept {
-        Some(a) => crate::rtnetlink::notify_addr6(true, &a),
+        Some(a) => crate::rtnetlink::notify_addr6(net, true, &a),
         None => {
-            let _ = del(ifindex, *addr);
+            let _ = del(net, ifindex, *addr);
         }
     }
 }
 
 /// Neighbor Discovery saw someone else holding `addr`, tentative on `dev`
 /// (an advertisement of it, or a solicitation of it from ::).
-pub fn dad_failed(dev: NetDev, addr: &Ip) {
-    dad_forget(dev.ifindex(), addr);
-    dad_end(dev.ifindex(), addr, false);
+pub fn dad_failed(dev: Dev<'_>, addr: &Ip) {
+    dad_forget(dev.net(), dev.ifindex(), addr);
+    dad_end(dev.net(), dev.ifindex(), addr, false);
 }
 
 /// Is `group` the solicited-node group of an address of this host?
-pub fn has_solicited(group: &Ip) -> bool {
-    ADDRS.lock().iter().any(|a| a.addr.0[13..] == group.0[13..])
+pub fn has_solicited(net: &Net, group: &Ip) -> bool {
+    net.addrs6.lock().iter().any(|a| a.addr.0[13..] == group.0[13..])
 }
 
 /// An address of this host: :: (any) or one an interface holds, not
 /// tentative.
-pub fn is_local(addr: Ip) -> bool {
-    addr == Ip::ANY || ADDRS.lock().iter().any(|a| a.addr == addr && a.flags & IFA_F_TENTATIVE == 0)
+pub fn is_local(net: &Net, addr: Ip) -> bool {
+    addr == Ip::ANY || net.addrs6.lock().iter().any(|a| a.addr == addr && a.flags & IFA_F_TENTATIVE == 0)
 }
 
 /// Linux ipv6_dev_get_saddr() (RFC 6724, in short): for a link-local
 /// destination the link-local address of `dev`; else the address of `dev`
 /// of the widest scope sharing the most bits with `dst`, then one of
 /// another interface; :: without any.
-pub fn select(dev: NetDev, dst: Ip) -> Ip {
-    let t = ADDRS.lock();
+pub fn select(dev: Dev<'_>, dst: Ip) -> Ip {
+    let t = dev.net().addrs6.lock();
     let mine = |a: &&IfAddr6| a.ifindex == dev.ifindex() && a.flags & IFA_F_TENTATIVE == 0;
     if dst.is_link_local() {
         return t.iter().filter(mine).find(|a| a.addr.is_link_local()).map_or(Ip::ANY, |a| a.addr);
@@ -320,7 +306,7 @@ pub fn select(dev: NetDev, dst: Ip) -> Ip {
 /// Linux addrconf_notify(NETDEV_UP): lo gets ::1/128; an Ethernet
 /// interface fe80::/64 with the EUI-64 of its MAC, then solicits the
 /// routers, from the receive thread (tick()).
-pub fn dev_up(dev: NetDev) {
+pub fn dev_up(dev: Dev<'_>) {
     // Already there when the interface comes up again.
     if dev.is_loopback() {
         let lo = IfAddr6 {
@@ -331,7 +317,7 @@ pub fn dev_up(dev: NetDev) {
             flags: IFA_F_PERMANENT,
             expires: None,
         };
-        let _ = add(lo);
+        let _ = add(dev.net(), lo);
         return;
     }
     let mac = dev.mac();
@@ -347,9 +333,9 @@ pub fn dev_up(dev: NetDev) {
         flags: IFA_F_PERMANENT,
         expires: None,
     };
-    let _ = add(a);
+    let _ = add(dev.net(), a);
     let s = Solicit { ifindex: dev.ifindex(), left: RTR_SOLICITS, next: clock::uptime_ms() };
-    let mut t = SOLICITS.lock();
+    let mut t = dev.net().solicits.lock();
     match t.iter_mut().find(|o| o.ifindex == s.ifindex) {
         Some(o) => *o = s,
         None => {
@@ -363,14 +349,14 @@ pub fn dev_up(dev: NetDev) {
 /// Linux rt6_add_dflt_router(), from a Router Advertisement of `router`
 /// on `dev`: the default route by it for `lifetime` s; 0 takes it away.
 /// The solicitations on `dev` stop.
-pub fn router(dev: NetDev, router: Ip, lifetime: u16) {
-    let mut t = SOLICITS.lock();
+pub fn router(dev: Dev<'_>, router: Ip, lifetime: u16) {
+    let mut t = dev.net().solicits.lock();
     while let Some(i) = t.iter().position(|s| s.ifindex == dev.ifindex()) {
         t.remove(i);
     }
     drop(t);
     if lifetime == 0 {
-        ipv6::route_del(&Ip::ANY, 0, dev.ifindex(), Some(&router));
+        ipv6::route_del(dev.net(), &Ip::ANY, 0, dev.ifindex(), Some(&router));
         return;
     }
     let r = Route6 {
@@ -381,7 +367,7 @@ pub fn router(dev: NetDev, router: Ip, lifetime: u16) {
         expires: expiry(u32::from(lifetime)),
         ..Route6::default()
     };
-    ipv6::route_set(r);
+    ipv6::route_set(dev.net(), r);
 }
 
 /// A Prefix Information option (RFC 4861 4.6.2); lifetimes in s.
@@ -398,24 +384,24 @@ pub struct PrefixInfo {
 /// valid lifetime; an autonomous /64 gives `dev` an address in it, with
 /// the EUI-64 of its MAC (RFC 4862 5.5.3). A link-local prefix, or a
 /// preferred lifetime past the valid one, is ignored.
-pub fn prefix_rcv(dev: NetDev, p: &PrefixInfo) {
+pub fn prefix_rcv(dev: Dev<'_>, p: &PrefixInfo) {
     if p.prefix.is_link_local() || p.prefix.is_multicast() || p.prefixlen > 128 || p.preferred > p.valid {
         return;
     }
-    let net = prefix(&p.prefix, p.prefixlen);
+    let subnet = prefix(&p.prefix, p.prefixlen);
     if p.onlink {
         if p.valid == 0 {
-            ipv6::route_del(&net, p.prefixlen, dev.ifindex(), Some(&Ip::ANY));
+            ipv6::route_del(dev.net(), &subnet, p.prefixlen, dev.ifindex(), Some(&Ip::ANY));
         } else {
             let r = Route6 {
-                dst: net,
+                dst: subnet,
                 prefixlen: p.prefixlen,
                 oif: dev.ifindex(),
                 protocol: RTPROT_RA,
                 expires: expiry(p.valid),
                 ..Route6::default()
             };
-            ipv6::route_set(r);
+            ipv6::route_set(dev.net(), r);
         }
     }
     // An interface without a MAC (lo) has no EUI-64 (Linux
@@ -424,10 +410,10 @@ pub fn prefix_rcv(dev: NetDev, p: &PrefixInfo) {
     if !p.autonomous || p.prefixlen != 64 || mac == [0; 6] {
         return;
     }
-    let addr = eui64(&net, &mac);
+    let addr = eui64(&subnet, &mac);
     let expires = expiry(p.valid);
     {
-        let mut t = ADDRS.lock();
+        let mut t = dev.net().addrs6.lock();
         if let Some(a) = t.iter_mut().find(|a| a.ifindex == dev.ifindex() && a.addr == addr) {
             // RFC 4862 5.5.3 e): refreshed (the two-hour rule aside).
             if a.flags & IFA_F_PERMANENT == 0 {
@@ -447,24 +433,24 @@ pub fn prefix_rcv(dev: NetDev, p: &PrefixInfo) {
         flags: IFA_F_NOPREFIXROUTE,
         expires,
     };
-    let _ = add(a);
+    let _ = add(dev.net(), a);
 }
 
 /// The IPv6 MTU of `dev`: what a Router Advertisement said, never more
 /// than the device's.
-pub fn mtu(dev: NetDev) -> usize {
-    let set = MTU6.lock().iter().find(|m| m.0 == dev.ifindex()).map(|m| m.1 as usize);
+pub fn mtu(dev: Dev<'_>) -> usize {
+    let set = dev.net().mtu6.lock().iter().find(|m| m.0 == dev.ifindex()).map(|m| m.1 as usize);
     set.map_or(dev.mtu(), |m| m.min(dev.mtu()))
 }
 
 /// Linux ndisc_router_discovery() of an MTU option (accept_ra_mtu): from
 /// IPV6_MIN_MTU to the device's MTU it is the interface's IPv6 MTU, else
 /// it is ignored.
-pub fn ra_mtu(dev: NetDev, mtu: u32) {
+pub fn ra_mtu(dev: Dev<'_>, mtu: u32) {
     if mtu < MIN_MTU || mtu as usize > dev.mtu() {
         return;
     }
-    let mut t = MTU6.lock();
+    let mut t = dev.net().mtu6.lock();
     match t.iter_mut().find(|m| m.0 == dev.ifindex()) {
         Some(m) => m.1 = mtu,
         None => {
@@ -475,8 +461,8 @@ pub fn ra_mtu(dev: NetDev, mtu: u32) {
 }
 
 /// The link-local address of `ifindex` that may be a source.
-fn link_local(ifindex: i32) -> Option<Ip> {
-    ADDRS
+fn link_local(net: &Net, ifindex: i32) -> Option<Ip> {
+    net.addrs6
         .lock()
         .iter()
         .find(|a| a.ifindex == ifindex && a.addr.is_link_local() && a.flags & IFA_F_TENTATIVE == 0)
@@ -485,19 +471,19 @@ fn link_local(ifindex: i32) -> Option<Ip> {
 
 /// The detection round: the verdicts due (no answer came), then the
 /// solicitations due.
-fn dad_tick(now: u32) {
+fn dad_tick(net: &Net, now: u32) {
     loop {
         let d = {
-            let mut t = DADS.lock();
+            let mut t = net.dads.lock();
             let i = t.iter().position(|d| d.left == 0 && due(now, d.next));
             i.and_then(|i| t.remove(i))
         };
         let Some(d) = d else { break };
-        dad_end(d.ifindex, &d.addr, true);
+        dad_end(net, d.ifindex, &d.addr, true);
     }
     loop {
         let d = {
-            let mut t = DADS.lock();
+            let mut t = net.dads.lock();
             t.iter_mut().find(|d| d.left > 0 && due(now, d.next)).map(|d| {
                 d.left -= 1;
                 d.next = now.wrapping_add(RETRANS_TIMER_MS);
@@ -505,8 +491,8 @@ fn dad_tick(now: u32) {
             })
         };
         let Some(d) = d else { break };
-        if let Some(dev) = net::dev_by_index(d.ifindex) {
-            crate::ndisc::send_dad(dev, &d.addr);
+        if let Some(dev) = net.dev_by_index(d.ifindex) {
+            crate::ndisc::send_dad(dev.get(), &d.addr);
         }
     }
 }
@@ -515,24 +501,23 @@ fn dad_tick(now: u32) {
 /// Solicitations due (once the interface's link-local address is no
 /// longer tentative, as Linux sends them after its detection), and the
 /// addresses and routes whose lifetime ended.
-pub fn tick() {
-    let now = clock::uptime_ms();
-    dad_tick(now);
+pub fn tick(net: &Net, now: u32) {
+    dad_tick(net, now);
     let mut due_now: KVec<i32> = KVec::new();
     {
-        let t = SOLICITS.lock();
+        let t = net.solicits.lock();
         for s in t.iter().filter(|s| due(now, s.next)) {
             let _ = due_now.push(s.ifindex);
         }
     }
     let mut send: KVec<(i32, Ip)> = KVec::new();
     for &i in due_now.iter() {
-        if let Some(ll) = link_local(i) {
+        if let Some(ll) = link_local(net, i) {
             let _ = send.push((i, ll));
         }
     }
     {
-        let mut t = SOLICITS.lock();
+        let mut t = net.solicits.lock();
         for s in t.iter_mut().filter(|s| send.iter().any(|x| x.0 == s.ifindex)) {
             s.left -= 1;
             s.next = now.wrapping_add(RTR_SOLICIT_INTERVAL_MS);
@@ -542,14 +527,34 @@ pub fn tick() {
         }
     }
     for &(i, src) in send.iter() {
-        if let Some(dev) = net::dev_by_index(i) {
-            crate::ndisc::send_rs(dev, src);
+        if let Some(dev) = net.dev_by_index(i) {
+            crate::ndisc::send_rs(dev.get(), src);
         }
     }
     loop {
-        let gone = ADDRS.lock().iter().find(|a| a.expires.is_some_and(|e| due(now, e))).map(|a| (a.ifindex, a.addr));
+        let gone = net.addrs6.lock().iter().find(|a| a.expires.is_some_and(|e| due(now, e))).map(|a| (a.ifindex, a.addr));
         let Some((ifindex, addr)) = gone else { break };
-        let _ = del(ifindex, addr);
+        let _ = del(net, ifindex, addr);
     }
-    ipv6::route_expire(now);
+    ipv6::route_expire(net, now);
+}
+
+/// Linux addrconf_ifdown(): `dev` leaves its namespace, and with it its
+/// addresses, their detection, its MTU and its solicitations.
+pub fn dev_gone(dev: Dev<'_>) {
+    let (net, ifindex) = (dev.net(), dev.ifindex());
+    loop {
+        let a = net.addrs6.lock().iter().find(|a| a.ifindex == ifindex).map(|a| a.addr);
+        let Some(a) = a else { break };
+        let _ = del(net, ifindex, a);
+    }
+    let mut t = net.solicits.lock();
+    while let Some(i) = t.iter().position(|s| s.ifindex == ifindex) {
+        t.remove(i);
+    }
+    drop(t);
+    let mut t = net.mtu6.lock();
+    while let Some(i) = t.iter().position(|m| m.0 == ifindex) {
+        t.remove(i);
+    }
 }

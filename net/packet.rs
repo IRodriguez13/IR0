@@ -12,7 +12,7 @@ use crate::errno::{
 use crate::filter::{self, Filter};
 use crate::heap::KVec;
 use crate::inet::{opt_int, slot_insert};
-use crate::net::{self, NetDev, PacketBuf, ETH_ALEN};
+use crate::net::{Dev, Net, NetId, PacketBuf, ETH_ALEN};
 use crate::socket::{
     capable_net_raw, Addr, Msg, Proto, SockName, Socket, Waker, POLL_READABLE, POLL_WRITABLE, SOCK_DGRAM,
     SOCK_RAW, SOL_SOCKET, SO_ATTACH_FILTER, SO_DETACH_FILTER, SO_LOCK_FILTER,
@@ -91,6 +91,7 @@ struct Frame {
 }
 
 struct Pkt {
+    net: NetId,
     kind: i32,
     /// The EtherType it hears, network order; 0: none yet.
     protocol: u16,
@@ -115,7 +116,7 @@ pub struct PacketSock {
 
 /// Linux packet_create(): SOCK_RAW or SOCK_DGRAM, CAP_NET_RAW, the
 /// EtherType it hears from the start.
-pub fn create(kind: i32, protocol: i32, waker: Waker) -> Result<PacketSock> {
+pub fn create(net: &Net, kind: i32, protocol: i32, waker: Waker) -> Result<PacketSock> {
     if kind != SOCK_RAW && kind != SOCK_DGRAM {
         return Err(ESOCKTNOSUPPORT);
     }
@@ -123,6 +124,7 @@ pub fn create(kind: i32, protocol: i32, waker: Waker) -> Result<PacketSock> {
         return Err(EPERM);
     }
     let pkt = Pkt {
+        net: net.id(),
         kind,
         protocol: protocol as u16,
         ifindex: 0,
@@ -135,12 +137,12 @@ pub fn create(kind: i32, protocol: i32, waker: Waker) -> Result<PacketSock> {
     Ok(PacketSock { slot })
 }
 
-fn hatype(dev: NetDev) -> u16 {
+fn hatype(dev: Dev<'_>) -> u16 {
     if dev.is_loopback() { ARPHRD_LOOPBACK } else { ARPHRD_ETHER }
 }
 
 /// Linux eth_type_trans(): who a received frame was for.
-fn pkttype(dev: NetDev, frame: &[u8]) -> u8 {
+fn pkttype(dev: Dev<'_>, frame: &[u8]) -> u8 {
     let dest = &frame[..ETH_ALEN];
     if dest == dev.mac() {
         PACKET_HOST
@@ -156,7 +158,7 @@ fn pkttype(dev: NetDev, frame: &[u8]) -> u8 {
 /// A frame `dev` received (`outgoing`: one it sends, sent by socket
 /// `sender` when that is a packet socket): a copy to every packet socket
 /// that hears it (Linux packet_rcv(), dev_queue_xmit_nit()).
-fn tap(dev: NetDev, frame: &[u8], outgoing: bool, sender: Option<usize>) {
+fn tap(dev: Dev<'_>, frame: &[u8], outgoing: bool, sender: Option<usize>) {
     if frame.len() < ETH_HLEN {
         return;
     }
@@ -176,7 +178,8 @@ fn tap(dev: NetDev, frame: &[u8], outgoing: bool, sender: Option<usize>) {
     for (slot, s) in SOCKS.lock().iter_mut().enumerate() {
         let Some(p) = s.as_mut() else { continue };
         let hears = u16::from_be(p.protocol);
-        if Some(slot) == sender
+        if p.net != dev.net().id()
+            || Some(slot) == sender
             || hears == 0
             || (outgoing && hears != ETH_P_ALL)
             || (hears != ETH_P_ALL && hears != ethertype)
@@ -214,13 +217,13 @@ fn tap(dev: NetDev, frame: &[u8], outgoing: bool, sender: Option<usize>) {
 }
 
 /// A frame `dev` received.
-pub fn rcv(dev: NetDev, frame: &[u8]) {
+pub fn rcv(dev: Dev<'_>, frame: &[u8]) {
     tap(dev, frame, false, None);
 }
 
 /// A frame to `dev` from the stack or a packet socket (`sender`): the
 /// ETH_P_ALL sockets hear it, then the driver sends it.
-pub fn xmit(dev: NetDev, frame: &[u8], sender: Option<usize>) -> Result {
+pub fn xmit(dev: Dev<'_>, frame: &[u8], sender: Option<usize>) -> Result {
     tap(dev, frame, true, sender);
     dev.xmit(frame)
 }
@@ -253,12 +256,12 @@ impl Proto for PacketSock {
 
     /// Linux packet_bind(): a whole sockaddr_ll; the interface (0: all) and,
     /// when given, the EtherType.
-    fn bind(&self, _sock: &Socket, addr: &Addr<'_>) -> Result {
+    fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
         if addr.bytes().len() < SLL_LEN {
             return Err(EINVAL);
         }
         let a = PacketAddr::parse(addr)?;
-        if a.ifindex != 0 && net::dev_by_index(a.ifindex).is_none() {
+        if a.ifindex != 0 && sock.net().dev_by_index(a.ifindex).is_none() {
             return Err(ENODEV);
         }
         self.with(|p| {
@@ -270,13 +273,14 @@ impl Proto for PacketSock {
         Ok(())
     }
 
-    fn getname(&self, _sock: &Socket, peer: bool) -> Result<PacketAddr> {
+    fn getname(&self, sock: &Socket, peer: bool) -> Result<PacketAddr> {
         if peer {
             return Err(EOPNOTSUPP);
         }
         let (protocol, ifindex) = self.with(|p| (p.protocol, p.ifindex));
         let mut a = PacketAddr { protocol, ifindex, ..Default::default() };
-        if let Some(dev) = net::dev_by_index(ifindex) {
+        if let Some(dev) = sock.net().dev_by_index(ifindex) {
+            let dev = dev.get();
             a.hatype = hatype(dev);
             a.halen = ETH_ALEN as u8;
             a.addr[..ETH_ALEN].copy_from_slice(&dev.mac());
@@ -287,14 +291,15 @@ impl Proto for PacketSock {
     /// Linux packet_snd(): to the named interface, else the bound one; a
     /// raw socket gives the whole frame, a datagram one the payload and the
     /// link address to send it to.
-    fn sendmsg(&self, _sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
+    fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
         let dest = msg.dest::<PacketAddr>()?;
         let (kind, bound_proto, bound_if) = self.with(|p| (p.kind, p.protocol, p.ifindex));
         let (ifindex, protocol) = match dest {
             Some(d) => (d.ifindex, d.protocol),
             None => (bound_if, bound_proto),
         };
-        let dev = net::dev_by_index(ifindex).ok_or(ENXIO)?;
+        let dev = sock.net().dev_by_index(ifindex).ok_or(ENXIO)?;
+        let dev = dev.get();
         if !dev.is_up() {
             return Err(ENETDOWN);
         }

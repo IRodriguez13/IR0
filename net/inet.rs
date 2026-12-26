@@ -6,7 +6,7 @@
 
 use crate::errno::{Errno, Result, EACCES, EADDRNOTAVAIL, EINVAL, ENETUNREACH, ENODEV, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
 use crate::heap::KVec;
-use crate::net::{NetDev, PacketBuf};
+use crate::net::{Dev, DevRef, Net, PacketBuf};
 use crate::ipv4::TxOpt;
 use crate::socket::{
     self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_DONTFRAG, IPV6_HOPLIMIT, IPV6_MTU, IPV6_MTU_DISCOVER,
@@ -229,14 +229,14 @@ pub fn lookup(v6: bool, sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
 /// Linux inet_bind(), inet6_bind(): a local address, of the socket's
 /// family (an AF_INET6 one takes ::ffff:a.b.c.d unless IPV6_V6ONLY), and
 /// a privileged port only with CAP_NET_BIND_SERVICE.
-pub fn bind_check(e: Endpoint, v6: bool, v6only: bool) -> Result<Endpoint> {
+pub fn bind_check(net: &Net, e: Endpoint, v6: bool, v6only: bool) -> Result<Endpoint> {
     let local = if !v6 || e.ip.is_v4mapped() {
         if v6only {
             return Err(EINVAL);
         }
-        crate::ipv4::is_local(e.ip.v4_addr())
+        crate::ipv4::is_local(net, e.ip.v4_addr())
     } else {
-        crate::ipv6::is_local(e.ip)
+        crate::ipv6::is_local(net, e.ip)
     };
     if !local {
         return Err(EADDRNOTAVAIL);
@@ -272,16 +272,16 @@ pub fn route_dst(dst: Ip, v6: bool, v6only: bool) -> Result<Ip> {
 }
 
 /// The device traffic to `dst` leaves by (None: no route).
-pub fn route(dst: Ip) -> Option<NetDev> {
+pub fn route(net: &Net, dst: Ip) -> Option<DevRef<'_>> {
     if dst.is_v4mapped() {
-        crate::ipv4::route(dst.v4_addr())
+        crate::ipv4::route(net, dst.v4_addr())
     } else {
-        crate::ipv6::route(dst)
+        crate::ipv6::route(net, dst)
     }
 }
 
 /// The source address of what goes to `dst` by `dev`.
-pub fn source(dev: NetDev, dst: Ip) -> Ip {
+pub fn source(dev: Dev<'_>, dst: Ip) -> Ip {
     if dst.is_v4mapped() {
         Ip::v4(crate::ipv4::source(dev, dst.v4_addr()))
     } else {
@@ -291,13 +291,14 @@ pub fn source(dev: NetDev, dst: Ip) -> Ip {
 
 /// The source address of what goes to `dst`: loopback's for this host,
 /// else the route's.
-pub fn source_for(dst: Ip) -> Ip {
-    route(dst).map_or(Ip::ANY, |dev| source(dev, dst))
+pub fn source_for(net: &Net, dst: Ip) -> Ip {
+    route(net, dst).map_or(Ip::ANY, |dev| source(dev.get(), dst))
 }
 
 /// The MTU of the path to `dst` (Linux dst_mtu()), None without a route.
-pub fn path_mtu(dst: Ip) -> Option<usize> {
-    let dev = route(dst)?;
+pub fn path_mtu(net: &Net, dst: Ip) -> Option<usize> {
+    let dev = route(net, dst)?;
+    let dev = dev.get();
     Some(if dst.is_v4mapped() { dev.mtu() } else { crate::ipv6::mtu(dev) })
 }
 
@@ -312,7 +313,7 @@ pub fn l4_checksum(proto: u8, seg: &[u8], src: Ip, dst: Ip) -> u16 {
 }
 
 /// Send `payload` of protocol `proto` from `src` to `dst` by `dev`.
-pub fn send(dev: NetDev, src: Ip, dst: Ip, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
+pub fn send(dev: Dev<'_>, src: Ip, dst: Ip, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
     if dst.is_v4mapped() {
         crate::ipv4::send(dev, src.v4_addr(), dst.v4_addr(), proto, payload, opt)
     } else {
@@ -339,16 +340,16 @@ pub struct RxInfo {
 impl RxInfo {
     /// A packet from `src` to `dst` with `tos` and `ttl` that came in on
     /// `dev`.
-    pub fn new(dev: NetDev, src: u32, dst: u32, tos: u8, ttl: u8) -> Self {
+    pub fn new(dev: Dev<'_>, src: u32, dst: u32, tos: u8, ttl: u8) -> Self {
         // Linux fib_compute_spec_dst(): the destination when it is ours,
         // else (a broadcast) our address towards the sender.
-        let spec_dst = if crate::ipv4::is_local(dst) { dst } else { crate::ipv4::source(dev, src) };
+        let spec_dst = if crate::ipv4::is_local(dev.net(), dst) { dst } else { crate::ipv4::source(dev, src) };
         Self { ifindex: dev.ifindex(), spec_dst, dst: Ip::v4_mapped(dst), tos, ttl }
     }
 
     /// An IPv6 packet to `dst` with traffic class `tclass` and hop limit
     /// `hops` that came in on `dev`.
-    pub fn new6(dev: NetDev, dst: Ip, tclass: u8, hops: u8) -> Self {
+    pub fn new6(dev: Dev<'_>, dst: Ip, tclass: u8, hops: u8) -> Self {
         Self { ifindex: dev.ifindex(), spec_dst: 0, dst, tos: tclass, ttl: hops }
     }
 }
@@ -379,12 +380,12 @@ impl TxCtl {
     /// of the socket's level over its options `opt` and interface `oif`
     /// (0: none). Other levels are not theirs; an unknown type, a bad
     /// value or length is EINVAL.
-    pub fn parse(msg: &socket::Msg<'_>, v6: bool, opt: TxOpt, oif: i32) -> Result<Self> {
+    pub fn parse(net: &Net, msg: &socket::Msg<'_>, v6: bool, opt: TxOpt, oif: i32) -> Result<Self> {
         let mut ctl = Self { opt, src: Ip::ANY, ifindex: oif };
         for c in msg.cmsgs() {
             match c.level {
                 IPPROTO_IP if !v6 => ctl.ip(c.kind, c.data)?,
-                IPPROTO_IPV6 if v6 => ctl.ip6(c.kind, c.data)?,
+                IPPROTO_IPV6 if v6 => ctl.ip6(net, c.kind, c.data)?,
                 _ => {}
             }
         }
@@ -425,7 +426,7 @@ impl TxCtl {
     /// (ENODEV) and agrees with the one the socket has, and a source of
     /// this host (a link-local one only with an interface); IPV6_HOPLIMIT
     /// and IPV6_TCLASS from -1 (the socket's) to 255; IPV6_DONTFRAG 0 or 1.
-    fn ip6(&mut self, kind: i32, data: &[u8]) -> Result {
+    fn ip6(&mut self, net: &Net, kind: i32, data: &[u8]) -> Result {
         match kind {
             IPV6_PKTINFO | IPV6_2292PKTINFO => {
                 if data.len() < 20 {
@@ -441,12 +442,12 @@ impl TxCtl {
                     self.ifindex = ifindex;
                 }
                 if self.ifindex != 0 {
-                    crate::net::dev_by_index(self.ifindex).ok_or(ENODEV)?;
+                    net.dev_by_index(self.ifindex).ok_or(ENODEV)?;
                 } else if addr.is_link_local() {
                     return Err(EINVAL);
                 }
                 if addr != Ip::ANY {
-                    if addr.is_v4mapped() || !crate::ipv6::is_local(addr) {
+                    if addr.is_v4mapped() || !crate::ipv6::is_local(net, addr) {
                         return Err(EINVAL);
                     }
                     self.src = addr;
@@ -496,20 +497,20 @@ impl TxCtl {
     /// not there) or of the route (ENETUNREACH), and the source asked
     /// for, which must be this host's (ENETUNREACH), else the bound one
     /// (`bound`, of `dst`'s family), else the device's towards `dst`.
-    pub fn route(&self, dst: Ip, bound: Ip) -> Result<(NetDev, Ip)> {
+    pub fn route<'n>(&self, net: &'n Net, dst: Ip, bound: Ip) -> Result<(DevRef<'n>, Ip)> {
         let dev = match self.ifindex {
-            0 => route(dst).ok_or(ENETUNREACH)?,
-            i => crate::net::dev_by_index(i).ok_or(ENODEV)?,
+            0 => route(net, dst).ok_or(ENETUNREACH)?,
+            i => net.dev_by_index(i).ok_or(ENODEV)?,
         };
         let src = if !self.src.is_any() {
-            if dst.is_v4mapped() && !crate::ipv4::is_local(self.src.v4_addr()) {
+            if dst.is_v4mapped() && !crate::ipv4::is_local(net, self.src.v4_addr()) {
                 return Err(ENETUNREACH);
             }
             self.src
         } else if !bound.is_any() && bound.is_v4mapped() == dst.is_v4mapped() {
             bound
         } else {
-            source(dev, dst)
+            source(dev.get(), dst)
         };
         Ok((dev, src))
     }

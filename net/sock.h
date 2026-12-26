@@ -117,6 +117,7 @@ struct net_proto_family
 struct socket
 {
 	const struct proto_ops *ops;
+	struct net *net;	/* the namespace it was made in, held */
 	int type;     /* SOCK_* */
 	int protocol;
 	int reuseaddr;
@@ -165,8 +166,14 @@ extern const struct net_proto_family packet_family_ops;
 int sock_wait(struct socket *sock, poll_ready_t ready, void *arg,
 	      uint64_t deadline);
 
-/* A family's new socket (Linux sock_init_data()): its ops, type and queue. */
-void sock_init(struct socket *sock, const struct proto_ops *ops, int type, int protocol);
+/*
+ * A family's new socket (Linux sock_init_data()): its ops, type and queue,
+ * and a reference to its namespace, which sock_fini() drops as the family
+ * frees it.
+ */
+void sock_init(struct net *net, struct socket *sock, const struct proto_ops *ops, int type,
+	       int protocol);
+void sock_fini(struct socket *sock);
 /* Uptime in ms @timeo_ms from now; 0, for 0, is never. */
 uint64_t sock_deadline(uint64_t timeo_ms);
 /*

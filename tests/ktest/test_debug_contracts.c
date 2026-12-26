@@ -35,6 +35,7 @@
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
 #include <ir0/net.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 #include <ir0/process_limits.h>
 #include <ir0/stat.h>
@@ -347,22 +348,23 @@ void ktest_ip_route_table(void)
 {
 	KTEST_BEGIN("ip_route_table");
 #if CONFIG_ENABLE_NETWORKING
-	struct net_device *lo = dev_get_by_name("lo");
+	struct net_device *lo = dev_get_by_name(&init_net, "lo");
 	struct ip_route_info r = { htonl(0xC6120500U), htonl(0xFFFFFF00U), 0, 0, 0 };
 	ip4_addr_t want[3] = { r.dest, r.mask, 0 };
 
 	KASSERT(lo != NULL);
 	r.ifindex = lo ? lo->ifindex : 0;
-	KASSERT_EQ(ip_route_add(&r), 0);
-	KASSERT_EQ(ip_route_add(&r), -EEXIST);
+	KASSERT_EQ(ip_route_add(&init_net, &r), 0);
+	KASSERT_EQ(ip_route_add(&init_net, &r), -EEXIST);
 	r.metric = 5;
-	KASSERT_EQ(ip_route_add(&r), 0);
-	(void)ip_route_walk(ktest_route_count, want);
+	KASSERT_EQ(ip_route_add(&init_net, &r), 0);
+	(void)ip_route_walk(&init_net, ktest_route_count, want);
 	KASSERT_EQ(want[2], 2);
-	KASSERT_EQ(ip_route_del(&r), 0);
+	KASSERT_EQ(ip_route_del(&init_net, &r), 0);
 	r.metric = 0;
-	KASSERT_EQ(ip_route_del(&r), 0);
-	KASSERT_EQ(ip_route_del(&r), -ESRCH);
+	KASSERT_EQ(ip_route_del(&init_net, &r), 0);
+	KASSERT_EQ(ip_route_del(&init_net, &r), -ESRCH);
+	dev_put(lo);
 #endif
 	KTEST_END();
 }

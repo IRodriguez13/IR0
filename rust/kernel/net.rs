@@ -6,31 +6,356 @@
 //! net/ipv4.rs see only safe types. IPv4 addresses are `u32` as C keeps
 //! ip4_addr_t: network byte order in memory.
 
+use core::cell::UnsafeCell;
 use core::ffi::c_void;
+use core::ops::Deref;
 use core::ptr::NonNull;
 
 use crate::bindings;
 use crate::errno::{from_c, Result, EINVAL, ENOMEM};
+use crate::heap::KVec;
+use crate::netns::NetState;
+use crate::sync::{Guard, Mutex};
 
 pub const ETH_ALEN: usize = 6;
+const IFNAMSIZ: usize = 16;
 /// <ir0/netdevice.h> IFF_UP and IFF_LOOPBACK, the Linux values.
 const IFF_UP: u32 = 0x1;
 const IFF_LOOPBACK: u32 = 0x8;
 
-/// A registered network device. Devices are registered once and never
-/// freed while the stack runs, so a handle may be kept and sent anywhere.
+/// A network namespace (`<ir0/net_namespace.h>` struct net), with what the
+/// inet stack keeps for it (net/netns.rs) one dereference away. A `&Net` is
+/// lent by who holds a reference: a socket, a [`NetRef`], or the receive
+/// path while frames are processed ([`Draining`]).
+#[repr(transparent)]
+pub struct Net(UnsafeCell<bindings::net>);
+
+// SAFETY: the C struct changes under rtnl and its own spinlock; the inet
+// state is set once, before anyone sees the namespace, and Sync itself.
+unsafe impl Sync for Net {}
+
+/// Which namespace something is of: to compare, never to reach it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct NetDev(NonNull<bindings::net_device>);
+pub struct NetId(usize);
 
-// SAFETY: the C device outlives the stack; its fields have their own locks
-// or are counters read as hints, as in C.
-unsafe impl Send for NetDev {}
+impl NetId {
+    /// That of a C caller's namespace.
+    pub(super) fn of(net: *const bindings::net) -> Self {
+        Self(net as usize)
+    }
+}
+
+impl Deref for Net {
+    type Target = NetState;
+
+    fn deref(&self) -> &NetState {
+        // SAFETY: inet_net_init() set it before the namespace was visible,
+        // and inet_net_exit() frees it after its last user.
+        unsafe { &*(*self.0.get()).inet.cast::<NetState>() }
+    }
+}
+
+impl Net {
+    /// # Safety
+    /// `raw` is a live namespace with its inet state for 'a.
+    pub(super) unsafe fn from_raw<'a>(raw: *mut bindings::net) -> &'a Net {
+        // SAFETY: Net is transparent over the C struct; the caller vouches.
+        unsafe { &*raw.cast::<Net>() }
+    }
+
+    pub(super) fn raw(&self) -> *mut bindings::net {
+        self.0.get()
+    }
+
+    /// The initial namespace.
+    pub fn init() -> &'static Net {
+        // SAFETY: a static of C, never freed.
+        unsafe { Net::from_raw(&raw mut bindings::init_net) }
+    }
+
+    /// The caller's namespace.
+    pub fn current() -> NetRef {
+        // SAFETY: the current task holds its namespace.
+        let net = unsafe { Net::from_raw(bindings::current_net()) };
+        net.hold()
+    }
+
+    pub fn is_init(&self) -> bool {
+        core::ptr::eq(self, Net::init())
+    }
+
+    pub fn id(&self) -> NetId {
+        NetId::of(self.raw())
+    }
+
+    /// One more reference.
+    pub fn hold(&self) -> NetRef {
+        // SAFETY: whoever lends &self holds one.
+        unsafe { bindings::get_net(self.raw()) };
+        // SAFETY: raw() is not null.
+        NetRef(unsafe { NonNull::new_unchecked(self.raw()) })
+    }
+
+    /// Its lo; None while the namespace is being made or ends.
+    pub fn loopback(&self) -> Option<Dev<'_>> {
+        // SAFETY: lo lives as long as the namespace; the pointer is set
+        // before any task is in it.
+        let raw = NonNull::new(unsafe { (*self.raw()).loopback_dev })?;
+        Some(Dev { raw, net: self })
+    }
+
+    fn dev(&self, raw: *mut bindings::net_device) -> Option<DevRef<'_>> {
+        NonNull::new(raw).map(|raw| DevRef { hold: DevHold(raw), net: self })
+    }
+
+    /// Its device called `name` (SO_BINDTODEVICE), if there is one.
+    pub fn dev_by_name(&self, name: &[u8]) -> Option<DevRef<'_>> {
+        let mut buf = [0u8; IFNAMSIZ];
+        let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        if n >= buf.len() {
+            return None;
+        }
+        buf[..n].copy_from_slice(&name[..n]);
+        // SAFETY: buf is NUL-terminated; the device comes referenced.
+        self.dev(unsafe { bindings::dev_get_by_name(self.raw(), buf.as_ptr().cast()) })
+    }
+
+    /// Its device with interface index `ifindex`, if there is one.
+    pub fn dev_by_index(&self, ifindex: i32) -> Option<DevRef<'_>> {
+        // SAFETY: the device comes referenced.
+        self.dev(unsafe { bindings::dev_get_by_index(self.raw(), ifindex) })
+    }
+
+    /// The device for a destination off this host (ip_output_dev()).
+    pub fn output_dev(&self) -> Option<DevRef<'_>> {
+        // SAFETY: the device comes referenced.
+        self.dev(unsafe { bindings::ip_output_dev(self.raw()) })
+    }
+}
+
+/// A reference to a namespace.
+pub struct NetRef(NonNull<bindings::net>);
+
+// SAFETY: the count is atomic, and Net is Sync.
+unsafe impl Send for NetRef {}
 // SAFETY: as for Send.
-unsafe impl Sync for NetDev {}
+unsafe impl Sync for NetRef {}
 
-impl NetDev {
-    fn raw(&self) -> *mut bindings::net_device {
-        self.0.as_ptr()
+impl Deref for NetRef {
+    type Target = Net;
+
+    fn deref(&self) -> &Net {
+        // SAFETY: referenced while this lives.
+        unsafe { Net::from_raw(self.0.as_ptr()) }
+    }
+}
+
+impl Clone for NetRef {
+    fn clone(&self) -> Self {
+        self.hold()
+    }
+}
+
+impl Drop for NetRef {
+    fn drop(&mut self) {
+        // SAFETY: the reference this owned.
+        unsafe { bindings::put_net(self.0.as_ptr()) }
+    }
+}
+
+/// Every namespace with its inet state: who holds the lock processes the
+/// received frames, and no device changes its namespace meanwhile.
+static NETS: Mutex<Nets> = Mutex::new(Nets { list: KVec::new(), ticked: 0 });
+
+struct Nets {
+    list: KVec<NetPtr>,
+    /// The uptime (ms) of the last round of timers.
+    ticked: u32,
+}
+
+struct NetPtr(*mut bindings::net);
+
+// SAFETY: only dereferenced with NETS locked, which keeps it there.
+unsafe impl Send for NetPtr {}
+
+/// The receive path's turn (Linux's softirq on one queue): held while a task
+/// drains, so another waits for it, and what this task queued (to lo) is
+/// delivered when its drain returns, as Linux delivers it in the softirq
+/// that ends the send.
+pub struct Draining(Guard<'static, Nets>);
+
+impl Draining {
+    pub fn begin() -> Self {
+        Self(NETS.lock())
+    }
+
+    /// Whether this is the first round of timers at `now`, in ms.
+    pub fn first_at(&mut self, now: u32) -> bool {
+        core::mem::replace(&mut self.0.ticked, now) != now
+    }
+
+    /// Every namespace.
+    pub fn nets(&self) -> impl Iterator<Item = &Net> {
+        // SAFETY: inet_net_exit() takes a namespace off the list, with it
+        // locked, before it goes.
+        self.0.list.iter().map(|n| unsafe { Net::from_raw(n.0) })
+    }
+
+    /// `dev` in the namespace it is in now; None once unregistered.
+    pub fn dev<'a>(&'a self, dev: &'a DevHold) -> Option<Dev<'a>> {
+        // SAFETY: netdev_set_net() changes it with the list locked, and a
+        // namespace has no device left when it goes.
+        let net = unsafe { (*dev.0.as_ptr()).net };
+        // SAFETY: as above.
+        (!net.is_null()).then(|| Dev { raw: dev.0, net: unsafe { Net::from_raw(net) } })
+    }
+}
+
+/// inet_net_init() of `<net/net_internal.h>`.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn inet_net_init(net: *mut bindings::net) -> i32 {
+    // SAFETY: kmalloc() returns NULL or a block, 16-byte aligned.
+    let raw = unsafe { bindings::kmalloc(size_of::<NetState>()) }.cast::<NetState>();
+    if raw.is_null() {
+        return ENOMEM.to_c();
+    }
+    // SAFETY: the new block; `net` is the caller's, not yet visible.
+    unsafe {
+        raw.write(NetState::new());
+        (*net).inet = raw.cast();
+    }
+    if let Err(err) = NETS.lock().list.push(NetPtr(net)) {
+        // SAFETY: nobody saw it.
+        unsafe { free_state(net) };
+        return err.to_c();
+    }
+    0
+}
+
+/// # Safety
+/// `net` has the state inet_net_init() made, and no user of it is left.
+unsafe fn free_state(net: *mut bindings::net) {
+    // SAFETY: as the caller says.
+    unsafe {
+        let raw = (*net).inet.cast::<NetState>();
+        (*net).inet = core::ptr::null_mut();
+        raw.drop_in_place();
+        bindings::ir0_rust_kfree(raw.cast());
+    }
+}
+
+/// inet_net_exit() of `<net/net_internal.h>`: no socket and no device is
+/// left in `net`.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn inet_net_exit(net: *mut bindings::net) {
+    let mut nets = NETS.lock();
+    if let Some(i) = nets.list.iter().position(|n| n.0 == net) {
+        nets.list.remove(i);
+    }
+    crate::netns::exit(NetId::of(net));
+    // SAFETY: off the list, without devices, sockets nor connections.
+    unsafe { free_state(net) };
+}
+
+/// netdev_set_net() of `<net/net_internal.h>`.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn netdev_set_net(dev: *mut bindings::net_device, net: *mut bindings::net) {
+    let _turn = NETS.lock();
+    // SAFETY: a device of the caller, under rtnl and the receive turn.
+    unsafe { (*dev).net = net };
+}
+
+/// inetdev_destroy() of `<net/net_internal.h>`.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn inetdev_destroy(dev: *mut bindings::net_device) {
+    if let Some(dev) = dev_arg(&dev) {
+        crate::netns::dev_down_for_good(dev);
+    }
+}
+
+/// net_rx_kick() of `<net/net_internal.h>`.
+#[no_mangle]
+pub extern "C" fn net_rx_kick() {
+    crate::net_core::kick();
+}
+
+/// Free the namespaces whose last reference went. Task context, no lock.
+pub fn cleanup_namespaces() {
+    // SAFETY: as documented above.
+    unsafe { bindings::cleanup_net() }
+}
+
+/// A device that is kept: in a queue or a table. It may leave its namespace
+/// meanwhile; [`Draining::dev`] says where it is.
+pub struct DevHold(NonNull<bindings::net_device>);
+
+// SAFETY: the count is atomic; the fields have their own locks or are
+// counters read as hints, as in C.
+unsafe impl Send for DevHold {}
+// SAFETY: as for Send.
+unsafe impl Sync for DevHold {}
+
+impl DevHold {
+    pub fn is(&self, dev: Dev<'_>) -> bool {
+        self.0 == dev.raw
+    }
+}
+
+impl Drop for DevHold {
+    fn drop(&mut self) {
+        // SAFETY: the reference this owned.
+        unsafe { bindings::dev_put(self.0.as_ptr()) }
+    }
+}
+
+/// A device looked up in a namespace, with a reference.
+pub struct DevRef<'n> {
+    hold: DevHold,
+    net: &'n Net,
+}
+
+impl DevRef<'_> {
+    pub fn get(&self) -> Dev<'_> {
+        Dev { raw: self.hold.0, net: self.net }
+    }
+}
+
+/// A device of the namespace it is used in: a referenced one, lent.
+#[derive(Clone, Copy)]
+pub struct Dev<'a> {
+    raw: NonNull<bindings::net_device>,
+    net: &'a Net,
+}
+
+impl PartialEq for Dev<'_> {
+    fn eq(&self, o: &Self) -> bool {
+        self.raw == o.raw
+    }
+}
+
+impl<'a> Dev<'a> {
+    pub(super) fn raw(&self) -> *mut bindings::net_device {
+        self.raw.as_ptr()
+    }
+
+    /// The namespace it was found in.
+    pub fn net(&self) -> &'a Net {
+        self.net
+    }
+
+    pub fn hold(&self) -> DevHold {
+        // SAFETY: whoever lends it holds a reference.
+        unsafe { bindings::dev_hold(self.raw()) };
+        DevHold(self.raw)
+    }
+
+    /// It, with a reference of its own.
+    pub fn get_ref(&self) -> DevRef<'a> {
+        DevRef { hold: self.hold(), net: self.net }
     }
 
     pub fn mac(&self) -> [u8; ETH_ALEN] {
@@ -45,7 +370,7 @@ impl NetDev {
 
     /// Its name, NUL-padded.
     pub fn name(&self) -> [u8; 16] {
-        let mut out = [0u8; 16];
+        let mut out = [0u8; IFNAMSIZ];
         // SAFETY: a registered device has a NUL-terminated name that lives
         // as long as it.
         let name = unsafe { core::ffi::CStr::from_ptr((*self.raw()).name) }.to_bytes();
@@ -110,7 +435,21 @@ impl NetDev {
     }
 }
 
+/// A card driven from Rust, as register() gave it to its driver, which never
+/// goes: the handle may be kept and sent anywhere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct NetDev(NonNull<bindings::net_device>);
+
+// SAFETY: the C device outlives its driver; the counters are hints, as in C.
+unsafe impl Send for NetDev {}
+// SAFETY: as for Send.
+unsafe impl Sync for NetDev {}
+
 impl NetDev {
+    fn raw(&self) -> *mut bindings::net_device {
+        self.0.as_ptr()
+    }
+
     /// A frame the card received, to the stack (Linux netif_rx()); any
     /// context, the stack copies it.
     pub fn rx(&self, frame: &[u8]) {
@@ -119,7 +458,7 @@ impl NetDev {
             (*self.raw()).stats.rx_packets += 1;
             (*self.raw()).stats.rx_bytes += frame.len() as u64;
         }
-        crate::net_core::rx(*self, frame);
+        netif_rx(self.raw(), frame.as_ptr().cast(), frame.len());
     }
 
     /// A frame the card took to send.
@@ -277,7 +616,7 @@ impl Drop for PacketBuf {
 
 /// Hand an IPv4 payload to the protocol of `proto` that is still in C
 /// (ICMP, UDP, TCP). Err(ENOPROTOOPT): no such protocol.
-pub fn deliver_ip(dev: NetDev, proto: u8, payload: &[u8], src: u32, dst: u32, ttl: u8) -> Result {
+pub fn deliver_ip(dev: Dev, proto: u8, payload: &[u8], src: u32, dst: u32, ttl: u8) -> Result {
     // SAFETY: a registered device; payload is valid for the call and the
     // C handler copies what it keeps.
     from_c(unsafe {
@@ -327,38 +666,6 @@ impl Drop for Rtnl {
     }
 }
 
-/// The loopback device (lo), once registered.
-pub fn loopback_dev() -> Option<NetDev> {
-    // SAFETY: walks the device list; devices are never freed.
-    NonNull::new(unsafe { bindings::dev_get_by_name(c"lo".as_ptr()) })
-        .map(NetDev)
-        .filter(NetDev::is_loopback)
-}
-
-/// The device called `name` (SO_BINDTODEVICE), if there is one.
-pub fn dev_by_name(name: &[u8]) -> Option<NetDev> {
-    let mut buf = [0u8; 16];
-    let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    if n >= buf.len() {
-        return None;
-    }
-    buf[..n].copy_from_slice(&name[..n]);
-    // SAFETY: buf is NUL-terminated; devices are never freed.
-    NonNull::new(unsafe { bindings::dev_get_by_name(buf.as_ptr().cast()) }).map(NetDev)
-}
-
-/// The device with interface index `ifindex`, if there is one.
-pub fn dev_by_index(ifindex: i32) -> Option<NetDev> {
-    // SAFETY: walks the device list; devices are never freed.
-    NonNull::new(unsafe { bindings::dev_get_by_index(ifindex) }).map(NetDev)
-}
-
-/// The device for a destination off this host (net.c ip_output_dev()).
-pub fn output_dev() -> Option<NetDev> {
-    // SAFETY: reads the device list; devices are never freed.
-    NonNull::new(unsafe { bindings::ip_output_dev() }).map(NetDev)
-}
-
 /// C callers zero the checksum field first; the result goes in as is.
 #[allow(unsafe_code)]
 #[no_mangle]
@@ -382,16 +689,17 @@ unsafe fn slice_or_empty<'a>(p: *const c_void, len: usize) -> &'a [u8] {
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn netif_rx(dev: *mut bindings::net_device, frame: *const c_void, len: usize) {
-    let Some(dev) = NonNull::new(dev).map(NetDev) else {
+    let Some(raw) = NonNull::new(dev) else {
         return;
     };
-    if frame.is_null() {
-        dev.count_rx_dropped();
-        return;
-    }
     // SAFETY: the driver owns len bytes at frame for the call.
-    let frame = unsafe { core::slice::from_raw_parts(frame.cast::<u8>(), len) };
-    crate::net_core::rx(dev, frame);
+    let frame = unsafe { slice_or_empty(frame, len) };
+    // SAFETY: the driver's device, which it holds.
+    unsafe { bindings::dev_hold(raw.as_ptr()) };
+    if !crate::net_core::rx(DevHold(raw), frame) {
+        // SAFETY: as above; a lost increment is harmless.
+        unsafe { (*raw.as_ptr()).stats.rx_dropped += 1 };
+    }
 }
 
 #[allow(unsafe_code)]
@@ -403,7 +711,7 @@ pub extern "C" fn net_send(
     payload: *const c_void,
     len: usize,
 ) -> i32 {
-    let Some(dev) = NonNull::new(dev).map(NetDev) else {
+    let Some(dev) = dev_arg(&dev) else {
         return EINVAL.to_c();
     };
     if dest.is_null() || payload.is_null() {
@@ -431,9 +739,20 @@ pub extern "C" fn net_rx_thread() {
     crate::net_core::thread();
 }
 
-/// The device of a C caller, or None.
-fn dev_arg(dev: *mut bindings::net_device) -> Option<NetDev> {
-    NonNull::new(dev).map(NetDev)
+/// The device of a C caller that keeps it in its namespace for the call
+/// (rtnl, or the receive path); None when it is in none.
+fn dev_arg(dev: &*mut bindings::net_device) -> Option<Dev<'_>> {
+    let raw = NonNull::new(*dev)?;
+    // SAFETY: as documented above.
+    let net = unsafe { (*raw.as_ptr()).net };
+    // SAFETY: a namespace outlives the devices in it.
+    (!net.is_null()).then(|| Dev { raw, net: unsafe { Net::from_raw(net) } })
+}
+
+/// The namespace of a C caller that holds it for the call.
+fn net_arg(net: &*mut bindings::net) -> &Net {
+    // SAFETY: as documented above.
+    unsafe { Net::from_raw(*net) }
 }
 
 #[allow(unsafe_code)]
@@ -446,7 +765,7 @@ pub extern "C" fn ip_send_ttl(
     len: usize,
     ttl: u8,
 ) -> i32 {
-    let Some(dev) = dev_arg(dev) else {
+    let Some(dev) = dev_arg(&dev) else {
         return EINVAL.to_c();
     };
     if payload.is_null() {
@@ -495,19 +814,19 @@ fn route_from_c(r: &bindings::ip_route_info) -> crate::fib::Route {
 /// SIOCADDRT and the boot route: EEXIST for one already there.
 #[allow(unsafe_code)]
 #[no_mangle]
-pub extern "C" fn ip_route_add(r: *const bindings::ip_route_info) -> i32 {
+pub extern "C" fn ip_route_add(net: *mut bindings::net, r: *const bindings::ip_route_info) -> i32 {
     if r.is_null() {
         return EINVAL.to_c();
     }
     // SAFETY: the caller owns the struct for the call.
     let r = route_from_c(unsafe { &*r });
-    crate::errno::to_c(crate::fib::insert(r, crate::fib::Insert::Exclusive))
+    crate::errno::to_c(crate::fib::insert(net_arg(&net), r, crate::fib::Insert::Exclusive))
 }
 
 /// SIOCDELRT: the route of that prefix whose given fields match.
 #[allow(unsafe_code)]
 #[no_mangle]
-pub extern "C" fn ip_route_del(r: *const bindings::ip_route_info) -> i32 {
+pub extern "C" fn ip_route_del(net: *mut bindings::net, r: *const bindings::ip_route_info) -> i32 {
     if r.is_null() {
         return EINVAL.to_c();
     }
@@ -515,7 +834,7 @@ pub extern "C" fn ip_route_del(r: *const bindings::ip_route_info) -> i32 {
     let raw = unsafe { &*r };
     let mut want = route_from_c(raw);
     want.protocol = 0;
-    crate::errno::to_c(crate::fib::delete(&want, raw.metric != 0).map(|_| ()))
+    crate::errno::to_c(crate::fib::delete(net_arg(&net), &want, raw.metric != 0).map(|_| ()))
 }
 
 /// Each route, in the order they were added, until `cb` returns non-zero
@@ -523,6 +842,7 @@ pub extern "C" fn ip_route_del(r: *const bindings::ip_route_info) -> i32 {
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn ip_route_walk(
+    net: *mut bindings::net,
     cb: Option<unsafe extern "C" fn(*const bindings::ip_route_info, *mut c_void) -> i32>,
     ctx: *mut c_void,
 ) -> i32 {
@@ -530,7 +850,7 @@ pub extern "C" fn ip_route_walk(
         return EINVAL.to_c();
     };
     let mut ret = 0;
-    crate::fib::each(|r| {
+    crate::fib::each(net_arg(&net), |r| {
         let row = bindings::ip_route_info {
             dest: r.dest,
             mask: crate::devinet::mask(r.prefixlen),
@@ -552,6 +872,7 @@ pub extern "C" fn ip_route_walk(
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn inet6_addr_walk(
+    net: *mut bindings::net,
     cb: Option<unsafe extern "C" fn(*const bindings::inet6_ifaddr_info, *mut c_void) -> i32>,
     ctx: *mut c_void,
 ) -> i32 {
@@ -559,7 +880,7 @@ pub extern "C" fn inet6_addr_walk(
         return EINVAL.to_c();
     };
     let mut ret = 0;
-    crate::addrconf::each(|a| {
+    crate::addrconf::each(net_arg(&net), |a| {
         let row = bindings::inet6_ifaddr_info {
             addr: a.addr.0,
             ifindex: a.ifindex,
@@ -581,6 +902,7 @@ pub extern "C" fn inet6_addr_walk(
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn ip6_route_walk(
+    net: *mut bindings::net,
     cb: Option<unsafe extern "C" fn(*const bindings::ip6_route_info, *mut c_void) -> i32>,
     ctx: *mut c_void,
 ) -> i32 {
@@ -588,7 +910,7 @@ pub extern "C" fn ip6_route_walk(
         return EINVAL.to_c();
     };
     let mut ret = 0;
-    crate::ipv6::each_route(|r| {
+    crate::ipv6::each_route(net_arg(&net), |r| {
         let row = bindings::ip6_route_info {
             dst: r.dst.0,
             gateway: r.gateway.0,
@@ -609,10 +931,10 @@ pub extern "C" fn ip6_route_walk(
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn inet_ifa_get(dev: *mut bindings::net_device, out: *mut bindings::inet_ifa_conf) -> i32 {
-    let (Some(dev), Some(out)) = (dev_arg(dev), NonNull::new(out)) else {
+    let (Some(dev), Some(out)) = (dev_arg(&dev), NonNull::new(out)) else {
         return EINVAL.to_c();
     };
-    let Some(a) = crate::devinet::primary(dev.ifindex()) else {
+    let Some(a) = crate::devinet::primary(dev) else {
         return crate::errno::EADDRNOTAVAIL.to_c();
     };
     // SAFETY: the caller owns the struct.
@@ -630,7 +952,7 @@ pub extern "C" fn inet_ifa_get(dev: *mut bindings::net_device, out: *mut binding
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn inet_ifa_set(dev: *mut bindings::net_device, conf: *const bindings::inet_ifa_conf) -> i32 {
-    let Some(dev) = dev_arg(dev) else {
+    let Some(dev) = dev_arg(&dev) else {
         return EINVAL.to_c();
     };
     if conf.is_null() {
@@ -645,7 +967,7 @@ pub extern "C" fn inet_ifa_set(dev: *mut bindings::net_device, conf: *const bind
 /// addresses.
 #[no_mangle]
 pub extern "C" fn inetdev_up(dev: *mut bindings::net_device) {
-    let Some(dev) = dev_arg(dev) else {
+    let Some(dev) = dev_arg(&dev) else {
         return;
     };
     if dev.is_loopback() {

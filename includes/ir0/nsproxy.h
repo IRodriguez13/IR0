@@ -28,7 +28,8 @@
  * initial user namespace, and CLONE_NEWUSER is EINVAL.
  */
 #define NS_CLONE_FLAGS \
-	(CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNS | CLONE_NEWPID)
+	(CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNS | CLONE_NEWPID | \
+	 CLONE_NEWNET)
 
 /* Linux include/linux/proc_ns.h: the inode numbers of the first namespaces. */
 #define PROC_IPC_INIT_INO 0xEFFFFFFFU
@@ -39,10 +40,13 @@
 #define PROC_DYNAMIC_FIRST 0xF0000000U
 /* The first of them, which Linux's boot gives the initial mount namespace. */
 #define PROC_MNT_INIT_INO PROC_DYNAMIC_FIRST
+/* The second one is the initial network namespace's. */
+#define PROC_NET_INIT_INO (PROC_DYNAMIC_FIRST + 1U)
 
 struct fs_struct;
 struct ipc_namespace;
 struct mnt_namespace;
+struct net;
 struct pid_namespace;
 struct process;
 struct file;
@@ -87,6 +91,7 @@ struct nsproxy
 	struct mnt_namespace *mnt_ns;
 	/* Where its children's pids come from (CLONE_NEWPID, setns). */
 	struct pid_namespace *pid_ns_for_children;
+	struct net *net_ns;
 };
 
 extern struct nsproxy init_nsproxy;

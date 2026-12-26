@@ -20,6 +20,7 @@
 #include <ir0/file.h>
 #include <ir0/inode.h>
 #include <ir0/kmem.h>
+#include <ir0/net_namespace.h>
 #include <ir0/mutex.h>
 #include <ir0/path_user.h>
 #include <ir0/poll.h>
@@ -189,14 +190,14 @@ static const struct proto_ops *unix_type_ops(int type)
 	return NULL;
 }
 
-static struct unix_sock *unix_alloc(int type)
+static struct unix_sock *unix_alloc(struct net *net, int type)
 {
 	struct unix_sock *u = kmalloc(sizeof(*u));
 
 	if (!u)
 		return NULL;
 	memset(u, 0, sizeof(*u));
-	sock_init(&u->sock, unix_type_ops(type), type, 0);
+	sock_init(net, &u->sock, unix_type_ops(type), type, 0);
 	return u;
 }
 
@@ -279,7 +280,7 @@ static int unix_create(int type, int protocol, struct socket **res)
 		return -EPROTONOSUPPORT;
 	if (!unix_type_ops(type))
 		return -ESOCKTNOSUPPORT;
-	u = unix_alloc(type);
+	u = unix_alloc(current_net(), type);
 	if (!u)
 		return -ENOMEM;
 	mutex_lock(&unix_lock);
@@ -336,6 +337,7 @@ static void unix_destroy(struct unix_sock *u)
 	}
 	/* The name stays on disk; the inode goes with its last user. */
 	iput(u->name.inode);
+	sock_fini(&u->sock);
 	kfree(u);
 }
 
@@ -797,7 +799,7 @@ static int unix_stream_connect(struct socket *sock, const union sock_kaddr *addr
 	err = unix_name_lookup(&name);
 	if (err != 0)
 		return err;
-	child = unix_alloc(u->sock.type);
+	child = unix_alloc(sock->net, u->sock.type);
 	if (!child)
 	{
 		unix_name_put(&name);
@@ -816,7 +818,7 @@ static int unix_stream_connect(struct socket *sock, const union sock_kaddr *addr
 	}
 	unix_name_put(&name);
 	if (err != 0)
-		kfree(child);
+		unix_destroy(child);
 	return err;
 }
 
@@ -1344,7 +1346,7 @@ static int unix_getsockopt(struct socket *sock, int level, int name, void *val,
 	return 0;
 }
 
-int sock_unix_walk(int (*cb)(const struct sock_unix_snap *s, void *ctx),
+int sock_unix_walk(const struct net *net, int (*cb)(const struct sock_unix_snap *s, void *ctx),
 		   void *ctx)
 {
 	struct sock_unix_snap snap;
@@ -1354,6 +1356,8 @@ int sock_unix_walk(int (*cb)(const struct sock_unix_snap *s, void *ctx),
 	mutex_lock(&unix_lock);
 	for (u = unix_sockets; u && !err; u = u->next)
 	{
+		if (u->sock.net != net)
+			continue;
 		memset(&snap, 0, sizeof(snap));
 		snap.inode = (unsigned long)(uintptr_t)u;
 		snap.refcnt = 2; /* its file, and this table */

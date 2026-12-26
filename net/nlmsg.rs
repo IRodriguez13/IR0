@@ -196,7 +196,7 @@ pub(crate) fn rcv(
     portid: u32,
     scratch: &mut [u8],
     sink: &Sink,
-    handle: fn(&mut Writer<'_>, &[u8], Header) -> Result,
+    handle: &dyn Fn(&mut Writer<'_>, &[u8], Header) -> Result,
     is_dump: fn(&Header) -> bool,
 ) {
     let mut w = Writer { buf: scratch, len: 0, sink, portid };

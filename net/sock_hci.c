@@ -7,6 +7,7 @@
  */
 
 #include "sock.h"
+#include <ir0/net_namespace.h>
 #include <ir0/bluetooth.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
@@ -45,6 +46,7 @@ struct hci_dev_info_k
 
 static void hci_release(struct socket *sock)
 {
+	sock_fini(sock);
 	kfree(sock);
 }
 
@@ -101,7 +103,7 @@ static int hci_sock_create(int type, int protocol, struct socket **res)
 	if (!h)
 		return -ENOMEM;
 	memset(h, 0, sizeof(*h));
-	sock_init(&h->sock, &hci_ops, type, protocol);
+	sock_init(current_net(), &h->sock, &hci_ops, type, protocol);
 	*res = &h->sock;
 	return 0;
 }

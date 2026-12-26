@@ -9,8 +9,16 @@
 
 #include "procfs_internal.h"
 #include <ir0/capability.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
+#include <ir0/rtnetlink.h>
 #include <ir0/socket.h>
+
+#define PROC_NET_FILE(_name, _read)                                           \
+	{                                                                      \
+		.name = "net/" _name, .kind = "net/" _name, .type = DT_REG,     \
+		.mode = 0444, .in = PROC_IN_BOTH, .read_net = _read,            \
+	}
 
 
 /*
@@ -24,10 +32,11 @@ int proc_netinfo_read(char *buf, size_t count)
     if (!buf || count == 0)
         return -1;
     memset(buf, 0, count);
-    struct net_device *dev = first_net_device();
-    if (!dev)
-        return 0;
+    struct net_device *dev;
     size_t off = 0;
+
+    rtnl_lock();
+    dev = first_net_device(current_net());
     while (dev && off < count - 1)
     {
         char flags[32];
@@ -47,6 +56,7 @@ int proc_netinfo_read(char *buf, size_t count)
         off += (size_t)n;
         dev = next_net_device(dev);
     }
+    rtnl_unlock();
     if (off < count) buf[off] = '\0';
     return (int)off;
 #else
@@ -61,8 +71,9 @@ int proc_netinfo_read(char *buf, size_t count)
  * /proc/net/dev: Linux-style per-interface summary.
  * Header lines mirror common tools that parse Inter-| / face | columns.
  */
-int proc_net_dev_read(char *buf, size_t count)
+static int proc_net_dev_read(struct net *net, char *buf, size_t count)
 {
+	(void)net;
 #if CONFIG_ENABLE_NETWORKING
     if (!buf || count == 0)
         return -1;
@@ -84,8 +95,10 @@ int proc_net_dev_read(char *buf, size_t count)
     }
     off = (size_t)n;
 
-    struct net_device *dev = first_net_device();
-    while (dev && off < count - 1)
+    struct net_device *dev;
+
+    rtnl_lock();
+    for (dev = first_net_device(net); dev && off < count - 1; dev = next_net_device(dev))
     {
         char rxp_str[24];
         char rxe_str[24];
@@ -117,15 +130,14 @@ int proc_net_dev_read(char *buf, size_t count)
                      (dev->name && dev->name[0] != '\0') ? dev->name : "eth0",
                      rxb_str, rxp_str, rxe_str, rxd_str, rxf_str, rxm_str,
                      txb_str, txp_str, txe_str);
-        if (n < 0)
-            return -1;
-        if ((size_t)n >= count - off)
-            return (int)count;
+        if (n < 0 || (size_t)n >= count - off)
+            break;
         off += (size_t)n;
-        dev = next_net_device(dev);
     }
-
-    return (int)off;
+    rtnl_unlock();
+    if (dev && n < 0)
+        return -1;
+    return (int)(dev && (size_t)n >= count - off ? count : off);
 #else
     if (!buf || count == 0)
         return -1;
@@ -145,6 +157,7 @@ int proc_net_dev_read(char *buf, size_t count)
 #if CONFIG_ENABLE_NETWORKING
 struct proc_route_fmt_ctx
 {
+	struct net *net;
 	char *buf;
 	size_t count;
 	size_t off;
@@ -155,14 +168,15 @@ struct proc_route_fmt_ctx
 static int proc_route_walk_cb(const struct ip_route_info *r, void *ctx)
 {
 	struct proc_route_fmt_ctx *c = ctx;
-	struct net_device *dev = dev_get_by_index(r->ifindex);
+	char name[IFNAMSIZ];
 	unsigned flags = IR0_RTF_UP;
 
 	if (r->gateway)
 		flags |= IR0_RTF_GATEWAY;
 	if (proc_append(c->buf, c->count, &c->off,
 			"%s\t%08X\t%08X\t%04X\t%d\t%u\t%u\t%08X\t%d\t%u\t%u\n",
-			dev && dev->name ? dev->name : "*", (unsigned)r->dest,
+			netdev_get_name(c->net, name, r->ifindex) == 0 ? name : "*",
+			(unsigned)r->dest,
 			(unsigned)r->gateway, flags, 0, 0u, (unsigned)r->metric,
 			(unsigned)r->mask, 0, 0u, 0u) != 0)
 	{
@@ -283,8 +297,8 @@ static int proc_net_socktable_start(char *buf, size_t count, const char *header,
 	"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 
 /* One /proc/net socket table of the inet sockets @walk lists for @family. */
-static int proc_net_inet_read(char *buf, size_t count, int family, int sl_width,
-			      int (*walk)(int family,
+static int proc_net_inet_read(const struct net *net, char *buf, size_t count, int family, int sl_width,
+			      int (*walk)(const struct net *net, int family,
 					  int (*cb)(const struct sock_inet_snap *s, void *ctx),
 					  void *ctx))
 {
@@ -295,37 +309,37 @@ static int proc_net_inet_read(char *buf, size_t count, int family, int sl_width,
 		return -1;
 	c.v6 = v6;
 	c.sl_width = sl_width;
-	(void)walk(family, proc_inet_row_cb, &c);
+	(void)walk(net, family, proc_inet_row_cb, &c);
 	return (int)c.off;
 }
 
-int proc_net_tcp_read(char *buf, size_t count)
+static int proc_net_tcp_read(struct net *net, char *buf, size_t count)
 {
-	return proc_net_inet_read(buf, count, AF_INET, 4, sock_tcp_walk);
+	return proc_net_inet_read(net, buf, count, AF_INET, 4, sock_tcp_walk);
 }
 
-int proc_net_udp_read(char *buf, size_t count)
+static int proc_net_udp_read(struct net *net, char *buf, size_t count)
 {
-	return proc_net_inet_read(buf, count, AF_INET, 4, sock_udp_walk);
+	return proc_net_inet_read(net, buf, count, AF_INET, 4, sock_udp_walk);
 }
 
-int proc_net_raw_read(char *buf, size_t count)
+static int proc_net_raw_read(struct net *net, char *buf, size_t count)
 {
-	return proc_net_inet_read(buf, count, AF_INET, 4, sock_raw_walk);
+	return proc_net_inet_read(net, buf, count, AF_INET, 4, sock_raw_walk);
 }
 
-int proc_net_tcp6_read(char *buf, size_t count)
+static int proc_net_tcp6_read(struct net *net, char *buf, size_t count)
 {
-	return proc_net_inet_read(buf, count, AF_INET6, 4, sock_tcp_walk);
+	return proc_net_inet_read(net, buf, count, AF_INET6, 4, sock_tcp_walk);
 }
 
 /* Linux udp6_seq_show() pads the slot to five columns. */
-int proc_net_udp6_read(char *buf, size_t count)
+static int proc_net_udp6_read(struct net *net, char *buf, size_t count)
 {
-	return proc_net_inet_read(buf, count, AF_INET6, 5, sock_udp_walk);
+	return proc_net_inet_read(net, buf, count, AF_INET6, 5, sock_udp_walk);
 }
 
-int proc_net_unix_read(char *buf, size_t count)
+static int proc_net_unix_read(struct net *net, char *buf, size_t count)
 {
 	struct proc_sock_fmt_ctx c;
 	const char *hdr =
@@ -333,7 +347,7 @@ int proc_net_unix_read(char *buf, size_t count)
 
 	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
 		return -1;
-	(void)sock_unix_walk(proc_unix_row_cb, &c);
+	(void)sock_unix_walk(net, proc_unix_row_cb, &c);
 	return (int)c.off;
 }
 
@@ -370,10 +384,12 @@ int proc_sys_net_ipv4_ping_group_range_write(const char *buf, size_t count)
 }
 
 /* /proc/net/pnp: how the address came, and the DHCP name server (proc(5)). */
-int proc_net_pnp_read(char *buf, size_t count)
+static int proc_net_pnp_read(struct net *net, char *buf, size_t count)
 {
+	(void)net;
 #if CONFIG_ENABLE_NETWORKING
-	int n = ip_pnp_show(buf, count);
+	/* The kernel configures the initial namespace only. */
+	int n = net == &init_net ? ip_pnp_show(buf, count) : 0;
 
 	return n < 0 ? -1 : n;
 #else
@@ -383,8 +399,9 @@ int proc_net_pnp_read(char *buf, size_t count)
 #endif
 }
 
-int proc_net_route_read(char *buf, size_t count)
+static int proc_net_route_read(struct net *net, char *buf, size_t count)
 {
+	(void)net;
 #if CONFIG_ENABLE_NETWORKING
 	struct proc_route_fmt_ctx ctx;
 	int n;
@@ -403,12 +420,13 @@ int proc_net_route_read(char *buf, size_t count)
 		return (int)(count - 1);
 	}
 
+	ctx.net = net;
 	ctx.buf = buf;
 	ctx.count = count;
 	ctx.off = (size_t)n;
 	ctx.err = 0;
 
-	(void)ip_route_walk(proc_route_walk_cb, &ctx);
+	(void)ip_route_walk(net, proc_route_walk_cb, &ctx);
 	return (int)ctx.off;
 #else
 	if (!buf || count == 0)
@@ -421,6 +439,7 @@ int proc_net_route_read(char *buf, size_t count)
 #if CONFIG_ENABLE_NETWORKING
 struct proc_ip6_fmt_ctx
 {
+	struct net *net;
 	char *buf;
 	size_t count;
 	size_t off;
@@ -439,11 +458,12 @@ static void proc_ip6_hex(char *out, const uint8_t *a)
 	out[32] = '\0';
 }
 
-static const char *proc_dev_name(int ifindex)
+/* The name of interface @ifindex of the namespace in @out, "" without one. */
+static const char *proc_dev_name(const struct proc_ip6_fmt_ctx *c, char *out, int ifindex)
 {
-	struct net_device *dev = dev_get_by_index(ifindex);
-
-	return dev && dev->name ? dev->name : "";
+	if (netdev_get_name(c->net, out, ifindex) != 0)
+		out[0] = '\0';
+	return out;
 }
 
 /* Linux if6_seq_show(). */
@@ -451,12 +471,13 @@ static int proc_if_inet6_cb(const struct inet6_ifaddr_info *a, void *ctx)
 {
 	struct proc_ip6_fmt_ctx *c = ctx;
 	char addr[33];
+	char name[IFNAMSIZ];
 
 	proc_ip6_hex(addr, a->addr);
 	return proc_append(c->buf, c->count, &c->off, "%s %02x %02x %02x %02x %8s\n",
 			   addr, (unsigned)a->ifindex, (unsigned)a->prefixlen,
 			   (unsigned)a->scope, (unsigned)(a->flags & 0xff),
-			   proc_dev_name(a->ifindex));
+			   proc_dev_name(c, name, a->ifindex));
 }
 
 /*
@@ -468,28 +489,30 @@ static int proc_ipv6_route_cb(const struct ip6_route_info *r, void *ctx)
 	struct proc_ip6_fmt_ctx *c = ctx;
 	char dst[33];
 	char gw[33];
+	char name[IFNAMSIZ];
 
 	proc_ip6_hex(dst, r->dst);
 	proc_ip6_hex(gw, r->gateway);
 	return proc_append(c->buf, c->count, &c->off,
 			   "%s %02x 00000000000000000000000000000000 00 %s %08x %08x %08x %08x %8s\n",
 			   dst, (unsigned)r->prefixlen, gw, (unsigned)r->metric, 1u, 0u,
-			   (unsigned)r->flags, proc_dev_name(r->ifindex));
+			   (unsigned)r->flags, proc_dev_name(c, name, r->ifindex));
 }
 #endif
 
-static int proc_net_ip6_read(char *buf, size_t count, int routes)
+static int proc_net_ip6_read(struct net *net, char *buf, size_t count, int routes)
 {
+	(void)net;
 	if (!buf || count == 0)
 		return -1;
 	memset(buf, 0, count);
 #if CONFIG_ENABLE_NETWORKING
-	struct proc_ip6_fmt_ctx c = { buf, count, 0 };
+	struct proc_ip6_fmt_ctx c = { net, buf, count, 0 };
 
 	if (routes)
-		(void)ip6_route_walk(proc_ipv6_route_cb, &c);
+		(void)ip6_route_walk(net, proc_ipv6_route_cb, &c);
 	else
-		(void)inet6_addr_walk(proc_if_inet6_cb, &c);
+		(void)inet6_addr_walk(net, proc_if_inet6_cb, &c);
 	return (int)c.off;
 #else
 	(void)routes;
@@ -497,12 +520,28 @@ static int proc_net_ip6_read(char *buf, size_t count, int routes)
 #endif
 }
 
-int proc_net_if_inet6_read(char *buf, size_t count)
+static int proc_net_if_inet6_read(struct net *net, char *buf, size_t count)
 {
-	return proc_net_ip6_read(buf, count, 0);
+	return proc_net_ip6_read(net, buf, count, 0);
 }
 
-int proc_net_ipv6_route_read(char *buf, size_t count)
+static int proc_net_ipv6_route_read(struct net *net, char *buf, size_t count)
 {
-	return proc_net_ip6_read(buf, count, 1);
+	return proc_net_ip6_read(net, buf, count, 1);
 }
+
+const struct proc_pid_entry proc_net_entries[] = {
+	PROC_NET_FILE("dev", proc_net_dev_read),
+	PROC_NET_FILE("route", proc_net_route_read),
+	PROC_NET_FILE("pnp", proc_net_pnp_read),
+	PROC_NET_FILE("tcp", proc_net_tcp_read),
+	PROC_NET_FILE("udp", proc_net_udp_read),
+	PROC_NET_FILE("raw", proc_net_raw_read),
+	PROC_NET_FILE("unix", proc_net_unix_read),
+	PROC_NET_FILE("tcp6", proc_net_tcp6_read),
+	PROC_NET_FILE("udp6", proc_net_udp6_read),
+	PROC_NET_FILE("if_inet6", proc_net_if_inet6_read),
+	PROC_NET_FILE("ipv6_route", proc_net_ipv6_route_read),
+};
+
+const size_t proc_net_entry_count = sizeof(proc_net_entries) / sizeof(proc_net_entries[0]);

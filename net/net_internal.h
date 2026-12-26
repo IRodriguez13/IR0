@@ -37,9 +37,30 @@ struct net_protocol
     struct net_protocol *next;
 };
 
+struct net;
+
+/* lo of a new namespace, down, and its end (drivers/net/loopback.c). rtnl held. */
+int loopback_net_init(struct net *net);
+void loopback_net_exit(struct net *net);
+
+/*
+ * The inet stack (Rust) of a namespace: its addresses, routes and timers,
+ * made (0 or -ENOMEM) and dropped with the connections left in it.
+ */
+int inet_net_init(struct net *net);
+void inet_net_exit(struct net *net);
+/* What the stack holds for @dev in its namespace goes. rtnl held. */
+void inetdev_destroy(struct net_device *dev);
+/* @dev->net becomes @net, between two received frames. rtnl held. */
+void netdev_set_net(struct net_device *dev, struct net *net);
+/* Have the net_rx thread run a round now. Any context. */
+void net_rx_kick(void);
+
 /* /sys/class/net/<name> (net-sysfs.c). */
 int netdev_register_kobject(struct net_device *dev);
 void netdev_unregister_kobject(struct net_device *dev);
+/* The directory takes the device's new name. */
+int netdev_rename_kobject(struct net_device *dev);
 
 /* Protocol Registration API */
 int net_register_protocol(struct net_protocol *proto);

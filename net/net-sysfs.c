@@ -139,7 +139,14 @@ static ssize_t net_uevent(struct device *d, char *buf, size_t size)
 	return snprintf(buf, size, "INTERFACE=%s\nIFINDEX=%d\n", dev->name, dev->ifindex);
 }
 
-static struct class net_class = { .name = "net", .dev_uevent = net_uevent };
+static struct net *net_namespace(const struct device *d)
+{
+	return ((const struct net_device *)((const char *)d - offsetof(struct net_device, dev)))->net;
+}
+
+static struct class net_class = {
+	.name = "net", .dev_uevent = net_uevent, .namespace = net_namespace,
+};
 
 int netdev_register_kobject(struct net_device *dev)
 {
@@ -152,4 +159,9 @@ int netdev_register_kobject(struct net_device *dev)
 void netdev_unregister_kobject(struct net_device *dev)
 {
 	device_unregister(&dev->dev);
+}
+
+int netdev_rename_kobject(struct net_device *dev)
+{
+	return device_rename(&dev->dev, dev->name);
 }

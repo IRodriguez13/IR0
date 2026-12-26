@@ -5,6 +5,7 @@
 //! any other name answers ENOENT, as Linux does for a family not loaded.
 
 use crate::errno::{Result, EINVAL, ENOENT, EOPNOTSUPP};
+use crate::net::Net;
 use crate::netlink::Sink;
 use crate::nlmsg::{
     attr_value, name_of, u16_at, Header, Msg, Writer, NLMSG_HDRLEN, NLM_F_DUMP, NLM_F_MULTI,
@@ -85,6 +86,6 @@ fn handle(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
 }
 
 /// Answer every request in `req` from port `portid` into `sink`.
-pub(crate) fn rcv(req: &[u8], portid: u32, scratch: &mut [u8], sink: &Sink) {
-    crate::nlmsg::rcv(req, portid, scratch, sink, handle, is_dump);
+pub(crate) fn rcv(_net: &Net, req: &[u8], portid: u32, scratch: &mut [u8], sink: &Sink) {
+    crate::nlmsg::rcv(req, portid, scratch, sink, &handle, is_dump);
 }

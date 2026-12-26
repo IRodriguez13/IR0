@@ -21,6 +21,7 @@
 #include "socket_syscalls.h"
 #include <ir0/errno.h>
 #include <ir0/net.h>
+#include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 #include <ir0/rtnetlink.h>
 #include <ir0/sock_proc.h>
@@ -44,38 +45,71 @@ void net_stack_handle_irq(uint8_t irq)
     (void)irq;
 }
 
-struct net_device *first_net_device(void)
+struct net_device *first_net_device(const struct net *net)
 {
+    (void)net;
     return (struct net_device *)0;
 }
 
-/* Socket ioctls look interfaces up by name; without a stack there are none. */
-struct net_device *dev_get_by_name(const char *name)
+/* The one network namespace there is, with nothing in it. */
+struct net init_net = {
+	.count = { ATOMIC_INIT(1) },
+	.ns = { .inum = PROC_NET_INIT_INO, .ops = &netns_operations },
+};
+
+void get_net(struct net *net)
 {
-    (void)name;
-    return (struct net_device *)0;
+	(void)net;
 }
 
-int dev_change_flags(struct net_device *dev, unsigned int flags)
+void put_net(struct net *net)
 {
-    (void)dev;
-    (void)flags;
-    return -ENODEV;
+	(void)net;
 }
 
-int dev_set_mtu(struct net_device *dev, int new_mtu)
+struct net *current_net(void)
 {
-    (void)dev;
-    (void)new_mtu;
-    return -ENODEV;
+	return &init_net;
 }
 
-int dev_set_mac_address(struct net_device *dev, const uint8_t *addr)
+struct net *task_get_net(struct process *task)
 {
-    (void)dev;
-    (void)addr;
-    return -ENODEV;
+	(void)task;
+	return &init_net;
 }
+
+/* Linux without CONFIG_NET_NS. */
+int copy_net_ns(unsigned long flags, struct net *old, struct net **out)
+{
+	*out = old;
+	return flags & CLONE_NEWNET ? -EINVAL : 0;
+}
+
+static struct ns_common *netns_get(struct process *task)
+{
+	(void)task;
+	return &init_net.ns;
+}
+
+static void netns_put(struct ns_common *ns)
+{
+	(void)ns;
+}
+
+static int netns_install(struct nsproxy *nsproxy, struct ns_common *new)
+{
+	(void)nsproxy;
+	(void)new;
+	return 0;
+}
+
+const struct proc_ns_operations netns_operations = {
+	.name = "net",
+	.type = CLONE_NEWNET,
+	.get = netns_get,
+	.put = netns_put,
+	.install = netns_install,
+};
 
 /* Linux without CONFIG_NET: the socket calls are sys_ni_syscall. */
 int64_t sys_socket(int domain, int type, int protocol)
@@ -217,35 +251,39 @@ int64_t sys_getsockopt(int fd, int level, int optname, void *optval,
 	return -ENOSYS;
 }
 
-int sock_unix_walk(int (*cb)(const struct sock_unix_snap *s, void *ctx),
+int sock_unix_walk(const struct net *net, int (*cb)(const struct sock_unix_snap *s, void *ctx),
 		   void *ctx)
 {
+	(void)net;
 	(void)cb;
 	(void)ctx;
 	return 0;
 }
 
-int sock_tcp_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_tcp_walk(const struct net *net, int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx)
 {
+	(void)net;
 	(void)family;
 	(void)cb;
 	(void)ctx;
 	return 0;
 }
 
-int sock_udp_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_udp_walk(const struct net *net, int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx)
 {
+	(void)net;
 	(void)family;
 	(void)cb;
 	(void)ctx;
 	return 0;
 }
 
-int sock_raw_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_raw_walk(const struct net *net, int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx)
 {
+	(void)net;
 	(void)family;
 	(void)cb;
 	(void)ctx;
