@@ -1,0 +1,30 @@
+# Cases of the conformance suite that do not pass in a browser, besides those
+# of tests/conformance/baseline-arm64.txt, whose format this is
+# (scripts/wasm_conformance.py).
+
+# What the test machine of tests/wasm has not.
+fs_9p_unlink_open_file TCONF  # no 9p transport
+drm_card_version TCONF  # no GPU
+drm_kms_query TCONF  # no GPU
+drm_dumb_buffer TCONF  # no GPU
+drm_modeset TCONF  # no GPU
+drm_atomic_modeset TCONF  # no GPU
+drm_page_flip TCONF  # no GPU
+drm_cursor TCONF  # no GPU
+drm_fbdev_emulation TCONF  # no GPU
+drm_prime_render TCONF  # no GPU
+drm_master_getfb TCONF  # no GPU
+fs_sys_class_device_links TCONF  # no framebuffer
+fs_dev_input_virtio_tablet TCONF  # no virtio bus
+virtio_port_data TCONF  # no virtio bus
+virtio_port_open TCONF  # no virtio bus
+virtio_port_sysfs TCONF  # no virtio bus
+sysfs_devicetree TCONF  # no device tree
+sysfs_input_devices TCONF  # no input device
+net_every_nic_answers TCONF  # no NIC
+net_tcp_echo_over_nic TCONF  # no NIC
+inet6_slaac_over_nic TCONF  # no NIC
+inet6_dad_tentative TCONF  # no NIC
+
+# What the kernel does another way here.
+vdso_clock_gettime_no_syscall FAIL  # the clocksource is the host's clock, which the vDSO cannot read: it makes the system call

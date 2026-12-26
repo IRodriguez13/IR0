@@ -12,13 +12,14 @@
 #   make wasm-tests               the in-kernel test suite
 #
 # With the emulator, that scripts/build_kwemu.sh builds outside this tree;
-# without KWEMU= it is skipped, and says so:
+# without KWEMU= these two are skipped, and say so:
 #   make smoke-wasm-kwemu KWEMU=  compiled programs, static and dynamic
+#   make wasm-conformance KWEMU=  the arm64 conformance suite, as init
 
 WASM_MAKE = $(MAKE) PLATFORM=wasm ARCH=arm64
 
 .PHONY: wasm wasm-run smoke-wasm-boot smoke-wasm-user wasm-tests \
-	smoke-wasm-kwemu
+	smoke-wasm-kwemu wasm-conformance
 wasm:
 	@$(WASM_MAKE) build/wasm/ir0.wasm
 
@@ -43,9 +44,14 @@ wasm-tests:
 	@echo "  of those, not run: $$(grep -ac 'wasm-tests: not run' $(HOST_TMP)/wasm-tests.log) (tests/wasm/ktest_wrap.c)"
 
 ifeq ($(strip $(KWEMU)),)
-smoke-wasm-kwemu:
+smoke-wasm-kwemu wasm-conformance:
 	@echo "- $@: SKIPPED, nothing was tested: it needs KWEMU=/path/of/libkwemu.a (scripts/build_kwemu.sh)"
 else
 smoke-wasm-kwemu: wasm
 	@sh scripts/smoke_wasm.sh kwemu $(HOST_TMP)
+
+wasm-conformance: wasm
+	@$(MAKE) -C tests/conformance ARCH=arm64 conformance
+	@python3 scripts/wasm_conformance.py --log $(HOST_TMP)/wasm-conformance.log \
+		$(if $(CONF_ONLY),--only "$(CONF_ONLY)")
 endif
