@@ -1962,3 +1962,102 @@ int drm_virtgpu_virgl(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+#define DRM_VIRTGPU_GET_CAPS 0x09
+#define VIRTGPU_DRM_CAPSET_VIRGL 1
+
+struct drm_virtgpu_get_caps
+{
+	unsigned int cap_set_id;
+	unsigned int cap_set_ver;
+	unsigned long long addr;
+	unsigned int size;
+	unsigned int pad;
+};
+
+#define DRM_IOCTL_VIRTGPU_GET_CAPS \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_GET_CAPS, \
+	      struct drm_virtgpu_get_caps)
+
+/*
+ * GET_CAPS on the 2D guest: Linux returns ENOSYS when the device has no
+ * capsets (virtio_gpu_get_caps_ioctl(): num_capsets == 0). size 0 is
+ * EINVAL once capsets exist; on 2D the ENOSYS comes first.
+ *
+ * Mesa 25.0.7 (virgl_drm_get_caps): with CAPSET_QUERY_FIX it asks
+ * cap_set_id 2 (VIRGL2) first, size of the caps union, version 0. Linux
+ * returns EINVAL when that capset is missing; Mesa falls back to id 1
+ * (VIRGL). The 2026-12-26 ioctl log printed arg0 0 for GET_CAPS because
+ * the shim only decoded GETPARAM; the first of the two calls was EINVAL.
+ * That is not a size-0 query.
+ */
+int drm_virtgpu_get_caps(void)
+{
+	struct drm_virtgpu_get_caps c = { 0 };
+	unsigned char blob[64];
+	long fd = drm_open_virtio_render();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	c.cap_set_id = VIRTGPU_DRM_CAPSET_VIRGL;
+	c.cap_set_ver = 1;
+	c.addr = (unsigned long)blob;
+	c.size = sizeof(blob);
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &c), ENOSYS);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * GET_CAPS of VIRGL on a 3D device: the blob is copied and has size > 0.
+ * A 2D device has 3D_FEATURES 0, so this case is TCONF there.
+ */
+int drm_virtgpu_capset(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	struct drm_virtgpu_get_caps c = { 0 };
+	unsigned char blob[4096];
+	unsigned int i, nonzero = 0;
+	int value = -1;
+	long fd = drm_open_virtio_render();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	if (value == 0)
+	{
+		EXPECT(S1(SYS_close, fd), 0);
+		return CONF_TCONF;
+	}
+
+	c.cap_set_id = 0;
+	c.cap_set_ver = 1;
+	c.addr = (unsigned long)blob;
+	c.size = sizeof(blob);
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &c), EINVAL);
+
+	c.size = 0;
+	c.cap_set_id = VIRTGPU_DRM_CAPSET_VIRGL;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &c), EINVAL);
+
+	/* Mesa asks version 0 after memset of the ioctl argument. */
+	c.cap_set_ver = 0;
+	c.size = sizeof(blob);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &c), 0);
+	for (i = 0; i < sizeof(blob); i++)
+		nonzero |= blob[i];
+	CHECK(nonzero != 0);
+
+	value = -1;
+	p.param = 7; /* VIRTGPU_PARAM_SUPPORTED_CAPSET_IDs */
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	CHECK((value & (1 << VIRTGPU_DRM_CAPSET_VIRGL)) != 0);
+
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

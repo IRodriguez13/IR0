@@ -56,6 +56,32 @@ pub fn set_virgl(on: bool) {
     unsafe { bindings::virtgpu_set_virgl(on as i32) };
 }
 
+/// Record one capset from GET_CAPSET_INFO (C virtgpu_add_capset()).
+pub fn add_capset(id: u32, max_version: u32, max_size: u32) -> Result {
+    // SAFETY: appends to the C table the ioctl path reads; probe only.
+    from_c(unsafe { bindings::virtgpu_add_capset(id, max_version, max_size) })
+}
+
+/// C GET_CAPS asks the host for a capset blob through the virtqueue.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_get_capset(
+    id: u32,
+    version: u32,
+    dst: *mut u8,
+    len: u32,
+) -> i32 {
+    if dst.is_null() || len == 0 {
+        return crate::errno::EINVAL.to_c();
+    }
+    // SAFETY: C passes a kmalloc() buffer of `len` bytes for this call.
+    let out = unsafe { core::slice::from_raw_parts_mut(dst, len as usize) };
+    match crate::virtio_gpu::get_capset(id, version, out) {
+        Ok(n) => n as i32,
+        Err(err) => err.to_c(),
+    }
+}
+
 /// DRM_FORMAT_XRGB8888 (drm_fourcc.h: fourcc_code('X', 'R', '2', '4')).
 pub const FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 /// DRM_FORMAT_ARGB8888.

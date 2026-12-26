@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! virtio-gpu (virtio 1.x, 5.7), 2D: the control queue, the display modes
-//! the host offers and the cursor queue. The DRM core drives scanout and
-//! the cursor through it.
+//! virtio-gpu (virtio 1.x, 5.7): the control queue, the display modes
+//! the host offers, the cursor queue, and the 3D capsets when VIRGL is
+//! negotiated. The DRM core drives scanout and the cursor through it.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -26,6 +26,8 @@ const TIMEOUT_NS: u64 = 5_000_000_000;
 const CONFIG_EVENTS_READ: usize = 0;
 const CONFIG_EVENTS_CLEAR: usize = 4;
 const CONFIG_NUM_SCANOUTS: usize = 8;
+/// struct virtio_gpu_config.num_capsets (virtio 5.7.4).
+const CONFIG_NUM_CAPSETS: usize = 12;
 /// The host's displays changed: a window of another size, for one.
 const EVENT_DISPLAY: u32 = 1;
 const MAX_SCANOUTS: usize = 16;
@@ -41,6 +43,8 @@ const CMD_SET_SCANOUT: u32 = 0x0103;
 const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 /// struct virtio_gpu_update_cursor: header, pos (scanout, x, y, padding),
@@ -48,6 +52,12 @@ const CMD_MOVE_CURSOR: u32 = 0x0301;
 const CURSOR_CMD_LEN: usize = HDR_LEN + 32;
 const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
+/// Linux virtio_gpu_get_capsets() reads at most this many.
+const MAX_CAPSETS: usize = 16;
+/// Same cap as C virtgpu_add_capset().
+const CAPSET_BYTES_MAX: usize = 256 * 1024;
 /// enum virtio_gpu_formats for DRM's little-endian XRGB8888 and ARGB8888.
 const FORMAT_B8G8R8X8_UNORM: u32 = 2;
 const FORMAT_B8G8R8A8_UNORM: u32 = 1;
@@ -173,6 +183,72 @@ fn header(buf: &mut DmaBuf, kind: u32) {
     buf.write32(20, 0);
 }
 
+/// Linux virtio_gpu_cmd_get_capset_info(): id, max version and max size
+/// of capset index `idx`.
+fn read_capset_info(idx: u32) -> Result<(u32, u32, u32)> {
+    command(
+        |c| {
+            header(c, CMD_GET_CAPSET_INFO);
+            c.write32(HDR_LEN, idx);
+            c.write32(HDR_LEN + 4, 0);
+            HDR_LEN + 8
+        },
+        RESP_OK_CAPSET_INFO,
+        HDR_LEN + 16,
+        |r| (r.read32(HDR_LEN), r.read32(HDR_LEN + 4), r.read32(HDR_LEN + 8)),
+    )
+}
+
+/// Linux virtio_gpu_get_capsets(): ask the host for every capset it named.
+fn load_capsets(count: usize) -> Result {
+    for idx in 0..count.min(MAX_CAPSETS) {
+        let (id, max_version, max_size) = read_capset_info(idx as u32)?;
+        if max_size as usize > CAPSET_BYTES_MAX {
+            return Err(EINVAL);
+        }
+        drm::add_capset(id, max_version, max_size)?;
+        klog::info(
+            c"VIRTIO",
+            format_args!(
+                "gpu: capset {idx} id {id} version {max_version} size {max_size}"
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Linux virtio_gpu_cmd_get_capset(): fill `out` with the host blob.
+pub(crate) fn get_capset(id: u32, version: u32, out: &mut [u8]) -> Result<usize> {
+    if out.is_empty() || out.len() > CAPSET_BYTES_MAX {
+        return Err(EINVAL);
+    }
+    let resp_len = HDR_LEN + out.len();
+    let resp = DmaBuf::zeroed(resp_len)?;
+    let mut guard = GPU.messages.lock();
+    let msgs = guard.as_mut().ok_or(ENODEV)?;
+    header(&mut msgs.command, CMD_GET_CAPSET);
+    msgs.command.write32(HDR_LEN, id);
+    msgs.command.write32(HDR_LEN + 4, version);
+    let cmd = Buf {
+        phys: msgs.command.phys(0),
+        len: (HDR_LEN + 8) as u32,
+        device_writes: false,
+    };
+    let back = Buf {
+        phys: resp.phys(0),
+        len: resp_len as u32,
+        device_writes: true,
+    };
+    GPU.channel
+        .call_on(CONTROLQ, &[cmd, back], Wait::Timeout(TIMEOUT_NS))?;
+    if resp.read32(0) != RESP_OK_CAPSET {
+        return Err(EIO);
+    }
+    let n = out.len();
+    resp.read_bytes(HDR_LEN, &mut out[..n]);
+    Ok(n)
+}
+
 fn read_display_info(count: usize) -> Result {
     let modes = command(
         |c| {
@@ -266,10 +342,14 @@ pub fn probe(transport: Transport) -> Result {
         }
     };
     let count = (transport.config_read32(CONFIG_NUM_SCANOUTS) as usize).min(MAX_SCANOUTS);
+    let num_capsets = transport.config_read32(CONFIG_NUM_CAPSETS) as usize;
     CARD.set_parent(transport.sysfs_device());
     *GPU.messages.lock() = Some(messages);
     GPU.channel.start_with_config(transport, &[QUEUE_SIZE, CURSOR_QUEUE_SIZE], c"virtio-gpu")?;
     read_display_info(count)?;
+    if num_capsets != 0 {
+        load_capsets(num_capsets)?;
+    }
     for output in OUTPUTS.iter().take(count.min(MAX_OUTPUTS)) {
         CARD.add_output(output, &FORMATS, &CURSOR_FORMATS)?;
     }
