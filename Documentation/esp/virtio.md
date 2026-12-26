@@ -4,7 +4,7 @@
 > **Fuente de verdad:** [`../virtio.md`](../virtio.md), `make smoke-hostshare-9p`,
 > `make smoke-session-chaos`, `make smoke-nic-reach-virtio`
 
-virtio-blk, virtio-9p, virtio-gpu y virtio-net usan el núcleo virtio 1.x en
+virtio-blk, virtio-9p, virtio-gpu, virtio-net y virtio-console usan el núcleo virtio 1.x en
 Rust: sólo dispositivos modernos (los transicionales de QEMU se manejan por su
 interfaz moderna), por interrupciones (MSI-X en PCI, línea del GIC en
 virtio-mmio):
@@ -38,6 +38,15 @@ Gates: `make smoke-hostshare-9p`, `make smoke-session-chaos`.
 ## Red virtio
 
 `make smoke-nic-reach-virtio` → `F8_NIC_REACH_OK` + `NIC_PING_REPLY_OK`.
+
+## Puertos virtio-console (canales con el host, portapapeles)
+
+`/dev/vportNpM` es el puerto M del dispositivo N; su nombre está en
+`/sys/class/virtio-ports/vportNpM/name` y udev crea `/dev/virtio-ports/<nombre>`.
+Sin terminal `hvc`. El portapapeles usa `-chardev qemu-vdagent,clipboard=on` con
+el puerto `com.redhat.spice.0` y `spice-vdagent` en el guest; la pantalla de QEMU
+tiene que pasarlo al host (VNC y D-Bus sí; GTK sólo si se compiló con
+`--enable-gtk-clipboard`; el paquete 8.2.2 de Ubuntu no lo está).
 
 ## Chaos de sesión
 

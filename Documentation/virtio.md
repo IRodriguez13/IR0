@@ -7,7 +7,7 @@
 > **Source of truth:** `drivers/virtio/net.rs`, `fs/9p/hostshare_9p.c`,  
 > `scripts/run_qemu.sh`, [`HOSTSHARE_PRODUCT.md`](HOSTSHARE_PRODUCT.md)
 
-virtio-blk, virtio-9p, virtio-gpu and virtio-net run on the virtio 1.x core in Rust
+virtio-blk, virtio-9p, virtio-gpu, virtio-net and virtio-console run on the virtio 1.x core in Rust
 (`rust/kernel/virtio`, `drivers/virtio/*.rs`): modern devices only
 (`disable-legacy=on` on PCI, `virtio-mmio.force-legacy=false` on arm64),
 interrupt driven (MSI-X on PCI, the GIC line on virtio-mmio).
@@ -106,6 +106,33 @@ qemu-system-x86_64 ... \
 
 Then in guest: `ifconfig`, `route`, `ping -c 3 10.0.2.2` (user-net gateway).
 Default product images often use RTL8139; virtio-net is the alternate NIC path.
+
+## virtio-console ports (host channels, clipboard)
+
+`drivers/virtio/console.rs` drives virtio-serial devices with
+`VIRTIO_CONSOLE_F_MULTIPORT`. Port M of device N is `/dev/vportNpM`; its name is
+`/sys/class/virtio-ports/vportNpM/name`, from which udev makes
+`/dev/virtio-ports/<name>` (the kernel does not). One open at a time; with the
+host end closed `read` returns 0, `poll` says `POLLHUP` and a write waits, as on
+Linux. There is no `hvc` terminal: `virtconsole` ports cannot be opened.
+
+A port wired to a host socket, and the clipboard agent's port:
+
+```bash
+qemu-system-x86_64 ... \
+  -device virtio-serial-pci \
+  -chardev socket,id=c0,path=/tmp/port.sock,server=on,wait=off \
+  -device virtserialport,chardev=c0,name=org.test.0 \
+  -chardev qemu-vdagent,id=vdagent,clipboard=on \
+  -device virtserialport,chardev=vdagent,name=com.redhat.spice.0
+```
+
+The guest runs `spice-vdagentd` and, in the X session, `spice-vdagent`. The
+agent gives QEMU the guest's clipboard; the display QEMU shows must hand it to
+the host. VNC and D-Bus displays do; `-display gtk` only in a QEMU built with
+`--enable-gtk-clipboard` (the Ubuntu 8.2.2 package is not).
+
+Test: the `virtio_port_*` conformance cases.
 
 ## Session chaos (coherence)
 
