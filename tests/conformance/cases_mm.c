@@ -25,6 +25,8 @@
 #define PRESSURE_EXTRA (32L << 20)
 #define PRESSURE_WORKERS 2
 #define PRESSURE_WAIT_MS 300000L
+/* How long a worker waits for the others to write; then one of them died. */
+#define PRESSURE_BARRIER_MS 60000L
 #define PG RT_PAGE
 #define SWAP_PAGES 64
 /* getauxval(AT_MINSIGSTKSZ), and the Linux MINSIGSTKSZ floor. */
@@ -1504,12 +1506,20 @@ static long pressure_disk(const char **name, unsigned char *page)
 	return -1;
 }
 
+/* What the workers share. */
+struct pressure
+{
+	long swapped;		/* swap was seen in use */
+	long written;		/* workers that wrote all their pages */
+};
+
 /*
  * One of the workers: @pages pages of its own, each written with its
- * number, then read back twice while the others push them out. 0 when all
- * came back; *@swapped is set once swap is seen in use.
+ * number, then read back twice while the others push them out. None reads
+ * before all have written: one that ended early would give its RAM back, and
+ * the rest would fit without swap. 0 when all came back.
  */
-static int pressure_worker(long pages, long salt, volatile long *swapped)
+static int pressure_worker(long pages, long salt, struct pressure *shared)
 {
 	volatile long *p;
 	struct sysinfo si;
@@ -1527,8 +1537,15 @@ static int pressure_worker(long pages, long salt, volatile long *swapped)
 		p[i * (PG / 8)] = salt + i;
 		p[i * (PG / 8) + PG / 8 - 1] = ~(salt + i);
 	}
+	__atomic_add_fetch(&shared->written, 1, __ATOMIC_ACQ_REL);
+	for (i = 0; __atomic_load_n(&shared->written, __ATOMIC_ACQUIRE) < PRESSURE_WORKERS; i++)
+	{
+		if (i == PRESSURE_BARRIER_MS / 10)
+			return 3;
+		rt_sleep_ms(10);
+	}
 	if (S1(SYS_sysinfo, &si) == 0 && si.freeswap < si.totalswap)
-		*swapped = 1;
+		__atomic_store_n(&shared->swapped, 1, __ATOMIC_RELEASE);
 	for (pass = 0; pass < 2; pass++)
 	{
 		/* TAP diagnostics: the runner sees the slow work go on. */
@@ -1540,7 +1557,7 @@ static int pressure_worker(long pages, long salt, volatile long *swapped)
 				return 1;
 		}
 		if (S1(SYS_sysinfo, &si) == 0 && si.freeswap < si.totalswap)
-			*swapped = 1;
+			__atomic_store_n(&shared->swapped, 1, __ATOMIC_RELEASE);
 	}
 	return 0;
 }
@@ -1553,11 +1570,11 @@ static int pressure_worker(long pages, long salt, volatile long *swapped)
 int mm_swap_pressure(void)
 {
 	long pids[PRESSURE_WORKERS];
-	volatile long *swapped;
+	struct pressure *shared;
 	struct sysinfo si;
 	const char *area = NULL;
 	long swap_pages;
-	long shared;
+	long shared_page;
 	long pages;
 	long page;
 	long fd;
@@ -1579,14 +1596,14 @@ int mm_swap_pressure(void)
 	pages = (long)((si.freeram * si.mem_unit + PRESSURE_EXTRA) / PG / PRESSURE_WORKERS);
 	/* Room to spare in swap: what does not fit in RAM must fit there. */
 	CHECK((long)(PRESSURE_EXTRA / PG) < swap_pages / 2);
-	OK(shared, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
-		      MAP_SHARED | MAP_ANONYMOUS, -1, 0));
-	swapped = (volatile long *)shared;
+	OK(shared_page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+			   MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	shared = (struct pressure *)shared_page;
 	for (i = 0; i < PRESSURE_WORKERS; i++)
 	{
 		pids[i] = rt_fork();
 		if (pids[i] == 0)
-			rt_exit(pressure_worker(pages, (long)(i + 1) << 40, swapped));
+			rt_exit(pressure_worker(pages, (long)(i + 1) << 40, shared));
 	}
 	for (i = 0; i < PRESSURE_WORKERS; i++)
 	{
@@ -1598,14 +1615,14 @@ int mm_swap_pressure(void)
 		if (conf_check(status, 0, "pressure worker wait status", __LINE__))
 			result = CONF_FAIL;
 	}
-	if (conf_check_cond(*swapped != 0, "swap in use under pressure", __LINE__))
+	if (conf_check_cond(shared->swapped != 0, "swap in use under pressure", __LINE__))
 		result = CONF_FAIL;
 	/* Every slot is free again once the workers are gone. */
 	OK(i, S1(SYS_sysinfo, &si));
 	EXPECT((long)si.freeswap, (long)si.totalswap);
 	EXPECT(S1(SYS_swapoff, area), 0);
 	EXPECT(S1(SYS_close, fd), 0);
-	EXPECT(S2(SYS_munmap, shared, PG), 0);
+	EXPECT(S2(SYS_munmap, shared_page, PG), 0);
 	EXPECT(S2(SYS_munmap, page, PG), 0);
 	return result;
 }
