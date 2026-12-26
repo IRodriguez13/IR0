@@ -1,0 +1,247 @@
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: cases_cgroup.c
+ * Description: The cgroup v2 filesystem (Linux Documentation/admin-guide/
+ *              cgroup-v2.rst): mounting it, making and removing groups,
+ *              moving processes, what fork inherits, cgroup.events and
+ *              /proc/<pid>/cgroup.
+ */
+
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#include "conf.h"
+
+#include <sys/stat.h>
+#include <sys/statfs.h>
+
+#define CG "/sys/fs/cgroup"
+#define CGROUP2_SUPER_MAGIC_ 0x63677270L
+#define CG_WAIT_MS 5000L
+
+static char g_cg[4096];
+
+/* The hierarchy on /sys/fs/cgroup; mounting it again there changes nothing. */
+static long cg_mount(void)
+{
+	return S5(SYS_mount, "cgroup2", CG, "cgroup2", 0, 0);
+}
+
+/* The whole of a small file into g_cg; its length or -errno. */
+static long cg_read(const char *path)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long len = 0;
+
+	if (fd < 0)
+		return fd;
+	for (;;)
+	{
+		long n = S3(SYS_read, fd, g_cg + len, (long)sizeof(g_cg) - 1 - len);
+
+		if (n <= 0)
+			break;
+		len += n;
+	}
+	(void)S1(SYS_close, fd);
+	g_cg[len] = '\0';
+	return len;
+}
+
+/* As `echo text > path`: what write(2) returned, or the open's -errno. */
+static long cg_write(const char *path, const char *text)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_WRONLY | O_TRUNC, 0);
+	long ret;
+
+	if (fd < 0)
+		return fd;
+	ret = S3(SYS_write, fd, text, (long)rt_strlen(text));
+	(void)S1(SYS_close, fd);
+	return ret;
+}
+
+/* A pid into a cgroup file: 0 when all of it was taken, else -errno. */
+static long cg_write_pid(const char *path, long pid)
+{
+	char num[24] = "";
+	long ret;
+
+	rt_catn(num, sizeof(num), pid);
+	ret = cg_write(path, num);
+	return ret == (long)rt_strlen(num) ? 0 : ret;
+}
+
+static int cg_is(const char *path, const char *want)
+{
+	return cg_read(path) == (long)rt_strlen(want) && rt_streq(g_cg, want);
+}
+
+static long cg_stat(const char *path, struct stat *st)
+{
+	return S4(SYS_newfstatat, AT_FDCWD, path, st, 0);
+}
+
+/*
+ * cgroup2 mounts on /sys/fs/cgroup, a directory sysfs has; statfs says
+ * CGROUP2_SUPER_MAGIC and /proc/filesystems lists it as nodev. The root
+ * has no cgroup.type, cgroup.events or limits (CFTYPE_NOT_ON_ROOT).
+ */
+int cgroup_mount_root(void)
+{
+	struct statfs sfs;
+	struct stat st;
+
+	EXPECT(cg_stat(CG, &st), 0);
+	CHECK(S_ISDIR(st.st_mode));
+	EXPECT(cg_mount(), 0);
+	EXPECT(S2(SYS_statfs, CG, &sfs), 0);
+	EXPECT((long)sfs.f_type, CGROUP2_SUPER_MAGIC_);
+	CHECK(cg_read("/proc/filesystems") > 0);
+	CHECK(rt_memeq(g_cg, "nodev", 5));
+	{
+		const char *p = g_cg;
+		int seen = 0;
+
+		for (; *p; p++)
+		{
+			if (rt_memeq(p, "nodev\tcgroup2\n", 14))
+				seen = 1;
+		}
+		CHECK(seen);
+	}
+	EXPECT(cg_stat(CG "/cgroup.procs", &st), 0);
+	CHECK(S_ISREG(st.st_mode));
+	EXPECT(cg_stat(CG "/cgroup.threads", &st), 0);
+	EXPECT(cg_stat(CG "/cgroup.subtree_control", &st), 0);
+	EXPECT(cg_stat(CG "/cgroup.stat", &st), 0);
+	CHECK(cg_is(CG "/cgroup.controllers", "\n"));
+	EXPECT_ERR(cg_stat(CG "/cgroup.type", &st), ENOENT);
+	EXPECT_ERR(cg_stat(CG "/cgroup.events", &st), ENOENT);
+	EXPECT_ERR(cg_stat(CG "/cgroup.max.depth", &st), ENOENT);
+	EXPECT_ERR(cg_stat(CG "/cgroup.max.descendants", &st), ENOENT);
+	return CONF_PASS;
+}
+
+/*
+ * mkdir makes a group with its files; rmdir of one with children is
+ * EBUSY. A group name can not be a file name; a read-only file is EACCES
+ * to open for writing, even for root.
+ */
+int cgroup_mkdir_rmdir(void)
+{
+	struct stat st;
+
+	EXPECT(cg_mount(), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_a", 0755), 0);
+	EXPECT(cg_stat(CG "/conf_a", &st), 0);
+	CHECK(S_ISDIR(st.st_mode));
+	EXPECT_ERR(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_a", 0755), EEXIST);
+	EXPECT_ERR(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_a/cgroup.procs", 0755), EEXIST);
+	CHECK(cg_is(CG "/conf_a/cgroup.type", "domain\n"));
+	CHECK(cg_is(CG "/conf_a/cgroup.events", "populated 0\nfrozen 0\n"));
+	CHECK(cg_is(CG "/conf_a/cgroup.max.depth", "max\n"));
+	CHECK(cg_is(CG "/conf_a/cgroup.max.descendants", "max\n"));
+	CHECK(cg_is(CG "/conf_a/cgroup.procs", ""));
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_a/b", 0755), 0);
+	CHECK(cg_is(CG "/conf_a/cgroup.stat",
+		    "nr_descendants 1\nnr_dying_descendants 0\n"));
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, CG "/conf_a/cgroup.events", O_WRONLY, 0),
+		   EACCES);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_a", AT_REMOVEDIR), EBUSY);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_a/b", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_a", AT_REMOVEDIR), 0);
+	EXPECT_ERR(cg_stat(CG "/conf_a", &st), ENOENT);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_a", AT_REMOVEDIR), ENOENT);
+	return CONF_PASS;
+}
+
+/*
+ * A forked child written to cgroup.procs moves there: the group lists
+ * it, is populated and can not be removed; its exit leaves it empty
+ * (populated 0). A thread does not move between domain groups alone.
+ */
+int cgroup_move_forked_child(void)
+{
+	char path[64] = "/proc/";
+	int status = 0;
+	int p[2];
+	long pid;
+	long r;
+	char c;
+
+	EXPECT(cg_mount(), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_m", 0755), 0);
+	OK(r, S2(SYS_pipe2, p, 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		(void)S1(SYS_close, p[1]);
+		(void)S3(SYS_read, p[0], &c, 1);
+		rt_exit(0);
+	}
+	EXPECT(S1(SYS_close, p[0]), 0);
+	EXPECT(cg_write_pid(CG "/conf_m/cgroup.procs", pid), 0);
+	CHECK(cg_read(CG "/conf_m/cgroup.procs") > 0 && rt_atol(g_cg) == pid);
+	CHECK(cg_read(CG "/conf_m/cgroup.threads") > 0 && rt_atol(g_cg) == pid);
+	CHECK(cg_is(CG "/conf_m/cgroup.events", "populated 1\nfrozen 0\n"));
+	rt_catn(path, sizeof(path), pid);
+	rt_cat(path, sizeof(path), "/cgroup");
+	CHECK(cg_is(path, "0::/conf_m\n"));
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_m", AT_REMOVEDIR), EBUSY);
+	EXPECT_ERR(cg_write_pid(CG "/cgroup.threads", pid), EOPNOTSUPP);
+	EXPECT_ERR(cg_write(CG "/conf_m/cgroup.procs", "-1"), ESRCH);
+	EXPECT_ERR(cg_write(CG "/conf_m/cgroup.procs", "x"), EINVAL);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	CHECK(cg_is(CG "/conf_m/cgroup.events", "populated 0\nfrozen 0\n"));
+	CHECK(cg_is(CG "/conf_m/cgroup.procs", ""));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_m", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/*
+ * /proc/self/cgroup names the group; writing 0 moves the writer, and a
+ * child forked there starts there too.
+ */
+int cgroup_fork_inherits(void)
+{
+	int status = 0;
+	long pid;
+
+	EXPECT(cg_mount(), 0);
+	CHECK(cg_is("/proc/self/cgroup", "0::/\n"));
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_f", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_f/in", 0755), 0);
+	EXPECT(cg_write(CG "/conf_f/in/cgroup.procs", "0"), 1);
+	CHECK(cg_is("/proc/self/cgroup", "0::/conf_f/in\n"));
+	CHECK(cg_is(CG "/conf_f/cgroup.events", "populated 1\nfrozen 0\n"));
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(cg_is("/proc/self/cgroup", "0::/conf_f/in\n") ? 0 : 1);
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	EXPECT(cg_write(CG "/cgroup.procs", "0\n"), 2);
+	CHECK(cg_is("/proc/self/cgroup", "0::/\n"));
+	CHECK(cg_is(CG "/conf_f/cgroup.events", "populated 0\nfrozen 0\n"));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_f/in", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_f", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/*
+ * No controller is available: enabling one Linux knows is ENOENT, a name
+ * it does not know EINVAL, and disabling one changes nothing.
+ */
+int cgroup_subtree_control(void)
+{
+	EXPECT(cg_mount(), 0);
+	EXPECT_ERR(cg_write(CG "/cgroup.subtree_control", "+memory"), ENOENT);
+	EXPECT_ERR(cg_write(CG "/cgroup.subtree_control", "+cpu +pids"), ENOENT);
+	EXPECT_ERR(cg_write(CG "/cgroup.subtree_control", "+nosuch"), EINVAL);
+	EXPECT(cg_write(CG "/cgroup.subtree_control", "-memory"), 7);
+	CHECK(cg_is(CG "/cgroup.subtree_control", "\n"));
+	return CONF_PASS;
+}

@@ -509,6 +509,11 @@ CONF_CASE(proc_oom_score_adj_child)
 CONF_CASE(proc_clone3)
 CONF_CASE(proc_close_range)
 CONF_CASE(fs_fadvise_readahead)
+CONF_CASE(cgroup_mount_root)
+CONF_CASE(cgroup_mkdir_rmdir)
+CONF_CASE(cgroup_move_forked_child)
+CONF_CASE(cgroup_fork_inherits)
+CONF_CASE(cgroup_subtree_control)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.
