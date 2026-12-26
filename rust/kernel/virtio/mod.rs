@@ -113,8 +113,10 @@ impl Transport {
         each!(self, t => t.notify(queue.index()))
     }
 
-    /// First thing in the interrupt handler.
-    pub fn ack_interrupt(&self) {
+    /// First thing in the interrupt handler. False: another device on the
+    /// line raised it, there is nothing to do.
+    #[must_use]
+    pub fn ack_interrupt(&self) -> bool {
         each!(self, t => t.ack_interrupt())
     }
 

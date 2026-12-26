@@ -119,12 +119,12 @@ impl Handler for Card {
     /// input_event() takes the device's own lock, which ranks above it.
     fn handle(&self) {
         let mut batch = [Event::default(); EVENT_SLOTS as usize];
+        if !self.events.lock().as_ref().is_some_and(|ev| ev.transport.ack_interrupt()) {
+            return;
+        }
         loop {
             let (n, dev) = match self.events.lock().as_mut() {
-                Some(ev) => {
-                    ev.transport.ack_interrupt();
-                    (ev.service(&mut batch), ev.dev)
-                }
+                Some(ev) => (ev.service(&mut batch), ev.dev),
                 None => return,
             };
             if let Some(dev) = dev {

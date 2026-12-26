@@ -157,10 +157,10 @@ impl Tx {
 
 impl Handler for Card {
     fn handle(&self) {
-        if let Some(tx) = self.tx.lock().as_ref() {
-            tx.transport.ack_interrupt();
+        let ours = self.tx.lock().as_ref().is_some_and(|tx| tx.transport.ack_interrupt());
+        if ours {
+            self.service();
         }
-        self.service();
     }
 }
 

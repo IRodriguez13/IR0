@@ -118,8 +118,10 @@ impl MmioTransport {
     }
 
     /// Take the interrupt: the line stays raised until it is acknowledged.
-    pub fn ack_interrupt(&self) {
+    /// False: the device had not raised it.
+    pub fn ack_interrupt(&self) -> bool {
         let pending = self.regs.read32(INTERRUPT_STATUS);
         self.regs.write32(INTERRUPT_ACK, pending);
+        pending != 0
     }
 }

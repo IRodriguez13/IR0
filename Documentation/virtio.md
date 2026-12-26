@@ -10,13 +10,14 @@
 virtio-blk, virtio-9p, virtio-gpu, virtio-net and virtio-console run on the virtio 1.x core in Rust
 (`rust/kernel/virtio`, `drivers/virtio/*.rs`): modern devices only
 (`disable-legacy=on` on PCI, `virtio-mmio.force-legacy=false` on arm64),
-interrupt driven (MSI-X on PCI, the GIC line on virtio-mmio).
+interrupt driven (MSI-X on PCI, or the shared INTx line for a device
+without it, as `-nic user,model=virtio-net-pci` makes; the GIC line on virtio-mmio).
 Two product paths matter for day-to-day use:
 
 | Device | Guest view | What it is for |
 |--------|------------|----------------|
 | **virtio-9p-pci** | `mount -t 9p ir0share /mnt/host` | Host directory ↔ guest files (drop ELF, edit, chaos R/W) |
-| **virtio-net** (`-pci` / `-device`) | `eth<n>` | The NIC on arm64 `virt`; on x86-64 the alternate to RTL8139 |
+| **virtio-net** (`-pci` / `-device`) | `eth<n>` | The NIC on arm64 `virt`; on x86-64 the alternate to RTL8139 and e1000 |
 
 **Not** in scope yet: virtiofs/FUSE, VirtualBox shares.
 

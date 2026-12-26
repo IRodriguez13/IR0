@@ -6,13 +6,13 @@
 
 virtio-blk, virtio-9p, virtio-gpu, virtio-net y virtio-console usan el núcleo virtio 1.x en
 Rust: sólo dispositivos modernos (los transicionales de QEMU se manejan por su
-interfaz moderna), por interrupciones (MSI-X en PCI, línea del GIC en
-virtio-mmio):
+interfaz moderna), por interrupciones (MSI-X en PCI, o la línea INTx
+compartida si el dispositivo no lo tiene; línea del GIC en virtio-mmio):
 
 | Dispositivo | En el guest | Para qué |
 |-------------|-------------|----------|
 | **virtio-9p-pci** | `mount -t 9p ir0share /mnt/host` | Directorio del host ↔ archivos guest |
-| **virtio-net** (`-pci` / `-device`) | `eth<n>` | La NIC en arm64 `virt`; en x86-64 alternativa a RTL8139 |
+| **virtio-net** (`-pci` / `-device`) | `eth<n>` | La NIC en arm64 `virt`; en x86-64 alternativa a RTL8139 y e1000 |
 
 Fuera de alcance: virtiofs/FUSE, virtio-blk como root, VirtualBox shares.
 

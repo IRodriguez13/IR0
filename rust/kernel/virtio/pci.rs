@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! virtio over PCI, the modern interface (virtio 1.x, 4.1): the structures
-//! that vendor capabilities point at, and one MSI-X vector per device.
+//! that vendor capabilities point at, and one MSI-X vector per device, or its
+//! INTx line without one (Linux vp_find_vqs()).
 
-use crate::errno::{Result, EIO, ENODEV};
+use crate::errno::{Result, EIO, ENODEV, ENXIO};
 use crate::irq::Msi;
 use crate::mmio::Regs;
 use crate::pci::{Function, Msix};
@@ -24,6 +25,7 @@ const CAP_LENGTH: u8 = 12;
 const CAP_NOTIFY_MULTIPLIER: u8 = 16;
 const CFG_COMMON: u8 = 1;
 const CFG_NOTIFY: u8 = 2;
+const CFG_ISR: u8 = 3;
 const CFG_DEVICE: u8 = 4;
 
 // struct virtio_pci_common_cfg
@@ -54,8 +56,31 @@ pub struct PciTransport {
     notify: Regs,
     notify_multiplier: u32,
     device: Option<Regs>,
-    msix: Msix,
-    msi: Msi,
+    interrupt: Interrupt,
+}
+
+/// How the device interrupts.
+enum Interrupt {
+    /// A message of its own, through its MSI-X table.
+    Message { msix: Msix, msi: Msi },
+    /// Its INTx pin, on a line that other functions may raise too. The ISR
+    /// status byte tells: not 0 when this device did, and reading it lowers
+    /// the pin.
+    Line { irq: u32, isr: Regs },
+}
+
+impl Interrupt {
+    /// A device has no MSI-X capability in QEMU with vectors=0, which is
+    /// what -nic gives, and in VirtualBox.
+    fn of(function: &Function, isr: Option<Regs>) -> Result<Self> {
+        let message = || -> Result<Self> {
+            Ok(Self::Message { msix: function.msix()?, msi: Msi::alloc()? })
+        };
+        message().or_else(|_| {
+            let irq = function.irq_line().ok_or(ENXIO)?;
+            Ok(Self::Line { irq, isr: isr.ok_or(ENODEV)? })
+        })
+    }
 }
 
 /// The virtio device type of `f`, if it is a virtio device.
@@ -71,13 +96,14 @@ pub fn device_type(f: &Function) -> Option<u32> {
 }
 
 impl PciTransport {
-    /// Map the structures of `f` and give it an MSI-X vector. ENODEV: not
-    /// a modern virtio device, or one without MSI-X.
+    /// Map the structures of `function` and find its interrupt. ENODEV: not
+    /// a modern virtio device. ENXIO: it has nothing to interrupt with.
     pub fn new(function: Function) -> Result<Self> {
         let device_id = device_type(&function).ok_or(ENODEV)?;
         let mut common = None;
         let mut notify = None;
         let mut device = None;
+        let mut isr = None;
         let mut notify_multiplier = 0;
         for (id, cap) in function.capabilities() {
             if id != CAP_VENDOR {
@@ -97,6 +123,7 @@ impl PciTransport {
                     notify_multiplier = function.read32(cap + CAP_NOTIFY_MULTIPLIER);
                     notify = Some(Regs::map(base, len)?)
                 }
+                CFG_ISR if isr.is_none() && len > 0 => isr = Some(Regs::map(base, len)?),
                 CFG_DEVICE if device.is_none() => device = Some(Regs::map(base, len)?),
                 _ => {}
             }
@@ -104,8 +131,7 @@ impl PciTransport {
         let (Some(common), Some(notify)) = (common, notify) else {
             return Err(ENODEV);
         };
-        let msix = function.msix()?;
-        let msi = Msi::alloc()?;
+        let interrupt = Interrupt::of(&function, isr)?;
         function.enable();
         Ok(Self {
             function,
@@ -115,8 +141,7 @@ impl PciTransport {
             notify,
             notify_multiplier,
             device,
-            msix,
-            msi,
+            interrupt,
         })
     }
 
@@ -125,7 +150,10 @@ impl PciTransport {
     }
 
     pub fn irq(&self) -> u32 {
-        self.msi.irq()
+        match &self.interrupt {
+            Interrupt::Message { msi, .. } => msi.irq(),
+            Interrupt::Line { irq, .. } => *irq,
+        }
     }
 
     pub fn status(&self) -> u8 {
@@ -174,9 +202,9 @@ impl PciTransport {
 
     /// Route the configuration interrupt and the device's messages before
     /// the first queue: the vector must be set while it is disabled.
-    fn route_vector(&self) -> Result {
-        self.msix.route(VECTOR, &self.msi)?;
-        self.msix.enable();
+    fn route_vector(&self, msix: &Msix, msi: &Msi) -> Result {
+        msix.route(VECTOR, msi)?;
+        msix.enable();
         self.common.write16(MSIX_CONFIG, VECTOR);
         if self.common.read16(MSIX_CONFIG) == NO_VECTOR {
             return Err(EIO);
@@ -185,14 +213,17 @@ impl PciTransport {
     }
 
     pub fn queue_enable(&self, index: u16, size: u16, rings: (u64, u64, u64)) -> Result {
-        if index == 0 {
-            self.route_vector()?;
+        if let (0, Interrupt::Message { msix, msi }) = (index, &self.interrupt) {
+            self.route_vector(msix, msi)?;
         }
         self.common.write16(QUEUE_SELECT, index);
         self.common.write16(QUEUE_SIZE, size);
-        self.common.write16(QUEUE_MSIX_VECTOR, VECTOR);
-        if self.common.read16(QUEUE_MSIX_VECTOR) == NO_VECTOR {
-            return Err(EIO);
+        // The reset left every queue at NO_VECTOR, as the line wants it.
+        if let Interrupt::Message { .. } = self.interrupt {
+            self.common.write16(QUEUE_MSIX_VECTOR, VECTOR);
+            if self.common.read16(QUEUE_MSIX_VECTOR) == NO_VECTOR {
+                return Err(EIO);
+            }
         }
         self.common.write64(QUEUE_DESC, rings.0);
         self.common.write64(QUEUE_DRIVER, rings.1);
@@ -207,12 +238,20 @@ impl PciTransport {
         self.notify.write16(off, index);
     }
 
-    /// MSI-X messages need no acknowledgement at the device.
-    pub fn ack_interrupt(&self) {}
+    /// Only the device's own messages come, and need no acknowledgement; on
+    /// a line, false says that another function raised it.
+    pub fn ack_interrupt(&self) -> bool {
+        match &self.interrupt {
+            Interrupt::Message { .. } => true,
+            Interrupt::Line { isr, .. } => isr.read8(0) != 0,
+        }
+    }
 
     /// Stop the messages, before the IRQ is freed.
     pub fn shutdown(&self) {
         self.set_status(0);
-        self.msix.disable();
+        if let Interrupt::Message { msix, .. } = &self.interrupt {
+            msix.disable();
+        }
     }
 }

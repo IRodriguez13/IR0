@@ -159,7 +159,9 @@ impl Handler for Channel {
         let Some(link) = guard.as_mut() else {
             return;
         };
-        link.transport.ack_interrupt();
+        if !link.transport.ack_interrupt() {
+            return;
+        }
         for (queue, lane) in link.queues.iter_mut().zip(self.lanes.iter()) {
             let Some(queue) = queue.as_mut() else {
                 continue;
