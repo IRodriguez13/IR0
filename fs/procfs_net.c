@@ -8,6 +8,7 @@
  */
 
 #include "procfs_internal.h"
+#include <ir0/capability.h>
 #include <ir0/netdevice.h>
 #include <ir0/socket.h>
 
@@ -338,7 +339,8 @@ int proc_net_unix_read(char *buf, size_t count)
 
 /*
  * /proc/sys/net/ipv4/ping_group_range: the groups that may make ping
- * sockets (net/ping.rs). Root writes it, as the 0644 file of Linux.
+ * sockets (net/ping.rs). Root or CAP_NET_ADMIN writes it (Linux
+ * net_ctl_permissions()).
  */
 int proc_sys_net_ipv4_ping_group_range_read(char *buf, size_t count)
 {
@@ -356,7 +358,7 @@ int proc_sys_net_ipv4_ping_group_range_write(const char *buf, size_t count)
 #if CONFIG_ENABLE_NETWORKING
 	int err;
 
-	if (!ir0_cred_is_root())
+	if (ir0_current_cred()->euid != ROOT_UID && !capable(CAP_NET_ADMIN))
 		return -EACCES;
 	err = ping_group_range_store(buf, count);
 	return err ? err : (int)count;

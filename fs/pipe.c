@@ -7,6 +7,7 @@
  * Description: IPC pipes — refcount, EOF/EPIPE, KTM lifecycle events
  */
 
+#include <ir0/capability.h>
 #include <ir0/pipe.h>
 #include <ir0/spinlock.h>
 #include <ir0/kmem.h>
@@ -88,10 +89,10 @@ static int too_many_pipe_buffers_hard(unsigned long user_bufs)
 	return pipe_user_pages_hard && user_bufs > pipe_user_pages_hard;
 }
 
-/* Linux pipe_is_unprivileged_user(): root ignores the pipe limits. */
+/* Linux pipe_is_unprivileged_user(): the per-user page limits hold. */
 static int pipe_is_unprivileged_user(void)
 {
-	return !ir0_cred_is_root();
+	return !capable(CAP_SYS_RESOURCE) && !capable(CAP_SYS_ADMIN);
 }
 
 /* With pipe_lock held: does a queued byte live in page @idx? */
@@ -260,7 +261,8 @@ pipe_t *pipe_create(void)
 	init_waitqueue_head(&pipe->wr_wait);
 	pipe->user = cred ? cred->uid : 0;
 	pipe->pipe_id = get_next_ino();
-	if (bufs * PIPE_SLOT_SIZE > pipe_max_size && unprivileged)
+	if (bufs * PIPE_SLOT_SIZE > pipe_max_size &&
+	    !capable(CAP_SYS_RESOURCE))
 		bufs = pipe_max_size / PIPE_SLOT_SIZE;
 
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
@@ -804,9 +806,9 @@ static char *pipe_move_pages(pipe_t *pipe, char **pages, size_t size,
 
 /*
  * pipe_set_size - Linux pipe_set_size(): @size rounds up to a power of two
- * of at least one slot. Growing past pipe-max-size, or past the user's
- * pipe-user-pages-soft/hard, needs privilege (EPERM); a size that cannot
- * hold what is queued is EBUSY.
+ * of at least one slot. Growing past pipe-max-size needs
+ * CAP_SYS_RESOURCE, and past the user's pipe-user-pages-soft/hard that or
+ * CAP_SYS_ADMIN (EPERM); a size that cannot hold what is queued is EBUSY.
  */
 long pipe_set_size(pipe_t *pipe, unsigned long size)
 {
@@ -833,7 +835,7 @@ long pipe_set_size(pipe_t *pipe, unsigned long size)
 	nr_slots = new_size / PIPE_SLOT_SIZE;
 	/* Checked again under the lock; this spares a large allocation. */
 	if (nr_slots > pipe_slots(pipe->size) && new_size > pipe_max_size &&
-	    unprivileged)
+	    !capable(CAP_SYS_RESOURCE))
 		return -EPERM;
 
 	pages = kcalloc(nr_slots, sizeof(char *));
@@ -850,7 +852,7 @@ long pipe_set_size(pipe_t *pipe, unsigned long size)
 
 	irq_flags = ir0_spin_lock_irqsave(&pipe_lock);
 	if (nr_slots > pipe_slots(pipe->size) && new_size > pipe_max_size &&
-	    unprivileged)
+	    !capable(CAP_SYS_RESOURCE))
 	{
 		ir0_spin_unlock_irqrestore(&pipe_lock, irq_flags);
 		kfree(pkt);

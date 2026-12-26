@@ -261,13 +261,11 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
             return -EACCES;
     }
 
-    /* Linux may_open(): O_NOATIME needs the owner or privilege. */
-    if ((flags & IR0_O_NOATIME) && !ir0_cred_is_root())
-    {
-        if (ops->stat && vfs_ops_stat(ops, path, &st) == 0 &&
-            st.st_uid != ir0_current_cred()->euid)
-            return -EPERM;
-    }
+    /* Linux may_open(): O_NOATIME needs the owner or CAP_FOWNER. */
+    if ((flags & IR0_O_NOATIME) && ops->stat &&
+        vfs_ops_stat(ops, path, &st) == 0 &&
+        !inode_owner_or_capable(ir0_current_cred(), st.st_uid))
+        return -EPERM;
 
     if ((flags & IR0_O_TRUNC) && ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY))
     {

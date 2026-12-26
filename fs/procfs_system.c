@@ -1111,7 +1111,8 @@ int proc_sys_kernel_random_boot_id_read(char *buf, size_t count)
 
 /*
  * One decimal value written to a /proc/sys file, as Linux
- * proc_doulongvec_minmax(): root only, trailing blanks allowed.
+ * proc_doulongvec_minmax(), trailing blanks allowed. Its test_perm() asks
+ * for euid 0, not for a capability.
  */
 static int proc_sys_parse_ulong(const char *buf, size_t count,
 				unsigned long *out)
@@ -1119,7 +1120,7 @@ static int proc_sys_parse_ulong(const char *buf, size_t count,
 	char text[24];
 	char *end;
 
-	if (!ir0_cred_is_root())
+	if (ir0_current_cred()->euid != ROOT_UID)
 		return -EACCES;
 	if (!buf || count == 0 || count >= sizeof(text))
 		return -EINVAL;

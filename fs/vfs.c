@@ -572,12 +572,7 @@ int vfs_check_dir_traverse(const char *path)
 
     if (!ir0_current_cred())
         return -EINVAL;
-    /*
-     * Root skips the search permission checks only: a missing or
-     * non-directory component is still ENOENT or ENOTDIR.
-     */
-    ret = vfs_path_walk(path, LOOKUP_PARENT |
-                        (ir0_cred_is_root() ? 0 : LOOKUP_PERM), &nd);
+    ret = vfs_path_walk(path, LOOKUP_PARENT | LOOKUP_PERM, &nd);
     vfs_path_release(&nd);
     return ret;
 }
@@ -606,7 +601,7 @@ int vfs_parent_dir(const char *path, char *out, size_t out_sz)
  * vfs_init_owner - Linux inode_init_owner() for the entry just created at
  * @path. In a S_ISGID directory the entry takes the directory's group and
  * a new directory inherits S_ISGID; a group-executable S_ISGID file made
- * by a caller outside that group, without privilege, loses S_ISGID.
+ * by a caller outside that group, without CAP_FSETID, loses S_ISGID.
  */
 int vfs_init_owner(struct vfs_ops *ops, const char *path)
 {
@@ -635,7 +630,7 @@ int vfs_init_owner(struct vfs_ops *ops, const char *path)
     if (S_ISDIR(st.st_mode))
         want |= S_ISGID;
     else if ((mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) &&
-             !ir0_cred_is_root() && !cred_in_group(cred, dir.st_gid))
+             !in_group_or_capable(cred, dir.st_gid))
         want &= ~(mode_t)S_ISGID;
     if (want != mode && ops->chmod)
         return vfs_ops_chmod(ops, path, want);

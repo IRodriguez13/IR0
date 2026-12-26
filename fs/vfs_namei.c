@@ -16,6 +16,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "vfs.h"
+#include <ir0/capability.h>
 #include <ir0/path.h>
 #include <ir0/kmem.h>
 #include <ir0/chmod.h>
@@ -119,7 +120,7 @@ static int nd_may_lookup(struct nameidata *nd)
     stat_t st;
     int ret;
 
-    if (!(nd->flags & LOOKUP_PERM) || !cred || ir0_cred_is_root())
+    if (!(nd->flags & LOOKUP_PERM) || !cred || capable(CAP_DAC_READ_SEARCH))
         return 0;
     ret = inode_stat(dir, &st);
     if (ret != 0)
@@ -656,8 +657,8 @@ int vfs_mkdir(const char *path, int mode)
  * name @path, which refers to @victim? Removing a name changes the parent
  * directory, never the victim: it needs search on every directory on the
  * way and write and search on the parent. In a sticky (+t) parent only
- * the owner of the victim, the owner of the parent or root may remove it
- * (check_sticky(), EPERM). Last, @victim must be a directory when @isdir
+ * the owner of the victim, the owner of the parent or CAP_FOWNER may remove
+ * it (check_sticky(), EPERM). Last, @victim must be a directory when @isdir
  * is set (ENOTDIR) and must not be one otherwise (EISDIR).
  */
 int may_delete(const char *path, const stat_t *victim, bool isdir)
@@ -683,8 +684,8 @@ int may_delete(const char *path, const stat_t *victim, bool isdir)
         return ret;
     if (generic_permission(cred, &dir, ACCESS_WRITE | ACCESS_EXEC) != 0)
         return -EACCES;
-    if ((dir.st_mode & S_ISVTX) && cred->euid != ROOT_UID &&
-        cred->euid != victim->st_uid && cred->euid != dir.st_uid)
+    if ((dir.st_mode & S_ISVTX) && cred->euid != dir.st_uid &&
+        !inode_owner_or_capable(cred, victim->st_uid))
         return -EPERM;
     if (isdir && !S_ISDIR(victim->st_mode))
         return -ENOTDIR;
@@ -1208,24 +1209,8 @@ int vfs_readdir(const char *path, struct vfs_dirent *entries, int max)
 }
 
 /*
- * Linux chown_ok()/chgrp_ok(): without privilege only the owner may act,
- * keeping the owner and choosing a group it belongs to.
- */
-static int chown_permitted(const struct ir0_task_cred *cred, const stat_t *st,
-                           uid_t owner, gid_t group)
-{
-    if (ir0_cred_is_root())
-        return 0;
-    if (cred->euid != st->st_uid ||
-        (owner != (uid_t)-1 && owner != st->st_uid) ||
-        (group != (gid_t)-1 && group != st->st_gid && !cred_in_group(cred, group)))
-        return -EPERM;
-    return 0;
-}
-
-/*
  * Linux chown_common(): the mode a non-directory keeps after a chown. It
- * loses S_ISUID, and S_ISGID when group-executable or, without privilege,
+ * loses S_ISUID, and S_ISGID when group-executable or, without CAP_FSETID,
  * outside its group.
  */
 static mode_t chown_kept_mode(const struct ir0_task_cred *cred, const stat_t *st)
@@ -1234,15 +1219,47 @@ static mode_t chown_kept_mode(const struct ir0_task_cred *cred, const stat_t *st
     mode_t kept = mode & ~(mode_t)S_ISUID;
 
     if ((mode & S_ISGID) &&
-        ((mode & S_IXGRP) || (!ir0_cred_is_root() && !cred_in_group(cred, st->st_gid))))
+        ((mode & S_IXGRP) || !in_group_or_capable(cred, st->st_gid)))
         kept &= ~(mode_t)S_ISGID;
     return kept;
 }
 
-/* Linux chmod_common() via notify_change(): the owner or root. */
-static int chmod_permitted(const struct ir0_task_cred *cred, const stat_t *st)
+/*
+ * Linux setattr_prepare() for chown_ok()/chgrp_ok(): without CAP_CHOWN only
+ * the owner may act, keeping the owner and choosing a group it belongs to.
+ * Dropping the set-id bits is a chmod: the owner or CAP_FOWNER.
+ */
+static int chown_permitted(const struct ir0_task_cred *cred, const stat_t *st,
+                           uid_t owner, gid_t group)
 {
-    return ir0_cred_is_root() || cred->euid == st->st_uid ? 0 : -EPERM;
+    bool is_owner = cred->euid == st->st_uid;
+
+    if (owner != (uid_t)-1 && !(is_owner && owner == st->st_uid) &&
+        !capable(CAP_CHOWN))
+        return -EPERM;
+    if (group != (gid_t)-1 &&
+        !(is_owner && (group == st->st_gid || cred_in_group(cred, group))) &&
+        !capable(CAP_CHOWN))
+        return -EPERM;
+    if (!S_ISDIR(st->st_mode) &&
+        chown_kept_mode(cred, st) != (st->st_mode & 07777) &&
+        !inode_owner_or_capable(cred, st->st_uid))
+        return -EPERM;
+    return 0;
+}
+
+/*
+ * Linux setattr_prepare() for a chmod: the owner or CAP_FOWNER, and S_ISGID
+ * goes away from *@mode outside the file's group without CAP_FSETID.
+ */
+static int chmod_prepare(const struct ir0_task_cred *cred, const stat_t *st,
+                         mode_t *mode)
+{
+    if (!inode_owner_or_capable(cred, st->st_uid))
+        return -EPERM;
+    if (!in_group_or_capable(cred, st->st_gid))
+        *mode &= ~(mode_t)S_ISGID;
+    return 0;
 }
 
 int vfs_chown(const char *path, uid_t owner, gid_t group)
@@ -1303,7 +1320,7 @@ int vfs_chmod(const char *path, mode_t mode)
     ret = vfs_stat(path, &st);
     if (ret != 0)
         return ret;
-    ret = chmod_permitted(ir0_current_cred(), &st);
+    ret = chmod_prepare(ir0_current_cred(), &st, &mode);
     if (ret != 0)
         return ret;
 
@@ -1360,7 +1377,7 @@ int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
 int vfs_fchmod(struct vfs_file *f, mode_t mode)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    struct iattr ia = { .ia_valid = ATTR_MODE, .ia_mode = mode & 07777 };
+    struct iattr ia = { .ia_valid = ATTR_MODE };
     stat_t st;
     int ret;
 
@@ -1372,9 +1389,10 @@ int vfs_fchmod(struct vfs_file *f, mode_t mode)
         return -ESRCH;
     ret = inode_stat(f->inode, &st);
     if (ret == 0)
-        ret = chmod_permitted(ir0_current_cred(), &st);
+        ret = chmod_prepare(ir0_current_cred(), &st, &mode);
     if (ret != 0)
         return ret;
+    ia.ia_mode = mode & 07777;
     return inode_setattr(f->inode, &ia);
 }
 
@@ -1428,6 +1446,20 @@ int vfs_truncate(const char *path, size_t length)
     return ret;
 }
 
+/*
+ * Who may set the times (Linux may_setattr(), setattr_prepare()): the owner
+ * or CAP_FOWNER any, and whoever may write the file both to now (@now).
+ */
+static int utimens_permitted(const struct ir0_task_cred *cred,
+                             const stat_t *st, bool now)
+{
+    if (inode_owner_or_capable(cred, st->st_uid))
+        return 0;
+    if (!now)
+        return -EPERM;
+    return generic_permission(cred, st, ACCESS_WRITE);
+}
+
 int vfs_utimens(const char *path, const struct timespec times[2])
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
@@ -1447,9 +1479,9 @@ int vfs_utimens(const char *path, const struct timespec times[2])
     vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
     path = rpath;
     /* ENOTDIR for a file on the way, ENOENT for a missing name. */
-    int stat_err = vfs_stat(path, &st);
-    if (stat_err != 0)
-        return stat_err;
+    int ret = vfs_stat(path, &st);
+    if (ret != 0)
+        return ret;
 
     ops = vfs_ops_for_path(path);
     if (!ops || !ops->utimens)
@@ -1478,7 +1510,13 @@ int vfs_utimens(const char *path, const struct timespec times[2])
         }
         if (times[0].tv_nsec != IR0_UTIME_NOW ||
             times[1].tv_nsec != IR0_UTIME_NOW)
-            return vfs_ops_utimens(ops, path, set);
+        {
+            ret = utimens_permitted(ir0_current_cred(), &st, false);
+            return ret != 0 ? ret : vfs_ops_utimens(ops, path, set);
+        }
     }
+    ret = utimens_permitted(ir0_current_cred(), &st, true);
+    if (ret != 0)
+        return ret;
     return vfs_ops_utimens(ops, path, NULL);
 }

@@ -12,11 +12,16 @@
  */
 
 #include <ir0/process.h>
+#include <ir0/capability.h>
 #include <ir0/cred.h>
+#include <linux/securebits.h>
 
 const struct ir0_task_cred *ir0_current_cred(void)
 {
-	static const struct ir0_task_cred boot_root = { .umask = 0022 };
+	static const struct ir0_task_cred boot_root = {
+		.umask = 0022,
+		.cap_effective = CAP_VALID_MASK,
+	};
 	process_t *p = process_get_current();
 	struct ir0_task_cred *cred;
 
@@ -32,6 +37,7 @@ const struct ir0_task_cred *ir0_current_cred(void)
 	cred->pid = p->task.pid;
 	cred->groups = p->groups;
 	cred->ngroups = (int)p->ngroups;
+	cred->cap_effective = p->cap_effective;
 	return cred;
 }
 
@@ -43,10 +49,13 @@ pid_t ir0_current_pid(void)
     return c ? c->pid : (pid_t)0;
 }
 
-int ir0_cred_is_root(void)
+void access_override_creds(struct ir0_task_cred *cred)
 {
-    const struct ir0_task_cred *c;
+	const process_t *p = process_get_current();
 
-    c = ir0_current_cred();
-    return (c && c->euid == ROOT_UID) ? 1 : 0;
+	*cred = *ir0_current_cred();
+	cred->euid = cred->uid;
+	cred->egid = cred->gid;
+	if (p && !(p->securebits & issecure_mask(SECURE_NO_SETUID_FIXUP)))
+		cred->cap_effective = p->uid == ROOT_UID ? p->cap_permitted : 0;
 }

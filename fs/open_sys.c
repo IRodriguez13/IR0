@@ -8,6 +8,7 @@
  */
 
 #include "fs_syscalls_internal.h"
+#include <ir0/capability.h>
 #include <ir0/cpu.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
@@ -603,7 +604,7 @@ int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
 
 /*
  * mknodat(2) on a resolved path (Linux do_mknodat()): the umask applies,
- * and a device node needs CAP_MKNOD, which is root in IR0. The node keeps
+ * and a device node needs CAP_MKNOD. The node keeps
  * only its (major,minor): open() finds the driver, ENXIO when none.
  */
 static int64_t mknod_resolved(const char *resolved, unsigned int mode,
@@ -612,8 +613,10 @@ static int64_t mknod_resolved(const char *resolved, unsigned int mode,
   const struct ir0_task_cred *cred = ir0_current_cred();
   mode_t perm = (mode_t)(mode & 07777) & ~(cred ? cred->umask : 0);
 
-  if (((mode & S_IFMT) == S_IFCHR || (mode & S_IFMT) == S_IFBLK) &&
-      !ir0_cred_is_root())
+  /* A 0:0 character device is a whiteout, which anybody may make. */
+  if ((((mode & S_IFMT) == S_IFCHR && dev != 0) ||
+       (mode & S_IFMT) == S_IFBLK) &&
+      !capable(CAP_MKNOD))
     return -EPERM;
   if ((mode & S_IFMT) == S_IFIFO || (mode & S_IFMT) == S_IFSOCK)
     dev = 0;

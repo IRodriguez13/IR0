@@ -702,7 +702,7 @@ int64_t sys_reboot(int magic1, int magic2, unsigned int cmd, void *arg)
 
 	(void)arg;
 
-	if (!ir0_cred_is_root())
+	if (!capable(CAP_SYS_BOOT))
 		return -EPERM;
 
 	if (magic1 != (int)LINUX_REBOOT_MAGIC1 ||
@@ -1558,7 +1558,7 @@ int64_t sys_prlimit64(pid_t pid, unsigned int resource, const void *new_limit,
 	lim[1] > (uint64_t)IR0_NOFILE_CEILING)
       return -EPERM;
     if (lim[1] > target->rlimits[resource].rlim_max &&
-	!ir0_cred_is_root())
+	!capable(CAP_SYS_RESOURCE))
       return -EPERM;
     target->rlimits[resource].rlim_cur = lim[0];
     target->rlimits[resource].rlim_max = lim[1];

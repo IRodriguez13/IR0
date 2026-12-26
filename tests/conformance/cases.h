@@ -562,6 +562,10 @@ CONF_CASE(pidfd_setns)
 CONF_CASE(mq_send_receive)
 CONF_CASE(mq_notify_signal)
 CONF_CASE(mq_filesystem)
+CONF_CASE(cap_kept_after_setresuid)
+CONF_CASE(cap_root_without_capability)
+CONF_CASE(cap_chown_set_id_file)
+CONF_CASE(cap_access_real_uid)
 CONF_CASE(procfs_pids_ascending)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after

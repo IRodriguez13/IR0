@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <tests/ktest/ktest_harness.h>
+#include <ir0/capability.h>
 #include <ir0/cred.h>
 #include <ir0/stat.h>
 #include <ir0/ktm/klog.h>
@@ -30,6 +31,7 @@ void ktest_cred_access_contract(void)
 	memset(&root, 0, sizeof(root));
 	root.euid = ROOT_UID;
 	root.egid = ROOT_GID;
+	root.cap_effective = CAP_VALID_MASK;
 	memset(&user, 0, sizeof(user));
 	user.euid = USER_UID;
 	user.egid = USER_GID;
@@ -45,6 +47,14 @@ void ktest_cred_access_contract(void)
 	st.st_mode = S_IRUSR | S_IWUSR | S_IXUSR;
 	st.st_uid = ROOT_UID;
 	KASSERT_EQ(generic_permission(&user, &st, ACCESS_WRITE), -EACCES);
+
+	/* The capability overrides, not the uid. */
+	user.cap_effective = 1ULL << CAP_DAC_READ_SEARCH;
+	KASSERT_EQ(generic_permission(&user, &st, ACCESS_READ), 0);
+	KASSERT_EQ(generic_permission(&user, &st, ACCESS_WRITE), -EACCES);
+	user.cap_effective = 1ULL << CAP_DAC_OVERRIDE;
+	KASSERT_EQ(generic_permission(&user, &st, ACCESS_WRITE), 0);
+	user.cap_effective = 0;
 
 	supp[0] = USER_GID;
 	user.egid = (gid_t)(USER_GID + 1);

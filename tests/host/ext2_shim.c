@@ -67,20 +67,6 @@ const struct ir0_task_cred *ir0_current_cred(void)
 	return &root_cred;
 }
 
-int ir0_cred_is_root(void)
-{
-	return 1;
-}
-
-int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
-		       int mask)
-{
-	(void)cred;
-	(void)st;
-	(void)mask;
-	return 0;
-}
-
 struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 {
 	(void)sb;

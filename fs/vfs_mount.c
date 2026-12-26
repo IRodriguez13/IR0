@@ -15,6 +15,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "vfs.h"
+#include <ir0/capability.h>
 #include <ir0/kmem.h>
 #include <ir0/cred.h>
 #include <ir0/blockdev.h>
@@ -540,7 +541,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
 
     if (!fstype || !path)
         return -EINVAL;
-    if (ir0_current_cred() && !ir0_cred_is_root())
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
 
     int ret = vfs_validate_path(path);
@@ -845,7 +846,7 @@ int vfs_remount(const char *path, unsigned long flags)
 
     if (!path)
         return -EINVAL;
-    if (ir0_current_cred() && !ir0_cred_is_root())
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
 
     ret = vfs_validate_path(path);
@@ -894,7 +895,7 @@ static int vfs_umount_locked(const char *path)
         return -ENOMEM;
     if (!path)
         return -EINVAL;
-    if (ir0_current_cred() && !ir0_cred_is_root())
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
 
     ret = vfs_validate_path(path);
@@ -1029,7 +1030,7 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
 
     if (!new_root || !put_old)
         return -EINVAL;
-    if (ir0_current_cred() && !ir0_cred_is_root())
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     if (vfs_validate_path(new_root) != 0 || vfs_validate_path(put_old) != 0)
         return -EINVAL;
@@ -1426,7 +1427,7 @@ int vfs_change_propagation(const char *path, unsigned long flags)
         return -ENOMEM;
     if (!path)
         return -EINVAL;
-    if (ir0_current_cred() && !ir0_cred_is_root())
+    if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
     /* Linux flags_to_propagation_type(): exactly one type. */
     if (!type || (type & (type - 1)))

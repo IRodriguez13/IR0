@@ -3,6 +3,7 @@
  * IR0 Kernel — userspace path copy + resolve for syscall facades.
  */
 
+#include <ir0/capability.h>
 #include <ir0/path_user.h>
 #include <ir0/copy_user.h>
 #include <ir0/path.h>
@@ -115,7 +116,8 @@ int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
  */
 int ir0_path_walk_search(const char *path)
 {
-    if (!path || path[0] != '/' || !ir0_current_cred() || ir0_cred_is_root())
+    if (!path || path[0] != '/' || !ir0_current_cred() ||
+        capable(CAP_DAC_READ_SEARCH))
         return 0;
     return vfs_check_dir_traverse(path);
 }

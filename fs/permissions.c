@@ -11,6 +11,7 @@
  * Description: DAC permission check (Linux fs/namei.c generic_permission()).
  */
 
+#include <ir0/capability.h>
 #include <ir0/cred.h>
 #include <string.h>
 
@@ -33,6 +34,21 @@ bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid)
             return true;
     }
     return false;
+}
+
+static bool cred_capable(const struct ir0_task_cred *cred, int cap)
+{
+    return (cred->cap_effective & (1ULL << cap)) != 0;
+}
+
+bool inode_owner_or_capable(const struct ir0_task_cred *cred, uid_t owner)
+{
+    return cred->euid == owner || cred_capable(cred, CAP_FOWNER);
+}
+
+bool in_group_or_capable(const struct ir0_task_cred *cred, gid_t gid)
+{
+    return cred_in_group(cred, gid) || cred_capable(cred, CAP_FSETID);
 }
 
 int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
@@ -66,11 +82,16 @@ int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
     if (!(want & ~rwx))
         return 0;
 
+    /* CAP_DAC_READ_SEARCH: lists and searches a directory, reads a file. */
+    if (!(mask & ACCESS_WRITE) &&
+        (S_ISDIR(st->st_mode) || !(mask & ACCESS_EXEC)) &&
+        cred_capable(cred, CAP_DAC_READ_SEARCH))
+        return 0;
     /*
-     * CAP_DAC_OVERRIDE: root reads, writes and searches anything, but
-     * executes a non-directory only when one of its exec bits is set.
+     * CAP_DAC_OVERRIDE: reads, writes and searches anything, but executes
+     * a non-directory only when one of its exec bits is set.
      */
-    if (cred->euid == ROOT_UID &&
+    if (cred_capable(cred, CAP_DAC_OVERRIDE) &&
         (!(mask & ACCESS_EXEC) || S_ISDIR(st->st_mode) ||
          (st->st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))))
         return 0;

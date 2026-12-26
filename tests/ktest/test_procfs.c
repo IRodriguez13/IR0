@@ -353,6 +353,7 @@ void ktest_path_permission(void)
 	const char *fifo_path = "/ktfifo/access";
 	struct ir0_task_cred cred;
 	uint32_t saved_euid;
+	uint64_t saved_caps;
 	uint32_t saved_egid;
 	uid_t target_uid;
 	gid_t target_gid;
@@ -367,6 +368,7 @@ void ktest_path_permission(void)
 	}
 
 	saved_euid = process_get_current()->euid;
+	saved_caps = process_get_current()->cap_effective;
 	saved_egid = process_get_current()->egid;
 
 	KASSERT_EQ(proc_pid_get_owner(process_get_current()->task.pid,
@@ -387,6 +389,7 @@ void ktest_path_permission(void)
 	cred.egid = target_gid;
 	KASSERT_EQ(vfs_permission("/proc/self/environ", ACCESS_READ, &cred), 0);
 	cred.euid = (uid_t)(target_uid + 1U);
+	cred.cap_effective = 0;
 	KASSERT_EQ(vfs_permission("/proc/self/environ", ACCESS_READ, &cred), -EACCES);
 
 	memset(&st, 0, sizeof(st));
@@ -403,6 +406,7 @@ void ktest_path_permission(void)
 	KASSERT_EQ(st.st_uid, (uid_t)ROOT_UID);
 	KASSERT_EQ((unsigned)(st.st_mode & 0777), 0600U);
 	process_get_current()->euid = 1000;
+	process_get_current()->cap_effective = 0;
 	process_get_current()->egid = 1000;
 	KASSERT_EQ(sys_open("/dev/kmsg", O_WRONLY, 0), -EACCES);
 	KASSERT_EQ(sys_open(fifo_path, O_RDONLY | O_NONBLOCK, 0), -EACCES);
@@ -413,6 +417,7 @@ void ktest_path_permission(void)
 		sys_close((int)fd);
 
 	process_get_current()->euid = saved_euid;
+	process_get_current()->cap_effective = saved_caps;
 	process_get_current()->egid = saved_egid;
 	KASSERT_EQ(vfs_unlink(fifo_path), 0);
 	KTEST_END();
@@ -427,6 +432,7 @@ void ktest_path_permission_supplementary_group(void)
 {
 	const char *fifo_path = "/ktfifo/group";
 	uint32_t saved_euid;
+	uint64_t saved_caps;
 	uint32_t saved_egid;
 	uint8_t saved_ngroups;
 	gid_t saved_group;
@@ -440,6 +446,7 @@ void ktest_path_permission_supplementary_group(void)
 	}
 
 	saved_euid = process_get_current()->euid;
+	saved_caps = process_get_current()->cap_effective;
 	saved_egid = process_get_current()->egid;
 	saved_ngroups = process_get_current()->ngroups;
 	saved_group = process_get_current()->groups[0];
@@ -449,6 +456,7 @@ void ktest_path_permission_supplementary_group(void)
 	KASSERT_EQ(vfs_mknod(fifo_path, S_IFIFO | 0660, 0), 0);
 	KASSERT_EQ(vfs_chown(fifo_path, ROOT_UID, 2000), 0);
 	process_get_current()->euid = USER_UID;
+	process_get_current()->cap_effective = 0;
 	process_get_current()->egid = USER_GID;
 	process_get_current()->groups[0] = 2000;
 	process_get_current()->ngroups = 1;
@@ -459,6 +467,7 @@ void ktest_path_permission_supplementary_group(void)
 		sys_close((int)fd);
 
 	process_get_current()->euid = saved_euid;
+	process_get_current()->cap_effective = saved_caps;
 	process_get_current()->egid = saved_egid;
 	process_get_current()->groups[0] = saved_group;
 	process_get_current()->ngroups = saved_ngroups;

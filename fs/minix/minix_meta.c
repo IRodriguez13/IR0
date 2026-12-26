@@ -173,22 +173,16 @@ int minix_fs_chown(const char *path, uid_t owner, gid_t group)
  */
 int minix_fs_utimens(const char *path, const struct timespec times[2])
 {
-  const struct ir0_task_cred *cr = ir0_current_cred();
   minix_inode_t inode_copy;
   uint16_t inode_num;
   int rc;
 
   if (!path)
     return -EINVAL;
-  if (!cr)
-    return -ESRCH;
 
   rc = minix_lookup(path, &inode_copy, &inode_num);
   if (rc != 0)
     return rc;
-
-  if (!ir0_cred_is_root() && cr->euid != inode_copy.i_uid)
-    return -EPERM;
 
   if (times)
     inode_copy.i_time = (uint32_t)times[1].tv_sec;
@@ -207,19 +201,9 @@ int minix_fs_chmod(const char *path, mode_t mode)
 	uint16_t inode_num;
 	int rc;
 
-	if (!ir0_current_cred())
-		return -ESRCH;
-
 	rc = minix_lookup(path, &inode, &inode_num);
 	if (rc != 0)
 		return rc;
-
-	{
-		const struct ir0_task_cred *cr = ir0_current_cred();
-
-		if (!ir0_cred_is_root() && cr->euid != inode.i_uid)
-			return -EPERM;
-	}
 
 	inode.i_mode = (uint16_t)((inode.i_mode & (uint16_t)~07777) |
 				  ((uint16_t)mode & 07777));

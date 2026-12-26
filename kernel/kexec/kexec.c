@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/capability.h>
 #include <ir0/kexec.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
@@ -65,7 +66,7 @@ int64_t sys_kexec_load(unsigned long entry, unsigned long nr_segments,
 	unsigned long arch;
 	uint8_t *dst;
 
-	if (!ir0_cred_is_root())
+	if (!capable(CAP_SYS_BOOT))
 		return -EPERM;
 
 	if (flags & KEXEC_ON_CRASH)

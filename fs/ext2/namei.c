@@ -441,23 +441,15 @@ static int ext2_chmod(const char *path, mode_t mode)
 	return ret != 0 ? ret : ext2_setattr_ino(v, ino, &inode, &ia);
 }
 
-/* Linux setattr_prepare(): who may write a file may only set both to now. */
 static int ext2_utimens(const char *path, const struct timespec times[2])
 {
-	const struct ir0_task_cred *cred = ir0_current_cred();
 	struct ext2_inode inode;
 	struct ext2_vol *v;
 	uint32_t ino;
-	stat_t st;
 	int ret = ext2_lookup_path(path, &v, &ino, &inode);
 
-	if (ret == 0)
-		ret = ext2_stat_inode(v, ino, &st);
 	if (ret != 0)
 		return ret;
-	if (!ir0_cred_is_root() && (!cred || cred->euid != st.st_uid) &&
-	    (times || generic_permission(cred, &st, ACCESS_WRITE) != 0))
-		return times ? -EPERM : -EACCES;
 	inode.i_ctime = ext2_now();
 	inode.i_atime = times ? (uint32_t)times[0].tv_sec : inode.i_ctime;
 	inode.i_mtime = times ? (uint32_t)times[1].tv_sec : inode.i_ctime;

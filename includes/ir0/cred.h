@@ -51,11 +51,12 @@ struct ir0_task_cred
     /* Supplementary groups (setgroups(2)); they count for DAC like egid. */
     const gid_t *groups;
     int ngroups;
+
+    uint64_t cap_effective; /* CAP_* bits (<ir0/capability.h>) */
 };
 
 const struct ir0_task_cred *ir0_current_cred(void);
 pid_t ir0_current_pid(void);
-int ir0_cred_is_root(void);
 
 /*
  * generic_permission - may @cred access the object @st describes with
@@ -72,6 +73,18 @@ int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
 
 /* Linux in_group_p(): @gid is @cred's effective or a supplementary group. */
 bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid);
+
+/* Linux inode_owner_or_capable(): @cred owns a file of @owner, or CAP_FOWNER. */
+bool inode_owner_or_capable(const struct ir0_task_cred *cred, uid_t owner);
+
+/* Linux in_group_or_capable(): @cred may keep S_ISGID in @gid (CAP_FSETID). */
+bool in_group_or_capable(const struct ir0_task_cred *cred, gid_t gid);
+
+/*
+ * Linux access_override_creds(): the credentials access(2) checks with, the
+ * real ids and the capabilities a set-id program's caller has by itself.
+ */
+void access_override_creds(struct ir0_task_cred *cred);
 
 typedef struct ir0_cred_id_triplet
 {

@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/capability.h>
 #include <ir0/process.h>
 #include "fs_syscalls_internal.h"
 #include <config.h>
@@ -121,7 +122,7 @@ static int64_t mount_bind(const char *source, const char *target,
 
   if (!source_resolved)
     return -ENOMEM;
-  if (ir0_current_cred() && !ir0_cred_is_root())
+  if (!capable(CAP_SYS_ADMIN))
     return -EPERM;
   rc = ir0_resolve_kpath_at(NULL, source, source_resolved, VFS_PATH_MAX);
   if (rc == 0)
@@ -422,7 +423,7 @@ static int64_t linkat_open_file(int fd, const char *new_resolved)
  * sys_linkat - linkat(2): give the file at @oldpath a second name. Without
  * AT_SYMLINK_FOLLOW a symlink is linked itself; with it a /proc/<pid>/fd/<n>
  * link of the caller names its open file. AT_EMPTY_PATH links the open
- * file @olddirfd and needs CAP_DAC_READ_SEARCH (root here); without it an
+ * file @olddirfd and needs CAP_DAC_READ_SEARCH; without it an
  * empty path stays ENOENT.
  */
 int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
@@ -451,7 +452,7 @@ int64_t sys_linkat(int olddirfd, const char *oldpath, int newdirfd,
       return -EFAULT;
     if (first == '\0')
     {
-      if (!ir0_cred_is_root())
+      if (!capable(CAP_DAC_READ_SEARCH))
         return -ENOENT;
       rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved,
                                VFS_PATH_MAX);
@@ -569,9 +570,7 @@ int64_t sys_access(const char *pathname, int mode)
    * Linux access(2): real uid/gid + supplementary groups, not effective
    * (access_override_creds()); AT_EACCESS is only on faccessat.
    */
-  cred = *ir0_current_cred();
-  cred.euid = cred.uid;
-  cred.egid = cred.gid;
+  access_override_creds(&cred);
   return access_check(resolved, mode, &cred);
 }
 
@@ -598,12 +597,10 @@ int64_t sys_faccessat2(int dirfd, const char *pathname, int mode, int flags)
     return rc;
 
   /* Linux faccessat(2): real IDs unless AT_EACCESS (then effective). */
-  cred = *ir0_current_cred();
-  if (!(flags & IR0_AT_EACCESS))
-  {
-    cred.euid = cred.uid;
-    cred.egid = cred.gid;
-  }
+  if (flags & IR0_AT_EACCESS)
+    cred = *ir0_current_cred();
+  else
+    access_override_creds(&cred);
   return access_check(resolved, mode, &cred);
 }
 
@@ -754,15 +751,17 @@ int64_t sys_chroot(const char *path)
   if (!process_get_current() || !path)
     return -EFAULT;
 
-  if (!ir0_cred_is_root())
-    return -EPERM;
-
   ret = ir0_resolve_user_path(path, resolved, VFS_PATH_MAX);
   if (ret != 0)
     return ret;
   ret = dir_path_get(resolved, &root);
   if (ret != 0)
     return ret;
+  if (!capable(CAP_SYS_CHROOT))
+  {
+    path_put(&root);
+    return -EPERM;
+  }
 
   /* Linux: does not change cwd. Absolute paths after this use the new root. */
   set_fs_root(&root);

@@ -1449,29 +1449,19 @@ int tmpfs_chmod(const char *path, mode_t mode)
 }
 
 /*
- * tmpfs_utimens - Set the access and modification times
- * (Linux utimes_common()): the owner or root may set any time, and
- * "now" (@times NULL) also needs only write permission.
+ * tmpfs_utimens - Set the access and modification times, to now when
+ * @times is NULL. vfs_utimens() checked who may.
  */
 static int tmpfs_utimens(const char *path, const struct timespec times[2])
 {
-    const struct ir0_task_cred *cr = ir0_current_cred();
     tmpfs_inode_t *inode;
-    stat_t st;
     struct tmpfs_times *t;
 
     if (!path)
         return -EINVAL;
-    if (!cr)
-        return -ESRCH;
     inode = tmpfs_find_inode(path);
     if (!inode)
         return -ENOENT;
-    tmpfs_node_stat(inode, &st);
-    if (!ir0_cred_is_root() && cr->euid != st.st_uid &&
-        (times || generic_permission(cr, &st, ACCESS_WRITE) != 0))
-        return times ? -EPERM : -EACCES;
-
     t = inode->file ? &inode->file->times : &inode->times;
     t->ctime = clock_get_current_time();
     t->atime = times ? times[0].tv_sec : t->ctime;
