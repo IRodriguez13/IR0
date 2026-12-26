@@ -52,7 +52,11 @@ struct wasm_cpu_shared *ir0_cpu_shared(unsigned int cpu);
  * Returns, when somebody switches back, the task that ran before.
  */
 HOST_IMPORT(switch) void *host_switch(void *prev, void *next, uintptr_t sp);
-/* @task drops the stack it is on and starts ir0_user_loop() at @sp. */
+/*
+ * @task drops the stack it is on and starts ir0_user_loop() at @sp. The host
+ * unwinds a dropped stack, and that of a dead task when its address is of
+ * another: engines do not collect them in time.
+ */
 HOST_IMPORT(user) void host_user(void *task, uintptr_t sp) __attribute__((noreturn));
 
 HOST_IMPORT(clock_ns) uint64_t host_clock_ns(void);

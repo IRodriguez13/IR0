@@ -36,7 +36,7 @@ boot)
 	;;
 user)
 	kernel=$ROOT/build/wasm-mini/ir0.wasm
-	expect='(?s)ok 1 .*ok 2 .*ok 3 .*ok 4 .*ok 5 .*ok 6 .*wasm init: all 6 done'
+	expect='(?s)ok 1 .*ok 2 .*ok 3 .*ok 4 .*ok 5 .*ok 6 .*ok 7 .*wasm init: all 7 done'
 	;;
 *)
 	echo "usage: smoke_wasm.sh boot|user DIR" >&2

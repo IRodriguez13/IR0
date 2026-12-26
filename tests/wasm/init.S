@@ -138,6 +138,17 @@ _start:
 	want	w9, SIGKILL
 	say	preempted
 
+	/* The host has back the stacks of the dead: it runs out near 3000. */
+	mov	x22, #6000
+next_child:
+	fork
+	cbz	x0, child_writes
+	wait
+	want	w9, (7 << 8)
+	sub	x22, x22, #1
+	cbnz	x22, next_child
+	say	many
+
 	say	done
 	ldr	x0, =0xfee1dead
 	ldr	x1, =672274793
@@ -179,7 +190,8 @@ handler:
 	line	killed, "ok 4 - SIGSEGV and SIGILL"
 	line	handled, "ok 5 - a signal handler and its return"
 	line	preempted, "ok 6 - the timer stops a program that does not"
-	line	done, "wasm init: all 6 done"
+	line	many, "ok 7 - 6000 children, one after another"
+	line	done, "wasm init: all 7 done"
 	line	failed, "not ok"
 
 	.data

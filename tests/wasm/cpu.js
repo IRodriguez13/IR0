@@ -9,11 +9,19 @@ let bytes, words;	/* its memory */
 let disks, epoch, cmdline;
 let taskStart, userLoop;
 let over = false;
-/* By address of the task: its shadow stack pointer, and what resumes it. */
+/*
+ * By address of the task: its shadow stack pointer, and what resumes it. A
+ * dead one stays until its address is of another.
+ */
 const tasks = new Map();
+/*
+ * Thrown through a stack that nobody goes back to, so that the engine has it
+ * again at once: left suspended, some thousands of them stop the machine.
+ */
+const DROPPED = new Error('a dropped kernel stack');
 
 function fail(e) {
-	if (over)
+	if (over || e === DROPPED)
 		return;
 	over = true;
 	postMessage({ error: String(e.stack || e) });
@@ -29,12 +37,17 @@ function begin(entry, sp, arg) {
 
 function hostSwitch(prev, next, sp) {
 	const from = { sp: ex.__stack_pointer.value };
-	const stopped = new Promise((resolve) => { from.resume = resolve; });
+	const stopped = new Promise((resolve, reject) => {
+		from.resume = resolve;
+		from.drop = reject;
+	});
 
 	/* 0 is the boot stack, that nobody goes back to. */
 	if (prev)
 		tasks.set(prev, from);
 	if (sp) {
+		tasks.get(next)?.drop(DROPPED);
+		tasks.delete(next);
 		begin(taskStart, sp, prev);
 	} else {
 		const to = tasks.get(next);
@@ -51,9 +64,8 @@ function hostSwitch(prev, next, sp) {
 }
 
 function hostUser(task, sp) {
-	tasks.delete(task);
 	begin(userLoop, sp);
-	return new Promise(() => {});
+	throw DROPPED;
 }
 
 function clockNs() {
@@ -77,7 +89,7 @@ const decoder = new TextDecoder('utf-8', { fatal: false });
 
 const imports = {
 	switch: new WebAssembly.Suspending(hostSwitch),
-	user: new WebAssembly.Suspending(hostUser),
+	user: hostUser,
 	clock_ns: clockNs,
 	realtime_ns: () => BigInt(Date.now()) * 1000000n,
 	wait: (any) => { Atomics.wait(words, Number(any) / 4, 0); },
