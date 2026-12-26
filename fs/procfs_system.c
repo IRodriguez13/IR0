@@ -657,15 +657,42 @@ static const char *proc_mount_options(const struct vfs_mount *m)
 	return (m->flags & IR0_MS_RDONLY) ? "ro" : "rw";
 }
 
+/*
+ * The mounts of the table @mounts (newest first) in the order they were
+ * made, as Linux lists them: where two are on one place, readers take the
+ * last. An array of *@n to kfree(), or NULL with *@n 0.
+ */
+static const struct vfs_mount **proc_mounts_ordered(const struct vfs_mount *mounts,
+						    size_t *n)
+{
+	const struct vfs_mount **list;
+	const struct vfs_mount *m;
+	size_t i = 0;
+
+	for (m = mounts; m; m = m->next)
+		i++;
+	list = i ? kmalloc(i * sizeof(*list)) : NULL;
+	*n = list ? i : 0;
+	for (m = mounts; list && m; m = m->next)
+		list[--i] = m;
+	return list;
+}
+
 /* "SOURCE POINT TYPE OPTIONS 0 0" for each mount of @mounts. */
 static int proc_mounts_show(const struct vfs_mount *mounts, char *buf,
 			    size_t count)
 {
-	const struct vfs_mount *m;
+	size_t n;
+	const struct vfs_mount **list __free(kfree) = proc_mounts_ordered(mounts, &n);
 	size_t off = 0;
+	size_t i;
 
-	for (m = mounts; m; m = m->next)
+	if (!list)
+		return mounts ? -ENOMEM : 0;
+	for (i = 0; i < n; i++)
 	{
+		const struct vfs_mount *m = list[i];
+
 		proc_append_name(buf, count, &off, m->dev[0] ? m->dev : "none");
 		(void)proc_append(buf, count, &off, " ");
 		proc_append_name(buf, count, &off, m->path);
@@ -751,16 +778,23 @@ static struct mnt_namespace *proc_task_mnt_ns(pid_t pid)
 int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 {
 	struct mnt_namespace *ns = proc_task_mnt_ns(pid);
-	const struct vfs_mount *m;
 	size_t off = 0;
+	int ret = 0;
 
 	if (!ns)
 		return 0;
 	{
 		vfs_op_t op __free(vfs_op) = vfs_op_begin();
+		size_t n;
+		size_t i;
+		const struct vfs_mount **list __free(kfree) =
+			proc_mounts_ordered(ns->mounts, &n);
 
-		for (m = ns->mounts; m; m = m->next)
+		if (!list && ns->mounts)
+			ret = -ENOMEM;
+		for (i = 0; i < n; i++)
 		{
+			const struct vfs_mount *m = list[i];
 			dev_t dev = m->sb ? m->sb->s_dev : 0;
 
 			(void)proc_append(buf, count, &off, "%d %d %u:%u ",
@@ -782,7 +816,7 @@ int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 		}
 	}
 	put_mnt_ns(ns);
-	return (int)off;
+	return ret < 0 ? ret : (int)off;
 }
 
 /* /proc/[pid]/mounts: the mount table of @pid's namespace. */

@@ -1906,6 +1906,32 @@ int fs_st_dev_of_mounts(void)
 	return CONF_PASS;
 }
 
+/*
+ * /proc/self/mounts lists the mounts in the order they were made: where two
+ * are on one directory, its readers take the last.
+ */
+int procfs_mounts_order(void)
+{
+	static char text[8192];
+	char *second = 0;
+	char *p;
+	long fd;
+	long n;
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/self/mounts", O_RDONLY, 0));
+	OK(n, S3(SYS_read, fd, text, sizeof(text) - 1));
+	text[n] = 0;
+	(void)S1(SYS_close, fd);
+	for (p = text; *p && !second; p++)
+	{
+		if (*p == ' ')
+			second = p + 1;
+	}
+	/* The root was mounted before anything on it. */
+	CHECK(second && second[0] == '/' && second[1] == ' ');
+	return CONF_PASS;
+}
+
 /* The line of /proc/self/mountinfo for mount point @dir, or NULL. */
 static const char *mountinfo_line(const char *dir)
 {
