@@ -1126,6 +1126,112 @@ static struct vfs_mount *vfs_mount_exact(const char *path)
     return vfs_mount_at(path, strlen(path));
 }
 
+/* Rewrite @m's path from prefix @from to @to. fs-op lock held. */
+static int vfs_mount_rebase_path(struct vfs_mount *m, const char *from,
+                                 const char *to, char *scratch)
+{
+    size_t flen = strlen(from);
+    size_t tlen = strlen(to);
+    const char *suf = "";
+    size_t slen;
+    int n;
+
+    if (strcmp(m->path, from) != 0)
+        suf = m->path + flen;
+    slen = strlen(suf);
+    if (tlen + slen >= VFS_PATH_MAX)
+        return -ENAMETOOLONG;
+    n = snprintf(scratch, VFS_PATH_MAX, "%s%s", to, suf);
+    if (n < 0 || (size_t)n >= VFS_PATH_MAX)
+        return -ENAMETOOLONG;
+    memcpy(m->path, scratch, (size_t)n + 1);
+    return 0;
+}
+
+int vfs_move_mount(const char *source, const char *target)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    char *src_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *dst_path __free(kfree) = kmalloc(VFS_PATH_MAX);
+    char *scratch __free(kfree) = kmalloc(VFS_PATH_MAX);
+    struct vfs_mount **tree __free(kfree) = NULL;
+    struct vfs_mount *victim;
+    struct vfs_mount *parent;
+    struct vfs_mount *m;
+    size_t n = 0;
+    size_t cap = 1;
+    int ret;
+
+    if (!src_path || !dst_path || !scratch)
+        return -ENOMEM;
+    if (!source || !target)
+        return -EINVAL;
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+
+    ret = vfs_validate_path(source);
+    if (ret == 0)
+        ret = vfs_validate_path(target);
+    if (ret != 0)
+        return ret;
+
+    normalize_mount_path(source, src_path, VFS_PATH_MAX);
+    normalize_mount_path(target, dst_path, VFS_PATH_MAX);
+    if (strcmp(src_path, "/") == 0 || strcmp(src_path, dst_path) == 0)
+        return -EINVAL;
+    if (vfs_path_at_or_below(dst_path, src_path))
+        return -ELOOP;
+
+    victim = vfs_mount_at(src_path, strlen(src_path));
+    if (!victim)
+        return -EINVAL;
+    {
+        stat_t st;
+
+        ret = vfs_stat(dst_path, &st);
+        if (ret != 0)
+            return ret;
+        if (!S_ISDIR(st.st_mode))
+            return -ENOTDIR;
+    }
+
+    /* Linux do_move_mount(): the mount this one sits on must not be shared. */
+    parent = vfs_ns_find_mount(current_mnt_ns(), src_path, victim);
+    if (parent && parent->mnt_group_id)
+        return -EINVAL;
+
+    for (m = *mount_head(); m; m = m->next)
+    {
+        if (m != victim && vfs_path_below(m->path, src_path))
+            cap++;
+    }
+    tree = kmalloc(cap * sizeof(*tree));
+    if (!tree)
+        return -ENOMEM;
+    tree[n++] = victim;
+    for (m = *mount_head(); m; m = m->next)
+    {
+        if (m != victim && vfs_path_below(m->path, src_path))
+            tree[n++] = m;
+    }
+
+    for (n = 0; n < cap; n++)
+    {
+        ret = vfs_mount_rebase_path(tree[n], src_path, dst_path, scratch);
+        if (ret != 0)
+        {
+            while (n > 0)
+            {
+                n--;
+                (void)vfs_mount_rebase_path(tree[n], dst_path, src_path,
+                                            scratch);
+            }
+            return ret;
+        }
+    }
+    return vfs_mount_propagate(tree, cap);
+}
+
 static int vfs_pivot_mount_path(const struct vfs_mount *m,
                                 const struct vfs_mount *new_mount,
                                 const char *new_root, const char *old_root,

@@ -192,6 +192,18 @@ static int64_t mount_strings(const char *dev_copy, const char *mountpoint,
   /* Linux path_mount(): a propagation type changes the mount there only. */
   if (flags & IR0_MS_PROPAGATION)
     return vfs_change_propagation(mount_path, flags);
+  /* Linux path_mount(): MS_MOVE relocates the mount named by the source. */
+  if (flags & IR0_MS_MOVE)
+  {
+    if (!dev_copy)
+      return -EFAULT;
+    rc = ir0_resolve_kpath_at(NULL, dev_copy, dev_resolved, VFS_PATH_MAX);
+    if (rc == 0)
+      rc = vfs_follow_symlinks(dev_resolved, VFS_PATH_MAX);
+    if (rc != 0)
+      return rc;
+    return vfs_move_mount(dev_resolved, mount_path);
+  }
 
   if (!dev_copy)
     return -EFAULT;

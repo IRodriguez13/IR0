@@ -560,6 +560,30 @@ int fs_tmpfs_overmount(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux mount(2) MS_MOVE relocates a mount. systemd sd-mkdcreds moves the
+ * credentials tmpfs from /dev/shm onto /run/credentials/<unit>; without
+ * MS_MOVE that call is treated as a new mount and fails, and the service
+ * exits 243/CREDENTIALS.
+ */
+int fs_move_mount(void)
+{
+	struct stat st;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "msrc", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "mdst", 0755), 0);
+	EXPECT_ERR(S5(SYS_mount, "msrc", "mdst", 0, 8192, 0), EINVAL);
+	EXPECT(S5(SYS_mount, "none", "msrc", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "msrc/under", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "msrc", "mdst", 0, 8192, 0), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "msrc/under", &st, 0), ENOENT);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "mdst/under", &st, 0), 0);
+	EXPECT(S2(SYS_umount2, "mdst", 0), 0);
+	return CONF_PASS;
+}
+
 /* A filesystem with an open file cannot be unmounted (Linux do_umount). */
 int fs_umount_busy(void)
 {

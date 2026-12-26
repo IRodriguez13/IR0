@@ -149,6 +149,7 @@ struct mnt_namespace *task_get_mnt_ns(struct process *p);
 #define IR0_MS_NOSUID  2
 #define IR0_MS_REMOUNT 32
 #define IR0_MS_BIND    4096
+#define IR0_MS_MOVE    8192
 #define IR0_MS_REC     16384
 #define IR0_MS_SILENT  32768
 /* Propagation types (Linux MS_UNBINDABLE .. MS_SHARED). */
@@ -188,6 +189,14 @@ int vfs_change_propagation(const char *path, unsigned long flags);
  * -EBUSY, -ENOMEM or -ENAMETOOLONG.
  */
 int vfs_bind_mount(const char *source, const char *target, unsigned long flags);
+/*
+ * mount(2) MS_MOVE (Linux do_move_mount()): the mount at @source, and the
+ * mounts below it, leave that path and appear at @target. systemd's
+ * sd-mkdcreds moves the credentials tmpfs from /dev/shm onto
+ * /run/credentials/<unit>. 0, -EINVAL, -ELOOP, -ENAMETOOLONG, -ENOMEM
+ * or -EPERM.
+ */
+int vfs_move_mount(const char *source, const char *target);
 /*
  * The same for a file no path leads to: @inode, of the unlisted type @fs
  * and called @name there, on @target. -EINVAL for a mount namespace that
