@@ -2294,8 +2294,10 @@ int drm_virtgpu_exec(void)
  * 3D EXECBUFFER of an empty command (size 0) and WAIT. Validation matches
  * Linux virtio_gpu_execbuffer_ioctl() / virtio_gpu_init_submit(): unknown
  * flags EINVAL, unknown BO ENOENT, FENCE_FD_IN of a bad fd EINVAL,
- * RING_IDX EINVAL while CONTEXT_INIT is off. Then 32 empty submits, to
- * time one request in flight on the control queue.
+ * RING_IDX EINVAL while CONTEXT_INIT is off. FENCE_FD_OUT returns a
+ * sync_file that is already signaled (the queue waited for the host);
+ * FENCE_FD_IN of that fd is accepted. Then 32 empty submits, to time one
+ * request in flight on the control queue.
  */
 int drm_virtgpu_exec3d(void)
 {
@@ -2360,6 +2362,28 @@ int drm_virtgpu_exec3d(void)
 	eb.num_bo_handles = 1;
 	eb.bo_handles = (unsigned long long)&handle;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), 0);
+
+	{
+		struct pollfd pfd;
+		struct timespec ts = { 0, 0 };
+		int fence;
+
+		eb.flags = VIRTGPU_EXECBUF_FENCE_FD_OUT;
+		eb.fence_fd = -1;
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), 0);
+		fence = eb.fence_fd;
+		CHECK(fence >= 0);
+		pfd.fd = fence;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		EXPECT(S5(SYS_ppoll, &pfd, 1, &ts, 0, 8), 1);
+		eb.flags = VIRTGPU_EXECBUF_FENCE_FD_IN;
+		eb.fence_fd = fence;
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), 0);
+		EXPECT(S1(SYS_close, fence), 0);
+		eb.flags = 0;
+		eb.fence_fd = 0;
+	}
 
 	wait.handle = handle;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_WAIT, &wait), 0);

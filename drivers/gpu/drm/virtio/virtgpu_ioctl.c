@@ -20,6 +20,7 @@
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/paging.h>
+#include <ir0/sync_file.h>
 #include <stdint.h>
 
 /* Linux virtio_gpu_getparam_ioctl(): value is a userspace pointer to int. */
@@ -332,16 +333,18 @@ static int virtgpu_check_bo_handles(struct drm_file *file, uint64_t user_handles
 /*
  * Linux virtio_gpu_execbuffer_ioctl() and virtio_gpu_init_submit():
  * ENOSYS without virgl; unknown flags EINVAL; RING_IDX EINVAL while
- * CONTEXT_INIT is off; FENCE_FD_IN/OUT and syncobjs EINVAL because this
- * kernel has no sync_file and DRM_CAP_SYNCOBJ is 0. Size 0 is an empty
- * stream. Referenced BOs must exist. SUBMIT_3D waits for the host, so
- * the command has retired when the ioctl returns.
+ * CONTEXT_INIT is off; syncobjs EINVAL because DRM_CAP_SYNCOBJ is 0.
+ * FENCE_FD_IN waits on a sync_file (already signaled here). FENCE_FD_OUT
+ * installs a signaled sync_file, as Linux does after SUBMIT_3D. Size 0
+ * is an empty stream. Referenced BOs must exist. SUBMIT_3D waits for
+ * the host, so the command has retired when the ioctl returns.
  */
 static int virtgpu_execbuffer_ioctl(struct drm_file *file, void *data)
 {
 	struct drm_virtgpu_execbuffer *eb = data;
 	void *cmd = NULL;
 	int ret;
+	int fence_fd = -1;
 
 	if (!virtgpu_has_virgl())
 		return -ENOSYS;
@@ -349,12 +352,16 @@ static int virtgpu_execbuffer_ioctl(struct drm_file *file, void *data)
 		return -EINVAL;
 	if (eb->flags & VIRTGPU_EXECBUF_RING_IDX)
 		return -EINVAL;
-	if (eb->flags & (VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT))
-		return -EINVAL;
 	if (eb->num_in_syncobjs || eb->num_out_syncobjs)
 		return -EINVAL;
 	if (eb->size > VIRTGPU_MAX_SUBMIT_BYTES)
 		return -EINVAL;
+	if (eb->flags & VIRTGPU_EXECBUF_FENCE_FD_IN)
+	{
+		ret = sync_file_wait_fd(eb->fence_fd);
+		if (ret)
+			return ret;
+	}
 
 	ret = virtgpu_create_context(file);
 	if (ret)
@@ -378,7 +385,16 @@ static int virtgpu_execbuffer_ioctl(struct drm_file *file, void *data)
 
 	ret = virtgpu_hw_submit_3d(virtgpu_file_ctx_id(file), cmd, eb->size);
 	kfree(cmd);
-	return ret;
+	if (ret)
+		return ret;
+	if (eb->flags & VIRTGPU_EXECBUF_FENCE_FD_OUT)
+	{
+		fence_fd = sync_file_install_signaled("virtio_gpu");
+		if (fence_fd < 0)
+			return fence_fd;
+		eb->fence_fd = fence_fd;
+	}
+	return 0;
 }
 
 /*

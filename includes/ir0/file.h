@@ -51,6 +51,7 @@ enum file_type
 	FILE_NSFS,	/* struct inode of nsfs */
 	FILE_PIDFD,	/* struct process, referenced */
 	FILE_MQUEUE,	/* struct mqueue, ipc/mqueue.c */
+	FILE_SYNC_FILE,	/* struct ir0_sync_file, fs/sync_file.c */
 };
 
 /*
