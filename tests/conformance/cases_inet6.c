@@ -1768,3 +1768,199 @@ int inet6_udp_frag_send(void)
 	EXPECT(S1(SYS_close, rx), 0);
 	return CONF_PASS;
 }
+
+#define IPV6_RECVHOPLIMIT_ 51
+#define IPV6_HOPLIMIT_ 52
+#define IPV6_RECVTCLASS_ 66
+#define IPV6_TCLASS_ 67
+
+/* sendmsg(2) of @len bytes to @to with @clen bytes of control at @ctl. */
+static long send6_ctl(long fd, const void *data, long len, const struct sockaddr_in6 *to,
+		      const void *ctl, size_t clen)
+{
+	struct iovec iov = { (void *)data, (size_t)len };
+	struct msghdr m;
+
+	memset(&m, 0, sizeof(m));
+	m.msg_name = (void *)to;
+	m.msg_namelen = sizeof(*to);
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = (void *)ctl;
+	m.msg_controllen = clen;
+	return S3(SYS_sendmsg, fd, &m, 0);
+}
+
+/* One control message at @buf: its space. */
+static size_t ctl6(void *buf, int level, int type, const void *data, size_t len)
+{
+	struct cmsghdr *c = buf;
+
+	memset(buf, 0, CMSG_SPACE(len));
+	c->cmsg_level = level;
+	c->cmsg_type = type;
+	c->cmsg_len = CMSG_LEN(len);
+	rt_copy(CMSG_DATA(c), data, len);
+	return CMSG_SPACE(len);
+}
+
+/*
+ * The next datagram on @fd: its hop limit and traffic class as
+ * hops << 8 | tclass, from IPV6_HOPLIMIT and IPV6_TCLASS messages that
+ * follow IPV6_PKTINFO in that order; -1000 when they are not so.
+ */
+static long hops_tclass(long fd)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(20) + CMSG_SPACE(4) * 2];
+	} ctl;
+	static const int order[3] = { IPV6_PKTINFO_, IPV6_HOPLIMIT_, IPV6_TCLASS_ };
+	static const size_t size[3] = { 20, 4, 4 };
+	struct iovec iov;
+	struct msghdr m;
+	struct cmsghdr *c;
+	int val[3] = { 0, 0, 0 };
+	char buf[8];
+	long deadline = rt_now_ms() + 1000;
+	long n;
+	int i = 0;
+
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	memset(&m, 0, sizeof(m));
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	do
+	{
+		m.msg_control = &ctl;
+		m.msg_controllen = sizeof(ctl);
+		n = S3(SYS_recvmsg, fd, &m, MSG_DONTWAIT);
+		if (n == -EAGAIN)
+			rt_sleep_ms(10);
+	} while (n == -EAGAIN && rt_now_ms() < deadline);
+	if (n < 0)
+		return n;
+	for (c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c), i++)
+	{
+		if (i >= 3 || c->cmsg_level != SOL_IPV6_ || c->cmsg_type != order[i] ||
+		    c->cmsg_len != CMSG_LEN(size[i]))
+			return -1000;
+		if (i)
+			rt_copy(&val[i], CMSG_DATA(c), 4);
+	}
+	return i == 3 ? val[1] << 8 | val[2] : -1000 - i;
+}
+
+/*
+ * Control messages of an AF_INET6 datagram socket (Linux
+ * ip6_datagram_send_ctl(), ip6_datagram_recv_ctl()): IPV6_HOPLIMIT and
+ * IPV6_TCLASS set those of one datagram (a hop limit of -1 is the
+ * socket's); with
+ * IPV6_RECVHOPLIMIT and IPV6_RECVTCLASS each datagram brings them, after
+ * IPV6_PKTINFO. IPV6_PKTINFO picks the source and interface of one
+ * datagram (the interface must be there, ENODEV; the source ours), or
+ * the interface of all as a socket option. IPV6_DONTFRAG is per datagram
+ * too. Bad values, another
+ * length or an unknown type are EINVAL; another level is not for IPv6.
+ */
+int inet6_cmsg_send(void)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(20) + CMSG_SPACE(4) * 2];
+	} ctl;
+	static uint8_t big[2000];
+	struct sockaddr_in6 to = lo6(0);
+	uint8_t pi[20];
+	uint8_t one8 = 1;
+	int32_t ifindex;
+	int v;
+	size_t n;
+	long rx;
+	long tx;
+
+	OK(rx, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, rx, &to, sizeof(to)), 0);
+	EXPECT(name6(rx, &to, 0), 0);
+	OK(tx, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	v = 1;
+	EXPECT(S5(SYS_setsockopt, rx, SOL_IPV6_, IPV6_RECVPKTINFO_, &v, sizeof(v)), 0);
+	EXPECT(S5(SYS_setsockopt, rx, SOL_IPV6_, IPV6_RECVHOPLIMIT_, &v, sizeof(v)), 0);
+	EXPECT(S5(SYS_setsockopt, rx, SOL_IPV6_, IPV6_RECVTCLASS_, &v, sizeof(v)), 0);
+	EXPECT(int_opt6(rx, IPV6_RECVHOPLIMIT_), 1);
+	EXPECT(int_opt6(rx, IPV6_RECVTCLASS_), 1);
+
+	EXPECT(send6_ctl(tx, "a", 1, &to, 0, 0), 1);
+	EXPECT(hops_tclass(rx), 64 << 8 | 0);
+	v = 0x10;
+	EXPECT(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_TCLASS_, &v, sizeof(v)), 0);
+	EXPECT(send6_ctl(tx, "b", 1, &to, 0, 0), 1);
+	EXPECT(hops_tclass(rx), 64 << 8 | 0x10);
+	v = 7;
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_HOPLIMIT_, &v, 4);
+	v = 0x28;
+	n += ctl6(ctl.b + n, SOL_IPV6_, IPV6_TCLASS_, &v, 4);
+	EXPECT(send6_ctl(tx, "c", 1, &to, &ctl, n), 1);
+	EXPECT(hops_tclass(rx), 7 << 8 | 0x28);
+	v = -1;
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_HOPLIMIT_, &v, 4);
+	EXPECT(send6_ctl(tx, "d", 1, &to, &ctl, n), 1);
+	EXPECT(hops_tclass(rx), 64 << 8 | 0x10);
+
+	v = 256;
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_HOPLIMIT_, &v, 4);
+	EXPECT_ERR(send6_ctl(tx, "e", 1, &to, &ctl, n), EINVAL);
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_TCLASS_, &one8, 1);
+	EXPECT_ERR(send6_ctl(tx, "e", 1, &to, &ctl, n), EINVAL);
+	v = 1;
+	n = ctl6(&ctl, SOL_IPV6_, 99, &v, 4);
+	EXPECT_ERR(send6_ctl(tx, "e", 1, &to, &ctl, n), EINVAL);
+	n = ctl6(&ctl, IPPROTO_IP, 1, &v, 4);
+	EXPECT(send6_ctl(tx, "f", 1, &to, &ctl, n), 1);
+	EXPECT(hops_tclass(rx), 64 << 8 | 0x10);
+
+	/* IPV6_PKTINFO on one datagram. */
+	rt_copy(pi, &in6addr_loopback, 16);
+	ifindex = LOOPBACK_IFINDEX6_;
+	rt_copy(pi + 16, &ifindex, 4);
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_PKTINFO_, pi, 20);
+	EXPECT(send6_ctl(tx, "g", 1, &to, &ctl, n), 1);
+	EXPECT(hops_tclass(rx), 64 << 8 | 0x10);
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_PKTINFO_, pi, 16);
+	EXPECT_ERR(send6_ctl(tx, "e", 1, &to, &ctl, n), EINVAL);
+	ifindex = 9999;
+	rt_copy(pi + 16, &ifindex, 4);
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_PKTINFO_, pi, 20);
+	EXPECT_ERR(send6_ctl(tx, "e", 1, &to, &ctl, n), ENODEV);
+	ifindex = 0;
+	rt_copy(pi + 16, &ifindex, 4);
+	pi[0] = 0x20;
+	pi[1] = 0x01;
+	pi[2] = 0x0d;
+	pi[3] = 0xb8;
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_PKTINFO_, pi, 20);
+	EXPECT_ERR(send6_ctl(tx, "e", 1, &to, &ctl, n), EINVAL);
+
+	/* As a socket option. */
+	rt_copy(pi, &in6addr_loopback, 16);
+	ifindex = LOOPBACK_IFINDEX6_;
+	rt_copy(pi + 16, &ifindex, 4);
+	EXPECT_ERR(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_PKTINFO_, pi, 16), EINVAL);
+	EXPECT(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_PKTINFO_, pi, 20), 0);
+	EXPECT(send6_ctl(tx, "h", 1, &to, 0, 0), 1);
+	EXPECT(hops_tclass(rx), 64 << 8 | 0x10);
+
+	/* IPV6_DONTFRAG on one datagram. */
+	v = 1280;
+	EXPECT(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_MTU_, &v, sizeof(v)), 0);
+	v = 1;
+	n = ctl6(&ctl, SOL_IPV6_, IPV6_DONTFRAG_, &v, 4);
+	EXPECT_ERR(send6_ctl(tx, big, sizeof(big), &to, &ctl, n), EMSGSIZE);
+	EXPECT(send6_ctl(tx, big, sizeof(big), &to, 0, 0), (long)sizeof(big));
+	EXPECT(S1(SYS_close, tx), 0);
+	EXPECT(S1(SYS_close, rx), 0);
+	return CONF_PASS;
+}

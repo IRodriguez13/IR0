@@ -4,14 +4,14 @@
 //! families key their sockets by, address checks, ephemeral ports, the
 //! queue of received datagrams, and the ip(7) and ipv6(7) options.
 
-use crate::errno::{Errno, Result, EACCES, EADDRNOTAVAIL, EINVAL, ENETUNREACH, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
+use crate::errno::{Errno, Result, EACCES, EADDRNOTAVAIL, EINVAL, ENETUNREACH, ENODEV, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
 use crate::heap::KVec;
 use crate::net::{NetDev, PacketBuf};
 use crate::ipv4::TxOpt;
 use crate::socket::{
-    self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_DONTFRAG, IPV6_MTU, IPV6_MTU_DISCOVER,
-    IPV6_PKTINFO, IPV6_RECVERR, IPV6_RECVPKTINFO, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT,
-    IP_PMTUDISC_WANT, IP_RECVERR, IP_RECVTOS, IP_TOS, IP_TTL, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
+    self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_DONTFRAG, IPV6_HOPLIMIT, IPV6_MTU, IPV6_MTU_DISCOVER,
+    IPV6_PKTINFO, IPV6_RECVERR, IPV6_RECVHOPLIMIT, IPV6_RECVPKTINFO, IPV6_RECVTCLASS, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT,
+    IP_PMTUDISC_WANT, IP_RECVERR, IP_RECVTOS, IP_RECVTTL, IP_TOS, IP_TTL, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
 };
 
 /// Linux ip_local_port_range.
@@ -314,14 +314,15 @@ pub fn l4_checksum(proto: u8, seg: &[u8], src: Ip, dst: Ip) -> u16 {
 /// Send `payload` of protocol `proto` from `src` to `dst` by `dev`.
 pub fn send(dev: NetDev, src: Ip, dst: Ip, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
     if dst.is_v4mapped() {
-        crate::ipv4::send(dev, dst.v4_addr(), proto, payload, opt)
+        crate::ipv4::send(dev, src.v4_addr(), dst.v4_addr(), proto, payload, opt)
     } else {
         crate::ipv6::send(dev, src, dst, proto, payload, opt)
     }
 }
 
 /// How a datagram arrived (Linux in_pktinfo, in6_pktinfo and the IP
-/// header): what IP_PKTINFO, IPV6_PKTINFO and IP_RECVTOS report.
+/// header): what the IP_PKTINFO, IP_TOS, IP_TTL messages report, and the
+/// IPV6_PKTINFO, IPV6_TCLASS and IPV6_HOPLIMIT ones.
 #[derive(Clone, Copy, Default)]
 pub struct RxInfo {
     pub ifindex: i32,
@@ -331,21 +332,186 @@ pub struct RxInfo {
     pub dst: Ip,
     /// The TOS, or the traffic class of IPv6.
     pub tos: u8,
+    /// The TTL, or the hop limit of IPv6.
+    pub ttl: u8,
 }
 
 impl RxInfo {
-    /// A packet from `src` to `dst` with `tos` that came in on `dev`.
-    pub fn new(dev: NetDev, src: u32, dst: u32, tos: u8) -> Self {
+    /// A packet from `src` to `dst` with `tos` and `ttl` that came in on
+    /// `dev`.
+    pub fn new(dev: NetDev, src: u32, dst: u32, tos: u8, ttl: u8) -> Self {
         // Linux fib_compute_spec_dst(): the destination when it is ours,
         // else (a broadcast) our address towards the sender.
         let spec_dst = if crate::ipv4::is_local(dst) { dst } else { crate::ipv4::source(dev, src) };
-        Self { ifindex: dev.ifindex(), spec_dst, dst: Ip::v4_mapped(dst), tos }
+        Self { ifindex: dev.ifindex(), spec_dst, dst: Ip::v4_mapped(dst), tos, ttl }
     }
 
-    /// An IPv6 packet to `dst` with traffic class `tclass` that came in on
-    /// `dev`.
-    pub fn new6(dev: NetDev, dst: Ip, tclass: u8) -> Self {
-        Self { ifindex: dev.ifindex(), spec_dst: 0, dst, tos: tclass }
+    /// An IPv6 packet to `dst` with traffic class `tclass` and hop limit
+    /// `hops` that came in on `dev`.
+    pub fn new6(dev: NetDev, dst: Ip, tclass: u8, hops: u8) -> Self {
+        Self { ifindex: dev.ifindex(), spec_dst: 0, dst, tos: tclass, ttl: hops }
+    }
+}
+
+/// What the control messages of one sendmsg(2) make of it (Linux
+/// ipcm_cookie, ipcm6_cookie): its options, and the source address and
+/// interface IP_PKTINFO or IPV6_PKTINFO ask for (:: and 0: none).
+pub struct TxCtl {
+    pub opt: TxOpt,
+    pub src: Ip,
+    pub ifindex: i32,
+}
+
+/// Linux in6.h: the RFC 2292 names of IPV6_PKTINFO and IPV6_HOPLIMIT.
+const IPV6_2292PKTINFO: i32 = 2;
+const IPV6_2292HOPLIMIT: i32 = 8;
+
+/// The int of a control message that holds exactly one; EINVAL else.
+fn cmsg_int(data: &[u8]) -> Result<i32> {
+    if data.len() != 4 {
+        return Err(EINVAL);
+    }
+    opt_int(data)
+}
+
+impl TxCtl {
+    /// Linux ip_cmsg_send(), ip6_datagram_send_ctl() (`v6`): the messages
+    /// of the socket's level over its options `opt` and interface `oif`
+    /// (0: none). Other levels are not theirs; an unknown type, a bad
+    /// value or length is EINVAL.
+    pub fn parse(msg: &socket::Msg<'_>, v6: bool, opt: TxOpt, oif: i32) -> Result<Self> {
+        let mut ctl = Self { opt, src: Ip::ANY, ifindex: oif };
+        for c in msg.cmsgs() {
+            match c.level {
+                IPPROTO_IP if !v6 => ctl.ip(c.kind, c.data)?,
+                IPPROTO_IPV6 if v6 => ctl.ip6(c.kind, c.data)?,
+                _ => {}
+            }
+        }
+        Ok(ctl)
+    }
+
+    /// IP_PKTINFO (struct in_pktinfo: the interface, the source in
+    /// ipi_spec_dst), IP_TTL, and IP_TOS as an int or a byte.
+    fn ip(&mut self, kind: i32, data: &[u8]) -> Result {
+        match kind {
+            IP_PKTINFO => {
+                if data.len() != 12 {
+                    return Err(EINVAL);
+                }
+                let ifindex = opt_int(data)?;
+                if ifindex != 0 {
+                    self.ifindex = ifindex;
+                }
+                self.src = Ip::v4(u32::from_ne_bytes([data[4], data[5], data[6], data[7]]));
+            }
+            IP_TTL => {
+                let v = cmsg_int(data)?;
+                self.opt.ttl = u8::try_from(v).ok().filter(|t| *t != 0).ok_or(EINVAL)?;
+            }
+            IP_TOS => {
+                let v = match data {
+                    [b] => i32::from(*b),
+                    _ => cmsg_int(data)?,
+                };
+                self.opt.tos = u8::try_from(v).map_err(|_| EINVAL)?;
+            }
+            _ => return Err(EINVAL),
+        }
+        Ok(())
+    }
+
+    /// IPV6_PKTINFO (struct in6_pktinfo): an interface that is there
+    /// (ENODEV) and agrees with the one the socket has, and a source of
+    /// this host (a link-local one only with an interface); IPV6_HOPLIMIT
+    /// and IPV6_TCLASS from -1 (the socket's) to 255; IPV6_DONTFRAG 0 or 1.
+    fn ip6(&mut self, kind: i32, data: &[u8]) -> Result {
+        match kind {
+            IPV6_PKTINFO | IPV6_2292PKTINFO => {
+                if data.len() < 20 {
+                    return Err(EINVAL);
+                }
+                let mut addr = Ip::ANY;
+                addr.0.copy_from_slice(&data[..16]);
+                let ifindex = opt_int(&data[16..])?;
+                if ifindex != 0 {
+                    if self.ifindex != 0 && ifindex != self.ifindex {
+                        return Err(EINVAL);
+                    }
+                    self.ifindex = ifindex;
+                }
+                if self.ifindex != 0 {
+                    crate::net::dev_by_index(self.ifindex).ok_or(ENODEV)?;
+                } else if addr.is_link_local() {
+                    return Err(EINVAL);
+                }
+                if addr != Ip::ANY {
+                    if addr.is_v4mapped() || !crate::ipv6::is_local(addr) {
+                        return Err(EINVAL);
+                    }
+                    self.src = addr;
+                }
+            }
+            IPV6_HOPLIMIT | IPV6_2292HOPLIMIT => {
+                let v = cmsg_int(data)?;
+                if !(-1..=255).contains(&v) {
+                    return Err(EINVAL);
+                }
+                if v >= 0 {
+                    self.opt.ttl = v as u8;
+                }
+            }
+            IPV6_TCLASS => {
+                let v = cmsg_int(data)?;
+                if !(-1..=255).contains(&v) {
+                    return Err(EINVAL);
+                }
+                if v >= 0 {
+                    self.opt.tos = v as u8;
+                }
+            }
+            IPV6_DONTFRAG => {
+                let v = cmsg_int(data)?;
+                if !(0..=1).contains(&v) {
+                    return Err(EINVAL);
+                }
+                self.opt.dontfrag = v != 0;
+            }
+            _ => return Err(EINVAL),
+        }
+        Ok(())
+    }
+
+    /// The interface `oif` (IPV6_PKTINFO as an option), unless a message
+    /// asked for one.
+    pub fn or_oif(mut self, oif: i32) -> Self {
+        if self.ifindex == 0 {
+            self.ifindex = oif;
+        }
+        self
+    }
+
+    /// Linux ip_route_output_flow(), ip6_dst_lookup_flow() for a datagram
+    /// to `dst`: the device of the interface asked for (ENODEV when it is
+    /// not there) or of the route (ENETUNREACH), and the source asked
+    /// for, which must be this host's (ENETUNREACH), else the bound one
+    /// (`bound`, of `dst`'s family), else the device's towards `dst`.
+    pub fn route(&self, dst: Ip, bound: Ip) -> Result<(NetDev, Ip)> {
+        let dev = match self.ifindex {
+            0 => route(dst).ok_or(ENETUNREACH)?,
+            i => crate::net::dev_by_index(i).ok_or(ENODEV)?,
+        };
+        let src = if !self.src.is_any() {
+            if dst.is_v4mapped() && !crate::ipv4::is_local(self.src.v4_addr()) {
+                return Err(ENETUNREACH);
+            }
+            self.src
+        } else if !bound.is_any() && bound.is_v4mapped() == dst.is_v4mapped() {
+            bound
+        } else {
+            source(dev, dst)
+        };
+        Ok((dev, src))
     }
 }
 
@@ -470,8 +636,13 @@ impl InetOpt {
 pub struct Inet6Opt {
     pub v6only: bool,
     recverr: bool,
-    /// IPV6_RECVPKTINFO.
+    /// IPV6_RECVPKTINFO, IPV6_RECVHOPLIMIT, IPV6_RECVTCLASS.
     rxpktinfo: bool,
+    rxhoplimit: bool,
+    rxtclass: bool,
+    /// IPV6_PKTINFO as an option: the interface what it sends leaves by
+    /// (0: none). Linux keeps its address too, but no send uses it.
+    sticky_ifindex: i32,
     /// -1: the default.
     hops: i32,
     tclass: u8,
@@ -493,6 +664,9 @@ impl Inet6Opt {
             v6only: false,
             recverr: false,
             rxpktinfo: false,
+            rxhoplimit: false,
+            rxtclass: false,
+            sticky_ifindex: 0,
             hops: -1,
             tclass: 0,
             pmtudisc: IP_PMTUDISC_WANT,
@@ -504,6 +678,13 @@ impl Inet6Opt {
     /// Linux do_ipv6_setsockopt(). IPV6_V6ONLY changes only while the
     /// socket has no port (`bound` false).
     pub fn set(&mut self, name: i32, val: &[u8], bound: bool) -> Result {
+        if name == IPV6_PKTINFO {
+            if val.len() < 20 {
+                return Err(EINVAL);
+            }
+            self.sticky_ifindex = opt_int(&val[16..])?;
+            return Ok(());
+        }
         let v = opt_int(val)?;
         let byte = || if (-1..=255).contains(&v) { Ok(v) } else { Err(EINVAL) };
         match name {
@@ -511,6 +692,8 @@ impl Inet6Opt {
             IPV6_V6ONLY => self.v6only = v != 0,
             IPV6_RECVERR => self.recverr = v != 0,
             IPV6_RECVPKTINFO => self.rxpktinfo = v != 0,
+            IPV6_RECVHOPLIMIT => self.rxhoplimit = v != 0,
+            IPV6_RECVTCLASS => self.rxtclass = v != 0,
             IPV6_UNICAST_HOPS => self.hops = byte()?,
             IPV6_TCLASS => self.tclass = byte()?.max(0) as u8,
             IPV6_MTU_DISCOVER => {
@@ -529,6 +712,8 @@ impl Inet6Opt {
             IPV6_V6ONLY => i32::from(self.v6only),
             IPV6_RECVERR => i32::from(self.recverr),
             IPV6_RECVPKTINFO => i32::from(self.rxpktinfo),
+            IPV6_RECVHOPLIMIT => i32::from(self.rxhoplimit),
+            IPV6_RECVTCLASS => i32::from(self.rxtclass),
             IPV6_UNICAST_HOPS if self.hops < 0 => i32::from(HOP_LIMIT_DEFAULT),
             IPV6_UNICAST_HOPS => self.hops,
             IPV6_TCLASS => i32::from(self.tclass),
@@ -539,21 +724,33 @@ impl Inet6Opt {
         put_int(out, v)
     }
 
+    /// The interface IPV6_PKTINFO set for what it sends (0: none).
+    pub fn oif(&self) -> i32 {
+        self.sticky_ifindex
+    }
+
     /// What its packets carry; the hop limit 0 is the default.
     pub fn tx(&self) -> TxOpt {
         TxOpt { ttl: self.hops.max(0) as u8, tos: self.tclass, pmtudisc: self.pmtudisc, dontfrag: self.dontfrag, frag_size: self.frag_size }
     }
 
-    /// Linux ip6_datagram_recv_ctl() of `d`: IPV6_PKTINFO (struct
-    /// in6_pktinfo: the destination, an IPv4 one mapped, and the
-    /// interface) as IPV6_RECVPKTINFO asks. A fault loses a message, not
-    /// the data.
+    /// Linux ip6_datagram_recv_specific_ctl() of `d`, as the options
+    /// ask: IPV6_PKTINFO (struct in6_pktinfo: the destination, an IPv4
+    /// one mapped, and the interface), then the IPV6_HOPLIMIT and the
+    /// IPV6_TCLASS of its header, each an int. A fault loses a message,
+    /// not the data.
     pub fn put_cmsgs(&self, d: &Dgram, msg: &mut socket::Msg<'_>) {
         if self.rxpktinfo {
             let mut pi = [0u8; 20];
             pi[..16].copy_from_slice(&d.info.dst.0);
             pi[16..].copy_from_slice(&d.info.ifindex.to_ne_bytes());
             let _ = msg.put_cmsg(IPPROTO_IPV6, IPV6_PKTINFO, &pi);
+        }
+        if self.rxhoplimit {
+            let _ = msg.put_cmsg(IPPROTO_IPV6, IPV6_HOPLIMIT, &i32::from(d.info.ttl).to_ne_bytes());
+        }
+        if self.rxtclass {
+            let _ = msg.put_cmsg(IPPROTO_IPV6, IPV6_TCLASS, &i32::from(d.info.tos).to_ne_bytes());
         }
     }
 }
@@ -579,13 +776,14 @@ pub struct DgramOpt {
     tos: u8,
     pmtudisc: u8,
     pktinfo: bool,
+    recvttl: bool,
     recvtos: bool,
 }
 
 impl DgramOpt {
     /// Linux inet_create() with ip_no_pmtu_disc 0: IP_PMTUDISC_WANT.
     pub const fn new() -> Self {
-        Self { inet: InetOpt { recverr: false }, ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_WANT, pktinfo: false, recvtos: false }
+        Self { inet: InetOpt { recverr: false }, ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_WANT, pktinfo: false, recvttl: false, recvtos: false }
     }
 
     pub fn set(&mut self, level: i32, name: i32, val: &[u8]) -> Result {
@@ -598,6 +796,7 @@ impl DgramOpt {
             IP_TTL => self.ttl = v.max(0) as u8,
             IP_TOS => self.tos = v as u8,
             IP_PKTINFO => self.pktinfo = v != 0,
+            IP_RECVTTL => self.recvttl = v != 0,
             IP_RECVTOS => self.recvtos = v != 0,
             IP_MTU_DISCOVER => {
                 self.pmtudisc = u8::try_from(v).ok().filter(|m| *m <= IP_PMTUDISC_OMIT).ok_or(EINVAL)?;
@@ -616,6 +815,7 @@ impl DgramOpt {
             IP_TTL => put_int(out, i32::from(self.ttl)),
             IP_TOS => put_int(out, i32::from(self.tos)),
             IP_PKTINFO => put_int(out, i32::from(self.pktinfo)),
+            IP_RECVTTL => put_int(out, i32::from(self.recvttl)),
             IP_RECVTOS => put_int(out, i32::from(self.recvtos)),
             IP_MTU_DISCOVER => put_int(out, i32::from(self.pmtudisc)),
             _ => self.inet.get(level, name, out),
@@ -628,7 +828,8 @@ impl DgramOpt {
     }
 
     /// Linux ip_cmsg_recv() of `d`: IP_PKTINFO (struct in_pktinfo), then
-    /// IP_TOS, as the options ask. A fault loses a message, not the data.
+    /// IP_TTL (an int) and IP_TOS (a byte), as the options ask. A fault
+    /// loses a message, not the data.
     pub fn put_cmsgs(&self, d: &Dgram, msg: &mut socket::Msg<'_>) {
         if self.pktinfo {
             let mut pi = [0u8; 12];
@@ -636,6 +837,9 @@ impl DgramOpt {
             pi[4..8].copy_from_slice(&d.info.spec_dst.to_ne_bytes());
             pi[8..12].copy_from_slice(&d.info.dst.v4_addr().to_ne_bytes());
             let _ = msg.put_cmsg(IPPROTO_IP, IP_PKTINFO, &pi);
+        }
+        if self.recvttl {
+            let _ = msg.put_cmsg(IPPROTO_IP, IP_TTL, &i32::from(d.info.ttl).to_ne_bytes());
         }
         if self.recvtos {
             let _ = msg.put_cmsg(IPPROTO_IP, IP_TOS, &[d.info.tos]);

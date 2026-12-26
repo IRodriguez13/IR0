@@ -9,10 +9,11 @@
 
 use core::marker::PhantomData;
 
-use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP};
+use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP};
 use crate::heap::KVec;
 use crate::icmpv6::NEXTHDR_ICMP;
-use crate::inet::{self, Dgram, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
+use crate::inet::{self, Dgram, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, TxCtl};
+use crate::ipv4::TxOpt;
 use crate::net::{self, NetDev, PacketBuf};
 use crate::socket::{
     Addr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP,
@@ -151,7 +152,7 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
     }
     let name = dev.name();
     let (from, to) = (Ip::v4(src), Ip::v4(dst));
-    let info = RxInfo::new(dev, src, dst, pkt[1]);
+    let info = RxInfo::new(dev, src, dst, pkt[1], pkt[8]);
     let mut took = false;
     for r in SOCKS.lock().iter_mut().flatten() {
         if !r.v6 && r.proto == pkt[9] && r.matches(from, to, &name) {
@@ -161,13 +162,14 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
     took
 }
 
-/// The upper-layer message `msg` of protocol `next`, from `src` to `dst`,
-/// arrived on `dev`: a copy to every IPv6 raw socket of that protocol
-/// whose addresses, device, ICMPv6 filter and checksum take it (Linux
-/// ipv6_raw_deliver()). Whether one took it.
-pub fn deliver6(dev: NetDev, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8) -> bool {
+/// The upper-layer message `msg` of protocol `next`, from `src` to `dst`
+/// with traffic class `tclass` and hop limit `hops`, arrived on `dev`: a
+/// copy to every IPv6 raw socket of that protocol whose addresses,
+/// device, ICMPv6 filter and checksum take it (Linux ipv6_raw_deliver()).
+/// Whether one took it.
+pub fn deliver6(dev: NetDev, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8, hops: u8) -> bool {
     let name = dev.name();
-    let info = RxInfo::new6(dev, dst, tclass);
+    let info = RxInfo::new6(dev, dst, tclass, hops);
     let mut took = false;
     for r in SOCKS.lock().iter_mut().flatten() {
         if !r.v6 || r.proto != next || !r.matches(src, dst, &name) {
@@ -358,8 +360,8 @@ impl<F: Family> Proto for RawSock<F> {
     /// Linux raw_sendmsg(), rawv6_sendmsg(): to the address named (whose
     /// port, on AF_INET6, is 0 or the protocol), else the connected one.
     fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
-        let (name, peer, ttl, proto, hdrincl, csum, tx6, local) =
-            self.with(sock, |r| (r.bind_dev, r.peer, r.ttl, r.proto, r.hdrincl, r.csum, r.ip6.tx(), r.bind));
+        let (name, peer, ttl, proto, hdrincl, csum, ip6, local) =
+            self.with(sock, |r| (r.bind_dev, r.peer, r.ttl, r.proto, r.hdrincl, r.csum, r.ip6, r.bind));
         let len = msg.len();
         if len > MSG_MAX {
             return Err(EMSGSIZE);
@@ -375,27 +377,22 @@ impl<F: Family> Proto for RawSock<F> {
             None if !peer.is_any() => peer,
             None => return Err(EDESTADDRREQ),
         };
-        let dst = if F::V6 { inet::route_dst(dst, true, true)? } else { dst };
-        let dev = match bound_dev(&name) {
-            Some(dev) => dev?,
-            None if F::V6 => crate::ipv6::route(dst).ok_or(ENETUNREACH)?,
-            None => crate::ipv4::route(dst.v4_addr()).ok_or(ENETUNREACH)?,
-        };
+        let dst = if F::V6 { inet::route_dst(dst, true, true)? } else { Ip::v4_mapped(dst.v4_addr()) };
+        let oif = bound_dev(&name).transpose()?.map_or(0, |d| d.ifindex());
+        let base = if F::V6 { ip6.tx() } else { TxOpt { ttl, ..TxOpt::KERNEL } };
+        let ctl = TxCtl::parse(msg, F::V6, base, oif)?.or_oif(ip6.oif());
+        let (dev, src) = ctl.route(dst, local)?;
         let mut buf = PacketBuf::zeroed(len)?;
         let b = buf.as_mut_slice();
         msg.read(b)?;
         match (F::V6, hdrincl) {
             (false, true) => crate::ipv4::send_hdrincl(dev, dst.v4_addr(), b)?,
-            (false, false) => {
-                crate::ipv4::send(dev, dst.v4_addr(), proto, b, crate::ipv4::TxOpt { ttl, ..crate::ipv4::TxOpt::KERNEL })?
-            }
             (true, true) => crate::ipv6::send_hdrincl(dev, dst, b)?,
-            (true, false) => {
-                let src = if local.is_any() { inet::source(dev, dst) } else { local };
-                if let Some(offset) = csum {
+            (v6, false) => {
+                if let Some(offset) = csum.filter(|_| v6) {
                     fill_checksum(b, offset, proto, &src, &dst)?;
                 }
-                inet::send(dev, src, dst, proto, b, tx6)?;
+                inet::send(dev, src, dst, proto, b, ctl.opt)?;
             }
         }
         Ok(len)

@@ -371,11 +371,11 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
         off += len;
     }
     let payload = &pkt[off..];
-    let raw = crate::raw_sock::deliver6(dev, next, payload, src, dst, tclass);
+    let raw = crate::raw_sock::deliver6(dev, next, payload, src, dst, tclass, hops);
     match next {
         NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst),
         NEXTHDR_UDP => {
-            if !crate::udp::rcv6(dev, payload, src, dst, tclass) {
+            if !crate::udp::rcv6(dev, payload, src, dst, tclass, hops) {
                 icmpv6::send_error(pkt, icmpv6::DEST_UNREACH, icmpv6::CODE_PORT_UNREACH, 0);
             }
         }
@@ -400,10 +400,10 @@ fn tx_mtu(dev: NetDev, opt: &TxOpt) -> usize {
 }
 
 /// Linux ip6_xmit(), __ip6_append_data() and ip6_fragment(): the header
-/// and the link, with the hop limit of `opt` (0: the default). What
-/// exceeds the MTU goes in fragments (RFC 8200 4.5) of 8-byte multiples,
-/// one id for all, unless IPV6_DONTFRAG or IPV6_MTU_DISCOVER forbid it:
-/// EMSGSIZE then.
+/// and the link, with the traffic class and hop limit (0: the default)
+/// of `opt`. What exceeds the MTU goes in fragments (RFC 8200 4.5) of
+/// 8-byte multiples, one id for all, unless IPV6_DONTFRAG or
+/// IPV6_MTU_DISCOVER forbid it: EMSGSIZE then.
 pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt) -> Result {
     if payload.len() > MAX_PAYLOAD {
         return Err(EMSGSIZE);
@@ -419,7 +419,7 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt)
     if whole {
         let mut pkt = PacketBuf::zeroed(HDR_LEN + payload.len())?;
         let b = pkt.as_mut_slice();
-        put_header(b, src, dst, next, hops, payload.len());
+        put_header(b, src, dst, next, opt.tos, hops, payload.len());
         b[HDR_LEN..].copy_from_slice(payload);
         return crate::arp::output6(dev, hop, pkt);
     }
@@ -430,7 +430,7 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt)
         let more = offset + chunk < payload.len();
         let mut pkt = PacketBuf::zeroed(HDR_LEN + FRAG_HDR_LEN + chunk)?;
         let b = pkt.as_mut_slice();
-        put_header(b, src, dst, NEXTHDR_FRAGMENT, hops, FRAG_HDR_LEN + chunk);
+        put_header(b, src, dst, NEXTHDR_FRAGMENT, opt.tos, hops, FRAG_HDR_LEN + chunk);
         let f = &mut b[HDR_LEN..HDR_LEN + FRAG_HDR_LEN];
         f[0] = next;
         f[2..4].copy_from_slice(&(offset as u16 | u16::from(more)).to_be_bytes());
@@ -443,8 +443,9 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt)
 }
 
 /// The IPv6 header of a packet of `len` bytes of payload at `b`.
-fn put_header(b: &mut [u8], src: Ip, dst: Ip, next: u8, hops: u8, len: usize) {
-    b[0] = 0x60;
+fn put_header(b: &mut [u8], src: Ip, dst: Ip, next: u8, tclass: u8, hops: u8, len: usize) {
+    b[0] = 0x60 | tclass >> 4;
+    b[1] = tclass << 4;
     b[4..6].copy_from_slice(&(len as u16).to_be_bytes());
     b[6] = next;
     b[7] = hops;

@@ -8,7 +8,7 @@ use core::marker::PhantomData;
 
 use crate::errno::{Result, EADDRINUSE, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN, EPIPE};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
+use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, TxCtl};
 use crate::net::{self, PacketBuf};
 use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_INET, AF_INET6, AF_UNSPEC, IPV6_MTU, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
@@ -256,7 +256,7 @@ impl<F: Family> Proto for UdpSock<F> {
         }
         let mut buf = PacketBuf::zeroed(len)?;
         msg.read(buf.as_mut_slice())?;
-        let (dst, sport, tx) = self.with(sock, |t, me| {
+        let (dst, sport, tx, oif, bound) = self.with(sock, |t, me| {
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             if u.shutdown & SHUT_SEND != 0 {
                 return Err(EPIPE);
@@ -267,11 +267,13 @@ impl<F: Family> Proto for UdpSock<F> {
             }
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             let tx = if dst.ip.is_v4mapped() || !F::V6 { u.ip.tx() } else { u.ip6.tx() };
-            Ok((dst, u.local.port, tx))
+            Ok((dst, u.local.port, tx, u.ip6.oif(), u.local.ip))
         })?;
         let to = inet::route_dst(dst.ip, F::V6, v6only)?;
-        let dev = inet::route(to).ok_or(ENETUNREACH)?;
-        crate::udp::send(dev, to, sport, dst.port, buf.as_slice(), tx)?;
+        let v6 = !to.is_v4mapped();
+        let ctl = TxCtl::parse(msg, v6, tx, 0)?.or_oif(if v6 { oif } else { 0 });
+        let (dev, src) = ctl.route(to, bound)?;
+        crate::udp::send(dev, src, to, sport, dst.port, buf.as_slice(), ctl.opt)?;
         Ok(len)
     }
 

@@ -8,9 +8,9 @@
 use core::fmt::Write;
 use core::marker::PhantomData;
 
-use crate::errno::{Result, EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN};
+use crate::errno::{Result, EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENOTCONN};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
+use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, TxCtl};
 use crate::net::{self, PacketBuf};
 use crate::socket::{self, Addr, Msg, Proto, Socket, Waker, AF_UNSPEC, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE};
 use crate::sync::SpinLock;
@@ -301,12 +301,12 @@ impl<F: Family> Proto for PingSock<F> {
             None => None,
         };
         let id = self.autobind(sock)?;
-        let (peer, local, tx) =
-            self.with_me(sock, |p| (p.peer, p.local.ip, if F::V6 { p.ip6.tx() } else { p.ip.tx() }));
+        let (peer, local, tx, oif) =
+            self.with_me(sock, |p| (p.peer, p.local.ip, if F::V6 { p.ip6.tx() } else { p.ip.tx() }, p.ip6.oif()));
         let dst = named.or(peer).ok_or(EDESTADDRREQ)?;
         let dst = inet::route_dst(dst, F::V6, true)?;
-        let dev = inet::route(dst).ok_or(ENETUNREACH)?;
-        let src = if local.is_any() { inet::source(dev, dst) } else { local };
+        let ctl = TxCtl::parse(msg, F::V6, tx, 0)?.or_oif(oif);
+        let (dev, src) = ctl.route(dst, local)?;
         b[2..4].fill(0);
         b[4..6].copy_from_slice(&id.to_be_bytes());
         let sum = if F::V6 {
@@ -316,7 +316,7 @@ impl<F: Family> Proto for PingSock<F> {
         };
         b[2..4].copy_from_slice(&sum.to_be_bytes());
         let proto = if F::V6 { crate::icmpv6::NEXTHDR_ICMP } else { crate::icmp::IPPROTO_ICMP };
-        inet::send(dev, src, dst, proto, pkt.as_slice(), tx)?;
+        inet::send(dev, src, dst, proto, pkt.as_slice(), ctl.opt)?;
         Ok(len)
     }
 

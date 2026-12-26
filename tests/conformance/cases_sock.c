@@ -3190,3 +3190,146 @@ int sock_ping_dgram(void)
 	(void)conf_ping_range("1 0");
 	return r;
 }
+
+#define IP_TTL_ 2
+#define IP_RECVTTL_ 12
+
+/*
+ * sendmsg(2) of @len bytes at @data to @to with @clen bytes of control
+ * messages at @ctl.
+ */
+static long send_ctl(long fd, const void *data, long len, const void *to, unsigned int tolen,
+		     const void *ctl, size_t clen)
+{
+	struct iovec iov = { (void *)data, (size_t)len };
+	struct msghdr m;
+
+	memset(&m, 0, sizeof(m));
+	m.msg_name = (void *)to;
+	m.msg_namelen = tolen;
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = (void *)ctl;
+	m.msg_controllen = clen;
+	return S3(SYS_sendmsg, fd, &m, 0);
+}
+
+/* One control message of @level, @type and @len bytes of @data at @buf. */
+static size_t put_ctl(void *buf, int level, int type, const void *data, size_t len)
+{
+	struct cmsghdr *c = buf;
+
+	memset(buf, 0, CMSG_SPACE(len));
+	c->cmsg_level = level;
+	c->cmsg_type = type;
+	c->cmsg_len = CMSG_LEN(len);
+	rt_copy(CMSG_DATA(c), data, len);
+	return CMSG_SPACE(len);
+}
+
+/*
+ * The TOS and TTL of the next datagram to @to that @raw sees, as
+ * tos << 8 | ttl, or -1.
+ */
+static long seen_tos_ttl(long raw, const struct in_addr4 *to)
+{
+	uint8_t buf[64];
+	long n;
+
+	while ((n = S6(SYS_recvfrom, raw, buf, sizeof(buf), MSG_DONTWAIT, 0, 0)) >= 28)
+		if (rt_memeq(buf + 22, &to->port, 2))
+			return buf[1] << 8 | buf[8];
+	return -1;
+}
+
+/*
+ * Control messages of sendmsg(2) on an AF_INET datagram socket (Linux
+ * ip_cmsg_send()): IP_TOS (an int, or one byte) and IP_TTL set those of
+ * that datagram only; IP_PKTINFO picks its source (ipi_spec_dst) and
+ * interface. A bad value, another length, an interface that is not there
+ * (ENODEV), a source that is not ours (ENETUNREACH, Linux
+ * ip_route_output_key_hash_rcu()) or an unknown type are errors;
+ * messages of another level are not for IP. IP_RECVTTL brings the TTL
+ * of each datagram received.
+ */
+int sock_ip_cmsg_send(void)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(12) + CMSG_SPACE(4) * 2];
+	} ctl;
+	struct in_addr4 to;
+	unsigned int pi[3];
+	char buf[8];
+	uint8_t tos8 = 0x30;
+	int v;
+	size_t n;
+	long rx, tx, raw;
+
+	CHECK(udp_lo_pair(&rx, &tx, &to) == 0);
+	OK(raw, S3(SYS_socket, AF_INET, SOCK_RAW, IPPROTO_UDP));
+	v = TOS_TEST;
+	n = put_ctl(&ctl, IPPROTO_IP, IP_TOS_, &v, 4);
+	v = 9;
+	n += put_ctl(ctl.b + n, IPPROTO_IP, IP_TTL_, &v, 4);
+	EXPECT(send_ctl(tx, "c1", 2, &to, sizeof(to), &ctl, n), 2);
+	EXPECT(seen_tos_ttl(raw, &to), TOS_TEST << 8 | 9);
+	EXPECT(S6(SYS_sendto, tx, "c2", 2, 0, &to, sizeof(to)), 2);
+	EXPECT(seen_tos_ttl(raw, &to), 64);
+	n = put_ctl(&ctl, IPPROTO_IP, IP_TOS_, &tos8, 1);
+	EXPECT(send_ctl(tx, "c3", 2, &to, sizeof(to), &ctl, n), 2);
+	EXPECT(seen_tos_ttl(raw, &to), 0x30 << 8 | 64);
+
+	v = 256;
+	n = put_ctl(&ctl, IPPROTO_IP, IP_TOS_, &v, 4);
+	EXPECT_ERR(send_ctl(tx, "e", 1, &to, sizeof(to), &ctl, n), EINVAL);
+	v = 0;
+	n = put_ctl(&ctl, IPPROTO_IP, IP_TTL_, &v, 4);
+	EXPECT_ERR(send_ctl(tx, "e", 1, &to, sizeof(to), &ctl, n), EINVAL);
+	n = put_ctl(&ctl, IPPROTO_IP, IP_TTL_, &tos8, 1);
+	EXPECT_ERR(send_ctl(tx, "e", 1, &to, sizeof(to), &ctl, n), EINVAL);
+	v = 1;
+	n = put_ctl(&ctl, IPPROTO_IP, IP_RECVTTL_, &v, 4);
+	EXPECT_ERR(send_ctl(tx, "e", 1, &to, sizeof(to), &ctl, n), EINVAL);
+	n = put_ctl(&ctl, IPPROTO_TCP, 1, &v, 4);
+	EXPECT(send_ctl(tx, "ok", 2, &to, sizeof(to), &ctl, n), 2);
+
+	pi[0] = LOOPBACK_IFINDEX_;
+	pi[1] = to.addr;
+	pi[2] = 0;
+	n = put_ctl(&ctl, IPPROTO_IP, IP_PKTINFO_, pi, 12);
+	EXPECT(send_ctl(tx, "pi", 2, &to, sizeof(to), &ctl, n), 2);
+	pi[0] = 9999;
+	n = put_ctl(&ctl, IPPROTO_IP, IP_PKTINFO_, pi, 12);
+	EXPECT_ERR(send_ctl(tx, "e", 1, &to, sizeof(to), &ctl, n), ENODEV);
+	pi[0] = 0;
+	pi[1] = __builtin_bswap32(0xc0000201U);	/* 192.0.2.1, TEST-NET-1 */
+	n = put_ctl(&ctl, IPPROTO_IP, IP_PKTINFO_, pi, 12);
+	EXPECT_ERR(send_ctl(tx, "e", 1, &to, sizeof(to), &ctl, n), ENETUNREACH);
+	n = put_ctl(&ctl, IPPROTO_IP, IP_PKTINFO_, pi, 8);
+	EXPECT_ERR(send_ctl(tx, "e", 1, &to, sizeof(to), &ctl, n), EINVAL);
+
+	/* What was sent arrived; the errors sent nothing. */
+	for (v = 0; v < 5; v++)
+		EXPECT(S6(SYS_recvfrom, rx, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), 2);
+	EXPECT(S6(SYS_recvfrom, rx, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), -EAGAIN);
+
+	/* IP_RECVTTL brings the TTL of each datagram, an int. */
+	EXPECT(set_int_opt(rx, IPPROTO_IP, IP_RECVTTL_, 1), 0);
+	EXPECT(int_opt(rx, IPPROTO_IP, IP_RECVTTL_), 1);
+	v = 9;
+	n = put_ctl(&ctl, IPPROTO_IP, IP_TTL_, &v, 4);
+	EXPECT(send_ctl(tx, "tt", 2, &to, sizeof(to), &ctl, n), 2);
+	EXPECT(recv_ctl(rx, buf, sizeof(buf), &ctl, sizeof(ctl), &n, &v), 2);
+	EXPECT((long)n, (long)CMSG_SPACE(4));
+	EXPECT(ctl.h.cmsg_level, IPPROTO_IP);
+	EXPECT(ctl.h.cmsg_type, IP_TTL_);
+	EXPECT((long)ctl.h.cmsg_len, (long)CMSG_LEN(4));
+	rt_copy(&v, CMSG_DATA(&ctl.h), 4);
+	EXPECT(v, 9);
+	EXPECT(S1(SYS_close, raw), 0);
+	EXPECT(S1(SYS_close, rx), 0);
+	EXPECT(S1(SYS_close, tx), 0);
+	return CONF_PASS;
+}

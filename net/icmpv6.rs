@@ -44,7 +44,7 @@ pub fn rcv(dev: NetDev, src: Ip, dst: Ip, tclass: u8, hops: u8, msg: &[u8]) {
     match msg[0] {
         ECHO_REQUEST if msg.len() >= HDR_LEN && msg[1] == 0 => echo_reply(dev, src, dst, msg),
         ECHO_REPLY => {
-            crate::ping::deliver(src, dst, RxInfo::new6(dev, dst, tclass), msg);
+            crate::ping::deliver(src, dst, RxInfo::new6(dev, dst, tclass, hops), msg);
         }
         _ => crate::ndisc::rcv(dev, src, dst, hops, msg),
     }

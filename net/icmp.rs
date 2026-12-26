@@ -17,9 +17,9 @@ const QUOTE_DATA: usize = 8;
 /// Linux icmp_send() keeps an error within 576 bytes of IP (RFC 1812).
 const ERROR_MAX: usize = 576 - 20;
 
-/// A message for us from `src` that came with TOS `tos`: an echo request
-/// is answered, an echo reply goes to its ping socket.
-pub fn rcv(dev: NetDev, src: u32, dst: u32, tos: u8, msg: &[u8]) {
+/// A message for us from `src` that came with TOS `tos` and TTL `ttl`:
+/// an echo request is answered, an echo reply goes to its ping socket.
+pub fn rcv(dev: NetDev, src: u32, dst: u32, tos: u8, ttl: u8, msg: &[u8]) {
     if msg.len() < HDR_LEN || crate::ipv4::checksum(msg) != 0 {
         return;
     }
@@ -27,7 +27,7 @@ pub fn rcv(dev: NetDev, src: u32, dst: u32, tos: u8, msg: &[u8]) {
         // Linux icmp_echo_ignore_broadcasts is 1.
         ECHO_REQUEST if msg[1] == 0 && !crate::ipv4::is_broadcast(dst) => echo_reply(dev, src, msg),
         ECHO_REPLY => {
-            crate::ping::deliver(Ip::v4(src), Ip::v4_mapped(dst), RxInfo::new(dev, src, dst, tos), msg);
+            crate::ping::deliver(Ip::v4(src), Ip::v4_mapped(dst), RxInfo::new(dev, src, dst, tos, ttl), msg);
         }
         _ => {}
     }
@@ -42,7 +42,7 @@ fn echo_reply(dev: NetDev, to: u32, request: &[u8]) {
     b[2..4].copy_from_slice(&[0, 0]);
     let sum = crate::ipv4::checksum(b);
     b[2..4].copy_from_slice(&sum.to_be_bytes());
-    let _ = crate::ipv4::send(dev, to, IPPROTO_ICMP, reply.as_slice(), crate::ipv4::TxOpt::KERNEL);
+    let _ = crate::ipv4::send(dev, 0, to, IPPROTO_ICMP, reply.as_slice(), crate::ipv4::TxOpt::KERNEL);
 }
 
 /// Linux icmp_send(ICMP_DEST_UNREACH): tell the source of `pkt` (a whole
@@ -67,7 +67,7 @@ pub fn send_unreachable(dev: NetDev, pkt: &[u8], code: u8) {
     let len = HDR_LEN + quote.len();
     let sum = crate::ipv4::checksum(&msg[..len]);
     msg[2..4].copy_from_slice(&sum.to_be_bytes());
-    let _ = crate::ipv4::send(dev, src, IPPROTO_ICMP, &msg[..len], crate::ipv4::TxOpt::KERNEL);
+    let _ = crate::ipv4::send(dev, 0, src, IPPROTO_ICMP, &msg[..len], crate::ipv4::TxOpt::KERNEL);
 }
 
 /// Error types; Linux never answers one with another (RFC 1122 3.2.2).

@@ -65,6 +65,7 @@
 #define IP_PKTINFO  8
 #define IP_MTU_DISCOVER 10
 #define IP_RECVERR  11
+#define IP_RECVTTL  12
 #define IP_RECVTOS  13
 #define IP_MULTICAST_IF 32
 
@@ -77,7 +78,10 @@
 #define IPV6_V6ONLY 26
 #define IPV6_RECVPKTINFO 49
 #define IPV6_PKTINFO 50
+#define IPV6_RECVHOPLIMIT 51
+#define IPV6_HOPLIMIT 52
 #define IPV6_DONTFRAG 62
+#define IPV6_RECVTCLASS 66
 #define IPV6_TCLASS 67
 
 /* IP_MTU_DISCOVER values (Linux in.h). */

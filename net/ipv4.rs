@@ -147,7 +147,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     let payload = &pkt[hdr_len..total];
     let raw = crate::raw_sock::deliver(dev, &pkt[..total], src, dst);
     if pkt[9] == icmp::IPPROTO_ICMP {
-        icmp::rcv(dev, src, dst, pkt[1], payload);
+        icmp::rcv(dev, src, dst, pkt[1], pkt[8], payload);
     } else if pkt[9] == crate::udp::IPPROTO_UDP {
         crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
     } else if pkt[9] == crate::tcp::IPPROTO_TCP {
@@ -193,10 +193,11 @@ impl TxOpt {
     }
 }
 
-/// Linux ip_queue_xmit() + ip_fragment(): the header, fragments of the
-/// device's MTU, and the neighbour layer to the next hop. EMSGSIZE for
-/// what does not fit when `opt` forbids fragments.
-pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
+/// Linux ip_queue_xmit() + ip_fragment(): the header, from `src` (0: our
+/// address towards `dst`), fragments of the device's MTU, and the
+/// neighbour layer to the next hop. EMSGSIZE for what does not fit when
+/// `opt` forbids fragments.
+pub fn send(dev: NetDev, src: u32, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Result {
     let mtu = dev.mtu();
     if HDR_LEN + payload.len() > MAX_LEN {
         return Err(EMSGSIZE);
@@ -207,7 +208,7 @@ pub fn send(dev: NetDev, dst: u32, proto: u8, payload: &[u8], opt: TxOpt) -> Res
     if HDR_LEN + payload.len() > mtu && !opt.may_fragment() {
         return Err(EMSGSIZE);
     }
-    let src = source(dev, dst);
+    let src = if src == 0 { source(dev, dst) } else { src };
     // Traffic to this host goes by loopback, not by a card.
     if dst == src && !dev.is_loopback() {
         return Err(EINVAL);

@@ -55,6 +55,13 @@ struct sock_msg
 	int has_cred;
 	/* recvmsg(2): the caller's header, whose control buffer put_cmsg() fills. */
 	struct msghdr *ctl;
+	/*
+	 * sendmsg(2): a kernel copy of the control messages, whose lengths
+	 * scm_rights_get() checked, for the protocol to read those of its
+	 * level (Linux msg_control); NULL without any.
+	 */
+	const void *control;
+	size_t controllen;
 };
 
 /*

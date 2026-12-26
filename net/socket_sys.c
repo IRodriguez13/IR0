@@ -575,7 +575,10 @@ ssize_t sys_recvfrom(int fd, void *buf, size_t len, int flags,
 	return n;
 }
 
-/* The control data of @umsg: the descriptors and credentials it names. */
+/*
+ * The control data of @umsg: the descriptors and credentials it names, and
+ * a copy of all its messages for the protocol, which the caller frees.
+ */
 static int sock_msg_control(const struct msghdr *umsg, struct sock_msg *msg)
 {
 	struct scm_rights **res = &msg->rights;
@@ -594,8 +597,14 @@ static int sock_msg_control(const struct msghdr *umsg, struct sock_msg *msg)
 		return -ENOBUFS;
 	if (copy_from_user(ctl, umsg->msg_control, umsg->msg_controllen) == 0)
 		err = scm_rights_get(ctl, umsg->msg_controllen, res, &msg->cred);
-	kfree(ctl);
-	return err;
+	if (err != 0)
+	{
+		kfree(ctl);
+		return err;
+	}
+	msg->control = ctl;
+	msg->controllen = umsg->msg_controllen;
+	return 0;
 }
 
 ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
@@ -626,6 +635,7 @@ ssize_t sys_sendmsg(int fd, const struct msghdr *umsg, int flags)
 	err = sock_msg_control(&m, &msg);
 	n = err ? err : sock_sendmsg(f, &msg);
 	scm_rights_put(msg.rights);
+	kfree((void *)msg.control);
 	kfree(iov);
 	return n;
 }

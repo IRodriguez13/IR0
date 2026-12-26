@@ -48,6 +48,10 @@ pub const IPV6_RECVPKTINFO: i32 = bindings::IPV6_RECVPKTINFO as i32;
 pub const IPV6_PKTINFO: i32 = bindings::IPV6_PKTINFO as i32;
 pub const IPV6_MTU: i32 = bindings::IPV6_MTU as i32;
 pub const IPV6_DONTFRAG: i32 = bindings::IPV6_DONTFRAG as i32;
+pub const IPV6_RECVHOPLIMIT: i32 = bindings::IPV6_RECVHOPLIMIT as i32;
+pub const IPV6_HOPLIMIT: i32 = bindings::IPV6_HOPLIMIT as i32;
+pub const IPV6_RECVTCLASS: i32 = bindings::IPV6_RECVTCLASS as i32;
+pub const IP_RECVTTL: i32 = bindings::IP_RECVTTL as i32;
 pub const IP_PMTUDISC_DONT: u8 = bindings::IP_PMTUDISC_DONT as u8;
 pub const IP_PMTUDISC_WANT: u8 = bindings::IP_PMTUDISC_WANT as u8;
 pub const IP_PMTUDISC_DO: u8 = bindings::IP_PMTUDISC_DO as u8;
@@ -399,6 +403,19 @@ impl Msg<'_> {
         unsafe { bindings::iov_iter_advance(&mut self.raw.iter, n) }
     }
 
+    /// The control messages of sendmsg(2), in order (Linux
+    /// for_each_cmsghdr()); the socket layer checked their lengths.
+    pub fn cmsgs(&self) -> Cmsgs<'_> {
+        let buf = if self.raw.control.is_null() {
+            &[][..]
+        } else {
+            // SAFETY: control is the socket layer's kernel copy of
+            // controllen bytes, alive for the call.
+            unsafe { core::slice::from_raw_parts(self.raw.control.cast::<u8>(), self.raw.controllen) }
+        };
+        Cmsgs { buf }
+    }
+
     /// A control message for the caller of recvmsg(2) (Linux put_cmsg()):
     /// cut, with MSG_CTRUNC, when it does not fit; nothing without a buffer.
     pub fn put_cmsg(&mut self, level: i32, kind: i32, data: &[u8]) -> Result {
@@ -413,6 +430,47 @@ impl Msg<'_> {
         // memory.
         let n = unsafe { bindings::copy_to_iter(data.as_ptr().cast(), data.len(), &mut self.raw.iter) };
         if n == data.len() { Ok(()) } else { Err(EFAULT) }
+    }
+}
+
+/// One control message of sendmsg(2): its level, type and data.
+pub struct Cmsg<'a> {
+    pub level: i32,
+    pub kind: i32,
+    pub data: &'a [u8],
+}
+
+/// The control messages of a sendmsg(2): struct cmsghdr (a size_t length,
+/// then level and type) and data, each aligned to a size_t.
+pub struct Cmsgs<'a> {
+    buf: &'a [u8],
+}
+
+/// Linux CMSG_ALIGN().
+const fn cmsg_align(len: usize) -> usize {
+    (len + size_of::<usize>() - 1) & !(size_of::<usize>() - 1)
+}
+
+impl<'a> Iterator for Cmsgs<'a> {
+    type Item = Cmsg<'a>;
+
+    fn next(&mut self) -> Option<Cmsg<'a>> {
+        const WORD: usize = size_of::<usize>();
+        let hdr = cmsg_align(WORD + 8);
+        let b = self.buf;
+        if b.len() < hdr {
+            return None;
+        }
+        let mut len_bytes = [0u8; WORD];
+        len_bytes.copy_from_slice(&b[..WORD]);
+        let len = usize::from_ne_bytes(len_bytes);
+        if len < hdr || len > b.len() {
+            return None;
+        }
+        let int = |at: usize| i32::from_ne_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let msg = Cmsg { level: int(WORD), kind: int(WORD + 4), data: &b[hdr..len] };
+        self.buf = &b[cmsg_align(len).min(b.len())..];
+        Some(msg)
     }
 }
 
