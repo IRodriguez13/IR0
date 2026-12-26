@@ -114,16 +114,19 @@ process_t *find_task_by_pid_ns(pid_t nr, const struct pid_namespace *ns)
 	return NULL;
 }
 
-pid_t pid_vnr_locked(pid_t nr)
+pid_t pid_nr_ns_locked(pid_t nr, const struct pid_namespace *ns)
 {
-	const struct pid_namespace *ns =
-		task_active_pid_ns(process_get_current());
 	process_t *p;
 
 	if (ns->level == 0 || nr <= 0)
 		return nr;
 	p = find_task_by_pid_ns(nr, &init_pid_ns);
 	return p ? task_pid_nr_ns(p, ns) : 0;
+}
+
+pid_t pid_vnr_locked(pid_t nr)
+{
+	return pid_nr_ns_locked(nr, task_active_pid_ns(process_get_current()));
 }
 
 pid_t pid_vnr(pid_t nr)

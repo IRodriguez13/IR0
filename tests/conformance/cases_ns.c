@@ -11,6 +11,7 @@
 
 #include "conf.h"
 #include <poll.h>
+#include <signal.h>
 #include <sys/ipc.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
@@ -39,6 +40,8 @@
 #define CONF_MS_PRIVATE (1UL << 18)
 #define CONF_MS_SHARED (1UL << 20)
 #define NS_BUF 8192
+/* The first real-time signal of the kernel, whatever a libc reserves. */
+#define NS_SIGRT 34
 #define PROC_IPC_INIT_INO 4026531839L
 /* One key for a queue, a set and a segment in each namespace. */
 #define NS_IPC_KEY 0x4e530001L
@@ -1022,5 +1025,90 @@ int ns_ipc(void)
 
 	ipc_remove_all(outer);
 	S1(SYS_close, fd);
+	return CONF_PASS;
+}
+
+static void ns_sig_handler(int sig)
+{
+	(void)sig;
+}
+
+/* The next @sig, blocked, into @info: 0 or -1. */
+static long ns_sigwait(int sig, siginfo_t *info)
+{
+	unsigned long set = SIGBIT(sig);
+	struct timespec ts = { .tv_sec = WAIT_MS / 1000, .tv_nsec = 0 };
+
+	return S4(SYS_rt_sigtimedwait, &set, info, &ts, sizeof(set)) == sig ?
+		       0 : -1;
+}
+
+/*
+ * The init of a new pid namespace: what the parent sends names no sender,
+ * its own child's kill(2) and SIGCHLD name it 2.
+ */
+static int siginfo_init(int up)
+{
+	unsigned long set = SIGBIT(NS_SIGRT) | SIGBIT(SIGCHLD);
+	siginfo_t info;
+	long pid;
+
+	/* An init takes only the signals it has a handler for. */
+	if (rt_sigaction(NS_SIGRT, ns_sig_handler, 0, 0) != 0)
+		return 10;
+	if (S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, sizeof(set)) != 0)
+		return 11;
+	ns_post(up);
+	if (ns_sigwait(NS_SIGRT, &info) != 0 || info.si_code != SI_USER ||
+	    info.si_pid != 0 || info.si_uid != 0)
+		return 12;
+	if (ns_sigwait(NS_SIGRT, &info) != 0 || info.si_code != SI_QUEUE ||
+	    info.si_pid != 0)
+		return 13;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S2(SYS_kill, 1, NS_SIGRT) == 0 ? 0 : 1);
+	if (ns_sigwait(NS_SIGRT, &info) != 0 || info.si_code != SI_USER ||
+	    info.si_pid != 2)
+		return 14;
+	if (ns_sigwait(SIGCHLD, &info) != 0 || info.si_pid != 2)
+		return 15;
+	return ns_exit_code(pid) == 0 ? CHILD_OK : 16;
+}
+
+/*
+ * si_pid as the receiver's pid namespace sees the sender (Linux
+ * send_signal_locked(), __task_pid_nr_ns()): 0 from outside it.
+ */
+int ns_siginfo(void)
+{
+	unsigned long set = SIGBIT(SIGCHLD);
+	siginfo_t info;
+	int up[2];
+	long pid;
+
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, sizeof(set)), 0);
+	EXPECT(S2(SYS_pipe2, up, 0), 0);
+	OK(pid, ns_clone(CONF_CLONE_NEWPID));
+	if (pid == 0)
+	{
+		S1(SYS_close, up[0]);
+		rt_exit(siginfo_init(up[1]));
+	}
+	S1(SYS_close, up[1]);
+	if (!ns_wait(up[0]))
+		EXPECT(ns_exit_code(pid), CHILD_OK);
+	S1(SYS_close, up[0]);
+	EXPECT(S2(SYS_kill, pid, NS_SIGRT), 0);
+	rt_fill(&info, 0, sizeof(info));
+	info.si_signo = NS_SIGRT;
+	info.si_code = SI_QUEUE;
+	info.si_pid = 4242;
+	EXPECT(S3(SYS_rt_sigqueueinfo, pid, NS_SIGRT, &info), 0);
+	/* The init's exit, by the number this namespace gives it. */
+	EXPECT(ns_sigwait(SIGCHLD, &info), 0);
+	EXPECT((long)info.si_pid, pid);
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	EXPECT(S4(SYS_rt_sigprocmask, SIG_UNBLOCK, &set, 0, sizeof(set)), 0);
 	return CONF_PASS;
 }

@@ -154,6 +154,7 @@ _Static_assert(offsetof(struct sigaltstack, ss_size) == 16, "ss_size");
 #define SI_KERNEL     0x80
 #define SI_QUEUE      (-1)
 #define SI_TIMER      (-2)
+#define SI_SIGIO      (-5)
 #define SI_TKILL      (-6)
 
 /*

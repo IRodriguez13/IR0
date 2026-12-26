@@ -715,6 +715,16 @@ int signal_pending(process_t *p)
 }
 
 /*
+ * Linux get_signal() on SIGNAL_UNKILLABLE: an init drops the default
+ * action of a signal it let in while it blocked it, but SIGKILL's and
+ * SIGSTOP's (sig_kernel_only()).
+ */
+static int signal_unkillable(const process_t *p, int sig)
+{
+	return sig != SIGKILL && sig != SIGSTOP && pid_ns_init_protected(p, sig);
+}
+
+/*
  * Linux sig_ignored(): a signal nobody will see is dropped at send time,
  * unless @t blocks it (the handler may change before it is unblocked).
  */
@@ -839,6 +849,30 @@ static void signal_flush_group(process_t *t, uint64_t mask)
 }
 
 /*
+ * Linux send_signal_locked(): the siginfo corrected for its receiver @t. A
+ * kill(2) or tkill(2) (SI_USER, SI_TKILL) names the caller by its number in
+ * @t's pid namespace (Linux __task_pid_nr_ns()); another siginfo a task
+ * sends (sigqueue(3)) keeps the pid it carries, but 0 when @t's namespace
+ * does not see the caller. Without user namespaces si_uid needs no change.
+ * The kernel's own (si_code > 0, SI_TIMER, SI_SIGIO) carry no sender.
+ * Registry lock held.
+ */
+static void signal_info_for(siginfo_t *info, const process_t *t)
+{
+	const process_t *cur = process_get_current();
+	int code = info->si_code;
+	pid_t nr;
+
+	if (!cur || code > 0 || code == SI_TIMER || code == SI_SIGIO)
+		return;
+	nr = pid_nr_ns_locked(cur->tgid, task_active_pid_ns(t));
+	if (code == SI_USER || code == SI_TKILL)
+		info->_sifields._kill.si_pid = (int32_t)nr;
+	else if (!nr)
+		info->_sifields._rt.si_pid = 0;
+}
+
+/*
  * Linux __send_signal_locked() and complete_signal(). Registry lock held: it
  * keeps @t and its thread group in place, also for an interrupt handler
  * that runs while another CPU forks or reaps.
@@ -846,6 +880,7 @@ static void signal_flush_group(process_t *t, uint64_t mask)
 int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 {
 	siginfo_t kinfo;
+	siginfo_t fixed;
 	struct sigpending_user *spare = NULL;
 	struct sigqueue *q;
 	struct sigqueue **list;
@@ -873,6 +908,12 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 	if (!t || !t->sighand || !t->signal || process_is_zombie(t))
 		return 0;
 	bit = SIGNAL_MASK(sig);
+	if (info != &kinfo)
+	{
+		fixed = *info;
+		signal_info_for(&fixed, t);
+		info = &fixed;
+	}
 
 	signal_trace(SIGNAL_TRACE_SEND, t, sig, 0, 0, 0);
 
@@ -880,9 +921,11 @@ int send_signal_locked(int sig, const siginfo_t *info, process_t *t, int group)
 	 * kill(2): "The only signals that can be sent to process ID 1, the init
 	 * process, are those for which init has explicitly installed signal
 	 * handlers." Linux sig_task_ignored() drops the rest at send time
-	 * instead of leaving them pending.
+	 * instead of leaving them pending, but not one init blocks: its
+	 * handler may change before it is unblocked (sig_ignored()).
 	 */
-	if (pid_ns_init_protected(t, sig))
+	if (!((t->signal_mask | t->real_blocked) & bit) &&
+	    pid_ns_init_protected(t, sig))
 	{
 		void (*handler)(int) = t->sighand->action[sig].handler;
 
@@ -1470,6 +1513,11 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 		    p->sighand->action[sig].handler == SIG_IGN ||
 		    signals_has_user_handler(p, sig))
 			continue;
+		if (signal_unkillable(p, sig))
+		{
+			signal_flush(p, SIGNAL_MASK(sig));
+			continue;
+		}
 		if (sig == SIGSEGV)
 			signal_trace(SIGNAL_TRACE_KILL_SEGV, p, sig, 0, 0, 0);
 		signal_exit_current(sig);
@@ -1491,8 +1539,9 @@ static int get_signal(process_t *p, siginfo_t *info, struct k_sigaction *ka)
 		handler = ka->handler;
 		if (p->signal_mask & bit)
 			continue;
-		if (handler == SIG_IGN || (handler == SIG_DFL &&
-					   signal_default_ignored(sig)))
+		if (handler == SIG_IGN ||
+		    (handler == SIG_DFL && (signal_default_ignored(sig) ||
+					    signal_unkillable(p, sig))))
 		{
 			signal_flush(p, bit);
 			continue;

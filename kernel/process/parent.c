@@ -40,7 +40,7 @@ static void process_send_pdeathsig(const process_t *dying)
  * Registry lock held.
  */
 static void child_sigchld_info(siginfo_t *info, const process_t *child,
-			       int code, int status)
+			       const process_t *parent, int code, int status)
 {
 	struct task_usage used;
 
@@ -48,7 +48,9 @@ static void child_sigchld_info(siginfo_t *info, const process_t *child,
 	memset(info, 0, sizeof(*info));
 	info->si_signo = SIGCHLD;
 	info->si_code = code;
-	info->_sifields._sigchld.si_pid = child->tgid;
+	/* Linux do_notify_parent(): the child as the parent's namespace sees it. */
+	info->_sifields._sigchld.si_pid =
+		pid_nr_ns_locked(child->tgid, task_active_pid_ns(parent));
 	info->_sifields._sigchld.si_uid = child->uid;
 	info->_sifields._sigchld.si_status = status;
 	info->_sifields._sigchld.si_utime =
@@ -68,9 +70,10 @@ static void process_notify_parent(process_t *parent, process_t *child)
 	siginfo_t info;
 
 	if (WIFEXITED(word))
-		child_sigchld_info(&info, child, CLD_EXITED, WEXITSTATUS(word));
+		child_sigchld_info(&info, child, parent, CLD_EXITED,
+				   WEXITSTATUS(word));
 	else
-		child_sigchld_info(&info, child,
+		child_sigchld_info(&info, child, parent,
 				   (word & 0x80) ? CLD_DUMPED : CLD_KILLED,
 				   WTERMSIG(word));
 	(void)send_signal_locked(SIGCHLD, &info, parent, 1);
@@ -88,7 +91,7 @@ void do_notify_parent_cldstop(process_t *leader, int why)
 	if (parent->sighand &&
 	    !(parent->sighand->action[SIGCHLD].flags & SA_NOCLDSTOP))
 	{
-		child_sigchld_info(&info, leader, why,
+		child_sigchld_info(&info, leader, parent, why,
 				   why == CLD_CONTINUED ? SIGCONT
 							: leader->jobctl_stop_sig);
 		(void)send_signal_locked(SIGCHLD, &info, parent, 1);

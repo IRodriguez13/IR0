@@ -65,9 +65,11 @@ pid_t task_pid_nr_ns(const struct process *p, const struct pid_namespace *ns);
 /* @p's number as the caller sees it (Linux task_pid_vnr()). */
 pid_t task_pid_vnr(const struct process *p);
 /*
- * The number in the caller's namespace of the task with initial number
- * @nr (Linux pid_vnr()), 0 when it cannot see it. Registry lock held.
+ * The number in @ns of the task with initial number @nr (Linux
+ * pid_nr_ns()), 0 when @ns does not see it. Registry lock held.
  */
+pid_t pid_nr_ns_locked(pid_t nr, const struct pid_namespace *ns);
+/* The same in the caller's namespace (Linux pid_vnr()). */
 pid_t pid_vnr_locked(pid_t nr);
 /* The same, taking the registry lock. */
 pid_t pid_vnr(pid_t nr);

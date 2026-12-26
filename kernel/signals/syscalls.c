@@ -357,8 +357,8 @@ static void sender_info(siginfo_t *info, int sig, int code)
 	memset(info, 0, sizeof(*info));
 	info->si_signo = sig;
 	info->si_code = code;
-	/* The sender as it sees itself: right for a receiver of its pid namespace. */
-	info->_sifields._kill.si_pid = (int32_t)pid_vnr(process_get_current()->tgid);
+	/* send_signal_locked() gives it in the receiver's pid namespace. */
+	info->_sifields._kill.si_pid = (int32_t)process_get_current()->tgid;
 	info->_sifields._kill.si_uid = (uint32_t)process_get_current()->uid;
 }
 
