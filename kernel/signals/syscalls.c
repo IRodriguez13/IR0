@@ -357,8 +357,12 @@ static void sender_info(siginfo_t *info, int sig, int code)
 	memset(info, 0, sizeof(*info));
 	info->si_signo = sig;
 	info->si_code = code;
-	/* send_signal_locked() gives it in the receiver's pid namespace. */
-	info->_sifields._kill.si_pid = (int32_t)process_get_current()->tgid;
+	/*
+	 * As the sender sees itself; send_signal_locked() hides it from a
+	 * namespace that does not see the sender.
+	 */
+	info->_sifields._kill.si_pid =
+		(int32_t)pid_vnr(process_get_current()->tgid);
 	info->_sifields._kill.si_uid = (uint32_t)process_get_current()->uid;
 }
 
@@ -519,13 +523,16 @@ int64_t sys_kill(pid_t pid, int signal)
 		pid_t vnr = task_pid_vnr(scan);
 
 		/* One delivery per process: its threads share the pgid. */
-		if (scan->mode != USER_MODE || scan->task.pid != scan->tgid ||
-		    !vnr)
+		if (scan->mode != USER_MODE || scan->task.pid != scan->tgid)
 			continue;
-		/* kill(-1): every process the caller sees but its init. */
+		/*
+		 * kill(-1): every process the caller sees but its init. A
+		 * process group is all of its members, also those of an
+		 * ancestor pid namespace (Linux __kill_pgrp_info()).
+		 */
 		if (pid == -1)
 		{
-			if (vnr == 1 || scan->task.pid == 1 ||
+			if (vnr <= 1 || scan->task.pid == 1 ||
 			    scan->tgid == process_get_current()->tgid)
 				continue;
 		}

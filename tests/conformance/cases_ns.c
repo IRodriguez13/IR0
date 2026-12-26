@@ -1322,3 +1322,82 @@ int ns_stat_link(void)
 	EXPECT(ns_exit_code(pid), CHILD_OK);
 	return CONF_PASS;
 }
+
+/* The next NS_SIGRT has @code and names @pid. */
+static int ns_sigrt_from(int code, long pid)
+{
+	siginfo_t info;
+
+	return ns_sigwait(NS_SIGRT, &info) == 0 && info.si_code == code &&
+	       (long)info.si_pid == pid;
+}
+
+/*
+ * The init of a new pid namespace in the process group of its parent, all
+ * of them blocking NS_SIGRT: its and its child's kill(0) name them 1 and
+ * 2, its parent's, from a namespace it does not see, 0.
+ */
+static int ancestor_init(int up, int down)
+{
+	long pid;
+
+	if (S2(SYS_kill, 0, NS_SIGRT) != 0)
+		return 10;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S2(SYS_kill, 0, NS_SIGRT) == 0 ? 0 : 1);
+	if (ns_exit_code(pid) != 0)
+		return 11;
+	ns_post(up);
+	if (!ns_wait(down))
+		return 12;
+	if (!ns_sigrt_from(SI_USER, 1) || !ns_sigrt_from(SI_USER, 2))
+		return 13;
+	return ns_sigrt_from(SI_USER, 0) ? CHILD_OK : 14;
+}
+
+/* A process group leader with the init of a new pid namespace in its group. */
+static int ancestor_leader(void)
+{
+	unsigned long set = SIGBIT(NS_SIGRT);
+	long self = S0(SYS_getpid);
+	int up[2];
+	int down[2];
+	long init;
+
+	if (S2(SYS_setpgid, 0, 0) != 0 ||
+	    S4(SYS_rt_sigprocmask, SIG_BLOCK, &set, 0, sizeof(set)) != 0 ||
+	    S2(SYS_pipe2, up, 0) != 0 || S2(SYS_pipe2, down, 0) != 0)
+		return 20;
+	init = ns_clone(CONF_CLONE_NEWPID);
+	if (init == 0)
+		rt_exit(ancestor_init(up[1], down[0]));
+	ns_parent_ends(up, down);
+	if (init < 0 || !ns_wait(up[0]))
+		return 21;
+	/* Not the number this namespace gives them: their own. */
+	if (!ns_sigrt_from(SI_USER, 1) || !ns_sigrt_from(SI_USER, 2))
+		return 22;
+	if (S2(SYS_kill, 0, NS_SIGRT) != 0 || !ns_sigrt_from(SI_USER, self))
+		return 23;
+	ns_post(down[1]);
+	return ns_exit_code(init) == CHILD_OK ? CHILD_OK : 24;
+}
+
+/*
+ * A signal from a descendant pid namespace keeps the sender's number in
+ * its own namespace (Linux prepare_kill_siginfo(), task_tgid_vnr()):
+ * send_signal_locked() zeroes si_pid only for a sender the receiver does
+ * not see, and translates nothing. kill(0) reaches every member of the
+ * group, seen or not (Linux __kill_pgrp_info()).
+ */
+int ns_siginfo_ancestor(void)
+{
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(ancestor_leader());
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	return CONF_PASS;
+}

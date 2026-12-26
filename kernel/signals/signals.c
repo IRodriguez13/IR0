@@ -850,26 +850,22 @@ static void signal_flush_group(process_t *t, uint64_t mask)
 
 /*
  * Linux send_signal_locked(): the siginfo corrected for its receiver @t. A
- * kill(2) or tkill(2) (SI_USER, SI_TKILL) names the caller by its number in
- * @t's pid namespace (Linux __task_pid_nr_ns()); another siginfo a task
- * sends (sigqueue(3)) keeps the pid it carries, but 0 when @t's namespace
- * does not see the caller. Without user namespaces si_uid needs no change.
- * The kernel's own (si_code > 0, SI_TIMER, SI_SIGIO) carry no sender.
- * Registry lock held.
+ * task names itself by its number in its own pid namespace (Linux
+ * prepare_kill_siginfo(), task_tgid_vnr()), which stays as it is, also
+ * for a receiver of an ancestor namespace; only a receiver whose namespace
+ * does not see the caller gets si_pid 0. Without user namespaces si_uid
+ * needs no change. The kernel's own (si_code > 0, SI_TIMER, SI_SIGIO)
+ * carry no sender. Registry lock held.
  */
 static void signal_info_for(siginfo_t *info, const process_t *t)
 {
 	const process_t *cur = process_get_current();
 	int code = info->si_code;
-	pid_t nr;
 
 	if (!cur || code > 0 || code == SI_TIMER || code == SI_SIGIO)
 		return;
-	nr = pid_nr_ns_locked(cur->tgid, task_active_pid_ns(t));
-	if (code == SI_USER || code == SI_TKILL)
-		info->_sifields._kill.si_pid = (int32_t)nr;
-	else if (!nr)
-		info->_sifields._rt.si_pid = 0;
+	if (!pid_nr_ns_locked(cur->tgid, task_active_pid_ns(t)))
+		info->_sifields._kill.si_pid = 0;
 }
 
 /*

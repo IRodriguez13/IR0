@@ -547,6 +547,7 @@ CONF_CASE(stat_statx_mount)
 CONF_CASE(stat_pseudo_inode_numbers)
 CONF_CASE(procfs_mounts_order)
 CONF_CASE(fs_mount_target_link)
+CONF_CASE(ns_siginfo_ancestor)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.
