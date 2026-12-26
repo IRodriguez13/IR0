@@ -13,6 +13,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/cgroup.h>
 #include <ir0/ptrace.h>
 #include <ir0/process.h>
 #include <ir0/mm_struct.h>
@@ -76,6 +77,7 @@ static process_t *exec_take_leader_pid(process_t *self)
 		return NULL;
 	leader->task.pid = tid;
 	self->task.pid = self->tgid;
+	cgroup_pid_swap(tid, self->tgid);
 	self->start_boottime = leader->start_boottime;
 	for (t = process_list; t; t = t->next)
 	{

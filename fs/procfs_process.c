@@ -10,6 +10,7 @@
 #include "procfs_internal.h"
 #include "vfs_internal.h"
 #include <ir0/capability.h>
+#include <ir0/cgroup.h>
 #include <ir0/signals.h>
 #include <ir0/tty.h>
 #include <ir0/file.h>
@@ -287,6 +288,12 @@ int proc_ps_read(char *buf, size_t count)
 	return (int)off;
 }
 
+/* /proc/<pid>/cgroup (Linux proc_cgroup_show()): its cgroup v2 path. */
+static int proc_pid_cgroup_read(char *buf, size_t count, pid_t pid)
+{
+	return cgroup_proc_show(pid, buf, count);
+}
+
 /*
  * What is in /proc/<pid> and in /proc/<pid>/task/<tid> (Linux
  * tgid_base_stuff, tid_base_stuff), and the only list of it: names, lookup,
@@ -328,6 +335,8 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	  .type = DT_REG, .mode = 0444, .read = proc_pid_mountinfo_read },
 	{ .name = "mounts", .kind = "mounts", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0444, .read = proc_pid_mounts_read },
+	{ .name = "cgroup", .kind = "cgroup", .in = PROC_IN_BOTH,
+	  .type = DT_REG, .mode = 0444, .read = proc_pid_cgroup_read },
 	{ .name = "oom_score_adj", .kind = "oom_score_adj", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0644, .read = proc_pid_oom_score_adj_read,
 	  .write = proc_pid_oom_score_adj_write },

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <ir0/blockdev.h>
 #include <ir0/capability.h>
+#include <ir0/cgroup.h>
 #include <ir0/buffer.h>
 #include <ir0/io.h>
 #include <ir0/clock.h>

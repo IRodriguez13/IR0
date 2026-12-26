@@ -25,6 +25,7 @@ mod bindings {
 #[macro_use]
 pub mod export;
 pub mod block;
+pub mod cgroup;
 pub mod clock;
 pub mod device;
 pub mod dma;
@@ -95,6 +96,10 @@ mod bluetooth;
 #[deny(unsafe_code)]
 #[path = "../../drivers/storage/partition.rs"]
 mod partition;
+
+#[deny(unsafe_code)]
+#[path = "../../kernel/cgroup/cgroup.rs"]
+mod cgroup_core;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]

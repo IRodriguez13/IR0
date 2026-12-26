@@ -98,7 +98,7 @@ KERNEL_HOST_OBJS += host_file_table.o
 KERNEL_HOST_OBJS += host_cpu_topology.o
 KERNEL_HOST_OBJS += host_percpu.o
 KERNEL_HOST_OBJS += host_mutex.o host_rwsem.o host_wait.o \
-	host_registry.o host_registry_lock.o
+	host_registry.o host_registry_lock.o host_cgroup_stub.o
 KERNEL_HOST_OBJS += host_tlb_sync.o
 KERNEL_HOST_OBJS += host_vbe.o host_fbmem.o host_x86_ioremap.o
 KERNEL_HOST_OBJS += host_fault.o
@@ -228,6 +228,9 @@ host_reclaim.o: $(KERNEL_ROOT)/mm/reclaim/reclaim.c
 	$(KERNEL_CC)
 
 host_pipe_fd_stub.o: host_pipe_fd_stub.c
+	$(CC) $(BASE_CFLAGS) -c -o $@ $<
+
+host_cgroup_stub.o: host_cgroup_stub.c
 	$(CC) $(BASE_CFLAGS) -c -o $@ $<
 
 host_path.o: $(KERNEL_ROOT)/fs/path.c

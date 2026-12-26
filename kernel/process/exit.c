@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "process_internal.h"
+#include <ir0/cgroup.h>
 #include <ir0/ktm/checkpoint.h>
 #include <ir0/ptrace.h>
 
@@ -38,6 +39,7 @@ void process_pre_zombie_teardown(process_t *dying)
 		return;
 
 	process_resources_release_on_exit(dying);
+	cgroup_exit(dying->task.pid);
 }
 
 __attribute__((noreturn)) void process_exit(int code)

@@ -1091,6 +1091,114 @@ static void test_netcore(void)
 	CHECK(rust_netcore_test() == 0);
 }
 
+/* <ir0/cgroup.h>, whose IR0 types clash with the host's. */
+void cgroup_fork(int pid, int tgid, int parent);
+void cgroup_exit(int pid);
+int cgroup_proc_show(int pid, char *buf, size_t cap);
+int cgroup_node_stat(const char *rel, size_t len);
+int cgroup_node_readdir(const char *rel, size_t len, unsigned int index,
+			char *name, size_t cap, int *is_dir);
+int cgroup_node_show(const char *rel, size_t len, char *buf, size_t cap);
+int cgroup_node_store(const char *rel, size_t len, const char *data,
+		      size_t dlen, int self_pid, unsigned int euid);
+int cgroup_node_mkdir(const char *rel, size_t len);
+int cgroup_node_rmdir(const char *rel, size_t len);
+
+/* The registry the cgroup core asks: every task its own process, user 0. */
+int cgroup_task_lookup(int pid, int *tgid, unsigned int *euid)
+{
+	if (pid <= 0 || pid >= 1000)
+		return -ESRCH;
+	*tgid = pid == 101 ? 100 : pid;
+	*euid = 0;
+	return 0;
+}
+
+static int cg_is(const char *rel, const char *want)
+{
+	char buf[256];
+	int n = cgroup_node_show(rel, strlen(rel), buf, sizeof(buf));
+
+	return n == (int)strlen(want) && strcmp(buf, want) == 0;
+}
+
+static int cg_store(const char *rel, const char *data, unsigned int euid)
+{
+	return cgroup_node_store(rel, strlen(rel), data, strlen(data), 1, euid);
+}
+
+#define CG_DIR(rel, op) op(rel, strlen(rel))
+
+/*
+ * The cgroup v2 core: groups, moves, what fork inherits, populated, the
+ * EBUSY of rmdir and the files the root does not have.
+ */
+static void test_cgroup(void)
+{
+	char name[64];
+	char buf[64];
+	int is_dir = -1;
+
+	cgroup_fork(100, 100, 0);
+	cgroup_fork(101, 100, 100);
+	cgroup_fork(200, 200, 100);
+	CHECK(CG_DIR("a", cgroup_node_mkdir) == 0);
+	CHECK(CG_DIR("a", cgroup_node_mkdir) == -EEXIST);
+	CHECK(CG_DIR("a/cgroup.procs", cgroup_node_mkdir) == -EEXIST);
+	CHECK(CG_DIR("nope/b", cgroup_node_mkdir) == -ENOENT);
+	CHECK(CG_DIR("a/b", cgroup_node_mkdir) == 0);
+	CHECK(CG_DIR("a/b", cgroup_node_stat) == (0040000 | 0755));
+	CHECK(CG_DIR("a/cgroup.events", cgroup_node_stat) == (0100000 | 0444));
+	CHECK(CG_DIR("cgroup.type", cgroup_node_stat) == -ENOENT);
+	CHECK(CG_DIR("a/cgroup.procs/x", cgroup_node_stat) == -ENOTDIR);
+	CHECK(cg_is("a/cgroup.type", "domain\n"));
+	CHECK(cg_is("a/cgroup.events", "populated 0\nfrozen 0\n"));
+	CHECK(cg_is("cgroup.stat", "nr_descendants 2\nnr_dying_descendants 0\n"));
+
+	CHECK(cg_store("a/cgroup.procs", "101\n", 0) == 0);
+	CHECK(cg_is("a/cgroup.procs", "100\n"));
+	CHECK(cg_is("a/cgroup.threads", "100\n101\n"));
+	CHECK(cg_is("cgroup.procs", "200\n"));
+	CHECK(cg_is("a/cgroup.events", "populated 1\nfrozen 0\n"));
+	CHECK(cg_store("a/b/cgroup.procs", "100", 7) == -EACCES);
+	CHECK(cg_store("a/b/cgroup.threads", "101", 0) == -EOPNOTSUPP);
+	CHECK(cg_store("a/cgroup.procs", "5000", 0) == -ESRCH);
+	CHECK(cg_store("a/cgroup.procs", "1x", 0) == -EINVAL);
+	cgroup_fork(300, 300, 101);
+	CHECK(cgroup_proc_show(300, buf, sizeof(buf)) == 6 && strcmp(buf, "0::/a\n") == 0);
+	CHECK(cgroup_proc_show(200, buf, sizeof(buf)) == 5 && strcmp(buf, "0::/\n") == 0);
+	CHECK(CG_DIR("a", cgroup_node_rmdir) == -EBUSY);
+	CHECK(CG_DIR("a/b", cgroup_node_rmdir) == 0);
+	CHECK(CG_DIR("a", cgroup_node_rmdir) == -EBUSY);
+
+	CHECK(cg_store("cgroup.subtree_control", "+memory", 0) == -ENOENT);
+	CHECK(cg_store("cgroup.subtree_control", "+nosuch", 0) == -EINVAL);
+	CHECK(cg_store("cgroup.subtree_control", " -pids ", 0) == 0);
+	CHECK(cg_store("a/cgroup.max.depth", "0", 0) == 0);
+	CHECK(cg_is("a/cgroup.max.depth", "0\n"));
+	CHECK(CG_DIR("a/c", cgroup_node_mkdir) == -EAGAIN);
+	CHECK(cg_store("a/cgroup.max.depth", "max", 0) == 0);
+	CHECK(cg_store("a/cgroup.type", "threaded", 0) == -EOPNOTSUPP);
+
+	CHECK(cgroup_node_readdir("a", 1, 0, name, sizeof(name), &is_dir) == 11);
+	CHECK(strcmp(name, "cgroup.type") == 0 && is_dir == 0);
+	CHECK(cgroup_node_readdir("", 0, 0, name, sizeof(name), &is_dir) == 12);
+	CHECK(strcmp(name, "cgroup.procs") == 0);
+	CHECK(cgroup_node_readdir("", 0, 5, name, sizeof(name), &is_dir) == 1);
+	CHECK(strcmp(name, "a") == 0 && is_dir == 1);
+	CHECK(cgroup_node_readdir("", 0, 6, name, sizeof(name), &is_dir) == 0);
+
+	cgroup_exit(300);
+	/* A thread stands for its process after the leader. */
+	cgroup_exit(100);
+	CHECK(cg_is("a/cgroup.procs", "100\n"));
+	cgroup_exit(101);
+	CHECK(cg_is("a/cgroup.events", "populated 0\nfrozen 0\n"));
+	CHECK(CG_DIR("a", cgroup_node_rmdir) == 0);
+	CHECK(CG_DIR("", cgroup_node_rmdir) == -EBUSY);
+	cgroup_exit(200);
+}
+
 static const struct
 {
 	const char *name;
@@ -1101,6 +1209,7 @@ static const struct
 	{ "bluetooth", test_bluetooth },
 	{ "usb", test_usb },
 	{ "bochs", test_bochs },
+	{ "cgroup", test_cgroup },
 };
 
 /* rust_drivers [seed] [test] */

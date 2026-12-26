@@ -45,6 +45,8 @@ struct ir0_statfs
 /* Linux PROC_SUPER_MAGIC / SYSFS_MAGIC; devfs reports as tmpfs like devtmpfs. */
 #define IR0_PROC_SUPER_MAGIC  0x9fa0
 #define IR0_SYSFS_MAGIC       0x62656572
+/* Linux CGROUP2_SUPER_MAGIC. */
+#define IR0_CGROUP2_SUPER_MAGIC 0x63677270
 /* IR0-specific: "IR0H". /heart has no Linux counterpart. */
 #define IR0_HEARTFS_MAGIC     0x49523048
 

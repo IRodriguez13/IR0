@@ -3875,6 +3875,7 @@ KERNEL_LOOSE_SUFFIXES = (".c", ".h", ".S", ".asm")
 # their owners instead (Q2, Q6).
 KERNEL_SUBDIRS = {
     "boot": "boot steps kmain() calls; no init/, kernel/main.c stays",
+    "cgroup": "Linux kernel/cgroup/: the cgroup v2 hierarchy (Rust core)",
     "entry": "syscall table, dispatch and handler prototypes (Q2)",
     "futex": "Linux kernel/futex/: futex queues and their syscalls",
     "irq": "Linux kernel/irq/: portable IRQ table",

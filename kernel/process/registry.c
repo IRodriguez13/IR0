@@ -2,6 +2,7 @@
 /* Single owner for the architecture-neutral process registry state. */
 
 #include "process_internal.h"
+#include <ir0/cgroup.h>
 #include <ir0/percpu.h>
 
 process_t *process_list;
@@ -43,6 +44,7 @@ void process_link(process_t *process)
 	process->next = process_list;
 	process_list = process;
 	total_forks++;
+	cgroup_fork(process->task.pid, process->tgid, process->parent_tid);
 }
 
 void process_registry_insert(process_t *process)
@@ -146,6 +148,8 @@ int process_unlink(process_t *target)
 			continue;
 		*link = target->next;
 		target->next = NULL;
+		/* A fork undone after its publication never reaches exit. */
+		cgroup_exit(target->task.pid);
 		return 0;
 	}
 	return -ENOENT;
