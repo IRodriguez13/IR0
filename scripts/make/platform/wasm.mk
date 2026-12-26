@@ -19,13 +19,11 @@ CC := clang
 # the module's table, of 64 bits for the LLVM of Rust and of 32 for clang 18,
 # and the engine refuses a module with both.
 # Ahead of arm64's headers, to replace what is of the machine.
+# WebAssembly keeps its return addresses to itself: nobody is the caller.
 CFLAGS := --target=wasm64-unknown-unknown -matomics -mbulk-memory -flto=thin \
 	-I$(KERNEL_ROOT)/arch/wasm/include -I$(KERNEL_ROOT)/arch/wasm/kwemu \
 	$(filter-out -mgeneral-regs-only -mno-outline-atomics -DIR0_ARM64_BOARD_%,$(CFLAGS)) \
-	-D__linux__ $(if $(WASM_TESTS),-DIR0_KERNEL_TESTS=1)
-
-# What only an ELF linker can give.
-LIB_OBJS := $(filter-out kernel/sys/build_number.o,$(LIB_OBJS))
+	-D__linux__ '-D__builtin_return_address(n)=((void *)0)' $(if $(WASM_TESTS),-DIR0_KERNEL_TESTS=1)
 
 PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \
 	drivers/usb/usb_host.o \
@@ -34,8 +32,9 @@ PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \
 INTERRUPT_OBJS :=
 
 ARCH_OBJS := \
-	$(patsubst %.c,%.o,$(filter-out arch/wasm/noemu.c,$(wildcard arch/wasm/*.c))) \
+	$(patsubst %.c,%.o,$(filter-out arch/wasm/noemu.c arch/wasm/build_number.c,$(wildcard arch/wasm/*.c))) \
 	$(if $(WASM_MINI),tests/wasm/mini_a64.o,$(if $(KWEMU),,arch/wasm/noemu.o)) \
+	$(if $(WASM_TESTS),tests/wasm/ktest_wrap.o) \
 	arch/hosted/pci.o \
 	arch/arm64/sources/debug.o \
 	arch/arm64/sources/el0.o \

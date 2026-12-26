@@ -70,8 +70,6 @@ _Static_assert(sizeof(struct utsname) == 390,
  * any other name is kept unchanged.
  */
 void ir0_utsname_fill_version(char *dst, size_t n);
-/* One more for each image linked in a tree (kernel/sys/build_number.c). */
-unsigned long kernel_build_number(void);
 
 enum uts_field
 {

@@ -14,7 +14,6 @@
 #include <klog.h>
 #include <ir0/percpu.h>
 #include <ir0/spinlock.h>
-#include <ir0/instruction_pointer.h>
 
 /* Stack depth IR0_LOCK_STACK_DEPTH: deeper than any nest (three today). */
 static struct ir0_held_locks *this_cpu_held_locks(void)
@@ -88,7 +87,7 @@ void ir0_lock_acquire(const ir0_spinlock_t *lock)
 	{
 		if (held->lock[i]->level >= lock->level)
 		{
-			if (lock_order_violation(lock, _RET_IP_,
+			if (lock_order_violation(lock, __builtin_return_address(0),
 						 held->lock[i] == lock ?
 						 "lock taken twice" :
 						 "level taken under a deeper one"))
@@ -98,7 +97,7 @@ void ir0_lock_acquire(const ir0_spinlock_t *lock)
 	}
 	if (held->depth == IR0_LOCK_STACK_DEPTH)
 	{
-		(void)lock_order_violation(lock, _RET_IP_,
+		(void)lock_order_violation(lock, __builtin_return_address(0),
 					   "held-lock stack overflow");
 		return;
 	}
@@ -123,7 +122,7 @@ void ir0_lock_release(const ir0_spinlock_t *lock)
 		held->depth--;
 		return;
 	}
-	(void)lock_order_violation(lock, _RET_IP_,
+	(void)lock_order_violation(lock, __builtin_return_address(0),
 				   "releasing a lock that is not held");
 }
 
@@ -136,6 +135,6 @@ void ir0_spin_assert_none_held(void)
 {
 	if (DEBUG_LOCK_ORDER && !lock_order_off &&
 	    this_cpu_held_locks()->depth)
-		(void)lock_order_violation(NULL, _RET_IP_,
+		(void)lock_order_violation(NULL, __builtin_return_address(0),
 					   "spinlock held across a context switch");
 }

@@ -39,7 +39,6 @@ struct scm_rights;
 #include <ir0/refcount.h>
 #include <ir0/spinlock.h>
 #include <ir0/vma.h>
-#include <ir0/instruction_pointer.h>
 #include <ir0/wait.h>
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
@@ -888,7 +887,7 @@ static inline void process_set_sched_state(process_t *p, process_state_t st)
 	if (st == PROCESS_BLOCKED ||
 	    (prev == PROCESS_BLOCKED && st == PROCESS_READY))
 		process_sched_state_trace(p, prev, st,
-					  _RET_IP_);
+					  __builtin_return_address(0));
 
 	p->state = st;
 	switch (st)

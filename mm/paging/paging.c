@@ -302,7 +302,7 @@ static uint64_t *paging_table_alloc(uint64_t *parent, size_t index,
 		 * execute-never on non-leaf levels.  Encode via mm_make_table_pte.
 		 */
 		parent[index] = mm_make_table_pte((uintptr_t)phys_addr, user);
-		return phys_to_virt(phys_addr);
+		return phys_to_virt(paging_entry_pfn(phys_addr));
 	}
 
 	if (paging_entry_large(parent[index]))

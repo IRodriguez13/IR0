@@ -288,8 +288,15 @@ int mm_pte_executable(uint64_t e)
 	return (e & PTE_X) != 0;
 }
 
+/*
+ * The common walker also asks this of the address of a table it has just
+ * allocated, that on the machines reads as an entry does. A table entry and
+ * a leaf are valid here; a page's address, with its low bits 0, is not one.
+ */
 uintptr_t mm_pte_phys(uint64_t e)
 {
+	if (!(e & PTE_V))
+		return (uintptr_t)e;
 	return (uintptr_t)((e & PTE_PPN_MASK) >> PTE_PPN_SHIFT << 12);
 }
 

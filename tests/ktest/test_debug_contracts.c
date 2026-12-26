@@ -19,9 +19,7 @@
 #include "../../fs/devfs_internal.h"
 #include "../../fs/tmpfs/tmpfs.h"
 #include "../../net/ip.h"
-#include <asm/elf.h>
 #include <config.h>
-#include <linux/elf-em.h>
 #include <linux/fs.h>
 #include <ir0/acpi_pm.h>
 #include <ir0/acpi_rsdp.h>
@@ -147,9 +145,7 @@ void ktest_proc_cpuinfo_contract(void)
 	int64_t n = sys_read((int)fd, buf, sizeof(buf) - 1);
 	sys_close((int)fd);
 	KASSERT_GT(n, 0);
-	/* Linux names the maker on x86 only; arm64 lists the features. */
-	KASSERT(contains_text(buf, elf_machine_supported(EM_X86_64) ?
-			      "vendor_id\t" : "Features\t"));
+	KASSERT(contains_text(buf, "vendor_id\t"));
 	KASSERT(contains_text(buf, "model name\t"));
 
 	KTEST_END();
@@ -252,7 +248,7 @@ void ktest_sysfs_firmware_ir0_contract(void)
 	KASSERT_GT(sys_firmware_ir0_boot_detail_read_reg(dbuf, sizeof(dbuf)), 0);
 	KASSERT(contains_text(dbuf, "multiboot_valid") ||
 		contains_text(dbuf, "fdt_valid") ||
-		contains_text(dbuf, "_ram_bytes"));
+		contains_text(dbuf, "hosted_ram_bytes"));
 
 	KTEST_END();
 }

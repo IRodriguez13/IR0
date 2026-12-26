@@ -91,7 +91,7 @@ void ir0_boot_arch_userspace_handoff_smoke(void)
 void ir0_boot_firmware_sysfs_fill_from_arch(struct ir0_boot_firmware_sysfs_snapshot *snap)
 {
 	snprintf(snap->boot_detail, sizeof(snap->boot_detail),
-		 "wasm_ram_bytes=%llu\n",
+		 "hosted_ram_bytes=%llu\n",
 		 (unsigned long long)ram_size());
 }
 

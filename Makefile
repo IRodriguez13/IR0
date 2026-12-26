@@ -726,7 +726,6 @@ LIB_OBJS = \
     kernel/entry/syscall_table.o \
     fs/stat_user.o \
     fs/path_user.o \
-    kernel/sys/build_number.o \
     kernel/sys/utsname.o \
     kernel/sys/sys.o \
     kernel/nsproxy/nsproxy.o \

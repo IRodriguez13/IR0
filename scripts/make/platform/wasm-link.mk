@@ -37,7 +37,12 @@ $(WASM_BUILD)/arch/wasm/vdso_blob.o: CFLAGS += -I$(WASM_BUILD)/arch/wasm
 .PHONY: wasm-objs
 wasm-objs: $(WASM_KERNEL_OBJS)
 
-# wasm-ld has no --defsym for the number of this image: compile it.
+# What the common code has another way on this port, without a change to it.
+WASM_WRAP := ir0_utsname_fill_version $(if $(WASM_TESTS),clock_get_tick_count \
+	$(addprefix ktest_,proc_cpuinfo_contract devfs_hci_open_contract \
+	signal_segv_deliver_irq_frame user_root_holds_no_kernel_page))
+$(WASM_BUILD)/tests/wasm/ktest_wrap.o: CFLAGS += -I$(KERNEL_ROOT)/arch/wasm
+
 # A call through a pointer or a prototype of another type traps here, where
 # on a machine it works: the linker's warning of that is an error.
 # The host makes the memory, as large as the RAM it gives, up to the most
@@ -46,7 +51,8 @@ wasm-objs: $(WASM_KERNEL_OBJS)
 WASM_LDFLAGS = -mwasm64 --no-entry --fatal-warnings --error-limit=0 \
 	--import-memory --shared-memory --max-memory=17179869184 \
 	--thinlto-jobs=4 --thinlto-cache-dir=$(WASM_BUILD)/lto \
-	--stack-first -z stack-size=262144 --export=__stack_pointer
+	--stack-first -z stack-size=262144 --export=__stack_pointer \
+	$(addprefix --wrap=,$(WASM_WRAP))
 
 # Another KWEMU= is another kernel.
 $(WASM_BUILD)/emulator: FORCE
@@ -56,13 +62,10 @@ $(WASM_BUILD)/emulator: FORCE
 FORCE:
 
 WASM_INPUTS = $(WASM_KERNEL_OBJS) $(filter %.a,$(WASM_LIST)) $(KWEMU)
-$(WASM_BIN): $(WASM_INPUTS) $(WASM_BUILD)/emulator
+$(WASM_BIN): $(WASM_INPUTS) $(WASM_BUILD)/emulator arch/wasm/build_number.c
 	@[ -n "$(WASM_LD)" ] || { echo "✗ wasm: no wasm-ld; install it with: rustup toolchain install nightly --component rust-src" >&2; exit 1; }
 	@echo "  LD      $@"
-	@printf '%s\n' '#include <ir0/utsname.h>' \
-		'unsigned long kernel_build_number(void) { return $(IR0_BUILD_NUMBER)UL; }' \
-		> $(WASM_BUILD)/build_number.c
-	@$(CC) $(CFLAGS) -c $(WASM_BUILD)/build_number.c -o $(WASM_BUILD)/build_number.o
+	@$(CC) $(CFLAGS) $(IR0_BUILD_DEFINES) -c arch/wasm/build_number.c -o $(WASM_BUILD)/build_number.o
 	@$(WASM_LD) $(WASM_LDFLAGS) -o $@ $(WASM_BUILD)/build_number.o $(WASM_INPUTS)
 	@echo $$(($(IR0_BUILD_NUMBER) + 1)) > .build_number
 	@echo "✓ Kernel linked: $@"

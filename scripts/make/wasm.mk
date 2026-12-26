@@ -35,3 +35,4 @@ wasm-tests:
 		--empty-disk 16 --expect 'TEST_END\|kernel\.ktest\|PASS' \
 		--fail 'TEST_END\|kernel\.ktest\|FAIL' \
 		--log $(HOST_TMP)/wasm-tests.log
+	@echo "  of those, not run: $$(grep -ac 'wasm-tests: not run' $(HOST_TMP)/wasm-tests.log) (tests/wasm/ktest_wrap.c)"
