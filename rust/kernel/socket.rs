@@ -436,6 +436,24 @@ pub fn capable_net_bind_service() -> bool {
     unsafe { bindings::capable(bindings::CAP_NET_BIND_SERVICE as c_int) }
 }
 
+/// The current task's effective group, or one of its supplementary ones,
+/// is within `low..=high` (Linux ping_init_sock()).
+pub fn current_in_groups(low: u32, high: u32) -> bool {
+    let within = |g: bindings::gid_t| low <= g && g <= high;
+    // SAFETY: the current task's credentials stay valid for the call; its
+    // supplementary groups are `ngroups` entries at `groups`.
+    unsafe {
+        let Some(cred) = bindings::ir0_current_cred().as_ref() else {
+            return false;
+        };
+        if within(cred.egid) {
+            return true;
+        }
+        let n = usize::try_from(cred.ngroups).unwrap_or(0);
+        !cred.groups.is_null() && n != 0 && core::slice::from_raw_parts(cred.groups, n).iter().any(|&g| within(g))
+    }
+}
+
 /// Sleep until `ready()` says so, a signal, or `deadline` (0: none). A
 /// protocol's blocking call (connect) waits here, woken by `sock`'s
 /// Waker; `ready` takes no lock it holds. ready sets its argument when the
@@ -815,6 +833,8 @@ static UDP_OPS: Ops = ops::<crate::udp_sock::UdpSock<crate::inet::V4>>();
 static TCP6_OPS: Ops = ops::<crate::tcp_sock::TcpSock<crate::inet::V6>>();
 static UDP6_OPS: Ops = ops::<crate::udp_sock::UdpSock<crate::inet::V6>>();
 static RAW_OPS: Ops = ops::<crate::raw_sock::RawSock>();
+static PING_OPS: Ops = ops::<crate::ping::PingSock<crate::inet::V4>>();
+static PING6_OPS: Ops = ops::<crate::ping::PingSock<crate::inet::V6>>();
 static PACKET_OPS: Ops = ops::<crate::packet::PacketSock>();
 
 /// Linux packet_create(): socket(AF_PACKET, type, protocol).
@@ -832,9 +852,10 @@ pub static packet_family_ops: bindings::net_proto_family = bindings::net_proto_f
 /// Linux inet_create(): socket(AF_INET, type, protocol).
 extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
     use crate::inet::Kind;
-    match crate::inet::lookup(kind, protocol) {
+    match crate::inet::lookup(false, kind, protocol) {
         Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create::<crate::inet::V4>, res),
+        Ok((Kind::Ping, p)) => create(&PING_OPS, kind, p, crate::ping::create::<crate::inet::V4>, res),
         Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, |w| crate::raw_sock::create(p, w), res),
         Err(e) => e.to_c(),
     }
@@ -851,9 +872,10 @@ pub static inet_family_ops: bindings::net_proto_family = bindings::net_proto_fam
 /// sockets are not there yet.
 extern "C" fn inet6_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
     use crate::inet::Kind;
-    match crate::inet::lookup(kind, protocol) {
+    match crate::inet::lookup(true, kind, protocol) {
         Ok((Kind::Tcp, p)) => create(&TCP6_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V6>, res),
         Ok((Kind::Udp, p)) => create(&UDP6_OPS, kind, p, crate::udp_sock::create::<crate::inet::V6>, res),
+        Ok((Kind::Ping, p)) => create(&PING6_OPS, kind, p, crate::ping::create::<crate::inet::V6>, res),
         Ok((Kind::Raw, _)) => crate::errno::ESOCKTNOSUPPORT.to_c(),
         Err(e) => e.to_c(),
     }
@@ -865,6 +887,20 @@ pub static inet6_family_ops: bindings::net_proto_family = bindings::net_proto_fa
     family: AF_INET6 as c_int,
     create: Some(inet6_create),
 };
+
+c_show! {
+    /// /proc/sys/net/ipv4/ping_group_range.
+    fn ping_group_range_show(out) {
+        crate::ping::group_range_show(out)
+    }
+}
+
+c_store! {
+    /// A write to /proc/sys/net/ipv4/ping_group_range.
+    fn ping_group_range_store(text) {
+        crate::ping::group_range_store(text)
+    }
+}
 
 /// /proc/net/tcp and tcp6 (fs/procfs_net.c): the sockets of `family`.
 #[no_mangle]

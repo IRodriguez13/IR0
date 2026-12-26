@@ -18,7 +18,8 @@ use crate::sync::SpinLock;
 
 const HDR_LEN: usize = 20;
 pub const MAX_LEN: usize = 65535;
-const DEFAULT_TTL: u8 = 64;
+/// Linux sysctl_ip_default_ttl.
+pub const DEFAULT_TTL: u8 = 64;
 /// The Don't Fragment and More Fragments flags, and the offset bits of
 /// flags_frag_off.
 const IP_DF: u16 = 0x4000;
@@ -146,7 +147,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     let payload = &pkt[hdr_len..total];
     let raw = crate::raw_sock::deliver(dev, &pkt[..total], src, dst);
     if pkt[9] == icmp::IPPROTO_ICMP {
-        icmp::rcv(dev, src, dst, payload);
+        icmp::rcv(dev, src, dst, pkt[1], payload);
     } else if pkt[9] == crate::udp::IPPROTO_UDP {
         crate::udp::rcv(dev, &pkt[..total], hdr_len, src, dst);
     } else if pkt[9] == crate::tcp::IPPROTO_TCP {

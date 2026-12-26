@@ -336,6 +336,37 @@ int proc_net_unix_read(char *buf, size_t count)
 	return (int)c.off;
 }
 
+/*
+ * /proc/sys/net/ipv4/ping_group_range: the groups that may make ping
+ * sockets (net/ping.rs). Root writes it, as the 0644 file of Linux.
+ */
+int proc_sys_net_ipv4_ping_group_range_read(char *buf, size_t count)
+{
+#if CONFIG_ENABLE_NETWORKING
+	return ping_group_range_show(buf, count);
+#else
+	(void)buf;
+	(void)count;
+	return -ENOENT;
+#endif
+}
+
+int proc_sys_net_ipv4_ping_group_range_write(const char *buf, size_t count)
+{
+#if CONFIG_ENABLE_NETWORKING
+	int err;
+
+	if (!ir0_cred_is_root())
+		return -EACCES;
+	err = ping_group_range_store(buf, count);
+	return err ? err : (int)count;
+#else
+	(void)buf;
+	(void)count;
+	return -ENOENT;
+#endif
+}
+
 /* /proc/net/pnp: how the address came, and the DHCP name server (proc(5)). */
 int proc_net_pnp_read(char *buf, size_t count)
 {

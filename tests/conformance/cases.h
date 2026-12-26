@@ -537,6 +537,8 @@ CONF_CASE(inet6_udp_pktinfo)
 CONF_CASE(inet6_ra_mtu_rdnss)
 CONF_CASE(inet6_dad_tentative)
 CONF_CASE(inet6_frag_reassembly)
+CONF_CASE(sock_ping_dgram)
+CONF_CASE(inet6_ping_dgram)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

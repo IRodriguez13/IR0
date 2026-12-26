@@ -5,3 +5,11 @@
 ktm/event_ring.c ping  # "ping-pongs": a BLOCK/WAKE pattern, not the program
 sound/sound_blaster.c ping  # "ping-pong" DMA buffers
 drivers/tty/vt/vt.c xterm  # cites the "xterm ctlseqs" standard for DECSET 1049
+fs/procfs_net.c ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program
+includes/ir0/net.h ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program
+net/icmp.rs ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program
+net/icmpv6.rs ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program
+net/inet.rs ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program
+net/ping.rs ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program
+rust/kernel/lib.rs ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program
+rust/kernel/socket.rs ping  # Linux ping sockets (net/ipv4/ping.c, ping_group_range): a socket kind, not the program

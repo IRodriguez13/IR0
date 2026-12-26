@@ -169,6 +169,8 @@ int proc_timer_list_read(char *buf, size_t count);
 int proc_net_dev_read(char *buf, size_t count);
 int proc_net_route_read(char *buf, size_t count);
 int proc_net_pnp_read(char *buf, size_t count);
+int proc_sys_net_ipv4_ping_group_range_read(char *buf, size_t count);
+int proc_sys_net_ipv4_ping_group_range_write(const char *buf, size_t count);
 int proc_net_tcp_read(char *buf, size_t count);
 int proc_net_udp_read(char *buf, size_t count);
 int proc_net_raw_read(char *buf, size_t count);

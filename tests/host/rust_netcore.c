@@ -6,6 +6,7 @@
  * types, so rust_drivers.c calls in here.
  */
 
+#include <ir0/cred.h>
 #include <ir0/net.h>
 #include <ir0/errno.h>
 #include <ir0/netdevice.h>
@@ -61,6 +62,14 @@ bool capable(int cap)
 {
 	(void)cap;
 	return 1;
+}
+
+/* Root's credentials, for the group checks of ping sockets. */
+const struct ir0_task_cred *ir0_current_cred(void)
+{
+	static const struct ir0_task_cred root;
+
+	return &root;
 }
 
 uint64_t sock_deadline(uint64_t timeo_ms)

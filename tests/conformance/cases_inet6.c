@@ -1464,3 +1464,80 @@ int inet6_frag_reassembly(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* A datagram and where it came from on @fd within a second, or -EAGAIN. */
+static long recv6_from(long fd, uint8_t *buf, long len, struct sockaddr_in6 *from)
+{
+	long deadline = rt_now_ms() + 1000;
+	socklen_t alen;
+	long n;
+
+	do
+	{
+		alen = sizeof(*from);
+		n = S6(SYS_recvfrom, fd, buf, len, MSG_DONTWAIT, from, &alen);
+		if (n != -EAGAIN)
+			break;
+		rt_sleep_ms(10);
+	} while (rt_now_ms() < deadline);
+	if (n >= 0 && alen != sizeof(*from))
+		return -1000;
+	return n;
+}
+
+static int inet6_ping_dgram_body(void)
+{
+	struct sockaddr_in6 to = lo6(0);
+	struct sockaddr_in6 me;
+	struct sockaddr_in6 from;
+	struct sockaddr_in6 m4 = mapped_lo(0);
+	struct sockaddr_in to4 = lo4(0);
+	uint8_t req[16] = { ICMPV6_ECHO_REQUEST_, 0, 0, 0, 0x77, 0x77, 0, 3 };
+	uint8_t got[64];
+	long fd;
+
+	EXPECT_ERR(S3(SYS_socket, AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6), EACCES);
+	EXPECT(conf_ping_range("0 0"), 3);
+	OK(fd, S3(SYS_socket, AF_INET6, SOCK_DGRAM, IPPROTO_ICMPV6));
+	EXPECT(int_opt6(fd, IPV6_V6ONLY_), 1);
+	rt_copy(req + 8, "ir0-ping", 8);
+	EXPECT(S6(SYS_sendto, fd, req, sizeof(req), 0, &to, sizeof(to)), (long)sizeof(req));
+	EXPECT(name6(fd, &me, 0), 0);
+	CHECK(port_of(&me) != 0);
+	EXPECT(recv6_from(fd, got, sizeof(got), &from), (long)sizeof(req));
+	EXPECT(got[0], ICMPV6_ECHO_REPLY_);
+	EXPECT(got[1], 0);
+	CHECK(rt_memeq(got + 4, &me.sin6_port, 2));
+	CHECK(got[6] == 0 && got[7] == 3 && rt_memeq(got + 8, "ir0-ping", 8));
+	EXPECT(csum6(in6addr_loopback.s6_addr, in6addr_loopback.s6_addr, got, sizeof(req)), 0);
+	CHECK(rt_memeq(&from.sin6_addr, &in6addr_loopback, 16));
+	EXPECT(port_of(&from), 0);
+
+	/* Only echo requests, only to IPv6 addresses. */
+	req[0] = 1;
+	EXPECT_ERR(S6(SYS_sendto, fd, req, sizeof(req), 0, &to, sizeof(to)), EINVAL);
+	req[0] = ICMPV6_ECHO_REQUEST_;
+	EXPECT_ERR(S6(SYS_sendto, fd, req, sizeof(req), 0, &m4, sizeof(m4)), EINVAL);
+	EXPECT_ERR(S6(SYS_sendto, fd, req, sizeof(req), 0, &to4, sizeof(to4)), EINVAL);
+	EXPECT(S3(SYS_connect, fd, &to, sizeof(to)), 0);
+	req[7] = 4;
+	EXPECT(S3(SYS_write, fd, req, sizeof(req)), (long)sizeof(req));
+	EXPECT(recv6_from(fd, got, sizeof(got), &from), (long)sizeof(req));
+	CHECK(got[0] == ICMPV6_ECHO_REPLY_ && got[7] == 4);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * IPv6 ping sockets (Linux net/ipv6/ping.c): SOCK_DGRAM with
+ * IPPROTO_ICMPV6, IPV6_V6ONLY, gated by net.ipv4.ping_group_range as the
+ * IPv4 ones. The kernel fills in the identifier (the port) and the
+ * checksum of each echo request; recv(2) reads the echo reply for it.
+ */
+int inet6_ping_dgram(void)
+{
+	int r = inet6_ping_dgram_body();
+
+	(void)conf_ping_range("1 0");
+	return r;
+}

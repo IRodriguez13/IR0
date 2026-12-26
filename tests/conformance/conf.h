@@ -78,6 +78,8 @@ int conf_check_cond(int cond, const char *what, int line);
 /* Helpers shared by several case files. */
 long conf_creat(const char *path, const char *data);
 long conf_child_status(long pid, int *status, long timeout_ms);
+/* Write @range to /proc/sys/net/ipv4/ping_group_range: write(2)'s result. */
+long conf_ping_range(const char *range);
 
 /* The case list; red selftests build the same runner with their own list. */
 #ifndef CONF_CASE_LIST

@@ -373,7 +373,7 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
                 icmpv6::send_error(pkt, icmpv6::DEST_UNREACH, icmpv6::CODE_PORT_UNREACH, 0);
             }
         }
-        icmpv6::NEXTHDR_ICMP => icmpv6::rcv(dev, src, dst, hops, payload),
+        icmpv6::NEXTHDR_ICMP => icmpv6::rcv(dev, src, dst, tclass, hops, payload),
         NEXTHDR_NONE => {}
         _ => {
             // Linux ip6_protocol_deliver_rcu(): no such protocol.

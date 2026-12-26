@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! ICMPv6 (Linux net/ipv6/icmp.c, RFC 4443): echo replies, the errors this
-//! host sends about a packet it cannot take, and the Neighbor Discovery
-//! messages, which net/ndisc.rs handles.
+//! ICMPv6 (Linux net/ipv6/icmp.c, RFC 4443): echo replies, those to ping
+//! sockets, the errors this host sends about a packet it cannot take, and
+//! the Neighbor Discovery messages, which net/ndisc.rs handles.
 
-use crate::inet::Ip;
+use crate::inet::{Ip, RxInfo};
 use crate::ipv6;
 use crate::net::NetDev;
 
@@ -19,8 +19,8 @@ pub const PARAM_PROB: u8 = 4;
 pub const CODE_HDR_FIELD: u8 = 0;
 pub const CODE_UNK_NEXTHDR: u8 = 1;
 pub const CODE_UNK_OPTION: u8 = 2;
-const ECHO_REQUEST: u8 = 128;
-const ECHO_REPLY: u8 = 129;
+const ECHO_REQUEST: u8 = crate::ping::ICMPV6_ECHO_REQUEST;
+const ECHO_REPLY: u8 = crate::ping::ICMPV6_ECHO_REPLY;
 const HDR_LEN: usize = 8;
 /// RFC 4443 2.4 (c): an error fits the IPv6 minimum MTU.
 const ERROR_MAX: usize = 1280 - ipv6::HDR_LEN;
@@ -34,14 +34,18 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, msg: &mut [u8], hops: u8) {
     let _ = ipv6::send(dev, src, dst, NEXTHDR_ICMP, msg, hops);
 }
 
-/// A message for us from `src` to `dst` that came with hop limit `hops`.
-pub fn rcv(dev: NetDev, src: Ip, dst: Ip, hops: u8, msg: &[u8]) {
+/// A message for us from `src` to `dst` that came with traffic class
+/// `tclass` and hop limit `hops`.
+pub fn rcv(dev: NetDev, src: Ip, dst: Ip, tclass: u8, hops: u8, msg: &[u8]) {
     if msg.len() < 4 || ipv6::l4_checksum(NEXTHDR_ICMP, msg, &src, &dst) != 0 {
         dev.count_rx_dropped();
         return;
     }
     match msg[0] {
         ECHO_REQUEST if msg.len() >= HDR_LEN && msg[1] == 0 => echo_reply(dev, src, dst, msg),
+        ECHO_REPLY => {
+            crate::ping::deliver(src, dst, RxInfo::new6(dev, dst, tclass), msg);
+        }
         _ => crate::ndisc::rcv(dev, src, dst, hops, msg),
     }
 }

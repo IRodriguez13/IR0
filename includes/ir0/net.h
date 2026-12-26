@@ -78,6 +78,10 @@ void ip_auto_config(void);
 int dhcp_auto_config(void);
 /* Linux /proc/net/pnp into @buf: its length, or -errno. */
 int ip_pnp_show(char *buf, size_t len);
+/* net.ipv4.ping_group_range (net/ping.rs) into @buf: its length, or -errno. */
+int ping_group_range_show(char *buf, size_t len);
+/* Set net.ipv4.ping_group_range from the @len bytes of text at @buf. */
+int ping_group_range_store(const char *buf, size_t len);
 
 /*
  * Run every device's ndo_poll_controller: receive without waiting for an

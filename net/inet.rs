@@ -9,9 +9,9 @@ use crate::heap::KVec;
 use crate::net::{NetDev, PacketBuf};
 use crate::ipv4::TxOpt;
 use crate::socket::{
-    self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_MTU_DISCOVER,
+    self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_MTU_DISCOVER,
     IPV6_PKTINFO, IPV6_RECVERR, IPV6_RECVPKTINFO, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT,
-    IP_PMTUDISC_WANT, IP_RECVERR, IP_RECVTOS, IP_TOS, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
+    IP_PMTUDISC_WANT, IP_RECVERR, IP_RECVTOS, IP_TOS, IP_TTL, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
 };
 
 /// Linux ip_local_port_range.
@@ -167,6 +167,7 @@ pub fn overlap(a: (bool, bool), b: (bool, bool)) -> bool {
 pub enum Kind {
     Tcp,
     Udp,
+    Ping,
     Raw,
 }
 
@@ -179,24 +180,35 @@ struct ProtoSw {
     raw: bool,
 }
 
-const INETSW: [ProtoSw; 3] = [
+const INETSW: [ProtoSw; 4] = [
     ProtoSw { kind: Kind::Tcp, sock_type: SOCK_STREAM, protocol: IPPROTO_TCP, raw: false },
     ProtoSw { kind: Kind::Udp, sock_type: SOCK_DGRAM, protocol: IPPROTO_UDP, raw: false },
+    ProtoSw { kind: Kind::Ping, sock_type: SOCK_DGRAM, protocol: IPPROTO_ICMP, raw: false },
+    ProtoSw { kind: Kind::Raw, sock_type: SOCK_RAW, protocol: IPPROTO_IP, raw: true },
+];
+
+/// Linux inetsw6: the same, with ICMPv6 ping sockets.
+const INET6SW: [ProtoSw; 4] = [
+    ProtoSw { kind: Kind::Tcp, sock_type: SOCK_STREAM, protocol: IPPROTO_TCP, raw: false },
+    ProtoSw { kind: Kind::Udp, sock_type: SOCK_DGRAM, protocol: IPPROTO_UDP, raw: false },
+    ProtoSw { kind: Kind::Ping, sock_type: SOCK_DGRAM, protocol: crate::icmpv6::NEXTHDR_ICMP as i32, raw: false },
     ProtoSw { kind: Kind::Raw, sock_type: SOCK_RAW, protocol: IPPROTO_IP, raw: true },
 ];
 
 /// Linux IPPROTO_MAX.
 const IPPROTO_MAX: i32 = 263;
 
-/// Linux inet_create(): the protocol of (type, protocol), and its number.
-/// Protocol 0 picks the type's own; a raw socket takes any protocol that
-/// fits its header's byte, and none by default.
-pub fn lookup(sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
+/// Linux inet_create(), inet6_create() (`v6`): the protocol of (type,
+/// protocol), and its number. Protocol 0 picks the type's own; a raw
+/// socket takes any protocol that fits its header's byte, and none by
+/// default.
+pub fn lookup(v6: bool, sock_type: i32, protocol: i32) -> Result<(Kind, i32)> {
     if !(0..IPPROTO_MAX).contains(&protocol) {
         return Err(EINVAL);
     }
     let mut err = ESOCKTNOSUPPORT;
-    for p in INETSW.iter().filter(|p| p.sock_type == sock_type) {
+    let table = if v6 { &INET6SW } else { &INETSW };
+    for p in table.iter().filter(|p| p.sock_type == sock_type) {
         err = EPROTONOSUPPORT;
         let hit = if protocol == p.protocol {
             protocol != IPPROTO_IP
@@ -538,11 +550,13 @@ pub fn ipv6_level(level: i32, v6: bool) -> Result<bool> {
 }
 
 /// ip(7) options of a datagram socket (Linux inet_sock): those of every
-/// inet socket, the TOS and IP_MTU_DISCOVER mode of what it sends, and the
-/// control messages its recvmsg() brings.
+/// inet socket, the TTL, TOS and IP_MTU_DISCOVER mode of what it sends,
+/// and the control messages its recvmsg() brings.
 #[derive(Clone, Copy)]
 pub struct DgramOpt {
     inet: InetOpt,
+    /// 0: the default.
+    ttl: u8,
     tos: u8,
     pmtudisc: u8,
     pktinfo: bool,
@@ -552,7 +566,7 @@ pub struct DgramOpt {
 impl DgramOpt {
     /// Linux inet_create() with ip_no_pmtu_disc 0: IP_PMTUDISC_WANT.
     pub const fn new() -> Self {
-        Self { inet: InetOpt { recverr: false }, tos: 0, pmtudisc: IP_PMTUDISC_WANT, pktinfo: false, recvtos: false }
+        Self { inet: InetOpt { recverr: false }, ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_WANT, pktinfo: false, recvtos: false }
     }
 
     pub fn set(&mut self, level: i32, name: i32, val: &[u8]) -> Result {
@@ -561,6 +575,8 @@ impl DgramOpt {
         }
         let v = opt_int_or_byte(val);
         match name {
+            IP_TTL if val.is_empty() || !(v == -1 || (1..=255).contains(&v)) => return Err(EINVAL),
+            IP_TTL => self.ttl = v.max(0) as u8,
             IP_TOS => self.tos = v as u8,
             IP_PKTINFO => self.pktinfo = v != 0,
             IP_RECVTOS => self.recvtos = v != 0,
@@ -577,6 +593,8 @@ impl DgramOpt {
             return self.inet.get(level, name, out);
         }
         match name {
+            IP_TTL if self.ttl == 0 => put_int(out, i32::from(crate::ipv4::DEFAULT_TTL)),
+            IP_TTL => put_int(out, i32::from(self.ttl)),
             IP_TOS => put_int(out, i32::from(self.tos)),
             IP_PKTINFO => put_int(out, i32::from(self.pktinfo)),
             IP_RECVTOS => put_int(out, i32::from(self.recvtos)),
@@ -587,7 +605,7 @@ impl DgramOpt {
 
     /// What its packets carry.
     pub fn tx(&self) -> TxOpt {
-        TxOpt { ttl: 0, tos: self.tos, pmtudisc: self.pmtudisc }
+        TxOpt { ttl: self.ttl, tos: self.tos, pmtudisc: self.pmtudisc }
     }
 
     /// Linux ip_cmsg_recv() of `d`: IP_PKTINFO (struct in_pktinfo), then

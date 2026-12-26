@@ -284,6 +284,7 @@
           "net/tcp.rs",
           "net/dhcp.rs",
           "net/inet.rs",
+          "net/ping.rs",
           "net/raw_sock.rs",
           "net/udp_sock.rs",
           "net/tcp_sock.rs"

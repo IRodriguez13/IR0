@@ -3074,3 +3074,119 @@ int sock_ip_mtu_discover(void)
 	EXPECT(S1(SYS_close, tx), 0);
 	return CONF_PASS;
 }
+
+#define PING_RANGE "/proc/sys/net/ipv4/ping_group_range"
+#define ICMP_ECHO_ 8
+#define ICMP_ECHOREPLY_ 0
+#define ICMP_TIMESTAMP_ 13
+
+long conf_ping_range(const char *range)
+{
+	return sysfs_write(PING_RANGE, range);
+}
+
+/* Does /proc/sys/net/ipv4/ping_group_range read @want? */
+static int ping_range_is(const char *want)
+{
+	char text[64];
+	long fd = S4(SYS_openat, AT_FDCWD, PING_RANGE, O_RDONLY, 0);
+	long n;
+
+	if (fd < 0)
+		return 0;
+	n = S3(SYS_read, fd, text, sizeof(text));
+	(void)S1(SYS_close, fd);
+	return n == (long)rt_strlen(want) && rt_memeq(text, want, (size_t)n);
+}
+
+/* An echo reply of @len bytes for @id and @seq on @fd within a second. */
+static long ping_reply(long fd, uint8_t *buf, long len, struct in_addr4 *from)
+{
+	unsigned int alen = sizeof(*from);
+	long deadline = rt_now_ms() + 1000;
+	long n;
+
+	while ((n = S6(SYS_recvfrom, fd, buf, len, MSG_DONTWAIT, from, &alen)) == -EAGAIN &&
+	       rt_now_ms() < deadline)
+		rt_sleep_ms(10);
+	return n;
+}
+
+static int sock_ping_dgram_body(void)
+{
+	struct in_addr4 to = loopback(0), me, from;
+	uint8_t req[16] = { ICMP_ECHO_, 0, 0, 0, 0x99, 0x99, 0, 7 };
+	uint8_t got[64];
+	unsigned int len = sizeof(me);
+	long fd, fd2, fd3;
+
+	EXPECT_ERR(S3(SYS_socket, AF_INET, SOCK_DGRAM, IPPROTO_ICMP), EACCES);
+	EXPECT(conf_ping_range("5 2\n"), 4);
+	CHECK(ping_range_is("1\t0\n"));
+	EXPECT_ERR(S3(SYS_socket, AF_INET, SOCK_DGRAM, IPPROTO_ICMP), EACCES);
+	EXPECT_ERR(conf_ping_range("0 4294967295"), EINVAL);
+	EXPECT(conf_ping_range("0 0"), 3);
+	CHECK(ping_range_is("0\t0\n"));
+
+	OK(fd, S3(SYS_socket, AF_INET, SOCK_DGRAM, IPPROTO_ICMP));
+	EXPECT(int_opt(fd, SOL_SOCKET, SO_PROTOCOL), IPPROTO_ICMP);
+	EXPECT(S3(SYS_getsockname, fd, &me, &len), 0);
+	EXPECT(me.port, 0);
+	rt_copy(req + 8, "ir0-ping", 8);
+	EXPECT(S6(SYS_sendto, fd, req, sizeof(req), 0, &to, sizeof(to)), (long)sizeof(req));
+	len = sizeof(me);
+	EXPECT(S3(SYS_getsockname, fd, &me, &len), 0);
+	CHECK(me.port != 0);
+	EXPECT(ping_reply(fd, got, sizeof(got), &from), (long)sizeof(req));
+	EXPECT(got[0], ICMP_ECHOREPLY_);
+	EXPECT(got[1], 0);
+	CHECK(rt_memeq(got + 4, &me.port, 2));
+	CHECK(got[6] == 0 && got[7] == 7 && rt_memeq(got + 8, "ir0-ping", 8));
+	EXPECT(from.addr, to.addr);
+	EXPECT(from.port, 0);
+
+	req[0] = ICMP_TIMESTAMP_;
+	EXPECT_ERR(S6(SYS_sendto, fd, req, sizeof(req), 0, &to, sizeof(to)), EINVAL);
+	req[0] = ICMP_ECHO_;
+	EXPECT_ERR(S6(SYS_sendto, fd, req, 4, 0, &to, sizeof(to)), EINVAL);
+	EXPECT_ERR(S6(SYS_sendto, fd, req, sizeof(req), 0, 0, 0), EDESTADDRREQ);
+
+	/* The identifier is the bound port, which one socket holds. */
+	OK(fd2, S3(SYS_socket, AF_INET, SOCK_DGRAM, IPPROTO_ICMP));
+	OK(fd3, S3(SYS_socket, AF_INET, SOCK_DGRAM, IPPROTO_ICMP));
+	me = loopback(4242);
+	EXPECT(S3(SYS_bind, fd2, &me, sizeof(me)), 0);
+	EXPECT_ERR(S3(SYS_bind, fd3, &me, sizeof(me)), EADDRINUSE);
+	EXPECT(S3(SYS_connect, fd2, &to, sizeof(to)), 0);
+	EXPECT(S3(SYS_write, fd2, req, sizeof(req)), (long)sizeof(req));
+	EXPECT(ping_reply(fd2, got, sizeof(got), &from), (long)sizeof(req));
+	CHECK(got[0] == ICMP_ECHOREPLY_ && got[4] == 4242 >> 8 && got[5] == (4242 & 0xff));
+	EXPECT(S6(SYS_recvfrom, fd, got, sizeof(got), MSG_DONTWAIT, 0, 0), -EAGAIN);
+	EXPECT(S1(SYS_close, fd3), 0);
+	EXPECT(S1(SYS_close, fd2), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* The range is checked when the socket is made. */
+	EXPECT(conf_ping_range("1 0"), 3);
+	EXPECT_ERR(S3(SYS_socket, AF_INET, SOCK_DGRAM, IPPROTO_ICMP), EACCES);
+	return CONF_PASS;
+}
+
+/*
+ * Ping sockets (Linux net/ipv4/ping.c): SOCK_DGRAM with IPPROTO_ICMP, for
+ * the groups of net.ipv4.ping_group_range, which starts as "1 0": nobody,
+ * root included. A range that ends below its start is "1 0" again. Only
+ * echo requests go; the identifier is the socket's port, picked on the
+ * first send, and the echo reply for it is what recv(2) reads, from the
+ * address it came from, port 0.
+ */
+int sock_ping_dgram(void)
+{
+	int r;
+
+	if (!ping_range_is("1\t0\n"))
+		return CONF_FAIL;
+	r = sock_ping_dgram_body();
+	(void)conf_ping_range("1 0");
+	return r;
+}

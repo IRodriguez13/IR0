@@ -183,6 +183,11 @@ mod inet;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]
+#[path = "../../net/ping.rs"]
+mod ping;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
 #[path = "../../net/raw_sock.rs"]
 mod raw_sock;
 

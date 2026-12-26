@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! ICMP (Linux net/ipv4/icmp.c): echo replies, and the errors this host
-//! sends about a packet it cannot take. Every message also goes to the
+//! ICMP (Linux net/ipv4/icmp.c): echo replies, those to ping sockets, and
+//! the errors this host sends about a packet it cannot take. Every message also goes to the
 //! raw ICMP sockets, as Linux raw_v4_input() does before icmp_rcv().
 
+use crate::inet::{Ip, RxInfo};
 use crate::net::NetDev;
 
 pub const IPPROTO_ICMP: u8 = 1;
@@ -16,14 +17,19 @@ const QUOTE_DATA: usize = 8;
 /// Linux icmp_send() keeps an error within 576 bytes of IP (RFC 1812).
 const ERROR_MAX: usize = 576 - 20;
 
-/// A message for us from `src`.
-pub fn rcv(dev: NetDev, src: u32, dst: u32, msg: &[u8]) {
+/// A message for us from `src` that came with TOS `tos`: an echo request
+/// is answered, an echo reply goes to its ping socket.
+pub fn rcv(dev: NetDev, src: u32, dst: u32, tos: u8, msg: &[u8]) {
     if msg.len() < HDR_LEN || crate::ipv4::checksum(msg) != 0 {
         return;
     }
-    // Linux icmp_echo_ignore_broadcasts is 1.
-    if msg[0] == ECHO_REQUEST && msg[1] == 0 && !crate::ipv4::is_broadcast(dst) {
-        echo_reply(dev, src, msg);
+    match msg[0] {
+        // Linux icmp_echo_ignore_broadcasts is 1.
+        ECHO_REQUEST if msg[1] == 0 && !crate::ipv4::is_broadcast(dst) => echo_reply(dev, src, msg),
+        ECHO_REPLY => {
+            crate::ping::deliver(Ip::v4(src), Ip::v4_mapped(dst), RxInfo::new(dev, src, dst, tos), msg);
+        }
+        _ => {}
     }
 }
 

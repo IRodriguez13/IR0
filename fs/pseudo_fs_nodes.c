@@ -128,6 +128,11 @@ static const struct proc_sysctl proc_sys_vm_drop_caches = {
     proc_sys_vm_drop_caches_read, proc_sys_vm_drop_caches_write
 };
 
+static const struct proc_sysctl proc_sys_net_ipv4_ping_group_range = {
+    proc_sys_net_ipv4_ping_group_range_read,
+    proc_sys_net_ipv4_ping_group_range_write
+};
+
 #if CONFIG_ENABLE_BLUETOOTH
 static const pseudo_fs_ops_t proc_bt_ops = {
     .read = pseudo_read_wrap_int,
@@ -334,6 +339,8 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_fs_pipe[1]);
     pseudo_fs_register("/proc", "sys/fs/pipe-user-pages-hard", &proc_sysctl_ops,
                        (void *)&proc_sys_fs_pipe[2]);
+    pseudo_fs_register("/proc", "sys/net/ipv4/ping_group_range", &proc_sysctl_ops,
+                       (void *)&proc_sys_net_ipv4_ping_group_range);
     pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_dev_read);
     pseudo_fs_register("/proc", "net/route", &proc_static_read_ops,
