@@ -436,25 +436,40 @@ int dev_change_name(struct net_device *dev, const char *name)
 	return netdev_rename_kobject(dev);
 }
 
-/* IFF_RUNNING follows "up with a carrier" (Linux dev_get_flags()). */
-static void dev_update_running(struct net_device *dev)
+/*
+ * Guards dev->state and dev->flags: the administrator changes them in task
+ * context, the driver's link interrupt on any CPU.
+ */
+static ir0_spinlock_t link_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_LEAF);
+
+/*
+ * Clear and set LINK_STATE_* bits. IFF_UP follows dev_open(), IFF_RUNNING
+ * "up with a carrier" (Linux dev_get_flags()).
+ */
+static void dev_update_state(struct net_device *dev, unsigned long clear,
+			     unsigned long set)
 {
-	if (netif_running(dev) && netif_carrier_ok(dev))
-		dev->flags |= IFF_RUNNING;
-	else
-		dev->flags &= ~IFF_RUNNING;
+	unsigned long irq = ir0_spin_lock_irqsave(&link_lock);
+
+	dev->state = (dev->state & ~clear) | set;
+	dev->flags &= ~(IFF_UP | IFF_RUNNING);
+	if (netif_running(dev))
+	{
+		dev->flags |= IFF_UP;
+		if (netif_carrier_ok(dev))
+			dev->flags |= IFF_RUNNING;
+	}
+	ir0_spin_unlock_irqrestore(&link_lock, irq);
 }
 
 void netif_carrier_on(struct net_device *dev)
 {
-	dev->state &= ~LINK_STATE_NOCARRIER;
-	dev_update_running(dev);
+	dev_update_state(dev, LINK_STATE_NOCARRIER, 0);
 }
 
 void netif_carrier_off(struct net_device *dev)
 {
-	dev->state |= LINK_STATE_NOCARRIER;
-	dev_update_running(dev);
+	dev_update_state(dev, 0, LINK_STATE_NOCARRIER);
 }
 
 bool netif_carrier_ok(const struct net_device *dev)
@@ -515,9 +530,7 @@ int dev_open(struct net_device *dev)
 		if (rc < 0)
 			return rc;
 	}
-	dev->state |= LINK_STATE_START;
-	dev->flags |= IFF_UP;
-	dev_update_running(dev);
+	dev_update_state(dev, 0, LINK_STATE_START);
 	inetdev_up(dev);
 	return 0;
 }
@@ -531,9 +544,7 @@ int dev_close(struct net_device *dev)
 		return 0;
 	if (dev->netdev_ops && dev->netdev_ops->ndo_stop)
 		(void)dev->netdev_ops->ndo_stop(dev);
-	dev->state &= ~LINK_STATE_START;
-	dev->flags &= ~IFF_UP;
-	dev_update_running(dev);
+	dev_update_state(dev, LINK_STATE_START, 0);
 	return 0;
 }
 
@@ -548,10 +559,13 @@ int dev_change_flags(struct net_device *dev, unsigned int flags)
 {
 	const unsigned int settable = IFF_DEBUG | IFF_NOTRAILERS | IFF_NOARP |
 				      IFF_PROMISC | IFF_ALLMULTI | IFF_MULTICAST;
+	unsigned long irq;
 
 	if (!dev)
 		return -EINVAL;
+	irq = ir0_spin_lock_irqsave(&link_lock);
 	dev->flags = (flags & settable) | (dev->flags & ~settable);
+	ir0_spin_unlock_irqrestore(&link_lock, irq);
 	if (flags & IFF_UP)
 		return dev_open(dev);
 	return dev_close(dev);
