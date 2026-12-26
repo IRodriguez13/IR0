@@ -19,6 +19,7 @@
 #include <ir0/sysfs.h>
 #include <ir0/utsname.h>
 #include <ir0/mnt_namespace.h>
+#include <ir0/mqueue.h>
 #include <ir0/pipe.h>
 #include <ir0/cpu_info.h>
 #include <ir0/irq.h>
@@ -1227,6 +1228,71 @@ int proc_sys_fs_pipe_user_pages_hard_write(const char *buf, size_t count)
 	int err = proc_sys_parse_ulong(buf, count, &pipe_user_pages_hard);
 
 	return err ? err : (int)count;
+}
+
+/*
+ * /proc/sys/fs/mqueue: the POSIX message queue limits of the caller's IPC
+ * namespace (Linux ipc/mq_sysctl.c), each within its Linux range.
+ */
+static int proc_sys_fs_mqueue_write(enum mq_sysctl which, const char *buf,
+				    size_t count)
+{
+	unsigned long v;
+	int err = proc_sys_parse_ulong(buf, count, &v);
+
+	if (!err)
+		err = mq_sysctl_set(which, v);
+	return err ? err : (int)count;
+}
+
+int proc_sys_fs_mqueue_queues_max_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, mq_sysctl_get(MQ_QUEUES_MAX));
+}
+
+int proc_sys_fs_mqueue_queues_max_write(const char *buf, size_t count)
+{
+	return proc_sys_fs_mqueue_write(MQ_QUEUES_MAX, buf, count);
+}
+
+int proc_sys_fs_mqueue_msg_max_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, mq_sysctl_get(MQ_MSG_MAX));
+}
+
+int proc_sys_fs_mqueue_msg_max_write(const char *buf, size_t count)
+{
+	return proc_sys_fs_mqueue_write(MQ_MSG_MAX, buf, count);
+}
+
+int proc_sys_fs_mqueue_msgsize_max_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, mq_sysctl_get(MQ_MSGSIZE_MAX));
+}
+
+int proc_sys_fs_mqueue_msgsize_max_write(const char *buf, size_t count)
+{
+	return proc_sys_fs_mqueue_write(MQ_MSGSIZE_MAX, buf, count);
+}
+
+int proc_sys_fs_mqueue_msg_default_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, mq_sysctl_get(MQ_MSG_DEFAULT));
+}
+
+int proc_sys_fs_mqueue_msg_default_write(const char *buf, size_t count)
+{
+	return proc_sys_fs_mqueue_write(MQ_MSG_DEFAULT, buf, count);
+}
+
+int proc_sys_fs_mqueue_msgsize_default_read(char *buf, size_t count)
+{
+	return proc_sys_print_ulong(buf, count, mq_sysctl_get(MQ_MSGSIZE_DEFAULT));
+}
+
+int proc_sys_fs_mqueue_msgsize_default_write(const char *buf, size_t count)
+{
+	return proc_sys_fs_mqueue_write(MQ_MSGSIZE_DEFAULT, buf, count);
 }
 
 /*

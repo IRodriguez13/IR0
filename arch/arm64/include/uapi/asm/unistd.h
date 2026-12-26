@@ -177,6 +177,12 @@
 #define __NR_getegid                 177
 #define __NR_gettid                  178
 #define __NR_sysinfo                 179
+#define __NR_mq_open                 180
+#define __NR_mq_unlink               181
+#define __NR_mq_timedsend            182
+#define __NR_mq_timedreceive         183
+#define __NR_mq_notify               184
+#define __NR_mq_getsetattr           185
 #define __NR_msgget                  186
 #define __NR_msgctl                  187
 #define __NR_msgrcv                  188

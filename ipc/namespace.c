@@ -29,6 +29,7 @@ struct ipc_namespace init_ipc_ns = {
 	.count = { ATOMIC_INIT(1) },
 	.ns = { .inum = PROC_IPC_INIT_INO, .ops = &ipcns_operations },
 	.ids = IPC_NS_IDS_INIT,
+	.mq = { .limits = MQ_LIMITS_INIT },
 };
 
 static const struct ipc_ids ipc_ids_init[IPC_KINDS] = IPC_NS_IDS_INIT;
@@ -56,6 +57,7 @@ void put_ipc_ns(struct ipc_namespace *ns)
 	sem_exit_ns(ns);
 	msg_exit_ns(ns);
 	shm_exit_ns(ns);
+	mq_exit_ns(ns);
 	kfree(ns);
 }
 
@@ -85,6 +87,7 @@ int copy_ipcs(unsigned long flags, struct ipc_namespace *old,
 	ns->ns.ops = &ipcns_operations;
 	for (i = 0; i < IPC_KINDS; i++)
 		ns->ids[i] = ipc_ids_init[i];
+	mq_init_ns(ns);
 	*out = ns;
 	return 0;
 }

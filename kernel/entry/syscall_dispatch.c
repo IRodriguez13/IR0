@@ -31,6 +31,7 @@
 #include <ir0/random.h>
 #include <ir0/sched.h>
 #include <ir0/cpu.h>
+#include <ir0/mqueue.h>
 #include <ir0/sysv_msg.h>
 #include <ir0/sysv_sem.h>
 #include <ir0/ptrace.h>
@@ -103,6 +104,14 @@ WRAP4(sys_semtimedop, int, struct sembuf *, size_t, const struct timespec *)
 WRAP4(sys_semctl, int, int, int, unsigned long)
 WRAP2(sys_msgget, int, int)
 WRAP4(sys_msgsnd, int, const void *, size_t, int)
+WRAP4(sys_mq_open, const char *, int, unsigned int, const void *)
+WRAP1(sys_mq_unlink, const char *)
+WRAP5(sys_mq_timedsend, int, const char *, size_t, unsigned int,
+      const struct timespec *)
+WRAP5(sys_mq_timedreceive, int, char *, size_t, unsigned int *,
+      const struct timespec *)
+WRAP2(sys_mq_notify, int, const void *)
+WRAP3(sys_mq_getsetattr, int, const void *, void *)
 WRAP5(sys_msgrcv, int, void *, size_t, long, int)
 WRAP3(sys_msgctl, int, int, void *)
 WRAP4(sys_ptrace, long, pid_t, uint64_t, uint64_t)
@@ -610,6 +619,13 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_SEMCTL] = wrap_sys_semctl;
   syscall_semantic_table[IR0_SYSCALL_MSGGET] = wrap_sys_msgget;
   syscall_semantic_table[IR0_SYSCALL_MSGSND] = wrap_sys_msgsnd;
+  syscall_semantic_table[IR0_SYSCALL_MQ_OPEN] = wrap_sys_mq_open;
+  syscall_semantic_table[IR0_SYSCALL_MQ_UNLINK] = wrap_sys_mq_unlink;
+  syscall_semantic_table[IR0_SYSCALL_MQ_TIMEDSEND] = wrap_sys_mq_timedsend;
+  syscall_semantic_table[IR0_SYSCALL_MQ_TIMEDRECEIVE] =
+	  wrap_sys_mq_timedreceive;
+  syscall_semantic_table[IR0_SYSCALL_MQ_NOTIFY] = wrap_sys_mq_notify;
+  syscall_semantic_table[IR0_SYSCALL_MQ_GETSETATTR] = wrap_sys_mq_getsetattr;
   syscall_semantic_table[IR0_SYSCALL_MSGRCV] = wrap_sys_msgrcv;
   syscall_semantic_table[IR0_SYSCALL_MSGCTL] = wrap_sys_msgctl;
   syscall_semantic_table[IR0_SYSCALL_PTRACE] = wrap_sys_ptrace;

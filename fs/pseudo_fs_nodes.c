@@ -108,6 +108,14 @@ static const struct proc_sysctl proc_sys_fs_pipe[] = {
       proc_sys_fs_pipe_user_pages_hard_write },
 };
 
+static const struct proc_sysctl proc_sys_fs_mqueue[] = {
+    { proc_sys_fs_mqueue_queues_max_read, proc_sys_fs_mqueue_queues_max_write },
+    { proc_sys_fs_mqueue_msg_max_read, proc_sys_fs_mqueue_msg_max_write },
+    { proc_sys_fs_mqueue_msgsize_max_read, proc_sys_fs_mqueue_msgsize_max_write },
+    { proc_sys_fs_mqueue_msg_default_read, proc_sys_fs_mqueue_msg_default_write },
+    { proc_sys_fs_mqueue_msgsize_default_read, proc_sys_fs_mqueue_msgsize_default_write },
+};
+
 static const struct proc_sysctl proc_sys_kernel_core_pattern = {
     proc_sys_kernel_core_pattern_read, proc_sys_kernel_core_pattern_write
 };
@@ -341,6 +349,16 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)&proc_sys_fs_pipe[2]);
     pseudo_fs_register("/proc", "sys/net/ipv4/ping_group_range", &proc_sysctl_ops,
                        (void *)&proc_sys_net_ipv4_ping_group_range);
+    pseudo_fs_register("/proc", "sys/fs/mqueue/queues_max", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_mqueue[0]);
+    pseudo_fs_register("/proc", "sys/fs/mqueue/msg_max", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_mqueue[1]);
+    pseudo_fs_register("/proc", "sys/fs/mqueue/msgsize_max", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_mqueue[2]);
+    pseudo_fs_register("/proc", "sys/fs/mqueue/msg_default", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_mqueue[3]);
+    pseudo_fs_register("/proc", "sys/fs/mqueue/msgsize_default", &proc_sysctl_ops,
+                       (void *)&proc_sys_fs_mqueue[4]);
     pseudo_fs_register("/proc", "net/dev", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_dev_read);
     pseudo_fs_register("/proc", "net/route", &proc_static_read_ops,

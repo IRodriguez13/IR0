@@ -50,6 +50,7 @@ enum file_type
 	FILE_DMABUF,	/* struct dma_buf */
 	FILE_NSFS,	/* struct ns_common */
 	FILE_PIDFD,	/* struct process, referenced */
+	FILE_MQUEUE,	/* struct mqueue, ipc/mqueue.c */
 };
 
 /*

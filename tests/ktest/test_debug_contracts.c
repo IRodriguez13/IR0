@@ -463,7 +463,7 @@ void ktest_proc_netinfo_contract(void)
  * order, "nodev" unless the type mounts a block device (Linux
  * FS_REQUIRES_DEV). With setup/defconfig that is proc, then the order of
  * scripts/make/fs.mk; devfs is not a registered type. heartfs, sysfs and
- * cgroup2 register after 9p.
+ * cgroup2 and mqueue register after 9p.
  */
 void ktest_proc_filesystems_contract(void)
 {
@@ -480,7 +480,8 @@ void ktest_proc_filesystems_contract(void)
 		"nodev\t9p\n"
 		"nodev\theartfs\n"
 		"nodev\tsysfs\n"
-		"nodev\tcgroup2\n";
+		"nodev\tcgroup2\n"
+		"nodev\tmqueue\n";
 	char buf[512];
 	char *line;
 	int64_t fd;

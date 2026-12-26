@@ -49,5 +49,7 @@ struct ir0_statfs
 #define IR0_CGROUP2_SUPER_MAGIC 0x63677270
 /* IR0-specific: "IR0H". /heart has no Linux counterpart. */
 #define IR0_HEARTFS_MAGIC     0x49523048
+/* Linux MQUEUE_MAGIC. */
+#define IR0_MQUEUE_MAGIC      0x19800202
 
 int vfs_statfs(const char *path, struct ir0_statfs *buf);

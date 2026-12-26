@@ -11,6 +11,7 @@
 #pragma once
 
 #include <ir0/ipc_namespace.h>
+#include <ir0/mqueue.h>
 #include <ir0/nsproxy.h>
 #include <linux/ipc.h>
 #include <stddef.h>
@@ -21,6 +22,14 @@
 
 /* ipc_sleep(): the status of a waiter until a waker gives it a result. */
 #define IPC_SLEEPING	1
+
+/* Linux DFLT_QUEUESMAX, DFLT_MSGMAX, DFLT_MSGSIZEMAX and the defaults. */
+#define MQ_LIMITS_INIT                                                     \
+	{                                                                  \
+		[MQ_QUEUES_MAX] = 256, [MQ_MSG_MAX] = 10,                  \
+		[MQ_MSGSIZE_MAX] = 8192, [MQ_MSG_DEFAULT] = 10,            \
+		[MQ_MSGSIZE_DEFAULT] = 8192,                               \
+	}
 
 /* What an operation asks of ipc_permission(), in the bits of the mode. */
 #define IPC_WANT_READ	0444
@@ -59,6 +68,20 @@ enum ipc_kind
 	IPC_KINDS,
 };
 
+struct mqueue;
+
+/*
+ * The POSIX message queues of a namespace and its /proc/sys/fs/mqueue
+ * limits (Linux mq_* of struct ipc_namespace), under the lock of
+ * ipc/mqueue.c. A queue counts until it is gone, also unlinked and open.
+ */
+struct mq_ns
+{
+	struct mqueue *queues; /* by name */
+	unsigned long queues_count;
+	unsigned long limits[MQ_SYSCTLS];
+};
+
 /*
  * Linux struct ipc_namespace: the objects of each type. The lock of each
  * type guards its ipc_ids in every namespace. A task reaches only those
@@ -69,7 +92,11 @@ struct ipc_namespace
 	refcount_t count;
 	struct ns_common ns;
 	struct ipc_ids ids[IPC_KINDS];
+	struct mq_ns mq;
 };
+
+/* The limits of a new namespace (Linux mq_init_ns()). */
+void mq_init_ns(struct ipc_namespace *ns);
 
 /* The caller's namespace, and its objects of type @kind. */
 struct ipc_namespace *current_ipc_ns(void);
@@ -82,6 +109,7 @@ struct ipc_ids *current_ipc_ids(enum ipc_kind kind);
 void msg_exit_ns(struct ipc_namespace *ns);
 void sem_exit_ns(struct ipc_namespace *ns);
 void shm_exit_ns(struct ipc_namespace *ns);
+void mq_exit_ns(struct ipc_namespace *ns);
 
 int ipc_slot(const struct ipc_object *obj);
 

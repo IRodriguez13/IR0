@@ -9,7 +9,7 @@
 # FILESYSTEMS is the registration order, which /proc/filesystems follows
 # (proc first, as on Linux).
 
-FILESYSTEMS := proc tmpfs minix simplefs fat16 ext2 9p heartfs sysfs cgroup
+FILESYSTEMS := proc tmpfs minix simplefs fat16 ext2 9p heartfs sysfs cgroup mqueue
 
 fs-obj-y :=
 fs-type-y :=

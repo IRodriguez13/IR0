@@ -553,6 +553,9 @@ CONF_CASE(pidfd_send_signal_info)
 CONF_CASE(pidfd_clone)
 CONF_CASE(pidfd_getfd)
 CONF_CASE(pidfd_setns)
+CONF_CASE(mq_send_receive)
+CONF_CASE(mq_notify_signal)
+CONF_CASE(mq_filesystem)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

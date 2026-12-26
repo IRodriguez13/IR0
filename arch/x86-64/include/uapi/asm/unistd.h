@@ -192,6 +192,12 @@
 #define __NR_mbind           237
 #define __NR_set_mempolicy   238
 #define __NR_get_mempolicy   239
+#define __NR_mq_open         240
+#define __NR_mq_unlink       241
+#define __NR_mq_timedsend    242
+#define __NR_mq_timedreceive 243
+#define __NR_mq_notify       244
+#define __NR_mq_getsetattr   245
 #define __NR_kexec_load      246
 #define __NR_waitid          247
 #define __NR_migrate_pages   256
