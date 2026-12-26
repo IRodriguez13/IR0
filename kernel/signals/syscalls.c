@@ -23,7 +23,9 @@
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
 #include <ir0/copy_user.h>
+#include <ir0/file.h>
 #include <ir0/pid_namespace.h>
+#include <ir0/pidfd.h>
 #include <ir0/ptrace.h>
 #include <ir0/sched.h>
 #include <ir0/signal_irq.h>
@@ -486,38 +488,19 @@ int64_t sys_rt_tgsigqueueinfo(pid_t tgid, pid_t tid, int sig,
 }
 
 /*
- * sys_kill - Linux kill(2). pid > 0 names one process; 0 and < -1 name a
- * process group; -1 names every user process except init and the caller
- * (Linux kill_something_info()). Kernel tasks never receive signals.
+ * Linux kill_something_info() for @pid -1 (every user process the caller
+ * sees but its init and itself) and __kill_pgrp_info() for @pid 0 (every
+ * member of the process group @pgid, initial numbering, seen or not).
+ * Registry lock held.
  */
-int64_t sys_kill(pid_t pid, int signal)
+static int64_t kill_many_locked(int signal, const siginfo_t *info, pid_t pid,
+				pid_t pgid)
 {
-	siginfo_t info;
 	process_t *scan;
-	pid_t pgid;
 	process_t *self = NULL;
 	int count = 0;
 	int sent = 0;
-	uint64_t flags;
 
-	if (!process_get_current())
-		return -ESRCH;
-	if (signal < 0 || signal > _NSIG)
-		return -EINVAL;
-	sender_info(&info, signal, SI_USER);
-
-	if (pid > 0)
-		return kill_proc_info(signal, &info, pid);
-	if (pid == INT32_MIN)
-		return -ESRCH;
-	flags = process_registry_lock();
-	pgid = (pid == 0) ? process_get_current()->pgid
-			  : pid_from_vnr_locked(-pid);
-	if (pid < -1 && !pgid)
-	{
-		process_registry_unlock(flags);
-		return -ESRCH;
-	}
 	for (scan = process_list; scan; scan = scan->next)
 	{
 		pid_t vnr = task_pid_vnr(scan);
@@ -525,11 +508,6 @@ int64_t sys_kill(pid_t pid, int signal)
 		/* One delivery per process: its threads share the pgid. */
 		if (scan->mode != USER_MODE || scan->task.pid != scan->tgid)
 			continue;
-		/*
-		 * kill(-1): every process the caller sees but its init. A
-		 * process group is all of its members, also those of an
-		 * ancestor pid namespace (Linux __kill_pgrp_info()).
-		 */
 		if (pid == -1)
 		{
 			if (vnr <= 1 || scan->task.pid == 1 ||
@@ -550,7 +528,7 @@ int64_t sys_kill(pid_t pid, int signal)
 			continue;
 		}
 		/* A zombie still counts and takes the signal as a no-op (Linux). */
-		if (signal == 0 || send_signal_locked(signal, &info, scan, 1) == 0)
+		if (signal == 0 || send_signal_locked(signal, info, scan, 1) == 0)
 			sent++;
 	}
 
@@ -559,14 +537,120 @@ int64_t sys_kill(pid_t pid, int signal)
 	 * refused for all of them; a process group needs one delivery.
 	 */
 	if (self && (signal == 0 ||
-		     send_signal_locked(signal, &info, self, 1) == 0))
+		     send_signal_locked(signal, info, self, 1) == 0))
 		sent++;
-	process_registry_unlock(flags);
 	if (count == 0)
 		return -ESRCH;
 	if (sent == 0 && pid != -1)
 		return -EPERM;
 	return 0;
+}
+
+/*
+ * sys_kill - Linux kill(2). pid > 0 names one process; 0 and < -1 name a
+ * process group; -1 names every user process except init and the caller
+ * (Linux kill_something_info()). Kernel tasks never receive signals.
+ */
+int64_t sys_kill(pid_t pid, int signal)
+{
+	siginfo_t info;
+	pid_t pgid;
+	uint64_t flags;
+	int64_t ret;
+
+	if (!process_get_current())
+		return -ESRCH;
+	if (signal < 0 || signal > _NSIG)
+		return -EINVAL;
+	sender_info(&info, signal, SI_USER);
+
+	if (pid > 0)
+		return kill_proc_info(signal, &info, pid);
+	if (pid == INT32_MIN)
+		return -ESRCH;
+	flags = process_registry_lock();
+	pgid = (pid == 0) ? process_get_current()->pgid
+			  : pid_from_vnr_locked(-pid);
+	if (pid < -1 && !pgid)
+		ret = -ESRCH;
+	else
+		ret = kill_many_locked(signal, &info, pid == -1 ? -1 : 0, pgid);
+	process_registry_unlock(flags);
+	return ret;
+}
+
+/*
+ * The siginfo of pidfd_send_signal(2) for @t: a kill(2) one without
+ * @uinfo, else the caller's, which only a process signalling itself may
+ * give a kernel or kill() si_code (Linux copy_siginfo_from_user_any()).
+ */
+static int64_t pidfd_siginfo(siginfo_t *info, const siginfo_t *uinfo, int sig,
+			     const process_t *t)
+{
+	if (!uinfo)
+	{
+		sender_info(info, sig, SI_USER);
+		return 0;
+	}
+	if (copy_from_user(info, uinfo, sizeof(*info)) != 0)
+		return -EFAULT;
+	if (info->si_signo != sig)
+		return -EINVAL;
+	if ((info->si_code >= 0 || info->si_code == SI_TKILL) &&
+	    t->task.pid != process_get_current()->tgid)
+		return -EPERM;
+	return 0;
+}
+
+/*
+ * sys_pidfd_send_signal - Linux pidfd_send_signal(2): @sig to what @pidfd
+ * names, its thread or its process by default, or as @flags say: the
+ * thread, its thread group, or the process group it leads. The task must
+ * be of the caller's pid namespace or one below it.
+ */
+int64_t sys_pidfd_send_signal(int pidfd, int sig, siginfo_t *uinfo,
+			      unsigned int flags)
+{
+	struct file *f __free(fput) = NULL;
+	siginfo_t info;
+	process_t *t;
+	uint64_t irq;
+	int64_t ret;
+	int thread;
+
+	if (!process_get_current())
+		return -ESRCH;
+	if ((flags & ~(PIDFD_SIGNAL_THREAD | PIDFD_SIGNAL_THREAD_GROUP |
+		       PIDFD_SIGNAL_PROCESS_GROUP)) ||
+	    (flags & (flags - 1)))
+		return -EINVAL;
+	f = fget(pidfd);
+	if (!f)
+		return -EBADF;
+	t = pidfd_task(f, &thread);
+	if (!t)
+		return -EBADF;
+	if (!task_pid_vnr(t))
+		return -EINVAL;
+	if (!flags)
+		flags = thread ? PIDFD_SIGNAL_THREAD : PIDFD_SIGNAL_THREAD_GROUP;
+	if (sig < 0 || sig > _NSIG)
+		return -EINVAL;
+	ret = pidfd_siginfo(&info, uinfo, sig, t);
+	if (ret != 0)
+		return ret;
+	irq = process_registry_lock();
+	if (t->lifecycle == PROCESS_LIFECYCLE_DEAD)
+		ret = -ESRCH;
+	else if (flags == PIDFD_SIGNAL_PROCESS_GROUP)
+		ret = kill_many_locked(sig, &info, 0, t->task.pid);
+	else if (!kill_permitted(t))
+		ret = -EPERM;
+	else if (sig != 0)
+		ret = send_signal_locked(sig, &info, t,
+					 flags == PIDFD_SIGNAL_THREAD_GROUP);
+	process_registry_unlock(irq);
+	return ret;
 }
 
 /*

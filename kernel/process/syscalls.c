@@ -26,6 +26,8 @@
 #include <ir0/kexec.h>
 #include <ir0/nsproxy.h>
 #include <ir0/pid_namespace.h>
+#include <ir0/file.h>
+#include <ir0/pidfd.h>
 #include <ir0/capability.h>
 #include <ir0/mm_port.h>
 #include <ir0/ktm/klog.h>
@@ -897,14 +899,14 @@ int64_t sys_vfork(void)
 {
 	if (!process_get_current())
 		return -ESRCH;
-	pid_t r = vfork_process(NULL, CLONE_VFORK | CLONE_VM | SIGCHLD);
+	pid_t r = vfork_process(NULL, CLONE_VFORK | CLONE_VM | SIGCHLD, NULL);
 
 	return r > 0 ? pid_vnr(r) : r;
 }
 
 /*
- * kernel_clone — the body of clone(2) and clone3(2), with the arguments in
- * the generic order (Linux kernel_clone()).
+ * clone_task — the task clone(2) and clone3(2) make, with the arguments in
+ * the generic order (Linux kernel_clone()); @pidfile, if any, names it.
  * CLONE_VFORK|CLONE_VM: vfork semantics (no CLONE_THREAD).
  * CLONE_THREAD|CLONE_VM: lightweight thread sharing the caller's mm.
  * CLONE_SIGHAND: parent and child share one handler table.
@@ -912,8 +914,9 @@ int64_t sys_vfork(void)
  * stack is the child user SP (clone(2) child stack); NULL keeps the
  * parent's stack (classic vfork).
  */
-static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
-			    int *child_tid, unsigned long tls)
+static int64_t clone_task(unsigned long flags, void *stack, int *parent_tid,
+			  int *child_tid, unsigned long tls,
+			  struct file *pidfile)
 {
 	int ret;
 
@@ -934,13 +937,22 @@ static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 	{
 		if ((flags & CLONE_THREAD) || !(flags & CLONE_VM))
 			return -EINVAL;
-		ret = vfork_process(stack, flags);
+		ret = vfork_process(stack, flags, pidfile);
 		return ret > 0 ? pid_vnr(ret) : ret;
 	}
 
 	if (flags & CLONE_THREAD)
 	{
 		ret = clone_thread(flags, stack, parent_tid, child_tid, tls);
+		if (ret > 0 && pidfile)
+		{
+			/* It waits, as a fork child does, for this call's end. */
+			process_t *child __free(put_task) =
+				find_get_task_by_pid(ret);
+
+			if (child)
+				pidfd_bind(pidfile, child);
+		}
 		return ret > 0 ? pid_vnr(ret) : ret;
 	}
 
@@ -965,6 +977,8 @@ static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 		 */
 		if (!child)
 			return pid;
+		if (pidfile)
+			pidfd_bind(pidfile, child);
 		/* Each side sees the number of its own pid namespace. */
 		tid = (int)task_pid_vnr(child);
 		if ((flags & CLONE_PARENT_SETTID) && parent_tid)
@@ -989,14 +1003,62 @@ static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 	}
 }
 
-/* sys_clone — Linux __NR_clone, in this ISA's argument order. */
+/*
+ * Linux kernel_clone(): clone_task() and, for CLONE_PIDFD, a pidfd on the
+ * child at *@upidfd, written before the child exists (Linux copy_process()
+ * fails with EFAULT there). A thread's pidfd is a PIDFD_THREAD one.
+ */
+static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
+			    int *child_tid, unsigned long tls, int *upidfd)
+{
+	struct file *pidfile = NULL;
+	int64_t ret;
+	int pidfd = -1;
+
+	if (flags & CLONE_PIDFD)
+	{
+		/* clone(2) returns both through one argument. */
+		if ((flags & CLONE_PARENT_SETTID) && upidfd == parent_tid)
+			return -EINVAL;
+		pidfd = pidfd_prepare((flags & CLONE_THREAD) ? PIDFD_THREAD : 0,
+				      &pidfile);
+		if (pidfd < 0)
+			return pidfd;
+		if (copy_to_user(upidfd, &pidfd, sizeof(pidfd)) != 0)
+		{
+			put_unused_fd(pidfd);
+			fput(pidfile);
+			return -EFAULT;
+		}
+	}
+	ret = clone_task(flags, stack, parent_tid, child_tid, tls, pidfile);
+	if (!pidfile)
+		return ret;
+	if (ret < 0)
+	{
+		put_unused_fd(pidfd);
+		fput(pidfile);
+	}
+	else
+		fd_install(pidfd, pidfile);
+	return ret;
+}
+
+/*
+ * sys_clone — Linux __NR_clone, in this ISA's argument order. CLONE_PIDFD
+ * puts the pidfd where @parent_tid points; CLONE_DETACHED, which clone(2)
+ * otherwise ignores, cannot go with it.
+ */
 int64_t sys_clone(unsigned long flags, void *stack, int *parent_tid,
                   int *child_tid, unsigned long tls)
 {
 	if (!process_get_current())
 		return -ESRCH;
+	if ((flags & CLONE_PIDFD) && (flags & CLONE3_DETACHED))
+		return -EINVAL;
 	clone_abi_order(&child_tid, &tls);
-	return kernel_clone(flags, stack, parent_tid, child_tid, tls);
+	return kernel_clone(flags, stack, parent_tid, child_tid, tls,
+			    parent_tid);
 }
 
 /*
@@ -1074,9 +1136,11 @@ static int clone3_args_check(const struct clone_args *args, size_t usize)
  * clone_args of @size bytes. The stack is given by its base and size, and
  * CLONE_CLEAR_SIGHAND starts the child with default handlers.
  *
- * IR0 has no pidfds, no cgroups and no pid namespaces: CLONE_PIDFD and
- * CLONE_INTO_CGROUP are EINVAL, and so is choosing the pid (set_tid) for a
- * caller with CAP_SYS_ADMIN; without it that is EPERM, as on Linux.
+ * CLONE_PIDFD puts a pidfd on the child at @pidfd.
+ *
+ * IR0 has no cgroups to clone into: CLONE_INTO_CGROUP is EINVAL, and so
+ * is choosing the pid (set_tid) for a caller with CAP_SYS_ADMIN; without
+ * it that is EPERM, as on Linux.
  */
 int64_t sys_clone3(void *uargs, size_t size)
 {
@@ -1093,7 +1157,7 @@ int64_t sys_clone3(void *uargs, size_t size)
 		return ret;
 	if (args.set_tid_size)
 		return capable(CAP_SYS_ADMIN) ? -EINVAL : -EPERM;
-	if (args.flags & (CLONE_PIDFD | CLONE_INTO_CGROUP))
+	if (args.flags & CLONE_INTO_CGROUP)
 		return -EINVAL;
 	/* The stack grows down on every ISA IR0 runs on. */
 	if (args.stack)
@@ -1101,7 +1165,8 @@ int64_t sys_clone3(void *uargs, size_t size)
 	return kernel_clone((unsigned long)(args.flags | args.exit_signal),
 			    stack, (int *)(uintptr_t)args.parent_tid,
 			    (int *)(uintptr_t)args.child_tid,
-			    (unsigned long)args.tls);
+			    (unsigned long)args.tls,
+			    (int *)(uintptr_t)args.pidfd);
 }
 
 
@@ -1180,6 +1245,23 @@ int64_t sys_wait4(pid_t pid, int *status, int options, void *rusage)
 }
 
 /*
+ * Linux pidfd_get_pid() for waitid(P_PIDFD): the number of the task @fd
+ * names in the caller's pid namespace (ECHILD when it has none there or
+ * was reaped: no child matches), and whether the pidfd is nonblocking.
+ */
+static int64_t waitid_pidfd(int fd, pid_t *wait_pid, int *nonblock)
+{
+	struct file *f __free(fput) = fget(fd);
+	process_t *t = pidfd_task(f, NULL);
+
+	if (!t)
+		return -EBADF;
+	*nonblock = file_nonblock(f);
+	*wait_pid = t->lifecycle == PROCESS_LIFECYCLE_DEAD ? 0 : task_pid_vnr(t);
+	return *wait_pid ? 0 : -ECHILD;
+}
+
+/*
  * sys_waitid — Linux waitid(2): the next exit (WEXITED), stop (WSTOPPED) or
  * continue (WCONTINUED) of a matching child, whichever the options ask for;
  * WNOWAIT leaves it to be reported again. Success is 0, and the siginfo says
@@ -1196,6 +1278,7 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	int64_t ret;
 	siginfo_t info;
 	struct wait_child child;
+	int nonblock = 0;
 
 	if (!process_get_current())
 		return -ESRCH;
@@ -1224,6 +1307,13 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 			return -EINVAL;
 		wait_pid = id;
 		break;
+	case P_PIDFD:
+		if (id < 0)
+			return -EINVAL;
+		ret = waitid_pidfd(id, &wait_pid, &nonblock);
+		if (ret != 0)
+			return ret;
+		break;
 	case P_PGID:
 		/*
 		 * process_wait already matches pid 0 to the caller's group
@@ -1240,7 +1330,12 @@ int64_t sys_waitid(int idtype, pid_t id, siginfo_t *infop, int options,
 	wait_opts = options & ~WEXITED;
 	if (!(options & WEXITED))
 		wait_opts |= __WNOEXIT;
+	/* A nonblocking pidfd waits as WNOHANG, but says EAGAIN for nothing. */
+	if (nonblock)
+		wait_opts |= WNOHANG;
 	ret = wait4_reap(wait_pid, &raw, wait_opts, &child);
+	if (ret == 0 && nonblock && !(options & WNOHANG))
+		return -EAGAIN;
 	if (ret > 0 && wait_put_rusage(ru, &child.usage) != 0)
 		return -EFAULT;
 	if (ret < 0 || !infop)

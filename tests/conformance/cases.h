@@ -548,6 +548,11 @@ CONF_CASE(stat_pseudo_inode_numbers)
 CONF_CASE(procfs_mounts_order)
 CONF_CASE(fs_mount_target_link)
 CONF_CASE(ns_siginfo_ancestor)
+CONF_CASE(pidfd_open_poll_wait)
+CONF_CASE(pidfd_send_signal_info)
+CONF_CASE(pidfd_clone)
+CONF_CASE(pidfd_getfd)
+CONF_CASE(pidfd_setns)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

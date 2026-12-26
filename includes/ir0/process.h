@@ -52,6 +52,7 @@ struct scm_rights;
 #endif
 
 struct robust_list_head;
+struct file;
 struct fs_struct;
 struct sem_undo_list;
 struct ptrace_state;
@@ -325,6 +326,8 @@ typedef struct process
 	 */
 	struct pid_namespace *pid_ns;
 	pid_t *pid_nrs;
+	/* Pollers of a pidfd on it, woken when it exits and when it is reaped. */
+	wait_queue_head_t wait_pidfd;
 	/* SEM_UNDO adjustments; shared by CLONE_SYSVSEM (Linux sysvsem). */
 	struct sem_undo_list *sysvsem;
 	/* ptrace(2): set while a tracer holds this task. */
@@ -1019,8 +1022,13 @@ process_t *fork_idle(unsigned int cpu);
 pid_t fork(void);
 /* clone_flags is the Linux clone(2) word. CLONE_SIGHAND shares handlers. */
 pid_t fork_with_stack(void *child_stack, unsigned long clone_flags);
-/* clone_flags is honored for CLONE_SIGHAND. vfork(2) passes 0. */
-pid_t vfork_process(void *child_stack, unsigned long clone_flags);
+/*
+ * clone_flags is honored for CLONE_SIGHAND. vfork(2) passes 0. A
+ * @pidfile from pidfd_prepare() (CLONE_PIDFD) names the child before it
+ * runs; NULL for none.
+ */
+pid_t vfork_process(void *child_stack, unsigned long clone_flags,
+		    struct file *pidfile);
 int process_vfork_link(process_t *parent, process_t *child);
 int process_vfork_parent_blocked(const process_t *parent);
 void process_vfork_complete(process_t *child);

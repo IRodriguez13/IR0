@@ -19,7 +19,7 @@ FUZZ_MAX_SEC ?= 120
 
 RT_SRCS := rt.c
 RT_HDRS := rt.h
-CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cases_map.c cases_sock.c cases_procfs.c cases_poll.c cases_smp.c cases_timers.c cases_notify.c cases_copy.c cases_ipc.c cases_ptrace.c cases_numa.c cases_drm.c cases_pci.c cases_proc_abi.c cases_cgroup.c cases_inet6.c cases_ns.c
+CONF_SRCS := conformance.c cases_fs.c cases_pseudo.c cases_proc.c cases_mm.c cases_map.c cases_sock.c cases_procfs.c cases_poll.c cases_smp.c cases_timers.c cases_notify.c cases_copy.c cases_ipc.c cases_ptrace.c cases_numa.c cases_drm.c cases_pci.c cases_proc_abi.c cases_cgroup.c cases_inet6.c cases_ns.c cases_pidfd.c
 RED_DIR := $(KERNEL_ROOT)/tests/selftests/kernel
 # The green ABI groups of suite.h, in the same runner.
 ABI_GROUPS := $(shell sed -n 's/^\#include "linux_abi_\([a-z0-9_]*\)\.h"/\1/p' suite.h)

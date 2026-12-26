@@ -21,6 +21,7 @@
 #include <ir0/fs_struct.h>
 #include <ir0/nsproxy.h>
 #include <ir0/pid_namespace.h>
+#include <ir0/pidfd.h>
 #include <ir0/process_limits.h>
 #include <ir0/ptrace.h>
 #include <ir0/task_access.h>
@@ -638,7 +639,8 @@ void process_mm_release_on_exit(process_t *dying)
  * vfork() — share mm, run the child immediately, block the parent until the
  * child calls process_vfork_complete() from exec or _exit.
  */
-pid_t vfork_process(void *child_stack, unsigned long clone_flags)
+pid_t vfork_process(void *child_stack, unsigned long clone_flags,
+		    struct file *pidfile)
 {
 	process_t *parent = process_get_current();
 	process_t *child;
@@ -708,6 +710,8 @@ pid_t vfork_process(void *child_stack, unsigned long clone_flags)
 		return ret;
 	}
 
+	if (pidfile)
+		pidfd_bind(pidfile, child);
 	wake_up_new_task(child);
 	if (parent->ptrace)
 		ptrace_report_clone(parent, pid_vnr(child_pid));

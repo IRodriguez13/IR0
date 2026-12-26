@@ -232,6 +232,9 @@ WRAP0(sys_munlockall)
 WRAP3(sys_mincore, void *, size_t, unsigned char *)
 WRAP3(sys_mprotect, void *, size_t, int)
 WRAP2(sys_kill, pid_t, int)
+WRAP2(sys_pidfd_open, pid_t, unsigned int)
+WRAP4(sys_pidfd_send_signal, int, int, siginfo_t *, unsigned int)
+WRAP3(sys_pidfd_getfd, int, int, unsigned int)
 WRAP4(sys_rt_sigaction, int, const struct sigaction *, struct sigaction *, size_t)
 WRAP4(sys_rt_sigprocmask, int, const sigset_t *, sigset_t *, size_t)
 WRAP2(sys_rt_sigpending, sigset_t *, size_t)
@@ -448,6 +451,10 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_IOCTL] = wrap_sys_ioctl;
   syscall_semantic_table[IR0_SYSCALL_KEXEC_LOAD] = wrap_sys_kexec_load;
   syscall_semantic_table[IR0_SYSCALL_KILL] = wrap_sys_kill;
+  syscall_semantic_table[IR0_SYSCALL_PIDFD_OPEN] = wrap_sys_pidfd_open;
+  syscall_semantic_table[IR0_SYSCALL_PIDFD_SEND_SIGNAL] =
+	  wrap_sys_pidfd_send_signal;
+  syscall_semantic_table[IR0_SYSCALL_PIDFD_GETFD] = wrap_sys_pidfd_getfd;
   syscall_semantic_table[IR0_SYSCALL_LINK] = wrap_sys_link;
   syscall_semantic_table[IR0_SYSCALL_LINKAT] = wrap_sys_linkat;
   syscall_semantic_table[IR0_SYSCALL_LSEEK] = wrap_sys_lseek;

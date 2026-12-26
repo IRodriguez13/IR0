@@ -29,7 +29,11 @@ static int process_release_locked(process_t *p)
 	if (ret == 0)
 		ret = process_unlink(p);
 	if (ret == 0)
+	{
 		process_lifecycle_publish_reaped(p);
+		/* A pidfd on it hangs up (Linux pidfd_poll()). */
+		wake_up(&p->wait_pidfd);
+	}
 	return ret;
 }
 
@@ -133,9 +137,15 @@ static process_t *process_exit_notify_locked(process_t *dying)
 	process_wake_group_exec(dying);
 	if (leader)
 		signal_group_stop_check(leader);
+	/* Linux do_notify_pidfd(): a pidfd on the thread reads its end. */
+	wake_up(&dying->wait_pidfd);
 	/* Linux delay_group_leader(): the parent hears when the group is gone. */
 	if (process_lifecycle_exit_reportable(leader))
+	{
+		if (leader != dying)
+			wake_up(&leader->wait_pidfd);
 		process_notify_parent_of_exit(leader);
+	}
 	return released;
 }
 

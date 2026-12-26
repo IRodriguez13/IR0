@@ -22,6 +22,7 @@
 #include <ir0/kmem.h>
 #include <ir0/mnt_namespace.h>
 #include <ir0/pid_namespace.h>
+#include <ir0/pidfd.h>
 #include <ir0/process.h>
 #include <ir0/process_domains.h>
 #include <ir0/spinlock.h>
@@ -33,6 +34,8 @@
 #define NS_ALL_FLAGS                                                       \
 	(CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC |     \
 	 CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWTIME)
+/* The entries of /proc/<pid>/ns. */
+#define NS_ENTRIES 5
 /* The flags unshare(2) takes (Linux check_unshare_flags()). */
 #define UNSHARE_VALID_FLAGS                                                \
 	(CLONE_THREAD | CLONE_FS | CLONE_SIGHAND | CLONE_VM | CLONE_FILES |  \
@@ -207,7 +210,7 @@ void exit_task_namespaces(process_t *p)
 }
 
 /* Linux ns_entries[], in its order. */
-static const struct proc_ns_operations *const ns_entries[] = {
+static const struct proc_ns_operations *const ns_entries[NS_ENTRIES] = {
 	&ipcns_operations,
 	&mntns_operations,
 	&pidns_operations,
@@ -244,16 +247,82 @@ static void setns_mnt_root(void)
 }
 
 /*
- * setns(2) (Linux sys_setns() with a namespace file): the caller joins
- * the namespace @fd is open on, which must be of kind @nstype when that
- * is not 0. A pid namespace is the one of its next children.
+ * Linux validate_nsset() and commit_nsset(): the caller joins the @n
+ * namespaces of @targets at once, or none of them.
+ */
+static int setns_install(process_t *cur, struct ns_common *const *targets,
+			 size_t n)
+{
+	struct nsproxy *ns;
+	int mnt = 0;
+	size_t i;
+	int ret;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	for (i = 0; i < n; i++)
+		mnt |= targets[i]->ops->type == CLONE_NEWNS;
+	ret = mnt ? setns_mnt_check(cur) : 0;
+	if (ret == 0)
+		ret = create_new_namespaces(0, current_nsproxy(), cur->fs, &ns);
+	for (i = 0; ret == 0 && i < n; i++)
+	{
+		ret = targets[i]->ops->install(ns, targets[i]);
+		if (ret != 0)
+			put_nsproxy(ns);
+	}
+	if (ret != 0)
+		return ret;
+	switch_task_namespaces(cur, ns);
+	if (mnt)
+		setns_mnt_root();
+	return 0;
+}
+
+/*
+ * The namespaces of @task of the kinds in @flags, referenced, into
+ * @targets in Linux's order: their count, -EINVAL for no kind or one IR0
+ * has not (Linux check_setns_flags()), -ESRCH once @task exited.
+ */
+static int setns_task_targets(process_t *task, unsigned long flags,
+			      struct ns_common **targets)
+{
+	const struct proc_ns_operations *ops;
+	size_t i;
+	int n = 0;
+
+	if (!flags || (flags & ~NS_CLONE_FLAGS))
+		return -EINVAL;
+	for (i = 0; (ops = ns_entry_at(i)); i++)
+	{
+		/* A task's pid namespace is the one its own number is in. */
+		if (!(flags & ops->type) || ops == &pidns_for_children_operations)
+			continue;
+		targets[n] = ops->get(task);
+		if (!targets[n])
+		{
+			while (n--)
+				targets[n]->ops->put(targets[n]);
+			return -ESRCH;
+		}
+		n++;
+	}
+	return n;
+}
+
+/*
+ * setns(2) (Linux sys_setns()): the caller joins the namespace @fd is open
+ * on, which must be of kind @nstype when that is not 0, or those of the
+ * kinds in @nstype of the task the pidfd @fd names. A pid namespace is the
+ * one of its next children.
  */
 int64_t sys_setns(int fd, int nstype)
 {
+	struct ns_common *targets[NS_ENTRIES];
 	process_t *cur = process_get_current();
 	struct file *f __free(fput) = NULL;
-	struct nsproxy *ns;
-	struct ns_common *target;
+	process_t *task;
+	int n;
 	int ret;
 
 	if (!cur)
@@ -261,29 +330,24 @@ int64_t sys_setns(int fd, int nstype)
 	f = fget(fd);
 	if (!f)
 		return -EBADF;
-	/* Linux also takes a pidfd and a set of kinds: not here. */
-	target = ns_of_file(f);
-	if (!target)
-		return -EINVAL;
-	if (nstype && (unsigned long)nstype != target->ops->type)
-		return -EINVAL;
-	if (!capable(CAP_SYS_ADMIN))
-		return -EPERM;
-	ret = target->ops->type == CLONE_NEWNS ? setns_mnt_check(cur) : 0;
-	if (ret == 0)
-		ret = create_new_namespaces(0, current_nsproxy(), cur->fs, &ns);
-	if (ret != 0)
-		return ret;
-	ret = target->ops->install(ns, target);
-	if (ret != 0)
+	targets[0] = ns_of_file(f);
+	if (targets[0])
 	{
-		put_nsproxy(ns);
-		return ret;
+		if (nstype && (unsigned long)nstype != targets[0]->ops->type)
+			return -EINVAL;
+		return setns_install(cur, targets, 1);
 	}
-	switch_task_namespaces(cur, ns);
-	if (target->ops->type == CLONE_NEWNS)
-		setns_mnt_root();
-	return 0;
+	task = pidfd_task(f, NULL);
+	if (!task)
+		return -EINVAL;
+	n = setns_task_targets(task, (unsigned long)(unsigned int)nstype,
+			       targets);
+	if (n < 0)
+		return n;
+	ret = setns_install(cur, targets, (size_t)n);
+	while (n--)
+		targets[n]->ops->put(targets[n]);
+	return ret;
 }
 
 /*

@@ -550,8 +550,7 @@ void exit_ptrace(process_t *p)
 		kfree(own);
 }
 
-/* Linux ptrace_may_access(), uid subset: as kill(2). */
-static int ptrace_may_access(const process_t *self, const process_t *t)
+int ptrace_may_access(const process_t *self, const process_t *t)
 {
 	return self->euid == 0 ||
 	       (self->euid == t->uid && self->euid == t->suid);

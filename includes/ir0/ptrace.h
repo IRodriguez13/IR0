@@ -52,6 +52,11 @@ struct ptrace_state
 };
 
 int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data);
+/*
+ * Linux ptrace_may_access(), uid subset: @self may trace @t, as kill(2)
+ * may signal it.
+ */
+int ptrace_may_access(const process_t *self, const process_t *t);
 
 /*
  * Signal-delivery stop: @sig, dequeued with @info, is shown to the tracer
