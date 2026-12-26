@@ -5,8 +5,8 @@
  *
  * File: virtgpu_ioctl.c
  * Description: virtio-gpu DRM ioctls (Linux virtgpu_ioctl.c). GETPARAM,
- * GET_CAPS, MAP, RESOURCE_CREATE and RESOURCE_INFO. Other driver commands
- * stay EINVAL until their step lands.
+ * GET_CAPS, MAP, RESOURCE_CREATE, RESOURCE_INFO, EXECBUFFER and WAIT.
+ * TRANSFER stays EINVAL until its step lands.
  */
 
 #include "virtgpu_internal.h"
@@ -283,18 +283,136 @@ static int virtgpu_resource_info_ioctl(struct drm_file *file, void *data)
 	return 0;
 }
 
+/* Linux does not cap the BO list; refuse a count that cannot fit the file. */
+#define VIRTGPU_MAX_BO_HANDLES 1024
+/* Guest streams larger than this cannot be a Mesa command buffer here. */
+#define VIRTGPU_MAX_SUBMIT_BYTES (16u * 1024u * 1024u)
+
+/*
+ * Look up every handle the guest named. Linux virtio_gpu_array_from_handles()
+ * returns ENOENT if any handle is missing. Each object must be a virtgpu BO.
+ */
+static int virtgpu_check_bo_handles(struct drm_file *file, uint64_t user_handles,
+				    uint32_t n)
+{
+	uint32_t *handles;
+	uint32_t i;
+	int ret = 0;
+
+	if (n == 0)
+		return 0;
+	if (n > VIRTGPU_MAX_BO_HANDLES)
+		return -EINVAL;
+	handles = kmalloc(n * sizeof(*handles));
+	if (!handles)
+		return -ENOMEM;
+	if (copy_from_user(handles, (void *)(uintptr_t)user_handles,
+			   n * sizeof(*handles)) != 0)
+	{
+		kfree(handles);
+		return -EFAULT;
+	}
+	for (i = 0; i < n; i++)
+	{
+		struct drm_gem_object *obj = drm_gem_object_lookup(file, handles[i]);
+
+		if (!obj || !obj->driver_private)
+		{
+			if (obj)
+				drm_gem_object_put(obj);
+			ret = -ENOENT;
+			break;
+		}
+		drm_gem_object_put(obj);
+	}
+	kfree(handles);
+	return ret;
+}
+
+/*
+ * Linux virtio_gpu_execbuffer_ioctl() and virtio_gpu_init_submit():
+ * ENOSYS without virgl; unknown flags EINVAL; RING_IDX EINVAL while
+ * CONTEXT_INIT is off; FENCE_FD_IN/OUT and syncobjs EINVAL because this
+ * kernel has no sync_file and DRM_CAP_SYNCOBJ is 0. Size 0 is an empty
+ * stream. Referenced BOs must exist. SUBMIT_3D waits for the host, so
+ * the command has retired when the ioctl returns.
+ */
+static int virtgpu_execbuffer_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_virtgpu_execbuffer *eb = data;
+	void *cmd = NULL;
+	int ret;
+
+	if (!virtgpu_has_virgl())
+		return -ENOSYS;
+	if (eb->flags & ~VIRTGPU_EXECBUF_FLAGS)
+		return -EINVAL;
+	if (eb->flags & VIRTGPU_EXECBUF_RING_IDX)
+		return -EINVAL;
+	if (eb->flags & (VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT))
+		return -EINVAL;
+	if (eb->num_in_syncobjs || eb->num_out_syncobjs)
+		return -EINVAL;
+	if (eb->size > VIRTGPU_MAX_SUBMIT_BYTES)
+		return -EINVAL;
+
+	ret = virtgpu_create_context(file);
+	if (ret)
+		return ret;
+
+	ret = virtgpu_check_bo_handles(file, eb->bo_handles, eb->num_bo_handles);
+	if (ret)
+		return ret;
+
+	if (eb->size)
+	{
+		cmd = kmalloc(eb->size);
+		if (!cmd)
+			return -ENOMEM;
+		if (copy_from_user(cmd, (void *)(uintptr_t)eb->command, eb->size) != 0)
+		{
+			kfree(cmd);
+			return -EFAULT;
+		}
+	}
+
+	ret = virtgpu_hw_submit_3d(virtgpu_file_ctx_id(file), cmd, eb->size);
+	kfree(cmd);
+	return ret;
+}
+
+/*
+ * Linux virtio_gpu_wait_ioctl(): unknown handle ENOENT. Fences retire
+ * before EXECBUFFER returns, so a known handle is already idle.
+ */
+static int virtgpu_wait_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_virtgpu_3d_wait *args = data;
+	struct drm_gem_object *obj;
+
+	obj = drm_gem_object_lookup(file, args->handle);
+	if (!obj)
+		return -ENOENT;
+	drm_gem_object_put(obj);
+	return 0;
+}
+
 int virtgpu_drm_ioctl(struct drm_file *file, unsigned int nr, void *kdata)
 {
 	switch (nr)
 	{
 	case DRM_VIRTGPU_MAP:
 		return virtgpu_map_ioctl(file, kdata);
+	case DRM_VIRTGPU_EXECBUFFER:
+		return virtgpu_execbuffer_ioctl(file, kdata);
 	case DRM_VIRTGPU_GETPARAM:
 		return virtgpu_getparam_ioctl(file, kdata);
 	case DRM_VIRTGPU_RESOURCE_CREATE:
 		return virtgpu_resource_create_ioctl(file, kdata);
 	case DRM_VIRTGPU_RESOURCE_INFO:
 		return virtgpu_resource_info_ioctl(file, kdata);
+	case DRM_VIRTGPU_WAIT:
+		return virtgpu_wait_ioctl(file, kdata);
 	case DRM_VIRTGPU_GET_CAPS:
 		return virtgpu_get_caps_ioctl(file, kdata);
 	default:

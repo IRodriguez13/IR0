@@ -50,6 +50,7 @@ const CMD_CTX_DESTROY: u32 = 0x0201;
 const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
 const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
 const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+const CMD_SUBMIT_3D: u32 = 0x0207;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 /// struct virtio_gpu_update_cursor: header, pos (scanout, x, y, padding),
@@ -525,6 +526,36 @@ pub(crate) fn resource_create_backed(
         return Err(err);
     }
     Ok(id)
+}
+
+/// Linux virtio_gpu_cmd_submit(): SUBMIT_3D plus the command bytes.
+/// The queue waits for OK_NODATA, so the host has finished the stream.
+pub(crate) fn submit_3d(ctx_id: u32, cmd: &[u8]) -> Result {
+    if ctx_id == 0 {
+        return Err(EINVAL);
+    }
+    if cmd.is_empty() {
+        return simple(|c| {
+            header_ctx(c, CMD_SUBMIT_3D, ctx_id);
+            c.write32(HDR_LEN, 0);
+            c.write32(HDR_LEN + 4, 0);
+            HDR_LEN + 8
+        });
+    }
+    let mut payload = DmaBuf::zeroed(cmd.len())?;
+    payload.write_bytes(0, cmd);
+    command_with(
+        |c| {
+            header_ctx(c, CMD_SUBMIT_3D, ctx_id);
+            c.write32(HDR_LEN, cmd.len() as u32);
+            c.write32(HDR_LEN + 4, 0);
+            HDR_LEN + 8
+        },
+        Some((&payload, cmd.len())),
+        RESP_OK_NODATA,
+        HDR_LEN,
+        |_| (),
+    )
 }
 
 /// Give the host the guest pages behind resource `id`, as few extents as

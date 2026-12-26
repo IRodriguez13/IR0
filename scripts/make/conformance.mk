@@ -93,7 +93,7 @@ ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
 .PHONY: ir0-conformance-x86-virgl
 ir0-conformance-x86-virgl: kernel-x64-userspace.iso \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
-	@$(CONFORMANCE_RUN) run --only "drm_virtgpu_virgl,drm_virtgpu_capset,drm_virtgpu_resource3d" --arch x86_64 --mode conformance \
+	@$(CONFORMANCE_RUN) run --only "drm_virtgpu_virgl,drm_virtgpu_capset,drm_virtgpu_resource3d,drm_virtgpu_exec3d" --arch x86_64 --mode conformance \
 		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
 		--log $(HOST_TMP)/ir0-conformance-x86-virgl.log \
 		--summary $(HOST_TMP)/ir0-conformance-x86-virgl.json --smp $(QEMU_SMP) \

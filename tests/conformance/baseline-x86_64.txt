@@ -44,3 +44,4 @@ sysfs_devicetree TCONF  # a PC boots without a device tree
 drm_virtgpu_virgl TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl
 drm_virtgpu_capset TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl
 drm_virtgpu_resource3d TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl
+drm_virtgpu_exec3d TCONF  # default guest has virtio-gpu-pci (2D); 3D is ir0-conformance-x86-virgl

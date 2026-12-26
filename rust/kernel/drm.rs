@@ -168,6 +168,22 @@ pub extern "C" fn virtgpu_hw_resource_create(
     }
 }
 
+/// C EXECBUFFER: SUBMIT_3D of the copied command stream.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_submit_3d(ctx_id: u32, cmd: *const u8, size: u32) -> i32 {
+    if size != 0 && cmd.is_null() {
+        return crate::errno::EINVAL.to_c();
+    }
+    let bytes = if size == 0 {
+        &[][..]
+    } else {
+        // SAFETY: C passes a kmalloc() buffer of `size` bytes for this call.
+        unsafe { core::slice::from_raw_parts(cmd, size as usize) }
+    };
+    hw_ret(crate::virtio_gpu::submit_3d(ctx_id, bytes))
+}
+
 /// DRM_FORMAT_XRGB8888 (drm_fourcc.h: fourcc_code('X', 'R', '2', '4')).
 pub const FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 /// DRM_FORMAT_ARGB8888.

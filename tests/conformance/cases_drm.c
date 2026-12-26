@@ -2224,3 +2224,163 @@ int drm_virtgpu_resource3d(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+#define DRM_VIRTGPU_EXECBUFFER 0x02
+#define DRM_VIRTGPU_WAIT 0x08
+#define VIRTGPU_EXECBUF_FENCE_FD_IN 0x01
+#define VIRTGPU_EXECBUF_FENCE_FD_OUT 0x02
+#define VIRTGPU_EXECBUF_RING_IDX 0x04
+#define VIRTGPU_WAIT_NOWAIT 1
+
+struct drm_virtgpu_execbuffer
+{
+	unsigned int flags, size;
+	unsigned long long command, bo_handles;
+	unsigned int num_bo_handles;
+	int fence_fd;
+	unsigned int ring_idx, syncobj_stride, num_in_syncobjs, num_out_syncobjs;
+	unsigned long long in_syncobjs, out_syncobjs;
+};
+
+struct drm_virtgpu_3d_wait
+{
+	unsigned int handle, flags;
+};
+
+#define DRM_IOCTL_VIRTGPU_EXECBUFFER \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_EXECBUFFER, \
+	      struct drm_virtgpu_execbuffer)
+#define DRM_IOCTL_VIRTGPU_WAIT \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_WAIT, \
+	      struct drm_virtgpu_3d_wait)
+
+/*
+ * EXECBUFFER and WAIT on the 2D guest. Linux virtio_gpu_execbuffer_ioctl()
+ * returns ENOSYS without virgl. WAIT still looks the handle up (ENOENT)
+ * and, with no fence, returns 0.
+ */
+int drm_virtgpu_exec(void)
+{
+	struct drm_virtgpu_resource_create rc = { 0 };
+	struct drm_virtgpu_execbuffer eb = { 0 };
+	struct drm_virtgpu_3d_wait wait = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	unsigned int cmd = 0;
+	long fd = drm_open_virtio_render();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+
+	virtgpu_fill_texture(&rc);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), 0);
+
+	eb.command = (unsigned long long)&cmd;
+	eb.size = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), ENOSYS);
+
+	wait.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_WAIT, &wait), 0);
+	wait.handle = 0x7fffffff;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_WAIT, &wait), ENOENT);
+
+	gclose.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * 3D EXECBUFFER of an empty command (size 0) and WAIT. Validation matches
+ * Linux virtio_gpu_execbuffer_ioctl() / virtio_gpu_init_submit(): unknown
+ * flags EINVAL, unknown BO ENOENT, FENCE_FD_IN of a bad fd EINVAL,
+ * RING_IDX EINVAL while CONTEXT_INIT is off. Then 32 empty submits, to
+ * time one request in flight on the control queue.
+ */
+int drm_virtgpu_exec3d(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	struct drm_virtgpu_resource_create rc = { 0 };
+	struct drm_virtgpu_execbuffer eb = { 0 };
+	struct drm_virtgpu_3d_wait wait = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	unsigned int cmd = 0;
+	unsigned int handle;
+	int value = -1;
+	int i;
+	long fd = drm_open_virtio_render();
+	struct timespec t0, t1;
+	long ns;
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	if (value == 0)
+	{
+		EXPECT(S1(SYS_close, fd), 0);
+		return CONF_TCONF;
+	}
+
+	virtgpu_fill_texture(&rc);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), 0);
+	handle = rc.bo_handle;
+
+	eb.flags = 0x80000000;
+	eb.command = (unsigned long long)&cmd;
+	eb.size = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), EINVAL);
+
+	eb.flags = 0;
+	eb.num_bo_handles = 1;
+	handle = 0x7fffffff;
+	eb.bo_handles = (unsigned long long)&handle;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), ENOENT);
+
+	handle = rc.bo_handle;
+	eb.flags = VIRTGPU_EXECBUF_FENCE_FD_IN;
+	eb.fence_fd = -1;
+	eb.num_bo_handles = 1;
+	eb.bo_handles = (unsigned long long)&handle;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), EINVAL);
+
+	eb.flags = VIRTGPU_EXECBUF_RING_IDX;
+	eb.ring_idx = 0;
+	eb.fence_fd = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), EINVAL);
+
+	eb.flags = 0;
+	eb.num_bo_handles = 0;
+	eb.bo_handles = 0;
+	eb.ring_idx = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), 0);
+
+	eb.num_bo_handles = 1;
+	eb.bo_handles = (unsigned long long)&handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), 0);
+
+	wait.handle = handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_WAIT, &wait), 0);
+	wait.flags = VIRTGPU_WAIT_NOWAIT;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_WAIT, &wait), 0);
+	wait.handle = 0x7fffffff;
+	wait.flags = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_WAIT, &wait), ENOENT);
+
+	eb.num_bo_handles = 0;
+	eb.bo_handles = 0;
+	EXPECT(S2(SYS_clock_gettime, CLOCK_MONOTONIC, &t0), 0);
+	for (i = 0; i < 32; i++)
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb), 0);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_MONOTONIC, &t1), 0);
+	ns = (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec);
+	/* One request in flight on the control queue. Not a pass/fail bound. */
+	rt_diag("exec32_ns", ns);
+
+	gclose.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
