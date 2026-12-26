@@ -865,7 +865,8 @@ int proc_interrupts_read(char *buf, size_t count)
         return (int)off;
     for (irq = 0; irq < IR0_NR_IRQS; irq++)
     {
-        const char *name = irq_name(irq);
+        const char *name = irq_name(irq, 0);
+        unsigned int n;
 
         if (!name)
             continue;
@@ -876,8 +877,13 @@ int proc_interrupts_read(char *buf, size_t count)
                 proc_append(buf, count, &off, " %10u",
                             irq_count_cpu(irq, cpu)) < 0)
                 return (int)off;
-        if (proc_append(buf, count, &off, "  %8s  %s\n", irq_chip_name(),
+        if (proc_append(buf, count, &off, "  %8s  %s", irq_chip_name(),
                         name) < 0)
+            return (int)off;
+        for (n = 1; (name = irq_name(irq, n)) != NULL; n++)
+            if (proc_append(buf, count, &off, ", %s", name) < 0)
+                return (int)off;
+        if (proc_append(buf, count, &off, "\n") < 0)
             return (int)off;
     }
     off += (size_t)irq_show_cpu_rows(buf + off, count - off);

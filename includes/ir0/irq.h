@@ -19,20 +19,27 @@ void irq_controller_init(void);
 void irq_unmask_line(unsigned irq);
 void irq_init(void);
 int irq_hw_enable(uint32_t irq);
+/*
+ * irq_request - Run @fn(@irq, @data) whenever the line fires (Linux
+ * request_irq()). As with Linux's dev_id, a non-NULL @data names the device:
+ * handlers with different ones share the line, and each asks its device
+ * whether it raised it. A NULL @data keeps the line for itself. Returns
+ * -EBUSY when the line cannot be shared.
+ */
 int irq_request(uint32_t irq, ir0_irq_fn fn, void *data, const char *name);
 int irq_dispatch(uint32_t irq);
 /*
- * irq_free - Drop the handler irq_request() installed (Linux free_irq()).
+ * irq_free - Drop the handler requested with @data (Linux free_irq()).
  * The caller has stopped the source first (masked the line or the device's
  * vector), so no new interrupt reaches the handler.
  */
-void irq_free(uint32_t irq);
+void irq_free(uint32_t irq, void *data);
 
 /* Lines the portable table holds (Linux NR_IRQS). */
 #define IR0_NR_IRQS 256U
 
-/* The name a line was requested with, or NULL when nothing requested it. */
-const char *irq_name(uint32_t irq);
+/* The name of the line's @n-th handler, from 0, or NULL after the last. */
+const char *irq_name(uint32_t irq, unsigned int n);
 
 /* How often @irq fired on @cpu (Linux kstat_irqs_cpu()). */
 unsigned int irq_count_cpu(uint32_t irq, unsigned int cpu);

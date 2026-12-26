@@ -47,7 +47,7 @@ void ktest_msi_irq_contract(void)
 	KASSERT_EQ(irq_request((uint32_t)a, msi_test_handler, NULL, "ktest-msi"), 0);
 	KASSERT_EQ(irq_request((uint32_t)a, msi_test_handler, NULL, "ktest-msi"),
 		   -EBUSY);
-	irq_free((uint32_t)a);
+	irq_free((uint32_t)a, NULL);
 	msi_irq_free((uint32_t)a);
 	msi_irq_free((uint32_t)b);
 	KASSERT_EQ(msi_irq_message((uint32_t)b, &addr_b, &data_b), -EINVAL);

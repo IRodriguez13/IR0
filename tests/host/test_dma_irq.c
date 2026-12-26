@@ -13,6 +13,7 @@
 #include <ir0/errno.h>
 #include <ir0/irq.h>
 #include <stdint.h>
+#include <string.h>
 
 static uint32_t g_seen_irq;
 
@@ -45,6 +46,7 @@ void test_dma_irq_contract(void)
 	uintptr_t phys = 0;
 	void *va;
 	int marker = 7;
+	int other = 8;
 
 	TEST_BEGIN("dma_alloc_rejects_overflow_and_zero");
 	ASSERT(dma_alloc(0, &phys) == NULL);
@@ -71,5 +73,28 @@ void test_dma_irq_contract(void)
 	ASSERT_EQ(g_seen_irq, 200U);
 	ASSERT(g_seen_data == &marker);
 	ASSERT(irq_dispatch(201) == -ENOENT);
+	TEST_END();
+
+	TEST_BEGIN("irq_shared_line");
+	g_seen_irq = 0;
+	g_seen_data = NULL;
+	/* Two devices on the line: both handlers run, each with its own. */
+	ASSERT(irq_request(200, test_irq_fn, &other, "otherdev") == 0);
+	ASSERT(irq_request(200, test_irq_fn, NULL, "exclusive") == -EBUSY);
+	ASSERT(strcmp(irq_name(200, 0), "testdev") == 0);
+	ASSERT(strcmp(irq_name(200, 1), "otherdev") == 0);
+	ASSERT(irq_name(200, 2) == NULL);
+	ASSERT(irq_dispatch(200) == 0);
+	ASSERT(g_seen_data == &other);
+	/* One leaves, the other keeps the line. */
+	irq_free(200, &other);
+	ASSERT(irq_dispatch(200) == 0);
+	ASSERT(g_seen_data == &marker);
+	irq_free(200, &marker);
+	ASSERT(irq_dispatch(200) == -ENOENT);
+	/* A line requested without data is not shared. */
+	ASSERT(irq_request(200, test_irq_fn, NULL, "exclusive") == 0);
+	ASSERT(irq_request(200, test_irq_fn, &marker, "testdev") == -EBUSY);
+	irq_free(200, NULL);
 	TEST_END();
 }

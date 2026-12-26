@@ -15,51 +15,120 @@
 #include <ir0/random.h>
 #include <string.h>
 
-static ir0_irq_fn g_fn[IR0_NR_IRQS];
-static void *g_data[IR0_NR_IRQS];
-static const char *g_name[IR0_NR_IRQS];
+/* Handlers after the first of their line, on all lines together. */
+#define IRQ_NR_SHARED 32
+
+/*
+ * A handler of a line (Linux struct irqaction). fn NULL: free. A line grows
+ * by linking a slot of g_shared, which stays with it from then on, so
+ * irq_dispatch() walks it without a lock.
+ */
+struct irq_action
+{
+	ir0_irq_fn fn;
+	void *data;
+	const char *name;
+	struct irq_action *next;
+};
+
+static struct irq_action g_action[IR0_NR_IRQS];
+static struct irq_action g_shared[IRQ_NR_SHARED];
+static unsigned int g_nr_shared;
 /* Linux kstat_irqs: how often each line fired on each CPU. */
 static unsigned int g_count[NR_CPUS][IR0_NR_IRQS];
 
 int irq_request(uint32_t irq, ir0_irq_fn fn, void *data, const char *name)
 {
+	struct irq_action *slot = NULL;
+	struct irq_action *last = NULL;
+	struct irq_action *a;
 	int rc;
 
 	if (!fn || irq >= IR0_NR_IRQS)
 		return -EINVAL;
-	if (g_fn[irq])
+	for (a = &g_action[irq]; a; a = a->next)
+	{
+		last = a;
+		if (!a->fn)
+		{
+			if (!slot)
+				slot = a;
+		}
+		else if (!data || !a->data || a->data == data)
+			return -EBUSY;
+	}
+	if (!slot && g_nr_shared == IRQ_NR_SHARED)
 		return -EBUSY;
 	rc = irq_hw_enable(irq);
 	if (rc < 0)
 		return rc;
-	g_data[irq] = data;
-	g_name[irq] = name ? name : "?";
-	g_fn[irq] = fn;
+	if (!slot)
+	{
+		slot = &g_shared[g_nr_shared++];
+		last->next = slot;
+	}
+	slot->data = data;
+	slot->name = name ? name : "?";
+	/* A shared line may fire on another CPU now: fn publishes the rest. */
+	smp_wmb();
+	slot->fn = fn;
 	return 0;
 }
 
-void irq_free(uint32_t irq)
+void irq_free(uint32_t irq, void *data)
 {
+	struct irq_action *a;
+
 	if (irq >= IR0_NR_IRQS)
 		return;
-	g_fn[irq] = NULL;
-	g_data[irq] = NULL;
-	g_name[irq] = NULL;
+	for (a = &g_action[irq]; a; a = a->next)
+	{
+		if (a->fn && a->data == data)
+		{
+			/* The rest stays: another CPU may be in the handler. */
+			a->fn = NULL;
+			return;
+		}
+	}
 }
 
 int irq_dispatch(uint32_t irq)
 {
-	if (irq >= IR0_NR_IRQS || !g_fn[irq])
+	const struct irq_action *a;
+	unsigned int handled = 0;
+
+	if (irq >= IR0_NR_IRQS)
 		return -ENOENT;
-	g_count[cpu_id()][irq]++;
-	g_fn[irq](irq, g_data[irq]);
+	/* The line does not say which device raised it: ask each. */
+	for (a = &g_action[irq]; a; a = a->next)
+	{
+		ir0_irq_fn fn = a->fn;
+
+		if (!fn)
+			continue;
+		smp_rmb();
+		if (!handled++)
+			g_count[cpu_id()][irq]++;
+		fn(irq, a->data);
+	}
+	if (!handled)
+		return -ENOENT;
 	add_interrupt_randomness(irq);
 	return 0;
 }
 
-const char *irq_name(uint32_t irq)
+const char *irq_name(uint32_t irq, unsigned int n)
 {
-	return irq < IR0_NR_IRQS ? g_name[irq] : NULL;
+	const struct irq_action *a;
+
+	if (irq >= IR0_NR_IRQS)
+		return NULL;
+	for (a = &g_action[irq]; a; a = a->next)
+	{
+		if (a->fn && n-- == 0)
+			return a->name;
+	}
+	return NULL;
 }
 
 unsigned int irq_count_cpu(uint32_t irq, unsigned int cpu)

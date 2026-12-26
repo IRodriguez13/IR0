@@ -21,15 +21,21 @@ extern "C" fn trampoline<T: Handler>(_irq: u32, data: *mut c_void) {
 /// device from raising the IRQ first.
 pub struct Registration {
     irq: u32,
+    /// The handler, which tells ours from the others of a shared line.
+    data: *mut c_void,
 }
 
-/// Run `handler` whenever `irq` fires. Fails when the IRQ already has one.
+// SAFETY: data is only compared, never read through.
+unsafe impl Send for Registration {}
+
+/// Run `handler` whenever `irq` fires. A PCI line may have the handlers of
+/// other cards too: ours asks its device whether it raised the line.
 pub fn request<T: Handler>(irq: u32, handler: &'static T, name: &'static CStr) -> Result<Registration> {
     let data = handler as *const T as *mut c_void;
     // SAFETY: the handler and the name live for ever, and the trampoline
     // reads data as the T it was made for.
     from_c(unsafe { bindings::irq_request(irq, Some(trampoline::<T>), data, name.as_ptr()) })?;
-    Ok(Registration { irq })
+    Ok(Registration { irq, data })
 }
 
 impl Registration {
@@ -41,11 +47,11 @@ impl Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         // SAFETY: this registration installed the handler on irq.
-        unsafe { bindings::irq_free(self.irq) }
+        unsafe { bindings::irq_free(self.irq, self.data) }
     }
 }
 
-/// An IRQ that a device raises by writing a message (PCI MSI-X).
+/// An IRQ that a device raises by writing a message (PCI MSI and MSI-X).
 pub struct Msi {
     irq: u32,
 }
