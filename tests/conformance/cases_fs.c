@@ -32,6 +32,10 @@ static const char hello[] = "hello world";
 /* ext2 writers at once, and what each one writes in 1 KiB pieces. */
 #define EXT2_WRITERS 4
 #define EXT2_WRITER_KB 400
+/* include/uapi/linux/mount.h: MNT_FORCE, MNT_DETACH, MNT_EXPIRE */
+#define UMOUNT_FORCE 1
+#define UMOUNT_DETACH 2
+#define UMOUNT_EXPIRE 4
 #define TMPFILE_UID 1
 #define TMPFILE_GID 2
 #ifndef SYS_faccessat2
@@ -541,6 +545,50 @@ int fs_umount_busy(void)
 	EXPECT_ERR(S2(SYS_umount2, "t", 0), EBUSY);
 	EXPECT(S1(SYS_close, fd), 0);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/*
+ * umount2(2): MNT_DETACH takes a busy mount, and those below it, out of the
+ * tree at once, and its open files go on; MNT_EXPIRE unmounts one nobody
+ * used since the last try; MNT_FORCE changes nothing for a local type.
+ */
+int fs_umount_flags(void)
+{
+	char buf[8];
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT_ERR(S2(SYS_umount2, "t", UMOUNT_DETACH), EINVAL);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	OK(fd, conf_creat("t/f", hello));
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/in", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t/in", "tmpfs", 0, 0), 0);
+	EXPECT_ERR(S2(SYS_umount2, "t", 0x10), EINVAL);
+	EXPECT_ERR(S2(SYS_umount2, "t", UMOUNT_EXPIRE | UMOUNT_DETACH), EINVAL);
+	EXPECT_ERR(S2(SYS_umount2, "t", UMOUNT_EXPIRE | UMOUNT_FORCE), EINVAL);
+	EXPECT_ERR(S2(SYS_umount2, "t", UMOUNT_FORCE), EBUSY);
+	EXPECT_ERR(S2(SYS_umount2, "t", UMOUNT_EXPIRE), EBUSY);
+	EXPECT(S2(SYS_umount2, "t", UMOUNT_DETACH), 0);
+	EXPECT_ERR(S4(SYS_faccessat, AT_FDCWD, "t/f", F_OK, 0), ENOENT);
+	EXPECT_ERR(S4(SYS_faccessat, AT_FDCWD, "t/in", F_OK, 0), ENOENT);
+	EXPECT_ERR(S2(SYS_umount2, "t", 0), EINVAL);
+	EXPECT(S3(SYS_lseek, fd, 0, SEEK_SET), 0);
+	EXPECT(S3(SYS_read, fd, buf, 2), 2);
+	CHECK(rt_memeq(buf, hello, 2));
+	EXPECT(S3(SYS_write, fd, "x", 1), 1);
+
+	/* The place is free for another, apart from the one still in use. */
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	EXPECT_ERR(S4(SYS_faccessat, AT_FDCWD, "t/f", F_OK, 0), ENOENT);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT_ERR(S2(SYS_umount2, "t", UMOUNT_EXPIRE), EAGAIN);
+	EXPECT_ERR(S4(SYS_faccessat, AT_FDCWD, "t/f", F_OK, 0), ENOENT);
+	EXPECT_ERR(S2(SYS_umount2, "t", UMOUNT_EXPIRE), EAGAIN);
+	EXPECT(S2(SYS_umount2, "t", UMOUNT_EXPIRE), 0);
+	EXPECT_ERR(S2(SYS_umount2, "t", 0), EINVAL);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	EXPECT(S2(SYS_umount2, "t", UMOUNT_FORCE), 0);
 	return CONF_PASS;
 }
 

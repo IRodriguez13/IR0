@@ -116,6 +116,8 @@ struct vfs_mount {
     int mnt_group_id;
     int mnt_master;
     uint8_t mnt_unbindable;
+    /* MNT_EXPIRE found it idle; whoever enters it clears this. */
+    uint8_t mnt_expiry_mark;
     /* Set while propagate_umount() collects the mounts that go. */
     uint8_t mnt_umount;
     struct vfs_mount *next;
@@ -157,8 +159,11 @@ struct mnt_namespace *task_get_mnt_ns(struct process *p);
 /* The mnt_id of the mount that holds @path (0: none); is @path its root? */
 int vfs_path_mount_id(const char *path, int *at_root);
 
-/* umount2(2): the target is no link to follow (linux/fs.h). */
-#define IR0_UMOUNT_NOFOLLOW 8
+/* umount2(2) flags (linux/fs.h). */
+#define IR0_MNT_FORCE       1 /* no type of IR0 has requests to abort */
+#define IR0_MNT_DETACH      2 /* out of the tree now, gone when unused */
+#define IR0_MNT_EXPIRE      4 /* only if unused since the last MNT_EXPIRE */
+#define IR0_UMOUNT_NOFOLLOW 8 /* the target is no link to follow */
 
 int vfs_remount(const char *path, unsigned long flags);
 
@@ -212,7 +217,13 @@ struct vfs_dirent {
 /* Lifecycle */
 int vfs_mount(const char *dev, const char *path, const char *fstype,
               const char *data);
-int vfs_umount(const char *path);
+/*
+ * umount2(2) of the newest mount at @path, with the IR0_MNT_* of @flags.
+ * MNT_DETACH takes the mounts below it too.
+ */
+int vfs_umount(const char *path, int flags);
+/* Is @path, resolved, a mount point of the caller's table? */
+int vfs_is_mountpoint(const char *path);
 int vfs_pivot_root(const char *new_root, const char *put_old);
 int vfs_init_root(void);
 

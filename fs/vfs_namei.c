@@ -331,6 +331,7 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
                 ret = -ENODEV;
                 goto out;
             }
+            m->mnt_expiry_mark = 0;
             child = dget(m->mnt_root);
         }
         else

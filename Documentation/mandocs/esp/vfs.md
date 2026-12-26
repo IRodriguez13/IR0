@@ -217,7 +217,10 @@ Ver mapa ASCII de la sección 3 y `Documentation/mandocs/diagrams/vfs-routing.mm
 1. **Gana el prefijo de montaje más largo** — `find_mount()`; coherente con registry pseudo.
 2. **Solo IR0_O_* dentro de VFS** — flags Linux crudos rechazados.
 3. **Prohibido umount de `/`** — devuelve `-EBUSY`.
-4. **Montaje anidado ocupado** — no se puede desmontar si hay hijos montados.
+4. **Montaje anidado ocupado** — no se puede desmontar si hay hijos montados, salvo
+   con `MNT_DETACH`: el montaje y los de abajo salen del árbol en el acto y
+   se liberan cuando nada los usa. `MNT_EXPIRE` requiere dos llamadas sin
+   que nadie entre al montaje entre ellas; `MNT_FORCE` no afecta a ningún tipo.
 5. **ramfs es tmpfs** — alias en `vfs_mount`.
 6. **Aislamiento fd proc** — contexto pseudo-fd por proceso.
 7. **errno negativo** — VFS y backends no devuelven códigos de error positivos.

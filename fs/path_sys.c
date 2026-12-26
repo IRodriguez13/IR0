@@ -287,11 +287,18 @@ int64_t sys_umount(const char *target, int flags)
   if (!target)
     return -EFAULT;
 
-  if (flags & ~IR0_UMOUNT_NOFOLLOW)
+  if (flags & ~(IR0_MNT_FORCE | IR0_MNT_DETACH | IR0_MNT_EXPIRE | IR0_UMOUNT_NOFOLLOW))
+    return -EINVAL;
+  if ((flags & IR0_MNT_EXPIRE) && (flags & (IR0_MNT_FORCE | IR0_MNT_DETACH)))
     return -EINVAL;
 
   rc = ir0_resolve_user_path(target, target_resolved, VFS_PATH_MAX);
-  if (rc == 0 && !(flags & IR0_UMOUNT_NOFOLLOW))
+  if (rc != 0)
+    return rc;
+  /* The name of a mount point is no link, and a walk would enter the mount. */
+  if (vfs_is_mountpoint(target_resolved))
+    return vfs_umount(target_resolved, flags);
+  if (!(flags & IR0_UMOUNT_NOFOLLOW))
     rc = vfs_follow_symlinks(target_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
@@ -303,7 +310,7 @@ int64_t sys_umount(const char *target, int flags)
   if (vfs_stat(target_resolved, &st) < 0)
     return -ENOENT;
 
-  return vfs_umount(target_resolved);
+  return vfs_umount(target_resolved, flags);
 }
 
 int64_t sys_sync(void)

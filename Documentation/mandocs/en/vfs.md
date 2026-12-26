@@ -217,7 +217,10 @@ See section 3 ASCII map and `Documentation/mandocs/diagrams/vfs-routing.mmd`.
 1. **Longest mount prefix wins** — `find_mount()` in `vfs.c`; must stay consistent with `pseudo_fs` longest-prefix registry for `/proc`/`/sys`.
 2. **IR0_O_* only inside VFS** — raw Linux flags rejected (`ir0_open_flags_ok_for_vfs`).
 3. **Root umount forbidden** — `vfs_umount("/")` returns `-EBUSY`.
-4. **Nested mount busy** — cannot umount if another mount path is underneath.
+4. **Nested mount busy** — cannot umount if another mount path is underneath, but
+   with `MNT_DETACH`: the mount and those below it leave the tree at once
+   and are freed when nothing uses them. `MNT_EXPIRE` needs two calls with
+   no walk into the mount between; `MNT_FORCE` has no effect on any type.
 5. **ramfs is tmpfs** — `vfs_mount(..., "ramfs")` resolves to tmpfs driver.
 6. **Proc fd isolation** — per-process pseudo-fd context avoids cross-process collisions (see procfs chapter when available).
 7. **Negative errno throughout** — VFS and backends do not return positive error codes.

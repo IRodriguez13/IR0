@@ -353,8 +353,8 @@ static int vfs_view_mount_locked(struct vfs_fstype *ft, const char *path)
     return ret;
 }
 
-/* @m leaves the caller's table and goes (fs-op lock held). */
-static void vfs_mount_unlink(struct vfs_mount *m)
+/* @m leaves the caller's table (fs-op lock held). */
+static void vfs_unhash_mount(const struct vfs_mount *m)
 {
     struct vfs_mount **link = mount_head();
 
@@ -362,6 +362,12 @@ static void vfs_mount_unlink(struct vfs_mount *m)
         link = &(*link)->next;
     if (*link)
         *link = m->next;
+}
+
+/* The same, and it goes. */
+static void vfs_mount_unlink(struct vfs_mount *m)
+{
+    vfs_unhash_mount(m);
     vfs_mount_drop(m);
 }
 
@@ -483,6 +489,41 @@ static int vfs_sb_umount(struct vfs_mount *m)
     return m->fs->umount(m->sb->s_backend);
 }
 
+/*
+ * Let go of @m, in no table any more: freed now when nothing holds it, else
+ * kept on detached_mounts. fs-op lock held.
+ */
+void vfs_mount_drop(struct vfs_mount *m)
+{
+    if (refcount_read(&m->mnt_count) > 0 || !vfs_sb_idle(m))
+    {
+        m->next = detached_mounts;
+        detached_mounts = m;
+        return;
+    }
+    (void)vfs_sb_umount(m);
+    vfs_mount_free(m);
+}
+
+/* Free the detached mounts nothing holds any more. fs-op lock held. */
+static void vfs_detached_sweep(void)
+{
+    struct vfs_mount **link = &detached_mounts;
+    struct vfs_mount *m;
+
+    while ((m = *link) != NULL)
+    {
+        if (refcount_read(&m->mnt_count) > 0 || !vfs_sb_idle(m))
+        {
+            link = &m->next;
+            continue;
+        }
+        *link = m->next;
+        (void)vfs_sb_umount(m);
+        vfs_mount_free(m);
+    }
+}
+
 static int vfs_mount_locked(const char *dev, const char *path,
                             const char *fstype, const char *data)
 {
@@ -500,6 +541,8 @@ static int vfs_mount_locked(const char *dev, const char *path,
         return ret;
 
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
+
+    vfs_detached_sweep();
 
     /* Linux do_new_mount(): an unknown type is -ENODEV before anything else. */
     struct vfs_fstype *ft = vfs_find_fstype(fstype);
@@ -816,14 +859,25 @@ int vfs_remount(const char *path, unsigned long flags)
     return 0;
 }
 
-static int vfs_umount_locked(const char *path);
-
-int vfs_umount(const char *path)
+int vfs_is_mountpoint(const char *path)
 {
     int ret;
 
     vfs_fs_op_acquire();
-    ret = vfs_umount_locked(path);
+    ret = vfs_mount_at(path, strlen(path)) != NULL;
+    vfs_fs_op_release();
+    return ret;
+}
+
+static int vfs_umount_locked(const char *path, int flags);
+
+int vfs_umount(const char *path, int flags)
+{
+    int ret;
+
+    vfs_fs_op_acquire();
+    vfs_detached_sweep();
+    ret = vfs_umount_locked(path, flags);
     vfs_fs_op_release();
     /* Linux: the disk is complete when umount(2) returns. */
     if (ret == 0)
@@ -831,18 +885,62 @@ int vfs_umount(const char *path)
     return ret;
 }
 
-static int vfs_umount_locked(const char *path)
+static int vfs_path_below(const char *path, const char *parent)
+{
+    size_t parent_len;
+
+    if (!path || !parent)
+        return 0;
+    parent_len = strlen(parent);
+    return strncmp(path, parent, parent_len) == 0 &&
+           path[parent_len] == '/';
+}
+
+/* The newest mount of the caller's table below @top's path, or NULL. */
+static struct vfs_mount *vfs_mount_below(const struct vfs_mount *top)
+{
+    struct vfs_mount *m;
+
+    for (m = *mount_head(); m; m = m->next)
+    {
+        if (m != top && vfs_path_below(m->path, top->path))
+            return m;
+    }
+    return NULL;
+}
+
+/*
+ * Linux umount_tree() with UMOUNT_PROPAGATE: @victim leaves the caller's
+ * table, its copies those of its peers, and each goes once nothing uses it.
+ */
+static void vfs_detach_mount(struct vfs_mount *victim, char *path, char *scratch)
+{
+    strcpy(path, victim->path);
+    vfs_mount_unlink(victim);
+    propagate_umount(vfs_find_mount(path), path, scratch);
+}
+
+/*
+ * Linux do_umount(): a cwd or a root inside @m, a mount below it or a file
+ * in use keeps it busy. Its cached names go first
+ * (shrink_dcache_for_umount()); the root of the mount holds one inode. Only
+ * the last mount of a filesystem (of any namespace, or a bind) unmounts it.
+ */
+static int vfs_mount_busy(struct vfs_mount *m)
+{
+    return refcount_read(&m->mnt_count) > 0 || vfs_mount_below(m) ||
+           !vfs_sb_idle(m);
+}
+
+static int vfs_umount_locked(const char *path, int flags)
 {
     char *mount_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!mount_path)
-        return -ENOMEM;
     char *scratch __free(kfree) = kmalloc(PNODE_SCRATCH);
-    struct vfs_mount *prev = NULL;
-    struct vfs_mount *victim = NULL;
-    struct vfs_mount *parent;
+    struct vfs_mount *victim;
+    struct vfs_mount *below;
     int ret;
 
-    if (!scratch)
+    if (!mount_path || !scratch)
         return -ENOMEM;
     if (!path)
         return -EINVAL;
@@ -856,70 +954,36 @@ static int vfs_umount_locked(const char *path)
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
     if (strcmp(mount_path, "/") == 0)
         return -EBUSY;
-
-    for (struct vfs_mount *m = *mount_head(); m; m = m->next)
-    {
-        if (strcmp(m->path, mount_path) == 0)
-        {
-            victim = m;
-            break;
-        }
-        prev = m;
-    }
-
+    victim = vfs_mount_at(mount_path, strlen(mount_path));
     if (!victim)
         return -EINVAL; /* no mount point */
-    /* Linux do_umount(): a cwd or a root inside it keeps it busy. */
-    if (refcount_read(&victim->mnt_count) > 0)
-        return -EBUSY;
 
-    for (struct vfs_mount *m = *mount_head(); m; m = m->next)
+    if (flags & IR0_MNT_DETACH)
     {
-        size_t vlen = strlen(victim->path);
-        if (m == victim)
-            continue;
-        if (strncmp(m->path, victim->path, vlen) == 0 &&
-            m->path[vlen] == '/')
-            return -EBUSY;
+        while ((below = vfs_mount_below(victim)))
+            vfs_detach_mount(below, mount_path, scratch);
+        vfs_detach_mount(victim, mount_path, scratch);
+        return 0;
     }
-
-    /*
-     * Linux do_umount(): a filesystem with files in use is busy. Its
-     * cached names go first (shrink_dcache_for_umount()); the root of
-     * the mount holds one inode. Only the last mount of a filesystem (of
-     * any namespace, or a bind) unmounts it.
-     */
-    if (!vfs_sb_idle(victim))
+    if (vfs_mount_busy(victim))
         return -EBUSY;
+    if ((flags & IR0_MNT_EXPIRE) && !victim->mnt_expiry_mark)
+    {
+        victim->mnt_expiry_mark = 1;
+        return -EAGAIN;
+    }
     ret = vfs_sb_umount(victim);
     if (ret != 0)
         return ret;
-
-    if (prev)
-        prev->next = victim->next;
-    else
-        *mount_head() = victim->next;
-
+    vfs_unhash_mount(victim);
     vfs_mount_free(victim);
-    parent = vfs_find_mount(mount_path);
-    propagate_umount(parent, mount_path, scratch);
+    propagate_umount(vfs_find_mount(mount_path), mount_path, scratch);
     return 0;
 }
 
 static struct vfs_mount *vfs_mount_exact(const char *path)
 {
     return vfs_mount_at(path, strlen(path));
-}
-
-static int vfs_path_below(const char *path, const char *parent)
-{
-    size_t parent_len;
-
-    if (!path || !parent)
-        return 0;
-    parent_len = strlen(parent);
-    return strncmp(path, parent, parent_len) == 0 &&
-           path[parent_len] == '/';
 }
 
 static int vfs_pivot_mount_path(const struct vfs_mount *m,
@@ -1153,41 +1217,6 @@ int vfs_statfs(const char *path, struct ir0_statfs *buf)
 void get_mnt_ns(struct mnt_namespace *ns)
 {
     refcount_inc(&ns->count);
-}
-
-/*
- * Let go of @m, in no table any more: freed now when nothing holds it, else
- * kept on detached_mounts. fs-op lock held.
- */
-void vfs_mount_drop(struct vfs_mount *m)
-{
-    if (refcount_read(&m->mnt_count) > 0 || !vfs_sb_idle(m))
-    {
-        m->next = detached_mounts;
-        detached_mounts = m;
-        return;
-    }
-    (void)vfs_sb_umount(m);
-    vfs_mount_free(m);
-}
-
-/* Free the detached mounts nothing holds any more. fs-op lock held. */
-static void vfs_detached_sweep(void)
-{
-    struct vfs_mount **link = &detached_mounts;
-    struct vfs_mount *m;
-
-    while ((m = *link) != NULL)
-    {
-        if (refcount_read(&m->mnt_count) > 0 || !vfs_sb_idle(m))
-        {
-            link = &m->next;
-            continue;
-        }
-        *link = m->next;
-        (void)vfs_sb_umount(m);
-        vfs_mount_free(m);
-    }
 }
 
 void put_mnt_ns(struct mnt_namespace *ns)
