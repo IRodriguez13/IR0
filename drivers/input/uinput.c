@@ -9,7 +9,8 @@
  *
  * File: uinput.c
  * Description: /dev/uinput, Linux drivers/input/misc/uinput.c model. Each
- *              open describes one input device (UI_SET_*BIT, UI_DEV_SETUP),
+ *              open describes one input device (UI_SET_*BIT, UI_DEV_SETUP or
+ *              a write of the older struct uinput_user_dev),
  *              registers it (UI_DEV_CREATE) and feeds it with write() of
  *              struct input_event. Closing the descriptor removes it.
  */
@@ -130,7 +131,106 @@ static unsigned int uinput_poll(struct file *f, poll_table *pt)
 	return POLL_WRITABLE;
 }
 
-/* uinput_inject_events(); the legacy uinput_user_dev setup is not kept. */
+static struct input_dev *uinput_get_dev(struct uinput_device *udev)
+{
+	if (!udev->dev)
+	{
+		udev->dev = input_allocate_device();
+	}
+	return udev->dev;
+}
+
+/* Linux uinput_validate_absbits(): the ranges of the axes @dev has. */
+static int uinput_validate_absbits(const struct input_dev *dev)
+{
+	const struct input_absinfo *abs;
+	unsigned int code;
+
+	if (!test_bit(EV_ABS, dev->evbit))
+	{
+		return 0;
+	}
+	for (code = 0; code < ABS_CNT; code++)
+	{
+		if (!test_bit(code, dev->absbit))
+		{
+			continue;
+		}
+		if (!dev->absinfo)
+		{
+			return -EINVAL;
+		}
+		abs = &dev->absinfo[code];
+		if (abs->maximum < abs->minimum ||
+		    abs->flat > (int64_t)abs->maximum - abs->minimum ||
+		    (code == ABS_MT_SLOT && abs->maximum > 99))
+		{
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
+static void uinput_set_name(struct uinput_device *udev, const char *name)
+{
+	memcpy(udev->name, name, sizeof(udev->name));
+	udev->name[sizeof(udev->name) - 1] = '\0';
+	udev->dev->name = udev->name;
+}
+
+/* The setup from before UI_DEV_SETUP (Linux uinput_setup_device_legacy()). */
+static int64_t uinput_setup_legacy(struct uinput_device *udev, const void *buf,
+				   size_t count)
+{
+	struct uinput_user_dev *user __free(kfree) = NULL;
+	struct input_dev *dev = uinput_get_dev(udev);
+	unsigned int i;
+	int ret;
+
+	if (count != sizeof(*user))
+	{
+		return -EINVAL;
+	}
+	user = kmalloc(sizeof(*user));
+	if (!dev || !user)
+	{
+		return -ENOMEM;
+	}
+	if (copy_from_user(user, buf, sizeof(*user)) != 0)
+	{
+		return -EFAULT;
+	}
+	if (!user->name[0])
+	{
+		return -EINVAL;
+	}
+	if (!dev->absinfo)
+	{
+		dev->absinfo = kcalloc(ABS_CNT, sizeof(*dev->absinfo));
+		if (!dev->absinfo)
+		{
+			return -ENOMEM;
+		}
+	}
+	uinput_set_name(udev, user->name);
+	dev->id = user->id;
+	for (i = 0; i < ABS_CNT; i++)
+	{
+		dev->absinfo[i].maximum = user->absmax[i];
+		dev->absinfo[i].minimum = user->absmin[i];
+		dev->absinfo[i].fuzz = user->absfuzz[i];
+		dev->absinfo[i].flat = user->absflat[i];
+	}
+	ret = uinput_validate_absbits(dev);
+	if (ret)
+	{
+		return ret;
+	}
+	udev->state = UIST_SETUP_COMPLETE;
+	return (int64_t)count;
+}
+
+/* Events of the device it made; before that, what the device is. */
 static int64_t uinput_write(struct file *f, const void *buf, size_t count)
 {
 	struct uinput_device *udev = f->private_data;
@@ -144,7 +244,13 @@ static int64_t uinput_write(struct file *f, const void *buf, size_t count)
 		return 0;
 	}
 	mutex_lock(&udev->lock);
-	if (udev->state != UIST_CREATED || count < sizeof(ev))
+	if (udev->state != UIST_CREATED)
+	{
+		ret = uinput_setup_legacy(udev, buf, count);
+		mutex_unlock(&udev->lock);
+		return ret;
+	}
+	if (count < sizeof(ev))
 	{
 		ret = -EINVAL;
 	}
@@ -171,7 +277,7 @@ static int uinput_create_device(struct uinput_device *udev)
 	{
 		return -EINVAL;
 	}
-	if (test_bit(EV_ABS, udev->dev->evbit))
+	if (test_bit(EV_ABS, udev->dev->evbit) && !udev->dev->absinfo)
 	{
 		udev->dev->absinfo = kcalloc(ABS_CNT,
 					     sizeof(struct input_absinfo));
@@ -206,9 +312,7 @@ static int uinput_dev_setup(struct uinput_device *udev, void *arg)
 		return -EINVAL;
 	}
 	udev->dev->id = setup.id;
-	memcpy(udev->name, setup.name, sizeof(udev->name));
-	udev->name[sizeof(udev->name) - 1] = '\0';
-	udev->dev->name = udev->name;
+	uinput_set_name(udev, setup.name);
 	udev->state = UIST_SETUP_COMPLETE;
 	return 0;
 }
@@ -233,15 +337,11 @@ static int64_t uinput_do_ioctl(struct uinput_device *udev, uint32_t request,
 	uint64_t bit = (uint64_t)(uintptr_t)arg;
 	unsigned int version = UINPUT_VERSION;
 
-	if (!udev->dev)
+	dev = uinput_get_dev(udev);
+	if (!dev)
 	{
-		udev->dev = input_allocate_device();
-		if (!udev->dev)
-		{
-			return -ENOMEM;
-		}
+		return -ENOMEM;
 	}
-	dev = udev->dev;
 
 	switch (request)
 	{

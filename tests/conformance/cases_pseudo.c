@@ -1337,6 +1337,54 @@ int fs_dev_input_autorepeat(void)
 	return CONF_PASS;
 }
 
+/*
+ * The uinput setup from before UI_DEV_SETUP: a write of one struct
+ * uinput_user_dev with the name and the absolute ranges, as spice-vdagentd
+ * makes its tablet (Linux uinput_setup_device_legacy()).
+ */
+int fs_dev_uinput_legacy_setup(void)
+{
+	static struct
+	{
+		char name[80];
+		unsigned short id[4];
+		unsigned int ff;
+		int max[64], min[64], fuzz[64], flat[64];
+	} dev;
+	struct { int value, min, max, fuzz, flat, res; } abs;
+	long ui, fd;
+
+	conf_mounts();
+	ui = S3(SYS_openat, AT_FDCWD, "/dev/uinput", O_RDWR | O_NONBLOCK);
+	if (ui == -ENOENT || ui == -EACCES)
+		return CONF_TCONF;
+	CHECK(ui >= 0);
+	rt_fill(&dev, 0, sizeof(dev));
+	dev.max[0] = 1279;
+	EXPECT_ERR(S3(SYS_write, ui, &dev, sizeof(dev)), EINVAL);	/* no name */
+	rt_copy(dev.name, "conf legacy", sizeof("conf legacy"));
+	EXPECT_ERR(S3(SYS_write, ui, &dev, sizeof(dev) - 4), EINVAL);
+	EXPECT_ERR(S3(SYS_write, ui, 8, sizeof(dev)), EFAULT);
+	EXPECT_ERR(S3(SYS_ioctl, ui, 0x5501UL, 0), EINVAL);		/* UI_DEV_CREATE */
+	EXPECT(S3(SYS_write, ui, &dev, sizeof(dev)), (long)sizeof(dev));
+	EXPECT(S3(SYS_ioctl, ui, 0x40045564UL, 3), 0);		/* UI_SET_EVBIT, EV_ABS */
+	EXPECT(S3(SYS_ioctl, ui, 0x40045567UL, 0), 0);		/* UI_SET_ABSBIT, ABS_X */
+	/* The ranges of the axes it has are checked. */
+	dev.min[0] = 2000;
+	EXPECT_ERR(S3(SYS_write, ui, &dev, sizeof(dev)), EINVAL);
+	dev.min[0] = 5;
+	EXPECT(S3(SYS_write, ui, &dev, sizeof(dev)), (long)sizeof(dev));
+	EXPECT(S3(SYS_ioctl, ui, 0x5501UL, 0), 0);
+	fd = uinput_node("conf legacy", 12);
+	CHECK(fd >= 0);
+	EXPECT(S3(SYS_ioctl, fd, EVIOCGABS_X, &abs), 0);
+	EXPECT(abs.min, 5);
+	EXPECT(abs.max, 1279);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S1(SYS_close, ui), 0);
+	return CONF_PASS;
+}
+
 /* /dev/ipc took user pointers without a check, on a node of mode 0666. */
 int fs_dev_only_linux_devices(void)
 {
