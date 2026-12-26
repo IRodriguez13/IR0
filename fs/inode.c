@@ -22,6 +22,10 @@
 #define INODE_FALLOC_KEEP_SIZE 0x1
 #define INODE_FALLOC_PUNCH_HOLE 0x2
 #define INODE_ZERO_CHUNK 4096
+/* name_ino(): the root's number (Linux PROC_ROOT_INO), and 32-bit FNV-1a. */
+#define NAME_INO_ROOT 1U
+#define NAME_INO_BASIS 2166136261U
+#define NAME_INO_PRIME 16777619U
 
 /*
  * The cached inodes. icache_lock guards the chains, i_count and i_state;
@@ -86,6 +90,17 @@ static void icache_unhash(struct inode *inode)
 			return;
 		}
 	}
+}
+
+ino_t name_ino(const struct super_block *sb, const char *path)
+{
+	uint32_t hash = NAME_INO_BASIS;
+
+	if (sb->s_backend && strcmp(path, sb->s_backend) == 0)
+		return NAME_INO_ROOT;
+	for (; *path; path++)
+		hash = (hash ^ (unsigned char)*path) * NAME_INO_PRIME;
+	return hash > NAME_INO_ROOT ? hash : hash + NAME_INO_ROOT + 1;
 }
 
 struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
@@ -316,7 +331,11 @@ static int inode_raw_stat(struct inode *inode, stat_t *st)
 		return -ENOSYS;
 	ret = fs->iops->stat(inode, st);
 	if (ret == 0)
+	{
 		st->st_dev = inode->i_sb->s_dev;
+		if (st->st_ino == 0 && fs->iops == &simple_name_iops)
+			st->st_ino = name_ino(inode->i_sb, inode->i_private);
+	}
 	return ret;
 }
 
@@ -475,7 +494,8 @@ int vfs_pagecache_size(struct inode *inode, size_t *size)
  * A filesystem whose files are named, not numbered (proc, sysfs, heart):
  * the inode keeps its backend path and asks vfs_ops.stat, which reports
  * st_ino 0, so each lookup makes a fresh inode (Linux proc_pid_lookup()
- * with new_inode()). Called under the fs-op lock.
+ * with new_inode()). What stat(2) shows is name_ino(). Called under the
+ * fs-op lock.
  */
 static int name_open_inode(struct inode *inode, const char *path)
 {

@@ -938,6 +938,81 @@ int stat_statx(void)
 	return CONF_PASS;
 }
 
+/* What statx(2) says of the mount @path is on: its mnt_id; is it the root? */
+static long statx_mount(const char *path, unsigned long *id, int *root)
+{
+	/* stx_attributes at 8, stx_attributes_mask at 56, stx_mnt_id at 144. */
+	unsigned char sx[256];
+	unsigned long attr;
+	unsigned long known;
+	unsigned int mask;
+	long r = S5(SYS_statx, AT_FDCWD, path, 0, 0x17ffU, sx);
+
+	if (r < 0)
+		return r;
+	rt_copy(&mask, sx, sizeof(mask));
+	rt_copy(&attr, sx + 8, sizeof(attr));
+	rt_copy(&known, sx + 56, sizeof(known));
+	rt_copy(id, sx + 144, sizeof(*id));
+	*root = (attr & 0x2000UL) != 0;
+	return (mask & 0x1000U) && (known & 0x2000UL) ? 0 : 1;
+}
+
+/*
+ * STATX_MNT_ID and STATX_ATTR_MOUNT_ROOT: libmount and systemd ask them
+ * whether a directory is a mount point.
+ */
+int stat_statx_mount(void)
+{
+	unsigned long sys;
+	unsigned long id;
+	int root;
+
+	EXPECT(statx_mount("/sys", &sys, &root), 0);
+	CHECK(root);
+	EXPECT(statx_mount("/sys/fs", &id, &root), 0);
+	CHECK(!root);
+	CHECK(id == sys);
+	EXPECT(statx_mount("/proc", &id, &root), 0);
+	CHECK(root);
+	CHECK(id != sys);
+	EXPECT(statx_mount(".", &id, &root), 0);
+	CHECK(id != sys);
+	return CONF_PASS;
+}
+
+/*
+ * Files of sysfs and proc have inode numbers: a directory whose number is
+ * its parent's on the same device is taken for a root.
+ */
+int stat_pseudo_inode_numbers(void)
+{
+	static const char *const chain[] = { "/sys", "/sys/fs", "/sys/fs/cgroup",
+					     "/proc", "/proc/sys", "/proc/sys/kernel" };
+	unsigned long dev = 0;
+	unsigned long ino = 0;
+	struct stat st;
+	unsigned int i;
+	long fd;
+
+	for (i = 0; i < sizeof(chain) / sizeof(chain[0]); i++)
+	{
+		EXPECT(S4(SYS_newfstatat, AT_FDCWD, chain[i], &st, 0), 0);
+		CHECK(st.st_ino != 0);
+		CHECK(st.st_ino != ino || st.st_dev != dev);
+		ino = st.st_ino;
+		dev = st.st_dev;
+		OK(fd, S4(SYS_openat, AT_FDCWD, chain[i], O_RDONLY, 0));
+		EXPECT(S2(SYS_fstat, fd, &st), 0);
+		CHECK(st.st_ino == ino);
+		CHECK(st.st_dev == dev);
+		(void)S1(SYS_close, fd);
+	}
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/proc", &st, 0), 0);
+	EXPECT((long)st.st_ino, 1);
+	return CONF_PASS;
+}
+
 int stat_faccessat(void)
 {
 	long fd;

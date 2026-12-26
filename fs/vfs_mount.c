@@ -150,6 +150,15 @@ struct super_block *vfs_sb_for_path(const char *path)
     return m ? m->sb : NULL;
 }
 
+int vfs_path_mount_id(const char *path, int *at_root)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    struct vfs_mount *m = vfs_find_mount(path);
+
+    *at_root = m && strcmp(m->path, path) == 0;
+    return m ? m->mnt_id : 0;
+}
+
 int vfs_mount_is_readonly(const char *path)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();

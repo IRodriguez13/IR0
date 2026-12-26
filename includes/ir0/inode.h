@@ -86,6 +86,12 @@ struct inode
  * for proc's pid entries): every call makes a new inode, never cached.
  */
 struct inode *iget(struct super_block *sb, const char *path, const stat_t *st);
+/*
+ * The st_ino of the file named @path (a backend path) on a filesystem of
+ * simple_name_iops, which keeps no number for it: the same for a name each
+ * time, and never its directory's.
+ */
+ino_t name_ino(const struct super_block *sb, const char *path);
 /* The cached inode of @path with one more reference, or NULL. */
 struct inode *ilookup(struct super_block *sb, const char *path);
 void ihold(struct inode *inode);

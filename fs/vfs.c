@@ -72,7 +72,11 @@ int vfs_ops_stat(struct vfs_ops *ops, const char *path, stat_t *st)
 	vfs_fs_op_acquire();
 	ret = ops->stat(backend, st);
 	if (ret == 0 && (sb = vfs_sb_for_path(path)) != NULL)
+	{
 		st->st_dev = sb->s_dev;
+		if (st->st_ino == 0 && ops->iops == &simple_name_iops)
+			st->st_ino = name_ino(sb, backend);
+	}
 	vfs_fs_op_release();
 	return ret;
 }

@@ -148,12 +148,22 @@ int file_getattr(struct file *f, stat_t *kst_out)
   return 0;
 }
 
-static int64_t fs_fstat_kernel(int fd, stat_t *kst_out)
+/* The mount a file is on, as statx(2) tells it. */
+struct stat_mount
+{
+  int id;   /* mnt_id, 0: on none (a pipe, a socket) */
+  int root; /* the file is the root of that mount */
+};
+
+/* @mnt may be NULL, here and in fs_fstatat_kernel(). */
+static int64_t fs_fstat_kernel(int fd, stat_t *kst_out, struct stat_mount *mnt)
 {
   struct file *f __free(fput) = fget(fd);
 
   if (!f)
     return -EBADF;
+  if (mnt && file_path(f)[0] == '/')
+    mnt->id = vfs_path_mount_id(file_path(f), &mnt->root);
   return file_getattr(f, kst_out);
 }
 
@@ -162,7 +172,7 @@ int64_t sys_fstat(int fd, stat_t *buf)
   stat_t kst;
   int64_t rc;
 
-  rc = fs_fstat_kernel(fd, &kst);
+  rc = fs_fstat_kernel(fd, &kst, NULL);
   if (rc != 0)
     return rc;
   if (ir0_copy_stat_to_user(buf, &kst) != 0)
@@ -212,7 +222,7 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
  * itself (Linux vfs_fstatat()), AT_SYMLINK_NOFOLLOW the link itself.
  */
 static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
-                                 stat_t *kst)
+                                 stat_t *kst, struct stat_mount *mnt)
 {
   char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!resolved)
@@ -228,7 +238,7 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
       copy_from_user(&first, pathname, sizeof(first)) == 0 && first == '\0')
   {
     if (dirfd != IR0_AT_FDCWD)
-      return fs_fstat_kernel(dirfd, kst);
+      return fs_fstat_kernel(dirfd, kst, mnt);
     rc = fs_resolve_at_empty(dirfd, resolved, VFS_PATH_MAX);
   }
   else
@@ -248,6 +258,8 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
       return rc;
   }
 
+  if (mnt)
+    mnt->id = vfs_path_mount_id(resolved, &mnt->root);
   return vfs_stat(resolved, kst);
 }
 
@@ -259,7 +271,7 @@ int64_t sys_newfstatat(int dirfd, const char *pathname, stat_t *buf, int flags)
   stat_t kst;
   int64_t rc;
 
-  rc = fs_fstatat_kernel(dirfd, pathname, flags, &kst);
+  rc = fs_fstatat_kernel(dirfd, pathname, flags, &kst, NULL);
   if (rc != 0)
     return rc;
   if (ir0_copy_stat_to_user(buf, &kst) != 0)
@@ -297,12 +309,15 @@ struct statx_user
   uint32_t stx_rdev_minor;
   uint32_t stx_dev_major;
   uint32_t stx_dev_minor;
-  uint64_t spare2[14];
+  uint64_t stx_mnt_id;
+  uint64_t spare2[13];
 };
 
 _Static_assert(sizeof(struct statx_user) == 256, "struct statx is 256 bytes");
 
 #define STATX_BASIC_STATS 0x7ffU
+#define STATX_MNT_ID 0x1000U
+#define STATX_ATTR_MOUNT_ROOT 0x2000ULL
 #define STATX_RESERVED 0x80000000U
 #define STATX_AT_NO_AUTOMOUNT 0x800
 #define STATX_AT_SYNC_TYPE 0x6000
@@ -326,6 +341,7 @@ static uint32_t statx_dev_minor(uint64_t dev)
 int64_t sys_statx(int dirfd, const char *pathname, int flags,
                   unsigned int mask, void *buf)
 {
+  struct stat_mount mnt = { 0, 0 };
   struct statx_user sx;
   stat_t kst;
   int64_t rc;
@@ -338,7 +354,7 @@ int64_t sys_statx(int dirfd, const char *pathname, int flags,
   if (mask & STATX_RESERVED)
     return -EINVAL;
 
-  rc = fs_fstatat_kernel(dirfd, pathname, flags, &kst);
+  rc = fs_fstatat_kernel(dirfd, pathname, flags, &kst, &mnt);
   if (rc != 0)
     return rc;
 
@@ -359,6 +375,14 @@ int64_t sys_statx(int dirfd, const char *pathname, int flags,
   sx.stx_rdev_minor = statx_dev_minor((uint64_t)kst.st_rdev);
   sx.stx_dev_major = statx_dev_major((uint64_t)kst.st_dev);
   sx.stx_dev_minor = statx_dev_minor((uint64_t)kst.st_dev);
+  sx.stx_attributes_mask = STATX_ATTR_MOUNT_ROOT;
+  if (mnt.id)
+  {
+    sx.stx_mask |= STATX_MNT_ID;
+    sx.stx_mnt_id = (uint64_t)mnt.id;
+    if (mnt.root)
+      sx.stx_attributes |= STATX_ATTR_MOUNT_ROOT;
+  }
   if (copy_to_user(buf, &sx, sizeof(sx)) != 0)
     return -EFAULT;
   return 0;

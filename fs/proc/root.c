@@ -100,7 +100,7 @@ static int procfs_open(const char *path, int flags)
 	int ret;
 
 	if (proc_is_dir(path))
-		return (flags & IR0_O_DIRECTORY) ? 0 : -EISDIR;
+		return 0; /* to read: the VFS refused the other modes */
 	if (flags & IR0_O_DIRECTORY)
 		return proc_stat(path, &(stat_t){ 0 }) == 0 ? -ENOTDIR : -ENOENT;
 	if (cred)

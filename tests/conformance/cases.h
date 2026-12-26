@@ -543,6 +543,9 @@ CONF_CASE(inet6_raw_icmpv6)
 CONF_CASE(inet6_udp_frag_send)
 CONF_CASE(inet6_cmsg_send)
 CONF_CASE(sock_ip_cmsg_send)
+CONF_CASE(stat_statx_mount)
+CONF_CASE(stat_pseudo_inode_numbers)
+CONF_CASE(procfs_mounts_order)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

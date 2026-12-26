@@ -154,6 +154,9 @@ struct mnt_namespace *task_get_mnt_ns(struct process *p);
 #define IR0_MS_PROPAGATION \
     (IR0_MS_UNBINDABLE | IR0_MS_PRIVATE | IR0_MS_SLAVE | IR0_MS_SHARED)
 
+/* The mnt_id of the mount that holds @path (0: none); is @path its root? */
+int vfs_path_mount_id(const char *path, int *at_root);
+
 int vfs_remount(const char *path, unsigned long flags);
 
 /*
