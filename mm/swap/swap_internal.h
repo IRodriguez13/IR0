@@ -58,6 +58,8 @@ struct ir0_swap_area
 	size_t nextent;
 };
 
+/* Have the buffer the clusters of a request go through: 0 or -ENOMEM. */
+int ir0_swap_cluster_init(void);
 struct ir0_swap_area *ir0_swap_area_at(unsigned type);
 unsigned ir0_swap_area_count(void);
 /* Count one page moved in (1) or out (0) of swap, for /proc/vmstat. */

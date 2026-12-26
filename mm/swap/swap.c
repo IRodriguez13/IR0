@@ -217,6 +217,7 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 	struct ir0_swap_area *slot = NULL;
 	size_t bitmap_bytes;
 	unsigned i;
+	int rc;
 
 	if (!path || path[0] == '\0' || !extents || nextent == 0)
 		return -EINVAL;
@@ -226,6 +227,9 @@ int ir0_swap_area_install(const char *path, int kind, int flags, dev_t dev,
 		return -EINVAL;
 	if (dev == 0)
 		return -ENODEV;
+	rc = ir0_swap_cluster_init();
+	if (rc < 0)
+		return rc;
 
 	irq_flags = ir0_spin_lock_irqsave(&swap_area_lock);
 	for (i = 0; i < IR0_SWAP_MAX_AREAS; i++)

@@ -8,6 +8,7 @@
  */
 
 #include "swap_internal.h"
+#include <ir0/kmem.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/page.h>
 #include <ir0/paging.h>
@@ -18,6 +19,10 @@
 #include <ir0/mutex.h>
 #include <string.h>
 #include <ir0/tlb_sync.h>
+
+/* Pages one swap request moves (Linux SWAP_CLUSTER_MAX, and readahead's window). */
+#define SWAP_CLUSTER 32U
+#define SWAP_READAHEAD 8U
 
 #ifndef TEST_HOST
 
@@ -43,17 +48,29 @@ int ir0_swap_drop_pte(uint64_t pte)
 	return ir0_swap_slot_put(type, offset);
 }
 
-/* Pages one swap request moves (Linux SWAP_CLUSTER_MAX, and readahead's window). */
-#define SWAP_CLUSTER 32U
-#define SWAP_READAHEAD 8U
-
 /*
  * The pages of a request go through here, so a run of slots is one
- * request whatever frames hold them.
+ * request whatever frames hold them. The first swapon allocates it and it
+ * stays: reclaim cannot allocate, and a swap entry needs an area.
  */
 static DEFINE_MUTEX(swap_cluster_lock);
-static uint8_t swap_cluster_buf[SWAP_CLUSTER * PAGE_SIZE_4KB]
-	__attribute__((aligned(PAGE_SIZE_4KB)));
+static uint8_t *swap_cluster_buf;
+
+int ir0_swap_cluster_init(void)
+{
+	int rc = 0;
+
+	mutex_lock(&swap_cluster_lock);
+	if (!swap_cluster_buf)
+	{
+		swap_cluster_buf = kmalloc_aligned((size_t)SWAP_CLUSTER * PAGE_SIZE_4KB,
+						   PAGE_SIZE_4KB);
+		if (!swap_cluster_buf)
+			rc = -ENOMEM;
+	}
+	mutex_unlock(&swap_cluster_lock);
+	return rc;
+}
 
 /* The entry of @va when its page may go to swap, else NULL. */
 static uint64_t *swap_candidate(mm_struct_t *mm, uintptr_t va)
@@ -424,6 +441,11 @@ int ir0_swap_drain_area(unsigned type)
 }
 
 #else /* TEST_HOST */
+
+int ir0_swap_cluster_init(void)
+{
+	return 0;
+}
 
 int ir0_swap_dup_pte(uint64_t pte)
 {
