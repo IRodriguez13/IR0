@@ -32,9 +32,12 @@ dbgshell / `debug_bins/` path was **removed** (2026-07-25); see
 | Bare-metal milestone | `/etc/ir0-baremetal-booted` | `kernel/boot/boot_init.c` (`boot_rootfs_init`) |
 | Userspace | ELF load + schedule | `fs/binfmt_elf.c` (`kexecve`) |
 
-**Early paging (`boot_x64.asm`):** identity map 0–48 MiB with 2 MiB pages;
-optional framebuffer window at `0xFD000000`. Stack at `0x8FF00`; Multiboot info
-in `RDI` for `kmain`.
+**Early paging (`boot_x64.asm`):** the first 512 MiB of RAM twice, with 2 MiB
+pages: at 0 and at `0xffffffff80000000`, where the image is linked. The 32-bit
+entry uses load addresses and jumps to the linked ones once paging is on. The
+stack is 64 KiB of BSS; Multiboot info goes in `RDI` for `kmain`. `early_init()`
+drops the low mapping, and of the high one all but the image
+(`x86_boot_identity_drop()`); an AP starts on a root of its own that keeps it.
 
 ## 3. Data flow
 
@@ -43,7 +46,7 @@ GRUB → boot_x64.asm
          → kmain(multiboot_info) → set_boot_params(MULTIBOOT1, info)
               → ir0_cmdline_apply_log_profile / early_init
                  (GDT + TSS + early IDT)
-              → heap_init (0x800000)
+              → heap_init (24 MiB after the image)
               → [CONFIG_ENABLE_VBE] video_backend_init_from_multiboot
               → console_backend_init
               → pmm_init (32–48 MiB)
@@ -105,10 +108,10 @@ Mermaid source: `Documentation/mandocs/diagrams/boot.mmd`
 ## 8. Important invariants
 
 1. Multiboot magic must be `0x2BADB002` or boot halts with `"MN"` on VGA.
-2. The PMM must not hand out the RAM of the kernel heap (physical 8–32 MiB).
+2. The PMM must not hand out the RAM of the kernel heap (24 MiB after the image).
 3. `sti` runs only after IDT/PIC and syscall tables are initialized.
 4. If `schedule` returns after init handoff, `kmain` panics.
-5. The x86-64 kernel image runs at its physical address; heap, stacks and devices are in the kernel half.
+5. The low half of the addresses belongs to the process: the x86-64 kernel lives whole in the high one.
 6. Framed klog starts with the BOOT banner; every record carries `#sequence` and
    boot phase; timestamps stay `[    ?.???]` until monotonic clock
    ([`KLOG.md`](../../KLOG.md)).

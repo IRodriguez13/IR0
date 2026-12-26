@@ -32,9 +32,13 @@ habilitación de syscalls/IRQ, y `kexecve("/sbin/init")` (runit desde
 | Milestone bare-metal | `/etc/ir0-baremetal-booted` | `kernel/boot/boot_init.c` (`boot_rootfs_init`) |
 | Userspace | Carga ELF + schedule | `fs/binfmt_elf.c` (`kexecve`) |
 
-**Paginación temprana (`boot_x64.asm`):** mapa de identidad 0–48 MiB con páginas
-de 2 MiB; ventana opcional de framebuffer en `0xFD000000`. Pila en `0x8FF00`;
-información Multiboot en `RDI` para `kmain`.
+**Paginación temprana (`boot_x64.asm`):** los primeros 512 MiB de RAM dos veces,
+con páginas de 2 MiB: en 0 y en `0xffffffff80000000`, donde está enlazada la
+imagen. La entrada de 32 bits usa direcciones de carga y salta a las de enlace
+al activar la paginación. La pila son 64 KiB del BSS; la información Multiboot va
+en `RDI` para `kmain`. `early_init()` quita el mapeo bajo y, del alto, todo menos
+la imagen (`x86_boot_identity_drop()`); un AP arranca con una raíz propia que lo
+conserva.
 
 ## 3. Flujo de datos
 
@@ -42,7 +46,7 @@ información Multiboot en `RDI` para `kmain`.
 GRUB → boot_x64.asm
          → kmain(multiboot_info) → set_boot_params(MULTIBOOT1, info)
               → early_init
-              → heap_init (0x800000)
+              → heap_init (24 MiB después de la imagen)
               → [CONFIG_ENABLE_VBE] video_backend_init_from_multiboot
               → console_backend_init
               → pmm_init (32–48 MiB)
@@ -97,10 +101,10 @@ Fuente Mermaid: `Documentation/mandocs/diagrams/boot.mmd`
 ## 8. Invariantes importantes
 
 1. La magia Multiboot debe ser `0x2BADB002` o el arranque se detiene con `"MN"` en VGA.
-2. El pool PMM (`0x2000000`–`0x3000000`) no debe solaparse con el heap del kernel (`0x800000`–`0x2000000`).
+2. La RAM reservada llega hasta el final del heap del kernel, que sigue a la imagen; el PMM reparte el resto.
 3. `sti` solo corre tras init de IDT/PIC y tablas de syscall.
 4. Si `schedule` retorna tras el handoff de init, `kmain` entra en pánico.
-5. No hay VA separada de kernel en higher-half; el mapa de identidad de arranque sirve a kernel y usuario temprano.
+5. La mitad baja de las direcciones es del proceso: el kernel vive entero en la alta.
 
 ## 9. Consejos de depuración
 

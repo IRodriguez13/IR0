@@ -21,7 +21,7 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 | Capa | Archivo | Rol |
 |------|---------|-----|
 | PMM | `mm/alloc/pmm.c` | Bitmap de frames 4 KiB (`pmm_alloc_frame`, `pmm_free_frame`) |
-| Heap | `mm/alloc/allocator.c` | Allocador boundary-tag en `0x800000`, 24 MiB |
+| Heap | `mm/alloc/allocator.c` | Allocador boundary-tag, 24 MiB después de la imagen del kernel (x86-64) |
 | kmem | `mm/alloc/kmem.c` | `kmalloc`/`kfree` → `alloc()` |
 | Paging | `mm/paging/paging.c` | `map_page_in_directory`, mapas user/supervisor, auditoría OOM |
 | Política OOM | `mm/reclaim/oom.c` | Badness/eligibilidad pura y orden determinista de víctimas |
@@ -33,17 +33,22 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 
 ```text
   x86-64, espacio de direcciones de un proceso
-  0 ─────────────── 4 MiB     imagen del kernel (supervisor, desde 1 MiB)
-  4 MiB …                     programa: imagen ELF y después su heap (brk)
+  0                            nunca mapeada (punteros nulos)
+  4 KiB …                      programa: imagen ELF (0x400000 por defecto) y
+                               después su heap (brk); debajo de 64 KiB mmap(2)
+                               pide CAP_SYS_RAWIO
   USER_MMAP_START  0x20000000  arena mmap, se llena de arriba hacia abajo
   tope pila user   0x7FFFF000
-  0xffff8880_00000000          mapa directo de toda la RAM; el heap del kernel
-                               es la RAM física 8–32 MiB, usada por ahí
+  0xffff8880_00000000          mapa directo de toda la RAM; el heap del kernel,
+                               los 24 MiB de RAM que siguen a la imagen, se
+                               usa por ahí
+  0xffffffff_80000000          imagen del kernel, en esta dirección más la
+                               física donde se carga (1 MiB)
 ```
 
 ## 3. Flujo de datos
 
-**Asignación kernel:** `kmalloc` → `alloc()` en los 8–32 MiB físicos, por el mapa directo.
+**Asignación kernel:** `kmalloc` → `alloc()` en los 24 MiB de RAM que siguen a la imagen del kernel, por el mapa directo.
 
 **Puesta en marcha de proceso user (ELF):**
 

@@ -24,7 +24,7 @@ PML4s for user processes.
 | Layer | File | Role |
 |-------|------|------|
 | PMM | `mm/alloc/pmm.c` | 4 KiB frame bitmap + per-frame refcount (`pmm_alloc_frame`, `pmm_frame_get`/`put`, `pmm_free_frame` ≡ put) |
-| Heap | `mm/alloc/allocator.c` | Boundary-tag allocator at `0x800000`, 24 MiB |
+| Heap | `mm/alloc/allocator.c` | Boundary-tag allocator, 24 MiB after the kernel image (x86-64) |
 | kmem | `mm/alloc/kmem.c` | `kmalloc`/`kfree` → `alloc()` |
 | Paging | `mm/paging/paging.c` | `map_page_in_directory`, fork share-on-fork (`PAGE_COW`), OOM audit |
 | Fault | `arch/x86-64/sources/fault.c` | Lazy heap/stack fill; write-fault COW break |
@@ -36,17 +36,22 @@ PML4s for user processes.
 
 ```text
   x86-64, process address space
-  0 ─────────────── 4 MiB     kernel image (supervisor, 1 MiB up)
-  4 MiB …                     program: ELF image, then its heap (brk)
+  0                            never mapped (null pointers)
+  4 KiB …                      program: ELF image (0x400000 by default), then
+                               its heap (brk); below 64 KiB mmap(2) asks for
+                               CAP_SYS_RAWIO
   USER_MMAP_START  0x20000000  mmap arena, filled from the top down
   user stack top   0x7FFFF000
-  0xffff8880_00000000          direct map of all RAM; the kernel heap is
-                               physical 8–32 MiB, used through it
+  0xffff8880_00000000          direct map of all RAM; the kernel heap, the
+                               24 MiB of RAM after the image, is used
+                               through it
+  0xffffffff_80000000          kernel image, at this address plus the
+                               physical one it is loaded at (1 MiB)
 ```
 
 ## 3. Data flow
 
-**Kernel allocation:** `kmalloc` → `alloc()` on physical 8–32 MiB, through the direct map.
+**Kernel allocation:** `kmalloc` → `alloc()` on the 24 MiB of RAM after the kernel image, through the direct map.
 
 **User process bring-up (ELF):**
 

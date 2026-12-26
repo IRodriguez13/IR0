@@ -58,8 +58,18 @@ atomic instructions live under `arch/<isa>/` behind `<ir0/arch_mm.h>`,
 - `execve` maps each PT_LOAD as a private mapping of the file; a page is read on
   the first access. BSS, heap, stack and vDSO are ordinary regions of
   `mm->mmap_list`, which is sorted by address. A fault without a region is SIGSEGV.
-- A process root holds no kernel page above 4 MiB on x86-64: the kernel heap is
-  used through the direct map. Devices get addresses from `virt_to_phys()`.
+- The low half of a process root holds only what the process mapped. On x86-64
+  the kernel image is linked at `0xffffffff80000000` plus its load address
+  (1 MiB), as Linux `__START_KERNEL_map`, and the kernel heap (24 MiB of RAM
+  after the image) is used through the direct map. Devices get addresses from
+  `virt_to_phys()`, which knows both ranges; firmware tables and device memory
+  are read through `ioremap()`: no low address is mapped once `early_init()` ran.
+- The x86-64 image may grow to 512 MiB (`linker.ld`, what the boot page tables
+  map). The 8237 DMA buffers of the Sound Blaster are in its BSS and need to
+  stay below 16 MiB.
+- `mmap(2)` takes any address from 64 KiB up (Linux `vm.mmap_min_addr`), and
+  from 4 KiB with `CAP_SYS_RAWIO`; page 0 is never mapped. ARM64 and hosted
+  still start at 4 MiB (`mm_user_va_start()`).
 
 ## Page-fault policy notes (2026-09-01)
 
