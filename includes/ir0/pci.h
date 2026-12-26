@@ -25,6 +25,13 @@ uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset
 void pci_config_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset,
 		      uint32_t value);
 
+/*
+ * pci_intx - Let a function raise its INTx line, or not (Linux pci_intx()).
+ * A driver that polls turns it off: the line may be another card's too, and
+ * nobody would lower what this one raises.
+ */
+void pci_intx(uint8_t bus, uint8_t slot, uint8_t func, int enable);
+
 struct device;
 
 /*

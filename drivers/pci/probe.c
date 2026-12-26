@@ -29,6 +29,8 @@
 #define PCI_INTERRUPT_LINE	0x3c
 #define PCI_CONFIG_SIZE		256
 #define PCI_COMMAND_DECODE	0x3u		/* I/O and memory space */
+#define PCI_COMMAND_INTX_DISABLE 0x400u
+#define PCI_COMMAND_MASK	0xffffu		/* the status half clears on ones */
 #define PCI_HEADER_BRIDGE	1
 #define PCI_HEADER_MULTI	0x80u
 #define PCI_BAR_IO		0x1u
@@ -301,6 +303,17 @@ static struct device *pci_bus_parent(uint8_t bus)
 			return &p->dev;
 	}
 	return &pci_root;
+}
+
+void pci_intx(uint8_t bus, uint8_t slot, uint8_t func, int enable)
+{
+	uint32_t command = pci_config_read(bus, slot, func, PCI_COMMAND) & PCI_COMMAND_MASK;
+
+	if (enable)
+		command &= ~PCI_COMMAND_INTX_DISABLE;
+	else
+		command |= PCI_COMMAND_INTX_DISABLE;
+	pci_config_write(bus, slot, func, PCI_COMMAND, command);
 }
 
 static void pci_scan_function(uint8_t bus, uint8_t slot, uint8_t func)

@@ -545,6 +545,8 @@ void nvme_probe(void)
 				cmd = nvme_pci_read(bus, slot, func, 0x04);
 				cmd |= 0x6; /* bus master + memory */
 				nvme_pci_write(bus, slot, func, 0x04, cmd);
+				/* Completions are polled: nobody acknowledges the line. */
+				pci_intx(bus, slot, func, 0);
 
 				bar0 = nvme_pci_read(bus, slot, func, 0x10);
 				if ((bar0 & 0x6u) == 0x4u)
