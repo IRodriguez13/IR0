@@ -131,7 +131,23 @@ static const struct file_operations drm_render_fops = {
 	.mmap = drm_chr_mmap,
 };
 
-static struct class drm_class = { .name = "drm" };
+/* Linux's drm_minor device type, by which udev's listeners find cards. */
+static ssize_t drm_uevent(struct device *dev, char *buf, size_t size)
+{
+	(void)dev;
+	return snprintf(buf, size, "DEVTYPE=drm_minor\n");
+}
+
+static struct class drm_class = { .name = "drm", .dev_uevent = drm_uevent };
+
+int drm_sysfs_hotplug_event(struct drm_device *dev)
+{
+	static const char *const envp[] = { "HOTPLUG=1", NULL };
+
+	if (!dev->kdev)
+		return -ENODEV;
+	return kobject_uevent_env(&dev->kdev->kobj, KOBJ_CHANGE, envp);
+}
 
 /* /dev/dri/renderD<128 + @i>; a card works without it. */
 static void drm_render_register(struct drm_device *dev, int i)

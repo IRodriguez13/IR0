@@ -106,6 +106,13 @@ impl Device {
         from_c(unsafe { bindings::drm_client_setup(self.0.get()) })
     }
 
+    /// The modes of its outputs changed (after register()): clients that
+    /// listen to udev ask for them again.
+    pub fn hotplug_event(&'static self) -> Result {
+        // SAFETY: the device lives for ever and is registered.
+        from_c(unsafe { bindings::drm_sysfs_hotplug_event(self.0.get()) })
+    }
+
     /// N of /dev/dri/cardN, once registered.
     pub fn index(&self) -> i32 {
         // SAFETY: see the Sync impl.
@@ -129,6 +136,13 @@ impl Output {
     pub fn set_mode(&self, width: u32, height: u32) {
         // SAFETY: the connector is part of this output, which lives for ever.
         unsafe { bindings::drm_connector_set_mode(&mut (*self.0.get()).connector, width, height) }
+    }
+
+    /// After set_mode(): the standard sizes too, on a display that shows
+    /// any size (once added to its device).
+    pub fn add_standard_modes(&self) {
+        // SAFETY: as in set_mode(); add_output() gave the connector its device.
+        unsafe { bindings::drm_add_modes_noedid(&mut (*self.0.get()).connector) }
     }
 }
 

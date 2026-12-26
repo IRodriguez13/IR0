@@ -116,11 +116,12 @@ static struct net *device_net(const struct device *dev)
 /*
  * Linux kobject_uevent_env(): tell NETLINK_KOBJECT_UEVENT's kernel group
  * that @action happened to @dev: "<action>@<devpath>", then ACTION,
- * DEVPATH, SUBSYSTEM, the variables of its uevent file, @extra (NULL or
- * one "NAME=value") and SEQNUM, each ending in a NUL. The listeners of
- * every network namespace hear it, or those of the device's.
+ * DEVPATH, SUBSYSTEM, the variables of its uevent file, those of @envp
+ * (NULL, or "NAME=value" strings up to a NULL) and SEQNUM, each ending in
+ * a NUL. The listeners of every network namespace hear it, or those of the
+ * device's.
  */
-static int device_uevent(struct device *dev, const char *action, const char *extra)
+static int device_uevent(struct device *dev, const char *action, const char *const envp[])
 {
 	const char *subsystem = dev_subsystem(dev);
 	char *buf;
@@ -157,8 +158,8 @@ static int device_uevent(struct device *dev, const char *action, const char *ext
 		goto out;
 	for (i = 0; i < vars; i++)
 		buf[len++] = path[i] == '\n' ? '\0' : path[i];
-	if (extra && len < UEVENT_BUFFER_SIZE)
-		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "%s", extra) + 1;
+	for (; envp && *envp && len < UEVENT_BUFFER_SIZE; envp++)
+		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "%s", *envp) + 1;
 	mutex_lock(&uevent_lock);
 	if (len < UEVENT_BUFFER_SIZE)
 		len += (size_t)snprintf(buf + len, UEVENT_BUFFER_SIZE - len, "SEQNUM=%llu",
@@ -174,13 +175,18 @@ out:
 	return ret;
 }
 
-int kobject_uevent(struct kobject *kobj, enum kobject_action action)
+int kobject_uevent_env(struct kobject *kobj, enum kobject_action action, const char *const envp[])
 {
 	static const char *const names[] = {
 		[KOBJ_ADD] = "add", [KOBJ_REMOVE] = "remove", [KOBJ_CHANGE] = "change",
 	};
 
-	return device_uevent(kobj_to_dev(kobj), names[action], NULL);
+	return device_uevent(kobj_to_dev(kobj), names[action], envp);
+}
+
+int kobject_uevent(struct kobject *kobj, enum kobject_action action)
+{
+	return kobject_uevent_env(kobj, action, NULL);
 }
 
 /*
@@ -194,6 +200,7 @@ static ssize_t uevent_store(struct kobject *kobj, const struct attribute *attr, 
 	static const char *const actions[] = {
 		"add", "remove", "change", "move", "online", "offline", "bind", "unbind",
 	};
+	static const char *const synth[] = { "SYNTH_UUID=0", NULL };
 	size_t n = 0;
 	size_t i;
 	int ret;
@@ -213,7 +220,7 @@ static ssize_t uevent_store(struct kobject *kobj, const struct attribute *attr, 
 		n++;
 	if (n < count)
 		return -EINVAL;
-	ret = device_uevent(kobj_to_dev(kobj), actions[i], "SYNTH_UUID=0");
+	ret = device_uevent(kobj_to_dev(kobj), actions[i], synth);
 	return ret ? ret : (ssize_t)count;
 }
 
@@ -362,7 +369,11 @@ int device_rename(struct device *dev, const char *name)
 	if (!ret)
 		ret = kobject_rename(&dev->kobj, name);
 	if (!ret)
-		(void)device_uevent(dev, "move", old);
+	{
+		const char *const envp[] = { old, NULL };
+
+		(void)device_uevent(dev, "move", envp);
+	}
 	kfree(old);
 	return ret;
 }

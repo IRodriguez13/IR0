@@ -108,6 +108,27 @@ qemu-system-x86_64 ... \
 Then in guest: `ifconfig`, `route`, `ping -c 3 10.0.2.2` (user-net gateway).
 Default product images often use RTL8139; virtio-net is the alternate NIC path.
 
+## virtio-gpu display size
+
+The host's display is the preferred mode of `Virtual-1`; the standard VESA
+sizes follow it, since IR0 does not read the EDID. When the host changes the
+display (`VIRTIO_GPU_EVENT_DISPLAY`), the `virtio_gpu` thread asks for its size
+again and sends the `change` uevent of `card0` with `HOTPLUG=1`, as Linux does.
+What to do with it is the desktop's: Xorg lists the new mode, and `xrandr
+--output Virtual-1 --auto` or a settings daemon takes it. The text console keeps
+its size.
+
+QEMU's display says how large that is:
+
+| Display | Size the guest is told |
+|---------|------------------------|
+| `-display none`, VNC, SDL | `xres`x`yres` of the device (1280x800) until the viewer resizes |
+| `-display gtk` | its window, 640x480 when it opens; a Linux guest gets the same |
+
+`make run` opens an SDL window for that reason (`IR0_DISPLAY=gtk` for the other).
+
+Tests: `drm_display_hotplug` (conformance), `make smoke-x86-boot-screen`.
+
 ## virtio-console ports (host channels, clipboard)
 
 `drivers/virtio/console.rs` drives virtio-serial devices with

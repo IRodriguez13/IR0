@@ -10,6 +10,7 @@ use crate::drm;
 use crate::errno::{Result, EINVAL, EIO, ENODEV, ENOSPC};
 use crate::klog;
 use crate::sync::Mutex;
+use crate::task;
 use crate::virtio::{Buf, Channel, Transport, Wait};
 
 const QUEUE_SIZE: u16 = 64;
@@ -19,7 +20,12 @@ const CONTROLQ: usize = 0;
 const CURSORQ: usize = 1;
 /// The host answers each command or the device is gone.
 const TIMEOUT_NS: u64 = 5_000_000_000;
+/// struct virtio_gpu_config: events_read, events_clear, num_scanouts.
+const CONFIG_EVENTS_READ: usize = 0;
+const CONFIG_EVENTS_CLEAR: usize = 4;
 const CONFIG_NUM_SCANOUTS: usize = 8;
+/// The host's displays changed: a window of another size, for one.
+const EVENT_DISPLAY: u32 = 1;
 const MAX_SCANOUTS: usize = 16;
 /// A command and its response each fit one page.
 const MSG_MAX: usize = 4096;
@@ -193,6 +199,41 @@ pub fn mode(scanout: usize) -> Option<Mode> {
     GPU.scanouts.lock().get(scanout).copied().flatten()
 }
 
+/// What the host offers on each output: its mode first, then any other size.
+fn update_outputs(count: usize) {
+    for (i, output) in OUTPUTS.iter().enumerate().take(count.min(MAX_OUTPUTS)) {
+        let m = mode(i).unwrap_or_default();
+        output.set_mode(m.width, m.height);
+        output.add_standard_modes();
+        if m.width != 0 {
+            klog::info(c"VIRTIO", format_args!("gpu: scanout {i} {}x{}", m.width, m.height));
+        }
+    }
+}
+
+/// The host's displays changed (Linux virtio_gpu_config_changed_work_func()).
+/// The event is cleared before the question, so one that comes meanwhile
+/// asks again.
+fn display_changed() -> Result {
+    if GPU.channel.config_read32(CONFIG_EVENTS_READ)? & EVENT_DISPLAY == 0 {
+        return Ok(());
+    }
+    GPU.channel.config_write32(CONFIG_EVENTS_CLEAR, EVENT_DISPLAY)?;
+    let count = (GPU.channel.config_read32(CONFIG_NUM_SCANOUTS)? as usize).min(MAX_SCANOUTS);
+    read_display_info(count)?;
+    update_outputs(count);
+    CARD.hotplug_event()
+}
+
+extern "C" fn config_worker() {
+    loop {
+        if let Err(err) = display_changed() {
+            klog::error(c"VIRTIO", format_args!("gpu: display change: error {}", err.to_c()));
+        }
+        GPU.channel.wait_config_change();
+    }
+}
+
 /// The one virtio-gpu IR0 drives; a second device is refused.
 pub fn probe(transport: Transport) -> Result {
     if BOUND.swap(true, Ordering::AcqRel) {
@@ -214,20 +255,20 @@ pub fn probe(transport: Transport) -> Result {
     let count = (transport.config_read32(CONFIG_NUM_SCANOUTS) as usize).min(MAX_SCANOUTS);
     CARD.set_parent(transport.sysfs_device());
     *GPU.messages.lock() = Some(messages);
-    GPU.channel.start(transport, &[QUEUE_SIZE, CURSOR_QUEUE_SIZE], c"virtio-gpu")?;
+    GPU.channel.start_with_config(transport, &[QUEUE_SIZE, CURSOR_QUEUE_SIZE], c"virtio-gpu")?;
     read_display_info(count)?;
-    for (i, output) in OUTPUTS.iter().enumerate().take(count.min(MAX_OUTPUTS)) {
+    for output in OUTPUTS.iter().take(count.min(MAX_OUTPUTS)) {
         CARD.add_output(output, &FORMATS, &CURSOR_FORMATS)?;
-        let m = mode(i).unwrap_or_default();
-        output.set_mode(m.width, m.height);
-        if m.width != 0 {
-            klog::info(c"VIRTIO", format_args!("gpu: scanout {i} {}x{}", m.width, m.height));
-        }
     }
+    update_outputs(count);
     CARD.register()?;
     klog::info(c"VIRTIO", format_args!("gpu: /dev/dri/card{}", CARD.index()));
     // Without fbdev emulation the card still works for KMS clients.
     let _ = CARD.client_setup();
+    // Without the thread it works too, with the modes it has now.
+    if task::spawn_kernel(c"virtio_gpu", config_worker).is_err() {
+        klog::error(c"VIRTIO", format_args!("gpu: display changes are not followed"));
+    }
     Ok(())
 }
 

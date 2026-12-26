@@ -78,6 +78,8 @@ enum kobject_action
  * the device of @kobj; every kobject with events is a device's. 0 or -errno.
  */
 int kobject_uevent(struct kobject *kobj, enum kobject_action action);
+/* The same with more variables: @envp, "NAME=value" strings up to a NULL. */
+int kobject_uevent_env(struct kobject *kobj, enum kobject_action action, const char *const envp[]);
 
 /* The devices that exist from boot (Linux driver_init()): the CPUs. */
 void driver_init(void);

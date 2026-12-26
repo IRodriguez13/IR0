@@ -69,6 +69,12 @@ int drm_dev_register(struct drm_device *dev);
  * /dev/fbN and the console show its first connected output.
  */
 int drm_client_setup(struct drm_device *dev);
+/*
+ * Connectors or modes of a registered @dev changed: tell udev's listeners,
+ * who ask for them again (Linux drm_sysfs_hotplug_event()). The console
+ * keeps its mode; a buffer of another size is not made for it. 0 or -errno.
+ */
+int drm_sysfs_hotplug_event(struct drm_device *dev);
 
 /* drm_core_check_feature - Does @dev's driver have @feature? */
 static inline int drm_core_check_feature(const struct drm_device *dev,

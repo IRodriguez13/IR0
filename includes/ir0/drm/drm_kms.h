@@ -175,7 +175,7 @@ struct drm_encoder
 #define connector_status_connected 1
 #define connector_status_disconnected 2
 
-#define DRM_CONNECTOR_MAX_MODES 8
+#define DRM_CONNECTOR_MAX_MODES 32
 
 struct drm_connector
 {
@@ -258,3 +258,10 @@ void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *
  */
 void drm_connector_set_mode(struct drm_connector *connector, uint32_t width,
 			    uint32_t height);
+
+/*
+ * drm_add_modes_noedid - After drm_connector_set_mode(), also offer the
+ * standard VESA sizes the device takes, for a virtual display that shows any
+ * size and has no EDID to list them (Linux drm_add_modes_noedid()).
+ */
+void drm_add_modes_noedid(struct drm_connector *connector);

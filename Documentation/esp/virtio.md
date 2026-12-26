@@ -48,6 +48,27 @@ el puerto `com.redhat.spice.0` y `spice-vdagent` en el guest; la pantalla de QEM
 tiene que pasarlo al host (VNC y D-Bus sí; GTK sólo si se compiló con
 `--enable-gtk-clipboard`; el paquete 8.2.2 de Ubuntu no lo está).
 
+## Tamaño de pantalla de virtio-gpu
+
+La pantalla del host es el modo preferido de `Virtual-1`; la siguen los tamaños
+VESA estándar, porque IR0 no lee el EDID. Cuando el host cambia la pantalla
+(`VIRTIO_GPU_EVENT_DISPLAY`), el hilo `virtio_gpu` vuelve a pedir el tamaño y
+manda el uevent `change` de `card0` con `HOTPLUG=1`, como Linux. Qué hacer con
+él es cosa del escritorio: Xorg lista el modo nuevo, y lo toma `xrandr --output
+Virtual-1 --auto` o un demonio de configuración. La consola de texto conserva su
+tamaño.
+
+La ventana de QEMU dice cuánto mide:
+
+| Pantalla | Tamaño que recibe el guest |
+|----------|----------------------------|
+| `-display none`, VNC, SDL | `xres`x`yres` del dispositivo (1280x800) hasta que el visor la redimensiona |
+| `-display gtk` | su ventana, 640x480 al abrir; un guest Linux recibe lo mismo |
+
+Por eso `make run` abre una ventana SDL (`IR0_DISPLAY=gtk` para la otra).
+
+Pruebas: `drm_display_hotplug` (conformance), `make smoke-x86-boot-screen`.
+
 ## Chaos de sesión
 
 `make smoke-session-chaos`: login + `/dev/*` + pipes + tmpfs + 9p R/W.

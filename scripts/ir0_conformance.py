@@ -282,13 +282,18 @@ def x64_nic_args() -> list[str]:
 
 def vport_args(ports: Path, device: str) -> list[str]:
     """A virtio-serial device for the virtio_port cases: ports 1 and 2 are
-    the two ends of one host socket, nobody is connected to port 3's."""
-    pair, alone = ports / "pair", ports / "alone"
+    the two ends of one host socket, nobody is connected to port 3's. Port 4
+    is a viewer of the virtio-gpu "gpu0" over QEMU's VNC server, for the
+    case that resizes its window; the server is up after the ports, hence
+    reconnect."""
+    pair, alone, vnc = ports / "pair", ports / "alone", ports / "vnc"
     argv = ["-device", f"{device},id=vports",
             "-chardev", f"socket,id=vport1,path={pair},server=on,wait=off",
             "-chardev", f"socket,id=vport2,path={pair}",
-            "-chardev", f"socket,id=vport3,path={alone},server=on,wait=off"]
-    for nr in (1, 2, 3):
+            "-chardev", f"socket,id=vport3,path={alone},server=on,wait=off",
+            "-chardev", f"socket,id=vport4,path={vnc},reconnect=1",
+            "-vnc", f"unix:{vnc},display=gpu0"]
+    for nr in (1, 2, 3, 4):
         argv += ["-device", f"virtserialport,bus=vports.0,nr={nr},"
                  f"chardev=vport{nr},name=org.ir0.conf.{nr}"]
     return argv
@@ -348,7 +353,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                      "-device", "virtio-9p-pci,fsdev=conf9p,mount_tag=conf9p,"
                      "disable-legacy=on"]
             # A GPU for the DRM cases, a tablet for the absolute pointer one.
-            argv += ["-device", "virtio-gpu-pci",
+            argv += ["-device", "virtio-gpu-pci,id=gpu0",
                      "-device", "virtio-tablet-pci,disable-legacy=on"]
             # First virtio disk: a partition whose numbers are also vport0p1's.
             # Then the blank swap disk, which the pressure case looks for.
@@ -411,7 +416,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         # The 9p share and a GPU, after the disks so they keep vda..vdc.
         argv += ["-fsdev", f"local,id=conf9p,path={share},security_model=none",
                  "-device", f"virtio-9p-device,fsdev=conf9p,mount_tag=conf9p,bus={VIRTIO_BUS[3]}",
-                 "-device", f"virtio-gpu-device,bus={VIRTIO_BUS[4]}"]
+                 "-device", f"virtio-gpu-device,id=gpu0,bus={VIRTIO_BUS[4]}"]
         # A blank disk for the swap pressure case, after the rest.
         argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
                  "-device", f"virtio-blk-device,drive=swap,bus={VIRTIO_BUS[5]}"]

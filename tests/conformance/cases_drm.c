@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
@@ -317,10 +318,36 @@ struct drm_mode_cursor2
 #define DRM_MODE_ATOMIC_TEST_ONLY 0x0100
 #define DRM_MODE_ATOMIC_ALLOW_MODESET 0x0400
 
+/* More modes than any connector of these machines has. */
+#define DRM_MODES 64
+
+/* The port whose other end is the VNC server of QEMU's virtio-gpu. */
+#define VNC_PORT "/dev/vport0p4"
+#define VNC_WAIT_MS 5000
+#define VNC_SET_DESKTOP_SIZE 251
+#define VNC_ENC_DESKTOP_SIZE_EXT (-308)
+#define UEVENT_KERNEL_GROUP 1
+#define NETLINK_KOBJECT_UEVENT_ 15
+
 #define BOCHS_FLUSH_FRAMES 16
 #define BOCHS_CURSOR_FLUSHES 256
 /* Uncached VRAM took 160 ms a 1280x800 frame under KVM; WC takes ~1 ms. */
 #define BOCHS_FLUSH_MAX_US 80000
+
+/* GETCONNECTOR with room for every mode; @mode is the first, the preferred. */
+static long drm_get_connector(long fd, struct drm_mode_get_connector *conn,
+			      struct drm_mode_modeinfo *mode)
+{
+	static struct drm_mode_modeinfo modes[DRM_MODES];
+	long ret;
+
+	conn->count_modes = DRM_MODES;
+	conn->modes_ptr = (unsigned long)modes;
+	ret = S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, conn);
+	if (ret == 0 && conn->count_modes > 0 && conn->count_modes <= DRM_MODES)
+		*mode = modes[0];
+	return ret;
+}
 
 int drm_card_version(void)
 {
@@ -414,11 +441,9 @@ int drm_kms_query(void)
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
 	CHECK(conn.connection == DRM_MODE_CONNECTED);
 	CHECK(conn.count_modes >= 1 && conn.count_encoders == 1);
-	conn.count_modes = 1;
-	conn.modes_ptr = (unsigned long)&mode;
 	conn.encoders_ptr = (unsigned long)&enc_id;
 	conn.count_props = 0;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
 	CHECK(mode.type & DRM_MODE_TYPE_PREFERRED);
 	CHECK(mode.hdisplay >= 640 && mode.vdisplay >= 480);
 	CHECK(mode.vrefresh == 60);
@@ -537,9 +562,7 @@ int drm_modeset(void)
 	res.encoder_id_ptr = (unsigned long)&encoder;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
 	conn.connector_id = connector;
-	conn.count_modes = 1;
-	conn.modes_ptr = (unsigned long)&mode;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
 
 	create.width = mode.hdisplay;
 	create.height = mode.vdisplay;
@@ -673,9 +696,7 @@ int drm_atomic_modeset(void)
 	/* fbdev keeps the console on the CRTC: these cases start from a dark one. */
 	EXPECT(drm_crtc_off(fd, crtc), 0);
 	conn.connector_id = connector;
-	conn.count_modes = 1;
-	conn.modes_ptr = (unsigned long)&mode;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
 
 	/* ATOMIC implies universal planes; atomic properties only for it. */
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_SET_CLIENT_CAP, &cc), 0);
@@ -833,9 +854,7 @@ int drm_page_flip(void)
 	/* fbdev keeps the console on the CRTC: these cases start from a dark one. */
 	EXPECT(drm_crtc_off(fd, crtc), 0);
 	conn.connector_id = connector;
-	conn.count_modes = 1;
-	conn.modes_ptr = (unsigned long)&mode;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
 	for (i = 0; i < 2; i++)
 	{
 		create.width = mode.hdisplay;
@@ -974,9 +993,7 @@ int drm_cursor(void)
 	res.encoder_id_ptr = (unsigned long)&encoder;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
 	conn.connector_id = connector;
-	conn.count_modes = 1;
-	conn.modes_ptr = (unsigned long)&mode;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
 	create.width = mode.hdisplay;
 	create.height = mode.vdisplay;
 	create.bpp = 32;
@@ -1490,9 +1507,7 @@ int drm_bochs_vga(void)
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
 	CHECK(res.count_crtcs == 1 && res.count_connectors == 1);
 	conn.connector_id = connector;
-	conn.count_modes = 1;
-	conn.modes_ptr = (unsigned long)&mode;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
 	CHECK(conn.connection == DRM_MODE_CONNECTED && conn.count_modes >= 1);
 	CHECK(mode.type & DRM_MODE_TYPE_PREFERRED);
 
@@ -1594,9 +1609,7 @@ int drm_bochs_flush_rate(void)
 	res.encoder_id_ptr = (unsigned long)&encoder;
 	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
 	conn.connector_id = connector;
-	conn.count_modes = 1;
-	conn.modes_ptr = (unsigned long)&mode;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn), 0);
+	EXPECT(drm_get_connector(fd, &conn, &mode), 0);
 	CHECK(conn.count_modes >= 1);
 
 	create.width = mode.hdisplay;
@@ -1656,6 +1669,184 @@ int drm_bochs_flush_rate(void)
 	CHECK(frame_us < BOCHS_FLUSH_MAX_US);
 
 	EXPECT(S2(SYS_munmap, px, create.size), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* The card of virtio-gpu, or -ENOENT. */
+static long drm_open_virtio(void)
+{
+	static const char *const cards[] = { "/dev/dri/card0", "/dev/dri/card1" };
+	unsigned int i;
+
+	for (i = 0; i < 2; i++)
+	{
+		struct drm_version v = { 0 };
+		char name[16] = "";
+		long fd = S4(SYS_openat, AT_FDCWD, cards[i], O_RDWR | O_CLOEXEC, 0);
+
+		if (fd < 0)
+			continue;
+		v.name = name;
+		v.name_len = sizeof(name) - 1;
+		if (S3(SYS_ioctl, fd, DRM_IOCTL_VERSION, &v) == 0 && rt_streq(name, "virtio_gpu"))
+			return fd;
+		S1(SYS_close, fd);
+	}
+	return -ENOENT;
+}
+
+/* Wait for @fd to be readable: its poll events, 0 after @ms. */
+static long drm_wait_in(long fd, long ms)
+{
+	struct pollfd p = { .fd = (int)fd, .events = POLLIN };
+	struct timespec ts = { ms / 1000, (ms % 1000) * 1000000 };
+	long n = S5(SYS_ppoll, &p, 1, &ts, 0, 8);
+
+	return n < 0 ? n : p.revents & POLLIN;
+}
+
+/* All of @len bytes from the VNC server. */
+static int vnc_read(long fd, void *buf, long len)
+{
+	long done = 0;
+	long n;
+
+	while (done < len)
+	{
+		if (drm_wait_in(fd, VNC_WAIT_MS) != POLLIN)
+			return 0;
+		n = S3(SYS_read, fd, (char *)buf + done, len - done);
+		if (n <= 0)
+			return 0;
+		done += n;
+	}
+	return 1;
+}
+
+/* RFB 3.8 (RFC 6143) up to ServerInit, without a password. */
+static int vnc_hello(long fd)
+{
+	static const unsigned char encodings[] = {
+		2, 0, 0, 1, 0xff, 0xff, (VNC_ENC_DESKTOP_SIZE_EXT >> 8) & 0xff,
+		VNC_ENC_DESKTOP_SIZE_EXT & 0xff,
+	};
+	static unsigned char b[256];
+
+	if (!vnc_read(fd, b, 12) || !rt_memeq(b, "RFB 003.", 8) ||
+	    S3(SYS_write, fd, "RFB 003.008\n", 12) != 12)
+		return 0;
+	/* Security types, "none" chosen, and its result. */
+	if (!vnc_read(fd, b, 1) || !vnc_read(fd, b + 1, b[0]) ||
+	    S3(SYS_write, fd, "\1", 1) != 1 || !vnc_read(fd, b, 4) || b[3] != 0)
+		return 0;
+	if (S3(SYS_write, fd, "\1", 1) != 1 || !vnc_read(fd, b, 24) || !vnc_read(fd, b + 24, b[23]))
+		return 0;
+	return S3(SYS_write, fd, encodings, sizeof(encodings)) == sizeof(encodings);
+}
+
+/* The viewer's window is @w x @h now, what QEMU tells the guest at once. */
+static int vnc_resize(long fd, unsigned int w, unsigned int h)
+{
+	unsigned char m[24] = { VNC_SET_DESKTOP_SIZE };
+
+	m[2] = m[16] = (unsigned char)(w >> 8);
+	m[3] = m[17] = (unsigned char)w;
+	m[4] = m[18] = (unsigned char)(h >> 8);
+	m[5] = m[19] = (unsigned char)h;
+	m[6] = 1;
+	return S3(SYS_write, fd, m, sizeof(m)) == sizeof(m);
+}
+
+/* @len bytes of NUL-ended variables have @var. */
+static int uevent_has(const char *buf, long len, const char *var)
+{
+	long at = 0;
+
+	while (at < len)
+	{
+		if (rt_streq(buf + at, var))
+			return 1;
+		at += (long)rt_strlen(buf + at) + 1;
+	}
+	return 0;
+}
+
+/* The hotplug event of a DRM card, as Xorg and mutter ask udev for it. */
+static int drm_wait_hotplug(long nl)
+{
+	static char buf[4096];
+	long end = rt_now_ms() + VNC_WAIT_MS;
+	long left;
+	long n;
+
+	while ((left = end - rt_now_ms()) > 0 && drm_wait_in(nl, left) == POLLIN)
+	{
+		n = S6(SYS_recvfrom, nl, buf, sizeof(buf) - 1, 0, 0, 0);
+		if (n <= 0)
+			return 0;
+		buf[n] = 0;
+		if (uevent_has(buf, n, "SUBSYSTEM=drm") && uevent_has(buf, n, "HOTPLUG=1"))
+			return uevent_has(buf, n, "ACTION=change") &&
+			       uevent_has(buf, n, "DEVTYPE=drm_minor");
+	}
+	return 0;
+}
+
+/*
+ * The host's window changes size after the driver came up (Linux
+ * virtio_gpu_config_changed_work_func()): a hotplug uevent follows and the
+ * connector prefers the new size. It also offers standard sizes, so that a
+ * small window does not leave the desktop with one mode.
+ */
+int drm_display_hotplug(void)
+{
+	static const unsigned int sizes[][2] = { { 1024, 768 }, { 1440, 896 } };
+	struct
+	{
+		unsigned short family, pad;
+		unsigned int pid, groups;
+	} addr = { AF_NETLINK, 0, 0, UEVENT_KERNEL_GROUP };
+	struct drm_mode_card_res res = { 0 };
+	struct drm_mode_get_connector conn = { 0 };
+	struct drm_mode_modeinfo mode = { 0 };
+	struct drm_mode_modeinfo first;
+	unsigned int crtcs[4], connectors[4], encoders[4];
+	unsigned int i;
+	long fd, nl, vnc;
+
+	fd = drm_open_virtio();
+	vnc = S4(SYS_openat, AT_FDCWD, VNC_PORT, O_RDWR | O_CLOEXEC, 0);
+	if (fd == -ENOENT || vnc == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0 && vnc >= 0);
+	res.count_crtcs = res.count_connectors = res.count_encoders = 4;
+	res.crtc_id_ptr = (unsigned long)crtcs;
+	res.connector_id_ptr = (unsigned long)connectors;
+	res.encoder_id_ptr = (unsigned long)encoders;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_GETRESOURCES, &res), 0);
+	conn.connector_id = connectors[0];
+	EXPECT(drm_get_connector(fd, &conn, &first), 0);
+
+	OK(nl, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT_));
+	EXPECT(S3(SYS_bind, nl, &addr, sizeof(addr)), 0);
+	CHECK(vnc_hello(vnc));
+	for (i = 0; i < 2; i++)
+	{
+		CHECK(vnc_resize(vnc, sizes[i][0], sizes[i][1]));
+		CHECK(drm_wait_hotplug(nl));
+		conn.count_encoders = conn.count_props = 0;
+		EXPECT(drm_get_connector(fd, &conn, &mode), 0);
+		CHECK(conn.connection == DRM_MODE_CONNECTED);
+		CHECK(mode.type & DRM_MODE_TYPE_PREFERRED);
+		CHECK(mode.hdisplay == sizes[i][0] && mode.vdisplay == sizes[i][1]);
+		CHECK(conn.count_modes > 1);
+	}
+	/* As it was, for the cases that follow. */
+	CHECK(vnc_resize(vnc, first.hdisplay, first.vdisplay));
+	CHECK(drm_wait_hotplug(nl));
+	EXPECT(S1(SYS_close, vnc), 0);
+	EXPECT(S1(SYS_close, nl), 0);
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

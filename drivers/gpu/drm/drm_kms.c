@@ -15,6 +15,8 @@
 #include <drm/drm_mode.h>
 #include <ir0/copy_user.h>
 #include <ir0/errno.h>
+#include <ir0/kmem.h>
+#include <ir0/mutex.h>
 #include <string.h>
 
 /* virtio-gpu's cursor and Linux's default limits for a virtual output. */
@@ -186,22 +188,63 @@ static void drm_cvt_mode(struct drm_display_mode *mode, uint32_t width,
 	mode->vsync_end = (uint16_t)(mode->vsync_start + vsync);
 	mode->vtotal = (uint16_t)vtotal;
 	mode->flags = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_NVSYNC;
-	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+	mode->type = DRM_MODE_TYPE_DRIVER;
 	snprintf(mode->name, sizeof(mode->name), "%ux%u", hdisplay, height);
 }
 
 void drm_connector_set_mode(struct drm_connector *connector, uint32_t width,
 			    uint32_t height)
 {
+	mutex_lock(&drm_modeset_lock);
 	if (!width || !height)
 	{
 		connector->status = connector_status_disconnected;
 		connector->mode_count = 0;
-		return;
 	}
-	drm_cvt_mode(&connector->modes[0], width, height);
-	connector->mode_count = 1;
-	connector->status = connector_status_connected;
+	else
+	{
+		drm_cvt_mode(&connector->modes[0], width, height);
+		connector->modes[0].type |= DRM_MODE_TYPE_PREFERRED;
+		connector->mode_count = 1;
+		connector->status = connector_status_connected;
+	}
+	mutex_unlock(&drm_modeset_lock);
+}
+
+/* The sizes of the VESA DMT modes at 60 Hz, larger first as Linux sorts them. */
+static const struct
+{
+	uint16_t width, height;
+} drm_dmt_sizes[] = {
+	{ 4096, 2160 }, { 2560, 1600 }, { 1920, 1440 }, { 1856, 1392 },
+	{ 1792, 1344 }, { 2048, 1152 }, { 1920, 1200 }, { 1920, 1080 },
+	{ 1600, 1200 }, { 1680, 1050 }, { 1400, 1050 }, { 1600, 900 },
+	{ 1280, 1024 }, { 1440, 900 }, { 1280, 960 }, { 1360, 768 },
+	{ 1280, 800 }, { 1280, 768 }, { 1280, 720 }, { 1024, 768 },
+	{ 800, 600 }, { 640, 480 },
+};
+
+_Static_assert(sizeof(drm_dmt_sizes) / sizeof(drm_dmt_sizes[0]) < DRM_CONNECTOR_MAX_MODES,
+	       "the preferred mode and every DMT size fit a connector");
+
+void drm_add_modes_noedid(struct drm_connector *connector)
+{
+	const struct drm_mode_config *config = &connector->dev->mode_config;
+	unsigned int i;
+
+	mutex_lock(&drm_modeset_lock);
+	for (i = 0; connector->mode_count && i < sizeof(drm_dmt_sizes) / sizeof(drm_dmt_sizes[0]); i++)
+	{
+		uint32_t w = drm_dmt_sizes[i].width;
+		uint32_t h = drm_dmt_sizes[i].height;
+
+		if (w > config->max_width || h > config->max_height ||
+		    connector->mode_count == DRM_CONNECTOR_MAX_MODES ||
+		    (w == connector->modes[0].hdisplay && h == connector->modes[0].vdisplay))
+			continue;
+		drm_cvt_mode(&connector->modes[connector->mode_count++], w, h);
+	}
+	mutex_unlock(&drm_modeset_lock);
 }
 
 void drm_mode_to_user(struct drm_mode_modeinfo *out,
@@ -347,8 +390,10 @@ int drm_mode_getconnector(struct drm_file *file, void *data)
 	struct drm_mode_get_connector *req = data;
 	struct drm_mode_object *obj;
 	struct drm_connector *connector;
-	struct drm_mode_modeinfo umode;
+	struct drm_mode_modeinfo *modes;
+	unsigned int count;
 	unsigned int i;
+	int ret = 0;
 
 	if (!drm_core_check_feature(file->dev, DRIVER_MODESET))
 		return -EOPNOTSUPP;
@@ -356,6 +401,11 @@ int drm_mode_getconnector(struct drm_file *file, void *data)
 	if (!obj)
 		return -ENOENT;
 	connector = (struct drm_connector *)obj;
+	modes = kmalloc(DRM_CONNECTOR_MAX_MODES * sizeof(*modes));
+	if (!modes)
+		return -ENOMEM;
+	/* The host may change them meanwhile (drm_connector_set_mode()). */
+	mutex_lock(&drm_modeset_lock);
 	req->connector_type = connector->connector_type;
 	req->connector_type_id = connector->connector_type_id;
 	req->mm_width = connector->mm_width;
@@ -363,17 +413,17 @@ int drm_mode_getconnector(struct drm_file *file, void *data)
 	req->subpixel = DRM_SUBPIXEL_UNKNOWN;
 	req->connection = connector->status;
 	req->encoder_id = connector->state.crtc ? connector->encoder->base.id : 0;
-	if (req->count_modes >= connector->mode_count)
-	{
-		for (i = 0; i < connector->mode_count; i++)
-		{
-			drm_mode_to_user(&umode, &connector->modes[i]);
-			if (copy_to_user((struct drm_mode_modeinfo *)(uintptr_t)req->modes_ptr + i,
-					 &umode, sizeof(umode)))
-				return -EFAULT;
-		}
-	}
-	req->count_modes = connector->mode_count;
+	count = connector->mode_count;
+	for (i = 0; i < count; i++)
+		drm_mode_to_user(&modes[i], &connector->modes[i]);
+	mutex_unlock(&drm_modeset_lock);
+	if (count && req->count_modes >= count &&
+	    copy_to_user((void *)(uintptr_t)req->modes_ptr, modes, count * sizeof(*modes)))
+		ret = -EFAULT;
+	kfree(modes);
+	if (ret)
+		return ret;
+	req->count_modes = count;
 	if (req->count_encoders >= 1 &&
 	    copy_to_user((uint32_t *)(uintptr_t)req->encoders_ptr,
 			 &connector->encoder->base.id, sizeof(uint32_t)))
