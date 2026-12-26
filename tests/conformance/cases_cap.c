@@ -471,3 +471,245 @@ int cap_setgid_after_setresuid(void)
 	EXPECT(status, 0);
 	return CONF_PASS;
 }
+
+#define CAP_KILL 5
+#define CAP_SETUID 7
+#define CAP_SYS_PTRACE 19
+#define CAP_SYS_NICE 23
+#define OWNER_UID 1000
+#define OTHER_UID 2000
+#define NR_PIDFD_OPEN_ 434
+#define NR_PIDFD_GETFD_ 438
+
+/* "/proc/<pid>/<leaf>" in @path. */
+static void owner_proc(char *path, long pid, const char *leaf)
+{
+	char num[16];
+	int i = 0;
+	int j;
+	int k = 6;
+
+	rt_copy(path, "/proc/", 6);
+	if (pid == 0)
+		num[i++] = '0';
+	while (pid > 0 && i < 15)
+	{
+		num[i++] = (char)('0' + pid % 10);
+		pid /= 10;
+	}
+	for (j = 0; j < i; j++)
+		path[k++] = num[i - 1 - j];
+	path[k++] = '/';
+	for (j = 0; leaf[j]; j++)
+		path[k++] = leaf[j];
+	path[k] = '\0';
+}
+
+static int owner_become(long uid, unsigned long caps)
+{
+	struct cap_header hdr = { .version = CAP_VERSION_3 };
+	struct cap_data data[2] = {
+		{ .effective = (unsigned int)caps,
+		  .permitted = (unsigned int)caps },
+	};
+
+	return S2(SYS_setgroups, 0, 0) == 0 &&
+	       S3(SYS_setresgid, uid, uid, uid) == 0 &&
+	       S5(SYS_prctl, PR_SET_KEEPCAPS, 1, 0, 0, 0) == 0 &&
+	       S3(SYS_setresuid, uid, uid, uid) == 0 &&
+	       S2(SYS_capset, &hdr, data) == 0;
+}
+
+/* euid 0 keeps uid 0 and only @caps; anyone else becomes @uid with @caps. */
+static int owner_enter(long uid, unsigned long caps)
+{
+	struct cap_header hdr = { .version = CAP_VERSION_3 };
+	struct cap_data data[2] = {
+		{ .effective = (unsigned int)caps,
+		  .permitted = (unsigned int)caps },
+	};
+
+	if (uid == 0)
+		return S2(SYS_capset, &hdr, data) == 0;
+	return owner_become(uid, caps);
+}
+
+static int owner_child(int ready, int hold)
+{
+	char c = 'r';
+
+	if (S3(SYS_setresuid, OTHER_UID, OTHER_UID, OTHER_UID) != 0)
+		return 2;
+	if (S3(SYS_write, ready, &c, 1) != 1)
+		return 3;
+	/* Stay until the parent closes the pipe: it may not be allowed to kill. */
+	if (S3(SYS_read, hold, &c, 1) < 0)
+		return 4;
+	return 0;
+}
+
+/*
+ * @uid is 1000 with only @caps, or 0 with only @caps. How many checks
+ * disagreed with Linux.
+ */
+static int owner_checks(long uid, unsigned long caps)
+{
+	int wrong = 0;
+	int up[2];
+	int hold[2];
+	long pid;
+	long r;
+	long fd;
+	long pfd;
+	unsigned long node = 1;
+	char path[64];
+	char buf[16];
+	int has;
+
+	/* The other user is made while this task is still root. */
+	if (S2(SYS_pipe2, up, 0) != 0 || S2(SYS_pipe2, hold, 0) != 0)
+		return CHILD_BAD;
+	pid = rt_fork();
+	if (pid == 0)
+	{
+		S1(SYS_close, up[0]);
+		S1(SYS_close, hold[1]);
+		rt_exit(owner_child(up[1], hold[0]));
+	}
+	S1(SYS_close, up[1]);
+	S1(SYS_close, hold[0]);
+	if (pid < 0 || S3(SYS_read, up[0], buf, 1) != 1)
+	{
+		S1(SYS_close, hold[1]);
+		return CHILD_BAD;
+	}
+	S1(SYS_close, up[0]);
+
+	if (!owner_enter(uid, caps))
+	{
+		S1(SYS_close, hold[1]);
+		(void)S4(SYS_wait4, pid, 0, 0, 0);
+		return CHILD_BAD;
+	}
+
+	/* swapon(2) and swapoff(2) ask for CAP_SYS_ADMIN before the name. */
+	has = !!(caps & CAP_BIT(CAP_SYS_ADMIN));
+	r = S2(SYS_swapon, "/no-such-swap", 0);
+	if (has ? r == -EPERM : r != -EPERM)
+		wrong++;
+	r = S1(SYS_swapoff, "/no-such-swap");
+	if (has ? r == -EPERM : r != -EPERM)
+		wrong++;
+
+	/* kill(2) of another user asks for CAP_KILL. Signal 0 only asks. */
+	has = !!(caps & CAP_BIT(CAP_KILL));
+	r = S2(SYS_kill, pid, 0);
+	if (has ? r != 0 : r != -EPERM)
+		wrong++;
+
+	/* setpriority(2) of another user asks for CAP_SYS_NICE. */
+	has = !!(caps & CAP_BIT(CAP_SYS_NICE));
+	r = S3(SYS_setpriority, 0, pid, 10);
+	if (has ? r != 0 : r != -EPERM)
+		wrong++;
+
+	/* Another task's timerslack_ns asks for CAP_SYS_NICE, to read too. */
+	owner_proc(path, pid, "timerslack_ns");
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	r = fd < 0 ? fd : S3(SYS_read, fd, buf, sizeof(buf));
+	if (fd >= 0)
+		S1(SYS_close, fd);
+	if (has ? r <= 0 : r != -EPERM)
+		wrong++;
+
+	/*
+	 * maps is mode 0444, so the decision is the ptrace one:
+	 * CAP_SYS_PTRACE. environ is 0400 and would also fail the mode bits.
+	 */
+	has = !!(caps & CAP_BIT(CAP_SYS_PTRACE));
+	owner_proc(path, pid, "maps");
+	fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	if (has ? fd < 0 : fd != -EACCES)
+		wrong++;
+	if (fd >= 0)
+		S1(SYS_close, fd);
+	pfd = S2(NR_PIDFD_OPEN_, pid, 0);
+	if (pfd >= 0)
+	{
+		r = S3(NR_PIDFD_GETFD_, pfd, 1, 0);
+		if (has ? r < 0 : r != -EPERM)
+			wrong++;
+		if (r >= 0)
+			S1(SYS_close, r);
+		S1(SYS_close, pfd);
+	}
+	else if (has)
+		wrong++;
+	r = S4(SYS_migrate_pages, pid, 65, &node, &node);
+	if (has ? r != 0 : r != -EPERM)
+		wrong++;
+
+	S1(SYS_close, hold[1]);
+
+	/* Changing ids asks for CAP_SETUID and CAP_SETGID. Last: it moves them. */
+	has = !!(caps & CAP_BIT(CAP_SETGID));
+	r = S2(SYS_setgroups, 0, 0);
+	if (has ? r != 0 : r != -EPERM)
+		wrong++;
+	r = S3(SYS_setresgid, OTHER_UID, OTHER_UID, OTHER_UID);
+	if (has ? r != 0 : r != -EPERM)
+		wrong++;
+	has = !!(caps & CAP_BIT(CAP_SETUID));
+	r = S3(SYS_setresuid, OTHER_UID, OTHER_UID, OTHER_UID);
+	if (has ? r != 0 : r != -EPERM)
+		wrong++;
+
+	(void)S4(SYS_wait4, pid, 0, 0, 0);
+	return wrong;
+}
+
+static int owner_case(long uid)
+{
+	static const int alone[] = {
+		-1, CAP_SETUID, CAP_SETGID, CAP_KILL, CAP_SYS_NICE,
+		CAP_SYS_PTRACE, CAP_SYS_ADMIN,
+	};
+	int wrong = 0;
+	unsigned int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	for (i = 0; i < sizeof(alone) / sizeof(alone[0]); i++)
+	{
+		unsigned long caps = alone[i] < 0 ? 0 : CAP_BIT(alone[i]);
+		int status = 0;
+		long pid;
+
+		OK(pid, rt_fork());
+		if (pid == 0)
+			rt_exit(owner_checks(uid, caps));
+		EXPECT(conf_child_status(pid, &status, 15000), pid);
+		CHECK(RT_EXITED(status) && RT_EXITCODE(status) != CHILD_BAD);
+		if (RT_EXITCODE(status))
+		{
+			rt_diag("uid=", uid);
+			rt_diag("caps=", (long)caps);
+			rt_diag("wrong=", RT_EXITCODE(status));
+		}
+		wrong += RT_EXITCODE(status);
+	}
+	EXPECT(wrong, 0);
+	return CONF_PASS;
+}
+
+/* A capability without uid 0 is enough. */
+int cap_owner_after_setresuid(void)
+{
+	return owner_case(OWNER_UID);
+}
+
+/* euid 0 without the capability is refused. */
+int cap_owner_root_without(void)
+{
+	return owner_case(0);
+}
