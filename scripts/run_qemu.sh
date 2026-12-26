@@ -20,6 +20,8 @@
 #   IR0_MEM=512M|1G|...     guest memory (default: 512M x86, 1G ARM64)
 #   IR0_NET=0               disable the default user-mode NIC
 #   IR0_DENNIS_9P=0         disable the host tree 9p share
+#   IR0_DISPLAY=sdl|gtk|... window of the gui mode (x86; default: sdl where QEMU
+#                           has it, else gtk)
 #   IR0_AUDIO=1             enable SB16/AdLib (x86 only; default off)
 #   IR0_QEMU_EXTRA="..."    extra arguments appended verbatim
 #
@@ -216,8 +218,18 @@ else
 	fi
 	case "$MODE" in
 	gui)
-		# virtio-gpu has a DRM driver, which desktops ask for.
-		set -- "$@" -vga virtio -display gtk -serial stdio
+		# virtio-gpu has a DRM driver, which desktops ask for. QEMU's GTK
+		# window opens at 640x480 and tells the card that this is the
+		# monitor, so a desktop (on Linux too) comes up that small. The SDL
+		# one takes the guest's size and only tells of a resize by hand.
+		display="${IR0_DISPLAY:-}"
+		if [ -z "$display" ]; then
+			display=gtk
+			if "$qemu" -display help 2>/dev/null | grep -qx sdl; then
+				display=sdl
+			fi
+		fi
+		set -- "$@" -vga virtio -display "$display" -serial stdio
 		;;
 	console)
 		set -- "$@" -nographic
