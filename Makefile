@@ -1411,6 +1411,7 @@ load-init:
 -include scripts/make/selftest.mk
 -include scripts/make/conformance.mk
 -include scripts/make/smp.mk
+-include scripts/make/wasm.mk
 -include scripts/make/clean.mk
 
 .PHONY: arch-guard

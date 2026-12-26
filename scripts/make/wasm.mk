@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# IR0 compiled to WebAssembly (scripts/make/platform/wasm.mk): the kernel of a
+# browser page. Its programs are arm64 ones, so ARCH is arm64's.
+#
+#   make wasm                     build/wasm/ir0.wasm
+#   make wasm KWEMU=libkwemu.a    the same, able to run programs
+#   make wasm-run ARGS="..."      boot it in a headless Chrome; the options
+#                                 are those of scripts/wasm_run.py
+#   make smoke-wasm-boot          boot it to its first program
+#   make smoke-wasm-user          a program's system calls, faults, signals,
+#                                 on the interpreter of tests/wasm
+#   make wasm-tests               the in-kernel test suite
+
+WASM_MAKE = $(MAKE) PLATFORM=wasm ARCH=arm64
+
+.PHONY: wasm wasm-run smoke-wasm-boot smoke-wasm-user wasm-tests
+wasm:
+	@$(WASM_MAKE) build/wasm/ir0.wasm
+
+wasm-run: wasm
+	@python3 scripts/wasm_run.py $(ARGS)
+
+smoke-wasm-boot:
+	@$(WASM_MAKE) KWEMU= build/wasm/ir0.wasm
+	@sh scripts/smoke_wasm.sh boot $(HOST_TMP)
+
+smoke-wasm-user:
+	@$(WASM_MAKE) WASM_MINI=1 build/wasm-mini/ir0.wasm
+	@sh scripts/smoke_wasm.sh user $(HOST_TMP)
+
+# The suite writes on the disk it finds: an empty one.
+wasm-tests:
+	@$(WASM_MAKE) WASM_TESTS=1 build/wasm-test/ir0.wasm
+	@python3 scripts/wasm_run.py --kernel build/wasm-test/ir0.wasm \
+		--empty-disk 16 --expect 'TEST_END\|kernel\.ktest\|PASS' \
+		--fail 'TEST_END\|kernel\.ktest\|FAIL' \
+		--log $(HOST_TMP)/wasm-tests.log
