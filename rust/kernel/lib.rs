@@ -148,6 +148,16 @@ mod addrconf;
 
 #[cfg(ir0_net)]
 #[deny(unsafe_code)]
+#[path = "../../net/icmpv6.rs"]
+mod icmpv6;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
+#[path = "../../net/ndisc.rs"]
+mod ndisc;
+
+#[cfg(ir0_net)]
+#[deny(unsafe_code)]
 #[path = "../../net/udp.rs"]
 mod udp;
 

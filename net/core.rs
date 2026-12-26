@@ -102,11 +102,12 @@ pub fn kick() {
     RX_WAKE.complete();
 }
 
-/// One round of the receive thread: the backlog, then the neighbour and
-/// TCP timers; how long until a timer is due.
+/// One round of the receive thread: the backlog, then the neighbour,
+/// IPv6 address and TCP timers; how long until a timer is due.
 pub fn run() -> u64 {
     drain();
     crate::arp::tick();
+    crate::addrconf::tick();
     u64::from(crate::tcp::tick()).min(RX_THREAD_PERIOD_MS)
 }
 
@@ -129,8 +130,9 @@ fn receive(dev: NetDev, frame: &[u8]) {
 
     if multicast {
         dev.count_multicast();
-        // No multicast group is joined yet; ARP may come multicast.
-        if ethertype != ETHERTYPE_ARP {
+        // No IPv4 multicast group is joined yet; ARP may come multicast,
+        // and IPv6 checks its groups (Neighbor Discovery) itself.
+        if ethertype != ETHERTYPE_ARP && ethertype != ETHERTYPE_IPV6 {
             dev.count_rx_dropped();
             return;
         }

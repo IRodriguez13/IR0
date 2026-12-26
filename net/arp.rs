@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! ARP and the neighbour table (Linux net/ipv4/arp.c, net/core/neighbour.c).
+//! ARP, and the neighbour table it shares with IPv6 Neighbor Discovery
+//! (Linux net/ipv4/arp.c, net/core/neighbour.c). An entry is keyed by an
+//! [`Ip`]: IPv4 next hops are v4-mapped, and solicited by ARP; IPv6 ones by
+//! net/ndisc.rs.
 //!
 //! A packet for a next hop without a link-layer address waits on its
 //! neighbour entry while a request goes out; the reply sends what waits.
@@ -9,8 +12,9 @@
 use crate::clock;
 use crate::errno::{Result, ENOMEM};
 use crate::heap::HeapArray;
+use crate::inet::Ip;
 use crate::net::{NetDev, PacketBuf, ETH_ALEN};
-use crate::net_core::{self, ETHERTYPE_ARP, ETHERTYPE_IP};
+use crate::net_core::{self, ETHERTYPE_ARP, ETHERTYPE_IP, ETHERTYPE_IPV6};
 use crate::sync::SpinLock;
 
 const ARP_LEN: usize = 28;
@@ -35,14 +39,14 @@ enum State {
 
 struct Neigh {
     dev: NetDev,
-    ip: u32,
+    ip: Ip,
     mac: [u8; ETH_ALEN],
     state: State,
     queue: [Option<PacketBuf>; QUEUE_MAX],
 }
 
 impl Neigh {
-    fn new(dev: NetDev, ip: u32, state: State) -> Self {
+    fn new(dev: NetDev, ip: Ip, state: State) -> Self {
         Self { dev, ip, mac: [0; ETH_ALEN], state, queue: [const { None }; QUEUE_MAX] }
     }
 
@@ -67,7 +71,7 @@ fn table(slot: &mut Option<HeapArray<Option<Neigh>>>) -> Option<&mut [Option<Nei
 }
 
 /// The slot of (dev, ip), or a free one, or the oldest answer to reuse.
-fn slot_for(table: &mut [Option<Neigh>], dev: NetDev, ip: u32) -> (usize, bool) {
+fn slot_for(table: &mut [Option<Neigh>], dev: NetDev, ip: Ip) -> (usize, bool) {
     if let Some(i) = table.iter().position(|n| n.as_ref().is_some_and(|n| n.dev == dev && n.ip == ip)) {
         return (i, true);
     }
@@ -89,6 +93,21 @@ fn multicast_mac(ip: u32) -> [u8; ETH_ALEN] {
     [0x01, 0x00, 0x5e, b[1] & 0x7f, b[2], b[3]]
 }
 
+/// The EtherType of what goes to a neighbour.
+fn ethertype(ip: &Ip) -> u16 {
+    if ip.is_v4mapped() { ETHERTYPE_IP } else { ETHERTYPE_IPV6 }
+}
+
+/// Ask for the link-layer address of `ip`: ARP, or a Neighbor Solicitation.
+fn solicit(dev: NetDev, ip: Ip) -> Result {
+    if ip.is_v4mapped() {
+        let tpa = ip.v4_addr();
+        send_arp(dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], tpa, crate::devinet::select(dev, tpa))
+    } else {
+        crate::ndisc::solicit(dev, ip)
+    }
+}
+
 /// Linux neigh_resolve_output(): send `pkt` (an IPv4 packet for `dst`) to
 /// the link-layer address of `hop`, or hold it until ARP answers.
 pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
@@ -104,6 +123,27 @@ pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
     if let Some(mac) = direct {
         return net_core::send(dev, ETHERTYPE_IP, &mac, pkt.as_slice());
     }
+    resolve(dev, Ip::v4_mapped(hop), pkt)
+}
+
+/// Linux ndisc's neigh output: send `pkt` (an IPv6 packet) to the
+/// link-layer address of `hop`: a multicast one's (RFC 2464 7), or the
+/// one Neighbor Discovery learns.
+pub fn output6(dev: NetDev, hop: Ip, pkt: PacketBuf) -> Result {
+    if dev.is_loopback() {
+        return net_core::send(dev, ETHERTYPE_IPV6, &dev.mac(), pkt.as_slice());
+    }
+    if hop.is_multicast() {
+        let m = &hop.0;
+        let mac = [0x33, 0x33, m[12], m[13], m[14], m[15]];
+        return net_core::send(dev, ETHERTYPE_IPV6, &mac, pkt.as_slice());
+    }
+    resolve(dev, hop, pkt)
+}
+
+/// The neighbour entry of `hop`: send by its address, or hold `pkt` and
+/// solicit it.
+fn resolve(dev: NetDev, hop: Ip, pkt: PacketBuf) -> Result {
     let now = clock::uptime_ms();
     let mut request = false;
     let mac = {
@@ -128,16 +168,12 @@ pub fn output(dev: NetDev, hop: u32, dst: u32, pkt: PacketBuf) -> Result {
             n.hold(pkt);
             return {
                 drop(guard);
-                if request {
-                    send_arp(dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], hop, crate::devinet::select(dev, hop))
-                } else {
-                    Ok(())
-                }
+                if request { solicit(dev, hop) } else { Ok(()) }
             };
         }
     };
     match mac {
-        Some(mac) => net_core::send(dev, ETHERTYPE_IP, &mac, pkt.as_slice()),
+        Some(mac) => net_core::send(dev, ethertype(&hop), &mac, pkt.as_slice()),
         None => Ok(()),
     }
 }
@@ -176,30 +212,38 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     // Linux arp_process() with arp_ignore 0: any address of this host.
     let for_us = tpa != 0 && u32::from_be(tpa) >> 24 != 127 && crate::devinet::is_local(tpa);
 
+    // Linux learns a sender it asked about, or one that asks for us.
+    if spa != 0 {
+        learn(dev, Ip::v4_mapped(spa), &sha, for_us || op == OP_REPLY);
+    }
+    if op == OP_REQUEST && for_us {
+        let _ = send_arp(dev, OP_REPLY, &sha, &sha, spa, tpa);
+    }
+}
+
+/// Linux neigh_update(): `ip` on `dev` is at `mac`, confirmed now; an
+/// entry is made only when `create`. What waited for it is sent.
+pub fn learn(dev: NetDev, ip: Ip, mac: &[u8; ETH_ALEN], create: bool) {
     let mut waiting: [Option<PacketBuf>; QUEUE_MAX] = [const { None }; QUEUE_MAX];
     let mut guard = TABLE.lock();
-    if let Some(table) = table(&mut guard).filter(|_| spa != 0) {
-        let (i, found) = slot_for(table, dev, spa);
-        // Linux learns a sender it asked about, or one that asks for us.
-        if found || for_us || op == OP_REPLY {
+    if let Some(table) = table(&mut guard) {
+        let (i, found) = slot_for(table, dev, ip);
+        if found || create {
             let state = State::Reachable { confirmed: clock::uptime_ms() };
             if !found {
-                table[i] = Some(Neigh::new(dev, spa, state));
+                table[i] = Some(Neigh::new(dev, ip, state));
             } else if let Some(n) = table[i].as_mut() {
                 n.state = state;
                 core::mem::swap(&mut waiting, &mut n.queue);
             }
             if let Some(n) = table[i].as_mut() {
-                n.mac = sha;
+                n.mac = *mac;
             }
         }
     }
     drop(guard);
     for pkt in waiting.iter().flatten() {
-        let _ = net_core::send(dev, ETHERTYPE_IP, &sha, pkt.as_slice());
-    }
-    if op == OP_REQUEST && for_us {
-        let _ = send_arp(dev, OP_REPLY, &sha, &sha, spa, tpa);
+        let _ = net_core::send(dev, ethertype(&ip), mac, pkt.as_slice());
     }
 }
 
@@ -207,7 +251,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
 /// waited is dropped), and forget answers older than REACHABLE_MS.
 pub fn tick() {
     let now = clock::uptime_ms();
-    let mut retry: [Option<(NetDev, u32)>; NEIGH_MAX] = [None; NEIGH_MAX];
+    let mut retry: [Option<(NetDev, Ip)>; NEIGH_MAX] = [None; NEIGH_MAX];
     {
         let mut guard = TABLE.lock();
         let Some(table) = guard.as_deref_mut() else {
@@ -235,6 +279,6 @@ pub fn tick() {
         }
     }
     for (dev, ip) in retry.iter().flatten() {
-        let _ = send_arp(*dev, OP_REQUEST, &BROADCAST_MAC, &[0; ETH_ALEN], *ip, crate::devinet::select(*dev, *ip));
+        let _ = solicit(*dev, *ip);
     }
 }

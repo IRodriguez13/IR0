@@ -253,3 +253,341 @@ int inet6_v6only(void)
 	EXPECT(S1(SYS_close, s4), 0);
 	return CONF_PASS;
 }
+
+/* rtnetlink dumps (Linux rtnetlink.c), as glibc's __check_pf makes them. */
+#define NL_ROUTE_ 0
+#define NL_DONE_ 3
+#define NL_ERROR_ 2
+#define NL_F_DUMP_REQ_ 0x301
+#define RTM_NEWLINK_ 16
+#define RTM_GETLINK_ 18
+#define RTM_NEWADDR_ 20
+#define RTM_GETADDR_ 22
+#define RTM_NEWROUTE_ 24
+#define RTM_GETROUTE_ 26
+#define IFLA_ADDRESS_ 1
+#define IFA_ADDRESS_ 1
+#define RTA_DST_ 1
+#define RTA_OIF_ 4
+#define RT_SCOPE_HOST_ 254
+#define RT_SCOPE_LINK_ 253
+#define IFA_F_PERMANENT_ 0x80
+#define NL_MAX_LINKS 8
+#define SLAAC_WAIT_MS 15000L
+#define CONNECT_WAIT_S 10
+
+struct nl_req6
+{
+	uint32_t len;
+	uint16_t type;
+	uint16_t flags;
+	uint32_t seq;
+	uint32_t pid;
+	uint8_t family;
+	uint8_t pad[3];
+};
+
+/*
+ * One dump of @type for @family: @see gets the payload of each answer of
+ * @want. How many answers came, or -1 when the dump did not end well.
+ */
+static long dump6(long fd, uint16_t type, uint16_t want, uint8_t family,
+		  void (*see)(const uint8_t *p, uint32_t len, void *ctx), void *ctx)
+{
+	static uint8_t buf[16384];
+	static uint32_t seq = 600;
+	struct nl_req6 req = { sizeof(req), type, NL_F_DUMP_REQ_, ++seq, 0, family, { 0 } };
+	long seen = 0;
+
+	if (S6(SYS_sendto, fd, &req, sizeof(req), 0, 0, 0) != (long)sizeof(req))
+		return -1;
+	for (;;)
+	{
+		long n = S6(SYS_recvfrom, fd, buf, sizeof(buf), 0, 0, 0);
+		long off = 0;
+
+		if (n <= 0)
+			return -1;
+		while (off + 16 <= n)
+		{
+			uint32_t len = *(uint32_t *)(buf + off);
+			uint16_t t = *(uint16_t *)(buf + off + 4);
+
+			if (len < 16 || off + len > (uint32_t)n || *(uint32_t *)(buf + off + 8) != seq)
+				return -1;
+			if (t == NL_DONE_)
+				return seen;
+			if (t == NL_ERROR_)
+				return -1;
+			if (t == want)
+			{
+				see(buf + off + 16, len - 16, ctx);
+				seen++;
+			}
+			off += (len + 3) & ~3u;
+		}
+	}
+}
+
+/* Attribute @type of a payload with @hdr bytes of fixed header, and its length. */
+static const uint8_t *attr6(const uint8_t *p, uint32_t len, uint32_t hdr, uint16_t type,
+			    uint32_t *alen_out)
+{
+	uint32_t off = hdr;
+
+	while (off + 4 <= len)
+	{
+		uint16_t alen = *(const uint16_t *)(p + off);
+
+		if (alen < 4 || off + alen > len)
+			return 0;
+		if (*(const uint16_t *)(p + off + 2) == type)
+		{
+			if (alen_out)
+				*alen_out = alen - 4u;
+			return p + off + 4;
+		}
+		off += (alen + 3u) & ~3u;
+	}
+	return 0;
+}
+
+/* RFC 2460 8.1: the ICMPv6 checksum over the pseudo-header. */
+static uint16_t csum6(const uint8_t *src, const uint8_t *dst, const uint8_t *msg, uint32_t len)
+{
+	uint32_t sum = 0;
+	uint32_t i;
+
+	for (i = 0; i < 16; i += 2)
+		sum += (uint32_t)(src[i] << 8 | src[i + 1]) + (uint32_t)(dst[i] << 8 | dst[i + 1]);
+	sum += len + IPPROTO_ICMPV6;
+	for (i = 0; i + 1 < len; i += 2)
+		sum += (uint32_t)(msg[i] << 8 | msg[i + 1]);
+	if (len & 1)
+		sum += (uint32_t)msg[len - 1] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return (uint16_t)~sum;
+}
+
+#define PF_PACKET_ 17
+#define ETH_P_IPV6_ 0x86dd
+#define ICMPV6_ECHO_REQUEST_ 128
+#define ICMPV6_ECHO_REPLY_ 129
+
+struct sockaddr_ll6
+{
+	uint16_t family;
+	uint16_t protocol;
+	int32_t ifindex;
+	uint16_t hatype;
+	uint8_t pkttype;
+	uint8_t halen;
+	uint8_t addr[8];
+};
+
+/*
+ * ICMPv6 echo (RFC 4443 4.1): an Echo Request to ::1, sent as a frame on
+ * lo through an AF_PACKET socket, is answered by the kernel with an Echo
+ * Reply carrying the same identifier, sequence and data, and a right
+ * checksum.
+ */
+int inet6_icmpv6_echo_lo(void)
+{
+	struct sockaddr_ll6 lo = { PF_PACKET_, __builtin_bswap16(ETH_P_IPV6_), 1, 0, 0, 6, { 0 } };
+	const uint8_t *one = in6addr_loopback.s6_addr;
+	uint8_t frame[14 + 40 + 16];
+	uint8_t in[256];
+	uint8_t *ip = frame + 14;
+	uint8_t *icmp = ip + 40;
+	long deadline;
+	uint16_t sum;
+	long fd;
+	long n;
+
+	OK(fd, S3(SYS_socket, PF_PACKET_, SOCK_RAW | SOCK_NONBLOCK, __builtin_bswap16(ETH_P_IPV6_)));
+	EXPECT(S3(SYS_bind, fd, &lo, sizeof(lo)), 0);
+	memset(frame, 0, sizeof(frame));
+	frame[12] = ETH_P_IPV6_ >> 8;
+	frame[13] = ETH_P_IPV6_ & 0xff;
+	ip[0] = 0x60;
+	ip[5] = 16;
+	ip[6] = IPPROTO_ICMPV6;
+	ip[7] = 64;
+	rt_copy(ip + 8, one, 16);
+	rt_copy(ip + 24, one, 16);
+	icmp[0] = ICMPV6_ECHO_REQUEST_;
+	icmp[4] = 0x12;
+	icmp[5] = 0x34;
+	icmp[7] = 9;
+	rt_copy(icmp + 8, "ir0-ipv6", 8);
+	sum = csum6(one, one, icmp, 16);
+	icmp[2] = (uint8_t)(sum >> 8);
+	icmp[3] = (uint8_t)sum;
+	EXPECT(S6(SYS_sendto, fd, frame, sizeof(frame), 0, &lo, sizeof(lo)), (long)sizeof(frame));
+	deadline = rt_now_ms() + 3000;
+	for (;;)
+	{
+		const uint8_t *rip = in + 14;
+		const uint8_t *r = rip + 40;
+
+		n = S6(SYS_recvfrom, fd, in, sizeof(in), 0, 0, 0);
+		if (n == -EAGAIN)
+		{
+			CHECK(rt_now_ms() < deadline);
+			rt_sleep_ms(10);
+			continue;
+		}
+		CHECK(n > 0);
+		if (n < 14 + 40 + 16 || rip[6] != IPPROTO_ICMPV6 || r[0] != ICMPV6_ECHO_REPLY_)
+			continue;
+		CHECK(rt_memeq(rip + 8, one, 16) && rt_memeq(rip + 24, one, 16));
+		EXPECT(rip[4] << 8 | rip[5], 16);
+		CHECK(r[1] == 0 && rt_memeq(r + 4, icmp + 4, 12));
+		EXPECT(csum6(rip + 8, rip + 24, r, 16), 0);
+		break;
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+struct nic6
+{
+	int n;
+	int32_t index[NL_MAX_LINKS];
+	uint8_t mac[NL_MAX_LINKS][6];
+	int ll[NL_MAX_LINKS];		/* fe80::/64 + EUI-64, link scope */
+	int global[NL_MAX_LINKS];	/* fec0::/64 + EUI-64, from the RA */
+};
+
+static void see_link6(const uint8_t *p, uint32_t len, void *ctx)
+{
+	struct nic6 *s = ctx;
+	uint32_t alen = 0;
+	const uint8_t *mac = attr6(p, len, 16, IFLA_ADDRESS_, &alen);
+	int32_t index = *(const int32_t *)(p + 4);
+	static const uint8_t zero[6];
+
+	if (index == 1 || !mac || alen != 6 || rt_memeq(mac, zero, 6) || s->n >= NL_MAX_LINKS)
+		return;
+	s->index[s->n] = index;
+	rt_copy(s->mac[s->n], mac, 6);
+	s->n++;
+}
+
+/* RFC 4291 2.5.1: the modified EUI-64 interface identifier of @mac. */
+static void eui64(const uint8_t *mac, uint8_t *iid)
+{
+	iid[0] = mac[0] ^ 2;
+	iid[1] = mac[1];
+	iid[2] = mac[2];
+	iid[3] = 0xff;
+	iid[4] = 0xfe;
+	iid[5] = mac[3];
+	iid[6] = mac[4];
+	iid[7] = mac[5];
+}
+
+/*
+ * The MACs of the interfaces other than lo, from RTM_GETLINK; 0 when
+ * there is none (TCONF), -1 when the dump failed.
+ */
+static int nic_macs(struct nic6 *s)
+{
+	long nl = S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE_);
+	long n;
+
+	memset(s, 0, sizeof(*s));
+	if (nl < 0)
+		return -1;
+	n = dump6(nl, RTM_GETLINK_, RTM_NEWLINK_, AF_UNSPEC, see_link6, s);
+	S1(SYS_close, nl);
+	return n < 1 ? -1 : s->n;
+}
+
+/* Is the interface identifier of @a the EUI-64 of one of the MACs? */
+static int iid_of_nic(const struct nic6 *s, const struct in6_addr *a)
+{
+	uint8_t iid[8];
+	int i;
+
+	for (i = 0; i < s->n; i++)
+	{
+		eui64(s->mac[i], iid);
+		if (rt_memeq(a->s6_addr + 8, iid, 8))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * IPv6 over a NIC on QEMU's user network, which sends Router
+ * Advertisements for fec0::/64 (router fec0::2): the RA gives the
+ * interface a route to fec0::/64 and an address in it with the EUI-64 of
+ * its MAC (SLAAC, RFC 4862); a TCP connection to the router (Neighbor
+ * Discovery first) goes from that address and is refused by it, as the
+ * restricted user network refuses all. A link-local destination is
+ * reached from fe80:: with the same interface identifier.
+ */
+int inet6_slaac_over_nic(void)
+{
+	struct sockaddr_in6 gw = in6(0, 7);
+	struct sockaddr_in6 ll = in6(0, 9);
+	struct sockaddr_in6 me;
+	struct pollfd_
+	{
+		int fd;
+		short events;
+		short revents;
+	} pfd;
+	struct timespec wait = { CONNECT_WAIT_S, 0 };
+	long deadline = rt_now_ms() + SLAAC_WAIT_MS;
+	socklen_t elen = sizeof(int);
+	struct nic6 s;
+	int err = 0;
+	long fd;
+	long r;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	r = nic_macs(&s);
+	CHECK(r >= 0);
+	if (r == 0)
+		return CONF_TCONF;
+	gw.sin6_addr.s6_addr[0] = 0xfe;
+	gw.sin6_addr.s6_addr[1] = 0xc0;
+	gw.sin6_addr.s6_addr[15] = 2;
+	for (;;)
+	{
+		OK(fd, S3(SYS_socket, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0));
+		r = S3(SYS_connect, fd, &gw, sizeof(gw));
+		if (r != -ENETUNREACH)
+			break;
+		/* No route yet: the Router Advertisement did not come. */
+		CHECK(rt_now_ms() < deadline);
+		S1(SYS_close, fd);
+		rt_sleep_ms(200);
+	}
+	EXPECT(r, -EINPROGRESS);
+	EXPECT(name6(fd, &me, 0), 0);
+	CHECK(me.sin6_addr.s6_addr[0] == 0xfe && me.sin6_addr.s6_addr[1] == 0xc0);
+	CHECK(iid_of_nic(&s, &me.sin6_addr));
+	pfd.fd = (int)fd;
+	pfd.events = 0x4;
+	pfd.revents = 0;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &wait, 0, 8), 1);
+	EXPECT(S5(SYS_getsockopt, fd, SOL_SOCKET, SO_ERROR, &err, &elen), 0);
+	EXPECT(err, ECONNREFUSED);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	ll.sin6_addr.s6_addr[0] = 0xfe;
+	ll.sin6_addr.s6_addr[1] = 0x80;
+	ll.sin6_addr.s6_addr[15] = 2;
+	OK(fd, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_connect, fd, &ll, sizeof(ll)), 0);
+	EXPECT(name6(fd, &me, 0), 0);
+	CHECK(me.sin6_addr.s6_addr[0] == 0xfe && me.sin6_addr.s6_addr[1] == 0x80);
+	CHECK(iid_of_nic(&s, &me.sin6_addr));
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

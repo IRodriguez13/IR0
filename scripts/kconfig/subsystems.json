@@ -277,6 +277,8 @@
           "net/icmp.rs",
           "net/ipv6.rs",
           "net/addrconf.rs",
+          "net/icmpv6.rs",
+          "net/ndisc.rs",
           "net/udp.rs",
           "net/tcp.rs",
           "net/dhcp.rs",

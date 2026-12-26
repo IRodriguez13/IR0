@@ -517,6 +517,8 @@ CONF_CASE(cgroup_subtree_control)
 CONF_CASE(inet6_udp_loopback)
 CONF_CASE(inet6_tcp_dual_stack)
 CONF_CASE(inet6_v6only)
+CONF_CASE(inet6_icmpv6_echo_lo)
+CONF_CASE(inet6_slaac_over_nic)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

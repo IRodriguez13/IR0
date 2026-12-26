@@ -3,16 +3,17 @@
 //! ip6_output.c) and the routes (net/ipv6/route.c, the main table).
 //!
 //! Addresses are [`Ip`], 16 bytes as on the wire. The addresses of the
-//! interfaces are net/addrconf.rs. Traffic to an address of this host
-//! goes by lo. Fragments and extension headers other than hop-by-hop
-//! options are not taken yet: such packets are dropped.
+//! interfaces are net/addrconf.rs, ICMPv6 net/icmpv6.rs, the neighbours
+//! net/ndisc.rs and net/arp.rs. Traffic to an address of this host goes
+//! by lo. Fragments and extension headers other than hop-by-hop options
+//! are not taken yet: such packets are dropped.
 
 use crate::addrconf;
-use crate::errno::{Result, EEXIST, EINVAL, EMSGSIZE, ENETUNREACH};
+use crate::icmpv6;
+use crate::errno::{Result, EEXIST, EINVAL, EMSGSIZE};
 use crate::heap::KVec;
 use crate::inet::{Ip, HOP_LIMIT_DEFAULT};
 use crate::net::{self, NetDev, PacketBuf};
-use crate::net_core::{self, ETHERTYPE_IPV6};
 use crate::sync::SpinLock;
 
 pub const HDR_LEN: usize = 40;
@@ -36,11 +37,27 @@ pub struct Route6 {
     pub gateway: Ip,
     pub metric: u32,
     pub protocol: u8,
+    /// Uptime (ms) when it goes; None: never.
+    pub expires: Option<u32>,
 }
 
 impl Default for Route6 {
     fn default() -> Self {
-        Self { dst: Ip::ANY, prefixlen: 0, oif: 0, gateway: Ip::ANY, metric: METRIC_DEFAULT, protocol: RTPROT_KERNEL }
+        Self {
+            dst: Ip::ANY,
+            prefixlen: 0,
+            oif: 0,
+            gateway: Ip::ANY,
+            metric: METRIC_DEFAULT,
+            protocol: RTPROT_KERNEL,
+            expires: None,
+        }
+    }
+}
+
+impl Route6 {
+    fn same(&self, dst: &Ip, prefixlen: u8, oif: i32) -> bool {
+        self.dst == *dst && self.prefixlen == prefixlen && self.oif == oif
     }
 }
 
@@ -53,10 +70,38 @@ pub fn route_add(r: Route6) -> Result {
         return Err(EINVAL);
     }
     let mut t = ROUTES.lock();
-    if t.iter().any(|o| o.dst == r.dst && o.prefixlen == r.prefixlen && o.oif == r.oif && o.gateway == r.gateway) {
+    if t.iter().any(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
         return Err(EEXIST);
     }
     t.push(r)
+}
+
+/// `r`, or its lifetime refreshed when it is there (a Router
+/// Advertisement again).
+pub fn route_set(r: Route6) {
+    let mut t = ROUTES.lock();
+    match t.iter_mut().find(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
+        Some(o) => o.expires = r.expires,
+        None => {
+            let _ = t.push(r);
+        }
+    }
+}
+
+/// The routes to `dst`/`prefixlen` by `oif` (and by `gateway`, if given).
+pub fn route_del(dst: &Ip, prefixlen: u8, oif: i32, gateway: Option<&Ip>) {
+    let mut t = ROUTES.lock();
+    while let Some(i) = t.iter().position(|o| o.same(dst, prefixlen, oif) && gateway.is_none_or(|g| o.gateway == *g)) {
+        t.remove(i);
+    }
+}
+
+/// The routes whose lifetime ended at `now`.
+pub fn route_expire(now: u32) {
+    let mut t = ROUTES.lock();
+    while let Some(i) = t.iter().position(|o| o.expires.is_some_and(|e| (now.wrapping_sub(e) as i32) >= 0)) {
+        t.remove(i);
+    }
 }
 
 /// Linux fib6_lookup(): the longest prefix that holds `dst`, the lowest
@@ -114,13 +159,17 @@ pub fn l4_checksum(proto: u8, seg: &[u8], src: &Ip, dst: &Ip) -> u16 {
 }
 
 /// Is `dst` for this host, coming in on `dev`? Linux takes any address of
-/// any interface (the weak host model); ::1 only by lo.
+/// any interface (the weak host model), ::1 only by lo, and the groups it
+/// joined: all-nodes and the solicited-node ones of its addresses.
 fn for_us(dev: NetDev, dst: &Ip) -> bool {
     if *dst == Ip::ANY {
         return false;
     }
     if dev.is_loopback() {
         return is_local(*dst);
+    }
+    if dst.is_multicast() {
+        return crate::ndisc::is_member(dst);
     }
     *dst != Ip::LOOPBACK6 && is_local(*dst)
 }
@@ -145,6 +194,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
         return;
     }
     let tclass = (pkt[0] & 0xf) << 4 | pkt[1] >> 4;
+    let hops = pkt[7];
     let mut next = pkt[6];
     let mut off = HDR_LEN;
     if next == NEXTHDR_HOP {
@@ -164,8 +214,11 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     match next {
         NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst),
         NEXTHDR_UDP => {
-            let _ = crate::udp::rcv6(dev, payload, src, dst, tclass);
+            if !crate::udp::rcv6(dev, payload, src, dst, tclass) {
+                icmpv6::send_unreachable(pkt, icmpv6::CODE_PORT_UNREACH);
+            }
         }
+        icmpv6::NEXTHDR_ICMP => icmpv6::rcv(dev, src, dst, hops, payload),
         _ => dev.count_rx_dropped(),
     }
 }
@@ -185,8 +238,9 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], hops: u8) -
     b[8..24].copy_from_slice(&src.0);
     b[24..40].copy_from_slice(&dst.0);
     b[HDR_LEN..].copy_from_slice(payload);
-    if dev.is_loopback() {
-        return net_core::send(dev, ETHERTYPE_IPV6, &dev.mac(), pkt.as_slice());
-    }
-    Err(ENETUNREACH)
+    let hop = match lookup(&dst) {
+        Some((d, gw)) if d == dev && !dst.is_multicast() => gw,
+        _ => dst,
+    };
+    crate::arp::output6(dev, hop, pkt)
 }

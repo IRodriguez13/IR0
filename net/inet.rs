@@ -32,11 +32,13 @@ impl Ip {
     pub const ANY: Self = Self([0; 16]);
     pub const LOOPBACK6: Self = Self([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
 
-    /// An IPv4 address, network order.
+    /// An IPv4 address, network order, as a socket keeps it: 0.0.0.0 is ::.
     pub const fn v4(addr: u32) -> Self {
-        if addr == 0 {
-            return Self::ANY;
-        }
+        if addr == 0 { Self::ANY } else { Self::v4_mapped(addr) }
+    }
+
+    /// ::ffff:a.b.c.d of an IPv4 address, network order, 0.0.0.0 too.
+    pub const fn v4_mapped(addr: u32) -> Self {
         let a = addr.to_ne_bytes();
         Self([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a[0], a[1], a[2], a[3]])
     }
