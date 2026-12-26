@@ -762,7 +762,7 @@ int epoll_idle_set_cost(void)
 
 /*
  * A poller of an idle socket sleeps until the socket wakes it: with every
- * NIC driven by its interrupt (the runner's rtl8139 and virtio-net) no
+ * NIC driven by its interrupt (each PCI card of the runner) no
  * device is polled, so 300 ms in ppoll(2) cost a few voluntary context
  * switches, not one per tick (POLL_BUSY_LOOP).
  */

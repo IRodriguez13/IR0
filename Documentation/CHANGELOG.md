@@ -22,6 +22,15 @@ Notes: [`releases/IR0_0.0.1_RC4.md`](releases/IR0_0.0.1_RC4.md), [`releases/NETW
 
 ## [Unreleased]
 
+### The default network card of virtual machines (2026-12-26)
+
+- `drivers/net/e1000.rs` drives Intel 82540EM, 82545EM (e1000) and 82574L
+  (e1000e): a QEMU machine without network options has an `eth0`.
+- virtio PCI devices without MSI-X (QEMU `-nic`, `vectors=0`) interrupt on
+  their INTx line. PCI handlers share a line (`irq_request()`).
+- The Rust PCI drivers look for their cards in the list made at boot instead
+  of scanning the bus again.
+
 ### ext2 is the default root (2026-12-21)
 
 - `CONFIG_ROOT_FILESYSTEM` is `ext2` on x86_64 and arm64. The root disk is

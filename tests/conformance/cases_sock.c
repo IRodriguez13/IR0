@@ -2187,6 +2187,151 @@ int sock_packet_filter(void)
 	return CONF_PASS;
 }
 
+#define SIOCGIFNAME_	0x8910
+#define SIOCGIFFLAGS_	0x8913
+#define SIOCSIFFLAGS_	0x8914
+#define SIOCGIFHWADDR_	0x8927
+#define IFF_UP_		0x1
+#define ETH_P_ARP_	0x0806
+#define ARP_LEN		42
+#define NIC_MAX_INDEX	16
+#define NIC_WAIT_MS	5000
+
+/* struct ifreq: the name, then the union's members used here. */
+struct ifreq_
+{
+	char name[16];
+	union
+	{
+		int32_t index;
+		int16_t flags;
+		uint8_t hwaddr[24];	/* struct sockaddr: the MAC at 2 */
+	} u;
+};
+
+/* How many Ethernet functions (class 0x020000) the PCI bus has. */
+static long pci_nics(void)
+{
+	static char ents[4096];
+	char path[128];
+	char class[16];
+	long dir = S4(SYS_openat, AT_FDCWD, "/sys/bus/pci/devices", O_RDONLY, 0);
+	long count = 0;
+	long n, off, fd;
+
+	if (dir < 0)
+		return 0;
+	while ((n = S3(SYS_getdents64, dir, ents, sizeof(ents))) > 0)
+	{
+		for (off = 0; off < n; off += *(uint16_t *)(ents + off + 16))
+		{
+			path[0] = '\0';
+			rt_cat(path, sizeof(path), "/sys/bus/pci/devices/");
+			rt_cat(path, sizeof(path), ents + off + 19);
+			rt_cat(path, sizeof(path), "/class");
+			fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+			if (fd < 0)
+				continue;
+			memset(class, 0, sizeof(class));
+			if (S3(SYS_read, fd, class, 8) == 8 && rt_streq(class, "0x020000"))
+				count++;
+			S1(SYS_close, fd);
+		}
+	}
+	S1(SYS_close, dir);
+	return count;
+}
+
+/*
+ * Ask on interface @index who has 10.0.2.2, the router of QEMU's user
+ * network, which answers. 0, or a negative errno.
+ */
+static long nic_arp(int index, const uint8_t *mac)
+{
+	struct sockaddr_ll_ a = { PF_PACKET_, be16(ETH_P_ARP_), index, 0, 0, 0, { 0 } };
+	uint8_t f[128] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	static const uint8_t fixed[] = { 0x08, 0x06, 0, 1, 8, 0, 6, 4, 0, 1 };
+	static const uint8_t me[] = { 10, 0, 2, 15 };
+	static const uint8_t router[] = { 10, 0, 2, 2 };
+	long end = rt_now_ms() + NIC_WAIT_MS;
+	long fd = S3(SYS_socket, PF_PACKET_, SOCK_RAW | SOCK_NONBLOCK, be16(ETH_P_ARP_));
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_bind, fd, &a, sizeof(a));
+	memcpy(f + 6, mac, 6);
+	memcpy(f + 12, fixed, sizeof(fixed));
+	memcpy(f + 22, mac, 6);
+	memcpy(f + 28, me, 4);
+	memcpy(f + 38, router, 4);
+	if (n == 0)
+		n = S3(SYS_write, fd, f, ARP_LEN);
+	while (n >= 0)
+	{
+		n = S3(SYS_read, fd, f, sizeof(f));
+		/* A reply, from the router. */
+		if (n >= ARP_LEN && f[21] == 2 && rt_memeq(f + 28, router, 4))
+		{
+			n = 0;
+			break;
+		}
+		if (n == -EAGAIN)
+		{
+			n = rt_now_ms() < end ? 0 : -ETIMEDOUT;
+			rt_sleep_ms(5);
+		}
+	}
+	S1(SYS_close, fd);
+	return n;
+}
+
+/*
+ * Every network card of the machine has a driver, and each one sends and
+ * receives: the runner attaches one of each kind it can, all on QEMU user
+ * networks. The PCI cards are counted, so one without an interface fails.
+ */
+int net_every_nic_answers(void)
+{
+	struct ifreq_ r;
+	uint8_t mac[6];
+	int16_t flags;
+	long nics = 0;
+	long fd;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(fd, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	for (i = 2; i < NIC_MAX_INDEX; i++)
+	{
+		memset(&r, 0, sizeof(r));
+		r.u.index = i;
+		if (S3(SYS_ioctl, fd, SIOCGIFNAME_, &r) != 0 ||
+		    !rt_memeq(r.name, "eth", 3))
+			continue;
+		nics++;
+		EXPECT(S3(SYS_ioctl, fd, SIOCGIFHWADDR_, &r), 0);
+		memcpy(mac, r.u.hwaddr + 2, 6);
+		EXPECT(S3(SYS_ioctl, fd, SIOCGIFFLAGS_, &r), 0);
+		flags = r.u.flags;
+		r.u.flags = (int16_t)(flags | IFF_UP_);
+		EXPECT(S3(SYS_ioctl, fd, SIOCSIFFLAGS_, &r), 0);
+		rt_diag("ifindex", i);
+		EXPECT(nic_arp(i, mac), 0);
+		r.u.flags = flags;
+		EXPECT(S3(SYS_ioctl, fd, SIOCSIFFLAGS_, &r), 0);
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	rt_diag("interfaces", nics);
+	i = (int)pci_nics();
+	rt_diag("pci_cards", i);
+	if (nics == 0 && i == 0)
+		return CONF_TCONF;
+	CHECK(nics >= i);
+	return CONF_PASS;
+}
+
 /* Write @text to the sysfs attribute @path: what write(2) returned. */
 static long sysfs_write(const char *path, const char *text)
 {

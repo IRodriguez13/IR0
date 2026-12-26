@@ -247,6 +247,23 @@ def x64_root_drive(bus: str, disk: Path, opts: str) -> list[str]:
     return ["-drive", f"file={disk},format=raw,if=ide,index=0{opts}"]
 
 
+# One card of each PCI kind with a driver. vectors=0: no MSI-X, as QEMU's -nic
+# makes it, so it interrupts on a line that it shares with others.
+X64_NICS = ("rtl8139", "e1000", "e1000e",
+            "virtio-net-pci,disable-legacy=on,vectors=0")
+
+
+def x64_nic_args() -> list[str]:
+    """X64_NICS, each on a closed user network where 10.0.2.100 port 7
+    echoes: whichever is eth0 talks."""
+    argv = []
+    for i, nic in enumerate(X64_NICS):
+        argv += ["-netdev", f"user,id=conf{i},restrict=on,"
+                 "guestfwd=tcp:10.0.2.100:7-cmd:cat",
+                 "-device", f"{nic},netdev=conf{i}"]
+    return argv
+
+
 def vport_args(ports: Path, device: str) -> list[str]:
     """A virtio-serial device for the virtio_port cases: ports 1 and 2 are
     the two ends of one host socket, nobody is connected to port 3's."""
@@ -300,14 +317,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                     "qemu-system-x86_64", "-cdrom", str(iso),
                     *x64_root_drive(args.root_bus, disk, args.drive_opts),
                     "-serial", "stdio", "-display", "none", "-no-reboot",
-                    # Two NICs, each on a closed user network where
-                    # 10.0.2.100 port 7 echoes: whichever is eth0 talks.
-                    "-netdev", "user,id=conf,restrict=on,"
-                    "guestfwd=tcp:10.0.2.100:7-cmd:cat",
-                    "-device", "rtl8139,netdev=conf",
-                    "-netdev", "user,id=confvn,restrict=on,"
-                    "guestfwd=tcp:10.0.2.100:7-cmd:cat",
-                    "-device", "virtio-net-pci,netdev=confvn,disable-legacy=on",
+                    *x64_nic_args(),
                     *smp_args(args),
                     *(["-cpu", args.cpu] if args.cpu else [])]
             # Second IDE disk (hdb): ext2 scratch for the ext2 cases.
@@ -323,9 +333,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             # A GPU for the DRM cases, a tablet for the absolute pointer one.
             argv += ["-device", "virtio-gpu-pci",
                      "-device", "virtio-tablet-pci,disable-legacy=on"]
-            # A blank disk over virtio-blk for the swap pressure case.
+            # A blank disk over virtio-blk for the swap pressure case, on
+            # an INTx line.
             argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
-                     "-device", "virtio-blk-pci,drive=swap,disable-legacy=on"]
+                     "-device", "virtio-blk-pci,drive=swap,disable-legacy=on,vectors=0"]
             argv += vport_args(ports, "virtio-serial-pci,disable-legacy=on")
             return run_cmd(argv, args.timeout + 30)
         finally:
