@@ -6,11 +6,13 @@
 //! adds the route to its prefix (Linux addrconf_prefix_route()), unless
 //! IFA_F_NOPREFIXROUTE. What a router gave expires with its lifetime.
 //!
-//! Addresses are used at once: there is no duplicate address detection
-//! yet (as Linux with accept_dad 0).
+//! An address of an interface other than lo is tentative until duplicate
+//! address detection (RFC 4862 5.4) finds no one else holding it: one
+//! Neighbor Solicitation from ::, then RetransTimer without an answer.
+//! A tentative address is neither a source nor a destination.
 
 use crate::clock;
-use crate::devinet::{IFA_F_NOPREFIXROUTE, IFA_F_PERMANENT, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE};
+use crate::devinet::{IFA_F_DADFAILED, IFA_F_NODAD, IFA_F_NOPREFIXROUTE, IFA_F_PERMANENT, IFA_F_TENTATIVE, RT_SCOPE_HOST, RT_SCOPE_LINK, RT_SCOPE_UNIVERSE};
 use crate::errno::{Result, EADDRNOTAVAIL, EEXIST, EINVAL};
 use crate::heap::KVec;
 use crate::inet::Ip;
@@ -30,6 +32,24 @@ const RTR_SOLICIT_INTERVAL_MS: u32 = 4000;
 const LIFETIME_MAX_S: u32 = 1 << 20;
 /// RFC 4861 4.6.2: an infinite lifetime.
 const INFINITY: u32 = u32::MAX;
+
+/// RFC 4862 5.1 DupAddrDetectTransmits, RFC 4861 10 RETRANS_TIMER.
+const DAD_TRANSMITS: u8 = 1;
+const RETRANS_TIMER_MS: u32 = 1000;
+
+/// An address under duplicate address detection.
+#[derive(Clone, Copy)]
+struct Dad {
+    ifindex: i32,
+    addr: Ip,
+    /// Solicitations still to send.
+    left: u8,
+    /// Uptime (ms) of the next one, or of the verdict once none is left.
+    next: u32,
+}
+
+/// A leaf: taken with no other lock held.
+static DADS: SpinLock<KVec<Dad>> = SpinLock::new_leaf(KVec::new());
 
 /// Linux IPV6_MIN_MTU.
 pub const MIN_MTU: u32 = 1280;
@@ -137,11 +157,16 @@ pub fn common_bits(a: &Ip, b: &Ip) -> u8 {
     n
 }
 
-/// Linux ipv6_add_addr() + addrconf_prefix_route(): the same address twice
-/// on an interface is EEXIST.
-pub fn add(a: IfAddr6) -> Result {
+/// Linux ipv6_add_addr() + addrconf_prefix_route() + addrconf_dad_start():
+/// the same address twice on an interface is EEXIST. Off lo and without
+/// IFA_F_NODAD the address is IFA_F_TENTATIVE until detection ends.
+pub fn add(mut a: IfAddr6) -> Result {
     if a.prefixlen > 128 || a.addr.is_any() || a.addr.is_multicast() || a.addr.is_v4mapped() {
         return Err(EINVAL);
+    }
+    let dad = a.flags & IFA_F_NODAD == 0 && net::dev_by_index(a.ifindex).is_some_and(|d| !d.is_loopback());
+    if dad {
+        a.flags |= IFA_F_TENTATIVE;
     }
     {
         let mut t = ADDRS.lock();
@@ -149,6 +174,9 @@ pub fn add(a: IfAddr6) -> Result {
             return Err(EEXIST);
         }
         t.push(a)?;
+    }
+    if dad {
+        dad_start(a.ifindex, a.addr);
     }
     crate::rtnetlink::notify_addr6(true, &a);
     if a.flags & IFA_F_NOPREFIXROUTE != 0 {
@@ -178,6 +206,7 @@ pub fn del(ifindex: i32, addr: Ip) -> Result<IfAddr6> {
         });
         (a, shared)
     };
+    dad_forget(ifindex, &addr);
     crate::rtnetlink::notify_addr6(false, &a);
     if !shared && a.flags & IFA_F_NOPREFIXROUTE == 0 {
         ipv6::route_del(&prefix(&a.addr, a.prefixlen), a.prefixlen, ifindex, None);
@@ -196,9 +225,60 @@ pub fn each(mut f: impl FnMut(&IfAddr6)) {
     }
 }
 
-/// Does `dev` hold `addr`?
-pub fn holds(dev: NetDev, addr: &Ip) -> bool {
-    ADDRS.lock().iter().any(|a| a.ifindex == dev.ifindex() && a.addr == *addr)
+/// The flags of `addr` on `dev`, if `dev` holds it.
+pub fn flags_of(dev: NetDev, addr: &Ip) -> Option<u32> {
+    ADDRS.lock().iter().find(|a| a.ifindex == dev.ifindex() && a.addr == *addr).map(|a| a.flags)
+}
+
+/// Detection of `addr` on `ifindex`: its solicitations, from the receive
+/// thread. Without room to track it, the address is used at once, as with
+/// IFA_F_NODAD.
+fn dad_start(ifindex: i32, addr: Ip) {
+    let d = Dad { ifindex, addr, left: DAD_TRANSMITS, next: clock::uptime_ms() };
+    if DADS.lock().push(d).is_err() {
+        dad_end(ifindex, &addr, true);
+        return;
+    }
+    crate::net_core::kick();
+}
+
+/// `addr` on `ifindex` is no longer under detection.
+fn dad_forget(ifindex: i32, addr: &Ip) {
+    let mut t = DADS.lock();
+    while let Some(i) = t.iter().position(|d| d.ifindex == ifindex && d.addr == *addr) {
+        t.remove(i);
+    }
+}
+
+/// Linux addrconf_dad_completed() (`ok`) and addrconf_dad_failure() of a
+/// tentative address: no longer tentative; or, someone else holding it,
+/// removed, unless permanent, which stays tentative with IFA_F_DADFAILED.
+fn dad_end(ifindex: i32, addr: &Ip, ok: bool) {
+    let kept = {
+        let mut t = ADDRS.lock();
+        let Some(a) = t.iter_mut().find(|a| a.ifindex == ifindex && a.addr == *addr && a.flags & IFA_F_TENTATIVE != 0) else {
+            return;
+        };
+        if ok {
+            a.flags &= !IFA_F_TENTATIVE;
+        } else if a.flags & IFA_F_PERMANENT != 0 {
+            a.flags |= IFA_F_DADFAILED;
+        }
+        (ok || a.flags & IFA_F_PERMANENT != 0).then_some(*a)
+    };
+    match kept {
+        Some(a) => crate::rtnetlink::notify_addr6(true, &a),
+        None => {
+            let _ = del(ifindex, *addr);
+        }
+    }
+}
+
+/// Neighbor Discovery saw someone else holding `addr`, tentative on `dev`
+/// (an advertisement of it, or a solicitation of it from ::).
+pub fn dad_failed(dev: NetDev, addr: &Ip) {
+    dad_forget(dev.ifindex(), addr);
+    dad_end(dev.ifindex(), addr, false);
 }
 
 /// Is `group` the solicited-node group of an address of this host?
@@ -206,9 +286,10 @@ pub fn has_solicited(group: &Ip) -> bool {
     ADDRS.lock().iter().any(|a| a.addr.0[13..] == group.0[13..])
 }
 
-/// An address of this host: :: (any) or one an interface holds.
+/// An address of this host: :: (any) or one an interface holds, not
+/// tentative.
 pub fn is_local(addr: Ip) -> bool {
-    addr == Ip::ANY || ADDRS.lock().iter().any(|a| a.addr == addr)
+    addr == Ip::ANY || ADDRS.lock().iter().any(|a| a.addr == addr && a.flags & IFA_F_TENTATIVE == 0)
 }
 
 /// Linux ipv6_dev_get_saddr() (RFC 6724, in short): for a link-local
@@ -217,7 +298,7 @@ pub fn is_local(addr: Ip) -> bool {
 /// another interface; :: without any.
 pub fn select(dev: NetDev, dst: Ip) -> Ip {
     let t = ADDRS.lock();
-    let mine = |a: &&IfAddr6| a.ifindex == dev.ifindex();
+    let mine = |a: &&IfAddr6| a.ifindex == dev.ifindex() && a.flags & IFA_F_TENTATIVE == 0;
     if dst.is_link_local() {
         return t.iter().filter(mine).find(|a| a.addr.is_link_local()).map_or(Ip::ANY, |a| a.addr);
     }
@@ -226,7 +307,12 @@ pub fn select(dev: NetDev, dst: Ip) -> Ip {
         .filter(mine)
         .filter(wide)
         .max_by_key(|a| (common_bits(&a.addr, &dst), core::cmp::Reverse(a.scope)))
-        .or_else(|| t.iter().filter(wide).find(|a| a.scope == RT_SCOPE_UNIVERSE || a.scope == RT_SCOPE_SITE))
+        .or_else(|| {
+            t.iter()
+                .filter(wide)
+                .filter(|a| a.flags & IFA_F_TENTATIVE == 0)
+                .find(|a| a.scope == RT_SCOPE_UNIVERSE || a.scope == RT_SCOPE_SITE)
+        })
         .or_else(|| t.iter().filter(mine).find(|a| a.addr.is_link_local()))
         .map_or(Ip::ANY, |a| a.addr)
 }
@@ -388,15 +474,66 @@ pub fn ra_mtu(dev: NetDev, mtu: u32) {
     }
 }
 
-/// The receive thread's round: the Router Solicitations due, and the
+/// The link-local address of `ifindex` that may be a source.
+fn link_local(ifindex: i32) -> Option<Ip> {
+    ADDRS
+        .lock()
+        .iter()
+        .find(|a| a.ifindex == ifindex && a.addr.is_link_local() && a.flags & IFA_F_TENTATIVE == 0)
+        .map(|a| a.addr)
+}
+
+/// The detection round: the verdicts due (no answer came), then the
+/// solicitations due.
+fn dad_tick(now: u32) {
+    loop {
+        let d = {
+            let mut t = DADS.lock();
+            let i = t.iter().position(|d| d.left == 0 && due(now, d.next));
+            i.and_then(|i| t.remove(i))
+        };
+        let Some(d) = d else { break };
+        dad_end(d.ifindex, &d.addr, true);
+    }
+    loop {
+        let d = {
+            let mut t = DADS.lock();
+            t.iter_mut().find(|d| d.left > 0 && due(now, d.next)).map(|d| {
+                d.left -= 1;
+                d.next = now.wrapping_add(RETRANS_TIMER_MS);
+                *d
+            })
+        };
+        let Some(d) = d else { break };
+        if let Some(dev) = net::dev_by_index(d.ifindex) {
+            crate::ndisc::send_dad(dev, &d.addr);
+        }
+    }
+}
+
+/// The receive thread's round: duplicate address detection, the Router
+/// Solicitations due (once the interface's link-local address is no
+/// longer tentative, as Linux sends them after its detection), and the
 /// addresses and routes whose lifetime ended.
 pub fn tick() {
     let now = clock::uptime_ms();
-    let mut send: KVec<i32> = KVec::new();
+    dad_tick(now);
+    let mut due_now: KVec<i32> = KVec::new();
+    {
+        let t = SOLICITS.lock();
+        for s in t.iter().filter(|s| due(now, s.next)) {
+            let _ = due_now.push(s.ifindex);
+        }
+    }
+    let mut send: KVec<(i32, Ip)> = KVec::new();
+    for &i in due_now.iter() {
+        if let Some(ll) = link_local(i) {
+            let _ = send.push((i, ll));
+        }
+    }
     {
         let mut t = SOLICITS.lock();
-        for s in t.iter_mut().filter(|s| due(now, s.next)) {
-            let _ = send.push(s.ifindex);
+        for s in t.iter_mut().filter(|s| send.iter().any(|x| x.0 == s.ifindex)) {
             s.left -= 1;
             s.next = now.wrapping_add(RTR_SOLICIT_INTERVAL_MS);
         }
@@ -404,9 +541,8 @@ pub fn tick() {
             t.remove(i);
         }
     }
-    for dev in send.iter().filter_map(|&i| net::dev_by_index(i)) {
-        let ll = ADDRS.lock().iter().find(|a| a.ifindex == dev.ifindex() && a.addr.is_link_local()).map(|a| a.addr);
-        if let Some(src) = ll {
+    for &(i, src) in send.iter() {
+        if let Some(dev) = net::dev_by_index(i) {
             crate::ndisc::send_rs(dev, src);
         }
     }

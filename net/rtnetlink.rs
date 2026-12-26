@@ -378,7 +378,7 @@ fn new_addr6(msg: &[u8], h: Header, prefixlen: u8, ifindex: i32) -> Result {
         addr,
         prefixlen: if prefixlen == 0 { 128 } else { prefixlen },
         scope: addrconf::scope_of(&addr),
-        flags: (flags & devinet::IFA_F_NOPREFIXROUTE) | IFA_F_PERMANENT,
+        flags: (flags & (devinet::IFA_F_NOPREFIXROUTE | devinet::IFA_F_NODAD)) | IFA_F_PERMANENT,
         expires: None,
     };
     match addrconf::add(a) {

@@ -18,6 +18,9 @@ pub const RT_SCOPE_LINK: u8 = 253;
 pub const RT_SCOPE_HOST: u8 = 254;
 /// Linux IFA_F_*.
 pub const IFA_F_SECONDARY: u32 = 0x01;
+pub const IFA_F_NODAD: u32 = 0x02;
+pub const IFA_F_DADFAILED: u32 = 0x08;
+pub const IFA_F_TENTATIVE: u32 = 0x40;
 pub const IFA_F_NOPREFIXROUTE: u32 = 0x200;
 pub const IFA_F_PERMANENT: u32 = 0x80;
 const LIMITED_BROADCAST: u32 = u32::MAX;

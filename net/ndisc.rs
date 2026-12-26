@@ -5,6 +5,7 @@
 //! Router Advertisements give net/addrconf.rs its routers and prefixes.
 
 use crate::addrconf;
+use crate::devinet::IFA_F_TENTATIVE;
 use crate::icmpv6;
 use crate::inet::Ip;
 use crate::net::{NetDev, ETH_ALEN};
@@ -85,6 +86,15 @@ pub fn solicit(dev: NetDev, target: Ip) -> crate::errno::Result {
     Ok(())
 }
 
+/// Linux ndisc_send_ns() for duplicate address detection: from ::, to the
+/// solicited-node group of `target`, without a link-layer address.
+pub fn send_dad(dev: NetDev, target: &Ip) {
+    let mut msg = [0u8; NS_LEN];
+    msg[0] = NEIGHBOUR_SOLICIT;
+    msg[8..24].copy_from_slice(&target.0);
+    icmpv6::send(dev, Ip::ANY, solicited_node(target), &mut msg, HOP_LIMIT);
+}
+
 /// Linux ndisc_send_rs(): ask the routers of the link to advertise, from
 /// the link-local address of `dev`.
 pub fn send_rs(dev: NetDev, src: Ip) {
@@ -117,13 +127,20 @@ fn target_of(msg: &[u8]) -> Ip {
 
 /// Linux ndisc_recv_ns(): learn the sender, and advertise our address it
 /// asks about; to all nodes when it asks from :: (duplicate address
-/// detection).
+/// detection). Someone detecting an address that is tentative here holds
+/// it too; otherwise a tentative address is not answered for.
 fn rcv_ns(dev: NetDev, src: Ip, msg: &[u8]) {
     let target = target_of(msg);
-    if target.is_multicast() || !addrconf::holds(dev, &target) {
+    let Some(flags) = addrconf::flags_of(dev, &target).filter(|_| !target.is_multicast()) else {
+        return;
+    };
+    let dad = src == Ip::ANY;
+    if flags & IFA_F_TENTATIVE != 0 {
+        if dad {
+            addrconf::dad_failed(dev, &target);
+        }
         return;
     }
-    let dad = src == Ip::ANY;
     if !dad {
         if let Some(mac) = find_lladdr(&msg[NS_LEN..], OPT_SOURCE_LLADDR) {
             crate::arp::learn(dev, src, &mac, true);
@@ -138,10 +155,18 @@ fn rcv_ns(dev: NetDev, src: Ip, msg: &[u8]) {
 }
 
 /// Linux ndisc_recv_na(): the link-layer address of a neighbour we asked
-/// about (an unsolicited one only updates an entry there is).
+/// about (an unsolicited one only updates an entry there is). An
+/// advertisement of an address tentative here ends its detection: someone
+/// else holds it; of one of ours, it is ignored.
 fn rcv_na(dev: NetDev, dst: Ip, msg: &[u8]) {
     let target = target_of(msg);
     if target.is_multicast() || (dst.is_multicast() && msg[4] & NA_SOLICITED != 0) {
+        return;
+    }
+    if let Some(flags) = addrconf::flags_of(dev, &target) {
+        if flags & IFA_F_TENTATIVE != 0 {
+            addrconf::dad_failed(dev, &target);
+        }
         return;
     }
     if let Some(mac) = find_lladdr(&msg[NS_LEN..], OPT_TARGET_LLADDR) {

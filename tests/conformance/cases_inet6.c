@@ -527,7 +527,8 @@ static int iid_of_nic(const struct nic6 *s, const struct in6_addr *a)
  * its MAC (SLAAC, RFC 4862); a TCP connection to the router (Neighbor
  * Discovery first) goes from that address and is refused by it, as the
  * restricted user network refuses all. A link-local destination is
- * reached from fe80:: with the same interface identifier.
+ * reached from fe80:: with the same interface identifier. The address is
+ * a source once duplicate address detection is over.
  */
 int inet6_slaac_over_nic(void)
 {
@@ -559,15 +560,25 @@ int inet6_slaac_over_nic(void)
 	gw.sin6_addr.s6_addr[15] = 2;
 	for (;;)
 	{
-		OK(fd, S3(SYS_socket, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0));
+		/*
+		 * No route yet (the Router Advertisement did not come), or the
+		 * address is still tentative (duplicate address detection):
+		 * the source is not in fec0::/64 yet.
+		 */
+		OK(fd, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
 		r = S3(SYS_connect, fd, &gw, sizeof(gw));
-		if (r != -ENETUNREACH)
-			break;
-		/* No route yet: the Router Advertisement did not come. */
-		CHECK(rt_now_ms() < deadline);
+		if (r == 0)
+			EXPECT(name6(fd, &me, 0), 0);
 		S1(SYS_close, fd);
+		if (r == 0 && me.sin6_addr.s6_addr[0] == 0xfe && me.sin6_addr.s6_addr[1] == 0xc0)
+			break;
+		if (r != -ENETUNREACH)
+			EXPECT(r, 0);
+		CHECK(rt_now_ms() < deadline);
 		rt_sleep_ms(200);
 	}
+	OK(fd, S3(SYS_socket, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0));
+	r = S3(SYS_connect, fd, &gw, sizeof(gw));
 	EXPECT(r, -EINPROGRESS);
 	EXPECT(name6(fd, &me, 0), 0);
 	CHECK(me.sin6_addr.s6_addr[0] == 0xfe && me.sin6_addr.s6_addr[1] == 0xc0);
@@ -1135,5 +1146,114 @@ int inet6_ra_mtu_rdnss(void)
 	EXPECT(S1(SYS_close, pk), 0);
 	EXPECT(S1(SYS_close, nl), 0);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+#define RTM_DELADDR_ 21
+#define IFA_LOCAL_ 2
+#define IFA_FLAGS_ 8
+#define IFA_F_TENTATIVE_ 0x40
+
+/* ip -6 addr add|del @a/64 dev @ifindex: the NLMSG_ERROR code. */
+static long addr6_req(long fd, uint16_t type, int32_t ifindex, const uint8_t *a)
+{
+	struct
+	{
+		struct nl_req6 h;
+		int32_t ifindex;
+		uint16_t alen;
+		uint16_t atype;
+		uint8_t addr[16];
+	} req;
+	uint8_t ack[64];
+	long n;
+
+	memset(&req, 0, sizeof(req));
+	req.h.len = sizeof(req);
+	req.h.type = type;
+	req.h.flags = 0x1 | 0x4 | 0x400;
+	req.h.seq = 700;
+	req.h.family = AF_INET6;
+	req.h.pad[0] = 64;
+	req.ifindex = ifindex;
+	req.alen = 20;
+	req.atype = IFA_LOCAL_;
+	rt_copy(req.addr, a, 16);
+	if (S6(SYS_sendto, fd, &req, sizeof(req), 0, 0, 0) != (long)sizeof(req))
+		return -1000;
+	n = S6(SYS_recvfrom, fd, ack, sizeof(ack), 0, 0, 0);
+	if (n < 20 || *(uint16_t *)(ack + 4) != NL_ERROR_)
+		return -1001;
+	return *(int32_t *)(ack + 16);
+}
+
+struct dad6
+{
+	const uint8_t *addr;
+	int found;
+	uint32_t flags;
+};
+
+static void see_dad(const uint8_t *p, uint32_t len, void *ctx)
+{
+	struct dad6 *d = ctx;
+	uint32_t alen = 0;
+	const uint8_t *a = attr6(p, len, 8, IFA_ADDRESS_, &alen);
+	const uint8_t *f = attr6(p, len, 8, IFA_FLAGS_, 0);
+
+	if (p[0] != AF_INET6 || !a || alen != 16 || !rt_memeq(a, d->addr, 16))
+		return;
+	d->found = 1;
+	d->flags = f ? *(const uint32_t *)f : p[2];
+	/* ifa_flags is the low byte of IFA_FLAGS. */
+	if ((d->flags & 0xff) != p[2])
+		d->found = -1;
+}
+
+/*
+ * Duplicate address detection (RFC 4862 5.4, Linux addrconf_dad_*): an
+ * address added to an Ethernet interface is IFA_F_TENTATIVE until its
+ * Neighbor Solicitation from :: goes unanswered (no one on QEMU's user
+ * network has fec0::4:5), then the flag goes. While tentative it cannot
+ * be bound (EADDRNOTAVAIL, as Linux's banned IFA_F_TENTATIVE).
+ */
+int inet6_dad_tentative(void)
+{
+	static const uint8_t addr[16] = { 0xfe, 0xc0, [13] = 4, [15] = 5 };
+	struct sockaddr_in6 a = in6(0, 0);
+	struct dad6 d = { addr, 0, 0 };
+	struct nic6 nic;
+	long deadline;
+	long nl;
+	long fd;
+	long r;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	r = nic_macs(&nic);
+	CHECK(r >= 0);
+	if (r == 0)
+		return CONF_TCONF;
+	rt_copy(&a.sin6_addr, addr, 16);
+	OK(nl, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE_));
+	OK(fd, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(addr6_req(nl, RTM_NEWADDR_, nic.index[0], addr), 0);
+	CHECK(dump6(nl, RTM_GETADDR_, RTM_NEWADDR_, AF_INET6, see_dad, &d) >= 1);
+	EXPECT(d.found, 1);
+	CHECK(d.flags & IFA_F_TENTATIVE_);
+	EXPECT(S3(SYS_bind, fd, &a, sizeof(a)), -EADDRNOTAVAIL);
+	deadline = rt_now_ms() + 5000;
+	while (d.flags & IFA_F_TENTATIVE_)
+	{
+		CHECK(rt_now_ms() < deadline);
+		rt_sleep_ms(100);
+		d.found = 0;
+		CHECK(dump6(nl, RTM_GETADDR_, RTM_NEWADDR_, AF_INET6, see_dad, &d) >= 1);
+		EXPECT(d.found, 1);
+	}
+	EXPECT(S3(SYS_bind, fd, &a, sizeof(a)), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(addr6_req(nl, RTM_DELADDR_, nic.index[0], addr), 0);
+	EXPECT(S1(SYS_close, nl), 0);
 	return CONF_PASS;
 }
