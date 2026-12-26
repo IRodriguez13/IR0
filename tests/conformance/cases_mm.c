@@ -1190,8 +1190,9 @@ int mm_segv_handler_resumes(void)
 }
 
 /*
- * An x86_64 process has supervisor leaves of kernel memory under this part
- * of its window. They must behave as the hole Linux has there.
+ * An x86_64 process had supervisor leaves of kernel memory under this part
+ * of its window until the kernel moved to the high half. The addresses must
+ * behave as the hole Linux has there.
  */
 #define LOW_VA 0x600000L
 #define LOW_VA_END 0x800000L
@@ -1274,6 +1275,74 @@ int mm_low_unmapped_segv(void)
 	CHECK(S1(SYS_brk, 0) <= LOW_VA || (long)__executable_start >= LOW_VA_END);
 	EXPECT(child_touch((volatile char *)LOW_VA, 0), SIGSEGV);
 	EXPECT(child_touch((volatile char *)LOW_VA, 1), SIGSEGV);
+	return CONF_PASS;
+}
+
+#define MIN_ADDR 0x10000L
+#define FIRST_4M 0x400000L
+#define MM_UID 65534
+
+static long map_fixed(long addr, long len)
+{
+	return S6(SYS_mmap, addr, len, PROT_READ | PROT_WRITE,
+		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+}
+
+/*
+ * From vm.mmap_min_addr up, every address is the program's: nothing of the
+ * kernel lies in the first 4 MiB, where x86_64 loads its image.
+ */
+int mm_fixed_below_4m(void)
+{
+	volatile char *p = (volatile char *)0x100000L;
+	int fds[2];
+	long va;
+
+	EXPECT(map_fixed(MIN_ADDR, FIRST_4M - MIN_ADDR), MIN_ADDR);
+	for (va = MIN_ADDR; va < FIRST_4M; va += PG)
+	{
+		CHECK(*(volatile long *)va == 0);
+		*(volatile long *)va = va;
+	}
+	for (va = MIN_ADDR; va < FIRST_4M; va += PG)
+		CHECK(*(volatile long *)va == va);
+	EXPECT(S2(SYS_pipe2, fds, 0), 0);
+	EXPECT(S3(SYS_write, fds[1], "z", 1), 1);
+	EXPECT(S3(SYS_read, fds[0], p, 1), 1);
+	CHECK(*p == 'z');
+	EXPECT(S2(SYS_munmap, MIN_ADDR, FIRST_4M - MIN_ADDR), 0);
+	EXPECT(child_touch(p, 0), SIGSEGV);
+	/* A free address below is honoured as a hint too. */
+	EXPECT(S6(SYS_mmap, p, PG, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+	       (long)p);
+	return CONF_PASS;
+}
+
+/* Below vm.mmap_min_addr only CAP_SYS_RAWIO maps (security/commoncap.c). */
+int mm_mmap_min_addr(void)
+{
+	int status = 0;
+	long pid;
+
+	EXPECT(map_fixed(MIN_ADDR / 2, PG), MIN_ADDR / 2);
+	EXPECT(S2(SYS_munmap, MIN_ADDR / 2, PG), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, MM_UID, MM_UID, MM_UID) != 0)
+			rt_exit(2);
+		if (map_fixed(MIN_ADDR - PG, PG) != -EPERM)
+			rt_exit(3);
+		if (map_fixed(0, PG) != -EPERM)
+			rt_exit(4);
+		/* A lower hint is raised to the limit. */
+		if (S6(SYS_mmap, PG, PG, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS,
+		       -1, 0) != MIN_ADDR)
+			rt_exit(5);
+		rt_exit(0);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(RT_EXITED(status) ? RT_EXITCODE(status) : -1, 0);
 	return CONF_PASS;
 }
 

@@ -16,6 +16,7 @@
 #include <mm/fault/page_fault_internal.h>
 #include <mm/mm_syscalls_internal.h>
 #include <config.h>
+#include <ir0/capability.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
@@ -34,6 +35,18 @@
 #include <ir0/vma.h>
 #include <string.h>
 
+/* Linux vm.mmap_min_addr: lower addresses are for CAP_SYS_RAWIO only. */
+#define MMAP_MIN_ADDR 0x10000UL
+
+/*
+ * Linux cap_mmap_addr(): may the caller place a mapping at @addr? Unlike
+ * Linux, nobody may at page 0 (mm_user_va_start()).
+ */
+static int mm_mmap_addr_allowed(uintptr_t addr)
+{
+	return addr >= MMAP_MIN_ADDR || (addr != 0 && capable(CAP_SYS_RAWIO));
+}
+
 /*
  * Pick the address of a new mapping of @len bytes: MAP_FIXED takes @addr
  * (replacing what is there), a usable hint is honoured, else the top-down
@@ -42,14 +55,16 @@
 static int mm_mmap_place(process_t *p, uintptr_t addr, size_t len, int flags,
 			 uintptr_t *out)
 {
-	uintptr_t hint = addr;
+	uintptr_t hint = addr & ~(uintptr_t)(PAGE_SIZE_4KB - 1);
 
 	if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE))
 	{
-		if (!addr || (hint & (PAGE_SIZE_4KB - 1)) != 0)
+		if (hint != addr)
 			return -EINVAL;
-		if (!mm_user_range_mappable(hint, len))
+		if (hint && !mm_user_range_mappable(hint, len))
 			return -ENOMEM;
+		if (!mm_mmap_addr_allowed(hint))
+			return -EPERM;
 		if ((flags & MAP_FIXED_NOREPLACE) &&
 		    process_user_va_range_overlaps(p, hint, len))
 			return -EEXIST;
@@ -58,9 +73,10 @@ static int mm_mmap_place(process_t *p, uintptr_t addr, size_t len, int flags,
 		*out = hint;
 		return 0;
 	}
-	hint = (hint + PAGE_SIZE_4KB - 1) & ~(uintptr_t)(PAGE_SIZE_4KB - 1);
-	if (addr && hint >= USER_MMAP_START &&
-	    hint + len >= hint && hint + len <= USER_MMAP_END &&
+	/* Linux round_hint_to_min(). */
+	if (hint && hint < MMAP_MIN_ADDR)
+		hint = MMAP_MIN_ADDR;
+	if (hint && hint + len >= hint && hint + len <= USER_MMAP_END &&
 	    mm_user_range_mappable(hint, len) &&
 	    !process_user_va_range_overlaps(p, hint, len))
 	{
@@ -319,8 +335,8 @@ void *mm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offs
 /* Is [@start, @start + @len) free mmap space of @p? */
 static int mm_va_free(process_t *p, uintptr_t start, size_t len)
 {
-	return start >= USER_MMAP_START && start + len >= start &&
-	       start + len <= USER_MMAP_END && mm_user_range_mappable(start, len) &&
+	return start + len >= start && start + len <= USER_MMAP_END &&
+	       mm_user_range_mappable(start, len) &&
 	       !process_user_va_range_overlaps(p, start, len);
 }
 
@@ -363,6 +379,8 @@ long mm_mremap(uintptr_t addr, size_t old_len, size_t new_len, int flags,
 		    !mm_user_range_mappable(new_addr, new_len) ||
 		    (new_addr < addr + old_len && addr < new_addr + new_len))
 			return -EINVAL;
+		if (!mm_mmap_addr_allowed(new_addr))
+			return -EPERM;
 	}
 	vma = mm_user_range_mappable(addr, old_len) ? find_vma(p, addr) : NULL;
 	if (!vma || addr + old_len > vma_end(vma))
