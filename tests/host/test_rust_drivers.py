@@ -40,6 +40,7 @@ def main():
         str(ROOT / "tests" / "host" / "rust_netcore.c"),
         str(ROOT / "tests" / "host" / "rust_ata.c"),
         str(ROOT / "tests" / "host" / "rust_e1000.c"),
+        str(ROOT / "tests" / "host" / "rust_usb.c"),
         str(OUT / "libir0_kernel.a"), "-o", str(binary))
     for seed in SEEDS:
         run(str(binary), seed, timeout=60)

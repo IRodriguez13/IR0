@@ -185,11 +185,15 @@ endmenu
 menu "USB"
 
     config ENABLE_USB_HOST
-        bool "USB host controller PCI scan scaffold"
+        bool "USB host controller (xHCI) and HID input"
         default n
         help
-          Compile USB host PCI discovery scaffold. No controller
-          bring-up or device enumeration yet.
+          xHCI controllers on PCI, and the keyboards, mice and tablets
+          plugged into their root ports when the kernel boots, as evdev
+          devices. x86-64 only. Hubs and devices plugged in later are
+          not seen, and a PC's firmware stops presenting USB keyboards
+          as PS/2 ones once the kernel takes the controller. If unsure,
+          say N.
 
 endmenu
 
@@ -344,7 +348,7 @@ menu "Driver Init Selection"
         depends on ENABLE_BLUETOOTH
 
     config INIT_USB_HOST
-        bool "Initialize USB host scaffold at boot"
+        bool "Start the USB host at boot"
         default n
         depends on ENABLE_USB_HOST
 

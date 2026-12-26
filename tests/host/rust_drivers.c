@@ -17,19 +17,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <ir0/rtnetlink.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "rust_ata.h"
+#include "rust_usb.h"
 
 /* What the archive defines. */
-int ir0_usb_host_init(void);
-int ir0_usb_host_controller_count(void);
-int ir0_usb_device_enumerated(void);
-int ir0_usb_topology_name(char *buf, size_t len);
-int ir0_usb_sysfs_id_vendor(char *buf, size_t len);
-int ir0_usb_device_descriptor(uint8_t *buf, size_t len);
 int ir0_bt_hci_controller_open(void);
 int ir0_bt_hci_inquiry_start(void);
 int ir0_bt_proc_devices_read(char *buf, size_t len);
@@ -66,10 +62,30 @@ static int failures;
 static long blocks_live;
 static uint32_t now_ms;
 
-static void xhc_step(void);
+long rust_test_blocks(void)
+{
+	return blocks_live;
+}
+
+static long fail_after = -1;
+static bool alloc_failed;
+
+bool rust_test_fail_alloc(long after)
+{
+	bool failed = alloc_failed;
+
+	fail_after = after;
+	alloc_failed = false;
+	return failed;
+}
 
 void *kcalloc(size_t n, size_t size)
 {
+	if (fail_after >= 0 && fail_after-- == 0)
+	{
+		alloc_failed = true;
+		return NULL;
+	}
 	blocks_live++;
 	return calloc(n, size);
 }
@@ -82,6 +98,7 @@ void *kmalloc(size_t size)
 void ir0_rust_kfree(void *ptr)
 {
 	blocks_live--;
+	usb_freed(ptr, malloc_usable_size(ptr));
 	free(ptr);
 }
 
@@ -91,9 +108,17 @@ void ir0_rust_panic(const char *msg)
 	exit(1);
 }
 
+/* For a test of 32-bit devices: where memory is for them. */
+static uintptr_t phys_offset;
+
+void rust_test_phys_offset(uintptr_t offset)
+{
+	phys_offset = offset;
+}
+
 uintptr_t ir0_rust_virt_to_phys(const void *addr)
 {
-	return (uintptr_t)addr;
+	return (uintptr_t)addr + phys_offset;
 }
 
 void ir0_rust_klog_info(const char *component, const char *msg)
@@ -124,7 +149,7 @@ uint64_t clock_get_uptime_milliseconds(void)
 {
 	static unsigned int reads;
 
-	xhc_step();
+	usb_step();
 	if (++reads % 1024 == 0)
 		now_ms++;
 	return now_ms;
@@ -133,7 +158,7 @@ uint64_t clock_get_uptime_milliseconds(void)
 int clock_sleep(uint32_t ms)
 {
 	now_ms += ms;
-	xhc_step();
+	usb_step();
 	return 0;
 }
 
@@ -200,6 +225,8 @@ static int unreached(const char *what)
 int irq_request(uint32_t irq, void (*fn)(uint32_t, void *), void *data, const char *name)
 {
 	(void)name;
+	if (irq == USB_IRQ)
+		return usb_irq_request(fn, data);
 	return irq == ATA_IRQ ? ata_irq_request(fn, data) :
 				e1000_irq_request(irq, fn, data);
 }
@@ -208,13 +235,14 @@ int irq_request(uint32_t irq, void (*fn)(uint32_t, void *), void *data, const ch
 void irq_free(uint32_t irq, void *data)
 {
 	(void)data;
-	if (irq != ATA_IRQ)
+	if (irq != ATA_IRQ && irq != USB_IRQ)
 		e1000_irq_free();
 }
 
+/* As on a machine without a local APIC: the cards get their INTx line. */
 int msi_irq_alloc(void)
 {
-	return unreached("msi_irq_alloc");
+	return -ENODEV;
 }
 
 void msi_irq_free(uint32_t irq)
@@ -229,63 +257,6 @@ int msi_irq_message(uint32_t irq, uint64_t *address, uint32_t *data)
 	(void)address;
 	(void)data;
 	return unreached("msi_irq_message");
-}
-
-/* The input core: only virtio-input calls it. */
-struct input_dev;
-struct input_dev *input_allocate_device(void)
-{
-	unreached("input_allocate_device");
-	return NULL;
-}
-
-void input_free_device(struct input_dev *dev)
-{
-	(void)dev;
-	unreached("input_free_device");
-}
-
-int input_register_device(struct input_dev *dev)
-{
-	(void)dev;
-	return unreached("input_register_device");
-}
-
-void input_set_capability(struct input_dev *dev, unsigned int type, unsigned int code)
-{
-	(void)dev;
-	(void)type;
-	(void)code;
-	unreached("input_set_capability");
-}
-
-void input_set_abs_params(struct input_dev *dev, unsigned int axis, int min, int max,
-			  int fuzz, int flat)
-{
-	(void)dev;
-	(void)axis;
-	(void)min;
-	(void)max;
-	(void)fuzz;
-	(void)flat;
-	unreached("input_set_abs_params");
-}
-
-void input_abs_set_res(struct input_dev *dev, unsigned int axis, int res)
-{
-	(void)dev;
-	(void)axis;
-	(void)res;
-	unreached("input_abs_set_res");
-}
-
-void input_event(struct input_dev *dev, unsigned int type, unsigned int code, int value)
-{
-	(void)dev;
-	(void)type;
-	(void)code;
-	(void)value;
-	unreached("input_event");
 }
 
 /* Character devices and kernel threads: only virtio-console has them. */
@@ -708,170 +679,6 @@ static void test_bluetooth(void)
 	bt_close();
 }
 
-/*
- * An xHCI with a device on port 2. Its registers are plain memory: it looks
- * at them whenever the driver asks for the time.
- */
-
-#define REGS_SIZE 0x10000
-#define OP 0x20
-#define RT 0x1000
-#define DB 0x2000
-
-static struct
-{
-	uint8_t *regs;
-	bool running;
-	uint64_t cmd;
-	uint32_t cmd_cycle;
-	uint64_t event;
-	int event_index;
-	uint32_t event_cycle;
-	uint64_t control;
-	uint32_t context;
-	/* What it does wrong. */
-	bool deaf;
-	bool never_halts;
-	bool wild;
-	uint32_t slot;
-	uint32_t code;
-	int noise;
-	uint8_t desc_len;
-} xhc;
-
-static uint32_t reg(size_t off)
-{
-	uint32_t value;
-
-	memcpy(&value, xhc.regs + off, 4);
-	return value;
-}
-
-static uint64_t reg64(size_t off)
-{
-	return reg(off) | (uint64_t)reg(off + 4) << 32;
-}
-
-static void set_reg(size_t off, uint32_t value)
-{
-	memcpy(xhc.regs + off, &value, 4);
-}
-
-static void xhc_event(uint32_t type, uint32_t code, uint32_t slot)
-{
-	uint32_t *trb = (uint32_t *)(uintptr_t)xhc.event +
-			xhc.event_index * 4;
-
-	trb[2] = code << 24;
-	trb[3] = slot << 24 | type << 10 | xhc.event_cycle;
-	if (++xhc.event_index == 64)
-	{
-		xhc.event_index = 0;
-		xhc.event_cycle ^= 1;
-	}
-}
-
-static void xhc_command(void)
-{
-	uint32_t *trb = (uint32_t *)(uintptr_t)xhc.cmd;
-	uint32_t type;
-
-	if ((trb[3] & 1) != xhc.cmd_cycle)
-		return;
-	type = trb[3] >> 10 & 0x3f;
-	xhc.cmd += 16;
-	if (type == 11)
-	{
-		uint8_t *input = (uint8_t *)(uintptr_t)(trb[0] |
-							(uint64_t)trb[1] << 32);
-
-		memcpy(&xhc.control, input + xhc.context * 2 + 8, 8);
-		xhc.control &= ~15ull;
-	}
-	for (int i = 0; i < xhc.noise; i++)
-		xhc_event(34, 1, 0);
-	xhc_event(33, xhc.code, xhc.slot);
-}
-
-static void xhc_transfer(void)
-{
-	uint32_t *trb = (uint32_t *)(uintptr_t)xhc.control;
-	uint8_t desc[18] = { xhc.desc_len, 1, 0, 2, 0, 0, 0, 8,
-			     0x27, 0x06, 0x01, 0x00 };
-
-	CHECK((trb[3] >> 10 & 0x3f) == 2 && (trb[7] >> 10 & 0x3f) == 3 &&
-	      (trb[11] >> 10 & 0x3f) == 4);
-	memcpy((void *)(uintptr_t)(trb[4] | (uint64_t)trb[5] << 32), desc,
-	       sizeof(desc));
-	xhc_event(32, xhc.code, xhc.slot);
-}
-
-static void xhc_step(void)
-{
-	uint32_t cmd;
-	uint32_t port;
-
-	if (!xhc.regs || xhc.wild)
-		return;
-	cmd = reg(OP);
-	if (cmd & 2)
-	{
-		xhc.running = false;
-		set_reg(OP, 0);
-		set_reg(OP + 4, xhc.never_halts ? 0 : 1);
-		return;
-	}
-	if (!(cmd & 1))
-	{
-		xhc.running = false;
-		set_reg(OP + 4, xhc.never_halts ? 0 : 1);
-		return;
-	}
-	if (!xhc.running)
-	{
-		uint64_t segments = reg64(RT + 0x30);
-
-		xhc.running = true;
-		set_reg(OP + 4, 0);
-		xhc.cmd = reg64(OP + 0x18) & ~63ull;
-		xhc.cmd_cycle = 1;
-		memcpy(&xhc.event, (void *)(uintptr_t)segments, 8);
-		xhc.event_index = 0;
-		xhc.event_cycle = 1;
-	}
-	port = reg(OP + 0x410);
-	if (port & 1u << 4)
-		set_reg(OP + 0x410, 1 | 1u << 1 | 3u << 10 | 1u << 21);
-	if (xhc.deaf)
-		return;
-	xhc_command();
-	if (xhc.slot < 256 && reg(DB + xhc.slot * 4) == 1)
-	{
-		set_reg(DB + xhc.slot * 4, 0);
-		xhc_transfer();
-	}
-}
-
-static void xhc_new(uint32_t context)
-{
-	uint8_t *regs = xhc.regs;
-
-	memset(&xhc, 0, sizeof(xhc));
-	xhc.regs = regs;
-	xhc.context = context;
-	xhc.slot = 1;
-	xhc.code = 1;
-	xhc.desc_len = 18;
-	memset(regs, 0, REGS_SIZE);
-	regs[0] = OP;
-	set_reg(0x04, 4u << 24);
-	set_reg(0x10, context == 64 ? 4 : 0);
-	set_reg(0x14, DB);
-	set_reg(0x18, RT);
-	set_reg(OP + 4, 1);
-	set_reg(OP + 0x410, 1);
-}
-
 uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off);
 
 /* The device model: the host keeps no /sys; what the bus has shares one. */
@@ -937,21 +744,9 @@ uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off)
 		return ata_pci_config(off);
 	if (bus == 0 && slot == 4 && func == 0)
 		return e1000_config(off);
-	if (bus != 0 || slot != 3 || func != 0)
-		return UINT32_MAX;
-	switch (off)
-	{
-	case 0x00:
-		return 0x000d1b36;
-	case 0x04:
-		return 0xffff0000;
-	case 0x08:
-		return 0x0c033001;
-	case 0x10:
-		return 0xfebf0004;
-	default:
-		return 0;
-	}
+	if (bus == 0 && slot == USB_PCI_SLOT && func == 0)
+		return usb_pci_config(off);
+	return UINT32_MAX;
 }
 
 void pci_config_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off,
@@ -972,8 +767,8 @@ void *ioremap(uintptr_t phys, size_t size)
 	}
 	if (e1000_ioremap(phys, size))
 		return e1000_ioremap(phys, size);
-	CHECK(phys == 0xfebf0000 && size <= REGS_SIZE);
-	return xhc.regs;
+	CHECK(usb_ioremap(phys, size));
+	return usb_ioremap(phys, size);
 }
 
 /* Only a framebuffer is mapped write-combining: the bochs VRAM. */
@@ -983,80 +778,9 @@ void *ioremap_wc(uintptr_t phys, size_t size)
 	return bochs.vram;
 }
 
-static void usb_none(void)
-{
-	char text[32];
-	long before = blocks_live;
-
-	CHECK(ir0_usb_host_init() == 0);
-	CHECK(ir0_usb_host_controller_count() == 1);
-	CHECK(ir0_usb_device_enumerated() == 0);
-	CHECK(ir0_usb_topology_name(text, sizeof(text)) == -ENODEV);
-	/* A controller that does not stop keeps its memory, on purpose. */
-	CHECK(blocks_live == before || xhc.never_halts || xhc.wild);
-}
-
 static void test_usb(void)
 {
-	uint8_t desc[18];
-	char text[32];
-
-	for (uint32_t context = 32; context <= 64; context += 32)
-	{
-		long before = blocks_live;
-
-		xhc_new(context);
-		CHECK(ir0_usb_host_init() == 0);
-		CHECK(ir0_usb_device_enumerated() == 1);
-		CHECK(blocks_live == before);
-		CHECK(!(reg(OP) & 1));
-	}
-	CHECK(ir0_usb_topology_name(text, sizeof(text)) == 3);
-	CHECK(strcmp(text, "1-2") == 0);
-	CHECK(ir0_usb_topology_name(text, 2) == 1 && strcmp(text, "1") == 0);
-	CHECK(ir0_usb_sysfs_id_vendor(text, sizeof(text)) == 5);
-	CHECK(strcmp(text, "0627\n") == 0);
-	CHECK(ir0_usb_device_descriptor(desc, 4) == -EINVAL);
-	CHECK(ir0_usb_device_descriptor(desc, sizeof(desc)) == 18);
-	CHECK(desc[8] == 0x27);
-
-	/* More events than the ring holds pass by before each answer. */
-	xhc_new(32);
-	xhc.noise = 50;
-	CHECK(ir0_usb_host_init() == 0 && ir0_usb_device_enumerated() == 1);
-
-	xhc_new(32);
-	xhc.deaf = true;
-	usb_none();
-	xhc_new(32);
-	xhc.code = 4;
-	usb_none();
-	xhc_new(32);
-	xhc.slot = 0;
-	usb_none();
-	xhc_new(32);
-	xhc.desc_len = 0;
-	usb_none();
-	xhc_new(32);
-	xhc.never_halts = true;
-	usb_none();
-	xhc_new(32);
-	xhc.regs[0] = 0xff;
-	usb_none();
-	xhc_new(32);
-	set_reg(0x14, 0xfffffffc);
-	usb_none();
-	xhc_new(32);
-	set_reg(0x18, 0xffe0);
-	usb_none();
-	for (int i = 0; i < 300; i++)
-	{
-		xhc_new(32);
-		xhc.wild = true;
-		for (int k = 0; k < REGS_SIZE; k++)
-			xhc.regs[k] = (uint8_t)(rand() >> 8);
-		usb_none();
-	}
+	CHECK(rust_usb_test() == 0);
 }
 
 static uint16_t dispi(unsigned int index)
@@ -1326,20 +1050,13 @@ static const struct
 /* rust_drivers [seed] [test] */
 int main(int argc, char **argv)
 {
-	uint8_t *regs = aligned_alloc(4096, REGS_SIZE + 4096);
-
 	srand(argc > 1 ? (unsigned int)atoi(argv[1]) : 1);
-	/* What is after the registers must stay as it is. */
-	memset(regs + REGS_SIZE, 0x5a, 4096);
-	xhc.regs = regs;
 	for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
 	{
 		if (argc <= 2 || strcmp(argv[2], tests[i].name) == 0)
 			tests[i].run();
 	}
 	CHECK(mutexes_held == 0);
-	for (int i = 0; i < 4096; i++)
-		CHECK(regs[REGS_SIZE + i] == 0x5a);
 	printf("rust_drivers: %s\n", failures ? "FAILED" : "ok");
 	return failures ? 1 : 0;
 }

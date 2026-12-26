@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! USB host controllers on PCI, and the device behind the first xHCI.
+//! USB host controllers on PCI, and the first device behind an xHCI.
 
 use core::fmt::Write;
 
@@ -36,10 +36,14 @@ impl Host {
         for (slot, function) in self.controllers.iter_mut().zip(found) {
             *slot = Some(function);
         }
+        // Every one of them may have keyboards and pointers.
         let device = self
             .controllers()
             .filter(|f| f.class() & 0xff == PROG_IF_XHCI)
-            .find_map(|f| xhci::probe(f).ok());
+            .fold(None, |first, f| {
+                let device = xhci::probe(f).ok();
+                first.or(device)
+            });
         self.device = device;
     }
 

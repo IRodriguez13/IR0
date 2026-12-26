@@ -84,6 +84,11 @@ mod usb_host;
 #[path = "../../drivers/usb/xhci.rs"]
 mod xhci;
 
+#[cfg(ir0_usb)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/usb/hid.rs"]
+mod hid;
+
 #[cfg(ir0_bluetooth)]
 #[deny(unsafe_code)]
 #[path = "../../drivers/bluetooth/hci_uart.rs"]
