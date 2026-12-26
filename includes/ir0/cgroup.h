@@ -51,6 +51,7 @@ int cgroup_group_show(unsigned int group, char *buf, size_t cap);
  */
 int cgroup_node_tasks(const char *rel, size_t len, int *threads);
 int cgroup_node_stat(const char *rel, size_t len);
+int cgroup_node_dir(const char *rel, size_t len);
 int cgroup_node_readdir(const char *rel, size_t len, unsigned int index,
 			char *name, size_t cap, int *is_dir);
 int cgroup_node_show(const char *rel, size_t len, char *buf, size_t cap);
@@ -58,3 +59,13 @@ int cgroup_node_store(const char *rel, size_t len, const char *data,
 		      size_t dlen);
 int cgroup_node_mkdir(const char *rel, size_t len);
 int cgroup_node_rmdir(const char *rel, size_t len);
+
+/*
+ * clone3(CLONE_INTO_CGROUP): @fd names a cgroup2 directory, as Linux
+ * cgroup_get_from_file(). begin() records the group on the caller; the
+ * next child is born there (fork copies it before the child runs). end()
+ * clears the record. begin() returns 0 or -errno (EBADF if @fd is not a
+ * cgroup directory).
+ */
+int cgroup_clone_into_begin(int fd);
+void cgroup_clone_into_end(void);

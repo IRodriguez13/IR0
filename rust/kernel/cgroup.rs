@@ -91,6 +91,17 @@ pub extern "C" fn cgroup_node_stat(rel: *const c_char, len: usize) -> c_int {
     }
 }
 
+#[no_mangle]
+pub extern "C" fn cgroup_node_dir(rel: *const c_char, len: usize) -> c_int {
+    let Some(rel) = bytes(rel, len) else {
+        return EINVAL.to_c();
+    };
+    match crate::cgroup_core::dir_id(rel) {
+        Ok(g) => g as c_int,
+        Err(e) => e.to_c(),
+    }
+}
+
 #[allow(unsafe_code)]
 #[no_mangle]
 pub extern "C" fn cgroup_node_readdir(

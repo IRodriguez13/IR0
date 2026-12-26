@@ -18,6 +18,7 @@
 #include <ir0/cgroup.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/open_flags.h>
 #include <ir0/process.h>
@@ -423,4 +424,44 @@ int cgroup_proc_show(pid_t pid, char *buf, size_t cap)
 	group = p->cgroup;
 	put_task_struct(p);
 	return cgroup_group_show(group, buf, cap);
+}
+
+int cgroup_clone_into_begin(int fd)
+{
+	struct file *f;
+	const char *path;
+	const char *rel;
+	size_t len;
+	process_t *cur = process_get_current();
+	int ret;
+	int group;
+
+	if (!cur)
+		return -ESRCH;
+	if (fd < 0)
+		return -EBADF;
+	f = fget(fd);
+	if (!f)
+		return -EBADF;
+	path = file_path(f);
+	ret = cgroup_rel(path, &rel, &len);
+	if (ret)
+	{
+		fput(f);
+		return -EBADF;
+	}
+	group = cgroup_node_dir(rel, len);
+	fput(f);
+	if (group < 0)
+		return -EBADF;
+	cur->cgroup_into = (uint16_t)(group + 1);
+	return 0;
+}
+
+void cgroup_clone_into_end(void)
+{
+	process_t *cur = process_get_current();
+
+	if (cur)
+		cur->cgroup_into = 0;
 }

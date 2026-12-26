@@ -393,6 +393,12 @@ typedef struct process
 	 */
 	uint16_t cgroup;
 	uint8_t cgroup_counted;
+	/*
+	 * clone3(CLONE_INTO_CGROUP): group the next child is born in, plus
+	 * one; 0 inherits this task's group. Set only for the duration of
+	 * that syscall (cgroup_clone_into_begin/end).
+	 */
+	uint16_t cgroup_into;
 	
 	/* Wait-queue entries this task has queued (<ir0/wait.h>). */
 	struct wait_queue_entry *wait_entries;

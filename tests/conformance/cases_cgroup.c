@@ -231,6 +231,73 @@ int cgroup_fork_inherits(void)
 	return CONF_PASS;
 }
 
+/* include/uapi/linux/sched.h */
+#define CLONE_ARGS_SIZE_VER2 88
+#define CLONE_INTO_CGROUP_ 0x200000000ULL
+
+struct cg_clone_args
+{
+	unsigned long long flags;
+	unsigned long long pidfd;
+	unsigned long long child_tid;
+	unsigned long long parent_tid;
+	unsigned long long exit_signal;
+	unsigned long long stack;
+	unsigned long long stack_size;
+	unsigned long long tls;
+	unsigned long long set_tid;
+	unsigned long long set_tid_size;
+	unsigned long long cgroup;
+};
+
+/*
+ * clone3(CLONE_INTO_CGROUP) births the child in the cgroup the fd names
+ * (Linux kernel/cgroup/cgroup.c cgroup_css_set_fork()). The parent stays
+ * where it was. A closed fd, a file fd and a non-cgroup directory are
+ * EBADF, as css_tryget_online_from_dir() returns. A negative fd is
+ * EINVAL (Linux clone3_args_valid(): cgroup > INT_MAX).
+ */
+int cgroup_clone_into(void)
+{
+	struct cg_clone_args args = { 0 };
+	int status = 0;
+	long dir;
+	long file;
+	long other;
+	long pid;
+
+	EXPECT(cg_mount(), 0);
+	EXPECT(cg_write(CG "/cgroup.procs", "0\n"), 2);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_c", 0755), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, CG "/conf_c", O_RDONLY | O_DIRECTORY, 0));
+	args.flags = CLONE_INTO_CGROUP_;
+	args.exit_signal = 17;
+	args.cgroup = (unsigned long long)dir;
+	OK(pid, S2(SYS_clone3, &args, CLONE_ARGS_SIZE_VER2));
+	if (pid == 0)
+		rt_exit(cg_is("/proc/self/cgroup", "0::/conf_c\n") ? 0 : 1);
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	CHECK(cg_is("/proc/self/cgroup", "0::/\n"));
+	CHECK(cg_is(CG "/conf_c/cgroup.events", "populated 0\nfrozen 0\n"));
+
+	args.cgroup = (unsigned long long)-1;
+	EXPECT_ERR(S2(SYS_clone3, &args, CLONE_ARGS_SIZE_VER2), EINVAL);
+	args.cgroup = 99;
+	EXPECT_ERR(S2(SYS_clone3, &args, CLONE_ARGS_SIZE_VER2), EBADF);
+	OK(file, S4(SYS_openat, AT_FDCWD, CG "/conf_c/cgroup.procs", O_RDONLY, 0));
+	args.cgroup = (unsigned long long)file;
+	EXPECT_ERR(S2(SYS_clone3, &args, CLONE_ARGS_SIZE_VER2), EBADF);
+	EXPECT(S1(SYS_close, file), 0);
+	OK(other, S4(SYS_openat, AT_FDCWD, "/proc", O_RDONLY | O_DIRECTORY, 0));
+	args.cgroup = (unsigned long long)other;
+	EXPECT_ERR(S2(SYS_clone3, &args, CLONE_ARGS_SIZE_VER2), EBADF);
+	EXPECT(S1(SYS_close, other), 0);
+	EXPECT(S1(SYS_close, dir), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_c", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
 /*
  * No controller is available: enabling one Linux knows is ENOENT, a name
  * it does not know EINVAL, and disabling one changes nothing.

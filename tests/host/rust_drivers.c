@@ -908,6 +908,7 @@ int cgroup_migrate(unsigned int from, unsigned int to);
 int cgroup_group_show(unsigned int group, char *buf, size_t cap);
 int cgroup_node_tasks(const char *rel, size_t len, int *threads);
 int cgroup_node_stat(const char *rel, size_t len);
+int cgroup_node_dir(const char *rel, size_t len);
 int cgroup_node_readdir(const char *rel, size_t len, unsigned int index,
 			char *name, size_t cap, int *is_dir);
 int cgroup_node_show(const char *rel, size_t len, char *buf, size_t cap);
@@ -950,6 +951,8 @@ static void test_cgroup(void)
 	CHECK(CG_DIR("nope/b", cgroup_node_mkdir) == -ENOENT);
 	CHECK(CG_DIR("a/b", cgroup_node_mkdir) == 0);
 	CHECK(CG_DIR("a/b", cgroup_node_stat) == (0040000 | 0755));
+	CHECK(CG_DIR("a", cgroup_node_dir) > 0);
+	CHECK(CG_DIR("a/cgroup.procs", cgroup_node_dir) == -ENOTDIR);
 	CHECK(CG_DIR("a/cgroup.events", cgroup_node_stat) == (0100000 | 0444));
 	CHECK(CG_DIR("cgroup.type", cgroup_node_stat) == -ENOENT);
 	CHECK(CG_DIR("a/cgroup.procs/x", cgroup_node_stat) == -ENOTDIR);

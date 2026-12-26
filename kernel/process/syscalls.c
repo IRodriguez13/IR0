@@ -19,6 +19,7 @@
 #include <ir0/tls.h>
 #include <ir0/clock.h>
 #include <ir0/clone.h>
+#include <ir0/cgroup.h>
 #include <ir0/copy_user.h>
 #include <linux/resource.h>
 #include <ir0/cpu.h>
@@ -1138,14 +1139,15 @@ static int clone3_args_check(const struct clone_args *args, size_t usize)
  *
  * CLONE_PIDFD puts a pidfd on the child at @pidfd.
  *
- * IR0 has no cgroups to clone into: CLONE_INTO_CGROUP is EINVAL, and so
- * is choosing the pid (set_tid) for a caller with CAP_SYS_ADMIN; without
- * it that is EPERM, as on Linux.
+ * CLONE_INTO_CGROUP births the child in the cgroup @cgroup names (Linux
+ * cgroup_css_set_fork()). Choosing the pid (set_tid) for a caller with
+ * CAP_SYS_ADMIN is EINVAL; without it that is EPERM, as on Linux.
  */
 int64_t sys_clone3(void *uargs, size_t size)
 {
 	struct clone_args args;
 	void *stack = NULL;
+	int64_t cloned;
 	int ret;
 
 	if (!process_get_current())
@@ -1158,15 +1160,22 @@ int64_t sys_clone3(void *uargs, size_t size)
 	if (args.set_tid_size)
 		return capable(CAP_SYS_ADMIN) ? -EINVAL : -EPERM;
 	if (args.flags & CLONE_INTO_CGROUP)
-		return -EINVAL;
+	{
+		ret = cgroup_clone_into_begin((int)args.cgroup);
+		if (ret)
+			return ret;
+	}
 	/* The stack grows down on every ISA IR0 runs on. */
 	if (args.stack)
 		stack = (void *)(uintptr_t)(args.stack + args.stack_size);
-	return kernel_clone((unsigned long)(args.flags | args.exit_signal),
-			    stack, (int *)(uintptr_t)args.parent_tid,
-			    (int *)(uintptr_t)args.child_tid,
-			    (unsigned long)args.tls,
-			    (int *)(uintptr_t)args.pidfd);
+	cloned = kernel_clone((unsigned long)(args.flags | args.exit_signal),
+			      stack, (int *)(uintptr_t)args.parent_tid,
+			      (int *)(uintptr_t)args.child_tid,
+			      (unsigned long)args.tls,
+			      (int *)(uintptr_t)args.pidfd);
+	if (args.flags & CLONE_INTO_CGROUP)
+		cgroup_clone_into_end();
+	return cloned;
 }
 
 

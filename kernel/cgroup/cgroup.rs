@@ -395,6 +395,11 @@ pub fn stat(rel: &[u8]) -> Result<u32> {
     }
 }
 
+/// The group `rel` names as a directory (Linux css_tryget_online_from_dir()).
+pub fn dir_id(rel: &[u8]) -> Result<usize> {
+    TREE.lock().resolve_dir(rel)
+}
+
 /// Entry `index` of a directory: its files, then its groups.
 pub fn readdir(rel: &[u8], index: usize, name: &mut [u8]) -> Result<Option<(usize, bool)>> {
     let t = TREE.lock();
