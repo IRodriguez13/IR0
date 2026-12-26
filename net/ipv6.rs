@@ -308,7 +308,8 @@ fn parse_tlv(pkt: &[u8], at: usize, opts: &[u8], known: &[u8]) -> bool {
 /// Linux ip6_input_finish(): the extension headers of `pkt`, hop-by-hop
 /// options (first only), destination options and routing headers with no
 /// segment left skipped, fragments to net/reassembly.rs, then the upper
-/// layer. `whole`: a reassembled datagram, which holds no fragment header.
+/// layer, after a copy to the raw sockets of its protocol. `whole`: a
+/// reassembled datagram, which holds no fragment header.
 fn input(dev: NetDev, pkt: &[u8], whole: bool) {
     let mut src = Ip::ANY;
     let mut dst = Ip::ANY;
@@ -366,6 +367,7 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
         off += len;
     }
     let payload = &pkt[off..];
+    let raw = crate::raw_sock::deliver6(dev, next, payload, src, dst, tclass);
     match next {
         NEXTHDR_TCP => crate::tcp::rcv(dev, payload, src, dst),
         NEXTHDR_UDP => {
@@ -375,8 +377,10 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
         }
         icmpv6::NEXTHDR_ICMP => icmpv6::rcv(dev, src, dst, tclass, hops, payload),
         NEXTHDR_NONE => {}
+        // Linux ip6_protocol_deliver_rcu(): a raw socket took it.
+        _ if raw => {}
         _ => {
-            // Linux ip6_protocol_deliver_rcu(): no such protocol.
+            // No such protocol.
             dev.count_rx_dropped();
             icmpv6::send_error(pkt, icmpv6::PARAM_PROB, icmpv6::CODE_UNK_NEXTHDR, nh_at as u32);
         }
@@ -398,9 +402,27 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], hops: u8) -
     b[8..24].copy_from_slice(&src.0);
     b[24..40].copy_from_slice(&dst.0);
     b[HDR_LEN..].copy_from_slice(payload);
-    let hop = match lookup(&dst) {
+    crate::arp::output6(dev, next_hop(dev, dst), pkt)
+}
+
+/// The neighbour what goes to `dst` by `dev` is sent to: the route's
+/// gateway when the route leaves by `dev`, else `dst` itself, on the link.
+fn next_hop(dev: NetDev, dst: Ip) -> Ip {
+    match lookup(&dst) {
         Some((d, gw)) if d == dev && !dst.is_multicast() => gw,
         _ => dst,
-    };
-    crate::arp::output6(dev, hop, pkt)
+    }
+}
+
+/// Linux rawv6_send_hdrinc(): the caller's IPv6 header goes as it is, to
+/// the next hop of `dst`. Not fragmented: what exceeds the device's MTU
+/// is EMSGSIZE.
+pub fn send_hdrincl(dev: NetDev, dst: Ip, pkt: &[u8]) -> Result {
+    if pkt.len() > dev.mtu() {
+        return Err(EMSGSIZE);
+    }
+    if pkt.len() < HDR_LEN {
+        return Err(EINVAL);
+    }
+    crate::arp::output6(dev, next_hop(dev, dst), PacketBuf::copy_from(pkt)?)
 }

@@ -1,70 +1,122 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Raw IPv4 sockets (Linux net/ipv4/raw.c): a SOCK_RAW socket of protocol
-//! P reads a copy of every packet of P this host gets, IP header first, and
-//! sends P's payloads, or whole packets with IP_HDRINCL (always so for
-//! IPPROTO_RAW).
+//! Raw sockets of both families (Linux net/ipv4/raw.c, net/ipv6/raw.c), in
+//! one table: a SOCK_RAW socket of protocol P reads a copy of every packet
+//! of P this host gets and sends P's payloads. An IPv4 one reads the IP
+//! header too and sends whole packets with IP_HDRINCL (always so for
+//! IPPROTO_RAW); an IPv6 one reads what follows the IPv6 headers, lets
+//! ICMPv6 types through as ICMP6_FILTER says, and has the kernel fill in
+//! and check a checksum where IPV6_CHECKSUM says (always for ICMPv6).
 
-use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN};
+use core::marker::PhantomData;
+
+use crate::errno::{Result, EADDRNOTAVAIL, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENODEV, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramQueue, Endpoint, Family, Ip, RxInfo, V4};
-use crate::net::{self, NetDev};
-use crate::socket::{Addr, InetAddr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE};
+use crate::icmpv6::NEXTHDR_ICMP;
+use crate::inet::{self, Dgram, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
+use crate::net::{self, NetDev, PacketBuf};
+use crate::socket::{
+    Addr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_RAW, IP_HDRINCL, IP_MULTICAST_IF, IP_TTL, POLL_BUSY_LOOP,
+    POLL_READABLE, POLL_WRITABLE, SOL_SOCKET, SO_BINDTODEVICE,
+};
 use crate::sync::SpinLock;
 
 /// Received messages a socket keeps before it drops new ones.
 const RX_MAX: usize = 32;
-/// The largest IP packet a raw socket sends or gets.
-const PKT_MAX: usize = 1500;
+/// The largest message a raw socket sends (Linux raw_sendmsg()).
+const MSG_MAX: usize = 0xffff;
 const DEFAULT_TTL: u8 = 64;
 const IFNAMSIZ: usize = 16;
 /// /proc/net/raw states: Linux TCP_ESTABLISHED, TCP_CLOSE.
 const ST_CONNECTED: u8 = 1;
 const ST_CLOSE: u8 = 7;
+/// Linux SOL_RAW and SOL_ICMPV6: the levels of raw and ICMPv6 options.
+const SOL_RAW: i32 = 255;
+const SOL_ICMPV6: i32 = NEXTHDR_ICMP as i32;
+/// Linux in6.h, icmpv6.h.
+const IPV6_CHECKSUM: i32 = 7;
+const IPV6_HDRINCL: i32 = 36;
+const ICMPV6_FILTER: i32 = 1;
+/// struct icmp6_filter: a bit per ICMPv6 type, set for those not taken.
+const FILTER_LEN: usize = 32;
+/// Where an ICMPv6 message has its checksum (Linux rawv6_init_sk()).
+const ICMPV6_CSUM_OFFSET: usize = 2;
 
 struct Raw {
+    /// AF_INET6.
+    v6: bool,
     /// The IP protocol it reads and sends.
     proto: u8,
-    /// IP_HDRINCL: what it sends starts with the IP header.
+    /// IP_HDRINCL, IPV6_HDRINCL: what it sends starts with the IP header.
     hdrincl: bool,
-    bind_ip: u32,
-    /// connect(2), or 0.
-    peer_ip: u32,
+    /// bind(2), or ::.
+    bind: Ip,
+    /// connect(2), or ::.
+    peer: Ip,
     mcast_if: u32,
     ttl: u8,
     /// SO_BINDTODEVICE, or empty.
     bind_dev: [u8; IFNAMSIZ],
+    ip6: Inet6Opt,
+    /// IPV6_CHECKSUM: the offset of the checksum the kernel fills in.
+    csum: Option<usize>,
+    /// ICMP6_FILTER.
+    filter: [u8; FILTER_LEN],
     rx: DgramQueue,
     ino: u64,
     /// What wakes the socket: a packet came.
     waker: Waker,
 }
 
+impl Raw {
+    /// Does the filter let ICMPv6 type `kind` through (Linux
+    /// icmpv6_filter())?
+    fn passes(&self, kind: u8) -> bool {
+        let at = usize::from(kind >> 5) * 4;
+        let word = u32::from_ne_bytes([self.filter[at], self.filter[at + 1], self.filter[at + 2], self.filter[at + 3]]);
+        word & (1 << (kind & 31)) == 0
+    }
+
+    /// Does a packet from `src` to `dst` that came in on `name` match its
+    /// addresses and device?
+    fn matches(&self, src: Ip, dst: Ip, name: &[u8; IFNAMSIZ]) -> bool {
+        (self.bind.is_any() || self.bind == dst)
+            && (self.peer.is_any() || self.peer == src)
+            && (self.bind_dev[0] == 0 || self.bind_dev == *name)
+    }
+}
+
 static SOCKS: SpinLock<KVec<Option<Raw>>> = SpinLock::new(KVec::new());
 
-/// A raw socket: its slot in SOCKS.
-pub struct RawSock {
+/// A raw socket of family `F`: its slot in SOCKS.
+pub struct RawSock<F> {
     slot: usize,
+    family: PhantomData<F>,
 }
 
 /// A socket of `protocol` (inet lookup() keeps it within 1..=255).
-pub fn create(protocol: i32, waker: Waker) -> Result<RawSock> {
+pub fn create<F: Family>(protocol: i32, waker: Waker) -> Result<RawSock<F>> {
+    let proto = protocol as u8;
     let raw = Raw {
-        proto: protocol as u8,
+        v6: F::V6,
+        proto,
         hdrincl: protocol == IPPROTO_RAW,
-        bind_ip: 0,
-        peer_ip: 0,
+        bind: Ip::ANY,
+        peer: Ip::ANY,
         mcast_if: 0,
         ttl: DEFAULT_TTL,
         bind_dev: [0; IFNAMSIZ],
+        ip6: Inet6Opt::new(),
+        csum: (F::V6 && proto == NEXTHDR_ICMP).then_some(ICMPV6_CSUM_OFFSET),
+        filter: [0; FILTER_LEN],
         rx: DgramQueue::new(),
         ino: 0,
         waker,
     };
     let slot = inet::slot_insert(&mut SOCKS.lock(), raw)?;
-    Ok(RawSock { slot })
+    Ok(RawSock { slot, family: PhantomData })
 }
 
-impl RawSock {
+impl<F: Family> RawSock<F> {
     /// `f` on this socket's state, under the table lock.
     fn with<R>(&self, sock: &Socket, f: impl FnOnce(&mut Raw) -> R) -> R {
         let mut t = SOCKS.lock();
@@ -74,42 +126,71 @@ impl RawSock {
     }
 }
 
-/// A packet for this host arrived on `dev`: a copy to every raw socket of
-/// its protocol that its addresses and device match (Linux
+/// Queue `data` from `from` on `r`; wakes it. Whether it took it.
+fn push(r: &mut Raw, from: Ip, info: RxInfo, data: &[u8]) -> bool {
+    if r.rx.len() >= RX_MAX {
+        return false;
+    }
+    let Ok(d) = Dgram::new(Endpoint { ip: from, port: 0 }, info, data) else {
+        return false;
+    };
+    if r.rx.push(d).is_err() {
+        return false;
+    }
+    // The table lock is a subsystem lock: a wake may nest.
+    r.waker.wake();
+    true
+}
+
+/// An IPv4 packet for this host arrived on `dev`: a copy to every raw
+/// socket of its protocol that its addresses and device match (Linux
 /// raw_v4_input()). Whether one took it.
 pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
-    if pkt.len() < 20 || pkt.len() > PKT_MAX {
+    if pkt.len() < 20 {
         return false;
     }
     let name = dev.name();
+    let (from, to) = (Ip::v4(src), Ip::v4(dst));
+    let info = RxInfo::new(dev, src, dst, pkt[1]);
     let mut took = false;
     for r in SOCKS.lock().iter_mut().flatten() {
-        if r.proto != pkt[9]
-            || r.rx.len() >= RX_MAX
-            || (r.bind_ip != 0 && r.bind_ip != dst)
-            || (r.peer_ip != 0 && r.peer_ip != src)
-            || (r.bind_dev[0] != 0 && r.bind_dev != name)
-        {
-            continue;
-        }
-        if let Ok(d) = Dgram::new(Endpoint { ip: Ip::v4(src), port: 0 }, RxInfo::new(dev, src, dst, pkt[1]), pkt) {
-            if r.rx.push(d).is_ok() {
-                took = true;
-                // The table lock is a subsystem lock: a wake may nest.
-                r.waker.wake();
-            }
+        if !r.v6 && r.proto == pkt[9] && r.matches(from, to, &name) {
+            took |= push(r, from, info, pkt);
         }
     }
     took
 }
 
-/// /proc/net/raw.
-pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
-    for r in SOCKS.lock().iter().flatten() {
+/// The upper-layer message `msg` of protocol `next`, from `src` to `dst`,
+/// arrived on `dev`: a copy to every IPv6 raw socket of that protocol
+/// whose addresses, device, ICMPv6 filter and checksum take it (Linux
+/// ipv6_raw_deliver()). Whether one took it.
+pub fn deliver6(dev: NetDev, next: u8, msg: &[u8], src: Ip, dst: Ip, tclass: u8) -> bool {
+    let name = dev.name();
+    let info = RxInfo::new6(dev, dst, tclass);
+    let mut took = false;
+    for r in SOCKS.lock().iter_mut().flatten() {
+        if !r.v6 || r.proto != next || !r.matches(src, dst, &name) {
+            continue;
+        }
+        if next == NEXTHDR_ICMP && msg.first().is_some_and(|t| !r.passes(*t)) {
+            continue;
+        }
+        if r.csum.is_some() && crate::ipv6::l4_checksum(next, msg, &src, &dst) != 0 {
+            continue;
+        }
+        took |= push(r, src, info, msg);
+    }
+    took
+}
+
+/// /proc/net/raw (`v6` false) and raw6.
+pub fn walk(v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
+    for r in SOCKS.lock().iter().flatten().filter(|r| r.v6 == v6) {
         let snap = InetSnap {
-            local: Endpoint { ip: Ip::v4(r.bind_ip), port: u16::from(r.proto) },
-            remote: Endpoint { ip: Ip::v4(r.peer_ip), port: 0 },
-            state: if r.peer_ip != 0 { ST_CONNECTED } else { ST_CLOSE },
+            local: Endpoint { ip: r.bind, port: u16::from(r.proto) },
+            remote: Endpoint { ip: r.peer, port: 0 },
+            state: if r.peer.is_any() { ST_CLOSE } else { ST_CONNECTED },
             ino: r.ino,
         };
         let err = f(&snap);
@@ -124,96 +205,22 @@ fn bound_dev(name: &[u8; IFNAMSIZ]) -> Option<Result<NetDev>> {
     (name[0] != 0).then(|| net::dev_by_name(name).ok_or(ENODEV))
 }
 
-impl Proto for RawSock {
-    type Name = InetAddr;
-
-    fn release(self) {
-        SOCKS.lock()[self.slot] = None;
+/// Linux rawv6_push_pending_frames(): the checksum of `msg` at `offset`,
+/// over the pseudo-header, whatever the caller left there. EINVAL when it
+/// does not fit.
+fn fill_checksum(msg: &mut [u8], offset: usize, proto: u8, src: &Ip, dst: &Ip) -> Result {
+    if offset + 1 >= msg.len() {
+        return Err(EINVAL);
     }
+    msg[offset..offset + 2].fill(0);
+    let sum = crate::ipv6::l4_checksum(proto, msg, src, dst);
+    msg[offset..offset + 2].copy_from_slice(&sum.to_be_bytes());
+    Ok(())
+}
 
-    fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
-        let a = addr.inet()?;
-        if !crate::ipv4::is_local(a.addr) {
-            return Err(EADDRNOTAVAIL);
-        }
-        self.with(sock, |r| r.bind_ip = a.addr);
-        Ok(())
-    }
-
-    fn connect(&self, sock: &Socket, addr: &Addr<'_>, _nonblock: bool) -> Result {
-        let peer = if addr.family() == Some(AF_UNSPEC) { 0 } else { addr.inet()?.addr };
-        self.with(sock, |r| r.peer_ip = peer);
-        Ok(())
-    }
-
-    fn getname(&self, sock: &Socket, peer: bool) -> Result<InetAddr> {
-        let (bind, rem, proto) = self.with(sock, |r| (r.bind_ip, r.peer_ip, r.proto));
-        match peer {
-            true if rem == 0 => Err(ENOTCONN),
-            true => Ok(InetAddr { addr: rem, port: 0 }),
-            false => Ok(InetAddr { addr: bind, port: u16::from(proto) }),
-        }
-    }
-
-    fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
-        let (name, peer, ttl, proto, hdrincl) =
-            self.with(sock, |r| (r.bind_dev, r.peer_ip, r.ttl, r.proto, r.hdrincl));
-        let dst = match msg.dest::<InetAddr>()? {
-            Some(a) => a.addr,
-            None if peer != 0 => peer,
-            None => return Err(EDESTADDRREQ),
-        };
-        let len = msg.len();
-        if len > PKT_MAX {
-            return Err(EMSGSIZE);
-        }
-        let dev = match bound_dev(&name) {
-            Some(dev) => dev?,
-            None => crate::ipv4::route(dst).ok_or(ENETUNREACH)?,
-        };
-        let mut buf = [0u8; PKT_MAX];
-        msg.read(&mut buf[..len])?;
-        if hdrincl {
-            crate::ipv4::send_hdrincl(dev, dst, &mut buf[..len])?;
-        } else {
-            crate::ipv4::send(dev, dst, proto, &buf[..len], crate::ipv4::TxOpt { ttl, ..crate::ipv4::TxOpt::KERNEL })?;
-        }
-        Ok(len)
-    }
-
-    fn recvmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
-        net::poll_devices();
-        let peek = msg.peek();
-        let d = self.with(sock, |r| {
-            if peek {
-                r.rx.front().map(Dgram::try_clone)
-            } else {
-                r.rx.pop().map(Ok)
-            }
-        });
-        // The copy to the caller's memory is done without the lock.
-        let d = d.ok_or(crate::errno::EAGAIN)??;
-        inet::recv_dgram(&d, &V4::name(d.from), msg)
-    }
-
-    fn poll(&self, sock: &Socket) -> u32 {
-        net::poll_devices();
-        let ready = self.with(sock, |r| !r.rx.is_empty());
-        let busy = if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
-        busy | POLL_WRITABLE | if ready { POLL_READABLE } else { 0 }
-    }
-
-    fn setsockopt(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
-        if level == SOL_SOCKET && name == SO_BINDTODEVICE {
-            let mut dev = [0u8; IFNAMSIZ];
-            let n = val.len().min(IFNAMSIZ - 1);
-            dev[..n].copy_from_slice(&val[..n]);
-            if let Some(found) = bound_dev(&dev) {
-                found?;
-            }
-            self.with(sock, |r| r.bind_dev = dev);
-            return Ok(());
-        }
+impl<F: Family> RawSock<F> {
+    /// Linux raw_setsockopt() of an AF_INET socket.
+    fn set_v4(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
         if level != IPPROTO_IP {
             return Err(ENOPROTOOPT);
         }
@@ -245,7 +252,196 @@ impl Proto for RawSock {
         }
     }
 
+    /// Linux rawv6_setsockopt(): IPV6_CHECKSUM and IPV6_HDRINCL at
+    /// SOL_RAW or IPPROTO_IPV6 (not IPV6_CHECKSUM of ICMPv6 there, RFC
+    /// 3542), ICMP6_FILTER at SOL_ICMPV6, the ipv6(7) options else.
+    fn set_v6(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
+        let raw_opt = level == SOL_RAW || (level == IPPROTO_IPV6 && matches!(name, IPV6_CHECKSUM | IPV6_HDRINCL));
+        if level == SOL_ICMPV6 {
+            return self.with(sock, |r| {
+                if r.proto != NEXTHDR_ICMP {
+                    return Err(EOPNOTSUPP);
+                }
+                if name != ICMPV6_FILTER {
+                    return Err(ENOPROTOOPT);
+                }
+                let n = val.len().min(FILTER_LEN);
+                r.filter[..n].copy_from_slice(&val[..n]);
+                Ok(())
+            });
+        }
+        if !raw_opt {
+            if level != IPPROTO_IPV6 {
+                return Err(ENOPROTOOPT);
+            }
+            return self.with(sock, |r| r.ip6.set(name, val, false));
+        }
+        let v = inet::opt_int(val)?;
+        self.with(sock, |r| match name {
+            IPV6_HDRINCL => {
+                r.hdrincl = v != 0;
+                Ok(())
+            }
+            IPV6_CHECKSUM if r.proto == NEXTHDR_ICMP && level == IPPROTO_IPV6 => Err(EINVAL),
+            IPV6_CHECKSUM if v > 0 && v & 1 != 0 => Err(EINVAL),
+            IPV6_CHECKSUM => {
+                r.csum = usize::try_from(v).ok();
+                Ok(())
+            }
+            _ => Err(ENOPROTOOPT),
+        })
+    }
+
+    /// Linux rawv6_getsockopt().
+    fn get_v6(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
+        let raw_opt = level == SOL_RAW || (level == IPPROTO_IPV6 && matches!(name, IPV6_CHECKSUM | IPV6_HDRINCL));
+        self.with(sock, |r| {
+            if level == SOL_ICMPV6 {
+                if r.proto != NEXTHDR_ICMP {
+                    return Err(EOPNOTSUPP);
+                }
+                if name != ICMPV6_FILTER {
+                    return Err(ENOPROTOOPT);
+                }
+                let n = out.len().min(FILTER_LEN);
+                out[..n].copy_from_slice(&r.filter[..n]);
+                return Ok(n);
+            }
+            if !raw_opt {
+                return if level == IPPROTO_IPV6 { r.ip6.get(name, out) } else { Err(ENOPROTOOPT) };
+            }
+            match name {
+                IPV6_HDRINCL => inet::put_int(out, i32::from(r.hdrincl)),
+                IPV6_CHECKSUM => inet::put_int(out, r.csum.map_or(-1, |o| o as i32)),
+                _ => Err(ENOPROTOOPT),
+            }
+        })
+    }
+}
+
+impl<F: Family> Proto for RawSock<F> {
+    type Name = F::Name;
+
+    fn release(self) {
+        SOCKS.lock()[self.slot] = None;
+    }
+
+    fn bind(&self, sock: &Socket, addr: &Addr<'_>) -> Result {
+        let ip = F::parse(addr)?.ip;
+        let local = if F::V6 {
+            !ip.is_v4mapped() && crate::ipv6::is_local(ip)
+        } else {
+            crate::ipv4::is_local(ip.v4_addr())
+        };
+        if !local {
+            return Err(EADDRNOTAVAIL);
+        }
+        self.with(sock, |r| r.bind = ip);
+        Ok(())
+    }
+
+    fn connect(&self, sock: &Socket, addr: &Addr<'_>, _nonblock: bool) -> Result {
+        let peer = if addr.family() == Some(AF_UNSPEC) { Ip::ANY } else { F::parse(addr)?.ip };
+        self.with(sock, |r| r.peer = peer);
+        Ok(())
+    }
+
+    fn getname(&self, sock: &Socket, peer: bool) -> Result<F::Name> {
+        let (bind, rem, proto) = self.with(sock, |r| (r.bind, r.peer, r.proto));
+        match peer {
+            true if rem.is_any() => Err(ENOTCONN),
+            true => Ok(F::name(Endpoint { ip: rem, port: 0 })),
+            false => Ok(F::name(Endpoint { ip: bind, port: u16::from(proto) })),
+        }
+    }
+
+    /// Linux raw_sendmsg(), rawv6_sendmsg(): to the address named (whose
+    /// port, on AF_INET6, is 0 or the protocol), else the connected one.
+    fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
+        let (name, peer, ttl, proto, hdrincl, csum, tx6, local) =
+            self.with(sock, |r| (r.bind_dev, r.peer, r.ttl, r.proto, r.hdrincl, r.csum, r.ip6.tx(), r.bind));
+        let len = msg.len();
+        if len > MSG_MAX {
+            return Err(EMSGSIZE);
+        }
+        let dst = match msg.name() {
+            Some(a) => {
+                let e = F::parse(&a)?;
+                if F::V6 && e.port != 0 && e.port != u16::from(proto) && proto as i32 != IPPROTO_RAW {
+                    return Err(EINVAL);
+                }
+                e.ip
+            }
+            None if !peer.is_any() => peer,
+            None => return Err(EDESTADDRREQ),
+        };
+        let dst = if F::V6 { inet::route_dst(dst, true, true)? } else { dst };
+        let dev = match bound_dev(&name) {
+            Some(dev) => dev?,
+            None if F::V6 => crate::ipv6::route(dst).ok_or(ENETUNREACH)?,
+            None => crate::ipv4::route(dst.v4_addr()).ok_or(ENETUNREACH)?,
+        };
+        let mut buf = PacketBuf::zeroed(len)?;
+        let b = buf.as_mut_slice();
+        msg.read(b)?;
+        match (F::V6, hdrincl) {
+            (false, true) => crate::ipv4::send_hdrincl(dev, dst.v4_addr(), b)?,
+            (false, false) => {
+                crate::ipv4::send(dev, dst.v4_addr(), proto, b, crate::ipv4::TxOpt { ttl, ..crate::ipv4::TxOpt::KERNEL })?
+            }
+            (true, true) => crate::ipv6::send_hdrincl(dev, dst, b)?,
+            (true, false) => {
+                let src = if local.is_any() { inet::source(dev, dst) } else { local };
+                if let Some(offset) = csum {
+                    fill_checksum(b, offset, proto, &src, &dst)?;
+                }
+                inet::send(dev, src, dst, proto, b, tx6)?;
+            }
+        }
+        Ok(len)
+    }
+
+    fn recvmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
+        net::poll_devices();
+        let peek = msg.peek();
+        let (d, ip6) = self.with(sock, |r| {
+            let d = if peek { r.rx.front().map(Dgram::try_clone) } else { r.rx.pop().map(Ok) };
+            (d, r.ip6)
+        });
+        // The copy to the caller's memory is done without the lock.
+        let d = d.ok_or(crate::errno::EAGAIN)??;
+        let n = inet::recv_dgram(&d, &F::name(d.from), msg)?;
+        if F::V6 {
+            ip6.put_cmsgs(&d, msg);
+        }
+        Ok(n)
+    }
+
+    fn poll(&self, sock: &Socket) -> u32 {
+        net::poll_devices();
+        let ready = self.with(sock, |r| !r.rx.is_empty());
+        let busy = if net::devices_polled() { POLL_BUSY_LOOP } else { 0 };
+        busy | POLL_WRITABLE | if ready { POLL_READABLE } else { 0 }
+    }
+
+    fn setsockopt(&self, sock: &Socket, level: i32, name: i32, val: &[u8]) -> Result {
+        if level == SOL_SOCKET && name == SO_BINDTODEVICE {
+            let mut dev = [0u8; IFNAMSIZ];
+            let n = val.len().min(IFNAMSIZ - 1);
+            dev[..n].copy_from_slice(&val[..n]);
+            if let Some(found) = bound_dev(&dev) {
+                found?;
+            }
+            self.with(sock, |r| r.bind_dev = dev);
+            return Ok(());
+        }
+        if F::V6 { self.set_v6(sock, level, name, val) } else { self.set_v4(sock, level, name, val) }
+    }
+
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
+        if F::V6 {
+            return self.get_v6(sock, level, name, out);
+        }
         if level != IPPROTO_IP {
             return Err(ENOPROTOOPT);
         }

@@ -832,7 +832,8 @@ static TCP_OPS: Ops = ops::<crate::tcp_sock::TcpSock<crate::inet::V4>>();
 static UDP_OPS: Ops = ops::<crate::udp_sock::UdpSock<crate::inet::V4>>();
 static TCP6_OPS: Ops = ops::<crate::tcp_sock::TcpSock<crate::inet::V6>>();
 static UDP6_OPS: Ops = ops::<crate::udp_sock::UdpSock<crate::inet::V6>>();
-static RAW_OPS: Ops = ops::<crate::raw_sock::RawSock>();
+static RAW_OPS: Ops = ops::<crate::raw_sock::RawSock<crate::inet::V4>>();
+static RAW6_OPS: Ops = ops::<crate::raw_sock::RawSock<crate::inet::V6>>();
 static PING_OPS: Ops = ops::<crate::ping::PingSock<crate::inet::V4>>();
 static PING6_OPS: Ops = ops::<crate::ping::PingSock<crate::inet::V6>>();
 static PACKET_OPS: Ops = ops::<crate::packet::PacketSock>();
@@ -856,7 +857,7 @@ extern "C" fn inet_create(kind: c_int, protocol: c_int, res: *mut *mut bindings:
         Ok((Kind::Tcp, p)) => create(&TCP_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Udp, p)) => create(&UDP_OPS, kind, p, crate::udp_sock::create::<crate::inet::V4>, res),
         Ok((Kind::Ping, p)) => create(&PING_OPS, kind, p, crate::ping::create::<crate::inet::V4>, res),
-        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, |w| crate::raw_sock::create(p, w), res),
+        Ok((Kind::Raw, p)) => create(&RAW_OPS, kind, p, |w| crate::raw_sock::create::<crate::inet::V4>(p, w), res),
         Err(e) => e.to_c(),
     }
 }
@@ -868,15 +869,14 @@ pub static inet_family_ops: bindings::net_proto_family = bindings::net_proto_fam
     create: Some(inet_create),
 };
 
-/// Linux inet6_create(): socket(AF_INET6, type, protocol). IPv6 raw
-/// sockets are not there yet.
+/// Linux inet6_create(): socket(AF_INET6, type, protocol).
 extern "C" fn inet6_create(kind: c_int, protocol: c_int, res: *mut *mut bindings::socket) -> c_int {
     use crate::inet::Kind;
     match crate::inet::lookup(true, kind, protocol) {
         Ok((Kind::Tcp, p)) => create(&TCP6_OPS, kind, p, crate::tcp_sock::create::<crate::inet::V6>, res),
         Ok((Kind::Udp, p)) => create(&UDP6_OPS, kind, p, crate::udp_sock::create::<crate::inet::V6>, res),
         Ok((Kind::Ping, p)) => create(&PING6_OPS, kind, p, crate::ping::create::<crate::inet::V6>, res),
-        Ok((Kind::Raw, _)) => crate::errno::ESOCKTNOSUPPORT.to_c(),
+        Ok((Kind::Raw, p)) => create(&RAW6_OPS, kind, p, |w| crate::raw_sock::create::<crate::inet::V6>(p, w), res),
         Err(e) => e.to_c(),
     }
 }
@@ -914,13 +914,10 @@ pub extern "C" fn sock_udp_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> 
     crate::udp_sock::walk(family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
 }
 
-/// /proc/net/raw (no AF_INET6 raw sockets yet).
+/// /proc/net/raw and raw6.
 #[no_mangle]
 pub extern "C" fn sock_raw_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
-    if family != AF_INET as c_int {
-        return 0;
-    }
-    crate::raw_sock::walk(|s| walk_row(cb, ctx, s))
+    crate::raw_sock::walk(family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
 }
 
 /// Linux sk_attach_filter() for a family of C (`net/sock.h`): the handle of

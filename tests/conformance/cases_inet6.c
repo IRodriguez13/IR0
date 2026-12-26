@@ -1541,3 +1541,109 @@ int inet6_ping_dgram(void)
 	(void)conf_ping_range("1 0");
 	return r;
 }
+
+#define SOL_RAW_ 255
+#define SOL_ICMPV6_ 58
+#define IPV6_CHECKSUM_ 7
+#define ICMPV6_FILTER_ 1
+
+/* A raw ICMPv6 message of @fd within a second whose type is not @skip. */
+static long raw6_next(long fd, uint8_t *buf, long len, int skip)
+{
+	struct sockaddr_in6 from;
+	long n;
+
+	do
+		n = recv6_from(fd, buf, len, &from);
+	while (n > 0 && buf[0] == skip);
+	if (n > 0 && !rt_memeq(&from.sin6_addr, &in6addr_loopback, 16))
+		return -1001;
+	return n;
+}
+
+/*
+ * AF_INET6 SOCK_RAW (Linux net/ipv6/raw.c), privileged: a socket of
+ * IPPROTO_ICMPV6 reads every ICMPv6 message for this host without the
+ * IPv6 header, as ICMP6_FILTER lets it, and sends messages whose checksum
+ * the kernel fills in (IPV6_CHECKSUM is 2, and the IPPROTO_IPV6 level may
+ * not change it, RFC 3542). Another protocol has no checksum unless
+ * IPV6_CHECKSUM names its even offset; then it is filled in on send and
+ * checked on receive.
+ */
+int inet6_raw_icmpv6(void)
+{
+	struct sockaddr_in6 to = lo6(0);
+	struct sockaddr_in6 port = lo6(0);
+	struct sockaddr_in to4 = lo4(0);
+	uint32_t filter[8];
+	uint32_t back[8];
+	socklen_t flen = sizeof(back);
+	uint8_t req[16] = { ICMPV6_ECHO_REQUEST_, 0, 0, 0, 0x12, 0x34, 0, 1 };
+	uint8_t dg[8 + 4] = { 0x0f, 0xa0 };
+	uint8_t got[64];
+	int v;
+	long fd;
+	long r17;
+	long udp;
+
+	OK(fd, S3(SYS_socket, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6));
+	v = 4;
+	EXPECT_ERR(S5(SYS_setsockopt, fd, SOL_IPV6_, IPV6_CHECKSUM_, &v, sizeof(v)), EINVAL);
+	EXPECT(int_opt6(fd, IPV6_CHECKSUM_), 2);
+
+	/* Block all, pass echo replies. */
+	memset(filter, 0xff, sizeof(filter));
+	filter[ICMPV6_ECHO_REPLY_ >> 5] &= ~(1U << (ICMPV6_ECHO_REPLY_ & 31));
+	EXPECT(S5(SYS_setsockopt, fd, SOL_ICMPV6_, ICMPV6_FILTER_, filter, sizeof(filter)), 0);
+	EXPECT(S5(SYS_getsockopt, fd, SOL_ICMPV6_, ICMPV6_FILTER_, back, &flen), 0);
+	EXPECT((long)flen, (long)sizeof(back));
+	CHECK(rt_memeq(back, filter, sizeof(filter)));
+	rt_copy(req + 8, "raw-icmp", 8);
+	EXPECT(S6(SYS_sendto, fd, req, sizeof(req), 0, &to, sizeof(to)), (long)sizeof(req));
+	EXPECT(raw6_next(fd, got, sizeof(got), -1), (long)sizeof(req));
+	EXPECT(got[0], ICMPV6_ECHO_REPLY_);
+	CHECK(rt_memeq(got + 4, req + 4, 12));
+	EXPECT(csum6(in6addr_loopback.s6_addr, in6addr_loopback.s6_addr, got, sizeof(req)), 0);
+	EXPECT(S6(SYS_recvfrom, fd, got, sizeof(got), MSG_DONTWAIT, 0, 0), -EAGAIN);
+
+	/* Pass all: the request looped back is read too, then the reply. */
+	memset(filter, 0, sizeof(filter));
+	EXPECT(S5(SYS_setsockopt, fd, SOL_ICMPV6_, ICMPV6_FILTER_, filter, sizeof(filter)), 0);
+	req[7] = 2;
+	EXPECT(S6(SYS_sendto, fd, req, sizeof(req), 0, &to, sizeof(to)), (long)sizeof(req));
+	EXPECT(raw6_next(fd, got, sizeof(got), -1), (long)sizeof(req));
+	EXPECT(got[0], ICMPV6_ECHO_REQUEST_);
+	EXPECT(csum6(in6addr_loopback.s6_addr, in6addr_loopback.s6_addr, got, sizeof(req)), 0);
+	EXPECT(raw6_next(fd, got, sizeof(got), -1), (long)sizeof(req));
+	CHECK(got[0] == ICMPV6_ECHO_REPLY_ && got[7] == 2);
+	EXPECT_ERR(S6(SYS_sendto, fd, req, sizeof(req), 0, &to4, sizeof(to4)), EINVAL);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	/* A raw UDP socket: the checksum at offset 6 when asked for. */
+	OK(udp, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, udp, &port, sizeof(port)), 0);
+	EXPECT(name6(udp, &port, 0), 0);
+	OK(r17, S3(SYS_socket, AF_INET6, SOCK_RAW, IPPROTO_UDP));
+	EXPECT(int_opt6(r17, IPV6_CHECKSUM_), -1);
+	EXPECT_ERR(S5(SYS_getsockopt, r17, SOL_ICMPV6_, ICMPV6_FILTER_, back, &flen), EOPNOTSUPP);
+	v = 5;
+	EXPECT_ERR(S5(SYS_setsockopt, r17, SOL_IPV6_, IPV6_CHECKSUM_, &v, sizeof(v)), EINVAL);
+	v = 6;
+	EXPECT(S5(SYS_setsockopt, r17, SOL_RAW_, IPV6_CHECKSUM_, &v, sizeof(v)), 0);
+	EXPECT(int_opt6(r17, IPV6_CHECKSUM_), 6);
+	rt_copy(dg + 2, &port.sin6_port, 2);
+	dg[5] = sizeof(dg);
+	rt_copy(dg + 8, "raw6", 4);
+	EXPECT(S6(SYS_sendto, r17, dg, sizeof(dg), 0, &to, sizeof(to)), (long)sizeof(dg));
+	EXPECT(recv_wait(udp, got, sizeof(got)), 4);
+	CHECK(rt_memeq(got, "raw6", 4));
+	EXPECT(raw6_next(r17, got, sizeof(got), -1), (long)sizeof(dg));
+	CHECK(rt_memeq(got + 8, "raw6", 4) && (got[6] | got[7]) != 0);
+	EXPECT(csum6_lo(IPPROTO_UDP, got, sizeof(dg)), 0);
+	v = 12;
+	EXPECT(S5(SYS_setsockopt, r17, SOL_RAW_, IPV6_CHECKSUM_, &v, sizeof(v)), 0);
+	EXPECT_ERR(S6(SYS_sendto, r17, dg, sizeof(dg), 0, &to, sizeof(to)), EINVAL);
+	EXPECT(S1(SYS_close, r17), 0);
+	EXPECT(S1(SYS_close, udp), 0);
+	return CONF_PASS;
+}
