@@ -182,6 +182,18 @@ smoke-x86-usb-hid-boot: kernel-x64-userspace.iso
 		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
 	@echo "✓ smoke-x86-usb-hid (keyboard, mouse, tablet, and a keyboard plugged in later)"
 
+# GRUB hands the kernel the screen of its Multiboot header and of grub.cfg:
+# 1280x800, also on a card without an EDID for GRUB to choose by (virtio-vga).
+.PHONY: smoke-x86-boot-screen
+smoke-x86-boot-screen: kernel-x64-userspace.iso
+	@$(SMOKE_QEMU_RUN) --log $(HOST_TMP)/smoke-x86-boot-screen.log --timeout 60 \
+		--done "Console: framebuffer 1280x800x32" \
+		--fail-regex "Console: framebuffer (?!1280x800x32)" -- \
+		qemu-system-x86_64 -cdrom kernel-x64-userspace.iso -vga virtio \
+		-serial stdio -display none -no-reboot
+	@echo "✓ smoke-x86-boot-screen (GRUB's 1280x800 on virtio-vga)"
+
+
 # The fuzz binary bakes SEED/COUNT/BATCH/TRACE in, so a rerun with the same
 # values replays the same syscall sequence.
 # The integration workload (tests/conformance/workload.c) as init: the

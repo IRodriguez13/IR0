@@ -21,16 +21,20 @@ KERNEL_MAP equ 0xFFFFFFFF80000000
 BOOT_STACK_SIZE equ 65536
 
 ; Multiboot header
-; flags bit 2 = request graphics mode (mode_type, width, height, depth)
+; flags bit 2 = request graphics mode (mode_type, width, height, depth), at
+; offset 32: the five address fields before it are there even without the
+; flag that makes them valid (Multiboot 0.6.96, 3.1.1). GRUB makes the mode
+; its gfxpayload when it loads the kernel, over what grub.cfg set before.
 
 section .multiboot
 align 4
     dd 0x1BADB002               ; Magic
     dd 0x04                     ; Flags: bit 2 = graphics mode
     dd -(0x1BADB002 + 0x04)      ; Checksum
+    times 5 dd 0                 ; header_addr .. entry_addr: the ELF headers tell
     dd 0                         ; mode_type: 0 = linear graphics
-    dd 1024                      ; width (pixels)
-    dd 768                       ; height (pixels)
+    dd 1280                      ; width (pixels)
+    dd 800                       ; height (pixels)
     dd 32                        ; depth (bpp)
 
 
