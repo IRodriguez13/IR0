@@ -252,7 +252,9 @@ pub fn by_class(class: u32) -> impl Iterator<Item = Function> {
     .fuse()
 }
 
-/// Every function there is.
+/// Every function the scan at boot found (pci_init()). Asking its list, not
+/// the bus: each configuration access of a guest is an exit to its host, and
+/// 65536 of them take a second.
 pub fn functions() -> impl Iterator<Item = Function> {
     (0..=u16::MAX)
         .map(|n| Function {
@@ -260,5 +262,5 @@ pub fn functions() -> impl Iterator<Item = Function> {
             slot: (n >> 3) as u8 & 0x1f,
             func: n as u8 & 0x7,
         })
-        .filter(|f| !matches!(f.read32(REG_ID), 0 | u32::MAX))
+        .filter(|f| f.sysfs_device().is_some())
 }

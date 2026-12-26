@@ -849,13 +849,15 @@ static void xhc_new(uint32_t context)
 	set_reg(OP + 0x410, 1);
 }
 
-/* The device model: the host keeps no /sys; nothing has a device. */
+uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off);
+
+/* The device model: the host keeps no /sys; what the bus has shares one. */
 struct device *pci_get_device(uint8_t bus, uint8_t slot, uint8_t func)
 {
-	(void)bus;
-	(void)slot;
-	(void)func;
-	return NULL;
+	static uint64_t dev[128];
+
+	return pci_config_read(bus, slot, func, 0) == UINT32_MAX ?
+		       NULL : (struct device *)(void *)dev;
 }
 
 struct device *virtio_device_register(struct device *parent, uint32_t device_id,
