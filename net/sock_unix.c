@@ -594,8 +594,11 @@ static void unix_name_put(struct unix_name *name)
 	name->inode = NULL;
 }
 
-/* The socket bound to @name, or NULL. unix_lock held. */
-static struct unix_sock *unix_find(const struct unix_name *name)
+/*
+ * The socket bound to @name, or NULL. An abstract name is one of the network
+ * namespace @net; a path is of the file system. unix_lock held.
+ */
+static struct unix_sock *unix_find(const struct net *net, const struct unix_name *name)
 {
 	struct unix_sock *u;
 
@@ -604,7 +607,7 @@ static struct unix_sock *unix_find(const struct unix_name *name)
 		if (!u->bound || u->name.is_abstract != name->is_abstract)
 			continue;
 		if (!name->is_abstract ? u->name.inode == name->inode :
-		    u->name.path_len == name->path_len &&
+		    u->sock.net == net && u->name.path_len == name->path_len &&
 		    memcmp(u->name.path, name->path, name->path_len) == 0)
 			return u;
 	}
@@ -616,7 +619,7 @@ static int unix_bind_locked(struct unix_sock *u, const struct unix_name *name)
 {
 	if (u->bound)
 		return -EINVAL;
-	if (unix_find(name))
+	if (unix_find(u->sock.net, name))
 		return -EADDRINUSE;
 	u->name = *name;
 	u->bound = 1;
@@ -739,7 +742,7 @@ static int unix_connect_ready(void *arg, poll_table *pt)
 
 	poll_wait(NULL, &unix_peer_wait, pt);
 	mutex_lock(&unix_lock);
-	lst = unix_find(w->name);
+	lst = unix_find(w->u->sock.net, w->name);
 	ready = !lst || lst->state != UNIX_LISTEN || !unix_backlog_full(lst);
 	mutex_unlock(&unix_lock);
 	return ready;
@@ -753,7 +756,7 @@ static int unix_connect_locked(struct unix_sock *u, struct unix_sock *child,
 
 	if (u->state != UNIX_CLOSE)
 		return u->state == UNIX_CONNECTED ? -EISCONN : -EINVAL;
-	lst = unix_find(name);
+	lst = unix_find(u->sock.net, name);
 	if (!lst)
 		return -ECONNREFUSED;
 	if (lst->sock.type != u->sock.type)
@@ -844,7 +847,7 @@ static int unix_dgram_connect(struct socket *sock, const union sock_kaddr *addr,
 	mutex_lock(&unix_lock);
 	if (addr->sa.sa_family != AF_UNSPEC)
 	{
-		other = unix_find(&name);
+		other = unix_find(u->sock.net, &name);
 		if (!other)
 			err = -ECONNREFUSED;
 		else if (other->sock.type != u->sock.type)
@@ -1059,7 +1062,7 @@ static int unix_dgram_ready(void *arg, poll_table *pt)
 
 	poll_wait(NULL, &unix_peer_wait, pt);
 	mutex_lock(&unix_lock);
-	other = w->name ? unix_find(w->name) : w->u->peer;
+	other = w->name ? unix_find(w->u->sock.net, w->name) : w->u->peer;
 	ready = !other || !unix_dgram_full(other);
 	mutex_unlock(&unix_lock);
 	return ready;
@@ -1092,7 +1095,7 @@ static int unix_dgram_queue(struct unix_sock *u, const struct unix_name *name,
 		return -EPIPE;
 	if (name)
 	{
-		other = unix_find(name);
+		other = unix_find(u->sock.net, name);
 		if (!other)
 			return -ECONNREFUSED;
 		if (other->sock.type != u->sock.type)

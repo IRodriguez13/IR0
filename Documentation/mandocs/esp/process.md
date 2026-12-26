@@ -81,7 +81,7 @@ los mismos namespaces lo comparten. `clone(2)`, `clone3(2)` y
 | IPC | `ipc/namespace.c`, `ipc/mqueue.c` | las colas de mensajes, los conjuntos de semáforos y los segmentos de memoria compartida System V (un segmento adjuntado conserva su namespace); las colas de mensajes POSIX y los límites de `/proc/sys/fs/mqueue`, que muestra un montaje `mqueue` del namespace |
 | mount | `fs/vfs_mount.c`, `fs/pnode.c` | la tabla de montajes, `/proc/<pid>/mounts`, `mountinfo`; los montajes y desmontajes se propagan entre pares y a los esclavos |
 | pid | `kernel/process/pid_namespace.c` | los números: `task.pid` es el inicial, `pid_nrs[]` los de los niveles de abajo; cada syscall traduce al número del llamador; `si_pid` es el número propio del emisor, 0 para un receptor que no lo ve; `/proc` muestra el de quien lo montó |
-| red | `net/net_namespace.c`, `net/netns.rs` | dispositivos (lo empieza apagado), direcciones, rutas, vecinos, puertos y sockets, ids de puerto y eventos netlink, `/proc/<pid>/net`; `/sys/class/net` muestra los de quien lo montó |
+| red | `net/net_namespace.c`, `net/netns.rs` | dispositivos (lo empieza apagado), direcciones, rutas, vecinos, puertos y sockets, nombres `AF_UNIX` abstractos, ids de puerto y eventos netlink, `/proc/<pid>/net`; `/sys/class/net` muestra los de quien lo montó |
 
 La primera tarea de un pid namespace es su pid 1: adopta los huérfanos
 (un subreaper por encima del namespace no adopta ninguno), descarta las

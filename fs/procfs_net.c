@@ -251,14 +251,14 @@ static int proc_unix_row_cb(const struct sock_unix_snap *s, void *ctx)
 	struct proc_sock_fmt_ctx *c = ctx;
 	char path[sizeof(s->path) + 2];
 	size_t n = 0;
+	size_t i;
 
 	if (s->path_len)
 	{
+		/* An abstract name shows its NULs, the first one included, as '@'. */
 		path[n++] = ' ';
-		if (s->is_abstract)
-			path[n++] = '@';
-		memcpy(path + n, s->path, s->path_len);
-		n += s->path_len;
+		for (i = 0; i < s->path_len; i++)
+			path[n++] = s->is_abstract && !s->path[i] ? '@' : s->path[i];
 	}
 	path[n < sizeof(path) ? n : sizeof(path) - 1] = '\0';
 	return proc_append(c->buf, c->count, &c->off,

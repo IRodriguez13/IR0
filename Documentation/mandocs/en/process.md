@@ -92,7 +92,7 @@ namespace of each kind; tasks in the same namespaces share it.
 | IPC | `ipc/namespace.c`, `ipc/mqueue.c` | the System V message queues, semaphore sets and shared memory segments (an attached segment keeps its namespace); the POSIX message queues and the `/proc/sys/fs/mqueue` limits, shown by an `mqueue` mount of the namespace |
 | mount | `fs/vfs_mount.c`, `fs/pnode.c` | the mount table, `/proc/<pid>/mounts`, `mountinfo`; mounts and umounts propagate between peers and to slaves |
 | pid | `kernel/process/pid_namespace.c` | the numbers: `task.pid` is the initial one, `pid_nrs[]` those of the levels below; the caller's numbers go in and out of every syscall; `si_pid` is the sender's own number, 0 for a receiver that does not see it; `/proc` shows its mounter's |
-| network | `net/net_namespace.c`, `net/netns.rs` | devices (lo starts down), addresses, routes, neighbours, ports and sockets, netlink port ids and events, `/proc/<pid>/net`; `/sys/class/net` shows its mounter's |
+| network | `net/net_namespace.c`, `net/netns.rs` | devices (lo starts down), addresses, routes, neighbours, ports and sockets, abstract `AF_UNIX` names, netlink port ids and events, `/proc/<pid>/net`; `/sys/class/net` shows its mounter's |
 
 The first task of a pid namespace is its pid 1: orphans go to it (a
 subreaper above the namespace takes none), it drops signals it has no

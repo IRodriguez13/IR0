@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 
 #define WAIT_MS 5000L
 #define CHILD_UID 1000
@@ -850,5 +851,75 @@ int netns_veth(void)
 	far = net_exit_code(far);
 	EXPECT(far, CHILD_OK);
 	EXPECT(near, CHILD_OK);
+	return CONF_PASS;
+}
+
+/* An AF_UNIX stream socket with @name: abstract, or the path @name. */
+static long un_name(struct sockaddr_un *a, const char *name, int abstract)
+{
+	size_t len = rt_strlen(name);
+
+	memset(a, 0, sizeof(*a));
+	a->sun_family = AF_UNIX;
+	memcpy(a->sun_path + (abstract ? 1 : 0), name, len);
+	return (long)(__builtin_offsetof(struct sockaddr_un, sun_path) + len + 1);
+}
+
+static long un_listen(const char *name, int abstract)
+{
+	struct sockaddr_un a;
+	long len = un_name(&a, name, abstract);
+	long s = S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0);
+	long ret = S3(SYS_bind, s, &a, len);
+
+	if (ret == 0)
+		ret = S2(SYS_listen, s, BACKLOG);
+	return ret < 0 ? ret : s;
+}
+
+static long un_connect(const char *name, int abstract)
+{
+	struct sockaddr_un a;
+	long len = un_name(&a, name, abstract);
+	long s = S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0);
+	long ret = S3(SYS_connect, s, &a, len);
+
+	S1(SYS_close, s);
+	return ret;
+}
+
+static int unix_child(void)
+{
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 70;
+	if (net_file_has("/proc/net/unix", "@netns-name") != 0)
+		return 71;
+	if (un_connect("netns-name", 1) != -ECONNREFUSED)
+		return 72;
+	if (un_listen("netns-name", 1) < 0 || un_connect("netns-name", 1) != 0)
+		return 73;
+	if (net_file_has("/proc/net/unix", "@netns-name") != 1)
+		return 74;
+	return un_connect("un-path", 0) == 0 ? CHILD_OK : 75;
+}
+
+/*
+ * unix(7): an abstract name is one of the network namespace of its socket; a
+ * path is reached from any.
+ */
+int netns_unix(void)
+{
+	long abstract, path, pid;
+
+	OK(abstract, un_listen("netns-name", 1));
+	OK(path, un_listen("un-path", 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(unix_child());
+	EXPECT(net_exit_code(pid), CHILD_OK);
+	EXPECT_ERR(un_listen("netns-name", 1), EADDRINUSE);
+	EXPECT(un_connect("netns-name", 1), 0);
+	S1(SYS_close, abstract);
+	S1(SYS_close, path);
 	return CONF_PASS;
 }

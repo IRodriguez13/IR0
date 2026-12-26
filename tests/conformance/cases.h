@@ -573,6 +573,7 @@ CONF_CASE(netns_new)
 CONF_CASE(netns_setns)
 CONF_CASE(netns_sysfs)
 CONF_CASE(netns_veth)
+CONF_CASE(netns_unix)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.
