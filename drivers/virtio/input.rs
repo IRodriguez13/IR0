@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::dma::DmaBuf;
 use crate::errno::{Result, EINVAL, ENOSPC};
+use crate::heap;
 use crate::input::{AbsInfo, Builder, Id, InputDev};
 use crate::irq::{self, Handler, Registration};
 use crate::klog;
@@ -58,7 +59,7 @@ struct Events {
     buf: DmaBuf,
     /// The slot of each descriptor the device holds, by head index.
     slot_of: [Option<u16>; EVENT_SLOTS as usize],
-    dev: Option<InputDev>,
+    dev: Option<&'static InputDev>,
 }
 
 struct Card {
@@ -233,7 +234,7 @@ pub fn probe(transport: Transport) -> Result {
         fail(card);
         return Err(err);
     }
-    let dev = builder.register().inspect_err(|_| fail(card))?;
+    let dev = builder.register().and_then(heap::leak).inspect_err(|_| fail(card))?;
     let registration = irq::request(irq, card, c"virtio_input").inspect_err(|_| fail(card))?;
     *card.irq.lock() = Some(registration);
     if let Some(ev) = card.events.lock().as_mut() {

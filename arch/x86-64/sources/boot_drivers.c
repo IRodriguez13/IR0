@@ -107,12 +107,7 @@ static int boot_init_bluetooth(void)
 static int boot_init_usb_host(void)
 {
 #if CONFIG_ENABLE_USB_HOST && CONFIG_INIT_USB_HOST
-    {
-        int rc = ir0_usb_host_init();
-
-        ir0_usb_publish_node();
-        return rc;
-    }
+    return ir0_usb_host_init();
 #else
     return 0;
 #endif

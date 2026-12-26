@@ -110,7 +110,7 @@ impl Builder {
             }
             return Err(err);
         }
-        Ok(InputDev(raw))
+        Ok(InputDev { raw, name })
     }
 }
 
@@ -124,9 +124,12 @@ impl Drop for Builder {
     }
 }
 
-/// A registered device; it stays as long as the kernel runs.
-#[derive(Clone, Copy)]
-pub struct InputDev(NonNull<bindings::input_dev>);
+/// A registered device. It stays until unregister(), even when this is
+/// dropped.
+pub struct InputDev {
+    raw: NonNull<bindings::input_dev>,
+    name: NonNull<u8>,
+}
 
 // SAFETY: input_event() takes the input core's lock; any context.
 unsafe impl Send for InputDev {}
@@ -137,7 +140,17 @@ impl InputDev {
     /// One event (Linux input_event()); EV_SYN/SYN_REPORT ends a packet.
     /// Any context, interrupts included.
     pub fn event(&self, ty: u16, code: u16, value: i32) {
-        // SAFETY: a registered device is never freed.
-        unsafe { bindings::input_event(self.0.as_ptr(), ty as u32, code as u32, value) }
+        // SAFETY: registered: only unregister() frees it, which takes self.
+        unsafe { bindings::input_event(self.raw.as_ptr(), ty as u32, code as u32, value) }
+    }
+
+    /// Its device is gone: who reads its nodes gets ENODEV. Task context.
+    pub fn unregister(self) {
+        // SAFETY: registered, and nobody else has it. C frees the device and
+        // does not read the name after that.
+        unsafe {
+            bindings::input_unregister_device(self.raw.as_ptr());
+            bindings::ir0_rust_kfree(self.name.as_ptr().cast());
+        }
     }
 }

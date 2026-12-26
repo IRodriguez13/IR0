@@ -855,7 +855,6 @@ FS_OBJS = \
     fs/devfs_fb.o \
     fs/devfs_bluetooth.o \
     fs/devfs_block.o \
-    fs/devfs_usb.o \
     fs/sysfs.o \
     fs/filesystems.o
 

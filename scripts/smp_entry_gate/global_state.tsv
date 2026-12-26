@@ -238,8 +238,6 @@ fs/devfs_char.c	dev_random	33
 fs/devfs_char.c	dev_urandom	39
 fs/devfs_char.c	dev_kmsg	45
 fs/devfs_fb.c	dev_fb0	13
-fs/devfs_usb.c	usb_node_name	37
-fs/devfs_usb.c	usb_node	39
 fs/ext2/namei.c	ext2_ops	592
 fs/ext2/super.c	ext2_vols	28
 fs/ext2/super.c	ext2_fs_type	350

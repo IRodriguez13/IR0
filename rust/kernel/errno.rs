@@ -13,6 +13,13 @@ impl Errno {
     }
 }
 
+/// Text that somebody could not write.
+impl From<core::fmt::Error> for Errno {
+    fn from(_: core::fmt::Error) -> Self {
+        EIO
+    }
+}
+
 /// 0 or -errno.
 pub fn to_c(result: Result) -> i32 {
     match result {

@@ -25,6 +25,7 @@ mod bindings {
 #[macro_use]
 pub mod export;
 pub mod block;
+pub mod bus;
 pub mod cgroup;
 pub mod chrdev;
 pub mod clock;
@@ -88,6 +89,11 @@ mod xhci;
 #[deny(unsafe_code)]
 #[path = "../../drivers/usb/hid.rs"]
 mod hid;
+
+#[cfg(ir0_usb)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/usb/usb_core.rs"]
+mod usb_core;
 
 #[cfg(ir0_bluetooth)]
 #[deny(unsafe_code)]

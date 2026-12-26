@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! xHCI controller: the devices on its ports at boot, and the reports of the
-//! keyboards and pointers among them. A controller with none of those is left
-//! stopped. No hubs, and no devices plugged in later.
+//! xHCI controller: the devices on its ports, which come and go, and the
+//! reports of the keyboards and pointers among them. A thread brings them up
+//! and takes them out when an interrupt says that a port changed. No hubs
+//! other than the controller's own.
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::clock;
 use crate::dma::{self, DmaBuf};
-use crate::errno::{Result, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC, ENXIO, EPIPE, ETIMEDOUT};
+use crate::errno::{Errno, Result, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC, ENXIO, EPIPE, ETIMEDOUT};
 use crate::heap::KVec;
 use crate::hid;
 use crate::input::{Builder, Id, InputDev};
@@ -16,10 +16,10 @@ use crate::irq::{self, Handler, Msi, Registration};
 use crate::klog;
 use crate::mmio::Regs;
 use crate::pci::{self, Msix};
-use crate::sync::SpinLock;
+use crate::sync::{Completion, Mutex, SpinLock};
+use crate::task;
 use crate::text::Text;
-
-pub const DESCRIPTOR_SIZE: usize = 18;
+use crate::usb_core::{descriptors, extend, megabits, word, Description, Hub, Shown, Strings, CONFIG_LEN, DEVICE_LEN};
 
 /// The registers this driver uses are in the first 64 KiB of the BAR.
 const REGS_SIZE: usize = 0x10000;
@@ -34,6 +34,9 @@ const HCC_CONTEXT_64: u32 = 1 << 2;
 
 /// The extended capability by which the firmware gives the controller away.
 const EXT_LEGACY: u32 = 1;
+/// One for the ports of each version of USB.
+const EXT_PROTOCOL: u32 = 2;
+const PROTOCOL_PORTS: usize = 8;
 const EXT_MAX: usize = 64;
 const LEGACY_BIOS_OWNED: u32 = 1 << 16;
 const LEGACY_OS_OWNED: u32 = 1 << 24;
@@ -56,8 +59,10 @@ const CMD_RUN: u32 = 1 << 0;
 const CMD_RESET: u32 = 1 << 1;
 const CMD_INTERRUPTS: u32 = 1 << 2;
 const STS_HALTED: u32 = 1 << 0;
+const STS_HOST_ERROR: u32 = 1 << 2;
 const STS_INTERRUPT: u32 = 1 << 3;
 const STS_NOT_READY: u32 = 1 << 11;
+const STS_CONTROLLER_ERROR: u32 = 1 << 12;
 const RESET_MS: u32 = 1000;
 /// Linux XHCI_CMD_DEFAULT_TIMEOUT: a device has that long for its address.
 const COMMAND_MS: u32 = 5000;
@@ -67,11 +72,20 @@ const PORT_CONNECTED: u32 = 1 << 0;
 const PORT_ENABLED: u32 = 1 << 1;
 const PORT_RESET: u32 = 1 << 4;
 const PORT_POWER: u32 = 1 << 9;
+const PORT_CONNECT_CHANGE: u32 = 1 << 17;
 const PORT_RESET_CHANGE: u32 = 1 << 21;
+const PORT_CHANGES: u32 = 0x7f << 17;
 /// Written as ones these clear a change or disable the port.
-const PORT_WRITE_ONE: u32 = PORT_ENABLED | 0x7f << 17;
+const PORT_WRITE_ONE: u32 = PORT_ENABLED | PORT_CHANGES;
 /// USB 2.0, 7.1.7.3 and 7.1.7.5: a connection is stable, a reset is over.
 const DEBOUNCE_MS: u32 = 100;
+const DEBOUNCE_STEP_MS: u32 = 25;
+const DEBOUNCE_MAX_MS: u32 = 2000;
+/// A device that does not work is tried this often, and one that stops
+/// working too, unless it worked for a while.
+const ATTACH_TRIES: u32 = 3;
+const RETRIES_MAX: u32 = 6;
+const WORKED_MS: u32 = 10_000;
 const RESET_RECOVERY_MS: u32 = 10;
 
 /// Interrupter 0, from the runtime registers on.
@@ -93,6 +107,8 @@ const PAGE: usize = 4096;
 const TRB_SIZE: usize = 16;
 const RING_TRBS: usize = 64;
 const EVENT_TRBS: usize = 256;
+/// The controller hears this often that there is room for more events.
+const EVENTS_ROOM: usize = 64;
 const TRB_CYCLE: u32 = 1 << 0;
 const TRB_TOGGLE: u32 = 1 << 1;
 const TRB_SHORT_OK: u32 = 1 << 2;
@@ -116,6 +132,7 @@ const TYPE_STOP_ENDPOINT: u32 = 15;
 const TYPE_SET_DEQUEUE: u32 = 16;
 const TYPE_TRANSFER_EVENT: u32 = 32;
 const TYPE_COMMAND_EVENT: u32 = 33;
+const TYPE_PORT_EVENT: u32 = 34;
 
 const CODE_SUCCESS: u32 = 1;
 const CODE_STALL: u32 = 6;
@@ -145,7 +162,6 @@ const DESC_INTERFACE: u8 = 4;
 const DESC_ENDPOINT: u8 = 5;
 const DESC_HID: u8 = 0x21;
 const DESC_REPORT: u8 = 0x22;
-const CONFIG_HEADER: usize = 9;
 const CLASS_HID: u8 = 3;
 const ENDPOINT_INTERRUPT: u8 = 3;
 const LANG_ENGLISH_US: u16 = 0x0409;
@@ -154,18 +170,13 @@ const BUS_USB: u16 = 0x03;
 const CONTROL_DATA: usize = 4096;
 const REPORT_MAX: usize = 1024;
 const INTERFACES_MAX: usize = 8;
+const CONFIGS_MAX: u8 = 8;
 const NAME_MAX: usize = 128;
 
 /// Reports that an endpoint has room for at a time.
 const REPORTS_QUEUED: usize = 16;
 
 const MAX_CARDS: usize = 4;
-
-/// The device behind a port.
-pub struct Device {
-    pub port: u32,
-    pub descriptor: [u8; DESCRIPTOR_SIZE],
-}
 
 struct Event {
     kind: u32,
@@ -263,26 +274,24 @@ impl Ring {
     }
 }
 
-/// What the controller reads and writes on its own while it runs.
-struct Memory {
+/// What the controller reads and writes on its own while it runs, besides
+/// its events.
+struct Shared {
     slots: DmaBuf,
     commands: Ring,
-    events: DmaBuf,
     segments: DmaBuf,
     input: DmaBuf,
     data: DmaBuf,
-    /// Pages that it asked for, whose addresses are in the list, and rings
-    /// that nobody uses.
+    /// Pages that it asked for, whose addresses are in the list.
     scratch: KVec<DmaBuf>,
     scratch_list: Option<DmaBuf>,
 }
 
-impl Memory {
+impl Shared {
     fn new(dma: Dma, context: usize, scratch: usize) -> Result<Self> {
         let mut mem = Self {
             slots: dma.zeroed(SLOTS * 8)?,
             commands: Ring::new(dma)?,
-            events: dma.zeroed(EVENT_TRBS * TRB_SIZE)?,
             segments: dma.zeroed(16)?,
             input: dma.zeroed(context * 33)?,
             data: dma.zeroed(CONTROL_DATA)?,
@@ -334,7 +343,8 @@ struct Hid {
     stride: usize,
     len: usize,
     reports: hid::Reports,
-    dev: InputDev,
+    /// None: who tells the input core of a report has it.
+    dev: Option<InputDev>,
     failed: bool,
 }
 
@@ -347,24 +357,50 @@ impl Hid {
     }
 }
 
-struct Xhci {
+/// The events that the hub thread waits for.
+enum Want {
+    Command(u64),
+    /// The stages of a control transfer that say something, on the ring at
+    /// `ring` of `slot`.
+    Control { slot: u32, ring: u64, data: Option<u64>, status: u64 },
+}
+
+/// What came of it.
+#[derive(Clone, Copy, Default)]
+struct Answer {
+    code: u32,
+    slot: u32,
+    /// Bytes that were asked for and did not come.
+    residual: usize,
+}
+
+/// The part of a controller that its interrupt uses.
+struct Live {
     op: Regs,
     runtime: Regs,
     doorbells: Regs,
-    ports: usize,
-    max_slots: u32,
-    context: usize,
-    dma: Dma,
-    /// It left a command without an answer: it gets no more of them.
-    dead: bool,
-    mem: Memory,
-    slots: KVec<Slot>,
-    hids: KVec<Hid>,
-    parent: Option<crate::device::Device>,
-    event: usize,
-    event_cycle: u32,
     /// It raises a line that other cards may share, not a message.
     line: bool,
+    events: DmaBuf,
+    event: usize,
+    event_cycle: u32,
+    /// A CPU is going through the events: only one does, so that their order
+    /// stays.
+    busy: bool,
+    hids: KVec<Hid>,
+    want: Option<Want>,
+    answer: Answer,
+    answered: bool,
+}
+
+/// What the interrupt has to do without the lock.
+enum Next {
+    /// Tell the input core, and give the device back.
+    Report { dev: InputDev, slot: u32, dci: u32, failed: bool },
+    /// Wake who waits for an answer.
+    Answer,
+    /// Wake the hub thread.
+    Port,
 }
 
 /// Dropped in this order: the handler goes before its message's IRQ.
@@ -373,37 +409,188 @@ struct Irq {
     message: Option<(Msi, Option<Msix>)>,
 }
 
-/// A controller that is left running.
+/// A controller that runs. The hub thread has `host`, for as long as it
+/// takes to look after it; the interrupt has `live`.
 struct Card {
-    xhci: SpinLock<Option<Xhci>>,
+    host: Mutex<Option<Host>>,
+    live: SpinLock<Option<Live>>,
     irq: SpinLock<Option<Irq>>,
+    answered: Completion,
 }
 
-static CARDS: [Card; MAX_CARDS] =
-    [const { Card { xhci: SpinLock::new(None), irq: SpinLock::new(None) } }; MAX_CARDS];
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+static CARDS: [Card; MAX_CARDS] = [const {
+    Card {
+        host: Mutex::new(None),
+        live: SpinLock::new(None),
+        irq: SpinLock::new(None),
+        answered: Completion::new(),
+    }
+}; MAX_CARDS];
+
+/// Something happened on a port of a controller.
+static WORK: Completion = Completion::new();
 
 impl Handler for Card {
     /// The events go to the input core after the lock is dropped, as those
     /// of virtio-input do: the core's own lock ranks above it.
     fn handle(&self) {
-        if !self.xhci.lock().as_ref().is_some_and(Xhci::raised) {
-            return;
+        match self.live.lock().as_mut() {
+            Some(live) if live.raised() && !live.busy => live.busy = true,
+            // Who is busy sees what came until it finds nothing.
+            _ => return,
         }
         loop {
             let mut events = hid::Events::new();
-            let dev = match self.xhci.lock().as_mut() {
-                Some(xhci) => xhci.next_report(&mut events),
+            let next = self.live.lock().as_mut().and_then(|live| live.next(&mut events));
+
+            match next {
+                Some(Next::Report { dev, slot, dci, failed }) => {
+                    for event in events.as_slice() {
+                        dev.event(event.ty, event.code, event.value);
+                    }
+                    if let Some(hid) = self.live.lock().as_mut().and_then(|live| live.hid(slot, dci)) {
+                        hid.dev = Some(dev);
+                    }
+                    if failed {
+                        WORK.complete();
+                    }
+                }
+                Some(Next::Answer) => self.answered.complete(),
+                Some(Next::Port) => WORK.complete(),
                 None => return,
-            };
-            let Some(dev) = dev else {
-                return;
-            };
-            for event in events.as_slice() {
-                dev.event(event.ty, event.code, event.value);
             }
         }
     }
+}
+
+impl Live {
+    /// It raised its interrupt, which this lowers.
+    fn raised(&self) -> bool {
+        // A message is only ours, and sending it cleared the pending bit.
+        if self.line {
+            if self.op.read32(OP_USBSTS) & STS_INTERRUPT == 0 {
+                return false;
+            }
+            // The other bits that ones clear are errors, which stay.
+            self.op.write32(OP_USBSTS, STS_INTERRUPT);
+            self.runtime.write32(RT_IMAN, IMAN_ENABLE | IMAN_PENDING);
+        }
+        true
+    }
+
+    fn hid(&mut self, slot: u32, dci: u32) -> Option<&mut Hid> {
+        self.hids.iter_mut().find(|hid| hid.slot == slot && hid.dci == dci)
+    }
+
+    /// The next event, if there is one.
+    fn poll_event(&mut self) -> Option<Event> {
+        let at = self.event * TRB_SIZE;
+        let events = &self.events;
+        let control = events.read32(at + 12);
+
+        if control & TRB_CYCLE != self.event_cycle {
+            return None;
+        }
+        dma::rmb();
+        let status = events.read32(at + 8);
+        let trb = events.read32(at) as u64 | (events.read32(at + 4) as u64) << 32;
+
+        self.event += 1;
+        if self.event == EVENT_TRBS {
+            self.event = 0;
+            self.event_cycle ^= TRB_CYCLE;
+        }
+        if self.event % EVENTS_ROOM == 0 {
+            self.events_read();
+        }
+        Some(Event {
+            kind: control >> 10 & 0x3f,
+            trb,
+            code: status >> 24,
+            residual: (status & 0xff_ffff) as usize,
+            endpoint: control >> 16 & 0x1f,
+            slot: control >> 24,
+        })
+    }
+
+    /// The events up to here were read: their room is free, and new ones
+    /// interrupt again.
+    fn events_read(&self) {
+        let next = self.events.phys(self.event * TRB_SIZE);
+
+        self.runtime.write64(RT_ERDP, next | ERDP_BUSY);
+    }
+
+    /// The next thing to do; what a report changed goes to `out`. None: no
+    /// more events.
+    fn next(&mut self, out: &mut hid::Events) -> Option<Next> {
+        while let Some(event) = self.poll_event() {
+            match event.kind {
+                TYPE_PORT_EVENT => return Some(Next::Port),
+                TYPE_COMMAND_EVENT | TYPE_TRANSFER_EVENT if self.answers(&event) => {
+                    self.want = None;
+                    self.answered = true;
+                    return Some(Next::Answer);
+                }
+                TYPE_TRANSFER_EVENT => {
+                    if let Some(next) = self.report(&event, out) {
+                        return Some(next);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.busy = false;
+        self.events_read();
+        None
+    }
+
+    /// Whether `event` is the last one that is waited for.
+    fn answers(&mut self, event: &Event) -> bool {
+        match self.want {
+            Some(Want::Command(trb)) if event.kind == TYPE_COMMAND_EVENT && event.trb == trb => {
+                self.answer = Answer { code: event.code, slot: event.slot, residual: 0 };
+                true
+            }
+            Some(Want::Control { slot, ring, data, status })
+                if event.kind == TYPE_TRANSFER_EVENT
+                    && event.slot == slot
+                    && event.endpoint == CONTROL_DCI
+                    && event.trb.wrapping_sub(ring) < (RING_TRBS * TRB_SIZE) as u64 =>
+            {
+                self.answer.code = event.code;
+                if Some(event.trb) == data {
+                    self.answer.residual = event.residual;
+                }
+                // An error is told on the stage that had it.
+                event.trb == status || !good(event.code)
+            }
+            _ => false,
+        }
+    }
+
+    fn report(&mut self, event: &Event, out: &mut hid::Events) -> Option<Next> {
+        let doorbells = self.doorbells;
+        let hid = self.hid(event.slot, event.endpoint)?;
+        let index = hid.ring.index(event.trb).filter(|_| !hid.failed)?;
+        let dev = hid.dev.take()?;
+
+        if good(event.code) {
+            let len = hid.len.saturating_sub(event.residual);
+            hid.reports.decode(hid.data.bytes(index * hid.stride, len), out);
+            hid.queue();
+            doorbells.write32(hid.slot as usize * 4, hid.dci);
+        } else {
+            // Unplugged, most likely: the hub thread finds out.
+            hid.failed = true;
+            hid.reports.release(out);
+        }
+        Some(Next::Report { dev, slot: hid.slot, dci: hid.dci, failed: hid.failed })
+    }
+}
+
+fn good(code: u32) -> bool {
+    matches!(code, CODE_SUCCESS | CODE_SHORT_PACKET)
 }
 
 fn halt(op: &Regs) -> Result {
@@ -424,35 +611,39 @@ fn reset(op: &Regs) -> Result {
     })
 }
 
+/// The extended capabilities: where each is, and its first register.
+fn capabilities(regs: &Regs) -> impl Iterator<Item = (usize, u32)> + '_ {
+    let mut at = (regs.read32(CAP_HCCPARAMS1) >> 16) as usize * 4;
+
+    (0..EXT_MAX).map_while(move |_| {
+        let here = at;
+        let cap = regs.read32(here);
+
+        if here == 0 || cap == !0 {
+            return None;
+        }
+        let next = (cap >> 8 & 0xff) as usize * 4;
+        at = if next == 0 { 0 } else { here + next };
+        Some((here, cap))
+    })
+}
+
 /// Take the controller from the firmware, which may be using it to show a
 /// USB keyboard as a PS/2 one.
 fn take_from_firmware(regs: &Regs) {
-    let mut at = (regs.read32(CAP_HCCPARAMS1) >> 16) as usize * 4;
+    let Some((at, cap)) = capabilities(regs).find(|(_, cap)| cap & 0xff == EXT_LEGACY) else {
+        return;
+    };
 
-    for _ in 0..EXT_MAX {
-        let cap = regs.read32(at);
-
-        if at == 0 || cap == !0 {
-            return;
+    if cap & LEGACY_BIOS_OWNED != 0 {
+        regs.write32(at, cap | LEGACY_OS_OWNED);
+        if wait(LEGACY_MS, || regs.read32(at) & LEGACY_BIOS_OWNED == 0).is_err() {
+            klog::error(c"USB", format_args!("xHCI: the firmware does not let go"));
+            regs.write32(at, cap & !LEGACY_BIOS_OWNED | LEGACY_OS_OWNED);
         }
-        if cap & 0xff == EXT_LEGACY {
-            if cap & LEGACY_BIOS_OWNED != 0 {
-                regs.write32(at, cap | LEGACY_OS_OWNED);
-                if wait(LEGACY_MS, || regs.read32(at) & LEGACY_BIOS_OWNED == 0).is_err() {
-                    klog::error(c"USB", format_args!("xHCI: the firmware does not let go"));
-                    regs.write32(at, cap & !LEGACY_BIOS_OWNED | LEGACY_OS_OWNED);
-                }
-            }
-            let control = regs.read32(at + LEGACY_CONTROL) & !LEGACY_SMI_ENABLES;
-            regs.write32(at + LEGACY_CONTROL, control | LEGACY_SMI_EVENTS);
-            return;
-        }
-        let next = (cap >> 8 & 0xff) as usize * 4;
-        if next == 0 {
-            return;
-        }
-        at += next;
     }
+    let control = regs.read32(at + LEGACY_CONTROL) & !LEGACY_SMI_ENABLES;
+    regs.write32(at + LEGACY_CONTROL, control | LEGACY_SMI_EVENTS);
 }
 
 /// The largest packet of endpoint 0, before the device says it.
@@ -474,29 +665,9 @@ fn interval(speed: u32, interval: u8) -> u32 {
     }
 }
 
-/// The descriptors in `bytes`: the type of each, and all of it.
-fn descriptors(bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
-    let mut rest = bytes;
-
-    core::iter::from_fn(move || {
-        let len = *rest.first()? as usize;
-        let kind = *rest.get(1)?;
-        // A descriptor is its length and its type at least: a shorter one
-        // would never end the walk.
-        let whole = rest.get(..len).filter(|_| len >= 2)?;
-
-        rest = rest.get(len..)?;
-        Some((kind, whole))
-    })
-}
-
-fn word(bytes: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]))
-}
-
 /// The HID interfaces of a configuration that have an interrupt endpoint.
 fn hid_interfaces(config: &[u8]) -> Result<KVec<Interface>> {
-    let mut found = KVec::new();
+    let mut found: KVec<Interface> = KVec::new();
     let mut open: Option<Interface> = None;
 
     for (kind, desc) in descriptors(config) {
@@ -527,12 +698,18 @@ fn hid_interfaces(config: &[u8]) -> Result<KVec<Interface>> {
                 else {
                     continue;
                 };
-                let ours = address & REQ_IN != 0 && address & 0xf != 0 && kind & 3 == ENDPOINT_INTERRUPT;
-                if !ours || packet & 0x7ff == 0 || found.len() >= INTERFACES_MAX {
+                let endpoint = address & 0xf;
+                let ours = address & REQ_IN != 0 && endpoint != 0 && kind & 3 == ENDPOINT_INTERRUPT;
+                // Two interfaces cannot have the same endpoint.
+                if !ours
+                    || packet & 0x7ff == 0
+                    || found.len() >= INTERFACES_MAX
+                    || found.iter().any(|other| other.endpoint == endpoint)
+                {
                     continue;
                 }
                 if let Some(hid) = open.take_if(|hid| hid.report_len != 0) {
-                    found.push(Interface { endpoint: address & 0xf, packet, interval, ..hid })?;
+                    found.push(Interface { endpoint, packet, interval, ..hid })?;
                 }
             }
             _ => {}
@@ -541,78 +718,92 @@ fn hid_interfaces(config: &[u8]) -> Result<KVec<Interface>> {
     Ok(found)
 }
 
-impl Xhci {
-    fn start(&mut self) {
-        let mem = &mut self.mem;
+/// What the controller has of a device. The rings and the data are of the
+/// endpoints that nobody listens to any more.
+struct Memory {
+    slot: Slot,
+    rings: KVec<Ring>,
+    data: KVec<DmaBuf>,
+}
 
-        mem.segments.write64(0, mem.events.phys(0));
-        mem.segments.write32(8, EVENT_TRBS as u32);
-        dma::wmb();
-        self.op.write32(OP_CONFIG, self.max_slots);
-        self.op.write64(OP_DCBAAP, mem.slots.phys(0));
-        self.op.write64(OP_CRCR, mem.commands.dequeue());
-        self.runtime.write32(RT_ERSTSZ, 1);
-        self.runtime.write64(RT_ERDP, mem.events.phys(0));
-        self.runtime.write64(RT_ERSTBA, mem.segments.phys(0));
-        self.op.write32(OP_USBCMD, self.op.read32(OP_USBCMD) | CMD_RUN);
-    }
+/// A device that is in /sys.
+struct Attached {
+    memory: Memory,
+    /// None only while it goes away.
+    shown: Option<Shown>,
+    number: u8,
+}
 
-    /// The next event, if there is one.
-    fn poll_event(&mut self) -> Option<Event> {
-        let at = self.event * TRB_SIZE;
-        let events = &self.mem.events;
-        let control = events.read32(at + 12);
+#[derive(Default)]
+enum Plugged {
+    #[default]
+    Nothing,
+    /// Something that did not work: nobody tries again until it is replugged.
+    Refused,
+    Device(Attached),
+}
 
-        if control & TRB_CYCLE != self.event_cycle {
-            return None;
+/// A port of the controller.
+#[derive(Default)]
+struct Port {
+    /// Its root hub, and which port of it this is.
+    hub: Option<(usize, u8)>,
+    plugged: Plugged,
+    /// How often what is there was tried, and when the last time was.
+    tries: u32,
+    tried: u32,
+}
+
+/// The part of a controller that only the hub thread uses.
+struct Host {
+    card: &'static Card,
+    op: Regs,
+    doorbells: Regs,
+    max_slots: u32,
+    context: usize,
+    dma: Dma,
+    /// It left a command without an answer: it gets no more of them.
+    dead: bool,
+    shared: Shared,
+    ports: KVec<Port>,
+    hubs: KVec<Hub>,
+    /// Of devices that are gone, when the controller did not say that it let
+    /// them go.
+    kept: KVec<Memory>,
+}
+
+impl Host {
+    /// Wait up to `ms` for `want`, after `doorbell` of slot `slot`.
+    fn ask(&mut self, want: Want, ms: u32, slot: u32, doorbell: u32) -> Result<Answer> {
+        let card = self.card;
+        let answer = || {
+            let mut live = card.live.lock();
+            let live = live.as_mut()?;
+            core::mem::take(&mut live.answered).then_some(live.answer)
+        };
+
+        if let Some(live) = card.live.lock().as_mut() {
+            live.want = Some(want);
+            live.answer = Answer::default();
+            live.answered = false;
         }
-        dma::rmb();
-        let status = events.read32(at + 8);
-        let trb = events.read32(at) as u64 | (events.read32(at + 4) as u64) << 32;
-
-        self.event += 1;
-        if self.event == EVENT_TRBS {
-            self.event = 0;
-            self.event_cycle ^= TRB_CYCLE;
-        }
-        Some(Event {
-            kind: control >> 10 & 0x3f,
-            trb,
-            code: status >> 24,
-            residual: (status & 0xff_ffff) as usize,
-            endpoint: control >> 16 & 0x1f,
-            slot: control >> 24,
-        })
-    }
-
-    /// The events up to here were read: their room is free, and new ones
-    /// interrupt again.
-    fn events_read(&self) {
-        let next = self.mem.events.phys(self.event * TRB_SIZE);
-
-        self.runtime.write64(RT_ERDP, next | ERDP_BUSY);
-    }
-
-    /// The first event that is `ours`; the others are not for anybody.
-    fn wait_event(&mut self, ms: u32, ours: impl Fn(&Event) -> bool) -> Result<Event> {
-        let mut found = None;
-
-        wait(ms, || {
-            // No more than a ring of them at a time: then the clock.
-            for _ in 0..EVENT_TRBS {
-                match self.poll_event() {
-                    Some(event) if ours(&event) => {
-                        found = Some(event);
-                        break;
-                    }
-                    Some(_) => continue,
-                    None => break,
-                }
+        self.doorbells.write32(slot as usize * 4, doorbell);
+        let start = clock::uptime_ms();
+        loop {
+            if let Some(answer) = answer() {
+                return Ok(answer);
             }
-            self.events_read();
-            found.is_some()
-        })?;
-        found.ok_or(EIO)
+            let spent = clock::since(start);
+            if spent >= ms {
+                break;
+            }
+            // It may be the signal of an answer that came too late.
+            card.answered.wait_timeout((ms - spent) as u64 * 1_000_000);
+        }
+        if let Some(live) = card.live.lock().as_mut() {
+            live.want = None;
+        }
+        answer().ok_or(ETIMEDOUT)
     }
 
     /// Run a command: the slot that its completion names.
@@ -620,16 +811,15 @@ impl Xhci {
         if self.dead {
             return Err(EIO);
         }
-        let trb = self.mem.commands.push(param, 0, kind, flags);
-
-        self.doorbells.write32(0, 0);
-        let event = self
-            .wait_event(COMMAND_MS, |event| event.kind == TYPE_COMMAND_EVENT && event.trb == trb)
+        let trb = self.shared.commands.push(param, 0, kind, flags);
+        let answer = self
+            .ask(Want::Command(trb), COMMAND_MS, 0, 0)
             .inspect_err(|_| self.dead = true)?;
-        if event.code != CODE_SUCCESS {
+
+        if answer.code != CODE_SUCCESS {
             return Err(EIO);
         }
-        Ok(event.slot)
+        Ok(answer.slot)
     }
 
     fn port_status(&self, port: usize) -> u32 {
@@ -644,12 +834,30 @@ impl Xhci {
 
     /// Power every port, and let the devices on them connect.
     fn power_ports(&self) -> Result {
-        for port in 1..=self.ports {
+        for port in 1..=self.ports.len() {
             if self.port_status(port) & PORT_POWER == 0 {
                 self.port_set(port, PORT_POWER);
             }
         }
         clock::sleep_ms(DEBOUNCE_MS)
+    }
+
+    /// Wait until the connection of `port` stays as it is (Linux
+    /// hub_port_debounce()): whether there is something.
+    fn debounce(&self, port: usize) -> Result<bool> {
+        let mut stable = 0;
+        let mut spent = 0;
+
+        while stable < DEBOUNCE_MS && spent < DEBOUNCE_MAX_MS {
+            clock::sleep_ms(DEBOUNCE_STEP_MS)?;
+            spent += DEBOUNCE_STEP_MS;
+            stable += DEBOUNCE_STEP_MS;
+            if self.port_status(port) & PORT_CONNECT_CHANGE != 0 {
+                self.port_set(port, PORT_CONNECT_CHANGE);
+                stable = 0;
+            }
+        }
+        Ok(stable >= DEBOUNCE_MS && self.port_status(port) & PORT_CONNECTED != 0)
     }
 
     /// Reset a port with a device: the speed of it.
@@ -663,7 +871,7 @@ impl Xhci {
 
     /// Clear the input context, and say which contexts in it count.
     fn input_context(&mut self, add: u32) -> &mut DmaBuf {
-        let input = &mut self.mem.input;
+        let input = &mut self.shared.input;
 
         for at in (0..self.context * 33).step_by(4) {
             input.write32(at, 0);
@@ -672,15 +880,12 @@ impl Xhci {
         input
     }
 
-    /// Give the device on `port` an address. `slots` has room for it.
-    fn address(&mut self, port: usize, speed: u32) -> Result<Slot> {
-        let slot = Slot {
-            id: self.command(0, TYPE_ENABLE_SLOT, 0)?,
-            output: self.dma.zeroed(self.context * 32)?,
-            control: Ring::new(self.dma)?,
-            port,
-            speed,
-        };
+    /// Give the device on `port` an address. `kept` has room for it.
+    fn address(&mut self, port: usize, speed: u32) -> Result<Memory> {
+        let output = self.dma.zeroed(self.context * 32)?;
+        let control = Ring::new(self.dma)?;
+        let id = self.command(0, TYPE_ENABLE_SLOT, 0)?;
+        let slot = Slot { id, output, control, port, speed };
 
         if slot.id == 0 || slot.id > self.max_slots {
             return Err(EIO);
@@ -694,34 +899,36 @@ impl Xhci {
         input.write32(context * 2 + 16, 8);
         let input = input.phys(0);
 
-        self.mem.slots.write64(slot.id as usize * 8, slot.output.phys(0));
+        self.shared.slots.write64(slot.id as usize * 8, slot.output.phys(0));
         dma::wmb();
-        if let Err(err) = self.command(input, TYPE_ADDRESS_DEVICE, slot.id << 24) {
-            self.disable(slot);
+        let memory = Memory { slot, rings: KVec::new(), data: KVec::new() };
+        if let Err(err) = self.command(input, TYPE_ADDRESS_DEVICE, id << 24) {
+            self.disable(memory);
             return Err(err);
         }
-        Ok(slot)
+        Ok(memory)
     }
 
     /// Forget a device. The controller may still have its memory if it does
-    /// not answer: that is kept, where `slots` has room for it, until the
-    /// controller is reset.
-    fn disable(&mut self, slot: Slot) {
-        if self.command(0, TYPE_DISABLE_SLOT, slot.id << 24).is_ok() {
-            self.mem.slots.write64(slot.id as usize * 8, 0);
-        } else if let Err(err) = self.slots.push(slot) {
+    /// not answer: that is kept until the controller is reset.
+    fn disable(&mut self, memory: Memory) {
+        let id = memory.slot.id;
+
+        if self.command(0, TYPE_DISABLE_SLOT, id << 24).is_ok() {
+            self.shared.slots.write64(id as usize * 8, 0);
+        } else if let Err(err) = self.kept.push(memory) {
             klog::error(c"USB", format_args!("xHCI: {err:?}"));
         }
     }
 
-    /// A control transfer; what an IN one read is in `mem.data`: its length.
+    /// A control transfer; what an IN one read is in `shared.data`: its
+    /// length.
     fn control(&mut self, slot: &mut Slot, kind: u8, request: u8, value: u16, index: u16, len: usize) -> Result<usize> {
         let setup = kind as u64
             | (request as u64) << 8
             | (value as u64) << 16
             | (index as u64) << 32
             | (len as u64) << 48;
-        let mut read = 0;
         let mut data = None;
 
         if len > CONTROL_DATA {
@@ -732,41 +939,21 @@ impl Xhci {
         ring.push(setup, 8, TYPE_SETUP, TRB_IMMEDIATE | stage);
         if len > 0 {
             let flags = TRB_IN | TRB_SHORT_OK | TRB_INTERRUPT;
-            data = Some(ring.push(self.mem.data.phys(0), len as u32, TYPE_DATA, flags));
+            data = Some(ring.push(self.shared.data.phys(0), len as u32, TYPE_DATA, flags));
         }
         let status = if len > 0 { 0 } else { TRB_IN };
         let status = ring.push(0, 0, TYPE_STATUS, status | TRB_INTERRUPT);
-        self.doorbells.write32(slot.id as usize * 4, CONTROL_DCI);
-
-        for (trb, short) in data.map(|trb| (trb, true)).into_iter().chain([(status, false)]) {
-            let event = self.wait_control(slot, trb)?;
-            if short {
-                read = len.saturating_sub(event.residual);
-            }
-        }
-        dma::rmb();
-        Ok(read)
-    }
-
-    /// One stage of a control transfer. The endpoint goes on after the whole
-    /// transfer when it fails.
-    fn wait_control(&mut self, slot: &Slot, trb: u64) -> Result<Event> {
-        let good = |event: &Event| matches!(event.code, CODE_SUCCESS | CODE_SHORT_PACKET);
-        // An error is told on the stage that had it, which may be an earlier one.
-        let event = self.wait_event(CONTROL_MS, |event| {
-            event.kind == TYPE_TRANSFER_EVENT
-                && event.slot == slot.id
-                && event.endpoint == CONTROL_DCI
-                && slot.control.index(event.trb).is_some()
-                && (event.trb == trb || !good(event))
-        });
+        let want = Want::Control { slot: slot.id, ring: ring.buf.phys(0), data, status };
         let endpoint = slot.id << 24 | CONTROL_DCI << 16;
-        let err = match event {
-            Ok(event) if good(&event) => return Ok(event),
+        let err = match self.ask(want, CONTROL_MS, slot.id, CONTROL_DCI) {
+            Ok(answer) if good(answer.code) => {
+                dma::rmb();
+                return Ok(len.saturating_sub(answer.residual));
+            }
             // A failed stage halts the endpoint.
-            Ok(event) => {
+            Ok(answer) => {
                 self.command(0, TYPE_RESET_ENDPOINT, endpoint)?;
-                if event.code == CODE_STALL { EPIPE } else { EIO }
+                if answer.code == CODE_STALL { EPIPE } else { EIO }
             }
             // The device may still answer, into the memory of the next
             // transfer: not once the endpoint stopped, or halted meanwhile.
@@ -777,27 +964,28 @@ impl Xhci {
                 err
             }
         };
+        // It goes on after the whole transfer.
         self.command(slot.control.dequeue(), TYPE_SET_DEQUEUE, endpoint)?;
         Err(err)
     }
 
-    /// GET_DESCRIPTOR into `mem.data`: at least `min` bytes, which are its.
+    /// GET_DESCRIPTOR into `shared.data`: at least `min` bytes, which are its.
     fn descriptor(&mut self, slot: &mut Slot, kind: u8, index: u8, lang: u16, min: usize, len: usize) -> Result<usize> {
         let value = (kind as u16) << 8 | index as u16;
         let read = self.control(slot, REQ_IN, GET_DESCRIPTOR, value, lang, len)?;
 
-        if read < min.max(2) || self.mem.data.read8(1) != kind {
+        if read < min.max(2) || self.shared.data.read8(1) != kind {
             return Err(EIO);
         }
         Ok(read)
     }
 
-    fn device_descriptor(&mut self, slot: &mut Slot) -> Result<[u8; DESCRIPTOR_SIZE]> {
+    fn device_descriptor(&mut self, slot: &mut Slot) -> Result<[u8; DEVICE_LEN]> {
         if slot.speed == SPEED_FULL {
             // Its packets may be longer than the 8 bytes that all of them
             // have: the first 8 bytes say so.
             self.descriptor(slot, DESC_DEVICE, 0, 0, 8, 8)?;
-            let packet = self.mem.data.read8(7) as u32;
+            let packet = self.shared.data.read8(7) as u32;
             if !matches!(packet, 8 | 16 | 32 | 64) {
                 return Err(EIO);
             }
@@ -810,34 +998,55 @@ impl Xhci {
                 self.command(input, TYPE_EVALUATE, slot.id << 24)?;
             }
         }
-        self.descriptor(slot, DESC_DEVICE, 0, 0, DESCRIPTOR_SIZE, DESCRIPTOR_SIZE)?;
-        let mut desc = [0; DESCRIPTOR_SIZE];
-        self.mem.data.read_bytes(0, &mut desc);
-        if (desc[0] as usize) < DESCRIPTOR_SIZE {
+        self.descriptor(slot, DESC_DEVICE, 0, 0, DEVICE_LEN, DEVICE_LEN)?;
+        let mut desc = [0; DEVICE_LEN];
+        self.shared.data.read_bytes(0, &mut desc);
+        if (desc[0] as usize) < DEVICE_LEN {
             return Err(EIO);
         }
         Ok(desc)
     }
 
-    /// String `index` of the device after what `name` has.
-    fn string(&mut self, slot: &mut Slot, index: u8, name: &mut Text) {
+    /// String `index` of the device; empty when it has none.
+    fn string(&mut self, slot: &mut Slot, index: u8) -> Result<KVec<u8>> {
+        let mut text = KVec::new();
+
         if index == 0 {
-            return;
+            return Ok(text);
         }
         let Ok(read) = self.descriptor(slot, DESC_STRING, index, LANG_ENGLISH_US, 2, 255) else {
-            return;
+            return Ok(text);
         };
-        let len = read.min(self.mem.data.read8(0) as usize);
+        let len = read.min(self.shared.data.read8(0) as usize);
 
-        if name.len() > 0 {
-            let _ = name.write_str(" ");
-        }
         for at in (2..len.saturating_sub(1)).step_by(2) {
             // UTF-16, of which a log and /sys want the printable ASCII.
-            let unit = self.mem.data.read16(at);
+            let unit = self.shared.data.read16(at);
             let printable = (0x20..0x7f).contains(&unit) && unit != b'"' as u16;
-            let _ = name.write_char(if printable { unit as u8 as char } else { '?' });
+            text.push(if printable { unit as u8 } else { b'?' })?;
         }
+        Ok(text)
+    }
+
+    /// What the device says of itself.
+    fn describe(&mut self, slot: &mut Slot) -> Result<Description> {
+        let device = self.device_descriptor(slot)?;
+        let mut desc = Description { speed: slot.speed, ..Description::default() };
+
+        extend(&mut desc.descriptors, &device)?;
+        for index in 0..device[17].min(CONFIGS_MAX) {
+            self.descriptor(slot, DESC_CONFIG, index, 0, CONFIG_LEN, CONFIG_LEN)?;
+            let total = (self.shared.data.read16(2) as usize).clamp(CONFIG_LEN, CONTROL_DATA);
+            let read = self.descriptor(slot, DESC_CONFIG, index, 0, CONFIG_LEN, total)?;
+            // What says how long it is does not say it a second time.
+            extend(&mut desc.descriptors, self.shared.data.bytes(0, read.min(total)))?;
+        }
+        desc.strings = Strings {
+            manufacturer: self.string(slot, device[14])?,
+            product: self.string(slot, device[15])?,
+            serial: self.string(slot, device[16])?,
+        };
+        Ok(desc)
     }
 
     /// Let the controller poll the endpoints of `list`, whose rings are ready.
@@ -868,201 +1077,300 @@ impl Xhci {
     }
 
     /// What an interface reports, if it is a keyboard or a pointer.
-    fn input_device(&mut self, slot: &mut Slot, hid: &Interface, desc: &[u8], name: &str) -> Result<(hid::Reports, Builder)> {
+    fn reports(&mut self, slot: &mut Slot, hid: &Interface) -> Result<hid::Reports> {
         let kind = REQ_IN | REQ_INTERFACE;
         let len = (hid.report_len as usize).min(CONTROL_DATA);
         let read = self.control(slot, kind, GET_DESCRIPTOR, (DESC_REPORT as u16) << 8, hid.number as u16, len)?;
-        let reports = hid::Reports::parse(self.mem.data.bytes(0, read))?;
+        let reports = hid::Reports::parse(self.shared.data.bytes(0, read))?;
 
         if reports.max_len() > REPORT_MAX {
             return Err(EINVAL);
         }
         // Reports only when something changes. A device may not know the request.
         let _ = self.control(slot, REQ_CLASS | REQ_INTERFACE, HID_SET_IDLE, 0, hid.number as u16, 0);
-        let id = Id {
-            bustype: BUS_USB,
-            vendor: word(desc, 8).unwrap_or(0),
-            product: word(desc, 10).unwrap_or(0),
-            version: hid.version,
-        };
-        let mut builder = Builder::new(name.as_bytes(), id, self.parent)?;
-        reports.describe(&mut builder);
-        Ok((reports, builder))
+        Ok(reports)
     }
 
-    /// Take the HID interfaces of a device.
-    fn attach_hids(&mut self, slot: &mut Slot, desc: &[u8; DESCRIPTOR_SIZE]) -> Result {
-        self.descriptor(slot, DESC_CONFIG, 0, 0, CONFIG_HEADER, CONFIG_HEADER)?;
-        let total = (self.mem.data.read16(2) as usize).min(CONTROL_DATA);
-        let read = self.descriptor(slot, DESC_CONFIG, 0, 0, CONFIG_HEADER, total.max(CONFIG_HEADER))?;
-        let number = self.mem.data.read8(5);
-        let found = hid_interfaces(self.mem.data.bytes(0, read))?;
-        let mut list: KVec<(Interface, Ring)> = KVec::new();
-
-        for hid in found.iter() {
-            // Two interfaces cannot have the same endpoint.
-            if !list.iter().any(|(other, _)| other.endpoint == hid.endpoint) {
-                list.push((*hid, Ring::new(self.dma)?))?;
-            }
-        }
-        if list.is_empty() {
-            return Err(ENODEV);
-        }
-        // Once the controller knows the rings, none of them may be freed.
-        self.mem.scratch.reserve(list.len())?;
-        let taken = match self.configure(slot, &list) {
-            Ok(()) => self.take_hids(slot, desc, number, &mut list),
-            Err(err) => Err(err),
-        };
-        // The rings that nobody took.
-        while let Some((_, ring)) = list.remove(0) {
-            self.mem.scratch.push(ring.buf)?;
-        }
-        taken
-    }
-
-    fn take_hids(&mut self, slot: &mut Slot, desc: &[u8; DESCRIPTOR_SIZE], config: u8, list: &mut KVec<(Interface, Ring)>) -> Result {
-        let mut buf = [0u8; NAME_MAX];
-        let mut name = Text::new(&mut buf);
-
-        self.control(slot, 0, SET_CONFIGURATION, config as u16, 0, 0)?;
-        self.string(slot, desc[14], &mut name);
-        self.string(slot, desc[15], &mut name);
-        if name.len() == 0 {
-            let (vendor, product) = (word(desc, 8).unwrap_or(0), word(desc, 10).unwrap_or(0));
-            let _ = write!(name, "HID {vendor:04x}:{product:04x}");
-        }
-        let name = name.as_cstr().to_str().unwrap_or("");
-        let mut at = 0;
-        while let Some(hid) = list.get(at).map(|(hid, _)| *hid) {
-            let Ok((reports, builder)) = self.input_device(slot, &hid, desc, name) else {
-                at += 1;
-                continue;
-            };
-            let len = reports.max_len();
-            let stride = len.next_multiple_of(8);
+    /// Listen to `hid`, whose events come from a device called `name`.
+    fn listen(&mut self, attached: &mut Attached, hid: &Interface, ring: Ring, reports: hid::Reports, name: &[u8], id: Id) -> Result {
+        let shown = attached.shown.as_ref().ok_or(ENODEV)?;
+        let len = reports.max_len();
+        let stride = len.next_multiple_of(8);
+        let start = || -> Result<(DmaBuf, InputDev)> {
             let data = self.dma.zeroed(stride * RING_TRBS)?;
-            self.hids.reserve(1)?;
-            // Last: an input device stays for ever.
-            let dev = builder.register()?;
-            let (_, ring) = list.remove(at).ok_or(EINVAL)?;
-            klog::info(c"USB", format_args!("port {}: {name}", slot.port));
-            self.hids.push(Hid {
-                slot: slot.id,
-                dci: hid.endpoint as u32 * 2 + 1,
-                ring,
-                data,
-                stride,
-                len,
-                reports,
-                dev,
-                failed: false,
-            })?;
+            let mut builder = Builder::new(name, id, shown.interface(hid.number))?;
+
+            reports.describe(&mut builder);
+            self.card.live.lock().as_mut().ok_or(ENODEV)?.hids.reserve(1)?;
+            // Last: it is there for others from here on.
+            Ok((data, builder.register()?))
+        };
+        let (data, dev) = match start() {
+            Ok(started) => started,
+            Err(err) => {
+                // The controller knows the ring.
+                attached.memory.rings.push(ring)?;
+                return Err(err);
+            }
+        };
+        shown.drive(hid.number, c"usbhid");
+        let mut hid = Hid {
+            slot: attached.memory.slot.id,
+            dci: hid.endpoint as u32 * 2 + 1,
+            ring,
+            data,
+            stride,
+            len,
+            reports,
+            dev: Some(dev),
+            failed: false,
+        };
+        for _ in 0..REPORTS_QUEUED {
+            hid.queue();
         }
+        let doorbell = (hid.slot as usize * 4, hid.dci);
+        if let Some(live) = self.card.live.lock().as_mut() {
+            live.hids.push(hid)?;
+        }
+        self.doorbells.write32(doorbell.0, doorbell.1);
         Ok(())
     }
 
-    /// The device on `port`, whose HID interfaces are taken.
-    fn attach(&mut self, port: usize) -> Result<Device> {
-        // The controller has its contexts for as long as it runs: there has
-        // to be a place for them before it knows them.
-        self.slots.reserve(1)?;
-        let speed = self
-            .reset_port(port)
-            .inspect_err(|_| klog::info(c"USB", format_args!("xHCI: port {port}: no reset")))?;
-        let mut slot = self
-            .address(port, speed)
-            .inspect_err(|_| klog::info(c"USB", format_args!("xHCI: port {port}: no address")))?;
-        let descriptor = self
-            .device_descriptor(&mut slot)
-            .inspect_err(|_| klog::info(c"USB", format_args!("xHCI: port {port}: no descriptor")));
-        if let Ok(desc) = &descriptor {
-            // Any other device is only listed.
-            let _ = self.attach_hids(&mut slot, desc);
+    /// Show the device behind `memory`, and take its HID interfaces.
+    fn start(&mut self, port: usize, mut memory: Memory) -> core::result::Result<Attached, (Memory, Errno)> {
+        let (hub, hub_port) = match self.ports.get(port - 1).and_then(|port| port.hub) {
+            Some(hub) => hub,
+            None => return Err((memory, ENODEV)),
+        };
+        let mut list: KVec<(Interface, Ring)> = KVec::new();
+        let slot = &mut memory.slot;
+        let described = self.describe(slot).and_then(|desc| {
+            let config = desc.descriptors.get(DEVICE_LEN..).unwrap_or(&[]);
+            let value = config.get(5).copied();
+            let config = config.get(..word(config, 2).unwrap_or(0) as usize).unwrap_or(&[]);
+
+            for hid in hid_interfaces(config)?.iter() {
+                list.push((*hid, Ring::new(self.dma)?))?;
+            }
+            Ok((desc, value))
+        });
+        // Once the controller knows the rings, none of them may be freed.
+        let ready = described.and_then(|described| {
+            memory.rings.reserve(list.len())?;
+            memory.data.reserve(list.len())?;
+            Ok(described)
+        });
+        let shown = ready.and_then(|(desc, value)| {
+            if !list.is_empty() {
+                self.configure(&memory.slot, &list)?;
+            }
+            if let Some(value) = value {
+                self.control(&mut memory.slot, 0, SET_CONFIGURATION, value as u16, 0, 0)?;
+            }
+            let bytes = &desc.descriptors;
+            let id = (word(bytes, 8).unwrap_or(0), word(bytes, 10).unwrap_or(0));
+            let mut name: KVec<u8> = KVec::new();
+            for part in [&desc.strings.manufacturer, &desc.strings.product] {
+                if !name.is_empty() && !part.is_empty() {
+                    name.push(b' ')?;
+                }
+                extend(&mut name, part)?;
+            }
+            if name.is_empty() {
+                let mut buf = [0; NAME_MAX];
+                let mut text = Text::new(&mut buf);
+                let _ = write!(text, "HID {:04x}:{:04x}", id.0, id.1);
+                extend(&mut name, text.as_cstr().to_bytes())?;
+            }
+            let speed = desc.speed;
+            let hub = self.hubs.get_mut(hub).ok_or(ENODEV)?;
+            let (number, shown) = hub.show(hub_port, desc)?;
+            let text = core::str::from_utf8(&name).unwrap_or("");
+            let bus = hub.bus();
+            klog::info(c"USB", format_args!("{bus}-{hub_port}: {text}, {} Mb/s, number {number}", megabits(speed)));
+            Ok((number, shown, name, id))
+        });
+        let (number, shown, name, id) = match shown {
+            Ok(shown) => shown,
+            Err(err) => {
+                while let Some((_, ring)) = list.remove(0) {
+                    // There is room, unless the controller does not know it.
+                    let _ = memory.rings.push(ring);
+                }
+                return Err((memory, err));
+            }
+        };
+        let mut attached = Attached { memory, shown: Some(shown), number };
+
+        while let Some((hid, ring)) = list.remove(0) {
+            let id = Id { bustype: BUS_USB, vendor: id.0, product: id.1, version: hid.version };
+            let done = match self.reports(&mut attached.memory.slot, &hid) {
+                Ok(reports) => self.listen(&mut attached, &hid, ring, reports, &name, id),
+                Err(err) => attached.memory.rings.push(ring).and(Err(err)),
+            };
+            // An interface of another kind is only listed.
+            if done.is_err_and(|err| err != ENODEV) {
+                klog::info(c"USB", format_args!("{number}: interface {}: not used", hid.number));
+            }
         }
-        self.slots.push(slot)?;
-        Ok(Device { port: port as u32, descriptor: descriptor? })
+        Ok(attached)
     }
 
-    /// The first device, of all that there are.
-    fn find_devices(&mut self) -> Result<Device> {
-        let mut first = None;
+    /// Bring up what is on `port`.
+    fn attach(&mut self, port: usize) -> Result<Attached> {
+        let info = |what| klog::info(c"USB", format_args!("xHCI: port {port}: no {what}"));
 
-        self.start();
-        self.power_ports()?;
-        for port in 1..=self.ports {
-            if self.port_status(port) & PORT_CONNECTED == 0 {
-                continue;
+        // The controller has the memory of a device until it says that it
+        // let go: there is a place for that of every one before it knows it.
+        self.kept.reserve(self.ports.len())?;
+        let speed = self.reset_port(port).inspect_err(|_| info("reset"))?;
+        let memory = self.address(port, speed).inspect_err(|_| info("address"))?;
+        self.start(port, memory).map_err(|(memory, err)| {
+            info("description");
+            self.disable(memory);
+            err
+        })
+    }
+
+    /// Take a device out of everything.
+    fn detach(&mut self, port: usize, mut attached: Attached) {
+        let id = attached.memory.slot.id;
+
+        // First: from here on the interrupt does not start its endpoints.
+        while let Some(mut hid) = self.take_hid(id) {
+            let mut events = hid::Events::new();
+
+            let _ = self.command(0, TYPE_STOP_ENDPOINT, id << 24 | hid.dci << 16);
+            hid.reports.release(&mut events);
+            if let Some(dev) = hid.dev.take() {
+                for event in events.as_slice() {
+                    dev.event(event.ty, event.code, event.value);
+                }
+                dev.unregister();
             }
-            if self.dead {
-                klog::error(c"USB", format_args!("xHCI: does not answer"));
+            // start() made room for both.
+            let _ = attached.memory.rings.push(hid.ring);
+            let _ = attached.memory.data.push(hid.data);
+        }
+        attached.shown = None;
+        if let Some((hub, hub_port)) = self.ports.get(port - 1).and_then(|port| port.hub) {
+            if let Some(hub) = self.hubs.get_mut(hub) {
+                hub.leave(attached.number);
+                klog::info(c"USB", format_args!("{}-{hub_port}: number {} is gone", hub.bus(), attached.number));
+            }
+        }
+        self.disable(attached.memory);
+    }
+
+    /// The next HID interface of slot `id`, which the interrupt forgets.
+    fn take_hid(&mut self, id: u32) -> Option<Hid> {
+        loop {
+            if let Some(live) = self.card.live.lock().as_mut() {
+                let at = live.hids.iter().position(|hid| hid.slot == id)?;
+                if live.hids.get(at).is_some_and(|hid| hid.dev.is_some()) {
+                    return live.hids.remove(at);
+                }
+            }
+            // Another CPU is telling the input core of a report.
+            let _ = clock::sleep_ms(1);
+        }
+    }
+
+    /// See what happened on `port`; `settled`: the connection is stable.
+    fn check(&mut self, port: usize, settled: bool) {
+        // Before looking: what changes later raises another event.
+        let changes = self.port_status(port) & PORT_CHANGES;
+        if changes != 0 {
+            self.port_set(port, changes);
+        }
+        let connected = self.port_status(port) & PORT_CONNECTED != 0;
+        let replugged = changes & PORT_CONNECT_CHANGE != 0;
+        let Some(state) = self.ports.get_mut(port - 1) else {
+            return;
+        };
+
+        if state.hub.is_none() {
+            return;
+        }
+        if replugged || !connected || clock::since(state.tried) > WORKED_MS {
+            state.tries = 0;
+        }
+        match core::mem::take(&mut state.plugged) {
+            Plugged::Device(attached) => {
+                let failed = self.card.live.lock().as_ref().is_some_and(|live| {
+                    live.hids.iter().any(|hid| hid.slot == attached.memory.slot.id && hid.failed)
+                });
+                if connected && !replugged && !failed {
+                    self.ports[port - 1].plugged = Plugged::Device(attached);
+                    return;
+                }
+                self.detach(port, attached);
+            }
+            Plugged::Refused if connected && !replugged => {
+                self.ports[port - 1].plugged = Plugged::Refused;
+                return;
+            }
+            _ => {}
+        }
+        if !connected {
+            return;
+        }
+        for _ in 0..ATTACH_TRIES {
+            if self.dead || !settled && !self.debounce(port).unwrap_or(false) {
                 break;
             }
-            let device = self.attach(port);
-            first = first.or(device.ok());
-        }
-        if first.is_none() {
-            klog::info(c"USB", format_args!("xHCI: no device"));
-        }
-        first.ok_or(ENODEV)
-    }
-
-    /// It raised its interrupt, which this lowers.
-    fn raised(&self) -> bool {
-        // A message is only ours, and sending it cleared the pending bit.
-        if self.line {
-            if self.op.read32(OP_USBSTS) & STS_INTERRUPT == 0 {
-                return false;
+            // Not for ever: a device may fail each time a little later.
+            let state = &mut self.ports[port - 1];
+            if state.tries >= RETRIES_MAX {
+                break;
             }
-            // The other bits that ones clear are errors, which stay.
-            self.op.write32(OP_USBSTS, STS_INTERRUPT);
-            self.runtime.write32(RT_IMAN, IMAN_ENABLE | IMAN_PENDING);
-        }
-        true
-    }
-
-    /// Start the reports, now that there is a handler for them.
-    fn listen(&mut self, line: bool) {
-        self.line = line;
-        self.runtime.write32(RT_IMOD, IMOD_40US);
-        self.runtime.write32(RT_IMAN, IMAN_ENABLE | IMAN_PENDING);
-        self.op.write32(OP_USBCMD, self.op.read32(OP_USBCMD) | CMD_INTERRUPTS);
-        self.events_read();
-        for hid in self.hids.iter_mut() {
-            for _ in 0..REPORTS_QUEUED {
-                hid.queue();
+            state.tries += 1;
+            state.tried = clock::uptime_ms();
+            if let Ok(attached) = self.attach(port) {
+                self.ports[port - 1].plugged = Plugged::Device(attached);
+                return;
             }
-            self.doorbells.write32(hid.slot as usize * 4, hid.dci);
+        }
+        if self.port_status(port) & PORT_CONNECTED != 0 {
+            self.ports[port - 1].plugged = Plugged::Refused;
         }
     }
 
-    /// The next report: its device, and what it changed. None: no more.
-    fn next_report(&mut self, out: &mut hid::Events) -> Option<InputDev> {
-        while let Some(event) = self.poll_event() {
-            if event.kind != TYPE_TRANSFER_EVENT {
-                continue;
+    /// See to every port. An error: the controller is of no more use.
+    fn service(&mut self, settled: bool) -> Result {
+        for port in 1..=self.ports.len() {
+            let status = self.op.read32(OP_USBSTS);
+            // All ones: it is not there any more.
+            if self.dead || status == !0 || status & (STS_HOST_ERROR | STS_CONTROLLER_ERROR) != 0 {
+                return Err(EIO);
             }
-            let ours = |hid: &&mut Hid| hid.slot == event.slot && hid.dci == event.endpoint;
-            let Some(hid) = self.hids.iter_mut().find(ours) else {
-                continue;
-            };
-            let Some(index) = hid.ring.index(event.trb).filter(|_| !hid.failed) else {
-                continue;
-            };
-            if !matches!(event.code, CODE_SUCCESS | CODE_SHORT_PACKET) {
-                // Unplugged, most likely.
-                hid.failed = true;
-                hid.reports.release(out);
-                return Some(hid.dev);
-            }
-            let len = hid.len.saturating_sub(event.residual);
-            hid.reports.decode(hid.data.bytes(index * hid.stride, len), out);
-            hid.queue();
-            self.doorbells.write32(hid.slot as usize * 4, hid.dci);
-            return Some(hid.dev);
+            self.check(port, settled);
         }
-        self.events_read();
-        None
+        if self.dead { Err(EIO) } else { Ok(()) }
+    }
+
+    /// Give everything back. Its memory is freed only once it stopped.
+    fn stop(mut self) {
+        // Nobody answers from here on.
+        self.dead = true;
+        for port in 1..=self.ports.len() {
+            if let Plugged::Device(attached) = core::mem::take(&mut self.ports[port - 1].plugged) {
+                self.detach(port, attached);
+            }
+        }
+        self.hubs.clear();
+        let card = self.card;
+        let stopped = self.op.read32(OP_USBSTS) == !0 || reset(&self.op).is_ok();
+        let live = card.live.lock().take();
+        let irq = card.irq.lock().take();
+        if let Some(Irq { message: Some((_, Some(msix))), .. }) = &irq {
+            msix.disable();
+        }
+        drop(irq);
+        if !stopped {
+            klog::error(c"USB", format_args!("xHCI: does not stop"));
+            core::mem::forget((self, live));
+        }
     }
 }
 
@@ -1091,24 +1399,46 @@ fn request_irq(function: &pci::Function, card: &'static Card) -> Result<Irq> {
     })
 }
 
-/// Leave the controller running, with its reports in the input core.
-fn run(function: &pci::Function, xhci: &mut Option<Xhci>) -> Result {
-    let card = CARDS.get(NEXT.load(Ordering::Relaxed)).ok_or(ENOSPC)?;
-    let irq = request_irq(function, card)?;
-    let line = irq.message.is_none();
+/// The root hubs: a controller has one for its USB 2 ports and one for its
+/// USB 3 ports, and says which are which. `ports` get their hub.
+fn root_hubs(regs: &Regs, function: &pci::Function, ports: &mut [Port]) -> Result<KVec<Hub>> {
+    let mut buf = [0; NAME_MAX];
+    let mut serial = Text::new(&mut buf);
+    let mut hubs = KVec::new();
 
-    NEXT.fetch_add(1, Ordering::Relaxed);
-    *card.irq.lock() = Some(irq);
-    let mut slot = card.xhci.lock();
-    *slot = xhci.take();
-    if let Some(xhci) = slot.as_mut() {
-        xhci.listen(line);
+    let _ = write!(serial, "0000:{:02x}:{:02x}.{:x}", function.bus, function.slot, function.func);
+    for super_speed in [false, true] {
+        let mut count = 0u8;
+
+        for (at, cap) in capabilities(regs).filter(|(_, cap)| cap & 0xff == EXT_PROTOCOL) {
+            if (cap >> 24 >= 3) != super_speed {
+                continue;
+            }
+            let range = regs.read32(at + PROTOCOL_PORTS);
+            let first = (range & 0xff) as usize;
+            for port in ports.iter_mut().skip(first.wrapping_sub(1)).take((range >> 8 & 0xff) as usize) {
+                if port.hub.is_none() && count < u8::MAX {
+                    count += 1;
+                    port.hub = Some((hubs.len(), count));
+                }
+            }
+        }
+        if count > 0 {
+            hubs.push(Hub::new(super_speed, count, function.sysfs_device(), serial.as_cstr().to_bytes())?)?;
+        }
     }
-    Ok(())
+    if hubs.is_empty() {
+        // One that does not say.
+        for (at, port) in ports.iter_mut().enumerate() {
+            port.hub = Some((0, at as u8 + 1));
+        }
+        hubs.push(Hub::new(false, ports.len() as u8, function.sysfs_device(), serial.as_cstr().to_bytes())?)?;
+    }
+    Ok(hubs)
 }
 
-/// The first device behind the controller.
-pub fn probe(function: &pci::Function) -> Result<Device> {
+/// Start the controller, with whatever is plugged in.
+pub fn probe(function: &pci::Function) -> Result {
     let bar = function.bar(0).ok_or(ENXIO)?;
 
     function.enable();
@@ -1136,36 +1466,96 @@ pub fn probe(function: &pci::Function) -> Result<Device> {
         // Bit n: pages of 4 KiB << n.
         return Err(ENXIO);
     }
-    let mut xhci = Xhci {
+    let mut free = CARDS.iter().filter_map(|card| {
+        let host = card.host.lock();
+        host.is_none().then_some((card, host))
+    });
+    let (card, mut place) = free.next().ok_or(ENOSPC)?;
+    let mut ports = KVec::new();
+    for _ in 0..params >> 24 {
+        ports.push(Port::default())?;
+    }
+    let hubs = root_hubs(&regs, function, &mut ports)?;
+    let mut host = Host {
+        card,
         op,
-        runtime,
         doorbells,
-        ports: (params >> 24) as usize,
         max_slots: params & 0xff,
         context,
         dma,
         dead: false,
-        mem: Memory::new(dma, context, scratch as usize)?,
-        slots: KVec::new(),
-        hids: KVec::new(),
-        parent: function.sysfs_device(),
+        shared: Shared::new(dma, context, scratch as usize)?,
+        ports,
+        hubs,
+        kept: KVec::new(),
+    };
+    let mut live = Live {
+        op,
+        runtime,
+        doorbells,
+        line: false,
+        events: dma.zeroed(EVENT_TRBS * TRB_SIZE)?,
         event: 0,
         event_cycle: TRB_CYCLE,
-        line: false,
+        busy: false,
+        hids: KVec::new(),
+        want: None,
+        answer: Answer::default(),
+        answered: false,
     };
-    let device = xhci.find_devices();
-    let wanted = !xhci.hids.is_empty();
-    let mut xhci = Some(xhci);
+    let irq = request_irq(function, card)?;
 
-    if wanted {
-        if let Err(err) = run(function, &mut xhci) {
-            klog::error(c"USB", format_args!("xHCI: no interrupt: {err:?}"));
+    live.line = irq.message.is_none();
+    host.shared.segments.write64(0, live.events.phys(0));
+    host.shared.segments.write32(8, EVENT_TRBS as u32);
+    dma::wmb();
+    op.write32(OP_CONFIG, host.max_slots);
+    op.write64(OP_DCBAAP, host.shared.slots.phys(0));
+    op.write64(OP_CRCR, host.shared.commands.dequeue());
+    runtime.write32(RT_ERSTSZ, 1);
+    runtime.write64(RT_ERDP, live.events.phys(0));
+    runtime.write64(RT_ERSTBA, host.shared.segments.phys(0));
+    runtime.write32(RT_IMOD, IMOD_40US);
+    runtime.write32(RT_IMAN, IMAN_ENABLE | IMAN_PENDING);
+    *card.irq.lock() = Some(irq);
+    *card.live.lock() = Some(live);
+    op.write32(OP_USBCMD, op.read32(OP_USBCMD) | CMD_RUN | CMD_INTERRUPTS);
+    if let Some(device) = function.sysfs_device() {
+        let _ = device.bind_driver(c"xhci_hcd");
+    }
+
+    let started = host.power_ports().and_then(|_| host.service(true));
+    match started {
+        Ok(()) => *place = Some(host),
+        Err(_) => {
+            klog::error(c"USB", format_args!("xHCI: does not answer"));
+            host.stop();
         }
     }
-    // It may still write to its memory: that is freed only once it stopped.
-    if xhci.is_some() && reset(&op).is_err() {
-        klog::error(c"USB", format_args!("xHCI: does not stop"));
-        core::mem::forget(xhci);
+    started
+}
+
+/// The hub thread (Linux hub_wq): it brings devices up and takes them out,
+/// which sleeps, when an interrupt says that something changed.
+extern "C" fn hub_thread() {
+    loop {
+        if WORK.wait_killable().is_err() {
+            continue;
+        }
+        for card in &CARDS {
+            let mut place = card.host.lock();
+
+            if place.as_mut().is_some_and(|host| host.service(false).is_err()) {
+                klog::error(c"USB", format_args!("xHCI: the controller is gone"));
+                if let Some(host) = place.take() {
+                    host.stop();
+                }
+            }
+        }
     }
-    device
+}
+
+/// Look after the controllers from here on.
+pub fn start_thread() -> Result {
+    task::spawn_kernel(c"usb-hub", hub_thread)
 }
