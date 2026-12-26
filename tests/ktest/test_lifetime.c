@@ -38,6 +38,18 @@ static void life_exit_entry(void)
 	process_exit(0);
 }
 
+/* Where a kernel thread's frames are, then exit as life_exit_entry. */
+static uint64_t life_frame;
+
+static void life_frame_entry(void)
+{
+	volatile uint8_t here = 0;
+
+	life_frame = (uint64_t)(uintptr_t)&here;
+	sched_promote(life_holder);
+	process_exit(0);
+}
+
 /* Parked until it is killed; it never runs. */
 static void life_parked_entry(void)
 {
@@ -194,7 +206,7 @@ static int life_spawn_exit_wait(void)
 	life_run_until_exit(child);
 	/* finish_task_switch() dropped the scheduler reference and the stacks. */
 	ok = ok && refcount_read(&child->usage) == 2 && !child->kstack_base &&
-	     !child->stack && process_is_zombie(child);
+	     process_is_zombie(child);
 	ok = ok && process_wait(pid, &status, 0, NULL) == pid && WIFEXITED(status);
 	/* The reap dropped the registry reference; ours is the last. */
 	ok = ok && refcount_read(&child->usage) == 1 &&
@@ -308,5 +320,39 @@ void ktest_task_killed_pending_child_dies_when_run(void)
 	/* The parent's fork exit wakes it, or the parent dies too. */
 	life_killed_pending_child_dies_when_run(0);
 	life_killed_pending_child_dies_when_run(1);
+	KTEST_END();
+}
+
+/*
+ * A kernel thread runs on its kernel stack, below which a guard page is
+ * unmapped (Linux kernel threads, CONFIG_VMAP_STACK): running deeper faults
+ * at once instead of writing over the heap.
+ */
+void ktest_kthread_runs_on_guarded_stack(void)
+{
+	process_t *child;
+	uint64_t base;
+	uint64_t top;
+	pid_t pid;
+	int status = -1;
+
+	KTEST_BEGIN("kthread_runs_on_guarded_stack");
+	life_holder = process_get_current();
+	KASSERT(life_holder != NULL);
+	pid = life_holder ? spawn_kernel(life_frame_entry, "life-frame") : -1;
+	child = pid > 0 ? find_get_task_by_vpid(pid) : NULL;
+	KASSERT(child != NULL);
+	if (!child)
+	{
+		KTEST_END();
+		return;
+	}
+	base = (uint64_t)(uintptr_t)child->kstack_base;
+	top = child->kstack_top;
+	life_frame = 0;
+	life_run_until_exit(child);
+	KASSERT(base != 0 && life_frame > base && life_frame < top);
+	KASSERT_EQ(process_wait(pid, &status, 0, NULL), pid);
+	put_task_struct(child);
 	KTEST_END();
 }

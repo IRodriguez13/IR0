@@ -89,6 +89,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_sched_idle_pending_wakeup, "sched_idle_pending_wakeup", 1 },
 	{ ktest_task_reap_before_finish, "task_reap_before_finish", 1 },
 	{ ktest_task_exit_wait_loop, "task_exit_wait_loop", 1 },
+	{ ktest_kthread_runs_on_guarded_stack, "kthread_runs_on_guarded_stack", 1 },
 	{ ktest_task_killed_pending_child_dies_when_run,
 	  "task_killed_pending_child_dies_when_run", 1 },
 	/* After the lifetime tests: its peer ends off-CPU. */

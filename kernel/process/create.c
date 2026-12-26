@@ -185,23 +185,6 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 		task_set_sp(&proc->task, USER_STACK_TOP - 16);
 		task_set_frame_pointer(&proc->task, task_get_sp(&proc->task));
 	}
-	else
-	{
-		/* Kernel mode: allocate from kernel heap (existing behavior) */
-		void *kstack = kmalloc(0x2000);
-
-		if (!kstack)
-		{
-			if (process_mm_owns_tables(proc))
-				process_unmap_user_pages_all(process_pgd(proc), NULL);
-			goto fail_proc;
-		}
-		proc->stack = kstack;
-		process_set_stack_layout(proc, (uint64_t)(uintptr_t)kstack, 0x2000);
-		memset(kstack, 0, 0x2000);
-		task_set_sp(&proc->task, process_stack_start(proc) + process_stack_size(proc) - 16);
-		task_set_frame_pointer(&proc->task, task_get_sp(&proc->task));
-	}
 
 	/* Setup task registers for clean start */
 	task_set_ip(&proc->task, (uint64_t)entry);
@@ -228,9 +211,19 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	if (process_kernel_stack_alloc(proc) != 0)
 	{
 		klog_debug("KERN", "spawn: kernel stack alloc failed");
-		if (!proc->stack && process_mm_owns_tables(proc))
+		if (process_mm_owns_tables(proc))
 			process_unmap_user_pages_all(process_pgd(proc), NULL);
 		goto fail_proc;
+	}
+	/*
+	 * A kernel thread runs on that stack, over its guard page (Linux
+	 * kernel threads, CONFIG_VMAP_STACK): too deep faults, it never writes
+	 * over the heap.
+	 */
+	if (proc->mode == KERNEL_MODE)
+	{
+		task_set_sp(&proc->task, proc->kstack_top - 16);
+		task_set_frame_pointer(&proc->task, task_get_sp(&proc->task));
 	}
 
 	/* Publish only after the process owns all mandatory resources. */

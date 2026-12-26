@@ -62,6 +62,7 @@ void ktest_sched_wake_before_schedule(void);
 void ktest_sched_idle_pending_wakeup(void);
 void ktest_sched_cond_resched_before_start(void);
 void ktest_task_reap_before_finish(void);
+void ktest_kthread_runs_on_guarded_stack(void);
 void ktest_task_exit_wait_loop(void);
 void ktest_task_killed_pending_child_dies_when_run(void);
 void ktest_proc_blockdevices_contract(void);

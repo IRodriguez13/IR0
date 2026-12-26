@@ -480,13 +480,6 @@ typedef struct process
 	void *kstack_base;
 	uint64_t kstack_top;
 	/*
-	 * The heap stack a kernel thread runs on (spawn(), Linux
-	 * task_struct::stack); NULL for a user task. It outlives the mm, which
-	 * exit drops, until put_task_stack().
-	 */
-	void *stack;
-
-	/*
 	 * Priority-band scheduler (CONFIG_SCHEDULER "prio"): 0 = lowest,
 	 * IR0_SCHED_PRIO_MAX = highest. RR and CFS-alias backends ignore this.
 	 * Placed after ASM-critical fields so PROC_FS_BASE_OFFSET stays stable.

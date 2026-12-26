@@ -77,18 +77,12 @@ void put_task_struct(process_t *p)
 }
 
 /*
- * Linux put_task_stack(): free the stacks @p runs on in the kernel, its
- * entry stack and, for a kernel thread, the stack its thread runs on.
- * Idempotent.
+ * Linux put_task_stack(): free the stack @p runs on in the kernel, which a
+ * kernel thread runs on too. Idempotent.
  */
 void put_task_stack(process_t *p)
 {
 	process_kernel_stack_free(p);
-	if (!p->stack)
-		return;
-	kfree(p->stack);
-	p->stack = NULL;
-	process_set_stack_layout(p, 0, 0);
 }
 
 void put_task_dead(process_t *p)
