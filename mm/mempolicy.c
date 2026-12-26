@@ -18,6 +18,7 @@
 #include <ir0/mm_struct.h>
 #include <ir0/paging.h>
 #include <ir0/process.h>
+#include <ir0/ptrace.h>
 #include <ir0/vma.h>
 #include <linux/mempolicy.h>
 #include <string.h>
@@ -295,19 +296,17 @@ int64_t sys_mbind(unsigned long start, unsigned long len, unsigned long mode,
 
 /*
  * The task @pid (0: the caller) whose pages a call may look at or move,
- * with a reference (Linux find_mm_struct(), uid subset of
- * PTRACE_MODE_READ_REALCREDS).
+ * with a reference (Linux find_mm_struct()).
  */
 static process_t *numa_get_task(pid_t pid, int *err)
 {
-	process_t *self = process_get_current();
 	process_t *t;
 	uint64_t flags = process_registry_lock();
 
-	t = pid ? find_task_by_vpid(pid) : self;
+	t = pid ? find_task_by_vpid(pid) : process_get_current();
 	if (!t || process_is_zombie(t))
 		*err = -ESRCH;
-	else if (self->euid != 0 && self->uid != t->uid)
+	else if (!ptrace_may_access(t, PTRACE_MODE_REALCREDS))
 		*err = -EPERM;
 	else
 	{

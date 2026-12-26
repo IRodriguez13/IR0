@@ -10,6 +10,7 @@
  */
 
 #include <ir0/ptrace.h>
+#include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/elf_core.h>
 #include <ir0/errno.h>
@@ -400,6 +401,7 @@ int ptrace_init_task(process_t *child, process_t *parent,
 		    (pps->options & (1UL << event))))
 	{
 		ps->tracer = pps->tracer;
+		ps->tracer_capable = pps->tracer_capable;
 		ps->seized = pps->seized;
 		ps->options = pps->options;
 		ps->resume = PTRACE_RESUME_CONT;
@@ -550,10 +552,49 @@ void exit_ptrace(process_t *p)
 		kfree(own);
 }
 
-int ptrace_may_access(const process_t *self, const process_t *t)
+bool ptrace_may_access(const process_t *t, unsigned int mode)
 {
-	return self->euid == 0 ||
-	       (self->euid == t->uid && self->euid == t->suid);
+	const process_t *self = process_get_current();
+	bool real;
+	uint32_t uid;
+	uint32_t gid;
+	uint64_t caps;
+
+	/* Boot code before the first task may look at any task. */
+	if (!self)
+		return true;
+	real = (mode & PTRACE_MODE_REALCREDS) != 0;
+	uid = real ? self->uid : self->euid;
+	gid = real ? self->gid : self->egid;
+	caps = real ? self->cap_permitted : self->cap_effective;
+
+	if (t->tgid == self->tgid || capable(CAP_SYS_PTRACE))
+		return true;
+	return uid == t->uid && uid == t->euid && uid == t->suid &&
+	       gid == t->gid && gid == t->egid && gid == t->sgid &&
+	       !(t->cap_permitted & ~caps);
+}
+
+bool ptracer_capable(const process_t *t)
+{
+	const struct ptrace_state *ps = t->ptrace;
+
+	return !ps || !ps->tracer || ps->tracer_capable;
+}
+
+/* The parent of @self has CAP_SYS_PTRACE. Registry lock held. */
+static bool ptrace_parent_capable(const process_t *self)
+{
+	const process_t *parent = find_task_by_pid(self->ppid);
+
+	return parent && (parent->cap_effective & (1ULL << CAP_SYS_PTRACE));
+}
+
+/* Linux cap_ptrace_traceme(): @parent has what @self has, or CAP_SYS_PTRACE. */
+static bool ptrace_traceme_allowed(const process_t *self, const process_t *parent)
+{
+	return !(self->cap_permitted & ~parent->cap_permitted) ||
+	       (parent->cap_effective & (1ULL << CAP_SYS_PTRACE));
 }
 
 /*
@@ -575,6 +616,12 @@ static int ptrace_link(process_t *t, pid_t tracer, int seized,
 	}
 	memset(ps, 0, sizeof(*ps));
 	ps->tracer = tracer;
+	/*
+	 * PTRACE_TRACEME: the caller is the child, and the capability that
+	 * counts is the parent's. PTRACE_ATTACH: the caller is the tracer.
+	 */
+	ps->tracer_capable = process_get_current()->tgid == tracer ?
+		capable(CAP_SYS_PTRACE) : ptrace_parent_capable(t);
 	ps->seized = seized;
 	ps->options = options;
 	ps->resume = PTRACE_RESUME_CONT;
@@ -584,14 +631,16 @@ static int ptrace_link(process_t *t, pid_t tracer, int seized,
 static int64_t ptrace_traceme(process_t *self)
 {
 	struct ptrace_state *spare = kmalloc(sizeof(*spare));
+	const process_t *parent;
 	uint64_t flags;
 	int ret;
 
 	if (!spare)
 		return -ENOMEM;
 	flags = process_registry_lock();
-	ret = self->ppid > 0 ? ptrace_link(self, self->ppid, 0, 0, &spare)
-			     : -EPERM;
+	parent = self->ppid > 0 ? find_task_by_pid(self->ppid) : NULL;
+	ret = parent && ptrace_traceme_allowed(self, parent) ?
+	      ptrace_link(self, self->ppid, 0, 0, &spare) : -EPERM;
 	process_registry_unlock(flags);
 	if (spare)
 		kfree(spare);
@@ -616,7 +665,7 @@ static int64_t ptrace_attach(process_t *self, pid_t pid, int seize,
 	if (!t || process_is_zombie(t))
 		ret = -ESRCH;
 	else if (t->tgid == self->tgid || t->mode != USER_MODE ||
-		 !ptrace_may_access(self, t))
+		 !ptrace_may_access(t, PTRACE_MODE_REALCREDS))
 		ret = -EPERM;
 	else
 		ret = ptrace_link(t, self->tgid, seize,

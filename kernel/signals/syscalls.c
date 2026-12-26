@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <ir0/abi/signal_contract.h>
+#include <ir0/capability.h>
 #include <ir0/context.h>
 #include <ir0/clock.h>
 #include <ir0/clock_wait.h>
@@ -345,12 +346,20 @@ int64_t sys_rt_sigtimedwait(const sigset_t *uthese, siginfo_t *uinfo,
 	return sig;
 }
 
-/* kill(2) permission (Linux check_kill_permission(), uid subset). */
-static int kill_permitted(const process_t *target)
+/*
+ * May the caller send @sig to @target (Linux check_kill_permission())? A
+ * thread of its own process, a task of its real or effective user, SIGCONT
+ * within the session, or any task with CAP_KILL.
+ */
+static bool kill_permitted(const process_t *target, int sig)
 {
-	return process_get_current()->euid == 0 ||
-	       process_get_current()->euid == target->uid ||
-	       process_get_current()->euid == target->suid;
+	const process_t *self = process_get_current();
+
+	return self->tgid == target->tgid ||
+	       self->euid == target->suid || self->euid == target->uid ||
+	       self->uid == target->suid || self->uid == target->uid ||
+	       (sig == SIGCONT && self->sid == target->sid) ||
+	       capable(CAP_KILL);
 }
 
 /* The siginfo kill() and tkill() report: the sender's pid and real uid. */
@@ -382,7 +391,7 @@ static int64_t send_specific(pid_t tgid, pid_t tid, int sig,
 
 	if (!p || (tgid > 0 && p->tgid != pid_from_vnr_locked(tgid)))
 		ret = -ESRCH;
-	else if (!kill_permitted(p))
+	else if (!kill_permitted(p, sig))
 		ret = -EPERM;
 	else if (sig != 0)
 		ret = send_signal_locked(sig, info, p, 0);
@@ -401,7 +410,7 @@ static int64_t kill_proc_info(int sig, const siginfo_t *info, pid_t pid)
 		ret = -ESRCH;
 	else if (sig < 0 || sig > _NSIG)
 		ret = -EINVAL;
-	else if (!kill_permitted(p))
+	else if (!kill_permitted(p, sig))
 		ret = -EPERM;
 	else if (sig != 0)
 		ret = send_signal_locked(sig, info, p, 1);
@@ -517,7 +526,7 @@ static int64_t kill_many_locked(int signal, const siginfo_t *info, pid_t pid,
 		else if (scan->pgid != pgid)
 			continue;
 		count++;
-		if (!kill_permitted(scan))
+		if (!kill_permitted(scan, signal))
 			continue;
 		if (signal != 0)
 			signal_delay_for_forks(scan, signal);
@@ -644,7 +653,7 @@ int64_t sys_pidfd_send_signal(int pidfd, int sig, siginfo_t *uinfo,
 		ret = -ESRCH;
 	else if (flags == PIDFD_SIGNAL_PROCESS_GROUP)
 		ret = kill_many_locked(sig, &info, 0, t->task.pid);
-	else if (!kill_permitted(t))
+	else if (!kill_permitted(t, sig))
 		ret = -EPERM;
 	else if (sig != 0)
 		ret = send_signal_locked(sig, &info, t,

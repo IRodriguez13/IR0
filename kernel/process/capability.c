@@ -18,6 +18,7 @@
 #include <ir0/capability.h>
 #include <ir0/copy_user.h>
 #include <ir0/cred.h>
+#include <ir0/ptrace.h>
 #include <linux/prctl.h>
 #include <linux/securebits.h>
 #include <string.h>
@@ -35,6 +36,12 @@ bool capable(int cap)
 		return false;
 	/* Boot code before the first task runs with every capability. */
 	return !p || (p->cap_effective & (1ULL << cap)) != 0;
+}
+
+bool cap_safe_nice(const process_t *p)
+{
+	return !(p->cap_permitted & ~process_get_current()->cap_permitted) ||
+	       capable(CAP_SYS_NICE);
 }
 
 void cap_init_full(process_t *p)
@@ -84,6 +91,24 @@ void cap_bprm_creds_from_file(process_t *p, uint32_t old_euid,
 		permitted = p->cap_bset | p->cap_inheritable;
 		effective = p->euid == ROOT_UID;
 	}
+	/*
+	 * Whoever traces the task without CAP_SYS_PTRACE would gain what the
+	 * image grants. Without CAP_SETUID the set-id bits do not apply, and
+	 * the image grants no capability the task did not have.
+	 */
+	if ((id_changed || (permitted & ~p->cap_permitted)) &&
+	    (p->no_new_privs || !ptracer_capable(p)))
+	{
+		if (p->no_new_privs || !(p->cap_effective & (1ULL << CAP_SETUID)))
+		{
+			p->euid = p->uid;
+			p->egid = p->gid;
+		}
+		permitted &= p->cap_permitted;
+	}
+	/* POSIX: the saved ids track the effective ids of the new image. */
+	p->suid = p->euid;
+	p->sgid = p->egid;
 	/* A set-id image drops the ambient set. */
 	if (id_changed)
 		p->cap_ambient = 0;

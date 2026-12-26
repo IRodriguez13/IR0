@@ -83,7 +83,7 @@ struct proc_pid_entry
 	const char *kind; /* what proc_parse_path() returns for it */
 	uint8_t type;     /* DT_* */
 	uint16_t mode;    /* permission bits */
-	uint8_t ptrace_read; /* only for its owner and root */
+	uint8_t ptrace_read; /* only for who may trace the task */
 	uint8_t in;          /* PROC_IN_* */
 	int (*read)(char *buf, size_t count, pid_t pid);
 	int (*write)(pid_t pid, const char *buf, size_t count);

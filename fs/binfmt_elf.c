@@ -935,7 +935,10 @@ static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 {
 	uint32_t old_euid;
 	uint32_t old_egid;
+	uint64_t flags;
 
+	/* Nobody attaches as the old user to a task that has the new ids. */
+	flags = process_registry_lock();
 	old_euid = proc->euid;
 	old_egid = proc->egid;
 
@@ -944,10 +947,8 @@ static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 	if (setid->raise_gid)
 		proc->egid = setid->new_egid;
 
-	/* POSIX: the saved IDs track the effective IDs of the new image. */
-	proc->suid = proc->euid;
-	proc->sgid = proc->egid;
 	cap_bprm_creds_from_file(proc, old_euid, old_egid);
+	process_registry_unlock(flags);
 	proc->at_secure = (proc->uid != proc->euid || proc->gid != proc->egid);
 }
 

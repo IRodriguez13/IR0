@@ -14,8 +14,8 @@
 
 #include "scm.h"
 #include "sock.h"
+#include <ir0/capability.h>
 #include <ir0/copy_user.h>
-#include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>
@@ -43,19 +43,25 @@ static int scm_fp_copy(const struct cmsghdr *cmsg, struct scm_rights *rights)
 	return 0;
 }
 
-/* Linux scm_check_creds(), for a process that says who it is. */
-/* Linux scm_check_creds(): the sender may only name itself, unless root. */
+/*
+ * Linux scm_check_creds(): the sender names itself, by any of its ids. For
+ * another pid it takes CAP_SYS_ADMIN, for another uid CAP_SETUID and for
+ * another gid CAP_SETGID.
+ */
 static int scm_creds_check(const struct cmsghdr *cmsg, struct ucred *out)
 {
 	const struct ucred *uc = (const struct ucred *)IR0_CMSG_DATA(cmsg);
-	const struct ir0_task_cred *cred = ir0_current_cred();
+	const process_t *p = process_get_current();
 
 	if (cmsg->cmsg_len != IR0_CMSG_LEN(sizeof(*uc)))
 		return -EINVAL;
-	if (cred->euid != 0 &&
-	    !(uc->pid == process_get_current()->tgid &&
-	      (uc->uid == cred->uid || uc->uid == cred->euid) &&
-	      (uc->gid == cred->gid || uc->gid == cred->egid)))
+	if (uc->pid != p->tgid && !capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (uc->uid != p->uid && uc->uid != p->euid && uc->uid != p->suid &&
+	    !capable(CAP_SETUID))
+		return -EPERM;
+	if (uc->gid != p->gid && uc->gid != p->egid && uc->gid != p->sgid &&
+	    !capable(CAP_SETGID))
 		return -EPERM;
 	if (out)
 		memcpy(out, uc, sizeof(*out));

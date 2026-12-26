@@ -16,7 +16,7 @@
 #include <ir0/vfs.h>
 #include <ir0/process.h>
 #include <ir0/path_user.h>
-#include <ir0/cred.h>
+#include <ir0/capability.h>
 #include <ir0/blockdev.h>
 #include <ir0/buffer.h>
 #include <ir0/filemap.h>
@@ -107,7 +107,7 @@ int64_t sys_swapon(const char *user_path, int flags)
 	dev_t dev;
 	int rc;
 
-	if (!process_get_current() || process_get_current()->euid != ROOT_UID)
+	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	if (!user_path)
 		return -EFAULT;
@@ -150,7 +150,7 @@ int64_t sys_swapoff(const char *user_path)
 	char resolved[256];
 	int rc;
 
-	if (!process_get_current() || process_get_current()->euid != ROOT_UID)
+	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	if (!user_path)
 		return -EFAULT;

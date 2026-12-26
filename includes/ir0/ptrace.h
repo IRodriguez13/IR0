@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -33,6 +34,11 @@ enum ptrace_stop_kind
 struct ptrace_state
 {
 	pid_t tracer;		/* tgid of the tracing process */
+	/*
+	 * Whoever set up the tracing had CAP_SYS_PTRACE then (Linux
+	 * ptracer_cred): the tracer, or the task itself with PTRACE_TRACEME.
+	 */
+	bool tracer_capable;
 	int seized;		/* PTRACE_SEIZE: no SIGSTOP on attach */
 	unsigned long options;	/* PTRACE_O_* */
 	enum ptrace_resume resume;
@@ -52,11 +58,22 @@ struct ptrace_state
 };
 
 int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data);
+
+/* The caller's ids and capabilities that ptrace_may_access() looks at. */
+#define PTRACE_MODE_FSCREDS 0x08	/* the effective ones: a file of /proc */
+#define PTRACE_MODE_REALCREDS 0x10	/* real ids, permitted set: a syscall */
+
 /*
- * Linux ptrace_may_access(), uid subset: @self may trace @t, as kill(2)
- * may signal it.
+ * Linux ptrace_may_access(): the caller may trace @t or look into it, with
+ * the credentials @mode (PTRACE_MODE_*CREDS) names. It is a thread of the
+ * same process; or all the ids of @t are the caller's and so are its
+ * capabilities; or the caller has CAP_SYS_PTRACE. The dumpable attribute is
+ * not looked at.
  */
-int ptrace_may_access(const process_t *self, const process_t *t);
+bool ptrace_may_access(const process_t *t, unsigned int mode);
+
+/* Linux ptracer_capable(): @t has no tracer, or one with CAP_SYS_PTRACE. */
+bool ptracer_capable(const process_t *t);
 
 /*
  * Signal-delivery stop: @sig, dequeued with @info, is shown to the tracer

@@ -15,7 +15,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <fs/vfs.h>
-#include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/inode.h>
 #include <ir0/open_flags.h>
@@ -60,15 +59,11 @@ static int procfs_readdir(const char *path, struct vfs_dirent *entries,
 /* The fd and exe links of another user's task are not readable (Linux). */
 static int procfs_readlink(const char *path, char *buf, size_t buflen)
 {
-	const struct ir0_task_cred *cred = ir0_current_cred();
 	int ret;
 
-	if (cred)
-	{
-		ret = proc_access_path(path, cred->euid);
-		if (ret != 0)
-			return ret;
-	}
+	ret = proc_access_path(path);
+	if (ret != 0)
+		return ret;
 	return proc_readlink(path, buf, buflen);
 }
 
@@ -91,7 +86,6 @@ static int procfs_acquire(const char *path, int flags,
  */
 static int procfs_open(const char *path, int flags)
 {
-	const struct ir0_task_cred *cred = ir0_current_cred();
 	const pseudo_fs_ops_t *ops;
 	void *ctx;
 	int dynamic;
@@ -101,12 +95,9 @@ static int procfs_open(const char *path, int flags)
 		return 0; /* to read: the VFS refused the other modes */
 	if (flags & IR0_O_DIRECTORY)
 		return proc_stat(path, &(stat_t){ 0 }) == 0 ? -ENOTDIR : -ENOENT;
-	if (cred)
-	{
-		ret = proc_access_path(path, cred->euid);
-		if (ret != 0)
-			return ret;
-	}
+	ret = proc_access_path(path);
+	if (ret != 0)
+		return ret;
 	ret = procfs_acquire(path, flags, &ops, &ctx, &dynamic);
 	if (ret != 0)
 		return ret;

@@ -15,6 +15,7 @@
  */
 
 #include <fs/vfs.h>
+#include <ir0/capability.h>
 #include <ir0/cgroup.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
@@ -216,8 +217,9 @@ static int cgroup_parse_pid(const char *data, size_t len, pid_t *pid)
 
 /*
  * Linux __cgroup_procs_write(): the process of @pid (0: the writer) moves to
- * @group whole. The permission is kept simple: root, or the same effective
- * user. cgroup.threads moves no task: one can only "move" to the domain it is
+ * @group whole. It takes write permission on the cgroup.procs of the groups
+ * above both, which are uid 0's: that user or CAP_DAC_OVERRIDE. A process of
+ * the caller's own effective user may move too. cgroup.threads moves no task: one can only "move" to the domain it is
  * in (Linux EOPNOTSUPP between domain groups).
  */
 static int cgroup_tasks_store(unsigned int group, int threads, const char *data,
@@ -240,7 +242,8 @@ static int cgroup_tasks_store(unsigned int group, int threads, const char *data,
 	if (!target)
 		return -ESRCH;
 	tgid = target->tgid;
-	if (euid != ROOT_UID && euid != target->euid)
+	if (euid != ROOT_UID && !capable(CAP_DAC_OVERRIDE) &&
+	    euid != target->euid)
 		ret = -EACCES;
 	else if (threads)
 		ret = target->cgroup == group ? 0 : -EOPNOTSUPP;

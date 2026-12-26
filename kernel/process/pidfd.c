@@ -189,7 +189,7 @@ int64_t sys_pidfd_getfd(int pidfd, int fd, unsigned int flags)
 		return -EBADF;
 	if (pidfd_reaped(p))
 		return -ESRCH;
-	if (p->tgid != self->tgid && !ptrace_may_access(self, p))
+	if (!ptrace_may_access(p, PTRACE_MODE_REALCREDS))
 		return -EPERM;
 	f = fget_task(p, fd);
 	if (!f)

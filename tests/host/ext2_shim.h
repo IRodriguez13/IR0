@@ -54,3 +54,6 @@ int e2_truncate(const char *path, size_t length);
  * (-EINVAL for a hole), or -EIO when a page is something else.
  */
 int e2_swap_pages(const char *path);
+/* Who allocates: euid, egid, and CAP_SYS_RESOURCE or not. */
+void e2_be(unsigned int euid, unsigned int egid, int resource);
+int e2_bfree(uint32_t *free_blocks, uint32_t *reserved);

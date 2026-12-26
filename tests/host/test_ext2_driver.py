@@ -45,7 +45,8 @@ def build(tmp: Path) -> Path:
                (HERE / "host_kmem_stub.c", KERNEL),
                (HERE / "host_klog_stub.c", KERNEL),
                (ROOT / "fs/mount_prefix.c", KERNEL),
-               (ROOT / "mm/swap/swap_extents.c", KERNEL)]
+               (ROOT / "mm/swap/swap_extents.c", KERNEL),
+               (ROOT / "fs/permissions.c", KERNEL)]
     sources += [(src, KERNEL) for src in sorted((ROOT / "fs/ext2").glob("*.c"))]
 
     def one(item: tuple[Path, list[str]]) -> str:
@@ -108,6 +109,19 @@ def foreign_image(tmp: Path) -> tuple[Path, Path]:
     return img, host
 
 
+def reserved(prog: Path, tmp: Path) -> str | None:
+    img = tmp / "reserved.img"
+    # 1 MiB of 1 KiB blocks. The test fills it down to the 40 reserved ones.
+    image(img, 1, 1024, "-m", "0")
+    res = run([tool("tune2fs"), "-r", "40", "-u", "7", "-g", "8", str(img)])
+    if res.returncode != 0:
+        return f"reserved: tune2fs: {res.stderr}"
+    res = run([str(prog), "reserved", str(img)], 60)
+    if res.returncode != 0:
+        return f"reserved: {(res.stderr + res.stdout)[-1500:]}"
+    return None
+
+
 def damaged(prog: Path, tmp: Path, img: Path, seed: int) -> str | None:
     rng = random.Random(seed)
     bad = tmp / f"bad{seed}.img"
@@ -133,7 +147,7 @@ def damaged(prog: Path, tmp: Path, img: Path, seed: int) -> str | None:
 
 
 def main() -> int:
-    if not tool("mke2fs") or not tool("e2fsck"):
+    if not tool("mke2fs") or not tool("e2fsck") or not tool("tune2fs"):
         print("ext2: SKIP, no e2fsprogs")
         return 0
     with tempfile.TemporaryDirectory(prefix="ir0-ext2.") as name:
@@ -142,6 +156,9 @@ def main() -> int:
         img, host = foreign_image(tmp)
         res = run([str(prog), "tree", str(img), str(host)])
         failures = [f"foreign: {res.stderr[:1500]}"] if res.returncode else []
+        why = reserved(prog, tmp)
+        if why:
+            failures.append(why)
         with ThreadPoolExecutor(JOBS) as pool:
             jobs = [pool.submit(stress, prog, tmp, block, seed)
                     for seed, block in enumerate((1024, 2048, 4096, 1024))]

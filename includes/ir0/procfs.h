@@ -32,7 +32,7 @@
 /* /proc filesystem interface */
 bool is_proc_path(const char *path);
 int proc_stat(const char *path, stat_t *st);
-int proc_access_path(const char *path, uid_t euid);
+int proc_access_path(const char *path);
 int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid);
 
 /* Path-based readdir for /proc, /proc/pid, /proc/pid/N (vfs_dirent batch). */

@@ -12,6 +12,7 @@
  *   ext2_stress run IMAGE DIR SEED OPS   the same changes in both, compared
  *   ext2_stress tree IMAGE DIR           both hold the same files
  *   ext2_stress walk IMAGE               read all there is; errors are fine
+ *   ext2_stress reserved IMAGE           the last blocks: who may take them
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -301,9 +302,62 @@ static void run(const char *dir, int count)
 		one_op(dir);
 }
 
+/*
+ * IMAGE was made with every block but a few reserved. A user takes none of
+ * them; the reserved user, a member of the reserved group, and CAP_SYS_RESOURCE
+ * each take one, and nobody takes the last.
+ */
+static void reserved(void)
+{
+	uint32_t free_blocks = 0;
+	uint32_t files = 0;
+	uint32_t unused = 0;
+	char path[32];
+	size_t done;
+	static uint8_t block[1024];
+
+	/* Fill with the capability until 40 blocks, the reserve, are left. */
+	e2_be(0, 0, 1);
+	CHECK(e2_bfree(&free_blocks, &unused) == 0);
+	CHECK(e2_create("/fill", 0644) == 0);
+	while (free_blocks > 40)
+	{
+		CHECK(e2_write("/fill", block, sizeof(block), &done,
+			       (long)files * (long)sizeof(block)) == 0);
+		CHECK(done == sizeof(block));
+		files++;
+		CHECK(e2_bfree(&free_blocks, &unused) == 0);
+	}
+	(void)path;
+	/* An empty file takes no block. A byte of data takes one. */
+	e2_be(1000, 1000, 0);
+	CHECK(e2_create("/user", 0644) == 0);
+	CHECK(e2_write("/user", block, 1, &done, 0) == -ENOSPC);
+	e2_be(0, 0, 0);
+	CHECK(e2_create("/root0", 0644) == 0);
+	CHECK(e2_write("/root0", block, 1, &done, 0) == -ENOSPC);
+	e2_be(7, 1000, 0);
+	CHECK(e2_create("/resuid", 0644) == 0);
+	CHECK(e2_write("/resuid", block, 1, &done, 0) == 0);
+	CHECK(done == 1);
+	e2_be(1000, 8, 0);
+	CHECK(e2_create("/resgid", 0644) == 0);
+	CHECK(e2_write("/resgid", block, 1, &done, 0) == 0);
+	e2_be(1000, 1000, 1);
+	CHECK(e2_create("/cap", 0644) == 0);
+	CHECK(e2_write("/cap", block, 1, &done, 0) == 0);
+}
+
 int main(int argc, char **argv)
 {
 	CHECK(argc >= 3);
+	if (!strcmp(argv[1], "reserved"))
+	{
+		CHECK(e2_mount(argv[2]) == 0);
+		reserved();
+		CHECK(e2_umount() == 0);
+		return 0;
+	}
 	if (e2_mount(argv[2]) != 0)
 	{
 		CHECK(!strcmp(argv[1], "walk"));

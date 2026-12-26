@@ -14,6 +14,7 @@
 
 #include "ext2.h"
 
+#include <ir0/capability.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <string.h>
@@ -99,15 +100,24 @@ static uint32_t ext2_group_blocks(const struct ext2_vol *v, uint32_t group)
 						    v->super.s_blocks_per_group;
 }
 
-/* Linux ext2_has_free_blocks(): the last ones are for root. */
+/*
+ * Linux ext2_has_free_blocks(): the last ones are for CAP_SYS_RESOURCE and
+ * for the user and the group the superblock names (no group when it is 0).
+ */
 static int ext2_may_take_block(const struct ext2_vol *v)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
-	uint32_t reserved = v->super.s_r_blocks_count;
+	uint32_t resgid = v->super.s_def_resgid;
 
-	if (!cred || cred->euid == 0 || cred->euid == v->super.s_def_resuid)
-		reserved = 0;
-	return v->super.s_free_blocks_count > reserved;
+	if (!cred)
+		return v->super.s_free_blocks_count > 0;
+
+	if (v->super.s_free_blocks_count > v->super.s_r_blocks_count)
+		return 1;
+	return v->super.s_free_blocks_count > 0 &&
+	       (capable(CAP_SYS_RESOURCE) ||
+		cred->euid == v->super.s_def_resuid ||
+		(resgid != ROOT_GID && cred_in_group(cred, resgid)));
 }
 
 int ext2_alloc_block(struct ext2_vol *v, uint32_t goal, uint32_t *block)

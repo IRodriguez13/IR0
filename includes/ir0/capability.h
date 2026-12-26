@@ -28,6 +28,12 @@ struct process;
 /* Linux capable(): @cap is in the current task's effective set. */
 bool capable(int cap);
 
+/*
+ * Linux cap_safe_nice(): may the caller schedule @p, whose capabilities it
+ * must have too? CAP_SYS_NICE lifts that. The uids are the caller's to check.
+ */
+bool cap_safe_nice(const struct process *p);
+
 /* The sets of a task created without a parent: every capability. */
 void cap_init_full(struct process *p);
 
@@ -41,7 +47,9 @@ void cap_task_fix_setuid(struct process *p, uint32_t old_uid,
 /*
  * Linux cap_bprm_creds_from_file() for an image without file
  * capabilities: called by execve once the new effective ids of @p are
- * set, with the ids it had before.
+ * set, with the ids it had before. Sets the saved ids too. A task that may
+ * gain nothing (no_new_privs, or a tracer without CAP_SYS_PTRACE) goes back
+ * to its real ids and gets no capability it did not have.
  */
 void cap_bprm_creds_from_file(struct process *p, uint32_t old_euid,
 			      uint32_t old_egid);

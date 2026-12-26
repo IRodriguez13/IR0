@@ -17,6 +17,7 @@
 #include <fs/vfs.h>
 #include <ir0/blockdev.h>
 #include <ir0/buffer.h>
+#include <ir0/capability.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/inode.h>
@@ -34,7 +35,10 @@ extern int close(int fd);
 extern long pread(int fd, void *buf, size_t count, long offset);
 extern long pwrite(int fd, const void *buf, size_t count, long offset);
 
-static struct ir0_task_cred root_cred;
+/* The tests run as any user; the driver sees a writer with CAP_SYS_RESOURCE. */
+static struct ir0_task_cred host_cred = {
+	.cap_effective = 1ULL << CAP_SYS_RESOURCE,
+};
 static int image;
 
 int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf)
@@ -64,7 +68,31 @@ bool ir0_block_is_present(dev_t dev)
 
 const struct ir0_task_cred *ir0_current_cred(void)
 {
-	return &root_cred;
+	return &host_cred;
+}
+
+bool capable(int cap)
+{
+	return (host_cred.cap_effective & (1ULL << cap)) != 0;
+}
+
+void e2_be(unsigned int euid, unsigned int egid, int resource)
+{
+	host_cred.euid = euid;
+	host_cred.egid = egid;
+	host_cred.cap_effective = resource ? 1ULL << CAP_SYS_RESOURCE : 0;
+}
+
+int e2_bfree(uint32_t *free_blocks, uint32_t *reserved)
+{
+	struct ir0_statfs sfs;
+
+	if (ext2_fs_type.statfs("/", &sfs) != 0)
+		return -EIO;
+	*free_blocks = (uint32_t)sfs.f_bfree;
+	/* What is left for a user: f_bavail leaves the reserve out. */
+	*reserved = (uint32_t)(sfs.f_bfree - sfs.f_bavail);
+	return 0;
 }
 
 struct inode *inode_orphan(struct super_block *sb, ino_t ino)

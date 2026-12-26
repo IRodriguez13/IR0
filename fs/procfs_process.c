@@ -351,7 +351,7 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "oom_score", .kind = "oom_score", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0444, .read = proc_pid_oom_score_read },
 	{ .name = "timerslack_ns", .kind = "timerslack_ns", .in = PROC_IN_BOTH,
-	  .type = DT_REG, .mode = 0644, .read = proc_pid_timerslack_read,
+	  .type = DT_REG, .mode = 0666, .read = proc_pid_timerslack_read,
 	  .write = proc_pid_timerslack_write },
 	{ .name = "environ", .kind = "environ", .in = PROC_IN_BOTH,
 	  .type = DT_REG, .mode = 0400,
@@ -610,13 +610,11 @@ int proc_pid_get_owner(pid_t pid, uid_t *uid, gid_t *gid)
 	return 0;
 }
 
-int proc_access_path(const char *path, uid_t euid)
+int proc_access_path(const char *path)
 {
 	const struct proc_pid_entry *entry;
 	pid_t pid;
-	uid_t target_euid;
-	gid_t target_egid;
-	int rc;
+	process_t *target __free(put_task) = NULL;
 
 	if (!proc_parse_path(path, &pid))
 		return -ENOENT;
@@ -624,17 +622,11 @@ int proc_access_path(const char *path, uid_t euid)
 	if (!entry && pid == -1)
 		return 0;
 
-	rc = proc_pid_get_owner(pid, &target_euid, &target_egid);
-	if (rc != 0)
-		return rc;
-
-	/*
-	 * Linux protects these files with PTRACE_MODE_READ_FSCREDS. IR0 does
-	 * not yet model the complete ptrace/capability/namespace decision;
-	 * approximate it with root-or-same-effective-UID.
-	 */
-	if (entry && entry->ptrace_read && euid != ROOT_UID &&
-	    euid != target_euid)
+	target = proc_get_task(pid);
+	if (!target)
+		return -ENOENT;
+	if (entry && entry->ptrace_read &&
+	    !ptrace_may_access(target, PTRACE_MODE_FSCREDS))
 		return -EACCES;
 	return 0;
 }
@@ -1330,7 +1322,8 @@ int proc_pid_oom_score_adj_write(pid_t pid, const char *buf, size_t count)
 
 /*
  * /proc/[pid]/timerslack_ns — Linux proc(5): the task's timer slack in ns,
- * as prctl(PR_GET_TIMERSLACK) reports it.
+ * as prctl(PR_GET_TIMERSLACK) reports it. Anyone may open it; another task's
+ * takes CAP_SYS_NICE to read or write.
  */
 int proc_pid_timerslack_read(char *buf, size_t count, pid_t pid)
 {
@@ -1342,6 +1335,8 @@ int proc_pid_timerslack_read(char *buf, size_t count, pid_t pid)
 	target = proc_get_task(pid);
 	if (!target)
 		return -ENOENT;
+	if (target != process_get_current() && !capable(CAP_SYS_NICE))
+		return -EPERM;
 	len = snprintf(buf, count, "%llu\n",
 		       (unsigned long long)target->timer_slack_ns);
 	if (len < 0)
@@ -1382,7 +1377,7 @@ int proc_pid_timerslack_write(pid_t pid, const char *buf, size_t count)
 	target = proc_get_task(pid);
 	if (!target)
 		return -ESRCH;
-	if (target != process_get_current() && process_get_current()->euid != 0)
+	if (target != process_get_current() && !capable(CAP_SYS_NICE))
 		return -EPERM;
 	target->timer_slack_ns = value ? (uint64_t)value :
 		target->default_timer_slack_ns;
@@ -1459,14 +1454,13 @@ int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
 static int proc_ns_link_task(const char *path, process_t **task,
 			     const struct proc_ns_operations **ops)
 {
-	const struct ir0_task_cred *cred = ir0_current_cred();
 	const char *kind;
 	pid_t pid;
 
 	kind = proc_parse_path(path, &pid);
 	if (!kind || strcmp(kind, proc_ns_link_entry.kind) != 0)
 		return 1;
-	if (cred && proc_access_path(path, cred->euid) != 0)
+	if (proc_access_path(path) != 0)
 		return -EACCES;
 	*task = proc_get_task(pid);
 	if (!*task)
@@ -1478,7 +1472,6 @@ static int proc_ns_link_task(const char *path, process_t **task,
 /* The nsfs inode of the open file that the link @path names, or 1. */
 static int proc_fd_link_ns(const char *path, struct inode **out)
 {
-	const struct ir0_task_cred *cred = ir0_current_cred();
 	process_t *task __free(put_task) = NULL;
 	struct file *f __free(fput) = NULL;
 	pid_t pid;
@@ -1486,7 +1479,7 @@ static int proc_fd_link_ns(const char *path, struct inode **out)
 
 	if (proc_fd_link_parse(path, &pid, &fd) != 0)
 		return 1;
-	if (cred && proc_access_path(path, cred->euid) != 0)
+	if (proc_access_path(path) != 0)
 		return -EACCES;
 	task = proc_get_task(pid);
 	f = task ? fget_task(task, fd) : NULL;

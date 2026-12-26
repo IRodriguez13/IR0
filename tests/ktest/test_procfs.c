@@ -28,6 +28,7 @@
 #include <ir0/oom.h>
 #include <ir0/cred.h>
 #include <ir0/procfs.h>
+#include <ir0/ptrace.h>
 #include <ir0/stat.h>
 #include <string.h>
 
@@ -350,6 +351,7 @@ static int ktest_fifo_dir(void)
 
 void ktest_path_permission(void)
 {
+	static process_t other;
 	const char *fifo_path = "/ktfifo/access";
 	struct ir0_task_cred cred;
 	uint32_t saved_euid;
@@ -374,16 +376,27 @@ void ktest_path_permission(void)
 	KASSERT_EQ(proc_pid_get_owner(process_get_current()->task.pid,
 				      &target_uid, &target_gid), 0);
 	KASSERT_EQ(target_uid, (uid_t)saved_euid);
-	KASSERT_EQ(proc_access_path("/proc/self/environ", target_uid), 0);
-	KASSERT_EQ(proc_access_path("/proc/self/maps", target_uid), 0);
-	KASSERT_EQ(proc_access_path("/proc/self/environ",
-				    (uid_t)(target_uid + 1U)), -EACCES);
-	KASSERT_EQ(proc_access_path("/proc/self/maps",
-				    (uid_t)(target_uid + 1U)), -EACCES);
-	KASSERT_EQ(proc_access_path("/proc/self/fd/0",
-				    (uid_t)(target_uid + 1U)), -EACCES);
-	KASSERT_EQ(proc_access_path("/proc/self/exe",
-				    (uid_t)(target_uid + 1U)), -EACCES);
+	KASSERT_EQ(proc_access_path("/proc/self/environ"), 0);
+	KASSERT_EQ(proc_access_path("/proc/self/maps"), 0);
+	KASSERT_EQ(proc_access_path("/proc/self/fd/0"), 0);
+	KASSERT_EQ(proc_access_path("/proc/self/exe"), 0);
+
+	/* Another process: its ids and its capabilities, or CAP_SYS_PTRACE. */
+	other = *process_get_current();
+	other.tgid++;
+	other.cap_permitted = 0;
+	other.uid = other.euid = other.suid = target_uid;
+	other.gid = other.egid = other.sgid = target_gid;
+	process_get_current()->cap_effective = 0;
+	KASSERT(ptrace_may_access(&other, PTRACE_MODE_FSCREDS));
+	other.cap_permitted = 1ULL << CAP_SYS_CHROOT;
+	KASSERT(!ptrace_may_access(&other, PTRACE_MODE_FSCREDS));
+	other.cap_permitted = 0;
+	other.suid = target_uid + 1U;
+	KASSERT(!ptrace_may_access(&other, PTRACE_MODE_FSCREDS));
+	process_get_current()->cap_effective = 1ULL << CAP_SYS_PTRACE;
+	KASSERT(ptrace_may_access(&other, PTRACE_MODE_FSCREDS));
+	process_get_current()->cap_effective = saved_caps;
 	cred = *ir0_current_cred();
 	cred.euid = target_uid;
 	cred.egid = target_gid;

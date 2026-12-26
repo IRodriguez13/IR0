@@ -371,16 +371,28 @@ static int prio_who_matches(const process_t *p, int which, int who)
 	}
 }
 
+/*
+ * May the caller change how @p is scheduled? Its own user's tasks, or any
+ * with CAP_SYS_NICE (Linux cred_ids_allow_sched()).
+ */
+static bool sched_change_allowed(const process_t *p)
+{
+	const process_t *self = process_get_current();
+
+	return self->euid == p->euid || self->euid == p->uid ||
+	       capable(CAP_SYS_NICE);
+}
+
 /* Linux set_one_prio(): EPERM for a foreign task, EACCES to lower nice. */
 static int set_one_prio(process_t *target, int prio)
 {
-	if (process_get_current()->euid != ROOT_UID &&
-	    process_get_current()->euid != target->uid &&
-	    process_get_current()->euid != target->euid)
+	if (!sched_change_allowed(target))
 		return -EPERM;
 	/* Raising priority (lowering nice) is privileged, as in Linux. */
-	if (prio < target->sched_nice && process_get_current()->euid != ROOT_UID)
+	if (prio < target->sched_nice && !capable(CAP_SYS_NICE))
 		return -EACCES;
+	if (!cap_safe_nice(target))
+		return -EPERM;
 
 	set_user_nice(target, prio);
 	return 0;
@@ -437,7 +449,7 @@ static uint64_t sched_online_mask(void)
 
 /*
  * The task @pid names, referenced; 0 is the caller. To @set another one takes
- * its owner's euid or root.
+ * its owner's euid or CAP_SYS_NICE.
  */
 static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
 {
@@ -450,8 +462,7 @@ static process_t *sched_affinity_task(pid_t pid, int set, int64_t *err)
 		*err = -ESRCH;
 		return NULL;
 	}
-	if (set && p != process_get_current() && process_get_current()->euid != 0 &&
-	    process_get_current()->euid != p->euid && process_get_current()->euid != p->uid)
+	if (set && !(sched_change_allowed(p) && cap_safe_nice(p)))
 	{
 		put_task_struct(p);
 		*err = -EPERM;
