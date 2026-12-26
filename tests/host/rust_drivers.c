@@ -20,6 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rust_ata.h"
+
 /* What the archive defines. */
 int ir0_usb_host_init(void);
 int ir0_usb_host_controller_count(void);
@@ -187,21 +189,6 @@ static int unreached(const char *what)
 	return -ENODEV;
 }
 
-int irq_request(uint32_t irq, void *fn, void *data, const char *name)
-{
-	(void)irq;
-	(void)fn;
-	(void)data;
-	(void)name;
-	return unreached("irq_request");
-}
-
-void irq_free(uint32_t irq)
-{
-	(void)irq;
-	unreached("irq_free");
-}
-
 int msi_irq_alloc(void)
 {
 	return unreached("msi_irq_alloc");
@@ -219,12 +206,6 @@ int msi_irq_message(uint32_t irq, uint64_t *address, uint32_t *data)
 	(void)address;
 	(void)data;
 	return unreached("msi_irq_message");
-}
-
-int ir0_block_register(void *dev)
-{
-	(void)dev;
-	return unreached("ir0_block_register");
 }
 
 /* The input core: only virtio-input calls it. */
@@ -444,30 +425,33 @@ void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *
 	}
 }
 
-/* The inet core wakes its thread on every frame: nobody waits here. */
+/* struct completion begins with its count of signals. */
 void complete(void *x)
 {
-	(void)x;
+	++*(unsigned int *)x;
 }
 
 void reinit_completion(void *x)
 {
-	(void)x;
-	unreached("reinit_completion");
+	*(unsigned int *)x = 0;
+}
+
+/* A device here answers at once, or when it is asked, or not at all. */
+int wait_for_completion_timeout(void *x, uint64_t timeout_ns)
+{
+	if (*(unsigned int *)x)
+	{
+		--*(unsigned int *)x;
+		return 1;
+	}
+	now_ms += (uint32_t)(timeout_ns / 1000000);
+	return 0;
 }
 
 int wait_for_completion_killable(void *x)
 {
 	(void)x;
 	return unreached("wait_for_completion_killable");
-}
-
-int wait_for_completion_timeout(void *x, uint64_t timeout_ns)
-{
-	(void)x;
-	(void)timeout_ns;
-	unreached("wait_for_completion_timeout");
-	return 0;
 }
 
 /* A disk in memory. */
@@ -924,6 +908,8 @@ uint32_t pci_config_read(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off)
 {
 	if (bus == 0 && slot == 2 && func == 0)
 		return bochs_config(off);
+	if (bus == 0 && slot == ATA_PCI_SLOT && func == 0)
+		return ata_pci_config(off);
 	if (bus != 0 || slot != 3 || func != 0)
 		return UINT32_MAX;
 	switch (off)
@@ -945,10 +931,9 @@ void pci_config_write(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off,
 		      uint32_t value)
 {
 	(void)bus;
-	(void)slot;
 	(void)func;
 	/* Ones in the status half clear errors nobody has seen. */
-	CHECK(off == 4 && value == 6);
+	CHECK(off == 4 && value == (slot == ATA_PCI_SLOT ? 5 : 6));
 }
 
 void *ioremap(uintptr_t phys, size_t size)
@@ -1284,6 +1269,11 @@ static void test_cgroup(void)
 	cgroup_uncharge(0);
 }
 
+static void test_ata(void)
+{
+	CHECK(rust_ata_test() == 0);
+}
+
 static const struct
 {
 	const char *name;
@@ -1291,6 +1281,7 @@ static const struct
 } tests[] = {
 	{ "netcore", test_netcore },
 	{ "partitions", test_partitions },
+	{ "ata", test_ata },
 	{ "bluetooth", test_bluetooth },
 	{ "usb", test_usb },
 	{ "bochs", test_bochs },

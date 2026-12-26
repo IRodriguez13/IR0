@@ -16,6 +16,7 @@
 #include <config.h>
 #include <drivers/input/ps2.h>
 #include <drivers/storage/ahci.h>
+#include <drivers/storage/ata/ata.h>
 #include <drivers/storage/nvme.h>
 #include <drivers/input/ps2_keyboard.h>
 #include <drivers/serial/serial.h>
@@ -23,8 +24,6 @@
 #include <drivers/input/ps2_mouse.h>
 
 #include <drivers/char/pc_speaker.h>
-
-#include <drivers/storage/ata.h>
 
 #include <drivers/dma/dma.h>
 
@@ -73,22 +72,24 @@ static int boot_init_sound(void)
     return 0;
 }
 
-static int boot_init_storage_ata(void)
-{
-#if CONFIG_ENABLE_STORAGE_ATA && CONFIG_INIT_STORAGE_ATA
-    ata_init();
-#endif
-    return 0;
-}
-
-static int boot_init_storage_block(void)
+static int boot_init_ata_piix(void)
 {
 #if CONFIG_ENABLE_STORAGE_ATA_BLOCK && CONFIG_INIT_STORAGE_ATA_BLOCK
-    ata_block_register();
+	(void)ata_piix_probe();
 #endif
-    ahci_probe();
-    nvme_probe();
-    return 0;
+	return 0;
+}
+
+static int boot_init_ahci(void)
+{
+	ahci_probe();
+	return 0;
+}
+
+static int boot_init_nvme(void)
+{
+	nvme_probe();
+	return 0;
 }
 
 static int boot_init_bluetooth(void)
@@ -153,10 +154,10 @@ static const struct driver_boot_entry pc_boot_drivers[] = {
 	{ "pc_speaker", boot_init_pc_speaker, DRIVER_BOOT_STAGE_PLATFORM,
 	  CONFIG_ENABLE_PC_SPEAKER && CONFIG_INIT_PC_SPEAKER },
 	{ "virtio_pci", boot_init_virtio_pci, DRIVER_BOOT_STAGE_STORAGE, 1 },
-	{ "ata_core", boot_init_storage_ata, DRIVER_BOOT_STAGE_STORAGE,
-	  CONFIG_ENABLE_STORAGE_ATA && CONFIG_INIT_STORAGE_ATA },
-	{ "ata_block", boot_init_storage_block, DRIVER_BOOT_STAGE_STORAGE,
+	{ "ata_piix", boot_init_ata_piix, DRIVER_BOOT_STAGE_STORAGE,
 	  CONFIG_ENABLE_STORAGE_ATA_BLOCK && CONFIG_INIT_STORAGE_ATA_BLOCK },
+	{ "ahci", boot_init_ahci, DRIVER_BOOT_STAGE_STORAGE, 1 },
+	{ "nvme", boot_init_nvme, DRIVER_BOOT_STAGE_STORAGE, 1 },
 	{ "sound_stack", boot_init_sound, DRIVER_BOOT_STAGE_AUDIO,
 	  CONFIG_ENABLE_SOUND && CONFIG_INIT_SOUND_DRIVERS },
 	{ "bluetooth_stack", boot_init_bluetooth, DRIVER_BOOT_STAGE_NETWORK,

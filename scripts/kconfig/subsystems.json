@@ -202,8 +202,8 @@
       "architectures": ["x86-64"],
       "files": {
         "x86-64": [
-          "drivers/storage/ata.c",
-          "drivers/storage/ata_helpers.c",
+          "drivers/storage/ata/libata.rs",
+          "drivers/storage/ata/ata_piix.rs",
           "drivers/storage/fs_types.c"
         ],
         "arm32": []

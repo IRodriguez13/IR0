@@ -23,6 +23,7 @@
 #include <ir0/idle.h>
 #include <ir0/input.h>
 #include <ir0/io_async.h>
+#include <ir0/iomap.h>
 #include <ir0/irq.h>
 #include <ir0/kmem.h>
 #include <ir0/msi.h>
@@ -35,6 +36,7 @@
 #include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/random.h>
+#include <ir0/resource_registry.h>
 #include <ir0/rtnetlink.h>
 #include <ir0/rust_helpers.h>
 #include <ir0/serial_io.h>

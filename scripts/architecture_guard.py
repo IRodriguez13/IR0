@@ -3586,7 +3586,7 @@ def legacy_pc_violations(rel: str, text: str,
 
 def _legacy_pc_self_test() -> list[str]:
     """Inject each violation; the scanner must report exactly those lines."""
-    pc_sources = {"drivers/storage/ata.c"}
+    pc_sources = {"drivers/rtc/rtc_cmos.c"}
     cases = {
         "drivers/char/vga.c": ("#if IR0_LEGACY_PC_IO\n\tvga[i] = c;\n"
                                "#elif !defined(CONFIG_HAS_IOPORT)\n#endif\n",
@@ -3602,7 +3602,7 @@ def _legacy_pc_self_test() -> list[str]:
                            "static const char *m = \"outw(\";\n"
                            "\tsb_inbox(1);\n\tkeyboard_inb_count++;\n", []),
         "arch/x86-64/sources/pic.c": ("\toutb(0x20, 0x11);\n", []),
-        "drivers/storage/ata.c": ("\tstatus = inb(ATA_STATUS);\n", []),
+        "drivers/rtc/rtc_cmos.c": ("\tstatus = inb(ATA_STATUS);\n", []),
     }
     failures = []
     for rel, (text, expected) in cases.items():

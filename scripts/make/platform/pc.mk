@@ -63,14 +63,7 @@ ifneq ($(CONFIG_ENABLE_PC_SPEAKER),n)
 PLATFORM_OBJS += drivers/char/pc_speaker.o
 endif
 
-ifneq ($(CONFIG_ENABLE_STORAGE_ATA),n)
-PLATFORM_OBJS += \
-	drivers/storage/ata.o \
-	drivers/storage/ata_helpers.o
-ifneq ($(CONFIG_ENABLE_STORAGE_ATA_BLOCK),n)
-PLATFORM_OBJS += drivers/storage/ata_block.o
-endif
-endif
+# IDE (CONFIG_ENABLE_STORAGE_ATA_BLOCK) is Rust, inside libir0_kernel.a.
 
 # The test image is larger than 4 MiB on purpose (tests/ktest/image_pad.c).
 KERNEL_TEST_OBJS += tests/ktest/image_pad.o

@@ -35,6 +35,8 @@ pub mod driver;
 pub mod errno;
 pub mod heap;
 pub mod input;
+#[cfg(ir0_ata)]
+pub mod iomap;
 pub mod irq;
 pub mod klog;
 pub mod mmio;
@@ -99,6 +101,15 @@ mod bluetooth;
 #[deny(unsafe_code)]
 #[path = "../../drivers/storage/partition.rs"]
 mod partition;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/storage/ata/libata.rs"]
+mod libata;
+
+#[cfg(ir0_ata)]
+#[deny(unsafe_code)]
+#[path = "../../drivers/storage/ata/ata_piix.rs"]
+mod ata_piix;
 
 #[deny(unsafe_code)]
 #[path = "../../kernel/cgroup/cgroup.rs"]

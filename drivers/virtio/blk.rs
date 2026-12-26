@@ -131,8 +131,19 @@ pub fn probe(transport: Transport) -> Result {
     let name = [b'v', b'd', b'a' + n as u8];
     let name = core::str::from_utf8(&name).map_err(|_| EINVAL)?;
     // Linux virtio_blk: a dynamic major, 16 minors per disk.
-    let numbers = block::Numbers { major_name: c"virtblk", minors: 16, parent };
-    block::register(disk, name, capacity, MAX_SECTORS, numbers)?;
+    let numbers = block::Numbers {
+        major: 0,
+        major_name: c"virtblk",
+        first_minor: 0,
+        minors: 16,
+        parent,
+    };
+    let geometry = block::Geometry {
+        sectors: capacity,
+        max_sectors: MAX_SECTORS,
+        rotational: true,
+    };
+    block::register(disk, name, geometry, numbers)?;
     FOUND.store(n + 1, Ordering::Relaxed);
     let irq = disk.channel.irq().unwrap_or(0);
     klog::info(c"VIRTIO", format_args!("{name}: {capacity} sectors, irq {irq}"));

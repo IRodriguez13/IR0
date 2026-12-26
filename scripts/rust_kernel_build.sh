@@ -22,6 +22,9 @@ fi
 if [ "${CONFIG_ENABLE_BLUETOOTH:-n}" != n ] && [ "$ARCH" = x86-64 ]; then
 	cfg="$cfg --cfg ir0_bluetooth"
 fi
+if [ "${CONFIG_ENABLE_STORAGE_ATA_BLOCK:-n}" != n ] && [ "$ARCH" = x86-64 ]; then
+	cfg="$cfg --cfg ir0_ata"
+fi
 if [ "${CONFIG_ENABLE_NETWORKING:-n}" != n ]; then
 	cfg="$cfg --cfg ir0_net"
 	if [ "${CONFIG_DRV_NIC_VIRTIO_NET:-n}" != n ]; then
