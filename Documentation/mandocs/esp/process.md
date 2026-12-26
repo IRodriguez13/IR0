@@ -77,9 +77,9 @@ los mismos namespaces lo comparten. `clone(2)`, `clone3(2)` y
 | Tipo | Dónde | Qué es propio del namespace |
 |------|-------|-----------------------------|
 | UTS | `kernel/sys/utsname.c` | nodename, domainname |
-| IPC | `ipc/namespace.c` | las colas de mensajes, los conjuntos de semáforos y los segmentos de memoria compartida System V; un segmento adjuntado conserva su namespace |
+| IPC | `ipc/namespace.c`, `ipc/mqueue.c` | las colas de mensajes, los conjuntos de semáforos y los segmentos de memoria compartida System V (un segmento adjuntado conserva su namespace); las colas de mensajes POSIX y los límites de `/proc/sys/fs/mqueue`, que muestra un montaje `mqueue` del namespace |
 | mount | `fs/vfs_mount.c`, `fs/pnode.c` | la tabla de montajes, `/proc/<pid>/mounts`, `mountinfo`; los montajes y desmontajes se propagan entre pares y a los esclavos |
-| pid | `kernel/process/pid_namespace.c` | los números: `task.pid` es el inicial, `pid_nrs[]` los de los niveles de abajo; cada syscall traduce al número del llamador, `si_pid` es el del receptor, `/proc` muestra el de quien lo montó |
+| pid | `kernel/process/pid_namespace.c` | los números: `task.pid` es el inicial, `pid_nrs[]` los de los niveles de abajo; cada syscall traduce al número del llamador; `si_pid` es el número propio del emisor, 0 para un receptor que no lo ve; `/proc` muestra el de quien lo montó |
 
 La primera tarea de un pid namespace es su pid 1: adopta los huérfanos
 (un subreaper por encima del namespace no adopta ninguno), descarta las
@@ -87,7 +87,13 @@ señales sin handler salvo que las bloquee (y salvo `SIGKILL`/`SIGSTOP`
 desde un namespace ancestro), y al salir `zap_pid_ns_processes()` mata y
 cosecha al resto. `/proc/<pid>/ns/{ipc,mnt,pid,pid_for_children,uts}` se
 leen como `<tipo>:[inum]`; abiertos o seguidos por `stat(2)` son
-archivos nsfs (`fs/nsfs.c`) que `setns(2)` une.
+archivos nsfs (`fs/nsfs.c`) que `setns(2)` une; con un pidfd y un
+conjunto de tipos `CLONE_NEW*` une a la vez los de su tarea.
+
+Un pidfd (`kernel/process/pidfd.c`: `pidfd_open(2)`, `CLONE_PIDFD`)
+retiene su tarea: es legible cuando la tarea terminó y cuelga cuando fue
+cosechada, `waitid(P_PIDFD)` la espera, `pidfd_send_signal(2)` y
+`pidfd_getfd(2)` la alcanzan, y su fdinfo muestra `Pid:` y `NSpid:`.
 
 Un montaje o desmontaje en un directorio de un montaje compartido ocurre
 en sus pares de todos los namespaces y en sus esclavos (Linux
@@ -99,9 +105,10 @@ está ocupado o tapado por un montaje debajo del par no se hace copia.
 
 Pendiente: `CLONE_NEWUSER` (`EINVAL`, user namespaces fuera de alcance),
 `CLONE_NEWNET`, `CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; requiere
-una página vDSO por namespace y timers absolutos en sus relojes); las
-colas de mensajes POSIX, que IR0 no tiene; `setns(2)` no acepta pidfd;
-un montaje propagado no se apila ni se oculta bajo otro.
+una página vDSO por namespace y timers absolutos en sus relojes);
+`mq_notify` con `SIGEV_THREAD` (`EINVAL`, requiere un socket netlink) y
+`RLIMIT_MSGQUEUE`; un montaje propagado no se apila ni se oculta bajo
+otro.
 
 ## 3. Flujo de datos
 
