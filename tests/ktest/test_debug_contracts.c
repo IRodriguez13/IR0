@@ -565,8 +565,10 @@ void ktest_mount_tmpfs_contract(void)
 	long_tmpfs_name[sizeof(long_tmpfs_name) - 1] = '\0';
 	KASSERT_EQ(tmpfs_create_file(long_tmpfs_name, 0644), -ENAMETOOLONG);
 
+	/* Linux mount(2) stacks a second tmpfs; umount peels the top. */
 	int64_t dup = sys_mount("none", "/mntkt", "tmpfs", 0, NULL);
-	KASSERT(dup < 0);
+	KASSERT_EQ(dup, 0);
+	KASSERT_EQ(sys_umount("/mntkt", 0), 0);
 
 	int64_t bad = sys_mount("none", "/mntkt", "badfs", 0, NULL);
 	KASSERT(bad < 0);
