@@ -75,7 +75,7 @@ else
 	CC="${CC:-gcc}"
 	CXX="${CXX:-g++}"
 	ASM="${ASM:-nasm}"
-	ARCH_FLAGS="-m64 -mcmodel=large -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -DARCH_X86_64 -DARCH_X86"
+	ARCH_FLAGS="-m64 -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -DARCH_X86_64 -DARCH_X86"
 	ARCH_INC="-I$ROOT/arch/x86-64/include -I$ROOT/arch/x86-64/include/uapi"
 	ASM_FLAGS="-f elf64 -I$ROOT/"
 fi

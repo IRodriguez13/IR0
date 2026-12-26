@@ -555,6 +555,8 @@ void ktest_user_root_holds_no_kernel_page(void)
 {
 	address_space_root_t root;
 	uintptr_t heap = virt_to_phys((void *)mm_kernel_heap_start());
+	unsigned int slot;
+	unsigned int used = 0;
 
 	KTEST_BEGIN("user_root_holds_no_kernel_page");
 	root = mm_create_user_root();
@@ -564,6 +566,9 @@ void ktest_user_root_holds_no_kernel_page(void)
 		KTEST_END();
 		return;
 	}
+	for (slot = 0; slot < mm_user_root_slots(); slot++)
+		used += root[slot] != 0;
+	KASSERT_EQ(used, 0U);
 	KASSERT_EQ(is_page_mapped_in_directory(root, mm_user_va_start(), NULL), 0);
 	KASSERT_EQ(is_page_mapped_in_directory(root, heap, NULL), 0);
 	KASSERT_EQ(is_page_mapped_in_directory(root, heap + mm_kernel_heap_size(),

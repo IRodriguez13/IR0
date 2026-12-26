@@ -27,11 +27,7 @@
 #include <mm/fault/page_fault_internal.h>
 #include "user_va.h"
 
-/*
- * Copy or zero user memory via mapped physical frames. Process address-space root may omit
- * PMM identity (Linux-like holes); switch to the pinned boot address-space root for PA
- * access (same as paging_copy_phys_page / paging_zero_phys_page).
- */
+/* Copy or zero user memory through the direct map of the mapped frames. */
 
 /*
  * Give the page at @vaddr a private copy of its frame, mapped writable or
@@ -115,8 +111,7 @@ static void uaccess_unlock(mm_struct_t *mm)
 
 /*
  * Whether @pte maps a page the process itself could access this way. Only
- * user-accessible leaves count: the low user VA window also holds supervisor
- * identity pages, and a syscall must not touch them on behalf of userspace.
+ * user-accessible leaves count: a syscall touches nothing else on its behalf.
  */
 static int uaccess_pte_ok(const uint64_t *pte, int write)
 {

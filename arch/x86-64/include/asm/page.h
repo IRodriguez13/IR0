@@ -10,12 +10,15 @@
 #define IR0_ARCH_PAGE_OFFSET 0xffff888000000000UL
 
 /*
- * The kernel image and heap are identity mapped low; everything in the
- * kernel half is the direct map.
+ * Where the image runs: at this address plus the physical one (linker.ld,
+ * KERNEL_MAP). Only the image is mapped there, and the first 2 MiB below it.
  */
+#define __START_KERNEL_map 0xffffffff80000000UL
+
+/* Linux __phys_addr(): an address of the image, else one of the direct map. */
 static inline uintptr_t __virt_to_phys(uintptr_t va)
 {
-	if ((intptr_t)va < 0)
-		return va - IR0_ARCH_PAGE_OFFSET;
-	return va;
+	if (va >= __START_KERNEL_map)
+		return va - __START_KERNEL_map;
+	return va - IR0_ARCH_PAGE_OFFSET;
 }

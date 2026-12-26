@@ -13,6 +13,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <asm/pgtable.h>
+#include <asm/setup.h>
 #include <ir0/mm_range.h>
 #include <ir0/errno.h>
 #include <ir0/page_table_pool.h>
@@ -22,22 +23,33 @@
 #include <ir0/tlb.h>
 #include <string.h>
 
-/* The heap: physical [8 MiB, 32 MiB), used through the direct map. */
-#define X86_KERNEL_HEAP_PHYS 0x00800000UL
+#define X86_KERNEL_HEAP_SIZE 0x01800000UL
+#define X86_ROOT_SLOTS 512U
 
+extern char _end[];
+
+/*
+ * Root the APs start on: the boot identity map, which the trampoline needs
+ * while it turns paging on, and the kernel half.
+ */
+static uint64_t trampoline_root[X86_ROOT_SLOTS] __attribute__((aligned(4096)));
+
+/* The heap follows the image in RAM, used through the direct map. */
 uintptr_t mm_kernel_heap_start(void)
 {
-	return (uintptr_t)phys_to_virt(X86_KERNEL_HEAP_PHYS);
+	return (uintptr_t)phys_to_virt((virt_to_phys(_end) + PAGE_SIZE_2MB - 1U) &
+				       ~(uintptr_t)(PAGE_SIZE_2MB - 1U));
 }
 
 size_t mm_kernel_heap_size(void)
 {
-	return 0x01800000UL;
+	return X86_KERNEL_HEAP_SIZE;
 }
 
+/* All of the low half but page 0, which catches null pointers. */
 uintptr_t mm_user_va_start(void)
 {
-	return 0x00400000UL;
+	return PAGE_SIZE_4KB;
 }
 
 uintptr_t mm_user_va_end(void)
@@ -98,7 +110,31 @@ unsigned mm_user_root_slots(void)
 
 unsigned mm_root_slots(void)
 {
-	return 512;
+	return X86_ROOT_SLOTS;
+}
+
+void x86_boot_identity_drop(void)
+{
+	uint64_t *root = phys_to_virt(mm_current_root());
+	size_t idx[4];
+	uint64_t *table;
+	size_t i;
+
+	trampoline_root[0] = root[0];
+	root[0] = 0;
+
+	mm_va_indices((uintptr_t)_end - 1U, idx);
+	table = phys_to_virt(mm_pte_phys(root[idx[0]]));
+	table = phys_to_virt(mm_pte_phys(table[idx[1]]));
+	for (i = idx[2] + 1U; i < mm_table_entries(); i++)
+		table[i] = 0;
+	tlb_invalidate_all();
+}
+
+uintptr_t x86_trampoline_root(void)
+{
+	mm_copy_kernel_half(trampoline_root, mm_kernel_half_root());
+	return virt_to_phys(trampoline_root);
 }
 
 void mm_copy_kernel_half(uint64_t *dst_root, const uint64_t *src_root)
@@ -144,17 +180,6 @@ address_space_root_t mm_create_user_root(void)
 	}
 	kernel_root = phys_to_virt(kernel_root_phys);
 	mm_copy_kernel_half(root, kernel_root);
-
-	/*
-	 * The kernel image runs at its physical address, below the first user
-	 * page. Everything else of the kernel is in the kernel half.
-	 */
-	if (map_supervisor_identity_low(root, 0, mm_user_va_start()) != 0)
-	{
-		paging_reclaim_user_tables(root);
-		page_table_frame_free(root_phys);
-		return NULL;
-	}
 
 	paging_ir0_mm_note_root_created(root_phys);
 	return root;

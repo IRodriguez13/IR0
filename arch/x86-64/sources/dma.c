@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: dma.c
- * Description: x86-64 coherent DMA (identity-mapped heap, no cache maintenance).
+ * Description: x86-64 coherent DMA (direct-mapped heap, no cache maintenance).
  */
 
 #include <ir0/dma.h>

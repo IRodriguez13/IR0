@@ -12,6 +12,14 @@
 ; * Description: x86-64 boot loader with long mode setup, paging, and kernel entry
 ; */
 
+; The image is linked at KERNEL_MAP plus its load address (linker.ld). Until
+; paging is on, and in what the CPU or a page table reads as a physical
+; address, a symbol is used minus KERNEL_MAP (Linux head_64.S, __pa()).
+KERNEL_MAP equ 0xFFFFFFFF80000000
+%define PA(symbol) ((symbol) - KERNEL_MAP)
+
+BOOT_STACK_SIZE equ 65536
+
 ; Multiboot header
 ; flags bit 2 = request graphics mode (mode_type, width, height, depth)
 
@@ -30,8 +38,9 @@ align 4
 
 section .bss
 align 16
+; kmain() runs on it until the boot CPU's first task switch.
 stack_bottom:
-    resb 16384                  ; 16KB stack
+    resb BOOT_STACK_SIZE
 stack_top:
 
 section .text
@@ -48,7 +57,7 @@ _start:
     jne .no_multiboot
 
     ; Initial Stack 
-    mov esp, stack_top
+    mov esp, PA(stack_top)
 
     ; PAE on
 
@@ -66,7 +75,7 @@ _start:
 
     ; Config CR3
 
-    mov eax, pml4_minimal
+    mov eax, PA(pml4_minimal)
     mov cr3, eax
 
     ; Paging on: CR0.PG (bit 31) and CR0.WP (bit 16) together
@@ -77,10 +86,10 @@ _start:
 
     ; GDT load before to replace it in c code.
 
-    lgdt [gdt_descriptor]
+    lgdt [PA(gdt_descriptor)]
 
     ; Salto far a 64-bit
-    jmp CODE_SEL:modo_64bit
+    jmp CODE_SEL:PA(modo_64bit)
 
 .no_multiboot: ; panic if multiboot crashes
     mov dword [0xB8000], 0x4F4E4F4D  ; "MN"
@@ -90,6 +99,11 @@ _start:
 ; 64-bit code
 [BITS 64]
 modo_64bit:
+    ; Still on the identity map: go on at the linked address
+    mov rax, modo_64bit_high
+    jmp rax
+
+modo_64bit_high:
     ; Segments
     mov ax, DATA_SEL
     mov ds, ax
@@ -99,8 +113,7 @@ modo_64bit:
     mov fs, ax
     mov gs, ax
 
-    ; Stack in mapped range
-    mov rsp, 0x8FF00
+    mov rsp, stack_top
 
     ; Pass multiboot info (ebx) to kmain as first arg (rdi)
     mov edi, ebx
@@ -113,40 +126,44 @@ modo_64bit:
     hlt
     jmp .halt
 
-; page tables in early boot
-; Framebuffer: GRUB puts it at 0xFD000000 (e.g. 1280x800x32 = 4MB).
-; 0xFD000000: PML4=0, PDP=3, PD=0x1E8. Map 2x2MB pages.
+; Boot page tables, supervisor only: the first 512 MiB of physical memory
+; at 0 (dropped by x86_boot_identity_drop()) and at KERNEL_MAP, where the
+; image runs (trimmed to the image by the same function).
+; 0x3 = Present + RW, 0x83 = Present + RW + PS (2 MiB page)
 section .data
 align 4096
 pml4_minimal:
-    dq pdp_minimal + 0x7   ; Present + RW + User
-    times 511 dq 0
+    dq PA(pdp_minimal) + 0x3
+    times 510 dq 0
+    dq PA(pdp_image) + 0x3
 
 align 4096
 pdp_minimal:
-    dq pd_minimal + 0x7   ; Present + RW + User (0-2MB)
-    dq 0
-    dq 0
-    dq pd_fb + 0x7        ; Present + RW + User (framebuffer 0xFD000000, PDP idx 3)
-    times 508 dq 0
+    dq PA(pd_minimal) + 0x3
+    times 511 dq 0
 
 align 4096
-pd_fb:
-    times 0x1E8 dq 0
-    dq 0xFD000000 + 0x83   ; 2MB page: Present|RW|PS (no User — kernel only)
-    dq 0xFD200000 + 0x83   ; 2MB page at 0xFD200000 (4MB total)
-    times (511 - 0x1E9) dq 0
+pdp_image:
+    times 510 dq 0
+    dq PA(pd_image) + 0x3
+    dq 0
 
-align 4096
-pd_minimal:
-    ; 0x83 = Present + RW + PS (2MB pages), no User — identity map is supervisor-only
-    ; 0-512MB: kernel + heap + PMM pool (ends at USER_MMAP_START; 256 x 2MB pages)
+%macro PD_FIRST_512M 0
 %assign i 0
 %rep 256
     dq i * 0x200000 + 0x83
 %assign i i+1
 %endrep
     times 256 dq 0
+%endmacro
+
+align 4096
+pd_minimal:
+    PD_FIRST_512M
+
+align 4096
+pd_image:
+    PD_FIRST_512M
 
 
 align 16
@@ -159,7 +176,7 @@ gdt_end:
 
 gdt_descriptor:
     dw gdt_end - gdt_start - 1
-    dq gdt_start
+    dq PA(gdt_start)               ; until gdt_install() loads the C table
 
 ; Selectors
 CODE_SEL equ 0x08

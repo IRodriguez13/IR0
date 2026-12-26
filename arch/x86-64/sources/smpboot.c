@@ -19,6 +19,7 @@
 #include <ir0/fpu_backend.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/page.h>
+#include <ir0/paging.h>
 #include <ir0/percpu.h>
 #include <ir0/process.h>
 #include <ir0/smp.h>
@@ -145,12 +146,14 @@ void smp_prepare_cpus(void)
 }
 
 /*
- * First C code on the AP: the trampoline's stack is its idle task's. The
+ * First C code on the AP: the trampoline's stack is its idle task's, and
+ * the kernel root replaces the trampoline's, which maps low memory. The
  * per-CPU area goes in right after the GDT reload clears GS, before any
  * code that may log or take a lock (both read it).
  */
 static void __attribute__((noreturn)) x86_secondary_entry(unsigned int cpu)
 {
+	mm_activate(paging_kernel_address_space());
 	gdt_load_secondary(cpu);
 	percpu_init_secondary(cpu);
 	idt_load64();
@@ -167,7 +170,7 @@ int __cpu_up(unsigned int cpu, struct process *idle)
 	size_t size = (size_t)(smp_trampoline_end - smp_trampoline_start);
 	uint8_t *tramp = phys_to_virt(SMP_TRAMPOLINE_BASE);
 	struct x86_trampoline_params *params;
-	uintptr_t cr3 = mm_current_root();
+	uintptr_t cr3 = x86_trampoline_root();
 
 	if (cpu == 0 || cpu >= NR_CPUS || !idle)
 		return -EINVAL;

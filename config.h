@@ -229,12 +229,11 @@
 #define USER_STACK_GUARD    (USER_STACK_BASE - 0x1000UL)
 /*
  * Program break for processes without an ELF image starts at the mmap floor
- * (above PMM identity). Exec'd images set heap from PT_LOAD end (see
+ * below. Exec'd images set heap from PT_LOAD end (see
  * elf_compute_initial_brk) — contiguous with BSS, no artificial hole.
- * Anon mmap arena also starts here so mmap never lands in PMM identity.
+ * mmap(2) chooses addresses from the same floor up; a caller may ask for lower.
  */
 #define USER_HEAP_BASE      0x20000000UL
-/* Anon mmap arena starts at the same floor; sys_mmap searches above heap_end. */
 #define USER_MMAP_START     0x20000000UL
 /*
  * Linux-like separation: anon mmap arena ends at least USER_STACK_MMAP_GAP below

@@ -14,9 +14,13 @@
 
 #include <string.h>
 
+/* Read once, at boot: the info block is out of reach afterwards. */
+static char mb_loader[IR0_BOOT_FW_SYSFS_STR];
+static char mb_detail[IR0_BOOT_FW_SYSFS_DETAIL];
+
 /*
- * Identity-mapped low RAM: bounded copy from Multiboot physical pointers.
- * Valid only while those regions remain mapped (early boot before the snapshot).
+ * Bounded copy from a Multiboot physical pointer, through the boot identity
+ * map: only before x86_boot_identity_drop().
  */
 static size_t copy_phys_cstr_trunc(uint32_t phys, char *dst, size_t dst_sz,
 				   size_t max_read)
@@ -42,30 +46,26 @@ static size_t copy_phys_cstr_trunc(uint32_t phys, char *dst, size_t dst_sz,
 	return i;
 }
 
-/* Multiboot 1 only fields: loader name and the raw info block summary. */
-void ir0_boot_firmware_sysfs_fill_from_arch(struct ir0_boot_firmware_sysfs_snapshot *snap)
+static void multiboot_capture(void)
 {
 	const struct multiboot_info *mb = NULL;
 	const struct ir0_boot_params *params;
-
-	if (!snap)
-		return;
 
 	params = get_boot_params();
 	if (params->protocol == IR0_BOOT_PROTOCOL_MULTIBOOT1 && params->info)
 		mb = (const struct multiboot_info *)(uintptr_t)params->info;
 	if (!mb)
 	{
-		snprintf(snap->boot_detail, sizeof(snap->boot_detail),
+		snprintf(mb_detail, sizeof(mb_detail),
 			 "multiboot_valid=0\nreason=no_info_pointer\n");
 		return;
 	}
 
 	if ((mb->flags & MULTIBOOT_FLAG_LOADER_NAME) && mb->boot_loader_name)
-		copy_phys_cstr_trunc(mb->boot_loader_name, snap->bootloader,
-				    sizeof(snap->bootloader), 255);
+		copy_phys_cstr_trunc(mb->boot_loader_name, mb_loader,
+				    sizeof(mb_loader), 255);
 
-	snprintf(snap->boot_detail, sizeof(snap->boot_detail),
+	snprintf(mb_detail, sizeof(mb_detail),
 		 "multiboot_valid=1\n"
 		 "multiboot_flags=0x%08x\n"
 		 "mem_lower_kib=%u mem_upper_kib=%u\n"
@@ -73,4 +73,15 @@ void ir0_boot_firmware_sysfs_fill_from_arch(struct ir0_boot_firmware_sysfs_snaps
 		 (unsigned)mb->flags,
 		 (unsigned)mb->mem_lower, (unsigned)mb->mem_upper,
 		 (unsigned)mb->boot_device, (unsigned)mb->mods_count);
+}
+
+/* Multiboot 1 only fields: loader name and the raw info block summary. */
+void ir0_boot_firmware_sysfs_fill_from_arch(struct ir0_boot_firmware_sysfs_snapshot *snap)
+{
+	if (!snap)
+		return;
+	if (!mb_detail[0])
+		multiboot_capture();
+	memcpy(snap->bootloader, mb_loader, sizeof(mb_loader));
+	memcpy(snap->boot_detail, mb_detail, sizeof(mb_detail));
 }

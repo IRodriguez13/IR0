@@ -256,7 +256,7 @@ int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
 				struct ir0_boot_snapshot *snapshot)
 {
 	const struct multiboot_info *info;
-	uint64_t kernel_end = (uint64_t)(uintptr_t)_end;
+	uint64_t kernel_end = virt_to_phys(_end);
 	uintptr_t firmware_handle;
 
 	if (!snapshot || !params ||

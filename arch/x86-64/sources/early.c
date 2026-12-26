@@ -87,6 +87,9 @@ void early_init_x86_64(void)
     /* Initialize TSS (Task State Segment) for user mode support */
     setup_tss();
 
+    /* The boot GDT and the firmware tables were the last low addresses used. */
+    x86_boot_identity_drop();
+
     /* Early exception table — diagnose PF/GPF before late irq_init(). */
     idt_early_install64();
 

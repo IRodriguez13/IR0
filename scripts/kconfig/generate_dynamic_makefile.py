@@ -214,7 +214,7 @@ def generate_makefile(config_file, subsystems_json, arch, kernel_root, output_pa
         
         # Flags
         f.write("# Flags\n")
-        f.write("CFLAGS = -m64 -ffreestanding -mcmodel=large -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -lgcc -I./includes -I./ -g -Wall -Wextra -fno-stack-protector -fno-builtin\n")
+        f.write("CFLAGS = -m64 -ffreestanding -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -lgcc -I./includes -I./ -g -Wall -Wextra -fno-stack-protector -fno-builtin\n")
         f.write("LDFLAGS = -T kernel/linker.ld -z max-page-size=0x1000\n")
         f.write("NASMFLAGS = -f elf64\n")
         f.write("ASMFLAGS = -f elf64\n\n")
@@ -285,7 +285,7 @@ def generate_makefile(config_file, subsystems_json, arch, kernel_root, output_pa
         f.write("%%.o: %%.cpp\n")
         f.write("\t@echo \"  CXX     $<\"\n")
         f.write("\t@g++ -m64 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics \\\n")
-        f.write("\t\t-mcmodel=large -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \\\n")
+        f.write("\t\t-mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \\\n")
         f.write("\t\t-nostdlib -lgcc -g -Wall -Wextra -fno-stack-protector -fno-builtin \\\n")
         f.write("\t\t$(CFLAGS) -c $< -o $@\n\n")
         

@@ -5,6 +5,7 @@
 global switch_context_x64
 global ret_from_fork_asm
 extern ret_from_fork
+extern _stext
 extern _etext
 extern switch_report_bad_ret
 
@@ -61,7 +62,8 @@ switch_context_x64:
 
     ; RIP: return address pushed by `call` — must be in kernel .text
     mov rax, [rsp]
-    cmp rax, 0x101000
+    lea r8, [rel _stext]
+    cmp rax, r8
     jb .bad_save_rip
     lea r8, [rel _etext]
     cmp rax, r8
@@ -178,7 +180,8 @@ switch_context_x64:
     pop rax
 
     mov r10, [r11 + TASK_ARCH_RIP_OFFSET]
-    cmp r10, 0x101000
+    lea r8, [rel _stext]
+    cmp r10, r8
     jb .bad_ret_rip
     lea r8, [rel _etext]
     cmp r10, r8

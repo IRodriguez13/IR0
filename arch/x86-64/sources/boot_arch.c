@@ -9,6 +9,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/boot_arch.h>
+#include <ir0/page.h>
 #include <ir0/video_console.h>
 #include <asm/io.h>
 
@@ -16,9 +17,12 @@
 
 static void vga_text_cursor(int row, int col, int on);
 
-/* PC VGA text mode: 80x25 cells at the legacy text frame buffer. */
+/*
+ * PC VGA text mode: 80x25 cells at the legacy text frame buffer, which the
+ * first 2 MiB of the image mapping cover from the first instruction on.
+ */
 static const struct console_text_screen pc_vga_text = {
-	.cells = (volatile uint16_t *)0xB8000,
+	.cells = (volatile uint16_t *)(__START_KERNEL_map + 0xB8000UL),
 	.cols = 80,
 	.rows = 25,
 	.cursor = vga_text_cursor,

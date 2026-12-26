@@ -265,7 +265,7 @@ CFLAGS += -fno-pie -fno-pic
 ifeq ($(ARCH),arm64)
 CFLAGS += -mgeneral-regs-only
 else
-CFLAGS += -m64 -mcmodel=large -mno-red-zone -mno-mmx -mno-sse -mno-sse2
+CFLAGS += -m64 -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2
 endif
 NASMFLAGS = -f elf64 -I$(CURDIR)/
 
@@ -405,7 +405,7 @@ CXX_KERNEL_FLAGS = -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-stat
 	-nostdlib -g -Wall -Wextra -fno-stack-protector -fno-builtin
 else
 CXX_KERNEL_FLAGS = -m64 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics \
-	-mcmodel=large -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+	-mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
 	-nostdlib -g -Wall -Wextra -fno-stack-protector -fno-builtin
 endif
 CXXFLAGS_COMPILE = $(CXX_KERNEL_FLAGS) $(CFLAGS)

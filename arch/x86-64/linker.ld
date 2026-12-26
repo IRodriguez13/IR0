@@ -1,55 +1,61 @@
+/*
+ * The kernel is linked in the top 2 GiB, at KERNEL_MAP plus the physical
+ * address it is loaded at (Linux __START_KERNEL_map, -mcmodel=kernel). The
+ * load addresses (p_paddr) are what the Multiboot loader uses.
+ */
+KERNEL_MAP = 0xffffffff80000000;
+/* What the boot page tables map there (asm/boot/boot_x64.asm). */
+KERNEL_IMAGE_SIZE = 512M;
+
 ENTRY(_start)
 OUTPUT_FORMAT(elf64-x86-64)
 OUTPUT_ARCH(i386:x86-64)
 
 SECTIONS
 {
-    . = 0x100000;
+    . = KERNEL_MAP + 1M;
 
-    .multiboot : ALIGN(4K)
+    .multiboot : AT(ADDR(.multiboot) - KERNEL_MAP) ALIGN(4K)
     {
         KEEP(*(.multiboot))
     }
 
-    .text : ALIGN(4K)
+    .text : AT(ADDR(.text) - KERNEL_MAP) ALIGN(4K)
     {
+        _stext = .;
         *(.text)
         *(.text.*)
         PROVIDE(_etext = .);
     }
 
-    .rodata : ALIGN(4K)
+    .rodata : AT(ADDR(.rodata) - KERNEL_MAP) ALIGN(4K)
     {
         *(.rodata)
         *(.rodata.*)
     }
 
-    .data : ALIGN(4K)
+    .data : AT(ADDR(.data) - KERNEL_MAP) ALIGN(4K)
     {
         *(.data)
         *(.data.*)
     }
 
     /* Sección específica para tablas de páginas - dentro del rango mapeado */
-    .paging : ALIGN(4K)
+    .paging : AT(ADDR(.paging) - KERNEL_MAP) ALIGN(4K)
     {
         *(.paging)
     }
 
-    .bss : ALIGN(4K)
+    .bss : AT(ADDR(.bss) - KERNEL_MAP) ALIGN(4K)
     {
         *(COMMON)
         *(.bss)
         *(.bss.*)
     }
 
-    /* Definir símbolo _end para el bump_allocator */
+    /* The kernel heap follows it (mm_kernel_heap_start()). */
     _end = .;
-    /*
-     * The image runs at its physical address and every process root maps it
-     * below the first user page (mm_user_va_start(), 4 MiB): it must end there.
-     */
-    ASSERT(_end <= 0x400000, "kernel image reaches the user address space (4 MiB)")
+    ASSERT(_end - KERNEL_MAP <= KERNEL_IMAGE_SIZE, "kernel image larger than its boot mapping")
 
     /DISCARD/ :
     {

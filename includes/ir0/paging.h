@@ -173,12 +173,6 @@ int map_user_page(uintptr_t virtual_addr, uintptr_t physical_addr, uint64_t flag
 int map_user_region_in_directory(address_space_root_t root, uintptr_t virtual_start, size_t size, uint64_t flags);
 
 /*
- * Supervisor-only identity map of [start, end), executable: the kernel image,
- * which IRQ and syscall entry run with a process root loaded.
- */
-int map_supervisor_identity_low(address_space_root_t root, uint64_t start, uint64_t end);
-
-/*
  * Change final permissions of already mapped user pages without remapping.
  * Granting PAGE_EXEC also syncs the instruction cache (paging_sync_icache_user).
  */

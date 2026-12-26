@@ -115,8 +115,8 @@ void boot_memory_init(void)
 		panic("PMM: architecture boot-memory inventory unavailable");
 
 	/*
-	 * Pin the boot address-space root while still on the identity map from the
-	 * assembly bootstrap; process roots copy its kernel half.
+	 * Pin the boot address-space root, the one the assembly bootstrap made;
+	 * process roots copy its kernel half.
 	 */
 	paging_pin_kernel_address_space(paging_current_address_space());
 	/* The vmap window, before the first process root copies the kernel half. */

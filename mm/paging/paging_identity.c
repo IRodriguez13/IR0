@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: paging_identity.c
- * Description: Supervisor identity maps (4 KiB, 2 MiB, Device) and user page-table reclaim.
+ * Description: User page-table reclaim.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -15,31 +15,6 @@
 #include <ir0/page_table_pool.h>
 #include <ir0/paging.h>
 #include "paging_internal.h"
-
-int map_supervisor_identity_low(address_space_root_t root, uint64_t start,
-				uint64_t end)
-{
-    uint64_t va;
-
-    if (!root || end <= start)
-        return -1;
-
-    start &= ~(uint64_t)(PAGE_SIZE_4KB - 1);
-    end = (end + PAGE_SIZE_4KB - 1) & ~(uint64_t)(PAGE_SIZE_4KB - 1);
-
-    for (va = start; va < end; va += PAGE_SIZE_4KB)
-    {
-        /*
-         * IRQ/syscall entry runs kernel text under process address-space root; omit execute-never on
-         * the identity map (Linux keeps kernel text executable in every mm).
-         */
-        if (map_page_in_directory(root, va, va,
-                                  PAGE_PRESENT | PAGE_RW | PAGE_EXEC) != 0)
-            return -1;
-    }
-
-    return 0;
-}
 
 void paging_reclaim_user_tables(address_space_root_t root)
 {
