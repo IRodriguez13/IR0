@@ -18,8 +18,13 @@
 #include <ir0/timekeeping.h>
 #include <stdint.h>
 
+/*
+ * Who waits for the time without sleeping reads the clock: with interrupts
+ * on, the tick that has come in the meantime is taken here.
+ */
 uint64_t timer_read(void)
 {
+	wasm_irq_poll();
 	return host_clock_ns();
 }
 

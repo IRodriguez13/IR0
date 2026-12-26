@@ -190,8 +190,9 @@ static uint64_t ktest_next_tick_counter(void)
 {
 	uint64_t tick = clock_get_tick_count();
 
+	/* A CPU that cannot be interrupted anywhere (wasm) is here. */
 	while (clock_get_tick_count() == tick)
-		;
+		(void)timer_read();
 	return timer_read();
 }
 

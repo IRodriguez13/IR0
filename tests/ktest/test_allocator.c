@@ -15,6 +15,7 @@
 #include <tests/ktest/ktest_harness.h>
 #include <ir0/boot_memory.h>
 #include <ir0/clock.h>
+#include <ir0/cpu.h>
 #include <ir0/kmem.h>
 #include <ir0/mm_port.h>
 #include <ir0/page_table_pool.h>
@@ -157,7 +158,8 @@ void ktest_allocator_stats(void)
  * reads spent. The test needs the CPU held on purpose (it simulates a long
  * heap critical section), so this is a bounded loop of clock reads, not a
  * wait. Calibration and the hook use the same loop, so a count measured
- * with IRQs on spans the same wall time inside the hook.
+ * with IRQs on spans the same wall time inside the hook. A CPU that cannot be
+ * interrupted anywhere (wasm) takes its tick at timer_read().
  */
 static unsigned long heap_spin_ticks(unsigned long limit)
 {
@@ -166,6 +168,7 @@ static unsigned long heap_spin_ticks(unsigned long limit)
 
 	for (n = 0; n < limit; n++)
 	{
+		(void)timer_read();
 		if (clock_get_tick_count() != start)
 			break;
 	}

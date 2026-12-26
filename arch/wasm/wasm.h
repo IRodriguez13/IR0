@@ -40,3 +40,5 @@ int wasm_disks_init(void);
  * @frame or, of the kernel, NULL. Interrupts are off. */
 int wasm_irq_pending(void);
 void wasm_irq_run(void *frame);
+/* Take what is pending, if interrupts are on. */
+void wasm_irq_poll(void);

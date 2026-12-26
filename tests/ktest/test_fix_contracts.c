@@ -573,7 +573,9 @@ void ktest_user_root_holds_no_kernel_page(void)
 	KASSERT_EQ(is_page_mapped_in_directory(root, heap, NULL), 0);
 	KASSERT_EQ(is_page_mapped_in_directory(root, heap + mm_kernel_heap_size(),
 					       NULL), 0);
-	KASSERT(mm_kernel_heap_start() > mm_user_va_end());
+	/* Without a kernel half the two are not one address space. */
+	KASSERT(!mm_kernel_half_root() ||
+		mm_kernel_heap_start() > mm_user_va_end());
 	mm_destroy_user_root(root);
 	KTEST_END();
 }

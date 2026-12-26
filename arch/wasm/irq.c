@@ -101,6 +101,12 @@ void enable_interrupts(void)
 	}
 }
 
+void wasm_irq_poll(void)
+{
+	if (this_wasm_cpu()->irqs_on && wasm_irq_pending())
+		enable_interrupts();
+}
+
 void disable_interrupts(void)
 {
 	this_wasm_cpu()->irqs_on = 0;

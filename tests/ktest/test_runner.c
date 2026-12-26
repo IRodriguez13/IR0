@@ -14,6 +14,8 @@
 
 #include <tests/ktest/ktest_harness.h>
 #include <tests/ktest/ktest_decl.h>
+#include <asm/elf.h>
+#include <linux/elf-em.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/serial_io.h>
 #include <ir0/process.h>
@@ -33,6 +35,7 @@ struct ktest_case {
 	void (*fn)(void);
 	const char *name;
 	int needs_process;
+	int x86_only;		/* it builds an x86-64 frame, or drives a PC part */
 };
 
 static const struct ktest_case ktest_cases[] = {
@@ -134,7 +137,7 @@ static const struct ktest_case ktest_cases[] = {
 	  "devfs_disk_partition_bounds", 1 },
 	{ ktest_gpt_partition_table, "gpt_partition_table", 1 },
 	{ ktest_cred_access_contract, "cred_access_contract", 1 },
-	{ ktest_devfs_hci_open_contract, "devfs_hci_open_contract", 1 },
+	{ ktest_devfs_hci_open_contract, "devfs_hci_open_contract", 1, 1 },
 	{ ktest_disk_linux_name_contract, "disk_linux_name_contract", 1 },
 	{ ktest_hci_socket_contract, "hci_socket_contract", 1 },
 	{ ktest_usb_root_hub, "usb_root_hub", 1 },
@@ -156,7 +159,7 @@ static const struct ktest_case ktest_cases[] = {
 	{ ktest_reclaim_freed_page_tables_safely,
 	  "reclaim_freed_page_tables_safely", 1 },
 	{ ktest_signal_segv_deliver_irq_frame,
-	  "signal_segv_deliver_irq_frame", 1 },
+	  "signal_segv_deliver_irq_frame", 1, 1 },
 	{ ktest_brk_post_exec, "brk_post_exec", 1 },
 	{ ktest_brk_linux_fail_returns_current,
 	  "brk_linux_fail_returns_current", 1 },
@@ -292,6 +295,14 @@ int kernel_test_run_all(void)
 			klog_print(" - ");
 			klog_print(tc->name ? tc->name : "unknown");
 			klog_print(" # SKIP need process\n");
+			continue;
+		}
+		if (tc->x86_only && !elf_machine_supported(EM_X86_64)) {
+			klog_print("ok ");
+			ktest_print_decimal((uint32_t)(idx + 1));
+			klog_print(" - ");
+			klog_print(tc->name);
+			klog_print(" # SKIP x86-64 only\n");
 			continue;
 		}
 		tc->fn();
