@@ -9,7 +9,7 @@ use crate::heap::KVec;
 use crate::net::{NetDev, PacketBuf};
 use crate::ipv4::TxOpt;
 use crate::socket::{
-    self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_MTU_DISCOVER,
+    self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_ICMP, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_DONTFRAG, IPV6_MTU, IPV6_MTU_DISCOVER,
     IPV6_PKTINFO, IPV6_RECVERR, IPV6_RECVPKTINFO, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT,
     IP_PMTUDISC_WANT, IP_RECVERR, IP_RECVTOS, IP_TOS, IP_TTL, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
 };
@@ -316,7 +316,7 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, proto: u8, payload: &[u8], opt: TxOpt
     if dst.is_v4mapped() {
         crate::ipv4::send(dev, dst.v4_addr(), proto, payload, opt)
     } else {
-        crate::ipv6::send(dev, src, dst, proto, payload, opt.ttl)
+        crate::ipv6::send(dev, src, dst, proto, payload, opt)
     }
 }
 
@@ -476,14 +476,29 @@ pub struct Inet6Opt {
     hops: i32,
     tclass: u8,
     pmtudisc: u8,
+    dontfrag: bool,
+    /// IPV6_MTU: the largest packet it sends unfragmented (0: the path's).
+    frag_size: usize,
 }
+
+/// Linux IPV6_MIN_MTU.
+pub const IPV6_MIN_MTU: usize = 1280;
 
 /// Linux ipv6_devconf hop_limit.
 pub const HOP_LIMIT_DEFAULT: u8 = 64;
 
 impl Inet6Opt {
     pub const fn new() -> Self {
-        Self { v6only: false, recverr: false, rxpktinfo: false, hops: -1, tclass: 0, pmtudisc: IP_PMTUDISC_WANT }
+        Self {
+            v6only: false,
+            recverr: false,
+            rxpktinfo: false,
+            hops: -1,
+            tclass: 0,
+            pmtudisc: IP_PMTUDISC_WANT,
+            dontfrag: false,
+            frag_size: 0,
+        }
     }
 
     /// Linux do_ipv6_setsockopt(). IPV6_V6ONLY changes only while the
@@ -501,6 +516,9 @@ impl Inet6Opt {
             IPV6_MTU_DISCOVER => {
                 self.pmtudisc = u8::try_from(v).ok().filter(|m| *m <= IP_PMTUDISC_OMIT).ok_or(EINVAL)?;
             }
+            IPV6_DONTFRAG => self.dontfrag = v != 0,
+            IPV6_MTU if v != 0 && (v as usize) < IPV6_MIN_MTU => return Err(EINVAL),
+            IPV6_MTU => self.frag_size = v as usize,
             _ => return Err(ENOPROTOOPT),
         }
         Ok(())
@@ -515,6 +533,7 @@ impl Inet6Opt {
             IPV6_UNICAST_HOPS => self.hops,
             IPV6_TCLASS => i32::from(self.tclass),
             IPV6_MTU_DISCOVER => i32::from(self.pmtudisc),
+            IPV6_DONTFRAG => i32::from(self.dontfrag),
             _ => return Err(ENOPROTOOPT),
         };
         put_int(out, v)
@@ -522,7 +541,7 @@ impl Inet6Opt {
 
     /// What its packets carry; the hop limit 0 is the default.
     pub fn tx(&self) -> TxOpt {
-        TxOpt { ttl: self.hops.max(0) as u8, tos: self.tclass, pmtudisc: self.pmtudisc }
+        TxOpt { ttl: self.hops.max(0) as u8, tos: self.tclass, pmtudisc: self.pmtudisc, dontfrag: self.dontfrag, frag_size: self.frag_size }
     }
 
     /// Linux ip6_datagram_recv_ctl() of `d`: IPV6_PKTINFO (struct
@@ -605,7 +624,7 @@ impl DgramOpt {
 
     /// What its packets carry.
     pub fn tx(&self) -> TxOpt {
-        TxOpt { ttl: self.ttl, tos: self.tos, pmtudisc: self.pmtudisc }
+        TxOpt { ttl: self.ttl, tos: self.tos, pmtudisc: self.pmtudisc, ..TxOpt::KERNEL }
     }
 
     /// Linux ip_cmsg_recv() of `d`: IP_PKTINFO (struct in_pktinfo), then

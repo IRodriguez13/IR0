@@ -5,18 +5,22 @@
 //! Addresses are [`Ip`], 16 bytes as on the wire. The addresses of the
 //! interfaces are net/addrconf.rs, ICMPv6 net/icmpv6.rs, the neighbours
 //! net/ndisc.rs and net/arp.rs. Traffic to an address of this host goes
-//! by lo. Received fragments are reassembled (net/reassembly.rs); none
-//! are sent.
+//! by lo. Received fragments are reassembled (net/reassembly.rs); what
+//! exceeds the MTU is sent in fragments.
 
 use crate::addrconf;
 use crate::icmpv6;
 use crate::errno::{Result, EEXIST, EINVAL, EMSGSIZE};
 use crate::heap::KVec;
 use crate::inet::{Ip, HOP_LIMIT_DEFAULT};
+use crate::ipv4::TxOpt;
 use crate::net::{self, NetDev, PacketBuf};
+use crate::socket::IP_PMTUDISC_PROBE;
 use crate::sync::SpinLock;
 
 pub const HDR_LEN: usize = 40;
+/// The fragment header (RFC 8200 4.5).
+const FRAG_HDR_LEN: usize = 8;
 /// The largest payload length the header says (no jumbograms).
 pub const MAX_PAYLOAD: usize = 65535;
 const NEXTHDR_HOP: u8 = 0;
@@ -387,22 +391,65 @@ fn input(dev: NetDev, pkt: &[u8], whole: bool) {
     }
 }
 
-/// Linux ip6_xmit(): the header and the link. `hops` 0 is the default hop
-/// limit. No fragments: a packet larger than the device's MTU is EMSGSIZE.
-pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], hops: u8) -> Result {
-    if payload.len() > MAX_PAYLOAD || HDR_LEN + payload.len() > mtu(dev) {
+/// Linux ip6_setup_cork(): the largest packet `opt` sends unfragmented
+/// by `dev`: the device's MTU for IPV6_PMTUDISC_PROBE and above, else the
+/// path's, IPV6_MTU lowering either.
+fn tx_mtu(dev: NetDev, opt: &TxOpt) -> usize {
+    let mtu = if opt.pmtudisc >= IP_PMTUDISC_PROBE { dev.mtu() } else { mtu(dev) };
+    if opt.frag_size != 0 && opt.frag_size < mtu { opt.frag_size } else { mtu }
+}
+
+/// Linux ip6_xmit(), __ip6_append_data() and ip6_fragment(): the header
+/// and the link, with the hop limit of `opt` (0: the default). What
+/// exceeds the MTU goes in fragments (RFC 8200 4.5) of 8-byte multiples,
+/// one id for all, unless IPV6_DONTFRAG or IPV6_MTU_DISCOVER forbid it:
+/// EMSGSIZE then.
+pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], opt: TxOpt) -> Result {
+    if payload.len() > MAX_PAYLOAD {
         return Err(EMSGSIZE);
     }
-    let mut pkt = PacketBuf::zeroed(HDR_LEN + payload.len())?;
-    let b = pkt.as_mut_slice();
+    let mtu = tx_mtu(dev, &opt);
+    let room = (mtu.saturating_sub(HDR_LEN) & !7).saturating_sub(FRAG_HDR_LEN);
+    let whole = HDR_LEN + payload.len() <= mtu;
+    if !whole && (opt.dontfrag || !opt.may_fragment() || room == 0) {
+        return Err(EMSGSIZE);
+    }
+    let hop = next_hop(dev, dst);
+    let hops = if opt.ttl == 0 { HOP_LIMIT_DEFAULT } else { opt.ttl };
+    if whole {
+        let mut pkt = PacketBuf::zeroed(HDR_LEN + payload.len())?;
+        let b = pkt.as_mut_slice();
+        put_header(b, src, dst, next, hops, payload.len());
+        b[HDR_LEN..].copy_from_slice(payload);
+        return crate::arp::output6(dev, hop, pkt);
+    }
+    let id = crate::random::get_u32();
+    let mut offset = 0;
+    while offset < payload.len() {
+        let chunk = room.min(payload.len() - offset);
+        let more = offset + chunk < payload.len();
+        let mut pkt = PacketBuf::zeroed(HDR_LEN + FRAG_HDR_LEN + chunk)?;
+        let b = pkt.as_mut_slice();
+        put_header(b, src, dst, NEXTHDR_FRAGMENT, hops, FRAG_HDR_LEN + chunk);
+        let f = &mut b[HDR_LEN..HDR_LEN + FRAG_HDR_LEN];
+        f[0] = next;
+        f[2..4].copy_from_slice(&(offset as u16 | u16::from(more)).to_be_bytes());
+        f[4..8].copy_from_slice(&id.to_be_bytes());
+        b[HDR_LEN + FRAG_HDR_LEN..].copy_from_slice(&payload[offset..offset + chunk]);
+        crate::arp::output6(dev, hop, pkt)?;
+        offset += chunk;
+    }
+    Ok(())
+}
+
+/// The IPv6 header of a packet of `len` bytes of payload at `b`.
+fn put_header(b: &mut [u8], src: Ip, dst: Ip, next: u8, hops: u8, len: usize) {
     b[0] = 0x60;
-    b[4..6].copy_from_slice(&(payload.len() as u16).to_be_bytes());
+    b[4..6].copy_from_slice(&(len as u16).to_be_bytes());
     b[6] = next;
-    b[7] = if hops == 0 { HOP_LIMIT_DEFAULT } else { hops };
+    b[7] = hops;
     b[8..24].copy_from_slice(&src.0);
     b[24..40].copy_from_slice(&dst.0);
-    b[HDR_LEN..].copy_from_slice(payload);
-    crate::arp::output6(dev, next_hop(dev, dst), pkt)
 }
 
 /// The neighbour what goes to `dst` by `dev` is sent to: the route's

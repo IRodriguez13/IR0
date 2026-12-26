@@ -160,22 +160,26 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
     }
 }
 
-/// What a socket puts in the headers it sends (Linux inet_sock): its TTL
-/// (0: the default), TOS and IP_MTU_DISCOVER mode.
+/// What a socket puts in the headers it sends (Linux inet_sock,
+/// ipv6_pinfo): its TTL or hop limit (0: the default), TOS or traffic
+/// class, IP_MTU_DISCOVER or IPV6_MTU_DISCOVER mode, and for IPv6
+/// IPV6_DONTFRAG and the IPV6_MTU that caps the path's (0: none).
 #[derive(Clone, Copy)]
 pub struct TxOpt {
     pub ttl: u8,
     pub tos: u8,
     pub pmtudisc: u8,
+    pub dontfrag: bool,
+    pub frag_size: usize,
 }
 
 impl TxOpt {
     /// What the kernel's own packets carry: fragments, never DF.
-    pub const KERNEL: Self = Self { ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_DONT };
+    pub const KERNEL: Self = Self { ttl: 0, tos: 0, pmtudisc: IP_PMTUDISC_DONT, dontfrag: false, frag_size: 0 };
 
-    /// Linux ip_sk_ignore_df(): whether a packet larger than the MTU is
-    /// fragmented here rather than refused.
-    fn may_fragment(&self) -> bool {
+    /// Linux ip_sk_ignore_df(), ip6_sk_ignore_df(): whether a packet
+    /// larger than the MTU is fragmented here rather than refused.
+    pub fn may_fragment(&self) -> bool {
         self.pmtudisc < IP_PMTUDISC_DO || self.pmtudisc == IP_PMTUDISC_OMIT
     }
 

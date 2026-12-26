@@ -9,14 +9,15 @@ use core::marker::PhantomData;
 use crate::errno::{Result, EADDRINUSE, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN, EPIPE};
 use crate::heap::KVec;
 use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
-use crate::net;
+use crate::net::{self, PacketBuf};
 use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_INET, AF_INET6, AF_UNSPEC, IPV6_MTU, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
 
 /// Datagrams a socket keeps before it drops new ones.
 const RX_MAX: usize = 32;
-/// The largest datagram sent: one Ethernet frame (IR0 does not fragment).
-const PKT_MAX: usize = 1472;
+/// The largest datagram sendmsg() takes (Linux udp_sendmsg()); IP refuses
+/// what does not fit its length field.
+const MSG_MAX: usize = 0xffff;
 /// The largest datagram received: what a UDP length can say, reassembled.
 const RX_PKT_MAX: usize = u16::MAX as usize - 8;
 /// /proc/net/udp states: Linux TCP_ESTABLISHED, TCP_CLOSE.
@@ -250,11 +251,11 @@ impl<F: Family> Proto for UdpSock<F> {
             return Err(EINVAL);
         }
         let len = msg.len();
-        if len > PKT_MAX {
+        if len > MSG_MAX {
             return Err(EMSGSIZE);
         }
-        let mut buf = [0u8; PKT_MAX];
-        msg.read(&mut buf[..len])?;
+        let mut buf = PacketBuf::zeroed(len)?;
+        msg.read(buf.as_mut_slice())?;
         let (dst, sport, tx) = self.with(sock, |t, me| {
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             if u.shutdown & SHUT_SEND != 0 {
@@ -270,7 +271,7 @@ impl<F: Family> Proto for UdpSock<F> {
         })?;
         let to = inet::route_dst(dst.ip, F::V6, v6only)?;
         let dev = inet::route(to).ok_or(ENETUNREACH)?;
-        crate::udp::send(dev, to, sport, dst.port, &buf[..len], tx)?;
+        crate::udp::send(dev, to, sport, dst.port, buf.as_slice(), tx)?;
         Ok(len)
     }
 

@@ -13,7 +13,9 @@ use crate::sync::SpinLock;
 
 pub const IPPROTO_UDP: u8 = 17;
 const HDR_LEN: usize = 8;
+/// What fits the length field of IPv4 and of IPv6.
 const MAX_PAYLOAD: usize = 65535 - 20 - HDR_LEN;
+const MAX_PAYLOAD6: usize = crate::ipv6::MAX_PAYLOAD - HDR_LEN;
 const NHANDLERS: usize = 8;
 const CODE_PORT_UNREACH: u8 = 3;
 
@@ -100,7 +102,7 @@ pub fn rcv6(dev: NetDev, dgram: &[u8], src: Ip, dst: Ip, tclass: u8) -> bool {
 /// Linux udp_sendmsg(), udpv6_sendmsg() for a flow: header, checksum and
 /// the IP of `dst`'s family.
 pub fn send(dev: NetDev, dst: Ip, sport: u16, dport: u16, data: &[u8], opt: TxOpt) -> Result {
-    if data.len() > MAX_PAYLOAD {
+    if data.len() > if dst.is_v4mapped() { MAX_PAYLOAD } else { MAX_PAYLOAD6 } {
         return Err(EMSGSIZE);
     }
     let len = HDR_LEN + data.len();

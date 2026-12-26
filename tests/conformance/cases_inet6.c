@@ -1647,3 +1647,124 @@ int inet6_raw_icmpv6(void)
 	EXPECT(S1(SYS_close, udp), 0);
 	return CONF_PASS;
 }
+
+#define IPV6_DONTFRAG_ 62
+#define IPV6_MTU_DISCOVER_ 23
+#define IPV6_PMTUDISC_DONT_ 0
+#define IPV6_PMTUDISC_DO_ 2
+#define IPV6_PMTUDISC_PROBE_ 3
+#define IPV6_PMTUDISC_OMIT_ 5
+#define FRAG_SEND_LEN 3000
+#define FRAG_PIECE 1232
+
+/*
+ * The fragments of one datagram from port @sport that @pk saw: 0 when
+ * they are 0, 1232 and 2464 bytes in, of the same id, the last without M,
+ * each within 1280 bytes of IPv6.
+ */
+static long seen_fragments(long pk, uint16_t sport)
+{
+	static uint8_t in[2048];
+	uint32_t id = 0;
+	int next = 0;
+	long n;
+
+	while (next < 3 && (n = recv_wait(pk, in, sizeof(in))) > 0)
+	{
+		const uint8_t *ip = in + 14;
+		const uint8_t *fh = ip + 40;
+		uint32_t off;
+		uint32_t fid;
+
+		if (n < 14 + 48 || ip[6] != NEXTHDR_FRAGMENT_ || fh[0] != IPPROTO_UDP)
+			continue;
+		off = (uint32_t)(fh[2] << 8 | (fh[3] & 0xf8));
+		fid = (uint32_t)fh[4] << 24 | (uint32_t)fh[5] << 16 | (uint32_t)fh[6] << 8 | fh[7];
+		if (off == 0 && __builtin_bswap16(*(const uint16_t *)(fh + 8)) != sport)
+			continue;
+		if (off != (uint32_t)next * FRAG_PIECE || n - 14 > 1280 || (next && fid != id) ||
+		    (fh[3] & 1) != (next < 2))
+			return -1000 - next;
+		id = fid;
+		next++;
+	}
+	return next == 3 ? 0 : -1;
+}
+
+/*
+ * IPv6 fragments on send (Linux ip6_fragment(), __ip6_append_data()): a
+ * UDP datagram above the path MTU (IPV6_MTU caps it, from 1280) goes in
+ * fragments of 1232 bytes, 8-byte aligned, and arrives whole. IPV6_DONTFRAG,
+ * or IPV6_MTU_DISCOVER DO or PROBE, make it EMSGSIZE instead; DONT and
+ * OMIT fragment. A raw ICMPv6 echo request fragments the same way.
+ */
+int inet6_udp_frag_send(void)
+{
+	static uint8_t dg[FRAG_SEND_LEN];
+	static uint8_t got[FRAG_SEND_LEN + 16];
+	struct sockaddr_in6 to = lo6(0);
+	struct sockaddr_in6 me;
+	struct sockaddr_in6 from;
+	int v;
+	long rx;
+	long tx;
+	long pk;
+	long raw;
+
+	for (v = 0; v < FRAG_SEND_LEN; v++)
+		dg[v] = (uint8_t)(v * 13 + 1);
+	OK(rx, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, rx, &to, sizeof(to)), 0);
+	EXPECT(name6(rx, &to, 0), 0);
+	OK(tx, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	v = 1000;
+	EXPECT_ERR(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_MTU_, &v, sizeof(v)), EINVAL);
+	v = 1280;
+	EXPECT(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_MTU_, &v, sizeof(v)), 0);
+	OK(pk, S3(SYS_socket, PF_PACKET_, SOCK_RAW | SOCK_NONBLOCK, __builtin_bswap16(ETH_P_IPV6_)));
+	EXPECT(S6(SYS_sendto, tx, dg, sizeof(dg), 0, &to, sizeof(to)), (long)sizeof(dg));
+	EXPECT(name6(tx, &me, 0), 0);
+	EXPECT(recv6_from(rx, got, sizeof(got), &from), (long)sizeof(dg));
+	CHECK(rt_memeq(got, dg, sizeof(dg)));
+	EXPECT(seen_fragments(pk, (uint16_t)port_of(&me)), 0);
+
+	EXPECT(int_opt6(tx, IPV6_DONTFRAG_), 0);
+	v = 1;
+	EXPECT(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_DONTFRAG_, &v, sizeof(v)), 0);
+	EXPECT(int_opt6(tx, IPV6_DONTFRAG_), 1);
+	EXPECT_ERR(S6(SYS_sendto, tx, dg, sizeof(dg), 0, &to, sizeof(to)), EMSGSIZE);
+	EXPECT(S6(SYS_sendto, tx, dg, FRAG_PIECE, 0, &to, sizeof(to)), FRAG_PIECE);
+	EXPECT(recv6_from(rx, got, sizeof(got), &from), FRAG_PIECE);
+	v = 0;
+	EXPECT(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_DONTFRAG_, &v, sizeof(v)), 0);
+	for (v = IPV6_PMTUDISC_DONT_; v <= IPV6_PMTUDISC_OMIT_; v++)
+	{
+		long want = v == IPV6_PMTUDISC_DO_ || v == IPV6_PMTUDISC_PROBE_ || v == 4 ?
+			    -EMSGSIZE : (long)sizeof(dg);
+
+		EXPECT(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_MTU_DISCOVER_, &v, sizeof(v)), 0);
+		EXPECT(S6(SYS_sendto, tx, dg, sizeof(dg), 0, &to, sizeof(to)), want);
+		if (want > 0)
+			EXPECT(recv6_from(rx, got, sizeof(got), &from), (long)sizeof(dg));
+	}
+	EXPECT_ERR(S5(SYS_setsockopt, tx, SOL_IPV6_, IPV6_MTU_DISCOVER_, &v, sizeof(v)), EINVAL);
+
+	/* A raw echo request of 3000 bytes: fragments, then the reply whole. */
+	OK(raw, S3(SYS_socket, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6));
+	v = 1280;
+	EXPECT(S5(SYS_setsockopt, raw, SOL_IPV6_, IPV6_MTU_, &v, sizeof(v)), 0);
+	memset(dg, 0, 8);
+	dg[0] = ICMPV6_ECHO_REQUEST_;
+	dg[4] = 0x56;
+	dg[7] = 9;
+	to.sin6_port = 0;
+	EXPECT(S6(SYS_sendto, raw, dg, sizeof(dg), 0, &to, sizeof(to)), (long)sizeof(dg));
+	EXPECT(raw6_next(raw, got, sizeof(got), ICMPV6_ECHO_REQUEST_), (long)sizeof(dg));
+	CHECK(got[0] == ICMPV6_ECHO_REPLY_ && got[4] == 0x56 && got[7] == 9);
+	CHECK(rt_memeq(got + 8, dg + 8, sizeof(dg) - 8));
+	EXPECT(S1(SYS_close, raw), 0);
+	EXPECT(S1(SYS_close, pk), 0);
+	EXPECT(S1(SYS_close, tx), 0);
+	EXPECT(S1(SYS_close, rx), 0);
+	return CONF_PASS;
+}

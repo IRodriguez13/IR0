@@ -31,7 +31,7 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, msg: &mut [u8], hops: u8) {
     msg[2..4].fill(0);
     let sum = ipv6::l4_checksum(NEXTHDR_ICMP, msg, &src, &dst);
     msg[2..4].copy_from_slice(&sum.to_be_bytes());
-    let _ = ipv6::send(dev, src, dst, NEXTHDR_ICMP, msg, hops);
+    let _ = ipv6::send(dev, src, dst, NEXTHDR_ICMP, msg, crate::ipv4::TxOpt { ttl: hops, ..crate::ipv4::TxOpt::KERNEL });
 }
 
 /// A message for us from `src` to `dst` that came with traffic class
