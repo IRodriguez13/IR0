@@ -2,6 +2,7 @@
 
 #include "test_harness.h"
 
+#include <ir0/page.h>
 #include <ir0/tlb_sync.h>
 
 static uintptr_t active_root;
@@ -61,11 +62,11 @@ void tlb_shootdown_all(uint64_t cpus)
 
 void test_tlb_sync_up_contract(void)
 {
-	address_space_root_t local = (address_space_root_t)(uintptr_t)0x1000;
-	address_space_root_t foreign = (address_space_root_t)(uintptr_t)0x2000;
+	address_space_root_t local = phys_to_virt(0x1000);
+	address_space_root_t foreign = phys_to_virt(0x2000);
 
 	TEST_BEGIN("address-space-aware UP TLB synchronization");
-	active_root = (uintptr_t)local;
+	active_root = virt_to_phys(local);
 	page_invalidations = 0;
 	full_invalidations = 0;
 

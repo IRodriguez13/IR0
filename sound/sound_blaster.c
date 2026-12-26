@@ -25,6 +25,7 @@
 #include <ir0/resource_registry.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/irq.h>
+#include <ir0/page.h>
 #include <ir0/spinlock.h>
 #include <ir0/audio.h>
 #include <asm/io.h>
@@ -382,7 +383,7 @@ static void sb16_speaker_off(void)
 
 /*
  * sb16_setup_dma_8bit - Configure DMA channel 1 for 8-bit playback.
- * Buffer must be below 16MB physical (kernel heap is identity-mapped).
+ * @buffer_addr is a physical address below 16 MiB (8237 page register).
  */
 static void sb16_setup_dma_8bit(uint32_t buffer_addr, uint16_t length)
 {
@@ -455,7 +456,7 @@ static int sb16_play_pcm(const void *data, uint32_t size, uint32_t sample_rate)
     len = (uint16_t)size;
     /* Single-cycle DSP count is (bytes - 1); DMA helper accepts byte length. */
     dsp_count = (uint16_t)(len - 1u);
-    phys = (uint32_t)(uintptr_t)sb16_pcm_buf[buf_idx];
+    phys = (uint32_t)virt_to_phys(sb16_pcm_buf[buf_idx]);
     sb16_setup_dma_8bit(phys, len);
 
     if (!sb16_dsp_write(SB16_DSP_PLAY_8BIT))

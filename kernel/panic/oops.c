@@ -47,7 +47,9 @@ int ir0_fault_sp_in_kstack_guard(uintptr_t sp)
 {
 	uint64_t in_slot;
 
-	if ((uint64_t)sp < IR0_KSTACK_VA_BASE)
+	if ((uint64_t)sp < IR0_KSTACK_VA_BASE ||
+	    (uint64_t)sp - IR0_KSTACK_VA_BASE >=
+		    (uint64_t)IR0_KSTACK_MAX_SLOTS * (uint64_t)IR0_KSTACK_SLOT_SIZE)
 		return 0;
 	/* The bottom page of every kstack slot is the unmapped guard. */
 	in_slot = ((uint64_t)sp - IR0_KSTACK_VA_BASE) %

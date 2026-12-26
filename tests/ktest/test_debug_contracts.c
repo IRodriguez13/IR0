@@ -23,6 +23,7 @@
 #include <linux/fs.h>
 #include <ir0/acpi_pm.h>
 #include <ir0/acpi_rsdp.h>
+#include <ir0/io.h>
 #include <ir0/blockdev.h>
 #include <ir0/buffer.h>
 #include <ir0/socket.h>
@@ -259,14 +260,17 @@ void ktest_sysfs_firmware_ir0_contract(void)
 void ktest_boot_snapshot_acpi_rsdp_contract(void)
 {
 	const struct ir0_boot_snapshot *snapshot;
+	const struct acpi_rsdp *rsdp;
 
 	KTEST_BEGIN("boot_snapshot_acpi_rsdp_contract");
 
 	snapshot = boot_memory_snapshot();
 	KASSERT(snapshot != NULL);
 	if (snapshot->acpi_rsdp != 0)
-		KASSERT(acpi_rsdp_valid((const struct acpi_rsdp *)(uintptr_t)
-					snapshot->acpi_rsdp));
+	{
+		rsdp = ioremap((uintptr_t)snapshot->acpi_rsdp, sizeof(*rsdp));
+		KASSERT(rsdp && acpi_rsdp_valid(rsdp));
+	}
 	if (ir0_acpi_pm_init() == 0)
 		KASSERT(snapshot->acpi_rsdp != 0);
 
