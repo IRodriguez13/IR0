@@ -34,6 +34,12 @@
 
 #define PS2_STATUS_PORT        0x64
 #define PS2_STATUS_OUTPUT_FULL 0x01
+/*
+ * What the bus reads where no controller answers: a PC with only USB input,
+ * or one whose firmware made an i8042 up until the kernel took the USB
+ * controller. It looks full for ever.
+ */
+#define PS2_STATUS_NOBODY      0xFF
 /* i8042: output buffer byte is from AUX (mouse) when set — Linux I8042_STR_AUXDATA */
 #define PS2_STATUS_AUXDATA     0x20
 
@@ -71,7 +77,8 @@ void keyboard_poll_ps2(void)
 		 */
 		flags = ir0_spin_lock_irqsave(&i8042_lock);
 		status = inb(PS2_STATUS_PORT);
-		if (status & PS2_STATUS_OUTPUT_FULL)
+		if (status != PS2_STATUS_NOBODY &&
+		    (status & PS2_STATUS_OUTPUT_FULL))
 		{
 			/*
 			 * Classify BEFORE reading would be ideal; i8042 latches
