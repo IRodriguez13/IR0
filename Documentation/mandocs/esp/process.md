@@ -71,29 +71,37 @@ wait del tracer sobre un no-hijo que termina.
 a un `struct nsproxy` con contador de referencias
 (`includes/ir0/nsproxy.h`) con un namespace de cada tipo; las tareas en
 los mismos namespaces lo comparten. `clone(2)`, `clone3(2)` y
-`unshare(2)` crean nuevos con `CLONE_NEWUTS`, `CLONE_NEWNS` y
-`CLONE_NEWPID`; todos requieren `CAP_SYS_ADMIN`.
+`unshare(2)` crean nuevos con `CLONE_NEWUTS`, `CLONE_NEWIPC`,
+`CLONE_NEWNS` y `CLONE_NEWPID`; todos requieren `CAP_SYS_ADMIN`.
 
 | Tipo | Dónde | Qué es propio del namespace |
 |------|-------|-----------------------------|
 | UTS | `kernel/sys/utsname.c` | nodename, domainname |
-| mount | `fs/vfs_mount.c` | la tabla de montajes, `/proc/<pid>/mounts`, `mountinfo`; los flags de propagación se guardan y se muestran |
-| pid | `kernel/process/pid_namespace.c` | los números: `task.pid` es el inicial, `pid_nrs[]` los de los niveles de abajo; cada syscall y `/proc` traducen al número del llamador |
+| IPC | `ipc/namespace.c` | las colas de mensajes, los conjuntos de semáforos y los segmentos de memoria compartida System V; un segmento adjuntado conserva su namespace |
+| mount | `fs/vfs_mount.c`, `fs/pnode.c` | la tabla de montajes, `/proc/<pid>/mounts`, `mountinfo`; los montajes y desmontajes se propagan entre pares y a los esclavos |
+| pid | `kernel/process/pid_namespace.c` | los números: `task.pid` es el inicial, `pid_nrs[]` los de los niveles de abajo; cada syscall traduce al número del llamador, `si_pid` es el del receptor, `/proc` muestra el de quien lo montó |
 
-La primera tarea de un pid namespace es su pid 1: adopta los huérfanos,
-descarta las señales sin handler (salvo `SIGKILL`/`SIGSTOP` desde un
-namespace ancestro), y al salir `zap_pid_ns_processes()` mata y cosecha
-al resto. `/proc/<pid>/ns/{mnt,pid,pid_for_children,uts}` se leen como
-`<tipo>:[inum]`; abiertos son archivos nsfs (`fs/nsfs.c`) que
-`setns(2)` une.
+La primera tarea de un pid namespace es su pid 1: adopta los huérfanos
+(un subreaper por encima del namespace no adopta ninguno), descarta las
+señales sin handler salvo que las bloquee (y salvo `SIGKILL`/`SIGSTOP`
+desde un namespace ancestro), y al salir `zap_pid_ns_processes()` mata y
+cosecha al resto. `/proc/<pid>/ns/{ipc,mnt,pid,pid_for_children,uts}` se
+leen como `<tipo>:[inum]`; abiertos o seguidos por `stat(2)` son
+archivos nsfs (`fs/nsfs.c`) que `setns(2)` une.
+
+Un montaje o desmontaje en un directorio de un montaje compartido ocurre
+en sus pares de todos los namespaces y en sus esclavos (Linux
+`propagate_mnt()`, `propagate_umount()`); `mount(2)` acepta `MS_BIND` y
+`MS_REC`, que deja afuera los montajes no enlazables. Los pares
+comparten un sistema de archivos: la misma ruta del backend es el mismo
+lugar bajo cada uno. Las tablas guardan rutas, así que donde el lugar
+está ocupado o tapado por un montaje debajo del par no se hace copia.
 
 Pendiente: `CLONE_NEWUSER` (`EINVAL`, user namespaces fuera de alcance),
-`CLONE_NEWIPC`, `CLONE_NEWNET`, `CLONE_NEWCGROUP`, `CLONE_NEWTIME`
-(`EINVAL`); los eventos de montaje no se propagan entre pares; `si_pid`
-desde otro pid namespace no se traduce; `/proc` muestra el pid namespace
-del lector, no el de quien montó; los subreapers no se limitan al
-namespace; `setns(2)` no acepta pidfd; `stat(2)` a través de un enlace
-ns no llega al inodo nsfs.
+`CLONE_NEWNET`, `CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; requiere
+una página vDSO por namespace y timers absolutos en sus relojes); las
+colas de mensajes POSIX, que IR0 no tiene; `setns(2)` no acepta pidfd;
+un montaje propagado no se apila ni se oculta bajo otro.
 
 ## 3. Flujo de datos
 

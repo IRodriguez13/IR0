@@ -83,29 +83,36 @@ tracer's wait on a non-child that exits.
 at a refcounted `struct nsproxy` (`includes/ir0/nsproxy.h`) holding one
 namespace of each kind; tasks in the same namespaces share it.
 `clone(2)`, `clone3(2)` and `unshare(2)` make new ones with
-`CLONE_NEWUTS`, `CLONE_NEWNS` and `CLONE_NEWPID`; every one needs
-`CAP_SYS_ADMIN`.
+`CLONE_NEWUTS`, `CLONE_NEWIPC`, `CLONE_NEWNS` and `CLONE_NEWPID`; every
+one needs `CAP_SYS_ADMIN`.
 
 | Kind | Where | What is per namespace |
 |------|-------|-----------------------|
 | UTS | `kernel/sys/utsname.c` | nodename, domainname |
-| mount | `fs/vfs_mount.c` | the mount table, `/proc/<pid>/mounts`, `mountinfo`; propagation flags are kept and shown |
-| pid | `kernel/process/pid_namespace.c` | the numbers: `task.pid` is the initial one, `pid_nrs[]` those of the levels below; the caller's numbers go in and out of every syscall and `/proc` |
+| IPC | `ipc/namespace.c` | the System V message queues, semaphore sets and shared memory segments; an attached segment keeps its namespace |
+| mount | `fs/vfs_mount.c`, `fs/pnode.c` | the mount table, `/proc/<pid>/mounts`, `mountinfo`; mounts and umounts propagate between peers and to slaves |
+| pid | `kernel/process/pid_namespace.c` | the numbers: `task.pid` is the initial one, `pid_nrs[]` those of the levels below; the caller's numbers go in and out of every syscall, `si_pid` is the receiver's, `/proc` shows its mounter's |
 
-The first task of a pid namespace is its pid 1: orphans go to it, it
-drops signals it has no handler for (but `SIGKILL`/`SIGSTOP` from an
+The first task of a pid namespace is its pid 1: orphans go to it (a
+subreaper above the namespace takes none), it drops signals it has no
+handler for unless it blocks them (but `SIGKILL`/`SIGSTOP` from an
 ancestor namespace), and when it exits `zap_pid_ns_processes()` kills
-and reaps the rest. `/proc/<pid>/ns/{mnt,pid,pid_for_children,uts}`
-read as `<kind>:[inum]`; opened, they are nsfs files (`fs/nsfs.c`) that
-`setns(2)` joins.
+and reaps the rest. `/proc/<pid>/ns/{ipc,mnt,pid,pid_for_children,uts}`
+read as `<kind>:[inum]`; opened or followed by `stat(2)`, they are nsfs
+files (`fs/nsfs.c`) that `setns(2)` joins.
+
+A mount or umount on a directory of a shared mount happens on its peers
+in every namespace and on its slaves (Linux `propagate_mnt()`,
+`propagate_umount()`); `mount(2)` takes `MS_BIND` and `MS_REC`, which
+leaves out unbindable mounts. Peers share a filesystem: the same backend
+path is the same place under each. The tables hold paths, so where the
+place is taken or covered by a mount below the peer no copy is made.
 
 Not yet: `CLONE_NEWUSER` (`EINVAL`, user namespaces are out of scope),
-`CLONE_NEWIPC`, `CLONE_NEWNET`, `CLONE_NEWCGROUP`, `CLONE_NEWTIME`
-(`EINVAL`); mount events do not propagate between peers; `si_pid` from
-another pid namespace is not translated; `/proc` shows the reader's pid
-namespace, not the mounter's; subreapers are not limited to the
-namespace; `setns(2)` takes no pidfd; `stat(2)` through an ns link does
-not reach the nsfs inode.
+`CLONE_NEWNET`, `CLONE_NEWCGROUP`, `CLONE_NEWTIME` (`EINVAL`; it needs a
+vDSO page per namespace and absolute timers in its clocks); POSIX
+message queues, which IR0 does not have; `setns(2)` takes no pidfd; a
+propagated mount does not stack or hide under another one.
 
 ## 3. Data flow
 
