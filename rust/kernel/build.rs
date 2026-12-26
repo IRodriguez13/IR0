@@ -53,6 +53,8 @@ fn main() {
         .args(isa_includes("include/uapi"))
         .arg(format!("--target={clang_target}"))
         .arg("-ffreestanding")
+        // bindgen leaves out what is hidden, clang's default for WebAssembly.
+        .arg("-fvisibility=default")
         .arg("-I/usr/lib/gcc/x86_64-linux-gnu/13/include")
         .status()
         .expect("spawn bindgen");
