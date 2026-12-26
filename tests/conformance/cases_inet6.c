@@ -352,7 +352,7 @@ static const uint8_t *attr6(const uint8_t *p, uint32_t len, uint32_t hdr, uint16
 	return 0;
 }
 
-/* RFC 2460 8.1: the ICMPv6 checksum over the pseudo-header. */
+/* RFC 8200 8.1: the ICMPv6 checksum over the pseudo-header. */
 static uint16_t csum6(const uint8_t *src, const uint8_t *dst, const uint8_t *msg, uint32_t len)
 {
 	uint32_t sum = 0;
@@ -588,6 +588,124 @@ int inet6_slaac_over_nic(void)
 	EXPECT(name6(fd, &me, 0), 0);
 	CHECK(me.sin6_addr.s6_addr[0] == 0xfe && me.sin6_addr.s6_addr[1] == 0x80);
 	CHECK(iid_of_nic(&s, &me.sin6_addr));
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+static void see_slaac(const uint8_t *p, uint32_t len, void *ctx)
+{
+	static const uint8_t ll[8] = { 0xfe, 0x80 };
+	static const uint8_t site[8] = { 0xfe, 0xc0 };
+	struct nic6 *s = ctx;
+	uint32_t alen = 0;
+	const uint8_t *a = attr6(p, len, 8, IFA_ADDRESS_, &alen);
+	int32_t index = *(const int32_t *)(p + 4);
+	uint8_t iid[8];
+	int i;
+
+	if (p[0] != AF_INET6 || p[1] != 64 || !a || alen != 16)
+		return;
+	for (i = 0; i < s->n; i++)
+	{
+		if (s->index[i] != index)
+			continue;
+		eui64(s->mac[i], iid);
+		if (!rt_memeq(a + 8, iid, 8))
+			continue;
+		if (rt_memeq(a, ll, 8) && p[3] == RT_SCOPE_LINK_)
+			s->ll[i] = 1;
+		if (rt_memeq(a, site, 8))
+			s->global[i] = 1;
+	}
+}
+
+struct seen6
+{
+	int v4;		/* AF_INET answers */
+	int lo_addr;	/* ::1/128 on lo, host scope, permanent */
+	int lo_route;	/* ::1/128 by lo */
+};
+
+static void see_addr6(const uint8_t *p, uint32_t len, void *ctx)
+{
+	struct seen6 *s = ctx;
+	uint32_t alen = 0;
+	const uint8_t *a = attr6(p, len, 8, IFA_ADDRESS_, &alen);
+
+	if (p[0] == AF_INET)
+		s->v4++;
+	if (p[0] == AF_INET6 && p[1] == 128 && p[3] == RT_SCOPE_HOST_ &&
+	    (p[2] & IFA_F_PERMANENT_) && *(const uint32_t *)(p + 4) == 1 && a && alen == 16 &&
+	    rt_memeq(a, &in6addr_loopback, 16))
+		s->lo_addr = 1;
+}
+
+static void see_route6(const uint8_t *p, uint32_t len, void *ctx)
+{
+	struct seen6 *s = ctx;
+	uint32_t alen = 0;
+	const uint8_t *dst = attr6(p, len, 12, RTA_DST_, &alen);
+	const uint8_t *oif = attr6(p, len, 12, RTA_OIF_, 0);
+
+	if (p[0] == AF_INET)
+		s->v4++;
+	if (p[0] == AF_INET6 && p[1] == 128 && dst && alen == 16 &&
+	    rt_memeq(dst, &in6addr_loopback, 16) && oif && *(const uint32_t *)oif == 1)
+		s->lo_route = 1;
+}
+
+/*
+ * NETLINK_ROUTE carries the IPv6 addresses and routes (glibc AI_ADDRCONFIG
+ * reads them): an AF_INET6 dump of the addresses has ::1/128 on lo, of host
+ * scope, and no IPv4 one; the AF_INET6 routes have ::1/128 by lo; an
+ * AF_UNSPEC dump has both families. With a NIC on QEMU's user network,
+ * each interface shows fe80::/64 (link scope) and fec0::/64 from SLAAC,
+ * both with the EUI-64 of its MAC.
+ */
+int inet6_rtnetlink_dumps(void)
+{
+	struct seen6 s = { 0, 0, 0 };
+	struct nic6 nic;
+	long deadline = rt_now_ms() + SLAAC_WAIT_MS;
+	int done = 0;
+	long fd;
+	int i;
+
+	OK(fd, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE_));
+	CHECK(dump6(fd, RTM_GETADDR_, RTM_NEWADDR_, AF_INET6, see_addr6, &s) >= 1);
+	EXPECT(s.lo_addr, 1);
+	EXPECT(s.v4, 0);
+	CHECK(dump6(fd, RTM_GETROUTE_, RTM_NEWROUTE_, AF_INET6, see_route6, &s) >= 1);
+	EXPECT(s.lo_route, 1);
+	EXPECT(s.v4, 0);
+	s.lo_addr = 0;
+	CHECK(dump6(fd, RTM_GETADDR_, RTM_NEWADDR_, AF_UNSPEC, see_addr6, &s) >= 2);
+	CHECK(s.lo_addr == 1 && s.v4 >= 1);
+	if (!conf_guest || nic_macs(&nic) <= 0)
+	{
+		EXPECT(S1(SYS_close, fd), 0);
+		return CONF_PASS;
+	}
+	while (!done)
+	{
+		CHECK(dump6(fd, RTM_GETADDR_, RTM_NEWADDR_, AF_INET6, see_slaac, &nic) >= 1);
+		done = 1;
+		for (i = 0; i < nic.n; i++)
+			done &= nic.ll[i] & nic.global[i];
+		if (done)
+			break;
+		if (rt_now_ms() >= deadline)
+		{
+			for (i = 0; i < nic.n; i++)
+			{
+				rt_diag("ifindex", nic.index[i]);
+				rt_diag("link-local", nic.ll[i]);
+				rt_diag("global", nic.global[i]);
+			}
+			return CONF_FAIL;
+		}
+		rt_sleep_ms(200);
+	}
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

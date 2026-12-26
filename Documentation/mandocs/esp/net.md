@@ -234,7 +234,10 @@ ASCII:
 
 - **TCP**: SACK, timestamps, Nagle (`TCP_NODELAY`), keepalive.
 - **Reensamblado de fragmentos IPv4** — los fragmentos recibidos se descartan.
-- **IPv6** — descartado en L2.
+- **IPv6** — sockets (UDP, TCP), eco ICMPv6, Neighbor Discovery, SLAAC y
+  direcciones/rutas por rtnetlink funcionan (conformance `inet6_*`); faltan:
+  reensamblado de fragmentos, cabeceras de extensión salvo hop-by-hop, DAD,
+  sockets raw AF_INET6, `/proc/net/if_inet6`, `/proc/net/ipv6_route`.
 - **API BSD sockets completa** (options, OOB, MSG_*) — AF_UNIX + AF_INET STREAM parcial.
 - E1000: **BLOQUEADO** — sin driver MVP (`CONFIG_DRV_NIC_E1000=n`); no reclamar.
 - virtio-net: smoke L3 (`smoke-nic-reach-virtio`); no es el probe por defecto en todos los paths.

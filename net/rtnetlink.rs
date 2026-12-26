@@ -8,9 +8,12 @@
 //! Written in Rust so a malformed length can only end the parse, never read
 //! past the request.
 
+use crate::addrconf::{self, IfAddr6};
 use crate::devinet::{self, IfAddr, IFA_F_PERMANENT, RT_SCOPE_UNIVERSE};
 use crate::errno::{Result, EAFNOSUPPORT, EEXIST, EINVAL, ENODEV, EOPNOTSUPP, EPERM};
 use crate::fib::{self, Insert, Route, RTN_UNICAST};
+use crate::inet::Ip;
+use crate::ipv6::{self, Route6};
 use crate::net;
 use crate::netlink::{self, LinkInfo, Sink};
 use crate::nlmsg::{
@@ -30,6 +33,7 @@ const NLM_F_REPLACE: u16 = 0x100;
 const NLM_F_EXCL: u16 = 0x200;
 const AF_UNSPEC: u8 = 0;
 const AF_INET: u8 = 2;
+const AF_INET6: u8 = 10;
 const IFINFOMSG_LEN: usize = 16;
 const IFADDRMSG_LEN: usize = 8;
 const RTMSG_LEN: usize = 12;
@@ -49,6 +53,7 @@ const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
 const IFA_LABEL: u16 = 3;
 const IFA_BROADCAST: u16 = 4;
+const IFA_CACHEINFO: u16 = 6;
 const IFA_FLAGS: u16 = 8;
 const RTA_DST: u16 = 1;
 const RTA_OIF: u16 = 4;
@@ -62,6 +67,10 @@ const RT_TABLE_MAIN: u32 = 254;
 const RTNLGRP_LINK: u32 = 1;
 const RTNLGRP_IPV4_IFADDR: u32 = 5;
 const RTNLGRP_IPV4_ROUTE: u32 = 7;
+const RTNLGRP_IPV6_IFADDR: u32 = 9;
+const RTNLGRP_IPV6_ROUTE: u32 = 11;
+/// Linux INFINITY_LIFE_TIME.
+const LIFE_INFINITE: u32 = u32::MAX;
 /// A notification: one message of one link, address or route.
 const NOTIFY_LEN: usize = 512;
 /// Fields of struct rtnl_link_stats (u32) and rtnl_link_stats64 (u64).
@@ -163,6 +172,35 @@ fn addr_msg(m: &mut Msg<'_>, a: &IfAddr) -> Option<()> {
     m.attr(IFA_FLAGS, &a.flags.to_ne_bytes())
 }
 
+/// Linux inet6_fill_ifaddr(): IFA_ADDRESS only (no peer), the lifetimes
+/// left in IFA_CACHEINFO, and the flags.
+fn addr6_msg(m: &mut Msg<'_>, a: &IfAddr6) -> Option<()> {
+    m.put(&[AF_INET6, a.prefixlen, a.flags as u8, a.scope])?;
+    m.put(&(a.ifindex as u32).to_ne_bytes())?;
+    m.attr(IFA_ADDRESS, &a.addr.0)?;
+    let left = a.expires.map_or(LIFE_INFINITE, addrconf::seconds_left);
+    let mut ci = [0u8; 16];
+    ci[0..4].copy_from_slice(&left.to_ne_bytes());
+    ci[4..8].copy_from_slice(&left.to_ne_bytes());
+    m.attr(IFA_CACHEINFO, &ci)?;
+    m.attr(IFA_FLAGS, &a.flags.to_ne_bytes())
+}
+
+/// Linux rt6_fill_node() for the main table.
+fn route6_msg(m: &mut Msg<'_>, r: &Route6) -> Option<()> {
+    m.put(&[AF_INET6, r.prefixlen, 0, 0, RT_TABLE_MAIN as u8, r.protocol, RT_SCOPE_UNIVERSE, RTN_UNICAST])?;
+    m.put(&0u32.to_ne_bytes())?;
+    m.attr(RTA_TABLE, &RT_TABLE_MAIN.to_ne_bytes())?;
+    if r.prefixlen != 0 {
+        m.attr(RTA_DST, &r.dst.0)?;
+    }
+    m.attr(RTA_PRIORITY, &r.metric.to_ne_bytes())?;
+    if r.gateway != Ip::ANY {
+        m.attr(RTA_GATEWAY, &r.gateway.0)?;
+    }
+    m.attr(RTA_OIF, &(r.oif as u32).to_ne_bytes())
+}
+
 fn route_msg(m: &mut Msg<'_>, r: &Route) -> Option<()> {
     // struct rtmsg
     m.put(&[AF_INET, r.prefixlen, 0, 0, RT_TABLE_MAIN as u8, r.protocol, r.scope, RTN_UNICAST])?;
@@ -198,6 +236,16 @@ pub(crate) fn notify_addr(new: bool, a: &IfAddr) {
 }
 
 /// A route came (`new`) or went.
+pub(crate) fn notify_addr6(new: bool, a: &IfAddr6) {
+    let kind = if new { RTM_NEWADDR } else { RTM_DELADDR };
+    notify(RTNLGRP_IPV6_IFADDR, kind, &|m| addr6_msg(m, a));
+}
+
+pub(crate) fn notify_route6(new: bool, r: &Route6) {
+    let kind = if new { RTM_NEWROUTE } else { RTM_DELROUTE };
+    notify(RTNLGRP_IPV6_ROUTE, kind, &|m| route6_msg(m, r));
+}
+
 pub(crate) fn notify_route(new: bool, r: &Route) {
     let kind = if new { RTM_NEWROUTE } else { RTM_DELROUTE };
     notify(RTNLGRP_IPV4_ROUTE, kind, &|m| route_msg(m, r));
@@ -265,6 +313,15 @@ fn get_addr(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
         });
         err?;
     }
+    if family == AF_UNSPEC || family == AF_INET6 {
+        let mut err = Ok(());
+        addrconf::each(|a| {
+            if err.is_ok() {
+                err = w.message(RTM_NEWADDR, NLM_F_MULTI, h.seq, &|m| addr6_msg(m, a));
+            }
+        });
+        err?;
+    }
     w.done(h.seq)
 }
 
@@ -275,8 +332,40 @@ fn ifaddrmsg(msg: &[u8]) -> Result<(u8, u8, u8, i32)> {
 }
 
 /// Linux inet_rtm_newaddr(): IFA_LOCAL (or IFA_ADDRESS) on ifa_index.
+/// IFA_LOCAL, else IFA_ADDRESS, of an AF_INET6 request.
+fn ip6_attr(msg: &[u8]) -> Option<Ip> {
+    let at = NLMSG_HDRLEN + IFADDRMSG_LEN;
+    let v = attr_value(msg, at, IFA_LOCAL).or_else(|| attr_value(msg, at, IFA_ADDRESS))?;
+    let mut a = Ip::ANY;
+    a.0.copy_from_slice(v.get(..16)?);
+    Some(a)
+}
+
+/// Linux inet6_rtm_newaddr(): a permanent address (ip -6 addr add).
+fn new_addr6(msg: &[u8], h: Header, prefixlen: u8, ifindex: i32) -> Result {
+    let addr = ip6_attr(msg).ok_or(EINVAL)?;
+    net::dev_by_index(ifindex).ok_or(ENODEV)?;
+    let at = NLMSG_HDRLEN + IFADDRMSG_LEN;
+    let flags = ip_attr(msg, at, IFA_FLAGS).unwrap_or_else(|| u32::from(msg[NLMSG_HDRLEN + 2]));
+    let a = IfAddr6 {
+        ifindex,
+        addr,
+        prefixlen: if prefixlen == 0 { 128 } else { prefixlen },
+        scope: addrconf::scope_of(&addr),
+        flags: (flags & devinet::IFA_F_NOPREFIXROUTE) | IFA_F_PERMANENT,
+        expires: None,
+    };
+    match addrconf::add(a) {
+        Err(e) if e == EEXIST && h.flags & NLM_F_EXCL == 0 => Ok(()),
+        r => r,
+    }
+}
+
 fn new_addr(msg: &[u8], h: Header) -> Result {
     let (family, prefixlen, scope, ifindex) = ifaddrmsg(msg)?;
+    if family == AF_INET6 {
+        return new_addr6(msg, h, prefixlen, ifindex);
+    }
     if family != AF_INET {
         return Err(EAFNOSUPPORT);
     }
@@ -301,6 +390,9 @@ fn new_addr(msg: &[u8], h: Header) -> Result {
 
 fn del_addr(msg: &[u8]) -> Result {
     let (family, prefixlen, _, ifindex) = ifaddrmsg(msg)?;
+    if family == AF_INET6 {
+        return addrconf::del(ifindex, ip6_attr(msg).ok_or(EINVAL)?).map(|_| ());
+    }
     if family != AF_INET {
         return Err(EAFNOSUPPORT);
     }
@@ -371,7 +463,19 @@ fn get_route(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
             });
             err?;
         }
+        if family == AF_UNSPEC || family == AF_INET6 {
+            let mut err = Ok(());
+            ipv6::each_route(|r| {
+                if err.is_ok() {
+                    err = w.message(RTM_NEWROUTE, NLM_F_MULTI, h.seq, &|m| route6_msg(m, r));
+                }
+            });
+            err?;
+        }
         return w.done(h.seq);
+    }
+    if msg.get(NLMSG_HDRLEN) == Some(&AF_INET6) {
+        return get_route6(w, msg, h);
     }
     let dst = ip_attr(msg, NLMSG_HDRLEN + RTMSG_LEN, RTA_DST).ok_or(EINVAL)?;
     let o = fib::output(dst)?;
@@ -386,6 +490,23 @@ fn get_route(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
         prefsrc: o.src,
     };
     w.message(RTM_NEWROUTE, 0, h.seq, &|m| route_msg(m, &r))
+}
+
+/// Linux inet6_rtm_getroute(): the /128 to RTA_DST, by the device and
+/// gateway it leaves by.
+fn get_route6(w: &mut Writer<'_>, msg: &[u8], h: Header) -> Result {
+    let v = attr_value(msg, NLMSG_HDRLEN + RTMSG_LEN, RTA_DST).ok_or(EINVAL)?;
+    let mut dst = Ip::ANY;
+    dst.0.copy_from_slice(v.get(..16).ok_or(EINVAL)?);
+    let (dev, hop) = ipv6::output(dst).ok_or(crate::errno::ENETUNREACH)?;
+    let r = Route6 {
+        dst,
+        prefixlen: 128,
+        oif: dev.ifindex(),
+        gateway: if hop != dst { hop } else { Ip::ANY },
+        ..Route6::default()
+    };
+    w.message(RTM_NEWROUTE, 0, h.seq, &|m| route6_msg(m, &r))
 }
 
 /// Linux rtnetlink_rcv_msg(): a GET (type % 4 == 2) with NLM_F_ROOT or

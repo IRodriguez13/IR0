@@ -519,6 +519,7 @@ CONF_CASE(inet6_tcp_dual_stack)
 CONF_CASE(inet6_v6only)
 CONF_CASE(inet6_icmpv6_echo_lo)
 CONF_CASE(inet6_slaac_over_nic)
+CONF_CASE(inet6_rtnetlink_dumps)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

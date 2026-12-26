@@ -233,7 +233,10 @@ ASCII:
 
 - **TCP**: SACK, timestamps, Nagle (`TCP_NODELAY`), keepalive.
 - **IPv4 fragment reassembly** — received fragments are dropped.
-- **IPv6** — dropped at L2.
+- **IPv6** — sockets (UDP, TCP), ICMPv6 echo, Neighbor Discovery, SLAAC
+  and rtnetlink addresses/routes work (conformance `inet6_*`); missing:
+  fragment reassembly, extension headers other than hop-by-hop, DAD, raw
+  AF_INET6 sockets, `/proc/net/if_inet6`, `/proc/net/ipv6_route`.
 - **Full BSD socket API** (options, OOB, MSG_*) — partial AF_UNIX + AF_INET STREAM.
 - E1000: **BLOCKED** — no driver MVP (`CONFIG_DRV_NIC_E1000=n`); do not claim.
 - virtio-net: L3 reach smoke exists (`smoke-nic-reach-virtio`); not default probe for all paths.

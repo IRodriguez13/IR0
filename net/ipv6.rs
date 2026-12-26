@@ -69,38 +69,69 @@ pub fn route_add(r: Route6) -> Result {
     if r.prefixlen > 128 {
         return Err(EINVAL);
     }
-    let mut t = ROUTES.lock();
-    if t.iter().any(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
-        return Err(EEXIST);
+    {
+        let mut t = ROUTES.lock();
+        if t.iter().any(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
+            return Err(EEXIST);
+        }
+        t.push(r)?;
     }
-    t.push(r)
+    crate::rtnetlink::notify_route6(true, &r);
+    Ok(())
 }
 
 /// `r`, or its lifetime refreshed when it is there (a Router
 /// Advertisement again).
 pub fn route_set(r: Route6) {
-    let mut t = ROUTES.lock();
-    match t.iter_mut().find(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
-        Some(o) => o.expires = r.expires,
-        None => {
-            let _ = t.push(r);
+    {
+        let mut t = ROUTES.lock();
+        match t.iter_mut().find(|o| o.same(&r.dst, r.prefixlen, r.oif) && o.gateway == r.gateway) {
+            Some(o) => {
+                o.expires = r.expires;
+                return;
+            }
+            None => {
+                if t.push(r).is_err() {
+                    return;
+                }
+            }
         }
     }
+    crate::rtnetlink::notify_route6(true, &r);
 }
 
 /// The routes to `dst`/`prefixlen` by `oif` (and by `gateway`, if given).
 pub fn route_del(dst: &Ip, prefixlen: u8, oif: i32, gateway: Option<&Ip>) {
-    let mut t = ROUTES.lock();
-    while let Some(i) = t.iter().position(|o| o.same(dst, prefixlen, oif) && gateway.is_none_or(|g| o.gateway == *g)) {
-        t.remove(i);
-    }
+    routes_remove(|o| o.same(dst, prefixlen, oif) && gateway.is_none_or(|g| o.gateway == *g));
 }
 
 /// The routes whose lifetime ended at `now`.
 pub fn route_expire(now: u32) {
-    let mut t = ROUTES.lock();
-    while let Some(i) = t.iter().position(|o| o.expires.is_some_and(|e| (now.wrapping_sub(e) as i32) >= 0)) {
-        t.remove(i);
+    routes_remove(|o| o.expires.is_some_and(|e| (now.wrapping_sub(e) as i32) >= 0));
+}
+
+/// Each route `gone` says, announced.
+fn routes_remove(gone: impl Fn(&Route6) -> bool) {
+    loop {
+        let r = {
+            let mut t = ROUTES.lock();
+            let Some(i) = t.iter().position(&gone) else { return };
+            t.remove(i)
+        };
+        if let Some(r) = r {
+            crate::rtnetlink::notify_route6(false, &r);
+        }
+    }
+}
+
+/// `f` on a copy of each route, in the order they were added.
+pub fn each_route(mut f: impl FnMut(&Route6)) {
+    let mut i = 0;
+    loop {
+        let r = ROUTES.lock().get(i).copied();
+        let Some(r) = r else { return };
+        f(&r);
+        i += 1;
     }
 }
 
@@ -135,6 +166,14 @@ pub fn route(dst: Ip) -> Option<NetDev> {
         return net::loopback_dev();
     }
     lookup(&dst).map(|r| r.0)
+}
+
+/// The device and next hop of what goes to `dst`.
+pub fn output(dst: Ip) -> Option<(NetDev, Ip)> {
+    if dst != Ip::ANY && is_local(dst) {
+        return net::loopback_dev().map(|d| (d, dst));
+    }
+    lookup(&dst)
 }
 
 /// The source address of what goes to `dst` by `dev`: over loopback, the

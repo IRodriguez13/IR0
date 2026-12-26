@@ -71,6 +71,12 @@ pub fn expiry(secs: u32) -> Option<u32> {
     (secs != INFINITY).then(|| clock::uptime_ms().wrapping_add(secs.min(LIFETIME_MAX_S) * 1000))
 }
 
+/// The seconds until `expires` (uptime ms), 0 once past.
+pub fn seconds_left(expires: u32) -> u32 {
+    let left = expires.wrapping_sub(clock::uptime_ms()) as i32;
+    left.max(0) as u32 / 1000
+}
+
 /// Linux ipv6_addr_scope() as an rtnetlink scope.
 pub fn scope_of(a: &Ip) -> u8 {
     match () {
@@ -125,6 +131,7 @@ pub fn add(a: IfAddr6) -> Result {
         }
         t.push(a)?;
     }
+    crate::rtnetlink::notify_addr6(true, &a);
     if a.flags & IFA_F_NOPREFIXROUTE != 0 {
         return Ok(());
     }
@@ -152,10 +159,22 @@ pub fn del(ifindex: i32, addr: Ip) -> Result<IfAddr6> {
         });
         (a, shared)
     };
+    crate::rtnetlink::notify_addr6(false, &a);
     if !shared && a.flags & IFA_F_NOPREFIXROUTE == 0 {
         ipv6::route_del(&prefix(&a.addr, a.prefixlen), a.prefixlen, ifindex, None);
     }
     Ok(a)
+}
+
+/// `f` on a copy of each address, in the order they were added.
+pub fn each(mut f: impl FnMut(&IfAddr6)) {
+    let mut i = 0;
+    loop {
+        let a = ADDRS.lock().get(i).copied();
+        let Some(a) = a else { return };
+        f(&a);
+        i += 1;
+    }
 }
 
 /// Does `dev` hold `addr`?
