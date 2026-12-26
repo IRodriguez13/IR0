@@ -53,6 +53,7 @@
 #define SO_LOCK_FILTER 44
 #define SO_PASSCRED 16
 #define SO_PEERCRED 17
+#define SO_ACCEPTCONN 30
 #define SO_PROTOCOL 38
 #define SO_DOMAIN   39
 #define SCM_RIGHTS  1

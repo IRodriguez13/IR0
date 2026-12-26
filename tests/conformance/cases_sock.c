@@ -754,6 +754,48 @@ int sock_peercred(void)
 	return CONF_PASS;
 }
 
+/*
+ * SO_ACCEPTCONN: 1 for a listener only, and read-only. sd-bus asks it before
+ * it negotiates descriptor passing.
+ */
+int sock_acceptconn(void)
+{
+	struct sockaddr_un addr;
+	unsigned int len = unix_addr(&addr, "acpt");
+	unsigned int vlen = sizeof(int);
+	int one = 1;
+	int sv[2];
+	int v = -1;
+	long lst;
+	long tcp;
+	long fd;
+	long c;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S5(SYS_getsockopt, sv[0], SOL_SOCKET, SO_ACCEPTCONN, &v, &vlen), 0);
+	EXPECT(v, 0);
+	EXPECT(vlen, sizeof(int));
+	OK(lst, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, lst, &addr, len), 0);
+	EXPECT(S5(SYS_getsockopt, lst, SOL_SOCKET, SO_ACCEPTCONN, &v, &vlen), 0);
+	EXPECT(v, 0);
+	EXPECT(S2(SYS_listen, lst, 1), 0);
+	EXPECT(S5(SYS_getsockopt, lst, SOL_SOCKET, SO_ACCEPTCONN, &v, &vlen), 0);
+	EXPECT(v, 1);
+	EXPECT(S5(SYS_setsockopt, lst, SOL_SOCKET, SO_ACCEPTCONN, &one,
+		  sizeof(one)), -ENOPROTOOPT);
+	OK(c, S3(SYS_socket, AF_UNIX, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_connect, c, &addr, len), 0);
+	OK(fd, S4(SYS_accept4, lst, 0, 0, 0));
+	EXPECT(S5(SYS_getsockopt, fd, SOL_SOCKET, SO_ACCEPTCONN, &v, &vlen), 0);
+	EXPECT(v, 0);
+	OK(tcp, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S2(SYS_listen, tcp, 1), 0);
+	EXPECT(S5(SYS_getsockopt, tcp, SOL_SOCKET, SO_ACCEPTCONN, &v, &vlen), 0);
+	EXPECT(v, 1);
+	return CONF_PASS;
+}
+
 /* bind(2) with only the family picks an abstract name; FIONREAD; WAITALL. */
 int sock_unix_details(void)
 {

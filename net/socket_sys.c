@@ -330,8 +330,12 @@ int64_t sys_listen(int fd, int backlog)
 	if (err != 0)
 		return err;
 	sock = sock_of(f);
-	return sock->ops->listen ? sock->ops->listen(sock, backlog) :
-				   -EOPNOTSUPP;
+	if (!sock->ops->listen)
+		return -EOPNOTSUPP;
+	err = sock->ops->listen(sock, backlog);
+	if (err == 0)
+		sock->listening = 1;
+	return err;
 }
 
 int64_t sys_accept(int fd, struct sockaddr *addr, socklen_t *addrlen)
@@ -904,6 +908,9 @@ static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 		break;
 	case SO_REUSEADDR:
 		v = sock->reuseaddr;
+		break;
+	case SO_ACCEPTCONN:
+		v = sock->listening;
 		break;
 	case SO_PASSCRED:
 		v = sock->passcred;

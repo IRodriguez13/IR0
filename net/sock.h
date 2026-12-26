@@ -120,6 +120,7 @@ struct socket
 	int type;     /* SOCK_* */
 	int protocol;
 	int reuseaddr;
+	int listening;        /* SO_ACCEPTCONN: listen(2) succeeded */
 	int passcred;         /* SO_PASSCRED: receives bring SCM_CREDENTIALS */
 	/*
 	 * SO_KEEPALIVE, SO_OOBINLINE and SO_LINGER as getsockopt(2) reports
