@@ -562,6 +562,7 @@ CONF_CASE(pidfd_setns)
 CONF_CASE(mq_send_receive)
 CONF_CASE(mq_notify_signal)
 CONF_CASE(mq_filesystem)
+CONF_CASE(procfs_pids_ascending)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

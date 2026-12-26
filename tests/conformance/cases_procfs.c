@@ -15,6 +15,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <poll.h>
+#include <dirent.h>
 #include <sys/mman.h>
 #include "conf.h"
 
@@ -39,6 +40,8 @@
 #define AT_HWCAP2_TYPE 26
 #define AT_PLATFORM_TYPE 15
 #define USER_HZ 100L
+/* Threads whose order in /proc/<pid>/task is looked at. */
+#define LISTED_TASKS 4
 /* Mappings that make /proc/self/maps much longer than a page. */
 #define MANY_MAPS 400
 /* Tasks that wait on one epoll instance. */
@@ -1311,6 +1314,91 @@ int procfs_task_dir(void)
 	OK(n, slurp(path));
 	EXPECT(parse_num(g_buf, 0), pid);
 	EXPECT(stat_field_count(g_buf), 52);
+	return CONF_PASS;
+}
+
+/* The numeric names of @path: how many, or -1 when one goes down. */
+static long pid_names_ascending(const char *path)
+{
+	long fd = S3(SYS_openat, AT_FDCWD, path, O_RDONLY | O_DIRECTORY);
+	long last = 0;
+	long count = 0;
+	long n;
+
+	if (fd < 0)
+		return fd;
+	while ((n = S3(SYS_getdents64, fd, g_buf, sizeof(g_buf))) > 0)
+	{
+		long off = 0;
+
+		while (off < n)
+		{
+			struct dirent *d = (struct dirent *)(g_buf + off);
+			long nr = rt_atol(d->d_name);
+
+			off += d->d_reclen;
+			if (d->d_name[0] < '0' || d->d_name[0] > '9')
+				continue;
+			if (nr <= last && count >= 0)
+			{
+				rt_diag("after=", last);
+				rt_diag("pid=", nr);
+				count = -1;
+			}
+			last = nr;
+			count += count >= 0;
+		}
+	}
+	(void)S1(SYS_close, fd);
+	return count;
+}
+
+static int listed_thread(void *arg)
+{
+	(void)arg;
+	rt_sleep_ms(10000);
+	return 0;
+}
+
+/* /proc and /proc/<pid>/task list their numbers from low to high. */
+int procfs_pids_ascending(void)
+{
+	static char stacks[LISTED_TASKS][4096] __attribute__((aligned(16)));
+	int status = 0;
+	int ready[2];
+	char path[64];
+	char c;
+	long pid;
+	int i;
+
+	ensure_proc();
+	EXPECT(S2(SYS_pipe2, ready, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		for (i = 0; i < LISTED_TASKS; i++)
+		{
+			if (rt_clone_fn(CLONE_VM | CLONE_FS | CLONE_FILES |
+					CLONE_SIGHAND | CLONE_THREAD |
+					CLONE_SYSVSEM,
+					stacks[i] + sizeof(stacks[i]),
+					listed_thread, 0) < 0)
+				rt_exit(8);
+		}
+		(void)S3(SYS_write, ready[1], "x", 1);
+		rt_sleep_ms(10000);
+		rt_exit(0);
+	}
+	EXPECT(S3(SYS_read, ready[0], &c, 1), 1);
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/");
+	rt_catn(path, sizeof(path), pid);
+	rt_cat(path, sizeof(path), "/task");
+	EXPECT(pid_names_ascending(path), LISTED_TASKS + 1);
+	/* init, this case and the child at least. */
+	CHECK(pid_names_ascending("/proc") >= 3);
+	EXPECT(S2(SYS_kill, pid, SIGKILL), 0);
+	EXPECT(rt_wait(pid, &status, 0), pid);
 	return CONF_PASS;
 }
 

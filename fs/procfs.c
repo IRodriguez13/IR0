@@ -10,6 +10,7 @@
 #include "procfs_internal.h"
 #include "vfs_internal.h"
 #include <ir0/inode.h>
+#include <ir0/sort.h>
 
 #define PROC_MAX_LINKS      8
 #define PROC_LINK_NAME_MAX  32
@@ -116,50 +117,53 @@ static int proc_readdir_fill_pid_subdir(struct vfs_dirent *entries, int max_entr
 	return n;
 }
 
-/* /proc/<pid>/task: one directory per live thread of the group. */
-static int proc_readdir_fill_tasks(struct vfs_dirent *entries, int max_entries,
-                                   pid_t tgid)
+static int proc_pid_cmp(const void *a, const void *b)
 {
-    const struct pid_namespace *ns = proc_pid_ns();
-    uint64_t flags = process_registry_lock();
-    process_t *p;
-    int n = 0;
+	pid_t x = *(const pid_t *)a;
+	pid_t y = *(const pid_t *)b;
 
-    for (p = process_list; p && n < max_entries; p = p->next)
-    {
-        pid_t nr = task_pid_nr_ns(p, ns);
-        char tid[16];
-
-        if (p->tgid != tgid || !process_is_alive(p) || !nr)
-            continue;
-        if (snprintf(tid, sizeof(tid), "%d", (int)nr) <= 0)
-            continue;
-        n = proc_readdir_add(entries, max_entries, n, tid, DT_DIR);
-    }
-    process_registry_unlock(flags);
-    return n;
+	return (x > y) - (x < y);
 }
 
-/* One directory per process; its threads are in its task/, as on Linux. */
-static int proc_readdir_fill_pids(struct vfs_dirent *entries, int max_entries)
+/*
+ * One directory per process, or with @tgid one per live thread of that
+ * group (/proc/<pid>/task), in ascending pid order as on Linux. The
+ * registry lock only covers taking the numbers.
+ */
+static int proc_readdir_fill_pids(struct vfs_dirent *entries, int max_entries,
+				  pid_t tgid)
 {
 	const struct pid_namespace *ns = proc_pid_ns();
-	uint64_t flags = process_registry_lock();
+	pid_t *nrs __free(kfree) = kmalloc((size_t)max_entries * sizeof(*nrs));
+	uint64_t flags;
 	process_t *p;
+	int found = 0;
 	int n = 0;
+	int i;
 
-	for (p = process_list; p && n < max_entries; p = p->next)
+	if (!nrs)
+		return -ENOMEM;
+	flags = process_registry_lock();
+	for (p = process_list; p && found < max_entries; p = p->next)
 	{
-		char pid[16];
 		/* The mounter's numbers: a task its pid namespace lacks is not here. */
 		pid_t nr = task_pid_nr_ns(p, ns);
 
-		if (p->task.pid != p->tgid || !nr)
+		if (!nr || (tgid ? p->tgid != tgid || !process_is_alive(p)
+				 : p->task.pid != p->tgid))
 			continue;
-		snprintf(pid, sizeof(pid), "%d", (int)nr);
-		n = proc_readdir_add(entries, max_entries, n, pid, DT_DIR);
+		nrs[found++] = nr;
 	}
 	process_registry_unlock(flags);
+
+	sort(nrs, (size_t)found, sizeof(*nrs), proc_pid_cmp);
+	for (i = 0; i < found; i++)
+	{
+		char name[16];
+
+		snprintf(name, sizeof(name), "%d", (int)nrs[i]);
+		n = proc_readdir_add(entries, max_entries, n, name, DT_DIR);
+	}
 	return n;
 }
 
@@ -184,7 +188,9 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
 
     if (strcmp(path, "/proc") == 0 || strcmp(path, "/proc/") == 0)
     {
-        n = proc_readdir_fill_pids(entries, max_entries);
+        n = proc_readdir_fill_pids(entries, max_entries, 0);
+        if (n < 0)
+            return n;
         n = proc_readdir_add(entries, max_entries, n, "self", DT_LNK);
         for (int i = 0; i < proc_link_count; i++)
             n = proc_readdir_add(entries, max_entries, n, proc_links[i].name, DT_LNK);
@@ -219,7 +225,7 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
     {
         if (!process_find_by_pid(pid))
             return -ENOENT;
-        return proc_readdir_fill_tasks(entries, max_entries, pid);
+        return proc_readdir_fill_pids(entries, max_entries, pid);
     }
 
     if (strcmp(filename, "pid_subdir") == 0)

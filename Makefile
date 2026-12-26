@@ -775,6 +775,7 @@ LIB_OBJS = \
     $(AUDIO_BACKEND_OBJ) \
     lib/iov_iter.o \
     lib/rbtree.o \
+    lib/sort.o \
     lib/string.o
 
 INTERRUPT_OBJS_X86_64 = \
