@@ -343,6 +343,31 @@ int fs_shm_tmpfs(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux mount(2) stacks a second proc on /proc. umount2(MNT_DETACH) of that
+ * top mount leaves the original /proc, so /proc/cmdline stays readable.
+ * libselinux remounts proc and detaches it after loading policy.
+ */
+int fs_proc_overmount(void)
+{
+	char buf[32];
+	long fd;
+	long n;
+
+	conf_mounts();
+	EXPECT(S5(SYS_mount, "proc", "/proc", "proc", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/cmdline", O_RDONLY, 0));
+	n = S3(SYS_read, fd, buf, sizeof(buf));
+	CHECK(n > 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "/proc", 2), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/cmdline", O_RDONLY, 0));
+	n = S3(SYS_read, fd, buf, sizeof(buf));
+	CHECK(n > 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* ".." is the parent of the directory the walk reached, symlinks included. */
 int fs_proc_dotdot(void)
 {

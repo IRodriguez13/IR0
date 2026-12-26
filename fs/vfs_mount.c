@@ -627,11 +627,18 @@ static int vfs_mount_locked(const char *dev, const char *path,
     {
         if (strcmp(existing->path, mount_path) != 0)
             continue;
-        if (existing->fs != ft || !(ft->fs_flags & FS_SINGLE_INSTANCE))
-            return -EBUSY;
-        if (!ft->test_super || ft->test_super(existing->sb))
+        /*
+         * Linux do_new_mount() stacks a new mount on an occupied
+         * mountpoint. systemd's sd-mkdcreds mounts a private tmpfs
+         * (or ramfs) on /dev/shm; EBUSY there made every service
+         * that sets up credentials fail with EPROTO.
+         * A single-instance remount of the same superblock is still
+         * a no-op, except proc (libselinux remount + MNT_DETACH).
+         */
+        if (existing->fs == ft && (ft->fs_flags & FS_SINGLE_INSTANCE) &&
+            strcmp(ft->name, "proc") != 0 &&
+            (!ft->test_super || ft->test_super(existing->sb)))
             return 0;
-        /* A new instance on top: the newest mount at a path is the one seen. */
         break;
     }
 

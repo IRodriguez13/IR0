@@ -536,6 +536,30 @@ int fs_tmpfs_mount_options(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux mount(2) stacks a second tmpfs on an occupied mountpoint.
+ * systemd sd-mkdcreds mounts a private ramfs/tmpfs on /dev/shm; EBUSY
+ * there made credential setup fail and every service exit 243.
+ */
+int fs_tmpfs_overmount(void)
+{
+	struct stat st;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ov", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "ov", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "ov/under", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "none", "ov", "tmpfs", 0, "mode=0700"), 0);
+	EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, "ov/under", &st, 0), ENOENT);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ov", &st, 0), 0);
+	EXPECT(st.st_mode, S_IFDIR | 0700);
+	EXPECT(S2(SYS_umount2, "ov", 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "ov/under", &st, 0), 0);
+	EXPECT(S2(SYS_umount2, "ov", 0), 0);
+	return CONF_PASS;
+}
+
 /* A filesystem with an open file cannot be unmounted (Linux do_umount). */
 int fs_umount_busy(void)
 {

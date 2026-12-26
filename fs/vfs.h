@@ -39,9 +39,10 @@ struct vfs_dirent;
 #define FS_REQUIRES_DEV   1 /* the mount source is a block device (Linux) */
 #define FS_NOSUID_DEFAULT 2 /* new mounts start MS_NOSUID (pseudo, in-RAM) */
 /*
- * Every mount shows the same tree (Linux proc, sysfs): mounting it again
- * where it is already mounted stacks an identical view, so it succeeds
- * without a second record.
+ * Every mount of this type can show the same tree (Linux proc, sysfs).
+ * A remount of the same superblock succeeds without a second record,
+ * except proc: libselinux remounts /proc and later umount2(MNT_DETACH)s
+ * it, so that remount stacks as Linux do_new_mount() does.
  */
 #define FS_SINGLE_INSTANCE 4
 /* Names can change behind the VFS: no dentry is kept (super_block SB_NOCACHE). */
