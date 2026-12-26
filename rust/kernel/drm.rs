@@ -50,6 +50,12 @@ pub struct Device(UnsafeCell<bindings::drm_device>);
 // user; nothing else changes after that.
 unsafe impl Sync for Device {}
 
+/// Record whether the virtio-gpu agreed to VIRGL (C virtgpu_set_virgl()).
+pub fn set_virgl(on: bool) {
+    // SAFETY: stores a flag the C ioctl path reads; called once at probe.
+    unsafe { bindings::virtgpu_set_virgl(on as i32) };
+}
+
 /// DRM_FORMAT_XRGB8888 (drm_fourcc.h: fourcc_code('X', 'R', '2', '4')).
 pub const FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 /// DRM_FORMAT_ARGB8888.

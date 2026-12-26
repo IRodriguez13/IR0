@@ -750,6 +750,8 @@ LIB_OBJS = \
     drivers/gpu/drm/drm_prime.o \
     drivers/dma-buf/dma-buf.o \
     drivers/gpu/drm/drm_fbdev.o \
+    drivers/gpu/drm/virtio/virtgpu_drv.o \
+    drivers/gpu/drm/virtio/virtgpu_ioctl.o \
     drivers/video/fbmem.o \
     drivers/video/fb_defio.o \
     drivers/base/core.o \

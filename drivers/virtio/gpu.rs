@@ -13,6 +13,8 @@ use crate::sync::Mutex;
 use crate::task;
 use crate::virtio::{Buf, Channel, Transport, Wait};
 
+/// VIRTIO_GPU_F_VIRGL: 3D commands (virtio spec 5.7.3). Bit 0.
+const F_VIRGL: u64 = 1;
 const QUEUE_SIZE: u16 = 64;
 const CURSOR_QUEUE_SIZE: u16 = 16;
 /// controlq and cursorq (5.7.2).
@@ -239,12 +241,23 @@ pub fn probe(transport: Transport) -> Result {
     if BOUND.swap(true, Ordering::AcqRel) {
         return Err(ENOSPC);
     }
-    let setup = || -> Result<Messages> {
-        transport.negotiate(0)?;
+    let setup = || -> Result<(Messages, bool)> {
+        // Ask for VIRGL only; the device keeps it if it offers it (Linux
+        // virtgpu_drv.c features[]). Blob and CONTEXT_INIT stay off: this
+        // host's QEMU did not offer them to a Linux guest.
+        let agreed = transport.negotiate(F_VIRGL)?;
+        let virgl = agreed & F_VIRGL != 0;
+        drm::set_virgl(virgl);
         *GPU.cursor_msg.lock() = Some(DmaBuf::zeroed(CURSOR_CMD_LEN)?);
-        Ok(Messages { command: DmaBuf::zeroed(MSG_MAX)?, response: DmaBuf::zeroed(MSG_MAX)? })
+        Ok((
+            Messages {
+                command: DmaBuf::zeroed(MSG_MAX)?,
+                response: DmaBuf::zeroed(MSG_MAX)?,
+            },
+            virgl,
+        ))
     };
-    let messages = match setup() {
+    let (messages, virgl) = match setup() {
         Ok(m) => m,
         Err(err) => {
             transport.fail();
@@ -262,7 +275,14 @@ pub fn probe(transport: Transport) -> Result {
     }
     update_outputs(count);
     CARD.register()?;
-    klog::info(c"VIRTIO", format_args!("gpu: /dev/dri/card{}", CARD.index()));
+    klog::info(
+        c"VIRTIO",
+        format_args!(
+            "gpu: /dev/dri/card{} virgl {}",
+            CARD.index(),
+            if virgl { "on" } else { "off" }
+        ),
+    );
     // Without fbdev emulation the card still works for KMS clients.
     let _ = CARD.client_setup();
     // Without the thread it works too, with the modes it has now.

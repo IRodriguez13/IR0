@@ -1870,3 +1870,95 @@ int drm_display_hotplug(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* Linux include/uapi/drm/virtgpu_drm.h (musl ships no DRM headers). */
+#define DRM_COMMAND_BASE 0x40
+#define DRM_VIRTGPU_GETPARAM 0x03
+#define VIRTGPU_PARAM_3D_FEATURES 1
+#define VIRTGPU_PARAM_CAPSET_QUERY_FIX 2
+
+struct drm_virtgpu_getparam
+{
+	unsigned long long param;
+	unsigned long long value;
+};
+
+#define DRM_IOCTL_VIRTGPU_GETPARAM \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_GETPARAM, \
+	      struct drm_virtgpu_getparam)
+
+/* Open /dev/dri/renderD128 of the virtio-gpu card, or -ENOENT. */
+static long drm_open_virtio_render(void)
+{
+	long card = drm_open_virtio();
+	long fd;
+
+	if (card < 0)
+		return card;
+	S1(SYS_close, card);
+	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/renderD128", O_RDWR | O_CLOEXEC, 0);
+	return fd;
+}
+
+/*
+ * DRM_VIRTGPU_GETPARAM on the 2D virtio-gpu of the default guest: Linux
+ * answers even when the device has no virgl, with 3D_FEATURES 0
+ * (virtgpu_ioctl.c virtio_gpu_getparam_ioctl()). CAPSET_QUERY_FIX is 1.
+ * An unknown parameter is EINVAL; a null value pointer is EFAULT.
+ */
+int drm_virtgpu_getparam(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	int value = -1;
+	long fd = drm_open_virtio_render();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	CHECK(value == 0);
+
+	value = -1;
+	p.param = VIRTGPU_PARAM_CAPSET_QUERY_FIX;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	CHECK(value == 1);
+
+	p.param = 99;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), EINVAL);
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = 0;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), EFAULT);
+
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * The same GETPARAM on a 3D device (virtio-vga-gl): 3D_FEATURES is 1.
+ * A 2D virtio-gpu answers 0, so this case is TCONF there.
+ */
+int drm_virtgpu_virgl(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	int value = -1;
+	long fd = drm_open_virtio_render();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	if (value == 0)
+	{
+		EXPECT(S1(SYS_close, fd), 0);
+		return CONF_TCONF;
+	}
+	CHECK(value == 1);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

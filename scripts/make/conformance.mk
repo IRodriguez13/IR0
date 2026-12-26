@@ -88,6 +88,19 @@ ir0-conformance-x86: kernel-x64-userspace.iso ksft-suite-x86 \
 	@python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py $(HOST_TMP)/ir0-conformance-x86.log
 	@echo "✓ ir0-conformance-x86 ($(CONF_DONE_NOTE))"
 
+# virtio-vga-gl with a headless EGL display: GETPARAM 3D_FEATURES is 1.
+# The default suite keeps virtio-gpu-pci (2D). Not a gate.
+.PHONY: ir0-conformance-x86-virgl
+ir0-conformance-x86-virgl: kernel-x64-userspace.iso \
+		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
+	@$(CONFORMANCE_RUN) run --only "drm_virtgpu_virgl" --arch x86_64 --mode conformance \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--log $(HOST_TMP)/ir0-conformance-x86-virgl.log \
+		--summary $(HOST_TMP)/ir0-conformance-x86-virgl.json --smp $(QEMU_SMP) \
+		--gpu-3d \
+		--cpu "$(QEMU_CPU)"
+	@echo "✓ ir0-conformance-x86-virgl ($(CONF_DONE_NOTE))"
+
 # The same suite in IR0 hosted (hosted-design.md), as init of an x86-64
 # host's build/hosted/ir0 (HOSTED_SAN=address: the ASan build): no QEMU,
 # QEMU_SMP CPUs (threads of the host), no NIC and no 9p.

@@ -26,6 +26,8 @@ drm_master_getfb 17
 drm_modeset 27
 drm_page_flip 129
 drm_prime_render 22
+drm_virtgpu_getparam 7
+drm_virtgpu_virgl 7
 epoll_close_drops_watch 13
 epoll_empty_set_waits 114
 epoll_exclusive_wakes_one 636

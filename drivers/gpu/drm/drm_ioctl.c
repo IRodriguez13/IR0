@@ -12,8 +12,10 @@
 #include "drm_internal.h"
 
 #include <drm/drm.h>
+#include <drm/virtgpu_drm.h>
 #include <ir0/capability.h>
 #include <ir0/copy_user.h>
+#include <ir0/drm/virtgpu.h>
 #include <ir0/errno.h>
 #include <ir0/mutex.h>
 #include <string.h>
@@ -247,7 +249,32 @@ int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg)
 
 	if (!file)
 		return -ENODEV;
-	if (_IOC_TYPE(cmd) != DRM_IOCTL_BASE || nr >= sizeof(drm_ioctls) / sizeof(drm_ioctls[0]))
+	if (_IOC_TYPE(cmd) != DRM_IOCTL_BASE)
+		return -EINVAL;
+	/*
+	 * Driver commands sit in DRM_COMMAND_BASE .. DRM_COMMAND_END-1
+	 * (Linux drm_ioctl()). Core KMS numbers start at DRM_COMMAND_END.
+	 */
+	if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_END)
+	{
+		if (!file->dev->driver->name ||
+		    strcmp(file->dev->driver->name, "virtio_gpu") != 0)
+			return -EINVAL;
+		/* Linux virtio_gpu_ioctls[]: every virtgpu ioctl is RENDER_ALLOW. */
+		ksize = _IOC_SIZE(cmd);
+		in_size = (cmd & IOC_IN) ? ksize : 0;
+		out_size = (cmd & IOC_OUT) ? ksize : 0;
+		if (ksize > sizeof(kdata))
+			return -EINVAL;
+		memset(kdata, 0, sizeof(kdata));
+		if (in_size && copy_from_user(kdata, arg, in_size) != 0)
+			return -EFAULT;
+		ret = virtgpu_drm_ioctl(file, nr - DRM_COMMAND_BASE, kdata);
+		if (out_size && copy_to_user(arg, kdata, out_size) != 0 && !ret)
+			ret = -EFAULT;
+		return ret;
+	}
+	if (nr >= sizeof(drm_ioctls) / sizeof(drm_ioctls[0]))
 		return -EINVAL;
 	desc = &drm_ioctls[nr];
 	if (!desc->func)

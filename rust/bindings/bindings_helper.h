@@ -19,6 +19,7 @@
 #include <ir0/device.h>
 #include <ir0/drm/drm_drv.h>
 #include <ir0/drm/drm_gem.h>
+#include <ir0/drm/virtgpu.h>
 #include <ir0/driver.h>
 #include <ir0/fcntl.h>
 #include <ir0/file.h>

@@ -338,7 +338,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             argv = [*smoke, "--done", done, "--",
                     "qemu-system-x86_64", "-cdrom", str(iso),
                     *x64_root_drive(args.root_bus, disk, args.drive_opts),
-                    "-serial", "stdio", "-display", "none", "-no-reboot",
+                    "-serial", "stdio",
+                    "-display", "egl-headless" if getattr(args, "gpu_3d", False)
+                    else "none",
+                    "-no-reboot",
                     *x64_nic_args(),
                     *smp_args(args),
                     *(["-cpu", args.cpu] if args.cpu else [])]
@@ -353,7 +356,11 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
                      "-device", "virtio-9p-pci,fsdev=conf9p,mount_tag=conf9p,"
                      "disable-legacy=on"]
             # A GPU for the DRM cases, a tablet for the absolute pointer one.
-            argv += ["-device", "virtio-gpu-pci,id=gpu0",
+            # --gpu-3d: virtio-vga-gl offers VIRTIO_GPU_F_VIRGL; 2D stays
+            # virtio-gpu-pci so the rest of the suite is unchanged.
+            gpu = ("virtio-vga-gl,id=gpu0" if getattr(args, "gpu_3d", False)
+                   else "virtio-gpu-pci,id=gpu0")
+            argv += ["-device", gpu,
                      "-device", "virtio-tablet-pci,disable-legacy=on"]
             # First virtio disk: a partition whose numbers are also vport0p1's.
             # Then the blank swap disk, which the pressure case looks for.
@@ -948,6 +955,9 @@ def main() -> int:
             p.add_argument("--accel", default="")
             # QEMU -cpu model (x86 guests); empty: QEMU's default.
             p.add_argument("--cpu", default="")
+            # virtio-vga-gl + egl-headless: VIRTIO_GPU_F_VIRGL for the virgl
+            # cases. The default guest keeps the 2D virtio-gpu-pci.
+            p.add_argument("--gpu-3d", action="store_true")
             # hosted: IR0 as a program of this machine (build/hosted/ir0)
             # instead of QEMU; x86_64 hosts only, one CPU.
             p.add_argument("--hosted-ir0", default="",
