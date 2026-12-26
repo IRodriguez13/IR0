@@ -24,6 +24,7 @@ drm_bochs_flush_rate TCONF  # hosted has no GPU
 fs_sys_class_device_links TCONF  # hosted has no framebuffer
 net_tcp_echo_over_nic TCONF  # hosted has no NIC
 inet6_slaac_over_nic TCONF  # hosted has no NIC
+inet6_dad_tentative TCONF  # hosted has no NIC
 smp_user_code_in_parallel TCONF 1cpu  # needs two CPUs
 smp_munmap_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
 smp_mprotect_seen_by_other_cpu TCONF 1cpu  # needs two CPUs
