@@ -13,6 +13,7 @@
 #define _GNU_SOURCE
 #include <ir0/drm/drm_drv.h>
 #include <ir0/drm/drm_kms.h>
+#include <ir0/drm/virtgpu.h>
 #include <ir0/partition.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -466,6 +467,19 @@ void drm_add_modes_noedid(struct drm_connector *connector)
 int drm_sysfs_hotplug_event(struct drm_device *dev)
 {
 	CHECK(card.dev && dev == card.dev);
+	return 0;
+}
+
+void virtgpu_set_virgl(int has_virgl)
+{
+	(void)has_virgl;
+}
+
+int virtgpu_add_capset(uint32_t id, uint32_t max_version, uint32_t max_size)
+{
+	(void)id;
+	(void)max_version;
+	(void)max_size;
 	return 0;
 }
 
