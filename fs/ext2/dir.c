@@ -362,6 +362,7 @@ int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 			memcpy(entries[count].name, de->name, de->name_len);
 			entries[count].name[de->name_len] = '\0';
 			entries[count].type = ext2_entry_dtype(v, de);
+			entries[count].ino = de->inode;
 			count++;
 		}
 	}

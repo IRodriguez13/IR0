@@ -198,6 +198,7 @@ struct vfs_dirent {
     char name[VFS_NAME_MAX + 1];
     uint8_t type;
     uint64_t off;
+    uint64_t ino; /* st_ino; 0: the backend leaves it to stat */
 };
 
 /*

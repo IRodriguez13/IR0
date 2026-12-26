@@ -1853,6 +1853,7 @@ static int tmpfs_readdir(const char *path, struct vfs_dirent *entries, int max_e
         entries[count].name[sizeof(entries[count].name) - 1] = '\0';
         entries[count].type = child->file ? S_DT(child->file->mode) : DT_DIR;
         entries[count].off = child->ino;
+        entries[count].ino = child->file ? child->file->ino : child->ino;
         count++;
         child = child->sibling;
     }

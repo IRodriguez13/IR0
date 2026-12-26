@@ -608,6 +608,7 @@ int minix_fs_readdir(const char *path, struct vfs_dirent *entries, int max_entri
 					  entries[entry_count].name);
 
 			minix_inode_t target_inode;
+			entries[entry_count].ino = minix_entries[j].inode;
 			if (minix_read_inode(minix_entries[j].inode, &target_inode) != 0) {
 				entries[entry_count].type = DT_UNKNOWN;
 			} else {

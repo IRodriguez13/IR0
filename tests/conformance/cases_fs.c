@@ -3315,3 +3315,61 @@ int fs_ioctl_generic_flags(void)
 	S1(SYS_close, fds[1]);
 	return CONF_PASS;
 }
+
+/*
+ * The entries of @dir whose d_ino is not the st_ino of lstat(2), or -errno.
+ * Skipped: a mount point (d_ino is that of the directory below) and an entry
+ * that went meanwhile.
+ */
+static long ino_mismatches(const char *dir)
+{
+	static char buf[4096];
+	struct stat top;
+	struct stat st;
+	long fd = S4(SYS_openat, AT_FDCWD, dir, O_RDONLY | O_DIRECTORY, 0);
+	long bad = 0;
+	long seen = 0;
+	long n;
+
+	if (fd < 0)
+		return fd;
+	if (S4(SYS_newfstatat, fd, "", &top, AT_EMPTY_PATH) != 0)
+		return -EIO;
+	while ((n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
+	{
+		for (long off = 0; off < n; off += *(unsigned short *)(buf + off + 16))
+		{
+			const char *name = buf + off + 19;
+
+			if (name[0] == '.' ||
+			    S4(SYS_newfstatat, fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+			    st.st_dev != top.st_dev)
+				continue;
+			seen++;
+			bad += *(unsigned long *)(buf + off) != (unsigned long)st.st_ino;
+		}
+	}
+	S1(SYS_close, fd);
+	return seen ? bad : -ENOENT;
+}
+
+/* getdents64(2): d_ino is the st_ino of the entry, in every filesystem. */
+int dir_d_ino(void)
+{
+	long fd;
+
+	EXPECT(ino_mismatches("/proc"), 0);
+	EXPECT(ino_mismatches("/proc/self"), 0);
+	EXPECT(ino_mismatches("/proc/sys/kernel"), 0);
+	EXPECT(ino_mismatches("/sys"), 0);
+	EXPECT(ino_mismatches("/sys/class/net/lo"), 0);
+	EXPECT(ino_mismatches("/dev"), 0);
+	EXPECT(ino_mismatches("/"), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	OK(fd, conf_creat("d/f", hello));
+	S1(SYS_close, fd);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "d/f", AT_FDCWD, "d/g", 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d/h", 0755), 0);
+	EXPECT(ino_mismatches("d"), 0);
+	return CONF_PASS;
+}

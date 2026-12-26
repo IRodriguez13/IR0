@@ -72,45 +72,30 @@ static int getdents_skip_name(const char *name)
   return 0;
 }
 
+/*
+ * d_ino and d_type of @ent: what stat(2) says where the backend does not.
+ * @seq stands for the number of an entry that went meanwhile.
+ */
 static void getdents_entry_meta(const char *dir_path, const struct vfs_dirent *ent,
                                 int seq, uint64_t *ino, uint8_t *dtype)
 {
   char full_path[512];
-  size_t path_len;
+  size_t path_len = strlen(dir_path);
+  stat_t st;
 
-  *ino = (uint64_t)(seq + 1);
+  *ino = ent->ino ? ent->ino : (uint64_t)(seq + 1);
   *dtype = ent->type ? ent->type : DT_REG;
-
-  if (ent->type != 0)
+  if (ent->ino && ent->type)
     return;
 
-  path_len = strlen(dir_path);
-  if (path_len > 0 && dir_path[path_len - 1] == '/')
-    snprintf(full_path, sizeof(full_path), "%s%s", dir_path, ent->name);
-  else
-    snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, ent->name);
-
-  {
-    stat_t entry_st;
-
-    if (vfs_stat(full_path, &entry_st) >= 0)
-    {
-      if (entry_st.st_ino)
-        *ino = (uint64_t)entry_st.st_ino;
-      if (S_ISDIR(entry_st.st_mode))
-        *dtype = DT_DIR;
-      else if (S_ISREG(entry_st.st_mode))
-        *dtype = DT_REG;
-      else if (S_ISCHR(entry_st.st_mode))
-        *dtype = DT_CHR;
-      else if (S_ISBLK(entry_st.st_mode))
-        *dtype = DT_BLK;
-      else if (S_ISLNK(entry_st.st_mode))
-        *dtype = DT_LNK;
-      else if (S_ISFIFO(entry_st.st_mode))
-        *dtype = DT_FIFO;
-    }
-  }
+  snprintf(full_path, sizeof(full_path), "%s%s%s", dir_path,
+           path_len > 0 && dir_path[path_len - 1] == '/' ? "" : "/", ent->name);
+  if (vfs_stat(full_path, &st) < 0)
+    return;
+  if (!ent->ino && st.st_ino)
+    *ino = (uint64_t)st.st_ino;
+  if (!ent->type && (st.st_mode & S_IFMT))
+    *dtype = S_DT(st.st_mode);
 }
 
 /*

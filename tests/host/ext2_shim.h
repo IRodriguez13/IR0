@@ -28,6 +28,7 @@ struct e2_dirent
 	char name[256];
 	uint8_t type;
 	uint64_t off;
+	uint64_t ino;
 };
 
 /* The operations of struct vfs_ops on the mounted image: 0 or -errno. */
