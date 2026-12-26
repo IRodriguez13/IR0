@@ -486,6 +486,7 @@ KERNEL_OBJS = \
     kernel/process/exit_bind.o \
     fs/file_table.o \
     fs/pipe_file.o \
+    fs/nsfs.o \
     fs/vfs_fops.o \
     kernel/process/exit.o \
     kernel/process/lifetime.o \

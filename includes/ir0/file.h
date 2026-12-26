@@ -48,6 +48,7 @@ enum file_type
 	FILE_SIGNALFD,
 	FILE_INOTIFY,
 	FILE_DMABUF,	/* struct dma_buf */
+	FILE_NSFS,	/* struct ns_common */
 };
 
 /*

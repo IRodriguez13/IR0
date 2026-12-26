@@ -319,10 +319,14 @@ static struct ns_common *pidns_for_children_get(process_t *task)
 
 	if (!nsproxy)
 		return NULL;
+	/* Linux: a namespace without its init yet has no link. */
 	ns = nsproxy->pid_ns_for_children;
-	get_pid_ns(ns);
+	if (ns->level > 0 && !ns->child_reaper)
+		ns = NULL;
+	else
+		get_pid_ns(ns);
 	put_nsproxy(nsproxy);
-	return &ns->ns;
+	return ns ? &ns->ns : NULL;
 }
 
 static void pidns_put(struct ns_common *ns)

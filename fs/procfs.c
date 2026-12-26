@@ -215,6 +215,19 @@ int proc_readdir(const char *path, struct vfs_dirent *entries, int max_entries)
                                             strstr(path, "/task/") != NULL);
     }
 
+    if (strcmp(filename, "ns_dir") == 0)
+    {
+        const struct proc_ns_operations *ops;
+        size_t i;
+
+        if (!process_find_by_pid(pid))
+            return -ENOENT;
+        n = 0;
+        for (i = 0; (ops = ns_entry_at(i)) != NULL; i++)
+            n = proc_readdir_add(entries, max_entries, n, ops->name, DT_LNK);
+        return n;
+    }
+
     if (strcmp(filename, "fd_dir") == 0 || strcmp(filename, "fdinfo_dir") == 0)
     {
         uint8_t type = strcmp(filename, "fd_dir") == 0 ? DT_LNK : DT_REG;

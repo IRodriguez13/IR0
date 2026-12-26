@@ -15,6 +15,7 @@
 #include <ir0/nsproxy.h>
 #include <ir0/capability.h>
 #include <ir0/errno.h>
+#include <ir0/file.h>
 #include <ir0/files_struct.h>
 #include <ir0/fs_struct.h>
 #include <ir0/kmem.h>
@@ -190,6 +191,85 @@ static void switch_task_namespaces(process_t *p, struct nsproxy *new)
 void exit_task_namespaces(process_t *p)
 {
 	switch_task_namespaces(p, NULL);
+}
+
+/* Linux ns_entries[], in its order. */
+static const struct proc_ns_operations *const ns_entries[] = {
+	&mntns_operations,
+	&pidns_operations,
+	&pidns_for_children_operations,
+	&utsns_operations,
+};
+
+const struct proc_ns_operations *ns_entry_at(size_t i)
+{
+	return i < sizeof(ns_entries) / sizeof(ns_entries[0]) ? ns_entries[i]
+							      : NULL;
+}
+
+/*
+ * Linux mntns_install(), the part of the task: an fs_struct of its own,
+ * which moves to the root of the namespace it joins.
+ */
+static int setns_mnt_check(process_t *cur)
+{
+	if (!capable(CAP_SYS_CHROOT))
+		return -EPERM;
+	return cur->fs && refcount_read(&cur->fs->users) > 1 ? -EINVAL : 0;
+}
+
+static void setns_mnt_root(void)
+{
+	struct path root;
+
+	if (kern_path("/", &root) != 0)
+		return;
+	set_fs_root(&root);
+	set_fs_pwd(&root);
+	path_put(&root);
+}
+
+/*
+ * setns(2) (Linux sys_setns() with a namespace file): the caller joins
+ * the namespace @fd is open on, which must be of kind @nstype when that
+ * is not 0. A pid namespace is the one of its next children.
+ */
+int64_t sys_setns(int fd, int nstype)
+{
+	process_t *cur = process_get_current();
+	struct file *f __free(fput) = NULL;
+	struct nsproxy *ns;
+	struct ns_common *target;
+	int ret;
+
+	if (!cur)
+		return -ESRCH;
+	f = fget(fd);
+	if (!f)
+		return -EBADF;
+	/* Linux also takes a pidfd and a set of kinds: not here. */
+	target = ns_of_file(f);
+	if (!target)
+		return -EINVAL;
+	if (nstype && (unsigned long)nstype != target->ops->type)
+		return -EINVAL;
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	ret = target->ops->type == CLONE_NEWNS ? setns_mnt_check(cur) : 0;
+	if (ret == 0)
+		ret = create_new_namespaces(0, current_nsproxy(), cur->fs, &ns);
+	if (ret != 0)
+		return ret;
+	ret = target->ops->install(ns, target);
+	if (ret != 0)
+	{
+		put_nsproxy(ns);
+		return ret;
+	}
+	switch_task_namespaces(cur, ns);
+	if (target->ops->type == CLONE_NEWNS)
+		setns_mnt_root();
+	return 0;
 }
 
 /*

@@ -48,5 +48,10 @@ int proc_symlink(const char *name, const char *dest);
  * the pid (-1 for the caller) and the descriptor, else -ENOENT.
  */
 int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out);
+/*
+ * open(2) of /proc/<pid>/ns/<kind> (Linux proc_ns_get_link()): an fd of
+ * the namespace itself, -errno, or 1 when @path is not such a link.
+ */
+int proc_ns_link_open(const char *path, int flags);
 const char *proc_resolve_path(const char *path, pid_t *pid_out);
 int proc_is_virtual_subdir(const char *path);

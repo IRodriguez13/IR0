@@ -11,6 +11,7 @@
 
 #include "conf.h"
 #include <poll.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 
 #define WAIT_MS 5000L
@@ -580,5 +581,166 @@ int ns_pid(void)
 	EXPECT(S5(SYS_ppoll, &pf, 1, &wait, 0, 8), 1);
 	EXPECT(S3(SYS_read, up[0], &c, 1), 0);
 	S1(SYS_close, up[0]);
+	return CONF_PASS;
+}
+
+#define PROC_UTS_INIT_INO 4026531838L
+
+/* readlink of @path equals @want. */
+static int ns_link_is(const char *path, const char *want)
+{
+	char buf[64];
+	long len = S4(SYS_readlinkat, AT_FDCWD, path, buf, sizeof(buf) - 1);
+
+	if (len <= 0)
+		return 0;
+	buf[len] = '\0';
+	return rt_streq(buf, want);
+}
+
+/* /proc/@pid/ns/@kind into @out. */
+static char *ns_link_path(char *out, size_t cap, long pid, const char *kind)
+{
+	out[0] = '\0';
+	rt_cat(out, cap, "/proc/");
+	rt_catn(out, cap, pid);
+	rt_cat(out, cap, "/ns/");
+	return rt_cat(out, cap, kind);
+}
+
+/*
+ * New UTS, mount and pid namespaces with a hostname, a mount and an init
+ * for the other side to join; they last until the parent posts @down.
+ */
+static int setns_owner(int up, int down, const char *abs_m)
+{
+	char file[220];
+	long init;
+
+	if (S1(SYS_unshare, CONF_CLONE_NEWUTS | CONF_CLONE_NEWNS |
+				    CONF_CLONE_NEWPID) != 0)
+		return 10;
+	if (S2(SYS_sethostname, "ns-setns", 8) != 0)
+		return 11;
+	if (S5(SYS_mount, "none", abs_m, "tmpfs", 0, 0) != 0)
+		return 12;
+	if (ns_touch(ns_path(file, sizeof(file), abs_m, "f")) != 0)
+		return 13;
+	init = rt_fork();
+	if (init == 0)
+		ns_sleep_forever();
+	if (init <= 0)
+		return 14;
+	ns_post(up);
+	(void)ns_wait(down);
+	(void)S2(SYS_kill, init, SIGKILL);
+	return ns_exit_code(init) == -SIGKILL ? CHILD_OK : 15;
+}
+
+/* setns(2) into the namespaces of @owner, one kind at a time. */
+static int setns_joiner(long owner, const char *abs_m)
+{
+	char path[64];
+	char file[220];
+	char cwd[8];
+	long self = S0(SYS_getpid);
+	long fd;
+	long pid;
+
+	fd = S3(SYS_openat, AT_FDCWD,
+		   ns_link_path(path, sizeof(path), owner, "uts"), O_RDONLY);
+	if (fd < 0)
+		return 20;
+	if (S2(SYS_setns, fd, CONF_CLONE_NEWNS) != -EINVAL)
+		return 21;
+	if (S2(SYS_setns, fd, CONF_CLONE_NEWUTS) != 0 || !uts_is("ns-setns"))
+		return 22;
+	S1(SYS_close, fd);
+
+	fd = S3(SYS_openat, AT_FDCWD,
+		   ns_link_path(path, sizeof(path), owner, "mnt"), O_RDONLY);
+	if (fd < 0)
+		return 30;
+	if (S2(SYS_setns, fd, 0) != 0)
+		return 31;
+	S1(SYS_close, fd);
+	if (!ns_exists(ns_path(file, sizeof(file), abs_m, "f")))
+		return 32;
+	/* The root and the cwd move to the root of the namespace joined. */
+	if (S2(SYS_getcwd, cwd, sizeof(cwd)) != 2 || !rt_streq(cwd, "/"))
+		return 33;
+
+	fd = S3(SYS_openat, AT_FDCWD,
+		     ns_link_path(path, sizeof(path), owner, "pid_for_children"),
+		     O_RDONLY);
+	if (fd < 0)
+		return 40;
+	if (S2(SYS_setns, fd, CONF_CLONE_NEWPID) != 0)
+		return 41;
+	S1(SYS_close, fd);
+	if (S0(SYS_getpid) != self)
+		return 42;
+	/* The owner's first child is 1 there: the next one is 2. */
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(S0(SYS_getpid) == 2 && S0(SYS_getppid) == 0 ? CHILD_OK : 1);
+	if (pid <= 0)
+		return 43;
+	return ns_exit_code(pid) == CHILD_OK ? CHILD_OK : 44;
+}
+
+/* /proc/<pid>/ns links and setns(2). */
+int ns_setns(void)
+{
+	char cwd[160];
+	char abs_m[200];
+	struct stat st;
+	int up[2];
+	int down[2];
+	long owner;
+	long fd;
+	long pid;
+
+	CHECK(ns_link_is("/proc/self/ns/uts", "uts:[4026531838]"));
+	CHECK(ns_link_is("/proc/self/ns/pid", "pid:[4026531836]"));
+	CHECK(ns_link_is("/proc/self/ns/pid_for_children", "pid:[4026531836]"));
+	CHECK(ns_link_is("/proc/self/ns/mnt", "mnt:[4026531840]"));
+	OK(fd, S3(SYS_openat, AT_FDCWD, "/proc/self/ns/uts", O_RDONLY));
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT((long)st.st_ino, PROC_UTS_INIT_INO);
+	EXPECT_ERR(S2(SYS_setns, fd, CONF_CLONE_NEWPID), EINVAL);
+	EXPECT_ERR(S2(SYS_setns, -1, 0), EBADF);
+	EXPECT_ERR(S2(SYS_setns, 0, 0), EINVAL);
+
+	/* Without CAP_SYS_ADMIN nothing is joined. */
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, CHILD_UID, CHILD_UID, CHILD_UID) != 0)
+			rt_exit(20);
+		rt_exit(S2(SYS_setns, fd, 0) == -EPERM ? CHILD_OK : 21);
+	}
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	S1(SYS_close, fd);
+
+	OK(pid, S2(SYS_getcwd, cwd, sizeof(cwd)));
+	ns_path(abs_m, sizeof(abs_m), cwd, "m");
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "m", 0755), 0);
+	EXPECT(S2(SYS_pipe2, up, 0), 0);
+	EXPECT(S2(SYS_pipe2, down, 0), 0);
+	OK(owner, rt_fork());
+	if (owner == 0)
+		rt_exit(setns_owner(up[1], down[0], abs_m));
+	ns_parent_ends(up, down);
+	if (!ns_wait(up[0]))
+		EXPECT(ns_exit_code(owner), CHILD_OK);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(setns_joiner(owner, abs_m));
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	CHECK(!ns_exists("m/f"));
+	ns_post(down[1]);
+	EXPECT(ns_exit_code(owner), CHILD_OK);
+	ns_close_pipes(up, down);
 	return CONF_PASS;
 }

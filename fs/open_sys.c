@@ -288,6 +288,8 @@ static int64_t open_follow_links(char *path, size_t size, int ir0_flags)
     strncpy(path, dir, size - 1);
     path[size - 1] = '\0';
     ret = open_proc_fd_link(path, ir0_flags);
+    if (ret == 1)
+      ret = proc_ns_link_open(path, ir0_flags);
     if (ret != 1)
       return ret;
     if (vfs_stat(path, &st) != 0 || !S_ISLNK(st.st_mode))

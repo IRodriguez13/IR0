@@ -177,6 +177,7 @@ WRAP4(sys_renameat, int, const char *, int, const char *)
 WRAP1(sys_uname, struct utsname *)
 WRAP2(sys_sethostname, const char *, int)
 WRAP1(sys_unshare, unsigned long)
+WRAP2(sys_setns, int, int)
 WRAP2(sys_setdomainname, const char *, int)
 WRAP1(sys_sysinfo, void *)
 WRAP2(sys_swapon, const char *, int)
@@ -561,6 +562,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_UNAME] = wrap_sys_uname;
   syscall_semantic_table[IR0_SYSCALL_SETHOSTNAME] = wrap_sys_sethostname;
   syscall_semantic_table[IR0_SYSCALL_UNSHARE] = wrap_sys_unshare;
+  syscall_semantic_table[IR0_SYSCALL_SETNS] = wrap_sys_setns;
   syscall_semantic_table[IR0_SYSCALL_SETDOMAINNAME] = wrap_sys_setdomainname;
   syscall_semantic_table[IR0_SYSCALL_UNLINK] = wrap_sys_unlink;
   syscall_semantic_table[IR0_SYSCALL_UNLINKAT] = wrap_sys_unlinkat;

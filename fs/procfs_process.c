@@ -368,6 +368,15 @@ static const struct proc_pid_entry proc_pid_entries[] = {
 	{ .name = "root", .kind = "root_link", .in = PROC_IN_BOTH,
 	  .type = DT_LNK, .mode = 0777,
 	  .ptrace_read = 1 },
+	{ .name = "ns", .kind = "ns_dir", .in = PROC_IN_BOTH,
+	  .type = DT_DIR, .mode = 0511,
+	  .ptrace_read = 1 },
+};
+
+/* The links in ns/, one per kind of namespace (ns_entry_at()). */
+static const struct proc_pid_entry proc_ns_link_entry = {
+	.name = "ns/", .kind = "ns_link", .type = DT_LNK, .mode = 0777,
+	.ptrace_read = 1,
 };
 
 /* The links in fd/ and the files in fdinfo/, which have a number for a name. */
@@ -407,6 +416,8 @@ const struct proc_pid_entry *proc_pid_entry_of(const char *path, pid_t *pid_out)
 	if (*pid_out == -1 && strcmp(kind, "status") != 0 &&
 	    strcmp(kind, "comm") != 0)
 		return NULL;
+	if (strcmp(kind, proc_ns_link_entry.kind) == 0)
+		return &proc_ns_link_entry;
 	for (i = 0; i < PROC_FD_ENTRIES; i++)
 		if (strcmp(kind, proc_fd_entries[i].kind) == 0)
 			return proc_task_has_fd(*pid_out, atoi(strrchr(path, '/') + 1)) ?
@@ -453,6 +464,20 @@ static int proc_tid_in_group(pid_t pid, pid_t tid)
 	return p && p->tgid == pid;
 }
 
+/* The kind of namespace the link ns/@name is of, or NULL. */
+static const struct proc_ns_operations *proc_ns_kind(const char *name)
+{
+	const struct proc_ns_operations *ops;
+	size_t i;
+
+	for (i = 0; (ops = ns_entry_at(i)) != NULL; i++)
+	{
+		if (strcmp(name, ops->name) == 0)
+			return ops;
+	}
+	return NULL;
+}
+
 /*
  * What follows /proc/<pid>/ in @rest. In a task directory (@in_task)
  * there is no nested task/.
@@ -481,6 +506,9 @@ static const char *proc_parse_pid_rest(const char *rest, pid_t *pid_out,
 		    proc_is_number(rest + len, strlen(rest + len)))
 			return proc_fd_entries[i].kind;
 	}
+	if (strncmp(rest, proc_ns_link_entry.name, 3) == 0 &&
+	    proc_ns_kind(rest + 3))
+		return proc_ns_link_entry.kind;
 	if (in_task || strncmp(rest, "task/", 5) != 0)
 		return NULL;
 	rest += 5;
@@ -607,6 +635,7 @@ int proc_is_virtual_subdir(const char *path)
     return strcmp(filename, "pid_subdir") == 0 ||
            strcmp(filename, "fd_dir") == 0 ||
            strcmp(filename, "fdinfo_dir") == 0 ||
+           strcmp(filename, "ns_dir") == 0 ||
            strcmp(filename, "task_dir") == 0 ||
            strcmp(filename, "self_link") == 0;
 }
@@ -1406,6 +1435,27 @@ int proc_fd_link_parse(const char *path, pid_t *pid_out, int *fd_out)
 	return e && e->read_fd == proc_pid_fd_link_target_read ? 0 : -ENOENT;
 }
 
+int proc_ns_link_open(const char *path, int flags)
+{
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	const char *kind;
+	pid_t pid;
+
+	kind = proc_parse_path(path, &pid);
+	if (!kind || strcmp(kind, proc_ns_link_entry.kind) != 0)
+		return 1;
+	if (cred && proc_access_path(path, cred->euid) != 0)
+		return -EACCES;
+	{
+		process_t *task __free(put_task) = proc_get_task(pid);
+
+		if (!task)
+			return -ENOENT;
+		return ns_open_task(task, proc_ns_kind(strrchr(path, '/') + 1),
+				    flags);
+	}
+}
+
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)
 {
 	process_t *proc __free(put_task) = proc_get_task(pid);
@@ -1634,6 +1684,16 @@ int proc_readlink(const char *path, char *buf, size_t buflen)
 	if (strcmp(name, "exe_link") == 0)
 	{
 		len = proc_pid_exe_link_target_read(buf, buflen, pid);
+		return proc_readlink_finish(buf, buflen, len);
+	}
+
+	if (strcmp(name, "ns_link") == 0)
+	{
+		process_t *task __free(put_task) = proc_get_task(pid);
+
+		len = task ? ns_get_name(buf, buflen, task,
+					 proc_ns_kind(strrchr(path, '/') + 1))
+			   : -ENOENT;
 		return proc_readlink_finish(buf, buflen, len);
 	}
 

@@ -42,6 +42,7 @@ struct fs_struct;
 struct mnt_namespace;
 struct pid_namespace;
 struct process;
+struct file;
 struct nsproxy;
 struct uts_namespace;
 
@@ -115,5 +116,23 @@ int copy_namespaces(unsigned long flags, struct process *child,
 int clone_ns_flags_check(unsigned long flags);
 /* Linux exit_task_namespaces(): @p leaves its namespaces. Idempotent. */
 void exit_task_namespaces(struct process *p);
+/*
+ * The links of /proc/<pid>/ns in their order (Linux ns_entries[]): the
+ * @i-th kind, or NULL past the last.
+ */
+const struct proc_ns_operations *ns_entry_at(size_t i);
+
+/*
+ * fs/nsfs.c (Linux nsfs): the open file of a namespace, which fstat(2)
+ * shows with the namespace's inode number and setns(2) joins.
+ */
+/* "<kind>:[inum]" of @task's namespace of @ops into @buf: length or -ENOENT. */
+int ns_get_name(char *buf, size_t count, struct process *task,
+		const struct proc_ns_operations *ops);
+/* A new open file of @task's namespace of @ops: an fd or -errno. */
+int ns_open_task(struct process *task, const struct proc_ns_operations *ops,
+		 int flags);
+/* The namespace @f is the open file of, or NULL. */
+struct ns_common *ns_of_file(struct file *f);
 
 #endif /* _IR0_NSPROXY_H */

@@ -17,3 +17,4 @@
 #include <ir0/types.h>
 
 int64_t sys_unshare(unsigned long flags);
+int64_t sys_setns(int fd, int nstype);

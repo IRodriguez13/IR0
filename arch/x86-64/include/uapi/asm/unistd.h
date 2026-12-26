@@ -239,6 +239,7 @@
 #define __NR_recvmmsg        299
 #define __NR_prlimit64       302
 #define __NR_sendmmsg        307
+#define __NR_setns           308
 #define __NR_getcpu          309
 #define __NR_getrandom       318
 #define __NR_memfd_create    319
