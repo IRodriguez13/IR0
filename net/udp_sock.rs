@@ -30,6 +30,8 @@ struct Udp {
     /// AF_INET6.
     v6: bool,
     local: Endpoint,
+    /// What bind(2) named: any address, port 0, for what it did not.
+    bound: Endpoint,
     peer: Option<Endpoint>,
     shutdown: u8,
     reuseaddr: bool,
@@ -46,6 +48,16 @@ impl Udp {
     fn covers(&self) -> (bool, bool) {
         inet::covers(self.v6, self.ip6.v6only, self.local.ip)
     }
+
+    /// Linux udp_disconnect(): the address and the port that connect(2)
+    /// chose go with the peer; those of bind(2) stay.
+    fn disconnect(&mut self) {
+        self.peer = None;
+        self.local.ip = self.bound.ip;
+        if self.bound.port == 0 {
+            self.local.port = 0;
+        }
+    }
 }
 
 /// A UDP socket of family `F`: its slot in SOCKS.
@@ -60,6 +72,7 @@ pub fn create<F: Family>(waker: Waker) -> Result<UdpSock<F>> {
         ip6: Inet6Opt::new(),
         v6: F::V6,
         local: Endpoint::default(),
+        bound: Endpoint::default(),
         peer: None,
         shutdown: 0,
         reuseaddr: false,
@@ -104,6 +117,12 @@ fn bind_locked(t: &mut KVec<Option<Udp>>, me: usize, ip: Ip, want: u16) -> Resul
         u.local = Endpoint { ip, port };
     }
     Ok(())
+}
+
+/// Linux inet_autobind(): a port for a socket that has none.
+fn autobind_locked(t: &mut KVec<Option<Udp>>, me: usize) -> Result {
+    let ip = t[me].as_ref().map_or(Ip::ANY, |u| u.local.ip);
+    bind_locked(t, me, ip, 0)
 }
 
 impl<F: Family> UdpSock<F> {
@@ -194,12 +213,16 @@ impl<F: Family> Proto for UdpSock<F> {
         let e = F::parse(addr)?;
         let v6only = self.with_me(sock, |u| u.ip6.v6only);
         let e = inet::bind_check(e, F::V6, v6only)?;
-        self.with(sock, |t, me| bind_locked(t, me, e.ip, e.port))
+        self.with(sock, |t, me| {
+            bind_locked(t, me, e.ip, e.port)?;
+            t[me].as_mut().expect("a live UDP socket has its slot").bound = e;
+            Ok(())
+        })
     }
 
     fn connect(&self, sock: &Socket, addr: &Addr<'_>, _nonblock: bool) -> Result {
         if addr.family() == Some(AF_UNSPEC) {
-            self.with_me(sock, |u| u.peer = None);
+            self.with_me(sock, Udp::disconnect);
             return Ok(());
         }
         let v6only = self.with_me(sock, |u| u.ip6.v6only);
@@ -209,7 +232,7 @@ impl<F: Family> Proto for UdpSock<F> {
         self.with(sock, |t, me| {
             if t[me].as_ref().is_some_and(|u| u.local.port == 0) {
                 // Linux: no free ephemeral port is EAGAIN here.
-                bind_locked(t, me, Ip::ANY, 0).map_err(|_| EAGAIN)?;
+                autobind_locked(t, me).map_err(|_| EAGAIN)?;
             }
             let u = t[me].as_mut().expect("a live UDP socket has its slot");
             u.peer = Some(peer);
@@ -263,7 +286,7 @@ impl<F: Family> Proto for UdpSock<F> {
             }
             let dst = named.or(u.peer).ok_or(EDESTADDRREQ)?;
             if u.local.port == 0 {
-                bind_locked(t, me, Ip::ANY, 0).map_err(|_| EAGAIN)?;
+                autobind_locked(t, me).map_err(|_| EAGAIN)?;
             }
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             let tx = if dst.ip.is_v4mapped() || !F::V6 { u.ip.tx() } else { u.ip6.tx() };

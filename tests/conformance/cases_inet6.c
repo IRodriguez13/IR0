@@ -845,6 +845,49 @@ int inet6_proc_net(void)
 }
 
 /*
+ * connect(AF_UNSPEC) on UDP takes back the address and the port that the
+ * last connect(2) chose, so the next one chooses again (getaddrinfo(3)
+ * sorts its answers this way); what bind(2) named stays.
+ */
+int inet6_udp_disconnect(void)
+{
+	struct sockaddr_in6 none = in6(0, 0);
+	struct sockaddr_in6 to6 = lo6(53);
+	struct sockaddr_in6 to4 = mapped_lo(53);
+	struct sockaddr_in6 me = lo6(0);
+	int port;
+	long s;
+
+	none.sin6_family = AF_UNSPEC;
+	OK(s, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_connect, s, &to6, sizeof(to6)), 0);
+	EXPECT(name6(s, &me, 0), 0);
+	CHECK(rt_memeq(&me.sin6_addr, &to6.sin6_addr, 16) && me.sin6_port);
+	EXPECT(S3(SYS_connect, s, &none, sizeof(none)), 0);
+	EXPECT(name6(s, &me, 0), 0);
+	CHECK(rt_memeq(&me.sin6_addr, &none.sin6_addr, 16));
+	EXPECT(me.sin6_port, 0);
+	EXPECT(S3(SYS_connect, s, &to4, sizeof(to4)), 0);
+	EXPECT(name6(s, &me, 0), 0);
+	CHECK(rt_memeq(&me.sin6_addr, &to4.sin6_addr, 16) && me.sin6_port);
+	port = me.sin6_port;
+	EXPECT(S1(SYS_close, s), 0);
+
+	/* The port is free again. */
+	OK(s, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	me = lo6(0);
+	me.sin6_port = (unsigned short)port;
+	EXPECT(S3(SYS_bind, s, &me, sizeof(me)), 0);
+	EXPECT(S3(SYS_connect, s, &to6, sizeof(to6)), 0);
+	EXPECT(S3(SYS_connect, s, &none, sizeof(none)), 0);
+	EXPECT(name6(s, &me, 0), 0);
+	CHECK(rt_memeq(&me.sin6_addr, &to6.sin6_addr, 16));
+	EXPECT(me.sin6_port, port);
+	EXPECT(S1(SYS_close, s), 0);
+	return CONF_PASS;
+}
+
+/*
  * A datagram to an AF_INET address from an AF_INET6 socket (Linux
  * udpv6_sendmsg() hands it to udp_sendmsg(), __ip6_datagram_connect() to
  * __ip4_datagram_connect()): sendto(2) and connect(2) take a sockaddr_in,
