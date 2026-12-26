@@ -108,6 +108,7 @@ static int proc_stop_kind(const process_t *p)
 static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 {
 	process_t *proc __free(put_task) = NULL;
+	const struct pid_namespace *ns;
 	files_struct_t *files;
 	uint64_t irqf;
 	unsigned int i;
@@ -120,16 +121,17 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	if (!proc)
 		return -ENOENT;
 
+	ns = proc_pid_ns();
 	irqf = process_registry_lock();
 
 	strncpy(snap->comm, proc->comm, sizeof(snap->comm) - 1);
 	snap->comm[sizeof(snap->comm) - 1] = '\0';
-	/* The numbers of the reader's pid namespace (0: not in it). */
-	snap->pid = task_pid_vnr(proc);
-	snap->tgid = pid_vnr_locked(proc->tgid);
-	snap->ppid = pid_vnr_locked(proc->ppid);
-	snap->pgid = pid_vnr_locked(proc->pgid);
-	snap->sid = pid_vnr_locked(proc->sid);
+	/* The numbers of the mounter's pid namespace (0: not in it). */
+	snap->pid = task_pid_nr_ns(proc, ns);
+	snap->tgid = pid_nr_ns_locked(proc->tgid, ns);
+	snap->ppid = pid_nr_ns_locked(proc->ppid, ns);
+	snap->pgid = pid_nr_ns_locked(proc->pgid, ns);
+	snap->sid = pid_nr_ns_locked(proc->sid, ns);
 	snap->session = proc->sid;
 	snap->sched_prio = proc->sched_prio;
 	snap->nice = proc->sched_nice;
@@ -142,7 +144,7 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->cpus_allowed = proc->cpu_affinity;
 	snap->state = (int)proc->state;
 	snap->stopped = proc_stop_kind(proc);
-	snap->tracer = pid_vnr_locked(ptrace_tracer(proc));
+	snap->tracer = pid_nr_ns_locked(ptrace_tracer(proc), ns);
 	snap->in_syscall = proc->in_syscall;
 	snap->sc_nr = syscall_frame_nr(&proc->syscall_frame);
 	for (i = 0; i < 6; i++)
@@ -272,6 +274,7 @@ static const char *proc_state(int state, int stopped)
  */
 int proc_ps_read(char *buf, size_t count)
 {
+	const struct pid_namespace *ns;
 	process_t *p;
 	uint64_t irqf;
 	size_t off = 0;
@@ -280,10 +283,12 @@ int proc_ps_read(char *buf, size_t count)
 		return -1;
 
 	(void)proc_append(buf, count, &off, "PID\tPPID\tS\tUID\tCMD\n");
+	ns = proc_pid_ns();
 	irqf = process_registry_lock();
 	for (p = process_list; p; p = p->next)
 		(void)proc_append(buf, count, &off, "%d\t%d\t%c\t%u\t%s\n",
-				  (int)task_pid_vnr(p), (int)pid_vnr_locked(p->ppid),
+				  (int)task_pid_nr_ns(p, ns),
+				  (int)pid_nr_ns_locked(p->ppid, ns),
 				  proc_state((int)p->state, proc_stop_kind(p))[0],
 				  (unsigned)p->uid,
 				  p->comm[0] ? p->comm : "(none)");
@@ -515,7 +520,7 @@ static const char *proc_parse_pid_rest(const char *rest, pid_t *pid_out,
 	slash = strchr(rest, '/');
 	tid = proc_parse_pid(rest, slash ? (size_t)(slash - rest) : strlen(rest));
 	if (tid > 0)
-		tid = pid_from_vnr(tid);
+		tid = pid_from_nr_ns(tid, proc_pid_ns());
 	if (tid <= 0 || !proc_tid_in_group(*pid_out, tid))
 		return NULL;
 	*pid_out = tid;
@@ -542,7 +547,8 @@ const char *proc_parse_path(const char *path, pid_t *pid_out)
 	if (strncmp(after_proc, "self", 4) == 0 &&
 	    (after_proc[4] == '\0' || after_proc[4] == '/'))
 	{
-		if (!process_get_current())
+		if (!process_get_current() ||
+		    !task_pid_nr_ns(process_get_current(), proc_pid_ns()))
 			return NULL;
 		*pid_out = process_get_current()->task.pid;
 		if (after_proc[4] == '\0')
@@ -562,7 +568,7 @@ const char *proc_parse_path(const char *path, pid_t *pid_out)
 	if (pid > 0)
 	{
 		/* The reader's number; the kernel's from here on. */
-		*pid_out = pid_from_vnr(pid);
+		*pid_out = pid_from_nr_ns(pid, proc_pid_ns());
 		if (!*pid_out)
 			return NULL;
 		return proc_parse_pid_rest(slash ? slash + 1 : "", pid_out, 0);
@@ -939,7 +945,7 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 
 	tty_session_info(snap.session, &tty_nr, &tpgid);
 	if (tpgid > 0)
-		tpgid = pid_vnr(tpgid);
+		tpgid = pid_nr_ns(tpgid, proc_pid_ns());
 	{
 		const struct mmap_region *r;
 
@@ -1676,8 +1682,10 @@ int proc_readlink(const char *path, char *buf, size_t buflen)
 	{
 		if (!process_get_current())
 			return -ENOENT;
+		/* proc_parse_path() made sure this proc's namespace sees it. */
 		len = snprintf(buf, buflen, "%d",
-			       (int)task_pid_vnr(process_get_current()));
+			       (int)task_pid_nr_ns(process_get_current(),
+						   proc_pid_ns()));
 		return proc_readlink_finish(buf, buflen, len);
 	}
 

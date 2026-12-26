@@ -129,23 +129,26 @@ pid_t pid_vnr_locked(pid_t nr)
 	return pid_nr_ns_locked(nr, task_active_pid_ns(process_get_current()));
 }
 
-pid_t pid_vnr(pid_t nr)
+pid_t pid_nr_ns(pid_t nr, const struct pid_namespace *ns)
 {
 	uint64_t flags;
 	pid_t ret;
 
-	if (task_active_pid_ns(process_get_current())->level == 0)
+	if (ns->level == 0)
 		return nr;
 	flags = process_registry_lock();
-	ret = pid_vnr_locked(nr);
+	ret = pid_nr_ns_locked(nr, ns);
 	process_registry_unlock(flags);
 	return ret;
 }
 
-pid_t pid_from_vnr_locked(pid_t nr)
+pid_t pid_vnr(pid_t nr)
 {
-	const struct pid_namespace *ns =
-		task_active_pid_ns(process_get_current());
+	return pid_nr_ns(nr, task_active_pid_ns(process_get_current()));
+}
+
+pid_t pid_from_nr_ns_locked(pid_t nr, const struct pid_namespace *ns)
+{
 	process_t *p;
 
 	if (ns->level == 0 || nr <= 0)
@@ -154,17 +157,28 @@ pid_t pid_from_vnr_locked(pid_t nr)
 	return p ? p->task.pid : 0;
 }
 
-pid_t pid_from_vnr(pid_t nr)
+pid_t pid_from_nr_ns(pid_t nr, const struct pid_namespace *ns)
 {
 	uint64_t flags;
 	pid_t ret;
 
-	if (task_active_pid_ns(process_get_current())->level == 0)
+	if (ns->level == 0)
 		return nr;
 	flags = process_registry_lock();
-	ret = pid_from_vnr_locked(nr);
+	ret = pid_from_nr_ns_locked(nr, ns);
 	process_registry_unlock(flags);
 	return ret;
+}
+
+pid_t pid_from_vnr_locked(pid_t nr)
+{
+	return pid_from_nr_ns_locked(nr,
+				     task_active_pid_ns(process_get_current()));
+}
+
+pid_t pid_from_vnr(pid_t nr)
+{
+	return pid_from_nr_ns(nr, task_active_pid_ns(process_get_current()));
 }
 
 /*

@@ -1112,3 +1112,76 @@ int ns_siginfo(void)
 	EXPECT(S4(SYS_rt_sigprocmask, SIG_UNBLOCK, &set, 0, sizeof(set)), 0);
 	return CONF_PASS;
 }
+
+/*
+ * The init of new pid and mount namespaces: the /proc it starts with is
+ * its parent's and shows that namespace's numbers; the one it mounts shows
+ * its own, also to a task of the parent's namespace that joins its mounts.
+ */
+static int procns_init(int up, int down, long parent)
+{
+	long outer = ns_proc_self();
+
+	if (outer <= 1 ||
+	    ns_status_field("/proc/self/status", "Pid:") != outer)
+		return 10;
+	if (S5(SYS_mount, "none", "/", 0, CONF_MS_REC | CONF_MS_PRIVATE, 0) != 0)
+		return 11;
+	if (S5(SYS_mount, "proc", "/proc", "proc", 0, 0) != 0)
+		return 12;
+	if (ns_proc_self() != 1 || ns_proc_has(parent) || ns_proc_has(outer))
+		return 13;
+	ns_post(up);
+	return ns_wait(down) ? CHILD_OK : 14;
+}
+
+/* In the mount namespace of @init: its /proc, where the caller has no number. */
+static int procns_joiner(long init)
+{
+	char path[64];
+	char buf[24];
+	long fd;
+
+	fd = S3(SYS_openat, AT_FDCWD, ns_link_path(path, sizeof(path), init, "mnt"),
+		O_RDONLY);
+	if (fd < 0 || S2(SYS_setns, fd, CONF_CLONE_NEWNS) != 0)
+		return 20;
+	S1(SYS_close, fd);
+	if (S4(SYS_readlinkat, AT_FDCWD, "/proc/self", buf, sizeof(buf)) !=
+	    -ENOENT)
+		return 21;
+	if (ns_status_field("/proc/1/status", "Pid:") != 1 ||
+	    ns_status_field("/proc/1/status", "PPid:") != 0)
+		return 22;
+	return ns_proc_has(S0(SYS_getpid)) ? 23 : CHILD_OK;
+}
+
+/* /proc shows the pid namespace of the task that mounted it (Linux proc_pid_ns()). */
+int ns_proc_mounter(void)
+{
+	long self = S0(SYS_getpid);
+	int up[2];
+	int down[2];
+	long init;
+	long pid;
+
+	EXPECT(S2(SYS_pipe2, up, 0), 0);
+	EXPECT(S2(SYS_pipe2, down, 0), 0);
+	OK(init, ns_clone(CONF_CLONE_NEWPID | CONF_CLONE_NEWNS));
+	if (init == 0)
+		rt_exit(procns_init(up[1], down[0], self));
+	ns_parent_ends(up, down);
+	if (!ns_wait(up[0]))
+		EXPECT(ns_exit_code(init), CHILD_OK);
+	/* This namespace's /proc is still this namespace's. */
+	CHECK(ns_proc_self() == self);
+	CHECK(ns_proc_has(init));
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(procns_joiner(init));
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	ns_post(down[1]);
+	EXPECT(ns_exit_code(init), CHILD_OK);
+	ns_close_pipes(up, down);
+	return CONF_PASS;
+}

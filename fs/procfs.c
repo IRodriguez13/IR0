@@ -8,6 +8,8 @@
  */
 
 #include "procfs_internal.h"
+#include "vfs_internal.h"
+#include <ir0/inode.h>
 
 #define PROC_MAX_LINKS      8
 #define PROC_LINK_NAME_MAX  32
@@ -28,6 +30,16 @@ static struct proc_link proc_links[PROC_MAX_LINKS];
 static int proc_link_count;
 
 /* Check if path is in /proc (mount root or under it). */
+struct pid_namespace *proc_pid_ns(void)
+{
+    struct vfs_mount *m = vfs_find_mount("/proc");
+
+    if (m && strcmp(m->path, "/proc") == 0 && m->sb && m->sb->s_fs_info &&
+        m->fs && strcmp(m->fs->name, "proc") == 0)
+        return m->sb->s_fs_info;
+    return task_active_pid_ns(process_get_current());
+}
+
 bool is_proc_path(const char *path)
 {
     if (!path)
@@ -108,17 +120,19 @@ static int proc_readdir_fill_pid_subdir(struct vfs_dirent *entries, int max_entr
 static int proc_readdir_fill_tasks(struct vfs_dirent *entries, int max_entries,
                                    pid_t tgid)
 {
+    const struct pid_namespace *ns = proc_pid_ns();
     uint64_t flags = process_registry_lock();
     process_t *p;
     int n = 0;
 
     for (p = process_list; p && n < max_entries; p = p->next)
     {
+        pid_t nr = task_pid_nr_ns(p, ns);
         char tid[16];
 
-        if (p->tgid != tgid || !process_is_alive(p) || !task_pid_vnr(p))
+        if (p->tgid != tgid || !process_is_alive(p) || !nr)
             continue;
-        if (snprintf(tid, sizeof(tid), "%d", (int)task_pid_vnr(p)) <= 0)
+        if (snprintf(tid, sizeof(tid), "%d", (int)nr) <= 0)
             continue;
         n = proc_readdir_add(entries, max_entries, n, tid, DT_DIR);
     }
@@ -129,6 +143,7 @@ static int proc_readdir_fill_tasks(struct vfs_dirent *entries, int max_entries,
 /* One directory per process; its threads are in its task/, as on Linux. */
 static int proc_readdir_fill_pids(struct vfs_dirent *entries, int max_entries)
 {
+	const struct pid_namespace *ns = proc_pid_ns();
 	uint64_t flags = process_registry_lock();
 	process_t *p;
 	int n = 0;
@@ -136,8 +151,8 @@ static int proc_readdir_fill_pids(struct vfs_dirent *entries, int max_entries)
 	for (p = process_list; p && n < max_entries; p = p->next)
 	{
 		char pid[16];
-		/* The reader's numbers: a task its pid namespace lacks is not here. */
-		pid_t nr = task_pid_vnr(p);
+		/* The mounter's numbers: a task its pid namespace lacks is not here. */
+		pid_t nr = task_pid_nr_ns(p, ns);
 
 		if (p->task.pid != p->tgid || !nr)
 			continue;

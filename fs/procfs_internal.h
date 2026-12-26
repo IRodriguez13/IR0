@@ -58,6 +58,13 @@
 #define BYTES_PER_SECTOR           512
 #define SECTORS_PER_MB             (2 * 1024)
 
+/*
+ * The pid namespace of the proc the caller sees at /proc: the one of the
+ * task that mounted it (Linux proc_pid_ns()). The caller's mount namespace,
+ * which holds that mount, keeps it.
+ */
+struct pid_namespace *proc_pid_ns(void);
+
 /* The task /proc/<pid> names, referenced; -1 is the caller. */
 struct process *proc_get_task(pid_t pid);
 const char *proc_parse_path(const char *path, pid_t *pid_out);

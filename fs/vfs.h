@@ -69,6 +69,14 @@ struct vfs_fstype {
     int (*statfs)(const char *path, struct ir0_statfs *buf);
     int (*fill_super)(struct super_block *sb, const char *dir);
     /*
+     * A single-instance type mounted where it is already: 1 when the mount
+     * there, of @sb, is what a new one would be (nothing is mounted), 0
+     * for a new mount on top of it (Linux sget()'s test). Without it: 1.
+     */
+    int (*test_super)(struct super_block *sb);
+    /* The last mount of @sb went: what fill_super kept goes (Linux kill_sb). */
+    void (*kill_sb)(struct super_block *sb);
+    /*
      * The data of mount(2), a NUL-terminated string, for the mount just made
      * on @dir, before fill_super: -EINVAL for an option it does not take
      * fails the mount. A type without it ignores its data.

@@ -69,16 +69,23 @@ pid_t task_pid_vnr(const struct process *p);
  * pid_nr_ns()), 0 when @ns does not see it. Registry lock held.
  */
 pid_t pid_nr_ns_locked(pid_t nr, const struct pid_namespace *ns);
+/* The same, taking the registry lock. */
+pid_t pid_nr_ns(pid_t nr, const struct pid_namespace *ns);
 /* The same in the caller's namespace (Linux pid_vnr()). */
 pid_t pid_vnr_locked(pid_t nr);
-/* The same, taking the registry lock. */
 pid_t pid_vnr(pid_t nr);
 /*
  * The task with number @nr in @ns (Linux find_task_by_pid_ns()), or NULL.
  * Registry lock held, as long as the task is used.
  */
 struct process *find_task_by_pid_ns(pid_t nr, const struct pid_namespace *ns);
-/* The initial number of the task the caller calls @nr, or 0. Registry lock held. */
+/*
+ * The initial number of the task @ns calls @nr, or 0; the second takes the
+ * registry lock.
+ */
+pid_t pid_from_nr_ns_locked(pid_t nr, const struct pid_namespace *ns);
+pid_t pid_from_nr_ns(pid_t nr, const struct pid_namespace *ns);
+/* The same for the caller's namespace. Registry lock held by the first. */
 pid_t pid_from_vnr_locked(pid_t nr);
 pid_t pid_from_vnr(pid_t nr);
 

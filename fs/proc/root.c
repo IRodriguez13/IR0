@@ -17,7 +17,10 @@
 #include <fs/vfs.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
+#include <ir0/inode.h>
 #include <ir0/open_flags.h>
+#include <ir0/pid_namespace.h>
+#include <ir0/process.h>
 #include <ir0/procfs.h>
 #include <ir0/pseudo_fs.h>
 #include <ir0/stat.h>
@@ -207,6 +210,32 @@ static int procfs_umount(const char *dir)
 	return -EBUSY;
 }
 
+/*
+ * Linux proc_fill_super(): a proc mount shows the pid namespace of the
+ * task that mounted it (proc_fs_info.pid_ns), whoever reads it.
+ */
+static int procfs_fill_super(struct super_block *sb, const char *dir)
+{
+	struct pid_namespace *ns = task_active_pid_ns(process_get_current());
+
+	(void)dir;
+	get_pid_ns(ns);
+	sb->s_fs_info = ns;
+	return 0;
+}
+
+/* The proc at /proc already is the mounter's: nothing new is mounted. */
+static int procfs_test_super(struct super_block *sb)
+{
+	return sb->s_fs_info == task_active_pid_ns(process_get_current());
+}
+
+static void procfs_kill_sb(struct super_block *sb)
+{
+	put_pid_ns(sb->s_fs_info);
+	sb->s_fs_info = NULL;
+}
+
 static int procfs_statfs(const char *path, struct ir0_statfs *buf)
 {
 	(void)path;
@@ -224,4 +253,7 @@ struct vfs_fstype proc_fs_type = {
 	.mount = procfs_mount,
 	.umount = procfs_umount,
 	.statfs = procfs_statfs,
+	.fill_super = procfs_fill_super,
+	.test_super = procfs_test_super,
+	.kill_sb = procfs_kill_sb,
 };

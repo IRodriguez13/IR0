@@ -493,6 +493,8 @@ static void vfs_mount_free(struct vfs_mount *m)
     dput(m->mnt_root);
     if (m->sb && --m->sb->s_count == 0)
     {
+        if (m->fs && m->fs->kill_sb)
+            m->fs->kill_sb(m->sb);
         kfree(m->sb->s_backend);
         kfree(m->sb);
     }
@@ -550,9 +552,12 @@ static int vfs_mount_locked(const char *dev, const char *path,
     {
         if (strcmp(existing->path, mount_path) != 0)
             continue;
-        if (existing->fs == ft && (ft->fs_flags & FS_SINGLE_INSTANCE))
+        if (existing->fs != ft || !(ft->fs_flags & FS_SINGLE_INSTANCE))
+            return -EBUSY;
+        if (!ft->test_super || ft->test_super(existing->sb))
             return 0;
-        return -EBUSY;
+        /* A new instance on top: the newest mount at a path is the one seen. */
+        break;
     }
 
     struct vfs_mount *m = kcalloc(1, sizeof(*m));
