@@ -65,6 +65,36 @@ clone) o lo pide `CLONE_PTRACE`; `CLONE_UNTRACED` lo impide. Falta:
 `PTRACE_SINGLESTEP`, regsets de FP, `PTRACE_INTERRUPT`/`LISTEN` y el
 wait del tracer sobre un no-hijo que termina.
 
+### Namespaces
+
+`kernel/nsproxy/nsproxy.c` (Linux `kernel/nsproxy.c`): cada tarea apunta
+a un `struct nsproxy` con contador de referencias
+(`includes/ir0/nsproxy.h`) con un namespace de cada tipo; las tareas en
+los mismos namespaces lo comparten. `clone(2)`, `clone3(2)` y
+`unshare(2)` crean nuevos con `CLONE_NEWUTS`, `CLONE_NEWNS` y
+`CLONE_NEWPID`; todos requieren `CAP_SYS_ADMIN`.
+
+| Tipo | Dónde | Qué es propio del namespace |
+|------|-------|-----------------------------|
+| UTS | `kernel/sys/utsname.c` | nodename, domainname |
+| mount | `fs/vfs_mount.c` | la tabla de montajes, `/proc/<pid>/mounts`, `mountinfo`; los flags de propagación se guardan y se muestran |
+| pid | `kernel/process/pid_namespace.c` | los números: `task.pid` es el inicial, `pid_nrs[]` los de los niveles de abajo; cada syscall y `/proc` traducen al número del llamador |
+
+La primera tarea de un pid namespace es su pid 1: adopta los huérfanos,
+descarta las señales sin handler (salvo `SIGKILL`/`SIGSTOP` desde un
+namespace ancestro), y al salir `zap_pid_ns_processes()` mata y cosecha
+al resto. `/proc/<pid>/ns/{mnt,pid,pid_for_children,uts}` se leen como
+`<tipo>:[inum]`; abiertos son archivos nsfs (`fs/nsfs.c`) que
+`setns(2)` une.
+
+Pendiente: `CLONE_NEWUSER` (`EINVAL`, user namespaces fuera de alcance),
+`CLONE_NEWIPC`, `CLONE_NEWNET`, `CLONE_NEWCGROUP`, `CLONE_NEWTIME`
+(`EINVAL`); los eventos de montaje no se propagan entre pares; `si_pid`
+desde otro pid namespace no se traduce; `/proc` muestra el pid namespace
+del lector, no el de quien montó; los subreapers no se limitan al
+namespace; `setns(2)` no acepta pidfd; `stat(2)` a través de un enlace
+ns no llega al inodo nsfs.
+
 ## 3. Flujo de datos
 
 **spawn / kexecve:**
