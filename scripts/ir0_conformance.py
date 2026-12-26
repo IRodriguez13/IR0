@@ -584,6 +584,62 @@ def judge_conformance(log: Path, baseline: Path | None, arch: str,
     return 1 if bad else 0
 
 
+TIMING_CASES = ROOT / "tests" / "conformance" / "timing-cases.txt"
+
+
+def read_timing_cases() -> set[str]:
+    """Cases that measure time against a bound: one name per line, '#' starts
+    a comment."""
+    if not TIMING_CASES.is_file():
+        return set()
+    names = set()
+    for line in TIMING_CASES.read_text().splitlines():
+        body = line.split("#", 1)[0].strip()
+        if body:
+            names.add(body)
+    return names
+
+
+def retry_timing_cases(args, log: Path, baseline: Path | None,
+                       summary: Path) -> int:
+    """A full run whose only regressions are timing cases that FAILed (a bound
+    missed while the host was busy) runs those cases once more, alone on a
+    fresh guest. They pass the run only if they pass there; anything else
+    (a BROK, another case, a stale baseline, a lock-order report) stands."""
+    result = json.loads(summary.read_text())
+    regressions = result["regressions"]
+    timing = read_timing_cases()
+    if (not regressions or result["stale_baseline"] or not result["guest_done"]
+            or (args.strict and (result["fixed"] or result["changed"]))
+            or lock_order_reported(log)
+            or any(n not in timing or result["cases"][n]["status"] != "FAIL"
+                   for n in regressions)):
+        return 1
+    print(f"ir0-conformance: timing cases missed their bound in the full run, "
+          f"once more alone: {', '.join(regressions)}")
+    fd, name = tempfile.mkstemp(prefix="ir0-conf-retry.", dir=os.environ.get("TMPDIR"))
+    with os.fdopen(fd, "w") as fp:
+        fp.write("".join(f"{n}\n" for n in regressions))
+    retry_log = log.with_name(log.stem + ".retry" + log.suffix)
+    saved = (args.log, args.only_file)
+    args.log, args.only_file = str(retry_log), Path(name)
+    try:
+        rc = boot(args, CONF_DONE, [DUP_DEVICE_ID])
+    finally:
+        args.log, args.only_file = saved
+        os.unlink(name)
+    if rc != 0 or not retry_log.is_file():
+        return 1
+    rc = judge_conformance(retry_log, baseline, args.arch, None, args.strict,
+                           Path(args.cases), args.smp, regressions)
+    if rc == 0:
+        result["retried_timing"] = regressions
+        summary.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+        print(f"ir0-conformance[{args.arch}]: PASS after the timing retry "
+              f"({', '.join(regressions)} passed alone)")
+    return rc
+
+
 def log_says(log: Path, marker: str) -> bool:
     """Does a line of the guest log hold @marker?"""
     return any(marker in line for line in safety.iter_log_lines(log))
@@ -894,8 +950,11 @@ def main() -> int:
     if args.mode == "workload":
         return judge_workload(log, args.arch, summary)
     baseline = Path(args.baseline) if args.baseline else None
-    return judge_conformance(log, baseline, args.arch, summary, args.strict,
-                             Path(args.cases), args.smp, only)
+    rc = judge_conformance(log, baseline, args.arch, summary, args.strict,
+                           Path(args.cases), args.smp, only)
+    if rc != 0 and args.cmd == "run" and only is None and summary:
+        rc = retry_timing_cases(args, log, baseline, summary)
+    return rc
 
 
 if __name__ == "__main__":

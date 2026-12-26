@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Cases that check a duration against a bound. A full gate run that misses
+# only such bounds runs them once more alone on a fresh guest
+# (scripts/ir0_conformance.py retry_timing_cases): a busy host slows a guest
+# without the kernel being slow. A case that fails alone too is a regression.
+poll_pipe_latency
+socket_read_latency
+epoll_latency
+time_short_sleep_precision
+time_short_sleep_every_cpu
+smp_user_code_in_parallel
