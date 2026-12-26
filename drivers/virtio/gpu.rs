@@ -50,6 +50,8 @@ const CMD_CTX_DESTROY: u32 = 0x0201;
 const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
 const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
 const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 const CMD_SUBMIT_3D: u32 = 0x0207;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
@@ -604,6 +606,22 @@ fn set_scanout(scanout: u32, id: u32, x: u32, y: u32, w: u32, h: u32) -> Result 
 /// Copy a rectangle of the guest pages into the host image.
 fn transfer(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
     let offset = y as u64 * pitch as u64 + x as u64 * 4;
+    transfer_to_host_2d(id, offset, x, y, w, h)
+}
+
+/// Linux virtio_gpu_cmd_transfer_to_host_2d(): guest pages at `offset`
+/// into the host 2D resource. The queue waits for OK_NODATA.
+pub(crate) fn transfer_to_host_2d(
+    id: u32,
+    offset: u64,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Result {
+    if id == 0 {
+        return Err(EINVAL);
+    }
     simple(|c| {
         header(c, CMD_TRANSFER_TO_HOST_2D);
         rect(c, HDR_LEN, x, y, w, h);
@@ -611,6 +629,48 @@ fn transfer(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
         c.write32(HDR_LEN + 24, id);
         c.write32(HDR_LEN + 28, 0);
         HDR_LEN + 32
+    })
+}
+
+/// Linux virtio_gpu_cmd_transfer_{to,from}_host_3d(). `from_host` picks
+/// TRANSFER_FROM_HOST_3D; otherwise TRANSFER_TO_HOST_3D.
+pub(crate) fn transfer_3d(
+    from_host: bool,
+    ctx_id: u32,
+    res_id: u32,
+    offset: u64,
+    level: u32,
+    stride: u32,
+    layer_stride: u32,
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+    h: u32,
+    d: u32,
+) -> Result {
+    if ctx_id == 0 || res_id == 0 {
+        return Err(EINVAL);
+    }
+    let kind = if from_host {
+        CMD_TRANSFER_FROM_HOST_3D
+    } else {
+        CMD_TRANSFER_TO_HOST_3D
+    };
+    simple(|c| {
+        header_ctx(c, kind, ctx_id);
+        c.write32(HDR_LEN, x);
+        c.write32(HDR_LEN + 4, y);
+        c.write32(HDR_LEN + 8, z);
+        c.write32(HDR_LEN + 12, w);
+        c.write32(HDR_LEN + 16, h);
+        c.write32(HDR_LEN + 20, d);
+        c.write64(HDR_LEN + 24, offset);
+        c.write32(HDR_LEN + 32, res_id);
+        c.write32(HDR_LEN + 36, level);
+        c.write32(HDR_LEN + 40, stride);
+        c.write32(HDR_LEN + 44, layer_stride);
+        HDR_LEN + 48
     })
 }
 

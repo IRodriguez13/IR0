@@ -168,6 +168,57 @@ pub extern "C" fn virtgpu_hw_resource_create(
     }
 }
 
+/// C TRANSFER_TO_HOST on a 2D device: guest pages into the host image.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_transfer_to_host_2d(
+    res_id: u32,
+    offset: u64,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> i32 {
+    hw_ret(crate::virtio_gpu::transfer_to_host_2d(
+        res_id, offset, x, y, w, h,
+    ))
+}
+
+/// C TRANSFER_TO_HOST / TRANSFER_FROM_HOST on a 3D device.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_transfer_3d(
+    from_host: i32,
+    ctx_id: u32,
+    res_id: u32,
+    offset: u64,
+    level: u32,
+    stride: u32,
+    layer_stride: u32,
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+    h: u32,
+    d: u32,
+) -> i32 {
+    hw_ret(crate::virtio_gpu::transfer_3d(
+        from_host != 0,
+        ctx_id,
+        res_id,
+        offset,
+        level,
+        stride,
+        layer_stride,
+        x,
+        y,
+        z,
+        w,
+        h,
+        d,
+    ))
+}
+
 /// C EXECBUFFER: SUBMIT_3D of the copied command stream.
 #[allow(unsafe_code)]
 #[no_mangle]

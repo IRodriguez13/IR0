@@ -2384,3 +2384,121 @@ int drm_virtgpu_exec3d(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+#define DRM_VIRTGPU_TRANSFER_FROM_HOST 0x06
+#define DRM_VIRTGPU_TRANSFER_TO_HOST 0x07
+
+struct drm_virtgpu_3d_box
+{
+	unsigned int x, y, z, w, h, d;
+};
+
+struct drm_virtgpu_3d_transfer
+{
+	unsigned int bo_handle;
+	struct drm_virtgpu_3d_box box;
+	unsigned int level, offset, stride, layer_stride;
+};
+
+#define DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_TRANSFER_FROM_HOST, \
+	      struct drm_virtgpu_3d_transfer)
+#define DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_TRANSFER_TO_HOST, \
+	      struct drm_virtgpu_3d_transfer)
+
+static void virtgpu_fill_box(struct drm_virtgpu_3d_transfer *t, unsigned int handle)
+{
+	t->bo_handle = handle;
+	t->box.w = 64;
+	t->box.h = 64;
+	t->box.d = 1;
+}
+
+/*
+ * 2D: TRANSFER_FROM_HOST is ENOSYS (Linux virtio_gpu_transfer_from_host_ioctl()).
+ * TRANSFER_TO_HOST still copies a 2D resource. Unknown handle ENOENT.
+ */
+int drm_virtgpu_xfer(void)
+{
+	struct drm_virtgpu_resource_create rc = { 0 };
+	struct drm_virtgpu_3d_transfer t = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	long fd = drm_open_virtio_render();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	virtgpu_fill_texture(&rc);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), 0);
+
+	virtgpu_fill_box(&t, rc.bo_handle);
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &t), ENOSYS);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &t), 0);
+	t.bo_handle = 0x7fffffff;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &t), ENOENT);
+
+	gclose.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * 3D: write a pixel, TRANSFER_TO_HOST, clear the mapping, TRANSFER_FROM_HOST,
+ * read the same pixel. stride on a non-blob is EINVAL. Unknown handle ENOENT.
+ */
+int drm_virtgpu_xfer3d(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	struct drm_virtgpu_resource_create rc = { 0 };
+	struct drm_virtgpu_resource_info info = { 0 };
+	struct drm_virtgpu_map map = { 0 };
+	struct drm_virtgpu_3d_transfer t = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	unsigned int *px;
+	int value = -1;
+	long fd = drm_open_virtio_render();
+	long r;
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	if (value == 0)
+	{
+		EXPECT(S1(SYS_close, fd), 0);
+		return CONF_TCONF;
+	}
+
+	virtgpu_fill_texture(&rc);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), 0);
+	info.bo_handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info), 0);
+	map.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_MAP, &map), 0);
+	r = S6(SYS_mmap, 0, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map.offset);
+	CHECK(r > 0);
+	px = (unsigned int *)r;
+	px[0] = 0xaabbccdd;
+
+	virtgpu_fill_box(&t, rc.bo_handle);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &t), 0);
+	px[0] = 0;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &t), 0);
+	CHECK(px[0] == 0xaabbccdd);
+
+	t.stride = 256;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &t), EINVAL);
+	t.stride = 0;
+	t.bo_handle = 0x7fffffff;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &t), ENOENT);
+
+	EXPECT(S2(SYS_munmap, px, info.size), 0);
+	gclose.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

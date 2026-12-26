@@ -86,6 +86,24 @@ int virtgpu_hw_resource_create(int virgl, uint32_t target, uint32_t format,
 int virtgpu_hw_submit_3d(uint32_t ctx_id, const void *cmd, uint32_t size);
 
 /*
+ * virtgpu_hw_transfer_to_host_2d - TRANSFER_TO_HOST_2D of a rectangle
+ * (Linux virtio_gpu_cmd_transfer_to_host_2d()). Used when virgl is off.
+ */
+int virtgpu_hw_transfer_to_host_2d(uint32_t res_id, uint64_t offset,
+				   uint32_t x, uint32_t y, uint32_t w,
+				   uint32_t h);
+
+/*
+ * virtgpu_hw_transfer_3d - TRANSFER_TO_HOST_3D or TRANSFER_FROM_HOST_3D
+ * (Linux virtio_gpu_cmd_transfer_{to,from}_host_3d()). @from_host != 0
+ * copies host to guest. The queue waits for the host.
+ */
+int virtgpu_hw_transfer_3d(int from_host, uint32_t ctx_id, uint32_t res_id,
+			   uint64_t offset, uint32_t level, uint32_t stride,
+			   uint32_t layer_stride, uint32_t x, uint32_t y,
+			   uint32_t z, uint32_t w, uint32_t h, uint32_t d);
+
+/*
  * virtgpu_drm_ioctl - Driver command @nr (DRM_COMMAND_BASE + nr) on @file.
  * @kdata is the argument copied in by drm_ioctl(); output fields are written
  * back there, except GETPARAM which copies an int to the userspace pointer

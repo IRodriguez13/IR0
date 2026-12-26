@@ -5,8 +5,8 @@
  *
  * File: virtgpu_ioctl.c
  * Description: virtio-gpu DRM ioctls (Linux virtgpu_ioctl.c). GETPARAM,
- * GET_CAPS, MAP, RESOURCE_CREATE, RESOURCE_INFO, EXECBUFFER and WAIT.
- * TRANSFER stays EINVAL until its step lands.
+ * GET_CAPS, MAP, RESOURCE_CREATE, RESOURCE_INFO, EXECBUFFER, WAIT and
+ * TRANSFER_TO_HOST / TRANSFER_FROM_HOST.
  */
 
 #include "virtgpu_internal.h"
@@ -397,6 +397,106 @@ static int virtgpu_wait_ioctl(struct drm_file *file, void *data)
 	return 0;
 }
 
+/*
+ * Look up a virtgpu BO the guest named. Linux
+ * virtio_gpu_array_from_handles() returns ENOENT if the handle is missing.
+ */
+static struct drm_gem_object *virtgpu_lookup_bo(struct drm_file *file,
+					       uint32_t handle,
+					       struct virtgpu_bo **bo)
+{
+	struct drm_gem_object *obj;
+
+	obj = drm_gem_object_lookup(file, handle);
+	if (!obj)
+		return NULL;
+	*bo = obj->driver_private;
+	if (!*bo)
+	{
+		drm_gem_object_put(obj);
+		return NULL;
+	}
+	return obj;
+}
+
+/*
+ * Linux virtio_gpu_transfer_from_host_ioctl(): ENOSYS without virgl.
+ * Unknown handle ENOENT. stride or layer_stride on a non-blob is EINVAL
+ * (this kernel has no blobs). Then TRANSFER_FROM_HOST_3D on the file
+ * context. The queue waits, so the mapping is updated when this returns.
+ */
+static int virtgpu_transfer_from_host_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_virtgpu_3d_transfer_from_host *args = data;
+	struct drm_gem_object *obj;
+	struct virtgpu_bo *bo;
+	int ret;
+
+	if (!virtgpu_has_virgl())
+		return -ENOSYS;
+	ret = virtgpu_create_context(file);
+	if (ret)
+		return ret;
+	obj = virtgpu_lookup_bo(file, args->bo_handle, &bo);
+	if (!obj)
+		return -ENOENT;
+	if (args->stride || args->layer_stride)
+	{
+		drm_gem_object_put(obj);
+		return -EINVAL;
+	}
+	ret = virtgpu_hw_transfer_3d(1, virtgpu_file_ctx_id(file), bo->res_handle,
+				     args->offset, args->level, args->stride,
+				     args->layer_stride, args->box.x, args->box.y,
+				     args->box.z, args->box.w, args->box.h,
+				     args->box.d);
+	drm_gem_object_put(obj);
+	return ret;
+}
+
+/*
+ * Linux virtio_gpu_transfer_to_host_ioctl(): unknown handle ENOENT.
+ * Without virgl, TRANSFER_TO_HOST_2D of the rectangle. With virgl,
+ * stride on a non-blob is EINVAL, then TRANSFER_TO_HOST_3D.
+ */
+static int virtgpu_transfer_to_host_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_virtgpu_3d_transfer_to_host *args = data;
+	struct drm_gem_object *obj;
+	struct virtgpu_bo *bo;
+	int ret;
+
+	obj = virtgpu_lookup_bo(file, args->bo_handle, &bo);
+	if (!obj)
+		return -ENOENT;
+	if (!virtgpu_has_virgl())
+	{
+		ret = virtgpu_hw_transfer_to_host_2d(bo->res_handle, args->offset,
+						     args->box.x, args->box.y,
+						     args->box.w, args->box.h);
+		drm_gem_object_put(obj);
+		return ret;
+	}
+	ret = virtgpu_create_context(file);
+	if (ret)
+	{
+		drm_gem_object_put(obj);
+		return ret;
+	}
+	if (args->stride || args->layer_stride)
+	{
+		drm_gem_object_put(obj);
+		return -EINVAL;
+	}
+	ret = virtgpu_hw_transfer_3d(0, virtgpu_file_ctx_id(file), bo->res_handle,
+				     args->offset, args->level, args->stride,
+				     args->layer_stride, args->box.x, args->box.y,
+				     args->box.z, args->box.w, args->box.h,
+				     args->box.d);
+	drm_gem_object_put(obj);
+	return ret;
+}
+
 int virtgpu_drm_ioctl(struct drm_file *file, unsigned int nr, void *kdata)
 {
 	switch (nr)
@@ -411,6 +511,10 @@ int virtgpu_drm_ioctl(struct drm_file *file, unsigned int nr, void *kdata)
 		return virtgpu_resource_create_ioctl(file, kdata);
 	case DRM_VIRTGPU_RESOURCE_INFO:
 		return virtgpu_resource_info_ioctl(file, kdata);
+	case DRM_VIRTGPU_TRANSFER_FROM_HOST:
+		return virtgpu_transfer_from_host_ioctl(file, kdata);
+	case DRM_VIRTGPU_TRANSFER_TO_HOST:
+		return virtgpu_transfer_to_host_ioctl(file, kdata);
 	case DRM_VIRTGPU_WAIT:
 		return virtgpu_wait_ioctl(file, kdata);
 	case DRM_VIRTGPU_GET_CAPS:
