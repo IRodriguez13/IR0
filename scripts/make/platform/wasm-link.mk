@@ -47,11 +47,12 @@ $(WASM_BUILD)/tests/wasm/ktest_wrap.o: CFLAGS += -I$(KERNEL_ROOT)/arch/wasm
 # on a machine it works: the linker's warning of that is an error.
 # The host makes the memory, as large as the RAM it gives, up to the most
 # that engines take. The boot stack is below the image: past its end there
-# is no memory, not the kernel's data.
+# is no memory, not the kernel's data. An emulator with a JIT has its host
+# put functions in the table.
 WASM_LDFLAGS = -mwasm64 --no-entry --fatal-warnings --error-limit=0 \
 	--import-memory --shared-memory --max-memory=17179869184 \
 	--thinlto-jobs=4 --thinlto-cache-dir=$(WASM_BUILD)/lto \
-	--stack-first -z stack-size=262144 --export=__stack_pointer \
+	--stack-first -z stack-size=262144 --export=__stack_pointer --export-table \
 	$(addprefix --wrap=,$(WASM_WRAP))
 
 # Another KWEMU= is another kernel.

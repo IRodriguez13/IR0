@@ -2,6 +2,8 @@
 // One CPU of the machine: the imports that arch/wasm/host.h declares.
 'use strict';
 
+importScripts('jit.js');
+
 const EIO = 5;
 
 let ex;			/* the exports of the kernel */
@@ -142,7 +144,8 @@ async function prepare(data) {
 	bytes = new Uint8Array(data.memory.buffer);
 	words = new Int32Array(data.memory.buffer);
 	const instance = await WebAssembly.instantiate(data.module,
-		{ env: { memory: data.memory }, ir0: imports });
+		{ env: { memory: data.memory }, ir0: imports,
+		  unkernel: jitImports(data.memory, () => ex) });
 
 	ex = instance.exports;
 	taskStart = WebAssembly.promising(ex.ir0_task_start);
