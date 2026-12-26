@@ -142,17 +142,20 @@ smoke-x86-ata-slow-device: kernel-x64-userspace.iso \
 	@echo "✓ smoke-x86-ata-slow-device (init and file I/O on a throttled IDE root)"
 
 # An NVMe root disk: the driver polls completion entries the controller
-# writes behind the CPU's back, then init runs the first file-system cases.
+# writes behind the CPU's back. Every file-system case runs on it, judged:
+# what fsync(2) sends to the disk is in the driver of the root's bus.
 .PHONY: smoke-x86-nvme-root
-smoke-x86-nvme-root: kernel-x64-nvme.iso \
-		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
+smoke-x86-nvme-root: kernel-x64-nvme.iso
+	@$(MAKE) -s -C tests/conformance ARCH=x86_64 conformance-fs
 	@$(CONFORMANCE_RUN) run $(CONF_ONLY_ARG) --arch x86_64 --mode conformance \
-		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance \
+		--binary $(KERNEL_ROOT)/build/conformance/x86_64/conformance-fs \
+		--cases $(KERNEL_ROOT)/build/conformance/x86_64/fs_cases.h \
+		--baseline $(CONFORMANCE_DIR)/baseline-x86_64.txt \
 		--log $(HOST_TMP)/smoke-x86-nvme-root.log --root-bus nvme \
-		--done "ok 5 fs_pread_pwrite" --timeout 300 --stale-sec 60
-	@echo "✓ smoke-x86-nvme-root (init and file I/O on an NVMe root)"
+		--timeout 300 --stale-sec 60
+	@echo "✓ smoke-x86-nvme-root (the file-system cases on an NVMe root)"
 
-# The same on a SATA disk behind an AHCI adapter.
+# A SATA disk behind an AHCI adapter: init and the first file-system cases.
 .PHONY: smoke-x86-sata-root
 smoke-x86-sata-root: kernel-x64-sata.iso \
 		$(KERNEL_ROOT)/build/conformance/x86_64/conformance
