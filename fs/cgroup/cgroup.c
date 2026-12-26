@@ -21,6 +21,7 @@
 #include <ir0/kmem.h>
 #include <ir0/open_flags.h>
 #include <ir0/process.h>
+#include <ir0/process_limits.h>
 #include <ir0/pseudo_fs.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
@@ -29,6 +30,9 @@
 #define CGROUP_MOUNTS_MAX 8
 /* The longest text of a file: cgroup.procs of a full group. */
 #define CGROUP_SHOW_MAX 16384
+
+/* Room for one pid and its newline in a list of tasks. */
+#define CGROUP_PID_TEXT 12
 
 /* Where the hierarchy is mounted (the VFS lock serializes every use). */
 static char cgroup_mounts[CGROUP_MOUNTS_MAX][VFS_PATH_MAX];
@@ -139,11 +143,129 @@ static int cgroup_open(const char *path, int flags)
 	return 0;
 }
 
+/*
+ * cgroup.procs (each process once, by its leader) or cgroup.threads (each
+ * task) of @group: a list as long as the registry, re-sized if it grew.
+ */
+static int cgroup_tasks_show(unsigned int group, int threads, char **text)
+{
+	size_t cap = ((size_t)process_live_count() + 16) * CGROUP_PID_TEXT;
+
+	for (;;)
+	{
+		char *out = kmalloc(cap);
+		size_t len = 0;
+		int full = 0;
+		uint64_t flags;
+		process_t *p;
+
+		if (!out)
+			return -ENOMEM;
+		flags = process_registry_lock();
+		for (p = process_list; p; p = p->next)
+		{
+			if (p->cgroup != group || !p->cgroup_counted ||
+			    (!threads && p->task.pid != p->tgid))
+				continue;
+			if (cap - len < CGROUP_PID_TEXT)
+			{
+				full = 1;
+				break;
+			}
+			len += (size_t)snprintf(out + len, cap - len, "%d\n",
+						(int)p->task.pid);
+		}
+		process_registry_unlock(flags);
+		if (!full)
+		{
+			*text = out;
+			return (int)len;
+		}
+		kfree(out);
+		cap *= 2;
+	}
+}
+
+/* Linux kstrtoint(): a decimal int, then at most a newline. */
+static int cgroup_parse_pid(const char *data, size_t len, pid_t *pid)
+{
+	long v = 0;
+	size_t i = 0;
+	int neg = 0;
+
+	while (i < len && (data[i] == ' ' || data[i] == '\t'))
+		i++;
+	if (i < len && (data[i] == '-' || data[i] == '+'))
+		neg = data[i++] == '-';
+	if (i == len || data[i] < '0' || data[i] > '9')
+		return -EINVAL;
+	for (; i < len && data[i] >= '0' && data[i] <= '9'; i++)
+	{
+		v = v * 10 + (data[i] - '0');
+		if (v > INT32_MAX)
+			return -ERANGE;
+	}
+	while (i < len && (data[i] == '\n' || data[i] == ' ' || data[i] == '\0'))
+		i++;
+	if (i != len)
+		return -EINVAL;
+	*pid = neg ? (pid_t)-v : (pid_t)v;
+	return 0;
+}
+
+/*
+ * Linux __cgroup_procs_write(): the process of @pid (0: the writer) moves to
+ * @group whole. The permission is kept simple: root, or the same effective
+ * user. cgroup.threads moves no task: one can only "move" to the domain it is
+ * in (Linux EOPNOTSUPP between domain groups).
+ */
+static int cgroup_tasks_store(unsigned int group, int threads, const char *data,
+			      size_t len)
+{
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	uid_t euid = cred ? cred->euid : ROOT_UID;
+	process_t *target;
+	process_t *p;
+	uint64_t flags;
+	pid_t pid;
+	pid_t tgid;
+	int ret = cgroup_parse_pid(data, len, &pid);
+
+	if (ret)
+		return ret;
+	if (pid == 0)
+		pid = cred ? cred->pid : 0;
+	target = pid > 0 ? find_get_task_by_vpid(pid) : NULL;
+	if (!target)
+		return -ESRCH;
+	tgid = target->tgid;
+	if (euid != ROOT_UID && euid != target->euid)
+		ret = -EACCES;
+	else if (threads)
+		ret = target->cgroup == group ? 0 : -EOPNOTSUPP;
+	put_task_struct(target);
+	if (ret || threads)
+		return ret;
+	flags = process_registry_lock();
+	for (p = process_list; p && ret == 0; p = p->next)
+	{
+		if (p->tgid != tgid || p->cgroup == group)
+			continue;
+		if (p->cgroup_counted)
+			ret = cgroup_migrate(p->cgroup, group);
+		if (ret == 0)
+			p->cgroup = (uint16_t)group;
+	}
+	process_registry_unlock(flags);
+	return ret;
+}
+
 static int cgroup_read(const char *path, void *buf, size_t count, size_t *done, off_t offset)
 {
 	const char *rel;
 	size_t len;
 	char *text;
+	int threads;
 	int ret = cgroup_rel(path, &rel, &len);
 
 	*done = 0;
@@ -151,10 +273,25 @@ static int cgroup_read(const char *path, void *buf, size_t count, size_t *done, 
 		return ret;
 	if (offset < 0)
 		return -EINVAL;
-	text = kmalloc(CGROUP_SHOW_MAX);
-	if (!text)
-		return -ENOMEM;
-	ret = cgroup_node_show(rel, len, text, CGROUP_SHOW_MAX);
+	threads = 0;
+	ret = cgroup_node_tasks(rel, len, &threads);
+	if (ret >= 0)
+	{
+		ret = cgroup_tasks_show((unsigned int)ret, threads, &text);
+		if (ret < 0)
+			return ret;
+	}
+	else if (ret == -ENOMSG)
+	{
+		text = kmalloc(CGROUP_SHOW_MAX);
+		if (!text)
+			return -ENOMEM;
+		ret = cgroup_node_show(rel, len, text, CGROUP_SHOW_MAX);
+	}
+	else
+	{
+		return ret;
+	}
 	if (ret > 0 && (size_t)offset < (size_t)ret)
 	{
 		*done = (size_t)ret - (size_t)offset;
@@ -169,17 +306,20 @@ static int cgroup_read(const char *path, void *buf, size_t count, size_t *done, 
 static int cgroup_write(const char *path, const void *buf, size_t count, size_t *done,
 			off_t offset)
 {
-	const struct ir0_task_cred *cred = ir0_current_cred();
 	const char *rel;
 	size_t len;
+	int threads = 0;
 	int ret = cgroup_rel(path, &rel, &len);
 
 	(void)offset;
 	*done = 0;
 	if (ret)
 		return ret;
-	ret = cgroup_node_store(rel, len, buf, count, cred ? cred->pid : 0,
-				cred ? cred->euid : ROOT_UID);
+	ret = cgroup_node_tasks(rel, len, &threads);
+	if (ret >= 0)
+		ret = cgroup_tasks_store((unsigned int)ret, threads, buf, count);
+	else if (ret == -ENOMSG)
+		ret = cgroup_node_store(rel, len, buf, count);
 	if (ret == 0)
 		*done = count;
 	return ret;
@@ -257,14 +397,30 @@ struct vfs_fstype cgroup2_fs_type = {
 	.statfs = cgroup_statfs,
 };
 
-int cgroup_task_lookup(pid_t pid, pid_t *tgid, uid_t *euid)
+void cgroup_task_link(struct process *p)
+{
+	if (p->cgroup_counted)
+		return;
+	p->cgroup = (uint16_t)cgroup_charge(p->cgroup);
+	p->cgroup_counted = 1;
+}
+
+void cgroup_task_unlink(struct process *p)
+{
+	if (!p->cgroup_counted)
+		return;
+	cgroup_uncharge(p->cgroup);
+	p->cgroup_counted = 0;
+}
+
+int cgroup_proc_show(pid_t pid, char *buf, size_t cap)
 {
 	process_t *p = find_get_task_by_vpid(pid);
+	unsigned int group;
 
 	if (!p)
 		return -ESRCH;
-	*tgid = p->tgid;
-	*euid = p->euid;
+	group = p->cgroup;
 	put_task_struct(p);
-	return 0;
+	return cgroup_group_show(group, buf, cap);
 }

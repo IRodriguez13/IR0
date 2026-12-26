@@ -13,16 +13,14 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <sys/types.h>
+struct process;
 
-void cgroup_fork(pid_t pid, pid_t tgid, pid_t parent)
+void cgroup_task_link(struct process *p)
 {
-	(void)pid;
-	(void)tgid;
-	(void)parent;
+	(void)p;
 }
 
-void cgroup_exit(pid_t pid)
+void cgroup_task_unlink(struct process *p)
 {
-	(void)pid;
+	(void)p;
 }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The cgroup v2 hierarchy (Linux kernel/cgroup/cgroup.c, the default
-//! hierarchy only): the tree of groups, which group every task is in, and
-//! the text of the interface files. No controller is built, so the files
+//! hierarchy only): the tree of groups, how many tasks each has, and the
+//! text of the interface files. Each task keeps its own group in the process
+//! registry (Linux task->cgroups), so their number has no limit here; the
+//! caller lists and moves them (cgroup.procs, cgroup.threads). No controller is built, so the files
 //! that only exist with one are absent, and so is the freezer.
 //!
 //! Rust because the state is shared by fork, exit, the filesystem and procfs
@@ -13,14 +15,12 @@
 
 use core::fmt::Write;
 
-use crate::errno::{Result, EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, ENAMETOOLONG, ENOENT, ENOSPC, ENOTDIR, EOPNOTSUPP, ESRCH};
+use crate::errno::{Result, EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, ENAMETOOLONG, ENOENT, ENOSPC, ENOTDIR, EOPNOTSUPP};
 use crate::sync::SpinLock;
 use crate::text::Text;
 
 /// Groups, the root included.
 const MAX_GROUPS: usize = 256;
-/// Tasks with a membership; one past it stays out of every list.
-const MAX_TASKS: usize = 2048;
 /// Longest group name (Linux takes NAME_MAX).
 const NAME_LEN: usize = 128;
 const ROOT: usize = 0;
@@ -98,6 +98,9 @@ struct Group {
     parent: u16,
     max_depth: u32,
     max_descendants: u32,
+    /// Tasks whose own cgroup is this one; each task keeps its group in the
+    /// process registry (Linux task->cgroups), this only counts them.
+    tasks: u32,
 }
 
 impl Group {
@@ -107,6 +110,7 @@ impl Group {
         parent: 0,
         max_depth: UNLIMITED,
         max_descendants: UNLIMITED,
+        tasks: 0,
     };
 
     fn name(&self) -> &[u8] {
@@ -114,28 +118,14 @@ impl Group {
     }
 }
 
-/// A task and its group; pid 0 is a free slot.
-#[derive(Clone, Copy)]
-struct Member {
-    pid: i32,
-    tgid: i32,
-    group: u16,
-}
-
-impl Member {
-    const FREE: Member = Member { pid: 0, tgid: 0, group: 0 };
-}
-
 struct Hierarchy {
     groups: [Group; MAX_GROUPS],
-    tasks: [Member; MAX_TASKS],
 }
 
 /// Taken under the process registry lock (fork and exit), so a spinlock;
 /// nothing else is locked while it is held.
 static TREE: SpinLock<Hierarchy> = SpinLock::new(Hierarchy {
     groups: [Group::FREE; MAX_GROUPS],
-    tasks: [Member::FREE; MAX_TASKS],
 });
 
 /// What a path names.
@@ -196,15 +186,8 @@ impl Hierarchy {
         }
     }
 
-    fn member(&self, pid: i32) -> Option<usize> {
-        if pid <= 0 {
-            return None;
-        }
-        self.tasks.iter().position(|m| m.pid == pid)
-    }
-
     fn populated(&self, g: usize) -> bool {
-        self.tasks.iter().any(|m| m.pid != 0 && self.within(m.group as usize, g))
+        (0..MAX_GROUPS).any(|c| self.used(c) && self.groups[c].tasks != 0 && self.within(c, g))
     }
 
     fn has_children(&self, g: usize) -> bool {
@@ -251,32 +234,6 @@ impl Hierarchy {
         }
     }
 
-    /// cgroup.procs: every process once, by its thread group id.
-    fn write_procs(&self, g: usize, out: &mut Text) {
-        for (i, m) in self.tasks.iter().enumerate() {
-            if m.pid == 0 || m.group as usize != g {
-                continue;
-            }
-            let listed = if m.pid == m.tgid {
-                true
-            } else {
-                // A thread stands for its process when no leader or earlier
-                // thread of it is listed.
-                !self.tasks.iter().enumerate().any(|(j, o)| {
-                    o.pid != 0 && o.tgid == m.tgid && o.group as usize == g && (o.pid == o.tgid || j < i)
-                })
-            };
-            if listed {
-                let _ = writeln!(out, "{}", m.tgid);
-            }
-        }
-    }
-
-    fn write_threads(&self, g: usize, out: &mut Text) {
-        for m in self.tasks.iter().filter(|m| m.pid != 0 && m.group as usize == g) {
-            let _ = writeln!(out, "{}", m.pid);
-        }
-    }
 }
 
 fn write_limit(out: &mut Text, v: u32) {
@@ -379,41 +336,52 @@ fn split_last(rel: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
-pub fn fork(pid: i32, tgid: i32, parent: i32) {
-    if pid <= 0 {
-        return;
-    }
+/// A task joins group `g`, or the root when `g` is gone; the group it joined.
+pub fn charge(g: usize) -> usize {
     let mut t = TREE.lock();
-    let group = t.member(parent).map_or(0, |i| t.tasks[i].group);
-    let slot = t.member(pid).or_else(|| t.tasks.iter().position(|m| m.pid == 0));
-    if let Some(i) = slot {
-        t.tasks[i] = Member { pid, tgid, group };
+    let g = if g < MAX_GROUPS && t.used(g) { g } else { ROOT };
+    t.groups[g].tasks += 1;
+    g
+}
+
+/// A task of group `g` leaves it.
+pub fn uncharge(g: usize) {
+    let mut t = TREE.lock();
+    if g < MAX_GROUPS && t.groups[g].tasks != 0 {
+        t.groups[g].tasks -= 1;
     }
 }
 
-pub fn exit(pid: i32) {
+/// A task moves from group `from` to group `to`.
+pub fn migrate(from: usize, to: usize) -> Result {
     let mut t = TREE.lock();
-    if let Some(i) = t.member(pid) {
-        t.tasks[i] = Member::FREE;
+    if to >= MAX_GROUPS || !t.used(to) {
+        return Err(ENOENT);
+    }
+    if from < MAX_GROUPS && t.groups[from].tasks != 0 {
+        t.groups[from].tasks -= 1;
+    }
+    t.groups[to].tasks += 1;
+    Ok(())
+}
+
+/// The group whose cgroup.procs (threads false) or cgroup.threads (true)
+/// `rel` names, None for its other files: those lists come from the tasks.
+pub fn tasks_file(rel: &[u8]) -> Result<Option<(usize, bool)>> {
+    match TREE.lock().resolve(rel)? {
+        Node::File(g, File::Procs) => Ok(Some((g, false))),
+        Node::File(g, File::Threads) => Ok(Some((g, true))),
+        Node::File(..) => Ok(None),
+        Node::Dir(_) => Err(crate::errno::EISDIR),
     }
 }
 
-pub fn pid_swap(a: i32, b: i32) {
-    let mut t = TREE.lock();
-    for m in t.tasks.iter_mut().filter(|m| m.pid != 0) {
-        if m.pid == a {
-            m.pid = b;
-        } else if m.pid == b {
-            m.pid = a;
-        }
-    }
-}
-
-/// Linux proc_cgroup_show() on the default hierarchy alone.
-pub fn proc_show(pid: i32, buf: &mut [u8]) -> Result<usize> {
+/// Linux proc_cgroup_show() on the default hierarchy alone, for a task of
+/// group `g`.
+pub fn proc_show(g: usize, buf: &mut [u8]) -> Result<usize> {
     let mut out = Text::new(buf);
     let t = TREE.lock();
-    let g = t.member(pid).map_or(ROOT, |i| t.tasks[i].group as usize);
+    let g = if g < MAX_GROUPS && t.used(g) { g } else { ROOT };
     let _ = out.write_str("0::");
     t.write_path(g, &mut out);
     let _ = out.write_str("\n");
@@ -459,8 +427,8 @@ pub fn show(rel: &[u8], buf: &mut [u8]) -> Result<usize> {
         File::Type => {
             let _ = out.write_str("domain\n");
         }
-        File::Procs => t.write_procs(g, &mut out),
-        File::Threads => t.write_threads(g, &mut out),
+        // Listed by the caller from the tasks (tasks_file()).
+        File::Procs | File::Threads => {}
         File::Controllers | File::SubtreeControl => {
             let _ = out.write_str("\n");
         }
@@ -476,45 +444,14 @@ pub fn show(rel: &[u8], buf: &mut [u8]) -> Result<usize> {
     Ok(out.len())
 }
 
-/// Linux __cgroup_procs_write(): one pid per write, 0 for the writer. The
-/// permission is kept simple: root, or the same effective user. A process
-/// moves whole; a thread can only "move" to the domain it is in already
-/// (Linux EOPNOTSUPP between domain groups).
-fn attach(t_rel: &[u8], data: &[u8], self_pid: i32, euid: u32, whole: bool) -> Result {
-    let pid = match parse_int(trimmed(data))? {
-        0 => self_pid,
-        p if p > 0 && p <= i32::MAX as i64 => p as i32,
-        _ => return Err(ESRCH),
-    };
-    // The registry lock comes before the tree's.
-    let (tgid, owner) = crate::cgroup::task_lookup(pid)?;
-    if euid != 0 && euid != owner {
-        return Err(EACCES);
-    }
-    let mut t = TREE.lock();
-    let Node::File(dst, _) = t.resolve(t_rel)? else {
-        return Err(crate::errno::EISDIR);
-    };
-    let Some(i) = t.member(pid) else {
-        return Err(ESRCH);
-    };
-    if !whole {
-        return if t.tasks[i].group as usize == dst { Ok(()) } else { Err(EOPNOTSUPP) };
-    }
-    for m in t.tasks.iter_mut().filter(|m| m.pid != 0 && m.tgid == tgid) {
-        m.group = dst as u16;
-    }
-    Ok(())
-}
-
-pub fn store(rel: &[u8], data: &[u8], self_pid: i32, euid: u32) -> Result {
+pub fn store(rel: &[u8], data: &[u8]) -> Result {
     let (g, file) = match TREE.lock().resolve(rel)? {
         Node::File(g, f) => (g, f),
         Node::Dir(_) => return Err(crate::errno::EISDIR),
     };
     match file {
-        File::Procs => attach(rel, data, self_pid, euid, true),
-        File::Threads => attach(rel, data, self_pid, euid, false),
+        // Moved by the caller, which holds the tasks (tasks_file()).
+        File::Procs | File::Threads => Err(EINVAL),
         File::SubtreeControl => subtree_control(data),
         // Linux cgroup_type_write(): only "threaded", which needs a
         // threaded subtree this hierarchy does not have.

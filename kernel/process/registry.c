@@ -44,7 +44,7 @@ void process_link(process_t *process)
 	process->next = process_list;
 	process_list = process;
 	total_forks++;
-	cgroup_fork(process->task.pid, process->tgid, process->parent_tid);
+	cgroup_task_link(process);
 }
 
 void process_registry_insert(process_t *process)
@@ -149,7 +149,7 @@ int process_unlink(process_t *target)
 		*link = target->next;
 		target->next = NULL;
 		/* A fork undone after its publication never reaches exit. */
-		cgroup_exit(target->task.pid);
+		cgroup_task_unlink(target);
 		return 0;
 	}
 	return -ENOENT;

@@ -4,17 +4,7 @@
 
 use core::ffi::{c_char, c_int, c_uint};
 
-use crate::bindings;
-use crate::errno::{Result, EINVAL};
-
-/// What the registry says of task `pid`: its process and effective user.
-pub fn task_lookup(pid: i32) -> Result<(i32, u32)> {
-    let mut tgid: bindings::pid_t = 0;
-    let mut euid: bindings::uid_t = 0;
-    // SAFETY: both out-parameters are live locals for the call.
-    let ret = unsafe { bindings::cgroup_task_lookup(pid, &mut tgid, &mut euid) };
-    crate::errno::from_c(ret).map(|()| (tgid, euid))
-}
+use crate::errno::{Result, EINVAL, ENOMSG};
 
 /// `len` bytes at `p`, valid for the call by the contract of `<ir0/cgroup.h>`.
 #[allow(unsafe_code)]
@@ -36,6 +26,13 @@ fn bytes_mut<'a>(p: *mut c_char, cap: usize) -> Option<&'a mut [u8]> {
     Some(unsafe { core::slice::from_raw_parts_mut(p.cast::<u8>(), cap) })
 }
 
+/// Store `v` in the caller's int at `p`, valid for the call.
+#[allow(unsafe_code)]
+fn set_int(p: *mut c_int, v: c_int) {
+    // SAFETY: the C caller owns a writable int at p for the call.
+    unsafe { *p = v };
+}
+
 fn len_or_errno(r: Result<usize>) -> c_int {
     match r {
         Ok(n) => n as c_int,
@@ -44,26 +41,43 @@ fn len_or_errno(r: Result<usize>) -> c_int {
 }
 
 #[no_mangle]
-pub extern "C" fn cgroup_fork(pid: i32, tgid: i32, parent: i32) {
-    crate::cgroup_core::fork(pid, tgid, parent);
+pub extern "C" fn cgroup_charge(group: c_uint) -> c_uint {
+    crate::cgroup_core::charge(group as usize) as c_uint
 }
 
 #[no_mangle]
-pub extern "C" fn cgroup_exit(pid: i32) {
-    crate::cgroup_core::exit(pid);
+pub extern "C" fn cgroup_uncharge(group: c_uint) {
+    crate::cgroup_core::uncharge(group as usize);
 }
 
 #[no_mangle]
-pub extern "C" fn cgroup_pid_swap(a: i32, b: i32) {
-    crate::cgroup_core::pid_swap(a, b);
+pub extern "C" fn cgroup_migrate(from: c_uint, to: c_uint) -> c_int {
+    crate::errno::to_c(crate::cgroup_core::migrate(from as usize, to as usize))
 }
 
 #[no_mangle]
-pub extern "C" fn cgroup_proc_show(pid: i32, buf: *mut c_char, cap: usize) -> c_int {
+pub extern "C" fn cgroup_node_tasks(rel: *const c_char, len: usize, threads: *mut c_int) -> c_int {
+    let Some(rel) = bytes(rel, len) else {
+        return EINVAL.to_c();
+    };
+    match crate::cgroup_core::tasks_file(rel) {
+        Ok(Some((g, t))) => {
+            if !threads.is_null() {
+                set_int(threads, t as c_int);
+            }
+            g as c_int
+        }
+        Ok(None) => ENOMSG.to_c(),
+        Err(e) => e.to_c(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cgroup_group_show(group: c_uint, buf: *mut c_char, cap: usize) -> c_int {
     let Some(out) = bytes_mut(buf, cap) else {
         return EINVAL.to_c();
     };
-    len_or_errno(crate::cgroup_core::proc_show(pid, out))
+    len_or_errno(crate::cgroup_core::proc_show(group as usize, out))
 }
 
 #[no_mangle]
@@ -118,13 +132,11 @@ pub extern "C" fn cgroup_node_store(
     len: usize,
     data: *const c_char,
     dlen: usize,
-    self_pid: i32,
-    euid: u32,
 ) -> c_int {
     let (Some(rel), Some(data)) = (bytes(rel, len), bytes(data, dlen)) else {
         return EINVAL.to_c();
     };
-    crate::errno::to_c(crate::cgroup_core::store(rel, data, self_pid, euid))
+    crate::errno::to_c(crate::cgroup_core::store(rel, data))
 }
 
 #[no_mangle]

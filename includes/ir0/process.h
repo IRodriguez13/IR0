@@ -372,6 +372,12 @@ typedef struct process
 	 * privileged write sets it (Linux signal->oom_score_adj_min).
 	 */
 	int16_t oom_score_adj_min;
+	/*
+	 * Its cgroup v2 group (Linux task->cgroups), and whether the group counts
+	 * it: from its publication in the registry until it leaves.
+	 */
+	uint16_t cgroup;
+	uint8_t cgroup_counted;
 	
 	/* Wait-queue entries this task has queued (<ir0/wait.h>). */
 	struct wait_queue_entry *wait_entries;

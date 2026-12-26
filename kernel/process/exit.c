@@ -39,7 +39,7 @@ void process_pre_zombie_teardown(process_t *dying)
 		return;
 
 	process_resources_release_on_exit(dying);
-	cgroup_exit(dying->task.pid);
+	cgroup_task_unlink(dying);
 }
 
 __attribute__((noreturn)) void process_exit(int code)
