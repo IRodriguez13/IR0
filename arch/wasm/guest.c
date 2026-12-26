@@ -12,7 +12,7 @@
 
 #include <arch/arm64/sources/exc_early.h>
 #include <arch/arm64/sources/fpsimd.h>
-#include <asm/processor.h>
+#include <asm-generic/processor.h>
 #include <asm/esr.h>
 #include <asm/exc_frame.h>
 #include <ir0/cpu.h>

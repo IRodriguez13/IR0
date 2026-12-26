@@ -14,7 +14,7 @@
 #include <klog.h>
 #include <ir0/percpu.h>
 #include <ir0/spinlock.h>
-#include <asm/processor.h>
+#include <ir0/instruction_pointer.h>
 
 /* Stack depth IR0_LOCK_STACK_DEPTH: deeper than any nest (three today). */
 static struct ir0_held_locks *this_cpu_held_locks(void)

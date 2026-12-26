@@ -17,8 +17,3 @@
 
 uintptr_t read_fault_address(void);
 
-/* Who called this function (Linux _RET_IP_), where the ISA can tell. */
-#ifndef _RET_IP_
-#define _RET_IP_ __builtin_return_address(0)
-#endif
-

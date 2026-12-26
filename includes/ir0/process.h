@@ -39,11 +39,11 @@ struct scm_rights;
 #include <ir0/refcount.h>
 #include <ir0/spinlock.h>
 #include <ir0/vma.h>
+#include <ir0/instruction_pointer.h>
 #include <ir0/wait.h>
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
 #include <linux/wait.h>
-#include <asm/processor.h>
 
 #define WEXITSTATUS(s) (((s) >> 8) & 0xFF)
 #define WIFEXITED(s) (((s) & 0x7F) == 0)

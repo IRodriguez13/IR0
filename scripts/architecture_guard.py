@@ -970,6 +970,7 @@ def check_klog_serial_print_allowlist():
         "includes/ir0/printk_console.h",
         "drivers/tty/arm_serial.c",
         "arch/hosted/console.c",
+        "arch/wasm/console.c",
         "drivers/tty/pl011.c",
         "drivers/tty/pl011.h",
         "drivers/char/vga.c",
@@ -1706,6 +1707,7 @@ CONTEXT_BACKEND_INCLUDE_ALLOW = {
     "arch/arm64/sources/first_switch.c",
     "arch/arm64/sources/switch.c",
     "arch/hosted/task.c",
+    "arch/wasm/task.c",
 }
 
 PORTABLE_NO_ARCH_CALL_TREES = [
@@ -2401,6 +2403,8 @@ def check_portable_code_has_no_private_asm_headers():
         "includes/ir0/open_flags.h": "#include <asm/fcntl.h>",
         "includes/ir0/kexec.h": "#include <asm/kexec.h>",
         "includes/ir0/clone.h": "#include <asm/clone.h>",
+        "includes/ir0/instruction_pointer.h":
+            "#include <asm/instruction_pointer.h>",
     }
     roots = (ROOT / "includes" / "ir0", ROOT / "kernel", ROOT / "lib",
              ROOT / "mm", ROOT / "net", ROOT / "sched", ROOT / "smp",
