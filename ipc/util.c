@@ -101,13 +101,14 @@ int ipc_add(struct ipc_ids *ids, struct ipc_object *obj, int key, int flg)
 	obj->perm.mode = (unsigned int)flg & IPC_PERM_MASK;
 	obj->perm.seq = (unsigned short)(obj->id >> IPC_SLOT_BITS);
 	obj->next = *link;
+	obj->ids = ids;
 	*link = obj;
 	return obj->id;
 }
 
-void ipc_remove(struct ipc_ids *ids, struct ipc_object *obj)
+void ipc_remove(struct ipc_object *obj)
 {
-	struct ipc_object **link = &ids->objects;
+	struct ipc_object **link = &obj->ids->objects;
 
 	while (*link != obj)
 		link = &(*link)->next;

@@ -10,7 +10,10 @@
 
 #pragma once
 
+#include <ir0/ipc_namespace.h>
+#include <ir0/nsproxy.h>
 #include <linux/ipc.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* The permission bits of ipc64_perm.mode; the rest is the type's. */
@@ -32,6 +35,7 @@ struct ipc_object
 	struct ipc64_perm perm;
 	int id;
 	struct ipc_object *next;
+	struct ipc_ids *ids; /* where ipc_add() put it */
 };
 
 /* The objects of one type by slot (Linux struct ipc_ids). */
@@ -40,9 +44,44 @@ struct ipc_ids
 	struct ipc_object *objects;
 	int generation;
 	int max; /* SHMMNI, SEMMNI or MSGMNI */
+	size_t units; /* the semaphores, or the messages, of all objects */
+	size_t bytes; /* the text of those messages */
 };
 
 #define IPC_IDS_INIT(n) { .objects = NULL, .generation = 0, .max = (n) }
+
+/* The types, each one ipc_ids of a namespace (Linux ipc_namespace.ids[]). */
+enum ipc_kind
+{
+	IPC_SEM_IDS,
+	IPC_MSG_IDS,
+	IPC_SHM_IDS,
+	IPC_KINDS,
+};
+
+/*
+ * Linux struct ipc_namespace: the objects of each type. The lock of each
+ * type guards its ipc_ids in every namespace. A task reaches only those
+ * of its own; an attached shared memory segment keeps its namespace.
+ */
+struct ipc_namespace
+{
+	refcount_t count;
+	struct ns_common ns;
+	struct ipc_ids ids[IPC_KINDS];
+};
+
+/* The caller's namespace, and its objects of type @kind. */
+struct ipc_namespace *current_ipc_ns(void);
+struct ipc_ids *current_ipc_ids(enum ipc_kind kind);
+
+/*
+ * When a namespace goes, each type removes what is left of its own
+ * (Linux msg_exit_ns(), sem_exit_ns(), shm_exit_ns()).
+ */
+void msg_exit_ns(struct ipc_namespace *ns);
+void sem_exit_ns(struct ipc_namespace *ns);
+void shm_exit_ns(struct ipc_namespace *ns);
 
 int ipc_slot(const struct ipc_object *obj);
 
@@ -65,7 +104,7 @@ int ipc_owner(const struct ipc_object *obj);
  */
 int ipc_add(struct ipc_ids *ids, struct ipc_object *obj, int key, int flg);
 
-void ipc_remove(struct ipc_ids *ids, struct ipc_object *obj);
+void ipc_remove(struct ipc_object *obj);
 
 /* IPC_SET: the owner and the permission bits of @in. */
 void ipc_set_perm(struct ipc_object *obj, const struct ipc64_perm *in);

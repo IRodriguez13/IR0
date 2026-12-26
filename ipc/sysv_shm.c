@@ -46,25 +46,51 @@ struct shm_segment
 	struct ipc_object ipc; /* first: an ipc_object is a segment */
 	struct shmid64_ds ds; /* all but shm_perm, which is ipc.perm */
 	struct file *memory; /* shmem object, all its pages */
+	struct ipc_namespace *ns; /* kept while it is attached */
 };
 
 /*
- * The segments by slot, and everything in them. Taken inside an mmap_lock:
- * no copy to or from user memory while it is held.
+ * The segments of every namespace, and everything in them. Taken inside an
+ * mmap_lock: no copy to or from user memory while it is held.
  */
 static DEFINE_MUTEX(shm_lock);
-static struct ipc_ids shm_ids = IPC_IDS_INIT(SHMMNI);
 
 static struct shm_segment *shm_find(int shmid, int by_slot)
 {
-	return (struct shm_segment *)ipc_find(&shm_ids, shmid, by_slot);
+	return (struct shm_segment *)ipc_find(current_ipc_ids(IPC_SHM_IDS),
+					      shmid, by_slot);
 }
 
 static void shm_destroy(struct shm_segment *seg)
 {
-	ipc_remove(&shm_ids, &seg->ipc);
+	ipc_remove(&seg->ipc);
 	fput(seg->memory);
 	kfree(seg);
+}
+
+/*
+ * One attach more. The first keeps the namespace of the segment (Linux
+ * shm_file_data.ns), which may be left by every task attached to it.
+ */
+static void shm_attach_get(struct shm_segment *seg)
+{
+	if (seg->ds.shm_nattch++ == 0)
+		get_ipc_ns(seg->ns);
+}
+
+/*
+ * One attach less; after the last one a removed segment goes. Returns the
+ * namespace the caller puts once shm_lock is released, or NULL.
+ */
+static struct ipc_namespace *shm_attach_put(struct shm_segment *seg)
+{
+	struct ipc_namespace *ns = seg->ns;
+
+	if (--seg->ds.shm_nattch)
+		return NULL;
+	if (seg->ipc.perm.mode & SHM_DEST)
+		shm_destroy(seg);
+	return ns;
 }
 
 static void shm_vma_open(struct mmap_region *vma)
@@ -73,7 +99,7 @@ static void shm_vma_open(struct mmap_region *vma)
 
 	shmem_vm_ops.open(vma);
 	mutex_lock(&shm_lock);
-	seg->ds.shm_nattch++;
+	shm_attach_get(seg);
 	seg->ds.shm_atime = clock_get_current_time();
 	seg->ds.shm_lpid = process_pid(process_get_current());
 	mutex_unlock(&shm_lock);
@@ -82,15 +108,15 @@ static void shm_vma_open(struct mmap_region *vma)
 static void shm_vma_close(struct mmap_region *vma)
 {
 	struct shm_segment *seg = vma->vm_private_data;
+	struct ipc_namespace *ns;
 
 	shmem_vm_ops.close(vma);
 	mutex_lock(&shm_lock);
-	seg->ds.shm_nattch--;
 	seg->ds.shm_dtime = clock_get_current_time();
 	seg->ds.shm_lpid = process_pid(process_get_current());
-	if (!seg->ds.shm_nattch && (seg->ipc.perm.mode & SHM_DEST))
-		shm_destroy(seg);
+	ns = shm_attach_put(seg);
 	mutex_unlock(&shm_lock);
+	put_ipc_ns(ns);
 }
 
 static int shm_vma_fault(struct mmap_region *vma, uint64_t pgoff,
@@ -160,13 +186,14 @@ static int64_t shm_create(int key, size_t size, int shmflg)
 		kfree(seg);
 		return -ENOMEM;
 	}
-	id = ipc_add(&shm_ids, &seg->ipc, key, shmflg);
+	id = ipc_add(current_ipc_ids(IPC_SHM_IDS), &seg->ipc, key, shmflg);
 	if (id < 0)
 	{
 		fput(seg->memory);
 		kfree(seg);
 		return id;
 	}
+	seg->ns = current_ipc_ns();
 	seg->ds.shm_segsz = size;
 	seg->ds.shm_cpid = process_pid(process_get_current());
 	seg->ds.shm_ctime = clock_get_current_time();
@@ -180,7 +207,8 @@ static int64_t shm_get(int key, size_t size, int shmflg)
 
 	if (key == IPC_PRIVATE)
 		return shm_create(key, size, shmflg);
-	seg = (struct shm_segment *)ipc_find_key(&shm_ids, key);
+	seg = (struct shm_segment *)ipc_find_key(current_ipc_ids(IPC_SHM_IDS),
+						      key);
 	if (!seg)
 		return (shmflg & IPC_CREAT) ? shm_create(key, size, shmflg) :
 					      -ENOENT;
@@ -232,6 +260,7 @@ static int64_t shm_attach(int shmid, uintptr_t addr, int shmflg)
 	int want = IPC_WANT_READ | (write ? IPC_WANT_WRITE : 0) |
 		   ((shmflg & SHM_EXEC) ? SHM_WANT_EXEC : 0);
 	struct shm_segment *seg;
+	struct ipc_namespace *ns;
 	struct file *f = NULL;
 	size_t len = 0;
 	int64_t ret;
@@ -252,7 +281,7 @@ static int64_t shm_attach(int shmid, uintptr_t addr, int shmflg)
 		ret = f ? 0 : -ENOMEM;
 		/* Counted until the region is, so that IPC_RMID waits. */
 		if (f)
-			seg->ds.shm_nattch++;
+			shm_attach_get(seg);
 	}
 	mutex_unlock(&shm_lock);
 	if (ret != 0)
@@ -260,10 +289,9 @@ static int64_t shm_attach(int shmid, uintptr_t addr, int shmflg)
 	ret = mm_mmap_region(process_get_current(), f, addr, len, prot, flags, 0);
 	fput(f);
 	mutex_lock(&shm_lock);
-	seg->ds.shm_nattch--;
-	if (!seg->ds.shm_nattch && (seg->ipc.perm.mode & SHM_DEST))
-		shm_destroy(seg);
+	ns = shm_attach_put(seg);
 	mutex_unlock(&shm_lock);
+	put_ipc_ns(ns);
 	return ret == -EEXIST ? -EINVAL : ret;
 }
 
@@ -331,12 +359,14 @@ static int shm_info(int cmd, void *buf)
 		.shmall = SHM_LIMIT,
 	};
 	struct shm_info info;
+	const struct ipc_ids *ids;
 	struct ipc_object *obj;
 	int last;
 
 	memset(&info, 0, sizeof(info));
 	mutex_lock(&shm_lock);
-	for (obj = shm_ids.objects; obj; obj = obj->next)
+	ids = current_ipc_ids(IPC_SHM_IDS);
+	for (obj = ids->objects; obj; obj = obj->next)
 	{
 		const struct shm_segment *seg = (const struct shm_segment *)obj;
 
@@ -345,7 +375,7 @@ static int shm_info(int cmd, void *buf)
 				PAGE_SIZE_4KB;
 		info.shm_rss += shmem_resident_pages(seg->memory);
 	}
-	last = ipc_last_slot(&shm_ids);
+	last = ipc_last_slot(ids);
 	mutex_unlock(&shm_lock);
 	if (cmd == IPC_INFO ? copy_to_user(buf, &limits, sizeof(limits)) :
 			      copy_to_user(buf, &info, sizeof(info)))
@@ -448,4 +478,13 @@ int64_t sys_shmctl(int shmid, int cmd, void *buf)
 	default:
 		return -EINVAL;
 	}
+}
+
+/* Nothing is attached: every attach kept the namespace. */
+void shm_exit_ns(struct ipc_namespace *ns)
+{
+	mutex_lock(&shm_lock);
+	while (ns->ids[IPC_SHM_IDS].objects)
+		shm_destroy((struct shm_segment *)ns->ids[IPC_SHM_IDS].objects);
+	mutex_unlock(&shm_lock);
 }

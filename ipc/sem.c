@@ -77,14 +77,13 @@ struct sem_set
 	struct sem_value sems[];
 };
 
-/* The sets, their waiters and every undo list. */
+/* The sets of every namespace, their waiters and every undo list. */
 static DEFINE_MUTEX(sem_lock);
-static struct ipc_ids sem_ids = IPC_IDS_INIT(SEMMNI);
-static int sem_total; /* semaphores in all sets */
 
 static struct sem_set *sem_find(int semid, int by_slot)
 {
-	return (struct sem_set *)ipc_find(&sem_ids, semid, by_slot);
+	return (struct sem_set *)ipc_find(current_ipc_ids(IPC_SEM_IDS),
+					  semid, by_slot);
 }
 
 static pid_t sem_tgid(void)
@@ -226,8 +225,8 @@ static void sem_destroy(struct sem_set *set)
 	}
 	for (adj = set->adjs; adj; adj = adj->next_in_set)
 		adj->set = NULL;
-	ipc_remove(&sem_ids, &set->ipc);
-	sem_total -= set->nsems;
+	set->ipc.ids->units -= (size_t)set->nsems;
+	ipc_remove(&set->ipc);
 	kfree(set);
 }
 
@@ -276,15 +275,18 @@ static struct sem_adj *sem_adj_get(struct sem_set *set)
 
 static int64_t sem_create(int key, int nsems, int semflg)
 {
+	struct ipc_ids *ids = current_ipc_ids(IPC_SEM_IDS);
 	struct sem_set *set;
 	int id;
 
-	if (nsems <= 0 || nsems > SEMMSL || sem_total + nsems > SEMMNS)
-		return nsems <= 0 || nsems > SEMMSL ? -EINVAL : -ENOSPC;
+	if (nsems <= 0 || nsems > SEMMSL)
+		return -EINVAL;
+	if (ids->units + (size_t)nsems > SEMMNS)
+		return -ENOSPC;
 	set = kcalloc(1, sizeof(*set) + (size_t)nsems * sizeof(set->sems[0]));
 	if (!set)
 		return -ENOMEM;
-	id = ipc_add(&sem_ids, &set->ipc, key, semflg);
+	id = ipc_add(ids, &set->ipc, key, semflg);
 	if (id < 0)
 	{
 		kfree(set);
@@ -292,7 +294,7 @@ static int64_t sem_create(int key, int nsems, int semflg)
 	}
 	set->nsems = nsems;
 	set->ctime = clock_get_current_time();
-	sem_total += nsems;
+	ids->units += (size_t)nsems;
 	return id;
 }
 
@@ -305,7 +307,8 @@ static int64_t sem_get(int key, int nsems, int semflg)
 		return -EINVAL;
 	if (key == IPC_PRIVATE)
 		return sem_create(key, nsems, semflg);
-	set = (struct sem_set *)ipc_find_key(&sem_ids, key);
+	set = (struct sem_set *)ipc_find_key(current_ipc_ids(IPC_SEM_IDS),
+						  key);
 	if (!set)
 		return (semflg & IPC_CREAT) ? sem_create(key, nsems, semflg) :
 					      -ENOENT;
@@ -474,18 +477,20 @@ static int sem_info(int cmd, void *buf)
 		.semaem = SEMAEM,
 	};
 	const struct ipc_object *obj;
+	const struct ipc_ids *ids;
 	int last;
 
 	mutex_lock(&sem_lock);
+	ids = current_ipc_ids(IPC_SEM_IDS);
 	if (cmd == SEM_INFO)
 	{
 		/* Linux: the sets and the semaphores in use. */
 		info.semusz = 0;
-		for (obj = sem_ids.objects; obj; obj = obj->next)
+		for (obj = ids->objects; obj; obj = obj->next)
 			info.semusz++;
-		info.semaem = sem_total;
+		info.semaem = (int)ids->units;
 	}
-	last = ipc_last_slot(&sem_ids);
+	last = ipc_last_slot(ids);
 	mutex_unlock(&sem_lock);
 	return copy_to_user(buf, &info, sizeof(info)) ? -EFAULT : last;
 }
@@ -789,4 +794,12 @@ void exit_sem(process_t *task)
 	}
 	mutex_unlock(&sem_lock);
 	kfree(list);
+}
+
+void sem_exit_ns(struct ipc_namespace *ns)
+{
+	mutex_lock(&sem_lock);
+	while (ns->ids[IPC_SEM_IDS].objects)
+		sem_destroy((struct sem_set *)ns->ids[IPC_SEM_IDS].objects);
+	mutex_unlock(&sem_lock);
 }

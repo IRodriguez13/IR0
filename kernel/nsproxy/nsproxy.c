@@ -18,6 +18,7 @@
 #include <ir0/file.h>
 #include <ir0/files_struct.h>
 #include <ir0/fs_struct.h>
+#include <ir0/ipc_namespace.h>
 #include <ir0/kmem.h>
 #include <ir0/mnt_namespace.h>
 #include <ir0/pid_namespace.h>
@@ -40,6 +41,7 @@
 struct nsproxy init_nsproxy = {
 	.count = { ATOMIC_INIT(1) },
 	.uts_ns = &init_uts_ns,
+	.ipc_ns = &init_ipc_ns,
 	.mnt_ns = &init_mnt_ns,
 	.pid_ns_for_children = &init_pid_ns,
 };
@@ -86,6 +88,8 @@ static void free_nsproxy(struct nsproxy *ns)
 {
 	if (ns->uts_ns)
 		put_uts_ns(ns->uts_ns);
+	if (ns->ipc_ns)
+		put_ipc_ns(ns->ipc_ns);
 	if (ns->mnt_ns)
 		put_mnt_ns(ns->mnt_ns);
 	put_pid_ns(ns->pid_ns_for_children);
@@ -115,6 +119,8 @@ static int create_new_namespaces(unsigned long flags, struct nsproxy *old,
 	refcount_set(&ns->count, 1);
 	ret = copy_utsname(flags, old->uts_ns, &ns->uts_ns);
 	if (ret == 0)
+		ret = copy_ipcs(flags, old->ipc_ns, &ns->ipc_ns);
+	if (ret == 0)
 		ret = copy_mnt_ns(flags, old->mnt_ns, new_fs, &ns->mnt_ns);
 	if (ret == 0)
 		ret = copy_pid_ns(flags,
@@ -136,6 +142,13 @@ int clone_ns_flags_check(unsigned long flags)
 		return -EINVAL;
 	/* Linux copy_process(): a new mount table needs a root of its own. */
 	if ((flags & (CLONE_NEWNS | CLONE_FS)) == (CLONE_NEWNS | CLONE_FS))
+		return -EINVAL;
+	/*
+	 * Linux copy_namespaces(): the sets of the old namespace are out of
+	 * reach in the new one, so their undo list cannot be shared.
+	 */
+	if ((flags & (CLONE_NEWIPC | CLONE_SYSVSEM)) ==
+	    (CLONE_NEWIPC | CLONE_SYSVSEM))
 		return -EINVAL;
 	/*
 	 * A thread is in its group's pid namespace: not in a new one, nor
@@ -195,6 +208,7 @@ void exit_task_namespaces(process_t *p)
 
 /* Linux ns_entries[], in its order. */
 static const struct proc_ns_operations *const ns_entries[] = {
+	&ipcns_operations,
 	&mntns_operations,
 	&pidns_operations,
 	&pidns_for_children_operations,
@@ -295,9 +309,13 @@ int64_t sys_unshare(unsigned long flags)
 		flags |= CLONE_THREAD;
 	if (flags & CLONE_NEWNS)
 		flags |= CLONE_FS;
+	/* The undo list stays with the namespace left. */
+	if (flags & CLONE_NEWIPC)
+		flags |= CLONE_SYSVSEM;
 	ret = process_unshare_check(cur, flags);
 	if (ret == 0 && (flags & NS_ALL_FLAGS))
-		ret = clone_ns_flags_check(flags & ~(CLONE_FS | CLONE_THREAD));
+		ret = clone_ns_flags_check(flags & ~(CLONE_FS | CLONE_THREAD |
+						 CLONE_SYSVSEM));
 	if (ret != 0)
 		return ret;
 	/*

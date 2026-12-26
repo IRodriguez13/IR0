@@ -11,6 +11,10 @@
 
 #include "conf.h"
 #include <poll.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/shm.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 
@@ -25,12 +29,16 @@
 #define CONF_CLONE_NEWPID 0x20000000UL
 #define CONF_CLONE_FS 0x00000200UL
 #define CONF_CLONE_THREAD 0x00010000UL
+#define CONF_CLONE_SYSVSEM 0x00040000UL
 #define CLONE_ARGS_SIZE_VER0 64
 /* include/uapi/linux/mount.h */
 #define CONF_MS_REC 16384UL
 #define CONF_MS_PRIVATE (1UL << 18)
 #define CONF_MS_SHARED (1UL << 20)
 #define NS_BUF 8192
+#define PROC_IPC_INIT_INO 4026531839L
+/* One key for a queue, a set and a segment in each namespace. */
+#define NS_IPC_KEY 0x4e530001L
 
 struct ns_clone_args
 {
@@ -742,5 +750,134 @@ int ns_setns(void)
 	ns_post(down[1]);
 	EXPECT(ns_exit_code(owner), CHILD_OK);
 	ns_close_pipes(up, down);
+	return CONF_PASS;
+}
+
+/* The queue, set and segment of NS_IPC_KEY in the caller's namespace: 0 or -errno. */
+static long ipc_lookup(long ids[3])
+{
+	ids[0] = S2(SYS_msgget, NS_IPC_KEY, 0);
+	ids[1] = S3(SYS_semget, NS_IPC_KEY, 0, 0);
+	ids[2] = S3(SYS_shmget, NS_IPC_KEY, 0, 0);
+	if (ids[0] < 0)
+		return ids[0];
+	if (ids[1] < 0)
+		return ids[1];
+	return ids[2] < 0 ? ids[2] : 0;
+}
+
+static long ipc_create(long ids[3])
+{
+	ids[0] = S2(SYS_msgget, NS_IPC_KEY, IPC_CREAT | IPC_EXCL | 0600);
+	ids[1] = S3(SYS_semget, NS_IPC_KEY, 1, IPC_CREAT | IPC_EXCL | 0600);
+	ids[2] = S3(SYS_shmget, NS_IPC_KEY, 4096, IPC_CREAT | IPC_EXCL | 0600);
+	if (ids[0] < 0)
+		return ids[0];
+	if (ids[1] < 0)
+		return ids[1];
+	return ids[2] < 0 ? ids[2] : 0;
+}
+
+static void ipc_remove_all(const long ids[3])
+{
+	(void)S3(SYS_msgctl, ids[0], IPC_RMID, 0);
+	(void)S4(SYS_semctl, ids[1], 0, IPC_RMID, 0);
+	(void)S3(SYS_shmctl, ids[2], IPC_RMID, 0);
+}
+
+/* None of NS_IPC_KEY in this namespace. */
+static int ipc_none(void)
+{
+	long ids[3];
+
+	return S2(SYS_msgget, NS_IPC_KEY, 0) == -ENOENT &&
+	       S3(SYS_semget, NS_IPC_KEY, 0, 0) == -ENOENT &&
+	       S3(SYS_shmget, NS_IPC_KEY, 0, 0) == -ENOENT &&
+	       ipc_lookup(ids) == -ENOENT;
+}
+
+static long ipc_sem_val(long id)
+{
+	return S4(SYS_semctl, id, 0, GETVAL, 0);
+}
+
+/*
+ * In a new IPC namespace: none of the parent's objects, its own of the same
+ * key, an attach that outlives the namespace's last task, and setns(2) back
+ * to the parent's namespace through @fd.
+ */
+static int ipc_child(const long outer[3], long fd)
+{
+	struct sembuf up = { 0, 1, SEM_UNDO };
+	long ids[3];
+	char *at;
+
+	/* The undo list stays with the namespace left (CLONE_SYSVSEM). */
+	if (S3(SYS_semop, outer[1], &up, 1) != 0 || ipc_sem_val(outer[1]) != 1)
+		return 10;
+	if (S1(SYS_unshare, CONF_CLONE_NEWIPC) != 0)
+		return 11;
+	if (ns_link_is("/proc/self/ns/ipc", "ipc:[4026531839]"))
+		return 12;
+	if (!ipc_none())
+		return 13;
+	if (ipc_create(ids) != 0)
+		return 14;
+	at = (char *)S3(SYS_shmat, ids[2], 0, 0);
+	if ((long)at < 0)
+		return 15;
+	at[0] = 'n';
+	if (S2(SYS_setns, fd, CONF_CLONE_NEWIPC) != 0)
+		return 16;
+	if (!ns_link_is("/proc/self/ns/ipc", "ipc:[4026531839]"))
+		return 17;
+	if (ipc_lookup(ids) != 0 || ids[0] != outer[0] || ids[1] != outer[1] ||
+	    ids[2] != outer[2])
+		return 18;
+	/* The attach keeps the segment of the namespace no task is in. */
+	if (at[0] != 'n' || S1(SYS_shmdt, at) != 0)
+		return 19;
+	return CHILD_OK;
+}
+
+/* CLONE_NEWIPC: System V objects of each namespace, and the ipc ns link. */
+int ns_ipc(void)
+{
+	struct stat st;
+	long outer[3];
+	long ids[3];
+	long fd;
+	long pid;
+
+	CHECK(ns_link_is("/proc/self/ns/ipc", "ipc:[4026531839]"));
+	OK(fd, S3(SYS_openat, AT_FDCWD, "/proc/self/ns/ipc", O_RDONLY));
+	EXPECT(S2(SYS_fstat, fd, &st), 0);
+	EXPECT((long)st.st_ino, PROC_IPC_INIT_INO);
+	EXPECT_ERR(ns_clone(CONF_CLONE_NEWIPC | CONF_CLONE_SYSVSEM), EINVAL);
+	(void)ipc_lookup(ids);
+	ipc_remove_all(ids);
+	EXPECT(ipc_create(outer), 0);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(ipc_child(outer, fd));
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	EXPECT(ipc_sem_val(outer[1]), 0);
+	EXPECT(ipc_lookup(ids), 0);
+	EXPECT(ids[0], outer[0]);
+	EXPECT(ids[1], outer[1]);
+	EXPECT(ids[2], outer[2]);
+
+	OK(pid, ns_clone(CONF_CLONE_NEWIPC));
+	if (pid == 0)
+		rt_exit(ipc_none() ? CHILD_OK : 1);
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+	OK(pid, ns_clone3(CONF_CLONE_NEWIPC));
+	if (pid == 0)
+		rt_exit(ipc_none() && ipc_create(ids) == 0 ? CHILD_OK : 1);
+	EXPECT(ns_exit_code(pid), CHILD_OK);
+
+	ipc_remove_all(outer);
+	S1(SYS_close, fd);
 	return CONF_PASS;
 }

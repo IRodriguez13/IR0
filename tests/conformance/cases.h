@@ -525,6 +525,7 @@ CONF_CASE(ns_mnt)
 CONF_CASE(ns_mnt_propagation)
 CONF_CASE(ns_pid)
 CONF_CASE(ns_setns)
+CONF_CASE(ns_ipc)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

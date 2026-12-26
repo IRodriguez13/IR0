@@ -63,15 +63,13 @@ struct msg_queue
 	struct msg_waiter *senders;
 };
 
-/* The queues, their messages and their waiters. */
+/* The queues of every namespace, their messages and their waiters. */
 static DEFINE_MUTEX(msg_lock);
-static struct ipc_ids msg_ids = IPC_IDS_INIT(MSGMNI);
-static size_t msg_total;       /* messages in all queues */
-static size_t msg_total_bytes; /* their text */
 
 static struct msg_queue *msg_find(int msqid, int by_slot)
 {
-	return (struct msg_queue *)ipc_find(&msg_ids, msqid, by_slot);
+	return (struct msg_queue *)ipc_find(current_ipc_ids(IPC_MSG_IDS),
+					    msqid, by_slot);
 }
 
 /* Each waiter tries again, or sees @result (-EIDRM). */
@@ -125,9 +123,9 @@ static void msg_destroy(struct msg_queue *q)
 		q->first = msg->next;
 		kfree(msg);
 	}
-	msg_total -= q->qnum;
-	msg_total_bytes -= q->cbytes;
-	ipc_remove(&msg_ids, &q->ipc);
+	q->ipc.ids->units -= q->qnum;
+	q->ipc.ids->bytes -= q->cbytes;
+	ipc_remove(&q->ipc);
 	kfree(q);
 }
 
@@ -138,7 +136,7 @@ static int64_t msg_create(int key, int msgflg)
 
 	if (!q)
 		return -ENOMEM;
-	id = ipc_add(&msg_ids, &q->ipc, key, msgflg);
+	id = ipc_add(current_ipc_ids(IPC_MSG_IDS), &q->ipc, key, msgflg);
 	if (id < 0)
 	{
 		kfree(q);
@@ -157,7 +155,8 @@ static int64_t msg_get(int key, int msgflg)
 
 	if (key == IPC_PRIVATE)
 		return msg_create(key, msgflg);
-	q = (struct msg_queue *)ipc_find_key(&msg_ids, key);
+	q = (struct msg_queue *)ipc_find_key(current_ipc_ids(IPC_MSG_IDS),
+						    key);
 	if (!q)
 		return (msgflg & IPC_CREAT) ? msg_create(key, msgflg) : -ENOENT;
 	if ((msgflg & IPC_CREAT) && (msgflg & IPC_EXCL))
@@ -215,8 +214,8 @@ int64_t sys_msgsnd(int msqid, const void *msgp, size_t msgsz, int msgflg)
 			q->last = &msg->next;
 			q->cbytes += msgsz;
 			q->qnum++;
-			msg_total++;
-			msg_total_bytes += msgsz;
+			q->ipc.ids->units++;
+			q->ipc.ids->bytes += msgsz;
 			q->stime = clock_get_current_time();
 			q->lspid = process_get_current()->tgid;
 			msg_wake_all(&q->receivers, 0);
@@ -299,8 +298,8 @@ static struct msg_msg *msg_take(struct msg_queue *q, struct msg_msg **link)
 		q->last = link;
 	q->cbytes -= msg->size;
 	q->qnum--;
-	msg_total--;
-	msg_total_bytes -= msg->size;
+	q->ipc.ids->units--;
+	q->ipc.ids->bytes -= msg->size;
 	q->rtime = clock_get_current_time();
 	q->lrpid = process_get_current()->tgid;
 	msg_wake_all(&q->senders, 0);
@@ -403,19 +402,21 @@ static int msg_info(int cmd, void *buf)
 		.msgseg = MSGSEG,
 	};
 	const struct ipc_object *obj;
+	const struct ipc_ids *ids;
 	int last;
 
 	mutex_lock(&msg_lock);
+	ids = current_ipc_ids(IPC_MSG_IDS);
 	if (cmd == MSG_INFO)
 	{
 		/* Linux: the queues, the messages and their bytes in use. */
 		info.msgpool = 0;
-		for (obj = msg_ids.objects; obj; obj = obj->next)
+		for (obj = ids->objects; obj; obj = obj->next)
 			info.msgpool++;
-		info.msgmap = (int)msg_total;
-		info.msgtql = (int)msg_total_bytes;
+		info.msgmap = (int)ids->units;
+		info.msgtql = (int)ids->bytes;
 	}
-	last = ipc_last_slot(&msg_ids);
+	last = ipc_last_slot(ids);
 	mutex_unlock(&msg_lock);
 	return copy_to_user(buf, &info, sizeof(info)) ? -EFAULT : last;
 }
@@ -505,4 +506,12 @@ int64_t sys_msgctl(int msqid, int cmd, void *buf)
 	default:
 		return -EINVAL;
 	}
+}
+
+void msg_exit_ns(struct ipc_namespace *ns)
+{
+	mutex_lock(&msg_lock);
+	while (ns->ids[IPC_MSG_IDS].objects)
+		msg_destroy((struct msg_queue *)ns->ids[IPC_MSG_IDS].objects);
+	mutex_unlock(&msg_lock);
 }
