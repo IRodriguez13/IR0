@@ -549,6 +549,64 @@ pub extern "C" fn ip_route_walk(
     ret
 }
 
+/// /proc/net/if_inet6: each IPv6 address until `cb` returns non-zero
+/// (then -1).
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn inet6_addr_walk(
+    cb: Option<unsafe extern "C" fn(*const bindings::inet6_ifaddr_info, *mut c_void) -> i32>,
+    ctx: *mut c_void,
+) -> i32 {
+    let Some(cb) = cb else {
+        return EINVAL.to_c();
+    };
+    let mut ret = 0;
+    crate::addrconf::each(|a| {
+        let row = bindings::inet6_ifaddr_info {
+            addr: a.addr.0,
+            ifindex: a.ifindex,
+            prefixlen: a.prefixlen,
+            scope: crate::addrconf::addr_scope(&a.addr),
+            flags: a.flags,
+        };
+        // SAFETY: procfs's callback with its context, on a row that lives
+        // for the call.
+        if ret == 0 && unsafe { cb(&row, ctx) } != 0 {
+            ret = -1;
+        }
+    });
+    ret
+}
+
+/// /proc/net/ipv6_route: each route of the main table until `cb` returns
+/// non-zero (then -1).
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn ip6_route_walk(
+    cb: Option<unsafe extern "C" fn(*const bindings::ip6_route_info, *mut c_void) -> i32>,
+    ctx: *mut c_void,
+) -> i32 {
+    let Some(cb) = cb else {
+        return EINVAL.to_c();
+    };
+    let mut ret = 0;
+    crate::ipv6::each_route(|r| {
+        let row = bindings::ip6_route_info {
+            dst: r.dst.0,
+            gateway: r.gateway.0,
+            ifindex: r.oif,
+            prefixlen: r.prefixlen,
+            metric: r.metric,
+            flags: r.rtf_flags(),
+        };
+        // SAFETY: as in inet6_addr_walk().
+        if ret == 0 && unsafe { cb(&row, ctx) } != 0 {
+            ret = -1;
+        }
+    });
+    ret
+}
+
 /// The primary address of `dev`: 0, or -EADDRNOTAVAIL without one.
 #[allow(unsafe_code)]
 #[no_mangle]

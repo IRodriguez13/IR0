@@ -348,6 +348,14 @@ void pseudo_fs_nodes_register_all(void)
                        (void *)(uintptr_t)proc_net_raw_read);
     pseudo_fs_register("/proc", "net/unix", &proc_static_read_ops,
                        (void *)(uintptr_t)proc_net_unix_read);
+    pseudo_fs_register("/proc", "net/tcp6", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_net_tcp6_read);
+    pseudo_fs_register("/proc", "net/udp6", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_net_udp6_read);
+    pseudo_fs_register("/proc", "net/if_inet6", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_net_if_inet6_read);
+    pseudo_fs_register("/proc", "net/ipv6_route", &proc_static_read_ops,
+                       (void *)(uintptr_t)proc_net_ipv6_route_read);
 
 #if CONFIG_ENABLE_BLUETOOTH
     pseudo_fs_register("/proc", "bluetooth/devices", &proc_bt_ops,

@@ -225,25 +225,28 @@ int sock_unix_walk(int (*cb)(const struct sock_unix_snap *s, void *ctx),
 	return 0;
 }
 
-int sock_tcp_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_tcp_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx)
 {
+	(void)family;
 	(void)cb;
 	(void)ctx;
 	return 0;
 }
 
-int sock_udp_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_udp_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx)
 {
+	(void)family;
 	(void)cb;
 	(void)ctx;
 	return 0;
 }
 
-int sock_raw_walk(int (*cb)(const struct sock_inet_snap *s, void *ctx),
+int sock_raw_walk(int family, int (*cb)(const struct sock_inet_snap *s, void *ctx),
 		  void *ctx)
 {
+	(void)family;
 	(void)cb;
 	(void)ctx;
 	return 0;

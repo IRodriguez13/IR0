@@ -412,11 +412,11 @@ impl Msg<'_> {
     }
 }
 
-/// /proc/net/{tcp,udp,raw}: one row.
+/// /proc/net/{tcp,udp,raw}{,6}: one row.
 #[derive(Clone, Copy, Default)]
 pub struct InetSnap {
-    pub local: InetAddr,
-    pub remote: InetAddr,
+    pub local: crate::inet::Endpoint,
+    pub remote: crate::inet::Endpoint,
     /// Linux TCP_* state.
     pub state: u8,
     pub ino: u64,
@@ -795,9 +795,9 @@ type WalkCb = Option<unsafe extern "C" fn(*const bindings::sock_inet_snap, *mut 
 fn walk_row(cb: WalkCb, ctx: *mut c_void, s: &InetSnap) -> i32 {
     let Some(cb) = cb else { return 0 };
     let row = bindings::sock_inet_snap {
-        local_ip: s.local.addr,
+        local_ip: s.local.ip.0,
         local_port: s.local.port,
-        rem_ip: s.remote.addr,
+        rem_ip: s.remote.ip.0,
         rem_port: s.remote.port,
         st: s.state,
         inode: s.ino as _,
@@ -863,21 +863,24 @@ pub static inet6_family_ops: bindings::net_proto_family = bindings::net_proto_fa
     create: Some(inet6_create),
 };
 
-/// /proc/net/tcp (fs/procfs_net.c).
+/// /proc/net/tcp and tcp6 (fs/procfs_net.c): the sockets of `family`.
 #[no_mangle]
-pub extern "C" fn sock_tcp_walk(cb: WalkCb, ctx: *mut c_void) -> c_int {
-    crate::tcp_sock::walk(|s| walk_row(cb, ctx, s))
+pub extern "C" fn sock_tcp_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
+    crate::tcp_sock::walk(family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
 }
 
-/// /proc/net/udp.
+/// /proc/net/udp and udp6.
 #[no_mangle]
-pub extern "C" fn sock_udp_walk(cb: WalkCb, ctx: *mut c_void) -> c_int {
-    crate::udp_sock::walk(|s| walk_row(cb, ctx, s))
+pub extern "C" fn sock_udp_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
+    crate::udp_sock::walk(family == AF_INET6 as c_int, |s| walk_row(cb, ctx, s))
 }
 
-/// /proc/net/raw.
+/// /proc/net/raw (no AF_INET6 raw sockets yet).
 #[no_mangle]
-pub extern "C" fn sock_raw_walk(cb: WalkCb, ctx: *mut c_void) -> c_int {
+pub extern "C" fn sock_raw_walk(family: c_int, cb: WalkCb, ctx: *mut c_void) -> c_int {
+    if family != AF_INET as c_int {
+        return 0;
+    }
     crate::raw_sock::walk(|s| walk_row(cb, ctx, s))
 }
 

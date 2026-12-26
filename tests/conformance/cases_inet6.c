@@ -709,3 +709,126 @@ int inet6_rtnetlink_dumps(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* Does the text of @path hold @want? */
+static int file_has(const char *path, const char *want)
+{
+	static char text[8192];
+	size_t wl = rt_strlen(want);
+	long fd = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+	long len = 0;
+	long n;
+
+	if (fd < 0)
+		return 0;
+	while (len < (long)sizeof(text) && (n = S3(SYS_read, fd, text + len, sizeof(text) - len)) > 0)
+		len += n;
+	(void)S1(SYS_close, fd);
+	for (long i = 0; i + (long)wl <= len; i++)
+		if (rt_memeq(text + i, want, wl))
+			return 1;
+	return 0;
+}
+
+/* @v as @digits upper-case hex digits at @p; the end. */
+static char *put_hex(char *p, unsigned long v, int digits)
+{
+	for (int i = digits - 1; i >= 0; i--)
+	{
+		unsigned d = (v >> (i * 4)) & 0xf;
+
+		*p++ = (char)(d < 10 ? '0' + d : 'A' + d - 10);
+	}
+	*p = '\0';
+	return p;
+}
+
+/*
+ * An address as /proc/net/tcp6 prints it (Linux get_tcp6_sock()): the four
+ * 32-bit words of s6_addr32, each %08X in host order, then :port.
+ */
+static void sock6_col(char *p, const struct in6_addr *a, int port)
+{
+	for (int w = 0; w < 4; w++)
+	{
+		uint32_t v;
+
+		rt_copy(&v, a->s6_addr + w * 4, 4);
+		p = put_hex(p, v, 8);
+	}
+	*p++ = ':';
+	put_hex(p, (unsigned long)port, 4);
+}
+
+/*
+ * /proc/net/tcp6 and udp6 (Linux tcp6_seq_show(), udp6_seq_show()) list
+ * the AF_INET6 sockets, addresses as four host-order words: a UDP socket
+ * on [::1]:p in state 07, a TCP listener on [::]:q in state 0A; neither is
+ * in /proc/net/udp or tcp, and an AF_INET socket is not in udp6.
+ * /proc/net/if_inet6 (if6_seq_show()) has ::1/128 on lo with host scope
+ * 10 and IFA_F_PERMANENT, and /proc/net/ipv6_route (ipv6_route_native_
+ * seq_show()) its route, metric 256, RTF_UP, by lo.
+ */
+int inet6_proc_net(void)
+{
+	static const struct in6_addr any6;
+	struct sockaddr_in6 u = lo6(0);
+	struct sockaddr_in6 t = in6(0, 0);
+	struct sockaddr_in v4 = lo4(0);
+	struct sockaddr_in me4;
+	socklen_t len4 = sizeof(me4);
+	char want[128];
+	char *p;
+	long us;
+	long ts;
+	long s4;
+
+	OK(us, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	OK(ts, S3(SYS_socket, AF_INET6, SOCK_STREAM, 0));
+	OK(s4, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, us, &u, sizeof(u)), 0);
+	EXPECT(S3(SYS_bind, ts, &t, sizeof(t)), 0);
+	EXPECT(S2(SYS_listen, ts, 4), 0);
+	EXPECT(S3(SYS_bind, s4, &v4, sizeof(v4)), 0);
+	EXPECT(name6(us, &u, 0), 0);
+	EXPECT(name6(ts, &t, 0), 0);
+	EXPECT(S3(SYS_getsockname, s4, &me4, &len4), 0);
+
+	sock6_col(want, &in6addr_loopback, port_of(&u));
+	p = want + rt_strlen(want);
+	*p++ = ' ';
+	sock6_col(p, &any6, 0);
+	rt_cat(want, sizeof(want), " 07 ");
+	CHECK(file_has("/proc/net/udp6", "  sl  local_address                         remote_address"));
+	CHECK(file_has("/proc/net/udp6", want));
+	want[0] = ':';
+	put_hex(want + 1, (unsigned long)port_of(&u), 4);
+	rt_cat(want, sizeof(want), " 00000000:0000 07");
+	CHECK(!file_has("/proc/net/udp", want));
+	want[0] = ':';
+	put_hex(want + 1, __builtin_bswap16(me4.sin_port), 4);
+	rt_cat(want, sizeof(want), " 0000");
+	CHECK(!file_has("/proc/net/udp6", want));
+
+	sock6_col(want, &any6, port_of(&t));
+	p = want + rt_strlen(want);
+	*p++ = ' ';
+	sock6_col(p, &any6, 0);
+	rt_cat(want, sizeof(want), " 0A ");
+	CHECK(file_has("/proc/net/tcp6", want));
+	want[0] = ':';
+	put_hex(want + 1, (unsigned long)port_of(&t), 4);
+	rt_cat(want, sizeof(want), " 00000000:0000 0A");
+	CHECK(!file_has("/proc/net/tcp", want));
+
+	CHECK(file_has("/proc/net/if_inet6",
+		       "00000000000000000000000000000001 01 80 10 80       lo\n"));
+	CHECK(file_has("/proc/net/ipv6_route",
+		       "00000000000000000000000000000001 80 00000000000000000000000000000000 00 "
+		       "00000000000000000000000000000000 00000100 "));
+	CHECK(file_has("/proc/net/ipv6_route", " 00000000 00000001       lo\n"));
+	EXPECT(S1(SYS_close, us), 0);
+	EXPECT(S1(SYS_close, ts), 0);
+	EXPECT(S1(SYS_close, s4), 0);
+	return CONF_PASS;
+}

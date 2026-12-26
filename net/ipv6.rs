@@ -55,7 +55,32 @@ impl Default for Route6 {
     }
 }
 
+/// Linux RTF_* route flags.
+const RTF_UP: u32 = 0x1;
+const RTF_GATEWAY: u32 = 0x2;
+const RTF_DEFAULT: u32 = 0x10000;
+const RTF_ADDRCONF: u32 = 0x40000;
+const RTF_PREFIX_RT: u32 = 0x80000;
+const RTF_EXPIRES: u32 = 0x400000;
+
 impl Route6 {
+    /// Its Linux fib6_flags: what rt6_add_dflt_router() gives a default
+    /// route from an RA, what addrconf_prefix_rcv() gives an on-link
+    /// prefix, RTF_UP alone for an address's.
+    pub fn rtf_flags(&self) -> u32 {
+        let mut f = RTF_UP;
+        if self.gateway != Ip::ANY {
+            f |= RTF_GATEWAY;
+        }
+        if self.expires.is_some() {
+            f |= RTF_EXPIRES;
+        }
+        if self.protocol == crate::addrconf::RTPROT_RA {
+            f |= RTF_ADDRCONF | if self.prefixlen == 0 { RTF_DEFAULT } else { RTF_PREFIX_RT };
+        }
+        f
+    }
+
     fn same(&self, dst: &Ip, prefixlen: u8, oif: i32) -> bool {
         self.dst == *dst && self.prefixlen == prefixlen && self.oif == oif
     }

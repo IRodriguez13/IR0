@@ -146,6 +146,30 @@ struct ip_route_info
 };
 
 int ip_route_walk(int (*cb)(const struct ip_route_info *r, void *ctx), void *ctx);
+/* One IPv6 address of an interface (/proc/net/if_inet6). */
+struct inet6_ifaddr_info
+{
+	uint8_t addr[16];
+	int ifindex;
+	uint8_t prefixlen;
+	uint8_t scope;			/* Linux ipv6_addr_scope(): IPV6_ADDR_SCOPE_* */
+	uint32_t flags;			/* IFA_F_* */
+};
+
+/* One route of the IPv6 main table (/proc/net/ipv6_route). */
+struct ip6_route_info
+{
+	uint8_t dst[16];
+	uint8_t gateway[16];		/* :: on link */
+	int ifindex;
+	uint8_t prefixlen;
+	uint32_t metric;
+	uint32_t flags;			/* Linux RTF_* */
+};
+
+/* Each IPv6 address, or route, until @cb returns nonzero (then -1). */
+int inet6_addr_walk(int (*cb)(const struct inet6_ifaddr_info *a, void *ctx), void *ctx);
+int ip6_route_walk(int (*cb)(const struct ip6_route_info *r, void *ctx), void *ctx);
 /* SIOCADDRT: EEXIST for a route already there. */
 int ip_route_add(const struct ip_route_info *r);
 /* SIOCDELRT: the route of that prefix whose non-zero fields match. */

@@ -107,8 +107,8 @@ pub fn deliver(dev: NetDev, pkt: &[u8], src: u32, dst: u32) -> bool {
 pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
     for r in SOCKS.lock().iter().flatten() {
         let snap = InetSnap {
-            local: InetAddr { addr: r.bind_ip, port: u16::from(r.proto) },
-            remote: InetAddr { addr: r.peer_ip, port: 0 },
+            local: Endpoint { ip: Ip::v4(r.bind_ip), port: u16::from(r.proto) },
+            remote: Endpoint { ip: Ip::v4(r.peer_ip), port: 0 },
             state: if r.peer_ip != 0 { ST_CONNECTED } else { ST_CLOSE },
             ino: r.ino,
         };

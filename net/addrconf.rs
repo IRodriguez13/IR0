@@ -87,6 +87,18 @@ pub fn scope_of(a: &Ip) -> u8 {
     }
 }
 
+/// Linux ipv6_addr_scope(), as /proc/net/if_inet6 shows it:
+/// IPV6_ADDR_LOOPBACK, IPV6_ADDR_LINKLOCAL, IPV6_ADDR_SITELOCAL, else 0
+/// (global).
+pub fn addr_scope(a: &Ip) -> u8 {
+    match scope_of(a) {
+        RT_SCOPE_HOST => 0x10,
+        RT_SCOPE_LINK => 0x20,
+        RT_SCOPE_SITE => 0x50,
+        _ => 0,
+    }
+}
+
 /// RFC 4291 2.5.1: `prefix` (a /64) with the modified EUI-64 interface
 /// identifier of `mac`.
 fn eui64(prefix: &Ip, mac: &[u8; 6]) -> Ip {

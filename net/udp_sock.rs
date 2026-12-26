@@ -8,7 +8,7 @@ use core::marker::PhantomData;
 
 use crate::errno::{Result, EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN, EPIPE};
 use crate::heap::KVec;
-use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo, V4};
+use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
 use crate::net;
 use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
@@ -162,12 +162,13 @@ pub fn deliver(from: Endpoint, dst: Ip, info: RxInfo, dport: u16, data: &[u8]) -
     true
 }
 
-/// /proc/net/udp: the AF_INET sockets with a port.
-pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
-    for u in SOCKS.lock().iter().flatten().filter(|u| u.local.port != 0 && !u.v6) {
+/// /proc/net/udp, udp6: the sockets with a port of AF_INET6 (`v6`) or
+/// AF_INET.
+pub fn walk(v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
+    for u in SOCKS.lock().iter().flatten().filter(|u| u.local.port != 0 && u.v6 == v6) {
         let snap = InetSnap {
-            local: V4::name(u.local),
-            remote: V4::name(u.peer.unwrap_or_default()),
+            local: u.local,
+            remote: u.peer.unwrap_or_default(),
             state: if u.peer.is_some() { ST_CONNECTED } else { ST_CLOSE },
             ino: u.ino,
         };

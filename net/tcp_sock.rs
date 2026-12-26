@@ -8,7 +8,7 @@ use core::marker::PhantomData;
 
 use crate::errno::{Errno, Result, EADDRINUSE, EADDRNOTAVAIL, EAGAIN, EALREADY, ECONNREFUSED, EINPROGRESS, EINVAL, EISCONN, ENOBUFS, ENOPROTOOPT, ENOTCONN, EPIPE};
 use crate::heap::KVec;
-use crate::inet::{self, Endpoint, Family, Inet6Opt, InetOpt, Ip, V4};
+use crate::inet::{self, Endpoint, Family, Inet6Opt, InetOpt, Ip};
 use crate::net::{self, PacketBuf};
 use crate::socket::{self, Addr, InetSnap, Msg, Proto, Socket, Waker, IPPROTO_TCP, POLLERR, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::Mutex;
@@ -238,14 +238,15 @@ impl<F: Family> TcpSock<F> {
     }
 }
 
-/// /proc/net/tcp: the AF_INET sockets with a port.
-pub fn walk(mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
-    for s in SOCKS.lock().iter().flatten().filter(|s| s.local.port != 0 && !s.v6) {
+/// /proc/net/tcp, tcp6: the sockets with a port of AF_INET6 (`v6`) or
+/// AF_INET.
+pub fn walk(v6: bool, mut f: impl FnMut(&InetSnap) -> i32) -> i32 {
+    for s in SOCKS.lock().iter().flatten().filter(|s| s.local.port != 0 && s.v6 == v6) {
         let state = match (s.state, s.conn) {
             (St::Established, Some(id)) => tcp::info(id).map_or(St::Close as u8, |i| i.4),
             (st, _) => st as u8,
         };
-        let err = f(&InetSnap { local: V4::name(s.local), remote: V4::name(s.remote), state, ino: s.ino });
+        let err = f(&InetSnap { local: s.local, remote: s.remote, state, ino: s.ino });
         if err != 0 {
             return err;
         }

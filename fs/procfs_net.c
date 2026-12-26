@@ -9,6 +9,7 @@
 
 #include "procfs_internal.h"
 #include <ir0/netdevice.h>
+#include <ir0/socket.h>
 
 
 /*
@@ -172,9 +173,10 @@ static int proc_route_walk_cb(const struct ip_route_info *r, void *ctx)
 #endif
 
 /*
- * Linux-style /proc/net/{tcp,udp,raw,unix} (proc(5)).
+ * Linux-style /proc/net/{tcp,udp,raw,unix}{,6} (proc(5)).
  * IPv4 addresses are printed as %08X of the __be32 (sin_addr.s_addr) value —
- * same as Linux get_tcp4_sock — not ntohl()'d host integers.
+ * same as Linux get_tcp4_sock — not ntohl()'d host integers; IPv6 ones as
+ * the four 32-bit words of s6_addr32 the same way (get_tcp6_sock()).
  */
 struct proc_sock_fmt_ctx
 {
@@ -182,6 +184,8 @@ struct proc_sock_fmt_ctx
 	size_t count;
 	size_t off;
 	int sl;
+	int v6;
+	int sl_width;
 };
 
 static int proc_sock_append(struct proc_sock_fmt_ctx *c, const char *line)
@@ -189,17 +193,37 @@ static int proc_sock_append(struct proc_sock_fmt_ctx *c, const char *line)
 	return proc_append(c->buf, c->count, &c->off, "%s", line);
 }
 
+static uint32_t proc_addr_word(const uint8_t *a, int w)
+{
+	uint32_t v;
+
+	memcpy(&v, a + w * 4, sizeof(v));
+	return v;
+}
+
+/* An address column: the IPv4 one of a mapped address, or all four words. */
+static int proc_inet_addr_col(char *out, size_t len, const uint8_t *a, int v6)
+{
+	if (!v6)
+		return snprintf(out, len, "%08X", (unsigned)proc_addr_word(a, 3));
+	return snprintf(out, len, "%08X%08X%08X%08X", (unsigned)proc_addr_word(a, 0),
+			(unsigned)proc_addr_word(a, 1), (unsigned)proc_addr_word(a, 2),
+			(unsigned)proc_addr_word(a, 3));
+}
+
 static int proc_inet_row_cb(const struct sock_inet_snap *s, void *ctx)
 {
 	struct proc_sock_fmt_ctx *c = ctx;
-	char line[192];
+	char local[33];
+	char rem[33];
+	char line[256];
 
+	proc_inet_addr_col(local, sizeof(local), s->local_ip, c->v6);
+	proc_inet_addr_col(rem, sizeof(rem), s->rem_ip, c->v6);
 	snprintf(line, sizeof(line),
-		 "%4d: %08X:%04X %08X:%04X %02X %08X:%08X %02X:%08X %08X %5u %8d %lu %d\n",
-		 c->sl++,
-		 (unsigned)s->local_ip, (unsigned)s->local_port,
-		 (unsigned)s->rem_ip, (unsigned)s->rem_port,
-		 (unsigned)s->st,
+		 "%*d: %s:%04X %s:%04X %02X %08X:%08X %02X:%08X %08X %5u %8d %lu %d\n",
+		 c->sl_width, c->sl++, local, (unsigned)s->local_port, rem,
+		 (unsigned)s->rem_port, (unsigned)s->st,
 		 0u, 0u, 0u, 0u, 0u, 0u, 0, s->inode, 1);
 	return proc_sock_append(c, line);
 }
@@ -252,40 +276,52 @@ static int proc_net_socktable_start(char *buf, size_t count, const char *header,
 	return 0;
 }
 
-int proc_net_tcp_read(char *buf, size_t count)
+#define PROC_INET4_HDR \
+	"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+#define PROC_INET6_HDR \
+	"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+
+/* One /proc/net socket table of the inet sockets @walk lists for @family. */
+static int proc_net_inet_read(char *buf, size_t count, int family, int sl_width,
+			      int (*walk)(int family,
+					  int (*cb)(const struct sock_inet_snap *s, void *ctx),
+					  void *ctx))
 {
 	struct proc_sock_fmt_ctx c;
-	const char *hdr =
-		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+	int v6 = family == AF_INET6;
 
-	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
+	if (proc_net_socktable_start(buf, count, v6 ? PROC_INET6_HDR : PROC_INET4_HDR, &c) < 0)
 		return -1;
-	(void)sock_tcp_walk(proc_inet_row_cb, &c);
+	c.v6 = v6;
+	c.sl_width = sl_width;
+	(void)walk(family, proc_inet_row_cb, &c);
 	return (int)c.off;
+}
+
+int proc_net_tcp_read(char *buf, size_t count)
+{
+	return proc_net_inet_read(buf, count, AF_INET, 4, sock_tcp_walk);
 }
 
 int proc_net_udp_read(char *buf, size_t count)
 {
-	struct proc_sock_fmt_ctx c;
-	const char *hdr =
-		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
-
-	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
-		return -1;
-	(void)sock_udp_walk(proc_inet_row_cb, &c);
-	return (int)c.off;
+	return proc_net_inet_read(buf, count, AF_INET, 4, sock_udp_walk);
 }
 
 int proc_net_raw_read(char *buf, size_t count)
 {
-	struct proc_sock_fmt_ctx c;
-	const char *hdr =
-		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+	return proc_net_inet_read(buf, count, AF_INET, 4, sock_raw_walk);
+}
 
-	if (proc_net_socktable_start(buf, count, hdr, &c) < 0)
-		return -1;
-	(void)sock_raw_walk(proc_inet_row_cb, &c);
-	return (int)c.off;
+int proc_net_tcp6_read(char *buf, size_t count)
+{
+	return proc_net_inet_read(buf, count, AF_INET6, 4, sock_tcp_walk);
+}
+
+/* Linux udp6_seq_show() pads the slot to five columns. */
+int proc_net_udp6_read(char *buf, size_t count)
+{
+	return proc_net_inet_read(buf, count, AF_INET6, 5, sock_udp_walk);
 }
 
 int proc_net_unix_read(char *buf, size_t count)
@@ -347,4 +383,93 @@ int proc_net_route_read(char *buf, size_t count)
 	memset(buf, 0, count);
 	return 0;
 #endif
+}
+
+#if CONFIG_ENABLE_NETWORKING
+struct proc_ip6_fmt_ctx
+{
+	char *buf;
+	size_t count;
+	size_t off;
+};
+
+/* %pi6: the 16 bytes as 32 lower-case hex digits. */
+static void proc_ip6_hex(char *out, const uint8_t *a)
+{
+	static const char hex[] = "0123456789abcdef";
+
+	for (int i = 0; i < 16; i++)
+	{
+		out[i * 2] = hex[a[i] >> 4];
+		out[i * 2 + 1] = hex[a[i] & 0xf];
+	}
+	out[32] = '\0';
+}
+
+static const char *proc_dev_name(int ifindex)
+{
+	struct net_device *dev = dev_get_by_index(ifindex);
+
+	return dev && dev->name ? dev->name : "";
+}
+
+/* Linux if6_seq_show(). */
+static int proc_if_inet6_cb(const struct inet6_ifaddr_info *a, void *ctx)
+{
+	struct proc_ip6_fmt_ctx *c = ctx;
+	char addr[33];
+
+	proc_ip6_hex(addr, a->addr);
+	return proc_append(c->buf, c->count, &c->off, "%s %02x %02x %02x %02x %8s\n",
+			   addr, (unsigned)a->ifindex, (unsigned)a->prefixlen,
+			   (unsigned)a->scope, (unsigned)(a->flags & 0xff),
+			   proc_dev_name(a->ifindex));
+}
+
+/*
+ * Linux ipv6_route_native_seq_show(): no source routing (subtrees), the
+ * reference count as 1.
+ */
+static int proc_ipv6_route_cb(const struct ip6_route_info *r, void *ctx)
+{
+	struct proc_ip6_fmt_ctx *c = ctx;
+	char dst[33];
+	char gw[33];
+
+	proc_ip6_hex(dst, r->dst);
+	proc_ip6_hex(gw, r->gateway);
+	return proc_append(c->buf, c->count, &c->off,
+			   "%s %02x 00000000000000000000000000000000 00 %s %08x %08x %08x %08x %8s\n",
+			   dst, (unsigned)r->prefixlen, gw, (unsigned)r->metric, 1u, 0u,
+			   (unsigned)r->flags, proc_dev_name(r->ifindex));
+}
+#endif
+
+static int proc_net_ip6_read(char *buf, size_t count, int routes)
+{
+	if (!buf || count == 0)
+		return -1;
+	memset(buf, 0, count);
+#if CONFIG_ENABLE_NETWORKING
+	struct proc_ip6_fmt_ctx c = { buf, count, 0 };
+
+	if (routes)
+		(void)ip6_route_walk(proc_ipv6_route_cb, &c);
+	else
+		(void)inet6_addr_walk(proc_if_inet6_cb, &c);
+	return (int)c.off;
+#else
+	(void)routes;
+	return 0;
+#endif
+}
+
+int proc_net_if_inet6_read(char *buf, size_t count)
+{
+	return proc_net_ip6_read(buf, count, 0);
+}
+
+int proc_net_ipv6_route_read(char *buf, size_t count)
+{
+	return proc_net_ip6_read(buf, count, 1);
 }
