@@ -62,6 +62,20 @@ static inline const char *dev_name(const struct device *dev)
 	return dev->kobj.name;
 }
 
+/* What happened to a device (Linux kobject_action): the ones IR0 sends. */
+enum kobject_action
+{
+	KOBJ_ADD,
+	KOBJ_REMOVE,
+	KOBJ_CHANGE,
+};
+
+/*
+ * Tell NETLINK_KOBJECT_UEVENT's listeners (udev) that @action happened to
+ * the device of @kobj; every kobject with events is a device's. 0 or -errno.
+ */
+int kobject_uevent(struct kobject *kobj, enum kobject_action action);
+
 /* The devices that exist from boot (Linux driver_init()): the CPUs. */
 void driver_init(void);
 

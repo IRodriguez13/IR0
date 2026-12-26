@@ -337,6 +337,20 @@ void device_destroy(void *cls, uint32_t devt)
 	unreached("device_destroy");
 }
 
+int sysfs_create_file(void *kobj, const void *attr)
+{
+	(void)kobj;
+	(void)attr;
+	return unreached("sysfs_create_file");
+}
+
+int kobject_uevent(void *kobj, int action)
+{
+	(void)kobj;
+	(void)action;
+	return unreached("kobject_uevent");
+}
+
 int poll_wait_until(void *ready, void *arg, uint64_t expire)
 {
 	(void)ready;

@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::bindings;
 use crate::device::Device;
 use crate::errno::{from_c, Result, EAGAIN, EBUSY, ENAMETOOLONG, ENODEV, ERESTARTSYS};
-use crate::sync::WaitQueue;
+use crate::sync::{SpinLock, WaitQueue};
 use crate::text::Text;
 use crate::uio::Iter;
 
@@ -61,12 +61,20 @@ pub trait CharDevice: Sync + 'static {
     fn wait_queue(&self) -> &WaitQueue;
 }
 
+/// A text file of the device's directory in /sys (Linux DEVICE_ATTR_RO).
+pub trait Attribute: CharDevice {
+    const NAME: &'static CStr;
+    fn show(&self, out: &mut Text<'_>) -> Result;
+}
+
 /// The place of one device in /dev and /sys. It is a static, or never
 /// freed: an open file keeps pointing at it after remove().
 pub struct Node<T: CharDevice> {
     node: UnsafeCell<bindings::devfs_node_t>,
     name: UnsafeCell<[u8; NAME_LEN]>,
     added: AtomicBool,
+    /// Its device in /sys while added.
+    kdev: SpinLock<Option<Device>>,
     dev: PhantomData<&'static T>,
 }
 
@@ -95,6 +103,7 @@ impl<T: CharDevice> Node<T> {
             node: UnsafeCell::new(unsafe { core::mem::zeroed() }),
             name: UnsafeCell::new([0; NAME_LEN]),
             added: AtomicBool::new(false),
+            kdev: SpinLock::new_leaf(None),
             dev: PhantomData,
         }
     }
@@ -109,15 +118,16 @@ impl<T: CharDevice> Node<T> {
         (major, minor): (u32, u32),
         mode: u32,
         name: fmt::Arguments<'_>,
-    ) -> Result<Device> {
+    ) -> Result {
         if self.added.swap(true, Ordering::AcqRel) {
             return Err(EBUSY);
         }
         let added = self.register(dev, class, parent, (major, minor), mode, name);
-        if added.is_err() {
-            self.added.store(false, Ordering::Release);
+        match added {
+            Ok(kdev) => *self.kdev.lock() = Some(kdev),
+            Err(_) => self.added.store(false, Ordering::Release),
         }
-        added
+        added.map(|_| ())
     }
 
     fn register(
@@ -175,6 +185,7 @@ impl<T: CharDevice> Node<T> {
         if !self.added.load(Ordering::Acquire) {
             return;
         }
+        *self.kdev.lock() = None;
         // SAFETY: registered by add() and not since removed.
         unsafe {
             bindings::device_destroy(class.0.get(), (*self.node.get()).entry.rdev);
@@ -189,6 +200,47 @@ impl<T: CharDevice> Node<T> {
             // SAFETY: the id was written before `added`.
             unsafe { bindings::io_async_notify_device((*self.node.get()).entry.device_id) }
         }
+    }
+}
+
+impl<T: Attribute> Node<T> {
+    const ATTR: bindings::attribute = bindings::attribute {
+        name: T::NAME.as_ptr(),
+        mode: 0o444,
+        show: Some(show::<T>),
+        store: None,
+    };
+
+    /// Add T's file to the directory of the device, which is returned.
+    pub fn create_file(&'static self) -> Result<Device> {
+        let dev = (*self.kdev.lock()).ok_or(ENODEV)?;
+        // SAFETY: a registered device whose driver_data is the T that show()
+        // reads, and an attribute that lives for ever.
+        from_c(unsafe {
+            bindings::sysfs_create_file(core::ptr::addr_of_mut!((*dev.as_raw()).kobj), &Self::ATTR)
+        })?;
+        Ok(dev)
+    }
+}
+
+extern "C" fn show<T: Attribute>(
+    kobj: *mut bindings::kobject,
+    _attr: *const bindings::attribute,
+    buf: *mut core::ffi::c_char,
+) -> isize {
+    // SAFETY: sysfs shows the kobject of a device that add() made, whose
+    // driver_data is a &'static T, into a page of its own.
+    let (dev, buf) = unsafe {
+        let dev = kobj.cast::<u8>().sub(core::mem::offset_of!(bindings::device, kobj));
+        (
+            &*(*dev.cast::<bindings::device>()).driver_data.cast::<T>(),
+            core::slice::from_raw_parts_mut(buf.cast::<u8>(), bindings::SYSFS_ATTR_SIZE as usize),
+        )
+    };
+    let mut text = Text::new(buf);
+    match dev.show(&mut text) {
+        Ok(()) => text.len() as _,
+        Err(err) => err.to_c() as _,
     }
 }
 

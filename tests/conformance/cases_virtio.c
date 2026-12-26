@@ -15,12 +15,23 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <time.h>
 
 #define VIRTIO_ID_CONSOLE "0x0003"
+
+/* Linux include/uapi/linux/netlink.h (musl ships no kernel headers). */
+#define NETLINK_KOBJECT_UEVENT 15
+struct sockaddr_nl
+{
+	unsigned short nl_family;
+	unsigned short nl_pad;
+	unsigned int nl_pid;
+	unsigned int nl_groups;
+};
 
 #define VPORT_A		"vport0p1"
 #define VPORT_B		"vport0p2"
@@ -187,5 +198,80 @@ int virtio_port_open(void)
 	OK(fd, S3(SYS_openat, AT_FDCWD, "/dev/" VPORT_ALONE, O_RDONLY));
 	EXPECT(S3(SYS_read, fd, &byte, 1), 0);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/* The text of @path in @buf, NUL-terminated: its length or -errno. */
+static long vport_slurp(const char *path, char *buf, size_t size)
+{
+	long fd = S3(SYS_openat, AT_FDCWD, path, O_RDONLY);
+	long n;
+
+	if (fd < 0)
+		return fd;
+	n = S3(SYS_read, fd, buf, size - 1);
+	S1(SYS_close, fd);
+	buf[n > 0 ? n : 0] = 0;
+	return n;
+}
+
+/*
+ * What udev makes /dev/virtio-ports/<name> from: the port's name and number
+ * in /sys/class/virtio-ports, and an event of that subsystem.
+ */
+int virtio_port_sysfs(void)
+{
+	static const char dir[] = "/sys/class/virtio-ports/" VPORT_B;
+	struct sockaddr_nl nl = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+	static char buf[4096];
+	char path[96], dev[32];
+	struct stat st;
+	long fd, sock, n, i;
+	long end = rt_now_ms() + VPORT_WAIT_MS;
+	int subsystem = 0, devname = 0;
+
+	if (!vport_present())
+		return CONF_TCONF;
+	path[0] = 0;
+	rt_cat(path, sizeof(path), dir);
+	rt_cat(path, sizeof(path), "/name");
+	while ((n = vport_slurp(path, buf, sizeof(buf))) == -ENOENT && rt_now_ms() < end)
+		rt_sleep_ms(20);
+	EXPECT(n, 15);
+	CHECK(rt_streq(buf, "org.ir0.conf.2\n"));
+
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/" VPORT_B, &st, 0), 0);
+	dev[0] = 0;
+	rt_catn(dev, sizeof(dev), (long)major(st.st_rdev));
+	rt_cat(dev, sizeof(dev), ":");
+	rt_catn(dev, sizeof(dev), (long)minor(st.st_rdev));
+	rt_cat(dev, sizeof(dev), "\n");
+	path[0] = 0;
+	rt_cat(path, sizeof(path), dir);
+	rt_cat(path, sizeof(path), "/dev");
+	CHECK(vport_slurp(path, buf, sizeof(buf)) > 0);
+	CHECK(rt_streq(buf, dev));
+
+	/* The event udevadm trigger asks for, as the kernel sends its own. */
+	OK(sock, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT));
+	EXPECT(S3(SYS_bind, sock, &nl, sizeof(nl)), 0);
+	path[0] = 0;
+	rt_cat(path, sizeof(path), dir);
+	rt_cat(path, sizeof(path), "/uevent");
+	OK(fd, S3(SYS_openat, AT_FDCWD, path, O_WRONLY));
+	EXPECT(S3(SYS_write, fd, "change", 6), 6);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(vport_poll(sock, POLLIN, 2000), POLLIN);
+	OK(n, S3(SYS_read, sock, buf, sizeof(buf) - 1));
+	buf[n] = 0;
+	CHECK(rt_memeq(buf, "change@/devices/", 16));
+	for (i = 0; i < n; i += (long)rt_strlen(buf + i) + 1)
+	{
+		subsystem |= rt_streq(buf + i, "SUBSYSTEM=virtio-ports");
+		devname |= rt_streq(buf + i, "DEVNAME=" VPORT_B);
+	}
+	CHECK(subsystem);
+	CHECK(devname);
+	EXPECT(S1(SYS_close, sock), 0);
 	return CONF_PASS;
 }

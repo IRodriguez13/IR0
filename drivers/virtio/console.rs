@@ -5,9 +5,10 @@
 //! /dev/vportNpM (Linux drivers/char/virtio_console.c). A port the host
 //! makes a console is not one of them: there is no hvc terminal.
 
+use core::ffi::CStr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::chrdev::{CharDevice, Class, Dir, Node, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, VIRTIO_PORTS_MAJOR};
+use crate::chrdev::{Attribute, CharDevice, Class, Dir, Node, POLLHUP, POLLIN, POLLOUT, POLLRDNORM, VIRTIO_PORTS_MAJOR};
 use crate::device::Device;
 use crate::dma::DmaBuf;
 use crate::errno::{Result, EAGAIN, EBUSY, EFAULT, EINVAL, ENODEV, ENXIO};
@@ -16,6 +17,7 @@ use crate::irq::{self, Handler, Registration};
 use crate::klog;
 use crate::sync::{Completion, SpinLock, WaitQueue};
 use crate::task;
+use crate::text::Text;
 use crate::uio::Iter;
 use crate::virtio::{Buf, Queue, Transport};
 
@@ -40,6 +42,7 @@ const PORT_REMOVE: u16 = 2;
 const PORT_READY: u16 = 3;
 const CONSOLE_PORT: u16 = 4;
 const PORT_OPEN: u16 = 6;
+const PORT_NAME: u16 = 7;
 
 static CLASS: Class = Class::new(c"virtio-ports");
 
@@ -141,6 +144,8 @@ struct PortState {
     /// Which open() has it: one at a time.
     open: Option<usize>,
     opens: usize,
+    /// What the host calls it; none until it says.
+    name: Option<HeapArray<u8>>,
 }
 
 impl PortState {
@@ -157,6 +162,7 @@ impl PortState {
             host: false,
             open: None,
             opens: 0,
+            name: None,
         })
     }
 
@@ -301,6 +307,7 @@ impl Port {
         self.with(|p, t| {
             p.host = false;
             p.console = false;
+            p.name = None;
             p.present = true;
             t.notify(&p.rx.queue);
         })
@@ -342,6 +349,19 @@ impl Port {
         });
         self.changed();
         self.node.remove(&CLASS);
+    }
+
+    /// The host names it, once. udev links /dev/virtio-ports/<name> to it
+    /// when it hears that the attribute is there.
+    fn named(&'static self, name: &[u8]) -> Result {
+        let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        if len == 0 || self.with(|p, _| p.name.is_some())? {
+            return Ok(());
+        }
+        let name = HeapArray::new(len, |i| name.get(i).copied().unwrap_or(0))?;
+        self.with(|p, _| p.name = Some(name))?;
+        let dev = self.node.create_file()?;
+        dev.changed()
     }
 
     fn host_opened(&self, open: bool) {
@@ -519,6 +539,19 @@ impl CharDevice for Port {
     }
 }
 
+impl Attribute for Port {
+    const NAME: &'static CStr = c"name";
+
+    fn show(&self, out: &mut Text<'_>) -> Result {
+        self.with(|p, _| {
+            if let Some(name) = &p.name {
+                out.push_bytes(name);
+            }
+            out.push_bytes(b"\n");
+        })
+    }
+}
+
 struct Console {
     core: &'static SpinLock<Core>,
     ports: &'static [Port],
@@ -558,7 +591,7 @@ impl Console {
                 return;
             };
             if len >= CONTROL_LEN {
-                self.message(&buf);
+                self.message(&buf, len);
             }
             let mut core = self.core.lock();
             let _ = core.control_rx.post(buf, BUF_LEN, true);
@@ -566,7 +599,7 @@ impl Console {
         }
     }
 
-    fn message(&self, buf: &DmaBuf) {
+    fn message(&self, buf: &DmaBuf, len: usize) {
         let (id, event, value) = (buf.read32(0), buf.read16(4), buf.read16(6));
         let Some(port) = self.ports.get(id as usize) else {
             klog::error(c"VIRTIO_CONSOLE", format_args!("message {} for port {} of {}", event, id, self.ports.len()));
@@ -587,6 +620,14 @@ impl Console {
                     c"VIRTIO_CONSOLE",
                     format_args!("vport{}p{} is a console: no hvc terminal", port.device, port.id),
                 );
+            }
+            PORT_NAME => {
+                if let Err(err) = port.named(buf.bytes(CONTROL_LEN, len - CONTROL_LEN)) {
+                    klog::error(
+                        c"VIRTIO_CONSOLE",
+                        format_args!("vport{}p{}: name: error {}", port.device, port.id, err.to_c()),
+                    );
+                }
             }
             PORT_OPEN => port.host_opened(value != 0),
             _ => {}

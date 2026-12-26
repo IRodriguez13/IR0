@@ -28,6 +28,18 @@ impl Device {
         self.0.as_ptr()
     }
 
+    /// Tell userspace that it changed (Linux KOBJ_CHANGE): udev reads its
+    /// attributes again.
+    pub fn changed(&self) -> Result {
+        // SAFETY: a registered device; its kobject is the one in /sys.
+        from_c(unsafe {
+            bindings::kobject_uevent(
+                core::ptr::addr_of_mut!((*self.as_raw()).kobj),
+                bindings::kobject_action_KOBJ_CHANGE,
+            )
+        })
+    }
+
     /// `driver` drives this device: its driver link in /sys.
     pub fn bind_driver(&self, driver: &CStr) -> Result {
         // SAFETY: a registered device and a NUL-terminated name.

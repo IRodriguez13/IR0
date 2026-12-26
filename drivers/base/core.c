@@ -166,6 +166,15 @@ out:
 	return ret;
 }
 
+int kobject_uevent(struct kobject *kobj, enum kobject_action action)
+{
+	static const char *const names[] = {
+		[KOBJ_ADD] = "add", [KOBJ_REMOVE] = "remove", [KOBJ_CHANGE] = "change",
+	};
+
+	return device_uevent(kobj_to_dev(kobj), names[action], NULL);
+}
+
 /*
  * Linux kobject_synth_uevent(): a write of an action ("add", "change"...)
  * to uevent sends that event again, as udevadm trigger asks. An action
@@ -327,7 +336,7 @@ int device_register(struct device *dev)
 	if (ret)
 		kobject_del(&dev->kobj);
 	else
-		(void)device_uevent(dev, "add", NULL);
+		(void)kobject_uevent(&dev->kobj, KOBJ_ADD);
 	return ret;
 }
 
@@ -336,7 +345,7 @@ void device_unregister(struct device *dev)
 {
 	if (!dev)
 		return;
-	(void)device_uevent(dev, "remove", NULL);
+	(void)kobject_uevent(&dev->kobj, KOBJ_REMOVE);
 	kobject_del(&dev->kobj);
 }
 

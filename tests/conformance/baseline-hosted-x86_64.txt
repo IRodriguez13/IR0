@@ -13,6 +13,7 @@ drm_dumb_buffer TCONF  # hosted has no GPU
 fs_dev_input_virtio_tablet TCONF  # hosted has no virtio bus
 virtio_port_data TCONF  # hosted has no virtio bus
 virtio_port_open TCONF  # hosted has no virtio bus
+virtio_port_sysfs TCONF  # hosted has no virtio bus
 sysfs_input_devices TCONF  # hosted has no input device
 drm_modeset TCONF  # hosted has no GPU
 drm_atomic_modeset TCONF  # hosted has no GPU

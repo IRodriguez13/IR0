@@ -21,6 +21,15 @@ impl<'a> Text<'a> {
         self.len
     }
 
+    /// Bytes that need not be UTF-8: a name that a device gives.
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        let n = bytes.len().min(self.buf.len() - 1 - self.len);
+
+        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+        self.buf[self.len] = 0;
+    }
+
     pub fn as_cstr(&self) -> &CStr {
         CStr::from_bytes_until_nul(self.buf).unwrap_or(c"")
     }
@@ -28,12 +37,7 @@ impl<'a> Text<'a> {
 
 impl fmt::Write for Text<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let room = self.buf.len() - 1 - self.len;
-        let n = s.len().min(room);
-
-        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
-        self.len += n;
-        self.buf[self.len] = 0;
+        self.push_bytes(s.as_bytes());
         Ok(())
     }
 }
