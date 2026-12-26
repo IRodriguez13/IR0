@@ -949,13 +949,6 @@ static void exec_setid_commit(process_t *proc, const struct exec_setid *setid)
 	proc->sgid = proc->egid;
 	cap_bprm_creds_from_file(proc, old_euid, old_egid);
 	proc->at_secure = (proc->uid != proc->euid || proc->gid != proc->egid);
-
-	if (setid->raise_uid || setid->raise_gid)
-		klog_notice_fmt("EXEC",
-				"set-id exec: pid=%u uid=%u euid=%u gid=%u egid=%u",
-				(unsigned)proc->task.pid, (unsigned)proc->uid,
-				(unsigned)proc->euid, (unsigned)proc->gid,
-				(unsigned)proc->egid);
 }
 
 static void exec_image_release(struct exec_image *image)
