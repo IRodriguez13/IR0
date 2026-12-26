@@ -245,11 +245,9 @@ unsafe impl Send for PacketBuf {}
 impl PacketBuf {
     /// `len` zeroed bytes. kmalloc() also serves interrupt context.
     pub fn zeroed(len: usize) -> Result<Self> {
-        if len == 0 {
-            return Err(EINVAL);
-        }
+        // An empty datagram is one too, and kmalloc(0) is NULL.
         // SAFETY: kmalloc() returns NULL or len zeroed bytes.
-        let ptr = unsafe { bindings::kmalloc(len) }.cast::<u8>();
+        let ptr = unsafe { bindings::kmalloc(len.max(1)) }.cast::<u8>();
         NonNull::new(ptr).map(|ptr| Self { ptr, len }).ok_or(ENOMEM)
     }
 
