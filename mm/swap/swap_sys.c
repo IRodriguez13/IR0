@@ -107,7 +107,7 @@ int64_t sys_swapon(const char *user_path, int flags)
 	dev_t dev;
 	int rc;
 
-	if (!capable(CAP_SYS_ADMIN))
+	if (!process_get_current() || !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	if (!user_path)
 		return -EFAULT;
@@ -150,7 +150,7 @@ int64_t sys_swapoff(const char *user_path)
 	char resolved[256];
 	int rc;
 
-	if (!capable(CAP_SYS_ADMIN))
+	if (!process_get_current() || !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	if (!user_path)
 		return -EFAULT;

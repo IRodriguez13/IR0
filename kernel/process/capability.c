@@ -40,7 +40,12 @@ bool capable(int cap)
 
 bool cap_safe_nice(const process_t *p)
 {
-	return !(p->cap_permitted & ~process_get_current()->cap_permitted) ||
+	const process_t *self = process_get_current();
+
+	/* Boot code before the first task runs with every capability. */
+	if (!self)
+		return true;
+	return !(p->cap_permitted & ~self->cap_permitted) ||
 	       capable(CAP_SYS_NICE);
 }
 
