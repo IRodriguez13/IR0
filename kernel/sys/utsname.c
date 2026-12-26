@@ -23,14 +23,6 @@
 #include <config.h>
 #include <string.h>
 
-/*
- * Absolute value supplied by the linker for every concrete kernel image.
- * It is read through a data word: a PC-relative reference cannot reach a
- * small absolute value from a kernel linked in the upper half.
- */
-extern char ir0_build_number[];
-static char *const volatile ir0_build_number_ref = ir0_build_number;
-
 void ir0_utsname_fill_version(char *dst, size_t n)
 {
 	const char *cpu_mode;
@@ -67,7 +59,7 @@ void ir0_utsname_fill_version(char *dst, size_t n)
 	 * IR0 version lives here, the release is IR0_UTS_RELEASE.
 	 */
 	snprintf(dst, n, "#%lu IR0 %s %s %s %s",
-		 (unsigned long)(uintptr_t)ir0_build_number_ref,
+		 kernel_build_number(),
 		 IR0_VERSION_STRING, cpu_mode, sched_label, IR0_BUILD_DATE);
 	dst[n - 1] = '\0';
 }
