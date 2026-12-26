@@ -832,3 +832,147 @@ int inet6_proc_net(void)
 	EXPECT(S1(SYS_close, s4), 0);
 	return CONF_PASS;
 }
+
+/*
+ * A datagram to an AF_INET address from an AF_INET6 socket (Linux
+ * udpv6_sendmsg() hands it to udp_sendmsg(), __ip6_datagram_connect() to
+ * __ip4_datagram_connect()): sendto(2) and connect(2) take a sockaddr_in,
+ * the peer then reads ::ffff:a.b.c.d. A sockaddr_in cut short is EINVAL,
+ * as is an unknown family to sendto(2). With IPV6_V6ONLY, sendto(2) is
+ * ENETUNREACH and connect(2) EAFNOSUPPORT.
+ */
+int inet6_udp_v4_dst(void)
+{
+	struct sockaddr_in6 me;
+	struct sockaddr_in6 peer;
+	struct sockaddr_in6 odd = lo6(9);
+	struct sockaddr_in v4 = lo4(0);
+	struct sockaddr_in from;
+	socklen_t flen = sizeof(from);
+	int one = 1;
+	char buf[8];
+	long s6;
+	long s4;
+
+	OK(s6, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	OK(s4, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, s4, &v4, sizeof(v4)), 0);
+	flen = sizeof(v4);
+	EXPECT(S3(SYS_getsockname, s4, &v4, &flen), 0);
+	EXPECT(S6(SYS_sendto, s6, "v4", 2, 0, &v4, 8), -EINVAL);
+	odd.sin6_family = 12345;
+	EXPECT(S6(SYS_sendto, s6, "v4", 2, 0, &odd, sizeof(odd)), -EINVAL);
+	EXPECT(S6(SYS_sendto, s6, "v4", 2, 0, &v4, sizeof(v4)), 2);
+	EXPECT(name6(s6, &me, 0), 0);
+	flen = sizeof(from);
+	EXPECT(S6(SYS_recvfrom, s4, buf, sizeof(buf), MSG_DONTWAIT, &from, &flen), 2);
+	CHECK(rt_memeq(buf, "v4", 2));
+	CHECK(from.sin_port == me.sin6_port && from.sin_addr.s_addr == v4.sin_addr.s_addr);
+
+	EXPECT(S3(SYS_connect, s6, &v4, sizeof(v4)), 0);
+	EXPECT(name6(s6, &peer, 1), 0);
+	CHECK(peer.sin6_port == v4.sin_port);
+	CHECK(peer.sin6_addr.s6_addr[10] == 0xff && peer.sin6_addr.s6_addr[11] == 0xff &&
+	      rt_memeq(peer.sin6_addr.s6_addr + 12, &v4.sin_addr, 4));
+	EXPECT(S3(SYS_write, s6, "c4", 2), 2);
+	EXPECT(S6(SYS_recvfrom, s4, buf, sizeof(buf), MSG_DONTWAIT, 0, 0), 2);
+	CHECK(rt_memeq(buf, "c4", 2));
+	EXPECT(S1(SYS_close, s6), 0);
+
+	OK(s6, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S5(SYS_setsockopt, s6, SOL_IPV6_, IPV6_V6ONLY_, &one, sizeof(one)), 0);
+	EXPECT(S6(SYS_sendto, s6, "v4", 2, 0, &v4, sizeof(v4)), -ENETUNREACH);
+	EXPECT(S3(SYS_connect, s6, &v4, sizeof(v4)), -EAFNOSUPPORT);
+	EXPECT(S1(SYS_close, s6), 0);
+	EXPECT(S1(SYS_close, s4), 0);
+	return CONF_PASS;
+}
+
+#define IPV6_RECVPKTINFO_ 49
+#define IPV6_PKTINFO_ 50
+#define LOOPBACK_IFINDEX6_ 1
+
+/*
+ * The IPV6_PKTINFO message of the next datagram on @fd: 1 and the
+ * in6_pktinfo at @pi, 0 when it brought no control message.
+ */
+static long pktinfo6(long fd, uint8_t *pi)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(20) + CMSG_SPACE(12)];
+	} ctl;
+	struct iovec iov;
+	struct msghdr m;
+	struct cmsghdr *c;
+	char buf[8];
+	long n;
+
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	memset(&m, 0, sizeof(m));
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = &ctl;
+	m.msg_controllen = sizeof(ctl);
+	n = S3(SYS_recvmsg, fd, &m, MSG_DONTWAIT);
+	if (n < 0)
+		return n;
+	if (m.msg_controllen == 0)
+		return 0;
+	c = CMSG_FIRSTHDR(&m);
+	if (!c || c->cmsg_level != SOL_IPV6_ || c->cmsg_type != IPV6_PKTINFO_ ||
+	    c->cmsg_len != CMSG_LEN(20) || m.msg_controllen != CMSG_SPACE(20))
+		return -1000;
+	rt_copy(pi, CMSG_DATA(c), 20);
+	return 1;
+}
+
+/*
+ * IPV6_RECVPKTINFO (Linux ip6_datagram_recv_ctl()): each datagram brings
+ * an IPV6_PKTINFO message, a struct in6_pktinfo with the destination of
+ * its header and the interface it came in on; for an IPv4 datagram on a
+ * dual-stack socket, the destination as ::ffff:a.b.c.d. Off, nothing.
+ */
+int inet6_udp_pktinfo(void)
+{
+	struct sockaddr_in6 any = in6(0, 0);
+	struct sockaddr_in6 to6;
+	struct sockaddr_in to4;
+	struct sockaddr_in6 m4 = mapped_lo(0);
+	uint8_t pi[20];
+	int32_t ifindex;
+	int one = 1;
+	long rx;
+	long t6;
+	long t4;
+
+	OK(rx, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	OK(t6, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	OK(t4, S3(SYS_socket, AF_INET, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_bind, rx, &any, sizeof(any)), 0);
+	EXPECT(name6(rx, &to6, 0), 0);
+	to6 = lo6(port_of(&to6));
+	to4 = lo4(port_of(&to6));
+	EXPECT(int_opt6(rx, IPV6_RECVPKTINFO_), 0);
+	EXPECT(S6(SYS_sendto, t6, "a", 1, 0, &to6, sizeof(to6)), 1);
+	EXPECT(pktinfo6(rx, pi), 0);
+
+	EXPECT(S5(SYS_setsockopt, rx, SOL_IPV6_, IPV6_RECVPKTINFO_, &one, sizeof(one)), 0);
+	EXPECT(int_opt6(rx, IPV6_RECVPKTINFO_), 1);
+	EXPECT(S6(SYS_sendto, t6, "b", 1, 0, &to6, sizeof(to6)), 1);
+	EXPECT(pktinfo6(rx, pi), 1);
+	CHECK(rt_memeq(pi, &in6addr_loopback, 16));
+	rt_copy(&ifindex, pi + 16, 4);
+	EXPECT(ifindex, LOOPBACK_IFINDEX6_);
+	EXPECT(S6(SYS_sendto, t4, "c", 1, 0, &to4, sizeof(to4)), 1);
+	EXPECT(pktinfo6(rx, pi), 1);
+	CHECK(rt_memeq(pi, &m4.sin6_addr, 16));
+	rt_copy(&ifindex, pi + 16, 4);
+	EXPECT(ifindex, LOOPBACK_IFINDEX6_);
+	EXPECT(S1(SYS_close, rx), 0);
+	EXPECT(S1(SYS_close, t6), 0);
+	EXPECT(S1(SYS_close, t4), 0);
+	return CONF_PASS;
+}

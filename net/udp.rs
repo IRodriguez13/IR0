@@ -93,7 +93,7 @@ pub fn rcv6(dev: NetDev, dgram: &[u8], src: Ip, dst: Ip, tclass: u8) -> bool {
     }
     let from = Endpoint { ip: src, port: u16::from_be_bytes([dgram[0], dgram[1]]) };
     let dport = u16::from_be_bytes([dgram[2], dgram[3]]);
-    let info = RxInfo { ifindex: dev.ifindex(), tos: tclass, ..RxInfo::default() };
+    let info = RxInfo::new6(dev, dst, tclass);
     crate::udp_sock::deliver(from, dst, info, dport, &dgram[HDR_LEN..])
 }
 

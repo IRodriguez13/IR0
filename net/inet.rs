@@ -4,13 +4,13 @@
 //! families key their sockets by, address checks, ephemeral ports, the
 //! queue of received datagrams, and the ip(7) and ipv6(7) options.
 
-use crate::errno::{Result, EACCES, EADDRNOTAVAIL, EINVAL, ENETUNREACH, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
+use crate::errno::{Errno, Result, EACCES, EADDRNOTAVAIL, EINVAL, ENETUNREACH, ENOPROTOOPT, EPERM, EPROTONOSUPPORT, ESOCKTNOSUPPORT};
 use crate::heap::KVec;
 use crate::net::{NetDev, PacketBuf};
 use crate::ipv4::TxOpt;
 use crate::socket::{
-    self, Addr, Inet6Addr, InetAddr, SockName, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_MTU_DISCOVER,
-    IPV6_RECVERR, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT,
+    self, Addr, Inet6Addr, InetAddr, SockName, AF_INET, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPPROTO_UDP, IPV6_MTU_DISCOVER,
+    IPV6_PKTINFO, IPV6_RECVERR, IPV6_RECVPKTINFO, IPV6_TCLASS, IPV6_UNICAST_HOPS, IPV6_V6ONLY, IP_MTU_DISCOVER, IP_PKTINFO, IP_PMTUDISC_OMIT,
     IP_PMTUDISC_WANT, IP_RECVERR, IP_RECVTOS, IP_TOS, SOCK_DGRAM, SOCK_RAW, SOCK_STREAM,
 };
 
@@ -91,6 +91,15 @@ pub trait Family: Send + Sync + 'static {
 
     /// What getsockname(2) and recvfrom(2) report of `e`.
     fn name(e: Endpoint) -> Self::Name;
+
+    /// The peer a datagram call names. An AF_INET6 socket takes a
+    /// sockaddr_in too, as ::ffff:a.b.c.d (Linux udpv6_sendmsg() and
+    /// __ip6_datagram_connect() pass it to the IPv4 code), unless
+    /// IPV6_V6ONLY, which is `v6only_err`.
+    fn parse_peer(a: &Addr<'_>, v6only: bool, v6only_err: Errno) -> Result<Endpoint> {
+        let _ = (v6only, v6only_err);
+        Self::parse(a)
+    }
 }
 
 /// AF_INET: sockaddr_in.
@@ -123,6 +132,17 @@ impl Family for V6 {
 
     fn name(e: Endpoint) -> Inet6Addr {
         Inet6Addr { addr: e.ip.0, port: e.port, ..Inet6Addr::default() }
+    }
+
+    fn parse_peer(a: &Addr<'_>, v6only: bool, v6only_err: Errno) -> Result<Endpoint> {
+        if a.family() != Some(AF_INET) {
+            return Self::parse(a);
+        }
+        if v6only {
+            return Err(v6only_err);
+        }
+        let a = a.inet()?;
+        Ok(Endpoint { ip: Ip::v4_mapped(a.addr), port: a.port })
     }
 }
 
@@ -282,15 +302,16 @@ pub fn send(dev: NetDev, src: Ip, dst: Ip, proto: u8, payload: &[u8], opt: TxOpt
     }
 }
 
-/// How a datagram arrived (Linux in_pktinfo and the IP header): what
-/// IP_PKTINFO and IP_RECVTOS report.
+/// How a datagram arrived (Linux in_pktinfo, in6_pktinfo and the IP
+/// header): what IP_PKTINFO, IPV6_PKTINFO and IP_RECVTOS report.
 #[derive(Clone, Copy, Default)]
 pub struct RxInfo {
     pub ifindex: i32,
-    /// The address a reply goes from (Linux fib_compute_spec_dst()).
+    /// The address a reply goes from (Linux fib_compute_spec_dst()); IPv4.
     pub spec_dst: u32,
-    /// The destination of the IP header.
-    pub dst: u32,
+    /// The destination of the IP header, an IPv4 one as ::ffff:a.b.c.d.
+    pub dst: Ip,
+    /// The TOS, or the traffic class of IPv6.
     pub tos: u8,
 }
 
@@ -300,7 +321,13 @@ impl RxInfo {
         // Linux fib_compute_spec_dst(): the destination when it is ours,
         // else (a broadcast) our address towards the sender.
         let spec_dst = if crate::ipv4::is_local(dst) { dst } else { crate::ipv4::source(dev, src) };
-        Self { ifindex: dev.ifindex(), spec_dst, dst, tos }
+        Self { ifindex: dev.ifindex(), spec_dst, dst: Ip::v4_mapped(dst), tos }
+    }
+
+    /// An IPv6 packet to `dst` with traffic class `tclass` that came in on
+    /// `dev`.
+    pub fn new6(dev: NetDev, dst: Ip, tclass: u8) -> Self {
+        Self { ifindex: dev.ifindex(), spec_dst: 0, dst, tos: tclass }
     }
 }
 
@@ -425,6 +452,8 @@ impl InetOpt {
 pub struct Inet6Opt {
     pub v6only: bool,
     recverr: bool,
+    /// IPV6_RECVPKTINFO.
+    rxpktinfo: bool,
     /// -1: the default.
     hops: i32,
     tclass: u8,
@@ -436,7 +465,7 @@ pub const HOP_LIMIT_DEFAULT: u8 = 64;
 
 impl Inet6Opt {
     pub const fn new() -> Self {
-        Self { v6only: false, recverr: false, hops: -1, tclass: 0, pmtudisc: IP_PMTUDISC_WANT }
+        Self { v6only: false, recverr: false, rxpktinfo: false, hops: -1, tclass: 0, pmtudisc: IP_PMTUDISC_WANT }
     }
 
     /// Linux do_ipv6_setsockopt(). IPV6_V6ONLY changes only while the
@@ -448,6 +477,7 @@ impl Inet6Opt {
             IPV6_V6ONLY if bound => return Err(EINVAL),
             IPV6_V6ONLY => self.v6only = v != 0,
             IPV6_RECVERR => self.recverr = v != 0,
+            IPV6_RECVPKTINFO => self.rxpktinfo = v != 0,
             IPV6_UNICAST_HOPS => self.hops = byte()?,
             IPV6_TCLASS => self.tclass = byte()?.max(0) as u8,
             IPV6_MTU_DISCOVER => {
@@ -462,6 +492,7 @@ impl Inet6Opt {
         let v = match name {
             IPV6_V6ONLY => i32::from(self.v6only),
             IPV6_RECVERR => i32::from(self.recverr),
+            IPV6_RECVPKTINFO => i32::from(self.rxpktinfo),
             IPV6_UNICAST_HOPS if self.hops < 0 => i32::from(HOP_LIMIT_DEFAULT),
             IPV6_UNICAST_HOPS => self.hops,
             IPV6_TCLASS => i32::from(self.tclass),
@@ -474,6 +505,19 @@ impl Inet6Opt {
     /// What its packets carry; the hop limit 0 is the default.
     pub fn tx(&self) -> TxOpt {
         TxOpt { ttl: self.hops.max(0) as u8, tos: self.tclass, pmtudisc: self.pmtudisc }
+    }
+
+    /// Linux ip6_datagram_recv_ctl() of `d`: IPV6_PKTINFO (struct
+    /// in6_pktinfo: the destination, an IPv4 one mapped, and the
+    /// interface) as IPV6_RECVPKTINFO asks. A fault loses a message, not
+    /// the data.
+    pub fn put_cmsgs(&self, d: &Dgram, msg: &mut socket::Msg<'_>) {
+        if self.rxpktinfo {
+            let mut pi = [0u8; 20];
+            pi[..16].copy_from_slice(&d.info.dst.0);
+            pi[16..].copy_from_slice(&d.info.ifindex.to_ne_bytes());
+            let _ = msg.put_cmsg(IPPROTO_IPV6, IPV6_PKTINFO, &pi);
+        }
     }
 }
 
@@ -547,7 +591,7 @@ impl DgramOpt {
             let mut pi = [0u8; 12];
             pi[0..4].copy_from_slice(&d.info.ifindex.to_ne_bytes());
             pi[4..8].copy_from_slice(&d.info.spec_dst.to_ne_bytes());
-            pi[8..12].copy_from_slice(&d.info.dst.to_ne_bytes());
+            pi[8..12].copy_from_slice(&d.info.dst.v4_addr().to_ne_bytes());
             let _ = msg.put_cmsg(IPPROTO_IP, IP_PKTINFO, &pi);
         }
         if self.recvtos {

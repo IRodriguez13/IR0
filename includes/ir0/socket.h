@@ -74,6 +74,8 @@
 #define IPV6_MTU_DISCOVER 23
 #define IPV6_RECVERR 25
 #define IPV6_V6ONLY 26
+#define IPV6_RECVPKTINFO 49
+#define IPV6_PKTINFO 50
 #define IPV6_TCLASS 67
 
 /* IP_MTU_DISCOVER values (Linux in.h). */

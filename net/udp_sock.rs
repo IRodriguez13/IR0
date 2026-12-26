@@ -6,11 +6,11 @@
 
 use core::marker::PhantomData;
 
-use crate::errno::{Result, EADDRINUSE, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN, EPIPE};
+use crate::errno::{Result, EADDRINUSE, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH, ENOTCONN, EPIPE};
 use crate::heap::KVec;
 use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
 use crate::net;
-use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
+use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_INET, AF_INET6, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
 
 /// Datagrams a socket keeps before it drops new ones.
@@ -199,8 +199,8 @@ impl<F: Family> Proto for UdpSock<F> {
             self.with_me(sock, |u| u.peer = None);
             return Ok(());
         }
-        let a = F::parse(addr)?;
         let v6only = self.with_me(sock, |u| u.ip6.v6only);
+        let a = F::parse_peer(addr, v6only, EAFNOSUPPORT)?;
         let peer = Endpoint { ip: inet::route_dst(a.ip, F::V6, v6only)?, port: a.port };
         let src = inet::source_for(peer.ip);
         self.with(sock, |t, me| {
@@ -235,7 +235,15 @@ impl<F: Family> Proto for UdpSock<F> {
     }
 
     fn sendmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
-        let named = msg.name().map(|a| F::parse(&a)).transpose()?;
+        let v6only = self.with_me(sock, |u| u.ip6.v6only);
+        // Linux udpv6_sendmsg(): AF_UNSPEC names nobody, an unknown family
+        // is EINVAL.
+        let named = match msg.name() {
+            Some(a) if F::V6 && a.family() == Some(AF_UNSPEC) => None,
+            Some(a) if F::V6 && a.family().is_some_and(|f| f != AF_INET && f != AF_INET6) => return Err(EINVAL),
+            Some(a) => Some(F::parse_peer(&a, v6only, ENETUNREACH)?),
+            None => None,
+        };
         if named.is_some_and(|a| a.port == 0) {
             return Err(EINVAL);
         }
@@ -245,7 +253,7 @@ impl<F: Family> Proto for UdpSock<F> {
         }
         let mut buf = [0u8; PKT_MAX];
         msg.read(&mut buf[..len])?;
-        let (dst, sport, tx, v6only) = self.with(sock, |t, me| {
+        let (dst, sport, tx) = self.with(sock, |t, me| {
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             if u.shutdown & SHUT_SEND != 0 {
                 return Err(EPIPE);
@@ -256,7 +264,7 @@ impl<F: Family> Proto for UdpSock<F> {
             }
             let u = t[me].as_ref().expect("a live UDP socket has its slot");
             let tx = if dst.ip.is_v4mapped() || !F::V6 { u.ip.tx() } else { u.ip6.tx() };
-            Ok((dst, u.local.port, tx, u.ip6.v6only))
+            Ok((dst, u.local.port, tx))
         })?;
         let to = inet::route_dst(dst.ip, F::V6, v6only)?;
         let dev = inet::route(to).ok_or(ENETUNREACH)?;
@@ -267,15 +275,22 @@ impl<F: Family> Proto for UdpSock<F> {
     fn recvmsg(&self, sock: &Socket, msg: &mut Msg<'_>) -> Result<usize> {
         net::poll_devices();
         let peek = msg.peek();
-        let (d, shut, ip) = self.with_me(sock, |u| {
+        let (d, shut, ip, ip6) = self.with_me(sock, |u| {
             let d = if peek { u.rx.front().map(Dgram::try_clone) } else { u.rx.pop().map(Ok) };
-            (d, u.shutdown & SHUT_RCV != 0, u.ip)
+            (d, u.shutdown & SHUT_RCV != 0, u.ip, u.ip6)
         });
         match d {
             Some(d) => {
                 let d = d?;
                 let n = inet::recv_dgram(&d, &F::name(d.from), msg)?;
-                ip.put_cmsgs(&d, msg);
+                // Linux udpv6_recvmsg(): the ip(7) messages of an IPv4
+                // datagram, then the ipv6(7) ones.
+                if !F::V6 || d.info.dst.is_v4mapped() {
+                    ip.put_cmsgs(&d, msg);
+                }
+                if F::V6 {
+                    ip6.put_cmsgs(&d, msg);
+                }
                 Ok(n)
             }
             None if shut && !msg.dontwait() => Ok(0),
