@@ -1260,6 +1260,8 @@ void ktest_devfs_disk_partition_bounds(void)
 	uint8_t disk_id = 0;
 	const char *name;
 	uint64_t bytes = 0;
+	char part_name[24];
+	dev_t part;
 	mbr_t *mbr;
 
 	KTEST_BEGIN("devfs_disk_partition_bounds");
@@ -1272,6 +1274,7 @@ void ktest_devfs_disk_partition_bounds(void)
 		ktest_disk_data[i] = (uint8_t)(i * 7u + 3u);
 	memset(ktest_disk_data, 0, KTEST_DISK_SECTOR_SIZE);
 	mbr = (mbr_t *)ktest_disk_data;
+	memcpy(mbr->bootstrap + 440, "\x0d\xf0\xad\xde", 4);
 	mbr->partitions[0].system_id = 0x83;
 	mbr->partitions[0].start_lba = 1;
 	mbr->partitions[0].total_sectors = 2;
@@ -1307,6 +1310,26 @@ void ktest_devfs_disk_partition_bounds(void)
 		KASSERT_EQ(f->op->llseek(f, 1025, SEEK_SET), (int64_t)-EINVAL);
 		fput(f);
 	}
+
+	/* It is a block device too, for a filesystem or swap. */
+	(void)ir0_block_partition_name(part_name, sizeof(part_name), name, 1);
+	part = ir0_block_lookup_by_name(part_name);
+	KASSERT(part != 0);
+	KASSERT_EQ(early_lookup_bdev("PARTUUID=DEADF00D-01"), part);
+	KASSERT_EQ(early_lookup_bdev("PARTUUID=deadf00d-02"), 0);
+	KASSERT_EQ(ir0_block_sector_count(part), 2u);
+	KASSERT_EQ(ir0_block_devt(part), ir0_block_disk_rdev(disk_id, 1));
+	KASSERT_EQ(ir0_block_read(part, 1, 1, sector), 0);
+	KASSERT_EQ(memcmp(sector, ktest_disk_data + 2 * 512, 512), 0);
+	KASSERT_EQ(ir0_block_read(part, 2, 1, sector), -EIO);
+	/* The cache holds a sector once, by whatever device it is asked. */
+	memset(pattern, 0x99, sizeof(pattern));
+	KASSERT_EQ(bdev_write(part, 0, 1, pattern), 0);
+	KASSERT_EQ(bdev_read(ir0_block_lookup_by_name(name), 1, 1, sector), 0);
+	KASSERT_EQ(memcmp(sector, pattern, 512), 0);
+	KASSERT_EQ(bdev_write(part, 2, 1, pattern), -EIO);
+	KASSERT_EQ(sync_blockdev(part), 0);
+	KASSERT_EQ(memcmp(ktest_disk_data + 512, pattern, 512), 0);
 
 	ctx.partition_number = 7;
 	KASSERT(ktest_bdev_open(&node, &ctx) == NULL);

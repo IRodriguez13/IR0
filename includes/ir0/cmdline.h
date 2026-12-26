@@ -18,8 +18,9 @@
 void ir0_cmdline_apply_log_profile(void);
 
 /*
- * Root block device name: the "root=/dev/<name>" boot parameter (Linux
- * semantics), else CONFIG_ROOT_BLOCK_DEVICE. Never NULL.
+ * Root block device for early_lookup_bdev(): <name> of the boot parameter
+ * "root=/dev/<name>", or "PARTUUID=<uuid>" of that one (Linux semantics),
+ * else CONFIG_ROOT_BLOCK_DEVICE. Never NULL.
  */
 const char *ir0_cmdline_root_device(void);
 

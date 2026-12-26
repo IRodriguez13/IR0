@@ -542,6 +542,7 @@ static int bdev_io(dev_t dev, uint64_t lba, uint32_t count, uint8_t *data,
 {
 	struct ir0_block_info info;
 	struct buffer_dev *bd;
+	dev_t disk;
 
 	if (!data || !count || ir0_block_get_info(dev, &info) != 0)
 		return -EINVAL;
@@ -549,6 +550,11 @@ static int bdev_io(dev_t dev, uint64_t lba, uint32_t count, uint8_t *data,
 		return -EROFS;
 	if (lba >= info.sector_count || count > info.sector_count - lba)
 		return -EIO;
+	/* The pages are the disk's, whoever asks: a partition sees them too. */
+	disk = blk_partition_remap(dev, &lba);
+	if (disk != dev && ir0_block_get_info(disk, &info) != 0)
+		return -EINVAL;
+	dev = disk;
 	bd = info.sector_size <= BUFFER_SIZE ? buffer_dev_get(dev) : NULL;
 	if (!bd)
 		return write ? ir0_block_write(dev, lba, count, data) :
@@ -581,7 +587,9 @@ int bdev_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf)
 
 int sync_blockdev(dev_t dev)
 {
-	struct buffer_dev *bd = buffer_dev_get(dev);
+	uint64_t start = 0;
+	dev_t disk = blk_partition_remap(dev, &start);
+	struct buffer_dev *bd = buffer_dev_get(disk);
 	int error = 0;
 	int ret;
 
@@ -593,7 +601,7 @@ int sync_blockdev(dev_t dev)
 		bd->error = 0;
 		mutex_unlock(&writeback_lock);
 	}
-	ret = ir0_block_flush(dev);
+	ret = ir0_block_flush(disk);
 	return error ? error : ret;
 }
 
@@ -612,8 +620,10 @@ void sync_bdevs(void)
 
 int invalidate_bdev(dev_t dev)
 {
-	int ret = sync_blockdev(dev);
-	struct buffer_dev *bd = buffer_dev_get(dev);
+	uint64_t start = 0;
+	dev_t disk = blk_partition_remap(dev, &start);
+	int ret = sync_blockdev(disk);
+	struct buffer_dev *bd = buffer_dev_get(disk);
 	struct buffer *b;
 	uint64_t index = 0;
 

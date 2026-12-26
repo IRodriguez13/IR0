@@ -16,6 +16,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx", without its NUL. */
+#define PARTITION_UUID_LEN 36
+
 /* Linux struct disk_stats: what the stat file and /proc/diskstats print. */
 struct disk_stats
 {
@@ -31,7 +34,9 @@ struct disk_stats
 struct blk_part
 {
 	struct device dev;
+	dev_t id;			/* what the block layer's calls take */
 	char name[IR0_BLOCKDEV_NAME_MAX + 4];
+	char uuid[PARTITION_UUID_LEN + 1]; /* PARTUUID= */
 	unsigned int partno;
 	uint64_t start;			/* first sector of the disk's */
 	uint64_t nr_sects;
@@ -49,6 +54,8 @@ struct ir0_block_slot
 	struct blk_part *parts;		/* in partition order */
 };
 
+/* An id for a disk or a partition, never given before (blockdev.c). */
+dev_t blk_new_id(void);
 /* The slot at @index if it is in use (blockdev.c). */
 struct ir0_block_slot *blk_slot_at(int index);
 /* After the slot is in use: numbers, partitions and /sys (genhd.c). */

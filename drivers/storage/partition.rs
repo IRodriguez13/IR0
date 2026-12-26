@@ -14,6 +14,7 @@ const MAX_TOTAL: usize = MAX_DISKS * MAX_PER_DISK;
 
 const MBR_ENTRIES: usize = 446;
 const MBR_ENTRY_SIZE: usize = 16;
+const MBR_SIGNATURE: usize = 440;
 const MBR_ACTIVE: u8 = 0x80;
 const MBR_TYPE_GPT: u8 = 0xee;
 
@@ -103,6 +104,9 @@ fn is_volume(sector: &Sector) -> bool {
 
 fn read_mbr(table: &mut Table, disk_id: u8, sector: &Sector) {
     let entries = sector[MBR_ENTRIES..].chunks_exact(MBR_ENTRY_SIZE);
+    let mut unique_guid = [0; 16];
+
+    unique_guid[..4].copy_from_slice(&sector[MBR_SIGNATURE..][..4]);
 
     for (number, entry) in (0u8..4).zip(entries) {
         let start = le32(entry, 8) as u64;
@@ -118,6 +122,7 @@ fn read_mbr(table: &mut Table, disk_id: u8, sector: &Sector) {
             start_lba: start,
             end_lba: start + total - 1,
             total_sectors: total,
+            unique_guid,
             bootable: (entry[0] == MBR_ACTIVE) as u8,
             ..EMPTY
         });

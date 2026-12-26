@@ -95,7 +95,7 @@ static void apply_kconfig_default(void)
 
 const char *ir0_cmdline_root_device(void)
 {
-	static char name[32];
+	static char name[64];
 	const char *cmdline = boot_memory_cmdline();
 	const char *p = cmdline;
 	const char *val;
@@ -106,6 +106,8 @@ const char *ir0_cmdline_root_device(void)
 		while (*p == ' ' || *p == '\t')
 			p++;
 		val = cmdline_value_after(p, "root=/dev/");
+		if (!val && cmdline_value_after(p, "root=PARTUUID="))
+			val = cmdline_value_after(p, "root=");
 		if (val)
 		{
 			for (i = 0; i < sizeof(name) - 1U && val[i] &&

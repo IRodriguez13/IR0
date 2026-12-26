@@ -70,7 +70,20 @@ int register_blkdev(unsigned int major, const char *name);
 int blk_diskstats_read(char *buf, size_t count);
 
 int ir0_block_register(struct ir0_block_device *dev);
+/* The disk or the partition of that name ("hda", "hda1"), or 0. */
 dev_t ir0_block_lookup_by_name(const char *name);
+/*
+ * Linux early_lookup_bdev(): the device of a root= parameter, a name or
+ * "PARTUUID=<uuid>" (of an MBR partition "<signature>-<number>"), or 0.
+ */
+dev_t early_lookup_bdev(const char *name);
+/*
+ * Linux blk_partition_remap(): the disk @dev is on, or @dev itself when it
+ * is one, and in *@lba the sector of the disk that sector *@lba of @dev is.
+ */
+dev_t blk_partition_remap(dev_t dev, uint64_t *lba);
+/* The st_rdev of the node of @dev. */
+dev_t ir0_block_devt(dev_t dev);
 bool ir0_block_is_present(dev_t dev);
 int ir0_block_read(dev_t dev, uint64_t lba, uint32_t count, void *buf);
 int ir0_block_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf);

@@ -121,6 +121,23 @@ int strcmp(const char *s1, const char *s2)
  * Returns negative, zero, or positive value if s1 is less than,
  * equal to, or greater than s2.
  */
+static int ascii_lower(unsigned char c)
+{
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+int strcasecmp(const char *s1, const char *s2)
+{
+    int a;
+    int b;
+
+    do {
+        a = ascii_lower((unsigned char)*s1++);
+        b = ascii_lower((unsigned char)*s2++);
+    } while (a && a == b);
+    return a - b;
+}
+
 int strncmp(const char *s1, const char *s2, size_t n)
 {
     if (unlikely(!s1 || !s2 || n == 0))

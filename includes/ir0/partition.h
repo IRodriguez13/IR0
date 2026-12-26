@@ -26,7 +26,7 @@ typedef struct
 	uint64_t end_lba;
 	uint64_t total_sectors;
 	uint8_t type_guid[16];
-	uint8_t unique_guid[16];
+	uint8_t unique_guid[16];	/* MBR: the disk's signature in the first four */
 	uint8_t bootable;
 } partition_info_t;
 

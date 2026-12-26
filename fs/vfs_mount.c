@@ -291,70 +291,21 @@ int vfs_sync(void)
     return 0;
 }
 
-/* Partition @partno (1-based) of the registered disk @disk. */
-static int lookup_partition(const char *disk, unsigned long partno,
-                            struct vfs_bdev *bdev)
-{
-    partition_info_t pi;
-
-    /* The partition table is indexed by the legacy disk slot (Q12). */
-    for (uint8_t d = 0; d < MAX_DISKS; d++) {
-        const char *name = ir0_block_disk_name(d);
-
-        if (!name || strcmp(name, disk) != 0)
-            continue;
-        if (partno == 0 || partno > MAX_PARTITIONS_PER_DISK ||
-            get_partition_info(d, (uint8_t)(partno - 1), &pi) != 0)
-            return -ENODEV;
-        bdev->start = pi.start_lba;
-        bdev->rdev = ir0_block_disk_rdev(d, (unsigned)partno);
-        return 0;
-    }
-    return -ENODEV;
-}
-
 int lookup_bdev(const char *source, struct vfs_bdev *bdev)
 {
     const char *name;
-    size_t len;
-    size_t base;
     stat_t st;
     int ret;
-    dev_t dev;
 
     if (!source || !source[0] || !bdev)
         return -EINVAL;
 
     memset(bdev, 0, sizeof(*bdev));
     name = strncmp(source, "/dev/", 5) == 0 ? source + 5 : source;
-    len = strlen(name);
-
-    dev = ir0_block_lookup_by_name(name);
-    if (len < sizeof(bdev->disk) && ir0_block_is_present(dev)) {
-        int disk_id = ir0_block_disk_id(name);
-
-        memcpy(bdev->disk, name, len + 1);
-        if (disk_id >= 0)
-            bdev->rdev = ir0_block_disk_rdev((uint8_t)disk_id, 0);
+    bdev->dev = ir0_block_lookup_by_name(name);
+    if (bdev->dev) {
+        bdev->rdev = ir0_block_devt(bdev->dev);
         return 0;
-    }
-
-    /* "<disk><n>": partition n of a registered disk. */
-    base = len;
-    while (base > 0 && name[base - 1] >= '0' && name[base - 1] <= '9')
-        base--;
-    if (base > 0 && base < len && base < sizeof(bdev->disk)) {
-        unsigned long partno = 0;
-
-        memcpy(bdev->disk, name, base);
-        bdev->disk[base] = '\0';
-        dev = ir0_block_lookup_by_name(bdev->disk);
-        if (ir0_block_is_present(dev)) {
-            for (size_t i = base; i < len && partno <= MAX_PARTITIONS_PER_DISK; i++)
-                partno = partno * 10 + (unsigned long)(name[i] - '0');
-            return lookup_partition(bdev->disk, partno, bdev);
-        }
-        bdev->disk[0] = '\0';
     }
 
     /* Not a block device: tell a missing path from a file of another type. */
@@ -1124,8 +1075,8 @@ static int vfs_mount_root_disk(const char *dev, const char *fstype)
 
 int vfs_init_root(void)
 {
-    const char *root_blk = ir0_cmdline_root_device();
     const char *root_fs = CONFIG_ROOT_FILESYSTEM;
+    struct ir0_block_info info;
     char root_dev_path[64];
     int ret;
     dev_t root_dev;
@@ -1138,11 +1089,14 @@ int vfs_init_root(void)
     }
     klog_info("VFS", "vfs_init OK (builtin filesystems registered)");
 
-    snprintf(root_dev_path, sizeof(root_dev_path), "/dev/%s", root_blk);
-
     /* A missing disk only matters when the root type is built in. */
-    root_dev = ir0_block_lookup_by_name(root_blk);
-    if (vfs_find_fstype(root_fs) && !ir0_block_is_present(root_dev)) {
+    root_dev = early_lookup_bdev(ir0_cmdline_root_device());
+    if (ir0_block_get_info(root_dev, &info) == 0)
+        snprintf(root_dev_path, sizeof(root_dev_path), "/dev/%s", info.name);
+    else if (!vfs_find_fstype(root_fs))
+        snprintf(root_dev_path, sizeof(root_dev_path), "/dev/%s",
+                 ir0_cmdline_root_device());
+    else {
         klog_error("VFS", "No block device configured for root available");
         return vfs_mount_fallback_root("falling back to tmpfs root (block device missing)");
     }

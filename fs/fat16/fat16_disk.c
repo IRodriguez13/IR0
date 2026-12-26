@@ -1113,7 +1113,7 @@ int fat16_disk_mount(const char *dev, const char *mount_dir)
 	struct fat16_vol *slot = NULL;
 	struct vfs_bdev bdev;
 	dev_t disk;
-	uint32_t part_lba;
+	uint32_t part_lba = 0;
 	uint8_t boot[512];
 	int ret;
 	char mount_norm[FAT16_MAX_PATH];
@@ -1135,20 +1135,14 @@ int fat16_disk_mount(const char *dev, const char *mount_dir)
 	ret = lookup_bdev(dev, &bdev);
 	if (ret != 0)
 		return ret;
-	part_lba = (uint32_t)bdev.start;
-	disk = ir0_block_lookup_by_name(bdev.disk);
-	if (!ir0_block_is_present(disk))
-		return -ENODEV;
+	disk = bdev.dev;
 
 	/* A whole disk with no BPB: use its first FAT partition. */
-	if (part_lba == 0)
-	{
-		if (bdev_read(disk, 0, 1, boot))
-			return -EIO;
-		if (fat16_disk_probe_bpb(boot, NULL) != 0 &&
-		    fat16_find_fat16_partition(disk, &part_lba) != 0)
-			return -EINVAL;
-	}
+	if (bdev_read(disk, 0, 1, boot))
+		return -EIO;
+	if (fat16_disk_probe_bpb(boot, NULL) != 0 &&
+	    fat16_find_fat16_partition(disk, &part_lba) != 0)
+		return -EINVAL;
 
 	memset(slot, 0, sizeof(*slot));
 	slot->dev = disk;

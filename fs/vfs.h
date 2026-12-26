@@ -218,20 +218,17 @@ int vfs_init_root(void);
 
 /*
  * The block device a mount source names: a registered block device
- * ("/dev/<disk>" or "<disk>"), or partition n of one ("<disk><n>").
- * @start is the partition's first sector, 0 for a whole disk.
+ * or a partition of one, with or without its "/dev/".
  */
 struct vfs_bdev {
-    char disk[16];
-    uint64_t start;
+    dev_t dev;  /* for <ir0/buffer.h> and <ir0/blockdev.h> */
     dev_t rdev; /* st_rdev of its node */
 };
 
 /*
  * Linux lookup_bdev() for block filesystems: fill @bdev for @source. 0, or
  * -ENOENT (no such path), -ENOTBLK (the path is not a block device),
- * -ENXIO (a block node with no registered device), -ENODEV (no such
- * partition) or -EINVAL (no source).
+ * -ENXIO (a block node with no registered device) or -EINVAL (no source).
  */
 int lookup_bdev(const char *source, struct vfs_bdev *bdev);
 

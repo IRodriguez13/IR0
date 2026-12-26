@@ -92,7 +92,7 @@ int minix_sync_zone_bitmap(void)
 static dev_t minix_root_dev_id(void)
 {
 	if (minix_root_dev == 0)
-		minix_root_dev = ir0_block_lookup_by_name(ir0_cmdline_root_device());
+		minix_root_dev = early_lookup_bdev(ir0_cmdline_root_device());
 	return minix_root_dev;
 }
 

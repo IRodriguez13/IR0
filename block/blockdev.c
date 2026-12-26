@@ -16,16 +16,43 @@ static struct ir0_block_slot ir0_block_slots[IR0_BLOCKDEV_MAX];
 static int ir0_block_slot_count;
 static dev_t ir0_block_next_id = IR0_BLOCKDEV_ID_BASE;
 
-static struct ir0_block_slot *ir0_block_slot(dev_t id)
+/*
+ * The slot of the disk @id, or of the disk that partition @id is on; *@part
+ * (may be NULL) is the partition then, else NULL.
+ */
+static struct ir0_block_slot *blk_find(dev_t id, struct blk_part **part)
 {
+	struct blk_part *p = NULL;
 	int i;
 
-	for (i = 0; i < IR0_BLOCKDEV_MAX; i++)
+	for (i = 0; id && i < IR0_BLOCKDEV_MAX; i++)
 	{
-		if (ir0_block_slots[i].used && ir0_block_slots[i].dev.id == id)
-			return &ir0_block_slots[i];
+		struct ir0_block_slot *slot = &ir0_block_slots[i];
+
+		if (!slot->used)
+			continue;
+		if (slot->dev.id != id)
+		{
+			for (p = slot->parts; p && p->id != id; p = p->next)
+				;
+			if (!p)
+				continue;
+		}
+		if (part)
+			*part = p;
+		return slot;
 	}
 	return NULL;
+}
+
+static struct ir0_block_slot *ir0_block_slot(dev_t id)
+{
+	return blk_find(id, NULL);
+}
+
+dev_t blk_new_id(void)
+{
+	return ir0_block_next_id++;
 }
 
 struct ir0_block_slot *blk_slot_at(int index)
@@ -33,13 +60,6 @@ struct ir0_block_slot *blk_slot_at(int index)
 	if (index < 0 || index >= IR0_BLOCKDEV_MAX || !ir0_block_slots[index].used)
 		return NULL;
 	return &ir0_block_slots[index];
-}
-
-static struct ir0_block_device *ir0_block_find(dev_t id)
-{
-	struct ir0_block_slot *slot = ir0_block_slot(id);
-
-	return slot ? &slot->dev : NULL;
 }
 
 int ir0_block_register(struct ir0_block_device *dev)
@@ -78,10 +98,7 @@ int ir0_block_register(struct ir0_block_device *dev)
 		slot->dev.info.flags |= IR0_BLOCK_FLAG_READONLY;
 	mutex_init(&slot->io);
 	if (slot->dev.id == 0)
-	{
-		slot->dev.id = ir0_block_next_id;
-		ir0_block_next_id++;
-	}
+		slot->dev.id = blk_new_id();
 	if (slot->dev.info.sector_size == 0)
 		slot->dev.info.sector_size = 512;
 	if (slot->dev.info.max_sectors_per_io == 0)
@@ -96,6 +113,7 @@ int ir0_block_register(struct ir0_block_device *dev)
 
 dev_t ir0_block_lookup_by_name(const char *name)
 {
+	const struct blk_part *p;
 	int i;
 
 	if (!name)
@@ -107,19 +125,68 @@ dev_t ir0_block_lookup_by_name(const char *name)
 		if (strncmp(ir0_block_slots[i].dev.info.name, name,
 			    IR0_BLOCKDEV_NAME_MAX) == 0)
 			return ir0_block_slots[i].dev.id;
+		for (p = ir0_block_slots[i].parts; p; p = p->next)
+		{
+			if (strcmp(p->name, name) == 0)
+				return p->id;
+		}
 	}
 	return 0;
 }
 
+dev_t early_lookup_bdev(const char *name)
+{
+	static const char partuuid[] = "PARTUUID=";
+	const struct blk_part *p;
+	int i;
+
+	if (!name || strncmp(name, partuuid, sizeof(partuuid) - 1) != 0)
+		return ir0_block_lookup_by_name(name);
+	name += sizeof(partuuid) - 1;
+	for (i = 0; i < IR0_BLOCKDEV_MAX; i++)
+	{
+		if (!ir0_block_slots[i].used)
+			continue;
+		for (p = ir0_block_slots[i].parts; p; p = p->next)
+		{
+			if (strcasecmp(p->uuid, name) == 0)
+				return p->id;
+		}
+	}
+	return 0;
+}
+
+dev_t blk_partition_remap(dev_t dev, uint64_t *lba)
+{
+	struct blk_part *part;
+	struct ir0_block_slot *slot = blk_find(dev, &part);
+
+	if (!slot || !part)
+		return dev;
+	*lba += part->start;
+	return slot->dev.id;
+}
+
+dev_t ir0_block_devt(dev_t dev)
+{
+	struct blk_part *part;
+	struct ir0_block_slot *slot = blk_find(dev, &part);
+
+	if (!slot)
+		return 0;
+	return part ? part->dev.devt : slot->gd.devt;
+}
+
 bool ir0_block_is_present(dev_t dev)
 {
-	return ir0_block_find(dev) != NULL;
+	return ir0_block_slot(dev) != NULL;
 }
 
 static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 			int write_path)
 {
-	struct ir0_block_slot *slot = ir0_block_slot(dev);
+	struct blk_part *part;
+	struct ir0_block_slot *slot = blk_find(dev, &part);
 	struct ir0_block_device *bd;
 	uint32_t max_io;
 	uint32_t done = 0;
@@ -129,6 +196,12 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 	if (!slot || !buf || count == 0)
 		return -EINVAL;
 	bd = &slot->dev;
+	if (part)
+	{
+		if (lba >= part->nr_sects || count > part->nr_sects - lba)
+			return -EIO;
+		lba += part->start;
+	}
 	if (write_path && !bd->ops->write)
 		return -EROFS;
 	if (write_path && (bd->info.flags & IR0_BLOCK_FLAG_READONLY))
@@ -229,11 +302,17 @@ void ir0_block_flush_all(void)
 
 int ir0_block_get_info(dev_t dev, struct ir0_block_info *out)
 {
-	struct ir0_block_device *bd = ir0_block_find(dev);
+	struct blk_part *part;
+	struct ir0_block_slot *slot = blk_find(dev, &part);
 
-	if (!bd || !out)
+	if (!slot || !out)
 		return -EINVAL;
-	*out = bd->info;
+	*out = slot->dev.info;
+	if (part)
+	{
+		out->sector_count = part->nr_sects;
+		strncpy(out->name, part->name, sizeof(out->name) - 1);
+	}
 	return 0;
 }
 

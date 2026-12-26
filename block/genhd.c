@@ -293,6 +293,21 @@ static ssize_t block_uevent(struct device *dev, char *buf, size_t size)
 
 static struct class block_class = { .name = "block", .dev_uevent = block_uevent };
 
+/* As Linux names them: msdos_partition() and, for a GUID, "%pUl". */
+static void partition_uuid(char *buf, size_t len, const partition_info_t *info)
+{
+	const uint8_t *u = info->unique_guid;
+
+	if (!info->is_gpt)
+		snprintf(buf, len, "%02x%02x%02x%02x-%02x", u[3], u[2], u[1], u[0],
+			 info->partition_number + 1u);
+	else
+		snprintf(buf, len,
+			 "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+			 u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6], u[8], u[9],
+			 u[10], u[11], u[12], u[13], u[14], u[15]);
+}
+
 static void blk_add_partitions(struct ir0_block_slot *slot, int disk_id)
 {
 	struct blk_part **tail = &slot->parts;
@@ -308,6 +323,8 @@ static void blk_add_partitions(struct ir0_block_slot *slot, int disk_id)
 		memset(p, 0, sizeof(*p));
 		/* partition_number counts from 0; Linux numbers from 1. */
 		p->partno = info.partition_number + 1u;
+		p->id = blk_new_id();
+		partition_uuid(p->uuid, sizeof(p->uuid), &info);
 		p->start = info.start_lba;
 		p->nr_sects = info.total_sectors;
 		ir0_block_partition_name(p->name, sizeof(p->name), slot->dev.info.name, p->partno);

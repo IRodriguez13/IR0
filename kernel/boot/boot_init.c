@@ -216,7 +216,7 @@ void boot_drivers_init(void)
 void boot_rootfs_init(void)
 {
 	klog_set_boot_phase(KLOG_BOOT_STORAGE);
-	if (!ir0_block_lookup_by_name(ir0_cmdline_root_device()))
+	if (!early_lookup_bdev(ir0_cmdline_root_device()))
 	{
 		klog_warn("BOOT", "Configured root block device not detected");
 		klog_warn("BOOT", "Filesystem initialization may fail");
