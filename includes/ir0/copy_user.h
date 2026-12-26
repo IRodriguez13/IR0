@@ -52,6 +52,16 @@ int copy_to_user(void *dst, const void *src, size_t n);
 int copy_from_user(void *dst, const void *src, size_t n);
 
 /**
+ * cmpxchg_user - Atomic compare and exchange of an aligned user word
+ * @uaddr: the word, atomic against userspace and other callers
+ * @old: what it must hold; receives what it held
+ * @new_value: what it holds afterwards if it was @old
+ *
+ * Returns: 0 whether or not it was exchanged, -EFAULT on a bad address
+ */
+int cmpxchg_user(uint32_t *uaddr, uint32_t *old, uint32_t new_value);
+
+/**
  * clear_user - Zero @n bytes at userspace @dst (COW-safe via region walk).
  * Returns: 0 on success, -EFAULT on error.
  */
@@ -101,6 +111,8 @@ int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
 int copy_from_user_mm(address_space_root_t root, uintptr_t src, void *dst,
 		      size_t n);
 int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n);
+int cmpxchg_user_mm(address_space_root_t root, uintptr_t uaddr, uint32_t *old,
+		    uint32_t new_value);
 
 /*
  * Read or, with FOLL_WRITE, write @len bytes of @t at @addr (Linux

@@ -12,6 +12,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <ir0/atomic.h>
 #include <ir0/copy_user.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/tlb_sync.h>
@@ -266,6 +267,31 @@ int copy_from_user_mm(address_space_root_t root, uintptr_t src, void *dst,
     }
 
     return 0;
+}
+
+int cmpxchg_user_mm(address_space_root_t root, uintptr_t uaddr, uint32_t *old,
+		    uint32_t new_value)
+{
+	uintptr_t phys;
+	uint32_t *word;
+	mm_struct_t *mm;
+
+	if (!root || (uaddr & (sizeof(*word) - 1)) ||
+	    !mm_user_va_ok(uaddr, sizeof(*word)))
+		return -EFAULT;
+	mm = uaccess_lock(root);
+	if (uaccess_page_lock(mm, root, uaddr & (uintptr_t)PAGE_FRAME_MASK, 1,
+			      &phys) != 0)
+	{
+		uaccess_unlock(mm);
+		return -EFAULT;
+	}
+	word = (uint32_t *)((char *)phys_to_virt(phys) +
+			    (uaddr & (uintptr_t)PAGE_OFFSET_MASK));
+	*old = cmpxchg(word, *old, new_value);
+	uaccess_page_unlock(mm);
+	uaccess_unlock(mm);
+	return 0;
 }
 
 int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n)

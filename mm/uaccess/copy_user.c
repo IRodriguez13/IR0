@@ -10,6 +10,7 @@
  *              of a kernel fault). Kernel threads pass kernel buffers.
  */
 
+#include <ir0/atomic.h>
 #include <ir0/copy_user.h>
 #include "process.h"
 #include <ir0/paging.h>
@@ -90,6 +91,21 @@ int copy_from_user(void *dst, const void *src, size_t n)
 	if (!current || !process_pgd(current))
 		return -EFAULT;
 	return copy_from_user_mm(process_pgd(current), (uintptr_t)src, dst, n);
+}
+
+int cmpxchg_user(uint32_t *uaddr, uint32_t *old, uint32_t new_value)
+{
+	process_t *current = process_get_current();
+
+	if (uaccess_kernel(current))
+	{
+		*old = cmpxchg(uaddr, *old, new_value);
+		return 0;
+	}
+	if (!current || !process_pgd(current))
+		return -EFAULT;
+	return cmpxchg_user_mm(process_pgd(current), (uintptr_t)uaddr, old,
+			       new_value);
 }
 
 long strncpy_from_user(char *dst, const char *src, long count)

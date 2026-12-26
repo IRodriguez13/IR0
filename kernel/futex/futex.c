@@ -292,6 +292,122 @@ int ir0_futex_wake(process_t *proc, int *uaddr, unsigned int flags,
 	return woke;
 }
 
+/* The signed 12-bit argument of an encoded operation at bit @shift. */
+static int futex_op_arg(uint32_t encoded_op, int shift)
+{
+	return (int)(encoded_op << (20 - shift)) >> 20;
+}
+
+static int futex_op_apply(int op, int old, int arg, int *new_value)
+{
+	switch (op)
+	{
+	case FUTEX_OP_SET:
+		*new_value = arg;
+		return 0;
+	case FUTEX_OP_ADD:
+		*new_value = (int)((uint32_t)old + (uint32_t)arg);
+		return 0;
+	case FUTEX_OP_OR:
+		*new_value = old | arg;
+		return 0;
+	case FUTEX_OP_ANDN:
+		*new_value = old & ~arg;
+		return 0;
+	case FUTEX_OP_XOR:
+		*new_value = old ^ arg;
+		return 0;
+	default:
+		return -ENOSYS;
+	}
+}
+
+static int futex_op_test(int cmp, int old, int arg)
+{
+	switch (cmp)
+	{
+	case FUTEX_OP_CMP_EQ:
+		return old == arg;
+	case FUTEX_OP_CMP_NE:
+		return old != arg;
+	case FUTEX_OP_CMP_LT:
+		return old < arg;
+	case FUTEX_OP_CMP_LE:
+		return old <= arg;
+	case FUTEX_OP_CMP_GT:
+		return old > arg;
+	case FUTEX_OP_CMP_GE:
+		return old >= arg;
+	default:
+		return -ENOSYS;
+	}
+}
+
+/*
+ * Linux futex_atomic_op_inuser(): 1 or 0 as the old value of @uaddr passes
+ * the comparison. As there, an unknown one is found after the change.
+ */
+static int futex_op_user(int *uaddr, uint32_t encoded_op)
+{
+	int op = (int)(encoded_op >> 28) & 7;
+	int arg = futex_op_arg(encoded_op, 12);
+	uint32_t seen = 0;
+	uint32_t old;
+	int new_value;
+	int ret;
+
+	if (encoded_op & ((uint32_t)FUTEX_OP_OPARG_SHIFT << 28))
+		arg = (int)(1U << (arg & 31));
+	ret = futex_get_value(uaddr, (int *)&seen);
+	if (ret)
+		return ret;
+	do
+	{
+		old = seen;
+		ret = futex_op_apply(op, (int)old, arg, &new_value);
+		if (ret == 0)
+			ret = cmpxchg_user((uint32_t *)uaddr, &seen,
+					   (uint32_t)new_value);
+		if (ret)
+			return ret;
+	} while (seen != old);
+	return futex_op_test((int)(encoded_op >> 24) & 15, (int)old,
+			     futex_op_arg(encoded_op, 0));
+}
+
+int ir0_futex_wake_op(process_t *proc, int *uaddr, int *uaddr2,
+		      unsigned int flags, int nr_wake, int nr_wake2,
+		      uint32_t encoded_op)
+{
+	struct futex_key key;
+	int passed;
+	int woke;
+	int more;
+	int ret;
+
+	if (!proc || !uaddr || !uaddr2)
+		return -EINVAL;
+	ret = futex_key_get(proc, uaddr, flags, &key);
+	if (ret == 0)
+		ret = futex_key_get(proc, uaddr2, flags, &key);
+	if (ret)
+		return ret;
+	/*
+	 * A waiter queues before it compares, so one that saw the old value
+	 * is on its queue by now and the wakes below find it.
+	 */
+	passed = futex_op_user(uaddr2, encoded_op);
+	if (passed < 0)
+		return passed;
+	woke = ir0_futex_wake(proc, uaddr, flags, nr_wake,
+			      FUTEX_BITSET_MATCH_ANY);
+	if (woke < 0 || !passed)
+		return woke;
+	more = ir0_futex_wake(proc, uaddr2, flags, nr_wake2,
+			      FUTEX_BITSET_MATCH_ANY);
+	return more < 0 ? more : woke + more;
+}
+
 int ir0_futex_requeue(process_t *proc, int *uaddr, int *uaddr2,
 		      unsigned int flags, int nr_wake, int nr_requeue,
 		      const int *cmpval)

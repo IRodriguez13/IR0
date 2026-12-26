@@ -23,6 +23,7 @@
 #define FUTEX_WAKE 1
 #define FUTEX_REQUEUE 3
 #define FUTEX_CMP_REQUEUE 4
+#define FUTEX_WAKE_OP 5
 #define FUTEX_WAIT_BITSET 9
 #define FUTEX_WAKE_BITSET 10
 #define FUTEX_PRIVATE 128
@@ -341,6 +342,70 @@ int futex_cmp_requeue_checks_value(void)
 		     (const struct timespec *)1L, &g_word2, 5), 0);
 	EXPECT_ERR(futex(&g_word, FUTEX_CMP_REQUEUE | FUTEX_PRIVATE, -1,
 			 (const struct timespec *)1L, &g_word2, 5), EINVAL);
+	return CONF_PASS;
+}
+
+#define WAKE_OP(op, oparg, cmp, cmparg)					\
+	((int)(((unsigned int)(op) << 28) | ((unsigned int)(cmp) << 24) |	\
+	       (((unsigned int)(oparg) & 0xfff) << 12) |			\
+	       ((unsigned int)(cmparg) & 0xfff)))
+#define WAKE_OP_SHIFT 8
+
+static long wake_op(int nr2, int encoded)
+{
+	return futex(&g_word2, FUTEX_WAKE_OP | FUTEX_PRIVATE, 1,
+		     (const struct timespec *)(long)nr2, &g_word, encoded);
+}
+
+/*
+ * FUTEX_WAKE_OP changes the second word and wakes its waiters only when the
+ * old value passes the comparison (what Qt's wait conditions and mutexes
+ * use to wake a thread).
+ */
+int futex_wake_op_changes_and_wakes(void)
+{
+	g_word = 0;
+	g_word2 = 0;
+	EXPECT(threads_start(waiter_word, 2), 0);
+	EXPECT(wait_count(&g_ready, 2, WAITER_TIMEOUT_MS), 0);
+	rt_sleep_ms(100);
+	/* 0 != 0 fails: the word changes, nobody wakes. */
+	EXPECT(wake_op(10, WAKE_OP(2, 1, 1, 0)), 0);
+	EXPECT(g_word, 1);
+	/* 1 != 0: one of the two. */
+	EXPECT(wake_op(1, WAKE_OP(2, 4, 1, 0)), 1);
+	EXPECT(g_word, 5);
+	EXPECT(wait_count(&g_done, 1, WAITER_TIMEOUT_MS), 0);
+	EXPECT(wake_op(10, WAKE_OP(0, 0, 0, 5)), 1);
+	EXPECT(g_word, 0);
+	EXPECT(wait_count(&g_done, 2, WAITER_TIMEOUT_MS), 0);
+	EXPECT(g_ret[0], 0);
+	EXPECT(g_ret[1], 0);
+	return CONF_PASS;
+}
+
+/* Every operation, signed 12-bit arguments, 1 << oparg, and what fails. */
+int futex_wake_op_encoding(void)
+{
+	g_word2 = 0;
+	g_word = 7;
+	EXPECT(wake_op(1, WAKE_OP(1, -9, 2, -1)), 0);
+	EXPECT(g_word, -2);
+	EXPECT(wake_op(1, WAKE_OP(0, 12, 4, 0)), 0);
+	EXPECT(g_word, 12);
+	EXPECT(wake_op(1, WAKE_OP(3, 4, 5, 0)), 0);
+	EXPECT(g_word, 8);
+	EXPECT(wake_op(1, WAKE_OP(4, 10, 3, 0)), 0);
+	EXPECT(g_word, 2);
+	EXPECT(wake_op(1, WAKE_OP(2 | WAKE_OP_SHIFT, 20, 0, 0)), 0);
+	EXPECT(g_word, 2 | 1 << 20);
+	EXPECT_ERR(wake_op(1, WAKE_OP(5, 0, 0, 0)), ENOSYS);
+	EXPECT(g_word, 2 | 1 << 20);
+	EXPECT_ERR(futex(&g_word2, FUTEX_WAKE_OP | FUTEX_PRIVATE, 1, 0,
+			 (volatile int *)4096, WAKE_OP(0, 0, 0, 0)), EFAULT);
+	EXPECT_ERR(futex(&g_word2, FUTEX_WAKE_OP | FUTEX_PRIVATE, 1, 0,
+			 (volatile int *)((char *)&g_word + 1),
+			 WAKE_OP(0, 0, 0, 0)), EINVAL);
 	return CONF_PASS;
 }
 

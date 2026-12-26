@@ -165,8 +165,8 @@ void process_exit_robust_list(process_t *p)
  * address space only; FUTEX_CLOCK_REALTIME puts a WAIT_BITSET deadline on
  * CLOCK_REALTIME and is ENOSYS with the non-wait ops. FUTEX_WAIT takes a
  * relative timeout, FUTEX_WAIT_BITSET an absolute one. REQUEUE and
- * CMP_REQUEUE take nr_requeue in the timeout slot. The PI ops and
- * FUTEX_WAKE_OP are ENOSYS.
+ * CMP_REQUEUE take nr_requeue in the timeout slot, WAKE_OP the wakes of
+ * the second word. The PI ops are ENOSYS.
  */
 int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 		  int *uaddr2, int val3)
@@ -207,6 +207,12 @@ int64_t sys_futex(int *uaddr, int op, int val, const struct timespec *timeout,
 			return -ENOSYS;
 		return ir0_futex_wake(process_get_current(), uaddr, flags, val,
 				      bitset);
+	case FUTEX_WAKE_OP:
+		if (op & FUTEX_CLOCK_REALTIME)
+			return -ENOSYS;
+		return ir0_futex_wake_op(process_get_current(), uaddr, uaddr2,
+					 flags, val, (int)(uintptr_t)timeout,
+					 (uint32_t)val3);
 	case FUTEX_REQUEUE:
 	case FUTEX_CMP_REQUEUE:
 		if (op & FUTEX_CLOCK_REALTIME)

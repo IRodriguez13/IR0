@@ -18,6 +18,7 @@
 #include "linux_abi_tty.h"
 #include "linux_abi_sigframe.h"
 #include "linux_abi_sleep.h"
+#include "linux_abi_futex.h"
 #include "linux_abi_input.h"
 #include "linux_abi_ltp.h"
 #include "linux_abi_limits.h"
