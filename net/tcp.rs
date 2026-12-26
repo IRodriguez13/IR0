@@ -259,8 +259,12 @@ impl Tcb {
         !matches!(self.state, State::SynSent | State::SynRcvd | State::Closed)
     }
 
-    /// The window we can offer from rcv_nxt.
+    /// The window we can offer from rcv_nxt. TIME_WAIT, which takes no more
+    /// data, repeats the last one (Linux tw_rcv_wnd).
     fn rcv_window(&self) -> u32 {
+        if self.state == State::TimeWait {
+            return if seq_lt(self.rcv_nxt, self.rcv_adv) { self.rcv_adv.wrapping_sub(self.rcv_nxt) } else { 0 };
+        }
         self.rx.free() as u32
     }
 
@@ -271,8 +275,16 @@ impl Tcb {
         self.deadline = None;
     }
 
+    /// Only the 4-tuple and the sequence numbers are needed from here on
+    /// (Linux tcp_time_wait() keeps a tcp_timewait_sock, without buffers):
+    /// all we sent is acknowledged, and no data comes after the FIN. What
+    /// the socket has not read yet stays until it closes.
     fn time_wait(&mut self, now: u32) {
         self.state = State::TimeWait;
+        self.tx.release();
+        if self.rx.len() == 0 {
+            self.rx.release();
+        }
         self.hold = None;
         self.rexmit_at = None;
         self.deadline = Some(now.wrapping_add(TIME_WAIT_MS));
@@ -706,6 +718,7 @@ pub fn close(id: i32) {
                     t.fin_queued = true;
                 }
                 State::FinWait2 => t.deadline = Some(now.wrapping_add(FIN_TIMEOUT_MS)),
+                State::TimeWait => t.rx.release(),
                 _ => {}
             }
             output::output(t, now, &mut out);

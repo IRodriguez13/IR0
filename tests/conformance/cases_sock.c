@@ -13,6 +13,7 @@
 
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/sysinfo.h>
 #include <sys/un.h>
 #include <netinet/in.h>
 #include <string.h>
@@ -32,6 +33,9 @@
 #define TCP_BULK_WAIT_S	10
 /* Open at once over lo: 2 ends each, far past a table of 64. */
 #define TCP_MANY_CONNS	100
+/* Closed at once, and what their TIME_WAITs may keep of memory. */
+#define TCP_TW_CONNS	64
+#define TCP_TW_SLACK_KB	2048
 /* Streams written at once, before any is accepted (parallel downloads). */
 #define TCP_PAR_CONNS	4
 #define TCP_PAR_BYTES	(1L << 20)
@@ -1011,6 +1015,94 @@ int sock_tcp_many_lo(void)
 		EXPECT(S1(SYS_close, cl[i]), 0);
 		EXPECT(S1(SYS_close, sv[i]), 0);
 	}
+	EXPECT(S1(SYS_close, lst), 0);
+	return CONF_PASS;
+}
+
+/* A connection over lo to @lst, bound to @addr: its ends in @c and @s. */
+static int tcp_pair(long lst, const struct in_addr4 *addr, long *c, long *s)
+{
+	OK(*c, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_connect, *c, addr, sizeof(*addr)), 0);
+	OK(*s, S4(SYS_accept4, lst, NULL, NULL, 0));
+	return CONF_PASS;
+}
+
+/* A listener on a free port of lo, which goes to @addr. */
+static int tcp_listener(long *lst, struct in_addr4 *addr)
+{
+	unsigned int len = sizeof(*addr);
+
+	*addr = loopback(0);
+	OK(*lst, S3(SYS_socket, AF_INET, SOCK_STREAM, 0));
+	EXPECT(S3(SYS_bind, *lst, addr, len), 0);
+	EXPECT(S3(SYS_getsockname, *lst, addr, &len), 0);
+	EXPECT(S2(SYS_listen, *lst, TCP_TW_CONNS), 0);
+	return CONF_PASS;
+}
+
+static long mem_free_kb(void)
+{
+	struct sysinfo si;
+
+	return S1(SYS_sysinfo, &si) == 0 ? (long)(si.freeram * si.mem_unit / 1024) : -1;
+}
+
+/*
+ * A closed connection stays in TIME_WAIT for a minute, its buffers do not
+ * (Linux keeps a tcp_timewait_sock): the memory is back long before that.
+ */
+int sock_tcp_time_wait_memory(void)
+{
+	static long cl[TCP_TW_CONNS];
+	static long sv[TCP_TW_CONNS];
+	struct in_addr4 addr;
+	long before;
+	long lst;
+	int i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	EXPECT(tcp_listener(&lst, &addr), CONF_PASS);
+	/* Once first: what the first connection makes stays. */
+	EXPECT(tcp_pair(lst, &addr, &cl[0], &sv[0]), CONF_PASS);
+	before = mem_free_kb();
+	for (i = 1; i < TCP_TW_CONNS; i++)
+		EXPECT(tcp_pair(lst, &addr, &cl[i], &sv[i]), CONF_PASS);
+	for (i = 0; i < TCP_TW_CONNS; i++)
+	{
+		EXPECT(S1(SYS_close, cl[i]), 0);
+		EXPECT(S1(SYS_close, sv[i]), 0);
+	}
+	/* The last segments are still on their way. */
+	for (i = 0; i < WAIT_MS / 50 && mem_free_kb() < before - TCP_TW_SLACK_KB; i++)
+		rt_sleep_ms(50);
+	rt_diag("time_wait_kb", before - mem_free_kb());
+	CHECK(mem_free_kb() >= before - TCP_TW_SLACK_KB);
+	EXPECT(S1(SYS_close, lst), 0);
+	return CONF_PASS;
+}
+
+/* What came before the FIN is there to read in TIME_WAIT, then the end. */
+int sock_tcp_time_wait_unread(void)
+{
+	struct in_addr4 addr;
+	char buf[8];
+	long lst, c, s;
+
+	EXPECT(tcp_listener(&lst, &addr), CONF_PASS);
+	EXPECT(tcp_pair(lst, &addr, &c, &s), CONF_PASS);
+	EXPECT(S2(SYS_shutdown, c, SHUT_WR), 0);
+	EXPECT(S3(SYS_read, s, buf, sizeof(buf)), 0);
+	EXPECT(S3(SYS_write, s, "late", 4), 4);
+	EXPECT(S1(SYS_close, s), 0);
+	/* The FIN is in, too. */
+	rt_sleep_ms(200);
+	EXPECT(S3(SYS_read, c, buf, 2), 2);
+	EXPECT(S3(SYS_read, c, buf + 2, sizeof(buf) - 2), 2);
+	CHECK(rt_memeq(buf, "late", 4));
+	EXPECT(S3(SYS_read, c, buf, sizeof(buf)), 0);
+	EXPECT(S1(SYS_close, c), 0);
 	EXPECT(S1(SYS_close, lst), 0);
 	return CONF_PASS;
 }

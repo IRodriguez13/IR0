@@ -8,18 +8,26 @@ use crate::errno::Result;
 use crate::net::PacketBuf;
 
 pub struct Ring {
-    buf: PacketBuf,
+    /// None once released: a ring of no bytes.
+    buf: Option<PacketBuf>,
     head: usize,
     len: usize,
 }
 
 impl Ring {
     pub fn new(cap: usize) -> Result<Self> {
-        Ok(Self { buf: PacketBuf::zeroed(cap)?, head: 0, len: 0 })
+        Ok(Self { buf: Some(PacketBuf::zeroed(cap)?), head: 0, len: 0 })
+    }
+
+    /// Give the memory back: nothing goes through this ring any more.
+    pub fn release(&mut self) {
+        self.buf = None;
+        self.head = 0;
+        self.len = 0;
     }
 
     pub fn cap(&self) -> usize {
-        self.buf.as_slice().len()
+        self.buf.as_ref().map_or(0, |b| b.as_slice().len())
     }
 
     pub fn len(&self) -> usize {
@@ -34,10 +42,13 @@ impl Ring {
     /// counted until `extend()`. The caller keeps `off + data.len()`
     /// within `cap()`.
     pub fn write_at(&mut self, off: usize, data: &[u8]) {
-        let cap = self.cap();
+        let Some(buf) = self.buf.as_mut() else {
+            return;
+        };
+        let b = buf.as_mut_slice();
+        let cap = b.len();
         let start = (self.head + off) % cap;
         let first = data.len().min(cap - start);
-        let b = self.buf.as_mut_slice();
         b[start..start + first].copy_from_slice(&data[..first]);
         b[..data.len() - first].copy_from_slice(&data[first..]);
     }
@@ -56,14 +67,17 @@ impl Ring {
 
     /// Copy out the bytes `off` past the head; how many there were.
     pub fn read(&self, off: usize, out: &mut [u8]) -> usize {
+        let Some(buf) = self.buf.as_ref() else {
+            return 0;
+        };
         if off >= self.len {
             return 0;
         }
+        let b = buf.as_slice();
         let n = out.len().min(self.len - off);
-        let cap = self.cap();
+        let cap = b.len();
         let start = (self.head + off) % cap;
         let first = n.min(cap - start);
-        let b = self.buf.as_slice();
         out[..first].copy_from_slice(&b[start..start + first]);
         out[first..n].copy_from_slice(&b[..n - first]);
         n
@@ -71,11 +85,8 @@ impl Ring {
 
     pub fn consume(&mut self, n: usize) {
         let n = n.min(self.len);
-        self.head = (self.head + n) % self.cap();
         self.len -= n;
-        if self.len == 0 {
-            self.head = 0;
-        }
+        self.head = if self.len == 0 { 0 } else { (self.head + n) % self.cap() };
     }
 }
 
