@@ -48,7 +48,7 @@ enum file_type
 	FILE_SIGNALFD,
 	FILE_INOTIFY,
 	FILE_DMABUF,	/* struct dma_buf */
-	FILE_NSFS,	/* struct ns_common */
+	FILE_NSFS,	/* struct inode of nsfs */
 	FILE_PIDFD,	/* struct process, referenced */
 	FILE_MQUEUE,	/* struct mqueue, ipc/mqueue.c */
 };

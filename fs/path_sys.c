@@ -116,6 +116,7 @@ static int64_t mount_bind(const char *source, const char *target,
                           unsigned long flags)
 {
   char *source_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
+  struct inode *ns;
   stat_t src_st;
   stat_t dst_st;
   int rc;
@@ -125,11 +126,22 @@ static int64_t mount_bind(const char *source, const char *target,
   if (!capable(CAP_SYS_ADMIN))
     return -EPERM;
   rc = ir0_resolve_kpath_at(NULL, source, source_resolved, VFS_PATH_MAX);
-  if (rc == 0)
-    rc = vfs_follow_symlinks(source_resolved, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
-  rc = vfs_stat(source_resolved, &src_st);
+  /* A magic link: what it names is no path. */
+  rc = proc_ns_link_inode(source_resolved, &ns);
+  if (rc == 0)
+  {
+    rc = vfs_stat(target, &dst_st);
+    if (rc == 0)
+      rc = S_ISDIR(dst_st.st_mode) ? -ENOTDIR : ns_bind_mount(ns, target);
+    iput(ns);
+    return rc;
+  }
+  if (rc == 1)
+    rc = vfs_follow_symlinks(source_resolved, VFS_PATH_MAX);
+  if (rc == 0)
+    rc = vfs_stat(source_resolved, &src_st);
   if (rc == 0)
     rc = vfs_stat(target, &dst_st);
   if (rc != 0)

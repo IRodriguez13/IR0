@@ -158,9 +158,14 @@ static int pnode_copy_on(struct pnode_event *ev, struct mnt_namespace *ns,
 	{
 		const char *rel = pnode_below(ev->tree[0]->path,
 					      ev->tree[i]->path);
-		struct pnode_copy *pc = kmalloc(sizeof(*pc));
-		struct vfs_mount *c = pc ? vfs_mount_copy(ev->tree[i]) : NULL;
+		struct pnode_copy *pc;
+		struct vfs_mount *c;
 
+		/* Linux copy_tree(): a mount namespace is mounted once. */
+		if (vfs_mount_is_mnt_ns(ev->tree[i]))
+			return -EINVAL;
+		pc = kmalloc(sizeof(*pc));
+		c = pc ? vfs_mount_copy(ev->tree[i]) : NULL;
 		if (!c)
 		{
 			kfree(pc);

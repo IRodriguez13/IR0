@@ -90,7 +90,10 @@ desde un namespace ancestro), y al salir `zap_pid_ns_processes()` mata y
 cosecha al resto. `/proc/<pid>/ns/{ipc,mnt,net,pid,pid_for_children,uts}` se
 leen como `<tipo>:[inum]`; abiertos o seguidos por `stat(2)` son
 archivos nsfs (`fs/nsfs.c`) que `setns(2)` une; con un pidfd y un
-conjunto de tipos `CLONE_NEW*` une a la vez los de su tarea.
+conjunto de tipos `CLONE_NEW*` une a la vez los de su tarea. Un
+`mount --bind` de uno sobre un archivo, como hace `ip netns add`, conserva
+el namespace sin ninguna tarea; uno de montajes no se puede montar en sí
+mismo ni en otro más nuevo.
 
 Un socket conserva el network namespace en que se creó, vaya adonde vaya
 su dueño. La última tarea, socket, conexión o archivo nsfs de uno lo deja

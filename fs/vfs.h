@@ -59,6 +59,7 @@ struct ir0_swap_extents;
  */
 struct super_block;
 struct dentry;
+struct inode;
 struct vfs_fstype {
     const char *name;
     const char *alias;
@@ -186,6 +187,13 @@ int vfs_change_propagation(const char *path, unsigned long flags);
  * -EBUSY, -ENOMEM or -ENAMETOOLONG.
  */
 int vfs_bind_mount(const char *source, const char *target, unsigned long flags);
+/*
+ * The same for a file no path leads to: @inode, of the unlisted type @fs
+ * and called @name there, on @target. -EINVAL for a mount namespace that
+ * is the caller's or older, which could end up holding itself.
+ */
+int vfs_bind_inode(struct vfs_fstype *fs, struct inode *inode,
+                   const char *name, const char *target);
 
 /*
  * Directory entry returned by vfs_readdir.

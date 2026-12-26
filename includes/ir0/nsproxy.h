@@ -31,6 +31,8 @@
 	(CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNS | CLONE_NEWPID | \
 	 CLONE_NEWNET)
 
+struct inode;
+
 /* Linux include/linux/proc_ns.h: the inode numbers of the first namespaces. */
 #define PROC_IPC_INIT_INO 0xEFFFFFFFU
 #define PROC_UTS_INIT_INO 0xEFFFFFFEU
@@ -132,19 +134,22 @@ void exit_task_namespaces(struct process *p);
 const struct proc_ns_operations *ns_entry_at(size_t i);
 
 /*
- * fs/nsfs.c (Linux nsfs): the open file of a namespace, which fstat(2)
- * shows with the namespace's inode number and setns(2) joins.
+ * fs/nsfs.c (Linux nsfs): the file a namespace is, which stat(2) shows
+ * with the namespace's inode number and setns(2) joins.
  */
 /* "<kind>:[inum]" of @task's namespace of @ops into @buf: length or -ENOENT. */
 int ns_get_name(char *buf, size_t count, struct process *task,
 		const struct proc_ns_operations *ops);
-/* A new open file of @task's namespace of @ops: an fd or -errno. */
-int ns_open_task(struct process *task, const struct proc_ns_operations *ops,
-		 int flags);
-/* stat(2) of that file, without opening it: 0 or -ENOENT. */
-int ns_stat_task(struct process *task, const struct proc_ns_operations *ops,
-		 stat_t *st);
 /* The namespace @f is the open file of, or NULL. */
 struct ns_common *ns_of_file(struct file *f);
+/* The namespace that the nsfs inode @inode is, or NULL for another's. */
+struct ns_common *ns_of_inode(const struct inode *inode);
+/* The nsfs inode of @task's namespace of @ops, referenced: 0 or -errno. */
+int ns_task_inode(struct process *task, const struct proc_ns_operations *ops,
+		  struct inode **out);
+/* A new open file of the nsfs inode @inode: an fd or -errno. */
+int ns_open_inode(struct inode *inode, int flags);
+/* mount(2) MS_BIND of the nsfs inode @inode on the file @target. */
+int ns_bind_mount(struct inode *inode, const char *target);
 
 #endif /* _IR0_NSPROXY_H */

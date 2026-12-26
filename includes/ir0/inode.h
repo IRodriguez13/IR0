@@ -96,6 +96,8 @@ ino_t name_ino(const struct super_block *sb, const char *path);
 /* The cached inode of @path with one more reference, or NULL. */
 struct inode *ilookup(struct super_block *sb, const char *path);
 void ihold(struct inode *inode);
+/* How many references @inode has now. */
+int inode_users(const struct inode *inode);
 
 /* i_mutex of @inode, which may be NULL: a file that has no inode. */
 static inline void inode_lock(struct inode *inode)

@@ -101,7 +101,9 @@ ancestor namespace), and when it exits `zap_pid_ns_processes()` kills
 and reaps the rest. `/proc/<pid>/ns/{ipc,mnt,net,pid,pid_for_children,uts}`
 read as `<kind>:[inum]`; opened or followed by `stat(2)`, they are nsfs
 files (`fs/nsfs.c`) that `setns(2)` joins; a pidfd and a set of
-`CLONE_NEW*` kinds joins those of its task at once.
+`CLONE_NEW*` kinds joins those of its task at once. `mount --bind` of one
+on a file, as `ip netns add` does, keeps the namespace with no task in it;
+a mount namespace cannot be bound in itself or in a newer one.
 
 A socket keeps the network namespace it was made in, wherever its owner
 goes. The last task, socket, connection or nsfs file of one leaves it to

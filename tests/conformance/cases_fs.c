@@ -36,6 +36,7 @@ static const char hello[] = "hello world";
 /* include/uapi/linux/mount.h: MNT_FORCE, MNT_DETACH, MNT_EXPIRE */
 #define UMOUNT_FORCE 1
 #define UMOUNT_DETACH 2
+#define CONF_MS_BIND 4096UL
 #define UMOUNT_EXPIRE 4
 #define TMPFILE_UID 1
 #define TMPFILE_GID 2
@@ -650,6 +651,48 @@ int fs_detached_freed(void)
 	CHECK(free_kb() < before - DETACH_KB + DETACH_SLACK_KB);
 	EXPECT(S1(SYS_chdir, "/"), 0);
 	CHECK(free_kb() > before - DETACH_SLACK_KB);
+	return CONF_PASS;
+}
+
+/*
+ * mount --bind of a file on a file: the name shows the other file, also
+ * once the filesystem it is on has no other mount.
+ */
+int fs_bind_file(void)
+{
+	struct stat src;
+	struct stat st;
+	char buf[8];
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "u", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "t", "tmpfs", 0, 0), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/d", 0755), 0);
+	OK(fd, conf_creat("t/d/f", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(fd, conf_creat("g", ""));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT_ERR(S5(SYS_mount, "t/d/f", "u", 0, CONF_MS_BIND, 0), ENOTDIR);
+	EXPECT_ERR(S5(SYS_mount, "t/d", "g", 0, CONF_MS_BIND, 0), ENOTDIR);
+	EXPECT(S5(SYS_mount, "t/d/f", "g", 0, CONF_MS_BIND, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t/d/f", &src, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "g", &st, 0), 0);
+	EXPECT(st.st_ino, src.st_ino);
+	EXPECT(st.st_dev, src.st_dev);
+	EXPECT(S5(SYS_mount, "t/d", "u", 0, CONF_MS_BIND, 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(S4(SYS_faccessat, AT_FDCWD, "u/f", F_OK, 0), 0);
+	EXPECT(S2(SYS_umount2, "u", 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "g", O_RDWR, 0));
+	EXPECT(S3(SYS_read, fd, buf, 2), 2);
+	CHECK(rt_memeq(buf, hello, 2));
+	EXPECT(S3(SYS_write, fd, "x", 1), 1);
+	EXPECT_ERR(S2(SYS_umount2, "g", 0), EBUSY);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "g", 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "g", &st, 0), 0);
+	EXPECT(st.st_size, 0);
 	return CONF_PASS;
 }
 

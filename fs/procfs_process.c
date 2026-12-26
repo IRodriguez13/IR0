@@ -1475,22 +1475,61 @@ static int proc_ns_link_task(const char *path, process_t **task,
 	return 0;
 }
 
-int proc_ns_link_open(const char *path, int flags)
+/* The nsfs inode of the open file that the link @path names, or 1. */
+static int proc_fd_link_ns(const char *path, struct inode **out)
+{
+	const struct ir0_task_cred *cred = ir0_current_cred();
+	process_t *task __free(put_task) = NULL;
+	struct file *f __free(fput) = NULL;
+	pid_t pid;
+	int fd;
+
+	if (proc_fd_link_parse(path, &pid, &fd) != 0)
+		return 1;
+	if (cred && proc_access_path(path, cred->euid) != 0)
+		return -EACCES;
+	task = proc_get_task(pid);
+	f = task ? fget_task(task, fd) : NULL;
+	if (!ns_of_file(f))
+		return 1;
+	*out = f->private_data;
+	ihold(*out);
+	return 0;
+}
+
+int proc_ns_link_inode(const char *path, struct inode **out)
 {
 	process_t *task __free(put_task) = NULL;
 	const struct proc_ns_operations *ops;
 	int ret = proc_ns_link_task(path, &task, &ops);
 
-	return ret != 0 ? ret : ns_open_task(task, ops, flags);
+	if (ret == 1)
+		return proc_fd_link_ns(path, out);
+	return ret != 0 ? ret : ns_task_inode(task, ops, out);
+}
+
+int proc_ns_link_open(const char *path, int flags)
+{
+	struct inode *inode;
+	int ret = proc_ns_link_inode(path, &inode);
+
+	if (ret != 0)
+		return ret;
+	ret = ns_open_inode(inode, flags);
+	iput(inode);
+	return ret;
 }
 
 int proc_ns_link_stat(const char *path, stat_t *st)
 {
-	process_t *task __free(put_task) = NULL;
-	const struct proc_ns_operations *ops;
-	int ret = proc_ns_link_task(path, &task, &ops);
+	struct inode *inode;
+	int ret = proc_ns_link_inode(path, &inode);
 
-	return ret != 0 ? ret : ns_stat_task(task, ops, st);
+	if (ret != 0)
+		return ret;
+	ret = inode_stat(inode, st);
+	iput(inode);
+	return ret;
 }
 
 int proc_pid_fd_link_target_read(char *buf, size_t count, pid_t pid, int fd_num)

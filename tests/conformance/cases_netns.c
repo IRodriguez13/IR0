@@ -15,6 +15,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/un.h>
 
 #define WAIT_MS 5000L
@@ -23,6 +25,10 @@
 #define CONF_CLONE_NEWNS 0x00020000UL
 #define CONF_CLONE_NEWNET 0x40000000UL
 #define CONF_MS_REC 16384UL
+#define CONF_MS_BIND 4096UL
+#define CONF_MS_SLAVE (1UL << 19)
+#define CONF_MS_SHARED (1UL << 20)
+#define CONF_MNT_DETACH 2
 #define CONF_MS_PRIVATE (1UL << 18)
 /* include/uapi/linux/sockios.h, if.h */
 #define SIOCGIFFLAGS_ 0x8913
@@ -921,5 +927,203 @@ int netns_unix(void)
 	EXPECT(un_connect("netns-name", 1), 0);
 	S1(SYS_close, abstract);
 	S1(SYS_close, path);
+	return CONF_PASS;
+}
+
+#define NETNS_DIR "/run/netns"
+#define NETNS_NAME NETNS_DIR "/conf"
+#define NSFS_MAGIC_ 0x6e736673
+
+/* The directory of ip(8), a shared mount of its own (iproute2 netns_add()). */
+static int bind_dir(void)
+{
+	long ret;
+
+	(void)S3(SYS_mkdirat, AT_FDCWD, "/run", 0755);
+	(void)S3(SYS_mkdirat, AT_FDCWD, NETNS_DIR, 0755);
+	ret = S5(SYS_mount, "", NETNS_DIR, "none", CONF_MS_SHARED | CONF_MS_REC, 0);
+	if (ret != -EINVAL)
+		return 60;
+	if (S5(SYS_mount, NETNS_DIR, NETNS_DIR, "none", CONF_MS_BIND | CONF_MS_REC, 0) != 0)
+		return 61;
+	ret = S5(SYS_mount, "", NETNS_DIR, "none", CONF_MS_SHARED | CONF_MS_REC, 0);
+	return ret == 0 ? 0 : 62;
+}
+
+/* ip netns add: a new namespace, with lo up, kept by its name alone. */
+static int bind_add(long home, struct stat *ns)
+{
+	long fd = S4(SYS_openat, AT_FDCWD, NETNS_NAME, O_RDONLY | O_CREAT | O_EXCL, 0);
+	long s;
+
+	if (fd < 0 || S1(SYS_close, fd) != 0)
+		return 65;
+	if (S1(SYS_unshare, CONF_CLONE_NEWNET) != 0)
+		return 66;
+	s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	if (s < 0 || net_lo_up(s) != 0 || S1(SYS_close, s) != 0)
+		return 67;
+	if (S4(SYS_newfstatat, AT_FDCWD, "/proc/self/ns/net", ns, 0) != 0)
+		return 68;
+	if (S5(SYS_mount, "/proc/self/ns/net", NETNS_NAME, "none", CONF_MS_BIND, 0) != 0)
+		return 69;
+	return S2(SYS_setns, home, CONF_CLONE_NEWNET) == 0 ? 0 : 70;
+}
+
+/* ip netns exec: the namespace of the name, and a /sys that shows it. */
+static int bind_exec(const struct stat *ns)
+{
+	struct stat st;
+	long fd = S4(SYS_openat, AT_FDCWD, NETNS_NAME, O_RDONLY | O_CLOEXEC, 0);
+	long s;
+
+	if (fd < 0)
+		return 80;
+	if (S2(SYS_fstat, fd, &st) != 0 || st.st_ino != ns->st_ino || st.st_dev != ns->st_dev)
+		return 81;
+	if (S2(SYS_setns, fd, CONF_CLONE_NEWNET) != 0)
+		return 82;
+	if (S4(SYS_newfstatat, AT_FDCWD, "/proc/self/ns/net", &st, 0) != 0 ||
+	    st.st_ino != ns->st_ino)
+		return 83;
+	s = S3(SYS_socket, AF_INET, SOCK_DGRAM, 0);
+	if (s < 0 || !(net_lo_flags(s) & IFF_UP_))
+		return 84;
+	if (S1(SYS_unshare, CONF_CLONE_NEWNS) != 0 ||
+	    S5(SYS_mount, "", "/", "none", CONF_MS_SLAVE | CONF_MS_REC, 0) != 0)
+		return 85;
+	if (S2(SYS_umount2, "/sys", CONF_MNT_DETACH) != 0)
+		return 86;
+	/* The directory under it, which the disk of the tests has not. */
+	(void)S3(SYS_mkdirat, AT_FDCWD, "/sys", 0755);
+	if (S5(SYS_mount, "conf", "/sys", "sysfs", 0, 0) != 0)
+		return 87;
+	return net_dir_count("/sys/class/net") == 1 ? CHILD_OK : 88;
+}
+
+/* unshare --mount=@name: the name keeps the mount namespace of a task. */
+static int bind_mnt_ns(const char *name)
+{
+	char path[LINK_LEN];
+	int up[2];
+	int down[2];
+	long pid;
+	int ok;
+
+	if (S2(SYS_pipe2, up, 0) != 0 || S2(SYS_pipe2, down, 0) != 0)
+		return 100;
+	pid = rt_fork();
+	if (pid == 0) {
+		ok = S1(SYS_unshare, CONF_CLONE_NEWNS) == 0 &&
+		     S3(SYS_mkdirat, AT_FDCWD, "ns/d", 0755) == 0 &&
+		     S5(SYS_mount, "none", "ns/d", "tmpfs", 0, 0) == 0 &&
+		     S3(SYS_mkdirat, AT_FDCWD, "ns/d/in", 0755) == 0;
+		net_post(up[1]);
+		(void)net_wait(down[0]);
+		rt_exit(ok ? CHILD_OK : 1);
+	}
+	path[0] = '\0';
+	rt_cat(path, sizeof(path), "/proc/");
+	rt_catn(path, sizeof(path), pid);
+	rt_cat(path, sizeof(path), "/ns/mnt");
+	ok = net_wait(up[0]);
+	ok = ok && S5(SYS_mount, path, "ns", 0, CONF_MS_BIND, 0) == -ENOTDIR;
+	ok = ok && S5(SYS_mount, path, name, 0, CONF_MS_BIND, 0) == 0;
+	net_post(down[1]);
+	if (net_exit_code(pid) != CHILD_OK || !ok)
+		return 101;
+	pid = rt_fork();
+	if (pid == 0) {
+		/* The tmpfs the ended task mounted is there. */
+		long ns = S4(SYS_openat, AT_FDCWD, name, O_RDONLY, 0);
+		long mounts;
+
+		ok = S2(SYS_setns, ns, CONF_CLONE_NEWNS) == 0;
+		mounts = ok ? net_file_has("/proc/mounts", "/ns/d tmpfs") : 0;
+		rt_exit(mounts == 1 ? CHILD_OK : 1);
+	}
+	if (net_exit_code(pid) != CHILD_OK)
+		return 102;
+	return S2(SYS_umount2, name, 0) == 0 ? 0 : 103;
+}
+
+/* What the name is while the namespace is mounted on it. */
+static int bind_seen(const struct stat *ns)
+{
+	struct statfs sfs;
+	struct stat st;
+
+	if (S4(SYS_newfstatat, AT_FDCWD, NETNS_NAME, &st, 0) != 0)
+		return 90;
+	if (st.st_ino != ns->st_ino || st.st_dev != ns->st_dev || !S_ISREG(st.st_mode))
+		return 91;
+	if (S2(SYS_statfs, NETNS_NAME, &sfs) != 0 || sfs.f_type != NSFS_MAGIC_)
+		return 92;
+	if (net_file_has("/proc/mounts", "nsfs " NETNS_NAME " nsfs ") != 1)
+		return 93;
+	if (net_file_has("/proc/self/mountinfo", " net:[") != 1)
+		return 94;
+	/* The name leads to the same file from another name too. */
+	if (S3(SYS_mkdirat, AT_FDCWD, "ns", 0755) != 0 ||
+	    S1(SYS_close, S4(SYS_openat, AT_FDCWD, "ns/b", O_RDONLY | O_CREAT, 0)) != 0)
+		return 95;
+	if (S5(SYS_mount, NETNS_NAME, "ns/b", 0, CONF_MS_BIND, 0) != 0 ||
+	    S4(SYS_newfstatat, AT_FDCWD, "ns/b", &st, 0) != 0 || st.st_ino != ns->st_ino)
+		return 96;
+	if (S2(SYS_umount2, "ns/b", 0) != 0)
+		return 97;
+	/* Linux mnt_ns_loop(): no mount namespace holds itself. */
+	if (S5(SYS_mount, "/proc/self/ns/mnt", "ns/b", 0, CONF_MS_BIND, 0) != -EINVAL)
+		return 98;
+	return bind_mnt_ns("ns/b");
+}
+
+/* The iproute2 sequence, in a mount namespace of its own. */
+static int bind_child(void)
+{
+	struct stat ns;
+	struct stat st;
+	long home = S4(SYS_openat, AT_FDCWD, "/proc/self/ns/net", O_RDONLY, 0);
+	long fd, pid;
+	int ret;
+
+	if (S1(SYS_unshare, CONF_CLONE_NEWNS) != 0 ||
+	    S5(SYS_mount, 0, "/", 0, CONF_MS_REC | CONF_MS_PRIVATE, 0) != 0)
+		return 58;
+	ret = bind_dir();
+	if (ret == 0)
+		ret = bind_add(home, &ns);
+	if (ret == 0)
+		ret = bind_seen(&ns);
+	if (ret != 0)
+		return ret;
+	pid = rt_fork();
+	if (pid == 0)
+		rt_exit(bind_exec(&ns));
+	ret = (int)net_exit_code(pid);
+	if (ret != CHILD_OK)
+		return ret;
+	/* ip netns delete: a file open on it keeps the namespace. */
+	fd = S4(SYS_openat, AT_FDCWD, NETNS_NAME, O_RDONLY, 0);
+	if (fd < 0 || S2(SYS_umount2, NETNS_NAME, CONF_MNT_DETACH) != 0)
+		return 72;
+	if (S4(SYS_newfstatat, AT_FDCWD, NETNS_NAME, &st, 0) != 0 || st.st_ino == ns.st_ino)
+		return 73;
+	if (S3(SYS_unlinkat, AT_FDCWD, NETNS_NAME, 0) != 0)
+		return 74;
+	if (S2(SYS_setns, fd, CONF_CLONE_NEWNET) != 0)
+		return 75;
+	return S1(SYS_close, fd) == 0 ? CHILD_OK : 76;
+}
+
+/* A namespace kept by a mount of its nsfs file, as ip-netns(8) does it. */
+int netns_bind(void)
+{
+	long pid;
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(bind_child());
+	EXPECT(net_exit_code(pid), CHILD_OK);
 	return CONF_PASS;
 }

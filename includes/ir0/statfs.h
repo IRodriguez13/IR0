@@ -51,5 +51,7 @@ struct ir0_statfs
 #define IR0_HEARTFS_MAGIC     0x49523048
 /* Linux MQUEUE_MAGIC. */
 #define IR0_MQUEUE_MAGIC      0x19800202
+/* Linux NSFS_MAGIC. */
+#define IR0_NSFS_MAGIC        0x6e736673
 
 int vfs_statfs(const char *path, struct ir0_statfs *buf);

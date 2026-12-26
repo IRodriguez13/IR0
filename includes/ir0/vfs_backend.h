@@ -61,6 +61,10 @@ struct iattr {
  * @ia->ia_valid names and the change time, the caller having checked the
  * permission: what fchmod(2) and fchown(2) of an open file use, named or
  * not. NULL: they go through the path operations.
+ * @open_fd (optional, Linux file_operations.open that brings its own f_op)
+ * gives open(2) its descriptor, for a file whose open files are objects of
+ * the filesystem (nsfs); the VFS checked the permission. Not under the
+ * fs-op lock.
  */
 struct vfs_inode_ops {
 	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
@@ -82,6 +86,7 @@ struct vfs_inode_ops {
 	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);
 	int (*link)(struct inode *inode, struct inode *dir, const char *name);
 	int (*setattr)(struct inode *inode, const struct iattr *ia);
+	int (*open_fd)(struct inode *inode, int flags);
 };
 
 /*

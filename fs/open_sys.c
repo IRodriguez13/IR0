@@ -213,6 +213,7 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
   switch (file_type(target))
   {
   case FILE_VFS:
+  case FILE_NSFS: /* proc_ns_link_open() */
     return 1;
   case FILE_PIPE:
     f = pipe_file_alloc(target->private_data, ir0_flags, file_path(target));
@@ -395,7 +396,8 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
    * A special file is an inode of its filesystem (Linux init_special_inode):
    * a FIFO opens an end of its pipe, a device node the devfs node owning
    * its (major,minor), so the fd behaves exactly like the one from /dev,
-   * and a socket cannot be opened. O_PATH opens none of them, only names.
+   * and a socket cannot be opened. A file with an open of its own (nsfs)
+   * gives its descriptor. O_PATH opens none of them, only names.
    */
   {
     struct inode *node = NULL;
@@ -403,7 +405,8 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
 
     if (!(ir0_flags & IR0_O_PATH) &&
         vfs_lookup_inode(path_to_use, &node) == 0 && node &&
-        !S_ISREG(node->i_mode) && !S_ISDIR(node->i_mode))
+        ((!S_ISREG(node->i_mode) && !S_ISDIR(node->i_mode)) ||
+         node->i_sb->s_op->iops->open_fd))
     {
       int64_t drc = inode_stat(node, &sst);
 
@@ -420,6 +423,12 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
       if (drc == 0)
         drc = generic_permission(ir0_current_cred(), &sst,
                                  open_access_mask(ir0_flags));
+      if (drc == 0 && node->i_sb->s_op->iops->open_fd)
+      {
+        drc = node->i_sb->s_op->iops->open_fd(node, ir0_flags);
+        iput(node);
+        return drc;
+      }
       if (drc == 0 && S_ISFIFO(sst.st_mode))
       {
         drc = open_fifo_fd(path_to_use, node, ir0_flags);

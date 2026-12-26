@@ -741,8 +741,10 @@ static const char *proc_mount_root(const struct vfs_mount *m)
 	const char *key = m->sb ? m->sb->s_backend : NULL;
 	size_t len;
 
-	if (!(m->flags & IR0_MS_BIND) || !key)
+	if (!(m->flags & IR0_MS_BIND))
 		return "/";
+	if (!key)
+		return m->backend_path;
 	len = strlen(key);
 	if (len == 1)
 		return m->backend_path;

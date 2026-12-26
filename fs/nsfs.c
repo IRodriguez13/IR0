@@ -8,19 +8,25 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: nsfs.c
- * Description: Linux fs/nsfs.c: what an open /proc/<pid>/ns/<kind> is.
- *              The file holds a reference to the namespace; fstat(2)
- *              reports its inode number, /proc/<pid>/fd shows
- *              "<kind>:[inum]", and setns(2) joins it.
+ * Description: Linux fs/nsfs.c: the file a namespace is. Its inode holds a
+ *              reference to the namespace; it is held by the open files of
+ *              /proc/<pid>/ns/<kind>, which setns(2) joins, and by the
+ *              mounts of it (mount --bind, "ip netns add"), so either keeps
+ *              a namespace that has no task.
  */
 
 #include <ir0/nsproxy.h>
+#include <ir0/dcache.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/inode.h>
 #include <ir0/process.h>
 #include <ir0/stat.h>
+#include <ir0/statfs.h>
+#include <ir0/vfs_backend.h>
 #include <string.h>
+#include "vfs.h"
+#include "vfs_internal.h"
 
 /*
  * The device of the nsfs inodes: Linux mounts nsfs on an anonymous
@@ -28,18 +34,12 @@
  * namespace.
  */
 #define NSFS_DEV 4
+#define NS_NAME_LEN 48
 
 static int ns_name(char *buf, size_t count, const struct ns_common *ns)
 {
 	return snprintf(buf, count, "%s:[%u]", ns->ops->name,
 			(unsigned int)ns->inum);
-}
-
-static void ns_file_release(struct file *f)
-{
-	struct ns_common *ns = f->private_data;
-
-	ns->ops->put(ns);
 }
 
 /* Linux nsfs inodes: the namespace's inode number on the nsfs device. */
@@ -52,15 +52,101 @@ static void ns_fill_stat(const struct ns_common *ns, stat_t *st)
 	st->st_dev = NSFS_DEV;
 }
 
+static int nsfs_stat(struct inode *inode, stat_t *st)
+{
+	ns_fill_stat(inode->i_private, st);
+	return 0;
+}
+
+static void nsfs_release(struct inode *inode)
+{
+	struct ns_common *ns = inode->i_private;
+
+	if (ns)
+		ns->ops->put(ns);
+}
+
+static int nsfs_statfs(const char *path, struct ir0_statfs *buf)
+{
+	(void)path;
+	buf->f_type = IR0_NSFS_MAGIC;
+	buf->f_bsize = 4096;
+	buf->f_frsize = 4096;
+	buf->f_namelen = 255;
+	return 0;
+}
+
+static const struct vfs_inode_ops nsfs_inode_ops = {
+	.stat = nsfs_stat,
+	.release = nsfs_release,
+	.open_fd = ns_open_inode,
+};
+
+static struct vfs_ops nsfs_ops = {
+	.iops = &nsfs_inode_ops,
+};
+
+/* Like Linux's, no type mount(2) knows: only binds of its files show it. */
+static struct vfs_fstype nsfs_fs_type = {
+	.name = "nsfs",
+	.ops = &nsfs_ops,
+	.statfs = nsfs_statfs,
+};
+
+/* The one instance, mounted nowhere, which never goes (s_count). */
+static struct super_block nsfs_sb = {
+	.s_op = &nsfs_ops,
+	.s_dev = NSFS_DEV,
+	.s_count = 1,
+};
+
+/* The inode of @ns, whose reference it takes over: 0 or -ENOMEM. */
+static int ns_get_inode(struct ns_common *ns, struct inode **out)
+{
+	struct inode *inode;
+	stat_t st;
+
+	ns_fill_stat(ns, &st);
+	vfs_fs_op_acquire();
+	inode = iget(&nsfs_sb, "", &st);
+	if (inode && !inode->i_private)
+	{
+		inode->i_private = ns;
+		ns = NULL;
+	}
+	vfs_fs_op_release();
+	if (ns)
+		ns->ops->put(ns);
+	*out = inode;
+	return inode ? 0 : -ENOMEM;
+}
+
+int ns_task_inode(struct process *task, const struct proc_ns_operations *ops,
+		  struct inode **out)
+{
+	struct ns_common *ns = ops->get(task);
+
+	return ns ? ns_get_inode(ns, out) : -ENOENT;
+}
+
+struct ns_common *ns_of_inode(const struct inode *inode)
+{
+	return inode && inode->i_sb == &nsfs_sb ? inode->i_private : NULL;
+}
+
+static void ns_file_release(struct file *f)
+{
+	iput(f->private_data);
+}
+
 static int ns_file_getattr(struct file *f, stat_t *st)
 {
-	ns_fill_stat(f->private_data, st);
-	return 0;
+	return nsfs_stat(f->private_data, st);
 }
 
 static int ns_file_dname(struct file *f, char *buf, size_t count)
 {
-	return ns_name(buf, count, f->private_data);
+	return ns_name(buf, count, ns_of_inode(f->private_data));
 }
 
 static const struct file_operations ns_file_operations = {
@@ -84,19 +170,16 @@ int ns_get_name(char *buf, size_t count, struct process *task,
 	return len;
 }
 
-int ns_open_task(struct process *task, const struct proc_ns_operations *ops,
-		 int flags)
+int ns_open_inode(struct inode *inode, int flags)
 {
-	struct ns_common *ns = ops->get(task);
 	struct file *f;
 	int fd;
 
-	if (!ns)
-		return -ENOENT;
-	f = file_alloc(&ns_file_operations, ns, flags, NULL);
+	ihold(inode);
+	f = file_alloc(&ns_file_operations, inode, flags, NULL);
 	if (!f)
 	{
-		ops->put(ns);
+		iput(inode);
 		return -ENOMEM;
 	}
 	fd = fd_install_file(f, flags);
@@ -105,19 +188,16 @@ int ns_open_task(struct process *task, const struct proc_ns_operations *ops,
 	return fd;
 }
 
-int ns_stat_task(struct process *task, const struct proc_ns_operations *ops,
-		 stat_t *st)
+int ns_bind_mount(struct inode *inode, const char *target)
 {
-	struct ns_common *ns = ops->get(task);
+	char name[NS_NAME_LEN];
 
-	if (!ns)
-		return -ENOENT;
-	ns_fill_stat(ns, st);
-	ops->put(ns);
-	return 0;
+	(void)ns_name(name, sizeof(name), ns_of_inode(inode));
+	return vfs_bind_inode(&nsfs_fs_type, inode, name, target);
 }
 
 struct ns_common *ns_of_file(struct file *f)
 {
-	return f && f->op == &ns_file_operations ? f->private_data : NULL;
+	return f && f->op == &ns_file_operations ? ns_of_inode(f->private_data)
+						 : NULL;
 }

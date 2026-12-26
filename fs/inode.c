@@ -201,6 +201,15 @@ void ihold(struct inode *inode)
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 }
 
+int inode_users(const struct inode *inode)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&icache_lock);
+	int users = inode->i_count;
+
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	return users;
+}
+
 void iput(struct inode *inode)
 {
 	unsigned long flags;
