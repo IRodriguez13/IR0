@@ -313,6 +313,11 @@ typedef struct process
 	
 	/* Root and current directory (Linux fs_struct), shared under CLONE_FS. */
 	struct fs_struct *fs;
+	/*
+	 * The namespaces it is in (Linux nsproxy), under task_lock(); NULL
+	 * once it exited. Only the task itself changes it.
+	 */
+	struct nsproxy *nsproxy;
 	/* SEM_UNDO adjustments; shared by CLONE_SYSVSEM (Linux sysvsem). */
 	struct sem_undo_list *sysvsem;
 	/* ptrace(2): set while a tracer holds this task. */

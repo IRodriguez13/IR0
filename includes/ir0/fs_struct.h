@@ -56,6 +56,11 @@ void path_put(struct path *path);
  */
 int process_fs_clone(struct process *child, struct process *parent,
 		     unsigned long clone_flags);
+/*
+ * unshare(2) of CLONE_FS (Linux unshare_fs()): @p, which shares its
+ * fs_struct, gets a copy of its own. 0 or -ENOMEM.
+ */
+int unshare_fs(struct process *p);
 /* Linux exit_fs(): @p drops its fs_struct. Idempotent. */
 void exit_fs(struct process *p);
 

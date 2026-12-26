@@ -19,6 +19,7 @@
 #include <ir0/sysv_sem.h>
 #include <ir0/fork.h>
 #include <ir0/fs_struct.h>
+#include <ir0/nsproxy.h>
 #include <ir0/process_limits.h>
 #include <ir0/ptrace.h>
 #include <ir0/task_access.h>
@@ -50,6 +51,7 @@ static void fork_child_destroy(process_t *child)
 	exit_sem(child);
 	exit_files(child);
 	exit_fs(child);
+	exit_task_namespaces(child);
 	process_fork_destroy_child_mm(child);
 	process_kernel_stack_free(child);
 	process_signals_drop(child);
@@ -112,6 +114,7 @@ static process_t *fork_process_create(process_t *parent, pid_t *child_pid_out,
 	    process_session_attrs_clone(child, parent) < 0 ||
 	    KTM_FAULT_HIT("process.fork_session_attrs") ||
 	    process_fs_clone(child, parent, clone_flags) < 0 ||
+	    copy_namespaces(clone_flags, child, parent) < 0 ||
 	    process_signals_clone(child, parent, clone_flags) < 0 ||
 	    copy_semundo(child, parent, clone_flags) < 0 ||
 	    KTM_FAULT_HIT("process.fork_signals") ||

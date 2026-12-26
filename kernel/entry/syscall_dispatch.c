@@ -22,6 +22,7 @@
 #include <fs/io_syscalls.h>
 #include <kernel/time/time_syscalls.h>
 #include <kernel/sys/sys_syscalls.h>
+#include <kernel/nsproxy/nsproxy_syscalls.h>
 #include <kernel/printk/printk_syscalls.h>
 #include <fs/epoll_syscalls.h>
 #include <ir0/syscall_table.h>
@@ -175,6 +176,7 @@ WRAP3(sys_unlinkat, int, const char *, int)
 WRAP4(sys_renameat, int, const char *, int, const char *)
 WRAP1(sys_uname, struct utsname *)
 WRAP2(sys_sethostname, const char *, int)
+WRAP1(sys_unshare, unsigned long)
 WRAP2(sys_setdomainname, const char *, int)
 WRAP1(sys_sysinfo, void *)
 WRAP2(sys_swapon, const char *, int)
@@ -558,6 +560,7 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_UMOUNT2] = wrap_sys_umount;
   syscall_semantic_table[IR0_SYSCALL_UNAME] = wrap_sys_uname;
   syscall_semantic_table[IR0_SYSCALL_SETHOSTNAME] = wrap_sys_sethostname;
+  syscall_semantic_table[IR0_SYSCALL_UNSHARE] = wrap_sys_unshare;
   syscall_semantic_table[IR0_SYSCALL_SETDOMAINNAME] = wrap_sys_setdomainname;
   syscall_semantic_table[IR0_SYSCALL_UNLINK] = wrap_sys_unlink;
   syscall_semantic_table[IR0_SYSCALL_UNLINKAT] = wrap_sys_unlinkat;

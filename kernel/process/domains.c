@@ -130,6 +130,18 @@ int process_signals_unshare(process_t *p)
 	return 0;
 }
 
+int process_unshare_check(process_t *p, unsigned long flags)
+{
+	if ((flags & (CLONE_THREAD | CLONE_SIGHAND | CLONE_VM)) &&
+	    p->signal && p->signal->refcount > 1)
+		return -EINVAL;
+	if ((flags & (CLONE_SIGHAND | CLONE_VM)) && sighand_users(p->sighand) > 1)
+		return -EINVAL;
+	if ((flags & CLONE_VM) && p->mm && mm_users(p->mm) > 1)
+		return -EINVAL;
+	return 0;
+}
+
 int process_cred_clone(process_t *dst, const process_t *src)
 {
 	if (!dst || !src)

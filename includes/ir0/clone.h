@@ -33,6 +33,16 @@
 #define CLONE_CHILD_CLEARTID  0x00200000UL
 #define CLONE_CHILD_SETTID    0x01000000UL
 #define CLONE_CLEAR_SIGHAND   0x100000000ULL
+/* The namespaces a clone(2) or unshare(2) makes new (Linux uapi/linux/sched.h). */
+#define CLONE_NEWNS           0x00020000UL
+#define CLONE_NEWCGROUP       0x02000000UL
+#define CLONE_NEWUTS          0x04000000UL
+#define CLONE_NEWIPC          0x08000000UL
+#define CLONE_NEWUSER         0x10000000UL
+#define CLONE_NEWPID          0x20000000UL
+#define CLONE_NEWNET          0x40000000UL
+/* In the CSIGNAL byte: only unshare(2) and clone3(2) take it. */
+#define CLONE_NEWTIME         0x00000080UL
 /* clone(2): the low byte of the flags is the signal the parent gets at exit. */
 #define CSIGNAL               0x000000ffUL
 

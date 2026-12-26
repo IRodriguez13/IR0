@@ -92,6 +92,30 @@ int process_fs_clone(process_t *child, process_t *parent,
 	return 0;
 }
 
+int unshare_fs(process_t *p)
+{
+	struct fs_struct *old;
+	struct fs_struct *fs;
+	unsigned long flags;
+
+	if (!p->fs || refcount_read(&p->fs->users) == 1)
+		return 0;
+	fs = kcalloc(1, sizeof(*fs));
+	if (!fs)
+		return -ENOMEM;
+	refcount_set(&fs->users, 1);
+	flags = ir0_spin_lock_irqsave(&fs_struct_lock);
+	old = p->fs;
+	fs->root = old->root;
+	fs->pwd = old->pwd;
+	path_get(&fs->root);
+	path_get(&fs->pwd);
+	p->fs = fs;
+	ir0_spin_unlock_irqrestore(&fs_struct_lock, flags);
+	fs_put(old);
+	return 0;
+}
+
 void exit_fs(process_t *p)
 {
 	struct fs_struct *fs;

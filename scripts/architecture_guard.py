@@ -3881,6 +3881,7 @@ KERNEL_SUBDIRS = {
     "irq": "Linux kernel/irq/: portable IRQ table",
     "kexec": "kexec_load and the jump to the loaded image (maintainer)",
     "locking": "Linux kernel/locking/: state shared by every spinlock",
+    "nsproxy": "Linux kernel/nsproxy.c: namespaces, unshare and setns",
     "panic": "Linux kernel/panic.c: BUG/OOPS, panic, fault description",
     "power": "Linux kernel/power/ and reboot.c: shutdown and reboot",
     "printk": "Linux kernel/printk/: console and kernel log",

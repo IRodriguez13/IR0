@@ -7,12 +7,15 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: utsname.c
- * Description: Runtime uname(2) version/nodename from live kernel state.
+ * Description: Runtime uname(2) version, and the UTS namespaces that hold
+ *              the nodename and domainname.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/utsname.h>
+#include <ir0/kmem.h>
+#include <ir0/nsproxy.h>
 #include <ir0/version.h>
 #include <ir0/sched.h>
 #include <ir0/errno.h>
@@ -70,16 +73,109 @@ void ir0_utsname_fill_version(char *dst, size_t n)
 }
 
 /*
- * Linux init_uts_ns: the names sethostname(2), setdomainname(2) and
- * /proc/sys/kernel set, under one lock.
+ * Linux struct uts_namespace: the names sethostname(2), setdomainname(2)
+ * and /proc/sys/kernel set. uts_lock guards the names of every namespace.
  */
-static char uts_nodename[_UTSNAME_LENGTH] = "unix";
-static char uts_domainname[_UTSNAME_LENGTH] = "(none)";
+struct uts_namespace
+{
+	refcount_t count;
+	struct ns_common ns;
+	char nodename[_UTSNAME_LENGTH];
+	char domainname[_UTSNAME_LENGTH];
+};
+
+struct uts_namespace init_uts_ns = {
+	.count = { ATOMIC_INIT(1) },
+	.ns = { .inum = PROC_UTS_INIT_INO, .ops = &utsns_operations },
+	.nodename = "unix",
+	.domainname = "(none)",
+};
 static ir0_spinlock_t uts_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS);
+
+void get_uts_ns(struct uts_namespace *ns)
+{
+	refcount_inc(&ns->count);
+}
+
+void put_uts_ns(struct uts_namespace *ns)
+{
+	if (ns && refcount_dec_and_test(&ns->count))
+		kfree(ns);
+}
+
+int copy_utsname(unsigned long flags, struct uts_namespace *old,
+		 struct uts_namespace **out)
+{
+	struct uts_namespace *ns;
+	unsigned long irqf;
+	int ret;
+
+	if (!(flags & CLONE_NEWUTS))
+	{
+		get_uts_ns(old);
+		*out = old;
+		return 0;
+	}
+	ns = kcalloc(1, sizeof(*ns));
+	if (!ns)
+		return -ENOMEM;
+	ret = ns_alloc_inum(&ns->ns);
+	if (ret != 0)
+	{
+		kfree(ns);
+		return ret;
+	}
+	refcount_set(&ns->count, 1);
+	ns->ns.ops = &utsns_operations;
+	irqf = ir0_spin_lock_irqsave(&uts_lock);
+	memcpy(ns->nodename, old->nodename, sizeof(ns->nodename));
+	memcpy(ns->domainname, old->domainname, sizeof(ns->domainname));
+	ir0_spin_unlock_irqrestore(&uts_lock, irqf);
+	*out = ns;
+	return 0;
+}
+
+static struct ns_common *utsns_get(struct process *task)
+{
+	struct nsproxy *nsproxy = task_get_nsproxy(task);
+	struct uts_namespace *ns;
+
+	if (!nsproxy)
+		return NULL;
+	ns = nsproxy->uts_ns;
+	get_uts_ns(ns);
+	put_nsproxy(nsproxy);
+	return &ns->ns;
+}
+
+static void utsns_put(struct ns_common *ns)
+{
+	put_uts_ns(ns_container(ns, struct uts_namespace));
+}
+
+static int utsns_install(struct nsproxy *nsproxy, struct ns_common *new)
+{
+	struct uts_namespace *ns = ns_container(new, struct uts_namespace);
+
+	get_uts_ns(ns);
+	put_uts_ns(nsproxy->uts_ns);
+	nsproxy->uts_ns = ns;
+	return 0;
+}
+
+const struct proc_ns_operations utsns_operations = {
+	.name = "uts",
+	.type = CLONE_NEWUTS,
+	.get = utsns_get,
+	.put = utsns_put,
+	.install = utsns_install,
+};
 
 static char *uts_field_store(enum uts_field field)
 {
-	return field == UTS_DOMAINNAME ? uts_domainname : uts_nodename;
+	struct uts_namespace *ns = current_nsproxy()->uts_ns;
+
+	return field == UTS_DOMAINNAME ? ns->domainname : ns->nodename;
 }
 
 void uts_get(enum uts_field field, char *dst, size_t n)

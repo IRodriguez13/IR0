@@ -15,6 +15,7 @@
 #include "process_internal.h"
 #include <ir0/capability.h>
 #include <ir0/fs_struct.h>
+#include <ir0/nsproxy.h>
 #include <ir0/idle.h>
 #include <ir0/process_domains.h>
 #include <ir0/task_ops.h>
@@ -200,7 +201,8 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	/* Initialize file descriptor table */
 	process_init_fd_table(proc);
 	/* The creator's root and cwd, or "/" for the first tasks. */
-	if (process_fs_clone(proc, process_get_current(), 0) != 0)
+	if (process_fs_clone(proc, process_get_current(), 0) != 0 ||
+	    copy_namespaces(0, proc, process_get_current()) != 0)
 		goto fail_proc;
 
 	if (process_signals_init(proc) != 0)
@@ -233,6 +235,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 
 fail_proc:
 	exit_fs(proc);
+	exit_task_namespaces(proc);
 	process_signals_drop(proc);
 	put_task_stack(proc);
 	if (proc->mm)

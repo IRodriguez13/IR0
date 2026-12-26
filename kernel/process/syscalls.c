@@ -24,6 +24,7 @@
 #include <ir0/cpu.h>
 #include <ir0/cred.h>
 #include <ir0/kexec.h>
+#include <ir0/nsproxy.h>
 #include <ir0/capability.h>
 #include <ir0/mm_port.h>
 #include <ir0/ktm/klog.h>
@@ -900,6 +901,8 @@ int64_t sys_vfork(void)
 static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 			    int *child_tid, unsigned long tls)
 {
+	int ret;
+
 	/*
 	 * Linux copy_process(): a thread shares the handlers (CLONE_THREAD
 	 * needs CLONE_SIGHAND), and shared handlers need a shared address
@@ -909,6 +912,9 @@ static int64_t kernel_clone(unsigned long flags, void *stack, int *parent_tid,
 		return -EINVAL;
 	if ((flags & CLONE_SIGHAND) && !(flags & CLONE_VM))
 		return -EINVAL;
+	ret = clone_ns_flags_check(flags);
+	if (ret != 0)
+		return ret;
 
 	if (flags & CLONE_VFORK)
 	{

@@ -10,6 +10,7 @@
 
 #include "process_internal.h"
 #include <ir0/fs_struct.h>
+#include <ir0/nsproxy.h>
 #include <ir0/futex.h>
 #include <ir0/process_domains.h>
 #include <ir0/process_exit.h>
@@ -61,6 +62,7 @@ void process_resources_release_on_exit(process_t *dying)
 	exit_files(dying);
 	/* Linux exit_fs(): a zombie keeps no cwd, so it never busies a mount. */
 	exit_fs(dying);
+	exit_task_namespaces(dying);
 	/* Linux exit drops the handler table; the last task frees it. */
 	process_signals_drop(dying);
 }
@@ -80,6 +82,7 @@ void process_destroy(process_t *process)
 	exit_ptrace(process);
 	exit_files(process);
 	exit_fs(process);
+	exit_task_namespaces(process);
 	process_signals_drop(process);
 
 	/* A task that never ran still holds its stacks. */

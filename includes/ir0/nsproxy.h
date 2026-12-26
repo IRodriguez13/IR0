@@ -1,0 +1,111 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/**
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * This file is part of the IR0 Operating System.
+ * Distributed under the terms of the GNU General Public License v3.0.
+ * See the LICENSE file in the project root for full license information.
+ *
+ * File: nsproxy.h
+ * Description: Linux namespaces: the struct nsproxy every task points to,
+ *              the refcounted namespaces it holds, and what clone(2),
+ *              unshare(2) and setns(2) do with them (kernel/nsproxy/).
+ */
+
+#ifndef _IR0_NSPROXY_H
+#define _IR0_NSPROXY_H
+
+#include <ir0/clone.h>
+#include <ir0/refcount.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * The namespaces IR0 makes new. User namespaces are out of scope: without
+ * them every namespace needs CAP_SYS_ADMIN, as on Linux for a task of the
+ * initial user namespace, and CLONE_NEWUSER is EINVAL.
+ */
+#define NS_CLONE_FLAGS (CLONE_NEWUTS)
+
+/* Linux include/linux/proc_ns.h: the inode numbers of the first namespaces. */
+#define PROC_IPC_INIT_INO 0xEFFFFFFFU
+#define PROC_UTS_INIT_INO 0xEFFFFFFEU
+#define PROC_USER_INIT_INO 0xEFFFFFFDU
+#define PROC_PID_INIT_INO 0xEFFFFFFCU
+/* The others come from here on, one per namespace (PROC_DYNAMIC_FIRST). */
+#define PROC_DYNAMIC_FIRST 0xF0000000U
+
+struct process;
+struct nsproxy;
+struct uts_namespace;
+
+/*
+ * Linux struct ns_common: what a namespace shows in /proc/<pid>/ns and
+ * what setns(2) joins.
+ */
+struct ns_common
+{
+	unsigned int inum;
+	const struct proc_ns_operations *ops;
+};
+
+/* The namespace of @type around its member ns (Linux container_of()). */
+#define ns_container(ptr, type) \
+	((type *)((char *)(ptr) - offsetof(type, ns)))
+
+/* Linux struct proc_ns_operations: one per kind of namespace. */
+struct proc_ns_operations
+{
+	const char *name; /* the link's name and its "<name>:[inum]" */
+	unsigned long type; /* its CLONE_NEW* flag */
+	/* @task's namespace of this kind, referenced, or NULL (it exited). */
+	struct ns_common *(*get)(struct process *task);
+	void (*put)(struct ns_common *ns);
+	/* setns(2): @ns, which the caller may join, goes into @nsproxy. */
+	int (*install)(struct nsproxy *nsproxy, struct ns_common *ns);
+};
+
+/*
+ * Linux struct nsproxy: the namespaces a task is in, shared by the tasks
+ * that are in the same ones. Each member holds a reference.
+ */
+struct nsproxy
+{
+	refcount_t count;
+	struct uts_namespace *uts_ns;
+};
+
+extern struct nsproxy init_nsproxy;
+
+/*
+ * A new inode number for @ns (Linux ns_alloc_inum()): 0, or -ENOSPC once
+ * the 2^28 numbers above PROC_DYNAMIC_FIRST were all given.
+ */
+int ns_alloc_inum(struct ns_common *ns);
+
+/*
+ * The namespaces of @p (Linux task_lock() + p->nsproxy), referenced, or
+ * NULL for a task that left them (it exited). The caller puts it.
+ */
+struct nsproxy *task_get_nsproxy(struct process *p);
+/* The caller's own namespaces, init_nsproxy before the first task. */
+struct nsproxy *current_nsproxy(void);
+void put_nsproxy(struct nsproxy *ns);
+
+/*
+ * fork/clone (Linux copy_namespaces()): @child shares @parent's nsproxy,
+ * or gets one with a new namespace for each CLONE_NEW* in @flags. The
+ * flags were checked by clone_ns_flags_check(). 0 or -ENOMEM/-ENOSPC.
+ */
+int copy_namespaces(unsigned long flags, struct process *child,
+		    struct process *parent);
+/*
+ * The checks of Linux copy_namespaces() and copy_process() on the
+ * namespace flags of a clone(2): 0, -EINVAL or -EPERM.
+ */
+int clone_ns_flags_check(unsigned long flags);
+/* Linux exit_task_namespaces(): @p leaves its namespaces. Idempotent. */
+void exit_task_namespaces(struct process *p);
+
+#endif /* _IR0_NSPROXY_H */

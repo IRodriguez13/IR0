@@ -57,6 +57,13 @@ void process_signals_drop(struct process *p);
 int process_signals_unshare(struct process *p);
 
 /*
+ * The thread checks of Linux check_unshare_flags(): unshare(2) of
+ * CLONE_THREAD, CLONE_SIGHAND or CLONE_VM is only for a task that shares
+ * none of them (it has nothing to unshare). 0 or -EINVAL.
+ */
+int process_unshare_check(struct process *p, unsigned long flags);
+
+/*
  * Relationships (ppid/tgid/sid/pgid) + identity fields for a new child pid.
  * May not sleep. Returns 0 or -errno.
  */
