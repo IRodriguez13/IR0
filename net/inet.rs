@@ -283,6 +283,12 @@ pub fn source_for(dst: Ip) -> Ip {
     route(dst).map_or(Ip::ANY, |dev| source(dev, dst))
 }
 
+/// The MTU of the path to `dst` (Linux dst_mtu()), None without a route.
+pub fn path_mtu(dst: Ip) -> Option<usize> {
+    let dev = route(dst)?;
+    Some(if dst.is_v4mapped() { dev.mtu() } else { crate::ipv6::mtu(dev) })
+}
+
 /// The checksum of a UDP or TCP segment over the pseudo-header of its
 /// family (RFC 768, RFC 8200 8.1); 0 over one whose checksum is right.
 pub fn l4_checksum(proto: u8, seg: &[u8], src: Ip, dst: Ip) -> u16 {

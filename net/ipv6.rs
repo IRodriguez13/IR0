@@ -179,6 +179,11 @@ fn lookup(dst: &Ip) -> Option<(NetDev, Ip)> {
     Some((dev, if r.gateway == Ip::ANY { *dst } else { r.gateway }))
 }
 
+/// The IPv6 MTU of `dev`.
+pub fn mtu(dev: NetDev) -> usize {
+    addrconf::mtu(dev)
+}
+
 /// An address of this host (or ::).
 pub fn is_local(addr: Ip) -> bool {
     addrconf::is_local(addr)
@@ -290,7 +295,7 @@ pub fn rcv(dev: NetDev, pkt: &[u8]) {
 /// Linux ip6_xmit(): the header and the link. `hops` 0 is the default hop
 /// limit. No fragments: a packet larger than the device's MTU is EMSGSIZE.
 pub fn send(dev: NetDev, src: Ip, dst: Ip, next: u8, payload: &[u8], hops: u8) -> Result {
-    if payload.len() > MAX_PAYLOAD || HDR_LEN + payload.len() > dev.mtu() {
+    if payload.len() > MAX_PAYLOAD || HDR_LEN + payload.len() > mtu(dev) {
         return Err(EMSGSIZE);
     }
     let mut pkt = PacketBuf::zeroed(HDR_LEN + payload.len())?;

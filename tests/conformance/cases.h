@@ -534,6 +534,7 @@ CONF_CASE(ns_stat_link)
 CONF_CASE(inet6_proc_net)
 CONF_CASE(inet6_udp_v4_dst)
 CONF_CASE(inet6_udp_pktinfo)
+CONF_CASE(inet6_ra_mtu_rdnss)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after
  * it would run cold.

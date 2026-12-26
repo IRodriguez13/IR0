@@ -10,7 +10,7 @@ use crate::errno::{Result, EADDRINUSE, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVA
 use crate::heap::KVec;
 use crate::inet::{self, Dgram, DgramOpt, DgramQueue, Endpoint, Family, Inet6Opt, Ip, RxInfo};
 use crate::net;
-use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_INET, AF_INET6, AF_UNSPEC, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
+use crate::socket::{Addr, InetSnap, Msg, Proto, Socket, Waker, AF_INET, AF_INET6, AF_UNSPEC, IPV6_MTU, POLLHUP, POLLRDHUP, POLL_BUSY_LOOP, POLL_READABLE, POLL_WRITABLE, SHUT_BOTH, SHUT_RCV, SHUT_SEND};
 use crate::sync::SpinLock;
 
 /// Datagrams a socket keeps before it drops new ones.
@@ -325,6 +325,12 @@ impl<F: Family> Proto for UdpSock<F> {
 
     fn getsockopt(&self, sock: &Socket, level: i32, name: i32, out: &mut [u8]) -> Result<usize> {
         let v6 = inet::ipv6_level(level, F::V6)?;
+        if v6 && name == IPV6_MTU {
+            // Linux do_ipv6_getsockopt(): the MTU of the connected route.
+            let peer = self.with_me(sock, |u| u.peer).ok_or(ENOTCONN)?;
+            let mtu = inet::path_mtu(peer.ip).ok_or(ENOTCONN)?;
+            return inet::put_int(out, mtu as i32);
+        }
         self.with_me(sock, |u| if v6 { u.ip6.get(name, out) } else { u.ip.get(level, name, out) })
     }
 }

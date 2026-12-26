@@ -69,6 +69,12 @@ const RTNLGRP_IPV4_IFADDR: u32 = 5;
 const RTNLGRP_IPV4_ROUTE: u32 = 7;
 const RTNLGRP_IPV6_IFADDR: u32 = 9;
 const RTNLGRP_IPV6_ROUTE: u32 = 11;
+/// Linux RTNLGRP_ND_USEROPT, RTM_NEWNDUSEROPT, NDUSEROPT_SRCADDR.
+const RTNLGRP_ND_USEROPT: u32 = 20;
+const RTM_NEWNDUSEROPT: u16 = 68;
+const NDUSEROPT_SRCADDR: u16 = 1;
+/// struct nduseroptmsg.
+const NDUSEROPTMSG_LEN: usize = 16;
 /// Linux INFINITY_LIFE_TIME.
 const LIFE_INFINITE: u32 = u32::MAX;
 /// A notification: one message of one link, address or route.
@@ -249,6 +255,26 @@ pub(crate) fn notify_route6(new: bool, r: &Route6) {
 pub(crate) fn notify_route(new: bool, r: &Route) {
     let kind = if new { RTM_NEWROUTE } else { RTM_DELROUTE };
     notify(RTNLGRP_IPV4_ROUTE, kind, &|m| route_msg(m, r));
+}
+
+/// Linux ndisc_ra_useropt(): an option of an ND message of `icmp_type`
+/// on `ifindex` that userspace handles, as it came, with the router `src`.
+/// The message is as long as the option: it is built on the heap.
+pub(crate) fn notify_useropt(ifindex: i32, icmp_type: u8, opt: &[u8], src: &Ip) {
+    let Ok(opts_len) = u16::try_from(opt.len()) else { return };
+    let len = NLMSG_HDRLEN + NDUSEROPTMSG_LEN + opt.len() + 4 + src.0.len();
+    let Ok(mut buf) = crate::net::PacketBuf::zeroed(len) else { return };
+    let fill = |m: &mut Msg<'_>| {
+        m.put(&[AF_INET6, 0])?;
+        m.put(&opts_len.to_ne_bytes())?;
+        m.put(&ifindex.to_ne_bytes())?;
+        m.put(&[icmp_type, 0, 0, 0, 0, 0, 0, 0])?;
+        m.put(opt)?;
+        m.attr(NDUSEROPT_SRCADDR, &src.0)
+    };
+    if let Some(n) = crate::nlmsg::build(buf.as_mut_slice(), RTM_NEWNDUSEROPT, 0, 0, 0, &fill) {
+        netlink::broadcast(RTNLGRP_ND_USEROPT, &buf.as_slice()[..n]);
+    }
 }
 
 /// A link changed (Linux rtmsg_ifinfo()).

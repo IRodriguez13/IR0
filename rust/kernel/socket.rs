@@ -46,6 +46,7 @@ pub const IPV6_V6ONLY: i32 = bindings::IPV6_V6ONLY as i32;
 pub const IPV6_TCLASS: i32 = bindings::IPV6_TCLASS as i32;
 pub const IPV6_RECVPKTINFO: i32 = bindings::IPV6_RECVPKTINFO as i32;
 pub const IPV6_PKTINFO: i32 = bindings::IPV6_PKTINFO as i32;
+pub const IPV6_MTU: i32 = bindings::IPV6_MTU as i32;
 pub const IP_PMTUDISC_DONT: u8 = bindings::IP_PMTUDISC_DONT as u8;
 pub const IP_PMTUDISC_WANT: u8 = bindings::IP_PMTUDISC_WANT as u8;
 pub const IP_PMTUDISC_DO: u8 = bindings::IP_PMTUDISC_DO as u8;

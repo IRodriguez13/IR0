@@ -311,7 +311,8 @@ impl Tcb {
 fn mss_of(dev: NetDev, v6: bool) -> u32 {
     let hdrs = if v6 { 60 } else { 40 };
     let max = if v6 { crate::ipv4::MAX_LEN + 40 } else { crate::ipv4::MAX_LEN };
-    (dev.mtu().min(max) as u32).saturating_sub(hdrs).max(536)
+    let mtu = if v6 { crate::ipv6::mtu(dev) } else { dev.mtu() };
+    (mtu.min(max) as u32).saturating_sub(hdrs).max(536)
 }
 
 impl Tcp {

@@ -31,6 +31,13 @@ const LIFETIME_MAX_S: u32 = 1 << 20;
 /// RFC 4861 4.6.2: an infinite lifetime.
 const INFINITY: u32 = u32::MAX;
 
+/// Linux IPV6_MIN_MTU.
+pub const MIN_MTU: u32 = 1280;
+
+/// The IPv6 MTU a Router Advertisement gave an interface (Linux
+/// in6_dev->cnf.mtu6): (ifindex, MTU). A leaf.
+static MTU6: SpinLock<KVec<(i32, u32)>> = SpinLock::new_leaf(KVec::new());
+
 /// Linux RT_SCOPE_SITE: fec0::/10, the site-local prefix.
 pub const RT_SCOPE_SITE: u8 = 200;
 
@@ -325,10 +332,13 @@ pub fn prefix_rcv(dev: NetDev, p: &PrefixInfo) {
             ipv6::route_set(r);
         }
     }
-    if !p.autonomous || p.prefixlen != 64 {
+    // An interface without a MAC (lo) has no EUI-64 (Linux
+    // ipv6_generate_eui64() fails there).
+    let mac = dev.mac();
+    if !p.autonomous || p.prefixlen != 64 || mac == [0; 6] {
         return;
     }
-    let addr = eui64(&net, &dev.mac());
+    let addr = eui64(&net, &mac);
     let expires = expiry(p.valid);
     {
         let mut t = ADDRS.lock();
@@ -352,6 +362,30 @@ pub fn prefix_rcv(dev: NetDev, p: &PrefixInfo) {
         expires,
     };
     let _ = add(a);
+}
+
+/// The IPv6 MTU of `dev`: what a Router Advertisement said, never more
+/// than the device's.
+pub fn mtu(dev: NetDev) -> usize {
+    let set = MTU6.lock().iter().find(|m| m.0 == dev.ifindex()).map(|m| m.1 as usize);
+    set.map_or(dev.mtu(), |m| m.min(dev.mtu()))
+}
+
+/// Linux ndisc_router_discovery() of an MTU option (accept_ra_mtu): from
+/// IPV6_MIN_MTU to the device's MTU it is the interface's IPv6 MTU, else
+/// it is ignored.
+pub fn ra_mtu(dev: NetDev, mtu: u32) {
+    if mtu < MIN_MTU || mtu as usize > dev.mtu() {
+        return;
+    }
+    let mut t = MTU6.lock();
+    match t.iter_mut().find(|m| m.0 == dev.ifindex()) {
+        Some(m) => m.1 = mtu,
+        None => {
+            // No room: the device's MTU stays, as before the option.
+            let _ = t.push((dev.ifindex(), mtu));
+        }
+    }
 }
 
 /// The receive thread's round: the Router Solicitations due, and the

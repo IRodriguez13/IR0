@@ -976,3 +976,164 @@ int inet6_udp_pktinfo(void)
 	EXPECT(S1(SYS_close, t4), 0);
 	return CONF_PASS;
 }
+
+#define IPV6_MTU_ 24
+#define SIOCGIFMTU_ 0x8921
+#define RTM_NEWNDUSEROPT_ 68
+#define RTNLGRP_ND_USEROPT_ 20
+#define NDUSEROPT_SRCADDR_ 1
+#define ND_OPT_MTU_ 5
+#define ND_OPT_RDNSS_ 25
+
+/* fe80::1, the router of the advertisements on lo. */
+static const uint8_t ra_router[16] = { 0xfe, 0x80, [15] = 1 };
+/* 2001:db8::53, the name server they announce. */
+static const uint8_t ra_dns[16] = { 0x20, 0x01, 0x0d, 0xb8, [15] = 0x53 };
+
+/*
+ * A Router Advertisement from fe80::1 to ::1 on lo, router lifetime 0 (no
+ * default route), with an MTU option of @mtu and an RDNSS option for
+ * 2001:db8::53; sent as a frame through the AF_PACKET socket @fd.
+ */
+static long send_ra(long fd, uint32_t mtu)
+{
+	struct sockaddr_ll6 lo = { PF_PACKET_, __builtin_bswap16(ETH_P_IPV6_), 1, 0, 0, 6, { 0 } };
+	uint8_t frame[14 + 40 + 48];
+	uint8_t *ip = frame + 14;
+	uint8_t *ra = ip + 40;
+	uint16_t sum;
+
+	memset(frame, 0, sizeof(frame));
+	frame[12] = ETH_P_IPV6_ >> 8;
+	frame[13] = ETH_P_IPV6_ & 0xff;
+	ip[0] = 0x60;
+	ip[5] = 48;
+	ip[6] = IPPROTO_ICMPV6;
+	ip[7] = 255;
+	rt_copy(ip + 8, ra_router, 16);
+	rt_copy(ip + 24, in6addr_loopback.s6_addr, 16);
+	ra[0] = 134;
+	ra[4] = 64;
+	ra[16] = ND_OPT_MTU_;
+	ra[17] = 1;
+	ra[20] = (uint8_t)(mtu >> 24);
+	ra[21] = (uint8_t)(mtu >> 16);
+	ra[22] = (uint8_t)(mtu >> 8);
+	ra[23] = (uint8_t)mtu;
+	ra[24] = ND_OPT_RDNSS_;
+	ra[25] = 3;
+	ra[30] = 600 >> 8;
+	ra[31] = 600 & 0xff;
+	rt_copy(ra + 32, ra_dns, 16);
+	sum = csum6(ip + 8, ip + 24, ra, 48);
+	ra[2] = (uint8_t)(sum >> 8);
+	ra[3] = (uint8_t)sum;
+	return S6(SYS_sendto, fd, frame, sizeof(frame), 0, &lo, sizeof(lo));
+}
+
+/* IPV6_MTU of @fd once it shows @want, or what it shows at the deadline. */
+static long mtu6_becomes(long fd, long want)
+{
+	long deadline = rt_now_ms() + 3000;
+	long v;
+
+	while ((v = int_opt6(fd, IPV6_MTU_)) != want && rt_now_ms() < deadline)
+		rt_sleep_ms(10);
+	return v;
+}
+
+/*
+ * The RTM_NEWNDUSEROPT a socket of RTNLGRP_ND_USEROPT gets for the RDNSS
+ * option (Linux ndisc_ra_useropt()): a struct nduseroptmsg (AF_INET6, the
+ * option's length, lo, ICMPv6 type 134), the option as it came, then
+ * NDUSEROPT_SRCADDR with the router. 1 when it came, 0 at the deadline.
+ */
+static int rdnss_came(long nl)
+{
+	static uint8_t buf[4096];
+	long deadline = rt_now_ms() + 3000;
+
+	while (rt_now_ms() < deadline)
+	{
+		long n = S6(SYS_recvfrom, nl, buf, sizeof(buf), MSG_DONTWAIT, 0, 0);
+		const uint8_t *p = buf + 16;
+		uint32_t len;
+		uint16_t olen;
+		int32_t ifindex;
+
+		if (n == -EAGAIN)
+		{
+			rt_sleep_ms(10);
+			continue;
+		}
+		if (n < 16 || *(const uint16_t *)(buf + 4) != RTM_NEWNDUSEROPT_)
+			continue;
+		len = *(const uint32_t *)buf;
+		rt_copy(&olen, p + 2, 2);
+		rt_copy(&ifindex, p + 4, 4);
+		if (len != (uint32_t)n || len != 16 + 16 + 24 + 20 || p[0] != AF_INET6 || olen != 24 ||
+		    ifindex != 1 || p[8] != 134 || p[9] != 0)
+			return 0;
+		if (p[16] != ND_OPT_RDNSS_ || p[17] != 3 || !rt_memeq(p + 24, ra_dns, 16))
+			return 0;
+		p += 16 + 24;
+		return *(const uint16_t *)p == 20 && *(const uint16_t *)(p + 2) == NDUSEROPT_SRCADDR_ &&
+		       rt_memeq(p + 4, ra_router, 16);
+	}
+	return 0;
+}
+
+/*
+ * Router Advertisement options (RFC 4861 4.6.4, RFC 8106): the MTU option
+ * sets the IPv6 MTU of the interface (Linux accept_ra_mtu: from 1280 to
+ * the device's MTU, else ignored), which IPV6_MTU of a connected socket
+ * reports (ENOTCONN unconnected); the RDNSS option is not the kernel's to
+ * use: it goes to RTNLGRP_ND_USEROPT as RTM_NEWNDUSEROPT, with the router.
+ * The advertisements come on lo; the last one gives lo its MTU back.
+ */
+int inet6_ra_mtu_rdnss(void)
+{
+	struct sockaddr_nl_
+	{
+		uint16_t family;
+		uint16_t pad;
+		uint32_t pid;
+		uint32_t groups;
+	} sa = { AF_NETLINK, 0, 0, 1U << (RTNLGRP_ND_USEROPT_ - 1) };
+	struct
+	{
+		char name[16];
+		int mtu;
+		char pad[20];
+	} ifr;
+	struct sockaddr_in6 dst = lo6(9);
+	long pk;
+	long nl;
+	long fd;
+
+	memset(&ifr, 0, sizeof(ifr));
+	rt_copy(ifr.name, "lo", 3);
+	OK(fd, S3(SYS_socket, AF_INET6, SOCK_DGRAM, 0));
+	EXPECT(S3(SYS_ioctl, fd, SIOCGIFMTU_, &ifr), 0);
+	CHECK(ifr.mtu > 1400);
+	EXPECT(int_opt6(fd, IPV6_MTU_), -ENOTCONN);
+	EXPECT(S3(SYS_connect, fd, &dst, sizeof(dst)), 0);
+	EXPECT(int_opt6(fd, IPV6_MTU_), ifr.mtu);
+	OK(nl, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NL_ROUTE_));
+	EXPECT(S3(SYS_bind, nl, &sa, sizeof(sa)), 0);
+	OK(pk, S3(SYS_socket, PF_PACKET_, SOCK_RAW, __builtin_bswap16(ETH_P_IPV6_)));
+
+	EXPECT(send_ra(pk, 1400), 14 + 40 + 48);
+	EXPECT(mtu6_becomes(fd, 1400), 1400);
+	CHECK(rdnss_came(nl));
+	/* Below the IPv6 minimum: ignored. */
+	EXPECT(send_ra(pk, 1000), 14 + 40 + 48);
+	CHECK(rdnss_came(nl));
+	EXPECT(int_opt6(fd, IPV6_MTU_), 1400);
+	EXPECT(send_ra(pk, (uint32_t)ifr.mtu), 14 + 40 + 48);
+	EXPECT(mtu6_becomes(fd, ifr.mtu), ifr.mtu);
+	EXPECT(S1(SYS_close, pk), 0);
+	EXPECT(S1(SYS_close, nl), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

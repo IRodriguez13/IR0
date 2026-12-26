@@ -17,6 +17,10 @@ const NEIGHBOUR_ADVERT: u8 = 136;
 const OPT_SOURCE_LLADDR: u8 = 1;
 const OPT_TARGET_LLADDR: u8 = 2;
 const OPT_PREFIX_INFO: u8 = 3;
+const OPT_MTU: u8 = 5;
+/// The options userspace handles (Linux ndisc_is_useropt()): RDNSS and
+/// DNSSL (RFC 8106), the captive portal (RFC 8910), PREF64 (RFC 8781).
+const USEROPTS: [u8; 4] = [25, 31, 37, 38];
 /// RFC 4861 7.1: every ND message comes and goes with hop limit 255.
 const HOP_LIMIT: u8 = 255;
 /// Neighbor Advertisement flags.
@@ -92,8 +96,9 @@ pub fn send_rs(dev: NetDev, src: Ip) {
 
 /// Linux ndisc_rcv(): an ND message from `src` to `dst`. RFC 4861 6.1, 7.1:
 /// hop limit 255 and code 0, or it is not from the link.
+/// Linux, as here, also takes a Router Advertisement on lo (accept_ra).
 pub fn rcv(dev: NetDev, src: Ip, dst: Ip, hops: u8, msg: &[u8]) {
-    if hops != HOP_LIMIT || msg[1] != 0 || dev.is_loopback() {
+    if hops != HOP_LIMIT || msg[1] != 0 || (dev.is_loopback() && msg[0] != ROUTER_ADVERT) {
         return;
     }
     match msg[0] {
@@ -151,7 +156,8 @@ fn be32(b: &[u8]) -> u32 {
 /// Linux ndisc_router_discovery(): the router `src` (a default route while
 /// its lifetime lasts), its link-layer address, and the prefixes it
 /// advertises: on-link ones become routes, autonomous ones addresses
-/// (RFC 4862 5.5.3).
+/// (RFC 4862 5.5.3); the MTU option sets the interface's IPv6 MTU, and
+/// what userspace handles goes to it over rtnetlink (ndisc_ra_useropt()).
 fn rcv_ra(dev: NetDev, src: Ip, msg: &[u8]) {
     let opts = &msg[RA_LEN..];
     if let Some(mac) = find_lladdr(opts, OPT_SOURCE_LLADDR) {
@@ -176,6 +182,10 @@ fn rcv_ra(dev: NetDev, src: Ip, msg: &[u8]) {
                 preferred: be32(&o[8..12]),
             };
             addrconf::prefix_rcv(dev, &info);
+        } else if o[0] == OPT_MTU && len == 8 {
+            addrconf::ra_mtu(dev, be32(&o[4..8]));
+        } else if USEROPTS.contains(&o[0]) {
+            crate::rtnetlink::notify_useropt(dev.ifindex(), ROUTER_ADVERT, &o[..len], &src);
         }
         o = &o[len..];
     }
