@@ -10,10 +10,15 @@
 #   make smoke-wasm-user          a program's system calls, faults, signals,
 #                                 on the interpreter of tests/wasm
 #   make wasm-tests               the in-kernel test suite
+#
+# With the emulator, that scripts/build_kwemu.sh builds outside this tree;
+# without KWEMU= it is skipped, and says so:
+#   make smoke-wasm-kwemu KWEMU=  compiled programs, static and dynamic
 
 WASM_MAKE = $(MAKE) PLATFORM=wasm ARCH=arm64
 
-.PHONY: wasm wasm-run smoke-wasm-boot smoke-wasm-user wasm-tests
+.PHONY: wasm wasm-run smoke-wasm-boot smoke-wasm-user wasm-tests \
+	smoke-wasm-kwemu
 wasm:
 	@$(WASM_MAKE) build/wasm/ir0.wasm
 
@@ -36,3 +41,11 @@ wasm-tests:
 		--fail 'TEST_END\|kernel\.ktest\|FAIL' \
 		--log $(HOST_TMP)/wasm-tests.log
 	@echo "  of those, not run: $$(grep -ac 'wasm-tests: not run' $(HOST_TMP)/wasm-tests.log) (tests/wasm/ktest_wrap.c)"
+
+ifeq ($(strip $(KWEMU)),)
+smoke-wasm-kwemu:
+	@echo "- $@: SKIPPED, nothing was tested: it needs KWEMU=/path/of/libkwemu.a (scripts/build_kwemu.sh)"
+else
+smoke-wasm-kwemu: wasm
+	@sh scripts/smoke_wasm.sh kwemu $(HOST_TMP)
+endif
