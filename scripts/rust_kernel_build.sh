@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
-# Build the IR0 Rust static library for ARCH=x86-64 or ARCH=arm64.
+# Build the IR0 Rust static library for ARCH=x86-64, arm64 or wasm.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -8,6 +8,7 @@ ARCH="${ARCH:-x86-64}"
 case "$ARCH" in
 x86-64) TARGET="$ROOT/rust/x86_64-ir0-kernel.json" ;;
 arm64) TARGET="$ROOT/rust/aarch64-ir0-kernel.json" ;;
+wasm) TARGET="$ROOT/rust/wasm64-ir0-kernel.json" ;;
 *) echo "rust_kernel_build: unsupported ARCH=$ARCH" >&2; exit 2 ;;
 esac
 
@@ -58,6 +59,7 @@ fi
 case "$ARCH" in
 x86-64) dump=objdump; fp='%[xyz]mm[0-9]' ;;
 arm64) dump=aarch64-linux-gnu-objdump; fp='[[:space:],{[][vqdshb][0-9]+[],.[:space:]]' ;;
+wasm) dump=true; fp='no registers' ;;
 esac
 # Branch targets are hexadecimal numbers that look like register names.
 "$dump" -d --no-show-raw-insn "$lib" |

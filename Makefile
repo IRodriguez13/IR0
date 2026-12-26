@@ -864,6 +864,10 @@ FS_OBJS += $(fs-obj-y)
 
 # Partition parsing is Rust. The archive is built once per ARCH and linked
 # like any other object list. Helpers are C because kfree and panic are macros.
+# The kernel of a platform that is an ISA of its own, whatever its programs'.
+RUST_ARCH_wasm := wasm
+RUST_ARCH := $(or $(RUST_ARCH_$(PLATFORM)),$(ARCH))
+
 DISK_OBJS = \
     rust/helpers/kfree.o \
     rust/helpers/panic.o \
@@ -871,13 +875,13 @@ DISK_OBJS = \
     rust/helpers/page.o \
     rust/helpers/spinlock.o \
     rust/helpers/chrdev.o \
-    build/rust/$(ARCH)/libir0_kernel.a
+    build/rust/$(RUST_ARCH)/libir0_kernel.a
 
 # The bindings hold the layout of C types: a header that changes rebuilds them.
 # Every C header bindgen may read, at any depth: a struct that grows in
 # includes/ir0/drm/ changes the layout Rust allocates (stale bindings
 # corrupt memory silently).
-RUST_C_HEADERS = $(shell find includes arch/$(ARCH)/include -name '*.h' 2>/dev/null)
+RUST_C_HEADERS = $(shell find includes arch/$(ARCH)/include arch/$(RUST_ARCH)/include -name '*.h' 2>/dev/null)
 # Every Rust source of the tree, wherever a subsystem keeps it (the crate
 # pulls them in with #[path]): a hand list missed net/rtnetlink.rs.
 RUST_TREE_SRC = $(shell find . -path ./build -prune -o -path ./target -prune -o \
@@ -885,8 +889,8 @@ RUST_TREE_SRC = $(shell find . -path ./build -prune -o -path ./target -prune -o 
 RUST_KERNEL_SRC = $(RUST_TREE_SRC) $(wildcard rust/kernel/Cargo.toml \
 	rust/bindings/*.h rust/*.json) $(RUST_C_HEADERS) scripts/rust_kernel_build.sh
 
-build/rust/$(ARCH)/libir0_kernel.a: .config $(RUST_KERNEL_SRC) | $(AUTOCONF_HDR)
-	@ARCH=$(ARCH) CONFIG_ENABLE_USB_HOST=$(CONFIG_ENABLE_USB_HOST) CONFIG_ENABLE_BLUETOOTH=$(CONFIG_ENABLE_BLUETOOTH) CONFIG_ENABLE_STORAGE_ATA_BLOCK=$(CONFIG_ENABLE_STORAGE_ATA_BLOCK) CONFIG_ENABLE_NETWORKING=$(CONFIG_ENABLE_NETWORKING) CONFIG_DRV_NIC_VIRTIO_NET=$(CONFIG_DRV_NIC_VIRTIO_NET) CONFIG_DRV_NIC_E1000=$(CONFIG_DRV_NIC_E1000) $(KERNEL_ROOT)/scripts/rust_kernel_build.sh
+build/rust/$(RUST_ARCH)/libir0_kernel.a: .config $(RUST_KERNEL_SRC) | $(AUTOCONF_HDR)
+	@ARCH=$(RUST_ARCH) CONFIG_ENABLE_USB_HOST=$(CONFIG_ENABLE_USB_HOST) CONFIG_ENABLE_BLUETOOTH=$(CONFIG_ENABLE_BLUETOOTH) CONFIG_ENABLE_STORAGE_ATA_BLOCK=$(CONFIG_ENABLE_STORAGE_ATA_BLOCK) CONFIG_ENABLE_NETWORKING=$(CONFIG_ENABLE_NETWORKING) CONFIG_DRV_NIC_VIRTIO_NET=$(CONFIG_DRV_NIC_VIRTIO_NET) CONFIG_DRV_NIC_E1000=$(CONFIG_DRV_NIC_E1000) $(KERNEL_ROOT)/scripts/rust_kernel_build.sh
 
 # ============================================
 # CONDITIONAL SUBSYSTEM OBJECTS

@@ -43,6 +43,7 @@ struct scm_rights;
 
 /* waitpid / wait4 options (Linux UAPI) and status inspection */
 #include <linux/wait.h>
+#include <asm/processor.h>
 
 #define WEXITSTATUS(s) (((s) >> 8) & 0xFF)
 #define WIFEXITED(s) (((s) & 0x7F) == 0)
@@ -887,7 +888,7 @@ static inline void process_set_sched_state(process_t *p, process_state_t st)
 	if (st == PROCESS_BLOCKED ||
 	    (prev == PROCESS_BLOCKED && st == PROCESS_READY))
 		process_sched_state_trace(p, prev, st,
-					  __builtin_return_address(0));
+					  _RET_IP_);
 
 	p->state = st;
 	switch (st)

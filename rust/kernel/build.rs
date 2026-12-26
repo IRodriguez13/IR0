@@ -18,9 +18,14 @@ fn main() {
     let helper = root.join("rust/bindings/bindings_helper.h");
 
     let arch = env::var("ARCH").expect("ARCH");
-    let clang_target = match arch.as_str() {
-        "arm64" => "aarch64-unknown-none",
-        _ => "x86_64-unknown-none",
+    // The second: whose headers complete the port's own.
+    let (clang_target, isas): (_, &[&str]) = match arch.as_str() {
+        "arm64" => ("aarch64-unknown-none", &["arm64"]),
+        "wasm" => ("wasm64-unknown-unknown", &["wasm", "arm64"]),
+        _ => ("x86_64-unknown-none", &["x86-64"]),
+    };
+    let isa_includes = |sub: &str| -> Vec<String> {
+        isas.iter().map(|isa| format!("-I{}", root.join("arch").join(isa).join(sub).display())).collect()
     };
 
     let status = Command::new("bindgen")
@@ -43,9 +48,9 @@ fn main() {
         .arg(format!("-I{}", root.display()))
         .arg(format!("-I{}", root.join("includes").display()))
         .arg(format!("-I{}", root.join("includes/ir0").display()))
-        .arg(format!("-I{}", root.join("arch").join(&arch).join("include").display()))
+        .args(isa_includes("include"))
         .arg(format!("-I{}", root.join("includes/uapi").display()))
-        .arg(format!("-I{}", root.join("arch").join(&arch).join("include/uapi").display()))
+        .args(isa_includes("include/uapi"))
         .arg(format!("--target={clang_target}"))
         .arg("-ffreestanding")
         .arg("-I/usr/lib/gcc/x86_64-linux-gnu/13/include")
