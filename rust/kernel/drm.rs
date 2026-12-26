@@ -82,6 +82,92 @@ pub extern "C" fn virtgpu_hw_get_capset(
     }
 }
 
+fn hw_ret(result: crate::errno::Result) -> i32 {
+    crate::errno::to_c(result)
+}
+
+/// C RESOURCE_CREATE asks the host for CTX_CREATE.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_ctx_create(ctx_id: u32) -> i32 {
+    hw_ret(crate::virtio_gpu::ctx_create(ctx_id))
+}
+
+/// C postclose asks the host for CTX_DESTROY.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_ctx_destroy(ctx_id: u32) -> i32 {
+    hw_ret(crate::virtio_gpu::ctx_destroy(ctx_id))
+}
+
+/// C attaches a resource to the file's context.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_ctx_attach(ctx_id: u32, res_id: u32) -> i32 {
+    hw_ret(crate::virtio_gpu::ctx_attach(ctx_id, res_id))
+}
+
+/// C detaches a resource when the last GEM handle goes away.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_ctx_detach(ctx_id: u32, res_id: u32) -> i32 {
+    hw_ret(crate::virtio_gpu::ctx_detach(ctx_id, res_id))
+}
+
+/// C RESOURCE_CREATE unrefs a host image.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_resource_unref(res_id: u32) -> i32 {
+    hw_ret(crate::virtio_gpu::resource_unref_id(res_id))
+}
+
+/// C RESOURCE_CREATE: host image plus guest backing pages.
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn virtgpu_hw_resource_create(
+    virgl: i32,
+    target: u32,
+    format: u32,
+    bind: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    array_size: u32,
+    last_level: u32,
+    nr_samples: u32,
+    flags: u32,
+    pages: *const usize,
+    npages: u32,
+    res_id: *mut u32,
+) -> i32 {
+    if pages.is_null() || npages == 0 || res_id.is_null() {
+        return crate::errno::EINVAL.to_c();
+    }
+    // SAFETY: C passes the pinned frames of a GEM object for this call.
+    let frames = unsafe { core::slice::from_raw_parts(pages, npages as usize) };
+    match crate::virtio_gpu::resource_create_backed(
+        virgl != 0,
+        target,
+        format,
+        bind,
+        width,
+        height,
+        depth,
+        array_size,
+        last_level,
+        nr_samples,
+        flags,
+        frames,
+    ) {
+        Ok(id) => {
+            // SAFETY: C passes a live u32 for the returned id.
+            unsafe { *res_id = id };
+            0
+        }
+        Err(err) => err.to_c(),
+    }
+}
+
 /// DRM_FORMAT_XRGB8888 (drm_fourcc.h: fourcc_code('X', 'R', '2', '4')).
 pub const FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
 /// DRM_FORMAT_ARGB8888.

@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::dma::DmaBuf;
 use crate::drm;
-use crate::errno::{Result, EINVAL, EIO, ENODEV, ENOSPC};
+use crate::errno::{Result, EINVAL, EIO, ENODEV, ENOMEM, ENOSPC};
 use crate::klog;
 use crate::sync::Mutex;
 use crate::task;
@@ -45,6 +45,11 @@ const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
 const CMD_GET_CAPSET_INFO: u32 = 0x0108;
 const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_CTX_CREATE: u32 = 0x0200;
+const CMD_CTX_DESTROY: u32 = 0x0201;
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 /// struct virtio_gpu_update_cursor: header, pos (scanout, x, y, padding),
@@ -176,10 +181,14 @@ fn rect(c: &mut DmaBuf, at: usize, x: u32, y: u32, w: u32, h: u32) {
 }
 
 fn header(buf: &mut DmaBuf, kind: u32) {
+    header_ctx(buf, kind, 0);
+}
+
+fn header_ctx(buf: &mut DmaBuf, kind: u32, ctx_id: u32) {
     buf.write32(0, kind);
     buf.write32(4, 0);
     buf.write64(8, 0);
-    buf.write32(16, 0);
+    buf.write32(16, ctx_id);
     buf.write32(20, 0);
 }
 
@@ -390,6 +399,132 @@ fn resource_unref(id: u32) -> Result {
         c.write32(HDR_LEN + 4, 0);
         HDR_LEN + 8
     })
+}
+
+/// Linux virtio_gpu_cmd_context_create(): context_init stays 0; Venus is off.
+pub(crate) fn ctx_create(ctx_id: u32) -> Result {
+    if ctx_id == 0 {
+        return Err(EINVAL);
+    }
+    simple(|c| {
+        header_ctx(c, CMD_CTX_CREATE, ctx_id);
+        c.write32(HDR_LEN, 0);
+        c.write32(HDR_LEN + 4, 0);
+        let mut i = 0usize;
+        while i < 64 {
+            c.write32(HDR_LEN + 8 + i, 0);
+            i += 4;
+        }
+        HDR_LEN + 8 + 64
+    })
+}
+
+pub(crate) fn ctx_destroy(ctx_id: u32) -> Result {
+    if ctx_id == 0 {
+        return Err(EINVAL);
+    }
+    simple(|c| {
+        header_ctx(c, CMD_CTX_DESTROY, ctx_id);
+        HDR_LEN
+    })
+}
+
+fn ctx_resource(kind: u32, ctx_id: u32, res_id: u32) -> Result {
+    if ctx_id == 0 || res_id == 0 {
+        return Err(EINVAL);
+    }
+    simple(|c| {
+        header_ctx(c, kind, ctx_id);
+        c.write32(HDR_LEN, res_id);
+        c.write32(HDR_LEN + 4, 0);
+        HDR_LEN + 8
+    })
+}
+
+pub(crate) fn ctx_attach(ctx_id: u32, res_id: u32) -> Result {
+    ctx_resource(CMD_CTX_ATTACH_RESOURCE, ctx_id, res_id)
+}
+
+pub(crate) fn ctx_detach(ctx_id: u32, res_id: u32) -> Result {
+    ctx_resource(CMD_CTX_DETACH_RESOURCE, ctx_id, res_id)
+}
+
+pub(crate) fn resource_unref_id(id: u32) -> Result {
+    if id == 0 {
+        return Err(EINVAL);
+    }
+    resource_unref(id)
+}
+
+/// Linux virtio_gpu_cmd_resource_create_3d().
+fn resource_create_3d(
+    id: u32,
+    target: u32,
+    format: u32,
+    bind: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    array_size: u32,
+    last_level: u32,
+    nr_samples: u32,
+    flags: u32,
+) -> Result {
+    simple(|c| {
+        header(c, CMD_RESOURCE_CREATE_3D);
+        c.write32(HDR_LEN, id);
+        c.write32(HDR_LEN + 4, target);
+        c.write32(HDR_LEN + 8, format);
+        c.write32(HDR_LEN + 12, bind);
+        c.write32(HDR_LEN + 16, width);
+        c.write32(HDR_LEN + 20, height);
+        c.write32(HDR_LEN + 24, depth);
+        c.write32(HDR_LEN + 28, array_size);
+        c.write32(HDR_LEN + 32, last_level);
+        c.write32(HDR_LEN + 36, nr_samples);
+        c.write32(HDR_LEN + 40, flags);
+        c.write32(HDR_LEN + 44, 0);
+        HDR_LEN + 48
+    })
+}
+
+/// CREATE_2D or CREATE_3D, then ATTACH_BACKING of `pages`. Unrefs on attach
+/// failure. Returns the host resource id.
+pub(crate) fn resource_create_backed(
+    virgl: bool,
+    target: u32,
+    format: u32,
+    bind: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+    array_size: u32,
+    last_level: u32,
+    nr_samples: u32,
+    flags: u32,
+    pages: &[usize],
+) -> Result<u32> {
+    if pages.is_empty() || width == 0 || height == 0 {
+        return Err(EINVAL);
+    }
+    let id = NEXT_RESOURCE.fetch_add(1, Ordering::Relaxed);
+    if id == 0 {
+        return Err(ENOMEM);
+    }
+    let created = if virgl {
+        resource_create_3d(
+            id, target, format, bind, width, height, depth, array_size, last_level,
+            nr_samples, flags,
+        )
+    } else {
+        resource_create(id, format, width, height)
+    };
+    created?;
+    if let Err(err) = attach_backing(id, pages) {
+        let _ = resource_unref(id);
+        return Err(err);
+    }
+    Ok(id)
 }
 
 /// Give the host the guest pages behind resource `id`, as few extents as

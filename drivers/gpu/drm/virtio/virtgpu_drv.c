@@ -11,6 +11,8 @@
 
 #include "virtgpu_internal.h"
 
+#include "gpu/drm/drm_internal.h"
+
 #include <ir0/drm/virtgpu.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
@@ -139,4 +141,59 @@ int virtgpu_capset_store(int idx, uint32_t version, const void *blob, uint32_t s
 	c->cached_version = version;
 	c->cached_size = size;
 	return 0;
+}
+
+/* Linux ida: context ids start at 1 and are not reused in this step. */
+static uint32_t virtgpu_next_ctx = 1;
+
+int virtgpu_file_open(struct drm_file *file)
+{
+	struct virtgpu_fpriv *fp;
+
+	if (!virtgpu_has_virgl())
+		return 0;
+	fp = kmalloc(sizeof(*fp));
+	if (!fp)
+		return -ENOMEM;
+	fp->ctx_id = virtgpu_next_ctx++;
+	fp->context_created = 0;
+	file->driver_priv = fp;
+	return 0;
+}
+
+void virtgpu_file_close(struct drm_file *file)
+{
+	struct virtgpu_fpriv *fp = file->driver_priv;
+
+	if (!fp)
+		return;
+	if (fp->context_created)
+		(void)virtgpu_hw_ctx_destroy(fp->ctx_id);
+	kfree(fp);
+	file->driver_priv = NULL;
+}
+
+int virtgpu_create_context(struct drm_file *file)
+{
+	struct virtgpu_fpriv *fp = file->driver_priv;
+	int ret;
+
+	if (!virtgpu_has_virgl())
+		return 0;
+	if (!fp)
+		return -EINVAL;
+	if (fp->context_created)
+		return 0;
+	ret = virtgpu_hw_ctx_create(fp->ctx_id);
+	if (ret)
+		return ret;
+	fp->context_created = 1;
+	return 0;
+}
+
+uint32_t virtgpu_file_ctx_id(const struct drm_file *file)
+{
+	const struct virtgpu_fpriv *fp = file->driver_priv;
+
+	return fp ? fp->ctx_id : 0;
 }

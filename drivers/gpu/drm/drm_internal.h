@@ -55,6 +55,7 @@ struct drm_file
 	struct drm_pending_event **event_tail;
 	uint32_t event_space;
 	wait_queue_head_t event_wait;	/* readers and pollers of the events */
+	void *driver_priv;		/* virtio-gpu: per-file 3D context */
 };
 
 int64_t drm_ioctl(struct drm_file *file, uint32_t cmd, void *arg);
@@ -135,6 +136,8 @@ int drm_mode_dirtyfb_ioctl(struct drm_file *file, void *data);
 int drm_mode_setcrtc_ioctl(struct drm_file *file, void *data);
 int drm_mode_getresources(struct drm_file *file, void *data);
 struct drm_gem_object *drm_gem_object_lookup(struct drm_file *file, uint32_t handle);
+/* A shmem GEM object of @size bytes, rounded up to whole pages. NULL without memory. */
+struct drm_gem_object *drm_gem_create(struct drm_device *dev, uint64_t size);
 /* A new handle of @obj in @file; it takes over the caller's reference. */
 int drm_gem_handle_create(struct drm_file *file, struct drm_gem_object *obj, uint32_t *handle);
 /* @file's handle of @obj, a new one (with a reference) if it has none. */

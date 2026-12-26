@@ -30,6 +30,8 @@ drm_virtgpu_getparam 26
 drm_virtgpu_virgl 29
 drm_virtgpu_get_caps 29
 drm_virtgpu_capset 29
+drm_virtgpu_resource 32
+drm_virtgpu_resource3d 30
 epoll_close_drops_watch 25
 epoll_empty_set_waits 135
 epoll_exclusive_wakes_one 655

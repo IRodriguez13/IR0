@@ -4,17 +4,22 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: virtgpu_ioctl.c
- * Description: virtio-gpu DRM ioctls (Linux virtgpu_ioctl.c). GETPARAM and
- * GET_CAPS. Other driver commands stay EINVAL until their step lands.
+ * Description: virtio-gpu DRM ioctls (Linux virtgpu_ioctl.c). GETPARAM,
+ * GET_CAPS, MAP, RESOURCE_CREATE and RESOURCE_INFO. Other driver commands
+ * stay EINVAL until their step lands.
  */
 
 #include "virtgpu_internal.h"
 
+#include "gpu/drm/drm_internal.h"
+
 #include <drm/virtgpu_drm.h>
 #include <ir0/copy_user.h>
+#include <ir0/drm/drm_gem.h>
 #include <ir0/drm/virtgpu.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/paging.h>
 #include <stdint.h>
 
 /* Linux virtio_gpu_getparam_ioctl(): value is a userspace pointer to int. */
@@ -119,12 +124,177 @@ static int virtgpu_get_caps_ioctl(struct drm_file *file, void *data)
 	return ret;
 }
 
+/* Linux drm_gem_dumb_map_offset(): the mmap offset of the GEM object. */
+static int virtgpu_map_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_virtgpu_map *map = data;
+	struct drm_gem_object *obj;
+
+	obj = drm_gem_object_lookup(file, map->handle);
+	if (!obj)
+		return -ENOENT;
+	map->offset = obj->mmap_pgoff * PAGE_SIZE_4KB;
+	drm_gem_object_put(obj);
+	return 0;
+}
+
+/*
+ * Last GEM put of a RESOURCE_CREATE object: detach from the context that
+ * created it, unref the host resource, unpin the backing.
+ */
+static void virtgpu_bo_release(struct drm_gem_object *obj)
+{
+	struct virtgpu_bo *bo = obj->driver_private;
+
+	if (!bo)
+		return;
+	if (bo->ctx_id)
+		(void)virtgpu_hw_ctx_detach(bo->ctx_id, bo->res_handle);
+	(void)virtgpu_hw_resource_unref(bo->res_handle);
+	drm_gem_unpin_pages(obj);
+	kfree(bo);
+	obj->driver_private = NULL;
+}
+
+/*
+ * Linux virtio_gpu_resource_create_ioctl(): 3D creates the file context
+ * and a virgl resource; 2D rejects any target but PIPE_TEXTURE_2D (2).
+ * Size 0 becomes one page. The handle owns the object.
+ */
+static int virtgpu_resource_create_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_virtgpu_resource_create *rc = data;
+	struct drm_gem_object *obj;
+	struct virtgpu_bo *bo;
+	const uintptr_t *pages;
+	uint64_t size;
+	uint32_t handle = 0;
+	uint32_t res_id = 0;
+	uint32_t ctx_id = 0;
+	int virgl;
+	int ret;
+
+	virgl = virtgpu_has_virgl();
+	if (virgl)
+	{
+		ret = virtgpu_create_context(file);
+		if (ret)
+			return ret;
+		ctx_id = virtgpu_file_ctx_id(file);
+	}
+	else
+	{
+		if (rc->depth > 1)
+			return -EINVAL;
+		if (rc->nr_samples > 1)
+			return -EINVAL;
+		if (rc->last_level > 1)
+			return -EINVAL;
+		if (rc->target != 2)
+			return -EINVAL;
+		if (rc->array_size > 1)
+			return -EINVAL;
+	}
+
+	size = rc->size ? rc->size : PAGE_SIZE_4KB;
+	obj = drm_gem_create(file->dev, size);
+	if (!obj)
+		return -ENOMEM;
+
+	bo = kmalloc(sizeof(*bo));
+	if (!bo)
+	{
+		drm_gem_object_put(obj);
+		return -ENOMEM;
+	}
+
+	pages = drm_gem_pin_pages(obj);
+	if (!pages)
+	{
+		kfree(bo);
+		drm_gem_object_put(obj);
+		return -ENOMEM;
+	}
+
+	ret = virtgpu_hw_resource_create(virgl, rc->target, rc->format, rc->bind,
+					 rc->width, rc->height, rc->depth,
+					 rc->array_size, rc->last_level,
+					 rc->nr_samples, rc->flags, pages,
+					 (uint32_t)(obj->size / PAGE_SIZE_4KB),
+					 &res_id);
+	if (ret)
+	{
+		drm_gem_unpin_pages(obj);
+		kfree(bo);
+		drm_gem_object_put(obj);
+		return ret;
+	}
+
+	if (virgl)
+	{
+		ret = virtgpu_hw_ctx_attach(ctx_id, res_id);
+		if (ret)
+		{
+			(void)virtgpu_hw_resource_unref(res_id);
+			drm_gem_unpin_pages(obj);
+			kfree(bo);
+			drm_gem_object_put(obj);
+			return ret;
+		}
+		bo->ctx_id = ctx_id;
+	}
+	else
+		bo->ctx_id = 0;
+	bo->res_handle = res_id;
+	obj->driver_private = bo;
+	obj->release = virtgpu_bo_release;
+
+	ret = drm_gem_handle_create(file, obj, &handle);
+	if (ret)
+	{
+		drm_gem_object_put(obj);
+		return ret;
+	}
+	rc->res_handle = res_id;
+	rc->bo_handle = handle;
+	return 0;
+}
+
+/* Linux virtio_gpu_resource_info_ioctl(): unknown handle is ENOENT. */
+static int virtgpu_resource_info_ioctl(struct drm_file *file, void *data)
+{
+	struct drm_virtgpu_resource_info *ri = data;
+	struct drm_gem_object *obj;
+	struct virtgpu_bo *bo;
+
+	obj = drm_gem_object_lookup(file, ri->bo_handle);
+	if (!obj)
+		return -ENOENT;
+	bo = obj->driver_private;
+	if (!bo)
+	{
+		drm_gem_object_put(obj);
+		return -ENOENT;
+	}
+	ri->size = (uint32_t)obj->size;
+	ri->res_handle = bo->res_handle;
+	ri->blob_mem = 0;
+	drm_gem_object_put(obj);
+	return 0;
+}
+
 int virtgpu_drm_ioctl(struct drm_file *file, unsigned int nr, void *kdata)
 {
 	switch (nr)
 	{
+	case DRM_VIRTGPU_MAP:
+		return virtgpu_map_ioctl(file, kdata);
 	case DRM_VIRTGPU_GETPARAM:
 		return virtgpu_getparam_ioctl(file, kdata);
+	case DRM_VIRTGPU_RESOURCE_CREATE:
+		return virtgpu_resource_create_ioctl(file, kdata);
+	case DRM_VIRTGPU_RESOURCE_INFO:
+		return virtgpu_resource_info_ioctl(file, kdata);
 	case DRM_VIRTGPU_GET_CAPS:
 		return virtgpu_get_caps_ioctl(file, kdata);
 	default:

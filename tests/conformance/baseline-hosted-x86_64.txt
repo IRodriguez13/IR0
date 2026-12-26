@@ -28,6 +28,8 @@ drm_virtgpu_getparam TCONF  # hosted has no GPU
 drm_virtgpu_virgl TCONF  # hosted has no GPU
 drm_virtgpu_get_caps TCONF  # hosted has no GPU
 drm_virtgpu_capset TCONF  # hosted has no GPU
+drm_virtgpu_resource TCONF  # hosted has no GPU
+drm_virtgpu_resource3d TCONF  # hosted has no GPU
 drm_bochs_vga TCONF  # hosted has no GPU
 drm_bochs_flush_rate TCONF  # hosted has no GPU
 fs_sys_class_device_links TCONF  # hosted has no framebuffer

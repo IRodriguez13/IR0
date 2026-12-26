@@ -13,6 +13,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stddef.h>
 
 struct drm_file;
 
@@ -43,6 +44,39 @@ uint32_t virtgpu_capset_id_mask(void);
  * virtqueue driver. Returns the byte count or -errno.
  */
 int virtgpu_hw_get_capset(uint32_t id, uint32_t version, void *dst, uint32_t len);
+
+/*
+ * virtgpu_file_open / virtgpu_file_close - A 3D context id for this open
+ * (Linux virtio_gpu_driver_open/postclose()). 2D devices do nothing.
+ */
+int virtgpu_file_open(struct drm_file *file);
+void virtgpu_file_close(struct drm_file *file);
+
+/*
+ * virtgpu_create_context - CTX_CREATE on first 3D use of @file (Linux
+ * virtio_gpu_create_context()). 0 if the device is 2D or the context exists.
+ */
+int virtgpu_create_context(struct drm_file *file);
+
+/* The context id of @file, or 0 when it has none. */
+uint32_t virtgpu_file_ctx_id(const struct drm_file *file);
+
+/*
+ * Hardware commands (Rust virtqueue). Each waits for the host response.
+ * resource_create allocates an id, CREATE_2D or CREATE_3D, and
+ * ATTACH_BACKING of @pages. 0 or -errno.
+ */
+int virtgpu_hw_ctx_create(uint32_t ctx_id);
+int virtgpu_hw_ctx_destroy(uint32_t ctx_id);
+int virtgpu_hw_ctx_attach(uint32_t ctx_id, uint32_t res_id);
+int virtgpu_hw_ctx_detach(uint32_t ctx_id, uint32_t res_id);
+int virtgpu_hw_resource_unref(uint32_t res_id);
+int virtgpu_hw_resource_create(int virgl, uint32_t target, uint32_t format,
+			       uint32_t bind, uint32_t width, uint32_t height,
+			       uint32_t depth, uint32_t array_size,
+			       uint32_t last_level, uint32_t nr_samples,
+			       uint32_t flags, const uintptr_t *pages,
+			       uint32_t npages, uint32_t *res_id);
 
 /*
  * virtgpu_drm_ioctl - Driver command @nr (DRM_COMMAND_BASE + nr) on @file.

@@ -12,11 +12,18 @@
 #include "drm_internal.h"
 
 #include <ir0/devfs.h>
+#include <ir0/drm/virtgpu.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
 #include <ir0/device.h>
 #include <string.h>
+
+static int drm_is_virtgpu(const struct drm_device *dev)
+{
+	return dev->driver && dev->driver->name &&
+	       strcmp(dev->driver->name, "virtio_gpu") == 0;
+}
 
 #define DRM_MAJOR 226
 #define DRM_MAX_CARDS 4
@@ -44,6 +51,16 @@ static int drm_open(struct file *f)
 		return -ENOMEM;
 	file->dev = dev;
 	drm_file_events_init(file);
+	if (drm_is_virtgpu(dev))
+	{
+		int ret = virtgpu_file_open(file);
+
+		if (ret)
+		{
+			kfree(file);
+			return ret;
+		}
+	}
 	f->private_data = file;
 	dev->open_count++;
 	return 0;
@@ -92,6 +109,8 @@ static void drm_release(struct file *f)
 	drm_fb_release(f->private_data);
 	drm_property_release(f->private_data);
 	drm_gem_release(f->private_data);
+	if (drm_is_virtgpu(dev))
+		virtgpu_file_close(f->private_data);
 	kfree(f->private_data);
 	f->private_data = NULL;
 	/* The last close gives the screen back to the console (Linux lastclose). */

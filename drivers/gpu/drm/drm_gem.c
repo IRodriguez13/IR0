@@ -66,6 +66,8 @@ void drm_gem_object_put(struct drm_gem_object *obj)
 	mutex_unlock(&drm_gem_lock);
 	if (!last)
 		return;
+	if (obj->release)
+		obj->release(obj);
 	/* Mappings hold the shmem file themselves; the pages go with it. */
 	fput(obj->filp);
 	kfree(obj);
@@ -114,7 +116,7 @@ void drm_gem_unpin_pages(struct drm_gem_object *obj)
 	mutex_unlock(&drm_gem_lock);
 }
 
-static struct drm_gem_object *drm_gem_create(struct drm_device *dev, uint64_t size)
+struct drm_gem_object *drm_gem_create(struct drm_device *dev, uint64_t size)
 {
 	struct drm_gem_object *obj;
 

@@ -2061,3 +2061,166 @@ int drm_virtgpu_capset(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+#define DRM_VIRTGPU_MAP 0x01
+#define DRM_VIRTGPU_RESOURCE_CREATE 0x04
+#define DRM_VIRTGPU_RESOURCE_INFO 0x05
+/* Mesa p_defines.h / virgl_hw.h */
+#define PIPE_TEXTURE_2D 2
+#define PIPE_BIND_RENDER_TARGET 2
+#define VIRGL_FORMAT_B8G8R8X8_UNORM 2
+
+struct drm_virtgpu_map
+{
+	unsigned long long offset;
+	unsigned int handle;
+	unsigned int pad;
+};
+
+struct drm_virtgpu_resource_create
+{
+	unsigned int target, format, bind, width, height, depth;
+	unsigned int array_size, last_level, nr_samples, flags;
+	unsigned int bo_handle, res_handle, size, stride;
+};
+
+struct drm_virtgpu_resource_info
+{
+	unsigned int bo_handle, res_handle, size, blob_mem;
+};
+
+#define DRM_IOCTL_VIRTGPU_MAP \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_MAP, \
+	      struct drm_virtgpu_map)
+#define DRM_IOCTL_VIRTGPU_RESOURCE_CREATE \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_RESOURCE_CREATE, \
+	      struct drm_virtgpu_resource_create)
+#define DRM_IOCTL_VIRTGPU_RESOURCE_INFO \
+	_IOWR(DRM_IOCTL_BASE, DRM_COMMAND_BASE + DRM_VIRTGPU_RESOURCE_INFO, \
+	      struct drm_virtgpu_resource_info)
+
+/* Fill a 64x64 B8G8R8X8 texture the way Mesa's virgl winsys does. */
+static void virtgpu_fill_texture(struct drm_virtgpu_resource_create *rc)
+{
+	rc->target = PIPE_TEXTURE_2D;
+	rc->format = VIRGL_FORMAT_B8G8R8X8_UNORM;
+	rc->bind = PIPE_BIND_RENDER_TARGET;
+	rc->width = 64;
+	rc->height = 64;
+	rc->depth = 1;
+	rc->array_size = 1;
+	rc->last_level = 0;
+	rc->nr_samples = 0;
+	rc->stride = 64 * 4;
+	rc->size = 64 * 64 * 4;
+}
+
+/*
+ * RESOURCE_CREATE, RESOURCE_INFO and MAP on the 2D guest. Linux still
+ * creates a 2D resource when virgl is off, but rejects a 3D target
+ * (virtio_gpu_resource_create_ioctl(): target != 2 is EINVAL). An unknown
+ * handle is ENOENT (resource_info and map).
+ */
+int drm_virtgpu_resource(void)
+{
+	struct drm_virtgpu_resource_create rc = { 0 };
+	struct drm_virtgpu_resource_info info = { 0 };
+	struct drm_virtgpu_map map = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	unsigned int *px;
+	long fd = drm_open_virtio_render();
+	long r;
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+
+	virtgpu_fill_texture(&rc);
+	rc.target = 1;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), EINVAL);
+
+	virtgpu_fill_texture(&rc);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), 0);
+	CHECK(rc.bo_handle != 0 && rc.res_handle != 0);
+
+	info.bo_handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info), 0);
+	CHECK(info.res_handle == rc.res_handle);
+	CHECK(info.size >= rc.size);
+
+	map.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_MAP, &map), 0);
+	CHECK(map.offset != 0 && (map.offset & 4095) == 0);
+	r = S6(SYS_mmap, 0, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map.offset);
+	CHECK(r > 0 && (r & 4095) == 0);
+	px = (unsigned int *)r;
+	px[0] = 0x00aabbcc;
+	CHECK(px[0] == 0x00aabbcc);
+	EXPECT(S2(SYS_munmap, px, info.size), 0);
+
+	info.bo_handle = 0x7fffffff;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info), ENOENT);
+	map.handle = 0x7fffffff;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_MAP, &map), ENOENT);
+
+	gclose.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	info.bo_handle = rc.bo_handle;
+	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info), ENOENT);
+
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * The same create/map/close on a 3D device: RESOURCE_CREATE opens the
+ * file's virgl context (Linux virtio_gpu_create_context()). A 2D device
+ * has 3D_FEATURES 0, so this case is TCONF there.
+ */
+int drm_virtgpu_resource3d(void)
+{
+	struct drm_virtgpu_getparam p = { 0 };
+	struct drm_virtgpu_resource_create rc = { 0 };
+	struct drm_virtgpu_resource_info info = { 0 };
+	struct drm_virtgpu_map map = { 0 };
+	struct drm_gem_close gclose = { 0 };
+	unsigned int *px;
+	int value = -1;
+	long fd = drm_open_virtio_render();
+	long r;
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	p.param = VIRTGPU_PARAM_3D_FEATURES;
+	p.value = (unsigned long)&value;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GETPARAM, &p), 0);
+	if (value == 0)
+	{
+		EXPECT(S1(SYS_close, fd), 0);
+		return CONF_TCONF;
+	}
+
+	virtgpu_fill_texture(&rc);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &rc), 0);
+	CHECK(rc.bo_handle != 0 && rc.res_handle != 0);
+
+	info.bo_handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info), 0);
+	CHECK(info.res_handle == rc.res_handle);
+	CHECK(info.size >= rc.size);
+
+	map.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_MAP, &map), 0);
+	r = S6(SYS_mmap, 0, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map.offset);
+	CHECK(r > 0);
+	px = (unsigned int *)r;
+	px[0] = 0x00112233;
+	CHECK(px[0] == 0x00112233);
+	EXPECT(S2(SYS_munmap, px, info.size), 0);
+
+	gclose.handle = rc.bo_handle;
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_GEM_CLOSE, &gclose), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
