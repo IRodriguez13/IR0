@@ -15,7 +15,6 @@
  */
 
 #include <fs/vfs.h>
-#include <ir0/capability.h>
 #include <ir0/cgroup.h>
 #include <ir0/cred.h>
 #include <ir0/errno.h>
@@ -35,6 +34,10 @@
 
 /* Room for one pid and its newline in a list of tasks. */
 #define CGROUP_PID_TEXT 12
+
+static int cgroup_may_write(const char *dir);
+static int cgroup_attach_permissions(const char *dst_path, unsigned int src,
+				     unsigned int dst);
 
 /* Where the hierarchy is mounted (the VFS lock serializes every use). */
 static char cgroup_mounts[CGROUP_MOUNTS_MAX][VFS_PATH_MAX];
@@ -217,16 +220,17 @@ static int cgroup_parse_pid(const char *data, size_t len, pid_t *pid)
 
 /*
  * Linux __cgroup_procs_write(): the process of @pid (0: the writer) moves to
- * @group whole. It takes write permission on the cgroup.procs of the groups
- * above both, which are uid 0's: that user or CAP_DAC_OVERRIDE. A process of
- * the caller's own effective user may move too. cgroup.threads moves no task: one can only "move" to the domain it is
- * in (Linux EOPNOTSUPP between domain groups).
+ * @group whole. The destination file takes MAY_WRITE (the VFS already checked
+ * that at open; IR0 has no f_cred, so the write checks it again with the
+ * current credentials). Then cgroup_attach_permissions() takes MAY_WRITE on
+ * the common ancestor of the target's cgroup and @group
+ * (cgroup_procs_write_permission()). cgroup.threads moves no task: one can
+ * only "move" to the domain it is in (Linux EOPNOTSUPP between domain groups).
  */
-static int cgroup_tasks_store(unsigned int group, int threads, const char *data,
-			      size_t len)
+static int cgroup_tasks_store(const char *path, unsigned int group, int threads,
+			      const char *data, size_t len)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
-	uid_t euid = cred ? cred->euid : ROOT_UID;
 	process_t *target;
 	process_t *p;
 	uint64_t flags;
@@ -242,10 +246,13 @@ static int cgroup_tasks_store(unsigned int group, int threads, const char *data,
 	if (!target)
 		return -ESRCH;
 	tgid = target->tgid;
-	if (euid != ROOT_UID && !capable(CAP_DAC_OVERRIDE) &&
-	    euid != target->euid)
-		ret = -EACCES;
-	else if (threads)
+	if (!cred)
+		ret = -ESRCH;
+	else
+		ret = vfs_permission(path, ACCESS_WRITE, cred);
+	if (ret == 0)
+		ret = cgroup_attach_permissions(path, target->cgroup, group);
+	if (ret == 0 && threads)
 		ret = target->cgroup == group ? 0 : -EOPNOTSUPP;
 	put_task_struct(target);
 	if (ret || threads)
@@ -321,7 +328,8 @@ static int cgroup_write(const char *path, const void *buf, size_t count, size_t 
 		return ret;
 	ret = cgroup_node_tasks(rel, len, &threads);
 	if (ret >= 0)
-		ret = cgroup_tasks_store((unsigned int)ret, threads, buf, count);
+		ret = cgroup_tasks_store(path, (unsigned int)ret, threads, buf,
+					 count);
 	else if (ret == -ENOMSG)
 		ret = cgroup_node_store(rel, len, buf, count);
 	if (ret == 0)
@@ -511,9 +519,12 @@ static int cgroup_group_dir(const char *dst_path, unsigned int group, char *out,
 
 /*
  * Linux cgroup_attach_permissions(): MAY_WRITE on the common ancestor of
- * the caller's cgroup and @dst. IR0 has one hierarchy and no ns-delegate.
+ * @src and @dst. IR0 has one hierarchy and no ns-delegate. The write of
+ * cgroup.procs uses the target task's cgroup as @src; CLONE_INTO_CGROUP
+ * uses the caller's.
  */
-static int cgroup_attach_permissions(const char *dst_path, unsigned int dst)
+static int cgroup_attach_permissions(const char *dst_path, unsigned int src,
+				     unsigned int dst)
 {
 	char src_dir[VFS_PATH_MAX];
 	char dst_dir[VFS_PATH_MAX];
@@ -522,12 +533,9 @@ static int cgroup_attach_permissions(const char *dst_path, unsigned int dst)
 	const char *b;
 	size_t i = 0;
 	size_t last = 0;
-	process_t *cur = process_get_current();
 	int ret;
 
-	if (!cur)
-		return -ESRCH;
-	ret = cgroup_group_dir(dst_path, cur->cgroup, src_dir, sizeof(src_dir));
+	ret = cgroup_group_dir(dst_path, src, src_dir, sizeof(src_dir));
 	if (ret)
 		return ret;
 	ret = cgroup_group_dir(dst_path, dst, dst_dir, sizeof(dst_dir));
@@ -595,7 +603,7 @@ int cgroup_clone_into_begin(int fd)
 	ret = cgroup_may_write(dir);
 	if (ret)
 		return ret;
-	ret = cgroup_attach_permissions(dir, (unsigned int)group);
+	ret = cgroup_attach_permissions(dir, cur->cgroup, (unsigned int)group);
 	if (ret)
 		return ret;
 	cur->cgroup_into = (uint16_t)(group + 1);
