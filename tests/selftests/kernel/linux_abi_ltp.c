@@ -1815,6 +1815,7 @@ int ltp_capget_capset(void)
 #define AMB_CLEAR_ALL 4
 #define SECBIT_NO_CAP_AMBIENT_RAISE_ 0x40
 #define CAP_SETPCAP_ 8
+#define CAP_SETUID_ 7
 #define CAPS3 (1UL << CAP_NET_RAW_ | 1UL << CAP_NET_BIND_ | 1UL << CAP_SETPCAP_)
 
 static long ambient(long op, long cap)
@@ -1850,7 +1851,14 @@ int ltp_prctl_caps(void)
 	EXPECT_ERR(ambient(AMB_IS_SET, -1), EINVAL);
 	EXPECT_ERR(ambient(-1, 0), EINVAL);
 
-	EXPECT(cap_set(CAPS3, CAPS3, CAPS3), 0);
+	/*
+	 * Keep CAP_SETUID: setresuid(2) to a new uid needs it, and uid 0
+	 * without that capability is EPERM (setresuid(2), Linux
+	 * kernel/sys.c __sys_setresuid). A dropped capability cannot be
+	 * raised again.
+	 */
+	EXPECT(cap_set(CAPS3 | (1UL << CAP_SETUID_),
+		       CAPS3 | (1UL << CAP_SETUID_), CAPS3), 0);
 	EXPECT(S2(SYS_prctl, PR_SET_SECUREBITS_, SECBIT_NO_CAP_AMBIENT_RAISE_), 0);
 	EXPECT_ERR(ambient(AMB_RAISE, CAP_NET_BIND_), EPERM);
 	EXPECT(S2(SYS_prctl, PR_SET_SECUREBITS_, 0), 0);
