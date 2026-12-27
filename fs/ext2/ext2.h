@@ -213,6 +213,8 @@ int ext2_dir_set_parent(struct ext2_vol *v, uint32_t dir, uint32_t parent);
 int ext2_dir_empty(struct ext2_vol *v, uint32_t dir);
 int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 		  int max);
+/* Drop the in-memory directory indexes of @v. The volume is going away. */
+void ext2_dir_cache_free(struct ext2_vol *v);
 
 /* namei.c */
 extern struct vfs_ops ext2_ops;

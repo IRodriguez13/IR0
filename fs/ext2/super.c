@@ -258,6 +258,7 @@ static int ext2_read_super(struct ext2_vol *v)
 
 static void ext2_vol_free(struct ext2_vol *v)
 {
+	ext2_dir_cache_free(v);
 	kfree(v->group);
 	kfree(v);
 }

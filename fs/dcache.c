@@ -20,9 +20,9 @@
 #include <stdint.h>
 #include <string.h>
 
-#define DCACHE_BUCKETS 256
+#define DCACHE_BUCKETS 1024
 /* Hashed dentries kept before the least recently used unused one goes. */
-#define DCACHE_MAX 2048
+#define DCACHE_MAX 8192
 /* How far from the LRU tail d_add() looks for an unused dentry. */
 #define DCACHE_SCAN 32
 

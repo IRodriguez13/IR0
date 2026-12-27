@@ -16,7 +16,44 @@
 
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/rbtree.h>
 #include <string.h>
+
+/*
+ * In-memory index of one directory. The on-disk hashed index is not kept
+ * (a change clears EXT2_INDEX_FL), so a lookup used to scan every block.
+ * The names sit in an rb tree; the array keeps the order getdents walks.
+ * A directory past DIR_INDEX_MAX is not indexed and is scanned as before.
+ */
+#define DIR_INDEX_SLOTS 8
+#define DIR_INDEX_MAX 8192
+
+struct dir_name
+{
+	struct rb_node rb;
+	uint32_t ino;
+	uint8_t type;
+	char name[];
+};
+
+struct dir_index
+{
+	uint32_t ino;
+	int count;
+	int cap;
+	struct dir_name **names;
+	struct rb_root by_name;
+};
+
+struct vol_dirs
+{
+	struct ext2_vol *vol;
+	struct vol_dirs *next;
+	unsigned clock;
+	struct dir_index slot[DIR_INDEX_SLOTS];
+};
+
+static struct vol_dirs *vol_dirs;
 
 #define EXT2_DIRENT_HEAD ((uint32_t)sizeof(struct ext2_dirent))
 
@@ -151,14 +188,233 @@ static void ext2_entry_set(struct ext2_vol *v, struct ext2_dirent *de,
 	memcpy(de->name, name, len);
 }
 
+static int dir_name_cmp(const char *name, size_t len, const struct dir_name *ent)
+{
+	size_t n = strlen(ent->name);
+	int cmp = memcmp(name, ent->name, len < n ? len : n);
+
+	if (cmp != 0)
+		return cmp;
+	return len < n ? -1 : len > n;
+}
+
+static struct dir_name *dir_name_find(const struct dir_index *idx,
+				      const char *name, size_t len)
+{
+	struct rb_node *node = idx->by_name.rb_node;
+
+	while (node)
+	{
+		struct dir_name *ent = rb_entry(node, struct dir_name, rb);
+		int cmp = dir_name_cmp(name, len, ent);
+
+		if (cmp == 0)
+			return ent;
+		node = cmp < 0 ? node->rb_left : node->rb_right;
+	}
+	return NULL;
+}
+
+static void dir_name_insert(struct dir_index *idx, struct dir_name *ent)
+{
+	struct rb_node **link = &idx->by_name.rb_node;
+	struct rb_node *parent = NULL;
+
+	while (*link)
+	{
+		struct dir_name *at = rb_entry(*link, struct dir_name, rb);
+
+		parent = *link;
+		link = dir_name_cmp(ent->name, strlen(ent->name), at) < 0 ?
+		       &(*link)->rb_left : &(*link)->rb_right;
+	}
+	rb_link_node(&ent->rb, parent, link);
+	rb_insert(&ent->rb, &idx->by_name);
+}
+
+static void dir_index_drop(struct dir_index *idx)
+{
+	int i;
+
+	for (i = 0; i < idx->count; i++)
+		kfree(idx->names[i]);
+	kfree(idx->names);
+	idx->names = NULL;
+	idx->count = 0;
+	idx->cap = 0;
+	idx->ino = 0;
+	idx->by_name.rb_node = NULL;
+}
+
+/* Room for one more name. The nodes already in the tree do not move. */
+static int dir_index_room(struct dir_index *idx)
+{
+	struct dir_name **grown;
+	int cap = idx->cap ? idx->cap * 2 : 16;
+	int i;
+
+	if (idx->count < idx->cap)
+		return 0;
+	grown = kmalloc((size_t)cap * sizeof(*grown));
+	if (!grown)
+		return -ENOMEM;
+	for (i = 0; i < idx->count; i++)
+		grown[i] = idx->names[i];
+	kfree(idx->names);
+	idx->names = grown;
+	idx->cap = cap;
+	return 0;
+}
+
+static struct vol_dirs *vol_dirs_of(struct ext2_vol *v, int create)
+{
+	struct vol_dirs *dirs;
+
+	for (dirs = vol_dirs; dirs; dirs = dirs->next)
+	{
+		if (dirs->vol == v)
+			return dirs;
+	}
+	if (!create)
+		return NULL;
+	dirs = kcalloc(1, sizeof(*dirs));
+	if (!dirs)
+		return NULL;
+	dirs->vol = v;
+	dirs->next = vol_dirs;
+	vol_dirs = dirs;
+	return dirs;
+}
+
+static struct dir_index *dir_index_slot(struct vol_dirs *dirs, uint32_t ino)
+{
+	unsigned i;
+
+	for (i = 0; i < DIR_INDEX_SLOTS; i++)
+	{
+		if (dirs->slot[i].ino == ino)
+			return &dirs->slot[i];
+	}
+	return NULL;
+}
+
+/* The index of @dir, built by one scan. NULL: scan the disk, as before. */
+static struct dir_index *dir_index_get(struct ext2_vol *v, uint32_t dir)
+{
+	struct vol_dirs *dirs = vol_dirs_of(v, 1);
+	struct dir_index *idx;
+	struct ext2_dir d;
+	uint32_t index;
+	int ret;
+
+	if (!dirs)
+		return NULL;
+	idx = dir_index_slot(dirs, dir);
+	if (idx)
+		return idx;
+	idx = &dirs->slot[dirs->clock++ % DIR_INDEX_SLOTS];
+	dir_index_drop(idx);
+	ret = ext2_dir_open(v, dir, &d);
+	for (index = 0; ret == 0 && index < d.blocks; index++)
+	{
+		uint32_t off;
+
+		ret = ext2_dir_load(v, &d, index);
+		for (off = 0; ret == 0 && off < v->block_size;
+		     off += ext2_entry(&d, off)->rec_len)
+		{
+			const struct ext2_dirent *de = ext2_entry(&d, off);
+			struct dir_name *ent;
+
+			if (de->inode == 0)
+				continue;
+			if (idx->count == DIR_INDEX_MAX)
+			{
+				ret = -E2BIG;
+				break;
+			}
+			ret = dir_index_room(idx);
+			if (ret != 0)
+				break;
+			ent = kmalloc(sizeof(*ent) + de->name_len + 1);
+			if (!ent)
+			{
+				ret = -ENOMEM;
+				break;
+			}
+			memcpy(ent->name, de->name, de->name_len);
+			ent->name[de->name_len] = '\0';
+			ent->ino = de->inode;
+			ent->type = ext2_entry_dtype(v, de);
+			idx->names[idx->count++] = ent;
+			if (!dir_name_find(idx, ent->name, de->name_len))
+				dir_name_insert(idx, ent);
+		}
+	}
+	ext2_dir_close(&d);
+	if (ret != 0)
+	{
+		dir_index_drop(idx);
+		return NULL;
+	}
+	idx->ino = dir;
+	return idx;
+}
+
+static void dir_index_forget(struct ext2_vol *v, uint32_t dir)
+{
+	struct vol_dirs *dirs = vol_dirs_of(v, 0);
+	struct dir_index *idx;
+
+	if (!dirs)
+		return;
+	idx = dir_index_slot(dirs, dir);
+	if (idx)
+		dir_index_drop(idx);
+}
+
+void ext2_dir_cache_free(struct ext2_vol *v)
+{
+	struct vol_dirs **link = &vol_dirs;
+
+	while (*link)
+	{
+		struct vol_dirs *dirs = *link;
+		unsigned i;
+
+		if (dirs->vol != v)
+		{
+			link = &dirs->next;
+			continue;
+		}
+		for (i = 0; i < DIR_INDEX_SLOTS; i++)
+			dir_index_drop(&dirs->slot[i]);
+		*link = dirs->next;
+		kfree(dirs);
+		return;
+	}
+}
+
 int ext2_dir_find(struct ext2_vol *v, uint32_t dir, const char *name,
 		  size_t len, uint32_t *ino)
 {
+	struct dir_index *idx = dir_index_get(v, dir);
 	struct ext2_dir d;
 	uint32_t index;
 	uint32_t off;
-	int ret = ext2_dir_open(v, dir, &d);
+	int ret;
 
+	if (idx)
+	{
+		struct dir_name *ent = dir_name_find(idx, name, len);
+
+		if (!ent)
+			return -ENOENT;
+		*ino = ent->ino;
+		return 0;
+	}
+
+	ret = ext2_dir_open(v, dir, &d);
 	for (index = 0; ret == 0 && index < d.blocks; index++)
 	{
 		ret = ext2_dir_load(v, &d, index);
@@ -214,6 +470,8 @@ int ext2_dir_add(struct ext2_vol *v, uint32_t dir, const char *name,
 		{
 			ret = ext2_dir_store(v, &d);
 			ext2_dir_close(&d);
+			if (ret == 0)
+				dir_index_forget(v, dir);
 			return ret;
 		}
 	}
@@ -228,6 +486,8 @@ int ext2_dir_add(struct ext2_vol *v, uint32_t dir, const char *name,
 		ret = ext2_dir_store(v, &d);
 	}
 	ext2_dir_close(&d);
+	if (ret == 0)
+		dir_index_forget(v, dir);
 	return ret;
 }
 
@@ -259,6 +519,8 @@ int ext2_dir_remove(struct ext2_vol *v, uint32_t dir, const char *name)
 			de->inode = 0;
 			ret = ext2_dir_store(v, &d);
 			ext2_dir_close(&d);
+			if (ret == 0)
+				dir_index_forget(v, dir);
 			return ret;
 		}
 	}
@@ -310,6 +572,8 @@ int ext2_dir_set_parent(struct ext2_vol *v, uint32_t dir, uint32_t parent)
 			continue;
 		ext2_entry(&d, off)->inode = parent;
 		ret = ext2_dir_store(v, &d);
+		if (ret == 0)
+			dir_index_forget(v, dir);
 		break;
 	}
 	ext2_dir_close(&d);
@@ -343,11 +607,30 @@ int ext2_dir_empty(struct ext2_vol *v, uint32_t dir)
 int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 		  int max)
 {
+	struct dir_index *idx = dir_index_get(v, dir);
 	struct ext2_dir d;
 	uint32_t index;
 	uint32_t off;
 	int count = 0;
-	int ret = ext2_dir_open(v, dir, &d);
+	int ret;
+
+	if (idx)
+	{
+		int i;
+
+		for (i = 0; i < idx->count && count < max; i++)
+		{
+			const struct dir_name *ent = idx->names[i];
+
+			memcpy(entries[count].name, ent->name, strlen(ent->name) + 1);
+			entries[count].type = ent->type;
+			entries[count].ino = ent->ino;
+			count++;
+		}
+		return count;
+	}
+
+	ret = ext2_dir_open(v, dir, &d);
 
 	for (index = 0; ret == 0 && index < d.blocks && count < max; index++)
 	{
