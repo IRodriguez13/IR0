@@ -2952,7 +2952,8 @@ int procfs_pid_fdinfo(void)
 	rt_cat(line, sizeof(line), "tfd: ");
 	rt_cat(line, sizeof(line), efd < 10 ? "       " : "      ");
 	rt_catn(line, sizeof(line), efd);
-	rt_cat(line, sizeof(line), " events:        1 data:             1234");
+	/* epoll_ctl ADD stores EPOLLIN|EPOLLERR|EPOLLHUP, as Linux does. */
+	rt_cat(line, sizeof(line), " events:       19 data:             1234");
 	CHECK(has_line(g_buf, line));
 	OK(sfd, S4(SYS_signalfd4, -1, &mask, sizeof(mask), 0));
 	CHECK(slurp_fdinfo(sfd) > 0);
