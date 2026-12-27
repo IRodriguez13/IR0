@@ -823,8 +823,10 @@ int timerfd_blocking_read(void)
 	OK(tfd, S2(SYS_timerfd_create, CLOCK_MONOTONIC, 0));
 	memset(&its, 0, sizeof(its));
 	its.it_value.tv_nsec = 30 * 1000000L;
-	EXPECT(S4(SYS_timerfd_settime, tfd, 0, &its, 0), 0);
+	/* The interval starts at settime. Sampling after it lets a delay
+	 * between the two syscalls make a full wait look shorter than 30 ms. */
 	t0 = rt_now_ms();
+	EXPECT(S4(SYS_timerfd_settime, tfd, 0, &its, 0), 0);
 	EXPECT(S3(SYS_read, tfd, &n, sizeof(n)), (long)sizeof(n));
 	r = rt_now_ms() - t0;
 	rt_diag("waited_ms", r);
