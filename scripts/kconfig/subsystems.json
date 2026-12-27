@@ -217,7 +217,7 @@
       "architectures": ["x86-64"],
       "files": {
         "x86-64": [
-          "sound/sound_blaster.c",
+          "drivers/sound/sound_blaster.c",
           "drivers/dma/dma.c"
         ],
         "arm32": []
@@ -231,7 +231,7 @@
       "architectures": ["x86-64"],
       "files": {
         "x86-64": [
-          "sound/adlib.c"
+          "drivers/sound/adlib.c"
         ],
         "arm32": []
       },

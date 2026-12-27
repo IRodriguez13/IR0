@@ -7,9 +7,9 @@
  * Description: The audio driver probe loop.
  *
  * Adding an audio device: implement struct audio_device_ops in
- * sound/<card>.c, export one const struct audio_driver from it (declared in
+ * drivers/sound/<card>.c, export one const struct audio_driver from it (declared in
  * audio_drivers.h), and list it in the platform's table
- * (audio_drivers_<platform>.c). Nothing outside sound/ changes.
+ * (audio_drivers_<platform>.c). Nothing outside drivers/sound/ changes.
  */
 
 #include "audio_drivers.h"

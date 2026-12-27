@@ -123,7 +123,7 @@ int ir0_block_partition_name(char *buf, size_t len, const char *disk,
 
 /*
  * A disk of /dev, or a partition of it: driver_data of its node. bdev_fops
- * are the operations of its open files (block/bdev_file.c).
+ * are the operations of its open files (drivers/block/bdev_file.c).
  */
 struct bdev_node
 {

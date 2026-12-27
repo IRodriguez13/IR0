@@ -363,10 +363,10 @@ test_utsname_abi.o: test_utsname_abi.c \
 host_pipe.o: $(KERNEL_ROOT)/fs/pipe.c
 	$(CC) $(KERNEL_CFLAGS) -DIR0_DEBUG_PROC=0 -c -o $@ $<
 
-host_blockdev.o: $(KERNEL_ROOT)/block/blockdev.c
+host_blockdev.o: $(KERNEL_ROOT)/drivers/block/blockdev.c
 	$(CC) $(KERNEL_CFLAGS) -DTEST_HOST -c -o $@ $<
 
-host_genhd.o: $(KERNEL_ROOT)/block/genhd.c
+host_genhd.o: $(KERNEL_ROOT)/drivers/block/genhd.c
 	$(CC) $(KERNEL_CFLAGS) -DTEST_HOST -c -o $@ $<
 
 host_arch_irq_stub.o: host_arch_irq_stub.c

@@ -36,10 +36,10 @@ endif
 # Sound Blaster 16 + Adlib OPL2 + ISA DMA
 ifneq ($(CONFIG_ENABLE_SOUND),n)
 PLATFORM_OBJS += \
-	sound/audio_drivers.o \
-	sound/audio_drivers_pc.o \
-	sound/sound_blaster.o \
-	sound/adlib.o \
+	drivers/sound/audio_drivers.o \
+	drivers/sound/audio_drivers_pc.o \
+	drivers/sound/sound_blaster.o \
+	drivers/sound/adlib.o \
 	drivers/dma/dma.o
 endif
 

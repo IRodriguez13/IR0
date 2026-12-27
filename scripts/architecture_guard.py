@@ -1906,7 +1906,7 @@ IRQ_ENTRY_DRIVER_CALL_RE = re.compile(
 )
 
 IRQ_ENTRY_DRIVER_INCLUDE_RE = re.compile(
-    r"#\s*include\s*<(drivers/(?:timer|input|net|storage)/|sound/|"
+    r"#\s*include\s*<(drivers/(?:timer|input|net|storage)/|drivers/sound/|"
     r"interrupt/keyboard\.h|ir0/input_backend\.h|ir0/sound_blaster\.h|"
     r"ir0/clock\.h)"
 )

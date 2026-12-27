@@ -5,7 +5,7 @@
  *
  * File: audio_drivers.h
  * Description: Audio driver table entry, shared by the drivers and the
- * platform table. Private to sound/.
+ * platform table. Private to drivers/sound/.
  */
 
 #pragma once

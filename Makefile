@@ -206,7 +206,7 @@ endif
 CONSOLE_BACKEND_OBJ := drivers/tty/console_backend.o
 MM_PORT_OBJ := mm/alloc/mm_port.o
 FB_DRIVERS_OBJ := drivers/video/fb_drivers.o
-AUDIO_BACKEND_OBJ := sound/audio.o
+AUDIO_BACKEND_OBJ := drivers/sound/audio.o
 
 ifeq ($(CONFIG_KTM),y)
 ifeq ($(CONFIG_KTM_CONSOLE_MOCK),y)
@@ -765,10 +765,10 @@ LIB_OBJS = \
     drivers/input/keymap.o \
     fs/utimens.o \
     fs/mount_prefix.o \
-    block/blockdev.o \
-    block/genhd.o \
-    block/buffer.o \
-    block/bdev_file.o \
+    drivers/block/blockdev.o \
+    drivers/block/genhd.o \
+    drivers/block/buffer.o \
+    drivers/block/bdev_file.o \
     $(MM_PORT_OBJ) \
     ktm/process_introspect.o \
     drivers/rtc/rtc_calendar.o \
@@ -853,7 +853,7 @@ FS_OBJS = \
     fs/devfs.o \
     fs/devfs_char.o \
     fs/devfs_audio.o \
-    sound/audio_chrdev.o \
+    drivers/sound/audio_chrdev.o \
     fs/devfs_fb.o \
     fs/devfs_bluetooth.o \
     fs/devfs_block.o \
