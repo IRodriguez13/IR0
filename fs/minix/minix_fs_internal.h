@@ -72,6 +72,16 @@ int minix_fs_readlink(const char *path, char *buf, size_t buflen);
 int minix_fs_rename(const char *oldpath, const char *newpath);
 int minix_truncate(const char *path, size_t length);
 int minix_fs_readdir(const char *path, struct vfs_dirent *entries, int max_entries);
+int minix_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max);
+int minix_imkdir(struct inode *dir, const char *name, mode_t mode);
+int minix_iunlink(struct inode *dir, const char *name);
+int minix_irmdir(struct inode *dir, const char *name);
+int minix_irename(struct inode *old_dir, const char *old_name,
+		  struct inode *new_dir, const char *new_name);
+int minix_icreate(struct inode *dir, const char *name, mode_t mode);
+int minix_imknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev);
+int minix_isymlink(struct inode *dir, const char *name, const char *target);
+int minix_ireadlink(struct inode *inode, char *buf, size_t buflen);
 int minix_fs_read_file_wrapper(const char *path, void *buf, size_t count,
                                size_t *read_count, off_t offset);
 int minix_fs_write_file_wrapper(const char *path, const void *buf, size_t count,

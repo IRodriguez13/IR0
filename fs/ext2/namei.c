@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: namei.c
- * Description: ext2 names, and the operations the VFS calls
+ * Description: ext2 names the VFS calls by path
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -112,7 +112,7 @@ static int ext2_change_links(struct ext2_vol *v, uint32_t ino, int delta)
  * A new file of @mode with @nlink links and no name, near directory
  * @parent. @rdev is the number of a device, @target what a symlink holds.
  */
-static int ext2_new_inode(struct ext2_vol *v, uint32_t parent, mode_t mode,
+int ext2_new_inode(struct ext2_vol *v, uint32_t parent, mode_t mode,
 			  uint16_t nlink, dev_t rdev, const char *target,
 			  uint32_t *out)
 {
@@ -158,17 +158,15 @@ static int ext2_new_inode(struct ext2_vol *v, uint32_t parent, mode_t mode,
 	return ret;
 }
 
-static int ext2_create_at(const char *path, mode_t mode, dev_t rdev,
-			  const char *target)
+int ext2_create_in(struct ext2_vol *v, uint32_t parent, const char *name,
+			  mode_t mode, dev_t rdev, const char *target)
 {
-	char name[EXT2_NAME_MAX + 1];
-	struct ext2_vol *v;
-	uint32_t parent;
 	uint32_t ino;
-	int ret = ext2_walk(path, &v, &parent, name);
+	int ret = 0;
 
-	if (ret == 0)
-		ret = ext2_name_free(v, parent, name);
+	if (strlen(name) > EXT2_NAME_MAX)
+		return -ENAMETOOLONG;
+	ret = ext2_name_free(v, parent, name);
 	if (ret == 0 && S_ISDIR(mode))
 		ret = ext2_change_links(v, parent, 1); /* its ".." */
 	if (ret != 0)
@@ -191,7 +189,18 @@ static int ext2_create_at(const char *path, mode_t mode, dev_t rdev,
 	return ret;
 }
 
-static mode_t ext2_masked(mode_t mode)
+static int ext2_create_at(const char *path, mode_t mode, dev_t rdev,
+			  const char *target)
+{
+	char name[EXT2_NAME_MAX + 1];
+	struct ext2_vol *v;
+	uint32_t parent;
+	int ret = ext2_walk(path, &v, &parent, name);
+
+	return ret != 0 ? ret : ext2_create_in(v, parent, name, mode, rdev, target);
+}
+
+mode_t ext2_masked(mode_t mode)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 
@@ -223,13 +232,12 @@ static int ext2_symlink(const char *target, const char *linkpath)
 	return ext2_create_at(linkpath, S_IFLNK | 0777, 0, target);
 }
 
-static int ext2_readlink(const char *path, char *buf, size_t buflen)
+int ext2_readlink_ino(struct ext2_vol *v, uint32_t ino, char *buf,
+			     size_t buflen)
 {
 	struct ext2_inode inode;
-	struct ext2_vol *v;
-	uint32_t ino;
 	size_t len;
-	int ret = ext2_lookup_path(path, &v, &ino, &inode);
+	int ret = ext2_read_inode(v, ino, &inode);
 
 	if (ret != 0)
 		return ret;
@@ -246,17 +254,20 @@ static int ext2_readlink(const char *path, char *buf, size_t buflen)
 	return (int)inode.i_size;
 }
 
-static int ext2_unlink(const char *path)
+static int ext2_readlink(const char *path, char *buf, size_t buflen)
 {
-	char name[EXT2_NAME_MAX + 1];
-	struct ext2_inode inode;
 	struct ext2_vol *v;
-	uint32_t parent;
 	uint32_t ino;
-	int ret = ext2_walk(path, &v, &parent, name);
+	int ret = ext2_walk(path, &v, &ino, NULL);
 
-	if (ret == 0)
-		ret = ext2_dir_find(v, parent, name, strlen(name), &ino);
+	return ret != 0 ? ret : ext2_readlink_ino(v, ino, buf, buflen);
+}
+
+int ext2_unlink_in(struct ext2_vol *v, uint32_t parent, const char *name)
+{
+	struct ext2_inode inode;
+	uint32_t ino;
+	int ret = ext2_dir_find(v, parent, name, strlen(name), &ino);
 	if (ret == 0)
 		ret = ext2_read_inode(v, ino, &inode);
 	if (ret != 0)
@@ -278,17 +289,21 @@ static int ext2_unlink(const char *path)
 	return ext2_write_inode(v, ino, &inode);
 }
 
-static int ext2_rmdir(const char *path)
+static int ext2_unlink(const char *path)
 {
 	char name[EXT2_NAME_MAX + 1];
-	struct ext2_inode inode;
 	struct ext2_vol *v;
 	uint32_t parent;
-	uint32_t ino;
 	int ret = ext2_walk(path, &v, &parent, name);
 
-	if (ret == 0)
-		ret = ext2_dir_find(v, parent, name, strlen(name), &ino);
+	return ret != 0 ? ret : ext2_unlink_in(v, parent, name);
+}
+
+int ext2_rmdir_in(struct ext2_vol *v, uint32_t parent, const char *name)
+{
+	struct ext2_inode inode;
+	uint32_t ino;
+	int ret = ext2_dir_find(v, parent, name, strlen(name), &ino);
 	if (ret == 0)
 		ret = ext2_dir_empty(v, ino);
 	if (ret == 0)
@@ -301,8 +316,18 @@ static int ext2_rmdir(const char *path)
 	return ext2_change_links(v, parent, -1);
 }
 
+static int ext2_rmdir(const char *path)
+{
+	char name[EXT2_NAME_MAX + 1];
+	struct ext2_vol *v;
+	uint32_t parent;
+	int ret = ext2_walk(path, &v, &parent, name);
+
+	return ret != 0 ? ret : ext2_rmdir_in(v, parent, name);
+}
+
 /* One more name for the file @ino, which @dir does not have. */
-static int ext2_add_link(struct ext2_vol *v, uint32_t ino, uint32_t dir,
+int ext2_add_link(struct ext2_vol *v, uint32_t ino, uint32_t dir,
 			 const char *name)
 {
 	struct ext2_inode inode;
@@ -345,26 +370,14 @@ static int ext2_link(const char *oldpath, const char *newpath)
  * itself. A directory that changes parent takes its ".." with it, and the
  * link that is on the parent.
  */
-static int ext2_rename(const char *oldpath, const char *newpath)
+int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir,
+			  const char *old_name, uint32_t new_dir,
+			  const char *new_name)
 {
-	char old_name[EXT2_NAME_MAX + 1];
-	char new_name[EXT2_NAME_MAX + 1];
 	struct ext2_inode inode;
-	struct ext2_vol *v;
-	struct ext2_vol *to;
-	uint32_t old_dir;
-	uint32_t new_dir;
 	uint32_t ino;
 	int moves;
-	int ret = ext2_walk(oldpath, &v, &old_dir, old_name);
-
-	if (ret == 0)
-		ret = ext2_walk(newpath, &to, &new_dir, new_name);
-	if (ret != 0)
-		return ret;
-	if (to != v)
-		return -EXDEV;
-	ret = ext2_dir_find(v, old_dir, old_name, strlen(old_name), &ino);
+	int ret = ext2_dir_find(v, old_dir, old_name, strlen(old_name), &ino);
 	if (ret == 0)
 		ret = ext2_read_inode(v, ino, &inode);
 	if (ret == 0)
@@ -394,8 +407,27 @@ static int ext2_rename(const char *oldpath, const char *newpath)
 	return ret;
 }
 
+static int ext2_rename(const char *oldpath, const char *newpath)
+{
+	char old_name[EXT2_NAME_MAX + 1];
+	char new_name[EXT2_NAME_MAX + 1];
+	struct ext2_vol *v;
+	struct ext2_vol *to;
+	uint32_t old_dir;
+	uint32_t new_dir;
+	int ret = ext2_walk(oldpath, &v, &old_dir, old_name);
+
+	if (ret == 0)
+		ret = ext2_walk(newpath, &to, &new_dir, new_name);
+	if (ret != 0)
+		return ret;
+	if (to != v)
+		return -EXDEV;
+	return ext2_rename_in(v, old_dir, old_name, new_dir, new_name);
+}
+
 /* What @ia names on inode @ino, and its change time (Linux ext2_setattr()). */
-static int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino,
+int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino,
 			    struct ext2_inode *inode, const struct iattr *ia)
 {
 	uid_t owner = inode->i_uid | (uid_t)inode->i_uid_high << 16;
@@ -515,95 +547,6 @@ static int ext2_map_swap_extents(const char *path, struct ir0_swap_extents *out,
 	*dev = v->dev;
 	return ext2_swap_extents(v, ino, out);
 }
-
-static struct ext2_vol *ext2_vol_of(const struct inode *inode)
-{
-	return inode->i_sb->s_fs_info;
-}
-
-static int ext2_ilookup(struct inode *dir, const char *name, stat_t *st)
-{
-	struct ext2_vol *v = ext2_vol_of(dir);
-	uint32_t ino;
-	int ret = ext2_dir_find(v, (uint32_t)dir->i_ino, name, strlen(name),
-				&ino);
-
-	return ret == 0 ? ext2_stat_inode(v, ino, st) : ret;
-}
-
-static int ext2_istat(struct inode *inode, stat_t *st)
-{
-	return ext2_stat_inode(ext2_vol_of(inode), (uint32_t)inode->i_ino, st);
-}
-
-static int ext2_iread(struct inode *inode, void *buf, size_t count,
-		      size_t *done, off_t offset)
-{
-	return ext2_file_read(ext2_vol_of(inode), (uint32_t)inode->i_ino, buf,
-			      count, done, offset);
-}
-
-static int ext2_iwrite(struct inode *inode, const void *buf, size_t count,
-		       size_t *done, off_t offset)
-{
-	return ext2_file_write(ext2_vol_of(inode), (uint32_t)inode->i_ino, buf,
-			       count, done, offset);
-}
-
-static int ext2_itruncate(struct inode *inode, size_t length)
-{
-	return ext2_file_truncate(ext2_vol_of(inode), (uint32_t)inode->i_ino,
-				  length);
-}
-
-static void ext2_ievict(struct inode *inode)
-{
-	struct ext2_vol *v = ext2_vol_of(inode);
-	uint32_t ino = (uint32_t)inode->i_ino;
-	struct ext2_inode disk;
-
-	if (ext2_read_inode(v, ino, &disk) == 0 && disk.i_links_count == 0 &&
-	    disk.i_dtime == 0)
-		ext2_delete_inode(v, ino, &disk);
-}
-
-static int ext2_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
-{
-	struct ext2_vol *v = ext2_vol_of(dir);
-	uint32_t ino;
-	int ret = ext2_new_inode(v, (uint32_t)dir->i_ino, mode, 0, 0, NULL, &ino);
-
-	return ret == 0 ? ext2_stat_inode(v, ino, st) : ret;
-}
-
-static int ext2_ilink(struct inode *inode, struct inode *dir, const char *name)
-{
-	if (strlen(name) > EXT2_NAME_MAX)
-		return -ENAMETOOLONG;
-	return ext2_add_link(ext2_vol_of(inode), (uint32_t)inode->i_ino,
-			     (uint32_t)dir->i_ino, name);
-}
-
-static int ext2_isetattr(struct inode *inode, const struct iattr *ia)
-{
-	struct ext2_vol *v = ext2_vol_of(inode);
-	struct ext2_inode disk;
-	int ret = ext2_read_inode(v, (uint32_t)inode->i_ino, &disk);
-
-	return ret != 0 ? ret : ext2_setattr_ino(v, (uint32_t)inode->i_ino, &disk, ia);
-}
-
-static const struct vfs_inode_ops ext2_inode_ops = {
-	.lookup = ext2_ilookup,
-	.stat = ext2_istat,
-	.read = ext2_iread,
-	.write = ext2_iwrite,
-	.truncate = ext2_itruncate,
-	.evict = ext2_ievict,
-	.tmpfile = ext2_itmpfile,
-	.link = ext2_ilink,
-	.setattr = ext2_isetattr,
-};
 
 struct vfs_ops ext2_ops = {
 	.stat = ext2_stat,

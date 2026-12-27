@@ -4,21 +4,15 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: hostshare_9p.c
- * Description: VFS fstype "9p" backed by virtio-9p (QEMU -virtfs host share).
+ * Description: VFS fstype 9p: mount and path operations
  */
 
-#include <ir0/kmem.h>
-#include <fs/vfs.h>
-#include <ir0/errno.h>
-#include <ir0/inode.h>
-#include <ir0/virtio_9p.h>
-#include <string.h>
-#include <stddef.h>
+#include "hostshare_internal.h"
 
-static char g_mount_point[VFS_PATH_MAX];
-static int g_mounted;
+char g_mount_point[VFS_PATH_MAX];
+int g_mounted;
 
-static const char *rel_of(const char *path)
+const char *rel_of(const char *path)
 {
 	size_t mlen;
 
@@ -38,14 +32,14 @@ static const char *rel_of(const char *path)
  * The server's qid.path names the file; folded to ino_t like Linux v9fs
  * does where ino_t is 32 bits (QEMU derives it from the host inode).
  */
-static ino_t hs_qid_ino(uint64_t qid)
+ino_t hs_qid_ino(uint64_t qid)
 {
 	uint32_t ino = (uint32_t)(qid ^ (qid >> 32));
 
 	return (ino_t)(ino ? ino : 1);
 }
 
-static void hs_fill_stat(stat_t *buf, uint64_t size, uint32_t mode,
+void hs_fill_stat(stat_t *buf, uint64_t size, uint32_t mode,
 			 uint64_t qid, uint64_t nlink)
 {
 	memset(buf, 0, sizeof(*buf));
@@ -70,13 +64,13 @@ static void hs_fill_stat(stat_t *buf, uint64_t size, uint32_t mode,
 }
 
 /* The share root, as its path stat reports it (number 0). */
-static void hs_root_stat(stat_t *buf)
+void hs_root_stat(stat_t *buf)
 {
 	memset(buf, 0, sizeof(*buf));
 	buf->st_mode = S_IFDIR | 0777;
 }
 
-static int hs_stat(const char *path, stat_t *buf)
+int hs_stat(const char *path, stat_t *buf)
 {
 	uint64_t size = 0;
 	uint64_t qid = 0;
@@ -100,7 +94,7 @@ static int hs_stat(const char *path, stat_t *buf)
 	return 0;
 }
 
-static int hs_mkdir_one(const char *rel, mode_t mode)
+int hs_mkdir_one(const char *rel, mode_t mode)
 {
 	uint64_t size = 0;
 	uint32_t stmode = 0;
@@ -118,7 +112,7 @@ static int hs_mkdir_one(const char *rel, mode_t mode)
 	return virtio_9p_mkdir(rel, (uint32_t)(mode ? (mode & 0777) : 0755));
 }
 
-static int hs_mkdir(const char *path, mode_t mode)
+int hs_mkdir(const char *path, mode_t mode)
 {
 	const char *rel = rel_of(path);
 	char *tmp __free(kfree) = kmalloc(VFS_PATH_MAX);
@@ -150,7 +144,7 @@ static int hs_mkdir(const char *path, mode_t mode)
 	return hs_mkdir_one(tmp, mode);
 }
 
-static int hs_create(const char *path, mode_t mode)
+int hs_create(const char *path, mode_t mode)
 {
 	const char *rel = rel_of(path);
 	(void)mode;
@@ -159,7 +153,7 @@ static int hs_create(const char *path, mode_t mode)
 	return virtio_9p_write_file(rel, "", 0);
 }
 
-static int hs_read(const char *path, void *buf, size_t count, size_t *bytes_read,
+int hs_read(const char *path, void *buf, size_t count, size_t *bytes_read,
 		   off_t offset)
 {
 	size_t got = 0;
@@ -180,7 +174,7 @@ static int hs_read(const char *path, void *buf, size_t count, size_t *bytes_read
 	return 0;
 }
 
-static int hs_write(const char *path, const void *buf, size_t count,
+int hs_write(const char *path, const void *buf, size_t count,
 		    size_t *bytes_written, off_t offset)
 {
 	const char *rel = rel_of(path);
@@ -203,7 +197,7 @@ static int hs_write(const char *path, const void *buf, size_t count,
 	return 0;
 }
 
-static int hs_truncate(const char *path, size_t length)
+int hs_truncate(const char *path, size_t length)
 {
 	const char *rel = rel_of(path);
 
@@ -214,7 +208,7 @@ static int hs_truncate(const char *path, size_t length)
 	return virtio_9p_truncate(rel, (uint64_t)length);
 }
 
-static int hs_readdir(const char *path, struct vfs_dirent *entries, int max)
+int hs_readdir(const char *path, struct vfs_dirent *entries, int max)
 {
 	const char *rel = rel_of(path);
 	/*
@@ -250,7 +244,7 @@ static int hs_readdir(const char *path, struct vfs_dirent *entries, int max)
 	return out;
 }
 
-static int hs_unlink(const char *path)
+int hs_unlink(const char *path)
 {
 	const char *rel = rel_of(path);
 
@@ -259,7 +253,7 @@ static int hs_unlink(const char *path)
 	return virtio_9p_unlink(rel, 0);
 }
 
-static int hs_rmdir(const char *path)
+int hs_rmdir(const char *path)
 {
 	const char *rel = rel_of(path);
 
@@ -268,7 +262,7 @@ static int hs_rmdir(const char *path)
 	return virtio_9p_unlink(rel, 1);
 }
 
-static int hs_link(const char *oldpath, const char *newpath)
+int hs_link(const char *oldpath, const char *newpath)
 {
 	const char *old_rel = rel_of(oldpath);
 	const char *new_rel = rel_of(newpath);
@@ -278,7 +272,7 @@ static int hs_link(const char *oldpath, const char *newpath)
 	return virtio_9p_link(old_rel, new_rel);
 }
 
-static int hs_rename(const char *oldpath, const char *newpath)
+int hs_rename(const char *oldpath, const char *newpath)
 {
 	const char *old_rel = rel_of(oldpath);
 	const char *new_rel = rel_of(newpath);
@@ -288,7 +282,7 @@ static int hs_rename(const char *oldpath, const char *newpath)
 	return virtio_9p_rename(old_rel, new_rel);
 }
 
-static int hs_symlink(const char *target, const char *linkpath)
+int hs_symlink(const char *target, const char *linkpath)
 {
 	const char *rel = rel_of(linkpath);
 
@@ -297,7 +291,7 @@ static int hs_symlink(const char *target, const char *linkpath)
 	return virtio_9p_symlink(rel, target);
 }
 
-static int hs_readlink(const char *path, char *buf, size_t buflen)
+int hs_readlink(const char *path, char *buf, size_t buflen)
 {
 	const char *rel = rel_of(path);
 
@@ -307,9 +301,10 @@ static int hs_readlink(const char *path, char *buf, size_t buflen)
 }
 
 /* vfs_inode_ops: a file through the fid its inode holds (Linux v9fs). */
-static int hs_iopen(struct inode *inode, const char *path)
+int hs_iopen(struct inode *inode, const char *path)
 {
 	const char *rel = rel_of(path);
+	struct hs_node *node;
 	uint32_t fid;
 	int rc;
 
@@ -322,105 +317,26 @@ static int hs_iopen(struct inode *inode, const char *path)
 		rc = virtio_9p_walk(rel, &fid);
 	if (rc < 0)
 		return rc;
-	inode->i_private = (void *)(uintptr_t)fid;
-	return 0;
-}
-
-static uint32_t hs_fid(const struct inode *inode)
-{
-	return (uint32_t)(uintptr_t)inode->i_private;
-}
-
-static int hs_istat(struct inode *inode, stat_t *buf)
-{
-	uint64_t size = 0;
-	uint64_t qid = 0;
-	uint64_t nlink = 0;
-	uint32_t mode = 0;
-	int rc;
-
-	if (inode->i_ino == 0)
+	node = kmalloc(sizeof(*node));
+	if (!node)
 	{
-		hs_root_stat(buf);
-		return 0;
+		(void)virtio_9p_close(fid);
+		return -ENOMEM;
 	}
-	rc = virtio_9p_fid_getattr(hs_fid(inode), &size, &mode, &qid, &nlink);
-	if (rc < 0)
-		return rc;
-	hs_fill_stat(buf, size, mode, qid, nlink);
+	node->fid = fid;
+	node->rel = kmalloc(strlen(rel) + 1);
+	if (!node->rel)
+	{
+		(void)virtio_9p_close(fid);
+		kfree(node);
+		return -ENOMEM;
+	}
+	memcpy(node->rel, rel, strlen(rel) + 1);
+	inode->i_private = node;
 	return 0;
 }
 
-/* vfs_inode_ops.lookup: walk one name from the directory's fid. */
-static int hs_ilookup(struct inode *dir, const char *name, stat_t *buf)
-{
-	uint64_t size = 0;
-	uint64_t qid = 0;
-	uint64_t nlink = 0;
-	uint32_t mode = 0;
-	int rc;
-
-	if (!S_ISDIR(dir->i_mode))
-		return -ENOTDIR;
-	rc = virtio_9p_fid_lookup(hs_fid(dir), name, &size, &mode, &qid, &nlink);
-	if (rc < 0)
-		return rc;
-	hs_fill_stat(buf, size, mode, qid, 1);
-	return 0;
-}
-
-static int hs_iread(struct inode *inode, void *buf, size_t count,
-		    size_t *done, off_t offset)
-{
-	size_t got = 0;
-	int rc;
-
-	if (offset < 0)
-		return -EINVAL;
-	rc = virtio_9p_fid_read(hs_fid(inode), buf, count, (uint64_t)offset, &got);
-	if (rc < 0)
-		return rc;
-	if (done)
-		*done = got;
-	return 0;
-}
-
-static int hs_iwrite(struct inode *inode, const void *buf, size_t count,
-		     size_t *done, off_t offset)
-{
-	int rc;
-
-	if (offset < 0)
-		return -EINVAL;
-	rc = virtio_9p_fid_write(hs_fid(inode), buf, count, (uint64_t)offset);
-	if (rc < 0)
-		return rc;
-	if (done)
-		*done = count;
-	return 0;
-}
-
-static int hs_itruncate(struct inode *inode, size_t length)
-{
-	return virtio_9p_fid_truncate(hs_fid(inode), (uint64_t)length);
-}
-
-static void hs_irelease(struct inode *inode)
-{
-	(void)virtio_9p_close(hs_fid(inode));
-}
-
-static const struct vfs_inode_ops hs_inode_ops = {
-	.lookup = hs_ilookup,
-	.open_inode = hs_iopen,
-	.stat = hs_istat,
-	.read = hs_iread,
-	.write = hs_iwrite,
-	.truncate = hs_itruncate,
-	.release = hs_irelease,
-};
-
-static struct vfs_ops hs_ops = {
+struct vfs_ops hs_ops = {
 	.stat = hs_stat,
 	.mkdir = hs_mkdir,
 	.create = hs_create,
@@ -437,7 +353,7 @@ static struct vfs_ops hs_ops = {
 	.iops = &hs_inode_ops,
 };
 
-static int hs_mount(const char *dev, const char *dir)
+int hs_mount(const char *dev, const char *dir)
 {
 	(void)dev;
 	if (!dir || !virtio_9p_ready())
@@ -448,7 +364,7 @@ static int hs_mount(const char *dev, const char *dir)
 	return 0;
 }
 
-static int hs_umount(const char *dir)
+int hs_umount(const char *dir)
 {
 	(void)dir;
 	g_mounted = 0;
@@ -456,7 +372,7 @@ static int hs_umount(const char *dir)
 	return 0;
 }
 
-static int hs_statfs(const char *path, struct ir0_statfs *buf)
+int hs_statfs(const char *path, struct ir0_statfs *buf)
 {
 	struct virtio_9p_statfs h;
 

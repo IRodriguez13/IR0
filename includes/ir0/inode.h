@@ -158,3 +158,20 @@ int inode_truncate(struct inode *inode, size_t length);
 int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len);
 /* iops->setattr under the fs-op lock; -ENOSYS when the backend has none. */
 int inode_setattr(struct inode *inode, const struct iattr *ia);
+
+/*
+ * Directory operations of the VFS facade. Each calls the inode hook under
+ * the fs-op lock and returns -ENOSYS when that hook is NULL, so the caller
+ * can fall back to the path operation.
+ */
+struct vfs_dirent;
+int inode_readdir(struct inode *dir, struct vfs_dirent *entries, int max);
+int inode_create(struct inode *dir, const char *name, mode_t mode);
+int inode_mkdir(struct inode *dir, const char *name, mode_t mode);
+int inode_unlink(struct inode *dir, const char *name);
+int inode_rmdir(struct inode *dir, const char *name);
+int inode_rename(struct inode *old_dir, const char *old_name,
+		 struct inode *new_dir, const char *new_name);
+int inode_symlink(struct inode *dir, const char *name, const char *target);
+int inode_readlink(struct inode *inode, char *buf, size_t buflen);
+int inode_mknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev);

@@ -220,3 +220,22 @@ void ext2_dir_cache_free(struct ext2_vol *v);
 extern struct vfs_ops ext2_ops;
 /* The volume that holds @path, and what follows its mount point. */
 struct ext2_vol *ext2_vol_of_path(const char *path, const char **rel);
+int ext2_new_inode(struct ext2_vol *v, uint32_t parent, mode_t mode,
+		   uint16_t nlink, dev_t rdev, const char *target,
+		   uint32_t *out);
+int ext2_create_in(struct ext2_vol *v, uint32_t parent, const char *name,
+		   mode_t mode, dev_t rdev, const char *target);
+mode_t ext2_masked(mode_t mode);
+int ext2_readlink_ino(struct ext2_vol *v, uint32_t ino, char *buf,
+		      size_t buflen);
+int ext2_unlink_in(struct ext2_vol *v, uint32_t parent, const char *name);
+int ext2_rmdir_in(struct ext2_vol *v, uint32_t parent, const char *name);
+int ext2_add_link(struct ext2_vol *v, uint32_t ino, uint32_t dir,
+		  const char *name);
+int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir, const char *old_name,
+		   uint32_t new_dir, const char *new_name);
+int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,
+		     const struct iattr *ia);
+
+/* ops.c */
+extern const struct vfs_inode_ops ext2_inode_ops;

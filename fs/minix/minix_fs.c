@@ -527,6 +527,15 @@ static const struct vfs_inode_ops minix_inode_ops = {
 	.write    = minix_iwrite,
 	.truncate = minix_itruncate,
 	.evict    = minix_ievict,
+	.readdir  = minix_ireaddir,
+	.create   = minix_icreate,
+	.mkdir    = minix_imkdir,
+	.unlink   = minix_iunlink,
+	.rmdir    = minix_irmdir,
+	.rename   = minix_irename,
+	.symlink  = minix_isymlink,
+	.readlink = minix_ireadlink,
+	.mknod    = minix_imknod,
 };
 
 static struct vfs_ops minix_fs_ops = {

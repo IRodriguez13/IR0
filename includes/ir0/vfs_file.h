@@ -25,6 +25,7 @@
 
 struct file;
 struct inode;
+struct vfs_dirent;
 
 /*
  * What a struct file of a file system names: path, cursor and flags. It has
@@ -41,6 +42,14 @@ struct vfs_file
 	int write_access; /* 1: it writes @inode, -1: it runs it, 0: neither */
 	/* mountinfo: the namespace event this open last reported (Linux seq_file.poll_event). */
 	unsigned long poll_event;
+	/*
+	 * getdents snapshot of a directory, reused while its mtime and ctime
+	 * stay the ones taken with the listing. NULL when there is none.
+	 */
+	struct vfs_dirent *dirents;
+	int dirent_count;
+	time_t dirent_mtime;
+	time_t dirent_ctime;
 	/* The name it was opened by, sized to it (at most IR0_VFS_PATH_MAX). */
 	char path[];
 };

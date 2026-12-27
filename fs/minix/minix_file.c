@@ -867,6 +867,110 @@ int minix_fs_symlink(const char *target, const char *linkpath)
   return ret;
 }
 
+static int minix_new_at(struct inode *dir, const char *name, mode_t mode,
+			dev_t rdev, uint16_t *ino_out)
+{
+  minix_inode_t parent;
+  minix_inode_t created;
+  uint16_t ino;
+  const struct ir0_task_cred *cr = ir0_current_cred();
+
+  if (!minix_fs.initialized || !minix_root_block_present())
+    return -ENODEV;
+  if (!name || !name[0] || strlen(name) > MINIX_NAME_LEN)
+    return -EINVAL;
+  if (!dir || dir->i_ino == 0 || dir->i_ino > UINT16_MAX)
+    return -EINVAL;
+  if (minix_read_inode((uint32_t)dir->i_ino, &parent) != 0)
+    return -EIO;
+  if ((parent.i_mode & MINIX_IFMT) != MINIX_IFDIR)
+    return -ENOTDIR;
+  if (minix_fs_find_dir_entry(&parent, name) != 0)
+    return -EEXIST;
+  ino = minix_alloc_inode();
+  if (ino == 0)
+    return -ENOSPC;
+  if (minix_sync_inode_bitmap() != 0)
+  {
+    minix_fs_free_inode(ino);
+    return -EIO;
+  }
+  memset(&created, 0, sizeof(created));
+  created.i_mode = (uint16_t)((mode & MINIX_IFMT) | (mode & 07777));
+  created.i_uid = cr ? (uint16_t)cr->euid : 0;
+  created.i_gid = cr ? (uint8_t)cr->egid : 0;
+  created.i_time = minix_now_seconds();
+  created.i_nlinks = 1;
+  if (S_ISCHR(mode) || S_ISBLK(mode))
+    created.i_zone[0] = (uint16_t)rdev;
+  if (minix_fs_write_inode(ino, &created) != 0 ||
+      minix_fs_add_dir_entry(&parent, name, ino) != 0)
+  {
+    minix_fs_free_inode(ino);
+    (void)minix_sync_inode_bitmap();
+    return -EIO;
+  }
+  parent.i_time = minix_now_seconds();
+  (void)minix_fs_write_inode((uint16_t)dir->i_ino, &parent);
+  if (ino_out)
+    *ino_out = ino;
+  return 0;
+}
+
+int minix_icreate(struct inode *dir, const char *name, mode_t mode)
+{
+  const struct ir0_task_cred *cr = ir0_current_cred();
+  mode_t effective = mode & ~(cr ? cr->umask : (mode_t)0);
+
+  return minix_new_at(dir, name, MINIX_IFREG | (effective & 07777), 0, NULL);
+}
+
+int minix_imknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev)
+{
+  if ((S_ISCHR(mode) || S_ISBLK(mode)) && rdev > 0xFFFF)
+    return -EINVAL;
+  return minix_new_at(dir, name, mode, rdev, NULL);
+}
+
+int minix_isymlink(struct inode *dir, const char *name, const char *target)
+{
+  size_t len = strlen(target);
+  size_t done = 0;
+  uint16_t ino = 0;
+  int ret;
+
+  if (len >= MINIX_BLOCK_SIZE)
+    return -ENAMETOOLONG;
+  ret = minix_new_at(dir, name, MINIX_IFLNK | 0777, 0, &ino);
+  if (ret != 0 || len == 0)
+    return ret;
+  ret = minix_write_ino(ino, target, len, &done, 0);
+  if (ret == 0 && done != len)
+    ret = -ENOSPC;
+  if (ret != 0)
+    (void)minix_iunlink(dir, name);
+  return ret;
+}
+
+int minix_ireadlink(struct inode *inode, char *buf, size_t buflen)
+{
+  minix_inode_t disk;
+  size_t done = 0;
+  int ret;
+
+  if (!inode || inode->i_ino == 0 || inode->i_ino > UINT16_MAX)
+    return -ENOENT;
+  if (minix_read_inode((uint32_t)inode->i_ino, &disk) != 0)
+    return -EIO;
+  if ((disk.i_mode & MINIX_IFMT) != MINIX_IFLNK)
+    return -EINVAL;
+  ret = minix_read_ino(inode->i_ino, buf, buflen - 1, &done, 0);
+  if (ret != 0)
+    return ret;
+  buf[done] = '\0';
+  return (int)disk.i_size;
+}
+
 int minix_fs_readlink(const char *path, char *buf, size_t buflen)
 {
   minix_inode_t inode;

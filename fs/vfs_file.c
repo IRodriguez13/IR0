@@ -219,10 +219,31 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         ret = may_create(path);
         if (ret != 0)
             return ret;
-        if (!ops->create)
-            return -ENOSYS;
         /* open(2): the caller's mode is authoritative, 0000 included. */
-        ret = vfs_ops_create(ops, path, mode & 07777);
+        {
+            struct nameidata nd;
+            int used = 0;
+
+            ret = vfs_path_walk(path, LOOKUP_PARENT, &nd);
+            if (ret == 0 && nd.dentry && nd.dentry->d_inode && nd.last[0])
+            {
+                ret = inode_create(nd.dentry->d_inode, nd.last, mode & 07777);
+                used = ret != -ENOSYS;
+            }
+            vfs_path_release(&nd);
+            if (used)
+            {
+                if (ret == 0)
+                {
+                    vfs_dcache_invalidate(path);
+                    fsnotify_create(path);
+                }
+            }
+            else if (!ops->create)
+                return -ENOSYS;
+            else
+                ret = vfs_ops_create(ops, path, mode & 07777);
+        }
         if (ret == 0)
             ret = vfs_init_owner(ops, path);
         if (ret != 0)
@@ -565,6 +586,7 @@ int vfs_close(struct vfs_file *f)
 	locks_remove_file(f);
 	vfs_allow_write(f);
 	iput(f->inode);
+	kfree(f->dirents);
 	kfree(f);
 	return 0;
 }

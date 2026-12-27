@@ -261,24 +261,55 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
                                 int legacy_layout,
                                 struct getdents_scratch *scr)
 {
+  struct vfs_file *vf = file_vfs(f);
   struct vfs_dirent *entries;
   const char *dir_path;
   int entry_count;
+  int cached = 0;
   stat_t st;
   int64_t rc;
 
   dir_path = file_dir_path(f, scr->resolved_dir, GETDENTS_RESOLVED_MAX);
-  if (!dir_path || !file_vfs(f) || vfs_stat(dir_path, &st) < 0 ||
+  if (!dir_path || !vf || vfs_stat(dir_path, &st) < 0 ||
       !S_ISDIR(st.st_mode))
     return -ENOTDIR;
 
-  entry_count = getdents_list(dir_path, &entries);
-  if (entry_count < 0)
-    return entry_count;
+  /*
+   * A directory whose times move when a name is added or removed can keep
+   * the listing on the open file. The next getdents of the same listing
+   * does not read the directory again. Times of zero mean the filesystem
+   * does not stamp the directory (proc), so that listing is read every time.
+   */
+  if (vf->dirents && (st.st_mtime != 0 || st.st_ctime != 0) &&
+      vf->dirent_mtime == st.st_mtime && vf->dirent_ctime == st.st_ctime)
+  {
+    entries = vf->dirents;
+    entry_count = vf->dirent_count;
+    cached = 1;
+  }
+  else
+  {
+    entry_count = getdents_list(dir_path, &entries);
+    if (entry_count < 0)
+      return entry_count;
+    kfree(vf->dirents);
+    vf->dirents = NULL;
+    vf->dirent_count = 0;
+    if ((st.st_mtime != 0 || st.st_ctime != 0) &&
+        entry_count < GETDENTS_LIST_MAX)
+    {
+      vf->dirents = entries;
+      vf->dirent_count = entry_count;
+      vf->dirent_mtime = st.st_mtime;
+      vf->dirent_ctime = st.st_ctime;
+      cached = 1;
+    }
+  }
 
-  rc = getdents_emit(file_vfs(f), dirent, count, legacy_layout, scr, dir_path,
+  rc = getdents_emit(vf, dirent, count, legacy_layout, scr, dir_path,
                      &st, entries, entry_count);
-  kfree(entries);
+  if (!cached)
+    kfree(entries);
   return rc;
 }
 

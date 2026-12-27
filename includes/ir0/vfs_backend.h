@@ -65,6 +65,17 @@ struct iattr {
  * gives open(2) its descriptor, for a file whose open files are objects of
  * the filesystem (nsfs); the VFS checked the permission. Not under the
  * fs-op lock.
+ *
+ * Directory and name operations are the same contract, addressed by the
+ * directory inode and one name, never by a path string. The VFS walks the
+ * name once and calls these; a NULL hook falls back to the path operation
+ * of the same name, for a filesystem that has not moved yet. @readdir
+ * lists @dir (not a directory: -ENOTDIR). @create, @mkdir, @unlink, @rmdir,
+ * @symlink and @mknod change directory @dir; the VFS has checked that the
+ * name is free or that the caller may remove it. @rename moves @old_name
+ * of @old_dir to @new_name of @new_dir of the same filesystem; the VFS
+ * has already removed an existing target. @readlink fills @buf for the
+ * symlink @inode.
  */
 struct vfs_inode_ops {
 	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
@@ -87,6 +98,17 @@ struct vfs_inode_ops {
 	int (*link)(struct inode *inode, struct inode *dir, const char *name);
 	int (*setattr)(struct inode *inode, const struct iattr *ia);
 	int (*open_fd)(struct inode *inode, int flags);
+	int (*readdir)(struct inode *dir, struct vfs_dirent *entries, int max);
+	int (*create)(struct inode *dir, const char *name, mode_t mode);
+	int (*mkdir)(struct inode *dir, const char *name, mode_t mode);
+	int (*unlink)(struct inode *dir, const char *name);
+	int (*rmdir)(struct inode *dir, const char *name);
+	int (*rename)(struct inode *old_dir, const char *old_name,
+		      struct inode *new_dir, const char *new_name);
+	int (*symlink)(struct inode *dir, const char *name, const char *target);
+	int (*readlink)(struct inode *inode, char *buf, size_t buflen);
+	int (*mknod)(struct inode *dir, const char *name, mode_t mode,
+		     dev_t rdev);
 };
 
 /*
