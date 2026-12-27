@@ -968,6 +968,11 @@ int cgroup_migrate(unsigned int from, unsigned int to);
 int cgroup_group_show(unsigned int group, char *buf, size_t cap);
 int cgroup_node_tasks(const char *rel, size_t len, int *threads);
 int cgroup_node_stat(const char *rel, size_t len);
+int cgroup_node_ids(const char *rel, size_t len, unsigned int *uid,
+		    unsigned int *gid);
+int cgroup_node_chmod(const char *rel, size_t len, unsigned int mode);
+int cgroup_node_chown(const char *rel, size_t len, unsigned int owner,
+		      unsigned int group);
 int cgroup_node_dir(const char *rel, size_t len);
 int cgroup_node_readdir(const char *rel, size_t len, unsigned int index,
 			char *name, size_t cap, int *is_dir);
@@ -1014,6 +1019,21 @@ static void test_cgroup(void)
 	CHECK(CG_DIR("a", cgroup_node_dir) > 0);
 	CHECK(CG_DIR("a/cgroup.procs", cgroup_node_dir) == -ENOTDIR);
 	CHECK(CG_DIR("a/cgroup.events", cgroup_node_stat) == (0100000 | 0444));
+	CHECK(cgroup_node_chmod("a", 1, 0770) == 0);
+	CHECK(CG_DIR("a", cgroup_node_stat) == (0040000 | 0770));
+	CHECK(cgroup_node_chown("a", 1, 1000, 1000) == 0);
+	{
+		unsigned int uid = 0;
+		unsigned int gid = 0;
+
+		CHECK(cgroup_node_ids("a", 1, &uid, &gid) == 0);
+		CHECK(uid == 1000 && gid == 1000);
+	}
+	CHECK(cgroup_node_chmod("a/cgroup.procs", 14, 0664) == 0);
+	CHECK(cgroup_node_chown("a/cgroup.procs", 14, 1000, 1000) == 0);
+	CHECK(cgroup_node_stat("a/cgroup.procs", 14) == (0100000 | 0664));
+	CHECK(cgroup_node_chmod("a", 1, 0755) == 0);
+	CHECK(cgroup_node_chown("a", 1, 0, 0) == 0);
 	CHECK(CG_DIR("cgroup.type", cgroup_node_stat) == -ENOENT);
 	CHECK(CG_DIR("a/cgroup.procs/x", cgroup_node_stat) == -ENOTDIR);
 	CHECK(cg_is("a/cgroup.type", "domain\n"));

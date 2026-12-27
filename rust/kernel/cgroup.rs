@@ -91,6 +91,54 @@ pub extern "C" fn cgroup_node_stat(rel: *const c_char, len: usize) -> c_int {
     }
 }
 
+#[allow(unsafe_code)]
+#[no_mangle]
+pub extern "C" fn cgroup_node_ids(
+    rel: *const c_char,
+    len: usize,
+    uid: *mut c_uint,
+    gid: *mut c_uint,
+) -> c_int {
+    let Some(rel) = bytes(rel, len) else {
+        return EINVAL.to_c();
+    };
+    if uid.is_null() || gid.is_null() {
+        return EINVAL.to_c();
+    }
+    match crate::cgroup_core::ids(rel) {
+        Ok((u, g)) => {
+            // SAFETY: the C caller owns writable uid_t/gid_t at uid and gid.
+            unsafe {
+                *uid = u;
+                *gid = g;
+            }
+            0
+        }
+        Err(e) => e.to_c(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cgroup_node_chmod(rel: *const c_char, len: usize, mode: c_uint) -> c_int {
+    let Some(rel) = bytes(rel, len) else {
+        return EINVAL.to_c();
+    };
+    crate::errno::to_c(crate::cgroup_core::chmod(rel, mode))
+}
+
+#[no_mangle]
+pub extern "C" fn cgroup_node_chown(
+    rel: *const c_char,
+    len: usize,
+    owner: c_uint,
+    group: c_uint,
+) -> c_int {
+    let Some(rel) = bytes(rel, len) else {
+        return EINVAL.to_c();
+    };
+    crate::errno::to_c(crate::cgroup_core::chown(rel, owner, group))
+}
+
 #[no_mangle]
 pub extern "C" fn cgroup_node_dir(rel: *const c_char, len: usize) -> c_int {
     let Some(rel) = bytes(rel, len) else {

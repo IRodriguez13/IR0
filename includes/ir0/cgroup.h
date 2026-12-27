@@ -51,6 +51,9 @@ int cgroup_group_show(unsigned int group, char *buf, size_t cap);
  */
 int cgroup_node_tasks(const char *rel, size_t len, int *threads);
 int cgroup_node_stat(const char *rel, size_t len);
+int cgroup_node_ids(const char *rel, size_t len, uid_t *uid, gid_t *gid);
+int cgroup_node_chmod(const char *rel, size_t len, mode_t mode);
+int cgroup_node_chown(const char *rel, size_t len, uid_t owner, gid_t group);
 int cgroup_node_dir(const char *rel, size_t len);
 int cgroup_node_readdir(const char *rel, size_t len, unsigned int index,
 			char *name, size_t cap, int *is_dir);

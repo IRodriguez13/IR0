@@ -90,8 +90,37 @@ static int cgroup_stat(const char *path, stat_t *st)
 	memset(st, 0, sizeof(*st));
 	st->st_mode = (mode_t)ret;
 	st->st_nlink = S_ISDIR(st->st_mode) ? 2 : 1;
+	{
+		uid_t uid;
+		gid_t gid;
+		int ids = cgroup_node_ids(rel, len, &uid, &gid);
+
+		if (ids < 0)
+			return ids;
+		st->st_uid = uid;
+		st->st_gid = gid;
+	}
 	pseudo_fs_stat_now(st);
 	return 0;
+}
+
+/* Linux kernfs_setattr(): systemd --user chmods and chowns the delegated tree. */
+static int cgroup_chmod(const char *path, mode_t mode)
+{
+	const char *rel;
+	size_t len;
+	int ret = cgroup_rel(path, &rel, &len);
+
+	return ret ? ret : cgroup_node_chmod(rel, len, mode);
+}
+
+static int cgroup_chown(const char *path, uid_t owner, gid_t group)
+{
+	const char *rel;
+	size_t len;
+	int ret = cgroup_rel(path, &rel, &len);
+
+	return ret ? ret : cgroup_node_chown(rel, len, owner, group);
 }
 
 static int cgroup_mkdir(const char *path, mode_t mode)
@@ -357,6 +386,8 @@ static struct vfs_ops cgroup_ops = {
 	.open = cgroup_open,
 	.read = cgroup_read,
 	.write = cgroup_write,
+	.chown = cgroup_chown,
+	.chmod = cgroup_chmod,
 	.truncate = cgroup_truncate,
 	.iops = &simple_name_iops,
 };

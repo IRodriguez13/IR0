@@ -76,10 +76,17 @@ impl File {
         !matches!(self, File::Type | File::Events | File::MaxDescendants | File::MaxDepth)
     }
 
-    fn mode(self) -> u32 {
+    fn slot(self) -> usize {
         match self {
-            File::Controllers | File::Events | File::Stat => 0o444,
-            _ => 0o644,
+            File::Type => 0,
+            File::Procs => 1,
+            File::Threads => 2,
+            File::Controllers => 3,
+            File::SubtreeControl => 4,
+            File::Events => 5,
+            File::MaxDescendants => 6,
+            File::MaxDepth => 7,
+            File::Stat => 8,
         }
     }
 
@@ -88,6 +95,37 @@ impl File {
             .into_iter()
             .find(|f| f.name() == name && (group != ROOT || f.on_root()))
     }
+}
+
+/// Owner and permission bits of a directory or interface file
+/// (Linux kernfs iattrs / kn->mode).
+#[derive(Clone, Copy)]
+struct NodeAttr {
+    uid: u32,
+    gid: u32,
+    mode: u16,
+}
+
+impl NodeAttr {
+    const DIR: NodeAttr = NodeAttr { uid: 0, gid: 0, mode: 0o755 };
+
+    const fn file(mode: u16) -> NodeAttr {
+        NodeAttr { uid: 0, gid: 0, mode }
+    }
+}
+
+const fn default_files() -> [NodeAttr; 9] {
+    [
+        NodeAttr::file(0o644),
+        NodeAttr::file(0o644),
+        NodeAttr::file(0o644),
+        NodeAttr::file(0o444),
+        NodeAttr::file(0o644),
+        NodeAttr::file(0o444),
+        NodeAttr::file(0o644),
+        NodeAttr::file(0o644),
+        NodeAttr::file(0o444),
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +139,8 @@ struct Group {
     /// Tasks whose own cgroup is this one; each task keeps its group in the
     /// process registry (Linux task->cgroups), this only counts them.
     tasks: u32,
+    dir: NodeAttr,
+    files: [NodeAttr; 9],
 }
 
 impl Group {
@@ -111,10 +151,25 @@ impl Group {
         max_depth: UNLIMITED,
         max_descendants: UNLIMITED,
         tasks: 0,
+        dir: NodeAttr::DIR,
+        files: default_files(),
     };
+
+    /// A live group with the default modes, owned by root until chown.
+    const fn born() -> Group {
+        Group::FREE
+    }
 
     fn name(&self) -> &[u8] {
         &self.name[..self.name_len as usize]
+    }
+
+    fn file_attr(&self, f: File) -> NodeAttr {
+        self.files[f.slot()]
+    }
+
+    fn file_attr_mut(&mut self, f: File) -> &mut NodeAttr {
+        &mut self.files[f.slot()]
     }
 }
 
@@ -122,11 +177,31 @@ struct Hierarchy {
     groups: [Group; MAX_GROUPS],
 }
 
+impl Hierarchy {
+    const fn new() -> Self {
+        let mut groups = [Group::FREE; MAX_GROUPS];
+        groups[ROOT] = Group::born();
+        Self { groups }
+    }
+
+    fn attr(&self, node: Node) -> NodeAttr {
+        match node {
+            Node::Dir(g) => self.groups[g].dir,
+            Node::File(g, f) => self.groups[g].file_attr(f),
+        }
+    }
+
+    fn attr_mut(&mut self, node: Node) -> &mut NodeAttr {
+        match node {
+            Node::Dir(g) => &mut self.groups[g].dir,
+            Node::File(g, f) => self.groups[g].file_attr_mut(f),
+        }
+    }
+}
+
 /// Taken under the process registry lock (fork and exit), so a spinlock;
 /// nothing else is locked while it is held.
-static TREE: SpinLock<Hierarchy> = SpinLock::new(Hierarchy {
-    groups: [Group::FREE; MAX_GROUPS],
-});
+static TREE: SpinLock<Hierarchy> = SpinLock::new(Hierarchy::new());
 
 /// What a path names.
 #[derive(Clone, Copy)]
@@ -389,10 +464,42 @@ pub fn proc_show(g: usize, buf: &mut [u8]) -> Result<usize> {
 }
 
 pub fn stat(rel: &[u8]) -> Result<u32> {
-    match TREE.lock().resolve(rel)? {
-        Node::Dir(_) => Ok(S_IFDIR | 0o755),
-        Node::File(_, f) => Ok(S_IFREG | f.mode()),
+    let t = TREE.lock();
+    let node = t.resolve(rel)?;
+    let perm = t.attr(node).mode as u32;
+    match node {
+        Node::Dir(_) => Ok(S_IFDIR | perm),
+        Node::File(_, _) => Ok(S_IFREG | perm),
     }
+}
+
+/// Owner of the node `rel` names. `stat()` is the mode of the same node.
+pub fn ids(rel: &[u8]) -> Result<(u32, u32)> {
+    let t = TREE.lock();
+    let a = t.attr(t.resolve(rel)?);
+    Ok((a.uid, a.gid))
+}
+
+/// Linux kernfs_setattr() ATTR_MODE: permission bits only.
+pub fn chmod(rel: &[u8], mode: u32) -> Result {
+    let mut t = TREE.lock();
+    let node = t.resolve(rel)?;
+    t.attr_mut(node).mode = (mode & 0o7777) as u16;
+    Ok(())
+}
+
+/// Linux kernfs_setattr() ATTR_UID / ATTR_GID. `u32::MAX` leaves that id.
+pub fn chown(rel: &[u8], uid: u32, gid: u32) -> Result {
+    let mut t = TREE.lock();
+    let node = t.resolve(rel)?;
+    let a = t.attr_mut(node);
+    if uid != u32::MAX {
+        a.uid = uid;
+    }
+    if gid != u32::MAX {
+        a.gid = gid;
+    }
+    Ok(())
 }
 
 /// The group `rel` names as a directory (Linux css_tryget_online_from_dir()).
@@ -496,7 +603,7 @@ pub fn mkdir(rel: &[u8]) -> Result {
     t.may_add_child(parent)?;
     let g = (1..MAX_GROUPS).find(|&g| !t.used(g)).ok_or(ENOSPC)?;
     let grp = &mut t.groups[g];
-    *grp = Group::FREE;
+    *grp = Group::born();
     grp.name[..name.len()].copy_from_slice(name);
     grp.name_len = name.len() as u8;
     grp.parent = parent as u16;
