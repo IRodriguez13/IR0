@@ -26,6 +26,7 @@
 #define CAP_SYS_ADMIN 21
 #define CAP_SYS_BOOT 22
 #define CAP_SYS_RESOURCE 24
+#define CAP_SETGID 6
 #define CAP_MKNOD 27
 #define CAP_VERSION_3 0x20080522
 /* include/uapi/linux/reboot.h */
@@ -406,6 +407,66 @@ int cap_access_real_uid(void)
 	OK(pid, rt_fork());
 	if (pid == 0)
 		rt_exit(cap_access_seteuid());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+/*
+ * Linux setresgid(2) and setgroups(2) ask for CAP_SETGID, not euid 0.
+ * util-linux setpriv drops the uid first, reactivates capabilities, then
+ * calls setresgid and setgroups. Debian gdm generate-config does that.
+ */
+static int cap_setgid_child(int keep)
+{
+	struct cap_header hdr = { .version = CAP_VERSION_3 };
+	unsigned long bit = keep ? CAP_BIT(CAP_SETGID) : 0;
+	struct cap_data data[2] = {
+		{ .effective = (unsigned int)bit,
+		  .permitted = (unsigned int)bit },
+	};
+	gid_t group = 115;
+	unsigned int rgid = 0;
+	unsigned int egid = 0;
+	unsigned int sgid = 0;
+
+	if (S5(SYS_prctl, PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 ||
+	    S3(SYS_setresuid, 110, 110, 110) != 0 ||
+	    S2(SYS_capset, &hdr, data) != 0)
+		return CHILD_BAD;
+	if (!keep)
+	{
+		if (S3(SYS_setresgid, 115, 115, 115) != -EPERM)
+			return 1;
+		if (S2(SYS_setgroups, 1, &group) != -EPERM)
+			return 2;
+		return 0;
+	}
+	if (S3(SYS_setresgid, 115, 115, 115) != 0)
+		return 3;
+	if (S3(SYS_getresgid, &rgid, &egid, &sgid) != 0 || rgid != 115 ||
+	    egid != 115 || sgid != 115)
+		return 4;
+	if (S2(SYS_setgroups, 1, &group) != 0)
+		return 5;
+	return 0;
+}
+
+int cap_setgid_after_setresuid(void)
+{
+	int status = 0;
+	long pid;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(cap_setgid_child(1));
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(cap_setgid_child(0));
 	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
 	EXPECT(status, 0);
 	return CONF_PASS;
