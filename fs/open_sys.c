@@ -440,7 +440,8 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
         return drc;
       if (S_ISCHR(sst.st_mode) || S_ISBLK(sst.st_mode))
       {
-        devfs_node_t *dn = devfs_find_node_by_rdev((uint32_t)sst.st_rdev);
+        devfs_node_t *dn = devfs_find_node_by_rdev((uint32_t)sst.st_rdev,
+                                                   sst.st_mode);
 
         if (!dn)
           return -ENXIO;

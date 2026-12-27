@@ -291,18 +291,22 @@ devfs_node_t *devfs_find_node_by_id(uint32_t device_id)
     return node;
 }
 
-devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev)
+devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev, uint32_t type)
 {
     devfs_node_t *found = NULL;
     unsigned long irq_flags;
 
     if (rdev == 0)
         return NULL;
+    type &= S_IFMT;
+    if (type != S_IFCHR && type != S_IFBLK)
+        return NULL;
 
     irq_flags = ir0_spin_lock_irqsave(&devfs_lock);
     for (int i = 0; i < num_dev_nodes && !found; i++)
     {
-        if (dev_nodes[i]->entry.rdev == rdev)
+        if (dev_nodes[i]->entry.rdev == rdev &&
+            (uint32_t)devfs_node_type(dev_nodes[i]) == type)
             found = dev_nodes[i];
     }
     ir0_spin_unlock_irqrestore(&devfs_lock, irq_flags);

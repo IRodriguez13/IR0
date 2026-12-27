@@ -111,7 +111,7 @@ devfs dueño de su `st_rdev` (`devfs_file_open()`).
 
 1. El recorrido encuentra el nodo de caracteres en devtmpfs (lo creó
    `devtmpfs_mount()` para el dispositivo registrado).
-2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_file_open()`.
+2. `devfs_find_node_by_rdev(st_rdev, st_mode)`, `devfs_file_open()`.
 3. `devfs_bind_fd_slot()` — ops TTY/consola vía facades `console_backend`.
 
 ### Ruta D — montaje root en boot

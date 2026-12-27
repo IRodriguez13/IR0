@@ -74,8 +74,12 @@ void devtmpfs_create_node(devfs_node_t *node);
 void devtmpfs_delete_node(devfs_node_t *node);
 devfs_node_t *devfs_find_node(const char *path);
 devfs_node_t *devfs_find_node_by_id(uint32_t device_id);
-/* Node carrying a given Linux (major,minor); NULL when none claims it. */
-devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev);
+/*
+ * Node carrying Linux (major,minor) as a character or a block device.
+ * @type is S_IFCHR or S_IFBLK: the two number spaces are separate, so the
+ * same pair can name one node of each.
+ */
+devfs_node_t *devfs_find_node_by_rdev(uint32_t rdev, uint32_t type);
 int devfs_register_node(devfs_node_t *node);
 void devfs_unregister_node(devfs_node_t *node);
 

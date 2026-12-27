@@ -112,7 +112,7 @@ owning its `st_rdev` (`devfs_file_open()`).
 
 1. The walk finds the character node in devtmpfs (`devtmpfs_mount()`
    made it for the registered device).
-2. `devfs_find_node_by_rdev(st_rdev)`, `devfs_file_open()`.
+2. `devfs_find_node_by_rdev(st_rdev, st_mode)`, `devfs_file_open()`.
 3. `devfs_bind_fd_slot()` — TTY/console ops may reach `console_backend` facades.
 
 ### Path D — root mount at boot
