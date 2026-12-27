@@ -134,6 +134,22 @@ def swap_disk(out: Path) -> Path:
     return out
 
 
+def port_disk(out: Path) -> Path:
+    """8 MiB whose first partition is vda1: same (major, minor) as vport0p1.
+
+    virtio-blk and virtio-serial both take dynamic major 254, and the first
+    disk's partitions start at minor 1. The swap disk stays blank and second,
+    so the pressure case still finds it.
+    """
+    data = bytearray(8 * 1024 * 1024)
+    data[450] = 0x83
+    data[454:458] = (2048).to_bytes(4, "little")
+    data[458:462] = (len(data) // 512 - 2048).to_bytes(4, "little")
+    data[510:512] = b"\x55\xaa"
+    out.write_bytes(data)
+    return out
+
+
 KSFT_LIST = ROOT / "tests" / "selftests" / "suite.txt"
 
 
@@ -305,6 +321,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         scratch = disk.with_suffix(".ext2")
         fat = disk.with_suffix(".fat16")
         swap = disk.with_suffix(".swap")
+        port = disk.with_suffix(".port")
         share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
         # Not in tmpdir: a socket path has 107 bytes at most.
         ports = Path(tempfile.mkdtemp(prefix="ir0-vport.", dir="/tmp"))
@@ -333,8 +350,10 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             # A GPU for the DRM cases, a tablet for the absolute pointer one.
             argv += ["-device", "virtio-gpu-pci",
                      "-device", "virtio-tablet-pci,disable-legacy=on"]
-            # A blank disk over virtio-blk for the swap pressure case, on
-            # an INTx line.
+            # First virtio disk: a partition whose numbers are also vport0p1's.
+            # Then the blank swap disk, which the pressure case looks for.
+            argv += ["-drive", f"file={port_disk(port)},format=raw,if=none,id=port",
+                     "-device", "virtio-blk-pci,drive=port,disable-legacy=on"]
             argv += ["-drive", f"file={swap_disk(swap)},format=raw,if=none,id=swap",
                      "-device", "virtio-blk-pci,drive=swap,disable-legacy=on,vectors=0"]
             argv += vport_args(ports, "virtio-serial-pci,disable-legacy=on")
@@ -348,6 +367,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
             scratch.unlink(missing_ok=True)
             fat.unlink(missing_ok=True)
             swap.unlink(missing_ok=True)
+            port.unlink(missing_ok=True)
             shutil.rmtree(share, ignore_errors=True)
             shutil.rmtree(ports, ignore_errors=True)
     product = ROOT / "kernel-arm64-product.img"

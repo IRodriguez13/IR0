@@ -201,6 +201,39 @@ int virtio_port_open(void)
 	return CONF_PASS;
 }
 
+/*
+ * The first virtio disk's first partition and vport0p1 can share a
+ * (major, minor): Linux numbers character and block devices apart.
+ * open() of the port must still be the port. The runner puts that
+ * partition on x86; where there is none, the port alone is checked.
+ */
+int virtio_port_rdev(void)
+{
+	struct stat port, part, opened;
+	char buf[32];
+	long fd;
+	long named;
+
+	if (!vport_present())
+		return CONF_TCONF;
+	OK(fd, vport_open(VPORT_A, O_RDWR | O_NONBLOCK));
+	CHECK(vport_connected(fd));
+	EXPECT(S2(SYS_fstat, fd, &opened), 0);
+	CHECK(S_ISCHR(opened.st_mode));
+	EXPECT(vport_poll(fd, POLLIN | POLLOUT, 0), POLLOUT);
+	EXPECT_ERR(S3(SYS_read, fd, buf, sizeof(buf)), EAGAIN);
+	named = S4(SYS_newfstatat, AT_FDCWD, "/dev/vda1", &part, 0);
+	if (named == 0)
+	{
+		EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/dev/" VPORT_A, &port, 0), 0);
+		CHECK(S_ISBLK(part.st_mode));
+		CHECK(S_ISCHR(port.st_mode));
+		CHECK(part.st_rdev == port.st_rdev);
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* The text of @path in @buf, NUL-terminated: its length or -errno. */
 static long vport_slurp(const char *path, char *buf, size_t size)
 {
