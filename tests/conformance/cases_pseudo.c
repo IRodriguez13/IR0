@@ -18,6 +18,7 @@
 
 #include <dirent.h>
 #include <poll.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -932,6 +933,76 @@ int fs_sys_class_tty(void)
 	EXPECT(read_text("/sys/class/tty/tty0/active", text, sizeof(text)),
 	       (long)rt_strlen(want));
 	CHECK(rt_streq(text, want));
+	return CONF_PASS;
+}
+
+/*
+ * Linux vt.c complete_change_console(): a VT switch calls
+ * sysfs_notify(tty0, "active"). systemd-logind watches that file with
+ * inotify and poll(POLLPRI); without the event the new session never
+ * becomes Active and TakeDevice returns a paused DRM fd.
+ */
+int fs_sys_tty0_active_notify(void)
+{
+	struct vt_stat vs = {0};
+	struct pollfd pfd;
+	char text[32];
+	char evbuf[256] __attribute__((aligned(8)));
+	long tty;
+	long active;
+	long ifd;
+	long wd;
+	long n;
+	int was;
+	int other;
+
+	conf_mounts();
+	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
+	OK(tty, S4(SYS_openat, AT_FDCWD, "/dev/tty2", O_RDWR | O_NOCTTY, 0));
+	EXPECT(S3(SYS_ioctl, tty, VT_GETSTATE, &vs), 0);
+	was = vs.v_active;
+	other = was == 2 ? 3 : 2;
+
+	OK(active, S4(SYS_openat, AT_FDCWD, "/sys/class/tty/tty0/active",
+		      O_RDONLY, 0));
+	pfd.fd = (int)active;
+	pfd.events = POLLPRI;
+	pfd.revents = 0;
+	EXPECT(S3(SYS_poll, &pfd, 1, 0), 0);
+
+	OK(ifd, S1(SYS_inotify_init1, IN_NONBLOCK | IN_CLOEXEC));
+	OK(wd, S3(SYS_inotify_add_watch, ifd, "/sys/class/tty/tty0/active",
+		  IN_MODIFY));
+	CHECK(wd >= 1);
+
+	EXPECT(S3(SYS_ioctl, tty, VT_ACTIVATE, other), 0);
+	EXPECT(S3(SYS_ioctl, tty, VT_WAITACTIVE, other), 0);
+
+	pfd.fd = (int)ifd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	CHECK(S3(SYS_poll, &pfd, 1, 2000) > 0);
+	n = S3(SYS_read, ifd, evbuf, sizeof(evbuf));
+	CHECK(n >= (long)sizeof(struct inotify_event));
+	CHECK(((const struct inotify_event *)evbuf)->mask & IN_MODIFY);
+
+	pfd.fd = (int)active;
+	pfd.events = POLLPRI;
+	pfd.revents = 0;
+	CHECK(S3(SYS_poll, &pfd, 1, 0) > 0);
+	CHECK(pfd.revents & POLLPRI);
+
+	EXPECT(S3(SYS_lseek, active, 0, SEEK_SET), 0);
+	n = S3(SYS_read, active, text, sizeof(text) - 1);
+	CHECK(n > 1);
+	text[n] = '\0';
+	CHECK(text[3] == (char)('0' + other) && text[4] == '\n');
+
+	EXPECT(S3(SYS_ioctl, tty, VT_ACTIVATE, was), 0);
+	EXPECT(S3(SYS_ioctl, tty, VT_WAITACTIVE, was), 0);
+	EXPECT(S1(SYS_close, ifd), 0);
+	EXPECT(S1(SYS_close, active), 0);
+	EXPECT(S1(SYS_close, tty), 0);
 	return CONF_PASS;
 }
 
