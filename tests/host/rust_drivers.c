@@ -422,6 +422,18 @@ void drm_connector_set_mode(struct drm_connector *connector, uint32_t width, uin
 	card.height = height;
 }
 
+/* The host link has no mode list: the driver only has to be able to call it. */
+void drm_add_modes_noedid(struct drm_connector *connector)
+{
+	CHECK(card.out && connector == &card.out->connector);
+}
+
+int drm_sysfs_hotplug_event(struct drm_device *dev)
+{
+	CHECK(card.dev && dev == card.dev);
+	return 0;
+}
+
 /* The core's copy, with host pointers for frames. */
 void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *fb,
 		   const struct drm_clip_rect *clip)
