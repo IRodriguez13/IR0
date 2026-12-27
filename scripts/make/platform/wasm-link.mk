@@ -4,7 +4,8 @@
 
 # The linker that comes with Rust: LLVM's of the distribution may be older
 # than what wasm64 needs.
-WASM_LD ?= $(shell ls $$(rustc +nightly --print sysroot 2>/dev/null)/lib/rustlib/*/bin/gcc-ld/wasm-ld 2>/dev/null | head -1)
+WASM_RUSTC := $(shell $(KERNEL_ROOT)/scripts/rust_toolchain.sh --rustc 2>/dev/null)
+WASM_LD ?= $(shell ls $$($(WASM_RUSTC) --print sysroot 2>/dev/null)/lib/rustlib/*/bin/gcc-ld/wasm-ld 2>/dev/null | head -1)
 
 # For arm64's own compiler; clang only says that it ignores it.
 CFLAGS := $(filter-out -mno-outline-atomics,$(CFLAGS))

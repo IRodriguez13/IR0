@@ -157,13 +157,10 @@ rust_build() {
 		echo "✗ unibuild: rustup not found (needed for build-std)" >&2
 		return 1
 	}
-	if ! rustup toolchain list | grep -q '^nightly'; then
+	if ! "$ROOT/scripts/rust_toolchain.sh" >/dev/null 2>&1; then
 		echo "  RUSTUP  installing nightly (build-std)"
 		rustup toolchain install nightly >/dev/null 2>&1 || return 1
-	fi
-	if ! rustup component list --installed 2>/dev/null | grep -q '^rust-src'; then
-		echo "  RUSTUP  adding rust-src"
-		rustup component add rust-src >/dev/null 2>&1 || return 1
+		rustup component add rust-src --toolchain nightly >/dev/null 2>&1 || return 1
 	fi
 
 	work="$ROOT/build/unibuild-rust"
@@ -193,15 +190,21 @@ build-std-features = []
 EOF
 
 	# cargo >= 1.9x requires an explicit opt-in for `.json` target specs.
+	toolchain=$("$ROOT/scripts/rust_toolchain.sh") || return 1
+	if [ -n "$toolchain" ]; then
+		set -- +"$toolchain"
+	else
+		set --
+	fi
 	json_spec=
-	if cargo +nightly -Z help 2>/dev/null | grep -q 'json-target-spec'; then
+	if cargo "$@" -Z help 2>/dev/null | grep -q 'json-target-spec'; then
 		json_spec=-Zjson-target-spec
 	fi
 
 	echo "  RUSTC   $src"
 	(
 		cd "$work"
-		cargo +nightly build --release \
+		cargo "$@" build --release \
 			--target "$ROOT/rust/x86_64-ir0-kernel.json" \
 			-Zbuild-std=core $json_spec
 	) || return 1

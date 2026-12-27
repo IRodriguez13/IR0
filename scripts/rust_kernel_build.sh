@@ -38,13 +38,20 @@ if [ "${CONFIG_ENABLE_NETWORKING:-n}" != n ]; then
 fi
 export RUSTFLAGS="$cfg"
 
+toolchain=$("$ROOT/scripts/rust_toolchain.sh")
+if [ -n "$toolchain" ]; then
+	set -- +"$toolchain"
+else
+	set --
+fi
+
 json_spec=
-if cargo +nightly -Z help 2>/dev/null | grep -q 'json-target-spec'; then
+if cargo "$@" -Z help 2>/dev/null | grep -q 'json-target-spec'; then
 	json_spec=-Zjson-target-spec
 fi
 
 cd "$ROOT/rust/kernel"
-cargo +nightly build --release --target "$TARGET" -Zbuild-std=core $json_spec \
+cargo "$@" build --release --target "$TARGET" -Zbuild-std=core $json_spec \
 	--target-dir "$OUT/target"
 
 lib=$(find "$OUT/target" -name 'libir0_kernel.a' -type f | head -1)
