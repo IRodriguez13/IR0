@@ -404,6 +404,15 @@
 #define CONFIG_KTM_SERIAL_VERBOSE 0
 #endif
 
+/*
+ * The wasm kernel a visitor boots: no boot KTM suite on the console.
+ * `make wasm-debug` leaves this unset so the suite still runs.
+ */
+#ifdef IR0_WASM_PRODUCT
+#undef CONFIG_KTM_TEST
+#define CONFIG_KTM_TEST 0
+#endif
+
 #ifndef CONFIG_LOG_PROFILE_QUIET
 #define CONFIG_LOG_PROFILE_QUIET 0
 #endif

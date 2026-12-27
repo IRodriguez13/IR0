@@ -45,7 +45,7 @@ mke2fs -q -F -t ext2 -b 1024 -d "$tmp/root" "$tmp/root.img" 16384
 case $mode in
 boot)
 	kernel=$ROOT/build/wasm/ir0.wasm
-	expect='(?s)EXT2_MOUNT_OK.*KTM_SUITE_OK.*INIT_EXEC_LOADED_OK.*no arm64 emulator is linked in'
+	expect='(?s)EXT2_MOUNT_OK.*INIT_EXEC_LOADED_OK.*no arm64 emulator is linked in'
 	;;
 user)
 	kernel=$ROOT/build/wasm-mini/ir0.wasm

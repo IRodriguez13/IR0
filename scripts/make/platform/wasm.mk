@@ -9,9 +9,10 @@
 # its interface). Without it the kernel boots and cannot run programs.
 KWEMU ?=
 # WASM_TESTS=1: the kernel with the in-kernel test suite.
+# WASM_DEBUG=1: the visitor kernel with the boot KTM suite, for the page.
 # WASM_MINI=1: with tests/wasm/mini_a64.c, that runs the instructions of
 # tests/wasm/init.S and no others, to test guest.c without the emulator.
-WASM_BUILD := build/wasm$(if $(WASM_TESTS),-test)$(if $(WASM_MINI),-mini)
+WASM_BUILD := build/wasm$(if $(WASM_TESTS),-test)$(if $(WASM_DEBUG),-debug)$(if $(WASM_MINI),-mini)
 WASM_BIN := $(WASM_BUILD)/ir0.wasm
 
 CC := clang
@@ -23,7 +24,8 @@ CC := clang
 CFLAGS := --target=wasm64-unknown-unknown -matomics -mbulk-memory -flto=thin \
 	-I$(KERNEL_ROOT)/arch/wasm/include -I$(KERNEL_ROOT)/arch/wasm/kwemu \
 	$(filter-out -mgeneral-regs-only -mno-outline-atomics -DIR0_ARM64_BOARD_%,$(CFLAGS)) \
-	-D__linux__ '-D__builtin_return_address(n)=((void *)0)' $(if $(WASM_TESTS),-DIR0_KERNEL_TESTS=1)
+	-D__linux__ '-D__builtin_return_address(n)=((void *)0)' $(if $(WASM_TESTS),-DIR0_KERNEL_TESTS=1) \
+	$(if $(WASM_TESTS)$(WASM_DEBUG),,-DIR0_WASM_PRODUCT=1)
 
 PLATFORM_OBJS = drivers/bluetooth/bluetooth_iface_stub.o \
 	drivers/usb/usb_host.o \

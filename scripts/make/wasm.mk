@@ -2,8 +2,9 @@
 # IR0 compiled to WebAssembly (scripts/make/platform/wasm.mk): the kernel of a
 # browser page. Its programs are arm64 ones, so ARCH is arm64's.
 #
-#   make wasm                     build/wasm/ir0.wasm
+#   make wasm                     build/wasm/ir0.wasm (quiet: no boot KTM suite)
 #   make wasm KWEMU=libkwemu.a    the same, able to run programs
+#   make wasm-debug KWEMU=        build/wasm-debug/ir0.wasm, boot suite on
 #   make wasm-run ARGS="..."      boot it in a headless Chrome; the options
 #                                 are those of scripts/wasm_run.py
 #   make smoke-wasm-boot          boot it to its first program
@@ -18,10 +19,13 @@
 
 WASM_MAKE = $(MAKE) PLATFORM=wasm ARCH=arm64
 
-.PHONY: wasm wasm-run smoke-wasm-boot smoke-wasm-user wasm-tests \
+.PHONY: wasm wasm-debug wasm-run smoke-wasm-boot smoke-wasm-user wasm-tests \
 	smoke-wasm-kwemu wasm-conformance
 wasm:
 	@$(WASM_MAKE) build/wasm/ir0.wasm
+
+wasm-debug:
+	@$(WASM_MAKE) WASM_DEBUG=1 build/wasm-debug/ir0.wasm
 
 wasm-run: wasm
 	@python3 scripts/wasm_run.py $(ARGS)
