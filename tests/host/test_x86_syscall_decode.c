@@ -67,6 +67,9 @@ void test_x86_syscall_decode_contract(void)
 	ASSERT(x86_test_syscall_decode_number(111) == IR0_SYSCALL_GETPGRP);
 	/* creat(2) exists on x86_64 only; libICE's lock file uses it. */
 	ASSERT(x86_test_syscall_decode_number(85) == IR0_SYSCALL_CREAT);
+	/* pivot_root(2) is 155 on x86_64. systemd switch-root uses it. */
+	ASSERT(x86_test_syscall_decode_number(__NR_pivot_root) ==
+	       IR0_SYSCALL_PIVOT_ROOT);
 	for (number = 0; number < 1024; number++)
 	{
 		enum ir0_syscall_id id = x86_test_syscall_decode_number(number);
@@ -79,6 +82,6 @@ void test_x86_syscall_decode_contract(void)
 		decoded++;
 	}
 	/* Keep the native ABI catalog and its regression test in lockstep. */
-	ASSERT(decoded == 251);
+	ASSERT(decoded == 252);
 	TEST_END();
 }

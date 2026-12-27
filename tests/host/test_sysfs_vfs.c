@@ -72,7 +72,9 @@ void test_sysfs_vfs(void)
 	driver_init();
 	ASSERT_STR_EQ(sysfs_fs_type.name, "sysfs");
 	ASSERT(sysfs_fs_type.fs_flags & FS_NOSUID_DEFAULT);
-	ASSERT_EQ(sysfs_fs_type.mount("sysfs", "/mnt"), -EINVAL);
+	/* Linux mounts sysfs on any absolute directory, not only /sys. */
+	ASSERT_EQ(sysfs_fs_type.mount("sysfs", "mnt"), -EINVAL);
+	ASSERT_EQ(sysfs_fs_type.mount("sysfs", "/mnt"), 0);
 	ASSERT_EQ(sysfs_fs_type.mount("sysfs", "/sys"), 0);
 	ASSERT_EQ(sysfs_fs_type.umount("/sys"), -EBUSY);
 	memset(&sfs, 0, sizeof(sfs));
