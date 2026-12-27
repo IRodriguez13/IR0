@@ -587,7 +587,11 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 	mutex_lock(&ep->mtx);
 	epi = ep_find(ep, f, fd);
 	if (op == EPOLL_CTL_ADD)
+	{
+		/* Linux do_epoll_ctl(): ERR and HUP are always reported. */
+		ev.events |= POLLERR | POLLHUP;
 		rc = epi ? -EEXIST : ep_insert(ep, &ev, f, fd);
+	}
 	else if (!epi)
 		rc = -ENOENT;
 	else if (op == EPOLL_CTL_DEL)
@@ -595,7 +599,11 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 	else if (epi->events & EPOLLEXCLUSIVE)
 		rc = -EINVAL;
 	else
+	{
+		/* Linux do_epoll_ctl(): ERR and HUP are always reported. */
+		ev.events |= POLLERR | POLLHUP;
 		ep_modify(ep, epi, &ev);
+	}
 	mutex_unlock(&ep->mtx);
 	if (nested)
 		mutex_unlock(&epmutex);
