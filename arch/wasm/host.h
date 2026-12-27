@@ -71,6 +71,12 @@ HOST_IMPORT(random) void host_random(void *buf, size_t len);
 HOST_IMPORT(console_write) void host_console_write(const char *buf, size_t len);
 /* The next byte typed, or -1. */
 HOST_IMPORT(console_read) int host_console_read(void);
+/*
+ * The next input packet, or ~0 if none. Bits 0-15 are the Linux event type,
+ * 16-31 the code, 32-63 the signed value. The host queues them; this CPU
+ * cannot take a message while it waits.
+ */
+HOST_IMPORT(input_read) uint64_t host_input_read(void);
 
 /* The bytes of a disk, 0 if there is none; and what it does, 0 or -errno. */
 HOST_IMPORT(disk_size) uint64_t host_disk_size(unsigned int disk);

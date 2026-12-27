@@ -36,6 +36,23 @@ void serial_init(void)
 {
 }
 
+/*
+ * Drain what the host has typed and hand it to the tty class, as the 8250
+ * and PL011 do on their receive interrupts. Called when this CPU takes
+ * interrupts: nothing else reads the port into a terminal.
+ */
+void wasm_console_poll(void)
+{
+	char buf[64];
+	size_t n = 0;
+	int c;
+
+	while (n < sizeof(buf) && (c = serial_try_read_char()) >= 0)
+		buf[n++] = (char)c;
+	if (n)
+		tty_serial_receive(buf, n);
+}
+
 void serial_putchar(char c)
 {
 	host_console_write(&c, 1);

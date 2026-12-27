@@ -81,6 +81,8 @@ void wasm_irq_run(void *frame)
 		ipi_run(bits);
 	if (__atomic_exchange_n(&s->tick, 0, __ATOMIC_ACQ_REL))
 		timer_tick(frame);
+	wasm_console_poll();
+	wasm_input_poll();
 }
 
 int wasm_irq_pending(void)

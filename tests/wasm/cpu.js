@@ -112,6 +112,7 @@ const imports = {
 		postMessage({ console: decoder.decode(copyOut(buf, len), { stream: true }) });
 	},
 	console_read: () => -1,
+	input_read: () => -1n,
 	disk_size: (disk) => BigInt(disks[disk] ? disks[disk].length : 0),
 	disk_read: (disk, offset, buf, len) => {
 		const from = diskRange(disk, offset, len);

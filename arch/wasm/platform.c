@@ -75,6 +75,7 @@ int ir0_boot_port_snapshot_fill(const struct ir0_boot_params *params,
 	snapshot->reserved_count = 1;
 	snapshot->memory_map = IR0_BOOT_MEMORY_MAP_FIRMWARE_SIZE;
 	(void)host_cmdline(snapshot->cmdline, sizeof(snapshot->cmdline));
+	wasm_fb_fill_snapshot(&snapshot->framebuffer);
 	snapshot->valid = 1;
 	return 0;
 }
@@ -265,9 +266,12 @@ uint64_t cpuinfo_store_cpu(void)
 
 void *ioremap(uintptr_t phys, size_t size)
 {
-	(void)phys;
-	(void)size;
-	return NULL;
+	size_t ram = ram_size();
+
+	if (size == 0 || phys >= ram || size > ram - phys)
+		return NULL;
+	/* RAM is the linear memory: a physical address is the pointer. */
+	return (void *)phys;
 }
 
 void *ioremap_wc(uintptr_t phys, size_t size)
@@ -330,6 +334,7 @@ const struct net_driver *const net_drivers[] = {
 };
 
 static const struct driver_boot_entry wasm_boot_drivers[] = {
+	{ "wasm_input", wasm_input_init, DRIVER_BOOT_STAGE_INPUT, 1 },
 	{ "wasm_disk", wasm_disks_init, DRIVER_BOOT_STAGE_STORAGE, 1 },
 };
 

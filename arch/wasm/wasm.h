@@ -6,6 +6,7 @@
 
 #include <asm/sysreg.h>
 #include <config.h>
+#include <ir0/boot_memory.h>
 #include <kw_emu.h>
 #include <stdint.h>
 
@@ -35,6 +36,13 @@ struct wasm_cpu *this_wasm_cpu(void);
 void wasm_emulator_init(void);
 /* disk.c: register the disks the host has. */
 int wasm_disks_init(void);
+/* console.c: typed bytes, from the host to the tty. */
+void wasm_console_poll(void);
+/* display.c: the linear screen the host shows. */
+void wasm_fb_fill_snapshot(struct ir0_boot_framebuffer *fb);
+/* input.c: keyboard and pointer, after the input handlers. */
+int wasm_input_init(void);
+void wasm_input_poll(void);
 
 /* irq.c: is there an interrupt for this CPU; take them, with a program's
  * @frame or, of the kernel, NULL. Interrupts are off. */
