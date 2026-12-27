@@ -53,6 +53,9 @@ struct sock_msg
 	 */
 	struct ucred cred;
 	int has_cred;
+	/* Receive time of a datagram, CLOCK_REALTIME ns; has_stamp says it is set. */
+	uint64_t stamp_ns;
+	int has_stamp;
 	/* recvmsg(2): the caller's header, whose control buffer put_cmsg() fills. */
 	struct msghdr *ctl;
 	/*
@@ -123,6 +126,9 @@ struct socket
 	int reuseaddr;
 	int listening;        /* SO_ACCEPTCONN: listen(2) succeeded */
 	int passcred;         /* SO_PASSCRED: receives bring SCM_CREDENTIALS */
+	int rcvstamp;         /* SO_TIMESTAMP*: receives bring a timestamp */
+	int rcvstampns;       /* SO_TIMESTAMPNS*: timespec, else timeval */
+	int tstamp_new;       /* the option was a *_NEW name */
 	/*
 	 * SO_KEEPALIVE, SO_OOBINLINE and SO_LINGER as getsockopt(2) reports
 	 * them (Linux SOCK_KEEPOPEN, SOCK_URGINLINE, SOCK_LINGER). IR0's TCP

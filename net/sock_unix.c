@@ -27,6 +27,7 @@
 #include <ir0/process.h>
 #include <ir0/sock_proc.h>
 #include <ir0/stat.h>
+#include <ir0/timekeeping.h>
 #include <ir0/vfs.h>
 #include <string.h>
 
@@ -77,6 +78,7 @@ struct unix_dgram
 	struct unix_name from; /* without a reference to the inode */
 	struct scm_rights *rights;
 	struct ucred cred;     /* the sender's */
+	uint64_t stamp_ns;     /* CLOCK_REALTIME when it was queued */
 	size_t len;
 	char data[];
 };
@@ -1157,6 +1159,8 @@ static ssize_t unix_dgram_sendmsg(struct socket *sock, struct sock_msg *msg)
 		err = unix_name_lookup(&name);
 	dg->rights = msg->rights;
 	dg->cred = msg->cred;
+	/* Linux unix_dgram_sendmsg(): software receive timestamp at enqueue. */
+	dg->stamp_ns = ktime_get_real_ns();
 	while (err == 0)
 	{
 		mutex_lock(&unix_lock);
@@ -1223,6 +1227,8 @@ static ssize_t unix_dgram_recvmsg(struct socket *sock, struct sock_msg *msg)
 		msg->namelen = (socklen_t)unix_name_fill(&dg->from, &msg->name);
 	msg->cred = dg->cred;
 	msg->has_cred = 1;
+	msg->stamp_ns = dg->stamp_ns ? dg->stamp_ns : ktime_get_real_ns();
+	msg->has_stamp = 1;
 	if (n >= 0 && dg->rights)
 	{
 		msg->rights = peek ? scm_rights_dup(dg->rights) : dg->rights;

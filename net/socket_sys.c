@@ -188,6 +188,9 @@ void sock_init(struct net *net, struct socket *sock, const struct proto_ops *ops
 	sock->ops = ops;
 	sock->type = type;
 	sock->protocol = protocol;
+	sock->rcvstamp = 0;
+	sock->rcvstampns = 0;
+	sock->tstamp_new = 0;
 	init_waitqueue_head(&sock->wq);
 }
 
@@ -679,7 +682,43 @@ ssize_t sys_recvmsg(int fd, struct msghdr *umsg, int flags)
 	kfree(iov);
 	if (n < 0)
 		return n;
-	/* Linux scm_recv(): credentials first, then the descriptors. */
+	/*
+	 * Linux scm_recv_unix(): the timestamp first, then credentials,
+	 * then the descriptors. Only a datagram stamps.
+	 */
+	if (sock_of(f)->rcvstamp && msg.has_stamp)
+	{
+		uint64_t ns = msg.stamp_ns;
+		int rc;
+
+		if (sock_of(f)->rcvstampns)
+		{
+			struct timespec ts;
+
+			ts.tv_sec = (time_t)(ns / 1000000000ULL);
+			ts.tv_nsec = (long)(ns % 1000000000ULL);
+			rc = put_cmsg(&msg, SOL_SOCKET,
+				      sock_of(f)->tstamp_new ? SO_TIMESTAMPNS_NEW
+							     : SCM_TIMESTAMPNS,
+				      sizeof(ts), &ts);
+		}
+		else
+		{
+			struct timeval tv;
+
+			tv.tv_sec = (time_t)(ns / 1000000000ULL);
+			tv.tv_usec = (suseconds_t)((ns % 1000000000ULL) / 1000ULL);
+			rc = put_cmsg(&msg, SOL_SOCKET,
+				      sock_of(f)->tstamp_new ? SO_TIMESTAMP_NEW
+							     : SCM_TIMESTAMP,
+				      sizeof(tv), &tv);
+		}
+		if (rc != 0)
+		{
+			scm_rights_put(msg.rights);
+			return rc;
+		}
+	}
 	if (sock_of(f)->passcred && msg.has_cred)
 		msg.out_flags |= scm_creds_put(&msg.cred, &m);
 	if (msg.rights)
@@ -865,6 +904,21 @@ int64_t sys_setsockopt(int fd, int level, int optname, const void *optval,
 				return -EINVAL;
 			sock->passcred = *(int *)val != 0;
 			return 0;
+		case SO_TIMESTAMP:
+		case SO_TIMESTAMP_NEW:
+		case SO_TIMESTAMPNS:
+		case SO_TIMESTAMPNS_NEW:
+			/* Linux sock_set_timestamp(): one of the four names turns it on. */
+			if (optlen < sizeof(int))
+				return -EINVAL;
+			sock->rcvstamp = *(int *)val != 0;
+			sock->rcvstampns = sock->rcvstamp &&
+				(optname == SO_TIMESTAMPNS ||
+				 optname == SO_TIMESTAMPNS_NEW);
+			sock->tstamp_new = sock->rcvstamp &&
+				(optname == SO_TIMESTAMP_NEW ||
+				 optname == SO_TIMESTAMPNS_NEW);
+			return 0;
 		case SO_KEEPALIVE:
 		case SO_OOBINLINE:
 			if (optlen < sizeof(int))
@@ -923,6 +977,18 @@ static int sock_common_getsockopt(struct socket *sock, int name, void *val,
 		break;
 	case SO_PASSCRED:
 		v = sock->passcred;
+		break;
+	case SO_TIMESTAMP:
+		v = sock->rcvstamp && !sock->tstamp_new && !sock->rcvstampns;
+		break;
+	case SO_TIMESTAMPNS:
+		v = sock->rcvstampns && !sock->tstamp_new;
+		break;
+	case SO_TIMESTAMP_NEW:
+		v = sock->rcvstamp && sock->tstamp_new && !sock->rcvstampns;
+		break;
+	case SO_TIMESTAMPNS_NEW:
+		v = sock->rcvstampns && sock->tstamp_new;
 		break;
 	case SO_KEEPALIVE:
 		v = sock->keepalive;
