@@ -522,7 +522,7 @@ int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
 	 * it is on would leave it nowhere it may run.
 	 */
 	{
-		int only = arch_task_only_cpu(p);
+		int only = task_only_cpu(p);
 
 		if (only >= 0 && !(kmask & (1ULL << only)))
 			return -EINVAL;

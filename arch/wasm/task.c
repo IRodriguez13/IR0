@@ -89,7 +89,7 @@ task_t *__switch_to(task_t *prev, task_t *next)
  * Another CPU cannot resume it, so the scheduler keeps it there. Affinity
  * stays what the program set: a task that has not run may start elsewhere.
  */
-int arch_task_only_cpu(const process_t *p)
+int task_only_cpu(const process_t *p)
 {
 	if (!p || !p->task.arch.kctx_valid)
 		return -1;

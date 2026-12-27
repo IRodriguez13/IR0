@@ -19,7 +19,6 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/fpu_backend.h>
-#include <ir0/sched.h>
 #include <asm/context.h>
 
 #include "tss.h"
@@ -80,7 +79,7 @@ task_t *__switch_to(task_t *prev, task_t *next)
 }
 
 /* A started task may resume on any CPU its affinity allows. */
-int arch_task_only_cpu(const process_t *p)
+int task_only_cpu(const process_t *p)
 {
 	(void)p;
 	return -1;

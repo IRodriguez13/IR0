@@ -111,7 +111,7 @@ static unsigned int select_task_cpu(const process_t *p)
 	unsigned int best = task_cpu(p);
 	int best_load = -1;
 	unsigned int cpu;
-	int only = arch_task_only_cpu(p);
+	int only = task_only_cpu(p);
 
 	/* None of its CPUs is online: run it anywhere (select_fallback_rq()). */
 	if (!allowed)
