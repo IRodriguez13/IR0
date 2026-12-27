@@ -636,12 +636,15 @@ static int vfs_new_backend_key(struct vfs_mount *m, const char *path)
     int n;
 
     /*
-     * proc looks up names under /proc. A mount of proc on another
-     * directory (systemd's staging path) still uses that tree.
+     * proc and sysfs look up names under /proc and /sys. A mount on
+     * another directory (systemd's staging path) still uses that tree.
      */
     if (m->fs && strcmp(m->fs->name, "proc") == 0)
         n = snprintf(m->backend_path, sizeof(m->backend_path), "%s",
                      "/proc");
+    else if (m->fs && strcmp(m->fs->name, "sysfs") == 0)
+        n = snprintf(m->backend_path, sizeof(m->backend_path), "%s",
+                     "/sys");
     else if ((m->fs->fs_flags & FS_SINGLE_INSTANCE) ||
              !vfs_backend_key_in_use(m->fs->ops, path))
         n = snprintf(m->backend_path, sizeof(m->backend_path), "%s", path);

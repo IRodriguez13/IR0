@@ -8,8 +8,9 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: sysfs.c
- * Description: sysfs mounted at /sys: the file operations over the tree
- *              subsystems build with <ir0/kobject.h> (kernfs.c).
+ * Description: sysfs file operations over the tree subsystems build
+ *              with <ir0/kobject.h> (kernfs.c). The tree is named /sys
+ *              even when the mount is on another directory.
  */
 
 #include <fs/vfs.h>
@@ -145,7 +146,8 @@ static struct vfs_ops sysfs_ops = {
 static int sysfs_mount(const char *dev, const char *dir)
 {
 	(void)dev;
-	if (!dir || strcmp(dir, SYS_ROOT) != 0)
+	/* Linux mounts sysfs on any directory, not only /sys. */
+	if (!dir || dir[0] != '/')
 		return -EINVAL;
 	return 0;
 }
