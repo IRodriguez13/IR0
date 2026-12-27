@@ -32,6 +32,7 @@
 #include <ir0/sched.h>
 #include <ir0/signals.h>
 #include <ir0/video_console.h>
+#include <ir0/kobject.h>
 #include <ir0/vt.h>
 #include <string.h>
 
@@ -289,6 +290,12 @@ static struct device tty0_dev = {
 static struct device tty_dev = {
 	.init_name = "tty", .class = &tty_class, .devt = IR0_MKDEV(5, 0),
 };
+
+/* Linux vt.c: a VT switch notifies /sys/class/tty/tty0/active. */
+void cons_active_notify(void)
+{
+	sysfs_notify(&tty0_dev.kobj, NULL, "active");
+}
 
 struct tty_struct *vc_tty(unsigned int console)
 {

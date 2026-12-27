@@ -94,3 +94,9 @@ int sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp);
 /* A link @name in @kobj to @target's directory (relative, as Linux makes). */
 int sysfs_create_link(struct kobject *kobj, struct kobject *target, const char *name);
 void sysfs_remove_link(struct kobject *kobj, const char *name);
+/*
+ * Linux sysfs_notify(): @attr of @kobj (or of the subdirectory @dir)
+ * changed. poll(2) then reports POLLPRI|POLLERR and inotify IN_MODIFY.
+ * @dir NULL: the attribute is directly below @kobj.
+ */
+void sysfs_notify(struct kobject *kobj, const char *dir, const char *attr);

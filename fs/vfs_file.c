@@ -300,6 +300,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         return ret;
     }
     vfs_mount_file_opened(f);
+    vfs_sysfs_file_opened(f);
 
     *out = f;
     return 0;
@@ -449,6 +450,7 @@ int vfs_read(struct vfs_file *f, char *buf, size_t count)
     if (ir0_off_add_size_overflow(f->pos, done, &new_pos))
         return -EOVERFLOW;
     f->pos = new_pos;
+    vfs_sysfs_file_read(f);
     if (done)
         fsnotify_change(f->path, f->inode, IN_ACCESS);
     return (int)done;
@@ -508,6 +510,7 @@ int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset)
 
     if (ret != 0)
         return ret;
+    vfs_sysfs_file_read(f);
     if (done)
         fsnotify_change(f->path, f->inode, IN_ACCESS);
     return (int)done;

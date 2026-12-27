@@ -15,6 +15,7 @@
 #include <ir0/spinlock.h>
 #include <ir0/types.h>
 #include <ir0/vt.h>
+#include "../tty_internal.h"
 #include "video/console.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -1046,10 +1047,12 @@ void vt_switch(unsigned int console)
 	int cols = render_cols();
 	int r;
 	int c;
+	int switched = 0;
 
 	next = console < VT_NR_CONSOLES ? vc_cons[console] : NULL;
 	if (next && console != fg_console)
 	{
+		switched = 1;
 		if (rows > CONSOLE_MAX_HEIGHT)
 			rows = CONSOLE_MAX_HEIGHT;
 		if (cols > CONSOLE_MAX_WIDTH)
@@ -1073,6 +1076,9 @@ void vt_switch(unsigned int console)
 		render_show_cursor(vc->render_color);
 	}
 	vt_end(flags);
+	/* Linux complete_change_console(): after the screen, notify tty0/active. */
+	if (switched)
+		cons_active_notify();
 }
 
 void vt_write(unsigned int console, const char *buf, size_t len,

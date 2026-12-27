@@ -48,3 +48,5 @@ void set_console(unsigned int console);
 struct tty_struct *vc_tty(unsigned int console);
 /* Linux VT_IS_IN_USE(): allocated and open. */
 int vt_in_use(unsigned int console);
+/* sysfs_notify() of /sys/class/tty/tty0/active after a VT switch. */
+void cons_active_notify(void);

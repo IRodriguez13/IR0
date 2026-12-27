@@ -13,11 +13,17 @@
 #include "kernfs.h"
 
 #include <fs/vfs.h>
+#include <ir0/atomic.h>
 #include <ir0/errno.h>
+#include <ir0/fsnotify.h>
 #include <ir0/kmem.h>
 #include <ir0/kobject.h>
 #include <ir0/mutex.h>
+#include <ir0/net_namespace.h>
+#include <ir0/poll.h>
 #include <ir0/pseudo_fs.h>
+#include <ir0/vfs_file.h>
+#include <ir0/wait.h>
 #include <string.h>
 
 /* Links followed while resolving one path (Linux's MAXSYMLINKS is 40). */
@@ -46,10 +52,15 @@ struct kernfs_node
 	const struct bin_attribute *bin;
 	struct kernfs_node *target;	/* a link's */
 	const void *ns;			/* seen from this namespace; NULL: from any */
+	atomic_t event;			/* sysfs_notify() bumps this (Linux kernfs) */
+	wait_queue_head_t poll;		/* pollers of that event */
 };
 
 static DEFINE_MUTEX(kernfs_lock);
 static struct kernfs_node kernfs_root = { .name = "", .type = KERNFS_DIR, .mode = 0555 };
+
+static int kernfs_resolve(const char *rel, const void *ns, bool follow,
+			  struct kernfs_node **out);
 
 static struct kobject top_kernel, top_firmware, top_devices, top_bus, top_class, top_dev,
 	top_block, top_fs;
@@ -116,6 +127,7 @@ static struct kernfs_node *kernfs_new(struct kernfs_node *dir, const char *name,
 	kn->mode = mode;
 	kn->parent = dir;
 	kn->ns = ns;
+	init_waitqueue_head(&kn->poll);
 	for (link = &dir->children; *link; link = &(*link)->next)
 		;
 	*link = kn;
@@ -157,6 +169,7 @@ static void kernfs_free(struct kernfs_node *kn)
 	}
 	if (kn->type == KERNFS_DIR && kn->kobj && kn->kobj->kn == kn)
 		kn->kobj->kn = NULL;
+	wake_up_pollfree(&kn->poll);
 	kfree(kn->name);
 	kfree(kn);
 }
@@ -422,6 +435,157 @@ int sysfs_create_link(struct kobject *kobj, struct kobject *target, const char *
 		kn->target = target->kn;
 	mutex_unlock(&kernfs_lock);
 	return ret;
+}
+
+/*
+ * The absolute /sys path of @kn, for inotify. Links are not followed:
+ * the node already is the target. Under the lock.
+ */
+static int kernfs_abs_path(const struct kernfs_node *kn, char *buf, size_t sz)
+{
+	const struct kernfs_node *chain[KERNFS_MAX_DEPTH];
+	int n = 0;
+	int i;
+	size_t used = 4;
+
+	if (sz < 5)
+		return -ENAMETOOLONG;
+	memcpy(buf, "/sys", 4);
+	for (; kn && kn != &kernfs_root; kn = kn->parent)
+	{
+		if (n == KERNFS_MAX_DEPTH)
+			return -ENAMETOOLONG;
+		chain[n++] = kn;
+	}
+	for (i = n - 1; i >= 0; i--)
+	{
+		size_t len = strlen(chain[i]->name);
+
+		if (used + 1 + len >= sz)
+			return -ENAMETOOLONG;
+		buf[used++] = '/';
+		memcpy(buf + used, chain[i]->name, len);
+		used += len;
+	}
+	buf[used] = '\0';
+	return 0;
+}
+
+/*
+ * Linux sysfs_notify(): bump the attribute's event, wake pollers, and
+ * report IN_MODIFY. @dir NULL: @attr sits in @kobj's directory.
+ */
+void sysfs_notify(struct kobject *kobj, const char *dir, const char *attr)
+{
+	struct kernfs_node *kn;
+	char *path;
+	int ret;
+
+	if (!kobj || !attr)
+		return;
+	path = kmalloc(IR0_VFS_PATH_MAX);
+	mutex_lock(&kernfs_lock);
+	kn = kobj->kn;
+	if (kn && dir)
+		kn = kernfs_child(kn, dir, strlen(dir), NULL);
+	if (kn && kn->type == KERNFS_DIR)
+		kn = kernfs_child(kn, attr, strlen(attr), NULL);
+	else
+		kn = NULL;
+	if (!kn || (kn->type != KERNFS_FILE && kn->type != KERNFS_BIN))
+	{
+		mutex_unlock(&kernfs_lock);
+		kfree(path);
+		return;
+	}
+	atomic_add(1, &kn->event);
+	wake_up_poll(&kn->poll, POLLPRI | POLLERR);
+	ret = path ? kernfs_abs_path(kn, path, IR0_VFS_PATH_MAX) : -ENOMEM;
+	mutex_unlock(&kernfs_lock);
+	if (ret == 0)
+		fsnotify_change(path, NULL, IN_MODIFY);
+	kfree(path);
+}
+
+/* Path below /sys. 0 and @rel filled, or -ENOENT. */
+static int kernfs_sys_rel(const char *path, char *rel, size_t rel_sz)
+{
+	size_t len;
+
+	if (!path || strncmp(path, "/sys", 4) != 0)
+		return -ENOENT;
+	if (path[4] != '\0' && path[4] != '/')
+		return -ENOENT;
+	path += 4;
+	while (path[0] == '/')
+		path++;
+	len = strlen(path);
+	while (len > 0 && path[len - 1] == '/')
+		len--;
+	if (len >= rel_sz)
+		return -ENAMETOOLONG;
+	memcpy(rel, path, len);
+	rel[len] = '\0';
+	return 0;
+}
+
+int vfs_sysfs_attr_file(const char *path)
+{
+	char rel[256];
+	struct kernfs_node *kn;
+	int ret;
+
+	if (kernfs_sys_rel(path, rel, sizeof(rel)) != 0 || !rel[0])
+		return 0;
+	mutex_lock(&kernfs_lock);
+	ret = kernfs_resolve(rel, current_net(), true, &kn);
+	ret = ret == 0 && (kn->type == KERNFS_FILE || kn->type == KERNFS_BIN);
+	mutex_unlock(&kernfs_lock);
+	return ret;
+}
+
+void vfs_sysfs_file_opened(struct vfs_file *vf)
+{
+	char rel[256];
+	struct kernfs_node *kn;
+
+	if (!vf || kernfs_sys_rel(vf->path, rel, sizeof(rel)) != 0 || !rel[0])
+		return;
+	mutex_lock(&kernfs_lock);
+	if (kernfs_resolve(rel, current_net(), true, &kn) == 0 &&
+	    (kn->type == KERNFS_FILE || kn->type == KERNFS_BIN))
+		vf->poll_event = (unsigned long)atomic_read(&kn->event);
+	mutex_unlock(&kernfs_lock);
+}
+
+void vfs_sysfs_file_read(struct vfs_file *vf)
+{
+	vfs_sysfs_file_opened(vf);
+}
+
+unsigned int vfs_sysfs_poll(struct file *f, struct vfs_file *vf,
+			    struct poll_table_struct *pt)
+{
+	char rel[256];
+	struct kernfs_node *kn;
+	unsigned int mask = POLL_READABLE | POLL_WRITABLE;
+	unsigned long event;
+
+	if (!vf || kernfs_sys_rel(vf->path, rel, sizeof(rel)) != 0 || !rel[0])
+		return mask;
+	mutex_lock(&kernfs_lock);
+	if (kernfs_resolve(rel, current_net(), true, &kn) != 0 ||
+	    (kn->type != KERNFS_FILE && kn->type != KERNFS_BIN))
+	{
+		mutex_unlock(&kernfs_lock);
+		return mask;
+	}
+	poll_wait(f, &kn->poll, pt);
+	event = (unsigned long)atomic_read(&kn->event);
+	mutex_unlock(&kernfs_lock);
+	if (vf->poll_event != event)
+		mask |= POLLERR | POLLPRI;
+	return mask;
 }
 
 void sysfs_remove_link(struct kobject *kobj, const char *name)

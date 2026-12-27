@@ -12,6 +12,8 @@
 #include <fs/sysfs_internal.h>
 #include <ir0/clock.h>
 #include <ir0/errno.h>
+#include <ir0/fsnotify.h>
+#include <ir0/inode.h>
 #include <ir0/net_namespace.h>
 #include <ir0/netdevice.h>
 #include <ir0/partition.h>
@@ -247,5 +249,13 @@ struct vfs_mount *vfs_find_mount(const char *path)
 void inetdev_up(struct net_device *dev)
 {
 	(void)dev;
+}
+
+/* Host sysfs tests do not link inotify; sysfs_notify() still wakes poll. */
+void fsnotify_change(const char *path, struct inode *inode, uint32_t event)
+{
+	(void)path;
+	(void)inode;
+	(void)event;
 }
 
