@@ -25,6 +25,21 @@
 #include <ir0/swap.h>
 #include <string.h>
 
+/*
+ * permissions.c is linked for generic_permission(). inode_permission()
+ * asks the VFS for an access ACL; this host test has no xattr store, so
+ * there is never one and the check stays on the mode bits.
+ */
+ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
+			    size_t size)
+{
+	(void)path;
+	(void)name;
+	(void)value;
+	(void)size;
+	return -ENODATA;
+}
+
 #define SECTOR 512
 
 extern struct vfs_fstype ext2_fs_type;
