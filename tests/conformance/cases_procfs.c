@@ -2082,6 +2082,37 @@ int procfs_mountinfo(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux fs/proc_namespace.c mounts_poll(): a change of the mount table
+ * raises POLLPRI|POLLERR on an open /proc/self/mountinfo. systemd reads
+ * the table again only after that event; without it a mount unit stays
+ * "mounting" and fails with "there is no mount".
+ */
+int procfs_mountinfo_poll(void)
+{
+	const struct timespec zero = { 0, 0 };
+	const struct timespec wait = { 0, 200000000L };
+	struct pollfd pfd;
+	long fd;
+	long n;
+
+	ensure_proc();
+	OK(fd, S4(SYS_openat, AT_FDCWD, "/proc/self/mountinfo", O_RDONLY, 0));
+	pfd.fd = (int)fd;
+	pfd.events = POLLPRI;
+	pfd.revents = 0;
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &zero, 0, 8), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "mip", 0755), 0);
+	EXPECT(S5(SYS_mount, "src", "mip", "tmpfs", 0, 0), 0);
+	pfd.revents = 0;
+	OK(n, S5(SYS_ppoll, &pfd, 1, &wait, 0, 8));
+	CHECK(n > 0);
+	CHECK(pfd.revents & POLLPRI);
+	EXPECT(S2(SYS_umount2, "mip", 0), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
 /* statm in pages, and the faults of stat and getrusage(2) as pages come in. */
 int procfs_statm_and_faults(void)
 {

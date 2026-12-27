@@ -14,7 +14,9 @@
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/sysinfo.h>
+#include <sys/time.h>
 #include <sys/un.h>
+#include <time.h>
 #include <netinet/in.h>
 #include <string.h>
 
@@ -1504,6 +1506,98 @@ int sock_passcred(void)
 	EXPECT(S3(SYS_write, sv[0], "dd", 2), 2);
 	EXPECT(recv_creds(sv[1], buf, sizeof(buf), &uc, &got), 2);
 	CHECK(got && uc.pid == mine.pid && uc.uid == mine.uid);
+	(void)S1(SYS_close, sv[0]);
+	(void)S1(SYS_close, sv[1]);
+	return CONF_PASS;
+}
+
+/*
+ * Linux net/unix/af_unix.c unix_dgram_recvmsg(): SO_TIMESTAMP makes
+ * setsockopt succeed and recvmsg deliver SCM_TIMESTAMP. systemd-journald
+ * exits 1 when that setsockopt returns ENOPROTOOPT. A stream accepts the
+ * option and does not stamp.
+ */
+int sock_timestamp_dgram(void)
+{
+	union
+	{
+		struct cmsghdr h;
+		char b[CMSG_SPACE(sizeof(struct timeval)) + CMSG_SPACE(16)];
+	} ctl;
+	struct iovec iov;
+	struct msghdr m;
+	struct cmsghdr *c;
+	struct timeval tv;
+	struct timespec before;
+	struct timespec after;
+	char buf[4];
+	socklen_t vl = sizeof(int);
+	int one = 1;
+	int v = -1;
+	int sv[2];
+	int stamped = 0;
+	long n;
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_DGRAM, 0, sv), 0);
+	EXPECT_ERR(S5(SYS_setsockopt, sv[1], SOL_SOCKET, SO_TIMESTAMP, &one, 1),
+		   EINVAL);
+	EXPECT(S5(SYS_getsockopt, sv[1], SOL_SOCKET, SO_TIMESTAMP, &v, &vl), 0);
+	CHECK(v == 0);
+	EXPECT(S5(SYS_setsockopt, sv[1], SOL_SOCKET, SO_TIMESTAMP, &one,
+		  sizeof(one)), 0);
+	vl = sizeof(int);
+	EXPECT(S5(SYS_getsockopt, sv[1], SOL_SOCKET, SO_TIMESTAMP, &v, &vl), 0);
+	CHECK(v == 1);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME, &before), 0);
+	EXPECT(S3(SYS_write, sv[0], "ts", 2), 2);
+	memset(&m, 0, sizeof(m));
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = &ctl;
+	m.msg_controllen = sizeof(ctl);
+	OK(n, S3(SYS_recvmsg, sv[1], &m, 0));
+	EXPECT(n, 2);
+	EXPECT(S2(SYS_clock_gettime, CLOCK_REALTIME, &after), 0);
+	for (c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c))
+	{
+		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP)
+		{
+			memcpy(&tv, CMSG_DATA(c), sizeof(tv));
+			stamped = 1;
+		}
+	}
+	CHECK(stamped);
+	CHECK(tv.tv_sec > before.tv_sec ||
+	      (tv.tv_sec == before.tv_sec &&
+	       tv.tv_usec >= before.tv_nsec / 1000));
+	CHECK(tv.tv_sec < after.tv_sec ||
+	      (tv.tv_sec == after.tv_sec &&
+	       tv.tv_usec <= after.tv_nsec / 1000 + 1));
+	(void)S1(SYS_close, sv[0]);
+	(void)S1(SYS_close, sv[1]);
+
+	EXPECT(S4(SYS_socketpair, AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	EXPECT(S5(SYS_setsockopt, sv[1], SOL_SOCKET, SO_TIMESTAMP, &one,
+		  sizeof(one)), 0);
+	EXPECT(S3(SYS_write, sv[0], "s", 1), 1);
+	memset(&m, 0, sizeof(m));
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = &ctl;
+	m.msg_controllen = sizeof(ctl);
+	OK(n, S3(SYS_recvmsg, sv[1], &m, 0));
+	EXPECT(n, 1);
+	stamped = 0;
+	for (c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c))
+	{
+		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMP)
+			stamped = 1;
+	}
+	CHECK(!stamped);
 	(void)S1(SYS_close, sv[0]);
 	(void)S1(SYS_close, sv[1]);
 	return CONF_PASS;

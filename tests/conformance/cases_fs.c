@@ -2270,6 +2270,32 @@ int fs_mknod_chr_ext2(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux fs/namei.c may_mknod(): mknod(S_IFREG) and mknod(mode 0) create an
+ * empty regular file. systemd make_inaccessible_nodes() uses
+ * mknodat(..., S_IFREG | 0000) for /run/systemd/inaccessible/reg; ENOSYS
+ * leaves ProtectKernelLogs unable to bind that node onto /proc/kmsg.
+ */
+int fs_mknodat_reg(void)
+{
+	struct stat st;
+
+	(void)S1(SYS_umask, 0);
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "mreg", S_IFREG, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "mreg", &st, 0), 0);
+	CHECK(S_ISREG(st.st_mode));
+	EXPECT(st.st_size, 0);
+	EXPECT_ERR(S4(SYS_mknodat, AT_FDCWD, "mreg", S_IFREG, 0), EEXIST);
+	EXPECT(S4(SYS_mknodat, AT_FDCWD, "mzero", 0600, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "mzero", &st, 0), 0);
+	CHECK(S_ISREG(st.st_mode));
+	EXPECT_ERR(S4(SYS_mknodat, AT_FDCWD, "mdir", S_IFDIR | 0755, 0), EPERM);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "mreg", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "mzero", 0), 0);
+	(void)S1(SYS_umask, 022);
+	return CONF_PASS;
+}
+
 /* Fast (in the inode) and slow (in a block) ext2 symlinks persist. */
 int fs_symlink_ext2_remount(void)
 {
