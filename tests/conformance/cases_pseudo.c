@@ -390,6 +390,24 @@ int fs_proc_mount_elsewhere(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux mounts sysfs on any directory. systemd PrivateNetwork mounts a
+ * fresh sysfs on a temporary path, then moves it onto /sys; EINVAL on
+ * that temporary path is 226/NAMESPACE for accounts-daemon and GDM.
+ */
+int fs_sysfs_mount_elsewhere(void)
+{
+	struct stat st;
+
+	conf_mounts();
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "sns", 0755), 0);
+	EXPECT(S5(SYS_mount, "sysfs", "sns", "sysfs", 0, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "sns/kernel", &st, 0), 0);
+	CHECK(S_ISDIR(st.st_mode));
+	EXPECT(S2(SYS_umount2, "sns", 2), 0);
+	return CONF_PASS;
+}
+
 #define CONF_MS_BIND_ 4096UL
 #define CONF_MS_MOVE_ 8192UL
 #define CONF_MS_REC_ 16384UL
