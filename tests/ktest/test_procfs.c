@@ -389,6 +389,9 @@ void ktest_path_permission(void)
 	other.gid = other.egid = other.sgid = target_gid;
 	process_get_current()->cap_effective = 0;
 	KASSERT(ptrace_may_access(&other, PTRACE_MODE_FSCREDS));
+	other.dumpable = 0;
+	KASSERT(!ptrace_may_access(&other, PTRACE_MODE_FSCREDS));
+	other.dumpable = 1;
 	other.cap_permitted = 1ULL << CAP_SYS_CHROOT;
 	KASSERT(!ptrace_may_access(&other, PTRACE_MODE_FSCREDS));
 	other.cap_permitted = 0;

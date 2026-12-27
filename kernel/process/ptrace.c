@@ -568,11 +568,16 @@ bool ptrace_may_access(const process_t *t, unsigned int mode)
 	gid = real ? self->gid : self->egid;
 	caps = real ? self->cap_permitted : self->cap_effective;
 
-	if (t->tgid == self->tgid || capable(CAP_SYS_PTRACE))
+	/* Linux __ptrace_may_access(): the same thread group is always allowed. */
+	if (t->tgid == self->tgid)
 		return true;
-	return uid == t->uid && uid == t->euid && uid == t->suid &&
-	       gid == t->gid && gid == t->egid && gid == t->sgid &&
-	       !(t->cap_permitted & ~caps);
+	if (!(uid == t->uid && uid == t->euid && uid == t->suid &&
+	      gid == t->gid && gid == t->egid && gid == t->sgid &&
+	      !(t->cap_permitted & ~caps)) &&
+	    !capable(CAP_SYS_PTRACE))
+		return false;
+	/* Linux task_still_dumpable(): dumpable, or CAP_SYS_PTRACE. */
+	return t->dumpable || capable(CAP_SYS_PTRACE);
 }
 
 bool ptracer_capable(const process_t *t)

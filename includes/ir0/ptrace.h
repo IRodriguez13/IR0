@@ -67,8 +67,9 @@ int64_t sys_ptrace(long request, pid_t pid, uint64_t addr, uint64_t data);
  * Linux ptrace_may_access(): the caller may trace @t or look into it, with
  * the credentials @mode (PTRACE_MODE_*CREDS) names. It is a thread of the
  * same process; or all the ids of @t are the caller's and so are its
- * capabilities; or the caller has CAP_SYS_PTRACE. The dumpable attribute is
- * not looked at.
+ * capabilities; or the caller has CAP_SYS_PTRACE. A target that is not
+ * dumpable is refused unless the caller has CAP_SYS_PTRACE
+ * (task_still_dumpable()).
  */
 bool ptrace_may_access(const process_t *t, unsigned int mode);
 
