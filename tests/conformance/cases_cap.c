@@ -713,3 +713,74 @@ int cap_owner_root_without(void)
 {
 	return owner_case(0);
 }
+
+/*
+ * Linux ptrace_may_access(): matching ids are not enough when the target
+ * is not dumpable, unless the caller has CAP_SYS_PTRACE
+ * (kernel/ptrace.c task_still_dumpable).
+ */
+int cap_ptrace_nondumpable(void)
+{
+	int status = 0;
+	int up[2];
+	int hold[2];
+	long pid;
+	long fd;
+	char path[64];
+	char c = 'r';
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	EXPECT(S2(SYS_pipe2, up, 0), 0);
+	EXPECT(S2(SYS_pipe2, hold, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		S1(SYS_close, up[0]);
+		S1(SYS_close, hold[1]);
+		if (!owner_enter(OWNER_UID, 0) ||
+		    S5(SYS_prctl, PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 ||
+		    S3(SYS_write, up[1], &c, 1) != 1)
+			rt_exit(2);
+		(void)S3(SYS_read, hold[0], &c, 1);
+		rt_exit(0);
+	}
+	S1(SYS_close, up[1]);
+	S1(SYS_close, hold[0]);
+	EXPECT(S3(SYS_read, up[0], &c, 1), 1);
+	S1(SYS_close, up[0]);
+
+	OK(fd, rt_fork());
+	if (fd == 0)
+	{
+		long maps;
+
+		if (!owner_enter(OWNER_UID, 0))
+			rt_exit(2);
+		owner_proc(path, pid, "maps");
+		maps = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+		rt_exit(maps == -EACCES ? 0 : 1);
+	}
+	EXPECT(conf_child_status(fd, &status, WAIT_MS), fd);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+
+	OK(fd, rt_fork());
+	if (fd == 0)
+	{
+		long maps;
+
+		if (!owner_enter(OWNER_UID, CAP_BIT(CAP_SYS_PTRACE)))
+			rt_exit(2);
+		owner_proc(path, pid, "maps");
+		maps = S4(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+		if (maps >= 0)
+			S1(SYS_close, maps);
+		rt_exit(maps >= 0 ? 0 : 1);
+	}
+	EXPECT(conf_child_status(fd, &status, WAIT_MS), fd);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+
+	S1(SYS_close, hold[1]);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	return CONF_PASS;
+}

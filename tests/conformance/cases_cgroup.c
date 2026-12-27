@@ -13,6 +13,7 @@
 
 #include "conf.h"
 
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 
@@ -321,6 +322,120 @@ int cgroup_clone_into(void)
 	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
 	EXPECT(S1(SYS_close, dir), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_c", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+#define CAP_DAC_OVERRIDE_ 1
+#define CAP_VERSION_3_ 0x20080522
+
+struct cg_cap_header
+{
+	unsigned int version;
+	int pid;
+};
+
+struct cg_cap_data
+{
+	unsigned int effective;
+	unsigned int permitted;
+	unsigned int inheritable;
+};
+
+/* Become @uid with only @caps, as Linux capset after a keepcaps setresuid. */
+static int cg_become(long uid, unsigned long caps)
+{
+	struct cg_cap_header hdr = { .version = CAP_VERSION_3_ };
+	struct cg_cap_data data[2] = {
+		{ .effective = (unsigned int)caps,
+		  .permitted = (unsigned int)caps },
+	};
+
+	if (uid != 0 &&
+	    (S2(SYS_setgroups, 0, 0) != 0 ||
+	     S3(SYS_setresgid, uid, uid, uid) != 0 ||
+	     S5(SYS_prctl, PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 ||
+	     S3(SYS_setresuid, uid, uid, uid) != 0))
+		return 0;
+	return S2(SYS_capset, &hdr, data) == 0;
+}
+
+/*
+ * Linux __cgroup_procs_write() and cgroup_css_set_fork(): a task may move
+ * only with MAY_WRITE on cgroup.procs (inode_permission) and on the common
+ * ancestor. uid 0 without capabilities still writes a root-owned 0644 file;
+ * CAP_DAC_OVERRIDE writes one it does not own; an unprivileged user does
+ * not. An inherited fd opened as root does not keep that permission after
+ * the writer drops to an unprivileged user (IR0 has no f_cred, so the
+ * write rechecks the inode). CLONE_INTO_CGROUP uses the same inode rule
+ * (cgroup_may_write).
+ */
+int cgroup_procs_inode_write(void)
+{
+	int status = 0;
+	long pid;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	EXPECT(cg_mount(), 0);
+	EXPECT(cg_write(CG "/cgroup.procs", "0\n"), 2);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_w", 0755), 0);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (!cg_become(65534, 0))
+			rt_exit(2);
+		rt_exit(cg_write(CG "/conf_w/cgroup.procs", "0") == -EACCES ? 0 : 1);
+	}
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (!cg_become(0, 0))
+			rt_exit(2);
+		rt_exit(cg_write(CG "/conf_w/cgroup.procs", "0") < 0 ? 1 : 0);
+	}
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	EXPECT(cg_write(CG "/cgroup.procs", "0\n"), 2);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (!cg_become(65534, 1UL << CAP_DAC_OVERRIDE_))
+			rt_exit(2);
+		rt_exit(cg_write(CG "/conf_w/cgroup.procs", "0") < 0 ? 1 : 0);
+	}
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	EXPECT(cg_write(CG "/cgroup.procs", "0\n"), 2);
+
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		char num[24] = "";
+		long fd;
+		long self;
+		long wr;
+
+		fd = S4(SYS_openat, AT_FDCWD, CG "/conf_w/cgroup.procs", O_WRONLY, 0);
+		if (fd < 0)
+			rt_exit(2);
+		if (!cg_become(65534, 0))
+			rt_exit(3);
+		self = S0(SYS_getpid);
+		rt_catn(num, sizeof(num), self);
+		wr = S3(SYS_write, fd, num, (long)rt_strlen(num));
+		(void)S1(SYS_close, fd);
+		rt_exit(wr == -EACCES ? 0 : 1);
+	}
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
+	EXPECT(cg_write(CG "/cgroup.procs", "0\n"), 2);
+
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_w", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }
 
