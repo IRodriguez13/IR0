@@ -38,7 +38,7 @@ $(WASM_BUILD)/arch/wasm/vdso_blob.o: CFLAGS += -I$(WASM_BUILD)/arch/wasm
 wasm-objs: $(WASM_KERNEL_OBJS)
 
 # What the common code has another way on this port, without a change to it.
-WASM_WRAP := ir0_utsname_fill_version $(if $(WASM_TESTS),clock_get_tick_count \
+WASM_WRAP := ir0_utsname_fill_version virtio_9p_exchange $(if $(WASM_TESTS),clock_get_tick_count \
 	$(addprefix ktest_,proc_cpuinfo_contract devfs_hci_open_contract \
 	signal_segv_deliver_irq_frame user_root_holds_no_kernel_page))
 $(WASM_BUILD)/tests/wasm/ktest_wrap.o: CFLAGS += -I$(KERNEL_ROOT)/arch/wasm

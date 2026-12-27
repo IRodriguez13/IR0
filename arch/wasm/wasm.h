@@ -36,6 +36,8 @@ struct wasm_cpu *this_wasm_cpu(void);
 void wasm_emulator_init(void);
 /* disk.c: register the disks the host has. */
 int wasm_disks_init(void);
+/* share.c: start the 9P client when the host has a folder. */
+int wasm_share_init(void);
 /* console.c: typed bytes, from the host to the tty. */
 void wasm_console_poll(void);
 /* display.c: the linear screen the host shows. */

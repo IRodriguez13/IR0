@@ -96,5 +96,17 @@ HOST_IMPORT(disk_write) int host_disk_write(unsigned int disk, uint64_t offset,
 					    const void *buf, size_t len);
 HOST_IMPORT(disk_flush) int host_disk_flush(unsigned int disk);
 
+/* A host folder as 9P2000.L, the same messages the virtio-9p client sends. */
+HOST_IMPORT(share_present) int host_share_present(void);
+HOST_IMPORT(p9_exchange) int host_p9_exchange(const void *in, size_t in_len,
+					      void *out, size_t out_len);
+
+/* One Ethernet NIC: frames in and out. Present is 0 when Network is off. */
+HOST_IMPORT(net_present) int host_net_present(void);
+HOST_IMPORT(net_mac) void host_net_mac(uint8_t mac[6]);
+HOST_IMPORT(net_send) int host_net_send(const void *frame, size_t len);
+/* The next received frame into @frame, its length, or 0 if none. */
+HOST_IMPORT(net_recv) int host_net_recv(void *frame, size_t cap);
+
 /* The machine is off: @status is 0, or not after a panic. */
 HOST_IMPORT(exit) void host_exit(int status) __attribute__((noreturn));

@@ -135,6 +135,12 @@ const imports = {
 		return 0;
 	},
 	disk_flush: () => 0,
+	share_present: () => 0,
+	p9_exchange: () => -19,
+	net_present: () => 0,
+	net_mac: () => {},
+	net_send: () => -19,
+	net_recv: () => 0,
 	exit: (status) => {
 		over = true;
 		postMessage({ exit: status });

@@ -6,7 +6,8 @@
  *
  * File: platform.c
  * Description: The entry the host calls, what the machine is, and the
- *              drivers of what the host gives it. It has no bus.
+ *              drivers of what the host gives it. Disks, a 9P share and a
+ *              NIC come from the host; there is no PCI bus.
  */
 
 #include "wasm.h"
@@ -296,7 +297,7 @@ uint64_t cpuinfo_store_cpu(void)
 	return host_cpu_self();
 }
 
-/* --- devices: there is no bus --- */
+/* --- devices: the host gives them; there is no PCI bus --- */
 
 void *ioremap(uintptr_t phys, size_t size)
 {
@@ -363,13 +364,17 @@ void ir0_boot_port_serial_after_driver_registry(void)
 
 /* --- drivers and power --- */
 
+extern const struct net_driver wasm_net_driver;
+
 const struct net_driver *const net_drivers[] = {
+	&wasm_net_driver,
 	NULL,
 };
 
 static const struct driver_boot_entry wasm_boot_drivers[] = {
 	{ "wasm_input", wasm_input_init, DRIVER_BOOT_STAGE_INPUT, 1 },
 	{ "wasm_disk", wasm_disks_init, DRIVER_BOOT_STAGE_STORAGE, 1 },
+	{ "wasm_share", wasm_share_init, DRIVER_BOOT_STAGE_STORAGE, 1 },
 };
 
 const struct driver_boot_table ir0_boot_arch_driver_table =
