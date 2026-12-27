@@ -113,6 +113,9 @@ const imports = {
 	},
 	console_read: () => -1,
 	input_read: () => -1n,
+	cpu_count: () => 1,
+	cpu_self: () => 0,
+	cpu_start: () => -1,
 	disk_size: (disk) => BigInt(disks[disk] ? disks[disk].length : 0),
 	disk_read: (disk, offset, buf, len) => {
 		const from = diskRange(disk, offset, len);

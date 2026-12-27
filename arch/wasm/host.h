@@ -23,6 +23,11 @@
 
 /* Boot with the command line host_cmdline() gives. Never returns. */
 void ir0_start(void);
+/* A secondary CPU, after the host has given it a worker of its own. */
+void ir0_secondary_start(void);
+/* Top of that CPU's boot stack: shared memory has one stack unless each
+ * instance is given its own. */
+uintptr_t ir0_cpu_stack_top(unsigned int cpu);
 /* A stack of its own for a task: from ret_from_fork(), or in user mode. */
 void ir0_task_start(void *last);
 void ir0_user_loop(void);
@@ -77,6 +82,11 @@ HOST_IMPORT(console_read) int host_console_read(void);
  * cannot take a message while it waits.
  */
 HOST_IMPORT(input_read) uint64_t host_input_read(void);
+
+/* How many CPUs the host started, this worker's CPU, and starting another. */
+HOST_IMPORT(cpu_count) unsigned int host_cpu_count(void);
+HOST_IMPORT(cpu_self) unsigned int host_cpu_self(void);
+HOST_IMPORT(cpu_start) int host_cpu_start(unsigned int cpu);
 
 /* The bytes of a disk, 0 if there is none; and what it does, 0 or -errno. */
 HOST_IMPORT(disk_size) uint64_t host_disk_size(unsigned int disk);

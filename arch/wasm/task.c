@@ -12,6 +12,7 @@
 
 #include <ir0/context.h>
 #include <ir0/context_backend.h>
+#include <ir0/cpu.h>
 #include <ir0/entry.h>
 #include <ir0/fpu_backend.h>
 #include <ir0/oops.h>
@@ -72,8 +73,16 @@ task_t *__switch_to(task_t *prev, task_t *next)
 
 	if (!next->arch.kctx_valid)
 	{
+		process_t *owner = task_to_process(next);
+
 		sp = first_stack(next);
 		next->arch.kctx_valid = 1;
+		/*
+		 * The engine stack of a started task lives on this worker.
+		 * Another CPU cannot resume it.
+		 */
+		if (owner)
+			owner->cpu_affinity = 1ULL << cpu_id();
 	}
 	if (task_mm_root(next))
 		paging_activate_address_space((uintptr_t)task_mm_root(next));

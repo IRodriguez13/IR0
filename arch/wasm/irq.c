@@ -29,12 +29,16 @@
 #define WASM_IPI_RESCHEDULE 1
 #define WASM_IPI_CALL_FUNCTION 2
 
-/* One for now: a task's stack is of the worker it began on. */
+/* One worker, and one of these, for each CPU. */
 static struct wasm_cpu wasm_cpus[NR_CPUS];
 
 struct wasm_cpu *this_wasm_cpu(void)
 {
-	return &wasm_cpus[0];
+	unsigned int cpu = host_cpu_self();
+
+	if (cpu >= NR_CPUS)
+		cpu = 0;
+	return &wasm_cpus[cpu];
 }
 
 struct wasm_sysregs *wasm_sysregs(void)
@@ -81,8 +85,12 @@ void wasm_irq_run(void *frame)
 		ipi_run(bits);
 	if (__atomic_exchange_n(&s->tick, 0, __ATOMIC_ACQ_REL))
 		timer_tick(frame);
-	wasm_console_poll();
-	wasm_input_poll();
+	/* The rings of the host are of the boot CPU: another would steal a key. */
+	if (host_cpu_self() == 0)
+	{
+		wasm_console_poll();
+		wasm_input_poll();
+	}
 }
 
 int wasm_irq_pending(void)

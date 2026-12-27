@@ -41,6 +41,14 @@
 
 /* WebAssembly counts memory in pages of this size. */
 #define WASM_PAGE_SIZE 65536UL
+/* Matches --stack-size of scripts/make/platform/wasm-link.mk. */
+#define WASM_BOOT_STACK 262144U
+
+/*
+ * Shared memory has one linker stack. Each extra CPU runs C at the same
+ * time, so it needs a stack of its own.
+ */
+static uint8_t wasm_cpu_stacks[NR_CPUS][WASM_BOOT_STACK] __attribute__((aligned(16)));
 
 static size_t ram_size(void)
 {
@@ -53,6 +61,22 @@ HOST_EXPORT(ir0_start) void ir0_start(void)
 {
 	kmain(0);
 	host_exit(1);
+}
+
+/* First C of a secondary CPU, on its worker: the emulator, then the generic AP. */
+HOST_EXPORT(ir0_secondary_start) void ir0_secondary_start(void)
+{
+	wasm_emulator_init();
+	percpu_init_secondary(host_cpu_self());
+	fpu_init();
+	secondary_start_kernel();
+}
+
+HOST_EXPORT(ir0_cpu_stack_top) uintptr_t ir0_cpu_stack_top(unsigned int cpu)
+{
+	if (cpu >= NR_CPUS)
+		cpu = 0;
+	return (uintptr_t)(wasm_cpu_stacks[cpu] + WASM_BOOT_STACK);
 }
 
 void ir0_boot_port_params(uintptr_t firmware_handle,
@@ -220,7 +244,7 @@ int show_cpuinfo(unsigned int cpu, char *buf, size_t count)
 	int n;
 	size_t i;
 
-	if (!buf || count == 0 || cpu != 0)
+	if (!buf || count == 0 || cpu >= host_cpu_count())
 		return -EINVAL;
 	n = snprintf(buf, count,
 		     "processor\t: %u\nmodel name\t: ARMv8 on WebAssembly\nFeatures\t:",
@@ -243,23 +267,33 @@ int hypervisor_kind(enum ir0_hv_kind *kind)
 	return -ENODEV;
 }
 
-/* One CPU for now (irq.c). */
+/* The CPUs the host started, each a worker. */
 void smp_prepare_cpus(void)
 {
-	set_cpu_possible(0);
-	set_cpu_present(0);
+	unsigned int cpu;
+	unsigned int n = host_cpu_count();
+
+	if (n == 0)
+		n = 1;
+	if (n > NR_CPUS)
+		n = NR_CPUS;
+	for (cpu = 0; cpu < n; cpu++)
+	{
+		set_cpu_possible(cpu);
+		set_cpu_present(cpu);
+	}
 }
 
 int __cpu_up(unsigned int cpu, struct process *idle)
 {
-	(void)cpu;
-	(void)idle;
-	return -ENODEV;
+	if (cpu == 0 || cpu >= NR_CPUS || cpu >= host_cpu_count() || !idle)
+		return -EINVAL;
+	return host_cpu_start(cpu) == 0 ? 0 : -EIO;
 }
 
 uint64_t cpuinfo_store_cpu(void)
 {
-	return 0;
+	return host_cpu_self();
 }
 
 /* --- devices: there is no bus --- */

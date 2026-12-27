@@ -47,14 +47,17 @@
 extern char __heap_base[];
 
 static uint64_t kernel_root[TABLE_ENTRIES] __attribute__((aligned(4096)));
-static uint8_t emulator_memory[KW_CPU_SIZE] __attribute__((aligned(4096)));
+static uint8_t emulator_memory[NR_CPUS][KW_CPU_SIZE] __attribute__((aligned(4096)));
 
 void wasm_emulator_init(void)
 {
 	struct wasm_cpu *c = this_wasm_cpu();
+	unsigned int cpu = host_cpu_self();
 
-	c->emulator = (struct kw_cpu *)emulator_memory;
-	kw_cpu_init(c->emulator, sizeof(emulator_memory));
+	if (cpu >= NR_CPUS)
+		cpu = 0;
+	c->emulator = (struct kw_cpu *)emulator_memory[cpu];
+	kw_cpu_init(c->emulator, sizeof(emulator_memory[cpu]));
 	(void)kw_set_isa(c->emulator, kw_isa_supported());
 	c->emulator->phys_base = 0;
 	c->emulator->irq_pending =
