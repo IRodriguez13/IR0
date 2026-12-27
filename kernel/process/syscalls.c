@@ -102,7 +102,8 @@ int64_t sys_setgroups(size_t size, const gid_t *list)
 
 	if (!process_get_current())
 		return -ESRCH;
-	if (process_get_current()->euid != ROOT_UID)
+	/* Linux may_setgroups(): CAP_SETGID, not euid 0. */
+	if (!capable(CAP_SETGID))
 		return -EPERM;
 	if (size > IR0_NGROUPS_MAX)
 		return -EINVAL;
@@ -175,7 +176,7 @@ int64_t sys_setreuid(uid_t ruid, uid_t euid)
 
 	process_cred_load_uid(process_get_current(), &ids);
 	ret = ir0_cred_setreid(&ids, (uint32_t)ruid, (uint32_t)euid,
-			       process_get_current()->euid == ROOT_UID);
+			       capable(CAP_SETUID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_uid(process_get_current(), &ids);
@@ -192,7 +193,7 @@ int64_t sys_setregid(gid_t rgid, gid_t egid)
 
 	process_cred_load_gid(process_get_current(), &ids);
 	ret = ir0_cred_setreid(&ids, (uint32_t)rgid, (uint32_t)egid,
-			       process_get_current()->euid == ROOT_UID);
+			       capable(CAP_SETGID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_gid(process_get_current(), &ids);
@@ -209,8 +210,7 @@ int64_t sys_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 
 	process_cred_load_uid(process_get_current(), &ids);
 	ret = ir0_cred_setresid(&ids, (uint32_t)ruid, (uint32_t)euid,
-				(uint32_t)suid,
-				process_get_current()->euid == ROOT_UID);
+				(uint32_t)suid, capable(CAP_SETUID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_uid(process_get_current(), &ids);
@@ -250,8 +250,7 @@ int64_t sys_setresgid(gid_t rgid, gid_t egid, gid_t sgid)
 
 	process_cred_load_gid(process_get_current(), &ids);
 	ret = ir0_cred_setresid(&ids, (uint32_t)rgid, (uint32_t)egid,
-				(uint32_t)sgid,
-				process_get_current()->euid == ROOT_UID);
+				(uint32_t)sgid, capable(CAP_SETGID));
 	if (ret < 0)
 		return ret;
 	process_cred_store_gid(process_get_current(), &ids);
@@ -827,7 +826,7 @@ int64_t sys_setuid(uid_t uid)
 
   process_cred_load_uid(process_get_current(), &ids);
   /* Privileged: real, effective and saved UID all become @uid (no way back). */
-  if (process_get_current()->euid == ROOT_UID)
+  if (capable(CAP_SETUID))
   {
     ids.real = (uint32_t)uid;
     ids.effective = (uint32_t)uid;
@@ -852,7 +851,7 @@ int64_t sys_setgid(gid_t gid)
   if (!process_get_current())
     return -ESRCH;
 
-  if (process_get_current()->euid == ROOT_UID)
+  if (capable(CAP_SETGID))
   {
     process_get_current()->gid = (uint32_t)gid;
     process_get_current()->egid = (uint32_t)gid;
