@@ -459,15 +459,20 @@ static int cgroup_join(char *out, size_t cap, const char *a, const char *b)
  */
 static int cgroup_may_write(const char *dir)
 {
-	char procs[VFS_PATH_MAX];
+	char *procs;
 	const struct ir0_task_cred *cred = ir0_current_cred();
-	int ret = cgroup_join(procs, sizeof(procs), dir, "cgroup.procs");
+	int ret;
 
-	if (ret)
-		return ret;
-	if (!cred)
-		return -ESRCH;
-	return vfs_permission(procs, ACCESS_WRITE, cred);
+	procs = kmalloc(VFS_PATH_MAX);
+	if (!procs)
+		return -ENOMEM;
+	ret = cgroup_join(procs, VFS_PATH_MAX, dir, "cgroup.procs");
+	if (ret == 0 && !cred)
+		ret = -ESRCH;
+	if (ret == 0)
+		ret = vfs_permission(procs, ACCESS_WRITE, cred);
+	kfree(procs);
+	return ret;
 }
 
 /* Directory of group @group under the mount of @dst_path, into @out. */
@@ -476,10 +481,11 @@ static int cgroup_group_dir(const char *dst_path, unsigned int group, char *out,
 {
 	const char *rel;
 	size_t len;
-	char show[VFS_PATH_MAX];
-	const char *gpath;
+	char *show;
+	char *gpath;
 	size_t prefix;
 	int n;
+	int ret;
 
 	if (cgroup_rel(dst_path, &rel, &len))
 		return -EBADF;
@@ -490,14 +496,26 @@ static int cgroup_group_dir(const char *dst_path, unsigned int group, char *out,
 	out[prefix] = '\0';
 	while (prefix > 1 && out[prefix - 1] == '/')
 		out[--prefix] = '\0';
-	n = cgroup_group_show(group, show, sizeof(show));
+	show = kmalloc(VFS_PATH_MAX);
+	if (!show)
+		return -ENOMEM;
+	n = cgroup_group_show(group, show, VFS_PATH_MAX);
 	if (n < 0)
+	{
+		kfree(show);
 		return n;
+	}
 	if (n < 4 || show[0] != '0' || show[1] != ':' || show[2] != ':')
+	{
+		kfree(show);
 		return -EINVAL;
+	}
 	gpath = show + 3;
 	if (gpath[0] == '/' && gpath[1] == '\n')
+	{
+		kfree(show);
 		return 0;
+	}
 	/* "0::/a/b\n" -> "a/b" under the mount. */
 	if (gpath[0] == '/')
 		gpath++;
@@ -505,16 +523,19 @@ static int cgroup_group_dir(const char *dst_path, unsigned int group, char *out,
 	if (len > 0 && gpath[len - 1] == '\n')
 		len--;
 	if (len == 0)
-		return 0;
 	{
-		char tmp[VFS_PATH_MAX];
-
-		if (len >= sizeof(tmp))
-			return -ENAMETOOLONG;
-		memcpy(tmp, gpath, len);
-		tmp[len] = '\0';
-		return cgroup_join(out, cap, out, tmp);
+		kfree(show);
+		return 0;
 	}
+	if (len >= VFS_PATH_MAX)
+	{
+		kfree(show);
+		return -ENAMETOOLONG;
+	}
+	gpath[len] = '\0';
+	ret = cgroup_join(out, cap, out, gpath);
+	kfree(show);
+	return ret;
 }
 
 /*
@@ -526,21 +547,29 @@ static int cgroup_group_dir(const char *dst_path, unsigned int group, char *out,
 static int cgroup_attach_permissions(const char *dst_path, unsigned int src,
 				     unsigned int dst)
 {
-	char src_dir[VFS_PATH_MAX];
-	char dst_dir[VFS_PATH_MAX];
-	char com[VFS_PATH_MAX];
+	char *src_dir;
+	char *dst_dir;
+	char *com;
 	const char *a;
 	const char *b;
 	size_t i = 0;
 	size_t last = 0;
 	int ret;
 
-	ret = cgroup_group_dir(dst_path, src, src_dir, sizeof(src_dir));
+	src_dir = kmalloc(VFS_PATH_MAX);
+	dst_dir = kmalloc(VFS_PATH_MAX);
+	com = kmalloc(VFS_PATH_MAX);
+	if (!src_dir || !dst_dir || !com)
+	{
+		ret = -ENOMEM;
+		goto out;
+	}
+	ret = cgroup_group_dir(dst_path, src, src_dir, VFS_PATH_MAX);
 	if (ret)
-		return ret;
-	ret = cgroup_group_dir(dst_path, dst, dst_dir, sizeof(dst_dir));
+		goto out;
+	ret = cgroup_group_dir(dst_path, dst, dst_dir, VFS_PATH_MAX);
 	if (ret)
-		return ret;
+		goto out;
 	a = src_dir;
 	b = dst_dir;
 	while (a[i] && a[i] == b[i])
@@ -552,13 +581,22 @@ static int cgroup_attach_permissions(const char *dst_path, unsigned int src,
 	if ((!a[i] && (!b[i] || b[i] == '/')) ||
 	    (!b[i] && (!a[i] || a[i] == '/')))
 		last = i;
-	if (last >= sizeof(com))
-		return -ENAMETOOLONG;
+	if (last >= VFS_PATH_MAX)
+	{
+		ret = -ENAMETOOLONG;
+		goto out;
+	}
 	memcpy(com, a, last);
 	com[last] = '\0';
 	if (com[0] == '\0')
-		return cgroup_may_write(dst_dir);
-	return cgroup_may_write(com);
+		ret = cgroup_may_write(dst_dir);
+	else
+		ret = cgroup_may_write(com);
+out:
+	kfree(src_dir);
+	kfree(dst_dir);
+	kfree(com);
+	return ret;
 }
 
 int cgroup_clone_into_begin(int fd)
@@ -568,7 +606,7 @@ int cgroup_clone_into_begin(int fd)
 	const char *rel;
 	size_t len;
 	process_t *cur = process_get_current();
-	char dir[VFS_PATH_MAX];
+	char *dir;
 	int ret;
 	int group;
 
@@ -592,18 +630,25 @@ int cgroup_clone_into_begin(int fd)
 		fput(f);
 		return -EBADF;
 	}
-	if (!path || strlen(path) >= sizeof(dir))
+	if (!path || strlen(path) >= VFS_PATH_MAX)
 	{
 		fput(f);
 		return -ENAMETOOLONG;
+	}
+	dir = kmalloc(VFS_PATH_MAX);
+	if (!dir)
+	{
+		fput(f);
+		return -ENOMEM;
 	}
 	strcpy(dir, path);
 	fput(f);
 	/* Linux cgroup_css_set_fork(): may_write(dst) then attach_permissions. */
 	ret = cgroup_may_write(dir);
-	if (ret)
-		return ret;
-	ret = cgroup_attach_permissions(dir, cur->cgroup, (unsigned int)group);
+	if (ret == 0)
+		ret = cgroup_attach_permissions(dir, cur->cgroup,
+						(unsigned int)group);
+	kfree(dir);
 	if (ret)
 		return ret;
 	cur->cgroup_into = (uint16_t)(group + 1);
