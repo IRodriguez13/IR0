@@ -71,7 +71,7 @@ int fs_posix_acl_named_user(void)
 	int status;
 	long fd;
 
-	EXPECT(S2(SYS_mkdir, "acl", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "acl", 0755), 0);
 	EXPECT(S5(SYS_mount, "none", "acl", "tmpfs", 0, 0), 0);
 	OK(fd, S4(SYS_openat, AT_FDCWD, "acl/node", O_RDWR | O_CREAT | O_TRUNC, 0660));
 	EXPECT(S1(SYS_close, fd), 0);
@@ -121,6 +121,6 @@ int fs_posix_acl_named_user(void)
 	CHECK(RT_EXITED(status) && RT_EXITCODE(status) == 0);
 
 	EXPECT(S2(SYS_umount2, "acl", 0), 0);
-	EXPECT(S1(SYS_rmdir, "acl"), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "acl", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }

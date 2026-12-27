@@ -956,6 +956,8 @@ int fs_sys_tty0_active_notify(void)
 	long n;
 	int was;
 	int other;
+	struct timespec zero = {0, 0};
+	struct timespec wait = {2, 0};
 
 	conf_mounts();
 	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
@@ -969,7 +971,7 @@ int fs_sys_tty0_active_notify(void)
 	pfd.fd = (int)active;
 	pfd.events = POLLPRI;
 	pfd.revents = 0;
-	EXPECT(S3(SYS_poll, &pfd, 1, 0), 0);
+	EXPECT(S5(SYS_ppoll, &pfd, 1, &zero, 0, 8), 0);
 
 	OK(ifd, S1(SYS_inotify_init1, IN_NONBLOCK | IN_CLOEXEC));
 	OK(wd, S3(SYS_inotify_add_watch, ifd, "/sys/class/tty/tty0/active",
@@ -982,7 +984,7 @@ int fs_sys_tty0_active_notify(void)
 	pfd.fd = (int)ifd;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	CHECK(S3(SYS_poll, &pfd, 1, 2000) > 0);
+	CHECK(S5(SYS_ppoll, &pfd, 1, &wait, 0, 8) > 0);
 	n = S3(SYS_read, ifd, evbuf, sizeof(evbuf));
 	CHECK(n >= (long)sizeof(struct inotify_event));
 	CHECK(((const struct inotify_event *)evbuf)->mask & IN_MODIFY);
@@ -990,7 +992,7 @@ int fs_sys_tty0_active_notify(void)
 	pfd.fd = (int)active;
 	pfd.events = POLLPRI;
 	pfd.revents = 0;
-	CHECK(S3(SYS_poll, &pfd, 1, 0) > 0);
+	CHECK(S5(SYS_ppoll, &pfd, 1, &zero, 0, 8) > 0);
 	CHECK(pfd.revents & POLLPRI);
 
 	/* systemd-logind watches this fd with sd_event_add_io(..., 0). */
