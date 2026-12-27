@@ -17,6 +17,7 @@
 #include <ir0/context_backend.h>
 #include <ir0/oops.h>
 #include <ir0/process.h>
+#include <ir0/sched.h>
 #include <ir0/fpu_backend.h>
 #include <ir0/sched.h>
 #include <asm/context.h>
@@ -76,4 +77,11 @@ task_t *__switch_to(task_t *prev, task_t *next)
 	if (prev)
 		prev->arch.kctx_valid = 1;
 	return switch_context_x64(prev, next, next_proc->kstack_top);
+}
+
+/* A started task may resume on any CPU its affinity allows. */
+int arch_task_only_cpu(const process_t *p)
+{
+	(void)p;
+	return -1;
 }

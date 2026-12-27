@@ -73,16 +73,8 @@ task_t *__switch_to(task_t *prev, task_t *next)
 
 	if (!next->arch.kctx_valid)
 	{
-		process_t *owner = task_to_process(next);
-
 		sp = first_stack(next);
 		next->arch.kctx_valid = 1;
-		/*
-		 * The engine stack of a started task lives on this worker.
-		 * Another CPU cannot resume it.
-		 */
-		if (owner)
-			owner->cpu_affinity = 1ULL << cpu_id();
 	}
 	if (task_mm_root(next))
 		paging_activate_address_space((uintptr_t)task_mm_root(next));
@@ -90,6 +82,18 @@ task_t *__switch_to(task_t *prev, task_t *next)
 	if (prev)
 		prev->arch.kctx_valid = 1;
 	return host_switch(prev, next, sp);
+}
+
+/*
+ * The engine stack of a started task lives on the worker that began it.
+ * Another CPU cannot resume it, so the scheduler keeps it there. Affinity
+ * stays what the program set: a task that has not run may start elsewhere.
+ */
+int arch_task_only_cpu(const process_t *p)
+{
+	if (!p || !p->task.arch.kctx_valid)
+		return -1;
+	return (int)p->task.cpu;
 }
 
 void first_switch_to(struct process *next)

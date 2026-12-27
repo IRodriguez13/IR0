@@ -517,6 +517,16 @@ int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask)
 		return err;
 	if (!(kmask & sched_online_mask()))
 		return -EINVAL;
+	/*
+	 * A started WebAssembly task cannot move. A mask that drops the CPU
+	 * it is on would leave it nowhere it may run.
+	 */
+	{
+		int only = arch_task_only_cpu(p);
+
+		if (only >= 0 && !(kmask & (1ULL << only)))
+			return -EINVAL;
+	}
 	set_cpus_allowed(p, kmask);
 	/* Linux: the caller is on one of its CPUs when the call returns. */
 	if (p == process_get_current() && !(kmask >> cpu_id() & 1U))

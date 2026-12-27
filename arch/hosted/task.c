@@ -232,3 +232,10 @@ void tls_flush_thread(struct task *t)
 {
 	(void)t;
 }
+
+/* A started task may resume on any CPU its affinity allows. */
+int arch_task_only_cpu(const process_t *p)
+{
+	(void)p;
+	return -1;
+}

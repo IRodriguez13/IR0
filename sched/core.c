@@ -111,10 +111,16 @@ static unsigned int select_task_cpu(const process_t *p)
 	unsigned int best = task_cpu(p);
 	int best_load = -1;
 	unsigned int cpu;
+	int only = arch_task_only_cpu(p);
 
 	/* None of its CPUs is online: run it anywhere (select_fallback_rq()). */
 	if (!allowed)
 		allowed = online;
+	/* A started WebAssembly task cannot leave the worker that began it. */
+	if (only >= 0)
+		allowed &= 1ULL << only;
+	if (!allowed && only >= 0)
+		return (unsigned int)only;
 	if (allowed & (1ULL << best))
 		best_load = atomic_read(&cpu_rq(best)->nr_queued);
 	for (cpu = 0; cpu < NR_CPUS; cpu++)

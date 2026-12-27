@@ -93,6 +93,12 @@ int sched_count_runnable(void);
 /* Bring a waiting task from a busier CPU to this one; 1 if there was one. */
 int sched_pull_task(void);
 
+/*
+ * CPU @p must keep running on, or -1 when any CPU of its affinity may run
+ * it. WebAssembly returns the CPU of a task that has already started: its
+ * engine stack lives on that worker, and another one cannot resume it.
+ */
+int arch_task_only_cpu(const process_t *p);
 /* Restrict @p to the CPUs of @mask, moving it if it must (Linux). */
 void set_cpus_allowed(process_t *p, uint64_t mask);
 /* setpriority(2): @nice and the runqueue band it maps to (Linux). */

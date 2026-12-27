@@ -108,6 +108,10 @@ static inline process_t *se_process(struct sched_entity *se)
 
 static inline int cpu_allowed(const process_t *p, unsigned int cpu)
 {
+	int only = arch_task_only_cpu(p);
+
+	if (only >= 0 && (unsigned int)only != cpu)
+		return 0;
 	return (p->cpu_affinity >> cpu) & 1U;
 }
 

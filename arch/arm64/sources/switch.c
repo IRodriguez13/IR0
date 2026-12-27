@@ -94,3 +94,10 @@ task_t *switch_context_arm64(task_t *prev, task_t *next)
 		return arm64_cpu_switch_mm(prev_ctx, next_ctx, prev, next_ttbr);
 	return arm64_cpu_switch(prev_ctx, next_ctx, prev);
 }
+
+/* A started task may resume on any CPU its affinity allows. */
+int arch_task_only_cpu(const process_t *p)
+{
+	(void)p;
+	return -1;
+}
