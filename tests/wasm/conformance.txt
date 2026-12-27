@@ -14,13 +14,12 @@ drm_cursor TCONF  # no GPU
 drm_fbdev_emulation TCONF  # no GPU
 drm_prime_render TCONF  # no GPU
 drm_master_getfb TCONF  # no GPU
-fs_sys_class_device_links TCONF  # no framebuffer
 fs_dev_input_virtio_tablet TCONF  # no virtio bus
 virtio_port_data TCONF  # no virtio bus
 virtio_port_open TCONF  # no virtio bus
+virtio_port_rdev TCONF  # no virtio bus
 virtio_port_sysfs TCONF  # no virtio bus
 sysfs_devicetree TCONF  # no device tree
-sysfs_input_devices TCONF  # no input device
 net_every_nic_answers TCONF  # no NIC
 net_tcp_echo_over_nic TCONF  # no NIC
 inet6_slaac_over_nic TCONF  # no NIC
