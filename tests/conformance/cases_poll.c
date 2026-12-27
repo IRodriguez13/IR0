@@ -259,6 +259,32 @@ int epoll_pipe_hup_wakeup(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux do_epoll_ctl() ORs EPOLLERR|EPOLLHUP into every ADD/MOD. A watch
+ * with events=0 is how systemd-logind waits on /sys/class/tty/tty0/active;
+ * closing the write end of a pipe must still wake it with EPOLLHUP.
+ */
+int epoll_events0_reports_hup(void)
+{
+	struct epoll_event ev;
+	int fd[2];
+	long ep;
+	long r;
+
+	OK(ep, S1(SYS_epoll_create1, 0));
+	OK(r, S2(SYS_pipe2, fd, 0));
+	ev.events = 0;
+	ev.data.u64 = 9;
+	EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, fd[0], &ev), 0);
+	EXPECT(S6(SYS_epoll_pwait, ep, &ev, 1, 0, 0, 8), 0);
+	EXPECT(S1(SYS_close, fd[1]), 0);
+	EXPECT(S6(SYS_epoll_pwait, ep, &ev, 1, 3000, 0, 8), 1);
+	CHECK((ev.events & EPOLLHUP) && ev.data.u64 == 9);
+	EXPECT(S1(SYS_close, fd[0]), 0);
+	EXPECT(S1(SYS_close, ep), 0);
+	return CONF_PASS;
+}
+
 /* poll(2) on @ep alone: its revents, waiting up to @ms. */
 static long epfd_revents(long ep, long ms)
 {

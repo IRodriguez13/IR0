@@ -18,6 +18,7 @@
 
 #include <dirent.h>
 #include <poll.h>
+#include <sys/epoll.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -991,6 +992,18 @@ int fs_sys_tty0_active_notify(void)
 	pfd.revents = 0;
 	CHECK(S3(SYS_poll, &pfd, 1, 0) > 0);
 	CHECK(pfd.revents & POLLPRI);
+
+	/* systemd-logind watches this fd with sd_event_add_io(..., 0). */
+	{
+		struct epoll_event ev = { .events = 0, .data.u64 = 1 };
+		long ep;
+
+		OK(ep, S1(SYS_epoll_create1, 0));
+		EXPECT(S4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, active, &ev), 0);
+		EXPECT(S6(SYS_epoll_pwait, ep, &ev, 1, 2000, 0, 8), 1);
+		CHECK(ev.events & EPOLLERR);
+		EXPECT(S1(SYS_close, ep), 0);
+	}
 
 	EXPECT(S3(SYS_lseek, active, 0, SEEK_SET), 0);
 	n = S3(SYS_read, active, text, sizeof(text) - 1);
