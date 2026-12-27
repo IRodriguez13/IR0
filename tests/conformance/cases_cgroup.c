@@ -453,3 +453,45 @@ int cgroup_subtree_control(void)
 	CHECK(cg_is(CG "/cgroup.subtree_control", "\n"));
 	return CONF_PASS;
 }
+
+/*
+ * systemd --user (user@.service) chowns and chmods the delegated cgroup
+ * (Linux kernfs_setattr()). chmod/chown of a missing setattr is ENOSYS;
+ * that is a kernel gap, not an unimplemented syscall, so it fails.
+ */
+int cgroup_chmod_chown(void)
+{
+	struct stat st;
+	long r;
+
+	EXPECT(cg_mount(), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_attr", 0755), 0);
+
+	r = S3(SYS_fchmodat, AT_FDCWD, CG "/conf_attr", 0770);
+	CHECK(r != -ENOSYS);
+	EXPECT(r, 0);
+	EXPECT(cg_stat(CG "/conf_attr", &st), 0);
+	CHECK((st.st_mode & 07777) == 0770);
+
+	r = S5(SYS_fchownat, AT_FDCWD, CG "/conf_attr", 1000, 1000, 0);
+	CHECK(r != -ENOSYS);
+	EXPECT(r, 0);
+	EXPECT(cg_stat(CG "/conf_attr", &st), 0);
+	CHECK(st.st_uid == 1000);
+	CHECK(st.st_gid == 1000);
+
+	r = S3(SYS_fchmodat, AT_FDCWD, CG "/conf_attr/cgroup.procs", 0664);
+	CHECK(r != -ENOSYS);
+	EXPECT(r, 0);
+	r = S5(SYS_fchownat, AT_FDCWD, CG "/conf_attr/cgroup.procs", 1000, 1000, 0);
+	CHECK(r != -ENOSYS);
+	EXPECT(r, 0);
+	EXPECT(cg_stat(CG "/conf_attr/cgroup.procs", &st), 0);
+	CHECK((st.st_mode & 07777) == 0664);
+	CHECK(st.st_uid == 1000);
+	CHECK(st.st_gid == 1000);
+
+	EXPECT(S5(SYS_fchownat, AT_FDCWD, CG "/conf_attr", 0, 0, 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_attr", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
