@@ -698,6 +698,33 @@ int fs_pivot_root(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux do_loopback() stacks a bind on an occupied mountpoint.
+ * systemd-logind bind-mounts /run/systemd/mount-rootfs onto itself;
+ * EBUSY there is 226/NAMESPACE.
+ */
+int fs_bind_overmount(void)
+{
+	struct stat st;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ba", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "bb", 0755), 0);
+	EXPECT(S5(SYS_mount, "none", "ba", "tmpfs", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "ba/under", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S5(SYS_mount, "ba", "bb", 0, CONF_MS_BIND, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "bb/under", &st, 0), 0);
+	/* Second bind of the same tree onto the occupied point stacks. */
+	EXPECT(S5(SYS_mount, "ba", "bb", 0, CONF_MS_BIND, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "bb/under", &st, 0), 0);
+	EXPECT(S2(SYS_umount2, "bb", 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "bb/under", &st, 0), 0);
+	EXPECT(S2(SYS_umount2, "bb", 0), 0);
+	EXPECT(S2(SYS_umount2, "ba", 0), 0);
+	return CONF_PASS;
+}
+
 /* A filesystem with an open file cannot be unmounted (Linux do_umount). */
 int fs_umount_busy(void)
 {

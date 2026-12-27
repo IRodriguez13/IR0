@@ -982,11 +982,10 @@ static int vfs_bind_alloc(const char *target, struct vfs_mount **out)
     if (!b)
         return -ENOMEM;
     normalize_mount_path(target, b->path, sizeof(b->path));
-    if (vfs_mount_at(b->path, strlen(b->path)))
-    {
-        kfree(b);
-        return -EBUSY;
-    }
+    /*
+     * Linux do_loopback() stacks a bind on an occupied mountpoint.
+     * systemd-logind bind-mounts the staging root onto itself.
+     */
     b->mnt_id = vfs_new_mount_id();
     refcount_set(&b->mnt_count, 0);
     *out = b;
