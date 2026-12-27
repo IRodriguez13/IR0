@@ -71,6 +71,13 @@ pid_t ir0_current_pid(void);
 int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
                        int mask);
 
+/*
+ * inode_permission - Linux inode_permission(): POSIX access ACL of @path
+ * when the filesystem has one, else generic_permission() on @st.
+ */
+int inode_permission(const char *path, const struct ir0_task_cred *cred,
+		     const stat_t *st, int mask);
+
 /* Linux in_group_p(): @gid is @cred's effective or a supplementary group. */
 bool cred_in_group(const struct ir0_task_cred *cred, gid_t gid);
 

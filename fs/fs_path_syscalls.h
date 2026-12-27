@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <ir0/types.h>
 #include <ir0/time.h>
 
@@ -55,3 +56,20 @@ int64_t sys_readahead(int fd, off_t offset, size_t count);
 int64_t sys_rmdir(const char *pathname);
 int64_t sys_statfs(const char *pathname, void *buf);
 int64_t sys_fstatfs(int fd, void *buf);
+int64_t sys_setxattr(const char *path, const char *name, const void *value,
+		     size_t size, int flags);
+int64_t sys_lsetxattr(const char *path, const char *name, const void *value,
+		      size_t size, int flags);
+int64_t sys_fsetxattr(int fd, const char *name, const void *value, size_t size,
+		      int flags);
+int64_t sys_getxattr(const char *path, const char *name, void *value,
+		     size_t size);
+int64_t sys_lgetxattr(const char *path, const char *name, void *value,
+		      size_t size);
+int64_t sys_fgetxattr(int fd, const char *name, void *value, size_t size);
+int64_t sys_listxattr(const char *path, char *list, size_t size);
+int64_t sys_llistxattr(const char *path, char *list, size_t size);
+int64_t sys_flistxattr(int fd, char *list, size_t size);
+int64_t sys_removexattr(const char *path, const char *name);
+int64_t sys_lremovexattr(const char *path, const char *name);
+int64_t sys_fremovexattr(int fd, const char *name);

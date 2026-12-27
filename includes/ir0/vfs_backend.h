@@ -184,6 +184,16 @@ struct vfs_ops {
 	 */
 	int (*map_swap_extents)(const char *path, struct ir0_swap_extents *out,
 				dev_t *dev);
+	/*
+	 * Extended attributes (Linux inode xattr handlers). NULL: the
+	 * syscalls return EOPNOTSUPP on this filesystem.
+	 */
+	int (*setxattr)(const char *path, const char *name, const void *value,
+			size_t size, int flags);
+	ssize_t (*getxattr)(const char *path, const char *name, void *value,
+			    size_t size);
+	ssize_t (*listxattr)(const char *path, char *list, size_t size);
+	int (*removexattr)(const char *path, const char *name);
 	/* Inode-addressed operations, or NULL (files are named by path). */
 	const struct vfs_inode_ops *iops;
 };

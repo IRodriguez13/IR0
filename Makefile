@@ -841,6 +841,8 @@ FS_OBJS = \
     fs/path.o \
     fs/chmod.o \
     fs/permissions.o \
+    fs/posix_acl.o \
+    fs/xattr.o \
     fs/locks/locks.o \
     fs/pseudo_fs_registry.o \
     fs/pseudo_fs_nodes.o \

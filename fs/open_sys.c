@@ -257,7 +257,7 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
     /* The permissions of the device node, as open(2) of /dev checks. */
     snprintf(dpath, VFS_PATH_MAX, "/dev/%s", node->entry.name);
     if (vfs_stat(dpath, &st) == 0 &&
-        generic_permission(ir0_current_cred(), &st, open_access_mask(ir0_flags)) != 0)
+        inode_permission(dpath, ir0_current_cred(), &st, open_access_mask(ir0_flags)) != 0)
       return -EACCES;
     return open_devfs_node_fd(dpath, node, ir0_flags);
   }
@@ -420,8 +420,8 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
       if (drc == 0 && S_ISSOCK(sst.st_mode))
         drc = -ENXIO;
       if (drc == 0)
-        drc = generic_permission(ir0_current_cred(), &sst,
-                                 open_access_mask(ir0_flags));
+        drc = inode_permission(path_to_use, ir0_current_cred(), &sst,
+                               open_access_mask(ir0_flags));
       if (drc == 0 && node->i_sb->s_op->iops->open_fd)
       {
         drc = node->i_sb->s_op->iops->open_fd(node, ir0_flags);

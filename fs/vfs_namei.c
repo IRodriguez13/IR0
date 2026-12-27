@@ -125,7 +125,7 @@ static int nd_may_lookup(struct nameidata *nd)
     ret = inode_stat(dir, &st);
     if (ret != 0)
         return ret;
-    return generic_permission(cred, &st, ACCESS_EXEC) != 0 ? -EACCES : 0;
+    return inode_permission(nd->path, cred, &st, ACCESS_EXEC) != 0 ? -EACCES : 0;
 }
 
 /*
@@ -580,7 +580,7 @@ int vfs_permission(const char *path, int access,
     ret = vfs_stat(path, &st);
     if (ret != 0 || access == 0)
         return ret;
-    return generic_permission(cred, &st, access) != 0 ? -EACCES : 0;
+    return inode_permission(path, cred, &st, access) != 0 ? -EACCES : 0;
 }
 
 int may_create(const char *path)

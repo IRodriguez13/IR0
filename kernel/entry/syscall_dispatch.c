@@ -210,6 +210,18 @@ WRAP2(sys_mkdir, const char *, mode_t)
 WRAP3(sys_mkdirat, int, const char *, mode_t)
 WRAP1(sys_rmdir, const char *)
 WRAP2(sys_chmod, const char *, mode_t)
+WRAP5(sys_setxattr, const char *, const char *, const void *, size_t, int)
+WRAP5(sys_lsetxattr, const char *, const char *, const void *, size_t, int)
+WRAP5(sys_fsetxattr, int, const char *, const void *, size_t, int)
+WRAP4(sys_getxattr, const char *, const char *, void *, size_t)
+WRAP4(sys_lgetxattr, const char *, const char *, void *, size_t)
+WRAP4(sys_fgetxattr, int, const char *, void *, size_t)
+WRAP3(sys_listxattr, const char *, char *, size_t)
+WRAP3(sys_llistxattr, const char *, char *, size_t)
+WRAP3(sys_flistxattr, int, char *, size_t)
+WRAP2(sys_removexattr, const char *, const char *)
+WRAP2(sys_lremovexattr, const char *, const char *)
+WRAP2(sys_fremovexattr, int, const char *)
 WRAP3(sys_chown, const char *, uid_t, gid_t)
 WRAP3(sys_lchown, const char *, uid_t, gid_t)
 WRAP3(sys_lseek, int, off_t, int)
@@ -385,6 +397,18 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_BRK] = wrap_sys_brk;
   syscall_semantic_table[IR0_SYSCALL_CHDIR] = wrap_sys_chdir;
   syscall_semantic_table[IR0_SYSCALL_CHMOD] = wrap_sys_chmod;
+  syscall_semantic_table[IR0_SYSCALL_SETXATTR] = wrap_sys_setxattr;
+  syscall_semantic_table[IR0_SYSCALL_LSETXATTR] = wrap_sys_lsetxattr;
+  syscall_semantic_table[IR0_SYSCALL_FSETXATTR] = wrap_sys_fsetxattr;
+  syscall_semantic_table[IR0_SYSCALL_GETXATTR] = wrap_sys_getxattr;
+  syscall_semantic_table[IR0_SYSCALL_LGETXATTR] = wrap_sys_lgetxattr;
+  syscall_semantic_table[IR0_SYSCALL_FGETXATTR] = wrap_sys_fgetxattr;
+  syscall_semantic_table[IR0_SYSCALL_LISTXATTR] = wrap_sys_listxattr;
+  syscall_semantic_table[IR0_SYSCALL_LLISTXATTR] = wrap_sys_llistxattr;
+  syscall_semantic_table[IR0_SYSCALL_FLISTXATTR] = wrap_sys_flistxattr;
+  syscall_semantic_table[IR0_SYSCALL_REMOVEXATTR] = wrap_sys_removexattr;
+  syscall_semantic_table[IR0_SYSCALL_LREMOVEXATTR] = wrap_sys_lremovexattr;
+  syscall_semantic_table[IR0_SYSCALL_FREMOVEXATTR] = wrap_sys_fremovexattr;
   syscall_semantic_table[IR0_SYSCALL_CHOWN] = wrap_sys_chown;
   syscall_semantic_table[IR0_SYSCALL_LCHOWN] = wrap_sys_lchown;
   syscall_semantic_table[IR0_SYSCALL_CHROOT] = wrap_sys_chroot;

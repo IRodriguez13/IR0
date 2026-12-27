@@ -14,23 +14,26 @@
 
 #include <fs/vfs.h>
 #include "tmpfs.h"
-#include <ir0/kmem.h>
 #include <errno.h>
-#include <string.h>
+#include <linux/limits.h>
+#include <linux/xattr.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdbool.h>
-#include <ir0/stat.h>
-#include <ir0/statfs.h>
-#include <ir0/errno.h>
-#include <ir0/inode.h>
+#include <string.h>
 #include <ir0/clock.h>
 #include <ir0/cred.h>
+#include <ir0/errno.h>
+#include <ir0/inode.h>
+#include <ir0/kmem.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/mm_port.h>
 #include <ir0/page.h>
 #include <ir0/paging.h>
 #include <ir0/pmm.h>
+#include <ir0/posix_acl.h>
+#include <ir0/stat.h>
+#include <ir0/statfs.h>
 #include <ir0/vmstat.h>
 
 static int tmpfs_stat(const char *path, stat_t *buf);
@@ -65,6 +68,15 @@ struct tmpfs_times
     time_t ctime;
 };
 
+/* One extended attribute (Linux simple_xattr). */
+struct tmpfs_xattr
+{
+    char *name;
+    void *value;
+    size_t size;
+    struct tmpfs_xattr *next;
+};
+
 /*
  * Regular-file contents live in whole pages (Linux shmem): pages[i] is the
  * physical frame holding bytes [i * TMPFS_PAGE, (i + 1) * TMPFS_PAGE), or 0
@@ -85,6 +97,7 @@ typedef struct tmpfs_file
     uint32_t nlink;
     struct tmpfs_data *sb; /* the mount it is charged to */
     struct tmpfs_file *hnext;
+    struct tmpfs_xattr *xattrs;
 } tmpfs_file_t;
 
 typedef struct tmpfs_inode
@@ -101,6 +114,7 @@ typedef struct tmpfs_inode
     struct tmpfs_inode *sibling;
     struct tmpfs_inode *hnext; /* tmpfs_dirs chain (directories) */
     struct tmpfs_times times;
+    struct tmpfs_xattr *xattrs;
 } tmpfs_inode_t;
 
 /*
@@ -123,6 +137,55 @@ static int tmpfs_file_read(tmpfs_file_t *file, void *buf, size_t count,
                            size_t *read_count, off_t offset);
 static int tmpfs_file_write(tmpfs_file_t *file, const void *buf, size_t count,
                             size_t *written_count, off_t offset);
+
+static void tmpfs_xattrs_free(struct tmpfs_xattr **list)
+{
+    struct tmpfs_xattr *x;
+
+    if (!list)
+        return;
+    while ((x = *list) != NULL)
+    {
+        *list = x->next;
+        kfree(x->name);
+        kfree(x->value);
+        kfree(x);
+    }
+}
+
+static struct tmpfs_xattr **tmpfs_xattr_slot(tmpfs_inode_t *inode)
+{
+    if (inode->file)
+        return &inode->file->xattrs;
+    return &inode->xattrs;
+}
+
+static struct tmpfs_xattr *tmpfs_xattr_find(struct tmpfs_xattr *list,
+                                           const char *name)
+{
+    for (; list; list = list->next)
+    {
+        if (strcmp(list->name, name) == 0)
+            return list;
+    }
+    return NULL;
+}
+
+static void tmpfs_acl_chmod_list(struct tmpfs_xattr **list, mode_t mode)
+{
+    struct tmpfs_xattr *x;
+
+    if (!list)
+        return;
+    x = tmpfs_xattr_find(*list, XATTR_NAME_POSIX_ACL_ACCESS);
+    if (x)
+        (void)posix_acl_chmod_masq(x->value, x->size, mode);
+}
+
+static void tmpfs_acl_chmod(tmpfs_inode_t *inode, mode_t mode)
+{
+    tmpfs_acl_chmod_list(tmpfs_xattr_slot(inode), mode);
+}
 
 /* Multiple TMPFS instances supported (one per mount point) */
 static tmpfs_data_t *tmpfs_instances[TMPFS_MAX_DIRS] = {NULL};
@@ -300,6 +363,7 @@ static void tmpfs_drop_inode(tmpfs_data_t *tmpfs, tmpfs_inode_t *inode)
 {
     if (inode->is_dir)
         tmpfs_dir_unhash(inode);
+    tmpfs_xattrs_free(&inode->xattrs);
     kfree(inode);
     if (tmpfs->nr_inodes > 0)
         tmpfs->nr_inodes--;
@@ -354,6 +418,7 @@ static void tmpfs_file_free(tmpfs_file_t *file)
     }
     tmpfs_free_pages_from(file, 0);
     kfree(file->pages);
+    tmpfs_xattrs_free(&file->xattrs);
     kfree(file);
 }
 
@@ -705,6 +770,12 @@ static int tmpfs_umount(const char *dir_name)
 }
 
 static int tmpfs_utimens(const char *path, const struct timespec times[2]);
+static int tmpfs_setxattr(const char *path, const char *name, const void *value,
+			  size_t size, int flags);
+static ssize_t tmpfs_getxattr(const char *path, const char *name, void *value,
+			      size_t size);
+static ssize_t tmpfs_listxattr(const char *path, char *list, size_t size);
+static int tmpfs_removexattr(const char *path, const char *name);
 
 static struct vfs_ops tmpfs_fs_ops = {
     .stat    = tmpfs_stat,
@@ -723,6 +794,10 @@ static struct vfs_ops tmpfs_fs_ops = {
     .chown   = tmpfs_chown,
     .chmod   = tmpfs_chmod,
     .utimens = tmpfs_utimens,
+    .setxattr = tmpfs_setxattr,
+    .getxattr = tmpfs_getxattr,
+    .listxattr = tmpfs_listxattr,
+    .removexattr = tmpfs_removexattr,
     .truncate = tmpfs_truncate,
     .iops    = &tmpfs_inode_ops,
 };
@@ -1443,6 +1518,7 @@ int tmpfs_chmod(const char *path, mode_t mode)
     else
         inode->mode = (uint16_t)(((uint32_t)inode->mode & ~07777U) |
                      ((uint32_t)mode & 07777U));
+    tmpfs_acl_chmod(inode, mode);
     (inode->file ? &inode->file->times : &inode->times)->ctime =
         clock_get_current_time();
     return 0;
@@ -1467,6 +1543,172 @@ static int tmpfs_utimens(const char *path, const struct timespec times[2])
     t->atime = times ? times[0].tv_sec : t->ctime;
     t->mtime = times ? times[1].tv_sec : t->ctime;
     return 0;
+}
+
+static int tmpfs_acl_apply(tmpfs_inode_t *inode, const char *name,
+                           const void *value, size_t size)
+{
+    mode_t mode;
+    int not_equiv = 0;
+    int ret;
+
+    if (strcmp(name, XATTR_NAME_POSIX_ACL_DEFAULT) == 0)
+    {
+        if (!inode->is_dir)
+            return -EACCES;
+        return posix_acl_xattr_valid(value, size);
+    }
+    if (strcmp(name, XATTR_NAME_POSIX_ACL_ACCESS) != 0)
+        return 0;
+    ret = posix_acl_xattr_valid(value, size);
+    if (ret != 0)
+        return ret;
+    mode = inode->file ? inode->file->mode : inode->mode;
+    ret = posix_acl_equiv_mode(value, size, &mode, &not_equiv);
+    if (ret != 0)
+        return ret;
+    if (inode->file)
+        inode->file->mode = (uint16_t)mode;
+    else
+        inode->mode = (uint16_t)mode;
+    (void)not_equiv;
+    return 0;
+}
+
+static int tmpfs_setxattr(const char *path, const char *name, const void *value,
+                          size_t size, int flags)
+{
+    tmpfs_inode_t *inode;
+    struct tmpfs_xattr **slot;
+    struct tmpfs_xattr *x;
+    int ret;
+
+    if (!path || !name)
+        return -EINVAL;
+    inode = tmpfs_find_inode(path);
+    if (!inode)
+        return -ENOENT;
+    slot = tmpfs_xattr_slot(inode);
+    x = tmpfs_xattr_find(*slot, name);
+    if ((flags & XATTR_CREATE) && x)
+        return -EEXIST;
+    if ((flags & XATTR_REPLACE) && !x)
+        return -ENODATA;
+    ret = tmpfs_acl_apply(inode, name, value, size);
+    if (ret != 0)
+        return ret;
+    if (!x)
+    {
+        x = kmalloc(sizeof(*x));
+        if (!x)
+            return -ENOMEM;
+        x->name = kmalloc(strlen(name) + 1);
+        if (!x->name)
+        {
+            kfree(x);
+            return -ENOMEM;
+        }
+        memcpy(x->name, name, strlen(name) + 1);
+        x->value = NULL;
+        x->size = 0;
+        x->next = *slot;
+        *slot = x;
+    }
+    else
+    {
+        kfree(x->value);
+        x->value = NULL;
+        x->size = 0;
+    }
+    if (size)
+    {
+        x->value = kmalloc(size);
+        if (!x->value)
+            return -ENOMEM;
+        memcpy(x->value, value, size);
+        x->size = size;
+    }
+    (inode->file ? &inode->file->times : &inode->times)->ctime =
+        clock_get_current_time();
+    return 0;
+}
+
+static ssize_t tmpfs_getxattr(const char *path, const char *name, void *value,
+			      size_t size)
+{
+    tmpfs_inode_t *inode;
+    struct tmpfs_xattr *x;
+
+    if (!path || !name)
+        return -EINVAL;
+    inode = tmpfs_find_inode(path);
+    if (!inode)
+        return -ENOENT;
+    x = tmpfs_xattr_find(*tmpfs_xattr_slot(inode), name);
+    if (!x)
+        return -ENODATA;
+    if (size == 0)
+        return (ssize_t)x->size;
+    if (size < x->size)
+        return -ERANGE;
+    if (x->size && value)
+        memcpy(value, x->value, x->size);
+    return (ssize_t)x->size;
+}
+
+static ssize_t tmpfs_listxattr(const char *path, char *list, size_t size)
+{
+    tmpfs_inode_t *inode;
+    struct tmpfs_xattr *x;
+    size_t need = 0;
+    size_t off = 0;
+
+    if (!path)
+        return -EINVAL;
+    inode = tmpfs_find_inode(path);
+    if (!inode)
+        return -ENOENT;
+    for (x = *tmpfs_xattr_slot(inode); x; x = x->next)
+        need += strlen(x->name) + 1;
+    if (size == 0)
+        return (ssize_t)need;
+    if (size < need)
+        return -ERANGE;
+    for (x = *tmpfs_xattr_slot(inode); x; x = x->next)
+    {
+        size_t n = strlen(x->name) + 1;
+
+        memcpy(list + off, x->name, n);
+        off += n;
+    }
+    return (ssize_t)need;
+}
+
+static int tmpfs_removexattr(const char *path, const char *name)
+{
+    tmpfs_inode_t *inode;
+    struct tmpfs_xattr **slot;
+    struct tmpfs_xattr *x;
+
+    if (!path || !name)
+        return -EINVAL;
+    inode = tmpfs_find_inode(path);
+    if (!inode)
+        return -ENOENT;
+    slot = tmpfs_xattr_slot(inode);
+    for (; (x = *slot) != NULL; slot = &x->next)
+    {
+        if (strcmp(x->name, name) != 0)
+            continue;
+        *slot = x->next;
+        kfree(x->name);
+        kfree(x->value);
+        kfree(x);
+        (inode->file ? &inode->file->times : &inode->times)->ctime =
+            clock_get_current_time();
+        return 0;
+    }
+    return -ENODATA;
 }
 
 static int tmpfs_chown(const char *path, uid_t owner, gid_t group)
@@ -1749,12 +1991,16 @@ static int tmpfs_isetattr(struct inode *inode, const struct iattr *ia)
     if (file)
     {
         tmpfs_apply_attr(&file->mode, &file->uid, &file->gid, &file->times, ia);
+        if (ia->ia_valid & ATTR_MODE)
+            tmpfs_acl_chmod_list(&file->xattrs, ia->ia_mode);
         return 0;
     }
     dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
     if (!dir)
         return -ENOENT;
     tmpfs_apply_attr(&dir->mode, &dir->uid, &dir->gid, &dir->times, ia);
+    if (ia->ia_valid & ATTR_MODE)
+        tmpfs_acl_chmod_list(&dir->xattrs, ia->ia_mode);
     return 0;
 }
 

@@ -257,7 +257,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         if (accmode == IR0_O_WRONLY || accmode == IR0_O_RDWR)
             acc |= ACCESS_WRITE;
         if (!(flags & IR0_O_PATH) &&
-            generic_permission(ir0_current_cred(), &st, acc) != 0)
+            inode_permission(path, ir0_current_cred(), &st, acc) != 0)
             return -EACCES;
     }
 

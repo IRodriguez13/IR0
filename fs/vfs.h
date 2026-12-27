@@ -334,6 +334,12 @@ off_t vfs_lseek(struct vfs_file *f, off_t offset, int whence);
 /* Path operations */
 int vfs_stat(const char *path, stat_t *buf);
 /*
+ * Kernel getxattr without the syscall permission check. Used by
+ * inode_permission() for system.posix_acl_access. -ENODATA when missing.
+ */
+ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
+			    size_t size);
+/*
  * Resolve every symlink in the absolute @path (@size bytes), the last
  * component's included, the way the path walk does: their targets are
  * walked from the directory holding each link, ".." physically. A

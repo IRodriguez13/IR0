@@ -13,6 +13,11 @@
 
 #include <ir0/capability.h>
 #include <ir0/cred.h>
+#include <ir0/kmem.h>
+#include <ir0/posix_acl.h>
+#include <fs/vfs.h>
+#include <linux/limits.h>
+#include <linux/xattr.h>
 #include <string.h>
 
 /*
@@ -97,4 +102,36 @@ int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
         return 0;
 
     return -EACCES;
+}
+
+int inode_permission(const char *path, const struct ir0_task_cred *cred,
+		     const stat_t *st, int mask)
+{
+	void *acl;
+	ssize_t n;
+	int ret;
+
+	if (!path)
+		return generic_permission(cred, st, mask);
+	acl = kmalloc(XATTR_SIZE_MAX);
+	if (!acl)
+		return -ENOMEM;
+	n = vfs_getxattr_kernel(path, XATTR_NAME_POSIX_ACL_ACCESS, acl,
+				XATTR_SIZE_MAX);
+	if (n == -ENODATA || n == -EOPNOTSUPP || n == -ENOSYS)
+	{
+		kfree(acl);
+		return generic_permission(cred, st, mask);
+	}
+	if (n < 0)
+	{
+		kfree(acl);
+		return (int)n;
+	}
+	ret = posix_acl_permission(cred, st, acl, (size_t)n, mask);
+	kfree(acl);
+	if (ret == 0)
+		return 0;
+	/* Linux inode_permission(): CAP_DAC_OVERRIDE still applies. */
+	return generic_permission(cred, st, mask);
 }
