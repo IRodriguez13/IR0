@@ -138,6 +138,15 @@ static int vfs_fops_fsync(struct file *f)
 	return vfs_sync();
 }
 
+static unsigned int vfs_fops_poll(struct file *f, poll_table *pt)
+{
+	struct vfs_file *vf = f->private_data;
+
+	if (vf && vfs_mount_table_file(vf->path))
+		return vfs_mountinfo_poll(f, vf, pt);
+	return POLL_READABLE | POLL_WRITABLE;
+}
+
 static const struct file_operations vfs_fops = {
 	.type = FILE_VFS,
 	.name = "file",
@@ -145,6 +154,7 @@ static const struct file_operations vfs_fops = {
 	.write_iter = vfs_fops_write,
 	.llseek = vfs_fops_llseek,
 	.mmap = generic_file_mmap,
+	.poll = vfs_fops_poll,
 	.fsync = vfs_fops_fsync,
 	.flush = vfs_fops_flush,
 	.release = vfs_fops_release,

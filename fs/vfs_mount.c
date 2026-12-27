@@ -32,6 +32,9 @@
 #include <ir0/mnt_namespace.h>
 #include <ir0/nsproxy.h>
 #include <ir0/fs_struct.h>
+#include <ir0/file.h>
+#include <ir0/poll.h>
+#include <ir0/wait.h>
 #include <string.h>
 #include "vfs_internal.h"
 
@@ -43,6 +46,7 @@ static struct vfs_fstype *fs_types  = NULL;
 struct mnt_namespace init_mnt_ns = {
     .count = { ATOMIC_INIT(1) },
     .ns = { .inum = PROC_MNT_INIT_INO, .ops = &mntns_operations },
+    .poll = WAIT_QUEUE_HEAD_INIT,
 };
 /* Every mount namespace, for the names their filesystems answer to. */
 struct mnt_namespace *mnt_ns_list = &init_mnt_ns;
@@ -60,6 +64,62 @@ static int reap_pending;
 struct mnt_namespace *current_mnt_ns(void)
 {
     return current_nsproxy()->mnt_ns;
+}
+
+static int vfs_path_ends_with(const char *path, const char *tail)
+{
+    size_t plen = strlen(path);
+    size_t tlen = strlen(tail);
+
+    return plen >= tlen && strcmp(path + plen - tlen, tail) == 0;
+}
+
+int vfs_mount_table_file(const char *path)
+{
+    if (!path || strncmp(path, "/proc/", 6) != 0)
+        return 0;
+    return vfs_path_ends_with(path, "/mountinfo") ||
+           vfs_path_ends_with(path, "/mounts") ||
+           vfs_path_ends_with(path, "/mountstats");
+}
+
+void vfs_mount_file_opened(struct vfs_file *vf)
+{
+    struct mnt_namespace *ns;
+
+    if (!vf || !vfs_mount_table_file(vf->path))
+        return;
+    ns = current_mnt_ns();
+    vf->poll_event = ns ? ns->event : 0;
+}
+
+unsigned int vfs_mountinfo_poll(struct file *f, struct vfs_file *vf,
+                                struct poll_table_struct *pt)
+{
+    struct mnt_namespace *ns = current_mnt_ns();
+    unsigned int mask = POLLIN | POLLRDNORM;
+
+    if (!ns)
+        return mask;
+    poll_wait(f, &ns->poll, pt);
+    if (vf->poll_event != ns->event)
+    {
+        vf->poll_event = ns->event;
+        mask |= POLLERR | POLLPRI;
+    }
+    return mask;
+}
+
+/* Linux touch_mnt_namespace(): wake mountinfo pollers after the table changes. */
+static void vfs_mnt_ns_changed(void)
+{
+    struct mnt_namespace *ns = current_mnt_ns();
+
+    if (!ns)
+        return;
+    ns->event++;
+    wake_up(&ns->poll);
+    poll_wake_check();
 }
 
 /* The caller's mount table (fs-op lock held). */
@@ -527,6 +587,7 @@ int vfs_mount(const char *dev, const char *path, const char *fstype,
 {
     struct vfs_mount *head;
     int ret;
+    int changed;
 
     vfs_fs_op_acquire();
     head = *mount_head();
@@ -538,7 +599,10 @@ int vfs_mount(const char *dev, const char *path, const char *fstype,
 
         ret = vfs_mount_propagate(&m, 1);
     }
+    changed = ret == 0 && *mount_head() != head;
     vfs_fs_op_release();
+    if (changed)
+        vfs_mnt_ns_changed();
     return ret;
 }
 
@@ -697,6 +761,8 @@ static void vfs_mnt_ns_free(struct mnt_namespace *ns)
         ns->mounts = m->next;
         vfs_mount_drop(m);
     }
+    /* Waiters queued on this table must not keep a pointer into freed memory. */
+    wake_up_pollfree(&ns->poll);
     kfree(ns);
 }
 
@@ -970,7 +1036,10 @@ int vfs_bind_mount(const char *source, const char *target, unsigned long flags)
         }
         cap = 1 + (size_t)ret;
     }
-    return vfs_mount_propagate(tree, cap);
+    ret = vfs_mount_propagate(tree, cap);
+    if (ret == 0)
+        vfs_mnt_ns_changed();
+    return ret;
 }
 
 /* @m shows a mount namespace (Linux is_mnt_ns_file()). */
@@ -1097,7 +1166,10 @@ int vfs_bind_inode(struct vfs_fstype *fs, struct inode *inode,
     strncpy(b->backend_path, name, sizeof(b->backend_path) - 1);
     strncpy(b->dev, fs->name, sizeof(b->dev) - 1);
     vfs_bind_link(b, fs, inode->i_sb, root, 0);
-    return vfs_mount_propagate(&b, 1);
+    ret = vfs_mount_propagate(&b, 1);
+    if (ret == 0)
+        vfs_mnt_ns_changed();
+    return ret;
 }
 
 int vfs_remount(const char *path, unsigned long flags)
@@ -1127,6 +1199,7 @@ int vfs_remount(const char *path, unsigned long flags)
     m->flags &= ~(unsigned long)(IR0_MS_RDONLY | IR0_MS_NOSUID);
     m->flags |= (flags & (IR0_MS_RDONLY | IR0_MS_NOSUID)) |
                 vfs_default_mount_flags(m->fs);
+    vfs_mnt_ns_changed();
     return 0;
 }
 
@@ -1149,6 +1222,8 @@ int vfs_umount(const char *path, int flags)
     vfs_fs_op_acquire();
     ret = vfs_umount_locked(path, flags);
     vfs_fs_op_release();
+    if (ret == 0)
+        vfs_mnt_ns_changed();
     /* Linux: the disk is complete when umount(2) returns. */
     if (ret == 0)
         sync_bdevs();
@@ -1381,7 +1456,10 @@ int vfs_move_mount(const char *source, const char *target)
     }
     victim->mnt_parent = vfs_parent_for_new(current_mnt_ns(), victim->path,
                                             victim);
-    return vfs_mount_propagate(tree, cap);
+    ret = vfs_mount_propagate(tree, cap);
+    if (ret == 0)
+        vfs_mnt_ns_changed();
+    return ret;
 }
 
 static int vfs_pivot_mount_path(const struct vfs_mount *m,
@@ -1555,6 +1633,7 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
         chroot_fs_refs(&old_fs_root, &new_fs_root);
         path_put(&new_fs_root);
     }
+    vfs_mnt_ns_changed();
     return 0;
 }
 
@@ -1755,6 +1834,7 @@ int copy_mnt_ns(unsigned long flags, struct mnt_namespace *old,
     }
     refcount_set(&ns->count, 1);
     ns->ns.ops = &mntns_operations;
+    init_waitqueue_head(&ns->poll);
     vfs_fs_op_acquire();
     tail = &ns->mounts;
     for (m = old->mounts; m; m = m->next)
@@ -1920,12 +2000,16 @@ int vfs_change_propagation(const char *path, unsigned long flags)
         return -EINVAL;
     vfs_mount_set_propagation(top, type);
     if (!(flags & IR0_MS_REC))
+    {
+        vfs_mnt_ns_changed();
         return 0;
+    }
     for (struct vfs_mount *m = *mount_head(); m; m = m->next)
     {
         if (m != top && (len == 1 || (strncmp(m->path, mount_path, len) == 0 &&
                                       m->path[len] == '/')))
             vfs_mount_set_propagation(m, type);
     }
+    vfs_mnt_ns_changed();
     return 0;
 }

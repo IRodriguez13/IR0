@@ -39,6 +39,8 @@ struct vfs_file
 	int flags;
 	struct inode *inode;
 	int write_access; /* 1: it writes @inode, -1: it runs it, 0: neither */
+	/* mountinfo: the namespace event this open last reported (Linux seq_file.poll_event). */
+	unsigned long poll_event;
 	/* The name it was opened by, sized to it (at most IR0_VFS_PATH_MAX). */
 	char path[];
 };

@@ -299,6 +299,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         vfs_close(f);
         return ret;
     }
+    vfs_mount_file_opened(f);
 
     *out = f;
     return 0;
