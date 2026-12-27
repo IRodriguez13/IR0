@@ -83,7 +83,7 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   on it, so hard links share mapped pages and a mapped file outlives its
   names.
 
-- Disks are read and written through `block/buffer.c` (`bdev_read()`,
+- Disks are read and written through `drivers/block/buffer.c` (`bdev_read()`,
   `bdev_write()`, `<ir0/buffer.h>`), 4 KiB pages shared by the filesystems
   and `/dev/hd*`. A write stays in memory until `sync(2)`, `fsync(2)`,
   `umount(2)` or the `flusher` thread (5 s); a writer waits for the disk when

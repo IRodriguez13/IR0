@@ -54,7 +54,7 @@ Complementa `ir0-api-public-private.md` y `ir0-source-layout.md`.
 ## APIs estables
 
 Las firmas y la semántica de las fachadas públicas no cambian para
-acomodar a Rust. `fs/`, `block/` y el arranque siguen llamando los mismos
+acomodar a Rust. `fs/`, `drivers/block/` y el arranque siguen llamando los mismos
 símbolos C. El `.rs` los exporta con las macros de `rust/kernel/export.rs`.
 
 ## Qué usar

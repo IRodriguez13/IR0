@@ -214,7 +214,7 @@ Other observations, not kernel bugs on their own:
   filesystem does not keep sparse files sparse the way Linux tmpfs and minix
   do.
 - **Resource limits** are Linux's defaults now: `RLIMIT_NOFILE` 1024, pipes
-  of 64 KiB, and tmpfs bounded by half of RAM (`fs/tmpfs/tmpfs.c`
+  of 64 KiB, and tmpfs bounded by half of RAM (`fs/tmpfs/super.c`
   `tmpfs_default_limits()`).
 
 ## Kernel bugs found

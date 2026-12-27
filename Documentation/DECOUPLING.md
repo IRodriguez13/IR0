@@ -68,7 +68,7 @@ underlying `drivers/*` via those façades; direct `#include <drivers/serial/...>
 | `kernel-use-arch-port-facade` | `kernel/` | No `#include <arch/common/arch_portable.h>`; use **`ir0/arch_port.h`** |
 | `bluetooth-include-scope` | Outside `drivers/bluetooth/` | No `#include <bluetooth/...>` |
 | `portable-no-isa-asm` | `kernel/`, `net/`, `mm/`, `sched/`, `drivers/`, `fs/`, `includes/ir0/` | No ISA mnemonics in asm; use **`smp_mb`/`udelay`/…** ([`ir0/cpu.h`](../../includes/ir0/cpu.h)). Port I/O is x86 `<asm/io.h>`, for PC platform drivers only. |
-| `no-raw-atomics` | `block/`, `cpp/`, `drivers/`, `fs/`, `includes/`, `ipc/`, `kernel/`, `ktm/`, `mm/`, `net/`, `sched/`, `smp/`, `sound/` | No `__atomic_*`, `__sync_*` or inline asm outside `arch/` and `includes/asm-generic/atomic.h`; use **`<ir0/atomic.h>`** (`atomic_t`, `cmpxchg`, `test_and_set_bit_lock`, `barrier`). Empty exception ledger, injected-violation self-test. |
+| `no-raw-atomics` | `cpp/`, `drivers/`, `fs/`, `includes/`, `ipc/`, `kernel/`, `ktm/`, `mm/`, `net/`, `sched/`, `smp/` | No `__atomic_*`, `__sync_*` or inline asm outside `arch/` and `includes/asm-generic/atomic.h`; use **`<ir0/atomic.h>`** (`atomic_t`, `cmpxchg`, `test_and_set_bit_lock`, `barrier`). Empty exception ledger, injected-violation self-test. |
 | `isa-named-header` | `includes/` | No header whose path names an ISA (`*_x86_64.h`, `*_arm64.h`, `x86/`, ...); a per-ISA header lives in `arch/<isa>/include/asm/` (or `uapi/asm/`) under a neutral name and is included as **`<asm/...>`**. No ledger, injected-violation self-test. |
 | `no-syscall-stubs` | whole tree except `arch/`, `userspace/`, `setup/pid1/`, `tests/selftests/`, `tests/conformance/`, `scripts/linux_abi/workloads/` | No inline asm that traps into the kernel (`syscall`, `sysenter`, `int $0x80`, `svc #0`); userspace uses libc **`syscall()`** or its own stubs. No ledger, injected-violation self-test. |
 | `usercopy-no-cr3-memcpy` | `SYSCALL_SOURCES`, `kernel/entry/`, `kernel/signals/signals.c` | No `load_page_directory` + raw `memcpy((void *)` / `memset((void *)` in the same function; use **`copy_*_user` / region helpers** ([`uaccess.md`](uaccess.md)). |
@@ -155,7 +155,7 @@ Implementations may include drivers from `.c` adapters (`input_backend.c`,
 |-----------|----------------|---------|
 | **Driver registry** | `ir0_driver_ops_t`, `ir0_register_driver()` | Lifecycle + generic I/O; see `drivers/core/driver_registry.c`. |
 | **Block devices** | `ir0_block_ops` / `ir0_block_register()` | Sector I/O; ATA/AHCI/virtio register via facade. |
-| **Filesystems** | `struct vfs_ops`, `vfs_fstype` | Mountable FS plugins (`minix_fs.c`, `tmpfs.c`, `simplefs.c`, …). |
+| **Filesystems** | `struct vfs_ops`, `vfs_fstype` | Mountable FS plugins (`fs/minix/`, `fs/tmpfs/`, `fs/simplefs/`, …). |
 | **Character devices** | `struct file_operations`, `devfs_register_node()` | The node names its class; the open file uses it directly. |
 | **Bootstrap** | `struct driver_boot_entry`, `DRIVER_BOOT_TABLE()`, `driver_bootstrap_run()` | Const tables (generic in `drivers/init_drv.c`, one per ISA) walked by stage; `CONFIG_INIT_*` gates each entry. |
 | **Resources** | `resource_register_irq`, `resource_register_ioport` | Naming / tracking; drivers include [`includes/ir0/resource_registry.h`](../../includes/ir0/resource_registry.h). |

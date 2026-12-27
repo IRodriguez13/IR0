@@ -11,8 +11,9 @@ Criterio del mantenedor para todo el kernel. Complementa
 
 ## Sólo código genérico en los subsistemas
 
-- `kernel/`, `mm/`, `fs/`, `net/`, `sched/`, `ipc/`, `drivers/`, `ktm/`,
-  `sound/`, `lib/` e `includes/ir0/` contienen **sólo código genérico**.
+- `kernel/`, `mm/`, `fs/`, `net/`, `sched/`, `ipc/`, `drivers/` (incluye
+  `drivers/sound/` y `drivers/block/`), `ktm/`, `lib/` e `includes/ir0/`
+  contienen **sólo código genérico**.
 - Lo específico de una ISA vive en `arch/<isa>/` (`.c`, `.S`, `.asm`, headers
   en `arch/<isa>/include/asm/`): asm inline, atomics o spins hechos a mano,
   barreras de CPU, registros, formatos de tablas de páginas, instrucciones de
