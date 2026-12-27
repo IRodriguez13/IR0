@@ -390,6 +390,47 @@ int fs_proc_mount_elsewhere(void)
 	return CONF_PASS;
 }
 
+#define CONF_MS_BIND_ 4096UL
+#define CONF_MS_MOVE_ 8192UL
+#define CONF_MS_REC_ 16384UL
+
+/*
+ * systemd-logind bind-mounts / onto the staging root, binds that root
+ * onto itself (both MS_REC), mounts a fresh proc on a namespace path
+ * and moves it onto the staged /proc. /proc/sys/kernel/domainname must
+ * stay visible: ENOENT there is 226/NAMESPACE.
+ */
+int fs_proc_move_onto_staged(void)
+{
+	struct stat st;
+
+	conf_mounts();
+	(void)S3(SYS_mkdirat, AT_FDCWD, "/run", 0755);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "/run/mr", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "/run/pns", 0755), 0);
+	EXPECT(S5(SYS_mount, "/", "/run/mr", 0, CONF_MS_BIND_ | CONF_MS_REC_, 0),
+	       0);
+	EXPECT(S5(SYS_mount, "/run/mr", "/run/mr", 0,
+		  CONF_MS_BIND_ | CONF_MS_REC_, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "/run/mr/proc", &st, 0), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD,
+		  "/run/mr/proc/sys/kernel/domainname", &st, 0), 0);
+	EXPECT(S5(SYS_mount, "proc", "/run/pns", "proc", 0, 0), 0);
+	EXPECT(S2(SYS_umount2, "/run/mr/proc", 2), 0);
+	/* Linux keeps a /proc directory on the root; the bind shows it. */
+	if (S4(SYS_newfstatat, AT_FDCWD, "/run/mr/proc", &st, 0) != 0)
+		EXPECT(S3(SYS_mkdirat, AT_FDCWD, "/run/mr/proc", 0555), 0);
+	EXPECT(S5(SYS_mount, "/run/pns", "/run/mr/proc", 0, CONF_MS_MOVE_, 0),
+	       0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD,
+		  "/run/mr/proc/sys/kernel/domainname", &st, 0), 0);
+	EXPECT(S2(SYS_umount2, "/run/mr/proc", 2), 0);
+	EXPECT(S2(SYS_umount2, "/run/mr", 2), 0);
+	EXPECT(S2(SYS_umount2, "/run/mr", 2), 0);
+	(void)S2(SYS_umount2, "/run/pns", 2);
+	return CONF_PASS;
+}
+
 /* ".." is the parent of the directory the walk reached, symlinks included. */
 int fs_proc_dotdot(void)
 {
