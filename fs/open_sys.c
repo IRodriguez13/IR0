@@ -613,24 +613,49 @@ int fs_resolve_at_empty(int dirfd, char *resolved, size_t resolved_sz)
 }
 
 /*
+ * Linux fs/namei.c may_mknod(): a directory is EPERM, an unknown type is
+ * EINVAL. Mode 0 and S_IFREG both name a regular file.
+ */
+static int64_t mknod_type(unsigned int mode)
+{
+  switch (mode & S_IFMT)
+  {
+  case 0:
+  case S_IFREG:
+  case S_IFCHR:
+  case S_IFBLK:
+  case S_IFIFO:
+  case S_IFSOCK:
+    return 0;
+  case S_IFDIR:
+    return -EPERM;
+  default:
+    return -EINVAL;
+  }
+}
+
+/*
  * mknodat(2) on a resolved path (Linux do_mknodat()): the umask applies,
  * and a device node needs CAP_MKNOD. The node keeps
  * only its (major,minor): open() finds the driver, ENXIO when none.
+ * A regular file ignores @dev (Linux vfs_create()).
  */
 static int64_t mknod_resolved(const char *resolved, unsigned int mode,
                               unsigned int dev)
 {
   const struct ir0_task_cred *cred = ir0_current_cred();
+  mode_t type = (mode_t)(mode & S_IFMT);
   mode_t perm = (mode_t)(mode & 07777) & ~(cred ? cred->umask : 0);
 
+  if (type == 0)
+    type = S_IFREG;
   /* A 0:0 character device is a whiteout, which anybody may make. */
-  if ((((mode & S_IFMT) == S_IFCHR && dev != 0) ||
-       (mode & S_IFMT) == S_IFBLK) &&
+  if (((type == S_IFCHR && dev != 0) || type == S_IFBLK) &&
       !capable(CAP_MKNOD))
     return -EPERM;
-  if ((mode & S_IFMT) == S_IFIFO || (mode & S_IFMT) == S_IFSOCK)
+  if (type == S_IFIFO || type == S_IFSOCK || type == S_IFREG)
     dev = 0;
-  return vfs_mknod(resolved, (mode_t)(mode & S_IFMT) | perm, (dev_t)dev);
+  return vfs_mknod(resolved, type | perm, (dev_t)dev);
 }
 
 int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
@@ -643,11 +668,9 @@ int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  if ((mode & S_IFMT) != S_IFIFO &&
-      (mode & S_IFMT) != S_IFSOCK &&
-      (mode & S_IFMT) != S_IFCHR &&
-      (mode & S_IFMT) != S_IFBLK)
-    return -ENOSYS;
+  rc = (int)mknod_type(mode);
+  if (rc != 0)
+    return rc;
 
   if ((mode & S_IFMT) == S_IFIFO && dev != 0)
     return -EINVAL;
@@ -670,11 +693,9 @@ int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
   if (!process_get_current() || !pathname)
     return -EFAULT;
 
-  if ((mode & S_IFMT) != S_IFIFO &&
-      (mode & S_IFMT) != S_IFSOCK &&
-      (mode & S_IFMT) != S_IFCHR &&
-      (mode & S_IFMT) != S_IFBLK)
-    return -ENOSYS;
+  rc = (int)mknod_type(mode);
+  if (rc != 0)
+    return rc;
 
   if ((mode & S_IFMT) == S_IFIFO && dev != 0)
     return -EINVAL;

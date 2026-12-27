@@ -991,7 +991,7 @@ int tmpfs_create_file(const char *path, mode_t mode)
                           NULL);
 }
 
-/* vfs_ops.mknod: a FIFO, socket or device node. */
+/* vfs_ops.mknod: a regular file, FIFO, socket or device node. */
 static int tmpfs_mknod(const char *path, mode_t mode, dev_t rdev)
 {
     return tmpfs_new_file(path, mode, rdev, NULL);

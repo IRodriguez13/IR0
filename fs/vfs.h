@@ -25,6 +25,7 @@
 #include <ir0/vfs_file.h>
 #include <ir0/statfs.h>
 #include <ir0/nsproxy.h>
+#include <ir0/wait.h>
 
 struct vfs_dirent;
 
@@ -142,6 +143,8 @@ struct mnt_namespace {
     struct vfs_mount *mounts; /* newest first */
     struct mnt_namespace *next_ns;
     struct mnt_namespace *next_dead;
+    wait_queue_head_t poll; /* Linux mnt_namespace.poll: mountinfo waiters */
+    unsigned long event;    /* bumped when the table changes */
 };
 
 /* The caller's mount namespace (init_mnt_ns before the first task). */
@@ -149,6 +152,15 @@ struct mnt_namespace *current_mnt_ns(void);
 /* @p's, referenced (put_mnt_ns()), or NULL once it exited. */
 struct process;
 struct mnt_namespace *task_get_mnt_ns(struct process *p);
+struct file;
+struct poll_table_struct;
+/* 1 when @path is /proc/.../mountinfo, mounts or mountstats. */
+int vfs_mount_table_file(const char *path);
+/* Record the mount-table event this open of a mount file starts from. */
+void vfs_mount_file_opened(struct vfs_file *vf);
+/* Linux mounts_poll(): POLLPRI|POLLERR once the table changed since the last poll. */
+unsigned int vfs_mountinfo_poll(struct file *f, struct vfs_file *vf,
+				struct poll_table_struct *pt);
 
 /* Linux mount(2) flag bits we honour today (values match linux/fs.h). */
 #define IR0_MS_RDONLY  1
@@ -360,9 +372,10 @@ int vfs_link_inode(struct inode *inode, const char *newpath);
 int vfs_rename(const char *oldpath, const char *newpath);
 int vfs_symlink(const char *target, const char *linkpath);
 /*
- * mknod(2) of a FIFO, socket or device node @path: @mode holds the type
- * and the permissions, the umask already applied. EEXIST, may_create()
- * errors, EROFS, or EPERM when the filesystem stores no special files.
+ * mknod(2) of a regular file, FIFO, socket or device node @path: @mode
+ * holds the type and the permissions, the umask already applied. EEXIST,
+ * may_create() errors, EROFS, or EPERM when the filesystem stores no
+ * such node.
  */
 int vfs_mknod(const char *path, mode_t mode, dev_t rdev);
 /*
