@@ -68,6 +68,8 @@ static struct vfs_mount **mount_head(void)
     return &current_mnt_ns()->mounts;
 }
 
+static int vfs_mnt_under(const struct vfs_mount *m, const struct vfs_mount *top);
+
 /* Newest mount of @ns at @path, @skip aside (the list is newest first). */
 static struct vfs_mount *vfs_ns_mount_at(struct mnt_namespace *ns,
 					 const char *path, size_t len,
@@ -147,15 +149,14 @@ static struct vfs_mount *vfs_parent_for_new(struct mnt_namespace *ns,
 					    const struct vfs_mount *self)
 {
     struct vfs_mount *covered;
+    struct vfs_mount *dir_mnt;
     char dir[VFS_PATH_MAX];
     char *slash;
     size_t n;
 
     covered = vfs_ns_mount_at(ns, path, strlen(path), self);
-    if (covered)
-        return covered;
     if (strcmp(path, "/") == 0)
-        return NULL;
+        return covered;
     n = strlen(path);
     if (n >= sizeof(dir))
         return NULL;
@@ -167,7 +168,20 @@ static struct vfs_mount *vfs_parent_for_new(struct mnt_namespace *ns,
         dir[1] = '\0';
     else
         *slash = '\0';
-    return vfs_ns_find_mount(ns, dir, self);
+    /*
+     * A recursive bind of a staging root onto itself covers the first
+     * bind. Mounts copied with the first bind stay in the table at the
+     * same paths, but they are not on the tree the destination now
+     * shows. Stacking a new copy (or a moved proc) on that leftover
+     * hides /proc: systemd-logind then fails with 226/NAMESPACE.
+     */
+    dir_mnt = vfs_ns_find_mount(ns, dir, self);
+    if (covered && dir_mnt &&
+        (covered == dir_mnt || vfs_mnt_under(covered, dir_mnt)))
+        return covered;
+    if (covered && !dir_mnt)
+        return covered;
+    return dir_mnt;
 }
 
 void vfs_ns_reparent(struct mnt_namespace *ns, struct vfs_mount *m)
