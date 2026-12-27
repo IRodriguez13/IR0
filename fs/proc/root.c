@@ -27,8 +27,6 @@
 #include <ir0/statfs.h>
 #include <string.h>
 
-#define PROC_ROOT "/proc"
-
 static int proc_is_dir(const char *path)
 {
 	stat_t st;
@@ -198,7 +196,8 @@ static struct vfs_ops procfs_ops = {
 static int procfs_mount(const char *dev, const char *dir)
 {
 	(void)dev;
-	if (!dir || strcmp(dir, PROC_ROOT) != 0)
+	/* Linux mounts proc on any directory, not only /proc. */
+	if (!dir || !dir[0])
 		return -EINVAL;
 	pseudo_fs_nodes_register_all();
 	return 0;

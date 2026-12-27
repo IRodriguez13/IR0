@@ -368,6 +368,28 @@ int fs_proc_overmount(void)
 	return CONF_PASS;
 }
 
+/*
+ * Linux mounts proc on any directory. systemd's mount namespace setup
+ * mounts a fresh proc on /run/systemd/namespace-XXXXXX, then moves it
+ * onto the staged /proc; EINVAL on the temporary path is 226/NAMESPACE.
+ */
+int fs_proc_mount_elsewhere(void)
+{
+	char buf[32];
+	long fd;
+	long n;
+
+	conf_mounts();
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "pns", 0755), 0);
+	EXPECT(S5(SYS_mount, "proc", "pns", "proc", 0, 0), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "pns/cmdline", O_RDONLY, 0));
+	n = S3(SYS_read, fd, buf, sizeof(buf));
+	CHECK(n > 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_umount2, "pns", 2), 0);
+	return CONF_PASS;
+}
+
 /* ".." is the parent of the directory the walk reached, symlinks included. */
 int fs_proc_dotdot(void)
 {
