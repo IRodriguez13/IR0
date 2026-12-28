@@ -181,6 +181,20 @@ unsigned int vfs_mountinfo_poll(struct file *f, struct vfs_file *vf,
 /* The mnt_id of the mount that holds @path (0: none); is @path its root? */
 int vfs_path_mount_id(const char *path, int *at_root);
 
+/* The mount a file is on, as statx(2) tells it. */
+struct stat_mount
+{
+    int id;   /* mnt_id, 0: on none (a pipe, a socket) */
+    int root; /* the file is the root of that mount */
+};
+
+/*
+ * stat(2) of the global @name in one path walk that checks search permission
+ * (Linux vfs_statx()). A last symlink is followed if @follow. @name becomes
+ * the resolved name, VFS_PATH_MAX bytes; @mnt may be NULL.
+ */
+int vfs_statx(char *name, int follow, stat_t *buf, struct stat_mount *mnt);
+
 /* umount2(2) flags (linux/fs.h). */
 #define IR0_MNT_FORCE       1 /* no type of IR0 has requests to abort */
 #define IR0_MNT_DETACH      2 /* out of the tree now, gone when unused */

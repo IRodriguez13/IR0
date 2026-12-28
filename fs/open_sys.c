@@ -36,39 +36,50 @@ static int fs_dirfd_base_path(int dirfd, char *base, size_t base_sz)
   return 0;
 }
 
-int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
-                        size_t resolved_sz)
+int ir0_user_name_at(int dirfd, const char *user_path, char *name, size_t size)
 {
-  char *path_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!path_copy)
+  char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!path)
     return -ENOMEM;
-  char *dirpath __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!dirpath)
-    return -ENOMEM;
+  char *dir __free(kfree) = NULL;
   long len;
   int rc;
 
   if (!process_get_current())
     return -ESRCH;
-  if (!user_path || !resolved || resolved_sz == 0)
+  if (!user_path)
     return -EFAULT;
-  len = copy_path_from_user(path_copy, user_path, IR0_PATH_MAX);
+  len = copy_path_from_user(path, user_path, IR0_PATH_MAX);
   if (len < 0)
     return (int)len;
-  if (path_copy[0] == '\0')
+  if (path[0] == '\0')
     return -ENOENT;
-
-  if (path_copy[0] == '/' || dirfd == IR0_AT_FDCWD)
+  if (path[0] != '/' && dirfd != IR0_AT_FDCWD)
   {
-    rc = ir0_resolve_kpath_at(NULL, path_copy, resolved, resolved_sz);
-    return rc ? rc : ir0_path_walk_search(resolved);
+    /* A dirfd may be outside the jail (Linux openat through an outside fd). */
+    dir = kmalloc(VFS_PATH_MAX);
+    if (!dir)
+      return -ENOMEM;
+    rc = fs_dirfd_base_path(dirfd, dir, VFS_PATH_MAX);
+    if (rc != 0)
+      return rc;
   }
+  return ir0_name_at(dir, path, name, size);
+}
 
-  rc = fs_dirfd_base_path(dirfd, dirpath, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-  /* A dirfd may be outside the jail (Linux openat through an outside fd). */
-  rc = ir0_resolve_kpath_at(dirpath, path_copy, resolved, resolved_sz);
+int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
+                        size_t resolved_sz)
+{
+  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!name)
+    return -ENOMEM;
+  int rc;
+
+  if (!resolved || resolved_sz == 0)
+    return -EFAULT;
+  rc = ir0_user_name_at(dirfd, user_path, name, VFS_PATH_MAX);
+  if (rc == 0)
+    rc = ir0_resolve_name(name, resolved, resolved_sz);
   return rc ? rc : ir0_path_walk_search(resolved);
 }
 

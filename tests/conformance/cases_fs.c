@@ -3835,3 +3835,33 @@ int dir_d_ino(void)
 	EXPECT(ino_mismatches("d"), 0);
 	return CONF_PASS;
 }
+
+/* path_resolution(7): a link gives no way into a directory one may not search. */
+int fs_stat_link_needs_search(void)
+{
+	struct stat st;
+	int status = 0;
+	long pid;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "shut", 0700), 0);
+	OK(fd, S4(SYS_openat, AT_FDCWD, "shut/f", O_CREAT | O_RDWR, 0644));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_symlinkat, "shut/f", AT_FDCWD, "way"), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "way", &st, 0), 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		long ret;
+
+		if (S3(SYS_setresuid, 1000, 1000, 1000) != 0)
+			rt_exit(1);
+		if (S4(SYS_newfstatat, AT_FDCWD, "way", &st, AT_SYMLINK_NOFOLLOW) != 0)
+			rt_exit(2);
+		ret = S4(SYS_newfstatat, AT_FDCWD, "way", &st, 0);
+		rt_exit(ret == -EACCES ? 0 : 3);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}

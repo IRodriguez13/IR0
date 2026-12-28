@@ -148,13 +148,6 @@ int file_getattr(struct file *f, stat_t *kst_out)
   return 0;
 }
 
-/* The mount a file is on, as statx(2) tells it. */
-struct stat_mount
-{
-  int id;   /* mnt_id, 0: on none (a pipe, a socket) */
-  int root; /* the file is the root of that mount */
-};
-
 /* @mnt may be NULL, here and in fs_fstatat_kernel(). */
 static int64_t fs_fstat_kernel(int fd, stat_t *kst_out, struct stat_mount *mnt)
 {
@@ -188,33 +181,7 @@ int64_t sys_lstat(const char *pathname, stat_t *buf)
 
 int64_t sys_stat(const char *pathname, stat_t *buf)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  stat_t kst;
-  int64_t rc;
-
-  if (!process_get_current() || !pathname || !buf)
-    return -EFAULT;
-
-  memset(&kst, 0, sizeof(kst));
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  rc = proc_ns_link_stat(resolved, &kst);
-  if (rc == 1)
-  {
-    rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
-    if (rc == 0)
-      rc = vfs_stat(resolved, &kst);
-  }
-
-  if (rc != 0)
-    return rc;
-  if (ir0_copy_stat_to_user(buf, &kst) != 0)
-    return -EFAULT;
-  return 0;
+  return sys_newfstatat(IR0_AT_FDCWD, pathname, buf, 0);
 }
 
 /*
@@ -224,9 +191,10 @@ int64_t sys_stat(const char *pathname, stat_t *buf)
 static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
                                  stat_t *kst, struct stat_mount *mnt)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
+  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!name)
     return -ENOMEM;
+  int follow = !(flags & IR0_AT_SYMLINK_NOFOLLOW);
   int64_t rc;
   char first;
 
@@ -239,28 +207,19 @@ static int64_t fs_fstatat_kernel(int dirfd, const char *pathname, int flags,
   {
     if (dirfd != IR0_AT_FDCWD)
       return fs_fstat_kernel(dirfd, kst, mnt);
-    rc = fs_resolve_at_empty(dirfd, resolved, VFS_PATH_MAX);
+    rc = fs_resolve_at_empty(dirfd, name, VFS_PATH_MAX);
   }
   else
   {
-    rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+    rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
   }
-  if (rc != 0)
+  if (rc == 0)
+    rc = vfs_statx(name, 0, kst, mnt);
+  if (rc != 0 || !follow || !S_ISLNK(kst->st_mode))
     return rc;
-  if (!(flags & IR0_AT_SYMLINK_NOFOLLOW))
-  {
-    /* A magic link: what it names is no path. */
-    rc = proc_ns_link_stat(resolved, kst);
-    if (rc != 1)
-      return rc;
-    rc = vfs_follow_symlinks(resolved, VFS_PATH_MAX);
-    if (rc != 0)
-      return rc;
-  }
-
-  if (mnt)
-    mnt->id = vfs_path_mount_id(resolved, &mnt->root);
-  return vfs_stat(resolved, kst);
+  /* A magic link: what it names is no path. */
+  rc = proc_ns_link_stat(name, kst);
+  return rc == 1 ? vfs_statx(name, 1, kst, mnt) : rc;
 }
 
 /*

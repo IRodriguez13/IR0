@@ -34,6 +34,8 @@
  */
 /* fd_alloc_lowest() lives in fs/fdtable.c and may grow the table. */
 
+/* The global name of a user path of @dirfd, for one path walk to resolve. */
+int ir0_user_name_at(int dirfd, const char *user_path, char *name, size_t size);
 /* Resolve user path against dirfd (Linux openat/fstatat subset). */
 int ir0_resolve_path_at(int dirfd, const char *user_path, char *resolved,
                         size_t resolved_sz);

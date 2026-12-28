@@ -22,6 +22,15 @@
 long copy_path_from_user(char *dst, const char *user_path, size_t size);
 
 /*
+ * ir0_name_at - The global name of @path, nothing looked up: links and ".."
+ * stay in it for the path walk. @dir is as below.
+ */
+int ir0_name_at(const char *dir, const char *path, char *name, size_t size);
+
+/* The directories of the global @name resolved; its last part is kept. */
+int ir0_resolve_name(const char *name, char *resolved, size_t resolved_sz);
+
+/*
  * ir0_resolve_kpath_at - Resolve the kernel-side name @path: an absolute
  * one from the calling task's root (chroot), a relative one from @dir (a
  * resolved directory name, e.g. a dirfd's) or, when @dir is NULL, from the

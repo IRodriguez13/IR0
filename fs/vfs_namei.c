@@ -17,6 +17,8 @@
 
 #include "vfs.h"
 #include <ir0/capability.h>
+#include <ir0/atomic.h>
+#include <ir0/cpu.h>
 #include <ir0/path.h>
 #include <ir0/kmem.h>
 #include <ir0/chmod.h>
@@ -53,6 +55,28 @@ struct nd_walk
     unsigned short plen[NAMEI_DEPTH];
     struct dentry *stack[NAMEI_DEPTH];
 };
+
+/*
+ * One idle set of buffers per CPU (Linux names_cachep): a walk is short and
+ * they are large. Not zeroed when taken again.
+ */
+static atomic64_t walk_cache[NR_CPUS];
+
+static struct nd_walk *nd_walk_get(void)
+{
+    atomic64_t *slot = &walk_cache[cpu_id()];
+    int64_t w = atomic64_read(slot);
+
+    if (w && atomic64_cmpxchg(slot, w, 0) == w)
+        return (struct nd_walk *)(uintptr_t)w;
+    return kmalloc(sizeof(struct nd_walk));
+}
+
+static void nd_walk_put(struct nd_walk *w)
+{
+    if (w && atomic64_cmpxchg(&walk_cache[cpu_id()], 0, (int64_t)(uintptr_t)w) != 0)
+        kfree(w);
+}
 
 /* The current directory of the walk. */
 static struct dentry *nd_top(const struct nameidata *nd)
@@ -230,10 +254,11 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd)
         return -ENODEV;
     if (strlen(path) >= VFS_PATH_MAX)
         return -ENAMETOOLONG;
-    nd->w = kmalloc(sizeof(*nd->w));
+    nd->w = nd_walk_get();
     if (!nd->w)
         return -ENOMEM;
     nd->path = nd->w->path;
+    nd->path[0] = '\0';
     todo = nd->w->todo;
     target = nd->w->target;
     memcpy(todo, path, strlen(path) + 1);
@@ -403,7 +428,7 @@ void vfs_path_release(struct nameidata *nd)
 {
     dput(nd->dentry);
     nd->dentry = NULL;
-    kfree(nd->w);
+    nd_walk_put(nd->w);
     nd->w = NULL;
     nd->path = NULL;
 }
@@ -521,6 +546,27 @@ int vfs_stat(const char *path, stat_t *buf)
     ret = vfs_path_walk(path, 0, &nd);
     if (ret == 0)
         ret = inode_stat(nd.dentry->d_inode, buf);
+    vfs_path_release(&nd);
+    return ret;
+}
+
+int vfs_statx(char *name, int follow, stat_t *buf, struct stat_mount *mnt)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    struct nameidata nd;
+    int ret = vfs_validate_path(name);
+
+    if (ret != 0)
+        return ret;
+    ret = vfs_path_walk(name, LOOKUP_PERM | (follow ? LOOKUP_FOLLOW : 0), &nd);
+    if (ret == 0)
+        ret = inode_stat(nd.dentry->d_inode, buf);
+    if (ret == 0)
+    {
+        memcpy(name, nd.path, strlen(nd.path) + 1);
+        if (mnt)
+            mnt->id = vfs_path_mount_id(name, &mnt->root);
+    }
     vfs_path_release(&nd);
     return ret;
 }

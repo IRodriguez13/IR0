@@ -67,16 +67,12 @@ static int keep_trailing_slash(const char *path, char *resolved,
     return 0;
 }
 
-int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
-                         size_t resolved_sz)
+int ir0_name_at(const char *dir, const char *path, char *name, size_t size)
 {
-    char *joined __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!joined)
-        return -ENOMEM;
     char *base __free(kfree) = NULL;
     int rc;
 
-    if (!path || !resolved || resolved_sz == 0)
+    if (!path || !name || size == 0)
         return -EINVAL;
 
     /* Linux getname(): an empty name is ENOENT unless AT_EMPTY_PATH. */
@@ -99,14 +95,29 @@ int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
             return rc;
         dir = base;
     }
-    if (path_concat(dir, path, joined, VFS_PATH_MAX) != 0)
-        return -ENAMETOOLONG;
+    return path_concat(dir, path, name, size);
+}
 
+int ir0_resolve_name(const char *name, char *resolved, size_t resolved_sz)
+{
     /* ".." and symlinks are resolved by the path walk (Linux follow_dotdot()). */
-    rc = vfs_resolve_dirs(joined, resolved, resolved_sz);
-    if (rc != 0)
-        return rc;
-    return keep_trailing_slash(path, resolved, resolved_sz);
+    int rc = vfs_resolve_dirs(name, resolved, resolved_sz);
+
+    return rc ? rc : keep_trailing_slash(name, resolved, resolved_sz);
+}
+
+int ir0_resolve_kpath_at(const char *dir, const char *path, char *resolved,
+                         size_t resolved_sz)
+{
+    char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+    int rc;
+
+    if (!name)
+        return -ENOMEM;
+    if (!resolved || resolved_sz == 0)
+        return -EINVAL;
+    rc = ir0_name_at(dir, path, name, VFS_PATH_MAX);
+    return rc ? rc : ir0_resolve_name(name, resolved, resolved_sz);
 }
 
 /*
