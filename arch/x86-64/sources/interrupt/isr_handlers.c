@@ -32,6 +32,7 @@
 #include <config.h>
 #include <string.h>
 #include <arch/x86-64/sources/fault.h>
+#include <arch/x86-64/sources/ia32_syscall.h>
 #include <ir0/net.h>
 
 /* Vectors after the exceptions of the CPU (fault.h). */
@@ -128,7 +129,11 @@ void isr_handler64(uint64_t vector, uint64_t *stack)
 	}
 
 	ktm_stack_watch((uint64_t)(uintptr_t)&vector);
-	if (vector < X86_NR_EXCEPTIONS)
+	if (vector == IA32_SYSCALL_VECTOR)
+	{
+		ia32_syscall(stack);
+	}
+	else if (vector < X86_NR_EXCEPTIONS)
 	{
 		/*
 		 * Task context (Linux irqentry_enter(), not irq_enter()): a

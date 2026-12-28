@@ -67,10 +67,12 @@ typedef struct arch_task_context
 	/*
 	 * The user GS base (Linux thread.gsbase), set by arch_prctl(2)
 	 * ARCH_SET_GS. In the kernel it sits in IA32_KERNEL_GS_BASE, which
-	 * every switch reloads from here (switch_x64.asm) and SWAPGS swaps in
-	 * on the way back to ring 3.
+	 * every switch reloads from here (segment.c) and SWAPGS swaps in on
+	 * the way back to ring 3.
 	 */
 	uint64_t user_gs_base;
+	/* GDT_ENTRY_TLS_MIN and up, while the task runs. */
+	uint64_t tls_array[3];
 } arch_task_context_t;
 
 _Static_assert(offsetof(arch_task_context_t, rip) == 0x80,
@@ -88,13 +90,8 @@ _Static_assert(offsetof(arch_task_context_t, ss) == 0x9A,
 	_Static_assert(offsetof(task_type, arch.rip) == IR0_TASK_ARCH_RIP_OFFSET, \
 		       "x86 task RIP offset out of sync"); \
 	_Static_assert(offsetof(task_type, arch.ss) == IR0_TASK_ARCH_SS_OFFSET, \
-		       "x86 task SS offset out of sync"); \
-	_Static_assert(offsetof(task_type, arch.user_gs_base) == \
-		       IR0_TASK_ARCH_USER_GS_BASE_OFFSET, \
-		       "x86 task user GS base offset out of sync")
+		       "x86 task SS offset out of sync")
 
 #define PROCESS_CONTEXT_ASSERT_LAYOUT(process_type) \
 	_Static_assert(offsetof(process_type, task) == 0, \
-		       "process task must remain first"); \
-	_Static_assert(offsetof(process_type, fs_base) == IR0_PROC_FS_BASE_OFFSET, \
-		       "x86 process FS base offset out of sync")
+		       "process task must remain first")

@@ -18,7 +18,10 @@
 #define GDT_ENTRY_DEFAULT_USER_CS	6
 #define GDT_ENTRY_TSS			8	/* two slots */
 #define GDT_ENTRY_LDT			10	/* two slots */
-/* 12 to 14: Linux's thread-local descriptors, that no 64-bit call sets. */
+/* Each thread's own: set_thread_area(2) of the 32-bit ABI. */
+#define GDT_ENTRY_TLS_MIN		12
+#define GDT_ENTRY_TLS_MAX		14
+#define GDT_ENTRY_TLS_ENTRIES		3
 #define GDT_ENTRIES			16
 
 #define USER32_CODE_SEL	(GDT_ENTRY_DEFAULT_USER32_CS * 8 + 3)

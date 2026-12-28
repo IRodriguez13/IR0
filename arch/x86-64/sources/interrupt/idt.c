@@ -164,6 +164,13 @@ void idt_init64(void)
             idt_set_gate64(X86_FIRST_MSI_VECTOR + i, isr_msi_table[i], 0x08,
                            IDT_TYPE_INTERRUPT_GATE, 0);
     }
+    /* System calls of the 32-bit ABI: the other gate ring 3 may use. */
+    {
+        extern void isr128_64(void);
+
+        idt_set_gate64(IA32_SYSCALL_VECTOR, (uint64_t)isr128_64, 0x08,
+                       IDT_TYPE_TRAP_USER, 0);
+    }
     /* Local APIC: the timer, the IPIs and the spurious vector (asm/irq_vectors.h). */
     {
         extern void isr236_64(void);

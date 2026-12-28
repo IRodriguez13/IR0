@@ -18,6 +18,8 @@ ARCH_OBJS_X86_64 = \
 	arch/x86-64/sources/cpu_flags.o \
 	arch/x86-64/sources/gdt.o \
 	arch/x86-64/sources/ldt.o \
+	arch/x86-64/sources/tls.o \
+	arch/x86-64/sources/ia32_syscall.o \
 	arch/x86-64/sources/segment.o \
 	arch/x86-64/sources/tss.o \
 	arch/x86-64/sources/early.o \

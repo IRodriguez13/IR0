@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <asm/segment.h>
 #include <config.h>
 #include <stdint.h>
 
@@ -32,3 +33,5 @@ void gdt_load_ldt(const void *entries, uint32_t limit);
 int gdt_ldt_loaded(void);
 /* Descriptor @sel selects in the running CPU's GDT, 0 past its end. */
 uint64_t gdt_descriptor(uint16_t sel);
+/* The running thread's descriptors, into the running CPU's GDT. IRQs off. */
+void gdt_load_tls(const uint64_t tls[GDT_ENTRY_TLS_ENTRIES]);

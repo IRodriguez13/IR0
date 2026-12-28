@@ -13,10 +13,22 @@ void ldt_switch(struct mm_struct *mm);
 /* The descriptor @sel selects in @mm's LDT, or 0. */
 uint64_t ldt_descriptor(const struct mm_struct *mm, uint16_t sel);
 
+struct user_desc;
+/* The request that clears an entry (Linux LDT_empty()). */
+int user_desc_empty(const struct user_desc *info);
+/* The ring 3 code or data descriptor @info asks for; @oldmode: without AVL. */
+uint64_t user_desc_pack(const struct user_desc *info, int oldmode);
+
 /* DS, ES, FS, GS and the user bases of FS and GS. IRQs off. */
 void segments_save(struct task *t);
 void segments_switch(struct task *prev, struct task *next);
 /* @child, that has not run, starts with those of @parent, the current task. */
 void segments_fork(struct task *child, struct task *parent);
+/* Current @t's TLS descriptor @entry, of the GDT, becomes @desc. */
+void segments_set_tls(struct task *t, unsigned int entry, uint64_t desc);
 /* DS and ES again, where they select from the LDT, that has changed. */
 void segments_refresh_ldt(void);
+
+/* set_thread_area(2) and get_thread_area(2) of the 32-bit ABI (tls.c). */
+int64_t sys_set_thread_area(struct user_desc *u_info);
+int64_t sys_get_thread_area(struct user_desc *u_info);

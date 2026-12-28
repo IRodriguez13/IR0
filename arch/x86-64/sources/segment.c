@@ -21,6 +21,7 @@
 #include <ir0/mm_struct.h>
 #include <ir0/process.h>
 #include <ir0/tls.h>
+#include <string.h>
 #include <asm/mmu.h>
 #include <asm/msr.h>
 #include <asm/prctl.h>
@@ -50,24 +51,31 @@ static uint64_t descriptor_base(uint64_t desc)
 	return (desc >> 16 & 0xffffff) | (desc >> 56) << 24;
 }
 
-/* What @sel selects for a program of @mm; 0 where there is nothing. */
-static uint64_t user_descriptor(const struct mm_struct *mm, uint16_t sel)
+/*
+ * What @sel selects for @t (NULL: a kernel context without a task), that may
+ * not be the running one; 0 where there is nothing.
+ */
+static uint64_t user_descriptor(const struct task *t, uint16_t sel)
 {
+	unsigned int entry = sel >> 3;
+
 	if (sel & SEGMENT_TI_MASK)
-		return ldt_descriptor(mm, sel);
-	return selector_is_null(sel) ? 0 : gdt_descriptor(sel);
+		return t ? ldt_descriptor(task_to_process_const(t)->mm, sel) : 0;
+	if (entry >= GDT_ENTRY_TLS_MIN && entry <= GDT_ENTRY_TLS_MAX)
+		return t ? t->arch.tls_array[entry - GDT_ENTRY_TLS_MIN] : 0;
+	return entry == 0 ? 0 : gdt_descriptor(sel);
 }
 
 /*
  * @sel as MOV to DS, ES, FS or GS takes it without a fault for a program of
- * @mm, or the null selector. The tables only change with interrupts on, so
+ * @t, or the null selector. The tables only change with interrupts on, so
  * the answer holds until the caller has loaded it: the kernel needs no
  * fixup for these loads (Linux loadsegment() has one, with this result).
  */
-static uint16_t loadable_selector(const struct mm_struct *mm, uint16_t sel)
+static uint16_t loadable_selector(const struct task *t, uint16_t sel)
 {
 	const uint64_t need = DESC_S | DESC_DPL3 | DESC_P;
-	uint64_t desc = user_descriptor(mm, sel);
+	uint64_t desc = user_descriptor(t, sel);
 
 	if ((desc & need) != need)
 		return selector_is_null(sel) ? sel : 0;
@@ -82,7 +90,7 @@ int user_ss_valid(uint16_t sel)
 	const process_t *p = process_get_current();
 	/* Masked, this CPU keeps the table: see ldt_install(). */
 	unsigned long flags = irq_save();
-	uint64_t desc = user_descriptor(p ? p->mm : NULL, sel);
+	uint64_t desc = user_descriptor(p ? &p->task : NULL, sel);
 
 	irq_restore(flags);
 	return (desc & need) == need && !(desc & DESC_TYPE_CODE);
@@ -131,20 +139,20 @@ static void segments_load(struct task *t)
 	const process_t *p = task_to_process(t);
 	uint16_t sel;
 
-	sel = loadable_selector(p->mm, t->arch.ds);
+	sel = loadable_selector(t, t->arch.ds);
 	if (sel | SEGMENT_READ(ds))
 		SEGMENT_LOAD(ds, sel);
-	sel = loadable_selector(p->mm, t->arch.es);
+	sel = loadable_selector(t, t->arch.es);
 	if (sel | SEGMENT_READ(es))
 		SEGMENT_LOAD(es, sel);
 
 	/* The base after the selector: loading one may clear the other. */
-	sel = loadable_selector(p->mm, t->arch.fs);
+	sel = loadable_selector(t, t->arch.fs);
 	if (sel | SEGMENT_READ(fs))
 		SEGMENT_LOAD(fs, sel);
 	if (selector_is_null(sel))
 		wrmsr(MSR_IA32_FS_BASE, process_tls_get(p));
-	sel = loadable_selector(p->mm, t->arch.gs);
+	sel = loadable_selector(t, t->arch.gs);
 	if (sel | SEGMENT_READ(gs))
 		user_gs_load(sel);
 	if (selector_is_null(sel))
@@ -155,6 +163,7 @@ void segments_switch(struct task *prev, struct task *next)
 {
 	if (prev)
 		segments_save(prev);
+	gdt_load_tls(next->arch.tls_array);
 	ldt_switch(task_to_process(next)->mm);
 	segments_load(next);
 	/*
@@ -166,6 +175,10 @@ void segments_switch(struct task *prev, struct task *next)
 		SEGMENT_LOAD(ss, KERNEL_DATA_SEL);
 }
 
+/*
+ * task_context_clone() copied what @parent had when it last switched out:
+ * the selectors are the ones in the registers.
+ */
 void segments_fork(struct task *child, struct task *parent)
 {
 	unsigned long flags = irq_save();
@@ -176,7 +189,6 @@ void segments_fork(struct task *child, struct task *parent)
 	child->arch.es = parent->arch.es;
 	child->arch.fs = parent->arch.fs;
 	child->arch.gs = parent->arch.gs;
-	child->arch.user_gs_base = parent->arch.user_gs_base;
 }
 
 void segments_refresh_ldt(void)
@@ -188,10 +200,29 @@ void segments_refresh_ldt(void)
 		return;
 	sel = SEGMENT_READ(ds);
 	if (sel & SEGMENT_TI_MASK)
-		SEGMENT_LOAD(ds, loadable_selector(p->mm, sel));
+		SEGMENT_LOAD(ds, loadable_selector(&p->task, sel));
 	sel = SEGMENT_READ(es);
 	if (sel & SEGMENT_TI_MASK)
-		SEGMENT_LOAD(es, loadable_selector(p->mm, sel));
+		SEGMENT_LOAD(es, loadable_selector(&p->task, sel));
+}
+
+/*
+ * Current @t's TLS descriptor @entry of the GDT becomes @desc, in the
+ * registers that select it too (Linux do_set_thread_area()).
+ */
+void segments_set_tls(struct task *t, unsigned int entry, uint64_t desc)
+{
+	const uint16_t modified = (uint16_t)(entry << 3 | SEGMENT_RPL_MASK);
+	unsigned long flags = irq_save();
+
+	/* FS and GS keep their bases, where they do not select it. */
+	segments_save(t);
+	t->arch.tls_array[entry - GDT_ENTRY_TLS_MIN] = desc;
+	gdt_load_tls(t->arch.tls_array);
+	if (t->arch.ds == modified || t->arch.es == modified ||
+	    t->arch.fs == modified || t->arch.gs == modified)
+		segments_load(t);
+	irq_restore(flags);
 }
 
 /* What the program of @t would read there; its LDT cannot change now. */
@@ -201,16 +232,14 @@ static uint64_t segment_fs_base(const struct task *t)
 
 	return selector_is_null(t->arch.fs) ?
 		       process_tls_get(p) :
-		       descriptor_base(user_descriptor(p->mm, t->arch.fs));
+		       descriptor_base(user_descriptor(t, t->arch.fs));
 }
 
 static uint64_t segment_gs_base(const struct task *t)
 {
-	const process_t *p = task_to_process_const(t);
-
 	return selector_is_null(t->arch.gs) ?
 		       t->arch.user_gs_base :
-		       descriptor_base(user_descriptor(p->mm, t->arch.gs));
+		       descriptor_base(user_descriptor(t, t->arch.gs));
 }
 
 /* The caller keeps @base as the task's: Linux ARCH_SET_FS. */
@@ -336,9 +365,11 @@ void tls_flush_thread(struct task *t)
 	t->arch.fs = 0;
 	t->arch.gs = 0;
 	t->arch.user_gs_base = 0;
+	memset(t->arch.tls_array, 0, sizeof(t->arch.tls_array));
 	if (p != process_get_current())
 		return;
 	flags = irq_save();
+	gdt_load_tls(t->arch.tls_array);
 	ldt_switch(p->mm);
 	segments_load(t);
 	irq_restore(flags);

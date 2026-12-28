@@ -1337,7 +1337,6 @@ def check_asm_offsets_sync():
     h = h_path.read_text(encoding="utf-8", errors="replace")
     inc = i_path.read_text(encoding="utf-8", errors="replace")
     pairs = [
-        ("IR0_PROC_FS_BASE_OFFSET", "PROC_FS_BASE_OFFSET"),
         ("IR0_TASK_ARCH_RIP_OFFSET", "TASK_ARCH_RIP_OFFSET"),
         ("IR0_TASK_ARCH_CR3_OFFSET", "TASK_ARCH_CR3_OFFSET"),
         ("IR0_TASK_ARCH_SS_OFFSET", "TASK_ARCH_SS_OFFSET"),

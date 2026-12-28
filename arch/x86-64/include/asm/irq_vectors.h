@@ -12,6 +12,7 @@
  */
 #define X86_FIRST_MSI_VECTOR	0x30
 #define X86_NR_MSI_VECTORS	32
+#define IA32_SYSCALL_VECTOR	0x80	/* int $0x80, of ring 3 */
 #define LOCAL_TIMER_VECTOR	0xec
 #define CALL_FUNCTION_VECTOR	0xfc
 #define RESCHEDULE_VECTOR	0xfd

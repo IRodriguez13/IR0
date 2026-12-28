@@ -503,7 +503,6 @@ typedef struct process
 	/*
 	 * Priority-band scheduler (CONFIG_SCHEDULER "prio"): 0 = lowest,
 	 * IR0_SCHED_PRIO_MAX = highest. RR and CFS-alias backends ignore this.
-	 * Placed after ASM-critical fields so PROC_FS_BASE_OFFSET stays stable.
 	 */
 	int sched_prio;
 
@@ -576,17 +575,7 @@ void process_registry_insert(process_t *process);
 #define IR0_SCHED_PRIO_MAX (IR0_SCHED_PRIO_BANDS - 1)
 #endif
 
-/*
- * ASM offset contract: switch_x64.asm restores FS_BASE by reading
- * [r11 + PROC_FS_BASE_OFFSET]. The asm hard-codes the numeric offset
- * for portability with NASM; this assert keeps both ends in sync.
- *
- * The placeholder forces a compile error showing the real value if it drifts.
- */
-/*
- * FS_BASE offset: x86 <asm/asm_offsets.h> + asm_offsets.inc (NASM).
- * arch-guard verifies the C header matches the .inc file.
- */
+/* What each ISA's assembly takes for granted of the layout. */
 PROCESS_CONTEXT_ASSERT_LAYOUT(process_t);
 
 static inline int process_nofile_limit(const process_t *p)

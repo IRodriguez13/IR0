@@ -193,7 +193,7 @@ static int64_t read_default_ldt(void *ptr, unsigned long bytecount)
 }
 
 /* The request that clears an entry (Linux LDT_empty()). */
-static int user_desc_empty(const struct user_desc *info)
+int user_desc_empty(const struct user_desc *info)
 {
 	return info->base_addr == 0 && info->limit == 0 &&
 	       info->contents == 0 && info->read_exec_only == 1 &&
@@ -207,7 +207,7 @@ static int user_desc_empty(const struct user_desc *info)
  * TSS, nothing of the kernel. L stays 0, or CS would say 32-bit code and the
  * CPU run 64-bit. The accessed bit is set, so the CPU never writes here.
  */
-static uint64_t user_desc_pack(const struct user_desc *info, int oldmode)
+uint64_t user_desc_pack(const struct user_desc *info, int oldmode)
 {
 	uint64_t base = info->base_addr;
 	uint64_t limit = info->limit;

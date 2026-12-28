@@ -131,3 +131,11 @@ uint64_t gdt_descriptor(uint16_t sel)
 {
 	return (sel >> 3) < GDT_ENTRIES ? cpu_gdt[cpu_id()][sel >> 3] : 0;
 }
+
+void gdt_load_tls(const uint64_t tls[GDT_ENTRY_TLS_ENTRIES])
+{
+	unsigned int i;
+
+	for (i = 0; i < GDT_ENTRY_TLS_ENTRIES; i++)
+		cpu_gdt[cpu_id()][GDT_ENTRY_TLS_MIN + i] = tls[i];
+}
