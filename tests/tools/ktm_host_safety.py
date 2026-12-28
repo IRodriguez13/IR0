@@ -22,6 +22,9 @@ DEFAULT_MEM_MIB = 128
 MAX_MEM_MIB = 4096
 HOST_HEADROOM_MIB = 512
 MAX_TIMEOUT_SEC = 3600
+# A UNIX socket's path has 108 bytes at most (sun_path), which a TMPDIR named
+# after a branch and a gate goes past: sockets have their directories here.
+SOCKET_ROOT = "/tmp"
 
 MEM_RE = re.compile(r"(\d+)([KMG]?)", re.IGNORECASE)
 
@@ -169,6 +172,11 @@ def make_temp_path(prefix: str = "ir0-ktm-", suffix: str = "") -> Path:
     fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix)
     os.close(fd)
     return Path(name)
+
+
+def make_socket_dir(prefix: str = "ir0-sock.") -> Path:
+    """Private directory for UNIX sockets; caller owns cleanup."""
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=SOCKET_ROOT))
 
 
 def make_temp_disk(prefix: str = "ir0-ktm-") -> Path:

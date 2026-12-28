@@ -165,8 +165,7 @@ def main() -> int:
         return 2
 
     disk = safety.make_temp_path(prefix="ir0-serial-login.", suffix=".img")
-    sock = safety.make_temp_path(prefix="ir0-serial-login.", suffix=".sock")
-    sock.unlink(missing_ok=True)
+    sock = safety.make_socket_dir() / "serial"
     shutil.copy2(args.disk, disk)
     args.log.parent.mkdir(parents=True, exist_ok=True)
     args.log.write_text("")
@@ -181,7 +180,7 @@ def main() -> int:
         proc.kill()
         proc.wait(timeout=10)
         disk.unlink(missing_ok=True)
-        sock.unlink(missing_ok=True)
+        shutil.rmtree(sock.parent, ignore_errors=True)
     if failed:
         print(f"✗ smoke-serial-login ({args.arch}): no {failed}; "
               f"log {args.log}", file=sys.stderr)

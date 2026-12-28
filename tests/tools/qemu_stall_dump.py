@@ -29,7 +29,6 @@ from typing import Callable
 MAX_FRAMES = 24
 IO_TIMEOUT_SEC = 3.0
 MAX_REPLY_BYTES = 1 << 20
-MAX_SOCK_PATH = 100  # sun_path is 108 bytes on Linux, 104 on macOS
 # includes/ir0/ktm/deferred.h: ring size and the page fault row kind.
 KTM_DEFERRED_CAP = 256
 KTM_DEFERRED_PAGE_FAULT = 2

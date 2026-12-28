@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+from ktm_host_safety import SOCKET_ROOT
 from ktm_link import KtmError, KtmLink
 
 TIMEOUT_S = 60
@@ -69,7 +70,8 @@ def main() -> int:
     passed = len(re.findall(r"^ok \d+ - ", log, re.M))
     bad = [line for line in log.splitlines() if BAD.search(line)]
     if DONE in log and passed and not bad:
-        with tempfile.TemporaryDirectory(prefix="ir0-hosted-") as scratch:
+        with tempfile.TemporaryDirectory(
+                prefix="ir0-hosted-", dir=SOCKET_ROOT) as scratch:
             wrong = check_link(sys.argv[1], scratch)
         if wrong:
             print(f"hosted-tests: FAILED, KTM socket: {wrong}")

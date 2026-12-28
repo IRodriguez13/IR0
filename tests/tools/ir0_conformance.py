@@ -329,7 +329,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
         port = disk.with_suffix(".port")
         share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
         # Not in tmpdir: a socket path has 107 bytes at most.
-        ports = Path(tempfile.mkdtemp(prefix="ir0-vport.", dir="/tmp"))
+        ports = safety.make_socket_dir("ir0-vport.")
         try:
             ltp = Path(args.ltp_dir) if args.ltp_dir else None
             ksft = Path(args.ksft_dir) if args.ksft_dir else None
@@ -388,7 +388,7 @@ def boot(args: argparse.Namespace, done: str, fail_tags: list[str]) -> int:
     fat = disk.with_suffix(".fat16")
     swap = disk.with_suffix(".swap")
     share = Path(tempfile.mkdtemp(prefix="ir0-conf-9p.", dir=tmpdir))
-    ports = Path(tempfile.mkdtemp(prefix="ir0-vport.", dir="/tmp"))
+    ports = safety.make_socket_dir("ir0-vport.")
     try:
         ltp = Path(args.ltp_dir) if args.ltp_dir else None
         ksft = Path(args.ksft_dir) if args.ksft_dir else None

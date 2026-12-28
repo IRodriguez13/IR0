@@ -16,7 +16,6 @@ import signal
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -35,6 +34,7 @@ from ktm_host_safety import (  # noqa: E402  (after sys.path setup)
     MAX_MEM_MIB,
     MAX_TIMEOUT_SEC,
     ensure_qemu_mem,
+    make_socket_dir,
     parse_mem_mib,
 )
 import qemu_stall_dump  # noqa: E402
@@ -423,12 +423,9 @@ def run_smoke(
     qmp_dir = None
     qmp_sock = None
     if qemu_cmd and Path(qemu_cmd[0]).name.startswith("qemu-system"):
-        qmp_dir = Path(tempfile.mkdtemp(prefix="ir0-qmp."))
+        qmp_dir = make_socket_dir("ir0-qmp.")
         qmp_sock = qmp_dir / "qmp.sock"
-        if len(str(qmp_sock)) < qemu_stall_dump.MAX_SOCK_PATH:
-            qemu_cmd = [*qemu_cmd, *qemu_stall_dump.qmp_argv(qmp_sock)]
-        else:
-            qmp_sock = None
+        qemu_cmd = [*qemu_cmd, *qemu_stall_dump.qmp_argv(qmp_sock)]
     try:
         return _run_smoke(log_path, qemu_cmd, success_tags, success_mode,
                           fail_res, timeout_sec, stale_sec, max_log_mib,

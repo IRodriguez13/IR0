@@ -286,8 +286,8 @@ def main() -> int:
     # Whoever stops the script stops its guest too: boot() has to clean up.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     failed = False
-    # A UNIX socket path is short: not below a deep HOST_TMP.
-    with tempfile.TemporaryDirectory(prefix="ir0-usb.") as name:
+    with tempfile.TemporaryDirectory(prefix="ir0-usb.",
+                                     dir=safety.SOCKET_ROOT) as name:
         tmp = Path(name)
         disk = tmp / "root.img"
         if conf.root_disk(args.init, disk, None) != 0:

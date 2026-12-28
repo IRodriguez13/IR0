@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -43,8 +44,7 @@ def main() -> int:
         return 2
 
     disk = safety.make_temp_path(prefix="ir0-serial-input.", suffix=".img")
-    sock = safety.make_temp_path(prefix="ir0-serial-input.", suffix=".sock")
-    sock.unlink(missing_ok=True)
+    sock = safety.make_socket_dir() / "serial"
     if root_disk(args.binary.resolve(), disk, None) != 0:
         disk.unlink(missing_ok=True)
         return 2
@@ -69,7 +69,7 @@ def main() -> int:
         proc.kill()
         proc.wait(timeout=10)
         disk.unlink(missing_ok=True)
-        sock.unlink(missing_ok=True)
+        shutil.rmtree(sock.parent, ignore_errors=True)
     if failed:
         print(f"✗ smoke-serial-input ({args.arch}): no {failed}; "
               f"log {args.log}", file=sys.stderr)
