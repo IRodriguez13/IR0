@@ -134,6 +134,13 @@
 #define __NR_setresgid       119
 #define __NR_getresgid       120
 #define __NR_getpgid         121
+#define __NR_sched_setparam  142
+#define __NR_sched_getparam  143
+#define __NR_sched_setscheduler 144
+#define __NR_sched_getscheduler 145
+#define __NR_sched_get_priority_max 146
+#define __NR_sched_get_priority_min 147
+#define __NR_sched_rr_get_interval 148
 #define __NR_getsid          124
 #define __NR_capget          125
 #define __NR_capset          126
@@ -261,6 +268,8 @@
 #define __NR_sendmmsg        307
 #define __NR_setns           308
 #define __NR_getcpu          309
+#define __NR_sched_setattr   314
+#define __NR_sched_getattr   315
 #define __NR_getrandom       318
 #define __NR_memfd_create    319
 #define __NR_execveat        322

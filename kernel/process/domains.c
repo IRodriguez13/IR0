@@ -249,10 +249,8 @@ int process_rel_init_child(process_t *child, const process_t *parent,
 	child->parent_tid = parent->task.pid;
 	child->sid = parent->sid;
 	child->pgid = parent->pgid;
-	sched_fork(child);
+	sched_fork(child, parent);
 	child->mode = parent->mode;
-	child->sched_prio = parent->sched_prio;
-	child->sched_nice = parent->sched_nice;
 	child->personality = parent->personality;
 	return 0;
 }

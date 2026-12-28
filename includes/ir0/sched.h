@@ -19,6 +19,10 @@
 typedef struct process process_t;
 struct task;
 
+/* The turn of an SCHED_RR task (Linux RR_TIMESLICE), and of a fair one. */
+#define SCHED_RR_TIMESLICE_MS 100
+#define SCHED_QUANTUM_MS 10
+
 /* Run the next task the policy picks; returns when this task runs again. */
 void schedule(void);
 
@@ -32,11 +36,11 @@ void sched_switch_to(process_t *next);
 void schedule_tail(struct task *prev);
 
 /*
- * Ask for the task running on this CPU to be switched away at its next
- * return from an interrupt or syscall (Linux resched_curr()): the timer
- * quantum and every wake set it.
+ * Charge @ticks to the task running on this CPU, from its timer interrupt
+ * (Linux sched_tick()): at the end of its turn it is switched away at the
+ * next return from an interrupt or syscall.
  */
-void resched_curr(void);
+void sched_tick(uint64_t ticks);
 
 /*
  * Consume the running task's reschedule request (need_resched). Returns 1
@@ -75,8 +79,11 @@ int try_to_wake_up(process_t *p, unsigned int state);
 /* try_to_wake_up(@p, PROCESS_BLOCKED). */
 int wake_up_process(process_t *p);
 
-/* Scheduler fields of a task that was never queued: READY, off the runqueue. */
-void sched_fork(process_t *p);
+/*
+ * Scheduler fields of a task that was never queued: READY, off the runqueue,
+ * with the policy and nice of @parent, or the default ones without it.
+ */
+void sched_fork(process_t *p, const process_t *parent);
 /* Make a new task READY and queue it (Linux wake_up_new_task()). */
 void wake_up_new_task(process_t *p);
 
@@ -103,6 +110,13 @@ int task_only_cpu(const process_t *p);
 void set_cpus_allowed(process_t *p, uint64_t mask);
 /* setpriority(2): @nice and the runqueue band it maps to (Linux). */
 void set_user_nice(process_t *p, int nice);
+/*
+ * Give @p a policy that the caller checked: @rt_priority is 0 unless it is
+ * SCHED_FIFO or SCHED_RR (Linux __setscheduler()).
+ */
+void sched_set_policy(process_t *p, int policy, int rt_priority, int nice);
+/* sched_yield(2): the caller goes behind the tasks of its priority. */
+void yield(void);
 
 /*
  * Make @idle the idle task of @cpu (Linux init_idle()): it leaves the
@@ -118,5 +132,5 @@ void sched_start_cpu(void);
 int is_idle_task(const process_t *p);
 
 const char *sched_policy_name(void);
-/* Policy self-check at boot; 0 when it holds. */
+/* Self-check of the classes at boot; 0 when it holds. */
 int sched_selftest(void);

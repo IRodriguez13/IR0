@@ -565,6 +565,7 @@ KERNEL_OBJS = \
     kernel/printk/kmsg.o \
     kernel/printk/console.o \
 	sched/core.o \
+    sched/rt.o \
     sched/idle.o \
     sched/loadavg.o \
     sched/syscalls.o \

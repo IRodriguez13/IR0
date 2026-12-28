@@ -26,6 +26,10 @@
 #include <ir0/task_access.h>
 #include <ir0/tlb_sync.h>
 
+/* A fair task's turn, in ticks. */
+#define SCHED_QUANTUM_TICKS \
+	(CONFIG_TICK_RATE_HZ >= 100 ? CONFIG_TICK_RATE_HZ * SCHED_QUANTUM_MS / 1000 : 1)
+
 static struct rq runqueues[NR_CPUS] = {
 	[0 ... NR_CPUS - 1] = { .lock = IR0_SPINLOCK_INIT(IR0_LOCK_RQ) },
 };
@@ -73,7 +77,10 @@ static void enqueue_task(struct rq *rq, process_t *p)
 {
 	if (p->task.on_rq || p == rq->idle)
 		return;
-	policy_enqueue(rq, p);
+	if (rt_task(p))
+		rt_enqueue(&rq->rt, p, 0);
+	else
+		policy_enqueue(rq, p);
 	p->task.on_rq = 1;
 	atomic_add(1, &rq->nr_queued);
 }
@@ -82,7 +89,10 @@ static void dequeue_task(struct rq *rq, process_t *p)
 {
 	if (!p->task.on_rq)
 		return;
-	policy_dequeue(rq, p);
+	if (rt_task(p))
+		rt_dequeue(&rq->rt, p);
+	else
+		policy_dequeue(rq, p);
 	p->task.on_rq = 0;
 	atomic_add(-1, &rq->nr_queued);
 }
@@ -100,8 +110,24 @@ static void resched_rq(struct rq *rq)
 }
 
 /*
- * Linux select_task_rq(): the online CPU @p may use with the fewest queued
- * tasks, its own when no other has fewer. The loads are read without their
+ * How bad @cpu is for @p. A real-time task looks for the CPU whose first task
+ * has the lowest priority (Linux find_lowest_rq()); any other avoids those
+ * with a real-time task, which leave little time to the rest. Then the
+ * number of queued tasks counts.
+ */
+static int cpu_cost(const process_t *p, unsigned int cpu)
+{
+	struct rq *rq = cpu_rq(cpu);
+	int highest = atomic_read(&rq->rt.highest);
+
+	if (!rt_task(p))
+		highest = highest > 0;
+	return (highest << 16) + atomic_read(&rq->nr_queued);
+}
+
+/*
+ * Linux select_task_rq(): the online CPU @p may use with the lowest cost,
+ * its own when no other has less. The loads are read without their
  * locks: a stale one costs a worse choice, nothing else.
  */
 static unsigned int select_task_cpu(const process_t *p)
@@ -122,14 +148,14 @@ static unsigned int select_task_cpu(const process_t *p)
 	if (!allowed && only >= 0)
 		return (unsigned int)only;
 	if (allowed & (1ULL << best))
-		best_load = atomic_read(&cpu_rq(best)->nr_queued);
+		best_load = cpu_cost(p, best);
 	for (cpu = 0; cpu < NR_CPUS; cpu++)
 	{
 		int load;
 
 		if (!(allowed & (1ULL << cpu)))
 			continue;
-		load = atomic_read(&cpu_rq(cpu)->nr_queued);
+		load = cpu_cost(p, cpu);
 		if (best_load < 0 || load < best_load)
 		{
 			best = cpu;
@@ -158,14 +184,35 @@ static struct rq *move_task(struct rq *rq, process_t *p, unsigned int cpu)
 	return rq;
 }
 
-/* Queue @p, next in line, and make the CPU look (Linux wakeup_preempt()). */
+/*
+ * Linux wakeup_preempt(): make the CPU look at @p, unless it runs a real-time
+ * task that @p does not go before.
+ */
+static void wakeup_preempt(struct rq *rq, const process_t *p)
+{
+	const process_t *curr = rq_curr(rq);
+
+	/* The boot code waits halted, as its CPU's idle task: see schedule(). */
+	if (curr == p && p != rq->idle)
+		return;
+	if (curr && rt_task(curr) && p->rt_priority <= curr->rt_priority)
+		return;
+	resched_rq(rq);
+}
+
+/* Queue @p, next in line in its class. */
 static void activate_task(struct rq *rq, process_t *p)
 {
 	enqueue_task(rq, p);
-	policy_promote(rq, p);
-	/* The boot code waits halted, as its CPU's idle task: see schedule(). */
-	if (rq_curr(rq) != p || p == rq->idle)
-		resched_rq(rq);
+	if (!rt_task(p))
+		policy_promote(rq, p);
+	wakeup_preempt(rq, p);
+}
+
+/* Tasks of any class queued on @rq that can run. */
+static int rq_nr_runnable(struct rq *rq)
+{
+	return rt_nr_runnable(&rq->rt) + policy_nr_runnable(rq);
 }
 
 void sched_remove(process_t *p)
@@ -188,7 +235,7 @@ void sched_promote(process_t *p)
 	if (!p)
 		return;
 	rq = task_rq_lock(p, &flags);
-	if (p->task.on_rq)
+	if (p->task.on_rq && !rt_task(p))
 		policy_promote(rq, p);
 	rq_unlock(rq, flags);
 }
@@ -197,7 +244,7 @@ int sched_count_runnable(void)
 {
 	struct rq *rq = this_rq();
 	unsigned long flags = rq_lock(rq);
-	int n = policy_nr_runnable(rq);
+	int n = rq_nr_runnable(rq);
 
 	rq_unlock(rq, flags);
 	return n;
@@ -247,14 +294,22 @@ int is_idle_task(const process_t *p)
 }
 
 /*
- * Linux pick_next_task(): the policy's choice, else the idle task, which
- * is chosen by its place in @rq and never by its name. NULL only before
- * init_idle().
+ * Linux pick_next_task(): a real-time task, else the policy's choice, else
+ * the idle task, which is chosen by its place in @rq and never by its name.
+ * Real-time tasks that used their share wait only for others that can run.
+ * NULL only before init_idle().
  */
 static process_t *pick_next_task(struct rq *rq)
 {
-	process_t *next = policy_pick_next(rq);
+	process_t *next = rt_pick_next(&rq->rt);
 
+	if (next && !(rt_throttled(&rq->rt, clock_get_tick_count()) &&
+		      policy_nr_runnable(rq)))
+	{
+		policy_put_prev(rq);
+		return next;
+	}
+	next = policy_pick_next(rq);
 	return next ? next : rq->idle;
 }
 
@@ -445,10 +500,39 @@ void kick_process(process_t *p)
 		smp_send_reschedule(cpu);
 }
 
-void sched_fork(process_t *p)
+/*
+ * The band of the "prio" policy: default at nice 0, one band per five steps,
+ * clamped to the bands it has; the lowest for SCHED_IDLE.
+ */
+static int prio_band(const process_t *p)
+{
+	int band = IR0_SCHED_PRIO_DEFAULT - p->sched_nice / 5;
+
+	if (band < 0 || p->sched_policy == SCHED_IDLE)
+		return 0;
+	return band > IR0_SCHED_PRIO_MAX ? IR0_SCHED_PRIO_MAX : band;
+}
+
+void sched_fork(process_t *p, const process_t *parent)
 {
 	if (!p)
 		return;
+	p->sched_policy = SCHED_NORMAL;
+	p->rt_priority = 0;
+	p->sched_nice = 0;
+	if (parent && !parent->sched_reset_on_fork)
+	{
+		p->sched_policy = parent->sched_policy;
+		p->rt_priority = parent->rt_priority;
+		p->sched_nice = parent->sched_nice;
+	}
+	else if (parent && parent->sched_nice > 0)
+	{
+		p->sched_nice = parent->sched_nice;
+	}
+	p->sched_reset_on_fork = 0;
+	p->rt_slice = 0;
+	p->sched_prio = prio_band(p);
 	p->task.on_rq = 0;
 	p->task.cpu = (uint16_t)cpu_id();
 	process_set_sched_state(p, PROCESS_READY);
@@ -471,8 +555,8 @@ void wake_up_new_task(process_t *p)
 		rq = move_task(rq, p, select_task_cpu(p));
 		enqueue_task(rq, p);
 		/* A CPU with something to run takes it in its turn. */
-		if (rq_curr(rq) == rq->idle)
-			resched_rq(rq);
+		if (rq_curr(rq) == rq->idle || rt_task(p))
+			wakeup_preempt(rq, p);
 	}
 	rq_unlock(rq, flags);
 }
@@ -503,7 +587,9 @@ int sched_pull_task(void)
 	if (!busiest)
 		return 0;
 	flags = rq_lock(busiest);
-	p = policy_pick_migratable(busiest, this_cpu);
+	p = rt_pick_migratable(&busiest->rt, this_cpu);
+	if (!p)
+		p = policy_pick_migratable(busiest, this_cpu);
 	if (p)
 	{
 		dequeue_task(busiest, p);
@@ -541,33 +627,61 @@ void set_cpus_allowed(process_t *p, uint64_t mask)
 	rq_unlock(rq, flags);
 }
 
-/*
- * The runqueue band of a nice value: default at nice 0, one band per five
- * steps, clamped to the bands the policy has.
- */
-static int prio_band_from_nice(int nice)
-{
-	int band = IR0_SCHED_PRIO_DEFAULT - nice / 5;
-
-	if (band < 0)
-		return 0;
-	return band > IR0_SCHED_PRIO_MAX ? IR0_SCHED_PRIO_MAX : band;
-}
-
-void set_user_nice(process_t *p, int nice)
+void sched_set_policy(process_t *p, int policy, int rt_priority, int nice)
 {
 	unsigned long flags;
 	struct rq *rq = task_rq_lock(p, &flags);
 	int queued = p->task.on_rq;
+	int before = p->rt_priority;
 
-	/* Queue it again so the band counts from the next pick. */
+	/* Queue it again: the class, the weight and the band are of a queue. */
 	if (queued)
 		dequeue_task(rq, p);
+	p->sched_policy = (uint8_t)policy;
+	p->rt_priority = (uint8_t)rt_priority;
+	p->rt_slice = 0;
 	p->sched_nice = (int8_t)nice;
-	p->sched_prio = prio_band_from_nice(nice);
+	p->sched_prio = prio_band(p);
 	if (queued)
+	{
 		enqueue_task(rq, p);
+		/* A lower priority puts it before its new equals (POSIX). */
+		if (rt_task(p) && rt_priority < before)
+		{
+			rt_dequeue(&rq->rt, p);
+			rt_enqueue(&rq->rt, p, 1);
+		}
+		/* One that runs may have others before it now. */
+		if (rq_curr(rq) == p)
+			resched_rq(rq);
+		else if (rt_task(p))
+			wakeup_preempt(rq, p);
+	}
 	rq_unlock(rq, flags);
+}
+
+void set_user_nice(process_t *p, int nice)
+{
+	/* A real-time task keeps its place; the nice is for when it is not. */
+	if (rt_task(p))
+		p->sched_nice = (int8_t)nice;
+	else
+		sched_set_policy(p, p->sched_policy, 0, nice);
+}
+
+void yield(void)
+{
+	struct rq *rq = this_rq();
+	unsigned long flags = rq_lock(rq);
+	process_t *curr = rq_curr(rq);
+
+	if (curr && rt_task(curr) && curr->task.on_rq)
+	{
+		rt_dequeue(&rq->rt, curr);
+		rt_enqueue(&rq->rt, curr, 0);
+	}
+	rq_unlock(rq, flags);
+	schedule();
 }
 
 /*
@@ -634,13 +748,36 @@ void schedule(void)
 	rq_unlock_irq(rq);
 }
 
-void resched_curr(void)
+void sched_tick(uint64_t ticks)
 {
+	struct ir0_cpu_local *cpu = cpu_local();
 	struct rq *rq = this_rq();
 	unsigned long flags = rq_lock(rq);
+	process_t *curr = rq_curr(rq);
+	int over = 0;
 
-	resched_rq(rq);
+	if (curr && curr != rq->idle && ticks)
+	{
+		if (rt_task(curr) && curr->task.on_rq)
+		{
+			over = rt_tick(&rq->rt, curr, ticks);
+		}
+		else
+		{
+			cpu->quantum_ticks += (unsigned int)ticks;
+			over = cpu->quantum_ticks >= SCHED_QUANTUM_TICKS;
+			if (over)
+				cpu->quantum_ticks = 0;
+		}
+	}
+	if (over)
+		resched_rq(rq);
 	rq_unlock(rq, flags);
+}
+
+int sched_selftest(void)
+{
+	return rt_selftest() != 0 ? -1 : policy_selftest();
 }
 
 int sched_take_resched(void)
@@ -665,7 +802,7 @@ int sched_take_resched(void)
 	 * running task stays queued, the idle task never is. A task that may
 	 * not stay on this CPU leaves it even for idle.
 	 */
-	if (policy_nr_runnable(rq) > (curr->task.on_rq ? 1 : 0) ||
+	if (rq_nr_runnable(rq) > (curr->task.on_rq ? 1 : 0) ||
 	    !cpu_allowed(curr, rq->cpu))
 	{
 		take = curr->task.need_resched;

@@ -17,7 +17,7 @@
 #include <ir0/process.h>
 #include <string.h>
 
-/* The boot selftest of the tree (sched_selftest()). */
+/* The boot selftest of the tree (policy_selftest()). */
 #define CFS_TEST_TASKS 12
 #define CFS_TEST_ROUNDS 3000
 
@@ -34,11 +34,16 @@ SCHED_POLICY_LINKED("cfs");
 /*
  * nice 0 weighs 1024. Each +1 nice multiplies by 4/5, each -1 by 5/4,
  * in integer arithmetic. The result is at least 1. Read on every charge.
+ * SCHED_IDLE weighs 3 whatever its nice (Linux WEIGHT_IDLEPRIO).
  */
-static uint64_t cfs_weight(int nice)
+static uint64_t cfs_weight(const process_t *p)
 {
 	uint64_t weight = 1024;
+	int nice = p->sched_nice;
 	int step;
+
+	if (p->sched_policy == SCHED_IDLE)
+		return 3;
 
 	if (nice > 19)
 		nice = 19;
@@ -109,7 +114,7 @@ static void cfs_add_vruntime(struct sched_entity *se, uint64_t delta)
 		return;
 	if (p->state == PROCESS_BLOCKED || p->state == PROCESS_ZOMBIE)
 		return;
-	se->vruntime += (delta * 1024ull) / cfs_weight(p->sched_nice);
+	se->vruntime += (delta * 1024ull) / cfs_weight(p);
 }
 
 /* Charge @delta ticks to queued @se, after the entities it now equals. */
@@ -167,6 +172,12 @@ void policy_enqueue(struct rq *rq, process_t *p)
 void policy_dequeue(struct rq *rq, process_t *p)
 {
 	cfs_unlink(&rq->cfs, &p->task.se);
+}
+
+void policy_put_prev(struct rq *rq)
+{
+	cfs_charge_running(&rq->cfs);
+	rq->cfs.running = NULL;
 }
 
 process_t *policy_pick_next(struct rq *rq)
@@ -340,7 +351,7 @@ static int cfs_test_tree(void)
  * Promote the heavy task and the following pick must return it. Then the
  * queue is empty. Then the tree against its array reference.
  */
-int sched_selftest(void)
+int policy_selftest(void)
 {
 	struct rq rq;
 	process_t light;

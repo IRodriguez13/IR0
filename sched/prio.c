@@ -145,6 +145,12 @@ static int prio_band_has_runnable(const struct prio_band *band)
 	return 0;
 }
 
+/* Turns are counted, not time: a task that is preempted used its own. */
+void policy_put_prev(struct rq *rq)
+{
+	(void)rq;
+}
+
 process_t *policy_pick_next(struct rq *rq)
 {
 	struct prio_rq *pq = &rq->prio;
@@ -256,7 +262,7 @@ void policy_promote(struct rq *rq, process_t *p)
  * higher band is picked first when both are READY, and the lower band
  * still runs within a few picks.
  */
-int sched_selftest(void)
+int policy_selftest(void)
 {
 	struct rq rq;
 	process_t lo;

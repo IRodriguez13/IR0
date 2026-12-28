@@ -31,10 +31,6 @@
 #include <ir0/timekeeping.h>
 #include <ir0/timer.h>
 
-/* Ticks per scheduler quantum (~10 ms). */
-#define CLOCK_QUANTUM_TICKS \
-	(CONFIG_TICK_RATE_HZ >= 100 ? CONFIG_TICK_RATE_HZ / 100 : 1)
-
 static int clock_ready;
 
 /* Linux jiffies_64: written by the timekeeping CPU's tick only. */
@@ -289,15 +285,7 @@ void tick_handle_periodic(void)
 			     exception_frame_is_user(cpu_local_irq_frame()),
 			     ticks);
 
-	/*
-	 * The quantum ran out: preempt on the way out of the interrupt. An
-	 * interrupt for a timer between ticks counts no tick.
-	 */
-	if (curr && !is_idle_task(curr) && ticks &&
-	    (cpu->quantum_ticks += (unsigned int)ticks) >= CLOCK_QUANTUM_TICKS)
-	{
-		cpu->quantum_ticks = 0;
-		resched_curr();
-	}
+	/* An interrupt for a timer between ticks counts no tick. */
+	sched_tick(ticks);
 	tick_program(cpu);
 }

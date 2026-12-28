@@ -23,6 +23,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct sched_attr;
+struct sched_param;
 struct sigaction;
 struct robust_list_head;
 
@@ -66,6 +68,16 @@ int64_t sys_sched_yield(void);
 int64_t sys_sched_getaffinity(pid_t pid, unsigned int len, void *mask);
 int64_t sys_getcpu(unsigned int *cpup, unsigned int *nodep, void *unused);
 int64_t sys_sched_setaffinity(pid_t pid, unsigned int len, const void *mask);
+int64_t sys_sched_setscheduler(pid_t pid, int policy, const struct sched_param *param);
+int64_t sys_sched_getscheduler(pid_t pid);
+int64_t sys_sched_setparam(pid_t pid, const struct sched_param *param);
+int64_t sys_sched_getparam(pid_t pid, struct sched_param *param);
+int64_t sys_sched_setattr(pid_t pid, struct sched_attr *uattr, unsigned int flags);
+int64_t sys_sched_getattr(pid_t pid, struct sched_attr *uattr, unsigned int usize,
+			  unsigned int flags);
+int64_t sys_sched_get_priority_max(int policy);
+int64_t sys_sched_get_priority_min(int policy);
+int64_t sys_sched_rr_get_interval(pid_t pid, struct timespec *interval);
 int64_t sys_setpgid(pid_t pid, pid_t pgid);
 
 int64_t sys_exit(int exit_code);

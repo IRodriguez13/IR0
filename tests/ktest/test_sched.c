@@ -261,7 +261,8 @@ void ktest_sched_cond_resched_before_start(void)
 	KASSERT_EQ(peer->task.on_rq, 1);
 	KASSERT_EQ((int)peer->task.cpu, (int)cpu_id());
 
-	resched_curr();
+	if (process_get_current())
+		process_get_current()->task.need_resched = 1;
 	yielded = cond_resched();
 	KASSERT_EQ(yielded, 0);
 

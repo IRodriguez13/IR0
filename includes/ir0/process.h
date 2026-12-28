@@ -368,6 +368,8 @@ typedef struct process
 #define IR0_RLIMIT_RSS 5
 #define IR0_RLIMIT_NOFILE 7
 #define IR0_RLIMIT_SIGPENDING 11
+#define IR0_RLIMIT_NICE 13
+#define IR0_RLIMIT_RTPRIO 14
 /* Default RLIMIT_SIGPENDING, soft and hard (Linux: max_threads / 2). */
 #define IR0_SIGPENDING_DEFAULT 1024
 	struct
@@ -512,6 +514,15 @@ typedef struct process
 	 * getpriority must return what the caller set.
 	 */
 	int8_t sched_nice;
+	/*
+	 * sched_setscheduler(2): the policy, its priority (1 to 99 for
+	 * SCHED_FIFO and SCHED_RR, 0 for the others), whether children start
+	 * without them, and the ticks an SCHED_RR task used of its turn.
+	 */
+	uint8_t sched_policy;
+	uint8_t rt_priority;
+	uint8_t sched_reset_on_fork;
+	uint32_t rt_slice;
 
 	/* personality(2) persona (Linux uapi/linux/personality.h). */
 	uint32_t personality;

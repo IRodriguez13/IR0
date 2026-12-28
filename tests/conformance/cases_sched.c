@@ -1,0 +1,371 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/*
+ * IR0 Kernel — Core system software
+ * Copyright (C) 2026  Iván Rodriguez
+ *
+ * File: cases_sched.c
+ * Description: Linux ABI conformance cases of the scheduling policies: the
+ *              sched_* calls, who may use them, and which task runs when a
+ *              real-time one is on the same CPU.
+ */
+
+#include "conf.h"
+
+#include <signal.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <time.h>
+
+#define WAIT_MS 20000L
+#define PG 4096L
+#define USER_UID 1000
+/* Linux uapi/linux/sched.h */
+#define POL_NORMAL 0
+#define POL_FIFO 1
+#define POL_RR 2
+#define POL_BATCH 3
+#define POL_IDLE 5
+#define POL_RESET_ON_FORK 0x40000000L
+#define ATTR_RESET_ON_FORK 1UL
+#define ATTR_SIZE_VER0 48U
+#define ATTR_SIZE 56U
+/* Of each second Linux leaves others 50 ms: ask for part of it. */
+#define HOG_MS 2300L
+#define OTHERS_MIN_MS 20L
+#define ALONE_MS 200L
+
+struct attr
+{
+	uint32_t size;
+	uint32_t policy;
+	uint64_t flags;
+	int32_t nice;
+	uint32_t priority;
+	uint64_t runtime;
+	uint64_t deadline;
+	uint64_t period;
+	uint32_t util_min;
+	uint32_t util_max;
+	uint64_t beyond;
+};
+
+static long set_policy(long pid, long policy, int priority)
+{
+	return S3(SYS_sched_setscheduler, pid, policy, &priority);
+}
+
+static long get_priority(long pid)
+{
+	int priority = -1;
+	long rc = S2(SYS_sched_getparam, pid, &priority);
+
+	return rc < 0 ? rc : priority;
+}
+
+/* Field @n of /proc/self/stat, counted from 1 as proc(5) does. */
+static long stat_field(int n)
+{
+	char buf[1024];
+	const char *p;
+	long fd = S3(SYS_openat, AT_FDCWD, "/proc/self/stat", 0);
+	long len;
+	int i;
+
+	if (fd < 0)
+		return -1000;
+	len = S3(SYS_read, fd, buf, sizeof(buf) - 1);
+	S1(SYS_close, fd);
+	if (len <= 0)
+		return -1000;
+	buf[len] = '\0';
+	p = strrchr(buf, ')');
+	for (i = 2; p && i < n; i++)
+		p = strchr(p + 1, ' ');
+	if (!p)
+		return -1000;
+	return p[1] == '-' ? -rt_atol(p + 2) : rt_atol(p + 1);
+}
+
+/* sched_setscheduler(2) and its relatives, and what each refuses. */
+int sched_policy_calls(void)
+{
+	struct timespec ts;
+	int status = 0;
+	long pid;
+
+	EXPECT(S1(SYS_sched_get_priority_max, POL_FIFO), 99);
+	EXPECT(S1(SYS_sched_get_priority_min, POL_RR), 1);
+	EXPECT(S1(SYS_sched_get_priority_max, POL_IDLE), 0);
+	EXPECT_ERR(S1(SYS_sched_get_priority_max, 77), EINVAL);
+	EXPECT(S1(SYS_sched_getscheduler, 0), POL_NORMAL);
+	EXPECT(get_priority(0), 0);
+	EXPECT_ERR(set_policy(0, POL_FIFO, 0), EINVAL);
+	EXPECT_ERR(set_policy(0, POL_FIFO, 100), EINVAL);
+	EXPECT_ERR(set_policy(0, POL_NORMAL, 1), EINVAL);
+	EXPECT_ERR(set_policy(0, 77, 0), EINVAL);
+	EXPECT_ERR(set_policy(-1, POL_FIFO, 1), EINVAL);
+	EXPECT_ERR(set_policy(999999, POL_FIFO, 1), ESRCH);
+	EXPECT_ERR(S3(SYS_sched_setscheduler, 0, POL_FIFO, 0), EINVAL);
+	EXPECT_ERR(S3(SYS_sched_setscheduler, 0, POL_FIFO, 8), EFAULT);
+
+	EXPECT(set_policy(0, POL_RR | POL_RESET_ON_FORK, 10), 0);
+	EXPECT(S1(SYS_sched_getscheduler, 0), POL_RR | POL_RESET_ON_FORK);
+	EXPECT(get_priority(0), 10);
+	EXPECT(stat_field(18), -11);
+	EXPECT(stat_field(40), 10);
+	EXPECT(stat_field(41), POL_RR);
+	EXPECT(S2(SYS_sched_rr_get_interval, 0, &ts), 0);
+	EXPECT(ts.tv_sec, 0);
+	EXPECT(ts.tv_nsec, 100000000);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(S1(SYS_sched_getscheduler, 0) == POL_NORMAL && get_priority(0) == 0 ? 0 : 1);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+
+	EXPECT(set_policy(0, POL_FIFO, 7), 0);
+	EXPECT(S2(SYS_sched_rr_get_interval, 0, &ts), 0);
+	EXPECT(ts.tv_nsec, 0);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(S1(SYS_sched_getscheduler, 0) == POL_FIFO && get_priority(0) == 7 ? 0 : 1);
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	{
+		int priority = 9;
+
+		EXPECT(S2(SYS_sched_setparam, 0, &priority), 0);
+	}
+	EXPECT(S1(SYS_sched_getscheduler, 0), POL_FIFO);
+	EXPECT(get_priority(0), 9);
+	EXPECT(set_policy(0, POL_BATCH, 0), 0);
+	EXPECT(S1(SYS_sched_getscheduler, 0), POL_BATCH);
+	EXPECT(set_policy(0, POL_IDLE, 0), 0);
+	EXPECT(set_policy(0, POL_NORMAL, 0), 0);
+	EXPECT(stat_field(18), 20);
+	return CONF_PASS;
+}
+
+/* sched_setattr(2) and sched_getattr(2), and the sizes they take. */
+int sched_attr_sizes(void)
+{
+	struct attr a;
+
+	memset(&a, 0, sizeof(a));
+	a.size = ATTR_SIZE_VER0;
+	a.policy = POL_FIFO;
+	a.priority = 12;
+	a.flags = ATTR_RESET_ON_FORK;
+	EXPECT(S3(SYS_sched_setattr, 0, &a, 0), 0);
+	memset(&a, 0xff, sizeof(a));
+	EXPECT(S4(SYS_sched_getattr, 0, &a, sizeof(a), 0), 0);
+	EXPECT(a.size, ATTR_SIZE);
+	EXPECT(a.policy, POL_FIFO);
+	EXPECT(a.priority, 12);
+	EXPECT(a.flags, ATTR_RESET_ON_FORK);
+	EXPECT(a.beyond, 0);
+	EXPECT_ERR(S4(SYS_sched_getattr, 0, &a, ATTR_SIZE_VER0 - 1, 0), EINVAL);
+	EXPECT_ERR(S4(SYS_sched_getattr, 0, &a, sizeof(a), 1), EINVAL);
+
+	memset(&a, 0, sizeof(a));
+	a.size = sizeof(a);
+	a.nice = 5;
+	EXPECT(S3(SYS_sched_setattr, 0, &a, 0), 0);
+	EXPECT(S2(SYS_getpriority, PRIO_PROCESS, 0), 15);
+	a.beyond = 1;
+	EXPECT_ERR(S3(SYS_sched_setattr, 0, &a, 0), E2BIG);
+	EXPECT(a.size, ATTR_SIZE);
+	a.size = ATTR_SIZE_VER0 - 1;
+	EXPECT_ERR(S3(SYS_sched_setattr, 0, &a, 0), E2BIG);
+	EXPECT_ERR(S3(SYS_sched_setattr, 0, 0, 0), EINVAL);
+	return CONF_PASS;
+}
+
+/* 0, or the number of the step that did not go as on Linux. */
+static int user_steps(void)
+{
+	struct rlimit lim = { 5, 5 };
+
+	if (S4(SYS_prlimit64, 0, RLIMIT_RTPRIO, &lim, 0) != 0)
+		return 1;
+	if (S1(SYS_setuid, USER_UID) != 0)
+		return 11;
+	if (set_policy(0, POL_FIFO, 6) != -EPERM)
+		return 2;
+	if (set_policy(0, POL_FIFO, 5) != 0)
+		return 3;
+	if (set_policy(1, POL_NORMAL, 0) != -EPERM)
+		return 4;
+	lim.rlim_cur = 0;
+	if (S4(SYS_prlimit64, 0, RLIMIT_RTPRIO, &lim, 0) != 0)
+		return 5;
+	if (set_policy(0, POL_FIFO, 3) != 0 || set_policy(0, POL_FIFO, 4) != -EPERM)
+		return 6;
+	if (set_policy(0, POL_RR, 1) != -EPERM)
+		return 7;
+	if (set_policy(0, POL_NORMAL | POL_RESET_ON_FORK, 0) != 0)
+		return 8;
+	if (set_policy(0, POL_NORMAL, 0) != -EPERM)
+		return 9;
+	if (set_policy(0, POL_IDLE | POL_RESET_ON_FORK, 0) != 0 ||
+	    set_policy(0, POL_NORMAL | POL_RESET_ON_FORK, 0) != -EPERM)
+		return 10;
+	return 0;
+}
+
+/* A user has the priorities of RLIMIT_RTPRIO, and may always go down. */
+int sched_user_limits(void)
+{
+	struct rlimit lim;
+	int status = 0;
+	long pid;
+
+	EXPECT(S4(SYS_prlimit64, 0, RLIMIT_RTPRIO, 0, &lim), 0);
+	EXPECT(lim.rlim_cur, 0);
+	EXPECT(S1(SYS_sched_getscheduler, 0), POL_NORMAL);
+	OK(pid, rt_fork());
+	if (pid == 0)
+		rt_exit(user_steps());
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
+static int pin_here(void)
+{
+	unsigned int cpu = 0;
+	unsigned long mask;
+
+	if (S3(SYS_getcpu, &cpu, 0, 0) != 0)
+		return -1;
+	mask = 1UL << cpu;
+	return (int)S3(SYS_sched_setaffinity, 0, sizeof(mask), &mask);
+}
+
+static void spin_ms(long ms)
+{
+	long end = rt_now_ms() + ms;
+
+	while (rt_now_ms() < end)
+		;
+}
+
+/* Milliseconds of CPU @clock has counted. */
+static long cpu_ms(long clock)
+{
+	struct timespec ts = { 0 };
+
+	if (S2(SYS_clock_gettime, clock, &ts) != 0)
+		return -1;
+	return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* The CPU clock of process @pid (Linux MAKE_PROCESS_CPUCLOCK, CPUCLOCK_SCHED). */
+static long clock_of(long pid)
+{
+	return (int)(~(unsigned int)pid << 3 | 2);
+}
+
+/* A child of this policy that never sleeps, on the CPU of the caller. */
+static long start_spinner(long policy, int priority, volatile long *turns)
+{
+	long pid = rt_fork();
+
+	if (pid == 0)
+	{
+		S5(SYS_prctl, 1 /* PR_SET_PDEATHSIG */, SIGKILL, 0, 0, 0);
+		if (set_policy(0, policy, priority) != 0)
+			rt_exit(1);
+		for (;;)
+			(*turns)++;
+	}
+	return pid;
+}
+
+static volatile long *shared_counter(void)
+{
+	long p = S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+		    MAP_SHARED | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+
+	return p < 0 && p > -4096 ? 0 : (volatile long *)p;
+}
+
+static int end_child(long pid)
+{
+	int status = 0;
+
+	S2(SYS_kill, pid, SIGKILL);
+	return conf_child_status(pid, &status, WAIT_MS) == pid && status == SIGKILL;
+}
+
+/* Others of the CPU do not run while a real-time task does, but do in time. */
+int sched_fifo_before_others(void)
+{
+	volatile long *turns = shared_counter();
+	long before;
+	long after;
+	long used;
+	long pid;
+
+	EXPECT(turns != 0, 1);
+	EXPECT(pin_here(), 0);
+	EXPECT(set_policy(0, POL_FIFO, 10), 0);
+	OK(pid, start_spinner(POL_NORMAL, 0, turns));
+	rt_sleep_ms(50);
+	before = *turns;
+	spin_ms(ALONE_MS);
+	after = *turns;
+	EXPECT(before > 0, 1);
+	EXPECT(after - before, 0);
+
+	/* Linux takes the CPU from it for 5% of each second. */
+	used = cpu_ms(clock_of(pid));
+	spin_ms(HOG_MS);
+	used = cpu_ms(clock_of(pid)) - used;
+	rt_diag("ms the other task ran", used);
+	EXPECT(used >= OTHERS_MIN_MS, 1);
+	EXPECT(used < HOG_MS / 4, 1);
+	EXPECT(end_child(pid), 1);
+	return CONF_PASS;
+}
+
+/*
+ * Equal priorities: SCHED_FIFO keeps the CPU until it yields, SCHED_RR gives
+ * it up at the end of its turn, and a higher one takes it at once.
+ */
+int sched_rt_equal_priority(void)
+{
+	volatile long *turns = shared_counter();
+	long before;
+	long pid;
+
+	EXPECT(turns != 0, 1);
+	EXPECT(pin_here(), 0);
+	EXPECT(set_policy(0, POL_FIFO, 10), 0);
+	OK(pid, start_spinner(POL_RR, 10, turns));
+	spin_ms(ALONE_MS);
+	EXPECT(*turns, 0);
+	/*
+	 * The child sets its policy, which puts it last; the next time it runs
+	 * a whole turn, and then this one goes on.
+	 */
+	EXPECT(S0(SYS_sched_yield), 0);
+	EXPECT(S0(SYS_sched_yield), 0);
+	before = *turns;
+	EXPECT(before > 0, 1);
+	spin_ms(ALONE_MS);
+	EXPECT(*turns - before, 0);
+
+	EXPECT(set_policy(0, POL_RR, 10), 0);
+	spin_ms(ALONE_MS);
+	EXPECT(*turns > before, 1);
+
+	EXPECT(set_policy(0, POL_RR, 11), 0);
+	before = *turns;
+	spin_ms(ALONE_MS / 2);
+	EXPECT(*turns - before, 0);
+	EXPECT(end_child(pid), 1);
+	return CONF_PASS;
+}

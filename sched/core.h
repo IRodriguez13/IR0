@@ -13,8 +13,8 @@
  * ("rr"), sched/prio.c ("prio") or sched/cfs.c ("cfs"); the Makefile
  * registry sched-policy-<name> maps the name to the object. There is no
  * run-time dispatch. A policy implements the policy_*() queue operations
- * below on the queue embedded in struct rq, plus sched_policy_name() and
- * sched_selftest() from <ir0/sched.h>. The core (sched/core.c) owns the
+ * below on the queue embedded in struct rq, plus sched_policy_name() from
+ * <ir0/sched.h>. The core (sched/core.c) owns the
  * rq lock, on_rq, the idle task, schedule() and the context switch, and
  * calls the policy with the lock held. Policies never call each other and
  * never allocate: the queue links the entity embedded in each task.
@@ -28,6 +28,10 @@
 #include <ir0/process.h>
 #include <ir0/sched.h>
 #include <ir0/spinlock.h>
+#include <linux/sched.h>
+
+/* The turn of an SCHED_RR task, in ticks. */
+#define RT_SLICE_TICKS ((uint32_t)(CONFIG_TICK_RATE_HZ * SCHED_RR_TIMESLICE_MS / 1000))
 
 /*
  * Each policy file ends its includes with SCHED_POLICY_LINKED("<name>").
@@ -79,6 +83,19 @@ struct cfs_rq
 };
 
 /*
+ * sched/rt.c: the real-time tasks. @highest is the priority of the first, 0
+ * with none; it is read without the lock to choose a CPU. @time is what they
+ * ran since @period_start.
+ */
+struct rt_rq
+{
+	struct rb_root tasks;
+	atomic_t highest;
+	uint64_t time;
+	uint64_t period_start;
+};
+
+/*
  * A CPU's runqueue (Linux struct rq). Each policy queue is a field, as
  * Linux embeds cfs_rq and rt_rq; only the linked policy uses its own.
  * The running task stays queued; @idle runs when the policy has nothing and
@@ -96,6 +113,7 @@ struct rq
 	 * away from it, finish_task_switch() queues it on another CPU.
 	 */
 	process_t *push;
+	struct rt_rq rt;
 	struct rr_rq rr;
 	struct prio_rq prio;
 	struct cfs_rq cfs;
@@ -125,6 +143,27 @@ static inline int can_migrate_task(const process_t *p, unsigned int cpu)
 	       cpu_allowed(p, cpu);
 }
 
+static inline int rt_task(const process_t *p)
+{
+	return p->rt_priority > 0;
+}
+
+/*
+ * The real-time class. The core asks it first and the linked policy after;
+ * a task is in the queue of the class that its rt_priority says.
+ */
+/* Queue @p after its equals, or before them if @first. */
+void rt_enqueue(struct rt_rq *rt, process_t *p, int first);
+void rt_dequeue(struct rt_rq *rt, process_t *p);
+int rt_nr_runnable(const struct rt_rq *rt);
+process_t *rt_pick_next(struct rt_rq *rt);
+process_t *rt_pick_migratable(struct rt_rq *rt, unsigned int cpu);
+/* They used their share of this period: others that wait go first. */
+int rt_throttled(struct rt_rq *rt, uint64_t now);
+/* Charge @ticks to the running @curr; 1 when the CPU must pick again. */
+int rt_tick(struct rt_rq *rt, process_t *curr, uint64_t ticks);
+int rt_selftest(void);
+
 /*
  * Policy contract. The core holds the rq lock across each call and keeps
  * task.on_rq: enqueue is called only for a task off every runqueue,
@@ -138,8 +177,12 @@ void policy_promote(struct rq *rq, process_t *p);
 int policy_nr_runnable(struct rq *rq);
 /* The queued task to run next, or NULL when none is runnable. */
 process_t *policy_pick_next(struct rq *rq);
+/* A real-time task runs next: account what the running one used. */
+void policy_put_prev(struct rq *rq);
 /* A queued task that can_migrate_task() to @cpu, or NULL. */
 process_t *policy_pick_migratable(struct rq *rq, unsigned int cpu);
+/* Self-check at boot on a private queue; 0 when it holds. */
+int policy_selftest(void);
 
 /*
  * Runqueue lock, with IRQs masked: an interrupt wakes tasks. schedule() takes

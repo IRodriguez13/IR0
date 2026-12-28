@@ -75,6 +75,12 @@ void policy_dequeue(struct rq *rq, process_t *p)
 	}
 }
 
+/* Turns are counted, not time: a task that is preempted used its own. */
+void policy_put_prev(struct rq *rq)
+{
+	(void)rq;
+}
+
 process_t *policy_pick_next(struct rq *rq)
 {
 	struct rr_rq *rr = &rq->rr;
@@ -157,7 +163,7 @@ const char *sched_policy_name(void)
  * pick rotates in FIFO order, skips a blocked task and starts from a
  * promoted one.
  */
-int sched_selftest(void)
+int policy_selftest(void)
 {
 	struct rq rq;
 	process_t a;

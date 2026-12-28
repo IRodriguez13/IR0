@@ -39,6 +39,8 @@ typedef struct proc_fs_snap
 	pid_t session;		/* sid by the kernel's number, for the tty */
 	int sched_prio;
 	int nice;
+	int sched_policy;
+	int rt_priority;
 	int kernel_thread;
 	uint64_t rsslim;
 	int threads;
@@ -138,6 +140,8 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 	snap->session = proc->sid;
 	snap->sched_prio = proc->sched_prio;
 	snap->nice = proc->sched_nice;
+	snap->sched_policy = proc->sched_policy;
+	snap->rt_priority = proc->rt_priority;
 	snap->kernel_thread = proc->mode == KERNEL_MODE;
 	snap->rsslim = proc->rlimits[IR0_RLIMIT_RSS].rlim_cur;
 	snap->start_boottime = proc->start_boottime;
@@ -976,7 +980,7 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 		       "0 %llu %llu %llu %llu "                 /* 21-25 */
 		       "%llu %llu %llu 0 0 "                    /* 26-30 */
 		       "%llu %llu %llu %llu "                   /* 31-34 */
-		       "0 0 0 %d %u 0 0 0 0 0 "                 /* 35-44 */
+		       "0 0 0 %d %u %d %d 0 0 0 "               /* 35-44 */
 		       "%llu %llu %llu %llu %llu %llu %llu 0\n", /* 45-52 */
 		       (int)snap.pid,
 		       snap.comm[0] ? snap.comm : "none",
@@ -997,7 +1001,9 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 			       snap.children_usage.utime),
 		       (unsigned long long)jiffies_to_clock_t(
 			       snap.children_usage.stime),
-		       20 + snap.nice,                 /* 18: priority */
+		       /* 18: priority (Linux task_prio()) */
+		       snap.rt_priority ? -1 - snap.rt_priority
+					: 20 + snap.nice,
 		       snap.nice,                      /* 19: nice */
 		       snap.threads,                   /* 20: num_threads */
 		       (unsigned long long)nsec_to_clock_t(snap.start_boottime),
@@ -1014,6 +1020,8 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 		       /* 38: exit_signal; a thread signals no one. */
 		       snap.pid == snap.tgid ? SIGCHLD : -1,
 		       snap.cpu,                       /* 39: processor */
+		       snap.rt_priority,               /* 40: rt_priority */
+		       snap.sched_policy,              /* 41: policy */
 		       (unsigned long long)snap.layout.start_data,
 		       (unsigned long long)snap.layout.end_data,
 		       (unsigned long long)snap.start_brk,

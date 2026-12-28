@@ -72,6 +72,11 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	/* RLIMIT_CORE soft 0 (no dump by default). */
 	proc->rlimits[4].rlim_cur = 0;
 	proc->rlimits[4].rlim_max = (uint64_t)-1;
+	/* No priority above the default without CAP_SYS_NICE (Linux). */
+	proc->rlimits[IR0_RLIMIT_NICE].rlim_cur = 0;
+	proc->rlimits[IR0_RLIMIT_NICE].rlim_max = 0;
+	proc->rlimits[IR0_RLIMIT_RTPRIO].rlim_cur = 0;
+	proc->rlimits[IR0_RLIMIT_RTPRIO].rlim_max = 0;
 	/* Queued signals per user: Linux sets soft and hard alike. */
 	proc->rlimits[IR0_RLIMIT_SIGPENDING].rlim_cur = IR0_SIGPENDING_DEFAULT;
 	proc->rlimits[IR0_RLIMIT_SIGPENDING].rlim_max = IR0_SIGPENDING_DEFAULT;
@@ -90,9 +95,7 @@ static process_t *__create_task(void (*entry)(void), const char *name,
 	proc->ppid = creator ? creator->tgid : 0;
 	proc->parent_tid = creator ? creator->task.pid : 0;
 	proc->start_boottime = ktime_get_ns();
-	sched_fork(proc);
-	proc->sched_prio = IR0_SCHED_PRIO_DEFAULT;
-	proc->sched_nice = 0;
+	sched_fork(proc, NULL);
 	proc->personality = 0; /* PER_LINUX */
 
 	/* Explicit mode specification - no magic address detection */

@@ -324,6 +324,15 @@ WRAP0(sys_sched_yield)
 WRAP3(sys_sched_getaffinity, pid_t, unsigned int, void *)
 WRAP3(sys_getcpu, unsigned int *, unsigned int *, void *)
 WRAP3(sys_sched_setaffinity, pid_t, unsigned int, const void *)
+WRAP3(sys_sched_setscheduler, pid_t, int, const struct sched_param *)
+WRAP1(sys_sched_getscheduler, pid_t)
+WRAP2(sys_sched_setparam, pid_t, const struct sched_param *)
+WRAP2(sys_sched_getparam, pid_t, struct sched_param *)
+WRAP3(sys_sched_setattr, pid_t, struct sched_attr *, unsigned int)
+WRAP4(sys_sched_getattr, pid_t, struct sched_attr *, unsigned int, unsigned int)
+WRAP1(sys_sched_get_priority_max, int)
+WRAP1(sys_sched_get_priority_min, int)
+WRAP2(sys_sched_rr_get_interval, pid_t, struct timespec *)
 WRAP0(sys_sync)
 WRAP1(sys_fsync, int)
 WRAP1(sys_fdatasync, int)
@@ -571,6 +580,15 @@ void syscall_table_init(void)
   syscall_semantic_table[IR0_SYSCALL_SCHED_GETAFFINITY] = wrap_sys_sched_getaffinity;
   syscall_semantic_table[IR0_SYSCALL_GETCPU] = wrap_sys_getcpu;
   syscall_semantic_table[IR0_SYSCALL_SCHED_SETAFFINITY] = wrap_sys_sched_setaffinity;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_SETSCHEDULER] = wrap_sys_sched_setscheduler;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_GETSCHEDULER] = wrap_sys_sched_getscheduler;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_SETPARAM] = wrap_sys_sched_setparam;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_GETPARAM] = wrap_sys_sched_getparam;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_SETATTR] = wrap_sys_sched_setattr;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_GETATTR] = wrap_sys_sched_getattr;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_GET_PRIORITY_MAX] = wrap_sys_sched_get_priority_max;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_GET_PRIORITY_MIN] = wrap_sys_sched_get_priority_min;
+  syscall_semantic_table[IR0_SYSCALL_SCHED_RR_GET_INTERVAL] = wrap_sys_sched_rr_get_interval;
   syscall_semantic_table[IR0_SYSCALL_SETREGID] = wrap_sys_setregid;
   syscall_semantic_table[IR0_SYSCALL_SETRESGID] = wrap_sys_setresgid;
   syscall_semantic_table[IR0_SYSCALL_SETRESUID] = wrap_sys_setresuid;
