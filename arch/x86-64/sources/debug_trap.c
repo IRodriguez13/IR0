@@ -10,6 +10,16 @@
 #include <ir0/process.h>
 #include <string.h>
 #include <asm/debugreg.h>
+#include <asm/processor-flags.h>
+
+/*
+ * What a program may have, and all a signal frame or a tracer can ask for
+ * (Linux FIX_EFLAGS, plus the ones POPF sets in ring 3): never IOPL or VM.
+ */
+#define X86_EFLAGS_USER                                                       \
+	(X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_AF | X86_EFLAGS_ZF |       \
+	 X86_EFLAGS_SF | X86_EFLAGS_TF | X86_EFLAGS_DF | X86_EFLAGS_OF |       \
+	 X86_EFLAGS_NT | X86_EFLAGS_RF | X86_EFLAGS_AC | X86_EFLAGS_ID)
 
 static void ir0_debug_clear_dr6_dr7(void);
 
@@ -65,7 +75,7 @@ uint64_t ir0_rflags_sanitize_user(uint64_t rflags)
 	 * stash IF=0 into task.arch.rflags; returning that to user mode leaves
 	 * the CPU deaf to IRQs (no IRQ1, no keyboard).
 	 */
-	out = rflags | 2ULL | 0x200ULL;
+	out = (rflags & X86_EFLAGS_USER) | 2ULL | 0x200ULL;
 	if (!ir0_debug_single_step_active())
 		out &= ~IR0_RFLAGS_TF;
 	return out;
