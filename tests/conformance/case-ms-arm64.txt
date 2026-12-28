@@ -767,3 +767,4 @@ uaccess_wait4_bad_status_reaps 46
 vdso_clock_gettime_no_syscall 67
 x86_entry_clears_direction_flag 25
 fs_dev_rtc 42
+procfs_pid_stat_addresses 42

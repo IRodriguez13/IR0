@@ -1365,6 +1365,45 @@ int procfs_pid_stat_fields(void)
 	return CONF_PASS;
 }
 
+/*
+ * Where the program is: killall5(8) takes a process whose code starts and
+ * ends at 0 for a kernel thread. Who may not look into a process reads 1.
+ */
+int procfs_pid_stat_addresses(void)
+{
+	static int in_data = 1;
+	long here = (long)&procfs_pid_stat_addresses;
+	long data = (long)&in_data;
+	long n, pid;
+	int status;
+
+	ensure_proc();
+	OK(n, slurp("/proc/self/stat"));
+	CHECK(stat_field(g_buf, 26) <= here && here < stat_field(g_buf, 27));
+	CHECK(stat_field(g_buf, 45) <= data && data < stat_field(g_buf, 46));
+	CHECK(stat_field(g_buf, 28) > (long)&n);
+	CHECK(stat_field(g_buf, 48) > stat_field(g_buf, 28));
+	CHECK(stat_field(g_buf, 49) > stat_field(g_buf, 48));
+	CHECK(stat_field(g_buf, 50) >= stat_field(g_buf, 49));
+	CHECK(stat_field(g_buf, 51) >= stat_field(g_buf, 50));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		if (S3(SYS_setresuid, 65534, 65534, 65534) != 0)
+			rt_exit(2);
+		if (slurp("/proc/1/stat") <= 0)
+			rt_exit(3);
+		rt_exit(stat_field(g_buf, 26) == 1 &&
+			stat_field(g_buf, 27) == 1 &&
+			stat_field(g_buf, 28) == 0 &&
+			stat_field(g_buf, 45) == 0 &&
+			stat_field(g_buf, 47) == 0 ? 0 : 4);
+	}
+	EXPECT(rt_wait(pid, &status, 0), pid);
+	EXPECT(status, 0);
+	return CONF_PASS;
+}
+
 /* status carries Tgid, VmRSS and the context switch counters. */
 int procfs_pid_status_keys(void)
 {

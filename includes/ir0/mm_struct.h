@@ -34,6 +34,24 @@ struct process;
 
 /* Linux AT_VECTOR_SIZE_BASE: auxv pairs mm->saved_auxv keeps. */
 #define MM_SAVED_AUXV_PAIRS 24
+/*
+ * Where exec put the parts of a program (Linux mm->start_code and the like),
+ * for /proc/PID/stat: a program with no code is a kernel thread to
+ * killall5(8), which then leaves it alive at shutdown.
+ */
+struct mm_layout
+{
+	uint64_t start_code;
+	uint64_t end_code;
+	uint64_t start_data;
+	uint64_t end_data;
+	uint64_t start_stack;	/* the first stack pointer */
+	uint64_t arg_start;
+	uint64_t arg_end;
+	uint64_t env_start;
+	uint64_t env_end;
+};
+
 typedef struct mm_struct
 {
 	refcount_t refcount;
@@ -53,6 +71,7 @@ typedef struct mm_struct
 	uint64_t heap_end;
 	uint64_t stack_start;
 	uint64_t stack_size;
+	struct mm_layout layout;
 	struct file *exe_file; /* the program; NULL before the first exec */
 	/* Bytes mapped before the largest unmap (Linux hiwater_vm). */
 	uint64_t hiwater_vm;

@@ -175,6 +175,7 @@ static int fork_child_mm_create(process_t *child, process_t *parent)
 		mm->heap_end = parent->mm->heap_end;
 		mm->stack_start = parent->mm->stack_start;
 		mm->stack_size = parent->mm->stack_size;
+		mm->layout = parent->mm->layout;
 		memcpy(mm->saved_auxv, parent->mm->saved_auxv,
 		       sizeof(mm->saved_auxv));
 		if (parent->mm->exe_file)

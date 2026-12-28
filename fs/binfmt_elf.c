@@ -428,6 +428,33 @@ static uint64_t elf_phdr_address(const struct exec_image *image, uint64_t bias)
 	return 0;
 }
 
+/* The code and data of @image in memory, as Linux load_elf_binary(). */
+static void elf_set_layout(struct mm_layout *layout,
+			   const struct exec_image *image, uint64_t bias)
+{
+	unsigned int i;
+
+	memset(layout, 0, sizeof(*layout));
+	layout->start_code = UINT64_MAX;
+	for (i = 0; i < image->hdr.e_phnum; i++)
+	{
+		const struct elf64_phdr *ph = &image->phdrs[i];
+		uint64_t start = ph->p_vaddr + bias;
+		uint64_t end = start + ph->p_filesz;
+
+		if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
+			continue;
+		if ((ph->p_flags & PF_X) && start < layout->start_code)
+			layout->start_code = start;
+		if ((ph->p_flags & PF_X) && end > layout->end_code)
+			layout->end_code = end;
+		if (start > layout->start_data)
+			layout->start_data = start;
+		if (end > layout->end_data)
+			layout->end_data = end;
+	}
+}
+
 /*
  * Map the program and its interpreter into the empty address space of @p,
  * with mmap_lock held. The heap starts after the program.
@@ -445,6 +472,7 @@ static int elf_map_program(process_t *p, struct exec_program *prog)
 	elf_extent(image, &start, &end);
 	process_set_heap_start(p, end + bias);
 	process_set_heap_end(p, end + bias);
+	elf_set_layout(&p->mm->layout, image, bias);
 	prog->at_phdr = elf_phdr_address(image, bias);
 	prog->at_entry = image->hdr.e_entry + bias;
 	prog->entry = prog->at_entry;
@@ -686,6 +714,10 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             current_string_ptr += len;
         }
     }
+    process->mm->layout.start_stack = argc_slot;
+    process->mm->layout.arg_start = strings_base;
+    process->mm->layout.arg_end = current_string_ptr;
+    process->mm->layout.env_start = current_string_ptr;
 
     for (int i = 0; i < envc; i++)
     {
@@ -704,6 +736,7 @@ static int elf_setup_stack(process_t *process, char *const argv[], char *const e
             current_string_ptr += len;
         }
     }
+    process->mm->layout.env_end = current_string_ptr;
 
     if (copy_to_user_mm(root, current_string_ptr, filename,
                         strlen(filename) + 1) != 0)

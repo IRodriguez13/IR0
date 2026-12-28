@@ -73,6 +73,9 @@ typedef struct proc_fs_snap
 	char *cmdline_copy;
 	size_t cmdline_len;
 	uint64_t heap_start;
+	/* Zeros but for the code, 1, when the reader may not look (Linux). */
+	struct mm_layout layout;
+	uint64_t start_brk;
 	uint64_t heap_end;
 	uint64_t stack_start;
 	uint64_t stack_size;
@@ -231,6 +234,16 @@ static int proc_fs_snap_acquire(pid_t pid, proc_fs_snap_t *snap)
 		snap->stack_start = snap->mm->stack_start;
 		snap->stack_size = snap->mm->stack_size;
 		snap->mmap_list = snap->mm->mmap_list;
+		if (ptrace_may_access(proc, PTRACE_MODE_FSCREDS))
+		{
+			snap->layout = snap->mm->layout;
+			snap->start_brk = snap->mm->heap_start;
+		}
+		else
+		{
+			snap->layout.start_code = 1;
+			snap->layout.end_code = 1;
+		}
 	}
 	return 0;
 }
@@ -923,9 +936,7 @@ int proc_comm_read(char *buf, size_t count, pid_t pid)
 
 /*
  * /proc/[pid]/stat — the 52 fields of proc(5), in order. Times are clock_t
- * (USER_HZ). Counters IR0 does not keep (page faults, guest time, the code
- * and argument bounds) are 0, as Linux prints them for a task it may not
- * inspect. Fields 7 and 8 are the session's terminal and its foreground
+ * (USER_HZ). Counters IR0 does not keep (guest time) are 0. Fields 7 and 8 are the session's terminal and its foreground
  * process group.
  */
 /* stat of the task, or with the usage of its whole group (Linux do_task_stat()). */
@@ -964,10 +975,10 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 		       "%u %llu %llu %llu %llu "                /*  9-13 */
 		       "%llu %llu %llu %llu %d %d %d "          /* 14-20 */
 		       "0 %llu %llu %llu %llu "                 /* 21-25 */
-		       "0 0 0 0 0 "                             /* 26-30 */
+		       "%llu %llu %llu 0 0 "                    /* 26-30 */
 		       "%llu %llu %llu %llu "                   /* 31-34 */
 		       "0 0 0 %d %u 0 0 0 0 0 "                 /* 35-44 */
-		       "0 0 %llu 0 0 0 0 0\n",                  /* 45-52 */
+		       "%llu %llu %llu %llu %llu %llu %llu 0\n", /* 45-52 */
 		       (int)snap.pid,
 		       snap.comm[0] ? snap.comm : "none",
 		       proc_state(snap.state, snap.stopped)[0],
@@ -994,6 +1005,9 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 		       (unsigned long long)vsize,      /* 23: vsize (bytes) */
 		       (unsigned long long)rss,        /* 24: rss (pages) */
 		       (unsigned long long)snap.rsslim,
+		       (unsigned long long)snap.layout.start_code,
+		       (unsigned long long)snap.layout.end_code,
+		       (unsigned long long)snap.layout.start_stack,
 		       (unsigned long long)snap.sig_pending,
 		       (unsigned long long)snap.sig_blocked,
 		       (unsigned long long)snap.sig_ignored,
@@ -1001,7 +1015,13 @@ static int proc_do_task_stat(char *buf, size_t count, pid_t pid, int whole)
 		       /* 38: exit_signal; a thread signals no one. */
 		       snap.pid == snap.tgid ? SIGCHLD : -1,
 		       snap.cpu,                       /* 39: processor */
-		       (unsigned long long)snap.heap_start); /* 47: start_brk */
+		       (unsigned long long)snap.layout.start_data,
+		       (unsigned long long)snap.layout.end_data,
+		       (unsigned long long)snap.start_brk,
+		       (unsigned long long)snap.layout.arg_start,
+		       (unsigned long long)snap.layout.arg_end,
+		       (unsigned long long)snap.layout.env_start,
+		       (unsigned long long)snap.layout.env_end);
 	proc_fs_snap_release(&snap);
 	if (len < 0)
 		return -1;
