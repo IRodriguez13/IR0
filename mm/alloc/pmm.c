@@ -13,14 +13,21 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <ir0/pmm.h>
+#include <ir0/atomic.h>
 #include <ir0/boot_memory.h>
 #include <ir0/kasan.h>
 #include <ir0/kmem.h>
 #include <ir0/page.h>
 #include <ir0/process.h>
 #include <ir0/oops.h>
+#include <ir0/percpu.h>
+#include <ir0/smp.h>
 #include <ir0/spinlock.h>
 #include <string.h>
+
+/* Frames a CPU keeps at most, and how many move at once. */
+#define PMM_PCP_HIGH	64U
+#define PMM_PCP_BATCH	16U
 
 /* INTERNAL STATE                                                            */
 
@@ -36,8 +43,6 @@ static struct
 	uintptr_t mem_start;      /* Lowest managed physical address */
 	uintptr_t mem_end;        /* Exclusive high envelope of managed RAM */
 	size_t total_frames;      /* Total number of 4KB frames */
-	uint8_t *bitmap;          /* Bitmap: 1 bit per frame (1=used, 0=free) */
-	size_t used_frames;       /* Number of allocated frames */
 	int initialized;          /* Initialization flag */
 	struct pmm_bank banks[PMM_MAX_MEMORY_BANKS];
 	size_t bank_count;
@@ -59,15 +64,31 @@ static uint32_t *pmm_free_prev;
 static uint8_t *pmm_block_order;
 static uint8_t *pmm_owner_class_tab;
 static int32_t *pmm_frame_owner_pid;
-static uint32_t *pmm_frame_refs;
-static uint64_t pmm_diag_double_free;
-static uint32_t pmm_diag_events;
+/* References to each frame; 0: nobody has it. Counted without a lock. */
+static atomic_t *pmm_frame_refs;
+static atomic64_t pmm_diag_double_free;
 
-/* Guards the frame bitmap, reference counts and statistics. */
+/* Guards the free blocks: their lists and pmm_block_order. */
 static ir0_spinlock_t pmm_lock = IR0_SPINLOCK_INIT(IR0_LOCK_PMM);
 
-/* Owner pids pmm_owner_audit() copies per pmm_lock section. */
-#define PMM_AUDIT_BATCH 32
+/*
+ * Free frames each CPU keeps at hand (Linux per_cpu_pages): one frame is
+ * taken and given back here, and pmm_lock only moves a batch when the list
+ * runs out or fills up. Its own lock is nearly always this CPU's: another
+ * takes it to empty the list when memory runs out. A frame here is free.
+ */
+struct pmm_pcp
+{
+	ir0_spinlock_t lock;
+	unsigned int count;
+	uint32_t frames[PMM_PCP_HIGH];
+	/* Frames handed out less those given back here; the sum is what is used. */
+	atomic64_t used;
+} __attribute__((aligned(64)));
+
+static struct pmm_pcp pmm_pcps[NR_CPUS] = {
+	[0 ... NR_CPUS - 1] = { .lock = IR0_SPINLOCK_INIT(IR0_LOCK_PMM_PCP) },
+};
 
 static void pmm_panic_mem(const char *msg)
 {
@@ -97,7 +118,7 @@ static int pmm_frame_index(uintptr_t phys_addr, size_t *out_index)
 	return -1;
 }
 
-static uintptr_t pmm_frame_phys_locked(size_t frame_index)
+static uintptr_t pmm_frame_phys_of(size_t frame_index)
 {
 	size_t bank_index;
 
@@ -113,24 +134,13 @@ static uintptr_t pmm_frame_phys_locked(size_t frame_index)
 	return 0;
 }
 
-/* BITMAP OPERATIONS (caller must hold pmm_lock)                            */
-
-static inline void bitmap_set(size_t frame_index)
+/* Whether somebody has the frame: what was written before it did is seen. */
+static int pmm_frame_used(size_t frame_index)
 {
-	pmm.bitmap[frame_index / 8] |= (1 << (frame_index % 8));
+	return atomic_read_acquire(&pmm_frame_refs[frame_index]) > 0;
 }
 
-static inline void bitmap_clear(size_t frame_index)
-{
-	pmm.bitmap[frame_index / 8] &= ~(1 << (frame_index % 8));
-}
-
-static inline int bitmap_test(size_t frame_index)
-{
-	return (pmm.bitmap[frame_index / 8] & (1 << (frame_index % 8))) != 0;
-}
-
-static void pmm_owner_clear_locked(size_t frame_index)
+static void pmm_owner_clear(size_t frame_index)
 {
 	if (pmm_owner_class_tab)
 		pmm_owner_class_tab[frame_index] = PMM_OWNER_NONE;
@@ -138,7 +148,7 @@ static void pmm_owner_clear_locked(size_t frame_index)
 		pmm_frame_owner_pid[frame_index] = -1;
 }
 
-static void pmm_owner_on_alloc_locked(size_t frame_index)
+static void pmm_owner_on_alloc(size_t frame_index)
 {
 	pmm_owner_class_t cls = PMM_OWNER_KERNEL;
 	int32_t pid = -1;
@@ -160,16 +170,9 @@ static void pmm_owner_on_alloc_locked(size_t frame_index)
 		pmm_frame_owner_pid[frame_index] = pid;
 }
 
-static void pmm_owner_on_get_locked(size_t frame_index)
+static void pmm_owner_on_get(size_t frame_index)
 {
-	uint32_t refs;
-
-	if (!pmm_owner_class_tab || !pmm_frame_refs)
-		return;
-
-	refs = pmm_frame_refs[frame_index];
-	if (refs >= 2 &&
-	    pmm_owner_class_tab[frame_index] == PMM_OWNER_USER)
+	if (pmm_owner_class_tab[frame_index] == PMM_OWNER_USER)
 	{
 		pmm_owner_class_tab[frame_index] = PMM_OWNER_SHARED;
 		if (pmm_frame_owner_pid)
@@ -177,16 +180,10 @@ static void pmm_owner_on_get_locked(size_t frame_index)
 	}
 }
 
-static void pmm_owner_set_locked(size_t frame_index, pmm_owner_class_t cls,
+static void pmm_owner_set_tag(size_t frame_index, pmm_owner_class_t cls,
                                  int32_t pid)
 {
-	uint32_t refs = 0;
-
-	if (!pmm_owner_class_tab)
-		return;
-
-	if (pmm_frame_refs)
-		refs = pmm_frame_refs[frame_index];
+	int refs = atomic_read(&pmm_frame_refs[frame_index]);
 
 	if (refs >= 2 && cls == PMM_OWNER_USER)
 		cls = PMM_OWNER_SHARED;
@@ -209,7 +206,7 @@ static void pmm_owner_set_locked(size_t frame_index, pmm_owner_class_t cls,
 	}
 }
 
-/* The bank of frame @frame_index; pmm_lock held or not yet published. */
+/* The bank of frame @frame_index. */
 static const struct pmm_bank *pmm_bank_of(size_t frame_index)
 {
 	size_t i;
@@ -308,7 +305,7 @@ static void pmm_free_run_locked(size_t first, size_t count)
 }
 
 /*
- * The frame metadata: refcounts, buddy links, owners, the used bitmap. It
+ * The frame metadata: refcounts, buddy links, owners. It
  * scales with RAM, so it comes from RAM (Linux's memmap from memblock): the
  * end of the largest bank, reached through the direct map, which that bank
  * then no longer offers. Host tests have no direct map: their heap.
@@ -346,7 +343,6 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 	struct pmm_bank banks[PMM_MAX_MEMORY_BANKS];
 	uint8_t *meta;
 	size_t meta_bytes;
-	size_t bitmap_size;
 	size_t i;
 	size_t accepted;
 	size_t total_frames = 0;
@@ -370,8 +366,7 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 		return -1;
 
 	/* Sized for every frame; the few the metadata takes stay unused. */
-	bitmap_size = (total_frames + 7U) / 8U;
-	meta_bytes = total_frames * (3 * sizeof(uint32_t) + sizeof(int32_t) + 2) + bitmap_size;
+	meta_bytes = total_frames * (3 * sizeof(uint32_t) + sizeof(int32_t) + 2);
 	meta = pmm_meta_alloc(banks, accepted, meta_bytes);
 	if (!meta)
 	{
@@ -387,13 +382,12 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 		total_frames += banks[i].frames;
 	}
 
-	pmm_frame_refs = (uint32_t *)meta;
-	pmm_free_next = pmm_frame_refs + total_frames;
+	pmm_frame_refs = (atomic_t *)meta;
+	pmm_free_next = (uint32_t *)meta + total_frames;
 	pmm_free_prev = pmm_free_next + total_frames;
 	pmm_frame_owner_pid = (int32_t *)(pmm_free_prev + total_frames);
 	pmm_owner_class_tab = (uint8_t *)(pmm_frame_owner_pid + total_frames);
 	pmm_block_order = pmm_owner_class_tab + total_frames;
-	pmm.bitmap = pmm_block_order + total_frames;
 	for (i = 0; i < total_frames; i++)
 	{
 		pmm_owner_class_tab[i] = PMM_OWNER_NONE;
@@ -410,9 +404,6 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 	pmm.mem_start = banks[0].base;
 	pmm.mem_end = banks[accepted - 1].base +
 		(uintptr_t)(banks[accepted - 1].frames * PMM_FRAME_SIZE);
-	pmm.used_frames = 0;
-	pmm_diag_double_free = 0;
-	pmm_diag_events = 0;
 	/* From the top down, so the lowest blocks head their lists. */
 	for (i = accepted; i-- > 0;)
 		pmm_free_run_locked(banks[i].first_frame, banks[i].frames);
@@ -424,21 +415,18 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count)
 	return 0;
 }
 
-uintptr_t pmm_alloc_frames(size_t count)
+/* @count frames in a row from the free blocks, or PMM_NIL. */
+static size_t pmm_take_run(size_t count)
 {
 	unsigned long irq_flags;
-	uintptr_t ret = 0;
 	unsigned order = 0;
 	unsigned k;
 	size_t idx = PMM_NIL;
-	size_t i;
 
-	if (!pmm.initialized || count == 0 || count > pmm.total_frames)
-		return 0;
 	while (order <= PMM_MAX_ORDER && ((size_t)1 << order) < count)
 		order++;
 	if (order > PMM_MAX_ORDER)
-		return 0;
+		return PMM_NIL;
 
 	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
 	/* The smallest free block that holds it, halved down to its order. */
@@ -461,28 +449,116 @@ uintptr_t pmm_alloc_frames(size_t count)
 		/* An exact count: what the order rounds up goes back. */
 		if (count < ((size_t)1 << order))
 			pmm_free_run_locked(idx + count, ((size_t)1 << order) - count);
-		for (i = 0; i < count; i++)
-		{
-			bitmap_set(idx + i);
-			pmm.used_frames++;
-			pmm_frame_refs[idx + i] = 1;
-			pmm_owner_on_alloc_locked(idx + i);
-			if (pmm_diag_events < 2048U && IR0_DEBUG_PMM)
-				pmm_diag_events++;
-		}
-		ret = pmm_frame_phys_locked(idx);
-		kasan_unpoison_range(phys_to_virt(ret), count * PMM_FRAME_SIZE);
 	}
-
 	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
+	return idx;
+}
 
-	if (ret == 0)
+/* The list of the CPU this runs on; it may move, the list has its lock. */
+static struct pmm_pcp *pmm_pcp_this(void)
+{
+	return &pmm_pcps[cpu_local()->logical_id];
+}
+
+/* Give the @n frames longest in @pcp back to the free blocks. Its lock held. */
+static void pmm_pcp_flush(struct pmm_pcp *pcp, unsigned int n)
+{
+	unsigned long irq_flags;
+	unsigned int i;
+
+	if (n == 0)
+		return;
+	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
+	for (i = 0; i < n; i++)
+		pmm_free_block_locked(pcp->frames[i], 0);
+	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
+	pcp->count -= n;
+	memmove(pcp->frames, pcp->frames + n, pcp->count * sizeof(pcp->frames[0]));
+}
+
+/* One frame from this CPU's list, filled from the free blocks; or PMM_NIL. */
+static size_t pmm_pcp_take(void)
+{
+	struct pmm_pcp *pcp = pmm_pcp_this();
+	unsigned long irq_flags = ir0_spin_lock_irqsave(&pcp->lock);
+	size_t idx = PMM_NIL;
+
+	if (pcp->count == 0)
+	{
+		unsigned int n = PMM_PCP_BATCH;
+		size_t run = pmm_take_run(n);
+
+		if (run == PMM_NIL)
+		{
+			/* No run that long is left: any frame. */
+			n = 1;
+			run = pmm_take_run(n);
+		}
+		/* The lowest on top: frames go out in order. */
+		while (run != PMM_NIL && n-- > 0)
+			pcp->frames[pcp->count++] = (uint32_t)(run + n);
+	}
+	if (pcp->count)
+		idx = pcp->frames[--pcp->count];
+	ir0_spin_unlock_irqrestore(&pcp->lock, irq_flags);
+	return idx;
+}
+
+static void pmm_pcp_give(size_t frame_index)
+{
+	struct pmm_pcp *pcp = pmm_pcp_this();
+	unsigned long irq_flags = ir0_spin_lock_irqsave(&pcp->lock);
+
+	if (pcp->count == PMM_PCP_HIGH)
+		pmm_pcp_flush(pcp, PMM_PCP_BATCH);
+	pcp->frames[pcp->count++] = (uint32_t)frame_index;
+	ir0_spin_unlock_irqrestore(&pcp->lock, irq_flags);
+}
+
+void pmm_drain_all(void)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		struct pmm_pcp *pcp = &pmm_pcps[cpu];
+		unsigned long irq_flags = ir0_spin_lock_irqsave(&pcp->lock);
+
+		pmm_pcp_flush(pcp, pcp->count);
+		ir0_spin_unlock_irqrestore(&pcp->lock, irq_flags);
+	}
+}
+
+uintptr_t pmm_alloc_frames(size_t count)
+{
+	uintptr_t ret;
+	size_t idx;
+	size_t i;
+
+	if (!pmm.initialized || count == 0 || count > pmm.total_frames)
+		return 0;
+	idx = count == 1 ? pmm_pcp_take() : pmm_take_run(count);
+	if (idx == PMM_NIL)
+	{
+		/* What the CPUs keep may be all there is, or complete a block. */
+		pmm_drain_all();
+		idx = pmm_take_run(count);
+	}
+	if (idx == PMM_NIL)
 	{
 #if DEBUG_PMM
 		klog_debug("PMM", "out of physical memory");
 #endif
+		return 0;
 	}
-
+	ret = pmm_frame_phys_of(idx);
+	kasan_unpoison_range(phys_to_virt(ret), count * PMM_FRAME_SIZE);
+	for (i = 0; i < count; i++)
+	{
+		pmm_owner_on_alloc(idx + i);
+		atomic_set_release(&pmm_frame_refs[idx + i], 1);
+	}
+	atomic64_add((int64_t)count, &pmm_pcp_this()->used);
 	return ret;
 }
 
@@ -493,39 +569,29 @@ uintptr_t pmm_alloc_frame(void)
 
 void pmm_frame_get(uintptr_t phys_addr)
 {
-	unsigned long irq_flags;
 	size_t frame_index;
+	atomic_t *refs;
+	int old;
 
 	if (pmm_frame_index(phys_addr, &frame_index) != 0)
 		return;
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	if (!bitmap_test(frame_index))
+	refs = &pmm_frame_refs[frame_index];
+	/* Linux get_page_unless_zero(): a free frame gets no reference. */
+	do
 	{
-		ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-		return;
-	}
-
-	if (!pmm_frame_refs)
-	{
-		ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-		return;
-	}
-
-	if (pmm_frame_refs[frame_index] >= UINT32_MAX)
-		pmm_panic_mem("PMM: refcount overflow on frame_get");
-
-	pmm_frame_refs[frame_index]++;
-	pmm_owner_on_get_locked(frame_index);
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
+		old = atomic_read(refs);
+		if (old <= 0)
+			return;
+		if (old == INT32_MAX)
+			pmm_panic_mem("PMM: refcount overflow on frame_get");
+	} while (atomic_cmpxchg(refs, old, old + 1) != old);
+	pmm_owner_on_get(frame_index);
 }
 
 void pmm_frame_put(uintptr_t phys_addr)
 {
-	unsigned long irq_flags;
 	size_t frame_index;
+	int old;
 
 	if (pmm_frame_index(phys_addr, &frame_index) != 0)
 	{
@@ -534,108 +600,51 @@ void pmm_frame_put(uintptr_t phys_addr)
 #endif
 		return;
 	}
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	if (!bitmap_test(frame_index))
+	old = atomic_fetch_add(-1, &pmm_frame_refs[frame_index]);
+	if (old > 1)
+		return;
+	if (old < 1)
 	{
-		pmm_diag_double_free++;
-		ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
+		atomic_add(1, &pmm_frame_refs[frame_index]);
+		atomic64_add(1, &pmm_diag_double_free);
 		pmm_panic_mem("PMM: double free detected");
 		return;
 	}
-
-	if (pmm_frame_refs)
-	{
-		if (pmm_frame_refs[frame_index] == 0)
-		{
-			ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-			pmm_panic_mem("PMM: put with zero refcount on used frame");
-			return;
-		}
-
-		if (pmm_frame_refs[frame_index] > 1)
-		{
-			pmm_frame_refs[frame_index]--;
-			ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-			return;
-		}
-
-		pmm_frame_refs[frame_index] = 0;
-	}
-
-	kasan_poison_range(phys_to_virt(pmm_frame_phys_locked(frame_index)),
+	/* The last reference: nobody else has the frame. */
+	kasan_poison_range(phys_to_virt(pmm_frame_phys_of(frame_index)),
 			   PMM_FRAME_SIZE);
-	bitmap_clear(frame_index);
-	pmm.used_frames--;
-	pmm_owner_clear_locked(frame_index);
-	pmm_free_block_locked(frame_index, 0);
-	if (pmm_diag_events < 2048U && IR0_DEBUG_PMM)
-		pmm_diag_events++;
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-
-#if DEBUG_PMM
-	klog_debug("PMM", "frame freed");
-#endif
+	pmm_owner_clear(frame_index);
+	atomic64_add(-1, &pmm_pcp_this()->used);
+	pmm_pcp_give(frame_index);
 }
 
 unsigned pmm_frame_refcount(uintptr_t phys_addr)
 {
-	unsigned long irq_flags;
-	unsigned refs = 0;
 	size_t frame_index;
 
 	if (pmm_frame_index(phys_addr, &frame_index) != 0)
 		return 0;
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	if (bitmap_test(frame_index) && pmm_frame_refs)
-		refs = (unsigned)pmm_frame_refs[frame_index];
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-	return refs;
+	return (unsigned)atomic_read_acquire(&pmm_frame_refs[frame_index]);
 }
 
 void pmm_frame_set_owner_class(uintptr_t phys_addr, pmm_owner_class_t cls,
                                int32_t pid)
 {
-	unsigned long irq_flags;
 	size_t frame_index;
 
-	if (pmm_frame_index(phys_addr, &frame_index) != 0)
-		return;
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	if (!bitmap_test(frame_index))
-	{
-		ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-		return;
-	}
-
-	pmm_owner_set_locked(frame_index, cls, pid);
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
+	if (pmm_frame_index(phys_addr, &frame_index) == 0 &&
+	    pmm_frame_used(frame_index))
+		pmm_owner_set_tag(frame_index, cls, pid);
 }
 
 pmm_owner_class_t pmm_frame_owner_class(uintptr_t phys_addr)
 {
-	unsigned long irq_flags;
-	pmm_owner_class_t cls = PMM_OWNER_NONE;
 	size_t frame_index;
 
-	if (pmm_frame_index(phys_addr, &frame_index) != 0)
+	if (pmm_frame_index(phys_addr, &frame_index) != 0 ||
+	    !pmm_frame_used(frame_index))
 		return PMM_OWNER_NONE;
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	if (bitmap_test(frame_index) && pmm_owner_class_tab)
-		cls = (pmm_owner_class_t)pmm_owner_class_tab[frame_index];
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-	return cls;
+	return (pmm_owner_class_t)pmm_owner_class_tab[frame_index];
 }
 
 void pmm_free_frame(uintptr_t phys_addr)
@@ -653,132 +662,83 @@ uintptr_t pmm_get_end(void)
 	return pmm.mem_end;
 }
 
+/* Added up while the CPUs go on: close to what is used, as in Linux. */
+static size_t pmm_used_frames(void)
+{
+	int64_t used = 0;
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+		used += atomic64_read(&pmm_pcps[cpu].used);
+	if (used < 0)
+		return 0;
+	return (size_t)used < pmm.total_frames ? (size_t)used : pmm.total_frames;
+}
+
 void pmm_stats(size_t *total_frames, size_t *used_frames, size_t *free_frames)
 {
-	unsigned long irq_flags;
+	size_t used;
 
 	if (!pmm.initialized)
 		return;
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
+	used = pmm_used_frames();
 	if (total_frames)
 		*total_frames = pmm.total_frames;
-
 	if (used_frames)
-		*used_frames = pmm.used_frames;
-
+		*used_frames = used;
 	if (free_frames)
-		*free_frames = pmm.total_frames - pmm.used_frames;
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
+		*free_frames = pmm.total_frames - used;
 }
 
 void pmm_owner_audit(uint64_t *orphan_frames, uint64_t *double_free,
                      uint64_t *alive_owner_missing)
 {
-	unsigned long irq_flags;
 	uint64_t orphan = 0;
 	uint64_t alive_missing = 0;
-	uint64_t doubles = 0;
-	int32_t pids[PMM_AUDIT_BATCH];
-	size_t n;
-	size_t i = 0;
-	size_t k;
+	size_t i;
 
 	if (!pmm.initialized)
 		return;
-
-	/*
-	 * pmm_lock is a leaf and the process registry the outermost lock
-	 * (smp-scheduler-design.md D8): copy a batch of owner pids under
-	 * pmm_lock, drop it, then look them up.
-	 */
-	do
+	/* No lock: the process registry is the outermost one. */
+	for (i = 0; i < pmm.total_frames; i++)
 	{
-		n = 0;
-		irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-		if (pmm_owner_class_tab)
-		{
-			for (; i < pmm.total_frames && n < PMM_AUDIT_BATCH; i++)
-			{
-				pmm_owner_class_t cls;
+		int32_t pid;
 
-				if (!bitmap_test(i))
-					continue;
-
-				cls = (pmm_owner_class_t)pmm_owner_class_tab[i];
-
-				if (cls == PMM_OWNER_NONE)
-				{
-					orphan++;
-					continue;
-				}
-
-				if (cls == PMM_OWNER_USER && pmm_frame_owner_pid &&
-				    pmm_frame_owner_pid[i] > 0)
-					pids[n++] = pmm_frame_owner_pid[i];
-			}
-		}
-		doubles = pmm_diag_double_free;
-		ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-
-		for (k = 0; k < n; k++)
-		{
-			if (process_find_by_pid((pid_t)pids[k]) == NULL)
-				alive_missing++;
-		}
-	} while (n == PMM_AUDIT_BATCH);
-
+		if (!pmm_frame_used(i))
+			continue;
+		if (pmm_owner_class_tab[i] == PMM_OWNER_NONE)
+			orphan++;
+		pid = pmm_frame_owner(i);
+		if (pid > 0 && process_find_by_pid((pid_t)pid) == NULL)
+			alive_missing++;
+	}
 	if (orphan_frames)
 		*orphan_frames = orphan;
 	if (double_free)
-		*double_free = doubles;
+		*double_free = (uint64_t)atomic64_read(&pmm_diag_double_free);
 	if (alive_owner_missing)
 		*alive_owner_missing = alive_missing;
 }
 
 int pmm_frame_is_used(size_t frame_index)
 {
-	unsigned long irq_flags;
-	int used = 0;
-
-	if (!pmm.initialized || frame_index >= pmm.total_frames)
-		return 0;
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-	used = bitmap_test(frame_index) ? 1 : 0;
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-	return used;
+	return pmm.initialized && frame_index < pmm.total_frames &&
+	       pmm_frame_used(frame_index);
 }
 
 int32_t pmm_frame_owner(size_t frame_index)
 {
-	unsigned long irq_flags;
-	int32_t owner = -1;
-
-	if (!pmm.initialized || frame_index >= pmm.total_frames ||
-	    !pmm_frame_owner_pid)
+	if (!pmm_frame_is_used(frame_index) ||
+	    pmm_owner_class_tab[frame_index] != PMM_OWNER_USER)
 		return -1;
-
-	irq_flags = ir0_spin_lock_irqsave(&pmm_lock);
-
-	if (bitmap_test(frame_index) && pmm_owner_class_tab &&
-	    pmm_owner_class_tab[frame_index] == PMM_OWNER_USER &&
-	    pmm_frame_owner_pid)
-	{
-		owner = pmm_frame_owner_pid[frame_index];
-	}
-
-	ir0_spin_unlock_irqrestore(&pmm_lock, irq_flags);
-	return owner;
+	return pmm_frame_owner_pid[frame_index];
 }
 
 uintptr_t pmm_frame_phys(size_t frame_index)
 {
 	if (!pmm.initialized || frame_index >= pmm.total_frames)
 		return 0;
-	return pmm_frame_phys_locked(frame_index);
+	return pmm_frame_phys_of(frame_index);
 }
 
 size_t pmm_total_frames(void)

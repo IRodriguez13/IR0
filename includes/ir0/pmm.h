@@ -34,16 +34,8 @@ typedef enum
 	PMM_OWNER_USER,
 	PMM_OWNER_SHARED,
 	PMM_OWNER_PAGE_TABLE,
+	PMM_OWNER_KMALLOC,	/* one kmalloc() block of a whole frame */
 } pmm_owner_class_t;
-
-/**
- * pmm_init - Initialize Physical Memory Manager
- * @mem_start: Start of physical memory region to manage
- * @mem_size: Size of physical memory region in bytes
- *
- * Initializes the PMM with a bitmap covering the specified memory region.
- * The bitmap itself is allocated from kernel heap via kmalloc.
- */
 
 /*
  * Initialize from reserved-free physical RAM banks.  Frames are indexed
@@ -57,8 +49,7 @@ int pmm_init_ranges(const struct ir0_phys_range *ranges, size_t count);
  *
  * Returns: Physical address of allocated 4KB frame, or 0 on failure
  *
- * Uses first-fit algorithm to find free frame in bitmap.
- * Marks frame as used and returns its physical address.
+ * From the frames this CPU keeps free, or a batch of the free blocks.
  */
 uintptr_t pmm_alloc_frame(void);
 
@@ -69,11 +60,17 @@ uintptr_t pmm_alloc_frame(void);
  */
 uintptr_t pmm_alloc_frames(size_t count);
 
+/*
+ * Give the free frames every CPU keeps back to the free blocks, where they
+ * merge (Linux drain_all_pages()). An allocation that fails does it itself.
+ */
+void pmm_drain_all(void);
+
 /**
  * pmm_free_frame - Drop one reference to a physical frame
  * @phys_addr: Physical address of frame to free
  *
- * Equivalent to pmm_frame_put(). The frame returns to the free bitmap only
+ * Equivalent to pmm_frame_put(). The frame is free again only
  * when its reference count reaches zero (COW-shared pages stay allocated).
  */
 void pmm_free_frame(uintptr_t phys_addr);
@@ -104,7 +101,7 @@ void pmm_frame_set_owner_class(uintptr_t phys_addr, pmm_owner_class_t cls,
 pmm_owner_class_t pmm_frame_owner_class(uintptr_t phys_addr);
 
 /*
- * Physical envelope of the banks covered by the PMM bitmap. Holes inside this
+ * Physical envelope of the banks the PMM manages. Holes inside this
  * envelope are not owned by the allocator (nor are MMIO ranges).
  */
 uintptr_t pmm_get_start(void);
@@ -123,7 +120,7 @@ void pmm_stats(size_t *total_frames, size_t *used_frames, size_t *free_frames);
 
 /*
  * PMM ownership bookkeeping.
- * orphan_frames: used bitmap entries without owner tag.
+ * orphan_frames: used frames without owner tag.
  * double_free: number of double-free attempts observed.
  * alive_owner_missing: used frames owned by a PID no longer in process list.
  */

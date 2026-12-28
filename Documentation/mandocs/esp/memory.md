@@ -20,7 +20,7 @@ ambos VAs canónicas bajas con PML4s separados para procesos de usuario.
 
 | Capa | Archivo | Rol |
 |------|---------|-----|
-| PMM | `mm/alloc/pmm.c` | Bitmap de frames 4 KiB (`pmm_alloc_frame`, `pmm_free_frame`) |
+| PMM | `mm/alloc/pmm.c` | Frames de 4 KiB: bloques libres de 2^n, algunos por CPU (`pmm_alloc_frame`, `pmm_free_frame`) |
 | Heap | `mm/alloc/allocator.c` | Allocador boundary-tag, 24 MiB después de la imagen del kernel (x86-64) |
 | kmem | `mm/alloc/kmem.c` | `kmalloc`/`kfree` → `alloc()` |
 | Paging | `mm/paging/paging.c` | `map_page_in_directory`, mapas user/supervisor, auditoría OOM |

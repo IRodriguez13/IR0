@@ -38,6 +38,32 @@ static int kmem_ptr_in_heap(const void *ptr)
 	       (uintptr_t)ptr < SIMPLE_HEAP_END;
 }
 
+/*
+ * A block of one frame exactly, what a buffer of a page asks for: a header
+ * would make it two. The frame's owner class says it is a block.
+ */
+static void *kmalloc_frame(void)
+{
+	uintptr_t phys = pmm_alloc_frame();
+
+	if (!phys)
+		return NULL;
+	pmm_frame_set_owner_class(phys, PMM_OWNER_KMALLOC, -1);
+	/* Zeroed, as every kmalloc() block. */
+	return memset(phys_to_virt(phys), 0, PMM_FRAME_SIZE);
+}
+
+static int kfree_frame(void *ptr)
+{
+	uintptr_t phys = virt_to_phys(ptr);
+
+	if (phys < pmm_get_start() || phys >= pmm_get_end() ||
+	    pmm_frame_owner_class(phys) != PMM_OWNER_KMALLOC)
+		return HEAP_BLOCK_BAD;
+	pmm_free_frame(phys);
+	return HEAP_BLOCK_OK;
+}
+
 /* Physically contiguous frames through the direct map; NULL if none. */
 static void *kmalloc_large(size_t size)
 {
@@ -104,7 +130,10 @@ void *kmalloc(size_t size)
 	 * Small blocks from the size classes, the rest whole frames; both grow
 	 * with RAM. The fixed heap is the fallback when the PMM has no frame.
 	 */
-	ptr = size <= SLAB_MAX_SIZE ? slab_alloc(size) : kmalloc_large(size);
+	if (size <= SLAB_MAX_SIZE)
+		ptr = slab_alloc(size);
+	else
+		ptr = size == PMM_FRAME_SIZE ? kmalloc_frame() : kmalloc_large(size);
 	if (ptr)
 		return ptr;
 	if (unlikely(size > SIMPLE_HEAP_SIZE))
@@ -181,7 +210,8 @@ void __kfree_checked(void *ptr, const char *file, int line, const char *caller)
 	/* A large block starts 16 bytes into its frame, a slab object never. */
 	if (((uintptr_t)ptr & (PMM_FRAME_SIZE - 1)) != sizeof(*head))
 	{
-		ret = slab_free(ptr);
+		ret = (uintptr_t)ptr & (PMM_FRAME_SIZE - 1) ? slab_free(ptr) :
+							      kfree_frame(ptr);
 		if (likely(ret == HEAP_BLOCK_OK))
 			return;
 		panicex(ret == HEAP_BLOCK_FREE ? "kfree: double free" :

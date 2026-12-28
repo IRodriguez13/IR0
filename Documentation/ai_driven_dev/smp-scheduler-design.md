@@ -262,7 +262,7 @@ Outermost first. A path may skip levels, never go back up.
 | 4 | `p->pi_lock` | Linux `task_struct::pi_lock` |
 | 5 | `rq->lock`; two rqs in CPU-id order | Linux `double_rq_lock()` |
 | 6 | `swap_area_lock`, `reclaimer_lock` | |
-| 7 | `heap_lock`, then `pmm_lock`, then `timer_lock`, then `tk_lock` (timekeeper) | leaves |
+| 7 | `heap_lock`, then a CPU's list of free frames (`pmm_pcp.lock`), then `pmm_lock`, then `timer_lock`, then `tk_lock` (timekeeper) | leaves |
 | 8 | `klog_console_lock` | innermost: any path may log; Linux `console_lock`/`logbuf_lock` |
 
 Rules:
@@ -279,8 +279,8 @@ Rules:
   `udp_register_handler()`), and `rq_lock` (removed by P4); P6 moved the
   `arp_lock` and `udp_lock` ones before the lock.
 - Done in P6: `pmm_owner_audit()` no longer calls `process_find_by_pid()`
-  (level 1) under `pmm_lock` (level 7); it copies owner pids in batches,
-  drops `pmm_lock`, then looks them up.
+  (level 1) under `pmm_lock` (level 7). The owners and the reference counts of the
+  frames have no lock since: counts are atomic and an owner is a tag.
 - Done in P6: no recursive acquisition. `ipc_purge_waiters_for_process()` and
   `sock_icmp_release()` call static "lock held" helpers; the public
   functions stay the one entry point.

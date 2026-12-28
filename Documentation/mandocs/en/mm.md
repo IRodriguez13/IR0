@@ -23,7 +23,7 @@ PML4s for user processes.
 
 | Layer | File | Role |
 |-------|------|------|
-| PMM | `mm/alloc/pmm.c` | 4 KiB frame bitmap + per-frame refcount (`pmm_alloc_frame`, `pmm_frame_get`/`put`, `pmm_free_frame` ≡ put) |
+| PMM | `mm/alloc/pmm.c` | 4 KiB frames: free blocks of 2^n, a few free frames per CPU, atomic refcounts (`pmm_alloc_frame`, `pmm_frame_get`/`put`, `pmm_free_frame` ≡ put) |
 | Heap | `mm/alloc/allocator.c` | Boundary-tag allocator, 24 MiB after the kernel image (x86-64) |
 | kmem | `mm/alloc/kmem.c` | `kmalloc`/`kfree` → `alloc()` |
 | Paging | `mm/paging/paging.c` | `map_page_in_directory`, fork share-on-fork (`PAGE_COW`), OOM audit |

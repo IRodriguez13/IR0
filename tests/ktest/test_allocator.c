@@ -306,6 +306,21 @@ void ktest_kmalloc_large(void)
 	pmm_stats(&total, &used, &free_after);
 	KASSERT_EQ(free_after, free_before);
 
+	/* A page takes one frame, and starts it. */
+	big = kmalloc(PMM_FRAME_SIZE);
+	KASSERT(big != NULL);
+	if (big)
+	{
+		KASSERT_EQ((uintptr_t)big % PMM_FRAME_SIZE, 0);
+		KASSERT_EQ(big[PMM_FRAME_SIZE - 1], 0);
+		memset(big, 0xa5, PMM_FRAME_SIZE);
+		pmm_stats(&total, &used, &free_after);
+		KASSERT_EQ(free_after, free_before - 1);
+		kfree(big);
+	}
+	pmm_stats(&total, &used, &free_after);
+	KASSERT_EQ(free_after, free_before);
+
 	mid = kcalloc(16, 4096);
 	KASSERT(mid != NULL);
 	if (mid)

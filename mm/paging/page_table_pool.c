@@ -18,7 +18,7 @@
 #define PAGE_TABLE_CACHE_FRAMES 16U
 
 /* A leaf, like pmm_lock: frames go back to the pmm with it dropped. */
-static ir0_spinlock_t cache_lock = IR0_SPINLOCK_INIT(IR0_LOCK_PMM);
+static ir0_spinlock_t cache_lock = IR0_SPINLOCK_INIT(IR0_LOCK_PMM_PCP);
 static uintptr_t cached_frames[PAGE_TABLE_CACHE_FRAMES];
 static size_t cached_count;
 static atomic_t reclaimer_state;

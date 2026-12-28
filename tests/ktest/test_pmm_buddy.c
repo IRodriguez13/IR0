@@ -34,6 +34,8 @@ void ktest_pmm_buddy_contract(void)
 	KASSERT_EQ(run & (BUDDY_HUGE_FRAMES * PMM_FRAME_SIZE - 1), 0);
 	for (i = 0; run && i < BUDDY_HUGE_FRAMES; i++)
 		pmm_free_frame(run + i * PMM_FRAME_SIZE);
+	/* The last ones wait on this CPU's list. */
+	pmm_drain_all();
 	again = pmm_alloc_frames(BUDDY_HUGE_FRAMES);
 	KASSERT_EQ(again, run);
 	for (i = 0; again && i < BUDDY_HUGE_FRAMES; i++)

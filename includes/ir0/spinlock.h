@@ -49,7 +49,8 @@ enum ir0_lock_level
 	IR0_LOCK_RQ = 50,		/* 5: rq->lock */
 	IR0_LOCK_RECLAIM = 60,		/* 6: swap_area_lock, reclaimer_lock */
 	IR0_LOCK_HEAP = 70,		/* 7: heap_lock */
-	IR0_LOCK_PMM = 71,		/* 7: pmm_lock, the page-table cache */
+	IR0_LOCK_PMM_PCP = 71,		/* 7: a CPU's free frames, the page-table cache */
+	IR0_LOCK_PMM = 72,		/* 7: pmm_lock */
 	IR0_LOCK_TIMER = 73,		/* 7: the timer queue, a leaf */
 	IR0_LOCK_TIMEKEEPING = 75,	/* 7: the timekeeper, a leaf the tick takes */
 	IR0_LOCK_RANDOM = 77,		/* 7: the random pool, a leaf */
