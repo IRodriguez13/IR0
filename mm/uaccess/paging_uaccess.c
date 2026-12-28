@@ -19,13 +19,22 @@
 #include <ir0/pmm.h>
 #include <ir0/mman.h>
 #include <ir0/mm_struct.h>
+#include <ir0/oom.h>
 #include <ir0/process.h>
+#include <ir0/signals.h>
 #include <ir0/vma.h>
 #include <string.h>
 #include <ir0/paging.h>
 #include <mm/paging/paging_internal.h>
 #include <mm/fault/page_fault_internal.h>
 #include "user_va.h"
+
+/*
+ * How often a copy tries again after it ran out of memory; each try waits
+ * at least a tick. The caller may hold a lock the task being killed for its
+ * memory needs to end, so the copy gives up in the end.
+ */
+#define UACCESS_OOM_TRIES 2000U
 
 /* Copy or zero user memory through the direct map of the mapped frames. */
 
@@ -122,7 +131,8 @@ static int uaccess_pte_ok(const uint64_t *pte, int write)
 /*
  * The frame of @page in @phys_out for a copy. A page the caller may access but
  * that is not there yet, or is shared copy-on-write, is faulted in as its own
- * access would (Linux fixup_user_fault()); that may wait for I/O.
+ * access would (Linux fixup_user_fault()); that may wait for I/O. -ENOMEM
+ * when there was no frame for it, -EFAULT when the access is not allowed.
  */
 static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 				     int write, uintptr_t *phys_out)
@@ -131,23 +141,24 @@ static int paging_resolve_user_page(address_space_root_t root, uintptr_t page,
 	uint64_t *pte;
 
 	if (!root || !phys_out)
-		return -1;
+		return -EFAULT;
 	pte = paging_get_pte(root, page);
 	if (!uaccess_pte_ok(pte, write))
 	{
 		if (cur && root == process_pgd(cur))
 		{
-			if (handle_mm_fault(cur, page,
-					    write ? PF_ACCESS_WRITE : 0) != PF_DONE)
-				return -1;
+			int result = handle_mm_fault(cur, page, write ? PF_ACCESS_WRITE : 0);
+
+			if (result != PF_DONE)
+				return result == PF_OOM ? -ENOMEM : -EFAULT;
 		}
 		else if (!write || paging_cow_unshare(root, page, 1) != 0)
 		{
-			return -1;
+			return -EFAULT;
 		}
 		pte = paging_get_pte(root, page);
 		if (!uaccess_pte_ok(pte, write))
-			return -1;
+			return -EFAULT;
 	}
 	*phys_out = paging_entry_pfn(*pte);
 	return 0;
@@ -165,11 +176,10 @@ static int uaccess_page_lock(mm_struct_t *mm, address_space_root_t root, uintptr
 	for (;;)
 	{
 		const uint64_t *pte;
+		int rc = paging_resolve_user_page(root, page, write, phys_out);
 
-		if (paging_resolve_user_page(root, page, write, phys_out) != 0)
-			return -1;
-		if (!mm)
-			return 0;
+		if (rc != 0 || !mm)
+			return rc;
 		mutex_lock(&mm->page_table_lock);
 		pte = paging_get_pte(root, page);
 		if (uaccess_pte_ok(pte, write) && paging_entry_pfn(*pte) == *phys_out)
@@ -178,10 +188,38 @@ static int uaccess_page_lock(mm_struct_t *mm, address_space_root_t root, uintptr
 	}
 }
 
-static void uaccess_page_unlock(mm_struct_t *mm)
+/*
+ * The frame of @page in @phys_out, to stay until uaccess_put_page(*@mm_out).
+ * With no memory for it, reclaim as the program's own access would, with
+ * mmap_lock released: the pages to free may be this task's.
+ */
+static int uaccess_get_page(address_space_root_t root, uintptr_t page, int write,
+			    uintptr_t *phys_out, mm_struct_t **mm_out)
+{
+	process_t *cur = process_get_current();
+	unsigned int tries;
+
+	for (tries = 0; tries < UACCESS_OOM_TRIES; tries++)
+	{
+		int rc;
+
+		*mm_out = uaccess_lock(root);
+		rc = uaccess_page_lock(*mm_out, root, page, write, phys_out);
+		if (rc == 0)
+			return 0;
+		uaccess_unlock(*mm_out);
+		if (rc != -ENOMEM || fatal_signal_pending(cur) ||
+		    oom_handle_alloc_failure(cur, "user copy") != 0)
+			break;
+	}
+	return -EFAULT;
+}
+
+static void uaccess_put_page(mm_struct_t *mm)
 {
 	if (mm)
 		mutex_unlock(&mm->page_table_lock);
+	uaccess_unlock(mm);
 }
 
 int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
@@ -202,20 +240,15 @@ int copy_to_user_mm(address_space_root_t root, uintptr_t dst, const void *src,
         size_t chunk;
         mm_struct_t *mm;
 
-        mm = uaccess_lock(root);
-        if (uaccess_page_lock(mm, root, page, 1, &phys) != 0)
-        {
-            uaccess_unlock(mm);
+        if (uaccess_get_page(root, page, 1, &phys, &mm) != 0)
             return -EFAULT;
-        }
         off = dst & (uintptr_t)PAGE_OFFSET_MASK;
         chunk = (size_t)(PAGE_SIZE_4KB - off);
         if (chunk > n)
             chunk = n;
 
         memcpy((char *)phys_to_virt(phys) + off, s, chunk);
-        uaccess_page_unlock(mm);
-        uaccess_unlock(mm);
+        uaccess_put_page(mm);
         dst += chunk;
         s += chunk;
         n -= chunk;
@@ -242,20 +275,15 @@ int copy_from_user_mm(address_space_root_t root, uintptr_t src, void *dst,
         size_t chunk;
         mm_struct_t *mm;
 
-        mm = uaccess_lock(root);
-        if (uaccess_page_lock(mm, root, page, 0, &phys) != 0)
-        {
-            uaccess_unlock(mm);
+        if (uaccess_get_page(root, page, 0, &phys, &mm) != 0)
             return -EFAULT;
-        }
         off = src & (uintptr_t)PAGE_OFFSET_MASK;
         chunk = (size_t)(PAGE_SIZE_4KB - off);
         if (chunk > n)
             chunk = n;
 
         memcpy(d, (const char *)phys_to_virt(phys) + off, chunk);
-        uaccess_page_unlock(mm);
-        uaccess_unlock(mm);
+        uaccess_put_page(mm);
         src += chunk;
         d += chunk;
         n -= chunk;
@@ -274,18 +302,13 @@ int cmpxchg_user_mm(address_space_root_t root, uintptr_t uaddr, uint32_t *old,
 	if (!root || (uaddr & (sizeof(*word) - 1)) ||
 	    !mm_user_va_ok(uaddr, sizeof(*word)))
 		return -EFAULT;
-	mm = uaccess_lock(root);
-	if (uaccess_page_lock(mm, root, uaddr & (uintptr_t)PAGE_FRAME_MASK, 1,
-			      &phys) != 0)
-	{
-		uaccess_unlock(mm);
+	if (uaccess_get_page(root, uaddr & (uintptr_t)PAGE_FRAME_MASK, 1, &phys,
+			     &mm) != 0)
 		return -EFAULT;
-	}
 	word = (uint32_t *)((char *)phys_to_virt(phys) +
 			    (uaddr & (uintptr_t)PAGE_OFFSET_MASK));
 	*old = cmpxchg(word, *old, new_value);
-	uaccess_page_unlock(mm);
-	uaccess_unlock(mm);
+	uaccess_put_page(mm);
 	return 0;
 }
 
@@ -304,20 +327,15 @@ int clear_user_mm(address_space_root_t root, uintptr_t dst, size_t n)
         size_t chunk;
         mm_struct_t *mm;
 
-        mm = uaccess_lock(root);
-        if (uaccess_page_lock(mm, root, page, 1, &phys) != 0)
-        {
-            uaccess_unlock(mm);
+        if (uaccess_get_page(root, page, 1, &phys, &mm) != 0)
             return -EFAULT;
-        }
         off = dst & (uintptr_t)PAGE_OFFSET_MASK;
         chunk = (size_t)(PAGE_SIZE_4KB - off);
         if (chunk > n)
             chunk = n;
 
         memset((char *)phys_to_virt(phys) + off, 0, chunk);
-        uaccess_page_unlock(mm);
-        uaccess_unlock(mm);
+        uaccess_put_page(mm);
         dst += chunk;
         n -= chunk;
     }
