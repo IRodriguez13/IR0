@@ -87,8 +87,8 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   `bdev_write()`, `<ir0/buffer.h>`), 4 KiB pages shared by the filesystems
   and `/dev/hd*`. A write stays in memory until `sync(2)`, `fsync(2)`,
   `umount(2)` or the `flusher` thread (5 s); a writer waits for the disk when
-  more than 1/32 of RAM is dirty. The cache takes up to 1/4 of RAM, leaves
-  1/8 free, and gives clean pages back to reclaim. Power off and reboot sync;
+  more than 1/32 of RAM is dirty. The cache takes the RAM nobody uses, down to
+  the last 1/64, and gives clean pages back to reclaim. Power off and reboot sync;
   a machine that stops dead loses the last seconds, as on Linux. Swap goes
   past the cache.
 

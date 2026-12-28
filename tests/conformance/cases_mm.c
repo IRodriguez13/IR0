@@ -1785,6 +1785,65 @@ static void overload_reap(long pid)
 	(void)rt_wait(pid, NULL, 0);
 }
 
+/*
+ * A disk that is read stays in the RAM nobody uses, all of it, and a program
+ * that wants that RAM gets it without a fork or a page fault failing.
+ */
+int mm_cache_uses_free_ram(void)
+{
+	const long chunk = 16 * PG;
+	const char *name = NULL;
+	struct sysinfo full;
+	struct sysinfo after;
+	long begin;
+	long worst = 0;
+	long bytes;
+	long held;
+	long page;
+	long fd;
+	long a;
+	long b;
+	long i;
+
+	if (!conf_guest)
+		return CONF_TCONF;
+	OK(page, map_anon(16, PROT_READ | PROT_WRITE));
+	fd = pressure_disk(&name, (unsigned char *)page);
+	if (fd < 0)
+		return CONF_TCONF;
+	/* Half of the RAM is a program's: the disk does not fit in the rest. */
+	EXPECT(S1(SYS_sysinfo, &full), 0);
+	held = (long)(full.totalram * full.mem_unit / 2) & ~(PG - 1);
+	OK(b, map_anon(held / PG, PROT_READ | PROT_WRITE));
+	for (i = 0; i < held; i += PG)
+		*(volatile char *)(b + i) = 1;
+	for (i = 0; S4(SYS_pread64, fd, page, chunk, i) == chunk; i += chunk)
+		;
+	EXPECT(S1(SYS_sysinfo, &full), 0);
+	rt_diag("total_kb=", (long)(full.totalram * full.mem_unit / 1024));
+	rt_diag("free_kb=", (long)(full.freeram * full.mem_unit / 1024));
+	rt_diag("cache_pages=", (long)full.bufferram);
+
+	bytes = (long)(full.totalram * full.mem_unit / 4) & ~(PG - 1);
+	OK(a, map_anon(bytes / PG, PROT_READ | PROT_WRITE));
+	for (i = 0; i < bytes; i += PG)
+	{
+		begin = rt_now_ms();
+		*(volatile char *)(a + i) = 1;
+		begin = rt_now_ms() - begin;
+		worst = begin > worst ? begin : worst;
+	}
+	rt_diag("worst_touch_ms=", worst);
+	EXPECT(S1(SYS_sysinfo, &after), 0);
+	EXPECT(S2(SYS_munmap, a, bytes), 0);
+	EXPECT(S2(SYS_munmap, b, held), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_munmap, page, chunk), 0);
+	CHECK(full.freeram <= full.totalram / 16);
+	CHECK(after.bufferram < full.bufferram);
+	return CONF_PASS;
+}
+
 static long own_oom_score(void)
 {
 	char buf[16];

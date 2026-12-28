@@ -33,9 +33,7 @@
 /* Reclaim leaves these, so that a disk can still be read without memory. */
 #define BUFFER_RESERVE	32U
 
-/* Shares of RAM: what the cache may take, must leave free, and keep dirty. */
-#define BUFFER_MAX_SHARE	4U
-#define BUFFER_FREE_SHARE	8U
+/* One page of RAM in this many may wait to be written. */
 #define BUFFER_DIRTY_SHARE	32U
 
 /* Old pages looked at to find one that is clean and idle. */
@@ -178,20 +176,10 @@ static void buffer_free(struct buffer *b)
 	kfree(b);
 }
 
-static int buffer_may_grow(void)
-{
-	size_t total;
-	size_t free;
-
-	pmm_stats(&total, NULL, &free);
-	return nr_buffers < total / BUFFER_MAX_SHARE &&
-	       free > total / BUFFER_FREE_SHARE;
-}
-
 /* A buffer on no list, new or the oldest one of the cache. */
 static struct buffer *buffer_alloc(void)
 {
-	struct buffer *b = buffer_may_grow() ? NULL : buffer_steal();
+	struct buffer *b = mm_cache_may_grow() ? NULL : buffer_steal();
 	uintptr_t phys;
 
 	if (b)

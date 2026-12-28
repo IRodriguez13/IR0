@@ -776,3 +776,4 @@ fs_tmpfs_many_mounts 400
 mm_overload_fork_waits 10900
 mm_oom_score_counts_swap 600
 smp_fs_scale 6000
+mm_cache_uses_free_ram 1500

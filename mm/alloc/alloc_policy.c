@@ -20,6 +20,8 @@
 #define MM_DIRECT_RECLAIM_ROUNDS 2U
 /* One frame in this many is kept for the kernel: 32 MiB of 4 GiB. */
 #define MM_RESERVE_SHARE 128U
+/* And a cache does not take the last of these: 64 MiB of 4 GiB. */
+#define MM_CACHE_FREE_SHARE 64U
 /* process_t memalloc_flags (Linux PF_MEMALLOC_NOIO, PF_MEMALLOC_NOFS). */
 #define MEMALLOC_NOIO 0x1U
 #define MEMALLOC_NOFS 0x2U
@@ -85,6 +87,15 @@ static int frames_at_reserve(void)
 
 	pmm_stats(&total, NULL, &free);
 	return free <= total / MM_RESERVE_SHARE;
+}
+
+int mm_cache_may_grow(void)
+{
+	size_t total;
+	size_t free;
+
+	pmm_stats(&total, NULL, &free);
+	return free > total / MM_CACHE_FREE_SHARE;
 }
 
 /* A frame after a bounded direct reclaim of what @gfp allows, or 0. */

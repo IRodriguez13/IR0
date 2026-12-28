@@ -22,3 +22,10 @@
  * the I/O that frees memory need some when programs have taken all the rest.
  */
 uintptr_t mm_alloc_frame(gfp_t gfp);
+
+/*
+ * Is there RAM nobody uses? A cache whose pages go back to reclaim takes a new
+ * one then, whatever it holds already, and reuses its oldest one otherwise
+ * (Linux's low watermark).
+ */
+int mm_cache_may_grow(void);
