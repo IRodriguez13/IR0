@@ -11,6 +11,7 @@
 
 #include "conf.h"
 
+#include <dirent.h>
 #include <elf.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -3015,6 +3016,194 @@ int smp_write_storm(void)
 		return CONF_PASS;
 	EXPECT(S1(SYS_chdir, "ram"), 0);
 	r = write_storm_in(stop);
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S2(SYS_umount2, "ram", 0), 0);
+	return r;
+}
+
+#define TREE_NAMES 6
+#define TREE_DEPTH 200 /* moves put directories in directories */
+
+/* Whether @r is 0 or what a race for the names of a tree can answer. */
+static int tree_race(long r)
+{
+	return r == 0 || r == -ENOENT || r == -EEXIST || r == -ENOTEMPTY ||
+	       r == -EISDIR || r == -ENOTDIR || r == -EINVAL;
+}
+
+/* "@dir/f@n" in @out. */
+static void tree_name(char *out, const char *dir, uint32_t n)
+{
+	while (*dir)
+		*out++ = *dir++;
+	*out++ = '/';
+	*out++ = 'f';
+	*out++ = (char)('0' + n);
+	*out = '\0';
+}
+
+/*
+ * One operation on names that every worker uses: files of several links and
+ * directories, that go from t0 to t1, one into the other, and back.
+ */
+static int tree_storm_op(uint32_t dice)
+{
+	static const char *const dirs[] = { "t0", "t1", "t0/a", "t1/a", "t1/a/b", "t0/b" };
+	char from[] = "t0/a/b/f0";
+	char to[] = "t0/a/b/f0";
+	const char *a = dirs[dice % TREE_NAMES];
+	const char *b = dirs[dice / 7 % TREE_NAMES];
+	long r;
+
+	tree_name(from, a, dice / 43 % 3);
+	tree_name(to, b, dice / 131 % 3);
+	switch (dice / 401 % 8)
+	{
+	case 0:
+	case 1:
+		r = S4(SYS_openat, AT_FDCWD, from, O_CREAT | O_EXCL | O_WRONLY, 0600);
+		if (r < 0)
+			return tree_race(r);
+		return S3(SYS_write, r, "tree", 4) == 4 && S1(SYS_close, r) == 0;
+	case 2:
+		return tree_race(S5(SYS_linkat, AT_FDCWD, from, AT_FDCWD, to, 0));
+	case 3:
+		return tree_race(S4(SYS_renameat, AT_FDCWD, from, AT_FDCWD, to));
+	case 4:
+		return tree_race(S3(SYS_unlinkat, AT_FDCWD, from, 0));
+	case 5:
+		return dice % TREE_NAMES < 2 ||
+		       tree_race(S3(SYS_mkdirat, AT_FDCWD, a, 0755));
+	case 6:
+		return dice % TREE_NAMES < 2 ||
+		       tree_race(S3(SYS_unlinkat, AT_FDCWD, a, AT_REMOVEDIR));
+	default:
+		return dice % TREE_NAMES < 2 || dice / 7 % TREE_NAMES < 2 ||
+		       tree_race(S4(SYS_renameat, AT_FDCWD, a, AT_FDCWD, b));
+	}
+}
+
+/*
+ * What is left in directory @fd is what its counts say, and goes. @depth keeps
+ * a tree that holds itself from being walked for ever.
+ */
+static int tree_storm_clear(long fd, int depth)
+{
+	char buf[512];
+	struct stat st;
+	unsigned int below = 0;
+	long n;
+	long pos;
+
+	if (depth > TREE_DEPTH || S2(SYS_fstat, fd, &st) != 0)
+		return 0;
+	/* From the start each time: removing moves what is behind. */
+	while (S3(SYS_lseek, fd, 0, SEEK_SET) == 0 &&
+	       (n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
+	{
+		int removed = 0;
+
+		for (pos = 0; pos < n; pos += ((struct dirent *)(buf + pos))->d_reclen)
+		{
+			const char *name = ((struct dirent *)(buf + pos))->d_name;
+			long child;
+
+			if (rt_streq(name, ".") || rt_streq(name, ".."))
+				continue;
+			removed = 1;
+			if (S3(SYS_unlinkat, fd, name, 0) == 0)
+				continue;
+			child = S4(SYS_openat, fd, name, O_RDONLY | O_DIRECTORY, 0);
+			if (child < 0 || !tree_storm_clear(child, depth + 1) ||
+			    S1(SYS_close, child) != 0 ||
+			    S3(SYS_unlinkat, fd, name, AT_REMOVEDIR) != 0)
+				return 0;
+			below++;
+		}
+		if (!removed)
+			return st.st_nlink == 2 + below;
+	}
+	return 0;
+}
+
+static int tree_storm_in(volatile int *stop)
+{
+	struct statfs before;
+	struct statfs after;
+	long pids[WRITERS + 1];
+	long end;
+	long fd;
+	int i;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	EXPECT(S1(SYS_chdir, "t"), 0);
+	EXPECT(S2(SYS_statfs, ".", &before), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t0", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t1", 0755), 0);
+	*stop = 0;
+	for (i = 0; i <= WRITERS; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			uint32_t dice = 7919u * (uint32_t)(i + 1);
+
+			while (!*stop)
+			{
+				dice = dice * 1103515245u + 12345u;
+				if (!tree_storm_op(dice >> 8))
+					rt_exit(2);
+			}
+			rt_exit(0);
+		}
+	}
+	end = rt_now_ms() + STORM_MS / 2;
+	while (rt_now_ms() < end)
+		S0(SYS_sched_yield);
+	*stop = 1;
+	for (i = 0; i <= WRITERS; i++)
+	{
+		int status = 0;
+
+		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(status, 0);
+	}
+	OK(fd, S4(SYS_openat, AT_FDCWD, ".", O_RDONLY | O_DIRECTORY, 0));
+	CHECK(tree_storm_clear(fd, 0));
+	EXPECT(S1(SYS_close, fd), 0);
+	/* Every inode and block came back, once. */
+	EXPECT(S2(SYS_statfs, ".", &after), 0);
+	EXPECT(after.f_ffree, before.f_ffree);
+	EXPECT(after.f_bfree, before.f_bfree);
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Names made, linked, moved and removed on several CPUs in the same tree, its
+ * directories too: no directory below itself, link counts that agree, and
+ * nothing lost or freed twice. On the root and on tmpfs.
+ */
+int smp_tree_storm(void)
+{
+	volatile int *stop;
+	long page;
+	int cpu[2];
+	int r;
+
+	if (!two_cpus(&cpu[0], &cpu[1]))
+		return CONF_TCONF;
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	stop = (volatile int *)page;
+	r = tree_storm_in(stop);
+	if (r != CONF_PASS)
+		return r;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ram", 0755), 0);
+	if (S5(SYS_mount, "none", "ram", "tmpfs", 0, 0) != 0)
+		return CONF_PASS;
+	EXPECT(S1(SYS_chdir, "ram"), 0);
+	r = tree_storm_in(stop);
 	EXPECT(S1(SYS_chdir, ".."), 0);
 	EXPECT(S2(SYS_umount2, "ram", 0), 0);
 	return r;
