@@ -21,6 +21,8 @@
 #define ATTR_MODE 0x1u
 #define ATTR_UID 0x2u
 #define ATTR_GID 0x4u
+#define ATTR_ATIME 0x10u
+#define ATTR_MTIME 0x20u
 
 struct vfs_dirent;
 struct inode;
@@ -30,6 +32,8 @@ struct iattr {
 	mode_t ia_mode;		/* permission bits; the file type stays */
 	uid_t ia_uid;
 	gid_t ia_gid;
+	struct timespec ia_atime;
+	struct timespec ia_mtime;
 };
 
 /*
@@ -59,8 +63,13 @@ struct iattr {
  * the same filesystem: what linkat(2) of an open file uses.
  * @setattr (optional, Linux inode_operations.setattr) changes what
  * @ia->ia_valid names and the change time, the caller having checked the
- * permission: what fchmod(2) and fchown(2) of an open file use, named or
- * not. NULL: they go through the path operations.
+ * permission: chmod(2), chown(2) and utimensat(2). -ENOSYS for what the
+ * filesystem cannot keep; NULL: it keeps none of them.
+ * @setxattr, @getxattr, @listxattr and @removexattr (optional, Linux inode
+ * xattr handlers) are the extended attributes; NULL: EOPNOTSUPP.
+ * @map_swap_extents (optional, Linux address_space_operations.swap_activate)
+ * says where on its disk, @dev, the blocks of a swap file are, with
+ * ir0_swap_extents_build(). NULL: no file is a swap area.
  * @open_fd (optional, Linux file_operations.open that brings its own f_op)
  * gives open(2) its descriptor, for a file whose open files are objects of
  * the filesystem (nsfs); the VFS checked the permission. Not under the
@@ -97,6 +106,14 @@ struct vfs_inode_ops {
 	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);
 	int (*link)(struct inode *inode, struct inode *dir, const char *name);
 	int (*setattr)(struct inode *inode, const struct iattr *ia);
+	int (*setxattr)(struct inode *inode, const char *name,
+			const void *value, size_t size, int flags);
+	ssize_t (*getxattr)(struct inode *inode, const char *name, void *value,
+			    size_t size);
+	ssize_t (*listxattr)(struct inode *inode, char *list, size_t size);
+	int (*removexattr)(struct inode *inode, const char *name);
+	int (*map_swap_extents)(struct inode *inode,
+				struct ir0_swap_extents *out, dev_t *dev);
 	int (*open_fd)(struct inode *inode, int flags);
 	int (*readdir)(struct inode *dir, struct vfs_dirent *entries, int max);
 	int (*create)(struct inode *dir, const char *name, mode_t mode);
@@ -193,29 +210,6 @@ struct vfs_ops {
 	 * Directory: -EISDIR. length > max file size: -EFBIG.
 	 */
 	int (*truncate)(const char *path, size_t length);
-	/*
-	 * utimensat(2) backend: set access/modification times.
-	 * times == NULL means "now" for both. Backends with a single on-disk
-	 * timestamp (MINIX v1) store the modification time and report it for
-	 * both st_atim and st_mtim.
-	 */
-	int (*utimens)(const char *path, const struct timespec times[2]);
-	/*
-	 * swapon(2) of a file: its disk, and where on it the blocks of the file
-	 * are, with ir0_swap_extents_build(). NULL: no file is a swap area.
-	 */
-	int (*map_swap_extents)(const char *path, struct ir0_swap_extents *out,
-				dev_t *dev);
-	/*
-	 * Extended attributes (Linux inode xattr handlers). NULL: the
-	 * syscalls return EOPNOTSUPP on this filesystem.
-	 */
-	int (*setxattr)(const char *path, const char *name, const void *value,
-			size_t size, int flags);
-	ssize_t (*getxattr)(const char *path, const char *name, void *value,
-			    size_t size);
-	ssize_t (*listxattr)(const char *path, char *list, size_t size);
-	int (*removexattr)(const char *path, const char *name);
 	/* Inode-addressed operations, or NULL (files are named by path). */
 	const struct vfs_inode_ops *iops;
 };

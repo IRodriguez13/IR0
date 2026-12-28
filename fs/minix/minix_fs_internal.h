@@ -86,7 +86,9 @@ int minix_fs_read_file_wrapper(const char *path, void *buf, size_t count,
                                size_t *read_count, off_t offset);
 int minix_fs_write_file_wrapper(const char *path, const void *buf, size_t count,
                                 size_t *written_count, off_t offset);
-int minix_fs_chmod(const char *path, mode_t mode);
+int minix_isetattr(struct inode *inode, const struct iattr *ia);
+int minix_imap_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
+			    dev_t *dev);
 
 /* Inode-addressed operations (vfs_inode_ops), minix_fs.c owns the table. */
 extern struct super_block *minix_sb;
@@ -98,4 +100,3 @@ int minix_write_ino(ino_t ino, const void *buf, size_t count,
 int minix_truncate_ino(ino_t ino, size_t length);
 void minix_evict_ino(ino_t ino);
 int minix_inode_release(uint16_t inode_num, minix_inode_t *inode);
-int minix_fs_utimens(const char *path, const struct timespec times[2]);

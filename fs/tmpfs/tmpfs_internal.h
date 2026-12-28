@@ -128,13 +128,6 @@ static inline void tmpfs_xattrs_free(struct tmpfs_xattr **list)
     }
 }
 
-static inline struct tmpfs_xattr **tmpfs_xattr_slot(tmpfs_inode_t *inode)
-{
-    if (inode->file)
-        return &inode->file->xattrs;
-    return &inode->xattrs;
-}
-
 static inline struct tmpfs_xattr *tmpfs_xattr_find(struct tmpfs_xattr *list,
                                            const char *name)
 {
@@ -156,12 +149,6 @@ static inline void tmpfs_acl_chmod_list(struct tmpfs_xattr **list, mode_t mode)
     if (x)
         (void)posix_acl_chmod_masq(x->value, x->size, mode);
 }
-
-static inline void tmpfs_acl_chmod(tmpfs_inode_t *inode, mode_t mode)
-{
-    tmpfs_acl_chmod_list(tmpfs_xattr_slot(inode), mode);
-}
-
 
 #define TMPFS_FILE_BUCKETS 64
 extern tmpfs_data_t *tmpfs_instances[TMPFS_MAX_DIRS];
@@ -201,13 +188,6 @@ int tmpfs_memparse(const char *val, uint64_t *out);
 int tmpfs_parse_one(tmpfs_data_t *tmpfs, const char *key, const char *val);
 int tmpfs_parse_options(const char *dir, const char *data);
 int tmpfs_umount(const char *dir_name);
-int tmpfs_utimens(const char *path, const struct timespec times[2]);
-int tmpfs_setxattr(const char *path, const char *name, const void *value,
-			  size_t size, int flags);
-ssize_t tmpfs_getxattr(const char *path, const char *name, void *value,
-			      size_t size);
-ssize_t tmpfs_listxattr(const char *path, char *list, size_t size);
-int tmpfs_removexattr(const char *path, const char *name);
 tmpfs_inode_t *tmpfs_find_inode(const char *path);
 void tmpfs_file_stat(const tmpfs_file_t *file, stat_t *buf);
 void tmpfs_node_stat(const tmpfs_inode_t *inode, stat_t *buf);
@@ -228,16 +208,6 @@ int tmpfs_link(const char *oldpath, const char *newpath);
 int tmpfs_unlink(const char *path);
 int tmpfs_rename(const char *oldpath, const char *newpath);
 int tmpfs_rmdir(const char *path);
-int tmpfs_utimens(const char *path, const struct timespec times[2]);
-int tmpfs_acl_apply(tmpfs_inode_t *inode, const char *name,
-                           const void *value, size_t size);
-int tmpfs_setxattr(const char *path, const char *name, const void *value,
-                          size_t size, int flags);
-ssize_t tmpfs_getxattr(const char *path, const char *name, void *value,
-			      size_t size);
-ssize_t tmpfs_listxattr(const char *path, char *list, size_t size);
-int tmpfs_removexattr(const char *path, const char *name);
-int tmpfs_chown(const char *path, uid_t owner, gid_t group);
 void tmpfs_file_truncate(tmpfs_file_t *file, size_t length);
 int tmpfs_truncate(const char *path, size_t length);
 int tmpfs_istat(struct inode *inode, stat_t *buf);
@@ -254,9 +224,13 @@ int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st);
 int tmpfs_ilink(struct inode *inode, struct inode *dir,
                        const char *name);
 int tmpfs_fill_super(struct super_block *vsb, const char *dir);
-void tmpfs_apply_attr(uint16_t *mode, uint32_t *uid, uint32_t *gid,
-                             struct tmpfs_times *times, const struct iattr *ia);
 int tmpfs_isetattr(struct inode *inode, const struct iattr *ia);
+int tmpfs_isetxattr(struct inode *inode, const char *name, const void *value,
+                    size_t size, int flags);
+ssize_t tmpfs_igetxattr(struct inode *inode, const char *name, void *value,
+                        size_t size);
+ssize_t tmpfs_ilistxattr(struct inode *inode, char *list, size_t size);
+int tmpfs_iremovexattr(struct inode *inode, const char *name);
 int devpts_statfs(const char *path, struct ir0_statfs *buf);
 int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
 			  int max_entries);

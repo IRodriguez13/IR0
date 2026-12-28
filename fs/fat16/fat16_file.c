@@ -291,21 +291,6 @@ int fat16_disk_read(const char *path, void *buf, size_t count, size_t *bytes_rea
 	return fat16_read_file(v, &ref.de, buf, count, bytes_read, offset);
 }
 
-int fat16_disk_chown(const char *path, uid_t owner, gid_t group)
-{
-	(void)path;
-	(void)owner;
-	(void)group;
-	return 0;
-}
-
-int fat16_disk_chmod(const char *path, mode_t mode)
-{
-	(void)path;
-	(void)mode;
-	return 0;
-}
-
 int fat16_disk_write(const char *path, const void *buf, size_t count,
 		     size_t *bytes_written, off_t offset)
 {

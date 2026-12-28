@@ -245,7 +245,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
                 ret = vfs_ops_create(ops, path, mode & 07777);
         }
         if (ret == 0)
-            ret = vfs_init_owner(ops, path);
+            ret = vfs_init_owner(path);
         if (ret != 0)
             return ret;
         if (DEBUG_VFS)

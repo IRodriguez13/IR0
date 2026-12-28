@@ -289,7 +289,6 @@ int tmpfs_fill_super(struct super_block *vsb, const char *dir)
     return 0;
 }
 
-/* What @ia names, and the change time (Linux shmem_setattr()). */
 int tmpfs_statfs(const char *path, struct ir0_statfs *buf)
 {
     tmpfs_data_t *tmpfs;

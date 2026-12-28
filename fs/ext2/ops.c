@@ -89,6 +89,15 @@ int ext2_isetattr(struct inode *inode, const struct iattr *ia)
 	return ret != 0 ? ret : ext2_setattr_ino(v, (uint32_t)inode->i_ino, &disk, ia);
 }
 
+static int ext2_imap_swap_extents(struct inode *inode,
+				  struct ir0_swap_extents *out, dev_t *dev)
+{
+	struct ext2_vol *v = ext2_vol_of(inode);
+
+	*dev = v->dev;
+	return ext2_swap_extents(v, (uint32_t)inode->i_ino, out);
+}
+
 int ext2_ireaddir(struct inode *dir, struct vfs_dirent *entries, int max)
 {
 	return ext2_dir_list(ext2_vol_of(dir), (uint32_t)dir->i_ino, entries, max);
@@ -158,6 +167,7 @@ const struct vfs_inode_ops ext2_inode_ops = {
 	.tmpfile = ext2_itmpfile,
 	.link = ext2_ilink,
 	.setattr = ext2_isetattr,
+	.map_swap_extents = ext2_imap_swap_extents,
 	.readdir = ext2_ireaddir,
 	.create = ext2_icreate,
 	.mkdir = ext2_imkdir,

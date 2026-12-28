@@ -398,43 +398,6 @@ void vfs_pagecache_unlock(void)
 	vfs_fs_op_release();
 }
 
-int vfs_ops_chown(struct vfs_ops *ops, const char *path, uid_t owner,
-		  gid_t group)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->chown(backend, owner, group);
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_change(path, NULL, IN_ATTRIB);
-	return ret;
-}
-
-int vfs_ops_chmod(struct vfs_ops *ops, const char *path, mode_t mode)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->chmod(backend, mode);
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_change(path, NULL, IN_ATTRIB);
-	return ret;
-}
-
 int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
 		     struct inode **cached)
 {
@@ -455,25 +418,6 @@ int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
 	vfs_fs_op_release();
 	if (ret == 0)
 		fsnotify_change(path, *cached, IN_MODIFY);
-	return ret;
-}
-
-int vfs_ops_utimens(struct vfs_ops *ops, const char *path,
-		    const struct timespec times[2])
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->utimens(backend, times);
-	vfs_fs_op_release();
-	if (ret == 0)
-		fsnotify_change(path, NULL, IN_ATTRIB);
 	return ret;
 }
 
@@ -606,27 +550,27 @@ int vfs_parent_dir(const char *path, char *out, size_t out_sz)
  * a new directory inherits S_ISGID; a group-executable S_ISGID file made
  * by a caller outside that group, without CAP_FSETID, loses S_ISGID.
  */
-int vfs_init_owner(struct vfs_ops *ops, const char *path)
+int vfs_init_owner(const char *path)
 {
     const struct ir0_task_cred *cred = ir0_current_cred();
     char *parent __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!parent)
         return -ENOMEM;
+    struct iattr ia = { 0 };
     stat_t dir;
     stat_t st;
     mode_t mode;
     mode_t want;
     int ret;
 
-    if (!ops || !cred || vfs_parent_dir(path, parent, VFS_PATH_MAX) != 0 ||
+    if (!cred || vfs_parent_dir(path, parent, VFS_PATH_MAX) != 0 ||
         vfs_stat(parent, &dir) != 0 || !(dir.st_mode & S_ISGID) ||
         vfs_stat(path, &st) != 0)
         return 0;
-    if (st.st_gid != dir.st_gid && ops->chown)
+    if (st.st_gid != dir.st_gid)
     {
-        ret = vfs_ops_chown(ops, path, (uid_t)-1, dir.st_gid);
-        if (ret != 0)
-            return ret;
+        ia.ia_valid |= ATTR_GID;
+        ia.ia_gid = dir.st_gid;
     }
     mode = st.st_mode & 07777;
     want = mode;
@@ -635,9 +579,14 @@ int vfs_init_owner(struct vfs_ops *ops, const char *path)
     else if ((mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP) &&
              !in_group_or_capable(cred, dir.st_gid))
         want &= ~(mode_t)S_ISGID;
-    if (want != mode && ops->chmod)
-        return vfs_ops_chmod(ops, path, want);
-    return 0;
+    if (want != mode)
+    {
+        ia.ia_valid |= ATTR_MODE;
+        ia.ia_mode = want;
+    }
+    ret = ia.ia_valid ? vfs_setattr(path, &ia) : 0;
+    /* A filesystem without owners has nothing to inherit. */
+    return ret == -ENOSYS ? 0 : ret;
 }
 
 /**
@@ -666,15 +615,12 @@ int vfs_lookup_parent(const char *path, char *out, size_t out_sz)
 int vfs_map_swap_extents(const char *path, struct ir0_swap_extents *out,
 			 dev_t *dev)
 {
-	vfs_op_t op __free(vfs_op) = vfs_op_begin();
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = vfs_ops_for_path(path);
-	int ret;
+	struct inode *inode;
+	int ret = vfs_lookup_inode(path, &inode);
 
-	if (!backend)
-		return -ENOMEM;
-	if (!ops || !ops->map_swap_extents)
-		return -EINVAL;
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	return ret == 0 ? ops->map_swap_extents(backend, out, dev) : ret;
+	if (ret != 0)
+		return ret;
+	ret = inode_map_swap_extents(inode, out, dev);
+	iput(inode);
+	return ret;
 }

@@ -166,6 +166,13 @@ void fat16_irelease(struct inode *inode)
 	inode->i_private = NULL;
 }
 
+/* FAT keeps no owner and no mode: a change is taken and forgotten. */
+static int fat16_isetattr(struct inode *inode, const struct iattr *ia)
+{
+	(void)inode;
+	return ia->ia_valid & (ATTR_ATIME | ATTR_MTIME) ? -ENOSYS : 0;
+}
+
 const struct vfs_inode_ops fat16_inode_ops = {
 	.lookup = fat16_ilookup,
 	.open_inode = fat16_iopen,
@@ -180,4 +187,5 @@ const struct vfs_inode_ops fat16_inode_ops = {
 	.mkdir = fat16_imkdir,
 	.unlink = fat16_iunlink,
 	.rmdir = fat16_irmdir,
+	.setattr = fat16_isetattr,
 };

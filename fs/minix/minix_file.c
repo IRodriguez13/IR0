@@ -1127,16 +1127,17 @@ static int minix_swap_lba(void *ctx, uint64_t index, uint64_t *lba)
 	return ret;
 }
 
-int minix_map_swap_extents(const char *path, struct ir0_swap_extents *out,
-			   dev_t *dev)
+int minix_imap_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
+			    dev_t *dev)
 {
 	struct minix_swap_file file;
 	struct ir0_swap_file map = {
 		.lba = minix_swap_lba, .ctx = &file, .block_sectors = 2
 	};
 
-	if (minix_lookup(path, &file.inode, &file.ino) != 0)
-		return -ENOENT;
+	if (minix_read_inode((uint32_t)inode->i_ino, &file.inode) != 0)
+		return -EIO;
+	file.ino = (uint16_t)inode->i_ino;
 	if ((file.inode.i_mode & MINIX_IFMT) != MINIX_IFREG)
 		return -EINVAL;
 	*dev = minix_backing_dev();

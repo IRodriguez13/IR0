@@ -112,9 +112,6 @@ int vfs_ops_readlink(struct vfs_ops *ops, const char *path, char *buf,
 		     size_t buflen);
 int vfs_ops_rename(struct vfs_ops *ops, const char *oldpath,
 		   const char *newpath);
-int vfs_ops_chown(struct vfs_ops *ops, const char *path, uid_t owner,
-		  gid_t group);
-int vfs_ops_chmod(struct vfs_ops *ops, const char *path, mode_t mode);
 /* @cached: the inode, with a reference, when its file is mapped; else NULL. */
 int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
 		     struct inode **cached);
@@ -123,15 +120,15 @@ int vfs_ops_truncate(struct vfs_ops *ops, const char *path, size_t length,
  * passes @cached to filemap_unmap_truncated() and drops it.
  */
 int vfs_truncate_file(const char *path, size_t length, struct inode **cached);
-int vfs_ops_utimens(struct vfs_ops *ops, const char *path,
-		    const struct timespec times[2]);
+/* Change what @ia names of the file @path, a symlink itself, and say so. */
+int vfs_setattr(const char *path, const struct iattr *ia);
 
 /* Path helpers (vfs.c). */
 int vfs_validate_path(const char *path);
 struct vfs_ops *vfs_ops_for_path(const char *path);
 int vfs_parent_dir(const char *path, char *out, size_t out_sz);
 /* Linux inode_init_owner() for the entry just created at @path. */
-int vfs_init_owner(struct vfs_ops *ops, const char *path);
+int vfs_init_owner(const char *path);
 int vfs_lookup_parent(const char *path, char *out, size_t out_sz);
 
 /*

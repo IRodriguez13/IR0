@@ -236,13 +236,6 @@ struct vfs_ops tmpfs_fs_ops = {
     .readdir = tmpfs_readdir,
     .read    = tmpfs_read_file,
     .write   = tmpfs_write_file,
-    .chown   = tmpfs_chown,
-    .chmod   = tmpfs_chmod,
-    .utimens = tmpfs_utimens,
-    .setxattr = tmpfs_setxattr,
-    .getxattr = tmpfs_getxattr,
-    .listxattr = tmpfs_listxattr,
-    .removexattr = tmpfs_removexattr,
     .truncate = tmpfs_truncate,
     .iops    = &tmpfs_inode_ops,
 };
@@ -680,9 +673,6 @@ int tmpfs_rmdir(const char *path)
     return 0;
 }
 
-/*
- * tmpfs_chmod - Replace permission bits; keep file type bits in st_mode.
- */
 int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
 			  int max_entries)
 {

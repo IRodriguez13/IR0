@@ -668,7 +668,7 @@ int vfs_mkdir(const char *path, int mode)
                 return ret;
             vfs_dcache_invalidate(path);
             fsnotify_create(path);
-            return vfs_init_owner(ops, path);
+            return vfs_init_owner(path);
         }
     }
     if (!ops->mkdir)
@@ -676,7 +676,7 @@ int vfs_mkdir(const char *path, int mode)
     ret = vfs_ops_mkdir(ops, path, (mode_t)mode);
     if (ret != 0)
         return ret;
-    return vfs_init_owner(ops, path);
+    return vfs_init_owner(path);
 }
 
 /*
@@ -976,7 +976,7 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
                 return ret;
             vfs_dcache_invalidate(path);
             fsnotify_create(path);
-            return vfs_init_owner(ops, path);
+            return vfs_init_owner(path);
         }
     }
     /* Linux vfs_mknod(): a filesystem without mknod is EPERM. */
@@ -985,12 +985,16 @@ int vfs_mknod(const char *path, mode_t mode, dev_t rdev)
     ret = vfs_ops_mknod(ops, path, mode, rdev);
     if (ret != 0)
         return ret;
-    return vfs_init_owner(ops, path);
+    return vfs_init_owner(path);
 }
 
 int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
                    gid_t gid)
 {
+    const struct iattr ia = {
+        .ia_valid = ATTR_MODE | ATTR_UID | ATTR_GID,
+        .ia_mode = mode & 07777, .ia_uid = uid, .ia_gid = gid
+    };
     struct vfs_ops *ops;
     stat_t st;
     int ret;
@@ -1009,10 +1013,8 @@ int vfs_kern_mknod(const char *path, mode_t mode, dev_t rdev, uid_t uid,
         ret = ops->mkdir ? vfs_ops_mkdir(ops, path, mode & 07777) : -EPERM;
     else
         ret = ops->mknod ? vfs_ops_mknod(ops, path, mode, rdev) : -EPERM;
-    if (ret == 0 && ops->chmod)
-        ret = vfs_ops_chmod(ops, path, mode & 07777);
-    if (ret == 0 && ops->chown)
-        ret = vfs_ops_chown(ops, path, uid, gid);
+    if (ret == 0)
+        ret = vfs_setattr(path, &ia);
     vfs_fs_op_release();
     return ret;
 }
@@ -1465,95 +1467,30 @@ static int chmod_prepare(const struct ir0_task_cred *cred, const stat_t *st,
     return 0;
 }
 
-int vfs_chown(const char *path, uid_t owner, gid_t group)
+int vfs_setattr(const char *path, const struct iattr *ia)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!rpath)
-        return -ENOMEM;
+    struct inode *inode;
+    int ret = vfs_lookup_inode(path, &inode);
 
-    if (!path) return -EINVAL;
-    int ret = vfs_validate_path(path);
-    if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
-    path = rpath;
-    const struct ir0_task_cred *cred = ir0_current_cred();
-    if (!cred)
-        return -ESRCH;
-
-    stat_t st;
-    ret = vfs_stat(path, &st);
     if (ret != 0)
         return ret;
-    ret = chown_permitted(cred, &st, owner, group);
-    if (ret != 0)
-        return ret;
-
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops || !ops->chown)
-        return -ENOSYS;
-    ret = vfs_ops_chown(ops, path, owner, group);
-    if (ret != 0 || S_ISDIR(st.st_mode) || !ops->chmod)
-        return ret;
-
-    mode_t kept = chown_kept_mode(cred, &st);
-    if (kept != (st.st_mode & 07777))
-        ret = vfs_ops_chmod(ops, path, kept);
+    ret = inode_setattr(inode, ia);
+    iput(inode);
+    if (ret == 0)
+        fsnotify_change(path, NULL, IN_ATTRIB);
     return ret;
 }
 
-int vfs_chmod(const char *path, mode_t mode)
+static int chown_inode(struct inode *inode, uid_t owner, gid_t group)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!rpath)
-        return -ENOMEM;
-
-    if (!path)
-        return -EINVAL;
-    int ret = vfs_validate_path(path);
-    if (ret != 0)
-        return ret;
-    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
-    path = rpath;
-    if (!ir0_current_cred())
-        return -ESRCH;
-
-    stat_t st;
-    ret = vfs_stat(path, &st);
-    if (ret != 0)
-        return ret;
-    ret = chmod_prepare(ir0_current_cred(), &st, &mode);
-    if (ret != 0)
-        return ret;
-
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops || !ops->chmod)
-        return -ENOSYS;
-    return vfs_ops_chmod(ops, path, mode);
-}
-
-/* Whether @f changes its attributes through its inode. */
-static bool file_setattr_by_inode(const struct vfs_file *f)
-{
-    return f->inode && f->inode->i_sb->s_op->iops->setattr;
-}
-
-int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
-{
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     const struct ir0_task_cred *cred = ir0_current_cred();
     struct iattr ia = { 0 };
     stat_t st;
     int ret;
 
-    if (!f)
-        return -EBADF;
-    if (!file_setattr_by_inode(f))
-        return vfs_chown(f->path, owner, group);
     if (!cred)
         return -ESRCH;
-    ret = inode_stat(f->inode, &st);
+    ret = inode_stat(inode, &st);
     if (ret == 0)
         ret = chown_permitted(cred, &st, owner, group);
     if (ret != 0)
@@ -1574,29 +1511,90 @@ int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
         if (ia.ia_mode != (st.st_mode & 07777))
             ia.ia_valid |= ATTR_MODE;
     }
-    return inode_setattr(f->inode, &ia);
+    return inode_setattr(inode, &ia);
 }
 
-int vfs_fchmod(struct vfs_file *f, mode_t mode)
+static int chmod_inode(struct inode *inode, mode_t mode)
 {
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct iattr ia = { .ia_valid = ATTR_MODE };
     stat_t st;
     int ret;
 
-    if (!f)
-        return -EBADF;
-    if (!file_setattr_by_inode(f))
-        return vfs_chmod(f->path, mode);
     if (!ir0_current_cred())
         return -ESRCH;
-    ret = inode_stat(f->inode, &st);
+    ret = inode_stat(inode, &st);
     if (ret == 0)
         ret = chmod_prepare(ir0_current_cred(), &st, &mode);
     if (ret != 0)
         return ret;
     ia.ia_mode = mode & 07777;
-    return inode_setattr(f->inode, &ia);
+    return inode_setattr(inode, &ia);
+}
+
+/* The inode @path names, a symlink itself, with a reference. */
+static int inode_at(const char *path, struct inode **out)
+{
+    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
+    int ret;
+
+    if (!rpath)
+        return -ENOMEM;
+    if (!path)
+        return -EINVAL;
+    ret = vfs_validate_path(path);
+    if (ret != 0)
+        return ret;
+    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
+    return vfs_lookup_inode(rpath, out);
+}
+
+int vfs_chown(const char *path, uid_t owner, gid_t group)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    struct inode *inode;
+    int ret = inode_at(path, &inode);
+
+    if (ret != 0)
+        return ret;
+    ret = chown_inode(inode, owner, group);
+    iput(inode);
+    if (ret == 0)
+        fsnotify_change(path, NULL, IN_ATTRIB);
+    return ret;
+}
+
+int vfs_chmod(const char *path, mode_t mode)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+    struct inode *inode;
+    int ret = inode_at(path, &inode);
+
+    if (ret != 0)
+        return ret;
+    ret = chmod_inode(inode, mode);
+    iput(inode);
+    if (ret == 0)
+        fsnotify_change(path, NULL, IN_ATTRIB);
+    return ret;
+}
+
+int vfs_fchown(struct vfs_file *f, uid_t owner, gid_t group)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+
+    if (!f)
+        return -EBADF;
+    return f->inode ? chown_inode(f->inode, owner, group)
+                    : vfs_chown(f->path, owner, group);
+}
+
+int vfs_fchmod(struct vfs_file *f, mode_t mode)
+{
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
+
+    if (!f)
+        return -EBADF;
+    return f->inode ? chmod_inode(f->inode, mode) : vfs_chmod(f->path, mode);
 }
 
 int vfs_truncate_file(const char *path, size_t length, struct inode **cached)
@@ -1663,63 +1661,63 @@ static int utimens_permitted(const struct ir0_task_cred *cred,
     return generic_permission(cred, st, ACCESS_WRITE);
 }
 
+/* What @times asks of an inode at @st; *@now: both are the current time. */
+static int utimens_attr(const struct timespec times[2], struct iattr *ia,
+                        bool *now)
+{
+    struct timespec *const set[2] = { &ia->ia_atime, &ia->ia_mtime };
+    const unsigned int attr[2] = { ATTR_ATIME, ATTR_MTIME };
+    int i;
+
+    *now = true;
+    for (i = 0; i < 2; i++)
+    {
+        long nsec = times ? times[i].tv_nsec : IR0_UTIME_NOW;
+
+        if (nsec == IR0_UTIME_NOW)
+        {
+            set[i]->tv_sec = clock_get_current_time();
+            ia->ia_valid |= attr[i];
+            continue;
+        }
+        *now = false;
+        if (nsec == IR0_UTIME_OMIT)
+            continue;
+        if (nsec < 0 || nsec >= 1000000000L)
+            return -EINVAL;
+        *set[i] = times[i];
+        ia->ia_valid |= attr[i];
+    }
+    return 0;
+}
+
 int vfs_utimens(const char *path, const struct timespec times[2])
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!rpath)
-        return -ENOMEM;
-    struct vfs_ops *ops;
-    struct timespec set[2];
+    const struct ir0_task_cred *cred = ir0_current_cred();
+    struct iattr ia = { 0 };
+    struct inode *inode;
     stat_t st;
+    bool now;
+    int ret;
 
-    if (!path)
-        return -EINVAL;
-    if (!ir0_current_cred())
+    if (!cred)
         return -ESRCH;
-    if (vfs_validate_path(path) != 0)
-        return -EINVAL;
-    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
-    path = rpath;
-    /* ENOTDIR for a file on the way, ENOENT for a missing name. */
-    int ret = vfs_stat(path, &st);
+    ret = inode_at(path, &inode);
     if (ret != 0)
         return ret;
-
-    ops = vfs_ops_for_path(path);
-    if (!ops || !ops->utimens)
-        return -ENOSYS;
-    if (times)
+    ret = utimens_attr(times, &ia, &now);
+    /* Linux vfs_utimes(): to keep both is to do nothing. */
+    if (ret == 0 && ia.ia_valid != 0)
     {
-        const time_t old[2] = { st.st_atime, st.st_mtime };
-        int i;
-
-        /* Linux vfs_utimes(): both now is a NULL @times, both kept is a no-op. */
-        if (times[0].tv_nsec == IR0_UTIME_OMIT &&
-            times[1].tv_nsec == IR0_UTIME_OMIT)
-            return 0;
-        for (i = 0; i < 2; i++)
-        {
-            set[i] = times[i];
-            if (times[i].tv_nsec == IR0_UTIME_NOW)
-                set[i].tv_sec = clock_get_current_time();
-            else if (times[i].tv_nsec == IR0_UTIME_OMIT)
-                set[i].tv_sec = old[i];
-            else if (times[i].tv_nsec < 0 || times[i].tv_nsec >= 1000000000L)
-                return -EINVAL;
-            else
-                continue;
-            set[i].tv_nsec = 0;
-        }
-        if (times[0].tv_nsec != IR0_UTIME_NOW ||
-            times[1].tv_nsec != IR0_UTIME_NOW)
-        {
-            ret = utimens_permitted(ir0_current_cred(), &st, false);
-            return ret != 0 ? ret : vfs_ops_utimens(ops, path, set);
-        }
+        ret = inode_stat(inode, &st);
+        if (ret == 0)
+            ret = utimens_permitted(cred, &st, now);
+        if (ret == 0)
+            ret = inode_setattr(inode, &ia);
+        if (ret == 0)
+            fsnotify_change(path, NULL, IN_ATTRIB);
     }
-    ret = utimens_permitted(ir0_current_cred(), &st, true);
-    if (ret != 0)
-        return ret;
-    return vfs_ops_utimens(ops, path, NULL);
+    iput(inode);
+    return ret;
 }

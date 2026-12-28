@@ -166,6 +166,16 @@ int inode_truncate(struct inode *inode, size_t length);
 int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len);
 /* iops->setattr under the fs-op lock; -ENOSYS when the backend has none. */
 int inode_setattr(struct inode *inode, const struct iattr *ia);
+/* The xattr hooks under the fs-op lock; -EOPNOTSUPP without them. */
+int inode_setxattr(struct inode *inode, const char *name, const void *value,
+		   size_t size, int flags);
+ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
+		       size_t size);
+ssize_t inode_listxattr(struct inode *inode, char *list, size_t size);
+int inode_removexattr(struct inode *inode, const char *name);
+/* iops->map_swap_extents under the fs-op lock; -EINVAL without it. */
+int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
+			   dev_t *dev);
 
 /*
  * Directory operations of the VFS facade. Each calls the inode hook under

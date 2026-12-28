@@ -107,7 +107,6 @@ int minix_fs_rmdir(const char *path);
 int minix_fs_stat(const char *pathname, stat_t *buf);
 /* Fill Linux-compatible statfs for the mounted MINIX volume (any @path). */
 int minix_fs_statfs(const char *path, struct ir0_statfs *buf);
-int minix_fs_chown(const char *path, uid_t owner, gid_t group);
 int minix_fs_link(const char *oldpath, const char *newpath);
 
 // Operaciones de inodes
@@ -127,8 +126,6 @@ uint16_t minix_fs_find_dir_entry(const minix_inode_t *dir_inode, const char *nam
 int minix_read_block(uint32_t block_num, void *buffer);
 int minix_write_block(uint32_t block_num, const void *buffer);
 dev_t minix_backing_dev(void);
-int minix_map_swap_extents(const char *path, struct ir0_swap_extents *out,
-			   dev_t *dev);
 
 // Operaciones de zonas
 uint32_t minix_alloc_zone(void);

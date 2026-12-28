@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: fs/minix/minix_meta.c
- * Description: MINIX metadata operations: stat/statfs/chmod/chown/utimens.
+ * Description: MINIX metadata operations: stat/statfs/setattr.
  */
 
 #include "minix_fs_internal.h"
@@ -138,75 +138,25 @@ int minix_fs_stat(const char *pathname, stat_t *buf)
 }
 
 /*
- * minix_fs_chown - Change file owner and group
- * @path: Path to file
- * @owner: New owner UID, or (uid_t)-1 to leave unchanged
- * @group: New group GID, or (gid_t)-1 to leave unchanged
- * Returns: 0 on success, negative on error
+ * vfs_inode_ops.setattr. A MINIX v1 inode keeps a single timestamp: the
+ * modification time wins, and stat() reports it for all three.
  */
-int minix_fs_chown(const char *path, uid_t owner, gid_t group)
-{
-  minix_inode_t inode_copy;
-  uint16_t inode_num;
-  int rc;
-
-  if (!ir0_current_cred())
-    return -ESRCH;
-
-  rc = minix_lookup(path, &inode_copy, &inode_num);
-  if (rc != 0)
-    return rc;
-
-  if (owner != (uid_t)-1)
-    inode_copy.i_uid = (uint16_t)owner;
-  if (group != (gid_t)-1)
-    inode_copy.i_gid = (uint8_t)group;
-
-  return minix_fs_write_inode(inode_num, &inode_copy);
-}
-
-/*
- * minix_fs_utimens - utimensat(2) backend.
- *
- * MINIX v1 inodes keep a single timestamp, so the modification time wins and
- * stat() reports it for atime, mtime and ctime alike.
- */
-int minix_fs_utimens(const char *path, const struct timespec times[2])
-{
-  minix_inode_t inode_copy;
-  uint16_t inode_num;
-  int rc;
-
-  if (!path)
-    return -EINVAL;
-
-  rc = minix_lookup(path, &inode_copy, &inode_num);
-  if (rc != 0)
-    return rc;
-
-  if (times)
-    inode_copy.i_time = (uint32_t)times[1].tv_sec;
-  else
-    inode_copy.i_time = minix_now_seconds();
-
-  return minix_fs_write_inode(inode_num, &inode_copy);
-}
-
-/*
- * minix_fs_chmod - VFS chmod: keep inode type bits, apply new permission mask.
- */
-int minix_fs_chmod(const char *path, mode_t mode)
+int minix_isetattr(struct inode *vfs_inode, const struct iattr *ia)
 {
 	minix_inode_t inode;
-	uint16_t inode_num;
-	int rc;
 
-	rc = minix_lookup(path, &inode, &inode_num);
-	if (rc != 0)
-		return rc;
-
-	inode.i_mode = (uint16_t)((inode.i_mode & (uint16_t)~07777) |
-				  ((uint16_t)mode & 07777));
-
-	return minix_fs_write_inode(inode_num, &inode);
+	if (vfs_inode->i_ino == 0 || vfs_inode->i_ino > UINT16_MAX)
+		return -EINVAL;
+	if (minix_read_inode((uint32_t)vfs_inode->i_ino, &inode) != 0)
+		return -EIO;
+	if (ia->ia_valid & ATTR_UID)
+		inode.i_uid = (uint16_t)ia->ia_uid;
+	if (ia->ia_valid & ATTR_GID)
+		inode.i_gid = (uint8_t)ia->ia_gid;
+	if (ia->ia_valid & ATTR_MODE)
+		inode.i_mode = (uint16_t)((inode.i_mode & (uint16_t)~07777) |
+					  ((uint16_t)ia->ia_mode & 07777));
+	if (ia->ia_valid & ATTR_MTIME)
+		inode.i_time = (uint32_t)ia->ia_mtime.tv_sec;
+	return minix_fs_write_inode((uint16_t)vfs_inode->i_ino, &inode);
 }

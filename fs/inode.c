@@ -477,22 +477,6 @@ int inode_truncate(struct inode *inode, size_t length)
 	return ret;
 }
 
-int inode_setattr(struct inode *inode, const struct iattr *ia)
-{
-	struct vfs_ops *fs;
-	int ret;
-
-	if (!inode || !ia)
-		return -EINVAL;
-	fs = inode->i_sb->s_op;
-	if (!fs->iops->setattr)
-		return -ENOSYS;
-	vfs_fs_op_acquire();
-	ret = fs->iops->setattr(inode, ia);
-	vfs_fs_op_release();
-	return ret;
-}
-
 int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 		       off_t offset, size_t *done)
 {
@@ -722,6 +706,27 @@ static int name_mknod(struct inode *dir, const char *name, mode_t mode,
 	return ret != 0 ? ret : ops->mknod(path, mode, rdev);
 }
 
+static int name_setattr(struct inode *inode, const struct iattr *ia)
+{
+	struct vfs_ops *ops = inode->i_sb->s_op;
+	const char *path = inode->i_private;
+	int ret = 0;
+
+	if (!path)
+		return -ENOENT;
+	if ((ia->ia_valid & (ATTR_ATIME | ATTR_MTIME)) ||
+	    ((ia->ia_valid & ATTR_MODE) && !ops->chmod) ||
+	    ((ia->ia_valid & (ATTR_UID | ATTR_GID)) && !ops->chown))
+		return -ENOSYS;
+	if (ia->ia_valid & (ATTR_UID | ATTR_GID))
+		ret = ops->chown(path,
+				 ia->ia_valid & ATTR_UID ? ia->ia_uid : (uid_t)-1,
+				 ia->ia_valid & ATTR_GID ? ia->ia_gid : (gid_t)-1);
+	if (ret == 0 && (ia->ia_valid & ATTR_MODE))
+		ret = ops->chmod(path, ia->ia_mode);
+	return ret;
+}
+
 const struct vfs_inode_ops simple_name_iops = {
 	.lookup = name_lookup,
 	.open_inode = name_open_inode,
@@ -736,26 +741,71 @@ const struct vfs_inode_ops simple_name_iops = {
 	.symlink = name_symlink,
 	.readlink = name_readlink,
 	.mknod = name_mknod,
+	.setattr = name_setattr,
 };
 
 /*
  * Call one inode hook. The fs-op lock is taken here, as inode_stat() does.
- * -ENOSYS means the filesystem has no such hook.
+ * @none: what to return when the filesystem has no such hook, -ENOSYS for
+ * the ones of a directory.
  */
-#define INODE_HOOK(inode, field, call)					\
+#define INODE_HOOK_OR(inode, field, call, none)				\
 	do {								\
 		const struct vfs_inode_ops *iops;			\
-		int ret;						\
+		__typeof__(call) ret;					\
 		if (!(inode) || !(inode)->i_sb || !(inode)->i_sb->s_op)	\
 			return -EINVAL;					\
 		iops = (inode)->i_sb->s_op->iops;			\
 		if (!iops || !iops->field)				\
-			return -ENOSYS;					\
+			return none;					\
 		vfs_fs_op_acquire();					\
 		ret = call;						\
 		vfs_fs_op_release();					\
 		return ret;						\
 	} while (0)
+#define INODE_HOOK(inode, field, call) \
+	INODE_HOOK_OR(inode, field, call, -ENOSYS)
+
+int inode_setattr(struct inode *inode, const struct iattr *ia)
+{
+	if (!ia)
+		return -EINVAL;
+	INODE_HOOK(inode, setattr, iops->setattr(inode, ia));
+}
+
+int inode_setxattr(struct inode *inode, const char *name, const void *value,
+		   size_t size, int flags)
+{
+	INODE_HOOK_OR(inode, setxattr,
+		      iops->setxattr(inode, name, value, size, flags),
+		      -EOPNOTSUPP);
+}
+
+ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
+		       size_t size)
+{
+	INODE_HOOK_OR(inode, getxattr, iops->getxattr(inode, name, value, size),
+		      -EOPNOTSUPP);
+}
+
+ssize_t inode_listxattr(struct inode *inode, char *list, size_t size)
+{
+	INODE_HOOK_OR(inode, listxattr, iops->listxattr(inode, list, size),
+		      -EOPNOTSUPP);
+}
+
+int inode_removexattr(struct inode *inode, const char *name)
+{
+	INODE_HOOK_OR(inode, removexattr, iops->removexattr(inode, name),
+		      -EOPNOTSUPP);
+}
+
+int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
+			   dev_t *dev)
+{
+	INODE_HOOK_OR(inode, map_swap_extents,
+		      iops->map_swap_extents(inode, out, dev), -EINVAL);
+}
 
 int inode_readdir(struct inode *dir, struct vfs_dirent *entries, int max)
 {

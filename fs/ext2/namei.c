@@ -440,52 +440,12 @@ int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino,
 	ext2_set_owner(inode, owner, group);
 	if (ia->ia_valid & ATTR_MODE)
 		inode->i_mode = (uint16_t)((inode->i_mode & S_IFMT) | (ia->ia_mode & 07777));
+	if (ia->ia_valid & ATTR_ATIME)
+		inode->i_atime = (uint32_t)ia->ia_atime.tv_sec;
+	if (ia->ia_valid & ATTR_MTIME)
+		inode->i_mtime = (uint32_t)ia->ia_mtime.tv_sec;
 	inode->i_ctime = ext2_now();
 	return ext2_write_inode(v, ino, inode);
-}
-
-static int ext2_chown(const char *path, uid_t owner, gid_t group)
-{
-	struct iattr ia = { .ia_uid = owner, .ia_gid = group };
-	struct ext2_inode inode;
-	struct ext2_vol *v;
-	uint32_t ino;
-	int ret = ext2_lookup_path(path, &v, &ino, &inode);
-
-	if (ret != 0)
-		return ret;
-	/* chown(2): -1 leaves that owner as it is. */
-	if (owner != (uid_t)-1)
-		ia.ia_valid |= ATTR_UID;
-	if (group != (gid_t)-1)
-		ia.ia_valid |= ATTR_GID;
-	return ext2_setattr_ino(v, ino, &inode, &ia);
-}
-
-static int ext2_chmod(const char *path, mode_t mode)
-{
-	struct iattr ia = { .ia_valid = ATTR_MODE, .ia_mode = mode };
-	struct ext2_inode inode;
-	struct ext2_vol *v;
-	uint32_t ino;
-	int ret = ext2_lookup_path(path, &v, &ino, &inode);
-
-	return ret != 0 ? ret : ext2_setattr_ino(v, ino, &inode, &ia);
-}
-
-static int ext2_utimens(const char *path, const struct timespec times[2])
-{
-	struct ext2_inode inode;
-	struct ext2_vol *v;
-	uint32_t ino;
-	int ret = ext2_lookup_path(path, &v, &ino, &inode);
-
-	if (ret != 0)
-		return ret;
-	inode.i_ctime = ext2_now();
-	inode.i_atime = times ? (uint32_t)times[0].tv_sec : inode.i_ctime;
-	inode.i_mtime = times ? (uint32_t)times[1].tv_sec : inode.i_ctime;
-	return ext2_write_inode(v, ino, &inode);
 }
 
 static int ext2_stat(const char *path, stat_t *st)
@@ -535,19 +495,6 @@ static int ext2_truncate(const char *path, size_t length)
 	return ret == 0 ? ext2_file_truncate(v, ino, length) : ret;
 }
 
-static int ext2_map_swap_extents(const char *path, struct ir0_swap_extents *out,
-				 dev_t *dev)
-{
-	struct ext2_vol *v;
-	uint32_t ino;
-	int ret = ext2_walk(path, &v, &ino, NULL);
-
-	if (ret != 0)
-		return ret;
-	*dev = v->dev;
-	return ext2_swap_extents(v, ino, out);
-}
-
 struct vfs_ops ext2_ops = {
 	.stat = ext2_stat,
 	.mkdir = ext2_mkdir,
@@ -559,13 +506,9 @@ struct vfs_ops ext2_ops = {
 	.mknod = ext2_mknod,
 	.symlink = ext2_symlink,
 	.readlink = ext2_readlink,
-	.chown = ext2_chown,
-	.chmod = ext2_chmod,
 	.readdir = ext2_readdir,
 	.read = ext2_read,
 	.write = ext2_write,
 	.truncate = ext2_truncate,
-	.utimens = ext2_utimens,
-	.map_swap_extents = ext2_map_swap_extents,
 	.iops = &ext2_inode_ops,
 };

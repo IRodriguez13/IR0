@@ -33,8 +33,6 @@ int fat16_disk_create(const char *path, mode_t mode);
 int fat16_disk_unlink(const char *path);
 int fat16_disk_rmdir(const char *path);
 int fat16_disk_link(const char *oldpath, const char *newpath);
-int fat16_disk_chown(const char *path, uid_t owner, gid_t group);
-int fat16_disk_chmod(const char *path, mode_t mode);
 int fat16_disk_write(const char *path, const void *buf, size_t count,
 		     size_t *bytes_written, off_t offset);
 int fat16_disk_truncate(const char *path, size_t length);

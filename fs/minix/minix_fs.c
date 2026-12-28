@@ -536,6 +536,8 @@ static const struct vfs_inode_ops minix_inode_ops = {
 	.symlink  = minix_isymlink,
 	.readlink = minix_ireadlink,
 	.mknod    = minix_imknod,
+	.setattr  = minix_isetattr,
+	.map_swap_extents = minix_imap_swap_extents,
 };
 
 static struct vfs_ops minix_fs_ops = {
@@ -553,10 +555,6 @@ static struct vfs_ops minix_fs_ops = {
 	.mknod   = minix_fs_mknod,
 	.symlink = minix_fs_symlink,
 	.readlink = minix_fs_readlink,
-	.chown   = minix_fs_chown,
-	.chmod   = minix_fs_chmod,
-	.utimens = minix_fs_utimens,
-	.map_swap_extents = minix_map_swap_extents,
 	.iops    = &minix_inode_ops,
 };
 

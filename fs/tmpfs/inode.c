@@ -273,27 +273,6 @@ int tmpfs_ilink(struct inode *inode, struct inode *dir,
     return 0;
 }
 
-int tmpfs_isetattr(struct inode *inode, const struct iattr *ia)
-{
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
-    tmpfs_inode_t *dir;
-
-    if (file)
-    {
-        tmpfs_apply_attr(&file->mode, &file->uid, &file->gid, &file->times, ia);
-        if (ia->ia_valid & ATTR_MODE)
-            tmpfs_acl_chmod_list(&file->xattrs, ia->ia_mode);
-        return 0;
-    }
-    dir = tmpfs_dir_by_ino(inode->i_sb->s_fs_info, inode->i_ino);
-    if (!dir)
-        return -ENOENT;
-    tmpfs_apply_attr(&dir->mode, &dir->uid, &dir->gid, &dir->times, ia);
-    if (ia->ia_valid & ATTR_MODE)
-        tmpfs_acl_chmod_list(&dir->xattrs, ia->ia_mode);
-    return 0;
-}
-
 const struct vfs_inode_ops tmpfs_inode_ops = {
     .lookup   = tmpfs_ilookup,
     .stat     = tmpfs_istat,
@@ -305,6 +284,10 @@ const struct vfs_inode_ops tmpfs_inode_ops = {
     .tmpfile  = tmpfs_itmpfile,
     .link     = tmpfs_ilink,
     .setattr  = tmpfs_isetattr,
+    .setxattr = tmpfs_isetxattr,
+    .getxattr = tmpfs_igetxattr,
+    .listxattr = tmpfs_ilistxattr,
+    .removexattr = tmpfs_iremovexattr,
     .readdir  = tmpfs_ireaddir,
     .create   = tmpfs_icreate,
     .mkdir    = tmpfs_imkdir,

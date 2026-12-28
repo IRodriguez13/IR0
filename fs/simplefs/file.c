@@ -169,49 +169,6 @@ int simplefs_write(const char *path, const void *buf, size_t count, size_t *byte
     return simplefs_write_entry(e, buf, count, bytes_written, offset);
 }
 
-int simplefs_chown(const char *path, uid_t owner, gid_t group)
-{
-    char name[SIMPLEFS_MAX_NAME_LEN + 1];
-    int at_root = 0;
-    int rc = 0;
-    simplefs_mount_t *mnt;
-    simplefs_entry_t *e;
-
-    mnt = simplefs_context_mount(path, name, &at_root, &rc);
-    if (!mnt)
-        return rc;
-    if (at_root)
-        return 0;
-
-    e = simplefs_find_entry(mnt->store, name);
-    if (!e)
-        return -ENOENT;
-    e->uid = owner;
-    e->gid = group;
-    return 0;
-}
-
-int simplefs_chmod(const char *path, mode_t mode)
-{
-    char name[SIMPLEFS_MAX_NAME_LEN + 1];
-    int at_root = 0;
-    int rc = 0;
-    simplefs_mount_t *mnt;
-    simplefs_entry_t *e;
-
-    mnt = simplefs_context_mount(path, name, &at_root, &rc);
-    if (!mnt)
-        return rc;
-    if (at_root)
-        return 0;
-
-    e = simplefs_find_entry(mnt->store, name);
-    if (!e)
-        return -ENOENT;
-    e->mode = (e->mode & ~0777) | (mode & 0777);
-    return 0;
-}
-
 int simplefs_truncate_entry(simplefs_entry_t *e, size_t length)
 {
     uint8_t *new_data = NULL;

@@ -630,7 +630,7 @@ void ktest_mount_tmpfs_contract(void)
 	KASSERT_EQ(sys_read((int)file_fd, readback, 5), 5);
 	sys_close((int)file_fd);
 	KASSERT(memcmp(readback, "alias", 5) == 0);
-	KASSERT_EQ(tmpfs_chmod("/mntkt/mount_alias.txt", 0600), 0);
+	KASSERT_EQ(vfs_chmod("/mntkt/mount_alias.txt", 0600), 0);
 	KASSERT_EQ(vfs_stat("/mntkt/mount_probe.txt", &original_st), 0);
 	KASSERT_EQ(original_st.st_mode & (mode_t)0777, (mode_t)0600);
 	KASSERT_EQ(sys_truncate("/mntkt/mount_alias.txt", 5), 0);

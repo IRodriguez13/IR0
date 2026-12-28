@@ -91,6 +91,24 @@ void simplefs_ievict(struct inode *inode)
         simplefs_entry_free(e);
 }
 
+static int simplefs_isetattr(struct inode *inode, const struct iattr *ia)
+{
+    simplefs_entry_t *e = simplefs_entry_by_ino(inode);
+
+    if (ia->ia_valid & (ATTR_ATIME | ATTR_MTIME))
+        return -ENOSYS;
+    /* The root keeps the owner and the mode it has. */
+    if (!e)
+        return inode->i_ino == 0 ? 0 : -ENOENT;
+    if (ia->ia_valid & ATTR_UID)
+        e->uid = ia->ia_uid;
+    if (ia->ia_valid & ATTR_GID)
+        e->gid = ia->ia_gid;
+    if (ia->ia_valid & ATTR_MODE)
+        e->mode = (e->mode & ~0777) | (ia->ia_mode & 0777);
+    return 0;
+}
+
 const struct vfs_inode_ops simplefs_inode_ops = {
     .lookup = simplefs_ilookup,
     .stat = simplefs_istat,
@@ -103,4 +121,5 @@ const struct vfs_inode_ops simplefs_inode_ops = {
     .mkdir = simplefs_imkdir,
     .unlink = simplefs_iunlink,
     .rmdir = simplefs_irmdir,
+    .setattr = simplefs_isetattr,
 };

@@ -93,8 +93,6 @@ int simplefs_read_entry(simplefs_entry_t *e, void *buf, size_t count, size_t *by
 int simplefs_read(const char *path, void *buf, size_t count, size_t *bytes_read, off_t offset);
 int simplefs_write_entry(simplefs_entry_t *e, const void *buf, size_t count, size_t *bytes_written, off_t offset);
 int simplefs_write(const char *path, const void *buf, size_t count, size_t *bytes_written, off_t offset);
-int simplefs_chown(const char *path, uid_t owner, gid_t group);
-int simplefs_chmod(const char *path, mode_t mode);
 int simplefs_truncate_entry(simplefs_entry_t *e, size_t length);
 int simplefs_truncate(const char *path, size_t length);
 simplefs_entry_t *simplefs_entry_by_ino(struct inode *inode);

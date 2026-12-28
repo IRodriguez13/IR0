@@ -212,6 +212,12 @@ int tmpfs_write_file(const char *path, const void *buf, size_t count, size_t *wr
     return tmpfs_file_write(file, buf, count, written_count, offset);
 }
 
+/*
+ * Set a regular file's length (Linux shmem_setattr()). A longer file reads
+ * zeros past the old end without allocating; a shorter one frees whole pages
+ * past the new end and zeroes the rest of the last page, so growing it again
+ * shows zeros.
+ */
 void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
 {
     if (length < file->size)

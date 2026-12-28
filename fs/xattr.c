@@ -16,6 +16,7 @@
 #include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
+#include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/path_user.h>
 #include <ir0/process.h>
@@ -92,81 +93,21 @@ static int xattr_may_read(const char *path, const char *name)
 	return inode_permission(path, cred, &st, ACCESS_READ);
 }
 
-static int vfs_setxattr_k(const char *path, const char *name,
-			  const void *value, size_t size, int flags)
-{
-	struct vfs_ops *ops = vfs_ops_for_path(path);
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	int ret;
-
-	if (!backend)
-		return -ENOMEM;
-	if (!ops || !ops->setxattr)
-		return -EOPNOTSUPP;
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->setxattr(backend, name, value, size, flags);
-	vfs_fs_op_release();
-	return ret;
-}
-
 ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
 			    size_t size)
 {
 	struct vfs_ops *ops = vfs_ops_for_path(path);
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
+	struct inode *inode;
 	ssize_t ret;
 
-	if (!backend)
-		return -ENOMEM;
-	if (!ops || !ops->getxattr)
+	/* Every permission check asks for an ACL: say no before the walk. */
+	if (!ops || !ops->iops || !ops->iops->getxattr)
 		return -EOPNOTSUPP;
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
+	ret = vfs_lookup_inode(path, &inode);
 	if (ret != 0)
 		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->getxattr(backend, name, value, size);
-	vfs_fs_op_release();
-	return ret;
-}
-
-static ssize_t vfs_listxattr_k(const char *path, char *list, size_t size)
-{
-	struct vfs_ops *ops = vfs_ops_for_path(path);
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	ssize_t ret;
-
-	if (!backend)
-		return -ENOMEM;
-	if (!ops || !ops->listxattr)
-		return -EOPNOTSUPP;
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->listxattr(backend, list, size);
-	vfs_fs_op_release();
-	return ret;
-}
-
-static int vfs_removexattr_k(const char *path, const char *name)
-{
-	struct vfs_ops *ops = vfs_ops_for_path(path);
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	int ret;
-
-	if (!backend)
-		return -ENOMEM;
-	if (!ops || !ops->removexattr)
-		return -EOPNOTSUPP;
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->removexattr(backend, name);
-	vfs_fs_op_release();
+	ret = inode_getxattr(inode, name, value, size);
+	iput(inode);
 	return ret;
 }
 
@@ -174,6 +115,7 @@ static int64_t do_setxattr_path(const char *path, const char *uname,
 				const void *uvalue, size_t size, int flags)
 {
 	char kname[XATTR_NAME_MAX + 1];
+	struct inode *inode;
 	void *kvalue = NULL;
 	int ret;
 
@@ -199,7 +141,12 @@ static int64_t do_setxattr_path(const char *path, const char *uname,
 	}
 	ret = xattr_may_write(path, kname);
 	if (ret == 0)
-		ret = vfs_setxattr_k(path, kname, kvalue, size, flags);
+		ret = vfs_lookup_inode(path, &inode);
+	if (ret == 0)
+	{
+		ret = inode_setxattr(inode, kname, kvalue, size, flags);
+		iput(inode);
+	}
 	kfree(kvalue);
 	return ret;
 }
@@ -241,6 +188,7 @@ static int64_t do_getxattr_path(const char *path, const char *uname,
 static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
+	struct inode *inode;
 	stat_t st;
 	char *klist = NULL;
 	ssize_t n;
@@ -262,7 +210,12 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 		if (!klist)
 			return -ENOMEM;
 	}
-	n = vfs_listxattr_k(path, klist, size);
+	n = vfs_lookup_inode(path, &inode);
+	if (n == 0)
+	{
+		n = inode_listxattr(inode, klist, size);
+		iput(inode);
+	}
 	if (n > 0 && size)
 	{
 		if ((size_t)n > size)
@@ -277,6 +230,7 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 static int64_t do_removexattr_path(const char *path, const char *uname)
 {
 	char kname[XATTR_NAME_MAX + 1];
+	struct inode *inode;
 	int ret;
 
 	ret = name_copy(uname, kname);
@@ -285,7 +239,12 @@ static int64_t do_removexattr_path(const char *path, const char *uname)
 	ret = xattr_may_write(path, kname);
 	if (ret != 0)
 		return ret;
-	return vfs_removexattr_k(path, kname);
+	ret = vfs_lookup_inode(path, &inode);
+	if (ret != 0)
+		return ret;
+	ret = inode_removexattr(inode, kname);
+	iput(inode);
+	return ret;
 }
 
 static int64_t fd_path(int fd, char *resolved)
