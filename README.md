@@ -12,6 +12,23 @@ The repository currently tracks the `v0.0.1` release line. ARM64 Raspberry Pi
 3/4/5 builds are compile/link targets; the supported virtual runtime is QEMU
 `virt`. SMP and desktop-class userspace remain future work.
 
+**[Try it in your browser](https://irodriguez13.github.io/IR0-web/)**: IR0
+compiled to WebAssembly, with a shell.
+
+## What runs on it
+
+Debian's own packages, unmodified, on the IR0 kernel in QEMU:
+
+| | |
+|---|---|
+| ![Minecraft on the MATE desktop](scrshots/debian-mate-minecraft.png) | ![LibreOffice Writer on the Xfce desktop](scrshots/debian-xfce-libreoffice.png) |
+| Minecraft on a multiplayer server, in MATE | LibreOffice Writer, in Xfce |
+| ![Firefox downloading a file on the Xfce desktop](scrshots/debian-xfce-firefox.png) | ![MATE's system monitor next to Minecraft](scrshots/debian-mate-monitor.png) |
+| Firefox, downloading at 4.9 MB/s | Four CPUs and 4 GiB of memory, while Minecraft runs |
+
+Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[good first issues](https://github.com/IRodriguez13/IR0/labels/good%20first%20issue).
+
 ## IR0 and ISD
 
 | Repository | Owns |
