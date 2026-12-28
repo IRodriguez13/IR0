@@ -91,12 +91,6 @@ struct inode
  */
 struct inode *iget(struct super_block *sb, const char *path, const stat_t *st);
 /*
- * The st_ino of the file named @path (a backend path) on a filesystem of
- * simple_name_iops, which keeps no number for it: the same for a name each
- * time, and never its directory's.
- */
-ino_t name_ino(const struct super_block *sb, const char *path);
-/*
  * The file cached as number @from of @sb, if any, is number @to now: a
  * filesystem that numbers a file by where its entry is moved it. Under the
  * fs-op lock, which keeps the returned inode alive until it is released.

@@ -20,6 +20,7 @@
 #include <ir0/errno.h>
 #include <ir0/file.h>
 #include <ir0/kmem.h>
+#include <ir0/libfs.h>
 #include <ir0/open_flags.h>
 #include <ir0/process.h>
 #include <ir0/process_limits.h>
@@ -77,8 +78,9 @@ static int cgroup_rel(const char *path, const char **rel, size_t *len)
 	return 0;
 }
 
-static int cgroup_stat(const char *path, stat_t *st)
+static int cgroup_stat(struct inode *inode, stat_t *st)
 {
+	const char *path = simple_name(inode);
 	const char *rel;
 	size_t len;
 	int ret = cgroup_rel(path, &rel, &len);
@@ -105,45 +107,47 @@ static int cgroup_stat(const char *path, stat_t *st)
 }
 
 /* Linux kernfs_setattr(): systemd --user chmods and chowns the delegated tree. */
-static int cgroup_chmod(const char *path, mode_t mode)
+static int cgroup_setattr(struct inode *inode, const struct iattr *ia)
 {
 	const char *rel;
 	size_t len;
-	int ret = cgroup_rel(path, &rel, &len);
+	int ret = cgroup_rel(simple_name(inode), &rel, &len);
 
-	return ret ? ret : cgroup_node_chmod(rel, len, mode);
+	if (ret == 0 && (ia->ia_valid & (ATTR_ATIME | ATTR_MTIME)))
+		ret = -ENOSYS;
+	if (ret == 0 && (ia->ia_valid & (ATTR_UID | ATTR_GID)))
+		ret = cgroup_node_chown(rel, len,
+					ia->ia_valid & ATTR_UID ? ia->ia_uid : (uid_t)-1,
+					ia->ia_valid & ATTR_GID ? ia->ia_gid : (gid_t)-1);
+	if (ret == 0 && (ia->ia_valid & ATTR_MODE))
+		ret = cgroup_node_chmod(rel, len, ia->ia_mode);
+	return ret;
 }
 
-static int cgroup_chown(const char *path, uid_t owner, gid_t group)
+static int cgroup_mkdir(struct inode *dir, const char *name, mode_t mode)
 {
+	char *path __free(kfree) = simple_name_child(dir, name);
 	const char *rel;
 	size_t len;
-	int ret = cgroup_rel(path, &rel, &len);
-
-	return ret ? ret : cgroup_node_chown(rel, len, owner, group);
-}
-
-static int cgroup_mkdir(const char *path, mode_t mode)
-{
-	const char *rel;
-	size_t len;
-	int ret = cgroup_rel(path, &rel, &len);
+	int ret = path ? cgroup_rel(path, &rel, &len) : -ENOMEM;
 
 	(void)mode;
 	return ret ? ret : cgroup_node_mkdir(rel, len);
 }
 
-static int cgroup_rmdir(const char *path)
+static int cgroup_rmdir(struct inode *dir, const char *name)
 {
+	char *path __free(kfree) = simple_name_child(dir, name);
 	const char *rel;
 	size_t len;
-	int ret = cgroup_rel(path, &rel, &len);
+	int ret = path ? cgroup_rel(path, &rel, &len) : -ENOMEM;
 
 	return ret ? ret : cgroup_node_rmdir(rel, len);
 }
 
-static int cgroup_readdir(const char *path, struct vfs_dirent *entries, int max)
+static int cgroup_readdir(struct inode *inode, struct vfs_dirent *entries, int max)
 {
+	const char *path = simple_name(inode);
 	const char *rel;
 	size_t len;
 	int n = 0;
@@ -165,16 +169,15 @@ static int cgroup_readdir(const char *path, struct vfs_dirent *entries, int max)
 }
 
 /* Linux kernfs_fop_open(): a file nobody can write is EACCES to open so. */
-static int cgroup_open(const char *path, int flags)
+static int cgroup_open(struct inode *inode, struct vfs_file *f)
 {
 	stat_t st;
-	int ret = cgroup_stat(path, &st);
+	int ret = cgroup_stat(inode, &st);
 
 	if (ret)
 		return ret;
-	if ((flags & IR0_O_ACCMODE) != 0 && S_ISREG(st.st_mode) && !(st.st_mode & 0222))
-		return -EACCES;
-	return 0;
+	return (f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !(st.st_mode & 0222)
+		       ? -EACCES : 0;
 }
 
 /*
@@ -300,8 +303,9 @@ static int cgroup_tasks_store(const char *path, unsigned int group, int threads,
 	return ret;
 }
 
-static int cgroup_read(const char *path, void *buf, size_t count, size_t *done, off_t offset)
+static int cgroup_read(struct inode *inode, void *buf, size_t count, size_t *done, off_t offset)
 {
+	const char *path = simple_name(inode);
 	const char *rel;
 	size_t len;
 	char *text;
@@ -343,9 +347,10 @@ static int cgroup_read(const char *path, void *buf, size_t count, size_t *done, 
 	return ret < 0 ? ret : 0;
 }
 
-static int cgroup_write(const char *path, const void *buf, size_t count, size_t *done,
+static int cgroup_write(struct inode *inode, const void *buf, size_t count, size_t *done,
 			off_t offset)
 {
+	const char *path = simple_name(inode);
 	const char *rel;
 	size_t len;
 	int threads = 0;
@@ -367,10 +372,10 @@ static int cgroup_write(const char *path, const void *buf, size_t count, size_t 
 }
 
 /* The files hold no data: O_TRUNC, as from `echo pid > cgroup.procs`, is a no-op. */
-static int cgroup_truncate(const char *path, size_t length)
+static int cgroup_truncate(struct inode *inode, size_t length)
 {
 	stat_t st;
-	int ret = cgroup_stat(path, &st);
+	int ret = cgroup_stat(inode, &st);
 
 	(void)length;
 	if (ret)
@@ -378,18 +383,23 @@ static int cgroup_truncate(const char *path, size_t length)
 	return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
-static struct vfs_ops cgroup_ops = {
+static const struct vfs_inode_ops cgroup_inode_ops = {
+	.lookup = simple_name_lookup,
+	.open_inode = simple_name_open_inode,
+	.release = simple_name_release,
 	.stat = cgroup_stat,
+	.setattr = cgroup_setattr,
 	.mkdir = cgroup_mkdir,
 	.rmdir = cgroup_rmdir,
 	.readdir = cgroup_readdir,
 	.open = cgroup_open,
 	.read = cgroup_read,
 	.write = cgroup_write,
-	.chown = cgroup_chown,
-	.chmod = cgroup_chmod,
 	.truncate = cgroup_truncate,
-	.iops = &simple_name_iops,
+};
+
+static struct vfs_ops cgroup_ops = {
+	.iops = &cgroup_inode_ops,
 };
 
 static int cgroup_mount(const char *dev, const char *dir)

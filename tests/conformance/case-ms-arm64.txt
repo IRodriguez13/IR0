@@ -771,3 +771,4 @@ procfs_pid_stat_addresses 42
 netns_multicast 2500
 fs_posix_lock_deadlock 700
 fs_fat_rename 400
+notify_generated_files 200

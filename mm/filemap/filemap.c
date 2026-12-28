@@ -16,6 +16,7 @@
 #include <ir0/file.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
+#include <ir0/libfs.h>
 #include <ir0/kmem.h>
 #include <ir0/mm_alloc.h>
 #include <ir0/mm_port.h>
@@ -327,7 +328,7 @@ int generic_file_mmap(struct file *f, struct mmap_region *vma)
 	size_t size = 0;
 	int ret = 0;
 
-	if (!inode)
+	if (!inode || inode_is_generated(inode))
 		return -ENODEV;
 	vfs_pagecache_lock();
 	fm = fm_of(inode);

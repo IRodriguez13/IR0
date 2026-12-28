@@ -73,14 +73,17 @@ void vfs_allow_write(struct vfs_file *f)
  */
 static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
 {
+    const struct vfs_inode_ops *iops;
     struct nameidata nd;
     int ret;
 
     vfs_fs_op_acquire();
     ret = vfs_path_walk(path, 0, &nd);
-    /* A named file (proc, sysfs) does its I/O by name. */
-    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode) &&
-        nd.dentry->d_sb->s_op->iops->read)
+    iops = ret == 0 ? nd.dentry->d_sb->s_op->iops : NULL;
+    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode) && iops->open &&
+        !(f->flags & IR0_O_PATH))
+        ret = iops->open(nd.dentry->d_inode, f);
+    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode))
     {
         f->inode = nd.dentry->d_inode;
         ihold(f->inode);
@@ -281,13 +284,6 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         }
     }
 
-    if (ops->open && !(flags & IR0_O_PATH))
-    {
-        ret = vfs_ops_open(ops, path, flags);
-        if (ret != 0)
-            return ret;
-    }
-
     struct vfs_file *f = vfs_file_alloc(path, flags);
     if (!f)
         return -ENOMEM;
@@ -297,8 +293,6 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
         vfs_close(f);
         return ret;
     }
-    vfs_mount_file_opened(f);
-    vfs_sysfs_file_opened(f);
 
     *out = f;
     return 0;
@@ -337,7 +331,7 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 		if (!f)
 			ret = -ENOMEM;
 	}
-	if (ret == 0 && nd.dentry->d_sb->s_op->iops->read)
+	if (ret == 0)
 	{
 		f->inode = nd.dentry->d_inode;
 		ihold(f->inode);
@@ -351,39 +345,33 @@ int vfs_open_exec(const char *path, struct vfs_file **out)
 	return ret;
 }
 
-/*
- * Backend I/O of an open file: through its inode when it has one, else
- * through its name.
- */
+/* read(2) and pread(2) of an open file; a directory has no inode here. */
 static int vfs_file_io_read(struct vfs_file *f, void *buf, size_t count,
                             size_t *done, off_t offset)
 {
-    struct vfs_ops *ops;
-
-    if (f->inode)
-        return inode_read(f->inode, buf, count, done, offset);
-    ops = vfs_ops_for_path(f->path);
-    if (!ops || !ops->read)
-        return -ENOSYS;
-    return vfs_ops_read(ops, f->path, buf, count, done, offset);
+    return f->inode ? inode_read(f->inode, buf, count, done, offset) : -EISDIR;
 }
 
 static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
                              size_t *done, off_t offset)
 {
-    struct vfs_ops *ops;
+    if (!f->inode)
+        return -EISDIR;
+    /* Linux IS_SWAPFILE(): an active swap file is not written. */
+    if (ir0_swap_path_busy(f->path))
+        return -ETXTBSY;
+    return inode_write(f->inode, buf, count, done, offset);
+}
 
-    if (f->inode)
-    {
-        /* Linux IS_SWAPFILE(): an active swap file is not written. */
-        if (ir0_swap_path_busy(f->path))
-            return -ETXTBSY;
-        return inode_write(f->inode, buf, count, done, offset);
-    }
-    ops = vfs_ops_for_path(f->path);
-    if (!ops || !ops->write)
-        return -ENOSYS;
-    return vfs_ops_write(ops, f->path, buf, count, done, offset);
+/* What follows a read: the next poll waits for a change after it. */
+static void vfs_file_read_done(struct vfs_file *f, size_t done)
+{
+    const struct vfs_inode_ops *iops = f->inode->i_sb->s_op->iops;
+
+    if (iops->read_done)
+        iops->read_done(f->inode, f);
+    if (done)
+        fsnotify_change(f->path, f->inode, IN_ACCESS);
 }
 
 int vfs_fstat(struct vfs_file *f, stat_t *st)
@@ -448,9 +436,7 @@ int vfs_read(struct vfs_file *f, char *buf, size_t count)
     if (ir0_off_add_size_overflow(f->pos, done, &new_pos))
         return -EOVERFLOW;
     f->pos = new_pos;
-    vfs_sysfs_file_read(f);
-    if (done)
-        fsnotify_change(f->path, f->inode, IN_ACCESS);
+    vfs_file_read_done(f, done);
     return (int)done;
 }
 
@@ -508,9 +494,7 @@ int vfs_pread(struct vfs_file *f, char *buf, size_t count, off_t offset)
 
     if (ret != 0)
         return ret;
-    vfs_sysfs_file_read(f);
-    if (done)
-        fsnotify_change(f->path, f->inode, IN_ACCESS);
+    vfs_file_read_done(f, done);
     return (int)done;
 }
 

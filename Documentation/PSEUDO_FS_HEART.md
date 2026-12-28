@@ -10,7 +10,7 @@
 ```text
 open/stat/getdents
   → VFS path walk (fs/vfs_namei.c): every mount has a root dentry
-      → /proc|/sys|/heart  → named inodes (simple_name_iops) → pseudo_fs_registry
+      → /proc|/sys|/heart  → named inodes (libfs.h) → pseudo_fs_registry
       → /dev               → devtmpfs (tmpfs); device nodes open devfs by st_rdev
       → else               → VFS backends (MINIX/tmpfs/ext2/FAT16/…)
 ```

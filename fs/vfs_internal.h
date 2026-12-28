@@ -90,11 +90,6 @@ int vfs_backend_path(struct vfs_ops *ops, const char *path,
 		     char *backend, size_t backend_size);
 
 /* Backend calls under the fs-op lock, on the backend path (vfs.c). */
-int vfs_ops_read(struct vfs_ops *ops, const char *path, void *buf,
-		 size_t count, size_t *done, off_t offset);
-int vfs_ops_write(struct vfs_ops *ops, const char *path, const void *buf,
-		  size_t count, size_t *done, off_t offset);
-int vfs_ops_open(struct vfs_ops *ops, const char *path, int flags);
 /*
  * vfs_truncate() without its last step, which wants no fs-op lock: the caller
  * passes @inode, which comes with a reference, to filemap_unmap_truncated()

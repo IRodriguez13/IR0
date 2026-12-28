@@ -59,9 +59,9 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   `inode_orphan()`; a file still held keeps its blocks until `iops->evict`
   at the last `iput()`, so an unlinked or renamed-over open file stays
   readable and writable. Every name of a hard link reaches one inode.
-- proc, sysfs and heart have named inodes (`simple_name_iops`): a fresh,
-  uncached inode per lookup that keeps its path; their files do I/O by
-  name, and `mmap` of them fails with `ENODEV`.
+- proc, sysfs, cgroup, mqueue and heart have named inodes
+  (`<ir0/libfs.h>`): a fresh, uncached inode per lookup that keeps its
+  path; `mmap` of their files fails with `ENODEV`.
 - Symlinks, FIFOs, sockets and device nodes are inodes of the filesystem
   that holds them (`vfs_ops.symlink`, `vfs_ops.mknod`): ext2, MINIX and
   tmpfs store them; the others answer `EPERM`, as Linux does without the

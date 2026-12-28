@@ -17,6 +17,7 @@
 #include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/libfs.h>
 #include <ir0/open_flags.h>
 #include <ir0/pseudo_fs.h>
 #include <ir0/stat.h>
@@ -260,8 +261,9 @@ static int heart_alias_stat(const char *canon, stat_t *st)
     return vfs_stat(canon, st);
 }
 
-static int heart_stat(const char *path, stat_t *st)
+static int heart_stat(struct inode *inode, stat_t *st)
 {
+    const char *path = simple_name(inode);
     char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rel)
         return -ENOMEM;
@@ -311,8 +313,9 @@ static int heart_add_dirent(struct vfs_dirent *entries, int max, int n,
     return n + 1;
 }
 
-static int heart_readdir(const char *path, struct vfs_dirent *entries, int max)
+static int heart_readdir(struct inode *inode, struct vfs_dirent *entries, int max)
 {
+    const char *path = simple_name(inode);
     char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rel)
         return -ENOMEM;
@@ -358,8 +361,9 @@ static int heart_readdir(const char *path, struct vfs_dirent *entries, int max)
     return n;
 }
 
-static int heart_open(const char *path, int flags)
+static int heart_open(struct inode *inode, struct vfs_file *file)
 {
+    const char *path = simple_name(inode);
     char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rel)
         return -ENOMEM;
@@ -374,15 +378,16 @@ static int heart_open(const char *path, int flags)
         return ret;
     if (!heart_alias_canonical(rel, canon, VFS_PATH_MAX))
         return 0;
-    ret = vfs_open(canon, flags & ~IR0_O_CREAT, 0, &f);
+    ret = vfs_open(canon, file->flags & ~IR0_O_CREAT, 0, &f);
     if (ret != 0)
         return ret;
     return vfs_close(f);
 }
 
-static int heart_read(const char *path, void *buf, size_t count,
+static int heart_read(struct inode *inode, void *buf, size_t count,
                       size_t *bytes_read, off_t offset)
 {
+    const char *path = simple_name(inode);
     char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rel)
         return -ENOMEM;
@@ -434,9 +439,10 @@ static int heart_read(const char *path, void *buf, size_t count,
  * offset; heartfs files have no write method, which Linux reports as
  * EINVAL.
  */
-static int heart_write(const char *path, const void *buf, size_t count,
+static int heart_write(struct inode *inode, const void *buf, size_t count,
                        size_t *bytes_written, off_t offset)
 {
+    const char *path = simple_name(inode);
     char *rel __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rel)
         return -ENOMEM;
@@ -468,36 +474,33 @@ static int heart_write(const char *path, const void *buf, size_t count,
  * The files are generated, with no stored size to cut: like sysfs, an
  * O_TRUNC open is accepted and changes nothing.
  */
-static int heart_truncate(const char *path, size_t length)
+static int heart_truncate(struct inode *inode, size_t length)
 {
     stat_t st;
     int ret;
 
     (void)length;
-    ret = heart_stat(path, &st);
+    ret = heart_stat(inode, &st);
     if (ret != 0)
         return ret;
     return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
-/* Linux lookup_open(): a directory without a create method is EACCES. */
-static int heart_create(const char *path, mode_t mode)
-{
-    (void)path;
-    (void)mode;
-    return -EACCES;
-}
-
-static struct vfs_ops heartfs_ops = {
+static const struct vfs_inode_ops heartfs_inode_ops = {
     .unlocked_read = true,
+    .lookup = simple_name_lookup,
+    .open_inode = simple_name_open_inode,
+    .release = simple_name_release,
     .stat = heart_stat,
-    .create = heart_create,
     .readdir = heart_readdir,
     .open = heart_open,
     .read = heart_read,
     .write = heart_write,
     .truncate = heart_truncate,
-    .iops = &simple_name_iops,
+};
+
+static struct vfs_ops heartfs_ops = {
+    .iops = &heartfs_inode_ops,
 };
 
 /*

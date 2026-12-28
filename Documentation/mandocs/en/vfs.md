@@ -103,9 +103,9 @@ owning its `st_rdev` (`devfs_file_open()`).
 ### Path B — `/proc/meminfo`
 
 1. The walk enters `/proc` like any mount: proc has named inodes
-   (`simple_name_iops`), one fresh inode per lookup.
-2. `vfs_open()` gives a `vfs_file` with no inode; `read`/`write` go by
-   name to procfs, whose `pseudo_fs_acquire_path()` finds the registry
+   (`<ir0/libfs.h>`), one fresh inode per lookup.
+2. `vfs_open()` gives a `vfs_file` with that inode; `read`/`write` reach
+   the inode operations of procfs, whose `pseudo_fs_acquire_path()` finds the registry
    node (static or dynamic) bound to the procfs reader.
 
 ### Path C — `/dev/console`

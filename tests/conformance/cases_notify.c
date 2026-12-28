@@ -19,6 +19,7 @@
 #include <poll.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <time.h>
 
@@ -147,6 +148,33 @@ int notify_self_events(void)
 	CHECK(seen_self && seen_ignored);
 	EXPECT_ERR(S2(SYS_inotify_rm_watch, fd, wd), EINVAL);
 	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}
+
+/*
+ * Files the kernel generates are files each of its own: a watch on one is
+ * not a watch on another. They have no pages to map, and nobody makes one.
+ */
+int notify_generated_files(void)
+{
+	long version;
+	long uptime;
+	long file;
+	long fd;
+
+	OK(fd, S1(SYS_inotify_init1, IN_NONBLOCK));
+	OK(version, S3(SYS_inotify_add_watch, fd, "/proc/version", IN_MODIFY));
+	OK(uptime, S3(SYS_inotify_add_watch, fd, "/proc/uptime", IN_MODIFY));
+	CHECK(version != uptime);
+	EXPECT(S3(SYS_inotify_add_watch, fd, "/proc/version", IN_MODIFY),
+	       version);
+	EXPECT(S1(SYS_close, fd), 0);
+	OK(file, S4(SYS_openat, AT_FDCWD, "/proc/version", O_RDONLY, 0));
+	EXPECT_ERR(S6(SYS_mmap, 0, 4096, PROT_READ, MAP_PRIVATE, file, 0),
+		   ENODEV);
+	EXPECT(S1(SYS_close, file), 0);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "/sys/kernel/conf-none",
+		      O_CREAT | O_WRONLY, 0644), EACCES);
 	return CONF_PASS;
 }
 

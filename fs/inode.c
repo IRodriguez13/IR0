@@ -12,6 +12,7 @@
 #include <ir0/errno.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
+#include <ir0/libfs.h>
 #include <ir0/kmem.h>
 #include <ir0/spinlock.h>
 #include <string.h>
@@ -92,7 +93,11 @@ static void icache_unhash(struct inode *inode)
 	}
 }
 
-ino_t name_ino(const struct super_block *sb, const char *path)
+/*
+ * The number of the file named @path on a filesystem that keeps none
+ * (<ir0/libfs.h>): the same for a name each time, never its directory's.
+ */
+static ino_t name_ino(const struct super_block *sb, const char *path)
 {
 	uint32_t hash = NAME_INO_BASIS;
 
@@ -115,12 +120,14 @@ struct inode *iget(struct super_block *sb, const char *path, const stat_t *st)
 		return NULL;
 	fresh->i_sb = sb;
 	fresh->i_ino = st->st_ino;
+	if (st->st_ino == 0 && inode_is_generated(fresh))
+		fresh->i_ino = name_ino(sb, path);
 	fresh->i_mode = st->st_mode & S_IFMT;
 	fresh->i_count = 1;
 	mutex_init(&fresh->i_mutex);
 	if (st->st_ino == 0)
 	{
-		/* No number, no identity: the inode lives for its references. */
+		/* Not numbered by its filesystem: one inode for each lookup. */
 		if (sb->s_op->iops->open_inode &&
 		    sb->s_op->iops->open_inode(fresh, path) != 0)
 		{
@@ -377,8 +384,8 @@ static int inode_raw_stat(struct inode *inode, stat_t *st)
 	if (ret == 0)
 	{
 		st->st_dev = inode->i_sb->s_dev;
-		if (st->st_ino == 0 && fs->iops == &simple_name_iops)
-			st->st_ino = name_ino(inode->i_sb, inode->i_private);
+		if (st->st_ino == 0)
+			st->st_ino = inode->i_ino;
 	}
 	return ret;
 }
@@ -402,6 +409,8 @@ int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 
 	if (!inode)
 		return -EINVAL;
+	if (inode->i_sb->s_op->iops->unlocked_read)
+		return inode_raw_read(inode, buf, count, done, offset);
 	vfs_fs_op_acquire();
 	ret = inode_raw_read(inode, buf, count, done, offset);
 	if (ret == 0 && done)
@@ -498,245 +507,6 @@ int vfs_pagecache_size(struct inode *inode, size_t *size)
 	*size = (size_t)st.st_size;
 	return 0;
 }
-
-/*
- * A filesystem whose files are named, not numbered (proc, sysfs, heart):
- * the inode keeps its backend path and asks vfs_ops.stat, which reports
- * st_ino 0, so each lookup makes a fresh inode (Linux proc_pid_lookup()
- * with new_inode()). What stat(2) shows is name_ino(). Called under the
- * fs-op lock.
- */
-static int name_open_inode(struct inode *inode, const char *path)
-{
-	size_t len = strlen(path);
-	char *copy = kmalloc(len + 1);
-
-	if (!copy)
-		return -ENOMEM;
-	memcpy(copy, path, len + 1);
-	inode->i_private = copy;
-	return 0;
-}
-
-static void name_release(struct inode *inode)
-{
-	kfree(inode->i_private);
-	inode->i_private = NULL;
-}
-
-static int name_stat(struct inode *inode, stat_t *st)
-{
-	return inode->i_sb->s_op->stat(inode->i_private, st);
-}
-
-static int name_lookup(struct inode *dir, const char *name, stat_t *st)
-{
-	const char *base = dir->i_private;
-	size_t blen = strlen(base);
-	size_t nlen = strlen(name);
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!path)
-		return -ENOMEM;
-
-	if (blen + 1 + nlen >= VFS_PATH_MAX)
-		return -ENAMETOOLONG;
-	memcpy(path, base, blen);
-	path[blen] = '/';
-	memcpy(path + blen + 1, name, nlen + 1);
-	return dir->i_sb->s_op->stat(path, st);
-}
-
-/* Backend path of directory @dir and one name, for a named filesystem. */
-static int name_child(struct inode *dir, const char *name, char *path)
-{
-	const char *base = dir ? dir->i_private : NULL;
-	size_t blen;
-	size_t nlen;
-
-	if (!base || !name)
-		return -ENOENT;
-	blen = strlen(base);
-	nlen = strlen(name);
-	if (blen + 1 + nlen >= VFS_PATH_MAX)
-		return -ENAMETOOLONG;
-	memcpy(path, base, blen);
-	path[blen] = '/';
-	memcpy(path + blen + 1, name, nlen + 1);
-	return 0;
-}
-
-static int name_readdir(struct inode *dir, struct vfs_dirent *entries, int max)
-{
-	struct vfs_ops *ops = dir->i_sb->s_op;
-
-	if (!dir->i_private)
-		return -ENOENT;
-	if (!ops->readdir)
-		return -ENOTDIR;
-	return ops->readdir(dir->i_private, entries, max);
-}
-
-static int name_create(struct inode *dir, const char *name, mode_t mode)
-{
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = dir->i_sb->s_op;
-	int ret;
-
-	if (!path)
-		return -ENOMEM;
-	if (!ops->create)
-		return -EACCES;
-	ret = name_child(dir, name, path);
-	return ret != 0 ? ret : ops->create(path, mode);
-}
-
-static int name_mkdir(struct inode *dir, const char *name, mode_t mode)
-{
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = dir->i_sb->s_op;
-	int ret;
-
-	if (!path)
-		return -ENOMEM;
-	if (!ops->mkdir)
-		return -EPERM;
-	ret = name_child(dir, name, path);
-	return ret != 0 ? ret : ops->mkdir(path, mode);
-}
-
-static int name_unlink(struct inode *dir, const char *name)
-{
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = dir->i_sb->s_op;
-	int ret;
-
-	if (!path)
-		return -ENOMEM;
-	if (!ops->unlink)
-		return -EPERM;
-	ret = name_child(dir, name, path);
-	return ret != 0 ? ret : ops->unlink(path);
-}
-
-static int name_rmdir(struct inode *dir, const char *name)
-{
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = dir->i_sb->s_op;
-	int ret;
-
-	if (!path)
-		return -ENOMEM;
-	if (!ops->rmdir)
-		return -EPERM;
-	ret = name_child(dir, name, path);
-	return ret != 0 ? ret : ops->rmdir(path);
-}
-
-static int name_rename(struct inode *old_dir, const char *old_name,
-		       struct inode *new_dir, const char *new_name)
-{
-	char *old_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	char *new_path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = old_dir->i_sb->s_op;
-	int ret;
-
-	if (!old_path || !new_path)
-		return -ENOMEM;
-	if (!ops->rename)
-		return -EPERM;
-	ret = name_child(old_dir, old_name, old_path);
-	if (ret == 0)
-		ret = name_child(new_dir, new_name, new_path);
-	return ret != 0 ? ret : ops->rename(old_path, new_path);
-}
-
-static int name_symlink(struct inode *dir, const char *name, const char *target)
-{
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = dir->i_sb->s_op;
-	int ret;
-
-	if (!path)
-		return -ENOMEM;
-	if (!ops->symlink)
-		return -EPERM;
-	ret = name_child(dir, name, path);
-	return ret != 0 ? ret : ops->symlink(target, path);
-}
-
-static int name_readlink(struct inode *inode, char *buf, size_t buflen)
-{
-	struct vfs_ops *ops = inode->i_sb->s_op;
-
-	if (!inode->i_private)
-		return -ENOENT;
-	if (!ops->readlink)
-		return -EINVAL;
-	return ops->readlink(inode->i_private, buf, buflen);
-}
-
-static int name_mknod(struct inode *dir, const char *name, mode_t mode,
-		      dev_t rdev)
-{
-	char *path __free(kfree) = kmalloc(VFS_PATH_MAX);
-	struct vfs_ops *ops = dir->i_sb->s_op;
-	int ret;
-
-	if (!path)
-		return -ENOMEM;
-	if (!ops->mknod)
-		return -EPERM;
-	ret = name_child(dir, name, path);
-	return ret != 0 ? ret : ops->mknod(path, mode, rdev);
-}
-
-static int name_truncate(struct inode *inode, size_t length)
-{
-	struct vfs_ops *ops = inode->i_sb->s_op;
-
-	if (!inode->i_private)
-		return -ENOENT;
-	return ops->truncate ? ops->truncate(inode->i_private, length) : -EINVAL;
-}
-
-static int name_setattr(struct inode *inode, const struct iattr *ia)
-{
-	struct vfs_ops *ops = inode->i_sb->s_op;
-	const char *path = inode->i_private;
-	int ret = 0;
-
-	if (!path)
-		return -ENOENT;
-	if ((ia->ia_valid & (ATTR_ATIME | ATTR_MTIME)) ||
-	    ((ia->ia_valid & ATTR_MODE) && !ops->chmod) ||
-	    ((ia->ia_valid & (ATTR_UID | ATTR_GID)) && !ops->chown))
-		return -ENOSYS;
-	if (ia->ia_valid & (ATTR_UID | ATTR_GID))
-		ret = ops->chown(path,
-				 ia->ia_valid & ATTR_UID ? ia->ia_uid : (uid_t)-1,
-				 ia->ia_valid & ATTR_GID ? ia->ia_gid : (gid_t)-1);
-	if (ret == 0 && (ia->ia_valid & ATTR_MODE))
-		ret = ops->chmod(path, ia->ia_mode);
-	return ret;
-}
-
-const struct vfs_inode_ops simple_name_iops = {
-	.lookup = name_lookup,
-	.open_inode = name_open_inode,
-	.stat = name_stat,
-	.release = name_release,
-	.readdir = name_readdir,
-	.create = name_create,
-	.mkdir = name_mkdir,
-	.unlink = name_unlink,
-	.rmdir = name_rmdir,
-	.rename = name_rename,
-	.symlink = name_symlink,
-	.readlink = name_readlink,
-	.mknod = name_mknod,
-	.setattr = name_setattr,
-	.truncate = name_truncate,
-};
 
 /*
  * Call one inode hook. The fs-op lock is taken here, as inode_stat() does.

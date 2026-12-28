@@ -507,84 +507,42 @@ void sysfs_notify(struct kobject *kobj, const char *dir, const char *attr)
 	kfree(path);
 }
 
-/* Path below /sys. 0 and @rel filled, or -ENOENT. */
-static int kernfs_sys_rel(const char *path, char *rel, size_t rel_sz)
+/* kernfs_lock held. The attribute file @rel of namespace @ns, or NULL. */
+static struct kernfs_node *kernfs_attr_file(const char *rel, const void *ns)
 {
-	size_t len;
-
-	if (!path || strncmp(path, "/sys", 4) != 0)
-		return -ENOENT;
-	if (path[4] != '\0' && path[4] != '/')
-		return -ENOENT;
-	path += 4;
-	while (path[0] == '/')
-		path++;
-	len = strlen(path);
-	while (len > 0 && path[len - 1] == '/')
-		len--;
-	if (len >= rel_sz)
-		return -ENAMETOOLONG;
-	memcpy(rel, path, len);
-	rel[len] = '\0';
-	return 0;
-}
-
-int vfs_sysfs_attr_file(const char *path)
-{
-	char rel[256];
-	struct kernfs_node *kn;
-	int ret;
-
-	if (kernfs_sys_rel(path, rel, sizeof(rel)) != 0 || !rel[0])
-		return 0;
-	mutex_lock(&kernfs_lock);
-	ret = kernfs_resolve(rel, current_net(), true, &kn);
-	ret = ret == 0 && (kn->type == KERNFS_FILE || kn->type == KERNFS_BIN);
-	mutex_unlock(&kernfs_lock);
-	return ret;
-}
-
-void vfs_sysfs_file_opened(struct vfs_file *vf)
-{
-	char rel[256];
 	struct kernfs_node *kn;
 
-	if (!vf || kernfs_sys_rel(vf->path, rel, sizeof(rel)) != 0 || !rel[0])
-		return;
+	if (!rel[0] || kernfs_resolve(rel, ns, true, &kn) != 0)
+		return NULL;
+	return kn->type == KERNFS_FILE || kn->type == KERNFS_BIN ? kn : NULL;
+}
+
+void kernfs_file_seen(const char *rel, const void *ns, struct vfs_file *vf)
+{
+	struct kernfs_node *kn;
+
 	mutex_lock(&kernfs_lock);
-	if (kernfs_resolve(rel, current_net(), true, &kn) == 0 &&
-	    (kn->type == KERNFS_FILE || kn->type == KERNFS_BIN))
+	kn = kernfs_attr_file(rel, ns);
+	if (kn)
 		vf->poll_event = (unsigned long)atomic_read(&kn->event);
 	mutex_unlock(&kernfs_lock);
 }
 
-void vfs_sysfs_file_read(struct vfs_file *vf)
+unsigned int kernfs_file_poll(const char *rel, const void *ns, struct file *f,
+			      struct vfs_file *vf, struct poll_table_struct *pt)
 {
-	vfs_sysfs_file_opened(vf);
-}
-
-unsigned int vfs_sysfs_poll(struct file *f, struct vfs_file *vf,
-			    struct poll_table_struct *pt)
-{
-	char rel[256];
-	struct kernfs_node *kn;
 	unsigned int mask = POLL_READABLE | POLL_WRITABLE;
-	unsigned long event;
+	struct kernfs_node *kn;
 
-	if (!vf || kernfs_sys_rel(vf->path, rel, sizeof(rel)) != 0 || !rel[0])
-		return mask;
 	mutex_lock(&kernfs_lock);
-	if (kernfs_resolve(rel, current_net(), true, &kn) != 0 ||
-	    (kn->type != KERNFS_FILE && kn->type != KERNFS_BIN))
+	kn = kernfs_attr_file(rel, ns);
+	if (kn)
 	{
-		mutex_unlock(&kernfs_lock);
-		return mask;
+		poll_wait(f, &kn->poll, pt);
+		if (vf->poll_event != (unsigned long)atomic_read(&kn->event))
+			mask |= POLLERR | POLLPRI;
 	}
-	poll_wait(f, &kn->poll, pt);
-	event = (unsigned long)atomic_read(&kn->event);
 	mutex_unlock(&kernfs_lock);
-	if (vf->poll_event != event)
-		mask |= POLLERR | POLLPRI;
 	return mask;
 }
 

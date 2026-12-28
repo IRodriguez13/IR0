@@ -166,15 +166,6 @@ void vfs_mount_file_opened(struct vfs_file *vf);
 /* Linux mounts_poll(): POLLPRI|POLLERR once the table changed since the last poll. */
 unsigned int vfs_mountinfo_poll(struct file *f, struct vfs_file *vf,
 				struct poll_table_struct *pt);
-/* 1 when @path is a sysfs attribute file. */
-int vfs_sysfs_attr_file(const char *path);
-/* Snapshot the attribute event this open starts from (Linux kernfs of->event). */
-void vfs_sysfs_file_opened(struct vfs_file *vf);
-/* After a read, Linux updates of->event so the next poll waits for a new change. */
-void vfs_sysfs_file_read(struct vfs_file *vf);
-/* Linux kernfs_generic_poll(): POLLPRI|POLLERR once sysfs_notify() ran. */
-unsigned int vfs_sysfs_poll(struct file *f, struct vfs_file *vf,
-			    struct poll_table_struct *pt);
 
 /* Linux mount(2) flag bits we honour today (values match linux/fs.h). */
 #define IR0_MS_RDONLY  1

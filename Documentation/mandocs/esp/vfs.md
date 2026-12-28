@@ -102,9 +102,9 @@ devfs dueño de su `st_rdev` (`devfs_file_open()`).
 ### Ruta B — `/proc/meminfo`
 
 1. El recorrido entra en `/proc` como en cualquier montaje: proc tiene
-   inodos por nombre (`simple_name_iops`), uno nuevo por búsqueda.
-2. `vfs_open()` da un `vfs_file` sin inodo; `read`/`write` van por nombre a
-   procfs, cuyo `pseudo_fs_acquire_path()` encuentra el nodo del registry
+   inodos por nombre (`<ir0/libfs.h>`), uno nuevo por búsqueda.
+2. `vfs_open()` da un `vfs_file` con ese inodo; `read`/`write` llegan a las
+   operaciones de inodo de procfs, cuyo `pseudo_fs_acquire_path()` encuentra el nodo del registry
    (estático o dinámico) asociado al lector procfs.
 
 ### Ruta C — `/dev/console`

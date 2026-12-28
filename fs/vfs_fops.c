@@ -142,10 +142,8 @@ static unsigned int vfs_fops_poll(struct file *f, poll_table *pt)
 {
 	struct vfs_file *vf = f->private_data;
 
-	if (vf && vfs_mount_table_file(vf->path))
-		return vfs_mountinfo_poll(f, vf, pt);
-	if (vf && vfs_sysfs_attr_file(vf->path))
-		return vfs_sysfs_poll(f, vf, pt);
+	if (vf && vf->inode && vf->inode->i_sb->s_op->iops->poll)
+		return vf->inode->i_sb->s_op->iops->poll(vf->inode, f, vf, pt);
 	return POLL_READABLE | POLL_WRITABLE;
 }
 

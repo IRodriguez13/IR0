@@ -70,7 +70,7 @@ TEST_SRCS += test_fault_signal.c
 TEST_SRCS += test_kernel_string.c
 TEST_SRCS += test_crypto.c
 TEST_SRCS += test_rbtree.c
-KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_heartfs.o host_sysfs.o \
+KERNEL_HOST_OBJS = host_pseudo_fs_registry.o host_libfs.o host_heartfs.o host_sysfs.o \
 	host_kernfs.o host_ksysfs.o host_base_core.o host_base_cpu.o \
 	host_base_topology.o host_base_cacheinfo.o \
 	host_usb_host_disabled.o \
@@ -141,6 +141,9 @@ host_heartfs.o: $(KERNEL_ROOT)/fs/heartfs/heartfs.c $(HEART_SRC_BLOB)
 		-DIR0_BUILD_DATE_STRING='"host"' -DIR0_BUILD_TIME_STRING='"host"' \
 		-DIR0_BUILD_USER_STRING='"host"' -DIR0_BUILD_HOST_STRING='"host"' \
 		-DIR0_BUILD_CC_STRING='"$(CC)"' -c -o $@ $<
+
+host_libfs.o: $(KERNEL_ROOT)/fs/libfs.c
+	$(KERNEL_CC)
 
 host_sysfs.o: $(KERNEL_ROOT)/fs/sysfs/sysfs.c
 	$(CC) $(KERNEL_CFLAGS) -include stdio.h -DTEST_HOST -c -o $@ $<

@@ -15,7 +15,8 @@
 
 #include <fs/vfs.h>
 #include <ir0/errno.h>
-#include <ir0/inode.h>
+#include <ir0/libfs.h>
+#include <ir0/poll.h>
 #include <ir0/net_namespace.h>
 #include <ir0/open_flags.h>
 #include <ir0/stat.h>
@@ -65,8 +66,9 @@ static int sysfs_rel(const char *path, char *rel, size_t rel_sz)
 	return 0;
 }
 
-static int sysfs_stat(const char *path, stat_t *st)
+static int sysfs_stat(struct inode *inode, stat_t *st)
 {
+	const char *path = simple_name(inode);
 	char rel[SYS_PATH_MAX];
 	int ret;
 
@@ -76,16 +78,18 @@ static int sysfs_stat(const char *path, stat_t *st)
 	return ret ? ret : kernfs_path_stat(rel, sysfs_ns(), st);
 }
 
-static int sysfs_readdir(const char *path, struct vfs_dirent *entries, int max)
+static int sysfs_readdir(struct inode *inode, struct vfs_dirent *entries, int max)
 {
+	const char *path = simple_name(inode);
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
 	return ret ? ret : kernfs_path_readdir(rel, sysfs_ns(), entries, max);
 }
 
-static int sysfs_file_read(const char *path, void *buf, size_t count, size_t *done, off_t offset)
+static int sysfs_file_read(struct inode *inode, void *buf, size_t count, size_t *done, off_t offset)
 {
+	const char *path = simple_name(inode);
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
@@ -93,9 +97,10 @@ static int sysfs_file_read(const char *path, void *buf, size_t count, size_t *do
 	return ret ? ret : kernfs_path_read(rel, sysfs_ns(), buf, count, done, offset);
 }
 
-static int sysfs_file_write(const char *path, const void *buf, size_t count, size_t *done,
+static int sysfs_file_write(struct inode *inode, const void *buf, size_t count, size_t *done,
 		       off_t offset)
 {
+	const char *path = simple_name(inode);
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
@@ -104,10 +109,10 @@ static int sysfs_file_write(const char *path, const void *buf, size_t count, siz
 }
 
 /* Attributes have no stored size; O_TRUNC is accepted and changes nothing. */
-static int sysfs_truncate(const char *path, size_t length)
+static int sysfs_truncate(struct inode *inode, size_t length)
 {
 	stat_t st;
-	int ret = sysfs_stat(path, &st);
+	int ret = sysfs_stat(inode, &st);
 
 	(void)length;
 	if (ret)
@@ -115,32 +120,57 @@ static int sysfs_truncate(const char *path, size_t length)
 	return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
-static int sysfs_readlink(const char *path, char *buf, size_t buflen)
+static int sysfs_readlink(struct inode *inode, char *buf, size_t buflen)
 {
+	const char *path = simple_name(inode);
 	char rel[SYS_PATH_MAX];
 	int ret = sysfs_rel(path, rel, sizeof(rel));
 
 	return ret ? ret : kernfs_path_readlink(rel, sysfs_ns(), buf, buflen);
 }
 
-/* Missing sysfs paths stay ENOENT, including open(O_CREAT). */
-static int sysfs_create(const char *path, mode_t mode)
+static void sysfs_read_done(struct inode *inode, struct vfs_file *f)
 {
-	(void)path;
-	(void)mode;
-	return -ENOENT;
+	char rel[SYS_PATH_MAX];
+
+	if (sysfs_rel(simple_name(inode), rel, sizeof(rel)) == 0)
+		kernfs_file_seen(rel, sysfs_ns(), f);
 }
 
-static struct vfs_ops sysfs_ops = {
+static int sysfs_file_open(struct inode *inode, struct vfs_file *f)
+{
+	sysfs_read_done(inode, f);
+	return 0;
+}
+
+static unsigned int sysfs_poll(struct inode *inode, struct file *file,
+			       struct vfs_file *f, struct poll_table_struct *pt)
+{
+	char rel[SYS_PATH_MAX];
+
+	if (sysfs_rel(simple_name(inode), rel, sizeof(rel)) != 0)
+		return POLL_READABLE | POLL_WRITABLE;
+	return kernfs_file_poll(rel, sysfs_ns(), file, f, pt);
+}
+
+static const struct vfs_inode_ops sysfs_inode_ops = {
 	.unlocked_read = true,
+	.lookup = simple_name_lookup,
+	.open_inode = simple_name_open_inode,
+	.release = simple_name_release,
 	.stat = sysfs_stat,
-	.create = sysfs_create,
 	.readdir = sysfs_readdir,
 	.readlink = sysfs_readlink,
+	.open = sysfs_file_open,
+	.poll = sysfs_poll,
 	.read = sysfs_file_read,
+	.read_done = sysfs_read_done,
 	.write = sysfs_file_write,
 	.truncate = sysfs_truncate,
-	.iops = &simple_name_iops,
+};
+
+static struct vfs_ops sysfs_ops = {
+	.iops = &sysfs_inode_ops,
 };
 
 static int sysfs_mount(const char *dev, const char *dir)

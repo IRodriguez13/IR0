@@ -86,12 +86,11 @@ beyond the walk. The operations on names resolve the directory with the
 walk and hand the backend its inode and one name.
 
 Every mount has a root dentry: the walk enters every filesystem.
-proc, sysfs and heart number no files: they set `simple_name_iops`
-(`fs/inode.c`), an inode that keeps its backend path and asks
-`vfs_ops.stat`, which reports `st_ino` 0, so `iget()` makes a fresh,
-uncached inode per lookup (Linux `new_inode()` for proc's pid entries).
-They are `FS_NO_DCACHE`, and a named regular file does its I/O by name
-(no `iops->read`). `/proc/self` and `/proc/<pid>/fd/<n>` are ordinary
+proc, sysfs, cgroup, mqueue and heart number no files: their inodes keep
+the backend path (`simple_name_*()`, `fs/libfs.c`) and their `stat` reports
+`st_ino` 0, so `iget()` makes a fresh, uncached inode per lookup (Linux
+`new_inode()` for proc's pid entries), numbered by a hash of the path.
+They are `FS_NO_DCACHE`. `/proc/self` and `/proc/<pid>/fd/<n>` are ordinary
 symlinks to the walk.
 
 The syscall layer joins a relative name to the current directory (or
@@ -190,14 +189,19 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
      (`setattr` with the times, xattrs, `link`, `rename`, swap map). The
      path versions are gone from ext2, MINIX, tmpfs, simplefs, FAT16 and
      9p, whose `vfs_ops` keeps `stat`, for the mount root.
-  2. The pseudo filesystems (proc, sysfs, cgroup, mqueue, heart) get
-     inodes with operations of their own; `simple_name_iops` and the rest
-     of `vfs_ops` go.
+  2. *Done:* the files the kernel generates (proc, sysfs, cgroup, mqueue,
+     heart) are inodes too, on the helpers of `<ir0/libfs.h>`: an inode for
+     each lookup, numbered by its name. `open`, `poll` and `read_done` are
+     hooks of the inode; the VFS core no longer asks for sysfs or for the
+     mount tables by path. `vfs_ops` is `stat`, for the root of a mount of
+     a stored filesystem, and `iops`.
   3. The tables get their Linux names and split: `file_system_type`,
      `super_operations`, `inode_operations`, `file_operations`. The VFS
      core names no filesystem.
   4. Every filesystem has the same files, those it needs: `super.c`,
      `inode.c`, `namei.c`, `dir.c`, `file.c`, `xattr.c`, `balloc.c`.
+  5. `Documentation/` has one guide to write a filesystem: the contract,
+     the files and what each is responsible for.
 
 Each step builds on both ISAs and keeps fs-abi, mm-abi and conformance
 green; a behaviour change carries a red/green conformance case checked on

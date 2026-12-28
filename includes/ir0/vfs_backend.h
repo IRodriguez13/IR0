@@ -24,8 +24,11 @@
 #define ATTR_ATIME 0x10u
 #define ATTR_MTIME 0x20u
 
-struct vfs_dirent;
+struct file;
 struct inode;
+struct poll_table_struct;
+struct vfs_dirent;
+struct vfs_file;
 
 struct iattr {
 	unsigned int ia_valid;
@@ -77,8 +80,8 @@ struct iattr {
  *
  * Directory and name operations are the same contract, addressed by the
  * directory inode and one name, never by a path string. The VFS walks the
- * name once and calls these; a NULL hook falls back to the path operation
- * of the same name, for a filesystem that has not moved yet. @readdir
+ * name once and calls these; without one the call fails as in Linux: EPERM,
+ * EACCES for @create, EINVAL for @readlink. @readdir
  * lists @dir (not a directory: -ENOTDIR). @create, @mkdir, @unlink, @rmdir,
  * @symlink and @mknod change directory @dir; the VFS has checked that the
  * name is free or that the caller may remove it. @rename moves @old_name
@@ -87,11 +90,27 @@ struct iattr {
  * symlink @inode.
  */
 struct vfs_inode_ops {
+	/*
+	 * @read takes the locks it needs: it reports what others own, the
+	 * mappings of a process for one, whose mmap_lock comes before the
+	 * lock the VFS holds over the other calls.
+	 */
+	bool unlocked_read;
 	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
 	int (*open_inode)(struct inode *inode, const char *path);
 	int (*stat)(struct inode *inode, stat_t *buf);
+	/*
+	 * Linux file_operations.open of a regular file: @f is open but for
+	 * its inode; an error fails the open(2).
+	 */
+	int (*open)(struct inode *inode, struct vfs_file *f);
+	/* Linux file_operations.poll; NULL: always ready. */
+	unsigned int (*poll)(struct inode *inode, struct file *file,
+			     struct vfs_file *f, struct poll_table_struct *pt);
 	int (*read)(struct inode *inode, void *buf, size_t count,
 		    size_t *bytes_read, off_t offset);
+	/* After a read(2) of @f, for a @poll that waits for what comes next. */
+	void (*read_done)(struct inode *inode, struct vfs_file *f);
 	int (*write)(struct inode *inode, const void *buf, size_t count,
 		     size_t *bytes_written, off_t offset);
 	int (*truncate)(struct inode *inode, size_t length);
@@ -129,16 +148,7 @@ struct vfs_inode_ops {
 };
 
 /*
- * Inode operations for a filesystem whose files are named, not numbered
- * (proc, sysfs, heart): lookup and stat go through vfs_ops.stat on the
- * backend path, which reports st_ino 0, so every lookup makes a fresh,
- * uncached inode (fs/inode.c).
- */
-extern const struct vfs_inode_ops simple_name_iops;
-
-/*
- * Every block/filesystem driver registers a struct vfs_ops table.
- * VFS dispatches path-based operations; backends must not depend on
+ * The operations of a filesystem, all on inodes. Backends must not depend on
  * syscalls, process state, or workload-specific harness code.
  *
  * Return convention: 0 on success, negative errno on failure.
@@ -146,71 +156,12 @@ extern const struct vfs_inode_ops simple_name_iops;
  * (may be less than count at EOF). Return value of vfs_read/vfs_write is
  * the byte count; backend read/write return 0 and set *bytes_*.
  */
-
 struct vfs_ops {
 	/*
-	 * @read takes the locks it needs: it reports what others own, the
-	 * mappings of a process for one, whose mmap_lock comes before the
-	 * lock the VFS holds over the other calls.
+	 * The directory a mount shows, by its path in the filesystem. NULL
+	 * for generated files, whose inodes are paths (<ir0/libfs.h>).
 	 */
-	bool unlocked_read;
 	int (*stat)(const char *path, stat_t *buf);
-	int (*mkdir)(const char *path, mode_t mode);
-	int (*create)(const char *path, mode_t mode);
-	int (*unlink)(const char *path);
-	int (*rmdir)(const char *path);
-	int (*link)(const char *oldpath, const char *newpath);
-	/*
-	 * Atomic rename within the same mount when the backend supports it
-	 * (e.g. 9P TRENAMEAT). If NULL, vfs_rename falls back to link+unlink.
-	 */
-	int (*rename)(const char *oldpath, const char *newpath);
-	/*
-	 * Make the FIFO, socket or character or block device @path (Linux
-	 * inode_operations.mknod): @mode holds the type and the permission
-	 * bits, the umask already applied; @rdev is the device number. NULL
-	 * when the filesystem cannot store special files: mknod(2) is EPERM.
-	 */
-	int (*mknod)(const char *path, mode_t mode, dev_t rdev);
-	/* NULL when the filesystem stores no symlinks: symlink(2) is EPERM. */
-	int (*symlink)(const char *target, const char *linkpath);
-	/*
-	 * Copy symlink target into @buf (NUL-terminated). Return bytes that
-	 * would be needed excluding NUL (POSIX readlink style), or -errno.
-	 */
-	int (*readlink)(const char *path, char *buf, size_t buflen);
-	int (*chown)(const char *path, uid_t owner, gid_t group);
-	int (*chmod)(const char *path, mode_t mode);
-	int (*readdir)(const char *path, struct vfs_dirent *entries, int max);
-	/*
-	 * Optional open(2) check, called by vfs_open() after the permission
-	 * checks with the IR0_O_* flags; a negative errno fails the open.
-	 */
-	int (*open)(const char *path, int flags);
-	/*
-	 * Offset-aware read (POSIX pread semantics at backend level).
-	 * offset >= file size: *bytes_read = 0, return 0 (EOF).
-	 * offset < 0: -EINVAL.
-	 * Directory: -EISDIR. Missing path: -ENOENT.
-	 */
-	int (*read)(const char *path, void *buf, size_t count,
-		    size_t *bytes_read, off_t offset);
-	/*
-	 * Offset-aware write (POSIX pwrite semantics at backend level).
-	 * May extend file if offset + count > st_size (sparse hole fill with
-	 * zero bytes between old size and offset is backend-defined; tmpfs
-	 * zero-fills, MINIX writes zero blocks).
-	 * offset < 0: -EINVAL.
-	 */
-	int (*write)(const char *path, const void *buf, size_t count,
-		     size_t *bytes_written, off_t offset);
-	/*
-	 * Truncate regular file to length bytes. length <= current size.
-	 * Growing truncate: -ENOSYS unless backend supports it.
-	 * Directory: -EISDIR. length > max file size: -EFBIG.
-	 */
-	int (*truncate)(const char *path, size_t length);
-	/* Inode-addressed operations, or NULL (files are named by path). */
 	const struct vfs_inode_ops *iops;
 };
 

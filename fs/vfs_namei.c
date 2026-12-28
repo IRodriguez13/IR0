@@ -824,6 +824,8 @@ int vfs_link(const char *oldpath, const char *newpath)
 
 int vfs_link_inode(struct inode *inode, const char *newpath)
 {
+    /* One section: the name stays free from the check to the link. */
+    vfs_op_t op __free(vfs_op) = vfs_op_begin();
     char *rnew __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!rnew)
         return -ENOMEM;
@@ -848,7 +850,6 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
     if (vfs_mount_is_readonly(rnew))
         return -EROFS;
 
-    vfs_fs_op_acquire();
     ret = vfs_path_walk(rnew, LOOKUP_PARENT, &nd);
     if (ret == 0 && nd.dentry->d_sb != inode->i_sb)
         ret = -EXDEV;
@@ -865,7 +866,6 @@ int vfs_link_inode(struct inode *inode, const char *newpath)
         vfs_dcache_invalidate(rnew);
     }
     vfs_path_release(&nd);
-    vfs_fs_op_release();
     if (ret == 0)
         fsnotify_create(rnew);
     return ret;

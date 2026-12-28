@@ -16,6 +16,7 @@
 #include "util.h"
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/libfs.h>
 #include <ir0/statfs.h>
 #include <string.h>
 
@@ -53,8 +54,9 @@ static struct mqueue_mount *mqueue_resolve(const char *path, const char **name)
 	return NULL;
 }
 
-static int mqueue_stat(const char *path, stat_t *buf)
+static int mqueue_stat(struct inode *inode, stat_t *buf)
 {
+	const char *path = simple_name(inode);
 	const char *name;
 	struct mqueue_mount *m = mqueue_resolve(path, &name);
 
@@ -63,24 +65,21 @@ static int mqueue_stat(const char *path, stat_t *buf)
 	return mq_ns_stat(m->ns, name, buf);
 }
 
-static int mqueue_create(const char *path, mode_t mode)
+/* The queues are all in the root: @dir is it. */
+static int mqueue_create(struct inode *dir, const char *name, mode_t mode)
 {
-	const char *name;
-	struct mqueue_mount *m = mqueue_resolve(path, &name);
+	const char *root;
+	struct mqueue_mount *m = mqueue_resolve(simple_name(dir), &root);
 
-	if (!m || !name || !name[0])
-		return -ENOENT;
-	return mq_ns_create(m->ns, name, mode);
+	return m ? mq_ns_create(m->ns, name, mode) : -ENOENT;
 }
 
-static int mqueue_unlink(const char *path)
+static int mqueue_unlink(struct inode *dir, const char *name)
 {
-	const char *name;
-	struct mqueue_mount *m = mqueue_resolve(path, &name);
+	const char *root;
+	struct mqueue_mount *m = mqueue_resolve(simple_name(dir), &root);
 
-	if (!m || !name)
-		return -ENOENT;
-	return name[0] ? mq_ns_unlink(m->ns, name) : -EISDIR;
+	return m ? mq_ns_unlink(m->ns, name) : -ENOENT;
 }
 
 struct mqueue_dir
@@ -104,9 +103,10 @@ static int mqueue_emit(void *ctx, const char *name)
 	return 0;
 }
 
-static int mqueue_readdir(const char *path, struct vfs_dirent *entries,
+static int mqueue_readdir(struct inode *inode, struct vfs_dirent *entries,
 			  int max)
 {
+	const char *path = simple_name(inode);
 	struct mqueue_dir d = { .entries = entries, .max = max, .n = 0 };
 	const char *name;
 	struct mqueue_mount *m = mqueue_resolve(path, &name);
@@ -119,9 +119,10 @@ static int mqueue_readdir(const char *path, struct vfs_dirent *entries,
 	return d.n;
 }
 
-static int mqueue_read(const char *path, void *buf, size_t count,
+static int mqueue_read(struct inode *inode, void *buf, size_t count,
 		       size_t *bytes_read, off_t offset)
 {
+	const char *path = simple_name(inode);
 	const char *name;
 	struct mqueue_mount *m = mqueue_resolve(path, &name);
 
@@ -133,35 +134,41 @@ static int mqueue_read(const char *path, void *buf, size_t count,
 	return mq_ns_read(m->ns, name, buf, count, bytes_read, offset);
 }
 
-static int mqueue_chmod(const char *path, mode_t mode)
+static int mqueue_setattr(struct inode *inode, const struct iattr *ia)
 {
 	const char *name;
-	struct mqueue_mount *m = mqueue_resolve(path, &name);
+	struct mqueue_mount *m = mqueue_resolve(simple_name(inode), &name);
+	int ret = 0;
 
-	if (!m || !name || !name[0])
-		return !m || !name ? -ENOENT : -EPERM;
-	return mq_ns_chmod(m->ns, name, mode);
+	if (!m || !name)
+		return -ENOENT;
+	if (ia->ia_valid & (ATTR_ATIME | ATTR_MTIME))
+		return -ENOSYS;
+	if (!name[0])
+		return -EPERM;
+	if (ia->ia_valid & (ATTR_UID | ATTR_GID))
+		ret = mq_ns_chown(m->ns, name,
+				  ia->ia_valid & ATTR_UID ? ia->ia_uid : (uid_t)-1,
+				  ia->ia_valid & ATTR_GID ? ia->ia_gid : (gid_t)-1);
+	if (ret == 0 && (ia->ia_valid & ATTR_MODE))
+		ret = mq_ns_chmod(m->ns, name, ia->ia_mode);
+	return ret;
 }
 
-static int mqueue_chown(const char *path, uid_t owner, gid_t group)
-{
-	const char *name;
-	struct mqueue_mount *m = mqueue_resolve(path, &name);
-
-	if (!m || !name || !name[0])
-		return !m || !name ? -ENOENT : -EPERM;
-	return mq_ns_chown(m->ns, name, owner, group);
-}
-
-static struct vfs_ops mqueue_ops = {
+static const struct vfs_inode_ops mqueue_inode_ops = {
+	.lookup = simple_name_lookup,
+	.open_inode = simple_name_open_inode,
+	.release = simple_name_release,
 	.stat = mqueue_stat,
+	.setattr = mqueue_setattr,
 	.create = mqueue_create,
 	.unlink = mqueue_unlink,
-	.chown = mqueue_chown,
-	.chmod = mqueue_chmod,
 	.readdir = mqueue_readdir,
 	.read = mqueue_read,
-	.iops = &simple_name_iops,
+};
+
+static struct vfs_ops mqueue_ops = {
+	.iops = &mqueue_inode_ops,
 };
 
 /* Linux mq_get_tree(): a mount shows the mounter's IPC namespace. */

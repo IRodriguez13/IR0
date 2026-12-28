@@ -837,6 +837,7 @@ FS_OBJS = \
     fs/pnode.o \
     fs/vfs_file.o \
     fs/inode.o \
+    fs/libfs.o \
     fs/dcache.o \
     fs/vfs_namei.o \
     fs/path.o \

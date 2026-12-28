@@ -52,58 +52,6 @@ void vfs_fs_op_release(void)
 		mutex_unlock(&vfs_fs_op_lock);
 }
 
-int vfs_ops_read(struct vfs_ops *ops, const char *path, void *buf,
-		 size_t count, size_t *done, off_t offset)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	if (ops->unlocked_read)
-		return ops->read(backend, buf, count, done, offset);
-	vfs_fs_op_acquire();
-	ret = ops->read(backend, buf, count, done, offset);
-	vfs_fs_op_release();
-	return ret;
-}
-
-int vfs_ops_write(struct vfs_ops *ops, const char *path, const void *buf,
-		  size_t count, size_t *done, off_t offset)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->write(backend, buf, count, done, offset);
-	vfs_fs_op_release();
-	return ret;
-}
-
-int vfs_ops_open(struct vfs_ops *ops, const char *path, int flags)
-{
-	char *backend __free(kfree) = kmalloc(VFS_PATH_MAX);
-	if (!backend)
-		return -ENOMEM;
-	int ret;
-
-	ret = vfs_backend_path(ops, path, backend, VFS_PATH_MAX);
-	if (ret != 0)
-		return ret;
-	vfs_fs_op_acquire();
-	ret = ops->open(backend, flags);
-	vfs_fs_op_release();
-	return ret;
-}
-
 void vfs_pagecache_lock(void)
 {
 	vfs_fs_op_acquire();

@@ -16,7 +16,8 @@
 
 #include <fs/vfs.h>
 #include <ir0/errno.h>
-#include <ir0/inode.h>
+#include <ir0/libfs.h>
+#include <ir0/poll.h>
 #include <ir0/open_flags.h>
 #include <ir0/pid_namespace.h>
 #include <ir0/process.h>
@@ -33,9 +34,9 @@ static int proc_is_dir(const char *path)
 	return proc_stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static int procfs_stat(const char *path, stat_t *st)
+static int procfs_stat(struct inode *inode, stat_t *st)
 {
-	return proc_stat(path, st);
+	return proc_stat(simple_name(inode), st);
 }
 
 /*
@@ -43,9 +44,10 @@ static int procfs_stat(const char *path, stat_t *st)
  * come from proc_readdir(); the others (bluetooth/, sys/kernel/) are the
  * prefixes of registered nodes.
  */
-static int procfs_readdir(const char *path, struct vfs_dirent *entries,
+static int procfs_readdir(struct inode *inode, struct vfs_dirent *entries,
 			  int max)
 {
+	const char *path = simple_name(inode);
 	int n;
 
 	n = proc_readdir(path, entries, max);
@@ -57,8 +59,9 @@ static int procfs_readdir(const char *path, struct vfs_dirent *entries,
 }
 
 /* The fd and exe links of another user's task are not readable (Linux). */
-static int procfs_readlink(const char *path, char *buf, size_t buflen)
+static int procfs_readlink(struct inode *inode, char *buf, size_t buflen)
 {
+	const char *path = simple_name(inode);
 	int ret;
 
 	ret = proc_access_path(path);
@@ -84,29 +87,37 @@ static int procfs_acquire(const char *path, int flags,
  * the fd links of another user's task are refused even where the mode
  * bits the VFS already checked would allow them.
  */
-static int procfs_open(const char *path, int flags)
+static int procfs_open(struct inode *inode, struct vfs_file *f)
 {
+	const char *path = simple_name(inode);
 	const pseudo_fs_ops_t *ops;
 	void *ctx;
 	int dynamic;
 	int ret;
 
-	if (proc_is_dir(path))
-		return 0; /* to read: the VFS refused the other modes */
-	if (flags & IR0_O_DIRECTORY)
-		return proc_stat(path, &(stat_t){ 0 }) == 0 ? -ENOTDIR : -ENOENT;
 	ret = proc_access_path(path);
 	if (ret != 0)
 		return ret;
-	ret = procfs_acquire(path, flags, &ops, &ctx, &dynamic);
+	ret = procfs_acquire(path, f->flags, &ops, &ctx, &dynamic);
 	if (ret != 0)
 		return ret;
+	if (vfs_mount_table_file(path))
+		vfs_mount_file_opened(f);
 	return (int)pseudo_fs_release_ops(ops, ctx, dynamic);
 }
 
-static int procfs_read(const char *path, void *buf, size_t count,
+static unsigned int procfs_poll(struct inode *inode, struct file *file,
+				struct vfs_file *f, struct poll_table_struct *pt)
+{
+	if (vfs_mount_table_file(simple_name(inode)))
+		return vfs_mountinfo_poll(file, f, pt);
+	return POLL_READABLE | POLL_WRITABLE;
+}
+
+static int procfs_read(struct inode *inode, void *buf, size_t count,
 		       size_t *bytes_read, off_t offset)
 {
+	const char *path = simple_name(inode);
 	const pseudo_fs_ops_t *ops;
 	void *ctx;
 	int dynamic;
@@ -128,9 +139,10 @@ static int procfs_read(const char *path, void *buf, size_t count,
 }
 
 /* proc files take a write as a whole, without an offset (Linux simple attrs). */
-static int procfs_write(const char *path, const void *buf, size_t count,
+static int procfs_write(struct inode *inode, const void *buf, size_t count,
 			size_t *bytes_written, off_t offset)
 {
+	const char *path = simple_name(inode);
 	const pseudo_fs_ops_t *ops;
 	void *ctx;
 	int dynamic;
@@ -151,8 +163,9 @@ static int procfs_write(const char *path, const void *buf, size_t count,
 }
 
 /* Generated files have no stored size; O_TRUNC is accepted and changes nothing. */
-static int procfs_truncate(const char *path, size_t length)
+static int procfs_truncate(struct inode *inode, size_t length)
 {
+	const char *path = simple_name(inode);
 	stat_t st;
 	int ret;
 
@@ -163,25 +176,23 @@ static int procfs_truncate(const char *path, size_t length)
 	return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
-/* Linux proc_root_lookup() has no create: a new name is EACCES. */
-static int procfs_create(const char *path, mode_t mode)
-{
-	(void)path;
-	(void)mode;
-	return -EACCES;
-}
-
-static struct vfs_ops procfs_ops = {
+static const struct vfs_inode_ops procfs_inode_ops = {
 	.unlocked_read = true,
+	.lookup = simple_name_lookup,
+	.open_inode = simple_name_open_inode,
+	.release = simple_name_release,
 	.stat = procfs_stat,
-	.create = procfs_create,
 	.readdir = procfs_readdir,
 	.readlink = procfs_readlink,
 	.open = procfs_open,
+	.poll = procfs_poll,
 	.read = procfs_read,
 	.write = procfs_write,
 	.truncate = procfs_truncate,
-	.iops = &simple_name_iops,
+};
+
+static struct vfs_ops procfs_ops = {
+	.iops = &procfs_inode_ops,
 };
 
 static int procfs_mount(const char *dev, const char *dir)

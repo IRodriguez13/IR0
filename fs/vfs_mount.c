@@ -25,6 +25,7 @@
 #include <ir0/dcache.h>
 #include <ir0/filemap.h>
 #include <ir0/inode.h>
+#include <ir0/libfs.h>
 #include <ir0/partition.h>
 #include <ir0/klog.h>
 #include <ir0/statfs.h>
@@ -87,8 +88,6 @@ void vfs_mount_file_opened(struct vfs_file *vf)
 {
     struct mnt_namespace *ns;
 
-    if (!vf || !vfs_mount_table_file(vf->path))
-        return;
     ns = current_mnt_ns();
     vf->poll_event = ns ? ns->event : 0;
 }
@@ -325,12 +324,15 @@ static struct dentry *vfs_mount_root_dentry(struct vfs_mount *m)
     struct inode *inode = NULL;
     struct dentry *root;
     stat_t st;
+    int ret;
 
-    if (!ops || !ops->iops || !ops->iops->lookup || !ops->stat)
+    if (!ops || !ops->iops || !ops->iops->lookup)
         return NULL;
     memset(&st, 0, sizeof(st));
     vfs_fs_op_acquire();
-    if (ops->stat(m->backend_path, &st) == 0 && S_ISDIR(st.st_mode))
+    ret = ops->stat ? ops->stat(m->backend_path, &st)
+                    : simple_name_stat(m->sb, m->backend_path, &st);
+    if (ret == 0 && S_ISDIR(st.st_mode))
         inode = iget(m->sb, m->backend_path, &st);
     vfs_fs_op_release();
     root = d_alloc_root(inode);
