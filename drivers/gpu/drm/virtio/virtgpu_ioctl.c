@@ -157,6 +157,13 @@ static const struct drm_gem_object_funcs virtgpu_bo_funcs = {
 	.release = virtgpu_bo_release,
 };
 
+uint32_t virtgpu_bo_resource(const struct drm_gem_object *obj)
+{
+	const struct virtgpu_bo *bo = obj->driver_private;
+
+	return obj->funcs == &virtgpu_bo_funcs ? bo->res_handle : 0;
+}
+
 /*
  * Linux virtio_gpu_resource_create_ioctl(): 3D creates the file context
  * and a virgl resource; 2D rejects any target but PIPE_TEXTURE_2D (2).

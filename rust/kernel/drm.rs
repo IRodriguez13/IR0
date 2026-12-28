@@ -373,6 +373,14 @@ impl Framebuffer {
         }
     }
 
+    /// The host resource its GEM object already is, when a client made it with
+    /// virtio-gpu's RESOURCE_CREATE (C virtgpu_bo_resource()).
+    pub fn host_resource(&self) -> Option<u32> {
+        // SAFETY: the framebuffer holds a reference to its GEM object.
+        let id = unsafe { bindings::virtgpu_bo_resource(self.get().obj) };
+        (id != 0).then_some(id)
+    }
+
     /// Copy `clip` of the framebuffer into device memory: its first pixel
     /// goes to `at` in `dst`, a line every `pitch` bytes. EINVAL: the
     /// rectangle is not inside the framebuffer or its copy not inside `dst`.

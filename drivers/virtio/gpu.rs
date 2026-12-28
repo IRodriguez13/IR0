@@ -674,9 +674,20 @@ pub(crate) fn transfer_3d(
     })
 }
 
-/// transfer(), then show the rectangle.
-fn transfer_and_flush(id: u32, pitch: u32, x: u32, y: u32, w: u32, h: u32) -> Result {
-    transfer(id, pitch, x, y, w, h)?;
+/// Bring a rectangle of a dumb buffer to the host. The image of a buffer that
+/// is a host resource is there already, drawn or transferred by its client,
+/// and the guest's pages may never have had it (Linux bo->dumb).
+fn upload(fb: &drm::Framebuffer, x: u32, y: u32, w: u32, h: u32) -> Result {
+    if fb.host_resource().is_some() {
+        return Ok(());
+    }
+    transfer(fb.driver_data() as u32, fb.pitch(), x, y, w, h)
+}
+
+/// upload(), then show the rectangle.
+fn upload_and_flush(fb: &drm::Framebuffer, x: u32, y: u32, w: u32, h: u32) -> Result {
+    let id = fb.driver_data() as u32;
+    upload(fb, x, y, w, h)?;
     simple(|c| {
         header(c, CMD_RESOURCE_FLUSH);
         rect(c, HDR_LEN, x, y, w, h);
@@ -724,7 +735,7 @@ fn cursor_update(plane: &drm::Plane) -> Result {
         return cursor_command(CMD_MOVE_CURSOR, scanout, pos, want);
     }
     if let (true, Some(fb)) = (want.resource != 0, plane.fb()) {
-        transfer(want.resource, fb.pitch(), 0, 0, fb.width(), fb.height())?;
+        upload(&fb, 0, 0, fb.width(), fb.height())?;
     }
     cursor_command(CMD_UPDATE_CURSOR, scanout, pos, want)?;
     cursors[slot] = want;
@@ -740,6 +751,10 @@ impl drm::Kms for GpuKms {
             drm::FORMAT_ARGB8888 => FORMAT_B8G8R8A8_UNORM,
             _ => return Err(EINVAL),
         };
+        if let Some(id) = fb.host_resource() {
+            fb.set_driver_data(id as usize);
+            return Ok(());
+        }
         // The host reads the backing with its own stride: width * 4.
         if fb.offset() != 0 || fb.pitch() != fb.width() * 4 {
             return Err(EINVAL);
@@ -756,7 +771,8 @@ impl drm::Kms for GpuKms {
 
     fn fb_destroy(fb: &drm::Framebuffer) {
         let id = fb.driver_data() as u32;
-        if id != 0 {
+        // A client's resource goes with its GEM object.
+        if id != 0 && fb.host_resource().is_none() {
             let _ = resource_unref(id);
         }
     }
@@ -773,7 +789,7 @@ impl drm::Kms for GpuKms {
                 let id = fb.driver_data() as u32;
                 let (x, y, w, h) = plane.src();
                 set_scanout(scanout, id, x, y, w, h)
-                    .and_then(|_| transfer_and_flush(id, fb.pitch(), x, y, w, h))
+                    .and_then(|_| upload_and_flush(&fb, x, y, w, h))
             }
             _ => set_scanout(plane.possible_crtc(), 0, 0, 0, 0, 0),
         };
@@ -783,7 +799,6 @@ impl drm::Kms for GpuKms {
     }
 
     fn fb_dirty(fb: &drm::Framebuffer, clips: &[drm::Rect]) {
-        let id = fb.driver_data() as u32;
         let whole = [drm::Rect { x1: 0, y1: 0, x2: fb.width() as u16, y2: fb.height() as u16 }];
         let clips = if clips.is_empty() { &whole[..] } else { clips };
         for r in clips {
@@ -793,7 +808,7 @@ impl drm::Kms for GpuKms {
                 continue;
             }
             let (x, y) = (r.x1 as u32, r.y1 as u32);
-            if transfer_and_flush(id, fb.pitch(), x, y, x2 - x, y2 - y).is_err() {
+            if upload_and_flush(fb, x, y, x2 - x, y2 - y).is_err() {
                 klog::error(c"VIRTIO", format_args!("gpu: flush failed"));
                 return;
             }

@@ -483,6 +483,13 @@ int virtgpu_add_capset(uint32_t id, uint32_t max_version, uint32_t max_size)
 	return 0;
 }
 
+/* The simulated card has dumb buffers only. */
+uint32_t virtgpu_bo_resource(const struct drm_gem_object *obj)
+{
+	(void)obj;
+	return 0;
+}
+
 /* The core's copy, with host pointers for frames. */
 void drm_fb_memcpy(void *dst, uint32_t dst_pitch, const struct drm_framebuffer *fb,
 		   const struct drm_clip_rect *clip)

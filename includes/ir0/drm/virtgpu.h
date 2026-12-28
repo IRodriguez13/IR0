@@ -16,6 +16,7 @@
 #include <stddef.h>
 
 struct drm_file;
+struct drm_gem_object;
 
 /*
  * virtgpu_set_virgl - Record whether the device agreed to VIRTIO_GPU_F_VIRGL.
@@ -60,6 +61,12 @@ int virtgpu_create_context(struct drm_file *file);
 
 /* The context id of @file, or 0 when it has none. */
 uint32_t virtgpu_file_ctx_id(const struct drm_file *file);
+
+/*
+ * virtgpu_bo_resource - The host resource RESOURCE_CREATE made for @obj, or 0
+ * for a dumb buffer, whose pixels are the guest's pages.
+ */
+uint32_t virtgpu_bo_resource(const struct drm_gem_object *obj);
 
 /*
  * Hardware commands (Rust virtqueue). Each waits for the host response.
