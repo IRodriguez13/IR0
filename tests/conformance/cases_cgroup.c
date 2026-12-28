@@ -12,6 +12,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "conf.h"
+#include <poll.h>
+#include <sys/inotify.h>
 
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -229,6 +231,104 @@ int cgroup_fork_inherits(void)
 	CHECK(cg_is(CG "/conf_f/cgroup.events", "populated 0\nfrozen 0\n"));
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_f/in", AT_REMOVEDIR), 0);
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_f", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/*
+ * What inotify @fd has now: 1 for each watch of @wd (@n of them) that got
+ * IN_MODIFY, as bits; 256 for any other event.
+ */
+static long cg_modified(long fd, const long *wd, int n)
+{
+	long buf[64];
+	long seen = 0;
+	long len = S3(SYS_read, fd, buf, sizeof(buf));
+	long off = 0;
+	int i;
+
+	while (off < len)
+	{
+		const struct inotify_event *ev = (const void *)((char *)buf + off);
+
+		for (i = 0; i < n && ev->wd != wd[i]; i++)
+			;
+		seen |= i < n && ev->mask == IN_MODIFY ? 1L << i : 256;
+		off += (long)sizeof(*ev) + ev->len;
+	}
+	return len < 0 && len != -EAGAIN ? len : seen;
+}
+
+/* poll(2) of a cgroup.events: did it change since it was read? */
+static int cg_changed(long fd)
+{
+	struct pollfd pfd = { .fd = (int)fd, .events = POLLPRI };
+	struct timespec now = { 0 };
+
+	(void)S5(SYS_ppoll, &pfd, 1, &now, 0, 0);
+	return (pfd.revents & POLLPRI) != 0;
+}
+
+/*
+ * A group that gets its first task or loses its last one tells inotify and
+ * poll(2) of its cgroup.events and of those above (Linux
+ * cgroup_update_populated()); a second task tells nobody. systemd waits so
+ * for the end of a session.
+ */
+int cgroup_events_wake(void)
+{
+	int status = 0;
+	int p[2];
+	long wd[3];
+	long pid;
+	long ev;
+	long fd;
+	long r;
+	char c;
+
+	EXPECT(cg_mount(), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_n", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, CG "/conf_n/in", 0755), 0);
+	OK(fd, S1(SYS_inotify_init1, IN_NONBLOCK | IN_CLOEXEC));
+	OK(wd[0], S3(SYS_inotify_add_watch, fd, CG "/conf_n/in/cgroup.events", IN_MODIFY));
+	OK(wd[1], S3(SYS_inotify_add_watch, fd, CG "/conf_n/cgroup.events", IN_MODIFY));
+	OK(wd[2], S3(SYS_inotify_add_watch, fd, CG "/conf_n", IN_MODIFY));
+	OK(ev, S4(SYS_openat, AT_FDCWD, CG "/conf_n/cgroup.events", O_RDONLY, 0));
+	EXPECT(cg_changed(ev), 0);
+	OK(r, S2(SYS_pipe2, p, 0));
+	OK(pid, rt_fork());
+	if (pid == 0)
+	{
+		(void)S1(SYS_close, p[1]);
+		(void)S3(SYS_read, p[0], &c, 1);
+		/* A second task, gone before the first. */
+		r = rt_fork();
+		if (r == 0)
+			rt_exit(0);
+		(void)rt_wait(r, NULL, 0);
+		(void)S3(SYS_read, p[0], &c, 1);
+		rt_exit(0);
+	}
+	EXPECT(S1(SYS_close, p[0]), 0);
+	EXPECT(cg_modified(fd, wd, 3), 0);
+	EXPECT(cg_write_pid(CG "/conf_n/in/cgroup.procs", pid), 0);
+	EXPECT(cg_modified(fd, wd, 3), 7);
+	CHECK(cg_changed(ev));
+	EXPECT(S4(SYS_pread64, ev, g_cg, 11, 0), 11);
+	CHECK(rt_memeq(g_cg, "populated 1", 11));
+	EXPECT(cg_changed(ev), 0);
+	EXPECT(S3(SYS_write, p[1], "x", 1), 1);
+	rt_sleep_ms(200);
+	EXPECT(cg_modified(fd, wd, 3), 0);
+	EXPECT(S1(SYS_close, p[1]), 0);
+	EXPECT(conf_child_status(pid, &status, CG_WAIT_MS), pid);
+	EXPECT(cg_modified(fd, wd, 3), 7);
+	CHECK(cg_changed(ev));
+	EXPECT(S4(SYS_pread64, ev, g_cg, 11, 0), 11);
+	CHECK(rt_memeq(g_cg, "populated 0", 11));
+	EXPECT(S1(SYS_close, ev), 0);
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_n/in", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, CG "/conf_n", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }
 

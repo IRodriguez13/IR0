@@ -289,6 +289,15 @@ void fsnotify_change(const char *path, struct inode *inode, uint32_t event)
 	fsnotify_parent(path, event, 0);
 }
 
+void fsnotify_ino(const struct super_block *sb, ino_t dir, const char *name,
+		  ino_t ino, uint32_t event)
+{
+	if (!inotify_active())
+		return;
+	inotify_event(sb, ino, event, 0, NULL, 0);
+	inotify_event(sb, dir, event, 0, name, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /*  The inotify descriptor                                             */
 /* ------------------------------------------------------------------ */

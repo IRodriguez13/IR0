@@ -1037,6 +1037,21 @@ int cgroup_node_store(const char *rel, size_t len, const char *data,
 		      size_t dlen);
 int cgroup_node_mkdir(const char *rel, size_t len);
 int cgroup_node_rmdir(const char *rel, size_t len);
+unsigned int cgroup_node_ino(const char *rel, size_t len);
+int64_t cgroup_node_events(const char *rel, size_t len);
+void cgroup_events_notify(unsigned int dir, unsigned int file);
+
+/* The groups whose cgroup.events changed: how many, and the last one. */
+static int cg_told;
+static unsigned int cg_told_dir;
+static unsigned int cg_told_file;
+
+void cgroup_events_notify(unsigned int dir, unsigned int file)
+{
+	cg_told++;
+	cg_told_dir = dir;
+	cg_told_file = file;
+}
 
 static int cg_is(const char *rel, const char *want)
 {
@@ -1052,6 +1067,49 @@ static int cg_store(const char *rel, const char *data)
 }
 
 #define CG_DIR(rel, op) op(rel, strlen(rel))
+
+/*
+ * cgroup.events changes with the first task and the last one, in the group
+ * and in those above that had no other; a move inside a group is no change
+ * for it. A group made again is another inode.
+ */
+static void test_cgroup_events(void)
+{
+	unsigned int ino;
+	unsigned int x;
+	unsigned int y;
+
+	CHECK(CG_DIR("p", cgroup_node_mkdir) == 0);
+	CHECK(CG_DIR("p/x", cgroup_node_mkdir) == 0);
+	CHECK(CG_DIR("p/y", cgroup_node_mkdir) == 0);
+	x = (unsigned int)CG_DIR("p/x", cgroup_node_dir);
+	y = (unsigned int)CG_DIR("p/y", cgroup_node_dir);
+	cg_told = 0;
+	CHECK(cgroup_charge(0) == 0);
+	CHECK(cg_told == 0);
+	CHECK(cgroup_migrate(0, x) == 0);
+	CHECK(cg_told == 2);
+	CHECK(cg_told_dir == CG_DIR("p", cgroup_node_ino));
+	CHECK(cg_told_file == CG_DIR("p/cgroup.events", cgroup_node_ino));
+	CHECK(cgroup_charge(x) == x);
+	cgroup_uncharge(x);
+	CHECK(cg_told == 2);
+	CHECK(cgroup_migrate(x, y) == 0);
+	CHECK(cg_told == 4);
+	CHECK(CG_DIR("p/cgroup.events", cgroup_node_events) == 1);
+	CHECK(CG_DIR("p/x/cgroup.events", cgroup_node_events) == 2);
+	CHECK(CG_DIR("p/cgroup.procs", cgroup_node_events) == -1);
+	cgroup_uncharge(y);
+	CHECK(cg_told == 6);
+	ino = CG_DIR("p/x", cgroup_node_ino);
+	CHECK(CG_DIR("p/x", cgroup_node_rmdir) == 0);
+	CHECK(CG_DIR("p/x", cgroup_node_ino) == 0);
+	CHECK(CG_DIR("p/x", cgroup_node_mkdir) == 0);
+	CHECK(CG_DIR("p/x", cgroup_node_ino) > ino);
+	CHECK(CG_DIR("p/x", cgroup_node_rmdir) == 0);
+	CHECK(CG_DIR("p/y", cgroup_node_rmdir) == 0);
+	CHECK(CG_DIR("p", cgroup_node_rmdir) == 0);
+}
 
 /*
  * The cgroup v2 core: groups, the tasks each counts, populated, the EBUSY of
@@ -1169,6 +1227,7 @@ static const struct
 	{ "bochs", test_bochs },
 	{ "e1000", test_e1000 },
 	{ "cgroup", test_cgroup },
+	{ "cgroup_events", test_cgroup_events },
 };
 
 /* rust_drivers [seed] [test] */

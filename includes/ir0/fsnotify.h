@@ -19,6 +19,7 @@
 #include <ir0/types.h>
 
 struct inode;
+struct super_block;
 
 /* Linux uapi inotify event bits. */
 #define IN_ACCESS        0x00000001u
@@ -71,6 +72,13 @@ void fsnotify_move(const char *from, const char *to,
 		   const struct fsnotify_obj *obj, const struct fsnotify_obj *old);
 /* @event (IN_MODIFY, IN_ATTRIB, IN_OPEN, IN_ACCESS, IN_CLOSE_*) on @path. */
 void fsnotify_change(const char *path, struct inode *inode, uint32_t event);
+/*
+ * The same for a file its filesystem changed by itself, by numbers: the file
+ * @ino is @name in the directory @dir of @sb. It does not sleep, and may be
+ * called under a subsystem lock.
+ */
+void fsnotify_ino(const struct super_block *sb, ino_t dir, const char *name,
+		  ino_t ino, uint32_t event);
 
 int64_t sys_inotify_init1(int flags);
 int64_t sys_inotify_init(void);

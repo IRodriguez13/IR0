@@ -19,14 +19,17 @@
 #include <ir0/cred.h>
 #include <ir0/errno.h>
 #include <ir0/file.h>
+#include <ir0/fsnotify.h>
 #include <ir0/kmem.h>
 #include <ir0/libfs.h>
 #include <ir0/open_flags.h>
+#include <ir0/poll.h>
 #include <ir0/process.h>
 #include <ir0/process_limits.h>
 #include <ir0/pseudo_fs.h>
 #include <ir0/stat.h>
 #include <ir0/statfs.h>
+#include <ir0/wait.h>
 #include <string.h>
 
 /* The longest text of a file: cgroup.procs of a full group. */
@@ -34,6 +37,12 @@
 
 /* Room for one pid and its newline in a list of tasks. */
 #define CGROUP_PID_TEXT 12
+
+/* The one instance, as a name for the watches: it is not followed. */
+static const struct super_block *cgroup_sb;
+
+/* Who polls some cgroup.events; each looks at the count of its own. */
+static wait_queue_head_t cgroup_events_wait = WAIT_QUEUE_HEAD_INIT;
 
 static int cgroup_may_write(const char *group);
 static int cgroup_attach_permissions(unsigned int src, unsigned int dst);
@@ -64,6 +73,7 @@ static int cgroup_path_stat(const char *path, stat_t *st)
 		return ret;
 	st->st_uid = uid;
 	st->st_gid = gid;
+	st->st_ino = cgroup_node_ino(rel, len);
 	pseudo_fs_stat_now(st);
 	return 0;
 }
@@ -138,6 +148,35 @@ static int cgroup_readdir(struct inode *inode, struct vfs_dirent *entries, int m
 	return ret < 0 ? ret : n;
 }
 
+void cgroup_events_notify(unsigned int dir, unsigned int file)
+{
+	fsnotify_ino(cgroup_sb, dir, "cgroup.events", file, IN_MODIFY);
+	wake_up_poll(&cgroup_events_wait, POLLPRI | POLLERR);
+}
+
+/* What poll(2) compares with: the changes up to the last open or read. */
+static void cgroup_read_done(struct inode *inode, struct vfs_file *f)
+{
+	size_t len;
+	const char *rel = cgroup_rel(simple_name(inode), &len);
+
+	f->poll_event = (unsigned long)cgroup_node_events(rel, len);
+}
+
+/* Linux kernfs_generic_poll(). */
+static unsigned int cgroup_poll(struct inode *inode, struct file *file,
+				struct vfs_file *f, struct poll_table_struct *pt)
+{
+	unsigned int mask = POLL_READABLE | POLL_WRITABLE;
+	size_t len;
+	const char *rel = cgroup_rel(simple_name(inode), &len);
+
+	poll_wait(file, &cgroup_events_wait, pt);
+	if (f->poll_event != (unsigned long)cgroup_node_events(rel, len))
+		mask |= POLLERR | POLLPRI;
+	return mask;
+}
+
 /* Linux kernfs_fop_open(): a file nobody can write is EACCES to open so. */
 static int cgroup_open(struct inode *inode, struct vfs_file *f)
 {
@@ -146,6 +185,7 @@ static int cgroup_open(struct inode *inode, struct vfs_file *f)
 
 	if (ret)
 		return ret;
+	cgroup_read_done(inode, f);
 	return (f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !(st.st_mode & 0222)
 		       ? -EACCES : 0;
 }
@@ -365,15 +405,18 @@ static const struct inode_operations cgroup_inode_ops = {
 
 static const struct inode_io_operations cgroup_io_ops = {
 	.open = cgroup_open,
+	.poll = cgroup_poll,
 	.read = cgroup_read,
+	.read_done = cgroup_read_done,
 	.write = cgroup_write,
 	.truncate = cgroup_truncate,
 };
 
 static int cgroup_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
-	(void)sb;
 	(void)fc;
+	sb->s_root_ino = cgroup_node_ino("", 0);
+	cgroup_sb = sb;
 	return 0;
 }
 

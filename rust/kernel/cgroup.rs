@@ -55,6 +55,23 @@ pub extern "C" fn cgroup_migrate(from: c_uint, to: c_uint) -> c_int {
     crate::errno::to_c(crate::cgroup_core::migrate(from as usize, to as usize))
 }
 
+/// cgroup.events (inode `file` of the group with inode `dir`) changed.
+#[allow(unsafe_code)]
+pub(crate) fn events_notify(dir: u32, file: u32) {
+    // SAFETY: takes two numbers; allowed under a subsystem lock.
+    unsafe { crate::bindings::cgroup_events_notify(dir, file) };
+}
+
+#[no_mangle]
+pub extern "C" fn cgroup_node_ino(rel: *const c_char, len: usize) -> c_uint {
+    bytes(rel, len).and_then(|rel| crate::cgroup_core::ino(rel).ok()).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn cgroup_node_events(rel: *const c_char, len: usize) -> i64 {
+    bytes(rel, len).and_then(crate::cgroup_core::events).map_or(-1, i64::from)
+}
+
 #[no_mangle]
 pub extern "C" fn cgroup_node_tasks(rel: *const c_char, len: usize, threads: *mut c_int) -> c_int {
     let Some(rel) = bytes(rel, len) else {

@@ -9,9 +9,6 @@
 //! Rust because the state is shared by fork, exit, the filesystem and procfs
 //! from any CPU and indexes fixed tables by values that userspace writes:
 //! the lock owns the tables, and every index is bounds-checked.
-//!
-//! Gap: Linux wakes inotify and poll waiters of cgroup.events when
-//! `populated` changes; nothing is woken here yet.
 
 use core::fmt::Write;
 
@@ -26,6 +23,8 @@ const NAME_LEN: usize = 128;
 const ROOT: usize = 0;
 /// A max.depth or max.descendants of "max".
 const UNLIMITED: u32 = u32::MAX;
+/// Inode numbers of a group: its directory, then one for each file.
+const INOS: u32 = 16;
 
 const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
@@ -139,6 +138,11 @@ struct Group {
     /// Tasks whose own cgroup is this one; each task keeps its group in the
     /// process registry (Linux task->cgroups), this only counts them.
     tasks: u32,
+    /// Which group this is of all there have been: a name or a slot of this
+    /// table used again is another group.
+    serial: u32,
+    /// Times `populated` changed, for poll(2) (Linux kernfs of->event).
+    events: u32,
     dir: NodeAttr,
     files: [NodeAttr; 9],
 }
@@ -151,13 +155,15 @@ impl Group {
         max_depth: UNLIMITED,
         max_descendants: UNLIMITED,
         tasks: 0,
+        serial: 0,
+        events: 0,
         dir: NodeAttr::DIR,
         files: default_files(),
     };
 
     /// A live group with the default modes, owned by root until chown.
-    const fn born() -> Group {
-        Group::FREE
+    const fn born(serial: u32) -> Group {
+        Group { serial, ..Group::FREE }
     }
 
     fn name(&self) -> &[u8] {
@@ -175,13 +181,15 @@ impl Group {
 
 struct Hierarchy {
     groups: [Group; MAX_GROUPS],
+    /// The serial of the newest group.
+    serial: u32,
 }
 
 impl Hierarchy {
     const fn new() -> Self {
         let mut groups = [Group::FREE; MAX_GROUPS];
-        groups[ROOT] = Group::born();
-        Self { groups }
+        groups[ROOT] = Group::born(1);
+        Self { groups, serial: 1 }
     }
 
     fn attr(&self, node: Node) -> NodeAttr {
@@ -199,8 +207,8 @@ impl Hierarchy {
     }
 }
 
-/// Taken under the process registry lock (fork and exit), so a spinlock;
-/// nothing else is locked while it is held.
+/// Taken under the process registry lock (fork and exit), so a spinlock. Who
+/// waits for cgroup.events is told with it held; nothing else is locked.
 static TREE: SpinLock<Hierarchy> = SpinLock::new(Hierarchy::new());
 
 /// What a path names.
@@ -271,6 +279,44 @@ impl Hierarchy {
 
     fn descendants(&self, g: usize) -> usize {
         (1..MAX_GROUPS).filter(|&c| c != g && self.used(c) && self.within(c, g)).count()
+    }
+
+    fn ino(&self, node: Node) -> u32 {
+        let (g, n) = match node {
+            Node::Dir(g) => (g, 0),
+            Node::File(g, f) => (g, f.slot() as u32 + 1),
+        };
+        self.groups[g].serial.wrapping_mul(INOS).wrapping_add(n)
+    }
+
+    /// Before the first task of `g` comes, or after its last one left: tell
+    /// who watches cgroup.events of each group that this changes (Linux
+    /// cgroup_update_populated()). One with other tasks stops it, and so
+    /// would all above it.
+    fn populated_changes(&mut self, g: usize) {
+        let mut a = g;
+        while a != ROOT && !self.populated(a) {
+            self.groups[a].events = self.groups[a].events.wrapping_add(1);
+            crate::cgroup::events_notify(self.ino(Node::Dir(a)), self.ino(Node::File(a, File::Events)));
+            a = self.parent(a);
+        }
+    }
+
+    fn enter(&mut self, g: usize) {
+        if self.groups[g].tasks == 0 {
+            self.populated_changes(g);
+        }
+        self.groups[g].tasks += 1;
+    }
+
+    fn leave(&mut self, g: usize) {
+        if g >= MAX_GROUPS || self.groups[g].tasks == 0 {
+            return;
+        }
+        self.groups[g].tasks -= 1;
+        if self.groups[g].tasks == 0 {
+            self.populated_changes(g);
+        }
     }
 
     /// Linux cgroup_check_hierarchy_limits(): a new child of `parent`.
@@ -415,16 +461,13 @@ fn split_last(rel: &[u8]) -> (&[u8], &[u8]) {
 pub fn charge(g: usize) -> usize {
     let mut t = TREE.lock();
     let g = if g < MAX_GROUPS && t.used(g) { g } else { ROOT };
-    t.groups[g].tasks += 1;
+    t.enter(g);
     g
 }
 
 /// A task of group `g` leaves it.
 pub fn uncharge(g: usize) {
-    let mut t = TREE.lock();
-    if g < MAX_GROUPS && t.groups[g].tasks != 0 {
-        t.groups[g].tasks -= 1;
-    }
+    TREE.lock().leave(g);
 }
 
 /// A task moves from group `from` to group `to`.
@@ -433,10 +476,9 @@ pub fn migrate(from: usize, to: usize) -> Result {
     if to >= MAX_GROUPS || !t.used(to) {
         return Err(ENOENT);
     }
-    if from < MAX_GROUPS && t.groups[from].tasks != 0 {
-        t.groups[from].tasks -= 1;
-    }
-    t.groups[to].tasks += 1;
+    // In this order a group that holds both stays populated.
+    t.enter(to);
+    t.leave(from);
     Ok(())
 }
 
@@ -470,6 +512,21 @@ pub fn stat(rel: &[u8]) -> Result<u32> {
     match node {
         Node::Dir(_) => Ok(S_IFDIR | perm),
         Node::File(_, _) => Ok(S_IFREG | perm),
+    }
+}
+
+pub fn ino(rel: &[u8]) -> Result<u32> {
+    let t = TREE.lock();
+    Ok(t.ino(t.resolve(rel)?))
+}
+
+/// Times `populated` changed in the cgroup.events `rel` names, None for
+/// another node.
+pub fn events(rel: &[u8]) -> Option<u32> {
+    let t = TREE.lock();
+    match t.resolve(rel) {
+        Ok(Node::File(g, File::Events)) => Some(t.groups[g].events),
+        _ => None,
     }
 }
 
@@ -602,8 +659,10 @@ pub fn mkdir(rel: &[u8]) -> Result {
     }
     t.may_add_child(parent)?;
     let g = (1..MAX_GROUPS).find(|&g| !t.used(g)).ok_or(ENOSPC)?;
+    t.serial = t.serial.wrapping_add(1);
+    let serial = t.serial;
     let grp = &mut t.groups[g];
-    *grp = Group::born();
+    *grp = Group::born(serial);
     grp.name[..name.len()].copy_from_slice(name);
     grp.name_len = name.len() as u8;
     grp.parent = parent as u16;

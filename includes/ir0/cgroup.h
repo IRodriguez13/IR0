@@ -51,6 +51,10 @@ int cgroup_group_show(unsigned int group, char *buf, size_t cap);
  */
 int cgroup_node_tasks(const char *rel, size_t len, int *threads);
 int cgroup_node_stat(const char *rel, size_t len);
+/* Its inode number, never used again for another group; 0 if it is gone. */
+unsigned int cgroup_node_ino(const char *rel, size_t len);
+/* Times a cgroup.events file changed, -1 for another file. */
+int64_t cgroup_node_events(const char *rel, size_t len);
 int cgroup_node_ids(const char *rel, size_t len, uid_t *uid, gid_t *gid);
 int cgroup_node_chmod(const char *rel, size_t len, mode_t mode);
 int cgroup_node_chown(const char *rel, size_t len, uid_t owner, gid_t group);
@@ -62,6 +66,13 @@ int cgroup_node_store(const char *rel, size_t len, const char *data,
 		      size_t dlen);
 int cgroup_node_mkdir(const char *rel, size_t len);
 int cgroup_node_rmdir(const char *rel, size_t len);
+
+/*
+ * The core says that cgroup.events, inode @file of the group whose directory
+ * is inode @dir, changed (Linux cgroup_file_notify()): inotify and poll(2).
+ * Called with the core's lock held, maybe under the process registry lock.
+ */
+void cgroup_events_notify(unsigned int dir, unsigned int file);
 
 /*
  * clone3(CLONE_INTO_CGROUP): @fd names a cgroup2 directory, as Linux
