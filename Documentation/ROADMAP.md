@@ -55,8 +55,8 @@ T3 kernel prerequisites (verify with grep before coding): stable T1 boot, T2 fb+
 | Facade includes unified (`<ir0/...>` for kernel/mm/fs/sched/net) | Done | `arch-guard` `ir0-facade-include` |
 | **`SCHEDULER` in menuconfig** | Documented | `setup/Kconfig` help text |
 | **`sys_select` (__NR 23)** | Done | `fs/io_sys.c`, `includes/ir0/select.h` |
-| **Tier1 syscall manifest** | Done | `scripts/ktm_syscall_manifest.py --tier1` — **sin gaps** (incl. `connect`/`accept`) |
-| **MUSL cred/signal manifest** | Done | `python3 scripts/ktm_syscall_manifest.py --musl` |
+| **Tier1 syscall manifest** | Done | `tests/tools/ktm_syscall_manifest.py --tier1` — **sin gaps** (incl. `connect`/`accept`) |
+| **MUSL cred/signal manifest** | Done | `python3 tests/tools/ktm_syscall_manifest.py --musl` |
 | **memsafe registry test** | Fixed | `tests/kernel_memsafe/test_resource_registry.c` |
 | **Phase1 stability gate** | Done | `make roadmap-phase1-stability` (+ `smoke-mm-cow-lazy`) |
 
@@ -120,13 +120,13 @@ T3 kernel prerequisites (verify with grep before coding): stable T1 boot, T2 fb+
 |------|--------|-------|
 | Unified header | Done | `ktm/include/ktm.h` |
 | Invariants / panic classify / ctx snapshot / sched gate | Done | `ktm/ktm_*.c` |
-| **`[KTM][PANIC_SITE]` + panic macro audit** | Done | `includes/ir0/oops.h`, `scripts/ktm_panic_inventory.py`, `make test-fast` |
-| Syscall manifest | Done | `scripts/ktm_syscall_manifest.py`, `make ktm-manifest` |
+| **`[KTM][PANIC_SITE]` + panic macro audit** | Done | `includes/ir0/oops.h`, `tests/tools/ktm_panic_inventory.py`, `make test-fast` |
+| Syscall manifest | Done | `tests/tools/ktm_syscall_manifest.py`, `make ktm-manifest` |
 | Host contract tests | Done | `tests/host/test_ktm_sched_contract.c`, `test_ktm_panic_inventory.c` |
 | **klog hub + CLASSIFY hygiene** | Done (2026-07-21) | `ktm/klog.c`, `<ir0/ktm/klog.h>`, [`KTM.md`](KTM.md) |
 | **ASSERT_BATCH** | Done | `ktm/assert.c`; scenarios `wait_drain` / `reclaim_exit` |
 | **`CONFIG_KTM_SERIAL_VERBOSE`** | Done (default n) | `setup/Kconfig`; product serial quieter |
-| **Autokill QEMU stderr split** | Done | `scripts/smoke_autokill.py` → `*.qemu-stderr` |
+| **Autokill QEMU stderr split** | Done | `tests/tools/smoke_autokill.py` → `*.qemu-stderr` |
 | **runit `ir0_smoke_tag` + hostshare/pause** | Done | `ISD/lib/ir0_smoke_tag.h`, `services/runit_*_payload_run.c` (tags routed to `/dev/serial`, human console stays clean) |
 | **Not** a user-facing security module | Policy | Future MAC/audit is a separate milestone |
 

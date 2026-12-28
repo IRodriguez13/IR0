@@ -181,7 +181,7 @@ input, stalling the soak at relogin.
 - MINIX `--format-large`: wipe inode table + rebuild imap (stale inodes from a
   prior pack broke `/etc` inject → `ROOTFS_VERIFY_FAIL … missing component 'etc'`);
   large images use 2048 inodes.
-- Smokes: `scripts/smoke_proc_stat_top.py`; `smoke_proc_coherence.py` checks
+- Smokes: `tests/smoke/smoke_proc_stat_top.py`; `smoke_proc_coherence.py` checks
   `/proc/stat`. Docs: [`VIRTUAL_FILESYSTEMS.md`](VIRTUAL_FILESYSTEMS.md),
   [`PROCESSES.md`](PROCESSES.md) (reparent-to-init note).
 
@@ -408,7 +408,7 @@ Closed for 0.0.1 without re-smoke unless regression: **runit**, **BusyBox ash/ap
 - **Fault path** — `arch/x86-64/sources/fault.c`, HPET, arch divide-by-zero use `PANIC_HW` where appropriate.
 - **`[KTM][PANIC_SITE]`** — `ktm_panic_site_emit()` logs file, line, caller, and message on every `panicex`.
 - **`ktm_classify_kernel_panic_ex()`** — Classification uses panic level first, then message heuristics (`KERNEL_HW_FAULT`, `KERNEL_OOM`, etc.).
-- **`scripts/ktm_panic_inventory.py`** — CI gate in `make test-fast`; host test `test_ktm_panic_inventory_contract`.
+- **`tests/tools/ktm_panic_inventory.py`** — CI gate in `make test-fast`; host test `test_ktm_panic_inventory_contract`.
 
 ### Validation (this iteration)
 

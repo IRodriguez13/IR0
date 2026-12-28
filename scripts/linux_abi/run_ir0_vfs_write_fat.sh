@@ -9,7 +9,7 @@ OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
 PROBE="$ROOT/build/linux_abi_audit/vfs_write_fat_probe"
 ISO="${KERNEL_USERSPACE_ISO:-$ROOT/kernel-x64-userspace.iso}"
 LOG="$OUT/qemu_serial.log"
-SMOKE="$ROOT/scripts/smoke_qemu_run.sh"
+SMOKE="$ROOT/tests/tools/smoke_qemu_run.sh"
 QEMU="${QEMU:-qemu-system-x86_64}"
 FAT_IMG="$ROOT/build/fat16_vfs_write.img"
 
@@ -27,8 +27,8 @@ if [[ ! -f "$ROOT/disk.img" ]]; then
 	make -s -C "$ROOT" disk.img
 fi
 
-chmod +x "$ROOT/scripts/create_fat16_smoke_disk.sh"
-"$ROOT/scripts/create_fat16_smoke_disk.sh" "$FAT_IMG"
+chmod +x "$ROOT/tests/tools/create_fat16_smoke_disk.sh"
+"$ROOT/tests/tools/create_fat16_smoke_disk.sh" "$FAT_IMG"
 
 DISK="$(mktemp /tmp/ir0-linux-abi-vfs-write-fat.XXXXXX.img)"
 cp -f "$ROOT/disk.img" "$DISK"

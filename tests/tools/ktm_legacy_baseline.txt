@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# KTM adoption ledger — legacy harnesses that do not report through KTM yet.
+#
+# Read by tests/tools/ktm_adoption_guard.py (make ktm-adoption-guard, part of
+# test-fast). The list is a ratchet: adding a new serial-only harness fails the
+# guard, and removing a harness requires deleting its line here. Only shrink
+# this file; never add an entry to silence a new test.
+#
+# Conversion targets:
+#   * setup/pid1 -> tests/ktm/userdev/<case>_case.c using libktm_user.h
+#
+# The in-kernel ktest suite is not listed here: it runs through the
+# kernel.ktest KTM scenario (tests/ktm/scenarios/ktest_bridge.c), so every
+# tests/ktest/test_*.c case reports through the KTM plane already.
+#
+# Deliberately outside KTM (Documentation/KTM.md §8): product HOST smokes
+# (runit boot/ash), storage/hardware/ARM machine smokes, tests/host ABI units,
+# linux-abi-audit, and non-test fixtures (init_* payloads, *_helper, hello
+# payloads) that do not use a test suffix.
+
+# --- userspace PID1 harnesses (serial-only) ---
+setup/pid1/cmd_stress_smoke.c
+setup/pid1/init_desktop_resize_smoke.c
+setup/pid1/init_ext2_smoke.c
+setup/pid1/init_ext2_startx_smoke.c
+setup/pid1/init_fat16_smoke.c
+setup/pid1/init_fork_mem_smoke.c
+setup/pid1/init_heap_smoke.c
+setup/pid1/init_heart_smoke.c
+setup/pid1/init_hostshare_9p_smoke.c
+setup/pid1/init_hostshare_tree_smoke.c
+setup/pid1/init_isa_debug_exit_smoke.c
+setup/pid1/init_kexec_load_smoke.c
+setup/pid1/init_mmap_smoke.c
+setup/pid1/init_posix_setsid_smoke.c
+setup/pid1/init_posix_sighup_tty_smoke.c
+setup/pid1/init_reboot_kexec_enosys_smoke.c
+setup/pid1/init_reboot_s3_smoke.c
+setup/pid1/init_robust_list_smoke.c
+setup/pid1/init_segv_smoke.c
+setup/pid1/init_tcp_listen_smoke.c
+setup/pid1/ktm_boot_halt_smoke.c
+setup/pid1/ktm_doom_prereq_smoke.c
+setup/pid1/ktm_fbdev_gui_smoke.c
+setup/pid1/ktm_fbdev_smoke.c
+setup/pid1/ktm_input_det_smoke.c
+setup/pid1/ktm_input_smoke.c
+setup/pid1/musl_arch_prctl_smoke.c
+setup/pid1/musl_pthread_libc_smoke.c
+setup/pid1/musl_pthread_smoke.c
+setup/pid1/net_command_stress.c
+setup/pid1/session_walk_smoke.c
+setup/pid1/setuid_exec_smoke.c
+setup/pid1/sh_smoke.c
+setup/pid1/tty_raw_probe.c

@@ -13,7 +13,7 @@
  *   LTP_RESULT <tag> <PASS|FAIL|BROK|TWARN|TCONF|HANG> exit=N sig=N ms=N
  *   LTP_RUN_DONE total=N
  *
- * scripts/ltp_harness.py turns those lines into ltp_results.tsv.
+ * tests/tools/ltp_harness.py turns those lines into ltp_results.tsv.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */

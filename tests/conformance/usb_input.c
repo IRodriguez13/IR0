@@ -4,7 +4,7 @@
  * Copyright (C) 2026 Iván Rodriguez
  *
  * File: usb_input.c
- * Description: /sbin/init of the USB HID smoke (scripts/smoke_usb_hid.py):
+ * Description: /sbin/init of the USB HID smoke (tests/smoke/smoke_usb_hid.py):
  *              names every event node on the USB bus, then prints each event
  *              it reads from them until the F12 key goes up. The script on the
  *              host presses the keys and judges what was printed.

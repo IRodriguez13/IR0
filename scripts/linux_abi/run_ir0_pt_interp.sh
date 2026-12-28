@@ -9,7 +9,7 @@ OUT="${1:-$ROOT/build/linux_abi_audit/ir0/pt_interp}"
 OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
 ISO="${KERNEL_USERSPACE_ISO:-$ROOT/kernel-x64-userspace.iso}"
 LOG="$OUT/qemu_serial.log"
-SMOKE="$ROOT/scripts/smoke_qemu_run.sh"
+SMOKE="$ROOT/tests/tools/smoke_qemu_run.sh"
 QEMU="${QEMU:-qemu-system-x86_64}"
 CC="${MUSL_CC:-}"
 if [[ -z "$CC" ]]; then

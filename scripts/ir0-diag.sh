@@ -42,7 +42,7 @@ log)
 	[[ -n "$arg" && -f "$arg" ]] || { echo "missing log file: $arg" >&2; exit 2; }
 	echo "== ir0-diag log $arg =="
 	make -s ktm-report LOG="$arg" || true
-	python3 scripts/ktm_flight_decode.py "$arg" --tail 32 || true
+	python3 tests/tools/ktm_flight_decode.py "$arg" --tail 32 || true
 	if grep -q '\[LINUX_ABI_AUDIT\]' "$arg"; then
 		contract="$(grep -oE '\[LINUX_ABI_AUDIT\]\[[a-z0-9_]+\]' "$arg" | head -1 | sed 's/.*\[\([^]]*\)\]$/\1/')"
 		if [[ -n "$contract" ]]; then

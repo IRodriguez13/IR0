@@ -20,7 +20,7 @@ make hosted                                  # build/hosted/ir0
 build/hosted/ir0 mem=512M smp=4 disk=root.img root=/dev/vda
 gdb -ex 'handle SIGALRM nostop noprint pass' --args build/hosted/ir0
 build/hosted/ir0 ktm=/tmp/ir0.sock &
-python3 scripts/ktm_link.py /tmp/ir0.sock run mm.vma -- snapshot -- events
+python3 tests/tools/ktm_link.py /tmp/ir0.sock run mm.vma -- snapshot -- events
 make hosted-tests                            # the kernel-tests suite, plain, with UBSan and with ASan
 make hosted-run PROFILE=custom               # the root disk `make run` boots (scripts/root_disk.sh)
 ```

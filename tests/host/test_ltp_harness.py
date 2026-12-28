@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Host contract for the LTP serial-log parser (scripts/ltp_harness.py)."""
+"""Host contract for the LTP serial-log parser (tests/tools/ltp_harness.py)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests" / "tools"))
 
 import ltp_harness as ltp  # noqa: E402
 

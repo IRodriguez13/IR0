@@ -7,7 +7,7 @@
  * Description: A line typed on the serial port (8250 COM1, PL011) reaches
  *              /dev/console readers through the console line discipline,
  *              as a typed key does: ICRNL turns the CR into NL and the
- *              line completes. scripts/smoke_serial_input.py types it after
+ *              line completes. tests/smoke/smoke_serial_input.py types it after
  *              the ready tag. Built with the conformance runner
  *              (make ir0-selftest-serial-input-{x86,arm64}).
  */

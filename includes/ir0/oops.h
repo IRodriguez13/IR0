@@ -65,7 +65,7 @@ void dump_registers(void);
 }
 #endif
 
-/* Call-site metadata for KTM panic inventory (scripts/ktm_panic_inventory.py). */
+/* Call-site metadata for KTM panic inventory (tests/tools/ktm_panic_inventory.py). */
 #define panic(message) \
 	panicex((message), PANIC_KERNEL_BUG, __FILE__, __LINE__, __func__)
 

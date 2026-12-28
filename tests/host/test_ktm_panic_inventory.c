@@ -7,7 +7,7 @@
  * See the LICENSE file in the project root for full license information.
  *
  * File: test_ktm_panic_inventory.c
- * Description: Host test: scripts/ktm_panic_inventory.py --check (panic macro contract)
+ * Description: Host test: tests/tools/ktm_panic_inventory.py --check (panic macro contract)
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -22,7 +22,7 @@ void test_ktm_panic_inventory_contract(void)
 	int status;
 
 	TEST_BEGIN("ktm_panic_inventory_contract");
-	rc = system("python3 ../../scripts/ktm_panic_inventory.py --check");
+	rc = system("python3 ../../tests/tools/ktm_panic_inventory.py --check");
 	ASSERT(rc != -1);
 	status = WEXITSTATUS(rc);
 	ASSERT_EQ(status, 0);

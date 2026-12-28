@@ -439,7 +439,7 @@ QEMU_SMP ?= 4
 # QEMU_CPU=max puts the newest CPU features in front of the kernel.
 QEMU_CPU ?=
 
-SMOKE_QEMU_RUN ?= bash scripts/smoke_qemu_run.sh
+SMOKE_QEMU_RUN ?= bash tests/tools/smoke_qemu_run.sh
 IR0_DISK ?= disk.img
 
 # KERNEL OBJECTS 
@@ -1150,12 +1150,12 @@ HOSTED_SANITIZERS := undefined address
 hosted-tests:
 	@$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) HOSTED_TESTS=1 \
 		build/hosted-test/ir0
-	@python3 scripts/hosted_tests.py build/hosted-test/ir0
+	@python3 tests/tools/hosted_tests.py build/hosted-test/ir0
 	@set -e; for san in $(HOSTED_SANITIZERS); do \
 		$(MAKE) PLATFORM=hosted ARCH=$(HOSTED_ARCH) HOSTED_TESTS=1 \
 			HOSTED_SAN=$$san \
 			build/hosted-test-$$san/ir0; \
-		python3 scripts/hosted_tests.py build/hosted-test-$$san/ir0; \
+		python3 tests/tools/hosted_tests.py build/hosted-test-$$san/ir0; \
 	done
 
 # Create ISO
@@ -1372,7 +1372,7 @@ endif
 ISD_SERIAL_DISK ?= $(or $(IR0_ISD_ROOT),$(KERNEL_ROOT)/../ISD)/out/x86_64/images/$(or $(PROFILE),minimal)/disk.img
 .PHONY: smoke-isd-serial-login
 smoke-isd-serial-login: kernel-x64.iso
-	@python3 $(KERNEL_ROOT)/scripts/smoke_serial_login.py --arch x86_64 \
+	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_serial_login.py --arch x86_64 \
 		--iso kernel-x64.iso --disk "$(ISD_SERIAL_DISK)" \
 		--log $(HOST_TMP)/smoke-isd-serial-login.log
 
@@ -1424,7 +1424,7 @@ arch-guard:
 # UNKNOWN per criterion, non-zero while SMP work must wait. Not in test-fast.
 .PHONY: smp-entry-gate
 smp-entry-gate:
-	@python3 $(KERNEL_ROOT)/scripts/smp_entry_gate.py
+	@python3 $(KERNEL_ROOT)/tests/tools/smp_entry_gate.py
 
 # Run the gate battery on a branch and report (scripts/gate_check.sh).
 # Reports only: never merges, pushes or deletes branches.

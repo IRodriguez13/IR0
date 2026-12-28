@@ -98,7 +98,7 @@ ISD repository; the kernel Makefile no longer proxies those package targets.
 The exec-drain, PID1 `_exit`, pseudo-fs, input, BusyBox manifest, Doom and
 `smoke-runit-boot` goals were removed in 2480a5dd; their cases remain under
 `tests/ktm/userdev/` and `setup/pid1/` for manual runs with
-`scripts/ktm_userdev_runner.py`.
+`tests/tools/ktm_userdev_runner.py`.
 
 ## Host logs
 

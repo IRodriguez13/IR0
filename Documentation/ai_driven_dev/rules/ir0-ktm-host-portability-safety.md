@@ -49,7 +49,7 @@ Scope: `scripts/ktm_*`, `scripts/smoke_*`, `scripts/inject_init_minix.py`,
 ## Host safety contract (RAM, disk, processes)
 
 - **QEMU memory is explicit and capped.** Every run goes through
-  `scripts/smoke_qemu_run.sh` / `smoke_autokill.py`, `ktm_userdev_runner.py`, or
+  `tests/tools/smoke_qemu_run.sh` / `smoke_autokill.py`, `ktm_userdev_runner.py`, or
   `ktm_runner.py`. The runner passes `-m` (128 MiB for smokes, 256 MiB
   for userdev pilots) and rejects anything above 2 GiB or 25% of host RAM,
   whichever is lower. It refuses to start when guest RAM + 512 MiB headroom

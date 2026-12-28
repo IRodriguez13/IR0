@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Host contract for the QEMU smoke autokill verdict (scripts/smoke_autokill.py).
+"""Host contract for the QEMU smoke autokill verdict (tests/tools/smoke_autokill.py).
 
 Fail patterns count only until the success tags are complete: a selftest
 runs as PID 1 and the kernel panics when init returns after its last "ok"
@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests" / "tools"))
 
 import qemu_stall_dump as stall_dump  # noqa: E402
 import smoke_autokill as autokill  # noqa: E402

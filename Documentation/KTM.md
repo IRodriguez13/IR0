@@ -2,10 +2,10 @@
 
 > **Last verified:** 2026-11-06
 > **Source of truth:** `includes/ir0/ktm/*`, `ktm/*.c`, `ktm/include/klog.h`,
-> `mm/fault/page_fault.c`, `scripts/smoke_session_soak.py`,
+> `mm/fault/page_fault.c`, `tests/smoke/smoke_session_soak.py`,
 > `includes/ir0/klog_event.h`, [`KLOG.md`](KLOG.md),
 > `tests/ktm/`, `setup/Kconfig` (`CONFIG_KTM*`), `scripts/ktm_*.py`,
-> `scripts/ktm_userdev_runit_run.sh`, `scripts/smoke_autokill.py`,
+> `tests/tools/ktm_userdev_runit_run.sh`, `tests/tools/smoke_autokill.py`,
 > `scripts/make/ktm.mk`
 >
 > **Build-system note (2026-10-29):** the QA smoke catalog was removed. Targets
@@ -96,7 +96,7 @@ compiled only when the option is on — keep that pairing intact.
 | **klog** | Structured event core (sequence, phase, clock_state, sinks) | `#include <ir0/ktm/klog.h>` / [`KLOG.md`](KLOG.md) |
 | **KTM protocol** | Test transport `KTM\|seq\|KIND\|name\|status` | `ktm_transport_emit`, scenarios, `/dev/ktm` |
 | **Userspace smoke tags** | Bare tokens for autokill (`SMOKE_OK`, stage tags) | `ir0_smoke_tag()` in `ISD/lib/ir0_smoke_tag.h` (same role as `klog_smoke`) |
-| **QEMU host chatter** | Version banner / GTK / warnings | Sibling `*.qemu-stderr` from `scripts/smoke_autokill.py` — **not** mixed into the guest serial log |
+| **QEMU host chatter** | Version banner / GTK / warnings | Sibling `*.qemu-stderr` from `tests/tools/smoke_autokill.py` — **not** mixed into the guest serial log |
 
 Rules of thumb:
 
@@ -130,7 +130,7 @@ Happy-path loops (e.g. `process.wait_drain`, `process.reclaim_exit`) wrap soft a
 line instead of N× `ASSERT_PASS`.
 
 User-driven cases also print plain tags (e.g. `KTM_USERDEV_OK`, `F8_TCP_WIRE_OK`) for
-`scripts/smoke_autokill.py` / `ktm_userdev_runner.py` `--done` / `--require`.
+`tests/tools/smoke_autokill.py` / `ktm_userdev_runner.py` `--done` / `--require`.
 
 ---
 
@@ -223,7 +223,7 @@ make kernel-tests
 The cases added on 2026-11-02, and the three NULL hooks they install, are
 catalogued in [`testing/KTEST_FIX_CONTRACTS.md`](testing/KTEST_FIX_CONTRACTS.md).
 
-`scripts/ktm_runner.py` still exists for manual host-driven runs, but it expects
+`tests/tools/ktm_runner.py` still exists for manual host-driven runs, but it expects
 a KTM-enabled userspace ISO that the current Makefile does not build. Point it
 at an artifact you built yourself and expect `TEST_END|<name>|PASS` on serial.
 
@@ -278,7 +278,7 @@ ktm_close(fd);
    the root `Makefile` (copy an existing `build-ktm-*-case` block).
 3. Compile with `-Iincludes -Itests/ktm/lib` and link `libktm_user.c`.
 4. Optional: write a result file under virtio-9p `/mnt/host/…` and pass
-   `--host-file` / `--host-grep` to `scripts/ktm_userdev_runner.py`.
+   `--host-file` / `--host-grep` to `tests/tools/ktm_userdev_runner.py`.
 
 Reference pilots: `ktm_fork_wait_case.c`, `ktm_tcp_wire_case.c`,
 `ktm_posix_pseudofs_case.c`.
@@ -303,7 +303,7 @@ in-memory); tcp-wire tags need peer evidence; listen is in the F8 battery. Loopb
 regression remains `smoke-stream-sock` (**runit PID1 piloto** via
 `ktm_prepare_runit_hostshare_disk.sh`).
 
-`scripts/ktm_userdev_runner.py` (default **share-payload** path):
+`tests/tools/ktm_userdev_runner.py` (default **share-payload** path):
 
 - Copies `disk.img`, injects **stub** `setup/pid1/init_hostshare_exec` as `/sbin/init`.
 - Copies `--init` ELF to the virtio-9p share as **`ir0_payload`** (flat name) — also when
@@ -320,7 +320,7 @@ virtio-9p should **not** replace `/sbin/init` with the stub.
 **Wrapper (canonical for T3 / product-shaped KTM):**
 
 ```bash
-scripts/ktm_userdev_runit_run.sh --init BIN --log LOG --done TAG --require TAG …
+tests/tools/ktm_userdev_runit_run.sh --init BIN --log LOG --done TAG --require TAG …
 ```
 
 Prepares a temp runit disk (`ktm_prepare_runit_hostshare_disk.sh`) and invokes
@@ -361,7 +361,7 @@ make -s kernel-tests
 # Host-side KTM invariants and manifests
 make -s test-fast
 make -s ktm-manifest
-python3 scripts/ktm_log_classify.py /tmp/some.log
+python3 tests/tools/ktm_log_classify.py /tmp/some.log
 
 # Architecture and generic gates
 make -s arch-guard
@@ -429,7 +429,7 @@ Source: `mm/fault/page_fault.c` (`pf_user_segv`).
 
 ### 7.4 Soak harness
 
-`python3 scripts/smoke_session_soak.py --rounds N` drives many rounds of
+`python3 tests/smoke/smoke_session_soak.py --rounds N` drives many rounds of
 pipelines, heavy `readdir` and set-id exec over one console. It needs an
 ISD-built disk (or `--disk`/`--iso` overrides) and is not a make target anymore.
 It fails **only** on the watchdogs above; a stalled command or a session segv is
@@ -438,7 +438,7 @@ counted and reported, not treated as the verdict.
 Relogin is off by default (`--relogin-every 0`): the harness stalls after a few
 logout cycles, which cut every run short before the soak accumulated any uptime.
 
-Source: `scripts/smoke_session_soak.py`.
+Source: `tests/smoke/smoke_session_soak.py`.
 
 ---
 
@@ -454,7 +454,7 @@ Source: `scripts/smoke_session_soak.py`.
 5. New in-guest harnesses report through KTM. The adoption ratchet
    (`make ktm-adoption-guard`, part of `test-fast`) fails when a
    `setup/pid1/*_{smoke,probe,stress}.c` file is serial-only and not listed in
-   `scripts/ktm_legacy_baseline.txt`. The ledger only shrinks: converting a
+   `tests/tools/ktm_legacy_baseline.txt`. The ledger only shrinks: converting a
    harness to `libktm_user` requires deleting its line. The in-kernel ktest
    suite is exempt from the ledger because it runs through the `kernel.ktest`
    KTM scenario (`tests/ktm/scenarios/ktest_bridge.c`); the guard verifies that

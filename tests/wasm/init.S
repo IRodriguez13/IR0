@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * The first program of the disk that scripts/smoke_wasm.sh makes: what
+ * The first program of the disk that tests/smoke/smoke_wasm.sh makes: what
  * arch/wasm/guest.c does with each reason for a program to stop. It uses only
  * instructions that tests/wasm/mini_a64.c knows, and says a line for each
  * step; the first that goes wrong ends it with "not ok".

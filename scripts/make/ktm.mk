@@ -67,11 +67,11 @@ test-fast: kernel-x64.bin arch-guard test-fast-host test-fast-rust test-fast-ext
 	@python3 $(KERNEL_ROOT)/tests/host/test_doc_source_refs.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_docs_mirror.py
 	@python3 $(KERNEL_ROOT)/tests/host/test_ktm_ring.py
-	@bash $(KERNEL_ROOT)/scripts/test_ir0_man_completion.sh
+	@bash $(KERNEL_ROOT)/tests/host/test_ir0_man_completion.sh
 	@$(MAKE) -s sync-menuconfig-defconfig-check
-	@python3 scripts/ktm_classify_selftest.py
-	@python3 scripts/ktm_panic_inventory.py --check
-	@python3 scripts/ktm_syscall_manifest.py --tier1 || true
+	@python3 tests/tools/ktm_classify_selftest.py
+	@python3 tests/tools/ktm_panic_inventory.py --check
+	@python3 tests/tools/ktm_syscall_manifest.py --tier1 || true
 	@$(MAKE) -s ktm-adoption-guard
 	@$(MAKE) -s host-portability-guard
 	@$(MAKE) -s uapi-check
@@ -90,13 +90,13 @@ wave-a-gates:
 # classify, adoption and portability checks.
 
 ktm-classify-selftest:
-	@python3 scripts/ktm_classify_selftest.py
+	@python3 tests/tools/ktm_classify_selftest.py
 
 ktm-manifest:
-	@python3 scripts/ktm_syscall_manifest.py --tier1
+	@python3 tests/tools/ktm_syscall_manifest.py --tier1
 
 ktm-adoption-guard:
-	@python3 $(KERNEL_ROOT)/scripts/ktm_adoption_guard.py
+	@python3 $(KERNEL_ROOT)/tests/tools/ktm_adoption_guard.py
 
 host-portability-guard:
 	@python3 $(KERNEL_ROOT)/scripts/host_portability_guard.py
@@ -302,15 +302,15 @@ repo-hygiene-guard:
 	@python3 $(KERNEL_ROOT)/scripts/repo_hygiene_guard.py
 
 truth-tests:
-	@python3 scripts/test_truth_tooling.py
+	@python3 tests/host/test_truth_tooling.py
 
 # One test entry. No SUITE opens the TUI. SUITE=list prints the catalog.
 # SUITE=host,ktest runs those catalog ids.
 test:
 	@if [ "$(SUITE)" = list ]; then \
-		python3 scripts/test_runner.py --list; \
+		python3 tests/tools/test_runner.py --list; \
 	elif [ -n "$(SUITE)" ]; then \
-		python3 scripts/test_runner.py --suites "$(SUITE)" $(if $(filter 1,$(IR0_DEV_PERSIST)),--persist,); \
+		python3 tests/tools/test_runner.py --suites "$(SUITE)" $(if $(filter 1,$(IR0_DEV_PERSIST)),--persist,); \
 	else \
-		python3 scripts/test_tui.py; \
+		python3 tests/host/test_tui.py; \
 	fi

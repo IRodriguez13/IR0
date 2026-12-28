@@ -8,7 +8,7 @@
 > `mm/uaccess/paging_uaccess.c` (`copy_*_user_mm`, `clear_user_mm`),  
 > `kernel/signals/signals.c`, `scripts/architecture_guard.py`
 > (`check_usercopy_no_raw_user_touch`), `tests/host/test_usercopy_contract.c`,  
-> `scripts/smoke_session_soak.py` (FATAL incluye `KERNEL_UACCESS_FAULT`)
+> `tests/smoke/smoke_session_soak.py` (FATAL incluye `KERNEL_UACCESS_FAULT`)
 
 Contrato **canónico** de toda lectura/escritura del kernel a una VA userspace.
 Sirve para **clasificar fallos por capa e ISA**, sin mezclar “SEGV de sesión”,
@@ -166,7 +166,7 @@ make -s kernel-x64.bin
 make -s arch-guard
 make -s -C tests/host run
 make -s ir0                        # kernel-x64.iso
-python3 scripts/smoke_session_soak.py --rounds 2   # needs an ISD-built disk
+python3 tests/smoke/smoke_session_soak.py --rounds 2   # needs an ISD-built disk
 ```
 
 ## Documentos relacionados

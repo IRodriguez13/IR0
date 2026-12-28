@@ -4,7 +4,7 @@
 |-------|-------|
 | Estado | Herramienta host independiente; no es un target del Makefile raíz |
 | Fuente | `scripts/kernel_manager.py` |
-| Tests | `scripts/test_kernel_manager.py` |
+| Tests | `tests/host/test_kernel_manager.py` |
 | Alcance | Catálogo de ISO de kernel para máquinas persistentes |
 
 `kernel_manager.py` queda disponible para experimentos con máquinas
@@ -75,7 +75,7 @@ los tests KTM dentro del guest.
 ## Verificación
 
 ```sh
-python3 scripts/test_kernel_manager.py
+python3 tests/host/test_kernel_manager.py
 make test-fast
 make arch-guard
 ```

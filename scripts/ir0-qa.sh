@@ -14,7 +14,7 @@ Usage:
   scripts/ir0-qa.sh <make-target> [make-args...]
 
 Interactive testing:
-  make test                  TUI suite picker (scripts/test_catalog.yaml)
+  make test                  TUI suite picker (tests/tools/test_catalog.yaml)
   make test SUITE=list       List suites
   make test SUITE=host,ktest
 

@@ -4,7 +4,7 @@
 > **Tree:** `dev` at `f015b917`
 > **Inputs:** [`smp-entry-gate.md`](smp-entry-gate.md),
 > [`smp-invariants.md`](smp-invariants.md) (SMP-3 lock inventory),
-> `scripts/smp_entry_gate/smp_readiness.tsv`, [`../SCHEDULING.md`](../SCHEDULING.md)
+> `tests/tools/smp_entry_gate/smp_readiness.tsv`, [`../SCHEDULING.md`](../SCHEDULING.md)
 > **Source of truth:** `sched/core.c`, `sched/core.h`, `sched/cfs.c`,
 > `sched/switch/context_switch.c`, `smp/percpu.c`, `smp/cpu_topology.c`,
 > `includes/ir0/percpu.h`, `includes/ir0/spinlock.h`
@@ -397,7 +397,7 @@ system that did not set `unlocked_read`.
 
 ## 4. Readiness rows
 
-`scripts/smp_entry_gate/smp_readiness.tsv` rows and the stage that pays them:
+`tests/tools/smp_entry_gate/smp_readiness.tsv` rows and the stage that pays them:
 
 | Row | Stage |
 |---|---|

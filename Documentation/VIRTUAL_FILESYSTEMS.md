@@ -130,7 +130,7 @@ cpu0 user nice system idle iowait irq softirq steal
 
 - Jiffies use `CONFIG_TICK_RATE_HZ`; idle from `clock_get_idle_milliseconds()`.
 - Non-idle time is split user/system heuristically (no per-process cputime yet).
-- Guest check: `python3 scripts/smoke_proc_stat_top.py` (ISD development disk +
+- Guest check: `python3 tests/smoke/smoke_proc_stat_top.py` (ISD development disk +
   `top -bn1`).
 
 ### `/proc` readdir and `getdents`
@@ -272,7 +272,7 @@ Removing a directory removes every link that points into it.
 - Directory `stat` uses `pseudo_fs_stat_now()` so `ls -l` shows wall-clock dates.
 - `/sys/kernel/panic` writes the full debugging dump to serial and a compact,
   non-duplicated diagnostic summary to VGA/GTK; guest check:
-  `python3 scripts/smoke_sys_panic.py`.
+  `python3 tests/smoke/smoke_sys_panic.py`.
 - Power-control nodes require an exact semantic command and are root-writable;
   they route through `kernel_system_shutdown()` so storage is synchronized
   before the platform reboot, poweroff or halt callback.

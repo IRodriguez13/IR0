@@ -19,7 +19,7 @@
  *   - Userspace smoke tags (init stages, KTM harnesses): bare tokens via
  *     ir0_smoke_tag() / write(1) — same role as klog_smoke() for autokill.
  *   - QEMU host chatter: kept out of the guest serial log (sibling
- *     *.qemu-stderr from scripts/smoke_autokill.py).
+ *     *.qemu-stderr from tests/tools/smoke_autokill.py).
  *
  * Include via <ir0/ktm/klog.h> or umbrella <ir0/ktm/ktm.h> (umbrella reexports
  * klog for convenience; fs, net, drivers should not need KTM asserts to log).

@@ -8,7 +8,7 @@
  *
  * Like Linux lockdep, the first violation prints one report and turns the
  * checker off (debug_locks_off()); the kernel keeps running. The QEMU
- * runners fail on the report line (scripts/ktm_host_safety.py).
+ * runners fail on the report line (tests/tools/ktm_host_safety.py).
  */
 
 #include <klog.h>

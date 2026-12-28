@@ -2,9 +2,9 @@
 #
 # Guest MM/fork pilots on the x86-64 rescue ISO.
 #
-# Every run goes through scripts/ktm_userdev_runner.py, which owns the work
+# Every run goes through tests/tools/ktm_userdev_runner.py, which owns the work
 # disk (a copy of disk.img), the virtio-9p share, the QEMU memory cap
-# and the autokill timeout (scripts/smoke_qemu_run.sh). The caller's disk.img
+# and the autokill timeout (tests/tools/smoke_qemu_run.sh). The caller's disk.img
 # is never modified. Logs land in $(HOST_TMP).
 #
 #   ktm-userdev-cow-run         fork COW page and MAP_FIXED split
@@ -26,7 +26,7 @@ KTM_USERDEV_LIB := $(KERNEL_ROOT)/tests/ktm/lib
 KTM_USERDEV_CFLAGS := -static -Os -I$(KTM_USERDEV_LIB) \
 	-idirafter $(KERNEL_ROOT)/includes
 KTM_USERDEV_STUB := $(KTM_USERDEV_OUT)/init_hostshare_exec
-KTM_USERDEV_RUNNER := python3 $(KERNEL_ROOT)/scripts/ktm_userdev_runner.py \
+KTM_USERDEV_RUNNER := python3 $(KERNEL_ROOT)/tests/tools/ktm_userdev_runner.py \
 	--stub $(KTM_USERDEV_STUB)
 
 define ktm_userdev_need_musl

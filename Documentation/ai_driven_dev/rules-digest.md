@@ -71,7 +71,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 
 ### ir0-smoke-behavior-validation.md
 **When it applies:** smokes, host tests, ktests for console, TTY, signals, ABI.
-- Reproduce the manual symptom; apply `scripts/smoke_tty_guards.py` over the session window (fatal before the tag is FAIL).
+- Reproduce the manual symptom; apply `tests/smoke/smoke_tty_guards.py` over the session window (fatal before the tag is FAIL).
 - Keyboard/login smokes run 2-3 trials; a new test must fail if the fix is reverted.
 → rules/ir0-smoke-behavior-validation.md
 

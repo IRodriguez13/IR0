@@ -155,7 +155,7 @@ that image is missing. `DISK=none` boots the kernel with no root disk.
 | Target | Script / mechanism |
 |--------|-------------------|
 | `make kernel-tests` | In-kernel test battery in QEMU (headless) |
-| `make test` | Interactive test TUI (`scripts/test_tui.py`; `/` filters suites) |
+| `make test` | Interactive test TUI (`tests/host/test_tui.py`; `/` filters suites) |
 | `make test SUITE=list` | List catalog suites |
 | `make test SUITE=host,ktest` | Run catalog suites non-interactively |
 | `make test-fast` | `kernel-x64.bin` + `arch-guard` + host tests + KTM guards |
@@ -174,7 +174,7 @@ Optional ARM64 QEMU checks (require `qemu-system-aarch64` where noted): see
 `make smoke-arm64-hypervisor-log`, `smoke-arm64-product-log` and the other
 `smoke-arm64-*` targets in `scripts/make/arm64.mk`.
 
-The catalog (`scripts/test_catalog.yaml`) lists only public gates that still
+The catalog (`tests/tools/test_catalog.yaml`) lists only public gates that still
 exist. `make test` opens the picker; `SUITE=<id>` runs suites non-interactively.
 
 ### Documentation

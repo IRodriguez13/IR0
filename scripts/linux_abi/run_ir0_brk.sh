@@ -9,7 +9,7 @@ OUT="${1:-$ROOT/build/linux_abi_audit/ir0/brk}"
 PROBE="$ROOT/build/linux_abi_audit/brk_probe"
 ISO="${KERNEL_USERSPACE_ISO:-$ROOT/kernel-x64-userspace.iso}"
 LOG="$OUT/qemu_serial.log"
-SMOKE="$ROOT/scripts/smoke_qemu_run.sh"
+SMOKE="$ROOT/tests/tools/smoke_qemu_run.sh"
 QEMU="${QEMU:-qemu-system-x86_64}"
 
 mkdir -p "$OUT"

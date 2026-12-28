@@ -38,28 +38,28 @@ $(IR0_SELFTEST_ARM64_IDENTITY): tests/selftests/syscall/identity.c tests/selftes
 
 ir0-selftest-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_OPENAT)
 	@python3 $(IR0_SELFTEST_TAP_TEST)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_OPENAT) \
 		--log $(HOST_TMP)/ir0-selftest-x86-openat.log
 	@echo "✓ ir0-selftest-x86 (openat KTAP)"
 
 ir0-selftest-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_OPENAT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_OPENAT) \
 		--log $(HOST_TMP)/ir0-selftest-arm64-openat.log
 	@echo "✓ ir0-selftest-arm64 (openat KTAP)"
 
 ir0-selftest-identity-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_IDENTITY)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_IDENTITY) \
 		--log $(HOST_TMP)/ir0-selftest-x86-identity.log
 	@echo "✓ ir0-selftest-identity-x86"
 
 ir0-selftest-identity-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_IDENTITY)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_IDENTITY) \
 		--log $(HOST_TMP)/ir0-selftest-arm64-identity.log
@@ -75,7 +75,7 @@ $(IR0_SELFTEST_ARM64_NOFILE): tests/selftests/syscall/nofile.c tests/selftests/i
 	@$(MAKE) -C tests/selftests ARCH=arm64 nofile
 
 ir0-selftest-nofile-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_NOFILE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_NOFILE) \
 		--done "ok 3 emfile_at_soft" \
@@ -83,7 +83,7 @@ ir0-selftest-nofile-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_NOFILE)
 	@echo "✓ ir0-selftest-nofile-x86"
 
 ir0-selftest-nofile-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_NOFILE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_NOFILE) \
 		--done "ok 3 emfile_at_soft" \
@@ -99,7 +99,7 @@ $(IR0_SELFTEST_ARM64_VMCOMMIT): tests/selftests/syscall/vm_commit.c tests/selfte
 	@$(MAKE) -C tests/selftests ARCH=arm64 vm_commit
 
 ir0-selftest-vm-commit-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_VMCOMMIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_VMCOMMIT) \
 		--done "ok 3 mprotect_lazy" \
@@ -107,7 +107,7 @@ ir0-selftest-vm-commit-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_VMCOMMIT
 	@echo "✓ ir0-selftest-vm-commit-x86"
 
 ir0-selftest-vm-commit-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_VMCOMMIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_VMCOMMIT) \
 		--done "ok 3 mprotect_lazy" \
@@ -123,7 +123,7 @@ $(IR0_SELFTEST_ARM64_UCONTEXT): tests/selftests/syscall/ucontext.c tests/selftes
 	@$(MAKE) -C tests/selftests ARCH=arm64 ucontext
 
 ir0-selftest-ucontext-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_UCONTEXT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_UCONTEXT) \
 		--done "ok 1 ucontext_sets_ip" \
@@ -131,7 +131,7 @@ ir0-selftest-ucontext-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_UCONTEXT)
 	@echo "✓ ir0-selftest-ucontext-x86"
 
 ir0-selftest-ucontext-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_UCONTEXT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_UCONTEXT) \
 		--done "ok 1 ucontext_sets_ip" \
@@ -147,7 +147,7 @@ $(IR0_SELFTEST_ARM64_FAULT): tests/selftests/mm/fault.c tests/selftests/ir0/ksft
 	@$(MAKE) -C tests/selftests ARCH=arm64 fault
 
 ir0-selftest-fault-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FAULT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_FAULT) \
 		--done "ok 4 segv_handled_quiet" \
@@ -157,7 +157,7 @@ ir0-selftest-fault-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FAULT)
 	@echo "✓ ir0-selftest-fault-x86"
 
 ir0-selftest-fault-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FAULT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_FAULT) \
 		--done "ok 4 segv_handled_quiet" \
@@ -184,7 +184,7 @@ $(IR0_SELFTEST_ARM64_PANIC_NESTED): tests/selftests/kernel/panic_nested.c \
 
 # A fault taken while panicking must end in panicex's nested branch.
 ir0-selftest-panic-nested-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PANIC_NESTED)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 --expected-panic \
 		--binary $(IR0_SELFTEST_X86_PANIC_NESTED) \
 		--done PANICEX_DOUBLE_FAULT_SAFE_OK \
@@ -192,7 +192,7 @@ ir0-selftest-panic-nested-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PANIC
 	@echo "✓ ir0-selftest-panic-nested-x86"
 
 ir0-selftest-panic-nested-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PANIC_NESTED)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 --expected-panic \
 		--binary $(IR0_SELFTEST_ARM64_PANIC_NESTED) \
 		--done PANICEX_DOUBLE_FAULT_SAFE_OK \
@@ -217,7 +217,7 @@ $(IR0_SELFTEST_ARM64_INIT_EXIT): tests/selftests/kernel/init_exit.c \
 
 # The death of PID 1 panics with the wait status of its exit, as on Linux.
 ir0-selftest-init-exit-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_INIT_EXIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 --expected-panic \
 		--binary $(IR0_SELFTEST_X86_INIT_EXIT) \
 		--done "Attempted to kill init! exitcode=0x00002a00" \
@@ -226,7 +226,7 @@ ir0-selftest-init-exit-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_INIT_EXI
 	@echo "✓ ir0-selftest-init-exit-x86"
 
 ir0-selftest-init-exit-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_INIT_EXIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 --expected-panic \
 		--binary $(IR0_SELFTEST_ARM64_INIT_EXIT) \
 		--done "Attempted to kill init! exitcode=0x00002a00" \
@@ -251,7 +251,7 @@ $(IR0_SELFTEST_ARM64_FAULT_SIGNALS): tests/selftests/kernel/fault_signals.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 fault_signals
 
 ir0-selftest-fault-signals-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FAULT_SIGNALS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_FAULT_SIGNALS) \
 		--done "ok 5 segv_handler_returns_to_faulting_store" \
@@ -259,7 +259,7 @@ ir0-selftest-fault-signals-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FAUL
 	@echo "✓ ir0-selftest-fault-signals-x86"
 
 ir0-selftest-fault-signals-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FAULT_SIGNALS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_FAULT_SIGNALS) \
 		--done "ok 5 segv_handler_returns_to_faulting_store" \
@@ -283,7 +283,7 @@ $(IR0_SELFTEST_ARM64_SIGNAL_SEMANTICS): tests/selftests/kernel/signal_semantics.
 	@$(MAKE) -C tests/selftests ARCH=arm64 signal_semantics
 
 ir0-selftest-signal-semantics-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGNAL_SEMANTICS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SIGNAL_SEMANTICS) \
 		--done "ok 4 sigkill_reports_wifsignaled" \
@@ -291,7 +291,7 @@ ir0-selftest-signal-semantics-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_S
 	@echo "✓ ir0-selftest-signal-semantics-x86"
 
 ir0-selftest-signal-semantics-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SIGNAL_SEMANTICS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SIGNAL_SEMANTICS) \
 		--done "ok 4 sigkill_reports_wifsignaled" \
@@ -314,7 +314,7 @@ $(IR0_SELFTEST_ARM64_UACCESS_KERNEL_ADDR): tests/selftests/kernel/uaccess_kernel
 	@$(MAKE) -C tests/selftests ARCH=arm64 uaccess_kernel_addr
 
 ir0-selftest-uaccess-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_UACCESS_KERNEL_ADDR)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_UACCESS_KERNEL_ADDR) \
 		--done "ok 3 clock_gettime_to_kernel_addr_efault" \
@@ -322,7 +322,7 @@ ir0-selftest-uaccess-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_UACCESS_KE
 	@echo "✓ ir0-selftest-uaccess-x86"
 
 ir0-selftest-uaccess-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_UACCESS_KERNEL_ADDR)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_UACCESS_KERNEL_ADDR) \
 		--done "ok 3 clock_gettime_to_kernel_addr_efault" \
@@ -347,7 +347,7 @@ $(IR0_SELFTEST_ARM64_SIGNAL_RETURN): tests/selftests/kernel/signal_return.c \
 
 # A handler that returns resumes the interrupted code (rt_sigreturn).
 ir0-selftest-signal-return-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGNAL_RETURN)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SIGNAL_RETURN) \
 		--done "ok 2 handler_without_sa_restorer_follows_isa_abi" \
@@ -355,7 +355,7 @@ ir0-selftest-signal-return-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGN
 	@echo "✓ ir0-selftest-signal-return-x86"
 
 ir0-selftest-signal-return-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SIGNAL_RETURN)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SIGNAL_RETURN) \
 		--done "ok 2 handler_without_sa_restorer_follows_isa_abi" \
@@ -379,7 +379,7 @@ $(IR0_SELFTEST_ARM64_SOCK_ZERO_LEN): tests/selftests/syscall/sock_zero_len.c \
 
 # A zero-length send/recv is a no-op that succeeds, not -ENOMEM.
 ir0-selftest-sock-zero-len-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SOCK_ZERO_LEN)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SOCK_ZERO_LEN) \
 		--done "ok 11 dgram_recv_zero_len_consumes" \
@@ -387,7 +387,7 @@ ir0-selftest-sock-zero-len-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SOCK
 	@echo "✓ ir0-selftest-sock-zero-len-x86"
 
 ir0-selftest-sock-zero-len-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SOCK_ZERO_LEN)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SOCK_ZERO_LEN) \
 		--done "ok 11 dgram_recv_zero_len_consumes" \
@@ -412,7 +412,7 @@ $(IR0_SELFTEST_ARM64_PATH_TOO_LONG): tests/selftests/syscall/path_too_long.c \
 # A path longer than PATH_MAX fails with ENAMETOOLONG, not EFAULT; mount(2)
 # strings longer than PATH_MAX fail with EINVAL.
 ir0-selftest-path-too-long-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PATH_TOO_LONG)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PATH_TOO_LONG) \
 		--done "ok 6 mount_fstype_unknown_enodev" \
@@ -420,7 +420,7 @@ ir0-selftest-path-too-long-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PATH
 	@echo "✓ ir0-selftest-path-too-long-x86"
 
 ir0-selftest-path-too-long-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PATH_TOO_LONG)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PATH_TOO_LONG) \
 		--done "ok 6 mount_fstype_unknown_enodev" \
@@ -444,7 +444,7 @@ $(IR0_SELFTEST_ARM64_UACCESS_READONLY): tests/selftests/kernel/uaccess_readonly.
 
 # A syscall result is never written into a read-only user page.
 ir0-selftest-uaccess-readonly-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_UACCESS_READONLY)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_UACCESS_READONLY) \
 		--done "ok 3 fork_child_read_into_shared_rodata_efault" \
@@ -452,7 +452,7 @@ ir0-selftest-uaccess-readonly-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_U
 	@echo "✓ ir0-selftest-uaccess-readonly-x86"
 
 ir0-selftest-uaccess-readonly-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_UACCESS_READONLY)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_UACCESS_READONLY) \
 		--done "ok 3 fork_child_read_into_shared_rodata_efault" \
@@ -477,7 +477,7 @@ $(IR0_SELFTEST_ARM64_UACCESS_KEEPS_DATA): tests/selftests/kernel/uaccess_efault_
 
 # A read that fails with EFAULT consumes nothing (copy before dequeue).
 ir0-selftest-uaccess-keeps-data-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_UACCESS_KEEPS_DATA)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_UACCESS_KEEPS_DATA) \
 		--done "ok 3 pipe_read_efault_keeps_data" \
@@ -485,7 +485,7 @@ ir0-selftest-uaccess-keeps-data-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86
 	@echo "✓ ir0-selftest-uaccess-keeps-data-x86"
 
 ir0-selftest-uaccess-keeps-data-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_UACCESS_KEEPS_DATA)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_UACCESS_KEEPS_DATA) \
 		--done "ok 3 pipe_read_efault_keeps_data" \
@@ -511,7 +511,7 @@ $(IR0_SELFTEST_ARM64_BLOCKING_SLEEP): tests/selftests/kernel/blocking_sleep.c \
 # Blocking syscalls sleep in the kernel and continue when woken (pipe read,
 # wait4, nanosleep) or interrupted by a caught signal (EINTR).
 ir0-selftest-blocking-sleep-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_BLOCKING_SLEEP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_BLOCKING_SLEEP) \
 		--done "ok 4 signal_interrupts_read" \
@@ -519,7 +519,7 @@ ir0-selftest-blocking-sleep-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_BLO
 	@echo "✓ ir0-selftest-blocking-sleep-x86"
 
 ir0-selftest-blocking-sleep-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_BLOCKING_SLEEP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_BLOCKING_SLEEP) \
 		--done "ok 4 signal_interrupts_read" \
@@ -546,7 +546,7 @@ $(IR0_SELFTEST_ARM64_SLEEP_YIELDS): tests/selftests/kernel/sleep_yields.c \
 # a ppoll timeout) charge the sleeper no system time in /proc/self/stat,
 # while a loop of syscalls is charged some (ru_stime > 0).
 ir0-selftest-sleep-yields-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SLEEP_YIELDS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SLEEP_YIELDS) \
 		--done "ok 3 syscall_loop_charges_stime" \
@@ -554,7 +554,7 @@ ir0-selftest-sleep-yields-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SLEEP
 	@echo "✓ ir0-selftest-sleep-yields-x86"
 
 ir0-selftest-sleep-yields-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SLEEP_YIELDS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SLEEP_YIELDS) \
 		--done "ok 3 syscall_loop_charges_stime" \
@@ -580,7 +580,7 @@ $(IR0_SELFTEST_ARM64_FUTEX): tests/selftests/kernel/futex.c \
 # futex(2) wait/wake as on Linux, including a thread woken by its sibling and
 # a wait ended by a caught signal (EINTR).
 ir0-selftest-futex-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FUTEX)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_FUTEX) \
 		--done "ok 4 signal_interrupts_wait" \
@@ -588,7 +588,7 @@ ir0-selftest-futex-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FUTEX)
 	@echo "✓ ir0-selftest-futex-x86"
 
 ir0-selftest-futex-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FUTEX)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_FUTEX) \
 		--done "ok 4 signal_interrupts_wait" \
@@ -613,7 +613,7 @@ $(IR0_SELFTEST_ARM64_COW_MPROTECT): tests/selftests/mm/cow_mprotect.c \
 
 # mprotect(PROT_READ) on a copy-on-write page after fork denies writes.
 ir0-selftest-cow-mprotect-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_COW_MPROTECT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_COW_MPROTECT) \
 		--done "ok 3 cow_store_after_prot_write_private" \
@@ -621,7 +621,7 @@ ir0-selftest-cow-mprotect-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_COW_M
 	@echo "✓ ir0-selftest-cow-mprotect-x86"
 
 ir0-selftest-cow-mprotect-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_COW_MPROTECT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_COW_MPROTECT) \
 		--done "ok 3 cow_store_after_prot_write_private" \
@@ -646,7 +646,7 @@ $(IR0_SELFTEST_ARM64_SETGROUPS_EFAULT): tests/selftests/syscall/setgroups_efault
 
 # A setgroups list that faults part-way changes no group.
 ir0-selftest-setgroups-efault-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SETGROUPS_EFAULT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SETGROUPS_EFAULT) \
 		--done "ok 1 setgroups_crossing_unmapped_page_efault" \
@@ -654,7 +654,7 @@ ir0-selftest-setgroups-efault-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_S
 	@echo "✓ ir0-selftest-setgroups-efault-x86"
 
 ir0-selftest-setgroups-efault-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SETGROUPS_EFAULT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SETGROUPS_EFAULT) \
 		--done "ok 1 setgroups_crossing_unmapped_page_efault" \
@@ -681,7 +681,7 @@ $(IR0_SELFTEST_ARM64_SIGNAL_RESTART): tests/selftests/kernel/signal_restart.c \
 # with SA_RESTART and fail with EINTR without it; nanosleep reports the
 # time left.
 ir0-selftest-signal-restart-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGNAL_RESTART)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SIGNAL_RESTART) \
 		--done "ok 4 nanosleep_eintr_reports_remaining" \
@@ -689,7 +689,7 @@ ir0-selftest-signal-restart-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIG
 	@echo "✓ ir0-selftest-signal-restart-x86"
 
 ir0-selftest-signal-restart-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SIGNAL_RESTART)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SIGNAL_RESTART) \
 		--done "ok 4 nanosleep_eintr_reports_remaining" \
@@ -715,7 +715,7 @@ $(IR0_SELFTEST_ARM64_SIGRETURN_BAD_FRAME): tests/selftests/kernel/sigreturn_bad_
 # rt_sigreturn copies its frame from the user stack pointer only; a frame
 # that cannot be copied in ends the task with SIGSEGV.
 ir0-selftest-sigreturn-bad-frame-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGRETURN_BAD_FRAME)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SIGRETURN_BAD_FRAME) \
 		--done "ok 2 kernel_frame_refused" \
@@ -723,7 +723,7 @@ ir0-selftest-sigreturn-bad-frame-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X8
 	@echo "✓ ir0-selftest-sigreturn-bad-frame-x86"
 
 ir0-selftest-sigreturn-bad-frame-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SIGRETURN_BAD_FRAME)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SIGRETURN_BAD_FRAME) \
 		--done "ok 2 kernel_frame_refused" \
@@ -748,7 +748,7 @@ $(IR0_SELFTEST_ARM64_FPSIMD): tests/selftests/kernel/fpsimd.c \
 # FP/SIMD registers are per-task: they survive context switches, a fork
 # child inherits them and a signal handler cannot corrupt them.
 ir0-selftest-fpsimd-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FPSIMD)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_FPSIMD) \
 		--done "ok 4 signal_handler_keeps_fpsimd" \
@@ -756,7 +756,7 @@ ir0-selftest-fpsimd-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FPSIMD)
 	@echo "✓ ir0-selftest-fpsimd-x86"
 
 ir0-selftest-fpsimd-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FPSIMD)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_FPSIMD) \
 		--done "ok 4 signal_handler_keeps_fpsimd" \
@@ -767,20 +767,20 @@ ir0-selftest-fpsimd: ir0-selftest-fpsimd-x86 ir0-selftest-fpsimd-arm64
 
 # Serial input: a line typed on COM1 (x86) or the PL011 (arm64) reaches the
 # /dev/console reader through the console line discipline. The host types it
-# over a socket after the guest's ready tag (scripts/smoke_serial_input.py).
+# over a socket after the guest's ready tag (tests/smoke/smoke_serial_input.py).
 .PHONY: ir0-selftest-serial-input-x86 ir0-selftest-serial-input-arm64 \
 	ir0-selftest-serial-input
 
 ir0-selftest-serial-input-x86: kernel-x64-userspace.iso
 	@$(MAKE) -C tests/conformance ARCH=x86_64 red RED=serial_input
-	@python3 $(KERNEL_ROOT)/scripts/smoke_serial_input.py --arch x86_64 \
+	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_serial_input.py --arch x86_64 \
 		--iso kernel-x64-userspace.iso \
 		--binary $(KERNEL_ROOT)/build/selftests/x86_64/serial_input \
 		--log $(HOST_TMP)/ir0-selftest-x86-serial-input.log
 
 ir0-selftest-serial-input-arm64: kernel-arm64-product.bin
 	@$(MAKE) -C tests/conformance ARCH=arm64 red RED=serial_input
-	@python3 $(KERNEL_ROOT)/scripts/smoke_serial_input.py --arch arm64 \
+	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_serial_input.py --arch arm64 \
 		--kernel kernel-arm64-product.img \
 		--binary $(KERNEL_ROOT)/build/selftests/arm64/serial_input \
 		--log $(HOST_TMP)/ir0-selftest-arm64-serial-input.log
@@ -804,7 +804,7 @@ ir0-selftest-serial-input: ir0-selftest-serial-input-x86 \
 # where ir0-conformance-<isa> runs them too.
 IR0_ABI_SELFTESTS := $(shell sed -n 's/^\#include "linux_abi_\([a-z0-9_]*\)\.h"/\1/p' \
 	$(KERNEL_ROOT)/tests/conformance/suite.h)
-IR0_ABI_SELFTEST_RUN := python3 $(KERNEL_ROOT)/scripts/ir0_conformance.py run \
+IR0_ABI_SELFTEST_RUN := python3 $(KERNEL_ROOT)/tests/tools/ir0_conformance.py run \
 	--mode conformance --timeout 300
 # Optional host check of a group's serial log (bytes the guest cannot see).
 IR0_ABI_SELFTEST_CHECK_tty := python3 $(KERNEL_ROOT)/scripts/tty_serial_onlcr.py
@@ -850,7 +850,7 @@ $(IR0_SELFTEST_ARM64_SIGHAND): tests/selftests/syscall/sighand.c tests/selftests
 	@$(MAKE) -C tests/selftests ARCH=arm64 sighand
 
 ir0-selftest-sighand-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGHAND)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SIGHAND) \
 		--done "ok 2 sighand_shared" \
@@ -858,7 +858,7 @@ ir0-selftest-sighand-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGHAND)
 	@echo "✓ ir0-selftest-sighand-x86"
 
 ir0-selftest-sighand-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SIGHAND)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SIGHAND) \
 		--done "ok 2 sighand_shared" \
@@ -880,7 +880,7 @@ $(IR0_SELFTEST_ARM64_ACCEPT4): tests/selftests/syscall/accept4.c tests/selftests
 	@$(MAKE) -C tests/selftests ARCH=arm64 accept4
 
 ir0-selftest-accept4-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ACCEPT4)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_ACCEPT4) \
 		--done "ok 1 accept4_peer_addr" \
@@ -888,7 +888,7 @@ ir0-selftest-accept4-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ACCEPT4)
 	@echo "✓ ir0-selftest-accept4-x86"
 
 ir0-selftest-accept4-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_ACCEPT4)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_ACCEPT4) \
 		--done "ok 1 accept4_peer_addr" \
@@ -914,7 +914,7 @@ ir0-selftest-usb-bt-host: $(IR0_SELFTEST_X86_USB_BT)
 	@echo "✓ ir0-selftest-usb-bt-host"
 
 ir0-selftest-usb-bt-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_USB_BT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_USB_BT) \
 		--done "ok 5 sse_registers_kept" \
@@ -942,7 +942,7 @@ $(IR0_SELFTEST_ARM64_RT_SIG): tests/selftests/syscall/rt_sig.c tests/selftests/i
 # Signal 34 is a real-time signal: rt_sigaction installs a handler and both
 # kill and tgkill run it.
 ir0-selftest-rt-sig-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_RT_SIG)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_RT_SIG) \
 		--done "ok 1 rt_sig_34_delivered" \
@@ -950,7 +950,7 @@ ir0-selftest-rt-sig-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_RT_SIG)
 	@echo "✓ ir0-selftest-rt-sig-x86"
 
 ir0-selftest-rt-sig-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_RT_SIG)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_RT_SIG) \
 		--done "ok 1 rt_sig_34_delivered" \
@@ -972,7 +972,7 @@ $(IR0_SELFTEST_ARM64_SYSFS_CPU): tests/selftests/syscall/sysfs_cpu.c tests/selft
 	@$(MAKE) -C tests/selftests ARCH=arm64 sysfs_cpu
 
 ir0-selftest-sysfs-cpu-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SYSFS_CPU)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SYSFS_CPU) \
 		--done "ok 1 cpu0_online" \
@@ -980,7 +980,7 @@ ir0-selftest-sysfs-cpu-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SYSFS_CP
 	@echo "✓ ir0-selftest-sysfs-cpu-x86"
 
 ir0-selftest-sysfs-cpu-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SYSFS_CPU)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SYSFS_CPU) \
 		--done "ok 1 cpu0_online" \
@@ -1007,7 +1007,7 @@ $(IR0_SELFTEST_ARM64_SIGALTSTACK): tests/selftests/syscall/sigaltstack.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 sigaltstack
 
 ir0-selftest-sigaltstack-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGALTSTACK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SIGALTSTACK) \
 		--done "ok 1 sigaltstack_on_alt" \
@@ -1015,7 +1015,7 @@ ir0-selftest-sigaltstack-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SIGALT
 	@echo "✓ ir0-selftest-sigaltstack-x86"
 
 ir0-selftest-sigaltstack-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SIGALTSTACK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SIGALTSTACK) \
 		--done "ok 1 sigaltstack_on_alt" \
@@ -1037,7 +1037,7 @@ $(IR0_SELFTEST_ARM64_SHM_EXIT): tests/selftests/syscall/shm_exit.c tests/selftes
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_exit
 
 ir0-selftest-shm-exit-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_EXIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_EXIT) \
 		--done "ok 1 shm_exit" \
@@ -1045,7 +1045,7 @@ ir0-selftest-shm-exit-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_EXIT)
 	@echo "✓ ir0-selftest-shm-exit-x86"
 
 ir0-selftest-shm-exit-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_EXIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_EXIT) \
 		--done "ok 1 shm_exit" \
@@ -1069,7 +1069,7 @@ $(IR0_SELFTEST_ARM64_SHM_FORK): tests/selftests/syscall/shm_fork.c tests/selftes
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_fork
 
 ir0-selftest-shm-fork-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_FORK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_FORK) \
 		--done "ok 1 shm_fork" \
@@ -1077,7 +1077,7 @@ ir0-selftest-shm-fork-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_FORK)
 	@echo "✓ ir0-selftest-shm-fork-x86"
 
 ir0-selftest-shm-fork-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_FORK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_FORK) \
 		--done "ok 1 shm_fork" \
@@ -1102,7 +1102,7 @@ $(IR0_SELFTEST_ARM64_PRCTL_TASK): tests/selftests/syscall/prctl_task.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 prctl_task
 
 ir0-selftest-prctl-task-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRCTL_TASK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PRCTL_TASK) \
 		--done "ok 2 prctl_pdeathsig" \
@@ -1110,7 +1110,7 @@ ir0-selftest-prctl-task-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRCTL_T
 	@echo "✓ ir0-selftest-prctl-task-x86"
 
 ir0-selftest-prctl-task-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PRCTL_TASK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PRCTL_TASK) \
 		--done "ok 2 prctl_pdeathsig" \
@@ -1129,7 +1129,7 @@ $(IR0_SELFTEST_ARM64_USER_VA_LOW_HALF): tests/selftests/syscall/user_va_low_half
 	@$(MAKE) -C tests/selftests ARCH=arm64 user_va_low_half
 
 ir0-selftest-user-va-low-half-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_USER_VA_LOW_HALF)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_USER_VA_LOW_HALF) \
 		--done "ok 3 former_kernel_image_read_segv" \
@@ -1152,7 +1152,7 @@ $(IR0_SELFTEST_ARM64_SEGV_ACCERR): tests/selftests/syscall/segv_accerr.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 segv_accerr
 
 ir0-selftest-segv-accerr-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SEGV_ACCERR)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SEGV_ACCERR) \
 		--done "ok 1 segv_accerr" \
@@ -1160,7 +1160,7 @@ ir0-selftest-segv-accerr-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SEGV_A
 	@echo "✓ ir0-selftest-segv-accerr-x86"
 
 ir0-selftest-segv-accerr-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SEGV_ACCERR)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SEGV_ACCERR) \
 		--done "ok 1 segv_accerr" \
@@ -1185,7 +1185,7 @@ $(IR0_SELFTEST_ARM64_COREDUMP): tests/selftests/syscall/coredump.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 coredump
 
 ir0-selftest-coredump-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_COREDUMP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_COREDUMP) \
 		--done "ok 6 coredump_pattern_default" \
@@ -1193,7 +1193,7 @@ ir0-selftest-coredump-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_COREDUMP)
 	@echo "✓ ir0-selftest-coredump-x86"
 
 ir0-selftest-coredump-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_COREDUMP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_COREDUMP) \
 		--done "ok 6 coredump_pattern_default" \
@@ -1218,7 +1218,7 @@ $(IR0_SELFTEST_ARM64_THREAD_REAP): tests/selftests/syscall/thread_reap.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 thread_reap
 
 ir0-selftest-thread-reap-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_THREAD_REAP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_THREAD_REAP) \
 		--done "ok 1 thread_released_at_exit" \
@@ -1226,7 +1226,7 @@ ir0-selftest-thread-reap-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_THREAD
 	@echo "✓ ir0-selftest-thread-reap-x86"
 
 ir0-selftest-thread-reap-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_THREAD_REAP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_THREAD_REAP) \
 		--done "ok 1 thread_released_at_exit" \
@@ -1251,7 +1251,7 @@ $(IR0_SELFTEST_ARM64_THREAD_WAIT): tests/selftests/syscall/thread_wait.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 thread_wait
 
 ir0-selftest-thread-wait-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_THREAD_WAIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_THREAD_WAIT) \
 		--done "ok 2 leader_reported_after_group" \
@@ -1259,7 +1259,7 @@ ir0-selftest-thread-wait-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_THREAD
 	@echo "✓ ir0-selftest-thread-wait-x86"
 
 ir0-selftest-thread-wait-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_THREAD_WAIT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_THREAD_WAIT) \
 		--done "ok 2 leader_reported_after_group" \
@@ -1284,7 +1284,7 @@ $(IR0_SELFTEST_ARM64_PROC_STATUS): tests/selftests/syscall/proc_status.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_status
 
 ir0-selftest-proc-status-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_STATUS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PROC_STATUS) \
 		--done "ok 1 proc_status" \
@@ -1292,7 +1292,7 @@ ir0-selftest-proc-status-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_S
 	@echo "✓ ir0-selftest-proc-status-x86"
 
 ir0-selftest-proc-status-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PROC_STATUS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PROC_STATUS) \
 		--done "ok 1 proc_status" \
@@ -1317,7 +1317,7 @@ $(IR0_SELFTEST_ARM64_SHM_CPID): tests/selftests/syscall/shm_cpid.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_cpid
 
 ir0-selftest-shm-cpid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_CPID)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_CPID) \
 		--done "ok 1 shm_cpid" \
@@ -1325,7 +1325,7 @@ ir0-selftest-shm-cpid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_CPID)
 	@echo "✓ ir0-selftest-shm-cpid-x86"
 
 ir0-selftest-shm-cpid-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_CPID)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_CPID) \
 		--done "ok 1 shm_cpid" \
@@ -1350,7 +1350,7 @@ $(IR0_SELFTEST_ARM64_PRCTL_DUMPABLE): tests/selftests/syscall/prctl_dumpable.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 prctl_dumpable
 
 ir0-selftest-prctl-dumpable-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRCTL_DUMPABLE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PRCTL_DUMPABLE) \
 		--done "ok 1 prctl_dumpable" \
@@ -1358,7 +1358,7 @@ ir0-selftest-prctl-dumpable-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRC
 	@echo "✓ ir0-selftest-prctl-dumpable-x86"
 
 ir0-selftest-prctl-dumpable-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PRCTL_DUMPABLE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PRCTL_DUMPABLE) \
 		--done "ok 1 prctl_dumpable" \
@@ -1383,7 +1383,7 @@ $(IR0_SELFTEST_ARM64_SHM_LPID): tests/selftests/syscall/shm_lpid.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_lpid
 
 ir0-selftest-shm-lpid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_LPID)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_LPID) \
 		--done "ok 1 shm_lpid" \
@@ -1391,7 +1391,7 @@ ir0-selftest-shm-lpid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_LPID)
 	@echo "✓ ir0-selftest-shm-lpid-x86"
 
 ir0-selftest-shm-lpid-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_LPID)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_LPID) \
 		--done "ok 1 shm_lpid" \
@@ -1416,7 +1416,7 @@ $(IR0_SELFTEST_ARM64_PRCTL_KEEPCAPS): tests/selftests/syscall/prctl_keepcaps.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 prctl_keepcaps
 
 ir0-selftest-prctl-keepcaps-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRCTL_KEEPCAPS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PRCTL_KEEPCAPS) \
 		--done "ok 1 prctl_keepcaps" \
@@ -1424,7 +1424,7 @@ ir0-selftest-prctl-keepcaps-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PRC
 	@echo "✓ ir0-selftest-prctl-keepcaps-x86"
 
 ir0-selftest-prctl-keepcaps-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PRCTL_KEEPCAPS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PRCTL_KEEPCAPS) \
 		--done "ok 1 prctl_keepcaps" \
@@ -1449,7 +1449,7 @@ $(IR0_SELFTEST_ARM64_SHM_TIMES): tests/selftests/syscall/shm_times.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_times
 
 ir0-selftest-shm-times-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_TIMES)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_TIMES) \
 		--done "ok 1 shm_times" \
@@ -1457,7 +1457,7 @@ ir0-selftest-shm-times-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_TIME
 	@echo "✓ ir0-selftest-shm-times-x86"
 
 ir0-selftest-shm-times-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_TIMES)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_TIMES) \
 		--done "ok 1 shm_times" \
@@ -1482,7 +1482,7 @@ $(IR0_SELFTEST_ARM64_SHM_OWNER): tests/selftests/syscall/shm_owner.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_owner
 
 ir0-selftest-shm-owner-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_OWNER)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_OWNER) \
 		--done "ok 1 shm_owner" \
@@ -1490,7 +1490,7 @@ ir0-selftest-shm-owner-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_OWNE
 	@echo "✓ ir0-selftest-shm-owner-x86"
 
 ir0-selftest-shm-owner-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_OWNER)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_OWNER) \
 		--done "ok 1 shm_owner" \
@@ -1515,7 +1515,7 @@ $(IR0_SELFTEST_ARM64_PROC_UMASK): tests/selftests/syscall/proc_umask.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_umask
 
 ir0-selftest-proc-umask-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_UMASK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PROC_UMASK) \
 		--done "ok 1 proc_umask" \
@@ -1523,7 +1523,7 @@ ir0-selftest-proc-umask-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_UM
 	@echo "✓ ir0-selftest-proc-umask-x86"
 
 ir0-selftest-proc-umask-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PROC_UMASK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PROC_UMASK) \
 		--done "ok 1 proc_umask" \
@@ -1548,7 +1548,7 @@ $(IR0_SELFTEST_ARM64_SHM_MODE): tests/selftests/syscall/shm_mode.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_mode
 
 ir0-selftest-shm-mode-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_MODE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_MODE) \
 		--done "ok 1 shm_mode" \
@@ -1556,7 +1556,7 @@ ir0-selftest-shm-mode-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_MODE)
 	@echo "✓ ir0-selftest-shm-mode-x86"
 
 ir0-selftest-shm-mode-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_MODE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_MODE) \
 		--done "ok 1 shm_mode" \
@@ -1581,7 +1581,7 @@ $(IR0_SELFTEST_ARM64_PROC_SIGSET): tests/selftests/syscall/proc_sigset.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_sigset
 
 ir0-selftest-proc-sigset-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_SIGSET)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PROC_SIGSET) \
 		--done "ok 1 proc_sigset" \
@@ -1589,7 +1589,7 @@ ir0-selftest-proc-sigset-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_S
 	@echo "✓ ir0-selftest-proc-sigset-x86"
 
 ir0-selftest-proc-sigset-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PROC_SIGSET)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PROC_SIGSET) \
 		--done "ok 1 proc_sigset" \
@@ -1614,7 +1614,7 @@ $(IR0_SELFTEST_ARM64_ILL_CODE): tests/selftests/syscall/ill_code.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 ill_code
 
 ir0-selftest-ill-code-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ILL_CODE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_ILL_CODE) \
 		--done "ok 1 ill_code" \
@@ -1622,7 +1622,7 @@ ir0-selftest-ill-code-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ILL_CODE)
 	@echo "✓ ir0-selftest-ill-code-x86"
 
 ir0-selftest-ill-code-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_ILL_CODE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_ILL_CODE) \
 		--done "ok 1 ill_code" \
@@ -1647,7 +1647,7 @@ $(IR0_SELFTEST_ARM64_PROC_SIGACT): tests/selftests/syscall/proc_sigact.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_sigact
 
 ir0-selftest-proc-sigact-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_SIGACT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PROC_SIGACT) \
 		--done "ok 1 proc_sigact" \
@@ -1655,7 +1655,7 @@ ir0-selftest-proc-sigact-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_S
 	@echo "✓ ir0-selftest-proc-sigact-x86"
 
 ir0-selftest-proc-sigact-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PROC_SIGACT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PROC_SIGACT) \
 		--done "ok 1 proc_sigact" \
@@ -1680,7 +1680,7 @@ $(IR0_SELFTEST_ARM64_PROC_GROUPS): tests/selftests/syscall/proc_groups.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_groups
 
 ir0-selftest-proc-groups-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_GROUPS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PROC_GROUPS) \
 		--done "ok 1 proc_groups" \
@@ -1688,7 +1688,7 @@ ir0-selftest-proc-groups-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_G
 	@echo "✓ ir0-selftest-proc-groups-x86"
 
 ir0-selftest-proc-groups-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PROC_GROUPS)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PROC_GROUPS) \
 		--done "ok 1 proc_groups" \
@@ -1710,7 +1710,7 @@ $(IR0_SELFTEST_ARM64_PIPE_SZ): tests/selftests/syscall/pipe_sz.c tests/selftests
 	@$(MAKE) -C tests/selftests ARCH=arm64 pipe_sz
 
 ir0-selftest-pipe-sz-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PIPE_SZ)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PIPE_SZ) \
 		--done "ok 1 pipe_sz" \
@@ -1718,7 +1718,7 @@ ir0-selftest-pipe-sz-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PIPE_SZ)
 	@echo "✓ ir0-selftest-pipe-sz-x86"
 
 ir0-selftest-pipe-sz-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PIPE_SZ)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PIPE_SZ) \
 		--done "ok 1 pipe_sz" \
@@ -1743,7 +1743,7 @@ $(IR0_SELFTEST_ARM64_WAITID): tests/selftests/syscall/waitid.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 waitid
 
 ir0-selftest-waitid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_WAITID)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_WAITID) \
 		--done "ok 1 waitid" \
@@ -1751,7 +1751,7 @@ ir0-selftest-waitid-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_WAITID)
 	@echo "✓ ir0-selftest-waitid-x86"
 
 ir0-selftest-waitid-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_WAITID)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_WAITID) \
 		--done "ok 1 waitid" \
@@ -1776,7 +1776,7 @@ $(IR0_SELFTEST_ARM64_KD_KEYMAP): tests/selftests/syscall/kd_keymap.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 kd_keymap
 
 ir0-selftest-kd-keymap-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_KD_KEYMAP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_KD_KEYMAP) \
 		--done "ok 1 kd_keymap" \
@@ -1784,7 +1784,7 @@ ir0-selftest-kd-keymap-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_KD_KEYMA
 	@echo "✓ ir0-selftest-kd-keymap-x86"
 
 ir0-selftest-kd-keymap-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_KD_KEYMAP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_KD_KEYMAP) \
 		--done "ok 1 kd_keymap" \
@@ -1809,7 +1809,7 @@ $(IR0_SELFTEST_ARM64_PROC_COMM): tests/selftests/syscall/proc_comm.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 proc_comm
 
 ir0-selftest-proc-comm-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_COMM)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_PROC_COMM) \
 		--done "ok 1 proc_comm" \
@@ -1817,7 +1817,7 @@ ir0-selftest-proc-comm-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_PROC_COM
 	@echo "✓ ir0-selftest-proc-comm-x86"
 
 ir0-selftest-proc-comm-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_PROC_COMM)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_PROC_COMM) \
 		--done "ok 1 proc_comm" \
@@ -1842,7 +1842,7 @@ $(IR0_SELFTEST_ARM64_SHM_RDONLY): tests/selftests/syscall/shm_rdonly.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 shm_rdonly
 
 ir0-selftest-shm-rdonly-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_RDONLY)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SHM_RDONLY) \
 		--done "ok 1 shm_rdonly" \
@@ -1850,7 +1850,7 @@ ir0-selftest-shm-rdonly-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SHM_RDO
 	@echo "✓ ir0-selftest-shm-rdonly-x86"
 
 ir0-selftest-shm-rdonly-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SHM_RDONLY)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SHM_RDONLY) \
 		--done "ok 1 shm_rdonly" \
@@ -1875,7 +1875,7 @@ $(IR0_SELFTEST_ARM64_ELF_INTERP): tests/selftests/syscall/elf_interp.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 elf_interp
 
 ir0-selftest-elf-interp-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ELF_INTERP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_ELF_INTERP) \
 		--done "ok 1 elf_interp" \
@@ -1883,7 +1883,7 @@ ir0-selftest-elf-interp-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_ELF_INT
 	@echo "✓ ir0-selftest-elf-interp-x86"
 
 ir0-selftest-elf-interp-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_ELF_INTERP)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_ELF_INTERP) \
 		--done "ok 1 elf_interp" \
@@ -1906,7 +1906,7 @@ IR0_DYN_HELLO_ARM64 := $(KERNEL_ROOT)/build/selftests/arm64
 
 ir0-selftest-dyn-hello-x86: kernel-x64-userspace.iso
 	@$(MAKE) -C tests/selftests ARCH=x86_64 dyn_hello
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_DYN_HELLO_X86)/dyn_hello_stage \
 		--extra $(IR0_DYN_HELLO_X86)/dyn_hello:dyn/hello \
@@ -1918,7 +1918,7 @@ ir0-selftest-dyn-hello-x86: kernel-x64-userspace.iso
 
 ir0-selftest-dyn-hello-arm64: kernel-arm64-product.bin
 	@$(MAKE) -C tests/selftests ARCH=arm64 dyn_hello
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_DYN_HELLO_ARM64)/dyn_hello_stage \
 		--extra $(IR0_DYN_HELLO_ARM64)/dyn_hello:dyn/hello \
@@ -1946,7 +1946,7 @@ $(IR0_SELFTEST_ARM64_EXEC_SIGMASK): tests/selftests/syscall/exec_sigmask.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 exec_sigmask
 
 ir0-selftest-exec-sigmask-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_EXEC_SIGMASK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_EXEC_SIGMASK) \
 		--done "ok 1 exec_sigmask" \
@@ -1954,7 +1954,7 @@ ir0-selftest-exec-sigmask-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_EXEC_
 	@echo "✓ ir0-selftest-exec-sigmask-x86"
 
 ir0-selftest-exec-sigmask-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_EXEC_SIGMASK)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_EXEC_SIGMASK) \
 		--done "ok 1 exec_sigmask" \
@@ -1979,7 +1979,7 @@ $(IR0_SELFTEST_ARM64_GETDENTS_LAYOUT): tests/selftests/syscall/getdents_layout.c
 	@$(MAKE) -C tests/selftests ARCH=arm64 getdents_layout
 
 ir0-selftest-getdents-layout-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_GETDENTS_LAYOUT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_GETDENTS_LAYOUT) \
 		--done "ok 1 getdents_layout" \
@@ -1987,7 +1987,7 @@ ir0-selftest-getdents-layout-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_GE
 	@echo "✓ ir0-selftest-getdents-layout-x86"
 
 ir0-selftest-getdents-layout-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_GETDENTS_LAYOUT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_GETDENTS_LAYOUT) \
 		--done "ok 1 getdents_layout" \
@@ -2012,7 +2012,7 @@ $(IR0_SELFTEST_ARM64_NAMEI_SEARCH): tests/selftests/syscall/namei_search.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 namei_search
 
 ir0-selftest-namei-search-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_NAMEI_SEARCH)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_NAMEI_SEARCH) \
 		--done "ok 1 namei_search" \
@@ -2020,7 +2020,7 @@ ir0-selftest-namei-search-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_NAMEI
 	@echo "✓ ir0-selftest-namei-search-x86"
 
 ir0-selftest-namei-search-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_NAMEI_SEARCH)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_NAMEI_SEARCH) \
 		--done "ok 1 namei_search" \
@@ -2045,7 +2045,7 @@ $(IR0_SELFTEST_ARM64_BIGMEM): tests/selftests/mm/bigmem.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 bigmem
 
 ir0-selftest-bigmem-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_BIGMEM)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_BIGMEM) \
 		--mem 3584M \
@@ -2057,7 +2057,7 @@ ir0-selftest-bigmem-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_BIGMEM)
 	@echo "✓ ir0-selftest-bigmem-x86"
 
 ir0-selftest-bigmem-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_BIGMEM)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_BIGMEM) \
 		--mem 3584M \
@@ -2086,7 +2086,7 @@ $(IR0_SELFTEST_ARM64_SCHED_NICE): tests/selftests/syscall/sched_nice.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 sched_nice
 
 ir0-selftest-sched-nice-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_NICE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SCHED_NICE) \
 		--mem 256M \
@@ -2097,7 +2097,7 @@ ir0-selftest-sched-nice-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_N
 	@echo "✓ ir0-selftest-sched-nice-x86"
 
 ir0-selftest-sched-nice-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SCHED_NICE)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SCHED_NICE) \
 		--mem 256M \
@@ -2125,7 +2125,7 @@ $(IR0_SELFTEST_ARM64_SCHED_IDLE_NAME): tests/selftests/syscall/sched_idle_name.c
 	@$(MAKE) -C tests/selftests ARCH=arm64 sched_idle_name
 
 ir0-selftest-sched-idle-name-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_IDLE_NAME)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SCHED_IDLE_NAME) \
 		--mem 256M \
@@ -2136,7 +2136,7 @@ ir0-selftest-sched-idle-name-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SC
 	@echo "✓ ir0-selftest-sched-idle-name-x86"
 
 ir0-selftest-sched-idle-name-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SCHED_IDLE_NAME)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SCHED_IDLE_NAME) \
 		--mem 256M \
@@ -2164,7 +2164,7 @@ $(IR0_SELFTEST_ARM64_SCHED_LAT): tests/selftests/syscall/sched_lat.c \
 	@$(MAKE) -C tests/selftests ARCH=arm64 sched_lat
 
 ir0-selftest-sched-lat-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_LAT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_SCHED_LAT) \
 		--done "ok 1 sched_lat" \
@@ -2172,7 +2172,7 @@ ir0-selftest-sched-lat-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_SCHED_LA
 	@echo "✓ ir0-selftest-sched-lat-x86"
 
 ir0-selftest-sched-lat-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_SCHED_LAT)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_SCHED_LAT) \
 		--done "ok 1 sched_lat" \
@@ -2197,7 +2197,7 @@ $(IR0_SELFTEST_ARM64_FORK_KILL_STORM): tests/selftests/kernel/fork_kill_storm.c 
 	@$(MAKE) -C tests/selftests ARCH=arm64 fork_kill_storm
 
 ir0-selftest-fork-kill-storm-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FORK_KILL_STORM)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch x86_64 \
 		--binary $(IR0_SELFTEST_X86_FORK_KILL_STORM) \
 		--done "ok 1 group_kill_mid_fork_storm" \
@@ -2205,7 +2205,7 @@ ir0-selftest-fork-kill-storm-x86: kernel-x64-userspace.iso $(IR0_SELFTEST_X86_FO
 	@echo "✓ ir0-selftest-fork-kill-storm-x86"
 
 ir0-selftest-fork-kill-storm-arm64: kernel-arm64-product.bin $(IR0_SELFTEST_ARM64_FORK_KILL_STORM)
-	@python3 $(KERNEL_ROOT)/scripts/ir0_selftest_run.py \
+	@python3 $(KERNEL_ROOT)/tests/tools/ir0_selftest_run.py \
 		--arch arm64 \
 		--binary $(IR0_SELFTEST_ARM64_FORK_KILL_STORM) \
 		--done "ok 1 group_kill_mid_fork_storm" \

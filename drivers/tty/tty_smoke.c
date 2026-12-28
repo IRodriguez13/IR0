@@ -8,7 +8,7 @@
  *              ir0.tty_smoke=1 once userspace owns the console. They report
  *              what the line discipline and read(2) did, never which
  *              program asked: the harness reads the mirrored console output
- *              for that (scripts/serial_shell_tags.py).
+ *              for that (tests/tools/serial_shell_tags.py).
  */
 
 #include <ir0/tty_smoke.h>

@@ -23,7 +23,7 @@ Complementa `ir0-smoke-autokill.md`, `ir0-unit-tests-policy.md`, `ir0-code-sourc
 
 1. **Path manual** — documentar en el harness la secuencia que reproduce el bug
    (firstboot, login, `./bin/true`, `hexdump \| grep`, `^C`, `wait`, etc.).
-2. **Guards compartidos** — importar `scripts/smoke_tty_guards.py` para:
+2. **Guards compartidos** — importar `tests/smoke/smoke_tty_guards.py` para:
    - fatals: `KERNEL_UACCESS_FAULT`, `CONSOLE_SESSION_SEGV`, `USER_FAULT_FRAME`, …
    - corrupción TTY: non-ASCII en prompt, `Invalid argument` en comando ASCII, teclado duplicado
    - supervisor: `RUNSV_CONSOLE_START` mid-session, `DELIVER_CTX sig=17` a `run`

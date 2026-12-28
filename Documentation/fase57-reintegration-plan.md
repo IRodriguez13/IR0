@@ -204,7 +204,7 @@ redundant; any regression in the hot path shows up in TCC.
 4. **F scope:** syscall entry / sysret / user GPR restore only — no FASE57D–P
    traces, `syscall_block`, wait4 rework, or scheduler idle fallback.
 
-**Smoke harness (stable):** `scripts/smoke_autokill.py` — autokill on success tag;
+**Smoke harness (stable):** `tests/tools/smoke_autokill.py` — autokill on success tag;
 TCC profile 180s max, kills on `FASE52_OK` (~170s typical).
 
 ---

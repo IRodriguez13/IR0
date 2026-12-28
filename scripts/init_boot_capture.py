@@ -27,11 +27,13 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-import ktm_host_safety as safety
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "tools"))
+import ktm_host_safety as safety  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = ROOT / "scripts" / "init_boot_contract.json"
-SMOKE_RUN = ROOT / "scripts" / "smoke_qemu_run.sh"
+SMOKE_RUN = ROOT / "tests" / "tools" / "smoke_qemu_run.sh"
 PROMPT_RE = re.compile(r"[a-zA-Z0-9_-]+@[a-zA-Z0-9_-]+:\S*[#$]")
 
 

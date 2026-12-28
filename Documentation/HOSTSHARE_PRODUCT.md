@@ -1,7 +1,7 @@
 # Host-share product flow — drop binary → guest exec
 
 > **Last verified:** 2026-09-02  
-> **Source of truth:** `make smoke-hostshare-exec`, `scripts/ktm_userdev_runner.py`,  
+> **Source of truth:** `make smoke-hostshare-exec`, `tests/tools/ktm_userdev_runner.py`,  
 > [`virtio.md`](virtio.md),  
 > [`TREE_CONTRACT.md`](../../IR0-desktop/Documentation/TREE_CONTRACT.md)  
 > **Canonical hypervisor:** QEMU virtio-9p (`-virtfs` / `-fsdev`+`virtio-9p-pci`). VirtualBox is **not** supported yet.

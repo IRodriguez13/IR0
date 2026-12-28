@@ -18,7 +18,7 @@ userdev pilots, read **[`KTM.md`](../KTM.md)** first.
 
 The adoption ratchet (`make ktm-adoption-guard`, run by `test-fast`) keeps new
 `setup/pid1/*_{smoke,probe,stress}.c` harnesses from being added as serial-only
-tests. Legacy files are listed in `scripts/ktm_legacy_baseline.txt`; converting
+tests. Legacy files are listed in `tests/tools/ktm_legacy_baseline.txt`; converting
 one to KTM means deleting its line. The in-kernel `tests/ktest/test_*.c` suite
 reports through the `kernel.ktest` KTM scenario (`ktest_bridge.c`), and the
 guard verifies that bridge plus the `kernel-tests` PASS gate. The guard also
@@ -37,7 +37,7 @@ checks that every `tests/ktm/userdev` pilot includes `libktm_user.h` and every
 | Userspace UAPI | `#include <ir0/ktm/uapi.h>` + `/dev/ktm` (`tests/ktm/lib/`) |
 | Implementation | `ktm/*.c` (internals; no scenarios) |
 | In-kernel scenarios | `tests/ktm/scenarios/` |
-| Host tooling | `scripts/ktm_runner.py`, `scripts/ktm_userdev_runner.py`, `scripts/smoke_autokill.py` |
+| Host tooling | `tests/tools/ktm_runner.py`, `tests/tools/ktm_userdev_runner.py`, `tests/tools/smoke_autokill.py` |
 | Userspace pilot | `tests/ktm/userdev/` (`ktm_fork_wait_case`, `ktm_cow_touch_case`, …) |
 | Runit smoke tags | `setup/runit/ir0_smoke_tag.h` |
 
@@ -71,7 +71,7 @@ make -s arch-guard                   # forbids [FASE in kernel trees
 
 The rest of the old `ktm-run` / `ktm-userdev-*` / `smoke-*` catalog was
 removed in 2480a5dd. The cases under `tests/ktm/userdev/` still run by hand
-through `scripts/ktm_userdev_runner.py`; a case gets a goal in
+through `tests/tools/ktm_userdev_runner.py`; a case gets a goal in
 `scripts/make/ktm-userdev.mk` once it passes on the current tree.
 
 **Virtio for testing:** QEMU `-virtfs` / virtio-9p mounts a host directory at guest `/mnt/host`.

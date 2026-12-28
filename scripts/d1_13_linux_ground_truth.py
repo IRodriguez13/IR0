@@ -21,7 +21,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-import ktm_host_safety as safety
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "tools"))
+import ktm_host_safety as safety  # noqa: E402
 
 MEMMOVE_ENTRY = 0x4422BF
 REP_MOVSQ = 0x4422E3

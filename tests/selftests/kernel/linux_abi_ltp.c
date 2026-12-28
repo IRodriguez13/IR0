@@ -587,7 +587,7 @@ int ltp_sigkill_ends_all_threads(void)
 }
 
 /*
- * Small gaps of scripts/smp_entry_gate/ltp_gaps.tsv: one case per gap,
+ * Small gaps of tests/tools/smp_entry_gate/ltp_gaps.tsv: one case per gap,
  * named after the gap id. Each one passes on Linux 7.3.
  */
 #define PR_SET_TIMERSLACK_ 29

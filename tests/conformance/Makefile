@@ -2,7 +2,7 @@
 #
 # IR0 syscall conformance runner and bounded syscall fuzzer. Both are static
 # ET_EXEC programs injected as /sbin/init under the bounded QEMU runner
-# (scripts/ir0_conformance.py). Both ISAs link musl statically.
+# (tests/tools/ir0_conformance.py). Both ISAs link musl statically.
 #
 #   make -C tests/conformance ARCH=x86_64|arm64 conformance
 #   make -C tests/conformance ARCH=x86_64|arm64 fuzz SEED=1 COUNT=2000
@@ -73,7 +73,7 @@ FUZZ_DEFS := -DFUZZ_SEED=$(SEED)UL -DFUZZ_COUNT=$(COUNT)L \
 RED ?= linux_abi_fs
 RED_BIN := $(KERNEL_ROOT)/build/selftests/$(ARCH)/$(RED)
 
-# /sbin/init of the USB HID smoke (scripts/smoke_usb_hid.py).
+# /sbin/init of the USB HID smoke (tests/smoke/smoke_usb_hid.py).
 USB_BIN := $(BUILD_DIR)/usb_input
 USB_HOTPLUG_BIN := $(BUILD_DIR)/usb_hotplug
 

@@ -36,7 +36,8 @@ BASELINE = ROOT / "scripts" / "host_portability_baseline.txt"
 MAKE_DIR = ROOT / "scripts" / "make"
 MAKE_FILES = (ROOT / "Makefile", *sorted(MAKE_DIR.glob("*.mk")))
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests" / "tools"))
 
 import ktm_host_safety as safety  # noqa: E402
 import smoke_autokill as smoke  # noqa: E402
@@ -51,9 +52,9 @@ SCOPE_GLOBS = (
     "scripts/host_portable.sh",
     "scripts/init_boot_capture.py",
     "scripts/inject_init_minix.py",
-    "scripts/ir0_conformance.py",
-    "scripts/ir0_selftest_run.py",
-    "scripts/ir0_selftest_tap.py",
+    "tests/tools/ir0_conformance.py",
+    "tests/tools/ir0_selftest_run.py",
+    "tests/tools/ir0_selftest_tap.py",
     "scripts/ir0-clip.sh",
     "scripts/isd_machine_*.sh",
     "scripts/ktm_*.py",

@@ -3,7 +3,7 @@
 > **Última verificación:** 2026-07-23  
 > **Fuente de verdad:** `includes/ir0/ktm/*`, `ktm/*.c`, `ktm/include/klog.h`,  
 > `tests/ktm/`, `setup/Kconfig` (`CONFIG_KTM*`), `scripts/ktm_*.py`,  
-> `scripts/smoke_autokill.py`, `scripts/make/ktm.mk`
+> `tests/tools/smoke_autokill.py`, `scripts/make/ktm.mk`
 > **Canónico (inglés):** [`../KTM.md`](../KTM.md)
 
 KTM es el **plano canónico de test y diagnóstico** del kernel IR0: eventos tipados,
@@ -118,11 +118,11 @@ Ioctls: `KTM_IOC_RUN_SCENARIO`, `RUN_INVARIANTS`, `TAKE_SNAPSHOT`, `RESET`,
 `GET_CAPS`, `USER_EVENT` (ver `uapi.h`).
 
 Piloto nuevo: `tests/ktm/userdev/ktm_*_case.c` + target `build-ktm-*-case` /
-`ktm-userdev-*-run`. Runner: `scripts/ktm_userdev_runner.py` — por defecto stub
+`ktm-userdev-*-run`. Runner: `tests/tools/ktm_userdev_runner.py` — por defecto stub
 `init_hostshare_exec` en disco + payload `ir0_payload` en virtio-9p
 (`make smoke-hostshare-exec`); `--legacy-disk-init` para el path antiguo.
 
-**Híbrido producto:** wrapper `scripts/ktm_userdev_runit_run.sh` (T3 checklist /
+**Híbrido producto:** wrapper `tests/tools/ktm_userdev_runit_run.sh` (T3 checklist /
 `smoke-t3-prep`); PID1 **runit** + `runit_hostshare_payload_run` + `--disk`.
 Stub `ktm-userdev-*-run` = lab. Detalle: [`../KTM.md`](../KTM.md) §5.4.
 
@@ -144,7 +144,7 @@ make -s smoke-runit-boot
 4. Mantener sync `event.h` ↔ `KTM_UAPI_EVENT_*` en `uapi.h`.
 5. Todo harness nuevo en `setup/pid1/*_{smoke,probe,stress}.c` reporta por KTM.
    El ratchet `make ktm-adoption-guard` (dentro de `test-fast`) falla si el
-   archivo es solo-serial y no está en `scripts/ktm_legacy_baseline.txt`. El
+   archivo es solo-serial y no está en `tests/tools/ktm_legacy_baseline.txt`. El
    ledger solo se reduce: al convertir un harness a `libktm_user` se borra su
    línea. La suite in-kernel `tests/ktest/test_*.c` queda fuera del ledger
    porque corre por el escenario KTM `kernel.ktest`

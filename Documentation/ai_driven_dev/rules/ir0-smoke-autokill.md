@@ -1,10 +1,10 @@
 <!-- IR0 AI dev rule: ir0-smoke-autokill -->
 <!-- alwaysApply: false -->
-<!-- description: All QEMU smokes must exit fast on pass/fail tags via scripts/smoke_qemu_run.sh -->
+<!-- description: All QEMU smokes must exit fast on pass/fail tags via tests/tools/smoke_qemu_run.sh -->
 
 # IR0 — Smoke Autokill (mandatory)
 
-Every `smoke-*` target that runs QEMU **must** use `scripts/smoke_qemu_run.sh` (`$(SMOKE_QEMU_RUN)` in Makefile).
+Every `smoke-*` target that runs QEMU **must** use `tests/tools/smoke_qemu_run.sh` (`$(SMOKE_QEMU_RUN)` in Makefile).
 
 ## Why
 

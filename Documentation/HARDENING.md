@@ -225,4 +225,4 @@ After T1-sensitive changes: `make smoke-tier1` or at minimum `make smoke-runit-b
 - [`ROADMAP.md`](ROADMAP.md) — tier backlog and sprint catalog
 - [`CHANGELOG.md`](CHANGELOG.md) — iteration log
 - [`Documentation/ai_driven_dev/rules/ir0-optimization-arch-sprints.md`](ai_driven_dev/rules/ir0-optimization-arch-sprints.md)
-- [`tests/README.md`](../tests/README.md) — ktest / QEMU gates (Spanish ops guide)
+- [`tests/README.md`](../tests/README.md) — every test directory and what runs it

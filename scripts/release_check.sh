@@ -62,8 +62,8 @@ fi
 
 run_step "arch-guard" make -s arch-guard
 run_step "tests/host" make -s -C tests/host run
-run_step "kmang tests" python3 scripts/test_kernel_manager.py
-run_step "truth tests" python3 scripts/test_truth_tooling.py
+run_step "kmang tests" python3 tests/host/test_kernel_manager.py
+run_step "truth tests" python3 tests/host/test_truth_tooling.py
 run_step "isd-contracts" make -s isd-contracts
 run_step "check-isd" make -s check-isd
 

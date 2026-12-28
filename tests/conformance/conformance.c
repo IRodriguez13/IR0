@@ -14,7 +14,7 @@
  *                ok N name # SKIP TCONF ...     not supported (TCONF)
  *                not ok N name # ERROR BROK ... crashed, hung, or bad exit
  *
- *              The host side (scripts/ir0_conformance.py) compares the
+ *              The host side (tests/tools/ir0_conformance.py) compares the
  *              result against the checked-in baseline.
  */
 

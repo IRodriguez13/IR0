@@ -12,7 +12,7 @@ The preprocessor is not evaluated: directive lines are dropped and both
 sides of an #if stay in the text. Macro invocations that hide a declarator
 are not expanded.
 
-Writes scripts/smp_entry_gate/global_state.tsv with columns path, name,
+Writes tests/tools/smp_entry_gate/global_state.tsv with columns path, name,
 line, sorted by path, line and name. This script only builds the inventory.
 It does not fail the build and it does not call the SMP entry gate.
 
@@ -27,7 +27,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "scripts" / "smp_entry_gate" / "global_state.tsv"
+OUT = ROOT / "tests" / "tools" / "smp_entry_gate" / "global_state.tsv"
 
 TREES = (
     "block",

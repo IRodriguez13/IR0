@@ -4,7 +4,7 @@
 |-------|-------|
 | Status | Standalone host tool; not a root Makefile target |
 | Source | `scripts/kernel_manager.py` |
-| Tests | `scripts/test_kernel_manager.py` |
+| Tests | `tests/host/test_kernel_manager.py` |
 | Scope | Persistent-machine kernel ISO catalog |
 
 `kernel_manager.py` is retained for persistent-machine experiments and for
@@ -85,7 +85,7 @@ replacement for ISD package management or for KTM in-guest tests.
 ## Verification
 
 ```sh
-python3 scripts/test_kernel_manager.py
+python3 tests/host/test_kernel_manager.py
 make test-fast
 make arch-guard
 ```

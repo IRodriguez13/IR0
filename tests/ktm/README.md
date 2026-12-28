@@ -16,7 +16,7 @@ repo root.
 | `tests/ktm/lib/` | Shared userspace helper (`libktm_user.c`) over `/dev/ktm` ioctls |
 
 Host-side KTM checks (panic inventory, sched contract) remain in
-`tests/host/`. Shared host fixtures go under [`tests/mocks/`](../mocks/README.md).
+`tests/host/`.
 
 ## Build
 

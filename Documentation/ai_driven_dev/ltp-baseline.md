@@ -2,7 +2,7 @@
 
 Measured on dev 9639017d, 361 listed tests (x86_64 242 + 119 in two disks,
 arm64 241 + 120), `--test-timeout 30`, LTP 20260930 static musl, one QEMU at
-a time. Data: `scripts/smp_entry_gate/ltp_results.tsv`. Every non-PASS row is
+a time. Data: `tests/tools/smp_entry_gate/ltp_results.tsv`. Every non-PASS row is
 triaged below by cause; the fixed causes of the previous measurement have
 their red cases in `tests/selftests/kernel/linux_abi_ltp.c`
 (`make ir0-selftest-ltp-abi-{x86,arm64}`).
@@ -85,10 +85,10 @@ Re-run (39 tests per ISA, 30 s timeout), before -> after: PASS 0 -> 13
 Each non-PASS row carries one class in the triage column:
 
 - `env:<reason>`: the test environment, not the kernel. Counts as triaged
-  when `<reason>` is listed in `scripts/smp_entry_gate/ltp_env.tsv` (one
+  when `<reason>` is listed in `tests/tools/smp_entry_gate/ltp_env.tsv` (one
   line per reason with its fix plan, all harness changes).
 - `gap:<id>`: a kernel gap or bug, grouped by root cause in
-  `scripts/smp_entry_gate/ltp_gaps.tsv` (cause, tests, owner area, plan
+  `tests/tools/smp_entry_gate/ltp_gaps.tsv` (cause, tests, owner area, plan
   starting `small` or `large`). A gap row stays untriaged for the gate until
   it is replaced by `red:<path>` (a failing case exists) or `approved:`.
 - `red:` / `approved:` as before; no existing test in `tests/` reproduces

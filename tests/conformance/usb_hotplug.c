@@ -5,7 +5,7 @@
  *
  * File: usb_hotplug.c
  * Description: /sbin/init of the USB hotplug smoke
- *              (scripts/smoke_usb_hid.py --hotplug): counts the USB devices
+ *              (tests/smoke/smoke_usb_hid.py --hotplug): counts the USB devices
  *              in /sys, reads what lsusb reads of each, and prints the
  *              events of the USB event nodes. The script on the host plugs
  *              and unplugs devices and judges it.

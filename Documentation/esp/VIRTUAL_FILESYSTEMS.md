@@ -32,7 +32,7 @@ Este documento se enfoca en pseudo-filesystems expuestos por VFS.
 
 - Registro: `proc_stat_read()` en `fs/procfs.c`.
 - Formato Linux: `cpu` + `cpu0` con ≥4 campos tras la etiqueta (user nice system idle …).
-- Smoke: `python3 scripts/smoke_proc_stat_top.py`.
+- Smoke: `python3 tests/smoke/smoke_proc_stat_top.py`.
 
 ### Readdir de `/proc`
 

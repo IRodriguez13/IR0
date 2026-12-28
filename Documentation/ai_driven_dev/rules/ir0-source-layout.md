@@ -133,7 +133,7 @@ Criterio del mantenedor para todo el kernel. Complementa
   supervisores, logins, editores, programas gráficos, utilidades de red,
   compiladores, la libc) en código, comentarios y strings de los árboles
   del kernel (sin `ktm/mocks/` ni `includes/uapi/`). La
-  lista vive en `scripts/smp_entry_gate/userspace_programs.txt` y los falsos
+  lista vive en `tests/tools/smp_entry_gate/userspace_programs.txt` y los falsos
   positivos revisados en `userspace_programs_ledger.txt` (sólo se achica);
   el criterio 2 de `make smp-entry-gate` usa el mismo escaneo. Coincidencia
   por palabra completa (`ash` no toca `hash`, `ping` no toca `mapping`);

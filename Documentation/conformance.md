@@ -30,8 +30,8 @@ make ir0-selftest-{sock,mm,fs,signals}-abi-{x86,arm64}  # former red groups, gre
 ```
 
 Set `HOST_TMP=$(mktemp -d)` to keep the logs and summaries private. Every
-guest boots through `scripts/ir0_conformance.py` →
-`scripts/smoke_qemu_run.sh` with a 256 MiB guest, a hard timeout, a
+guest boots through `tests/tools/ir0_conformance.py` →
+`tests/tools/smoke_qemu_run.sh` with a 256 MiB guest, a hard timeout, a
 stale-output window and a process-group kill. The scripts never read a whole
 log into memory.
 
@@ -61,7 +61,7 @@ suite.
 | `tests/conformance/rt.{c,h}` | Freestanding runtime: raw syscalls returning `-errno`, signal trampoline, output. musl headers supply the per-ISA constants and layouts; arm64 links no libc |
 | `tests/conformance/baseline-<isa>.txt` | Known non-PASS cases with the reason for each |
 | `tests/conformance/ltp-cases.txt` | LTP testcases for the same areas |
-| `scripts/ir0_conformance.py` | Host side: image, boot, classification, baseline comparison, LTP build |
+| `tests/tools/ir0_conformance.py` | Host side: image, boot, classification, baseline comparison, LTP build |
 | `scripts/make/conformance.mk` | Make targets |
 | `tests/host/test_conformance_judge.py` | Host contract for the classification |
 

@@ -354,7 +354,7 @@ int sock_scm_rights_epoll(void)
 
 /*
  * TCP over the NIC: the runner's closed user network has an echo server at
- * 10.0.2.100 port 7 (scripts/ir0_conformance.py). One process per CPU talks
+ * 10.0.2.100 port 7 (tests/tools/ir0_conformance.py). One process per CPU talks
  * to it in turn (the kernel has one outbound connection), so transmits on
  * every CPU meet the receive interrupt on its own. TCONF on a host and on a
  * guest without a NIC.

@@ -1,8 +1,8 @@
 # SMP entry gate
 
 > **Decided:** 2026-11-17 by the maintainer
-> **Check:** `make smp-entry-gate` (`scripts/smp_entry_gate.py`)
-> **Data:** `scripts/smp_entry_gate/` (decision status, userspace-name list
+> **Check:** `make smp-entry-gate` (`tests/tools/smp_entry_gate.py`)
+> **Data:** `tests/tools/smp_entry_gate/` (decision status, userspace-name list
 > and ledger, LTP results)
 
 SMP work starts only when the single-CPU kernel is consolidated: every
@@ -50,14 +50,14 @@ kernel source (`arch block cpp drivers fs includes ipc kernel ktm lib mm
 net rust sched smp sound`; `.c .h .S .asm .cpp .hpp .rs`), excluding the
 in-kernel tests (`kernel/test/`), KTM mocks (`ktm/mocks/`) and the copied
 Linux UAPI headers (`includes/uapi/`), for the names in
-`scripts/smp_entry_gate/userspace_programs.txt`: whole words,
+`tests/tools/smp_entry_gate/userspace_programs.txt`: whole words,
 case-insensitive, comments included, because a comment that explains
 kernel behaviour by a program is the same coupling as code that tests for
 it.
 
 Reviewed false positives (ICMP echo called "ping", "ping-pong" buffers, a
 retired syscall note) go to
-`scripts/smp_entry_gate/userspace_programs_ledger.txt` as
+`tests/tools/smp_entry_gate/userspace_programs_ledger.txt` as
 `<path> <name>  # why`. An entry whose hits are gone is stale and fails
 the criterion, so the ledger only shrinks. The fix for a real hit is to
 justify the behaviour by the Linux ABI and its test, or delete it.
@@ -66,8 +66,8 @@ justify the behaviour by the Linux ABI and its test, or delete it.
 
 The questions are in [`interface-review.md`](interface-review.md)
 section 16. The maintainer's answers and their status live in
-`scripts/smp_entry_gate/decisions.tsv`; the table below is rendered from
-that file (`python3 scripts/smp_entry_gate.py --sync-doc`) and the gate
+`tests/tools/smp_entry_gate/decisions.tsv`; the table below is rendered from
+that file (`python3 tests/tools/smp_entry_gate.py --sync-doc`) and the gate
 fails when the two differ. The criterion passes when every decision is
 DONE.
 
@@ -101,7 +101,7 @@ no hang, and every result other than PASS is triaged: either a red case
 is filed (a failing selftest or conformance case that reproduces it) or a
 TCONF / known-gap entry is approved by the maintainer.
 
-The results go to `scripts/smp_entry_gate/ltp_results.tsv`, one line per
+The results go to `tests/tools/smp_entry_gate/ltp_results.tsv`, one line per
 test and ISA, tab-separated:
 
 ```text
@@ -121,7 +121,7 @@ exists, and FAIL while either ISA has no results.
 
 An intermittent failure on a single CPU becomes undiagnosable once SMP adds
 its own races, so every known flake is explained or fixed first.
-`scripts/smp_entry_gate/flakes.tsv` is the registry, tab-separated:
+`tests/tools/smp_entry_gate/flakes.tsv` is the registry, tab-separated:
 
 ```text
 <id>	<symptom>	<status: open|explained|fixed|accepted>	<evidence>
@@ -138,7 +138,7 @@ added as `open` in the commit that notices it.
 ## SMP readiness (informative)
 
 Design debts that SMP needs resolved are tracked in
-`scripts/smp_entry_gate/smp_readiness.tsv` (`<id>`, debt, status
+`tests/tools/smp_entry_gate/smp_readiness.tsv` (`<id>`, debt, status
 `open|partial|done`, note). `make smp-entry-gate` lists them after the
 criteria. This section is informative: it is **not** a pass/fail criterion
 and never changes the exit status; it is the work list for the SMP phase.
@@ -151,8 +151,8 @@ before the gate) and SMP stages, and names the stage that pays each row.
 
 ```bash
 make smp-entry-gate                          # summary, first ten findings each
-python3 scripts/smp_entry_gate.py --verbose  # every finding
-python3 scripts/smp_entry_gate.py --sync-doc # after editing decisions.tsv
+python3 tests/tools/smp_entry_gate.py --verbose  # every finding
+python3 tests/tools/smp_entry_gate.py --sync-doc # after editing decisions.tsv
 ```
 
 Closing a criterion is ordinary work with its own commits and evidence;

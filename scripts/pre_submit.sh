@@ -123,7 +123,7 @@ fi
 
 echo ""
 echo "[pre-submit] tooling truth tests"
-if python3 scripts/test_truth_tooling.py; then
+if python3 tests/host/test_truth_tooling.py; then
 	echo "  truth tests: OK"
 	SMOKES_PASSED=$((SMOKES_PASSED + 1))
 else

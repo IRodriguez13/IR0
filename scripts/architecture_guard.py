@@ -4569,14 +4569,14 @@ def self_test_include_layout() -> list[str]:
 # UPROG-1: the kernel never knows which userspace program runs. Code paths,
 # workarounds and comments state the Linux rule they implement (POSIX, the
 # man pages, Linux behaviour), not the program that needed it. The names
-# live in scripts/smp_entry_gate/userspace_programs.txt (one per line) and
+# live in tests/tools/smp_entry_gate/userspace_programs.txt (one per line) and
 # the reviewed false positives in userspace_programs_ledger.txt
 # ("<path> <name>  # why"; an entry with no hit left is stale). The SMP
 # entry gate (criterion 2) runs this same scan through
 # userspace_program_findings(). A name matches as a whole word, without
 # regard to case, in code, comments and strings: "ash" leaves "hash" and
 # "flash" alone, "ping" leaves "mapping" alone.
-USERSPACE_DATA = ROOT / "scripts" / "smp_entry_gate"
+USERSPACE_DATA = ROOT / "tests" / "tools" / "smp_entry_gate"
 USERSPACE_NAMES_FILE = USERSPACE_DATA / "userspace_programs.txt"
 USERSPACE_LEDGER_FILE = USERSPACE_DATA / "userspace_programs_ledger.txt"
 USERSPACE_TREES = ("arch", "block", "cpp", "drivers", "fs", "includes", "ipc",
@@ -4912,7 +4912,7 @@ def check_sched_policy_contract():
 
 
 # Debt ledgers: reviewed exceptions that only shrink. The SMP entry gate
-# (scripts/smp_entry_gate.py) needs every one of them empty. Files count
+# (tests/tools/smp_entry_gate.py) needs every one of them empty. Files count
 # their non-comment lines; in-module ledgers count their entries.
 # RETIRED_API_LEDGER is not debt: it is the deny-list of retired names and
 # never empties.

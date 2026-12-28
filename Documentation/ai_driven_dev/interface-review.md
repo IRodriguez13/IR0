@@ -1124,7 +1124,7 @@ definitions in `arch/*/sources/`. `arch/common/` holds generic code
 | BOOT-2 | One arch boot-hook header (`boot_port.h` + `boot_arch.h` + the live part of `arch_info.h`); `boot_flow.h`, `init_handoff.h`, `boot_log_hostshare.h` private to init | low | S |
 | BOOT-3 | Move `arch/common/*.c` to the generic owners; replace weak defaults by required per-ISA hooks (fails at link time instead of silently using a default) | low | S |
 | BOOT-4 | Rootfs selection in generic init, arm64 only reports the block device (follows Q1) | medium | S |
-| BOOT-5 | DONE (UPROG-1): shell detection moved to the harness (`scripts/serial_shell_tags.py`); the kernel keeps generic `tty_smoke` tags (`ir0.tty_smoke=1`) | low | S |
+| BOOT-5 | DONE (UPROG-1): shell detection moved to the harness (`tests/tools/serial_shell_tags.py`); the kernel keeps generic `tty_smoke` tags (`ir0.tty_smoke=1`) | low | S |
 
 ### 11.5 Proposed layout
 
@@ -1319,7 +1319,7 @@ FS-2 (larger but mechanical), then X-7 as the first core-first item.
 
 Answered 2026-11-17. The answers and their status are tracked in
 [`smp-entry-gate.md`](smp-entry-gate.md) (criterion 3,
-`scripts/smp_entry_gate/decisions.tsv`).
+`tests/tools/smp_entry_gate/decisions.tsv`).
 
 Q1. **Early rootfs world** (`erfs*`, `early_*`, `product_*`, `ramtab`,
 `bpath`/`bpivot`, ~12k lines and ~20 headers). Options: (a) retire it once

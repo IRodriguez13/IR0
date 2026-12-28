@@ -113,7 +113,7 @@ reached, never a lexical cut of the name.
 
 Order: fs-op lock, then `icache_lock`, `dcache_lock` or `filemap_lock`;
 the spinlocks are never nested. `evict` runs with only the fs-op lock held. The new
-globals are rows of `scripts/smp_entry_gate/global_state.tsv` (SMP-0).
+globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
 
 ## Migration
 

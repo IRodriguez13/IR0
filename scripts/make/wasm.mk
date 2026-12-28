@@ -32,11 +32,11 @@ wasm-run: wasm
 
 smoke-wasm-boot:
 	@$(WASM_MAKE) KWEMU= build/wasm/ir0.wasm
-	@sh scripts/smoke_wasm.sh boot $(HOST_TMP)
+	@sh tests/smoke/smoke_wasm.sh boot $(HOST_TMP)
 
 smoke-wasm-user:
 	@$(WASM_MAKE) WASM_MINI=1 build/wasm-mini/ir0.wasm
-	@sh scripts/smoke_wasm.sh user $(HOST_TMP)
+	@sh tests/smoke/smoke_wasm.sh user $(HOST_TMP)
 
 # The suite writes on the disk it finds: an empty one.
 wasm-tests:
@@ -52,10 +52,10 @@ smoke-wasm-kwemu wasm-conformance:
 	@echo "- $@: SKIPPED, nothing was tested: it needs KWEMU=/path/of/libkwemu.a (scripts/build_kwemu.sh)"
 else
 smoke-wasm-kwemu: wasm
-	@sh scripts/smoke_wasm.sh kwemu $(HOST_TMP)
+	@sh tests/smoke/smoke_wasm.sh kwemu $(HOST_TMP)
 
 wasm-conformance: wasm
 	@$(MAKE) -C tests/conformance ARCH=arm64 conformance
-	@python3 scripts/wasm_conformance.py --log $(HOST_TMP)/wasm-conformance.log \
+	@python3 tests/tools/wasm_conformance.py --log $(HOST_TMP)/wasm-conformance.log \
 		$(if $(CONF_ONLY),--only "$(CONF_ONLY)")
 endif

@@ -229,7 +229,7 @@ smoke-arm64-simplefb: kernel-arm64-product.bin
 		timeout 20 qemu-system-aarch64 \
 			-M $(ARM64_QEMU_MACHINE),dumpdtb=$(HOST_TMP)/arm64-virt.dtb \
 			-cpu cortex-a57 -m 256M -display none >/dev/null 2>&1; \
-		python3 tests/arm64/add_simplefb_dtb.py $(HOST_TMP)/arm64-virt.dtb \
+		python3 tests/tools/add_simplefb_dtb.py $(HOST_TMP)/arm64-virt.dtb \
 			$(HOST_TMP)/arm64-simplefb.dtb && \
 		echo "  SMOKE   ARM64 simple-framebuffer console..." && \
 		$(SMOKE_QEMU_RUN) --log $(HOST_TMP)/arm64-simplefb-smoke.log \

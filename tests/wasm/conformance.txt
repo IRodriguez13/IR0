@@ -1,6 +1,6 @@
 # Cases of the conformance suite that do not pass in a browser, besides those
 # of tests/conformance/baseline-arm64.txt, whose format this is
-# (scripts/wasm_conformance.py).
+# (tests/tools/wasm_conformance.py).
 
 # What the test machine of tests/wasm has not.
 fs_9p_unlink_open_file TCONF  # no 9p transport

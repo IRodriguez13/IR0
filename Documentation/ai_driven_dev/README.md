@@ -67,7 +67,7 @@ Review the diff under `Documentation/ai_driven_dev/` before committing.
 | `ir0-development-plan-mode.md` | always | When to plan before coding |
 | `ir0-development-multiagent-format.md` | always | Parallel agents and oleada report format |
 | `ir0-userspace-monolith-debt.md` | always | Syscall split targets, facade copies |
-| `ir0-smoke-autokill.md` | always | QEMU smokes via `scripts/smoke_qemu_run.sh` / `smoke_autokill.py` |
+| `ir0-smoke-autokill.md` | always | QEMU smokes via `tests/tools/smoke_qemu_run.sh` / `smoke_autokill.py` |
 | `ir0-version-stamp.mdc` | always | Lockstep `version.h` / Makefile with upstream tags |
 | `ir0-no-userspace-patches.md` | always | Kernel-first ABI; no BusyBox/musl belts |
 | `ir0-userspace-first-linux-abi.md` | always | Linux ground truth before userspace patches |

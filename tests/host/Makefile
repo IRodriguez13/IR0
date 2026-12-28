@@ -14,8 +14,7 @@ HOST_KERNEL_CPPFLAGS = -I$(KERNEL_ROOT) -I$(KERNEL_ROOT)/ktm/include \
 	-I$(KERNEL_ROOT)/arch/arm64/include \
 	-I$(KERNEL_ROOT)/arch/arm64/sources \
 	-I$(KERNEL_ROOT)/includes/uapi \
-	-idirafter $(KERNEL_ROOT)/includes \
-	-I$(KERNEL_ROOT)/tests/mocks
+	-idirafter $(KERNEL_ROOT)/includes
 KERNEL_CFLAGS = $(BASE_CFLAGS) $(HOST_KERNEL_CPPFLAGS)
 LDFLAGS    = -pthread
 

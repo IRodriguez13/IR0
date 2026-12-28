@@ -8,12 +8,12 @@
 #   make ir0-fuzz-x86 | ir0-fuzz-arm64 SEED=<n> COUNT=<n> [BATCH=<b> TRACE=1]
 #   make ir0-selftest-red-<group>-{x86,arm64}
 #
-# Every guest boots through scripts/ir0_conformance.py -> smoke_qemu_run.sh
+# Every guest boots through tests/tools/ir0_conformance.py -> smoke_qemu_run.sh
 # (256 MiB guest, hard timeout, stale-output window, process-group kill).
 # None of these targets is part of test-fast or ctr: the red selftests fail
 # on purpose until their kernel bugs are fixed.
 
-CONFORMANCE_RUN := python3 $(KERNEL_ROOT)/scripts/ir0_conformance.py
+CONFORMANCE_RUN := python3 $(KERNEL_ROOT)/tests/tools/ir0_conformance.py
 CONFORMANCE_DIR := $(KERNEL_ROOT)/tests/conformance
 CONFORMANCE_SRCS := $(wildcard $(CONFORMANCE_DIR)/*.c $(CONFORMANCE_DIR)/*.h) \
 	$(CONFORMANCE_DIR)/Makefile
@@ -174,12 +174,12 @@ smoke-x86-usb-hid:
 
 smoke-x86-usb-hid-boot: kernel-x64-userspace.iso
 	@$(MAKE) -s -C tests/conformance ARCH=x86_64 usb-input
-	@python3 $(KERNEL_ROOT)/scripts/smoke_usb_hid.py --iso $< \
+	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_usb_hid.py --iso $< \
 		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_input \
 		--log $(HOST_TMP)/smoke-x86-usb-hid.log --smp $(QEMU_SMP) \
 		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))
 	@$(MAKE) -s -C tests/conformance ARCH=x86_64 usb-hotplug
-	@python3 $(KERNEL_ROOT)/scripts/smoke_usb_hid.py --hotplug --iso $< \
+	@python3 $(KERNEL_ROOT)/tests/smoke/smoke_usb_hid.py --hotplug --iso $< \
 		--init $(KERNEL_ROOT)/build/conformance/x86_64/usb_hotplug \
 		--log $(HOST_TMP)/smoke-x86-usb-hotplug.log --smp $(QEMU_SMP) \
 		$(if $(QEMU_ACCEL),--accel $(QEMU_ACCEL))

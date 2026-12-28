@@ -1,6 +1,6 @@
 # Early rootfs retirement (Q1)
 
-Maintainer decision Q1 (`scripts/smp_entry_gate/decisions.tsv`) retires the
+Maintainer decision Q1 (`tests/tools/smp_entry_gate/decisions.tsv`) retires the
 "early rootfs world": the single-process syscall emulation under
 `kernel/syscalls/{erfs,early_,product_}*`, `fs/{ramtab,bpath,bpivot,bpivot_boot}.c`,
 the never-registered `syscall_context_provider` layer and their

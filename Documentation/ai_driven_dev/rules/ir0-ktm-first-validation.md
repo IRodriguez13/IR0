@@ -34,7 +34,7 @@ Do not run every guest battery for a one-line fix. QEMU goals take a private
 
 The other `tests/ktm/userdev/*` cases (pipe fault injection, exec drain,
 epoll, pseudo-fs, …) have no make goal since the QA catalog was removed
-(2480a5dd). Run them by hand with `scripts/ktm_userdev_runner.py`, or add a
+(2480a5dd). Run them by hand with `tests/tools/ktm_userdev_runner.py`, or add a
 goal to `scripts/make/ktm-userdev.mk` once the case passes on the current
 tree.
 

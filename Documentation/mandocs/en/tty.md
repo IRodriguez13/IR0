@@ -88,7 +88,7 @@ of devtmpfs, with eight slaves).
 - Console contract: `make ir0-selftest-tty-abi-x86` and `-arm64`.
 - `python3 scripts/linux_abi_audit.py --contract pty_multiplex`.
 - Interactive ash: `Documentation/fase58e-ash-interactive-console.md`.
-- Session soak with relogin: `python3 scripts/smoke_session_soak.py --relogin-every 3`
+- Session soak with relogin: `python3 tests/smoke/smoke_session_soak.py --relogin-every 3`
   (needs an ISD-built disk).
 - Characters that repeat on a line come from the i8042 path, not from echo: see
   IR0-input.

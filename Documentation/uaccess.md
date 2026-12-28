@@ -7,7 +7,7 @@
 > [`LINUX_SHAPED.md`](LINUX_SHAPED.md),  
 > `kernel/signals/signals.c`, `scripts/architecture_guard.py`
 > (`check_usercopy_no_raw_user_touch`), `tests/host/test_usercopy_contract.c`,  
-> `scripts/smoke_session_soak.py` (FATAL includes `KERNEL_UACCESS_FAULT`)
+> `tests/smoke/smoke_session_soak.py` (FATAL includes `KERNEL_UACCESS_FAULT`)
 
 This document is the **canonical contract** for every kernel write/read of a
 userspace virtual address. It exists so faults can be **classified by layer
@@ -181,7 +181,7 @@ point at a **path + line**, not a vague “session died”.
 | `CLASSIFY KERNEL_UACCESS_FAULT` | #PF in kernel (`cs=8`) on a user VA — **contract violation or missing mapping** |
 | `CONSOLE_SESSION_SEGV` | Shell/session died (symptom only) |
 
-Soak harness [`scripts/smoke_session_soak.py`](../scripts/smoke_session_soak.py)
+Soak harness [`tests/smoke/smoke_session_soak.py`](../tests/smoke/smoke_session_soak.py)
 treats `KERNEL_UACCESS_FAULT` as **FATAL** (same class as panic / canary).
 
 ### Bisect checklist
@@ -204,7 +204,7 @@ make -s arch-guard
 make -s -C tests/host run          # includes usercopy_no_raw_user_touch
 make -s ir0                        # rebuild kernel-x64.iso after kernel changes
 # then md5 the extracted ISO kernel against kernel-x64.bin
-python3 scripts/smoke_session_soak.py --rounds 2   # needs an ISD-built disk
+python3 tests/smoke/smoke_session_soak.py --rounds 2   # needs an ISD-built disk
 # expect: 0× KERNEL_UACCESS_FAULT, session_segv=0
 ```
 
