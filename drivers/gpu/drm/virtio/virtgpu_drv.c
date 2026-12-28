@@ -38,7 +38,7 @@ struct virtgpu_capset
 
 static int virtgpu_virgl;
 static uint32_t virtgpu_ncapsets;
-static uint32_t virtgpu_capset_mask;
+static uint64_t virtgpu_capset_mask;
 /* Filled by probe; after that only the cached_* fields and blob change. */
 static struct virtgpu_capset virtgpu_capsets[VIRTGPU_MAX_CAPSETS];
 /* The cached blobs. Held while the host answers, so one request asks it. */
@@ -72,7 +72,7 @@ int virtgpu_add_capset(uint32_t id, uint32_t max_version, uint32_t max_size)
 	c->cached_size = 0;
 	c->blob = NULL;
 	virtgpu_ncapsets++;
-	virtgpu_capset_mask |= 1u << id;
+	virtgpu_capset_mask |= 1ull << id;
 	return 0;
 }
 
@@ -81,7 +81,7 @@ uint32_t virtgpu_num_capsets(void)
 	return virtgpu_ncapsets;
 }
 
-uint32_t virtgpu_capset_id_mask(void)
+uint64_t virtgpu_capset_id_mask(void)
 {
 	return virtgpu_capset_mask;
 }

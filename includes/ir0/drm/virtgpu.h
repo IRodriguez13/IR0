@@ -36,7 +36,7 @@ int virtgpu_add_capset(uint32_t id, uint32_t max_version, uint32_t max_size);
 uint32_t virtgpu_num_capsets(void);
 
 /* virtgpu_capset_id_mask - Bit (1 << id) for each recorded capset. */
-uint32_t virtgpu_capset_id_mask(void);
+uint64_t virtgpu_capset_id_mask(void);
 
 /*
  * virtgpu_hw_get_capset - Ask the host for capset @id version @version and
