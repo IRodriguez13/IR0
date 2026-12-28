@@ -312,6 +312,22 @@ static int ext2_umount(const char *dir)
 	return -EINVAL;
 }
 
+/* Linux ext2_remount(): read-only, the disk says it was left clean. */
+static int ext2_remount(struct super_block *sb, int rdonly)
+{
+	struct ext2_vol *v = sb->s_fs_info;
+	int ret;
+
+	if (!rdonly || !v->dirtied)
+		return 0;
+	v->super.s_state = v->clean_state;
+	ret = ext2_write_super(v, 0);
+	/* The next write says again that the disk is in use. */
+	if (ret == 0)
+		v->dirtied = 0;
+	return ret;
+}
+
 static int ext2_fill_super(struct super_block *sb, const char *dir)
 {
 	struct ext2_vol *v;
@@ -356,4 +372,5 @@ struct vfs_fstype ext2_fs_type = {
 	.umount = ext2_umount,
 	.statfs = ext2_statfs,
 	.fill_super = ext2_fill_super,
+	.remount = ext2_remount,
 };

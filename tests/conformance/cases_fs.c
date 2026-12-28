@@ -28,6 +28,14 @@
 #include <sys/vfs.h>
 #include <termios.h>
 
+#define MS_RDONLY 1
+#define MS_REMOUNT 32
+
+/* The ext2 superblock, its s_state in it, and "unmounted cleanly". */
+#define EXT2_SUPER_POS 1024
+#define EXT2_STATE_POS 58
+#define EXT2_CLEAN 1
+
 static const char hello[] = "hello world";
 #define HELLO_LEN 11L
 /* ext2 writers at once, and what each one writes in 1 KiB pieces. */
@@ -898,8 +906,8 @@ static const char *const fat_scratch[] = { "/dev/hdd", "/dev/hdc", "/dev/vdc",
  * Mount on "t" the first of @disks that has @type or, for Linux, @linux_type
  * (devtmpfs on /dev when nothing mounted it). 0, or CONF_TCONF without one.
  */
-static int conf_mount_scratch(const char *const *disks, const char *type,
-			      const char *linux_type)
+static int conf_mount_scratch_disk(const char *const *disks, const char *type,
+				   const char *linux_type, const char **disk)
 {
 	(void)S3(SYS_mkdirat, AT_FDCWD, "/dev", 0755);
 	(void)S5(SYS_mount, "devtmpfs", "/dev", "devtmpfs", 0, 0);
@@ -908,9 +916,20 @@ static int conf_mount_scratch(const char *const *disks, const char *type,
 	{
 		if (S5(SYS_mount, *disks, "t", type, 0, 0) == 0 ||
 		    S5(SYS_mount, *disks, "t", linux_type, 0, 0) == 0)
+		{
+			*disk = *disks;
 			return 0;
+		}
 	}
 	return CONF_TCONF;
+}
+
+static int conf_mount_scratch(const char *const *disks, const char *type,
+			      const char *linux_type)
+{
+	const char *disk;
+
+	return conf_mount_scratch_disk(disks, type, linux_type, &disk);
 }
 
 /* ext2 keeps an unlinked open file and shares one cache per inode. */
@@ -2182,6 +2201,60 @@ int fs_fifo_ext2(void)
 		return r;
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/p", 0), 0);
 	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	return CONF_PASS;
+}
+
+/* The s_state of the ext2 on @disk, as fsck reads it, or an error. */
+static long ext2_disk_state(const char *disk)
+{
+	unsigned short state = 0;
+	long fd;
+	long r;
+
+	fd = S4(SYS_openat, AT_FDCWD, disk, O_RDONLY, 0);
+	if (fd < 0)
+		return fd;
+	r = S4(SYS_pread64, fd, &state, sizeof(state),
+	       EXT2_SUPER_POS + EXT2_STATE_POS);
+	(void)S1(SYS_close, fd);
+	return r == (long)sizeof(state) ? state : -EIO;
+}
+
+/*
+ * What a system does before it powers off: mount -o remount,ro. It is EBUSY
+ * while a file is open for writing or an unlinked one is still open; after
+ * it nothing writes, and the disk says it was left clean.
+ */
+int fs_remount_ro_ext2(void)
+{
+	const char *disk;
+	long fd;
+	int r;
+
+	r = conf_mount_scratch_disk(ext2_scratch, "ext2", "ext2", &disk);
+	if (r != 0)
+		return r;
+	OK(fd, conf_creat("t/ro", hello));
+	EXPECT(ext2_disk_state(disk) & EXT2_CLEAN, 0);
+	EXPECT_ERR(S5(SYS_mount, "", "t", "", MS_REMOUNT | MS_RDONLY, 0), EBUSY);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	OK(fd, S4(SYS_openat, AT_FDCWD, "t/ro", O_RDONLY, 0));
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/ro", 0), 0);
+	EXPECT_ERR(S5(SYS_mount, "", "t", "", MS_REMOUNT | MS_RDONLY, 0), EBUSY);
+	EXPECT(S1(SYS_close, fd), 0);
+
+	EXPECT(S5(SYS_mount, "", "t", "", MS_REMOUNT | MS_RDONLY, 0), 0);
+	EXPECT(ext2_disk_state(disk) & EXT2_CLEAN, EXT2_CLEAN);
+	EXPECT_ERR(S4(SYS_openat, AT_FDCWD, "t/ro", O_CREAT | O_RDWR, 0644), EROFS);
+
+	EXPECT(S5(SYS_mount, "", "t", "", MS_REMOUNT, 0), 0);
+	OK(fd, conf_creat("t/ro", hello));
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(ext2_disk_state(disk) & EXT2_CLEAN, 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/ro", 0), 0);
+	EXPECT(S2(SYS_umount2, "t", 0), 0);
+	EXPECT(ext2_disk_state(disk) & EXT2_CLEAN, EXT2_CLEAN);
 	return CONF_PASS;
 }
 

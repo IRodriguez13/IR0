@@ -95,6 +95,7 @@ fs_fcntl_ofd_locks 130
 fs_fcntl_record_locks 118
 fs_fcntl_setlkw_wait 732
 fs_fifo_ext2 65
+fs_remount_ro_ext2 30
 fs_fifo_tmpfs 53
 fs_file_component_enotdir 12
 fs_flock_is_per_file 15

@@ -26,7 +26,7 @@ struct pipe;
 /*
  * One mounted filesystem (Linux super_block). Bind mounts of it share it.
  * Backend state hangs off s_fs_info (vfs_fstype.fill_super sets it).
- * icache_lock guards s_inodes; the mount table lock guards s_count.
+ * icache_lock guards s_inodes and s_orphans; the mount table lock guards s_count.
  */
 struct super_block
 {
@@ -36,6 +36,7 @@ struct super_block
 	dev_t s_dev;  /* st_dev of its files: the disk's, or 0:N without one */
 	int s_count;  /* mount entries using it */
 	int s_inodes; /* cached inodes: umount is EBUSY while any is held */
+	int s_orphans; /* of those, the ones without a name (I_ORPHAN) */
 	int s_detached; /* a mount of it left the tables (fs-op lock) */
 	/* The name its backend was mounted at, which umount gives it back. */
 	char *s_backend;
@@ -46,6 +47,8 @@ struct super_block
  * name is looked up again every time (Linux v9fs without a cache).
  */
 #define SB_NOCACHE 1u
+/* Read-only on every mount of it (Linux SB_RDONLY). */
+#define SB_RDONLY 2u
 
 /* i_state: the last name is gone; the last iput() evicts the file. */
 #define I_ORPHAN 1u
@@ -121,6 +124,11 @@ void iput(struct inode *inode);
  */
 int inode_write_access(struct inode *inode, int who);
 void inode_write_access_put(struct inode *inode, int who);
+/*
+ * Whether a file of @sb is open for writing or lives on without a name: @sb
+ * cannot turn read-only (Linux sb_prepare_remount_readonly()).
+ */
+int inode_sb_busy(struct super_block *sb);
 /* Whether @inode is a program that is running. */
 int inode_text_busy(struct inode *inode);
 

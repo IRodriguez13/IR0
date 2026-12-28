@@ -237,6 +237,8 @@ void iput(struct inode *inode)
 		/* Until here the inode keeps @sb. */
 		flags = ir0_spin_lock_irqsave(&icache_lock);
 		sb->s_inodes--;
+		if (inode->i_state & I_ORPHAN)
+			sb->s_orphans--;
 		ir0_spin_unlock_irqrestore(&icache_lock, flags);
 		if (sb->s_detached)
 			vfs_reap_later();
@@ -272,6 +274,32 @@ void inode_write_access_put(struct inode *inode, int who)
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 }
 
+/* icache_lock held. Files without a name keep their filesystem writable. */
+static void inode_set_state(struct inode *inode, unsigned int state)
+{
+	inode->i_sb->s_orphans += !!(state & I_ORPHAN) -
+				  !!(inode->i_state & I_ORPHAN);
+	inode->i_state = state;
+}
+
+int inode_sb_busy(struct super_block *sb)
+{
+	struct inode *inode;
+	unsigned long flags;
+	size_t i;
+	int busy;
+
+	flags = ir0_spin_lock_irqsave(&icache_lock);
+	busy = sb->s_orphans > 0;
+	for (i = 0; i < ICACHE_BUCKETS && !busy; i++)
+	{
+		for (inode = icache[i]; inode && !busy; inode = inode->i_next)
+			busy = inode->i_sb == sb && inode->i_writecount > 0;
+	}
+	ir0_spin_unlock_irqrestore(&icache_lock, flags);
+	return busy;
+}
+
 int inode_text_busy(struct inode *inode)
 {
 	unsigned long flags;
@@ -297,7 +325,7 @@ struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 	if (inode)
 	{
 		/* Nameless now: a new file reusing the number is another inode. */
-		inode->i_state |= I_ORPHAN;
+		inode_set_state(inode, inode->i_state | I_ORPHAN);
 		icache_unhash(inode);
 	}
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
@@ -310,7 +338,7 @@ void inode_state_change(struct inode *inode, unsigned int set,
 	unsigned long flags;
 
 	flags = ir0_spin_lock_irqsave(&icache_lock);
-	inode->i_state = (inode->i_state | set) & ~clear;
+	inode_set_state(inode, (inode->i_state | set) & ~clear);
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 }
 

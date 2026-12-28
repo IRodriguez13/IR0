@@ -654,8 +654,8 @@ static const char *proc_mount_type(const struct vfs_mount *m)
 static const char *proc_mount_options(const struct vfs_mount *m)
 {
 	if (m->flags & IR0_MS_NOSUID)
-		return (m->flags & IR0_MS_RDONLY) ? "ro,nosuid" : "rw,nosuid";
-	return (m->flags & IR0_MS_RDONLY) ? "ro" : "rw";
+		return vfs_mnt_is_readonly(m) ? "ro,nosuid" : "rw,nosuid";
+	return vfs_mnt_is_readonly(m) ? "ro" : "rw";
 }
 
 /*
@@ -815,7 +815,7 @@ int proc_pid_mountinfo_read(char *buf, size_t count, pid_t pid)
 			proc_append_name(buf, count, &off,
 					 m->dev[0] ? m->dev : "none");
 			(void)proc_append(buf, count, &off, " %s\n",
-					  (m->flags & IR0_MS_RDONLY) ? "ro" : "rw");
+					  vfs_mnt_is_readonly(m) ? "ro" : "rw");
 		}
 	}
 	put_mnt_ns(ns);

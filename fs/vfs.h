@@ -77,6 +77,11 @@ struct vfs_fstype {
      * for a new mount on top of it (Linux sget()'s test). Without it: 1.
      */
     int (*test_super)(struct super_block *sb);
+    /*
+     * @sb becomes read-only, with nothing left to write but its superblock,
+     * or writable again (Linux reconfigure). Without it the VFS flag is all.
+     */
+    int (*remount)(struct super_block *sb, int rdonly);
     /* The last mount of @sb went: what fill_super kept goes (Linux kill_sb). */
     void (*kill_sb)(struct super_block *sb);
     /*
@@ -197,6 +202,8 @@ int vfs_path_mount_id(const char *path, int *at_root);
 #define IR0_UMOUNT_NOFOLLOW 8 /* the target is no link to follow */
 
 int vfs_remount(const char *path, unsigned long flags);
+/* Read-only itself, or its whole filesystem is. */
+int vfs_mnt_is_readonly(const struct vfs_mount *m);
 
 /*
  * mount(2) with a propagation type in @flags (Linux do_change_type()): the

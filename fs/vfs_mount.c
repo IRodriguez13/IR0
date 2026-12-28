@@ -355,12 +355,17 @@ int vfs_path_mount_id(const char *path, int *at_root)
     return m ? m->mnt_id : 0;
 }
 
+int vfs_mnt_is_readonly(const struct vfs_mount *m)
+{
+    return (m->flags & IR0_MS_RDONLY) || (m->sb && (m->sb->s_flags & SB_RDONLY));
+}
+
 int vfs_mount_is_readonly(const char *path)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
     struct vfs_mount *m = vfs_find_mount(path);
 
-    return m && (m->flags & IR0_MS_RDONLY);
+    return m && vfs_mnt_is_readonly(m);
 }
 
 /*
@@ -1175,6 +1180,36 @@ int vfs_bind_inode(struct vfs_fstype *fs, struct inode *inode,
     return ret;
 }
 
+/*
+ * Linux reconfigure_super(): @m's whole filesystem turns read-only or
+ * writable. Read-only waits for nobody: -EBUSY while a file of it is open
+ * for writing or lives on without a name. What is dirty goes to the disk
+ * first, the superblock last.
+ */
+static int remount_super(struct vfs_mount *m, int rdonly)
+{
+    struct super_block *sb = m->sb;
+    int ret = 0;
+
+    if (!sb || rdonly == !!(sb->s_flags & SB_RDONLY))
+        return 0;
+    if (rdonly)
+    {
+        if (inode_sb_busy(sb))
+            return -EBUSY;
+        filemap_writeback_all();
+    }
+    if (m->fs && m->fs->remount)
+        ret = m->fs->remount(sb, rdonly);
+    if (ret != 0)
+        return ret;
+    if (rdonly)
+        sb->s_flags |= SB_RDONLY;
+    else
+        sb->s_flags &= ~SB_RDONLY;
+    return 0;
+}
+
 int vfs_remount(const char *path, unsigned long flags)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
@@ -1198,11 +1233,22 @@ int vfs_remount(const char *path, unsigned long flags)
     if (!m)
         return -EINVAL;
 
+    /* With MS_BIND only this mount changes, not its filesystem (Linux). */
+    if (!(flags & IR0_MS_BIND))
+    {
+        ret = remount_super(m, !!(flags & IR0_MS_RDONLY));
+        if (ret != 0)
+            return ret;
+    }
+
     /* The bits IR0 acts on; what the type starts with stays. */
     m->flags &= ~(unsigned long)(IR0_MS_RDONLY | IR0_MS_NOSUID);
     m->flags |= (flags & (IR0_MS_RDONLY | IR0_MS_NOSUID)) |
                 vfs_default_mount_flags(m->fs);
     vfs_mnt_ns_changed();
+    /* As umount(2): the disk is complete when mount(2) returns. */
+    if (flags & IR0_MS_RDONLY)
+        sync_bdevs();
     return 0;
 }
 
