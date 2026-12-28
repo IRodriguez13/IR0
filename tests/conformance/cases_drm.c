@@ -1726,6 +1726,26 @@ static long drm_wait_in(long fd, long ms)
 	return n < 0 ? n : p.revents & POLLIN;
 }
 
+/*
+ * QEMU opens its VNC server after the port that connects to it, and tries
+ * again a second later: a fast boot is here before that, and until then the
+ * port hangs up on every read.
+ */
+static int vnc_wait_connected(long fd)
+{
+	struct pollfd p = { .fd = (int)fd, .events = POLLIN };
+	struct timespec none = { 0, 0 };
+	long end = rt_now_ms() + VNC_WAIT_MS;
+
+	while (S5(SYS_ppoll, &p, 1, &none, 0, 8) >= 0 && (p.revents & POLLHUP))
+	{
+		if (rt_now_ms() >= end)
+			return 0;
+		rt_sleep_ms(10);
+	}
+	return 1;
+}
+
 /* All of @len bytes from the VNC server. */
 static int vnc_read(long fd, void *buf, long len)
 {
@@ -1850,6 +1870,7 @@ int drm_display_hotplug(void)
 
 	OK(nl, S3(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT_));
 	EXPECT(S3(SYS_bind, nl, &addr, sizeof(addr)), 0);
+	CHECK(vnc_wait_connected(vnc));
 	CHECK(vnc_hello(vnc));
 	for (i = 0; i < 2; i++)
 	{
