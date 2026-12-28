@@ -14,6 +14,7 @@
 #include "gpu/drm/drm_internal.h"
 
 #include <ir0/drm/virtgpu.h>
+#include <ir0/atomic.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
 #include <ir0/mutex.h>
@@ -129,7 +130,7 @@ int virtgpu_capset_read(int idx, uint32_t version, void *blob)
 }
 
 /* Linux ida: context ids start at 1 and are not reused in this step. */
-static uint32_t virtgpu_next_ctx = 1;
+static atomic_t virtgpu_last_ctx = ATOMIC_INIT(0);
 
 int virtgpu_file_open(struct drm_file *file)
 {
@@ -140,7 +141,8 @@ int virtgpu_file_open(struct drm_file *file)
 	fp = kmalloc(sizeof(*fp));
 	if (!fp)
 		return -ENOMEM;
-	fp->ctx_id = virtgpu_next_ctx++;
+	fp->ctx_id = (uint32_t)atomic_add_return(1, &virtgpu_last_ctx);
+	mutex_init(&fp->context_lock);
 	fp->context_created = 0;
 	file->driver_priv = fp;
 	return 0;
@@ -167,13 +169,12 @@ int virtgpu_create_context(struct drm_file *file)
 		return 0;
 	if (!fp)
 		return -EINVAL;
-	if (fp->context_created)
-		return 0;
-	ret = virtgpu_hw_ctx_create(fp->ctx_id);
-	if (ret)
-		return ret;
-	fp->context_created = 1;
-	return 0;
+	mutex_lock(&fp->context_lock);
+	ret = fp->context_created ? 0 : virtgpu_hw_ctx_create(fp->ctx_id);
+	if (!ret)
+		fp->context_created = 1;
+	mutex_unlock(&fp->context_lock);
+	return ret;
 }
 
 uint32_t virtgpu_file_ctx_id(const struct drm_file *file)

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <ir0/mutex.h>
 #include <stdint.h>
 
 /*
@@ -29,6 +30,7 @@ int virtgpu_capset_read(int idx, uint32_t version, void *blob);
 struct virtgpu_fpriv
 {
 	uint32_t ctx_id;
+	struct mutex context_lock;	/* context_created and its CTX_CREATE */
 	int context_created;
 };
 
