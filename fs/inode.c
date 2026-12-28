@@ -543,12 +543,20 @@ int vfs_pagecache_size(struct inode *inode, size_t *size)
 	return 0;
 }
 
+/* The names of @dir are not what they were: a listing of it is old. */
+static void inode_inc_version(struct inode *dir)
+{
+	if (dir)
+		atomic64_add(1, &dir->i_version);
+}
+
 /*
  * Call one inode hook. The fs-op lock is taken here, as inode_stat() does.
  * @none: what to return when the filesystem has no such hook, as the
- * vfs_*() of Linux fs/namei.c do.
+ * vfs_*() of Linux fs/namei.c do. @changed: the directory whose names it
+ * changes, or NULL.
  */
-#define INODE_HOOK(inode, table, field, none, ...)			\
+#define INODE_CALL(inode, changed, table, field, none, ...)		\
 	do {								\
 		const struct super_block *sb;				\
 		__typeof__(sb->table->field(__VA_ARGS__)) ret;		\
@@ -559,9 +567,16 @@ int vfs_pagecache_size(struct inode *inode, size_t *size)
 			return none;					\
 		vfs_fs_op_acquire();					\
 		ret = sb->table->field(__VA_ARGS__);			\
+		inode_inc_version(changed);				\
 		vfs_fs_op_release();					\
 		return ret;						\
 	} while (0)
+
+#define INODE_HOOK(inode, table, field, none, ...)			\
+	INODE_CALL(inode, NULL, table, field, none, __VA_ARGS__)
+
+#define DIR_HOOK(dir, field, none, ...)					\
+	INODE_CALL(dir, dir, i_op, field, none, __VA_ARGS__)
 
 int inode_setattr(struct inode *inode, const struct iattr *ia)
 {
@@ -620,7 +635,7 @@ int inode_truncate(struct inode *inode, size_t length)
 
 int inode_link(struct inode *inode, struct inode *dir, const char *name)
 {
-	INODE_HOOK(inode, i_op, link, -EPERM, inode, dir, name);
+	INODE_CALL(inode, dir, i_op, link, -EPERM, inode, dir, name);
 }
 
 int inode_readdir(struct inode *dir, struct vfs_dirent *entries, int max)
@@ -634,28 +649,28 @@ int inode_create(struct inode *dir, const char *name, mode_t mode)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, i_op, create, -EACCES, dir, name, mode);
+	DIR_HOOK(dir, create, -EACCES, dir, name, mode);
 }
 
 int inode_mkdir(struct inode *dir, const char *name, mode_t mode)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, i_op, mkdir, -EPERM, dir, name, mode);
+	DIR_HOOK(dir, mkdir, -EPERM, dir, name, mode);
 }
 
 int inode_unlink(struct inode *dir, const char *name)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, i_op, unlink, -EPERM, dir, name);
+	DIR_HOOK(dir, unlink, -EPERM, dir, name);
 }
 
 int inode_rmdir(struct inode *dir, const char *name)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, i_op, rmdir, -EPERM, dir, name);
+	DIR_HOOK(dir, rmdir, -EPERM, dir, name);
 }
 
 int inode_rename(struct inode *old_dir, const char *old_name,
@@ -673,6 +688,8 @@ int inode_rename(struct inode *old_dir, const char *old_name,
 		return -EPERM;
 	vfs_fs_op_acquire();
 	ret = sb->i_op->rename(old_dir, old_name, new_dir, new_name);
+	inode_inc_version(old_dir);
+	inode_inc_version(new_dir);
 	vfs_fs_op_release();
 	return ret;
 }
@@ -681,7 +698,7 @@ int inode_symlink(struct inode *dir, const char *name, const char *target)
 {
 	if (!name || !target)
 		return -EINVAL;
-	INODE_HOOK(dir, i_op, symlink, -EPERM, dir, name, target);
+	DIR_HOOK(dir, symlink, -EPERM, dir, name, target);
 }
 
 int inode_readlink(struct inode *inode, char *buf, size_t buflen)
@@ -695,7 +712,7 @@ int inode_mknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, i_op, mknod, -EPERM, dir, name, mode, rdev);
+	DIR_HOOK(dir, mknod, -EPERM, dir, name, mode, rdev);
 }
 
 static atomic64_t last_ino = ATOMIC_INIT(ANON_INODE_INO);

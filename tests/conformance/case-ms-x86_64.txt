@@ -11,6 +11,7 @@ dir_chdir_deep 172
 dir_chdir_getcwd 12
 dir_deep_fd_paths 100
 dir_getdents64 14
+dir_getdents64_again 14
 dir_getdents64_not_dir 13
 dir_mkdir_rmdir 15
 dir_openat_dirfd 14

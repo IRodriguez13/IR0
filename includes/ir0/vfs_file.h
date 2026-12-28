@@ -43,11 +43,13 @@ struct vfs_file
 	/* mountinfo: the namespace event this open last reported (Linux seq_file.poll_event). */
 	unsigned long poll_event;
 	/*
-	 * getdents snapshot of a directory, reused while its mtime and ctime
-	 * stay the ones taken with the listing. NULL when there is none.
+	 * getdents snapshot of a directory, reused while its i_version, mtime
+	 * and ctime stay the ones taken with the listing. NULL when there is
+	 * none.
 	 */
 	struct vfs_dirent *dirents;
 	int dirent_count;
+	int64_t dirent_version;
 	time_t dirent_mtime;
 	time_t dirent_ctime;
 	/* The name it was opened by, sized to it (at most IR0_VFS_PATH_MAX). */

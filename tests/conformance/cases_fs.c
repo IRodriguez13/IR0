@@ -1470,6 +1470,63 @@ int dir_getdents64(void)
 	return CONF_PASS;
 }
 
+/* Bit @i when the listing of @fd, from its start, has a name of the letter @i. */
+static unsigned int dir_letters(long fd)
+{
+	char buf[1024];
+	unsigned int seen = 0;
+	long n;
+
+	if (S3(SYS_lseek, fd, 0, SEEK_SET) != 0)
+		return 1U << 31;
+	while ((n = S3(SYS_getdents64, fd, buf, sizeof(buf))) > 0)
+	{
+		long off;
+
+		for (off = 0; off < n; off += ((struct dirent *)(buf + off))->d_reclen)
+		{
+			const char *name = ((struct dirent *)(buf + off))->d_name;
+
+			if (name[0] >= 'a' && name[0] <= 'z')
+				seen |= 1U << (name[0] - 'a');
+		}
+	}
+	return seen;
+}
+
+/*
+ * An open directory read again from its start has the names of now, however
+ * soon after the last time: each way to change them.
+ */
+int dir_getdents64_again(void)
+{
+	long dir;
+	long fd;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "again", 0755), 0);
+	EXPECT(S1(SYS_chdir, "again"), 0);
+	OK(dir, S4(SYS_openat, AT_FDCWD, ".", O_RDONLY | O_DIRECTORY, 0));
+	EXPECT(dir_letters(dir), 0);
+	OK(fd, conf_creat("a", 0));
+	EXPECT(dir_letters(dir), 1);
+	EXPECT(S5(SYS_linkat, AT_FDCWD, "a", AT_FDCWD, "b", 0), 0);
+	EXPECT(dir_letters(dir), 3);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "c", 0755), 0);
+	EXPECT(dir_letters(dir), 7);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "a", AT_FDCWD, "c/a"), 0);
+	EXPECT(dir_letters(dir), 6);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "c/a", AT_FDCWD, "d"), 0);
+	EXPECT(dir_letters(dir), 14);
+	EXPECT(S3(SYS_symlinkat, "d", AT_FDCWD, "e"), 0);
+	EXPECT(dir_letters(dir), 30);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "c", AT_REMOVEDIR), 0);
+	EXPECT(dir_letters(dir), 26);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "b", 0), 0);
+	EXPECT(dir_letters(dir), 24);
+	EXPECT(S1(SYS_close, dir), 0);
+	return CONF_PASS;
+}
+
 int dir_getdents64_not_dir(void)
 {
 	char buf[256];

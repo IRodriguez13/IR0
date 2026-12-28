@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <ir0/atomic.h>
 #include <ir0/stat.h>
 #include <ir0/mutex.h>
 #include <ir0/rwsem.h>
@@ -74,6 +75,7 @@ struct inode
 	ino_t i_ino;
 	mode_t i_mode; /* file type, fixed for the inode's life */
 	int i_count;
+	atomic64_t i_version; /* a directory: how often its names changed */
 	int i_writecount; /* > 0: open for writing; < 0: running (icache_lock) */
 	unsigned int i_state;
 	struct filemap *i_mapping;

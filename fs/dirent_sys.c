@@ -266,6 +266,8 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
   const char *dir_path;
   int entry_count;
   int cached = 0;
+  int may_cache;
+  int64_t version = 0;
   stat_t st;
   int64_t rc;
 
@@ -275,12 +277,17 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
     return -ENOTDIR;
 
   /*
-   * A directory whose times move when a name is added or removed can keep
-   * the listing on the open file. The next getdents of the same listing
-   * does not read the directory again. Times of zero mean the filesystem
-   * does not stamp the directory (proc), so that listing is read every time.
+   * The open file keeps the listing while no name of the directory changes:
+   * the next getdents of it does not read the directory again. i_version,
+   * taken before the listing, tells; the times, in seconds, only what changes
+   * behind the VFS. Times of zero mean that the filesystem does not stamp the
+   * directory (proc), so that listing is read every time.
    */
-  if (vf->dirents && (st.st_mtime != 0 || st.st_ctime != 0) &&
+  may_cache = vf->inode && !(vf->inode->i_sb->s_flags & SB_NOCACHE) &&
+              (st.st_mtime != 0 || st.st_ctime != 0);
+  if (may_cache)
+    version = atomic64_read(&vf->inode->i_version);
+  if (vf->dirents && may_cache && vf->dirent_version == version &&
       vf->dirent_mtime == st.st_mtime && vf->dirent_ctime == st.st_ctime)
   {
     entries = vf->dirents;
@@ -295,11 +302,11 @@ static int64_t getdents_scratch(struct file *f, void *dirent, size_t count,
     kfree(vf->dirents);
     vf->dirents = NULL;
     vf->dirent_count = 0;
-    if ((st.st_mtime != 0 || st.st_ctime != 0) &&
-        entry_count < GETDENTS_LIST_MAX)
+    if (may_cache && entry_count < GETDENTS_LIST_MAX)
     {
       vf->dirents = entries;
       vf->dirent_count = entry_count;
+      vf->dirent_version = version;
       vf->dirent_mtime = st.st_mtime;
       vf->dirent_ctime = st.st_ctime;
       cached = 1;
