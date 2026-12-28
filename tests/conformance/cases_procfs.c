@@ -539,7 +539,6 @@ int poll_sock_sleeps_through_other_sockets(void)
 	return CONF_PASS;
 }
 
-/* The cpu jiffies of /proc/stat add up to uptime * USER_HZ per CPU. */
 /*
  * Linux starts init with HOME=/ and TERM=linux (init/main.c envp_init):
  * Debian's rcS scripts ran setterm without a TERM.
@@ -561,20 +560,25 @@ int procfs_init_environment(void)
 	return CONF_PASS;
 }
 
+/* With every CPU online, /proc/stat grows by USER_HZ a second for each. */
 int procfs_cpu_jiffies_vs_uptime(void)
 {
-	long up0, up1, sum, ncpu, want;
+	long up0, up1, sum0, sum1, ncpu, want;
 
 	ensure_proc();
 	OK(up0, uptime_centi());
-	OK(sum, stat_cpu_sum(&ncpu));
-	OK(up1, uptime_centi());
+	OK(sum0, stat_cpu_sum(&ncpu));
 	CHECK(ncpu >= 1);
-	want = (up0 + up1) / 2 * ncpu;
-	rt_diag("cpu_sum=", sum);
+	/* Linux counts nothing for a CPU before it is online: never more. */
+	CHECK(sum0 * 10 <= up0 * ncpu * 11 + 100 * ncpu);
+	rt_sleep_ms(1000);
+	OK(up1, uptime_centi());
+	OK(sum1, stat_cpu_sum(&ncpu));
+	want = (up1 - up0) * ncpu;
+	rt_diag("cpu_sum=", sum1 - sum0);
 	rt_diag("uptime_x_ncpu=", want);
-	CHECK(sum * 10 >= want * 9 - 100 * ncpu);
-	CHECK(sum * 10 <= want * 11 + 100 * ncpu);
+	CHECK((sum1 - sum0) * 10 >= want * 9 - 50 * ncpu);
+	CHECK((sum1 - sum0) * 10 <= want * 11 + 50 * ncpu);
 	return CONF_PASS;
 }
 
