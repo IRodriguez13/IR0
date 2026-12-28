@@ -49,6 +49,7 @@
 #include <ir0/vmalloc.h>
 #include <ir0/sysfs.h>
 #include <ir0/init_handoff.h>
+#include <ir0/acpi_pm.h>
 #include <ir0/vfs.h>
 #include <ir0/swap.h>
 #include <kernel/entry/syscalls.h>
@@ -212,6 +213,8 @@ void boot_drivers_init(void)
 	/* The PCI functions in /sys, BARs sized before any driver uses them. */
 	if (pci_init() != 0)
 		klog_warn("BOOT", "PCI scan failed");
+	/* What a power-off or a reboot will need, read while it can be mapped. */
+	(void)ir0_acpi_pm_init();
 	init_all_drivers();
 	audio_post_irq_selftest();
 }

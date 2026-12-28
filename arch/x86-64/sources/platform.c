@@ -36,6 +36,9 @@
 /* Intel's advice: a working RDRAND does not fail ten times in a row. */
 #define RDRAND_RETRIES 10
 
+/* How long a reset may take before the next way is tried. */
+#define RESET_WAIT_US 100000
+
 #if defined(__MINGW32__) || defined(__MINGW64__) || defined(_WIN32)
 #define MINGW_BUILD 1
 #else
@@ -369,11 +372,28 @@ static void x86_platform_halt(void)
 	outb(0xf4, 0x01);
 }
 
+/* Without an IDT the CPU cannot even take the fault of the fault: reset. */
+static void x86_triple_fault(void)
+{
+	static const struct
+	{
+		uint16_t limit;
+		uint64_t base;
+	} __attribute__((packed)) no_idt;
+
+	__asm__ volatile("lidt %0; int3" : : "m"(no_idt));
+}
+
 static void x86_platform_reboot(void)
 {
+	/* A reset is not instant on real boards: each way gets time. */
+	acpi_reboot();
+	udelay(RESET_WAIT_US);
 	outb(0x64, 0xFE);
-	/* The reset pulse is not instant on real boards: give it time. */
-	udelay(100000);
+	udelay(RESET_WAIT_US);
+	/* No 8042 either: a CPU that cannot take an exception resets. */
+	klog_smoke("REBOOT_TRIPLE_FAULT");
+	x86_triple_fault();
 }
 
 static void x86_platform_poweroff(void)

@@ -22,6 +22,7 @@
 test-fast	host	docs,quick,full	link,bg	test-fast
 build-x86	x86	full	link	-j{J} kernel-x64-userspace.iso conformance-bin-x86
 smoke-x86-ata-slow-device	x86	full	qemu,par	smoke-x86-ata-slow-device
+smoke-x86-power	x86	full	qemu,par	smoke-x86-power
 kernel-tests	x86	quick,full	qemu,link,disk	kernel-tests IR0_INCLUDE_QA=1
 conformance-x86	x86	quick,full	qemu	ir0-conformance-x86
 build-matrix	host	full	link,bg	make-interface-check build-matrix-min

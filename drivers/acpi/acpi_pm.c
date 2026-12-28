@@ -36,6 +36,12 @@
 /* Early boot identity map covers 0..48MiB; above that we map on demand. */
 /* Refuse absurd table addresses (QEMU ACPI lives well below 4GiB). */
 #define ACPI_MAP_MAX_BYTES     (256u * 1024u)
+/* FADT: where its flags are, and the flag of a usable reset register. */
+#define ACPI_FADT_FLAGS        112u
+#define ACPI_FADT_RESET_SUP    (1u << 10)
+/* Address spaces of a register. */
+#define ACPI_SPACE_MEMORY      0u
+#define ACPI_SPACE_IO          1u
 
 typedef struct
 {
@@ -69,6 +75,24 @@ typedef struct
 	uint32_t pm1b_cnt_blk;
 } __attribute__((packed)) acpi_fadt_t;
 
+/* A register anywhere (ACPI 6.5, 5.2.3.2 Generic Address Structure). */
+struct acpi_gas
+{
+	uint8_t space_id;
+	uint8_t bit_width;
+	uint8_t bit_offset;
+	uint8_t access_size;
+	uint64_t address;
+} __attribute__((packed));
+
+/* The end of a FADT of ACPI 2.0 or later; older ones stop before it. */
+struct acpi_fadt_reset
+{
+	uint32_t flags;
+	struct acpi_gas reg;
+	uint8_t value;
+} __attribute__((packed));
+
 static uint16_t g_pm1a_cnt;
 static uint16_t g_pm1b_cnt;
 static uint8_t g_slp_typ_a;
@@ -78,6 +102,10 @@ static uint8_t g_s3_typ_b;
 static int g_s5_ok;
 static int g_s3_ok;
 static int g_acpi_pm_ready;
+/* The reset register, as a port or as memory; neither when there is none. */
+static uint16_t g_reset_port;
+static volatile uint8_t *g_reset_mem;
+static uint8_t g_reset_value;
 
 static int acpi_checksum_ok(const void *p, size_t n)
 {
@@ -212,10 +240,28 @@ static int acpi_parse_s3_from_dsdt(uint32_t dsdt_phys)
 	return -1;
 }
 
+/* Mapped at boot: a reboot runs with the other CPUs stopped. */
+static void fadt_read_reset(const acpi_fadt_t *fadt)
+{
+	struct acpi_fadt_reset reset;
+
+	if (fadt->header.length < ACPI_FADT_FLAGS + sizeof(reset))
+		return;
+	memcpy(&reset, (const uint8_t *)fadt + ACPI_FADT_FLAGS, sizeof(reset));
+	if (!(reset.flags & ACPI_FADT_RESET_SUP) || reset.reg.address == 0)
+		return;
+	g_reset_value = reset.value;
+	if (reset.reg.space_id == ACPI_SPACE_IO && reset.reg.address <= 0xFFFFu)
+		g_reset_port = (uint16_t)reset.reg.address;
+	else if (reset.reg.space_id == ACPI_SPACE_MEMORY)
+		g_reset_mem = ioremap((uintptr_t)reset.reg.address, 1);
+}
+
 static int fadt_accept(const acpi_fadt_t *fadt)
 {
 	if (fadt->header.length < sizeof(*fadt))
 		return -1;
+	fadt_read_reset(fadt);
 	if (!acpi_checksum_ok(fadt, fadt->header.length) &&
 	    (fadt->pm1a_cnt_blk < 0x400u || fadt->pm1a_cnt_blk > 0xFFFu))
 		return -1;
@@ -329,6 +375,17 @@ int ir0_acpi_pm_try_poweroff(void)
 	outw_port(0x604, (uint16_t)ACPI_SLP_EN);
 	outw_port(0xB004, (uint16_t)ACPI_SLP_EN);
 	return 0;
+}
+
+void acpi_reboot(void)
+{
+	if (!g_reset_port && !g_reset_mem)
+		return;
+	klog_smoke("ACPI_RESET_REG");
+	if (g_reset_port)
+		outb(g_reset_port, g_reset_value);
+	else
+		*g_reset_mem = g_reset_value;
 }
 
 int ir0_acpi_pm_try_suspend(void)
