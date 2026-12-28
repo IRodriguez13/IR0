@@ -3,7 +3,7 @@
 > **Última verificación:** 2026-11-09
 > **Fuente de verdad:** `includes/ir0/sched.h`, `sched/core.h`, `sched/core.c`,
 > `sched/idle.c`, `kernel/futex/futex.c`,
-> `sched/rr.c`, `sched/prio.c`,
+> `sched/rt.c`, `sched/syscalls.c`, `sched/rr.c`, `sched/prio.c`,
 > `kernel/time/clock_wait.c`, `fs/io_sys.c`,
 > `kernel/entry/syscall_dispatch.c`, `kernel/signals/signals.c`
 
@@ -19,8 +19,10 @@ Kconfig. There is no run-time dispatch.
 - Core: [`sched/core.c`](../sched/core.c) owns `schedule()` (pick, then
   switch), the context switch and the reschedule check.
 - Policy contract: [`sched/core.h`](../sched/core.h) (private to `sched/`).
-  A policy implements the queue operations of `<ir0/sched.h>` plus
-  `sched_pick_next()`. Policies never include or call each other.
+  A policy implements its `policy_*()` operations. Policies never include or
+  call each other.
+- Real-time class: [`sched/rt.c`](../sched/rt.c), above whichever policy is
+  linked; see "Real-time tasks" below.
 - Runqueue lock: `rq_lock()` / `rq_unlock()` in `sched/core.h`; see "Several
   CPUs" below.
 
@@ -41,9 +43,27 @@ The Makefile links exactly one policy object, looked up by name
 (`sched-policy-<name>`; a new policy is one line plus `sched/<name>.c`).
 Each policy file asserts `SCHED_POLICY_LINKED("<name>")` (`sched/core.h`), so
 a linked object that disagrees with the C macro `CONFIG_SCHEDULER` fails the
-build. The default (`cfs`) is set once, in `setup/Kconfig`. `sched_selftest()` checks the priority bands and
-CFS vruntime order (round robin has nothing to check and returns 0);
-`kernel/boot/boot_init.c` prints `SCHED_POLICY_OK` or `SCHED_POLICY_FAIL`.
+build. The default (`cfs`) is set once, in `setup/Kconfig`. `sched_selftest()` checks the
+real-time queue and then the linked policy (`policy_selftest()`);
+`kernel/boot/boot_init.c` prints `SCHED_POLICY_OK`, or stops the boot.
+
+### Real-time tasks
+
+`sched_setscheduler(2)` gives a task `SCHED_FIFO` or `SCHED_RR` with a priority
+from 1 to 99. `sched/syscalls.c` holds the rules (`RLIMIT_RTPRIO`, `RLIMIT_NICE`,
+`CAP_SYS_NICE`), `sched/rt.c` the queue of each CPU, a tree by priority.
+
+- `pick_next_task()` asks this class first and the linked policy after.
+- `SCHED_FIFO` runs until it sleeps, yields or a higher priority wakes;
+  `SCHED_RR` also gives way to its equals every 100 ms.
+- Of each second the class uses at most 950 ms while another task waits on
+  that CPU, as Linux does by default. The two sysctls of Linux are not there.
+- A wake takes the allowed CPU whose first task has the lowest priority. A
+  real-time task that waits behind another one moves only when a CPU goes
+  idle, not when it turns to a fair task (Linux `pull_rt_task()`).
+- `SCHED_BATCH` is as `SCHED_OTHER`; `SCHED_IDLE` weighs 3 in CFS and takes the
+  lowest band of `prio`. `SCHED_DEADLINE` is EINVAL. `RLIMIT_RTTIME` is kept
+  and not enforced.
 
 ### Several CPUs
 

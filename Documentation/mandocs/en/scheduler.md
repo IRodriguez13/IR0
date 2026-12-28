@@ -33,6 +33,8 @@ Portable backend code must **not** embed `iretq` / ISA entry frames.
 | `includes/ir0/sched.h` | Portable API (no `<sched/…>` includes) |
 | `sched/core.c` | `schedule()`, `sched_switch_to()`, `sched_take_resched()` |
 | `sched/core.h` | Private core/policy contract (`sched_pick_next`, `rq_lock`/`rq_unlock`) |
+| `sched/rt.c` | `SCHED_FIFO` and `SCHED_RR`, above the linked policy |
+| `sched/syscalls.c` | `sched_*(2)`, `setpriority(2)`, affinity |
 | `sched/cfs.c` | Default CFS policy |
 | `sched/prio.c` | Priority-policy alternative |
 | `process_t::state` | `READY`, `RUNNING`, `BLOCKED`, `ZOMBIE` |

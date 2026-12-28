@@ -157,6 +157,6 @@ void test_arm64_syscall_decode_contract(void)
 	ASSERT(syscall_decode_number(26) == IR0_SYSCALL_INOTIFY_INIT1);
 	/* pivot_root(2) is 41 on arm64. systemd switch-root uses it. */
 	ASSERT(syscall_decode_number(41) == IR0_SYSCALL_PIVOT_ROOT);
-	ASSERT(decoded == 280);
+	ASSERT(decoded == 281);
 	TEST_END();
 }

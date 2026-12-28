@@ -31,6 +31,8 @@ El código portable **no** embebe `iretq`.
 | `includes/ir0/sched.h` | API portable (sin `<sched/…>`) |
 | `sched/core.c` | `schedule()`, `sched_switch_to()`, `sched_take_resched()` |
 | `sched/core.h` | Contrato privado núcleo/política (`sched_pick_next`, `rq_lock`/`rq_unlock`) |
+| `sched/rt.c` | `SCHED_FIFO` y `SCHED_RR`, por encima de la política enlazada |
+| `sched/syscalls.c` | `sched_*(2)`, `setpriority(2)`, afinidad |
 | `sched/cfs.c` | Política CFS predeterminada |
 | `sched/prio.c` | Política de prioridad alternativa |
 | `sched/switch/context_switch.c` | `switch_to(prev, next)` → `__switch_to()` de la arquitectura |
