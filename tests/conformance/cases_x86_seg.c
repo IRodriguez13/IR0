@@ -14,10 +14,13 @@
 
 #if defined(__x86_64__)
 
+#include <elf.h>
+#include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/time.h>
 #include <time.h>
 #include <ucontext.h>
@@ -1330,6 +1333,64 @@ int x86_seg_ptrace(void)
 	return CONF_PASS;
 }
 
+/* A core dump has the segment registers and bases of the dead thread. */
+int x86_seg_core_dump(void)
+{
+	/* ELF header, a program header, the first note up to its registers. */
+	static struct
+	{
+		Elf64_Ehdr eh;
+		Elf64_Phdr ph;
+	} head;
+	static struct
+	{
+		Elf64_Nhdr nh;
+		char name[8];
+		unsigned char common[112];	/* of struct elf_prstatus */
+		struct regs64 regs;
+	} __attribute__((packed)) note;
+	struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
+	struct user_desc d = data_desc(1, 0);
+	int status;
+	long pid;
+	long fd;
+
+	if (!conf_guest)
+		return CONF_TCONF;	/* its core(5) may be a pipe */
+	segdata_init();
+	EXPECT(modify_ldt(0x11, &d, sizeof(d)), 0);
+	S1(SYS_unlink, "core");
+	pid = rt_fork();
+	CHECK(pid >= 0);
+	if (pid == 0)
+	{
+		if (S4(SYS_prlimit64, 0, RLIMIT_CORE, &rl, 0) != 0)
+			rt_exit(100);
+		SEG_SET(gs, LDT_SEL(1));
+		SEG_SET(es, SEL_USER_DS);
+		call32(fn32_ud2);
+		rt_exit(101);
+	}
+	EXPECT(conf_child_status(pid, &status, WAIT_MS), pid);
+	CHECK(died_of(status, SIGILL));
+	OK(fd, S3(SYS_open, "core", O_RDONLY, 0));
+	EXPECT(S3(SYS_read, fd, &head, sizeof(head)), sizeof(head));
+	EXPECT(head.ph.p_type, PT_NOTE);
+	EXPECT(S4(SYS_pread64, fd, &note, sizeof(note), head.ph.p_offset),
+	       sizeof(note));
+	S1(SYS_close, fd);
+	S1(SYS_unlink, "core");
+	EXPECT(note.nh.n_type, NT_PRSTATUS);
+	EXPECT(note.regs.ip, low(fn32_ud2));
+	EXPECT(note.regs.cs, SEL_USER32_CS);
+	EXPECT(note.regs.ss, SEL_USER_DS);
+	EXPECT(note.regs.es, SEL_USER_DS);
+	EXPECT(note.regs.ds, 0);
+	EXPECT(note.regs.gs, LDT_SEL(1));
+	EXPECT(note.regs.gs_base, low(g_segdata[0]));
+	return CONF_PASS;
+}
+
 /* Tables that grow, shrink and go while tasks that use them switch. */
 int x86_ldt_churn(void)
 {
@@ -1407,6 +1468,7 @@ X86_ONLY(x86_seg_hostile_flags)
 X86_ONLY(x86_seg_trap_flag)
 X86_ONLY(x86_sigreturn_no_iopl)
 X86_ONLY(x86_seg_ptrace)
+X86_ONLY(x86_seg_core_dump)
 X86_ONLY(x86_ldt_churn)
 
 #endif

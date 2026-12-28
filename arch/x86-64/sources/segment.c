@@ -300,9 +300,18 @@ enum
 
 void elf_core_thread_gregs(const struct task *t, void *out)
 {
-	mm_struct_t *mm = get_task_mm(task_to_process((struct task *)t));
+	process_t *p = task_to_process((struct task *)t);
+	mm_struct_t *mm = get_task_mm(p);
 	uint64_t *regs = out;
 
+	/* What a running task has is in the registers. */
+	if (p == process_get_current())
+	{
+		unsigned long flags = irq_save();
+
+		segments_save(&p->task);
+		irq_restore(flags);
+	}
 	if (mm)
 		mutex_lock(&mm->context.ldt_lock);
 	regs[USER_REGS_FS_BASE] = segment_fs_base(t);

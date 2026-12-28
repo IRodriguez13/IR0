@@ -107,4 +107,5 @@ x86_seg_bad_sigreturn TCONF  # hosted does not keep a program's segments
 x86_seg_lenient_ss TCONF  # hosted does not keep a program's segments
 x86_seg_hostile_flags TCONF  # a program's NT, AC or IOPL stops hosted (backlog)
 x86_seg_ptrace TCONF  # hosted does not keep a program's segments
+x86_seg_core_dump TCONF  # hosted does not keep a program's segments
 x86_ldt_churn TCONF  # hosted does not keep a program's segments

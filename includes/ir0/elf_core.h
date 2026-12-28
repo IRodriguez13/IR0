@@ -43,8 +43,9 @@ void elf_core_set_gregs(struct sigcontext *ctx, uint64_t *tls, const void *in);
 
 /*
  * The registers of that image the task keeps outside its frame, over what
- * the two above did (x86-64: DS, ES, FS, GS and their bases). @t does not
- * run. -EIO, and nothing changes, when @in has a value Linux refuses.
+ * the two above did (x86-64: DS, ES, FS, GS and their bases). @t is current
+ * or does not run; the setter's does not run. -EIO, and nothing changes, when
+ * @in has a value Linux refuses.
  */
 void elf_core_thread_gregs(const struct task *t, void *out);
 int elf_core_set_thread_gregs(struct task *t, const void *in);

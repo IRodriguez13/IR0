@@ -285,6 +285,7 @@ static size_t core_prstatus(uint8_t *pr, const process_t *p, int sig,
 	core_timeval(pr + 80, p->children_usage.utime);
 	core_timeval(pr + 96, p->children_usage.stime);
 	n = elf_core_gregs(ctx, process_tls_get(p), pr + PRSTATUS_COMMON_SIZE);
+	elf_core_thread_gregs(&p->task, pr + PRSTATUS_COMMON_SIZE);
 	put32(pr + PRSTATUS_COMMON_SIZE + n, 1); /* pr_fpvalid */
 	return PRSTATUS_COMMON_SIZE + n + 8;
 }

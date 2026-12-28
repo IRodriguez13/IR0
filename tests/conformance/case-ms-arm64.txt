@@ -815,3 +815,4 @@ x86_seg_trap_flag 1
 x86_sigreturn_no_iopl 1
 x86_seg_ptrace 1
 x86_ldt_churn 1
+x86_seg_core_dump 1
