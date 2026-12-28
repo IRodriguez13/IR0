@@ -2512,3 +2512,138 @@ int smp_writev_records(void)
 	EXPECT(n, 2 * WRITEV_RECORDS);
 	return CONF_PASS;
 }
+
+#define SCALE_MS 150
+#define SCALE_WORKERS 4
+
+/* One operation of worker @id on files of its own; 0 or -errno. */
+static long scale_op(int kind, int id, long fd, char *page)
+{
+	char name[] = "scale0";
+	struct stat st;
+	long ret;
+
+	name[5] = (char)('0' + id);
+	switch (kind)
+	{
+	case 0:
+		ret = S4(SYS_pread64, fd, page, PG, 0);
+		return ret < 0 ? ret : 0;
+	case 1:
+		ret = S4(SYS_pwrite64, fd, page, PG, 0);
+		return ret < 0 ? ret : 0;
+	case 2:
+		return S4(SYS_newfstatat, AT_FDCWD, name, &st, 0);
+	default:
+		name[4] = 'n';
+		ret = S4(SYS_openat, AT_FDCWD, name, O_CREAT | O_RDWR, 0600);
+		if (ret < 0)
+			return ret;
+		(void)S1(SYS_close, ret);
+		return S3(SYS_unlinkat, AT_FDCWD, name, 0);
+	}
+}
+
+/* Operations of @kind that @workers tasks do together in SCALE_MS. */
+static long scale_run(int kind, int workers, volatile long *shared)
+{
+	long pids[SCALE_WORKERS];
+	long total = 0;
+	int i;
+
+	for (i = 0; i < SCALE_WORKERS + 1; i++)
+		shared[i * 8] = 0;
+	for (i = 0; i < workers; i++)
+	{
+		pids[i] = rt_fork();
+		if (pids[i] == 0)
+		{
+			char name[] = "scale0";
+			long page = S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE,
+				       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			long done = 0;
+			long fd;
+
+			name[5] = (char)('0' + i);
+			*(volatile char *)page = 1;
+			fd = S4(SYS_openat, AT_FDCWD, name, O_CREAT | O_RDWR, 0600);
+			if (fd < 0 || S4(SYS_pwrite64, fd, page, PG, 0) != PG)
+				rt_exit(1);
+			while (!shared[SCALE_WORKERS * 8])
+				;
+			while (shared[SCALE_WORKERS * 8] == 1)
+			{
+				if (scale_op(kind, i, fd, (char *)page) != 0)
+					rt_exit(2);
+				done++;
+			}
+			shared[i * 8] = done;
+			rt_exit(0);
+		}
+	}
+	rt_sleep_ms(30);
+	shared[SCALE_WORKERS * 8] = 1;
+	rt_sleep_ms(SCALE_MS);
+	shared[SCALE_WORKERS * 8] = 2;
+	for (i = 0; i < workers; i++)
+	{
+		int status = 0;
+
+		if (pids[i] < 0 || rt_wait(pids[i], &status, 0) != pids[i] || status != 0)
+			return -1;
+		total += shared[i * 8];
+	}
+	return total;
+}
+
+/*
+ * How much more several tasks do than one, each on its own files. It only
+ * reports: the figures depend on the machine that runs it.
+ */
+int smp_fs_scale(void)
+{
+	static const char *const names[] = { "read", "write", "stat", "create" };
+	volatile long *shared;
+	long page;
+	int where;
+	int kind;
+	int n;
+
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	shared = (volatile long *)page;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ram", 0755), 0);
+	for (where = 0; where < 2; where++)
+	{
+		if (where == 1)
+		{
+			if (S5(SYS_mount, "none", "ram", "tmpfs", 0, 0) != 0)
+				break;
+			EXPECT(S1(SYS_chdir, "ram"), 0);
+		}
+		for (kind = 0; kind < 4; kind++)
+		{
+			char line[128];
+
+			line[0] = '\0';
+			rt_cat(line, sizeof(line), where ? "# scale tmpfs " : "# scale root ");
+			rt_cat(line, sizeof(line), names[kind]);
+			for (n = 1; n <= SCALE_WORKERS; n *= 2)
+			{
+				long ops = scale_run(kind, n, shared);
+
+				CHECK(ops > 0);
+				rt_cat(line, sizeof(line), " ");
+				rt_catn(line, sizeof(line), ops * 1000 / SCALE_MS);
+			}
+			rt_cat(line, sizeof(line), " ops/s\n");
+			(void)S3(SYS_write, 1, line, rt_strlen(line));
+		}
+	}
+	if (where == 2)
+	{
+		EXPECT(S1(SYS_chdir, ".."), 0);
+		EXPECT(S2(SYS_umount2, "ram", 0), 0);
+	}
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return CONF_PASS;
+}

@@ -7,6 +7,7 @@
  * Description: Sleeping mutexes over wait queues.
  */
 
+#include <ir0/cpu.h>
 #include <ir0/errno.h>
 #include <ir0/mutex.h>
 #include <ir0/oops.h>
@@ -38,6 +39,52 @@ int mutex_trylock(struct mutex *lock)
 	return atomic64_cmpxchg(&lock->owner, 0, mutex_self()) == 0;
 }
 
+/*
+ * Is @owner running on another CPU? The tasks are compared, never read: the
+ * owner may have let go and be gone by now.
+ */
+static int mutex_owner_running(int64_t owner)
+{
+	unsigned int cpu;
+
+	for (cpu = 0; cpu < NR_CPUS; cpu++)
+	{
+		const struct ir0_cpu_local *local;
+
+		if (!cpu_is_online(cpu) || cpu == cpu_id())
+			continue;
+		local = cpu_local_by_id(cpu);
+		if (local->current_task &&
+		    (int64_t)(uintptr_t)task_to_process(local->current_task) == owner)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Linux mutex_optimistic_spin(): an owner that is running lets go soon,
+ * sooner than this task could sleep and be woken. 1 with the mutex ours; 0
+ * to sleep, as the owner does or because this CPU is wanted for another task.
+ */
+static int mutex_spin_on_owner(struct mutex *lock)
+{
+	const process_t *curr = process_get_current();
+
+	if (!CONFIG_SMP || !curr)
+		return 0;
+	for (;;)
+	{
+		int64_t owner = atomic64_cond_read_acquire(&lock->owner,
+				!VAL || curr->task.need_resched ||
+				!mutex_owner_running(VAL));
+
+		if (owner)
+			return 0;
+		if (mutex_trylock(lock))
+			return 1;
+	}
+}
+
 /* 0 with the mutex ours, or -EINTR for a signal when @interruptible. */
 static int mutex_lock_slow(struct mutex *lock, int interruptible)
 {
@@ -46,6 +93,8 @@ static int mutex_lock_slow(struct mutex *lock, int interruptible)
 
 	if (atomic64_read(&lock->owner) == mutex_self())
 		panic("mutex: recursive lock");
+	if (mutex_spin_on_owner(lock))
+		return 0;
 
 	/*
 	 * Queued and BLOCKED before each try, so an unlock that lands after
@@ -65,6 +114,8 @@ static int mutex_lock_slow(struct mutex *lock, int interruptible)
 			break;
 		}
 		schedule();
+		if (mutex_spin_on_owner(lock))
+			break;
 	}
 	__set_current_state(PROCESS_RUNNING);
 	remove_wait_queue(&lock->wait, &entry);
