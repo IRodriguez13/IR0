@@ -12,12 +12,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bindings;
 use crate::device::Device;
-use crate::errno::{from_c, Result, EAGAIN, EBUSY, ENAMETOOLONG, ENODEV, ERESTARTSYS};
+use crate::errno::{from_c, Result, EAGAIN, EBUSY, ENAMETOOLONG, ENODEV, ENOTTY, ERESTARTSYS};
 use crate::sync::{SpinLock, WaitQueue};
 use crate::text::Text;
 use crate::uio::Iter;
 
-pub use bindings::{POLLHUP, POLLIN, POLLOUT, POLLRDNORM, VIRTIO_PORTS_MAJOR};
+pub use bindings::{POLLHUP, POLLIN, POLLOUT, POLLRDNORM, RTC_DEV_MAJOR, VIRTIO_PORTS_MAJOR};
 
 const NAME_LEN: usize = 32;
 const S_IFCHR: u32 = 0o020000;
@@ -54,6 +54,10 @@ pub trait CharDevice: Sync + 'static {
     fn release(&self, file: usize);
     fn read(&self, file: usize, to: &mut Iter<'_>) -> Result<usize>;
     fn write(&self, file: usize, from: &mut Iter<'_>) -> Result<usize>;
+    /// A command of ioctl(2): `arg` is its value, or an address of the caller.
+    fn ioctl(&self, _file: usize, _cmd: u32, _arg: u64) -> Result<i32> {
+        Err(ENOTTY)
+    }
     /// Whether a call in that direction would not block now.
     fn ready(&self, file: usize, dir: Dir) -> bool;
     /// Its poll(2) events now.
@@ -93,6 +97,7 @@ impl<T: CharDevice> Node<T> {
         read_iter: Some(read_iter::<T>),
         write_iter: Some(write_iter::<T>),
         poll: Some(poll::<T>),
+        ioctl: Some(ioctl::<T>),
         release: Some(release::<T>),
         // SAFETY: the rest are integers and Option<fn>: all zeros is none.
         ..unsafe { core::mem::zeroed() }
@@ -333,5 +338,14 @@ extern "C" fn poll<T: CharDevice>(f: *mut bindings::file, pt: *mut bindings::pol
         let (dev, file) = target::<T>(f);
         bindings::ir0_rust_poll_wait(f, dev.wait_queue().as_raw(), pt);
         dev.poll(file)
+    }
+}
+
+extern "C" fn ioctl<T: CharDevice>(f: *mut bindings::file, cmd: u32, arg: *mut c_void) -> i64 {
+    // SAFETY: C calls with an open file of this node, referenced for the call.
+    let (dev, file) = unsafe { target::<T>(f) };
+    match dev.ioctl(file, cmd, arg as usize as u64) {
+        Ok(ret) => ret as i64,
+        Err(err) => err.to_c() as i64,
     }
 }

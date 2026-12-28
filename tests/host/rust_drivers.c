@@ -333,6 +333,41 @@ struct device *device_create(void *cls, struct device *parent, uint32_t devt,
 	return NULL;
 }
 
+/* The battery clock: no test opens /dev/rtc0. */
+int rtc_init(void)
+{
+	unreached("rtc_init");
+	return -19;
+}
+
+int rtc_read_time(void *time)
+{
+	(void)time;
+	unreached("rtc_read_time");
+	return -19;
+}
+
+int rtc_set_time(const void *time)
+{
+	(void)time;
+	unreached("rtc_set_time");
+	return -19;
+}
+
+uint16_t rtc_civil_year(const void *time)
+{
+	(void)time;
+	unreached("rtc_civil_year");
+	return 1970;
+}
+
+long rtc_fields_to_unix(const void *time)
+{
+	(void)time;
+	unreached("rtc_fields_to_unix");
+	return 0;
+}
+
 void device_destroy(void *cls, uint32_t devt)
 {
 	(void)cls;

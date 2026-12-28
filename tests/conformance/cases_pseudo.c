@@ -50,6 +50,9 @@
 #define EVIOCSREP_ 0x40084503UL
 #define EV_KEY_ 1
 #define EV_REP_ 0x14
+#define RTC_UIE_OFF_ 0x7004UL
+#define RTC_RD_TIME_ 0x80247009UL
+#define RTC_SET_TIME_ 0x4024700aUL
 #define KEY_HELD_ 42	/* KEY_LEFTSHIFT: types nothing on the console */
 
 struct vt_stat
@@ -1894,5 +1897,78 @@ int shm_dev_shm_mount(void)
 	EXPECT(S2(SYS_statfs, "/dev/shm", &sf), 0);
 	EXPECT((long)sf.f_type, TMPFS_MAGIC);
 	EXPECT(S2(SYS_umount2, "/dev/shm", 0), 0);
+	return CONF_PASS;
+}
+
+struct rtc_tm
+{
+	int sec, min, hour, mday, mon, year, wday, yday, isdst;
+};
+
+/* Seconds of the day; the case moves the date only. */
+static long rtc_tm_secs(const struct rtc_tm *tm)
+{
+	return tm->hour * 3600L + tm->min * 60L + tm->sec;
+}
+
+/* /dev/rtc0, the battery clock, as hwclock(8) uses it. */
+int fs_dev_rtc(void)
+{
+	struct rtc_tm tm, set, back;
+	long ts[2];
+	long fd, ret, diff;
+	char c;
+
+	conf_mounts();
+	fd = S3(SYS_openat, AT_FDCWD, "/dev/rtc0", O_RDONLY | O_NONBLOCK);
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	/* One program at a time. */
+	EXPECT_ERR(S3(SYS_openat, AT_FDCWD, "/dev/rtc0", O_RDONLY), EBUSY);
+	EXPECT_ERR(S3(SYS_ioctl, fd, RTC_RD_TIME_, 8), EFAULT);
+	EXPECT(S3(SYS_ioctl, fd, RTC_RD_TIME_, &tm), 0);
+	EXPECT(S2(SYS_clock_gettime, 0, ts), 0);
+	diff = (ts[0] % 86400) - rtc_tm_secs(&tm);
+	CHECK((diff >= -5 && diff <= 5) || diff < -86390 || diff > 86390);
+	CHECK(tm.year >= 120 && tm.mon >= 0 && tm.mon < 12);
+	CHECK(tm.mday >= 1 && tm.mday <= 31);
+	CHECK(tm.wday == (ts[0] / 86400 + 4) % 7 || diff < -5 || diff > 5);
+	EXPECT(S3(SYS_ioctl, fd, RTC_UIE_OFF_, 0), 0);
+	/* No interrupt came. */
+	EXPECT_ERR(S3(SYS_read, fd, &c, 8), EAGAIN);
+
+	set = tm;
+	set.mon = 12;
+	EXPECT_ERR(S3(SYS_ioctl, fd, RTC_SET_TIME_, &set), EINVAL);
+	set = tm;
+	set.year = 123;
+	set.mon = 1;
+	set.mday = 29;
+	EXPECT_ERR(S3(SYS_ioctl, fd, RTC_SET_TIME_, &set), EINVAL);
+	/* 2024-02-29 is a Thursday, the 60th day of its year. */
+	set.year = 124;
+	ret = S3(SYS_ioctl, fd, RTC_SET_TIME_, &set);
+	if (ret == -EINVAL)
+	{
+		/* A clock that is not this machine's to set. */
+		EXPECT(S1(SYS_close, fd), 0);
+		return CONF_PASS;
+	}
+	CHECK(ret == 0);
+	ret = S3(SYS_ioctl, fd, RTC_RD_TIME_, &back);
+	EXPECT(S3(SYS_ioctl, fd, RTC_SET_TIME_, &tm), 0);
+	CHECK(ret == 0);
+	diff = rtc_tm_secs(&back) - rtc_tm_secs(&set);
+	if (diff >= 0)
+	{
+		CHECK(diff <= 5);
+		CHECK(back.year == 124 && back.mon == 1 && back.mday == 29);
+		CHECK(back.wday == 4 && back.yday == 59);
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	fd = S3(SYS_openat, AT_FDCWD, "/dev/rtc0", O_RDONLY);
+	CHECK(fd >= 0);
+	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }

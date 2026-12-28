@@ -88,5 +88,20 @@ void test_rtc_calendar(void)
 	ASSERT_EQ(t.year, 70);
 	ASSERT_EQ(t.century, 19);
 
+	/* Out to the registers and back: every hour of both formats. */
+	for (int hour = 0; hour < 24; hour++)
+	{
+		for (int fmt = 0; fmt < 4; fmt++)
+		{
+			uint8_t status_b = (uint8_t)(fmt * RTC_STATUS_B_24HOUR);
+
+			rtc_unix_to_fields(1709164800L + 86399 - hour * 3600L, &t);
+			rtc_encode_cmos_format(&t, status_b);
+			rtc_apply_cmos_format(&t, status_b);
+			ASSERT_EQ(rtc_fields_to_unix(&t),
+				  1709164800L + 86399 - hour * 3600L);
+		}
+	}
+
 	TEST_END();
 }

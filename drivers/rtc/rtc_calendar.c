@@ -20,6 +20,11 @@ uint8_t rtc_bcd_to_binary(uint8_t bcd)
 	return (uint8_t)(((bcd >> 4) * 10) + (bcd & 0x0F));
 }
 
+static uint8_t rtc_binary_to_bcd(uint8_t val)
+{
+	return (uint8_t)(((val / 10) << 4) | (val % 10));
+}
+
 uint16_t rtc_civil_year(const rtc_time_t *rt)
 {
 	uint16_t year;
@@ -157,3 +162,28 @@ void rtc_apply_cmos_format(rtc_time_t *time, uint8_t status_b)
 	}
 }
 
+void rtc_encode_cmos_format(rtc_time_t *time, uint8_t status_b)
+{
+	uint8_t pm = 0;
+
+	time->century = (uint8_t)(time->year / 100);
+	time->year = (uint16_t)(time->year % 100);
+	if (!(status_b & RTC_STATUS_B_24HOUR))
+	{
+		pm = time->hour >= 12 ? 0x80 : 0;
+		time->hour = (uint8_t)(time->hour % 12);
+		if (time->hour == 0)
+			time->hour = 12;
+	}
+	if (!(status_b & RTC_STATUS_B_BINARY))
+	{
+		time->second = rtc_binary_to_bcd(time->second);
+		time->minute = rtc_binary_to_bcd(time->minute);
+		time->hour = rtc_binary_to_bcd(time->hour);
+		time->day = rtc_binary_to_bcd(time->day);
+		time->month = rtc_binary_to_bcd(time->month);
+		time->year = rtc_binary_to_bcd((uint8_t)time->year);
+		time->century = rtc_binary_to_bcd(time->century);
+	}
+	time->hour |= pm;
+}

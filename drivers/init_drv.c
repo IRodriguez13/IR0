@@ -36,6 +36,7 @@
 #include <ir0/tty.h>
 #include <ir0/kbd.h>
 #include <ir0/vgaarb.h>
+#include <ir0/rtc.h>
 
 #include <ir0/net.h>
 
@@ -75,6 +76,7 @@ static int boot_init_drm_pci(void)
 static const struct driver_boot_entry generic_boot_drivers[] = {
     { "tty_drivers", tty_register_drivers, DRIVER_BOOT_STAGE_INPUT, 1 },
     { "input_handlers", boot_init_input, DRIVER_BOOT_STAGE_INPUT, 1 },
+    { "rtc_dev", rtc_dev_init, DRIVER_BOOT_STAGE_PLATFORM, 1 },
     /* Before the display drivers, as Linux's subsys_initcall. */
     { "vgaarb", vga_arb_device_init, DRIVER_BOOT_STAGE_DISPLAY, 1 },
     { "drm_pci", boot_init_drm_pci, DRIVER_BOOT_STAGE_DISPLAY, 1 },

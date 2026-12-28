@@ -26,6 +26,8 @@
 
 /* RTCDR: seconds counter, loaded by firmware/QEMU with the host time. */
 #define PL031_DR 0x000U
+/* RTCLR: what is written here is the new count. */
+#define PL031_LR 0x008U
 
 static volatile uint32_t *g_pl031;
 
@@ -52,3 +54,10 @@ int rtc_read_time(rtc_time_t *time)
 	return 0;
 }
 
+int rtc_set_time(const rtc_time_t *time)
+{
+	if (!g_pl031)
+		return -ENODEV;
+	g_pl031[PL031_LR / 4U] = (uint32_t)rtc_fields_to_unix(time);
+	return 0;
+}

@@ -33,6 +33,10 @@ typedef struct
 
 int rtc_init(void);
 int rtc_read_time(rtc_time_t *time);
+/* Set the clock to valid UTC fields with a full .year; -EINVAL: read-only. */
+int rtc_set_time(const rtc_time_t *time);
+/* /dev/rtc0 and /sys/class/rtc/rtc0 (drivers/rtc/dev.rs). */
+int rtc_dev_init(void);
 
 uint8_t rtc_bcd_to_binary(uint8_t bcd);
 /* Resolve century + year (or full year) to a Gregorian year ≥ 1970. */
@@ -41,3 +45,5 @@ time_t rtc_fields_to_unix(const rtc_time_t *rt);
 /* Seconds since the epoch (UTC) to civil fields with a full .year. */
 void rtc_unix_to_fields(time_t t, rtc_time_t *rt);
 void rtc_apply_cmos_format(rtc_time_t *time, uint8_t status_b);
+/* The reverse: a full .year becomes the registers' .century and .year. */
+void rtc_encode_cmos_format(rtc_time_t *time, uint8_t status_b);

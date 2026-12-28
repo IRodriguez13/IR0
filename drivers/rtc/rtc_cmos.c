@@ -13,22 +13,27 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "rtc_cmos.h"
+#include <ir0/errno.h>
 #include <ir0/rtc.h>
-#include <string.h>
+#include <ir0/spinlock.h>
 #include <asm/io.h>
 
-static uint8_t rtc_read_register(uint8_t reg);
+/* An update takes 2 ms and a port 1 us: this many reads is a broken clock. */
+#define RTC_READ_SPINS 1000000U
 
-/* Wait until CMOS is not mid-update (Status A UIP clear). Bounded spin. */
-static void rtc_wait_uip_clear(void)
+/* An access is two ports, and the time is several registers. */
+static ir0_spinlock_t rtc_lock = IR0_SPINLOCK_INIT(IR0_LOCK_SUBSYS_LEAF);
+
+static uint8_t rtc_read_register(uint8_t reg)
 {
-	unsigned spins = 0;
+	outb(RTC_ADDRESS_REG, reg);
+	return inb(RTC_DATA_REG);
+}
 
-	while ((rtc_read_register(RTC_STATUS_A) & RTC_STATUS_A_UIP) != 0)
-	{
-		if (++spins > 1000000U)
-			break;
-	}
+static void rtc_write_register(uint8_t reg, uint8_t val)
+{
+	outb(RTC_ADDRESS_REG, reg);
+	outb(RTC_DATA_REG, val);
 }
 
 static void rtc_read_raw(rtc_time_t *time)
@@ -44,50 +49,68 @@ static void rtc_read_raw(rtc_time_t *time)
 
 int rtc_init(void)
 {
-	uint8_t status_b;
+	unsigned long flags = ir0_spin_lock_irqsave(&rtc_lock);
+	uint8_t status_b = rtc_read_register(RTC_STATUS_B);
 
-	rtc_wait_uip_clear();
-	status_b = rtc_read_register(RTC_STATUS_B);
-	if (status_b == 0xFF)
-		return -1;
-	return 0;
+	ir0_spin_unlock_irqrestore(&rtc_lock, flags);
+	return status_b == 0xFF ? -ENODEV : 0;
+}
+
+/*
+ * The time as the registers hold it, if no update ran while it was read. An
+ * update announces itself (UIP) 244 us before it starts, and changes the
+ * seconds.
+ */
+static int rtc_try_read(rtc_time_t *time, uint8_t *status_b)
+{
+	unsigned long flags = ir0_spin_lock_irqsave(&rtc_lock);
+	int ok = 0;
+
+	if (!(rtc_read_register(RTC_STATUS_A) & RTC_STATUS_A_UIP))
+	{
+		rtc_read_raw(time);
+		*status_b = rtc_read_register(RTC_STATUS_B);
+		ok = !(rtc_read_register(RTC_STATUS_A) & RTC_STATUS_A_UIP) &&
+		     rtc_read_register(RTC_SECONDS) == time->second;
+	}
+	ir0_spin_unlock_irqrestore(&rtc_lock, flags);
+	return ok;
 }
 
 int rtc_read_time(rtc_time_t *time)
 {
-	rtc_time_t a;
-	rtc_time_t b;
 	uint8_t status_b;
-	int tries;
+	unsigned int spins;
 
 	if (!time)
-		return -1;
-
-	/*
-	 * Read twice after UIP clear; retry while the pair disagrees so we
-	 * never publish a torn update across register boundaries.
-	 */
-	for (tries = 0; tries < 10; tries++)
+		return -EINVAL;
+	for (spins = 0; spins < RTC_READ_SPINS; spins++)
 	{
-		rtc_wait_uip_clear();
-		rtc_read_raw(&a);
-		rtc_wait_uip_clear();
-		rtc_read_raw(&b);
-		if (a.second == b.second && a.minute == b.minute &&
-		    a.hour == b.hour && a.day == b.day && a.month == b.month &&
-		    a.year == b.year && a.century == b.century)
-			break;
+		if (rtc_try_read(time, &status_b))
+		{
+			rtc_apply_cmos_format(time, status_b);
+			return 0;
+		}
 	}
+	return -EIO;
+}
 
-	*time = b;
-	status_b = rtc_read_register(RTC_STATUS_B);
-	rtc_apply_cmos_format(time, status_b);
+int rtc_set_time(const rtc_time_t *time)
+{
+	rtc_time_t raw = *time;
+	unsigned long flags = ir0_spin_lock_irqsave(&rtc_lock);
+	uint8_t status_b = rtc_read_register(RTC_STATUS_B);
+
+	rtc_encode_cmos_format(&raw, status_b);
+	rtc_write_register(RTC_STATUS_B, status_b | RTC_STATUS_B_SET);
+	rtc_write_register(RTC_SECONDS, raw.second);
+	rtc_write_register(RTC_MINUTES, raw.minute);
+	rtc_write_register(RTC_HOURS, raw.hour);
+	rtc_write_register(RTC_DAY, raw.day);
+	rtc_write_register(RTC_MONTH, raw.month);
+	rtc_write_register(RTC_YEAR, (uint8_t)raw.year);
+	rtc_write_register(RTC_CENTURY, raw.century);
+	rtc_write_register(RTC_STATUS_B, status_b);
+	ir0_spin_unlock_irqrestore(&rtc_lock, flags);
 	return 0;
 }
-
-static uint8_t rtc_read_register(uint8_t reg)
-{
-	outb(RTC_ADDRESS_REG, reg);
-	return inb(RTC_DATA_REG);
-}
-

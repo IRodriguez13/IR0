@@ -16,6 +16,7 @@
 #include <ir0/early_clock.h>
 #include <ir0/ktm/klog.h>
 #include <ir0/oops.h>
+#include <ir0/errno.h>
 #include <ir0/rtc.h>
 #include <ir0/timekeeping.h>
 #include <stdint.h>
@@ -75,4 +76,11 @@ int rtc_read_time(rtc_time_t *time)
 {
 	rtc_unix_to_fields((time_t)(host_realtime_ns() / NSEC_PER_SEC), time);
 	return 0;
+}
+
+/* The host's clock is not the guest's to set. */
+int rtc_set_time(const rtc_time_t *time)
+{
+	(void)time;
+	return -EINVAL;
 }

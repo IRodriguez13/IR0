@@ -766,3 +766,4 @@ uaccess_sendmsg_fault_sends_nothing 43
 uaccess_wait4_bad_status_reaps 46
 vdso_clock_gettime_no_syscall 67
 x86_entry_clears_direction_flag 25
+fs_dev_rtc 42

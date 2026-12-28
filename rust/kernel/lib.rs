@@ -50,6 +50,7 @@ pub mod netlink;
 pub mod p9;
 pub mod pci;
 pub mod random;
+pub mod rtc;
 pub mod serial;
 #[cfg(ir0_net)]
 pub mod socket;
@@ -267,6 +268,10 @@ mod virtio_blk;
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/p9.rs"]
 mod virtio_p9;
+
+#[deny(unsafe_code)]
+#[path = "../../drivers/rtc/dev.rs"]
+mod rtc_dev;
 
 #[deny(unsafe_code)]
 #[path = "../../drivers/virtio/gpu.rs"]

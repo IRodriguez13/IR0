@@ -24,3 +24,5 @@
 #define RTC_STATUS_C    0x0C
 
 #define RTC_STATUS_A_UIP    0x80
+/* Status B: the clock does not update while its registers are written. */
+#define RTC_STATUS_B_SET    0x80

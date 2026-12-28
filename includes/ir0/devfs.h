@@ -62,6 +62,8 @@ int devfs_init(void);
 #define DEVFS_DYN_MAJOR 240u
 /* virtio-serial ports: a dynamic major on Linux, the last of these here. */
 #define VIRTIO_PORTS_MAJOR 254u
+/* /dev/rtc0, a dynamic major on Linux too. */
+#define RTC_DEV_MAJOR 253u
 /*
  * Mount devtmpfs on /dev, make a node for every registered device and
  * mount the tmpfs of POSIX shm on /dev/shm;
