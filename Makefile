@@ -266,6 +266,10 @@ ifeq ($(ARCH),arm64)
 CFLAGS += -mgeneral-regs-only
 else
 CFLAGS += -m64 -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2
+# IR0 does not turn CET on: no ENDBR64, and no NOTRACK jumps. That prefix is
+# the DS override too, and QEMU's TCG adds to them the base of the DS a
+# program loaded, which a CPU ignores in 64-bit code.
+CFLAGS += -fcf-protection=none
 endif
 NASMFLAGS = -f elf64 -I$(CURDIR)/
 
