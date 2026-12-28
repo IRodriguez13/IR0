@@ -38,6 +38,7 @@ drm_virtgpu_xfer 10
 drm_virtgpu_xfer3d 6
 drm_virtgpu_prime3d 8
 drm_virtgpu_sync_merge 8
+drm_virtgpu_capset_race 8
 epoll_close_drops_watch 13
 epoll_empty_set_waits 114
 epoll_exclusive_wakes_one 636

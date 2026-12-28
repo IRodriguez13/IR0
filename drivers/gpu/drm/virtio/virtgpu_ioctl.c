@@ -68,8 +68,6 @@ static int virtgpu_get_caps_ioctl(struct drm_file *file, void *data)
 	struct drm_virtgpu_get_caps *args = data;
 	uint32_t host_size = 0;
 	uint32_t copy_size;
-	uint32_t cached_size = 0;
-	const void *cached;
 	void *blob;
 	int idx;
 	int n;
@@ -85,42 +83,18 @@ static int virtgpu_get_caps_ioctl(struct drm_file *file, void *data)
 	if (idx < 0)
 		return -EINVAL;
 
-	copy_size = args->size < host_size ? args->size : host_size;
-	cached = virtgpu_capset_cached(idx, args->cap_set_ver, &cached_size);
-	if (cached)
-	{
-		if (copy_size > cached_size)
-			copy_size = cached_size;
-		if (copy_to_user((void *)(uintptr_t)args->addr, cached, copy_size) != 0)
-			return -EFAULT;
-		return 0;
-	}
-
 	blob = kmalloc(host_size);
 	if (!blob)
 		return -ENOMEM;
-	n = virtgpu_hw_get_capset(args->cap_set_id, args->cap_set_ver, blob, host_size);
-	if (n < 0)
+	n = virtgpu_capset_read(idx, args->cap_set_ver, blob);
+	if (n > 0)
 	{
-		kfree(blob);
-		return n;
+		copy_size = args->size < (uint32_t)n ? args->size : (uint32_t)n;
+		ret = copy_to_user((void *)(uintptr_t)args->addr, blob, copy_size) ?
+			-EFAULT : 0;
 	}
-	if (n == 0)
-	{
-		kfree(blob);
-		return -EIO;
-	}
-	ret = virtgpu_capset_store(idx, args->cap_set_ver, blob, (uint32_t)n);
-	if (ret < 0)
-	{
-		kfree(blob);
-		return ret;
-	}
-	if (copy_size > (uint32_t)n)
-		copy_size = (uint32_t)n;
-	ret = 0;
-	if (copy_to_user((void *)(uintptr_t)args->addr, blob, copy_size) != 0)
-		ret = -EFAULT;
+	else
+		ret = n;
 	kfree(blob);
 	return ret;
 }

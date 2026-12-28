@@ -2681,3 +2681,77 @@ int drm_virtgpu_sync_merge(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+#define CAPSET_RACE_MS 400
+
+/*
+ * GET_CAPS of VIRGL, version 1 or, with @turns, 0 and 1 in turns, which
+ * makes the kernel replace the blob it keeps: every one is @want. It
+ * goes over the edge of two pages that are not there yet, so the kernel
+ * sleeps or faults in the middle of its copy.
+ */
+static int virtgpu_capset_loop(long fd, const unsigned char *want, unsigned int size,
+			       unsigned int turns)
+{
+	struct drm_virtgpu_get_caps c = { 0 };
+	unsigned char *blob;
+	long end = rt_now_ms() + CAPSET_RACE_MS;
+	long pages = S6(SYS_mmap, 0, 8192, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (pages <= 0)
+		return 0;
+	blob = (unsigned char *)pages + 4096 - size / 2;
+	c.cap_set_id = VIRTGPU_DRM_CAPSET_VIRGL;
+	c.addr = (unsigned long)blob;
+	c.size = size;
+	while (rt_now_ms() < end)
+	{
+		c.cap_set_ver = turns ? c.cap_set_ver ^ 1 : 1;
+		if (S3(SYS_madvise, pages, 8192, MADV_DONTNEED) != 0 ||
+		    S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &c) != 0 ||
+		    !rt_memeq(blob, want, size))
+			return 0;
+	}
+	return S2(SYS_munmap, pages, 8192) == 0;
+}
+
+/*
+ * Processes that ask for different versions of one capset at once each get
+ * a whole blob: the kernel keeps the last one, and replacing it takes
+ * nothing from a request that is reading it.
+ */
+int drm_virtgpu_capset_race(void)
+{
+	unsigned char want[308];
+	struct drm_virtgpu_get_caps c = { 0 };
+	long pids[3];
+	int status;
+	int ok;
+	unsigned int i;
+	long fd = drm_open_virtio_3d();
+
+	if (fd == -ENOENT)
+		return CONF_TCONF;
+	CHECK(fd >= 0);
+	c.cap_set_id = VIRTGPU_DRM_CAPSET_VIRGL;
+	c.cap_set_ver = 1;
+	c.addr = (unsigned long)want;
+	c.size = sizeof(want);
+	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &c), 0);
+	for (i = 0; i < 3; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+			rt_exit(virtgpu_capset_loop(fd, want, sizeof(want), i == 0) ? 0 : 1);
+	}
+	ok = virtgpu_capset_loop(fd, want, sizeof(want), 0);
+	for (i = 0; i < 3; i++)
+	{
+		EXPECT(S4(SYS_wait4, pids[i], &status, 0, 0), pids[i]);
+		ok = ok && status == 0;
+	}
+	CHECK(ok);
+	EXPECT(S1(SYS_close, fd), 0);
+	return CONF_PASS;
+}

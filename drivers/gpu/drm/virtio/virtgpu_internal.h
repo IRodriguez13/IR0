@@ -12,9 +12,18 @@
 
 #include <stdint.h>
 
+/*
+ * virtgpu_capset_lookup - Index of the capset @id whose max_version is at
+ * least @version, and its size, or -1. Linux virtio_gpu_get_caps_ioctl().
+ */
 int virtgpu_capset_lookup(uint32_t id, uint32_t version, uint32_t *max_size);
-const void *virtgpu_capset_cached(int idx, uint32_t version, uint32_t *size);
-int virtgpu_capset_store(int idx, uint32_t version, const void *blob, uint32_t size);
+
+/*
+ * virtgpu_capset_read - Copy capset @idx as @version to @blob, which has room
+ * for its max_size. The host is asked only when the last answer was for
+ * another version. The byte count or -errno.
+ */
+int virtgpu_capset_read(int idx, uint32_t version, void *blob);
 
 /* Per open file (Linux virtio_gpu_fpriv). Lives in drm_file.driver_priv. */
 struct virtgpu_fpriv

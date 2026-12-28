@@ -36,6 +36,7 @@ drm_virtgpu_xfer TCONF  # hosted has no GPU
 drm_virtgpu_xfer3d TCONF  # hosted has no GPU
 drm_virtgpu_prime3d TCONF  # hosted has no GPU
 drm_virtgpu_sync_merge TCONF  # hosted has no GPU
+drm_virtgpu_capset_race TCONF  # hosted has no GPU
 drm_bochs_vga TCONF  # hosted has no GPU
 drm_bochs_flush_rate TCONF  # hosted has no GPU
 fs_sys_class_device_links TCONF  # hosted has no framebuffer

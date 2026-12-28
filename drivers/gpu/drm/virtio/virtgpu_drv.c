@@ -16,6 +16,7 @@
 #include <ir0/drm/virtgpu.h>
 #include <ir0/errno.h>
 #include <ir0/kmem.h>
+#include <ir0/mutex.h>
 #include <string.h>
 
 /* Linux virtgpu_drv.h: capability ids are 1..63. */
@@ -31,13 +32,16 @@ struct virtgpu_capset
 	uint32_t max_size;
 	uint32_t cached_version;
 	uint32_t cached_size;
-	uint8_t *blob;
+	uint8_t *blob;		/* max_size bytes, made by the first request */
 };
 
 static int virtgpu_virgl;
 static uint32_t virtgpu_ncapsets;
 static uint32_t virtgpu_capset_mask;
+/* Filled by probe; after that only the cached_* fields and blob change. */
 static struct virtgpu_capset virtgpu_capsets[VIRTGPU_MAX_CAPSETS];
+/* The cached blobs. Held while the host answers, so one request asks it. */
+static DEFINE_MUTEX(virtgpu_capset_lock);
 
 void virtgpu_set_virgl(int has_virgl)
 {
@@ -81,10 +85,6 @@ uint32_t virtgpu_capset_id_mask(void)
 	return virtgpu_capset_mask;
 }
 
-/*
- * virtgpu_capset_lookup - Index of the capset @id whose max_version is at
- * least @version, or -1. Linux virtio_gpu_get_caps_ioctl().
- */
 int virtgpu_capset_lookup(uint32_t id, uint32_t version, uint32_t *max_size)
 {
 	uint32_t i;
@@ -94,53 +94,38 @@ int virtgpu_capset_lookup(uint32_t id, uint32_t version, uint32_t *max_size)
 		if (virtgpu_capsets[i].id == id &&
 		    virtgpu_capsets[i].max_version >= version)
 		{
-			if (max_size)
-				*max_size = virtgpu_capsets[i].max_size;
+			*max_size = virtgpu_capsets[i].max_size;
 			return (int)i;
 		}
 	}
 	return -1;
 }
 
-/*
- * virtgpu_capset_cached - Kernel pointer of the cached blob for (@id,
- * @version), or NULL. @size receives the cached length.
- */
-const void *virtgpu_capset_cached(int idx, uint32_t version, uint32_t *size)
+int virtgpu_capset_read(int idx, uint32_t version, void *blob)
 {
-	struct virtgpu_capset *c;
+	struct virtgpu_capset *c = &virtgpu_capsets[idx];
+	int n;
 
-	if (idx < 0 || (uint32_t)idx >= virtgpu_ncapsets)
-		return NULL;
-	c = &virtgpu_capsets[idx];
-	if (!c->blob || c->cached_version != version)
-		return NULL;
-	if (size)
-		*size = c->cached_size;
-	return c->blob;
-}
-
-/*
- * virtgpu_capset_store - Keep @blob of @size bytes as the cache of capset
- * @idx version @version. Replaces a previous cache of that slot.
- */
-int virtgpu_capset_store(int idx, uint32_t version, const void *blob, uint32_t size)
-{
-	struct virtgpu_capset *c;
-	uint8_t *copy;
-
-	if (idx < 0 || (uint32_t)idx >= virtgpu_ncapsets || !blob || size == 0)
-		return -EINVAL;
-	c = &virtgpu_capsets[idx];
-	copy = kmalloc(size);
-	if (!copy)
-		return -ENOMEM;
-	memcpy(copy, blob, size);
-	kfree(c->blob);
-	c->blob = copy;
-	c->cached_version = version;
-	c->cached_size = size;
-	return 0;
+	mutex_lock(&virtgpu_capset_lock);
+	if (c->cached_size == 0 || c->cached_version != version)
+	{
+		c->cached_size = 0;
+		if (!c->blob)
+			c->blob = kmalloc(c->max_size);
+		n = c->blob ? virtgpu_hw_get_capset(c->id, version, c->blob,
+						    c->max_size) : -ENOMEM;
+		if (n <= 0)
+		{
+			mutex_unlock(&virtgpu_capset_lock);
+			return n ? n : -EIO;
+		}
+		c->cached_version = version;
+		c->cached_size = (uint32_t)n;
+	}
+	n = (int)c->cached_size;
+	memcpy(blob, c->blob, c->cached_size);
+	mutex_unlock(&virtgpu_capset_lock);
+	return n;
 }
 
 /* Linux ida: context ids start at 1 and are not reused in this step. */
