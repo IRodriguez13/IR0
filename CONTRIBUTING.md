@@ -1,120 +1,89 @@
-# Contribuir a IR0
+# Contributing to IR0
 
-Guía corta para producir un cambio aceptable. El camino oficial de primer boot
-está en el [README](README.md) y en [SETUP.md](SETUP.md).
+Thank you for helping. The [good first issues](https://github.com/IRodriguez13/IR0/labels/good%20first%20issue)
+are small and say where to look. For anything larger, or a change to what
+programs see of the kernel, open an issue before you write the code.
 
-## 1. Arranque del entorno
+En español: [CONTRIBUTING.es.md](CONTRIBUTING.es.md).
 
-```bash
-make onboard                      # check-env + build + test-fast (x86-64)
-make check-env                    # diagnóstico del host
-make check-env PROFILE=hub-rpi4   # toolchain ARM64
-make defconfig && make ir0 && make run
-make sync-mandocs && make man TOPIC=boot
-```
+## From the first clone to the merge
 
-`make onboard` es el atajo para el primer build: valida el host, respeta un
-`.config` existente (o escribe el default), construye `kernel-x64.iso` y corre
-los gates rápidos. No sobrescribe configuración; usá `make defconfig` para
-resetearla a propósito.
+1. Fork the repository on GitHub and clone your fork.
+2. Make a branch from `dev`, with one subject in it:
 
-`check-env` diagnostica el host (required / optional /
-unsupported_version / present_but_unusable) con hints de paquete por distro.
-No tratan `command -v` como prueba suficiente.
+   ```bash
+   git remote add upstream https://github.com/IRodriguez13/IR0.git
+   git fetch upstream
+   git switch -c fix/short-name upstream/dev
+   ```
 
-`make run` solo lanza un artefacto ya compilado; no compila ni toca ISD.
+3. Build, change, and test (below).
+4. Open the pull request **against `dev`, never `master`**. GitHub offers
+   `master` first: change the base branch.
+5. The maintainer reviews it, runs the long tests and merges it into `dev`.
+   `master` is updated from `dev` by the maintainer alone.
 
-## 2. Estilo
+A pull request may be a draft: open one early if you want an opinion.
 
-- C del kernel: Allman braces; cabecera IR0 + SPDX (ver
-  `Documentation/ai_driven_dev/rules/`).
-- APIs públicas vía `#include <ir0/…>` — no acoplar `fs/`/`mm/` a `drivers/`.
-- Diff mínimo: resolver el requerimiento; sin refactors de paso.
-- Sin stubs que finjan éxito (`return 0` en APIs reales). Preferir `-ENOSYS` /
-  error honesto.
-- Comentarios solo para lógica no obvia o techos intencionales.
-
-## 3. Tests requeridos
-
-Antes de pedir review:
+## Build and test
 
 ```bash
-make ctr                          # kernel + arch-guard + matrix-min + host tests → CTR_OK
-make agent-fast                   # ctr + ktest en QEMU
-make test SUITE=ktest             # suite puntual del catálogo
+make onboard      # checks this machine, builds the kernel, runs the quick tests
+make run          # starts it in QEMU
+make ctr          # before every pull request: ends with CTR_OK
 ```
 
-`ctr` es el gate rápido de merge. `agent-fast` añade la batería ktest dentro de
-QEMU. Para cambios de arquitectura o configuración, corré además:
+`make check-env` says which packages are missing. `make agent-fast` adds the
+tests that run inside the kernel, in QEMU; run it too if you changed C or Rust
+code and can. [SETUP.md](SETUP.md) has the details.
 
-```bash
-make -s kernel-x64.bin
-make -s arch-guard
-make -s build-matrix-min
-make -s -C tests/host run
-```
+- A bug fix comes with a test that fails without it and passes with it.
+- Say in the pull request what you ran, and what you could not test. "I have
+  no arm64 machine" is a fine answer; the maintainer will run it.
 
-El catálogo (`make test SUITE=list`) solo lista targets que existen. `make test` abre
-la TUI interactiva.
+## Commits
 
-## 4. Formato del commit
+You are the author of your commits, and you sign them off with your own name:
+`git commit -s`. The `Signed-off-by:` line says that you wrote the change, or
+may pass it on, under the licence of the project
+([Developer Certificate of Origin](https://developercertificate.org/)).
 
-Español, oraciones completas, foco en el *por qué*. Siempre `-s` (DCO):
+Messages are in English: what was wrong or missing, then how it is now.
 
 ```text
-feat(ámbito): resumen breve
+fix(tty): drop OSC sequences on the text console
 
-Qué problema resuelve y enfoque.
+Programs that print links left "]8;;file:///" on the screen: the parser knew
+ESC [ and not ESC ]. It now reads up to BEL or ESC \ and drops it, as Linux.
 
-Cambios funcionales:
-- …
-
-Tests:
-- make ctr → CTR_OK
-- make agent-fast → ktest OK
-
-Signed-off-by: Iván Ezequiel Rodriguez <ivanrwcm25@gmail.com>
+Reported-by: Someone Else <someone@example.org>
+Signed-off-by: Your Name <you@example.org>
 ```
 
-Tipos: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `perf`.
-Sin ningún `Co-authored-by:` (ni del agente, ni del mantenedor como
-co-autor). Author y Committer: Iván Ezequiel Rodriguez
-`<ivanrwcm25@gmail.com>`. Los agentes de la nube deben usar
-`python3 scripts/ir0_git_commit.py` (o `git commit-tree`) y no publicar
-si un hook inyectó trailers.
+The first line starts with `feat`, `fix`, `perf`, `refactor`, `test`, `docs`,
+`build` or `chore`, and the part of the kernel.
 
-## 5. Parche
+Give credit with the trailers of Linux, when the person agrees to be named:
+`Suggested-by:`, `Reported-by:`, `Tested-by:`, `Reviewed-by:`. `Fixes:` names
+the commit that brought the bug. If a tool helped you write the change, no
+trailer is needed: whoever signs it off has read it and answers for it.
 
-1. Rama desde `dev` (o la rama que indique el mantenedor).
-2. Un tema por PR; Makefile raíz fino — recetas nuevas en `scripts/make/*.mk`
-   con `-include` explícito.
-3. No añadir descargas de red en el build por defecto.
-4. Documentación técnica en inglés bajo `Documentation/`; español en
-   `Documentation/esp/` si se pide. Mandocs: `Documentation/mandocs/{en,esp}/`
-   luego `make sync-mandocs`.
+## Code
 
-## 6. Reporte de resultados
+- Only what the change needs, with no other cleanup in the same commit.
+- C has Allman braces and tabs; follow the file you are in. Comments say why,
+  not what.
+- IR0 follows the system call interface of Linux. If Linux does something
+  else, it is a bug in IR0: do not work around it in the program.
+- Nothing pretends to work. What is missing returns the error Linux gives.
+- Code for one processor stays under `arch/`; the rest does not know which one
+  it runs on. `make arch-guard` checks it.
+- New drivers in Rust are welcome, without `unsafe`.
 
-Incluí en el PR o mensaje:
+`Documentation/ai_driven_dev/rules/` has the full rules, for when a review
+mentions one.
 
-```text
-CTR_OK
-Subsystem: mm
-Tests: make ctr / make agent-fast → passed
-Patch formatting: OK
-```
+## Questions
 
-Comandos exactos corridos (no “compila en el IDE”). Si una suite se salta
-(p. ej. sin `qemu-system-aarch64`), decilo.
-
-## Principios de entrada (qué copiamos de kernels de producción)
-
-- Superficie de entrada estable (`check-env` → `defconfig` → `ir0` → `run`).
-- Ayuda descubrible: `make help`, `help-docs`.
-- Perfiles explícitos y configuraciones reproducibles (`setup/configs/*.defconfig`).
-- Docs versionadas junto al código; diagnósticos accionables.
-- Targets pequeños y composables; sin magia de red en el build.
-- Diferencia clara entre camino **Supported** y experimento (lab UART, stub).
-
-Preguntas de alcance o ABI: abrir issue / hablar con el mantenedor antes de
-agrandar superficie.
+Ask in the issue, or open one. A step of this guide that did not work is a bug
+too: [tell us](https://github.com/IRodriguez13/IR0/issues/67).
