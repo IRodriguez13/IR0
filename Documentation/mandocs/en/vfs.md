@@ -263,7 +263,7 @@ Common failures:
 |---------|----------------|
 | `-ENODEV` on VFS path | No mount covers prefix; root mount failed |
 | `-ENOENT` on `/dev/x` | Node not registered in devfs |
-| `-EACCES` on create | Parent lacks write or search (`may_create`) or traverse check failed |
+| `-EACCES` on create | Parent lacks write or search (`vfs_name_may_make`) or traverse check failed |
 | `-EACCES` / `-EPERM` on unlink, rmdir, rename | Parent lacks write or search (`may_delete`); `-EPERM`: sticky parent, caller owns neither the victim nor the parent |
 | `-EINVAL` on open | Linux flags not translated before VFS |
 

@@ -89,23 +89,11 @@ void propagate_umount(struct vfs_mount *parent, const char *mountpoint,
 int vfs_path_in_fs(const char *path, char *out, size_t size);
 
 /* Backend calls under the fs-op lock, on the backend path (vfs.c). */
-/*
- * vfs_truncate() without its last step, which wants no fs-op lock: the caller
- * passes @inode, which comes with a reference, to filemap_unmap_truncated()
- * and drops it.
- */
-int vfs_truncate_file(const char *path, size_t length, struct inode **inode);
-/* Make the name @path, of the type in @mode; the caller did the checks. */
-int vfs_make(const char *path, mode_t mode, dev_t rdev, const char *target);
 /* Change what @ia names of the file @path, a symlink itself, and say so. */
 int vfs_setattr(const char *path, const struct iattr *ia);
 
 /* Path helpers (vfs.c). */
 int vfs_validate_path(const char *path);
-int vfs_parent_dir(const char *path, char *out, size_t out_sz);
-/* Linux inode_init_owner() for the entry just created at @path. */
-int vfs_init_owner(const char *path);
-int vfs_lookup_parent(const char *path, char *out, size_t out_sz);
 
 /*
  * Path walk (Linux fs/namei.c), vfs_namei.c. vfs_path_walk() resolves the
@@ -125,6 +113,15 @@ int vfs_lookup_parent(const char *path, char *out, size_t out_sz);
 struct dentry;
 struct nd_walk;
 
+/* What a name ends in (Linux LAST_*): a component, or no name of its own. */
+enum last_type
+{
+	LAST_NORM,
+	LAST_ROOT,
+	LAST_DOT,
+	LAST_DOTDOT,
+};
+
 struct nameidata
 {
 	/*
@@ -133,13 +130,14 @@ struct nameidata
 	 * NULL when the walk could not allocate it.
 	 */
 	char *path;
-	/* LOOKUP_PARENT: the last component, "" for "/". */
+	/* LOOKUP_PARENT: the last component, "" unless last_type is LAST_NORM. */
 	char last[VFS_NAME_MAX + 1];
 	/*
 	 * The result with a reference: the file (NULL when it does not
 	 * exist), or with LOOKUP_PARENT its directory.
 	 */
 	struct dentry *dentry;
+	enum last_type last_type;
 	/* Walk state. */
 	unsigned int flags;
 	unsigned int links;
@@ -152,8 +150,42 @@ int vfs_path_walk(const char *path, unsigned int flags, struct nameidata *nd);
 void vfs_path_release(struct nameidata *nd);
 /* nd->path joined with nd->last (the full resolved name) into @out. */
 int vfs_path_join_last(const struct nameidata *nd, char *out, size_t out_sz);
-/* Forget the cached name @path: it was created, removed or renamed. */
-void vfs_dcache_invalidate(const char *path);
+
+/*
+ * A name of a directory and what it refers to, found in one walk; every
+ * operation that makes, removes or moves a name starts here.
+ */
+struct vfs_name
+{
+	struct nameidata nd;	/* LOOKUP_PARENT: the directory */
+	struct dentry *dentry;	/* what is there; no d_inode: the name is free */
+	const char *path;	/* the whole resolved name, in nd's buffers */
+	int mounted;		/* a mount covers it */
+	int slash;		/* written "name/": a directory is meant */
+};
+
+/*
+ * Find @path, a last symlink not followed. With LOOKUP_PERM in @flags it
+ * takes search permission. 0 for a free name too; give back what it returns,
+ * errors included, with vfs_name_put().
+ */
+int vfs_name_get(const char *path, unsigned int flags, struct vfs_name *n);
+void vfs_name_put(struct vfs_name *n);
+/* May the caller make @n (Linux filename_create(), may_create())? */
+int vfs_name_may_make(const struct vfs_name *n);
+/*
+ * Make @n, of the type and permissions in @mode, a symlink to @target or the
+ * node @rdev; the caller did the checks. @n then refers to the new file.
+ */
+int vfs_name_make(struct vfs_name *n, mode_t mode, dev_t rdev, const char *target);
+/* The new @n takes after its directory (Linux inode_init_owner()). */
+int vfs_name_init_owner(const struct vfs_name *n);
+/*
+ * Cut the file @inode, called @path, at @length; the caller did the checks.
+ * Pages mapped past the end stay: the caller drops the fs-op lock and calls
+ * filemap_unmap_truncated().
+ */
+int vfs_truncate_inode(const char *path, struct inode *inode, size_t length);
 
 /*
  * The filesystem types built into this kernel, NULL-terminated, in

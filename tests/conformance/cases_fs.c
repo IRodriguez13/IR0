@@ -3865,3 +3865,24 @@ int fs_stat_link_needs_search(void)
 	EXPECT(status, 0);
 	return CONF_PASS;
 }
+
+/* A mount point is in use, and "." and ".." are no names (Linux do_rmdir()). */
+int fs_rmdir_what_is_no_name(void)
+{
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d", 0755), 0);
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "d/e", 0755), 0);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "d/e/.", AT_REMOVEDIR), EINVAL);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "d/e/..", AT_REMOVEDIR), ENOTEMPTY);
+	EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "/", AT_REMOVEDIR), EBUSY);
+	EXPECT_ERR(S3(SYS_mkdirat, AT_FDCWD, "d/e/.", 0755), EEXIST);
+	EXPECT_ERR(S4(SYS_mknodat, AT_FDCWD, "d/f/", S_IFREG | 0644, 0), ENOENT);
+	if (S5(SYS_mount, "none", "d/e", "tmpfs", 0, 0) == 0)
+	{
+		EXPECT_ERR(S3(SYS_unlinkat, AT_FDCWD, "d/e", AT_REMOVEDIR), EBUSY);
+		EXPECT_ERR(S4(SYS_renameat, AT_FDCWD, "d/e", AT_FDCWD, "d/g"), EBUSY);
+		EXPECT(S2(SYS_umount2, "d/e", 0), 0);
+	}
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "d/e/", AT_REMOVEDIR), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "d", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}

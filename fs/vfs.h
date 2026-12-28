@@ -396,7 +396,7 @@ int vfs_symlink(const char *target, const char *linkpath);
 /*
  * mknod(2) of a regular file, FIFO, socket or device node @path: @mode
  * holds the type and the permissions, the umask already applied. EEXIST,
- * may_create() errors, EROFS, or EPERM when the filesystem stores no
+ * those of the directory, EROFS, or EPERM when the filesystem stores no
  * such node.
  */
 int vfs_mknod(const char *path, mode_t mode, dev_t rdev);
@@ -440,13 +440,6 @@ int vfs_map_swap_extents(const char *path, struct ir0_swap_extents *out,
 			 dev_t *dev);
 
 /*
- * Linux may_create(): may the current task add the name @path? 0, -EACCES
- * (no write and search on the parent or no search on the way there) or
- * the lookup error of the parent. Callers check EEXIST first. Used by
- * mkdir, link, symlink, mknod and open(O_CREAT) of a new file.
- */
-int may_create(const char *path);
-/*
  * Linux inode_permission() after the lookup: may @cred access the file
  * @path names (its last symlink not followed) for @access (ACCESS_*
  * bits; 0 only checks that it exists)? 0, -EACCES or the lookup error.
@@ -455,15 +448,6 @@ struct ir0_task_cred;
 int vfs_permission(const char *path, int access,
                    const struct ir0_task_cred *cred);
 
-/*
- * Linux may_delete(): may the current task remove the name @path that
- * refers to @victim? 0, -EACCES (no write and search on the parent or on
- * the way there), -EPERM (sticky parent), -ENOTDIR/-EISDIR (@victim does
- * not match @isdir) or the lookup error. The VFS calls it for unlink,
- * rmdir and rename; in-memory nodes (named FIFOs, sockets, device nodes,
- * symlinks) call it before they drop a name.
- */
-int may_delete(const char *path, const stat_t *victim, bool isdir);
 
 /*
  * Open the program @path for execve(2) (Linux do_open_execat()): a regular

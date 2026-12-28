@@ -368,27 +368,13 @@ int64_t sys_fdatasync(int fd)
 
 int64_t sys_mkdir(const char *pathname, mode_t mode)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
-
-  if (!process_get_current())
-    return -ESRCH;
-  if (!pathname)
-    return -EFAULT;
-
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return vfs_mkdir(resolved, (int)mode);
+  return sys_mkdirat(IR0_AT_FDCWD, pathname, mode);
 }
 
 int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
+  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!name)
     return -ENOMEM;
   int rc;
 
@@ -397,11 +383,11 @@ int64_t sys_mkdirat(int dirfd, const char *pathname, mode_t mode)
   if (!pathname)
     return -EFAULT;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+  rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-  return vfs_mkdir(resolved, (int)mode);
+  return vfs_mkdir(name, (int)mode);
 }
 
 /* Linux: chmod(2) is fchmodat(AT_FDCWD), the last symlink followed. */
@@ -532,26 +518,7 @@ int64_t sys_link(const char *oldpath, const char *newpath)
  */
 int64_t sys_rename(const char *oldpath, const char *newpath)
 {
-  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!old_resolved)
-    return -ENOMEM;
-  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!new_resolved)
-    return -ENOMEM;
-  int rc;
-
-  if (!process_get_current() || !oldpath || !newpath)
-    return -EFAULT;
-
-  rc = ir0_resolve_user_path(oldpath, old_resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  rc = ir0_resolve_user_path(newpath, new_resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return vfs_rename(old_resolved, new_resolved);
+  return sys_renameat(IR0_AT_FDCWD, oldpath, IR0_AT_FDCWD, newpath);
 }
 
 /**
@@ -651,19 +618,7 @@ int64_t sys_faccessat(int dirfd, const char *pathname, int mode)
  */
 int64_t sys_rmdir(const char *pathname)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
-
-  if (!process_get_current() || !pathname)
-    return -EFAULT;
-
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return vfs_rmdir(resolved);
+  return sys_unlinkat(IR0_AT_FDCWD, pathname, AT_REMOVEDIR);
 }
 
 /*

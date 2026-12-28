@@ -69,7 +69,7 @@ static int xattr_may_write(const char *path, const char *name)
 	if (!strncmp(name, XATTR_TRUSTED_PREFIX, XATTR_TRUSTED_PREFIX_LEN))
 		return capable(CAP_SYS_ADMIN) ? 0 : -EPERM;
 	if (!inode_owner_or_capable(cred, st.st_uid) &&
-	    inode_permission(path, cred, &st, ACCESS_WRITE) != 0)
+	    vfs_permission(path, ACCESS_WRITE, cred) != 0)
 		return -EACCES;
 	return 0;
 }
@@ -77,8 +77,6 @@ static int xattr_may_write(const char *path, const char *name)
 static int xattr_may_read(const char *path, const char *name)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
-	stat_t st;
-	int ret;
 
 	if (!cred)
 		return -ESRCH;
@@ -87,10 +85,7 @@ static int xattr_may_read(const char *path, const char *name)
 		return 0;
 	if (!strncmp(name, XATTR_TRUSTED_PREFIX, XATTR_TRUSTED_PREFIX_LEN))
 		return capable(CAP_SYS_ADMIN) ? 0 : -ENODATA;
-	ret = vfs_stat(path, &st);
-	if (ret != 0)
-		return ret;
-	return inode_permission(path, cred, &st, ACCESS_READ);
+	return vfs_permission(path, ACCESS_READ, cred);
 }
 
 ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
@@ -189,7 +184,6 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 {
 	const struct ir0_task_cred *cred = ir0_current_cred();
 	struct inode *inode;
-	stat_t st;
 	char *klist = NULL;
 	ssize_t n;
 	int ret;
@@ -198,10 +192,7 @@ static int64_t do_listxattr_path(const char *path, char *ulist, size_t size)
 		return -ESRCH;
 	if (size > XATTR_LIST_MAX)
 		return -E2BIG;
-	ret = vfs_stat(path, &st);
-	if (ret != 0)
-		return ret;
-	ret = inode_permission(path, cred, &st, ACCESS_READ);
+	ret = vfs_permission(path, ACCESS_READ, cred);
 	if (ret != 0)
 		return ret;
 	if (size)

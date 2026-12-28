@@ -74,13 +74,12 @@ static int64_t do_readlinkat(int dirfd, const char *pathname, char *buf,
 static int64_t do_symlinkat(const char *target, int linkdirfd,
                             const char *linkpath)
 {
-  char *link_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!link_resolved)
+  char *link_name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!link_name)
     return -ENOMEM;
   char *target_copy __free(kfree) = kmalloc(VFS_PATH_MAX);
   if (!target_copy)
     return -ENOMEM;
-  stat_t st;
   long len;
   int rc;
 
@@ -90,14 +89,12 @@ static int64_t do_symlinkat(const char *target, int linkdirfd,
   if (len < 0)
     return (int)len;
 
-  rc = ir0_resolve_path_at(linkdirfd, linkpath, link_resolved,
+  rc = ir0_user_name_at(linkdirfd, linkpath, link_name,
                            VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-  if (vfs_stat(link_resolved, &st) == 0)
-    return -EEXIST;
-  return vfs_symlink(target_copy, link_resolved);
+  return vfs_symlink(target_copy, link_name);
 }
 
 /* fstat(2) into a kernel stat_t. */
@@ -349,8 +346,8 @@ int64_t sys_statx(int dirfd, const char *pathname, int flags,
 
 int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
+  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!name)
     return -ENOMEM;
   int rc;
 
@@ -359,40 +356,40 @@ int64_t sys_unlinkat(int dirfd, const char *pathname, int flags)
   if (flags & ~AT_REMOVEDIR)
     return -EINVAL;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+  rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
   /* rmdir(2): only an empty directory goes; never the tree under it. */
   if (flags & AT_REMOVEDIR)
-    return vfs_rmdir(resolved);
+    return vfs_rmdir(name);
 
   /* unlink(2) of a directory is EISDIR; only rmdir removes one. */
-  return vfs_unlink(resolved);
+  return vfs_unlink(name);
 }
 
 int64_t sys_renameat(int olddirfd, const char *oldpath,
                      int newdirfd, const char *newpath)
 {
-  char *old_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!old_resolved)
+  char *old_name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!old_name)
     return -ENOMEM;
-  char *new_resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!new_resolved)
+  char *new_name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!new_name)
     return -ENOMEM;
   int rc;
 
   if (!process_get_current() || !oldpath || !newpath)
     return -EFAULT;
 
-  rc = ir0_resolve_path_at(olddirfd, oldpath, old_resolved, VFS_PATH_MAX);
+  rc = ir0_user_name_at(olddirfd, oldpath, old_name, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
-  rc = ir0_resolve_path_at(newdirfd, newpath, new_resolved, VFS_PATH_MAX);
+  rc = ir0_user_name_at(newdirfd, newpath, new_name, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-  return vfs_rename(old_resolved, new_resolved);
+  return vfs_rename(old_name, new_name);
 }
 
 int64_t sys_readlink(const char *pathname, char *buf, size_t bufsiz)

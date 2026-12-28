@@ -201,7 +201,6 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
   struct file *target __free(fput) = NULL;
   devfs_node_t *node;
   struct file *f;
-  stat_t st;
   pid_t pid;
   int fd;
   int n;
@@ -267,8 +266,7 @@ static int64_t open_proc_fd_link(const char *path, int ir0_flags)
 
     /* The permissions of the device node, as open(2) of /dev checks. */
     snprintf(dpath, VFS_PATH_MAX, "/dev/%s", node->entry.name);
-    if (vfs_stat(dpath, &st) == 0 &&
-        inode_permission(dpath, ir0_current_cred(), &st, open_access_mask(ir0_flags)) != 0)
+    if (vfs_permission(dpath, open_access_mask(ir0_flags), ir0_current_cred()) == -EACCES)
       return -EACCES;
     return open_devfs_node_fd(dpath, node, ir0_flags);
   }
@@ -431,7 +429,7 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
       if (drc == 0 && S_ISSOCK(sst.st_mode))
         drc = -ENXIO;
       if (drc == 0)
-        drc = inode_permission(path_to_use, ir0_current_cred(), &sst,
+        drc = inode_permission(node, ir0_current_cred(), &sst,
                                open_access_mask(ir0_flags));
       if (drc == 0 && node->i_sb->io_op->open_fd)
       {
@@ -645,12 +643,12 @@ static int64_t mknod_type(unsigned int mode)
 }
 
 /*
- * mknodat(2) on a resolved path (Linux do_mknodat()): the umask applies,
+ * mknodat(2) of the global name @name (Linux do_mknodat()): the umask applies,
  * and a device node needs CAP_MKNOD. The node keeps
  * only its (major,minor): open() finds the driver, ENXIO when none.
  * A regular file ignores @dev (Linux vfs_create()).
  */
-static int64_t mknod_resolved(const char *resolved, unsigned int mode,
+static int64_t mknod_name(const char *name, unsigned int mode,
                               unsigned int dev)
 {
   const struct ir0_task_cred *cred = ir0_current_cred();
@@ -665,38 +663,19 @@ static int64_t mknod_resolved(const char *resolved, unsigned int mode,
     return -EPERM;
   if (type == S_IFIFO || type == S_IFSOCK || type == S_IFREG)
     dev = 0;
-  return vfs_mknod(resolved, type | perm, (dev_t)dev);
+  return vfs_mknod(name, type | perm, (dev_t)dev);
 }
 
 int64_t sys_mknod(const char *pathname, unsigned int mode, unsigned int dev)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
-    return -ENOMEM;
-  int rc;
-
-  if (!process_get_current() || !pathname)
-    return -EFAULT;
-
-  rc = (int)mknod_type(mode);
-  if (rc != 0)
-    return rc;
-
-  if ((mode & S_IFMT) == S_IFIFO && dev != 0)
-    return -EINVAL;
-
-  rc = ir0_resolve_user_path(pathname, resolved, VFS_PATH_MAX);
-  if (rc != 0)
-    return rc;
-
-  return mknod_resolved(resolved, mode, dev);
+  return sys_mknodat(IR0_AT_FDCWD, pathname, mode, dev);
 }
 
 int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
 		    unsigned int dev)
 {
-  char *resolved __free(kfree) = kmalloc(VFS_PATH_MAX);
-  if (!resolved)
+  char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
+  if (!name)
     return -ENOMEM;
   int rc;
 
@@ -710,9 +689,9 @@ int64_t sys_mknodat(int dirfd, const char *pathname, unsigned int mode,
   if ((mode & S_IFMT) == S_IFIFO && dev != 0)
     return -EINVAL;
 
-  rc = ir0_resolve_path_at(dirfd, pathname, resolved, VFS_PATH_MAX);
+  rc = ir0_user_name_at(dirfd, pathname, name, VFS_PATH_MAX);
   if (rc != 0)
     return rc;
 
-  return mknod_resolved(resolved, mode, dev);
+  return mknod_name(name, mode, dev);
 }

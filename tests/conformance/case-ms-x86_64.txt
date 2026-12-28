@@ -778,3 +778,4 @@ mm_oom_score_counts_swap 600
 smp_fs_scale 6000
 mm_cache_uses_free_ram 1500
 fs_stat_link_needs_search 100
+fs_rmdir_what_is_no_name 100

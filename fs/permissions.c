@@ -13,6 +13,7 @@
 
 #include <ir0/capability.h>
 #include <ir0/cred.h>
+#include <ir0/inode.h>
 #include <ir0/kmem.h>
 #include <ir0/posix_acl.h>
 #include <fs/vfs.h>
@@ -104,32 +105,27 @@ int generic_permission(const struct ir0_task_cred *cred, const stat_t *st,
     return -EACCES;
 }
 
-int inode_permission(const char *path, const struct ir0_task_cred *cred,
+int inode_permission(struct inode *inode, const struct ir0_task_cred *cred,
 		     const stat_t *st, int mask)
 {
 	void *acl;
 	ssize_t n;
 	int ret;
 
-	if (!path)
+	/* Few files have an ACL: ask before making room for one. */
+	n = inode_getxattr(inode, XATTR_NAME_POSIX_ACL_ACCESS, NULL, 0);
+	if (n == -ENODATA || n == -EOPNOTSUPP || n == -ENOSYS)
 		return generic_permission(cred, st, mask);
+	if (n < 0)
+		return (int)n;
 	acl = kmalloc(XATTR_SIZE_MAX);
 	if (!acl)
 		return -ENOMEM;
-	n = vfs_getxattr_kernel(path, XATTR_NAME_POSIX_ACL_ACCESS, acl,
-				XATTR_SIZE_MAX);
-	if (n == -ENODATA || n == -EOPNOTSUPP || n == -ENOSYS)
-	{
-		kfree(acl);
-		return generic_permission(cred, st, mask);
-	}
-	if (n < 0)
-	{
-		kfree(acl);
-		return (int)n;
-	}
-	ret = posix_acl_permission(cred, st, acl, (size_t)n, mask);
+	n = inode_getxattr(inode, XATTR_NAME_POSIX_ACL_ACCESS, acl, XATTR_SIZE_MAX);
+	ret = n < 0 ? (int)n : posix_acl_permission(cred, st, acl, (size_t)n, mask);
 	kfree(acl);
+	if (n < 0 && n != -ENODATA)
+		return ret;
 	if (ret == 0)
 		return 0;
 	/* Linux inode_permission(): CAP_DAC_OVERRIDE still applies. */

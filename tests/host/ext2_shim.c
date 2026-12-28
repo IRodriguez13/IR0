@@ -30,10 +30,10 @@
  * asks the VFS for an access ACL; this host test has no xattr store, so
  * there is never one and the check stays on the mode bits.
  */
-ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
+ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 			    size_t size)
 {
-	(void)path;
+	(void)inode;
 	(void)name;
 	(void)value;
 	(void)size;

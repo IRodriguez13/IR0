@@ -616,6 +616,7 @@ CONF_CASE(dir_d_ino)
 CONF_CASE(fs_detached_freed)
 CONF_CASE(fs_bind_file)
 CONF_CASE(fs_stat_link_needs_search)
+CONF_CASE(fs_rmdir_what_is_no_name)
 CONF_CASE(netns_bind)
 /*
  * Last: memory pressure evicts caches system-wide, and the cases after

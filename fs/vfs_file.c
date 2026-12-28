@@ -66,32 +66,23 @@ void vfs_allow_write(struct vfs_file *f)
 	f->write_access = 0;
 }
 
-/*
- * Pin the inode of the regular file @path opens (Linux do_dentry_open()
- * takes the inode from the dentry). The walk and the reference share one
- * fs-op critical section, so no unlink frees the file in between.
- */
-static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
+/* @f is an open of @inode, which it holds if it is a regular file. */
+static int vfs_file_bind_inode(struct inode *inode, struct vfs_file *f)
 {
-    const struct inode_io_operations *io;
-    struct nameidata nd;
-    int ret;
+    const struct inode_io_operations *io = inode->i_sb->io_op;
+    int ret = 0;
 
-    vfs_fs_op_acquire();
-    ret = vfs_path_walk(path, 0, &nd);
-    io = ret == 0 ? nd.dentry->d_sb->io_op : NULL;
-    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode) && io->open &&
-        !(f->flags & IR0_O_PATH))
-        ret = io->open(nd.dentry->d_inode, f);
-    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode))
-    {
-        f->inode = nd.dentry->d_inode;
-        ihold(f->inode);
-        if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
-            ret = vfs_file_claim(f, 1);
-    }
-    vfs_path_release(&nd);
-    vfs_fs_op_release();
+    /* A directory is read by its name. */
+    if (!S_ISREG(inode->i_mode))
+        return 0;
+    if (io->open && !(f->flags & IR0_O_PATH))
+        ret = io->open(inode, f);
+    if (ret != 0)
+        return ret;
+    f->inode = inode;
+    ihold(inode);
+    if ((f->flags & IR0_O_ACCMODE) != IR0_O_RDONLY)
+        ret = vfs_file_claim(f, 1);
     return ret;
 }
 
@@ -177,124 +168,98 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     return 0;
 }
 
+/* May the caller open what @n names, a file that is there (Linux may_open())? */
+static int may_open(const struct vfs_name *n, int flags)
+{
+    const struct ir0_task_cred *cred = ir0_current_cred();
+    struct inode *inode = n->dentry->d_inode;
+    int accmode = flags & IR0_O_ACCMODE;
+    int acc = 0;
+    stat_t st;
+    int ret;
+
+    /* O_CREAT never replaces a directory, which only opens to read. */
+    if (S_ISDIR(inode->i_mode) &&
+        ((flags & IR0_O_CREAT) || accmode != IR0_O_RDONLY))
+        return -EISDIR;
+    if ((flags & IR0_O_CREAT) && (flags & IR0_O_EXCL))
+        return -EEXIST;
+    if ((flags & IR0_O_DIRECTORY) && !S_ISDIR(inode->i_mode))
+        return -ENOTDIR;
+    /* O_PATH names any file and asks no access to it (Linux do_o_path()). */
+    if (flags & IR0_O_PATH)
+        return 0;
+    /* The caller looked before, and the name was not special then. */
+    if (!S_ISREG(inode->i_mode) && !S_ISDIR(inode->i_mode))
+        return -ESTALE;
+    if (accmode != IR0_O_RDONLY && vfs_mount_is_readonly(n->path))
+        return -EROFS;
+    if (accmode == IR0_O_RDONLY || accmode == IR0_O_RDWR)
+        acc |= ACCESS_READ;
+    if (accmode == IR0_O_WRONLY || accmode == IR0_O_RDWR)
+        acc |= ACCESS_WRITE;
+    ret = inode_stat(inode, &st);
+    if (ret == 0 && inode_permission(inode, cred, &st, acc) != 0)
+        ret = -EACCES;
+    /* O_NOATIME needs the owner or CAP_FOWNER. */
+    if (ret == 0 && (flags & IR0_O_NOATIME) &&
+        !inode_owner_or_capable(cred, st.st_uid))
+        ret = -EPERM;
+    return ret;
+}
+
+/* Make the regular file @n for open(O_CREAT). */
+static int open_create(struct vfs_name *n, mode_t mode)
+{
+    int ret = vfs_name_may_make(n);
+
+    /* open(2): the caller's mode is authoritative, 0000 included. */
+    if (ret == 0)
+        ret = vfs_name_make(n, S_IFREG | (mode & 07777), 0, NULL);
+    return ret != 0 ? ret : vfs_name_init_owner(n);
+}
+
 /* vfs_open() under the fs-op lock. *@truncated: a mapped file it emptied. */
 static int vfs_open_file(const char *path, int flags, mode_t mode,
                          struct vfs_file **out, struct inode **truncated)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    char *rpath __free(kfree) = kmalloc(VFS_PATH_MAX);
-    if (!rpath)
-        return -ENOMEM;
-    stat_t st;
-    int ret = vfs_validate_path(path);
-    if (ret != 0) return ret;
-    vfs_resolve_dirs(path, rpath, VFS_PATH_MAX);
-    path = rpath;
-    if (!out)     return -EFAULT;
-    if (!ir0_current_cred())
-        return -ESRCH;
+    struct vfs_file *f = NULL;
+    struct vfs_name n;
+    struct inode *inode;
+    int ret;
 
+    if (!out)
+        return -EFAULT;
     if (!ir0_open_flags_ok_for_vfs(flags))
-    {
-        if (DEBUG_VFS)
-            klog_info("VFS", "CLASSIFY VFS_LINUX_RAW_FLAGS_REJECTED");
         return -EINVAL;
-    }
-
-    if (vfs_mount_is_readonly(path) &&
-        ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY || (flags & IR0_O_CREAT)))
-        return -EROFS;
-
-    ret = vfs_check_dir_traverse(path);
-    if (ret != 0)
-        return ret;
-
-    if (!vfs_sb_for_path(path))
-        return -ENODEV;
-
-    ret = vfs_stat(path, &st);
-    if (ret != 0 && !(flags & IR0_O_CREAT))
-        return ret == -ENOTDIR ? ret : -ENOENT;
-    if (ret != 0)
+    ret = vfs_name_get(path, LOOKUP_PERM, &n);
+    if (ret == 0 && n.dentry->d_inode)
+        ret = may_open(&n, flags);
+    else if (ret == 0)
+        ret = (flags & IR0_O_CREAT) ? open_create(&n, mode) : -ENOENT;
+    inode = ret == 0 ? n.dentry->d_inode : NULL;
+    if (ret == 0 && (flags & IR0_O_TRUNC) && S_ISREG(inode->i_mode) &&
+        (flags & IR0_O_ACCMODE) != IR0_O_RDONLY && !(flags & IR0_O_PATH))
     {
-        /* Only a new file changes the parent directory. */
-        ret = may_create(path);
-        if (ret != 0)
-            return ret;
-        /* open(2): the caller's mode is authoritative, 0000 included. */
-        ret = vfs_make(path, S_IFREG | (mode & 07777), 0, NULL);
+        ret = vfs_truncate_inode(n.path, inode, 0);
         if (ret == 0)
-            ret = vfs_init_owner(path);
-        if (ret != 0)
-            return ret;
-        if (DEBUG_VFS)
-            klog_info("VFS", "CLASSIFY VFS_CREATE_SEMANTICS_GENERIC");
-    }
-    else
-    {
-        int accmode = flags & IR0_O_ACCMODE;
-        int acc = 0;
-
-        /* O_CREAT never replaces a directory, which only opens to read. */
-        if (S_ISDIR(st.st_mode) &&
-            ((flags & IR0_O_CREAT) || accmode != IR0_O_RDONLY))
-            return -EISDIR;
-        if ((flags & IR0_O_CREAT) && (flags & IR0_O_EXCL))
-            return -EEXIST;
-        if ((flags & IR0_O_DIRECTORY) && !S_ISDIR(st.st_mode))
-            return -ENOTDIR;
-        /*
-         * The caller looked before, and the name was not special then.
-         * O_PATH names any file and asks no access to it (Linux
-         * do_o_path()); its filesystem does not open it either.
-         */
-        if (!(flags & IR0_O_PATH) && !S_ISREG(st.st_mode) &&
-            !S_ISDIR(st.st_mode))
-            return -ESTALE;
-
-        if (accmode == IR0_O_RDONLY || accmode == IR0_O_RDWR)
-            acc |= ACCESS_READ;
-        if (accmode == IR0_O_WRONLY || accmode == IR0_O_RDWR)
-            acc |= ACCESS_WRITE;
-        if (!(flags & IR0_O_PATH) &&
-            inode_permission(path, ir0_current_cred(), &st, acc) != 0)
-            return -EACCES;
-    }
-
-    /* Linux may_open(): O_NOATIME needs the owner or CAP_FOWNER. */
-    if ((flags & IR0_O_NOATIME) &&
-        vfs_stat(path, &st) == 0 &&
-        !inode_owner_or_capable(ir0_current_cred(), st.st_uid))
-        return -EPERM;
-
-    if ((flags & IR0_O_TRUNC) && ((flags & IR0_O_ACCMODE) != IR0_O_RDONLY))
-    {
-        if (vfs_stat(path, &st) != 0)
-            return -ENOENT;
-        if (S_ISDIR(st.st_mode))
-            return -EISDIR;
-        if (S_ISREG(st.st_mode))
         {
-            ret = vfs_truncate_file(path, 0, truncated);
-            if (ret != 0)
-                return ret;
-            if (DEBUG_VFS)
-                klog_info("VFS", "CLASSIFY VFS_TRUNCATE_GENERIC");
+            ihold(inode);
+            *truncated = inode;
         }
     }
-
-    struct vfs_file *f = vfs_file_alloc(path, flags);
-    if (!f)
-        return -ENOMEM;
-    ret = vfs_file_bind_inode(path, f);
-    if (ret != 0)
+    if (ret == 0)
     {
-        vfs_close(f);
-        return ret;
+        f = vfs_file_alloc(n.path, flags);
+        ret = f ? vfs_file_bind_inode(inode, f) : -ENOMEM;
     }
-
-    *out = f;
-    return 0;
+    vfs_name_put(&n);
+    if (ret == 0)
+        *out = f;
+    else if (f)
+        (void)vfs_close(f);
+    return ret;
 }
 
 int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out)
