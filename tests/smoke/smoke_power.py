@@ -4,7 +4,8 @@
 
 The guest (tests/conformance/power.c) writes a file, remounts its root
 read-only and calls reboot(2). QEMU has to end by itself, by the way the
-machine offers, and e2fsck has to find the disk clean and consistent.
+machine offers, and e2fsck has to find the disk clean and consistent. An NVMe
+drive next to it has to be told: its controller shuts down in order.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ CASES = {
     "reboot-last": ("pc,i8042=off", "reboot", "REBOOT_TRIPLE_FAULT"),
 }
 BLOCKS_BYTES = 64 * 4096
+# QEMU's trace of an NVMe controller that is asked to shut down.
+NVME_OFF = "pci_nvme_mmio_shutdown_set"
 
 
 def make_disk(init: Path, action: str, tmp: Path, disk: Path) -> bool:
@@ -73,18 +76,28 @@ def run(name: str, args: argparse.Namespace, tmp: Path) -> list[str]:
             "-cdrom", str(args.iso), "-boot", "d", "-no-reboot",
             "-display", "none", "-nic", "none", "-serial", f"file:{log}",
             "-smp", str(args.smp), *bus, *drive]
+    spare = tmp / f"{name}-nvme.img"
+    with spare.open("wb") as fp:
+        fp.truncate(16 * 1024 * 1024)
+    argv += ["-drive", f"file={spare},format=raw,if=none,id=spare",
+             "-device", "nvme,serial=ir0,drive=spare", "-trace", NVME_OFF]
     if args.accel:
         argv += ["-accel", args.accel]
     errors = []
+    trace = tmp / f"{name}.trace"
     try:
-        subprocess.run(argv, stdin=subprocess.DEVNULL, timeout=args.timeout, check=True)
+        with trace.open("w") as err:
+            subprocess.run(argv, stdin=subprocess.DEVNULL, stderr=err,
+                           timeout=args.timeout, check=True)
     except subprocess.TimeoutExpired:
         errors.append("the machine is still on")
-    except subprocess.CalledProcessError as err:
-        errors.append(f"QEMU ended with {err.returncode}")
+    except subprocess.CalledProcessError as failure:
+        errors.append(f"QEMU ended with {failure.returncode}")
     text = safety.read_log_text(log)
     if how not in text:
         errors.append(f"the kernel did not use {how}")
+    if NVME_OFF not in trace.read_text():
+        errors.append("the NVMe controller was not shut down")
     if conf.PANIC_RE.search(text):
         errors.append("the kernel panicked")
     errors += [f"guest: {line.strip()}" for line in text.splitlines()

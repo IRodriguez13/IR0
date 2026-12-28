@@ -49,6 +49,7 @@ struct ir0_block_slot
 	struct mutex io;		/* one request at a time reaches the driver */
 	struct ir0_block_device dev;
 	int used;
+	int stopped;			/* ir0_block_shutdown_all() ran; @io */
 	struct device gd;		/* the disk in /sys */
 	struct disk_stats stats;
 	struct blk_part *parts;		/* in partition order */

@@ -212,6 +212,11 @@ static int ir0_block_io(dev_t dev, uint64_t lba, uint32_t count, void *buf,
 		max_io = 1;
 
 	mutex_lock(&slot->io);
+	if (slot->stopped)
+	{
+		mutex_unlock(&slot->io);
+		return -ENODEV;
+	}
 	/*
 	 * The device is busy with this request: an allocation of its driver
 	 * must not reclaim by writing to swap, which could be this device and
@@ -277,6 +282,11 @@ int ir0_block_flush(dev_t dev)
 	unsigned int noio;
 
 	mutex_lock(&slot->io);
+	if (slot->stopped)
+	{
+		mutex_unlock(&slot->io);
+		return -ENODEV;
+	}
 	noio = memalloc_noio_save();
 	t0 = clock_get_uptime_milliseconds();
 	ret = slot->dev.ops->flush(slot->dev.ctx);
@@ -287,16 +297,23 @@ int ir0_block_flush(dev_t dev)
 	return ret;
 }
 
-void ir0_block_flush_all(void)
+/* Linux sd_shutdown(): the drive's cache on the medium, then its driver. */
+void ir0_block_shutdown_all(void)
 {
 	int i;
 
 	for (i = 0; i < IR0_BLOCKDEV_MAX; i++)
 	{
-		dev_t id = ir0_block_dev_at(i);
+		struct ir0_block_slot *slot = blk_slot_at(i);
 
-		if (id)
-			(void)ir0_block_flush(id);
+		if (!slot)
+			continue;
+		(void)ir0_block_flush(slot->dev.id);
+		mutex_lock(&slot->io);
+		slot->stopped = 1;
+		if (slot->dev.ops->shutdown)
+			slot->dev.ops->shutdown(slot->dev.ctx);
+		mutex_unlock(&slot->io);
 	}
 }
 

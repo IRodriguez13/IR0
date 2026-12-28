@@ -43,9 +43,9 @@ enum ir0_system_action
 };
 
 /**
- * Coordinated shutdown: best-effort VFS sync, disable IRQs, then arch_system_*
- * (does not return). Driver .shutdown is skipped so a flaky teardown cannot
- * block ACPI/QEMU poweroff.
+ * Coordinated shutdown: what is dirty goes to the disks, the disks stop, the
+ * other CPUs stop, then the platform acts (does not return). The .shutdown of
+ * drivers that keep no data does not run.
  */
 void kernel_system_shutdown(enum ir0_system_action action)
 	__attribute__((noreturn));

@@ -27,6 +27,8 @@ struct ir0_block_ops
 	int (*read)(void *ctx, uint64_t lba, uint32_t count, void *buf);
 	int (*write)(void *ctx, uint64_t lba, uint32_t count, const void *buf);
 	int (*flush)(void *ctx);
+	/* The machine is going off or restarting: no request follows. */
+	void (*shutdown)(void *ctx);
 };
 
 struct ir0_block_info
@@ -88,7 +90,8 @@ bool ir0_block_is_present(dev_t dev);
 int ir0_block_read(dev_t dev, uint64_t lba, uint32_t count, void *buf);
 int ir0_block_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf);
 int ir0_block_flush(dev_t dev);
-void ir0_block_flush_all(void);
+/* Before a power-off or a reboot: every disk stops, and takes no request after. */
+void ir0_block_shutdown_all(void);
 int ir0_block_get_info(dev_t dev, struct ir0_block_info *out);
 uint64_t ir0_block_sector_count(dev_t dev);
 int ir0_block_count(void);

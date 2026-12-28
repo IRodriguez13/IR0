@@ -134,6 +134,7 @@ impl<T: Device> Ops<T> {
         read: Some(read_op::<T>),
         write: Some(write_op::<T>),
         flush: Some(flush_op::<T>),
+        shutdown: None,
     };
 }
 

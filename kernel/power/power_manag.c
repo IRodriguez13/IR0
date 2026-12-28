@@ -14,6 +14,7 @@
 
 #include "power_manag.h"
 
+#include <ir0/blockdev.h>
 #include <ir0/cpu.h>
 #include <ir0/mutex.h>
 #include <ir0/oops.h>
@@ -76,9 +77,12 @@ void kernel_system_shutdown(enum ir0_system_action action)
 	klog_smoke("SYSTEM_SYNC_OK");
 
 	/*
-	 * Reach platform power ops before driver teardown: some .shutdown hooks
-	 * (e.g. input) can fault and would skip ACPI/QEMU poweroff entirely.
+	 * Linux device_shutdown(), for the devices that keep data: the disks.
+	 * They stop while every CPU still runs, as a request may sleep.
 	 */
+	ir0_block_shutdown_all();
+	klog_smoke("SYSTEM_DISKS_OFF");
+
 	smp_send_stop();
 	disable_interrupts();
 

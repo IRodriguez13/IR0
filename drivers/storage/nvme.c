@@ -41,9 +41,13 @@
 #define NVME_REG_ACQ   0x30
 
 #define NVME_CC_EN     (1u << 0)
+#define NVME_CC_SHN_MASK   (3u << 14)
+#define NVME_CC_SHN_NORMAL (1u << 14)
 #define NVME_CC_IOSQES (6u << 16)
 #define NVME_CC_IOCQES (4u << 20)
 #define NVME_CSTS_RDY  (1u << 0)
+#define NVME_CSTS_SHST_MASK (3u << 2)
+#define NVME_CSTS_SHST_CMPLT (2u << 2)
 
 #define NVME_ADMIN_CREATE_SQ 0x01
 #define NVME_ADMIN_CREATE_CQ 0x05
@@ -68,6 +72,8 @@
  * polls for while the clock does not run yet.
  */
 #define NVME_CMD_TIMEOUT_MS    30000u
+/* How long it may take to shut down (Linux shutdown_timeout). */
+#define NVME_SHUTDOWN_TIMEOUT_MS 5000u
 #define NVME_CMD_TIMEOUT_SPINS (64ull * 2000000ull)
 
 struct nvme_cmd
@@ -392,16 +398,47 @@ static int nvme_backend_flush(void *ctx)
 	return nvme_submit_io(c, &cmd);
 }
 
+/*
+ * Linux nvme_disable_ctrl(shutdown): the controller stores what it keeps in
+ * memory. Without it the drive counts an unsafe shutdown and has to recover
+ * at the next start.
+ */
+static void nvme_backend_shutdown(void *ctx)
+{
+	struct nvme_ctrl *c = ctx;
+	uint64_t start = clock_get_uptime_milliseconds();
+	uint32_t cc;
+
+	if (!c || !c->ready)
+		return;
+	c->ready = 0;
+	cc = nvme_rd32(c->bar, NVME_REG_CC) & ~NVME_CC_SHN_MASK;
+	nvme_wr32(c->bar, NVME_REG_CC, cc | NVME_CC_SHN_NORMAL);
+	while ((nvme_rd32(c->bar, NVME_REG_CSTS) & NVME_CSTS_SHST_MASK) !=
+	       NVME_CSTS_SHST_CMPLT)
+	{
+		if (clock_get_uptime_milliseconds() - start >
+		    NVME_SHUTDOWN_TIMEOUT_MS)
+		{
+			klog_error("NVME", "the controller did not shut down");
+			return;
+		}
+		nvme_delay();
+	}
+}
+
 static const struct ir0_block_ops nvme_block_ops = {
 	.read = nvme_backend_read,
 	.write = nvme_backend_write,
 	.flush = nvme_backend_flush,
+	.shutdown = nvme_backend_shutdown,
 };
 
 /* Without a volatile write cache a completed write is on the medium. */
 static const struct ir0_block_ops nvme_write_through_ops = {
 	.read = nvme_backend_read,
 	.write = nvme_backend_write,
+	.shutdown = nvme_backend_shutdown,
 };
 
 /* Linux's nvme class: one device per controller, its namespaces below. */
