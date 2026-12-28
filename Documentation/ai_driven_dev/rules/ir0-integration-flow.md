@@ -8,7 +8,9 @@ Complements `ir0-baseline-branches.md` (red/green trees, internal branch
 cleanup) and `ir0-git-commit-hygiene.md` (how to commit). This rule says
 **where** each feature lives and **how** finished work reaches the remotes.
 For IR0 it replaces the generic per-turn push approval: the maintainer has
-granted a standing OK for the `dev` pushes described here.
+granted a standing OK for the `dev` pushes described here. It is for the
+maintainer's own tree; anyone else's change goes by pull request
+(`ir0-contribution-workflow.md`).
 
 ## One worktree per feature
 

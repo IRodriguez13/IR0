@@ -9,7 +9,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 - Bug fix: red unpatched, green patched, red again when reverted; same command, config, arch. No red log, no fix.
 - Refactor, move, split: green/green with identical stripped objects (x86_64, arm64) via `scripts/baseline_compare.sh --expect green-green`.
 - Never revert a fix in place for the red run; use throwaway trees (`baseline_compare.sh`).
-- Atomic commits, English, `git commit -s`, maintainer identity, no `Co-authored-by`/`Helped-by`/AI trailers.
+- Atomic commits, English, `git commit -s` in the name of the person you work for (their `git config`), no `Co-authored-by` or AI trailers.
 - Never patch Linux userspace (BusyBox, musl, ash) for missing ABI; fix the kernel to Linux semantics.
 - Portable critical paths: no `#if`, ISA or register names, raw asm or atomics; use simple Linux-named facades (`switch_to`, `smp_mb`, `<ir0/atomic.h>`); ISA code lives in `arch/`.
 - One public API per behaviour; the operation validates internally (`copy_*_user` returns -EFAULT); one declaration per symbol.
@@ -203,8 +203,14 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 ### ir0-git-commit-hygiene.md
 **When it applies:** every commit.
 - English `<type>(<scope>): summary` (feat, fix, refactor, test, docs, chore, perf); one logical change.
-- `git commit -s`; no `Co-authored-by`, `Helped-by`, `Reviewed-by`; pre-push check `git log --format=%B origin/dev..HEAD` and no gitignored artifacts staged.
+- `git commit -s` with the person's own `git config` identity; no `Co-authored-by`; `Suggested-by`, `Reported-by`, `Tested-by`, `Reviewed-by` only when true and asked for; pre-push check `git log --format=%B origin/dev..HEAD` and no gitignored artifacts staged.
 → rules/ir0-git-commit-hygiene.md
+
+### ir0-contribution-workflow.md
+**When it applies:** before the first commit of a change.
+- A contributor's tree (a fork, or no push access): branch from `upstream/dev`, `make ctr`, the person's yes, then `gh pr create --base dev`; never `master`, never merge it.
+- The maintainer's tree: `ir0-integration-flow.md`, no pull request. In doubt, it is a contributor's.
+→ rules/ir0-contribution-workflow.md
 
 ### ir0-integration-flow.md
 **When it applies:** landing finished work.

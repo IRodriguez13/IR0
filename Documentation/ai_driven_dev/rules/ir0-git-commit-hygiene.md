@@ -20,14 +20,17 @@ One logical change per commit (kernel area, smokes, ABI audit, docs). Do not mix
 
 ## Identity (mandatory)
 
-- **Name:** Iván Ezequiel Rodriguez
-- **Email:** ivanrwcm25@gmail.com
+- The commit is of the person you work for: use the name and email of their
+  `git config`. Never write another person's, the maintainer's included. If
+  none is set, ask for them.
 - Always **`git commit -s`** (Signed-off-by).
 
 ## Forbidden trailers
 
 - `Co-authored-by:` for AI/IDE/tools
-- `Helped-by:` / `Reviewed-by:` unless the maintainer explicitly asks
+- A trailer that names a person (`Suggested-by:`, `Reported-by:`,
+  `Tested-by:`, `Reviewed-by:`) unless it is true and the person you work for
+  asked for it. `Fixes:` needs no permission.
 
 If a hook injects agent trailers: do not push; rewrite with `git commit-tree` or plain shell.
 
