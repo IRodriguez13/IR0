@@ -103,6 +103,7 @@ topic. `scripts/architecture_guard.py` keeps one section per rule file.
 ### ir0-source-layout.md
 **When it applies:** creating, moving or splitting files.
 - Subsystem dirs hold generic code only, in atomic subdirs by responsibility; ISA code in `arch/<isa>/`; only `kernel/main.c` is loose in `kernel/`.
+- Every filesystem has the same files, those it needs: `super.c`, `balloc.c`, `inode.c`, `namei.c`, `dir.c`, `file.c`, `xattr.c`.
 - A move is its own pure-move commit (identical stripped objects, both ISAs), then `scripts/include_prune.py`; update Makefile, `scripts/make/*.mk`, `subsystems.json`, tests/host Makefile and guard ledgers in the same commit, docs separately.
 - Domains are isolated (fs members never reference each other); platform via `scripts/make/platform/<p>.mk`.
 → rules/ir0-source-layout.md

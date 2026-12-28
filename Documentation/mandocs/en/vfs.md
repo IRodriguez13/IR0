@@ -67,7 +67,7 @@ nodes are inodes of the filesystem that holds them.
 - `simplefs` — in-memory flat store (`fs/simplefs/`)
 - `fat16` — FAT16 on a block device or partition (`fs/fat16/`)
 - `ext2` — ext2 on a block device (`fs/ext2/`), the default root
-- `9p` — virtio-9p hostshare (`fs/9p/hostshare_9p.c`)
+- `9p` — virtio-9p hostshare (`fs/9p/super.c`)
 
 Pseudo trees (`procfs`, `devfs`, `sysfs`) are **not** full `file_system_type` mounts in
 the current tree; they use syscall-side dispatch plus `pseudo_fs_registry.c` for

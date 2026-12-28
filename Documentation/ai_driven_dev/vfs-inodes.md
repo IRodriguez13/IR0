@@ -205,10 +205,11 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
      `inode_operations` (names and attributes) and `inode_io_operations`
      (contents), none NULL; a mount copies them to its `super_block`.
      The contract of each call is its comment in `<ir0/vfs_backend.h>`.
-  5. Every filesystem has the same files, those it needs: `super.c`,
-     `inode.c`, `namei.c`, `dir.c`, `file.c`, `xattr.c`, `balloc.c`.
-  6. `Documentation/` has one guide to write a filesystem: the contract,
-     the files and what each is responsible for.
+  5. *Done:* every filesystem has the same files, those it needs, one
+     responsibility each: `super.c`, `balloc.c`, `inode.c`, `namei.c`,
+     `dir.c`, `file.c`, `xattr.c`.
+  6. *Done:* [writing-a-filesystem.md](../filesystems/writing-a-filesystem.md)
+     is the guide: the steps, the files and the contract.
 
 Each step builds on both ISAs and keeps fs-abi, mm-abi and conformance
 green; a behaviour change carries a red/green conformance case checked on

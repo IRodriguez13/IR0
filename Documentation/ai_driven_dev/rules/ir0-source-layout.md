@@ -50,6 +50,12 @@ Criterio del mantenedor para todo el kernel. Complementa
   | `mm/reclaim/` | registro de reclaimers y OOM killer |
   | `mm/swap/`, `mm/shmem/`, `mm/nommu/` | swap, memfd, política sin MMU |
 
+  En cada filesystem (`fs/<nombre>/`), los mismos archivos, sólo los que
+  necesita: `super.c` (montar, opciones, tablas), `balloc.c` (bloques e inodos
+  libres), `inode.c` (inodos y atributos), `namei.c` (nombres), `dir.c`
+  (entradas), `file.c` (contenido), `xattr.c`. Guía:
+  `Documentation/filesystems/writing-a-filesystem.md`.
+
   Y `kernel/`:
 
   | Subdirectorio | Responsabilidad |

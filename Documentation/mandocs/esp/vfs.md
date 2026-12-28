@@ -66,7 +66,7 @@ dispositivo son inodos del filesystem que los guarda.
 - `simplefs` — almacén plano en RAM (`fs/simplefs/`)
 - `fat16` — FAT16 en un dispositivo de bloque o partición (`fs/fat16/`)
 - `ext2` — ext2 en un dispositivo de bloque (`fs/ext2/`), la raíz por defecto
-- `9p` — virtio-9p hostshare (`fs/9p/hostshare_9p.c`)
+- `9p` — virtio-9p hostshare (`fs/9p/super.c`)
 
 Los árboles pseudo (`procfs`, `devfs`, `sysfs`) **no** son montajes `file_system_type`
 completos en el árbol actual; usan dispatch en syscalls más
