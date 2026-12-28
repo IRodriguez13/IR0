@@ -208,7 +208,8 @@ void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
 int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,
                        off_t offset)
 {
-    tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);
+    /* Not by number: names, and the table of files, change meanwhile. */
+    tmpfs_file_t *file = inode->i_private;
 
     if (!file)
         return -ENOENT;
@@ -286,6 +287,7 @@ int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
 }
 
 const struct inode_io_operations tmpfs_io_ops = {
+    .shared_read = true,
     .read = tmpfs_iread,
     .write = tmpfs_iwrite,
     .truncate = tmpfs_itruncate,

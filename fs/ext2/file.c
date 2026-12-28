@@ -396,6 +396,7 @@ static int ext2_imap_swap_extents(struct inode *inode,
 }
 
 const struct inode_io_operations ext2_io_ops = {
+	.shared_read = true,
 	.read = ext2_iread,
 	.write = ext2_iwrite,
 	.truncate = ext2_itruncate,

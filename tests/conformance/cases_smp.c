@@ -2756,3 +2756,115 @@ int smp_mount_storm(void)
 	EXPECT(S1(SYS_close, fd), 0);
 	return CONF_PASS;
 }
+
+/* A page of the file read_storm_change() changes: only what it ever put there. */
+static int read_storm_look(long fd, char *page, int turn)
+{
+	long n = S4(SYS_pread64, fd, page, PG, (turn % 4) * PG);
+	long i;
+
+	if (n < 0 || n > PG)
+		return 0;
+	for (i = 0; i < n; i++)
+	{
+		/* Zeros are the hole a longer truncate leaves. */
+		if (page[i] != 0 && (page[i] < 'a' || page[i] > 'z'))
+			return 0;
+	}
+	return 1;
+}
+
+/* Write, cut, grow, and take and give back blocks with a file next to it. */
+static int read_storm_change(long fd, char *page, int turn)
+{
+	long other;
+
+	rt_fill(page, 'a' + turn % 26, PG);
+	if (S4(SYS_pwrite64, fd, page, PG, (turn % 4) * PG) != PG)
+		return 0;
+	if (turn % 8 == 5 && S2(SYS_ftruncate, fd, (turn % 3) * 1000) != 0)
+		return 0;
+	if (turn % 8 == 6 && S2(SYS_ftruncate, fd, 4 * PG) != 0)
+		return 0;
+	/* Blocks the file gave back get bytes it never had. */
+	rt_fill(page, '#', PG);
+	other = S4(SYS_openat, AT_FDCWD, "other", O_CREAT | O_RDWR | O_TRUNC, 0600);
+	if (other < 0 || S4(SYS_pwrite64, other, page, PG, 0) != PG)
+		return 0;
+	(void)S1(SYS_close, other);
+	return S4(SYS_renameat, AT_FDCWD, "other", AT_FDCWD, "other2") == 0 &&
+	       S3(SYS_unlinkat, AT_FDCWD, "other2", 0) == 0;
+}
+
+static int read_storm_in(volatile int *stop, int workers)
+{
+	long pids[3];
+	long end;
+	long page;
+	long fd;
+	int turns = 0;
+	int i;
+
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	OK(fd, S4(SYS_openat, AT_FDCWD, "storm-f", O_CREAT | O_RDWR, 0600));
+	*stop = 0;
+	for (i = 0; i < workers; i++)
+	{
+		OK(pids[i], rt_fork());
+		if (pids[i] == 0)
+		{
+			for (turns = i; !*stop; turns++)
+			{
+				if (!read_storm_look(fd, (char *)page, turns))
+					rt_exit(2);
+			}
+			rt_exit(turns > i ? 0 : 3);
+		}
+	}
+	/* Its readers have it open: the name is not what keeps it. */
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "storm-f", 0), 0);
+	end = rt_now_ms() + STORM_MS / 2;
+	while (rt_now_ms() < end)
+		CHECK(read_storm_change(fd, (char *)page, turns++));
+	*stop = 1;
+	rt_diag("changes=", turns);
+	for (i = 0; i < workers; i++)
+	{
+		int status = 0;
+
+		EXPECT(conf_child_status(pids[i], &status, WAIT_MS), pids[i]);
+		EXPECT(status, 0);
+	}
+	EXPECT(S1(SYS_close, fd), 0);
+	EXPECT(S2(SYS_munmap, page, PG), 0);
+	return CONF_PASS;
+}
+
+/*
+ * read(2) on several CPUs of a file that another writes, cuts and grows, with
+ * its blocks going to other files: never the bytes of those. On the root and
+ * on tmpfs.
+ */
+int smp_read_storm(void)
+{
+	volatile int *stop;
+	long page;
+	int cpu[2];
+	int r;
+
+	if (!two_cpus(&cpu[0], &cpu[1]))
+		return CONF_TCONF;
+	OK(page, S6(SYS_mmap, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	stop = (volatile int *)page;
+	r = read_storm_in(stop, 3);
+	if (r != CONF_PASS)
+		return r;
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "ram", 0755), 0);
+	if (S5(SYS_mount, "none", "ram", "tmpfs", 0, 0) != 0)
+		return CONF_PASS;
+	EXPECT(S1(SYS_chdir, "ram"), 0);
+	r = read_storm_in(stop, 3);
+	EXPECT(S1(SYS_chdir, ".."), 0);
+	EXPECT(S2(SYS_umount2, "ram", 0), 0);
+	return r;
+}

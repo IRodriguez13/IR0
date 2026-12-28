@@ -193,6 +193,7 @@ int tmpfs_iwrite(struct inode *inode, const void *buf, size_t count,
 int tmpfs_itruncate(struct inode *inode, size_t length);
 int tmpfs_ifallocate(struct inode *inode, int mode, uint64_t offset,
                             uint64_t len);
+int tmpfs_open_inode(struct inode *inode, struct inode *dir, const char *name);
 void tmpfs_ievict(struct inode *inode);
 int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st);
 int tmpfs_ilink(struct inode *inode, struct inode *dir,

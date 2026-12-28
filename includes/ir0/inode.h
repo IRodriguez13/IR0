@@ -12,6 +12,7 @@
 
 #include <ir0/stat.h>
 #include <ir0/mutex.h>
+#include <ir0/rwsem.h>
 #include <ir0/types.h>
 #include <ir0/vfs_backend.h>
 #include <ir0/vfs_file.h>
@@ -84,6 +85,13 @@ struct inode
 	 * before mmap_lock and the fs-op lock.
 	 */
 	struct mutex i_mutex;
+	/*
+	 * What the file holds: a read has it shared, whatever changes its data
+	 * or its size exclusive (inode_operations of fs/inode.c take it around
+	 * the filesystem's own). Innermost: after the fs-op lock, and under it
+	 * nothing reads or writes another file.
+	 */
+	struct rw_semaphore i_data_sem;
 };
 
 /*

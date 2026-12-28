@@ -204,6 +204,15 @@ int tmpfs_istat(struct inode *inode, stat_t *buf)
     return 0;
 }
 
+/* i_private: the file, which stays until tmpfs_ievict(); NULL: a directory. */
+int tmpfs_open_inode(struct inode *inode, struct inode *dir, const char *name)
+{
+    (void)dir;
+    (void)name;
+    inode->i_private = tmpfs_file_by_ino(inode->i_ino);
+    return 0;
+}
+
 void tmpfs_ievict(struct inode *inode)
 {
     tmpfs_file_t *file = tmpfs_file_by_ino(inode->i_ino);

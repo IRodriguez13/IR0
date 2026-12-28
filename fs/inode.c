@@ -123,6 +123,7 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 	fresh->i_mode = st->st_mode & S_IFMT;
 	fresh->i_count = 1;
 	mutex_init(&fresh->i_mutex);
+	init_rwsem(&fresh->i_data_sem);
 	if (st->st_ino == 0)
 	{
 		/* Not numbered by its filesystem: one inode for each lookup. */
@@ -359,7 +360,35 @@ void inode_state_change(struct inode *inode, unsigned int set,
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
 }
 
-/* Backend I/O of @inode without the page cache. fs-op lock held. */
+/* Around a read of @inode: its data stays, and so does what the backend uses. */
+static void inode_read_lock(struct inode *inode)
+{
+	if (!inode->i_sb->io_op->shared_read)
+		vfs_fs_op_acquire();
+	down_read(&inode->i_data_sem);
+}
+
+static void inode_read_unlock(struct inode *inode)
+{
+	up_read(&inode->i_data_sem);
+	if (!inode->i_sb->io_op->shared_read)
+		vfs_fs_op_release();
+}
+
+/* Around a change of the data or size of @inode. */
+static void inode_change_lock(struct inode *inode)
+{
+	vfs_fs_op_acquire();
+	down_write(&inode->i_data_sem);
+}
+
+static void inode_change_unlock(struct inode *inode)
+{
+	up_write(&inode->i_data_sem);
+	vfs_fs_op_release();
+}
+
+/* Backend I/O of @inode without the page cache, between those. */
 static int inode_raw_read(struct inode *inode, void *buf, size_t count,
 			  size_t *done, off_t offset)
 {
@@ -418,11 +447,11 @@ int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 		return -EINVAL;
 	if (inode->i_sb->io_op->unlocked_read)
 		return inode_raw_read(inode, buf, count, done, offset);
-	vfs_fs_op_acquire();
+	inode_read_lock(inode);
 	ret = inode_raw_read(inode, buf, count, done, offset);
 	if (ret == 0 && done)
 		filemap_sync_read(inode, buf, *done, offset);
-	vfs_fs_op_release();
+	inode_read_unlock(inode);
 	return ret;
 }
 
@@ -433,11 +462,11 @@ int inode_write(struct inode *inode, const void *buf, size_t count,
 
 	if (!inode)
 		return -EINVAL;
-	vfs_fs_op_acquire();
+	inode_change_lock(inode);
 	ret = inode_raw_write(inode, buf, count, done, offset);
 	if (ret == 0 && done)
 		filemap_sync_write(inode, buf, *done, offset);
-	vfs_fs_op_release();
+	inode_change_unlock(inode);
 	return ret;
 }
 
@@ -455,7 +484,7 @@ int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len
 	sb = inode->i_sb;
 	if (!sb->io_op->fallocate)
 		return -EOPNOTSUPP;
-	vfs_fs_op_acquire();
+	inode_change_lock(inode);
 	ret = sb->io_op->fallocate(inode, mode, offset, len);
 	if (ret == 0 && (mode & INODE_FALLOC_PUNCH_HOLE))
 	{
@@ -473,7 +502,7 @@ int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len
 	{
 		filemap_sync_truncate(inode, (size_t)st.st_size);
 	}
-	vfs_fs_op_release();
+	inode_change_unlock(inode);
 	return ret;
 }
 
@@ -482,9 +511,9 @@ int vfs_pagecache_read(struct inode *inode, void *buf, size_t count,
 {
 	int ret;
 
-	vfs_fs_op_acquire();
+	inode_read_lock(inode);
 	ret = inode_raw_read(inode, buf, count, done, offset);
-	vfs_fs_op_release();
+	inode_read_unlock(inode);
 	return ret;
 }
 
@@ -493,9 +522,9 @@ int vfs_pagecache_write(struct inode *inode, const void *buf, size_t count,
 {
 	int ret;
 
-	vfs_fs_op_acquire();
+	inode_change_lock(inode);
 	ret = inode_raw_write(inode, buf, count, done, offset);
-	vfs_fs_op_release();
+	inode_change_unlock(inode);
 	return ret;
 }
 
@@ -582,11 +611,11 @@ int inode_truncate(struct inode *inode, size_t length)
 	sb = inode->i_sb;
 	if (!sb->io_op->truncate)
 		return -EINVAL;
-	vfs_fs_op_acquire();
+	inode_change_lock(inode);
 	ret = sb->io_op->truncate(inode, length);
 	if (ret == 0)
 		filemap_sync_truncate(inode, length);
-	vfs_fs_op_release();
+	inode_change_unlock(inode);
 	return ret;
 }
 

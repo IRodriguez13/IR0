@@ -220,11 +220,13 @@ static int devpts_statfs(struct super_block *sb, struct ir0_statfs *buf)
 }
 
 static const struct super_operations tmpfs_super_ops = {
+    .open_inode = tmpfs_open_inode,
     .evict_inode = tmpfs_ievict,
     .statfs = tmpfs_statfs,
 };
 
 static const struct super_operations devpts_super_ops = {
+    .open_inode = tmpfs_open_inode,
     .evict_inode = tmpfs_ievict,
     .statfs = devpts_statfs,
 };
