@@ -67,6 +67,8 @@ struct fb_fix_screeninfo
 };
 
 #define FBIOGET_FSCREENINFO 0x4602
+/* Page flips drm_page_flip tries to see one still pending. */
+#define FLIP_TRIES 20
 
 /* Linux include/uapi/drm/drm_mode.h. */
 struct drm_mode_card_res
@@ -839,6 +841,7 @@ int drm_page_flip(void)
 	struct drm_mode_modeinfo mode;
 	unsigned int crtc, connector, encoder, fbs[2], seq;
 	long fd, t0, i;
+	int tries;
 
 	fd = S4(SYS_openat, AT_FDCWD, "/dev/dri/card0", O_RDWR | O_CLOEXEC | O_NONBLOCK, 0);
 	if (fd == -ENOENT)
@@ -903,12 +906,29 @@ int drm_page_flip(void)
 	/* Nothing to read yet. */
 	EXPECT_ERR(S3(SYS_read, fd, &ev, sizeof(ev)), EAGAIN);
 
-	/* A flip is busy until its vblank, then its event arrives. */
+	/*
+	 * A flip is busy until its vblank, then its event arrives. When that
+	 * vblank comes before the second call, which a loaded host can do, the
+	 * second is accepted: take both events and try again.
+	 */
 	flip.flags = DRM_MODE_PAGE_FLIP_EVENT;
 	flip.user_data = 0x1234abcd;
-	EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), 0);
-	flip.fb_id = fbs[0];
-	EXPECT_ERR(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), EBUSY);
+	for (tries = 0;; tries++)
+	{
+		long ret;
+
+		flip.fb_id = fbs[1];
+		EXPECT(S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip), 0);
+		flip.fb_id = fbs[0];
+		ret = S3(SYS_ioctl, fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip);
+		if (ret != 0 || tries == FLIP_TRIES)
+		{
+			EXPECT(ret, -EBUSY);
+			break;
+		}
+		EXPECT(drm_read_event(fd, &ev), (long)sizeof(ev));
+		EXPECT(drm_read_event(fd, &ev), (long)sizeof(ev));
+	}
 	EXPECT(drm_read_event(fd, &ev), (long)sizeof(ev));
 	CHECK(ev.type == DRM_EVENT_FLIP_COMPLETE && ev.length == sizeof(ev));
 	CHECK(ev.user_data == 0x1234abcd && ev.crtc_id == crtc);
