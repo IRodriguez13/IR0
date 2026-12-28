@@ -34,9 +34,7 @@ struct vfs_dirent;
 /* Symlinks one path walk follows, then ELOOP (Linux MAXSYMLINKS). */
 #define VFS_MAXSYMLINKS 40
 
-/* struct vfs_ops — see includes/ir0/vfs_backend.h */
-
-/* vfs_fstype.fs_flags */
+/* file_system_type.fs_flags */
 #define FS_REQUIRES_DEV   1 /* the mount source is a block device (Linux) */
 #define FS_NOSUID_DEFAULT 2 /* new mounts start MS_NOSUID (pseudo, in-RAM) */
 /*
@@ -52,10 +50,7 @@ struct ir0_swap_extents;
 /*
  * Filesystem type descriptor — one per FS driver (Linux file_system_type).
  * @alias:  second type name mount(2) accepts for the same driver, or NULL.
- * @statfs: statfs(2) for @path on a mount of this type; NULL reports an
- *          empty filesystem. Called under the fs-op lock.
- * @fill_super: after @mount succeeded, attach the backend state of the
- *          mount at @dir to @sb (s_fs_info); NULL when there is none.
+ * @s_op, @i_op, @io_op: its operations (<ir0/vfs_backend.h>), none NULL.
  */
 struct super_block;
 struct dentry;
@@ -66,29 +61,25 @@ struct fs_context {
     const char *options; /* "a=1,b", or NULL; -EINVAL for one not known */
 };
 
-struct vfs_fstype {
+struct file_system_type {
     const char *name;
     const char *alias;
     int fs_flags;
-    struct vfs_ops *ops;
+    const struct super_operations *s_op;
+    const struct inode_operations *i_op;
+    const struct inode_io_operations *io_op;
     /*
      * Read the filesystem @fc names into @sb, new and zeroed: s_fs_info is
      * the filesystem's own, s_root_ino the number of its root directory. On
      * an error kill_sb is called too, as in Linux.
      */
     int (*fill_super)(struct super_block *sb, const struct fs_context *fc);
-    int (*statfs)(struct super_block *sb, struct ir0_statfs *buf);
     /*
      * A single-instance type mounted where it is already: 1 when the mount
      * there, of @sb, is what a new one would be (nothing is mounted), 0
      * for a new mount on top of it (Linux sget()'s test). Without it: 1.
      */
     int (*test_super)(struct super_block *sb);
-    /*
-     * @sb becomes read-only, with nothing left to write but its superblock,
-     * or writable again (Linux reconfigure). Without it the VFS flag is all.
-     */
-    int (*remount)(struct super_block *sb, int rdonly);
     /*
      * The last mount of @sb went: write what is pending and free what
      * fill_super kept, which may have got nowhere (s_fs_info NULL).
@@ -100,7 +91,7 @@ struct vfs_fstype {
      * that mount's.
      */
     const char *view_of;
-    struct vfs_fstype *next;
+    struct file_system_type *next;
 };
 
 /* Mount table entry */
@@ -109,7 +100,7 @@ struct vfs_mount {
     char path[VFS_PATH_MAX];
     char root_path[VFS_PATH_MAX]; /* what it shows of its filesystem: "/", or a bind's */
     char dev[64];
-    struct vfs_fstype *fs;
+    struct file_system_type *fs;
     struct super_block *sb; /* shared by the bind mounts of it */
     /* The directory the mount shows, with a reference; NULL: by name. */
     struct dentry *mnt_root;
@@ -231,7 +222,7 @@ int vfs_move_mount(const char *source, const char *target);
  * and called @name there, on @target. -EINVAL for a mount namespace that
  * is the caller's or older, which could end up holding itself.
  */
-int vfs_bind_inode(struct vfs_fstype *fs, struct inode *inode,
+int vfs_bind_inode(struct file_system_type *fs, struct inode *inode,
                    const char *name, const char *target);
 
 /*
@@ -293,7 +284,7 @@ struct vfs_bdev {
 int lookup_bdev(const char *source, struct vfs_bdev *bdev);
 
 /* Registered filesystem types, in registration order; NULL if none. */
-const struct vfs_fstype *vfs_get_fstypes(void);
+const struct file_system_type *vfs_get_fstypes(void);
 
 /* Mount table (single linked list, newest first); NULL if empty */
 struct vfs_mount *vfs_get_mounts(void);
@@ -325,7 +316,7 @@ int vfs_open(const char *path, int flags, mode_t mode, struct vfs_file **out);
 /*
  * open(2) O_TMPFILE (Linux do_tmpfile()): an unnamed regular file with
  * @mode (umask applied) on the filesystem of directory @path, opened with
- * @flags. EOPNOTSUPP where the filesystem has no iops->tmpfile. Without
+ * @flags. EOPNOTSUPP where the filesystem has no i_op->tmpfile. Without
  * IR0_O_EXCL in @flags, vfs_link_inode() may give it a name.
  */
 int vfs_tmpfile(const char *path, int flags, mode_t mode,
@@ -383,7 +374,7 @@ int vfs_link(const char *oldpath, const char *newpath);
  * Linux vfs_link() for the inode of an open file (linkat(2) with
  * AT_EMPTY_PATH or through /proc/<pid>/fd/<n>): the name @newpath for
  * @inode. A file with no name left is ENOENT unless it is a linkable
- * O_TMPFILE file; EPERM when the filesystem cannot (no iops->link).
+ * O_TMPFILE file; EPERM when the filesystem cannot (no i_op->link).
  */
 int vfs_link_inode(struct inode *inode, const char *newpath);
 int vfs_rename(const char *oldpath, const char *newpath);

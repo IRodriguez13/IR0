@@ -311,12 +311,18 @@ static int ext2_statfs(struct super_block *sb, struct ir0_statfs *buf)
 	return 0;
 }
 
-struct vfs_fstype ext2_fs_type = {
+static const struct super_operations ext2_super_ops = {
+	.evict_inode = ext2_ievict,
+	.statfs = ext2_statfs,
+	.remount = ext2_remount,
+};
+
+struct file_system_type ext2_fs_type = {
 	.name = "ext2",
 	.fs_flags = FS_REQUIRES_DEV,
-	.ops = &ext2_ops,
-	.statfs = ext2_statfs,
+	.s_op = &ext2_super_ops,
+	.i_op = &ext2_inode_ops,
+	.io_op = &ext2_io_ops,
 	.fill_super = ext2_fill_super,
 	.kill_sb = ext2_kill_sb,
-	.remount = ext2_remount,
 };

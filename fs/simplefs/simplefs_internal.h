@@ -56,7 +56,8 @@ typedef struct simplefs_mount
 extern simplefs_store_t *g_stores[SIMPLEFS_MAX_STORES];
 
 
-extern const struct vfs_inode_ops simplefs_inode_ops;
+extern const struct inode_operations simplefs_inode_ops;
+extern const struct inode_io_operations simplefs_io_ops;
 simplefs_store_t *simplefs_find_store(const char *dev);
 void simplefs_store_release(simplefs_store_t *store);
 simplefs_store_t *simplefs_get_or_create_store(const char *dev);

@@ -26,8 +26,8 @@
 #include <ir0/types.h>
 #include <ir0/vfs.h>
 
-struct vfs_fstype;
-extern struct vfs_fstype sysfs_fs_type;
+struct file_system_type;
+extern struct file_system_type sysfs_fs_type;
 
 /* /sys/kernel, /sys/console and /sys/firmware/ir0, before /sys is mounted. */
 int ksysfs_init(void);

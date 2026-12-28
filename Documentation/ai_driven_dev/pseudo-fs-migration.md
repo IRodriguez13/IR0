@@ -1,4 +1,9 @@
-# Pseudo filesystems as `vfs_fstype` mounts (decision Q3)
+# Pseudo filesystems as `file_system_type` mounts (decision Q3)
+
+> History of the migration. The tables named here as `vfs_ops` are now
+> `super_operations`, `inode_operations` and `inode_io_operations`
+> (`<ir0/vfs_backend.h>`), and no path reaches a filesystem: see
+> [vfs-inodes.md](vfs-inodes.md).
 
 > **Last verified:** 2026-11-21
 > **Source of truth:** `fs/vfs*.c`, `fs/vfs.h`, `includes/ir0/vfs_backend.h`,
@@ -8,7 +13,7 @@
 > `fs/heartfs/heartfs.c`, `fs/open_sys.c`,
 > `fs/dirent_sys.c`
 
-Goal: proc, devfs, sysfs and heartfs become ordinary `struct vfs_fstype`
+Goal: proc, devfs, sysfs and heartfs become ordinary `struct file_system_type`
 mounts; the `named_*` side tables become nodes of the filesystem that holds
 their parent directory; `fs/pseudo_fs_registry.c`, `fs/path_routed.c` and
 `fs/named_*.c` are deleted at the end.
@@ -17,7 +22,7 @@ their parent directory; `fs/pseudo_fs_registry.c`, `fs/path_routed.c` and
 
 ### Real filesystems (tmpfs, minix, ext2, fat16, simplefs, 9p)
 
-- Each one defines a `struct vfs_fstype` (`name`, `fs_flags`, `ops`,
+- Each one defines a `struct file_system_type` (`name`, `fs_flags`, `ops`,
   `mount`, `umount`, `statfs`). `scripts/make/fs.mk` lists them in
   `<generated/filesystems.h>`; `vfs_init()` (`fs/vfs_mount.c`) registers
   them in that order after the core's `proc` stub.
@@ -74,7 +79,7 @@ string *before* the VFS for what remains:
 
 ### sysfs (migrated)
 
-`/sys` is a `sysfs` `vfs_fstype` (`fs/sysfs/sysfs.c`, readers in
+`/sys` is a `sysfs` `file_system_type` (`fs/sysfs/sysfs.c`, readers in
 `fs/sysfs.c`) mounted by `boot_rootfs_init()` after heartfs. The node
 table, cpu nodes and net lookup live in sysfs. `stat` synthesizes
 intermediate directories; an exact file wins even when it has children
@@ -83,7 +88,7 @@ Reads slice a 4 KiB regeneration at the offset; writes ignore the offset.
 
 ### heartfs (migrated)
 
-`/heart` is a `heartfs` `vfs_fstype` mounted by `boot_rootfs_init()` after
+`/heart` is a `heartfs` `file_system_type` mounted by `boot_rootfs_init()` after
 the root is final (after the arm64 boot pivot). Its `vfs_ops` serve
 `README`, `MANIFESTO`, `kernel/{version,build,features}`, `src/…` (the
 build-time blob) and the aliases `proc/…` (registry, with `proc_access_path`
@@ -91,7 +96,7 @@ in the `open` hook) and `sys/…` (sysfs exact-node stat/read/write/open;
 `readdir` of `/heart/sys` is sysfs readdir). `/heart/dennis` stays on the filesystem that held it, as an
 internal bind mount (`vfs_bind_mount`) created when heartfs is mounted.
 
-## 2. What each pseudo filesystem needs to be a `vfs_fstype`
+## 2. What each pseudo filesystem needs to be a `file_system_type`
 
 All four: an fstype with `FS_NOSUID_DEFAULT`, a `mount` that accepts only
 its canonical path (backend paths are absolute), `umount` → `-EBUSY`,

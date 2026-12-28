@@ -10,7 +10,7 @@
  * File: filesystems.c
  * Description: The table of filesystem types built into the kernel.
  *
- * Each filesystem defines one struct vfs_fstype in its own directory and
+ * Each filesystem defines one struct file_system_type in its own directory and
  * registers nothing itself. The build lists the selected types in
  * <generated/filesystems.h> as IR0_FILESYSTEMS(fs), one fs(type) per
  * filesystem .config enables (scripts/make/fs.mk); vfs_init() registers
@@ -22,11 +22,11 @@
 #include <generated/filesystems.h>
 #include <stddef.h>
 
-#define FS_DECLARE(type) extern struct vfs_fstype type;
+#define FS_DECLARE(type) extern struct file_system_type type;
 IR0_FILESYSTEMS(FS_DECLARE)
 
 #define FS_ENTRY(type) &type,
-struct vfs_fstype *const vfs_builtin_filesystems[] = {
+struct file_system_type *const vfs_builtin_filesystems[] = {
 	IR0_FILESYSTEMS(FS_ENTRY)
 	NULL,
 };

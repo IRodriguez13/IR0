@@ -99,7 +99,7 @@ static int mount_copy_data(const void *udata, char **out)
 /* An unknown type too: vfs_mount() refuses it. */
 static int mount_type_has_disk(const char *fstype)
 {
-  const struct vfs_fstype *t;
+  const struct file_system_type *t;
 
   for (t = vfs_get_fstypes(); t; t = t->next)
     if (strcmp(t->name, fstype) == 0 ||

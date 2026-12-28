@@ -177,7 +177,7 @@ int tmpfs_istat(struct inode *inode, stat_t *buf)
     return 0;
 }
 
-/* vfs_inode_ops.lookup: the name @name in directory @dir. */
+/* inode_operations.lookup: the name @name in directory @dir. */
 int tmpfs_ilookup(struct inode *dir, const char *name, stat_t *buf)
 {
     tmpfs_inode_t *node = tmpfs_dir_by_ino(dir->i_sb->s_fs_info, dir->i_ino);
@@ -205,7 +205,7 @@ void tmpfs_ievict(struct inode *inode)
 }
 
 /*
- * vfs_inode_ops.tmpfile (Linux shmem_tmpfile()): a file in no directory,
+ * inode_operations.tmpfile (Linux shmem_tmpfile()): a file in no directory,
  * link count 0, freed by tmpfs_ievict() unless tmpfs_ilink() names it.
  */
 int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
@@ -233,7 +233,7 @@ int tmpfs_itmpfile(struct inode *dir, mode_t mode, stat_t *st)
     return 0;
 }
 
-/* vfs_inode_ops.link: the name @name in @dir for the open file @inode. */
+/* inode_operations.link: the name @name in @dir for the open file @inode. */
 int tmpfs_ilink(struct inode *inode, struct inode *dir,
                        const char *name)
 {
@@ -261,28 +261,30 @@ int tmpfs_ilink(struct inode *inode, struct inode *dir,
     return 0;
 }
 
-const struct vfs_inode_ops tmpfs_inode_ops = {
-    .lookup   = tmpfs_ilookup,
-    .stat     = tmpfs_istat,
-    .read     = tmpfs_iread,
-    .write    = tmpfs_iwrite,
-    .truncate = tmpfs_itruncate,
-    .fallocate = tmpfs_ifallocate,
-    .evict    = tmpfs_ievict,
-    .tmpfile  = tmpfs_itmpfile,
-    .link     = tmpfs_ilink,
-    .setattr  = tmpfs_isetattr,
+const struct inode_operations tmpfs_inode_ops = {
+    .lookup = tmpfs_ilookup,
+    .stat = tmpfs_istat,
+    .tmpfile = tmpfs_itmpfile,
+    .link = tmpfs_ilink,
+    .setattr = tmpfs_isetattr,
     .setxattr = tmpfs_isetxattr,
     .getxattr = tmpfs_igetxattr,
     .listxattr = tmpfs_ilistxattr,
     .removexattr = tmpfs_iremovexattr,
-    .readdir  = tmpfs_ireaddir,
-    .create   = tmpfs_icreate,
-    .mkdir    = tmpfs_imkdir,
-    .unlink   = tmpfs_iunlink,
-    .rmdir    = tmpfs_irmdir,
-    .rename   = tmpfs_irename,
-    .symlink  = tmpfs_isymlink,
+    .readdir = tmpfs_ireaddir,
+    .create = tmpfs_icreate,
+    .mkdir = tmpfs_imkdir,
+    .unlink = tmpfs_iunlink,
+    .rmdir = tmpfs_irmdir,
+    .rename = tmpfs_irename,
+    .symlink = tmpfs_isymlink,
     .readlink = tmpfs_ireadlink,
-    .mknod    = tmpfs_imknod,
+    .mknod = tmpfs_imknod,
+};
+
+const struct inode_io_operations tmpfs_io_ops = {
+    .read = tmpfs_iread,
+    .write = tmpfs_iwrite,
+    .truncate = tmpfs_itruncate,
+    .fallocate = tmpfs_ifallocate,
 };

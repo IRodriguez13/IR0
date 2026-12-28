@@ -42,7 +42,7 @@
 /* ------------------------------------------------------------------ */
 /*  Global state                                                       */
 /* ------------------------------------------------------------------ */
-static struct vfs_fstype *fs_types  = NULL;
+static struct file_system_type *fs_types  = NULL;
 
 struct mnt_namespace init_mnt_ns = {
     .count = { ATOMIC_INIT(1) },
@@ -359,7 +359,7 @@ int vfs_mount_is_readonly(const char *path)
 
 /*
  * Set-user-ID / set-group-ID on exec is allowed only on mounts that are not
- * MS_NOSUID and expose a real on-disk backend (vfs_ops). Pseudo / nodev
+ * MS_NOSUID and expose a real on-disk backend. Pseudo / nodev
  * filesystems default to nosuid at mount time — not by comparing fs name.
  */
 int vfs_path_allows_setid(const char *path)
@@ -371,7 +371,7 @@ int vfs_path_allows_setid(const char *path)
         return 0;
 
     m = vfs_find_mount(path);
-    if (!m || !m->fs || !m->fs->ops)
+    if (!m || !m->fs || !m->fs->s_op)
         return 0;
 
     if (m->flags & IR0_MS_NOSUID)
@@ -384,7 +384,7 @@ int vfs_path_allows_setid(const char *path)
  * The number the files of a new mount have for st_dev: that of its disk, or
  * one of its own (Linux get_anon_bdev()).
  */
-static dev_t vfs_new_sb_dev(const struct vfs_fstype *ft, const char *dev)
+static dev_t vfs_new_sb_dev(const struct file_system_type *ft, const char *dev)
 {
     static unsigned int next_anon; /* fs-op lock */
     struct vfs_bdev bdev;
@@ -404,7 +404,7 @@ static int vfs_new_mount_id(void)
     return ++last_id;
 }
 
-static unsigned long vfs_default_mount_flags(const struct vfs_fstype *ft)
+static unsigned long vfs_default_mount_flags(const struct file_system_type *ft)
 {
     return (ft->fs_flags & FS_NOSUID_DEFAULT) ? IR0_MS_NOSUID : 0;
 }
@@ -430,9 +430,9 @@ static void normalize_mount_path(const char *in, char *out, size_t out_sz)
 /* ------------------------------------------------------------------ */
 
 /* Linux register_filesystem(): append @fs, keeping registration order. */
-static int vfs_register_fs(struct vfs_fstype *fs)
+static int vfs_register_fs(struct file_system_type *fs)
 {
-    struct vfs_fstype **link = &fs_types;
+    struct file_system_type **link = &fs_types;
 
     if (!fs || !fs->name || strlen(fs->name) == 0)
         return -EINVAL;
@@ -462,7 +462,7 @@ static int vfs_init(void)
     return 0;
 }
 
-const struct vfs_fstype *vfs_get_fstypes(void)
+const struct file_system_type *vfs_get_fstypes(void)
 {
     return fs_types;
 }
@@ -514,9 +514,9 @@ int lookup_bdev(const char *source, struct vfs_bdev *bdev)
     return S_ISBLK(st.st_mode) ? -ENXIO : -ENOTBLK;
 }
 
-static struct vfs_fstype *vfs_find_fstype(const char *name)
+static struct file_system_type *vfs_find_fstype(const char *name)
 {
-    for (struct vfs_fstype *t = fs_types; t; t = t->next) {
+    for (struct file_system_type *t = fs_types; t; t = t->next) {
         if (strcmp(t->name, name) == 0 ||
             (t->alias && strcmp(t->alias, name) == 0))
             return t;
@@ -533,7 +533,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target);
  * Mount @ft, a view of another mount's directory, at @path: a bind of that
  * directory that names @ft as its type.
  */
-static int vfs_view_mount_locked(struct vfs_fstype *ft, const char *path)
+static int vfs_view_mount_locked(struct file_system_type *ft, const char *path)
 {
     int ret = vfs_bind_mount_locked(ft->view_of, path);
 
@@ -738,7 +738,7 @@ static int vfs_mount_locked(const char *dev, const char *path,
     normalize_mount_path(path, mount_path, VFS_PATH_MAX);
 
     /* Linux do_new_mount(): an unknown type is -ENODEV before anything else. */
-    struct vfs_fstype *ft = vfs_find_fstype(fstype);
+    struct file_system_type *ft = vfs_find_fstype(fstype);
     if (!ft)
         return -ENODEV;
     if (ft->view_of)
@@ -771,7 +771,9 @@ static int vfs_mount_locked(const char *dev, const char *path,
         kfree(m);
         return -ENOMEM;
     }
-    m->sb->s_op = ft->ops;
+    m->sb->s_op = ft->s_op;
+    m->sb->i_op = ft->i_op;
+    m->sb->io_op = ft->io_op;
     m->sb->s_flags = (ft->fs_flags & FS_NO_DCACHE) ? SB_NOCACHE : 0;
     m->sb->s_count = 1;
     m->sb->s_dev = vfs_new_sb_dev(ft, dev);
@@ -1003,7 +1005,7 @@ static int vfs_bind_alloc(const char *target, struct vfs_mount **out)
 }
 
 /* @b shows the tree of @fs at @root, whose reference it takes over. */
-static void vfs_bind_link(struct vfs_mount *b, struct vfs_fstype *fs,
+static void vfs_bind_link(struct vfs_mount *b, struct file_system_type *fs,
                           struct super_block *sb, struct dentry *root,
                           unsigned long flags)
 {
@@ -1035,7 +1037,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
 
     src = vfs_find_mount(source);
     /* Linux do_loopback(): an unbindable mount is not bound. */
-    if (!src || !src->fs || !src->fs->ops || src->mnt_unbindable)
+    if (!src || !src->fs || !src->fs->s_op || src->mnt_unbindable)
         ret = -EINVAL;
     if (ret == 0)
         ret = vfs_path_in_fs(source, b->root_path, sizeof(b->root_path));
@@ -1061,7 +1063,7 @@ static int vfs_bind_mount_locked(const char *source, const char *target)
     return ret;
 }
 
-int vfs_bind_inode(struct vfs_fstype *fs, struct inode *inode,
+int vfs_bind_inode(struct file_system_type *fs, struct inode *inode,
                    const char *name, const char *target)
 {
     vfs_op_t op __free(vfs_op) = vfs_op_begin();
@@ -1110,8 +1112,8 @@ static int remount_super(struct vfs_mount *m, int rdonly)
             return -EBUSY;
         filemap_writeback_all();
     }
-    if (m->fs && m->fs->remount)
-        ret = m->fs->remount(sb, rdonly);
+    if (sb->s_op->remount)
+        ret = sb->s_op->remount(sb, rdonly);
     if (ret != 0)
         return ret;
     if (rdonly)
@@ -1619,7 +1621,7 @@ static int vfs_mount_fallback_root(const char *why)
  */
 static int vfs_mount_root_disk(const char *dev, const char *fstype)
 {
-    const struct vfs_fstype *ft;
+    const struct file_system_type *ft;
     int ret = vfs_mount(dev, "/", fstype, NULL);
 
     for (ft = vfs_get_fstypes(); ret == -EINVAL && ft; ft = ft->next)
@@ -1687,8 +1689,8 @@ int vfs_statfs(const char *path, struct ir0_statfs *buf)
 		return -ENODEV;
 
 	memset(buf, 0, sizeof(*buf));
-	if (m->fs->statfs)
-		return m->fs->statfs(m->sb, buf);
+	if (m->fs->s_op->statfs)
+		return m->fs->s_op->statfs(m->sb, buf);
 
 	/* No statfs: honest empty stats (df skips f_blocks==0 unless -a). */
 	buf->f_bsize = 1024;

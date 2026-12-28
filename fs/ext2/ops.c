@@ -157,17 +157,12 @@ int ext2_imknod(struct inode *dir, const char *name, mode_t mode,
 			      mode & (S_IFMT | 07777), rdev, NULL);
 }
 
-const struct vfs_inode_ops ext2_inode_ops = {
+const struct inode_operations ext2_inode_ops = {
 	.lookup = ext2_ilookup,
 	.stat = ext2_istat,
-	.read = ext2_iread,
-	.write = ext2_iwrite,
-	.truncate = ext2_itruncate,
-	.evict = ext2_ievict,
 	.tmpfile = ext2_itmpfile,
 	.link = ext2_ilink,
 	.setattr = ext2_isetattr,
-	.map_swap_extents = ext2_imap_swap_extents,
 	.readdir = ext2_ireaddir,
 	.create = ext2_icreate,
 	.mkdir = ext2_imkdir,
@@ -177,4 +172,11 @@ const struct vfs_inode_ops ext2_inode_ops = {
 	.symlink = ext2_isymlink,
 	.readlink = ext2_ireadlink,
 	.mknod = ext2_imknod,
+};
+
+const struct inode_io_operations ext2_io_ops = {
+	.read = ext2_iread,
+	.write = ext2_iwrite,
+	.truncate = ext2_itruncate,
+	.map_swap_extents = ext2_imap_swap_extents,
 };

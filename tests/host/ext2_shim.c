@@ -42,7 +42,7 @@ ssize_t vfs_getxattr_kernel(const char *path, const char *name, void *value,
 
 #define SECTOR 512
 
-extern struct vfs_fstype ext2_fs_type;
+extern struct file_system_type ext2_fs_type;
 
 /* libc; its headers and those of the kernel define the same types. */
 extern int open(const char *path, int flags, ...);
@@ -103,7 +103,7 @@ int e2_bfree(uint32_t *free_blocks, uint32_t *reserved)
 {
 	struct ir0_statfs sfs;
 
-	if (ext2_fs_type.statfs(&sb, &sfs) != 0)
+	if (ext2_fs_type.s_op->statfs(&sb, &sfs) != 0)
 		return -EIO;
 	*free_blocks = (uint32_t)sfs.f_bfree;
 	/* What is left for a user: f_bavail leaves the reserve out. */
@@ -127,7 +127,9 @@ int e2_mount(const char *path)
 	if (image < 0)
 		return -EIO;
 	memset(&sb, 0, sizeof(sb));
-	sb.s_op = ext2_fs_type.ops;
+	sb.s_op = ext2_fs_type.s_op;
+	sb.i_op = ext2_fs_type.i_op;
+	sb.io_op = ext2_fs_type.io_op;
 	ret = ext2_fs_type.fill_super(&sb, &fc);
 	if (ret != 0)
 		sb.s_fs_info = NULL;
@@ -138,7 +140,7 @@ int e2_mount(const char *path)
 int e2_umount(void)
 {
 	struct ir0_statfs sfs;
-	int ret = ext2_fs_type.statfs(&sb, &sfs);
+	int ret = ext2_fs_type.s_op->statfs(&sb, &sfs);
 
 	if (ret == 0 && (sfs.f_bfree > sfs.f_blocks || sfs.f_ffree > sfs.f_files))
 		ret = -EIO;
@@ -171,7 +173,7 @@ static int inode_at(const char *path, struct inode *inode)
 			return -ENOTDIR;
 		memcpy(name, path, len);
 		name[len] = '\0';
-		ret = ext2_fs_type.ops->iops->lookup(inode, name, &st);
+		ret = ext2_fs_type.i_op->lookup(inode, name, &st);
 		if (ret != 0)
 			return ret;
 		inode->i_ino = st.st_ino;
@@ -204,7 +206,7 @@ int e2_stat(const char *path, struct e2_stat *out)
 	int ret = inode_at(path, &inode);
 
 	if (ret == 0)
-		ret = ext2_fs_type.ops->iops->stat(&inode, &st);
+		ret = ext2_fs_type.i_op->stat(&inode, &st);
 	if (ret == 0)
 	{
 		out->size = (uint64_t)st.st_size;
@@ -221,7 +223,7 @@ int e2_readdir(const char *path, struct e2_dirent *entries, int max)
 	struct inode inode;
 	int ret = inode_at(path, &inode);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->readdir(&inode, (struct vfs_dirent *)entries, max);
+	return ret != 0 ? ret : ext2_fs_type.i_op->readdir(&inode, (struct vfs_dirent *)entries, max);
 }
 
 int e2_mkdir(const char *path, unsigned int mode)
@@ -230,7 +232,7 @@ int e2_mkdir(const char *path, unsigned int mode)
 	struct inode dir;
 	int ret = parent_at(path, &dir, &name);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->mkdir(&dir, name, mode);
+	return ret != 0 ? ret : ext2_fs_type.i_op->mkdir(&dir, name, mode);
 }
 
 int e2_create(const char *path, unsigned int mode)
@@ -239,7 +241,7 @@ int e2_create(const char *path, unsigned int mode)
 	struct inode dir;
 	int ret = parent_at(path, &dir, &name);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->create(&dir, name, mode);
+	return ret != 0 ? ret : ext2_fs_type.i_op->create(&dir, name, mode);
 }
 
 int e2_unlink(const char *path)
@@ -248,7 +250,7 @@ int e2_unlink(const char *path)
 	struct inode dir;
 	int ret = parent_at(path, &dir, &name);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->unlink(&dir, name);
+	return ret != 0 ? ret : ext2_fs_type.i_op->unlink(&dir, name);
 }
 
 int e2_rmdir(const char *path)
@@ -257,7 +259,7 @@ int e2_rmdir(const char *path)
 	struct inode dir;
 	int ret = parent_at(path, &dir, &name);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->rmdir(&dir, name);
+	return ret != 0 ? ret : ext2_fs_type.i_op->rmdir(&dir, name);
 }
 
 int e2_link(const char *path, const char *newpath)
@@ -272,7 +274,7 @@ int e2_link(const char *path, const char *newpath)
 		ret = -EPERM;
 	if (ret == 0)
 		ret = parent_at(newpath, &dir, &name);
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->link(&inode, &dir, name);
+	return ret != 0 ? ret : ext2_fs_type.i_op->link(&inode, &dir, name);
 }
 
 int e2_rename(const char *path, const char *newpath)
@@ -285,7 +287,7 @@ int e2_rename(const char *path, const char *newpath)
 
 	if (ret == 0)
 		ret = parent_at(newpath, &new_dir, &new_name);
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->rename(&old_dir, old_name,
+	return ret != 0 ? ret : ext2_fs_type.i_op->rename(&old_dir, old_name,
 							     &new_dir, new_name);
 }
 
@@ -295,7 +297,7 @@ int e2_symlink(const char *target, const char *path)
 	struct inode dir;
 	int ret = parent_at(path, &dir, &name);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->symlink(&dir, name, target);
+	return ret != 0 ? ret : ext2_fs_type.i_op->symlink(&dir, name, target);
 }
 
 int e2_readlink(const char *path, char *buf, size_t size)
@@ -303,7 +305,7 @@ int e2_readlink(const char *path, char *buf, size_t size)
 	struct inode inode;
 	int ret = inode_at(path, &inode);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->readlink(&inode, buf, size);
+	return ret != 0 ? ret : ext2_fs_type.i_op->readlink(&inode, buf, size);
 }
 
 int e2_read(const char *path, void *buf, size_t count, size_t *done, long at)
@@ -311,7 +313,7 @@ int e2_read(const char *path, void *buf, size_t count, size_t *done, long at)
 	struct inode inode;
 	int ret = inode_at(path, &inode);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->read(&inode, buf, count, done, at);
+	return ret != 0 ? ret : ext2_fs_type.io_op->read(&inode, buf, count, done, at);
 }
 
 int e2_write(const char *path, const void *buf, size_t count, size_t *done,
@@ -320,7 +322,7 @@ int e2_write(const char *path, const void *buf, size_t count, size_t *done,
 	struct inode inode;
 	int ret = inode_at(path, &inode);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->write(&inode, buf, count, done, at);
+	return ret != 0 ? ret : ext2_fs_type.io_op->write(&inode, buf, count, done, at);
 }
 
 int e2_truncate(const char *path, size_t length)
@@ -328,7 +330,7 @@ int e2_truncate(const char *path, size_t length)
 	struct inode inode;
 	int ret = inode_at(path, &inode);
 
-	return ret != 0 ? ret : ext2_fs_type.ops->iops->truncate(&inode, length);
+	return ret != 0 ? ret : ext2_fs_type.io_op->truncate(&inode, length);
 }
 
 int e2_swap_pages(const char *path)
@@ -342,7 +344,7 @@ int e2_swap_pages(const char *path)
 	int ret = inode_at(path, &inode);
 
 	if (ret == 0)
-		ret = ext2_fs_type.ops->iops->map_swap_extents(&inode, &extents, &dev);
+		ret = ext2_fs_type.io_op->map_swap_extents(&inode, &extents, &dev);
 	if (ret != 0)
 		return ret;
 	for (size_t i = 0; ret == 0 && i < extents.count; i++)

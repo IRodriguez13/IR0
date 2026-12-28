@@ -9,7 +9,7 @@
 
 #include "simplefs_internal.h"
 
-/* vfs_inode_ops: a file of the mount @sb by number, named or orphaned. */
+/* inode_operations: a file of the mount @sb by number, named or orphaned. */
 simplefs_entry_t *simplefs_entry_by_ino(struct inode *inode)
 {
     simplefs_mount_t *mnt = inode->i_sb->s_fs_info;
@@ -38,7 +38,7 @@ int simplefs_istat(struct inode *inode, stat_t *buf)
 }
 
 /*
- * vfs_inode_ops.lookup: the store is flat, so only the root holds names;
+ * inode_operations.lookup: the store is flat, so only the root holds names;
  * a name below an entry is ENOTSUPP, as its path is.
  */
 int simplefs_ilookup(struct inode *dir, const char *name, stat_t *buf)
@@ -107,17 +107,19 @@ static int simplefs_isetattr(struct inode *inode, const struct iattr *ia)
     return 0;
 }
 
-const struct vfs_inode_ops simplefs_inode_ops = {
+const struct inode_operations simplefs_inode_ops = {
     .lookup = simplefs_ilookup,
     .stat = simplefs_istat,
-    .read = simplefs_iread,
-    .write = simplefs_iwrite,
-    .truncate = simplefs_itruncate,
-    .evict = simplefs_ievict,
     .readdir = simplefs_ireaddir,
     .create = simplefs_icreate,
     .mkdir = simplefs_imkdir,
     .unlink = simplefs_iunlink,
     .rmdir = simplefs_irmdir,
     .setattr = simplefs_isetattr,
+};
+
+const struct inode_io_operations simplefs_io_ops = {
+    .read = simplefs_iread,
+    .write = simplefs_iwrite,
+    .truncate = simplefs_itruncate,
 };

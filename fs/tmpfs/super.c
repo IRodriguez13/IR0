@@ -11,7 +11,7 @@
 
 /*
  * Inode numbers are unique across mounts, so a regular file is found by
- * number alone (vfs_inode_ops) until mounts carry a super_block. Every
+ * number alone (inode_operations) until mounts carry a super_block. Every
  * regular file, named or orphaned, is in tmpfs_files. The fs-op lock
  * guards both, like every other tmpfs structure.
  */
@@ -207,14 +207,20 @@ static int tmpfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
     return 0;
 }
 
-struct vfs_fstype tmpfs_fs_type = {
+static const struct super_operations tmpfs_super_ops = {
+    .evict_inode = tmpfs_ievict,
+    .statfs = tmpfs_statfs,
+};
+
+struct file_system_type tmpfs_fs_type = {
     .name  = "tmpfs",
     .alias = "ramfs",
     .fs_flags = FS_NOSUID_DEFAULT,
-    .ops   = &tmpfs_fs_ops,
+    .s_op = &tmpfs_super_ops,
+    .i_op = &tmpfs_inode_ops,
+    .io_op = &tmpfs_io_ops,
     .fill_super = tmpfs_fill_super,
     .kill_sb = tmpfs_kill_sb,
-    .statfs = tmpfs_statfs,
 };
 
 /*
@@ -222,13 +228,14 @@ struct vfs_fstype tmpfs_fs_type = {
  * kernel mounts on /dev and fills with the registered device nodes. One
  * tree: mounting it again where it is changes nothing.
  */
-struct vfs_fstype devtmpfs_fs_type = {
+struct file_system_type devtmpfs_fs_type = {
     .name  = "devtmpfs",
     .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE,
-    .ops   = &tmpfs_fs_ops,
+    .s_op = &tmpfs_super_ops,
+    .i_op = &tmpfs_inode_ops,
+    .io_op = &tmpfs_io_ops,
     .fill_super = devtmpfs_fill_super,
     .kill_sb = tmpfs_kill_sb,
-    .statfs = tmpfs_statfs,
 };
 
 /* devpts reports its own magic (Linux DEVPTS_SUPER_MAGIC). */
@@ -241,14 +248,20 @@ static int devpts_statfs(struct super_block *sb, struct ir0_statfs *buf)
     return ret;
 }
 
+static const struct super_operations devpts_super_ops = {
+    .evict_inode = tmpfs_ievict,
+    .statfs = devpts_statfs,
+};
+
 /*
  * devpts (Linux fs/devpts, single instance): the pty slaves and ptmx that
  * devtmpfs holds under /dev/pts, shown wherever it is mounted.
  */
-struct vfs_fstype devpts_fs_type = {
+struct file_system_type devpts_fs_type = {
     .name  = "devpts",
     .fs_flags = FS_NOSUID_DEFAULT,
-    .ops   = &tmpfs_fs_ops,
-    .statfs = devpts_statfs,
+    .s_op = &devpts_super_ops,
+    .i_op = &tmpfs_inode_ops,
+    .io_op = &tmpfs_io_ops,
     .view_of = "/dev/pts",
 };

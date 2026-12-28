@@ -29,6 +29,4 @@ void fat16_kill_sb(struct super_block *sb);
 
 
 struct super_block;
-struct vfs_inode_ops;
 /* Inode operations (a file by its directory slot) and the mount hook. */
-extern const struct vfs_inode_ops fat16_inode_ops;

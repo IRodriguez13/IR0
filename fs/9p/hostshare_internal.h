@@ -19,8 +19,8 @@ struct hs_node
 	char *rel;
 };
 
-extern const struct vfs_inode_ops hs_inode_ops;
-extern struct vfs_ops hs_ops;
+extern const struct inode_operations hs_inode_ops;
+extern const struct inode_io_operations hs_io_ops;
 
 ino_t hs_qid_ino(uint64_t qid);
 void hs_root_stat(stat_t *buf);

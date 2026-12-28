@@ -131,3 +131,6 @@ int fat16_read_file(struct fat16_vol *v, const struct fat16_dirent *de, void *bu
 int fat16_write_file(struct fat16_vol *v, struct fat16_ent_ref *ref, const void *buf, size_t count, size_t *nwrote, off_t offset);
 int fat16_iread(struct inode *inode, void *buf, size_t count, size_t *done, off_t offset);
 int fat16_iwrite(struct inode *inode, const void *buf, size_t count, size_t *done, off_t offset);
+
+extern const struct inode_operations fat16_inode_ops;
+extern const struct inode_io_operations fat16_io_ops;

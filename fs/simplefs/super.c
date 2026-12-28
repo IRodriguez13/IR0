@@ -103,13 +103,15 @@ static void simplefs_kill_sb(struct super_block *sb)
     kfree(mnt);
 }
 
-struct vfs_ops simplefs_ops = {
-    .iops = &simplefs_inode_ops,
+static const struct super_operations simplefs_super_ops = {
+    .evict_inode = simplefs_ievict,
 };
 
-struct vfs_fstype simplefs_fs_type = {
+struct file_system_type simplefs_fs_type = {
     .name = "simplefs",
-    .ops = &simplefs_ops,
+    .s_op = &simplefs_super_ops,
+    .i_op = &simplefs_inode_ops,
+    .io_op = &simplefs_io_ops,
     .fill_super = simplefs_fill_super,
     .kill_sb = simplefs_kill_sb,
 };

@@ -25,12 +25,15 @@ struct pipe;
 
 /*
  * One mounted filesystem (Linux super_block). Bind mounts of it share it.
- * Backend state hangs off s_fs_info (vfs_fstype.fill_super sets it).
+ * Backend state hangs off s_fs_info (file_system_type.fill_super sets it).
  * icache_lock guards s_inodes and s_orphans; the mount table lock guards s_count.
  */
 struct super_block
 {
-	struct vfs_ops *s_op;
+	/* The operations of its type, never NULL (<ir0/vfs_backend.h>). */
+	const struct super_operations *s_op;
+	const struct inode_operations *i_op;
+	const struct inode_io_operations *io_op;
 	void *s_fs_info;
 	unsigned int s_flags;
 	dev_t s_dev;  /* st_dev of its files: the disk's, or 0:N without one */
@@ -57,7 +60,7 @@ struct super_block
 #define I_LINKABLE 2u
 
 /*
- * One file of one filesystem with inode operations (vfs_ops.iops), named
+ * One file of one filesystem with inode operations, named
  * by (i_sb, i_ino). The backend stays the owner of the metadata.
  *
  * icache_lock (fs/inode.c) guards i_count, i_state and the hash; the fs-op
@@ -73,7 +76,7 @@ struct inode
 	int i_writecount; /* > 0: open for writing; < 0: running (icache_lock) */
 	unsigned int i_state;
 	struct filemap *i_mapping;
-	void *i_private; /* backend per-file state (iops->open_inode) */
+	void *i_private; /* backend per-file state (s_op->open_inode) */
 	struct pipe *i_pipe; /* FIFO: the pipe while it is open (pipe_lock) */
 	struct inode *i_next;
 	/*
@@ -86,7 +89,7 @@ struct inode
 /*
  * The inode of the file @st describes on @sb, which has inode operations,
  * with one more reference, or NULL. A new inode gets its backend state
- * from iops->open_inode, for name @name of directory @dir (NULL: the root
+ * from s_op->open_inode, for name @name of directory @dir (NULL: the root
  * of @sb). Called under the fs-op lock
  * that resolved @st. st_ino 0 is a file with no number (Linux new_inode()
  * for proc's pid entries): every call makes a new inode, never cached.
@@ -138,7 +141,7 @@ int inode_text_busy(struct inode *inode);
 /*
  * Backend unlink: the link count of file @ino of @sb reached 0. Returns the
  * inode when the VFS still holds it: it leaves the cache, and the backend
- * keeps the file and its blocks until iops->evict(inode). Returns NULL when
+ * keeps the file and its blocks until s_op->evict_inode(inode). Returns NULL when
  * the backend frees it now. Called under the fs-op lock, which keeps the
  * returned inode alive until it is released.
  */
@@ -167,7 +170,7 @@ int inode_truncate(struct inode *inode, size_t length);
  * the cached pages of its mappings see the new size or the punched zeros.
  */
 int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len);
-/* iops->setattr under the fs-op lock; -ENOSYS when the backend has none. */
+/* i_op->setattr under the fs-op lock; -ENOSYS when the backend has none. */
 int inode_setattr(struct inode *inode, const struct iattr *ia);
 /* The xattr hooks under the fs-op lock; -EOPNOTSUPP without them. */
 int inode_setxattr(struct inode *inode, const char *name, const void *value,
@@ -176,7 +179,7 @@ ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 		       size_t size);
 ssize_t inode_listxattr(struct inode *inode, char *list, size_t size);
 int inode_removexattr(struct inode *inode, const char *name);
-/* iops->map_swap_extents under the fs-op lock; -EINVAL without it. */
+/* io_op->map_swap_extents under the fs-op lock; -EINVAL without it. */
 int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev);
 

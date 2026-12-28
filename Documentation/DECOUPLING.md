@@ -14,7 +14,7 @@ coupling still exists. It complements `DRIVERS.md`, `MAKEFILE.md`, `TOOLING.md`,
   through `includes/ir0/*` rather than including `drivers/*` or `arch/*` directly where
   possible.
 - **Callbacks / ops tables:** Drivers and pluggable backends expose behavior through function
-  pointers (`ir0_driver_ops_t`, `ir0_block_ops`, `vfs_ops`, `struct file_operations`, bootstrap
+  pointers (`ir0_driver_ops_t`, `ir0_block_ops`, `inode_operations`, `struct file_operations`, bootstrap
   hooks) registered at startup.
 - **Config-driven composition:** Optional subsystems are selected via `CONFIG_*` symbols wired
   through `setup/Kconfig`, `setup/defconfig`, `Makefile` object lists, and
@@ -155,7 +155,7 @@ Implementations may include drivers from `.c` adapters (`input_backend.c`,
 |-----------|----------------|---------|
 | **Driver registry** | `ir0_driver_ops_t`, `ir0_register_driver()` | Lifecycle + generic I/O; see `drivers/core/driver_registry.c`. |
 | **Block devices** | `ir0_block_ops` / `ir0_block_register()` | Sector I/O; ATA/AHCI/virtio register via facade. |
-| **Filesystems** | `struct vfs_ops`, `vfs_fstype` | Mountable FS plugins (`fs/minix/`, `fs/tmpfs/`, `fs/simplefs/`, …). |
+| **Filesystems** | `struct file_system_type` and its tables | Mountable FS plugins (`fs/minix/`, `fs/tmpfs/`, `fs/simplefs/`, …). |
 | **Character devices** | `struct file_operations`, `devfs_register_node()` | The node names its class; the open file uses it directly. |
 | **Bootstrap** | `struct driver_boot_entry`, `DRIVER_BOOT_TABLE()`, `driver_bootstrap_run()` | Const tables (generic in `drivers/init_drv.c`, one per ISA) walked by stage; `CONFIG_INIT_*` gates each entry. |
 | **Resources** | `resource_register_irq`, `resource_register_ioport` | Naming / tracking; drivers include [`includes/ir0/resource_registry.h`](../../includes/ir0/resource_registry.h). |
@@ -167,7 +167,7 @@ Implementations may include drivers from `.c` adapters (`input_backend.c`,
 | Optional driver at boot | `driver_boot_init_fn` + `CONFIG_INIT_*` |
 | Block storage | `ir0_block_*` registered by name |
 | `/dev` node I/O | `file_ops` of the node |
-| Mountable filesystem | `struct vfs_ops` + fstype registration |
+| Mountable filesystem | `struct file_system_type` + fstype registration |
 | Network NIC | `struct net_device` + `const struct net_device_ops` in `ir0/netdevice.h`; drivers export only a `struct net_driver` table entry |
 | Bluetooth to VFS | `ir0_bt_*` facade functions |
 | `/proc` or `/sys` file | FD dispatch in `fs/procfs.c` / `fs/sysfs.c` (legacy) |
@@ -272,7 +272,7 @@ through `includes/ir0/*`, `CONFIG_*`, and `Makefile` consistently.
 | `includes/ir0/driver.h` | `ir0_driver_ops_t` and registry API |
 | `drivers/driver_bootstrap.c` | Bootstrap callback list |
 | `includes/ir0/blockdev.h` | `ir0_block_ops` and the block API |
-| `fs/vfs.h` | `vfs_ops` / fstype registration |
+| `fs/vfs.h` | `inode_operations` / fstype registration |
 | `includes/ir0/arch_port.h` | Arch-neutral CPU/I/O façade (no `<arch/…>` includes) |
 | `includes/ir0/task.h` / `context.h` | Canonical `task_t` + context-switch decls |
 | `scripts/architecture_guard.py` | Driver + facade + pseudo-fs/bluetooth/block_dev include policy |

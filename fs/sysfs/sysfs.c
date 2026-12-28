@@ -148,24 +148,21 @@ static unsigned int sysfs_poll(struct inode *inode, struct file *file,
 	return kernfs_file_poll(rel, sysfs_ns(inode), file, f, pt);
 }
 
-static const struct vfs_inode_ops sysfs_inode_ops = {
-	.unlocked_read = true,
+static const struct inode_operations sysfs_inode_ops = {
 	.lookup = simple_name_lookup,
-	.open_inode = simple_name_open_inode,
-	.release = simple_name_release,
 	.stat = sysfs_stat,
 	.readdir = sysfs_readdir,
 	.readlink = sysfs_readlink,
+};
+
+static const struct inode_io_operations sysfs_io_ops = {
+	.unlocked_read = true,
 	.open = sysfs_file_open,
 	.poll = sysfs_poll,
 	.read = sysfs_file_read,
 	.read_done = sysfs_read_done,
 	.write = sysfs_file_write,
 	.truncate = sysfs_truncate,
-};
-
-static struct vfs_ops sysfs_ops = {
-	.iops = &sysfs_inode_ops,
 };
 
 static int sysfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
@@ -201,11 +198,18 @@ static void sysfs_kill_sb(struct super_block *sb)
 	sb->s_fs_info = NULL;
 }
 
-struct vfs_fstype sysfs_fs_type = {
+static const struct super_operations sysfs_super_ops = {
+	.open_inode = simple_name_open_inode,
+	.free_inode = simple_name_release,
+	.statfs = sysfs_statfs,
+};
+
+struct file_system_type sysfs_fs_type = {
 	.name = "sysfs",
 	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
-	.ops = &sysfs_ops,
-	.statfs = sysfs_statfs,
+	.s_op = &sysfs_super_ops,
+	.i_op = &sysfs_inode_ops,
+	.io_op = &sysfs_io_ops,
 	.fill_super = sysfs_fill_super,
 	.test_super = sysfs_test_super,
 	.kill_sb = sysfs_kill_sb,

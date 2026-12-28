@@ -115,7 +115,7 @@ int fat16_itruncate(struct inode *inode, size_t length)
 	return fat16_ensure_size(fi->v, &fi->ref, length);
 }
 
-/* vfs_inode_ops.lookup: the entry @name of directory @dir. */
+/* inode_operations.lookup: the entry @name of directory @dir. */
 int fat16_ilookup(struct inode *dir, const char *name, stat_t *st)
 {
 	struct fat16_inode *fi = dir->i_private;
@@ -164,15 +164,9 @@ static int fat16_isetattr(struct inode *inode, const struct iattr *ia)
 	return ia->ia_valid & (ATTR_ATIME | ATTR_MTIME) ? -ENOSYS : 0;
 }
 
-const struct vfs_inode_ops fat16_inode_ops = {
+const struct inode_operations fat16_inode_ops = {
 	.lookup = fat16_ilookup,
-	.open_inode = fat16_iopen,
 	.stat = fat16_istat,
-	.read = fat16_iread,
-	.write = fat16_iwrite,
-	.truncate = fat16_itruncate,
-	.evict = fat16_ievict,
-	.release = fat16_irelease,
 	.readdir = fat16_ireaddir,
 	.create = fat16_icreate,
 	.mkdir = fat16_imkdir,
@@ -180,4 +174,10 @@ const struct vfs_inode_ops fat16_inode_ops = {
 	.rmdir = fat16_irmdir,
 	.setattr = fat16_isetattr,
 	.rename = fat16_irename,
+};
+
+const struct inode_io_operations fat16_io_ops = {
+	.read = fat16_iread,
+	.write = fat16_iwrite,
+	.truncate = fat16_itruncate,
 };

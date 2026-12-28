@@ -153,8 +153,8 @@ static inline void tmpfs_acl_chmod_list(struct tmpfs_xattr **list, mode_t mode)
 extern uint32_t tmpfs_last_ino;
 extern tmpfs_file_t *tmpfs_files[TMPFS_FILE_BUCKETS];
 extern tmpfs_inode_t *tmpfs_dirs[TMPFS_FILE_BUCKETS];
-extern struct vfs_ops tmpfs_fs_ops;
-extern const struct vfs_inode_ops tmpfs_inode_ops;
+extern const struct inode_operations tmpfs_inode_ops;
+extern const struct inode_io_operations tmpfs_io_ops;
 uint8_t *tmpfs_page_for_write(tmpfs_file_t *file, size_t idx, int *err);
 
 void tmpfs_times_new(struct tmpfs_times *t);

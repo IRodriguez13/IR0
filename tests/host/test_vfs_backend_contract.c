@@ -4,7 +4,7 @@
  * Copyright (C) 2026  Iván Rodriguez
  *
  * File: test_vfs_backend_contract.c
- * Description: Host-side mock backend exercising vfs_ops I/O contract
+ * Description: Host-side mock backend exercising the inode I/O contract
  *              (docs/fs-vfs-contract.md). Does not link fs/vfs.c.
  */
 
@@ -129,8 +129,11 @@ static int mock_truncate(struct inode *inode, size_t length)
 	return 0;
 }
 
-static const struct vfs_inode_ops mock_ops = {
+static const struct inode_operations mock_inode_ops = {
 	.stat = mock_stat,
+};
+
+static const struct inode_io_operations mock_io_ops = {
 	.read = mock_read,
 	.write = mock_write,
 	.truncate = mock_truncate,
@@ -176,19 +179,19 @@ void test_vfs_backend_contract(void)
 	/* read() returns a length; it does not promise a trailing NUL. */
 	memset(buf, 0, sizeof(buf));
 	n = 999;
-	rc = mock_ops.read(&mock_inode, buf, sizeof(buf), &n, 0);
+	rc = mock_io_ops.read(&mock_inode, buf, sizeof(buf), &n, 0);
 	ASSERT_EQ(rc, 0);
 	ASSERT_EQ(n, (size_t)5);
 	ASSERT_STR_EQ(buf, "hello");
 
 	n = 999;
-	rc = mock_ops.read(&mock_inode, buf, 4, &n, 2);
+	rc = mock_io_ops.read(&mock_inode, buf, 4, &n, 2);
 	ASSERT_EQ(rc, 0);
 	ASSERT_EQ(n, (size_t)3);
 	ASSERT(memcmp(buf, "llo", 3) == 0);
 
 	n = 999;
-	rc = mock_ops.read(&mock_inode, buf, 4, &n, 100);
+	rc = mock_io_ops.read(&mock_inode, buf, 4, &n, 100);
 	ASSERT_EQ(rc, 0);
 	ASSERT_EQ(n, (size_t)0);
 
@@ -199,7 +202,7 @@ void test_vfs_backend_contract(void)
 	mock_reset();
 
 	n = 0;
-	rc = mock_ops.write(&mock_inode, "X", 1, &n, 10);
+	rc = mock_io_ops.write(&mock_inode, "X", 1, &n, 10);
 	ASSERT_EQ(rc, 0);
 	ASSERT_EQ(n, (size_t)1);
 	ASSERT_EQ(mock_file.size, (size_t)11);
@@ -213,16 +216,16 @@ void test_vfs_backend_contract(void)
 	mock_reset();
 	mock_stat_fresh = 1;
 
-	rc = mock_ops.truncate(&mock_inode, 3);
+	rc = mock_io_ops.truncate(&mock_inode, 3);
 	ASSERT_EQ(rc, 0);
 	ASSERT_EQ(mock_file.size, (size_t)3);
 
-	rc = mock_ops.stat(&mock_inode, &st);
+	rc = mock_inode_ops.stat(&mock_inode, &st);
 	ASSERT_EQ(rc, 0);
 	ASSERT_EQ(st.st_size, 3);
 	ASSERT(mock_stat_fresh);
 
-	rc = mock_ops.truncate(&mock_inode, 10);
+	rc = mock_io_ops.truncate(&mock_inode, 10);
 	ASSERT_EQ(rc, -ENOSYS);
 
 	TEST_END();

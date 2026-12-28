@@ -13,14 +13,14 @@
 
 IR0 routes almost all file-oriented kernel activity through a **path-based VFS**
 that selects a backend by **longest matching mount prefix** and dispatches
-operations through a `vfs_ops` function table.
+operations through a `inode_operations` function table.
 
 This is only half of the story. At the syscall boundary, paths under `/proc`,
 `/sys`, and `/dev/` are handled **before** `vfs_open()` via dedicated code in
 `fs/open_sys.c`. Think of IR0 as a **two-stage router**:
 
 1. **Syscall router** — fast paths for pseudo filesystems and Linux ABI fd ranges.
-2. **VFS router** — mount table + `vfs_ops` for real mounts (`/`, `/tmp`, …).
+2. **VFS router** — mount table + `inode_operations` for real mounts (`/`, `/tmp`, …).
 
 This chapter documents both stages because user-visible `open("/dev/console")` never
 calls `vfs_open()` today, while `open("/tmp/foo")` does on the **x86 product** path
@@ -33,10 +33,10 @@ and on **ARM64**, which mounts its block root the same way
 
 | Structure | Role |
 |-----------|------|
-| `struct vfs_fstype` | Registered FS driver: name, `vfs_ops *`, optional mount/umount hooks |
+| `struct file_system_type` | Registered FS driver: name, `super_operations`, `inode_operations`, `inode_io_operations`, `fill_super`, `kill_sb` |
 | `struct vfs_mount` | Active mount: path, device string, pointer to fstype |
 | `struct vfs_file` | Per-open handle: path copy, `pos`, flags, ref_count |
-| `struct vfs_ops` | Backend contract in `includes/ir0/vfs_backend.h` |
+| `struct super_operations`, `inode_operations`, `inode_io_operations` | Backend contract in `includes/ir0/vfs_backend.h` |
 
 Global state in `fs/vfs_mount.c`:
 
@@ -51,7 +51,7 @@ Backends implement path operations only: `stat`, `mkdir`, `create`, `read`, `wri
 userspace workload.
 
 Optional ops may be `NULL`. `vfs_symlink` / `vfs_mknod` call
-`vfs_ops.symlink` / `vfs_ops.mknod`; a filesystem without them answers `EPERM`
+`inode_operations.symlink` / `inode_operations.mknod`; a filesystem without them answers `EPERM`
 (Linux `vfs_symlink()`, `vfs_mknod()`). Symlinks, FIFOs, sockets and device
 nodes are inodes of the filesystem that holds them.
 
@@ -69,7 +69,7 @@ nodes are inodes of the filesystem that holds them.
 - `ext2` — ext2 on a block device (`fs/ext2/`), the default root
 - `9p` — virtio-9p hostshare (`fs/9p/hostshare_9p.c`)
 
-Pseudo trees (`procfs`, `devfs`, `sysfs`) are **not** full `vfs_fstype` mounts in
+Pseudo trees (`procfs`, `devfs`, `sysfs`) are **not** full `file_system_type` mounts in
 the current tree; they use syscall-side dispatch plus `pseudo_fs_registry.c` for
 static `/proc` and `/sys` endpoints.
 

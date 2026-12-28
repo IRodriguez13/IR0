@@ -12,7 +12,7 @@
 ## 1. Overview
 
 IR0 exposes several filesystem backends with different routing and backing models.
-Block-backed **minix** and in-memory **tmpfs** register as `vfs_fstype` drivers.
+Block-backed **minix** and in-memory **tmpfs** register as `file_system_type` drivers.
 **virtio-9p hostshare** (`fstype "9p"`) mounts a QEMU `-virtfs` share for deep
 tree ops (mkdir/readdir/rename/write-at/**symlink**/readlink). **procfs**,
 **sysfs**, and **devfs** are primarily **syscall-side** namespaces (not full VFS
@@ -70,7 +70,7 @@ See IR0-vfs for the two-stage router diagram.
 
 ## 4. Responsibilities
 
-- **minix/tmpfs/9p:** implement `vfs_ops`; enforce backend limits and permissions.
+- **minix/tmpfs/9p:** implement `inode_operations`; enforce backend limits and permissions.
 - **9p:** map VFS symlink/readlink/mkdir/rename onto `P9_TSYMLINK` / `TREADLINK` / etc.
 - **procfs:** generate text at read time; per-process fd context where needed.
 - **devfs:** register nodes at init; refcount on open/close; poll hooks per device.
@@ -113,7 +113,7 @@ See IR0-vfs for the two-stage router diagram.
 3. proc pseudo fds 1000–1999 with per-owner PID map; sysfs offsets 3000–3999.
 4. ext2 is the default root (`CONFIG_ROOT_FILESYSTEM="ext2"`); a disk of another built-in type is mounted as what it is, and no mount formats a disk.
 5. Negative errno throughout all backends.
-6. 9p symlink requires backend `vfs_ops.symlink` / `readlink` (see IR0-vfs).
+6. 9p symlink requires backend `inode_operations.symlink` / `readlink` (see IR0-vfs).
 7. 9p `statfs` asks the host and degrades instead of failing: `virtio_9p_statfs()` issues `Tstatfs` (opcode 8) against the root fid, and `vfs_statfs()` keeps its zeroed defaults if the server does not answer.
 
 ## 9. Debugging tips

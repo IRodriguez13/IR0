@@ -215,7 +215,6 @@ int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
 void ext2_dir_cache_free(struct ext2_vol *v);
 
 /* namei.c */
-extern struct vfs_ops ext2_ops;
 int ext2_new_inode(struct ext2_vol *v, uint32_t parent, mode_t mode,
 		   uint16_t nlink, dev_t rdev, const char *target,
 		   uint32_t *out);
@@ -234,4 +233,6 @@ int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino, struct ext2_inode *inode,
 		     const struct iattr *ia);
 
 /* ops.c */
-extern const struct vfs_inode_ops ext2_inode_ops;
+extern const struct inode_operations ext2_inode_ops;
+extern const struct inode_io_operations ext2_io_ops;
+void ext2_ievict(struct inode *inode);

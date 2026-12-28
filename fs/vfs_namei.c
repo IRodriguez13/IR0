@@ -157,7 +157,7 @@ static int nd_lookup(struct nameidata *nd, const char *name, size_t len,
     memcpy(cname, name, len);
     cname[len] = '\0';
     memset(&st, 0, sizeof(st));
-    ret = sb->s_op->iops->lookup(dir->d_inode, cname, &st);
+    ret = sb->i_op->lookup(dir->d_inode, cname, &st);
     if (ret == 0)
     {
         inode = iget(sb, dir->d_inode, cname, &st);
@@ -1083,7 +1083,7 @@ int vfs_rename(const char *oldpath, const char *newpath)
     char *new_parent __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!new_parent)
         return -ENOMEM;
-    struct vfs_ops *ops;
+    struct super_block *sb;
 
     /* ENOTDIR for a file on the way, ENOENT for a missing name. */
     int stat_err = vfs_stat(oldpath, &st_old);
@@ -1133,8 +1133,8 @@ int vfs_rename(const char *oldpath, const char *newpath)
             return ret < 0 ? ret : -ENOTEMPTY;
     }
 
-    ops = vfs_ops_for_path(oldpath);
-    if (!ops || !ops->iops->rename)
+    sb = vfs_sb_for_path(oldpath);
+    if (!sb || !sb->i_op->rename)
         return -EPERM;
     if (have_new)
     {

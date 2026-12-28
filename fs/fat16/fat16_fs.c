@@ -11,17 +11,21 @@
  * Description: The "fat16" filesystem type: a FAT16 volume on a block device.
  */
 
-#include "fat16_disk.h"
+#include "fat16_internal.h"
 #include <fs/vfs.h>
 
-static struct vfs_ops fat16_ops = {
-	.iops = &fat16_inode_ops,
+static const struct super_operations fat16_super_ops = {
+	.open_inode = fat16_iopen,
+	.evict_inode = fat16_ievict,
+	.free_inode = fat16_irelease,
 };
 
-struct vfs_fstype fat16_fs_type = {
+struct file_system_type fat16_fs_type = {
 	.name = "fat16",
 	.fs_flags = FS_REQUIRES_DEV,
-	.ops = &fat16_ops,
+	.s_op = &fat16_super_ops,
+	.i_op = &fat16_inode_ops,
+	.io_op = &fat16_io_ops,
 	.fill_super = fat16_fill_super,
 	.kill_sb = fat16_kill_sb,
 };

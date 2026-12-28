@@ -405,7 +405,7 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
     if (!(ir0_flags & IR0_O_PATH) &&
         vfs_lookup_inode(path_to_use, &node) == 0 && node &&
         ((!S_ISREG(node->i_mode) && !S_ISDIR(node->i_mode)) ||
-         node->i_sb->s_op->iops->open_fd))
+         node->i_sb->io_op->open_fd))
     {
       int64_t drc = inode_stat(node, &sst);
 
@@ -422,9 +422,9 @@ static int64_t open_resolved_once(char *path_to_use, int ir0_flags,
       if (drc == 0)
         drc = inode_permission(path_to_use, ir0_current_cred(), &sst,
                                open_access_mask(ir0_flags));
-      if (drc == 0 && node->i_sb->s_op->iops->open_fd)
+      if (drc == 0 && node->i_sb->io_op->open_fd)
       {
-        drc = node->i_sb->s_op->iops->open_fd(node, ir0_flags);
+        drc = node->i_sb->io_op->open_fd(node, ir0_flags);
         iput(node);
         return drc;
       }

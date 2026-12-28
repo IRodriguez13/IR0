@@ -76,7 +76,7 @@ int minix_isetattr(struct inode *inode, const struct iattr *ia);
 int minix_imap_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			    dev_t *dev);
 
-/* Inode-addressed operations (vfs_inode_ops), minix_fs.c owns the table. */
+/* Inode-addressed operations (inode_operations), minix_fs.c owns the table. */
 extern struct super_block *minix_sb;
 int minix_stat_ino(ino_t ino, stat_t *buf);
 int minix_read_ino(ino_t ino, void *buf, size_t count, size_t *read_count,

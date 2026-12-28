@@ -465,7 +465,7 @@ static int minix_inode_zero_range(minix_inode_t *inode, uint16_t inode_num,
 
 static int minix_offset_read_classified;
 
-/* vfs_inode_ops.read: file @ino, named or not (pread semantics). */
+/* inode_io_operations.read: file @ino, named or not (pread semantics). */
 int minix_read_ino(ino_t ino, void *buf, size_t count, size_t *read_count,
                    off_t offset)
 {
@@ -570,7 +570,7 @@ int minix_read_ino(ino_t ino, void *buf, size_t count, size_t *read_count,
   return 0;
 }
 
-/* vfs_inode_ops.write: file @ino, named or not (pwrite semantics). */
+/* inode_io_operations.write: file @ino, named or not (pwrite semantics). */
 int minix_write_ino(ino_t ino, const void *buf, size_t count,
                     size_t *written_count, off_t offset)
 {
@@ -776,7 +776,7 @@ int minix_ireadlink(struct inode *inode, char *buf, size_t buflen)
   return (int)disk.i_size;
 }
 
-/* vfs_inode_ops.truncate: file @ino, named or not. */
+/* inode_io_operations.truncate: file @ino, named or not. */
 int minix_truncate_ino(ino_t ino, size_t length)
 {
   minix_inode_t inode;

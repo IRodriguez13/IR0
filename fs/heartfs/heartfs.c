@@ -486,21 +486,18 @@ static int heart_truncate(struct inode *inode, size_t length)
     return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
-static const struct vfs_inode_ops heartfs_inode_ops = {
-    .unlocked_read = true,
+static const struct inode_operations heartfs_inode_ops = {
     .lookup = simple_name_lookup,
-    .open_inode = simple_name_open_inode,
-    .release = simple_name_release,
     .stat = heart_stat,
     .readdir = heart_readdir,
+};
+
+static const struct inode_io_operations heartfs_io_ops = {
+    .unlocked_read = true,
     .open = heart_open,
     .read = heart_read,
     .write = heart_write,
     .truncate = heart_truncate,
-};
-
-static struct vfs_ops heartfs_ops = {
-    .iops = &heartfs_inode_ops,
 };
 
 /*
@@ -529,10 +526,17 @@ static int heartfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
     return 0;
 }
 
-struct vfs_fstype heartfs_fs_type = {
+static const struct super_operations heartfs_super_ops = {
+    .open_inode = simple_name_open_inode,
+    .free_inode = simple_name_release,
+    .statfs = heartfs_statfs,
+};
+
+struct file_system_type heartfs_fs_type = {
     .name = "heartfs",
     .fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
-    .ops = &heartfs_ops,
+    .s_op = &heartfs_super_ops,
+    .i_op = &heartfs_inode_ops,
+    .io_op = &heartfs_io_ops,
     .fill_super = heartfs_fill_super,
-    .statfs = heartfs_statfs,
 };

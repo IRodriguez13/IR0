@@ -109,19 +109,6 @@ int vfs_path_in_fs(const char *path, char *out, size_t size)
 }
 
 /**
- * Return the vfs_ops for the filesystem that owns @path, or NULL.
- */
-struct vfs_ops *vfs_ops_for_path(const char *path)
-{
-    vfs_op_t op __free(vfs_op) = vfs_op_begin();
-    struct vfs_mount *m = vfs_find_mount(path);
-
-    if (!m || !m->fs)
-        return NULL;
-    return m->fs->ops;
-}
-
-/**
  * Check that the current process has execute on every directory on the
  * way to the last component of @path, as the Linux path walk
  * (may_lookup()) does: a missing component is ENOENT, one that is not a

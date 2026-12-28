@@ -171,7 +171,7 @@ int hs_istat(struct inode *inode, stat_t *buf)
 	return 0;
 }
 
-/* vfs_inode_ops.lookup: walk one name from the directory's fid. */
+/* inode_operations.lookup: walk one name from the directory's fid. */
 int hs_ilookup(struct inode *dir, const char *name, stat_t *buf)
 {
 	uint64_t size = 0;
@@ -237,14 +237,9 @@ void hs_irelease(struct inode *inode)
 	inode->i_private = NULL;
 }
 
-const struct vfs_inode_ops hs_inode_ops = {
+const struct inode_operations hs_inode_ops = {
 	.lookup = hs_ilookup,
-	.open_inode = hs_iopen,
 	.stat = hs_istat,
-	.read = hs_iread,
-	.write = hs_iwrite,
-	.truncate = hs_itruncate,
-	.release = hs_irelease,
 	.readdir = hs_ireaddir,
 	.create = hs_icreate,
 	.mkdir = hs_imkdir,
@@ -254,4 +249,10 @@ const struct vfs_inode_ops hs_inode_ops = {
 	.link = hs_ilink,
 	.symlink = hs_isymlink,
 	.readlink = hs_ireadlink,
+};
+
+const struct inode_io_operations hs_io_ops = {
+	.read = hs_iread,
+	.write = hs_iwrite,
+	.truncate = hs_itruncate,
 };

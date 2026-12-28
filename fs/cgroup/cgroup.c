@@ -354,23 +354,20 @@ static int cgroup_truncate(struct inode *inode, size_t length)
 	return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
-static const struct vfs_inode_ops cgroup_inode_ops = {
+static const struct inode_operations cgroup_inode_ops = {
 	.lookup = simple_name_lookup,
-	.open_inode = simple_name_open_inode,
-	.release = simple_name_release,
 	.stat = cgroup_stat,
 	.setattr = cgroup_setattr,
 	.mkdir = cgroup_mkdir,
 	.rmdir = cgroup_rmdir,
 	.readdir = cgroup_readdir,
+};
+
+static const struct inode_io_operations cgroup_io_ops = {
 	.open = cgroup_open,
 	.read = cgroup_read,
 	.write = cgroup_write,
 	.truncate = cgroup_truncate,
-};
-
-static struct vfs_ops cgroup_ops = {
-	.iops = &cgroup_inode_ops,
 };
 
 static int cgroup_fill_super(struct super_block *sb, const struct fs_context *fc)
@@ -390,12 +387,19 @@ static int cgroup_statfs(struct super_block *sb, struct ir0_statfs *buf)
 	return 0;
 }
 
-struct vfs_fstype cgroup2_fs_type = {
+static const struct super_operations cgroup_super_ops = {
+	.open_inode = simple_name_open_inode,
+	.free_inode = simple_name_release,
+	.statfs = cgroup_statfs,
+};
+
+struct file_system_type cgroup2_fs_type = {
 	.name = "cgroup2",
 	.fs_flags = FS_NOSUID_DEFAULT | FS_SINGLE_INSTANCE | FS_NO_DCACHE,
-	.ops = &cgroup_ops,
+	.s_op = &cgroup_super_ops,
+	.i_op = &cgroup_inode_ops,
+	.io_op = &cgroup_io_ops,
 	.fill_super = cgroup_fill_super,
-	.statfs = cgroup_statfs,
 };
 
 void cgroup_task_link(struct process *p)
@@ -514,7 +518,7 @@ int cgroup_clone_into_begin(int fd)
 	fput(f);
 	if (ret != 0)
 		return -EBADF;
-	if (inode->i_sb->s_op != &cgroup_ops)
+	if (inode->i_sb->s_op != &cgroup_super_ops)
 	{
 		iput(inode);
 		return -EBADF;

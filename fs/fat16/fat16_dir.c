@@ -606,7 +606,7 @@ static int fat16_set_parent(struct fat16_vol *v, uint16_t cluster, int at_root,
 }
 
 /*
- * vfs_inode_ops.rename (Linux vfat_rename()). In one directory the entry
+ * inode_operations.rename (Linux vfat_rename()). In one directory the entry
  * stays where it is with another name; to another one it takes a new slot,
  * which is the inode number too: an open file goes along.
  */

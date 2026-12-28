@@ -13,14 +13,14 @@
 
 IR0 encamina casi toda la actividad orientada a ficheros del kernel mediante un
 **VFS basado en rutas** que elige un backend por **prefijo de montaje más largo**
-y despacha operaciones mediante una tabla de funciones `vfs_ops`.
+y despacha operaciones mediante una tabla de funciones `inode_operations`.
 
 Eso es solo la mitad del diseño. En la frontera de syscalls, las rutas bajo
 `/proc`, `/sys` y `/dev/` se tratan **antes** de `vfs_open()` en
 `fs/open_sys.c`. IR0 actúa como **router en dos etapas**:
 
 1. **Router de syscalls** — fast paths para pseudo filesystems y rangos de fd ABI Linux.
-2. **Router VFS** — tabla de montajes + `vfs_ops` para montajes reales (`/`, `/tmp`, …).
+2. **Router VFS** — tabla de montajes + `inode_operations` para montajes reales (`/`, `/tmp`, …).
 
 Este capítulo documenta ambas etapas: `open("/dev/console")` no llama a `vfs_open()`
 hoy; `open("/tmp/foo")` sí en x86 y en ARM64, que monta su raíz de bloque
@@ -32,10 +32,10 @@ igual (`root=/dev/vda`).
 
 | Estructura | Rol |
 |------------|-----|
-| `struct vfs_fstype` | Driver registrado: nombre, `vfs_ops *`, hooks mount/umount opcionales |
+| `struct file_system_type` | Driver registrado: nombre, `super_operations`, `inode_operations`, `inode_io_operations`, `fill_super`, `kill_sb` |
 | `struct vfs_mount` | Montaje activo: ruta, cadena de dispositivo, puntero al fstype |
 | `struct vfs_file` | Handle por apertura: copia de ruta, `pos`, flags, ref_count |
-| `struct vfs_ops` | Contrato de backend en `includes/ir0/vfs_backend.h` |
+| `struct super_operations`, `inode_operations`, `inode_io_operations` | Contrato de backend en `includes/ir0/vfs_backend.h` |
 
 Estado global en `fs/vfs.c`:
 
@@ -50,7 +50,7 @@ Devuelven **0 en éxito**, **errno negativo** en fallo. No deben invocar syscall
 ni depender de un workload concreto de userspace.
 
 Ops opcionales pueden ser `NULL`. `vfs_symlink` / `vfs_mknod` llaman a
-`vfs_ops.symlink` / `vfs_ops.mknod`; un filesystem sin ellas responde `EPERM`
+`inode_operations.symlink` / `inode_operations.mknod`; un filesystem sin ellas responde `EPERM`
 (Linux `vfs_symlink()`, `vfs_mknod()`). Symlinks, FIFOs, sockets y nodos de
 dispositivo son inodos del filesystem que los guarda.
 
@@ -68,7 +68,7 @@ dispositivo son inodos del filesystem que los guarda.
 - `ext2` — ext2 en un dispositivo de bloque (`fs/ext2/`), la raíz por defecto
 - `9p` — virtio-9p hostshare (`fs/9p/hostshare_9p.c`)
 
-Los árboles pseudo (`procfs`, `devfs`, `sysfs`) **no** son montajes `vfs_fstype`
+Los árboles pseudo (`procfs`, `devfs`, `sysfs`) **no** son montajes `file_system_type`
 completos en el árbol actual; usan dispatch en syscalls más
 `pseudo_fs_registry.c` para endpoints estáticos de `/proc` y `/sys`.
 

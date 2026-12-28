@@ -73,16 +73,16 @@ void vfs_allow_write(struct vfs_file *f)
  */
 static int vfs_file_bind_inode(const char *path, struct vfs_file *f)
 {
-    const struct vfs_inode_ops *iops;
+    const struct inode_io_operations *io;
     struct nameidata nd;
     int ret;
 
     vfs_fs_op_acquire();
     ret = vfs_path_walk(path, 0, &nd);
-    iops = ret == 0 ? nd.dentry->d_sb->s_op->iops : NULL;
-    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode) && iops->open &&
+    io = ret == 0 ? nd.dentry->d_sb->io_op : NULL;
+    if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode) && io->open &&
         !(f->flags & IR0_O_PATH))
-        ret = iops->open(nd.dentry->d_inode, f);
+        ret = io->open(nd.dentry->d_inode, f);
     if (ret == 0 && S_ISREG(nd.dentry->d_inode->i_mode))
     {
         f->inode = nd.dentry->d_inode;
@@ -102,7 +102,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     char *name __free(kfree) = kmalloc(VFS_PATH_MAX);
     if (!name)
         return -ENOMEM;
-    const struct vfs_inode_ops *iops = NULL;
+    const struct super_block *sb = NULL;
     struct inode *dir = NULL;
     struct inode *inode = NULL;
     struct vfs_file *f;
@@ -122,7 +122,7 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     if (ret == 0)
     {
         dir = nd.dentry->d_inode;
-        iops = nd.dentry->d_sb->s_op->iops;
+        sb = nd.dentry->d_sb;
         ret = S_ISDIR(dir->i_mode) ? inode_stat(dir, &st) : -ENOTDIR;
     }
     /* Linux do_tmpfile(): mnt_want_write(), then vfs_tmpfile(). */
@@ -131,11 +131,11 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
     if (ret == 0 && generic_permission(cred, &st,
                                        ACCESS_WRITE | ACCESS_EXEC) != 0)
         ret = -EACCES;
-    if (ret == 0 && !iops->tmpfile)
+    if (ret == 0 && !sb->i_op->tmpfile)
         ret = -EOPNOTSUPP;
     if (ret == 0)
-        ret = iops->tmpfile(dir, S_IFREG | (mode & 07777 & ~cred->umask),
-                            &st);
+        ret = sb->i_op->tmpfile(dir, S_IFREG | (mode & 07777 & ~cred->umask),
+                                &st);
     if (ret == 0)
     {
         inode = iget(dir->i_sb, dir, "", &st);
@@ -144,8 +144,8 @@ int vfs_tmpfile(const char *path, int flags, mode_t mode,
             struct inode lost = { .i_sb = dir->i_sb, .i_ino = st.st_ino,
                                   .i_mode = S_IFREG };
 
-            if (iops->evict)
-                iops->evict(&lost);
+            if (sb->s_op->evict_inode)
+                sb->s_op->evict_inode(&lost);
             ret = -ENOMEM;
         }
     }
@@ -209,8 +209,7 @@ static int vfs_open_file(const char *path, int flags, mode_t mode,
     if (ret != 0)
         return ret;
 
-    struct vfs_ops *ops = vfs_ops_for_path(path);
-    if (!ops)
+    if (!vfs_sb_for_path(path))
         return -ENODEV;
 
     ret = vfs_stat(path, &st);
@@ -366,10 +365,10 @@ static int vfs_file_io_write(struct vfs_file *f, const void *buf, size_t count,
 /* What follows a read: the next poll waits for a change after it. */
 static void vfs_file_read_done(struct vfs_file *f, size_t done)
 {
-    const struct vfs_inode_ops *iops = f->inode->i_sb->s_op->iops;
+    const struct inode_io_operations *io = f->inode->i_sb->io_op;
 
-    if (iops->read_done)
-        iops->read_done(f->inode, f);
+    if (io->read_done)
+        io->read_done(f->inode, f);
     if (done)
         fsnotify_change(f->path, f->inode, IN_ACCESS);
 }

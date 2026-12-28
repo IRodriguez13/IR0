@@ -87,7 +87,7 @@ static int minix_fill_stat(uint16_t inode_num, const minix_inode_t *inode,
   return 0;
 }
 
-/* vfs_inode_ops.stat: a file by number, named or not. */
+/* inode_operations.stat: a file by number, named or not. */
 int minix_stat_ino(ino_t ino, stat_t *buf)
 {
   minix_inode_t inode;
@@ -102,7 +102,7 @@ int minix_stat_ino(ino_t ino, stat_t *buf)
 }
 
 /*
- * vfs_inode_ops.setattr. A MINIX v1 inode keeps a single timestamp: the
+ * inode_operations.setattr. A MINIX v1 inode keeps a single timestamp: the
  * modification time wins, and stat() reports it for all three.
  */
 int minix_isetattr(struct inode *vfs_inode, const struct iattr *ia)

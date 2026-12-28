@@ -290,6 +290,3 @@ int ext2_setattr_ino(struct ext2_vol *v, uint32_t ino,
 	return ext2_write_inode(v, ino, inode);
 }
 
-struct vfs_ops ext2_ops = {
-	.iops = &ext2_inode_ops,
-};

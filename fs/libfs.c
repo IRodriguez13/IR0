@@ -69,7 +69,7 @@ int simple_name_lookup(struct inode *dir, const char *name, stat_t *st)
 	inode.i_private = simple_name_child(dir, name);
 	if (!inode.i_private)
 		return -ENOMEM;
-	ret = dir->i_sb->s_op->iops->stat(&inode, st);
+	ret = dir->i_sb->i_op->stat(&inode, st);
 	kfree(inode.i_private);
 	return ret;
 }

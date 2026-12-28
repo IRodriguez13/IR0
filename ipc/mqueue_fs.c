@@ -107,20 +107,17 @@ static int mqueue_setattr(struct inode *inode, const struct iattr *ia)
 	return ret;
 }
 
-static const struct vfs_inode_ops mqueue_inode_ops = {
+static const struct inode_operations mqueue_inode_ops = {
 	.lookup = simple_name_lookup,
-	.open_inode = simple_name_open_inode,
-	.release = simple_name_release,
 	.stat = mqueue_stat,
 	.setattr = mqueue_setattr,
 	.create = mqueue_create,
 	.unlink = mqueue_unlink,
 	.readdir = mqueue_readdir,
-	.read = mqueue_read,
 };
 
-static struct vfs_ops mqueue_ops = {
-	.iops = &mqueue_inode_ops,
+static const struct inode_io_operations mqueue_io_ops = {
+	.read = mqueue_read,
 };
 
 /* Linux mq_get_tree(): a mount shows the mounter's IPC namespace. */
@@ -147,11 +144,18 @@ static int mqueue_statfs(struct super_block *sb, struct ir0_statfs *buf)
 	return 0;
 }
 
-struct vfs_fstype mqueue_fs_type = {
+static const struct super_operations mqueue_super_ops = {
+	.open_inode = simple_name_open_inode,
+	.free_inode = simple_name_release,
+	.statfs = mqueue_statfs,
+};
+
+struct file_system_type mqueue_fs_type = {
 	.name = "mqueue",
 	.fs_flags = FS_NO_DCACHE,
-	.ops = &mqueue_ops,
+	.s_op = &mqueue_super_ops,
+	.i_op = &mqueue_inode_ops,
+	.io_op = &mqueue_io_ops,
 	.fill_super = mqueue_fill_super,
 	.kill_sb = mqueue_kill_sb,
-	.statfs = mqueue_statfs,
 };

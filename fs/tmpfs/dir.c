@@ -91,10 +91,6 @@ void tmpfs_del_child(tmpfs_inode_t *inode)
     inode->sibling = NULL;
 }
 
-struct vfs_ops tmpfs_fs_ops = {
-    .iops    = &tmpfs_inode_ops,
-};
-
 int tmpfs_list_dir(tmpfs_inode_t *inode, struct vfs_dirent *entries,
 			  int max_entries)
 {

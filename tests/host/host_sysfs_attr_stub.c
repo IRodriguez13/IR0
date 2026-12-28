@@ -4,7 +4,7 @@
  *
  * File: host_sysfs_attr_stub.c
  * Description: Host stand-ins for the /sys attribute readers and writers
- *              the sysfs vfs_fstype calls. Two CPUs. Hostname is mutable.
+ *              the sysfs file_system_type calls. Two CPUs. Hostname is mutable.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */

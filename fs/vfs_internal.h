@@ -102,7 +102,6 @@ int vfs_setattr(const char *path, const struct iattr *ia);
 
 /* Path helpers (vfs.c). */
 int vfs_validate_path(const char *path);
-struct vfs_ops *vfs_ops_for_path(const char *path);
 int vfs_parent_dir(const char *path, char *out, size_t out_sz);
 /* Linux inode_init_owner() for the entry just created at @path. */
 int vfs_init_owner(const char *path);
@@ -113,7 +112,7 @@ int vfs_lookup_parent(const char *path, char *out, size_t out_sz);
  * absolute @path one component at a time through the dentry cache, under
  * the fs-op lock: ".", "..", mount points and symlinks (at most
  * VFS_MAXSYMLINKS per walk, then ELOOP). Every mounted filesystem has
- * vfs_inode_ops.lookup and a root dentry.
+ * inode_operations.lookup and a root dentry.
  */
 #define LOOKUP_FOLLOW 1u /* follow a symlink in the last component */
 #define LOOKUP_PARENT 2u /* stop at the directory of the last component */
@@ -160,7 +159,7 @@ void vfs_dcache_invalidate(const char *path);
  * The filesystem types built into this kernel, NULL-terminated, in
  * registration order (fs/filesystems.c, from the build's selection).
  */
-extern struct vfs_fstype *const vfs_builtin_filesystems[];
+extern struct file_system_type *const vfs_builtin_filesystems[];
 
 /*
  * copy_mnt_ns(): the root and cwd of @fs that are mounts of the table

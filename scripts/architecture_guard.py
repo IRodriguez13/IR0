@@ -3672,7 +3672,7 @@ DOMAIN_SOURCE_SUFFIXES = (".c", ".h", ".S", ".mk")
 _DOMAIN_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]',
                                 re.M)
 # Top-level definitions a member exports: functions and initialized objects
-# (a filesystem's struct vfs_fstype). static and extern lines are skipped.
+# (a filesystem's struct file_system_type). static and extern lines are skipped.
 _DOMAIN_FUNC_DEF_RE = re.compile(
     r"^(?P<head>[A-Za-z_][\w \t\*]*?)\b(?P<name>[A-Za-z_]\w*)[ \t]*"
     r"\((?P<args>[^;{}()]*(?:\([^;{}()]*\)[^;{}()]*)*)\)\s*\{", re.M)
@@ -3831,8 +3831,8 @@ def _domain_isolation_self_test() -> list[str]:
                          "int minix_local(int x)\n{\n\treturn x;\n}\n"),
         "fs/tmpfs/t.c": ("int tmpfs_lookup(int x)\n{\n\treturn x;\n}\n"
                          "static int tmpfs_private(int x)\n{\n\treturn x;\n}\n"
-                         "struct vfs_fstype tmpfs_fs_type = {\n};\n"),
-        "fs/fat16/f.c": "struct vfs_fstype fat16_fs_type = {\n};\n",
+                         "struct file_system_type tmpfs_fs_type = {\n};\n"),
+        "fs/fat16/f.c": "struct file_system_type fat16_fs_type = {\n};\n",
         "fs/9p/p.c": "#if CONFIG_FS_9P\n#endif\n",
         "fs/vfs_x.c": ("/* CONFIG_ENABLE_FS_TMPFS in a comment */\n"
                        "#if CONFIG_ENABLE_FS_TMPFS\n#endif\n"

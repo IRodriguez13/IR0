@@ -69,7 +69,7 @@ int hs_mkdir_one(const char *rel, mode_t mode)
 	return virtio_9p_mkdir(rel, (uint32_t)(mode ? (mode & 0777) : 0755));
 }
 
-/* vfs_inode_ops: a file through the fid its inode holds (Linux v9fs). */
+/* inode_operations: a file through the fid its inode holds (Linux v9fs). */
 int hs_iopen(struct inode *inode, struct inode *dir, const char *name)
 {
 	const struct hs_node *parent = dir ? dir->i_private : NULL;
@@ -99,10 +99,6 @@ fail:
 	kfree(node);
 	return rc;
 }
-
-struct vfs_ops hs_ops = {
-	.iops = &hs_inode_ops,
-};
 
 static int hs_fill_super(struct super_block *sb, const struct fs_context *fc)
 {
@@ -143,10 +139,17 @@ static int hs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 	return 0;
 }
 
-struct vfs_fstype v9fs_fs_type = {
+static const struct super_operations hs_super_ops = {
+	.open_inode = hs_iopen,
+	.free_inode = hs_irelease,
+	.statfs = hs_statfs,
+};
+
+struct file_system_type v9fs_fs_type = {
 	.name = "9p",
 	.fs_flags = FS_NO_DCACHE,
-	.ops = &hs_ops,
+	.s_op = &hs_super_ops,
+	.i_op = &hs_inode_ops,
+	.io_op = &hs_io_ops,
 	.fill_super = hs_fill_super,
-	.statfs = hs_statfs,
 };

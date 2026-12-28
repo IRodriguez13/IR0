@@ -520,7 +520,7 @@ static void minix_ievict(struct inode *inode)
 	minix_evict_ino(inode->i_ino);
 }
 
-/* vfs_inode_ops.lookup: the entry @name of directory @dir. */
+/* inode_operations.lookup: the entry @name of directory @dir. */
 static int minix_ilookup(struct inode *dir, const char *name, stat_t *st)
 {
 	minix_inode_t dinode;
@@ -538,37 +538,41 @@ static int minix_ilookup(struct inode *dir, const char *name, stat_t *st)
 	return minix_stat_ino(ino, st);
 }
 
-static const struct vfs_inode_ops minix_inode_ops = {
-	.lookup   = minix_ilookup,
-	.stat     = minix_istat,
-	.read     = minix_iread,
-	.write    = minix_iwrite,
-	.truncate = minix_itruncate,
-	.evict    = minix_ievict,
-	.readdir  = minix_ireaddir,
-	.create   = minix_icreate,
-	.mkdir    = minix_imkdir,
-	.unlink   = minix_iunlink,
-	.rmdir    = minix_irmdir,
-	.rename   = minix_irename,
-	.symlink  = minix_isymlink,
+static const struct inode_operations minix_inode_ops = {
+	.lookup = minix_ilookup,
+	.stat = minix_istat,
+	.readdir = minix_ireaddir,
+	.create = minix_icreate,
+	.mkdir = minix_imkdir,
+	.unlink = minix_iunlink,
+	.rmdir = minix_irmdir,
+	.rename = minix_irename,
+	.symlink = minix_isymlink,
 	.readlink = minix_ireadlink,
-	.mknod    = minix_imknod,
-	.link     = minix_ilink,
-	.setattr  = minix_isetattr,
+	.mknod = minix_imknod,
+	.link = minix_ilink,
+	.setattr = minix_isetattr,
+};
+
+static const struct inode_io_operations minix_io_ops = {
+	.read = minix_iread,
+	.write = minix_iwrite,
+	.truncate = minix_itruncate,
 	.map_swap_extents = minix_imap_swap_extents,
 };
 
-static struct vfs_ops minix_fs_ops = {
-	.iops    = &minix_inode_ops,
+static const struct super_operations minix_super_ops = {
+	.evict_inode = minix_ievict,
+	.statfs = minix_fs_statfs,
 };
 
-struct vfs_fstype minix_fs_type = {
+struct file_system_type minix_fs_type = {
 	.name = "minix",
 	.fs_flags = FS_REQUIRES_DEV,
-	.ops = &minix_fs_ops,
+	.s_op = &minix_super_ops,
+	.i_op = &minix_inode_ops,
+	.io_op = &minix_io_ops,
 	.fill_super = minix_fill_super,
 	.kill_sb = minix_kill_sb,
-	.statfs = minix_fs_statfs,
 	.next = NULL,
 };

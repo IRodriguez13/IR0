@@ -25,7 +25,7 @@ provide concrete operations.
 
 ## Filesystem registry and isolation
 
-- Each filesystem defines one `struct vfs_fstype` (`minix_fs_type`,
+- Each filesystem defines one `struct file_system_type` (`minix_fs_type`,
   `tmpfs_fs_type`, ...) in `fs/<name>/` and registers nothing itself.
 - `scripts/make/fs.mk` lists the filesystems in registration order
   (`FILESYSTEMS`) and includes `scripts/make/fs/<name>.mk`, which adds the
@@ -52,25 +52,25 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
 - `fs/inode.c` keeps `struct inode` (`<ir0/inode.h>`) in a cache keyed by
   (super_block, inode number). `vfs_open()` pins the inode of a regular file;
   read, write, `fstat`, `ftruncate` and `mmap` of an open file go through it.
-- A backend that fills `vfs_ops.iops` (`struct vfs_inode_ops`) is addressed
+- A backend that fills `struct inode_operations` is addressed
   by inode number: MINIX, tmpfs, ext2, simplefs, FAT16 (number = the
   directory slot) and 9p (number = folded qid; the inode holds a fid in
-  `i_private`, filled by `iops->open_inode`). Its unlink calls
-  `inode_orphan()`; a file still held keeps its blocks until `iops->evict`
+  `i_private`, filled by `s_op->open_inode`). Its unlink calls
+  `inode_orphan()`; a file still held keeps its blocks until `s_op->evict_inode`
   at the last `iput()`, so an unlinked or renamed-over open file stays
   readable and writable. Every name of a hard link reaches one inode.
 - proc, sysfs, cgroup, mqueue and heart have named inodes
   (`<ir0/libfs.h>`): a fresh, uncached inode per lookup that keeps its
   path; `mmap` of their files fails with `ENODEV`.
 - Symlinks, FIFOs, sockets and device nodes are inodes of the filesystem
-  that holds them (`vfs_ops.symlink`, `vfs_ops.mknod`): ext2, MINIX and
+  that holds them (`inode_operations.symlink`, `inode_operations.mknod`): ext2, MINIX and
   tmpfs store them; the others answer `EPERM`, as Linux does without the
   operation. A FIFO opens an end of its inode's pipe, a device node the
   devfs driver of its device number (`ENXIO` when none), a socket is
   `ENXIO`; AF_UNIX `connect` finds the socket by inode. MINIX, tmpfs and
   ext2 rename directories.
 - Paths are walked component by component over the dentry cache
-  (`fs/dcache.c`, `vfs_path_walk()` in `fs/vfs_namei.c`): `iops->lookup`
+  (`fs/dcache.c`, `vfs_path_walk()` in `fs/vfs_namei.c`): `i_op->lookup`
   fills a missed name, `..` and mount points are physical, symlinks are
   followed up to 40 per lookup (then `ELOOP`), and search permission is
   checked on every directory, symlink targets included. The walk enters

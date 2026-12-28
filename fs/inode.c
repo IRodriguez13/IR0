@@ -113,7 +113,7 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 	struct inode *inode;
 	struct inode *fresh;
 	unsigned long flags;
-	if (!sb || !sb->s_op->iops || !name || !st)
+	if (!sb || !name || !st)
 		return NULL;
 	fresh = kcalloc(1, sizeof(*fresh));
 	if (!fresh)
@@ -126,8 +126,8 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 	if (st->st_ino == 0)
 	{
 		/* Not numbered by its filesystem: one inode for each lookup. */
-		if (sb->s_op->iops->open_inode &&
-		    sb->s_op->iops->open_inode(fresh, dir, name) != 0)
+		if (sb->s_op->open_inode &&
+		    sb->s_op->open_inode(fresh, dir, name) != 0)
 		{
 			kfree(fresh);
 			return NULL;
@@ -150,8 +150,8 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 		return inode;
 	}
 	/* Backend per-file state; the fs-op lock keeps the key unclaimed. */
-	if (sb->s_op->iops->open_inode &&
-	    sb->s_op->iops->open_inode(fresh, dir, name) != 0)
+	if (sb->s_op->open_inode &&
+	    sb->s_op->open_inode(fresh, dir, name) != 0)
 	{
 		kfree(fresh);
 		return NULL;
@@ -174,8 +174,8 @@ struct inode *iget(struct super_block *sb, struct inode *dir, const char *name,
 		fresh = NULL;
 	}
 	ir0_spin_unlock_irqrestore(&icache_lock, flags);
-	if (fresh && sb->s_op->iops->release)
-		sb->s_op->iops->release(fresh);
+	if (fresh && sb->s_op->free_inode)
+		sb->s_op->free_inode(fresh);
 	kfree(fresh);
 	return inode;
 }
@@ -224,13 +224,13 @@ void iput(struct inode *inode)
 	/* Linux evict(): an unlinked file goes with its last reference. */
 	{
 		struct super_block *sb = inode->i_sb;
-		const struct vfs_inode_ops *iops = sb->s_op->iops;
+		const struct super_operations *sop = sb->s_op;
 
 		vfs_fs_op_acquire();
-		if ((inode->i_state & I_ORPHAN) && iops->evict)
-			iops->evict(inode);
-		if (iops->release)
-			iops->release(inode);
+		if ((inode->i_state & I_ORPHAN) && sop->evict_inode)
+			sop->evict_inode(inode);
+		if (sop->free_inode)
+			sop->free_inode(inode);
 		/* Until here the inode keeps @sb. */
 		flags = ir0_spin_lock_irqsave(&icache_lock);
 		sb->s_inodes--;
@@ -315,7 +315,7 @@ struct inode *inode_orphan(struct super_block *sb, ino_t ino)
 	struct inode *inode;
 	unsigned long flags;
 
-	if (!sb || !sb->s_op->iops)
+	if (!sb)
 		return NULL;
 	flags = ir0_spin_lock_irqsave(&icache_lock);
 	inode = icache_find(sb, ino);
@@ -363,31 +363,31 @@ void inode_state_change(struct inode *inode, unsigned int set,
 static int inode_raw_read(struct inode *inode, void *buf, size_t count,
 			  size_t *done, off_t offset)
 {
-	struct vfs_ops *fs = inode->i_sb->s_op;
+	const struct super_block *sb = inode->i_sb;
 
-	if (!fs->iops->read)
+	if (!sb->io_op->read)
 		return -ENOSYS;
-	return fs->iops->read(inode, buf, count, done, offset);
+	return sb->io_op->read(inode, buf, count, done, offset);
 }
 
 static int inode_raw_write(struct inode *inode, const void *buf, size_t count,
 			   size_t *done, off_t offset)
 {
-	struct vfs_ops *fs = inode->i_sb->s_op;
+	const struct super_block *sb = inode->i_sb;
 
-	if (!fs->iops->write)
+	if (!sb->io_op->write)
 		return -ENOSYS;
-	return fs->iops->write(inode, buf, count, done, offset);
+	return sb->io_op->write(inode, buf, count, done, offset);
 }
 
 static int inode_raw_stat(struct inode *inode, stat_t *st)
 {
-	struct vfs_ops *fs = inode->i_sb->s_op;
+	const struct super_block *sb = inode->i_sb;
 	int ret;
 
-	if (!fs->iops->stat)
+	if (!sb->i_op->stat)
 		return -ENOSYS;
-	ret = fs->iops->stat(inode, st);
+	ret = sb->i_op->stat(inode, st);
 	if (ret == 0)
 	{
 		st->st_dev = inode->i_sb->s_dev;
@@ -416,7 +416,7 @@ int inode_read(struct inode *inode, void *buf, size_t count, size_t *done,
 
 	if (!inode)
 		return -EINVAL;
-	if (inode->i_sb->s_op->iops->unlocked_read)
+	if (inode->i_sb->io_op->unlocked_read)
 		return inode_raw_read(inode, buf, count, done, offset);
 	vfs_fs_op_acquire();
 	ret = inode_raw_read(inode, buf, count, done, offset);
@@ -446,17 +446,17 @@ static const char inode_zeros[INODE_ZERO_CHUNK];
 
 int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len)
 {
-	struct vfs_ops *fs;
+	const struct super_block *sb;
 	stat_t st;
 	int ret;
 
 	if (!inode)
 		return -EINVAL;
-	fs = inode->i_sb->s_op;
-	if (!fs->iops || !fs->iops->fallocate)
+	sb = inode->i_sb;
+	if (!sb->io_op->fallocate)
 		return -EOPNOTSUPP;
 	vfs_fs_op_acquire();
-	ret = fs->iops->fallocate(inode, mode, offset, len);
+	ret = sb->io_op->fallocate(inode, mode, offset, len);
 	if (ret == 0 && (mode & INODE_FALLOC_PUNCH_HOLE))
 	{
 		uint64_t done;
@@ -468,8 +468,8 @@ int inode_fallocate(struct inode *inode, int mode, uint64_t offset, uint64_t len
 			filemap_sync_write(inode, inode_zeros, (size_t)n, (off_t)(offset + done));
 		}
 	}
-	else if (ret == 0 && !(mode & INODE_FALLOC_KEEP_SIZE) && fs->iops->stat &&
-		 fs->iops->stat(inode, &st) == 0)
+	else if (ret == 0 && !(mode & INODE_FALLOC_KEEP_SIZE) && sb->i_op->stat &&
+		 sb->i_op->stat(inode, &st) == 0)
 	{
 		filemap_sync_truncate(inode, (size_t)st.st_size);
 	}
@@ -520,17 +520,17 @@ int vfs_pagecache_size(struct inode *inode, size_t *size)
  * @none: what to return when the filesystem has no such hook, as the
  * vfs_*() of Linux fs/namei.c do.
  */
-#define INODE_HOOK(inode, field, call, none)				\
+#define INODE_HOOK(inode, table, field, none, ...)			\
 	do {								\
-		const struct vfs_inode_ops *iops;			\
-		__typeof__(call) ret;					\
-		if (!(inode) || !(inode)->i_sb || !(inode)->i_sb->s_op)	\
+		const struct super_block *sb;				\
+		__typeof__(sb->table->field(__VA_ARGS__)) ret;		\
+		if (!(inode) || !(inode)->i_sb)				\
 			return -EINVAL;					\
-		iops = (inode)->i_sb->s_op->iops;			\
-		if (!iops || !iops->field)				\
+		sb = (inode)->i_sb;					\
+		if (!sb->table->field)					\
 			return none;					\
 		vfs_fs_op_acquire();					\
-		ret = call;						\
+		ret = sb->table->field(__VA_ARGS__);			\
 		vfs_fs_op_release();					\
 		return ret;						\
 	} while (0)
@@ -539,56 +539,51 @@ int inode_setattr(struct inode *inode, const struct iattr *ia)
 {
 	if (!ia)
 		return -EINVAL;
-	INODE_HOOK(inode, setattr, iops->setattr(inode, ia),
-		   -ENOSYS);
+	INODE_HOOK(inode, i_op, setattr, -ENOSYS, inode, ia);
 }
 
 int inode_setxattr(struct inode *inode, const char *name, const void *value,
 		   size_t size, int flags)
 {
-	INODE_HOOK(inode, setxattr,
-		      iops->setxattr(inode, name, value, size, flags),
-		      -EOPNOTSUPP);
+	INODE_HOOK(inode, i_op, setxattr, -EOPNOTSUPP,
+		   inode, name, value, size, flags);
 }
 
 ssize_t inode_getxattr(struct inode *inode, const char *name, void *value,
 		       size_t size)
 {
-	INODE_HOOK(inode, getxattr, iops->getxattr(inode, name, value, size),
-		      -EOPNOTSUPP);
+	INODE_HOOK(inode, i_op, getxattr, -EOPNOTSUPP,
+		   inode, name, value, size);
 }
 
 ssize_t inode_listxattr(struct inode *inode, char *list, size_t size)
 {
-	INODE_HOOK(inode, listxattr, iops->listxattr(inode, list, size),
-		      -EOPNOTSUPP);
+	INODE_HOOK(inode, i_op, listxattr, -EOPNOTSUPP, inode, list, size);
 }
 
 int inode_removexattr(struct inode *inode, const char *name)
 {
-	INODE_HOOK(inode, removexattr, iops->removexattr(inode, name),
-		      -EOPNOTSUPP);
+	INODE_HOOK(inode, i_op, removexattr, -EOPNOTSUPP, inode, name);
 }
 
 int inode_map_swap_extents(struct inode *inode, struct ir0_swap_extents *out,
 			   dev_t *dev)
 {
-	INODE_HOOK(inode, map_swap_extents,
-		      iops->map_swap_extents(inode, out, dev), -EINVAL);
+	INODE_HOOK(inode, io_op, map_swap_extents, -EINVAL, inode, out, dev);
 }
 
 int inode_truncate(struct inode *inode, size_t length)
 {
-	const struct vfs_inode_ops *iops;
+	const struct super_block *sb;
 	int ret;
 
 	if (!inode)
 		return -EINVAL;
-	iops = inode->i_sb->s_op->iops;
-	if (!iops->truncate)
+	sb = inode->i_sb;
+	if (!sb->io_op->truncate)
 		return -EINVAL;
 	vfs_fs_op_acquire();
-	ret = iops->truncate(inode, length);
+	ret = sb->io_op->truncate(inode, length);
 	if (ret == 0)
 		filemap_sync_truncate(inode, length);
 	vfs_fs_op_release();
@@ -597,64 +592,59 @@ int inode_truncate(struct inode *inode, size_t length)
 
 int inode_link(struct inode *inode, struct inode *dir, const char *name)
 {
-	INODE_HOOK(inode, link, iops->link(inode, dir, name), -EPERM);
+	INODE_HOOK(inode, i_op, link, -EPERM, inode, dir, name);
 }
 
 int inode_readdir(struct inode *dir, struct vfs_dirent *entries, int max)
 {
 	if (!entries || max <= 0)
 		return -EINVAL;
-	INODE_HOOK(dir, readdir, iops->readdir(dir, entries, max),
-		   -ENOTDIR);
+	INODE_HOOK(dir, i_op, readdir, -ENOTDIR, dir, entries, max);
 }
 
 int inode_create(struct inode *dir, const char *name, mode_t mode)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, create, iops->create(dir, name, mode),
-		   -EACCES);
+	INODE_HOOK(dir, i_op, create, -EACCES, dir, name, mode);
 }
 
 int inode_mkdir(struct inode *dir, const char *name, mode_t mode)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, mkdir, iops->mkdir(dir, name, mode),
-		   -EPERM);
+	INODE_HOOK(dir, i_op, mkdir, -EPERM, dir, name, mode);
 }
 
 int inode_unlink(struct inode *dir, const char *name)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, unlink, iops->unlink(dir, name),
-		   -EPERM);
+	INODE_HOOK(dir, i_op, unlink, -EPERM, dir, name);
 }
 
 int inode_rmdir(struct inode *dir, const char *name)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, rmdir, iops->rmdir(dir, name),
-		   -EPERM);
+	INODE_HOOK(dir, i_op, rmdir, -EPERM, dir, name);
 }
 
 int inode_rename(struct inode *old_dir, const char *old_name,
 		 struct inode *new_dir, const char *new_name)
 {
-	const struct vfs_inode_ops *iops;
+	const struct super_block *sb;
 	int ret;
 
 	if (!old_dir || !new_dir || !old_name || !new_name)
 		return -EINVAL;
-	if (!old_dir->i_sb || !old_dir->i_sb->s_op)
+	if (!old_dir->i_sb)
 		return -EINVAL;
-	iops = old_dir->i_sb->s_op->iops;
-	if (!iops || !iops->rename)
+	sb = old_dir->i_sb;
+	if (!sb->i_op->rename)
 		return -EPERM;
 	vfs_fs_op_acquire();
-	ret = iops->rename(old_dir, old_name, new_dir, new_name);
+	ret = sb->i_op->rename(old_dir, old_name, new_dir, new_name);
 	vfs_fs_op_release();
 	return ret;
 }
@@ -663,24 +653,21 @@ int inode_symlink(struct inode *dir, const char *name, const char *target)
 {
 	if (!name || !target)
 		return -EINVAL;
-	INODE_HOOK(dir, symlink, iops->symlink(dir, name, target),
-		   -EPERM);
+	INODE_HOOK(dir, i_op, symlink, -EPERM, dir, name, target);
 }
 
 int inode_readlink(struct inode *inode, char *buf, size_t buflen)
 {
 	if (!buf || buflen == 0)
 		return -EINVAL;
-	INODE_HOOK(inode, readlink, iops->readlink(inode, buf, buflen),
-		   -EINVAL);
+	INODE_HOOK(inode, i_op, readlink, -EINVAL, inode, buf, buflen);
 }
 
 int inode_mknod(struct inode *dir, const char *name, mode_t mode, dev_t rdev)
 {
 	if (!name)
 		return -EINVAL;
-	INODE_HOOK(dir, mknod, iops->mknod(dir, name, mode, rdev),
-		   -EPERM);
+	INODE_HOOK(dir, i_op, mknod, -EPERM, dir, name, mode, rdev);
 }
 
 static atomic64_t last_ino = ATOMIC_INIT(ANON_INODE_INO);

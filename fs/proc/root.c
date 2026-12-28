@@ -9,7 +9,7 @@
  * File: root.c
  * Description: The proc filesystem type (Linux fs/proc/root.c). /proc is an
  *              ordinary VFS mount: every path operation reaches procfs
- *              through these vfs_ops, so no syscall tests a path prefix.
+ *              through its inodes, so no syscall tests a path prefix.
  */
 
 /* SPDX-License-Identifier: GPL-3.0-only */
@@ -176,23 +176,20 @@ static int procfs_truncate(struct inode *inode, size_t length)
 	return S_ISDIR(st.st_mode) ? -EISDIR : 0;
 }
 
-static const struct vfs_inode_ops procfs_inode_ops = {
-	.unlocked_read = true,
+static const struct inode_operations procfs_inode_ops = {
 	.lookup = simple_name_lookup,
-	.open_inode = simple_name_open_inode,
-	.release = simple_name_release,
 	.stat = procfs_stat,
 	.readdir = procfs_readdir,
 	.readlink = procfs_readlink,
+};
+
+static const struct inode_io_operations procfs_io_ops = {
+	.unlocked_read = true,
 	.open = procfs_open,
 	.poll = procfs_poll,
 	.read = procfs_read,
 	.write = procfs_write,
 	.truncate = procfs_truncate,
-};
-
-static struct vfs_ops procfs_ops = {
-	.iops = &procfs_inode_ops,
 };
 
 /*
@@ -227,12 +224,19 @@ static int procfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 	return 0;
 }
 
-struct vfs_fstype proc_fs_type = {
+static const struct super_operations procfs_super_ops = {
+	.open_inode = simple_name_open_inode,
+	.free_inode = simple_name_release,
+	.statfs = procfs_statfs,
+};
+
+struct file_system_type proc_fs_type = {
 	.name = "proc",
 	/* Not FS_SINGLE_INSTANCE: libselinux mounts another and detaches it. */
 	.fs_flags = FS_NOSUID_DEFAULT | FS_NO_DCACHE,
-	.ops = &procfs_ops,
-	.statfs = procfs_statfs,
+	.s_op = &procfs_super_ops,
+	.i_op = &procfs_inode_ops,
+	.io_op = &procfs_io_ops,
 	.fill_super = procfs_fill_super,
 	.kill_sb = procfs_kill_sb,
 };

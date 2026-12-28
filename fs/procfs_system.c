@@ -553,7 +553,7 @@ int proc_blockdevices_read(char *buf, size_t count)
  * "nodev" unless it mounts a block device; an alias gets its own line.
  */
 static int proc_filesystems_line(char *buf, size_t count, size_t *off,
-				 const struct vfs_fstype *t, const char *name)
+				 const struct file_system_type *t, const char *name)
 {
     return proc_append(buf, count, off, "%s\t%s\n",
                        (t->fs_flags & FS_REQUIRES_DEV) ? "" : "nodev", name);
@@ -566,7 +566,7 @@ int proc_filesystems_read(char *buf, size_t count)
     if (!buf || count == 0)
         return -1;
     memset(buf, 0, count);
-    for (const struct vfs_fstype *t = vfs_get_fstypes(); t; t = t->next) {
+    for (const struct file_system_type *t = vfs_get_fstypes(); t; t = t->next) {
         if (proc_filesystems_line(buf, count, &off, t, t->name) != 0)
             break;
         if (t->alias && proc_filesystems_line(buf, count, &off, t, t->alias) != 0)

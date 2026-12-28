@@ -76,26 +76,32 @@ static int nsfs_statfs(struct super_block *sb, struct ir0_statfs *buf)
 	return 0;
 }
 
-static const struct vfs_inode_ops nsfs_inode_ops = {
+static const struct inode_operations nsfs_inode_ops = {
 	.stat = nsfs_stat,
-	.release = nsfs_release,
+};
+
+static const struct inode_io_operations nsfs_io_ops = {
 	.open_fd = ns_open_inode,
 };
 
-static struct vfs_ops nsfs_ops = {
-	.iops = &nsfs_inode_ops,
+static const struct super_operations nsfs_super_ops = {
+	.free_inode = nsfs_release,
+	.statfs = nsfs_statfs,
 };
 
 /* Like Linux's, no type mount(2) knows: only binds of its files show it. */
-static struct vfs_fstype nsfs_fs_type = {
+static struct file_system_type nsfs_fs_type = {
 	.name = "nsfs",
-	.ops = &nsfs_ops,
-	.statfs = nsfs_statfs,
+	.s_op = &nsfs_super_ops,
+	.i_op = &nsfs_inode_ops,
+	.io_op = &nsfs_io_ops,
 };
 
 /* The one instance, mounted nowhere, which never goes (s_count). */
 static struct super_block nsfs_sb = {
-	.s_op = &nsfs_ops,
+	.s_op = &nsfs_super_ops,
+	.i_op = &nsfs_inode_ops,
+	.io_op = &nsfs_io_ops,
 	.s_dev = NSFS_DEV,
 	.s_count = 1,
 };

@@ -41,5 +41,5 @@ char *simple_name_child(const struct inode *dir, const char *name);
 /* Whether the content of @inode is generated: no page cache, no mmap(2). */
 static inline bool inode_is_generated(const struct inode *inode)
 {
-	return inode->i_sb->s_op->iops->open_inode == simple_name_open_inode;
+	return inode->i_sb->s_op->open_inode == simple_name_open_inode;
 }

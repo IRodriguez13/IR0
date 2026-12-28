@@ -764,7 +764,7 @@ code.
 
 | ID | Proposal | Risk | Size |
 |----|----------|------|------|
-| FS-1 | Make devfs, procfs, sysfs and heartfs real `vfs_fstype`s with ops, mounted at boot; VFS lookup crosses the mount; delete `is_*_path`, `*_is_virtual_subdir`, `path_routed.h`; then fold the `named_*` tables into inodes of the parent fs (Q3) | high | XL |
+| FS-1 | Make devfs, procfs, sysfs and heartfs real `file_system_type`s with ops, mounted at boot; VFS lookup crosses the mount; delete `is_*_path`, `*_is_virtual_subdir`, `path_routed.h`; then fold the `named_*` tables into inodes of the parent fs (Q3) | high | XL |
 | FS-2 | `devfs.h`, `procfs.h`, `sysfs.h`, `pseudo_fs.h`: handlers `static` in their files, headers keep only registration and lookup; delete the 16 unused | low | M |
 | FS-3 | Net config API (`net_if_get_config/set_config`, `net_ping`) owned by net; `devfs_net.c` and `procfs_net.c` become thin adapters | medium | M |
 | FS-4 | Delete the minix shell UI and its 12 unused helpers | low | S |
@@ -1332,7 +1332,7 @@ Q2. **Where syscall implementations live.** (a) Linux: each in its owner
 `kernel/entry/`; (b) keep `kernel/syscalls/` but split by owner
 subdirectory and restrict it to owner facades (no private headers).
 
-Q3. **Pseudo filesystems.** (a) full `vfs_fstype` mounts with inode/file
+Q3. **Pseudo filesystems.** (a) full `file_system_type` mounts with inode/file
 ops (Linux); (b) keep the `pseudo_fs` registry but resolve it inside VFS
 lookup so syscalls never test path prefixes. Same question for the
 `named_*` side tables (inodes in the parent fs vs a VFS-owned table).

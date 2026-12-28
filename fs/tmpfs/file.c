@@ -204,7 +204,7 @@ void tmpfs_file_truncate(tmpfs_file_t *file, size_t length)
     tmpfs_times_modified(&file->times);
 }
 
-/* vfs_inode_ops: a file by number, named or orphaned, or a directory. */
+/* inode_operations: a file by number, named or orphaned, or a directory. */
 int tmpfs_iread(struct inode *inode, void *buf, size_t count, size_t *done,
                        off_t offset)
 {

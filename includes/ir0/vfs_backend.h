@@ -26,6 +26,8 @@
 
 struct file;
 struct inode;
+struct ir0_statfs;
+struct super_block;
 struct poll_table_struct;
 struct vfs_dirent;
 struct vfs_file;
@@ -40,125 +42,132 @@ struct iattr {
 };
 
 /*
- * Operations on a file named by its inode number (Linux inode_operations
- * and file_operations of a regular file), for a backend that can address
- * its files that way. They are what an open file uses, so a file keeps
- * working after it lost its names. The inode names the mount (i_sb, whose
- * s_fs_info is the backend's state), the file (i_ino) and the backend's
- * per-file state (i_private). Same conventions as the path operations
- * below. @lookup (Linux inode_operations.lookup) fills @st for the entry
- * @name of directory @dir, a single component, never "." or "..":
- * -ENOENT when there is none, -ENOTDIR when @dir is not a directory;
- * st_ino names the inode. @stat works on every inode @lookup returns,
- * directories included. @open_inode (optional) fills i_private for the
- * file at backend @path when the inode is created; @release (optional)
- * frees it when the inode goes. @evict frees a file whose link count is 0
- * when the VFS drops its last reference (see inode_orphan() in
- * <ir0/inode.h>).
+ * What a filesystem gives the VFS: a struct file_system_type (<fs/vfs.h>)
+ * with three tables, none NULL, that every mount of it copies to its
+ * super_block. All of it is about inodes, never paths: a filesystem does not
+ * know where it is mounted.
  *
- * @tmpfile (optional, Linux inode_operations.tmpfile) makes a regular
- * file with no name and link count 0 on the filesystem of directory
- * @dir, with @mode (S_IFREG and the permission bits, umask applied),
- * owned by the caller, and fills @st; @evict frees it after its last
- * reference unless @link named it. NULL: O_TMPFILE is EOPNOTSUPP there.
- * @link (optional, Linux inode_operations.link) gives @inode the new
- * name @name, which the VFS has checked is free, in directory @dir of
- * the same filesystem: what linkat(2) of an open file uses.
- * @setattr (optional, Linux inode_operations.setattr) changes what
- * @ia->ia_valid names and the change time, the caller having checked the
- * permission: chmod(2), chown(2) and utimensat(2). -ENOSYS for what the
- * filesystem cannot keep; NULL: it keeps none of them.
- * @setxattr, @getxattr, @listxattr and @removexattr (optional, Linux inode
- * xattr handlers) are the extended attributes; NULL: EOPNOTSUPP.
- * @map_swap_extents (optional, Linux address_space_operations.swap_activate)
- * says where on its disk, @dev, the blocks of a swap file are, with
- * ir0_swap_extents_build(). NULL: no file is a swap area.
- * @open_fd (optional, Linux file_operations.open that brings its own f_op)
- * gives open(2) its descriptor, for a file whose open files are objects of
- * the filesystem (nsfs); the VFS checked the permission. Not under the
- * fs-op lock.
+ * An inode names its mount (i_sb, whose s_fs_info is the filesystem's), the
+ * file (i_ino) and what the filesystem keeps for it (i_private). A name is one
+ * component of the directory inode it comes with, never "." or "..".
  *
- * Directory and name operations are the same contract, addressed by the
- * directory inode and one name, never by a path string. The VFS walks the
- * name once and calls these; without one the call fails as in Linux: EPERM,
- * EACCES for @create, EINVAL for @readlink. @readdir
- * lists @dir (not a directory: -ENOTDIR). @create, @mkdir, @unlink, @rmdir,
- * @symlink and @mknod change directory @dir; the VFS has checked that the
- * name is free or that the caller may remove it. @rename moves @old_name
- * of @old_dir to @new_name of @new_dir of the same filesystem; the VFS
- * has already removed an existing target. @readlink fills @buf for the
- * symlink @inode.
+ * All return 0 or a negative errno, called under the fs-op lock unless it
+ * says otherwise, with the permissions checked. An operation left out fails
+ * as in Linux with what each comment says. A filesystem must not depend on
+ * syscalls or on the state of the process.
  */
-struct vfs_inode_ops {
-	/*
-	 * @read takes the locks it needs: it reports what others own, the
-	 * mappings of a process for one, whose mmap_lock comes before the
-	 * lock the VFS holds over the other calls.
-	 */
-	bool unlocked_read;
-	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
+
+/* The filesystem as a whole and the life of its inodes. All optional. */
+struct super_operations {
+	/* Fill i_private of a new inode, @name of @dir (NULL: the root). */
 	int (*open_inode)(struct inode *inode, struct inode *dir,
 			  const char *name);
+	/* The inode goes: free i_private. */
+	void (*free_inode)(struct inode *inode);
+	/*
+	 * Free the file, whose link count is 0, when its last reference goes
+	 * (inode_orphan() in <ir0/inode.h>). Before free_inode.
+	 */
+	void (*evict_inode)(struct inode *inode);
+	/* statfs(2), @buf zeroed. Without it: an empty filesystem. */
+	int (*statfs)(struct super_block *sb, struct ir0_statfs *buf);
+	/*
+	 * @sb becomes read-only, with nothing left to write but its superblock,
+	 * or writable again (Linux reconfigure). Without it the VFS flag is all.
+	 */
+	int (*remount)(struct super_block *sb, int rdonly);
+};
+
+/* Names and attributes. */
+struct inode_operations {
+	/*
+	 * Fill @st for the entry @name of @dir; st_ino names the inode.
+	 * -ENOENT when there is none, -ENOTDIR when @dir is no directory.
+	 */
+	int (*lookup)(struct inode *dir, const char *name, stat_t *st);
+	/* Works on every inode lookup returns, directories included. */
 	int (*stat)(struct inode *inode, stat_t *buf);
 	/*
-	 * Linux file_operations.open of a regular file: @f is open but for
-	 * its inode; an error fails the open(2).
+	 * Change what @ia->ia_valid names and the change time; -ENOSYS for
+	 * what the filesystem cannot keep. Without it: it keeps none.
 	 */
-	int (*open)(struct inode *inode, struct vfs_file *f);
-	/* Linux file_operations.poll; NULL: always ready. */
-	unsigned int (*poll)(struct inode *inode, struct file *file,
-			     struct vfs_file *f, struct poll_table_struct *pt);
-	int (*read)(struct inode *inode, void *buf, size_t count,
-		    size_t *bytes_read, off_t offset);
-	/* After a read(2) of @f, for a @poll that waits for what comes next. */
-	void (*read_done)(struct inode *inode, struct vfs_file *f);
-	int (*write)(struct inode *inode, const void *buf, size_t count,
-		     size_t *bytes_written, off_t offset);
-	int (*truncate)(struct inode *inode, size_t length);
-	/*
-	 * fallocate(2) (Linux file_operations.fallocate), checked already:
-	 * FALLOC_FL_* @mode, @len > 0. Without it fallocate is EOPNOTSUPP.
-	 */
-	int (*fallocate)(struct inode *inode, int mode, uint64_t offset,
-			 uint64_t len);
-	void (*evict)(struct inode *inode);
-	void (*release)(struct inode *inode);
-	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);
-	int (*link)(struct inode *inode, struct inode *dir, const char *name);
 	int (*setattr)(struct inode *inode, const struct iattr *ia);
+	/* The number of entries put in @entries. Not a directory: -ENOTDIR. */
+	int (*readdir)(struct inode *dir, struct vfs_dirent *entries, int max);
+	/*
+	 * Change @dir. The VFS checked that the name is free, or that the
+	 * caller may remove it. Without one: EPERM, EACCES for create.
+	 */
+	int (*create)(struct inode *dir, const char *name, mode_t mode);
+	int (*mkdir)(struct inode *dir, const char *name, mode_t mode);
+	int (*mknod)(struct inode *dir, const char *name, mode_t mode,
+		     dev_t rdev);
+	int (*symlink)(struct inode *dir, const char *name, const char *target);
+	int (*unlink)(struct inode *dir, const char *name);
+	int (*rmdir)(struct inode *dir, const char *name);
+	/* Same filesystem; the VFS already removed an existing target. */
+	int (*rename)(struct inode *old_dir, const char *old_name,
+		      struct inode *new_dir, const char *new_name);
+	/* One more name for @inode, open or not: link(2), linkat(2). */
+	int (*link)(struct inode *inode, struct inode *dir, const char *name);
+	/*
+	 * A regular file with no name, link count 0 and @mode, the umask
+	 * applied, on the filesystem of @dir; fills @st. evict_inode frees it
+	 * unless link named it. Without it O_TMPFILE is EOPNOTSUPP.
+	 */
+	int (*tmpfile)(struct inode *dir, mode_t mode, stat_t *st);
+	/* The target of the symlink. Without it: EINVAL. */
+	int (*readlink)(struct inode *inode, char *buf, size_t buflen);
+	/* Extended attributes. Without them: EOPNOTSUPP. */
 	int (*setxattr)(struct inode *inode, const char *name,
 			const void *value, size_t size, int flags);
 	ssize_t (*getxattr)(struct inode *inode, const char *name, void *value,
 			    size_t size);
 	ssize_t (*listxattr)(struct inode *inode, char *list, size_t size);
 	int (*removexattr)(struct inode *inode, const char *name);
-	int (*map_swap_extents)(struct inode *inode,
-				struct ir0_swap_extents *out, dev_t *dev);
-	int (*open_fd)(struct inode *inode, int flags);
-	int (*readdir)(struct inode *dir, struct vfs_dirent *entries, int max);
-	int (*create)(struct inode *dir, const char *name, mode_t mode);
-	int (*mkdir)(struct inode *dir, const char *name, mode_t mode);
-	int (*unlink)(struct inode *dir, const char *name);
-	int (*rmdir)(struct inode *dir, const char *name);
-	int (*rename)(struct inode *old_dir, const char *old_name,
-		      struct inode *new_dir, const char *new_name);
-	int (*symlink)(struct inode *dir, const char *name, const char *target);
-	int (*readlink)(struct inode *inode, char *buf, size_t buflen);
-	int (*mknod)(struct inode *dir, const char *name, mode_t mode,
-		     dev_t rdev);
 };
 
 /*
- * The operations of a filesystem, all on inodes. Backends must not depend on
- * syscalls, process state, or workload-specific harness code.
- *
- * Return convention: 0 on success, negative errno on failure.
- * Partial I/O: on success, *bytes_* out-parameters hold bytes transferred
- * (may be less than count at EOF). Return value of vfs_read/vfs_write is
- * the byte count; backend read/write return 0 and set *bytes_*.
+ * The contents of a file (part of Linux file_operations and
+ * address_space_operations; struct file_operations is of an open file of any
+ * kind). read and write put the bytes done, fewer at the end, in *bytes_*.
  */
-struct vfs_ops {
-	const struct vfs_inode_ops *iops;
+struct inode_io_operations {
+	/*
+	 * read takes the locks it needs: it reports what others own, the
+	 * mappings of a process for one, whose mmap_lock comes before the
+	 * lock the VFS holds over the other calls.
+	 */
+	bool unlocked_read;
+	int (*read)(struct inode *inode, void *buf, size_t count,
+		    size_t *bytes_read, off_t offset);
+	int (*write)(struct inode *inode, const void *buf, size_t count,
+		     size_t *bytes_written, off_t offset);
+	int (*truncate)(struct inode *inode, size_t length);
+	/*
+	 * fallocate(2), checked already: FALLOC_FL_* @mode, @len > 0.
+	 * Without it: EOPNOTSUPP.
+	 */
+	int (*fallocate)(struct inode *inode, int mode, uint64_t offset,
+			 uint64_t len);
+	/* @f is open but for its inode; an error fails the open(2). */
+	int (*open)(struct inode *inode, struct vfs_file *f);
+	/* Without it: always ready. */
+	unsigned int (*poll)(struct inode *inode, struct file *file,
+			     struct vfs_file *f, struct poll_table_struct *pt);
+	/* After a read(2) of @f, for a poll that waits for what comes next. */
+	void (*read_done)(struct inode *inode, struct vfs_file *f);
+	/*
+	 * Give open(2) its descriptor, for a file whose open files are objects
+	 * of the filesystem (nsfs). Not under the fs-op lock.
+	 */
+	int (*open_fd)(struct inode *inode, int flags);
+	/*
+	 * Where on its disk, @dev, the blocks of a swap file are, with
+	 * ir0_swap_extents_build(). Without it no file is a swap area.
+	 */
+	int (*map_swap_extents)(struct inode *inode,
+				struct ir0_swap_extents *out, dev_t *dev);
 };
 
 /*
@@ -167,8 +176,8 @@ struct vfs_ops {
  *
  * vfs_pread / vfs_pwrite: explicit offset; does not advance vfs_file->pos.
  * vfs_truncate(path, length): permission-checked truncate.
- * vfs_stat: delegates to ops->stat; metadata must reflect on-disk/in-memory
+ * vfs_stat: metadata must reflect on-disk/in-memory
  * state after truncate and close (no stale inode cache).
- * vfs_rename: link + unlink composition when ops->link is present.
+ * vfs_rename: inode_operations.rename; EPERM without it.
  * vfs_readdir: maps to getdents-style directory listing (DT_DIR/DT_REG).
  */

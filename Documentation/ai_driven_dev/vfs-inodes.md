@@ -24,14 +24,14 @@ VFS moves to it.
 
 - `i_sb` is the mount's `struct super_block` (bind mounts share it);
   `s_fs_info` is the backend's state for that mount, set by
-  `vfs_fstype.fill_super`. A super_block with any cached inode is busy:
+  `file_system_type.fill_super`. A super_block with any cached inode is busy:
   umount fails with `EBUSY`, as in Linux.
 - The backend stays authoritative for metadata (`mode`, `nlink`, `uid`,
   `gid`, `size`, times): `struct inode` caches only what cannot change
   (`i_ino`, the file type). Caching the rest is a later optimization, not a
   correctness need.
 - A backend that can address its files by number fills
-  `vfs_ops.iops` (`struct vfs_inode_ops`: `lookup`, `stat`, `read`,
+  the tables of `<ir0/vfs_backend.h>` (`inode_operations`: `lookup`, `stat`, `read`,
   `write`, `truncate`, `evict`). `lookup(dir, name)` resolves one name
   in a directory inode (Linux `inode_operations.lookup`); `stat` works on
   directories and mount roots too.
@@ -49,7 +49,7 @@ VFS moves to it.
    reaches 0 it calls `inode_orphan(fs, ino)`: if the VFS holds the inode,
    the inode is marked orphan and the backend keeps its blocks; otherwise
    the backend frees them at once, as before.
-4. The last `iput()` of an orphan calls `iops->evict(ino)`, under the
+4. The last `iput()` of an orphan calls `s_op->evict_inode(ino)`, under the
    fs-op lock, which frees the on-disk inode and its blocks (Linux
    `evict()` with `i_nlink == 0`). No orphan list is written to disk: a
    crash with an open unlinked file leaks the inode until fsck, as on
@@ -62,7 +62,7 @@ VFS moves to it.
 `vfs_path_walk()` resolves an absolute path component by component under
 the fs-op lock (Linux `link_path_walk()`):
 
-- a name comes from the dentry cache, else from `iops->lookup` and is
+- a name comes from the dentry cache, else from `i_op->lookup` and is
   cached, positive or negative; at most `DCACHE_MAX` hashed dentries
   stay, the least recently used unused one goes first;
 - `..` returns to the directory the walk came from, so in a mount root
@@ -125,7 +125,7 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
 - **B (dentries):** `struct super_block` per mount (done; umount of a
   busy filesystem is `EBUSY`); ext2 and simplefs get `iops` (done).
   FAT16 and 9p keep per-file backend state in `i_private`
-  (`iops->open_inode`/`release`): FAT16 its directory slot (st_ino is
+  (`s_op->open_inode`/`free_inode`): FAT16 its directory slot (st_ino is
   the slot, Linux i_pos), 9p a fid (st_ino is the folded qid.path). The
   path-named inode is gone (done): a pseudo-filesystem file has no inode
   until stage D. Every inode filesystem has `lookup`, the dentry cache
@@ -138,7 +138,7 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
   `open_inode(path)`.
 - **C (special files, done):** symlinks, FIFOs, sockets and device nodes
   are inodes made by `symlink`/`mknod`/`mkfifo`/`bind` through
-  `vfs_ops.symlink` and `vfs_ops.mknod` on the filesystems that store
+  `inode_operations.symlink` and `mknod` on the filesystems that store
   them: ext2 (fast and slow symlinks; device numbers in `i_block`),
   MINIX v1 (device number in `i_zone[0]`, 16 bits) and tmpfs. Without
   the operation the call is `EPERM` (FAT16, simplefs, 9p, heartfs, the
@@ -185,24 +185,26 @@ globals are rows of `tests/tools/smp_entry_gate/global_state.tsv` (SMP-0).
 
 - **E (one contract, maintainer 2026-12-28):** the operations are those of
   Linux and every filesystem fills the same tables.
-  1. *Done:* names and attributes only through `vfs_inode_ops`
+  1. *Done:* names and attributes only through inode operations
      (`setattr` with the times, xattrs, `link`, `rename`, swap map). The
      path versions are gone from ext2, MINIX, tmpfs, simplefs, FAT16 and
-     9p, whose `vfs_ops` keeps `stat`, for the mount root.
+     9p.
   2. *Done:* the files the kernel generates (proc, sysfs, cgroup, mqueue,
      heart) are inodes too, on the helpers of `<ir0/libfs.h>`: an inode for
      each lookup, numbered by its name. `open`, `poll` and `read_done` are
      hooks of the inode; the VFS core no longer asks for sysfs or for the
-     mount tables by path. 
+     mount tables by path.
   3. *Done:* a filesystem does not know where it is mounted.
      `fill_super(sb, fc)` reads it from `fc->source` into `sb->s_fs_info`
      and says the number of its root, `kill_sb(sb)` lets it go; `mount`,
      `umount`, `parse_options`, every table of mounts by path and
-     `vfs_ops.stat` are gone. `open_inode` gets the directory inode and the
+     the `stat` by path are gone. `open_inode` gets the directory inode and the
      name. A mount keeps `root_path`, what it shows of its filesystem.
-  4. The tables get their Linux names and split: `file_system_type`,
-     `super_operations`, `inode_operations`, `file_operations`. The VFS
-     core names no filesystem.
+  4. *Done:* the tables have the names of Linux. A `file_system_type`
+     gives `super_operations` (statfs, remount, the life of an inode),
+     `inode_operations` (names and attributes) and `inode_io_operations`
+     (contents), none NULL; a mount copies them to its `super_block`.
+     The contract of each call is its comment in `<ir0/vfs_backend.h>`.
   5. Every filesystem has the same files, those it needs: `super.c`,
      `inode.c`, `namei.c`, `dir.c`, `file.c`, `xattr.c`, `balloc.c`.
   6. `Documentation/` has one guide to write a filesystem: the contract,
