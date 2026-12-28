@@ -3886,3 +3886,87 @@ int fs_rmdir_what_is_no_name(void)
 	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "d", AT_REMOVEDIR), 0);
 	return CONF_PASS;
 }
+
+/*
+ * rename(2) over an open file, in one directory and from another, and over an
+ * empty directory, in the directory "t": what was there keeps its data for
+ * who has it open and then goes, and "t" loses the link of the directory.
+ */
+static int rename_replaces_in(int links)
+{
+	struct stat before;
+	struct stat st;
+	char buf[8];
+	long old;
+	long fd;
+	int i;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/qd", 0755), 0);
+	for (i = 0; i < 2; i++)
+	{
+		const char *from = i ? "t/qd/a" : "t/qa";
+
+		OK(fd, conf_creat(from, "new"));
+		OK(old, conf_creat("t/qb", "old"));
+		EXPECT(S4(SYS_renameat, AT_FDCWD, from, AT_FDCWD, "t/qb"), 0);
+		EXPECT_ERR(S4(SYS_newfstatat, AT_FDCWD, from, &st, 0), ENOENT);
+		CHECK(fat_holds("t/qb", "new", 3));
+		EXPECT(S4(SYS_pread64, old, buf, sizeof(buf), 0), 3);
+		CHECK(rt_memeq(buf, "old", 3));
+		EXPECT(S2(SYS_fstat, old, &st), 0);
+		EXPECT(st.st_nlink, 0);
+		/* Still the same open file, under its new name. */
+		EXPECT(S4(SYS_pwrite64, fd, "NEW", 3, 0), 3);
+		EXPECT(S1(SYS_close, old), 0);
+		CHECK(fat_holds("t/qb", "NEW", 3));
+		EXPECT(S1(SYS_close, fd), 0);
+		EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/qb", 0), 0);
+	}
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t/qe", 0755), 0);
+	EXPECT(S1(SYS_close, conf_creat("t/qd/f", "in")), 0);
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t", &before, 0), 0);
+	EXPECT_ERR(S4(SYS_renameat, AT_FDCWD, "t/qe", AT_FDCWD, "t/qd"), ENOTEMPTY);
+	EXPECT(S4(SYS_renameat, AT_FDCWD, "t/qd", AT_FDCWD, "t/qe"), 0);
+	CHECK(fat_holds("t/qe/f", "in", 2));
+	EXPECT(S4(SYS_newfstatat, AT_FDCWD, "t", &st, 0), 0);
+	if (links)
+		EXPECT(st.st_nlink, before.st_nlink - 1);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/qe/f", 0), 0);
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t/qe", AT_REMOVEDIR), 0);
+	return CONF_PASS;
+}
+
+/* On the root, tmpfs, and the ext2 and FAT disks when they are there. */
+int fs_rename_replaces(void)
+{
+	int r;
+
+	EXPECT(S3(SYS_mkdirat, AT_FDCWD, "t", 0755), 0);
+	r = rename_replaces_in(1);
+	if (r != CONF_PASS)
+		return r;
+	if (S5(SYS_mount, "none", "t", "tmpfs", 0, 0) == 0)
+	{
+		r = rename_replaces_in(1);
+		if (r != CONF_PASS)
+			return r;
+		EXPECT(S2(SYS_umount2, "t", 0), 0);
+	}
+	EXPECT(S3(SYS_unlinkat, AT_FDCWD, "t", AT_REMOVEDIR), 0);
+	if (conf_mount_scratch(ext2_scratch, "ext2", "ext2") == 0)
+	{
+		r = rename_replaces_in(1);
+		if (r != CONF_PASS)
+			return r;
+		EXPECT(S2(SYS_umount2, "t", 0), 0);
+	}
+	(void)S3(SYS_unlinkat, AT_FDCWD, "t", AT_REMOVEDIR);
+	if (conf_mount_scratch(fat_scratch, "fat16", "vfat") == 0)
+	{
+		r = rename_replaces_in(0);
+		if (r != CONF_PASS)
+			return r;
+		EXPECT(S2(SYS_umount2, "t", 0), 0);
+	}
+	return CONF_PASS;
+}

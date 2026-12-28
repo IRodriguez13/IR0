@@ -143,6 +143,7 @@ int tmpfs_irename(struct inode *old_dir, const char *old_name,
     tmpfs_inode_t *oparent;
     tmpfs_inode_t *nparent;
     tmpfs_inode_t *node;
+    tmpfs_inode_t *victim;
     tmpfs_inode_t *up;
 
     if (new_dir->i_sb != old_dir->i_sb)
@@ -158,13 +159,21 @@ int tmpfs_irename(struct inode *old_dir, const char *old_name,
         return -EBUSY;
     if (!new_name[0] || strlen(new_name) > TMPFS_MAX_NAME_LEN)
         return -EINVAL;
-    if (tmpfs_child_named(nparent, new_name))
-        return -EEXIST;
+    victim = tmpfs_child_named(nparent, new_name);
+    if (victim == node)
+        return 0;
+    if (victim && victim->is_dir != node->is_dir)
+        return victim->is_dir ? -EISDIR : -ENOTDIR;
+    if (victim && victim->children)
+        return -ENOTEMPTY;
     for (up = nparent; up; up = up->parent)
     {
         if (up == node)
             return -EINVAL;
     }
+    /* Nothing fails from here on. */
+    if (victim)
+        tmpfs_free_inode(tmpfs, victim);
     tmpfs_del_child(node);
     strncpy(node->name, new_name, TMPFS_MAX_NAME_LEN);
     node->name[TMPFS_MAX_NAME_LEN] = '\0';

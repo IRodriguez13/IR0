@@ -105,7 +105,11 @@ struct inode_operations {
 	int (*symlink)(struct inode *dir, const char *name, const char *target);
 	int (*unlink)(struct inode *dir, const char *name);
 	int (*rmdir)(struct inode *dir, const char *name);
-	/* Same filesystem; the VFS already removed an existing target. */
+	/*
+	 * Same filesystem. @new_name may exist: another file of the same kind,
+	 * checked by the VFS, or an empty directory. It is replaced, and at no
+	 * time missing: a failure leaves the old file or the new one there.
+	 */
 	int (*rename)(struct inode *old_dir, const char *old_name,
 		      struct inode *new_dir, const char *new_name);
 	/* One more name for @inode, open or not: link(2), linkat(2). */

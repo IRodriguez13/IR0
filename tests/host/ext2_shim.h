@@ -34,6 +34,8 @@ struct e2_dirent
 /* The operations of the driver on the mounted image: 0 or -errno. */
 int e2_mount(const char *image);
 int e2_umount(void);
+/* Writes fail after @writes more, as with the power cut; negative: none does. */
+void e2_cut_after(int writes);
 int e2_stat(const char *path, struct e2_stat *st);
 int e2_mkdir(const char *path, unsigned int mode);
 int e2_create(const char *path, unsigned int mode);

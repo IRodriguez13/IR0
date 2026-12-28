@@ -238,8 +238,7 @@ static void one_op(const char *dir)
 			CHECK(link(host, host2) == 0);
 		break;
 	case 9:
-		if (exists && !full(e2_rename(path, path2),
-				    access(host2, F_OK) != 0))
+		if (exists && !full(e2_rename(path, path2), 1))
 			CHECK(rename(host, host2) == 0);
 		break;
 	}
@@ -348,6 +347,37 @@ static void reserved(void)
 	CHECK(e2_write("/cap", block, 1, &done, 0) == 0);
 }
 
+/*
+ * rename(2) over a file with the disk gone after each of its writes: the name
+ * is always there, with the old file or the new one, as after a power cut.
+ */
+static void replace(const char *image)
+{
+	uint8_t byte;
+	size_t done;
+	int cut;
+	int ret = -1;
+
+	for (cut = 0; ret != 0; cut++)
+	{
+		CHECK(cut < 64);
+		(void)e2_unlink("/src");
+		(void)e2_unlink("/dst");
+		CHECK(e2_create("/src", 0644) == 0 && e2_create("/dst", 0644) == 0);
+		CHECK(e2_write("/src", "s", 1, &done, 0) == 0);
+		CHECK(e2_write("/dst", "d", 1, &done, 0) == 0);
+		e2_cut_after(cut);
+		ret = e2_rename("/src", "/dst");
+		e2_cut_after(-1);
+		(void)e2_umount();
+		CHECK(e2_mount(image) == 0);
+		byte = 0;
+		CHECK(e2_read("/dst", &byte, 1, &done, 0) == 0 && done == 1);
+		CHECK(byte == 's' || (byte == 'd' && ret != 0));
+	}
+	CHECK(cut > 2);
+}
+
 int main(int argc, char **argv)
 {
 	CHECK(argc >= 3);
@@ -355,6 +385,13 @@ int main(int argc, char **argv)
 	{
 		CHECK(e2_mount(argv[2]) == 0);
 		reserved();
+		CHECK(e2_umount() == 0);
+		return 0;
+	}
+	if (!strcmp(argv[1], "replace"))
+	{
+		CHECK(e2_mount(argv[2]) == 0);
+		replace(argv[2]);
 		CHECK(e2_umount() == 0);
 		return 0;
 	}

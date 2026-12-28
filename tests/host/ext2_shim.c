@@ -56,6 +56,13 @@ static struct ir0_task_cred host_cred = {
 };
 static int image;
 static struct super_block sb;
+/* The disk takes this many writes more; negative: all. */
+static int writes_left = -1;
+
+void e2_cut_after(int writes)
+{
+	writes_left = writes;
+}
 
 int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf)
 {
@@ -67,6 +74,10 @@ int bdev_read(dev_t dev, uint64_t lba, uint32_t count, void *buf)
 int bdev_write(dev_t dev, uint64_t lba, uint32_t count, const void *buf)
 {
 	(void)dev;
+	if (writes_left == 0)
+		return -EIO;
+	if (writes_left > 0)
+		writes_left--;
 	return pwrite(image, buf, (size_t)count * SECTOR, (long)(lba * SECTOR)) ==
 	       (long)count * SECTOR ? 0 : -EIO;
 }

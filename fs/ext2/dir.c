@@ -552,31 +552,38 @@ int ext2_dir_init(struct ext2_vol *v, uint32_t dir, struct ext2_inode *inode,
 	return ret;
 }
 
-int ext2_dir_set_parent(struct ext2_vol *v, uint32_t dir, uint32_t parent)
+int ext2_dir_set(struct ext2_vol *v, uint32_t dir, const char *name,
+		 uint32_t child, mode_t mode)
 {
 	struct ext2_dir d;
+	size_t len = strlen(name);
+	uint32_t index;
 	uint32_t off;
 	int ret = ext2_dir_open(v, dir, &d);
 
-	if (ret == 0)
-		ret = d.blocks > 0 ? ext2_dir_load(v, &d, 0) : -EIO;
-	for (off = 0; ret == 0; off += ext2_entry(&d, off)->rec_len)
+	for (index = 0; ret == 0 && index < d.blocks; index++)
 	{
-		if (off >= v->block_size)
+		ret = ext2_dir_load(v, &d, index);
+		for (off = 0; ret == 0 && off < v->block_size;
+		     off += ext2_entry(&d, off)->rec_len)
 		{
-			ret = -EIO;
-			break;
+			struct ext2_dirent *de = ext2_entry(&d, off);
+
+			if (!ext2_entry_is(de, name, len))
+				continue;
+			de->inode = child;
+			if (v->super.s_feature_incompat &
+			    EXT2_FEATURE_INCOMPAT_FILETYPE)
+				de->file_type = ext2_type_of_mode(mode);
+			ret = ext2_dir_store(v, &d);
+			ext2_dir_close(&d);
+			if (ret == 0)
+				dir_index_forget(v, dir);
+			return ret;
 		}
-		if (!ext2_entry_is(ext2_entry(&d, off), "..", 2))
-			continue;
-		ext2_entry(&d, off)->inode = parent;
-		ret = ext2_dir_store(v, &d);
-		if (ret == 0)
-			dir_index_forget(v, dir);
-		break;
 	}
 	ext2_dir_close(&d);
-	return ret;
+	return ret != 0 ? ret : -ENOENT;
 }
 
 int ext2_dir_empty(struct ext2_vol *v, uint32_t dir)

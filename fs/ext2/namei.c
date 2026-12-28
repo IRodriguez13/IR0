@@ -161,6 +161,22 @@ int ext2_readlink_ino(struct ext2_vol *v, uint32_t ino, char *buf,
 	return (int)inode.i_size;
 }
 
+/* The file @ino, no directory, has one name less; the last one frees it. */
+static int ext2_lost_name(struct ext2_vol *v, uint32_t ino,
+			  struct ext2_inode *inode)
+{
+	if (inode->i_links_count > 0)
+		inode->i_links_count--;
+	inode->i_ctime = ext2_now();
+	/* A file still open stays until ext2_ievict() (Linux evict()). */
+	if (inode->i_links_count == 0 && !inode_orphan(v->sb, ino))
+	{
+		ext2_delete_inode(v, ino, inode);
+		return 0;
+	}
+	return ext2_write_inode(v, ino, inode);
+}
+
 int ext2_unlink_in(struct ext2_vol *v, uint32_t parent, const char *name)
 {
 	struct ext2_inode inode;
@@ -175,16 +191,7 @@ int ext2_unlink_in(struct ext2_vol *v, uint32_t parent, const char *name)
 	ret = ext2_dir_remove(v, parent, name);
 	if (ret != 0)
 		return ret;
-	if (inode.i_links_count > 0)
-		inode.i_links_count--;
-	inode.i_ctime = ext2_now();
-	/* A file still open stays until ext2_ievict() (Linux evict()). */
-	if (inode.i_links_count == 0 && !inode_orphan(v->sb, ino))
-	{
-		ext2_delete_inode(v, ino, &inode);
-		return 0;
-	}
-	return ext2_write_inode(v, ino, &inode);
+	return ext2_lost_name(v, ino, &inode);
 }
 
 int ext2_rmdir_in(struct ext2_vol *v, uint32_t parent, const char *name)
@@ -224,34 +231,49 @@ int ext2_add_link(struct ext2_vol *v, uint32_t ino, uint32_t dir,
 }
 
 /*
- * The VFS has removed the target, and refused a directory moved below
- * itself. A directory that changes parent takes its ".." with it, and the
- * link that is on the parent.
+ * The new name is there all along: one write makes it refer to the file in
+ * place of what it had, which goes last (Linux ext2_rename()). The VFS
+ * refused a directory moved below itself and a target of another kind. A
+ * directory that changes parent takes its ".." with it, and the link that is
+ * on the parent.
  */
 int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir,
 			  const char *old_name, uint32_t new_dir,
 			  const char *new_name)
 {
 	struct ext2_inode inode;
+	struct ext2_inode gone;
 	uint32_t ino;
+	uint32_t victim = 0;
 	int moves;
+	int links; /* what @new_dir gains */
 	int ret = ext2_dir_find(v, old_dir, old_name, strlen(old_name), &ino);
+
 	if (ret == 0)
 		ret = ext2_read_inode(v, ino, &inode);
-	if (ret == 0)
-		ret = ext2_name_free(v, new_dir, new_name);
 	if (ret != 0)
+		return ret;
+	ret = ext2_dir_find(v, new_dir, new_name, strlen(new_name), &victim);
+	if (ret == -ENOENT)
+		ret = strlen(new_name) > EXT2_NAME_MAX ? -ENAMETOOLONG : 0;
+	else if (ret == 0)
+		ret = ext2_read_inode(v, victim, &gone);
+	if (ret == 0 && victim && S_ISDIR(gone.i_mode))
+		ret = ext2_dir_empty(v, victim);
+	if (ret != 0 || victim == ino)
 		return ret;
 	moves = S_ISDIR(inode.i_mode) && old_dir != new_dir;
-	if (moves)
-		ret = ext2_change_links(v, new_dir, 1);
+	links = moves - (victim && S_ISDIR(gone.i_mode));
+	if (links > 0)
+		ret = ext2_change_links(v, new_dir, links);
 	if (ret != 0)
 		return ret;
-	ret = ext2_dir_add(v, new_dir, new_name, ino, inode.i_mode);
+	ret = victim ? ext2_dir_set(v, new_dir, new_name, ino, inode.i_mode)
+		     : ext2_dir_add(v, new_dir, new_name, ino, inode.i_mode);
 	if (ret != 0)
 	{
-		if (moves)
-			(void)ext2_change_links(v, new_dir, -1);
+		if (links > 0)
+			(void)ext2_change_links(v, new_dir, -links);
 		return ret;
 	}
 	inode.i_ctime = ext2_now();
@@ -259,10 +281,17 @@ int ext2_rename_in(struct ext2_vol *v, uint32_t old_dir,
 	if (ret == 0)
 		ret = ext2_dir_remove(v, old_dir, old_name);
 	if (ret == 0 && moves)
-		ret = ext2_dir_set_parent(v, ino, new_dir);
+		ret = ext2_dir_set(v, ino, "..", new_dir, S_IFDIR);
 	if (ret == 0 && moves)
 		ret = ext2_change_links(v, old_dir, -1);
-	return ret;
+	if (ret == 0 && links < 0)
+		ret = ext2_change_links(v, new_dir, links);
+	if (ret != 0 || !victim)
+		return ret;
+	if (!S_ISDIR(gone.i_mode))
+		return ext2_lost_name(v, victim, &gone);
+	ext2_delete_inode(v, victim, &gone);
+	return 0;
 }
 
 int ext2_ilookup(struct inode *dir, const char *name, stat_t *st)

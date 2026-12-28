@@ -123,6 +123,15 @@ def reserved(prog: Path, tmp: Path) -> str | None:
     return None
 
 
+def replace(prog: Path, tmp: Path) -> str | None:
+    img = tmp / "replace.img"
+    image(img, 1, 1024)
+    res = run([str(prog), "replace", str(img)], 60)
+    if res.returncode != 0:
+        return f"replace: {(res.stderr + res.stdout)[-1500:]}"
+    return None
+
+
 def damaged(prog: Path, tmp: Path, img: Path, seed: int) -> str | None:
     rng = random.Random(seed)
     bad = tmp / f"bad{seed}.img"
@@ -157,9 +166,8 @@ def main() -> int:
         img, host = foreign_image(tmp)
         res = run([str(prog), "tree", str(img), str(host)])
         failures = [f"foreign: {res.stderr[:1500]}"] if res.returncode else []
-        why = reserved(prog, tmp)
-        if why:
-            failures.append(why)
+        failures += [why for why in (reserved(prog, tmp), replace(prog, tmp))
+                     if why]
         with ThreadPoolExecutor(JOBS) as pool:
             jobs = [pool.submit(stress, prog, tmp, block, seed)
                     for seed, block in enumerate((1024, 2048, 4096, 1024))]

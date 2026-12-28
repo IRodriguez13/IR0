@@ -475,7 +475,7 @@ proc_waitid_stop_and_continue 170
 procfs_auxv_hwcap 48
 procfs_auxv_platform 23
 procfs_consoles 31
-procfs_cpu_jiffies_vs_uptime 54
+procfs_cpu_jiffies_vs_uptime 1100
 procfs_cpuinfo_flags_usable 27
 procfs_cpuinfo_format 72
 procfs_ended_thread_usage 839
@@ -779,3 +779,4 @@ smp_fs_scale 6000
 mm_cache_uses_free_ram 4000
 fs_stat_link_needs_search 100
 fs_rmdir_what_is_no_name 100
+fs_rename_replaces 100

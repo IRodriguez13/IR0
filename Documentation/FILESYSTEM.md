@@ -69,6 +69,9 @@ Design and migration stages: [`ai_driven_dev/vfs-inodes.md`](ai_driven_dev/vfs-i
   devfs driver of its device number (`ENXIO` when none), a socket is
   `ENXIO`; AF_UNIX `connect` finds the socket by inode. MINIX, tmpfs and
   ext2 rename directories.
+- `i_op->rename` replaces what the new name had. The name is at no time
+  missing: after a failure it refers to the old file or the new one
+  (`tests/host/ext2_stress.c` cuts the disk after each write).
 - Paths are walked component by component over the dentry cache
   (`fs/dcache.c`, `vfs_path_walk()` in `fs/vfs_namei.c`): `i_op->lookup`
   fills a missed name, `..` and mount points are physical, symlinks are

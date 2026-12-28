@@ -1072,19 +1072,21 @@ static int may_rename(const struct vfs_name *old, const struct vfs_name *new)
     return ret;
 }
 
-/* Move @old to @new, a free name of the same mount. */
+/* Move @old to @new, of the same mount, in place of what is there. */
 static int name_move(struct vfs_name *old, struct vfs_name *new)
 {
     struct fsnotify_obj obj;
+    struct fsnotify_obj gone;
     int ret;
 
     fsnotify_prepare(old->path, &obj);
+    fsnotify_prepare(new->path, &gone);
     ret = inode_rename(name_dir(old), old->nd.last, name_dir(new), new->nd.last);
     if (ret != 0)
         return ret;
     d_drop_tree(old->dentry);
     (void)name_reload(new);
-    fsnotify_move(old->path, new->path, &obj, NULL);
+    fsnotify_move(old->path, new->path, &obj, &gone);
     return 0;
 }
 
@@ -1114,14 +1116,6 @@ static int rename_names(struct vfs_name *old, struct vfs_name *new)
         return ret;
     if (!old->nd.dentry->d_sb->i_op->rename)
         return -EPERM;
-    if (new->dentry->d_inode)
-    {
-        ret = name_drop(new);
-        if (ret == 0)
-            ret = name_reload(new);
-        if (ret != 0)
-            return ret;
-    }
     return name_move(old, new);
 }
 

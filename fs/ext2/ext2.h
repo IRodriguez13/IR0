@@ -214,7 +214,8 @@ int ext2_dir_remove(struct ext2_vol *v, uint32_t dir, const char *name);
 /* Write the first block of directory @dir, @inode in memory: "." and "..". */
 int ext2_dir_init(struct ext2_vol *v, uint32_t dir, struct ext2_inode *inode,
 		  uint32_t parent);
-int ext2_dir_set_parent(struct ext2_vol *v, uint32_t dir, uint32_t parent);
+int ext2_dir_set(struct ext2_vol *v, uint32_t dir, const char *name,
+		 uint32_t child, mode_t mode);
 /* 0 when @dir holds only "." and "..", else -ENOTEMPTY or an I/O error. */
 int ext2_dir_empty(struct ext2_vol *v, uint32_t dir);
 int ext2_dir_list(struct ext2_vol *v, uint32_t dir, struct vfs_dirent *entries,
