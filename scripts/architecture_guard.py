@@ -150,6 +150,7 @@ SYSCALL_SOURCES = tuple(ROOT / rel for rel in (
     "mm/mm_sys.c",
     "mm/swap/swap_sys.c",
     "net/socket_sys.c",
+    "sched/syscalls.c",
 ))
 
 FORBIDDEN_PATHS = [
